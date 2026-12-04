@@ -350,6 +350,7 @@ class AndroidAdbDevice:
         *,
         timeout_s: float,
         started_at: float | None = None,
+        minimum_runtime_s: float = 0.0,
         output: Literal["text", "bytes"] = "text",
         may_have_side_effects: bool = False,
     ) -> str | bytes:
@@ -368,6 +369,13 @@ class AndroidAdbDevice:
         if not isinstance(may_have_side_effects, bool):
             raise ValueError("may_have_side_effects must be a bool")
         _validate_timeout(timeout_s)
+        if (
+            isinstance(minimum_runtime_s, bool)
+            or not isinstance(minimum_runtime_s, (int, float))
+            or not isfinite(minimum_runtime_s)
+            or minimum_runtime_s < 0
+        ):
+            raise ValueError("minimum_runtime_s must be a non-negative finite number")
         if started_at is not None and (
             isinstance(started_at, bool)
             or not isinstance(started_at, (int, float))
@@ -388,11 +396,12 @@ class AndroidAdbDevice:
             parameters={
                 "timeout_s": timeout_s,
                 "remaining_timeout_s": max(0.0, remaining_timeout_s),
+                "minimum_runtime_s": minimum_runtime_s,
                 "output": output,
                 "may_have_side_effects": may_have_side_effects,
             },
         )
-        if remaining_timeout_s <= 0:
+        if remaining_timeout_s <= 0 or minimum_runtime_s > remaining_timeout_s:
             error = DeviceTimeoutError(
                 operation=operation,
                 reason="timeout",
@@ -400,7 +409,7 @@ class AndroidAdbDevice:
                 operation_id=operation_id,
                 log_path=self.trace.log_path,
                 effect_may_have_occurred=False,
-                message="ADB command timed out before dispatch",
+                message="ADB command exceeded its remaining timeout budget before dispatch",
             )
             self.trace.record(
                 level="ERROR",

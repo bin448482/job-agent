@@ -274,7 +274,7 @@ def dump_ui(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> str:
             timeout_s=timeout_s,
             started_at=started_at,
             output="text",
-            may_have_side_effects=False,
+            may_have_side_effects=True,
         )
         output = device._run_device_command(
             "dump_ui",
@@ -300,7 +300,7 @@ def dump_ui(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> str:
                 timeout_s=timeout_s,
                 started_at=started_at,
                 output="text",
-                may_have_side_effects=False,
+                may_have_side_effects=True,
             )
         except Exception:
             if primary_error is None:

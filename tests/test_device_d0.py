@@ -232,6 +232,29 @@ class DeviceD0Tests(unittest.TestCase):
         run.assert_not_called()
         self.assertFalse(raised.exception.effect_may_have_occurred)
 
+    def test_shared_transport_does_not_dispatch_when_action_cannot_fit_budget(self) -> None:
+        """动作所需最低运行时间超过剩余总预算时应在派发前失败。"""
+
+        trace, directory = self.trace()
+        self.addCleanup(directory.cleanup)
+        device = AndroidAdbDevice("selected", trace=trace)
+        with (
+            patch("device.android_adb.time.monotonic", return_value=10.0),
+            patch("device.android_adb.subprocess.run") as run,
+        ):
+            with self.assertRaises(DeviceTimeoutError) as raised:
+                device._run_device_command(
+                    "swipe",
+                    ["shell", "input", "swipe", "1", "2", "3", "4", "1000"],
+                    timeout_s=0.5,
+                    started_at=10.0,
+                    minimum_runtime_s=1.0,
+                    may_have_side_effects=True,
+                )
+
+        run.assert_not_called()
+        self.assertFalse(raised.exception.effect_may_have_occurred)
+
 
 if __name__ == "__main__":
     unittest.main()

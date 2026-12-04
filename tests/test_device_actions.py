@@ -38,6 +38,7 @@ class DeviceActionsTests(unittest.TestCase):
             self.device._run_device_command.call_args.args,
             ("swipe", ["shell", "input", "swipe", "1", "2", "30", "40", "500"]),
         )
+        self.assertEqual(self.device._run_device_command.call_args.kwargs["minimum_runtime_s"], 0.5)
         self.device._run_device_command.reset_mock()
         press_key(self.device, DeviceKey.BACK)
         self.assertEqual(

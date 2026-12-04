@@ -174,6 +174,9 @@ class DeviceReadTests(unittest.TestCase):
         self.assertEqual(cat_args[-1], remote_path)
         self.assertEqual(cleanup_args[-1], remote_path)
         self.assertEqual(cleanup_args[-3:-1], ["rm", "-f"])
+        self.assertTrue(command.call_args_list[0].kwargs["may_have_side_effects"])
+        self.assertFalse(command.call_args_list[1].kwargs["may_have_side_effects"])
+        self.assertTrue(command.call_args_list[2].kwargs["may_have_side_effects"])
         self.assertEqual(
             [call.kwargs["started_at"] for call in command.call_args_list],
             [command.call_args_list[0].kwargs["started_at"]] * 3,

@@ -2,11 +2,14 @@
 
 ## 目录职责
 
-承载设备接口的标准库 unittest，验证 D0 状态映射、显式绑定、结构化错误、trace 和 doctor，以及共享 ADB transport 的目标绑定、二进制输出和派发后副作用不确定性。
+承载设备接口的标准库 unittest，验证 D0 状态映射、显式绑定、结构化错误、trace 和 doctor，以及 D1-D3 输出解析、参数边界、目标绑定、二进制输出、总超时和派发后副作用语义。
 
 ## 当前结构
 
 - `test_device_d0.py`：D0 与共享 ADB transport 基线的自动检查。
+- `test_device_read.py`：D1 输出解析、UI 临时文件清理及 PNG 字节传输检查。
+- `test_device_actions.py`：D2 命令参数、副作用语义与调用前输入校验。
+- `test_device_text_input.py`：D3 ASCII 输入转义、unsupported 边界与超时检查。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 
@@ -16,7 +19,7 @@
 
 ## 已知限制
 
-测试不证明手机物理断连重连、D1-D3 业务能力的实机效果或人工审核结论。
+所有测试均使用合成 ADB 输出或 mock，不执行设备操作；不证明 D1-D3 的实机效果或人工审核结论。D3 测试确认中文与字面 `%s` 当前被拒绝，不代表中文输入验收通过。
 
 ## 同步维护要求
 

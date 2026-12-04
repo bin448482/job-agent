@@ -125,6 +125,7 @@ def swipe(
         ["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)],
         timeout_s=timeout_s,
         started_at=time.monotonic(),
+        minimum_runtime_s=duration_ms / 1000,
         output="text",
         may_have_side_effects=True,
     )
