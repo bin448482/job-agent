@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import shlex
 import subprocess
@@ -49,14 +50,14 @@ class DeviceTextInputTests(unittest.TestCase):
     def test_unsupported_text_fails_before_dispatch_without_logging_body(self) -> None:
         """中文、控制字符、表情和保留的百分号序列应在调用 ADB 前报 unsupported。"""
 
-        cases = ("中文机密", "line\nbreak", "tab\ttext", "emoji 😀", "%s")
+        cases = (("中文机密", "adb_input"), ("line\nbreak", "adb_input"), ("tab\ttext", "adb_input"), ("emoji 😀", "adb_input"), ("%s", "adb_input"), ("\0", "adb_keyboard"), ("\ud800", "adb_keyboard"), ("\x1b", "adb_keyboard"))
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
 
         with patch("device.android_adb.subprocess.run") as run:
-            for text in cases:
+            for text, method in cases:
                 with self.subTest(text=text), self.assertRaises(DeviceOperationError) as raised:
-                    device.input_text(text)
+                    device.input_text(text, method=method)
                 self.assertEqual(raised.exception.reason, "unsupported")
                 self.assertFalse(raised.exception.effect_may_have_occurred)
 
@@ -70,16 +71,52 @@ class DeviceTextInputTests(unittest.TestCase):
 
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
-        with patch(
-            "device.android_adb.subprocess.run",
-            side_effect=subprocess.TimeoutExpired(["adb"], 0.01),
-        ) as run:
-            with self.assertRaises(DeviceTimeoutError) as raised:
-                device.input_text("test")
+        for method in ("adb_input", "adb_keyboard"):
+            with self.subTest(method=method), patch(
+                "device.android_adb.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(["adb"], 0.01),
+            ) as run:
+                with self.assertRaises(DeviceTimeoutError) as raised:
+                    device.input_text("test", method=method)
+            run.assert_called_once()
+            error = raised.exception
+            self.assertEqual(error.operation, "input_text")
+            self.assertTrue(error.effect_may_have_occurred)
+            events = [json.loads(line) for line in Path(device.trace.log_path).read_text().splitlines()]
+            public = [e for e in events if e["operation_id"] == error.operation_id]
+            self.assertEqual(public[-1]["status"], "timeout")
+            self.assertTrue(any(e.get("parent_operation_id") == error.operation_id for e in events))
 
-        run.assert_called_once()
-        self.assertEqual(raised.exception.operation, "input_text")
-        self.assertTrue(raised.exception.effect_may_have_occurred)
+    def test_unicode_base64_is_exact_scoped_and_private(self) -> None:
+        """UTF-8 载荷精确保留字符，固定目标包，且 trace 不保存正文。"""
+
+        device, directory = self.make_device()
+        self.addCleanup(directory.cleanup)
+        for text in ("中文 English 123 ，。！？'\"%s&$(x)", "行一\n行二\t😀", "中" * 1000):
+            with self.subTest(length=len(text)), patch("device.android_adb.subprocess.run", return_value=completed()) as run:
+                device.input_text(text, method="adb_keyboard")
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[1:-1], ["-s", "selected", "shell", "am", "broadcast", "-p", "com.android.adbkeyboard", "-a", "ADB_INPUT_B64", "--es", "msg"])
+            self.assertEqual(base64.b64decode(argv[-1]).decode("utf-8"), text)
+            self.assertNotIn(text, Path(device.trace.log_path).read_text(encoding="utf-8"))
+            run.assert_called_once()
+
+    def test_broadcast_reported_failure_keeps_public_trace_and_uncertain_effect(self) -> None:
+        """广播进程退出零但明确报告错误时，不能记为成功或可安全重试。"""
+
+        device, directory = self.make_device()
+        self.addCleanup(directory.cleanup)
+        response = subprocess.CompletedProcess(["adb"], 0, "Error: receiver failed", "")
+        with patch("device.android_adb.subprocess.run", return_value=response):
+            with self.assertRaises(DeviceOperationError) as raised:
+                device.input_text("中文", method="adb_keyboard")
+        error = raised.exception
+        self.assertTrue(error.effect_may_have_occurred)
+        self.assertEqual(error.reason, "command_failed")
+        events = [json.loads(line) for line in Path(device.trace.log_path).read_text().splitlines()]
+        self.assertEqual(events[-1]["operation_id"], error.operation_id)
+        self.assertEqual(events[-1]["status"], "failed")
+        self.assertTrue(any(e.get("parent_operation_id") == error.operation_id for e in events))
 
     def test_empty_text_is_a_noop_and_invalid_arguments_are_not_dispatched(self) -> None:
         """空文本不派发动作，非法文本类型或超时在派发前拒绝。"""
@@ -88,6 +125,8 @@ class DeviceTextInputTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         with patch("device.android_adb.subprocess.run") as run:
             device.input_text("")
+            with self.assertRaises(ValueError):
+                device.input_text("test", method="unknown")
             with self.assertRaises(ValueError):
                 device.input_text(123)  # type: ignore[arg-type]
             with self.assertRaises(ValueError):

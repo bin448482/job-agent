@@ -98,7 +98,7 @@ class Device(Protocol):
     ) -> None:
         """请求按指定路径和持续时间滑动。"""
 
-    def input_text(self, text: str, *, timeout_s: float = 5.0) -> None:
+    def input_text(self, text: str, *, method: str = "adb_input", timeout_s: float = 5.0) -> None:
         """向当前焦点提交文本，不清空、不聚焦或发送。"""
 
     def press_key(self, key: DeviceKey, *, timeout_s: float = 5.0) -> None:

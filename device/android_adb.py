@@ -585,9 +585,9 @@ class AndroidAdbDevice:
 
         return press_key(self, key, timeout_s=timeout_s)
 
-    def input_text(self, text: str, *, timeout_s: float = 5.0) -> None:
+    def input_text(self, text: str, *, method: str = "adb_input", timeout_s: float = 5.0) -> None:
         """委托 D3 文本输入实现。"""
 
         from .text_input import input_text
 
-        return input_text(self, text, timeout_s=timeout_s)
+        return input_text(self, text, method=method, timeout_s=timeout_s)

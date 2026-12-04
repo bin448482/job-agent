@@ -1,61 +1,50 @@
-"""通过绑定设备的 ADB shell 向当前焦点提交可安全表示的 ASCII 文本。"""
+"""通过显式 ADB 输入方案向当前焦点提交文本，不管理输入法或编辑器。"""
 
 from __future__ import annotations
 
+import base64
 import shlex
 import time
 
-from .android_adb import AndroidAdbDevice, _validate_timeout
+from .android_adb import AndroidAdbDevice, _device_operation, _validate_timeout
 from .interface import DeviceOperationError
 
 
-def input_text(device: AndroidAdbDevice, text: str, *, timeout_s: float = 5.0) -> None:
-    """向当前焦点提交可表示的 ASCII 文本，不聚焦、清空或发送内容。"""
+def input_text(device: AndroidAdbDevice, text: str, *, method: str = "adb_input", timeout_s: float = 5.0) -> None:
+    """提交文本；adb_keyboard 依赖已激活的 ADBKeyBoard，内容效果由调用方核验。"""
 
     started_at = time.monotonic()
     _validate_timeout(timeout_s)
     if not isinstance(text, str):
         raise ValueError("text must be a string")
+    if method not in ("adb_input", "adb_keyboard"):
+        raise ValueError("unknown text input method")
     if not text:
         return
 
-    if any(not (" " <= character <= "~") for character in text) or "%s" in text:
-        trace = device.trace
-        operation_id = trace.new_operation_id()
-        trace.record(
-            operation_id=operation_id,
-            operation="input_text",
-            event="start",
-            device_alias=device.device_alias,
-            parameters={"timeout_s": timeout_s, "text_length": len(text)},
+    with _device_operation(device, "input_text", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        unsupported = False
+        if method == "adb_input":
+            unsupported = any(not (" " <= c <= "~") for c in text) or "%s" in text
+            args = ["shell", "input", "text", shlex.quote(text.replace(" ", "%s"))]
+        else:
+            # NUL and editor control codes are outside the text contract; newline/tab remain text.
+            unsupported = any((ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in text)
+            try:
+                payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
+            except UnicodeEncodeError:
+                unsupported = True
+                payload = ""
+            args = ["shell", "am", "broadcast", "-p", "com.android.adbkeyboard",
+                    "-a", "ADB_INPUT_B64", "--es", "msg", payload]
+        if unsupported:
+            raise DeviceOperationError(operation="input_text", reason="unsupported",
+                                       message="Text cannot be represented by the selected input method")
+        result = device._run_device_command(
+            "input_text", args, timeout_s=timeout_s, started_at=started_at,
+            parent_operation_id=operation_id, may_have_side_effects=True,
         )
-        error = DeviceOperationError(
-            operation="input_text",
-            reason="unsupported",
-            trace_id=trace.trace_id,
-            operation_id=operation_id,
-            log_path=trace.log_path,
-            message="Text contains characters unsupported by adb shell input text",
-        )
-        trace.record(
-            level="ERROR",
-            operation_id=operation_id,
-            operation="input_text",
-            event="end",
-            device_alias=device.device_alias,
-            status="failed",
-            duration_ms=int((time.monotonic() - started_at) * 1000),
-            result_summary={"effect_may_have_occurred": False},
-            error_type=type(error).__name__,
-            error_summary=str(error),
-        )
-        raise error
-
-    adb_text = text.replace(" ", "%s")
-    device._run_device_command(
-        "input_text",
-        ["shell", "input", "text", shlex.quote(adb_text)],
-        timeout_s=timeout_s,
-        started_at=started_at,
-        may_have_side_effects=True,
-    )
+        if method == "adb_keyboard" and ("Error:" in result or "Exception" in result):
+            raise DeviceOperationError(operation="input_text", reason="command_failed",
+                                       effect_may_have_occurred=True,
+                                       message="ADBKeyBoard broadcast reported a failure after dispatch")
