@@ -68,23 +68,31 @@ class Device(Protocol):
     def get_state(self, *, timeout_s: float = 5.0) -> DeviceState:
         """返回绑定设备的当前连接状态。"""
 
-    def get_foreground_app(self, *, timeout_s: float = 5.0) -> ForegroundApp:
-        """返回当前前台应用中可识别的包名与 Activity。"""
+    def get_foreground_app(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> ForegroundApp:
+        """返回当前前台应用，并可关联调用方的业务操作。"""
 
-    def get_screen_size(self, *, timeout_s: float = 5.0) -> ScreenSize:
-        """返回当前方向下的操作坐标空间尺寸。"""
+    def get_screen_size(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> ScreenSize:
+        """返回当前方向下的操作坐标空间尺寸及父操作关联。"""
 
-    def dump_ui(self, *, timeout_s: float = 5.0) -> str:
-        """返回当前 UI 层级 XML 原文。"""
+    def dump_ui(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> str:
+        """返回当前 UI 层级 XML 原文及父操作关联。"""
 
-    def screenshot(self, *, timeout_s: float = 5.0) -> bytes:
-        """返回当前屏幕的 PNG 字节。"""
+    def screenshot(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> bytes:
+        """返回当前屏幕 PNG 字节并关联调用方操作。"""
 
-    def launch_app(self, package: str, *, timeout_s: float = 5.0) -> None:
-        """请求启动指定包名的应用。"""
+    def launch_app(
+        self, package: str, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """请求启动应用并可关联调用方的业务操作。"""
 
-    def tap(self, x: int, y: int, *, timeout_s: float = 5.0) -> None:
-        """请求点击屏幕坐标。"""
+    def tap(
+        self, x: int, y: int, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """请求点击屏幕坐标并可关联调用方操作。"""
 
     def swipe(
         self,
@@ -95,14 +103,20 @@ class Device(Protocol):
         duration_ms: int,
         *,
         timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
     ) -> None:
         """请求按指定路径和持续时间滑动。"""
 
-    def input_text(self, text: str, *, method: str = "adb_input", timeout_s: float = 5.0) -> None:
-        """向当前焦点提交文本，不清空、不聚焦或发送。"""
+    def input_text(
+        self, text: str, *, method: str = "adb_input", timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """向当前焦点提交文本并可关联调用方操作；不清空、聚焦或发送。"""
 
-    def press_key(self, key: DeviceKey, *, timeout_s: float = 5.0) -> None:
-        """请求发送当前支持的基础按键。"""
+    def press_key(
+        self, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """请求发送基础按键并可关联调用方的业务操作。"""
 
 
 class DeviceError(Exception):

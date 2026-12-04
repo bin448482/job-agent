@@ -56,13 +56,18 @@ def _launch_error(device: Any, reason: str) -> DeviceOperationError:
     )
 
 
-def launch_app(device: Any, package: str, *, timeout_s: float = 5.0) -> None:
+def launch_app(
+    device: Any, package: str, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+) -> None:
     """启动指定 Android 包；明确找不到活动或失败时抛出设备错误。"""
 
     _validate_package(package)
     _validate_timeout(timeout_s)
     started_at = time.monotonic()
-    with _device_operation(device, "launch_app", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "launch_app", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         output = device._run_device_command(
             "launch_app",
             [
@@ -90,14 +95,19 @@ def launch_app(device: Any, package: str, *, timeout_s: float = 5.0) -> None:
                 raise _launch_error(device, reason)
 
 
-def tap(device: Any, x: int, y: int, *, timeout_s: float = 5.0) -> None:
+def tap(
+    device: Any, x: int, y: int, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+) -> None:
     """点击当前设备坐标；坐标非法时在派发前抛出 ValueError。"""
 
     _validate_coordinate(x, "x")
     _validate_coordinate(y, "y")
     _validate_timeout(timeout_s)
     started_at = time.monotonic()
-    with _device_operation(device, "tap", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "tap", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         device._run_device_command(
             "tap",
             ["shell", "input", "tap", str(x), str(y)],
@@ -118,6 +128,7 @@ def swipe(
     duration_ms: int,
     *,
     timeout_s: float = 5.0,
+    parent_operation_id: str | None = None,
 ) -> None:
     """沿指定坐标路径滑动；不缩短持续时间或自动重试。"""
 
@@ -126,7 +137,10 @@ def swipe(
     _validate_duration(duration_ms)
     _validate_timeout(timeout_s)
     started_at = time.monotonic()
-    with _device_operation(device, "swipe", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "swipe", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         device._run_device_command(
             "swipe",
             ["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)],
@@ -139,14 +153,19 @@ def swipe(
         )
 
 
-def press_key(device: Any, key: DeviceKey, *, timeout_s: float = 5.0) -> None:
+def press_key(
+    device: Any, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+) -> None:
     """发送 BACK、HOME 或 ENTER 基础按键，不扩展未定义按键。"""
 
     if not isinstance(key, DeviceKey):
         raise ValueError("key must be a supported DeviceKey")
     _validate_timeout(timeout_s)
     started_at = time.monotonic()
-    with _device_operation(device, "press_key", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "press_key", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         device._run_device_command(
             "press_key",
             ["shell", "input", "keyevent", key.value],

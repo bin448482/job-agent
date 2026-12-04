@@ -10,6 +10,7 @@
 - `test_device_read.py`：D1 前台、旧版/命名视口尺寸解析及冲突拒绝、公共操作与 ADB 子命令结果区分、UI 临时文件清理及 PNG 字节传输检查。
 - `test_device_actions.py`：D2 命令参数、副作用语义、启动失败 trace 关联与调用前输入校验。
 - `test_device_text_input.py`：D3 ASCII 转义、UTF-8/Base64 精确载荷、字符边界、正文隐私、公共失败关联及副作用未知检查。
+- `test_boss_navigation.py`：B0 页面识别、合成 UI 正文不回传、BOSS action trace 与父子设备操作关联。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 

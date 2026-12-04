@@ -75,11 +75,16 @@ def _parse_foreground(device: AndroidAdbDevice, output: str) -> ForegroundApp:
     return ForegroundApp(package=package, activity=activity)
 
 
-def get_foreground_app(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> ForegroundApp:
+def get_foreground_app(
+    device: AndroidAdbDevice, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+) -> ForegroundApp:
     """读取绑定设备可识别的前台包名和 Activity，不暴露原始诊断正文。"""
 
     started_at = time.monotonic()
-    with _device_operation(device, "get_foreground_app", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "get_foreground_app", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         output = device._run_device_command(
             "get_foreground_app",
             ["shell", "dumpsys", "activity", "activities"],
@@ -145,11 +150,16 @@ def _parse_rotation(device: AndroidAdbDevice, output: str) -> int:
     return next(iter(rotations))
 
 
-def get_screen_size(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> ScreenSize:
+def get_screen_size(
+    device: AndroidAdbDevice, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+) -> ScreenSize:
     """返回旋转到当前方向后的主显示器像素尺寸。"""
 
     started_at = time.monotonic()
-    with _device_operation(device, "get_screen_size", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "get_screen_size", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         size_output = device._run_device_command(
             "get_screen_size",
             ["shell", "wm", "size"],
@@ -286,12 +296,17 @@ def _validate_png(device: AndroidAdbDevice, data: bytes) -> None:
         raise _invalid_output(device, "screenshot", "ADB returned an incomplete PNG")
 
 
-def dump_ui(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> str:
+def dump_ui(
+    device: AndroidAdbDevice, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+) -> str:
     """采集并验证 UI XML；每次使用独立的设备临时文件并尝试清理。"""
 
     started_at = time.monotonic()
     remote_path = f"/sdcard/window_dump_{uuid.uuid4().hex}.xml"
-    with _device_operation(device, "dump_ui", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "dump_ui", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         primary_error: BaseException | None = None
         try:
             device._run_device_command(
@@ -342,11 +357,16 @@ def dump_ui(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> str:
                 primary_error.add_note("UI dump temporary-file cleanup also failed")
 
 
-def screenshot(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> bytes:
+def screenshot(
+    device: AndroidAdbDevice, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+) -> bytes:
     """读取并返回绑定设备当前画面的原始 PNG 字节。"""
 
     started_at = time.monotonic()
-    with _device_operation(device, "screenshot", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "screenshot", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         output = device._run_device_command(
             "screenshot",
             ["exec-out", "screencap", "-p"],

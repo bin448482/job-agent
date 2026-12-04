@@ -97,7 +97,7 @@ class DeviceReadTests(unittest.TestCase):
             "mResumedActivity: ActivityRecord{aa12 u0 com.example.app/.MainActivity t42}\n"
         )
         with patch("device.android_adb.subprocess.run", return_value=completed_text(output)) as run:
-            result = self.device.get_foreground_app(timeout_s=2.5)
+            result = self.device.get_foreground_app(timeout_s=2.5, parent_operation_id="boss-op-7")
 
         self.assertEqual((result.package, result.activity), ("com.example.app", ".MainActivity"))
         self.assertEqual(
@@ -107,6 +107,18 @@ class DeviceReadTests(unittest.TestCase):
         self.assertLessEqual(run.call_args.kwargs["timeout"], 2.5)
         self.assertGreater(run.call_args.kwargs["timeout"], 0)
         self.assertFalse(run.call_args.kwargs["shell"])
+        records = [
+            json.loads(line)
+            for line in Path(self.trace.log_path).read_text(encoding="utf-8").splitlines()
+        ]
+        public_operation_ids = {
+            record["operation_id"]
+            for record in records
+            if record["operation"] == "get_foreground_app"
+            and record["event"] == "start"
+            and record["parent_operation_id"] == "boss-op-7"
+        }
+        self.assertEqual(len(public_operation_ids), 1)
 
     def test_foreground_no_information_is_distinct_from_invalid_output(self) -> None:
         """合法的无前台记录返回空字段，空白或不支持格式报告 invalid_output。"""

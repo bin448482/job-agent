@@ -10,7 +10,14 @@ from .android_adb import AndroidAdbDevice, _device_operation, _validate_timeout
 from .interface import DeviceOperationError
 
 
-def input_text(device: AndroidAdbDevice, text: str, *, method: str = "adb_input", timeout_s: float = 5.0) -> None:
+def input_text(
+    device: AndroidAdbDevice,
+    text: str,
+    *,
+    method: str = "adb_input",
+    timeout_s: float = 5.0,
+    parent_operation_id: str | None = None,
+) -> None:
     """提交文本；adb_keyboard 依赖已激活的 ADBKeyBoard，内容效果由调用方核验。"""
 
     started_at = time.monotonic()
@@ -22,7 +29,10 @@ def input_text(device: AndroidAdbDevice, text: str, *, method: str = "adb_input"
     if not text:
         return
 
-    with _device_operation(device, "input_text", timeout_s=timeout_s, started_at=started_at) as operation_id:
+    with _device_operation(
+        device, "input_text", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
         unsupported = False
         if method == "adb_input":
             unsupported = any(not (" " <= c <= "~") for c in text) or "%s" in text

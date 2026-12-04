@@ -64,6 +64,7 @@ def _device_operation(
     *,
     timeout_s: float,
     started_at: float,
+    parent_operation_id: str | None = None,
 ) -> Iterator[str]:
     """记录公共设备调用结果，并将派发错误映射到本次调用 ID。"""
 
@@ -71,6 +72,7 @@ def _device_operation(
     operation_id = trace.new_operation_id()
     trace.record(
         operation_id=operation_id,
+        parent_operation_id=parent_operation_id,
         operation=operation,
         event="start",
         device_alias=device.device_alias,
@@ -86,6 +88,7 @@ def _device_operation(
         trace.record(
             level="ERROR",
             operation_id=operation_id,
+            parent_operation_id=parent_operation_id,
             operation=operation,
             event="end",
             device_alias=device.device_alias,
@@ -99,6 +102,7 @@ def _device_operation(
     else:
         trace.record(
             operation_id=operation_id,
+            parent_operation_id=parent_operation_id,
             operation=operation,
             event="end",
             device_alias=device.device_alias,
@@ -520,47 +524,55 @@ class AndroidAdbDevice:
         )
         return result.stdout
 
-    def get_foreground_app(self, *, timeout_s: float = 5.0) -> ForegroundApp:
+    def get_foreground_app(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> ForegroundApp:
         """委托 D1 前台应用读取实现。"""
 
         from .read import get_foreground_app
 
-        return get_foreground_app(self, timeout_s=timeout_s)
+        return get_foreground_app(self, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 
-    def get_screen_size(self, *, timeout_s: float = 5.0) -> ScreenSize:
+    def get_screen_size(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> ScreenSize:
         """委托 D1 屏幕尺寸读取实现。"""
 
         from .read import get_screen_size
 
-        return get_screen_size(self, timeout_s=timeout_s)
+        return get_screen_size(self, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 
-    def dump_ui(self, *, timeout_s: float = 5.0) -> str:
+    def dump_ui(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> str:
         """委托 D1 UI 层级读取实现。"""
 
         from .read import dump_ui
 
-        return dump_ui(self, timeout_s=timeout_s)
+        return dump_ui(self, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 
-    def screenshot(self, *, timeout_s: float = 5.0) -> bytes:
+    def screenshot(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> bytes:
         """委托 D1 二进制截图读取实现。"""
 
         from .read import screenshot
 
-        return screenshot(self, timeout_s=timeout_s)
+        return screenshot(self, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 
-    def launch_app(self, package: str, *, timeout_s: float = 5.0) -> None:
+    def launch_app(
+        self, package: str, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
         """委托 D2 应用启动实现。"""
 
         from .actions import launch_app
 
-        return launch_app(self, package, timeout_s=timeout_s)
+        return launch_app(self, package, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 
-    def tap(self, x: int, y: int, *, timeout_s: float = 5.0) -> None:
+    def tap(
+        self, x: int, y: int, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
         """委托 D2 坐标点击实现。"""
 
         from .actions import tap
 
-        return tap(self, x, y, timeout_s=timeout_s)
+        return tap(self, x, y, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 
     def swipe(
         self,
@@ -571,23 +583,39 @@ class AndroidAdbDevice:
         duration_ms: int,
         *,
         timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
     ) -> None:
         """委托 D2 滑动实现。"""
 
         from .actions import swipe
 
-        return swipe(self, x1, y1, x2, y2, duration_ms, timeout_s=timeout_s)
+        return swipe(
+            self, x1, y1, x2, y2, duration_ms, timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )
 
-    def press_key(self, key: DeviceKey, *, timeout_s: float = 5.0) -> None:
+    def press_key(
+        self, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
         """委托 D2 基础按键实现。"""
 
         from .actions import press_key
 
-        return press_key(self, key, timeout_s=timeout_s)
+        return press_key(self, key, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 
-    def input_text(self, text: str, *, method: str = "adb_input", timeout_s: float = 5.0) -> None:
+    def input_text(
+        self,
+        text: str,
+        *,
+        method: str = "adb_input",
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
         """委托 D3 文本输入实现。"""
 
         from .text_input import input_text
 
-        return input_text(self, text, method=method, timeout_s=timeout_s)
+        return input_text(
+            self, text, method=method, timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )
