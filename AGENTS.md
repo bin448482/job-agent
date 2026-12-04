@@ -3,11 +3,11 @@
 ## 一、项目基本信息
 
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
-- **用途与当前范围**：README 将项目定位为跨平台求职投递辅助；当前仅实现设备接口 D0，仍需实机断连重连和人工审核，BOSS/猎聘业务尚未实现。
+- **用途与当前范围**：README 将项目定位为跨平台求职投递辅助；当前仅实现设备接口 D0，同一设备的实机连接、断连和重连状态已验证，人工审核待完成，BOSS/猎聘业务尚未实现。
 - **本仓库自身的技术栈与运行环境**：设备接口使用 Python 标准库，主机侧调用 Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。没有第三方应用依赖或构建工具。
 - **消费方运行环境**：`device/` 提供 D0 配置、发现、绑定状态、结构化错误、trace 和只读 doctor；完整 agent 集成和 CLI/JSON 契约未定义。
 - **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 是 D0 运行时模块，`tests/` 是其自动检查，`docs/设备操作_第一层接口_实施计划.md` 记录 D0–D4 阶段约定。
-- **项目约束与已知限制**：D0 代码、连接态及用户实际拔线后的 disconnected 查询已完成；重连恢复验证待完成，人工审核待用户决定，D1–D4 未开始。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
+- **项目约束与已知限制**：D0 代码及同一绑定目标连接→拔线→重连状态验证已完成；人工审核待用户决定，D1–D4 未开始。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
 
 ## 二、根目录索引
 
