@@ -1,29 +1,14 @@
-# workflows/ 目录指南
+# workflows 目录索引
 
-## 目录职责
+本目录实现通用求职工作流入口、外部决定校验、授权检查、动作调度和审计适配。
 
-承载通用工作流处理层，实现工作流调度和决策逻辑，支持 Codex/Claude Code/OpenCode 本地调用和未来 Orca 对接。连接动作层（actions）与外部决策系统。
+- `decision.py`：工作流决定与结果数据类型、同步/异步执行管线，以及审计数据库 Protocol。
+- `handlers.py`：CLI 与 Orca worker 可调用的未读 HR、新职位工作流入口。
+- `__init__.py`：公开工作流类型和主要入口。
+- `CLAUDE.md`：转引本目录指南。
 
-## 当前结构
+新增、删除或改名本目录文件时，同步更新本索引；代码接口或约束改变时也应更新对应说明。
 
-- `handlers.py`：工作流 ID → 执行逻辑的 API 入口，定义 `workflow_*` 函数。
-- `decision.py`：决策处理模块，实现决策→授权→执行三段式流程。
-- `__init__.py`：公共导出，暴露工作流入口和结果类型。
-- `AGENTS.md`：本目录职责和文件索引。
-- `CLAUDE.md`：仅转引本文件。
+数据库通过 `WorkflowDatabase` Protocol 注入，需要实现 `record_workflow_decision(record)` 和 `record_operation(record)`；动作工厂接收动作名并返回可调用对象。当前仓库没有 actions/common.py 或 database/models.py 的可用实现，具体集成由消费方适配。
 
-## 入口与接口
-
-从 `workflows` 导入 `workflow_*` 函数族（如 `workflow_handle_unread_hr`）及 `Result` 对象。调用方提供工作流 ID、平台标识和参数；返回 `Result` 包含执行状态、结果数据和错误信息。
-
-## 验证方式
-
-在仓库根目录运行 `python -m unittest discover -s tests/test_workflows -v`。
-
-## 已知限制
-
-决策逻辑由外部提供，本模块不内置决策算法。Orca 对接预留但暂不实现。工作流执行上下文（operation_id、trace）由调用方传入。
-
-## 同步维护要求
-
-新增、删除、改名或移动本目录文件时同步更新本索引及根目录 `AGENTS.md`；工作流入口或返回类型变化时同步更新本文件。
+审计写入失败会出现在 `WorkflowResult.errors` 中，已授权动作仍继续执行；调用方应检查整体 `status`，并按需修复或补记审计数据。
