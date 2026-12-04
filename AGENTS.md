@@ -15,14 +15,14 @@
 - README.md：项目定位、需求状态、开发纪律及本机开发环境说明。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
-- docs/：文档目录；当前设备接口讨论入口为 设备操作_第一层接口_实施计划.md，另保留待评审 BOSS 重启计划与系统设计草案；文件索引和维护约束见 docs/AGENTS.md。
+- docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md；文件索引和维护约束见 docs/AGENTS.md。
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS导航、JD采集、沟通发送、未读与清理的调研及动作接口草案，待用户审核；不是已实现业务或手机执行授权。
 - device/：D0 设备发现、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
 - tests/：D0 标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
 - skills/、.claude/skills/、.agents/skills/ 当前不存在，按规则不创建；当前也没有 .claude/ 配置目录。
-- 根目录文档关系：README.md 提供项目入口并链接重启计划与系统设计；根目录和 docs/ 下的 CLAUDE.md 分别转引对应 AGENTS.md。两份文档尚不构成获批需求或执行授权。全局规则母本位于上述外部初始化提示词。
+- 根目录文档关系：README.md 提供项目入口，docs/ 分别维护设备接口实施计划与 BOSS 业务动作设计；根目录和 docs/ 下的 CLAUDE.md 分别转引对应 AGENTS.md。文档不自动构成执行授权。全局规则母本位于上述外部初始化提示词。
 
 ## 三、全局工作规则与编码规范
 <!-- RULES:BEGIN -->
