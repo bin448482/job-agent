@@ -3,11 +3,11 @@
 ## 一、项目基本信息
 
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
-- **用途与当前范围**：README 将项目定位为跨平台求职投递辅助；docs/ 已有待评审的 BOSS 实机优先重启计划，建议单设备试点与阶段人工审核。范围尚待用户确认，仓库当前没有应用代码、依赖清单、运行入口或测试。
-- **本仓库自身的技术栈与运行环境**：仓库以 Markdown 文档和 Git 管理为主，没有应用依赖、构建工具或测试框架。README 记录了本机 Python 3.13 虚拟环境与 ADB 的设置方式；这不是已定义的应用接口或依赖清单。
-- **消费方运行环境**：docs/设备操作_第一层接口_实施计划.md 提出面向 BOSS 和猎聘的设备接口及 Android / ADB 草案，包含各用户本机接入、doctor 诊断调整复验与 log/trace，尚未编码；完整 agent 集成和 CLI/JSON 契约未定义。
-- **入口与模块关系**：根目录 README.md 是项目说明入口；docs/BOSS直聘_实机优先重启_实施计划.md 是待评审实施讨论入口，docs/BOSS直聘_实机优先系统设计图_设计说明.md 是待评审系统设计入口。仓库没有程序入口或公开模块接口。
-- **项目约束与已知限制**：实施计划尚未获批，未执行实机验收；完整产品需求未定。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
+- **用途与当前范围**：README 将项目定位为跨平台求职投递辅助；当前仅实现设备接口 D0，仍需实机断连重连和人工审核，BOSS/猎聘业务尚未实现。
+- **本仓库自身的技术栈与运行环境**：设备接口使用 Python 标准库，主机侧调用 Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。没有第三方应用依赖或构建工具。
+- **消费方运行环境**：`device/` 提供 D0 配置、发现、绑定状态、结构化错误、trace 和只读 doctor；完整 agent 集成和 CLI/JSON 契约未定义。
+- **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 是 D0 运行时模块，`tests/` 是其自动检查，`docs/设备操作_第一层接口_实施计划.md` 记录 D0–D4 阶段约定。
+- **项目约束与已知限制**：D0 代码、连接态及用户实际拔线后的 disconnected 查询已完成；重连恢复验证待完成，人工审核待用户决定，D1–D4 未开始。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
 
 ## 二、根目录索引
 
@@ -16,6 +16,9 @@
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
 - docs/：文档目录；当前设备接口讨论入口为 设备操作_第一层接口_实施计划.md，另保留待评审 BOSS 重启计划与系统设计草案；文件索引和维护约束见 docs/AGENTS.md。
+- device/：D0 设备发现、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
+- tests/：D0 标准库 unittest；目录索引见 tests/AGENTS.md。
+- data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
 - skills/、.claude/skills/、.agents/skills/ 当前不存在，按规则不创建；当前也没有 .claude/ 配置目录。
 - 根目录文档关系：README.md 提供项目入口并链接重启计划与系统设计；根目录和 docs/ 下的 CLAUDE.md 分别转引对应 AGENTS.md。两份文档尚不构成获批需求或执行授权。全局规则母本位于上述外部初始化提示词。
@@ -149,5 +152,5 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
-- 仓库未配置安装、运行、构建或测试命令；目前没有应用代码、依赖清单或测试框架。
-- 仓库没有应用安装、运行、构建或测试命令，也未配置自动文档校验脚本；当前没有应用代码、依赖清单或测试框架。
+- 在仓库根目录运行自动检查：`python -m unittest discover -s tests -v`。
+- 只读实机检查：`adb version`、`adb devices -l`；绑定状态通过 `AndroidAdbDevice.get_state()` 查询。实机验收需用户实际拔线/重连并明确审核，不由自动检查替代。
