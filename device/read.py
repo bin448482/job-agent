@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from typing import TYPE_CHECKING
 
+from .android_adb import _device_operation
 from .interface import DeviceOperationError, ForegroundApp, ScreenSize
 
 if TYPE_CHECKING:
@@ -25,7 +26,13 @@ _SIZE_LINE = re.compile(r"^\s*(Physical|Override) size:\s*(\d+)\s*x\s*(\d+)\s*$"
 _VIEWPORT = re.compile(r"DisplayViewport\s*\{([^{}]*)\}")
 
 
-def _invalid_output(device: AndroidAdbDevice, operation: str, message: str) -> DeviceOperationError:
+def _invalid_output(
+    device: AndroidAdbDevice,
+    operation: str,
+    message: str,
+    *,
+    effect_may_have_occurred: bool = False,
+) -> DeviceOperationError:
     """构造不包含设备输出正文的结构化解析错误。"""
 
     return DeviceOperationError(
@@ -33,6 +40,7 @@ def _invalid_output(device: AndroidAdbDevice, operation: str, message: str) -> D
         reason="invalid_output",
         trace_id=device.trace.trace_id,
         log_path=device.trace.log_path,
+        effect_may_have_occurred=effect_may_have_occurred,
         message=message,
     )
 
@@ -70,15 +78,17 @@ def get_foreground_app(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> F
     """读取绑定设备可识别的前台包名和 Activity，不暴露原始诊断正文。"""
 
     started_at = time.monotonic()
-    output = device._run_device_command(
-        "get_foreground_app",
-        ["shell", "dumpsys", "activity", "activities"],
-        timeout_s=timeout_s,
-        started_at=started_at,
-        output="text",
-        may_have_side_effects=False,
-    )
-    return _parse_foreground(device, output)
+    with _device_operation(device, "get_foreground_app", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        output = device._run_device_command(
+            "get_foreground_app",
+            ["shell", "dumpsys", "activity", "activities"],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            output="text",
+            may_have_side_effects=False,
+        )
+        return _parse_foreground(device, output)
 
 
 def _parse_wm_size(device: AndroidAdbDevice, output: str) -> tuple[int, int]:
@@ -127,27 +137,30 @@ def get_screen_size(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> Scre
     """返回旋转到当前方向后的主显示器像素尺寸。"""
 
     started_at = time.monotonic()
-    size_output = device._run_device_command(
-        "get_screen_size",
-        ["shell", "wm", "size"],
-        timeout_s=timeout_s,
-        started_at=started_at,
-        output="text",
-        may_have_side_effects=False,
-    )
-    width, height = _parse_wm_size(device, size_output)
-    rotation_output = device._run_device_command(
-        "get_screen_size",
-        ["shell", "dumpsys", "input"],
-        timeout_s=timeout_s,
-        started_at=started_at,
-        output="text",
-        may_have_side_effects=False,
-    )
-    rotation = _parse_rotation(device, rotation_output)
-    if rotation in (1, 3):
-        width, height = height, width
-    return ScreenSize(width=width, height=height)
+    with _device_operation(device, "get_screen_size", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        size_output = device._run_device_command(
+            "get_screen_size",
+            ["shell", "wm", "size"],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            output="text",
+            may_have_side_effects=False,
+        )
+        width, height = _parse_wm_size(device, size_output)
+        rotation_output = device._run_device_command(
+            "get_screen_size",
+            ["shell", "dumpsys", "input"],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            output="text",
+            may_have_side_effects=False,
+        )
+        rotation = _parse_rotation(device, rotation_output)
+        if rotation in (1, 3):
+            width, height = height, width
+        return ScreenSize(width=width, height=height)
 
 
 def _png_data_size(width: int, height: int, bit_depth: int, color_type: int, interlace: int) -> int:
@@ -266,59 +279,70 @@ def dump_ui(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> str:
 
     started_at = time.monotonic()
     remote_path = f"/sdcard/window_dump_{uuid.uuid4().hex}.xml"
-    primary_error: BaseException | None = None
-    try:
-        device._run_device_command(
-            "dump_ui",
-            ["shell", "uiautomator", "dump", remote_path],
-            timeout_s=timeout_s,
-            started_at=started_at,
-            output="text",
-            may_have_side_effects=True,
-        )
-        output = device._run_device_command(
-            "dump_ui",
-            ["exec-out", "cat", remote_path],
-            timeout_s=timeout_s,
-            started_at=started_at,
-            output="text",
-            may_have_side_effects=False,
-        )
-        try:
-            ET.fromstring(output)
-        except ET.ParseError as exc:
-            raise _invalid_output(device, "dump_ui", "ADB returned invalid UI XML") from exc
-        return output
-    except BaseException as exc:
-        primary_error = exc
-        raise
-    finally:
+    with _device_operation(device, "dump_ui", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        primary_error: BaseException | None = None
         try:
             device._run_device_command(
                 "dump_ui",
-                ["shell", "rm", "-f", remote_path],
+                ["shell", "uiautomator", "dump", remote_path],
                 timeout_s=timeout_s,
                 started_at=started_at,
+                parent_operation_id=operation_id,
                 output="text",
                 may_have_side_effects=True,
             )
-        except Exception:
-            if primary_error is None:
-                raise
-            primary_error.add_note("UI dump temporary-file cleanup also failed")
+            output = device._run_device_command(
+                "dump_ui",
+                ["exec-out", "cat", remote_path],
+                timeout_s=timeout_s,
+                started_at=started_at,
+                parent_operation_id=operation_id,
+                output="text",
+                may_have_side_effects=False,
+            )
+            try:
+                ET.fromstring(output)
+            except ET.ParseError as exc:
+                raise _invalid_output(
+                    device,
+                    "dump_ui",
+                    "ADB returned invalid UI XML",
+                    effect_may_have_occurred=True,
+                ) from exc
+            return output
+        except BaseException as exc:
+            primary_error = exc
+            raise
+        finally:
+            try:
+                device._run_device_command(
+                    "dump_ui",
+                    ["shell", "rm", "-f", remote_path],
+                    timeout_s=timeout_s,
+                    started_at=started_at,
+                    parent_operation_id=operation_id,
+                    output="text",
+                    may_have_side_effects=True,
+                )
+            except Exception:
+                if primary_error is None:
+                    raise
+                primary_error.add_note("UI dump temporary-file cleanup also failed")
 
 
 def screenshot(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> bytes:
     """读取并返回绑定设备当前画面的原始 PNG 字节。"""
 
     started_at = time.monotonic()
-    output = device._run_device_command(
-        "screenshot",
-        ["exec-out", "screencap", "-p"],
-        timeout_s=timeout_s,
-        started_at=started_at,
-        output="bytes",
-        may_have_side_effects=False,
-    )
-    _validate_png(device, output)
-    return output
+    with _device_operation(device, "screenshot", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        output = device._run_device_command(
+            "screenshot",
+            ["exec-out", "screencap", "-p"],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            output="bytes",
+            may_have_side_effects=False,
+        )
+        _validate_png(device, output)
+        return output

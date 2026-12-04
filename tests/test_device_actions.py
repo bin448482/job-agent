@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import tempfile
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
-from device import DeviceKey, DeviceOperationError
+from device import AdbConfig, AndroidAdbDevice, DeviceKey, DeviceOperationError, TraceContext
 from device.actions import launch_app, press_key, swipe, tap
 
 
@@ -17,6 +21,11 @@ class DeviceActionsTests(unittest.TestCase):
 
         self.device = Mock()
         self.device._run_device_command.return_value = "Events injected: 1\n"
+        self.trace_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.trace_directory.cleanup)
+        self.trace = TraceContext.create("actions_test", log_dir=self.trace_directory.name)
+        self.device.trace = self.trace
+        self.device.device_alias = "device-test"
 
     def test_tap_forwards_coordinates_and_side_effect_contract(self) -> None:
         """点击应使用参数数组、总超时和副作用标记。"""
@@ -72,6 +81,52 @@ class DeviceActionsTests(unittest.TestCase):
             launch_app(self.device, "com.example.missing")
         self.assertEqual(raised.exception.reason, "target_missing")
         self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(raised.exception.operation, "launch_app")
+        self.assertIsNotNone(raised.exception.operation_id)
+
+        actual_trace = TraceContext.create("launch_trace", log_dir=self.trace_directory.name)
+        actual_device = AndroidAdbDevice("selected", config=AdbConfig("adb-custom"), trace=actual_trace)
+        with patch(
+            "device.android_adb.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                ["adb"], 0, "No activities found to run, monkey aborted.\n", ""
+            ),
+        ) as run:
+            with self.assertRaises(DeviceOperationError) as integrated_error:
+                actual_device.launch_app("com.example.missing")
+
+        self.assertTrue(integrated_error.exception.effect_may_have_occurred)
+        self.assertIsNotNone(integrated_error.exception.operation_id)
+        records = [
+            json.loads(line)
+            for line in Path(actual_trace.log_path).read_text(encoding="utf-8").splitlines()
+        ]
+        public_events = [
+            record for record in records
+            if record["operation_id"] == integrated_error.exception.operation_id
+        ]
+        self.assertEqual([record["event"] for record in public_events], ["start", "end"])
+        self.assertEqual(public_events[-1]["status"], "failed")
+        self.assertTrue(public_events[-1]["result_summary"]["effect_may_have_occurred"])
+        helper_ids = {
+            record["operation_id"] for record in records
+            if record["operation"] == "launch_app"
+            and record["parent_operation_id"] == integrated_error.exception.operation_id
+            and record["event"] == "start"
+        }
+        adb_result = next(
+            record for record in records
+            if record["operation"] == "adb_command"
+            and record["parent_operation_id"] in helper_ids
+            and record["event"] == "end"
+        )
+        self.assertEqual(adb_result["status"], "ok")
+        self.assertNotIn(
+            "No activities found",
+            Path(actual_trace.log_path).read_text(encoding="utf-8"),
+        )
+        self.assertNotIn("No activities found", str(integrated_error.exception))
+        self.assertEqual(run.call_count, 1)
 
     def test_invalid_inputs_are_rejected_before_dispatch(self) -> None:
         """bool、负数、零持续时间、非法包名和未定义按键不得触发设备命令。"""

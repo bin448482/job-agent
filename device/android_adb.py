@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
-from typing import Literal, Sequence
+from typing import Iterator, Literal, Sequence
 
 from .interface import (
     AdbConfig,
@@ -54,6 +55,56 @@ def _safe_error_summary(returncode: int) -> str:
     """用退出码概括 ADB 失败，避免 stderr 泄露设备标识或其他正文。"""
 
     return f"ADB command failed with exit code {returncode}"
+
+
+@contextmanager
+def _device_operation(
+    device: AndroidAdbDevice,
+    operation: str,
+    *,
+    timeout_s: float,
+    started_at: float,
+) -> Iterator[str]:
+    """记录公共设备调用结果，并将派发错误映射到本次调用 ID。"""
+
+    trace = device.trace
+    operation_id = trace.new_operation_id()
+    trace.record(
+        operation_id=operation_id,
+        operation=operation,
+        event="start",
+        device_alias=device.device_alias,
+        parameters={"timeout_s": timeout_s},
+    )
+    try:
+        yield operation_id
+    except DeviceError as error:
+        error.operation = operation
+        error.operation_id = operation_id
+        error.trace_id = trace.trace_id
+        error.log_path = trace.log_path
+        trace.record(
+            level="ERROR",
+            operation_id=operation_id,
+            operation=operation,
+            event="end",
+            device_alias=device.device_alias,
+            status="timeout" if isinstance(error, DeviceTimeoutError) else "failed",
+            duration_ms=int((time.monotonic() - started_at) * 1000),
+            result_summary={"effect_may_have_occurred": error.effect_may_have_occurred},
+            error_type=type(error).__name__,
+            error_summary=str(error),
+        )
+        raise
+    else:
+        trace.record(
+            operation_id=operation_id,
+            operation=operation,
+            event="end",
+            device_alias=device.device_alias,
+            status="ok",
+            duration_ms=int((time.monotonic() - started_at) * 1000),
+        )
 
 
 def _run_adb(
@@ -350,6 +401,7 @@ class AndroidAdbDevice:
         *,
         timeout_s: float,
         started_at: float | None = None,
+        parent_operation_id: str | None = None,
         minimum_runtime_s: float = 0.0,
         output: Literal["text", "bytes"] = "text",
         may_have_side_effects: bool = False,
@@ -390,6 +442,7 @@ class AndroidAdbDevice:
         remaining_timeout_s = timeout_s - (started - budget_started_at)
         self.trace.record(
             operation_id=operation_id,
+            parent_operation_id=parent_operation_id,
             operation=operation,
             event="start",
             device_alias=self.device_alias,
@@ -414,6 +467,7 @@ class AndroidAdbDevice:
             self.trace.record(
                 level="ERROR",
                 operation_id=operation_id,
+                parent_operation_id=parent_operation_id,
                 operation=operation,
                 event="end",
                 device_alias=self.device_alias,
@@ -442,6 +496,7 @@ class AndroidAdbDevice:
             self.trace.record(
                 level="ERROR",
                 operation_id=operation_id,
+                parent_operation_id=parent_operation_id,
                 operation=operation,
                 event="end",
                 device_alias=self.device_alias,
@@ -455,6 +510,7 @@ class AndroidAdbDevice:
 
         self.trace.record(
             operation_id=operation_id,
+            parent_operation_id=parent_operation_id,
             operation=operation,
             event="end",
             device_alias=self.device_alias,

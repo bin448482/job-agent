@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import struct
 import subprocess
 import tempfile
@@ -57,6 +58,37 @@ class DeviceReadTests(unittest.TestCase):
 
         self.directory.cleanup()
 
+    def assert_failed_public_trace(self, error: DeviceOperationError, operation: str) -> None:
+        """确认公共解析失败拥有失败事件，且底层 ADB 成功状态单独保留。"""
+
+        self.assertEqual(error.operation, operation)
+        self.assertIsNotNone(error.operation_id)
+        records = [
+            json.loads(line)
+            for line in Path(self.trace.log_path).read_text(encoding="utf-8").splitlines()
+        ]
+        public_events = [
+            record for record in records
+            if record["operation_id"] == error.operation_id and record["operation"] == operation
+        ]
+        self.assertEqual([record["event"] for record in public_events], ["start", "end"])
+        self.assertEqual(public_events[-1]["status"], "failed")
+        command_operation_ids = {
+            record["operation_id"]
+            for record in records
+            if record["operation"] == operation
+            and record["parent_operation_id"] == error.operation_id
+            and record["event"] == "start"
+        }
+        command_results = [
+            record for record in records
+            if record["operation"] == "adb_command"
+            and record["parent_operation_id"] in command_operation_ids
+            and record["event"] == "end"
+        ]
+        self.assertTrue(command_results)
+        self.assertEqual(command_results[0]["status"], "ok")
+
     def test_foreground_activity_parses_resumed_record_and_binds_target(self) -> None:
         """解析常见的 resumed Activity 记录并固定选择绑定 serial。"""
 
@@ -103,6 +135,7 @@ class DeviceReadTests(unittest.TestCase):
                 with self.assertRaises(DeviceOperationError) as raised:
                     self.device.get_foreground_app()
                 self.assertEqual(raised.exception.reason, "invalid_output")
+                self.assert_failed_public_trace(raised.exception, "get_foreground_app")
 
     def test_screen_size_uses_current_rotation_and_one_total_budget(self) -> None:
         """读取物理尺寸和活动视口方向，并向两条命令传入同一预算起点。"""
@@ -148,6 +181,7 @@ class DeviceReadTests(unittest.TestCase):
                     with self.assertRaises(DeviceOperationError) as raised:
                         self.device.get_screen_size()
                 self.assertEqual(raised.exception.reason, "invalid_output")
+                self.assert_failed_public_trace(raised.exception, "get_screen_size")
                 self.assertEqual(run.call_count, 1 if rotation_output is None else 2)
 
     def test_dump_ui_uses_unique_remote_file_cleans_it_and_keeps_page_out_of_trace(self) -> None:
@@ -197,8 +231,11 @@ class DeviceReadTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.reason, "invalid_output")
         self.assertEqual(raised.exception.operation, "dump_ui")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assert_failed_public_trace(raised.exception, "dump_ui")
         self.assertTrue(any("cleanup also failed" in note for note in raised.exception.__notes__))
         self.assertNotIn("private page text", str(raised.exception))
+        self.assertNotIn("private page text", Path(self.trace.log_path).read_text(encoding="utf-8"))
 
     def test_dump_ui_reports_cleanup_failure_after_successful_read(self) -> None:
         """主读取成功但临时文件清理失败时，明确报告清理错误。"""
@@ -241,6 +278,7 @@ class DeviceReadTests(unittest.TestCase):
                     with self.assertRaises(DeviceOperationError) as raised:
                         self.device.screenshot()
                 self.assertEqual(raised.exception.reason, "invalid_output")
+                self.assert_failed_public_trace(raised.exception, "screenshot")
 
     def test_screenshot_accepts_adam7_interlacing(self) -> None:
         """验证截图校验器支持合法的 Adam7 交错 PNG。"""

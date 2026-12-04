@@ -6,7 +6,7 @@ import re
 import time
 from typing import Any
 
-from .android_adb import _validate_timeout
+from .android_adb import _device_operation, _validate_timeout
 from .interface import DeviceKey, DeviceOperationError
 
 
@@ -62,30 +62,32 @@ def launch_app(device: Any, package: str, *, timeout_s: float = 5.0) -> None:
     _validate_package(package)
     _validate_timeout(timeout_s)
     started_at = time.monotonic()
-    output = device._run_device_command(
-        "launch_app",
-        [
-            "shell",
-            "monkey",
-            "-p",
-            package,
-            "-c",
-            "android.intent.category.LAUNCHER",
-            "1",
-        ],
-        timeout_s=timeout_s,
-        started_at=started_at,
-        output="text",
-        may_have_side_effects=True,
-    )
-    if isinstance(output, str):
-        lowered = output.casefold()
-        if any(marker in lowered for marker in _LAUNCH_FAILURE_MARKERS):
-            reason = "target_missing" if any(
-                marker in lowered
-                for marker in ("no activities found", "unable to resolve", "error type 3")
-            ) else "command_failed"
-            raise _launch_error(device, reason)
+    with _device_operation(device, "launch_app", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        output = device._run_device_command(
+            "launch_app",
+            [
+                "shell",
+                "monkey",
+                "-p",
+                package,
+                "-c",
+                "android.intent.category.LAUNCHER",
+                "1",
+            ],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            output="text",
+            may_have_side_effects=True,
+        )
+        if isinstance(output, str):
+            lowered = output.casefold()
+            if any(marker in lowered for marker in _LAUNCH_FAILURE_MARKERS):
+                reason = "target_missing" if any(
+                    marker in lowered
+                    for marker in ("no activities found", "unable to resolve", "error type 3")
+                ) else "command_failed"
+                raise _launch_error(device, reason)
 
 
 def tap(device: Any, x: int, y: int, *, timeout_s: float = 5.0) -> None:
@@ -94,14 +96,17 @@ def tap(device: Any, x: int, y: int, *, timeout_s: float = 5.0) -> None:
     _validate_coordinate(x, "x")
     _validate_coordinate(y, "y")
     _validate_timeout(timeout_s)
-    device._run_device_command(
-        "tap",
-        ["shell", "input", "tap", str(x), str(y)],
-        timeout_s=timeout_s,
-        started_at=time.monotonic(),
-        output="text",
-        may_have_side_effects=True,
-    )
+    started_at = time.monotonic()
+    with _device_operation(device, "tap", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        device._run_device_command(
+            "tap",
+            ["shell", "input", "tap", str(x), str(y)],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            output="text",
+            may_have_side_effects=True,
+        )
 
 
 def swipe(
@@ -120,15 +125,18 @@ def swipe(
         _validate_coordinate(value, name)
     _validate_duration(duration_ms)
     _validate_timeout(timeout_s)
-    device._run_device_command(
-        "swipe",
-        ["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)],
-        timeout_s=timeout_s,
-        started_at=time.monotonic(),
-        minimum_runtime_s=duration_ms / 1000,
-        output="text",
-        may_have_side_effects=True,
-    )
+    started_at = time.monotonic()
+    with _device_operation(device, "swipe", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        device._run_device_command(
+            "swipe",
+            ["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            minimum_runtime_s=duration_ms / 1000,
+            output="text",
+            may_have_side_effects=True,
+        )
 
 
 def press_key(device: Any, key: DeviceKey, *, timeout_s: float = 5.0) -> None:
@@ -137,11 +145,14 @@ def press_key(device: Any, key: DeviceKey, *, timeout_s: float = 5.0) -> None:
     if not isinstance(key, DeviceKey):
         raise ValueError("key must be a supported DeviceKey")
     _validate_timeout(timeout_s)
-    device._run_device_command(
-        "press_key",
-        ["shell", "input", "keyevent", key.value],
-        timeout_s=timeout_s,
-        started_at=time.monotonic(),
-        output="text",
-        may_have_side_effects=True,
-    )
+    started_at = time.monotonic()
+    with _device_operation(device, "press_key", timeout_s=timeout_s, started_at=started_at) as operation_id:
+        device._run_device_command(
+            "press_key",
+            ["shell", "input", "keyevent", key.value],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            output="text",
+            may_have_side_effects=True,
+        )
