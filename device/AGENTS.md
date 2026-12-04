@@ -38,3 +38,5 @@ Windows + USB 单台设备的 D0 连接、断连和原绑定重连已实测且�
 doctor 导出 `Adjustment`、`AdjustmentResult`、`VerificationResult`、`apply_adjustment`、`verify`。`apply_adjustment(adjustment, *, config, trace, failed_operation_id=None)` 关联失败 ID；仅 set_adb_path 具名实现，路径必须是现有可执行文件，失败返回原配置，未知调整返回 needs_user_action。`verify(device, operation, *, timeout_s=5.0)` 使用绑定 AndroidAdbDevice 的 trace，支持五种读取，断开记 failed、无前台记 unverified，所有动作不执行；不重试、不自动选择设备、不重放原动作。
 
 新增、删除或移动本目录文件时同步更新本索引及根目录 `AGENTS.md`；接口、验证命令或限制变化时同步更新本文件。
+
+最新重连现场：原绑定 ready；桌面第二应用、ENTER 组合状态/焦点效果、D4 原设备公共路径及五项只读复验均完成并待最终统一审核。横屏尝试设置未旋转，方向策略已恢复；历史前台冲突未复现未定位。当前讯飞中文模式下 ASCII 不保持原文，D3 中文仍未测，未安装或切换输入法；手机调用停止。先前中断记录为历史状态，详情见设备计划最新节。
