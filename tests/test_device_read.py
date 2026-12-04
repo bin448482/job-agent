@@ -163,12 +163,34 @@ class DeviceReadTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs["timeout_s"] == 3.0 for call in command.call_args_list))
         self.assertEqual(run.call_args_list[1].args[0][1:], ["-s", "serial-for-test", "shell", "dumpsys", "input"])
 
+    def test_screen_size_supports_named_input_viewports(self) -> None:
+        """支持新版命名视口格式，并容忍同一主显示方向在不同区段重复。"""
+
+        rotation_output = (
+            "Viewport INTERNAL: displayId=0, orientation=0, logicalFrame=[0,0][1080,2400]\n"
+            "Viewport EXTERNAL: displayId=1, orientation=1, logicalFrame=[0,0][1920,1080]\n"
+            "Viewport INTERNAL: displayId=0, orientation=0, logicalFrame=[0,0][1080,2400]\n"
+        )
+        responses = [
+            completed_text("Physical size: 1080x2400\n"),
+            completed_text(rotation_output),
+        ]
+        with patch("device.android_adb.subprocess.run", side_effect=responses):
+            size = self.device.get_screen_size()
+
+        self.assertEqual((size.width, size.height), (1080, 2400))
+
     def test_screen_size_rejects_bad_dimensions_or_missing_active_viewport(self) -> None:
         """损坏尺寸和缺少主显示活动方向时不得返回猜测值。"""
 
         scenarios = (
             ("Physical size: 0x2400\n", None),
             ("Physical size: 1080x2400\n", "input service output changed"),
+            (
+                "Physical size: 1080x2400\n",
+                "Viewport INTERNAL: displayId=0, orientation=0\n"
+                "Viewport INTERNAL: displayId=0, orientation=1\n",
+            ),
         )
         for size_output, rotation_output in scenarios:
             with self.subTest(size_output=size_output, rotation_output=rotation_output):

@@ -24,6 +24,7 @@ _FOREGROUND = re.compile(
 )
 _SIZE_LINE = re.compile(r"^\s*(Physical|Override) size:\s*(\d+)\s*x\s*(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 _VIEWPORT = re.compile(r"DisplayViewport\s*\{([^{}]*)\}")
+_NAMED_VIEWPORT = re.compile(r"^\s*Viewport\s+[A-Za-z_]+\s*:\s*(?P<fields>.*)$", re.IGNORECASE | re.MULTILINE)
 
 
 def _invalid_output(
@@ -113,9 +114,9 @@ def _parse_wm_size(device: AndroidAdbDevice, output: str) -> tuple[int, int]:
 
 
 def _parse_rotation(device: AndroidAdbDevice, output: str) -> int:
-    """读取主显示器当前活动输入视口的 Android 旋转值。"""
+    """读取旧版活动 DisplayViewport 或新版命名主视口的旋转值。"""
 
-    active: list[int] = []
+    rotations: set[int] = set()
     for match in _VIEWPORT.finditer(output):
         viewport = match.group(1)
         if not re.search(r"\bvalid\s*=\s*true\b", viewport, re.IGNORECASE):
@@ -127,10 +128,21 @@ def _parse_rotation(device: AndroidAdbDevice, output: str) -> int:
         rotation = re.search(r"\borientation\s*=\s*(\d+)\b", viewport, re.IGNORECASE)
         if rotation is None:
             raise _invalid_output(device, "get_screen_size", "ADB returned malformed display orientation")
-        active.append(int(rotation.group(1)))
-    if len(active) != 1 or active[0] not in (0, 1, 2, 3):
+        rotations.add(int(rotation.group(1)))
+
+    for match in _NAMED_VIEWPORT.finditer(output):
+        fields = match.group("fields")
+        display_id = re.search(r"\bdisplayId\s*=\s*(\d+)\b", fields, re.IGNORECASE)
+        if display_id is None or int(display_id.group(1)) != 0:
+            continue
+        rotation = re.search(r"\borientation\s*=\s*(\d+)\b", fields, re.IGNORECASE)
+        if rotation is None:
+            raise _invalid_output(device, "get_screen_size", "ADB returned malformed display orientation")
+        rotations.add(int(rotation.group(1)))
+
+    if len(rotations) != 1 or next(iter(rotations), -1) not in (0, 1, 2, 3):
         raise _invalid_output(device, "get_screen_size", "ADB returned unsupported display orientation")
-    return active[0]
+    return next(iter(rotations))
 
 
 def get_screen_size(device: AndroidAdbDevice, *, timeout_s: float = 5.0) -> ScreenSize:
