@@ -1,4 +1,4 @@
-"""验证 D0 设备发现、绑定、错误、trace 和 doctor 的可观察契约。"""
+"""验证 D0 设备契约及共享 ADB transport 的绑定、输出和错误语义。"""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def completed(stdout: str = "", stderr: str = "", returncode: int = 0) -> subpro
 
 
 class DeviceD0Tests(unittest.TestCase):
-    """覆盖 D0 的状态映射、选择、错误和日志边界。"""
+    """覆盖 D0 状态映射及共用 transport 的选择、错误和日志边界。"""
 
     def trace(self) -> tuple[TraceContext, tempfile.TemporaryDirectory[str]]:
         """创建临时日志上下文，避免测试写入项目 data。"""
@@ -131,6 +131,106 @@ class DeviceD0Tests(unittest.TestCase):
             AndroidAdbDevice("serial").get_state(timeout_s=True)
         with self.assertRaises(ValueError):
             AndroidAdbDevice("serial").get_state(timeout_s=math.nan)
+
+    def test_shared_transport_binds_target_and_preserves_binary_output(self) -> None:
+        """共享传输应固定 serial、按需返回 bytes 并记录父子 trace。"""
+
+        trace, directory = self.trace()
+        self.addCleanup(directory.cleanup)
+        output = b"\x89PNG\r\n\x1a\n"
+        with patch(
+            "device.android_adb.subprocess.run",
+            return_value=subprocess.CompletedProcess(["adb"], 0, output, b""),
+        ) as run:
+            device = AndroidAdbDevice("selected", config=AdbConfig("adb-custom"), trace=trace)
+            result = device._run_device_command(
+                "screenshot", ["exec-out", "screencap", "-p"], timeout_s=2.0, output="bytes"
+            )
+
+        self.assertEqual(result, output)
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], ["adb-custom", "-s", "selected", "exec-out", "screencap", "-p"])
+        self.assertFalse(kwargs["text"])
+        records = [json.loads(line) for line in Path(trace.log_path).read_text(encoding="utf-8").splitlines()]
+        parent = next(record for record in records if record["operation"] == "screenshot" and record["event"] == "start")
+        self.assertTrue(any(record["parent_operation_id"] == parent["operation_id"] for record in records if record["operation"] == "adb_command"))
+
+    def test_shared_transport_returns_text_for_text_output(self) -> None:
+        """文本 transport 以 str 返回 stdout，并启用 subprocess 文本解码。"""
+
+        trace, directory = self.trace()
+        self.addCleanup(directory.cleanup)
+        with patch("device.android_adb.subprocess.run", return_value=completed("screen size: 1080x2400\n")) as run:
+            device = AndroidAdbDevice("selected", trace=trace)
+            result = device._run_device_command("get_screen_size", ["shell", "wm", "size"], timeout_s=2.0)
+
+        self.assertEqual(result, "screen size: 1080x2400\n")
+        self.assertIsInstance(result, str)
+        self.assertTrue(run.call_args.kwargs["text"])
+
+    def test_shared_transport_marks_dispatched_side_effect_timeout_uncertain(self) -> None:
+        """派发后的副作用超时应标记可能已发生，且错误保留调用上下文。"""
+
+        trace, directory = self.trace()
+        self.addCleanup(directory.cleanup)
+        with patch(
+            "device.android_adb.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(["adb"], 0.01),
+        ) as run:
+            device = AndroidAdbDevice("selected", trace=trace)
+            with self.assertRaises(DeviceTimeoutError) as raised:
+                device._run_device_command(
+                    "tap", ["shell", "input", "tap", "1", "2"], timeout_s=0.01, may_have_side_effects=True
+                )
+
+        self.assertEqual(raised.exception.operation, "tap")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        run.assert_called_once()
+        records = [json.loads(line) for line in Path(trace.log_path).read_text(encoding="utf-8").splitlines()]
+        operation_end = next(
+            record for record in records if record["operation"] == "tap" and record["event"] == "end"
+        )
+        self.assertTrue(operation_end["result_summary"]["effect_may_have_occurred"])
+
+    def test_shared_transport_marks_nonzero_side_effect_command_uncertain(self) -> None:
+        """副作用命令已派发但返回非零时也保留效果不确定标记。"""
+
+        trace, directory = self.trace()
+        self.addCleanup(directory.cleanup)
+        with patch(
+            "device.android_adb.subprocess.run",
+            return_value=completed(stderr="failed", returncode=1),
+        ):
+            device = AndroidAdbDevice("selected", trace=trace)
+            with self.assertRaises(DeviceOperationError) as raised:
+                device._run_device_command(
+                    "input_text", ["shell", "input", "text", "hello"], timeout_s=1.0, may_have_side_effects=True
+                )
+
+        self.assertEqual(raised.exception.reason, "command_failed")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+
+    def test_shared_transport_does_not_dispatch_after_total_budget_expires(self) -> None:
+        """共享起点的总预算耗尽后不再派发命令，副作用标记保持 false。"""
+
+        trace, directory = self.trace()
+        self.addCleanup(directory.cleanup)
+        device = AndroidAdbDevice("selected", trace=trace)
+        with (
+            patch("device.android_adb.time.monotonic", return_value=11.0),
+            patch("device.android_adb.subprocess.run") as run,
+        ):
+            with self.assertRaises(DeviceTimeoutError) as raised:
+                device._run_device_command(
+                    "tap",
+                    ["shell", "input", "tap", "1", "2"],
+                    timeout_s=1.0,
+                    started_at=10.0,
+                    may_have_side_effects=True,
+                )
+
+        run.assert_not_called()
+        self.assertFalse(raised.exception.effect_may_have_occurred)
 
 
 if __name__ == "__main__":

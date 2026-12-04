@@ -3,11 +3,11 @@
 ## 一、项目基本信息
 
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
-- **用途与当前范围**：README 将项目定位为跨平台求职投递辅助；当前仅实现设备接口 D0，同一设备的实机连接、断连和重连状态已验证，人工审核待完成，BOSS/猎聘业务尚未实现。
+- **用途与当前范围**：README 将项目定位为跨平台求职投递辅助；设备接口 D0 已完成人工审核，同一设备的实机连接、断连和重连状态已验证；D1-D3 仅准备共享传输/facade 合同，业务能力尚未实现，BOSS/猎聘业务尚未实现。
 - **本仓库自身的技术栈与运行环境**：设备接口使用 Python 标准库，主机侧调用 Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。没有第三方应用依赖或构建工具。
-- **消费方运行环境**：`device/` 提供 D0 配置、发现、绑定状态、结构化错误、trace 和只读 doctor；完整 agent 集成和 CLI/JSON 契约未定义。
-- **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 是 D0 运行时模块，`tests/` 是其自动检查，`docs/设备操作_第一层接口_实施计划.md` 记录 D0–D4 阶段约定。
-- **项目约束与已知限制**：D0 代码及同一绑定目标连接→拔线→重连状态验证已完成；人工审核待用户决定，D1–D4 未开始。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
+- **消费方运行环境**：`device/` 提供 D0 配置、发现、绑定状态、结构化错误、trace、只读 doctor，以及 D1-D3 的 facade/transport 调用合同；完整 agent 集成和 CLI/JSON 契约未定义。
+- **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 包含 D0 运行时代码及 D1-D3 transport/facade 合同，`tests/` 是自动检查，`docs/设备操作_第一层接口_实施计划.md` 记录 D0–D4 阶段约定。
+- **项目约束与已知限制**：D0 代码、同一绑定目标连接→拔线→重连状态验证及人工审核均已完成；D1-D3 业务能力未开始（仅共享 transport/facade 合同已准备），代码可按依赖并行、实机串行且逐阶段人工审核，D4 最后实施。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
 
 ## 二、根目录索引
 
@@ -16,8 +16,8 @@
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
 - docs/：文档目录；当前设备接口讨论入口为 设备操作_第一层接口_实施计划.md，另保留待评审 BOSS 重启计划与系统设计草案；文件索引和维护约束见 docs/AGENTS.md。
-- device/：D0 设备发现、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
-- tests/：D0 标准库 unittest；目录索引见 tests/AGENTS.md。
+- device/：D0 设备发现、绑定状态、结构化错误、JSONL trace、只读 doctor，以及 D1-D3 公共 transport/facade 基线；模块文档见 device/AGENTS.md。
+- tests/：D0 和共享 transport 标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
 - skills/、.claude/skills/、.agents/skills/ 当前不存在，按规则不创建；当前也没有 .claude/ 配置目录。
