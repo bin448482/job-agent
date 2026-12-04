@@ -1,30 +1,85 @@
-# doctor/ 目录指南
+# doctor/ 模块 - 诊断工具集
 
-## 目录职责
+## 一、模块用途
 
-承载诊断工具集，包括 ADB 检查、数据库连接检查、工作流/trace 诊断。为本地开发和生产环境提供系统状态和故障排查功能。
+提供 ADB、数据库、工作流/trace 的诊断工具集。支持独立运行、CLI 本地测试和未来集成。
 
-## 当前结构
+## 二、文件索引
 
-- `adb_check.py`：ADB 诊断模块，提供 ADB 版本检查、设备连接清单、绑定状态验证（D0 doctor 功能）。
-- `database_check.py`：数据库诊断模块，提供连接检查、表结构验证、数据一致性检查。
-- `workflow_check.py`：工作流和 trace 诊断模块，支持 operation_id 追踪、trace 链路诊断、执行日志分析。
-- `__init__.py`：诊断报告类型导出。
-- `AGENTS.md`：本目录职责和文件索引。
-- `CLAUDE.md`：仅转引本文件。
+- `__init__.py`：导出诊断报告类型和主要函数。
+- `adb_check.py`：ADB 版本、连接、设备列表诊断（DiagnosisCheck、DiagnosisReport、diagnose_adb）。
+- `database_check.py`：数据库连接、表结构、关键查询诊断（DatabaseReport、diagnose_database）。
+- `workflow_check.py`：工作流追踪链路诊断（WorkflowReport、diagnose_workflow）。
+- `AGENTS.md`：本目录索引（此文件）。
+- `CLAUDE.md`：指向本 AGENTS.md。
 
-## 入口与接口
+## 三、公开接口
 
-由 `cli/commands/doctor.py` 调用诊断模块；返回诊断报告对象（包含检查项、结果、错误和建议）。暴露 `DiagnosisReport` 和各检查函数。
+### ADB 诊断
 
-## 验证方式
+```python
+from doctor.adb_check import DiagnosisCheck, DiagnosisReport, diagnose_adb
 
-本地测试命令 `python -m cli doctor status`；或通过对应单元测试 `python -m unittest discover -s tests/test_doctor -v`。
+report = diagnose_adb(timeout_s=5.0)
+# report.operation_id: 诊断操作 ID
+# report.checks: 诊断检查结果元组
+# report.timestamp: 执行耗时（秒）
+```
 
-## 已知限制
+### 数据库诊断
 
-诊断功能仅读取系统状态，不修改配置或数据。ADB 诊断依赖本地 Platform-Tools；数据库诊断假设 SQLite 连接可达。
+```python
+from doctor.database_check import DatabaseReport, diagnose_database
 
-## 同步维护要求
+report = diagnose_database(
+    connection_string="sqlite:///test.db",
+    timeout_s=5.0,
+)
+# report.status: "ok", "warning" 或 "failed"
+# report.checks: 诊断检查结果元组
+```
 
-新增、删除、改名或移动本目录文件时同步更新本索引及根目录 `AGENTS.md`；诊断项或返回格式变化时同步更新本文件。
+### 工作流诊断
+
+```python
+from doctor.workflow_check import WorkflowReport, diagnose_workflow
+
+report = diagnose_workflow(
+    operation_id="op-123",
+    trace_log_path="/path/to/trace.jsonl",
+    timeout_s=5.0,
+)
+# report.status: "ok", "incomplete" 或 "not_found"
+# report.chain: 工作流链路检查结果元组
+```
+
+## 四、实现约束与设计
+
+- **独立性**：诊断工具可独立运行，不需要完整的 database 实现。
+- **占位实现**：数据库和工作流诊断当前为占位实现，实际连接需要后续补充。
+- **脱敏输出**：所有诊断报告仅包含脱敏的诊断信息，不暴露敏感数据。
+- **超时保护**：所有诊断函数支持 timeout_s 参数，默认 5 秒。
+
+## 五、测试
+
+单元测试位于 `tests/test_doctor/`，包括：
+- `test_adb_check.py`：ADB 诊断单元测试（10 个测试）
+- `test_database_check.py`：数据库诊断单元测试（8 个测试）
+- `test_workflow_check.py`：工作流诊断单元测试（10 个测试）
+
+运行测试：
+```bash
+python -m unittest discover -s tests/test_doctor -v
+```
+
+## 六、已知限制
+
+- 数据库诊断当前为占位实现，实际连接需依赖数据库模块。
+- 工作流追踪链路检查依赖 trace 日志和工作流决策记录，当前为占位实现。
+- ADB 诊断依赖 adb 命令行工具，需确保 adb 在 PATH 中可用。
+
+## 七、模块维护
+
+- 新增诊断工具时，同步更新 `__init__.py` 导出列表。
+- 修改诊断报告结构时，同步更新相应测试。
+- 保持占位实现的清晰标记，便于后续补充实现。
