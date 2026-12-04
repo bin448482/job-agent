@@ -2,21 +2,20 @@
 
 ## 目录职责
 
-承载第一层设备接口 D0 的标准库实现：ADB 配置、设备发现与显式绑定状态查询、结构化错误、JSONL trace，以及只读 doctor 诊断。
+承载第一层设备接口 D0 的标准库实现：ADB 配置、设备发现与显式绑定状态查询、结构化错误和 JSONL trace。诊断功能已独立到 doctor/ 模块。
 
 ## 当前结构
 
 - `interface.py`：D0 数据类型、`Device` 协议、配置和错误类型。
 - `android_adb.py`：使用参数数组执行 ADB，解析设备清单并按 serial 查询状态。
 - `trace.py`：为每次运行写入被忽略的 `data/logs/` JSONL 追踪日志。
-- `doctor.py`：只读检查 ADB 版本、连接清单和可选绑定目标。
 - `__init__.py`：公共导出。
 - `AGENTS.md`：本目录职责和文件索引。
 - `CLAUDE.md`：仅转引本文件。
 
 ## 入口与接口
 
-从 `device` 导入 `AdbConfig`、`TraceContext`、`list_devices`、`AndroidAdbDevice`、`diagnose` 及 D0 数据类型和错误类。D0 不提供启动应用、UI、截图、输入或通用 ADB 命令逃生接口。
+从 `device` 导入 `AdbConfig`、`TraceContext`、`list_devices`、`AndroidAdbDevice` 及 D0 数据类型和错误类。D0 不提供启动应用、UI、截图、输入或通用 ADB 命令逃生接口。诊断功能由 doctor 模块提供。
 
 ## 验证方式
 
