@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 本机数据与密钥（不进入 Git）
+data/
+.env
+*.local.json
