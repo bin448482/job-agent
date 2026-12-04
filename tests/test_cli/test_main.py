@@ -1,0 +1,136 @@
+"""CLI 主函数和参数解析测试。"""
+
+import sys
+import unittest
+from io import StringIO
+from unittest.mock import MagicMock, patch
+
+from cli.main import _make_parser, main
+
+
+class TestArgumentParser(unittest.TestCase):
+    """命令行参数解析测试。"""
+
+    def setUp(self):
+        self.parser = _make_parser()
+
+    def test_doctor_command_default(self):
+        """测试 doctor 命令默认参数。"""
+        args = self.parser.parse_args(["doctor"])
+        self.assertEqual(args.command, "doctor")
+        self.assertEqual(args.subcommand, "status")
+        self.assertEqual(args.format, "text")
+
+    def test_doctor_command_adb(self):
+        """测试 doctor adb 子命令。"""
+        args = self.parser.parse_args(["doctor", "adb", "--format", "json"])
+        self.assertEqual(args.command, "doctor")
+        self.assertEqual(args.subcommand, "adb")
+        self.assertEqual(args.format, "json")
+
+    def test_doctor_command_database(self):
+        """测试 doctor database 子命令。"""
+        args = self.parser.parse_args(["doctor", "database"])
+        self.assertEqual(args.subcommand, "database")
+
+    def test_doctor_command_workflow(self):
+        """测试 doctor workflow 子命令。"""
+        args = self.parser.parse_args(["doctor", "workflow"])
+        self.assertEqual(args.subcommand, "workflow")
+
+    def test_query_jobs_command(self):
+        """测试 query jobs 子命令。"""
+        args = self.parser.parse_args(["query", "jobs", "--limit", "20"])
+        self.assertEqual(args.command, "query")
+        self.assertEqual(args.subcommand, "jobs")
+        self.assertEqual(args.limit, 20)
+        self.assertFalse(args.pending)
+
+    def test_query_jobs_pending(self):
+        """测试 query jobs --pending 参数。"""
+        args = self.parser.parse_args(["query", "jobs", "--pending", "--platform", "boss"])
+        self.assertTrue(args.pending)
+        self.assertEqual(args.platform, "boss")
+
+    def test_query_conversations_command(self):
+        """测试 query conversations 子命令。"""
+        args = self.parser.parse_args(["query", "conversations"])
+        self.assertEqual(args.subcommand, "conversations")
+
+    def test_workflow_command(self):
+        """测试 workflow 命令。"""
+        args = self.parser.parse_args(["workflow", "my-workflow-123"])
+        self.assertEqual(args.command, "workflow")
+        self.assertEqual(args.workflow_id, "my-workflow-123")
+        self.assertEqual(args.format, "text")
+
+    def test_workflow_command_json_format(self):
+        """测试 workflow 命令 JSON 格式。"""
+        args = self.parser.parse_args(["workflow", "test-wf", "--format", "json"])
+        self.assertEqual(args.format, "json")
+
+
+class TestMainFunction(unittest.TestCase):
+    """主函数行为测试。"""
+
+    def test_no_arguments_shows_help(self):
+        """测试无参数时显示帮助信息。"""
+        with patch("sys.stdout", new_callable=StringIO):
+            result = main([])
+            self.assertEqual(result, 0)
+
+    def test_help_flag(self):
+        """测试 --help 标志。"""
+        with self.assertRaises(SystemExit) as cm:
+            with patch("sys.stdout", new_callable=StringIO):
+                main(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+
+    @patch("cli.main.doctor_command")
+    def test_doctor_handler_called(self, mock_handler):
+        """测试 doctor 命令调用处理器。"""
+        mock_handler.return_value = 0
+        result = main(["doctor"])
+        mock_handler.assert_called_once()
+        self.assertEqual(result, 0)
+
+    @patch("cli.main.query_command")
+    def test_query_handler_called(self, mock_handler):
+        """测试 query 命令调用处理器。"""
+        mock_handler.return_value = 0
+        result = main(["query", "jobs"])
+        mock_handler.assert_called_once()
+        self.assertEqual(result, 0)
+
+    @patch("cli.main.workflow_command")
+    def test_workflow_handler_called(self, mock_handler):
+        """测试 workflow 命令调用处理器。"""
+        mock_handler.return_value = 0
+        result = main(["workflow", "test-wf"])
+        mock_handler.assert_called_once()
+        self.assertEqual(result, 0)
+
+    @patch("cli.main.doctor_command")
+    def test_handler_error_exit_code(self, mock_handler):
+        """测试处理器返回错误代码。"""
+        mock_handler.return_value = 1
+        result = main(["doctor"])
+        self.assertEqual(result, 1)
+
+    def test_keyboard_interrupt_handling(self):
+        """测试键盘中断处理。"""
+        with patch("cli.main.doctor_command", side_effect=KeyboardInterrupt):
+            with patch("sys.stderr", new_callable=StringIO):
+                result = main(["doctor"])
+                self.assertEqual(result, 130)
+
+    def test_exception_handling(self):
+        """测试异常处理。"""
+        with patch("cli.main.doctor_command", side_effect=RuntimeError("test error")):
+            with patch("sys.stderr", new_callable=StringIO):
+                result = main(["doctor"])
+                self.assertEqual(result, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
