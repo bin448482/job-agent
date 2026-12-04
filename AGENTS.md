@@ -3,7 +3,7 @@
 ## 一、项目基本信息
 
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
-- **用途与当前范围**：跨平台求职投递辅助；D0–D3设备接口已实现，D0–D2既有人工验收通过，D3/D4实测及新增结果待最终统一审核。BOSS B0导航已完成离线实现和检查，尚未实机验证；B1–B4未实现。
+- **用途与当前范围**：跨平台求职投递辅助；D0–D3设备接口已实现，D0–D2既有人工验收通过，D3/D4实测及新增结果待最终统一审核。BOSS B0导航、B1职位读取、B3会话读取已完成离线实现和检查，均未由本次集成实机验证；B2沟通发送和B4清理未实现。
 - **本仓库自身的技术栈与运行环境**：设备接口使用 Python 标准库，主机侧调用 Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。没有第三方应用依赖或构建工具。
 - **消费方运行环境**：`device/` 提供 D0–D3 接口、结构化错误、trace 和只读 doctor；`boss/` 提供 B0 页面导航；完整 agent/CLI 契约未定义。
 - **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 是设备运行时模块，`boss/` 是 BOSS动作模块，`tests/` 是标准库自动检查；实施状态见 `docs/`。
@@ -16,10 +16,10 @@
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
 - docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md；文件索引和维护约束见 docs/AGENTS.md。
-- docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS动作与可组合工作流设计；B0导航已实现待实机验证，B1–B4待后续。
+- docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS动作与可组合工作流设计；B0导航、B1职位读取、B3会话读取已离线实现待实机验证，B2发送与B4清理待后续。
 - device/：D0–D3设备接口、绑定状态、结构化错误、JSONL trace与只读doctor；模块文档见 device/AGENTS.md。
-- boss/：B0页面状态、结构化错误、导航 facade 与页面识别 helper；模块文档见 boss/AGENTS.md。
-- tests/：设备接口与 B0 导航的标准库 unittest；目录索引见 tests/AGENTS.md。
+- boss/：B0导航、B1职位读取、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 boss/AGENTS.md。
+- tests/：设备接口与 B0/B1/B3 的标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
 - skills/、.claude/skills/、.agents/skills/ 当前不存在，按规则不创建；当前也没有 .claude/ 配置目录。

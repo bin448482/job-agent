@@ -1,9 +1,10 @@
-"""定义 BOSS 导航动作共享的页面、目标和结构化错误类型。"""
+"""定义 BOSS 导航、职位与会话动作共享的页面、列表和错误合同。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Generic, TypeVar
 
 
 class PageKind(str, Enum):
@@ -43,6 +44,31 @@ class PageState:
     activity: str | None = None
     markers: tuple[str, ...] = ()
     source: JobsSource | None = None
+
+
+_Item = TypeVar("_Item")
+
+
+@dataclass(frozen=True)
+class ListPage(Generic[_Item]):
+    """描述职位或会话列表当前视口，不声称取得全量数据。"""
+
+    items: tuple[_Item, ...]
+    status: str | None = None
+    source: JobsSource | None = None
+    viewport_id: str | None = None
+    scope: str = "current_viewport"
+    changed: bool | None = None
+    overlap_refs: tuple[object, ...] = ()
+    overlap_complete: bool | None = None
+    top_reached: bool | None = None
+    bottom_reached: bool | None = None
+    status_evidence: tuple[str, ...] = ()
+    viewport: str | None = None
+    top_evidence: str | None = None
+    bottom_evidence: str | None = None
+    filter_mode: str | None = None
+    page: PageState | None = None
 
 
 class BossActionError(Exception):

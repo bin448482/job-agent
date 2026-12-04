@@ -1,4 +1,4 @@
-"""提供绑定第一层设备接口的 BOSS 导航动作入口和统一 trace。"""
+"""提供绑定第一层设备接口的 BOSS 导航、职位和会话动作入口及统一 trace。"""
 
 from __future__ import annotations
 
@@ -10,15 +10,17 @@ from typing import TypeVar
 from device.android_adb import AndroidAdbDevice
 from device.interface import DeviceError
 
-from . import navigation
-from .types import BossActionError, JobsSource, NavigationTarget, PageState
+from . import jobs, messages, navigation
+from .jobs import JobDetail, JobRef, JobSummary
+from .messages import ConversationFilterMode, ConversationRef, ConversationSummary, ConversationView
+from .types import BossActionError, JobsSource, ListPage, NavigationTarget, PageState
 
 
 _Result = TypeVar("_Result")
 
 
 class BossActions:
-    """以同一个设备绑定和 trace 提供 BOSS 页面导航。"""
+    """以同一个设备绑定、动作预算和 trace 提供 BOSS 业务动作。"""
 
     def __init__(self, device: AndroidAdbDevice) -> None:
         """绑定实现 D1/D2 方法及 trace 的设备 facade。"""
@@ -32,7 +34,7 @@ class BossActions:
         callback: Callable[[float, str], _Result],
         parameters: dict[str, str] | None = None,
     ) -> _Result:
-        """为一次导航分配 operation ID、总预算与结果 trace。"""
+        """为一次业务动作分配 operation ID、总预算与结果 trace。"""
 
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
             raise ValueError("timeout_s must be a positive number")
@@ -106,7 +108,9 @@ class BossActions:
                 error_summary="action_failed",
             )
             raise
-        page = result if isinstance(result, PageState) else None
+        page = result if isinstance(result, PageState) else getattr(result, "page", None)
+        if not isinstance(page, PageState):
+            page = None
         trace.record(
             operation_id=operation_id,
             operation=operation,
@@ -185,4 +189,122 @@ class BossActions:
                 self, normalized_target, deadline=deadline, operation_id=operation_id
             ),
             parameters={"target": normalized_target.value},
+        )
+
+    def read_job_list(self, *, timeout_s: float) -> ListPage[JobSummary]:
+        """读取推荐职位列表的当前视口并返回采集范围证据。"""
+
+        return self._run_action(
+            "read_job_list",
+            timeout_s,
+            lambda deadline, operation_id: jobs.read_job_list(
+                self, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def scroll_jobs(self, direction: str, *, timeout_s: float) -> ListPage[JobSummary]:
+        """按内容方向滚动职位列表一次并读取新视口。"""
+
+        return self._run_action(
+            "scroll_jobs",
+            timeout_s,
+            lambda deadline, operation_id: jobs.scroll_jobs(
+                self, direction, deadline=deadline, operation_id=operation_id
+            ),
+            parameters={"direction": direction},
+        )
+
+    def open_job(self, ref: JobRef, *, timeout_s: float) -> JobDetail:
+        """按最新职位身份重新定位并读取该职位的有限详情视口。"""
+
+        return self._run_action(
+            "open_job",
+            timeout_s,
+            lambda deadline, operation_id: jobs.open_job(
+                self, ref, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def read_job_detail(self, *, timeout_s: float) -> JobDetail:
+        """读取当前职位详情页，并保留 partial 采集范围。"""
+
+        return self._run_action(
+            "read_job_detail",
+            timeout_s,
+            lambda deadline, operation_id: jobs.read_job_detail(
+                self, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def set_conversation_filter(
+        self, mode: ConversationFilterMode | str, *, timeout_s: float
+    ) -> ListPage[ConversationSummary]:
+        """选择会话列表筛选并读取界面实际选中的模式。"""
+
+        return self._run_action(
+            "set_conversation_filter",
+            timeout_s,
+            lambda deadline, operation_id: messages.set_conversation_filter(
+                self, mode, deadline=deadline, operation_id=operation_id
+            ),
+            parameters={"mode": str(mode.value if isinstance(mode, ConversationFilterMode) else mode)},
+        )
+
+    def read_conversation_list(self, *, timeout_s: float) -> ListPage[ConversationSummary]:
+        """读取当前会话列表视口、未读证据和系统通知分类。"""
+
+        return self._run_action(
+            "read_conversation_list",
+            timeout_s,
+            lambda deadline, operation_id: messages.read_conversation_list(
+                self, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def scroll_conversations(
+        self, direction: str, *, timeout_s: float
+    ) -> ListPage[ConversationSummary]:
+        """按内容方向滚动会话列表一次并读取新视口。"""
+
+        return self._run_action(
+            "scroll_conversations",
+            timeout_s,
+            lambda deadline, operation_id: messages.scroll_conversations(
+                self, direction, deadline=deadline, operation_id=operation_id
+            ),
+            parameters={"direction": direction},
+        )
+
+    def open_conversation(self, ref: ConversationRef | str, *, timeout_s: float) -> ConversationView:
+        """按当前会话列表中的可复核身份打开 HR 会话。"""
+
+        return self._run_action(
+            "open_conversation",
+            timeout_s,
+            lambda deadline, operation_id: messages.open_conversation(
+                self, ref, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def read_conversation(self, *, timeout_s: float) -> ConversationView:
+        """读取当前聊天视口，不声称获得完整历史。"""
+
+        return self._run_action(
+            "read_conversation",
+            timeout_s,
+            lambda deadline, operation_id: messages.read_conversation(
+                self, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def scroll_conversation(self, direction: str, *, timeout_s: float) -> ConversationView:
+        """按内容方向滚动当前聊天视口一次并返回消息重叠证据。"""
+
+        return self._run_action(
+            "scroll_conversation",
+            timeout_s,
+            lambda deadline, operation_id: messages.scroll_conversation(
+                self, direction, deadline=deadline, operation_id=operation_id
+            ),
+            parameters={"direction": direction},
         )

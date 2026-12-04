@@ -2,27 +2,39 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from boss import BossActionError
-from boss import messages
-from device.interface import DeviceKey, ForegroundApp, ScreenSize
+from boss import (
+    BossActionError,
+    BossActions,
+    ConversationRef,
+    JobRef,
+    ListPage,
+    PageKind,
+    PageState,
+    jobs,
+    messages,
+)
+from device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from device.trace import TraceContext
 
 
-def _messages_xml(*, selected: str = "全部", duplicate: bool = False) -> str:
+def _messages_xml(*, selected: str = "全部", duplicate: bool = False, hidden_badge: bool = False) -> str:
     """构造含筛选、系统通知和 HR 行的合成消息列表。"""
 
     rows = (
         '<node resource-id="conversation_row" clickable="true" bounds="[0,100][1000,300]" conversation-id="c-1">'
-        '<node text="张三"/><node text="你好，最近怎么样"/><node text="10:20"/>'
-        '<node resource-id="unread_badge" text="2"/></node>'
-        '<node resource-id="conversation_row" clickable="true" bounds="[0,320][1000,520]">'
+        '<node resource-id="contact_name" text="张三"/><node text="你好，最近怎么样"/><node text="10:20"/>'
+        '<node resource-id="unread_badge" text="2"' + (' visible-to-user="false"' if hidden_badge else '') + '/></node>'
+        '<node resource-id="conversation_row" conversation-id="system-1" clickable="true" bounds="[0,320][1000,520]">'
         '<node text="发布了新职位"/><node text="昨天"/></node>'
     )
     if duplicate:
-        rows += '<node resource-id="conversation_row" clickable="true" bounds="[0,540][1000,740]"><node text="张三"/></node>'
+        rows += '<node resource-id="conversation_row" clickable="true" bounds="[0,540][1000,740]"><node resource-id="contact_name" text="张三"/></node>'
     labels = {
         "全部": '<node text="全部" clickable="true" selected="true" bounds="[0,0][100,80]"/>',
         "未读": '<node text="未读" clickable="true" selected="true" bounds="[100,0][200,80]"/>',
@@ -35,13 +47,15 @@ def _messages_xml(*, selected: str = "全部", duplicate: bool = False) -> str:
     return f'<hierarchy><node resource-id="conversation_list" scrollable="true">{filters}{rows}</node></hierarchy>'
 
 
-def _chat_xml(*, older: bool = False) -> str:
+def _chat_xml(*, older: bool = False, conversation_id: str = "c-1", include_header: bool = True) -> str:
     """构造含方向、类型和时间的合成聊天视口。"""
 
     if older:
         body = (
             '<node resource-id="message_item" direction="inbound" bounds="[0,100][900,260]">'
             '<node text="较早的问题"/><node text="昨天"/></node>'
+            '<node resource-id="message_item" direction="inbound" bounds="[0,280][900,440]">'
+            '<node text="你好"/><node text="10:00"/></node>'
         )
     else:
         body = (
@@ -50,8 +64,13 @@ def _chat_xml(*, older: bool = False) -> str:
             '<node resource-id="message_item" direction="outbound" type="card" bounds="[100,300][1000,520]">'
             '<node text="职位卡片"/></node>'
         )
+    header = (
+        f'<node resource-id="chat_header_contact" conversation-id="{conversation_id}" text="张三"/>'
+        if include_header else ""
+    )
     return (
-        '<hierarchy><node text="聊天"/><node resource-id="chat_input" class="android.widget.EditText"/>'
+        f'<hierarchy><node text="聊天"/>' + header +
+        '<node resource-id="chat_input" class="android.widget.EditText"/>'
         '<node text="发送"/>' + body + "</hierarchy>"
     )
 
@@ -67,6 +86,9 @@ class _FakeDevice:
         self.snapshots = snapshots
         self.index = 0
         self.calls: list[tuple[object, ...]] = []
+        self.dump_count = 0
+        self.dump_error_at: int | None = None
+        self.dump_error: DeviceError | None = None
 
     def _xml(self) -> str:
         """返回当前合成 XML。"""
@@ -83,6 +105,9 @@ class _FakeDevice:
         """返回当前快照。"""
 
         self.calls.append(("dump_ui", parent_operation_id))
+        self.dump_count += 1
+        if self.dump_count == self.dump_error_at and self.dump_error is not None:
+            raise self.dump_error
         return self._xml()
 
     def get_screen_size(self, *, timeout_s: float, parent_operation_id: str | None = None) -> ScreenSize:
@@ -164,14 +189,15 @@ class BossMessagesTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b3-scroll", log_dir=log_dir)
-            device = _FakeDevice(trace, [_chat_xml(), _chat_xml(older=True)])
+            device = _FakeDevice(trace, [_chat_xml(older=True), _chat_xml()])
             result = messages.scroll_conversation(
                 _actions(device), "down", deadline=1e12, operation_id="op-4"
             )
 
         self.assertEqual(result.read_scope, "current_viewport")
         self.assertFalse(result.latest_tail_visible is True)
-        self.assertEqual(result.overlap_evidence, ())
+        self.assertEqual(len(result.overlap_evidence), 1)
+        self.assertEqual(len(result.overlap_evidence[0]), 64)
         swipe = next(call for call in device.calls if call[0] == "swipe")
         self.assertGreater(swipe[2], swipe[4])
 
@@ -217,6 +243,191 @@ class BossMessagesTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.reason, "target_ambiguous")
         self.assertNotIn("tap", [call[0] for call in device.calls])
+
+    def test_shared_list_type_and_all_b1_b3_facade_methods(self) -> None:
+        """所有职位与会话动作复用唯一 ListPage 并经统一 action trace 派发。"""
+
+        self.assertIs(jobs.ListPage, messages.ListPage)
+        self.assertIs(jobs.ListPage, ListPage)
+        expected_page = PageState(PageKind.MESSAGES)
+        result = ListPage((), page=expected_page)
+        methods = (
+            (jobs, "read_job_list", lambda actions: actions.read_job_list(timeout_s=2.0)),
+            (jobs, "scroll_jobs", lambda actions: actions.scroll_jobs("down", timeout_s=2.0)),
+            (jobs, "open_job", lambda actions: actions.open_job(JobRef(title="职位", company="公司"), timeout_s=2.0)),
+            (jobs, "read_job_detail", lambda actions: actions.read_job_detail(timeout_s=2.0)),
+            (messages, "set_conversation_filter", lambda actions: actions.set_conversation_filter("unread", timeout_s=2.0)),
+            (messages, "read_conversation_list", lambda actions: actions.read_conversation_list(timeout_s=2.0)),
+            (messages, "scroll_conversations", lambda actions: actions.scroll_conversations("down", timeout_s=2.0)),
+            (messages, "open_conversation", lambda actions: actions.open_conversation(ConversationRef(stable_id="id-1"), timeout_s=2.0)),
+            (messages, "read_conversation", lambda actions: actions.read_conversation(timeout_s=2.0)),
+            (messages, "scroll_conversation", lambda actions: actions.scroll_conversation("down", timeout_s=2.0)),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b1-b3-facade", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            actions = BossActions(device)
+            called: list[tuple[str, str]] = []
+            patches = []
+            for module, name, _ in methods:
+                def invoke(owner, *args, deadline, operation_id, _name=name):
+                    """记录薄 facade 传递的绑定对象、总截止时间和操作 ID。"""
+
+                    self.assertIs(owner, actions)
+                    self.assertGreater(deadline, 0)
+                    called.append((_name, operation_id))
+                    return result
+
+                patches.append(patch.object(module, name, side_effect=invoke))
+            for patcher in patches:
+                patcher.start()
+            try:
+                for _, _, call in methods:
+                    self.assertIs(call(actions), result)
+            finally:
+                for patcher in reversed(patches):
+                    patcher.stop()
+            records = [json.loads(line) for line in Path(trace.log_path).read_text(encoding="utf-8").splitlines()]
+
+        self.assertEqual([operation_id for _, operation_id in called], [f"op-{i}" for i in range(1, 11)])
+        self.assertEqual(
+            [row["operation"] for row in records if row["event"] == "start"],
+            [f"boss.{name}" for _, name, _ in methods],
+        )
+        self.assertEqual(
+            [row["result_summary"]["page_kind"] for row in records if row["event"] == "end"],
+            [PageKind.MESSAGES.value] * len(methods),
+        )
+
+    def test_message_body_does_not_infer_direction_or_media_type(self) -> None:
+        """正文里的方向、系统和图片字样不覆盖结构证据，嵌套文本不复制消息。"""
+
+        xml = (
+            '<hierarchy><node text="聊天"/><node class="android.widget.EditText"/>'
+            '<node text="发送"/><node resource-id="message_item">'
+            '<node resource-id="message_text" class="android.widget.TextView" '
+            'text="我方说 system 图片 latest bottom_visible 只是正文"/></node></hierarchy>'
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-body-labels", log_dir=log_dir)
+            view = BossActions(_FakeDevice(trace, [xml])).read_conversation(timeout_s=2.0)
+            records = Path(trace.log_path).read_text(encoding="utf-8")
+
+        self.assertEqual(len(view.messages), 1)
+        self.assertEqual(view.messages[0].direction, messages.MessageDirection.UNKNOWN)
+        self.assertEqual(view.messages[0].type, messages.MessageType.TEXT)
+        self.assertEqual(len(view.context_ref or ""), 64)
+        self.assertIsNone(view.latest_tail_visible)
+        self.assertNotIn("我方说 system 图片 latest bottom_visible 只是正文", records)
+
+    def test_filter_state_and_hidden_badge_keep_unknown_evidence(self) -> None:
+        """checkable 不等于 selected，隐藏角标不能被当作未读或已读证据。"""
+
+        checkable_xml = _messages_xml(hidden_badge=True).replace(
+            ' selected="true"', ' checkable="true"'
+        ).replace('text="全部"', 'text="全部" content-desc="unselected"')
+        cases = (
+            (checkable_xml, None, None),
+            (_messages_xml(selected="未读", hidden_badge=True), messages.ConversationFilterMode.UNREAD, None),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (xml, expected_filter, expected_unread) in enumerate(cases):
+                with self.subTest(index=index):
+                    trace = TraceContext.create(f"b3-unknown-evidence-{index}", log_dir=log_dir)
+                    result = BossActions(_FakeDevice(trace, [xml])).read_conversation_list(timeout_s=2.0)
+                    self.assertEqual(result.filter_mode, expected_filter)
+                    self.assertEqual(result.items[0].unread, expected_unread)
+                    self.assertNotEqual(result.items[0].preview, "2")
+
+    def test_reference_identity_overrides_stale_locator_and_system_rows_are_not_opened(self) -> None:
+        """会话重定位依赖身份字段，旧坐标不能改指他人，系统通知不按 HR 打开。"""
+
+        cases = (
+            (ConversationRef(contact="其他联系人", locator="bounds:0,100,1000,300"), "target_unavailable"),
+            (ConversationRef(stable_id="system-1", locator="row:1"), "unsupported_target_kind"),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (ref, expected_reason) in enumerate(cases):
+                with self.subTest(index=index):
+                    trace = TraceContext.create(f"b3-reference-{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, [_messages_xml()])
+                    with self.assertRaises(BossActionError) as raised:
+                        BossActions(device).open_conversation(ref, timeout_s=2.0)
+                    self.assertEqual(raised.exception.reason, expected_reason)
+                    self.assertNotIn("tap", [call[0] for call in device.calls])
+
+    def test_unclassified_conversation_row_remains_unknown(self) -> None:
+        """只有通用可见文字、没有联系人或系统证据时不冒称 HR。"""
+
+        xml = (
+            '<hierarchy><node text="全部"/><node text="未读"/><node text="已读"/>'
+            '<node resource-id="conversation_row" clickable="true" bounds="[0,100][1000,300]">'
+            '<node text="未知通知"/><node text="有一条更新"/></node></hierarchy>'
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-unclassified-row", log_dir=log_dir)
+            result = BossActions(_FakeDevice(trace, [xml])).read_conversation_list(timeout_s=2.0)
+
+        self.assertEqual(len(result.items), 1)
+        self.assertEqual(result.items[0].kind, messages.ConversationKind.UNKNOWN)
+        self.assertIsNone(result.items[0].ref.contact)
+
+    def test_row_text_does_not_become_list_boundary_evidence(self) -> None:
+        """会话预览里的“没有更多”不代表同时到达列表顶部或底部。"""
+
+        xml = _messages_xml().replace('你好，最近怎么样', '没有更多')
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-row-boundary-text", log_dir=log_dir)
+            result = BossActions(_FakeDevice(trace, [xml])).read_conversation_list(timeout_s=2.0)
+
+        self.assertIsNone(result.top_evidence)
+        self.assertIsNone(result.bottom_evidence)
+
+    def test_open_conversation_checks_chat_header_identity(self) -> None:
+        """页面切到聊天后仍核对显式会话 ID，缺失或不一致不伪称打开成功。"""
+
+        cases = (
+            (_chat_xml(conversation_id="another-id"), "identity_mismatch"),
+            (_chat_xml(include_header=False), "identity_unavailable"),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (chat, expected_reason) in enumerate(cases):
+                with self.subTest(index=index):
+                    trace = TraceContext.create(f"b3-chat-identity-{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, [_messages_xml(), chat])
+                    actions = BossActions(device)
+                    ref = actions.read_conversation_list(timeout_s=2.0).items[0].ref
+                    with self.assertRaises(BossActionError) as raised:
+                        actions.open_conversation(ref, timeout_s=2.0)
+                    self.assertEqual(raised.exception.reason, expected_reason)
+                    self.assertTrue(raised.exception.effect_may_have_occurred)
+                    self.assertEqual(
+                        {call[-1] for call in device.calls if call[0] in {"foreground", "dump_ui", "tap"}},
+                        {"op-1", "op-2"},
+                    )
+
+    def test_post_filter_and_scroll_read_failures_preserve_possible_effect(self) -> None:
+        """筛选点击或列表滚动成功后若复读失败，错误保留可能已发生的效果。"""
+
+        cases = (
+            ("filter", [_messages_xml(), _messages_xml(selected="未读")]),
+            ("scroll", [_messages_xml(), _messages_xml()]),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (action, snapshots) in enumerate(cases):
+                with self.subTest(action=action):
+                    trace = TraceContext.create(f"b3-effect-{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, snapshots)
+                    device.dump_error_at = 2
+                    device.dump_error = DeviceError(operation="dump_ui", reason="command_failed", operation_id="device-op")
+                    actions = BossActions(device)
+                    with self.assertRaises(BossActionError) as raised:
+                        if action == "filter":
+                            actions.set_conversation_filter("unread", timeout_s=2.0)
+                        else:
+                            actions.scroll_conversations("down", timeout_s=2.0)
+                    self.assertTrue(raised.exception.effect_may_have_occurred)
+                    self.assertEqual(raised.exception.device_operation_id, "device-op")
 
 
 if __name__ == "__main__":

@@ -7,14 +7,15 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Generic, TypeVar
+from hashlib import sha256
+from typing import TYPE_CHECKING, Any
 
-from device.interface import DeviceError, DeviceKey
+from device.interface import DeviceError
 
 from . import navigation
-from .types import BossActionError, PageKind, PageState
+from .types import BossActionError, ListPage, PageKind, PageState
 
-if False:  # pragma: no cover - 仅帮助静态类型工具避免循环导入。
+if TYPE_CHECKING:
     from .actions import BossActions
 
 
@@ -88,34 +89,6 @@ class ConversationSummary:
         """返回兼容字段名，语义与 kind 相同。"""
 
         return self.kind
-
-
-T = TypeVar("T")
-
-
-@dataclass(frozen=True)
-class ListPage(Generic[T]):
-    """表示当前视口列表，明确边界证据但不声称已取得全量。"""
-
-    items: tuple[T, ...]
-    viewport: str | None = None
-    top_evidence: str | None = None
-    bottom_evidence: str | None = None
-    changed: bool | None = None
-    filter_mode: ConversationFilterMode | None = None
-    page: PageState | None = None
-
-    @property
-    def top_reached(self) -> bool | None:
-        """返回是否有明确到达列表顶部的证据。"""
-
-        return None if self.top_evidence is None else self.top_evidence == "top_visible"
-
-    @property
-    def bottom_reached(self) -> bool | None:
-        """返回是否有明确到达列表底部的证据。"""
-
-        return None if self.bottom_evidence is None else self.bottom_evidence == "bottom_visible"
 
 
 @dataclass(frozen=True)
@@ -267,6 +240,8 @@ def _all_labels(element: ET.Element) -> tuple[str, ...]:
 
     labels: list[str] = []
     for node in element.iter():
+        if node.attrib.get("visible-to-user", "true").casefold() == "false":
+            continue
         labels.extend(
             value
             for name in ("text", "content-desc", "content_description")
@@ -321,22 +296,35 @@ def _selected_filter(root: ET.Element) -> ConversationFilterMode | None:
     parents = {child: parent for parent in root.iter() for child in parent}
     for mode, labels in _FILTER_LABELS.items():
         for node in root.iter():
+            if node.attrib.get("visible-to-user", "true").casefold() == "false":
+                continue
             node_labels = {
                 node.attrib.get("text", "").strip().casefold(),
                 node.attrib.get("content-desc", "").strip().casefold(),
             }
             if not any(label.casefold() in node_labels for label in labels):
                 continue
-            states: list[str] = []
+            selected = False
             current: ET.Element | None = node
             while current is not None:
-                states.extend(
-                    current.attrib.get(name, "").casefold()
-                    for name in ("selected", "checked", "checkable", "state-description", "content-desc")
+                selected = selected or any(
+                    current.attrib.get(name, "").strip().casefold()
+                    in {"true", "1", "selected", "checked", "已选中", "选中"}
+                    for name in ("selected", "checked")
+                )
+                state_description = current.attrib.get("state-description", "").strip().casefold()
+                accessible_state = current.attrib.get("content-desc", "").strip().casefold()
+                selected = selected or state_description in {"selected", "checked", "已选中", "选中", "当前"}
+                english_states = set(re.findall(r"[a-z]+", accessible_state))
+                selected = selected or any(
+                    marker in accessible_state for marker in ("已选中", "当前选中")
+                )
+                selected = selected or (
+                    bool(english_states & {"selected", "checked"})
+                    and not bool(english_states & {"unselected", "unchecked", "not"})
                 )
                 current = parents.get(current)
-            state = " ".join(states)
-            if any(token in state for token in ("true", "选中", "selected", "checked", "当前")):
+            if selected:
                 return mode
     return None
 
@@ -399,6 +387,31 @@ def _first_time(labels: tuple[str, ...]) -> str | None:
     return next((label for label in labels if _TIME_RE.search(label)), None)
 
 
+def _boundary_evidence(
+    root: ET.Element, rows: tuple[ET.Element, ...]
+) -> tuple[str | None, str | None]:
+    """读取行以外明确显示的列表边界标签，避免把消息正文当作边界。"""
+
+    row_descendants = {node for row in rows for node in row.iter()}
+    labels = tuple(
+        value
+        for node in root.iter()
+        if node not in row_descendants
+        and node.attrib.get("visible-to-user", "true").casefold() != "false"
+        for name in ("text", "content-desc", "content_description")
+        if (value := node.attrib.get(name, "").strip())
+    )
+    folded = tuple(label.casefold() for label in labels)
+    top = "top_visible" if any(
+        "顶部" in label or label in {"top", "top_visible"} for label in folded
+    ) else None
+    bottom = "bottom_visible" if any(
+        "没有更多" in label or "底部" in label or label in {"bottom", "bottom_visible"}
+        for label in folded
+    ) else None
+    return top, bottom
+
+
 def _badge(node: ET.Element) -> tuple[bool | None, int | None]:
     """读取显式未读角标；没有角标证据时返回 unknown。"""
 
@@ -415,6 +428,8 @@ def _badge(node: ET.Element) -> tuple[bool | None, int | None]:
         if value in {"false", "no", "0"}:
             return False, 0
     for child in node.iter():
+        if child.attrib.get("visible-to-user", "true").casefold() == "false":
+            continue
         resource = child.attrib.get("resource-id", "").casefold()
         labels = _all_labels(child)
         marker = " ".join((resource, child.attrib.get("class", ""), child.attrib.get("type", ""), *labels)).casefold()
@@ -424,8 +439,6 @@ def _badge(node: ET.Element) -> tuple[bool | None, int | None]:
         if value is not None:
             count = int(value)
             return count > 0, count
-        if child.attrib.get("visible-to-user", "true").casefold() == "false":
-            return False, 0
         return True, None
     return None, None
 
@@ -435,16 +448,22 @@ def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
 
     labels = _all_labels(row)
     stable_id = _subtree_identity(row)
-    contact = labels[0] if labels else None
+    explicit_contact = _field_by_marker(row, ("contact_name", "boss_name", "recruiter_name"))
     company = _field_by_marker(row, ("company", "公司"))
     job = _field_by_marker(row, ("job", "position", "职位", "岗位"))
+    row_kind = " ".join(
+        row.attrib.get(name, "") for name in ("kind", "category", "conversation-type")
+    ).casefold()
+    contact = explicit_contact or (labels[0] if labels and (company or job or row_kind in {"hr", "recruiter"}) else None)
     timestamp_text = _first_time(labels)
     preview_candidates = [label for label in labels if label != contact and label != timestamp_text]
     preview = preview_candidates[-1] if preview_candidates else None
     marker_text = " ".join(labels).casefold()
-    if any(marker.casefold() in marker_text for marker in _SYSTEM_MARKERS):
+    if row_kind in {"system", "notification"} or any(
+        marker.casefold() in marker_text for marker in _SYSTEM_MARKERS
+    ):
         kind = ConversationKind.SYSTEM
-    elif contact or preview:
+    elif explicit_contact or company or job or row_kind in {"hr", "recruiter"}:
         kind = ConversationKind.HR
     else:
         kind = ConversationKind.UNKNOWN
@@ -474,15 +493,21 @@ def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
 def _mark_ambiguity(items: tuple[ConversationSummary, ...]) -> tuple[ConversationSummary, ...]:
     """标记相同可见身份的重复行，不折叠其出现次数和顺序。"""
 
-    keys: dict[tuple[Any, ...], int] = {}
+    identities: dict[tuple[Any, ...], list[str | None]] = {}
     for item in items:
-        # 稳定 ID 只帮助单行定位；缺少公司/职位证据时，相同联系人文本仍然歧义。
-        key = (item.ref.contact, item.ref.company, item.ref.job)
-        if key != (None, None, None):
-            keys[key] = keys.get(key, 0) + 1
+        # 只有重复行都有不同的显式 ID 时，才用 ID 消解相同可见字段。
+        fields = (item.ref.contact, item.ref.company, item.ref.job)
+        if any(fields):
+            identities.setdefault(fields, []).append(item.ref.stable_id)
+    ambiguous = {
+        fields
+        for fields, stable_ids in identities.items()
+        if len(stable_ids) > 1
+        and (None in stable_ids or len(set(stable_ids)) != len(stable_ids))
+    }
     return tuple(
         replace(item, ref=replace(item.ref, identity_ambiguous=True))
-        if keys.get((item.ref.contact, item.ref.company, item.ref.job), 0) > 1
+        if (item.ref.contact, item.ref.company, item.ref.job) in ambiguous
         else item
         for item in items
     )
@@ -501,17 +526,14 @@ def _list_page(page: PageState, xml: str) -> ListPage[ConversationSummary]:
     viewport = scrollable.attrib.get("resource-id") if scrollable is not None else None
     if viewport is None and scrollable is not None:
         viewport = scrollable.attrib.get("bounds")
-    top_evidence = "top_visible" if any(
-        token in " ".join(_all_labels(node)).casefold() for node in root.iter() for token in ("没有更多", "顶部", "top")
-    ) else None
-    bottom_evidence = "bottom_visible" if any(
-        token in " ".join(_all_labels(node)).casefold() for node in root.iter() for token in ("没有更多", "底部", "bottom")
-    ) else None
+    top_evidence, bottom_evidence = _boundary_evidence(root, rows)
     return ListPage(
         items=items,
         viewport=viewport,
         top_evidence=top_evidence,
         bottom_evidence=bottom_evidence,
+        top_reached=None if top_evidence is None else top_evidence == "top_visible",
+        bottom_reached=None if bottom_evidence is None else bottom_evidence == "bottom_visible",
         filter_mode=_selected_filter(root),
         page=page,
     )
@@ -563,9 +585,15 @@ def set_conversation_filter(
             parent_operation_id=operation_id,
         )
     except DeviceError as error:
-        raise _error(actions, error.reason, operation_id, page, effect=True, device_error=error) from error
-    new_page, new_xml = _read_page(actions, deadline, operation_id)
-    _require_messages(actions, new_page, operation_id)
+        raise _error(actions, error.reason, operation_id, page, device_error=error) from error
+    try:
+        new_page, new_xml = _read_page(actions, deadline, operation_id)
+    except BossActionError as error:
+        error.page = error.page or page
+        error.effect_may_have_occurred = True
+        raise
+    if new_page.kind != PageKind.MESSAGES:
+        raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if new_xml is None:
         raise _error(actions, "filter_not_confirmed", operation_id, new_page, effect=True)
     result = _list_page(new_page, new_xml)
@@ -596,15 +624,8 @@ def _swipe(
 ) -> None:
     """按内容方向滚动：down 浏览下方内容（手势上滑），up 浏览上方内容。"""
 
-    if not isinstance(direction, str):
+    if direction not in {"up", "down"}:
         raise ValueError("direction must be up or down")
-    normalized = direction.strip().casefold()
-    if normalized not in {"up", "down", "forward", "backward"}:
-        raise ValueError("direction must be up or down")
-    if normalized == "forward":
-        normalized = "down"
-    if normalized == "backward":
-        normalized = "up"
     try:
         size = actions.device.get_screen_size(
             timeout_s=_remaining(actions, deadline, operation_id, page),
@@ -614,14 +635,14 @@ def _swipe(
         top = max(1, int(size.height * 0.25))
         bottom = max(top + 1, int(size.height * 0.75))
         # 内容向下/后续：手指上滑；内容向上/较早：手指下滑。
-        y1, y2 = (bottom, top) if normalized == "down" else (top, bottom)
+        y1, y2 = (bottom, top) if direction == "down" else (top, bottom)
         actions.device.swipe(
             x, y1, x, y2, 300,
             timeout_s=_remaining(actions, deadline, operation_id, page),
             parent_operation_id=operation_id,
         )
     except DeviceError as error:
-        raise _error(actions, error.reason, operation_id, page, effect=True, device_error=error) from error
+        raise _error(actions, error.reason, operation_id, page, device_error=error) from error
 
 
 def scroll_conversations(
@@ -633,14 +654,22 @@ def scroll_conversations(
 ) -> ListPage[ConversationSummary]:
     """按内容方向滚动会话列表一次并读取新视口；down 表示浏览下方内容。"""
 
+    if direction not in {"up", "down"}:
+        raise ValueError("direction must be up or down")
     page, before_xml = _read_page(actions, deadline, operation_id)
     _require_messages(actions, page, operation_id)
     if before_xml is None:
         raise _error(actions, "invalid_page", operation_id, page)
     before = _list_page(page, before_xml)
     _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
-    new_page, xml = _read_page(actions, deadline, operation_id)
-    _require_messages(actions, new_page, operation_id)
+    try:
+        new_page, xml = _read_page(actions, deadline, operation_id)
+    except BossActionError as error:
+        error.page = error.page or page
+        error.effect_may_have_occurred = True
+        raise
+    if new_page.kind != PageKind.MESSAGES:
+        raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
     after = _list_page(new_page, xml)
@@ -653,9 +682,7 @@ def _match_ref(summary: ConversationSummary, ref: ConversationRef | str) -> bool
     """按显式 ID 或可复核字段匹配会话，不用哈希或仅下标定位。"""
 
     if isinstance(ref, str):
-        return ref in {summary.ref.stable_id, summary.ref.contact, summary.ref.locator}
-    if ref.locator is not None:
-        return summary.ref.locator == ref.locator
+        return ref in {summary.ref.stable_id, summary.ref.contact}
     if ref.stable_id is not None:
         return summary.ref.stable_id == ref.stable_id
     fields = (ref.contact, ref.company, ref.job)
@@ -664,18 +691,30 @@ def _match_ref(summary: ConversationSummary, ref: ConversationRef | str) -> bool
     return bool(specified) and all(value == actual for value, actual in specified)
 
 
-def _message_direction(node: ET.Element, labels: tuple[str, ...]) -> MessageDirection:
+def _message_direction(node: ET.Element) -> MessageDirection:
     """从显式方向属性、左右样式或发送者标签读取消息方向。"""
 
+    descendants = tuple(node.iter())
+    directions = tuple(child.attrib.get("direction", "").strip().casefold() for child in descendants)
+    senders = tuple(
+        child.attrib.get(name, "").strip().casefold()
+        for child in descendants for name in ("from", "sender")
+    )
     marker = " ".join(
-        [node.attrib.get(name, "") for name in ("direction", "from", "sender", "resource-id", "class")]
-        + list(labels)
+        child.attrib.get(name, "") for child in descendants for name in ("resource-id", "class")
     ).casefold()
-    if any(token in marker for token in ("outbound", "outgoing", "sent", "right", "我方", "我：", "我:")):
+    if any(any(token in value for token in ("outbound", "outgoing", "sent", "我方")) for value in directions) or any(
+        any(token in value for token in ("我方", "我：", "我:", "outbound", "outgoing", "sent"))
+        for value in senders
+    ) or any(token in marker for token in ("outbound", "outgoing", "sent", "right")):
         return MessageDirection.OUTBOUND
-    if any(token in marker for token in ("inbound", "incoming", "received", "left", "对方", "hr")):
+    if any(any(token in value for token in ("inbound", "incoming", "received", "对方")) for value in directions) or any(
+        sender in {"hr", "recruiter", "inbound", "incoming", "received", "对方"} for sender in senders
+    ) or any(token in marker for token in ("inbound", "incoming", "received", "left")):
         return MessageDirection.INBOUND
-    if any(token in marker for token in ("system", "系统")):
+    if any("system" in value or "系统" in value for value in directions) or any(
+        sender in {"system", "系统"} for sender in senders
+    ) or any(token in marker for token in ("system", "系统")):
         return MessageDirection.SYSTEM
     return MessageDirection.UNKNOWN
 
@@ -684,14 +723,21 @@ def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
     """从 UI 资源或内容类型识别文本、卡片、图片和语音消息。"""
 
     marker = " ".join(
-        [node.attrib.get(name, "") for name in ("type", "resource-id", "class", "content-desc")]
-        + list(labels)
+        child.attrib.get(name, "")
+        for child in node.iter() for name in ("type", "resource-id", "class")
     ).casefold()
-    if any(token in marker for token in ("card", "职位卡", "job_card")):
+    accessibility_type = node.attrib.get("content-desc", "").strip().casefold()
+    if accessibility_type in {"card", "job card", "职位卡", "职位卡片"} or any(
+        token in marker for token in ("card", "职位卡", "job_card")
+    ):
         return MessageType.CARD
-    if any(token in marker for token in ("image", "图片", "photo")):
+    if accessibility_type in {"image", "图片", "photo"} or any(
+        token in marker for token in ("image", "图片", "photo")
+    ):
         return MessageType.IMAGE
-    if any(token in marker for token in ("voice", "语音", "audio")):
+    if accessibility_type in {"voice", "语音", "audio"} or any(
+        token in marker for token in ("voice", "语音", "audio")
+    ):
         return MessageType.VOICE
     if labels:
         return MessageType.TEXT
@@ -703,17 +749,41 @@ def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
 
     nodes: list[ET.Element] = []
     for node in root.iter():
+        if node.attrib.get("visible-to-user", "true").casefold() == "false":
+            continue
         marker = " ".join(
-            node.attrib.get(name, "") for name in ("resource-id", "class", "type", "content-desc")
+            node.attrib.get(name, "") for name in ("resource-id", "class", "type")
         ).casefold()
         labels = _all_labels(node)
-        if not labels and not any(token in marker for token in ("message", "bubble", "card", "voice", "image")):
+        if node.attrib.get("scrollable", "").casefold() == "true":
             continue
-        if any(token in marker for token in ("message", "bubble", "chat_item", "card", "voice", "image")):
+        is_message_type = node.attrib.get("type", "").casefold() in {
+            "card", "image", "voice", "audio"
+        } or node.attrib.get("content-desc", "").strip().casefold() in {
+            "card", "job card", "职位卡", "职位卡片", "image", "图片", "photo", "voice", "语音", "audio"
+        }
+        if not labels and not is_message_type and not any(
+            token in marker for token in ("message_item", "msg_item", "bubble", "job_card", "message_card", "voice", "image")
+        ):
+            continue
+        if is_message_type or any(
+            token in marker for token in (
+                "message_item", "msg_item", "chat_item", "bubble", "job_card", "message_card", "voice", "image"
+            )
+        ):
             nodes.append(node)
         elif node.attrib.get("resource-id", "").casefold().endswith(("text", "textview")) and labels:
             nodes.append(node)
-    return tuple(nodes)
+    candidates = set(nodes)
+    parents = {child: parent for parent in root.iter() for child in parent}
+    result: list[ET.Element] = []
+    for node in nodes:
+        parent = parents.get(node)
+        while parent is not None and parent not in candidates:
+            parent = parents.get(parent)
+        if parent is None:
+            result.append(node)
+    return tuple(result)
 
 
 def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> ConversationView:
@@ -727,30 +797,47 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         timestamp = _first_time(labels)
         messages.append(
             Message(
-                message_id=_node_identity(node),
-                direction=_message_direction(node, labels),
+                message_id=_subtree_identity(node),
+                direction=_message_direction(node),
                 type=_message_type(node, labels),
                 content=content,
                 timestamp_text=timestamp,
                 order=order,
-                bounds=_parse_bounds(node.attrib.get("bounds")),
+                bounds=_first_bounds(node),
             )
         )
-    marker = " ".join(label for node in root.iter() for label in _all_labels(node)).casefold()
     latest: bool | None = None
-    if any(token in marker for token in ("最新", "回到底部", "at_bottom", "bottom_visible")):
-        latest = True
-    elif any(token in marker for token in ("还有更早", "加载更多", "older", "top_visible")):
-        latest = False
+    for node in root.iter():
+        explicit = next((
+            node.attrib[name].strip().casefold()
+            for name in ("latest-tail-visible", "latest_tail_visible", "at-bottom", "at_bottom")
+            if name in node.attrib
+        ), None)
+        marker = " ".join(
+            node.attrib.get(name, "") for name in ("resource-id", "class")
+        ).casefold()
+        if explicit in {"true", "1", "yes"} or any(
+            token in marker for token in ("at_bottom", "bottom_visible")
+        ):
+            latest = True
+            break
+        if explicit in {"false", "0", "no"} or any(
+            token in marker for token in ("jump_to_bottom", "scroll_to_bottom", "to_latest")
+        ):
+            latest = False
     missing: list[str] = []
     if not messages:
         missing.append("no_message_nodes_observed")
     if any(message.type == MessageType.UNKNOWN for message in messages):
         missing.append("message_type_unresolved")
-    context_ref = ";".join(
-        f"{message.order}:{message.message_id or 'unidentified'}:{message.direction.value}:{message.type.value}"
+    context_payload = "\n".join(
+        "\x1f".join((
+            str(message.order), message.message_id or "", message.direction.value,
+            message.type.value, message.timestamp_text or "", message.content or "",
+        ))
         for message in messages
     )
+    context_ref = sha256(context_payload.encode("utf-8")).hexdigest() if context_payload else None
     return ConversationView(
         ref=ref,
         messages=tuple(messages),
@@ -760,6 +847,54 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         context_ref=context_ref or None,
         page=page,
     )
+
+
+def _verify_chat_identity(
+    actions: BossActions,
+    xml: str,
+    ref: ConversationRef,
+    page: PageState,
+    operation_id: str,
+) -> None:
+    """用聊天页明确的会话 ID 或联系人字段核对刚打开的目标。"""
+
+    root, _, _ = _tree(xml)
+    header_nodes = tuple(
+        node for node in root.iter()
+        if any(
+            marker in node.attrib.get("resource-id", "").casefold()
+            for marker in ("chat_header", "conversation_header", "conversation_title")
+        )
+    )
+    observed_id = next(
+        (_node_identity(node) for node in header_nodes if _node_identity(node)), None
+    )
+    if ref.stable_id is not None:
+        if observed_id is None:
+            raise _error(actions, "identity_unavailable", operation_id, page, effect=True)
+        if observed_id != ref.stable_id:
+            raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
+        return
+    observed = {
+        "contact": next((
+            value for header in header_nodes
+            if (value := _field_by_marker(header, ("chat_header_contact", "contact_name", "boss_name")))
+        ), None),
+        "company": next((
+            value for header in header_nodes
+            if (value := _field_by_marker(header, ("chat_header_company", "company_name")))
+        ), None),
+        "job": next((
+            value for header in header_nodes
+            if (value := _field_by_marker(header, ("chat_header_job", "job_name", "position_name")))
+        ), None),
+    }
+    expected = {"contact": ref.contact, "company": ref.company, "job": ref.job}
+    comparable = [(name, value, observed[name]) for name, value in expected.items() if value is not None]
+    if not comparable or any(actual is None for _, _, actual in comparable):
+        raise _error(actions, "identity_unavailable", operation_id, page, effect=True)
+    if any(value != actual for _, value, actual in comparable):
+        raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
 
 
 def open_conversation(
@@ -781,9 +916,13 @@ def open_conversation(
     matches = [item for item in listing.items if _match_ref(item, ref)]
     if not matches:
         raise _error(actions, "target_unavailable", operation_id, page)
-    if len(matches) > 1 or matches[0].ref.identity_ambiguous:
+    if len(matches) > 1 or matches[0].ref.identity_ambiguous or (
+        isinstance(ref, ConversationRef) and ref.identity_ambiguous
+    ):
         raise _error(actions, "target_ambiguous", operation_id, page)
     item = matches[0]
+    if item.kind != ConversationKind.HR:
+        raise _error(actions, "unsupported_target_kind", operation_id, page)
     if isinstance(ref, ConversationRef) and ref.stable_id is None and ref.locator is None and not (
         ref.company or ref.job
     ):
@@ -804,7 +943,7 @@ def open_conversation(
             parent_operation_id=operation_id,
         )
     except DeviceError as error:
-        raise _error(actions, error.reason, operation_id, page, effect=True, device_error=error) from error
+        raise _error(actions, error.reason, operation_id, page, device_error=error) from error
     try:
         new_page, new_xml = navigation._read_after_effect(
             actions,
@@ -818,6 +957,7 @@ def open_conversation(
         raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if new_xml is None:
         raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
+    _verify_chat_identity(actions, new_xml, item.ref, new_page, operation_id)
     view = _view_from_xml(new_page, new_xml, item.ref)
     return replace(
         view,
@@ -839,10 +979,13 @@ def read_conversation(
 
 
 def _message_overlap(messages: tuple[Message, ...]) -> tuple[str, ...]:
-    """生成仅用于重叠核对的可读证据，不宣称其为稳定消息 ID。"""
+    """生成不含正文的消息视口重叠指纹，不宣称其为稳定消息 ID。"""
 
     return tuple(
-        f"{message.order}:{message.timestamp_text or ''}:{message.direction.value}:{message.content or ''}"
+        sha256("\x1f".join((
+            message.message_id or "", message.timestamp_text or "",
+            message.direction.value, message.type.value, message.content or "",
+        )).encode("utf-8")).hexdigest()
         for message in messages
     )
 
@@ -856,6 +999,8 @@ def scroll_conversation(
 ) -> ConversationView:
     """按内容方向滚动聊天视口一次；down 浏览后续内容并保留重叠核对依据。"""
 
+    if direction not in {"up", "down"}:
+        raise ValueError("direction must be up or down")
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.CHAT:
         raise _error(actions, "unsupported_page", operation_id, page)
@@ -863,7 +1008,12 @@ def scroll_conversation(
         raise _error(actions, "invalid_page", operation_id, page)
     before = _view_from_xml(page, xml, None)
     _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
-    new_page, new_xml = _read_page(actions, deadline, operation_id)
+    try:
+        new_page, new_xml = _read_page(actions, deadline, operation_id)
+    except BossActionError as error:
+        error.page = error.page or page
+        error.effect_may_have_occurred = True
+        raise
     if new_page.kind != PageKind.CHAT:
         raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if new_xml is None:

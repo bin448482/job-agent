@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal
 from device.interface import DeviceError
 
 from . import navigation
-from .types import BossActionError, JobsSource, PageKind, PageState
+from .types import BossActionError, JobsSource, ListPage, PageKind, PageState
 
 if TYPE_CHECKING:
     from .actions import BossActions
@@ -56,23 +56,6 @@ class JobSummary:
 
 
 @dataclass(frozen=True)
-class ListPage:
-    """描述一次职位列表视口及滚动前后能直接证明的变化。"""
-
-    items: tuple[JobSummary, ...]
-    status: Literal["ready", "loading", "empty", "unclassified"]
-    source: JobsSource | None
-    viewport_id: str
-    scope: str = "current_viewport"
-    changed: bool | None = None
-    overlap_refs: tuple[JobRef, ...] = ()
-    overlap_complete: bool = False
-    top_reached: bool | None = None
-    bottom_reached: bool | None = None
-    status_evidence: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
 class JobDetail:
     """返回详情页已读字段、一次滚动观察及保守的完整度结论。"""
 
@@ -105,7 +88,7 @@ class _Card:
 class _ListSnapshot:
     """保存列表读取结果及仅用于本次视口操作的容器矩形。"""
 
-    page: ListPage
+    page: ListPage[JobSummary]
     state: PageState
     container: tuple[int, int, int, int]
     cards: tuple[_Card, ...]
@@ -426,7 +409,7 @@ def _overlap(before: tuple[JobSummary, ...], after: tuple[JobSummary, ...]) -> t
     return tuple(matches), complete
 
 
-def read_job_list(actions: BossActions, *, deadline: float, operation_id: str) -> ListPage:
+def read_job_list(actions: BossActions, *, deadline: float, operation_id: str) -> ListPage[JobSummary]:
     """读取职位列表当前视口；不声称遍历完成，未知空态返回 unclassified。"""
 
     return _list_snapshot(actions, deadline=deadline, operation_id=operation_id).page
@@ -438,7 +421,7 @@ def scroll_jobs(
     *,
     deadline: float,
     operation_id: str,
-) -> ListPage:
+) -> ListPage[JobSummary]:
     """按内容方向滚动重读；down 浏览后续并手指由下向上滑，up 浏览之前并由上向下滑。"""
 
     if direction not in {"up", "down"}:
