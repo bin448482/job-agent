@@ -7,7 +7,7 @@
 ## 当前结构
 
 - `test_device_d0.py`：D0 与共享 ADB transport 基线的自动检查。
-- `test_device_read.py`：D1 输出解析、公共操作与 ADB 子命令结果区分、UI 临时文件清理及 PNG 字节传输检查。
+- `test_device_read.py`：D1 前台、旧版/命名视口尺寸解析及冲突拒绝、公共操作与 ADB 子命令结果区分、UI 临时文件清理及 PNG 字节传输检查。
 - `test_device_actions.py`：D2 命令参数、副作用语义、启动失败 trace 关联与调用前输入校验。
 - `test_device_text_input.py`：D3 ASCII 输入转义、unsupported 边界与超时检查。
 - `AGENTS.md`：本目录索引。
