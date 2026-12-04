@@ -8,17 +8,20 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from device import (
     AdbConfig,
+    Adjustment,
     AndroidAdbDevice,
     DeviceOperationError,
     DeviceState,
     DeviceTimeoutError,
     TraceContext,
     diagnose,
+    apply_adjustment,
     list_devices,
+    verify,
 )
 
 
@@ -131,6 +134,58 @@ class DeviceD0Tests(unittest.TestCase):
             AndroidAdbDevice("serial").get_state(timeout_s=True)
         with self.assertRaises(ValueError):
             AndroidAdbDevice("serial").get_state(timeout_s=math.nan)
+
+    def test_adjustment_returns_local_config_without_running_or_overwriting(self) -> None:
+        """路径调整只返回新配置；失败保持旧配置并记录关联，绝不执行候选文件。"""
+
+        trace, directory = self.trace()
+        self.addCleanup(directory.cleanup)
+        candidate = Path(directory.name) / "adb.exe"
+        candidate.write_bytes(b"test executable placeholder")
+        old = AdbConfig("old-adb")
+        device = AndroidAdbDevice("selected", config=old, trace=trace)
+        with patch("device.android_adb.subprocess.run") as run, patch("device.doctor.os.access", return_value=True):
+            result = apply_adjustment(Adjustment("set_adb_path", str(candidate)), config=old,
+                                      trace=trace, failed_operation_id="failed-1")
+            self.assertEqual(result.status, "applied")
+            self.assertTrue(result.changed)
+            self.assertEqual(result.config.adb_path, str(candidate.resolve()))
+            self.assertIs(device.config, old)
+            for adjustment, expected in (
+                (Adjustment("set_adb_path", ""), "failed"),
+                (Adjustment("set_adb_path", str(candidate.parent / "missing")), "failed"),
+                (Adjustment("set_adb_path", str(candidate.parent)), "failed"),
+                (Adjustment("unknown", str(candidate)), "needs_user_action"),
+            ):
+                with self.subTest(adjustment=adjustment):
+                    failure = apply_adjustment(adjustment, config=old, trace=trace)
+                    self.assertEqual(failure.status, expected)
+                    self.assertIs(failure.config, old)
+                    self.assertFalse(failure.changed)
+            run.assert_not_called()
+        records = [json.loads(line) for line in Path(trace.log_path).read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(any(r["related_operation_id"] == "failed-1" for r in records))
+
+    def test_verify_checks_results_and_never_replays_actions(self) -> None:
+        """复验区分断开与成功，动作仅未验证，失败和输入正文不泄露。"""
+
+        trace, directory = self.trace()
+        self.addCleanup(directory.cleanup)
+        device = Mock(trace=trace)
+        for state, expected in ((DeviceState.READY, "passed"), (DeviceState.DISCONNECTED, "failed")):
+            with self.subTest(state=state):
+                device.get_state.return_value = state
+                self.assertEqual(verify(device, "get_state").status, expected)
+        device.screenshot.side_effect = DeviceOperationError(operation="screenshot", reason="invalid_output", operation_id="failed-read")
+        self.assertEqual(verify(device, "screenshot").status, "failed")
+        for name in ("launch_app", "tap", "swipe", "press_key", "input_text"):
+            with self.subTest(operation=name):
+                self.assertEqual(verify(device, name).status, "unverified")
+                getattr(device, name).assert_not_called()
+        with self.assertRaises(ValueError):
+            verify(device, "shell arbitrary")
+        records = [json.loads(line) for line in Path(trace.log_path).read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(any(r["related_operation_id"] == "failed-read" for r in records))
 
     def test_shared_transport_binds_target_and_preserves_binary_output(self) -> None:
         """共享传输应固定 serial、按需返回 bytes 并记录父子 trace。"""

@@ -1,7 +1,10 @@
 """导出设备发现、绑定、阶段调用协议、诊断和追踪接口。"""
 
 from .android_adb import AndroidAdbDevice, list_devices
-from .doctor import DiagnosisCheck, DiagnosisReport, diagnose
+from .doctor import (
+    Adjustment, AdjustmentResult, DiagnosisCheck, DiagnosisReport, VerificationResult,
+    apply_adjustment, diagnose, verify,
+)
 from .interface import (
     AdbConfig,
     Device,
@@ -18,6 +21,11 @@ from .interface import (
 from .trace import TraceContext
 
 __all__ = [
+    "Adjustment",
+    "AdjustmentResult",
+    "VerificationResult",
+    "apply_adjustment",
+    "verify",
     "AdbConfig",
     "AndroidAdbDevice",
     "DiagnosisCheck",
