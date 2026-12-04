@@ -1,0 +1,480 @@
+"""验证 BOSS 页面识别、共享 trace 与动作失败合同。"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from boss import BossActionError, BossActions, JobsSource, NavigationTarget, PageKind
+from device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
+from device.trace import TraceContext
+
+
+class _FakeDevice:
+    """提供可控的纯内存页面变化、设备动作与 trace 关联。"""
+
+    def __init__(
+        self,
+        trace: TraceContext,
+        snapshots: list[tuple[str, str | None, str]],
+    ) -> None:
+        """保存合成页面序列和测试用 trace。"""
+
+        self.trace = trace
+        self.device_alias = "device-test"
+        self.snapshots = snapshots
+        self.index = 0
+        self.parents: list[str | None] = []
+        self.calls: list[tuple[object, ...]] = []
+        self.advance_on_tap = True
+        self.advance_on_back = True
+        self.screen_size = ScreenSize(1080, 2400)
+        self.dump_error_after: int | None = None
+        self.dump_count = 0
+        self.dump_error: DeviceError | None = None
+
+    def _current(self) -> tuple[str, str | None, str]:
+        """返回当前合成前台和 UI 页面。"""
+
+        return self.snapshots[min(self.index, len(self.snapshots) - 1)]
+
+    def _advance(self) -> None:
+        """将模拟页面切换到下一次设备动作后的结果。"""
+
+        self.index = min(self.index + 1, len(self.snapshots) - 1)
+
+    def get_foreground_app(
+        self, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> ForegroundApp:
+        """返回合成前台并记录导航动作的父 ID。"""
+
+        self.calls.append(("foreground", timeout_s))
+        self.parents.append(parent_operation_id)
+        package, activity, _ = self._current()
+        return ForegroundApp(package, activity)
+
+    def dump_ui(self, *, timeout_s: float, parent_operation_id: str | None = None) -> str:
+        """返回合成 UI XML 并记录导航动作的父 ID。"""
+
+        self.calls.append(("dump_ui", timeout_s))
+        self.parents.append(parent_operation_id)
+        self.dump_count += 1
+        if self.dump_error is not None and self.dump_error_after == self.dump_count:
+            raise self.dump_error
+        return self._current()[2]
+
+    def get_screen_size(
+        self, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> ScreenSize:
+        """返回合成屏幕尺寸并记录导航动作的父 ID。"""
+
+        self.calls.append(("screen_size", timeout_s))
+        self.parents.append(parent_operation_id)
+        return self.screen_size
+
+    def launch_app(
+        self, package: str, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> None:
+        """记录应用启动并切到下一合成页面。"""
+
+        self.calls.append(("launch_app", package, timeout_s))
+        self.parents.append(parent_operation_id)
+        self._advance()
+
+    def tap(
+        self, x: int, y: int, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> None:
+        """记录坐标点击，并按测试开关改变合成页面。"""
+
+        self.calls.append(("tap", x, y, timeout_s))
+        self.parents.append(parent_operation_id)
+        if self.advance_on_tap:
+            self._advance()
+
+    def press_key(
+        self, key: DeviceKey, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> None:
+        """记录基础按键并按测试开关改变合成页面。"""
+
+        self.calls.append(("press_key", key, timeout_s))
+        self.parents.append(parent_operation_id)
+        if key == DeviceKey.BACK and self.advance_on_back:
+            self._advance()
+
+
+def _navigation_labels(*, jobs_clickable: bool = True, duplicate_jobs: bool = False) -> str:
+    """构造只有职位和消息底部入口的合成 UI 标签。"""
+
+    clickable = "true" if jobs_clickable else "false"
+    jobs = f'<node text="职位" clickable="{clickable}" bounds="[0,2200][300,2400]"/>'
+    if duplicate_jobs:
+        jobs += '<node text="职位" clickable="true" bounds="[600,2200][900,2400]"/>'
+    return jobs + '<node text="消息" clickable="true" bounds="[300,2200][600,2400]"/>'
+
+
+def _jobs_xml() -> str:
+    """构造带有明确推荐标签和薪资的合成职位列表。"""
+
+    return (
+        "<hierarchy><node text=\"推荐\"/><node text=\"后端工程师\"/>"
+        "<node text=\"20-30K\"/>" + _navigation_labels() + "</hierarchy>"
+    )
+
+
+def _messages_xml(*, jobs_clickable: bool = True, duplicate_jobs: bool = False) -> str:
+    """构造可识别消息筛选和底部导航的合成 UI。"""
+
+    return (
+        "<hierarchy><node text=\"全部\"/><node text=\"未读\"/><node text=\"已读\"/>"
+        "<node text=\"发布了新职位\"/>"
+        + _navigation_labels(jobs_clickable=jobs_clickable, duplicate_jobs=duplicate_jobs)
+        + "</hierarchy>"
+    )
+
+
+def _detail_xml() -> str:
+    """构造合成职位详情页面。"""
+
+    return '<hierarchy><node text="职位描述"/><node text="继续沟通"/></hierarchy>'
+
+
+def _chat_xml() -> str:
+    """构造合成聊天页输入与发送控件。"""
+
+    return (
+        '<hierarchy><node text="聊天"/><node class="android.widget.EditText" '
+        'resource-id="com.hpbr.bosszhipin:id/chat_input"/><node text="发送"/></hierarchy>'
+    )
+
+
+def _trace_device(
+    log_dir: str,
+    snapshots: list[tuple[str, str | None, str]],
+) -> tuple[TraceContext, _FakeDevice]:
+    """创建独立日志目录中的合成设备，确保测试不接触实机。"""
+
+    trace = TraceContext.create("boss_test", log_dir=log_dir)
+    return trace, _FakeDevice(trace, snapshots)
+
+
+class BossNavigationBaselineTests(unittest.TestCase):
+    """覆盖 B0 公共合同的离线页面识别和日志关联。"""
+
+    def test_inspect_page_classifies_detail_without_retaining_page_text(self) -> None:
+        """职位详情识别返回稳定标记而不保留职位正文，并关联 D1 子操作。"""
+
+        xml = (
+            '<hierarchy><node text="职位描述"/><node text="任职要求"/>'
+            '<node text="薪资 20-30K"/><node text="公司与职位测试原文"/>'
+            "</hierarchy>"
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("boss_baseline", log_dir=log_dir)
+            device = _FakeDevice(trace, [("com.hpbr.bosszhipin", ".MainActivity", xml)])
+            page = BossActions(device).inspect_page(timeout_s=2.0)
+            records = [
+                json.loads(line)
+                for line in Path(trace.log_path).read_text(encoding="utf-8").splitlines()
+            ]
+
+        self.assertEqual(page.kind, PageKind.JOB_DETAIL)
+        self.assertEqual(page.markers, ("job_detail_marker",))
+        self.assertEqual(device.parents, ["op-1", "op-1"])
+        self.assertNotIn("公司与职位测试原文", repr(page))
+        self.assertNotIn("公司与职位测试原文", repr(records))
+        self.assertEqual(
+            [record["operation"] for record in records if record["event"] == "start"],
+            ["boss.inspect_page"],
+        )
+
+    def test_inspect_page_classifies_supported_and_unknown_page_states(self) -> None:
+        """对职位、消息、聊天、登录、弹窗和未知页逐一确认保守识别。"""
+
+        cases = (
+            (_jobs_xml(), PageKind.JOBS),
+            (_messages_xml(), PageKind.MESSAGES),
+            (_chat_xml(), PageKind.CHAT),
+            ('<hierarchy><node text="手机号登录"/></hierarchy>', PageKind.LOGIN),
+            ('<hierarchy><node resource-id="com.app:id/dialog_root"/></hierarchy>', PageKind.DIALOG),
+            ("<hierarchy><node text=\"未知页面\"/></hierarchy>", PageKind.UNKNOWN),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (xml, expected) in enumerate(cases):
+                with self.subTest(expected=expected):
+                    trace = TraceContext.create(f"boss_page_{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, [("com.hpbr.bosszhipin", ".MainActivity", xml)])
+                    self.assertEqual(BossActions(device).inspect_page(timeout_s=2.0).kind, expected)
+
+    def test_inspect_page_returns_external_frontend_unknown_without_ui_read(self) -> None:
+        """其他应用始终作为未知页返回，且不会读取或猜测其内容。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [("com.android.settings", ".Settings", "<hierarchy />")],
+            )
+            page = BossActions(device).inspect_page(timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.UNKNOWN)
+        self.assertEqual(page.markers, ("outside_boss",))
+        self.assertEqual([call[0] for call in device.calls], ["foreground"])
+
+    def test_invalid_ui_returns_structured_error_and_failed_trace(self) -> None:
+        """XML损坏时抛出可关联错误且业务 trace 结束为 failed。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", "<hierarchy>")],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).inspect_page(timeout_s=2.0)
+            records = [
+                json.loads(line)
+                for line in Path(trace.log_path).read_text(encoding="utf-8").splitlines()
+            ]
+
+        self.assertEqual(raised.exception.reason, "invalid_page")
+        self.assertEqual(raised.exception.operation_id, "op-1")
+        self.assertEqual(records[-1]["status"], "failed")
+        self.assertFalse(raised.exception.effect_may_have_occurred)
+
+    def test_enter_app_keeps_existing_boss_page_or_launches_once_and_rechecks(self) -> None:
+        """已在 BOSS 时不重启；外部前台只启动一次并返回启动后的实际页。"""
+
+        cases = (
+            (
+                [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
+                PageKind.JOBS,
+                0,
+            ),
+            (
+                [
+                    ("com.android.settings", ".Settings", "<hierarchy />"),
+                    ("com.hpbr.bosszhipin", ".ChatActivity", _chat_xml()),
+                ],
+                PageKind.CHAT,
+                1,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (snapshots, expected, launches) in enumerate(cases):
+                with self.subTest(expected=expected):
+                    trace = TraceContext.create(f"boss_enter_{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, snapshots)
+                    page = BossActions(device).enter_app(timeout_s=2.0)
+                    self.assertEqual(page.kind, expected)
+                    self.assertEqual(sum(call[0] == "launch_app" for call in device.calls), launches)
+
+    def test_enter_app_reports_unconfirmed_launch_with_possible_effect(self) -> None:
+        """启动命令完成但前台仍非 BOSS 时不伪装到达，并保留可能副作用。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.android.settings", ".Settings", "<hierarchy />"),
+                    ("com.android.settings", ".OtherActivity", "<hierarchy />"),
+                ],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).enter_app(timeout_s=2.0)
+
+        self.assertEqual(raised.exception.reason, "launch_not_confirmed")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+
+    def test_open_messages_taps_fresh_bottom_tab_and_confirms_messages_page(self) -> None:
+        """职位列表后按最新 XML 定位消息Tab，核验页面变化并关联同一父操作。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ],
+            )
+            page = BossActions(device).open_messages(timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.MESSAGES)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+        tap = next(call for call in device.calls if call[0] == "tap")
+        self.assertEqual(tap[1:3], (450, 2300))
+        self.assertEqual(set(device.parents), {"op-1"})
+
+    def test_open_messages_returns_from_chat_with_one_back_and_no_tab_tap(self) -> None:
+        """聊天页回退一次并读取消息列表后停止，不再次按BACK。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".ChatActivity", _chat_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ],
+            )
+            page = BossActions(device).open_messages(timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.MESSAGES)
+        self.assertEqual([call[0] for call in device.calls].count("press_key"), 1)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+    def test_open_jobs_supports_recommended_and_leaves_other_sources_unverified(self) -> None:
+        """推荐入口只按推荐来源返回，新通知与新Tab明确未验证且不点击替代入口。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("boss_recommended", log_dir=log_dir)
+            device = _FakeDevice(
+                trace,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                ],
+            )
+            page = BossActions(device).open_jobs(JobsSource.RECOMMENDED, timeout_s=2.0)
+            self.assertEqual(page.kind, PageKind.JOBS)
+            self.assertEqual(page.source, JobsSource.RECOMMENDED)
+
+            for source in (JobsSource.NEW_NOTICE, JobsSource.NEW_TAB):
+                with self.subTest(source=source):
+                    trace, unsupported = _trace_device(
+                        log_dir,
+                        [("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())],
+                    )
+                    with self.assertRaises(BossActionError) as raised:
+                        BossActions(unsupported).open_jobs(source, timeout_s=2.0)
+                    self.assertEqual(raised.exception.reason, "source_unverified")
+                    self.assertFalse(any(call[0] in ("tap", "press_key") for call in unsupported.calls))
+
+    def test_return_to_supported_lists_relocates_and_checks_each_page(self) -> None:
+        """从详情返回消息或从消息进入职位时逐页重读并定位目标列表。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            cases = (
+                (
+                    NavigationTarget.MESSAGES,
+                    [
+                        ("com.hpbr.bosszhipin", ".DetailActivity", _detail_xml()),
+                        ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                        ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                    ],
+                    PageKind.MESSAGES,
+                    1,
+                ),
+                (
+                    NavigationTarget.JOBS,
+                    [
+                        ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                        ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                    ],
+                    PageKind.JOBS,
+                    0,
+                ),
+            )
+            for target, snapshots, expected, expected_backs in cases:
+                with self.subTest(target=target):
+                    trace, device = _trace_device(log_dir, snapshots)
+                    page = BossActions(device).return_to(target, timeout_s=2.0)
+                    self.assertEqual(page.kind, expected)
+                    self.assertEqual([call[0] for call in device.calls].count("press_key"), expected_backs)
+                    self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+                    self.assertEqual(set(device.parents), {"op-1"})
+
+    def test_navigation_stops_before_ambiguous_target_or_after_one_failed_transition(self) -> None:
+        """入口坐标不唯一时不点击；已点击但页面未变时标未知且不盲重试。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, ambiguous = _trace_device(
+                log_dir,
+                [
+                    (
+                        "com.hpbr.bosszhipin",
+                        ".MainActivity",
+                        _messages_xml(duplicate_jobs=True),
+                    )
+                ],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(ambiguous).open_jobs(JobsSource.RECOMMENDED, timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "target_ambiguous")
+            self.assertFalse(raised.exception.effect_may_have_occurred)
+            self.assertEqual([call[0] for call in ambiguous.calls].count("tap"), 0)
+
+            trace, unchanged = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ],
+            )
+            unchanged.advance_on_tap = False
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(unchanged).open_jobs(JobsSource.RECOMMENDED, timeout_s=0.02)
+            self.assertEqual(raised.exception.reason, "timeout")
+            self.assertTrue(raised.exception.effect_may_have_occurred)
+            self.assertEqual([call[0] for call in unchanged.calls].count("tap"), 1)
+
+    def test_navigation_budget_expires_before_device_read_is_dispatched(self) -> None:
+        """耗尽共享预算后不继续读取UI或派发设备动作。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
+            )
+            with (
+                patch("boss.actions.time.monotonic", side_effect=(1.0, 3.0, 3.0)),
+                self.assertRaises(BossActionError) as raised,
+            ):
+                BossActions(device).inspect_page(timeout_s=1.0)
+
+        self.assertEqual(raised.exception.reason, "timeout")
+        self.assertEqual(device.calls, [])
+
+    def test_failure_after_tap_retains_effect_and_device_operation_id(self) -> None:
+        """点击后页面读取失败时保留未知效果和底层设备 operation ID。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ],
+            )
+            device.dump_error_after = 2
+            device.dump_error = DeviceError(
+                operation="dump_ui",
+                reason="command_failed",
+                operation_id="device-op-9",
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).open_messages(timeout_s=2.0)
+
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(raised.exception.device_operation_id, "device-op-9")
+
+    def test_invalid_source_or_target_is_rejected_before_device_reads(self) -> None:
+        """无效来源和返回目标在读取页面前拒绝，避免产生设备副作用。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
+            )
+            actions = BossActions(device)
+            for call in (
+                lambda: actions.open_jobs("invented", timeout_s=2.0),
+                lambda: actions.return_to("chat", timeout_s=2.0),
+            ):
+                with self.subTest(call=call), self.assertRaises(ValueError):
+                    call()
+
+        self.assertEqual(device.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,11 +3,11 @@
 ## 一、项目基本信息
 
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
-- **用途与当前范围**：README 将项目定位为跨平台求职投递辅助；当前仅实现设备接口 D0，同一设备的实机连接、断连和重连状态已验证，人工审核待完成，BOSS/猎聘业务尚未实现。
+- **用途与当前范围**：跨平台求职投递辅助；D0–D3设备接口已实现，D0–D2既有人工验收通过，D3/D4实测及新增结果待最终统一审核。BOSS B0导航、B1职位读取、B3会话读取已完成离线实现和检查，均未由本次集成实机验证；B2沟通发送和B4清理未实现。
 - **本仓库自身的技术栈与运行环境**：设备接口使用 Python 标准库，主机侧调用 Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。没有第三方应用依赖或构建工具。
-- **消费方运行环境**：`device/` 提供 D0 配置、发现、绑定状态、结构化错误、trace 和只读 doctor；完整 agent 集成和 CLI/JSON 契约未定义。
-- **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 是 D0 运行时模块，`tests/` 是其自动检查，`docs/设备操作_第一层接口_实施计划.md` 记录 D0–D4 阶段约定。
-- **项目约束与已知限制**：D0 代码及同一绑定目标连接→拔线→重连状态验证已完成；人工审核待用户决定，D1–D4 未开始。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
+- **消费方运行环境**：`device/` 提供 D0–D3 接口、结构化错误、trace 和只读 doctor；`boss/` 提供 B0 页面导航；完整 agent/CLI 契约未定义。
+- **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 是设备运行时模块，`boss/` 是 BOSS动作模块，`tests/` 是标准库自动检查；实施状态见 `docs/`。
+- **项目约束与已知限制**：D3/D4与新增第一层结果待最终统一审核；B0仅做mock离线验证，未实机验证。`recommended`只表示推荐职位；`new_notice`与`new_tab`目前明确未支持。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
 
 ## 二、根目录索引
 
@@ -16,15 +16,16 @@
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
 - docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md；文件索引和维护约束见 docs/AGENTS.md。
-- docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS导航、JD采集、沟通发送、未读与清理的调研及动作接口草案，待用户审核；不是已实现业务或手机执行授权。
-- device/：D0 设备发现、绑定状态、结构化错误、JSONL trace；模块文档见 device/AGENTS.md。
+- docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS动作与可组合工作流设计；B0导航、B1职位读取、B3会话读取已离线实现待实机验证，B2发送与B4清理待后续。
+- device/：D0–D3设备接口、绑定状态、结构化错误、JSONL trace与只读doctor；模块文档见 device/AGENTS.md。
+- boss/：B0导航、B1职位读取、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 boss/AGENTS.md。
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
 - actions/：BOSS 和猎聘平台的业务动作实现，包括职位操作和 HR 沟通；模块文档见 actions/AGENTS.md。
 - workflows/：通用工作流处理层，实现工作流调度、决策和执行逻辑；模块文档见 workflows/AGENTS.md。
 - doctor/：诊断工具集，包括 ADB、数据库、工作流/trace 检查；模块文档见 doctor/AGENTS.md。
 - cli/：本地开发和测试的命令行接口，调用 workflows 和 doctor；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），包括数据库初始化和 schema 管理；模块文档见 scripts/AGENTS.md。
-- tests/：D0 和各业务层标准库 unittest；目录索引见 tests/AGENTS.md。
+- tests/：设备接口、BOSS 业务动作和各业务层标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
 - skills/、.claude/skills/、.agents/skills/ 当前不存在，按规则不创建；当前也没有 .claude/ 配置目录。

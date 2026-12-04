@@ -1,0 +1,95 @@
+"""定义 BOSS 导航、职位与会话动作共享的页面、列表和错误合同。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Generic, TypeVar
+
+
+class PageKind(str, Enum):
+    """表示导航层能够确认的 BOSS 页面类别。"""
+
+    HOME = "home"
+    JOBS = "jobs"
+    JOB_DETAIL = "job_detail"
+    MESSAGES = "messages"
+    CHAT = "chat"
+    DIALOG = "dialog"
+    LOGIN = "login"
+    UNKNOWN = "unknown"
+
+
+class JobsSource(str, Enum):
+    """列出职位入口的实际来源，来源未知时不相互替代。"""
+
+    NEW_NOTICE = "new_notice"
+    NEW_TAB = "new_tab"
+    RECOMMENDED = "recommended"
+
+
+class NavigationTarget(str, Enum):
+    """限定当前 B0 支持的可返回列表目标。"""
+
+    JOBS = "jobs"
+    MESSAGES = "messages"
+
+
+@dataclass(frozen=True)
+class PageState:
+    """记录页面识别结果及不含页面正文的结构化依据。"""
+
+    kind: PageKind
+    package: str | None = None
+    activity: str | None = None
+    markers: tuple[str, ...] = ()
+    source: JobsSource | None = None
+
+
+_Item = TypeVar("_Item")
+
+
+@dataclass(frozen=True)
+class ListPage(Generic[_Item]):
+    """描述职位或会话列表当前视口，不声称取得全量数据。"""
+
+    items: tuple[_Item, ...]
+    status: str | None = None
+    source: JobsSource | None = None
+    viewport_id: str | None = None
+    scope: str = "current_viewport"
+    changed: bool | None = None
+    overlap_refs: tuple[object, ...] = ()
+    overlap_complete: bool | None = None
+    top_reached: bool | None = None
+    bottom_reached: bool | None = None
+    status_evidence: tuple[str, ...] = ()
+    viewport: str | None = None
+    top_evidence: str | None = None
+    bottom_evidence: str | None = None
+    filter_mode: str | None = None
+    page: PageState | None = None
+
+
+class BossActionError(Exception):
+    """保存 BOSS 动作失败原因、现场页面、trace 和副作用状态。"""
+
+    def __init__(
+        self,
+        *,
+        reason: str,
+        page: PageState | None,
+        trace_id: str | None,
+        operation_id: str | None,
+        effect_may_have_occurred: bool = False,
+        device_operation_id: str | None = None,
+    ) -> None:
+        """创建可关联的业务动作错误，不携带 UI 文本或设备输出正文。"""
+
+        self.reason = reason
+        self.page = page
+        self.trace_id = trace_id
+        self.operation_id = operation_id
+        self.effect_may_have_occurred = effect_may_have_occurred
+        self.device_operation_id = device_operation_id
+        super().__init__(f"BOSS action failed: {reason}")

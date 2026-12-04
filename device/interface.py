@@ -1,4 +1,4 @@
-"""定义设备层 D0 的公共数据类型、配置、协议和结构化错误。"""
+"""定义设备层 D0-D3 的公共数据类型、配置、协议和结构化错误。"""
 
 from __future__ import annotations
 
@@ -26,6 +26,30 @@ class DeviceInfo:
 
 
 @dataclass(frozen=True)
+class ForegroundApp:
+    """保存当前前台应用中可识别的包名与 Activity。"""
+
+    package: str | None
+    activity: str | None
+
+
+@dataclass(frozen=True)
+class ScreenSize:
+    """保存当前方向下设备操作坐标空间的像素尺寸。"""
+
+    width: int
+    height: int
+
+
+class DeviceKey(str, Enum):
+    """表示设备层当前支持的基础按键。"""
+
+    BACK = "BACK"
+    HOME = "HOME"
+    ENTER = "ENTER"
+
+
+@dataclass(frozen=True)
 class AdbConfig:
     """保存一次设备调用所使用的 ADB 可执行文件路径。"""
 
@@ -39,10 +63,60 @@ class AdbConfig:
 
 
 class Device(Protocol):
-    """描述 D0 设备绑定对象提供的只读状态查询能力。"""
+    """描述绑定设备的 D0-D3 公共调用签名；各阶段按计划逐步实现。"""
 
     def get_state(self, *, timeout_s: float = 5.0) -> DeviceState:
         """返回绑定设备的当前连接状态。"""
+
+    def get_foreground_app(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> ForegroundApp:
+        """返回当前前台应用，并可关联调用方的业务操作。"""
+
+    def get_screen_size(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> ScreenSize:
+        """返回当前方向下的操作坐标空间尺寸及父操作关联。"""
+
+    def dump_ui(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> str:
+        """返回当前 UI 层级 XML 原文及父操作关联。"""
+
+    def screenshot(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> bytes:
+        """返回当前屏幕 PNG 字节并关联调用方操作。"""
+
+    def launch_app(
+        self, package: str, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """请求启动应用并可关联调用方的业务操作。"""
+
+    def tap(
+        self, x: int, y: int, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """请求点击屏幕坐标并可关联调用方操作。"""
+
+    def swipe(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        duration_ms: int,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """请求按指定路径和持续时间滑动。"""
+
+    def input_text(
+        self, text: str, *, method: str = "adb_input", timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """向当前焦点提交文本并可关联调用方操作；不清空、聚焦或发送。"""
+
+    def press_key(
+        self, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """请求发送基础按键并可关联调用方的业务操作。"""
 
 
 class DeviceError(Exception):
