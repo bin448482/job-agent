@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from boss import (
+from actions.boss import (
     BossActionError,
     BossActions,
     ConversationRef,
@@ -136,7 +136,7 @@ class _FakeDevice:
 def _actions(device: _FakeDevice):
     """创建使用独立日志目录的 BOSS actions 对象。"""
 
-    from boss.actions import BossActions
+    from actions.boss.actions import BossActions
 
     return BossActions(device)
 

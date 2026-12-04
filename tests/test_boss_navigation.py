@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from boss import BossActionError, BossActions, JobsSource, NavigationTarget, PageKind
+from actions.boss import BossActionError, BossActions, JobsSource, NavigationTarget, PageKind
 from device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from device.trace import TraceContext
 
@@ -426,7 +426,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
                 [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
             )
             with (
-                patch("boss.actions.time.monotonic", side_effect=(1.0, 3.0, 3.0)),
+                patch("actions.boss.actions.time.monotonic", side_effect=(1.0, 3.0, 3.0)),
                 self.assertRaises(BossActionError) as raised,
             ):
                 BossActions(device).inspect_page(timeout_s=1.0)

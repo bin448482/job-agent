@@ -45,7 +45,7 @@ flowchart TD
 
 ## 3 最小模块
 
-建议实施时采用 `boss/`，按需要逐个创建，不预建空文件：
+建议实施时采用 `actions/boss/`，按需要逐个创建，不预建空文件：
 
 | 文件 | 职责 |
 |---|---|
@@ -64,7 +64,7 @@ flowchart TD
 
 数据读取与导航返回具名类型，执行前失败使用 `BossActionError(reason, page, trace_id, operation_id, effect_may_have_occurred)`；底层设备异常保留原关联。已发起但业务结果不明的动作保留可能副作用，不伪装成未执行。
 
-当前 `BossActions(device)` facade 暴露B0五个导航动作、B1的 `read_job_list/scroll_jobs/open_job/read_job_detail`、B3的 `set_conversation_filter/read_conversation_list/scroll_conversations/open_conversation/read_conversation/scroll_conversation`；均由调用方传 `timeout_s`，内部模块helper通过 `deadline` 与 `operation_id` 共用预算并关联trace。职位和会话读取共享 `boss.types.ListPage[T]`，职位视口专属的状态/重叠字段与会话筛选/页面证据并存，不再定义两份不同的 `ListPage`。
+当前 `BossActions(device)` facade 暴露B0五个导航动作、B1的 `read_job_list/scroll_jobs/open_job/read_job_detail`、B3的 `set_conversation_filter/read_conversation_list/scroll_conversations/open_conversation/read_conversation/scroll_conversation`；均由调用方传 `timeout_s`，内部模块helper通过 `deadline` 与 `operation_id` 共用预算并关联trace。职位和会话读取共享 `actions.boss.types.ListPage[T]`，职位视口专属的状态/重叠字段与会话筛选/页面证据并存，不再定义两份不同的 `ListPage`。
 
 每个动作返回或可关联：实际页面、采集范围/实际结果、trace及operation ID。不要求所有类型套统一JSON信封，也不预建持久事件系统。
 
@@ -258,7 +258,7 @@ flowchart TD
 
 ## 13 B0 导航离线实施状态（2026-12-04）
 
-当前 `boss/` 对外合同为 `BossActions(device)`：`inspect_page(*, timeout_s)`、`enter_app(*, timeout_s)`、`open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)` 和 `return_to(target, *, timeout_s)`。每次 B0 调用共享一次调用方预算；BOSS、D1/D2设备操作与ADB子命令通过同一 trace 的父子operation ID关联。`PageState`不保留页面正文，trace只记录页面类别和来源。
+当前 `actions/boss/` 对外合同为 `BossActions(device)`：`inspect_page(*, timeout_s)`、`enter_app(*, timeout_s)`、`open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)` 和 `return_to(target, *, timeout_s)`。每次 B0 调用共享一次调用方预算；BOSS、D1/D2设备操作与ADB子命令通过同一 trace 的父子operation ID关联。`PageState`不保留页面正文，trace只记录页面类别和来源。
 
 离线识别目前用包名 `com.hpbr.bosszhipin`、消息筛选标签、聊天输入控件、详情词和推荐/薪资组合做保守分类；这些规则只针对合成 XML 调通，包名及真实控件布局未由本任务实机确认。
 
@@ -284,4 +284,4 @@ flowchart TD
 | B3 `open_conversation` | 以新读取的列表身份重定位；拒绝歧义、系统或unknown行；打开后要求聊天头部的显式会话ID或可比对身份字段，随后才返回附带原ref的视口 | 页面跳转和头部身份可见性尚未实机核验；点击后若头部身份缺失/不符，返回identity_unavailable/identity_mismatch并标记可能副作用，不伪装成功 |
 | B3 `read_conversation` / `scroll_conversation` | 仅返回当前消息视口；正文不参与方向/载体分类；重叠与context引用为不含明文的摘要指纹；down浏览后续并手指上滑 | 方向、消息类型、尾部标记和跨屏重叠尚未实机核验；不代表完整历史或已读/回复完成 |
 
-现有 `BossActions` 为B0五项、B1四项、B3六项共15个公开动作；每项接收 `timeout_s`，每个模块helper以 `actions` 为首参并接收关键字 `deadline`、`operation_id`。B1/B3结果共用 `boss.types.ListPage[T]`，其职位视口状态与会话筛选/页面字段为同一类型中的可选字段；未实现通用工作流引擎。当前B3不包含文本发送或自动回复，B2发送与B4删除仍待实施。
+现有 `BossActions` 为B0五项、B1四项、B3六项共15个公开动作；每项接收 `timeout_s`，每个模块helper以 `actions` 为首参并接收关键字 `deadline`、`operation_id`。B1/B3结果共用 `actions.boss.types.ListPage[T]`，其职位视口状态与会话筛选/页面字段为同一类型中的可选字段；未实现通用工作流引擎。当前B3不包含文本发送或自动回复，B2发送与B4删除仍待实施。
