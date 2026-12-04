@@ -1,4 +1,4 @@
-"""定义设备层 D0 的公共数据类型、配置、协议和结构化错误。"""
+"""定义设备层 D0-D3 的公共数据类型、配置、协议和结构化错误。"""
 
 from __future__ import annotations
 
@@ -26,6 +26,30 @@ class DeviceInfo:
 
 
 @dataclass(frozen=True)
+class ForegroundApp:
+    """保存当前前台应用中可识别的包名与 Activity。"""
+
+    package: str | None
+    activity: str | None
+
+
+@dataclass(frozen=True)
+class ScreenSize:
+    """保存当前方向下设备操作坐标空间的像素尺寸。"""
+
+    width: int
+    height: int
+
+
+class DeviceKey(str, Enum):
+    """表示设备层当前支持的基础按键。"""
+
+    BACK = "BACK"
+    HOME = "HOME"
+    ENTER = "ENTER"
+
+
+@dataclass(frozen=True)
 class AdbConfig:
     """保存一次设备调用所使用的 ADB 可执行文件路径。"""
 
@@ -39,10 +63,46 @@ class AdbConfig:
 
 
 class Device(Protocol):
-    """描述 D0 设备绑定对象提供的只读状态查询能力。"""
+    """描述绑定设备的 D0-D3 公共调用签名；各阶段按计划逐步实现。"""
 
     def get_state(self, *, timeout_s: float = 5.0) -> DeviceState:
         """返回绑定设备的当前连接状态。"""
+
+    def get_foreground_app(self, *, timeout_s: float = 5.0) -> ForegroundApp:
+        """返回当前前台应用中可识别的包名与 Activity。"""
+
+    def get_screen_size(self, *, timeout_s: float = 5.0) -> ScreenSize:
+        """返回当前方向下的操作坐标空间尺寸。"""
+
+    def dump_ui(self, *, timeout_s: float = 5.0) -> str:
+        """返回当前 UI 层级 XML 原文。"""
+
+    def screenshot(self, *, timeout_s: float = 5.0) -> bytes:
+        """返回当前屏幕的 PNG 字节。"""
+
+    def launch_app(self, package: str, *, timeout_s: float = 5.0) -> None:
+        """请求启动指定包名的应用。"""
+
+    def tap(self, x: int, y: int, *, timeout_s: float = 5.0) -> None:
+        """请求点击屏幕坐标。"""
+
+    def swipe(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        duration_ms: int,
+        *,
+        timeout_s: float = 5.0,
+    ) -> None:
+        """请求按指定路径和持续时间滑动。"""
+
+    def input_text(self, text: str, *, timeout_s: float = 5.0) -> None:
+        """向当前焦点提交文本，不清空、不聚焦或发送。"""
+
+    def press_key(self, key: DeviceKey, *, timeout_s: float = 5.0) -> None:
+        """请求发送当前支持的基础按键。"""
 
 
 class DeviceError(Exception):

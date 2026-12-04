@@ -2,12 +2,15 @@
 
 ## 目录职责
 
-承载第一层设备接口 D0 的标准库实现：ADB 配置、设备发现与显式绑定状态查询、结构化错误、JSONL trace，以及只读 doctor 诊断。
+承载第一层设备接口的标准库实现：D0 设备发现与显式绑定、结构化错误、JSONL trace 和只读 doctor；并提供 D1-D3 的 facade 调用签名与共用 ADB transport 基线。
 
 ## 当前结构
 
-- `interface.py`：D0 数据类型、`Device` 协议、配置和错误类型。
-- `android_adb.py`：使用参数数组执行 ADB，解析设备清单并按 serial 查询状态。
+- `interface.py`：D0-D3 公共数据类型、`Device` 协议、配置和错误类型。
+- `android_adb.py`：使用参数数组执行 ADB，解析设备清单、按 serial 查询状态，并提供绑定目标的共享 transport 和 D1-D3 facade 委托入口。
+- `read.py`：D1 前台、屏幕尺寸、UI XML 与 PNG 截图读取。
+- `actions.py`：D2 应用启动、点击、滑动和基础按键动作。
+- `text_input.py`：D3 当前仅支持可安全表示的 ASCII 文本输入；中文与字面 `%s` 未实现。
 - `trace.py`：为每次运行写入被忽略的 `data/logs/` JSONL 追踪日志。
 - `doctor.py`：只读检查 ADB 版本、连接清单和可选绑定目标。
 - `__init__.py`：公共导出。
@@ -16,7 +19,9 @@
 
 ## 入口与接口
 
-从 `device` 导入 `AdbConfig`、`TraceContext`、`list_devices`、`AndroidAdbDevice`、`diagnose` 及 D0 数据类型和错误类。D0 不提供启动应用、UI、截图、输入或通用 ADB 命令逃生接口。
+从 `device` 导入 `AdbConfig`、`TraceContext`、`list_devices`、`AndroidAdbDevice`、`diagnose`、阶段数据类型和错误类。共享命令 helper `_run_device_command(operation, args, *, timeout_s, started_at=None, parent_operation_id=None, minimum_runtime_s=0.0, output="text", may_have_side_effects=False)` 自动绑定实例 serial，只接受 argv 参数；`output` 为 `"text"` 返回 `str`、`"bytes"` 返回 `bytes`。`timeout_s` 是 facade 调用总预算；多命令方法在入口记录一个 `time.monotonic()` 并向每次 helper 调用传入相同的 `started_at` 与公共操作 `parent_operation_id`，helper 自动使用剩余预算。滑动还传入 `minimum_runtime_s=duration_ms / 1000`，不足以完成动作时在派发前超时。D1/D2 公共操作有独立 start/end trace ID，所有 ADB 子命令作为其子事件；命令成功但后续解析或业务输出校验失败时，公共操作仍记录 failed 并在结构化异常上返回该 operation ID，底层 ADB 命令结果保留为独立成功/失败记录。日志不记录原始参数或输出正文。副作用命令一经派发后发生超时、非零退出或业务输出拒绝，`effect_may_have_occurred` 为 true；超时预算耗尽或其他派发前错误保持 false。D1 的 UI dump 会在设备临时目录创建 XML 并尝试删除，因此这两条命令均标记可能有副作用；读取 XML 文件和截图查询仍为只读。该 helper 是设备阶段模块的内部协作接口，不作为业务层任意 ADB 命令入口。
+
+D1 的 `read.py` 实现 `get_foreground_app(device, *, timeout_s=5.0)`、`get_screen_size(device, *, timeout_s=5.0)`、`dump_ui(device, *, timeout_s=5.0)`、`screenshot(device, *, timeout_s=5.0)`；D2 的 `actions.py` 实现 `launch_app(device, package, *, timeout_s=5.0)`、`tap(device, x, y, *, timeout_s=5.0)`、`swipe(device, x1, y1, x2, y2, duration_ms, *, timeout_s=5.0)`、`press_key(device, key, *, timeout_s=5.0)`；D3 的 `text_input.py` 实现 `input_text(device, text, *, timeout_s=5.0)`。这些模块文件函数由 `AndroidAdbDevice` 同名 facade 方法委托调用；阶段 worker 只新增或维护各自模块和相关测试，不改共享 transport、协议、facade、导出或目录指南。
 
 ## 验证方式
 
@@ -24,7 +29,7 @@
 
 ## 已知限制
 
-Windows + USB 单台设备的连接、用户拔线后的 disconnected 和用户重连后的原绑定 ready 已实测；离线/未授权状态未出现，D0 人工审核待用户决定。D1-D4 能力尚未实现。
+Windows + USB 单台设备的 D0 连接、断连和原绑定重连已实测且人工审核通过。D1 前台、尺寸、UI XML 与 PNG 读取已在本轮用户授权的系统设置页完成实机验证，结果待用户人工审核；启动系统设置只用于该次 D1 现场准备，不代表 D2 阶段通过。D2 代码已集成，尚未实机验证或人工审核；D3 仅有 ASCII 输入路径，中文和字面 `%s` 未实现、尚未实机验证或审核。后续实机查询、截图、启动或操作须等协调端提前通知并由用户确认手机可用。D4 未开始。
 
 ## 同步维护要求
 
