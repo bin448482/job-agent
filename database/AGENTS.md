@@ -2,29 +2,25 @@
 
 ## 目录职责
 
-承载数据模型、ORM 定义、查询接口、表结构和初始化脚本。为业务动作和工作流提供统一的数据访问层，支持 BOSS 和猎聘双平台数据存储。
+提供 job-agent 的 SQLite 数据模型、表结构、事务和查询接口，供动作与工作流模块复用。
 
 ## 当前结构
 
-- `models.py`：数据类和 ORM 模型定义，包括求职投递、HR 沟通、职位、推荐等实体。
-- `queries.py`：常用查询、视图逻辑和数据库操作接口。
-- `schema.sql`：表结构定义（从 scripts/ 迁移）。
-- `__init__.py`：公共导出，暴露模型和查询接口。
-- `AGENTS.md`：本目录职责和文件索引。
-- `CLAUDE.md`：仅转引本文件。
-
-## 入口与接口
-
-从 `database` 导入 `models` 和 `queries` 模块。数据库初始化通过 `python scripts/init_database.py --db <path>` 执行。
+- `models.py`：9 个核心实体的 dataclass 与序列化方法。
+- `queries.py`：连接、事务、模型 CRUD、职位与视图查询。
+- `schema.sql`：9 张表和 2 个视图的 SQLite DDL。
+- `__init__.py`：公共模型与函数导出。
+- `AGENTS.md`：本目录索引。
+- `CLAUDE.md`：转引本文件。
 
 ## 验证方式
 
-在仓库根目录运行 `python -m unittest discover -s tests/test_database -v`；或通过 `python scripts/init_database.py` 验证表结构初始化成功。
+在仓库根目录运行 `python -m unittest discover -s tests/test_database -v`，并使用 `sqlite3 :memory: < database/schema.sql` 验证 DDL（若系统安装 sqlite3 CLI）。
 
 ## 已知限制
 
-schema.sql 仅包含 D0–D2 表结构；D3–D4 表变化待最终设计确认后更新。暂不支持数据库迁移工具，表结构变化由人工审核。
+`workflow_decisions.subject_key` 按设计是动态关联，数据库不会对其执行跨表外键校验；JSON 字段也由调用方负责验证。
 
 ## 同步维护要求
 
-新增、删除、改名或移动本目录文件时同步更新本索引及根目录 `AGENTS.md`；表结构、查询接口或初始化流程变化时同步更新本文件及 schema.sql。
+修改表字段、视图或公共查询接口时，同步更新本文件和对应测试。
