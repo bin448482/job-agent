@@ -361,3 +361,10 @@ git diff --check
 解锁后的第二次 attempt 目录为 `data/acceptance/20261205-155634-readonly-16a80a`；ready 绑定通过并到达 BOSS 消息页，但 `open_jobs(new_notice)` 返回 `notification_target_unavailable`，最终 messages，职位保存等计数仍为 0。现场 XML 表明通知标题带前缀，发现逻辑按包含“发布了新职位”识别，标题坐标 helper 却按全文相等匹配，因此未点击通知标题。最小修正将标题坐标 helper 统一为包含匹配，仍保留唯一通知、唯一坐标和落地来源核验；未改变沟通/发送逻辑。
 
 修正前后用合成 XML 回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v`，2 个临时方法覆盖带前后缀标题、两个候选不合并及完整通知路线；另既有导航 18 方法通过。临时脚本被 Git 忽略，不提交项目测试。代码和文档提交后再在已授权只读范围复验，复验结果追加本节。
+
+
+标题定位修正提交 `eef0eef` 后第三次只读复验：证据目录 `data/acceptance/20261205-155848-readonly-f7df41`，初始 messages；通知标题已成功定位并派发一次点击，但 120 秒预算内未核验到页面变化，`timeout / effect_may_have_occurred=true`。最终仍 messages、source 未确认，随即停止，不重复点击、不导航替代来源。原因只能确认“点击后未观察到页面变化”，不能据此断言通知失效或成功打开。
+
+本轮三个 attempt 互不覆盖；第三次 `00-initial.xml/png`、`99-final.xml/png`、`result.json`、`REPORT.md`、独立 `acceptance.sqlite3` 和 `device-4915608cda7f483c93cb8470ba1a5631.jsonl` 均留在上述忽略目录。职位可见/打开/保存/返回核验均为 0，独立库 jobs/discoveries/conversations/messages 均为 0；未点击立即沟通/继续沟通，未操作输入法、输入文本、发送消息或调用真实 LLM。已离线检查 trace 无相应动作。
+
+最小修正的最终回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v` 为 2 方法通过，现有导航 18 方法通过，全量 `python -m unittest discover -s tests -v` 为 181 tests OK（输出 `data/tmp_checks/readonly_fix_unittest_output.txt`），`git diff --check` 通过。本轮结果为设备连接/绑定成功、通知标题定位缺陷已修正，但新职位入口业务实机检查未通过；职位读取/保存/返回未测，沟通发送及整体工作流均未验收。保留现场与 worktree，下一步由协调端和用户决定；本次点击结果未知，不自动重跑。
