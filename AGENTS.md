@@ -163,6 +163,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-05 20:10人工确认批次增加`manual_authorized=True`/CLI `--manual`，仅绕过冷却，日限保持；默认自动模式仍遵守30分钟冷却。正式库BATCH_SIZE/DAILY_JOB_LIMIT/COOLDOWN=5/10/30、今日completed=1，真实尝试在通知入口单次tap后轮询timeout，导航unknown保留现场，发送未执行；visible/opened/saved、contacts/greetings与两类跳过均0，库仍1/1/1/1，最终messages。证据`data/acceptance/20261205-200942-manual-batch-19a90f`，183既有测试与5临时方法通过；未重试导航、不调用LLM、不宣称整体工作流通过，详见实施计划。
+
 2026-12-05 20:00按用户授权完成正式库备份与校准：jobs/discoveries/conversations/messages从1/2/1/20变为1/1/1/1，删除19条未确认unknown观察（12image/7text）和1条重复发现，保留唯一verified outbound与最早发现。删除ID/数量/原因及备份路径通过records事务写入审计，operation_records逐字段不变、冷却未改，SQLite integrity_check=ok。save_conversation_start只持久化inbound/outbound，unknown/system候选不入正式消息表；本轮仅DB/代码，无手机操作或LLM调用。备份与回归证据见实施计划最新节，未扩展为整体工作流通过。
 
 2026-12-05 19:41授权当前会话的固定招呼已实机sent/new_outbound_verified：新增outbound1、发送按钮实际点击1次，已写正式库job_completed；输入法恢复成功。正式库jobs/discoveries/conversations/messages=1/2/1/20（19条未确认候选+1条verified），unresolved=0。证据`data/acceptance/20261205-194108-fixed-current-chat-04efa6`，最终ChatRoomActivity；未处理第二职位，整体工作流仍未宣称通过。本轮183既有测试与11临时方法通过，详见实施计划。

@@ -500,6 +500,29 @@ git diff --check
 本轮三个 attempt 互不覆盖；第三次 `00-initial.xml/png`、`99-final.xml/png`、`result.json`、`REPORT.md`、独立 `acceptance.sqlite3` 和 `device-4915608cda7f483c93cb8470ba1a5631.jsonl` 均留在上述忽略目录。职位可见/打开/保存/返回核验均为 0，独立库 jobs/discoveries/conversations/messages 均为 0；未点击立即沟通/继续沟通，未操作输入法、输入文本、发送消息或调用真实 LLM。已离线检查 trace 无相应动作。
 
 最小修正的最终回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v` 为 2 方法通过，现有导航 18 方法通过，全量 `python -m unittest discover -s tests -v` 为 181 tests OK（输出 `data/tmp_checks/readonly_fix_unittest_output.txt`），`git diff --check` 通过。本轮结果为设备连接/绑定成功、通知标题定位缺陷已修正，但新职位入口业务实机检查未通过；职位读取/保存/返回未测，沟通发送及整体工作流均未验收。保留现场与 worktree，下一步由协调端和用户决定；本次点击结果未知，不自动重跑。
+# 2026-12-05 20:10 人工确认绕过冷却及正式批次实测
+
+用户明确决定冷却只用于自动运行，人工确认后可立即运行；新增`run_new_job_batch(..., manual_authorized=False)`和CLI `python -m cli workflow new-jobs --serial SERIAL --manual`。只有人工明确确认时传True，跳过cooldown_remaining_seconds，不改配置/历史时间；默认/自动模式仍受配置30分钟冷却，自然日日限始终执行。未改变已completed/needs_reconciliation职位跳过、发送unknown立即停止、输入法恢复与新outbound核验。
+
+临时离线验证`python -m unittest data.tmp_checks.test_manual_batch data.tmp_checks.test_skip_contacted_jobs -v`通过5方法：新增3方法验证人工模式不调用冷却检查可进入导航、默认与False均冷却阻断且零设备动作、人工模式达到日限仍零设备动作，并检查CLI人工开关默认False；既有2方法验证旧职位跳过/混合列表与来源丢失仍暂停。日志`data/tmp_checks/manual-batch-regression.log`。既有`python -m unittest discover -s tests -v`183方法通过，日志`data/tmp_checks/manual-existing-tests.log`；临时回归不提交，未修改既有测试期待。
+
+先运行`python -m data.tmp_checks.boss_manual_batch_live`只读预检：唯一设备ready、doctor完成、实际当前页面已是messages（与任务描述当前聊天不同），没有锁屏或其他APP；已实际查看`data/acceptance/20261205-200823-manual-batch-47ef57/99-final.png`并对照XML，通知标题可见。正式库为`D:/0-development/orca/workspaces/job-agent/boss-new-job-batch/data/job_agent.sqlite3`，配置BATCH_SIZE=5/DAILY_JOB_LIMIT=10/JOB_COOLDOWN_MINUTES=30，今日completed=1。
+
+实际执行一次`python -m data.tmp_checks.boss_manual_batch_live --execute`，经open_messages核验消息页后调用真实批次manual_authorized=True；operation=`484946ce168f48c098041bfdd808c99a`。结果**paused / timeout，通知导航unknown，发送blocked/未执行**。trace证明boss.open_jobs预算240秒，20:10:00通知tap仅1次（设备返回ok），但内部落地轮询于20:10:12超时，effect_may_have_occurred=true；最终依然messages，不能认定新职位入口成功或断言通知失效。未重试通知、未用推荐来源替代、未尝试第二目标。
+
+| 本轮项目 | 实际结果 |
+| --- | --- |
+| 职位逐条结果 | 无；未进入列表，未读取目标，不伪造skipped |
+| jobs_visible/opened/saved | 0/0/0 |
+| contacts_started/greetings_sent | 0/0 |
+| skipped_completed/skipped_reconciliation | 0/0（后续循环未测） |
+| 正式库jobs/discoveries/conversations/messages | 1/1/1/1 → 1/1/1/1 |
+| 今日completed | 1 → 1 |
+| 真实LLM/输入/发送 | 均0；未切换输入法，无恢复动作需求 |
+| 最终页面 | messages / .module.main.activity.MainActivity |
+
+证据`data/acceptance/20261205-200942-manual-batch-19a90f`：00-initial、01-messages、001-open_jobs-error、99-final的PNG/XML/前台信息，实际动作读取的ui-*.xml、doctor.local.json、result.json和`device-13b0d747322d421da0990395b39bea32.jsonl`。已实际查看本轮99-final.png，确认最终消息列表；stdout只输出计数/原因/路径，不输出聊天或职位正文/凭据。脚本仅封装既有业务入口串行留证，无业务重试；保留导航unknown及paused操作供后续明确核对，不自动收尾。人工绕过冷却已离线验证，实机已进入导航所以未被冷却挡住；本轮职位处理及整体工作流仍未通过，保留worktree/dispatch、不合并/release。
+
 # 2026-12-05 20:00 正式库候选清理与存储边界校准（纯DB）
 
 按用户任务2授权，执行`python -m data.tmp_checks.cleanup_official_messages`，仅通过load_settings读取正式库路径，不连接设备、不调用LLM、不发送消息。写库前先用SQLite backup生成一致性副本，路径`data/job_agent-before-candidate-cleanup-20261205-200049-014439.sqlite3`；同名`.result.json`记录计数、删除明细、运行记录不变与完整性结果，均在Git忽略目录。正式库仍为`data/job_agent.sqlite3`，未替换为隔离库。

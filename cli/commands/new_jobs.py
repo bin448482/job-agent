@@ -85,6 +85,7 @@ def new_jobs_command(args: object) -> int:
             batch_size=settings.batch_size,
             daily_job_limit=settings.daily_job_limit,
             cooldown_minutes=settings.job_cooldown_minutes,
+            manual_authorized=getattr(args, "manual", False),
         )
         return _emit(result.as_dict(), 0 if result.status in {"completed", "skipped"} else 1)
     except Exception:

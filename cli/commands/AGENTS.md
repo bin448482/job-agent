@@ -16,6 +16,6 @@
 
 ## 运行合同
 
-`python -m cli workflow new-jobs --serial SERIAL [--max-seconds N]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。缺少有效 LLM 配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。
+`python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。`--manual`将人工确认授权传给批次入口，仅绕过冷却，日限和unknown暂停保持；默认仍遵守冷却。固定文案不请求LLM，保留配置校验；缺少有效配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。
 
 本目录不运行真实设备/API 验证；批次完整离线检查位于忽略的本机临时目录。

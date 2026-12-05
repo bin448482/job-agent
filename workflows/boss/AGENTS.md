@@ -15,7 +15,7 @@
 
 按用户追加决定，已完成和needs_reconciliation（沟通/发送pending、unknown或performed未完成）的职位均在列表阶段跳过，不open_job、不沟通、不发送，继续后续not_contacted职位；不再因职位级待核对整批暂停。全局无终态operation、非沟通发送类型未解决决定、设备错误、来源丢失仍保留原暂停行为。结果skipped_completed/skipped_reconciliation按本次运行唯一job_id各计一次，duplicates_skipped为两者总和；本轮成功后再次遇到该职位也计completed跳过一次。待核对原记录保持原状，不视为核对或完成；实机跳过后续职位尚未验证。
 
-- 入口为 `run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes)`。
+- 入口为 `run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes, manual_authorized=False)`。人工已确认时仅跳过批次冷却；默认/自动模式仍遵守配置冷却，所有模式均保留自然日日限和unknown立即停止。
 - 依赖 `actions.boss` 公共接口、`workflows.records` 及现有 SQLite 九表；不能自行调用 ADB 或新增批次表。
 - 同 HR 无会话 ID 时可用联系人+公司唯一匹配复用跨职位聊天；多个已知会话不能消歧时将沟通决定记为 unknown 并保留现场。
 - 外部动作前先保存决定意图；结果未知时暂停并保留现场，重跑检查必须阻止自动重试。
@@ -25,6 +25,8 @@
 - 工作流离线检查放在忽略的本机临时目录；不得新增项目工作流测试文件。离线检查不代表实机通过。
 
 ## 同步维护
+
+2026-12-05 20:10使用manual_authorized=True、正式库及5/10/30配置已运行真实批次；入口通知单次点击后timeout，导航unknown，保留messages现场，无职位打开/沟通/发送，库仍1/1/1/1。人工/默认冷却和日限3方法、既有去重2方法及183既有方法通过；本次未实测后续职位循环，详见实施计划。
 
 18:12首职位复验：B2必要时回顶部并完整匹配身份成功，新沟通1；发送调用在输入前draft_present停止，LLM成功但发送0。未将平台自动招呼记本轮文本，未登记完成；正式库1职位、2次operation发现、1会话、19条开始时可见消息观察，禁止自动重跑已performed但未完成的沟通决定。详情与证据见实施计划。
 

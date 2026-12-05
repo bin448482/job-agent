@@ -63,6 +63,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
     workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；使用 new-jobs 执行 BOSS 新职位批次")
     workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（new-jobs 必填）")
+    workflow_parser.add_argument("--manual", action="store_true", help="人工已确认本次新职位批次，跳过冷却（日限仍生效）")
     workflow_parser.add_argument(
         "--max-seconds", type=int, default=600,
         help="本次工作流的总时间预算秒数（默认：600）",

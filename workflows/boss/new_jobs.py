@@ -170,8 +170,9 @@ def run_new_job_batch(
     batch_size: int,
     daily_job_limit: int,
     cooldown_minutes: int,
+    manual_authorized: bool = False,
 ) -> NewJobBatchResult:
-    """导航到新职位列表并逐个核实保存、沟通和本轮招呼发送。"""
+    """逐个核实新职位并发送招呼；人工确认可跳过冷却，日限始终生效。"""
 
     for name, value in (
         ("batch_size", batch_size),
@@ -191,8 +192,7 @@ def run_new_job_batch(
         return _result(ctx, counts, status="paused", reason="needs_reconciliation", errors=["needs_reconciliation"])
     if records.completed_at_local_day(ctx.connection) >= daily_job_limit:
         return _result(ctx, counts, status="skipped", reason="daily_limit_reached", errors=errors)
-    cooldown = records.cooldown_remaining_seconds(ctx.connection, cooldown_minutes)
-    if cooldown:
+    if not manual_authorized and records.cooldown_remaining_seconds(ctx.connection, cooldown_minutes):
         return _result(ctx, counts, status="skipped", reason="cooldown_active", errors=errors)
 
     try:
