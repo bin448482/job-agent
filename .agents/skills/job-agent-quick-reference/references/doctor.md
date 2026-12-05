@@ -59,7 +59,7 @@ python skills/job-agent-quick-reference/scripts/doctor.py fix
 | `database.schema` | 表/视图与当前 schema 一致 | 不自动迁移；备份后人工处理 |
 | `database.writable` | 数据库及父目录可写 | 修复文件权限；doctor 不改 ACL |
 | `trace.directory` | trace 目录存在且可写 | `doctor fix` 可创建目录 |
-| `smoke.imports` | 核心模块可导入 | 检查分支/目录是否完整、是否在仓库根运行 |
+| `smoke.imports` | 核心模块（doctor、cli、device）可导入 | 检查分支/目录是否完整、是否在仓库根运行 |
 
 ## 修复顺序
 

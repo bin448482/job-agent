@@ -51,9 +51,8 @@ class DoctorSettings:
     database_initializer: Callable[[Path], object] | None = None
     import_modules: tuple[str, ...] = (
         "doctor",
-        "config",
-        "scripts.init_database",
         "cli",
+        "device",
     )
     env_template: str = ""
     environ: Mapping[str, str] | None = None
@@ -560,7 +559,7 @@ def check_trace_directory(trace_directory: str | Path | None, *, project_root: s
 
 
 def check_imports(
-    modules: Sequence[str] = ("doctor", "config", "scripts.init_database", "cli"),
+    modules: Sequence[str] = ("doctor", "cli", "device"),
     *,
     project_root: str | Path | None = None,
 ) -> CheckResult:
