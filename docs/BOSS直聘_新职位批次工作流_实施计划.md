@@ -626,3 +626,28 @@ open_messages约22.9秒成功，共派发3次BACK，入口通知与新职位tab�
 只读比对已保存XML与messages.py::_verify_chat_identity发现：当前tv_sub_title是角色标签而非公司，却被作为company与职位公司比较；截图也显示角色型副标题，职位卡有独立公司字段。此为本次identity_mismatch的具体证据线索，不放宽校验、不在unknown后修补重跑，交由下一授权任务处理。
 
 证据data/acceptance/20261205-203518-manual-batch-28ba24：result.json、doctor、001-open_jobs-after.png/xml、99-final.png/xml、device-355f1037b5704db88dfb946c0dee78c2.jsonl。当前视觉实际查看上述入口截图与最终截图，XML/trace交叉核验；operation_id=9b0f642e481a4597912a710393c642c7。历史20:26的sent1独立保留，不冒认为本次发送；本次无固定招呼发送，完整批次仍未通过。不合并、不release、不回收worktree。
+
+
+# 2026-12-05 20:50 聊天角色副标题解析与job3首次固定招呼续接
+
+## 最小修正与离线结果
+
+messages.py::_company_from_subtitle按·/•分段，仅剥离明确角色标签（招聘者/招聘经理/招聘HR/HR/BOSS/招聘专员/猎头/猎头顾问/招聘顾问）；纯角色返回无公司，不再与公司名冲突。没有角色分隔的真实公司名原样保留，不做任意子串删除；纯角色时_verify_chat_identity使用明确tv_company_name职位卡公司字段补证，头部存在真实不同公司仍拒绝，不以卡片覆盖冲突。沟通前联系人、职位、公司三项核验和发送后新增outbound核验保持。
+
+`python -m unittest data.tmp_checks.test_chat_subtitle_roles -v`：2临时方法通过，含8种角色参数、4种公司匹配/冲突参数及真实公司含BOSS字样保留断言；分别验证公司+角色、纯角色+明确卡片公司匹配，以及头部/卡片真实公司冲突拒绝。`python -m unittest discover -s tests -v`：183既有方法通过，日志data/tmp_checks/chat-subtitle-existing.log；临时测试/续接脚本仅在ignored data，未新增跟踪测试。
+
+## 本次真实执行与停止
+
+仅续接授权job3当前聊天，未重新点击立即沟通。先运行`python -m data.tmp_checks.boss_resume_job3`只读预检，证据data/acceptance/20261205-205001-resume-job3-f663d7；唯一ready设备和绑定ready，doctor成功，当前视觉实际查看00-before.png，仍原job3聊天、纯角色副标题与明确职位卡及已送达平台默认招呼。新解析及库中job3引用核对联系人/公司/完整职位通过；输入为空占位，无已验证固定招呼，没有旧send_text决定，不是重发。只读预检未写库，3/5/2/3保持。
+
+执行`python -m data.tmp_checks.boss_resume_job3 --send`，仍只在当前job3会话，固定文案来源compose_greeting、LLM调用0。用户授权本轮最多5条新固定招呼（job3计1），但本次首条在输入阶段失败即停止，所以累计新发送数0，未开启后续批次。动作send_text调用1，实际发送按钮点击0，返回send_result=not_performed、reason=timeout、新outbound=0、input_method_prepare=prepared、restore=restored。trace：12:51:07.893Z input_text开始，12:51:11.214Z read_input_connection超时，DeviceTimeoutError为ADB command exceeded its remaining timeout budget before dispatch，effect=false；本次输入连接等待预算约3.3秒耗尽，尚未到达ADB_INPUT_B64广播，不是发送后的unknown，不归因系统权限。最后XML字段仍占位、focused=false；当前视觉实际查看99-final.png确认原聊天，未出现固定文案。无重试输入/发送或后续职位动作，保留现场。
+
+| 职位范围 | 本轮实际结果 |
+|---|---|
+| job1/job2 | 原状态completed；本轮未进入列表，不冒计实际跳过 |
+| job3 | 既有沟通身份复核成功，首次固定招呼failed/timeout（not_performed），发送点击0、新固定招呼outbound0 |
+| job4及后续 | 未测，首个输入超时后停止 |
+
+正式库data/job_agent.sqlite3，jobs/discoveries/conversations/messages=3/5/2/3→3/5/3/4。新增会话1及消息1为已在界面送达的平台默认招呼（direction=outbound、classification=visible_at_conversation_start），不能计成本轮固定招呼；verified固定招呼本轮增量0，今日completed仍2，integrity_check=ok、unknown消息0。沿用原operation 9b0f642e481a4597912a710393c642c7，经records接口追加conversation_identity_reverified审计（原unknown/action_taken=true、前后证据路径、授权与此前未派发发送事实），再将原conversation_start核验结果记performed/action_taken=true；新增send_text决定failed/action_taken=false，未写job_completed，job3仍needs_reconciliation、unresolved=1，未静默抹去原unknown事实。未修改records生产代码或冷却。
+
+证据data/acceptance/20261205-205050-resume-job3-0e184a，含result.json、doctor.local.json、00-before/01-send-before/99-final PNG/XML、send-001至send-006.xml及device-8e35d6bba6034a999c28d35beb80abf5.jsonl。最终ChatRoomActivity；本轮复核证明角色公司修正实机可用，但固定招呼和后续批次未通过；不合并、不release、不回收。历史已发两条固定招呼保持，未把平台默认招呼当本轮新发送。

@@ -961,14 +961,14 @@ def _header_text(root: ET.Element, tokens: tuple[str, ...]) -> str | None:
 
 
 def _company_from_subtitle(value: str | None) -> str | None:
-    """把“公司 · 角色”拆成公司名；无分隔符时原样返回。"""
+    """提取“公司 · 角色”的公司部分，纯招聘角色不冒充公司。"""
 
     if value is None:
         return None
-    for separator in ("·", "•"):
-        if separator in value:
-            return value.split(separator, 1)[0].strip() or None
-    return value.strip() or None
+    roles = {"招聘者", "招聘经理", "招聘hr", "hr", "boss", "招聘专员", "猎头", "猎头顾问", "招聘顾问"}
+    parts = [part.strip() for part in re.split(r"[·•]", value) if part.strip()]
+    companies = [part for part in parts if part.casefold() not in roles]
+    return companies[0] if companies else None
 
 
 def _verify_chat_identity(
@@ -1012,6 +1012,9 @@ def _verify_chat_identity(
                                                "tv_sub_title")))
         ), None),
     }
+    if observed["company"] is None:
+        # 纯角色副标题没有公司信息；只用明确的职位卡公司字段补齐核验。
+        observed["company"] = _header_text(root, ("tv_company_name",))
     expected = {"contact": ref.contact, "company": ref.company}
     compared = 0
     for name, value in expected.items():
