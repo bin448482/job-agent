@@ -95,7 +95,7 @@ flowchart TD
 | `JobSummary` | ref、薪资/地点/经验学历等实际可见字段，缺失为None |
 | `JobDetail` | ref、描述、要求、当前沟通按钮状态、已采字段/缺字段、是否展开/滚动及完整度依据 |
 | `ConversationRef` | 稳定ID（如有）、联系人/公司/职位证据和定位线索；同一HR可能关联多个职位，不按职位名强行分成两个聊天 |
-| `ConversationSummary` | ref、预览、原时间文案、可解析时间或范围、未读yes/no/unknown、计数（如可得）、类型HR/系统/未知 |
+| `ConversationSummary` | ref、预览、原时间文案、可解析时间或范围、未读yes/no/unknown及 XML 依据、计数（如可得）、类型HR/系统/未知及分类依据、行定位依据 |
 | `Message` | 可获得的ID、方向inbound/outbound/system/unknown、类型text/card/image/voice/unknown、内容或类型摘要、原时间与顺序 |
 | `ListPage[T]` | items、当前视口标识、顶部/底部证据、是否变化；未遍历不声称全量，无变化也不等同到尾 |
 | `ConversationView` | ref、messages、读取范围、最新尾部是否可见、缺失/截断说明、用于回复的上下文引用 |
@@ -134,8 +134,8 @@ flowchart TD
 | 接口 | 操作内容 | 输出与依据 |
 |---|---|---|
 | `set_conversation_filter(mode)` | mode=all/unread/read；选择实际筛选并核对选中状态 | 返回当前筛选事实与ListPage；当前手机已观察三项，跨版本支持仍需验证 |
-| `read_conversation_list()` | 读取当前行、角标、预览、时间，必要时结合像素 | ListPage；系统“新职位”通知不混成HR消息 |
-| `scroll_conversations(direction)` | 列表滚动并重读 | 新ListPage及边界证据 |
+| `read_conversation_list()` | 读取当前行、角标、预览、时间；不从筛选项推导行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence` 和 `row_evidence`，系统“新职位”通知不混成HR消息 |
+| `scroll_conversations(direction)` | 列表滚动并重读，按行内容签名核验变化 | 新ListPage；返回 `changed`、可唯一核对的 `overlap_refs`/`overlap_complete` 和明确 XML 边界。无变化不自动等于列表到底，当前视口不声称全量 |
 | `open_conversation(ref)` | 重定位列表行→打开→核对联系人/关联职位等 | ConversationView；打开可能消耗未读角标，此副作用必须记录 |
 | `read_conversation()` | 只读当前消息视口，区分方向/文本/卡片 | ConversationView，不伪称全历史或最新尾部 |
 | `scroll_conversation(direction)` | 滚动聊天历史并重读，保留消息重叠依据 | 新ConversationView；拼接及取多少历史由工作流选择 |
@@ -148,6 +148,10 @@ flowchart TD
 发送核验比较前后我方消息序列、文本及发送状态；输入框变空不是充分证据，已有同文不能当新发。出现失败标记不能算送达；界面仅能证明本机显示已发送时，不宣称HR收到或阅读。点击后断连或无法唯一辨认新增消息返回unknown，后续只定向核对，不自动重发。
 
 未读发现先保留待处理对象，再打开会话；回复是否已完成依据本机处理记录与手机证据，而不是角标。重新运行需找回“已打开但未处理”的对象，避免因角标消失漏消息；最小记录即可，不引入租约/Dispatch。
+
+未读的 `True`/`False` 只来自行级显式未读/计数属性或可见角标（数字大于0/等于0）；无可见角标（包括隐藏角标）返回 `None`，不将空白或不存在的角标解释为已读。属性、计数和角标相互矛盾时也返回 `None`。`unread_evidence` 标出属性、可见计数、标记、冲突或无可见标记；`kind_evidence` 与 `row_evidence` 分别说明 HR/系统分类和行容器、稳定 ID、边界框等定位依据。`unread` 是页面事实，不代表 HR 意图。
+
+会话列表滚动使用 `ListPage` 既有进展及边界字段：`changed` 比较内容签名而忽略仅坐标位移，`overlap_refs` 仅用两视口唯一稳定 ID 或完整身份字段匹配。`overlap_complete` 描述当前两屏身份可核对程度，不是全列表完成标记；`bottom_reached` 只在当前 XML 有明确行外边界标记时为真，无进展本身保持边界未知。未实机校准前不读取或推断红色像素阈值。
 
 ## 8 清理消息：候选选择与删除动作分开
 
@@ -299,7 +303,7 @@ flowchart TD
 | B1 `read_job_list` / `scroll_jobs` | 读取当前可见职位卡；空、加载和无证据状态区分；`down`浏览后续并手指上滑；返回视口变化及可唯一匹配的重叠身份 | 页面容器、资源ID、实际来源和边界证据尚未实机核验；unknown source不冒称新职位 |
 | B1 `open_job` / `read_job_detail` | 依当前列表身份重新定位，打开后比对详情字段；详情最多采两次视口并尝试合并重叠段，结果始终 `partial` | 字段选择器、坐标、详情滚动和完整JD范围尚未实机核验；稳定ID缺失时依可见字段，重复/不足以确认则失败 |
 | B3 `set_conversation_filter` | 按当前筛选文本定位一次并复读 selected/checked 状态；未确认时说明点击效果可能已发生 | 当前版本筛选控件结构尚未实机核验 |
-| B3 `read_conversation_list` / `scroll_conversations` | 返回当前会话视口；未读无可见角标时为unknown；系统通知与有明确联系人字段的HR分开；不明行保持unknown；`down`浏览后续并手指上滑 | 资源ID、行字段含义、角标/列表边界尚未实机核验；不将筛选条件推断成每行未读状态，也不把行内预览当边界 |
+| B3 `read_conversation_list` / `scroll_conversations` | 返回当前会话视口；未读 XML 证据区分 true/false/unknown 并记录来源；HR/系统/unknown 各自附分类依据；行保留定位依据；滚动返回内容变化、唯一身份重叠和显式边界证据；`down`浏览后续并手指上滑 | 当前 XML 资源及字段语义、角标和列表边界尚未实机校准；不读取未校准的红色像素阈值，不将筛选条件推断成每行未读，不把无进展/局部视口报告为全列表完成 |
 | B3 `open_conversation` | 以新读取的列表身份重定位；拒绝歧义、系统或unknown行；打开后要求聊天头部的显式会话ID或可比对身份字段，随后才返回附带原ref的视口 | 页面跳转和头部身份可见性尚未实机核验；点击后若头部身份缺失/不符，返回identity_unavailable/identity_mismatch并标记可能副作用，不伪装成功 |
 | B3 `read_conversation` / `scroll_conversation` | 仅返回当前消息视口；正文不参与方向/载体分类；重叠与context引用为不含明文的摘要指纹；down浏览后续并手指上滑 | 方向、消息类型、尾部标记和跨屏重叠尚未实机核验；不代表完整历史或已读/回复完成 |
 

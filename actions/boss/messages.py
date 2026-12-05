@@ -83,6 +83,9 @@ class ConversationSummary:
     kind: ConversationKind = ConversationKind.UNKNOWN
     bounds: tuple[int, int, int, int] | None = None
     raw_labels: tuple[str, ...] = ()
+    unread_evidence: str = "no_visible_unread_marker"
+    kind_evidence: tuple[str, ...] = ()
+    row_evidence: tuple[str, ...] = ()
 
     @property
     def category(self) -> ConversationKind:
@@ -461,21 +464,21 @@ def _boundary_evidence(
     return top, bottom
 
 
-def _badge(node: ET.Element) -> tuple[bool | None, int | None]:
-    """读取显式未读角标；没有角标证据时返回 unknown。"""
+def _badge(node: ET.Element) -> tuple[bool | None, int | None, str]:
+    """读取可见 XML 未读标记及来源；没有可见证据时保持 unknown。"""
 
+    signals: list[tuple[bool, int | None, str]] = []
     for name in ("unread", "has-unread", "has_unread"):
         value = node.attrib.get(name, "").casefold()
         if value in {"true", "yes", "1"}:
-            count = None
-            for count_name in ("unread-count", "unread_count", "badge-count", "badge_count"):
-                raw_count = node.attrib.get(count_name, "").strip()
-                if raw_count.isdigit():
-                    count = int(raw_count)
-                    break
-            return True, count
-        if value in {"false", "no", "0"}:
-            return False, 0
+            signals.append((True, None, f"row_attribute:{name}"))
+        elif value in {"false", "no", "0"}:
+            signals.append((False, 0, f"row_attribute:{name}"))
+    for name in ("unread-count", "unread_count", "badge-count", "badge_count"):
+        raw_count = node.attrib.get(name, "").strip()
+        if raw_count.isdigit():
+            count = int(raw_count)
+            signals.append((count > 0, count, f"row_attribute:{name}"))
     for child in node.iter():
         if child.attrib.get("visible-to-user", "true").casefold() == "false":
             continue
@@ -487,9 +490,17 @@ def _badge(node: ET.Element) -> tuple[bool | None, int | None]:
         value = next((label for label in labels if _COUNT_RE.fullmatch(label)), None)
         if value is not None:
             count = int(value)
-            return count > 0, count
-        return True, None
-    return None, None
+            signals.append((count > 0, count, "visible_badge_count"))
+        else:
+            signals.append((True, None, "visible_badge_marker"))
+    if not signals:
+        return None, None, "no_visible_unread_marker"
+    if len({state for state, _, _ in signals}) > 1:
+        return None, None, "conflicting_unread_markers"
+    state = signals[0][0]
+    count = next((value for _, value, _ in signals if value is not None), 0 if not state else None)
+    evidence = "+".join(dict.fromkeys(source for _, _, source in signals))
+    return state, count, evidence
 
 
 def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
@@ -508,17 +519,41 @@ def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
     preview_candidates = [label for label in labels if label != contact and label != timestamp_text]
     preview = preview_candidates[-1] if preview_candidates else None
     marker_text = " ".join(labels).casefold()
-    if row_kind in {"system", "notification"} or any(
+    kind_evidence: list[str] = []
+    if row_kind in {"system", "notification"}:
+        kind_evidence.append("explicit_system_type")
+    if any(
         marker.casefold() in marker_text for marker in _SYSTEM_MARKERS
     ):
+        kind_evidence.append("visible_system_marker")
+    if kind_evidence:
         kind = ConversationKind.SYSTEM
     elif explicit_contact or company or job or row_kind in {"hr", "recruiter"}:
         kind = ConversationKind.HR
+        if explicit_contact:
+            kind_evidence.append("explicit_contact_field")
+        if company:
+            kind_evidence.append("explicit_company_field")
+        if job:
+            kind_evidence.append("explicit_job_field")
+        if row_kind in {"hr", "recruiter"}:
+            kind_evidence.append("explicit_hr_type")
     else:
         kind = ConversationKind.UNKNOWN
-    unread, unread_count = _badge(row)
+        kind_evidence.append("no_explicit_hr_or_system_evidence")
+    unread, unread_count, unread_evidence = _badge(row)
     bounds = _first_bounds(row)
     locator = f"bounds:{','.join(str(value) for value in bounds)}" if bounds else f"row:{index}"
+    row_evidence = []
+    resource = row.attrib.get("resource-id", "").strip()
+    if resource:
+        row_evidence.append(f"container_resource_id:{resource}")
+    if stable_id:
+        row_evidence.append("explicit_stable_id")
+    if bounds:
+        row_evidence.append("visible_bounds")
+    if not bounds:
+        row_evidence.append("viewport_row_order_only")
     ref = ConversationRef(
         stable_id=stable_id,
         contact=contact,
@@ -536,6 +571,9 @@ def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
         kind=kind,
         bounds=bounds,
         raw_labels=labels,
+        unread_evidence=unread_evidence,
+        kind_evidence=tuple(kind_evidence),
+        row_evidence=tuple(row_evidence),
     )
 
 
@@ -576,8 +614,24 @@ def _list_page(page: PageState, xml: str) -> ListPage[ConversationSummary]:
     if viewport is None and scrollable is not None:
         viewport = scrollable.attrib.get("bounds")
     top_evidence, bottom_evidence = _boundary_evidence(root, rows)
+    signature = repr(tuple(
+        (
+            item.ref.stable_id,
+            item.ref.contact,
+            item.ref.company,
+            item.ref.job,
+            item.preview,
+            item.timestamp_text,
+            item.unread,
+            item.unread_count,
+            item.kind,
+            item.raw_labels,
+        )
+        for item in items
+    )).encode("utf-8")
     return ListPage(
         items=items,
+        viewport_id=sha256(signature).hexdigest(),
         viewport=viewport,
         top_evidence=top_evidence,
         bottom_evidence=bottom_evidence,
@@ -750,9 +804,49 @@ def scroll_conversations(
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
     after = _list_page(new_page, xml)
-    before_keys = tuple((item.ref, item.raw_labels) for item in before.items)
-    after_keys = tuple((item.ref, item.raw_labels) for item in after.items)
-    return replace(after, changed=before_keys != after_keys)
+    overlap, overlap_complete = _conversation_overlap(before.items, after.items)
+    changed = before.viewport_id != after.viewport_id
+    evidence = after.status_evidence + (
+        "scroll_content_changed" if changed else "scroll_no_content_change",
+    )
+    return replace(
+        after,
+        changed=changed,
+        overlap_refs=overlap,
+        overlap_complete=overlap_complete,
+        status_evidence=evidence,
+    )
+
+
+def _conversation_overlap(
+    before: tuple[ConversationSummary, ...], after: tuple[ConversationSummary, ...]
+) -> tuple[tuple[ConversationRef, ...], bool]:
+    """返回跨视口唯一可核对的会话身份，并标记身份覆盖是否完整。"""
+
+    def identity(item: ConversationSummary) -> tuple[str, ...] | None:
+        if item.ref.stable_id:
+            return ("id", item.ref.stable_id)
+        fields = (item.ref.contact, item.ref.company, item.ref.job)
+        if all(fields):
+            return ("fields", *(value for value in fields if value is not None))
+        return None
+
+    before_keys = tuple(identity(item) for item in before)
+    after_keys = tuple(identity(item) for item in after)
+    complete = bool(before_keys and after_keys) and all(
+        key is not None
+        and before_keys.count(key) == 1
+        and after_keys.count(key) == 1
+        for key in before_keys + after_keys
+    )
+    matches = tuple(
+        item.ref
+        for item, key in zip(before, before_keys)
+        if key is not None
+        and before_keys.count(key) == 1
+        and after_keys.count(key) == 1
+    )
+    return matches, complete
 
 
 def _match_ref(summary: ConversationSummary, ref: ConversationRef | str) -> bool:
