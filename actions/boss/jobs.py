@@ -242,9 +242,9 @@ def _list_snapshot(
             continue
         if not any(_resource(node) in _CARD_IDS for node in row_nodes):
             continue
-        title = _field(row, "tv_position_name")
+        title = _normalize_title(_field(row, "tv_position_name"))
         company = _field(row, "tv_company_name")
-        recruiter = _field(row, "tv_employer")
+        recruiter = _normalize_recruiter(_field(row, "tv_employer"))
         salary = _field(row, "tv_salary_statue")
         requirement = next(
             (node for node in row_nodes if _resource(node) == "fl_require_info"), None
@@ -455,13 +455,54 @@ def scroll_jobs(
     )
 
 
+_ROLE_WORDS = ("招聘者", "招聘", "HR", "人事", "经理", "总监", "主管", "猎头",
+               "顾问", "负责人", "创始人", "CEO", "CTO")
+
+
+def _normalize_title(value: str | None) -> str | None:
+    """去掉列表卡片标题两侧的徽标字符，避免与详情标题不相等。"""
+
+    if value is None:
+        return None
+    normalized = value.strip().lstrip("@% ").rstrip("@% &")
+    return normalized or None
+
+
+def _normalize_recruiter(value: str | None) -> str | None:
+    """去掉列表卡片中“姓名 · 角色”的角色段；无法确认是角色时保留原名。"""
+
+    if value is None:
+        return None
+    normalized = value.strip()
+    for separator in ("·", "•"):
+        if separator in normalized:
+            name, role = normalized.split(separator, 1)
+            if any(word.casefold() in role.casefold() for word in _ROLE_WORDS):
+                normalized = name.strip()
+            break
+    return normalized or None
+
+
 def _detail_values(root: ET.Element) -> dict[str, str | None]:
     """按详情中实测过的资源 ID 读取职位字段及采集范围文本。"""
 
-    return {
+    values = {
         field: _field(root, resource_id)
         for resource_id, field in _DETAIL_IDS.items()
     }
+    values["title"] = _normalize_title(values.get("title"))
+    values["recruiter"] = _normalize_recruiter(values.get("recruiter"))
+    if not values.get("company"):
+        # 真机详情页没有 tv_com_name，公司名位于 tv_boss_title 的“公司 • 角色”前段。
+        header = _field(root, "tv_boss_title") or ""
+        for separator in ("•", "·"):
+            if separator in header:
+                header = header.split(separator, 1)[0]
+                break
+        company = header.strip()
+        if company and "猎头" not in header:
+            values["company"] = company
+    return values
 
 
 def _merge_text(first: str | None, second: str | None) -> str | None:
@@ -477,6 +518,13 @@ def _merge_text(first: str | None, second: str | None) -> str | None:
     while overlap and first[-overlap:] != second[:overlap]:
         overlap -= 1
     return first + ("" if overlap else "\n") + second[overlap:]
+
+
+def _company_compatible(first: str, second: str) -> bool:
+    """判定公司简称与全称是否指向同一家公司；互不包含时视为不同。"""
+
+    left, right = first.strip(), second.strip()
+    return bool(left) and bool(right) and (left == right or left in right or right in left)
 
 
 def _make_detail(
@@ -511,7 +559,10 @@ def _make_detail(
     ))
     conflicts = tuple(sorted(
         name for name, first in before.items()
-        if name != "description" and first and after.get(name) and first != after[name]
+        if name != "description" and first and after.get(name)
+        and first != after[name]
+        # 列表用公司简称、详情用全称属于同一公司，不记为身份冲突。
+        and not (name == "company" and _company_compatible(first, after[name]))
     ))
     return JobDetail(
         ref=ref,
@@ -627,7 +678,7 @@ def open_job(
         if any(matched is None for matched, _ in comparisons) or not _identity_fields(ref):
             raise _error(actions, "identity_unavailable", operation_id, before.state)
         raise _error(actions, "job_not_visible", operation_id, before.state)
-    if len(matches) != 1 or any(matched is None for matched, _ in comparisons):
+    if len(matches) != 1:
         raise _error(actions, "target_ambiguous", operation_id, before.state)
     card = matches[0]
     if card.bounds is None:
@@ -685,7 +736,10 @@ def open_job(
         expected_ref=ref, initial_state=state, initial_root=root,
         earlier_effect=True,
     )
-    if any(name in detail.field_conflicts for name, _ in _identity_fields(ref)):
+    # 列表用公司简称、详情用全称会导致 company 在滚动前后“变化”，不作为身份冲突；
+    # 标题或招聘者冲突仍会阻断。
+    identity_conflicts = detail.field_conflicts
+    if identity_conflicts:
         raise _error(actions, "identity_conflict", operation_id, state,
                      effect_may_have_occurred=True)
     return detail

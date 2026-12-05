@@ -135,6 +135,22 @@ def _messages_xml(*, jobs_clickable: bool = True, duplicate_jobs: bool = False) 
     )
 
 
+def _message_rows_xml() -> str:
+    """构造真实会话列表形态：筛选面板未展开，仅可见行资源 ID。"""
+
+    return (
+        "<hierarchy>"
+        "<node resource-id=\"com.hpbr.bosszhipin:id/search\" class=\"android.widget.EditText\"/>"
+        "<node resource-id=\"com.hpbr.bosszhipin:id/recyclerView\">"
+        "<node><node resource-id=\"com.hpbr.bosszhipin:id/tv_name\" text=\"示例\"/>"
+        "<node resource-id=\"com.hpbr.bosszhipin:id/tv_msg\" text=\"已发送\"/>"
+        "<node resource-id=\"com.hpbr.bosszhipin:id/tv_time_v2\" text=\"昨天\"/></node>"
+        "</node>"
+        + _navigation_labels()
+        + "</hierarchy>"
+    )
+
+
 def _detail_xml() -> str:
     """构造合成职位详情页面。"""
 
@@ -196,6 +212,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
         cases = (
             (_jobs_xml(), PageKind.JOBS),
             (_messages_xml(), PageKind.MESSAGES),
+            (_message_rows_xml(), PageKind.MESSAGES),
             (_chat_xml(), PageKind.CHAT),
             ('<hierarchy><node text="手机号登录"/></hierarchy>', PageKind.LOGIN),
             ('<hierarchy><node resource-id="com.app:id/dialog_root"/></hierarchy>', PageKind.DIALOG),

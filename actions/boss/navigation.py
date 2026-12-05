@@ -62,6 +62,7 @@ def _classify_ui(
 
     text_values: list[str] = []
     resource_values: list[str] = []
+    resource_suffixes: set[str] = set()
     edit_field = False
     for node in root.iter():
         for name in ("text", "content-desc"):
@@ -71,18 +72,29 @@ def _classify_ui(
         resource = node.attrib.get("resource-id", "").casefold()
         if resource:
             resource_values.append(resource)
+            resource_suffixes.add(resource.rsplit("/", 1)[-1])
         class_name = node.attrib.get("class", "").casefold()
         if "edittext" in class_name or "edit_text" in resource:
             edit_field = True
 
     text = " ".join(text_values).casefold()
     resources = " ".join(resource_values)
+    # 会话列表行以 tv_name + tv_time_v2/tv_msg 识别；筛选面板未展开时看不到“未读/已读”。
+    message_rows = "recyclerview" in resources and "tv_name" in resource_suffixes and (
+        "tv_time_v2" in resource_suffixes or "tv_msg" in resource_suffixes
+    )
     if any(value.casefold() in _LOGIN_LABELS for value in text_values) or "login" in resources:
         return PageState(PageKind.LOGIN, foreground_package, foreground_activity, ("login_marker",))
     if "dialog" in resources:
         return PageState(PageKind.DIALOG, foreground_package, foreground_activity, ("dialog_resource",))
-    if edit_field and ("发送" in text or "send" in text) and (
-        "聊天" in text or "chat" in resources or "message" in resources
+    if foreground_activity and foreground_activity.endswith("BossJobPagerActivity"):
+        return PageState(PageKind.JOB_DETAIL, foreground_package, foreground_activity, ("job_pager_activity",))
+    if message_rows:
+        return PageState(PageKind.MESSAGES, foreground_package, foreground_activity, ("message_rows",))
+    # 聊天页判定要求存在“发送”控件本身；列表里的“已发送”预览文字不算。
+    send_control = "发送" in text_values
+    if edit_field and send_control and (
+        "tv_content_text" in resource_suffixes or "聊天" in text
     ):
         return PageState(PageKind.CHAT, foreground_package, foreground_activity, ("chat_controls",))
     if "职位描述" in text or (

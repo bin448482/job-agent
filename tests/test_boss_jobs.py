@@ -70,17 +70,23 @@ def _detail_xml(
     description: str = "合成描述甲乙丙",
     include_title: bool = True,
     location: str = "合成地点",
+    company_from_header: bool = False,
 ) -> str:
     """构造合成详情页；详情文本不代表真实 JD 或全文完整。"""
 
     title_node = _text_node("tv_job_name", title) if include_title else ""
+    company_node = (
+        _text_node("tv_boss_title", f"{company} • {recruiter}")
+        if company_from_header
+        else _text_node("tv_com_name", company)
+    )
     return (
         '<hierarchy>'
         f'<node class="androidx.recyclerview.widget.RecyclerView" resource-id="{_RID}rv_list" '
         'scrollable="true" bounds="[0,0][1080,2165]">'
         + title_node
         + _text_node("tv_job_salary", "20-30K")
-        + _text_node("tv_com_name", company)
+        + company_node
         + _text_node("tv_required_location", location)
         + _text_node("tv_required_work_exp", "合成经验")
         + _text_node("tv_required_degree", "合成学历")
@@ -208,6 +214,21 @@ class BossJobsTests(unittest.TestCase):
             )
         self.assertIsNone(nearby_page.source)
 
+    def test_read_job_list_normalizes_card_badge_and_recruiter_role(self) -> None:
+        """列表徽标字符与“姓名 · 角色”不应造成身份与详情不一致。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, _ = self._actions(
+                log_dir,
+                [_list_xml((_card("合成职位 &@", recruiter="合成招聘者 · 招聘者"),))],
+            )
+            page = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-b1"
+            )
+
+        self.assertEqual(page.items[0].ref.title, "合成职位")
+        self.assertEqual(page.items[0].ref.recruiter, "合成招聘者")
+
     def test_scroll_jobs_reports_overlap_and_content_direction(self) -> None:
         """按 down/up 内容方向计算手势，并只记录唯一身份重叠与视口变化。"""
 
@@ -308,6 +329,21 @@ class BossJobsTests(unittest.TestCase):
         self.assertIsNone(detail.location)
         self.assertIn("partial", detail.completeness)
         self.assertEqual(detail.missing_fields, ("location",))
+
+    def test_read_job_detail_derives_company_from_header_when_missing(self) -> None:
+        """真机详情页缺少 tv_com_name 时，从 tv_boss_title 前段取公司名。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, _ = self._actions(
+                log_dir,
+                [_detail_xml(company_from_header=True)],
+                [".BossJobPagerActivity"],
+            )
+            detail = read_job_detail(
+                actions, deadline=time.monotonic() + 3, operation_id="op-detail"
+            )
+
+        self.assertEqual(detail.ref.company, "合成公司")
 
     def test_open_job_rejects_duplicate_or_unavailable_identity_without_tapping(self) -> None:
         """重复身份及缺少身份线索均停止在列表，不用旧 bounds 或序号猜测。"""
