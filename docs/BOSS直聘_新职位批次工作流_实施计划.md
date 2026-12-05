@@ -1,5 +1,23 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 公司区域与实际派发坐标校准
+
+状态：代码/临时检查完成；列表读取和发现保存实测成功，详情打开失败，详情保存/返回、程序通知入口与整体工作流仍未通过；未执行沟通、发送或真实业务 LLM。用户允许在新证据基础上复验只读导航，沟通/发送/删除 unknown 不重放的规则不扩大为禁止常规导航复验。
+
+本轮先只读 doctor，ADB/连接/绑定均 ok；当前视觉实际查看 `data/acceptance/20261205-162117-manual-list-903b1a/current.png`，确认仍为人工到达的新职位标签，没有遮挡公司区域的可见浮层；Activity 为 GeekInteractAllActivity，XML rotation=0。首次验收脚本只继承人工截图来源，不声称程序通知入口成功。
+
+只读源码依据：参考 `scripts/jobs/enroll.py` 的 visible_job_cards 107、company_bounds 137、listing_viewport 166、card_fully_visible 177、open_item_step 385/408；每次最新 XML 按资源ID读取 clickable 祖先内字段，卡片完整可见后点击公司矩形。参考 `scripts/core/uitree.py` get_bounds 9/descendants 17/clickable_text 31 及 core/message_list.py parse_message_list 297 提供边界、祖先和消息行定位；`scripts/jobs/batch.py` return_to_list 155、_navigate_to_job_tab 208、通知标题 296–313 表明返回后重读、底部导航点明确祖先、通知点标题避开头像死区。未复制旧架构、凭据或业务库，也未重试通知。
+
+实际坐标记录纠正此前报告：此前“标题中心 (388,521)”只是代码意图与 XML 推导，不能认为已派发。真实 `recycler_view` 直接子节点是无resource-id的 clickable LinearLayout，其内才是非 clickable cl_card_container；先前只匹配行自身ID，target_bounds 未生效，实际点整行中心 (540,695)。首次本轮验收 `data/acceptance/20261205-162212-company-readonly-90c09e/result.json` 记录了该值，tap-1.png/xml 与前后截图证实没有进入详情。
+
+最小修正只把当前结构识别改为查行后代，并按当前公司节点取目标；仍每次用职位身份重定位唯一当前卡片，保留整卡可见性和详情身份断言，不固定标题或索引，不复用旧 bounds。修正后 `data/acceptance/20261205-162513-company-readonly-0e6840/result.json` 记录真实公司中心 (234,636)，tap-1.png/xml（已由当前视觉查看）仍原列表，90秒 timeout。随后仅在临时脚本按参考 core/adb.py tap_bounds 249 的同点60ms swipe 通道诊断同一结构定位公司区域，`data/acceptance/20261205-162730-company-event-7e560c` 的 tap-1.png/xml（已由当前视觉查看）仍原列表，30秒 timeout；未堆叠不同坐标试探，未把该通道写入生产或增加自动重试。
+
+三次独立验收库各 jobs=1/discoveries=1、conversations=0/messages=0、completed=0；各读到4卡（3完整、1底部不完整），打开/详情保存/返回均0。每次只有一次明确导航输入，首次和第二次 trace 的 tap 公共层/内部层各记录一次，不是两次点击；第三次是一次同点 swipe。动作后立即截图/XML，随后只读观察。trace 分别为 device-50d06edcbd8e4681956444d08fd8431b.jsonl、device-bde0ddb3e44941ad857798ed962a085a.jsonl、device-e4f010437673489aa624fcecc63816f7.jsonl。ADB输入返回0、stdout/stderr为空，不能把这当作业务导航成功。
+
+视口诊断仅观察现有 get_screen_size 的 wm size/dumpsys input 结果：物理、逻辑、截图尺寸均1080×2400，displayId=0、orientation=0、logicalFrame=physicalFrame；DispatchEnabled=true、DispatchFrozen=false，未发现缩放/旋转不一致证据。不据此宣称触摸已被BOSS接收或不存在不可见拦截。最后只读doctor三项ok，前台仍原Activity，最终证据 `data/acceptance/20261205-163033-manual-list-f7666c/current.png/xml`；新actions实例 source=null，本轮new_notice仅为已记录人工截图来源继承。剩余无跳转根因未证实，不宣称通知失效或工作流通过。
+
+可复跑离线回归：`python -m unittest data.tmp_checks.test_manual_list_structure -v`，3方法通过，来源3参数场景、动态标题3参数场景及保存真机XML结构回放，验证实际公司目标而非行中心；181现有测试通过，输出 `data/tmp_checks/company_target_unittest_output.txt`，git diff --check通过。只读实机脚本为 `python -m data.tmp_checks.boss_company_readonly_acceptance`；临时事件诊断为 `python -m data.tmp_checks.boss_event_readonly_acceptance`；运行必须重新核对当前截图来源，脚本所记录人工来源不是跨会话自动证明。证据和临时测试均被data忽略，不新增跟踪工作流测试，不修改真实.env或模型配置，不合并或回收。
+
 ## 2026-12-05 手动列表现场校准与只读实测补充
 
 状态：代码/临时检查完成；只读列表读取与发现保存已实测，详情打开失败，发送与整体工作流未实机验证。用户手动进入列表，不代表程序入口导航成功。

@@ -235,8 +235,8 @@ def _list_snapshot(
     cards: list[_Card] = []
     for row in list(container_node):
         row_nodes = list(row.iter())
-        observed_interact_card = _resource(row) == "cl_card_container" and any(
-            _resource(node) == "boss_job_card_view" for node in row_nodes
+        observed_interact_card = {"cl_card_container", "boss_job_card_view"}.issubset(
+            {_resource(node) for node in row_nodes}
         )
         if row.attrib.get("clickable", "").casefold() != "true" and not observed_interact_card:
             continue
@@ -250,7 +250,7 @@ def _list_snapshot(
             continue
         title = _normalize_title(_field(row, "tv_position_name"))
         if observed_interact_card and not any(
-            _resource(node) == "tv_position_name" and _bounds(node) is not None for node in row_nodes
+            _resource(node) == "tv_company_name" and _bounds(node) is not None for node in row_nodes
         ):
             continue
         company = _field(row, "tv_company_name")
@@ -278,7 +278,7 @@ def _list_snapshot(
             ),
             row_bounds,
             next((_bounds(node) for node in row_nodes
-                  if _resource(node) == "tv_position_name"), None) if observed_interact_card else None,
+                  if _resource(node) == "tv_company_name"), None) if observed_interact_card else None,
         ))
 
     evidence: list[str] = []
