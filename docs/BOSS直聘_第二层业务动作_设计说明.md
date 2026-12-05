@@ -299,3 +299,6 @@ flowchart TD
 配置默认值为 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`。CLI `python -m cli workflow new-jobs --serial SERIAL` 无需格式开关并始终输出单行 JSON；使用现有 `.env` LLM 键，LLM 配置缺失在创建设备对象和打开数据库前结束。招呼请求只包含职位事实与不编造个人经历的约束；无个人事实时不添加履历。旧通用 `workflows/decision.py` 与 `handlers.py` 保留，未引入批次表或通用引擎。
 
 当前代码/临时检查完成，未实机验证。项目动作测试扩展于现有 `tests/test_boss_navigation.py`、`tests/test_boss_messages.py` 和 `tests/test_device_text_input.py`；完整批次/SQLite/假设备/假 HTTP/额度/日界/unknown/CLI 临时检查位于忽略目录 `data/tmp_checks/test_boss_new_jobs_offline.py`。执行命令为 `python -m unittest data.tmp_checks.test_boss_new_jobs_offline -v`；完整现有测试为 `python -m unittest discover -s tests -v`。离线结果不代表B0/B2或批次在实机通过。
+
+
+2026-12-05 用户授权只读业务实机复验暴露通知标题包含匹配不一致：发现允许前缀，点击定位原先要求完全相等。已统一为包含“发布了新职位”的标题定位，仍要求唯一通知/唯一标题坐标，并核验 new_notice 落地；不降级推荐。临时回归脚本见新职位批次实施计划第 16 节。沟通和发送尚未实机验证。

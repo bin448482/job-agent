@@ -618,10 +618,10 @@ def _notification_title_points(ui_xml: str) -> tuple[tuple[int, int], ...]:
         return ()
     points: set[tuple[int, int]] = set()
     for node in root.iter():
-        if "发布了新职位" not in (
+        if not any("发布了新职位" in label for label in (
             node.attrib.get("text", "").strip(),
             node.attrib.get("content-desc", "").strip(),
-        ):
+        )):
             continue
         bounds = _parse_bounds(node.attrib.get("bounds"))
         if bounds is not None:

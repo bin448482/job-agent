@@ -336,3 +336,28 @@ git diff --check
 ```
 
 输出保存在忽略目录 `data/tmp_checks/refinement_unittest_output.txt`、`data/tmp_checks/refinement_offline_output.txt`。本次无手机操作、真实 ADB、真实 API 或业务库访问；真实消息方向、尾部/序列可见性、发送状态标记及联系人/公司唯一证据仍待实机验证，离线通过不表示工作流验收通过。
+
+
+## 16 首次只读业务实机尝试（2026-12-05）
+
+基线为 `095df57138a27ccdbaeb6a43762e39941e95c333`。用户授权本次最多 3 个职位的通知导航、打开、读取和独立 SQLite 保存，不授权沟通按钮、发送或真实 LLM。初次尝试没有修改生产代码；解锁后复验暴露的标题定位缺陷及修正见下文。
+
+实际设备发现为唯一 ready，绑定状态 ready；从未知前台启动 BOSS 后，`open_jobs(new_notice)` 返回 `unsupported_page`。最终页面为 unknown、来源未确认；已存 XML 显示 Android SystemUI 的 `keyguard_root_view` / `control_center_container`，没有 BOSS 业务控件。保持现场，未尝试解锁、关闭系统面板、导航推荐作为替代或执行其他业务操作。
+
+| 项目 | 本轮事实 |
+|---|---|
+| 设备连接与绑定 | 成功 |
+| 新职位通知入口 | 未通过，系统锁屏/面板结构阻挡，unsupported_page |
+| 职位列表读取/打开/保存/返回 | 均未测；计数均为 0 |
+| 独立验收库 | jobs/discoveries/conversations/messages 均为 0；不使用正式业务库 |
+| 沟通按钮/输入法/发送/真实 LLM | 未执行 |
+| 最终现场 | unknown，未确认 new_notice；保留现场 |
+
+本机脚本 `data/tmp_checks/boss_readonly_device_acceptance.py`；本轮证据目录 `data/acceptance/20261205-155343-readonly-d8c4de`，含 `result.json`、`REPORT.md`、`99-final.xml`、`99-final.png`、`acceptance.sqlite3` 和 `device-5c08e238dade4a409abe64973b2d3d09.jsonl`。这些文件均被 Git 忽略；stdout 只有状态、计数、原因码和证据路径，不输出正文或凭据；真实 .env 仅由 load_settings 运行时读取，未复制。
+
+复跑命令为 `python -m data.tmp_checks.boss_readonly_device_acceptance`；须用户解锁并收起系统面板后，在有效只读授权范围内继续。已向协调端报告阻挡，等待期间没有继续设备操作；随后收到用户已解锁并允许继续的回复，启动新 attempt，不覆盖初次证据。状态仍为“代码/临时检查完成，未实机验证”：此次只完成连接检查，业务只读路径和发送/整体工作流均未验收；后续发送仍须单独授权。
+
+
+解锁后的第二次 attempt 目录为 `data/acceptance/20261205-155634-readonly-16a80a`；ready 绑定通过并到达 BOSS 消息页，但 `open_jobs(new_notice)` 返回 `notification_target_unavailable`，最终 messages，职位保存等计数仍为 0。现场 XML 表明通知标题带前缀，发现逻辑按包含“发布了新职位”识别，标题坐标 helper 却按全文相等匹配，因此未点击通知标题。最小修正将标题坐标 helper 统一为包含匹配，仍保留唯一通知、唯一坐标和落地来源核验；未改变沟通/发送逻辑。
+
+修正前后用合成 XML 回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v`，2 个临时方法覆盖带前后缀标题、两个候选不合并及完整通知路线；另既有导航 18 方法通过。临时脚本被 Git 忽略，不提交项目测试。代码和文档提交后再在已授权只读范围复验，复验结果追加本节。
