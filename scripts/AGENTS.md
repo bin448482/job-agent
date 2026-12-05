@@ -2,28 +2,46 @@
 
 ## 目录职责
 
-提供项目工具脚本，不作为运行时模块。当前用于 skill 的同步与索引生成。
+提供项目工具脚本和配置，不作为运行时模块。支持数据库初始化、数据迁移、开发工具等一次性或管理员级操作。
 
 ## 当前结构
 
-- `sync_skills.py`：将 `skills/<name>/SKILL.md` 同步到 `.claude/skills/` 和 `.agents/skills/`，并生成三处 `index.json`。
-- `AGENTS.md`：本目录索引。
+- `init_database.py`：数据库初始化脚本，读取 schema.sql 创建表结构、索引和初始数据。
+- `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。
+- `schema.sql`：表结构定义（已迁移到 database/schema.sql，此处保留对应关系说明）。
+- `AGENTS.md`：本目录职责和文件索引。
 - `CLAUDE.md`：仅转引本文件。
 
 ## 入口与接口
 
+**数据库初始化：**
 ```bash
-python scripts/sync_skills.py sync              # 同步所有 skill
+python scripts/init_database.py --db <path>
+python scripts/init_database.py --help
+```
+省略 `--db` 时使用 `.env` 的 `DB_PATH`（未配置则为 `data/job_agent.sqlite3`）。
+
+**Skill 同步：**
+```bash
+python scripts/sync_skills.py sync              # 同步所有 skill 到 .claude 和 .agents
 python scripts/sync_skills.py list              # 列出所有 skill
 python scripts/sync_skills.py sync-claude NAME  # 仅同步到 .claude
 python scripts/sync_skills.py sync-codex NAME   # 仅同步到 .agents
 ```
 
+Skill 源文件位于 `skills/` 目录；同步后自动在 `.claude/skills/` 和 `.agents/skills/` 生成副本和 `index.json`。
+
 ## 已知限制
 
-- 同步脚本不追踪文件删除；删除 skill 后需手动清理三处副本和索引。
-- 项目当前没有数据库初始化脚本或 `schema.sql`，不要按旧文档调用不存在的入口。
+脚本仅支持 SQLite；暂不支持数据库迁移工具，表结构变化由人工审核和脚本更新。初始化是幂等的，重复执行不改变已有数据。
+
+Skill 同步脚本在执行后自动生成 `index.json`，但不追踪文件删除（若删除 skill，需手动删除副本）。
 
 ## 同步维护要求
 
-新增、删除、改名或移动脚本时，同步更新本文件及根目录 `AGENTS.md` 索引。
+新增脚本时更新本索引及根目录 `AGENTS.md`；数据库 schema 变化时同步更新 database/schema.sql 和初始化脚本；删除脚本时更新本索引。
+
+新增 skill 时：
+1. 在 `skills/` 中创建 `.md` 文件（需包含 YAML 前言）
+2. 运行 `python scripts/sync_skills.py sync` 自动同步
+3. Git 提交 skill 源文件、index.json 和两个 agent 目录下的副本

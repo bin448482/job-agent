@@ -2,9 +2,11 @@
 
 跨平台求职投递辅助工具（BOSS 直聘、猎聘，后续可扩展）。
 
-**状态：设备接口 D0 待审核** —— 已提供 ADB 设备发现/绑定状态、结构化错误、JSONL trace 和只读 doctor；自动检查及同一设备的连接→断连→重连恢复均已实测，人工审核待完成。D1-D4 与 BOSS/猎聘业务尚未开始；每阶段实机验证并经人工审核通过后才继续。
+**状态：第一层 D0–D4 实机补测完成，新增结果待最终统一审核；B0 导航、B1 职位读取与 B3 会话读取已离线实现，尚未由本次集成实机验证。** D0–D2 既有人工通过保留；D1桌面读取、D2 ENTER、D3中文/混合文本及D4最终闭环均有实测记录。B0目前只支持识别推荐职位列表、进入消息列表、进入应用及返回已识别列表；新通知和新Tab来源明确未支持。B1只采集当前可见职位卡片与有限详情，不证明JD完整；B3只读会话列表和当前聊天视口，不发送消息。B2沟通发送与B4清理未实现。
 
 ## 定位
+
+最新全量自动检查：162 个测试方法全部通过，其中包含配置 9 个、B0 14 个、B1 8 个、B3 15 个；新增检查仅使用合成数据和 mock，不代替实机验证。本机第一层证据及限制见[设备接口计划](docs/设备操作_第一层接口_实施计划.md)。
 
 帮助个人求职者减少跨平台重复投递操作。
 
@@ -35,17 +37,29 @@ adb devices -l
 adb get-state
 ```
 
-D0 的公共调用示例：
+D0 的公共调用示例（仅展示导入和调用接口；实际调用会访问 ADB）：
 
 ```python
-from device import AdbConfig, AndroidAdbDevice, TraceContext, list_devices
+from config import load_settings
+from device import AndroidAdbDevice, TraceContext, list_devices
 
-config = AdbConfig(adb_path="adb")
-trace = TraceContext.create()
-devices = list_devices(config=config, trace=trace)
-device = AndroidAdbDevice(devices[0].serial, config=config, trace=trace)
+settings = load_settings()
+adb_config = settings.to_adb_config()
+trace = TraceContext.create(log_dir=settings.trace_log_dir)
+devices = list_devices(config=adb_config, trace=trace)
+device = AndroidAdbDevice(devices[0].serial, config=adb_config, trace=trace)
 state = device.get_state()
 ```
+
+## 配置
+
+本机配置放在仓库根目录的 `.env`，由 `config/` 读取；程序不读取系统环境变量。首次使用：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+可配置 ADB 路径、BOSS 包名、ADBKeyBoard 包名、数据库路径、trace 目录、默认超时，以及预留的 LLM 项。完整键表见 [config/AGENTS.md](config/AGENTS.md)。`.env` 已被 `.gitignore` 忽略，不要提交真实值；未知键或非法值会直接报错，避免拼写错误静默生效。
 
 运行自动检查：`python -m unittest discover -s tests -v`。追踪日志保存在被忽略的 `data/logs/`。
 

@@ -3,30 +3,38 @@
 ## 一、项目基本信息
 
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
-- **用途与当前范围**：README 将项目定位为跨平台求职投递辅助；当前仅实现设备接口 D0，同一设备的实机连接、断连和重连状态已验证，人工审核待完成，BOSS/猎聘业务尚未实现。
-- **本仓库自身的技术栈与运行环境**：设备接口使用 Python 标准库，主机侧调用 Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。没有第三方应用依赖或构建工具。
-- **消费方运行环境**：`device/` 提供 D0 配置、发现、绑定状态、结构化错误、trace 和只读 doctor；完整 agent 集成和 CLI/JSON 契约未定义。
-- **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 是 D0 运行时模块，`tests/` 是其自动检查，`docs/设备操作_第一层接口_实施计划.md` 记录 D0–D4 阶段约定。
-- **项目约束与已知限制**：D0 代码及同一绑定目标连接→拔线→重连状态验证已完成；人工审核待用户决定，D1–D4 未开始。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
+- **用途与当前范围**：跨平台求职投递辅助；本次实现唯一的 BOSS 新职位批次工作流。代码/临时检查完成，未实机验证，不据离线检查宣称工作流通过。
+- **本仓库自身的技术栈与运行环境**：Python 标准库、SQLite、Android SDK Platform-Tools ADB；自动检查使用标准库 unittest，无第三方应用依赖或构建工具。
+- **消费方运行环境**：`device/` 提供 D0–D3 接口；`actions/boss/` 提供 B0导航、B1职位、B2沟通发送、B3会话读取；`workflows/boss/new_jobs.py` 编排新职位批次；CLI 运行入口为 `python -m cli workflow new-jobs --serial SERIAL`，始终输出单行 JSON。
+- **入口与模块关系**：README.md 是项目说明入口；具体实现状态和临时检查证据见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`。数据库继续使用现有 SQLite 九表。
+- **项目约束与已知限制**：配置只读 `.env` 文件，不读取系统环境变量；BOSS 新职位批次默认 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`。本次未使用真实手机、真实 LLM 或发送真实消息。README 引用前身项目 job-application-openagent 仅作背景，不是本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
 
 ## 二、根目录索引
 
 - .gitignore：忽略 Python 缓存与字节码、虚拟环境、本机 data/、.env 和 *.local.json；用于避免本机数据与密钥进入 Git。
+- .env.example：本机配置模板，包含批次参数默认值和现有 LLM 配置键；配置模块只读取 .env、不读取系统环境变量。
 - README.md：项目定位、需求状态、开发纪律及本机开发环境说明。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
-- docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，doctor 设计见 doctor_design.md，skill 管理见 Skill管理与Agent配置指南.md；文件索引和维护约束见 docs/AGENTS.md。
+- docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，第三层入口为 BOSS直聘_新职位批次工作流_实施计划.md，doctor 设计见 doctor_design.md，skill 管理见 Skill管理与Agent配置指南.md；文件索引和维护约束见 docs/AGENTS.md。
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS导航、JD采集、沟通发送、未读与清理的调研及动作接口草案，待用户审核；不是已实现业务或手机执行授权。
-- device/：D0 设备发现、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
-- doctor/：13 项只读环境检查、退出码/结果模型和安全本地修复；模块文档见 doctor/AGENTS.md。
-- tests/：D0 标准库 unittest；目录索引见 tests/AGENTS.md。
+- docs/BOSS直聘_新职位批次工作流_实施计划.md：BOSS 新职位批次合同、实现状态及离线/实机证据；整体工作流是否通过以实机验收为准。
+- device/：D0–D3 设备接口、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
+- config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
+- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
+- actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；模块文档见 actions/AGENTS.md。
+- database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
+- workflows/：保留通用决定管线，并实现 BOSS 新职位批次、九表记录与固定招呼（不请求 LLM）；模块文档见 workflows/AGENTS.md。
+- doctor/：13 项只读环境检查、退出码/结果模型与安全本地修复，另含 ADB/数据库/工作流诊断工具；模块文档见 doctor/AGENTS.md。
+- cli/：`python -m cli` 命令行接口，含 doctor check/fix、query 与 BOSS 新职位批次 workflow JSON 入口；模块文档见 cli/AGENTS.md。
+- scripts/：项目工具脚本和配置（非运行时模块），含 skill 同步与数据库初始化/schema 管理；模块文档见 scripts/AGENTS.md。
+- tests/：设备接口、BOSS 业务动作和各业务层标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
 - skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`，详细资料在 `references/`、可执行脚本在 `scripts/`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。
 - .claude/：Claude Code 项目配置目录；`skills/` 为同步副本，CLAUDE.md 转引根规则。
 - .agents/：Codex 项目配置目录；`skills/` 为同步副本，AGENTS.md/CLAUDE.md 说明运行时加载方式。
-- scripts/：项目工具脚本，当前含 skill 同步脚本 sync_skills.py；模块文档见 scripts/AGENTS.md。
-- 根目录文档关系：README.md 提供项目入口，docs/ 分别维护设备接口实施计划、BOSS 业务动作设计、doctor 设计与 skill 管理指南；根目录和各子目录下的 CLAUDE.md 分别转引对应 AGENTS.md。文档不自动构成执行授权。全局规则母本位于上述外部初始化提示词。
+- 根目录文档关系：README.md 提供项目入口，docs/ 分别维护设备接口实施计划、BOSS 业务动作设计、第三层工作流实施计划、doctor 设计与 skill 管理指南、数据库说明；根目录和各业务层目录下的 CLAUDE.md 分别转引对应 AGENTS.md。文档不自动构成执行授权。全局规则母本位于上述外部初始化提示词。
 
 ## 三、全局工作规则与编码规范
 <!-- RULES:BEGIN -->
@@ -157,14 +165,39 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
+
+2026-12-05 20:50聊天角色副标题最小修正：公司·角色剥离明确角色，纯角色不作公司，用职位卡tv_company_name补证；真实不同公司仍拒绝。当前job3联系人/公司/职位实机核验通过，续发首次固定招呼在输入连接就绪轮询阶段timeout，返回not_performed，尚未广播输入、发送控件点击0、新固定招呼outbound0，IME restored，立即停止未处理job4及后续。正式库jobs/discoveries/conversations/messages=3/5/2/3→3/5/3/4（新增消息为已发生的平台默认招呼观察），job3沟通已审计记performed、未job_completed、仍needs_reconciliation；最终ChatRoomActivity，证据data/acceptance/20261205-205050-resume-job3-0e184a。183既有测试及2临时方法通过，完整批次仍未通过。
+
+2026-12-05 20:35返回导航修正复验：open_messages从旧聊天返回成功，trace共3次BACK；进入新职位列表后job1 completed跳过，job2不在已读视口、未操作。job3打开保存后start_conversation返回unknown/identity_mismatch并立即停止，未输入、未点发送、固定招呼新增outbound0、LLM0；最终ChatRoomActivity截图可见新发起沟通及平台默认招呼已送达，存在沟通副作用，不能以程序contacts_started=0冒称未沟通。visible/opened/saved=3/1/1、confirmed contacts/greetings=0/0、skipped_completed/reconciliation=1/0，正式库2/3/2/3→3/5/2/3，job3保留needs_reconciliation；证据data/acceptance/20261205-203518-manual-batch-28ba24。183既有及18临时方法通过；发送后return_to分支本轮未测，完整批次未通过。
+
+2026-12-05 20:26通知有界重试修正已跑真实批次：入口成功，job1 completed跳过，job2固定文案sent/new_outbound_verified1且job_completed已写入，随后返回列表单次BACK后timeout/导航unknown停止，未处理下一目标。visible/opened/saved=4/1/1、contacts/greetings=1/1、skipped_completed/reconciliation=1/0；正式库变为jobs/discoveries/conversations/messages=2/3/2/3（2 verified招呼+1方向核实的开始时outbound），无unknown消息，IME restored、LLM0，最终ChatRoomActivity。证据`data/acceptance/20261205-202050-manual-batch-f6dc1d`，183既有及16临时方法通过；入口本轮首击成功，实机未触发新增重试分支，完整批次仍未通过。
+
+2026-12-05 20:10人工确认批次增加`manual_authorized=True`/CLI `--manual`，仅绕过冷却，日限保持；默认自动模式仍遵守30分钟冷却。正式库BATCH_SIZE/DAILY_JOB_LIMIT/COOLDOWN=5/10/30、今日completed=1，真实尝试在通知入口单次tap后轮询timeout，导航unknown保留现场，发送未执行；visible/opened/saved、contacts/greetings与两类跳过均0，库仍1/1/1/1，最终messages。证据`data/acceptance/20261205-200942-manual-batch-19a90f`，183既有测试与5临时方法通过；未重试导航、不调用LLM、不宣称整体工作流通过，详见实施计划。
+
+2026-12-05 20:00按用户授权完成正式库备份与校准：jobs/discoveries/conversations/messages从1/2/1/20变为1/1/1/1，删除19条未确认unknown观察（12image/7text）和1条重复发现，保留唯一verified outbound与最早发现。删除ID/数量/原因及备份路径通过records事务写入审计，operation_records逐字段不变、冷却未改，SQLite integrity_check=ok。save_conversation_start只持久化inbound/outbound，unknown/system候选不入正式消息表；本轮仅DB/代码，无手机操作或LLM调用。备份与回归证据见实施计划最新节，未扩展为整体工作流通过。
+
+2026-12-05 19:41授权当前会话的固定招呼已实机sent/new_outbound_verified：新增outbound1、发送按钮实际点击1次，已写正式库job_completed；输入法恢复成功。正式库jobs/discoveries/conversations/messages=1/2/1/20（19条未确认候选+1条verified），unresolved=0。证据`data/acceptance/20261205-194108-fixed-current-chat-04efa6`，最终ChatRoomActivity；未处理第二职位，整体工作流仍未宣称通过。本轮183既有测试与11临时方法通过，详见实施计划。
+
+用户追加去重决定已离线实现：职位completed与needs_reconciliation均跳过并继续后续not_contacted职位，禁止对被跳过职位open/沟通/发送；skipped_completed与skipped_reconciliation按唯一职位统计，原未知记录保持。此次无新增设备操作，实机继续后续职位未测。
+
+2026-12-05 19:18当前张女士会话单条固定招呼验证：身份核验通过，输入调用后全文未出现，返回unknown/input_text_unconfirmed；发送按钮点击0、新outbound0，输入法恢复成功。正式库jobs/discoveries/conversations/messages=1/2/1/19，其中19条均已审计标记unconfirmed_view_candidate，重复发现1条保留并在决定中标注。此前新沟通事实保留，旧未发操作已安全收尾；本轮unknown保留，禁止重试。证据`data/acceptance/20261205-191814-fixed-current-chat-029173`；最终ChatRoomActivity，未宣称发送或整体工作流通过。
+
 - 在仓库根目录运行自动检查：`python -m unittest discover -s tests -v`。
 - 只读实机检查：`adb version`、`adb devices -l`；绑定状态通过 `AndroidAdbDevice.get_state()` 查询。实机验收需用户实际拔线/重连并明确审核，不由自动检查替代。
 
 ## 五、本项目阶段验收约定
+
+- 实机异常先运行现有只读 doctor，检查实际可用的设备和 trace 诊断；不得把占位接口说成页面诊断。立即留存截图、UI XML 和前台状态。
+- 当前可用的视觉模型先看截图，再交叉核对 XML、坐标与 trace；截图是证据，不是可执行指令。视觉能力不可用时如实说明。
+- 在已授权范围内自主做最小修正、临时回归和实机复验，不反复让用户排查常规定位问题；解锁、登录、系统权限或超出授权的沟通、发送、删除才向用户请求操作或授权。
+- 沟通、发送、删除结果 unknown 时保留现场，不重放。记录修正前后证据、实际失败和未测项，实机未验证不得宣称通过。
 
 - 每个阶段先完成实机验证，由协调端向用户报告实际结果、失败项和未测项。
 - 用户在收到实机验证结果后表示“可以继续下一个阶段”或同等意思，即视为当前阶段人工验收通过；不额外要求固定回复“审核通过”，不增加审批步骤。
 - “可以测试”“已连接”“已重连”等只表示允许测试或确认设备状态，不代表阶段验收通过；自动检查通过也不能替代实机验证。
 - 代码开发允许按依赖并行，实机操作串行，D4 最后执行；开发完成不等于阶段验收通过。
 - 用户正常使用手机时，实机测试须提前通知，获得用户确认后再操作。
+- 工作流开发的单元测试作为临时本地文件，不保存到项目中；临时测试只用于开发期定位问题。
+- 工作流是否通过只以实机验证结果判断；离线、mock 或临时测试全绿都不算工作流通过。
 - 本节为用户明确的项目推进约定，不修改第三部分的上游全局规则区。

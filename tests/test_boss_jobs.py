@@ -1,0 +1,460 @@
+"""验证 B1 职位列表和详情读取的视口、身份及完整度合同。"""
+
+from __future__ import annotations
+
+import tempfile
+import time
+import unittest
+from xml.sax.saxutils import escape
+
+from actions.boss import BossActions, JobsSource
+from actions.boss.jobs import JobRef, open_job, read_job_detail, read_job_list, scroll_jobs
+from actions.boss.types import BossActionError
+from device.interface import ForegroundApp, ScreenSize
+from device.trace import TraceContext
+
+
+_PACKAGE = "com.hpbr.bosszhipin"
+_RID = f"{_PACKAGE}:id/"
+
+
+def _text_node(resource_id: str, text: str) -> str:
+    """创建带合成显示值的 UI 节点，不使用真实职位资料。"""
+
+    return f'<node class="android.widget.TextView" resource-id="{_RID}{resource_id}" text="{escape(text)}"/>'
+
+
+def _card(
+    title: str,
+    company: str = "合成公司",
+    recruiter: str = "合成招聘者",
+    *,
+    bounds: str = "[0,200][1080,600]",
+    salary: str = "20-30K",
+) -> str:
+    """构造具有可见身份字段和当前视口矩形的合成卡片。"""
+
+    return (
+        f'<node class="android.widget.LinearLayout" clickable="true" bounds="{bounds}">'
+        f'<node resource-id="{_RID}view_job_card"/>'
+        f'{_text_node("tv_position_name", title)}'
+        f'{_text_node("tv_salary_statue", salary)}'
+        f'{_text_node("tv_company_name", company)}'
+        f'{_text_node("tv_employer", recruiter)}'
+        f'<node resource-id="{_RID}fl_require_info">'
+        '<node class="android.widget.TextView" text="合成经验"/>'
+        '<node class="android.widget.TextView" text="合成学历"/>'
+        '</node></node>'
+    )
+
+
+def _list_xml(cards: tuple[str, ...], extra: str = "", selected: str = "推荐") -> str:
+    """构造明确显示推荐 Tab 和 RecyclerView 的合成职位列表。"""
+
+    return (
+        '<hierarchy>'
+        f'<node resource-id="{_RID}tv_tab_label" selected="{str(selected == "推荐").lower()}" text="推荐"/>'
+        f'<node resource-id="{_RID}tv_tab_label" selected="{str(selected == "附近").lower()}" text="附近"/>'
+        f'<node class="androidx.recyclerview.widget.RecyclerView" resource-id="{_RID}rv_list" '
+        'scrollable="true" bounds="[0,100][1080,2218]">'
+        + "".join(cards)
+        + extra + "</node></hierarchy>"
+    )
+
+
+def _detail_xml(
+    *,
+    title: str = "合成职位",
+    company: str = "合成公司",
+    recruiter: str = "合成招聘者",
+    description: str = "合成描述甲乙丙",
+    include_title: bool = True,
+    location: str = "合成地点",
+    company_from_header: bool = False,
+) -> str:
+    """构造合成详情页；详情文本不代表真实 JD 或全文完整。"""
+
+    title_node = _text_node("tv_job_name", title) if include_title else ""
+    company_node = (
+        _text_node("tv_boss_title", f"{company} • {recruiter}")
+        if company_from_header
+        else _text_node("tv_com_name", company)
+    )
+    return (
+        '<hierarchy>'
+        f'<node class="androidx.recyclerview.widget.RecyclerView" resource-id="{_RID}rv_list" '
+        'scrollable="true" bounds="[0,0][1080,2165]">'
+        + title_node
+        + _text_node("tv_job_salary", "20-30K")
+        + company_node
+        + _text_node("tv_required_location", location)
+        + _text_node("tv_required_work_exp", "合成经验")
+        + _text_node("tv_required_degree", "合成学历")
+        + _text_node("tv_boss_name", recruiter)
+        + _text_node("tv_description", description)
+        + '</node><node resource-id="'
+        + _RID + 'btn_chat" text="立即沟通"/><node text="职位描述"/></hierarchy>'
+    )
+
+
+class _FakeDevice:
+    """在内存中呈现合成页面并记录设备调用的父 operation ID。"""
+
+    def __init__(self, log_dir: str, pages: list[str], activities: list[str] | None = None) -> None:
+        """保存 XML 页面序列和测试 trace，不连接设备。"""
+
+        self.trace = TraceContext.create("boss_jobs_test", log_dir=log_dir)
+        self.device_alias = "synthetic-device"
+        self.pages = pages
+        self.activities = activities or [".MainActivity"] * len(pages)
+        self.index = 0
+        self.calls: list[tuple[str, tuple[object, ...]]] = []
+        self.parents: list[str | None] = []
+
+    def _advance(self) -> None:
+        """进入下一张合成页面；页面序列末尾保持不变。"""
+
+        self.index = min(self.index + 1, len(self.pages) - 1)
+
+    def get_foreground_app(
+        self, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> ForegroundApp:
+        """返回当前合成 BOSS Activity，并记录调用预算关联。"""
+
+        self.calls.append(("foreground", (timeout_s,)))
+        self.parents.append(parent_operation_id)
+        return ForegroundApp(_PACKAGE, self.activities[self.index])
+
+    def dump_ui(
+        self, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> str:
+        """返回当前合成 XML 并记录调用预算关联。"""
+
+        self.calls.append(("dump_ui", (timeout_s,)))
+        self.parents.append(parent_operation_id)
+        return self.pages[self.index]
+
+    def get_screen_size(
+        self, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> ScreenSize:
+        """返回合成屏幕尺寸并记录调用预算关联。"""
+
+        self.calls.append(("screen_size", (timeout_s,)))
+        self.parents.append(parent_operation_id)
+        return ScreenSize(1080, 2400)
+
+    def swipe(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        duration_ms: int,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """记录滑动并切换到下一张合成视口。"""
+
+        self.calls.append(("swipe", (x1, y1, x2, y2, duration_ms, timeout_s)))
+        self.parents.append(parent_operation_id)
+        self._advance()
+
+    def tap(
+        self,
+        x: int,
+        y: int,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """记录卡片点击并切换到合成详情页。"""
+
+        self.calls.append(("tap", (x, y, timeout_s)))
+        self.parents.append(parent_operation_id)
+        self._advance()
+
+
+class BossJobsTests(unittest.TestCase):
+    """验证 B1 的公开动作仅报告可见事实和已观察的副作用。"""
+
+    def _actions(self, log_dir: str, pages: list[str], activities: list[str] | None = None) -> tuple[BossActions, _FakeDevice]:
+        """创建使用纯内存 XML 的 BOSS facade。"""
+
+        device = _FakeDevice(log_dir, pages, activities)
+        return BossActions(device), device
+
+    def test_read_job_list_returns_visible_fields_and_unknown_missing_values(self) -> None:
+        """只返回视口卡片，保留未知来源字段而不把 bounds 当职位身份。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir, [_list_xml((_card("合成工程师", salary=""),))]
+            )
+            page = read_job_list(actions, deadline=time.monotonic() + 3, operation_id="op-b1")
+
+        self.assertEqual(page.status, "ready")
+        self.assertEqual(page.scope, "current_viewport")
+        self.assertEqual(page.source, JobsSource.RECOMMENDED)
+        self.assertEqual(len(page.items), 1)
+        summary = page.items[0]
+        self.assertEqual(summary.ref.title, "合成工程师")
+        self.assertEqual(summary.ref.stable_id, None)
+        self.assertFalse(hasattr(summary.ref, "bounds"))
+        self.assertIsNone(summary.salary)
+        self.assertIn("salary", summary.missing_fields)
+        self.assertEqual(summary.unresolved_fields, ("location", "experience", "education"))
+        self.assertEqual(summary.visible_attributes, ("合成经验", "合成学历"))
+        self.assertEqual(set(device.parents), {"op-b1"})
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, _ = self._actions(log_dir, [_list_xml((_card("附近职位"),), selected="附近")])
+            nearby_page = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-nearby"
+            )
+        self.assertIsNone(nearby_page.source)
+
+    def test_read_job_list_normalizes_card_badge_and_recruiter_role(self) -> None:
+        """列表徽标字符与“姓名 · 角色”不应造成身份与详情不一致。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, _ = self._actions(
+                log_dir,
+                [_list_xml((_card("合成职位 &@", recruiter="合成招聘者 · 招聘者"),))],
+            )
+            page = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-b1"
+            )
+
+        self.assertEqual(page.items[0].ref.title, "合成职位")
+        self.assertEqual(page.items[0].ref.recruiter, "合成招聘者")
+
+    def test_scroll_jobs_reports_overlap_and_content_direction(self) -> None:
+        """按 down/up 内容方向计算手势，并只记录唯一身份重叠与视口变化。"""
+
+        cards_a = (_card("甲职位"), _card("乙职位", bounds="[0,600][1080,1000]"))
+        cards_b = (_card("乙职位"), _card("丙职位", bounds="[0,600][1080,1000]"))
+        for direction, expected_sign in (("down", -1), ("up", 1)):
+            with self.subTest(direction=direction), tempfile.TemporaryDirectory() as log_dir:
+                actions, device = self._actions(
+                    log_dir, [_list_xml(cards_a), _list_xml(cards_b)]
+                )
+                page = scroll_jobs(
+                    actions, direction, deadline=time.monotonic() + 3,
+                    operation_id="op-scroll",
+                )
+                gesture = next(args for name, args in device.calls if name == "swipe")
+
+            self.assertEqual((gesture[3] - gesture[1]) * expected_sign > 0, True)
+            self.assertTrue(page.changed)
+            self.assertEqual(len(page.overlap_refs), 1)
+            self.assertEqual(page.overlap_refs[0].title, "乙职位")
+            self.assertTrue(page.overlap_complete)
+            self.assertIsNone(page.bottom_reached)
+            self.assertIsNone(page.top_reached)
+            self.assertEqual(set(device.parents), {"op-scroll"})
+
+    def test_empty_loading_and_unclassified_list_states_do_not_scroll(self) -> None:
+        """显式结构支持时区分 empty/loading；无证据时保留 unclassified。"""
+
+        cases = (
+            ("unclassified", ""),
+            ("loading", '<node class="android.widget.ProgressBar"/>'),
+            ("empty", f'<node resource-id="{_RID}empty_view"/>'),
+        )
+        for expected, marker in cases:
+            with self.subTest(status=expected), tempfile.TemporaryDirectory() as log_dir:
+                actions, device = self._actions(log_dir, [_list_xml((), marker)])
+                page = read_job_list(
+                    actions, deadline=time.monotonic() + 3, operation_id="op-state"
+                )
+                returned = scroll_jobs(
+                    actions, "down", deadline=time.monotonic() + 3,
+                    operation_id="op-state-scroll",
+                )
+            self.assertEqual(page.status, expected)
+            self.assertEqual(returned.status, expected)
+            self.assertEqual(page.items, ())
+            self.assertFalse(any(name == "swipe" for name, _ in device.calls))
+
+    def test_open_job_relocates_by_identity_then_verifies_partial_detail(self) -> None:
+        """按身份唯一定位而非卡片序号点击，并在详情中关联同一操作。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_card("目标职位"), _card("其他职位", bounds="[0,600][1080,1000]"))),
+                    _detail_xml(title="目标职位", description="合成描述甲乙丙"),
+                    _detail_xml(title="目标职位", description="丙丁戊", include_title=False),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            reference = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-read"
+            ).items[0].ref
+            detail = open_job(
+                actions, reference, deadline=time.monotonic() + 3, operation_id="op-open"
+            )
+
+        taps = [args for name, args in device.calls if name == "tap"]
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][:2], (540, 400))
+        self.assertTrue(detail.scroll_attempted)
+        self.assertTrue(detail.scroll_changed)
+        self.assertEqual(detail.completeness, "partial")
+        self.assertIn("no_end_of_content_evidence", detail.completeness_evidence)
+        self.assertIsNone(detail.expanded)
+        self.assertEqual(detail.ref.title, "目标职位")
+        self.assertEqual(detail.description, "合成描述甲乙丙丁戊")
+        self.assertEqual(set(device.parents), {"op-read", "op-open"})
+
+    def test_open_job_scrolls_clipped_bottom_card_into_view_before_tap(self) -> None:
+        """底部被视口截断的卡片先滚动完整露出再点击，避免点到空白或半屏卡。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_card("底部职位", bounds="[0,2100][1080,2400]"),)),
+                    _list_xml((_card("底部职位", bounds="[0,1700][1080,2100]"),)),
+                    _detail_xml(title="底部职位", description="合成描述甲乙丙"),
+                    _detail_xml(title="底部职位", description="丙丁戊", include_title=False),
+                ],
+                [".MainActivity", ".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            reference = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-read"
+            ).items[0].ref
+            detail = open_job(
+                actions, reference, deadline=time.monotonic() + 3, operation_id="op-open"
+            )
+
+        swipes = [args for name, args in device.calls if name == "swipe"]
+        taps = [args for name, args in device.calls if name == "tap"]
+        self.assertGreaterEqual(len(swipes), 1)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][:2], (540, 1900))
+        self.assertEqual(detail.ref.title, "底部职位")
+
+    def test_read_job_detail_keeps_missing_fields_and_partial_scope(self) -> None:
+        """详情滚动合并重复段，缺失字段保持 None，且不宣称 JD 完整。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, _ = self._actions(
+                log_dir,
+                [
+                    _detail_xml(description="合成描述甲乙丙", location=""),
+                    _detail_xml(description="丙丁戊", include_title=False, location=""),
+                ],
+                [".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            detail = read_job_detail(
+                actions, deadline=time.monotonic() + 3, operation_id="op-detail"
+            )
+
+        self.assertEqual(detail.description, "合成描述甲乙丙丁戊")
+        self.assertIsNone(detail.location)
+        self.assertIn("partial", detail.completeness)
+        self.assertEqual(detail.missing_fields, ("location",))
+
+    def test_read_job_detail_derives_company_from_header_when_missing(self) -> None:
+        """真机详情页缺少 tv_com_name 时，从 tv_boss_title 前段取公司名。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, _ = self._actions(
+                log_dir,
+                [_detail_xml(company_from_header=True)],
+                [".BossJobPagerActivity"],
+            )
+            detail = read_job_detail(
+                actions, deadline=time.monotonic() + 3, operation_id="op-detail"
+            )
+
+        self.assertEqual(detail.ref.company, "合成公司")
+
+    def test_open_job_rejects_duplicate_or_unavailable_identity_without_tapping(self) -> None:
+        """重复身份及缺少身份线索均停止在列表，不用旧 bounds 或序号猜测。"""
+
+        cases = (
+            (
+                _list_xml((_card("重复职位"), _card("重复职位", bounds="[0,600][1080,1000]"))),
+                JobRef(title="重复职位", company="合成公司", recruiter="合成招聘者"),
+                "target_ambiguous",
+            ),
+            (_list_xml((_card("职位"),)), JobRef(), "identity_unavailable"),
+            (
+                _list_xml((_card("半露职位", bounds="[0,2100][1080,2300]"),)),
+                JobRef(title="半露职位", company="合成公司", recruiter="合成招聘者"),
+                "target_not_fully_visible",
+            ),
+        )
+        for xml, ref, reason in cases:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as log_dir:
+                actions, device = self._actions(log_dir, [xml])
+                with self.assertRaises(BossActionError) as raised:
+                    open_job(
+                        actions, ref, deadline=time.monotonic() + 3, operation_id="op-fail"
+                    )
+            self.assertEqual(raised.exception.reason, reason)
+            self.assertFalse(any(name == "tap" for name, _ in device.calls))
+
+    def test_open_job_reports_identity_mismatch_as_possible_effect(self) -> None:
+        """详情身份冲突在首屏或滚动后出现时报告可能已发生的点击。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_card("职位甲", company="公司甲"),)),
+                    _detail_xml(title="职位甲", company="公司乙"),
+                    _detail_xml(title="职位甲", company="公司乙", include_title=False),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            ref = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+            ).items[0].ref
+            with self.assertRaises(BossActionError) as raised:
+                open_job(actions, ref, deadline=time.monotonic() + 3, operation_id="op-open")
+
+        self.assertEqual(raised.exception.reason, "identity_mismatch")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertNotIn("职位甲", str(raised.exception))
+        self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
+        self.assertEqual(sum(name == "swipe" for name, _ in device.calls), 0)
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_card("职位甲", company="公司甲"),)),
+                    _detail_xml(title="职位甲", company="公司甲"),
+                    _detail_xml(title="职位甲", company="公司乙", include_title=False),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            ref = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+            ).items[0].ref
+            with self.assertRaises(BossActionError) as raised:
+                open_job(actions, ref, deadline=time.monotonic() + 3, operation_id="op-open")
+
+        self.assertEqual(raised.exception.reason, "identity_conflict")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(sum(name == "swipe" for name, _ in device.calls), 1)
+
+    def test_expired_deadline_stops_before_device_read(self) -> None:
+        """共享截止时间已过时不派发任何 D1/D2 设备操作。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(log_dir, [_list_xml((_card("职位"),))])
+            with self.assertRaises(BossActionError) as raised:
+                read_job_list(actions, deadline=time.monotonic() - 1, operation_id="op-expired")
+
+        self.assertEqual(raised.exception.reason, "timeout")
+        self.assertEqual(device.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

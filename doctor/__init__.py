@@ -1,4 +1,4 @@
-"""提供求职辅助项目的环境诊断与修复入口。"""
+"""提供环境诊断（check/fix）与 ADB/数据库/工作流诊断入口。"""
 
 from .checks import (
     CheckResult,
@@ -19,9 +19,21 @@ from .checks import (
     exit_code_for,
     run_checks,
 )
-from .fixer import FixReport, FixStep, fix_adb_server, fix_database, fix_directories, fix_env, run_fixes
+from .fixer import (
+    FixReport,
+    FixStep,
+    fix_adb_server,
+    fix_database,
+    fix_directories,
+    fix_env,
+    run_fixes,
+)
+from .adb_check import DiagnosisCheck, DiagnosisReport, diagnose_adb
+from .database_check import DatabaseReport, diagnose_database
+from .workflow_check import WorkflowReport, diagnose_workflow
 
 __all__ = [
+    # 环境检查与修复（main）
     "CheckResult",
     "DoctorSettings",
     "FixReport",
@@ -40,10 +52,18 @@ __all__ = [
     "check_python",
     "check_trace_directory",
     "exit_code_for",
+    "run_checks",
     "fix_adb_server",
     "fix_database",
     "fix_directories",
     "fix_env",
-    "run_checks",
     "run_fixes",
+    # ADB/数据库/工作流诊断（feat）
+    "DiagnosisCheck",
+    "DiagnosisReport",
+    "DatabaseReport",
+    "WorkflowReport",
+    "diagnose_adb",
+    "diagnose_database",
+    "diagnose_workflow",
 ]

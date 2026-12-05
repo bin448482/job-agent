@@ -2,13 +2,18 @@
 
 ## 目录职责
 
-承载设备接口、doctor 检查/修复和 CLI 的标准库 unittest。
+承载设备接口的标准库 unittest，验证 D0 状态映射、显式绑定、结构化错误、trace 和 doctor，以及 D1-D3 输出解析、参数边界、目标绑定、二进制输出、总超时和派发后副作用语义。
 
 ## 当前结构
 
-- `test_device_d0.py`：D0 自动检查。
-- `test_doctor/`：doctor 检查、退出码和环境修复单元测试。
-- `test_cli/`：doctor check/fix 的 CLI 参数、文本/JSON 契约和退出码集成测试；索引见 `test_cli/AGENTS.md`。
+- `test_device_d0.py`：D0 与共享 ADB transport 基线，doctor 局部路径调整的数据保全、失败关联及只读 verify 不重放动作的自动检查。
+- `test_device_read.py`：D1 前台、旧版/命名视口尺寸解析及冲突拒绝、公共操作与 ADB 子命令结果区分、UI 临时文件清理及 PNG 字节传输检查。
+- `test_device_actions.py`：D2 命令参数、副作用语义、启动失败 trace 关联与调用前输入校验。
+- `test_device_text_input.py`：D3 ASCII 转义、UTF-8/Base64 精确载荷、字符边界、正文隐私、公共失败关联及副作用未知检查；不查询DecorView/连接超时仍广播、显式重试清空检查。旧连接硬等待期待已替换，保持原广播/隐私/副作用断言。
+- `test_boss_navigation.py`：B0 页面识别、推荐/主页/详情/聊天/外部启动的真实通知路线、合成 UI 正文不回传、BOSS action trace 与父子设备操作关联。
+- `test_boss_jobs.py`：B1职位视口字段、来源、方向滚动、身份重定位、partial详情及总预算。
+- `test_boss_messages.py`：B2真实新职位确认、既有会话口径、发送前基线/旧消息状态/发送失败与发送中/恢复预算；B3会话筛选、系统通知、身份歧义、消息视口及共享facade trace。
+- `test_config.py`：.env 解析、默认值、覆盖值、非法键/值报错，以及同名系统环境变量被忽略的约定。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 
@@ -18,7 +23,12 @@
 
 ## 已知限制
 
-测试不证明手机物理断连重连、业务页面状态或人工审核结论。
+B0为14个方法、25个场景；B1为10个方法、17个场景；B3为16个方法、29个场景；第一层36个方法、79个场景；另有 CLI、doctor 与配置检查。该计数是历史基线；2026-12-05 本次修正后的全量结果见新职位批次实施计划第 14 节。2026-12-05 已用真实手机完整跑通只读冒烟：导航、消息列表、筛选（全部/新招呼）、会话读取与滚动、职位列表滚动、JD 打开与详情读取；未验证真实发送与删除。`set_conversation_filter` 在节点不暴露 selected 时用 `filter_selection_unverified` 如实标注。
+
+## 工作流测试约定
+
+- 工作流开发期的单元测试作为临时本地文件，不加入本目录，也不提交到仓库。
+- 工作流是否通过以实机验证为准；临时测试和离线检查不能替代实机结论。
 
 ## 同步维护要求
 

@@ -1,17 +1,33 @@
-"""实现 doctor check/fix 命令及其稳定文本、JSON 输出。"""
+"""实现 doctor 环境检查/修复命令与 ADB/数据库/工作流诊断命令。"""
 
 from __future__ import annotations
 
+import argparse
 import json
 import platform
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
-from doctor import CheckResult, DoctorSettings, exit_code_for, run_checks, run_fixes
+from config import load_settings
+from doctor import (
+    CheckResult,
+    DoctorSettings,
+    diagnose_adb,
+    diagnose_database,
+    diagnose_workflow,
+    exit_code_for,
+    run_checks,
+    run_fixes,
+)
 
 SCHEMA_VERSION = "1"
+
+
+# ---------------------------------------------------------------------------
+# 环境检查/修复（check / fix）
+# ---------------------------------------------------------------------------
 
 
 def _status(exit_code: int) -> str:
@@ -95,3 +111,91 @@ def run_doctor(
         _write_text(report, stream)
     return exit_code
 
+
+# ---------------------------------------------------------------------------
+# ADB/数据库/工作流诊断（status / adb / database / workflow）
+# ---------------------------------------------------------------------------
+
+
+def _report_to_dict(report: Any) -> dict[str, Any]:
+    """将诊断报告转换为可序列化的字典。"""
+    if hasattr(report, "__dataclass_fields__"):
+        result = {}
+        for field_name in report.__dataclass_fields__:
+            value = getattr(report, field_name)
+            if isinstance(value, (tuple, list)):
+                result[field_name] = [
+                    _report_to_dict(v) if hasattr(v, "__dataclass_fields__") else v
+                    for v in value
+                ]
+            elif hasattr(value, "__dataclass_fields__"):
+                result[field_name] = _report_to_dict(value)
+            else:
+                result[field_name] = value
+        return result
+    return report
+
+
+def _format_report(report: Any, format_type: str = "text") -> str:
+    """格式化诊断报告输出。"""
+    if format_type == "json":
+        return json.dumps(_report_to_dict(report), indent=2, ensure_ascii=False)
+
+    lines = []
+    if hasattr(report, "operation_id"):
+        lines.append(f"Operation ID: {report.operation_id}")
+    if hasattr(report, "timestamp"):
+        lines.append(f"Timestamp: {report.timestamp:.3f}s")
+
+    if hasattr(report, "checks"):
+        lines.append("\nChecks:")
+        for check in report.checks:
+            status_icon = "✓" if check.status == "ok" else "✗"
+            lines.append(f"  {status_icon} {check.name}: {check.evidence}")
+            if check.reason:
+                lines.append(f"      Reason: {check.reason}")
+
+    if hasattr(report, "is_ok"):
+        lines.append(f"\nOverall: {'OK' if report.is_ok else 'FAILED'}")
+
+    return "\n".join(lines)
+
+
+def doctor_command(args: argparse.Namespace) -> int:
+    """执行医生诊断命令（status/adb/database/workflow）。"""
+    subcommand = getattr(args, "subcommand", "status")
+    settings = getattr(args, "settings", None) or load_settings()
+    output_format = getattr(args, "format", "text")
+
+    if subcommand == "adb":
+        report = diagnose_adb(timeout_s=settings.default_timeout_s, adb_path=settings.adb_path)
+        print(_format_report(report, output_format))
+        return 0 if getattr(report, "checks", ()) and all(c.status == "ok" for c in report.checks) else 1
+
+    if subcommand == "database":
+        report = diagnose_database(timeout_s=settings.default_timeout_s)
+        print(_format_report(report, output_format))
+        return 0 if getattr(report, "is_ok", False) else 1
+
+    if subcommand == "workflow":
+        report = diagnose_workflow(timeout_s=settings.default_timeout_s)
+        print(_format_report(report, output_format))
+        return 0 if getattr(report, "is_ok", False) else 1
+
+    reports = {
+        "adb": diagnose_adb(timeout_s=settings.default_timeout_s, adb_path=settings.adb_path),
+        "database": diagnose_database(timeout_s=settings.default_timeout_s),
+        "workflow": diagnose_workflow(timeout_s=settings.default_timeout_s),
+    }
+    exit_code = 0
+    if output_format == "json":
+        print(json.dumps({k: _report_to_dict(v) for k, v in reports.items()}, indent=2, ensure_ascii=False))
+    else:
+        for name, report in reports.items():
+            print(f"\n=== {name.upper()} ===")
+            print(_format_report(report, "text"))
+            if hasattr(report, "is_ok") and not report.is_ok:
+                exit_code = 1
+            elif hasattr(report, "checks") and not all(c.status == "ok" for c in report.checks):
+                exit_code = 1
+    return exit_code

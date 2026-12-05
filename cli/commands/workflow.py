@@ -1,0 +1,86 @@
+"""工作流执行命令：运行和监控工作流。"""
+
+import argparse
+import json
+import sys
+from typing import Any
+
+from .new_jobs import new_jobs_command
+
+try:
+    from workflows.handlers import get_workflow, run_workflow
+except ImportError:
+    # 如果 workflows 模块不可用，使用本地占位符
+    get_workflow = None
+    run_workflow = None
+
+
+def _format_result(result: Any, format_type: str = "text") -> str:
+    """格式化工作流执行结果。"""
+    if format_type == "json":
+        if isinstance(result, dict):
+            return json.dumps(result, indent=2, ensure_ascii=False, default=str)
+        elif hasattr(result, "__dict__"):
+            return json.dumps(result.__dict__, indent=2, ensure_ascii=False, default=str)
+        else:
+            return json.dumps({"result": str(result)}, indent=2, ensure_ascii=False)
+
+    # 文本格式
+    if isinstance(result, dict):
+        lines = []
+        for key, value in result.items():
+            lines.append(f"{key}: {value}")
+        return "\n".join(lines)
+    elif hasattr(result, "__dict__"):
+        lines = []
+        for key, value in result.__dict__.items():
+            lines.append(f"{key}: {value}")
+        return "\n".join(lines)
+    else:
+        return str(result)
+
+
+def workflow_command(args: argparse.Namespace) -> int:
+    """执行工作流命令。
+
+    执行指定的工作流并显示执行结果。
+    """
+    workflow_id = getattr(args, "workflow_id", None)
+    output_format = getattr(args, "format", "text")
+
+    if workflow_id == "new-jobs":
+        serial = getattr(args, "serial", None)
+        if not isinstance(serial, str) or not serial.strip():
+            print(json.dumps({
+                "workflow": "new_jobs", "status": "failed", "reason": "serial_required",
+                "errors": ["serial_required"],
+            }, separators=(",", ":")))
+            return 2
+        return new_jobs_command(args)
+
+    if not workflow_id:
+        print("Error: workflow_id is required", file=sys.stderr)
+        return 1
+
+    if get_workflow is None or run_workflow is None:
+        print("Error: workflows module not available", file=sys.stderr)
+        return 1
+
+    try:
+        # 检查工作流是否存在
+        workflow = get_workflow(workflow_id)
+        if not workflow:
+            print(f"Error: workflow '{workflow_id}' not found", file=sys.stderr)
+            return 1
+
+        # 执行工作流
+        result = run_workflow(workflow_id)
+
+        # 显示结果
+        print(_format_result(result, output_format))
+
+        return 0
+
+    except Exception as e:
+        print(f"Error executing workflow '{workflow_id}': {e}", file=sys.stderr)
+        return 1

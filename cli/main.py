@@ -1,30 +1,117 @@
-"""解析项目 CLI 参数并分派 doctor 子命令。"""
+"""解析项目 CLI 参数并分派 doctor、query、workflow 子命令。"""
 
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
-from .commands.doctor import run_doctor
+from config import ConfigError, Settings, load_settings
+
+from .commands import doctor_command, query_command, run_doctor, workflow_command
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """构建项目 CLI 参数解析器并注册 doctor check/fix。"""
-    parser = argparse.ArgumentParser(prog="python -m cli")
-    commands = parser.add_subparsers(dest="command", required=True)
-    doctor = commands.add_parser("doctor", help="检查或修复本地运行环境")
-    doctor_commands = doctor.add_subparsers(dest="doctor_command", required=True)
-    for name in ("check", "fix"):
-        command = doctor_commands.add_parser(name, help=f"运行 doctor {name}")
-        command.add_argument("--json", action="store_true", dest="json_output", help="输出稳定 JSON 契约")
-        command.set_defaults(_doctor_command=name)
+def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
+    """构建参数解析器：doctor(check/fix/status/adb/database/workflow)、query、workflow。"""
+
+    settings = settings or Settings()
+    parser = argparse.ArgumentParser(
+        prog="python -m cli",
+        description="job-agent 命令行工具",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    subparsers = parser.add_subparsers(dest="command", help="子命令")
+
+    # doctor：check/fix 为环境检查修复（main）；status/adb/database/workflow 为诊断（feat）
+    doctor_parser = subparsers.add_parser("doctor", help="检查/修复本地环境或诊断 ADB/数据库/工作流")
+    doctor_parser.add_argument(
+        "subcommand",
+        nargs="?",
+        default="status",
+        choices=["status", "adb", "database", "workflow", "check", "fix"],
+        help="check/fix 检查修复；status/adb/database/workflow 诊断（默认：status）",
+    )
+    doctor_parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="输出格式（默认：text）",
+    )
+    doctor_parser.add_argument("--json", action="store_true", dest="json_output", help="check/fix 输出稳定 JSON 契约")
+
+    # query
+    query_parser = subparsers.add_parser("query", help="数据查询工具")
+    query_subparsers = query_parser.add_subparsers(dest="subcommand", help="查询类型")
+
+    jobs_parser = query_subparsers.add_parser("jobs", help="查询职位")
+    jobs_parser.add_argument("--pending", action="store_true", help="仅显示待处理职位")
+    jobs_parser.add_argument("--limit", type=int, default=10, help="结果数限制（默认：10）")
+    jobs_parser.add_argument("--platform", help="按平台过滤")
+    jobs_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式")
+    jobs_parser.add_argument("--db", default=settings.db_path, help="数据库路径（默认读取 .env 的 DB_PATH）")
+    jobs_parser.set_defaults(subcommand="jobs", handler=query_command)
+
+    conv_parser = query_subparsers.add_parser("conversations", help="查询会话")
+    conv_parser.add_argument("--platform", help="按平台过滤")
+    conv_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式")
+    conv_parser.add_argument("--db", default=settings.db_path, help="数据库路径（默认读取 .env 的 DB_PATH）")
+    conv_parser.set_defaults(subcommand="conversations", handler=query_command)
+    query_parser.set_defaults(handler=query_command)
+
+    # workflow
+    workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
+    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；使用 new-jobs 执行 BOSS 新职位批次")
+    workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（new-jobs 必填）")
+    workflow_parser.add_argument("--manual", action="store_true", help="人工已确认本次新职位批次，跳过冷却（日限仍生效）")
+    workflow_parser.add_argument("--max-seconds", type=int, default=600, help="本次工作流的总时间预算秒数（默认：600）")
+    workflow_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式（默认：text）")
+    workflow_parser.set_defaults(handler=workflow_command)
+
     return parser
+
+
+# 兼容旧名
+build_parser = _make_parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """解析命令行参数，执行选定命令并返回其退出码。"""
-    args = build_parser().parse_args(argv)
-    if args.command == "doctor":
-        return run_doctor(args._doctor_command, json_output=args.json_output)
-    raise AssertionError(f"unhandled command: {args.command}")
 
+    try:
+        arguments = list(sys.argv[1:] if argv is None else argv)
+        parser = _make_parser()
+        if not arguments:
+            parser.print_help()
+            return 0
+        if any(argument in {"-h", "--help"} for argument in arguments):
+            parser.parse_args(arguments)
+        settings = load_settings()
+        parser = _make_parser(settings)
+        args = parser.parse_args(arguments)
+        args.settings = settings
+
+        if args.command == "doctor":
+            subcommand = getattr(args, "subcommand", "status")
+            if subcommand in {"check", "fix"}:
+                json_output = bool(getattr(args, "json_output", False)) or getattr(args, "format", "text") == "json"
+                return run_doctor(subcommand, json_output=json_output)
+            return doctor_command(args)
+
+        handler = getattr(args, "handler", None)
+        if handler is None:
+            parser.print_help()
+            return 0
+        return handler(args)
+    except KeyboardInterrupt:
+        print("\nInterrupted by user", file=sys.stderr)
+        return 130
+    except ConfigError as error:
+        print(f"Config error: {error}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

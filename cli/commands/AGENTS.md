@@ -1,24 +1,21 @@
-# cli/commands/ 目录指南
+# cli/commands 目录指南
 
 ## 目录职责
 
-维护各 CLI 子命令的参数与输出契约。
+提供 `python -m cli` 的命令处理器。新职位工作流命令只负责加载已解析配置、绑定调用方给出的设备 serial 和格式化状态 JSON；业务顺序由 `workflows.boss.new_jobs` 实现。
 
-## 当前结构
+## 文件索引
 
-- `doctor.py`：实现环境检查与修复命令。
-- `__init__.py`：子命令包入口。
+- `doctor.py`：设备、数据库和工作流诊断命令。
+- `query.py`：只读 SQLite 职位/会话查询命令。
+- `workflow.py`：保留通用工作流命令，并将 `new-jobs` 路由到专用处理器。
+- `new_jobs.py`：LLM 配置前置校验、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出。
+- `__init__.py`：导出 doctor、query 和通用 workflow 处理器。
+- `AGENTS.md`：本目录索引和 CLI 输出约束。
+- `CLAUDE.md`：仅包含 `@AGENTS.md`。
 
-## 入口与接口
+## 运行合同
 
-通过 `python -m cli doctor check [--json]` 或 `python -m cli doctor fix [--json]` 调用。
+`python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。`--manual`将人工确认授权传给批次入口，仅绕过冷却，日限和unknown暂停保持；默认仍遵守冷却。固定文案不请求LLM，保留配置校验；缺少有效配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。
 
-## 验证方式
-
-在仓库根目录运行 `python -m unittest discover -s tests -v`。
-
-## 已知限制
-
-检查项和修复步骤由根目录 `doctor/` 模块提供；本目录不复制配置或数据库 schema。
-
-\n
+本目录不运行真实设备/API 验证；批次完整离线检查位于忽略的本机临时目录。

@@ -1,20 +1,24 @@
-"""实现 D0 的 Android/ADB 设备发现、显式绑定和状态查询。"""
+"""实现 Android/ADB 设备发现、D0 状态查询及 D1-D3 共用传输与 facade。"""
 
 from __future__ import annotations
 
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
-from typing import Sequence
+from typing import Iterator, Literal, Sequence
 
 from .interface import (
     AdbConfig,
+    DeviceKey,
     DeviceError,
     DeviceInfo,
     DeviceOperationError,
     DeviceState,
     DeviceTimeoutError,
+    ForegroundApp,
+    ScreenSize,
 )
 from .trace import TraceContext
 
@@ -28,10 +32,10 @@ _KNOWN_STATES = {
 
 @dataclass(frozen=True)
 class _CommandResult:
-    """保存一次 ADB 主机命令的文本结果。"""
+    """保存一次 ADB 主机命令的文本或二进制结果。"""
 
-    stdout: str
-    stderr: str
+    stdout: str | bytes
+    stderr: str | bytes
     returncode: int
 
 
@@ -53,6 +57,60 @@ def _safe_error_summary(returncode: int) -> str:
     return f"ADB command failed with exit code {returncode}"
 
 
+@contextmanager
+def _device_operation(
+    device: AndroidAdbDevice,
+    operation: str,
+    *,
+    timeout_s: float,
+    started_at: float,
+    parent_operation_id: str | None = None,
+) -> Iterator[str]:
+    """记录公共设备调用结果，并将派发错误映射到本次调用 ID。"""
+
+    trace = device.trace
+    operation_id = trace.new_operation_id()
+    trace.record(
+        operation_id=operation_id,
+        parent_operation_id=parent_operation_id,
+        operation=operation,
+        event="start",
+        device_alias=device.device_alias,
+        parameters={"timeout_s": timeout_s},
+    )
+    try:
+        yield operation_id
+    except DeviceError as error:
+        error.operation = operation
+        error.operation_id = operation_id
+        error.trace_id = trace.trace_id
+        error.log_path = trace.log_path
+        trace.record(
+            level="ERROR",
+            operation_id=operation_id,
+            parent_operation_id=parent_operation_id,
+            operation=operation,
+            event="end",
+            device_alias=device.device_alias,
+            status="timeout" if isinstance(error, DeviceTimeoutError) else "failed",
+            duration_ms=int((time.monotonic() - started_at) * 1000),
+            result_summary={"effect_may_have_occurred": error.effect_may_have_occurred},
+            error_type=type(error).__name__,
+            error_summary=str(error),
+        )
+        raise
+    else:
+        trace.record(
+            operation_id=operation_id,
+            parent_operation_id=parent_operation_id,
+            operation=operation,
+            event="end",
+            device_alias=device.device_alias,
+            status="ok",
+            duration_ms=int((time.monotonic() - started_at) * 1000),
+        )
+
+
 def _run_adb(
     config: AdbConfig,
     args: Sequence[str],
@@ -62,8 +120,9 @@ def _run_adb(
     parent_operation_id: str,
     serial: str | None = None,
     text: bool = True,
+    may_have_side_effects: bool = False,
 ) -> _CommandResult:
-    """执行一条无 shell 的 ADB 命令并将子操作关联到父操作。"""
+    """执行无 shell 的文本或二进制 ADB 命令并关联父操作及副作用状态。"""
 
     _validate_timeout(timeout_s)
     command_operation_id = trace.new_operation_id()
@@ -115,6 +174,7 @@ def _run_adb(
             trace_id=trace.trace_id,
             operation_id=parent_operation_id,
             log_path=trace.log_path,
+            effect_may_have_occurred=may_have_side_effects,
             message="ADB command timed out",
         )
         trace.record(
@@ -160,6 +220,7 @@ def _run_adb(
             trace_id=trace.trace_id,
             operation_id=parent_operation_id,
             log_path=trace.log_path,
+            effect_may_have_occurred=may_have_side_effects,
             message=_safe_error_summary(completed.returncode),
         )
         trace.record(
@@ -276,7 +337,7 @@ def list_devices(
 
 
 class AndroidAdbDevice:
-    """绑定一个显式 ADB serial，并提供 D0 的只读状态查询。"""
+    """绑定一个显式 ADB serial，并逐阶段提供设备公共操作。"""
 
     def __init__(
         self,
@@ -336,3 +397,264 @@ class AndroidAdbDevice:
             result_summary={"state": state.value},
         )
         return state
+
+    def _run_device_command(
+        self,
+        operation: str,
+        args: Sequence[str],
+        *,
+        timeout_s: float,
+        started_at: float | None = None,
+        parent_operation_id: str | None = None,
+        minimum_runtime_s: float = 0.0,
+        output: Literal["text", "bytes"] = "text",
+        may_have_side_effects: bool = False,
+    ) -> str | bytes:
+        """执行一条绑定目标命令；args 是 argv 尾部，返回文本或原始字节并保留追踪与超时语义。"""
+
+        if not isinstance(operation, str) or not operation.strip():
+            raise ValueError("operation must be a non-empty string")
+        if (
+            isinstance(args, (str, bytes))
+            or not isinstance(args, Sequence)
+            or any(not isinstance(argument, str) for argument in args)
+        ):
+            raise ValueError("args must be a sequence of strings")
+        if output not in ("text", "bytes"):
+            raise ValueError("output must be 'text' or 'bytes'")
+        if not isinstance(may_have_side_effects, bool):
+            raise ValueError("may_have_side_effects must be a bool")
+        _validate_timeout(timeout_s)
+        if (
+            isinstance(minimum_runtime_s, bool)
+            or not isinstance(minimum_runtime_s, (int, float))
+            or not isfinite(minimum_runtime_s)
+            or minimum_runtime_s < 0
+        ):
+            raise ValueError("minimum_runtime_s must be a non-negative finite number")
+        if started_at is not None and (
+            isinstance(started_at, bool)
+            or not isinstance(started_at, (int, float))
+            or not isfinite(started_at)
+        ):
+            raise ValueError("started_at must be a finite monotonic timestamp")
+        operation_id = self.trace.new_operation_id()
+        started = time.monotonic()
+        budget_started_at = started if started_at is None else started_at
+        if budget_started_at > started:
+            raise ValueError("started_at must not be in the future")
+        remaining_timeout_s = timeout_s - (started - budget_started_at)
+        self.trace.record(
+            operation_id=operation_id,
+            parent_operation_id=parent_operation_id,
+            operation=operation,
+            event="start",
+            device_alias=self.device_alias,
+            parameters={
+                "timeout_s": timeout_s,
+                "remaining_timeout_s": max(0.0, remaining_timeout_s),
+                "minimum_runtime_s": minimum_runtime_s,
+                "output": output,
+                "may_have_side_effects": may_have_side_effects,
+            },
+        )
+        if remaining_timeout_s <= 0 or minimum_runtime_s > remaining_timeout_s:
+            error = DeviceTimeoutError(
+                operation=operation,
+                reason="timeout",
+                trace_id=self.trace.trace_id,
+                operation_id=operation_id,
+                log_path=self.trace.log_path,
+                effect_may_have_occurred=False,
+                message="ADB command exceeded its remaining timeout budget before dispatch",
+            )
+            self.trace.record(
+                level="ERROR",
+                operation_id=operation_id,
+                parent_operation_id=parent_operation_id,
+                operation=operation,
+                event="end",
+                device_alias=self.device_alias,
+                status="timeout",
+                duration_ms=int((started - budget_started_at) * 1000),
+                result_summary={"effect_may_have_occurred": False},
+                error_type=type(error).__name__,
+                error_summary=str(error),
+            )
+            raise error
+        try:
+            result = _run_adb(
+                self.config,
+                ["-s", self.serial, *args],
+                timeout_s=remaining_timeout_s,
+                trace=self.trace,
+                parent_operation_id=operation_id,
+                serial=self.serial,
+                text=output == "text",
+                may_have_side_effects=may_have_side_effects,
+            )
+        except DeviceError as error:
+            error.operation = operation
+            error.operation_id = operation_id
+            error.log_path = self.trace.log_path
+            self.trace.record(
+                level="ERROR",
+                operation_id=operation_id,
+                parent_operation_id=parent_operation_id,
+                operation=operation,
+                event="end",
+                device_alias=self.device_alias,
+                status="timeout" if isinstance(error, DeviceTimeoutError) else "failed",
+                duration_ms=int((time.monotonic() - started) * 1000),
+                result_summary={"effect_may_have_occurred": error.effect_may_have_occurred},
+                error_type=type(error).__name__,
+                error_summary=str(error),
+            )
+            raise
+
+        self.trace.record(
+            operation_id=operation_id,
+            parent_operation_id=parent_operation_id,
+            operation=operation,
+            event="end",
+            device_alias=self.device_alias,
+            status="ok",
+            duration_ms=int((time.monotonic() - started) * 1000),
+            result_summary={"output_length": len(result.stdout)},
+        )
+        return result.stdout
+
+    def get_foreground_app(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> ForegroundApp:
+        """委托 D1 前台应用读取实现。"""
+
+        from .read import get_foreground_app
+
+        return get_foreground_app(self, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
+
+    def get_screen_size(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> ScreenSize:
+        """委托 D1 屏幕尺寸读取实现。"""
+
+        from .read import get_screen_size
+
+        return get_screen_size(self, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
+
+    def dump_ui(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> str:
+        """委托 D1 UI 层级读取实现。"""
+
+        from .read import dump_ui
+
+        return dump_ui(self, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
+
+    def screenshot(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> bytes:
+        """委托 D1 二进制截图读取实现。"""
+
+        from .read import screenshot
+
+        return screenshot(self, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
+
+    def launch_app(
+        self, package: str, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """委托 D2 应用启动实现。"""
+
+        from .actions import launch_app
+
+        return launch_app(self, package, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
+
+    def tap(
+        self, x: int, y: int, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """委托 D2 坐标点击实现。"""
+
+        from .actions import tap
+
+        return tap(self, x, y, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
+
+    def swipe(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        duration_ms: int,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """委托 D2 滑动实现。"""
+
+        from .actions import swipe
+
+        return swipe(
+            self, x1, y1, x2, y2, duration_ms, timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )
+
+    def press_key(
+        self, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> None:
+        """委托 D2 基础按键实现。"""
+
+        from .actions import press_key
+
+        return press_key(self, key, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
+
+    def input_text(
+        self,
+        text: str,
+        *,
+        method: str = "adb_input",
+        keyboard_package: str | None = None,
+        replace_existing: bool = False,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """委托 D3 文本输入实现。"""
+
+        from .text_input import ADB_KEYBOARD_PACKAGE, input_text
+
+        return input_text(
+            self,
+            text,
+            method=method,
+            keyboard_package=keyboard_package or ADB_KEYBOARD_PACKAGE,
+            replace_existing=replace_existing,
+            timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )
+
+    def prepare_text_input(
+        self,
+        keyboard_package: str,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> object:
+        """准备指定输入法并返回可供恢复的状态。"""
+
+        from .text_input import prepare_input_method
+
+        return prepare_input_method(
+            self, keyboard_package, timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )
+
+    def restore_text_input(
+        self,
+        session: object,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """恢复 prepare_text_input 返回的原输入法状态。"""
+
+        from .text_input import restore_input_method
+
+        return restore_input_method(
+            self, session, timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "anthropic/claude-sonnet-5-5",
+  "references": {
+    "device-interface": {
+      "path": "docs/设备操作_第一层接口_实施计划.md",
+      "description": "Device layer (D0-D3) interface specification, state binding, structured errors, JSONL trace, and doctor configuration"
+    },
+    "boss-actions": {
+      "path": "docs/BOSS直聘_第二层业务动作_设计说明.md",
+      "description": "BOSS layer (B0-B3) business actions design, page navigation, job reading, conversation reading, composable workflows, and real device calibration"
+    },
+    "new-job-workflow": {
+      "path": "docs/BOSS直聘_新职位批次工作流_实施计划.md",
+      "description": "Third layer workflow implementation plan for BOSS new job batch: navigate to the new job list, open and save jobs one by one, deduplicate, start conversation, send greeting, close the batch, and verify results"
+    },
+    "db-schema": {
+      "path": "database/schema.sql",
+      "description": "SQLite database schema with 9 core tables and 2 views for jobs, conversations, messages, operations, decisions, and traces"
+    },
+    "db-models": {
+      "path": "database/models.py",
+      "description": "Database dataclass models with serialization helpers (Job, HRConversation, HRMessage, WorkflowDecision, OperationRecord, TraceRecord, PageSnapshot, etc.)"
+    },
+    "db-queries": {
+      "path": "database/queries.py",
+      "description": "Database CRUD operations, transaction management, job/conversation/message queries, operation summary, and pending conversations view"
+    },
+    "boss-api": {
+      "path": "actions/boss/actions.py",
+      "description": "BOSS actions facade with B0 (navigation), B1 (job reading), B3 (conversation reading) public methods and common contracts"
+    },
+    "extension-guide": {
+      "path": "docs/扩展指南_快速参考.md",
+      "description": "Quick reference guide for extending layer 1 and 2 with 4-step decision flow, 8-step implementation process, and anti-patterns list"
+    },
+    "skill-management": {
+      "path": "docs/Skill管理与Agent配置指南.md",
+      "description": "Complete guide for skill management and agent configuration, including architecture, loading order, synchronization workflow, and directory responsibilities"
+    },
+    "project-rules": {
+      "path": "AGENTS.md",
+      "description": "Global project rules, coding standards, file comment rules, method comment rules, module documentation maintenance, and verification requirements"
+    }
+  },
+  "skills": [
+    "./skills"
+  ]
+}
