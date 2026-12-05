@@ -21,14 +21,14 @@
 ```
 python -m cli doctor [status|adb|database|workflow] [--format text|json]
 ```
-调用 `doctor` 模块的诊断函数，输出诊断报告。
+调用 `doctor` 模块的诊断函数，输出诊断报告。ADB 路径与默认超时读取 `.env`（`ADB_PATH`、`DEFAULT_TIMEOUT_S`）。
 
 ### query（数据查询）
 ```
 python -m cli query jobs [--limit N] [--platform PLATFORM] [--format text|json]
 python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ```
-调用 `database.queries` 中的查询函数，格式化输出表格或 JSON。
+调用 `database.queries` 中的查询函数，格式化输出表格或 JSON。`--db` 省略时使用 `.env` 的 `DB_PATH`。
 
 ### workflow（工作流执行）
 ```

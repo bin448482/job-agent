@@ -27,7 +27,7 @@ class DiagnosisReport:
     timestamp: float
 
 
-def diagnose_adb(timeout_s: float = 5.0) -> DiagnosisReport:
+def diagnose_adb(timeout_s: float = 5.0, adb_path: str = "adb") -> DiagnosisReport:
     """诊断 ADB 版本、连接、设备列表。"""
 
     operation_id = f"adb-diag-{int(time.time() * 1000)}"
@@ -37,7 +37,7 @@ def diagnose_adb(timeout_s: float = 5.0) -> DiagnosisReport:
     # 检查 ADB 版本
     try:
         result = subprocess.run(
-            ["adb", "version"],
+            [adb_path, "version"],
             capture_output=True,
             timeout=timeout_s,
             text=True,
@@ -58,7 +58,7 @@ def diagnose_adb(timeout_s: float = 5.0) -> DiagnosisReport:
     # 检查设备连接
     try:
         result = subprocess.run(
-            ["adb", "devices", "-l"],
+            [adb_path, "devices", "-l"],
             capture_output=True,
             timeout=timeout_s,
             text=True,

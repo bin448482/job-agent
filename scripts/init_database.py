@@ -9,6 +9,12 @@ import sqlite3
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from config import ConfigError, load_settings
+
 
 def init_database(db_path: str) -> None:
     """创建数据库并执行 schema.sql。"""
@@ -61,10 +67,14 @@ if __name__ == '__main__':
     import argparse
 
     parser = argparse.ArgumentParser(description='初始化 job-agent 数据库')
+    try:
+        default_db = load_settings().db_path
+    except ConfigError as error:
+        parser.error(f'配置错误: {error}')
     parser.add_argument(
         '--db',
-        default='data/job_agent.sqlite3',
-        help='数据库文件路径 (默认: data/job_agent.sqlite3)'
+        default=default_db,
+        help='数据库文件路径（默认读取 .env 的 DB_PATH）'
     )
     args = parser.parse_args()
 

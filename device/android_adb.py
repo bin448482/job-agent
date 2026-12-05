@@ -608,14 +608,19 @@ class AndroidAdbDevice:
         text: str,
         *,
         method: str = "adb_input",
+        keyboard_package: str | None = None,
         timeout_s: float = 5.0,
         parent_operation_id: str | None = None,
     ) -> None:
         """委托 D3 文本输入实现。"""
 
-        from .text_input import input_text
+        from .text_input import ADB_KEYBOARD_PACKAGE, input_text
 
         return input_text(
-            self, text, method=method, timeout_s=timeout_s,
+            self,
+            text,
+            method=method,
+            keyboard_package=keyboard_package or ADB_KEYBOARD_PACKAGE,
+            timeout_s=timeout_s,
             parent_operation_id=parent_operation_id,
         )

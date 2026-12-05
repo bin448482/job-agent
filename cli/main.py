@@ -2,11 +2,16 @@
 
 import argparse
 import sys
+
+from config import ConfigError, Settings, load_settings
+
 from .commands import doctor_command, query_command, workflow_command
 
 
-def _make_parser() -> argparse.ArgumentParser:
-    """构建命令行参数解析器。"""
+def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
+    """构建命令行参数解析器；未传配置时读取 .env。"""
+
+    settings = settings or load_settings()
     parser = argparse.ArgumentParser(
         prog="python -m cli",
         description="job-agent 命令行工具",
@@ -42,14 +47,14 @@ def _make_parser() -> argparse.ArgumentParser:
     jobs_parser.add_argument("--limit", type=int, default=10, help="结果数限制（默认：10）")
     jobs_parser.add_argument("--platform", help="按平台过滤")
     jobs_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式")
-    jobs_parser.add_argument("--db", default=":memory:", help="数据库路径")
+    jobs_parser.add_argument("--db", default=settings.db_path, help="数据库路径（默认读取 .env 的 DB_PATH）")
     jobs_parser.set_defaults(subcommand="jobs", handler=query_command)
 
     # query conversations 子命令
     conv_parser = query_subparsers.add_parser("conversations", help="查询会话")
     conv_parser.add_argument("--platform", help="按平台过滤")
     conv_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式")
-    conv_parser.add_argument("--db", default=":memory:", help="数据库路径")
+    conv_parser.add_argument("--db", default=settings.db_path, help="数据库路径（默认读取 .env 的 DB_PATH）")
     conv_parser.set_defaults(subcommand="conversations", handler=query_command)
 
     query_parser.set_defaults(handler=query_command)
@@ -69,21 +74,27 @@ def _make_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """主函数：解析参数并执行对应命令。"""
-    parser = _make_parser()
-    args = parser.parse_args(argv)
+    """主函数：加载 .env 配置、解析参数并执行对应命令。"""
 
-    # 如果没有指定命令，显示帮助信息
-    if not hasattr(args, "handler"):
-        parser.print_help()
-        return 0
-
-    # 执行对应的命令处理函数
     try:
+        settings = load_settings()
+        parser = _make_parser(settings)
+        args = parser.parse_args(argv)
+        args.settings = settings
+
+        # 如果没有指定命令，显示帮助信息
+        if not hasattr(args, "handler"):
+            parser.print_help()
+            return 0
+
+        # 执行对应的命令处理函数
         return args.handler(args)
     except KeyboardInterrupt:
         print("\nInterrupted by user", file=sys.stderr)
         return 130
+    except ConfigError as error:
+        print(f"Config error: {error}", file=sys.stderr)
+        return 2
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

@@ -43,10 +43,12 @@ def _classify_ui(
     foreground_package: str,
     foreground_activity: str | None,
     ui_xml: str,
+    *,
+    boss_package: str = BOSS_PACKAGE,
 ) -> PageState:
     """根据合成可见 UI 标记保守识别页面，不保留页面正文或职位文本。"""
 
-    if foreground_package != BOSS_PACKAGE:
+    if foreground_package != boss_package:
         return PageState(
             kind=PageKind.UNKNOWN,
             package=foreground_package,
@@ -128,7 +130,7 @@ def _read_page(
         timeout_s=timeout_s,
         parent_operation_id=operation_id,
     )
-    if foreground.package != BOSS_PACKAGE:
+    if foreground.package != actions.boss_package:
         return (
             PageState(
                 kind=PageKind.UNKNOWN,
@@ -141,7 +143,12 @@ def _read_page(
     timeout_s = _remaining_timeout(actions, deadline, operation_id, None)
     ui_xml = actions.device.dump_ui(timeout_s=timeout_s, parent_operation_id=operation_id)
     try:
-        return _classify_ui(foreground.package, foreground.activity, ui_xml), ui_xml
+        return _classify_ui(
+            foreground.package,
+            foreground.activity,
+            ui_xml,
+            boss_package=actions.boss_package,
+        ), ui_xml
     except ValueError as error:
         raise BossActionError(
             reason="invalid_page",
@@ -378,12 +385,12 @@ def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> Pa
     """必要时启动 BOSS，并返回重新读取到的实际页面。"""
 
     page, _ = _read_page(actions, deadline=deadline, operation_id=operation_id)
-    if page.package == BOSS_PACKAGE:
+    if page.package == actions.boss_package:
         return page
     timeout_s = _remaining_timeout(actions, deadline, operation_id, page)
     try:
         actions.device.launch_app(
-            BOSS_PACKAGE,
+            actions.boss_package,
             timeout_s=timeout_s,
             parent_operation_id=operation_id,
         )
@@ -396,7 +403,7 @@ def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> Pa
         operation_id=operation_id,
         previous_page=page,
     )
-    if new_page.package != BOSS_PACKAGE:
+    if new_page.package != actions.boss_package:
         raise _action_error(actions, "launch_not_confirmed", operation_id, new_page,
                             effect_may_have_occurred=True)
     return new_page

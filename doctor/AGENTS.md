@@ -20,7 +20,7 @@
 ```python
 from doctor.adb_check import DiagnosisCheck, DiagnosisReport, diagnose_adb
 
-report = diagnose_adb(timeout_s=5.0)
+report = diagnose_adb(timeout_s=5.0, adb_path="adb")
 # report.operation_id: 诊断操作 ID
 # report.checks: 诊断检查结果元组
 # report.timestamp: 执行耗时（秒）

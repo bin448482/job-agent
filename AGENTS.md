@@ -12,12 +12,14 @@
 ## 二、根目录索引
 
 - .gitignore：忽略 Python 缓存与字节码、虚拟环境、本机 data/、.env 和 *.local.json；用于避免本机数据与密钥进入 Git。
+- .env.example：本机配置模板；复制为 .env 后生效，配置模块只读取 .env、不读取系统环境变量。
 - README.md：项目定位、需求状态、开发纪律及本机开发环境说明。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
 - docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md；文件索引和维护约束见 docs/AGENTS.md。
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS动作与可组合工作流设计；B0导航、B1职位读取、B3会话读取已离线实现待实机验证，B2发送与B4清理待后续。
 - device/：D0–D3设备接口、绑定状态、结构化错误、JSONL trace与只读doctor；模块文档见 device/AGENTS.md。
+- config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
 - actions/boss/：BOSS B0导航、B1职位读取、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；模块文档见 actions/AGENTS.md。

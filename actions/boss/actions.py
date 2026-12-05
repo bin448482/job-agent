@@ -22,10 +22,18 @@ _Result = TypeVar("_Result")
 class BossActions:
     """以同一个设备绑定、动作预算和 trace 提供 BOSS 业务动作。"""
 
-    def __init__(self, device: AndroidAdbDevice) -> None:
-        """绑定实现 D1/D2 方法及 trace 的设备 facade。"""
+    def __init__(
+        self,
+        device: AndroidAdbDevice,
+        *,
+        boss_package: str = navigation.BOSS_PACKAGE,
+    ) -> None:
+        """绑定设备 facade，并记录本实例识别 BOSS 使用的包名。"""
 
+        if not isinstance(boss_package, str) or not boss_package.strip():
+            raise ValueError("boss_package must be a non-empty string")
         self.device = device
+        self.boss_package = boss_package
 
     def _run_action(
         self,

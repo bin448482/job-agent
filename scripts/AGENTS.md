@@ -13,7 +13,7 @@
 
 ## 入口与接口
 
-命令行执行：`python scripts/init_database.py --db <path>` 初始化数据库；或 `python scripts/init_database.py --help` 查看帮助。
+命令行执行：`python scripts/init_database.py --db <path>` 初始化数据库；`python scripts/init_database.py --help` 查看帮助。省略 `--db` 时使用 `.env` 的 `DB_PATH`（未配置则为 `data/job_agent.sqlite3`）。
 
 ## 已知限制
 

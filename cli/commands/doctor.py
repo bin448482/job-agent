@@ -5,6 +5,8 @@ import json
 import sys
 from typing import Any
 
+from config import load_settings
+
 try:
     from doctor import diagnose_adb, diagnose_database, diagnose_workflow
 except ImportError:
@@ -69,13 +71,14 @@ def doctor_command(args: argparse.Namespace) -> int:
       - workflow: 仅诊断工作流
     """
     subcommand = getattr(args, "subcommand", "status")
+    settings = getattr(args, "settings", None) or load_settings()
     output_format = getattr(args, "format", "text")
 
     if subcommand == "adb":
         if diagnose_adb is None:
             print("Error: doctor module not available", file=sys.stderr)
             return 1
-        report = diagnose_adb()
+        report = diagnose_adb(timeout_s=settings.default_timeout_s, adb_path=settings.adb_path)
         print(_format_report(report, output_format))
         return 0 if getattr(report, "checks", ()) and all(c.status == "ok" for c in report.checks) else 1
 
@@ -83,7 +86,7 @@ def doctor_command(args: argparse.Namespace) -> int:
         if diagnose_database is None:
             print("Error: doctor module not available", file=sys.stderr)
             return 1
-        report = diagnose_database()
+        report = diagnose_database(timeout_s=settings.default_timeout_s)
         print(_format_report(report, output_format))
         return 0 if getattr(report, "is_ok", False) else 1
 
@@ -91,7 +94,7 @@ def doctor_command(args: argparse.Namespace) -> int:
         if diagnose_workflow is None:
             print("Error: doctor module not available", file=sys.stderr)
             return 1
-        report = diagnose_workflow()
+        report = diagnose_workflow(timeout_s=settings.default_timeout_s)
         print(_format_report(report, output_format))
         return 0 if getattr(report, "is_ok", False) else 1
 
@@ -100,11 +103,11 @@ def doctor_command(args: argparse.Namespace) -> int:
         exit_code = 0
 
         if diagnose_adb:
-            reports["adb"] = diagnose_adb()
+            reports["adb"] = diagnose_adb(timeout_s=settings.default_timeout_s, adb_path=settings.adb_path)
         if diagnose_database:
-            reports["database"] = diagnose_database()
+            reports["database"] = diagnose_database(timeout_s=settings.default_timeout_s)
         if diagnose_workflow:
-            reports["workflow"] = diagnose_workflow()
+            reports["workflow"] = diagnose_workflow(timeout_s=settings.default_timeout_s)
 
         if output_format == "json":
             print(json.dumps({k: _report_to_dict(v) for k, v in reports.items()}, indent=2, ensure_ascii=False))

@@ -17,7 +17,7 @@
 
 ## 公共合同
 
-`BossActions(device)` 接受已绑定的 `AndroidAdbDevice`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list(*, timeout_s)`、`scroll_jobs(direction, *, timeout_s)`、`open_job(ref, *, timeout_s)`、`read_job_detail(*, timeout_s)`；B3公开 `set_conversation_filter(mode, *, timeout_s)`、`read_conversation_list(*, timeout_s)`、`scroll_conversations(direction, *, timeout_s)`、`open_conversation(ref, *, timeout_s)`、`read_conversation(*, timeout_s)`、`scroll_conversation(direction, *, timeout_s)`。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs` 来源为 `new_notice`、`new_tab`、`recommended`；来源必须返回实际值，不将推荐列表称为新职位。
+`BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list(*, timeout_s)`、`scroll_jobs(direction, *, timeout_s)`、`open_job(ref, *, timeout_s)`、`read_job_detail(*, timeout_s)`；B3公开 `set_conversation_filter(mode, *, timeout_s)`、`read_conversation_list(*, timeout_s)`、`scroll_conversations(direction, *, timeout_s)`、`open_conversation(ref, *, timeout_s)`、`read_conversation(*, timeout_s)`、`scroll_conversation(direction, *, timeout_s)`。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs` 来源为 `new_notice`、`new_tab`、`recommended`；来源必须返回实际值，不将推荐列表称为新职位。
 
 ## 验证方式与限制
 

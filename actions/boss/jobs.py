@@ -159,11 +159,16 @@ def _selected_source(root: ET.Element, page: PageState) -> JobsSource | None:
     return page.source
 
 
-def _detail_page(state: PageState, root: ET.Element) -> bool:
+def _detail_page(
+    state: PageState,
+    root: ET.Element,
+    *,
+    boss_package: str = navigation.BOSS_PACKAGE,
+) -> bool:
     """用详情 Activity 或已观察的详情字段组合识别职位详情页。"""
 
     ids = {_resource(node) for node in root.iter()}
-    if state.package != navigation.BOSS_PACKAGE:
+    if state.package != boss_package:
         return False
     if state.activity and state.activity.endswith("BossJobPagerActivity") and "rv_list" in ids:
         return True
@@ -216,8 +221,8 @@ def _list_snapshot(
     tabs = [node for node in root.iter() if _resource(node) == "tv_tab_label"]
     is_list = container_node is not None and (
         bool(tabs) or state.kind == PageKind.JOBS
-    ) and not _detail_page(state, root)
-    if state.package != navigation.BOSS_PACKAGE or not is_list:
+    ) and not _detail_page(state, root, boss_package=actions.boss_package)
+    if state.package != actions.boss_package or not is_list:
         raise _error(actions, "unsupported_page", operation_id, state)
     container = _bounds(container_node)
     if container is None:
@@ -549,7 +554,7 @@ def _read_detail(
                          device_error=error) from error
     else:
         state, root = initial_state, initial_root
-    if not _detail_page(state, root):
+    if not _detail_page(state, root, boss_package=actions.boss_package):
         raise _error(actions, "unsupported_page", operation_id, state,
                      effect_may_have_occurred=earlier_effect)
     before = _detail_values(root)
@@ -588,7 +593,7 @@ def _read_detail(
     except DeviceError as error:
         raise _error(actions, error.reason, operation_id, state,
                      effect_may_have_occurred=True, device_error=error) from error
-    if not _detail_page(next_state, next_root):
+    if not _detail_page(next_state, next_root, boss_package=actions.boss_package):
         raise _error(actions, "detail_not_confirmed", operation_id, next_state,
                      effect_may_have_occurred=True)
     after = _detail_values(next_root)
@@ -660,9 +665,9 @@ def open_job(
         except DeviceError as error:
             raise _error(actions, error.reason, operation_id, before.state,
                          effect_may_have_occurred=True, device_error=error) from error
-        if _detail_page(state, root):
+        if _detail_page(state, root, boss_package=actions.boss_package):
             break
-        if state.package != navigation.BOSS_PACKAGE or state.kind in {
+        if state.package != actions.boss_package or state.kind in {
             PageKind.LOGIN, PageKind.DIALOG, PageKind.CHAT,
             PageKind.MESSAGES, PageKind.HOME,
         }:

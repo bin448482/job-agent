@@ -6,7 +6,7 @@
 
 ## 定位
 
-最新全量自动检查：73 个测试方法、147 个显式场景全部通过，其中B0为14个方法、25个场景，B1为8个方法、15个场景，B3为15个方法、28个场景；新增第二层检查仅使用合成数据和mock，不代替实机验证。本机第一层证据及限制见[设备接口计划](docs/设备操作_第一层接口_实施计划.md)。
+最新全量自动检查：162 个测试方法全部通过，其中包含配置 9 个、B0 14 个、B1 8 个、B3 15 个；新增检查仅使用合成数据和 mock，不代替实机验证。本机第一层证据及限制见[设备接口计划](docs/设备操作_第一层接口_实施计划.md)。
 
 帮助个人求职者减少跨平台重复投递操作。
 
@@ -40,14 +40,26 @@ adb get-state
 D0 的公共调用示例（仅展示导入和调用接口；实际调用会访问 ADB）：
 
 ```python
-from device import AdbConfig, AndroidAdbDevice, TraceContext, list_devices
+from config import load_settings
+from device import AndroidAdbDevice, TraceContext, list_devices
 
-config = AdbConfig(adb_path="adb")
-trace = TraceContext.create()
-devices = list_devices(config=config, trace=trace)
-device = AndroidAdbDevice(devices[0].serial, config=config, trace=trace)
+settings = load_settings()
+adb_config = settings.to_adb_config()
+trace = TraceContext.create(log_dir=settings.trace_log_dir)
+devices = list_devices(config=adb_config, trace=trace)
+device = AndroidAdbDevice(devices[0].serial, config=adb_config, trace=trace)
 state = device.get_state()
 ```
+
+## 配置
+
+本机配置放在仓库根目录的 `.env`，由 `config/` 读取；程序不读取系统环境变量。首次使用：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+可配置 ADB 路径、BOSS 包名、ADBKeyBoard 包名、数据库路径、trace 目录、默认超时，以及预留的 LLM 项。完整键表见 [config/AGENTS.md](config/AGENTS.md)。`.env` 已被 `.gitignore` 忽略，不要提交真实值；未知键或非法值会直接报错，避免拼写错误静默生效。
 
 运行自动检查：`python -m unittest discover -s tests -v`。追踪日志保存在被忽略的 `data/logs/`。
 

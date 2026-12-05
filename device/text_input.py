@@ -9,12 +9,15 @@ import time
 from .android_adb import AndroidAdbDevice, _device_operation, _validate_timeout
 from .interface import DeviceOperationError
 
+ADB_KEYBOARD_PACKAGE = "com.android.adbkeyboard"
+
 
 def input_text(
     device: AndroidAdbDevice,
     text: str,
     *,
     method: str = "adb_input",
+    keyboard_package: str = ADB_KEYBOARD_PACKAGE,
     timeout_s: float = 5.0,
     parent_operation_id: str | None = None,
 ) -> None:
@@ -26,6 +29,10 @@ def input_text(
         raise ValueError("text must be a string")
     if method not in ("adb_input", "adb_keyboard"):
         raise ValueError("unknown text input method")
+    if method == "adb_keyboard" and (
+        not isinstance(keyboard_package, str) or not keyboard_package.strip()
+    ):
+        raise ValueError("keyboard_package must be a non-empty string")
     if not text:
         return
 
@@ -45,7 +52,7 @@ def input_text(
             except UnicodeEncodeError:
                 unsupported = True
                 payload = ""
-            args = ["shell", "am", "broadcast", "-p", "com.android.adbkeyboard",
+            args = ["shell", "am", "broadcast", "-p", keyboard_package,
                     "-a", "ADB_INPUT_B64", "--es", "msg", payload]
         if unsupported:
             raise DeviceOperationError(operation="input_text", reason="unsupported",
