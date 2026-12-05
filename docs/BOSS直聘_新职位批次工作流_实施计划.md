@@ -1,5 +1,17 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 沟通前详情回顶部复核与单职位复验
+
+本次最小改动：B2 `start_conversation` 若当前详情身份缺字段/不匹配，沿最新XML的 `rv_list` 滚动容器向顶部滚动，最多5次，视口不变则停止；每次重读页面，仍须匹配原引用的全部职位/公司/招聘者字段，沿用B1已定义的公司简称全称兼容，不缩减为只比公司。顶部可直接完整核验时零滚动。B1不增加采集后无条件回顶部动作，B2自行恢复沟通所需状态，避免扩大采集路径。不能恢复到可核验身份时仍拒绝，不因底部沟通条固定可见而绕过校验。
+
+离线验证：`python -m unittest discover -s tests -v` 181 tests OK；`python -m unittest data.tmp_checks.test_detail_top_recovery data.tmp_checks.test_notice_tab_landing data.tmp_checks.test_detail_company_roles -v` 12方法、25明确场景OK，其中新增4方法8场景覆盖JD缺字段恢复、多次滚动、顶部不滚动、公司简称/全称、不同职位/公司/招聘者拒绝、视口不变仍缺身份拒绝。输出 `data/tmp_checks/detail_top_existing_output.txt`、`data/tmp_checks/detail_top_temporary_output.txt`；未改已跟踪测试，临时脚本被忽略，`git diff --check`通过。
+
+复跑前只读检查上次operation `2680392a5ce14936ba2cce084fd5db6c`：paused、action_count=0，conversation_start=failed/action_taken=0；pending_operation_ids和unresolved_job_decisions均空，无需更改历史记录。运行 `python -m data.tmp_checks.boss_single_send_live`，本次 **blocked/draft_present**：通知入口成功、jobs_visible/opened/saved=4/1/1，真实LLM调用1次成功，详情从下部恢复完整身份并核验成功，点击一次立即沟通并验证聊天身份，contacts_started=1/new_contact。send_text调用1次，但在输入法准备/输入/发送之前以draft_present返回effect=false，因此本轮LLM招呼未输入、发送控件点击0、greetings_sent=0。没有第2职位、未读处理、删除或自动重试，最终chat、`.chat.single.activity.ChatRoomActivity`，保留新沟通副作用现场。
+
+正式库 `D:/0-development/orca/workspaces/job-agent/boss-new-job-batch/data/job_agent.sqlite3`，前后jobs/discoveries/conversations/messages=1/1/0/0→1/2/1/19。canonical职位已正确复用，没有新建第二职位；本次临时脚本继续使用records.save_job_discovery，现有语义按新operation保存发现，因此实际增加1条新运行发现，未达到任务希望复验不增加发现的口径，未删除/改写历史。19条均为conversation_start解析器的visible_at_conversation_start候选保存（12 image/7 text，全部direction=unknown），不是19条真实消息或本轮发送，0条new_outbound_verified；对照截图可见解析器将部分UI控件也作为候选的风险，真实消息容器与方向仍需校准，本任务未扩展修正。当前unresolved_job_decisions=1，本次已performed但未完成的沟通决定会阻止自动重跑，不能将其关闭后再次点击沟通。
+
+证据 `data/acceptance/20261205-181224-single-send-d61f16`：`result.json`、doctor、各阶段图像/XML、`04-before-input.png/xml`、`send-1.xml`、`99-final.png/xml` 和 `device-9d3d476a18bf4dd681cb7f3d449ba4ff.jsonl`。已实际查看99-final截图，显示沟通后平台可见的已送达我方招呼（不是本次LLM文本，因为尚未输入/点击发送）、职位卡和底部灰色输入提示；XML EditText有11字符非空text，未暴露hint/hint-text/showing-hint，focused=false，导致现有草稿检查误阻塞的证据明确，但本次不清空字段、不硬编码将该文案当空、不重试发送。此前B0和身份失败与本轮结果独立保留；本轮B2进入会话已验证，输入法/本轮文本发送核验及整体工作流仍未通过。
+
 ## 2026-12-05 通知落地切换竞态修复及单职位复验
 
 ### 用户恢复BOSS并明确继续后的18:03单职位实测

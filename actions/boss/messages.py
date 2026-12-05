@@ -1093,14 +1093,9 @@ def start_conversation(
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.JOB_DETAIL or xml is None:
         raise _error(actions, "unsupported_page", operation_id, page)
-    detail_root = ET.fromstring(xml)
-    detail_fields = jobs._detail_values(detail_root)
-    observed_ref = JobRef(
-        title=detail_fields.get("title"), company=detail_fields.get("company"),
-        recruiter=detail_fields.get("recruiter"), source=ref.source,
+    page, detail_root, detail_fields = jobs._restore_detail_identity(
+        actions, page, ET.fromstring(xml), ref, deadline=deadline, operation_id=operation_id,
     )
-    if jobs._identity_match(ref, observed_ref) is not True:
-        raise _error(actions, "identity_mismatch", operation_id, page)
 
     buttons = _button_targets(detail_root, {"立即沟通", "继续沟通"})
     if len(buttons) != 1:

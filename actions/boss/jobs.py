@@ -539,6 +539,42 @@ def _company_compatible(first: str, second: str) -> bool:
     return bool(left) and bool(right) and (left == right or left in right or right in left)
 
 
+def _restore_detail_identity(
+    actions: BossActions, state: PageState, root: ET.Element, expected: JobRef,
+    *, deadline: float, operation_id: str,
+) -> tuple[PageState, ET.Element, dict[str, str | None]]:
+    """必要时在详情容器内向顶部滚动，完整复核原职位身份后才交还沟通入口。"""
+
+    match = None
+    for attempt in range(6):
+        if state.package != actions.boss_package or state.kind != PageKind.JOB_DETAIL:
+            raise _error(actions, "detail_not_confirmed", operation_id, state)
+        fields = _detail_values(root)
+        observed = JobRef(
+            title=fields.get("title"), company=fields.get("company"),
+            recruiter=fields.get("recruiter"), source=expected.source,
+        )
+        if (expected.company and observed.company
+                and _company_compatible(expected.company, observed.company)):
+            observed = replace(observed, company=expected.company)
+        match = _identity_match(expected, observed)
+        if match is True:
+            return state, root, fields
+        scroll_node = next((node for node in root.iter()
+                            if _resource(node) == "rv_list"
+                            and node.get("scrollable", "").casefold() == "true"), None)
+        bounds = _bounds(scroll_node) if scroll_node is not None else None
+        if attempt == 5 or bounds is None:
+            break
+        previous = ET.tostring(root)
+        _gesture(actions, bounds, "up", deadline=deadline, operation_id=operation_id, page=state)
+        state, root = _read_view(actions, deadline=deadline, operation_id=operation_id)
+        if ET.tostring(root) == previous:
+            break
+    raise _error(actions, "identity_mismatch" if match is False else "identity_unavailable",
+                 operation_id, state)
+
+
 def _make_detail(
     before: dict[str, str | None],
     after: dict[str, str | None],
