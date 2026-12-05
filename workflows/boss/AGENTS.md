@@ -13,6 +13,8 @@
 
 ## 接口与约束
 
+按用户追加决定，已完成和needs_reconciliation（沟通/发送pending、unknown或performed未完成）的职位均在列表阶段跳过，不open_job、不沟通、不发送，继续后续not_contacted职位；不再因职位级待核对整批暂停。全局无终态operation、非沟通发送类型未解决决定、设备错误、来源丢失仍保留原暂停行为。结果skipped_completed/skipped_reconciliation按本次运行唯一job_id各计一次，duplicates_skipped为两者总和；本轮成功后再次遇到该职位也计completed跳过一次。待核对原记录保持原状，不视为核对或完成；实机跳过后续职位尚未验证。
+
 - 入口为 `run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes)`。
 - 依赖 `actions.boss` 公共接口、`workflows.records` 及现有 SQLite 九表；不能自行调用 ADB 或新增批次表。
 - 同 HR 无会话 ID 时可用联系人+公司唯一匹配复用跨职位聊天；多个已知会话不能消歧时将沟通决定记为 unknown 并保留现场。

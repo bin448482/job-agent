@@ -27,6 +27,8 @@ class NewJobBatchResult:
     jobs_seen: int
     jobs_saved: int
     duplicates_skipped: int
+    skipped_completed: int
+    skipped_reconciliation: int
     contacts_started: int
     greetings_sent: int
     input_method_results: tuple[dict[str, object], ...]
@@ -49,6 +51,8 @@ class _Counts:
     jobs_seen: int = 0
     jobs_saved: int = 0
     duplicates_skipped: int = 0
+    skipped_completed: int = 0
+    skipped_reconciliation: int = 0
     contacts_started: int = 0
     greetings_sent: int = 0
     input_method_results: list[dict[str, object]] = field(default_factory=list)
@@ -97,6 +101,8 @@ def _result(
         jobs_seen=counts.jobs_seen,
         jobs_saved=counts.jobs_saved,
         duplicates_skipped=counts.duplicates_skipped,
+        skipped_completed=counts.skipped_completed,
+        skipped_reconciliation=counts.skipped_reconciliation,
         contacts_started=counts.contacts_started,
         greetings_sent=counts.greetings_sent,
         input_method_results=tuple(counts.input_method_results),
@@ -180,7 +186,8 @@ def run_new_job_batch(
     errors: list[str] = []
     if records.pending_operation_ids(ctx.connection):
         return _result(ctx, counts, status="paused", reason="pending_operation", errors=["pending_operation"])
-    if records.unresolved_job_decisions(ctx.connection):
+    if any(row['decision_type'] not in {'conversation_start', 'send_text'}
+           for row in records.unresolved_job_decisions(ctx.connection)):
         return _result(ctx, counts, status="paused", reason="needs_reconciliation", errors=["needs_reconciliation"])
     if records.completed_at_local_day(ctx.connection) >= daily_job_limit:
         return _result(ctx, counts, status="skipped", reason="daily_limit_reached", errors=errors)
@@ -212,6 +219,7 @@ def run_new_job_batch(
 
         discovered_jobs: dict[str, int] = {}
         seen_keys: set[str] = set()
+        skipped_ids: set[int] = set()
         while True:
             if ctx.remaining_seconds() <= 0:
                 status = "completed" if counts.greetings_sent else "paused"
@@ -265,13 +273,17 @@ def run_new_job_batch(
                     counts.jobs_saved += 1
                 state = records.job_decision_state(ctx.connection, job_id)
                 if state == "completed":
-                    counts.duplicates_skipped += 1
+                    if job_id not in skipped_ids:
+                        skipped_ids.add(job_id)
+                        counts.duplicates_skipped += 1
+                        counts.skipped_completed += 1
                     continue
                 if state == "needs_reconciliation":
-                    return _finish(
-                        ctx, counts, status="paused", reason="needs_reconciliation",
-                        errors=["needs_reconciliation"], operation_status="paused",
-                    )
+                    if job_id not in skipped_ids:
+                        skipped_ids.add(job_id)
+                        counts.duplicates_skipped += 1
+                        counts.skipped_reconciliation += 1
+                    continue
                 candidate = summary
                 break
 

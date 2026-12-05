@@ -21,6 +21,8 @@
 
 ## 当前状态
 
+批次对职位级completed/needs_reconciliation均跳过并继续后续未沟通职位；两个独立跳过计数按唯一job_id记录，不对旧目标进行详情打开、沟通、发送。全局pending operation仍需核对，unknown原决定不被跳过规则修改；本次追加仅离线验证，不操作手机。
+
 招呼固定为“您好，我是求职智能体，代为与您沟通，更多信息见 www.miidea.top”；不再按职位请求模型。`reconcile_unsent_conversation`只收尾明确failed且action_taken=false的未发决定，保留已执行沟通事实，审计标记unknown方向视图候选和重复发现ID，不删除原始行、不伪造job_completed。19:18实机续接输入未核验，发送unknown且未点击发送，本轮决定保留未解决；详见实施计划。
 
 `workflows.boss.new_jobs.run_new_job_batch` 实现唯一的 BOSS 新职位批次；状态、临时验证和实机限制见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`。通用决定管线保留原状，本次不实现跨平台通用流程。

@@ -502,6 +502,14 @@ git diff --check
 最小修正的最终回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v` 为 2 方法通过，现有导航 18 方法通过，全量 `python -m unittest discover -s tests -v` 为 181 tests OK（输出 `data/tmp_checks/readonly_fix_unittest_output.txt`），`git diff --check` 通过。本轮结果为设备连接/绑定成功、通知标题定位缺陷已修正，但新职位入口业务实机检查未通过；职位读取/保存/返回未测，沟通发送及整体工作流均未验收。保留现场与 worktree，下一步由协调端和用户决定；本次点击结果未知，不自动重跑。
 # 2026-12-05 19:18 固定智能体招呼与当前会话单次续接
 
+## 同轮追加：已沟通职位跳过后继续（仅离线）
+
+按用户明确决定对齐参考continue_block_reason语义：completed与needs_reconciliation均在列表阶段跳过，不对该职位open_job/start_conversation/send_text，只有not_contacted可继续。移除沟通/发送职位级unresolved的整批预检暂停；全局pending operation、其他类型未解决决定、设备错误和source丢失仍保持原行为。本轮新遇unknown仍立即暂停保留现场，不因后续运行可跳过而当场继续。
+
+结果增加skipped_completed与skipped_reconciliation，按本次运行唯一job_id计一次，duplicates_skipped为两者总和；成功发送职位再次在列表出现会计入completed跳过，重复卡片或再次滚入不重复增加该职位计数。unknown/pending原决定不改动、不重发。新增临时检查`data/tmp_checks/test_skip_contacted_jobs.py`：2方法，混合列表3种pending/unknown/performed分支全部仅打开全新职位，沟通/发送各一次，同批重复不重发且no_more_jobs完成；source丢失仍paused。无新增手机操作，实机跳过并处理下一职位未测。
+
+最终离线命令`python -m unittest data.tmp_checks.test_fixed_chat_resume data.tmp_checks.test_skip_contacted_jobs data.tmp_checks.test_detail_top_recovery data.tmp_checks.test_notice_tab_landing data.tmp_checks.test_detail_company_roles -v`：19方法通过，输出`data/tmp_checks/fixed-and-skip-regression.log`；现有181方法通过，输出`data/tmp_checks/fixed-skip-existing-tests.log`。本次两项交付分开提交，保留所有实机unknown现场。
+
 用户最新决定取代此前LLM生成策略：固定发送“您好，我是求职智能体，代为与您沟通，更多信息见 www.miidea.top”。compose_greeting保留签名和配置校验，不再发起HTTP/真实LLM请求；配置文件和模型设置未修改。
 
 修正：完整已校准BOSS输入占位提示视为空输入；含提示特征但无法确定时unknown，真实草稿不覆盖。真实聊天文字消息限制在mRecycleView的tv_content_text气泡，依据同容器头像位置判断方向，送达状态不进入正文。records增加已授权未发续接审计：明确failed/action_taken=false才可收尾，保留已发起沟通事实；19条unknown方向视图候选标为unconfirmed_view_candidate，重复发现保留原始记录并在审计决定内列canonical及duplicate IDs，不删除真实历史、不伪造完成。

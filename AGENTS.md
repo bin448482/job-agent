@@ -163,6 +163,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+用户追加去重决定已离线实现：职位completed与needs_reconciliation均跳过并继续后续not_contacted职位，禁止对被跳过职位open/沟通/发送；skipped_completed与skipped_reconciliation按唯一职位统计，原未知记录保持。此次无新增设备操作，实机继续后续职位未测。
+
 2026-12-05 19:18当前张女士会话单条固定招呼验证：身份核验通过，输入调用后全文未出现，返回unknown/input_text_unconfirmed；发送按钮点击0、新outbound0，输入法恢复成功。正式库jobs/discoveries/conversations/messages=1/2/1/19，其中19条均已审计标记unconfirmed_view_candidate，重复发现1条保留并在决定中标注。此前新沟通事实保留，旧未发操作已安全收尾；本轮unknown保留，禁止重试。证据`data/acceptance/20261205-191814-fixed-current-chat-029173`；最终ChatRoomActivity，未宣称发送或整体工作流通过。
 
 - 在仓库根目录运行自动检查：`python -m unittest discover -s tests -v`。
