@@ -197,28 +197,36 @@ if summary:
 ### 场景 1：处理新职位批次
 
 ```python
-# 1. 读取 BOSS 职位列表（B1）
+# 1. 导航到新职位列表（B0；new_notice 入口待实现）
+page = actions.open_jobs("new_notice")
+
+# 2. 读取当前视口职位（B1）
 jobs = actions.read_job_list()
 
-# 2. 对每个职位去重
+# 3. 逐个去重并保存职位、发现记录（B1 + database）
 for job_card in jobs.items:
     existing = list_jobs(conn, dedupe_key=job_card.dedupe_key)
-    
-    # 3. 新职位创建记录
+
     if not existing:
+        detail = actions.open_job(job_card.ref)
         job = Job(
             platform="boss",
             platform_job_id=job_card.platform_job_id,
             dedupe_key=make_dedupe_key(job_card),
             title=job_card.title,
             company=job_card.company,
-            source_item="recommended"
+            source_item="new_notice"
         )
         job_id = insert_job(conn, job)
-    
-    # 4. 记录职位发现
-    discovery = JobDiscovery(job_id=job_id, source="recommended_list")
-    insert_model(conn, discovery)
+        discovery = JobDiscovery(job_id=job_id, source="new_notice")
+        insert_model(conn, discovery)
+        actions.return_to("jobs")
+
+# 4. 开启沟通并发送招呼（B2 待实现）
+# actions.start_conversation(ref)
+# actions.send_text(ref, greeting)
+
+# 5. 达到目标或列表到底后关闭批次，写入 operation_records
 ```
 
 ### 场景 2：管理会话与消息
