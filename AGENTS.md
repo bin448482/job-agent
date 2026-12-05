@@ -21,7 +21,7 @@
 - tests/：D0 标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
-- skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。
+- skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`，详细资料在 `references/`、可执行脚本在 `scripts/`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。
 - .claude/：Claude Code 项目配置目录；`skills/` 为同步副本，CLAUDE.md 转引根规则。
 - .agents/：Codex 项目配置目录；`skills/` 为同步副本，AGENTS.md/CLAUDE.md 说明运行时加载方式。
 - scripts/：项目工具脚本，当前含 skill 同步脚本 sync_skills.py；模块文档见 scripts/AGENTS.md。
