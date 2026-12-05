@@ -24,7 +24,7 @@
 - actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；模块文档见 actions/AGENTS.md。
-- workflows/：保留通用决定管线，并实现 BOSS 新职位批次、九表记录与 LLM 招呼生成；模块文档见 workflows/AGENTS.md。
+- workflows/：保留通用决定管线，并实现 BOSS 新职位批次、九表记录与用户固定招呼；保留配置校验但不再请求LLM，模块文档见 workflows/AGENTS.md。
 - doctor/：诊断工具集，包括 ADB、数据库、工作流/trace 检查；模块文档见 doctor/AGENTS.md。
 - cli/：`python -m cli` 命令行接口，含 BOSS 新职位批次 JSON 入口；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），包括数据库初始化和 schema 管理；模块文档见 scripts/AGENTS.md。
@@ -162,6 +162,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 模块文档必须同步维护：以后编写或更新任何模块时，必须同时检查并更新该模块所在子目录的 AGENTS.md，使其中的职责、目录结构、入口、接口、约束、测试命令和已知限制与当前代码一致。若新增模块目录且没有 AGENTS.md，必须在同一变更中创建它；若一次变更涉及多个模块，必须同步更新每个受影响模块目录的 AGENTS.md，不能只更新根文档。
 <!-- RULES:END -->
 ## 四、命令与验证
+
+2026-12-05 19:18当前张女士会话单条固定招呼验证：身份核验通过，输入调用后全文未出现，返回unknown/input_text_unconfirmed；发送按钮点击0、新outbound0，输入法恢复成功。正式库jobs/discoveries/conversations/messages=1/2/1/19，其中19条均已审计标记unconfirmed_view_candidate，重复发现1条保留并在决定中标注。此前新沟通事实保留，旧未发操作已安全收尾；本轮unknown保留，禁止重试。证据`data/acceptance/20261205-191814-fixed-current-chat-029173`；最终ChatRoomActivity，未宣称发送或整体工作流通过。
 
 - 在仓库根目录运行自动检查：`python -m unittest discover -s tests -v`。
 - 只读实机检查：`adb version`、`adb devices -l`；绑定状态通过 `AndroidAdbDevice.get_state()` 查询。实机验收需用户实际拔线/重连并明确审核，不由自动检查替代。

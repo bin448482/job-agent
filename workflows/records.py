@@ -118,7 +118,9 @@ def unresolved_job_decisions(conn: sqlite3.Connection) -> list[dict[str, str]]:
                  WHERE done.operation_id = wd.operation_id
                    AND done.subject_type = wd.subject_type
                    AND done.subject_key = wd.subject_key
-                   AND done.decision_type = 'job_completed'
+                   AND (done.decision_type = 'job_completed' OR
+                        (wd.decision_type = 'conversation_start'
+                         AND done.decision_type = 'conversation_resume_no_send'))
                    AND done.action_result = 'performed'
              )""",
         (WORKFLOW_ID,),
@@ -507,12 +509,40 @@ def save_conversation_start(
                 direction=message.direction.value,
                 message_type=message.type.value,
                 content=message.content,
-                classification="visible_at_conversation_start",
-                reason_code="conversation_start_message_observation",
+                classification="unconfirmed_view_candidate" if message.direction.value == "unknown" else "visible_at_conversation_start",
+                reason_code="unconfirmed_direction" if message.direction.value == "unknown" else "conversation_start_message_observation",
                 observed_at=now,
                 message_index=message.order,
             ))
     return conversation_key
+
+
+def reconcile_unsent_conversation(ctx: RunContext, previous_operation_id: str, job_id: int) -> dict[str, int]:
+    """审计已沟通但明确未发送的续接；保留候选/重复发现原记录和沟通事实。"""
+    conn = ctx.connection
+    now = ctx.now_local()
+    with transaction(conn):
+        rows = conn.execute("SELECT * FROM workflow_decisions WHERE operation_id = ? AND subject_type = 'job' AND subject_key = ?",
+                            (previous_operation_id, str(job_id))).fetchall()
+        sends = [row for row in rows if row['decision_type'] == 'send_text']
+        if (not sends or any(row['action_result'] != 'failed' or row['action_taken'] for row in sends)
+                or any(row['action_result'] in {'unknown', 'pending'} for row in rows)
+                or not any(row['decision_type'] == 'conversation_start' and row['action_result'] == 'performed' for row in rows)):
+            raise RecordError('unsent_reconciliation_unproven')
+        candidates = conn.execute("""UPDATE hr_messages SET classification = 'unconfirmed_view_candidate',
+            reason_code = 'audited_unconfirmed_direction', updated_at = ? WHERE direction = 'unknown'
+            AND classification = 'visible_at_conversation_start' AND conversation_key IN
+            (SELECT conversation_key FROM hr_conversations WHERE job_id = ?)""", (now, job_id)).rowcount
+        discoveries = [row[0] for row in conn.execute('SELECT id FROM job_discoveries WHERE job_id = ? ORDER BY id', (job_id,))]
+        audit = {'unconfirmed_candidates': candidates, 'canonical_discovery_id': discoveries[0] if discoveries else None,
+                 'duplicate_observation_ids': discoveries[1:], 'continued_in_operation': ctx.operation_id,
+                 'send_effect': False, 'contact_effect': True}
+        insert_model(conn, WorkflowDecision(
+            operation_id=previous_operation_id, workflow_id=WORKFLOW_ID,
+            decision_type='conversation_resume_no_send', subject_type='job', subject_key=str(job_id),
+            decision_value=json.dumps(audit), authorized=True, authorization_note='user_authorized_current_chat_resume_and_audit',
+            action_taken=False, action_result='performed', action_at=now, created_at=now, updated_at=now))
+    return {'unconfirmed_candidates': candidates, 'duplicate_observations': max(0, len(discoveries)-1)}
 
 
 def save_sent_greeting(

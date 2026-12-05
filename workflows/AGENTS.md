@@ -6,7 +6,7 @@
 - `handlers.py`：CLI 与 Orca worker 可调用的未读 HR、新职位工作流入口。
 - `context.py`：批次共享 SQLite 连接、唯一 operation ID 和单调时钟预算。
 - `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定和操作终态。
-- `llm.py`：校验现有 OpenAI 兼容配置并从职位事实生成一条招呼；不回退固定话术。
+- `llm.py`：保留现有配置校验和兼容入口，返回用户指定固定智能体招呼，不发起LLM请求。
 - `boss/`：BOSS 专属工作流；入口与索引见 `boss/AGENTS.md`。
 - `__init__.py`：公开通用与 BOSS 工作流主要类型和入口。
 - `CLAUDE.md`：转引本目录指南。
@@ -20,6 +20,8 @@
 旧通用管线的审计写入失败会出现在 `WorkflowResult.errors` 中，已授权动作仍继续执行；新职位批次必须先保存事实/意图，写入失败即停止后续外部动作。调用方应检查整体 `status`。
 
 ## 当前状态
+
+招呼固定为“您好，我是求职智能体，代为与您沟通，更多信息见 www.miidea.top”；不再按职位请求模型。`reconcile_unsent_conversation`只收尾明确failed且action_taken=false的未发决定，保留已执行沟通事实，审计标记unknown方向视图候选和重复发现ID，不删除原始行、不伪造job_completed。19:18实机续接输入未核验，发送unknown且未点击发送，本轮决定保留未解决；详见实施计划。
 
 `workflows.boss.new_jobs.run_new_job_batch` 实现唯一的 BOSS 新职位批次；状态、临时验证和实机限制见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`。通用决定管线保留原状，本次不实现跨平台通用流程。
 

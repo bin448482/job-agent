@@ -500,3 +500,20 @@ git diff --check
 本轮三个 attempt 互不覆盖；第三次 `00-initial.xml/png`、`99-final.xml/png`、`result.json`、`REPORT.md`、独立 `acceptance.sqlite3` 和 `device-4915608cda7f483c93cb8470ba1a5631.jsonl` 均留在上述忽略目录。职位可见/打开/保存/返回核验均为 0，独立库 jobs/discoveries/conversations/messages 均为 0；未点击立即沟通/继续沟通，未操作输入法、输入文本、发送消息或调用真实 LLM。已离线检查 trace 无相应动作。
 
 最小修正的最终回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v` 为 2 方法通过，现有导航 18 方法通过，全量 `python -m unittest discover -s tests -v` 为 181 tests OK（输出 `data/tmp_checks/readonly_fix_unittest_output.txt`），`git diff --check` 通过。本轮结果为设备连接/绑定成功、通知标题定位缺陷已修正，但新职位入口业务实机检查未通过；职位读取/保存/返回未测，沟通发送及整体工作流均未验收。保留现场与 worktree，下一步由协调端和用户决定；本次点击结果未知，不自动重跑。
+# 2026-12-05 19:18 固定智能体招呼与当前会话单次续接
+
+用户最新决定取代此前LLM生成策略：固定发送“您好，我是求职智能体，代为与您沟通，更多信息见 www.miidea.top”。compose_greeting保留签名和配置校验，不再发起HTTP/真实LLM请求；配置文件和模型设置未修改。
+
+修正：完整已校准BOSS输入占位提示视为空输入；含提示特征但无法确定时unknown，真实草稿不覆盖。真实聊天文字消息限制在mRecycleView的tv_content_text气泡，依据同容器头像位置判断方向，送达状态不进入正文。records增加已授权未发续接审计：明确failed/action_taken=false才可收尾，保留已发起沟通事实；19条unknown方向视图候选标为unconfirmed_view_candidate，重复发现保留原始记录并在审计决定内列canonical及duplicate IDs，不删除真实历史、不伪造完成。
+
+只读预检证据：`data/acceptance/20261205-191608-fixed-current-chat-bdd74d/00-before.png`及XML。已实际看图，与XML及正式库核对张女士、上海星光瀚澜智能科技、产品经理职位。仅续接当前会话，未重新导航或点击沟通。
+
+真实尝试结果：**unknown / input_text_unconfirmed**。调用send_text一次，trace显示仅输入框tap一次及input_text一次；完整输入未出现在随后XML，未派发发送按钮点击。输入法prepared/restored；真实LLM调用0、新outbound0。已实际查看`data/acceptance/20261205-191814-fixed-current-chat-029173/99-final.png`，输入仍显示原灰提示，未重试、未处理第二职位。最终`.chat.single.activity.ChatRoomActivity`。本次未新增打开职位/发现/会话。
+
+正式库`D:/0-development/orca/workspaces/job-agent/boss-new-job-batch/data/job_agent.sqlite3`：jobs=1、job_discoveries=2（1条重复观察已审计标注）、hr_conversations=1、hr_messages=19（全部未确认候选），new_outbound_verified=0。旧operation 85be02344c234ef6b9955ccc7445ef1d安全收尾保留contact performed；本轮9ad51ba8e4cb4104b88af507cff549e2为paused，unresolved=1，保留输入副作用未知现场，不自动重试。
+
+本轮证据目录`data/acceptance/20261205-191814-fixed-current-chat-029173`包含00-before/99-final PNG/XML、前台、doctor、send-1至send-5.xml、result.json、`device-c08e22d1ae83495a8c369e5723dced72.jsonl`。后续send-4/5为留证与页面检查，不是重发。trace的ADB返回正常不证明输入生效，根因未确认。
+
+可复跑离线回归：`python -m unittest data.tmp_checks.test_fixed_chat_resume -v`，5方法、输入提示5变体及未发审计3分支；固定文案不请求HTTP、真实XML方向/控件过滤、保留真实草稿、单次发送、SQLite审计均通过。现有181方法通过；完整最终复跑命令`python -m unittest discover -s tests -v`与`git diff --check`。临时脚本位于ignored `data/tmp_checks/`，无新增tracked工作流测试；`boss_current_fixed_send.py --send`属于本次实际执行命令，**不可自动再次运行**。
+
+状态：代码/临时检查完成；本轮有限实机已执行但发送未通过，整体工作流未通过。保留worktree与现场，不合并、不release。

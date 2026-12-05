@@ -30,6 +30,8 @@
 
 ## 已知限制
 
+19:18用户固定招呼单条续接实测unknown/input_text_unconfirmed，未点击发送、新outbound0；19条视图候选已标记未确认，重复发现有审计标注，旧未发操作已收尾，本轮unknown保留。固定招呼替代LLM请求（配置校验保留），详见新职位实施计划最新记录，整体工作流未通过。
+
 18:12 B2回顶部完整身份复核已实测通过并进入首职位会话，但send_text在输入前报draft_present，未点发送；截图显示灰色输入提示而XML缺hint属性，需后续最小修正，禁止清空真实草稿。正式库jobs/discoveries/conversations/messages=1/2/1/19（消息为沟通开始时可见观察记录，非19条本轮发送）；平台自动招呼不计LLM本轮发送，现场保留，详见实施计划。
 
 18:03恢复BOSS后的单职位实测：B0轮询入口通过、首职位打开正式库保存和真实LLM生成成功；B2在B1滚动后当前视口核身份失败（identity_mismatch，未点击沟通），visible/opened/saved=4/1/1，库jobs/discoveries/conversations/messages=1/1/0/0，发送blocked/0次。详情现场保留，证据和缺字段分析见实施计划，整体工作流未通过。

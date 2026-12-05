@@ -772,6 +772,16 @@ def _message_direction(node: ET.Element) -> MessageDirection:
     """从显式方向属性、左右样式或发送者标签读取消息方向。"""
 
     descendants = tuple(node.iter())
+    bubble = next((child for child in descendants if child.attrib.get("resource-id", "").endswith("/tv_content_text")), None)
+    avatar = next((child for child in descendants if child.attrib.get("resource-id", "").endswith("/iv_avatar")), None)
+    if bubble is not None and avatar is not None:
+        bubble_bounds = _parse_bounds(bubble.attrib.get("bounds"))
+        avatar_bounds = _parse_bounds(avatar.attrib.get("bounds"))
+        if bubble_bounds and avatar_bounds:
+            if avatar_bounds[0] >= bubble_bounds[2]:
+                return MessageDirection.OUTBOUND
+            if avatar_bounds[2] <= bubble_bounds[0]:
+                return MessageDirection.INBOUND
     directions = tuple(child.attrib.get("direction", "").strip().casefold() for child in descendants)
     senders = tuple(
         child.attrib.get(name, "").strip().casefold()
@@ -799,6 +809,8 @@ def _message_direction(node: ET.Element) -> MessageDirection:
 def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
     """从 UI 资源或内容类型识别文本、卡片、图片和语音消息。"""
 
+    if any(child.attrib.get("resource-id", "").endswith("/tv_content_text") for child in node.iter()):
+        return MessageType.TEXT
     marker = " ".join(
         child.attrib.get(name, "")
         for child in node.iter() for name in ("type", "resource-id", "class")
@@ -824,6 +836,12 @@ def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
 def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
     """收集聊天气泡或消息容器，保留重复正文的顺序。"""
 
+    recycler = next((node for node in root.iter() if node.attrib.get("resource-id", "").endswith("/mRecycleView")), None)
+    if recycler is not None:
+        parents = {child: parent for parent in recycler.iter() for child in parent}
+        return tuple(parents[node] for node in recycler.iter()
+                     if node.attrib.get("resource-id", "").endswith("/tv_content_text")
+                     and node.attrib.get("visible-to-user", "true") != "false")
     nodes: list[ET.Element] = []
     for node in root.iter():
         if node.attrib.get("visible-to-user", "true").casefold() == "false":
@@ -863,13 +881,19 @@ def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
     return tuple(result)
 
 
+def _message_labels(node: ET.Element) -> tuple[str, ...]:
+    """真实文字气泡正文不混入送达状态或头像描述。"""
+    bubble = next((child for child in node.iter() if child.attrib.get("resource-id", "").endswith("/tv_content_text")), None)
+    return _all_labels(bubble) if bubble is not None else _all_labels(node)
+
+
 def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> ConversationView:
     """解析当前聊天 XML，明确这是视口读取而非全历史。"""
 
     root, _, _ = _tree(xml)
     messages: list[Message] = []
     for order, node in enumerate(_message_nodes(root)):
-        labels = _all_labels(node)
+        labels = _message_labels(node)
         content = "\n".join(labels) if labels else None
         timestamp = _first_time(labels)
         messages.append(
@@ -1193,6 +1217,24 @@ def _send_resource_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
+def _input_value(field: ET.Element) -> str | None:
+    """用显式hint或已校准BOSS完整提示识别空输入；提示特征歧义不覆盖。"""
+    text = field.attrib.get("text", "")
+    if not text:
+        return ""
+    if field.attrib.get("showing-hint-text", "").casefold() == "true":
+        return ""
+    hint = field.attrib.get("hint") or field.attrib.get("hint-text")
+    if hint and text == hint:
+        return ""
+    if field.attrib.get("resource-id", "").endswith("/editText_with_scrollbar"):
+        if text.strip() in {"介绍自己回复率更高哦~", "介绍自己回复率更高哦～", "请输入", "请输入消息", "请输入内容"}:
+            return ""
+        if any(token in text for token in ("介绍自己", "回复率更高", "请输入")):
+            return None
+    return text
+
+
 def _message_signature(message: Message) -> tuple[str | None, str | None, str, str, str | None]:
     """返回有序消息比较字段，保留同文重复行而不以时间作为发送前置。"""
 
@@ -1284,7 +1326,9 @@ def send_text(
     fields = _edit_fields(root)
     if len(fields) != 1:
         raise _error(actions, "message_input_unavailable", operation_id, page)
-    if fields[0].attrib.get("text", ""):
+    if _input_value(fields[0]) is None:
+        return SendTextResult("unknown", "input_placeholder_ambiguous", 0, "not_started", "not_needed", page)
+    if _input_value(fields[0]):
         raise _error(actions, "draft_present", operation_id, page)
     if _parse_bounds(fields[0].attrib.get("bounds")) is None:
         raise _error(actions, "message_input_unavailable", operation_id, page)
@@ -1328,7 +1372,10 @@ def send_text(
                 refreshed_fields = _edit_fields(refreshed_root)
                 if len(refreshed_fields) != 1:
                     raise _error(actions, "message_input_unavailable", operation_id, refreshed_page)
-                if refreshed_fields[0].attrib.get("text", ""):
+                if _input_value(refreshed_fields[0]) is None:
+                    send_status = "unknown"
+                    raise _error(actions, "input_placeholder_ambiguous", operation_id, refreshed_page)
+                if _input_value(refreshed_fields[0]):
                     raise _error(actions, "draft_present", operation_id, refreshed_page)
                 field_bounds = _parse_bounds(refreshed_fields[0].attrib.get("bounds"))
                 if field_bounds is None:
@@ -1405,7 +1452,7 @@ def send_text(
                         result_fields = _edit_fields(result_root)
                         input_consumed = (
                             len(result_fields) == 1
-                            and result_fields[0].attrib.get("text", "") == ""
+                            and _input_value(result_fields[0]) == ""
                         )
                         same_id_seen = message.message_id is not None and any(
                             old.message_id == message.message_id for old in before_messages
@@ -1449,7 +1496,7 @@ def send_text(
                     time.sleep(min(0.1, remaining))
             except BossActionError as error:
                 result_page = error.page or result_page
-                send_status = "unknown" if send_dispatched or error.effect_may_have_occurred else "not_performed"
+                send_status = "unknown" if send_dispatched or error.effect_may_have_occurred or error.reason == "input_placeholder_ambiguous" else "not_performed"
                 reason = (
                     "send_pending_unconfirmed"
                     if send_dispatched and delivery_state == "pending" and error.reason == "timeout"
