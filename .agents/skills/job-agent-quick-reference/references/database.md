@@ -23,7 +23,7 @@
 - `vw_pending_conversations`：有未读消息或待发送草稿的会话。
 - `vw_operation_summary`：操作汇总统计（决策数、动作数、追踪条目数）。
 
-完整定义见 [`../../../database/schema.sql`](../../../database/schema.sql)，模型见 [`../../../database/models.py`](../../../database/models.py)。
+完整定义见 `database/schema.sql`，模型见 `database/models.py`（路径相对仓库根）。
 
 ## 导入
 

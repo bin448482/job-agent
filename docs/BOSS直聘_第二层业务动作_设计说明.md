@@ -9,7 +9,7 @@
 
 ## 1 调研结论与证据
 
-参考根目录：用户指定的 `D:/0-development/works/android-job-application`。下列路径相对此目录；行号为本次读取版本，仅证明代码所采用的处理方式，不证明当前 BOSS 版本和本机现场仍相同。
+参考根目录：本机旧项目工作树（不随仓库发布）。下列路径相对该目录；行号为本次读取版本，仅证明代码所采用的处理方式，不证明当前 BOSS 版本和本机现场仍相同。
 
 | 观察 | 源码依据 | 新设计应保留的业务含义 |
 |---|---|---|
@@ -219,7 +219,7 @@ flowchart TD
 
 本次没有开启沟通、发送、删除或主动打开会话，不构成这些能力的当前版本通过。应用版本未取得、稳定对象ID和列表边界未验证。最终停在职位推荐列表；已停止手机调用。
 
-本机详细报告与证据：`D:/0-development/orca/workspaces/job-agent/device-field-resume/data/evidence/boss-audit-2026-12-04/review-report.md` 及同目录 manifest。原始UI/PNG仅在本机，不提交内容。
+本机详细报告与证据：`data/evidence/boss-audit-2026-12-04/review-report.md`（相对本机工作树，Git 忽略）及同目录 manifest。原始UI/PNG仅在本机，不提交内容。
 
 据此修订接口语义：
 

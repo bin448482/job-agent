@@ -77,8 +77,8 @@ class JobDetail:
 - 只读当前视口，不自动翻页。
 - B2 发送消息、B4 清理未实现。
 
-## 相关入口
+## 相关入口（路径相对仓库根）
 
-- 设计说明：[`../../../docs/BOSS直聘_第二层业务动作_设计说明.md`](../../../docs/BOSS直聘_第二层业务动作_设计说明.md)
-- 统一 facade：[`../../../actions/boss/actions.py`](../../../actions/boss/actions.py)
-- 设备接口：[`../../../docs/设备操作_第一层接口_实施计划.md`](../../../docs/设备操作_第一层接口_实施计划.md)
+- 设计说明：`docs/BOSS直聘_第二层业务动作_设计说明.md`
+- 统一 facade：`actions/boss/actions.py`
+- 设备接口：`docs/设备操作_第一层接口_实施计划.md`

@@ -79,7 +79,7 @@ description: job-agent 项目的快速参考，覆盖 BOSS B0-B3 动作、doctor
 - `SKILL.md` 是入口，保持精简；建议少于 500 行、约 5000 token。
 - 详细内容拆到 `references/`，按主题分文件；单个 reference 保持聚焦。
 - 可执行逻辑放 `scripts/`，脚本要自包含、注明依赖、错误信息可操作。
-- 文件引用使用相对路径，例如 `[doctor 详细参考](references/doctor.md)`；从 `SKILL.md` 出发不超过一层引用链。
+- 文件引用使用相对路径，例如 `references/doctor.md`；从 `SKILL.md` 出发不超过一层引用链。
 
 ### 渐进披露
 
@@ -166,7 +166,7 @@ Codex 从 `.agents/skills/job-agent-quick-reference/SKILL.md` 读取同一份内
 4. 在 `SKILL.md` 中用相对路径指向参考资料，并说明何时读取：
 
    ```markdown
-   需要排查环境问题时，读取 [doctor 参考](references/doctor.md)。
+   需要排查环境问题时，读取 `references/doctor.md`。
    需要批量检查时，运行 `python scripts/check.py`。
    ```
 

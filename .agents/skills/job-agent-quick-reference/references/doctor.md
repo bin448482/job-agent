@@ -6,12 +6,12 @@
 
 doctor 负责本机环境体检和可安全自动执行的修复。它不安装 Python/ADB、不修改 PATH、不安装手机应用、不切换输入法、不重建数据库、不访问网络。
 
-相关实现：
+相关实现（路径相对仓库根）：
 
-- 检查：[`../../../doctor/checks.py`](../../../doctor/checks.py)
-- 修复：[`../../../doctor/fixer.py`](../../../doctor/fixer.py)
-- CLI：[`../../../cli/commands/doctor.py`](../../../cli/commands/doctor.py)
-- 设计：[`../../../docs/doctor_design.md`](../../../docs/doctor_design.md)
+- 检查：`doctor/checks.py`
+- 修复：`doctor/fixer.py`
+- CLI：`cli/commands/doctor.py`
+- 设计：`docs/doctor_design.md`
 
 ## 命令
 
