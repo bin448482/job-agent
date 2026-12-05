@@ -49,4 +49,26 @@ state = device.get_state()
 
 运行自动检查：`python -m unittest discover -s tests -v`。追踪日志保存在被忽略的 `data/logs/`。
 
-黄金测试集目前未建立：现有 D0 unittest 覆盖设备接口，但 CLI/JSON 契约与业务行为尚未定义。前身项目的 Promptfoo 案例评测记忆与授权决策，不能作为本项目的预期结果直接复用；后续测试数据应使用合成内容，并在相应功能范围明确后再定义。
+## 新用户快速开始
+
+首次使用时，在仓库根目录先运行只读环境检查：
+
+```powershell
+python -m cli doctor check
+```
+
+脚本或其他工具需要读取结果时，使用 JSON 输出：
+
+```powershell
+python -m cli doctor check --json
+```
+
+检查报告 Python、仓库目录、配置、ADB、设备、数据库、trace 目录和核心模块状态。发现可由项目自动处理的本地初始化问题后，可运行：
+
+```powershell
+python -m cli doctor fix
+```
+
+修复命令执行允许的本地初始化步骤，然后再次检查环境；文本和 JSON 输出使用相同结果及退出码：0 表示通过，1 表示普通检查失败，2 表示配置错误。两个命令都支持 `--json`。doctor 不会安装 Python/ADB、安装应用、切换输入法，或覆盖已有配置和数据库。
+
+黄金测试集目前未建立：unittest 覆盖设备接口、doctor 检查/修复及 CLI JSON 契约，但业务行为仍未定义。前身项目的 Promptfoo 案例评测记忆与授权决策，不能作为本项目的预期结果直接复用；后续测试数据应使用合成内容，并在相应功能范围明确后再定义。
