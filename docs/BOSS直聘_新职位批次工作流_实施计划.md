@@ -1,5 +1,13 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 通知落地切换竞态修复及单职位复验
+
+18:01本次复跑 `python -m data.tmp_checks.boss_single_send_live` 实际结果 **blocked/unexpected_initial_page**：唯一ready及绑定ready，但前台Activity `.ui.LauncherUI` 不属于BOSS，initial/final均unknown。本次未导航、未读取职位、未打开/保存、未调用真实LLM、未沟通/发送，计数均0；未连接业务库，故本次库计数未读取，不写为0。未截图或dump其他APP内容，证据目录 `data/acceptance/20261205-180112-single-send-80f5a2` 保存doctor、前台元数据、result及 `device-154158cd7db5419cbaa84bc5cd9b2495.jsonl`；没有本次BOSS截图/XML。未自行切换其他应用，等待协调端确认恢复BOSS后继续，未将此阻挡说成修复失败或发送unknown。上一轮正式库已存在，路径仍为当前worktree `data/job_agent.sqlite3`。
+
+此前source_mismatch只依据通知点击后首帧前台Activity/来源，前台读取与UI dump跨越切换可能不同步。只读对照参考 `scripts/jobs/batch.py::_wait_for_new_job_list` 后，将本项目通知落地改为最多5轮、约12秒、间隔最多3秒且始终受调用方剩余预算约束的UI重读；不再用GeekInteractAllActivity作为唯一分支门槛。只在通知已点击的路径寻找唯一可点击新职位tab，最多点击一次，再核验可见卡片；保留既有独立“新职位”列表标签合同、无通知与多通知拒绝，纯推荐卡片不可冒充。标签缺失/歧义、稳定消息页或未加载卡片仍报告失败，不重放通知点击。
+
+离线命令 `python -m unittest discover -s tests -v`（181测试OK），`python -m unittest data.tmp_checks.test_notice_tab_landing data.tmp_checks.test_detail_company_roles -v`（8方法、17明确场景OK），输出分别 `data/tmp_checks/notice_race_existing_output.txt`、`data/tmp_checks/notice_race_temporary_output.txt`；`git diff --check`通过。临时新增两方法四场景验证瞬时推荐/非interact帧随后稳定成功、稳定纯推荐及消息页拒绝；既有无通知、多通知拒绝与详情身份检查保留，未新增已跟踪工作流测试。真实单职位复验结果随后追加，不能把修复或离线全绿写成工作流通过。
+
 ## 2026-12-05 单职位真实发送授权后的配置预检
 
 ### 配置补齐后的本次真实执行：入口来源核验失败，未发送

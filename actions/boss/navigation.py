@@ -540,7 +540,7 @@ def open_jobs(
     if page.kind != PageKind.MESSAGES or ui_xml is None:
         raise _action_error(actions, "notification_list_unavailable", operation_id, page)
 
-    from . import jobs, messages
+    from . import messages
 
     direction = "up"
     reversed_direction = False
@@ -559,50 +559,9 @@ def open_jobs(
             if len(points) != 1:
                 raise _action_error(actions, "notification_target_unavailable", operation_id, page)
             _tap_notification_point(actions, points[0], page, deadline, operation_id)
-            new_page, new_xml = _read_after_effect(
+            return _wait_notification_jobs(
                 actions, deadline=deadline, operation_id=operation_id, previous_page=page,
             )
-            if new_page.kind == PageKind.MESSAGES:
-                raise _action_error(
-                    actions, "notification_stale", operation_id, new_page,
-                    effect_may_have_occurred=True,
-                )
-            if new_page.kind != PageKind.JOBS or new_xml is None:
-                raise _action_error(
-                    actions, "job_list_not_confirmed", operation_id, new_page,
-                    effect_may_have_occurred=True,
-                )
-            interact_list = bool(new_page.activity and new_page.activity.endswith("GeekInteractAllActivity"))
-            if interact_list:
-                _select_notification_jobs_tab(
-                    actions, new_page, new_xml, deadline=deadline, operation_id=operation_id,
-                )
-            elif new_page.source == JobsSource.RECOMMENDED:
-                raise _action_error(
-                    actions, "source_mismatch", operation_id, new_page,
-                    effect_may_have_occurred=True,
-                )
-            load_deadline = min(deadline, time.monotonic() + 12)
-            for read_count in range(5):
-                snapshot = jobs._list_snapshot(actions, deadline=deadline, operation_id=operation_id)
-                if not interact_list or (snapshot.state.kind == PageKind.JOBS and snapshot.cards):
-                    break
-                remaining = load_deadline - time.monotonic()
-                if read_count == 4 or remaining <= 0:
-                    break
-                time.sleep(min(3, remaining))
-            if interact_list and (snapshot.state.kind != PageKind.JOBS or not snapshot.cards):
-                raise _action_error(
-                    actions, "job_list_not_loaded", operation_id, snapshot.state,
-                    effect_may_have_occurred=True,
-                )
-            if snapshot.page.status not in {"ready", "empty"}:
-                raise _action_error(
-                    actions, "job_list_not_loaded", operation_id, snapshot.state,
-                    effect_may_have_occurred=True,
-                )
-            actions._jobs_source = JobsSource.NEW_NOTICE
-            return replace(snapshot.state, source=JobsSource.NEW_NOTICE)
 
         signature = tuple((item.ref.stable_id, item.raw_labels) for item in listing.items)
         if signature in seen:
@@ -634,6 +593,70 @@ def open_jobs(
         # navigation failure. Keep the current messages page visible and let
         # callers distinguish it from an opened new-jobs list.
         return replace(page, markers=(*page.markers, "no_notification"))
+
+
+def _wait_notification_jobs(
+    actions: BossActions, *, deadline: float, operation_id: str, previous_page: PageState,
+) -> PageState:
+    """通知点击后有限轮询新职位标签及卡片，容忍前台Activity与UI切换不同步。"""
+
+    from . import jobs
+
+    load_deadline = min(deadline, time.monotonic() + 12)
+    page = previous_page
+    tab_clicked = False
+    tab_unavailable = False
+    for read_count in range(5):
+        try:
+            page, xml = _read_page(actions, deadline=load_deadline, operation_id=operation_id)
+            if xml is not None and page.package == actions.boss_package:
+                root = ET.fromstring(xml)
+                tabs = [node for node in root.iter()
+                        if node.get("resource-id", "").endswith("tv_tab_name")]
+                if tabs and not tab_clicked:
+                    try:
+                        _select_notification_jobs_tab(
+                            actions, page, xml, deadline=load_deadline, operation_id=operation_id,
+                        )
+                        tab_clicked = True
+                    except BossActionError as error:
+                        if error.reason != "new_job_tab_unavailable":
+                            raise
+                        tab_unavailable = True
+                # Preserve the established explicit standalone new-list label
+                # contract; a recommendation label alone never proves source.
+                labels = {node.get("text", "").strip() for node in root.iter()}
+                explicit_new_list = not tabs and "新职位" in labels and not any(
+                    "推荐" in label for label in labels
+                )
+                if tab_clicked and tabs or explicit_new_list:
+                    try:
+                        snapshot = jobs._list_snapshot(
+                            actions, deadline=load_deadline, operation_id=operation_id,
+                        )
+                    except BossActionError as error:
+                        if error.reason not in {"unsupported_page", "invalid_bounds"}:
+                            raise
+                    else:
+                        if snapshot.cards and snapshot.page.status == "ready":
+                            actions._jobs_source = JobsSource.NEW_NOTICE
+                            return replace(snapshot.state, source=JobsSource.NEW_NOTICE)
+        except (BossActionError, DeviceError) as error:
+            error.effect_may_have_occurred = True
+            raise
+        remaining = load_deadline - time.monotonic()
+        if read_count == 4 or remaining <= 0:
+            break
+        time.sleep(min(3, remaining))
+    reason = "job_list_not_loaded"
+    if page.kind == PageKind.MESSAGES:
+        reason = "notification_stale"
+    elif not tab_clicked:
+        if tab_unavailable:
+            reason = "new_job_tab_unavailable"
+        elif page.source == JobsSource.RECOMMENDED:
+            reason = "source_mismatch"
+    raise _action_error(actions, reason, operation_id, page, effect_may_have_occurred=True)
 
 
 def _select_notification_jobs_tab(
