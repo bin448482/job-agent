@@ -110,7 +110,7 @@ def _classify_ui(
     if message_filters:
         return PageState(PageKind.MESSAGES, foreground_package, foreground_activity, ("message_filters",))
     if (foreground_activity and foreground_activity.endswith("GeekInteractAllActivity")
-            and {"recycler_view", "cl_card_container", "tv_tab_name"}.issubset(resource_suffixes)):
+            and {"recycler_view", "tv_tab_name"}.issubset(resource_suffixes)):
         # “综合推荐”是页面标题，不能据此推断推荐来源；该版本标签不暴露选中状态。
         return PageState(PageKind.JOBS, foreground_package, foreground_activity,
                          ("interact_job_cards", "source_selection_unexposed"))
@@ -430,6 +430,12 @@ def _navigate_to_list(
         if page.kind == prior_kind:
             raise _action_error(actions, "navigation_not_confirmed", operation_id, page,
                                 effect_may_have_occurred=True)
+    if (target == NavigationTarget.MESSAGES and page.kind == PageKind.JOBS
+            and page.activity and page.activity.endswith("GeekInteractAllActivity")):
+        page, ui_xml = _back_once(actions, page, deadline=deadline, operation_id=operation_id)
+        earlier_effect = True
+        if page.kind == expected:
+            return page
     if ui_xml is None:
         raise _action_error(actions, "unknown_page", operation_id, page,
                             effect_may_have_occurred=earlier_effect)
@@ -566,12 +572,30 @@ def open_jobs(
                     actions, "job_list_not_confirmed", operation_id, new_page,
                     effect_may_have_occurred=True,
                 )
-            if new_page.source == JobsSource.RECOMMENDED:
+            interact_list = bool(new_page.activity and new_page.activity.endswith("GeekInteractAllActivity"))
+            if interact_list:
+                _select_notification_jobs_tab(
+                    actions, new_page, new_xml, deadline=deadline, operation_id=operation_id,
+                )
+            elif new_page.source == JobsSource.RECOMMENDED:
                 raise _action_error(
                     actions, "source_mismatch", operation_id, new_page,
                     effect_may_have_occurred=True,
                 )
-            snapshot = jobs._list_snapshot(actions, deadline=deadline, operation_id=operation_id)
+            load_deadline = min(deadline, time.monotonic() + 12)
+            for read_count in range(5):
+                snapshot = jobs._list_snapshot(actions, deadline=deadline, operation_id=operation_id)
+                if not interact_list or (snapshot.state.kind == PageKind.JOBS and snapshot.cards):
+                    break
+                remaining = load_deadline - time.monotonic()
+                if read_count == 4 or remaining <= 0:
+                    break
+                time.sleep(min(3, remaining))
+            if interact_list and (snapshot.state.kind != PageKind.JOBS or not snapshot.cards):
+                raise _action_error(
+                    actions, "job_list_not_loaded", operation_id, snapshot.state,
+                    effect_may_have_occurred=True,
+                )
             if snapshot.page.status not in {"ready", "empty"}:
                 raise _action_error(
                     actions, "job_list_not_loaded", operation_id, snapshot.state,
@@ -610,6 +634,32 @@ def open_jobs(
         # navigation failure. Keep the current messages page visible and let
         # callers distinguish it from an opened new-jobs list.
         return replace(page, markers=(*page.markers, "no_notification"))
+
+
+def _select_notification_jobs_tab(
+    actions: BossActions, page: PageState, ui_xml: str, *, deadline: float, operation_id: str,
+) -> None:
+    """仅在通知已打开的综合列表中选择唯一新职位标签，不猜测未暴露的selected。"""
+
+    from .messages import _parse_bounds
+
+    root = ET.fromstring(ui_xml)
+    parents = {child: node for node in root.iter() for child in node}
+    labels = [node for node in root.iter() if node.get("text", "").strip() == "新职位"
+              and node.get("resource-id", "").endswith("tv_tab_name")]
+    if len(labels) != 1:
+        raise _action_error(actions, "new_job_tab_unavailable", operation_id, page,
+                            effect_may_have_occurred=True)
+    target = labels[0]
+    while target.get("clickable") != "true" and target in parents:
+        target = parents[target]
+    bounds = _parse_bounds(target.get("bounds"))
+    if target.get("clickable") != "true" or target.get("enabled") == "false" or bounds is None:
+        raise _action_error(actions, "new_job_tab_unavailable", operation_id, page,
+                            effect_may_have_occurred=True)
+    left, top, right, bottom = bounds
+    _tap_notification_point(actions, ((left + right) // 2, (top + bottom) // 2),
+                            page, deadline, operation_id)
 
 
 def _notification_title_points(ui_xml: str) -> tuple[tuple[int, int], ...]:

@@ -626,6 +626,9 @@ def _read_detail(
             title=before.get("title"), company=before.get("company"),
             recruiter=before.get("recruiter"), source=expected_ref.source,
         )
+        if (expected_ref.company and observed_ref.company
+                and _company_compatible(expected_ref.company, observed_ref.company)):
+            observed_ref = replace(observed_ref, company=expected_ref.company)
         match = _identity_match(expected_ref, observed_ref)
         if match is not True:
             reason = "identity_mismatch" if match is False else "identity_unavailable"
@@ -660,6 +663,12 @@ def _read_detail(
         raise _error(actions, "detail_not_confirmed", operation_id, next_state,
                      effect_may_have_occurred=True)
     after = _detail_values(next_root)
+    # 招聘者标题中的雇主品牌与下方工商公司名是不同字段，不能因不互含而判为换职位。
+    # 仅在同一详情滚动前后具有完全相同的非空JD锚点时保留已核验品牌；不推导品牌/法人别名。
+    if (not _field(root, "tv_com_name") and _field(root, "tv_boss_title")
+            and _field(next_root, "tv_com_name") and before.get("description")
+            and before["description"] == after.get("description")):
+        after["company"] = before.get("company")
     after_detail = _make_detail(before, after, expected_ref,
                                 scroll_attempted=True, scroll_changed=True)
     changed = ET.tostring(root) != ET.tostring(next_root)

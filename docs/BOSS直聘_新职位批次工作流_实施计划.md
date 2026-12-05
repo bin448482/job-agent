@@ -1,5 +1,23 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 通知来源与详情身份字段修正
+
+协调端独立实测已证实raw adb及本项目device.tap可打开通知和职位详情；停止主机ADB对照线。不能把此前无跳转或历史单条注入日志扩展为本次系统权限根因。真实入口缺陷是通知落地“综合推荐”容器时来源误判/拒绝，以及新职位标签不暴露selected，不能仅凭该页标题决定RECOMMENDED。
+
+最小B0修正：仅在唯一“发布了新职位”通知点击进入GeekInteractAllActivity后，定位唯一tv_tab_name“新职位”的明确可点击祖先，按本次XML中心单击一次；最多5读/约12秒等待可见职位卡，然后记录NEW_NOTICE。无唯一标签报new_job_tab_unavailable，选中后无卡报job_list_not_loaded；纯推荐流、无通知、通知失效等原边界保留。独立页面识别不制造来源。该综合列表无底部消息tab，因此从它返回消息使用一次BACK并核验；详情起点先回列表再回消息，每段独立核验。
+
+首次修正实机目录 `data/acceptance/20261205-172623-readonly-ea35ff`，通知/标签实际坐标分别(515,563)/(539,331)，program_navigation_success=true，jobs_visible=4、opened=1、saved=1、returns=1。第二职位identity_conflict，最终停详情，未继续导航。独立库jobs/discoveries=2、conversations/messages=0；当前视觉实际查看01-new-notice-list.png、job-1-detail.png及99-final.png，确认入口/详情均已生效，不再认定输入失败。此前 `172511-readonly-fd18f4` 仅起点返回target_unavailable、没有触摸，与成功入口分开记录。
+
+只读再采当前详情，`data/acceptance/20261205-173006-manual-list-2e6f29/current.png/xml`已实际看图。对比第二职位发现、tap-4.xml及99-final.xml：标题、雇主品牌、招聘者在列表与打开详情均一致；冲突仅为滚动后tv_com_name工商名与滚动前tv_boss_title品牌不互含，JD非空且完全相同。最小修正仅在这两个明确不同来源字段及相同JD锚点成立时，保留已核验雇主品牌，不推导品牌/法人别名；JD改变或显式公司字段冲突仍拒绝。
+
+随后 `data/acceptance/20261205-173247-readonly-6a27d4` 再次入口成功、opened/saved/returns各1，第二职位遇到另一identity_mismatch。只读已保存图树核对：标题/招聘者完全相同，详情公司含“客户公司”前缀，完整包含列表公司；当前视觉实际查看99-final.png，未误开相邻卡。落实已有公司简称/全称兼容规则于详情初始核验，不更改列表候选唯一匹配，不忽略招聘者冲突。`173146-readonly-0535a0` 为中间详情起点两段返回缺口的失败记录，未发送；各失败现场和独立验收库完整保留。
+
+临时离线命令 `python -m unittest data.tmp_checks.test_notice_tab_landing data.tmp_checks.test_detail_company_roles -v`，6方法、13参数场景（通知8、身份5）覆盖真实XML、通知后明确tab、缺/重复tab、无卡、列表/详情起点返回、品牌与工商字段、不同JD、显式公司冲突、客户公司前缀及不同招聘者。脚本、SQLite与证据均在ignored data；181现有测试通过，输出data/tmp_checks/notice_identity_unittest_output.txt；不提交工作流测试。实机可复跑脚本 `python -m data.tmp_checks.boss_readonly_device_acceptance` 只读load_settings、使用独立SQLite，每次输入后留图树，最多3职位，绝不沟通发送或调用业务LLM。
+
+最终只读实机复验 `data/acceptance/20261205-173542-readonly-b95187/result.json`：status=read_only_checked、reason=readonly_collection_complete、program_navigation_success=true、jobs_visible=4、jobs_opened=3、jobs_saved=3、returns_verified=3。独立acceptance.sqlite3核对jobs=3/discoveries=3，有非空详情3条，conversations/messages=0；operation纯采集completed=0，不计批次成功。最终jobs/new_notice，Activity=GeekInteractAllActivity；当前视觉实际查看该目录99-final.png及job-3-detail.png，确认最终新职位标签及第三详情。完整每步PNG/XML与trace device-548fedf076d9482d95cef87bc4d607ef.jsonl保留；实际导航tap为通知(515,563)、标签(539,331)、三张按实时身份重定位的公司区域(234,636)/(234,1185)/(143,1734)，不是复用历史坐标。列表返回后内容可变化，open_job仍重新读取并匹配职位身份。
+
+本阶段仅“通知导航→读取→3职位打开/保存/返回”实测成功，尚待协调端/用户验收；沟通、发送、真实业务LLM及整体工作流均未测，不宣称整体通过。合理限制：品牌保留依赖相同非空JD锚点，不凭该证据建立跨公司别名；详情范围仍partial，不宣称已抓全文；无稳定ID时依赖已唯一重定位的标题/公司/招聘者，证据不足仍unknown。未更改系统设置、正式业务库、参考项目、真实.env或模型配置；不合并、不释放、不回收，保留现场等待下一阶段发送授权。
+
 ## 2026-12-05 消息页通知单击与主机ADB对照
 
 实机仍未通过。用户指出同一手机在参考项目可以运行，因此历史单条输入注入失败不能直接归因为系统权限，也不构成要求用户修改安全设置的依据。本轮未改权限、系统设置、生产代码、真实.env或模型配置，未启动参考业务流程；沟通、发送、业务LLM均为0。
