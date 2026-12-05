@@ -1,5 +1,19 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 系统输入注入失败的关联证据
+
+阶段仍未通过。继续只读诊断，未换坐标盲点、未改系统设置、未沟通发送或调用业务LLM；本轮没有详情打开/保存/返回成功，不能宣称开发交付即实机通过。
+
+逐行只读比较参考 core/adb.py run_adb（87起）、tap_bounds（249起）与本项目 device/actions.py tap（98起）、android_adb.py _run_adb（113起）/绑定transport（401起）：两者最终均用参数数组 `adb -s serial shell input tap x y`，无shell字符串拼接；参考显式encoding=UTF-8，本项目文本模式默认解码，此差异不改变本轮ASCII输入命令。本项目绑定serial来自唯一ready清单；原先trace的调用层计数和ADB退出0均不足以证明注入已生效。
+
+新增本机临时只读取证脚本 `python -m data.tmp_checks.boss_transport_forensics` 在真正 subprocess.run 外围原样审计argv、shell、完成状态，仅把serial脱敏，不打印配置值；已有读取仍复用绑定设备接口。首轮证据 `data/acceptance/20261205-163539-transport-1c43bb`：doctor三项ok，绑定与选择一致；UTC 08:35:39.581–08:35:45.497 夹拍before.png / current.xml / after.png，前后同GeekInteractAllActivity，PNG与有效screen均1080×2400，当前视觉已查看两幅截图，确认同一新职位列表与XML区域，无可见遮挡；截图含状态栏时间变化，不假称同一毫秒。输入相关系统tag日志有176条历史注入失败，尚不以历史计数证明本轮动作失败；未存放日志正文。第二轮目录 `20261205-163632-transport-4bd9a8` 只读提取脱敏原因 `Input event injection from identity=redacted failed`。
+
+在上述发现后执行一次明确职位导航关联实验：`python -m data.tmp_checks.boss_injection_probe`，证据目录 `data/acceptance/20261205-163755-injection-probe-1b9bd6`。最新XML结构定位公司bounds [55,610][413,662]，整卡/屏幕范围校验通过，实际点 (234,636)，未使用固定职位标题或历史bounds；不是多坐标试探。真实subprocess审计记录UTC 08:38:10.748988–08:38:10.930984，argv `adb -s <bound_serial> shell input tap 234 636`、serial_matches=true、shell=false、returncode=0、stdout_length=0、stderr_length=0。before/after截图、XML、前台分别留存，after.png已由当前视觉查看，仍同新职位列表。
+
+该次触摸前后对输入系统tag的带epoch日志做本地差集（不清空日志、不改设置）：恰好新增1行，恰好1行 `Input event injection from identity=redacted failed`，期间脚本只派发一次触摸；结果与真实命令时间窗口关联。说明本轮输入在系统注入层报告失败，不是仅BOSS目标跳转未确认；目前未确定更具体的拦截原因，不断言必为某个权限开关。历史注入失败也可能包含其他时段，不能逐条归因于本项目。
+
+完整元数据与脱敏argv在result.json，trace为device-2c3438e664df4b74ba98ed4721c0c3c0.jsonl。最终jobs/source=null（新实例不冒称自动核验new_notice），人工截图来源仍单独记录，程序通知入口未测；未更改生产代码，没有理由重复全量单测，文档diff检查通过。当前需协调端与用户推进系统侧输入检查，若涉及新增权限或设置必须先明确授权，不自行启用USB安全调试、触摸可视化或其他系统开关；等待期间不继续试点。
+
 ## 2026-12-05 公司区域与实际派发坐标校准
 
 状态：代码/临时检查完成；列表读取和发现保存实测成功，详情打开失败，详情保存/返回、程序通知入口与整体工作流仍未通过；未执行沟通、发送或真实业务 LLM。用户允许在新证据基础上复验只读导航，沟通/发送/删除 unknown 不重放的规则不扩大为禁止常规导航复验。

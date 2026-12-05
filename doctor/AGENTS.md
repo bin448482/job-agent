@@ -74,6 +74,8 @@ python -m unittest discover -s tests/test_doctor -v
 
 ## 六、已知限制
 
+- 2026-12-05 单次职位导航实验证实：真实 ADB 子进程返回0、stdout/stderr为空时，InputDispatcher 仍可能同时新增 `Input event injection ... failed`。当前 doctor 不检查该注入结果；ADB/连接/绑定 ok 不等于触摸成功，更不等于业务导航成功。只读实验和脱敏argv证据见新职位批次实施计划“系统输入注入失败的关联证据”节；具体系统拦截原因未确定，不自动改系统设置。
+
 - 实机排障执行根指南第五节的证据流程。现有 `device.diagnose` 能只读检查 ADB、设备清单、绑定状态并关联 trace；页面判断需另存截图/XML/前台状态并人工或视觉交叉核对，当前没有自动页面诊断能力。
 
 - 数据库诊断当前为占位实现，实际连接需依赖数据库模块。

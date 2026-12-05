@@ -19,6 +19,8 @@
 
 ## 入口与接口
 
+实机限制补充（2026-12-05）：`tap` 传输返回仅证明命令完成；曾出现真实 `adb -s <绑定设备> shell input tap x y` 返回0且输出为空，但同一动作时段 InputDispatcher 新增输入注入失败。截图/UI导航结果必须单独核验，不能用 doctor ok 或命令退出0声称触摸已到达应用；未确定该系统拦截的具体原因，未更改系统设置。证据见新职位批次实施计划“系统输入注入失败的关联证据”节。
+
 D1–D3 facade 方法还接受可选的 `parent_operation_id`，供业务动作将设备操作挂到自己的 trace 操作下；输入法准备/恢复使用同一父操作关联，ADB 子命令仍挂在对应设备操作下。
 
 从 `device` 导入 `AdbConfig`、`TraceContext`、`list_devices`、`AndroidAdbDevice`、`diagnose`、阶段数据类型和错误类。共享命令 helper `_run_device_command(operation, args, *, timeout_s, started_at=None, parent_operation_id=None, minimum_runtime_s=0.0, output="text", may_have_side_effects=False)` 自动绑定实例 serial，只接受 argv 参数；`output` 为 `"text"` 返回 `str`、`"bytes"` 返回 `bytes`。`timeout_s` 是 facade 调用总预算；多命令方法在入口记录一个 `time.monotonic()` 并向每次 helper 调用传入相同的 `started_at` 与公共操作 `parent_operation_id`，helper 自动使用剩余预算。滑动还传入 `minimum_runtime_s=duration_ms / 1000`，不足以完成动作时在派发前超时。D1/D2 公共操作有独立 start/end trace ID，所有 ADB 子命令作为其子事件；命令成功但后续解析或业务输出校验失败时，公共操作仍记录 failed 并在结构化异常上返回该 operation ID，底层 ADB 命令结果保留为独立成功/失败记录。日志不记录原始参数或输出正文。副作用命令一经派发后发生超时、非零退出或业务输出拒绝，`effect_may_have_occurred` 为 true；超时预算耗尽或其他派发前错误保持 false。D1 的 UI dump 会在设备临时目录创建 XML 并尝试删除，因此这两条命令均标记可能有副作用；读取 XML 文件和截图查询仍为只读。该 helper 是设备阶段模块的内部协作接口，不作为业务层任意 ADB 命令入口。
