@@ -1,5 +1,19 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 手动列表现场校准与只读实测补充
+
+状态：代码/临时检查完成；只读列表读取与发现保存已实测，详情打开失败，发送与整体工作流未实机验证。用户手动进入列表，不代表程序入口导航成功。
+
+截图视觉确认前台 `GeekInteractAllActivity`、“综合推荐”标题下“新职位”标签选中；XML 标签 selected/checked 均为 false，标题中“推荐”导致旧分类误认 recommended，旧 B1 只识别 rv_list/clickable 行而不支持现场的 recycler_view/cl_card_container/boss_job_card_view。修正后该页面识别为 jobs，来源不凭标签存在猜测；仅继承已核验来源。本次临时脚本显式记录人工进入及截图核验来源，不添加自动入口成功记录。卡片读取支持现场结构，标题矩形作点击目标，整卡可见性及身份核验保留。
+
+旧通知 XML 推导标题中心为 (515,563)，在旧截图通知标题区域内；当前首卡标题 XML 推导中心为 (388,521)。trace 未记录坐标，以上是源码和保存 XML 推导值，不冒称实际注入坐标证据。旧通知点击未跳转的根因尚未证实，不认定通知失效；本次没有退出列表或重试通知。
+
+只读 doctor 的 ADB/连接/绑定三项均 ok；截图、XML、前台状态在 `data/acceptance/20261205-161137-manual-list-4e76ee`，修正后失败现场及再诊断在 `data/acceptance/20261205-161652-manual-list-0a686c`。两次截图经当前视觉能力与 XML 交叉核对，均为新职位标签，截图仅作证据。
+
+复验命令：`python -m data.tmp_checks.boss_manual_readonly_acceptance`，临时脚本使用 load_settings 与绑定设备，独立库和完整 trace 在 `data/acceptance/20261205-161435-manual-readonly-6a9a47`。结果：4 张当前可见卡片（含 1 张底部不完整卡片）；首卡发现入库 jobs=1/discoveries=1；标题点击一次后 90 秒未观察到详情，timeout/effect_may_have_occurred=true；详情打开/详情保存/返回核验均为 0，随后停止并保留现场。最终 jobs/new_notice 是本次人工截图来源的继承值；新实例自动识别 jobs/source=null，未把普通推荐冒称新职位。`99-final.png/xml` 与 `result.json` 保存实际结果；trace 为 `device-cc429ab080fc4527aeb12594d4fad188.jsonl`，同一次 tap 在公共操作和内部命令各有一层记录，不是两次点击。无 swipe、输入法准备、输入、沟通、发送或 LLM；验收库 conversations/messages=0。纯发现保存不算批次成功，completed=0。
+
+临时匿名结构回归命令 `python -m unittest data.tmp_checks.test_manual_list_structure -v`：2 方法、来源标签 3 个参数场景通过；验证来源不猜测、非 clickable 卡片读取与仅点击标题。全量 `python -m unittest discover -s tests -v` 为 181 tests OK，输出 `data/tmp_checks/manual_list_unittest_output.txt`；`git diff --check` 通过。代码提交 f7ad838；证据和脚本全部在 ignored data，不新增跟踪工作流测试。程序通知导航、详情打开/保存/返回、沟通发送和整体工作流仍未通过，不合并或回收 worktree。
+
 > 用途：实现参考项目 `skills/handle-new-job-batch` 对应的 BOSS 一次性新职位批次。流程是：导航到新职位列表，依次打开新职位，保存职位记录，开启沟通并发送招呼，处理完或安全停止后关闭批次。只做这一个工作流。
 
 - 日期：2026-12-05
