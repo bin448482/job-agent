@@ -1,5 +1,19 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 消息页通知单击与主机ADB对照
+
+实机仍未通过。用户指出同一手机在参考项目可以运行，因此历史单条输入注入失败不能直接归因为系统权限，也不构成要求用户修改安全设置的依据。本轮未改权限、系统设置、生产代码、真实.env或模型配置，未启动参考业务流程；沟通、发送、业务LLM均为0。
+
+只读doctor、截图、XML和前台采集确认当前已为MainActivity/messages，不再是此前GeekInteractAllActivity职位列表。当前视觉实际查看 `data/acceptance/20261205-170423-manual-list-216c4b/current.png`：新职位通知在消息列表第一行；标题tv_name bounds=(228,534,802,593)，中心(515,563)，标题clickable=false/enabled=true，父行bounds=(0,489,1080,700)、clickable=true/enabled=true。未见可见覆盖层；XML只有一个窗口根，标题中心覆盖的clickable节点仅父行，但这不能证明事件分发或排除不可见拦截。详细脱敏结构见同目录notification_geometry.json。历史(234,636)是职位列表公司节点坐标，并非通知点击坐标；当前该点在通知摘要区域和父行内、标题外，不能跨页面比较后宣称已找到历史根因。现有通知定位helper对此真实XML返回((515,563),)，无需改成固定坐标。
+
+协调端明确授权一次通知验证后，再采集 `data/acceptance/20261205-170646-manual-list-15328a/current.png` 并实际看图确认消息页。执行 `python -m data.tmp_checks.boss_notice_probe`，证据 `data/acceptance/20261205-170733-notice-probe-3dca62`：按该次最新XML重新定位标题中心，仅一次 `adb -s <bound_serial> shell input tap 515 563`，UTC09:07:46.570339–09:07:46.797530，serial_matches=true、shell=false、returncode=0、stdout/stderr长度均0。等待6秒后保存after.png/xml及前台，当前视觉实际查看after.png，仍MainActivity/messages；系统输入日志差集0、新增注入失败0。没有新失败日志不等于注入成功，不能确认触摸已命中或到达BOSS；本次通知入口导航失败，未循环点击。before/after图树、result.json及device-eed830b15792498a9777fa07f016bdec.jsonl完整保留；详情打开、详情入库、返回均未测。
+
+只读逐行比较参考scripts/core/adb.py的run_adb/_run_transport/select_device/tap_bounds与本项目device/actions.py、android_adb.py：默认输入均为argv数组 `adb -s serial shell input tap x y`，无显式display覆盖、无shell字符串转义；参考显式UTF-8、check=True，本项目默认文本解码、check=False后自行检查退出码，不能据此解释本次ASCII且返回0的输入差异。参考可选60ms同点swipe不是默认自动降级，本轮不再执行无差异A/B重复点击。公开scripts定向搜索未发现ADB路径或PATH修改；未读取参考私有配置、凭据、模型配置、业务库。
+
+可复跑主机检查 `python -m data.tmp_checks.compare_adb_host`，只执行主机version，无设备命令；证据 `data/acceptance/20261205-170955-host-compare/result.json`。本项目load_settings().adb_path与参考公开默认adb分别在各自cwd执行，实际Installed as均为 `D:/0-development/Android/Sdk/platform-tools/adb.exe`，版本1.0.41 / 36.0.0-13206524，SHA-256均为1e1c2280b90b3f01ad84cd8df4858b1b1995012814f3ca8893bcc3ba3848edec。当前PATH还发现scrcpy附带ADB，但本轮解析未选它；本进程无ADB_SERVER_SOCKET、ANDROID_ADB_SERVER_PORT、ANDROID_SERIAL、ADB_VENDOR_KEYS覆盖项（不输出环境值）。这是当前Windows/Python3.13进程的同环境对照，尚不知道用户所称参考项目正常运行会话的真实环境，不能冒称已排除所有运行环境差异。
+
+当前连接/绑定、只读取证和单次命令派发成功；通知业务导航失败，未确认根因，整体工作流未通过。最终现场保留消息列表，未进入其他应用；未新增跟踪工作流测试，仅文档更新，git diff --check通过。需下一步以参考正常运行会话的实际ADB路径/启动环境作进一步对照，或另行明确授权具体实验；不凭未证实原因修补代码，不合并、释放或回收worktree。
+
 ## 2026-12-05 用户“再试试”后的独立单次复验
 
 用户再次授权仅只读职位导航，worker保持自己的9d4c607基线和干净工作区，未同步协调端主工作区变化、未丢弃代码。重读任务指南后运行现有doctor和新截图/XML/前台取证：`python -m data.tmp_checks.boss_transport_forensics`，目录 `data/acceptance/20261205-164440-transport-c434d9`；唯一ready设备、绑定匹配，doctor的ADB/连接/绑定三项ok，前台仍GeekInteractAllActivity。当前视觉实际查看该目录before.png，确认明确新职位列表、未锁屏；有效尺寸及PNG仍1080×2400。历史注入失败计数177仅作历史背景，不作为此次点击结果。
