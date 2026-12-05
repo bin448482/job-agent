@@ -1,4 +1,4 @@
-"""把职位批次的真实观察、动作意图和终态写入现有 SQLite 九表。"""
+"""把职位批次与未读 HR 的观察、动作意图和结果写入现有 SQLite 九表。"""
 
 from __future__ import annotations
 
@@ -21,14 +21,17 @@ from database.models import (
 from database.queries import insert_model, transaction
 
 from .context import RunContext
+from .decision import WorkflowDecision as HRWorkflowDecision
 
 
 WORKFLOW_ID = "boss_new_jobs"
+HR_WORKFLOW_ID = "unread_hr"
 _IDENTITY_FIELDS = ("title", "company", "recruiter", "salary", "location")
+_HR_RECORD_VERSION = 1
 
 
 class RecordError(Exception):
-    """表示职位身份无法无歧义映射到现有记录。"""
+    """表示调用方数据与现有九表记录合同不匹配。"""
 
     def __init__(self, reason: str) -> None:
         """只保存稳定原因码，避免错误消息泄漏业务内容。"""
@@ -85,6 +88,513 @@ def create_operation(ctx: RunContext) -> None:
             workflow_id=WORKFLOW_ID,
             started_at=ctx.now_local(),
         ))
+
+
+def create_hr_operation(ctx: RunContext, platform: str) -> None:
+    """登记未读 HR operation，供会话打开前的 pending 发现记录引用。"""
+
+    if platform not in {"boss", "liepin"}:
+        raise RecordError("hr_platform_invalid")
+    with transaction(ctx.connection):
+        insert_model(ctx.connection, OperationRecord(
+            operation_id=ctx.operation_id,
+            platform=platform,
+            workflow_id=HR_WORKFLOW_ID,
+            started_at=ctx.now_local(),
+        ))
+
+
+def _validate_record_key(value: str | None, reason: str) -> str:
+    """校验数据库关系键必须是无首尾空白的非空字符串。"""
+
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise RecordError(reason)
+    return value
+
+
+def _hr_operation_platform(ctx: RunContext) -> str:
+    """确认当前 operation 属于未读 HR 工作流并返回其平台。"""
+
+    row = ctx.connection.execute(
+        "SELECT platform, workflow_id FROM operation_records WHERE operation_id = ?",
+        (ctx.operation_id,),
+    ).fetchone()
+    if row is None or row["workflow_id"] != HR_WORKFLOW_ID or row["platform"] not in {"boss", "liepin"}:
+        raise RecordError("hr_operation_unavailable")
+    return str(row["platform"])
+
+
+def _hr_conversation(conn: sqlite3.Connection, conversation_key: str, platform: str) -> sqlite3.Row:
+    """查找与平台匹配的已存在会话，不从消息键推测其归属。"""
+
+    row = conn.execute(
+        "SELECT * FROM hr_conversations WHERE conversation_key = ? AND platform = ?",
+        (conversation_key, platform),
+    ).fetchone()
+    if row is None:
+        raise RecordError("hr_conversation_unavailable")
+    return row
+
+
+def _hr_evidence(conn: sqlite3.Connection, message_key: str) -> sqlite3.Row:
+    """只接受由未读记录 helper 写入的、方向明确的入站文本证据。"""
+
+    row = conn.execute(
+        """SELECT m.*, c.platform AS conversation_platform
+           FROM hr_messages AS m JOIN hr_conversations AS c
+             ON c.conversation_key = m.conversation_key
+           WHERE m.message_key = ?""",
+        (message_key,),
+    ).fetchone()
+    if (row is None or row["direction"] != "inbound" or row["message_type"] != "text"
+            or row["classification"] != "unread_hr_evidence_v1" or not row["content"]):
+        raise RecordError("hr_evidence_unavailable")
+    if row["platform"] != row["conversation_platform"]:
+        raise RecordError("hr_evidence_platform_mismatch")
+    return row
+
+
+def _record_json(payload: dict[str, Any]) -> str:
+    """按稳定键顺序编码带版本的工作流记录；拒绝不可序列化决定参数。"""
+
+    try:
+        return json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+    except (TypeError, ValueError, RecursionError) as error:
+        raise RecordError("hr_record_not_json_serializable") from error
+
+
+def _decode_record_json(value: str | None) -> dict[str, Any]:
+    """读取本 helper 的版本化 JSON；未知格式保持未解决而不猜测状态。"""
+
+    try:
+        payload = json.loads(value or "")
+    except (TypeError, ValueError) as error:
+        raise RecordError("hr_record_json_invalid") from error
+    if not isinstance(payload, dict) or payload.get("version") != _HR_RECORD_VERSION:
+        raise RecordError("hr_record_version_unsupported")
+    return payload
+
+
+def save_unread_discovery(ctx: RunContext, conversation_key: str) -> tuple[int, bool]:
+    """打开会话前登记 pending；返回是否新建，恢复路径不得重复打开。"""
+
+    conversation_key = _validate_record_key(conversation_key, "hr_conversation_key_invalid")
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        platform = _hr_operation_platform(ctx)
+        _hr_conversation(ctx.connection, conversation_key, platform)
+        existing = ctx.connection.execute(
+            """SELECT id, action_result, decision_value FROM workflow_decisions
+               WHERE operation_id = ? AND workflow_id = ? AND decision_type = 'unread_discovery'
+                 AND subject_type = 'conversation' AND subject_key = ?""",
+            (ctx.operation_id, HR_WORKFLOW_ID, conversation_key),
+        ).fetchall()
+        if existing:
+            if len(existing) != 1 or existing[0]["action_result"] != "pending":
+                raise RecordError("unread_discovery_already_closed")
+            if _decode_record_json(existing[0]["decision_value"]).get("state") != "pending":
+                raise RecordError("unread_discovery_state_conflict")
+            return int(existing[0]["id"]), False
+        prior = ctx.connection.execute(
+            """SELECT wd.id, wd.action_result FROM workflow_decisions AS wd
+               JOIN operation_records AS op ON op.operation_id = wd.operation_id
+               WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'unread_discovery'
+                 AND wd.subject_type = 'conversation' AND wd.subject_key = ?
+                 AND wd.action_result IN ('pending', 'unknown')""",
+            (HR_WORKFLOW_ID, HR_WORKFLOW_ID, conversation_key),
+        ).fetchall()
+        if prior:
+            raise RecordError("unread_discovery_requires_reconciliation")
+        decision = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID,
+            decision_type="unread_discovery",
+            subject_type="conversation",
+            subject_key=conversation_key,
+            decision_value=_record_json({"version": _HR_RECORD_VERSION, "state": "pending"}),
+            authorized=True,
+            authorization_note="unread_conversation_discovered",
+            action_taken=False,
+            action_result="pending",
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, decision)), True
+
+
+def unresolved_unread_discoveries(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """列出崩溃恢复需核对的 pending/unknown 会话；读取结果不授权重开。"""
+
+    rows = conn.execute(
+        """SELECT wd.id AS decision_id, wd.operation_id, wd.subject_key AS conversation_key,
+                  wd.action_result, wd.decision_value
+           FROM workflow_decisions AS wd JOIN operation_records AS op
+             ON op.operation_id = wd.operation_id
+           WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'unread_discovery'
+             AND wd.subject_type = 'conversation' AND wd.action_result IN ('pending', 'unknown')
+           ORDER BY wd.created_at, wd.id""",
+        (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def finish_unread_discovery(
+    ctx: RunContext,
+    decision_id: int,
+    result: str,
+    *,
+    evidence_message_key: str | None = None,
+) -> None:
+    """核对本 operation 的打开结果；不把 pending/unknown 自动重置为可重试。"""
+
+    if result not in {"performed", "unknown", "not_performed"}:
+        raise RecordError("unread_discovery_result_invalid")
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        platform = _hr_operation_platform(ctx)
+        row = ctx.connection.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND operation_id = ?
+                 AND workflow_id = ? AND decision_type = 'unread_discovery'
+                 AND subject_type = 'conversation'""",
+            (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
+        ).fetchone()
+        if row is None:
+            raise RecordError("unread_discovery_update_target_invalid")
+        _hr_conversation(ctx.connection, row["subject_key"], platform)
+        payload = _decode_record_json(row["decision_value"])
+        if payload.get("state") != "pending" or row["action_result"] != "pending":
+            raise RecordError("unread_discovery_state_conflict")
+        if result == "performed":
+            evidence_message_key = _validate_record_key(
+                evidence_message_key, "hr_message_key_invalid"
+            )
+            evidence = _hr_evidence(ctx.connection, evidence_message_key)
+            if evidence["conversation_key"] != row["subject_key"]:
+                raise RecordError("hr_evidence_conversation_mismatch")
+            payload["evidence_message_key"] = evidence_message_key
+        payload["state"] = result
+        cursor = ctx.connection.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, action_taken = ?,
+                 action_at = ?, updated_at = ? WHERE id = ? AND operation_id = ? AND action_result = 'pending'""",
+            (_record_json(payload), result, int(result != "not_performed"), now, now, decision_id, ctx.operation_id),
+        )
+        if cursor.rowcount != 1:
+            raise RecordError("unread_discovery_update_conflict")
+
+
+def save_hr_evidence(
+    ctx: RunContext,
+    conversation_key: str,
+    message_key: str,
+    content: str,
+    *,
+    observed_at: str | None = None,
+    message_index: int | None = None,
+) -> int:
+    """追加不可变入站消息证据；同键重放仅在所有身份字段一致时复用。"""
+
+    conversation_key = _validate_record_key(conversation_key, "hr_conversation_key_invalid")
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    if not isinstance(content, str) or not content:
+        raise RecordError("hr_evidence_content_invalid")
+    if message_index is not None and (type(message_index) is not int or message_index < 0):
+        raise RecordError("hr_evidence_index_invalid")
+    now = ctx.now_local()
+    observed = now if observed_at is None else observed_at
+    if not isinstance(observed, str) or not observed:
+        raise RecordError("hr_evidence_time_invalid")
+    with transaction(ctx.connection):
+        platform = _hr_operation_platform(ctx)
+        _hr_conversation(ctx.connection, conversation_key, platform)
+        existing = ctx.connection.execute(
+            "SELECT * FROM hr_messages WHERE message_key = ?", (message_key,)
+        ).fetchone()
+        values = (conversation_key, platform, "inbound", "text", content,
+                  "unread_hr_evidence_v1", "unread_inbound_message_evidence", observed, message_index)
+        if existing is not None:
+            actual = tuple(existing[name] for name in (
+                "conversation_key", "platform", "direction", "message_type", "content",
+                "classification", "reason_code", "observed_at", "message_index",
+            ))
+            if actual != values:
+                raise RecordError("hr_evidence_message_key_conflict")
+            return int(existing["id"])
+        return int(insert_model(ctx.connection, HRMessage(
+            message_key=message_key,
+            conversation_key=conversation_key,
+            platform=platform,
+            direction="inbound",
+            message_type="text",
+            content=content,
+            classification="unread_hr_evidence_v1",
+            reason_code="unread_inbound_message_evidence",
+            observed_at=observed,
+            message_index=message_index,
+        )))
+
+
+def save_hr_decision(
+    ctx: RunContext,
+    message_key: str,
+    decision: HRWorkflowDecision,
+    reply_text: str | None,
+) -> int:
+    """保存或复用已确认的 HR 意图/回复决定，不登记任何外部动作成功。"""
+
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    if not isinstance(decision, HRWorkflowDecision):
+        raise RecordError("hr_decision_type_invalid")
+    if reply_text is not None and (not isinstance(reply_text, str) or not reply_text):
+        raise RecordError("hr_reply_text_invalid")
+    payload = {
+        "version": _HR_RECORD_VERSION,
+        "state": "recorded",
+        "decision_id": decision.decision_id,
+        "intent": decision.action,
+        "authorized": decision.authorized,
+        "parameters": dict(decision.parameters),
+        "reason": decision.reason,
+        "reply_text": reply_text,
+    }
+    encoded = _record_json(payload)
+    semantic_payload = json.loads(encoded)
+    semantic = {key: semantic_payload[key] for key in (
+        "intent", "authorized", "parameters", "reason", "reply_text",
+    )}
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        platform = _hr_operation_platform(ctx)
+        evidence = _hr_evidence(ctx.connection, message_key)
+        if evidence["conversation_platform"] != platform:
+            raise RecordError("hr_evidence_platform_mismatch")
+        prior = ctx.connection.execute(
+            """SELECT wd.id, wd.decision_value, wd.action_result, wd.action_taken
+               FROM workflow_decisions AS wd
+               JOIN operation_records AS op ON op.operation_id = wd.operation_id
+               WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'hr_decision'
+                 AND wd.subject_type = 'message' AND wd.subject_key = ?
+               ORDER BY wd.id DESC""",
+            (HR_WORKFLOW_ID, HR_WORKFLOW_ID, message_key),
+        ).fetchall()
+        for row in prior:
+            previous = _decode_record_json(row["decision_value"])
+            previous_semantic = {key: previous.get(key) for key in semantic}
+            if (previous.get("state") == "recorded" and previous_semantic == semantic
+                    and row["action_result"] == "not_performed" and not row["action_taken"]):
+                return int(row["id"])
+        record = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID,
+            decision_type="hr_decision",
+            subject_type="message",
+            subject_key=message_key,
+            decision_value=encoded,
+            authorized=decision.authorized,
+            authorization_note="user_confirmed_hr_intent_and_reply" if decision.authorized else "hr_decision_not_authorized",
+            action_taken=False,
+            action_result="not_performed",
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, record))
+
+
+def reserve_hr_reply(
+    ctx: RunContext,
+    message_key: str,
+    hr_decision_id: int,
+) -> tuple[int, bool]:
+    """绑定消息键并预留发送意图；inflight/unknown/sent 绝不新建可执行重放。"""
+
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        platform = _hr_operation_platform(ctx)
+        evidence = _hr_evidence(ctx.connection, message_key)
+        if evidence["conversation_platform"] != platform:
+            raise RecordError("hr_evidence_platform_mismatch")
+        decision_row = ctx.connection.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND workflow_id = ?
+                 AND decision_type = 'hr_decision' AND subject_type = 'message' AND subject_key = ?""",
+            (hr_decision_id, HR_WORKFLOW_ID, message_key),
+        ).fetchone()
+        if decision_row is None:
+            raise RecordError("hr_decision_message_mismatch")
+        decision_payload = _decode_record_json(decision_row["decision_value"])
+        if (decision_payload.get("state") != "recorded" or decision_payload.get("authorized") is not True
+                or not decision_row["authorized"] or decision_row["action_taken"]
+                or decision_row["action_result"] != "not_performed"
+                or not isinstance(decision_payload.get("reply_text"), str)
+                or not decision_payload["reply_text"]):
+            raise RecordError("hr_reply_not_authorized")
+        snippet_hash = hashlib.sha256(evidence["content"].encode("utf-8")).hexdigest()
+        same_snippet = ctx.connection.execute(
+            """SELECT wd.*, op.workflow_id AS operation_workflow_id FROM workflow_decisions AS wd
+               JOIN operation_records AS op ON op.operation_id = wd.operation_id
+               WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'hr_reply'
+                 AND wd.subject_type = 'message'""",
+            (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
+        ).fetchall()
+        for prior in same_snippet:
+            prior_payload = _decode_record_json(prior["decision_value"])
+            if prior_payload.get("snippet_sha256") != snippet_hash:
+                continue
+            if (prior["operation_id"] == ctx.operation_id and prior["action_result"] == "pending"
+                    and prior_payload.get("state") == "inflight"
+                    and prior["authorized"] and not prior["action_taken"]
+                    and prior["subject_key"] == message_key
+                    and prior_payload.get("hr_decision_id") == hr_decision_id):
+                return int(prior["id"]), False
+            if prior_payload.get("state") in {"inflight", "unknown", "sent"}:
+                raise RecordError("hr_reply_snippet_unresolved")
+            if prior["action_result"] in {"pending", "unknown", "performed"}:
+                raise RecordError("hr_reply_record_state_conflict")
+        payload = {
+            "version": _HR_RECORD_VERSION,
+            "state": "inflight",
+            "hr_decision_id": hr_decision_id,
+            "snippet_sha256": snippet_hash,
+            "reply_text": decision_payload["reply_text"],
+        }
+        record = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID,
+            decision_type="hr_reply",
+            subject_type="message",
+            subject_key=message_key,
+            decision_value=_record_json(payload),
+            authorized=True,
+            authorization_note="user_confirmed_hr_reply_reserved",
+            action_taken=False,
+            action_result="pending",
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, record)), True
+
+
+def unresolved_hr_replies(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """列出跨 operation 未决回复，保留 unknown/inflight 供人工核对且不重放。"""
+
+    rows = conn.execute(
+        """SELECT wd.id AS decision_id, wd.operation_id, wd.subject_key AS message_key,
+                  wd.action_result, wd.decision_value
+           FROM workflow_decisions AS wd JOIN operation_records AS op
+             ON op.operation_id = wd.operation_id
+           WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'hr_reply'
+             AND wd.subject_type = 'message' AND wd.action_result IN ('pending', 'unknown')
+           ORDER BY wd.created_at, wd.id""",
+        (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def record_hr_reply_result(
+    ctx: RunContext,
+    decision_id: int,
+    result: str,
+    *,
+    outbound_message: HRMessage | None = None,
+) -> bool:
+    """核记 sent/unknown/not_performed；sent 与唯一核验证据在同一事务提交。"""
+
+    if result not in {"sent", "unknown", "not_performed"}:
+        raise RecordError("hr_reply_result_invalid")
+    if outbound_message is not None and not isinstance(outbound_message, HRMessage):
+        raise RecordError("hr_reply_outbound_evidence_invalid")
+    if (result == "sent") != (outbound_message is not None):
+        raise RecordError("hr_reply_outbound_evidence_required")
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        platform = _hr_operation_platform(ctx)
+        row = ctx.connection.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND operation_id = ?
+                 AND workflow_id = ? AND decision_type = 'hr_reply'
+                 AND subject_type = 'message'""",
+            (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
+        ).fetchone()
+        if row is None:
+            raise RecordError("hr_reply_update_target_invalid")
+        evidence = _hr_evidence(ctx.connection, row["subject_key"])
+        if evidence["conversation_platform"] != platform:
+            raise RecordError("hr_evidence_platform_mismatch")
+        payload = _decode_record_json(row["decision_value"])
+        db_result = {"sent": "performed", "unknown": "unknown", "not_performed": "not_performed"}[result]
+        expected_action_taken = int(result != "not_performed")
+        if row["action_result"] != "pending" or payload.get("state") != "inflight":
+            if (payload.get("state") != result or row["action_result"] != db_result
+                    or row["action_taken"] != expected_action_taken):
+                raise RecordError("hr_reply_state_conflict")
+            if result == "sent":
+                assert outbound_message is not None
+                if payload.get("outbound_message_key") != outbound_message.message_key:
+                    raise RecordError("hr_reply_sent_evidence_conflict")
+                _validate_verified_outbound(outbound_message, evidence, payload["reply_text"])
+                stored = ctx.connection.execute(
+                    "SELECT * FROM hr_messages WHERE message_key = ?", (outbound_message.message_key,)
+                ).fetchone()
+                if stored is None or not _same_verified_outbound(stored, outbound_message):
+                    raise RecordError("hr_reply_sent_message_missing")
+            return False
+        if not row["authorized"] or row["action_taken"]:
+            raise RecordError("hr_reply_state_conflict")
+        if result == "sent":
+            assert outbound_message is not None
+            _validate_verified_outbound(outbound_message, evidence, payload["reply_text"])
+            stored = ctx.connection.execute(
+                "SELECT * FROM hr_messages WHERE message_key = ?", (outbound_message.message_key,)
+            ).fetchone()
+            if stored is None:
+                insert_model(ctx.connection, outbound_message)
+            elif not _same_verified_outbound(stored, outbound_message):
+                raise RecordError("hr_reply_outbound_message_key_conflict")
+            conversation = ctx.connection.execute(
+                """UPDATE hr_conversations SET last_outgoing_text = ?, last_outgoing_at = ?, updated_at = ?
+                   WHERE conversation_key = ? AND platform = ?""",
+                (payload["reply_text"], outbound_message.observed_at, now,
+                 evidence["conversation_key"], platform),
+            )
+            if conversation.rowcount != 1:
+                raise RecordError("hr_reply_conversation_update_failed")
+            payload["state"] = "sent"
+            payload["outbound_message_key"] = outbound_message.message_key
+        else:
+            payload["state"] = result
+        cursor = ctx.connection.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?, action_result = ?,
+                 action_at = ?, updated_at = ? WHERE id = ? AND operation_id = ?
+                 AND decision_type = 'hr_reply' AND subject_type = 'message' AND action_result = 'pending'""",
+            (_record_json(payload), expected_action_taken, db_result, now, now,
+             decision_id, ctx.operation_id),
+        )
+        if cursor.rowcount != 1:
+            raise RecordError("hr_reply_update_conflict")
+        return True
+
+
+def _validate_verified_outbound(
+    message: HRMessage, evidence: sqlite3.Row, reply_text: str,
+) -> None:
+    """确保调用方交付的是同一会话、精确回复正文的已核验新增文本。"""
+
+    _validate_record_key(message.message_key, "hr_outbound_message_key_invalid")
+    if (message.conversation_key != evidence["conversation_key"]
+            or message.platform != evidence["conversation_platform"]
+            or message.direction != "outbound" or message.message_type != "text"
+            or message.content != reply_text or message.classification != "new_outbound_verified"
+            or not message.observed_at):
+        raise RecordError("hr_outbound_evidence_mismatch")
+
+
+def _same_verified_outbound(stored: sqlite3.Row, message: HRMessage) -> bool:
+    """比较出站证据不可变业务字段，忽略数据库生成的时间戳列。"""
+
+    return all(stored[name] == getattr(message, name) for name in (
+        "message_key", "conversation_key", "platform", "direction", "message_type",
+        "content", "classification", "reason_code", "observed_at", "message_index",
+    ))
 
 
 def pending_operation_ids(conn: sqlite3.Connection) -> list[str]:
