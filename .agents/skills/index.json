@@ -1,0 +1,10 @@
+{
+  "skills": [
+    "job-agent-quick-reference"
+  ],
+  "count": 1,
+  "metadata": {
+    "project": "job-agent",
+    "purpose": "BOSS action operations and database query reference"
+  }
+}

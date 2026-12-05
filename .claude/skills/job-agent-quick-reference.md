@@ -124,317 +124,150 @@ class ChatPage:
 
 ### 核心实体（9 个数据类）
 
-#### 1. Job（职位主表）
-
+#### Job（职位主表）
 ```python
 @dataclass
 class Job(ModelMixin):
-    """去重后的职位列表记录"""
     id: int                        # 主键
-    dedupe_key: str                # 去重键（平台+职位 ID+公司）
-    platform: str                  # 平台（"boss" / "liepin"）
+    dedupe_key: str                # 去重键
+    platform: str                  # "boss" / "liepin"
     platform_job_id: str           # 平台职位 ID
     title: str                     # 职位标题
-    salary: str                    # 薪资（如 "15K-25K"）
+    salary: str                    # 薪资范围
     company: str                   # 公司名
     location: str                  # 工作地点
     recruiter: str                 # 招聘者名字
-    detail_text: str               # JD 详情文本
+    detail_text: str               # JD 详情
     detail_complete: bool          # 详情是否完整
-    source_item: str               # 来源（如 "recommended" / "new_notice"）
-    first_seen_at: str             # 首次发现时间
-    last_seen_at: str              # 最后发现时间
-    last_opened_at: str            # 最后打开时间
-    continue_clicked_at: str       # 最后点击「继续沟通」的时间
+    source_item: str               # 来源（recommended/new_notice/etc）
+    first_seen_at: str             # 首次发现
+    last_seen_at: str              # 最后发现
+    last_opened_at: str            # 最后打开
+    continue_clicked_at: str       # 最后点击继续沟通
     communication_note: str        # 沟通备注
     created_at: str                # 创建时间
     updated_at: str                # 更新时间
 ```
 
-**查询接口：**
-```python
-# 创建或查询职位
-job = Job(title="Python 工程师", company="字节", salary="25K-35K")
-# 保存到数据库
-# db.save(job)
-
-# 通过去重键查询
-# job = db.query_job_by_dedupe_key(platform, platform_job_id, company)
-```
-
----
-
-#### 2. JobDiscovery（职位发现记录）
-
-```python
-@dataclass
-class JobDiscovery(ModelMixin):
-    """职位在某个列表/源中的发现记录"""
-    id: int                        # 主键
-    job_id: int                    # 对应 Job 的 ID
-    operation_id: str              # 操作 ID（追踪来源）
-    discovered_at: str             # 发现时间
-    source: str                    # 来源（如 "recommended_list"）
-    created_at: str                # 创建时间
-```
-
----
-
-#### 3. JobListingAlias（职位别名）
-
-```python
-@dataclass
-class JobListingAlias(ModelMixin):
-    """平台特定的职位标签别名"""
-    alias_key: str                 # 别名键（平台+标题+公司）
-    listing_title: str             # 列表显示的标题
-    listing_company: str           # 列表显示的公司名
-    platform: str                  # 平台
-    job_id: int                    # 对应的 Job ID
-    created_at: str                # 创建时间
-    updated_at: str                # 更新时间
-```
-
-**用途：** 处理同一职位在不同平台、不同时间的标题/公司名差异
-
----
-
-#### 4. HRConversation（会话主表）
-
+#### HRConversation（会话主表）
 ```python
 @dataclass
 class HRConversation(ModelMixin):
-    """与招聘者的会话记录"""
-    conversation_key: str          # 会话唯一键（平台+联系人+公司）
+    conversation_key: str          # 会话键（主键）
     platform: str                  # 平台
-    contact_name: str              # 联系人名字
+    contact_name: str              # 联系人名
     company: str                   # 公司名
     position: str                  # 职位名
     recruiter_id: str              # 招聘者 ID
-    job_id: int                    # 关联的 Job ID
-    last_intent: str               # 最后交互意图（如 "technical_question"）
-    last_inbound_text: str         # 最后一条入站消息
-    last_outgoing_text: str        # 最后一条出站消息
+    job_id: int                    # 关联职位 ID
+    last_intent: str               # 最后交互意图
+    last_inbound_text: str         # 最后入站消息
+    last_outgoing_text: str        # 最后出站消息
     last_outgoing_at: str          # 最后出站时间
-    pending_outgoing_text: str     # 待发送的消息草稿
-    pending_outgoing_at: str       # 草稿创建时间
-    created_at: str                # 会话创建时间
-    updated_at: str                # 最后更新时间
+    pending_outgoing_text: str     # 待发送消息草稿
+    pending_outgoing_at: str       # 草稿时间
+    created_at: str                # 创建时间
+    updated_at: str                # 更新时间
     last_read_at: str              # 最后读取时间
 ```
 
-**查询接口：**
-```python
-# 创建会话
-conv = HRConversation(
-    conversation_key="boss_alice_bytedance",
-    platform="boss",
-    contact_name="Alice",
-    company="ByteDance"
-)
-# db.save(conv)
-
-# 查询会话
-# conv = db.query_conversation_by_key("boss_alice_bytedance")
-```
-
----
-
-#### 5. HRMessage（消息记录）
-
+#### HRMessage（消息记录）
 ```python
 @dataclass
 class HRMessage(ModelMixin):
-    """单条 HR 消息"""
     id: int                        # 主键
-    message_key: str               # 消息唯一键
-    conversation_key: str          # 对应会话 ID
+    message_key: str               # 消息键
+    conversation_key: str          # 会话键
     platform: str                  # 平台
-    direction: str                 # 方向（"inbound" / "outbound" / "system"）
-    message_type: str              # 类型（"text" / "rich" / "unknown"）
+    direction: str                 # inbound/outbound/system
+    message_type: str              # text/rich/unknown
     content: str                   # 消息内容
-    classification: str            # 分类（如 "greeting" / "follow_up"）
-    reason_code: str               # 原因码（用于自动回复决策）
-    observed_at: str               # 观察/接收时间
-    message_index: int             # 在会话中的序号
+    classification: str            # greeting/follow_up/etc
+    reason_code: str               # 原因码
+    observed_at: str               # 观察时间
+    message_index: int             # 序号
     created_at: str                # 创建时间
     updated_at: str                # 更新时间
 ```
 
-**方向（direction）：**
-- `inbound`：招聘者发来的消息
-- `outbound`：我们发出的消息
-- `system`：系统通知
-
----
-
-#### 6. WorkflowDecision（工作流决策）
-
+#### WorkflowDecision（工作流决策）
 ```python
 @dataclass
 class WorkflowDecision(ModelMixin):
-    """工作流做出的一个决策及其执行结果"""
     id: int                        # 主键
     operation_id: str              # 操作 ID
-    workflow_id: str               # 工作流 ID（如 "new_job_batch_v1"）
-    decision_type: str             # 决策类型（如 "send_message" / "skip"）
-    subject_type: str              # 主体类型（"job" / "conversation"）
-    subject_key: str               # 主体 ID（job_id 或 conversation_key）
-    decision_value: str            # 决策值（如消息内容或原因）
-    authorized: bool               # 是否被授权执行
+    workflow_id: str               # 工作流 ID
+    decision_type: str             # send_message/skip/etc
+    subject_type: str              # job/conversation
+    subject_key: str               # 主体 ID
+    decision_value: str            # 决策值（如消息内容）
+    authorized: bool               # 是否授权
     authorization_note: str        # 授权备注
-    action_taken: bool             # 是否真的执行了
-    action_result: str             # 执行结果（如 "success" / "failed"）
+    action_taken: bool             # 是否执行
+    action_result: str             # success/failed/etc
     action_at: str                 # 执行时间
-    created_at: str                # 决策创建时间
-    updated_at: str                # 决策更新时间
+    created_at: str                # 创建时间
+    updated_at: str                # 更新时间
 ```
 
-**使用场景：** 工作流想要发送消息时，先创建决策记录 → 等待授权 → 执行 → 记录结果
-
----
-
-#### 7. OperationRecord（操作记录）
-
+#### OperationRecord（操作追踪）
 ```python
 @dataclass
 class OperationRecord(ModelMixin):
-    """工作流/动作的顶层操作记录"""
-    operation_id: str              # 操作 ID（主键，如 UUID）
+    operation_id: str              # 主键（UUID）
     platform: str                  # 平台
     workflow_id: str               # 工作流 ID
     worker_id: str                 # 执行者 ID
     started_at: str                # 开始时间
     ended_at: str                  # 结束时间
-    action_count: int              # 执行的动作数
-    decisions_count: int           # 做出的决策数
-    final_status: str              # 最终状态（"success" / "failed" / "partial"）
+    action_count: int              # 动作数
+    decisions_count: int           # 决策数
+    final_status: str              # success/failed/partial
     final_reason: str              # 失败原因
     error_detail: str              # 错误详情
     created_at: str                # 创建时间
 ```
 
-**用途：** 追踪整个工作流的执行过程
+#### 其他实体
+- `JobDiscovery` — 职位发现记录
+- `JobListingAlias` — 职位别名
+- `TraceRecord` — 设备追踪
+- `JobEvaluationHistory` — 职位评估历史
 
 ---
 
-#### 8. TraceRecord（追踪记录）
-
-```python
-@dataclass
-class TraceRecord(ModelMixin):
-    """单次设备/UI 操作的追踪记录"""
-    id: int                        # 主键
-    trace_id: str                  # 追踪 ID
-    operation_id: str              # 对应操作 ID
-    action_name: str               # 动作名（如 "tap_button"）
-    device_call_type: str          # 设备调用类型（"adb_shell" / "screenshot"）
-    device_call_command: str       # 命令（如 "adb shell input tap 500 600"）
-    device_response: str           # 响应摘要（不保存正文）
-    status: str                    # 状态（"success" / "failed" / "timeout"）
-    created_at: str                # 创建时间
-```
-
----
-
-#### 9. JobEvaluationHistory（职位评估历史）
-
-```python
-@dataclass
-class JobEvaluationHistory(ModelMixin):
-    """职位评估决策历史"""
-    id: int                        # 主键
-    job_id: int                    # 职位 ID
-    operation_id: str              # 操作 ID
-    evaluation_type: str           # 评估类型（如 "auto_llm"）
-    result: str                    # 结果（如 "interested" / "skip"）
-    reasoning: str                 # 推理过程（JSON）
-    created_at: str                # 创建时间
-```
-
----
-
-### 视图（2 个）
-
-| 视图 | 用途 |
-|-----|------|
-| `v_recent_jobs` | 最近 7 天发现的职位 + 发现次数 |
-| `v_conversation_job_summary` | 会话与对应职位的概览 |
-
-**查询例子：**
-```sql
--- 最近 7 天的热门职位
-SELECT job_id, title, company, COUNT(*) as discovery_count
-FROM v_recent_jobs
-GROUP BY job_id
-ORDER BY discovery_count DESC
-LIMIT 10;
-
--- 会话与职位的对应关系
-SELECT conversation_key, contact_name, j.title, j.company
-FROM v_conversation_job_summary
-JOIN jobs j ON job_id = j.id;
-```
-
----
-
-## 三、数据库查询接口快速参考
+## 三、数据库查询接口
 
 ### 导入
-
 ```python
-from database import (
-    Job, JobDiscovery, HRConversation, HRMessage,
-    WorkflowDecision, OperationRecord, TraceRecord,
-    get_db_connection, execute_query
-)
+from database import Job, HRConversation, HRMessage, WorkflowDecision
+from database import get_db_connection, execute_query
 ```
 
 ### 常用操作
 
-#### 创建/保存
-
+#### 创建职位
 ```python
-# 创建职位
 job = Job(
     platform="boss",
     platform_job_id="12345",
     title="Python 工程师",
     company="字节跳动",
     salary="25K-35K",
-    location="北京",
     source_item="recommended"
 )
-
-# 保存到数据库
 # db.insert(job)
-# 或更新
-# db.update(job)
 ```
 
-#### 查询
-
+#### 查询会话
 ```python
-# 查询职位（通过去重键）
-# job = db.query_job_by_dedupe_key(
-#     platform="boss",
-#     platform_job_id="12345",
-#     company="字节跳动"
-# )
-
-# 查询会话
 # conv = db.query_conversation_by_key("boss_alice_bytedance")
-
-# 查询消息
-# messages = db.query_messages_by_conversation("boss_alice_bytedance")
 ```
 
-#### 工作流决策
-
+#### 创建工作流决策
 ```python
-# 创建决策记录
 decision = WorkflowDecision(
-    operation_id="op_20261205_001",
+    operation_id="op_001",
     workflow_id="new_job_batch_v1",
     decision_type="send_message",
     subject_type="job",
@@ -443,182 +276,96 @@ decision = WorkflowDecision(
     authorized=False
 )
 # db.insert(decision)
-
-# 更新为已授权
+# 授权后执行
 # decision.authorized = True
-# db.update(decision)
-
-# 执行后更新结果
 # decision.action_taken = True
-# decision.action_result = "success"
 # db.update(decision)
 ```
 
 ---
 
-## 四、工作流集成快速参考
-
-### 操作记录的典型流程
-
-```python
-from database import OperationRecord
-
-# 1. 工作流启动时创建操作记录
-op = OperationRecord(
-    operation_id="op_20261205_new_batch_001",
-    platform="boss",
-    workflow_id="new_job_batch_v1",
-    worker_id="codex_instance_1"
-)
-# db.insert(op)
-
-# 2. 工作流执行期间更新动作计数
-# 每执行一个动作（如读取职位列表）
-op.action_count += 1
-# db.update(op)
-
-# 3. 每做出一个决策（如「是否发送消息」）
-op.decisions_count += 1
-# db.update(op)
-
-# 4. 工作流完成时填写最终状态
-op.ended_at = _now()
-op.final_status = "success"  # 或 "failed" / "partial"
-op.final_reason = "All jobs processed" if op.final_status == "success" else "Network timeout"
-# db.update(op)
-```
-
-### 决策与执行的分离
-
-```python
-# 阶段 1：工作流做出决策（不执行）
-decision = WorkflowDecision(
-    operation_id="op_001",
-    decision_type="send_message",
-    subject_type="job",
-    subject_key="job_12345",
-    decision_value="您好，我对这个职位感兴趣",
-    authorized=False  # 等待授权
-)
-# db.insert(decision)
-
-# 阶段 2：授权系统或人类确认
-# user_input = input("Send message? (y/n)")
-# if user_input == "y":
-decision.authorized = True
-# db.update(decision)
-
-# 阶段 3：执行系统根据授权状态执行
-# if decision.authorized:
-#     result = send_message(decision.subject_key, decision.decision_value)
-decision.action_taken = True
-decision.action_result = "success" if result else "failed"
-# db.update(decision)
-```
-
----
-
-## 五、常见场景速查
+## 四、常见场景速查
 
 ### 场景 1：处理新职位批次
-
-```
-1. 读取 BOSS 职位列表（B1）
-   actions.read_job_list() → JobCard[]
-
-2. 对每个职位去重
-   db.query_job_by_dedupe_key() → Job | None
-
-3. 新职位创建 Job 记录
-   db.insert(Job(...))
-
-4. 记录职位发现
-   db.insert(JobDiscovery(job_id, source="recommended"))
-
+1. 读取 BOSS 职位列表（B1）→ `actions.read_job_list()`
+2. 对每个职位去重 → `db.query_job_by_dedupe_key()`
+3. 新职位创建 Job 记录 → `db.insert(Job(...))`
+4. 记录职位发现 → `db.insert(JobDiscovery(...))`
 5. LLM 评估（待实现）
-   评估→决策→授权→发送消息
-
-6. 记录决策与执行结果
-   db.insert/update(WorkflowDecision)
-```
+6. 记录决策与执行结果 → `db.insert/update(WorkflowDecision)`
 
 ### 场景 2：管理会话
-
-```
-1. 读取会话列表（B3）
-   actions.read_conversation_list() → ConversationItem[]
-
-2. 创建或查询会话记录
-   db.query_conversation_by_key() → HRConversation | None
-   或 db.insert(HRConversation(...))
-
+1. 读取会话列表（B3）→ `actions.read_conversation_list()`
+2. 创建或查询会话 → `db.query_conversation_by_key()` 或 `db.insert()`
 3. 打开聊天窗、读取消息（B3）
-   actions.open_conversation()
-   actions.read_conversation() → ChatPage
+4. 保存消息记录 → `db.insert(HRMessage(...))`
+5. 更新会话状态 → `db.update(conv)`
 
-4. 保存消息记录
-   db.insert(HRMessage(direction="inbound", ...))
+### 场景 3：追踪操作
+1. 创建操作记录 → `db.insert(OperationRecord(...))`
+2. 执行动作时创建追踪记录 → `db.insert(TraceRecord(...))`
+3. 工作流做出决策 → `db.insert(WorkflowDecision(...))`
+4. 完成后更新操作最终状态 → `db.update(op)`
 
-5. 更新会话状态
-   conv.last_inbound_text = "..."
-   db.update(conv)
+---
+
+## 五、关键约束
+
+### 职责分离
+- **device（D0-D4）**：设备操作、ADB、UI 读写
+- **actions/boss（B0-B3）**：页面交互、动作组合、数据转换
+- **database**：数据模型、持久化、查询接口
+- **workflows**：工作流决策、LLM 调用（待实现）
+
+### 实机验证规则
+- B0 页面导航：✓ 已实机验证
+- B1 职位读取：✓ 已实机验证
+- B3 会话读取：✓ 已实机验证
+- B2 消息发送：✗ 未实现
+- B4 清理：✗ 未实现
+
+### 决策与执行分离
 ```
-
-### 场景 3：追踪操作与决策
-
-```
-1. 创建顶层操作记录
-   db.insert(OperationRecord(operation_id="op_001", ...))
-
-2. 执行动作时创建追踪记录
-   db.insert(TraceRecord(operation_id="op_001", action_name="tap_button", ...))
-
-3. 工作流做出决策
-   db.insert(WorkflowDecision(operation_id="op_001", ...))
-
-4. 完成后更新操作最终状态
-   op.ended_at = _now()
-   op.final_status = "success"
-   db.update(op)
+决策记录创建 → authorized=False（等待授权）
+           ↓
+       授权检查 → authorized=True
+           ↓
+     执行动作 → action_taken=True
+           ↓
+    更新结果 → action_result="success"
 ```
 
 ---
 
 ## 六、扩展与开发
 
-### 新增 BOSS 动作（B2、B4 等）
-
+### 新增 BOSS 动作
 参考 `docs/扩展指南_快速参考.md`：
-
-1. **检查依赖链** — 下层（device）是否支持
-2. **更新设计文档** — 在 `docs/BOSS直聘_第二层业务动作_设计说明.md` 中添加
-3. **实施代码** — 在 `actions/boss/` 中添加方法
-4. **写测试** — `tests/test_boss_b<n>.py`
-5. **实机验证** — 必须真操作真实设备
-6. **合并与记录** — 更新 AGENTS.md
+1. 检查依赖链
+2. 更新设计文档
+3. 实施代码
+4. 写测试
+5. 实机验证
+6. 合并与记录
 
 ### 新增数据模型
-
-如果需要新增数据表（如用户偏好、黑名单等）：
-
-1. 在 `database/models.py` 中定义新的 `@dataclass`
-2. 在 `database/schema.sql` 中添加对应表定义
-3. 更新 `database/queries.py` 中的查询接口
-4. 更新 `database/AGENTS.md`
-5. 写对应的单元测试
+1. 在 `database/models.py` 定义 `@dataclass`
+2. 在 `database/schema.sql` 添加表定义
+3. 在 `database/queries.py` 添加查询接口
+4. 更新测试
 
 ---
 
 ## 七、常见错误和避坑
 
-| ❌ 常见错误 | ✓ 正确做法 |
-|----------|----------|
-| 单测通过就宣称完成 | 实机验证通过才算完成 |
-| 在代码里埋 TODO | 在设计文档里标注「已知限制」 |
-| 假设 B2 已实现 | 检查 `actions/boss/AGENTS.md` 验证 B2 状态 |
-| 直接对数据库 SQL 操作 | 通过 `queries.py` 的查询接口操作 |
-| 忘记记录操作追踪 | 创建 `OperationRecord` 和 `TraceRecord` |
-| 决策和执行混在一起 | 先创建 `WorkflowDecision`（未授权） → 授权 → 执行 |
+| ❌ 错误 | ✓ 正确做法 |
+|------|----------|
+| 单测通过 = 完成 | 实机验证通过才算完成 |
+| 在代码埋 TODO | 在文档标注「已知限制」 |
+| 假设 B2 已实现 | 检查 `actions/boss/AGENTS.md` |
+| 直接 SQL 操作 | 通过 `queries.py` 操作 |
+| 忘记追踪 | 创建 `OperationRecord` + `TraceRecord` |
+| 决策和执行混一起 | 先创建 WorkflowDecision（未授权）→ 授权 → 执行 |
 
 ---
 
@@ -629,42 +376,17 @@ decision.action_result = "success" if result else "failed"
 | BOSS 动作完整设计 | `docs/BOSS直聘_第二层业务动作_设计说明.md` |
 | 数据库 Schema | `database/schema.sql` |
 | 数据库模型源码 | `database/models.py` |
-| 数据库查询接口源码 | `database/queries.py` |
+| 数据库查询接口 | `database/queries.py` |
 | 设备接口（D0-D3） | `docs/设备操作_第一层接口_实施计划.md` |
 | 扩展指南 | `docs/扩展指南_快速参考.md` |
 | 新职位批次工作流 | `docs/BOSS直聘_新职位批次工作流_实施计划.md` |
+| 项目规则 | `AGENTS.md` |
 
 ---
 
-## 九、关键约束与原则
+## 九、获取帮助
 
-### 职责分离
-
-- **device（第一层）**：设备操作、ADB、UI 读写
-- **actions/boss（第二层）**：BOSS 页面交互、动作组合、数据转换
-- **database**：数据模型、持久化、查询接口
-- **workflows**：工作流决策、LLM 调用、授权逻辑（待实现）
-
-### 实机验证规则
-
-- B0 页面导航：已实机验证 ✓
-- B1 职位读取：已实机验证 ✓
-- B3 会话读取：已实机验证 ✓
-- B2 消息发送：**未实现** ✗
-- B4 清理：**未实现** ✗
-
-### 数据库操作规则
-
-- 所有查询通过 `database/queries.py` 进行
-- 不直接执行 SQL；确有需要时在 `queries.py` 中添加新接口
-- 所有模型支持 `as_dict()` 和 `from_dict()` 序列化
-- 决策与执行分离；不在工作流中直接修改数据库
-
----
-
-## 十、获取帮助
-
-- **不清楚 BOSS 动作的能力**？查第一节「BOSS 业务动作快速查询」
-- **不知道用哪个数据模型**？查第二节「数据库模型快速查询」
-- **想要扩展 BOSS 动作**？查第九部分「关键约束与原则」和 `docs/扩展指南_快速参考.md`
-- **需要实机验证**？通知用户并得到确认后操作（见项目根 AGENTS.md 第五节）
+- **不清楚某个 BOSS 动作** → 查第一节「BOSS 业务动作快速查询」
+- **不知道用哪个数据模型** → 查第二节「数据库模型快速查询」
+- **想要扩展功能** → 查「扩展与开发」或 `docs/扩展指南_快速参考.md`
+- **需要实机验证** → 通知用户并得到确认后操作
