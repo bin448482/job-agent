@@ -15,7 +15,7 @@
 
 ## 当前状态
 
-当前目录仍是未接入 `BossActions` 的通用决定管线，`cli/commands/workflow.py` 的导入也与 `handlers.py` 不一致。第三层具体工作流的替换计划见 `docs/求职工作流_第三层_实施计划.md`。
+当前目录仍是未接入 `BossActions` 的通用决定管线，`cli/commands/workflow.py` 的导入也与 `handlers.py` 不一致。新职位批次工作流的实施计划见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`；当前只开发这一个 BOSS 工作流，不做跨平台通用工作流。
 
 ## 开发与验收
 
