@@ -10,9 +10,9 @@
 - `test_device_read.py`：D1 前台、旧版/命名视口尺寸解析及冲突拒绝、公共操作与 ADB 子命令结果区分、UI 临时文件清理及 PNG 字节传输检查。
 - `test_device_actions.py`：D2 命令参数、副作用语义、启动失败 trace 关联与调用前输入校验。
 - `test_device_text_input.py`：D3 ASCII 转义、UTF-8/Base64 精确载荷、字符边界、正文隐私、公共失败关联及副作用未知检查。
-- `test_boss_navigation.py`：B0 页面识别、合成 UI 正文不回传、BOSS action trace 与父子设备操作关联。
+- `test_boss_navigation.py`：B0 页面识别、推荐/主页/详情/聊天/外部启动的真实通知路线、合成 UI 正文不回传、BOSS action trace 与父子设备操作关联。
 - `test_boss_jobs.py`：B1职位视口字段、来源、方向滚动、身份重定位、partial详情及总预算。
-- `test_boss_messages.py`：B3会话筛选/未读、系统通知、身份歧义、消息视口、共享ListPage与facade trace。
+- `test_boss_messages.py`：B2真实新职位确认、既有会话口径、发送前基线/旧消息状态/发送失败与发送中/恢复预算；B3会话筛选、系统通知、身份歧义、消息视口及共享facade trace。
 - `test_config.py`：.env 解析、默认值、覆盖值、非法键/值报错，以及同名系统环境变量被忽略的约定。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
@@ -23,7 +23,7 @@
 
 ## 已知限制
 
-B0为14个方法、25个场景；B1为10个方法、17个场景；B3为16个方法、29个场景；第一层36个方法、79个场景；另有 CLI、doctor 与配置检查。当前全量167个测试方法全部通过。2026-12-05 已用真实手机完整跑通只读冒烟：导航、消息列表、筛选（全部/新招呼）、会话读取与滚动、职位列表滚动、JD 打开与详情读取；未验证真实发送与删除。`set_conversation_filter` 在节点不暴露 selected 时用 `filter_selection_unverified` 如实标注。
+B0为14个方法、25个场景；B1为10个方法、17个场景；B3为16个方法、29个场景；第一层36个方法、79个场景；另有 CLI、doctor 与配置检查。该计数是历史基线；2026-12-05 本次修正后的全量结果见新职位批次实施计划第 14 节。2026-12-05 已用真实手机完整跑通只读冒烟：导航、消息列表、筛选（全部/新招呼）、会话读取与滚动、职位列表滚动、JD 打开与详情读取；未验证真实发送与删除。`set_conversation_filter` 在节点不暴露 selected 时用 `filter_selection_unverified` 如实标注。
 
 ## 工作流测试约定
 

@@ -291,11 +291,11 @@ flowchart TD
 
 | 动作 | 当前离线合同 | 未验证事项 |
 |---|---|---|
-| B0 `open_jobs(new_notice)` | 可在已识别的新职位列表继续；否则探测系统“发布了新职位”通知，打开后复读核验来源；找不到时返回带 `no_notification` 标记的消息页；不将 `recommended` 当作新职位 | 当前版本通知行、跳转及失效场景 |
-| B2 `start_conversation(ref)` | 从职位详情核对标题/公司/招聘者；区分新沟通与已有会话；若出现“已沟通过”确认框，仅点击唯一明确确认项；进入聊天后再核对联系人、公司和职位，并保留发送前可见消息 | 按钮文案、二次确认与会话身份在当前手机版本的实际结构 |
-| B2 `send_text(ref, text)` | 重核聊天身份；遇到已有草稿即停止且保留；准备第一层输入法会话；输入后验证完整文本；发送按钮只点击一次；按聊天页新增我方同文消息数量判断结果；最后独立报告输入法恢复 | 中文键盘效果、发送按钮资源和页面消息方向/顺序 |
+| B0 `open_jobs(new_notice)` | 从主页、推荐、详情、聊天或外部应用导航到消息页探测通知；可在已识别的新职位列表继续；只打开真实“发布了新职位”通知并复读核验来源；找不到时返回带 `no_notification` 标记的消息页；不将 `recommended` 当作新职位 | 当前版本通知行、跳转及失效场景 |
+| B2 `start_conversation(ref)` | 从职位详情核对标题/公司/招聘者；区分新沟通与已有会话；识别“温馨提示/是否就新职位继续沟通/沟通新职位”或已沟通过确认文案并只点击唯一明确控件；进入聊天后再核对联系人、公司和职位，并保留发送前可见消息 | 按钮文案、二次确认与会话身份在当前手机版本的实际结构 |
+| B2 `send_text(ref, text)` | 重核聊天身份；遇到已有草稿即停止且保留；准备第一层输入法会话；输入后验证完整文本并记录最新消息序列基线；发送按钮只点击一次；只接受基线尾部之后的一条新增我方同文消息及其稳定 ID/新时间证据，并检查发送失败/发送中状态；恢复输入法单独报告且预留 5 秒总截止预算 | 中文键盘效果、发送按钮资源、消息 ID/时间和发送状态标记 |
 | BOSS 新职位批次 | `workflows.boss.new_jobs` 串接新职位列表、SQLite 九表、LLM 招呼、沟通、发送、完成记录、列表返回、额度和冷却；不运行逐职位适配度 LLM，不检查未读 | 当前手机完整批次尚未验证 |
 
-配置默认值为 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`。CLI `python -m cli workflow new-jobs --serial SERIAL --format json` 使用现有 `.env` LLM 键；LLM 配置缺失在创建设备对象和打开数据库前结束。招呼请求只包含职位事实与不编造个人经历的约束；无个人事实时不添加履历。旧通用 `workflows/decision.py` 与 `handlers.py` 保留，未引入批次表或通用引擎。
+配置默认值为 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`。CLI `python -m cli workflow new-jobs --serial SERIAL` 无需格式开关并始终输出单行 JSON；使用现有 `.env` LLM 键，LLM 配置缺失在创建设备对象和打开数据库前结束。招呼请求只包含职位事实与不编造个人经历的约束；无个人事实时不添加履历。旧通用 `workflows/decision.py` 与 `handlers.py` 保留，未引入批次表或通用引擎。
 
 当前代码/临时检查完成，未实机验证。项目动作测试扩展于现有 `tests/test_boss_navigation.py`、`tests/test_boss_messages.py` 和 `tests/test_device_text_input.py`；完整批次/SQLite/假设备/假 HTTP/额度/日界/unknown/CLI 临时检查位于忽略目录 `data/tmp_checks/test_boss_new_jobs_offline.py`。执行命令为 `python -m unittest data.tmp_checks.test_boss_new_jobs_offline -v`；完整现有测试为 `python -m unittest discover -s tests -v`。离线结果不代表B0/B2或批次在实机通过。

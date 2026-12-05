@@ -491,6 +491,15 @@ def open_jobs(
     """从新职位通知进入并核验真实来源；推荐列表不作为新职位替代入口。"""
 
     page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+    earlier_effect = False
+    if page.package != actions.boss_package:
+        enter_app(actions, deadline=deadline, operation_id=operation_id)
+        earlier_effect = True
+        try:
+            page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+        except BossActionError as error:
+            error.effect_may_have_occurred = True
+            raise
     if source == JobsSource.RECOMMENDED:
         page = _navigate_to_list(
             actions, page, ui_xml, NavigationTarget.JOBS,
@@ -504,15 +513,19 @@ def open_jobs(
     if page.kind == PageKind.JOBS:
         if page.source == JobsSource.NEW_NOTICE:
             return page
-        if page.source == JobsSource.RECOMMENDED:
-            raise _action_error(actions, "source_mismatch", operation_id, page)
-        if getattr(actions, "_jobs_source", None) == JobsSource.NEW_NOTICE:
+        if page.source is None and getattr(actions, "_jobs_source", None) == JobsSource.NEW_NOTICE:
             return replace(page, source=JobsSource.NEW_NOTICE)
     if page.kind != PageKind.MESSAGES:
-        page, ui_xml = _navigate_to_list(
+        page = _navigate_to_list(
             actions, page, ui_xml, NavigationTarget.MESSAGES,
             deadline=deadline, operation_id=operation_id,
+            earlier_effect=earlier_effect,
         )
+        try:
+            page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+        except BossActionError as error:
+            error.effect_may_have_occurred = True
+            raise
     if page.kind != PageKind.MESSAGES or ui_xml is None:
         raise _action_error(actions, "notification_list_unavailable", operation_id, page)
 

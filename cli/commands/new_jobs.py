@@ -71,7 +71,9 @@ def new_jobs_command(args: object) -> int:
             connection=connection,
             operation_id=operation_id,
             max_seconds=max_seconds,
-            timeout_s=settings.default_timeout_s,
+            # One B2 action includes IME preparation, UI reads, send verification
+            # and restoration; all share this action budget and the run deadline.
+            timeout_s=max(60.0, settings.default_timeout_s),
         )
         result = run_new_job_batch(
             ctx,

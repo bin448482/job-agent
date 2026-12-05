@@ -64,6 +64,17 @@ def _identity_key(values: dict[str, str | None]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _listing_alias_key(values: dict[str, str | None], stable_id: str | None = None) -> str:
+    """构造忽略易变字段、且保留招聘者和平台稳定 ID 的列表别名键。"""
+
+    payload = json.dumps(
+        ["boss", _normalized(stable_id), _normalized(values["title"]), _normalized(values["company"]),
+         _normalized(values["recruiter"])],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def create_operation(ctx: RunContext) -> None:
     """持久化本次唯一运行 ID；失败时不得触发任何设备动作。"""
 
@@ -178,7 +189,7 @@ def _resolve_job_id(
     operation_id: str,
     now: str,
 ) -> tuple[int, bool]:
-    """按平台 ID 或完整可见身份复用职位；部分身份匹配时拒绝合并。"""
+    """按平台 ID、已保存列表别名或可见身份复用职位，不合并不同招聘者。"""
 
     values = _identity_payload(summary)
     ref = getattr(summary, "ref")
@@ -193,44 +204,72 @@ def _resolve_job_id(
         ).fetchall()
         if len(candidates) > 1:
             raise RecordError("job_identity_ambiguous")
-    else:
-        same_title_company = conn.execute(
-            "SELECT * FROM jobs WHERE platform = 'boss' AND title = ? AND company = ?",
-            (values["title"], values["company"]),
+    if not candidates:
+        alias_rows = conn.execute(
+            """SELECT j.*, a.alias_key, a.listing_title, a.listing_company
+               FROM job_listing_aliases AS a JOIN jobs AS j ON j.id = a.job_id
+               WHERE a.platform = 'boss'"""
         ).fetchall()
-        complete = all(values[name] for name in _IDENTITY_FIELDS)
-        exact = [
-            row for row in same_title_company
-            if all(_normalized(row[name]) == _normalized(values[name]) for name in _IDENTITY_FIELDS)
-        ] if complete else []
-        if len(exact) > 1:
-            raise RecordError("job_identity_ambiguous")
-        if exact:
-            candidates = exact
-        elif same_title_company:
-            # 缺少稳定 ID 或任一辨别字段时，不把部分相似职位静默合并。
-            compatible = [
-                row for row in same_title_company
-                if all(
-                    values[name] is None or _normalized(row[name]) in {None, _normalized(values[name])}
-                    for name in _IDENTITY_FIELDS
-                )
+        matching_aliases = [
+            row for row in alias_rows
+            if _normalized(row["listing_title"]) == _normalized(values["title"])
+            and _normalized(row["listing_company"]) == _normalized(values["company"])
+        ]
+        if stable_id:
+            matching_aliases = [
+                row for row in matching_aliases
+                if row["platform_job_id"] in {None, stable_id}
             ]
-            if compatible:
+        if matching_aliases:
+            recruiter = _normalized(values["recruiter"])
+            compatible: dict[int, sqlite3.Row] = {}
+            for row in matching_aliases:
+                stored_recruiter = _normalized(row["recruiter"])
+                if recruiter and stored_recruiter != recruiter:
+                    continue
+                compatible[int(row["id"])] = row
+            candidates = list(compatible.values())
+            if not candidates and recruiter and any(
+                _normalized(row["recruiter"]) is None for row in matching_aliases
+            ):
                 raise RecordError("job_identity_ambiguous")
+            if len(candidates) > 1:
+                raise RecordError("job_identity_ambiguous")
+        elif not stable_id:
+            same_title_company = [
+                row for row in conn.execute("SELECT * FROM jobs WHERE platform = 'boss'").fetchall()
+                if _normalized(row["title"]) == _normalized(values["title"])
+                and _normalized(row["company"]) == _normalized(values["company"])
+            ]
+            recruiter = _normalized(values["recruiter"])
+            if recruiter:
+                candidates = [row for row in same_title_company
+                              if _normalized(row["recruiter"]) == recruiter]
+            elif len(same_title_company) == 1:
+                # 缺失招聘者字段时，唯一已存同职位仍是可用的身份事实。
+                candidates = same_title_company
+            elif len(same_title_company) > 1:
+                raise RecordError("job_identity_ambiguous")
+        if len(candidates) > 1:
+            raise RecordError("job_identity_ambiguous")
+        if candidates and values["recruiter"]:
+            stored_recruiter = _normalized(candidates[0]["recruiter"])
+            if stored_recruiter and stored_recruiter != _normalized(values["recruiter"]):
+                raise RecordError("job_recruiter_mismatch")
     if candidates:
         job_id = int(candidates[0]["id"])
         conn.execute(
             """UPDATE jobs SET last_seen_at = ?,
+               platform_job_id = COALESCE(platform_job_id, ?), source_item = 'new_notice',
                salary = COALESCE(?, salary), location = COALESCE(?, location),
                recruiter = COALESCE(?, recruiter), updated_at = ? WHERE id = ?""",
-            (now, values["salary"], values["location"], values["recruiter"], now, job_id),
+            (now, stable_id, values["salary"], values["location"], values["recruiter"], now, job_id),
         )
         return job_id, False
 
     identity_key = _identity_key(values)
     dedupe_key = f"boss:platform:{stable_id}" if stable_id else f"boss:identity:{identity_key}"
-    source_item = json.dumps(values, ensure_ascii=False, sort_keys=True)
+    source_item = "new_notice"
     job = Job(
         dedupe_key=dedupe_key,
         platform="boss",
@@ -272,11 +311,7 @@ def save_job_discovery(
     now = ctx.now_local()
     with transaction(ctx.connection):
         job_id, inserted = _resolve_job_id(ctx.connection, summary, ctx.operation_id, now)
-        alias_payload = json.dumps(
-            [identity, _normalized(values["title"]), _normalized(values["company"])],
-            ensure_ascii=False,
-        )
-        alias_key = hashlib.sha256(alias_payload.encode("utf-8")).hexdigest()
+        alias_key = _listing_alias_key(values, stable_id)
         alias = ctx.connection.execute(
             "SELECT job_id FROM job_listing_aliases WHERE alias_key = ?", (alias_key,)
         ).fetchone()
@@ -415,13 +450,20 @@ def save_conversation_start(
     with transaction(ctx.connection):
         existing = ctx.connection.execute(
             """SELECT conversation_key FROM hr_conversations
-               WHERE platform = 'boss' AND contact_name = ? AND job_id = ?""",
-            (ref.contact, job_id),
-        ).fetchone()
+               WHERE platform = 'boss' AND (conversation_key = ? OR recruiter_id = ?)""",
+            (stable_key, ref.stable_id),
+        ).fetchone() if stable_key else None
+        if existing is None:
+            existing = ctx.connection.execute(
+                """SELECT conversation_key FROM hr_conversations
+                   WHERE platform = 'boss' AND contact_name = ? AND job_id = ?
+                     AND (? IS NULL OR recruiter_id IS NULL OR recruiter_id = ?)""",
+                (ref.contact, job_id, ref.stable_id, ref.stable_id),
+            ).fetchone()
         if existing is not None:
             conversation_key = str(existing[0])
             ctx.connection.execute(
-                """UPDATE hr_conversations SET company = ?, position = ?, recruiter_id = ?,
+                """UPDATE hr_conversations SET company = ?, position = ?, recruiter_id = COALESCE(?, recruiter_id),
                    last_intent = ?, updated_at = ? WHERE conversation_key = ?""",
                 (ref.company, ref.job, ref.stable_id, start_result.mode, now, conversation_key),
             )
@@ -518,8 +560,8 @@ def save_sent_greeting(
         conversation = ctx.connection.execute(
             """UPDATE hr_conversations SET last_outgoing_text = ?, last_outgoing_at = ?,
                pending_outgoing_text = NULL, pending_outgoing_at = NULL, updated_at = ?
-               WHERE conversation_key = ? AND job_id = ? AND platform = 'boss'""",
-            (greeting, now, now, conversation_key, job_id),
+               WHERE conversation_key = ? AND platform = 'boss'""",
+            (greeting, now, now, conversation_key),
         )
         if conversation.rowcount != 1:
             raise RecordError("conversation_completion_update_failed")

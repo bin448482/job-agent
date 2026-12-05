@@ -5,7 +5,7 @@
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
 - **用途与当前范围**：跨平台求职投递辅助；本次实现唯一的 BOSS 新职位批次工作流。代码/临时检查完成，未实机验证，不据离线检查宣称工作流通过。
 - **本仓库自身的技术栈与运行环境**：Python 标准库、SQLite、Android SDK Platform-Tools ADB；自动检查使用标准库 unittest，无第三方应用依赖或构建工具。
-- **消费方运行环境**：`device/` 提供 D0–D3 接口；`actions/boss/` 提供 B0导航、B1职位、B2沟通发送、B3会话读取；`workflows/boss/new_jobs.py` 编排新职位批次；CLI 运行入口为 `python -m cli workflow new-jobs --serial SERIAL --format json`。
+- **消费方运行环境**：`device/` 提供 D0–D3 接口；`actions/boss/` 提供 B0导航、B1职位、B2沟通发送、B3会话读取；`workflows/boss/new_jobs.py` 编排新职位批次；CLI 运行入口为 `python -m cli workflow new-jobs --serial SERIAL`，始终输出单行 JSON。
 - **入口与模块关系**：README.md 是项目说明入口；具体实现状态和临时检查证据见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`。数据库继续使用现有 SQLite 九表。
 - **项目约束与已知限制**：配置只读 `.env` 文件，不读取系统环境变量；BOSS 新职位批次默认 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`。本次未使用真实手机、真实 LLM 或发送真实消息。README 引用前身项目 job-application-openagent 仅作背景，不是本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
 

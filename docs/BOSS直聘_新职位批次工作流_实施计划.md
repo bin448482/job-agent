@@ -54,7 +54,7 @@
 | B0 导航/打开消息 | 已实现并只读冒烟 | 可使用 |
 | B0 新职位通知入口 | 已实现通知探测、来源核验、列表内续跑和 `no_notification` 识别；仅离线检查 | 真实通知控件与入口跳转待实机验证 |
 | B1 职位列表/详情 | 已实现并只读冒烟 | 可使用 |
-| B2 开启沟通/发送 | 已实现详情/会话核对、已有会话确认、单次文本发送与新增消息核验；仅离线检查 | 真实输入法、控件及消息方向待实机验证 |
+| B2 开启沟通/发送 | 已实现详情/会话核对、真实新职位确认文案、单次文本发送、输入后消息序列基线及失败/发送中状态检查；仅离线检查 | 真实输入法、控件、消息 ID/时间证据及发送状态标记待实机验证 |
 | 数据库 | 表结构可用 | 可直接记录 |
 | LLM | 已接入现有 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`、`LLM_TIMEOUT_S` 的 OpenAI 兼容招呼生成 | 仅本机假 HTTP 服务检查；真实服务未调用 |
 
@@ -194,7 +194,7 @@ flowchart TD
 ```
 
 - `jobs_saved` 只统计本次新插入成功的职位行；保存或采集成功不代表沟通完成。
-- `contacts_started` 只统计确认进入目标聊天的沟通。
+- `contacts_started` 只统计真实新沟通（`new_contact` / `new_job_contact`）；打开已有聊天计为零。
 - `greetings_sent` 只统计页面出现新增我方消息的发送。
 - `input_method_results` 分别报告发送、输入法准备与恢复状态。
 - 不报告“HR 已读”“简历已投递”等页面无法证明的事实。
@@ -228,7 +228,9 @@ def run_new_job_batch(
 - `compose_greeting` 与 `keyboard_package` 必须显式传入；招呼生成失败不点击沟通，不回退固定模板。
 - 总预算与 SQLite 连接保存在 `RunContext`；设备动作通过 `BossActions` 公共 facade。
 - 旧的 `workflows/decision.py`、`handlers.py` 通用管线保留，未删除或替换。
-- CLI 为 `python -m cli workflow new-jobs --serial SERIAL --format json [--max-seconds N]`；只读 `.env`，LLM 配置校验在创建设备对象和打开 SQLite 前完成，stdout 单行 JSON 不含正文/密钥。
+- CLI 为 `python -m cli workflow new-jobs --serial SERIAL [--max-seconds N]`；无需 `--format` 开关且始终输出单行 JSON。只读 `.env`，LLM 配置校验在创建设备对象和打开 SQLite 前完成，stdout 不含正文/密钥。
+- 输入法恢复预留 5 秒，并受工作流总截止时间约束；发送和恢复状态独立报告，截止时间耗尽后不额外派发恢复命令。
+- 职位详情规范化后通过现有 `job_listing_aliases` 关联回列表身份，薪资/地点变化不改变列表别名；具有同一明确会话 ID 的职位复用同一会话主键。
 
 ## 11 实施状态与后续实机步骤
 
@@ -275,3 +277,39 @@ python -m unittest data.tmp_checks.test_boss_new_jobs_offline -v
 配置默认值为 `5 / 10 / 30`；招呼由现有 LLM 配置生成，不做逐职位适配度评估，不回退固定话术；入口仅接受真实 `new_notice`，不将推荐列表当作新职位；旧通用管线保留。
 
 临时完整检查通过情况及精确命令记在交付报告中。实机验证未执行，因此不声称工作流通过；后续实机需确认通知入口、职位身份、已有会话提示、输入法切换/恢复、发送后新增我方消息和列表返回。
+
+
+## 14 独立审查修正与离线复跑（2026-12-05）
+
+状态：代码/临时检查完成，未实机验证；本节结果仅为开发交付证据，仍待协调端独立验收。
+
+| 审查项 | 修正与独立场景 |
+|---|---|
+| 通知导航 | `_navigate_to_list` 按 PageState 接收并重读 XML；推荐、主页、详情、聊天、外部启动五种起点均走通知路线 |
+| 规范职位关联 | 从既有列表别名找 canonical 职位；公司简称→详情全称→新 operation 同卡片跳过；薪资/地点变化、后续缺 HR 字段不生成重复沟通；不同招聘者/稳定职位 ID 分开；多个候选缺 HR 时暂停 |
+| 成功收尾 | batch_size=1 成功后核验 return_to(new_notice) 再关闭；unknown 不返回列表、不重试 |
+| 沟通计数与确认 | 既有聊天 contacts_started=0、greetings_sent=1；真实“温馨提示/是否就新职位继续沟通/沟通新职位”确认及嵌套按钮去重 |
+| 发送证据 | 输入全文核验后建立点击前基线；新增消息 ID/时间、方向和尾部顺序核对；旧同文滚入、旧 ID 状态变化、发送失败、发送中均不得 performed |
+| CLI 与预算 | 无 --format 的缺配置路径仍单行 JSON 且不构建设备；动作预算至少 60 秒并受运行截止时间限制；发送预留恢复 5 秒，设备超期返回后不再派发恢复 |
+| 会话复用 | 同一稳定会话跨两个职位保存并完成第二职位；先无会话 ID、后补 ID 仍复用原真实会话 |
+
+可复跑命令与结果：
+
+```powershell
+python -m unittest discover -s tests -v
+# 181 tests，OK
+python -m unittest data.tmp_checks.test_boss_new_jobs_offline -v
+# 16 tests，OK
+python -m cli workflow new-jobs --help
+# exit 0，不加载真实配置或构建设备
+python -m compileall -q actions/boss workflows cli
+# exit 0
+git diff --check
+# exit 0
+```
+
+临时脚本为 `data/tmp_checks/test_boss_new_jobs_offline.py`；输出留在同目录 `repair_unittest_output.txt` 与 `repair_offline_output.txt`，均被 Git 忽略。现有非工作流测试新增 7 个方法（导航 1 个方法覆盖 5 个起点、B2 6 个独立风险方法），未删除或跳过现有测试；发送 fixture 加入可验证消息 ID，延长原发送测试预算以容纳明确恢复预留，未减弱身份断言。无新增已跟踪工作流测试。
+
+身份假设：无平台 ID 时，已验证的唯一列表名/公司别名及兼容已知 HR 可关联 canonical 职位；薪资/地点不作稳定身份。多个已知 HR 无法消歧，或原 HR 未知而新卡片出现具名 HR，均保留待核对，不能凭薪资地点合并。无稳定会话 ID 时保留职位关联的观察记录，不仅凭同名 HR 合并聊天。发送证据无法确认新增 ID/时间和序列锚点时保留 unknown；尚未证明真实手机暴露这些证据。
+
+本次只使用临时 SQLite、假设备和 127.0.0.1 假 HTTP，未操作手机、运行真实 ADB、调用真实 LLM、发送真实消息或读取真实 .env/业务库。实机仍需确认通知路线、详情与聊天身份、真实二次确认、消息状态/稳定标识可见性、输入法准备恢复耗时和成功返回列表。

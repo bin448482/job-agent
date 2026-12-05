@@ -79,13 +79,15 @@ def _chat_xml(*, older: bool = False, conversation_id: str = "c-1", include_head
 
 def _send_chat_xml(
     *, input_text: str = "", outbound: tuple[str, ...] = (), contact: str = "张三",
+    message_ids: tuple[str, ...] | None = None,
 ) -> str:
     """构造有可核验会话、职位、单一编辑框和发送控件的聊天页。"""
 
+    ids = message_ids or tuple(f"message-{index}" for index in range(len(outbound)))
     messages_xml = "".join(
-        '<node resource-id="message_item" direction="outbound" type="text">'
+        f'<node resource-id="message_item" data-id="{html.escape(ids[index], quote=True)}" direction="outbound" type="text">'
         f'<node text="{html.escape(text, quote=True)}"/></node>'
-        for text in outbound
+        for index, text in enumerate(outbound)
     )
     return (
         '<hierarchy><node text="聊天"/>'
@@ -261,7 +263,7 @@ class BossMessagesTests(unittest.TestCase):
                 ConversationRef(contact="张三", company="示例公司", job="后端工程师"),
                 greeting,
                 keyboard_package="com.android.adbkeyboard",
-                timeout_s=2.0,
+                timeout_s=10.0,
             )
 
         self.assertEqual(result.status, "performed")
@@ -313,7 +315,7 @@ class BossMessagesTests(unittest.TestCase):
             trace = TraceContext.create("b2-send-unknown", log_dir=log_dir)
             device = _FakeDevice(trace, snapshots)
             result = BossActions(device).send_text(
-                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=0.5,
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
             )
         self.assertEqual(result.status, "unknown")
         self.assertEqual(result.new_outbound_messages, 0)
@@ -328,11 +330,155 @@ class BossMessagesTests(unittest.TestCase):
             ])
             device.restore_error = DeviceError(operation="restore_text_input", reason="restore_failed")
             result = BossActions(device).send_text(
-                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=2.0,
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
             )
         self.assertEqual(result.status, "performed")
         self.assertEqual(result.new_outbound_messages, 1)
         self.assertEqual(result.input_method_restore, "failed")
+
+    def test_send_text_does_not_count_old_same_text_scrolled_before_baseline_tail(self) -> None:
+        """键盘隐藏后滚入的旧同文即使方向正确，也因位于发送前尾锚点之前而未知。"""
+
+        greeting = "旧招呼"
+        anchor_before = _send_chat_xml(outbound=("发送前锚点",), message_ids=("anchor",))
+        anchor_draft = _send_chat_xml(
+            input_text=greeting, outbound=("发送前锚点",), message_ids=("anchor",),
+        )
+        older_same_text_after = _send_chat_xml(
+            outbound=(greeting, "发送前锚点"), message_ids=("old-message", "anchor"),
+        )
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-scrolled-history", log_dir=log_dir)
+            device = _FakeDevice(trace, [anchor_before, anchor_draft, older_same_text_after])
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=6.0,
+            )
+
+        self.assertEqual(result.status, "unknown")
+        self.assertEqual(result.new_outbound_messages, 0)
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+    def test_send_text_does_not_reclassify_old_message_status_as_new(self) -> None:
+        """同一稳定消息 ID 仅内容状态变化，不能成为本轮新增消息。"""
+
+        greeting = "旧招呼"
+        before = _send_chat_xml(outbound=(greeting,), message_ids=("old-id",)).replace(
+            '<node text="旧招呼"/>', '<node text="旧招呼"/><node text="已读"/>',
+        )
+        draft = before.replace('text="" bounds=', 'text="旧招呼" bounds=')
+        after = _send_chat_xml(outbound=(greeting,), message_ids=("old-id",))
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-old-state-change", log_dir=log_dir)
+            device = _FakeDevice(trace, [before, draft, after])
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=6.0,
+            )
+        self.assertEqual(result.status, "unknown")
+        self.assertEqual(result.new_outbound_messages, 0)
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+    def test_send_text_does_not_dispatch_restore_after_absolute_deadline(self) -> None:
+        """设备超期返回时，不再用最小正超时突破调用方总截止时间。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        clock = {"now": 100.0}
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-absolute-deadline", log_dir=log_dir)
+            device = _FakeDevice(trace, [_send_chat_xml()])
+            original_prepare = device.prepare_text_input
+
+            def overdue_prepare(*args, **kwargs):
+                """模拟已派发设备准备在总截止时间后才返回。"""
+
+                session = original_prepare(*args, **kwargs)
+                clock["now"] = 111.0
+                return session
+
+            device.prepare_text_input = overdue_prepare
+            with patch("actions.boss.messages.time.monotonic", side_effect=lambda: clock["now"]):
+                result = messages.send_text(
+                    BossActions(device), ref, "您好", keyboard_package="com.android.adbkeyboard",
+                    deadline=110.0, operation_id="offline-deadline",
+                )
+        self.assertEqual(result.status, "not_performed")
+        self.assertEqual(result.input_method_restore, "not_attempted_deadline")
+        self.assertNotIn("restore_text_input", [call[0] for call in device.calls])
+        self.assertNotIn("tap", [call[0] for call in device.calls])
+
+    def test_start_conversation_accepts_real_new_job_confirmation_phrase(self) -> None:
+        """按真实新职位提示文案选择唯一“沟通新职位”控件并区分新沟通。"""
+
+        dialog = (
+            '<hierarchy><node resource-id="dialog" text="温馨提示：是否就新职位继续沟通？"/>'
+            '<node resource-id="dialog_actions" clickable="true" bounds="[100,900][980,1400]">'
+            '<node resource-id="confirm_new_job" clickable="true" text="沟通新职位" '
+            'bounds="[450,1100][850,1300]"/></node></hierarchy>'
+        )
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-new-job-confirm", log_dir=log_dir)
+            device = _FakeDevice(trace, [
+                _job_detail_xml(action="继续沟通"), dialog, _send_chat_xml(),
+            ])
+            result = BossActions(device).start_conversation(ref, timeout_s=10.0)
+
+        self.assertEqual(result.mode, "new_job_contact")
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+    def test_send_text_rejects_failure_marker_and_insufficient_restore_budget(self) -> None:
+        """发送失败状态不算已发送，且没有恢复预留时不准备或点击发送。"""
+
+        greeting = "您好，我关注这个岗位。"
+        failed = _send_chat_xml(outbound=(greeting, greeting)).replace(
+            '<node text="您好，我关注这个岗位。"/>',
+            '<node text="您好，我关注这个岗位。"/><node resource-id="message_status" text="发送失败"/>',
+        )
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-failure", log_dir=log_dir)
+            device = _FakeDevice(trace, [
+                _send_chat_xml(), _send_chat_xml(input_text=greeting), failed,
+            ])
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+            )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.reason, "send_failed")
+        self.assertEqual(result.new_outbound_messages, 0)
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-reserve", log_dir=log_dir)
+            device = _FakeDevice(trace, [_send_chat_xml()])
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=3.0,
+            )
+        self.assertEqual(result.status, "not_performed")
+        self.assertEqual(result.reason, "send_restore_budget_unavailable")
+        self.assertNotIn("prepare_text_input", [call[0] for call in device.calls])
+
+    def test_send_text_keeps_pending_delivery_unknown(self) -> None:
+        """新增我方气泡仍标为发送中时到期返回 unknown，而非 performed。"""
+
+        greeting = "您好，我关注这个岗位。"
+        sending = _send_chat_xml(outbound=("旧消息", greeting)).replace(
+            '<node text="您好，我关注这个岗位。"/>',
+            '<node text="您好，我关注这个岗位。"/><node resource-id="message_status" text="发送中"/>',
+        )
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-pending", log_dir=log_dir)
+            device = _FakeDevice(trace, [
+                _send_chat_xml(), _send_chat_xml(input_text=greeting), sending,
+            ])
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=6.0,
+            )
+
+        self.assertEqual(result.status, "unknown")
+        self.assertEqual(result.reason, "send_pending_unconfirmed")
+        self.assertEqual(result.new_outbound_messages, 0)
 
     def test_list_keeps_system_row_and_unknown_unread(self) -> None:
         """系统通知独立分类，缺少角标的行不因筛选模式变成已读或未读。"""

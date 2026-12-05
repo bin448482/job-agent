@@ -359,7 +359,8 @@ def run_new_job_batch(
             except Exception:
                 return _finish(ctx, counts, status="paused", reason="conversation_save_failed",
                                errors=["conversation_save_failed"], operation_status="paused")
-            counts.contacts_started += 1
+            if started.mode in {"new_contact", "new_job_contact"}:
+                counts.contacts_started += 1
 
             greeting_hash = hashlib.sha256(greeting.encode("utf-8")).hexdigest()
             send_decision = records.create_decision(
@@ -396,7 +397,10 @@ def run_new_job_batch(
             })
             if sent.status != "performed" or sent.new_outbound_messages != 1:
                 result = "unknown" if sent.status == "unknown" else "failed"
-                records.finish_decision(ctx, send_decision, result, action_taken=sent.status == "unknown")
+                records.finish_decision(
+                    ctx, send_decision, result,
+                    action_taken=sent.status in {"unknown", "failed"},
+                )
                 reason = sent.reason or "send_not_verified"
                 return _finish(ctx, counts, status="paused", reason=reason, errors=[reason],
                                operation_status="paused")
@@ -418,10 +422,6 @@ def run_new_job_batch(
                     errors=["input_method_restore_failed"], operation_status="paused",
                 )
 
-            if counts.greetings_sent >= batch_size or records.completed_at_local_day(ctx.connection) >= daily_job_limit:
-                continue
-            if ctx.remaining_seconds() <= 0:
-                continue
             try:
                 returned = actions.return_to("jobs", timeout_s=_remaining_timeout(ctx))
             except (BossActionError, DeviceError) as error:

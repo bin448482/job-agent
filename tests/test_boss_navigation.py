@@ -455,6 +455,58 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
         self.assertFalse(any(call[0] == "swipe" for call in device.calls))
 
+    def test_open_jobs_from_recommended_home_and_external_app_uses_notification_route(self) -> None:
+        """从推荐、应用主入口和外部应用进入消息通知，再确认新职位列表。"""
+
+        notification = (
+            '<hierarchy><node text="全部"/><node text="未读"/><node text="已读"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/recyclerView" scrollable="true" '
+            'bounds="[0,300][1080,2100]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/system_notification_item" '
+            'kind="system" clickable="true" bounds="[0,500][1080,800]">'
+            '<node text="发布了新职位" bounds="[50,530][700,620]"/>'
+            '</node></node></hierarchy>'
+        )
+        new_jobs = (
+            '<hierarchy><node text="新职位"/><node resource-id="com.hpbr.bosszhipin:id/rv_list" '
+            'scrollable="true" bounds="[0,200][1080,2200]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/view_job_card" clickable="true" '
+            'bounds="[0,300][1080,700]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_position_name" text="后端工程师"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_company_name" text="示例公司"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_salary_statue" text="20-30K"/>'
+            '</node></node></hierarchy>'
+        )
+        cases = (
+            [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+             ("com.hpbr.bosszhipin", ".MainActivity", notification),
+             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
+            [("com.hpbr.bosszhipin", ".MainActivity", "<hierarchy><node text=\"主页\"/>" + _navigation_labels() + "</hierarchy>"),
+             ("com.hpbr.bosszhipin", ".MainActivity", notification),
+             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
+            [("com.hpbr.bosszhipin", ".DetailActivity", _detail_xml()),
+             ("com.hpbr.bosszhipin", ".MainActivity", notification),
+             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
+            [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", _chat_xml()),
+             ("com.hpbr.bosszhipin", ".MainActivity", notification),
+             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
+            [("com.android.launcher", ".Launcher", "<hierarchy />"),
+             ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+             ("com.hpbr.bosszhipin", ".MainActivity", notification),
+             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, snapshots in enumerate(cases):
+                with self.subTest(index=index):
+                    trace, device = _trace_device(log_dir, snapshots)
+                    page = BossActions(device).open_jobs(JobsSource.NEW_NOTICE, timeout_s=10.0)
+                    self.assertEqual(page.kind, PageKind.JOBS)
+                    self.assertEqual(page.source, JobsSource.NEW_NOTICE)
+                    names = [call[0] for call in device.calls]
+                    self.assertIn("tap", names)
+                    if index == len(cases) - 1:
+                        self.assertIn("launch_app", names)
+
     def test_return_to_supported_lists_relocates_and_checks_each_page(self) -> None:
         """从详情返回消息或从消息进入职位时逐页重读并定位目标列表。"""
 

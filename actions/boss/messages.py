@@ -1023,9 +1023,9 @@ def _contains_identity(labels: tuple[str, ...], expected: str, *, company: bool 
 def _button_targets(
     root: ET.Element, labels: set[str]
 ) -> tuple[tuple[str, tuple[int, int, int, int]], ...]:
-    """从可点击节点查找指定标签及唯一 bounds，重叠节点不重复计数。"""
+    """每个目标标签只保留最小可点击控件，避免容器被当作额外按钮。"""
 
-    targets: set[tuple[str, tuple[int, int, int, int]]] = set()
+    candidates: list[tuple[str, ET.Element, tuple[int, int, int, int]]] = []
     for node in root.iter():
         if node.attrib.get("visible-to-user", "true").casefold() == "false":
             continue
@@ -1034,7 +1034,19 @@ def _button_targets(
         bounds = _parse_bounds(node.attrib.get("bounds"))
         if bounds is None:
             continue
-        targets.update((label, bounds) for label in labels if label in _all_labels(node))
+        candidates.extend((label, node, bounds) for label in labels if label in _all_labels(node))
+
+    targets: set[tuple[str, tuple[int, int, int, int]]] = set()
+    for label, node, bounds in candidates:
+        descendants = tuple(node.iter())
+        if any(
+            other_label == label and other_node is not node and other_node in descendants
+            and (other_bounds[2] - other_bounds[0]) * (other_bounds[3] - other_bounds[1])
+                < (bounds[2] - bounds[0]) * (bounds[3] - bounds[1])
+            for other_label, other_node, other_bounds in candidates
+        ):
+            continue
+        targets.add((label, bounds))
     return tuple(sorted(targets))
 
 
@@ -1102,12 +1114,23 @@ def start_conversation(
     if chat_page.kind == PageKind.DIALOG and chat_xml is not None:
         dialog = ET.fromstring(chat_xml)
         dialog_text = " ".join(_all_labels(dialog))
-        if "已沟通过" not in dialog_text or "继续沟通" not in dialog_text:
+        normalized_dialog = "".join(dialog_text.casefold().split())
+        new_job_confirmation = (
+            "新职位" in normalized_dialog
+            and "继续沟通" in normalized_dialog
+            and "温馨提示" in normalized_dialog
+        )
+        legacy_confirmation = "已沟通过" in dialog_text and "继续沟通" in dialog_text
+        if not (new_job_confirmation or legacy_confirmation):
             raise _error(actions, "confirmation_unrecognized", operation_id, chat_page, effect=True)
-        confirm = _button_targets(dialog, {"继续沟通", "确认", "继续"})
+        confirm = _button_targets(
+            dialog, {"继续沟通", "确认", "继续", "沟通新职位"}
+        )
         if len(confirm) != 1:
             raise _error(actions, "confirmation_target_ambiguous", operation_id, chat_page, effect=True)
         _tap_node(actions, confirm[0][1], chat_page, deadline, operation_id)
+        if new_job_confirmation:
+            mode = "new_job_contact"
         chat_page, chat_xml = navigation._read_after_effect(
             actions, deadline=deadline, operation_id=operation_id, previous_page=chat_page,
         )
@@ -1175,6 +1198,72 @@ def _send_resource_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
+def _message_signature(message: Message) -> tuple[str | None, str | None, str, str, str | None]:
+    """返回消息序列比较字段；重复正文无稳定 ID/时间时仍无法冒认新消息。"""
+
+    return (
+        message.message_id, message.timestamp_text, message.direction.value,
+        message.type.value, message.content,
+    )
+
+
+def _added_message_indexes(
+    before: tuple[Message, ...], after: tuple[Message, ...]
+) -> tuple[set[int], int]:
+    """用有序最长公共子序列标记新增行及发送前序列尾部锚点。"""
+
+    left = tuple(_message_signature(message) for message in before)
+    right = tuple(_message_signature(message) for message in after)
+    lengths = [[0] * (len(right) + 1) for _ in range(len(left) + 1)]
+    for i in range(len(left) - 1, -1, -1):
+        for j in range(len(right) - 1, -1, -1):
+            lengths[i][j] = (
+                1 + lengths[i + 1][j + 1] if left[i] == right[j]
+                else max(lengths[i + 1][j], lengths[i][j + 1])
+            )
+    matched_after: set[int] = set()
+    baseline_tail = -1
+    i = j = 0
+    while i < len(left) and j < len(right):
+        if left[i] == right[j]:
+            matched_after.add(j)
+            if i == len(left) - 1:
+                baseline_tail = j
+            i += 1
+            j += 1
+        elif lengths[i + 1][j] >= lengths[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return set(range(len(after))) - matched_after, baseline_tail
+
+
+def _target_delivery_state(root: ET.Element, text: str, new_indexes: set[int]) -> str:
+    """读取本轮新增目标我方消息气泡上的发送失败或进行中状态。"""
+
+    failed_tokens = ("发送失败", "发送未成功", "消息发送失败", "failed", "retry")
+    pending_tokens = ("发送中", "正在发送", "sending", "pending", "uploading")
+    for index, node in enumerate(_message_nodes(root)):
+        if index not in new_indexes:
+            continue
+        labels = _all_labels(node)
+        if not (text in labels or "\n".join(labels) == text):
+            continue
+        if _message_direction(node) != MessageDirection.OUTBOUND:
+            continue
+        state = " ".join(
+            value for child in node.iter()
+            for name in ("status", "state", "content-desc", "resource-id", "class")
+            if (value := child.attrib.get(name, "").strip())
+        ) + " " + " ".join(labels)
+        normalized = "".join(state.casefold().split())
+        if any("".join(token.casefold().split()) in normalized for token in failed_tokens):
+            return "failed"
+        if any("".join(token.casefold().split()) in normalized for token in pending_tokens):
+            return "pending"
+    return "clear"
+
+
 def send_text(
     actions: BossActions,
     ref: ConversationRef,
@@ -1213,11 +1302,19 @@ def send_text(
     new_outbound_count = 0
     result_page: PageState | None = page
     send_dispatched = False
+    delivery_state = "clear"
+    restore_reserve_s = 5.0
+    send_deadline = deadline - restore_reserve_s
+    if send_deadline <= time.monotonic():
+        return SendTextResult(
+            "not_performed", "send_restore_budget_unavailable", 0,
+            "not_started", "not_needed", page,
+        )
     try:
         try:
             session = actions.device.prepare_text_input(
                 keyboard_package,
-                timeout_s=_remaining(actions, deadline, operation_id, page),
+                timeout_s=_remaining(actions, send_deadline, operation_id, page),
                 parent_operation_id=operation_id,
             )
             prepare_status = "prepared"
@@ -1228,7 +1325,7 @@ def send_text(
             reason = "input_method_prepare_failed"
         if session is not None:
             try:
-                refreshed_page, refreshed_xml = _read_page(actions, deadline, operation_id)
+                refreshed_page, refreshed_xml = _read_page(actions, send_deadline, operation_id)
                 if refreshed_page.kind != PageKind.CHAT or refreshed_xml is None:
                     raise _error(actions, "chat_changed", operation_id, refreshed_page)
                 _verify_chat_identity(actions, refreshed_xml, ref, refreshed_page, operation_id)
@@ -1241,13 +1338,13 @@ def send_text(
                 field_bounds = _parse_bounds(refreshed_fields[0].attrib.get("bounds"))
                 if field_bounds is None:
                     raise _error(actions, "message_input_unavailable", operation_id, refreshed_page)
-                _tap_node(actions, field_bounds, refreshed_page, deadline, operation_id)
+                _tap_node(actions, field_bounds, refreshed_page, send_deadline, operation_id)
                 actions.device.input_text(
                     text, method="adb_keyboard", keyboard_package=keyboard_package,
-                    timeout_s=_remaining(actions, deadline, operation_id, refreshed_page),
+                    timeout_s=_remaining(actions, send_deadline, operation_id, refreshed_page),
                     parent_operation_id=operation_id,
                 )
-                input_page, input_xml = _read_page(actions, deadline, operation_id)
+                input_page, input_xml = _read_page(actions, send_deadline, operation_id)
                 if input_page.kind != PageKind.CHAT or input_xml is None:
                     raise _error(actions, "input_verification_unavailable", operation_id, input_page, effect=True)
                 _verify_chat_identity(actions, input_xml, ref, input_page, operation_id)
@@ -1260,34 +1357,69 @@ def send_text(
                 if send_bounds is None:
                     raise _error(actions, "send_control_unavailable", operation_id, input_page)
 
-                before_view = _view_from_xml(refreshed_page, refreshed_xml, ref)
-                _tap_node(actions, send_bounds, input_page, deadline, operation_id)
+                # Capture the baseline only after the exact input is visible: IME
+                # changes can otherwise expose older matching messages.
+                before_view = _view_from_xml(input_page, input_xml, ref)
+                _tap_node(actions, send_bounds, input_page, send_deadline, operation_id)
                 send_dispatched = True
-                before_count = sum(
-                    message.direction == MessageDirection.OUTBOUND
-                    and message.type == MessageType.TEXT and message.content == text
-                    for message in before_view.messages
-                )
                 while True:
-                    result_page, result_xml = _read_page(actions, deadline, operation_id)
+                    result_page, result_xml = _read_page(actions, send_deadline, operation_id)
                     if result_page.kind != PageKind.CHAT or result_xml is None:
                         raise _error(actions, "send_result_unknown", operation_id, result_page, effect=True)
                     _verify_chat_identity(actions, result_xml, ref, result_page, operation_id)
+                    result_root = ET.fromstring(result_xml)
                     after_view = _view_from_xml(result_page, result_xml, ref)
-                    after_count = sum(
-                        message.direction == MessageDirection.OUTBOUND
-                        and message.type == MessageType.TEXT and message.content == text
-                        for message in after_view.messages
+                    added_indexes, baseline_tail = _added_message_indexes(
+                        before_view.messages, after_view.messages,
                     )
-                    new_outbound_count = after_count - before_count
-                    if new_outbound_count:
-                        if new_outbound_count == 1:
+                    additions = [
+                        (index, message) for index, message in enumerate(after_view.messages)
+                        if index in added_indexes
+                        and message.direction == MessageDirection.OUTBOUND
+                        and message.type == MessageType.TEXT
+                        and text in (message.content or "").splitlines()
+                    ]
+                    delivery_state = _target_delivery_state(result_root, text, added_indexes)
+                    if delivery_state == "failed":
+                        send_status = "failed"
+                        reason = "send_failed"
+                        break
+                    if delivery_state == "pending":
+                        remaining = send_deadline - time.monotonic()
+                        if remaining <= 0:
+                            send_status = "unknown"
+                            reason = "send_pending_unconfirmed"
+                            break
+                        time.sleep(min(0.1, remaining))
+                        continue
+                    if len(additions) == 1:
+                        index, message = additions[0]
+                        has_fresh_identifier = (
+                            message.message_id is not None
+                            and all(old.message_id != message.message_id for old in before_view.messages)
+                        ) or (
+                            message.message_id is None and message.timestamp_text is not None
+                            and all(old.timestamp_text != message.timestamp_text for old in before_view.messages)
+                        )
+                        has_baseline_anchor = not before_view.messages or baseline_tail >= 0
+                        if (
+                            has_fresh_identifier
+                            and has_baseline_anchor
+                            and index > baseline_tail
+                            and index == max(0, len(after_view.messages) - 1)
+                            and before_view.latest_tail_visible is not False
+                        ):
                             send_status = "performed"
+                            new_outbound_count = 1
                         else:
                             send_status = "unknown"
-                            reason = "new_outbound_message_ambiguous"
+                            reason = "new_outbound_identity_unconfirmed"
                         break
-                    remaining = deadline - time.monotonic()
+                    if len(additions) > 1:
+                        send_status = "unknown"
+                        reason = "new_outbound_message_ambiguous"
+                        break
+                    remaining = send_deadline - time.monotonic()
                     if remaining <= 0:
                         send_status = "unknown"
                         reason = "new_outbound_message_unconfirmed"
@@ -1296,19 +1428,27 @@ def send_text(
             except BossActionError as error:
                 result_page = error.page or result_page
                 send_status = "unknown" if send_dispatched or error.effect_may_have_occurred else "not_performed"
-                reason = error.reason
+                reason = (
+                    "send_pending_unconfirmed"
+                    if send_dispatched and delivery_state == "pending" and error.reason == "timeout"
+                    else error.reason
+                )
             except DeviceError as error:
                 send_status = "unknown" if send_dispatched or error.effect_may_have_occurred else "not_performed"
                 reason = error.reason
     finally:
         if session is not None:
             try:
-                actions.device.restore_text_input(
-                    session,
-                    timeout_s=max(0.1, min(5.0, deadline - time.monotonic())),
-                    parent_operation_id=operation_id,
-                )
-                restore_status = "restored"
+                restore_remaining = deadline - time.monotonic()
+                if restore_remaining <= 0:
+                    restore_status = "not_attempted_deadline"
+                else:
+                    actions.device.restore_text_input(
+                        session,
+                        timeout_s=min(restore_reserve_s, restore_remaining),
+                        parent_operation_id=operation_id,
+                    )
+                    restore_status = "restored"
             except DeviceError:
                 restore_status = "failed"
 

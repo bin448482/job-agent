@@ -49,9 +49,6 @@ def workflow_command(args: argparse.Namespace) -> int:
     output_format = getattr(args, "format", "text")
 
     if workflow_id == "new-jobs":
-        if output_format != "json":
-            print("new-jobs requires --format json", file=sys.stderr)
-            return 2
         serial = getattr(args, "serial", None)
         if not isinstance(serial, str) or not serial.strip():
             print(json.dumps({

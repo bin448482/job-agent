@@ -36,9 +36,9 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ### workflow（工作流执行）
 ```
 python -m cli workflow WORKFLOW_ID [--format text|json]
-python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] --format json
+python -m cli workflow new-jobs --serial SERIAL [--max-seconds N]
 ```
-通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，输出单行 JSON，不输出招呼正文或密钥。缺少 LLM 配置时在设备构造和数据库访问前结束。`--help` 不读取 `.env`。
+通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。缺少 LLM 配置时在设备构造和数据库访问前结束。`--help` 不读取 `.env`。
 
 ## 依赖
 
