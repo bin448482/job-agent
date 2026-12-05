@@ -491,8 +491,80 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.filter_mode, messages.ConversationFilterMode.UNREAD)
         self.assertEqual(len(result.items), 2)
         self.assertEqual(result.items[0].unread, True)
+        self.assertEqual(result.items[0].unread_evidence, "visible_badge_count")
+        self.assertIn("explicit_contact_field", result.items[0].kind_evidence)
+        self.assertIn("explicit_stable_id", result.items[0].row_evidence)
+        self.assertIn("visible_bounds", result.items[0].row_evidence)
         self.assertEqual(result.items[1].kind, messages.ConversationKind.SYSTEM)
         self.assertIsNone(result.items[1].unread)
+        self.assertEqual(result.items[1].unread_evidence, "no_visible_unread_marker")
+        self.assertIn("visible_system_marker", result.items[1].kind_evidence)
+
+    def test_conversation_unread_evidence_preserves_yes_no_unknown(self) -> None:
+        """只按明确 XML 角标判断未读或已读，缺少可见标记时保持 unknown。"""
+
+        no_badge = _messages_xml().replace(
+            '<node resource-id="unread_badge" text="2"/></node>', '</node>', 1
+        )
+        cases = (
+            (_messages_xml(), True, "visible_badge_count"),
+            (_messages_xml().replace('text="2"', 'text="0"', 1), False, "visible_badge_count"),
+            (_messages_xml().replace(
+                'resource-id="conversation_row" clickable="true"',
+                'resource-id="conversation_row" unread="true" clickable="true"', 1
+            ), True, "row_attribute:unread+visible_badge_count"),
+            (no_badge.replace(
+                'resource-id="conversation_row" clickable="true"',
+                'resource-id="conversation_row" unread="false" clickable="true"', 1
+            ), False, "row_attribute:unread"),
+            (_messages_xml().replace(
+                'resource-id="conversation_row" clickable="true"',
+                'resource-id="conversation_row" unread="false" clickable="true"', 1
+            ), None, "conflicting_unread_markers"),
+            (no_badge, None, "no_visible_unread_marker"),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (xml, expected_unread, expected_evidence) in enumerate(cases):
+                with self.subTest(index=index):
+                    trace = TraceContext.create(f"b3-unread-state-{index}", log_dir=log_dir)
+                    result = BossActions(_FakeDevice(trace, [xml])).read_conversation_list(timeout_s=2.0)
+                    self.assertEqual(result.items[0].unread, expected_unread)
+                    self.assertEqual(result.items[0].unread_evidence, expected_evidence)
+
+    def test_conversation_scroll_progress_never_infers_full_list_completion(self) -> None:
+        """滚动无变化不算进展，局部视口也只有显式边界标签能证明到底。"""
+
+        changed = _messages_xml().replace('text="张三"', 'text="李四"', 1)
+        bottom = _messages_xml().replace(
+            '</node></hierarchy>', '<node text="没有更多"/></node></hierarchy>', 1
+        )
+        cases = (
+            (
+                [_messages_xml(), _messages_xml().replace(
+                    'bounds="[0,100][1000,300]"', 'bounds="[0,70][1000,270]"', 1
+                )],
+                False,
+                None,
+                "scroll_no_content_change",
+            ),
+            ([_messages_xml(), changed], True, None, "scroll_content_changed"),
+            ([_messages_xml(), bottom], False, True, "scroll_no_content_change"),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (snapshots, expected_changed, expected_bottom, evidence) in enumerate(cases):
+                with self.subTest(index=index):
+                    trace = TraceContext.create(f"b3-list-scroll-{index}", log_dir=log_dir)
+                    result = BossActions(_FakeDevice(trace, snapshots)).scroll_conversations("down", timeout_s=2.0)
+                    self.assertEqual(result.changed, expected_changed)
+                    self.assertEqual(result.bottom_reached, expected_bottom)
+                    self.assertIn(evidence, result.status_evidence)
+                    if index == 1:
+                        self.assertIn(
+                            result.items[1].ref,
+                            result.overlap_refs,
+                        )
+                    if expected_bottom is None:
+                        self.assertNotIn("list_complete", result.status_evidence)
 
     def test_duplicate_identity_is_ambiguous_without_collapsing_rows(self) -> None:
         """重复可见联系人保留两行并标记歧义，不能只按文本点击。"""

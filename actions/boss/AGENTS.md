@@ -11,7 +11,7 @@
 - `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作。
 - `navigation.py`：保守页面识别、按当前 XML 定位列表入口、探测/打开新职位通知、共享截止时间与 trace 父子关联。
 - `jobs.py`：B1职位列表/详情的当前视口读取、身份重定位和有限详情滚动；不声称完整JD。
-- `messages.py`：B2 身份核验、沟通入口、文本发送与新增消息核验；B3会话筛选/列表及当前聊天视口读取；区分系统通知和unknown。
+- `messages.py`：B2 身份核验、沟通入口、文本发送与新增消息核验；B3会话筛选/列表及当前聊天视口读取；提供未读/类型/行定位依据与滚动进展，不混淆HR意图。
 - `AGENTS.md`：本目录职责与文件索引。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本指南。
 
@@ -45,6 +45,8 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 
 `BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。
 
+`ConversationSummary.unread` 保持 `True/False/None` 三态，`unread_evidence` 标明行属性、可见角标计数/标记、矛盾或无可见标记；缺少可见信号（包括隐藏角标）或信号相互矛盾时为 `None`，不以空角标判已读。`kind_evidence` 与 `row_evidence` 为分类和行定位提供可追溯依据，未读状态不推导 HR 业务意图。`scroll_conversations` 复用 `ListPage` 的 `viewport_id/changed/overlap_refs/overlap_complete/top_reached/bottom_reached/status_evidence`；进展签名忽略纯坐标位移，边界只认当前 XML 的明确行外标记。局部列表或无进展不会被报告为全量完成。
+
 `start_conversation` 先核对职位详情，再进入新沟通或已有会话；若平台提示已沟通过，必须定位唯一明确确认项，然后核验聊天联系人、公司和职位。按钮定位按每个目标文本选最小明确可点击控件；“温馨提示/是否就新职位继续沟通/沟通新职位”确认记为 `new_job_contact`，单纯打开“继续沟通”聊天仍为 `existing_conversation`。`send_text` 保留已有草稿、核对目标和完整输入文本、在输入后记录消息序列基线、单击一次发送，并检查发送失败/发送中标记；核验输入已消耗、无失败/发送中状态，且基线尾部之后恰好新增一条我方同文消息；稳定消息 ID 是辅助证据，无 ID/新时间时可用完整有序基线、同文出现次数及最新尾部或其他消息锚点综合核验。纯同文序列缺少尾部证据时仍为 unknown。历史同文、序列位置不明、发送状态失败或仍在发送均不算本轮成功。发送操作在总截止时间内预留 5 秒恢复输入法；无剩余恢复预算时不派发恢复命令，并独立报告发送与恢复状态。结果未知不自动重发。
 
 ## 真机校准（2026-12-05）
@@ -72,6 +74,8 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 当前结构实机：人工新职位列表读取 4 张可见卡、独立库保存 1 条发现；初次目标矩形未生效，实际点了整行中心，现已修正后代识别。修正后公司中心单击、临时同点60ms短按分别未打开详情；每次均留证，最终仍列表。B1 详情保存/返回、B0 程序通知入口仍未验证通过，B2 未执行；证据和复跑命令见实施计划“公司区域与实际派发坐标校准”节。只读导航结果未知可在新现场证据基础上修正复验，不把沟通/发送/删除 unknown 不重放规则扩大为禁止所有导航复验。
 
 根目录运行 `python -m unittest discover -s tests -v`。现有 B0/B1/B2/B3 离线用例均使用合成 XML 或 mock；新职位完整批次检查位于 ignored 本机临时目录，未操作手机。B1详情仍标为partial；B2页面标记、身份字段、输入法和新增消息识别均待实机核验。BOSS 页面动作在变化后重读，不盲目重放点击或发送；新职位工作流与临时检查状态见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`。
+
+本次 P1 未读证据与会话列表进展改动仅离线验证，未进行红色像素校准或实机复验；当前设备资源 ID、角标 XML 语义和显式列表边界仍待截图/XML交叉核验。
 
 ## 扩展规范
 
