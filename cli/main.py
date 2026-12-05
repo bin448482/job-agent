@@ -28,4 +28,3 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_doctor(args._doctor_command, json_output=args.json_output)
     raise AssertionError(f"unhandled command: {args.command}")
 
-\n

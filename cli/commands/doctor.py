@@ -95,4 +95,3 @@ def run_doctor(
         _write_text(report, stream)
     return exit_code
 
-\n

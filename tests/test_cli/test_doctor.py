@@ -82,5 +82,3 @@ class DoctorCliTests(unittest.TestCase):
         with patch("cli.main.run_doctor", return_value=0) as runner:
             self.assertEqual(main(["doctor", "fix", "--json"]), 0)
         runner.assert_called_once_with("fix", json_output=True)
-
-\n
