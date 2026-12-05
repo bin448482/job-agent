@@ -347,6 +347,10 @@ def run_new_job_batch(
                 started = actions.start_conversation(candidate.ref, timeout_s=_remaining_timeout(ctx))
                 conversation_key = records.save_conversation_start(ctx, job_id, started)
                 records.finish_decision(ctx, conversation_decision, "performed", action_taken=True)
+            except records.RecordError as error:
+                records.finish_decision(ctx, conversation_decision, "unknown", action_taken=True)
+                return _finish(ctx, counts, status="paused", reason=error.reason,
+                               errors=[error.reason], operation_status="paused")
             except TimeoutError:
                 records.finish_decision(ctx, conversation_decision, "failed", action_taken=False)
                 status = "completed" if counts.greetings_sent else "skipped"

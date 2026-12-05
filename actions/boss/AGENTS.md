@@ -19,7 +19,7 @@
 
 `BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。
 
-`start_conversation` 先核对职位详情，再进入新沟通或已有会话；若平台提示已沟通过，必须定位唯一明确确认项，然后核验聊天联系人、公司和职位。按钮定位按每个目标文本选最小明确可点击控件；“温馨提示/是否就新职位继续沟通/沟通新职位”确认记为 `new_job_contact`，单纯打开“继续沟通”聊天仍为 `existing_conversation`。`send_text` 保留已有草稿、核对目标和完整输入文本、在输入后记录消息序列基线、单击一次发送，并检查发送失败/发送中标记；只在基线之后出现一条有稳定消息 ID 或新时间证据的我方文本消息时返回 `performed`。历史同文、序列位置不明、发送状态失败或仍在发送均不算本轮成功。发送操作在总截止时间内预留 5 秒恢复输入法；无剩余恢复预算时不派发恢复命令，并独立报告发送与恢复状态。结果未知不自动重发。
+`start_conversation` 先核对职位详情，再进入新沟通或已有会话；若平台提示已沟通过，必须定位唯一明确确认项，然后核验聊天联系人、公司和职位。按钮定位按每个目标文本选最小明确可点击控件；“温馨提示/是否就新职位继续沟通/沟通新职位”确认记为 `new_job_contact`，单纯打开“继续沟通”聊天仍为 `existing_conversation`。`send_text` 保留已有草稿、核对目标和完整输入文本、在输入后记录消息序列基线、单击一次发送，并检查发送失败/发送中标记；核验输入已消耗、无失败/发送中状态，且基线尾部之后恰好新增一条我方同文消息；稳定消息 ID 是辅助证据，无 ID/新时间时可用完整有序基线、同文出现次数及最新尾部或其他消息锚点综合核验。纯同文序列缺少尾部证据时仍为 unknown。历史同文、序列位置不明、发送状态失败或仍在发送均不算本轮成功。发送操作在总截止时间内预留 5 秒恢复输入法；无剩余恢复预算时不派发恢复命令，并独立报告发送与恢复状态。结果未知不自动重发。
 
 ## 真机校准（2026-12-05）
 

@@ -446,24 +446,34 @@ def save_conversation_start(
         raise RecordError("conversation_contact_unavailable")
     now = ctx.now_local()
     stable_key = f"boss:id:{ref.stable_id}" if ref.stable_id else None
-    conversation_key = stable_key or f"boss:job:{job_id}:contact:{_identity_key({'title': ref.contact, 'company': ref.company, 'recruiter': None, 'salary': None, 'location': None})[:20]}"
+    conversation_key = stable_key or f"boss:observed:{uuid.uuid4().hex}"
     with transaction(ctx.connection):
-        existing = ctx.connection.execute(
-            """SELECT conversation_key FROM hr_conversations
+        candidates = ctx.connection.execute(
+            """SELECT * FROM hr_conversations
                WHERE platform = 'boss' AND (conversation_key = ? OR recruiter_id = ?)""",
             (stable_key, ref.stable_id),
-        ).fetchone() if stable_key else None
-        if existing is None:
-            existing = ctx.connection.execute(
-                """SELECT conversation_key FROM hr_conversations
-                   WHERE platform = 'boss' AND contact_name = ? AND job_id = ?
-                     AND (? IS NULL OR recruiter_id IS NULL OR recruiter_id = ?)""",
-                (ref.contact, job_id, ref.stable_id, ref.stable_id),
-            ).fetchone()
+        ).fetchall() if stable_key else []
+        if not candidates:
+            observed = ctx.connection.execute(
+                "SELECT * FROM hr_conversations WHERE platform = 'boss'"
+            ).fetchall()
+            candidates = [
+                row for row in observed
+                if _normalized(row["contact_name"]) == _normalized(ref.contact)
+                and (
+                    ref.company and _normalized(row["company"]) == _normalized(ref.company)
+                    or not ref.company and row["job_id"] == job_id
+                )
+                and (not ref.stable_id or row["recruiter_id"] in {None, ref.stable_id})
+            ]
+        if len(candidates) > 1:
+            raise RecordError("conversation_identity_ambiguous")
+        existing = candidates[0] if candidates else None
         if existing is not None:
-            conversation_key = str(existing[0])
+            conversation_key = str(existing["conversation_key"])
             ctx.connection.execute(
-                """UPDATE hr_conversations SET company = ?, position = ?, recruiter_id = COALESCE(?, recruiter_id),
+                """UPDATE hr_conversations SET company = COALESCE(?, company), position = COALESCE(?, position),
+                   recruiter_id = COALESCE(?, recruiter_id),
                    last_intent = ?, updated_at = ? WHERE conversation_key = ?""",
                 (ref.company, ref.job, ref.stable_id, start_result.mode, now, conversation_key),
             )

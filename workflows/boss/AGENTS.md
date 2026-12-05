@@ -15,6 +15,7 @@
 
 - 入口为 `run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes)`。
 - 依赖 `actions.boss` 公共接口、`workflows.records` 及现有 SQLite 九表；不能自行调用 ADB 或新增批次表。
+- 同 HR 无会话 ID 时可用联系人+公司唯一匹配复用跨职位聊天；多个已知会话不能消歧时将沟通决定记为 unknown 并保留现场。
 - 外部动作前先保存决定意图；结果未知时暂停并保留现场，重跑检查必须阻止自动重试。
 - 招呼仅可由调用方提供的 LLM 生成器创建；此工作流不逐职位评价适配度。
 - `contacts_started` 只统计真实新沟通（`new_contact` / `new_job_contact`）；打开已有聊天不计入，`greetings_sent` 单独按核验新增我方消息计数。

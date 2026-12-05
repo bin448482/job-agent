@@ -1199,7 +1199,7 @@ def _send_resource_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
 
 
 def _message_signature(message: Message) -> tuple[str | None, str | None, str, str, str | None]:
-    """返回消息序列比较字段；重复正文无稳定 ID/时间时仍无法冒认新消息。"""
+    """返回有序消息比较字段，保留同文重复行而不以时间作为发送前置。"""
 
     return (
         message.message_id, message.timestamp_text, message.direction.value,
@@ -1394,20 +1394,47 @@ def send_text(
                         continue
                     if len(additions) == 1:
                         index, message = additions[0]
-                        has_fresh_identifier = (
-                            message.message_id is not None
-                            and all(old.message_id != message.message_id for old in before_view.messages)
-                        ) or (
-                            message.message_id is None and message.timestamp_text is not None
-                            and all(old.timestamp_text != message.timestamp_text for old in before_view.messages)
+                        # IDs strengthen identity when exposed, but normal BOSS
+                        # text bubbles may have neither IDs nor fresh time labels.
+                        before_messages = before_view.messages
+                        prefix_preserved = tuple(
+                            _message_signature(old) for old in before_messages
+                        ) == tuple(
+                            _message_signature(old) for old in after_view.messages[:index]
                         )
-                        has_baseline_anchor = not before_view.messages or baseline_tail >= 0
+                        has_other_anchor = any(
+                            old.direction != MessageDirection.OUTBOUND
+                            or text not in (old.content or "").splitlines()
+                            for old in before_messages
+                        )
+                        result_fields = _edit_fields(result_root)
+                        input_consumed = (
+                            len(result_fields) == 1
+                            and result_fields[0].attrib.get("text", "") == ""
+                        )
+                        same_id_seen = message.message_id is not None and any(
+                            old.message_id == message.message_id for old in before_messages
+                        )
+                        fresh_id = message.message_id is not None and not same_id_seen
+                        retained_tail = (
+                            index > 0 and before_view.latest_tail_visible is True
+                            and tuple(_message_signature(old) for old in before_messages[-index:])
+                            == tuple(_message_signature(old) for old in after_view.messages[:index])
+                        )
+                        sequence_evidence = retained_tail or prefix_preserved and (
+                            not before_messages or has_other_anchor
+                            or before_view.latest_tail_visible is True
+                        )
                         if (
-                            has_fresh_identifier
-                            and has_baseline_anchor
+                            not same_id_seen
+                            and (fresh_id or sequence_evidence)
+                            and (not before_messages or baseline_tail >= 0)
                             and index > baseline_tail
-                            and index == max(0, len(after_view.messages) - 1)
+                            and index == len(after_view.messages) - 1
+                            and added_indexes == {index}
+                            and input_consumed
                             and before_view.latest_tail_visible is not False
+                            and after_view.latest_tail_visible is not False
                         ):
                             send_status = "performed"
                             new_outbound_count = 1
