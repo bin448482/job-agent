@@ -163,6 +163,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-05 20:26通知有界重试修正已跑真实批次：入口成功，job1 completed跳过，job2固定文案sent/new_outbound_verified1且job_completed已写入，随后返回列表单次BACK后timeout/导航unknown停止，未处理下一目标。visible/opened/saved=4/1/1、contacts/greetings=1/1、skipped_completed/reconciliation=1/0；正式库变为jobs/discoveries/conversations/messages=2/3/2/3（2 verified招呼+1方向核实的开始时outbound），无unknown消息，IME restored、LLM0，最终ChatRoomActivity。证据`data/acceptance/20261205-202050-manual-batch-f6dc1d`，183既有及16临时方法通过；入口本轮首击成功，实机未触发新增重试分支，完整批次仍未通过。
+
 2026-12-05 20:10人工确认批次增加`manual_authorized=True`/CLI `--manual`，仅绕过冷却，日限保持；默认自动模式仍遵守30分钟冷却。正式库BATCH_SIZE/DAILY_JOB_LIMIT/COOLDOWN=5/10/30、今日completed=1，真实尝试在通知入口单次tap后轮询timeout，导航unknown保留现场，发送未执行；visible/opened/saved、contacts/greetings与两类跳过均0，库仍1/1/1/1，最终messages。证据`data/acceptance/20261205-200942-manual-batch-19a90f`，183既有测试与5临时方法通过；未重试导航、不调用LLM、不宣称整体工作流通过，详见实施计划。
 
 2026-12-05 20:00按用户授权完成正式库备份与校准：jobs/discoveries/conversations/messages从1/2/1/20变为1/1/1/1，删除19条未确认unknown观察（12image/7text）和1条重复发现，保留唯一verified outbound与最早发现。删除ID/数量/原因及备份路径通过records事务写入审计，operation_records逐字段不变、冷却未改，SQLite integrity_check=ok。save_conversation_start只持久化inbound/outbound，unknown/system候选不入正式消息表；本轮仅DB/代码，无手机操作或LLM调用。备份与回归证据见实施计划最新节，未扩展为整体工作流通过。

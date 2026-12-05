@@ -500,6 +500,25 @@ git diff --check
 本轮三个 attempt 互不覆盖；第三次 `00-initial.xml/png`、`99-final.xml/png`、`result.json`、`REPORT.md`、独立 `acceptance.sqlite3` 和 `device-4915608cda7f483c93cb8470ba1a5631.jsonl` 均留在上述忽略目录。职位可见/打开/保存/返回核验均为 0，独立库 jobs/discoveries/conversations/messages 均为 0；未点击立即沟通/继续沟通，未操作输入法、输入文本、发送消息或调用真实 LLM。已离线检查 trace 无相应动作。
 
 最小修正的最终回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v` 为 2 方法通过，现有导航 18 方法通过，全量 `python -m unittest discover -s tests -v` 为 181 tests OK（输出 `data/tmp_checks/readonly_fix_unittest_output.txt`），`git diff --check` 通过。本轮结果为设备连接/绑定成功、通知标题定位缺陷已修正，但新职位入口业务实机检查未通过；职位读取/保存/返回未测，沟通发送及整体工作流均未验收。保留现场与 worktree，下一步由协调端和用户决定；本次点击结果未知，不自动重跑。
+# 2026-12-05 20:26 通知有界重试与真实批次部分成功
+
+协调端对照实测证明同一通知标题坐标有时丢击、有时成功，且新会话插入会使通知下移；不再归因为固定死区。B0新增最多3次通知尝试：每次重新核验最新BOSS消息页中的唯一系统通知和标题bounds；点击后立即重读，仍消息则等2秒并再次重读，离开消息页立即进入既有5读/12秒落地轮询，不再点通知。三次仍消息报notification_stale/unknown；不改变沟通或发送零重试规则、来源校验和纯推荐拒绝。
+
+新增3个临时方法覆盖首击丢失且标题下移后第二击成功（断言两次标题坐标不同）、始终消息页恰3次后unknown、已离消息页只有首个通知点击；既有临时陈旧通知断言随明确新重试合同改为3次，仍断言拒绝来源，未弱化失败边界。`python -m unittest data.tmp_checks.test_notice_tab_landing data.tmp_checks.test_boss_notice_title data.tmp_checks.test_manual_batch data.tmp_checks.test_skip_contacted_jobs -v`通过16方法，日志`data/tmp_checks/notice-retry-regression.log`；既有183方法通过，日志`data/tmp_checks/notice-retry-existing.log`。临时工作流检查均ignored不提交；git diff --check通过。
+
+实际命令`python -m data.tmp_checks.boss_manual_batch_live --execute`；正式库`data/job_agent.sqlite3`、配置5/10/30、manual_authorized=True，今日completed原1。doctor与唯一ready检查通过，起点为GeekInteractAllActivity/jobs，先open_messages再通知路线。本次通知首击成功、再点新职位tab一次（trace导航tap总2），因此新增“丢击后重试”分支本轮未实际触发，不能声称其已实机覆盖；已实际查看`001-open_jobs-after.png`确认新职位tab和卡片。
+
+| 职位（仅本机ID） | 发送结果 | 说明 |
+| --- | --- | --- |
+| job1 | skipped / completed | 未打开、未沟通、未发送 |
+| job2 | sent / new_outbound_verified | 新沟通1、固定文案新增outbound1；send_text/job_completed均performed |
+
+job2输入连接等待与全文核验后，实际input_text1、输入框tap1、发送tap1，IME prepared/restored。已实际查看`005-send_text-after.png`与最终`99-final.png`：固定智能体文案右侧气泡及送达可见。随后return_to仅BACK1，页面未离chat，约240秒动作预算耗尽而timeout/导航unknown；立即停止，未重试BACK、未重发、未继续下个职位。**批次paused/timeout，但该条发送sent，二者分开记录**。原result-original.json保留封装器误将return_to错误覆盖到职位发送状态的报告，result.json只校准报告字段：保留sent并把返回unknown放入独立return_to对象；未改设备动作或数据库。
+
+实际计数jobs_visible/opened/saved=4/1/1、jobs_seen=2、contacts_started/greetings_sent=1/1、skipped_completed/skipped_reconciliation=1/0。正式库jobs/discoveries/conversations/messages从1/1/1/1变为2/3/2/3；发现3为原发现1+本次两职位各发现1，不是重复职位；消息3为两个new_outbound_verified（原1+本轮1）及一个方向明确的visible_at_conversation_start outbound（平台自动招呼），无unknown候选。今日completed=2，integrity_check=ok；LLM0，没有请求模型。operation=`8fd6123d582f49f6b603a94a4c839e27` paused，job2已完成事实保留，不因返回失败重发。
+
+证据目录`data/acceptance/20261205-202050-manual-batch-f6dc1d`含00-initial/01-messages、各动作前后PNG/XML/前台、实际UI读取ui-*.xml、doctor、progress、result/result-original、db-metadata及`device-968c68cd056945078cda0fb18b4a20a2.jsonl`。最终chat / .chat.single.activity.ChatRoomActivity，现场保留。通知入口和首新职位发送成功，返回列表失败/unknown；后续4个新职位未测、needs_reconciliation跳过本轮未出现，整体工作流未通过，未合并/release。
+
 # 2026-12-05 20:10 人工确认绕过冷却及正式批次实测
 
 用户明确决定冷却只用于自动运行，人工确认后可立即运行；新增`run_new_job_batch(..., manual_authorized=False)`和CLI `python -m cli workflow new-jobs --serial SERIAL --manual`。只有人工明确确认时传True，跳过cooldown_remaining_seconds，不改配置/历史时间；默认/自动模式仍受配置30分钟冷却，自然日日限始终执行。未改变已completed/needs_reconciliation职位跳过、发送unknown立即停止、输入法恢复与新outbound核验。

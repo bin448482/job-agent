@@ -30,6 +30,8 @@
 
 ## 已知限制
 
+20:26通知重试修正后的实测：入口成功、completed职位跳过1，新职位sent1且已写job_completed，返回列表单次BACK后timeout/导航unknown停止。visible/opened/saved=4/1/1、contacts/greetings=1/1、库2/3/2/3、IME restored、LLM0，最终chat。未继续下一职位，整体工作流未通过；新重试分支本轮首击成功未实际触发，离线3独立场景通过，完整证据/计数见实施计划最新节。
+
 20:10人工授权批次真机尝试在通知入口timeout（导航unknown），单次通知tap后仍messages，未读职位或发送，正式库仍1/1/1/1。新增manual_authorized/CLI --manual仅跳过冷却，默认自动冷却和所有模式日限保持，3个独立临时方法验证人工/默认/日限，另2个去重方法回归、183既有方法通过；证据及未测项见实施计划最新记录，保留现场未重放。
 
 2026-12-05 20:00正式库清理已执行：先备份，再经records事务删除19条unknown候选（12image/7text）及1条重复发现，保留已核验outbound；四表计数1/2/1/20→1/1/1/1。删除有逐ID/原因审计，operation_records及冷却保持不变；聊天视图未知/系统候选不再入正式消息表。本轮纯DB/代码，无设备或LLM调用，未新增实机验收结论；备份、报告及回归见实施计划最新节。

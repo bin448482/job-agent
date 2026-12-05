@@ -555,12 +555,8 @@ def open_jobs(
         if matches:
             if len(matches) > 1:
                 raise _action_error(actions, "notification_ambiguous", operation_id, page)
-            points = _notification_title_points(ui_xml)
-            if len(points) != 1:
-                raise _action_error(actions, "notification_target_unavailable", operation_id, page)
-            _tap_notification_point(actions, points[0], page, deadline, operation_id)
-            return _wait_notification_jobs(
-                actions, deadline=deadline, operation_id=operation_id, previous_page=page,
+            return _open_notification_with_retry(
+                actions, page, ui_xml, deadline=deadline, operation_id=operation_id,
             )
 
         signature = tuple((item.ref.stable_id, item.raw_labels) for item in listing.items)
@@ -593,6 +589,42 @@ def open_jobs(
         # navigation failure. Keep the current messages page visible and let
         # callers distinguish it from an opened new-jobs list.
         return replace(page, markers=(*page.markers, "no_notification"))
+
+
+def _open_notification_with_retry(
+    actions: BossActions, page: PageState, ui_xml: str, *, deadline: float, operation_id: str,
+) -> PageState:
+    """仅在最新消息页仍有唯一通知时重定位重试，最多三次且离页后不再点击。"""
+    from . import messages
+
+    for attempt in range(3):
+        matches = [item for item in messages._list_page(page, ui_xml).items
+                   if item.kind == messages.ConversationKind.SYSTEM
+                   and any("发布了新职位" in label for label in item.raw_labels)]
+        if len(matches) > 1:
+            raise _action_error(actions, "notification_ambiguous", operation_id, page,
+                                effect_may_have_occurred=attempt > 0)
+        points = _notification_title_points(ui_xml)
+        if len(matches) != 1 or len(points) != 1:
+            raise _action_error(actions, "notification_target_unavailable", operation_id, page,
+                                effect_may_have_occurred=attempt > 0)
+        _tap_notification_point(actions, points[0], page, deadline, operation_id)
+        try:
+            page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+            if page.kind == PageKind.MESSAGES:
+                time.sleep(min(2, _remaining_timeout(actions, deadline, operation_id, page)))
+                page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+        except (BossActionError, DeviceError) as error:
+            error.effect_may_have_occurred = True
+            raise
+        if page.kind != PageKind.MESSAGES:
+            return _wait_notification_jobs(
+                actions, deadline=deadline, operation_id=operation_id, previous_page=page,
+            )
+        if ui_xml is None or page.package != actions.boss_package:
+            break
+    raise _action_error(actions, "notification_stale", operation_id, page,
+                        effect_may_have_occurred=True)
 
 
 def _wait_notification_jobs(
