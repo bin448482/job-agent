@@ -12,7 +12,10 @@ from device.interface import DeviceError
 
 from . import jobs, messages, navigation
 from .jobs import JobDetail, JobRef, JobSummary
-from .messages import ConversationFilterMode, ConversationRef, ConversationSummary, ConversationView
+from .messages import (
+    ConversationFilterMode, ConversationRef, ConversationSummary, ConversationView,
+    ConversationStartResult, SendTextResult,
+)
 from .types import BossActionError, JobsSource, ListPage, NavigationTarget, PageState
 
 
@@ -34,6 +37,7 @@ class BossActions:
             raise ValueError("boss_package must be a non-empty string")
         self.device = device
         self.boss_package = boss_package
+        self._jobs_source = None
 
     def _run_action(
         self,
@@ -242,6 +246,37 @@ class BossActions:
             lambda deadline, operation_id: jobs.read_job_detail(
                 self, deadline=deadline, operation_id=operation_id
             ),
+        )
+
+    def start_conversation(self, ref: JobRef, *, timeout_s: float) -> ConversationStartResult:
+        """从职位详情核验目标并开启或进入该职位对应的沟通会话。"""
+
+        return self._run_action(
+            "start_conversation",
+            timeout_s,
+            lambda deadline, operation_id: messages.start_conversation(
+                self, ref, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def send_text(
+        self,
+        ref: ConversationRef,
+        text: str,
+        *,
+        keyboard_package: str,
+        timeout_s: float,
+    ) -> SendTextResult:
+        """在目标会话核验输入全文，点击一次发送并核验新增我方消息。"""
+
+        return self._run_action(
+            "send_text",
+            timeout_s,
+            lambda deadline, operation_id: messages.send_text(
+                self, ref, text, keyboard_package=keyboard_package,
+                deadline=deadline, operation_id=operation_id,
+            ),
+            parameters={"text_length": len(text) if isinstance(text, str) else None},
         )
 
     def set_conversation_filter(

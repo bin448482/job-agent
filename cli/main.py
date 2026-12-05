@@ -9,9 +9,9 @@ from .commands import doctor_command, query_command, workflow_command
 
 
 def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
-    """构建命令行参数解析器；未传配置时读取 .env。"""
+    """构建参数解析器；帮助和语法检查不读取本机配置文件。"""
 
-    settings = settings or load_settings()
+    settings = settings or Settings()
     parser = argparse.ArgumentParser(
         prog="python -m cli",
         description="job-agent 命令行工具",
@@ -61,7 +61,12 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
     # workflow 命令
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
-    workflow_parser.add_argument("workflow_id", help="工作流 ID")
+    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；使用 new-jobs 执行 BOSS 新职位批次")
+    workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（new-jobs 必填）")
+    workflow_parser.add_argument(
+        "--max-seconds", type=int, default=600,
+        help="本次工作流的总时间预算秒数（默认：600）",
+    )
     workflow_parser.add_argument(
         "--format",
         choices=["text", "json"],
@@ -77,9 +82,16 @@ def main(argv: list[str] | None = None) -> int:
     """主函数：加载 .env 配置、解析参数并执行对应命令。"""
 
     try:
+        arguments = list(sys.argv[1:] if argv is None else argv)
+        parser = _make_parser()
+        if not arguments:
+            parser.print_help()
+            return 0
+        if any(argument in {"-h", "--help"} for argument in arguments):
+            parser.parse_args(arguments)
         settings = load_settings()
         parser = _make_parser(settings)
-        args = parser.parse_args(argv)
+        args = parser.parse_args(arguments)
         args.settings = settings
 
         # 如果没有指定命令，显示帮助信息

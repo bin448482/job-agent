@@ -3,10 +3,10 @@
 > 用途：实现参考项目 `skills/handle-new-job-batch` 对应的 BOSS 一次性新职位批次。流程是：导航到新职位列表，依次打开新职位，保存职位记录，开启沟通并发送招呼，处理完或安全停止后关闭批次。只做这一个工作流。
 
 - 日期：2026-12-05
-- 状态：待审核；尚未实现，未做实机验证。
+- 状态：代码/临时检查完成，未实机验证。
 - 参考：只读 `D:/0-development/works/android-job-application/skills/handle-new-job-batch`、`scripts/job_search/runner.py`、`scripts/jobs/batch.py`、`scripts/jobs/enroll.py` 和 `scripts/jobs/batch_store.py`。
 - 平台：BOSS 专属。
-- 依赖：D0–D3、B0 导航、B1 职位读取。B0 新职位通知入口、B2 沟通/发送尚未实现。
+- 依赖：D0–D3、B0 导航、B1 职位读取；本任务已补 B0 新职位通知入口与 B2 沟通/发送离线实现。
 - 测试规则：开发期单元测试作为临时本地文件，不提交到项目；工作流是否通过只以实机验证结果判断。
 
 ## 1 范围
@@ -52,13 +52,13 @@
 |---|---|---|
 | D0–D3 设备接口 | 已实现，部分实机验证 | 可使用 |
 | B0 导航/打开消息 | 已实现并只读冒烟 | 可使用 |
-| B0 新职位通知入口 | 未实现；`open_jobs(new_notice)` 返回 `source_unverified` | 阻塞“导航到新职位列表” |
+| B0 新职位通知入口 | 已实现通知探测、来源核验、列表内续跑和 `no_notification` 识别；仅离线检查 | 真实通知控件与入口跳转待实机验证 |
 | B1 职位列表/详情 | 已实现并只读冒烟 | 可使用 |
-| B2 开启沟通/发送 | 未实现 | 阻塞“发送招呼” |
+| B2 开启沟通/发送 | 已实现详情/会话核对、已有会话确认、单次文本发送与新增消息核验；仅离线检查 | 真实输入法、控件及消息方向待实机验证 |
 | 数据库 | 表结构可用 | 可直接记录 |
-| LLM | `.env` 有预留键，无客户端 | 阻塞招呼生成 |
+| LLM | 已接入现有 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`、`LLM_TIMEOUT_S` 的 OpenAI 兼容招呼生成 | 仅本机假 HTTP 服务检查；真实服务未调用 |
 
-完整工作流必须先补 **B0 新职位通知入口、B2 沟通/发送、招呼生成**。
+完整工作流代码已补齐上述缺口；代码与离线临时检查完成，仍须协调端独立验收并后续实机验证。
 
 ## 4 主流程
 
@@ -125,11 +125,11 @@ flowchart TD
 | `completed` | 完成数达到 `batch_size` | 是 | 否 |
 | `closed` | `time_budget_reached`、`no_more_jobs` | 时间预算停止且已完成 >0 时是；列表到底不写 | 是 |
 | `paused` | 身份不符、沟通/发送未知、设备异常、写库失败 | 否 | 否，保留现场 |
-| `skipped` | 冷却中、额度耗尽、无通知、设备不可用 | 否 | 不创建批次 |
+| `skipped` | 冷却中、额度耗尽、无通知、设备不可用或列表没有可沟通职位 | 否 | 不创建批次；有通知时仍会保存 `operation_records` 的 skipped 运行记录 |
 
 - “关闭”指结束本次批次并作废剩余名额，不是关闭 BOSS 应用。
 - 存在未发送确认、未核对沟通或未处理决定时，不关闭批次，返回 `paused`。
-- 冷却从完成或安全停止时刻起算；列表到底、无通知不写冷却。
+- 完成目标或有已完成职位时因时间预算关闭，按运行结束时刻冷却；列表到底、无通知、额度停止不写冷却。
 - 每日额度按本机自然日统计已完成的沟通数。
 
 ## 7 数据记录
@@ -140,11 +140,12 @@ flowchart TD
 | `job_listing_aliases` | 列表卡片标题/公司到规范职位的别名 |
 | `job_discoveries` | 每次运行发现，`(job_id, operation_id)` 去重 |
 | `hr_conversations` | 沟通后的会话摘要，关联职位 |
-| `hr_messages` | 招呼正文和方向；`outbound` 只在本轮确认发送后写入 |
+| `hr_messages` | 会话开启时可见的消息观察和本轮核验发送的招呼分开记录；开启时观察不推断来源，本轮文本仅在新增我方消息核验后标记 `new_outbound_verified` |
 | `workflow_decisions` | 每个职位的沟通/发送意图与结果：`pending` → `performed` / `unknown` |
 | `operation_records` | 本次批次状态、完成数、错误和结束原因 |
 
 - 打开职位前先写发现；点击沟通前先写 `pending` 决定，发送核验后再写结果。
+- 沟通后页面可见的消息以 `conversation_start_message_observation` 保存，表示会话启动时观察到，不据此断言为批次前历史或平台自动招呼；本轮文本另以 `new_outbound_verified` 在发送后记录。
 - 结果未知保留 `unknown`，下次运行先核对现场，不自动重发。
 - trace 只写动作和设备调用关联，不写聊天正文。
 
@@ -157,7 +158,7 @@ flowchart TD
 | `cooldown_minutes` | 完成或安全停止后的冷却时长 |
 | `max_seconds` | 本次运行总预算 |
 
-参考默认值（20/40/1 小时）不直接继承，由用户确定。
+已确认默认值：`BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`；CLI 总预算默认 600 秒，可由 `--max-seconds` 调整。每日额度按本机自然日成功完成数统计。
 
 停止原因至少包括：
 
@@ -185,13 +186,17 @@ flowchart TD
   "duplicates_skipped": 0,
   "contacts_started": 0,
   "greetings_sent": 0,
-  "errors": []
+  "input_method_results": [],
+  "errors": [],
+  "max_seconds": 600,
+  "remaining_seconds": 0.0
 }
 ```
 
-- `jobs_saved` 只统计成功写入数据库的职位。
+- `jobs_saved` 只统计本次新插入成功的职位行；保存或采集成功不代表沟通完成。
 - `contacts_started` 只统计确认进入目标聊天的沟通。
 - `greetings_sent` 只统计页面出现新增我方消息的发送。
+- `input_method_results` 分别报告发送、输入法准备与恢复状态。
 - 不报告“HR 已读”“简历已投递”等页面无法证明的事实。
 
 ## 10 模块与接口
@@ -203,7 +208,7 @@ workflows/
     new_jobs.py     本工作流：run_new_job_batch + 结果类型
   records.py        职位、别名、发现、决定、运行收尾
   llm.py            招呼生成；可选配置校验
-  context.py        RunContext：设备、数据库、预算、operation_id、trace
+  context.py        RunContext：SQLite连接、预算、operation_id、动作超时
 ```
 
 ```python
@@ -212,32 +217,39 @@ def run_new_job_batch(
     actions: BossActions,
     *,
     compose_greeting: Callable[[JobDetail], str],
+    keyboard_package: str,
     batch_size: int,
     daily_job_limit: int,
     cooldown_minutes: int,
-    max_seconds: int,
 ) -> NewJobBatchResult:
     """导航到新职位列表，依次保存职位、开启沟通并发送招呼，最后关闭批次。"""
 ```
 
-- `compose_greeting` 必须显式传入；不提供时前置检查失败，不回退固定模板。
-- 平台动作通过参数传入，不放共享上下文。
-- 旧的 `workflows/decision.py`、`handlers.py` 通用管线在实施时替换；是否立即删除另行确认。
+- `compose_greeting` 与 `keyboard_package` 必须显式传入；招呼生成失败不点击沟通，不回退固定模板。
+- 总预算与 SQLite 连接保存在 `RunContext`；设备动作通过 `BossActions` 公共 facade。
+- 旧的 `workflows/decision.py`、`handlers.py` 通用管线保留，未删除或替换。
+- CLI 为 `python -m cli workflow new-jobs --serial SERIAL --format json [--max-seconds N]`；只读 `.env`，LLM 配置校验在创建设备对象和打开 SQLite 前完成，stdout 单行 JSON 不含正文/密钥。
 
-## 11 实施顺序
+## 11 实施状态与后续实机步骤
 
 | 阶段 | 内容 | 实机验证 |
 |---|---|---|
-| P0 | B0 新职位通知探测/打开；列表读取、详情保存、去重、返回列表 | 无通知、通知正常、列表到底 |
-| P1 | B2 开启沟通、发送招呼、确认聊天和新增我方消息 | 新沟通、已有沟通、结果未知 |
-| P2 | 招呼生成与前置校验；组装 `run_new_job_batch` | 生成失败不沟通、正常发送 |
-| P3 | 批次完成/关闭/冷却与单行报告 | 完整批次 |
+| P0 | B0 新职位通知探测/打开；列表读取、详情保存、去重、返回列表 | 离线检查完成；待实机检查 |
+| P1 | B2 开启沟通、发送招呼、确认聊天和新增我方消息 | 离线检查完成；待实机检查 |
+| P2 | 招呼生成与前置校验；组装 `run_new_job_batch` | 假 HTTP 检查完成；待实机检查 |
+| P3 | 批次完成/关闭/额度冷却与单行报告 | 临时 SQLite/假动作完整检查完成；待协调端独立验收 |
 
-P0 只有采集和保存，不能算本工作流通过；P3 实机跑通后才算。
+当前各项只代表代码与临时检查完成，不代表工作流通过。后续需协调端独立验收，随后由用户按约定进行实机核验。
 
 ## 12 验证
 
-开发期临时检查不提交：
+开发期临时检查位于 ignored 本机路径，不作为项目测试提交。可复跑命令：
+
+```powershell
+python -m unittest data.tmp_checks.test_boss_new_jobs_offline -v
+```
+
+检查文件：`data/tmp_checks/test_boss_new_jobs_offline.py`。现有动作/设备回归用例位于项目既有测试文件中；不新增项目工作流测试文件。
 
 - 无通知、通知失效、列表骨架、连续无变化、到底；
 - 已存在/已沟通/已投递/别名卡片跳过；
@@ -245,6 +257,7 @@ P0 只有采集和保存，不能算本工作流通过；P3 实机跑通后才�
 - 招呼生成失败不点击沟通；
 - 沟通未确认、发送未知时停止且不重试；
 - 额度/冷却边界、批次关闭与冷却写入。
+- LLM 假 HTTP 成功/错误与 CLI `--help`、LLM 缺失时不构建设备。
 
 实机通过标准：
 
@@ -255,12 +268,10 @@ P0 只有采集和保存，不能算本工作流通过；P3 实机跑通后才�
 5. 达到目标 → 批次完成并写冷却；列表到底 → 关闭批次。
 6. 沟通/发送未知 → `paused`，保留现场，不重试、不换下一条。
 
-实机前通知用户并取得手机使用确认；发送的职位和招呼正文必须由用户本轮明确指定。离线/mock 全绿不算通过。
+实机验证尚未执行；当前用户已授权后续实机验证流程，但本任务不操作手机、不运行真实 ADB、不调用真实 LLM 或发送消息。离线/mock 全绿不算工作流通过。
 
-## 13 待确认
+## 13 已确认配置与当前结论
 
-1. `batch_size`、`daily_job_limit`、`cooldown_minutes` 取什么值？
-2. 招呼由当前 Codex/OpenCode 现场生成，还是由 `workflows/llm.py` 调模型？正文由谁最终确认？
-3. 是否每个新职位都发送招呼，还是只在用户指定范围内发送？
-4. 首版是否只支持 `new_notice`；通知入口实现前是否允许明确指定推荐列表作为调试入口（但不能称为新职位）？
-5. 旧的 `workflows/decision.py`、`handlers.py` 是否在同一变更中删除？
+配置默认值为 `5 / 10 / 30`；招呼由现有 LLM 配置生成，不做逐职位适配度评估，不回退固定话术；入口仅接受真实 `new_notice`，不将推荐列表当作新职位；旧通用管线保留。
+
+临时完整检查通过情况及精确命令记在交付报告中。实机验证未执行，因此不声称工作流通过；后续实机需确认通知入口、职位身份、已有会话提示、输入法切换/恢复、发送后新增我方消息和列表返回。

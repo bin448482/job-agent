@@ -1,0 +1,21 @@
+# cli/commands 目录指南
+
+## 目录职责
+
+提供 `python -m cli` 的命令处理器。新职位工作流命令只负责加载已解析配置、绑定调用方给出的设备 serial 和格式化状态 JSON；业务顺序由 `workflows.boss.new_jobs` 实现。
+
+## 文件索引
+
+- `doctor.py`：设备、数据库和工作流诊断命令。
+- `query.py`：只读 SQLite 职位/会话查询命令。
+- `workflow.py`：保留通用工作流命令，并将 `new-jobs` 路由到专用处理器。
+- `new_jobs.py`：LLM 配置前置校验、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出。
+- `__init__.py`：导出 doctor、query 和通用 workflow 处理器。
+- `AGENTS.md`：本目录索引和 CLI 输出约束。
+- `CLAUDE.md`：仅包含 `@AGENTS.md`。
+
+## 运行合同
+
+`python -m cli workflow new-jobs --serial SERIAL --format json [--max-seconds N]` 使用 `.env` 文件配置，不读取系统环境变量。缺少有效 LLM 配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。
+
+本目录不运行真实设备/API 验证；批次完整离线检查位于忽略的本机临时目录。

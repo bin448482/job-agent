@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from actions.boss import (
     BossActionError,
     BossActions,
     ConversationRef,
+    ConversationStartResult,
     JobRef,
     ListPage,
     PageKind,
@@ -75,6 +77,40 @@ def _chat_xml(*, older: bool = False, conversation_id: str = "c-1", include_head
     )
 
 
+def _send_chat_xml(
+    *, input_text: str = "", outbound: tuple[str, ...] = (), contact: str = "张三",
+) -> str:
+    """构造有可核验会话、职位、单一编辑框和发送控件的聊天页。"""
+
+    messages_xml = "".join(
+        '<node resource-id="message_item" direction="outbound" type="text">'
+        f'<node text="{html.escape(text, quote=True)}"/></node>'
+        for text in outbound
+    )
+    return (
+        '<hierarchy><node text="聊天"/>'
+        f'<node resource-id="chat_header_contact" conversation-id="c-1" text="{html.escape(contact, quote=True)}"/>'
+        '<node resource-id="chat_header_company" text="示例公司"/>'
+        '<node resource-id="chat_position" text="后端工程师"/>'
+        f'<node resource-id="chat_input" class="android.widget.EditText" text="{html.escape(input_text, quote=True)}" bounds="[0,2000][900,2150]"/>'
+        '<node resource-id="btn_send" clickable="true" text="发送" bounds="[900,2000][1080,2150]"/>'
+        f'{messages_xml}</hierarchy>'
+    )
+
+
+def _job_detail_xml(*, action: str = "立即沟通") -> str:
+    """构造身份完整并带唯一沟通按钮的职位详情。"""
+
+    return (
+        '<hierarchy><node text="职位描述"/><node resource-id="rv_list" bounds="[0,100][1080,2200]">'
+        '<node resource-id="tv_job_name" text="后端工程师"/>'
+        '<node resource-id="tv_com_name" text="示例公司"/>'
+        '<node resource-id="tv_boss_name" text="张三"/>'
+        f'<node resource-id="btn_chat" clickable="true" text="{action}" bounds="[400,1900][700,2050]"/>'
+        '</node></hierarchy>'
+    )
+
+
 class _FakeDevice:
     """提供不触发 ADB 的页面快照和动作记录。"""
 
@@ -89,6 +125,7 @@ class _FakeDevice:
         self.dump_count = 0
         self.dump_error_at: int | None = None
         self.dump_error: DeviceError | None = None
+        self.restore_error: DeviceError | None = None
 
     def _xml(self) -> str:
         """返回当前合成 XML。"""
@@ -132,6 +169,31 @@ class _FakeDevice:
 
         self.calls.append(("press_key", key, parent_operation_id))
 
+    def prepare_text_input(
+        self, keyboard_package: str, *, timeout_s: float, parent_operation_id: str | None = None,
+    ) -> object:
+        """记录临时输入法准备并返回可恢复的合成会话。"""
+
+        self.calls.append(("prepare_text_input", keyboard_package, parent_operation_id))
+        return "test-input-method-session"
+
+    def restore_text_input(
+        self, session: object, *, timeout_s: float, parent_operation_id: str | None = None,
+    ) -> None:
+        """记录恢复；可注入恢复失败而不接触设备。"""
+
+        self.calls.append(("restore_text_input", session, parent_operation_id))
+        if self.restore_error is not None:
+            raise self.restore_error
+
+    def input_text(
+        self, text: str, *, method: str, keyboard_package: str, timeout_s: float,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """记录提交给假设备的精确文本，不将其转成按键或发送动作。"""
+
+        self.calls.append(("input_text", text, method, keyboard_package, parent_operation_id))
+
 
 def _actions(device: _FakeDevice):
     """创建使用独立日志目录的 BOSS actions 对象。"""
@@ -142,7 +204,135 @@ def _actions(device: _FakeDevice):
 
 
 class BossMessagesTests(unittest.TestCase):
-    """覆盖 B3 读取动作的事实保留和动作边界。"""
+    """覆盖 B2 沟通发送与 B3 会话读取的事实保留和动作边界。"""
+
+    def test_start_conversation_verifies_job_and_distinguishes_existing_session(self) -> None:
+        """核对详情和聊天身份，并把继续沟通与平台前置消息单独记录。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        chat = _send_chat_xml(outbound=("平台自动招呼",))
+        chat = chat.replace('direction="outbound" type="text"', 'direction="system" type="text"', 1)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-existing-conversation", log_dir=log_dir)
+            device = _FakeDevice(trace, [_job_detail_xml(action="继续沟通"), chat])
+            result = BossActions(device).start_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.mode, "existing_conversation")
+        self.assertEqual(result.ref.contact, "张三")
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+        self.assertEqual(result.initial_messages[0].direction, messages.MessageDirection.SYSTEM)
+
+    def test_start_conversation_requires_dialog_confirmation_and_chat_identity(self) -> None:
+        """已沟通过职位经明确确认后仍须核对聊天联系人和职位公司。"""
+
+        dialog = (
+            '<hierarchy><node resource-id="dialog" text="已沟通过"/>'
+            '<node resource-id="confirm_continue" clickable="true" text="继续沟通" '
+            'bounds="[300,1000][800,1200]"/></hierarchy>'
+        )
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-confirm", log_dir=log_dir)
+            device = _FakeDevice(trace, [_job_detail_xml(action="继续沟通"), dialog, _send_chat_xml()])
+            result = BossActions(device).start_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.mode, "existing_conversation")
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-contact-mismatch", log_dir=log_dir)
+            device = _FakeDevice(trace, [_job_detail_xml(), _send_chat_xml(contact="另一位联系人")])
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).start_conversation(ref, timeout_s=2.0)
+        self.assertEqual(raised.exception.reason, "identity_mismatch")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+
+    def test_send_text_verifies_exact_draft_and_new_outbound_delta_once(self) -> None:
+        """保留同文历史消息，通过新增消息数量证明本轮只发送一次。"""
+
+        greeting = "您好，我关注这个岗位。"
+        chat_before = _send_chat_xml(outbound=(greeting,))
+        chat_draft = _send_chat_xml(input_text=greeting, outbound=(greeting,))
+        chat_after = _send_chat_xml(outbound=(greeting, greeting))
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-delta", log_dir=log_dir)
+            device = _FakeDevice(trace, [chat_before, chat_draft, chat_after])
+            result = BossActions(device).send_text(
+                ConversationRef(contact="张三", company="示例公司", job="后端工程师"),
+                greeting,
+                keyboard_package="com.android.adbkeyboard",
+                timeout_s=2.0,
+            )
+
+        self.assertEqual(result.status, "performed")
+        self.assertEqual(result.new_outbound_messages, 1)
+        self.assertEqual(result.input_method_prepare, "prepared")
+        self.assertEqual(result.input_method_restore, "restored")
+        self.assertEqual(
+            [call[1] for call in device.calls if call[0] == "input_text"], [greeting],
+        )
+        taps = [call for call in device.calls if call[0] == "tap"]
+        self.assertEqual(len(taps), 2)
+        self.assertEqual(taps[-1][1:3], (990, 2075))
+
+    def test_send_text_preserves_draft_and_does_not_send_on_identity_mismatch(self) -> None:
+        """已有草稿原样保留，身份不符时不准备输入法、不点击或发送。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-draft", log_dir=log_dir)
+            device = _FakeDevice(trace, [_send_chat_xml(input_text="用户已有草稿")])
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).send_text(
+                    ref, "新招呼", keyboard_package="com.android.adbkeyboard", timeout_s=1.0,
+                )
+        self.assertEqual(raised.exception.reason, "draft_present")
+        self.assertFalse(any(call[0] in {"tap", "input_text", "prepare_text_input"} for call in device.calls))
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-identity", log_dir=log_dir)
+            device = _FakeDevice(trace, [_send_chat_xml(contact="另一位联系人")])
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).send_text(
+                    ref, "新招呼", keyboard_package="com.android.adbkeyboard", timeout_s=1.0,
+                )
+        self.assertEqual(raised.exception.reason, "identity_mismatch")
+        self.assertFalse(any(call[0] in {"tap", "input_text", "prepare_text_input"} for call in device.calls))
+
+    def test_send_text_unknown_history_and_restore_failure_are_reported_separately(self) -> None:
+        """历史同文不能证明本轮发送，恢复失败也不覆盖已核验发送结果。"""
+
+        greeting = "你好"
+        snapshots = [
+            _send_chat_xml(outbound=(greeting,)),
+            _send_chat_xml(input_text=greeting, outbound=(greeting,)),
+            _send_chat_xml(outbound=(greeting,)),
+        ]
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-unknown", log_dir=log_dir)
+            device = _FakeDevice(trace, snapshots)
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=0.5,
+            )
+        self.assertEqual(result.status, "unknown")
+        self.assertEqual(result.new_outbound_messages, 0)
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-restore-failed", log_dir=log_dir)
+            device = _FakeDevice(trace, [
+                _send_chat_xml(),
+                _send_chat_xml(input_text=greeting),
+                _send_chat_xml(outbound=(greeting,)),
+            ])
+            device.restore_error = DeviceError(operation="restore_text_input", reason="restore_failed")
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=2.0,
+            )
+        self.assertEqual(result.status, "performed")
+        self.assertEqual(result.new_outbound_messages, 1)
+        self.assertEqual(result.input_method_restore, "failed")
 
     def test_list_keeps_system_row_and_unknown_unread(self) -> None:
         """系统通知独立分类，缺少角标的行不因筛选模式变成已读或未读。"""

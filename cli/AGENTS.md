@@ -10,10 +10,13 @@
 - `__main__.py`: 支持 `python -m cli` 的入口点
 - `main.py`: 命令路由和参数解析（argparse）
 - `commands/`: 子命令实现模块
-  - `__init__.py`: 导出所有子命令处理器
+  - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）
   - `query.py`: 数据查询工具
-  - `workflow.py`: 工作流执行工具
+  - `workflow.py`: 保留通用工作流入口，并路由新职位批次命令
+  - `new_jobs.py`: BOSS 新职位批次专用 CLI，LLM 配置缺失时不创建设备或访问数据库
+  - `AGENTS.md`: 子命令目录索引与公共约束
+  - `CLAUDE.md`: 仅通过 `@AGENTS.md` 转引子命令指南
 
 ## 命令接口
 
@@ -33,14 +36,16 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ### workflow（工作流执行）
 ```
 python -m cli workflow WORKFLOW_ID [--format text|json]
+python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] --format json
 ```
-调用 `workflows.handlers` 中的工作流函数，显示执行结果。
+通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，输出单行 JSON，不输出招呼正文或密钥。缺少 LLM 配置时在设备构造和数据库访问前结束。`--help` 不读取 `.env`。
 
 ## 依赖
 
 - `doctor` 模块（医生诊断）
 - `database` 模块（数据库查询）
-- `workflows.handlers` 模块（工作流执行）
+- `workflows.handlers` 模块（保留的通用工作流执行）
+- `workflows.boss.new_jobs` 模块（BOSS 新职位批次）
 
 当依赖模块不可用时，CLI 会优雅地返回错误信息。
 
@@ -59,6 +64,6 @@ python -m unittest discover -s tests/test_cli -v
 
 ## 已知限制
 
-- 依赖模块（doctor、database、workflows）仍在实现中；未实现时 CLI 返回友好错误信息
+- 新职位 CLI 有意只接受 JSON 格式；设备及输入法结果以状态码报告
 - 表格格式输出有默认列宽限制（max_width=100 字符），超长内容会被截断
 - 工作流执行结果格式取决于 workflows.handlers 模块返回的类型

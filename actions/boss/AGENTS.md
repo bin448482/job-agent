@@ -6,18 +6,20 @@
 
 ## 当前结构
 
-- `__init__.py`：导出 B0/B1/B3 facade 类型、职位/会话数据、共享列表页和结构化错误。
+- `__init__.py`：导出 B0/B1/B2/B3 facade 类型、职位/会话数据、共享列表页和结构化错误。
 - `types.py`：定义页面状态、动作错误、来源/目标枚举及B1/B3共享的泛型 `ListPage[T]`。
-- `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B3 动作。
-- `navigation.py`：保守页面识别、按当前 XML 定位列表入口、共享截止时间与 trace 父子关联；只支持 B0 已验证过合成数据的分支。
+- `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作。
+- `navigation.py`：保守页面识别、按当前 XML 定位列表入口、探测/打开新职位通知、共享截止时间与 trace 父子关联。
 - `jobs.py`：B1职位列表/详情的当前视口读取、身份重定位和有限详情滚动；不声称完整JD。
-- `messages.py`：B3会话筛选/列表及当前聊天视口读取；区分系统通知和unknown，未实现发送。
+- `messages.py`：B2 身份核验、沟通入口、文本发送与新增消息核验；B3会话筛选/列表及当前聊天视口读取；区分系统通知和unknown。
 - `AGENTS.md`：本目录职责与文件索引。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本指南。
 
 ## 公共合同
 
-`BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list(*, timeout_s)`、`scroll_jobs(direction, *, timeout_s)`、`open_job(ref, *, timeout_s)`、`read_job_detail(*, timeout_s)`；B3公开 `set_conversation_filter(mode, *, timeout_s)`、`read_conversation_list(*, timeout_s)`、`scroll_conversations(direction, *, timeout_s)`、`open_conversation(ref, *, timeout_s)`、`read_conversation(*, timeout_s)`、`scroll_conversation(direction, *, timeout_s)`。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs` 来源为 `new_notice`、`new_tab`、`recommended`；来源必须返回实际值，不将推荐列表称为新职位。
+`BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。
+
+`start_conversation` 先核对职位详情，再进入新沟通或已有会话；若平台提示已沟通过，必须定位唯一明确确认项，然后核验聊天联系人、公司和职位。`send_text` 保留已有草稿、核对目标和完整输入文本、单击一次发送，并只在新增一条同正文我方文本消息时返回 `performed`；不以历史同文作为本轮成功。结果未知不自动重发。发送状态和临时输入法准备/恢复状态分开返回。
 
 ## 真机校准（2026-12-05）
 
@@ -30,7 +32,7 @@
 
 ## 验证方式与限制
 
-根目录运行 `python -m unittest discover -s tests -v`。当前离线覆盖：B0 14个方法/25个场景、B1 8个方法/15个场景、B3 15个方法/28个场景；所有场景均为合成XML或mock，未操作手机。B0只支持 `recommended` 职位来源；`new_notice` 和 `new_tab` 显式抛出 reason=`source_unverified`。B1返回当前职位视口与partial详情；B3只读当前会话/聊天视口，未实现发送或自动回复。B3打开会话后还需聊天头部身份核对；缺失或不符会报告可能副作用。B0/B1/B3页面标记、资源ID、选择器及动作效果均待实机核验。页面变化后重新读取；不盲目重放点击或滚动动作。
+根目录运行 `python -m unittest discover -s tests -v`。现有 B0/B1/B2/B3 离线用例均使用合成 XML 或 mock；新职位完整批次检查位于 ignored 本机临时目录，未操作手机。B1详情仍标为partial；B2页面标记、身份字段、输入法和新增消息识别均待实机核验。BOSS 页面动作在变化后重读，不盲目重放点击或发送；新职位工作流与临时检查状态见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`。
 
 ## 扩展规范
 

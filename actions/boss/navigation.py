@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from device.interface import DeviceError, DeviceKey
@@ -116,6 +117,13 @@ def _classify_ui(
             ("recommended_job_cards",),
             JobsSource.RECOMMENDED,
         )
+    if {"rv_list", "tv_position_name", "tv_company_name", "tv_salary_statue"}.issubset(resource_suffixes):
+        return PageState(PageKind.JOBS, foreground_package, foreground_activity, ("job_cards",))
+    if "rv_list" in resource_suffixes and "新职位" in text_values and "推荐" not in text_values:
+        return PageState(
+            PageKind.JOBS, foreground_package, foreground_activity,
+            ("new_jobs_list_label",), JobsSource.NEW_NOTICE,
+        )
     if "主页" in text and "职位" in text and "消息" in text:
         return PageState(PageKind.HOME, foreground_package, foreground_activity, ("home_navigation",))
     return PageState(PageKind.UNKNOWN, foreground_package, foreground_activity)
@@ -158,12 +166,17 @@ def _read_page(
     timeout_s = _remaining_timeout(actions, deadline, operation_id, None)
     ui_xml = actions.device.dump_ui(timeout_s=timeout_s, parent_operation_id=operation_id)
     try:
-        return _classify_ui(
+        page = _classify_ui(
             foreground.package,
             foreground.activity,
             ui_xml,
             boss_package=actions.boss_package,
-        ), ui_xml
+        )
+        if page.kind == PageKind.JOBS and page.source is None:
+            remembered_source = getattr(actions, "_jobs_source", None)
+            if remembered_source is not None:
+                page = replace(page, source=remembered_source)
+        return page, ui_xml
     except ValueError as error:
         raise BossActionError(
             reason="invalid_page",
@@ -475,22 +488,158 @@ def open_jobs(
     deadline: float,
     operation_id: str,
 ) -> PageState:
-    """只支持可明确识别的推荐职位列表，其他来源保持未验证。"""
+    """从新职位通知进入并核验真实来源；推荐列表不作为新职位替代入口。"""
 
     page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
-    if source != JobsSource.RECOMMENDED and source != JobsSource.RECOMMENDED.value:
+    if source == JobsSource.RECOMMENDED:
+        page = _navigate_to_list(
+            actions, page, ui_xml, NavigationTarget.JOBS,
+            deadline=deadline, operation_id=operation_id,
+        )
+        if page.source != JobsSource.RECOMMENDED:
+            raise _action_error(actions, "source_unverified", operation_id, page)
+        return page
+    if source != JobsSource.NEW_NOTICE:
         raise _action_error(actions, "source_unverified", operation_id, page)
-    page = _navigate_to_list(
-        actions,
-        page,
-        ui_xml,
-        NavigationTarget.JOBS,
-        deadline=deadline,
-        operation_id=operation_id,
-    )
-    if page.source != JobsSource.RECOMMENDED:
-        raise _action_error(actions, "source_unverified", operation_id, page)
-    return page
+    if page.kind == PageKind.JOBS:
+        if page.source == JobsSource.NEW_NOTICE:
+            return page
+        if page.source == JobsSource.RECOMMENDED:
+            raise _action_error(actions, "source_mismatch", operation_id, page)
+        if getattr(actions, "_jobs_source", None) == JobsSource.NEW_NOTICE:
+            return replace(page, source=JobsSource.NEW_NOTICE)
+    if page.kind != PageKind.MESSAGES:
+        page, ui_xml = _navigate_to_list(
+            actions, page, ui_xml, NavigationTarget.MESSAGES,
+            deadline=deadline, operation_id=operation_id,
+        )
+    if page.kind != PageKind.MESSAGES or ui_xml is None:
+        raise _action_error(actions, "notification_list_unavailable", operation_id, page)
+
+    from . import jobs, messages
+
+    direction = "up"
+    reversed_direction = False
+    seen: set[tuple[tuple[str | None, tuple[str, ...]], ...]] = set()
+    while True:
+        listing = messages._list_page(page, ui_xml)
+        matches = [
+            item for item in listing.items
+            if item.kind == messages.ConversationKind.SYSTEM
+            and any("发布了新职位" in label for label in item.raw_labels)
+        ]
+        if matches:
+            if len(matches) > 1:
+                raise _action_error(actions, "notification_ambiguous", operation_id, page)
+            points = _notification_title_points(ui_xml)
+            if len(points) != 1:
+                raise _action_error(actions, "notification_target_unavailable", operation_id, page)
+            _tap_notification_point(actions, points[0], page, deadline, operation_id)
+            new_page, new_xml = _read_after_effect(
+                actions, deadline=deadline, operation_id=operation_id, previous_page=page,
+            )
+            if new_page.kind == PageKind.MESSAGES:
+                raise _action_error(
+                    actions, "notification_stale", operation_id, new_page,
+                    effect_may_have_occurred=True,
+                )
+            if new_page.kind != PageKind.JOBS or new_xml is None:
+                raise _action_error(
+                    actions, "job_list_not_confirmed", operation_id, new_page,
+                    effect_may_have_occurred=True,
+                )
+            if new_page.source == JobsSource.RECOMMENDED:
+                raise _action_error(
+                    actions, "source_mismatch", operation_id, new_page,
+                    effect_may_have_occurred=True,
+                )
+            snapshot = jobs._list_snapshot(actions, deadline=deadline, operation_id=operation_id)
+            if snapshot.page.status not in {"ready", "empty"}:
+                raise _action_error(
+                    actions, "job_list_not_loaded", operation_id, snapshot.state,
+                    effect_may_have_occurred=True,
+                )
+            actions._jobs_source = JobsSource.NEW_NOTICE
+            return replace(snapshot.state, source=JobsSource.NEW_NOTICE)
+
+        signature = tuple((item.ref.stable_id, item.raw_labels) for item in listing.items)
+        if signature in seen:
+            changed = False
+        else:
+            seen.add(signature)
+            messages._swipe(
+                actions, page, direction=direction,
+                deadline=deadline, operation_id=operation_id,
+            )
+            new_page, new_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+            if new_page.kind != PageKind.MESSAGES or new_xml is None:
+                raise _action_error(
+                    actions, "notification_search_unconfirmed", operation_id, new_page,
+                    effect_may_have_occurred=True,
+                )
+            new_listing = messages._list_page(new_page, new_xml)
+            new_signature = tuple((item.ref.stable_id, item.raw_labels) for item in new_listing.items)
+            changed = new_signature != signature
+            page, ui_xml = new_page, new_xml
+        if changed:
+            continue
+        if not reversed_direction:
+            reversed_direction = True
+            direction = "down"
+            seen.clear()
+            continue
+        # This is a recognized, exhausted notification search rather than a
+        # navigation failure. Keep the current messages page visible and let
+        # callers distinguish it from an opened new-jobs list.
+        return replace(page, markers=(*page.markers, "no_notification"))
+
+
+def _notification_title_points(ui_xml: str) -> tuple[tuple[int, int], ...]:
+    """定位消息列表内通知标题文本，避开头像等行内死区。"""
+
+    from .messages import _parse_bounds
+
+    try:
+        root = ET.fromstring(ui_xml)
+    except ET.ParseError:
+        return ()
+    points: set[tuple[int, int]] = set()
+    for node in root.iter():
+        if "发布了新职位" not in (
+            node.attrib.get("text", "").strip(),
+            node.attrib.get("content-desc", "").strip(),
+        ):
+            continue
+        bounds = _parse_bounds(node.attrib.get("bounds"))
+        if bounds is not None:
+            left, top, right, bottom = bounds
+            points.add(((left + right) // 2, (top + bottom) // 2))
+    return tuple(sorted(points))
+
+
+def _tap_notification_point(
+    actions: BossActions,
+    point: tuple[int, int],
+    page: PageState,
+    deadline: float,
+    operation_id: str,
+) -> None:
+    """点击通知标题并验证目标坐标仍处于当前屏幕内。"""
+
+    try:
+        size = actions.device.get_screen_size(
+            timeout_s=_remaining_timeout(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+        if not (0 <= point[0] < size.width and 0 <= point[1] < size.height):
+            raise _action_error(actions, "target_out_of_bounds", operation_id, page)
+        actions.device.tap(
+            point[0], point[1],
+            timeout_s=_remaining_timeout(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise _action_error(actions, error.reason, operation_id, page, device_error=error) from error
 
 
 def return_to(

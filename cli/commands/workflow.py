@@ -5,6 +5,8 @@ import json
 import sys
 from typing import Any
 
+from .new_jobs import new_jobs_command
+
 try:
     from workflows.handlers import get_workflow, run_workflow
 except ImportError:
@@ -45,6 +47,19 @@ def workflow_command(args: argparse.Namespace) -> int:
     """
     workflow_id = getattr(args, "workflow_id", None)
     output_format = getattr(args, "format", "text")
+
+    if workflow_id == "new-jobs":
+        if output_format != "json":
+            print("new-jobs requires --format json", file=sys.stderr)
+            return 2
+        serial = getattr(args, "serial", None)
+        if not isinstance(serial, str) or not serial.strip():
+            print(json.dumps({
+                "workflow": "new_jobs", "status": "failed", "reason": "serial_required",
+                "errors": ["serial_required"],
+            }, separators=(",", ":")))
+            return 2
+        return new_jobs_command(args)
 
     if not workflow_id:
         print("Error: workflow_id is required", file=sys.stderr)

@@ -7,6 +7,7 @@ from .handlers import (
     process_new_jobs,
     process_new_jobs_async,
 )
+from .boss.new_jobs import NewJobBatchResult, run_new_job_batch
 
 __all__ = [
     "WorkflowActionResult",
@@ -16,4 +17,6 @@ __all__ = [
     "handle_unread_hr_async",
     "process_new_jobs",
     "process_new_jobs_async",
+    "NewJobBatchResult",
+    "run_new_job_batch",
 ]

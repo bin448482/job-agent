@@ -105,6 +105,15 @@ class _FakeDevice:
         if key == DeviceKey.BACK and self.advance_on_back:
             self._advance()
 
+    def swipe(
+        self, x1: int, y1: int, x2: int, y2: int, duration_ms: int,
+        *, timeout_s: float, parent_operation_id: str | None = None,
+    ) -> None:
+        """记录通知列表只读探测所需的滚动，不模拟任何外部沟通。"""
+
+        self.calls.append(("swipe", x1, y1, x2, y2, duration_ms, timeout_s))
+        self.parents.append(parent_operation_id)
+
 
 def _navigation_labels(*, jobs_clickable: bool = True, duplicate_jobs: bool = False) -> str:
     """构造只有职位和消息底部入口的合成 UI 标签。"""
@@ -375,7 +384,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
 
     def test_open_jobs_supports_recommended_and_leaves_other_sources_unverified(self) -> None:
-        """推荐入口只按推荐来源返回，新通知与新Tab明确未验证且不点击替代入口。"""
+        """推荐保持独立，新通知无结果可识别，新Tab不冒充新职位入口。"""
 
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("boss_recommended", log_dir=log_dir)
@@ -390,16 +399,61 @@ class BossNavigationBaselineTests(unittest.TestCase):
             self.assertEqual(page.kind, PageKind.JOBS)
             self.assertEqual(page.source, JobsSource.RECOMMENDED)
 
-            for source in (JobsSource.NEW_NOTICE, JobsSource.NEW_TAB):
-                with self.subTest(source=source):
-                    trace, unsupported = _trace_device(
-                        log_dir,
-                        [("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())],
-                    )
-                    with self.assertRaises(BossActionError) as raised:
-                        BossActions(unsupported).open_jobs(source, timeout_s=2.0)
-                    self.assertEqual(raised.exception.reason, "source_unverified")
-                    self.assertFalse(any(call[0] in ("tap", "press_key") for call in unsupported.calls))
+            trace, no_notice = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())],
+            )
+            page = BossActions(no_notice).open_jobs(JobsSource.NEW_NOTICE, timeout_s=2.0)
+            self.assertEqual(page.kind, PageKind.MESSAGES)
+            self.assertIn("no_notification", page.markers)
+            self.assertEqual([call[0] for call in no_notice.calls].count("swipe"), 2)
+            self.assertFalse(any(call[0] in ("tap", "press_key") for call in no_notice.calls))
+
+            trace, unsupported = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(unsupported).open_jobs(JobsSource.NEW_TAB, timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "source_unverified")
+            self.assertFalse(any(call[0] in ("tap", "press_key", "swipe") for call in unsupported.calls))
+
+    def test_open_jobs_follows_system_notification_to_verified_new_jobs_list(self) -> None:
+        """仅从唯一新职位系统通知打开并核验实际新职位列表来源。"""
+
+        messages = (
+            '<hierarchy><node text="全部"/><node text="未读"/><node text="已读"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/recyclerView" scrollable="true" '
+            'bounds="[0,300][1080,2100]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/system_notification_item" '
+            'kind="system" clickable="true" bounds="[0,500][1080,800]">'
+            '<node text="发布了新职位" bounds="[50,530][700,620]"/>'
+            '</node></node></hierarchy>'
+        )
+        jobs = (
+            '<hierarchy><node text="新职位"/><node resource-id="com.hpbr.bosszhipin:id/rv_list" '
+            'bounds="[0,200][1080,2200]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/view_job_card" clickable="true" '
+            'bounds="[0,300][1080,700]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_position_name" text="后端工程师"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_company_name" text="示例公司"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_salary_statue" text="20-30K"/>'
+            '</node></node></hierarchy>'
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", messages),
+                    ("com.hpbr.bosszhipin", ".MainActivity", jobs),
+                ],
+            )
+            page = BossActions(device).open_jobs(JobsSource.NEW_NOTICE, timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.JOBS)
+        self.assertEqual(page.source, JobsSource.NEW_NOTICE)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+        self.assertFalse(any(call[0] == "swipe" for call in device.calls))
 
     def test_return_to_supported_lists_relocates_and_checks_each_page(self) -> None:
         """从详情返回消息或从消息进入职位时逐页重读并定位目标列表。"""

@@ -1,0 +1,24 @@
+# workflows/boss 目录指南
+
+## 目录职责
+
+实现 BOSS 专属且由调用方直接驱动的工作流；当前只包含新职位一次性批次，不承载通用 YAML 引擎或未读消息流程。
+
+## 文件索引
+
+- `new_jobs.py`：执行通知导航、职位发现与保存、LLM 招呼生成、沟通/发送核验、额度/冷却和批次收尾。
+- `__init__.py`：导出工作流入口、operation ID 生成器和结果类型。
+- `AGENTS.md`：本目录索引和职责约束。
+- `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
+
+## 接口与约束
+
+- 入口为 `run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes)`。
+- 依赖 `actions.boss` 公共接口、`workflows.records` 及现有 SQLite 九表；不能自行调用 ADB 或新增批次表。
+- 外部动作前先保存决定意图；结果未知时暂停并保留现场，重跑检查必须阻止自动重试。
+- 招呼仅可由调用方提供的 LLM 生成器创建；此工作流不逐职位评价适配度。
+- 工作流离线检查放在忽略的本机临时目录；不得新增项目工作流测试文件。离线检查不代表实机通过。
+
+## 同步维护
+
+增加、删除或改名文件，或调整接口/停止合同后，同步更新本指南和父目录 `workflows/AGENTS.md`。

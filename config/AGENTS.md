@@ -30,7 +30,10 @@ device_config = settings.to_adb_config()
 | `DB_PATH` | `data/job_agent.sqlite3` | SQLite 路径 |
 | `TRACE_LOG_DIR` | `data/logs` | trace 日志目录 |
 | `DEFAULT_TIMEOUT_S` | `5` | 设备/诊断默认超时（秒） |
-| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_TIMEOUT_S` | 空 / 空 / 空 / `60` | 预留，当前无调用模块 |
+| `BATCH_SIZE` | `5` | BOSS 单批次目标沟通职位数 |
+| `DAILY_JOB_LIMIT` | `10` | 本机自然日内成功完成职位额度 |
+| `JOB_COOLDOWN_MINUTES` | `30` | 完成批次或有完成的时间预算停止后的冷却 |
+| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_TIMEOUT_S` | 空 / 空 / 空 / `60` | 新职位招呼使用的 OpenAI 兼容生成接口；密钥只从 `.env` 加载 |
 
 ## 约束
 

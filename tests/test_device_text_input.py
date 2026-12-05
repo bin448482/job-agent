@@ -14,10 +14,12 @@ from unittest.mock import patch
 from device import AndroidAdbDevice, DeviceOperationError, DeviceTimeoutError, TraceContext
 
 
-def completed(returncode: int = 0) -> subprocess.CompletedProcess[str]:
+def completed(
+    returncode: int = 0, stdout: str = "", stderr: str = "",
+) -> subprocess.CompletedProcess[str]:
     """构造共享 ADB transport 可读取的命令结果。"""
 
-    return subprocess.CompletedProcess(["adb"], returncode, "", "")
+    return subprocess.CompletedProcess(["adb"], returncode, stdout, stderr)
 
 
 class DeviceTextInputTests(unittest.TestCase):
@@ -133,6 +135,38 @@ class DeviceTextInputTests(unittest.TestCase):
                 device.input_text("test", timeout_s=0)
 
         run.assert_not_called()
+
+    def test_temporary_keyboard_session_restores_previous_input_method(self) -> None:
+        """发送前选择已安装键盘，发送后恢复原默认项并撤销临时启用。"""
+
+        device, directory = self.make_device()
+        self.addCleanup(directory.cleanup)
+        previous = "example.ime/.Keyboard"
+        selected = "com.android.adbkeyboard/.AdbIME"
+        responses = [
+            completed(stdout=previous),
+            completed(stdout=selected + "\n"),
+            completed(stdout="example.ime/.Keyboard\n"),
+            completed(),
+            completed(),
+            completed(stdout=selected),
+            completed(),
+            completed(stdout=previous),
+            completed(),
+        ]
+        with patch("device.android_adb.subprocess.run", side_effect=responses) as run:
+            session = device.prepare_text_input("com.android.adbkeyboard", timeout_s=5)
+            device.restore_text_input(session, timeout_s=5)
+
+        self.assertEqual(session.previous_ime, previous)
+        self.assertEqual(session.selected_ime, selected)
+        self.assertTrue(session.enabled_here)
+        self.assertTrue(session.changed_here)
+        commands = [call.args[0][-5:] for call in run.call_args_list]
+        self.assertEqual(len(commands), 9)
+        self.assertEqual(commands[4][-4:], ["shell", "ime", "set", selected])
+        self.assertEqual(commands[6][-4:], ["shell", "ime", "set", previous])
+        self.assertEqual(commands[8][-4:], ["shell", "ime", "disable", selected])
 
 
 if __name__ == "__main__":

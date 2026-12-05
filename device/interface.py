@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Protocol, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .text_input import InputMethodSession
 
 
 class DeviceState(str, Enum):
@@ -117,6 +120,24 @@ class Device(Protocol):
         parent_operation_id: str | None = None,
     ) -> None:
         """向当前焦点提交文本并可关联调用方操作；不清空、聚焦或发送。"""
+
+    def prepare_text_input(
+        self,
+        keyboard_package: str,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> InputMethodSession:
+        """临时选择指定输入法并返回恢复原状态所需的会话。"""
+
+    def restore_text_input(
+        self,
+        session: InputMethodSession,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """恢复 prepare_text_input 记录的默认输入法状态。"""
 
     def press_key(
         self, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None

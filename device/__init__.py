@@ -19,6 +19,7 @@ from .interface import (
     ScreenSize,
 )
 from .trace import TraceContext
+from .text_input import InputMethodSession
 
 __all__ = [
     "Adjustment",
@@ -39,6 +40,7 @@ __all__ = [
     "DeviceTimeoutError",
     "DeviceUnavailableError",
     "ForegroundApp",
+    "InputMethodSession",
     "ScreenSize",
     "TraceContext",
     "diagnose",

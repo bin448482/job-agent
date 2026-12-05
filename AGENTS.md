@@ -3,30 +3,30 @@
 ## 一、项目基本信息
 
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
-- **用途与当前范围**：跨平台求职投递辅助；D0–D3设备接口已实现，D0–D2既有人工验收通过，D3/D4实测及新增结果待最终统一审核。BOSS B0导航、B1职位读取、B3会话读取已完成离线实现和检查，均未由本次集成实机验证；B2沟通发送和B4清理未实现。
-- **本仓库自身的技术栈与运行环境**：设备接口使用 Python 标准库，主机侧调用 Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。没有第三方应用依赖或构建工具。
-- **消费方运行环境**：`device/` 提供 D0–D3 接口、结构化错误、trace 和只读 doctor；`actions/boss/` 提供 B0 页面导航；完整 agent/CLI 契约未定义。
-- **入口与模块关系**：根目录 README.md 是项目说明入口；`device/` 是设备运行时模块，`actions/` 是平台业务动作模块，`tests/` 是标准库自动检查；实施状态见 `docs/`。
-- **项目约束与已知限制**：D3/D4与新增第一层结果待最终统一审核；B0仅做mock离线验证，未实机验证。`recommended`只表示推荐职位；`new_notice`与`new_tab`目前明确未支持。README 引用前身项目 job-application-openagent 作为背景说明，并非本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
+- **用途与当前范围**：跨平台求职投递辅助；本次实现唯一的 BOSS 新职位批次工作流。代码/临时检查完成，未实机验证，不据离线检查宣称工作流通过。
+- **本仓库自身的技术栈与运行环境**：Python 标准库、SQLite、Android SDK Platform-Tools ADB；自动检查使用标准库 unittest，无第三方应用依赖或构建工具。
+- **消费方运行环境**：`device/` 提供 D0–D3 接口；`actions/boss/` 提供 B0导航、B1职位、B2沟通发送、B3会话读取；`workflows/boss/new_jobs.py` 编排新职位批次；CLI 运行入口为 `python -m cli workflow new-jobs --serial SERIAL --format json`。
+- **入口与模块关系**：README.md 是项目说明入口；具体实现状态和临时检查证据见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`。数据库继续使用现有 SQLite 九表。
+- **项目约束与已知限制**：配置只读 `.env` 文件，不读取系统环境变量；BOSS 新职位批次默认 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`。本次未使用真实手机、真实 LLM 或发送真实消息。README 引用前身项目 job-application-openagent 仅作背景，不是本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、.venv/、venv/、Python 缓存和字节码。
 
 ## 二、根目录索引
 
 - .gitignore：忽略 Python 缓存与字节码、虚拟环境、本机 data/、.env 和 *.local.json；用于避免本机数据与密钥进入 Git。
-- .env.example：本机配置模板；复制为 .env 后生效，配置模块只读取 .env、不读取系统环境变量。
+- .env.example：本机配置模板，包含批次参数默认值和现有 LLM 配置键；配置模块只读取 .env、不读取系统环境变量。
 - README.md：项目定位、需求状态、开发纪律及本机开发环境说明。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
 - docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，第三层入口为 BOSS直聘_新职位批次工作流_实施计划.md；文件索引和维护约束见 docs/AGENTS.md。
-- docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS动作与可组合工作流设计；B0导航、B1职位读取、B3会话读取已离线实现待实机验证，B2发送与B4清理待后续。
-- docs/BOSS直聘_新职位批次工作流_实施计划.md：对应参考 skill `handle-new-job-batch` 的 BOSS 一次性新职位批次实施计划；覆盖通知探测、新职位列表、依次打开并保存职位、去重、开启沟通、发送招呼、批次关闭与结果核验；当前仅设计，通知入口、B2 和 LLM 尚未实现。
+- docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS动作与可组合工作流设计；B0/B1/B2/B3已有离线检查，均未由本任务实机验证，B4清理未实现。
+- docs/BOSS直聘_新职位批次工作流_实施计划.md：BOSS 新职位批次合同、实现状态及离线复跑证据；状态为“代码/临时检查完成，未实机验证”。
 - device/：D0–D3设备接口、绑定状态、结构化错误、JSONL trace与只读doctor；模块文档见 device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
-- actions/boss/：BOSS B0导航、B1职位读取、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
+- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；模块文档见 actions/AGENTS.md。
-- workflows/：通用工作流处理层，实现工作流调度、决策和执行逻辑；模块文档见 workflows/AGENTS.md。
+- workflows/：保留通用决定管线，并实现 BOSS 新职位批次、九表记录与 LLM 招呼生成；模块文档见 workflows/AGENTS.md。
 - doctor/：诊断工具集，包括 ADB、数据库、工作流/trace 检查；模块文档见 doctor/AGENTS.md。
-- cli/：本地开发和测试的命令行接口，调用 workflows 和 doctor；模块文档见 cli/AGENTS.md。
+- cli/：`python -m cli` 命令行接口，含 BOSS 新职位批次 JSON 入口；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），包括数据库初始化和 schema 管理；模块文档见 scripts/AGENTS.md。
 - tests/：设备接口、BOSS 业务动作和各业务层标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。

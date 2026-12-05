@@ -132,6 +132,28 @@ class ConversationView:
 
 
 @dataclass(frozen=True)
+class ConversationStartResult:
+    """区分新沟通与进入已有会话，并保留本轮发送前可见的消息。"""
+
+    ref: ConversationRef
+    mode: str
+    initial_messages: tuple[Message, ...]
+    page: PageState
+
+
+@dataclass(frozen=True)
+class SendTextResult:
+    """分别报告本轮消息发送核验和输入法恢复结果，不包含消息正文。"""
+
+    status: str
+    reason: str | None
+    new_outbound_messages: int
+    input_method_prepare: str
+    input_method_restore: str
+    page: PageState | None
+
+
+@dataclass(frozen=True)
 class _Node:
     """保存解析 XML 节点所需的非正文结构。"""
 
@@ -981,6 +1003,319 @@ def _verify_chat_identity(
             raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
     if compared == 0:
         raise _error(actions, "identity_unavailable", operation_id, page, effect=True)
+
+
+def _contains_identity(labels: tuple[str, ...], expected: str, *, company: bool = False) -> bool:
+    """按详情身份匹配聊天页可见标签，公司简称与全称允许互含。"""
+
+    def normalize(value: str) -> str:
+        """折叠身份文本中的大小写和空白差异。"""
+
+        return "".join(value.casefold().split())
+
+    target = normalize(expected)
+    return any(
+        target in normalize(label) or (company and normalize(label) in target)
+        for label in labels if label.strip()
+    )
+
+
+def _button_targets(
+    root: ET.Element, labels: set[str]
+) -> tuple[tuple[str, tuple[int, int, int, int]], ...]:
+    """从可点击节点查找指定标签及唯一 bounds，重叠节点不重复计数。"""
+
+    targets: set[tuple[str, tuple[int, int, int, int]]] = set()
+    for node in root.iter():
+        if node.attrib.get("visible-to-user", "true").casefold() == "false":
+            continue
+        if node.attrib.get("clickable", "").casefold() != "true":
+            continue
+        bounds = _parse_bounds(node.attrib.get("bounds"))
+        if bounds is None:
+            continue
+        targets.update((label, bounds) for label in labels if label in _all_labels(node))
+    return tuple(sorted(targets))
+
+
+def _tap_node(
+    actions: BossActions,
+    bounds: tuple[int, int, int, int],
+    page: PageState,
+    deadline: float,
+    operation_id: str,
+) -> None:
+    """校验控件位置并通过公共设备接口只执行一次点击。"""
+
+    left, top, right, bottom = bounds
+    try:
+        size = actions.device.get_screen_size(
+            timeout_s=_remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+        if not (0 <= left < right <= size.width and 0 <= top < bottom <= size.height):
+            raise _error(actions, "target_out_of_bounds", operation_id, page)
+        actions.device.tap(
+            (left + right) // 2, (top + bottom) // 2,
+            timeout_s=_remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise _error(actions, error.reason, operation_id, page, device_error=error) from error
+
+
+def start_conversation(
+    actions: BossActions,
+    ref: object,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> ConversationStartResult:
+    """核对职位详情后进入新沟通或已有会话，并再次验证聊天身份。"""
+
+    from . import jobs
+    from .jobs import JobRef
+
+    if not isinstance(ref, JobRef):
+        raise ValueError("ref must be a JobRef")
+    page, xml = _read_page(actions, deadline, operation_id)
+    if page.kind != PageKind.JOB_DETAIL or xml is None:
+        raise _error(actions, "unsupported_page", operation_id, page)
+    detail_root = ET.fromstring(xml)
+    detail_fields = jobs._detail_values(detail_root)
+    observed_ref = JobRef(
+        title=detail_fields.get("title"), company=detail_fields.get("company"),
+        recruiter=detail_fields.get("recruiter"), source=ref.source,
+    )
+    if jobs._identity_match(ref, observed_ref) is not True:
+        raise _error(actions, "identity_mismatch", operation_id, page)
+
+    buttons = _button_targets(detail_root, {"立即沟通", "继续沟通"})
+    if len(buttons) != 1:
+        raise _error(actions, "communication_action_unavailable", operation_id, page)
+    button_text, button_bounds = buttons[0]
+    mode = "new_contact" if button_text == "立即沟通" else "existing_conversation"
+    _tap_node(actions, button_bounds, page, deadline, operation_id)
+    chat_page, chat_xml = navigation._read_after_effect(
+        actions, deadline=deadline, operation_id=operation_id, previous_page=page,
+    )
+    if chat_page.kind == PageKind.DIALOG and chat_xml is not None:
+        dialog = ET.fromstring(chat_xml)
+        dialog_text = " ".join(_all_labels(dialog))
+        if "已沟通过" not in dialog_text or "继续沟通" not in dialog_text:
+            raise _error(actions, "confirmation_unrecognized", operation_id, chat_page, effect=True)
+        confirm = _button_targets(dialog, {"继续沟通", "确认", "继续"})
+        if len(confirm) != 1:
+            raise _error(actions, "confirmation_target_ambiguous", operation_id, chat_page, effect=True)
+        _tap_node(actions, confirm[0][1], chat_page, deadline, operation_id)
+        chat_page, chat_xml = navigation._read_after_effect(
+            actions, deadline=deadline, operation_id=operation_id, previous_page=chat_page,
+        )
+    if chat_page.kind != PageKind.CHAT or chat_xml is None:
+        raise _error(actions, "contact_not_confirmed", operation_id, chat_page, effect=True)
+
+    company = detail_fields.get("company") or ref.company
+    expected = ConversationRef(contact=ref.recruiter, company=company, job=ref.title)
+    _verify_chat_identity(actions, chat_xml, expected, chat_page, operation_id)
+    chat_root = ET.fromstring(chat_xml)
+    labels = _all_labels(chat_root)
+    if not ref.title or not _contains_identity(labels, ref.title):
+        raise _error(actions, "job_identity_unavailable", operation_id, chat_page, effect=True)
+    if not company or not _contains_identity(labels, company, company=True):
+        raise _error(actions, "company_identity_unavailable", operation_id, chat_page, effect=True)
+
+    header_nodes = tuple(
+        node for node in chat_root.iter()
+        if any(marker in node.attrib.get("resource-id", "").casefold()
+               for marker in ("chat_header", "conversation_header", "conversation_title"))
+    )
+    contact = next((
+        value for header in header_nodes
+        if (value := _header_text(header, ("chat_header_contact", "contact_name", "boss_name", "tv_title")))
+    ), None)
+    chat_company = next((
+        _company_from_subtitle(value) for header in header_nodes
+        if (value := _header_text(header, ("chat_header_company", "company_name", "tv_sub_title")))
+    ), None)
+    stable_id = next((
+        _node_identity(header) for header in header_nodes if _node_identity(header)
+    ), None)
+    conversation_ref = ConversationRef(
+        stable_id=stable_id,
+        contact=contact or ref.recruiter,
+        company=chat_company or company,
+        job=ref.title,
+    )
+    view = _view_from_xml(chat_page, chat_xml, conversation_ref)
+    return ConversationStartResult(conversation_ref, mode, view.messages, chat_page)
+
+
+def _edit_fields(root: ET.Element) -> list[ET.Element]:
+    """返回当前页面可见的文本编辑控件，保留歧义供调用方拒绝。"""
+
+    return [
+        node for node in root.iter()
+        if node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and ("edittext" in node.attrib.get("class", "").casefold()
+             or "edit_text" in node.attrib.get("resource-id", "").casefold())
+    ]
+
+
+def _send_resource_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
+    """从已知发送控件资源 ID 定位唯一可点击按钮。"""
+
+    expected = {"btn_send", "iv_send", "tv_send", "send_button"}
+    candidates = {
+        bounds for node in root.iter()
+        if node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and node.attrib.get("clickable", "").casefold() == "true"
+        and node.attrib.get("resource-id", "").rsplit("/", 1)[-1].casefold() in expected
+        if (bounds := _parse_bounds(node.attrib.get("bounds"))) is not None
+    }
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def send_text(
+    actions: BossActions,
+    ref: ConversationRef,
+    text: str,
+    *,
+    keyboard_package: str,
+    deadline: float,
+    operation_id: str,
+) -> SendTextResult:
+    """核对目标和输入全文后单击一次发送，并独立报告输入法恢复。"""
+
+    if not isinstance(ref, ConversationRef):
+        raise ValueError("ref must be a ConversationRef")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("text must be a non-empty string")
+    page, xml = _read_page(actions, deadline, operation_id)
+    if page.kind != PageKind.CHAT or xml is None:
+        raise _error(actions, "unsupported_page", operation_id, page)
+    _verify_chat_identity(actions, xml, ref, page, operation_id)
+    root = ET.fromstring(xml)
+    if ref.job and not _contains_identity(_all_labels(root), ref.job):
+        raise _error(actions, "identity_mismatch", operation_id, page)
+    fields = _edit_fields(root)
+    if len(fields) != 1:
+        raise _error(actions, "message_input_unavailable", operation_id, page)
+    if fields[0].attrib.get("text", ""):
+        raise _error(actions, "draft_present", operation_id, page)
+    if _parse_bounds(fields[0].attrib.get("bounds")) is None:
+        raise _error(actions, "message_input_unavailable", operation_id, page)
+
+    session = None
+    prepare_status = "failed"
+    restore_status = "not_needed"
+    send_status = "not_performed"
+    reason: str | None = None
+    new_outbound_count = 0
+    result_page: PageState | None = page
+    send_dispatched = False
+    try:
+        try:
+            session = actions.device.prepare_text_input(
+                keyboard_package,
+                timeout_s=_remaining(actions, deadline, operation_id, page),
+                parent_operation_id=operation_id,
+            )
+            prepare_status = "prepared"
+        except DeviceError as error:
+            prepare_status = "unknown" if error.effect_may_have_occurred else "failed"
+            restore_status = getattr(error, "input_method_restore_status", "not_available")
+            send_status = "unknown" if error.effect_may_have_occurred else "not_performed"
+            reason = "input_method_prepare_failed"
+        if session is not None:
+            try:
+                refreshed_page, refreshed_xml = _read_page(actions, deadline, operation_id)
+                if refreshed_page.kind != PageKind.CHAT or refreshed_xml is None:
+                    raise _error(actions, "chat_changed", operation_id, refreshed_page)
+                _verify_chat_identity(actions, refreshed_xml, ref, refreshed_page, operation_id)
+                refreshed_root = ET.fromstring(refreshed_xml)
+                refreshed_fields = _edit_fields(refreshed_root)
+                if len(refreshed_fields) != 1:
+                    raise _error(actions, "message_input_unavailable", operation_id, refreshed_page)
+                if refreshed_fields[0].attrib.get("text", ""):
+                    raise _error(actions, "draft_present", operation_id, refreshed_page)
+                field_bounds = _parse_bounds(refreshed_fields[0].attrib.get("bounds"))
+                if field_bounds is None:
+                    raise _error(actions, "message_input_unavailable", operation_id, refreshed_page)
+                _tap_node(actions, field_bounds, refreshed_page, deadline, operation_id)
+                actions.device.input_text(
+                    text, method="adb_keyboard", keyboard_package=keyboard_package,
+                    timeout_s=_remaining(actions, deadline, operation_id, refreshed_page),
+                    parent_operation_id=operation_id,
+                )
+                input_page, input_xml = _read_page(actions, deadline, operation_id)
+                if input_page.kind != PageKind.CHAT or input_xml is None:
+                    raise _error(actions, "input_verification_unavailable", operation_id, input_page, effect=True)
+                _verify_chat_identity(actions, input_xml, ref, input_page, operation_id)
+                input_root = ET.fromstring(input_xml)
+                input_fields = _edit_fields(input_root)
+                if len(input_fields) != 1 or input_fields[0].attrib.get("text", "") != text:
+                    raise _error(actions, "input_text_unconfirmed", operation_id, input_page, effect=True)
+                send_targets = _button_targets(input_root, {"发送"})
+                send_bounds = send_targets[0][1] if len(send_targets) == 1 else _send_resource_bounds(input_root)
+                if send_bounds is None:
+                    raise _error(actions, "send_control_unavailable", operation_id, input_page)
+
+                before_view = _view_from_xml(refreshed_page, refreshed_xml, ref)
+                _tap_node(actions, send_bounds, input_page, deadline, operation_id)
+                send_dispatched = True
+                before_count = sum(
+                    message.direction == MessageDirection.OUTBOUND
+                    and message.type == MessageType.TEXT and message.content == text
+                    for message in before_view.messages
+                )
+                while True:
+                    result_page, result_xml = _read_page(actions, deadline, operation_id)
+                    if result_page.kind != PageKind.CHAT or result_xml is None:
+                        raise _error(actions, "send_result_unknown", operation_id, result_page, effect=True)
+                    _verify_chat_identity(actions, result_xml, ref, result_page, operation_id)
+                    after_view = _view_from_xml(result_page, result_xml, ref)
+                    after_count = sum(
+                        message.direction == MessageDirection.OUTBOUND
+                        and message.type == MessageType.TEXT and message.content == text
+                        for message in after_view.messages
+                    )
+                    new_outbound_count = after_count - before_count
+                    if new_outbound_count:
+                        if new_outbound_count == 1:
+                            send_status = "performed"
+                        else:
+                            send_status = "unknown"
+                            reason = "new_outbound_message_ambiguous"
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        send_status = "unknown"
+                        reason = "new_outbound_message_unconfirmed"
+                        break
+                    time.sleep(min(0.1, remaining))
+            except BossActionError as error:
+                result_page = error.page or result_page
+                send_status = "unknown" if send_dispatched or error.effect_may_have_occurred else "not_performed"
+                reason = error.reason
+            except DeviceError as error:
+                send_status = "unknown" if send_dispatched or error.effect_may_have_occurred else "not_performed"
+                reason = error.reason
+    finally:
+        if session is not None:
+            try:
+                actions.device.restore_text_input(
+                    session,
+                    timeout_s=max(0.1, min(5.0, deadline - time.monotonic())),
+                    parent_operation_id=operation_id,
+                )
+                restore_status = "restored"
+            except DeviceError:
+                restore_status = "failed"
+
+    return SendTextResult(
+        send_status, reason, new_outbound_count,
+        prepare_status, restore_status, result_page,
+    )
 
 
 def open_conversation(

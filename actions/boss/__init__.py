@@ -7,11 +7,13 @@ from .messages import (
     ConversationFilterMode,
     ConversationKind,
     ConversationRef,
+    ConversationStartResult,
     ConversationSummary,
     ConversationView,
     Message,
     MessageDirection,
     MessageType,
+    SendTextResult,
 )
 from .types import BossActionError, JobsSource, ListPage, NavigationTarget, PageKind, PageState
 
@@ -22,6 +24,7 @@ __all__ = [
     "ConversationFilterMode",
     "ConversationKind",
     "ConversationRef",
+    "ConversationStartResult",
     "ConversationSummary",
     "ConversationView",
     "JobsSource",
@@ -32,6 +35,7 @@ __all__ = [
     "Message",
     "MessageDirection",
     "MessageType",
+    "SendTextResult",
     "NavigationTarget",
     "PageKind",
     "PageState",

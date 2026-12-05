@@ -2,7 +2,7 @@
 
 > 用途：依据参考项目的静态调研，将 BOSS 手机操作拆成可组合、可单独实机验证的业务动作，供用户审核后实施。本文不实现固定工作流，不复制旧项目的门禁和调度体系。
 
-- 日期：2026-12-05；状态：B0导航、B1职位读取与B3会话读取已实现并通过离线合成检查，尚未实机验证；B2沟通发送和B4清理未实现。
+- 日期：2026-12-05；当前状态：B0导航、B1职位读取、B2沟通发送、B3会话读取及新职位批次有离线实现；本任务代码/临时检查完成，未实机验证；B4清理未实现。
 - 需求：采集新 JD、发送消息、处理未读、自动回复、清理消息。
 - 第一层依赖：[设备操作接口实施计划](设备操作_第一层接口_实施计划.md)。D0–D3接口已在本集成分支，D3/D4及新增结果仍待最终统一审核。
 - 本轮只读研究公开源码与目录说明，未读取参考项目 config、数据库、聊天、截图、个人事实和凭据；未操作手机。
@@ -51,9 +51,9 @@ flowchart TD
 |---|---|
 | `actions.py` | 当前 `BossActions` 薄 facade、共享业务 trace 与超时入口；集成端单独维护 |
 | `types.py` | `PageState`、`BossActionError`、来源/目标枚举及B1/B3共用的泛型 `ListPage[T]` |
-| `navigation.py` | B0当前页识别、进入BOSS、消息/职位入口、明确返回目标 |
-| `jobs.py` | B1职位列表/详情读取；开启沟通与发送仍待实现 |
-| `messages.py` | B3会话列表和当前聊天视口读取；发送与自动回复仍待实现 |
+| `navigation.py` | B0当前页识别、进入BOSS、消息/职位入口及新职位通知探测、明确返回目标 |
+| `jobs.py` | B1职位列表/详情读取与身份核验 |
+| `messages.py` | B2沟通入口、文本发送与结果核验；B3会话列表和当前聊天视口读取 |
 | `cleanup.py` | B4单会话手机端删除与结果核验，尚未创建 |
 
 对外可以提供绑定 `device` 的 `BossActions` 薄入口，不建动作注册器、插件或工作流解释器。每个动作共享一次运行trace，嵌套设备调用关联动作operation ID；不重复实现ADB。界面选择器是实现内部细节，不作为用户工作流参数。
@@ -64,7 +64,7 @@ flowchart TD
 
 数据读取与导航返回具名类型，执行前失败使用 `BossActionError(reason, page, trace_id, operation_id, effect_may_have_occurred)`；底层设备异常保留原关联。已发起但业务结果不明的动作保留可能副作用，不伪装成未执行。
 
-当前 `BossActions(device)` facade 暴露B0五个导航动作、B1的 `read_job_list/scroll_jobs/open_job/read_job_detail`、B3的 `set_conversation_filter/read_conversation_list/scroll_conversations/open_conversation/read_conversation/scroll_conversation`；均由调用方传 `timeout_s`，内部模块helper通过 `deadline` 与 `operation_id` 共用预算并关联trace。职位和会话读取共享 `actions.boss.types.ListPage[T]`，职位视口专属的状态/重叠字段与会话筛选/页面证据并存，不再定义两份不同的 `ListPage`。
+当前 `BossActions(device)` facade 暴露B0导航、B1职位读取、B2的 `start_conversation/send_text` 和B3会话读取动作；均由调用方传 `timeout_s`，内部模块helper通过 `deadline` 与 `operation_id` 共用预算并关联trace。职位和会话读取共享 `actions.boss.types.ListPage[T]`。
 
 每个动作返回或可关联：实际页面、采集范围/实际结果、trace及operation ID。不要求所有类型套统一JSON信封，也不预建持久事件系统。
 
@@ -92,7 +92,7 @@ flowchart TD
 | `inspect_page()` | 读前台、UI，必要时截图；不导航 | PageState，未知保持未知 |
 | `enter_app()` | 任意前台→必要时启动BOSS→重读；已在BOSS不无故重启 | 到达的PageState，不承诺首页；登录/弹窗作为现场结果 |
 | `open_messages()` | 已识别BOSS页→按当前状态退出详情/选择消息Tab→重读 | 明确消息列表或确认空列表；BACK一次不等于到达 |
-| `open_jobs(source)` | source初版候选 `new_notice/new_tab/recommended`；定位指定入口、加载、核对实际页 | 职位列表及实际来源；入口缺失不偷偷换推荐源 |
+| `open_jobs(source)` | 从真实新职位通知进入，或在已识别的新职位列表继续；推荐入口保持独立 | 列表及实际来源；无通知时在消息页返回 `no_notification` 标记，不改走推荐 |
 | `return_to(target)` | target仅当前已实现的jobs/messages；根据当前页返回并核验 | 到达指定列表及当前视口，不承诺恢复原滚动位置 |
 
 自动关闭弹窗只支持实机明确识别且语义确定的关闭动作，不随意点击“同意/允许”。未知弹窗返回现场；不把这个边界扩成额外用户审批体系。进入登录页时不读凭据或自动填写账号。
@@ -121,11 +121,11 @@ flowchart TD
 | `open_conversation(ref)` | 重定位列表行→打开→核对联系人/关联职位等 | ConversationView；打开可能消耗未读角标，此副作用必须记录 |
 | `read_conversation()` | 只读当前消息视口，区分方向/文本/卡片 | ConversationView，不伪称全历史或最新尾部 |
 | `scroll_conversation(direction)` | 滚动聊天历史并重读，保留消息重叠依据 | 新ConversationView；拼接及取多少历史由工作流选择 |
-| `send_text(ref, text, *, reply_to=None)` | 重核对象/最新上下文→聚焦→使用第一层输入→全文核对→定位发送→点击一次→读取新增我方消息 | ActionResult；reply_to传读取时上下文引用，发现新入站变化则返回context_changed，由工作流重读决策，不发送旧回复 |
+| `send_text(ref, text, *, keyboard_package)` | 重核目标与职位→保留已有草稿→准备输入法→输入并核对全文→点击一次→只读核验新增我方消息→恢复输入法 | `SendTextResult` 分别报告发送、准备和恢复状态；同文历史不作为本轮发送证据 |
 
 消息动作不替用户决定回复内容。发送前已有非本轮输入草稿时报告 `draft_present` 并保留，不自动清空用户草稿；工作流可明确决定处理方式，初版不另增草稿管理平台。
 
-输入法选择是调用环境约定：若需ADBKeyBoard，使用已验证的显式输入方式，切换/恢复通过受控的设备配套能力实施；不能在BOSS动作中绕过第一层直接拼ADB命令。当前第一层没有通用输入法会话接口，实施发送前需补一个最小准备/恢复入口或由运行入口管理，作为真实依赖缺口记录，不假设input_text自动切换。
+输入法准备/恢复经第一层 `prepare_text_input/restore_text_input` 公共接口完成；会话保存原默认输入法和本次临时启用状态。BOSS动作不拼接ADB命令。发送结果、输入法准备与恢复结果分别报告。
 
 发送核验比较前后我方消息序列、文本及发送状态；输入框变空不是充分证据，已有同文不能当新发。出现失败标记不能算送达；界面仅能证明本机显示已发送时，不宣称HR收到或阅读。点击后断连或无法唯一辨认新增消息返回unknown，后续只定向核对，不自动重发。
 
@@ -212,7 +212,7 @@ flowchart TD
 4. **清理含义和策略**：是否删除手机会话？根据哪些条件选择，可否清理未读，以及天数与拒绝例外均由用户决定，不继承旧默认。
 5. **优先级**：建议先B0/B1验证采集，再B2文本发送，然后B3回复、B4清理；若未读回复更紧急可调整，接口不固定顺序。
 
-当前代码实现到B0导航、B1职位读取和B3会话读取；三者只有离线合成检查，尚未实机验证。B2沟通发送、B3发送/自动回复和B4清理仍未实现；本文不据离线检查认定实机通过，也不替用户决定JD定义、生成provider、发送正文或清理资格。未创建工作流引擎或业务数据库，未修改参考项目。
+2026-12-05本任务实现后，B0导航、B1职位读取、B2沟通发送、B3会话读取及BOSS新职位批次均有代码和离线检查，尚未实机验证；B3自动回复和B4清理仍未实现。不得据离线检查认定实机通过；当前合同及限制见第15节。本任务未创建通用工作流引擎或新业务数据库，未修改参考项目。
 
 ## 12 当前手机与历史日志交叉审核（2026-12-04）
 
@@ -268,10 +268,11 @@ flowchart TD
 | `enter_app` | 非BOSS前台启动BOSS并重读；已在BOSS时不无故重启，返回实际页而不承诺首页 | 启动后的实际恢复页及登录/弹窗状态尚待实测 |
 | `open_messages` | 对已识别聊天/详情最多回退一次并复读；从已识别列表按当前XML点名入口，变化后复读核验 | 页面识别与入口坐标当前版本尚待实测 |
 | `open_jobs(recommended)` | 只在可识别推荐列表时返回source=`recommended`；按最新XML点名职位入口后核验 | 推荐页入口与薪资/标题特征尚待实测；不能代表平台新发布或本机首次采集 |
-| `open_jobs(new_notice/new_tab)` | 不作替代点击，抛 `source_unverified` | 两个来源当前未验证，不支持 |
+| `open_jobs(new_notice)` | 探测唯一新职位系统通知，打开后重读核验列表；无通知返回 `no_notification` 标记 | 真实通知行结构、点击入口和失效场景待实机验证 |
+| `open_jobs(new_tab)` | 明确不支持，不转为推荐来源 | 不以该入口冒称通知来源 |
 | `return_to(jobs/messages)` | 从已识别列表直接返回；从聊天/详情单次BACK后复读，再按新页面定位 | 目标入口/效果尚待实机确认；未知页、登录页、弹窗不盲点 |
 
-离线检查当前为73个方法、147个显式合成场景且全绿：设备36/79、B0 14/25、B1 8/15、B3 15/28。没有手机调用，因此本次不宣称B0/B1/B3实机通过。职位列表/详情与会话读取共享 `types.ListPage[T]` 和 `BossActions._run_action`；新增 facade 均以一次调用预算和同一个operation ID串接第一层调用。下一步建议协调端安排B0/B1/B3实机核验；B2需先明确开启沟通副作用和文本输入接口，B4需先明确长按/输入法与删除对象核验依赖。不得由本次集成替用户决定JD定义、生成provider、发送正文或清理资格。
+上述数字是2026-12-04历史检查快照，不含本任务新增场景。当前离线结果与实机限制见第15节。
 
 ## 14 B1职位读取与B3会话读取离线实施状态（2026-12-05）
 
@@ -284,4 +285,17 @@ flowchart TD
 | B3 `open_conversation` | 以新读取的列表身份重定位；拒绝歧义、系统或unknown行；打开后要求聊天头部的显式会话ID或可比对身份字段，随后才返回附带原ref的视口 | 页面跳转和头部身份可见性尚未实机核验；点击后若头部身份缺失/不符，返回identity_unavailable/identity_mismatch并标记可能副作用，不伪装成功 |
 | B3 `read_conversation` / `scroll_conversation` | 仅返回当前消息视口；正文不参与方向/载体分类；重叠与context引用为不含明文的摘要指纹；down浏览后续并手指上滑 | 方向、消息类型、尾部标记和跨屏重叠尚未实机核验；不代表完整历史或已读/回复完成 |
 
-现有 `BossActions` 为B0五项、B1四项、B3六项共15个公开动作；每项接收 `timeout_s`，每个模块helper以 `actions` 为首参并接收关键字 `deadline`、`operation_id`。B1/B3结果共用 `actions.boss.types.ListPage[T]`，其职位视口状态与会话筛选/页面字段为同一类型中的可选字段；未实现通用工作流引擎。当前B3不包含文本发送或自动回复，B2发送与B4删除仍待实施。
+本节记录2026-12-05较早的B1/B3检查状态；B2和新职位批次的当前状态见第15节。
+
+## 15 B0/B2 与新职位批次当前实施状态（2026-12-05）
+
+| 动作 | 当前离线合同 | 未验证事项 |
+|---|---|---|
+| B0 `open_jobs(new_notice)` | 可在已识别的新职位列表继续；否则探测系统“发布了新职位”通知，打开后复读核验来源；找不到时返回带 `no_notification` 标记的消息页；不将 `recommended` 当作新职位 | 当前版本通知行、跳转及失效场景 |
+| B2 `start_conversation(ref)` | 从职位详情核对标题/公司/招聘者；区分新沟通与已有会话；若出现“已沟通过”确认框，仅点击唯一明确确认项；进入聊天后再核对联系人、公司和职位，并保留发送前可见消息 | 按钮文案、二次确认与会话身份在当前手机版本的实际结构 |
+| B2 `send_text(ref, text)` | 重核聊天身份；遇到已有草稿即停止且保留；准备第一层输入法会话；输入后验证完整文本；发送按钮只点击一次；按聊天页新增我方同文消息数量判断结果；最后独立报告输入法恢复 | 中文键盘效果、发送按钮资源和页面消息方向/顺序 |
+| BOSS 新职位批次 | `workflows.boss.new_jobs` 串接新职位列表、SQLite 九表、LLM 招呼、沟通、发送、完成记录、列表返回、额度和冷却；不运行逐职位适配度 LLM，不检查未读 | 当前手机完整批次尚未验证 |
+
+配置默认值为 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`。CLI `python -m cli workflow new-jobs --serial SERIAL --format json` 使用现有 `.env` LLM 键；LLM 配置缺失在创建设备对象和打开数据库前结束。招呼请求只包含职位事实与不编造个人经历的约束；无个人事实时不添加履历。旧通用 `workflows/decision.py` 与 `handlers.py` 保留，未引入批次表或通用引擎。
+
+当前代码/临时检查完成，未实机验证。项目动作测试扩展于现有 `tests/test_boss_navigation.py`、`tests/test_boss_messages.py` 和 `tests/test_device_text_input.py`；完整批次/SQLite/假设备/假 HTTP/额度/日界/unknown/CLI 临时检查位于忽略目录 `data/tmp_checks/test_boss_new_jobs_offline.py`。执行命令为 `python -m unittest data.tmp_checks.test_boss_new_jobs_offline -v`；完整现有测试为 `python -m unittest discover -s tests -v`。离线结果不代表B0/B2或批次在实机通过。

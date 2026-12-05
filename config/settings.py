@@ -22,6 +22,9 @@ DEFAULTS: dict[str, str] = {
     "LLM_MODEL": "",
     "LLM_API_KEY": "",
     "LLM_TIMEOUT_S": "60",
+    "BATCH_SIZE": "5",
+    "DAILY_JOB_LIMIT": "10",
+    "JOB_COOLDOWN_MINUTES": "30",
 }
 
 
@@ -39,6 +42,9 @@ class Settings:
     llm_model: str = DEFAULTS["LLM_MODEL"]
     llm_api_key: str = DEFAULTS["LLM_API_KEY"]
     llm_timeout_s: float = float(DEFAULTS["LLM_TIMEOUT_S"])
+    batch_size: int = int(DEFAULTS["BATCH_SIZE"])
+    daily_job_limit: int = int(DEFAULTS["DAILY_JOB_LIMIT"])
+    job_cooldown_minutes: int = int(DEFAULTS["JOB_COOLDOWN_MINUTES"])
 
     def to_adb_config(self):
         """构造设备层使用的 ADB 配置，避免各处重复传路径。"""
@@ -70,6 +76,19 @@ def _positive_float(values: dict[str, str], key: str) -> float:
     return value
 
 
+def _positive_int(values: dict[str, str], key: str) -> int:
+    """读取正整数工作流参数，不接受小数或布尔文本。"""
+
+    raw = values[key].strip()
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ConfigError(f"配置项 {key} 必须是正整数") from error
+    if value <= 0 or str(value) != raw:
+        raise ConfigError(f"配置项 {key} 必须是正整数")
+    return value
+
+
 def load_settings(env_file: str | Path | None = None) -> Settings:
     """读取指定 .env（默认仓库根目录 .env）并返回校验后的配置。
 
@@ -94,4 +113,7 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
         llm_model=values["LLM_MODEL"].strip(),
         llm_api_key=values["LLM_API_KEY"].strip(),
         llm_timeout_s=_positive_float(values, "LLM_TIMEOUT_S"),
+        batch_size=_positive_int(values, "BATCH_SIZE"),
+        daily_job_limit=_positive_int(values, "DAILY_JOB_LIMIT"),
+        job_cooldown_minutes=_positive_int(values, "JOB_COOLDOWN_MINUTES"),
     )

@@ -154,8 +154,10 @@ def _selected_source(root: ET.Element, page: PageState) -> JobsSource | None:
     ]
     if tabs:
         if len(selected) != 1:
-            return None
-        return JobsSource.RECOMMENDED if _text(selected[0]) == "推荐" else None
+            return page.source
+        if _text(selected[0]) == "推荐":
+            return JobsSource.RECOMMENDED
+        return None
     return page.source
 
 

@@ -624,3 +624,35 @@ class AndroidAdbDevice:
             timeout_s=timeout_s,
             parent_operation_id=parent_operation_id,
         )
+
+    def prepare_text_input(
+        self,
+        keyboard_package: str,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> object:
+        """准备指定输入法并返回可供恢复的状态。"""
+
+        from .text_input import prepare_input_method
+
+        return prepare_input_method(
+            self, keyboard_package, timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )
+
+    def restore_text_input(
+        self,
+        session: object,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """恢复 prepare_text_input 返回的原输入法状态。"""
+
+        from .text_input import restore_input_method
+
+        return restore_input_method(
+            self, session, timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )
