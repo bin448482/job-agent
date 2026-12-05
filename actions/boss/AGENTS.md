@@ -17,6 +17,8 @@
 
 ## 公共合同
 
+2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
+
 2026-12-05 20:50聊天角色副标题最小修正：公司·角色剥离明确角色，纯角色不作公司，用职位卡tv_company_name补证；真实不同公司仍拒绝。当前job3联系人/公司/职位实机核验通过，续发首次固定招呼在输入连接就绪轮询阶段timeout，返回not_performed，尚未广播输入、发送控件点击0、新固定招呼outbound0，IME restored，立即停止未处理job4及后续。正式库jobs/discoveries/conversations/messages=3/5/2/3→3/5/3/4（新增消息为已发生的平台默认招呼观察），job3沟通已审计记performed、未job_completed、仍needs_reconciliation；最终ChatRoomActivity，证据data/acceptance/20261205-205050-resume-job3-0e184a。183既有测试及2临时方法通过，完整批次仍未通过。
 
 2026-12-05 20:35返回导航修正复验：open_messages从旧聊天返回成功，trace共3次BACK；进入新职位列表后job1 completed跳过，job2不在已读视口、未操作。job3打开保存后start_conversation返回unknown/identity_mismatch并立即停止，未输入、未点发送、固定招呼新增outbound0、LLM0；最终ChatRoomActivity截图可见新发起沟通及平台默认招呼已送达，存在沟通副作用，不能以程序contacts_started=0冒称未沟通。visible/opened/saved=3/1/1、confirmed contacts/greetings=0/0、skipped_completed/reconciliation=1/0，正式库2/3/2/3→3/5/2/3，job3保留needs_reconciliation；证据data/acceptance/20261205-203518-manual-batch-28ba24。183既有及18临时方法通过；发送后return_to分支本轮未测，完整批次未通过。
@@ -29,7 +31,7 @@
 
 2026-12-05 19:41单条固定智能体招呼已实机sent：新增outbound1、正文全匹配、输入消耗且界面显示送达，正式库完成写入，输入法恢复，未处理第二职位；本次有限验证不代表整体工作流通过。19:37首次输入已全文核验但send_control_unavailable，发送点击0，随后按截图校准chat_functions内输入框同排、表情控件右侧唯一无ID纸飞机；空/占位不作为纸飞机发送条件。`send_text(..., resume_verified_draft=True)`仅供调用方明确续接自己已核验且尚未发送的同文草稿，默认False；全文不同仍拒绝、无重新输入/清空，发送前重读核验及发送后全部断言保留，普通批次不会自动启用。证据见实施计划。
 
-B2根据最新XML单一编辑框bounds点中心；D3等待选中ADB键盘及编辑连接就绪后广播，B2读取全文。若读回仍明确空/完整占位，仅清空并重试输入一次；陌生非空草稿不覆盖。重试后仍须全文一致，失败unknown不点发送，发送点击仍最多一次。输入与消息重发分开；此前unknown发送决定不会被自动重试。
+B2根据最新XML单一编辑框bounds点中心；B2首轮等待800ms后D3直接广播，不要求mServedView为EditText，B2读取全文。若读回仍明确空/完整占位，按最新bounds聚焦、等400ms，仅清空并重试输入一次；陌生非空草稿不覆盖。重试后仍须全文一致，失败unknown不点发送，发送点击仍最多一次。输入与消息重发分开；此前unknown发送决定不会被自动重试。
 
 B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（包括“介绍自己回复率更高哦~”）；仅含提示特征但不等于已知完整提示时unknown，真实草稿拒绝覆盖。真实mRecycleView文字消息仅取tv_content_text所在气泡，头像位于正文右侧/左侧分别作为outbound/inbound证据，送达状态不混入正文，失败/发送中仍单独核验。19:18当前会话固定招呼输入后未出现全文，unknown/input_text_unconfirmed，发送点击0，未重试；最终截图已查看，输入仍显示占位提示，输入法恢复成功。
 

@@ -651,3 +651,39 @@ messages.py::_company_from_subtitle按·/•分段，仅剥离明确角色标签
 正式库data/job_agent.sqlite3，jobs/discoveries/conversations/messages=3/5/2/3→3/5/3/4。新增会话1及消息1为已在界面送达的平台默认招呼（direction=outbound、classification=visible_at_conversation_start），不能计成本轮固定招呼；verified固定招呼本轮增量0，今日completed仍2，integrity_check=ok、unknown消息0。沿用原operation 9b0f642e481a4597912a710393c642c7，经records接口追加conversation_identity_reverified审计（原unknown/action_taken=true、前后证据路径、授权与此前未派发发送事实），再将原conversation_start核验结果记performed/action_taken=true；新增send_text决定failed/action_taken=false，未写job_completed，job3仍needs_reconciliation、unresolved=1，未静默抹去原unknown事实。未修改records生产代码或冷却。
 
 证据data/acceptance/20261205-205050-resume-job3-0e184a，含result.json、doctor.local.json、00-before/01-send-before/99-final PNG/XML、send-001至send-006.xml及device-8e35d6bba6034a999c28d35beb80abf5.jsonl。最终ChatRoomActivity；本轮复核证明角色公司修正实机可用，但固定招呼和后续批次未通过；不合并、不release、不回收。历史已发两条固定招呼保持，未把平台默认招呼当本轮新发送。
+
+
+# 2026-12-05 20:58 撤除输入连接硬门槛与真实续跑
+
+D3删除_wait_input_connection，不再查询dumpsys input_method的mServedView/聚焦字段来阻断广播；正常ADBKeyBoard可报告DecorView，旧条件不能作为输入效果判断。B2按最新XML编辑框bounds点中心，等800ms再广播；全文读回仍明确空/占位时，只重试输入一次，按新bounds聚焦、等400ms后显式清空再广播。陌生非空草稿不覆盖，第二次仍不符unknown且零发送；完整文本、身份、新增outbound方向正文和送达核验不变，发送只点击一次。定长等待始终受原预算约束，输入法恢复预留保持；未修改系统权限或设置。
+
+离线验证：原tests/test_device_text_input.py替换两条错误连接轮询期待为“DecorView/查询超时都不查询、只广播一次”和“显式输入清空先于广播”，去掉其余载荷/隐私/超时方法对已删除helper的mock，原实质断言保留。183既有测试通过（data/tmp_checks/input-settle-existing.log），临时6方法通过（data/tmp_checks/input-settle-temporary.log），含空占位首轮输入丢失→二轮全文出现才发送、始终不出现→unknown零发送、等待800/400ms断言及公司身份冲突；不新增跟踪工作流测试。
+
+## job3当前会话首次固定招呼
+
+只读预检data/acceptance/20261205-205755-resume-job3-ec91be：唯一ready设备/绑定、doctor、当前聊天身份和空占位核验通过，当前视觉实际查看00-before.png，仍job3会话、平台默认招呼存在而固定招呼不存在；正式库3/5/3/4未变。核对旧发送决定failed/action_taken=false，trace已确认此前输入连接超时发生在广播前，按用户新授权续接而非重发。
+
+`python -m data.tmp_checks.boss_resume_job3 --send`：sent/new_outbound_verified1，固定文案“您好，我是求职智能体，代为与您沟通，更多信息见 www.miidea.top”，LLM0；输入全文读回后只点击一次发送，当前视觉实际查看99-final.png确认正文匹配新我方气泡且显示送达。证据data/acceptance/20261205-205855-resume-job3-87aed6，含00-before/01-send-before/99-final图树、发送实际读取XML与device-c19422bdb98648b09f9dc730d155650c.jsonl；没有read_input_connection调用。IME prepared/restored，正式库3/5/3/4→3/5/3/5，job3 job_completed已写、completed_today=3、unresolved=0；已有会话直接复用，不重复保存平台默认招呼。records追加续接核验审计保留旧结果，本轮未调用立即沟通，不伪造新增联系。
+
+## 继续列表（剩余额度4）
+
+执行`python -m data.tmp_checks.boss_manual_batch_live --execute --new-job-limit 4`，人工确认跳过冷却、正式配置BATCH_SIZE/日限/冷却=5/10/30不变，正式库data/job_agent.sqlite3。job3成功1条与续跑最多4条合计本轮上限5；依次跳过completed/needs_reconciliation，任何unknown停止，不重试消息、不调用LLM。续跑完整结果追加如下。
+
+
+续跑最终status=paused/reason=timeout，job6 open_job返回effect=true的导航unknown，即刻停止，没有job6沟通/输入/发送，也没有额外重试导航。最后截图当前视觉实际查看99-final.png，仍新职位tab卡片，Activity GeekInteractAllActivity；不能因ADB命令退出成功而认定详情打开。前两职位发送后return_to均ok，证明本轮两次返回列表实机成功，后续打开不确认是独立失败。
+
+| 职位 | 本轮结果 | 固定招呼新增 |
+|---|---|---|
+| job3 | 当前已沟通会话首次固定招呼sent，job_completed、IME restored | 1 |
+| job1 | 续跑skipped/completed | 0 |
+| job2 | 续跑已读视口未出现，原completed不动 | 0 |
+| job4 | sent/new_outbound_verified、job_completed、返回列表ok、IME restored | 1 |
+| job5 | sent/new_outbound_verified、job_completed、返回列表ok、IME restored | 1 |
+| job6 | unknown/timeout，stage=open_job，仍列表，未沟通发送 | 0 |
+| 其他后续 | 未测，unknown即停 | 0 |
+
+续跑程序skipped_completed=3，实际是job1及本轮完成后又被列表观察的job4/job5，不能误报为job1/2/3均出现并被跳过；skipped_reconciliation=0。jobs_visible/seen/opened/saved=4/4/2/3，其中saved3为新发现job4/5/6，job6未打开详情；contacts_started/greetings_sent=2/2，仅指续跑，不包含job3的既有联系及本轮续发。合计本轮固定招呼3条，发送均单次核验成功，未达到5上限也未确认列表结束，停因导航unknown。无真实LLM或未读处理，未操作其他APP。
+
+续跑库3/5/3/5→6/9/5/9，结合job3本轮开始库3/5/3/4，最终jobs/discoveries/conversations/messages=6/9/5/9。新增消息合计5：job3固定招呼1、job4/5各平台默认招呼观察1及已验证固定招呼1；本轮verified固定招呼新增3，总5，unknown方向正式消息0，今日completed从2至5，SQLite integrity_check=ok。job1至5均completed，job6 not_contacted；job6导航unknown保留在operation终态，没有伪造发送unknown/已沟通状态。发现新增4为同轮已存在job1再观察及job4/5/6，不做本任务以外清理。
+
+续跑证据data/acceptance/20261205-210003-manual-batch-bb68bf：result.json、progress.json、doctor、逐动作PNG/XML与实际读取ui-*.xml、device-2e7570bf54a94dbb923cee67d3f81f86.jsonl，operation=15b20e9346a340a08b093b4aaa54f1eb。当前视觉实际查看005-send_text-after.png（job4新固定招呼送达）与99-final.png（新职位列表），job3已查看其99-final.png，不据未看图声称视觉核验全部图片。job5发送由全文/方向/新增气泡与trace程序核验，独立证据完整留存。本次仅修输入门槛与等待，不在job6 unknown后扩大修复、继续运行或重放；不合并/release/回收，整体工作流仍未通过。

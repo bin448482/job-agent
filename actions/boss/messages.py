@@ -1412,6 +1412,7 @@ def send_text(
                     raise _error(actions, "message_input_unavailable", operation_id, refreshed_page)
                 if not resume_existing:
                     _tap_node(actions, field_bounds, refreshed_page, send_deadline, operation_id)
+                    time.sleep(min(0.8, _remaining(actions, send_deadline, operation_id, refreshed_page)))
                     actions.device.input_text(
                         text, method="adb_keyboard", keyboard_package=keyboard_package,
                         timeout_s=_remaining(actions, send_deadline, operation_id, refreshed_page),
@@ -1431,6 +1432,7 @@ def send_text(
                     retry_bounds = _parse_bounds(input_fields[0].attrib.get("bounds"))
                     if retry_bounds is not None:
                         _tap_node(actions, retry_bounds, input_page, send_deadline, operation_id)
+                        time.sleep(min(0.4, _remaining(actions, send_deadline, operation_id, input_page)))
                         actions.device.input_text(
                             text, method="adb_keyboard", keyboard_package=keyboard_package,
                             replace_existing=True,

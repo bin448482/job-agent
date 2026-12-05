@@ -74,7 +74,7 @@ class DeviceTextInputTests(unittest.TestCase):
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
         for method in ("adb_input", "adb_keyboard"):
-            with self.subTest(method=method), patch('device.text_input._wait_input_connection'), patch(
+            with self.subTest(method=method), patch(
                 "device.android_adb.subprocess.run",
                 side_effect=subprocess.TimeoutExpired(["adb"], 0.01),
             ) as run:
@@ -95,7 +95,7 @@ class DeviceTextInputTests(unittest.TestCase):
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
         for text in ("中文 English 123 ，。！？'\"%s&$(x)", "行一\n行二\t😀", "中" * 1000):
-            with self.subTest(length=len(text)), patch('device.text_input._wait_input_connection'), patch("device.android_adb.subprocess.run", return_value=completed()) as run:
+            with self.subTest(length=len(text)), patch("device.android_adb.subprocess.run", return_value=completed()) as run:
                 device.input_text(text, method="adb_keyboard")
             argv = run.call_args.args[0]
             self.assertEqual(argv[1:-1], ["-s", "selected", "shell", "am", "broadcast", "-p", "com.android.adbkeyboard", "-a", "ADB_INPUT_B64", "--es", "msg"])
@@ -109,7 +109,7 @@ class DeviceTextInputTests(unittest.TestCase):
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
         response = subprocess.CompletedProcess(["adb"], 0, "Error: receiver failed", "")
-        with patch('device.text_input._wait_input_connection'), patch("device.android_adb.subprocess.run", return_value=response):
+        with patch("device.android_adb.subprocess.run", return_value=response):
             with self.assertRaises(DeviceOperationError) as raised:
                 device.input_text("中文", method="adb_keyboard")
         error = raised.exception
@@ -136,35 +136,31 @@ class DeviceTextInputTests(unittest.TestCase):
 
         run.assert_not_called()
 
-    def test_keyboard_waits_for_editor_connection_before_broadcast(self) -> None:
-        """连接延迟时先轮询，确认IME与EditText后才广播且不输出正文。"""
+    def test_keyboard_broadcast_does_not_depend_on_served_view(self) -> None:
+        """DecorView或查询超时都不阻断广播，不再查询输入连接。"""
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
-        calls = []
-        def run_command(operation, args, **kwargs):
-            """模拟先无连接、后已服务EditText，记录实际命令顺序。"""
-            calls.append(args)
-            if args[-2:] == ['dumpsys', 'input_method']:
-                return ('mCurMethodId=other/.IME' if len(calls) == 1 else
-                        'mCurMethodId=com.android.adbkeyboard/.AdbIME\nmServedView=android.widget.EditText{view}')
-            return 'Broadcast completed: result=0'
-        with patch.object(device, '_run_device_command', side_effect=run_command):
-            device.input_text('合成文字', method='adb_keyboard')
-        self.assertGreaterEqual(len(calls), 4)
-        self.assertTrue(all(args[-2:] == ['dumpsys','input_method'] for args in calls[:-1]))
-        self.assertIn('ADB_INPUT_B64', calls[-1])
+        for connection in ('mServedView=DecorView', subprocess.TimeoutExpired(['adb'], 1)):
+            with self.subTest(connection=type(connection).__name__):
+                calls = []
+                def run_command(operation, args, **kwargs):
+                    """连接查询会返回DecorView或超时；实际只能发广播。"""
+                    calls.append(args)
+                    if args[-2:] == ['dumpsys', 'input_method']:
+                        if isinstance(connection, Exception):
+                            raise connection
+                        return connection
+                    return 'Broadcast completed: result=0'
+                with patch.object(device, '_run_device_command', side_effect=run_command):
+                    device.input_text('合成文字', method='adb_keyboard')
+                self.assertEqual(len(calls), 1)
+                self.assertIn('ADB_INPUT_B64', calls[0])
 
-    def test_unready_editor_never_broadcasts_and_retry_clear_is_explicit(self) -> None:
-        """未就绪到期无广播；明确重试才清空并提交，保持有限总预算。"""
+    def test_retry_clear_is_explicit_before_broadcast(self) -> None:
+        """显式输入重试才清空，不增加任何连接查询或发送动作。"""
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
-        with patch.object(device, '_run_device_command', return_value='mCurMethodId=other/.IME') as run:
-            with self.assertRaises(DeviceOperationError) as caught:
-                device.input_text('合成文字', method='adb_keyboard', timeout_s=0.05)
-            self.assertEqual(caught.exception.reason, 'input_connection_unconfirmed')
-            self.assertFalse(caught.exception.effect_may_have_occurred)
-            self.assertTrue(all(call.args[1][-2:] == ['dumpsys','input_method'] for call in run.call_args_list))
-        with patch('device.text_input._wait_input_connection'), patch('device.android_adb.subprocess.run', return_value=completed()) as run:
+        with patch('device.android_adb.subprocess.run', return_value=completed()) as run:
             device.input_text('合成文字', method='adb_keyboard', replace_existing=True)
         self.assertEqual(len(run.call_args_list), 2)
         self.assertIn('ADB_CLEAR_TEXT', run.call_args_list[0].args[0])

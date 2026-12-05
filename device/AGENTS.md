@@ -10,7 +10,7 @@
 - `android_adb.py`：使用参数数组执行 ADB，解析设备清单、按 serial 查询状态，并提供绑定目标的共享 transport 和 D1-D3 facade 委托入口。
 - `read.py`：D1 前台、屏幕尺寸、UI XML 与 PNG 截图读取。
 - `actions.py`：D2 应用启动、点击、滑动和基础按键动作。
-- `text_input.py`：D3 文本提交、编辑连接轮询，以及 `InputMethodSession` 的准备/恢复接口；使用 ADBKeyBoard 时验证安装、记录原默认项、临时启用/选择并按会话恢复。`input_text` 不负责聚焦或发送，只有显式replace_existing才清空本轮待重试输入。
+- `text_input.py`：D3 文本提交，以及 `InputMethodSession` 的准备/恢复接口；使用 ADBKeyBoard 时验证安装、记录原默认项、临时启用/选择并按会话恢复。`input_text` 不负责聚焦或发送，只有显式replace_existing才清空本轮待重试输入。
 - `trace.py`：为每次运行写入被忽略的 `data/logs/` JSONL 追踪日志。
 - `doctor.py`：只读检查 ADB 版本、连接清单和可选绑定目标；`Adjustment("set_adb_path", path)` / `apply_adjustment` 返回新局部配置（不执行候选文件、不持久化），`verify` 只复验具名读取，动作返回 unverified。
 - `__init__.py`：公共导出。
@@ -19,7 +19,7 @@
 
 ## 入口与接口
 
-ADBKeyBoard输入在广播前最多5秒轮询dumpsys input_method（250ms间隔），确认mCurMethodId为配置键盘且mServedView为EditText；未暴露服务视图时，以当前XML的聚焦EditText作替代证据，至少等待700ms连接稳定。全程受调用方原总预算约束，不因轮询刷新预算。仅显式`input_text(..., method='adb_keyboard', replace_existing=True)`先派发ADB_CLEAR_TEXT再广播，供业务层在确认本轮空输入且尚未发送时最多重试输入一次；设备层不自动清空或重试、不点击发送。新增现有D3测试独立验证连接延迟、未就绪零广播、显式清空及预算；原载荷/副作用测试隔离就绪helper，继续验证原广播断言。
+ADBKeyBoard input_text不查询mServedView或焦点，不把DecorView当作输入失败；D3仅提交广播，真实文本成功由业务层XML全文核验。B2按最新编辑框bounds点中心，首轮等待800ms，若读回仍为空/占位则等待400ms再输入一次，最多两次输入、发送只一次，始终共享调用方预算与恢复预留。仅显式replace_existing=True在广播前清空本轮已确认空输入；设备层不自动聚焦、重试或发送。设备既有连接轮询测试改为DecorView/查询超时不阻断单次广播，以及显式清空顺序；保留原载荷/隐私/派发超时断言。
 
 实机限制补充（2026-12-05）：`tap` 传输返回仅证明命令完成；曾出现真实 `adb -s <绑定设备> shell input tap x y` 返回0且输出为空，但同一动作时段 InputDispatcher 新增输入注入失败。截图/UI导航结果必须单独核验，不能用 doctor ok 或命令退出0声称触摸已到达应用；未确定该系统拦截的具体原因，未更改系统设置。证据见新职位批次实施计划“系统输入注入失败的关联证据”节。
 
@@ -148,6 +148,8 @@ python -m unittest discover -s tests -v
 在仓库根目录运行 `python -m unittest discover -s tests -v`，并按计划只读执行 `adb version`、`adb devices -l` 和绑定设备状态查询。
 
 ## 已知限制
+
+2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
 
 D0–D2 既有人工通过保留；D1 桌面读取、D2 ENTER 与 D3 中文/混合字符、emoji、700 字、追加及选区替换已实测，D4 在 D3 后最后复验成功，新增结果待最终统一审核。换行在设置单行框转为空格；横屏未旋转、历史前台冲突未复现未定位。默认 adb_input 在讯飞中文模式不保证原文，需显式 method="adb_keyboard" 并预先激活已有 ADBKeyBoard；接口不自动切换输入法。已恢复原默认讯飞、启用清单不变，无软件安装，手机调用停止。
 
