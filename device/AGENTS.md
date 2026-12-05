@@ -25,6 +25,120 @@ D1–D3 facade 方法还接受可选的 `parent_operation_id`，供业务动作�
 
 D1 的 `read.py` 实现 `get_foreground_app(device, *, timeout_s=5.0, parent_operation_id=None)`、`get_screen_size(device, *, timeout_s=5.0, parent_operation_id=None)`、`dump_ui(device, *, timeout_s=5.0, parent_operation_id=None)`、`screenshot(device, *, timeout_s=5.0, parent_operation_id=None)`；D2 的 `actions.py` 实现 `launch_app(device, package, *, timeout_s=5.0, parent_operation_id=None)`、`tap(device, x, y, *, timeout_s=5.0, parent_operation_id=None)`、`swipe(device, x1, y1, x2, y2, duration_ms, *, timeout_s=5.0, parent_operation_id=None)`、`press_key(device, key, *, timeout_s=5.0, parent_operation_id=None)`；D3 的 `text_input.py` 实现 `input_text(device, text, *, method="adb_input", keyboard_package=ADB_KEYBOARD_PACKAGE, timeout_s=5.0, parent_operation_id=None)`；`keyboard_package` 默认为 `com.android.adbkeyboard`，可由 `.env` 的 `ADB_KEYBOARD_PACKAGE` 提供。这些实现由 `AndroidAdbDevice` 同名 facade 委托。共享 protocol、transport、facade、导出和指南由单一集成端维护；worker仅修改其阶段模块和对应测试。
 
+## 扩展规范
+
+新增或修改第一层设备接口时，严格按以下流程执行，不跳过任何步骤。
+
+### 扩展决策（4步流程）
+
+#### 1. 确认扩展点属性
+
+明确写下：
+- **新增功能**：例如"获取当前屏幕文本"、"设备旋转"、"多点触控"、"获取 logcat"
+- **阶段分类**：判断属于 D0（发现）、D1（读取）、D2（操作）、D3（文本输入）还是 D4（综合验证）
+- **边界**：只支持什么，不支持什么（例如"不支持过期窗口的文本"、"不支持长文本 > 1MB"）
+
+#### 2. 检查依赖链
+
+**停下来问自己：**
+- 这个新功能是否依赖其他阶段尚未实现的能力？
+  - 若是 → **停止**，列出需要的下层支撑，提交给协调
+  - 若否 → 继续
+  
+- 这个功能在下层（D1-D3）中是否有已知限制（如中文输入、特殊符号）？
+  - 若有 → 在设计文档里明确标注该限制，不隐瞒
+  - 若无 → 继续
+
+#### 3. 更新设计文档
+
+在 `docs/设备操作_第一层接口_实施计划.md` 中新增或修改对应阶段的章节：
+
+```markdown
+## D<N> 新功能名称
+
+**目标**：解决什么问题
+
+**功能**：具体能做什么
+
+**边界**：
+- 支持场景
+- 不支持场景
+
+**已知限制**：
+- 硬约束是什么（例如"不支持超过 1MB 的文本"）
+- 依赖下层的某些限制（例如"依赖 D2 的点击，若点击在某设备失效则本功能也失效"）
+- 其他已测试的缺陷或不足
+
+**验证方式**：
+- 单元测试怎样验证（例如"mock ADB 响应，验证解析逻辑"）
+- 集成测试怎样验证（例如"整合 D1-D2，验证联动"）
+- 实机验证怎样做（例如"连接真实设备，验证与真实 UI 匹配"）
+
+**facade 签名**：
+```python
+def new_function(device, param1, param2, *, timeout_s=5.0, parent_operation_id=None):
+    """说明：输入、输出、业务含义、可能抛出的异常。"""
+```
+```
+
+同时更新本文件（device/AGENTS.md）的「当前结构」和「已知限制」部分，确保索引和约束保持一致。
+
+#### 4. 实施与验证（顺序严格）
+
+**步骤 1：写设计文档** ✓ 已完成上一步
+
+**步骤 2：在对应模块实施代码**
+- 若是 D1 → 修改或扩展 `read.py`
+- 若是 D2 → 修改或扩展 `actions.py`
+- 若是 D3 → 修改或扩展 `text_input.py`
+- 若是 D0 或 D4 → 修改或扩展 `android_adb.py` 或 `interface.py`
+
+**代码规范：**
+- 文件顶部注释说明用途
+- 每个新方法必须有 docstring：说明功能、参数、返回值、可能异常
+- 信任边界上加输入校验（例如参数范围、类型检查）
+- 避免推测性抽象；不添加"以后可能需要"的参数或配置
+- 结构化异常明确说明错误原因，使用项目已定义的异常类
+
+**步骤 3：写测试**
+- 新增独立功能 → 新建测试文件 `tests/test_device_d<n>.py` 或扩展已有测试文件
+- 修改已有功能 → 复用/更新现有测试用例，不默认新增
+- 单个改动 1-2 行 → 可保留可运行验证说明（见项目根 AGENTS.md 第三部分）
+- 测试只用 mock 或合成数据，不操作真实设备
+
+**步骤 4：自动检查**
+```powershell
+python -m unittest discover -s tests -v
+```
+- 所有测试必须通过
+- 若失败，修复代码或测试，再次运行直到全绿
+
+**步骤 5：实机验证**
+- **必须**真的操作真实设备或模拟器
+- 通知用户并得到明确确认后再操作（见项目根 AGENTS.md 第五节"本项目阶段验收约定"）
+- 验证项：
+  - 新功能是否工作（例如获取到的文本是否准确）
+  - 是否有已知限制文档未提及的缺陷（例如某输入法下中文输入失败）
+  - 副作用是否符合预期（例如创建临时文件是否被正确删除）
+  - 超时、错误处理是否按预期
+- 实机失败 → **不宣称完成**，保留现场，报告具体失败项和日志
+
+**步骤 6：合并与记录**
+- 实机验证通过 → 更新 AGENTS.md 中该功能的「已知限制」和「验证方式」
+- 合并到 base branch（通常是 main）
+- 若合并后需复验 → 再跑一遍 `python -m unittest` 确保合并后仍绿
+
+### 禁止事项（违反即回滚）
+
+| ❌ 不要做 | ✓ 改为这样做 |
+|---------|----------|
+| 实施时才发现依赖的下层未实现 | 实施前检查完整依赖链，停下来提问 |
+| 单测通过就宣称完成 | 实机验证通过才算完成 |
+| 在代码里埋 `TODO` / `FIXME` | 在设计文档里明确标注「已知限制」或「待后续」 |
+| 假设某个限制「以后可能消失」 | 明确写在文档和代码注释里，不预留额外逻辑 |
+| 自行补全范围、扩大功能 | 权衡不清时停下来提问，不要静默补全 |
+| 实机失败但宣称成功 | 保留现场，报告具体失败项和环境 |
+
 ## 验证方式
 
 在仓库根目录运行 `python -m unittest discover -s tests -v`，并按计划只读执行 `adb version`、`adb devices -l` 和绑定设备状态查询。
