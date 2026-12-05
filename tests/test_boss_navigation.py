@@ -91,7 +91,8 @@ class _FakeDevice:
 
         self.calls.append(("tap", x, y, timeout_s))
         self.parents.append(parent_operation_id)
-        if self.advance_on_tap:
+        self.tap_count = getattr(self, "tap_count", 0) + 1
+        if self.advance_on_tap and self.tap_count > getattr(self, "swallow_first_tap", 0):
             self._advance()
 
     def press_key(
@@ -338,6 +339,23 @@ class BossNavigationBaselineTests(unittest.TestCase):
         tap = next(call for call in device.calls if call[0] == "tap")
         self.assertEqual(tap[1:3], (450, 2300))
         self.assertEqual(set(device.parents), {"op-1"})
+
+    def test_navigation_retries_tab_once_when_first_tap_is_swallowed(self) -> None:
+        """真机偶发首次点击被过渡吞掉时，重新定位后只补一次导航点击。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ],
+            )
+            device.swallow_first_tap = 1
+            page = BossActions(device).open_messages(timeout_s=20.0)
+
+        self.assertEqual(page.kind, PageKind.MESSAGES)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 2)
 
     def test_open_messages_returns_from_chat_with_one_back_and_no_tab_tap(self) -> None:
         """聊天页回退一次并读取消息列表后停止，不再次按BACK。"""

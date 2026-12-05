@@ -202,9 +202,11 @@ def _read_after_effect(
     deadline: float,
     operation_id: str,
     previous_page: PageState,
+    wait_s: float | None = None,
 ) -> tuple[PageState, str | None]:
-    """只重读页面直到可见状态变化或共享预算耗尽，不重复派发导航动作。"""
+    """只重读页面直到可见状态变化、达到可选等待上限或共享预算耗尽，不重复派发动作。"""
 
+    wait_started = time.monotonic()
     while True:
         try:
             page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
@@ -222,6 +224,8 @@ def _read_after_effect(
                 device_error=error,
             ) from error
         if page != previous_page:
+            return page, ui_xml
+        if wait_s is not None and time.monotonic() - wait_started >= wait_s:
             return page, ui_xml
         try:
             remaining = _remaining_timeout(actions, deadline, operation_id, previous_page)
@@ -309,13 +313,39 @@ def _navigate_tab(
     except DeviceError as error:
         raise _action_error(actions, error.reason, operation_id, page,
                             effect_may_have_occurred=earlier_effect, device_error=error) from error
-    new_page, _ = _read_after_effect(
+    new_page, new_xml = _read_after_effect(
         actions,
         deadline=deadline,
         operation_id=operation_id,
         previous_page=page,
+        wait_s=3.0,
     )
     expected = PageKind.JOBS if target == NavigationTarget.JOBS else PageKind.MESSAGES
+    if new_page.kind != expected:
+        # 真机上偶发点击被页面过渡吞掉：重新读取层级后只补一次同样的导航点击。
+        current_page, current_xml = _read_page(
+            actions, deadline=deadline, operation_id=operation_id
+        )
+        retry_points = _tap_points(current_xml, label) if current_xml is not None else ()
+        if len(retry_points) == 1:
+            retry_point = retry_points[0]
+            retry_timeout = _remaining_timeout(actions, deadline, operation_id, current_page)
+            try:
+                actions.device.tap(
+                    retry_point[0],
+                    retry_point[1],
+                    timeout_s=retry_timeout,
+                    parent_operation_id=operation_id,
+                )
+            except DeviceError as error:
+                raise _action_error(actions, error.reason, operation_id, current_page,
+                                    effect_may_have_occurred=True, device_error=error) from error
+            new_page, _ = _read_after_effect(
+                actions,
+                deadline=deadline,
+                operation_id=operation_id,
+                previous_page=current_page,
+            )
     if new_page.kind != expected:
         raise _action_error(actions, "navigation_not_confirmed", operation_id, new_page,
                             effect_may_have_occurred=True)
