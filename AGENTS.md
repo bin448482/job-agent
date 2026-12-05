@@ -19,6 +19,7 @@
 - docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，第三层入口为 BOSS直聘_新职位批次工作流_实施计划.md，doctor 设计见 doctor_design.md，skill 管理见 Skill管理与Agent配置指南.md；文件索引和维护约束见 docs/AGENTS.md。
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS导航、JD采集、沟通发送、未读与清理的调研及动作接口草案，待用户审核；不是已实现业务或手机执行授权。
 - docs/BOSS直聘_新职位批次工作流_实施计划.md：BOSS 新职位批次合同、实现状态及离线/实机证据；整体工作流是否通过以实机验收为准。
+- docs/BOSS直聘_未读消息工作流_实施计划.md：参考 android-job-application 的未读 HR 处理实施方案，覆盖发现、证据采集、语义决定、回复去重、中断恢复与分阶段实机验收；待评审，尚未实施。
 - device/：D0–D3 设备接口、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
 - actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
