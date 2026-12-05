@@ -1,1 +1,1 @@
-@skills/job-agent-quick-reference.md
+@/AGENTS.md
