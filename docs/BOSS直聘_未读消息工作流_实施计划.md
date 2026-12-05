@@ -1,6 +1,6 @@
 # BOSS直聘_未读消息工作流_实施计划
 
-> 更新于 2026-12-06。未读证据和持久化已有离线实现。回复策略待讨论，实机验收待执行。阶段记录见第十三至十五节。
+> 更新于 2026-12-06。未读证据和持久化已有离线实现；LLM 交互模块、pydantic 合同、promptfoo 黄金集评估与执行前预检设计已确认（见第七、八、十六节）。回复策略细节和实机验收仍待完成。
 
 ## 一、目标与范围
 
@@ -77,7 +77,9 @@
 | 层 | 拟改文件 | 职责与边界 |
 |---|---|---|
 | 第三层编排 | 新增 `workflows/boss/unread_messages.py` | 推进未读扫描、采集、决定、执行与返回；不直接使用 ADB |
-| 第三层语义 | 新增 `workflows/boss/hr_decision.py` | HR 证据投影、模型调用适配和输出校验；不操纵设备 |
+| 第三层语义 | 新增 `llm/`，保留并重构 `workflows/boss/hr_decision.py` | `llm/` 保存提示词、画像、pydantic 合同、JSON 客户端和共享预检；`hr_decision.py` 只做业务编排与策略，不操纵设备 |
+| 黄金集评估 | 新增 `evals/promptfoo/`（开发期） | 用 promptfoo 和真实 `.env` 模型配置回归黄金集；不进入运行时，不阻断工作流 |
+| 预检与 onboarding | 扩展 `doctor/`、`cli/` | 检查 LLM 配置、pydantic、提示词、画像和评估工具；`doctor fix` 只创建模板，不写真实资料 |
 | 第三层记录 | 按需要扩展 `workflows/records.py` | 未读义务、契约/决定、动作意图及结果的事务写入和恢复查询 |
 | 第二层动作 | 扩展 `actions/boss/messages.py` 与 facade | badge 证据、消息类型/方向、尾部与滚动证据；不判断 HR 业务意图 |
 | CLI | 新增 `cli/commands/unread_messages.py`，修改 `cli/main.py`、`commands/workflow.py` | 配置、资源装配、专用路由和单行 JSON |
@@ -211,15 +213,15 @@ flowchart TD
 
 现有 B2 在身份核验之后仍可能遇到新入站竞态。拟将目标入站/尾部摘要的复核接到最终发送点击前；若仍存在无法消除的时间窗口，必须写明限制，不能仅凭早先工作流层读取声称原子安全。
 
-## 七、语义判断与回复策略（待用户确认）
+## 七、语义判断与回复策略（方向已确认，细节待实施）
 
 ### 7.1 推荐方向
 
-参考项目由配置的业务 LLM 判断 HR 意图并生成回复，本项目可沿用分工，但需要新增真实适配，不能调用现有 `compose_greeting` 假装已理解消息。
+参考项目由配置的业务 LLM 判断 HR 意图并生成回复，本项目沿用该分工，通过 7.4 的独立模块接入；不能调用现有 `compose_greeting` 假装已理解消息。
 
-新职位固定招呼保持原样、继续零 LLM；未读回复是独立业务能力。此前“不调用 LLM”的约定明确用于新职位招呼，是否也覆盖未读工作流尚未确认，**本文不擅自扩大或解除该约定**。
+新职位固定招呼保持原样、继续零 LLM；未读回复是独立业务能力。用户已确认未读工作流使用真实 OpenAI 兼容业务 LLM，此前“不调用 LLM”的约定只用于新职位招呼，不扩展到未读工作流。
 
-若用户选择不使用模型，需另行确定外部决定/人工草稿接口；不默认给所有 HR 重发固定招呼。
+模型只给语义建议，不构成发送授权；实际执行仍由程序绑定证据、画像和授权后决定。
 
 ### 7.2 建议意图与处理表
 
@@ -231,7 +233,7 @@ flowchart TD
 | `needs_human` | 薪资谈判、档期、面试承诺、敏感资料 | 记录原问题和原因；不编造候选人答复 |
 | `uncertain` | 歧义、引用历史、媒体为主、上下文不足 | 保留待办与证据，不装作理解 |
 
-模型输出建议固定字段：`intent`、`sub_intents`、`evidence`、`reply(action/text)`、`human_reason`；身份键和授权由程序绑定，不由模型生成。证据引用须能在目标入站中找到，输出合法性、事实依据和执行授权分别校验。
+模型输出合同 v2 固定字段：`intent`、`response_mode`、`sub_intents`、`evidence`、`reply_text`、`human_reason`、`human_reason_codes`、`used_fact_keys`、`missing_fact_keys`；身份键、提示词版本和授权由程序绑定，不由模型生成。`response_mode` 取 `draft`、`none`、`human_review`、`intent_and_todo_only`。证据引用须能在目标入站中找到，输出合法性、事实依据和执行授权分别校验；JSON 合同和 pydantic 校验见 7.4，黄金集对齐见 7.5。
 
 ### 7.3 事实与身份
 
@@ -240,6 +242,66 @@ flowchart TD
 - 不声称已发简历、已交换联系方式或已安排面试，除非对应动作实际核验成功。
 - 不额外引入未经同意的岗位黑名单、行业过滤、模型等待话术或强制每条人工确认。
 - HR 原文需要发送到配置的模型服务时，应在采用方案时明确告知数据范围；API 凭据、原文不进入普通日志。
+
+### 7.4 模型交互模块、JSON 合同与 pydantic
+
+提示词、真实画像、协议和业务策略分属不同文件，避免继续堆在 `hr_decision.py`：
+
+```text
+llm/
+  AGENTS.md
+  prompts/
+    hr_decision/
+      system.md              # 系统提示词正文，文件头记录 version
+  profile/
+    profile.example.json     # 合成模板，提交
+    profile.local.json       # 真实画像，被现有 *.local.json 规则忽略
+  schemas.py                 # pydantic 请求、输出、画像模型
+  client.py                  # JSON 序列化、HTTP 传输、稳定错误码
+  preflight.py               # doctor 与工作流共享的预检
+```
+
+- 程序与模型只通过 JSON 交互。请求包含 `contract_version`、`prompt_version`、`messages`、`read_scope`、`latest_tail_visible`、`missing_or_truncated`、`profile.facts`、`disclosure_status`；响应为 7.2 的 v2 字段。
+- 输出合同用 pydantic：`extra="forbid"`、严格类型、枚举、长度上限、列表去重。解析前仍用 `object_pairs_hook` 拒绝重复 JSON 键，避免 pydantic 的后值覆盖掩盖歧义。
+- pydantic 只校验结构与类型。证据必须是消息原文子串、`used_fact_keys` 必须来自画像、附件/联系方式强制转人工、披露未知不生成草稿，仍在业务校验层完成。
+- 校验失败只返回稳定错误码（如 `model_schema_invalid`、`model_enum_invalid`），不把 pydantic 异常正文、画像值或模型原文写入日志。
+- 提示词文件版本变化必须重跑黄金集；决策审计记录提示词版本与哈希，不记录聊天正文。
+- 画像采用 `schema_version` + `facts` 自由键值对，第一版覆盖技能、偏好、到岗、薪资、简历状态、联系方式状态；允许未知键，doctor 只提示扩展。真实联系方式不写入画像，只写状态。文件缺失或格式非法阻断未读工作流；文件存在但事实缺失时允许产出“意图+待办”，不生成草稿。
+- pydantic 成为运行时依赖，新增 `requirements.txt`，并同步更新 `README.md`、根 `AGENTS.md` 的技术栈事实和 doctor 的依赖检查。
+
+### 7.5 黄金集 promptfoo 评估
+
+`evals/promptfoo/` 是开发期评估模块，不进入运行时，也不作为未读工作流的执行前置；promptfoo 或 Node 缺失时只报告跳过。
+
+- 自定义 Python provider 调用生产适配器 `workflows.boss.hr_decision.decide_hr_intent`，复用真实提示词、JSON 合同、pydantic 校验和 `.env` 配置；不复制第二份提示词。
+- `tests/testdata/hr_reply_golden.json` 仍是唯一事实源，由生成脚本转成 promptfoo testcases；`required_semantic_checks` 和 `forbidden_semantic_checks` 通过独立 rubric 映射文件转成可读评审文本。
+- 断言分三层：结构/枚举/证据/画像引用为硬门槛；`intent`、`response_mode`、`human_reason_codes` 逐案断言；质量语义用 `llm-rubric` 二次模型评审。
+- `llm-rubric` 使用独立评分 provider；新增可选 `LLM_GRADER_BASE_URL`、`LLM_GRADER_MODEL`、`LLM_GRADER_API_KEY`，未配置时回退 `LLM_*` 并在报告中记录“同模型自评”限制。评分阈值默认 0.8。
+- 评估门槛：结构、意图和证据 14/14；rubric 单次至少 12/14；连续 3 次不出现同一用例稳定失败。失败用例进入人工复核，不以一次全绿宣称语义正确。
+- 只使用合成黄金集，绝不加载 `profile.local.json`；关闭 promptfoo telemetry/sharing 和缓存，输出写入被忽略的 `data/evals/`，不保存真实聊天、画像值或 API 凭据。
+- 用 `package.json` + lock 固定 promptfoo 版本；运行命令、Node/npm 要求和结果字段在实施时补齐。
+- 实施前先做最小 spike：确认测试 provider 与评分 provider 可分离、动态 rubric 可随 testcase 传入、`--no-cache` 与 `.env` 加载行为符合预期。spike 不通过时暂停 promptfoo 集成并重新评审 rubric 实现。
+
+### 7.6 执行前预检与 onboarding
+
+预检逻辑放在 `llm/preflight.py`，doctor 和工作流入口共同调用，避免两套规则：
+
+| 检查 | 未读工作流 | 说明 |
+|---|---|---|
+| `.env` 存在且可解析 | 阻断 | 只报键名，不显示值 |
+| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` 非空 | 阻断 | 缺失时给出配置步骤 |
+| pydantic 可导入且版本兼容 | 阻断 | 运行时依赖 |
+| 提示词文件存在、非空、版本可读 | 阻断 | 缺文件属于配置错误 |
+| `profile.local.json` 存在且通过 pydantic | 阻断 | 文件缺失或非法即阻断，不打开会话 |
+| 画像事实是否完整 | 不阻断 | 缺失事实产出“意图+待办” |
+| 数据库、ADB、设备、输入法 | 实机运行时阻断 | 沿用现有 doctor |
+| promptfoo / Node | 不阻断 | 仅评估需要，缺失报 `SKIP` |
+| LLM 连通性探针 | 默认关闭 | 显式 `--probe-llm` 才发起真实请求 |
+
+- `python -m cli doctor check` 默认包含上述工作流专用检查，新环境可直接看到缺项；`doctor check --workflow unread-messages` 给出该工作流的阻断结论。
+- 阻断按工作流生效：`new-jobs` 是零 LLM，不因 LLM 或画像缺失被阻断；未读工作流在设备动作前停止并输出单行 JSON。
+- `python -m cli doctor fix --workflow unread-messages` 只做安全初始化：从 `.env.example` 创建 `.env`、从 `profile.example.json` 创建空的 `profile.local.json`、创建提示词和评估目录。不覆盖已有文件、不填真实资料、不伪造 API key、不自动调用模型。
+- onboarding 第一版不新增交互式 CLI 向导：先运行 doctor，由协调端把缺项翻译成可执行步骤；用户确认 API 配置和画像事实后，再由协调端写入 `profile.local.json` 并复跑 doctor 与 promptfoo smoke。设备授权、BOSS 安装和输入法仍由用户手动完成。
 
 ## 八、输出与计数
 
@@ -258,10 +320,10 @@ flowchart TD
 
 | 阶段 | 交付内容 | 实机验收点 |
 |---|---|---|
-| P0 合同与基线 | 确认第十二节事项；核对数据与未知动作；固定状态、键和输出合同 | 经用户允许进行只读基线核对，旧库与旧未知状态不被改写 |
+| P0 合同与基线 | 确认第十二节事项；核对数据与未知动作；固定状态、键、输出合同 v2、pydantic 合同和预检接口 | 经用户允许进行只读基线核对，旧库与旧未知状态不被改写 |
 | P1 发现与恢复 | 未读三态/筛选能力、候选 pending、身份定位、列表审计 | 真未读/已读/系统通知分类；打开后中断，角标消失仍可找回 |
 | P2 聊天采集与持久化 | 最新尾部、跨屏上下文、消息方向/类型、契约与去重 | 连续入站、我方尾部、系统提示、媒体和同文重复；不假报读全 |
-| P3 语义与待办 | 选定决策来源、结构化校验、事实引用、决定复用、人工事项 | 经授权验证真实模型或选定替代路径；正文未经允许不发送 |
+| P3 语义与待办 | `llm/` 提示词/画像模块、pydantic 合同、JSON 客户端、promptfoo 黄金集评估、决定复用和人工事项 | 经授权用真实模型跑黄金集；结构/意图 14/14、rubric 达标；正文未经允许不发送 |
 | P4 单条回复闭环 | 授权传入、执行前新鲜度校验、B2 发送、结果记账、恢复 | 一条真实回复新增 outbound 一条；再次运行零重复发送 |
 | P5 多会话完整闭环 | 返回列表、候选重定位、预算停止、最终审计与报告 | 混合多会话持续处理，人工待办不丢失，unknown 正确停止 |
 
@@ -271,7 +333,7 @@ flowchart TD
 
 ### 10.1 开发期离线验证
 
-复用现有测试体系；修改动作行为优先扩展 `tests/test_boss_messages.py` 等既有测试。工作流开发检查按项目约定放在忽略的本机临时目录或 `D:\Temp\opencode`，不提交新的工作流测试文件。
+复用现有测试体系；修改动作行为优先扩展 `tests/test_boss_messages.py` 等既有测试。`llm/` 的 pydantic schema、画像和预检属于核心模块，单测放 `tests/`；未读工作流的端到端检查仍按项目约定放在忽略的本机临时目录或 `D:\Temp\opencode`，不提交新的工作流测试文件。
 
 必须覆盖的独立业务边界：
 
@@ -285,6 +347,10 @@ flowchart TD
 8. 单次发送核验、发送 unknown 零重发、成功后返回失败不丢成功事实、结果写库失败保留在途意图。
 9. 人工待办继续下一会话、预算到期保留义务、输入法恢复失败单独报告。
 10. 新职位固定招呼、日限/冷却、doctor 和既有 CLI 行为不回归。
+11. pydantic 合同：额外字段、非法枚举、超长文本、重复 JSON 键、空证据和缺失事实分别返回稳定错误码或合法的“意图+待办”，不泄漏正文或画像值。
+12. 画像：文件缺失、格式非法、事实缺失、空值和未知键分别报告；真实资料不进入日志、评估或 Git。
+13. promptfoo：14 个合成案例的结构、枚举、证据和 rubric 断言；评分 provider 与测试 provider 分离；缓存和 telemetry 关闭，输出在忽略目录。
+14. 预检：未读工作流在设备动作前阻断缺失配置；`new-jobs` 不因 LLM 或画像缺失被阻断；`doctor fix` 不覆盖、不伪造资料。
 
 后续实施时运行 `python -m unittest discover -s tests -v`，报告实际测试方法数与参数场景数，不照搬历史 180/183 等数量。
 
@@ -304,7 +370,7 @@ flowchart TD
 | XML 无法表达红点，错把 unknown 当已读 | 三态、同屏截图校准、明确扫描完整性 |
 | 当前视口误作完整历史，方向或卡片误判 | 最新尾部与上下文边界独立验证；候选不污染正式消息 |
 | 同文重复或同名会话导致错去重/错发 | 稳定身份、有序上下文与出现次数；歧义明确保留 |
-| 模型编造事实或执行越权 | 事实来源、结构化输出与程序执行分离；具体策略先确认 |
+| 模型编造事实或执行越权 | 事实来源、pydantic 合同、提示词版本与程序执行分离；黄金集和 rubric 评估后再定稿策略 |
 | 发送后写库失败或现场变动 | 发送前意图、点击前复核、真实 trace 保全；未知不重发 |
 | 被回收工作树的忽略数据丢失 | 先核对正式库、备份和证据路径，不能靠代码恢复业务事实 |
 
@@ -320,19 +386,31 @@ flowchart TD
 2. LLM 配置由消费方主工作区根目录 `.env` 提供并由用户填写。
 3. 每轮通过显式 CLI 授权允许程序批量发送符合当前策略的文本回复，不逐条审批；CLI 参数名、审计字段尚待接口合同落实。
 4. 按列表顺序滚动扫描至可证明结束或总预算 600 秒到期；预算耗尽报告 `partial`，不套用新职位批次数量。
-5. 仅使用用户明确配置并确认的 profile 事实。其他用户在 profile 未配置时，任何 HR 消息都只可记录意图和资料配置待办，不生成回复草稿。
+5. 仅使用用户明确配置并确认的 profile 事实。`profile.local.json` 缺失或非法时阻断未读工作流；文件存在但所需事实缺失时，只记录意图和资料配置待办，不生成回复草稿。
 6. 首次回复应披露求职智能体代聊身份。当前会话无法证明历史披露状态时，不把未知状态伪装为已披露。
 7. 首版目标包含附件/联系方式等一次性动作，但尚未确定动作合同、具体字段、资料来源与操作语义；在这些合同未补齐前黄金集只把它们列为讨论项，不作为可执行功能。
 8. 九表优先方案：以 `hr_messages.message_key` 锚定入站消息，使用 `workflow_decisions` 记录 `hr_decision` 与 `hr_reply`；未核验 outbound 不写正式消息表。单设备单执行器；`inflight`/`unknown` 跨 operation 保留，不自动重发，数据库事务不跨模型或设备调用。
+9. pydantic 作为运行时依赖引入；新增 `requirements.txt`，并同步更新 `README.md` 和根 `AGENTS.md` 的技术栈事实。
+10. 提示词和真实画像分别放在 `llm/prompts/` 和 `llm/profile/`；`profile.example.json` 提交，`profile.local.json` 由现有 `*.local.json` 规则忽略。
+11. 程序与模型只通过 JSON 交互；输出用 pydantic 校验，重复 JSON 键、额外字段、非法枚举和超长内容拒绝。
+12. promptfoo 作为开发期评估工具，使用真实 `.env` 模型配置和合成黄金集；`llm-rubric` 使用独立评分 provider，未配置 `LLM_GRADER_*` 时回退 `LLM_*` 并记录自评限制，阈值默认 0.8。
+13. `profile.local.json` 缺失或非法时阻断未读工作流；文件存在但事实缺失时允许产出“意图+待办”，不生成草稿。
+14. 画像允许未知事实键，doctor 只提示扩展；真实联系方式不写入画像，只写状态。
+15. doctor 默认包含工作流专用检查；阻断按工作流生效，`new-jobs` 不受 LLM 或画像缺失影响；`doctor fix --workflow unread-messages` 只创建模板。
+16. onboarding 第一版为 doctor 模板加代理问答，不新增交互式 CLI 向导；代理在用户确认后写 `profile.local.json`。
+17. 黄金集评估门槛：结构和意图 14/14；rubric 单次至少 12/14，连续 3 次无同一用例稳定失败；失败进入人工复核。
+18. 当前 P2/P3 草案已提交为基线 `4b0e32d`，后续 LLM 模块重构在该基线上进行。
 
 ### 12.2 仍待确认
 
 1. 已配置 profile 时，各意图对应回复、无需回复、人工待办的具体策略；HR 拒绝后是否回复、候选人拒绝后如何收尾。
 2. 回复语气、长度、礼貌程度、是否先问澄清问题及措辞质量评价规则。
-3. profile 的字段 schema、首次配置入口、字段为空/过期时的语义，以及求职者资料如何审核/更新。
+3. profile 第一版字段之外的扩展键、字段过期语义，以及求职者资料如何审核/更新；未知键已允许，首次配置入口为 doctor 加代理问答。
 4. 首次代聊披露的措辞、历史披露如何由证据确认，以及何时可基于确认状态继续草拟。
 5. 附件简历、联系方式交换所需素材、字段与第二层动作合同。
 6. 单执行器约束及 operation/decision 记录保留策略；若要求多执行器并发或清理历史，需重新评估数据库约束/迁移。
+7. promptfoo spike 若证明测试 provider 与评分 provider 无法分离，需要重新选择 rubric 实现。
+8. `LLM_GRADER_*` 的长期模型选择；回退主模型只作为过渡方案。
 
 ## 十三、P0/P1 离线交付记录
 
@@ -354,10 +432,25 @@ flowchart TD
 
 ## 十五、当前阶段结论
 
-P0 合同、P1 未读证据离线改动、九表 records helper 及 HR LLM 结构适配草案已存在于主工作区。黄金集已建立，但尚未用黄金集评估模型输出；具体回复策略仍待用户讨论。未读工作流的 CLI/编排集成、正式库基线、P2/P3/P4/P5 端到端实现与全部实机验收仍未完成，本项目不宣称任何未读工作流阶段或整体通过。
+P0 合同、P1 未读证据、九表 records helper、P2 单会话采集以及 HR LLM 结构适配草案已提交到主分支。LLM 交互模块、pydantic 合同、promptfoo 黄金集评估和 doctor 预检设计已确认（第十六节），但尚未实现；黄金集尚未用真实模型评估，回复内容与措辞细节仍待讨论。未读工作流的 CLI/编排集成、正式库基线、P3–P5 端到端实现与全部实机验收仍未完成，本项目不宣称任何未读工作流阶段或整体通过。
 
 ### P2 单会话采集与恢复（2026-12-06）
 
 `workflows/boss/unread_capture.py` 从已确认未读的 HR 列表行持久化身份和发现依据后打开聊天。采集以可证明的最新尾部为起点，向前拼接有唯一有序重叠的视口，直至我方消息或明确的历史起点。连续入站锚点及视口契约在同一事务落库。`already_answered` 表示可证明的我方尾部，`needs_review` 保存不完整或有歧义的证据供后续处理。设备失败或预算耗尽时保留 pending。恢复当前聊天先核身；从列表恢复按原身份定位，无需再次观察角标。
 
 临时检查 `python D:\Temp\opencode\check_unread_p2.py` 在临时文件库中验证进程退出后重连、已打开聊天零重复打开、第二条入站写入失败整段回滚，以及恢复出两个不同的同文消息锚点。另覆盖七组视口输入，完整性检查返回 `ok`。本阶段尚待实机验证最新尾部、跨屏重叠、角标消失后的定向恢复。未读批次 CLI 和模型决策仍待集成。
+
+## 十六、LLM 交互、promptfoo 评估与预检设计确认（2026-12-06）
+
+本轮确认以下设计与默认值，作为后续实现合同：
+
+- 输出合同升级为 v2，新增 `response_mode` 和 `human_reason_codes`；资料缺失但文件存在时允许“意图+待办”，仅媒体等确实没有文本证据的 `uncertain` 允许空证据。
+- 新增 `llm/` 模块：`prompts/` 保存提示词，`profile/` 保存画像模板与本地真实画像，`schemas.py` 用 pydantic 校验请求/输出/画像，`client.py` 负责 JSON 传输，`preflight.py` 供 doctor 和工作流共用。
+- pydantic 成为运行时依赖；实现时新增 `requirements.txt` 并更新 `README.md`、根 `AGENTS.md` 和 doctor 依赖检查。
+- promptfoo 放在 `evals/promptfoo/`，通过生产适配器调用真实 `.env` 模型配置；黄金集仍是唯一事实源，质量语义用 `llm-rubric` 二次模型评审，评分 provider 与测试 provider 分离。
+- `profile.local.json` 缺失或非法时阻断未读工作流；`new-jobs` 不受影响；doctor 默认包含工作流专用检查，`doctor fix --workflow unread-messages` 只创建模板。
+- onboarding 第一版为 doctor 加代理问答，不新增交互式 CLI 向导。
+
+实现前必须解决的黄金集与现有适配器差异：缺失事实当前被当作错误、空证据当前被拒绝、`human_reason` 没有结构化码、`response_mode` 尚未区分“仅意图+待办”和“人工复核”。这些差异纳入 P3，不能通过 promptfoo 评估后仍保留。
+
+当前状态：计划已更新，代码未实施；promptfoo spike、`llm/` 模块、doctor 预检、黄金集评估和未读 CLI 集成均待完成。未进行真实模型调用、设备操作或消息发送，不宣称任何阶段或整体工作流通过。P2/P3 草案基线为 `4b0e32d`。
