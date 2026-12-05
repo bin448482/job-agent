@@ -1,5 +1,13 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 单职位真实发送授权后的配置预检
+
+用户授权仅1个新职位真实招呼，要求配置LLM与正式项目库。基线 `a4ab480`，本次实际结果为 **blocked / llm_config_missing**，没有进入设备阶段；真实LLM未调用、沟通与发送未点击，jobs_visible/opened/saved均为0。最终页面未观察，未据历史截图推断当前页面，没有新截图/XML。
+
+`load_settings()`确认当前worker根目录无 `.env`，LLM地址、模型、密钥均为空；默认 `settings.db_path` 解析到 `D:/0-development/orca/workspaces/job-agent/boss-new-job-batch/data/job_agent.sqlite3`，文件不存在。向协调端询问配置路径后收到协调端已停止、需自行判断的系统消息；只读 `git worktree list --porcelain` 确认主工作区 `D:/0-development/works/job-agent`，再经 `load_settings(主工作区/.env)` 确认同样无配置，默认主工作区库 `D:/0-development/works/job-agent/data/job_agent.sqlite3` 也不存在。本次没有读取其他项目配置、复制凭据、猜测库位置或创建空正式库，库 jobs/discoveries/conversations/messages 计数均为未读取（不能写成0）。
+
+可复跑命令 `python -m data.tmp_checks.boss_single_send_preflight`，仅做配置存在性/LLM校验和库路径存在性检查；输出与记录不含配置值、聊天或职位正文。证据为忽略目录 `data/acceptance/20261205-175016-single-send-preflight/result.json`，临时脚本也被忽略。本次仅文档变更，未修改生产行为；需要现有有效配置文件位置及正式库相对路径基准后才能继续已授权单职位实测，不以隔离库或固定话术替代。此前只读通知入口与3职位采集结果保持独立，发送及整体工作流尚未实机验证通过。
+
 ## 2026-12-05 通知来源与详情身份字段修正
 
 协调端独立实测已证实raw adb及本项目device.tap可打开通知和职位详情；停止主机ADB对照线。不能把此前无跳转或历史单条注入日志扩展为本次系统权限根因。真实入口缺陷是通知落地“综合推荐”容器时来源误判/拒绝，以及新职位标签不暴露selected，不能仅凭该页标题决定RECOMMENDED。
