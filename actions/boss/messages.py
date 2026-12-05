@@ -150,6 +150,13 @@ _FILTER_LABELS = {
     ConversationFilterMode.UNREAD: ("未读", "unread"),
     ConversationFilterMode.READ: ("已读", "read"),
 }
+
+# 真机 2026-12-05 观察到消息列表顶部为“全部/新招呼/仅沟通/有交换”，
+# 且节点不暴露 selected/checked，选中状态只能靠列表内容变化间接判断。
+_EXTRA_FILTER_LABELS = ("新招呼", "仅沟通", "有交换")
+_ALL_FILTER_LABELS = tuple(
+    dict.fromkeys(label for labels in _FILTER_LABELS.values() for label in labels)
+) + _EXTRA_FILTER_LABELS
 _SYSTEM_MARKERS = ("发布了新职位", "新职位", "系统通知", "系统消息", "system", "new job")
 _ID_ATTRIBUTES = ("conversation-id", "conversation_id", "stable-id", "stable_id", "data-id", "data_id")
 
@@ -343,7 +350,27 @@ def _is_filter_node(node: ET.Element) -> bool:
     """判断节点是否只是筛选控件，避免误采为会话行。"""
 
     labels = _all_labels(node)
-    return len(labels) == 1 and _label_mode(labels[0]) is not None
+    return len(labels) == 1 and (
+        _label_mode(labels[0]) is not None or labels[0].strip() in _EXTRA_FILTER_LABELS
+    )
+
+
+def _available_filter_labels(root: ET.Element) -> tuple[str, ...]:
+    """按屏幕横向顺序返回当前可见的筛选标签。"""
+
+    found: list[tuple[int, str]] = []
+    for node in root.iter():
+        label = node.attrib.get("text", "").strip()
+        if label not in _ALL_FILTER_LABELS:
+            continue
+        match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
+        if match:
+            found.append((int(match.group(1)), label))
+    ordered: list[str] = []
+    for _, label in sorted(found):
+        if label not in ordered:
+            ordered.append(label)
+    return tuple(ordered)
 
 
 def _row_candidates(root: ET.Element, parents: dict[ET.Element, ET.Element]) -> tuple[ET.Element, ...]:
@@ -555,22 +582,32 @@ def set_conversation_filter(
     deadline: float,
     operation_id: str,
 ) -> ListPage[ConversationSummary]:
-    """选择 all/unread/read 并核对实际选中状态和当前列表视口。"""
+    """选择当前版本实际存在的筛选标签，并核对页面与列表变化。
+
+    真机节点不暴露 selected/checked，因此选中状态只能通过列表内容变化间接判断；
+    无法观察变化时仍返回列表，但在 ``status_evidence`` 标注未核实，而不是报成功。
+    """
 
     try:
-        normalized = ConversationFilterMode(mode)
-    except (TypeError, ValueError) as error:
-        raise ValueError("mode must be all, unread, or read") from error
+        enum_mode: ConversationFilterMode | None = ConversationFilterMode(mode)
+    except (TypeError, ValueError):
+        enum_mode = None
+    requested = mode.value if isinstance(mode, ConversationFilterMode) else str(mode).strip()
     page, xml = _read_page(actions, deadline, operation_id)
     _require_messages(actions, page, operation_id)
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, page)
-    labels = _FILTER_LABELS[normalized]
-    points = tuple(point for label in labels for point in navigation._tap_points(xml, label))
+    available = _available_filter_labels(ET.fromstring(xml))
+    candidates = _FILTER_LABELS[enum_mode] if enum_mode is not None else (requested,)
+    target = next((label for label in candidates if label in available), None)
+    if target is None:
+        raise _error(actions, "filter_unavailable", operation_id, page)
+    points = navigation._tap_points(xml, target)
     if not points:
         raise _error(actions, "target_unavailable", operation_id, page)
     if len(set(points)) > 1:
         raise _error(actions, "target_ambiguous", operation_id, page)
+    before = _list_page(page, xml)
     point = points[0]
     try:
         size = actions.device.get_screen_size(
@@ -595,11 +632,29 @@ def set_conversation_filter(
     if new_page.kind != PageKind.MESSAGES:
         raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if new_xml is None:
-        raise _error(actions, "filter_not_confirmed", operation_id, new_page, effect=True)
+        raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
     result = _list_page(new_page, new_xml)
-    if result.filter_mode != normalized:
-        raise _error(actions, "filter_not_confirmed", operation_id, new_page, effect=True)
-    return result
+    selected = _selected_filter(ET.fromstring(new_xml))
+    confirmed = (
+        selected == enum_mode
+        if enum_mode is not None
+        else target in _available_filter_labels(ET.fromstring(new_xml))
+    )
+    before_keys = tuple((item.ref.locator, item.preview) for item in before.items)
+    after_keys = tuple((item.ref.locator, item.preview) for item in result.items)
+    evidence = result.status_evidence
+    if confirmed:
+        evidence = evidence + ("filter_selected_attribute",)
+    elif before_keys != after_keys:
+        evidence = evidence + ("filter_list_changed",)
+    else:
+        evidence = evidence + ("filter_selection_unverified",)
+    return replace(
+        result,
+        filter_mode=enum_mode.value if enum_mode is not None else target,
+        status_evidence=evidence,
+        page=new_page,
+    )
 
 
 def read_conversation_list(
@@ -849,6 +904,27 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
     )
 
 
+def _header_text(root: ET.Element, tokens: tuple[str, ...]) -> str | None:
+    """从聊天页头或职位卡提取字段文本，找不到明确标记时返回 None。"""
+
+    value = _field_by_marker(root, tokens)
+    if value is None:
+        return None
+    cleaned = value.strip().lstrip("@% ").rstrip("@% &")
+    return cleaned or None
+
+
+def _company_from_subtitle(value: str | None) -> str | None:
+    """把“公司 · 角色”拆成公司名；无分隔符时原样返回。"""
+
+    if value is None:
+        return None
+    for separator in ("·", "•"):
+        if separator in value:
+            return value.split(separator, 1)[0].strip() or None
+    return value.strip() or None
+
+
 def _verify_chat_identity(
     actions: BossActions,
     xml: str,
@@ -866,6 +942,9 @@ def _verify_chat_identity(
             for marker in ("chat_header", "conversation_header", "conversation_title")
         )
     )
+    if not header_nodes:
+        # 真机聊天页没有上述容器标记，改为在整页中按已知字段 ID 提取。
+        header_nodes = (root,)
     observed_id = next(
         (_node_identity(node) for node in header_nodes if _node_identity(node)), None
     )
@@ -878,23 +957,30 @@ def _verify_chat_identity(
     observed = {
         "contact": next((
             value for header in header_nodes
-            if (value := _field_by_marker(header, ("chat_header_contact", "contact_name", "boss_name")))
+            if (value := _header_text(header, ("chat_header_contact", "contact_name",
+                                               "boss_name", "tv_title")))
         ), None),
         "company": next((
-            value for header in header_nodes
-            if (value := _field_by_marker(header, ("chat_header_company", "company_name")))
-        ), None),
-        "job": next((
-            value for header in header_nodes
-            if (value := _field_by_marker(header, ("chat_header_job", "job_name", "position_name")))
+            _company_from_subtitle(value) for header in header_nodes
+            if (value := _header_text(header, ("chat_header_company", "company_name",
+                                               "tv_sub_title")))
         ), None),
     }
-    expected = {"contact": ref.contact, "company": ref.company, "job": ref.job}
-    comparable = [(name, value, observed[name]) for name, value in expected.items() if value is not None]
-    if not comparable or any(actual is None for _, _, actual in comparable):
+    expected = {"contact": ref.contact, "company": ref.company}
+    compared = 0
+    for name, value in expected.items():
+        actual = observed[name]
+        if value is None or actual is None:
+            continue
+        compared += 1
+        if name == "company":
+            left, right = value.strip(), actual.strip()
+            if left and right and (left == right or left in right or right in left):
+                continue
+        if value != actual:
+            raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
+    if compared == 0:
         raise _error(actions, "identity_unavailable", operation_id, page, effect=True)
-    if any(value != actual for _, value, actual in comparable):
-        raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
 
 
 def open_conversation(

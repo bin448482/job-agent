@@ -406,6 +406,37 @@ class BossMessagesTests(unittest.TestCase):
                         {"op-1", "op-2"},
                     )
 
+    def test_open_conversation_verifies_real_header_without_container_marker(self) -> None:
+        """真机聊天页无 header 容器标记时，用联系人核对且不因别的职位卡误判。"""
+
+        listing_xml = (
+            '<hierarchy><node resource-id="com.hpbr.bosszhipin:id/recyclerView" scrollable="true">'
+            '<node clickable="true" bounds="[0,100][1000,300]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_name" text="张三"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_position" text="合成职位"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_msg" text="你好"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_time_v2" text="10:20"/>'
+            '<node text="招聘者"/></node></node></hierarchy>'
+        )
+        chat_xml = (
+            '<hierarchy>'
+            '<node class="android.widget.EditText" '
+            'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_title" text="张三"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_sub_title" text="合成公司 · 招聘者"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_position_name" text="另一个职位"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="你好"/>'
+            '</hierarchy>'
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-real-header", log_dir=log_dir)
+            device = _FakeDevice(trace, [listing_xml, chat_xml])
+            actions = BossActions(device)
+            ref = actions.read_conversation_list(timeout_s=2.0).items[0].ref
+            view = actions.open_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(view.read_scope, "current_viewport")
+
     def test_post_filter_and_scroll_read_failures_preserve_possible_effect(self) -> None:
         """筛选点击或列表滚动成功后若复读失败，错误保留可能已发生的效果。"""
 

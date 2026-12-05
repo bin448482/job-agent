@@ -157,12 +157,15 @@ def _detail_xml() -> str:
     return '<hierarchy><node text="职位描述"/><node text="继续沟通"/></hierarchy>'
 
 
-def _chat_xml() -> str:
-    """构造合成聊天页输入与发送控件。"""
+def _chat_xml(*, include_send: bool = True) -> str:
+    """构造合成聊天页输入与可选发送控件；真机发送控件可能无文字。"""
 
+    send = '<node text="发送"/>' if include_send else ""
     return (
         '<hierarchy><node text="聊天"/><node class="android.widget.EditText" '
-        'resource-id="com.hpbr.bosszhipin:id/chat_input"/><node text="发送"/></hierarchy>'
+        'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar"/>'
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="示例消息"/>'
+        + send + '</hierarchy>'
     )
 
 
@@ -205,6 +208,20 @@ class BossNavigationBaselineTests(unittest.TestCase):
             [record["operation"] for record in records if record["event"] == "start"],
             ["boss.inspect_page"],
         )
+
+    def test_inspect_page_uses_chat_activity_and_bubbles_without_send_label(self) -> None:
+        """真机聊天页没有“发送”文字，以 ChatRoomActivity 与消息气泡识别。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("chat_activity", log_dir=log_dir)
+            device = _FakeDevice(
+                trace,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                  _chat_xml(include_send=False))],
+            )
+            page = BossActions(device).inspect_page(timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.CHAT)
 
     def test_inspect_page_classifies_supported_and_unknown_page_states(self) -> None:
         """对职位、消息、聊天、登录、弹窗和未知页逐一确认保守识别。"""

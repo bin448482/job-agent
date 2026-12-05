@@ -87,14 +87,17 @@ def _classify_ui(
         return PageState(PageKind.LOGIN, foreground_package, foreground_activity, ("login_marker",))
     if "dialog" in resources:
         return PageState(PageKind.DIALOG, foreground_package, foreground_activity, ("dialog_resource",))
+    if foreground_activity and foreground_activity.endswith("ChatRoomActivity"):
+        return PageState(PageKind.CHAT, foreground_package, foreground_activity, ("chat_activity",))
     if foreground_activity and foreground_activity.endswith("BossJobPagerActivity"):
         return PageState(PageKind.JOB_DETAIL, foreground_package, foreground_activity, ("job_pager_activity",))
     if message_rows:
         return PageState(PageKind.MESSAGES, foreground_package, foreground_activity, ("message_rows",))
-    # 聊天页判定要求存在“发送”控件本身；列表里的“已发送”预览文字不算。
+    # 聊天页还要求消息气泡或“发送”控件；列表里的“已发送”预览文字不算。
     send_control = "发送" in text_values
-    if edit_field and send_control and (
-        "tv_content_text" in resource_suffixes or "聊天" in text
+    chat_bubbles = "tv_content_text" in resource_suffixes
+    if edit_field and (send_control or chat_bubbles) and (
+        chat_bubbles or "聊天" in text
     ):
         return PageState(PageKind.CHAT, foreground_package, foreground_activity, ("chat_controls",))
     if "职位描述" in text or (
