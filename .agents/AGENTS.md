@@ -4,7 +4,7 @@ Codex agent 的项目配置目录。
 
 ## 目录结构
 
-- `CLAUDE.md`：转引项目规则（@AGENTS.md）和 skill 定义。
+- `CLAUDE.md`：转引项目规则（`@/AGENTS.md`）；skill 由 `.agents/skills/` 运行时加载。
 - `skills/`：Codex 可用的 skill 文件（从主 skills/ 同步）。
 
 ## 使用方式

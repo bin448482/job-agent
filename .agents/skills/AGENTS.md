@@ -4,34 +4,35 @@
 
 ## 目录结构
 
-- `job-agent-quick-reference.md` — BOSS action 操作指南与数据库模型查询
-- `index.json` — skill 索引（自动生成）
-- `AGENTS.md` — 本目录管理指南
+- `job-agent-quick-reference/SKILL.md`：BOSS action 操作指南与数据库模型查询。
+- `index.json`：skill 索引（自动生成）。
+- `AGENTS.md`：本目录管理指南。
 
 ## 管理规则
 
-1. **主目录 `skills/`**：所有 skill 源文件存放地
-2. **`.claude/skills/`**：Claude agent 使用的 skill（同步自 `skills/`）
-3. **`.agents/skills/`**：Codex agent 使用的 skill（同步自 `skills/`）
+1. **主目录 `skills/`**：所有 skill 源文件存放地，使用目录形式 `<name>/SKILL.md`。
+2. **`.claude/skills/`**：Claude agent 使用的副本，从 `skills/` 同步。
+3. **`.agents/skills/`**：Codex agent 使用的副本，从 `skills/` 同步。
+4. 三处同名 skill 的内容必须一致；运行时入口指向同一套语义，不分叉正文。
 
 ## 同步工作流
 
-```
-编辑 skills/*.md
+```text
+编辑 skills/<name>/SKILL.md
         ↓
 运行: python scripts/sync_skills.py sync
         ↓
-更新 .claude/skills/ 和 .agents/skills/
+复制到 .claude/skills/<name>/ 和 .agents/skills/<name>/
         ↓
-更新 index.json
+更新三处 index.json
 ```
 
 ## 新增 Skill
 
-1. 在 `skills/` 中创建 `{name}.md`
-2. 在文件顶部添加 YAML 前言（见下方模板）
-3. 运行 `python scripts/sync_skills.py sync` 自动同步到所有 agent 目录
-4. 提交变更：skill 文件 + index.json + 两个 agent 目录下的副本
+1. 在 `skills/` 中创建目录 `{name}/` 和文件 `{name}/SKILL.md`。
+2. 在 `SKILL.md` 顶部添加 YAML 前言（见下方模板）。
+3. 运行 `python scripts/sync_skills.py sync` 同步到两个 agent 目录。
+4. 提交变更：源目录、两个 agent 目录副本、三处 `index.json`。
 
 ## Skill YAML 模板
 
@@ -54,13 +55,13 @@ supports:
 
 ## Skill 检查清单
 
-- [ ] 文件名是 `{id}.md` 格式
+- [ ] 源文件路径是 `skills/{id}/SKILL.md`
 - [ ] YAML 前言包含 `id` / `name` / `description` / `supports`
 - [ ] `supports` 包含 `claude` 和 `codex`（或按需指定）
 - [ ] 内容清晰明确，包含快速参考和常见用法
 - [ ] 链接使用相对路径（如 `docs/`、`scripts/`）
 - [ ] 编写后运行 `python scripts/sync_skills.py sync` 同步
-- [ ] Git 提交时包含 skill 文件、index.json、两个 agent 目录副本
+- [ ] Git 提交时包含源目录、两个 agent 目录副本和三处 `index.json`
 
 ## 现有 Skill
 
@@ -73,6 +74,7 @@ supports:
 位置：`scripts/sync_skills.py`
 
 用法：
+
 ```bash
 python scripts/sync_skills.py sync              # 同步所有 skill
 python scripts/sync_skills.py list              # 列出所有 skill

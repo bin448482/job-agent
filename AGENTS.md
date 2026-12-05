@@ -31,7 +31,7 @@
 - tests/：设备接口、BOSS 业务动作和各业务层标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
-- skills/、.claude/skills/、.agents/skills/ 当前不存在，按规则不创建；当前也没有 .claude/ 配置目录。
+- skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。
 - 根目录文档关系：README.md 提供项目入口，docs/ 分别维护设备接口实施计划、BOSS 业务动作设计、第三层工作流实施计划与数据库说明；根目录和各业务层目录下的 CLAUDE.md 分别转引对应 AGENTS.md。文档不自动构成执行授权。全局规则母本位于上述外部初始化提示词。
 
 ## 三、全局工作规则与编码规范
