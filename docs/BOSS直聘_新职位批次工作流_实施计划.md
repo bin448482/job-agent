@@ -2,6 +2,14 @@
 
 ## 2026-12-05 通知落地切换竞态修复及单职位复验
 
+### 用户恢复BOSS并明确继续后的18:03单职位实测
+
+协调端确认用户已切回BOSS并明确继续，运行 `python -m data.tmp_checks.boss_single_send_live`，本次结果 **blocked/identity_mismatch，未发送**。设备及绑定ready，程序先返回消息列表，再由通知入口和新职位tab核验成功；jobs_visible/opened/saved=4/1/1，真实配置LLM调用1次且成功返回非空招呼。`start_conversation` 在点击沟通之前的详情身份检查失败，`effect_may_have_occurred=false`；contacts_started=0、send_calls=0、greetings_sent=0，没有输入招呼或点击发送。没有处理第2职位或回复未读，未重试失败动作，最终保留job_detail、`.geekjd.activity.BossJobPagerActivity`。
+
+正式库为 `D:/0-development/orca/workspaces/job-agent/boss-new-job-batch/data/job_agent.sqlite3`，本次前后 jobs/discoveries/conversations/messages 从0/0/0/0变为1/1/0/0；运行与失败沟通意图均已持久化，未记职位完成。证据目录 `data/acceptance/20261205-180328-single-send-a79880`，含 `00-initial`、`01-messages`、`02-new-jobs`、`03-detail`、`99-final` 图像/XML、doctor、前台元数据、result及 `device-5545448a978d4358bd16e23bca3900af.jsonl`；stdout只有状态计数/原因/路径，无招呼、职位正文或密钥。已实际查看 `02-new-jobs.png` 及 `99-final.png`，前者为新职位tab卡片，后者为详情下方公司与地图区域、底部沟通按钮仍在。
+
+仅检查已保存XML发现：B1有限滚动后当前详情视口不再包含 `_detail_values` 所读的职位标题/招聘者字段，公司字段与列表存在包含关系；B2直接在该滚动后视口重核身份，因此返回identity_mismatch，不能据此说打开了错误职位，也不能绕过身份断言发送。trace证实 open_jobs/read_job_list/open_job均ok，start_conversation失败，完全没有send_text动作。本轮只修复并实证B0竞态，B2滚动后身份复核缺口另待协调端决定修正复验，真实发送/输入法恢复与整体工作流尚未通过。没有调用其他APP、修改系统设置、合并或释放worktree。
+
 18:01本次复跑 `python -m data.tmp_checks.boss_single_send_live` 实际结果 **blocked/unexpected_initial_page**：唯一ready及绑定ready，但前台Activity `.ui.LauncherUI` 不属于BOSS，initial/final均unknown。本次未导航、未读取职位、未打开/保存、未调用真实LLM、未沟通/发送，计数均0；未连接业务库，故本次库计数未读取，不写为0。未截图或dump其他APP内容，证据目录 `data/acceptance/20261205-180112-single-send-80f5a2` 保存doctor、前台元数据、result及 `device-154158cd7db5419cbaa84bc5cd9b2495.jsonl`；没有本次BOSS截图/XML。未自行切换其他应用，等待协调端确认恢复BOSS后继续，未将此阻挡说成修复失败或发送unknown。上一轮正式库已存在，路径仍为当前worktree `data/job_agent.sqlite3`。
 
 此前source_mismatch只依据通知点击后首帧前台Activity/来源，前台读取与UI dump跨越切换可能不同步。只读对照参考 `scripts/jobs/batch.py::_wait_for_new_job_list` 后，将本项目通知落地改为最多5轮、约12秒、间隔最多3秒且始终受调用方剩余预算约束的UI重读；不再用GeekInteractAllActivity作为唯一分支门槛。只在通知已点击的路径寻找唯一可点击新职位tab，最多点击一次，再核验可见卡片；保留既有独立“新职位”列表标签合同、无通知与多通知拒绝，纯推荐卡片不可冒充。标签缺失/歧义、稳定消息页或未加载卡片仍报告失败，不重放通知点击。

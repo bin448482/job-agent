@@ -17,6 +17,8 @@
 
 ## 公共合同
 
+2026-12-05 18:03实机通知入口轮询已成功，首职位打开/正式库保存成功，配置LLM生成成功；B1滚动后B2在当前视口重核身份返回identity_mismatch（未点沟通），现场保留详情下部，发送0次。标题/招聘者字段在当前视口缺失的复核缺口尚待修正；不得放松身份断言，整体工作流未通过，详见实施计划。
+
 通知点击后的落地核验最多轮询5轮、约12秒且受调用预算约束，容忍前台Activity与UI切换不同步；依据通知路径、唯一可点击新职位tab（最多点一次）及可见职位卡确认来源，不以Activity字符串或瞬时推荐来源拒绝。纯推荐、标签歧义、通知仍消息页、卡片未加载仍失败；保留原独立“新职位”列表标签兼容合同。
 
 `BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。

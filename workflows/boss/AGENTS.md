@@ -24,6 +24,8 @@
 
 ## 同步维护
 
+18:03获准恢复后单职位真实尝试：通知入口成功、visible/opened/saved=4/1/1，真实LLM成功；沟通前详情滚动视口身份复核失败identity_mismatch，发送blocked且未派发，正式库jobs/discoveries/conversations/messages=1/1/0/0，停在详情保留现场。见实施计划本次记录，未记完成，发送及整体工作流未通过。
+
 2026-12-05 配置随后补齐，真实单职位尝试在通知入口以source_mismatch暂停并保留现场；发送blocked且未派发，LLM/沟通/发送均0，正式settings.db_path首次建库且jobs/discoveries/conversations/messages均0。最终特殊职位列表，程序来源未核验，证据与导航unknown和发送未执行的区别见实施计划；本次未重试入口。
 
 2026-12-05 用户授权仅1职位真实招呼验证；本次止于配置预检，`blocked / llm_config_missing`。worker及Git主工作区均无 `.env`，默认库均不存在；未操作设备、沟通、发送或调用真实LLM，未创建正式库。详情及可复跑证据见实施计划“单职位真实发送授权后的配置预检”节，整体工作流尚未实机通过。
