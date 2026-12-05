@@ -1,5 +1,15 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 用户“再试试”后的独立单次复验
+
+用户再次授权仅只读职位导航，worker保持自己的9d4c607基线和干净工作区，未同步协调端主工作区变化、未丢弃代码。重读任务指南后运行现有doctor和新截图/XML/前台取证：`python -m data.tmp_checks.boss_transport_forensics`，目录 `data/acceptance/20261205-164440-transport-c434d9`；唯一ready设备、绑定匹配，doctor的ADB/连接/绑定三项ok，前台仍GeekInteractAllActivity。当前视觉实际查看该目录before.png，确认明确新职位列表、未锁屏；有效尺寸及PNG仍1080×2400。历史注入失败计数177仅作历史背景，不作为此次点击结果。
+
+随后按本轮最新XML的公司节点重新定位，执行一次 `python -m data.tmp_checks.boss_injection_probe`，目录 `data/acceptance/20261205-164524-injection-probe-07054b`。最新公司bounds再次恰好为[55,610][413,662]，点(234,636)是重新解析结果而非使用旧坐标。真实子进程审计UTC 08:45:35.688303–08:45:35.901422，argv为 `adb -s <bound_serial> shell input tap 234 636`，serial_matches=true、shell=false、returncode=0、stdout_length=0、stderr_length=0；只有一次触摸。
+
+立即保存after.png/xml/前台，当前视觉实际查看该after.png，仍同一职位列表；前后XML的职位字段和bounds一致，rotation均0。此次输入系统日志差集为0、新增注入失败数0，和历史08:38实验新增1条失败不同；不把此前失败当作本次结果，也不把没有新日志当作注入成功证明。实际结果仍是点击未观察到详情导航；没有成功打开详情，因此没有继续其他职位、详情保存或返回，也未触及正式业务库、系统权限/设置、沟通、发送、其他应用或业务LLM。
+
+本轮成功项为设备连接/绑定、只读取证和一次实际命令派发；失败项为详情导航未确认，未测项为详情保存/返回、程序通知入口和整体工作流。最终现场保留jobs/source=null，人工新职位来源由截图独立记录。证据result.json及trace `device-4af76027b6ff4160b28833b9af445c41.jsonl` 均在上述新目录，与历史证据不覆盖。仅更新记录，没有新增生产修正或工作流测试，未重复无关单测，git diff --check通过；不合并、释放或回收worktree。
+
 ## 2026-12-05 系统输入注入失败的关联证据
 
 阶段仍未通过。继续只读诊断，未换坐标盲点、未改系统设置、未沟通发送或调用业务LLM；本轮没有详情打开/保存/返回成功，不能宣称开发交付即实机通过。
