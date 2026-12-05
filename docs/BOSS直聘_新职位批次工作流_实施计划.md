@@ -1,5 +1,12 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-05 底部截断卡片先滚动露出再点击（open_job）
+
+本次最小改动：`open_job` 点击前用 `_fully_visible_card` 按身份重定位卡片，并以可滚动视口（rv_list）为可见范围，若卡片触及/越过视口上沿或下沿（含 4px 余量）判为未完整可见，则向下/向上滚动最多 3 次并重读核验，完整落入视口后才点击；仍不可见则报 `target_not_fully_visible` 不点击。点击后 3 秒内未进入详情（可能点击被 MIUI 输入注入偶发丢弃）则重读列表按身份重定位再点一次，仍不进入报 `detail_not_confirmed`。真机证据：`data/acceptance/20261205-210003-manual-batch-bb68bf` 中 job6 卡片 `cl_card_container=[22,2189][1058,2356]` 被 `recycler_view` 视口底(2356)截断导致 `open_job` timeout；同批 job7 在该修复下成功打开并发送。
+
+离线验证：`python -m unittest discover -s tests -q` 184 tests OK；新增 `test_open_job_scrolls_clipped_bottom_card_into_view_before_tap` 覆盖底部截断先滚动露出再点击（1 次 swipe、1 次 tap、详情打开）。`git diff --check` 通过。
+
+
 ## 2026-12-05 沟通前详情回顶部复核与单职位复验
 
 本次最小改动：B2 `start_conversation` 若当前详情身份缺字段/不匹配，沿最新XML的 `rv_list` 滚动容器向顶部滚动，最多5次，视口不变则停止；每次重读页面，仍须匹配原引用的全部职位/公司/招聘者字段，沿用B1已定义的公司简称全称兼容，不缩减为只比公司。顶部可直接完整核验时零滚动。B1不增加采集后无条件回顶部动作，B2自行恢复沟通所需状态，避免扩大采集路径。不能恢复到可核验身份时仍拒绝，不因底部沟通条固定可见而绕过校验。

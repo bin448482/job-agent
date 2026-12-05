@@ -309,6 +309,34 @@ class BossJobsTests(unittest.TestCase):
         self.assertEqual(detail.description, "合成描述甲乙丙丁戊")
         self.assertEqual(set(device.parents), {"op-read", "op-open"})
 
+    def test_open_job_scrolls_clipped_bottom_card_into_view_before_tap(self) -> None:
+        """底部被视口截断的卡片先滚动完整露出再点击，避免点到空白或半屏卡。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_card("底部职位", bounds="[0,2100][1080,2400]"),)),
+                    _list_xml((_card("底部职位", bounds="[0,1700][1080,2100]"),)),
+                    _detail_xml(title="底部职位", description="合成描述甲乙丙"),
+                    _detail_xml(title="底部职位", description="丙丁戊", include_title=False),
+                ],
+                [".MainActivity", ".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            reference = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-read"
+            ).items[0].ref
+            detail = open_job(
+                actions, reference, deadline=time.monotonic() + 3, operation_id="op-open"
+            )
+
+        swipes = [args for name, args in device.calls if name == "swipe"]
+        taps = [args for name, args in device.calls if name == "tap"]
+        self.assertGreaterEqual(len(swipes), 1)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][:2], (540, 1900))
+        self.assertEqual(detail.ref.title, "底部职位")
+
     def test_read_job_detail_keeps_missing_fields_and_partial_scope(self) -> None:
         """详情滚动合并重复段，缺失字段保持 None，且不宣称 JD 完整。"""
 

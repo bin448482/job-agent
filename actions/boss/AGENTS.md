@@ -52,6 +52,7 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 - 实机定位遵循根指南第五节：先只读 doctor 和截图/XML/前台证据，再由视觉与结构交叉定位；unknown 保留现场，不重放沟通/发送。
 - `GeekInteractAllActivity` 的“综合推荐”标题不代表推荐来源；`tv_tab_name` 未暴露选中状态时，独立识别仍为未知。仅从唯一新职位通知进入后，明确点一次唯一可点击“新职位”标签，并在最多5读/约12秒内核验可见卡片，才记录NEW_NOTICE；缺标签/歧义或无卡片保持失败，不将纯推荐入口冒称新职位。综合列表没有底部消息入口，返回消息先BACK并核验；详情起点可先回该列表再回消息。
 - 该页 `recycler_view` 的 clickable 行内嵌非 clickable `cl_card_container/boss_job_card_view`；按后代结构识别，打开时点击最新 XML 内已核对的公司矩形，保留整行可见性和职位身份检查，避免触及移除按钮。参考 `enroll.open_item_step` 的 company_bounds，不硬编码动态职位标题、索引或旧坐标。
+- 2026-12-05 底部卡片点不到修复：`open_job` 点前以 `recycler_view` 可滚动视口为可见范围，卡片触及/越过视口上沿或下沿（含 4px 余量）即先向上/下滚动最多 3 次露出并重读核验，完整落入视口后才点击；仍不可见报 `target_not_fully_visible` 不点击。点击后 3 秒内未进入详情（点击可能被 MIUI 输入注入偶发丢弃）则重读列表按身份重定位再点一次，仍不进入报 `detail_not_confirmed`。真机证据见实施计划；回归 `test_open_job_scrolls_clipped_bottom_card_into_view_before_tap`。
 
 - 消息列表按 `recyclerView + tv_name + tv_time_v2/tv_msg` 行结构识别；筛选面板未展开时看不到“未读/已读”。
 - 聊天页按 `ChatRoomActivity` 识别；真机没有“发送”文字按钮，发送控件可能无文字。

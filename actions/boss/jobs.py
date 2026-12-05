@@ -717,6 +717,37 @@ def read_job_detail(actions: BossActions, *, deadline: float, operation_id: str)
     return _read_detail(actions, deadline=deadline, operation_id=operation_id)
 
 
+def _fully_visible_card(
+    actions: BossActions, ref: JobRef, *, deadline: float, operation_id: str,
+) -> tuple[_ListSnapshot, _Card]:
+    """按身份重定位卡片；触及视口上下边缘时最多滚动三次再确认。"""
+
+    for attempt in range(4):
+        before = _list_snapshot(actions, deadline=deadline, operation_id=operation_id)
+        comparisons = [(_identity_match(ref, card.summary.ref), card) for card in before.cards]
+        matches = [card for matched, card in comparisons if matched is True]
+        if not matches:
+            reason = "identity_unavailable" if (
+                any(matched is None for matched, _ in comparisons) or not _identity_fields(ref)
+            ) else "job_not_visible"
+            raise _error(actions, reason, operation_id, before.state)
+        if len(matches) != 1:
+            raise _error(actions, "target_ambiguous", operation_id, before.state)
+        card = matches[0]
+        if card.bounds is None:
+            raise _error(actions, "target_unavailable", operation_id, before.state)
+        left, top, right, bottom = card.bounds
+        box_left, box_top, box_right, box_bottom = before.container
+        if box_left <= left and right <= box_right and box_top + 4 < top and bottom < box_bottom - 4:
+            return before, card
+        if attempt == 3 or left < box_left or right > box_right:
+            raise _error(actions, "target_not_fully_visible", operation_id, before.state)
+        _gesture(actions, before.container, "down" if bottom >= box_bottom - 4 else "up",
+                 deadline=deadline, operation_id=operation_id, page=before.state)
+        time.sleep(min(0.3, navigation._remaining_timeout(actions, deadline, operation_id, before.state)))
+    raise AssertionError("unreachable")
+
+
 def open_job(
     actions: BossActions,
     ref: JobRef,
@@ -728,70 +759,61 @@ def open_job(
 
     if not isinstance(ref, JobRef):
         raise ValueError("ref must be a JobRef")
-    before = _list_snapshot(actions, deadline=deadline, operation_id=operation_id)
-    comparisons = [(_identity_match(ref, card.summary.ref), card) for card in before.cards]
-    matches = [card for matched, card in comparisons if matched is True]
-    if not matches:
-        if any(matched is None for matched, _ in comparisons) or not _identity_fields(ref):
-            raise _error(actions, "identity_unavailable", operation_id, before.state)
-        raise _error(actions, "job_not_visible", operation_id, before.state)
-    if len(matches) != 1:
-        raise _error(actions, "target_ambiguous", operation_id, before.state)
-    card = matches[0]
-    if card.bounds is None:
-        raise _error(actions, "target_unavailable", operation_id, before.state)
-    left, top, right, bottom = card.bounds
-    box_left, box_top, box_right, box_bottom = before.container
-    if not (box_left <= left and box_top <= top and right <= box_right and bottom <= box_bottom):
-        raise _error(actions, "target_not_fully_visible", operation_id, before.state)
-    remaining = navigation._remaining_timeout(actions, deadline, operation_id, before.state)
-    try:
-        size = actions.device.get_screen_size(
-            timeout_s=remaining, parent_operation_id=operation_id
-        )
-    except DeviceError as error:
-        raise _error(actions, error.reason, operation_id, before.state,
-                     device_error=error) from error
-    if not (0 <= left < right <= size.width and 0 <= top < bottom <= size.height):
-        raise _error(actions, "target_out_of_bounds", operation_id, before.state)
-    if card.target_bounds is not None:
-        target_left, target_top, target_right, target_bottom = card.target_bounds
-        if not (left <= target_left < target_right <= right and top <= target_top < target_bottom <= bottom):
-            raise _error(actions, "invalid_bounds", operation_id, before.state)
-        left, top, right, bottom = card.target_bounds
-    remaining = navigation._remaining_timeout(actions, deadline, operation_id, before.state)
-    try:
-        actions.device.tap(
-            (left + right) // 2, (top + bottom) // 2,
-            timeout_s=remaining, parent_operation_id=operation_id,
-        )
-    except DeviceError as error:
-        raise _error(actions, error.reason, operation_id, before.state,
-                     device_error=error) from error
-
-    while True:
+    for click_attempt in range(2):
         try:
-            state, root = _read_view(actions, deadline=deadline, operation_id=operation_id)
+            before, card = _fully_visible_card(
+                actions, ref, deadline=deadline, operation_id=operation_id,
+            )
         except BossActionError as error:
-            error.effect_may_have_occurred = True
+            error.effect_may_have_occurred |= click_attempt > 0
             raise
+        left, top, right, bottom = card.bounds
+        remaining = navigation._remaining_timeout(actions, deadline, operation_id, before.state)
+        try:
+            size = actions.device.get_screen_size(
+                timeout_s=remaining, parent_operation_id=operation_id
+            )
         except DeviceError as error:
             raise _error(actions, error.reason, operation_id, before.state,
-                         effect_may_have_occurred=True, device_error=error) from error
+                         device_error=error) from error
+        if not (0 <= left < right <= size.width and 0 <= top < bottom <= size.height):
+            raise _error(actions, "target_out_of_bounds", operation_id, before.state)
+        if card.target_bounds is not None:
+            target_left, target_top, target_right, target_bottom = card.target_bounds
+            if not (left <= target_left < target_right <= right and top <= target_top < target_bottom <= bottom):
+                raise _error(actions, "invalid_bounds", operation_id, before.state)
+            left, top, right, bottom = card.target_bounds
+        remaining = navigation._remaining_timeout(actions, deadline, operation_id, before.state)
+        try:
+            actions.device.tap(
+                (left + right) // 2, (top + bottom) // 2,
+                timeout_s=remaining, parent_operation_id=operation_id,
+            )
+        except DeviceError as error:
+            raise _error(actions, error.reason, operation_id, before.state,
+                         device_error=error) from error
+
+
+        landing_deadline = min(deadline, time.monotonic() + 3.0)
+        while True:
+            try:
+                state, root = _read_view(actions, deadline=deadline, operation_id=operation_id)
+            except BossActionError as error:
+                error.effect_may_have_occurred = True
+                raise
+            if _detail_page(state, root, boss_package=actions.boss_package):
+                break
+            if state.package != actions.boss_package or state.kind != PageKind.JOBS:
+                raise _error(actions, "detail_not_confirmed", operation_id, state,
+                             effect_may_have_occurred=True)
+            if time.monotonic() >= landing_deadline:
+                if click_attempt == 1:
+                    raise _error(actions, "detail_not_confirmed", operation_id, state,
+                                 effect_may_have_occurred=True)
+                break
+            time.sleep(min(0.2, navigation._remaining_timeout(actions, deadline, operation_id, state)))
         if _detail_page(state, root, boss_package=actions.boss_package):
             break
-        if state.package != actions.boss_package or state.kind in {
-            PageKind.LOGIN, PageKind.DIALOG, PageKind.CHAT,
-            PageKind.MESSAGES, PageKind.HOME,
-        }:
-            raise _error(actions, "detail_not_confirmed", operation_id, state,
-                         effect_may_have_occurred=True)
-        try:
-            remaining = navigation._remaining_timeout(actions, deadline, operation_id, state)
-        except BossActionError as error:
-            error.effect_may_have_occurred = True
-            raise
-        time.sleep(min(0.1, remaining))
 
     detail = _read_detail(
         actions, deadline=deadline, operation_id=operation_id,
