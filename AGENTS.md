@@ -163,6 +163,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-05 20:00按用户授权完成正式库备份与校准：jobs/discoveries/conversations/messages从1/2/1/20变为1/1/1/1，删除19条未确认unknown观察（12image/7text）和1条重复发现，保留唯一verified outbound与最早发现。删除ID/数量/原因及备份路径通过records事务写入审计，operation_records逐字段不变、冷却未改，SQLite integrity_check=ok。save_conversation_start只持久化inbound/outbound，unknown/system候选不入正式消息表；本轮仅DB/代码，无手机操作或LLM调用。备份与回归证据见实施计划最新节，未扩展为整体工作流通过。
+
 2026-12-05 19:41授权当前会话的固定招呼已实机sent/new_outbound_verified：新增outbound1、发送按钮实际点击1次，已写正式库job_completed；输入法恢复成功。正式库jobs/discoveries/conversations/messages=1/2/1/20（19条未确认候选+1条verified），unresolved=0。证据`data/acceptance/20261205-194108-fixed-current-chat-04efa6`，最终ChatRoomActivity；未处理第二职位，整体工作流仍未宣称通过。本轮183既有测试与11临时方法通过，详见实施计划。
 
 用户追加去重决定已离线实现：职位completed与needs_reconciliation均跳过并继续后续not_contacted职位，禁止对被跳过职位open/沟通/发送；skipped_completed与skipped_reconciliation按唯一职位统计，原未知记录保持。此次无新增设备操作，实机继续后续职位未测。

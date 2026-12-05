@@ -441,7 +441,7 @@ def save_conversation_start(
     job_id: int,
     start_result: object,
 ) -> str:
-    """保存已核验会话和开启时可见消息，不推断它们是平台招呼或历史消息。"""
+    """保存已核验会话及方向明确的可见消息；未知方向和系统候选不入正式消息表。"""
 
     ref = start_result.ref
     if not ref.contact:
@@ -493,6 +493,8 @@ def save_conversation_start(
                 updated_at=now,
             ))
         for message in start_result.initial_messages:
+            if message.direction.value not in {"inbound", "outbound"}:
+                continue
             stable_id = message.message_id
             message_key = (
                 f"boss:{conversation_key}:id:{stable_id}"
@@ -509,12 +511,61 @@ def save_conversation_start(
                 direction=message.direction.value,
                 message_type=message.type.value,
                 content=message.content,
-                classification="unconfirmed_view_candidate" if message.direction.value == "unknown" else "visible_at_conversation_start",
-                reason_code="unconfirmed_direction" if message.direction.value == "unknown" else "conversation_start_message_observation",
+                classification="visible_at_conversation_start",
+                reason_code="conversation_start_message_observation",
                 observed_at=now,
                 message_index=message.order,
             ))
     return conversation_key
+
+
+def cleanup_unconfirmed_observations(
+    ctx: RunContext, job_id: int, conversation_key: str, *, backup_path: str,
+) -> dict[str, object]:
+    """授权备份后事务清理未确认候选和同职位重复发现，审计且不改运行/冷却记录。"""
+    conn = ctx.connection
+    now = ctx.now_local()
+    with transaction(conn):
+        conversation = conn.execute(
+            "SELECT job_id FROM hr_conversations WHERE conversation_key=? AND platform='boss'",
+            (conversation_key,),
+        ).fetchone()
+        if not backup_path or conversation is None or conversation['job_id'] != job_id:
+            raise RecordError('cleanup_target_unverified')
+        candidates = conn.execute(
+            """SELECT id,message_type FROM hr_messages WHERE conversation_key=? AND platform='boss'
+               AND direction='unknown' AND classification IN
+               ('unconfirmed_view_candidate','visible_at_conversation_start') ORDER BY id""",
+            (conversation_key,),
+        ).fetchall()
+        discoveries = conn.execute(
+            'SELECT id FROM job_discoveries WHERE job_id=? ORDER BY discovered_at,id', (job_id,),
+        ).fetchall()
+        candidate_ids = [row['id'] for row in candidates]
+        duplicate_ids = [row['id'] for row in discoveries[1:]]
+        type_counts: dict[str, int] = {}
+        for row in candidates:
+            type_counts[row['message_type']] = type_counts.get(row['message_type'], 0) + 1
+        audit = {
+            'reason':'user_requested_remove_unconfirmed_view_candidates_and_duplicate_discoveries',
+            'backup_path':backup_path, 'deleted_message_ids':candidate_ids,
+            'deleted_messages':len(candidate_ids), 'deleted_messages_by_type':type_counts,
+            'retained_discovery_id':discoveries[0]['id'] if discoveries else None,
+            'deleted_discovery_ids':duplicate_ids, 'deleted_discoveries':len(duplicate_ids),
+        }
+        for message_id in candidate_ids:
+            conn.execute('DELETE FROM hr_messages WHERE id=?', (message_id,))
+        for discovery_id in duplicate_ids:
+            conn.execute('DELETE FROM job_discoveries WHERE id=?', (discovery_id,))
+        insert_model(conn, WorkflowDecision(
+            operation_id=ctx.operation_id, workflow_id=WORKFLOW_ID,
+            decision_type='unconfirmed_observation_cleanup', subject_type='conversation', subject_key=conversation_key,
+            decision_value=json.dumps(audit), authorized=True,
+            authorization_note='user_requested_official_database_cleanup_after_backup',
+            action_taken=bool(candidate_ids or duplicate_ids), action_result='performed',
+            action_at=now, created_at=now, updated_at=now,
+        ))
+    return audit
 
 
 def reconcile_unsent_conversation(ctx: RunContext, previous_operation_id: str, job_id: int) -> dict[str, int]:

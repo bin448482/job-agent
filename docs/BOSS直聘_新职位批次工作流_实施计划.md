@@ -500,6 +500,23 @@ git diff --check
 本轮三个 attempt 互不覆盖；第三次 `00-initial.xml/png`、`99-final.xml/png`、`result.json`、`REPORT.md`、独立 `acceptance.sqlite3` 和 `device-4915608cda7f483c93cb8470ba1a5631.jsonl` 均留在上述忽略目录。职位可见/打开/保存/返回核验均为 0，独立库 jobs/discoveries/conversations/messages 均为 0；未点击立即沟通/继续沟通，未操作输入法、输入文本、发送消息或调用真实 LLM。已离线检查 trace 无相应动作。
 
 最小修正的最终回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v` 为 2 方法通过，现有导航 18 方法通过，全量 `python -m unittest discover -s tests -v` 为 181 tests OK（输出 `data/tmp_checks/readonly_fix_unittest_output.txt`），`git diff --check` 通过。本轮结果为设备连接/绑定成功、通知标题定位缺陷已修正，但新职位入口业务实机检查未通过；职位读取/保存/返回未测，沟通发送及整体工作流均未验收。保留现场与 worktree，下一步由协调端和用户决定；本次点击结果未知，不自动重跑。
+# 2026-12-05 20:00 正式库候选清理与存储边界校准（纯DB）
+
+按用户任务2授权，执行`python -m data.tmp_checks.cleanup_official_messages`，仅通过load_settings读取正式库路径，不连接设备、不调用LLM、不发送消息。写库前先用SQLite backup生成一致性副本，路径`data/job_agent-before-candidate-cleanup-20261205-200049-014439.sqlite3`；同名`.result.json`记录计数、删除明细、运行记录不变与完整性结果，均在Git忽略目录。正式库仍为`data/job_agent.sqlite3`，未替换为隔离库。
+
+| 表 | 清理前 | 清理后 |
+| --- | ---: | ---: |
+| jobs | 1 | 1 |
+| job_discoveries | 2 | 1 |
+| hr_conversations | 1 | 1 |
+| hr_messages | 20 | 1 |
+
+records.cleanup_unconfirmed_observations在一个事务删除direction=unknown且已标注未确认的19条视图候选（ID1–19：12image、7text），保留唯一new_outbound_verified消息；平台默认招呼等未核验候选不伪造为真实消息。发现按discovered_at/id排序保留最早ID1、删除多余ID2。追加unconfirmed_observation_cleanup决定，包含删除ID、类型数量、保留发现ID、备份路径及用户授权原因；审计失败全部回滚。未改动operation_records或冷却，清理前后全部操作行逐字段相同，SQLite integrity_check=ok。
+
+save_conversation_start只持久化明确inbound/outbound的消息；unknown/system继续可供视图观察，不进入正式hr_messages。没有删改已核验消息、没有静默重分类历史、没有重建运行或刷新操作计数。本次新增3个临时测试方法，分别验证合成职位/系统卡片、图片与方向不明文字不入正式表且唯一outbound入库1条，清理明细审计且保留已核验消息/操作记录，以及审计失败回滚。原有测试未修改，临时脚本/回归均位于ignored `data/tmp_checks/`，不提交工作流测试。
+
+验证：`python -m unittest discover -s tests -v`通过183方法，日志`data/tmp_checks/cleanup-existing-tests.log`；`python -m unittest data.tmp_checks.test_message_cleanup data.tmp_checks.test_fixed_chat_resume data.tmp_checks.test_input_connection_retry data.tmp_checks.test_skip_contacted_jobs -v`通过14方法（本次新增3方法、既有临时11方法），日志`data/tmp_checks/cleanup-temporary-tests.log`。本次是授权DB清理完成，不新增手机或整体工作流通过结论，保留worktree/dispatch、不合并/release。
+
 # 2026-12-05 19:18 固定智能体招呼与当前会话单次续接
 
 ## 2026-12-05 19:41 输入时序修正后单条真实发送成功
