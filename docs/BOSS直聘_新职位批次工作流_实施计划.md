@@ -1,145 +1,176 @@
 # BOSS 新职位批次工作流实施计划
 
-> 用途：实现参考 skill `handle-new-job-batch` 对应的 BOSS 一次性新职位批次：探测新职位通知、读取并去重 JD、评估、开启沟通、发送话术并核验结果。只做这一个工作流，不设计未读回复、清理、定时或多平台通用流程。
+> 用途：实现参考项目 `skills/handle-new-job-batch` 对应的 BOSS 一次性新职位批次。流程是：导航到新职位列表，依次打开新职位，保存职位记录，开启沟通并发送招呼，处理完或安全停止后关闭批次。只做这一个工作流。
 
 - 日期：2026-12-05
 - 状态：待审核；尚未实现，未做实机验证。
-- 参考：只读 `D:/0-development/works/android-job-application/skills/handle-new-job-batch` 及其入口说明；未读取参考项目数据库、聊天、凭据或个人事实。
-- 平台：BOSS 专属。猎聘 UI 与 BOSS 不同，不套用本流程。
-- 依赖：D0–D3 设备接口、B0 导航、B1 职位读取。B0 的新职位通知入口、B2 沟通/发送和 LLM 调用尚未实现。
+- 参考：只读 `D:/0-development/works/android-job-application/skills/handle-new-job-batch`、`scripts/job_search/runner.py`、`scripts/jobs/batch.py`、`scripts/jobs/enroll.py` 和 `scripts/jobs/batch_store.py`。
+- 平台：BOSS 专属。
+- 依赖：D0–D3、B0 导航、B1 职位读取。B0 新职位通知入口、B2 沟通/发送尚未实现。
 - 测试规则：开发期单元测试作为临时本地文件，不提交到项目；工作流是否通过只以实机验证结果判断。
 
 ## 1 范围
 
-一次调用对应一次新职位突发批次，结束不续跑：
+一次调用对应一次新职位突发批次：
 
 ```text
-探测新职位通知 → 打开新职位列表 → 逐屏读取
-→ 本机去重 → 打开详情 → 保存 JD → 评估
-→ 符合则开启沟通 → 发送话术 → 核验结果
-→ 下一条或安全收尾
+前置检查 → 探测新职位通知 → 打开新职位列表
+→ 依次读取职位卡片、打开详情、保存记录
+→ 生成招呼 → 点击沟通 → 发送招呼 → 核验
+→ 返回列表继续，直到目标完成、列表到底或安全停止
+→ 关闭批次并报告
 ```
 
 明确不做：
 
-- 不扫描/回复未读 HR；
-- 不清理会话；
-- 不做定时、心跳、自动轮询；
-- 不做跨平台通用工作流；
-- 不内置固定招呼模板或旧项目资源话术；
-- 不在结果未知时重试同一职位或同一批次。
+- 不逐职位做“是否投递”的 LLM 评估。参考实现里 `new_job` 模式没有这一步；推荐卡选择属于另一条推荐流程。
+- 不扫描/回复未读 HR，不清理会话，不做定时或跨平台通用流程。
+- 不内置固定招呼模板；招呼由用户或 LLM 生成，失败就不发送。
+- 结果未知时不重试同一职位或同一批次。
 
-## 2 与参考 skill 的对应
+## 2 参考实现的真实流程
 
-| 参考 skill | 本工作流 |
+| 参考位置 | 实际行为 |
 |---|---|
-| `job-search run --mode new_job` | `run_new_job_batch(...)`，一次调用一个批次 |
-| 运行前 `llm validate` | 进入手机动作前校验 LLM 配置；无效则停止 |
-| 32 位十六进制 `operation_id` | 保留，关联运行、trace、记录和报告 |
-| 探测新职位通知 | B0 `open_jobs(new_notice)`；当前未实现 |
-| 职位身份核对、查重入库 | `jobs` 去重键 + `job_listing_aliases` + `job_discoveries` |
-| LLM 生成推荐选择与资源话术 | 外部 `evaluate` / `compose_message` 函数；失败不发固定模板 |
-| 批次额度、每日额度、冷却 | 运行参数 + 本机记录；数值由用户确定 |
-| 动作结果核验 | 沟通证据、新增我方消息证据；未知就停止 |
-| 同 operation 恢复与恢复请求 | 简化为新运行先读本机记录和手机现状，不盲目重放 |
-| 只汇报可核实事实 | 沟通已开启不等于简历已投递；界面已发送不等于 HR 已读 |
+| `job_search.runner._run_jobs` | 检查授权、冷却、额度、残留批次后调用 `jobs` 阶段 |
+| `jobs.batch.run_job_stage` | `probe_new_job_notification`：只在消息列表只读查找“发布了新职位”；没有就 `skipped/no_notification` |
+| `jobs.batch.run_batch` | 新建批次，循环读取职位列表；没有卡片时打开通知或兜底职位 Tab |
+| `jobs.enroll.open_item_step` | 点击完整可见的职位卡片，打开详情并写入待采集记录 |
+| `jobs.enroll.capture_step` | 保存 `jobs`、列表别名和职位发现；已沟通/已投递/等价职位会跳过 |
+| `jobs.enroll.continue_step` | 重核详情身份，点击“继续沟通/立即沟通”，确认进入聊天后发送资源正文 |
+| `jobs.batch_store.complete_job` | 沟通和发送确认后原子登记完成、更新批次计数；达到目标写冷却 |
+| `jobs.batch._monitored_batch` | 安全停止时关闭批次；需要人工核对时保留活动批次，不盲关 |
+| `jobs.copy.resource` | LLM 只负责生成并校验招呼/资源正文，不决定是否打开职位 |
+
+关键结论：**没有“逐个职位评估是否合适”的步骤**。批次按列表顺序处理新职位，只有去重、已沟通、已投递、黑名单、身份不符、设备异常等分支会跳过或停止。
+
+参考实现还在每完成 2 个职位后做一次只读未读角标检查，发现新未读就安全让位。该检查属于未读流程的交叉行为，本工作流暂不纳入；如需要，再单独加回并实机验证。
 
 ## 3 当前能力与缺口
 
-| 能力 | 当前状态 | 对本工作流的影响 |
+| 能力 | 当前状态 | 影响 |
 |---|---|---|
-| 设备 D0–D3 | 已实现，部分实机验证 | 可使用 |
+| D0–D3 设备接口 | 已实现，部分实机验证 | 可使用 |
 | B0 导航/打开消息 | 已实现并只读冒烟 | 可使用 |
-| B0 `open_jobs(new_notice)` | 未实现，返回 `source_unverified` | **阻塞通知入口** |
+| B0 新职位通知入口 | 未实现；`open_jobs(new_notice)` 返回 `source_unverified` | 阻塞“导航到新职位列表” |
 | B1 职位列表/详情 | 已实现并只读冒烟 | 可使用 |
-| B2 开启沟通/发送文本 | 未实现 | **阻塞沟通和话术发送** |
-| LLM 配置 | `.env` 已预留键，无客户端 | **阻塞评估/话术生成** |
-| 数据库表 | 已实现 | 可使用 |
+| B2 开启沟通/发送 | 未实现 | 阻塞“发送招呼” |
+| 数据库 | 表结构可用 | 可直接记录 |
+| LLM | `.env` 有预留键，无客户端 | 阻塞招呼生成 |
 
-结论：完整工作流必须补齐 **新职位通知入口、B2 沟通/发送、LLM 调用** 才能实机跑通。先做列表/详情/去重只能算中间切片，不能算本工作流通过。
+完整工作流必须先补 **B0 新职位通知入口、B2 沟通/发送、招呼生成**。
 
-## 4 流程
+## 4 主流程
 
 ```mermaid
 flowchart TD
-    A[开始] --> B{设备/配置/额度检查}
-    B -- 不通过 --> S[skipped<br/>保留原因]
-    B -- 通过 --> C[探测新职位通知]
-    C -- 无通知 --> S2[skipped / no_new_job_notification]
+    A[开始] --> B{设备/配置/额度/冷却}
+    B -- 不通过 --> S[skipped<br/>不创建批次]
+    B -- 通过 --> C[只读探测新职位通知]
+    C -- 无通知 --> S2[skipped / no_notification]
     C -- 有通知 --> D[打开新职位列表]
-    D --> E[读取当前视口]
-    E --> F{本机已存在?}
-    F -- 是 --> G[记录发现]
-    G --> H{当前视口还有卡片?}
-    F -- 否 --> I[打开详情并保存 JD]
-    I --> J{评估通过?}
-    J -- 否 --> H
-    J -- 是 --> K[先生成话术]
-    K -- 失败 --> P[paused<br/>不开启沟通]
-    K -- 成功 --> L[开启沟通]
-    L --> M[发送话术]
-    M --> N{结果核验}
+    D --> E[读取当前视口卡片并登记发现]
+    E --> F{还有未访问卡片?}
+    F -- 否 --> R{滚动后列表变化?}
+    R -- 是 --> E
+    R -- 否 --> Z[关闭批次 / no_more_jobs]
+    F -- 是 --> G[打开职位详情]
+    G --> H[保存职位、别名、发现]
+    H --> I{详情身份一致?}
+    I -- 否 --> P[paused<br/>保留现场]
+    I -- 是 --> J[生成招呼正文]
+    J -- 失败 --> P
+    J -- 成功 --> K[点击继续/立即沟通]
+    K --> L{确认进入目标聊天?}
+    L -- 否 --> P
+    L -- 是 --> M[发送招呼]
+    M --> N{发送结果核验}
     N -- 未知 --> P
-    N -- 已核验 --> H
-    H -- 是 --> E
-    H -- 否 --> Q{达到目标/到底/超时?}
-    Q -- 否 --> R[滚动列表]
-    R --> E
-    Q -- 是 --> T[收尾并输出报告]
-    P --> T
-    S --> T
-    S2 --> T
+    N -- 成功 --> O[登记完成并返回列表]
+    O --> O2{达到批次目标?}
+    O2 -- 是 --> Q[completed<br/>写冷却并关闭]
+    O2 -- 否 --> E
+    P --> T[保留批次现场<br/>不自动重试]
+    S --> U[输出报告]
+    S2 --> U
+    Z --> U
+    Q --> U
+    T --> U
 ```
-
-说明：
-
-- 话术先生成，避免话术失败却已经开启沟通。
-- 每次打开详情或进入聊天后，返回职位列表并重新读取，不复用旧坐标。
-- 任何身份冲突、结果未知或设备异常都进入 `paused`，保留现场，不继续下一职位。
 
 ## 5 步骤合同
 
 | 步骤 | 调用 | 成功依据 | 失败/停止 |
 |---|---|---|---|
-| 前置检查 | `get_state`、LLM 校验、额度/冷却查询 | 设备 ready、配置有效、允许运行 | `skipped` 或 `paused`，不进入手机动作 |
-| 探测通知 | `open_messages` → 识别“发布了新职位” → `open_jobs(new_notice)` | 到达新职位列表 | 无通知 `skipped`；入口失效 `paused`，不换推荐来源冒充 |
-| 读列表 | `read_job_list` / `scroll_jobs("down")` | 返回当前视口和边界证据 | 空列表、骨架、连续无变化分别处理 |
-| 去重 | `jobs` + `job_listing_aliases` + `job_discoveries` | 唯一等价记录或明确首次 | 多个等价记录 → `paused/identity_ambiguous` |
-| 读详情 | `open_job(ref)` → `read_job_detail` → `return_to("jobs")` | 详情身份与列表一致 | 不一致/读不到 → `paused` |
-| 保存 | `jobs` + `job_discoveries` 同一事务 | 写库成功 | 写库失败 → `paused`，不继续点击 |
-| 评估 | `evaluate(detail)` | 返回合法接受/拒绝决定 | 无决定/非法输出 → `paused` |
-| 生成话术 | `compose_message(detail)` | 返回非空、符合用户约束的文本 | 失败/空文本 → `paused`，不开启沟通 |
-| 开启沟通 | B2 `start_conversation(ref)` | 明确进入目标聊天或新建沟通 | 结果未知 → `paused` |
-| 发送 | B2 `send_text(ref, text)` | 页面出现新增我方消息 | 结果未知 → `paused`，不重发 |
-| 核验 | 返回列表/聊天证据 | 职位、联系人、消息方向对应 | 不确认 → `unknown`，保留现场 |
-| 收尾 | `operation_records` + 单行 JSON | 状态和计数可核实 | — |
+| 前置检查 | `get_state`、LLM 校验、冷却/额度查询、残留批次核对 | 设备 ready、配置有效、允许运行 | `skipped` 或 `paused` |
+| 探测通知 | `open_messages` → 只读识别“发布了新职位” | 找到唯一通知 | 无通知 `skipped/no_notification` |
+| 打开列表 | 点击通知进入新职位列表 | 到达职位列表并读到卡片 | 入口失效或页面不符 → `paused` |
+| 读列表 | B1 `read_job_list` / `scroll_jobs("down")` | 返回当前视口 | 空列表、骨架、连续无变化分别处理 |
+| 选卡片 | 跳过已访问、已存在、已沟通/已投递卡片 | 找到下一个可打开卡片 | 无可处理卡片 → 滚动或关闭 |
+| 开详情 | B1 `open_job(ref)` | 详情身份与卡片一致 | 打不开/身份不符 → `paused` |
+| 保存 | 写 `jobs`、`job_listing_aliases`、`job_discoveries` | 事务成功 | 写库失败 → `paused`，不继续点击 |
+| 生成招呼 | `compose_greeting(job)` | 返回非空、符合用户约束的文本 | 失败/空文本 → `paused`，不开启沟通 |
+| 开启沟通 | B2 `start_conversation(ref)` | 进入目标聊天，能看到“由你发起的沟通”、职位名、公司名 | 未确认 → `paused` |
+| 发送招呼 | B2 `send_text(ref, greeting)` | 页面出现新增我方消息 | 结果未知 → `paused`，不重发 |
+| 登记完成 | 写完成决定、更新批次计数 | 计数成功 | 失败 → `paused`，保留现场 |
+| 返回列表 | `return_to("jobs")` | 看到职位卡片 | 回不到列表 → `paused` |
+| 关闭批次 | 完成/安全停止时收尾 | 批次终态可核实 | 存在未核实动作时保留活动批次 |
 
-## 6 去重、身份与记录
+## 6 批次状态与“关闭”
 
-- 去重键：规范化 `title + company`；`location` 不参与唯一键，但保留字段。
-- 公司简称/全称、标题 `&@` 徽标、招聘者“· 角色”后缀，使用动作层已有规范化，工作流不另写一套。
-- 列表与详情标题不一致、公司为空且无别名、同一键命中多条记录：不猜，`paused`。
-- 每次发现写 `job_discoveries`，同一 `(job_id, operation_id)` 只写一条。
-- 沟通/发送前先写 `workflow_decisions` 的 `pending` 意图，动作后再写 `performed/unknown`；只读步骤不写决定记录。
-- 每次运行写 `operation_records`；`operation_id` 为 32 位小写十六进制。
-- trace 记录动作和设备调用关联，不写聊天正文。
+本工作流用一次 `operation_records` 运行作为批次记录，不新增 `batches`/`batch_jobs` 表：
 
-## 7 额度、冷却与停止
+| 状态 | 触发 | 是否写冷却 | 是否作废剩余名额 |
+|---|---|---|---|
+| `completed` | 完成数达到 `batch_size` | 是 | 否 |
+| `closed` | `time_budget_reached`、`no_more_jobs` | 时间预算停止且已完成 >0 时是；列表到底不写 | 是 |
+| `paused` | 身份不符、沟通/发送未知、设备异常、写库失败 | 否 | 否，保留现场 |
+| `skipped` | 冷却中、额度耗尽、无通知、设备不可用 | 否 | 不创建批次 |
+
+- “关闭”指结束本次批次并作废剩余名额，不是关闭 BOSS 应用。
+- 存在未发送确认、未核对沟通或未处理决定时，不关闭批次，返回 `paused`。
+- 冷却从完成或安全停止时刻起算；列表到底、无通知不写冷却。
+- 每日额度按本机自然日统计已完成的沟通数。
+
+## 7 数据记录
+
+| 表 | 写入内容 |
+|---|---|
+| `jobs` | 职位标题、公司、薪资、地点、招聘者、JD 文本、详情完整度、来源、首次/最后发现 |
+| `job_listing_aliases` | 列表卡片标题/公司到规范职位的别名 |
+| `job_discoveries` | 每次运行发现，`(job_id, operation_id)` 去重 |
+| `hr_conversations` | 沟通后的会话摘要，关联职位 |
+| `hr_messages` | 招呼正文和方向；`outbound` 只在本轮确认发送后写入 |
+| `workflow_decisions` | 每个职位的沟通/发送意图与结果：`pending` → `performed` / `unknown` |
+| `operation_records` | 本次批次状态、完成数、错误和结束原因 |
+
+- 打开职位前先写发现；点击沟通前先写 `pending` 决定，发送核验后再写结果。
+- 结果未知保留 `unknown`，下次运行先核对现场，不自动重发。
+- trace 只写动作和设备调用关联，不写聊天正文。
+
+## 8 额度、冷却与停止
 
 | 参数 | 含义 |
 |---|---|
-| `max_jobs` | 本次最多处理多少个新职位 |
-| `daily_limit` | 本机自然日最多开启多少次沟通 |
-| `cooldown_minutes` | 上次沟通后多少分钟内不再沟通 |
+| `batch_size` | 本批次目标完成职位数 |
+| `daily_job_limit` | 本机自然日最多完成多少职位 |
+| `cooldown_minutes` | 完成或安全停止后的冷却时长 |
 | `max_seconds` | 本次运行总预算 |
 
-- 数值由用户确定，不继承参考项目 20/40/60 分钟等旧默认。
-- 达到 `max_jobs`、列表到底、连续无变化或时间预算耗尽时正常收尾。
-- 本机已有未完成批次/未知发送结果时，先停下核对，不新开批次。
-- 可自动结束的原因仅：`time_budget_reached`、`no_more_jobs`、`daily_limit_reached`、`no_new_job_notification`。
-- 设备断连、锁屏、多设备、身份冲突、沟通/发送结果未知、LLM 失败：`paused`，不重试、不换下一个目标。
+参考默认值（20/40/1 小时）不直接继承，由用户确定。
 
-## 8 结果与报告
+停止原因至少包括：
+
+- `no_notification`：没有新职位通知，未创建批次；
+- `no_more_jobs`：列表到底，关闭批次，不写冷却；
+- `time_budget_reached`：时间预算耗尽，安全关闭；
+- `daily_limit_reached`：额度耗尽，跳过；
+- `needs_reconciliation`：存在未核对的沟通/预留；
+- `needs_resource_share_review`：招呼发送结果未知；
+- `identity_mismatch`：详情身份不符；
+- `device_error`：设备断连、锁屏、多设备等。
+
+## 9 结果与报告
 
 单行 JSON 至少包含：
 
@@ -150,92 +181,86 @@ flowchart TD
   "status": "completed|skipped|paused|failed",
   "reason": "可选原因码",
   "jobs_seen": 0,
-  "new_jobs": 0,
-  "details_read": 0,
-  "evaluated": 0,
+  "jobs_saved": 0,
+  "duplicates_skipped": 0,
   "contacts_started": 0,
-  "messages_sent": 0,
+  "greetings_sent": 0,
   "errors": []
 }
 ```
 
-- `new_jobs` 只统计身份唯一且保存成功的新职位。
-- `contacts_started` 只统计有页面证据的沟通；打开已有聊天不算新沟通。
-- `messages_sent` 只统计本轮新增我方消息。
-- 不报告“HR 已读”“简历已投递”等无法从页面证明的事实。
-- 只汇报能由运行记录、trace 和实机现场核实的结果。
+- `jobs_saved` 只统计成功写入数据库的职位。
+- `contacts_started` 只统计确认进入目标聊天的沟通。
+- `greetings_sent` 只统计页面出现新增我方消息的发送。
+- 不报告“HR 已读”“简历已投递”等页面无法证明的事实。
 
-## 9 模块与接口
-
-建议最小结构，不建通用引擎：
+## 10 模块与接口
 
 ```text
 workflows/
   boss/
     __init__.py
     new_jobs.py     本工作流：run_new_job_batch + 结果类型
-  records.py        职位 upsert、发现、决定、运行收尾
-  llm.py            可选的配置校验、评估、话术生成
+  records.py        职位、别名、发现、决定、运行收尾
+  llm.py            招呼生成；可选配置校验
   context.py        RunContext：设备、数据库、预算、operation_id、trace
 ```
-
-入口：
 
 ```python
 def run_new_job_batch(
     ctx: RunContext,
     actions: BossActions,
     *,
-    evaluate: Callable[[JobDetail], JobDecision],
-    compose_message: Callable[[JobDetail], str],
-    max_jobs: int,
-    daily_limit: int,
+    compose_greeting: Callable[[JobDetail], str],
+    batch_size: int,
+    daily_job_limit: int,
     cooldown_minutes: int,
+    max_seconds: int,
 ) -> NewJobBatchResult:
-    """执行一次 BOSS 新职位批次；评估或话术不可用时不开启沟通。"""
+    """导航到新职位列表，依次保存职位、开启沟通并发送招呼，最后关闭批次。"""
 ```
 
-- `evaluate` 和 `compose_message` 必须显式传入；不提供时前置检查失败，不静默降级为固定模板。
-- 平台动作由参数传入，不塞进共享上下文。
-- 旧的 `workflows/decision.py`、`handlers.py` 通用决定管线在实施时替换；是否立即删除旧文件另行确认。
+- `compose_greeting` 必须显式传入；不提供时前置检查失败，不回退固定模板。
+- 平台动作通过参数传入，不放共享上下文。
+- 旧的 `workflows/decision.py`、`handlers.py` 通用管线在实施时替换；是否立即删除另行确认。
 
-## 10 实施顺序
+## 11 实施顺序
 
 | 阶段 | 内容 | 实机验证 |
 |---|---|---|
-| P0 | B0 新职位通知探测/打开、列表/详情/去重/保存 | 无通知、正常通知、通知失效 |
-| P1 | B2 开启沟通、发送文本、结果核验 | 新沟通、已有沟通、结果未知 |
-| P2 | LLM 校验、职位评估、话术生成 | 配置无效、输出非法、正常生成 |
-| P3 | 组装 `run_new_job_batch` | 完整批次 |
+| P0 | B0 新职位通知探测/打开；列表读取、详情保存、去重、返回列表 | 无通知、通知正常、列表到底 |
+| P1 | B2 开启沟通、发送招呼、确认聊天和新增我方消息 | 新沟通、已有沟通、结果未知 |
+| P2 | 招呼生成与前置校验；组装 `run_new_job_batch` | 生成失败不沟通、正常发送 |
+| P3 | 批次完成/关闭/冷却与单行报告 | 完整批次 |
 
-P0 只有读取，不能算本工作流通过；P3 实机跑通后才算。
+P0 只有采集和保存，不能算本工作流通过；P3 实机跑通后才算。
 
-## 11 验证
+## 12 验证
 
-开发期用合成 XML、临时 SQLite、fake actions 做临时检查，文件不提交：
+开发期临时检查不提交：
 
-- 通知缺失/失效、列表骨架、连续无变化、到底证据；
-- 本机已存在、别名、多个等价记录、详情身份冲突；
-- 评估拒绝、话术生成失败不开启沟通；
-- 沟通/发送结果未知时停止，不重试；
-- 额度/冷却边界、自然日切换；
-- 单行 JSON 和 operation/trace 关联。
+- 无通知、通知失效、列表骨架、连续无变化、到底；
+- 已存在/已沟通/已投递/别名卡片跳过；
+- 详情身份不符、写库失败、返回列表失败；
+- 招呼生成失败不点击沟通；
+- 沟通未确认、发送未知时停止且不重试；
+- 额度/冷却边界、批次关闭与冷却写入。
 
 实机通过标准：
 
-1. 无新职位通知 → `skipped/no_new_job_notification`，不产生手机副作用。
+1. 无通知 → `skipped/no_notification`，不创建批次。
 2. 有通知 → 进入新职位列表，读到至少 3 个职位。
-3. 已存在职位不重复保存/沟通；新职位详情身份一致。
-4. 用户指定或模型生成的话术能发送，页面能找到新增我方消息。
-5. 结果未知时停止并保留现场，不重试、不换下一条。
-6. 额度/冷却生效时如实 skip。
+3. 每个新职位按顺序打开、保存，重复职位不重复沟通。
+4. 招呼发送后能在页面找到新增我方消息。
+5. 达到目标 → 批次完成并写冷却；列表到底 → 关闭批次。
+6. 沟通/发送未知 → `paused`，保留现场，不重试、不换下一条。
 
-实机前通知用户并取得手机使用确认；发送的职位和文本必须由用户本轮明确指定。离线/mock 全绿不算通过。
+实机前通知用户并取得手机使用确认；发送的职位和招呼正文必须由用户本轮明确指定。离线/mock 全绿不算通过。
 
-## 12 待确认
+## 13 待确认
 
-1. `max_jobs`、`daily_limit`、`cooldown_minutes` 取什么值？
-2. 职位评估和话术由当前 Codex/OpenCode 现场决定，还是由 `workflows/llm.py` 调模型？
-3. 开启沟通后是否必须发送补充话术？平台自动招呼与本轮话术如何分别记录？
-4. 首版是否只支持 `new_notice`，在入口实现前不运行；还是允许明确指定推荐来源作为调试入口（但不能称为新职位）？
+1. `batch_size`、`daily_job_limit`、`cooldown_minutes` 取什么值？
+2. 招呼由当前 Codex/OpenCode 现场生成，还是由 `workflows/llm.py` 调模型？正文由谁最终确认？
+3. 是否每个新职位都发送招呼，还是只在用户指定范围内发送？
+4. 首版是否只支持 `new_notice`；通知入口实现前是否允许明确指定推荐列表作为调试入口（但不能称为新职位）？
 5. 旧的 `workflows/decision.py`、`handlers.py` 是否在同一变更中删除？

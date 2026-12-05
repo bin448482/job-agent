@@ -18,7 +18,7 @@
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
 - docs/：文档目录；第一层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，第三层入口为 BOSS直聘_新职位批次工作流_实施计划.md；文件索引和维护约束见 docs/AGENTS.md。
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS动作与可组合工作流设计；B0导航、B1职位读取、B3会话读取已离线实现待实机验证，B2发送与B4清理待后续。
-- docs/BOSS直聘_新职位批次工作流_实施计划.md：对应参考 skill `handle-new-job-batch` 的 BOSS 一次性新职位批次实施计划；覆盖通知探测、列表/详情、去重、评估、沟通、话术发送与结果核验；当前仅设计，通知入口、B2 和 LLM 尚未实现。
+- docs/BOSS直聘_新职位批次工作流_实施计划.md：对应参考 skill `handle-new-job-batch` 的 BOSS 一次性新职位批次实施计划；覆盖通知探测、新职位列表、依次打开并保存职位、去重、开启沟通、发送招呼、批次关闭与结果核验；当前仅设计，通知入口、B2 和 LLM 尚未实现。
 - device/：D0–D3设备接口、绑定状态、结构化错误、JSONL trace与只读doctor；模块文档见 device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
 - actions/boss/：BOSS B0导航、B1职位读取、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
