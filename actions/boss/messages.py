@@ -1214,7 +1214,32 @@ def _send_resource_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
         and node.attrib.get("resource-id", "").rsplit("/", 1)[-1].casefold() in expected
         if (bounds := _parse_bounds(node.attrib.get("bounds"))) is not None
     }
-    return next(iter(candidates)) if len(candidates) == 1 else None
+    if len(candidates) == 1:
+        return next(iter(candidates))
+    if candidates:
+        return None
+    # BOSS replaces the plus icon with an unlabelled paper-plane ImageView
+    # when text exists. Require its calibrated input-row structure, not an
+    # arbitrary right-side icon elsewhere in the page.
+    fields = _edit_fields(root)
+    if len(fields) != 1 or not _input_value(fields[0]):
+        return None
+    parents = {child: parent for parent in root.iter() for child in parent}
+    row = parents.get(fields[0])
+    container = parents.get(row) if row is not None else None
+    if container is None or not container.attrib.get('resource-id', '').endswith('/chat_functions'):
+        return None
+    emotion = next((child for child in row.iter() if child.attrib.get('resource-id','').endswith('/mEmotionView')), None)
+    emotion_bounds = _parse_bounds(emotion.attrib.get('bounds')) if emotion is not None else None
+    if emotion_bounds is None:
+        return None
+    targets = [bounds for child in row
+               if child.attrib.get('class') == 'android.widget.ImageView'
+               and child.attrib.get('clickable') == 'true' and not child.attrib.get('resource-id')
+               if (bounds := _parse_bounds(child.attrib.get('bounds'))) is not None
+               and bounds[0] >= emotion_bounds[2]
+               and bounds[1] < emotion_bounds[3] and bounds[3] > emotion_bounds[1]]
+    return targets[0] if len(targets) == 1 else None
 
 
 def _input_value(field: ET.Element) -> str | None:
@@ -1307,6 +1332,7 @@ def send_text(
     text: str,
     *,
     keyboard_package: str,
+    resume_verified_draft: bool = False,
     deadline: float,
     operation_id: str,
 ) -> SendTextResult:
@@ -1328,7 +1354,8 @@ def send_text(
         raise _error(actions, "message_input_unavailable", operation_id, page)
     if _input_value(fields[0]) is None:
         return SendTextResult("unknown", "input_placeholder_ambiguous", 0, "not_started", "not_needed", page)
-    if _input_value(fields[0]):
+    resume_existing = resume_verified_draft and fields[0].attrib.get('text', '') == text
+    if _input_value(fields[0]) and not resume_existing:
         raise _error(actions, "draft_present", operation_id, page)
     if _parse_bounds(fields[0].attrib.get("bounds")) is None:
         raise _error(actions, "message_input_unavailable", operation_id, page)
@@ -1375,23 +1402,44 @@ def send_text(
                 if _input_value(refreshed_fields[0]) is None:
                     send_status = "unknown"
                     raise _error(actions, "input_placeholder_ambiguous", operation_id, refreshed_page)
-                if _input_value(refreshed_fields[0]):
+                if _input_value(refreshed_fields[0]) and not (resume_existing and refreshed_fields[0].attrib.get('text', '') == text):
                     raise _error(actions, "draft_present", operation_id, refreshed_page)
                 field_bounds = _parse_bounds(refreshed_fields[0].attrib.get("bounds"))
                 if field_bounds is None:
                     raise _error(actions, "message_input_unavailable", operation_id, refreshed_page)
-                _tap_node(actions, field_bounds, refreshed_page, send_deadline, operation_id)
-                actions.device.input_text(
-                    text, method="adb_keyboard", keyboard_package=keyboard_package,
-                    timeout_s=_remaining(actions, send_deadline, operation_id, refreshed_page),
-                    parent_operation_id=operation_id,
-                )
+                if not resume_existing:
+                    _tap_node(actions, field_bounds, refreshed_page, send_deadline, operation_id)
+                    actions.device.input_text(
+                        text, method="adb_keyboard", keyboard_package=keyboard_package,
+                        timeout_s=_remaining(actions, send_deadline, operation_id, refreshed_page),
+                        parent_operation_id=operation_id,
+                    )
                 input_page, input_xml = _read_page(actions, send_deadline, operation_id)
                 if input_page.kind != PageKind.CHAT or input_xml is None:
                     raise _error(actions, "input_verification_unavailable", operation_id, input_page, effect=True)
                 _verify_chat_identity(actions, input_xml, ref, input_page, operation_id)
                 input_root = ET.fromstring(input_xml)
                 input_fields = _edit_fields(input_root)
+                if (len(input_fields) == 1 and input_fields[0].attrib.get("text", "") != text
+                        and _input_value(input_fields[0]) == ""):
+                    # The first broadcast may precede an editor connection. Only
+                    # retry our input into an observed empty/placeholder field;
+                    # never clear an unexpected draft and never retry a send.
+                    retry_bounds = _parse_bounds(input_fields[0].attrib.get("bounds"))
+                    if retry_bounds is not None:
+                        _tap_node(actions, retry_bounds, input_page, send_deadline, operation_id)
+                        actions.device.input_text(
+                            text, method="adb_keyboard", keyboard_package=keyboard_package,
+                            replace_existing=True,
+                            timeout_s=_remaining(actions, send_deadline, operation_id, input_page),
+                            parent_operation_id=operation_id,
+                        )
+                        input_page, input_xml = _read_page(actions, send_deadline, operation_id)
+                        if input_page.kind != PageKind.CHAT or input_xml is None:
+                            raise _error(actions, "input_verification_unavailable", operation_id, input_page, effect=True)
+                        _verify_chat_identity(actions, input_xml, ref, input_page, operation_id)
+                        input_root = ET.fromstring(input_xml)
+                        input_fields = _edit_fields(input_root)
                 if len(input_fields) != 1 or input_fields[0].attrib.get("text", "") != text:
                     raise _error(actions, "input_text_unconfirmed", operation_id, input_page, effect=True)
                 send_targets = _button_targets(input_root, {"发送"})

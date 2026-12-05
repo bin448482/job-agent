@@ -502,6 +502,24 @@ git diff --check
 最小修正的最终回归：`python -m unittest data.tmp_checks.test_boss_notice_title -v` 为 2 方法通过，现有导航 18 方法通过，全量 `python -m unittest discover -s tests -v` 为 181 tests OK（输出 `data/tmp_checks/readonly_fix_unittest_output.txt`），`git diff --check` 通过。本轮结果为设备连接/绑定成功、通知标题定位缺陷已修正，但新职位入口业务实机检查未通过；职位读取/保存/返回未测，沟通发送及整体工作流均未验收。保留现场与 worktree，下一步由协调端和用户决定；本次点击结果未知，不自动重跑。
 # 2026-12-05 19:18 固定智能体招呼与当前会话单次续接
 
+## 2026-12-05 19:41 输入时序修正后单条真实发送成功
+
+协调端此前独立测试确认ADBKeyBoard已正常选中，tap后约150ms输入连接尚未建立导致广播丢失，约700ms后可输入；测试文本已由协调端清空，未发送测试垃圾。本轮D3在广播前最多5秒、250ms间隔轮询mCurMethodId与mServedView EditText，或当前聚焦EditText；至少700ms且始终受原调用预算约束，未就绪不广播。B2按最新XML编辑框bounds点击，全文未出现且字段仍空/完整占位时，最多清空重试输入1次，未知非空草稿不覆盖；全文不符仍unknown且不点发送。
+
+预检19:34手机键盘展开，职位标题被挤出视口，停止于job_identity_unavailable，无输入或发送；已实际看`data/acceptance/20261205-193437-fixed-current-chat-7454a5/00-before.png`。随后仅BACK关闭键盘，再读图树完整核验当前张女士/公司/产品经理职位，通过证据`data/acceptance/20261205-193608-fixed-current-chat-ef5e5f/99-final.png`，该图已实际查看，未重新导航或发起沟通。
+
+实际命令`python -m data.tmp_checks.boss_single_send_live --current-chat`于19:37首次应用时序修正：正文一次输入后全文38字已核验，无需重试输入，但发送控件无ID/无文字，返回not_performed/send_control_unavailable、发送点击0，保留本轮完整固定文案草稿；输入法已恢复。已看`data/acceptance/20261205-193727-fixed-current-chat-e06139/99-final.png`，纸飞机可见；send-3.xml证明同一chat_functions输入栏内表情控件右侧唯一可点击无ID ImageView就是该图标。补充该结构定位，空/占位不启用，仍按最新bounds而非固定坐标。增加显式resume_verified_draft参数（默认False），只续接调用方确认自己输入且未点发送、全文完全相同的草稿，陌生草稿仍拒绝，不重输/清空本轮草稿。
+
+最终命令`python -m data.tmp_checks.boss_single_send_live --current-chat --resume-draft`：**sent / new_outbound_verified**，发送固定文案“您好，我是求职智能体，代为与您沟通，更多信息见 www.miidea.top”。续接阶段零input_text、发送点击严格1次；19:37阶段只有输入框tap1/input_text1，没有发送，故两阶段合计实际发送点击仅1次。新增outbound1、正文全匹配、输入消耗、界面显示送达，prepare/restored均成功，LLM0；不处理第二职位、不回复未读、不清理。
+
+最终已实际查看`data/acceptance/20261205-194108-fixed-current-chat-04efa6/99-final.png`，右侧新固定文案气泡与送达可见；最终`.chat.single.activity.ChatRoomActivity`。同目录含00-before/99-final PNG/XML、前台、doctor、send-*.xml、result.json和`device-5a27795aa5fd4f86b551f5d8ed46f422.jsonl`。所有前次失败证据保留。只读统计命令`python -m data.tmp_checks.report_fixed_send_metadata`验证19:37顶层send子动作[tap,input_text]、最终仅[tap]，并核实本轮send_text/job_completed均performed。
+
+正式库`D:/0-development/orca/workspaces/job-agent/boss-new-job-batch/data/job_agent.sqlite3`最终jobs=1、job_discoveries=2（重复观察仍保留审计）、hr_conversations=1、hr_messages=20（19未确认观察候选+1 new_outbound_verified），unresolved=0，职位communication_note=conversation_and_greeting_verified。本轮operation=f9fd3bb67a17452d85e7b3251e63ebae完成。上轮9ad51ba8e4cb4104b88af507cff549e2的输入unknown已按用户明确核对无发送的授权通过records接口审计收尾，原unknown/action_taken及证据路径存input_attempt_audit；真正发送unknown不能用该接口收尾。19:37未点发送的failed决定原样保留，不冒称发送或完成。
+
+离线验证：`python -m unittest discover -s tests -v`通过183方法（在现有D3测试扩展2个独立方法，原载荷/隐私/副作用断言保留）；日志`data/tmp_checks/input-ready-final-existing.log`。`python -m unittest data.tmp_checks.test_input_connection_retry data.tmp_checks.test_fixed_chat_resume data.tmp_checks.test_skip_contacted_jobs -v`通过11方法，覆盖连接丢失输入一次重试成功/耗尽、占位/真草稿、输入失败零发送、真实无ID发送控件、显式同文草稿续接/陌生草稿拒绝、审计边界和去重；日志`data/tmp_checks/input-ready-final-temporary.log`。工作流临时测试均在ignored目录，未新增tracked工作流测试；git diff --check通过。
+
+状态：本条固定招呼发送及入库已实机核验；正常完整批次仍未验收通过，去重后续职位等场景未实机验证。手机停在当前会话，保留dispatch/worktree，不合并/release。
+
 ## 同轮追加：已沟通职位跳过后继续（仅离线）
 
 按用户明确决定对齐参考continue_block_reason语义：completed与needs_reconciliation均在列表阶段跳过，不对该职位open_job/start_conversation/send_text，只有not_contacted可继续。移除沟通/发送职位级unresolved的整批预检暂停；全局pending operation、其他类型未解决决定、设备错误和source丢失仍保持原行为。本轮新遇unknown仍立即暂停保留现场，不因后续运行可跳过而当场继续。

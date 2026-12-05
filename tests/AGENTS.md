@@ -9,7 +9,7 @@
 - `test_device_d0.py`：D0 与共享 ADB transport 基线，doctor 局部路径调整的数据保全、失败关联及只读 verify 不重放动作的自动检查。
 - `test_device_read.py`：D1 前台、旧版/命名视口尺寸解析及冲突拒绝、公共操作与 ADB 子命令结果区分、UI 临时文件清理及 PNG 字节传输检查。
 - `test_device_actions.py`：D2 命令参数、副作用语义、启动失败 trace 关联与调用前输入校验。
-- `test_device_text_input.py`：D3 ASCII 转义、UTF-8/Base64 精确载荷、字符边界、正文隐私、公共失败关联及副作用未知检查。
+- `test_device_text_input.py`：D3 ASCII 转义、UTF-8/Base64 精确载荷、字符边界、正文隐私、公共失败关联及副作用未知检查；编辑连接延迟轮询、未就绪零广播和显式重试清空检查。原载荷测试隔离就绪helper，保持原广播/隐私/副作用断言。
 - `test_boss_navigation.py`：B0 页面识别、推荐/主页/详情/聊天/外部启动的真实通知路线、合成 UI 正文不回传、BOSS action trace 与父子设备操作关联。
 - `test_boss_jobs.py`：B1职位视口字段、来源、方向滚动、身份重定位、partial详情及总预算。
 - `test_boss_messages.py`：B2真实新职位确认、既有会话口径、发送前基线/旧消息状态/发送失败与发送中/恢复预算；B3会话筛选、系统通知、身份歧义、消息视口及共享facade trace。

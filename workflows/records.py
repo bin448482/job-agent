@@ -545,6 +545,33 @@ def reconcile_unsent_conversation(ctx: RunContext, previous_operation_id: str, j
     return {'unconfirmed_candidates': candidates, 'duplicate_observations': max(0, len(discoveries)-1)}
 
 
+def reconcile_input_only_attempt(ctx: RunContext, previous_operation_id: str, job_id: int, evidence_path: str) -> None:
+    """用户核实旧trace未点发送后审计收尾输入未知，原unknown及证据保留在审计决定。"""
+    conn = ctx.connection
+    now = ctx.now_local()
+    with transaction(conn):
+        operation = conn.execute('SELECT * FROM operation_records WHERE operation_id = ?', (previous_operation_id,)).fetchone()
+        rows = conn.execute("SELECT * FROM workflow_decisions WHERE operation_id=? AND subject_type='job' AND subject_key=? AND decision_type='send_text'",
+                            (previous_operation_id, str(job_id))).fetchall()
+        if (not evidence_path or operation is None or operation['workflow_id'] != WORKFLOW_ID or operation['final_reason'] != 'input_text_unconfirmed'
+                or operation['final_status'] != 'paused' or len(rows) != 1 or rows[0]['action_result'] != 'unknown'):
+            raise RecordError('input_only_reconciliation_unproven')
+        row = rows[0]
+        insert_model(conn, WorkflowDecision(
+            operation_id=previous_operation_id, workflow_id=WORKFLOW_ID, decision_type='input_attempt_audit',
+            subject_type='job', subject_key=str(job_id),
+            decision_value=json.dumps({'original_decision_id':row['id'], 'original_action_result':row['action_result'],
+                                       'original_action_taken':row['action_taken'], 'evidence':evidence_path,
+                                       'send_dispatched':False, 'resumed_in':ctx.operation_id}),
+            authorized=True, authorization_note='user_verified_no_send_and_authorized_current_chat_input_retry',
+            action_taken=False, action_result='performed', action_at=now, created_at=now, updated_at=now))
+        conn.execute("UPDATE workflow_decisions SET action_result='failed',action_taken=0,updated_at=? WHERE id=?",(now,row['id']))
+        conn.execute("""UPDATE operation_records SET final_status='completed',final_reason='audited_input_only_no_send',ended_at=?,
+                     action_count=(SELECT COUNT(*) FROM workflow_decisions WHERE operation_id=? AND action_taken=1),
+                     decisions_count=(SELECT COUNT(*) FROM workflow_decisions WHERE operation_id=?) WHERE operation_id=?""",
+                     (now,previous_operation_id,previous_operation_id,previous_operation_id))
+
+
 def save_sent_greeting(
     ctx: RunContext,
     job_id: int,

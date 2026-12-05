@@ -116,10 +116,11 @@ class Device(Protocol):
         *,
         method: str = "adb_input",
         keyboard_package: str | None = None,
+        replace_existing: bool = False,
         timeout_s: float = 5.0,
         parent_operation_id: str | None = None,
     ) -> None:
-        """向当前焦点提交文本并可关联调用方操作；不清空、聚焦或发送。"""
+        """向当前焦点提交文本；ADB键盘等待连接，显式重试可清空，不聚焦或发送。"""
 
     def prepare_text_input(
         self,

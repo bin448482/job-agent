@@ -266,6 +266,7 @@ class BossActions:
         *,
         keyboard_package: str,
         timeout_s: float,
+        resume_verified_draft: bool = False,
     ) -> SendTextResult:
         """在目标会话核验输入全文，点击一次发送并核验新增我方消息。"""
 
@@ -274,6 +275,7 @@ class BossActions:
             timeout_s,
             lambda deadline, operation_id: messages.send_text(
                 self, ref, text, keyboard_package=keyboard_package,
+                resume_verified_draft=resume_verified_draft,
                 deadline=deadline, operation_id=operation_id,
             ),
             parameters={"text_length": len(text) if isinstance(text, str) else None},

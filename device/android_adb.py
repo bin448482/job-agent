@@ -609,6 +609,7 @@ class AndroidAdbDevice:
         *,
         method: str = "adb_input",
         keyboard_package: str | None = None,
+        replace_existing: bool = False,
         timeout_s: float = 5.0,
         parent_operation_id: str | None = None,
     ) -> None:
@@ -621,6 +622,7 @@ class AndroidAdbDevice:
             text,
             method=method,
             keyboard_package=keyboard_package or ADB_KEYBOARD_PACKAGE,
+            replace_existing=replace_existing,
             timeout_s=timeout_s,
             parent_operation_id=parent_operation_id,
         )

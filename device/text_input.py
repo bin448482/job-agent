@@ -1,4 +1,4 @@
-"""通过显式 ADB 输入方案向当前焦点提交文本，不管理输入法或编辑器。"""
+"""准备/恢复输入法并等待编辑连接，按显式ADB方案提交文本。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import base64
 import re
 import shlex
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 from .android_adb import AndroidAdbDevice, _device_operation, _validate_timeout
@@ -187,10 +188,11 @@ def input_text(
     *,
     method: str = "adb_input",
     keyboard_package: str = ADB_KEYBOARD_PACKAGE,
+    replace_existing: bool = False,
     timeout_s: float = 5.0,
     parent_operation_id: str | None = None,
 ) -> None:
-    """提交文本；adb_keyboard 依赖已激活的 ADBKeyBoard，内容效果由调用方核验。"""
+    """等待ADB键盘编辑连接后提交文本；仅显式重试可先清空，效果由调用方核验。"""
 
     started_at = time.monotonic()
     _validate_timeout(timeout_s)
@@ -198,6 +200,8 @@ def input_text(
         raise ValueError("text must be a string")
     if method not in ("adb_input", "adb_keyboard"):
         raise ValueError("unknown text input method")
+    if replace_existing and method != "adb_keyboard":
+        raise ValueError("replace_existing requires adb_keyboard")
     if method == "adb_keyboard" and (
         not isinstance(keyboard_package, str) or not keyboard_package.strip()
     ):
@@ -226,6 +230,16 @@ def input_text(
         if unsupported:
             raise DeviceOperationError(operation="input_text", reason="unsupported",
                                        message="Text cannot be represented by the selected input method")
+        if method == "adb_keyboard":
+            _wait_input_connection(device, keyboard_package, started_at=started_at,
+                                   timeout_s=timeout_s, parent_operation_id=operation_id)
+            if replace_existing:
+                cleared = _command(device, "clear_retry_input",
+                                   ["shell", "am", "broadcast", "-p", keyboard_package, "-a", "ADB_CLEAR_TEXT"],
+                                   started_at=started_at, timeout_s=timeout_s,
+                                   parent_operation_id=operation_id, side_effect=True)
+                if "Error:" in cleared or "Exception" in cleared:
+                    raise DeviceOperationError(operation="input_text", reason="clear_input_failed", effect_may_have_occurred=True)
         result = device._run_device_command(
             "input_text", args, timeout_s=timeout_s, started_at=started_at,
             parent_operation_id=operation_id, may_have_side_effects=True,
@@ -234,3 +248,29 @@ def input_text(
             raise DeviceOperationError(operation="input_text", reason="command_failed",
                                        effect_may_have_occurred=True,
                                        message="ADBKeyBoard broadcast reported a failure after dispatch")
+
+
+def _wait_input_connection(device: AndroidAdbDevice, keyboard_package: str, *,
+                           started_at: float, timeout_s: float, parent_operation_id: str) -> None:
+    """最多等5秒确认当前键盘及编辑焦点，避免焦点尚未连接时广播丢失。"""
+    wait_started = time.monotonic()
+    wait_end = min(started_at + timeout_s, wait_started + 5.0)
+    while time.monotonic() < wait_end:
+        state = _command(device, "read_input_connection", ["shell", "dumpsys", "input_method"],
+                         started_at=started_at, timeout_s=min(timeout_s, wait_end-started_at),
+                         parent_operation_id=parent_operation_id)
+        selected = re.search(r"mCurMethodId\s*=\s*" + re.escape(keyboard_package) + r"/", state)
+        served = re.search(r"mServedView\s*=\s*[^\r\n]*EditText", state, re.IGNORECASE)
+        focused = bool(served)
+        if selected and not focused:
+            xml = device.dump_ui(timeout_s=_remaining(started_at, min(timeout_s, wait_end-started_at)),
+                                 parent_operation_id=parent_operation_id)
+            focused = any('edittext' in node.attrib.get('class', '').casefold()
+                          and node.attrib.get('focused', '').casefold() == 'true'
+                          for node in ET.fromstring(xml).iter())
+        if selected and focused and time.monotonic()-wait_started >= 0.7:
+            return
+        remaining = wait_end-time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.25, remaining))
+    raise DeviceOperationError(operation="input_text", reason="input_connection_unconfirmed")
