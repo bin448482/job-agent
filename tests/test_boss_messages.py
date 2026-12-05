@@ -678,10 +678,11 @@ class BossMessagesTests(unittest.TestCase):
             called: list[tuple[str, str]] = []
             patches = []
             for module, name, _ in methods:
-                def invoke(owner, *args, deadline, operation_id, _name=name):
+                def invoke(owner, *args, deadline, operation_id, expected_ref=None, _name=name):
                     """记录薄 facade 传递的绑定对象、总截止时间和操作 ID。"""
 
                     self.assertIs(owner, actions)
+                    self.assertIsNone(expected_ref)
                     self.assertGreater(deadline, 0)
                     called.append((_name, operation_id))
                     return result

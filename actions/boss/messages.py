@@ -121,6 +121,8 @@ class ConversationView:
     overlap_evidence: tuple[str, ...] = ()
     page: PageState | None = None
 
+    history_start_visible: bool = False
+
     @property
     def scope(self) -> str:
         """返回兼容字段名，明确读取范围仍是当前视口。"""
@@ -992,7 +994,9 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         timestamp = _first_time(labels)
         messages.append(
             Message(
-                message_id=_subtree_identity(node),
+                message_id=next((child.get(name) for child in node.iter()
+                                 for name in ("message-id", "message_id", "stable-id", "stable_id", "data-id", "data_id")
+                                 if child.get(name)), None),
                 direction=_message_direction(node),
                 type=_message_type(node, labels),
                 content=content,
@@ -1038,6 +1042,10 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         messages=tuple(messages),
         read_scope="current_viewport",
         latest_tail_visible=latest,
+        history_start_visible=root.get("at-top", "").lower() in {"true", "1"} or any(
+            node.get("at-top", "").lower() in {"true", "1"}
+            and node.get("resource-id", "").endswith(("/message_list", "/chat_list")) for node in root.iter()
+        ),
         missing_or_truncated=tuple(missing),
         context_ref=context_ref or None,
         page=page,
@@ -1071,6 +1079,7 @@ def _verify_chat_identity(
     ref: ConversationRef,
     page: PageState,
     operation_id: str,
+    *, require_all: bool = False,
 ) -> None:
     """用聊天页明确的会话 ID 或联系人字段核对刚打开的目标。"""
 
@@ -1113,6 +1122,8 @@ def _verify_chat_identity(
     compared = 0
     for name, value in expected.items():
         actual = observed[name]
+        if require_all and value is not None and value != actual:
+            raise _error(actions, "identity_mismatch" if actual else "identity_unavailable", operation_id, page)
         if value is None or actual is None:
             continue
         compared += 1
@@ -1743,7 +1754,7 @@ def open_conversation(
 
 
 def read_conversation(
-    actions: BossActions, *, deadline: float, operation_id: str
+    actions: BossActions, *, deadline: float, operation_id: str, expected_ref: ConversationRef | None = None
 ) -> ConversationView:
     """只读取当前聊天视口，保留消息方向、类型、顺序和最新尾部证据。"""
 
@@ -1752,7 +1763,9 @@ def read_conversation(
         raise _error(actions, "unsupported_page", operation_id, page)
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, page)
-    return _view_from_xml(page, xml, None)
+    if expected_ref is not None:
+        _verify_chat_identity(actions, xml, expected_ref, page, operation_id, require_all=True)
+    return _view_from_xml(page, xml, expected_ref)
 
 
 def _message_overlap(messages: tuple[Message, ...]) -> tuple[str, ...]:
@@ -1773,6 +1786,7 @@ def scroll_conversation(
     *,
     deadline: float,
     operation_id: str,
+    expected_ref: ConversationRef | None = None,
 ) -> ConversationView:
     """按内容方向滚动聊天视口一次；down 浏览后续内容并保留重叠核对依据。"""
 
@@ -1783,7 +1797,9 @@ def scroll_conversation(
         raise _error(actions, "unsupported_page", operation_id, page)
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, page)
-    before = _view_from_xml(page, xml, None)
+    if expected_ref is not None:
+        _verify_chat_identity(actions, xml, expected_ref, page, operation_id, require_all=True)
+    before = _view_from_xml(page, xml, expected_ref)
     _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
     try:
         new_page, new_xml = _read_page(actions, deadline, operation_id)
@@ -1795,7 +1811,9 @@ def scroll_conversation(
         raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if new_xml is None:
         raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
-    after = _view_from_xml(new_page, new_xml, None)
+    if expected_ref is not None:
+        _verify_chat_identity(actions, new_xml, expected_ref, new_page, operation_id, require_all=True)
+    after = _view_from_xml(new_page, new_xml, expected_ref)
     before_keys = set(_message_overlap(before.messages))
     overlap = tuple(key for key in _message_overlap(after.messages) if key in before_keys)
     return replace(after, overlap_evidence=overlap)

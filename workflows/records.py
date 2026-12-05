@@ -6,8 +6,12 @@ import hashlib
 import json
 import sqlite3
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from actions.boss.messages import ConversationRef
 
 from database.models import (
     HRConversation,
@@ -177,7 +181,34 @@ def _decode_record_json(value: str | None) -> dict[str, Any]:
     return payload
 
 
-def save_unread_discovery(ctx: RunContext, conversation_key: str) -> tuple[int, bool]:
+def register_boss_hr(ctx: RunContext, ref: ConversationRef) -> str:
+    """根据平台 ID 或唯一联系人和公司复用会话，保留已有沟通记录。"""
+    if ref.identity_ambiguous or not ref.contact or not (ref.stable_id or ref.company):
+        raise RecordError("conversation_identity_ambiguous")
+    with transaction(ctx.connection):
+        if _hr_operation_platform(ctx) != "boss":
+            raise RecordError("hr_operation_platform_mismatch")
+        rows = ctx.connection.execute("SELECT * FROM hr_conversations WHERE platform='boss'").fetchall()
+        key = f"boss:id:{ref.stable_id}" if ref.stable_id else None
+        matches = [r for r in rows if key and (r['conversation_key'] == key or r['recruiter_id'] == ref.stable_id)]
+        if not matches and ref.company:
+            matches = [r for r in rows if _normalized(r['contact_name']) == _normalized(ref.contact)
+                       and _normalized(r['company']) == _normalized(ref.company)
+                       and (not key or not r['recruiter_id'])]
+        if len(matches) > 1:
+            raise RecordError("conversation_identity_ambiguous")
+        if matches:
+            key = matches[0]['conversation_key']
+            if ref.stable_id and not matches[0]['recruiter_id']:
+                ctx.connection.execute("UPDATE hr_conversations SET recruiter_id=? WHERE conversation_key=?", (ref.stable_id, key))
+            return key
+        key = key or f"boss:observed:{uuid.uuid4().hex}"
+        insert_model(ctx.connection, HRConversation(conversation_key=key, platform="boss", contact_name=ref.contact,
+                     company=ref.company, position=ref.job, recruiter_id=ref.stable_id))
+        return key
+
+
+def save_unread_discovery(ctx: RunContext, conversation_key: str, *, observation: dict | None = None) -> tuple[int, bool]:
     """打开会话前登记 pending；返回是否新建，恢复路径不得重复打开。"""
 
     conversation_key = _validate_record_key(conversation_key, "hr_conversation_key_invalid")
@@ -213,7 +244,7 @@ def save_unread_discovery(ctx: RunContext, conversation_key: str) -> tuple[int, 
             decision_type="unread_discovery",
             subject_type="conversation",
             subject_key=conversation_key,
-            decision_value=_record_json({"version": _HR_RECORD_VERSION, "state": "pending"}),
+            decision_value=_record_json({"version": _HR_RECORD_VERSION, "state": "pending", "observation": observation}),
             authorized=True,
             authorization_note="unread_conversation_discovered",
             action_taken=False,
@@ -246,13 +277,17 @@ def finish_unread_discovery(
     result: str,
     *,
     evidence_message_key: str | None = None,
+    capture: dict | None = None,
+    _in_transaction: bool = False,
 ) -> None:
     """核对本 operation 的打开结果；不把 pending/unknown 自动重置为可重试。"""
 
-    if result not in {"performed", "unknown", "not_performed"}:
+    if result not in {"performed", "unknown", "not_performed", "needs_review", "already_answered"}:
         raise RecordError("unread_discovery_result_invalid")
+    if result in {"needs_review", "already_answered"} and not capture:
+        raise RecordError("hr_capture_missing")
     now = ctx.now_local()
-    with transaction(ctx.connection):
+    with nullcontext() if _in_transaction else transaction(ctx.connection):
         platform = _hr_operation_platform(ctx)
         row = ctx.connection.execute(
             """SELECT * FROM workflow_decisions WHERE id = ? AND operation_id = ?
@@ -275,6 +310,8 @@ def finish_unread_discovery(
                 raise RecordError("hr_evidence_conversation_mismatch")
             payload["evidence_message_key"] = evidence_message_key
         payload["state"] = result
+        if capture is not None:
+            payload["capture"] = capture
         cursor = ctx.connection.execute(
             """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, action_taken = ?,
                  action_at = ?, updated_at = ? WHERE id = ? AND operation_id = ? AND action_result = 'pending'""",
@@ -292,6 +329,7 @@ def save_hr_evidence(
     *,
     observed_at: str | None = None,
     message_index: int | None = None,
+    _in_transaction: bool = False,
 ) -> int:
     """追加不可变入站消息证据；同键重放仅在所有身份字段一致时复用。"""
 
@@ -305,7 +343,7 @@ def save_hr_evidence(
     observed = now if observed_at is None else observed_at
     if not isinstance(observed, str) or not observed:
         raise RecordError("hr_evidence_time_invalid")
-    with transaction(ctx.connection):
+    with nullcontext() if _in_transaction else transaction(ctx.connection):
         platform = _hr_operation_platform(ctx)
         _hr_conversation(ctx.connection, conversation_key, platform)
         existing = ctx.connection.execute(
@@ -314,6 +352,8 @@ def save_hr_evidence(
         values = (conversation_key, platform, "inbound", "text", content,
                   "unread_hr_evidence_v1", "unread_inbound_message_evidence", observed, message_index)
         if existing is not None:
+            if observed_at is None:
+                values = (*values[:7], existing["observed_at"], message_index)
             actual = tuple(existing[name] for name in (
                 "conversation_key", "platform", "direction", "message_type", "content",
                 "classification", "reason_code", "observed_at", "message_index",
@@ -333,6 +373,15 @@ def save_hr_evidence(
             observed_at=observed,
             message_index=message_index,
         )))
+
+
+def commit_hr_capture(ctx: RunContext, decision_id: int, capture: dict, entries: list[tuple[str, str]]) -> None:
+    """在同一事务保存全部入站锚点和视口契约，任何写入失败均保留原 pending。"""
+    with transaction(ctx.connection):
+        for key, content in entries:
+            save_hr_evidence(ctx, capture['conversation_key'], key, content, _in_transaction=True)
+        finish_unread_discovery(ctx, decision_id, capture['result'], capture=capture,
+                                evidence_message_key=entries[-1][0] if entries else None, _in_transaction=True)
 
 
 def save_hr_decision(

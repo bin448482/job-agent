@@ -225,3 +225,6 @@ python -m unittest discover -s tests -v
 ## 同步维护要求
 
 新增、删除、改名或修改本目录业务动作时，必须同时更新本文件（actions/boss/AGENTS.md）和 `docs/BOSS直聘_第二层业务动作_设计说明.md`，保持索引、接口签名、已知限制和真机校准的一致性。
+# P2 会话采集接口补充
+
+`read_conversation` 与 `scroll_conversation` 可传 `expected_ref`，按该身份核对读取的聊天页。滚动还核对滚动前页面。`ConversationView.history_start_visible` 记录聊天 XML 中明确的起点标志。设备是否提供该标志仍待校准。

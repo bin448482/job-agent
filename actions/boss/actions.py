@@ -331,25 +331,25 @@ class BossActions:
             ),
         )
 
-    def read_conversation(self, *, timeout_s: float) -> ConversationView:
+    def read_conversation(self, *, timeout_s: float, expected_ref: ConversationRef | None = None) -> ConversationView:
         """读取当前聊天视口，不声称获得完整历史。"""
 
         return self._run_action(
             "read_conversation",
             timeout_s,
             lambda deadline, operation_id: messages.read_conversation(
-                self, deadline=deadline, operation_id=operation_id
+                self, deadline=deadline, operation_id=operation_id, expected_ref=expected_ref
             ),
         )
 
-    def scroll_conversation(self, direction: str, *, timeout_s: float) -> ConversationView:
+    def scroll_conversation(self, direction: str, *, timeout_s: float, expected_ref: ConversationRef | None = None) -> ConversationView:
         """按内容方向滚动当前聊天视口一次并返回消息重叠证据。"""
 
         return self._run_action(
             "scroll_conversation",
             timeout_s,
             lambda deadline, operation_id: messages.scroll_conversation(
-                self, direction, deadline=deadline, operation_id=operation_id
+                self, direction, deadline=deadline, operation_id=operation_id, expected_ref=expected_ref
             ),
             parameters={"direction": direction},
         )

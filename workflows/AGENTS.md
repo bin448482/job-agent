@@ -21,6 +21,8 @@
 
 ## 当前状态
 
+未读 HR 采集的 `register_boss_hr` 按平台身份或唯一联系人和公司复用会话。`commit_hr_capture` 在单个事务内写入入站锚点和发现终态，供 `boss/unread_capture.py` 采集与中断恢复使用。
+
 批次新增`manual_authorized=False`：人工明确授权时可设True跳过批次冷却，自动/默认模式不变；自然日额度、既有职位跳过和未知结果暂停规则始终生效。CLI通过`workflow new-jobs --manual`传入该参数，不修改配置冷却或历史操作时间。
 
 2026-12-05正式库校准：`save_conversation_start`只保存方向可核验为inbound/outbound的观察，unknown/system仍可作为聊天视图候选，但不进入正式hr_messages。`cleanup_unconfirmed_observations(ctx, job_id, conversation_key, backup_path=...)`在同一事务删除指定会话未确认unknown候选及同职位多余发现，保留最早发现和已核验消息；追加包含备份路径、删除ID/数量/类型及原因的workflow_decisions审计，审计失败整笔回滚。调用前由维护脚本完成SQLite一致性备份；接口不修改operation_records、冷却或职位沟通状态。正式库由1/2/1/20收敛为jobs/discoveries/conversations/messages=1/1/1/1，详见实施计划。临时回归命令`python -m unittest data.tmp_checks.test_message_cleanup -v`覆盖候选过滤、事务审计与回滚；本次无手机或LLM操作。
