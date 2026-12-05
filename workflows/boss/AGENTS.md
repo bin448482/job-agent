@@ -24,6 +24,8 @@
 
 ## 同步维护
 
+2026-12-05 配置随后补齐，真实单职位尝试在通知入口以source_mismatch暂停并保留现场；发送blocked且未派发，LLM/沟通/发送均0，正式settings.db_path首次建库且jobs/discoveries/conversations/messages均0。最终特殊职位列表，程序来源未核验，证据与导航unknown和发送未执行的区别见实施计划；本次未重试入口。
+
 2026-12-05 用户授权仅1职位真实招呼验证；本次止于配置预检，`blocked / llm_config_missing`。worker及Git主工作区均无 `.env`，默认库均不存在；未操作设备、沟通、发送或调用真实LLM，未创建正式库。详情及可复跑证据见实施计划“单职位真实发送授权后的配置预检”节，整体工作流尚未实机通过。
 
 增加、删除或改名文件，或调整接口/停止合同后，同步更新本指南和父目录 `workflows/AGENTS.md`。

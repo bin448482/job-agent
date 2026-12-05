@@ -2,6 +2,14 @@
 
 ## 2026-12-05 单职位真实发送授权后的配置预检
 
+### 配置补齐后的本次真实执行：入口来源核验失败，未发送
+
+协调端随后在当前worktree提供 `.env` 并明确正式库为 `settings.db_path=data/job_agent.sqlite3`，允许首次创建；仍由 `load_settings()` 读取，未复制或输出配置内容。执行 `python -m data.tmp_checks.boss_single_send_live`，唯一设备ready、绑定ready，doctor留存；先从当前列表返回消息页成功，再点击新职位通知，但 `open_jobs(new_notice)` 返回 `source_mismatch / effect_may_have_occurred=true`。这是本次导航未知，**发送结果为blocked（未派发）**，不是发送unknown：jobs_visible/opened/saved=0/0/0，真实LLM调用=否，沟通=0，send_calls=0，发送控件点击=0。按本次任何unknown保留现场约束停止，没有重试入口或处理第2职位。
+
+本次正式库绝对路径 `D:/0-development/orca/workspaces/job-agent/boss-new-job-batch/data/job_agent.sqlite3`，首次创建；执行前后 jobs/job_discoveries/hr_conversations/hr_messages 均0，记录1条本次operation的paused终态，没有伪造职位/会话/消息。最终 `jobs`、Activity `.module.main.activity.GeekInteractAllActivity`，未赋予已核验new_notice来源。已实际查看 `data/acceptance/send-preflight-view/initial.png` 和本次 `99-final.png`：图像可见特殊职位列表及新职位tab，通知打开后的卡片有变化；不据截图反推程序来源合同通过。trace确认 open_messages成功、open_jobs来源核验unknown，没有start_conversation/send_text。失败发生在通知落地后的来源判断，确切瞬时页面变化原因未定，不据历史输入注入日志归因权限。
+
+新证据目录 `data/acceptance/20261205-175308-single-send-58cbea` 含 `result.json`、`doctor.local.json`、`00-initial.png/xml`、`01-messages.png/xml`、`99-final.png/xml`、前台元数据及 `device-02930fb131ca436fa7004e7a7cecdfa6.jsonl`。result中的status=unknown描述导航副作用不明，不是消息已尝试发送；本段明确区分。本次脚本仅在忽略目录，禁止未授权自动复跑；生产代码未修改，发送/LLM/输入法恢复及整体工作流仍未实测通过。配置阻塞的历史记录如下，未覆盖为当前状态。
+
 用户授权仅1个新职位真实招呼，要求配置LLM与正式项目库。基线 `a4ab480`，本次实际结果为 **blocked / llm_config_missing**，没有进入设备阶段；真实LLM未调用、沟通与发送未点击，jobs_visible/opened/saved均为0。最终页面未观察，未据历史截图推断当前页面，没有新截图/XML。
 
 `load_settings()`确认当前worker根目录无 `.env`，LLM地址、模型、密钥均为空；默认 `settings.db_path` 解析到 `D:/0-development/orca/workspaces/job-agent/boss-new-job-batch/data/job_agent.sqlite3`，文件不存在。向协调端询问配置路径后收到协调端已停止、需自行判断的系统消息；只读 `git worktree list --porcelain` 确认主工作区 `D:/0-development/works/job-agent`，再经 `load_settings(主工作区/.env)` 确认同样无配置，默认主工作区库 `D:/0-development/works/job-agent/data/job_agent.sqlite3` 也不存在。本次没有读取其他项目配置、复制凭据、猜测库位置或创建空正式库，库 jobs/discoveries/conversations/messages 计数均为未读取（不能写成0）。
