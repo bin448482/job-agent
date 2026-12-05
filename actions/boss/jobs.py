@@ -82,6 +82,7 @@ class _Card:
 
     summary: JobSummary
     bounds: tuple[int, int, int, int] | None
+    target_bounds: tuple[int, int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -218,7 +219,7 @@ def _list_snapshot(
 
     state, root = _read_view(actions, deadline=deadline, operation_id=operation_id)
     container_node = next(
-        (node for node in root.iter() if _resource(node) == "rv_list"), None
+        (node for node in root.iter() if _resource(node) in {"rv_list", "recycler_view"}), None
     )
     tabs = [node for node in root.iter() if _resource(node) == "tv_tab_label"]
     is_list = container_node is not None and (
@@ -234,7 +235,10 @@ def _list_snapshot(
     cards: list[_Card] = []
     for row in list(container_node):
         row_nodes = list(row.iter())
-        if row.attrib.get("clickable", "").casefold() != "true":
+        observed_interact_card = _resource(row) == "cl_card_container" and any(
+            _resource(node) == "boss_job_card_view" for node in row_nodes
+        )
+        if row.attrib.get("clickable", "").casefold() != "true" and not observed_interact_card:
             continue
         row_bounds = _bounds(row)
         if row.attrib.get("visible-to-user", "").casefold() == "false" or row_bounds is None:
@@ -245,6 +249,10 @@ def _list_snapshot(
         if not any(_resource(node) in _CARD_IDS for node in row_nodes):
             continue
         title = _normalize_title(_field(row, "tv_position_name"))
+        if observed_interact_card and not any(
+            _resource(node) == "tv_position_name" and _bounds(node) is not None for node in row_nodes
+        ):
+            continue
         company = _field(row, "tv_company_name")
         recruiter = _normalize_recruiter(_field(row, "tv_employer"))
         salary = _field(row, "tv_salary_statue")
@@ -269,6 +277,8 @@ def _list_snapshot(
                 ("location", "experience", "education"),
             ),
             row_bounds,
+            next((_bounds(node) for node in row_nodes
+                  if _resource(node) == "tv_position_name"), None) if observed_interact_card else None,
         ))
 
     evidence: list[str] = []
@@ -699,6 +709,11 @@ def open_job(
                      device_error=error) from error
     if not (0 <= left < right <= size.width and 0 <= top < bottom <= size.height):
         raise _error(actions, "target_out_of_bounds", operation_id, before.state)
+    if card.target_bounds is not None:
+        target_left, target_top, target_right, target_bottom = card.target_bounds
+        if not (left <= target_left < target_right <= right and top <= target_top < target_bottom <= bottom):
+            raise _error(actions, "invalid_bounds", operation_id, before.state)
+        left, top, right, bottom = card.target_bounds
     remaining = navigation._remaining_timeout(actions, deadline, operation_id, before.state)
     try:
         actions.device.tap(

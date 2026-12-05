@@ -109,6 +109,11 @@ def _classify_ui(
     message_filters = all(label in text for label in ("全部", "未读", "已读"))
     if message_filters:
         return PageState(PageKind.MESSAGES, foreground_package, foreground_activity, ("message_filters",))
+    if (foreground_activity and foreground_activity.endswith("GeekInteractAllActivity")
+            and {"recycler_view", "cl_card_container", "tv_tab_name"}.issubset(resource_suffixes)):
+        # “综合推荐”是页面标题，不能据此推断推荐来源；该版本标签不暴露选中状态。
+        return PageState(PageKind.JOBS, foreground_package, foreground_activity,
+                         ("interact_job_cards", "source_selection_unexposed"))
     if "推荐" in text and _SALARY.search(text):
         return PageState(
             PageKind.JOBS,

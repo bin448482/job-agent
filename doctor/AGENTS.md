@@ -74,6 +74,8 @@ python -m unittest discover -s tests/test_doctor -v
 
 ## 六、已知限制
 
+- 实机排障执行根指南第五节的证据流程。现有 `device.diagnose` 能只读检查 ADB、设备清单、绑定状态并关联 trace；页面判断需另存截图/XML/前台状态并人工或视觉交叉核对，当前没有自动页面诊断能力。
+
 - 数据库诊断当前为占位实现，实际连接需依赖数据库模块。
 - 工作流追踪链路检查依赖 trace 日志和工作流决策记录，当前为占位实现。
 - ADB 诊断依赖 adb 命令行工具，需确保 adb 在 PATH 中可用。

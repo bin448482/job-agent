@@ -23,6 +23,10 @@
 
 ## 真机校准（2026-12-05）
 
+- 实机定位遵循根指南第五节：先只读 doctor 和截图/XML/前台证据，再由视觉与结构交叉定位；unknown 保留现场，不重放沟通/发送。
+- `GeekInteractAllActivity` 的“综合推荐”标题不代表推荐来源；`tv_tab_name` 未暴露选中状态时来源保持未知，仅继承已经核验的来源。当前手动新职位列表由截图确认，程序通知导航仍待复验。
+- 该页 `recycler_view/cl_card_container/boss_job_card_view` 可读取非 clickable 卡片；打开时点击已核对标题矩形，保留整卡可见性检查，避免触及移除按钮。
+
 - 消息列表按 `recyclerView + tv_name + tv_time_v2/tv_msg` 行结构识别；筛选面板未展开时看不到“未读/已读”。
 - 聊天页按 `ChatRoomActivity` 识别；真机没有“发送”文字按钮，发送控件可能无文字。
 - `set_conversation_filter` 接受枚举（all/unread/read）或当前版本实际标签；真机标签为“全部/新招呼/仅沟通/有交换”，且节点不暴露 selected/checked，选中状态只能靠列表变化或标注 `filter_selection_unverified`。
