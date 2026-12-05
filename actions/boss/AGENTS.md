@@ -17,6 +17,10 @@
 
 ## 公共合同
 
+2026-12-05 20:35返回导航修正复验：open_messages从旧聊天返回成功，trace共3次BACK；进入新职位列表后job1 completed跳过，job2不在已读视口、未操作。job3打开保存后start_conversation返回unknown/identity_mismatch并立即停止，未输入、未点发送、固定招呼新增outbound0、LLM0；最终ChatRoomActivity截图可见新发起沟通及平台默认招呼已送达，存在沟通副作用，不能以程序contacts_started=0冒称未沟通。visible/opened/saved=3/1/1、confirmed contacts/greetings=0/0、skipped_completed/reconciliation=1/0，正式库2/3/2/3→3/5/2/3，job3保留needs_reconciliation；证据data/acceptance/20261205-203518-manual-batch-28ba24。183既有及18临时方法通过；发送后return_to分支本轮未测，完整批次未通过。
+
+基于BACK的列表导航在所有返回阶段共用最多4次按键预算：每次按前重读前台/XML，按后短等最多2秒核验PageState变化，未变才重试；到达目标立即停止。聊天经详情返回列表逐页核验，若目标jobs却落到messages、切到其他APP或同类错误页面则navigation_wrong_page/unknown，不继续乱按或转推荐页；耗尽4次报navigation_not_confirmed/unknown。不加入猜坐标或头部箭头降级，未改沟通/发送零重试。
+
 通知入口点击最多3次：首击后重读，仍messages时短等2秒再读；仅最新页面仍是BOSS消息页且唯一“发布了新职位”通知可定位时重试，每次重新计算标题bounds，绝不复用旧坐标。离开消息页立即转交原5轮/12秒落地核验，不再点通知；始终未离页报notification_stale/unknown。此重试仅适用已授权只读通知导航，沟通与发送unknown仍不得重试。
 
 20:26本轮实机入口首击成功（通知tap1+新职位tab1），未触发通知重试分支；新职位固定文案发送一次核验sent1、IME restored，后续return_to单次BACK未离chat而timeout/unknown，未重试返回或发送，见实施计划。不宣称完整批次通过。

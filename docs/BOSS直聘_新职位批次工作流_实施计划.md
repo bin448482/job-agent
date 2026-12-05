@@ -602,3 +602,27 @@ save_conversation_start只持久化明确inbound/outbound的消息；unknown/sys
 可复跑离线回归：`python -m unittest data.tmp_checks.test_fixed_chat_resume -v`，5方法、输入提示5变体及未发审计3分支；固定文案不请求HTTP、真实XML方向/控件过滤、保留真实草稿、单次发送、SQLite审计均通过。现有181方法通过；完整最终复跑命令`python -m unittest discover -s tests -v`与`git diff --check`。临时脚本位于ignored `data/tmp_checks/`，无新增tracked工作流测试；`boss_current_fixed_send.py --send`属于本次实际执行命令，**不可自动再次运行**。
 
 状态：代码/临时检查完成；本轮有限实机已执行但发送未通过，整体工作流未通过。保留worktree与现场，不合并、不release。
+
+
+# 2026-12-05 20:35 BACK有界核验修正与真实批次停止
+
+返回导航每次按前重读前台/XML，按后短等最多2秒核验PageState是否变化；未变化才重试，整个返回链最多4次BACK，聊天→详情→列表逐页核验。目标到达即停止；目标jobs却落到messages、切出BOSS或变为同类错误页面则navigation_wrong_page/unknown停止，不再盲按或点推荐入口；耗尽次数navigation_not_confirmed/unknown。设备退出码不代替页面核验，没有加入猜坐标或额外系统设置，沟通/发送unknown零重试保持。
+
+临时新增4测试方法，覆盖首BACK丢失后第二次成功（messages/jobs两种目标）、始终无变化最多4次、回退过头至messages不继续按或点tab、聊天经详情返回共用预算。执行`python -m unittest data.tmp_checks.test_back_retry data.tmp_checks.test_notice_tab_landing data.tmp_checks.test_manual_batch data.tmp_checks.test_skip_contacted_jobs -v`，18方法通过；完整既有`python -m unittest discover -s tests -v`183方法通过。日志data/tmp_checks/back-retry-final-temporary.log及back-retry-final-existing.log；新增测试与实机脚本均仅在ignored data，不新增跟踪测试。
+
+本次运行`python -m data.tmp_checks.boss_manual_batch_live --execute --new-job-limit 3`，manual_authorized=True，正式配置batch_size/daily_job_limit/cooldown=5/10/30保持。任务同时写最多5新职位与处理job3-5，已向协调端询问范围但收到协调端停止未回答的系统通知，因此按具体job3-5取最多3新职位执行上限，未改生产默认配置；实际在首个新职位unknown停止，上限不影响本次发送数。唯一ready设备/绑定ready，先运行只读doctor；不调用LLM。
+
+| 目标 | 本次结果 | 后续动作 |
+|---|---|---|
+| job1 | skipped/completed | 不打开、不沟通、不发送 |
+| job2 | 本轮已读视口未出现 | 未操作，不能计入本轮skipped_completed |
+| job3 | unknown/identity_mismatch，stage=start_conversation，effect=true | 沟通点击1次后停止；未调用send_text、未输入、未点击发送 |
+| job4/5 | 未测 | 首个unknown后未继续 |
+
+open_messages约22.9秒成功，共派发3次BACK，入口通知与新职位tab通过；这是本轮返回消息分支的实机验证，新增发送后的return_to(jobs)未到达、未测。计数jobs_visible/seen/opened/saved=3/2/1/1、confirmed contacts_started/greetings_sent=0/0、skipped_completed/reconciliation=1/0、duplicates_skipped=1。固定招呼新增verified outbound=0，但视觉实际查看99-final.png确认平台默认招呼显示送达且标注新发起沟通，所以有一次可见沟通副作用；程序contacts_started=0只表示未通过完整会话身份核验，不表示没有沟通。未准备或切换IME，无待恢复输入法会话；最终ChatRoomActivity，保留现场。
+
+正式库data/job_agent.sqlite3，jobs/discoveries/conversations/messages=2/3/2/3→3/5/2/3，integrity_check=ok、unknown消息行0，今日completed仍2。新增发现分别是本轮再次观察completed job1及新job3，未清理历史；job3沟通后核验失败未写会话/消息/完成，conversation_start决定unknown/action_taken=1，保留needs_reconciliation，未安全收尾或重试。两条旧verified固定招呼及一条旧方向已核实outbound保持。
+
+只读比对已保存XML与messages.py::_verify_chat_identity发现：当前tv_sub_title是角色标签而非公司，却被作为company与职位公司比较；截图也显示角色型副标题，职位卡有独立公司字段。此为本次identity_mismatch的具体证据线索，不放宽校验、不在unknown后修补重跑，交由下一授权任务处理。
+
+证据data/acceptance/20261205-203518-manual-batch-28ba24：result.json、doctor、001-open_jobs-after.png/xml、99-final.png/xml、device-355f1037b5704db88dfb946c0dee78c2.jsonl。当前视觉实际查看上述入口截图与最终截图，XML/trace交叉核验；operation_id=9b0f642e481a4597912a710393c642c7。历史20:26的sent1独立保留，不冒认为本次发送；本次无固定招呼发送，完整批次仍未通过。不合并、不release、不回收worktree。

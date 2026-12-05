@@ -370,35 +370,41 @@ def _navigate_tab(
     return new_page
 
 
-def _back_once(
+def _back_until_changed(
     actions: BossActions,
     page: PageState,
     *,
     deadline: float,
     operation_id: str,
-) -> tuple[PageState, str | None]:
-    """对已识别详情或聊天发送一次 BACK，并立即按变化后的页面重定位。"""
+    max_attempts: int,
+) -> tuple[PageState, str | None, int]:
+    """重读当前前台后有界尝试BACK，短等实际页面变化，返回已用次数。"""
 
-    timeout_s = _remaining_timeout(actions, deadline, operation_id, page)
-    try:
-        actions.device.press_key(
-            DeviceKey.BACK,
-            timeout_s=timeout_s,
-            parent_operation_id=operation_id,
+    for attempt in range(max_attempts):
+        try:
+            current, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+        except (BossActionError, DeviceError) as error:
+            error.effect_may_have_occurred |= attempt > 0
+            raise
+        if current != page:
+            return current, ui_xml, attempt
+        try:
+            actions.device.press_key(
+                DeviceKey.BACK,
+                timeout_s=_remaining_timeout(actions, deadline, operation_id, current),
+                parent_operation_id=operation_id,
+            )
+        except DeviceError as error:
+            raise _action_error(actions, error.reason, operation_id, current,
+                                effect_may_have_occurred=attempt > 0, device_error=error) from error
+        new_page, ui_xml = _read_after_effect(
+            actions, deadline=deadline, operation_id=operation_id,
+            previous_page=current, wait_s=2.0,
         )
-    except DeviceError as error:
-        raise _action_error(actions, error.reason, operation_id, page,
-                            device_error=error) from error
-    new_page, ui_xml = _read_after_effect(
-        actions,
-        deadline=deadline,
-        operation_id=operation_id,
-        previous_page=page,
-    )
-    if new_page.kind == page.kind:
-        raise _action_error(actions, "navigation_not_confirmed", operation_id, new_page,
-                            effect_may_have_occurred=True)
-    return new_page, ui_xml
+        if new_page != current:
+            return new_page, ui_xml, attempt + 1
+    raise _action_error(actions, "navigation_not_confirmed", operation_id, page,
+                        effect_may_have_occurred=True)
 
 
 def _navigate_to_list(
@@ -411,31 +417,36 @@ def _navigate_to_list(
     operation_id: str,
     earlier_effect: bool = False,
 ) -> PageState:
-    """从可识别列表或主导航进入目标列表；必要时只回退一次并验证。"""
+    """逐页核验返回目标，整个返回导航最多四次BACK，错误落地不再回退。"""
 
     expected = PageKind.JOBS if target == NavigationTarget.JOBS else PageKind.MESSAGES
     if page.kind == expected:
         return page
-    if page.kind in (PageKind.CHAT, PageKind.JOB_DETAIL):
-        prior_kind = page.kind
-        page, ui_xml = _back_once(
-            actions,
-            page,
-            deadline=deadline,
-            operation_id=operation_id,
-        )
-        earlier_effect = True
-        if page.kind == expected:
-            return page
-        if page.kind == prior_kind:
+    back_attempts = 0
+    while page.kind in (PageKind.CHAT, PageKind.JOB_DETAIL) or (
+        target == NavigationTarget.MESSAGES and page.kind == PageKind.JOBS
+        and page.activity and page.activity.endswith("GeekInteractAllActivity")
+    ):
+        if back_attempts >= 4:
             raise _action_error(actions, "navigation_not_confirmed", operation_id, page,
                                 effect_may_have_occurred=True)
-    if (target == NavigationTarget.MESSAGES and page.kind == PageKind.JOBS
-            and page.activity and page.activity.endswith("GeekInteractAllActivity")):
-        page, ui_xml = _back_once(actions, page, deadline=deadline, operation_id=operation_id)
+        prior = page
+        try:
+            page, ui_xml, used = _back_until_changed(
+                actions, page, deadline=deadline, operation_id=operation_id,
+                max_attempts=4-back_attempts,
+            )
+        except (BossActionError, DeviceError) as error:
+            error.effect_may_have_occurred |= earlier_effect
+            raise
+        back_attempts += used
         earlier_effect = True
         if page.kind == expected:
             return page
+        if (page.package != actions.boss_package or page.kind == prior.kind
+                or target == NavigationTarget.JOBS and page.kind == PageKind.MESSAGES):
+            raise _action_error(actions, "navigation_wrong_page", operation_id, page,
+                                effect_may_have_occurred=True)
     if ui_xml is None:
         raise _action_error(actions, "unknown_page", operation_id, page,
                             effect_may_have_occurred=earlier_effect)

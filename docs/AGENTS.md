@@ -30,6 +30,8 @@
 
 ## 已知限制
 
+2026-12-05 20:35返回导航修正复验：open_messages从旧聊天返回成功，trace共3次BACK；进入新职位列表后job1 completed跳过，job2不在已读视口、未操作。job3打开保存后start_conversation返回unknown/identity_mismatch并立即停止，未输入、未点发送、固定招呼新增outbound0、LLM0；最终ChatRoomActivity截图可见新发起沟通及平台默认招呼已送达，存在沟通副作用，不能以程序contacts_started=0冒称未沟通。visible/opened/saved=3/1/1、confirmed contacts/greetings=0/0、skipped_completed/reconciliation=1/0，正式库2/3/2/3→3/5/2/3，job3保留needs_reconciliation；证据data/acceptance/20261205-203518-manual-batch-28ba24。183既有及18临时方法通过；发送后return_to分支本轮未测，完整批次未通过。
+
 20:26通知重试修正后的实测：入口成功、completed职位跳过1，新职位sent1且已写job_completed，返回列表单次BACK后timeout/导航unknown停止。visible/opened/saved=4/1/1、contacts/greetings=1/1、库2/3/2/3、IME restored、LLM0，最终chat。未继续下一职位，整体工作流未通过；新重试分支本轮首击成功未实际触发，离线3独立场景通过，完整证据/计数见实施计划最新节。
 
 20:10人工授权批次真机尝试在通知入口timeout（导航unknown），单次通知tap后仍messages，未读职位或发送，正式库仍1/1/1/1。新增manual_authorized/CLI --manual仅跳过冷却，默认自动冷却和所有模式日限保持，3个独立临时方法验证人工/默认/日限，另2个去重方法回归、183既有方法通过；证据及未测项见实施计划最新记录，保留现场未重放。

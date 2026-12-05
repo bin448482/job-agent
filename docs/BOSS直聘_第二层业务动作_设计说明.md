@@ -1,5 +1,9 @@
 # BOSS直聘第二层业务动作设计说明
 
+2026-12-05 20:35返回导航修正复验：open_messages从旧聊天返回成功，trace共3次BACK；进入新职位列表后job1 completed跳过，job2不在已读视口、未操作。job3打开保存后start_conversation返回unknown/identity_mismatch并立即停止，未输入、未点发送、固定招呼新增outbound0、LLM0；最终ChatRoomActivity截图可见新发起沟通及平台默认招呼已送达，存在沟通副作用，不能以程序contacts_started=0冒称未沟通。visible/opened/saved=3/1/1、confirmed contacts/greetings=0/0、skipped_completed/reconciliation=1/0，正式库2/3/2/3→3/5/2/3，job3保留needs_reconciliation；证据data/acceptance/20261205-203518-manual-batch-28ba24。183既有及18临时方法通过；发送后return_to分支本轮未测，完整批次未通过。
+
+返回导航改为每次按前重读前台/XML、按后短等2秒核验，整个open_messages/return_to返回链共用最多4次BACK；无页面变化才补按，目标到达立即停止。聊天→详情→列表逐页核验，目标jobs却落到messages等错误页面报navigation_wrong_page/unknown，次数耗尽navigation_not_confirmed/unknown；不根据ADB返回码认成功，不猜头部坐标，不重放沟通/发送。离线新增4方法覆盖丢首BACK、始终无变化、错误落地和多阶段共享次数，实机结果见新职位批次实施计划最新节。
+
 2026-12-05通知间歇丢击修正：open_jobs在仍为消息页时最多3次通知点击，每次从最新XML重新核对唯一系统通知与标题坐标；首击后立即重读，未离页短等2秒再读，离页后进入既有5读/12秒落地核验且不再点旧通知。三次仍消息则notification_stale/unknown；该重试不适用于沟通或发送。新增临时回归覆盖首击丢失后通知下移、第二击成功，三次无变化停止，以及离页不再点通知；既有来源拒绝保持，实机结果见新职位批次实施计划最新节。
 
 2026-12-05 17:38只读复验：通知进入综合列表后显式点唯一新职位tab，核验可见卡片后记NEW_NOTICE；综合列表返回消息按Activity逐页BACK核验。详情核验兼容公司简称/客户公司前缀；仅同一非空JD与不同来源字段证明品牌/工商差异时保留已核验品牌，不推导法人别名。实机通知导航成功，3职位打开、独立库详情保存、返回各3，最终jobs/new_notice；沟通、发送、业务LLM均0，整体工作流未测。6临时方法13场景和181既有测试通过，证据data/acceptance/20261205-173542-readonly-b95187；详细限制与失败历史见新职位批次实施计划“通知来源与详情身份字段修正”。
