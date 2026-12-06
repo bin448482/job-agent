@@ -15,11 +15,22 @@ from .messages import (
     MessageType,
     SendTextResult,
 )
-from .types import BossActionError, JobsSource, ListPage, NavigationTarget, PageKind, PageState
+from .types import (
+    BossActionError,
+    ClickableCandidate,
+    DialogAcknowledgmentResult,
+    JobsSource,
+    ListPage,
+    NavigationTarget,
+    PageKind,
+    PageState,
+    RecoveryEvidence,
+)
 
 __all__ = [
     "BossActionError",
     "BossActions",
+    "ClickableCandidate",
     "ConversationFilter",
     "ConversationFilterMode",
     "ConversationKind",
@@ -27,6 +38,7 @@ __all__ = [
     "ConversationStartResult",
     "ConversationSummary",
     "ConversationView",
+    "DialogAcknowledgmentResult",
     "JobsSource",
     "JobDetail",
     "JobRef",
@@ -39,4 +51,5 @@ __all__ = [
     "NavigationTarget",
     "PageKind",
     "PageState",
+    "RecoveryEvidence",
 ]

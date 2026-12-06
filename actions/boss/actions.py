@@ -10,13 +10,16 @@ from typing import TypeVar
 from device.android_adb import AndroidAdbDevice
 from device.interface import DeviceError
 
-from . import jobs, messages, navigation
+from . import jobs, messages, navigation, recovery
 from .jobs import JobDetail, JobRef, JobSummary
 from .messages import (
     ConversationFilterMode, ConversationRef, ConversationSummary, ConversationView,
     ConversationStartResult, SendTextResult,
 )
-from .types import BossActionError, JobsSource, ListPage, NavigationTarget, PageState
+from .types import (
+    BossActionError, DialogAcknowledgmentResult, JobsSource, ListPage, NavigationTarget,
+    PageState, RecoveryEvidence,
+)
 
 
 _Result = TypeVar("_Result")
@@ -367,4 +370,31 @@ class BossActions:
                 self, direction, deadline=deadline, operation_id=operation_id, expected_ref=expected_ref
             ),
             parameters={"direction": direction},
+        )
+
+    def capture_recovery_evidence(self, *, timeout_s: float) -> RecoveryEvidence:
+        """采集当前页面、原始 XML、截图与仅由 XML 推导的可点击候选。"""
+
+        return self._run_action(
+            "capture_recovery_evidence",
+            timeout_s,
+            lambda deadline, operation_id: recovery.capture_evidence(
+                self, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def acknowledge_dialog(
+        self, candidate_id: str, *, timeout_s: float
+    ) -> DialogAcknowledgmentResult:
+        """按新鲜 UI 中唯一的“知道了”候选确认一次弹窗并重读页面。"""
+
+        if not isinstance(candidate_id, str) or not candidate_id.strip():
+            raise ValueError("candidate_id must be a non-empty string")
+        return self._run_action(
+            "acknowledge_dialog",
+            timeout_s,
+            lambda deadline, operation_id: recovery.acknowledge_dialog(
+                self, candidate_id, deadline=deadline, operation_id=operation_id
+            ),
+            parameters={"candidate_id": candidate_id},
         )

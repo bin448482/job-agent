@@ -32,6 +32,7 @@ class _FakeDevice:
         self.advance_on_tap = True
         self.advance_on_back = True
         self.screen_size = ScreenSize(1080, 2400)
+        self.screenshot_bytes = b"\x89PNG\r\n\x1a\nsynthetic-evidence"
         self.dump_error_after: int | None = None
         self.dump_count = 0
         self.dump_error: DeviceError | None = None
@@ -74,6 +75,15 @@ class _FakeDevice:
         self.calls.append(("screen_size", timeout_s))
         self.parents.append(parent_operation_id)
         return self.screen_size
+
+    def screenshot(
+        self, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> bytes:
+        """返回合成 PNG 字节并记录取证截图调用的父 ID。"""
+
+        self.calls.append(("screenshot", timeout_s))
+        self.parents.append(parent_operation_id)
+        return self.screenshot_bytes
 
     def launch_app(
         self, package: str, *, timeout_s: float, parent_operation_id: str | None = None
@@ -176,6 +186,33 @@ def _chat_xml(*, include_send: bool = True) -> str:
         'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar"/>'
         '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="示例消息"/>'
         + send + '</hierarchy>'
+    )
+
+
+def _dialog_xml(
+    *,
+    acknowledge: bool = True,
+    duplicate_acknowledge: bool = False,
+    acknowledge_label: str = "知道了",
+    extra_button: bool = True,
+) -> str:
+    """构造带可点击确认按钮的合成 BOSS 弹窗。"""
+
+    buttons = ""
+    if acknowledge:
+        buttons += (
+            f'<node text="{acknowledge_label}" clickable="true" '
+            'bounds="[700,1300][900,1400]"/>'
+        )
+    if duplicate_acknowledge:
+        buttons += '<node text="我知道了" clickable="true" bounds="[700,1450][900,1550]"/>'
+    if extra_button:
+        buttons += '<node text="取消" clickable="true" bounds="[480,1300][680,1400]"/>'
+    return (
+        '<hierarchy><node resource-id="com.hpbr.bosszhipin:id/dialog_root">'
+        '<node text="温馨提示"/>'
+        + buttons
+        + "</node></hierarchy>"
     )
 
 
@@ -719,6 +756,163 @@ class BossNavigationBaselineTests(unittest.TestCase):
                     call()
 
         self.assertEqual(device.calls, [])
+
+
+class BossRecoveryEvidenceTests(unittest.TestCase):
+    """覆盖恢复设计所需的配对 UI 证据与单步弹窗确认动作。"""
+
+    def test_capture_pairs_fresh_page_xml_screenshot_and_stable_candidates(self) -> None:
+        """一次取证同时返回页面、原始 XML、截图和可复现的唯一候选。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            repeated = actions.capture_recovery_evidence(timeout_s=2.0)
+            log_text = Path(trace.log_path).read_text(encoding="utf-8")
+
+        self.assertEqual(evidence.page.kind, PageKind.DIALOG)
+        self.assertEqual(evidence.ui_xml, _dialog_xml())
+        self.assertEqual(evidence.screenshot, device.screenshot_bytes)
+        ids = [candidate.candidate_id for candidate in evidence.candidates]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(ids, [candidate.candidate_id for candidate in repeated.candidates])
+        self.assertTrue(all(candidate.bounds[0] < candidate.bounds[2] for candidate in evidence.candidates))
+        acknowledge = [
+            candidate for candidate in evidence.candidates if candidate.label == "知道了"
+        ]
+        self.assertEqual(len(acknowledge), 1)
+        self.assertNotIn(_dialog_xml(), log_text)
+        self.assertNotIn("synthetic-evidence", log_text)
+        self.assertEqual(
+            sum(call[0] == "screenshot" for call in device.calls), 2
+        )
+        self.assertIn('"operation": "boss.capture_recovery_evidence"', log_text)
+
+    def test_acknowledge_dialog_taps_matching_candidate_once_and_rereads_page(self) -> None:
+        """唯一匹配的“知道了”候选点击一次，并返回重读后的实际页面。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                ],
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            candidate = next(
+                item for item in evidence.candidates if item.label == "知道了"
+            )
+            result = actions.acknowledge_dialog(candidate.candidate_id, timeout_s=5.0)
+
+        self.assertEqual(result.candidate_id, candidate.candidate_id)
+        self.assertEqual(result.page.kind, PageKind.JOBS)
+        taps = [call for call in device.calls if call[0] == "tap"]
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][1:3], (800, 1350))
+
+    def test_acknowledge_dialog_rejects_stale_unsupported_and_non_dialog_before_tap(self) -> None:
+        """陈旧、非确认标签和非弹窗页面都在点击前返回结构化错误。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, stale = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(stale).acknowledge_dialog("cand_does_not_exist", timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "candidate_stale")
+            self.assertEqual([call[0] for call in stale.calls].count("tap"), 0)
+
+            trace, unsupported = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
+            )
+            actions = BossActions(unsupported)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            other = next(item for item in evidence.candidates if item.label == "取消")
+            with self.assertRaises(BossActionError) as raised:
+                actions.acknowledge_dialog(other.candidate_id, timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "candidate_unsupported")
+            self.assertEqual([call[0] for call in unsupported.calls].count("tap"), 0)
+
+            trace, non_dialog = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(non_dialog).acknowledge_dialog("cand_anything", timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "not_dialog_page")
+            self.assertEqual([call[0] for call in non_dialog.calls].count("tap"), 0)
+
+    def test_acknowledge_dialog_rejects_ambiguous_confirmation_before_tap(self) -> None:
+        """新鲜 UI 中存在两个确认候选时拒绝点击，避免误确认。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    (
+                        "com.hpbr.bosszhipin",
+                        ".MainActivity",
+                        _dialog_xml(duplicate_acknowledge=True),
+                    )
+                ],
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            acknowledgments = [
+                item for item in evidence.candidates
+                if item.label in ("知道了", "我知道了")
+            ]
+            self.assertEqual(len(acknowledgments), 2)
+            with self.assertRaises(BossActionError) as raised:
+                actions.acknowledge_dialog(
+                    acknowledgments[0].candidate_id, timeout_s=2.0
+                )
+            self.assertEqual(raised.exception.reason, "candidate_ambiguous")
+            self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+    def test_acknowledge_dialog_preserves_uncertainty_when_post_tap_read_fails(self) -> None:
+        """点击后页面无法重读时保留可能副作用和设备错误关联，不重放点击。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, reference = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
+            )
+            evidence = BossActions(reference).capture_recovery_evidence(timeout_s=2.0)
+            candidate = next(
+                item for item in evidence.candidates if item.label == "知道了"
+            )
+
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                ],
+            )
+            device.dump_error_after = 2
+            device.dump_error = DeviceError(
+                operation="dump_ui",
+                reason="command_failed",
+                operation_id="device-op-42",
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).acknowledge_dialog(
+                    candidate.candidate_id, timeout_s=5.0
+                )
+
+        self.assertEqual(raised.exception.reason, "command_failed")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(raised.exception.device_operation_id, "device-op-42")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
 
 
 if __name__ == "__main__":

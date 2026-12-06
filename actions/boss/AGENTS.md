@@ -6,13 +6,14 @@
 
 ## 当前结构
 
-- `__init__.py`：导出 B0/B1/B2/B3 facade 类型、职位/会话数据、共享列表页和结构化错误。
-- `types.py`：定义页面状态、动作错误、来源/目标枚举及B1/B3共享的泛型 `ListPage[T]`；列表页记录筛选生效状态与来源。
-- `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作及会话筛选恢复。
+- `__init__.py`：导出 B0/B1/B2/B3 facade 类型、恢复证据类型、职位/会话数据、共享列表页和结构化错误。
+- `types.py`：定义页面状态、动作错误、来源/目标枚举、恢复证据/候选/确认结果及B1/B3共享的泛型 `ListPage[T]`；列表页记录筛选生效状态与来源。
+- `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作、会话筛选恢复及恢复取证/弹窗确认。
 - `navigation.py`：保守页面识别、按当前 XML 定位列表入口、探测/打开新职位通知、共享截止时间与 trace 父子关联。
 - `jobs.py`：B1职位列表/详情的当前视口读取、身份重定位和有限详情滚动；不声称完整JD。
 - `messages.py`：B2 身份核验、沟通入口、文本发送与新增消息核验；B3筛选面板、结果应用/取消核验、列表截图与XML配对、未读角标判定及当前聊天视口读取；提供筛选来源和滚动进展，不混淆HR意图。
   消息列表在独立公司字段缺失时，支持从 `tv_position` 的“公司 | 职位”双字段格式读取两项；打开前仍在当前列表重定位唯一匹配行，打开后核验聊天身份。
+- `recovery.py`：为未读工作流恢复设计采集配对页面/XML/截图/候选证据，并按唯一可复现候选ID执行单步“知道了”弹窗确认。
 - `AGENTS.md`：本目录职责与文件索引。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本指南。
 
@@ -51,6 +52,8 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 `BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。
 
 `ConversationSummary.unread` 保持 `True/False/None` 三态，`unread_evidence` 标明行属性、可见角标计数/标记、矛盾或无可见标记；缺少可见信号（包括隐藏角标）或信号相互矛盾时为 `None`，不以空角标判已读。`kind_evidence` 与 `row_evidence` 为分类和行定位提供可追溯依据，未读状态不推导 HR 业务意图。`scroll_conversations` 复用 `ListPage` 的 `viewport_id/changed/overlap_refs/overlap_complete/top_reached/bottom_reached/status_evidence`；进展签名忽略纯坐标位移，边界只认当前 XML 的明确行外标记。局部列表或无进展不会被报告为全量完成。
+
+恢复取证合同（2026-12-07 离线实现，未实机验证）：`capture_recovery_evidence(*, timeout_s)` 在一次动作内返回 `RecoveryEvidence(page, ui_xml, screenshot, candidates)`；`page` 是新鲜识别的 `PageState`，`screenshot` 是 PNG 字节，`candidates` 仅由当前 XML 中可见、启用、`clickable=true` 且边界有效的节点生成，候选 ID 由当前 XML 身份（资源 ID，缺失时类名）与边界确定性派生，因此同一节点重读可复现、同一次采集中唯一。XML 与图片字节只随结果返回，不写入 trace，也不缓存复用旧证据。`acknowledge_dialog(candidate_id, *, timeout_s)` 只接受一个候选 ID：先重读当前 UI，要求 `PageKind.DIALOG`，重算候选，要求该 ID 恰好命中一个候选、其可见标签恰为“知道了”或“我知道了”，且新鲜 UI 中确认候选总数恰为 1；陈旧、歧义、非确认标签或非弹窗都在点击前失败，不猜测坐标、不重放。满足后只点击一次并重读页面；点击后页面无法重读时返回 `effect_may_have_occurred=True` 的 unknown，保留现场不重试。
 
 `start_conversation` 先核对职位详情，再进入新沟通或已有会话；若平台提示已沟通过，必须定位唯一明确确认项，然后核验聊天联系人、公司和职位。按钮定位按每个目标文本选最小明确可点击控件；“温馨提示/是否就新职位继续沟通/沟通新职位”确认记为 `new_job_contact`，单纯打开“继续沟通”聊天仍为 `existing_conversation`。`send_text` 保留已有草稿、核对目标和完整输入文本、在输入后记录消息序列基线、单击一次发送，并检查发送失败/发送中标记；核验输入已消耗、无失败/发送中状态，且基线尾部之后恰好新增一条我方同文消息；稳定消息 ID 是辅助证据，无 ID/新时间时可用完整有序基线、同文出现次数及最新尾部或其他消息锚点综合核验。纯同文序列缺少尾部证据时仍为 unknown。历史同文、序列位置不明、发送状态失败或仍在发送均不算本轮成功。发送操作在总截止时间内预留 5 秒恢复输入法；无剩余恢复预算时不派发恢复命令，并独立报告发送与恢复状态。结果未知不自动重发。
 

@@ -46,6 +46,35 @@ class PageState:
     source: JobsSource | None = None
 
 
+@dataclass(frozen=True)
+class ClickableCandidate:
+    """描述一次 UI 采集中仅由 XML 推导的可点击候选及其可复现 ID。"""
+
+    candidate_id: str
+    label: str | None
+    bounds: tuple[int, int, int, int]
+    resource_id: str | None = None
+    class_name: str | None = None
+
+
+@dataclass(frozen=True)
+class RecoveryEvidence:
+    """组合一次新鲜采样的页面、原始层级、截图和有限点击候选。"""
+
+    page: PageState
+    ui_xml: str
+    screenshot: bytes
+    candidates: tuple[ClickableCandidate, ...]
+
+
+@dataclass(frozen=True)
+class DialogAcknowledgmentResult:
+    """记录按候选 ID 确认“知道了”弹窗后重读到的实际页面。"""
+
+    candidate_id: str
+    page: PageState
+
+
 _Item = TypeVar("_Item")
 
 
