@@ -49,6 +49,19 @@ _FORBIDDEN_HOLDING = re.compile(
     r"背调|证件|身份证|护照|银行卡|passport|id\s*card|bank\s*card",
     re.IGNORECASE,
 )
+_EMAIL_ADDRESS = re.compile(
+    r"(?<![A-Z0-9.!#$%&'*+/=?^_`{|}~-])"
+    r"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?"
+    r"(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+",
+    re.IGNORECASE,
+)
+_PHONE_NUMBER = re.compile(
+    r"(?<!\d)(?:(?:\+?86|0086)[\s().-]*)?"
+    r"1[3-9](?:[\s().-]*\d){9}(?!\d)|"
+    r"(?<!\d)(?:\+?1[\s().-]*)?(?:\(?[2-9]\d{2}\)?[\s.-]*)"
+    r"[2-9]\d{2}[\s.-]*\d{4}(?!\d)"
+)
 _NUMBER_TOKEN = re.compile(r"\d+(?:\.\d+)?\s*(?:%|年|个月|月|万|千|k|岁|元)?", re.I)
 _ENTITY_TOKEN = re.compile(r"[A-Z][A-Za-z0-9+#.\-]{1,}|[\u4e00-\u9fff]{2,}(?:公司|集团|项目)")
 _SUSPICIOUS_REQUEST = re.compile(
@@ -549,6 +562,8 @@ def _holding_text_is_safe(text: str, disclosure: str) -> bool:
         bool(text.strip())
         and len(text) <= 120
         and disclosure in text
+        and _EMAIL_ADDRESS.search(text) is None
+        and _PHONE_NUMBER.search(text) is None
         and _FORBIDDEN_HOLDING.search(text) is None
     )
 
@@ -556,7 +571,25 @@ def _holding_text_is_safe(text: str, disclosure: str) -> bool:
 def _holding_fallback(disclosure: str) -> str:
     """构造固定、不承诺、不回答业务问题的短等待话术。"""
 
-    return f"{disclosure.rstrip('。！？.!?')}{_FALLBACK_HOLDING_SUFFIX}"
+    terminal_punctuation = "。！？.!?"
+    separator = "" if disclosure.endswith(tuple(terminal_punctuation)) else "。"
+    return f"{disclosure}{separator}{_FALLBACK_HOLDING_SUFFIX.lstrip('。')}"
+
+
+def _holding_fallback_result(
+    disclosure: str, dedupe_key: str, reason: str
+) -> HoldingMessageResult:
+    """仅在固定回退也通过等待话术完整边界时返回文本。"""
+
+    text = _holding_fallback(disclosure)
+    if not _holding_text_is_safe(text, disclosure):
+        return HoldingMessageResult(error_code="holding_identity_invalid")
+    return HoldingMessageResult(
+        text=text,
+        dedupe_key=dedupe_key,
+        used_fallback=True,
+        fallback_reason=reason,
+    )
 
 
 def generate_holding_message(
@@ -576,7 +609,7 @@ def generate_holding_message(
     if not human_reason_codes:
         return HoldingMessageResult(error_code="input_invalid")
     disclosure = profile.identity.disclosure
-    if _FORBIDDEN_HOLDING.search(disclosure):
+    if not _holding_text_is_safe(_holding_fallback(disclosure), disclosure):
         return HoldingMessageResult(error_code="holding_identity_invalid")
     dedupe_key = f"hr-holding:{message_key}"
     prompt_path = Path(prompt_dir) / "holding_message" / "system.md" if prompt_dir else (
@@ -584,11 +617,8 @@ def generate_holding_message(
     )
     prompt = validate_prompt_file(prompt_path)
     if not prompt.valid:
-        return HoldingMessageResult(
-            text=_holding_fallback(disclosure),
-            dedupe_key=dedupe_key,
-            used_fallback=True,
-            fallback_reason=prompt.error_code or "llm_prompt_invalid",
+        return _holding_fallback_result(
+            disclosure, dedupe_key, prompt.error_code or "llm_prompt_invalid"
         )
     try:
         request = HoldingMessageRequest(
@@ -601,23 +631,13 @@ def generate_holding_message(
         return HoldingMessageResult(error_code="input_invalid")
     call = request_json(settings, prompt.text or "", request, transport=transport)
     if call.error_code:
-        return HoldingMessageResult(
-            text=_holding_fallback(disclosure),
-            dedupe_key=dedupe_key,
-            used_fallback=True,
-            fallback_reason=call.error_code,
-        )
+        return _holding_fallback_result(disclosure, dedupe_key, call.error_code)
     try:
         output = HoldingMessageOutput.model_validate(call.value)
     except ValidationError:
         output = None
     if output is None or not _holding_text_is_safe(output.text, disclosure):
-        return HoldingMessageResult(
-            text=_holding_fallback(disclosure),
-            dedupe_key=dedupe_key,
-            used_fallback=True,
-            fallback_reason="holding_schema_invalid",
-        )
+        return _holding_fallback_result(disclosure, dedupe_key, "holding_schema_invalid")
     return HoldingMessageResult(
         text=output.text,
         dedupe_key=dedupe_key,

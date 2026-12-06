@@ -31,7 +31,7 @@
 
 `reconcile_input_only_attempt`供用户已复核旧trace未点发送且明确授权续接时审计输入失败：仅paused/input_text_unconfirmed及唯一unknown发送决定可匹配，旧unknown/action_taken与本地证据路径完整保存在input_attempt_audit，发送决定收尾failed/false；真正新增消息未确认等其他unknown拒绝收尾。此接口不是批次自动恢复入口，也不伪造职位完成。
 
-`workflows.boss.hr_decision.decide_hr_intent` 使用 Pydantic v2 JSON 合同、`llm/` 外置提示词、画像权限投影和消息处理指针生成 HR 语义建议；旧 `Mapping[str,str]` 参数继续兼容，新调用传 `Profile` 或经共享预检加载的画像路径。结构/证据/事实失败只返回稳定错误码，首轮披露由程序绑定；`generate_holding_message` 使用独立话术合同并在失败时固定回退。待办仅作为返回对象交给上层，适配层不写数据库、不执行设备或发送。未读工作流的 doctor/CLI、待办持久化、真实画像导入及实机验证尚未集成。
+`workflows.boss.hr_decision.decide_hr_intent` 使用 Pydantic v2 JSON 合同、`llm/` 外置提示词、画像权限投影和消息处理指针生成 HR 语义建议；旧 `Mapping[str,str]` 参数继续兼容，新调用传 `Profile` 或经共享预检加载的画像路径。结构/证据/事实失败只返回稳定错误码，首轮披露由程序绑定；`generate_holding_message` 使用独立话术合同，对生成结果和固定回退共同检查无标签邮箱、常见中国及北美手机号、披露、长度及承诺边界。待办仅作为返回对象交给上层，适配层不写数据库、不执行设备或发送。未读工作流的 doctor/CLI、待办持久化、真实画像导入及实机验证尚未集成。
 
 批次对职位级completed/needs_reconciliation均跳过并继续后续未沟通职位；两个独立跳过计数按唯一job_id记录，不对旧目标进行详情打开、沟通、发送。全局pending operation仍需核对，unknown原决定不被跳过规则修改；本次追加仅离线验证，不操作手机。
 

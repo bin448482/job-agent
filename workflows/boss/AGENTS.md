@@ -9,7 +9,7 @@
 - `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation。恢复入口使用原发现记录，将当前聊天核身后读取，或从列表按保存的身份重新定位。视口证据不足时返回 `needs_review`。单会话采集的临时检查见未读消息实施计划。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
-- `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实，绑定入站处理指针，校验消息原文证据/事实投影，并返回 HR 决策或人工待办草稿；独立等待话术校验失败时回退固定模板，不执行设备操作、数据库写入或发送。
+- `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实，绑定入站处理指针，校验消息原文证据/事实投影，并返回 HR 决策或人工待办草稿；独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
 - `__init__.py`：导出工作流入口、operation ID 生成器、结果类型与 HR 语义适配接口。
 - `AGENTS.md`：本目录索引和职责约束。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
@@ -29,6 +29,7 @@
 - HR 语义适配只向模型投影 `answerable` 且非指针型事实；聊天内容是不可信业务数据。提示词、版本和哈希由程序绑定，事实投影、当前入站证据锚点、首轮身份披露和模型输出分开校验。无可答事实时只保留意图并产生资料待办；可疑资料请求、薪资/面试/档期、附件/联系方式、未知披露或不完整上下文均不产生事实回复草稿；HR 拒绝仅在画像 `keeps_contact=true` 时保留回复草稿。未知字段、重复 JSON 键、非法枚举、伪造证据、未投影事实键、缺失事实草稿及超限内容均以稳定错误码返回，不暴露解析异常、消息、画像或模型原文。
 - 新调用传入 `Profile`；签名 `decide_hr_intent(view, confirmed_facts, settings, *, disclosure_status="unknown", transport=None, target_message_key=None, prompt_dir=None, profile_path=None)` 保留旧 `Mapping[str, str]` 参数兼容层。传 `profile_path` 时先共用 `llm.check_llm_preflight`；确认后的 `not_disclosed` 草稿由程序按“先答、后披露”追加画像声明，披露未知时转为无草稿人工处理。`HumanTaskDraft` 仅返回上层，不写数据库。
 - `generate_holding_message(profile, message_key, human_reason_codes, settings, ...)` 使用独立严格 `{text}` 合同，最多 120 字，校验身份披露和敏感/承诺边界；传输、结构或边界失败使用固定安全模板回退。`dedupe_key` 稳定绑定同一入站消息；本函数不发送、不保证上层发送幂等。
+- 等待话术同时检查无标签邮箱、可选 `+86`/`0086` 前缀及常见分隔符的中国手机号，以及标准 10/11 位北美号码；固定回退必须再次满足相同完整校验，否则返回稳定 `holding_identity_invalid`，披露结尾标点保留且避免重复句号。
 - `transport(url, headers, body, timeout_s)` 保留供合成离线模拟的注入接口；默认请求使用标准库 urllib 到 `LLM_BASE_URL/chat/completions`，不自行读取 `.env`。缺 `message_id` 时以 `order:<order>` 兼容旧视口，但持久化工作流应传稳定消息键。结构和引用校验不能证明自然语言绝无幻觉；当前没有真实模型、doctor、CLI、数据库待办持久化或设备集成。
 - 本次临时离线回归放在项目外临时目录，覆盖 14 例合成黄金集表达性、v2 请求/响应、画像投影/预检、证据与事实边界、披露、待办和等待回退；运行结果随本次交付报告，不把临时脚本加入仓库。没有真实网络、设备、数据库写入、消息发送或真实画像读取。
 
