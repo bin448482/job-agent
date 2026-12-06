@@ -137,28 +137,6 @@ def _identity(ref: ConversationRef) -> tuple[str, ...] | None:
     return None
 
 
-def _matching_pending_discovery(
-    ref: ConversationRef, pending_discoveries: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    """Match a verified unread row to its existing pending record without opening other rows."""
-
-    identity = _identity(ref)
-    if identity is None or ref.identity_ambiguous:
-        return None
-    matches: list[dict[str, Any]] = []
-    for pending in pending_discoveries:
-        if pending.get("action_result") != "pending":
-            continue
-        try:
-            observation = json.loads(pending["decision_value"]).get("observation", {})
-            stored_ref = ConversationRef(**observation["ref"])
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-            continue
-        if not stored_ref.identity_ambiguous and _identity(stored_ref) == identity:
-            matches.append(pending)
-    return matches[0] if len(matches) == 1 else None
-
-
 def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> ConversationView:
     """恢复采集契约为 LLM 可读视口，并把消息证据键绑定到对应行。"""
 
@@ -537,21 +515,18 @@ def run_unread_message_batch(
     decision_adapter: DecisionAdapter | None = None,
     holding_adapter: HoldingAdapter | None = None,
     max_conversations: int | None = None,
-    capture_only: bool = False,
 ) -> dict[str, Any]:
-    """扫描未读 HR，可选地只采集受限会话且跳过所有语义处理。"""
+    """扫描未读 HR，先持久化完整采集，再基于该上下文执行语义决策。"""
 
     if type(authorize_replies) is not bool:
         raise RecordError("reply_authorization_invalid")
-    if type(capture_only) is not bool:
-        raise RecordError("capture_mode_invalid")
     if max_conversations is not None and (
         type(max_conversations) is not int or max_conversations <= 0
     ):
         raise RecordError("max_conversations_invalid")
-    if not capture_only and profile is None:
+    if profile is None:
         raise RecordError("profile_required")
-    if not capture_only and (decision_adapter is None or holding_adapter is None):
+    if decision_adapter is None or holding_adapter is None:
         from .hr_decision import decide_hr_intent, generate_holding_message
 
         decision_adapter = decision_adapter or decide_hr_intent
@@ -589,12 +564,10 @@ def run_unread_message_batch(
             ctx, result_status, result_reason, counts, result_page, result_scope,
             result_recovery,
         )
-        if capture_only or max_conversations is not None:
-            payload["execution_mode"] = "capture_only" if capture_only else "decision"
+        if max_conversations is not None:
+            payload["execution_mode"] = "decision"
             payload["conversation_limit"] = max_conversations
             payload["capture_count"] = capture_count
-            if capture_only:
-                payload["intent_judgment"] = "not_performed"
         return payload
 
     original_filter_active: bool | None = None
@@ -622,7 +595,7 @@ def run_unread_message_batch(
         original_filter_active = page.filter_active
 
         handled: set[tuple[str, ...]] = set()
-        for pending in (() if capture_only else pending_discoveries):
+        for pending in pending_discoveries:
             if max_conversations is not None and conversation_attempts >= max_conversations:
                 status, reason = "partial", "conversation_limit_reached"
                 break
@@ -725,39 +698,6 @@ def run_unread_message_batch(
                     raise _UnreadWorkflowPause("conversation_identity_ambiguous", PageKind.MESSAGES)
                 assert identity is not None
                 conversation_attempts += 1
-                if capture_only:
-                    pending_match = _matching_pending_discovery(candidate.ref, pending_discoveries)
-                    if pending_match is None:
-                        capture_owner = ctx
-                        capture = capture_unread(ctx, actions, candidate, defer_completion=True)
-                        discovery_id = int(capture["decision_id"])
-                    else:
-                        capture_owner = replace(ctx, operation_id=pending_match["operation_id"])
-                        discovery_id = int(pending_match["decision_id"])
-                        capture = resume_unread(
-                            capture_owner, actions, discovery_id, defer_completion=True,
-                        )
-                    capture_count += 1
-                    counts["discovered"] += int(pending_match is None)
-                    counts["opened"] += 1
-                    counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
-                    capture_result = capture.get("result")
-                    if capture_result not in {"performed", "already_answered", "needs_review"}:
-                        raise _UnreadWorkflowPause("capture_result_unconfirmed", PageKind.CHAT)
-                    records.finish_unread_discovery(
-                        capture_owner, discovery_id, capture_result, capture=capture,
-                        evidence_message_key=(capture.get("inbound_keys") or [None])[-1],
-                    )
-                    if capture_result == "needs_review":
-                        raise _UnreadWorkflowPause("capture_needs_review", PageKind.CHAT)
-                    handled.add(identity)
-                    page = actions.return_to("messages", timeout_s=_timeout(ctx))
-                    if page.kind != PageKind.MESSAGES:
-                        raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)
-                    if max_conversations is not None and conversation_attempts >= max_conversations:
-                        raise _UnreadConversationLimit(page.kind)
-                    page = _read_message_list(ctx, actions, recovery)
-                    continue
                 capture = capture_unread(ctx, actions, candidate, defer_completion=True)
                 capture_count += 1
                 counts["discovered"] += 1

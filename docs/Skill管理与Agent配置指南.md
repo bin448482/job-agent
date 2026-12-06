@@ -29,7 +29,6 @@ job-agent 使用统一的 skill 管理：`skills/` 是唯一源目录，`.claude
 │       └── job-agent-quick-reference/
 │           └── SKILL.md
 │
-├── opencode.jsonc                       ← 项目 references 配置
 ├── scripts/
 │   └── sync_skills.py                   ← 同步脚本
 │
