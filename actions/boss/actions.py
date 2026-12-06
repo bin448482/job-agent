@@ -388,8 +388,8 @@ class BossActions:
     ) -> DialogAcknowledgmentResult:
         """按新鲜 UI 中唯一的“知道了”候选确认一次弹窗并重读页面。"""
 
-        if not isinstance(candidate_id, str) or not candidate_id.strip():
-            raise ValueError("candidate_id must be a non-empty string")
+        if not recovery.is_valid_candidate_id(candidate_id):
+            raise ValueError("candidate_id must match the UiCandidateId contract")
         return self._run_action(
             "acknowledge_dialog",
             timeout_s,

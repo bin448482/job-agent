@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -213,6 +214,23 @@ def _dialog_xml(
         '<node text="温馨提示"/>'
         + buttons
         + "</node></hierarchy>"
+    )
+
+
+def _chat_with_fraud_dialog_xml() -> str:
+    """构造聊天 Activity 上覆盖求职防骗弹窗，并保留底层同名按钮。"""
+
+    return (
+        '<hierarchy>'
+        '<node resource-id="com.hpbr.bosszhipin:id/chat_root">'
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="示例消息"/>'
+        '<node text="知道了" clickable="true" bounds="[10,10][210,110]"/>'
+        '</node>'
+        '<node resource-id="com.hpbr.bosszhipin:id/dialog_root">'
+        '<node text="求职防骗提醒"/>'
+        '<node text="知道了" clickable="true" bounds="[700,1300][900,1400]"/>'
+        '</node>'
+        '</hierarchy>'
     )
 
 
@@ -780,6 +798,14 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         ids = [candidate.candidate_id for candidate in evidence.candidates]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(ids, [candidate.candidate_id for candidate in repeated.candidates])
+        self.assertTrue(
+            all(
+                len(candidate.candidate_id) <= 32
+                and re.fullmatch(r"[a-z][a-z0-9_]*", candidate.candidate_id)
+                for candidate in evidence.candidates
+            )
+        )
+        self.assertFalse(any(candidate.ambiguous for candidate in evidence.candidates))
         self.assertTrue(all(candidate.bounds[0] < candidate.bounds[2] for candidate in evidence.candidates))
         acknowledge = [
             candidate for candidate in evidence.candidates if candidate.label == "知道了"
@@ -913,6 +939,127 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertTrue(raised.exception.effect_may_have_occurred)
         self.assertEqual(raised.exception.device_operation_id, "device-op-42")
         self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+
+    def test_acknowledge_dialog_rejects_shared_identity_and_bounds_before_tap(self) -> None:
+        """同资源同边界的重叠节点标记为歧义，确认时点击次数为零。"""
+
+        xml = (
+            '<hierarchy><node resource-id="com.hpbr.bosszhipin:id/dialog_root">'
+            '<node text="温馨提示"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/dialog_confirm" text="知道了" '
+            'clickable="true" bounds="[700,1300][900,1400]"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/dialog_confirm" text="继续" '
+            'clickable="true" bounds="[700,1300][900,1400]"/>'
+            '</node></hierarchy>'
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir, [("com.hpbr.bosszhipin", ".MainActivity", xml)]
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            overlapping = [item for item in evidence.candidates if item.ambiguous]
+            self.assertEqual(len(overlapping), 1)
+            self.assertIsNone(overlapping[0].label)
+            with self.assertRaises(BossActionError) as raised:
+                actions.acknowledge_dialog(
+                    overlapping[0].candidate_id, timeout_s=2.0
+                )
+
+        self.assertEqual(raised.exception.reason, "candidate_ambiguous")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+    def test_acknowledge_dialog_uses_fraud_dialog_button_not_underlying_chat_button(self) -> None:
+        """聊天 Activity 上的防骗弹窗被识别，且只点击弹窗内同名确认按钮。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    (
+                        "com.hpbr.bosszhipin",
+                        ".chat.single.activity.ChatRoomActivity",
+                        _chat_with_fraud_dialog_xml(),
+                    ),
+                    (
+                        "com.hpbr.bosszhipin",
+                        ".chat.single.activity.ChatRoomActivity",
+                        _chat_xml(),
+                    ),
+                ],
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            self.assertEqual(evidence.page.kind, PageKind.DIALOG)
+            dialog_button = next(
+                item for item in evidence.candidates
+                if item.bounds == (700, 1300, 900, 1400)
+            )
+            chat_button = next(
+                item for item in evidence.candidates
+                if item.bounds == (10, 10, 210, 110)
+            )
+            self.assertEqual(dialog_button.label, "知道了")
+            self.assertEqual(chat_button.label, "知道了")
+            result = actions.acknowledge_dialog(
+                dialog_button.candidate_id, timeout_s=5.0
+            )
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(result.page.kind, PageKind.CHAT)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][1:3], (800, 1350))
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    (
+                        "com.hpbr.bosszhipin",
+                        ".chat.single.activity.ChatRoomActivity",
+                        _chat_with_fraud_dialog_xml(),
+                    )
+                ],
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            chat_button = next(
+                item for item in evidence.candidates
+                if item.bounds == (10, 10, 210, 110)
+            )
+            with self.assertRaises(BossActionError) as raised:
+                actions.acknowledge_dialog(
+                    chat_button.candidate_id, timeout_s=2.0
+                )
+
+        self.assertEqual(raised.exception.reason, "candidate_stale")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+    def test_acknowledge_dialog_rejects_non_contract_candidate_id_before_trace(self) -> None:
+        """不符合 UiCandidateId 的外部文本在写 trace 前拒绝，不触发设备动作。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
+            )
+            actions = BossActions(device)
+            for bad in (
+                "",
+                "cand id",
+                "Cand_123",
+                "cand-123",
+                "cand_" + "a" * 40,
+                "中文候选",
+                123,
+                None,
+            ):
+                with self.subTest(candidate_id=bad), self.assertRaises(ValueError):
+                    actions.acknowledge_dialog(bad, timeout_s=2.0)
+            log_text = Path(trace.log_path).read_text(encoding="utf-8")
+
+        self.assertEqual(device.calls, [])
+        self.assertEqual(log_text, "")
 
 
 if __name__ == "__main__":

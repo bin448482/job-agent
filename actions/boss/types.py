@@ -55,6 +55,7 @@ class ClickableCandidate:
     bounds: tuple[int, int, int, int]
     resource_id: str | None = None
     class_name: str | None = None
+    ambiguous: bool = False
 
 
 @dataclass(frozen=True)

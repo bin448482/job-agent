@@ -100,7 +100,7 @@ flowchart TD
 | `ListPage[T]` | items、当前视口标识、顶部/底部证据、是否变化；未遍历不声称全量，无变化也不等同到尾 |
 | `ConversationView` | ref、messages、读取范围、最新尾部是否可见、缺失/截断说明、用于回复的上下文引用 |
 | `ActionResult` | status=performed/not_performed/unknown、实际效果、原因与证据引用、是否留下输入草稿或中间弹窗 |
-| `ClickableCandidate` | 一次 UI 采集内可见、启用、`clickable=true` 且有有效边界的候选；`candidate_id` 只由当前 XML 身份（资源 ID，缺失时类名）与边界确定性派生，不透明、同次采集唯一、同节点重读可复现；label 仅在子树只有一个可见文本时给出 |
+| `ClickableCandidate` | 一次 UI 采集内可见、启用、`clickable=true` 且有有效边界的候选；`candidate_id` 只由当前 XML 身份（资源 ID，缺失时类名）与边界确定性派生，不透明、同次采集唯一、同节点重读可复现，并须满足 `UiCandidateId`（1–32、`^[a-z][a-z0-9_]*$`）；label 仅在子树只有一个可见文本时给出，同身份同边界重叠节点合并为 `ambiguous=True` 且不猜标签 |
 | `RecoveryEvidence` | 一次动作内配对的新鲜 `PageState`、原始 XML、PNG 截图字节与有限 `ClickableCandidate` 元组；XML/图片只随结果返回，不写入 trace |
 | `DialogAcknowledgmentResult` | 按候选 ID 确认“知道了/我知道了”弹窗后重读到的实际 `PageState` 及所用候选 ID |
 
@@ -353,27 +353,29 @@ B2识别BOSS EditText中完整已校准占位提示为空输入，显式hint也�
 
 **功能**：
 - `capture_recovery_evidence(*, timeout_s)`：在一次业务动作内读取当前前台与页面、原始 UI XML、PNG 截图，并仅从该 XML 提取可见、启用、`clickable=true` 且边界有效的候选。
-- `acknowledge_dialog(candidate_id, *, timeout_s)`：只接受一个候选 ID，重新读取当前 UI，要求页面为 `PageKind.DIALOG`，重算候选后仅对唯一“知道了/我知道了”目标点击一次，并重读页面。
+- `acknowledge_dialog(candidate_id, *, timeout_s)`：只接受一个候选 ID，重新读取当前 UI，要求页面为 `PageKind.DIALOG`，仅在弹窗子树内重算候选，排除聊天 Activity 底层同名按钮后，对唯一“知道了/我知道了”目标点击一次，并重读页面。
 
 **允许**：
 - 候选只来自当前 XML 的 `text`/`content-desc`/`content_description`、`resource-id`、`class`、`clickable`、`enabled`、`visible-to-user` 和 `bounds`；截图与 XML 在同一动作内配对返回。
-- 弹窗确认仅限可见标签恰为“知道了”或“我知道了”、且在新鲜 UI 中确认候选总数为 1 的单个目标。
+- 弹窗确认仅限可见标签恰为“知道了”或“我知道了”、且在弹窗子树内确认候选总数为 1 的单个目标；候选按“XML 身份 + bounds”分组，同组多个可点击节点合并为一个 `ambiguous=True` 候选。
+- 候选 ID 与已合并 `UiCandidateId` 合同对齐（1–32 字符、`^[a-z][a-z0-9_]*$`）；不符合该合同的外部文本在写 trace 前直接拒绝，不进入日志参数。
 - 点击前重读并重新计算候选，不复用旧边界；点击后重读页面，结果未知时保留 `effect_may_have_occurred=True`。
 
 **禁止**：
 - 不接受调用方直接给坐标、文本、按键或 shell 命令；不提供任意点击、输入、发送、删除或宽泛导航恢复。
-- 不在非 `PageKind.DIALOG` 页面点击；不对标签含糊、多目标、陈旧或无法从当前 XML 重现的候选点击。
+- 不在非 `PageKind.DIALOG` 页面点击；不对标签含糊、多目标、陈旧、`ambiguous=True` 或无法从当前 XML 重现的候选点击。
+- 不点击聊天 Activity 底层与弹窗确认按钮同名的控件；确认目标必须位于最外层弹窗子树内。
 - 不缓存或复用旧 XML/截图/候选作为下一次动作依据，不把 XML 或图片字节写入 trace。
 - 不因弹窗确认成功就宣称未读工作流完成、HR 已回复或消息已读。
 
 **已知限制**：
-- 候选 ID 由“当前 XML 身份 + 边界”派生：控件身份或位置变化后旧 ID 即失效并返回 `candidate_stale`；同一身份与边界的重叠节点按首次出现去重。
+- 候选 ID 由“当前 XML 身份 + 边界”派生：控件身份或位置变化后旧 ID 即失效并返回 `candidate_stale`；同身份同边界的多个节点合并为一个 `ambiguous=True` 候选，确认动作返回 `candidate_ambiguous` 且点击 0 次。
 - 候选 label 只在可点击节点子树恰好一个可见文本时生成；容器同时含标题和按钮文本时保持无标签，按 `candidate_unsupported` 拒绝，避免猜测按钮位置。
-- 弹窗文案、按钮是否可点击、页面识别资源与截图解码尚未在真实手机版本校准；当前只以合成 XML/设备用例验证。
+- 弹窗容器按资源 ID 或类名包含 `dialog` 识别；若真实防骗弹窗未暴露该特征，会保持非弹窗页面并拒绝确认。弹窗文案、按钮是否可点击、页面识别资源与截图解码尚未在真实手机版本校准，当前只以合成 XML/设备用例验证。
 - 点击后页面若无法重读，只能报告 unknown 和可能副作用，不自动重放；是否已被用户手动关闭也需现场证据判断。
 
 **验证方式**：
-- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、以及点击后读取失败的 unknown 与设备操作关联。
+- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一并符合 `UiCandidateId`、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、同身份同边界重叠候选点击 0 次、聊天 Activity 上方防骗弹窗识别且只点击弹窗内按钮（底层同名按钮返回 stale 且 0 次点击）、非合同候选 ID 在写 trace 前拒绝，以及点击后读取失败的 unknown 与设备操作关联。
 - 实机（待执行，需用户确认且手机空闲）：先只读截取真实弹窗 XML/截图，核对候选与标签；再验证唯一“知道了”目标的单次点击、弹窗消失/页面重读、旧候选失效和读取失败时现场保留。实机未通过前不宣称该动作或恢复设计通过。
 
 **facade 签名**：
@@ -396,6 +398,7 @@ class ClickableCandidate:
     bounds: tuple[int, int, int, int]
     resource_id: str | None = None
     class_name: str | None = None
+    ambiguous: bool = False
 
 @dataclass(frozen=True)
 class RecoveryEvidence:
@@ -410,4 +413,4 @@ class DialogAcknowledgmentResult:
     page: PageState
 ```
 
-错误原因至少包括：`unsupported_page`（当前无法作为 BOSS 证据采集）、`not_dialog_page`、`candidate_stale`、`candidate_ambiguous`、`candidate_unsupported`，以及点击后读取失败时设备层原因加可能副作用。以上均为离线合同，不构成本轮手机执行授权。
+错误原因至少包括：`unsupported_page`（当前无法作为 BOSS 证据采集）、`not_dialog_page`、`candidate_stale`、`candidate_ambiguous`、`candidate_unsupported`，以及点击后读取失败时设备层原因加可能副作用；不符合 `UiCandidateId` 的候选 ID 在 facade 写 trace 前直接抛 `ValueError`。以上均为离线合同，不构成本轮手机执行授权。
