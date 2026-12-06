@@ -29,13 +29,21 @@ python evals/promptfoo/run_formal.py --rounds 3 --project-root <project-root> --
 python evals/promptfoo/validate_offline.py
 ```
 
-计划的独立本地诊断 runner 是非门槛路径，只读取用户预先准备的本地 JSON 案例集，不访问 SQLite 或设备；默认输入为 `data/evals/reference-qa/cases.json`。须显式启用并可先只生成配置：
+独立本地诊断 runner 是非门槛路径，不访问设备。经用户授权后，可先用本机导出器读取固定参考库的 SQLite `mode=ro` 连接及 `data/hr-work/*decision*.json`，生成 `data/evals/reference-qa/cases.json`：
+
+```powershell
+python evals/promptfoo/export_reference_qa.py --include-real --project-root .
+```
+
+导出器只接受唯一消息键映射；每个案例保留 `message_key`、`conversation_key` 与决策文件摘要哈希供本机追溯。决策文件若缺会话键，仅当消息键在来源库唯一时才映射到会话并形成双键；无法唯一映射、重复或未知状态只计数，不编造案例。历史表未能证明完整读取范围时，案例明确标记为不完整。画像事实不导入。`draft`、计划发送、`pending`、`discarded`、带正文的执行证据、缺正文的执行结果和证据不足分别计数；`sent`/`reply` 没有明确出站消息键和正文时不推断已发送文本，也不按最后一条出站消息配对。导出 JSON 和诊断配置均只写入被忽略的本机 `data/evals/reference-qa/`，不得提交或上传。
+
+须显式启用诊断入口；`--dry-run` 只生成 Promptfoo 配置，不调用模型：
 
 ```powershell
 python evals/promptfoo/diagnose_local.py --include-real --input data/evals/reference-qa/cases.json --dry-run
 python evals/promptfoo/diagnose_local.py --include-real --input data/evals/reference-qa/cases.json
 ```
 
-诊断结果保存在 `data/evals/reference-qa/diagnostic-<UTC 时间>/`，仅本机使用，可能含输入和模型原始输出；不作为合成门槛，不得提交或上传。当前计划没有定义从参考数据库与 `hr-work` 导出该输入 JSON 的 schema 或步骤，因此本 runner 不实现该导出器；本轮只用合成黄金 fixture 验证其配置生成和显式开关。
+诊断结果保存在 `data/evals/reference-qa/diagnostic-<UTC 时间>/`，仅本机使用；配置包含真实输入，非 dry-run 结果还可能包含模型原始输出，不得提交或上传。真实语料只作本地探索，不进入黄金集、评分门槛或正式评估；合成门槛仍固定使用 `tests/testdata/hr_reply_golden.json` 的 14 例。
 
 此前三轮失败证据保存在主树忽略的 `data/evals/`。生产合同修复汇总前不要重跑三轮，以免产生无效模型调用；需要复跑时使用上述命令，它会创建新目录而不覆盖历史记录。

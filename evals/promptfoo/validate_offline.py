@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +36,7 @@ from run_formal import (  # noqa: E402
     _write_config,
     _run_round,
 )
+from export_reference_qa import ExportError, extract_reference_cases  # noqa: E402
 
 
 def _require(condition: bool, message: str) -> None:
@@ -441,6 +443,155 @@ def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scrat
         raise AssertionError("invalid_diagnostic_fixture_accepted")
 
 
+def _verify_reference_exporter(scratch: Path) -> None:
+    """用纯合成 SQLite 与决策 JSON 验证配对、证据分类及失败脱敏。"""
+
+    database = scratch / "synthetic-reference.sqlite3"
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute(
+            "CREATE TABLE hr_messages (message_key TEXT, conversation_key TEXT, "
+            "direction TEXT, type TEXT, text TEXT, observed_at TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO hr_messages VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("m-in-1", "c-1", "inbound", "text", "Synthetic inbound one", "2026-01-01T00:00:01Z"),
+                ("m-out-1", "c-1", "outbound", "text", "Synthetic sent reply", "2026-01-01T00:00:02Z"),
+                ("m-in-after", "c-1", "inbound", "text", "Synthetic later inbound", "2026-01-01T00:00:03Z"),
+                ("m-in-2", "c-2", "inbound", "text", "Synthetic inbound two", "2026-01-01T00:00:03Z"),
+                ("m-in-3", "c-3", "inbound", "text", "Synthetic inbound three", "2026-01-01T00:00:04Z"),
+                ("m-in-4", "c-4", "inbound", "text", "Synthetic inbound four", "2026-01-01T00:00:05Z"),
+                ("m-in-5", "c-5", "inbound", "text", "Synthetic inbound five", "2026-01-01T00:00:06Z"),
+                ("m-in-6", "c-6", "inbound", "text", "Synthetic inbound six", "2026-01-01T00:00:07Z"),
+                ("m-out-6", "c-6", "outbound", "text", "Synthetic unlinked outbound", "2026-01-01T00:00:08Z"),
+                ("m-dup", "c-7", "inbound", "text", "Synthetic duplicate key one", "2026-01-01T00:00:09Z"),
+                ("m-dup", "c-8", "inbound", "text", "Synthetic duplicate key two", "2026-01-01T00:00:10Z"),
+            ],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    decisions = scratch / "synthetic-decisions"
+    decisions.mkdir()
+    documents = {
+        "01-decision.json": {"conversation_key": "c-1", "message_key": "m-in-1", "response_mode": "draft"},
+        "02-decision.json": {
+            "conversation_key": "c-1", "message_key": "m-in-1",
+            "execution_status": "sent", "sent_message_key": "m-out-1",
+        },
+        "03-decision.json": {"conversation_key": "c-2", "message_key": "m-in-2", "status": "pending"},
+        "04-decision.json": {"conversation_key": "c-3", "message_key": "m-in-3", "decision_status": "discarded"},
+        "05-decision.json": {"conversation_key": "c-4", "message_key": "m-in-4", "send_status": "sent"},
+        "06-decision.json": {"conversation_key": "c-2", "message_key": "m-in-1", "execution_status": "sent"},
+        "07-decision.json": {"message_key": "m-in-5", "planned_send": True},
+        "08-decision.json": {"conversation_key": "c-6", "message_key": "m-in-6", "send_status": "sent"},
+        "09-decision.json": {"message_key": "m-dup", "intent": "uncertain"},
+        "ignored.json": {"conversation_key": "c-2", "message_key": "m-in-2", "status": "sent"},
+    }
+    for name, payload in documents.items():
+        (decisions / name).write_text(json.dumps(payload), encoding="utf-8")
+
+    before = database.read_bytes()
+    exported, counts = extract_reference_cases(database, decisions)
+    _require(counts["decision_files"] == 9, "reference_decision_filename_filter_failed")
+    _require(counts["paired_cases"] == 6 and counts["unmatched_pairs"] == 1,
+             "reference_exact_pairing_failed")
+    _require(counts["conversation_mismatches"] == 1 and counts["duplicate_cases"] == 1,
+             "reference_pair_conflict_or_dedup_failed")
+    _require(counts["resolved_by_unique_message_key"] == 1,
+             "reference_unique_message_key_resolution_failed")
+    _require(counts["ambiguous_message_keys"] == 1,
+             "reference_message_key_ambiguity_not_preserved")
+    _require(counts["draft"] == 1 and counts["planned_send"] == 1 and counts["pending"] == 1
+             and counts["discarded"] == 1,
+             "reference_decision_state_categories_failed")
+    _require(counts["executed_with_body"] == 1 and counts["execution_body_missing"] == 3
+             and counts["evidence_insufficient"] == 1,
+             "reference_execution_evidence_classification_failed")
+    _require(database.read_bytes() == before, "reference_database_was_modified")
+
+    by_conversation = {
+        case["provenance"]["conversation_key"]: case for case in exported
+    }
+    _require(by_conversation["c-1"]["provenance"]["decision_evidence_categories"] == [
+        "draft", "executed_with_body",
+    ], "reference_evidence_provenance_failed")
+    _require(len(by_conversation["c-1"]["messages"]) == 1
+             and case_input(by_conversation["c-1"])["target_message_key"] == "m-in-1",
+             "reference_case_includes_messages_after_target")
+    _require(by_conversation["c-4"]["provenance"]["decision_evidence_categories"] == [
+        "execution_body_missing",
+    ], "reference_missing_body_inferred_sent_text")
+    _require(by_conversation["c-6"]["provenance"]["decision_evidence_categories"] == [
+        "execution_body_missing",
+    ], "reference_unlinked_outbound_was_guessed")
+    cases_path = scratch / "synthetic-export.json"
+    cases_path.write_text(json.dumps({"cases": exported}), encoding="utf-8")
+    _require(len(load_diagnostic_cases(cases_path)) == 6,
+             "reference_export_diagnostic_contract_failed")
+
+    invalid_decisions = scratch / "synthetic-invalid-decisions"
+    invalid_decisions.mkdir()
+    sentinel = "SYNTHETIC_FAILURE_SENTINEL"
+    (invalid_decisions / "bad-decision.json").write_text(
+        '{"sample":"' + sentinel + '",', encoding="utf-8"
+    )
+    try:
+        extract_reference_cases(database, invalid_decisions)
+    except ExportError as error:
+        _require(error.code == "SOURCE_DECISION_READ_FAILED", "reference_error_code_unstable")
+        _require(sentinel not in str(error), "reference_error_echoed_input")
+    else:
+        raise AssertionError("invalid_reference_decision_accepted")
+
+    invalid_cases = scratch / "synthetic-invalid-cases.json"
+    invalid_cases.write_text('{"cases":[{"case_id":"' + sentinel + '",', encoding="utf-8")
+    captured = io.StringIO()
+    with contextlib.redirect_stderr(captured):
+        try:
+            diagnostic_main([
+                "--include-real", "--project-root", str(discover_project_root()),
+                "--env-file", str(scratch / "nonexistent-synthetic.env"),
+                "--input", str(invalid_cases), "--output-root", str(scratch / "invalid-diagnostic"),
+                "--dry-run",
+            ])
+        except SystemExit as error:
+            _require(str(error) == "diagnostic_input_invalid", "diagnostic_failure_code_unstable")
+            _require(sentinel not in str(error) + captured.getvalue(),
+                     "diagnostic_failure_echoed_input")
+        else:
+            raise AssertionError("invalid_diagnostic_json_accepted")
+
+    implicit_database = scratch / "synthetic-hr-only.sqlite3"
+    implicit_connection = sqlite3.connect(implicit_database)
+    try:
+        implicit_connection.execute(
+            "CREATE TABLE hr_messages (message_key TEXT, conversation_key TEXT, "
+            "message_text TEXT, observed_at TEXT)"
+        )
+        implicit_connection.execute(
+            "INSERT INTO hr_messages VALUES (?, ?, ?, ?)",
+            ("m-hr-only", "c-hr-only", "Synthetic HR-only inbound", "2026-01-02T00:00:00Z"),
+        )
+        implicit_connection.commit()
+    finally:
+        implicit_connection.close()
+    implicit_decisions = scratch / "synthetic-hr-only-decisions"
+    implicit_decisions.mkdir()
+    (implicit_decisions / "decision.json").write_text(
+        json.dumps({"message_key": "m-hr-only", "response_mode": "draft"}), encoding="utf-8"
+    )
+    implicit_cases, implicit_counts = extract_reference_cases(implicit_database, implicit_decisions)
+    _require(implicit_counts["resolved_by_unique_message_key"] == 1
+             and implicit_counts["paired_cases"] == 1,
+             "reference_hr_table_unique_key_resolution_failed")
+    _require(implicit_cases[0]["messages"][0]["direction"] == "inbound"
+             and implicit_cases[0]["messages"][0]["type"] == "text",
+             "reference_hr_table_contract_projection_failed")
+
+
 def main() -> int:
     """运行全部纯合成离线正反例，不请求模型或读取本机 `.env`。"""
 
@@ -459,6 +610,7 @@ def main() -> int:
         _verify_config_resolution(root, scratch)
         _verify_production_projection(root, cases)
         _verify_runner_and_diagnostic(root, cases, scratch)
+        _verify_reference_exporter(scratch)
     print("PASS: synthetic-only projection, runner, rubric denominator, diagnostic gate, and grader config")
     return 0
 
