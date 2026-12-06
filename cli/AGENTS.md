@@ -22,9 +22,9 @@
 
 ### doctor（诊断工具）
 ```
-python -m cli doctor [status|adb|database|workflow] [--format text|json]
+python -m cli doctor [status|adb|database|workflow|check|fix] [--format text|json] [--workflow unread-messages] [--probe-llm]
 ```
-调用 `doctor` 模块的诊断函数，输出诊断报告。ADB 路径与默认超时读取 `.env`（`ADB_PATH`、`DEFAULT_TIMEOUT_S`）。
+调用 `doctor` 模块的诊断函数，输出诊断报告。`check` 默认包含未读 HR 共享预检和 Node/promptfoo 可选状态；`--workflow unread-messages` 显示目标工作流；`fix --workflow unread-messages` 只初始化缺失的工作流模板和目录。check/fix 以当前工作目录为项目根读取 `.env`，不会依赖主仓库配置。ADB 命令、绝对路径或项目根相对路径读取 `.env` 的 `ADB_PATH`；默认 IME 按 `ADB_KEYBOARD_PACKAGE` 检查唯一注册组件，不要求改变设备默认输入法。`doctor check --probe-llm` 才发送一次不含画像事实的合成连通性探针，默认零请求。
 
 ### query（数据查询）
 ```

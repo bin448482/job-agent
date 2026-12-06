@@ -7,10 +7,11 @@ import json
 import platform
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TextIO
 
-from config import load_settings
+from config import ConfigError, Settings, load_settings
 from doctor import (
     CheckResult,
     DoctorSettings,
@@ -41,6 +42,7 @@ def _report(
     exit_code: int,
     *,
     steps: Sequence[dict[str, object]] = (),
+    workflow: str | None = None,
     project_root: Path,
 ) -> dict[str, object]:
     """创建文本和 JSON 共用的 doctor 结果对象。"""
@@ -55,7 +57,29 @@ def _report(
     }
     if steps:
         report["steps"] = list(steps)
+    if workflow:
+        report["workflow"] = workflow
     return report
+
+
+def _environment_settings(project_root: Path) -> DoctorSettings:
+    """Load doctor configuration from the selected project root while retaining parse failures for reporting."""
+    try:
+        settings = load_settings(project_root / ".env")
+        settings_error = None
+    except (ConfigError, OSError, UnicodeError) as error:
+        settings = Settings()
+        settings_error = str(error) if isinstance(error, ConfigError) else type(error).__name__
+    return DoctorSettings(
+        project_root=project_root,
+        adb_path=settings.adb_path,
+        database_path=Path(settings.db_path),
+        trace_directory=Path(settings.trace_log_dir),
+        app_package=settings.boss_package,
+        ime_package=settings.adb_keyboard_package,
+        llm_settings=settings,
+        settings_error=settings_error,
+    )
 
 
 def _write_text(report: dict[str, object], output: TextIO) -> None:
@@ -78,15 +102,24 @@ def run_doctor(
     *,
     json_output: bool = False,
     settings: DoctorSettings | None = None,
+    workflow: str | None = None,
+    probe_llm: bool = False,
     output: TextIO | None = None,
 ) -> int:
     """执行 doctor check 或 fix，并将结果写入指定输出流。"""
     if command not in {"check", "fix"}:
         raise ValueError(f"unsupported doctor command: {command}")
     stream = output or sys.stdout
-    options = settings or DoctorSettings(project_root=Path.cwd().resolve())
+    if workflow not in {None, "unread-messages"}:
+        raise ValueError(f"unsupported doctor workflow: {workflow}")
+    root = Path.cwd().resolve()
+    options = settings or _environment_settings(root)
+    if probe_llm:
+        if command != "check":
+            raise ValueError("--probe-llm is supported with doctor check only")
+        options = replace(options, probe_llm=True)
     if command == "fix":
-        fix_report = run_fixes(options)
+        fix_report = run_fixes(options, workflow=workflow)
         checks = fix_report.checks
         exit_code = fix_report.exit_code
         report = _report(
@@ -94,6 +127,7 @@ def run_doctor(
             checks,
             exit_code,
             steps=[step.to_dict() for step in fix_report.steps],
+            workflow=workflow,
             project_root=Path(options.project_root or Path.cwd()).resolve(),
         )
     else:
@@ -103,6 +137,7 @@ def run_doctor(
             "doctor check",
             checks,
             exit_code,
+            workflow=workflow,
             project_root=Path(options.project_root or Path.cwd()).resolve(),
         )
     if json_output:

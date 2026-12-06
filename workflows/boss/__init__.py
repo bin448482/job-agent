@@ -1,18 +1,25 @@
-"""导出 BOSS 职位批次和 HR 语义建议入口及结果类型。"""
+"""按需导出 BOSS 工作流接口，隔离职位批次与 HR 语义依赖。"""
 
-from .hr_decision import (
-    Evidence,
-    HoldingMessageResult,
-    HrDecision,
-    HrDecisionResult,
-    HumanTaskDraft,
-    decide_hr_intent,
-    generate_holding_message,
-)
-from .new_jobs import NewJobBatchResult, new_operation_id, run_new_job_batch
+from importlib import import_module
 
 __all__ = [
     "Evidence", "HoldingMessageResult", "HrDecision", "HrDecisionResult",
     "HumanTaskDraft", "NewJobBatchResult", "decide_hr_intent",
     "generate_holding_message", "new_operation_id", "run_new_job_batch",
 ]
+
+_HR_EXPORTS = {
+    "Evidence", "HoldingMessageResult", "HrDecision", "HrDecisionResult",
+    "HumanTaskDraft", "decide_hr_intent", "generate_holding_message",
+}
+
+
+def __getattr__(name: str):
+    """Load HR semantic or new-jobs interfaces only when one is requested."""
+    if name in _HR_EXPORTS:
+        module_name = ".hr_decision"
+    elif name in {"NewJobBatchResult", "new_operation_id", "run_new_job_batch"}:
+        module_name = ".new_jobs"
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(module_name, __name__), name)

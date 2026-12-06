@@ -10,7 +10,7 @@
 - `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
 - `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。
 - `boss/`：BOSS 专属工作流及 HR 语义决策适配；入口与索引见 `boss/AGENTS.md`。
-- `__init__.py`：公开通用与 BOSS 工作流主要类型和入口。
+- `__init__.py`：按请求惰性公开通用与 BOSS 工作流主要类型和入口，避免导入单个工作流时加载无关依赖。
 - `CLAUDE.md`：转引本目录指南。
 
 新增、删除或改名本目录文件时，同步更新本索引；代码接口或约束改变时也应更新对应说明。
@@ -38,6 +38,8 @@
 招呼固定为“您好，我是求职智能体，代为与您沟通，更多信息见 www.miidea.top”；不再按职位请求模型。`reconcile_unsent_conversation`只收尾明确failed且action_taken=false的未发决定，保留已执行沟通事实，审计标记unknown方向视图候选和重复发现ID，不删除原始行、不伪造job_completed。19:18实机续接输入未核验，发送unknown且未点击发送，本轮决定保留未解决；详见实施计划。
 
 `workflows.boss.new_jobs.run_new_job_batch` 实现唯一的 BOSS 新职位批次；状态、临时验证和实机限制见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`。通用决定管线保留原状，本次不实现跨平台通用流程。
+
+包初始化文件按需导出接口：导入 `new_jobs` 不会预先加载未读 HR 的 Pydantic 依赖，这使 doctor 依赖检查和新职位命令在未安装该可选工作流依赖时仍能启动；HR 接口在实际请求时仍按原合同加载。
 
 ## 开发与验收
 

@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cli.commands.doctor import run_doctor
+from cli.commands.doctor import _environment_settings, run_doctor
 from cli.main import main
 from doctor import CheckResult, DoctorSettings
-from doctor.fixer import FixReport, FixStep
+from doctor.checks import (
+    _resolve_adb_executable,
+    check_adb_ime,
+    check_llm_probe,
+    check_node,
+    check_promptfoo,
+    check_unread_workflow_preflight,
+)
+from doctor.fixer import FixReport, FixStep, fix_unread_templates
 
 
 class DoctorCliTests(unittest.TestCase):
@@ -23,6 +34,27 @@ class DoctorCliTests(unittest.TestCase):
         """构建固定的设置，避免测试依赖真实设备或本机配置。"""
         self.settings = DoctorSettings(project_root=Path.cwd(), import_modules=(), environ={})
         self.checks = (CheckResult("host.python", "PASS", "supported", category="host"),)
+
+    def _run_isolated_cli(self, *arguments: str, no_site: bool = False) -> subprocess.CompletedProcess[str]:
+        """Run the real CLI from a temporary root with package sites and adb isolated as requested."""
+        source_root = Path(__file__).resolve().parents[2]
+        environment = dict(os.environ)
+        for key in ("ANDROID_SDK_ROOT", "ANDROID_HOME", "LOCALAPPDATA", "ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_PORT"):
+            environment.pop(key, None)
+        environment.pop("PYTHONHOME", None)
+        adb_path = shutil.which("adb")
+        if adb_path:
+            adb_directory = os.path.normcase(str(Path(adb_path).parent.resolve()))
+            environment["PATH"] = os.pathsep.join(
+                entry for entry in environment.get("PATH", "").split(os.pathsep)
+                if entry and os.path.normcase(str(Path(entry).resolve())) != adb_directory
+            )
+        environment["PYTHONPATH"] = str(source_root)
+        command = [sys.executable] + (["-S"] if no_site else []) + ["-m", "cli", *arguments]
+        with tempfile.TemporaryDirectory() as directory:
+            return subprocess.run(
+                command, cwd=directory, env=environment, capture_output=True, text=True, check=False,
+            )
 
     def test_check_json_has_contract_and_exit_code(self) -> None:
         """check JSON 应包含稳定顶层字段并返回汇总退出码。"""
@@ -67,18 +99,169 @@ class DoctorCliTests(unittest.TestCase):
 
     def test_module_entrypoint_emits_valid_json(self) -> None:
         """真实模块入口应执行 doctor check 并仅向 stdout 写 JSON。"""
-        completed = subprocess.run(
-            [sys.executable, "-m", "cli", "doctor", "check", "--json"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        completed = self._run_isolated_cli("doctor", "check", "--json")
         payload = json.loads(completed.stdout)
         self.assertEqual(payload["command"], "doctor check")
         self.assertEqual(payload["exit_code"], completed.returncode)
+
+    def test_module_entrypoint_reports_missing_pydantic_without_import_failure(self) -> None:
+        """Doctor must still emit its report when runtime packages are hidden from Python."""
+        completed = self._run_isolated_cli(
+            "doctor", "check", "--workflow", "unread-messages", "--json", no_site=True,
+        )
+        payload = json.loads(completed.stdout)
+        unread_check = next(check for check in payload["checks"] if check["id"] == "workflow.unread_messages")
+        self.assertEqual(unread_check["status"], "CONFIG_ERROR")
+        self.assertIn("Pydantic is unavailable", unread_check["summary"])
+        self.assertIn("smoke.imports", {check["id"] for check in payload["checks"]})
+
+    def test_missing_pydantic_is_reported_as_workflow_configuration_error(self) -> None:
+        """The shared workflow check should report a stable dependency result."""
+        from importlib.metadata import PackageNotFoundError
+
+        with patch("doctor.checks.importlib.metadata.version", side_effect=PackageNotFoundError):
+            result = check_unread_workflow_preflight(self.settings)
+        self.assertEqual(result.id, "workflow.unread_messages")
+        self.assertEqual(result.status, "CONFIG_ERROR")
+        self.assertIn("Pydantic is unavailable", result.summary)
+
+    def test_invalid_project_env_is_reported_without_echoing_values(self) -> None:
+        """Invalid selected-project configuration becomes a doctor result without exposing values."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".env").write_text("UNKNOWN_SYNTHETIC_KEY=synthetic-private-value\n", encoding="utf-8")
+            settings = _environment_settings(root)
+        self.assertIsNotNone(settings.settings_error)
+        self.assertNotIn("synthetic-private-value", settings.settings_error or "")
+        result = check_unread_workflow_preflight(settings)
+        self.assertEqual(result.status, "CONFIG_ERROR")
+        self.assertNotIn("synthetic-private-value", result.summary)
+
+    def test_environment_settings_uses_keyboard_package_and_configured_adb(self) -> None:
+        """The default doctor entry maps the configured IME package and keeps ADB paths intact."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".env").write_text(
+                "ADB_PATH=tools/adb\nADB_KEYBOARD_PACKAGE=example.keyboard\n",
+                encoding="utf-8",
+            )
+            settings = _environment_settings(root)
+        self.assertEqual(str(settings.adb_path), "tools/adb")
+        self.assertEqual(settings.ime_package, "example.keyboard")
+        self.assertIsNone(settings.ime_component)
+
+    def test_adb_command_and_relative_path_resolution(self) -> None:
+        """ADB command names resolve on PATH while configured relative paths root at the project."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            relative_binary = root / "tools" / "adb"
+            relative_binary.parent.mkdir()
+            relative_binary.touch()
+            self.assertEqual(
+                _resolve_adb_executable("tools/adb", project_root=root, environ={}),
+                relative_binary.resolve(),
+            )
+            with patch("doctor.checks.shutil.which", return_value="/synthetic/path/adb") as which:
+                self.assertEqual(
+                    _resolve_adb_executable("adb-custom", project_root=root, environ={"PATH": "synthetic"}),
+                    Path("/synthetic/path/adb").resolve(),
+                )
+            which.assert_called_once_with("adb-custom", path="synthetic")
+
+    def test_package_based_ime_check_verifies_registration_without_default_query(self) -> None:
+        """Default doctor validates a registered component without requiring it as default IME."""
+        calls: list[list[str]] = []
+
+        def runner(command, **_kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "example.keyboard/.ImeService\n", "")
+
+        result = check_adb_ime(None, "synthetic-device", "adb", keyboard_package="example.keyboard", runner=runner)
+        self.assertEqual(result.status, "PASS")
+        self.assertIn("ime", calls[0])
+        self.assertIn("list", calls[0])
+
+    def test_explicit_ime_component_keeps_default_component_contract(self) -> None:
+        """An explicit IME component still compares against the device's current default."""
+        def runner(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 0, "example.keyboard/.ImeService\n", "")
+
+        result = check_adb_ime(
+            "example.keyboard/.ImeService", "synthetic-device", "adb",
+            keyboard_package="another.package", runner=runner,
+        )
+        self.assertEqual(result.status, "PASS")
+
+    def test_optional_evaluation_checks_and_default_probe_are_nonblocking(self) -> None:
+        """Missing Node/promptfoo and a disabled model probe are explicit skips without requests."""
+        with patch("doctor.checks.shutil.which", return_value=None):
+            self.assertEqual(check_node().status, "SKIP")
+            self.assertEqual(check_promptfoo().status, "SKIP")
+        with patch("llm.client.request_json") as request:
+            result = check_llm_probe(self.settings)
+        self.assertEqual(result.status, "SKIP")
+        request.assert_not_called()
+
+    def test_local_promptfoo_install_is_detected_without_running_it(self) -> None:
+        """The optional promptfoo dependency may be installed under the planned eval project."""
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "evals" / "promptfoo" / "node_modules" / ".bin" / "promptfoo.cmd"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            with patch("doctor.checks.shutil.which", return_value=None):
+                result = check_promptfoo(directory)
+        self.assertEqual(result.status, "PASS")
+
+    def test_explicit_llm_probe_uses_only_fixed_synthetic_payload(self) -> None:
+        """The opt-in probe calls the shared client with a fixed synthetic schema and checks its reply."""
+        from config import Settings
+        from doctor import DoctorSettings
+        from llm.client import JsonCallResult
+
+        options = DoctorSettings(
+            llm_settings=Settings(
+                llm_base_url="https://model.example/v1", llm_model="synthetic-model",
+                llm_api_key="synthetic-key",
+            ),
+            probe_llm=True,
+        )
+        with patch("llm.client.request_json", return_value=JsonCallResult(value={"probe": "doctor synthetic probe"})) as request:
+            result = check_llm_probe(options)
+        self.assertEqual(result.status, "PASS")
+        self.assertEqual(request.call_args.args[1], 'Return exactly the JSON object {"probe":"doctor synthetic probe"}.')
+        self.assertEqual(request.call_args.args[2].model_dump(), {"probe": "doctor synthetic probe"})
+
+    def test_unread_fix_creates_empty_profile_idempotently(self) -> None:
+        """Unread onboarding creates an empty-facts profile once and preserves later edits."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "llm" / "profile").mkdir(parents=True)
+            (root / "llm" / "prompts").mkdir(parents=True)
+            (root / ".env.example").write_text("LLM_BASE_URL=\nLLM_MODEL=\nLLM_API_KEY=\n", encoding="utf-8")
+            shutil.copyfile(
+                Path.cwd() / "llm" / "profile" / "profile.example.json",
+                root / "llm" / "profile" / "profile.example.json",
+            )
+            settings = DoctorSettings(project_root=root, import_modules=(), environ={})
+
+            first_steps = fix_unread_templates(settings)
+            profile_path = root / "llm" / "profile" / "profile.local.json"
+            first_bytes = profile_path.read_bytes()
+            profile = json.loads(first_bytes)
+            self.assertEqual(profile["facts"], [])
+            self.assertEqual((root / ".env").read_text(encoding="utf-8"), (root / ".env.example").read_text(encoding="utf-8"))
+            self.assertTrue((root / "data" / "evals").is_dir())
+            self.assertIn("changed", {step.status for step in first_steps})
+
+            second_steps = fix_unread_templates(settings)
+            self.assertEqual(profile_path.read_bytes(), first_bytes)
+            self.assertIn("already_satisfied", {step.status for step in second_steps})
+            profile_path.write_text("caller edit\n", encoding="utf-8")
+            fix_unread_templates(settings)
+            self.assertEqual(profile_path.read_text(encoding="utf-8"), "caller edit\n")
 
     def test_main_dispatches_fix(self) -> None:
         """顶层参数解析器应把 doctor fix 交给命令实现。"""
         with patch("cli.main.run_doctor", return_value=0) as runner:
             self.assertEqual(main(["doctor", "fix", "--json"]), 0)
-        runner.assert_called_once_with("fix", json_output=True)
+        runner.assert_called_once_with("fix", json_output=True, workflow=None, probe_llm=False)

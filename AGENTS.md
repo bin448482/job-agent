@@ -12,7 +12,7 @@
 ## 二、根目录索引
 
 - .gitignore：忽略 Python 缓存与字节码、虚拟环境、本机 data/、.env 和 *.local.json；用于避免本机数据与密钥进入 Git。
-- .env.example：本机配置模板，包含批次参数默认值和现有 LLM 配置键；配置模块只读取 .env、不读取系统环境变量。
+- .env.example：本机配置模板，包含批次参数、LLM 及可选 grader 配置键；配置模块只读取 .env、不读取系统环境变量。
 - README.md：项目定位、需求状态、开发纪律及本机开发环境说明。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
@@ -27,8 +27,8 @@
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
 - workflows/：保留通用决定管线，并实现 BOSS 新职位批次、九表记录、固定招呼以及未读 HR 语义建议适配（适配器无发送副作用）；模块文档见 workflows/AGENTS.md。
 - llm/：Pydantic v2 决策/画像合同、外置提示词、合成模板、JSON 客户端与共享预检；模块文档见 llm/AGENTS.md，真实画像只留本机。
-- doctor/：13 项只读环境检查、退出码/结果模型与安全本地修复，另含 ADB/数据库/工作流诊断工具；模块文档见 doctor/AGENTS.md。
-- cli/：`python -m cli` 命令行接口，含 doctor check/fix、query 与 BOSS 新职位批次 workflow JSON 入口；模块文档见 cli/AGENTS.md。
+- doctor/：只读环境检查（含可选 Node/promptfoo 状态与显式合成 LLM 探针）、默认未读 HR 共享预检、退出码/结果模型与安全本地修复；模块文档见 doctor/AGENTS.md。
+- cli/：`python -m cli` 命令行接口，含 doctor check/fix（`--probe-llm` 仅显式请求合成探针）、query 与 BOSS 新职位批次 workflow JSON 入口；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），含 skill 同步与数据库初始化/schema 管理；模块文档见 scripts/AGENTS.md。
 - tests/：设备接口、BOSS 业务动作和各业务层标准库 unittest；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。

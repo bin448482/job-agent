@@ -21,6 +21,9 @@ doctor 负责本机环境体检和可安全自动执行的修复。它不安装 
 python -m cli doctor check          # 只读检查
 python -m cli doctor check --json   # 稳定 JSON 输出
 python -m cli doctor fix            # 安全修复，然后复验
+python -m cli doctor check --workflow unread-messages --json  # 指定未读工作流共享预检
+python -m cli doctor fix --workflow unread-messages --json    # 只初始化该工作流缺失模板
+python -m cli doctor check --probe-llm --json                  # 显式发送一次合成 LLM 探针
 ```
 
 也可使用 skill 自带脚本：
@@ -43,7 +46,7 @@ python skills/job-agent-quick-reference/scripts/doctor.py fix
 
 单项状态为 `PASS`、`WARN`、`ERROR`、`CONFIG_ERROR`、`SKIP`。`SKIP` 表示依赖缺失、无法执行，不等于通过。
 
-## 13 项检查
+## 环境检查与工作流预检
 
 | ID | 检查内容 | 常见修复或人工步骤 |
 |---|---|---|
@@ -54,12 +57,17 @@ python skills/job-agent-quick-reference/scripts/doctor.py fix
 | `adb.server` | ADB server 是否可达 | `doctor fix` 可执行 `adb start-server` |
 | `adb.devices` | 是否存在唯一可用设备 | 解锁手机、确认 USB 调试授权；处理 `unauthorized` / `offline` |
 | `adb.app` | 配置的 BOSS 包是否安装 | 人工安装 BOSS；doctor 不自动安装 |
-| `adb.ime` | 默认输入法是否符合配置 | 人工安装/启用 ADBKeyboard 并设为默认输入法 |
+| `adb.ime` | 显式组件与默认输入法一致；默认入口则按 `ADB_KEYBOARD_PACKAGE` 验证唯一注册组件 | 安装/启用配置包；不要求改变默认输入法 |
 | `database.file` | 数据库文件存在且可读 | `doctor fix` 可初始化空库 |
 | `database.schema` | 表/视图与当前 schema 一致 | 不自动迁移；备份后人工处理 |
 | `database.writable` | 数据库及父目录可写 | 修复文件权限；doctor 不改 ACL |
 | `trace.directory` | trace 目录存在且可写 | `doctor fix` 可创建目录 |
 | `smoke.imports` | 核心模块（doctor、cli、device）可导入 | 检查分支/目录是否完整、是否在仓库根运行 |
+| `workflow.unread_messages` | 复用 `llm.preflight.check_llm_preflight()` 检查 `.env` 中 LLM 配置、Pydantic v2、提示词、画像及其 Git 忽略状态；画像无可答事实不阻断 | 按稳定阻断码补齐配置；不显示画像/密钥，不执行网络或模型探针 |
+| `evals.node` / `evals.promptfoo` | 可选评估工具状态；缺失为 `SKIP` | 仅评估时安装 Node.js 和 promptfoo |
+| `workflow.llm_probe` | 默认 `SKIP`；只在 `doctor check --probe-llm` 发出一次固定合成请求 | 核对 LLM 配置；探针不读取画像或会话内容 |
+
+普通 `doctor check` 默认包含未读 HR 预检和可选 Node/promptfoo 状态；`--workflow unread-messages` 在报告中标明工作流。doctor 在加载共享预检前独立报告 Pydantic 缺失，因此仍能输出完整环境报告。模型探针默认不发请求，必须显式传 `--probe-llm`。`new-jobs` 不依赖此工作流预检。
 
 ## 修复顺序
 
@@ -72,6 +80,8 @@ python skills/job-agent-quick-reference/scripts/doctor.py fix
 5. 重新执行 `doctor check` 并输出最终结果。
 
 不删除已生成的 `.env`、目录或数据库；不停止已启动的 ADB server。
+
+`doctor fix --workflow unread-messages` 使用 `.env.example` 创建缺失 `.env`，并从画像模板创建 `facts: []` 的缺失 `profile.local.json`，创建缺失的提示词与 `data/evals/` 目录。已有文件只报告保留，不覆盖；此专用修复不初始化数据库或执行 ADB 修复，重复运行幂等。
 
 ## JSON 契约
 
