@@ -2,7 +2,7 @@
 
 本目录保存开发期模型评估工具；正式评估仅用合成数据，结果和运行状态写入所选项目根目录下被忽略的 `data/evals/`，不进入运行时工作流。
 
-- `promptfoo/`：基于 `tests/testdata/hr_reply_golden.json` 的 14 例 HR 决策正式评估，调用生产 `decide_hr_intent`，并使用独立 rubric provider；另有须显式启用、只读取本地预生成 JSON 的非门槛诊断 runner。
+- `promptfoo/`：基于 `tests/testdata/hr_reply_golden.json` 的 14 例 HR 决策正式评估，调用生产 `decide_hr_intent`，并使用独立 rubric provider；另含显式启用的本机历史语料导出器和非门槛诊断 runner。
 - `AGENTS.md`：目录职责、隐私边界和结果路径说明。
 - `CLAUDE.md`：只转引本目录指南。
 

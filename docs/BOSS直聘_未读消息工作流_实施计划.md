@@ -312,7 +312,7 @@ llm/
 - 断言分三层：结构/枚举/证据/画像引用为硬门槛；`intent`、`response_mode`、`human_reason_codes` 逐案断言；质量语义用 `llm-rubric` 二次模型评审。
 - `llm-rubric` 使用独立评分 provider；新增可选 `LLM_GRADER_BASE_URL`、`LLM_GRADER_MODEL`、`LLM_GRADER_API_KEY`，未配置时回退 `LLM_*` 并在报告中记录“同模型自评”限制。评分阈值默认 0.8。
 - 评估门槛：结构、意图和证据 14/14；rubric 单次至少 12/14；连续 3 次不出现同一用例稳定失败。失败用例进入人工复核，不以一次全绿宣称语义正确。
-- 评估语料分两套：提交的合成黄金集是发布门槛；参考库 `data/jobs.sqlite3` 和 `data/hr-work/` 只读生成的真实问答语料只作本地诊断，写入 `data/evals/reference-qa/`，不提交、不作为门槛，运行前显式 `--include-real`。合成案例和本地语料都不得把 `profile.local.json` 的真实值写入提交内容。
+- 评估语料分两套：提交的 14 例合成黄金集是唯一发布门槛；经显式 `--include-real`，本机导出器以 SQLite `mode=ro` 读取固定参考库和 `data/hr-work/*decision*.json`，把有可追溯锚点的真实消息写入忽略目录 `data/evals/reference-qa/`，只供非门槛本地诊断。决策文件若未带会话键，只在消息键唯一映射到来源会话时形成双键；歧义和未匹配均仅保留计数。草稿、计划发送、pending/discarded、执行结果、正文证据及证据不足分开处理；缺少明确出站消息键或正文时不推断发送内容，不按最后出站消息配对。画像不导入，历史读取完整性未知时明确标注；合成案例和本地语料都不得把 `profile.local.json` 的真实值写入提交内容。
 - 关闭 promptfoo telemetry/sharing 和缓存，输出写入被忽略的 `data/evals/`，不保存真实聊天、画像值或 API 凭据；结果目录与真实语料均有 Git 忽略保护。
 - 用 `package.json` + lock 固定 promptfoo 版本；运行命令、Node/npm 要求和结果字段在实施时补齐。
 - 实施前先做最小 spike：确认测试 provider 与评分 provider 可分离、动态 rubric 可随 testcase 传入、`--no-cache` 与 `.env` 加载行为符合预期。spike 不通过时暂停 promptfoo 集成并重新评审 rubric 实现。

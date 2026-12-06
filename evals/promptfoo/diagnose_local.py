@@ -118,7 +118,11 @@ def main(argv: list[str] | None = None) -> int:
     input_path = args.input.resolve() if args.input else root / "data" / "evals" / "reference-qa" / "cases.json"
     if not input_path.is_file():
         raise SystemExit("diagnostic_input_missing; provide a prepared local cases JSON")
-    cases = load_diagnostic_cases(input_path)
+    try:
+        cases = load_diagnostic_cases(input_path)
+    except Exception:
+        # Parser/schema exceptions may include input snippets; keep diagnostics aggregate-only.
+        raise SystemExit("diagnostic_input_invalid") from None
     settings = project_settings(root, config_path)
     if not args.dry_run and not (settings.llm_base_url and settings.llm_model and settings.llm_api_key):
         raise SystemExit("SKIP: business LLM configuration incomplete")
