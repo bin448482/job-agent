@@ -193,6 +193,112 @@ def _decode_record_json(value: str | None) -> dict[str, Any]:
     return payload
 
 
+def save_unread_checkpoint(
+    ctx: RunContext,
+    checkpoint: dict[str, Any],
+    *,
+    state: str = "open",
+) -> int:
+    """把当前未读工作流断点保存为带稳定键的决策记录，不写入原始页面证据。"""
+
+    if state not in {"open", "resolved"}:
+        raise RecordError("hr_checkpoint_state_invalid")
+    if not isinstance(checkpoint, dict):
+        raise RecordError("hr_checkpoint_invalid")
+    operation_key = _validate_record_key(ctx.operation_id, "hr_checkpoint_operation_invalid")
+    payload = dict(checkpoint)
+    payload["version"] = _HR_RECORD_VERSION
+    payload["state"] = state
+    payload["operation_id"] = ctx.operation_id
+    encoded = _record_json(payload)
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        _hr_operation_platform(ctx)
+        ctx.connection.execute(
+            """UPDATE workflow_decisions SET action_result = 'superseded', updated_at = ?
+               WHERE workflow_id = ? AND decision_type = 'unread_checkpoint'
+                 AND subject_type = 'conversation' AND action_result = 'open'
+                 AND operation_id <> ?""",
+            (now, HR_WORKFLOW_ID, ctx.operation_id),
+        )
+        existing = ctx.connection.execute(
+            """SELECT id FROM workflow_decisions
+               WHERE operation_id = ? AND workflow_id = ?
+                 AND decision_type = 'unread_checkpoint' AND subject_type = 'conversation'
+                 AND subject_key = ?""",
+            (ctx.operation_id, HR_WORKFLOW_ID, operation_key),
+        ).fetchone()
+        if existing is not None:
+            ctx.connection.execute(
+                """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, updated_at = ?
+                   WHERE id = ? AND operation_id = ?""",
+                (encoded, state, now, existing["id"], ctx.operation_id),
+            )
+            return int(existing["id"])
+        record = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID,
+            decision_type="unread_checkpoint",
+            subject_type="conversation",
+            subject_key=operation_key,
+            decision_value=encoded,
+            authorized=False,
+            authorization_note="unread_workflow_checkpoint",
+            action_taken=False,
+            action_result=state,
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, record))
+
+
+def latest_unread_checkpoint(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """读取最近一次未完成 checkpoint，供新进程只从最新断点恢复。"""
+
+    row = conn.execute(
+        """SELECT wd.id, wd.operation_id, wd.decision_value
+           FROM workflow_decisions AS wd JOIN operation_records AS op
+             ON op.operation_id = wd.operation_id
+           WHERE op.workflow_id = ? AND wd.workflow_id = ?
+             AND wd.decision_type = 'unread_checkpoint'
+             AND wd.subject_type = 'conversation' AND wd.action_result = 'open'
+           ORDER BY wd.id DESC LIMIT 1""",
+        (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = _decode_record_json(row["decision_value"])
+    payload["checkpoint_id"] = int(row["id"])
+    return payload
+
+
+def resolve_unread_checkpoint(ctx: RunContext, *, reason: str | None = None) -> None:
+    """把本次 operation 的 checkpoint 标记为已结束，不删除历史断点。"""
+
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        _hr_operation_platform(ctx)
+        row = ctx.connection.execute(
+            """SELECT id, decision_value FROM workflow_decisions
+               WHERE operation_id = ? AND workflow_id = ?
+                 AND decision_type = 'unread_checkpoint' AND subject_type = 'conversation'
+                 AND subject_key = ?""",
+            (ctx.operation_id, HR_WORKFLOW_ID, ctx.operation_id),
+        ).fetchone()
+        if row is None:
+            return
+        payload = _decode_record_json(row["decision_value"])
+        payload["state"] = "resolved"
+        payload["operation_id"] = ctx.operation_id
+        if reason:
+            payload["reason"] = reason
+        ctx.connection.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, action_result = 'resolved',
+                 updated_at = ? WHERE id = ? AND operation_id = ?""",
+            (_record_json(payload), now, row["id"], ctx.operation_id),
+        )
+
+
 def register_boss_hr(ctx: RunContext, ref: ConversationRef) -> str:
     """按平台稳定 ID 复用会话；无稳定 ID 时为本次采集建立独立观察会话。"""
     if ref.identity_ambiguous or (not ref.stable_id and not ref.contact):

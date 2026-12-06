@@ -705,7 +705,9 @@ flowchart TD
 
 LLM 只返回结构化恢复计划，不直接执行设备动作。计划至少包含异常类型、目标页面、候选控件 ID、允许的动作类型、动作顺序、停止原因和预期复核条件。程序从最新 XML 和页面截图建立候选控件，要求候选唯一、动作属于白名单、前置页面和身份签名匹配，并且每次只执行一个动作后重新取证。LLM 不得返回未经程序绑定的坐标、任意命令、消息正文或发送授权。
 
-当前 `llm/client.py` 只发送 JSON 文本内容，尚不能把截图作为视觉输入传给模型。要采用“截图后调用 LLM 判断”的方案，仍需新增或接入支持图像输入的适配器，并保留文本 XML 作为交叉核验依据。该适配能力、checkpoint 持久化、恢复计划校验和单步执行目前都未实现，不能把本节流程图当作已有功能。
+设计时 `llm/client.py` 只发送 JSON 文本内容，不能把截图作为视觉输入传给模型。采用“截图后调用 LLM 判断”的方案需要支持图像输入的适配器，并保留文本 XML 作为交叉核验依据。该适配能力、checkpoint 持久化、恢复计划校验和单步执行在 2026-12-07 前均未实现；本节流程图当时只是设计，不是已有功能。
+
+2026-12-07 离线实现更新：`llm/client.py` 已支持可选 PNG `image_url` 输入，`llm/schemas.py` 已提供受限 `UiRecoveryPlan` 合同，`actions/boss/recovery.py` 已提供证据采集与单步弹窗确认，`workflows/boss/unread_recovery.py` 已接入确定性分类、受限模型计划和程序绑定，`workflows/boss/checkpoint.py` 与 `workflows/records.py` 已复用 `workflow_decisions` 保存断点。正式未读 CLI 会加载最新断点，并在业务读取遇到弹窗时取证、恢复、复核后继续；原始截图/XML/前台状态写入 Git 忽略的 `data/recovery/`（或所选 trace 目录旁的 `recovery/`），运行摘要只含稳定键、计数和相对证据引用。默认恢复动作预算为 2 次，耗尽后暂停且不采集、不决策、不发送。上述均为离线与合成验证，P2 仍需实机验收。
 
 ### 验收要求
 
@@ -721,3 +723,22 @@ LLM 只返回结构化恢复计划，不直接执行设备动作。计划至少�
 | 进程退出后重新启动 | 只从最新 checkpoint 恢复，跳过已提交动作，并再次核验页面、筛选状态和目标会话 |
 
 以上验证通过前，P2 只记为“有实机异常证据，恢复设计已明确，代码与实机验收待完成”。
+
+### 离线实现与合成验证（2026-12-07）
+
+已实现范围：
+
+- `workflows/boss/checkpoint.py` 复用既有 `workflow_decisions`（`decision_type=unread_checkpoint`、`subject_type=conversation`）保存运行阶段、目标身份、observation/capture/pending 键、恢复次数、页面类型、前台 Activity、筛选状态、副作用状态和证据引用；每个动作前更新，动作后再次更新，暂停时保留开放断点，正常结束标记 resolved。旧库无需新增表或迁移。
+- `workflows/boss/unread_recovery.py` 先重新采集页面、XML、截图、前台状态与候选；存在唯一“知道了/我知道了”候选时确定性处理，否则调用受限 `ui_recovery` 模型。计划只允许 `dismiss_dialog` 或明确的 `stop`；`dismiss_dialog` 候选必须来自本次 XML、非歧义、标签为确认文案，`stop` 必须不选择候选。任何缺失、多个、陈旧、非确认标签、请求外候选或停止计划都在点击前拒绝。每次只点击一次，点击后重读页面，预算内仍异常则继续重新取证，超过 2 次恢复动作或时间预算耗尽即暂停。`ui_recovery` 提示词已升级为 v2，不再强迫模型在无安全候选时猜测控件。
+- `workflows/boss/unread_capture.py` 在打开/读取/滚动聊天遇到弹窗时先恢复再只读当前聊天；`workflows/boss/unread_messages.py` 在消息入口、列表读取、pending 恢复、采集、模型决定、回复预留、发送结果等副作用边界写入 checkpoint，并优先恢复最新断点对应的 pending。输入或发送结果可能发生时不重放，继续走既有 reconciliation 合同。
+- `actions/boss/messages.py` 在聊天页缺少列表稳定 ID 时，仅当联系人和公司字段均由当前 XML 明确给出且匹配、职位字段若可见也匹配时才允许核验；否则仍返回 `identity_unavailable`/`identity_mismatch`。
+- 人工已关闭弹窗的当前聊天页会在下次运行重新核验身份后从 pending 续接，不重复创建 observation/capture；进程重启只读取最新开放 checkpoint，已提交决定、消息和发送预留按既有稳定键去重。
+
+合成端到端验证使用正式 `cli.main` 入口、假设备动作、假模型、临时 SQLite 和临时 trace 目录，位于工作树外的 `D:\Temp\job-agent-recovery-check\test_unread_recovery_e2e.py`，运行命令：
+
+```powershell
+$env:PYTHONPATH = (Get-Location).Path
+python D:\Temp\job-agent-recovery-check\test_unread_recovery_e2e.py -v
+```
+
+该脚本覆盖 9 个场景：已知弹窗关闭后续接、首次关闭未生效后预算内重试、预算耗尽暂停、模型返回不存在候选被拒绝、模型明确停止后零点击暂停、多个确认候选暂停、恢复后身份无法证明、发送 unknown 后第二次进程不重放、人工关闭弹窗后进程重启从最新 checkpoint 续接。断言包含实际点击次数、证据采集次数、决定/发送计数、pending 去重、checkpoint 恢复来源与开放状态，以及 CLI 摘要不含聊天正文、控件标签、XML 或证据绝对路径。本次 `python -m unittest discover -s tests -v` 为 218 项通过，临时脚本 9 项通过；尚未连接真实手机、正式业务库或真实模型，P2 实机验收仍未完成。

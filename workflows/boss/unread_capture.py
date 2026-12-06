@@ -1,9 +1,12 @@
 """采集单个未读 HR 会话；先登记本次观察，再独立保存完整可读聊天快照。"""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import uuid
 from dataclasses import replace
+from typing import TYPE_CHECKING, Any, Callable
 
 from actions.boss import BossActions, BossActionError, PageKind
 from actions.boss.messages import (
@@ -18,6 +21,9 @@ from actions.boss.messages import (
 from workflows import records
 from workflows.context import RunContext
 
+if TYPE_CHECKING:
+    from .unread_recovery import UnreadRecovery
+
 
 def _timeout(ctx: RunContext) -> float:
     """每次设备操作都共享本轮剩余时间。"""
@@ -26,6 +32,40 @@ def _timeout(ctx: RunContext) -> float:
     if remaining <= 0:
         raise records.RecordError("capture_budget_exhausted")
     return remaining
+
+
+def _call_with_recovery(
+    run: Callable[[], Any],
+    *,
+    ctx: RunContext,
+    actions: BossActions,
+    ref: ConversationRef,
+    expected_page: PageKind,
+    recovery: UnreadRecovery | None,
+    stage: str,
+) -> Any:
+    """业务读取遇到确认弹窗时先有界恢复，再只读当前页面继续原步骤。"""
+
+    try:
+        return run()
+    except BossActionError as error:
+        if recovery is None or error.page is None or error.page.kind != PageKind.DIALOG:
+            raise
+        outcome = recovery.recover(
+            expected_page=expected_page,
+            target=ref,
+            stage=stage,
+            reason=error.reason,
+        )
+        if not outcome.recovered or outcome.page is None or outcome.page.kind != expected_page:
+            raise records.RecordError(
+                outcome.reason or "recovery_target_unconfirmed"
+            ) from error
+        if expected_page == PageKind.CHAT:
+            return actions.read_conversation(
+                expected_ref=ref, timeout_s=_timeout(ctx)
+            )
+        return run()
 
 
 def _capture_key(observation_key: str) -> str:
@@ -280,6 +320,7 @@ def _collect(
     view: ConversationView,
     *,
     defer_completion: bool = False,
+    recovery: UnreadRecovery | None = None,
 ) -> dict:
     """从最新尾部向上读取到可证明起点；跨过我方出站，失败时保留已取得范围。"""
 
@@ -290,8 +331,16 @@ def _collect(
         seen.add(view.context_ref)
         refs.append(view.context_ref)
         try:
-            view = actions.scroll_conversation(
-                "down", expected_ref=ref, timeout_s=_timeout(ctx),
+            view = _call_with_recovery(
+                lambda: actions.scroll_conversation(
+                    "down", expected_ref=ref, timeout_s=_timeout(ctx),
+                ),
+                ctx=ctx,
+                actions=actions,
+                ref=ref,
+                expected_page=PageKind.CHAT,
+                recovery=recovery,
+                stage="capture_scroll_tail",
             )
         except (BossActionError, records.RecordError) as error:
             _persist_partial(
@@ -314,8 +363,16 @@ def _collect(
     failure = None if tail else "latest_tail_unproven"
     while failure is None and not history_start:
         try:
-            older = actions.scroll_conversation(
-                "up", expected_ref=ref, timeout_s=_timeout(ctx),
+            older = _call_with_recovery(
+                lambda: actions.scroll_conversation(
+                    "up", expected_ref=ref, timeout_s=_timeout(ctx),
+                ),
+                ctx=ctx,
+                actions=actions,
+                ref=ref,
+                expected_page=PageKind.CHAT,
+                recovery=recovery,
+                stage="capture_scroll_history",
             )
         except (BossActionError, records.RecordError) as error:
             _persist_partial(
@@ -391,7 +448,9 @@ def _register_conversation(ctx: RunContext, ref: ConversationRef) -> str | None:
 
 
 def capture_unread(
-    ctx: RunContext, actions: BossActions, row: ConversationSummary, *, defer_completion: bool = False,
+    ctx: RunContext, actions: BossActions, row: ConversationSummary, *,
+    defer_completion: bool = False,
+    recovery: UnreadRecovery | None = None,
 ) -> dict:
     """先登记本次观察，再从已确认未读 HR 行打开并保存独立完整快照。"""
 
@@ -414,18 +473,36 @@ def capture_unread(
     )
     if not fresh:
         raise records.RecordError("unread_observation_already_exists")
-    view = actions.open_conversation(ref, timeout_s=_timeout(ctx))
+    view = _call_with_recovery(
+        lambda: actions.open_conversation(ref, timeout_s=_timeout(ctx)),
+        ctx=ctx,
+        actions=actions,
+        ref=ref,
+        expected_page=PageKind.CHAT,
+        recovery=recovery,
+        stage="capture_open",
+    )
     if not ref.stable_id:
-        view = actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx))
+        view = _call_with_recovery(
+            lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx)),
+            ctx=ctx,
+            actions=actions,
+            ref=ref,
+            expected_page=PageKind.CHAT,
+            recovery=recovery,
+            stage="capture_read",
+        )
     conversation_key = _register_conversation(ctx, ref)
     return _collect(
         ctx, actions, ref, conversation_key, key, capture_key, decision_id, view,
-        defer_completion=defer_completion,
+        defer_completion=defer_completion, recovery=recovery,
     )
 
 
 def resume_unread(
-    ctx: RunContext, actions: BossActions, decision_id: int, *, defer_completion: bool = False,
+    ctx: RunContext, actions: BossActions, decision_id: int, *,
+    defer_completion: bool = False,
+    recovery: UnreadRecovery | None = None,
 ) -> dict:
     """只恢复指定 pending：当前聊天只读核身，消息列表按原身份打开，不依赖角标。"""
 
@@ -440,13 +517,49 @@ def resume_unread(
     observation_key = observation.get('observation_key') or pending['observation_key']
     capture_key = observation.get('capture_key') or _capture_key(observation_key)
     owner = replace(ctx, operation_id=pending['operation_id'])
-    page = actions.inspect_page(timeout_s=_timeout(ctx))
+    page = actions.inspect_page(timeout_s=_timeout(owner))
+    if page.kind == PageKind.DIALOG:
+        if recovery is None:
+            raise records.RecordError("pending_target_unavailable")
+        outcome = recovery.recover(
+            expected_page=PageKind.CHAT,
+            target=ref,
+            stage="resume_dialog",
+            reason="dialog_blocks_pending_target",
+        )
+        if not outcome.recovered or outcome.page is None or outcome.page.kind != PageKind.CHAT:
+            raise records.RecordError(outcome.reason or "recovery_target_unconfirmed")
+        page = outcome.page
     if page.kind == PageKind.CHAT:
-        view = actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx))
+        view = _call_with_recovery(
+            lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(owner)),
+            ctx=owner,
+            actions=actions,
+            ref=ref,
+            expected_page=PageKind.CHAT,
+            recovery=recovery,
+            stage="resume_read",
+        )
     elif page.kind == PageKind.MESSAGES:
-        view = actions.open_conversation(ref, timeout_s=_timeout(ctx))
+        view = _call_with_recovery(
+            lambda: actions.open_conversation(ref, timeout_s=_timeout(owner)),
+            ctx=owner,
+            actions=actions,
+            ref=ref,
+            expected_page=PageKind.CHAT,
+            recovery=recovery,
+            stage="resume_open",
+        )
         if not ref.stable_id:
-            view = actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx))
+            view = _call_with_recovery(
+                lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(owner)),
+                ctx=owner,
+                actions=actions,
+                ref=ref,
+                expected_page=PageKind.CHAT,
+                recovery=recovery,
+                stage="resume_read",
+            )
     else:
         raise records.RecordError("pending_target_unavailable")
     conversation_key = records.capture_conversation_key(owner.connection, capture_key)
@@ -454,7 +567,7 @@ def resume_unread(
         conversation_key = _register_conversation(owner, ref)
     return _collect(
         owner, actions, ref, conversation_key, observation_key, capture_key,
-        decision_id, view, defer_completion=defer_completion,
+        decision_id, view, defer_completion=defer_completion, recovery=recovery,
     )
 
 

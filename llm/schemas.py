@@ -33,7 +33,7 @@ KeyList = Annotated[list[FactId], Field(max_length=40)]
 UiAnomalyKind = Literal[
     "blocking_dialog", "unexpected_page", "missing_target", "unknown_anomaly",
 ]
-UiRecoveryIntent = Literal["dismiss_dialog", "navigate_back", "retry_control"]
+UiRecoveryIntent = Literal["dismiss_dialog", "navigate_back", "retry_control", "stop"]
 UiPageKind = Literal["chat", "messages", "jobs", "job_detail", "unknown"]
 UiControlRole = Literal[
     "dialog_dismiss", "dialog", "back", "retry", "list_item", "button",
@@ -294,10 +294,10 @@ class UiRecoveryRequest(StrictModel):
 
 
 class UiRecoveryPlan(StrictModel):
-    """限定模型只能分类异常并选择一个已提供候选及枚举恢复意图。"""
+    """限定模型分类异常、选择一个已提供候选，或在无安全候选时明确停止。"""
 
     anomaly: UiAnomalyKind
-    candidate_id: UiCandidateId
+    candidate_id: UiCandidateId | None
     recovery_intent: UiRecoveryIntent
 
 
@@ -305,10 +305,16 @@ def validate_ui_recovery_plan(
     plan: UiRecoveryPlan,
     request: UiRecoveryRequest,
 ) -> None:
-    """拒绝引用请求外候选或未允许恢复意图的计划。"""
+    """拒绝引用请求外候选、未允许意图或未绑定的停止计划。"""
 
+    if plan.recovery_intent not in request.allowed_recovery_intents:
+        raise ValueError("recovery_intent_not_allowed")
+    if plan.recovery_intent == "stop":
+        if plan.candidate_id is not None:
+            raise ValueError("stop_plan_must_not_select_candidate")
+        return
+    if plan.candidate_id is None:
+        raise ValueError("recovery_candidate_required")
     candidate_ids = {candidate.candidate_id for candidate in request.candidates}
     if plan.candidate_id not in candidate_ids:
         raise ValueError("ui_candidate_not_supplied")
-    if plan.recovery_intent not in request.allowed_recovery_intents:
-        raise ValueError("recovery_intent_not_allowed")

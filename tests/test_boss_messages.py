@@ -1027,6 +1027,51 @@ class BossMessagesTests(unittest.TestCase):
                         {"op-1", "op-2"},
                     )
 
+    def test_open_conversation_falls_back_to_complete_fields_when_stable_id_absent(self) -> None:
+        """稳定 ID 不在聊天页时，仅当联系人、公司和职位均匹配才允许核验成功。"""
+
+        listing_xml = (
+            '<hierarchy><node resource-id="recyclerView" scrollable="true">'
+            '<node clickable="true" bounds="[0,100][1000,300]" conversation-id="c-1">'
+            '<node resource-id="tv_name" text="张三"/>'
+            '<node resource-id="company" text="示例公司"/>'
+            '<node resource-id="job" text="后端工程师"/>'
+            '<node resource-id="tv_msg" text="你好"/>'
+            '<node resource-id="tv_time_v2" text="10:20"/></node></node></hierarchy>'
+        )
+
+        def chat_xml(position: str) -> str:
+            """构造没有会话 ID、但显式提供联系人和公司字段的聊天页。"""
+
+            return (
+                '<hierarchy><node text="聊天"/>'
+                '<node resource-id="chat_header_contact" text="张三"/>'
+                '<node resource-id="chat_header_company" text="示例公司"/>'
+                f'<node resource-id="tv_position_name" text="{position}"/>'
+                '<node resource-id="chat_input" class="android.widget.EditText"/>'
+                '<node text="发送"/>'
+                '<node resource-id="message_item" direction="inbound"><node text="你好"/></node>'
+                '</hierarchy>'
+            )
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-stable-id-field-fallback", log_dir=log_dir)
+            actions = BossActions(_FakeDevice(trace, [listing_xml, chat_xml("后端工程师")]))
+            ref = actions.read_conversation_list(timeout_s=2.0).items[0].ref
+            view = actions.open_conversation(ref, timeout_s=2.0)
+
+            mismatch_trace = TraceContext.create("b3-stable-id-field-mismatch", log_dir=log_dir)
+            mismatch_actions = BossActions(
+                _FakeDevice(mismatch_trace, [listing_xml, chat_xml("另一个职位")])
+            )
+            mismatch_ref = mismatch_actions.read_conversation_list(timeout_s=2.0).items[0].ref
+            with self.assertRaises(BossActionError) as raised:
+                mismatch_actions.open_conversation(mismatch_ref, timeout_s=2.0)
+
+        self.assertEqual(view.ref, ref)
+        self.assertTrue(ref.stable_id)
+        self.assertEqual(raised.exception.reason, "identity_mismatch")
+
     def test_open_conversation_verifies_real_header_without_container_marker(self) -> None:
         """真机聊天页无 header 容器标记时，用联系人核对且不因别的职位卡误判。"""
 

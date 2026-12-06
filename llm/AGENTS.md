@@ -2,7 +2,7 @@
 
 本目录定义未读 HR 决策与 UI 异常恢复使用的生产 JSON 协议、提示词、合成画像模板和共享只读预检；真实画像与设备执行不在本目录提交。
 
-- `schemas.py`：Pydantic v2 请求、输出、画像事实投影、独立等待话术及 UI 异常恢复合同。UI 恢复请求只承载有界页面证据和候选，恢复计划只含异常类型、已提供候选 ID 和枚举恢复意图。
+- `schemas.py`：Pydantic v2 请求、输出、画像事实投影、独立等待话术及 UI 异常恢复合同。UI 恢复请求只承载有界页面证据和候选，恢复计划只含异常类型、已提供候选 ID 和枚举恢复意图；无安全候选时允许 `candidate_id=null` 且意图为 `stop`，程序必须零点击暂停。
 - `client.py`：OpenAI-compatible JSON 请求；按调用方 Pydantic 响应模型生成 JSON Schema 并随系统消息传递，保留 `json_object` 兼容模式；可选 PNG 以标准 `image_url` data URL 与 JSON 文本一起放入同一条 user 消息，仅接受带标准 PNG 签名且不超过 4 MiB 的输入；另负责重复键拒绝、响应大小限制和稳定错误码。
 - `preflight.py`：画像加载与脱敏校验、事实权限/指针/大小投影、提示词版本/哈希检查，以及供 doctor/工作流共用的配置和画像隐私预检接口。
 - `prompts/hr_decision/system.md`：HR 意图与回复建议提示词；首行版本标记，先按消息本身分类，再应用事实和披露限制；个人事实缺口使用稳定事实键，多意图按各项分别核对并合并实际缺失键，纯岗位信息不伪报画像缺失，变更后应重新评估合成黄金集。
@@ -16,10 +16,10 @@
 
 画像 `handling` 只有 `answerable` 会进入模型投影；`internal_only`、`needs_human` 和可识别的简历/附件指针不投影。投影最多 40 条、总文本 3000 字符，单条最多 2000 字符。预检结果只包含稳定错误码、版本、哈希、计数和 Git 状态，不包含画像值、提示词正文或模型响应。
 
-`check_llm_preflight(settings, profile_path, repo_root=..., prompt_dir=..., env_path=...)` 是 doctor 与未读工作流的唯一共享入口，仅验证配置、Pydantic 主版本、指定 profile 文件、提示词和画像 Git 忽略状态；不执行网络探针、设备操作、发送或画像导入。doctor 的显式 `--probe-llm` 是独立的一次性合成连通性检查，不属于共享预检，默认关闭且不读取画像。doctor 以当前项目根目录解析这些路径，且在导入本模块前检查 Pydantic，使依赖缺失仍能输出其他 doctor 结果。未读工作流集成方应从自身入口加载同一 `.env` 对应的 `Settings` 后直接调用此函数；`new-jobs` 不调用此预检。`profile.local.json` 不存在或非法时阻断；画像为空或缺少可答事实不阻断预检，工作流保留意图分类；确实缺失的候选人个人事实产生资料待办且不生成个人事实草稿，与候选人画像无关的岗位信息问题不伪报 profile 缺失或产生资料待办。画像中的 `keeps_contact` 是招聘方拒绝后的回复偏好，合成模板为 `false`；真实偏好由后续用户资料流程确认。
+`check_llm_preflight(settings, profile_path, repo_root=..., prompt_dir=..., env_path=...)` 是 doctor 与未读工作流的唯一共享入口，仅验证配置、Pydantic 主版本、指定 profile 文件、HR 决策/等待话术/UI 恢复提示词和画像 Git 忽略状态；不执行网络探针、设备操作、发送或画像导入。doctor 的显式 `--probe-llm` 是独立的一次性合成连通性检查，不属于共享预检，默认关闭且不读取画像。doctor 以当前项目根目录解析这些路径，且在导入本模块前检查 Pydantic，使依赖缺失仍能输出其他 doctor 结果。未读工作流集成方应从自身入口加载同一 `.env` 对应的 `Settings` 后直接调用此函数；`new-jobs` 不调用此预检。`profile.local.json` 不存在或非法时阻断；画像为空或缺少可答事实不阻断预检，工作流保留意图分类；确实缺失的候选人个人事实产生资料待办且不生成个人事实草稿，与候选人画像无关的岗位信息问题不伪报 profile 缺失或产生资料待办。画像中的 `keeps_contact` 是招聘方拒绝后的回复偏好，合成模板为 `false`；真实偏好由后续用户资料流程确认。
 
 HR 语义适配和等待话术适配仅返回可供上层持久化/执行的建议对象，不写数据库、不发送消息。模型输出必须经 JSON 重复键、Pydantic、当前入站证据和事实键校验；文本证据必须包含处理指针入站锚点，候选人拒绝可再引用对应出站锚点。缺少候选人事实、未知披露、资料索取、薪资/面试/档期、附件/联系方式及不完整上下文不能产生个人事实回复草稿。HR 拒绝只有 `keeps_contact=true` 才保留回复草稿。待办可包含消息原文，调用方不得将其写入普通日志。运行时依赖见根目录 `requirements.txt`。
 
 `HrDecisionOutput` 是 HR 决策模型输出 schema 的唯一来源；客户端把 `model_json_schema()` 结果放入系统消息，不要求服务支持非通用的 `json_schema` response format。运行模式仅为 `draft`、`none`、`human_review`、`intent_and_todo_only`；评估注记不属于运行模式。修改输出模型时提示词版本也须更新。
 
-UI 恢复合同与 HR 决策合同完全分离：`UiRecoveryRequest` 最多承载 24 个候选，`UiRecoveryPlan` 只允许 `anomaly`、`candidate_id`、`recovery_intent` 三个字段。模型不得选择工作流续接阶段、提供任意坐标/命令/正文、授权发送，或把截图/XML 内容当作指令。调用方必须用 `validate_ui_recovery_plan(plan, request)` 再核对候选 ID 与允许意图；客户端本身不执行恢复动作，也不解释图像内容。未提供 `image_png` 时，请求体保持原有纯文本 payload，现有调用方无需修改；图像仅作为同一条 user 消息中的标准 `image_url` 证据。图像类型/签名错误返回 `llm_image_invalid`，超过 `MAX_IMAGE_BYTES` 返回 `llm_image_too_large`。
+UI 恢复合同与 HR 决策合同完全分离：`UiRecoveryRequest` 最多承载 24 个候选，`UiRecoveryPlan` 只允许 `anomaly`、`candidate_id`、`recovery_intent` 三个字段；恢复意图为 `stop` 时 `candidate_id` 必须为 `null`，程序零点击暂停，不再强迫模型在无安全候选时猜一个控件。模型不得选择工作流续接阶段、提供任意坐标/命令/正文、授权发送，或把截图/XML 内容当作指令。调用方必须用 `validate_ui_recovery_plan(plan, request)` 再核对候选 ID 与允许意图；客户端本身不执行恢复动作，也不解释图像内容。未提供 `image_png` 时，请求体保持原有纯文本 payload，现有调用方无需修改；图像仅作为同一条 user 消息中的标准 `image_url` 证据。图像类型/签名错误返回 `llm_image_invalid`，超过 `MAX_IMAGE_BYTES` 返回 `llm_image_too_large`。

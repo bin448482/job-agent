@@ -7,7 +7,9 @@
 ## 文件索引
 
 - `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation；打开前先保存不要求跨次会话身份的 observation，打开并核验聊天后从最新尾部向上读取到可证明历史起点，跨过我方出站，把按时间排序的全部可见双方消息、读取边界、缺失原因和可证明消息键独立保存为 `hr_capture`。设备失败或预算耗尽时保留已取得范围；同一 observation 的恢复只更新同一快照。没有稳定消息身份或快照不完整时返回 `needs_review`，不产生发送资格。
-- `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、完整采集持久化、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记；支持正整数 `max_conversations` 单次上限，所有路径都要求 Profile 与语义适配器，不设跳过模型判断的仅采集分支。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。
+- `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、完整采集持久化、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记；支持正整数 `max_conversations` 单次上限，所有路径都要求 Profile 与语义适配器，不设跳过模型判断的仅采集分支。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。异常弹窗由 `unread_recovery` 处理；每个阶段和模型/预留/发送边界写入 checkpoint，运行结束时返回脱敏 checkpoint 摘要。
+- `unread_recovery.py`：编排恢复取证、确定性弹窗确认、受限 `ui_recovery` 模型计划、程序候选/意图/页面绑定和单步执行。模型只接收有界候选和截图，不接收工作流阶段或发送授权；原始 XML/截图/前台/候选写入忽略目录，摘要不含标签或正文。
+- `checkpoint.py`：把未读阶段、目标、observation/capture/pending 键、恢复次数、页面/前台、筛选、副作用状态和证据引用写入 `workflow_decisions` 的 `unread_checkpoint`；跨进程只读取最新开放断点，暂停保留，正常结束关闭，旧库无需迁移。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
 - `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界。文本证据必须含处理指针入站锚点；重复的入站正文统一转为身份歧义、引用全部重复锚点并建立待办；纯媒体无文本证据时统一为 uncertain/none。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或待办，多意图中的受保护子意图须保留对应人工原因码，所需个人事实逐项核对后仅汇总实际缺失键。仅当面试之外另有到岗或独立档期问题时才额外分类 availability。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
@@ -35,6 +37,8 @@
 - 等待话术同时检查无标签邮箱、可选 `+86`/`0086` 前缀及常见分隔符的中国手机号，以及标准 10/11 位北美号码；固定回退必须再次满足相同完整校验，否则返回稳定 `holding_identity_invalid`，披露结尾标点保留且避免重复句号。
 - 未读 CLI 共享预检成功后才打开 SQLite 或创建设备，所有运行都加载模型与 Profile。`authorize_replies=False` 只阻止发送，不阻止扫描与持久化。正式响应模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`；`decision_pending` 不允许发送。HR 决定与人工待办先落库，再执行可授权回复；待办不阻断扫描。
 - 未读 CLI 的 `--max-conversations N` 必须为正整数，计入恢复/新采集会话；缺省不限制。每次会话先持久化完整采集，再以同一采集上下文执行模型判断与既有授权、新鲜度、unknown 合同；到达范围上限时不再读取下一候选，直接结束扫描并恢复筛选；unknown导航、未读/身份/采集状态不提升为可处理对象。
+- 异常恢复默认预算为 2 个动作。每次恢复先重新采样页面/XML/截图/前台，唯一确认候选可确定性处理，其余才向 `ui_recovery` 模型提交有界候选；计划必须引用本次已提供、非歧义、标签为“知道了/我知道了”的候选，且意图只能是 `dismiss_dialog`；模型也可在没有安全候选时返回 `candidate_id=null` 与 `stop`。点击一次后重读页面；仍异常则预算内重新取证，超出预算、候选多个、计划不存在/未绑定/停止或恢复后身份无法证明时暂停并保留 checkpoint，不采集、不决策、不发送。
+- 进程重启先读取最新开放 checkpoint，并把对应 pending 发现排在前面；已提交决定、消息键和回复预留按既有稳定键去重。人工关闭弹窗后当前聊天页可重新核验身份后从 pending 续接；输入/发送 unknown 仍进入 reconciliation，禁止重放。
 - 回复前必须通过 `read_conversation(expected_ref=...)` 确认聊天身份、最新尾部和目标入站仍唯一；随后由 B2 自己再次核验身份/输入并点击一次。该两阶段检查之间仍有 UI 变化窗口，B2 的现有发送器不接收入站目标锚点；离线验证不证明此窗口的真机行为。
 - `records.reserve_hr_reply` 按入站 `message_key` 阻止同一消息重复预留；相同正文但不同入站键可独立处理。只有 B2 返回唯一 `performed` 新增 outbound 后，`record_hr_reply_result` 才写正式 outbound；记录失败保留 pending 预留。unknown/inflight 不自动重试。
 - `transport(url, headers, body, timeout_s)` 保留供合成离线模拟的注入接口；默认请求使用标准库 urllib 到 `LLM_BASE_URL/chat/completions`，不自行读取 `.env`。缺 `message_id` 时以 `order:<order>` 兼容旧视口，但持久化工作流应传稳定消息键。结构和引用校验不能证明自然语言绝无幻觉；未读 CLI、待办持久化与设备编排已完成离线集成，本阶段未调用真实模型、操作真实设备或执行实机验收。

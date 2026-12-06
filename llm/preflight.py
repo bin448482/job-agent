@@ -235,6 +235,7 @@ def check_llm_preflight(
     for name, relative in (
         ("hr_decision", Path("hr_decision/system.md")),
         ("holding_message", Path("holding_message/system.md")),
+        ("ui_recovery", Path("ui_recovery/system.md")),
     ):
         validation = validate_prompt_file(directory / relative)
         if not validation.valid:

@@ -1456,11 +1456,19 @@ def _verify_chat_identity(
         (_node_identity(node) for node in header_nodes if _node_identity(node)), None
     )
     if ref.stable_id is not None:
-        if observed_id is None:
+        if observed_id is not None:
+            if observed_id != ref.stable_id:
+                raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
+            return
+        # 真机聊天页通常不暴露列表稳定 ID；只有在联系人和公司字段均由
+        # 当前聊天 XML 明确给出且全部匹配时，才允许作为可比对的身份证据。
+        if not (ref.contact and ref.company):
             raise _error(actions, "identity_unavailable", operation_id, page, effect=True)
-        if observed_id != ref.stable_id:
+        observed_job = _header_text(
+            root, ("tv_position_name", "tv_job_name", "job_title", "tv_position", "position_name")
+        )
+        if ref.job and observed_job is not None and observed_job != ref.job:
             raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
-        return
     observed = {
         "contact": next((
             value for header in header_nodes

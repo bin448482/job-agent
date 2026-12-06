@@ -122,6 +122,23 @@ class UiRecoveryContractTests(unittest.TestCase):
                 UiRecoveryPlan(**_plan(recovery_intent="retry_control")), request
             )
 
+        stop_request = _request(allowed_recovery_intents=["dismiss_dialog", "stop"])
+        validate_ui_recovery_plan(
+            UiRecoveryPlan(anomaly="unknown_anomaly", candidate_id=None, recovery_intent="stop"),
+            stop_request,
+        )
+        with self.assertRaisesRegex(ValueError, "stop_plan_must_not_select_candidate"):
+            validate_ui_recovery_plan(
+                UiRecoveryPlan(**_plan(recovery_intent="stop")), stop_request
+            )
+        with self.assertRaisesRegex(ValueError, "recovery_candidate_required"):
+            validate_ui_recovery_plan(
+                UiRecoveryPlan(
+                    anomaly="blocking_dialog", candidate_id=None, recovery_intent="dismiss_dialog"
+                ),
+                request,
+            )
+
 
 class MultimodalPayloadTests(unittest.TestCase):
     """覆盖纯文本兼容、PNG data URL 组成和图像输入拒绝。"""

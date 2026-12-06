@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from actions.boss import BossActions, BossActionError, PageKind
@@ -26,7 +27,9 @@ from workflows.records import RecordError
 from workflows import records
 from doctor.runtime import diagnose_runtime_fault
 
+from .checkpoint import CheckpointStore, target_payload
 from .unread_capture import capture_unread, resume_unread
+from .unread_recovery import UnreadRecovery
 
 if TYPE_CHECKING:
     from llm.schemas import Profile
@@ -69,12 +72,33 @@ def _read_message_list(
     ctx: RunContext,
     actions: BossActions,
     recovery: dict[str, Any],
+    ui_recovery: UnreadRecovery | None = None,
 ) -> Any:
     """Read the current list, allowing one verified recovery for a safe read fault."""
 
     try:
         return actions.read_conversation_list(timeout_s=_timeout(ctx))
     except BossActionError as error:
+        if (ui_recovery is not None and error.page is not None
+                and error.page.kind == PageKind.DIALOG):
+            outcome = ui_recovery.recover(
+                expected_page=PageKind.MESSAGES,
+                target=None,
+                stage="read_message_list",
+                reason=error.reason,
+            )
+            if not outcome.recovered or outcome.page is None or outcome.page.kind != PageKind.MESSAGES:
+                raise _UnreadWorkflowPause(
+                    outcome.reason or "runtime_recovery_failed",
+                    outcome.page.kind if outcome.page is not None else PageKind.UNKNOWN,
+                ) from error
+            try:
+                return actions.read_conversation_list(timeout_s=_timeout(ctx))
+            except BossActionError as reread_error:
+                raise _UnreadWorkflowPause(
+                    "runtime_recovery_failed",
+                    reread_error.page.kind if reread_error.page else PageKind.UNKNOWN,
+                ) from reread_error
         diagnosis = diagnose_runtime_fault(
             stage="read_conversation_list",
             reason=error.reason,
@@ -374,9 +398,21 @@ def _process_capture(
     decision_adapter: DecisionAdapter,
     holding_adapter: HoldingAdapter,
     counts: dict[str, int],
+    checkpoint: CheckpointStore | None = None,
 ) -> str:
     """处理最后一段未回复入站，先持久化决定与待办，再执行授权回复。"""
 
+    def mark(stage: str, **fields: Any) -> None:
+        """在模型、预留和发送等副作用边界写入最新断点。"""
+
+        if checkpoint is not None:
+            checkpoint.update(stage, target=target_payload(ref), **fields)
+
+    mark("decision_ready", observation_key=capture.get("observation_key"),
+         conversation_key=capture.get("conversation_key"),
+         capture_key=capture.get("capture_key"),
+         pending_decision_id=capture.get("decision_id"),
+         last_confirmed_action="capture_complete", side_effect_state="not_started")
     if capture.get("result") == "already_answered":
         counts["no_reply"] += 1
         return "done"
@@ -442,6 +478,8 @@ def _process_capture(
     )
     records.save_hr_decision(ctx, message_key, audit, reply_text)
     counts["decisions"] += 1
+    mark("decision_saved", pending_decision_id=capture.get("decision_id"),
+         last_confirmed_action="decision_saved", side_effect_state="not_started")
 
     needs_task = parameters.get("todo_required") is True or mode in {
         "human_review", "intent_and_todo_only", "decision_pending",
@@ -464,7 +502,11 @@ def _process_capture(
         } else "done"
     if not reply_text:
         return "not_performed" if needs_task else "done"
+    mark("freshness_check_started", last_confirmed_action="freshness_check_started",
+         side_effect_state="not_started")
     if not _fresh_target(actions, ref, capture, message_key, ctx):
+        mark("freshness_changed", last_confirmed_action="freshness_changed",
+             side_effect_state="not_performed")
         return "freshness_changed"
 
     reply_decision = records.previous_hr_decision(ctx.connection, message_key)
@@ -473,6 +515,8 @@ def _process_capture(
     reply_decision_id, reserved = records.reserve_hr_reply(ctx, message_key, int(reply_decision["id"]))
     if not reserved:
         return "unknown"
+    mark("reply_reserved", last_confirmed_action="reply_reserved",
+         side_effect_state="reserved")
     try:
         send_result: SendTextResult = actions.send_text(
             ref,
@@ -484,6 +528,8 @@ def _process_capture(
         action_result = "unknown" if error.effect_may_have_occurred else "not_performed"
         records.record_hr_reply_result(ctx, reply_decision_id, action_result)
         counts["input_method_restore_failed"] += 1
+        mark("reply_result", last_confirmed_action="reply_action",
+             side_effect_state=action_result)
         return "unknown" if action_result == "unknown" else "not_performed"
     if send_result.status == "performed" and send_result.new_outbound_messages == 1:
         outbound = _outbound_record(ctx, capture["conversation_key"], message_key, reply_text)
@@ -492,6 +538,8 @@ def _process_capture(
         counts["holding_sent"] += int(mode in {"human_review", "intent_and_todo_only"})
         counts["input_method_restored"] += int(send_result.input_method_restore == "restored")
         counts["input_method_restore_failed"] += int(send_result.input_method_restore != "restored")
+        mark("reply_result", last_confirmed_action="reply_sent",
+             side_effect_state="sent")
         return "done"
     result_name = "not_performed" if send_result.status in {"not_performed", "failed"} else "unknown"
     records.record_hr_reply_result(ctx, reply_decision_id, result_name)
@@ -499,6 +547,8 @@ def _process_capture(
     counts["input_method_restore_failed"] += int(
         send_result.input_method_restore not in {"restored", "not_needed"}
     )
+    mark("reply_result", last_confirmed_action="reply_action",
+         side_effect_state=result_name)
     return "not_performed" if result_name == "not_performed" else "unknown"
 
 
@@ -515,6 +565,8 @@ def run_unread_message_batch(
     decision_adapter: DecisionAdapter | None = None,
     holding_adapter: HoldingAdapter | None = None,
     max_conversations: int | None = None,
+    recovery_dir: str | Path | None = None,
+    recovery_budget: int = 2,
 ) -> dict[str, Any]:
     """扫描未读 HR，先持久化完整采集，再基于该上下文执行语义决策。"""
 
@@ -524,6 +576,8 @@ def run_unread_message_batch(
         type(max_conversations) is not int or max_conversations <= 0
     ):
         raise RecordError("max_conversations_invalid")
+    if type(recovery_budget) is not int or recovery_budget <= 0:
+        raise RecordError("recovery_budget_invalid")
     if profile is None:
         raise RecordError("profile_required")
     if decision_adapter is None or holding_adapter is None:
@@ -531,7 +585,29 @@ def run_unread_message_batch(
 
         decision_adapter = decision_adapter or decide_hr_intent
         holding_adapter = holding_adapter or generate_holding_message
+    previous_checkpoint = records.latest_unread_checkpoint(ctx.connection)
     records.create_hr_operation(ctx, "boss")
+    checkpoint = CheckpointStore(ctx, previous_checkpoint)
+    checkpoint.update(
+        "workflow_start",
+        filter_active=None,
+        pause_reason=None,
+        side_effect_state="not_started",
+    )
+    evidence_root = (
+        Path(recovery_dir) if recovery_dir is not None
+        else Path(settings.trace_log_dir).parent / "recovery"
+    )
+    ui_recovery = UnreadRecovery(
+        ctx=ctx,
+        actions=actions,
+        settings=settings,
+        checkpoint=checkpoint,
+        evidence_root=evidence_root,
+        budget=recovery_budget,
+        transport=transport,
+        prompt_dir=prompt_dir,
+    )
     counts = {
         "discovered": 0,
         "opened": 0,
@@ -560,10 +636,20 @@ def run_unread_message_batch(
     ) -> dict[str, Any]:
         """Finalize the operation and report the active mode and its bounded capture count."""
 
+        recovery_payload = dict(result_recovery or recovery)
+        recovery_payload["ui_recovery"] = ui_recovery.summary()
         payload = _finish(
             ctx, result_status, result_reason, counts, result_page, result_scope,
-            result_recovery,
+            recovery_payload,
         )
+        try:
+            if result_status == "paused":
+                checkpoint.update("workflow_paused", pause_reason=result_reason)
+            else:
+                checkpoint.resolve(result_reason)
+        except Exception:
+            pass
+        payload["checkpoint"] = checkpoint.summary()
         if max_conversations is not None:
             payload["execution_mode"] = "decision"
             payload["conversation_limit"] = max_conversations
@@ -585,14 +671,38 @@ def run_unread_message_batch(
     if any(item["action_result"] == "unknown" for item in pending_discoveries):
         status, reason = "paused", "unresolved_discovery_requires_reconciliation"
         return finish_run(status, reason, final_page, None, recovery)
+    if previous_checkpoint and previous_checkpoint.get("pending_decision_id") is not None:
+        target_decision = previous_checkpoint["pending_decision_id"]
+        pending_discoveries.sort(
+            key=lambda item: 0 if item["decision_id"] == target_decision else 1
+        )
 
     try:
         page = actions.open_messages(timeout_s=_timeout(ctx))
+        if page.kind == PageKind.DIALOG:
+            outcome = ui_recovery.recover(
+                expected_page=PageKind.MESSAGES,
+                target=None,
+                stage="open_messages",
+                reason="dialog_on_messages_entry",
+            )
+            if not outcome.recovered or outcome.page is None or outcome.page.kind != PageKind.MESSAGES:
+                raise _UnreadWorkflowPause(
+                    outcome.reason or "messages_navigation_unconfirmed",
+                    outcome.page.kind if outcome.page is not None else PageKind.UNKNOWN,
+                )
+            page = outcome.page
         if page.kind != PageKind.MESSAGES:
             raise _UnreadWorkflowPause("messages_navigation_unconfirmed", page.kind)
         final_page = page.kind.value
-        page = _read_message_list(ctx, actions, recovery)
+        checkpoint.update("messages_ready", page_kind=page.kind.value,
+                          last_confirmed_action="open_messages")
+        page = _read_message_list(ctx, actions, recovery, ui_recovery)
         original_filter_active = page.filter_active
+        checkpoint.update("list_ready", page_kind=(
+                          page.page.kind.value if page.page is not None else "unknown"),
+                          filter_active=page.filter_active,
+                          last_confirmed_action="read_message_list")
 
         handled: set[tuple[str, ...]] = set()
         for pending in pending_discoveries:
@@ -601,14 +711,34 @@ def run_unread_message_batch(
                 break
             owner = replace(ctx, operation_id=pending["operation_id"])
             conversation_attempts += 1
+            pending_ref_data = json.loads(pending["decision_value"]).get("observation", {}).get("ref")
+            if isinstance(pending_ref_data, dict):
+                checkpoint.update(
+                    "resume_pending",
+                    target=pending_ref_data,
+                    observation_key=pending["observation_key"],
+                    pending_decision_id=int(pending["decision_id"]),
+                    last_confirmed_action="resume_pending",
+                    side_effect_state="not_started",
+                )
             capture = resume_unread(
                 owner, actions, int(pending["decision_id"]), defer_completion=True,
+                recovery=ui_recovery,
             )
             capture_count += 1
             ref_data = json.loads(pending["decision_value"]).get("observation", {}).get("ref")
             if not isinstance(ref_data, dict):
                 raise RecordError("pending_identity_unavailable")
             ref = ConversationRef(**ref_data)
+            checkpoint.update(
+                "resume_captured",
+                target=target_payload(ref),
+                observation_key=capture.get("observation_key"),
+                conversation_key=capture.get("conversation_key"),
+                capture_key=capture.get("capture_key"),
+                pending_decision_id=int(pending["decision_id"]),
+                last_confirmed_action="resume_captured",
+            )
             counts["opened"] += 1
             counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
             assert profile is not None
@@ -621,6 +751,7 @@ def run_unread_message_batch(
                 decision_adapter=decision_adapter,
                 holding_adapter=holding_adapter,
                 counts=counts,
+                checkpoint=checkpoint,
             )
             if outcome == "done":
                 handled.add(_identity(ref) or ("pending", pending["observation_key"]))
@@ -648,7 +779,7 @@ def run_unread_message_batch(
                 raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)
             if max_conversations is not None and conversation_attempts >= max_conversations:
                 raise _UnreadConversationLimit(page.kind)
-            page = _read_message_list(ctx, actions, recovery)
+            page = _read_message_list(ctx, actions, recovery, ui_recovery)
 
         if original_filter_active is False:
             if page.filter_active is not False:
@@ -664,6 +795,8 @@ def run_unread_message_batch(
             status, reason = "partial", "preexisting_filter_scope_limited"
         else:
             raise _UnreadWorkflowPause("filter_state_unavailable", PageKind.MESSAGES)
+        checkpoint.update("filter_applied", filter_active=page.filter_active,
+                          last_confirmed_action="conversation_filter")
 
         seen_viewports: set[str] = set()
         observed_rows: set[tuple[str, ...]] = set()
@@ -698,8 +831,26 @@ def run_unread_message_batch(
                     raise _UnreadWorkflowPause("conversation_identity_ambiguous", PageKind.MESSAGES)
                 assert identity is not None
                 conversation_attempts += 1
-                capture = capture_unread(ctx, actions, candidate, defer_completion=True)
+                checkpoint.update(
+                    "open_target",
+                    target=target_payload(candidate.ref),
+                    page_kind=PageKind.MESSAGES.value,
+                    last_confirmed_action="select_unread_target",
+                    side_effect_state="not_started",
+                )
+                capture = capture_unread(
+                    ctx, actions, candidate, defer_completion=True, recovery=ui_recovery,
+                )
                 capture_count += 1
+                checkpoint.update(
+                    "target_captured",
+                    target=target_payload(candidate.ref),
+                    observation_key=capture.get("observation_key"),
+                    conversation_key=capture.get("conversation_key"),
+                    capture_key=capture.get("capture_key"),
+                    pending_decision_id=capture.get("decision_id"),
+                    last_confirmed_action="target_captured",
+                )
                 counts["discovered"] += 1
                 counts["opened"] += 1
                 counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
@@ -712,6 +863,7 @@ def run_unread_message_batch(
                     decision_adapter=decision_adapter,
                     holding_adapter=holding_adapter,
                     counts=counts,
+                    checkpoint=checkpoint,
                 )
                 if outcome == "done":
                     handled.add(identity)
@@ -746,7 +898,7 @@ def run_unread_message_batch(
                     raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)
                 if max_conversations is not None and conversation_attempts >= max_conversations:
                     raise _UnreadConversationLimit(page.kind)
-                page = _read_message_list(ctx, actions, recovery)
+                page = _read_message_list(ctx, actions, recovery, ui_recovery)
                 continue
 
             if page.bottom_reached is True:
@@ -788,6 +940,8 @@ def run_unread_message_batch(
             )
             recovery["filter_restore"]["status"] = "restored"
             final_page = PageKind.MESSAGES.value
+            checkpoint.update("filter_restored", filter_active=False,
+                              last_confirmed_action="restore_conversation_filter")
         except BossActionError as error:
             recovery["filter_restore"] = {
                 "status": "failed",
