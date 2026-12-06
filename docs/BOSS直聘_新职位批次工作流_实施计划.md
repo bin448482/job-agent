@@ -38,9 +38,16 @@ python -m cli workflow new-jobs --serial SERIAL --manual --evidence-dir data/acc
   - `test_open_job_rejects_detail_with_different_identity_fields`：详情标题/公司/招聘者任一明确不同仍 `identity_mismatch`，单次点击、可能副作用保留。
   - `test_open_job_accepts_detail_company_full_name_for_list_abbreviation`：列表简称被详情全称包含时仍成功。
   - `test_open_job_writes_paired_click_evidence_when_requested`：按操作 ID/attempt 生成前后 XML、截图、标注 HTML 与坐标 JSON。
-- `python -m unittest discover -s tests -q`：187 tests OK（含 `tests.test_cli.test_main` 的 `--evidence-dir` 参数解析）。
+- `python -m unittest tests.test_cli.test_new_jobs_evidence -v`：1 方法通过，使用合成设备运行正式 `new_jobs_command`，证明 `--evidence-dir` 从 CLI 参数经 `run_new_job_batch` 进入 `BossActions.open_job`，最终由 B1 写出 `{operation_id}-attempt1` 前后 XML/截图、矩形、点击点、标注 HTML 和结果 JSON；点击点为公司矩形中心 (270,290)，批次在后续沟通前按无副作用身份错误暂停。
+- `python -m unittest discover -s tests -q`：整合本地 main 后 212 tests OK（含 `tests.test_cli.test_main` 的 `--evidence-dir` 参数解析和上述 CLI 端到端用例）。
 - 临时（ignored）`python -m unittest data.tmp_checks.test_job_vanish_continue -v`：1 方法通过，验证第一候选 `job_not_visible` 后只在本批次跳过，第二次 `open_job` 选择第二候选；后续 `identity_mismatch` 仍暂停。
 - `git diff --check` 通过。
+
+### main 整合与共存核对
+
+- 基准：本任务开始时子目录分支 HEAD `8148a34`，本地 main `8d68822`，落后 49 个提交；整合过程中 main 又追加 `da8f816 docs: document unread workflow recovery design`，最终以 `da8f816` 为基准。先在保留分支 `backup/boss-card-fix-pre-main-20261207` 提交 `87e9450` 保全原改动，再从 `8d68822` 建立 `bin448482/boss-job-card-fix-main`、cherry-pick 后 rebase 到 `da8f816`，解决文档并发冲突，得到任务提交 `25f11d9`；main 历史完整保留（0 behind、2 ahead，`main` 是 HEAD 祖先）。
+- 新版未读工作流/CLI、`llm/`、doctor 与既有测试随 main 保留；整合后全量 212 tests OK。
+- 主目录未提交的 6 个文件未写入。只读核对：将 `git -C 主目录 diff HEAD` 在临时 worktree 上 `git apply --3way` 时，第二层设计说明干净应用；其余 5 个文件仅在已由本提交包含的相同语义段落/注释上产生冲突（措辞差异），无内容丢失。主目录可丢弃这些已被包含的代码/文档 hunk，只保留干净应用的设计说明改动。
 
 ### 未覆盖边界
 

@@ -14,7 +14,7 @@
 - `test_boss_jobs.py`：B1职位视口字段、来源、方向滚动、身份重定位、partial详情、点击区域贴边、刷新候选变化、详情身份字段差异、可选同次点击取证及总预算。
 - `test_boss_messages.py`：B2真实新职位确认、既有会话口径、发送前基线/旧消息状态/发送失败与发送中/恢复预算；B3筛选面板/应用/单次恢复、配对截图/XML、角标红像素证据及失败unknown、RecyclerView行范围、系统通知、身份歧义、滚动进展/边界、消息视口和共享facade trace。
 - `test_config.py`：.env 解析、默认值、覆盖值、非法键/值报错、可选 grader 键兼容，以及同名系统环境变量被忽略的约定。
-- `test_cli/`：CLI 参数与 doctor/query/workflow JSON；doctor 覆盖共享未读预检、Pydantic 缺失时仍启动、IME 包注册核验、可选 Node/promptfoo 状态、显式合成 LLM 探针，以及空事实模板幂等创建和已有画像保护。
+- `test_cli/`：CLI 参数与 doctor/query/workflow JSON；doctor 覆盖共享未读预检、Pydantic 缺失时仍启动、IME 包注册核验、可选 Node/promptfoo 状态、显式合成 LLM 探针，以及空事实模板幂等创建和已有画像保护。`test_new_jobs_evidence.py` 使用合成设备跑正式 `new_jobs_command`，验证 `--evidence-dir` 经批次入口到 B1 `open_job`，并核对 attempt 文件的点击前/后 XML、截图、目标矩形、点击点与标注 HTML。
 - `test_doctor/`：doctor 数据类、独立 ADB 诊断复用只读合同及运行期故障分类；目录索引见 tests/test_doctor/AGENTS.md。
 - `testdata/hr_reply_golden.json`：长期维护的纯合成 HR 意图黄金数据；不含真实聊天、个人资料、凭据或 `data/` 内容。四例曾写入的 `decision_pending` 从 `expected.response_mode` 移除，保留为案例策略注记，不属于生产模式枚举；候选人拒绝需同时锚定目标入站和拒绝出站消息，未配置档期事实不得作为可答画像输入；2026-12-06 组合面试/薪资案例按各自事实边界核对并列出两个缺失事实键，此数据是工作流临时检查规则的精确例外，不是通过结论。
 - `AGENTS.md`：本目录索引。

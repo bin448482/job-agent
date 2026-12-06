@@ -1,6 +1,6 @@
 # BOSS直聘第二层业务动作设计说明
 
-2026-12-07 B1 open_job 点击定位与同次点击取证最小修正：综合列表存在独立公司控件时，以该点击区域完整位于列表视口内作为可点击条件；整卡被视口边缘截断但公司区域完整可见时直接点击，不再为整卡边界触发多余滚动。无独立点击区域仍按整卡可见性。点击前始终按最新 XML 唯一身份重定位；身份不唯一、目标消失或详情标题/公司/招聘者不一致仍分别报 `target_ambiguous`/`job_not_visible`/`identity_mismatch` 等，保留原停止与可能副作用合同。新增可选 `evidence_dir`，按操作 ID 和点击次数保存点击前列表截图/XML、卡片与目标矩形、实际点击点、点击后详情截图/XML 及标注 HTML，仅本机诊断；默认不启用、不改变业务判定。新职位批次对无副作用的 `job_not_visible` 只在本批次跳过该职位 ID 并重读列表继续。离线 `tests.test_boss_jobs` 17 方法与全量 187 测试通过，临时批次恢复 1 方法通过；本轮未操作手机，未验证真实设备上的身份冲突根因，配对实机证据见实施计划。
+2026-12-07 B1 open_job 点击定位与同次点击取证最小修正：综合列表存在独立公司控件时，以该点击区域完整位于列表视口内作为可点击条件；整卡被视口边缘截断但公司区域完整可见时直接点击，不再为整卡边界触发多余滚动。无独立点击区域仍按整卡可见性。点击前始终按最新 XML 唯一身份重定位；身份不唯一、目标消失或详情标题/公司/招聘者不一致仍分别报 `target_ambiguous`/`job_not_visible`/`identity_mismatch` 等，保留原停止与可能副作用合同。新增可选 `evidence_dir`，按操作 ID 和点击次数保存点击前列表截图/XML、卡片与目标矩形、实际点击点、点击后详情截图/XML 及标注 HTML，仅本机诊断；默认不启用、不改变业务判定。新职位批次对无副作用的 `job_not_visible` 只在本批次跳过该职位 ID 并重读列表继续。离线 `tests.test_boss_jobs` 17 方法、正式 CLI 到 `open_job` 的端到端取证 1 方法与整合本地 main 后全量 212 测试通过，临时批次恢复 1 方法通过；本轮未操作手机，未验证真实设备上的身份冲突根因，配对实机证据见实施计划。
 
 2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
 
