@@ -10,6 +10,7 @@
 - `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；每次请求把 `llm/` 中对应 Pydantic 输出模型生成的 schema 传给模型，适配层继续独立校验枚举、处理指针证据、重复消息歧义、事实和业务边界；多意图的缺失事实按各项分别核对后合并实际缺失键，不清空也不添加无关键；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
 - `boss/unread_capture.py`：先保存本次列表 observation，再打开并核验聊天；从最新尾部向上跨过我方出站读取到可证明历史起点，把按时间排序的全部可见双方消息、读取边界、缺失原因和可证明消息键独立保存为 `hr_capture`。设备失败或预算耗尽时保留已取得范围；同一 observation 的恢复写入复用同一快照键，不重复插入。无稳定跨次会话身份不阻止本次快照保存。
 - `boss/unread_messages.py`：串行扫描未读 HR、恢复 pending 发现、先验证未读筛选及结果页、恢复运行前筛选、持久化完整采集、基于该采集执行 HR 决策及待办持久化，并在本轮授权且新鲜度核验通过后调用 B2；未知发送会阻止后续操作。支持正整数单次会话上限，不设跳过模型判断的仅采集模式。已知无副作用列表读取 timeout/invalid_page 可经 `doctor.runtime` 分类后仅重采一次前台和列表状态，且必须再次证明消息页；原因、次数、页面核验及筛选恢复结果写入脱敏 `runtime_recovery` 摘要。
+- 异常弹窗的截图/XML/前台状态采集、LLM 结构化恢复计划、checkpoint 持久化、程序校验与单步续接目前只有实施计划中的设计，尚未接入 `boss/unread_messages.py` 或 `llm/client.py`；实机发现人工关闭弹窗后可能返回 `identity_unavailable`，因此仍须保留现场并暂停，不能自动重放输入或发送。
 - `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。
 - `boss/`：BOSS 专属工作流及 HR 语义决策适配；入口与索引见 `boss/AGENTS.md`。
 - `__init__.py`：按请求惰性公开通用与 BOSS 工作流主要类型和入口，避免导入单个工作流时加载无关依赖。
