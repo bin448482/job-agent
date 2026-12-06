@@ -349,6 +349,93 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual(tap[1:3], (450, 2300))
         self.assertEqual(set(device.parents), {"op-1"})
 
+    def test_open_messages_launches_from_external_home_then_taps_verified_messages_tab(self) -> None:
+        """从系统桌面只启动一次 BOSS，再从已识别主页定位并核验消息入口。"""
+
+        home_xml = (
+            '<hierarchy><node text="主页"/><node text="职位"/>'
+            + _navigation_labels()
+            + "</hierarchy>"
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.miui.home", ".launcher.Launcher", "<hierarchy />"),
+                    ("com.hpbr.bosszhipin", ".MainActivity", home_xml),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ],
+            )
+            page = BossActions(device).open_messages(timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.MESSAGES)
+        self.assertEqual(sum(call[0] == "launch_app" for call in device.calls), 1)
+        self.assertEqual(sum(call[0] == "tap" for call in device.calls), 1)
+        self.assertEqual(set(device.parents), {"op-1"})
+
+    def test_open_messages_stops_on_login_page_after_launch(self) -> None:
+        """启动后落到登录页时保留现场，不点击消息位置或其它入口。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.miui.home", ".launcher.Launcher", "<hierarchy />"),
+                    ("com.hpbr.bosszhipin", ".MainActivity", '<hierarchy><node text="手机号登录"/></hierarchy>'),
+                ],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).open_messages(timeout_s=2.0)
+
+        self.assertEqual(raised.exception.reason, "unsupported_page")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(sum(call[0] == "launch_app" for call in device.calls), 1)
+        self.assertEqual(sum(call[0] == "tap" for call in device.calls), 0)
+
+    def test_open_messages_from_home_uses_only_unique_current_message_tab(self) -> None:
+        """BOSS 主页从唯一当前 XML 消息入口导航，不假定固定坐标。"""
+
+        home_xml = (
+            '<hierarchy><node text="主页"/><node text="职位"/>'
+            + _navigation_labels()
+            + "</hierarchy>"
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", home_xml),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ],
+            )
+            page = BossActions(device).open_messages(timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.MESSAGES)
+        self.assertEqual(sum(call[0] == "tap" for call in device.calls), 1)
+        tap = next(call for call in device.calls if call[0] == "tap")
+        self.assertEqual(tap[1:3], (450, 2300))
+
+    def test_open_messages_stops_when_message_tab_is_ambiguous(self) -> None:
+        """主页出现重复可点击消息入口时保留页面、不猜测点击目标。"""
+
+        ambiguous_home = (
+            '<hierarchy><node text="主页"/><node text="职位"/>'
+            '<node text="消息" clickable="true" bounds="[0,2200][300,2400]"/>'
+            '<node text="消息" clickable="true" bounds="[300,2200][600,2400]"/>'
+            "</hierarchy>"
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", ambiguous_home)],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).open_messages(timeout_s=2.0)
+
+        self.assertEqual(raised.exception.reason, "target_ambiguous")
+        self.assertFalse(raised.exception.effect_may_have_occurred)
+        self.assertEqual(sum(call[0] == "tap" for call in device.calls), 0)
+
     def test_navigation_retries_tab_once_when_first_tap_is_swallowed(self) -> None:
         """真机偶发首次点击被过渡吞掉时，重新定位后只补一次导航点击。"""
 

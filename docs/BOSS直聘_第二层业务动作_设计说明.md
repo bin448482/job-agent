@@ -109,7 +109,7 @@ flowchart TD
 |---|---|---|
 | `inspect_page()` | 读前台、UI，必要时截图；不导航 | PageState，未知保持未知 |
 | `enter_app()` | 任意前台→必要时启动BOSS→重读；已在BOSS不无故重启 | 到达的PageState，不承诺首页；登录/弹窗作为现场结果 |
-| `open_messages()` | 已识别BOSS页→按当前状态退出详情/选择消息Tab→重读 | 明确消息列表或确认空列表；BACK一次不等于到达 |
+| `open_messages()` | 外部前台仅启动一次BOSS并重读；已识别主页/列表按当前唯一消息Tab导航，聊天/详情按当前状态有界返回→重读 | 明确消息列表或确认空列表；主页入口歧义、登录/弹窗/未知BOSS页停止，不猜测；BACK一次不等于到达 |
 | `open_jobs(source)` | 从真实新职位通知进入，或在已识别的新职位列表继续；推荐入口保持独立 | 列表及实际来源；无通知时在消息页返回 `no_notification` 标记，不改走推荐 |
 | `return_to(target)` | target仅当前已实现的jobs/messages；根据当前页返回并核验 | 到达指定列表及当前视口，不承诺恢复原滚动位置 |
 

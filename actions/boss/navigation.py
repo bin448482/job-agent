@@ -490,9 +490,27 @@ def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> Pa
 
 
 def open_messages(actions: BossActions, *, deadline: float, operation_id: str) -> PageState:
-    """从已识别页面进入消息列表；详情/聊天只回退一次后重新定位。"""
+    """从当前设备进入消息列表；外部前台先启动应用，再重读并按页面导航。"""
 
     page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+    if page.package != actions.boss_package:
+        page = enter_app(actions, deadline=deadline, operation_id=operation_id)
+        page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+        if page.package != actions.boss_package:
+            raise _action_error(
+                actions, "launch_not_confirmed", operation_id, page,
+                effect_may_have_occurred=True,
+            )
+    if ui_xml is None:
+        raise _action_error(
+            actions, "invalid_page", operation_id, page,
+            effect_may_have_occurred=page.package == actions.boss_package,
+        )
+    if page.kind in {PageKind.LOGIN, PageKind.DIALOG, PageKind.UNKNOWN}:
+        raise _action_error(
+            actions, "unsupported_page", operation_id, page,
+            effect_may_have_occurred=page.package == actions.boss_package,
+        )
     return _navigate_to_list(
         actions,
         page,
