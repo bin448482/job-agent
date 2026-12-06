@@ -4,7 +4,9 @@
 
 ## 目录结构
 
-- `job-agent-quick-reference/SKILL.md`：BOSS action 操作指南与数据库模型查询。
+- `job-agent-quick-reference/SKILL.md`：正式 CLI 工作流入口、实机边界和参考索引。
+- `job-agent-quick-reference/references/`：doctor、BOSS action、数据库和开发验证约定的按需参考。
+- `job-agent-quick-reference/scripts/doctor.py`：只委派正式 CLI 的 doctor 兼容包装器；不得扩展为工作流或设备 API 入口。
 - `index.json`：skill 索引（自动生成）。
 - `AGENTS.md`：本目录管理指南。
 
@@ -67,7 +69,7 @@ supports:
 
 | ID | 名称 | 用途 |
 |----|------|------|
-| `job-agent-quick-reference` | Job-Agent 快速参考 | BOSS action 和数据库模型查询 |
+| `job-agent-quick-reference` | Job-Agent 快速参考 | 正式 CLI 工作流边界及 BOSS action / 数据库源码参考 |
 
 ## 同步脚本说明
 

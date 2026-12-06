@@ -5,6 +5,6 @@
   "count": 1,
   "metadata": {
     "project": "job-agent",
-    "purpose": "BOSS action operations and database query reference"
+    "purpose": "CLI workflow boundaries and BOSS action/database source references"
   }
 }
