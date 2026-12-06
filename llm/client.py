@@ -110,9 +110,10 @@ def request_json(
     system_prompt: str,
     payload: BaseModel,
     *,
+    response_schema: type[BaseModel] | None = None,
     transport: Transport | None = None,
 ) -> JsonCallResult:
-    """发送 Pydantic 请求并返回严格解析的模型 JSON 或脱敏错误码。"""
+    """发送 Pydantic 请求和可选响应 schema，并返回严格解析的模型 JSON。"""
 
     if not isinstance(system_prompt, str) or not system_prompt.strip():
         return JsonCallResult(error_code="llm_prompt_invalid")
@@ -125,12 +126,29 @@ def request_json(
         return JsonCallResult(error_code="llm_config_invalid")
     try:
         user_json = payload.model_dump_json(exclude_none=False)
+        schema_prompt = system_prompt
+        if response_schema is not None:
+            if not isinstance(response_schema, type) or not issubclass(response_schema, BaseModel):
+                return JsonCallResult(error_code="input_invalid")
+            schema_json = json.dumps(
+                response_schema.model_json_schema(),
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            schema_prompt = (
+                f"{system_prompt}\n\n"
+                "响应必须严格符合下方 Pydantic 生成的 JSON Schema。所有 required 字段都必须出现；"
+                "除非 schema 明确允许 null，否则不得输出 null。不得添加 schema 之外的字段。\n"
+                "响应 JSON Schema：\n"
+                f"{schema_json}"
+            )
         request_body = json.dumps({
             "model": settings.llm_model,
             "temperature": 0,
             "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": schema_prompt},
                 {"role": "user", "content": user_json},
             ],
         }, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
