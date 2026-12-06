@@ -95,10 +95,11 @@ def create_operation(ctx: RunContext) -> None:
 
 
 def create_hr_operation(ctx: RunContext, platform: str) -> None:
-    """登记未读 HR operation，供会话打开前的 pending 发现记录引用。"""
+    """登记未读 HR operation，并在任何设备动作前确认快照表约束可用。"""
 
     if platform not in {"boss", "liepin"}:
         raise RecordError("hr_platform_invalid")
+    _require_capture_subject_type(ctx.connection)
     with transaction(ctx.connection):
         insert_model(ctx.connection, OperationRecord(
             operation_id=ctx.operation_id,
@@ -106,6 +107,17 @@ def create_hr_operation(ctx: RunContext, platform: str) -> None:
             workflow_id=HR_WORKFLOW_ID,
             started_at=ctx.now_local(),
         ))
+
+
+def _require_capture_subject_type(conn: sqlite3.Connection) -> None:
+    """要求现有库的 workflow_decisions 已允许 capture 主体；旧库不静默降级。"""
+
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workflow_decisions'"
+    ).fetchone()
+    statement = str(row[0] or "").casefold() if row is not None else ""
+    if "'capture'" not in statement:
+        raise RecordError("hr_capture_schema_unsupported")
 
 
 def _validate_record_key(value: str | None, reason: str) -> str:
@@ -182,69 +194,87 @@ def _decode_record_json(value: str | None) -> dict[str, Any]:
 
 
 def register_boss_hr(ctx: RunContext, ref: ConversationRef) -> str:
-    """根据平台 ID 或唯一联系人和公司复用会话，保留已有沟通记录。"""
-    if ref.identity_ambiguous or not ref.contact or not (ref.stable_id or ref.company):
+    """按平台稳定 ID 复用会话；无稳定 ID 时为本次采集建立独立观察会话。"""
+    if ref.identity_ambiguous or (not ref.stable_id and not ref.contact):
         raise RecordError("conversation_identity_ambiguous")
     with transaction(ctx.connection):
         if _hr_operation_platform(ctx) != "boss":
             raise RecordError("hr_operation_platform_mismatch")
-        rows = ctx.connection.execute("SELECT * FROM hr_conversations WHERE platform='boss'").fetchall()
         key = f"boss:id:{ref.stable_id}" if ref.stable_id else None
-        matches = [r for r in rows if key and (r['conversation_key'] == key or r['recruiter_id'] == ref.stable_id)]
-        if not matches and ref.company:
-            matches = [r for r in rows if _normalized(r['contact_name']) == _normalized(ref.contact)
-                       and _normalized(r['company']) == _normalized(ref.company)
-                       and (not key or not r['recruiter_id'])]
-        if len(matches) > 1:
-            raise RecordError("conversation_identity_ambiguous")
-        if matches:
-            key = matches[0]['conversation_key']
-            if ref.stable_id and not matches[0]['recruiter_id']:
-                ctx.connection.execute("UPDATE hr_conversations SET recruiter_id=? WHERE conversation_key=?", (ref.stable_id, key))
-            return key
-        key = key or f"boss:observed:{uuid.uuid4().hex}"
-        insert_model(ctx.connection, HRConversation(conversation_key=key, platform="boss", contact_name=ref.contact,
-                     company=ref.company, position=ref.job, recruiter_id=ref.stable_id))
+        if key is not None:
+            matches = ctx.connection.execute(
+                """SELECT * FROM hr_conversations
+                   WHERE platform = 'boss' AND (conversation_key = ? OR recruiter_id = ?)""",
+                (key, ref.stable_id),
+            ).fetchall()
+            if len(matches) > 1:
+                raise RecordError("conversation_identity_ambiguous")
+            if matches:
+                key = matches[0]["conversation_key"]
+                if ref.stable_id and not matches[0]["recruiter_id"]:
+                    ctx.connection.execute(
+                        "UPDATE hr_conversations SET recruiter_id=? WHERE conversation_key=?",
+                        (ref.stable_id, key),
+                    )
+                return key
+            if not ref.contact:
+                raise RecordError("conversation_identity_unavailable")
+        elif not ref.contact:
+            raise RecordError("conversation_identity_unavailable")
+        else:
+            key = f"boss:observed:{uuid.uuid4().hex}"
+        insert_model(ctx.connection, HRConversation(
+            conversation_key=key,
+            platform="boss",
+            contact_name=ref.contact,
+            company=ref.company,
+            position=ref.job,
+            recruiter_id=ref.stable_id,
+        ))
         return key
 
 
-def save_unread_discovery(ctx: RunContext, conversation_key: str, *, observation: dict | None = None) -> tuple[int, bool]:
-    """打开会话前登记 pending；返回是否新建，恢复路径不得重复打开。"""
+def save_unread_observation(
+    ctx: RunContext,
+    observation: dict,
+    *,
+    observation_key: str | None = None,
+) -> tuple[int, str, bool]:
+    """打开会话前登记本次观察；不要求跨次会话或稳定身份。"""
 
-    conversation_key = _validate_record_key(conversation_key, "hr_conversation_key_invalid")
+    if not isinstance(observation, dict) or not isinstance(observation.get("ref"), dict):
+        raise RecordError("hr_observation_invalid")
+    key = _validate_record_key(
+        observation_key or f"boss:observation:{uuid.uuid4().hex}",
+        "hr_observation_key_invalid",
+    )
     now = ctx.now_local()
     with transaction(ctx.connection):
         platform = _hr_operation_platform(ctx)
-        _hr_conversation(ctx.connection, conversation_key, platform)
         existing = ctx.connection.execute(
             """SELECT id, action_result, decision_value FROM workflow_decisions
                WHERE operation_id = ? AND workflow_id = ? AND decision_type = 'unread_discovery'
-                 AND subject_type = 'conversation' AND subject_key = ?""",
-            (ctx.operation_id, HR_WORKFLOW_ID, conversation_key),
+                 AND subject_key = ?""",
+            (ctx.operation_id, HR_WORKFLOW_ID, key),
         ).fetchall()
         if existing:
             if len(existing) != 1 or existing[0]["action_result"] != "pending":
                 raise RecordError("unread_discovery_already_closed")
             if _decode_record_json(existing[0]["decision_value"]).get("state") != "pending":
                 raise RecordError("unread_discovery_state_conflict")
-            return int(existing[0]["id"]), False
-        prior = ctx.connection.execute(
-            """SELECT wd.id, wd.action_result FROM workflow_decisions AS wd
-               JOIN operation_records AS op ON op.operation_id = wd.operation_id
-               WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'unread_discovery'
-                 AND wd.subject_type = 'conversation' AND wd.subject_key = ?
-                 AND wd.action_result IN ('pending', 'unknown')""",
-            (HR_WORKFLOW_ID, HR_WORKFLOW_ID, conversation_key),
-        ).fetchall()
-        if prior:
-            raise RecordError("unread_discovery_requires_reconciliation")
+            return int(existing[0]["id"]), key, False
         decision = WorkflowDecision(
             operation_id=ctx.operation_id,
             workflow_id=HR_WORKFLOW_ID,
             decision_type="unread_discovery",
-            subject_type="conversation",
-            subject_key=conversation_key,
-            decision_value=_record_json({"version": _HR_RECORD_VERSION, "state": "pending", "observation": observation}),
+            subject_type="capture",
+            subject_key=key,
+            decision_value=_record_json({
+                "version": _HR_RECORD_VERSION,
+                "state": "pending",
+                "platform": platform,
+                "observation": observation,
+            }),
             authorized=True,
             authorization_note="unread_conversation_discovered",
             action_taken=False,
@@ -252,19 +282,20 @@ def save_unread_discovery(ctx: RunContext, conversation_key: str, *, observation
             created_at=now,
             updated_at=now,
         )
-        return int(insert_model(ctx.connection, decision)), True
+        return int(insert_model(ctx.connection, decision)), key, True
 
 
 def unresolved_unread_discoveries(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """列出崩溃恢复需核对的 pending/unknown 会话；读取结果不授权重开。"""
+    """列出崩溃恢复需核对的 pending/unknown observation；读取结果不授权重开。"""
 
     rows = conn.execute(
-        """SELECT wd.id AS decision_id, wd.operation_id, wd.subject_key AS conversation_key,
+        """SELECT wd.id AS decision_id, wd.operation_id, wd.subject_key AS observation_key,
                   wd.action_result, wd.decision_value
            FROM workflow_decisions AS wd JOIN operation_records AS op
              ON op.operation_id = wd.operation_id
            WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'unread_discovery'
-             AND wd.subject_type = 'conversation' AND wd.action_result IN ('pending', 'unknown')
+             AND wd.subject_type IN ('capture', 'conversation')
+             AND wd.action_result IN ('pending', 'unknown')
            ORDER BY wd.created_at, wd.id""",
         (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
     ).fetchall()
@@ -286,18 +317,20 @@ def finish_unread_discovery(
         raise RecordError("unread_discovery_result_invalid")
     if result in {"needs_review", "already_answered"} and not capture:
         raise RecordError("hr_capture_missing")
+    capture_key = None
+    if capture is not None:
+        capture_key = _validate_record_key(capture.get("capture_key"), "hr_capture_key_invalid")
     now = ctx.now_local()
     with nullcontext() if _in_transaction else transaction(ctx.connection):
-        platform = _hr_operation_platform(ctx)
+        _hr_operation_platform(ctx)
         row = ctx.connection.execute(
             """SELECT * FROM workflow_decisions WHERE id = ? AND operation_id = ?
                  AND workflow_id = ? AND decision_type = 'unread_discovery'
-                 AND subject_type = 'conversation'""",
+                 AND subject_type IN ('capture', 'conversation')""",
             (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
         ).fetchone()
         if row is None:
             raise RecordError("unread_discovery_update_target_invalid")
-        _hr_conversation(ctx.connection, row["subject_key"], platform)
         payload = _decode_record_json(row["decision_value"])
         if payload.get("state") != "pending" or row["action_result"] != "pending":
             raise RecordError("unread_discovery_state_conflict")
@@ -306,12 +339,17 @@ def finish_unread_discovery(
                 evidence_message_key, "hr_message_key_invalid"
             )
             evidence = _hr_evidence(ctx.connection, evidence_message_key)
-            if evidence["conversation_key"] != row["subject_key"]:
+            if capture is not None and capture.get("conversation_key") and (
+                evidence["conversation_key"] != capture["conversation_key"]
+            ):
                 raise RecordError("hr_evidence_conversation_mismatch")
             payload["evidence_message_key"] = evidence_message_key
         payload["state"] = result
+        if capture_key is not None:
+            payload["capture_key"] = capture_key
         if capture is not None:
-            payload["capture"] = capture
+            payload["conversation_key"] = capture.get("conversation_key")
+            payload["capture_complete"] = capture.get("complete")
         cursor = ctx.connection.execute(
             """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, action_taken = ?,
                  action_at = ?, updated_at = ? WHERE id = ? AND operation_id = ? AND action_result = 'pending'""",
@@ -375,39 +413,140 @@ def save_hr_evidence(
         )))
 
 
+def save_hr_capture(
+    ctx: RunContext,
+    capture_key: str,
+    *,
+    observation_key: str,
+    observation_decision_id: int,
+    capture: dict,
+    complete: bool,
+    _in_transaction: bool = False,
+) -> int:
+    """追加或幂等更新一条独立聊天快照，不把采集记作外部动作。"""
+
+    capture_key = _validate_record_key(capture_key, "hr_capture_key_invalid")
+    observation_key = _validate_record_key(observation_key, "hr_observation_key_invalid")
+    if type(observation_decision_id) is not int or observation_decision_id <= 0:
+        raise RecordError("hr_observation_decision_invalid")
+    if not isinstance(capture, dict):
+        raise RecordError("hr_capture_invalid")
+    now = ctx.now_local()
+    payload = dict(capture)
+    payload["version"] = _HR_RECORD_VERSION
+    payload["state"] = "captured"
+    payload["complete"] = bool(complete)
+    payload["observation_decision_id"] = observation_decision_id
+    payload["captured_at"] = payload.get("observed_at") or now
+    encoded = _record_json(payload)
+    result = "complete" if complete else "partial"
+    with nullcontext() if _in_transaction else transaction(ctx.connection):
+        _hr_operation_platform(ctx)
+        existing = ctx.connection.execute(
+            """SELECT * FROM workflow_decisions
+               WHERE workflow_id = ? AND decision_type = 'hr_capture'
+                 AND subject_type = 'capture' AND subject_key = ?""",
+            (HR_WORKFLOW_ID, capture_key),
+        ).fetchone()
+        if existing is not None:
+            if existing["operation_id"] != ctx.operation_id:
+                raise RecordError("hr_capture_operation_conflict")
+            previous = _decode_record_json(existing["decision_value"])
+            old_messages = previous.get("messages") or []
+            new_messages = payload.get("messages") or []
+            if len(new_messages) < len(old_messages):
+                raise RecordError("hr_capture_regression")
+            if previous.get("complete") is True and not complete:
+                raise RecordError("hr_capture_regression")
+            if encoded == existing["decision_value"]:
+                return int(existing["id"])
+            ctx.connection.execute(
+                """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, updated_at = ?
+                   WHERE id = ? AND operation_id = ?""",
+                (encoded, result, now, existing["id"], ctx.operation_id),
+            )
+            return int(existing["id"])
+        record = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID,
+            decision_type="hr_capture",
+            subject_type="capture",
+            subject_key=capture_key,
+            decision_value=encoded,
+            authorized=False,
+            authorization_note="unread_chat_snapshot",
+            action_taken=False,
+            action_result=result,
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, record))
+
+
 def commit_hr_capture(
-    ctx: RunContext, decision_id: int, capture: dict, entries: list[tuple[str, str]], *, complete: bool = True,
+    ctx: RunContext,
+    decision_id: int,
+    capture: dict,
+    entries: list[tuple[str, str]],
+    *,
+    finalize: bool = True,
 ) -> None:
-    """同事务保存入站锚点与契约；闭环调用方可先保留 pending 以恢复语义处理。"""
+    """同事务保存入站锚点与独立快照；闭环调用方可先保留 pending 以恢复语义处理。"""
+
+    if not isinstance(capture, dict):
+        raise RecordError("hr_capture_invalid")
+    capture_key = _validate_record_key(capture.get("capture_key"), "hr_capture_key_invalid")
+    observation_key = _validate_record_key(
+        capture.get("observation_key"), "hr_observation_key_invalid"
+    )
+    if entries and not capture.get("conversation_key"):
+        raise RecordError("hr_conversation_key_invalid")
     with transaction(ctx.connection):
         new_evidence_count = 0
         for key, content in entries:
             existing = ctx.connection.execute(
                 "SELECT 1 FROM hr_messages WHERE message_key = ?", (key,)
             ).fetchone()
-            save_hr_evidence(ctx, capture['conversation_key'], key, content, _in_transaction=True)
+            save_hr_evidence(ctx, capture["conversation_key"], key, content, _in_transaction=True)
             new_evidence_count += int(existing is None)
         capture["evidence_saved_count"] = new_evidence_count
-        if complete:
-            finish_unread_discovery(ctx, decision_id, capture['result'], capture=capture,
-                                    evidence_message_key=entries[-1][0] if entries else None, _in_transaction=True)
-        else:
-            row = ctx.connection.execute(
-                """SELECT decision_value, action_result FROM workflow_decisions WHERE id = ?
-                   AND operation_id = ? AND workflow_id = ? AND decision_type = 'unread_discovery'
-                   AND subject_type = 'conversation'""",
-                (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
-            ).fetchone()
-            if row is None or row["action_result"] != "pending":
-                raise RecordError("unread_discovery_state_conflict")
-            payload = _decode_record_json(row["decision_value"])
-            if payload.get("state") != "pending":
-                raise RecordError("unread_discovery_state_conflict")
-            payload["capture"] = capture
-            ctx.connection.execute(
-                "UPDATE workflow_decisions SET decision_value = ?, updated_at = ? WHERE id = ?",
-                (_record_json(payload), ctx.now_local(), decision_id),
+        save_hr_capture(
+            ctx,
+            capture_key,
+            observation_key=observation_key,
+            observation_decision_id=decision_id,
+            capture=capture,
+            complete=bool(capture.get("complete")),
+            _in_transaction=True,
+        )
+        if finalize:
+            finish_unread_discovery(
+                ctx,
+                decision_id,
+                capture["result"],
+                capture=capture,
+                evidence_message_key=(
+                    capture.get("target_message_key")
+                    if capture.get("result") == "performed" else None
+                ),
+                _in_transaction=True,
             )
+
+
+def capture_conversation_key(conn: sqlite3.Connection, capture_key: str) -> str | None:
+    """读取同一快照已关联的会话键，供恢复写入复用而不重复建档。"""
+
+    row = conn.execute(
+        """SELECT decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_capture'
+             AND subject_type = 'capture' AND subject_key = ?""",
+        (HR_WORKFLOW_ID, _validate_record_key(capture_key, "hr_capture_key_invalid")),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = _decode_record_json(row["decision_value"])
+    value = payload.get("conversation_key")
+    return value if isinstance(value, str) and value else None
 
 
 def previous_hr_decision(conn: sqlite3.Connection, message_key: str) -> dict[str, Any] | None:

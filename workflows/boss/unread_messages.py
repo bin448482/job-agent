@@ -160,18 +160,11 @@ def _matching_pending_discovery(
 
 
 def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> ConversationView:
-    """恢复采集契约为 LLM 可读视口，并把本轮入站证据键绑定到消息。"""
+    """恢复采集契约为 LLM 可读视口，并把消息证据键绑定到对应行。"""
 
     rows = capture.get("messages")
-    keys = capture.get("inbound_keys")
-    if not isinstance(rows, list) or not isinstance(keys, list):
+    if not isinstance(rows, list):
         raise RecordError("captured_context_unavailable")
-    last_outbound = max(
-        (index for index, row in enumerate(rows)
-         if isinstance(row, dict) and row.get("direction") == "outbound"),
-        default=-1,
-    )
-    inbound_key_iter = iter(keys)
     messages: list[Message] = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -186,12 +179,9 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> Conversation
             message_type = MessageType(type_raw)
         except (TypeError, ValueError):
             message_type = MessageType.UNKNOWN
-        message_id = row.get("id")
-        if direction == MessageDirection.INBOUND and index > last_outbound:
-            try:
-                message_id = next(inbound_key_iter)
-            except StopIteration as error:
-                raise RecordError("captured_inbound_identity_invalid") from error
+        message_id = row.get("key")
+        if not isinstance(message_id, str) or not message_id:
+            message_id = row.get("id")
         if not isinstance(message_id, str) or not message_id:
             message_id = f"context:{index}"
         messages.append(Message(
@@ -202,11 +192,6 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> Conversation
             timestamp_text=row.get("timestamp") if isinstance(row.get("timestamp"), str) else None,
             order=index,
         ))
-    try:
-        next(inbound_key_iter)
-        raise RecordError("captured_inbound_identity_invalid")
-    except StopIteration:
-        pass
     return ConversationView(
         ref=ref,
         messages=tuple(messages),
@@ -235,21 +220,13 @@ def _disclosure_status(capture: dict[str, Any], profile: Profile) -> str:
 
 
 def _target_capture_row(capture: dict[str, Any], message_key: str) -> dict[str, Any]:
-    """从采集的最后一段连续入站中定位唯一目标消息。"""
+    """按消息证据键在完整快照中定位唯一目标消息。"""
 
     rows = capture.get("messages", [])
-    keys = capture.get("inbound_keys", [])
-    last_outbound = max(
-        (index for index, row in enumerate(rows)
-         if isinstance(row, dict) and row.get("direction") == "outbound"),
-        default=-1,
-    )
-    inbound = [row for index, row in enumerate(rows)
-               if index > last_outbound and isinstance(row, dict)
-               and row.get("direction") == "inbound"]
-    if len(inbound) != len(keys):
-        raise RecordError("captured_inbound_identity_invalid")
-    matches = [row for key, row in zip(keys, inbound) if key == message_key]
+    matches = [
+        row for row in rows
+        if isinstance(row, dict) and row.get("key") == message_key
+    ]
     if len(matches) != 1:
         raise RecordError("captured_inbound_identity_invalid")
     return matches[0]
@@ -428,7 +405,7 @@ def _process_capture(
     if capture.get("result") != "performed":
         return "needs_review"
     keys = capture.get("inbound_keys", [])
-    if not keys:
+    if not keys or not capture.get("conversation_key"):
         return "needs_review"
     view = _capture_view(capture, ref)
     message_key = keys[-1]
@@ -673,7 +650,7 @@ def run_unread_message_batch(
                 counts=counts,
             )
             if outcome == "done":
-                handled.add(_identity(ref) or ("pending", pending["conversation_key"]))
+                handled.add(_identity(ref) or ("pending", pending["observation_key"]))
                 if capture.get("result") == "performed":
                     records.finish_unread_discovery(
                         owner, int(pending["decision_id"]), "performed",
@@ -685,14 +662,14 @@ def run_unread_message_batch(
                         owner, int(pending["decision_id"]), capture["result"], capture=capture,
                     )
             elif outcome == "authorization_missing":
-                handled.add(_identity(ref) or ("pending", pending["conversation_key"]))
+                handled.add(_identity(ref) or ("pending", pending["observation_key"]))
             elif outcome in {"unknown", "freshness_changed", "needs_review", "paused"}:
                 records.finish_unread_discovery(
                     owner, int(pending["decision_id"]), "unknown", capture=capture,
                 )
                 raise _UnreadWorkflowPause(f"pending_{outcome}", PageKind.CHAT)
             elif outcome == "not_performed":
-                handled.add(_identity(ref) or ("pending", pending["conversation_key"]))
+                handled.add(_identity(ref) or ("pending", pending["observation_key"]))
             page = actions.return_to("messages", timeout_s=_timeout(ctx))
             if page.kind != PageKind.MESSAGES:
                 raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)

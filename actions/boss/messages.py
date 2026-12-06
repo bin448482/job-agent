@@ -632,6 +632,13 @@ def _summary_from_row(
     explicit_contact = _field_by_marker(row, ("contact_name", "boss_name", "recruiter_name"))
     company = _field_by_marker(row, ("company", "公司"))
     job = _field_by_marker(row, ("job", "position", "职位", "岗位"))
+    if company is None and job and job.count(" | ") == 1 and any(
+        _resource_suffix(node) == "tv_position" and node.get("text") == job
+        for node in row.iter()
+    ):
+        employer, position = (part.strip() for part in job.split(" | "))
+        if employer and position:
+            company, job = employer, position
     row_kind = " ".join(
         row.attrib.get(name, "") for name in ("kind", "category", "conversation-type")
     ).casefold()

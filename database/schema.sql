@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS workflow_decisions (
     operation_id TEXT NOT NULL REFERENCES operation_records(operation_id) ON DELETE CASCADE,
     workflow_id TEXT,
     decision_type TEXT NOT NULL,
-    subject_type TEXT NOT NULL CHECK (subject_type IN ('conversation', 'job', 'message')),
+    subject_type TEXT NOT NULL CHECK (subject_type IN ('conversation', 'job', 'message', 'capture')),
     subject_key TEXT NOT NULL,
     decision_value TEXT,
     authorized INTEGER NOT NULL DEFAULT 0 CHECK (authorized IN (0, 1)),

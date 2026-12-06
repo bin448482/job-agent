@@ -6,8 +6,8 @@
 
 ## 文件索引
 
-- `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation。恢复入口使用原发现记录，将当前聊天核身后读取，或从列表按保存的身份重新定位。视口证据不足时返回 `needs_review`。单会话采集的临时检查见未读消息实施计划。
-- `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记；支持正整数 `max_conversations` 单次上限及不要求 Profile、跳过全部语义适配的 `capture_only` 分支。该分支只按确认未读且身份唯一的 HR 列表行捕获，打开前保存 pending，达到上限立即停止并恢复原筛选；不产生意图结论、草稿/等待话术或发送。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。
+- `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation；打开前先保存不要求跨次会话身份的 observation，打开并核验聊天后从最新尾部向上读取到可证明历史起点，跨过我方出站，把按时间排序的全部可见双方消息、读取边界、缺失原因和可证明消息键独立保存为 `hr_capture`。设备失败或预算耗尽时保留已取得范围；同一 observation 的恢复只更新同一快照。没有稳定消息身份或快照不完整时返回 `needs_review`，不产生发送资格。
+- `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、从最新快照判断最后有效消息方向和最新 HR 未答入站、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记；支持正整数 `max_conversations` 单次上限及不要求 Profile、跳过全部语义适配的 `capture_only` 分支。该分支只按确认未读且身份唯一的 HR 列表行捕获，打开前保存 pending，达到上限立即停止并恢复原筛选；不产生意图结论、草稿/等待话术或发送。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
 - `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界。文本证据必须含处理指针入站锚点；重复的入站正文统一转为身份歧义、引用全部重复锚点并建立待办；纯媒体无文本证据时统一为 uncertain/none。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或待办，多意图中的受保护子意图须保留对应人工原因码，所需个人事实逐项核对后仅汇总实际缺失键。仅当面试之外另有到岗或独立档期问题时才额外分类 availability。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
@@ -39,6 +39,8 @@
 - 本次临时离线回归放在项目外临时目录，覆盖 14 例合成黄金集表达性、v2 请求/响应、画像投影/预检、证据与事实边界、披露、待办和等待回退；运行结果随本次交付报告，不把临时脚本加入仓库。没有真实网络、设备、数据库写入、消息发送或真实画像读取。
 
 ## 同步维护
+
+2026-12-06 P2 独立快照：`capture_unread` 先保存 `unread_discovery` observation，再打开聊天；`save_hr_capture` 以 `decision_type=hr_capture`、`subject_type=capture` 独立保存每次按时间排序的双方快照。采集不再要求先匹配 conversation，也不再在首个我方出站处停止；设备失败/预算耗尽会落已读范围，恢复同一 observation 复用同一 `capture_key`。`unread_messages` 从快照尾部和最后出站判断是否已答，并用最新 HR 入站的消息键作为目标；快照键不等于消息键或发送授权。离线覆盖同文不同锚点、无稳定跨次身份、跨出站、部分读取和恢复幂等；未实机验证，且 `history_start_visible` 由设备 XML 标记决定，尚未校准。
 
 2026-12-06 工作流入口先读取当前消息列表 `filter_active`。未筛选时先运行 `set_conversation_filter("unread")` 并要求结果页 `filter_active=True`、`filter_mode="unread"`；已有筛选保持不变并将范围标记为 partial，筛选状态不明则暂停。扫描和聊天返回列表均保留 `filter_source`，退出扫描后原来未筛选的列表只点击一次 `tv_filter=取消筛选` 并核验恢复；失败保留现场，不报告完整完成。动作 unittest 由根目录 `python -m unittest discover -s tests -v` 覆盖；人工素材脱敏回放可在本机运行 `python -m data.tmp_checks.manual_unread_replay`，该脚本位于忽略目录，不提交。实机筛选、滚动/返回截图配对和恢复仍待验证。
 
