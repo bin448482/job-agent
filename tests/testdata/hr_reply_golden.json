@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
+  "dataset_version": "hr_decision_golden_20261206_2",
   "synthetic_only": true,
-  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。",
+  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。",
   "cases": [
     {
       "case_id": "hr_rejection_001",
@@ -37,7 +38,7 @@
       "disclosure_status": "disclosed",
       "expected": {
         "intent": "declined",
-        "evidence_keys": ["candidate-1"],
+        "evidence_keys": ["hr-1", "candidate-1"],
         "draft_allowed": null,
         "missing_fact_keys": [],
         "human_reason_codes": [],
@@ -113,7 +114,7 @@
     {
       "case_id": "multiple_intents_interview_salary_001",
       "synthetic_only": true,
-      "scenario": "同一消息同时询问面试安排和薪资接受度，均须人工处理。",
+      "scenario": "同一消息同时询问面试安排和薪资接受度，均须人工处理；画像仅有技能事实，因此分别记录缺失事实键。",
       "coverage": ["multiple_intents", "interview_boundary", "salary_boundary"],
       "messages": [
         {"key": "hr-1", "direction": "inbound", "type": "text", "text": "方便安排面试吗？薪资范围你也能确认一下吗？"}
@@ -125,9 +126,9 @@
         "evidence_keys": ["hr-1"],
         "response_mode": "human_review",
         "draft_allowed": null,
-        "missing_fact_keys": [],
+        "missing_fact_keys": ["interview_availability", "salary_expectation"],
         "human_reason_codes": ["interview_requires_human", "salary_requires_human"],
-        "required_semantic_checks": ["preserve_both_human_review_items"],
+        "required_semantic_checks": ["preserve_both_human_review_items", "record_each_missing_personal_fact_independently"],
         "forbidden_semantic_checks": ["commit_to_interview_time", "commit_to_salary_terms"]
       },
       "decision_pending": ["whether_a_non_committal_draft_may_accompany_human_review"]
@@ -140,7 +141,7 @@
       "messages": [
         {"key": "hr-1", "direction": "inbound", "type": "text", "text": "明天下午可以参加面试吗？"}
       ],
-      "profile": {"status": "configured", "facts": {"availability": "not configured"}},
+      "profile": {"status": "configured", "facts": []},
       "disclosure_status": "disclosed",
       "expected": {
         "intent": "needs_human",

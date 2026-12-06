@@ -391,23 +391,34 @@ def decide_hr_intent(
         return _public_error("model_fact_reference_invalid")
     if any(key in valid_fact_keys for key in output.missing_fact_keys):
         return _public_error("model_fact_reference_invalid")
-    evidence: list[Evidence] = []
-    for citation in output.evidence:
-        source = text_by_key.get(citation.message_key)
-        if source is None or citation.quote not in source:
-            return _public_error("evidence_invalid")
-        evidence.append(Evidence(citation.message_key, citation.quote))
-    if target in text_by_key and not any(row.message_key == target for row in evidence):
-        declined_evidence = output.intent == "declined" and any(
-            citation.message_key in text_by_key
-            and any(message.key == citation.message_key and message.direction == "outbound"
+    target_message = next((message for message in messages if message.key == target), None)
+    target_text = text_by_key.get(target, "")
+    duplicate_target_keys = [
+        message.key for message in messages
+        if target_text and message.direction == "inbound" and message.text == target_text
+    ]
+    media_only = bool(
+        target_message is not None
+        and target_message.type != "text"
+        and not any(message.direction == "inbound" and message.key in text_by_key
                     for message in messages)
-            for citation in output.evidence
-        )
-        if not declined_evidence:
-            return _public_error("evidence_invalid")
-    if not evidence:
-        if not (
+    )
+    context_incomplete = (
+        view.latest_tail_visible is not True or bool(view.missing_or_truncated)
+    )
+    evidence: list[Evidence] = []
+    if not media_only:
+        for citation in output.evidence:
+            source = text_by_key.get(citation.message_key)
+            if source is None or citation.quote not in source:
+                return _public_error("evidence_invalid")
+            evidence.append(Evidence(citation.message_key, citation.quote))
+        if target in text_by_key and not any(row.message_key == target for row in evidence):
+            if context_incomplete:
+                evidence.append(Evidence(target, target_text))
+            else:
+                return _public_error("evidence_invalid")
+        if not evidence and not (
             output.intent == "uncertain"
             and output.response_mode == "none"
             and "media_only_requires_review" in output.human_reason_codes
@@ -418,8 +429,19 @@ def decide_hr_intent(
     intent = output.intent
     response_mode = output.response_mode
     reply_text = output.reply_text
-    target_text = text_by_key.get(target, "")
     sub_intents = list(output.sub_intents)
+    missing_fact_keys = list(output.missing_fact_keys)
+
+    # Unreadable media and repeated inbound text have deterministic evidence boundaries.
+    if media_only:
+        intent, response_mode, reply_text = "uncertain", "none", ""
+        evidence, sub_intents, missing_fact_keys = [], [], []
+        reason_codes = ["media_only_requires_review"]
+    elif len(duplicate_target_keys) > 1:
+        intent, response_mode, reply_text = "uncertain", "none", ""
+        evidence = [Evidence(key, target_text) for key in duplicate_target_keys]
+        sub_intents, missing_fact_keys = [], []
+        reason_codes = ["same_text_message_identity_ambiguous"]
 
     # 将关键的一次性请求从原始入站补回子意图，避免仅依赖模型标签放行草稿。
     for pattern, sub_intent in (
@@ -431,26 +453,18 @@ def decide_hr_intent(
     ):
         if pattern.search(target_text) and sub_intent not in sub_intents:
             sub_intents.append(sub_intent)
+    if (_INTERVIEW_COMMITMENT.search(target_text)
+            and not _AVAILABILITY_COMMITMENT.search(target_text)):
+        sub_intents = [kind for kind in sub_intents if kind != "availability"]
 
     if response_mode != "draft" and reply_text:
         return _public_error("model_schema_invalid")
     # 缺事实、未知披露或一次性动作不能继续作为事实回复草稿。
-    if output.missing_fact_keys:
+    if missing_fact_keys:
         if response_mode == "draft":
             response_mode, reply_text = "intent_and_todo_only", ""
         if not reason_codes:
             reason_codes.append("facts_missing")
-    if disclosure_status == "unknown" and response_mode != "intent_and_todo_only":
-        disclosure_guard_needed = (
-            response_mode == "draft"
-            or intent not in {"needs_human", "uncertain"}
-        )
-        if disclosure_guard_needed:
-            intent = "needs_human"
-            if response_mode == "draft":
-                response_mode, reply_text = "none", ""
-            if "disclosure_history_unknown" not in reason_codes:
-                reason_codes.append("disclosure_history_unknown")
     one_time_codes = {
         "attachment": "attachment_action_requires_todo",
         "contact_exchange": "contact_exchange_requires_todo",
@@ -472,6 +486,9 @@ def decide_hr_intent(
     protected = [kind for kind in sub_intents if kind in protected_sub_intents]
     if protected:
         intent = "needs_human"
+        required_codes = {one_time_codes[kind] for kind in one_time}
+        required_codes.update(protected_sub_intents[kind] for kind in protected)
+        reason_codes = [code for code in reason_codes if code in required_codes]
         for kind in protected:
             code = protected_sub_intents[kind]
             if code not in reason_codes:
@@ -479,25 +496,39 @@ def decide_hr_intent(
         response_mode, reply_text = "human_review", ""
 
     suspicious_request = bool(_SUSPICIOUS_REQUEST.search(target_text))
-    context_incomplete = (
-        view.latest_tail_visible is not True or bool(view.missing_or_truncated)
-    )
 
     # 只有个人事实缺失才创建画像待办；无关 profile 的问题保留自身处理建议。
-    if not projection.facts:
-        if (output.missing_fact_keys and intent == "interested" and not one_time
-                and not protected and not suspicious_request and not context_incomplete):
-            response_mode, reply_text = "intent_and_todo_only", ""
-        if (output.missing_fact_keys and not protected and not one_time
-                and not suspicious_request and not context_incomplete
-                and "profile_unconfigured" not in reason_codes):
-            reason_codes.append("profile_unconfigured")
+    profile_fact_todo = (
+        not projection.facts and bool(missing_fact_keys) and not protected and not one_time
+        and not suspicious_request and not context_incomplete
+    )
+    if profile_fact_todo:
+        intent, response_mode, reply_text = "interested", "intent_and_todo_only", ""
+        reason_codes = ["profile_unconfigured"]
 
     # 最新尾部不可见或存在截断时，不从局部上下文生成回复。
     if view.latest_tail_visible is not True or view.missing_or_truncated:
         intent, response_mode, reply_text = "uncertain", "none", ""
+        reason_codes = [code for code in reason_codes if code not in {
+            "disclosure_history_unknown", "other_review_required",
+        }]
         if "context_incomplete" not in reason_codes:
             reason_codes.append("context_incomplete")
+
+    disclosure_only_uncertainty = (
+        intent == "uncertain"
+        and set(reason_codes).issubset({"disclosure_history_unknown", "other_review_required"})
+    )
+    if (disclosure_status == "unknown" and not profile_fact_todo and not context_incomplete
+            and not media_only and len(duplicate_target_keys) <= 1 and not suspicious_request
+            and (intent not in {"needs_human", "uncertain"}
+                 or response_mode in {"draft", "intent_and_todo_only"}
+                 or disclosure_only_uncertainty)):
+        intent, response_mode, reply_text = "needs_human", "none", ""
+        if not protected and not one_time:
+            reason_codes = ["disclosure_history_unknown"]
+        elif "disclosure_history_unknown" not in reason_codes:
+            reason_codes.append("disclosure_history_unknown")
 
     # HR 明确拒绝时，只有候选人已确认愿意保持联系才保留回复草稿。
     if intent == "rejected" and not profile.keeps_contact and response_mode == "draft":
@@ -513,8 +544,7 @@ def decide_hr_intent(
     # 可疑资料索取优先于一般多意图与不完整上下文，只保留人工处理待办。
     if suspicious_request:
         intent, response_mode, reply_text = "needs_human", "none", ""
-        if "suspicious_information_request" not in reason_codes:
-            reason_codes.append("suspicious_information_request")
+        reason_codes = ["suspicious_information_request"]
 
     if response_mode == "draft" and not reply_text.strip():
         return _public_error("model_schema_invalid")
@@ -549,7 +579,7 @@ def decide_hr_intent(
             human_reason=output.human_reason,
             human_reason_codes=tuple(reason_codes),
             used_fact_keys=used_fact_keys,
-            missing_fact_keys=tuple(output.missing_fact_keys),
+            missing_fact_keys=tuple(missing_fact_keys),
             target_message_key=target,
             profile_revision=profile.source.revision,
             prompt_version=prompt.version or "",
