@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,13 @@ from config.settings import Settings
 from database.queries import open_db
 from device import AndroidAdbDevice, TraceContext
 from workflows.context import RunContext
+
+
+_REQUIRED_TABLES = frozenset({
+    "jobs", "job_listing_aliases", "job_discoveries", "hr_conversations",
+    "hr_messages", "operation_records", "workflow_decisions", "trace_records",
+    "page_snapshots",
+})
 
 
 def unread_messages_command(args: Any) -> int:
@@ -51,10 +59,20 @@ def unread_messages_command(args: Any) -> int:
 
     connection = None
     try:
-        db_path = Path(settings.db_path)
-        if str(db_path) != ":memory:":
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = open_db(settings.db_path)
+        try:
+            connection = open_db(settings.db_path, initialize=False, create=False)
+            integrity = connection.execute("PRAGMA quick_check").fetchall()
+            tables = {
+                row[0] for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+        except (OSError, sqlite3.Error, ValueError):
+            return _emit(_failed(operation_id, "database_unavailable"), 1)
+        if len(integrity) != 1 or integrity[0][0] != "ok":
+            return _emit(_failed(operation_id, "database_unavailable"), 1)
+        if not _REQUIRED_TABLES.issubset(tables):
+            return _emit(_failed(operation_id, "database_schema_invalid"), 1)
         trace = TraceContext.create(log_dir=settings.trace_log_dir)
         device = AndroidAdbDevice(
             serial.strip(), config=settings.to_adb_config(), trace=trace,

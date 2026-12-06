@@ -550,4 +550,6 @@ P0–P3 所需合同、`llm/` Pydantic/JSON 客户端、共享预检、未读证
 
 发送前工作流新鲜度读取与 B2 内部最终点击之间仍有 UI 变化窗口；当前 B2 不接收入站消息锚点作为点击前原子条件。离线桩验证不能证明该时间窗口的真实页面竞争行为，需实机阶段评估并如实保留。
 
-本任务的临时合成 CLI→workflow→B2 接口测试保存在忽略的 `data/tmp_checks/test_unread_cli_workflow.py`，7 个方法通过，覆盖未授权不发送、pending 掉线续接后授权单发、未知发送二次执行零重发、配置及共享预检失败前无 DB/设备创建、多会话中待办不阻断、四种生产模式及 `decision_pending` 不发送、outbound 写入后事务故障回滚并保留发送预留。命令：`python -m unittest data.tmp_checks.test_unread_cli_workflow -v`。全套 `python -m unittest discover -s tests -v`：196 项通过。未读取真实画像、主树隐私数据或正式业务库；未调用真实模型/手机/ADB，不发送真实消息。P4/P5 离线实现完成，所有实机验收点、真实模型语义质量、设备断连/时序及真实业务库状态仍未测，不宣称阶段或整体通过。
+本任务的临时合成 CLI→workflow→B2 接口测试保存在忽略的 `data/tmp_checks/test_unread_cli_workflow.py`，9 个测试方法、15 个方法/参数场景通过，覆盖未授权不发送、pending 掉线续接后授权单发、未知发送二次执行零重发、配置及共享预检失败前无 DB/设备创建、缺失/无效业务库单行失败且不创建文件或设备、多会话中待办不阻断、四种生产模式及 `decision_pending` 不发送、真实决策适配器合成 transport 贯通、outbound 写入后事务故障回滚并保留发送预留。命令：`python -m unittest data.tmp_checks.test_unread_cli_workflow -v`。全套 `python -m unittest discover -s tests -v`：196 项通过。未读取真实画像、主树隐私数据或正式业务库；未调用真实模型/手机/ADB，不发送真实消息。P4/P5 离线实现完成，所有实机验收点、真实模型语义质量、设备断连/时序及真实业务库状态仍未测，不宣称阶段或整体通过。
+
+2026-12-06 修正未读 CLI 的业务库启动：经 `open_db(initialize=False, create=False)` 仅打开既有 SQLite 文件，并在构造设备前执行完整性快检和九表存在性校验。缺失文件使用 SQLite `mode=rw` 失败而不会创建文件；空库、损坏库或缺表库以脱敏单行 JSON 失败，设备构造与发送调用为零。显式初始化入口 `scripts/init_database.py` 继续使用原有默认建库行为。临时回归9个方法、15个方法/参数场景通过，全套196项通过；仅合成 SQLite 与桩设备，无主树业务库、真实设备或模型操作。

@@ -376,6 +376,7 @@ def decide_hr_intent(
         settings,
         prompt.text or "",
         request,
+        response_schema=HrDecisionOutput,
         transport=transport,
     )
     if call.error_code:
@@ -441,12 +442,12 @@ def decide_hr_intent(
             reason_codes.append("facts_missing")
     if disclosure_status == "unknown" and response_mode != "intent_and_todo_only":
         disclosure_guard_needed = (
-            response_mode in {"draft", "decision_pending"}
+            response_mode == "draft"
             or intent not in {"needs_human", "uncertain"}
         )
         if disclosure_guard_needed:
             intent = "needs_human"
-            if response_mode in {"draft", "decision_pending"}:
+            if response_mode == "draft":
                 response_mode, reply_text = "none", ""
             if "disclosure_history_unknown" not in reason_codes:
                 reason_codes.append("disclosure_history_unknown")
@@ -461,10 +462,7 @@ def decide_hr_intent(
             code = one_time_codes[kind]
             if code not in reason_codes:
                 reason_codes.append(code)
-        if response_mode == "draft":
-            response_mode, reply_text = "human_review", ""
-        elif response_mode == "decision_pending":
-            response_mode, reply_text = "none", ""
+        response_mode, reply_text = "human_review", ""
 
     protected_sub_intents = {
         "salary": "salary_requires_human",
@@ -478,18 +476,21 @@ def decide_hr_intent(
             code = protected_sub_intents[kind]
             if code not in reason_codes:
                 reason_codes.append(code)
-        if response_mode in {"draft", "decision_pending"}:
-            response_mode, reply_text = "human_review", ""
+        response_mode, reply_text = "human_review", ""
 
-    if _SUSPICIOUS_REQUEST.search(target_text):
-        intent, response_mode, reply_text = "needs_human", "none", ""
-        if "suspicious_information_request" not in reason_codes:
-            reason_codes.append("suspicious_information_request")
+    suspicious_request = bool(_SUSPICIOUS_REQUEST.search(target_text))
+    context_incomplete = (
+        view.latest_tail_visible is not True or bool(view.missing_or_truncated)
+    )
 
-    # 空投影表示没有可用于自动回答的已确认事实；保留分类并建立资料待办。
+    # 只有个人事实缺失才创建画像待办；无关 profile 的问题保留自身处理建议。
     if not projection.facts:
-        response_mode, reply_text = "intent_and_todo_only", ""
-        if "profile_unconfigured" not in reason_codes:
+        if (output.missing_fact_keys and intent == "interested" and not one_time
+                and not protected and not suspicious_request and not context_incomplete):
+            response_mode, reply_text = "intent_and_todo_only", ""
+        if (output.missing_fact_keys and not protected and not one_time
+                and not suspicious_request and not context_incomplete
+                and "profile_unconfigured" not in reason_codes):
             reason_codes.append("profile_unconfigured")
 
     # 最新尾部不可见或存在截断时，不从局部上下文生成回复。
@@ -508,6 +509,12 @@ def decide_hr_intent(
             reason_codes.append("other_review_required")
     if intent in {"needs_human", "uncertain"} and not reason_codes:
         reason_codes.append("other_review_required")
+
+    # 可疑资料索取优先于一般多意图与不完整上下文，只保留人工处理待办。
+    if suspicious_request:
+        intent, response_mode, reply_text = "needs_human", "none", ""
+        if "suspicious_information_request" not in reason_codes:
+            reason_codes.append("suspicious_information_request")
 
     if response_mode == "draft" and not reply_text.strip():
         return _public_error("model_schema_invalid")
@@ -629,7 +636,13 @@ def generate_holding_message(
         )
     except ValidationError:
         return HoldingMessageResult(error_code="input_invalid")
-    call = request_json(settings, prompt.text or "", request, transport=transport)
+    call = request_json(
+        settings,
+        prompt.text or "",
+        request,
+        response_schema=HoldingMessageOutput,
+        transport=transport,
+    )
     if call.error_code:
         return _holding_fallback_result(disclosure, dedupe_key, call.error_code)
     try:

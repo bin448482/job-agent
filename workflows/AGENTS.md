@@ -7,7 +7,7 @@
 - `context.py`：批次共享 SQLite 连接、唯一 operation ID 和单调时钟预算。
 - `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定和操作终态。
 - `llm.py`：保留现有配置校验和兼容入口，返回用户指定固定智能体招呼，不发起LLM请求。
-- `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
+- `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；每次请求把 `llm/` 中对应 Pydantic 输出模型生成的 schema 传给模型，适配层继续独立校验枚举、证据、事实和业务边界；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
 - `boss/unread_messages.py`：串行扫描未读 HR、恢复 pending 发现、持久化决定/人工待办，并在本轮授权且新鲜度核验通过后调用 B2；未知发送会阻止后续操作。
 - `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。
 - `boss/`：BOSS 专属工作流及 HR 语义决策适配；入口与索引见 `boss/AGENTS.md`。
@@ -36,7 +36,7 @@
 
 未读入口 `run_unread_message_batch(ctx, actions, *, settings, profile, authorize_replies, keyboard_package, ...)` 使用 BOSS 公共列表/会话/B2 动作和既有九表。四种生产 `response_mode` 分别为 `draft`、`none`、`human_review`、`intent_and_todo_only`；`decision_pending` 只持久化待办，不构成发送授权。`--authorize-replies` 缺省时仍允许设备扫描、聊天读取、决策与待办写入，但不会发送；pending 发现可在后续授权运行中按原决定恢复。等待话术和事实回复均需当前入站新鲜度复核，B2 只发送一次；仅已核验新增 outbound 与发送决定同事务写入。`inflight`/`unknown` 回复或 unknown 发现会暂停并禁止重放；普通人工待办不阻断后续会话。
 
-CLI 在数据库打开和设备构造前调用 `llm.preflight.check_llm_preflight()`；`new-jobs` 保持独立，不加载未读/Pydantic 运行栈。未读工作流运行结果始终为单行 JSON，避免输出聊天正文、提示词或模型原文。未读多会话实机验收仍未执行。
+CLI 在数据库打开和设备构造前调用 `llm.preflight.check_llm_preflight()`；随后只打开且校验已有业务库，不隐式创建空库，`new-jobs` 保持独立，不加载未读/Pydantic 运行栈。未读工作流运行结果始终为单行 JSON，避免输出聊天正文、提示词或模型原文。未读多会话实机验收仍未执行。
 
 批次对职位级completed/needs_reconciliation均跳过并继续后续未沟通职位；两个独立跳过计数按唯一job_id记录，不对旧目标进行详情打开、沟通、发送。全局pending operation仍需核对，unknown原决定不被跳过规则修改；本次追加仅离线验证，不操作手机。
 

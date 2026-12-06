@@ -8,9 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Intent = Literal["rejected", "declined", "interested", "needs_human", "uncertain"]
-ResponseMode = Literal[
-    "draft", "none", "human_review", "intent_and_todo_only", "decision_pending"
-]
+ResponseMode = Literal["draft", "none", "human_review", "intent_and_todo_only"]
 SubIntent = Literal[
     "attachment", "contact_exchange", "interview", "salary", "job_details",
     "availability", "other",
