@@ -9,15 +9,13 @@
 - `__init__.py`：测试包声明。
 - `test_adb_check.py`：ADB 诊断工具单元测试（11 个测试）；断言独立诊断复用只读二进制/server/唯一设备合同，无设备不再报 ok。
 - `test_runtime.py`：运行期故障分类器单元测试（5 个测试）；覆盖唯一允许的列表重检、副作用/次数/阶段/错误码阻断及序列化。
-- `test_database_check.py`：数据库诊断工具单元测试（8 个测试）。
-- `test_workflow_check.py`：工作流诊断工具单元测试（10 个测试）。
 - `AGENTS.md`：本目录索引（此文件）。
 - `CLAUDE.md`：指向本 AGENTS.md。
 
 ## 三、测试覆盖
 
 - **数据类测试**：验证 DiagnosisCheck、DiagnosisReport 等数据类的创建和冻结属性。
-- **诊断函数测试**：验证 diagnose_adb、diagnose_database、diagnose_workflow 的正常流程和错误处理。
+- **诊断函数测试**：验证 diagnose_adb 的正常流程和错误处理。
 - **共享合同测试**：adb 诊断通过注入 runner 与合成 `CheckResult` 验证二进制、server、唯一设备三段的成功、缺失、超时、多设备和未授权状态。
 - **运行期分类测试**：验证仅无副作用首次 `timeout`/`invalid_page` 列表读取可重检一次，其余阶段、错误码和副作用均停止。
 
@@ -39,15 +37,13 @@ python -m unittest tests.test_doctor.test_adb_check.TestDiagnoseAdb.test_diagnos
 
 ## 五、测试统计
 
-- 总计：34 个测试
+- 总计：16 个测试
 - ADB 诊断：11 个测试
 - 运行期分类：5 个测试
-- 数据库诊断：8 个测试
-- 工作流诊断：10 个测试
 
 所有测试 通过（PASSED）。
 
 ## 六、已知限制
 
-- 数据库和工作流诊断当前为占位实现，测试主要验证接口和参数，实际连接测试需后续补充。
 - ADB 测试使用注入 runner 和合成 `CheckResult`，不连接真实设备；实际环境仍以 `python -m cli doctor adb` 和实机验证为准。
+- `doctor/database_check.py` 与 `doctor/workflow_check.py` 仍是仅返回 `skipped / requires live database connection` 的占位诊断，本目录不再为其保留测试，避免以占位输出冒充验证。
