@@ -6,9 +6,9 @@
 
 ## 当前结构
 
-- `init_database.py`：数据库初始化脚本，读取 schema.sql 创建表结构、索引和初始数据。
+- `init_database.py`：数据库初始化脚本，通过 `database.queries.SCHEMA_PATH` 读取运行时的 `database/schema.sql`，创建表、索引和视图。
 - `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。
-- `schema.sql`：表结构定义（已迁移到 database/schema.sql，此处保留对应关系说明）。
+- `schema.sql`：旧版表结构副本。当前正式库使用 `database/schema.sql`。
 - `AGENTS.md`：本目录职责和文件索引。
 - `CLAUDE.md`：仅转引本文件。
 

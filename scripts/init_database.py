@@ -14,6 +14,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from config import ConfigError, load_settings
+from database.queries import SCHEMA_PATH
 
 
 def init_database(db_path: str) -> None:
@@ -33,7 +34,7 @@ def init_database(db_path: str) -> None:
     cursor = conn.cursor()
 
     # 读取 schema.sql
-    schema_path = Path(__file__).parent / 'schema.sql'
+    schema_path = SCHEMA_PATH
     if not schema_path.exists():
         print(f"❌ 找不到 schema 文件: {schema_path}")
         sys.exit(1)
