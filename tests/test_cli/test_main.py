@@ -1,5 +1,6 @@
 """CLI 主函数和参数解析测试。"""
 
+import json
 import sys
 import unittest
 from io import StringIO
@@ -87,6 +88,21 @@ class TestArgumentParser(unittest.TestCase):
         ])
         self.assertEqual(args.db, "acceptance.sqlite3")
 
+    def test_unread_capture_options_are_parsed_and_default_to_existing_mode(self):
+        """Capture mode and a one-conversation cap are explicit and opt-in."""
+        args = self.parser.parse_args([
+            "workflow", "unread-messages", "--serial", "synthetic",
+            "--capture-only", "--max-conversations", "1",
+        ])
+        self.assertTrue(args.capture_only)
+        self.assertEqual(args.max_conversations, "1")
+
+        defaults = self.parser.parse_args([
+            "workflow", "unread-messages", "--serial", "synthetic",
+        ])
+        self.assertFalse(defaults.capture_only)
+        self.assertIsNone(defaults.max_conversations)
+
     def test_database_override_defaults_to_unset(self):
         """Other workflow invocations do not override the configured database by default."""
         args = self.parser.parse_args(["workflow", "unread-messages", "--serial", "synthetic"])
@@ -101,6 +117,39 @@ class TestArgumentParser(unittest.TestCase):
         self.assertEqual(result, 2)
         self.assertIn("db_override_unsupported", stdout.getvalue())
         mock_load_settings.assert_not_called()
+
+    @patch("cli.main.load_settings")
+    def test_unread_options_are_rejected_for_new_jobs_before_settings(self, mock_load_settings):
+        """Unread-only scope and capture flags cannot change the new-jobs route."""
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            result = main([
+                "workflow", "new-jobs", "--serial", "synthetic", "--capture-only",
+            ])
+
+        self.assertEqual(result, 2)
+        self.assertEqual(json.loads(stdout.getvalue())["reason"], "unread_options_unsupported")
+        mock_load_settings.assert_not_called()
+
+    @patch("cli.main.load_settings")
+    def test_out_of_range_conversation_limit_is_json_before_settings(self, mock_load_settings):
+        """Invalid bounds fail before configuration, database, or device setup."""
+        for limit in ("0", "-1", "abc", None):
+            with self.subTest(limit=limit):
+                arguments = [
+                    "workflow", "unread-messages", "--serial", "synthetic",
+                    "--capture-only", "--max-conversations",
+                ]
+                if limit is not None:
+                    arguments.append(limit)
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    result = main(arguments)
+
+                self.assertEqual(result, 2)
+                payload = json.loads(stdout.getvalue())
+                self.assertEqual(payload["reason"], "max_conversations_invalid")
+                self.assertEqual(payload["execution_mode"], "capture_only")
+                self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+                mock_load_settings.assert_not_called()
 
 
 class TestMainFunction(unittest.TestCase):

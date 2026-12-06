@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from actions.boss import BossActions, BossActionError, PageKind
 from actions.boss.messages import (
@@ -20,15 +20,16 @@ from actions.boss.messages import (
 )
 from config.settings import Settings
 from database.models import HRMessage
-from llm.schemas import Profile
 from workflows.context import RunContext
 from workflows.decision import WorkflowDecision
 from workflows.records import RecordError
 from workflows import records
 from doctor.runtime import diagnose_runtime_fault
 
-from .hr_decision import HrDecision, decide_hr_intent, generate_holding_message
 from .unread_capture import capture_unread, resume_unread
+
+if TYPE_CHECKING:
+    from llm.schemas import Profile
 
 DecisionAdapter = Callable[..., Any]
 HoldingAdapter = Callable[..., Any]
@@ -43,6 +44,16 @@ class _UnreadWorkflowPause(Exception):
         self.reason = reason
         self.page = page
         super().__init__(reason)
+
+
+class _UnreadConversationLimit(Exception):
+    """End the scan immediately after returning to the list at its conversation cap."""
+
+    def __init__(self, page: PageKind) -> None:
+        """Keep the confirmed list page for final reporting and filter restoration."""
+
+        self.page = page
+        super().__init__("conversation_limit_reached")
 
 
 def _timeout(ctx: RunContext) -> float:
@@ -124,6 +135,28 @@ def _identity(ref: ConversationRef) -> tuple[str, ...] | None:
     if ref.contact and ref.company and ref.job:
         return ("fields", ref.contact, ref.company, ref.job)
     return None
+
+
+def _matching_pending_discovery(
+    ref: ConversationRef, pending_discoveries: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Match a verified unread row to its existing pending record without opening other rows."""
+
+    identity = _identity(ref)
+    if identity is None or ref.identity_ambiguous:
+        return None
+    matches: list[dict[str, Any]] = []
+    for pending in pending_discoveries:
+        if pending.get("action_result") != "pending":
+            continue
+        try:
+            observation = json.loads(pending["decision_value"]).get("observation", {})
+            stored_ref = ConversationRef(**observation["ref"])
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if not stored_ref.identity_ambiguous and _identity(stored_ref) == identity:
+            matches.append(pending)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> ConversationView:
@@ -519,18 +552,33 @@ def run_unread_message_batch(
     actions: BossActions,
     *,
     settings: Settings,
-    profile: Profile,
+    profile: Profile | None,
     authorize_replies: bool,
     keyboard_package: str,
     transport: Callable[..., Any] | None = None,
     prompt_dir: str | None = None,
-    decision_adapter: DecisionAdapter = decide_hr_intent,
-    holding_adapter: HoldingAdapter = generate_holding_message,
+    decision_adapter: DecisionAdapter | None = None,
+    holding_adapter: HoldingAdapter | None = None,
+    max_conversations: int | None = None,
+    capture_only: bool = False,
 ) -> dict[str, Any]:
-    """扫描未读 HR 并执行授权、核验、可恢复的逐会话回复闭环。"""
+    """扫描未读 HR，可选地只采集受限会话且跳过所有语义处理。"""
 
     if type(authorize_replies) is not bool:
         raise RecordError("reply_authorization_invalid")
+    if type(capture_only) is not bool:
+        raise RecordError("capture_mode_invalid")
+    if max_conversations is not None and (
+        type(max_conversations) is not int or max_conversations <= 0
+    ):
+        raise RecordError("max_conversations_invalid")
+    if not capture_only and profile is None:
+        raise RecordError("profile_required")
+    if not capture_only and (decision_adapter is None or holding_adapter is None):
+        from .hr_decision import decide_hr_intent, generate_holding_message
+
+        decision_adapter = decision_adapter or decide_hr_intent
+        holding_adapter = holding_adapter or generate_holding_message
     records.create_hr_operation(ctx, "boss")
     counts = {
         "discovered": 0,
@@ -548,6 +596,30 @@ def run_unread_message_batch(
         "unknown_skipped": 0,
     }
     status, reason, final_page = "completed", None, "unknown"
+    capture_count = 0
+    conversation_attempts = 0
+
+    def finish_run(
+        result_status: str,
+        result_reason: str | None,
+        result_page: str,
+        result_scope: str | None,
+        result_recovery: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Finalize the operation and report the active mode and its bounded capture count."""
+
+        payload = _finish(
+            ctx, result_status, result_reason, counts, result_page, result_scope,
+            result_recovery,
+        )
+        if capture_only or max_conversations is not None:
+            payload["execution_mode"] = "capture_only" if capture_only else "decision"
+            payload["conversation_limit"] = max_conversations
+            payload["capture_count"] = capture_count
+            if capture_only:
+                payload["intent_judgment"] = "not_performed"
+        return payload
+
     original_filter_active: bool | None = None
     filter_touched = False
     recovery: dict[str, Any] = {
@@ -558,31 +630,38 @@ def run_unread_message_batch(
     pending_replies = records.unresolved_hr_replies(ctx.connection)
     if pending_replies:
         status, reason = "paused", "unresolved_reply_requires_reconciliation"
-        return _finish(ctx, status, reason, counts, final_page, None, recovery)
+        return finish_run(status, reason, final_page, None, recovery)
     pending_discoveries = records.unresolved_unread_discoveries(ctx.connection)
     if any(item["action_result"] == "unknown" for item in pending_discoveries):
         status, reason = "paused", "unresolved_discovery_requires_reconciliation"
-        return _finish(ctx, status, reason, counts, final_page, None, recovery)
+        return finish_run(status, reason, final_page, None, recovery)
 
     try:
         page = actions.open_messages(timeout_s=_timeout(ctx))
         if page.kind != PageKind.MESSAGES:
-            return _finish(ctx, "paused", "messages_navigation_unconfirmed", counts,
-                           page.kind.value, None)
+            raise _UnreadWorkflowPause("messages_navigation_unconfirmed", page.kind)
         final_page = page.kind.value
         page = _read_message_list(ctx, actions, recovery)
         original_filter_active = page.filter_active
 
         handled: set[tuple[str, ...]] = set()
-        for pending in pending_discoveries:
+        for pending in (() if capture_only else pending_discoveries):
+            if max_conversations is not None and conversation_attempts >= max_conversations:
+                status, reason = "partial", "conversation_limit_reached"
+                break
             owner = replace(ctx, operation_id=pending["operation_id"])
+            conversation_attempts += 1
             capture = resume_unread(
                 owner, actions, int(pending["decision_id"]), defer_completion=True,
             )
+            capture_count += 1
             ref_data = json.loads(pending["decision_value"]).get("observation", {}).get("ref")
             if not isinstance(ref_data, dict):
                 raise RecordError("pending_identity_unavailable")
             ref = ConversationRef(**ref_data)
+            counts["opened"] += 1
+            counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
+            assert profile is not None
             outcome = _process_capture(
                 ctx, actions, ref, capture, profile, settings,
                 authorize_replies=authorize_replies,
@@ -593,8 +672,6 @@ def run_unread_message_batch(
                 holding_adapter=holding_adapter,
                 counts=counts,
             )
-            counts["opened"] += 1
-            counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
             if outcome == "done":
                 handled.add(_identity(ref) or ("pending", pending["conversation_key"]))
                 if capture.get("result") == "performed":
@@ -613,13 +690,14 @@ def run_unread_message_batch(
                 records.finish_unread_discovery(
                     owner, int(pending["decision_id"]), "unknown", capture=capture,
                 )
-                return _finish(ctx, "paused", f"pending_{outcome}", counts, PageKind.CHAT.value, None)
+                raise _UnreadWorkflowPause(f"pending_{outcome}", PageKind.CHAT)
             elif outcome == "not_performed":
                 handled.add(_identity(ref) or ("pending", pending["conversation_key"]))
             page = actions.return_to("messages", timeout_s=_timeout(ctx))
             if page.kind != PageKind.MESSAGES:
-                return _finish(ctx, "paused", "return_to_messages_unconfirmed", counts,
-                               page.kind.value, None)
+                raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)
+            if max_conversations is not None and conversation_attempts >= max_conversations:
+                raise _UnreadConversationLimit(page.kind)
             page = _read_message_list(ctx, actions, recovery)
 
         if original_filter_active is False:
@@ -649,6 +727,9 @@ def run_unread_message_batch(
         if page.top_reached is None:
             coverage_unproven = True
         while ctx.remaining_seconds() > 0:
+            if max_conversations is not None and conversation_attempts >= max_conversations:
+                status, reason = "partial", "conversation_limit_reached"
+                break
             candidate = next((row for row in page.items
                               if row.kind == ConversationKind.HR and row.unread is True
                               and (_identity(row.ref) not in handled)), None)
@@ -666,7 +747,42 @@ def run_unread_message_batch(
                 if identity is None or candidate.ref.identity_ambiguous:
                     raise _UnreadWorkflowPause("conversation_identity_ambiguous", PageKind.MESSAGES)
                 assert identity is not None
+                conversation_attempts += 1
+                if capture_only:
+                    pending_match = _matching_pending_discovery(candidate.ref, pending_discoveries)
+                    if pending_match is None:
+                        capture_owner = ctx
+                        capture = capture_unread(ctx, actions, candidate, defer_completion=True)
+                        discovery_id = int(capture["decision_id"])
+                    else:
+                        capture_owner = replace(ctx, operation_id=pending_match["operation_id"])
+                        discovery_id = int(pending_match["decision_id"])
+                        capture = resume_unread(
+                            capture_owner, actions, discovery_id, defer_completion=True,
+                        )
+                    capture_count += 1
+                    counts["discovered"] += int(pending_match is None)
+                    counts["opened"] += 1
+                    counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
+                    capture_result = capture.get("result")
+                    if capture_result not in {"performed", "already_answered", "needs_review"}:
+                        raise _UnreadWorkflowPause("capture_result_unconfirmed", PageKind.CHAT)
+                    records.finish_unread_discovery(
+                        capture_owner, discovery_id, capture_result, capture=capture,
+                        evidence_message_key=(capture.get("inbound_keys") or [None])[-1],
+                    )
+                    if capture_result == "needs_review":
+                        raise _UnreadWorkflowPause("capture_needs_review", PageKind.CHAT)
+                    handled.add(identity)
+                    page = actions.return_to("messages", timeout_s=_timeout(ctx))
+                    if page.kind != PageKind.MESSAGES:
+                        raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)
+                    if max_conversations is not None and conversation_attempts >= max_conversations:
+                        raise _UnreadConversationLimit(page.kind)
+                    page = _read_message_list(ctx, actions, recovery)
+                    continue
                 capture = capture_unread(ctx, actions, candidate, defer_completion=True)
+                capture_count += 1
                 counts["discovered"] += 1
                 counts["opened"] += 1
                 counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
@@ -711,6 +827,8 @@ def run_unread_message_batch(
                 page = actions.return_to("messages", timeout_s=_timeout(ctx))
                 if page.kind != PageKind.MESSAGES:
                     raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)
+                if max_conversations is not None and conversation_attempts >= max_conversations:
+                    raise _UnreadConversationLimit(page.kind)
                 page = _read_message_list(ctx, actions, recovery)
                 continue
 
@@ -738,6 +856,8 @@ def run_unread_message_batch(
         final_page = error.page.kind.value if error.page else final_page
     except _UnreadWorkflowPause as error:
         status, reason, final_page = "paused", error.reason, error.page.value
+    except _UnreadConversationLimit as error:
+        status, reason, final_page = "partial", "conversation_limit_reached", error.page.value
     except RecordError as error:
         status, reason = "paused", error.reason
     except Exception:
@@ -772,7 +892,7 @@ def run_unread_message_batch(
     unresolved = len(records.unresolved_unread_discoveries(ctx.connection))
     if unresolved and status == "completed":
         status, reason = "partial", "unread_items_pending"
-    return _finish(ctx, status, reason, counts, final_page, None, recovery)
+    return finish_run(status, reason, final_page, None, recovery)
 
 
 def _finish(ctx: RunContext, status: str, reason: str | None, counts: dict[str, int],

@@ -33,32 +33,68 @@ def unread_messages_command(args: Any) -> int:
         settings = replace(settings, db_path=db_override)
     max_seconds = getattr(args, "max_seconds", 600)
     serial = getattr(args, "serial", None)
+    capture_only = getattr(args, "capture_only", False)
+    if type(capture_only) is not bool:
+        return _emit(_failed(operation_id, "capture_mode_invalid"), 2)
+    raw_limit = getattr(args, "max_conversations", None)
+    max_conversations: int | None = None
+    if raw_limit is not None:
+        try:
+            max_conversations = int(raw_limit)
+        except (TypeError, ValueError):
+            return _emit(_failed(
+                operation_id, "max_conversations_invalid",
+                capture_only=capture_only, max_conversations=None,
+            ), 2)
+        if max_conversations <= 0:
+            return _emit(_failed(
+                operation_id, "max_conversations_invalid",
+                capture_only=capture_only, max_conversations=None,
+            ), 2)
     if type(max_seconds) is not int or max_seconds <= 0:
-        return _emit(_failed(operation_id, "max_seconds_invalid"), 2)
+        return _emit(_failed(
+            operation_id, "max_seconds_invalid",
+            capture_only=capture_only, max_conversations=max_conversations,
+        ), 2)
     if not isinstance(serial, str) or not serial.strip():
-        return _emit(_failed(operation_id, "serial_required"), 2)
+        return _emit(_failed(
+            operation_id, "serial_required",
+            capture_only=capture_only, max_conversations=max_conversations,
+        ), 2)
 
-    root = Path.cwd().resolve()
-    profile_path = root / "llm" / "profile" / "profile.local.json"
-    try:
-        from llm.preflight import check_llm_preflight, load_profile
+    profile = None
+    if not capture_only:
+        root = Path.cwd().resolve()
+        profile_path = root / "llm" / "profile" / "profile.local.json"
+        try:
+            from llm.preflight import check_llm_preflight, load_profile
 
-        preflight = check_llm_preflight(
-            settings,
-            profile_path,
-            repo_root=root,
-            prompt_dir=root / "llm" / "prompts",
-            env_path=root / ".env",
-        )
-    except Exception:
-        return _emit(_failed(operation_id, "preflight_unavailable"), 2)
-    if not preflight.ok:
-        payload = _failed(operation_id, "preflight_failed")
-        payload["preflight_errors"] = list(preflight.blocking_codes)
-        return _emit(payload, 2)
-    loaded = load_profile(profile_path)
-    if not loaded.valid or loaded.profile is None:
-        return _emit(_failed(operation_id, loaded.error_code or "profile_invalid"), 2)
+            preflight = check_llm_preflight(
+                settings,
+                profile_path,
+                repo_root=root,
+                prompt_dir=root / "llm" / "prompts",
+                env_path=root / ".env",
+            )
+        except Exception:
+            return _emit(_failed(
+                operation_id, "preflight_unavailable",
+                capture_only=capture_only, max_conversations=max_conversations,
+            ), 2)
+        if not preflight.ok:
+            payload = _failed(
+                operation_id, "preflight_failed",
+                capture_only=capture_only, max_conversations=max_conversations,
+            )
+            payload["preflight_errors"] = list(preflight.blocking_codes)
+            return _emit(payload, 2)
+        loaded = load_profile(profile_path)
+        if not loaded.valid or loaded.profile is None:
+            return _emit(_failed(
+                operation_id, loaded.error_code or "profile_invalid",
+                capture_only=capture_only, max_conversations=max_conversations,
+            ), 2)
+        profile = loaded.profile
     from workflows.boss.unread_messages import run_unread_message_batch
 
     connection = None
@@ -72,11 +108,20 @@ def unread_messages_command(args: Any) -> int:
                 )
             }
         except (OSError, sqlite3.Error, ValueError):
-            return _emit(_failed(operation_id, "database_unavailable"), 1)
+            return _emit(_failed(
+                operation_id, "database_unavailable",
+                capture_only=capture_only, max_conversations=max_conversations,
+            ), 1)
         if len(integrity) != 1 or integrity[0][0] != "ok":
-            return _emit(_failed(operation_id, "database_unavailable"), 1)
+            return _emit(_failed(
+                operation_id, "database_unavailable",
+                capture_only=capture_only, max_conversations=max_conversations,
+            ), 1)
         if not _REQUIRED_TABLES.issubset(tables):
-            return _emit(_failed(operation_id, "database_schema_invalid"), 1)
+            return _emit(_failed(
+                operation_id, "database_schema_invalid",
+                capture_only=capture_only, max_conversations=max_conversations,
+            ), 1)
         trace = TraceContext.create(log_dir=settings.trace_log_dir)
         device = AndroidAdbDevice(
             serial.strip(), config=settings.to_adb_config(), trace=trace,
@@ -92,23 +137,34 @@ def unread_messages_command(args: Any) -> int:
             ctx,
             actions,
             settings=settings,
-            profile=loaded.profile,
+            profile=profile,
             authorize_replies=bool(getattr(args, "authorize_replies", False)),
             keyboard_package=settings.adb_keyboard_package,
+            max_conversations=max_conversations,
+            capture_only=capture_only,
         )
         exit_code = 0 if result["status"] in {"completed", "partial"} else 1
         return _emit(result, exit_code)
     except Exception:
-        return _emit(_failed(operation_id, "workflow_setup_failed"), 1)
+        return _emit(_failed(
+            operation_id, "workflow_setup_failed",
+            capture_only=capture_only, max_conversations=max_conversations,
+        ), 1)
     finally:
         if connection is not None:
             connection.close()
 
 
-def _failed(operation_id: str, reason: str) -> dict[str, Any]:
+def _failed(
+    operation_id: str,
+    reason: str,
+    *,
+    capture_only: bool = False,
+    max_conversations: int | None = None,
+) -> dict[str, Any]:
     """构造不含配置、模型原文或消息正文的启动失败结果。"""
 
-    return {
+    payload: dict[str, Any] = {
         "workflow": "unread_messages",
         "operation_id": operation_id,
         "status": "failed",
@@ -119,6 +175,15 @@ def _failed(operation_id: str, reason: str) -> dict[str, Any]:
         "unresolved_pending": 0,
         "final_page": "unknown",
     }
+    if capture_only or max_conversations is not None:
+        payload.update({
+            "execution_mode": "capture_only" if capture_only else "decision",
+            "conversation_limit": max_conversations,
+            "capture_count": 0,
+        })
+        if capture_only:
+            payload["intent_judgment"] = "not_performed"
+    return payload
 
 
 def _emit(payload: dict[str, Any], exit_code: int) -> int:

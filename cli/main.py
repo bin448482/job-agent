@@ -97,6 +97,14 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     workflow_parser.add_argument("--db", default=None, help="未读工作流数据库路径（默认读取 .env 的 DB_PATH）")
     workflow_parser.add_argument("--manual", action="store_true", help="人工已确认本次新职位批次，跳过冷却（日限仍生效）")
     workflow_parser.add_argument(
+        "--max-conversations", nargs="?", const="", default=None,
+        help="未读工作流本次最多打开的未读会话数（正整数）",
+    )
+    workflow_parser.add_argument(
+        "--capture-only", action="store_true",
+        help="未读工作流只采集会话证据，不调用模型或生成回复",
+    )
+    workflow_parser.add_argument(
         "--authorize-replies", action="store_true",
         help="明确授权本次未读 HR 批量发送经策略核验的文本回复",
     )
@@ -109,6 +117,21 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
 # 兼容旧名
 build_parser = _make_parser
+
+
+def _positive_conversation_limit(value: object) -> int | None:
+    """将单次 CLI 会话上限转换为正整数，非法值留给专用 JSON 错误处理。"""
+
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    if type(value) is int and value > 0:
+        return value
+    return None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -125,10 +148,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parser.parse_args(arguments)
         if (
             args.command == "workflow"
-            and getattr(args, "db", None) is not None
+            and (
+                getattr(args, "db", None) is not None
+                or getattr(args, "capture_only", False)
+                or getattr(args, "max_conversations", None) is not None
+            )
             and getattr(args, "workflow_id", None) != "unread-messages"
         ):
             return workflow_command(args)
+        if args.command == "workflow" and getattr(args, "workflow_id", None) == "unread-messages":
+            raw_limit = getattr(args, "max_conversations", None)
+            parsed_limit = _positive_conversation_limit(raw_limit)
+            if raw_limit is not None and parsed_limit is None:
+                payload = {
+                    "workflow": "unread_messages",
+                    "operation_id": None,
+                    "status": "failed",
+                    "reason": "max_conversations_invalid",
+                    "preflight_errors": [],
+                    "counts": {},
+                    "unread_remaining": None,
+                    "unresolved_pending": 0,
+                    "final_page": "unknown",
+                }
+                if getattr(args, "capture_only", False) or raw_limit is not None:
+                    payload.update({
+                        "execution_mode": (
+                            "capture_only" if getattr(args, "capture_only", False) else "decision"
+                        ),
+                        "conversation_limit": parsed_limit,
+                        "capture_count": 0,
+                    })
+                    if getattr(args, "capture_only", False):
+                        payload["intent_judgment"] = "not_performed"
+                print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+                return 2
+            args.max_conversations = parsed_limit
         if args.command == "doctor" and args.subcommand in {"check", "fix"}:
             json_output = bool(getattr(args, "json_output", False)) or getattr(args, "format", "text") == "json"
             return run_doctor(
@@ -140,7 +195,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             settings = load_settings()
         except ConfigError:
             if args.command == "workflow" and getattr(args, "workflow_id", None) == "unread-messages":
-                print(json.dumps({
+                payload = {
                     "workflow": "unread_messages",
                     "operation_id": None,
                     "status": "failed",
@@ -150,7 +205,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "unread_remaining": None,
                     "unresolved_pending": 0,
                     "final_page": "unknown",
-                }, ensure_ascii=False, separators=(",", ":")))
+                }
+                if (
+                    getattr(args, "capture_only", False)
+                    or getattr(args, "max_conversations", None) is not None
+                ):
+                    payload.update({
+                        "execution_mode": (
+                            "capture_only" if getattr(args, "capture_only", False) else "decision"
+                        ),
+                        "conversation_limit": _positive_conversation_limit(
+                            getattr(args, "max_conversations", None)
+                        ),
+                        "capture_count": 0,
+                    })
+                    if getattr(args, "capture_only", False):
+                        payload["intent_judgment"] = "not_performed"
+                print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
                 return 2
             raise
         parser = _make_parser(settings)

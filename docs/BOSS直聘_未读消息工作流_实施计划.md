@@ -629,3 +629,13 @@ stateDiagram-v2
 临时合成回归 `python -m unittest data.tmp_checks.test_unread_runtime_recovery -v` 覆盖 8 个测试方法：运行期白名单分类及一次上限、正式 CLI parser/handler 到工作流路径的可修复读取后继续、重检失败暂停、副作用不确定不重采、当前发送 unknown 不触发恢复或第二次发送、历史 unknown pending 不触发设备动作、筛选恢复及恢复失败审计、审计不含合成聊天正文。该脚本位于忽略的 `data/tmp_checks/`，只使用 FakeActions、合成 Profile 与临时 SQLite；未读取 `.env`、画像、正式业务库、真实消息或网络，也未连接设备。
 
 本轮 `python -m unittest discover -s tests -v` 为 209 项通过，`python evals/promptfoo/validate_offline.py` 通过，`git diff --check` 通过。历史临时闭环脚本 `data/tmp_checks/test_unread_cli_workflow.py` 在本工作树不存在；重跑其指定 unittest 命令得到 `ModuleNotFoundError`，且工作区搜索没有同名副本。因此不声称该历史 9 方法脚本已复跑；上述新增临时集验证本次运行期恢复合同。只完成离线机制验证，不代表未读工作流实机验收。
+
+## 二十、正式未读 CLI 单会话无模型采集模式（2026-12-06）
+
+新增 `--max-conversations N` 和 `--capture-only`，只由正式 `workflow unread-messages` argparse 路由接受。N 必须是正整数，在加载配置、打开业务库及构造设备前校验；缺省维持原先不限制行为。结果仅在启用新参数时添加 `execution_mode`、`conversation_limit` 与 `capture_count`，capture-only 另明确 `intent_judgment=not_performed`。参数不可用于 `new-jobs`，已有 `--db PATH` 的库路径覆盖、存在性/schema 检查不变。
+
+capture-only 由正常业务路径显式跳过共享模型预检和画像加载；工作流也不导入或调用语义决策、事实草稿、等待话术适配器或 B2 发送器。流程仍验证消息列表和原筛选状态，只从明确 unread=true、分类为 HR、身份唯一的列表行选择候选；新发现先保存 pending 身份/行证据再打开，已有 pending 只有在列表中通过同一稳定身份唯一匹配后才恢复采集。聊天证据按原采集合同落入既有九表，完成后返回列表。N 达到后不再读取下个候选，立即进入筛选恢复收尾；unknown 导航/未读/身份/采集结果均暂停或跳过，不扩大候选范围。该模式即使同时给出 `--authorize-replies` 也不生成决定或发送。
+
+本次可执行闭环检查保存在忽略的 `data/tmp_checks/test_unread_capture_only.py`，共 6 个临时方法：正式 CLI→workflow capture-only 上限 1 且第二未读会话未打开、决策/等待适配器及 `send_text` 零调用并绕过模型预检、列表筛选恢复、默认模式仍对两会话调用旧语义适配路径、pending 唯一匹配恢复不重复发现、unknown 导航/未读状态不扩展范围、缺失库不创建和无效预算启动前拒绝。该检查只使用 FakeActions、合成消息与独立临时 SQLite，不读取 `.env`、真实画像、真实聊天或正式业务库，不调用真实模型/网络/ADB，不操作手机或发送消息。
+
+验证结果：`python -m unittest data.tmp_checks.test_unread_capture_only tests.test_cli.test_main tests.test_cli.test_workflow -v` 共 46 个测试方法通过（其中 capture-only 临时检查 6 个方法）；`python -m unittest discover -s tests -v` 共 204 项通过；`python -m compileall -q cli workflows/boss/unread_messages.py tests/test_cli/test_main.py` 与 `git diff --check` 通过。`git check-ignore -v data/tmp_checks/test_unread_capture_only.py` 确认临时工作流检查由 `data/` 忽略规则排除。所有工作流检查仅使用 FakeActions、合成消息与临时 SQLite；未读取 `.env`、真实画像、真实聊天、正式业务库或真实模型，未连接 ADB/设备、未发送消息。本轮只证明离线实现合同，未完成实机验收。
