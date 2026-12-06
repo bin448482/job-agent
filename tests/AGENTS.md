@@ -12,7 +12,7 @@
 - `test_device_text_input.py`：D3 ASCII 转义、UTF-8/Base64 精确载荷、字符边界、正文隐私、公共失败关联及副作用未知检查；不查询DecorView/连接超时仍广播、显式重试清空检查。旧连接硬等待期待已替换，保持原广播/隐私/副作用断言。
 - `test_boss_navigation.py`：B0 页面识别、推荐/主页/详情/聊天/外部启动的真实通知路线、合成 UI 正文不回传、BOSS action trace 与父子设备操作关联。
 - `test_boss_jobs.py`：B1职位视口字段、来源、方向滚动、身份重定位、partial详情、点击区域贴边、刷新候选变化、详情身份字段差异、人才经纪人角色与“客户公司：”标签归一、代理机构标题不冒充客户公司、可选同次点击取证及总预算。
-- `test_boss_messages.py`：B2真实新职位确认、既有会话口径、代理机构/人才经纪人角色与客户公司共同身份语义、真实不同联系人/公司拒绝、发送前基线/旧消息状态/发送失败与发送中/恢复预算；B3筛选面板/应用/单次恢复、配对截图/XML、角标红像素证据及失败unknown、RecyclerView行范围、系统通知、身份歧义、滚动进展/边界、消息视口和共享facade trace。
+- `test_boss_messages.py`：B2真实新职位确认、既有会话口径、代理机构/人才经纪人角色与客户公司共同身份语义、列表缺字段时用已核验详情招聘者兜底联系人、无联系人拒绝、聊天联系人与详情不一致拒绝、真实不同联系人/公司拒绝、发送前基线/旧消息状态/发送失败与发送中/恢复预算；B3筛选面板/应用/单次恢复、配对截图/XML、角标红像素证据及失败unknown、RecyclerView行范围、系统通知、身份歧义、滚动进展/边界、消息视口和共享facade trace。
 - `test_config.py`：.env 解析、默认值、覆盖值、非法键/值报错、可选 grader 键兼容，以及同名系统环境变量被忽略的约定。
 - `test_cli/`：CLI 参数与 doctor/query/workflow JSON；doctor 覆盖共享未读预检、Pydantic 缺失时仍启动、IME 包注册核验、可选 Node/promptfoo 状态、显式合成 LLM 探针，以及空事实模板幂等创建和已有画像保护。`test_new_jobs_evidence.py` 使用合成设备跑正式 `new_jobs_command`，验证 `--evidence-dir` 经批次入口到 B1 `open_job`，并核对 attempt 文件的点击前/后 XML、截图、目标矩形、点击点与标注 HTML。
 - `test_doctor/`：doctor 数据类、独立 ADB 诊断复用只读合同及运行期故障分类；目录索引见 tests/test_doctor/AGENTS.md。

@@ -1,5 +1,43 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-07 B2 会话联系人缺失修正
+
+### 现象与合成复现
+
+正式 CLI 实机前三次 verified send 返回成功；第 4 次 `open_job` 成功、`start_conversation` 返回 chats 页面成功，但随后 `records.save_conversation_start` 以 `conversation_contact_unavailable` 停止，固定招呼未派发。
+
+用虚构值合成复现：列表引用只有 `title/company`，缺少 `recruiter`；已核验详情有 `tv_boss_name=林青`；聊天页只有公司副标题、没有联系人字段。修正前：
+
+1. `start_conversation` 的聊天身份期望仍用 `ref.recruiter`（列表值，None），`_verify_chat_identity` 跳过空联系人，只比较公司；公司匹配后返回 `ConversationStartResult`，其 `ref.contact` 仍为 None。
+2. `records.save_conversation_start` 的 `if not ref.contact` 防御触发 `conversation_contact_unavailable`，沟通已点击但无法落库。
+3. 同一缺口还会接受聊天页与已核验详情不同的联系人：期望联系人为空时不做比较，错误联系人被当成成功对象；这不是唯一身份合同。
+
+### 最小修正
+
+- `actions/boss/messages.py::start_conversation`：使用 `_restore_detail_identity` 返回的已核验详情字段补齐身份基准：
+  - `verified_recruiter = detail_fields["recruiter"] or ref.recruiter`，`job = detail_fields["title"] or ref.title`，`company = detail_fields["company"] or ref.company`。
+  - 聊天身份期望使用 `verified_recruiter`；聊天页若显示联系人则必须与其一致，不同即 `identity_mismatch`（effect=true）。
+  - 聊天联系人和详情招聘者都没有时，在返回前报 `identity_unavailable`（effect=true），不得返回无联系人“成功”对象。
+  - 最终会话引用使用解析后的联系人和已核验 title/company。
+- `records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；工作流既有 unknown 处理不变：沟通点击后出现身份错误仍把 conversation_start 决定记为 unknown、暂停且不重放。历史 unknown 决定不被修改或清除。
+- 未修改 `_verify_chat_identity` 的唯一性阈值：联系人存在时仍要求一致，公司仍允许简称/全称互含；不因列表缺字段而放宽。
+
+### 验证
+
+- `python -m unittest tests.test_boss_messages -v`：40 方法通过。新增：
+  - `test_start_conversation_resolves_contact_from_verified_detail_or_chat`：列表缺 recruiter、详情 recruiter 存在；聊天无联系人或有同人联系人时均返回 `contact=林青`，不再返回 None。
+  - `test_start_conversation_rejects_contact_less_success_without_verified_recruiter`：列表/详情/聊天都没有联系人时报 `identity_unavailable`、effect=true，点击沟通一次后停止，不返回成功对象。
+  - `test_start_conversation_rejects_chat_contact_different_from_verified_detail`：聊天联系人 `周岚` 与已核验详情 `林青` 不一致时报 `identity_mismatch`、effect=true。
+- 修正前同一合成用例分别得到 `contact=None`、无异常成功、以及错误联系人成功；修正后全部符合上述合同。
+- `python -m unittest discover -s tests -q`：220 tests OK。
+- `git diff --check` 通过；仅离线合成测试，未操作手机、未连接真实库、未使用真实素材。
+
+### 未覆盖边界
+
+- 本轮未实机复验，也未读取旧 unknown 决定或真实库；历史 unknown 决定保持原状并继续阻止自动重放。
+- 聊天页联系人字段的资源 ID 未扩展；若真实聊天页把联系人放在其他字段，已核验详情招聘者仍作为兜底，联系人仍须一致才视为唯一。
+- 若详情和列表都没有招聘者、聊天页也没有联系人，B2 现在会安全失败而非落库；是否可从其他明确字段恢复需新的现场证据。
+
 ## 2026-12-07 人才经纪人角色与客户公司标签身份修正
 
 ### 复现与具体冲突字段

@@ -18,6 +18,8 @@
 
 ## 公共合同
 
+2026-12-07 B2 会话联系人缺失修正：`start_conversation` 以 `_restore_detail_identity` 返回的已核验详情字段补齐身份：联系人为 `detail_fields["recruiter"] or ref.recruiter`，职位为 `detail_fields["title"] or ref.title`，公司为 `detail_fields["company"] or ref.company`。聊天页显示联系人时必须与已核验详情招聘者一致，不同报 `identity_mismatch`（effect=true）；聊天页与详情都没有联系人时，在返回前报 `identity_unavailable`（effect=true），不得返回无联系人成功对象。`records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；工作流既有 unknown 决定处理和“沟通不重放”合同不变，历史 unknown 决定不清除。
+
 2026-12-07 招聘者角色与客户公司读取修正：列表 `tv_employer` 的“姓名 · 人才经纪人”与详情 `tv_boss_name` 的姓名共用 `_normalize_recruiter`，角色词表包含“人才经纪人”。列表 `tv_company_name` 与详情 `tv_com_name` 共用 `_normalize_company`，只剥离明确的 `客户公司：`/`客户公司:` 标签；详情缺少 `tv_com_name` 时，`tv_boss_title` 前段仅在角色不是代理机构/人才经纪人/猎头时作为公司回退，中介方不冒充客户公司；滚动后保留已核验品牌的既有分支要求初始公司非空。B2 `start_conversation` 继续复用 `jobs._restore_detail_identity`、`_detail_values` 和 `_identity_match`，聊天副标题解析也排除代理机构/人才经纪人。真不同公司或联系人仍返回 `identity_mismatch`。
 
 2026-12-07 B1 `open_job` 点击前按最新 XML 重新定位，并在存在独立公司控件时只要求该点击区域完整位于列表视口内；整卡被视口边缘截断但公司区域仍完整可见时直接点击，不再触发多余滚动。没有独立点击区域时仍按整卡可见性定位。目标身份仍要求唯一匹配，详情标题/公司/招聘者仍按既有规则核验；`identity_mismatch`/`identity_unavailable` 与可能副作用保留。新增可选 `evidence_dir`：按本次操作 ID 和点击次数写入点击前列表截图/XML、卡片/点击区域矩形、实际点击点、点击后详情截图/XML 及标注 HTML，仅用于本机诊断；未传时不产生额外设备读取或文件。

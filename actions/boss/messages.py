@@ -1626,11 +1626,14 @@ def start_conversation(
         raise _error(actions, "contact_not_confirmed", operation_id, chat_page, effect=True)
 
     company = detail_fields.get("company") or ref.company
-    expected = ConversationRef(contact=ref.recruiter, company=company, job=ref.title)
+    job = detail_fields.get("title") or ref.title
+    # 列表卡片可能缺少招聘者字段；详情已核验时以其招聘者作为聊天核对和会话联系人基准。
+    verified_recruiter = detail_fields.get("recruiter") or ref.recruiter
+    expected = ConversationRef(contact=verified_recruiter, company=company, job=job)
     _verify_chat_identity(actions, chat_xml, expected, chat_page, operation_id)
     chat_root = ET.fromstring(chat_xml)
     labels = _all_labels(chat_root)
-    if not ref.title or not _contains_identity(labels, ref.title):
+    if not job or not _contains_identity(labels, job):
         raise _error(actions, "job_identity_unavailable", operation_id, chat_page, effect=True)
     if not company or not _contains_identity(labels, company, company=True):
         raise _error(actions, "company_identity_unavailable", operation_id, chat_page, effect=True)
@@ -1644,6 +1647,10 @@ def start_conversation(
         value for header in header_nodes
         if (value := _header_text(header, ("chat_header_contact", "contact_name", "boss_name", "tv_title")))
     ), None)
+    resolved_contact = contact or verified_recruiter
+    if not resolved_contact:
+        # 聊天页与已核验详情都没有联系人；沟通点击已发生，不得返回无联系人“成功”对象。
+        raise _error(actions, "identity_unavailable", operation_id, chat_page, effect=True)
     chat_company = next((
         _company_from_subtitle(value) for header in header_nodes
         if (value := _header_text(header, ("chat_header_company", "company_name", "tv_sub_title")))
@@ -1653,9 +1660,9 @@ def start_conversation(
     ), None)
     conversation_ref = ConversationRef(
         stable_id=stable_id,
-        contact=contact or ref.recruiter,
+        contact=resolved_contact,
         company=chat_company or company,
-        job=ref.title,
+        job=job,
     )
     view = _view_from_xml(chat_page, chat_xml, conversation_ref)
     return ConversationStartResult(conversation_ref, mode, view.messages, chat_page)

@@ -17,6 +17,8 @@
 
 ## 接口与约束
 
+2026-12-07 B2 会话联系人缺口修正后，`start_conversation` 在沟通点击后仍可能以 `identity_unavailable`/`identity_mismatch` 报告未知；工作流继续按既有规则把 conversation_start 决定记为 unknown、暂停且不重放，不改写或清除历史 unknown 决定。B2 已用已核验详情招聘者补齐列表缺失的联系人，避免返回无联系人成功对象。
+
 2026-12-07 新职位卡在点击前消失时，批次重读新职位列表并重新选取候选。`job_not_visible` 且 `effect_may_have_occurred=false` 的职位 ID 仅在本批次跳过，避免反复选择同一张消失的卡并继续后续未沟通职位；可能已点击的错误、身份冲突、导航未知和其他动作错误仍立即暂停。批次入口新增可选 `evidence_dir`，仅透传给 B1 `open_job` 保存同次点击本机取证，不改变批次判定或停止合同。
 
 按用户追加决定，已完成和needs_reconciliation（沟通/发送pending、unknown或performed未完成）的职位均在列表阶段跳过，不open_job、不沟通、不发送，继续后续not_contacted职位；不再因职位级待核对整批暂停。全局无终态operation、非沟通发送类型未解决决定、设备错误、来源丢失仍保留原暂停行为。结果skipped_completed/skipped_reconciliation按本次运行唯一job_id各计一次，duplicates_skipped为两者总和；本轮成功后再次遇到该职位也计completed跳过一次。待核对原记录保持原状，不视为核对或完成；实机跳过后续职位尚未验证。
