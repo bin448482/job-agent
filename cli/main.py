@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 
@@ -91,9 +92,13 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
-    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；使用 new-jobs 执行 BOSS 新职位批次")
-    workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（new-jobs 必填）")
+    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs 和 unread-messages")
+    workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（设备工作流必填）")
     workflow_parser.add_argument("--manual", action="store_true", help="人工已确认本次新职位批次，跳过冷却（日限仍生效）")
+    workflow_parser.add_argument(
+        "--authorize-replies", action="store_true",
+        help="明确授权本次未读 HR 批量发送经策略核验的文本回复",
+    )
     workflow_parser.add_argument("--max-seconds", type=int, default=600, help="本次工作流的总时间预算秒数（默认：600）")
     workflow_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式（默认：text）")
     workflow_parser.set_defaults(handler=workflow_command)
@@ -124,7 +129,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 probe_llm=args.probe_llm,
             )
 
-        settings = load_settings()
+        try:
+            settings = load_settings()
+        except ConfigError:
+            if args.command == "workflow" and getattr(args, "workflow_id", None) == "unread-messages":
+                print(json.dumps({
+                    "workflow": "unread_messages",
+                    "operation_id": None,
+                    "status": "failed",
+                    "reason": "settings_invalid",
+                    "preflight_errors": [],
+                    "counts": {},
+                    "unread_remaining": None,
+                    "unresolved_pending": 0,
+                    "final_page": "unknown",
+                }, ensure_ascii=False, separators=(",", ":")))
+                return 2
+            raise
         parser = _make_parser(settings)
         args = parser.parse_args(arguments)
         args.settings = settings

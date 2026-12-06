@@ -12,6 +12,7 @@ __all__ = [
     "process_new_jobs_async",
     "NewJobBatchResult",
     "run_new_job_batch",
+    "run_unread_message_batch",
 ]
 
 _EXPORT_MODULES = {
@@ -24,6 +25,7 @@ _EXPORT_MODULES = {
     "process_new_jobs_async": ".handlers",
     "NewJobBatchResult": ".boss.new_jobs",
     "run_new_job_batch": ".boss.new_jobs",
+    "run_unread_message_batch": ".boss.unread_messages",
 }
 
 

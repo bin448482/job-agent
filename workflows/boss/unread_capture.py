@@ -18,7 +18,9 @@ def _timeout(ctx: RunContext) -> float:
     return remaining
 
 
-def capture_unread(ctx: RunContext, actions: BossActions, row: ConversationSummary) -> dict:
+def capture_unread(
+    ctx: RunContext, actions: BossActions, row: ConversationSummary, *, defer_completion: bool = False,
+) -> dict:
     """从本次列表发现打开一个已确认未读 HR。未完成的旧发现由恢复入口接管。"""
     if row.kind != ConversationKind.HR or row.unread is not True:
         raise records.RecordError("confirmed_unread_hr_required")
@@ -34,10 +36,12 @@ def capture_unread(ctx: RunContext, actions: BossActions, row: ConversationSumma
     view = actions.open_conversation(ref, timeout_s=_timeout(ctx))
     if not ref.stable_id:
         view = actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx))
-    return _collect(ctx, actions, ref, key, decision_id, view)
+    return _collect(ctx, actions, ref, key, decision_id, view, defer_completion=defer_completion)
 
 
-def resume_unread(ctx: RunContext, actions: BossActions, decision_id: int) -> dict:
+def resume_unread(
+    ctx: RunContext, actions: BossActions, decision_id: int, *, defer_completion: bool = False,
+) -> dict:
     """只恢复指定 pending：当前聊天只读核身，消息列表按原身份打开，不依赖角标。"""
     pending = next((r for r in records.unresolved_unread_discoveries(ctx.connection)
                     if r['decision_id'] == decision_id and r['action_result'] == 'pending'), None)
@@ -57,7 +61,8 @@ def resume_unread(ctx: RunContext, actions: BossActions, decision_id: int) -> di
             view = actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx))
     else:
         raise records.RecordError("pending_target_unavailable")
-    return _collect(owner, actions, ref, pending['conversation_key'], decision_id, view)
+    return _collect(owner, actions, ref, pending['conversation_key'], decision_id, view,
+                    defer_completion=defer_completion)
 
 
 def _signature(message: Message) -> tuple:
@@ -66,7 +71,7 @@ def _signature(message: Message) -> tuple:
 
 
 def _collect(ctx: RunContext, actions: BossActions, ref: ConversationRef, key: str,
-             decision_id: int, view: ConversationView) -> dict:
+             decision_id: int, view: ConversationView, *, defer_completion: bool = False) -> dict:
     """在最新尾部向前找我方回复或历史起点，仅合并有唯一边界重叠的视口。"""
     seen = set()
     refs = []
@@ -123,8 +128,9 @@ def _collect(ctx: RunContext, actions: BossActions, ref: ConversationRef, key: s
     capture = {"conversation_key": key, "decision_id": decision_id, "operation_id": ctx.operation_id,
                "result": result, "reason": reason, "observed_at": ctx.now_local(),
                "latest_tail_visible": tail, "segment_complete": not reason, "scope": "observed_viewports",
+               "history_start_visible": view.history_start_visible,
                "missing_or_truncated": sorted(missing), "context_refs": refs,
                "messages": [dict(zip(('id', 'direction', 'type', 'content', 'timestamp'), _signature(m))) for m in messages],
                "inbound_keys": [entry[0] for entry in entries]}
-    records.commit_hr_capture(ctx, decision_id, capture, entries)
+    records.commit_hr_capture(ctx, decision_id, capture, entries, complete=not defer_completion)
     return capture

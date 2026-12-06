@@ -7,6 +7,7 @@
 ## 文件索引
 
 - `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation。恢复入口使用原发现记录，将当前聊天核身后读取，或从列表按保存的身份重新定位。视口证据不足时返回 `needs_review`。单会话采集的临时检查见未读消息实施计划。
+- `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责消息列表滚动扫描、pending 发现恢复、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
 - `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界。文本证据必须含处理指针入站锚点；重复的入站正文统一转为身份歧义、引用全部重复锚点并建立待办；纯媒体无文本证据时统一为 uncertain/none。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或待办，多意图中的受保护子意图须保留对应人工原因码，所需个人事实逐项核对后仅汇总实际缺失键。仅当面试之外另有到岗或独立档期问题时才额外分类 availability。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
@@ -30,7 +31,10 @@
 - 新调用传入 `Profile`；签名 `decide_hr_intent(view, confirmed_facts, settings, *, disclosure_status="unknown", transport=None, target_message_key=None, prompt_dir=None, profile_path=None)` 保留旧 `Mapping[str, str]` 参数兼容层。传 `profile_path` 时先共用 `llm.check_llm_preflight`；确认后的 `not_disclosed` 草稿由程序按“先答、后披露”追加画像声明，披露未知时转为无草稿人工处理。`HumanTaskDraft` 仅返回上层，不写数据库。
 - `generate_holding_message(profile, message_key, human_reason_codes, settings, ...)` 使用独立严格 `{text}` 合同，最多 120 字，校验身份披露和敏感/承诺边界；传输、结构或边界失败使用固定安全模板回退。`dedupe_key` 稳定绑定同一入站消息；本函数不发送、不保证上层发送幂等。
 - 等待话术同时检查无标签邮箱、可选 `+86`/`0086` 前缀及常见分隔符的中国手机号，以及标准 10/11 位北美号码；固定回退必须再次满足相同完整校验，否则返回稳定 `holding_identity_invalid`，披露结尾标点保留且避免重复句号。
-- `transport(url, headers, body, timeout_s)` 保留供合成离线模拟的注入接口；默认请求使用标准库 urllib 到 `LLM_BASE_URL/chat/completions`，不自行读取 `.env`。缺 `message_id` 时以 `order:<order>` 兼容旧视口，但持久化工作流应传稳定消息键。结构和引用校验不能证明自然语言绝无幻觉；当前没有真实模型、doctor、CLI、数据库待办持久化或设备集成。
+- 未读 CLI 共享预检成功后才打开 SQLite 或创建设备；`authorize_replies=False` 只阻止发送，不阻止扫描与持久化。正式响应模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`；`decision_pending` 不允许发送。HR 决定与人工待办先落库，再执行可授权回复；待办不阻断扫描。
+- 回复前必须通过 `read_conversation(expected_ref=...)` 确认聊天身份、最新尾部和目标入站仍唯一；随后由 B2 自己再次核验身份/输入并点击一次。该两阶段检查之间仍有 UI 变化窗口，B2 的现有发送器不接收入站目标锚点；离线验证不证明此窗口的真机行为。
+- `records.reserve_hr_reply` 按入站 `message_key` 阻止同一消息重复预留；相同正文但不同入站键可独立处理。只有 B2 返回唯一 `performed` 新增 outbound 后，`record_hr_reply_result` 才写正式 outbound；记录失败保留 pending 预留。unknown/inflight 不自动重试。
+- `transport(url, headers, body, timeout_s)` 保留供合成离线模拟的注入接口；默认请求使用标准库 urllib 到 `LLM_BASE_URL/chat/completions`，不自行读取 `.env`。缺 `message_id` 时以 `order:<order>` 兼容旧视口，但持久化工作流应传稳定消息键。结构和引用校验不能证明自然语言绝无幻觉；未读 CLI、待办持久化与设备编排已完成离线集成，本阶段未调用真实模型、操作真实设备或执行实机验收。
 - 本次临时离线回归放在项目外临时目录，覆盖 14 例合成黄金集表达性、v2 请求/响应、画像投影/预检、证据与事实边界、披露、待办和等待回退；运行结果随本次交付报告，不把临时脚本加入仓库。没有真实网络、设备、数据库写入、消息发送或真实画像读取。
 
 ## 同步维护

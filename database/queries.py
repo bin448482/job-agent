@@ -22,14 +22,24 @@ from .models import (
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
-def open_db(path: str | Path = ":memory:", *, initialize: bool = True, timeout: float = 5.0) -> sqlite3.Connection:
+def open_db(
+    path: str | Path = ":memory:",
+    *,
+    initialize: bool = True,
+    create: bool = True,
+    timeout: float = 5.0,
+) -> sqlite3.Connection:
     """Open a SQLite database with row mappings and foreign-key enforcement.
 
-    ``initialize`` executes this module's schema when true, which makes an
-    in-memory connection immediately usable while remaining idempotent for an
-    existing database file.
+    ``initialize`` executes this module's schema when true. ``create=False``
+    opens an existing file through SQLite's ``mode=rw`` URI and fails if it is
+    missing, instead of silently creating a new database.
     """
-    conn = sqlite3.connect(str(path), timeout=timeout)
+    if not create and str(path) != ":memory:":
+        database_uri = f"{Path(path).resolve().as_uri()}?mode=rw"
+        conn = sqlite3.connect(database_uri, uri=True, timeout=timeout)
+    else:
+        conn = sqlite3.connect(str(path), timeout=timeout)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     if initialize:
