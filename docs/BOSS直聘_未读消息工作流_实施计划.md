@@ -504,13 +504,13 @@ llm/
 
 ## 十五、当前阶段结论
 
-P0 合同、P1 未读证据、九表 records helper、P2 单会话采集以及 HR LLM 结构适配草案已提交到主分支。LLM 交互模块、pydantic 合同、promptfoo 黄金集评估、参考项目画像/真实问答对接、自动化优先与等待话术策略、doctor 预检设计已确认（第十六节），但尚未实现；黄金集尚未用真实模型评估，回复内容与措辞细节仍待讨论。未读工作流的 CLI/编排集成、正式库基线、P3–P5 端到端实现与全部实机验收仍未完成，本项目不宣称任何未读工作流阶段或整体通过。
+P0–P3 所需合同、`llm/` Pydantic/JSON 客户端、共享预检、未读证据采集和 HR 决策适配已实现；本任务补齐 CLI、九表待办和 P4/P5 离线编排。已配置画像的具体回复策略与措辞仍待讨论，黄金集尚未用真实模型评估；正式业务库基线、未读工作流实机验收仍未完成，本项目不宣称 P4/P5 或整体通过。
 
 ### P2 单会话采集与恢复（2026-12-06）
 
 `workflows/boss/unread_capture.py` 从已确认未读的 HR 列表行持久化身份和发现依据后打开聊天。采集以可证明的最新尾部为起点，向前拼接有唯一有序重叠的视口，直至我方消息或明确的历史起点。连续入站锚点及视口契约在同一事务落库。`already_answered` 表示可证明的我方尾部，`needs_review` 保存不完整或有歧义的证据供后续处理。设备失败或预算耗尽时保留 pending。恢复当前聊天先核身；从列表恢复按原身份定位，无需再次观察角标。
 
-临时检查 `python D:\Temp\opencode\check_unread_p2.py` 在临时文件库中验证进程退出后重连、已打开聊天零重复打开、第二条入站写入失败整段回滚，以及恢复出两个不同的同文消息锚点。另覆盖七组视口输入，完整性检查返回 `ok`。本阶段尚待实机验证最新尾部、跨屏重叠、角标消失后的定向恢复。未读批次 CLI 和模型决策仍待集成。
+临时检查 `python D:\Temp\opencode\check_unread_p2.py` 在临时文件库中验证进程退出后重连、已打开聊天零重复打开、第二条入站写入失败整段回滚，以及恢复出两个不同的同文消息锚点。另覆盖七组视口输入，完整性检查返回 `ok`。本阶段尚待实机验证最新尾部、跨屏重叠、角标消失后的定向恢复。未读批次 CLI 与决策集成已离线完成，见第十七节。
 
 ## 十六、LLM 交互、promptfoo 评估与预检设计确认（2026-12-06）
 
@@ -528,7 +528,7 @@ P0 合同、P1 未读证据、九表 records helper、P2 单会话采集以及 H
 
 实现前必须解决的黄金集与现有适配器差异：缺失事实当前被当作错误、空证据当前被拒绝、`human_reason` 没有结构化码、`response_mode` 尚未区分“仅意图+待办”和“人工复核”。这些差异纳入 P3，不能通过 promptfoo 评估后仍保留。
 
-当前状态：计划已更新，代码未实施；参考项目画像导入、promptfoo spike、`llm/` 模块、doctor 预检、黄金集评估和未读 CLI 集成均待完成。未进行真实模型调用、设备操作或消息发送，不宣称任何阶段或整体工作流通过。P2/P3 草案基线为 `4b0e32d`。
+当前状态：`llm/` 模块、doctor/工作流共享预检、语义适配器与未读 CLI 已离线实现；真实画像导入与实机阶段仍待用户按项目约定推进。未进行真实模型调用、设备操作或消息发送，不宣称任何阶段或整体工作流通过。P2/P3 草案基线为 `4b0e32d`。
 
 ### Doctor 共享预检与 onboarding（2026-12-06）
 
@@ -541,3 +541,13 @@ P0 合同、P1 未读证据、九表 records helper、P2 单会话采集以及 H
 补齐正常 `.env` 入口：`ADB_KEYBOARD_PACKAGE` 映射到默认输入法包检查，通过设备注册列表确认唯一组件可供工作流临时选择；不要求更改设备默认输入法。显式 `ime_component` 仍核对当前默认组件。`ADB_PATH` 命令名按 PATH 查找，绝对路径直接使用，项目相对路径按所选项目根目录解析，并由 check/fix 共用。配置加载器接受计划中的可选 `LLM_GRADER_BASE_URL`、`LLM_GRADER_MODEL`、`LLM_GRADER_API_KEY`，默认空值供评估端回退主模型。普通 doctor 报告补入 Node 与 promptfoo 的非阻断可用性状态；`--probe-llm` 仅用于 check，且仅以固定合成 JSON 请求验证模型，默认不产生请求。工作流集成方继续共用 `llm.preflight.check_llm_preflight()`。
 
 可复跑验证命令：`python D:\Temp\verify_doctor_cli_synthetic.py`；脚本从当前工作树建立临时副本（排除 `.env`、`data/`、真实画像与私有目录），以模拟 ADB 命令和仅监听本机的合成 HTTP 模型调用实际 CLI。最新证据 `D:\Temp\job-agent-doctor-cli-gau40s6d\verification.json` 覆盖缺配置、两次 fix 幂等、模板空 facts、不创建正式数据库、有效空画像、普通/工作流 check、相对 ADB 路径、默认零请求、显式单次合成探针、缺画像阻断、无 Pydantic 的 doctor 报告与 new-jobs 配置隔离。全套 `python -m unittest discover -s tests -v`：196 项通过。该验证未访问真实设备或外部模型，不读取主树 `.env`、画像或数据库，也不宣称实机工作流通过。
+
+## 十七、未读 CLI 与 P4/P5 离线闭环（2026-12-06）
+
+新增正常入口 `python -m cli workflow unread-messages --serial SERIAL [--max-seconds 600] [--authorize-replies]`。共享 `check_llm_preflight()` 在 SQLite 打开、设备构造和任何设备动作之前运行；失败只输出脱敏单行 JSON。`new-jobs` 路由不导入未读/Pydantic 运行栈，已有行为保持隔离。默认不授权发送，但仍可打开设备、扫描列表、读取聊天、调用配置模型、落库决定及人工待办；只有 `--authorize-replies` 授权本次批量文本发送，不逐条询问。
+
+工作流按 BOSS 消息列表显式边界从顶部滚动至可证明底部，逐个处理 HR 未读行，打开后先保存 pending 身份，再采集证据；每次返回列表后重新读取，不复用行位置。中断时 pending discovery 保留捕获契约，后续运行按原身份恢复；`inflight/unknown` 回复或 unknown discovery 在设备动作前阻断，绝不重放。四种生产 `response_mode` 为 `draft`、`none`、`human_review`、`intent_and_todo_only`；`decision_pending` 只建待办、不授权发送。待办按 message key 幂等持久化，不阻止继续下一会话。等待话术与事实草稿在发送前均重新读取聊天并核验目标入站仍是唯一最新未回复消息，再使用既有 B2 一次发送；只有 B2 报告唯一新增 outbound 时，正式 `hr_messages` 与 sent 决定才在同一事务写入。相同文本的不同入站消息各自独立去重。
+
+发送前工作流新鲜度读取与 B2 内部最终点击之间仍有 UI 变化窗口；当前 B2 不接收入站消息锚点作为点击前原子条件。离线桩验证不能证明该时间窗口的真实页面竞争行为，需实机阶段评估并如实保留。
+
+本任务的临时合成 CLI→workflow→B2 接口测试保存在忽略的 `data/tmp_checks/test_unread_cli_workflow.py`，7 个方法通过，覆盖未授权不发送、pending 掉线续接后授权单发、未知发送二次执行零重发、配置及共享预检失败前无 DB/设备创建、多会话中待办不阻断、四种生产模式及 `decision_pending` 不发送、outbound 写入后事务故障回滚并保留发送预留。命令：`python -m unittest data.tmp_checks.test_unread_cli_workflow -v`。全套 `python -m unittest discover -s tests -v`：196 项通过。未读取真实画像、主树隐私数据或正式业务库；未调用真实模型/手机/ADB，不发送真实消息。P4/P5 离线实现完成，所有实机验收点、真实模型语义质量、设备断连/时序及真实业务库状态仍未测，不宣称阶段或整体通过。

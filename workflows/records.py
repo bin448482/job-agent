@@ -375,13 +375,124 @@ def save_hr_evidence(
         )))
 
 
-def commit_hr_capture(ctx: RunContext, decision_id: int, capture: dict, entries: list[tuple[str, str]]) -> None:
-    """在同一事务保存全部入站锚点和视口契约，任何写入失败均保留原 pending。"""
+def commit_hr_capture(
+    ctx: RunContext, decision_id: int, capture: dict, entries: list[tuple[str, str]], *, complete: bool = True,
+) -> None:
+    """同事务保存入站锚点与契约；闭环调用方可先保留 pending 以恢复语义处理。"""
     with transaction(ctx.connection):
+        new_evidence_count = 0
         for key, content in entries:
+            existing = ctx.connection.execute(
+                "SELECT 1 FROM hr_messages WHERE message_key = ?", (key,)
+            ).fetchone()
             save_hr_evidence(ctx, capture['conversation_key'], key, content, _in_transaction=True)
-        finish_unread_discovery(ctx, decision_id, capture['result'], capture=capture,
-                                evidence_message_key=entries[-1][0] if entries else None, _in_transaction=True)
+            new_evidence_count += int(existing is None)
+        capture["evidence_saved_count"] = new_evidence_count
+        if complete:
+            finish_unread_discovery(ctx, decision_id, capture['result'], capture=capture,
+                                    evidence_message_key=entries[-1][0] if entries else None, _in_transaction=True)
+        else:
+            row = ctx.connection.execute(
+                """SELECT decision_value, action_result FROM workflow_decisions WHERE id = ?
+                   AND operation_id = ? AND workflow_id = ? AND decision_type = 'unread_discovery'
+                   AND subject_type = 'conversation'""",
+                (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
+            ).fetchone()
+            if row is None or row["action_result"] != "pending":
+                raise RecordError("unread_discovery_state_conflict")
+            payload = _decode_record_json(row["decision_value"])
+            if payload.get("state") != "pending":
+                raise RecordError("unread_discovery_state_conflict")
+            payload["capture"] = capture
+            ctx.connection.execute(
+                "UPDATE workflow_decisions SET decision_value = ?, updated_at = ? WHERE id = ?",
+                (_record_json(payload), ctx.now_local(), decision_id),
+            )
+
+
+def previous_hr_decision(conn: sqlite3.Connection, message_key: str) -> dict[str, Any] | None:
+    """返回同一入站键最近保存的决定，以便崩溃恢复时复用而不重新求值。"""
+
+    rows = conn.execute(
+        """SELECT wd.* FROM workflow_decisions AS wd JOIN operation_records AS op
+             ON op.operation_id = wd.operation_id
+           WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'hr_decision'
+             AND wd.subject_type = 'message' AND wd.subject_key = ?
+           ORDER BY wd.id DESC LIMIT 1""",
+        (HR_WORKFLOW_ID, HR_WORKFLOW_ID, message_key),
+    ).fetchall()
+    if not rows:
+        return None
+    row = dict(rows[0])
+    row["payload"] = _decode_record_json(row.get("decision_value"))
+    return row
+
+
+def hr_evidence(conn: sqlite3.Connection, message_key: str) -> dict[str, Any]:
+    """读取一条经过方向、类型和来源核验的 HR 入站证据。"""
+
+    return dict(_hr_evidence(conn, _validate_record_key(message_key, "hr_message_key_invalid")))
+
+
+def hr_reply_state(conn: sqlite3.Connection, message_key: str) -> str | None:
+    """读取该入站键最近回复状态，供重复扫描跳过已核验回复。"""
+
+    row = conn.execute(
+        """SELECT action_result FROM workflow_decisions WHERE workflow_id = ?
+           AND decision_type = 'hr_reply' AND subject_type = 'message' AND subject_key = ?
+           ORDER BY id DESC LIMIT 1""",
+        (HR_WORKFLOW_ID, message_key),
+    ).fetchone()
+    return str(row["action_result"]) if row is not None else None
+
+
+def save_hr_followup(ctx: RunContext, message_key: str, task: dict[str, Any]) -> tuple[int, bool]:
+    """为一条入站消息持久化 pending 人工待办，并按消息键幂等复用。"""
+
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    if not isinstance(task, dict) or task.get("message_key") != message_key:
+        raise RecordError("hr_followup_message_mismatch")
+    encoded = _record_json({"version": _HR_RECORD_VERSION, "state": "pending", **task})
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        _hr_operation_platform(ctx)
+        _hr_evidence(ctx.connection, message_key)
+        row = ctx.connection.execute(
+            """SELECT id, decision_value, action_result FROM workflow_decisions
+               WHERE workflow_id = ? AND decision_type = 'hr_followup'
+                 AND subject_type = 'message' AND subject_key = ?
+               ORDER BY id DESC LIMIT 1""",
+            (HR_WORKFLOW_ID, message_key),
+        ).fetchone()
+        if row is not None:
+            return int(row["id"]), False
+        record = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID,
+            decision_type="hr_followup",
+            subject_type="message",
+            subject_key=message_key,
+            decision_value=encoded,
+            authorized=False,
+            authorization_note="human_task_requires_review",
+            action_taken=False,
+            action_result="pending",
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, record)), True
+
+
+def pending_hr_followup_count(conn: sqlite3.Connection) -> int:
+    """统计仍处于 pending 的 HR 人工待办，不读取或返回待办正文。"""
+
+    return int(conn.execute(
+        """SELECT COUNT(*) FROM workflow_decisions AS wd JOIN operation_records AS op
+             ON op.operation_id = wd.operation_id
+           WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'hr_followup'
+             AND wd.subject_type = 'message' AND wd.action_result = 'pending'""",
+        (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
+    ).fetchone()[0])
 
 
 def save_hr_decision(
@@ -496,6 +607,8 @@ def reserve_hr_reply(
                     and prior["subject_key"] == message_key
                     and prior_payload.get("hr_decision_id") == hr_decision_id):
                 return int(prior["id"]), False
+            if prior["subject_key"] != message_key:
+                continue
             if prior_payload.get("state") in {"inflight", "unknown", "sent"}:
                 raise RecordError("hr_reply_snippet_unresolved")
             if prior["action_result"] in {"pending", "unknown", "performed"}:
@@ -1250,6 +1363,7 @@ def finalize_operation(
     status: str,
     reason: str | None,
     completed: int,
+    detail: dict[str, Any] | None = None,
 ) -> None:
     """原子保存运行终态和动作决定计数；失败时保留 pending 供重跑发现。"""
 
@@ -1266,7 +1380,8 @@ def finalize_operation(
         cursor = ctx.connection.execute(
             """UPDATE operation_records SET ended_at = ?, action_count = ?, decisions_count = ?,
                final_status = ?, final_reason = ?, error_detail = ? WHERE operation_id = ?""",
-            (now, action_count, decision_count, status, reason, json.dumps({"jobs_completed": completed}),
+            (now, action_count, decision_count, status, reason,
+             json.dumps(detail if detail is not None else {"jobs_completed": completed}),
              ctx.operation_id),
         )
         if cursor.rowcount != 1:

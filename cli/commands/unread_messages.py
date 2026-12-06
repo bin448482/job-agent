@@ -1,0 +1,109 @@
+"""校验未读工作流共享预检后创建设备与数据库资源并输出 JSON。"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from pathlib import Path
+from typing import Any
+
+from actions.boss import BossActions
+from config.settings import Settings
+from database.queries import open_db
+from device import AndroidAdbDevice, TraceContext
+from workflows.context import RunContext
+
+
+def unread_messages_command(args: Any) -> int:
+    """未读工作流先运行共享预检，成功后才打开数据库或构建设备动作。"""
+
+    operation_id = f"unread-{uuid.uuid4().hex}"
+    settings: Settings = getattr(args, "settings")
+    max_seconds = getattr(args, "max_seconds", 600)
+    serial = getattr(args, "serial", None)
+    if type(max_seconds) is not int or max_seconds <= 0:
+        return _emit(_failed(operation_id, "max_seconds_invalid"), 2)
+    if not isinstance(serial, str) or not serial.strip():
+        return _emit(_failed(operation_id, "serial_required"), 2)
+
+    root = Path.cwd().resolve()
+    profile_path = root / "llm" / "profile" / "profile.local.json"
+    try:
+        from llm.preflight import check_llm_preflight, load_profile
+
+        preflight = check_llm_preflight(
+            settings,
+            profile_path,
+            repo_root=root,
+            prompt_dir=root / "llm" / "prompts",
+            env_path=root / ".env",
+        )
+    except Exception:
+        return _emit(_failed(operation_id, "preflight_unavailable"), 2)
+    if not preflight.ok:
+        payload = _failed(operation_id, "preflight_failed")
+        payload["preflight_errors"] = list(preflight.blocking_codes)
+        return _emit(payload, 2)
+    loaded = load_profile(profile_path)
+    if not loaded.valid or loaded.profile is None:
+        return _emit(_failed(operation_id, loaded.error_code or "profile_invalid"), 2)
+    from workflows.boss.unread_messages import run_unread_message_batch
+
+    connection = None
+    try:
+        db_path = Path(settings.db_path)
+        if str(db_path) != ":memory:":
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = open_db(settings.db_path)
+        trace = TraceContext.create(log_dir=settings.trace_log_dir)
+        device = AndroidAdbDevice(
+            serial.strip(), config=settings.to_adb_config(), trace=trace,
+        )
+        actions = BossActions(device, boss_package=settings.boss_package)
+        ctx = RunContext(
+            connection=connection,
+            operation_id=operation_id,
+            max_seconds=max_seconds,
+            timeout_s=max(60.0, settings.default_timeout_s),
+        )
+        result = run_unread_message_batch(
+            ctx,
+            actions,
+            settings=settings,
+            profile=loaded.profile,
+            authorize_replies=bool(getattr(args, "authorize_replies", False)),
+            keyboard_package=settings.adb_keyboard_package,
+        )
+        exit_code = 0 if result["status"] in {"completed", "partial"} else 1
+        return _emit(result, exit_code)
+    except Exception:
+        return _emit(_failed(operation_id, "workflow_setup_failed"), 1)
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def _failed(operation_id: str, reason: str) -> dict[str, Any]:
+    """构造不含配置、模型原文或消息正文的启动失败结果。"""
+
+    return {
+        "workflow": "unread_messages",
+        "operation_id": operation_id,
+        "status": "failed",
+        "reason": reason,
+        "preflight_errors": [],
+        "counts": {},
+        "unread_remaining": None,
+        "unresolved_pending": 0,
+        "final_page": "unknown",
+    }
+
+
+def _emit(payload: dict[str, Any], exit_code: int) -> int:
+    """将一个脱敏工作流结果序列化为 stdout 单行 JSON。"""
+
+    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    return exit_code
+
+
+__all__ = ["unread_messages_command"]

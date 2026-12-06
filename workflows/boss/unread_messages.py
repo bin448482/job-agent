@@ -1,0 +1,691 @@
+"""编排 BOSS 未读 HR 的列表扫描、语义决策、待办与核验回复闭环。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import replace
+from typing import Any, Callable
+
+from actions.boss import BossActions, BossActionError, PageKind
+from actions.boss.messages import (
+    ConversationKind,
+    ConversationRef,
+    ConversationSummary,
+    ConversationView,
+    Message,
+    MessageDirection,
+    MessageType,
+    SendTextResult,
+)
+from config.settings import Settings
+from database.models import HRMessage
+from llm.schemas import Profile
+from workflows.context import RunContext
+from workflows.decision import WorkflowDecision
+from workflows.records import RecordError
+from workflows import records
+
+from .hr_decision import HrDecision, decide_hr_intent, generate_holding_message
+from .unread_capture import capture_unread, resume_unread
+
+DecisionAdapter = Callable[..., Any]
+HoldingAdapter = Callable[..., Any]
+
+
+def _timeout(ctx: RunContext) -> float:
+    """把设备动作限制在本轮总预算及动作预算内。"""
+
+    remaining = min(ctx.remaining_seconds(), ctx.timeout_s)
+    if remaining <= 0:
+        raise RecordError("unread_budget_exhausted")
+    return remaining
+
+
+def _identity(ref: ConversationRef) -> tuple[str, ...] | None:
+    """构造只使用平台 ID 或完整联系人身份的列表去重键。"""
+
+    if ref.stable_id:
+        return ("id", ref.stable_id)
+    if ref.contact and ref.company and ref.job:
+        return ("fields", ref.contact, ref.company, ref.job)
+    return None
+
+
+def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> ConversationView:
+    """恢复采集契约为 LLM 可读视口，并把本轮入站证据键绑定到消息。"""
+
+    rows = capture.get("messages")
+    keys = capture.get("inbound_keys")
+    if not isinstance(rows, list) or not isinstance(keys, list):
+        raise RecordError("captured_context_unavailable")
+    last_outbound = max(
+        (index for index, row in enumerate(rows)
+         if isinstance(row, dict) and row.get("direction") == "outbound"),
+        default=-1,
+    )
+    inbound_key_iter = iter(keys)
+    messages: list[Message] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise RecordError("captured_context_invalid")
+        direction_raw = row.get("direction")
+        type_raw = row.get("type")
+        try:
+            direction = MessageDirection(direction_raw)
+        except (TypeError, ValueError):
+            direction = MessageDirection.UNKNOWN
+        try:
+            message_type = MessageType(type_raw)
+        except (TypeError, ValueError):
+            message_type = MessageType.UNKNOWN
+        message_id = row.get("id")
+        if direction == MessageDirection.INBOUND and index > last_outbound:
+            try:
+                message_id = next(inbound_key_iter)
+            except StopIteration as error:
+                raise RecordError("captured_inbound_identity_invalid") from error
+        if not isinstance(message_id, str) or not message_id:
+            message_id = f"context:{index}"
+        messages.append(Message(
+            message_id=message_id,
+            direction=direction,
+            type=message_type,
+            content=row.get("content") if isinstance(row.get("content"), str) else None,
+            timestamp_text=row.get("timestamp") if isinstance(row.get("timestamp"), str) else None,
+            order=index,
+        ))
+    try:
+        next(inbound_key_iter)
+        raise RecordError("captured_inbound_identity_invalid")
+    except StopIteration:
+        pass
+    return ConversationView(
+        ref=ref,
+        messages=tuple(messages),
+        read_scope=str(capture.get("scope") or "observed_viewports"),
+        latest_tail_visible=capture.get("latest_tail_visible"),
+        missing_or_truncated=tuple(capture.get("missing_or_truncated") or ()),
+        context_ref=(capture.get("context_refs") or [None])[-1],
+        history_start_visible=bool(capture.get("history_start_visible")),
+    )
+
+
+def _disclosure_status(capture: dict[str, Any], profile: Profile) -> str:
+    """仅在本次采集到明确披露证据时判定历史披露状态。"""
+
+    messages = capture.get("messages", [])
+    if any(
+        row.get("direction") == "outbound"
+        and isinstance(row.get("content"), str)
+        and profile.identity.disclosure in row["content"]
+        for row in messages if isinstance(row, dict)
+    ):
+        return "disclosed"
+    if capture.get("history_start_visible") is True:
+        return "not_disclosed"
+    return "unknown"
+
+
+def _target_capture_row(capture: dict[str, Any], message_key: str) -> dict[str, Any]:
+    """从采集的最后一段连续入站中定位唯一目标消息。"""
+
+    rows = capture.get("messages", [])
+    keys = capture.get("inbound_keys", [])
+    last_outbound = max(
+        (index for index, row in enumerate(rows)
+         if isinstance(row, dict) and row.get("direction") == "outbound"),
+        default=-1,
+    )
+    inbound = [row for index, row in enumerate(rows)
+               if index > last_outbound and isinstance(row, dict)
+               and row.get("direction") == "inbound"]
+    if len(inbound) != len(keys):
+        raise RecordError("captured_inbound_identity_invalid")
+    matches = [row for key, row in zip(keys, inbound) if key == message_key]
+    if len(matches) != 1:
+        raise RecordError("captured_inbound_identity_invalid")
+    return matches[0]
+
+
+def _fresh_target(actions: BossActions, ref: ConversationRef, capture: dict[str, Any],
+                  message_key: str, ctx: RunContext) -> bool:
+    """发送前重读聊天并证明目标仍是最新未回复入站消息。"""
+
+    fresh = actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx))
+    if (fresh.latest_tail_visible is not True or fresh.missing_or_truncated
+            or fresh.ref is None or fresh.ref.identity_ambiguous):
+        return False
+    for expected, actual in ((ref.stable_id, fresh.ref.stable_id),
+                             (ref.contact, fresh.ref.contact),
+                             (ref.company, fresh.ref.company),
+                             (ref.job, fresh.ref.job)):
+        if expected is not None and expected != actual:
+            return False
+    visible = [message for message in fresh.messages if message.direction != MessageDirection.SYSTEM]
+    if not visible or visible[-1].direction != MessageDirection.INBOUND:
+        return False
+    target = _target_capture_row(capture, message_key)
+    latest = visible[-1]
+    if target.get("id") and latest.message_id:
+        return target["id"] == latest.message_id
+    signature = (
+        latest.direction.value,
+        latest.type.value,
+        latest.content,
+        latest.timestamp_text,
+    )
+    expected_signature = (
+        target.get("direction"), target.get("type"), target.get("content"), target.get("timestamp"),
+    )
+    equivalent = [message for message in visible if (
+        message.direction.value, message.type.value, message.content, message.timestamp_text,
+    ) == expected_signature]
+    return signature == expected_signature and len(equivalent) == 1
+
+
+def _previous_decision(previous: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """提取跨运行保存的策略与回复草稿，不重新询问模型。"""
+
+    payload = previous.get("payload", {})
+    params = payload.get("parameters", {})
+    if not isinstance(params, dict):
+        raise RecordError("hr_decision_record_invalid")
+    text = payload.get("reply_text")
+    if text is not None and (not isinstance(text, str) or not text):
+        raise RecordError("hr_decision_record_invalid")
+    return params, text
+
+
+def _decision_record(
+    *, message_key: str, authorized: bool, parameters: dict[str, Any], reply_text: str | None,
+) -> WorkflowDecision:
+    """把语义输出转为独立于模型的工作流审计决定。"""
+
+    return WorkflowDecision(
+        action="send_text" if reply_text else "record_decision",
+        authorized=authorized,
+        parameters={"message_key": message_key, **parameters},
+        reason="hr_intent_and_reply_strategy",
+    )
+
+
+def _task_record(
+    message_key: str,
+    question: str,
+    parameters: dict[str, Any],
+    suggested_reply: str | None,
+) -> dict[str, Any]:
+    """生成仅供九表待办记录使用的原问题、依据和后续处理信息。"""
+
+    return {
+        "message_key": message_key,
+        "original_question": question,
+        "evidence": [{"message_key": key}
+                     for key in parameters.get("evidence_message_keys", [message_key])],
+        "intent": parameters.get("intent", "uncertain"),
+        "sub_intents": parameters.get("sub_intents", []),
+        "reason_codes": parameters.get("human_reason_codes", ["other_review_required"]),
+        "missing_fact_keys": parameters.get("missing_fact_keys", []),
+        "suggested_reply": suggested_reply,
+    }
+
+
+def _model_result(
+    view: ConversationView,
+    profile: Profile,
+    settings: Settings,
+    message_key: str,
+    disclosure_status: str,
+    *,
+    transport: Callable[..., Any] | None,
+    prompt_dir: str | None,
+    decision_adapter: DecisionAdapter,
+) -> tuple[dict[str, Any], str | None]:
+    """调用 HR 决策适配器并将公开合同整理为可审计字段。"""
+
+    result = decision_adapter(
+        view, profile, settings, disclosure_status=disclosure_status,
+        target_message_key=message_key, transport=transport, prompt_dir=prompt_dir,
+    )
+    if not result.valid:
+        return ({
+            "intent": "uncertain",
+            "response_mode": "human_review",
+            "human_reason_codes": ["other_review_required"],
+            "sub_intents": [],
+            "evidence_message_keys": [],
+            "used_fact_keys": [],
+            "missing_fact_keys": [],
+            "todo_required": True,
+            "model_error_code": result.error_code or "decision_unavailable",
+            "profile_revision": profile.source.revision,
+            "prompt_version": "",
+            "prompt_sha256": "",
+        }, None)
+    decision: HrDecision = result.decision
+    return ({
+        "intent": decision.intent,
+        "response_mode": decision.response_mode,
+        "human_reason_codes": list(decision.human_reason_codes),
+        "sub_intents": list(decision.sub_intents),
+        "evidence_message_keys": [item.message_key for item in decision.evidence],
+        "used_fact_keys": list(decision.used_fact_keys),
+        "missing_fact_keys": list(decision.missing_fact_keys),
+        "todo_required": decision.todo_required or decision.response_mode == "decision_pending",
+        "profile_revision": decision.profile_revision,
+        "prompt_version": decision.prompt_version,
+        "prompt_sha256": decision.prompt_sha256,
+    }, decision.reply_text or None)
+
+
+def _outbound_record(ctx: RunContext, conversation_key: str, message_key: str,
+                     reply_text: str) -> HRMessage:
+    """为 B2 已核验的唯一新增文本建立稳定九表消息键。"""
+
+    digest = hashlib.sha256(f"{ctx.operation_id}:{message_key}".encode()).hexdigest()
+    return HRMessage(
+        message_key=f"boss:unread:outbound:{digest}",
+        conversation_key=conversation_key,
+        platform="boss",
+        direction="outbound",
+        message_type="text",
+        content=reply_text,
+        classification="new_outbound_verified",
+        reason_code="unread_hr_reply_verified",
+        observed_at=ctx.now_local(),
+    )
+
+
+def _process_capture(
+    ctx: RunContext,
+    actions: BossActions,
+    ref: ConversationRef,
+    capture: dict[str, Any],
+    profile: Profile,
+    settings: Settings,
+    *,
+    authorize_replies: bool,
+    keyboard_package: str,
+    transport: Callable[..., Any] | None,
+    prompt_dir: str | None,
+    decision_adapter: DecisionAdapter,
+    holding_adapter: HoldingAdapter,
+    counts: dict[str, int],
+) -> str:
+    """处理最后一段未回复入站，先持久化决定与待办，再执行授权回复。"""
+
+    if capture.get("result") == "already_answered":
+        counts["no_reply"] += 1
+        return "done"
+    if capture.get("result") != "performed":
+        return "needs_review"
+    keys = capture.get("inbound_keys", [])
+    if not keys:
+        return "needs_review"
+    view = _capture_view(capture, ref)
+    message_key = keys[-1]
+    for earlier_key in keys[:-1]:
+        earlier = records.hr_evidence(ctx.connection, earlier_key)
+        _, created = records.save_hr_followup(ctx, earlier_key, {
+            "message_key": earlier_key,
+            "original_question": earlier["content"],
+            "evidence": [{"message_key": earlier_key}],
+            "intent": "uncertain",
+            "sub_intents": [],
+            "reason_codes": ["other_review_required"],
+            "missing_fact_keys": [],
+            "suggested_reply": None,
+            "reason": "earlier_inbound_in_unanswered_segment",
+        })
+        counts["human_tasks_created"] += int(created)
+    evidence = records.hr_evidence(ctx.connection, message_key)
+    if records.hr_reply_state(ctx.connection, message_key) == "performed":
+        return "done"
+    previous = records.previous_hr_decision(ctx.connection, message_key)
+    if previous is None:
+        parameters, decision_text = _model_result(
+            view, profile, settings, message_key, _disclosure_status(capture, profile),
+            transport=transport, prompt_dir=prompt_dir, decision_adapter=decision_adapter,
+        )
+    else:
+        parameters, decision_text = _previous_decision(previous)
+
+    mode = parameters.get("response_mode")
+    reason_codes = parameters.get("human_reason_codes") or ["other_review_required"]
+    if not isinstance(reason_codes, list) or not all(isinstance(code, str) for code in reason_codes):
+        raise RecordError("hr_decision_record_invalid")
+    if mode not in {"draft", "none", "human_review", "intent_and_todo_only", "decision_pending"}:
+        raise RecordError("hr_response_mode_invalid")
+
+    reply_text: str | None = None
+    if mode == "draft":
+        reply_text = decision_text
+    elif mode in {"human_review", "intent_and_todo_only"} and authorize_replies:
+        holding = holding_adapter(
+            profile, message_key, reason_codes, settings, transport=transport, prompt_dir=prompt_dir,
+        )
+        if holding.valid:
+            reply_text = holding.text
+            parameters = {**parameters, "holding_fallback": bool(holding.used_fallback)}
+        else:
+            parameters = {**parameters, "holding_error_code": holding.error_code or "holding_unavailable"}
+
+    authorized = bool(authorize_replies and reply_text and mode != "decision_pending")
+    audit = _decision_record(
+        message_key=message_key,
+        authorized=authorized,
+        parameters=parameters,
+        reply_text=reply_text,
+    )
+    records.save_hr_decision(ctx, message_key, audit, reply_text)
+    counts["decisions"] += 1
+
+    needs_task = parameters.get("todo_required") is True or mode in {
+        "human_review", "intent_and_todo_only", "decision_pending",
+    }
+    if needs_task:
+        task = _task_record(
+            message_key,
+            evidence["content"],
+            parameters,
+            decision_text if mode in {"human_review", "decision_pending"} else None,
+        )
+        _, created = records.save_hr_followup(ctx, message_key, task)
+        counts["human_tasks_created"] += int(created)
+
+    if mode in {"none", "decision_pending"}:
+        return "done"
+    if not authorize_replies:
+        return "authorization_missing" if mode in {
+            "draft", "human_review", "intent_and_todo_only",
+        } else "done"
+    if not reply_text:
+        return "not_performed" if needs_task else "done"
+    if not _fresh_target(actions, ref, capture, message_key, ctx):
+        return "freshness_changed"
+
+    reply_decision = records.previous_hr_decision(ctx.connection, message_key)
+    if reply_decision is None:
+        raise RecordError("hr_decision_record_missing")
+    reply_decision_id, reserved = records.reserve_hr_reply(ctx, message_key, int(reply_decision["id"]))
+    if not reserved:
+        return "unknown"
+    try:
+        send_result: SendTextResult = actions.send_text(
+            ref,
+            reply_text,
+            keyboard_package=keyboard_package,
+            timeout_s=_timeout(ctx),
+        )
+    except BossActionError as error:
+        action_result = "unknown" if error.effect_may_have_occurred else "not_performed"
+        records.record_hr_reply_result(ctx, reply_decision_id, action_result)
+        counts["input_method_restore_failed"] += 1
+        return "unknown" if action_result == "unknown" else "not_performed"
+    if send_result.status == "performed" and send_result.new_outbound_messages == 1:
+        outbound = _outbound_record(ctx, capture["conversation_key"], message_key, reply_text)
+        records.record_hr_reply_result(ctx, reply_decision_id, "sent", outbound_message=outbound)
+        counts["replies_sent"] += 1
+        counts["holding_sent"] += int(mode in {"human_review", "intent_and_todo_only"})
+        counts["input_method_restored"] += int(send_result.input_method_restore == "restored")
+        counts["input_method_restore_failed"] += int(send_result.input_method_restore != "restored")
+        return "done"
+    result_name = "not_performed" if send_result.status in {"not_performed", "failed"} else "unknown"
+    records.record_hr_reply_result(ctx, reply_decision_id, result_name)
+    counts["input_method_restored"] += int(send_result.input_method_restore == "restored")
+    counts["input_method_restore_failed"] += int(
+        send_result.input_method_restore not in {"restored", "not_needed"}
+    )
+    return "not_performed" if result_name == "not_performed" else "unknown"
+
+
+def run_unread_message_batch(
+    ctx: RunContext,
+    actions: BossActions,
+    *,
+    settings: Settings,
+    profile: Profile,
+    authorize_replies: bool,
+    keyboard_package: str,
+    transport: Callable[..., Any] | None = None,
+    prompt_dir: str | None = None,
+    decision_adapter: DecisionAdapter = decide_hr_intent,
+    holding_adapter: HoldingAdapter = generate_holding_message,
+) -> dict[str, Any]:
+    """扫描未读 HR 并执行授权、核验、可恢复的逐会话回复闭环。"""
+
+    if type(authorize_replies) is not bool:
+        raise RecordError("reply_authorization_invalid")
+    records.create_hr_operation(ctx, "boss")
+    counts = {
+        "discovered": 0,
+        "opened": 0,
+        "evidence_saved": 0,
+        "decisions": 0,
+        "replies_sent": 0,
+        "holding_sent": 0,
+        "no_reply": 0,
+        "human_tasks_created": 0,
+        "human_tasks_pending": 0,
+        "input_method_restored": 0,
+        "input_method_restore_failed": 0,
+        "system_skipped": 0,
+        "unknown_skipped": 0,
+    }
+    status, reason, final_page = "completed", None, "unknown"
+    pending_replies = records.unresolved_hr_replies(ctx.connection)
+    if pending_replies:
+        status, reason = "paused", "unresolved_reply_requires_reconciliation"
+        return _finish(ctx, status, reason, counts, final_page, None)
+    pending_discoveries = records.unresolved_unread_discoveries(ctx.connection)
+    if any(item["action_result"] == "unknown" for item in pending_discoveries):
+        status, reason = "paused", "unresolved_discovery_requires_reconciliation"
+        return _finish(ctx, status, reason, counts, final_page, None)
+
+    try:
+        page = actions.open_messages(timeout_s=_timeout(ctx))
+        if page.kind != PageKind.MESSAGES:
+            return _finish(ctx, "paused", "messages_navigation_unconfirmed", counts,
+                           page.kind.value, None)
+        final_page = page.kind.value
+        page = actions.read_conversation_list(timeout_s=_timeout(ctx))
+
+        handled: set[tuple[str, ...]] = set()
+        for pending in pending_discoveries:
+            owner = replace(ctx, operation_id=pending["operation_id"])
+            capture = resume_unread(
+                owner, actions, int(pending["decision_id"]), defer_completion=True,
+            )
+            ref_data = json.loads(pending["decision_value"]).get("observation", {}).get("ref")
+            if not isinstance(ref_data, dict):
+                raise RecordError("pending_identity_unavailable")
+            ref = ConversationRef(**ref_data)
+            outcome = _process_capture(
+                ctx, actions, ref, capture, profile, settings,
+                authorize_replies=authorize_replies,
+                keyboard_package=keyboard_package,
+                transport=transport,
+                prompt_dir=prompt_dir,
+                decision_adapter=decision_adapter,
+                holding_adapter=holding_adapter,
+                counts=counts,
+            )
+            counts["opened"] += 1
+            counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
+            if outcome == "done":
+                handled.add(_identity(ref) or ("pending", pending["conversation_key"]))
+                if capture.get("result") == "performed":
+                    records.finish_unread_discovery(
+                        owner, int(pending["decision_id"]), "performed",
+                        evidence_message_key=(capture.get("inbound_keys") or [None])[-1],
+                        capture=capture,
+                    )
+                else:
+                    records.finish_unread_discovery(
+                        owner, int(pending["decision_id"]), capture["result"], capture=capture,
+                    )
+            elif outcome == "authorization_missing":
+                handled.add(_identity(ref) or ("pending", pending["conversation_key"]))
+            elif outcome in {"unknown", "freshness_changed", "needs_review", "paused"}:
+                records.finish_unread_discovery(
+                    owner, int(pending["decision_id"]), "unknown", capture=capture,
+                )
+                return _finish(ctx, "paused", f"pending_{outcome}", counts, PageKind.CHAT.value, None)
+            elif outcome == "not_performed":
+                handled.add(_identity(ref) or ("pending", pending["conversation_key"]))
+            page = actions.return_to("messages", timeout_s=_timeout(ctx))
+            if page.kind != PageKind.MESSAGES:
+                return _finish(ctx, "paused", "return_to_messages_unconfirmed", counts,
+                               page.kind.value, None)
+            page = actions.read_conversation_list(timeout_s=_timeout(ctx))
+
+        seen_viewports: set[str] = set()
+        observed_rows: set[tuple[str, ...]] = set()
+        coverage_unproven = False
+        while page.top_reached is False and ctx.remaining_seconds() > 0:
+            next_page = actions.scroll_conversations("up", timeout_s=_timeout(ctx))
+            if next_page.changed is not True:
+                coverage_unproven = True
+                break
+            page = next_page
+        if page.top_reached is None:
+            coverage_unproven = True
+        while ctx.remaining_seconds() > 0:
+            candidate = next((row for row in page.items
+                              if row.kind == ConversationKind.HR and row.unread is True
+                              and (_identity(row.ref) not in handled)), None)
+            for row in page.items:
+                row_key = _identity(row.ref) or ("row", repr(row.raw_labels))
+                if row_key in observed_rows:
+                    continue
+                observed_rows.add(row_key)
+                if row.kind == ConversationKind.SYSTEM:
+                    counts["system_skipped"] += 1
+                elif row.kind == ConversationKind.UNKNOWN:
+                    counts["unknown_skipped"] += 1
+            if candidate is not None:
+                identity = _identity(candidate.ref)
+                if identity is None or candidate.ref.identity_ambiguous:
+                    return _finish(ctx, "paused", "conversation_identity_ambiguous", counts,
+                                   PageKind.MESSAGES.value, None)
+                assert identity is not None
+                capture = capture_unread(ctx, actions, candidate, defer_completion=True)
+                counts["discovered"] += 1
+                counts["opened"] += 1
+                counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
+                outcome = _process_capture(
+                    ctx, actions, candidate.ref, capture, profile, settings,
+                    authorize_replies=authorize_replies,
+                    keyboard_package=keyboard_package,
+                    transport=transport,
+                    prompt_dir=prompt_dir,
+                    decision_adapter=decision_adapter,
+                    holding_adapter=holding_adapter,
+                    counts=counts,
+                )
+                if outcome == "done":
+                    handled.add(identity)
+                    if capture.get("result") == "performed":
+                        records.finish_unread_discovery(
+                            ctx, int(capture["decision_id"]), "performed",
+                            evidence_message_key=(capture.get("inbound_keys") or [None])[-1],
+                            capture=capture,
+                        )
+                    else:
+                        records.finish_unread_discovery(
+                            ctx, int(capture["decision_id"]), capture["result"], capture=capture,
+                        )
+                elif outcome == "needs_review":
+                    records.finish_unread_discovery(
+                        ctx, int(capture["decision_id"]), "needs_review", capture=capture,
+                    )
+                    return _finish(ctx, "paused", "capture_needs_review", counts,
+                                   PageKind.CHAT.value, None)
+                elif outcome == "authorization_missing":
+                    handled.add(identity)
+                    status, reason = "partial", "reply_authorization_missing"
+                elif outcome == "not_performed":
+                    handled.add(identity)
+                    status, reason = "partial", "reply_not_performed"
+                else:
+                    records.finish_unread_discovery(
+                        ctx, int(capture["decision_id"]), "unknown", capture=capture,
+                    )
+                    return _finish(ctx, "paused", f"reply_{outcome}", counts,
+                                   PageKind.CHAT.value, None)
+                page = actions.return_to("messages", timeout_s=_timeout(ctx))
+                if page.kind != PageKind.MESSAGES:
+                    return _finish(ctx, "paused", "return_to_messages_unconfirmed", counts,
+                                   page.kind.value, None)
+                page = actions.read_conversation_list(timeout_s=_timeout(ctx))
+                continue
+
+            if page.bottom_reached is True:
+                break
+            viewport_id = page.viewport_id
+            if not viewport_id or viewport_id in seen_viewports or page.bottom_reached is None:
+                status = "partial"
+                reason = reason or "list_coverage_unproven"
+                break
+            seen_viewports.add(viewport_id)
+            next_page = actions.scroll_conversations("down", timeout_s=_timeout(ctx))
+            if next_page.changed is not True:
+                status = "partial"
+                reason = reason or "list_scroll_no_progress"
+                break
+            page = next_page
+
+        if coverage_unproven and status == "completed":
+            status, reason = "partial", "list_top_unproven"
+        if ctx.remaining_seconds() <= 0:
+            status, reason = "partial", "time_budget_exhausted"
+    except BossActionError as error:
+        status, reason = "paused", error.reason
+        final_page = error.page.kind.value if error.page else final_page
+    except RecordError as error:
+        status, reason = "paused", error.reason
+    except Exception:
+        status, reason = "paused", "unread_workflow_interrupted"
+
+    counts["human_tasks_pending"] = records.pending_hr_followup_count(ctx.connection)
+    unresolved = len(records.unresolved_unread_discoveries(ctx.connection))
+    if unresolved and status == "completed":
+        status, reason = "partial", "unread_items_pending"
+    return _finish(ctx, status, reason, counts, final_page, None)
+
+
+def _finish(ctx: RunContext, status: str, reason: str | None, counts: dict[str, int],
+            final_page: str, scan_scope: str | None) -> dict[str, Any]:
+    """原子收尾 operation 并输出不含聊天正文或模型响应的计数摘要。"""
+
+    try:
+        counts["human_tasks_pending"] = records.pending_hr_followup_count(ctx.connection)
+        records.finalize_operation(
+            ctx,
+            status=status,
+            reason=reason,
+            completed=counts["replies_sent"],
+            detail={"replies_sent": counts["replies_sent"],
+                    "human_tasks_pending": counts["human_tasks_pending"]},
+        )
+    except Exception:
+        status, reason = "paused", "operation_finalize_failed"
+    return {
+        "workflow": "unread_messages",
+        "operation_id": ctx.operation_id,
+        "status": status,
+        "reason": reason,
+        "scan_scope": scan_scope or ("complete" if status == "completed" else "observed_viewports"),
+        "counts": counts,
+        "unread_remaining": None,
+        "unresolved_pending": len(records.unresolved_unread_discoveries(ctx.connection)),
+        "final_page": final_page,
+        "input_method_restore": {
+            "restored": counts["input_method_restored"],
+            "failed_or_unconfirmed": counts["input_method_restore_failed"],
+        },
+    }
+
+
+__all__ = ["run_unread_message_batch"]

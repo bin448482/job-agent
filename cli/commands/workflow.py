@@ -58,6 +58,11 @@ def workflow_command(args: argparse.Namespace) -> int:
             return 2
         return new_jobs_command(args)
 
+    if workflow_id == "unread-messages":
+        from .unread_messages import unread_messages_command
+
+        return unread_messages_command(args)
+
     if not workflow_id:
         print("Error: workflow_id is required", file=sys.stderr)
         return 1

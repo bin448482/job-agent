@@ -2,7 +2,7 @@
 
 ## 目录职责
 
-提供 `python -m cli` 的命令处理器。新职位工作流命令只负责加载已解析配置、绑定调用方给出的设备 serial 和格式化状态 JSON；业务顺序由 `workflows.boss.new_jobs` 实现。
+提供 `python -m cli` 的命令处理器。新职位和未读 HR 命令负责加载已解析配置、检查各自启动合同、绑定调用方给出的设备 serial 和格式化状态 JSON；业务顺序分别由工作流模块实现。
 
 ## 文件索引
 
@@ -10,6 +10,7 @@
 - `query.py`：只读 SQLite 职位/会话查询命令。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs` 路由到专用处理器。
 - `new_jobs.py`：LLM 配置前置校验、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出。
+- `unread_messages.py`：先执行 LLM/profile/prompt 共享预检，再创建 SQLite 与设备资源并运行 `unread-messages`；缺少 Pydantic、画像或有效配置时设备动作数为零。
 - `__init__.py`：按需导出 doctor、query 和通用 workflow 处理器，隔离各命令的运行时依赖。
 - `AGENTS.md`：本目录索引和 CLI 输出约束。
 - `CLAUDE.md`：仅包含 `@AGENTS.md`。
@@ -17,6 +18,8 @@
 ## 运行合同
 
 `python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。`--manual`将人工确认授权传给批次入口，仅绕过冷却，日限和unknown暂停保持；默认仍遵守冷却。固定文案不请求LLM，保留配置校验；缺少有效配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。
+
+`python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies]` 复用 doctor 的 `check_llm_preflight()`，预检失败不得打开数据库或创建设备；缺省允许扫描/采集/决策/待办，但不发送。发送授权只来自 `--authorize-replies`，四种生产响应模式按工作流处理，`decision_pending` 永不构成发送授权。结果始终为单行 JSON，unknown/inflight 停止并不重放；离线测试不构成实机验收。
 
 本目录不运行真实设备/API 验证；批次完整离线检查位于忽略的本机临时目录。
 

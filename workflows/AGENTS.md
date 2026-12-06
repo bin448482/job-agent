@@ -1,6 +1,6 @@
 # workflows 目录索引
 
-本目录保留通用决定管线，并提供 BOSS 新职位批次工作流、SQLite 记录、固定招呼适配及离线可调用的 HR LLM 语义协议。
+本目录保留通用决定管线，并提供 BOSS 新职位批次、未读 HR 多会话工作流、SQLite 记录、固定招呼适配及 HR LLM 语义协议。
 
 - `decision.py`：工作流决定与结果数据类型、同步/异步执行管线，以及审计数据库 Protocol。
 - `handlers.py`：CLI 与 Orca worker 可调用的未读 HR、新职位工作流入口。
@@ -8,6 +8,7 @@
 - `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定和操作终态。
 - `llm.py`：保留现有配置校验和兼容入口，返回用户指定固定智能体招呼，不发起LLM请求。
 - `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
+- `boss/unread_messages.py`：串行扫描未读 HR、恢复 pending 发现、持久化决定/人工待办，并在本轮授权且新鲜度核验通过后调用 B2；未知发送会阻止后续操作。
 - `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。
 - `boss/`：BOSS 专属工作流及 HR 语义决策适配；入口与索引见 `boss/AGENTS.md`。
 - `__init__.py`：按请求惰性公开通用与 BOSS 工作流主要类型和入口，避免导入单个工作流时加载无关依赖。
@@ -23,7 +24,7 @@
 
 ## 当前状态
 
-未读 HR 采集的 `register_boss_hr` 按平台身份或唯一联系人和公司复用会话。`commit_hr_capture` 在单个事务内写入入站锚点和发现终态，供 `boss/unread_capture.py` 采集与中断恢复使用。
+未读 HR 采集的 `register_boss_hr` 按平台身份或唯一联系人和公司复用会话。`commit_hr_capture` 在单个事务内写入入站锚点和发现状态；闭环可保留 pending，待决定与发送处理结束后再收尾，从而让中断可按原身份恢复。
 
 批次新增`manual_authorized=False`：人工明确授权时可设True跳过批次冷却，自动/默认模式不变；自然日额度、既有职位跳过和未知结果暂停规则始终生效。CLI通过`workflow new-jobs --manual`传入该参数，不修改配置冷却或历史操作时间。
 
@@ -31,7 +32,11 @@
 
 `reconcile_input_only_attempt`供用户已复核旧trace未点发送且明确授权续接时审计输入失败：仅paused/input_text_unconfirmed及唯一unknown发送决定可匹配，旧unknown/action_taken与本地证据路径完整保存在input_attempt_audit，发送决定收尾failed/false；真正新增消息未确认等其他unknown拒绝收尾。此接口不是批次自动恢复入口，也不伪造职位完成。
 
-`workflows.boss.hr_decision.decide_hr_intent` 使用 Pydantic v2 JSON 合同、`llm/` 外置提示词、画像权限投影和消息处理指针生成 HR 语义建议；旧 `Mapping[str,str]` 参数继续兼容，新调用传 `Profile` 或经共享预检加载的画像路径。结构/证据/事实失败只返回稳定错误码，首轮披露由程序绑定；`generate_holding_message` 使用独立话术合同，对生成结果和固定回退共同检查无标签邮箱、常见中国及北美手机号、披露、长度及承诺边界。待办仅作为返回对象交给上层，适配层不写数据库、不执行设备或发送。未读工作流的 doctor/CLI、待办持久化、真实画像导入及实机验证尚未集成。
+`workflows.boss.hr_decision.decide_hr_intent` 使用 Pydantic v2 JSON 合同、`llm/` 外置提示词、画像权限投影和消息处理指针生成 HR 语义建议；旧 `Mapping[str,str]` 参数继续兼容，新调用传 `Profile` 或经共享预检加载的画像路径。结构/证据/事实失败只返回稳定错误码，首轮披露由程序绑定；`generate_holding_message` 使用独立话术合同，对生成结果和固定回退共同检查无标签邮箱、常见中国及北美手机号、披露、长度及承诺边界。适配器不写数据库、不执行设备或发送，持久化与执行由 `boss/unread_messages.py` 编排。
+
+未读入口 `run_unread_message_batch(ctx, actions, *, settings, profile, authorize_replies, keyboard_package, ...)` 使用 BOSS 公共列表/会话/B2 动作和既有九表。四种生产 `response_mode` 分别为 `draft`、`none`、`human_review`、`intent_and_todo_only`；`decision_pending` 只持久化待办，不构成发送授权。`--authorize-replies` 缺省时仍允许设备扫描、聊天读取、决策与待办写入，但不会发送；pending 发现可在后续授权运行中按原决定恢复。等待话术和事实回复均需当前入站新鲜度复核，B2 只发送一次；仅已核验新增 outbound 与发送决定同事务写入。`inflight`/`unknown` 回复或 unknown 发现会暂停并禁止重放；普通人工待办不阻断后续会话。
+
+CLI 在数据库打开和设备构造前调用 `llm.preflight.check_llm_preflight()`；`new-jobs` 保持独立，不加载未读/Pydantic 运行栈。未读工作流运行结果始终为单行 JSON，避免输出聊天正文、提示词或模型原文。未读多会话实机验收仍未执行。
 
 批次对职位级completed/needs_reconciliation均跳过并继续后续未沟通职位；两个独立跳过计数按唯一job_id记录，不对旧目标进行详情打开、沟通、发送。全局pending operation仍需核对，unknown原决定不被跳过规则修改；本次追加仅离线验证，不操作手机。
 

@@ -6,6 +6,7 @@ __all__ = [
     "Evidence", "HoldingMessageResult", "HrDecision", "HrDecisionResult",
     "HumanTaskDraft", "NewJobBatchResult", "decide_hr_intent",
     "generate_holding_message", "new_operation_id", "run_new_job_batch",
+    "run_unread_message_batch",
 ]
 
 _HR_EXPORTS = {
@@ -20,6 +21,8 @@ def __getattr__(name: str):
         module_name = ".hr_decision"
     elif name in {"NewJobBatchResult", "new_operation_id", "run_new_job_batch"}:
         module_name = ".new_jobs"
+    elif name == "run_unread_message_batch":
+        module_name = ".unread_messages"
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     return getattr(import_module(module_name, __name__), name)
