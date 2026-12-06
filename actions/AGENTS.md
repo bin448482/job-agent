@@ -7,7 +7,7 @@
 ## 当前结构
 
 - `__init__.py`：声明本包用途，不导出平台实现。
-- `boss/`：BOSS 直聘业务动作（B0 导航、B1 职位读取、B2 沟通发送、B3 会话读取）；文件索引见 `boss/AGENTS.md`。
+- `boss/`：BOSS 直聘业务动作（B0 导航、B1 职位读取、B2 沟通发送、B3 会话读取及经核验的未读筛选/恢复）；文件索引见 `boss/AGENTS.md`。
 - `AGENTS.md`：本目录职责与索引。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本指南。
 

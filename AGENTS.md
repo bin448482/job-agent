@@ -22,10 +22,10 @@
 - docs/BOSS直聘_未读消息工作流_实施计划.md：未读 HR 采集与语义决策计划、合同和阶段记录；当前已实现 `llm/` 协议与离线决策适配器，完整未读工作流尚未集成/实机验收。
 - device/：D0–D3 设备接口、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
-- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3会话读取、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
+- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；模块文档见 actions/AGENTS.md。
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
-- workflows/：保留通用决定管线，并实现 BOSS 新职位批次、未读 HR 多会话闭环编排、九表记录及 HR 语义适配；模块文档见 workflows/AGENTS.md。
+- workflows/：保留通用决定管线，并实现 BOSS 新职位批次、带原筛选状态恢复的未读 HR 多会话闭环编排、九表记录及 HR 语义适配；模块文档见 workflows/AGENTS.md。
 - llm/：Pydantic v2 决策/画像合同、外置提示词、合成模板、JSON 客户端与共享预检；模块文档见 llm/AGENTS.md，真实画像只留本机。
 - doctor/：只读环境检查（含可选 Node/promptfoo 状态与显式合成 LLM 探针）、默认未读 HR 共享预检、退出码/结果模型与安全本地修复；模块文档见 doctor/AGENTS.md。
 - cli/：`python -m cli` 命令行接口，含 doctor check/fix（`--probe-llm` 仅显式请求合成探针）、query、BOSS 新职位批次和未读 HR workflow JSON 入口；模块文档见 cli/AGENTS.md。

@@ -68,6 +68,8 @@ class ListPage(Generic[_Item]):
     top_evidence: str | None = None
     bottom_evidence: str | None = None
     filter_mode: str | None = None
+    filter_active: bool | None = None
+    filter_source: str | None = None
     page: PageState | None = None
 
 

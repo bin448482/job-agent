@@ -33,6 +33,17 @@ DecisionAdapter = Callable[..., Any]
 HoldingAdapter = Callable[..., Any]
 
 
+class _UnreadWorkflowPause(Exception):
+    """让列表处理在筛选恢复收尾前退出当前工作流。"""
+
+    def __init__(self, reason: str, page: PageKind) -> None:
+        """保存稳定原因码和最近确认的页面类型。"""
+
+        self.reason = reason
+        self.page = page
+        super().__init__(reason)
+
+
 def _timeout(ctx: RunContext) -> float:
     """把设备动作限制在本轮总预算及动作预算内。"""
 
@@ -474,6 +485,8 @@ def run_unread_message_batch(
         "unknown_skipped": 0,
     }
     status, reason, final_page = "completed", None, "unknown"
+    original_filter_active: bool | None = None
+    filter_touched = False
     pending_replies = records.unresolved_hr_replies(ctx.connection)
     if pending_replies:
         status, reason = "paused", "unresolved_reply_requires_reconciliation"
@@ -490,6 +503,7 @@ def run_unread_message_batch(
                            page.kind.value, None)
         final_page = page.kind.value
         page = actions.read_conversation_list(timeout_s=_timeout(ctx))
+        original_filter_active = page.filter_active
 
         handled: set[tuple[str, ...]] = set()
         for pending in pending_discoveries:
@@ -540,6 +554,20 @@ def run_unread_message_batch(
                                page.kind.value, None)
             page = actions.read_conversation_list(timeout_s=_timeout(ctx))
 
+        if original_filter_active is False:
+            if page.filter_active is not False:
+                raise _UnreadWorkflowPause("filter_original_state_changed", PageKind.MESSAGES)
+            filter_touched = True
+            page = actions.set_conversation_filter("unread", timeout_s=_timeout(ctx))
+            if page.filter_active is not True or page.filter_mode != "unread":
+                raise _UnreadWorkflowPause("unread_filter_unconfirmed", PageKind.MESSAGES)
+        elif original_filter_active is True:
+            if page.filter_active is not True:
+                raise _UnreadWorkflowPause("filter_original_state_changed", PageKind.MESSAGES)
+            status, reason = "partial", "preexisting_filter_scope_limited"
+        else:
+            raise _UnreadWorkflowPause("filter_state_unavailable", PageKind.MESSAGES)
+
         seen_viewports: set[str] = set()
         observed_rows: set[tuple[str, ...]] = set()
         coverage_unproven = False
@@ -567,8 +595,7 @@ def run_unread_message_batch(
             if candidate is not None:
                 identity = _identity(candidate.ref)
                 if identity is None or candidate.ref.identity_ambiguous:
-                    return _finish(ctx, "paused", "conversation_identity_ambiguous", counts,
-                                   PageKind.MESSAGES.value, None)
+                    raise _UnreadWorkflowPause("conversation_identity_ambiguous", PageKind.MESSAGES)
                 assert identity is not None
                 capture = capture_unread(ctx, actions, candidate, defer_completion=True)
                 counts["discovered"] += 1
@@ -600,8 +627,7 @@ def run_unread_message_batch(
                     records.finish_unread_discovery(
                         ctx, int(capture["decision_id"]), "needs_review", capture=capture,
                     )
-                    return _finish(ctx, "paused", "capture_needs_review", counts,
-                                   PageKind.CHAT.value, None)
+                    raise _UnreadWorkflowPause("capture_needs_review", PageKind.CHAT)
                 elif outcome == "authorization_missing":
                     handled.add(identity)
                     status, reason = "partial", "reply_authorization_missing"
@@ -612,12 +638,10 @@ def run_unread_message_batch(
                     records.finish_unread_discovery(
                         ctx, int(capture["decision_id"]), "unknown", capture=capture,
                     )
-                    return _finish(ctx, "paused", f"reply_{outcome}", counts,
-                                   PageKind.CHAT.value, None)
+                    raise _UnreadWorkflowPause(f"reply_{outcome}", PageKind.CHAT)
                 page = actions.return_to("messages", timeout_s=_timeout(ctx))
                 if page.kind != PageKind.MESSAGES:
-                    return _finish(ctx, "paused", "return_to_messages_unconfirmed", counts,
-                                   page.kind.value, None)
+                    raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)
                 page = actions.read_conversation_list(timeout_s=_timeout(ctx))
                 continue
 
@@ -643,10 +667,26 @@ def run_unread_message_batch(
     except BossActionError as error:
         status, reason = "paused", error.reason
         final_page = error.page.kind.value if error.page else final_page
+    except _UnreadWorkflowPause as error:
+        status, reason, final_page = "paused", error.reason, error.page.value
     except RecordError as error:
         status, reason = "paused", error.reason
     except Exception:
         status, reason = "paused", "unread_workflow_interrupted"
+
+    if filter_touched:
+        try:
+            actions.restore_conversation_filter(
+                original_active=False, timeout_s=_timeout(ctx),
+            )
+            final_page = PageKind.MESSAGES.value
+        except BossActionError as error:
+            if status in {"completed", "partial"}:
+                status, reason = "paused", "filter_restore_unconfirmed"
+            final_page = error.page.kind.value if error.page else final_page
+        except Exception:
+            if status in {"completed", "partial"}:
+                status, reason = "paused", "filter_restore_unconfirmed"
 
     counts["human_tasks_pending"] = records.pending_hr_followup_count(ctx.connection)
     unresolved = len(records.unresolved_unread_discoveries(ctx.connection))

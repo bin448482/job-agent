@@ -295,6 +295,21 @@ class BossActions:
             parameters={"mode": str(mode.value if isinstance(mode, ConversationFilterMode) else mode)},
         )
 
+    def restore_conversation_filter(
+        self, *, original_active: bool, timeout_s: float
+    ) -> ListPage[ConversationSummary]:
+        """恢复会话列表运行前的筛选状态，并返回核验后的配对视口。"""
+
+        return self._run_action(
+            "restore_conversation_filter",
+            timeout_s,
+            lambda deadline, operation_id: messages.restore_conversation_filter(
+                self, original_active=original_active,
+                deadline=deadline, operation_id=operation_id,
+            ),
+            parameters={"original_active": original_active},
+        )
+
     def read_conversation_list(self, *, timeout_s: float) -> ListPage[ConversationSummary]:
         """读取当前会话列表视口、未读证据和系统通知分类。"""
 

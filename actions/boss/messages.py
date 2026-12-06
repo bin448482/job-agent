@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import struct
 import time
 import xml.etree.ElementTree as ET
+import zlib
 from dataclasses import dataclass, replace
 from enum import Enum
 from hashlib import sha256
@@ -86,6 +88,7 @@ class ConversationSummary:
     unread_evidence: str = "no_visible_unread_marker"
     kind_evidence: tuple[str, ...] = ()
     row_evidence: tuple[str, ...] = ()
+    filter_source: str | None = None
 
     @property
     def category(self) -> ConversationKind:
@@ -168,6 +171,16 @@ class _Node:
     parent: ET.Element | None
 
 
+@dataclass(frozen=True)
+class _PngFrame:
+    """保存截图像素，用于在 XML 行边界内核对未读角标。"""
+
+    width: int
+    height: int
+    channels: int
+    rows: tuple[bytearray, ...]
+
+
 _TIME_RE = re.compile(
     r"(?:\d{1,2}:\d{2}|昨天|前天|今天|刚刚|\d{1,2}月\d{1,2}日|\d{4}[-/]\d{1,2}[-/]\d{1,2})"
 )
@@ -180,10 +193,6 @@ _FILTER_LABELS = {
 
 # 真机 2026-12-05 观察到消息列表顶部为“全部/新招呼/仅沟通/有交换”，
 # 且节点不暴露 selected/checked，选中状态只能靠列表内容变化间接判断。
-_EXTRA_FILTER_LABELS = ("新招呼", "仅沟通", "有交换")
-_ALL_FILTER_LABELS = tuple(
-    dict.fromkeys(label for labels in _FILTER_LABELS.values() for label in labels)
-) + _EXTRA_FILTER_LABELS
 _SYSTEM_MARKERS = ("发布了新职位", "新职位", "系统通知", "系统消息", "system", "new job")
 _ID_ATTRIBUTES = ("conversation-id", "conversation_id", "stable-id", "stable_id", "data-id", "data_id")
 
@@ -310,6 +319,96 @@ def _first_bounds(element: ET.Element) -> tuple[int, int, int, int] | None:
     return None
 
 
+def _decode_png(data: bytes) -> _PngFrame:
+    """用标准库解码非交错 8-bit RGB/RGBA PNG，避免运行时图像依赖。"""
+
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("invalid_png")
+    pos = 8
+    width = height = bit_depth = color_type = interlace = None
+    compressed = bytearray()
+    while pos + 12 <= len(data):
+        length = struct.unpack_from(">I", data, pos)[0]
+        kind = data[pos + 4 : pos + 8]
+        end = pos + 12 + length
+        if end > len(data):
+            raise ValueError("truncated_png")
+        chunk = data[pos + 8 : pos + 8 + length]
+        if kind == b"IHDR" and length == 13:
+            width, height, bit_depth, color_type = struct.unpack_from(">IIBB", chunk)
+            interlace = chunk[12]
+        elif kind == b"IDAT":
+            compressed.extend(chunk)
+        elif kind == b"IEND":
+            break
+        pos = end
+    channels = {2: 3, 6: 4}.get(color_type)
+    if (
+        width is None or height is None or bit_depth != 8 or channels is None
+        or interlace != 0 or width <= 0 or height <= 0
+    ):
+        raise ValueError("unsupported_png")
+    stride = width * channels
+    raw = zlib.decompress(compressed)
+    if len(raw) != height * (stride + 1):
+        raise ValueError("invalid_png_size")
+
+    rows: list[bytearray] = []
+    previous = bytearray(stride)
+    offset = 0
+    for _ in range(height):
+        filter_type = raw[offset]
+        source = raw[offset + 1 : offset + stride + 1]
+        offset += stride + 1
+        if filter_type == 0:
+            row = bytearray(source)
+            rows.append(row)
+            previous = row
+            continue
+        row = bytearray(stride)
+        for index, value in enumerate(source):
+            left = row[index - channels] if index >= channels else 0
+            up = previous[index]
+            upper_left = previous[index - channels] if index >= channels else 0
+            if filter_type == 1:
+                value += left
+            elif filter_type == 2:
+                value += up
+            elif filter_type == 3:
+                value += (left + up) // 2
+            elif filter_type == 4:
+                base = left + up - upper_left
+                pa, pb, pc = abs(base - left), abs(base - up), abs(base - upper_left)
+                value += left if pa <= pb and pa <= pc else up if pb <= pc else upper_left
+            elif filter_type != 0:
+                raise ValueError("invalid_png_filter")
+            row[index] = value & 255
+        rows.append(row)
+        previous = row
+    return _PngFrame(width, height, channels, tuple(rows))
+
+
+def _red_pixels(frame: _PngFrame, bounds: tuple[int, int, int, int]) -> tuple[int, int] | None:
+    """统计小角标控件区域内高饱和红像素及总像素数。"""
+
+    left, top, right, bottom = bounds
+    if left < 0 or top < 0 or right > frame.width or bottom > frame.height:
+        return None
+    area = (right - left) * (bottom - top)
+    if area <= 0 or area > 4096:
+        return None
+    red = 0
+    for y in range(top, bottom):
+        row = frame.rows[y]
+        for x in range(left, right):
+            pixel = x * frame.channels
+            r, g, b = row[pixel], row[pixel + 1], row[pixel + 2]
+            alpha = row[pixel + 3] if frame.channels == 4 else 255
+            if alpha >= 200 and r >= 150 and g < 150 and r * 100 > g * 145 and r * 100 > b * 135:
+                red += 1
+    return red, area
+
+
 def _field_by_marker(element: ET.Element, tokens: tuple[str, ...]) -> str | None:
     """按资源标记提取公司或职位字段，缺少明确标记时不猜测。"""
 
@@ -324,115 +423,74 @@ def _field_by_marker(element: ET.Element, tokens: tuple[str, ...]) -> str | None
     return None
 
 
-def _selected_filter(root: ET.Element) -> ConversationFilterMode | None:
-    """从 selected/checked/accessibility 状态读取实际选中筛选项。"""
+def _filter_active(root: ET.Element) -> bool | None:
+    """从唯一的列表过滤控件判断当前是否存在已应用筛选。"""
 
-    parents = {child: parent for parent in root.iter() for child in parent}
-    for mode, labels in _FILTER_LABELS.items():
-        for node in root.iter():
-            if node.attrib.get("visible-to-user", "true").casefold() == "false":
-                continue
-            node_labels = {
-                node.attrib.get("text", "").strip().casefold(),
-                node.attrib.get("content-desc", "").strip().casefold(),
-            }
-            if not any(label.casefold() in node_labels for label in labels):
-                continue
-            selected = False
-            current: ET.Element | None = node
-            while current is not None:
-                selected = selected or any(
-                    current.attrib.get(name, "").strip().casefold()
-                    in {"true", "1", "selected", "checked", "已选中", "选中"}
-                    for name in ("selected", "checked")
-                )
-                state_description = current.attrib.get("state-description", "").strip().casefold()
-                accessible_state = current.attrib.get("content-desc", "").strip().casefold()
-                selected = selected or state_description in {"selected", "checked", "已选中", "选中", "当前"}
-                english_states = set(re.findall(r"[a-z]+", accessible_state))
-                selected = selected or any(
-                    marker in accessible_state for marker in ("已选中", "当前选中")
-                )
-                selected = selected or (
-                    bool(english_states & {"selected", "checked"})
-                    and not bool(english_states & {"unselected", "unchecked", "not"})
-                )
-                current = parents.get(current)
-            if selected:
-                return mode
-    return None
+    controls = [
+        node for node in root.iter()
+        if node.attrib.get("resource-id", "").rsplit("/", 1)[-1] == "tv_filter"
+        and node.attrib.get("visible-to-user", "true").casefold() != "false"
+    ]
+    if len(controls) != 1:
+        return None
+    label = controls[0].attrib.get("text", "").strip()
+    return False if label == "筛选" else True if label == "取消筛选" else None
 
 
-def _label_mode(label: str) -> ConversationFilterMode | None:
-    """把用户提供的筛选标签规范化为三种受支持模式。"""
+def _resource_suffix(node: ET.Element) -> str:
+    """返回 XML resource-id 的短名称，供行结构校验使用。"""
 
-    folded = label.strip().casefold()
-    for mode, labels in _FILTER_LABELS.items():
-        if folded in {item.casefold() for item in labels}:
-            return mode
-    return None
-
-
-def _is_filter_node(node: ET.Element) -> bool:
-    """判断节点是否只是筛选控件，避免误采为会话行。"""
-
-    labels = _all_labels(node)
-    return len(labels) == 1 and (
-        _label_mode(labels[0]) is not None or labels[0].strip() in _EXTRA_FILTER_LABELS
-    )
-
-
-def _available_filter_labels(root: ET.Element) -> tuple[str, ...]:
-    """按屏幕横向顺序返回当前可见的筛选标签。"""
-
-    found: list[tuple[int, str]] = []
-    for node in root.iter():
-        label = node.attrib.get("text", "").strip()
-        if label not in _ALL_FILTER_LABELS:
-            continue
-        match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
-        if match:
-            found.append((int(match.group(1)), label))
-    ordered: list[str] = []
-    for _, label in sorted(found):
-        if label not in ordered:
-            ordered.append(label)
-    return tuple(ordered)
+    return node.attrib.get("resource-id", "").rsplit("/", 1)[-1].casefold()
 
 
 def _row_candidates(root: ET.Element, parents: dict[ET.Element, ET.Element]) -> tuple[ET.Element, ...]:
-    """收集会话行容器，优先使用明确可点击或 item/row 资源节点。"""
+    """只从唯一 RecyclerView 内提取真实行，并压平重复的父子容器。"""
 
+    list_nodes = [
+        node for node in root.iter()
+        if node.attrib.get("class", "").rsplit(".", 1)[-1] == "RecyclerView"
+        or _resource_suffix(node) == "recyclerview"
+    ]
+    if len(list_nodes) != 1:
+        return ()
+    listing = list_nodes[0]
     candidates: list[ET.Element] = []
-    for node in root.iter():
-        resource = node.attrib.get("resource-id", "").casefold()
-        clickable = node.attrib.get("clickable", "").casefold() == "true"
-        labels = _all_labels(node)
-        if not labels or _is_filter_node(node):
-            continue
-        if node.attrib.get("scrollable", "").casefold() == "true":
-            continue
-        if any(token in resource for token in ("message_item", "chat_item", "msg_item", "row", "item")) or _node_identity(node):
-            candidates.append(node)
-        elif clickable and len(labels) >= 1 and not any(
-            _label_mode(label) is not None for label in labels
-        ):
-            candidates.append(node)
 
-    # 只保留最外层候选，避免同一行的可点击文字和行容器重复出现。
-    result: list[ET.Element] = []
-    candidate_set = set(candidates)
+    def visit(container: ET.Element) -> None:
+        """收集有且仅有一个姓名字段的顶层行容器。"""
+
+        for child in list(container):
+            if child.attrib.get("visible-to-user", "true").casefold() == "false":
+                continue
+            names = [node for node in child.iter() if _resource_suffix(node) == "tv_name"]
+            system_row = any(
+                marker.casefold() in " ".join(_all_labels(child)).casefold()
+                for marker in _SYSTEM_MARKERS
+            )
+            row_resource = any(
+                token in _resource_suffix(child)
+                for token in ("conversation_row", "message_item", "chat_item", "msg_item", "row", "item")
+            )
+            if (len(names) == 1 or system_row) and (
+                row_resource or child.attrib.get("clickable", "").casefold() == "true"
+                or _node_identity(child) is not None
+            ) and _parse_bounds(child.attrib.get("bounds")) is not None:
+                candidates.append(child)
+            else:
+                visit(child)
+
+    visit(listing)
+    # 若 XML 在行下重复暴露可点击父/子容器，仅保留最外层真实行。
+    selected: list[ET.Element] = []
     for node in candidates:
-        parent = parents.get(node)
-        nested = False
-        while parent is not None:
-            if parent in candidate_set:
-                nested = True
+        ancestor = parents.get(node)
+        while ancestor is not None and ancestor is not listing:
+            if ancestor in candidates:
                 break
-            parent = parents.get(parent)
-        if not nested:
-            result.append(node)
-    return tuple(result)
+            ancestor = parents.get(ancestor)
+        else:
+            selected.append(node)
+    return tuple(selected)
 
 
 def _first_time(labels: tuple[str, ...]) -> str | None:
@@ -467,7 +525,7 @@ def _boundary_evidence(
 
 
 def _badge(node: ET.Element) -> tuple[bool | None, int | None, str]:
-    """读取可见 XML 未读标记及来源；没有可见证据时保持 unknown。"""
+    """读取语义明确的 XML 未读属性；通用 badge_view 或数字不作为标记。"""
 
     signals: list[tuple[bool, int | None, str]] = []
     for name in ("unread", "has-unread", "has_unread"):
@@ -484,17 +542,16 @@ def _badge(node: ET.Element) -> tuple[bool | None, int | None, str]:
     for child in node.iter():
         if child.attrib.get("visible-to-user", "true").casefold() == "false":
             continue
-        resource = child.attrib.get("resource-id", "").casefold()
+        resource = _resource_suffix(child)
         labels = _all_labels(child)
-        marker = " ".join((resource, child.attrib.get("class", ""), child.attrib.get("type", ""), *labels)).casefold()
-        if not any(token in marker for token in ("badge", "unread", "未读", "消息数")):
+        if resource not in {"unread_badge", "tv_unread_badge", "unread_count", "tv_unread_count"}:
             continue
         value = next((label for label in labels if _COUNT_RE.fullmatch(label)), None)
         if value is not None:
             count = int(value)
             signals.append((count > 0, count, "visible_badge_count"))
         else:
-            signals.append((True, None, "visible_badge_marker"))
+            signals.append((True, None, "explicit_unread_badge_marker"))
     if not signals:
         return None, None, "no_visible_unread_marker"
     if len({state for state, _, _ in signals}) > 1:
@@ -505,7 +562,69 @@ def _badge(node: ET.Element) -> tuple[bool | None, int | None, str]:
     return state, count, evidence
 
 
-def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
+def _visual_badge(
+    row: ET.Element,
+    frame: _PngFrame | None,
+    viewport_bounds: tuple[int, int, int, int] | None,
+    screenshot_issue: str | None,
+) -> tuple[bool | None, str]:
+    """核对姓名行右上角 badge overlay 与配对截图中的红色面积。"""
+
+    if frame is None:
+        return None, screenshot_issue or "screenshot_unavailable"
+    badges = [node for node in row.iter() if _resource_suffix(node) == "badge_view"]
+    if len(badges) != 1:
+        return None, "badge_container_ambiguous"
+    badge_bounds = _parse_bounds(badges[0].attrib.get("bounds"))
+    row_bounds = _parse_bounds(row.attrib.get("bounds"))
+    if badge_bounds is None or row_bounds is None:
+        return None, "badge_bounds_unavailable"
+    if (
+        badge_bounds[0] < row_bounds[0] or badge_bounds[1] < row_bounds[1]
+        or badge_bounds[2] > row_bounds[2] or badge_bounds[3] > row_bounds[3]
+        or (viewport_bounds is not None and (
+            badge_bounds[0] < viewport_bounds[0] or badge_bounds[1] < viewport_bounds[1]
+            or badge_bounds[2] > viewport_bounds[2] or badge_bounds[3] > viewport_bounds[3]
+        ))
+    ):
+        return None, "badge_clipped_or_misaligned"
+    overlays = []
+    for child in row.iter():
+        if child is row or child is badges[0]:
+            continue
+        class_name = child.attrib.get("class", "").rsplit(".", 1)[-1]
+        bounds = _parse_bounds(child.attrib.get("bounds"))
+        if (
+            class_name == "TextView" and bounds is not None
+            and child.attrib.get("visible-to-user", "true").casefold() != "false"
+            and badge_bounds[2] - bounds[2] <= 3
+            and abs(bounds[1] - badge_bounds[1]) <= 3
+            and bounds[0] >= badge_bounds[0] and bounds[3] <= badge_bounds[3]
+            and 14 <= bounds[2] - bounds[0] <= 60
+            and 14 <= bounds[3] - bounds[1] <= 60
+        ):
+            overlays.append(bounds)
+    if len(overlays) != 1:
+        return None, "no_visible_unread_marker" if not overlays else "badge_overlay_ambiguous"
+    pixels = _red_pixels(frame, overlays[0])
+    if pixels is None:
+        return None, "badge_image_region_invalid"
+    red, area = pixels
+    # 标注正例约 1.4k 红像素，未标注顶行约 0.28k；30% 且至少 500 像素只确认完整角标。
+    if red >= 500 and red * 100 >= area * 30:
+        return True, "screenshot_red_badge"
+    return None, "no_visible_unread_marker" if red == 0 else "badge_image_not_conclusive"
+
+
+def _summary_from_row(
+    row: ET.Element,
+    index: int,
+    *,
+    frame: _PngFrame | None,
+    viewport_bounds: tuple[int, int, int, int] | None,
+    screenshot_issue: str | None,
+    filter_source: str | None,
+) -> ConversationSummary:
     """把一个 XML 行转换为会话事实，重复文本仍保留为不同顺序项。"""
 
     labels = _all_labels(row)
@@ -516,6 +635,8 @@ def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
     row_kind = " ".join(
         row.attrib.get(name, "") for name in ("kind", "category", "conversation-type")
     ).casefold()
+    if explicit_contact is None and (company or job or row_kind in {"hr", "recruiter"}):
+        explicit_contact = _field_by_marker(row, ("tv_name",))
     contact = explicit_contact or (labels[0] if labels and (company or job or row_kind in {"hr", "recruiter"}) else None)
     timestamp_text = _first_time(labels)
     preview_candidates = [label for label in labels if label != contact and label != timestamp_text]
@@ -543,8 +664,33 @@ def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
     else:
         kind = ConversationKind.UNKNOWN
         kind_evidence.append("no_explicit_hr_or_system_evidence")
-    unread, unread_count, unread_evidence = _badge(row)
-    bounds = _first_bounds(row)
+    xml_unread, unread_count, xml_evidence = _badge(row)
+    visual_unread, visual_evidence = _visual_badge(
+        row, frame, viewport_bounds, screenshot_issue,
+    )
+    if xml_unread is False and visual_unread is True:
+        unread, unread_evidence = None, "conflicting_xml_and_screenshot_evidence"
+    elif xml_evidence == "conflicting_unread_markers":
+        unread, unread_evidence = None, xml_evidence
+    elif xml_unread is not None:
+        unread, unread_evidence = xml_unread, xml_evidence
+    else:
+        unread, unread_evidence = visual_unread, visual_evidence
+    bounds = _parse_bounds(row.attrib.get("bounds")) or _first_bounds(row)
+    row_fields = {_resource_suffix(node) for node in row.iter()}
+    complete_row = (
+        sum(_resource_suffix(node) == "tv_name" for node in row.iter()) == 1
+        and "tv_msg" in row_fields
+        and bool({"tv_time", "tv_time_v2"} & row_fields)
+    )
+    if bounds is not None and viewport_bounds is not None:
+        complete_row = complete_row and (
+            bounds[0] >= viewport_bounds[0] and bounds[1] >= viewport_bounds[1]
+            and bounds[2] <= viewport_bounds[2] and bounds[3] <= viewport_bounds[3]
+            and bounds[3] - bounds[1] >= 100
+        )
+    if not complete_row:
+        unread, unread_evidence = None, "row_incomplete_or_clipped"
     locator = f"bounds:{','.join(str(value) for value in bounds)}" if bounds else f"row:{index}"
     row_evidence = []
     resource = row.attrib.get("resource-id", "").strip()
@@ -556,6 +702,9 @@ def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
         row_evidence.append("visible_bounds")
     if not bounds:
         row_evidence.append("viewport_row_order_only")
+    if not complete_row:
+        row_evidence.append("row_incomplete_or_clipped")
+    row_evidence.append("screenshot_xml_paired" if frame is not None else "screenshot_unavailable")
     ref = ConversationRef(
         stable_id=stable_id,
         contact=contact,
@@ -576,6 +725,7 @@ def _summary_from_row(row: ET.Element, index: int) -> ConversationSummary:
         unread_evidence=unread_evidence,
         kind_evidence=tuple(kind_evidence),
         row_evidence=tuple(row_evidence),
+        filter_source=filter_source,
     )
 
 
@@ -602,19 +752,59 @@ def _mark_ambiguity(items: tuple[ConversationSummary, ...]) -> tuple[Conversatio
     )
 
 
-def _list_page(page: PageState, xml: str) -> ListPage[ConversationSummary]:
-    """解析当前消息列表并附带可解释的视口边界证据。"""
+def _list_page(
+    page: PageState,
+    xml: str,
+    *,
+    screenshot: bytes | None = None,
+    screenshot_issue: str | None = None,
+    filter_source: str | None = None,
+) -> ListPage[ConversationSummary]:
+    """解析配对的列表 XML/截图，保留筛选来源与不确定角标状态。"""
 
     root, _, parents = _tree(xml)
     rows = _row_candidates(root, parents)
-    items = _mark_ambiguity(tuple(_summary_from_row(row, index) for index, row in enumerate(rows)))
-    scrollable = next(
-        (node for node in root.iter() if node.attrib.get("scrollable", "").casefold() == "true"),
-        None,
+    frame = None
+    if screenshot is not None:
+        try:
+            frame = _decode_png(screenshot)
+        except (ValueError, zlib.error, struct.error):
+            screenshot_issue = "screenshot_invalid"
+    listing = next((node for node in root.iter() if (
+        node.attrib.get("class", "").rsplit(".", 1)[-1] == "RecyclerView"
+        or _resource_suffix(node) == "recyclerview"
+    )), None)
+    viewport_bounds = _parse_bounds(listing.attrib.get("bounds")) if listing is not None else None
+    if frame is not None:
+        root_bounds = _parse_bounds(root.attrib.get("bounds"))
+        if root_bounds is None:
+            root_bounds = next((_parse_bounds(node.attrib.get("bounds")) for node in root.iter()
+                                if _parse_bounds(node.attrib.get("bounds")) == (0, 0, frame.width, frame.height)), None)
+        if root_bounds is not None and root_bounds != (0, 0, frame.width, frame.height):
+            frame = None
+            screenshot_issue = "screenshot_xml_size_mismatch"
+    active = _filter_active(root)
+    if filter_source is not None:
+        source = filter_source
+    elif active is True:
+        source = "existing_filter"
+    elif active is False:
+        source = "unfiltered"
+    else:
+        source = "filter_state_unknown"
+    filter_mode = source if source in {"all", "unread", "read"} else (
+        ConversationFilterMode.ALL.value if active is False else None
     )
-    viewport = scrollable.attrib.get("resource-id") if scrollable is not None else None
-    if viewport is None and scrollable is not None:
-        viewport = scrollable.attrib.get("bounds")
+    items = _mark_ambiguity(tuple(
+        _summary_from_row(
+            row, index, frame=frame, viewport_bounds=viewport_bounds,
+            screenshot_issue=screenshot_issue, filter_source=source,
+        )
+        for index, row in enumerate(rows)
+    ))
+    viewport = listing.attrib.get("resource-id") if listing is not None else None
+    if viewport is None and listing is not None:
+        viewport = listing.attrib.get("bounds")
     top_evidence, bottom_evidence = _boundary_evidence(root, rows)
     signature = repr(tuple(
         (
@@ -639,7 +829,9 @@ def _list_page(page: PageState, xml: str) -> ListPage[ConversationSummary]:
         bottom_evidence=bottom_evidence,
         top_reached=None if top_evidence is None else top_evidence == "top_visible",
         bottom_reached=None if bottom_evidence is None else bottom_evidence == "bottom_visible",
-        filter_mode=_selected_filter(root),
+        filter_mode=filter_mode,
+        filter_active=active,
+        filter_source=source,
         page=page,
     )
 
@@ -653,6 +845,110 @@ def _require_messages(
         raise _error(actions, "unsupported_page", operation_id, page)
 
 
+def _read_list_snapshot(
+    actions: BossActions,
+    deadline: float,
+    operation_id: str,
+    *,
+    filter_source: str | None = None,
+) -> ListPage[ConversationSummary]:
+    """读取相邻时刻的列表 XML 与截图；截图失败只使视觉未读证据变 unknown。"""
+
+    page, xml = _read_page(actions, deadline, operation_id)
+    _require_messages(actions, page, operation_id)
+    if xml is None:
+        raise _error(actions, "invalid_page", operation_id, page)
+    screenshot: bytes | None = None
+    screenshot_issue: str | None = None
+    try:
+        screenshot = actions.device.screenshot(
+            timeout_s=_remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        screenshot_issue = "screenshot_read_failed"
+    return _list_page(
+        page, xml, screenshot=screenshot, screenshot_issue=screenshot_issue,
+        filter_source=filter_source,
+    )
+
+
+def _unique_control_point(xml: str, resource_id: str, expected_text: str) -> tuple[int, int] | None:
+    """按唯一 resource-id 与标签定位当前页面控件中心。"""
+
+    root = ET.fromstring(xml)
+    matches = [
+        node for node in root.iter()
+        if _resource_suffix(node) == resource_id.casefold()
+        and node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and node.attrib.get("text", "").strip() == expected_text
+    ]
+    if len(matches) != 1:
+        return None
+    bounds = _parse_bounds(matches[0].attrib.get("bounds"))
+    if bounds is None:
+        return None
+    return (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
+
+
+def _option_node(root: ET.Element, label: str) -> tuple[ET.Element, ET.Element] | None:
+    """返回唯一的消息状态筛选项及其文案节点。"""
+
+    options = []
+    for option in root.iter():
+        if _resource_suffix(option) != "ll_options":
+            continue
+        names = [child for child in option.iter() if (
+            _resource_suffix(child) == "tv_option_name"
+            and child.attrib.get("text", "").strip() == label
+        )]
+        if len(names) == 1:
+            options.append((option, names[0]))
+    return options[0] if len(options) == 1 else None
+
+
+def _is_selected(root: ET.Element, node: ET.Element) -> bool:
+    """仅接受筛选项或其父选项节点显式报告的 selected/checked 状态。"""
+
+    parents = {child: parent for parent in root.iter() for child in parent}
+    current: ET.Element | None = node
+    while current is not None:
+        if any(current.attrib.get(name, "").strip().casefold() in {"true", "1", "selected", "checked"}
+               for name in ("selected", "checked")):
+            return True
+        if _resource_suffix(current) == "ll_filter_container":
+            break
+        current = parents.get(current)
+    return False
+
+
+def _tap_control(
+    actions: BossActions,
+    point: tuple[int, int],
+    page: PageState,
+    deadline: float,
+    operation_id: str,
+    *,
+    effect: bool = False,
+) -> None:
+    """在当前画面范围内点击一个已由 XML 唯一定位的控件。"""
+
+    try:
+        size = actions.device.get_screen_size(
+            timeout_s=_remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+        if not (0 <= point[0] < size.width and 0 <= point[1] < size.height):
+            raise _error(actions, "target_out_of_bounds", operation_id, page, effect=effect)
+        actions.device.tap(
+            point[0], point[1],
+            timeout_s=_remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise _error(actions, error.reason, operation_id, page, effect=effect, device_error=error) from error
+
+
 def set_conversation_filter(
     actions: BossActions,
     mode: ConversationFilterMode | str,
@@ -660,91 +956,136 @@ def set_conversation_filter(
     deadline: float,
     operation_id: str,
 ) -> ListPage[ConversationSummary]:
-    """选择当前版本实际存在的筛选标签，并核对页面与列表变化。
-
-    真机节点不暴露 selected/checked，因此选中状态只能通过列表内容变化间接判断；
-    无法观察变化时仍返回列表，但在 ``status_evidence`` 标注未核实，而不是报成功。
-    """
+    """打开筛选面板、选择消息状态并确认应用到结果列表。"""
 
     try:
         enum_mode: ConversationFilterMode | None = ConversationFilterMode(mode)
     except (TypeError, ValueError):
         enum_mode = None
-    requested = mode.value if isinstance(mode, ConversationFilterMode) else str(mode).strip()
+    if enum_mode is None:
+        raise _error(actions, "filter_unavailable", operation_id, None)
     page, xml = _read_page(actions, deadline, operation_id)
     _require_messages(actions, page, operation_id)
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, page)
-    available = _available_filter_labels(ET.fromstring(xml))
-    candidates = _FILTER_LABELS[enum_mode] if enum_mode is not None else (requested,)
-    target = next((label for label in candidates if label in available), None)
-    if target is None:
-        raise _error(actions, "filter_unavailable", operation_id, page)
-    points = navigation._tap_points(xml, target)
-    if not points:
+    target = _FILTER_LABELS[enum_mode][0]
+    point = _unique_control_point(xml, "tv_filter", "筛选")
+    if point is None:
         raise _error(actions, "target_unavailable", operation_id, page)
-    if len(set(points)) > 1:
-        raise _error(actions, "target_ambiguous", operation_id, page)
-    before = _list_page(page, xml)
-    point = points[0]
+    _tap_control(actions, point, page, deadline, operation_id)
     try:
-        size = actions.device.get_screen_size(
-            timeout_s=_remaining(actions, deadline, operation_id, page),
-            parent_operation_id=operation_id,
-        )
-        if not (0 <= point[0] < size.width and 0 <= point[1] < size.height):
-            raise _error(actions, "target_out_of_bounds", operation_id, page)
-        actions.device.tap(
-            point[0], point[1],
-            timeout_s=_remaining(actions, deadline, operation_id, page),
-            parent_operation_id=operation_id,
-        )
-    except DeviceError as error:
-        raise _error(actions, error.reason, operation_id, page, device_error=error) from error
-    try:
-        new_page, new_xml = _read_page(actions, deadline, operation_id)
+        panel_page, panel_xml = _read_page(actions, deadline, operation_id)
     except BossActionError as error:
         error.page = error.page or page
         error.effect_may_have_occurred = True
         raise
-    if new_page.kind != PageKind.MESSAGES:
-        raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
-    if new_xml is None:
-        raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
-    result = _list_page(new_page, new_xml)
-    selected = _selected_filter(ET.fromstring(new_xml))
-    confirmed = (
-        selected == enum_mode
-        if enum_mode is not None
-        else target in _available_filter_labels(ET.fromstring(new_xml))
-    )
-    before_keys = tuple((item.ref.locator, item.preview) for item in before.items)
-    after_keys = tuple((item.ref.locator, item.preview) for item in result.items)
-    evidence = result.status_evidence
-    if confirmed:
-        evidence = evidence + ("filter_selected_attribute",)
-    elif before_keys != after_keys:
-        evidence = evidence + ("filter_list_changed",)
-    else:
-        evidence = evidence + ("filter_selection_unverified",)
+    if panel_page.kind != PageKind.MESSAGES or panel_xml is None:
+        raise _error(actions, "filter_panel_unconfirmed", operation_id, panel_page, effect=True)
+    panel_root = ET.fromstring(panel_xml)
+    option = _option_node(panel_root, target)
+    if option is None:
+        raise _error(actions, "filter_option_unavailable", operation_id, panel_page, effect=True)
+    option_node, label_node = option
+    if not _is_selected(panel_root, option_node):
+        option_bounds = _parse_bounds(option_node.attrib.get("bounds"))
+        option_bounds = option_bounds or _parse_bounds(label_node.attrib.get("bounds"))
+        if option_bounds is None:
+            raise _error(actions, "filter_option_unavailable", operation_id, panel_page, effect=True)
+        option_point = ((option_bounds[0] + option_bounds[2]) // 2,
+                        (option_bounds[1] + option_bounds[3]) // 2)
+        _tap_control(actions, option_point, panel_page, deadline, operation_id)
+        try:
+            panel_page, panel_xml = _read_page(actions, deadline, operation_id)
+        except BossActionError as error:
+            error.page = error.page or panel_page
+            error.effect_may_have_occurred = True
+            raise
+        if panel_page.kind != PageKind.MESSAGES or panel_xml is None:
+            raise _error(actions, "filter_selection_unconfirmed", operation_id, panel_page, effect=True)
+        panel_root = ET.fromstring(panel_xml)
+        option = _option_node(panel_root, target)
+        if option is None or not _is_selected(panel_root, option[0]):
+            raise _error(actions, "filter_selection_unconfirmed", operation_id, panel_page, effect=True)
+    confirm = _unique_control_point(panel_xml, "btn_confirm", "确定")
+    if confirm is None:
+        raise _error(actions, "filter_confirm_unavailable", operation_id, panel_page, effect=True)
+    _tap_control(actions, confirm, panel_page, deadline, operation_id, effect=True)
+    try:
+        result = _read_list_snapshot(
+            actions, deadline, operation_id, filter_source=enum_mode.value,
+        )
+    except BossActionError as error:
+        error.effect_may_have_occurred = True
+        raise
+    if result.filter_active is not True:
+        raise _error(actions, "filter_application_unconfirmed", operation_id, result.page, effect=True)
+    actions._conversation_filter_source = enum_mode.value
     return replace(
         result,
-        filter_mode=enum_mode.value if enum_mode is not None else target,
-        status_evidence=evidence,
-        page=new_page,
+        filter_mode=enum_mode.value,
+        status_evidence=result.status_evidence + (
+            "filter_option_selected", "filter_confirm_clicked", "filter_applied_cancel_control",
+        ),
+        page=result.page,
     )
 
 
 def read_conversation_list(
     actions: BossActions, *, deadline: float, operation_id: str
 ) -> ListPage[ConversationSummary]:
-    """读取当前会话列表视口，不把筛选模式或角标当作 HR 身份证据。"""
+    """成对读取当前列表 XML/截图，并保留实际筛选来源。"""
 
+    return _read_list_snapshot(
+        actions, deadline, operation_id,
+        filter_source=getattr(actions, "_conversation_filter_source", None),
+    )
+
+
+def restore_conversation_filter(
+    actions: BossActions,
+    *,
+    original_active: bool,
+    deadline: float,
+    operation_id: str,
+) -> ListPage[ConversationSummary]:
+    """恢复运行前筛选状态；只在原列表未筛选时单击一次取消控件。"""
+
+    listing = _read_list_snapshot(actions, deadline, operation_id)
+    if original_active:
+        if listing.filter_active is not True:
+            raise _error(actions, "filter_original_state_changed", operation_id, listing.page)
+        actions._conversation_filter_source = listing.filter_source
+        return replace(listing, status_evidence=listing.status_evidence + ("original_filter_preserved",))
+    if listing.filter_active is False:
+        actions._conversation_filter_source = "unfiltered"
+        return replace(
+            listing, filter_mode="all", filter_source="unfiltered",
+            status_evidence=listing.status_evidence + ("original_unfiltered_state_restored",),
+        )
     page, xml = _read_page(actions, deadline, operation_id)
     _require_messages(actions, page, operation_id)
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, page)
-    return _list_page(page, xml)
+    point = _unique_control_point(xml, "tv_filter", "取消筛选")
+    if point is None:
+        raise _error(actions, "filter_cancel_control_unavailable", operation_id, page)
+    _tap_control(actions, point, page, deadline, operation_id, effect=True)
+    try:
+        restored = _read_list_snapshot(
+            actions, deadline, operation_id, filter_source="unfiltered",
+        )
+    except BossActionError as error:
+        error.effect_may_have_occurred = True
+        raise
+    if restored.filter_active is not False:
+        raise _error(actions, "filter_restore_unconfirmed", operation_id, restored.page, effect=True)
+    actions._conversation_filter_source = "unfiltered"
+    return replace(
+        restored, filter_mode="all", filter_source="unfiltered",
+        status_evidence=restored.status_evidence + (
+            "filter_cancelled_once", "original_unfiltered_state_restored",
+        ),
+    )
 
 
 def _swipe(
@@ -789,11 +1130,9 @@ def scroll_conversations(
 
     if direction not in {"up", "down"}:
         raise ValueError("direction must be up or down")
-    page, before_xml = _read_page(actions, deadline, operation_id)
-    _require_messages(actions, page, operation_id)
-    if before_xml is None:
-        raise _error(actions, "invalid_page", operation_id, page)
-    before = _list_page(page, before_xml)
+    before = _read_list_snapshot(actions, deadline, operation_id)
+    page = before.page
+    assert page is not None
     _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
     try:
         new_page, xml = _read_page(actions, deadline, operation_id)
@@ -805,7 +1144,19 @@ def scroll_conversations(
         raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
-    after = _list_page(new_page, xml)
+    screenshot: bytes | None = None
+    screenshot_issue: str | None = None
+    try:
+        screenshot = actions.device.screenshot(
+            timeout_s=_remaining(actions, deadline, operation_id, new_page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        screenshot_issue = "screenshot_read_failed"
+    after = _list_page(
+        new_page, xml, screenshot=screenshot, screenshot_issue=screenshot_issue,
+        filter_source=before.filter_source,
+    )
     overlap, overlap_complete = _conversation_overlap(before.items, after.items)
     changed = before.viewport_id != after.viewport_id
     evidence = after.status_evidence + (
@@ -1696,11 +2047,9 @@ def open_conversation(
 
     if not isinstance(ref, (ConversationRef, str)):
         raise ValueError("ref must be ConversationRef or str")
-    page, xml = _read_page(actions, deadline, operation_id)
-    _require_messages(actions, page, operation_id)
-    if xml is None:
-        raise _error(actions, "invalid_page", operation_id, page)
-    listing = _list_page(page, xml)
+    listing = _read_list_snapshot(actions, deadline, operation_id)
+    page = listing.page
+    assert page is not None
     matches = [item for item in listing.items if _match_ref(item, ref)]
     if not matches:
         raise _error(actions, "target_unavailable", operation_id, page)
@@ -1836,4 +2185,5 @@ __all__ = [
     "scroll_conversation",
     "scroll_conversations",
     "set_conversation_filter",
+    "restore_conversation_filter",
 ]

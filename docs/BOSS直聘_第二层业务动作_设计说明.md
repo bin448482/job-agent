@@ -133,8 +133,8 @@ flowchart TD
 
 | 接口 | 操作内容 | 输出与依据 |
 |---|---|---|
-| `set_conversation_filter(mode)` | mode=all/unread/read；选择实际筛选并核对选中状态 | 返回当前筛选事实与ListPage；当前手机已观察三项，跨版本支持仍需验证 |
-| `read_conversation_list()` | 读取当前行、角标、预览、时间；不从筛选项推导行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence` 和 `row_evidence`，系统“新职位”通知不混成HR消息 |
+| `set_conversation_filter(mode)` | mode=all/unread/read；打开筛选面板，核对状态项 selected，点击确定后用结果页 `tv_filter=取消筛选` 核验实际应用 | 返回带实际筛选状态与来源的 `ListPage`；人工录像离线回放完成，当前设备实机验收仍待执行 |
+| `read_conversation_list()` | 同步读取列表 XML 与截图；仅从 RecyclerView 内结构化会话行提取联系人、角标、预览、时间，不从筛选条件推导逐行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence`、`row_evidence` 与筛选来源，系统“新职位”通知不混成HR消息 |
 | `scroll_conversations(direction)` | 列表滚动并重读，按行内容签名核验变化 | 新ListPage；返回 `changed`、可唯一核对的 `overlap_refs`/`overlap_complete` 和明确 XML 边界。无变化不自动等于列表到底，当前视口不声称全量 |
 | `open_conversation(ref)` | 重定位列表行→打开→核对联系人/关联职位等 | ConversationView；打开可能消耗未读角标，此副作用必须记录 |
 | `read_conversation()` | 只读当前消息视口，区分方向/文本/卡片 | ConversationView，不伪称全历史或最新尾部 |
@@ -149,7 +149,7 @@ flowchart TD
 
 未读发现先保留待处理对象，再打开会话；回复是否已完成依据本机处理记录与手机证据，而不是角标。重新运行需找回“已打开但未处理”的对象，避免因角标消失漏消息；最小记录即可，不引入租约/Dispatch。
 
-未读的 `True`/`False` 只来自行级显式未读/计数属性或可见角标（数字大于0/等于0）；无可见角标（包括隐藏角标）返回 `None`，不将空白或不存在的角标解释为已读。属性、计数和角标相互矛盾时也返回 `None`。`unread_evidence` 标出属性、可见计数、标记、冲突或无可见标记；`kind_evidence` 与 `row_evidence` 分别说明 HR/系统分类和行容器、稳定 ID、边界框等定位依据。`unread` 是页面事实，不代表 HR 意图。
+未读的 `True`/`False` 只来自明确行级未读/计数属性、语义明确的未读资源，或截图中与该行 `badge_view` 右上角小子控件边界配对的红色角标证据；任意数字、空白 badge、头像颜色和未标注行都不能证明未读/已读。缺图、像素区域裁切/错位、XML不完整或截图/视口尺寸不一致时保持 `None`。属性、计数和截图证据相互矛盾时也返回 `None`。`unread_evidence` 标出证据来源/冲突/无可见标记；`kind_evidence` 与 `row_evidence` 分别说明 HR/系统分类和行容器、稳定 ID、边界框等定位依据。`unread` 是页面事实，不代表 HR 意图。
 
 会话列表滚动使用 `ListPage` 既有进展及边界字段：`changed` 比较内容签名而忽略仅坐标位移，`overlap_refs` 仅用两视口唯一稳定 ID 或完整身份字段匹配。`overlap_complete` 描述当前两屏身份可核对程度，不是全列表完成标记；`bottom_reached` 只在当前 XML 有明确行外边界标记时为真，无进展本身保持边界未知。未实机校准前不读取或推断红色像素阈值。
 
@@ -333,3 +333,12 @@ flowchart TD
 B2识别BOSS EditText中完整已校准占位提示为空输入，显式hint也按提示处理；提示特征但不能明确识别的文本返回unknown，真实草稿仍保留。真实聊天文字气泡以mRecycleView内tv_content_text和同容器iv_avatar相对位置确定正文与方向，头像、送达状态、工具控件不再冒充消息正文。发送前仍核验完整输入，输入后最新基线、有序新增我方消息、状态和输入消耗共同核验，unknown不重试。
 
 19:18实际输入全文核验失败，发送控件未点击，输入法已恢复，最终仍聊天页；发送及整体工作流未通过，证据见新职位实施计划。
+
+
+## 16 B3未读筛选与列表视觉核验（2026-12-06）
+
+生产筛选按页面状态机执行：由唯一 tv_filter=筛选 打开面板；以唯一 ll_options/tv_option_name 控件定位「未读」，复核当前选中状态（selected 只证明选择，不代表应用）；点击唯一 btn_confirm=确定 后返回消息列表，并要求唯一 tv_filter=取消筛选 证明结果已应用。取消筛选按运行前状态决定：原先已有筛选就保留；原先无筛选时只在最新 XML 唯一定位 tv_filter=取消筛选 后点击一次，并验证它变为「筛选」。动作未知或页面不匹配时不重复点击。
+
+列表每个视口的 XML 与截图紧邻采集。会话行必须位于唯一 RecyclerView 中，有单一 tv_name、可点击/行资源身份和有效行 bounds；列表外可点击标题/工具栏、系统通知、重复父子容器不被误作会话。未读只采用明确行级语义属性，或 XML 角标容器的右上角 overlay 子节点在同一截图行边界内显示的红色像素；badge_view 空节点、普通数字、头像颜色、未标注的微小红点、边界截断/偏移及截图失败均不生成未读结论。冲突保持 unknown。filter_source 随返回页和滚动视口保留，不能用已进入未读筛选代替行级角标证据。
+
+本机 data/acceptance/manual-unread-20261206-130025/ 人工素材以本地程序处理，没有输出聊天正文或把原始截图/XML加入仓库。脱敏回放确认筛选面板选项、确认后的「取消筛选」、独立取消后的「筛选」状态一致；用户标记的两条正例均识别为未读，未标记顶行保持 unknown。另有一份 cancel-state 口述 JSON 标注原列表 unfiltered，但配套 view.xml 的 tv_filter 实际显示「取消筛选」；该标签与控件冲突，因此不用于确定页面状态，取消行为以独立前后控件证据为准。回放命令只输出匿名行数、类型、未读布尔和证据码，可在本机运行 python -m data.tmp_checks.manual_unread_replay（脚本位于忽略目录，不提交）。自动测试验证筛选/恢复点击数量、RecyclerView 行范围、合成红角标与截图失败边界。此结果仅为离线校准；后续需手机空闲且经用户确认后验证筛选应用、实际列表滚动/返回后的 XML-截图对应、一次取消与原状态恢复，再按项目阶段验收报告实机结果。

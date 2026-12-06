@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import html
 import json
+import struct
 import tempfile
 import unittest
+import zlib
+from functools import lru_cache
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,28 +28,109 @@ from device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from device.trace import TraceContext
 
 
-def _messages_xml(*, selected: str = "全部", duplicate: bool = False, hidden_badge: bool = False) -> str:
-    """构造含筛选、系统通知和 HR 行的合成消息列表。"""
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    """编码合成 PNG 数据块及 CRC。"""
 
-    rows = (
-        '<node resource-id="conversation_row" clickable="true" bounds="[0,100][1000,300]" conversation-id="c-1">'
-        '<node resource-id="contact_name" text="张三"/><node text="你好，最近怎么样"/><node text="10:20"/>'
-        '<node resource-id="unread_badge" text="2"' + (' visible-to-user="false"' if hidden_badge else '') + '/></node>'
-        '<node resource-id="conversation_row" conversation-id="system-1" clickable="true" bounds="[0,320][1000,520]">'
-        '<node text="发布了新职位"/><node text="昨天"/></node>'
+    body = kind + data
+    return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+
+@lru_cache(maxsize=1)
+def _blank_screen_png() -> bytes:
+    """创建不含角标的合成全白设备截图。"""
+
+    width, height = 1080, 2400
+    row = b"\x00" + b"\xff\xff\xff" * width
+    pixels = row * height
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(
+        b"IDAT", zlib.compress(pixels)
+    ) + _png_chunk(b"IEND", b"")
+
+
+def _badge_screen_png(bounds: tuple[int, int, int, int]) -> bytes:
+    """创建仅在指定合成角标区域显示红色的全屏 PNG。"""
+
+    width, height = 1080, 2400
+    left, top, right, bottom = bounds
+    scanlines = bytearray()
+    for y in range(height):
+        scanlines.append(0)
+        if top <= y < bottom:
+            scanlines.extend(b"\xff\xff\xff" * left)
+            scanlines.extend(b"\xff\x00\x00" * (right - left))
+            scanlines.extend(b"\xff\xff\xff" * (width - right))
+        else:
+            scanlines.extend(b"\xff\xff\xff" * width)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(
+        b"IDAT", zlib.compress(scanlines)
+    ) + _png_chunk(b"IEND", b"")
+
+
+def _messages_xml(
+    *, selected: str = "全部", duplicate: bool = False, hidden_badge: bool = False,
+    filter_active: bool = False,
+) -> str:
+    """构造带 RecyclerView 行、列表外筛选控件和系统通知的合成页面。"""
+
+    hidden = ' visible-to-user="false"' if hidden_badge else ""
+    row = (
+        '<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true" '
+        'bounds="[0,489][1080,700]" conversation-id="c-1">'
+        '<node resource-id="badge_view" class="android.widget.FrameLayout" bounds="[55,522][193,660]"/>'
+        '<node class="android.widget.TextView" resource-id="badge_overlay" text="" '
+        'bounds="[149,522][193,566]"/>'
+        '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+        'bounds="[149,522][193,566]"' + hidden + '/>'
+        '<node resource-id="tv_name" text="张三" bounds="[228,534][500,593]"/>'
+        '<node resource-id="company" text="示例公司"/><node resource-id="job" text="后端工程师"/>'
+        '<node resource-id="tv_msg" text="你好，最近怎么样"/><node resource-id="tv_time_v2" text="10:20"/>'
+        '</node>'
     )
+    system = (
+        '<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true" '
+        'bounds="[0,700][1080,910]" conversation-id="system-1">'
+        '<node resource-id="badge_view" class="android.widget.FrameLayout" bounds="[55,733][193,871]"/>'
+        '<node resource-id="tv_name" text="通知"/><node resource-id="tv_msg" text="发布了新职位"/>'
+        '<node resource-id="tv_time_v2" text="昨天"/></node>'
+    )
+    rows = row + system
     if duplicate:
-        rows += '<node resource-id="conversation_row" clickable="true" bounds="[0,540][1000,740]"><node resource-id="contact_name" text="张三"/></node>'
-    labels = {
-        "全部": '<node text="全部" clickable="true" selected="true" bounds="[0,0][100,80]"/>',
-        "未读": '<node text="未读" clickable="true" selected="true" bounds="[100,0][200,80]"/>',
-        "已读": '<node text="已读" clickable="true" selected="true" bounds="[200,0][300,80]"/>',
-    }
-    filters = "".join(
-        labels[label] if label == selected else labels[label].replace(' selected="true"', "")
+        rows += row.replace(' conversation-id="c-1"', '').replace(
+            '[0,489][1080,700]', '[0,910][1080,1120]'
+        ).replace('[55,522][193,660]', '[55,943][193,1081]').replace(
+            '[149,522][193,566]', '[149,943][193,987]'
+        )
+    label_nodes = "".join(
+        f'<node resource-id="tab_{label}" text="{label}" selected="{str(label == selected).lower()}"/>'
         for label in ("全部", "未读", "已读")
     )
-    return f'<hierarchy><node resource-id="conversation_list" scrollable="true">{filters}{rows}</node></hierarchy>'
+    filter_label = "取消筛选" if filter_active else "筛选"
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node resource-id="tab_container">' + label_nodes + '</node>'
+        f'<node resource-id="tv_filter" text="{filter_label}" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'scrollable="true" bounds="[0,489][1080,2218]">' + rows + '</node></hierarchy>'
+    )
+
+
+def _filter_panel_xml(selected: str = "全部") -> str:
+    """构造有显式 selected 状态及唯一确认控件的合成筛选面板。"""
+
+    options = "".join(
+        f'<node resource-id="ll_options" clickable="true" bounds="[{x},1146][{x + 300},1254]" '
+        f'selected="{str(label == selected).lower()}"><node resource-id="tv_option_name" text="{label}" '
+        f'bounds="[{x},1146][{x + 300},1254]" selected="{str(label == selected).lower()}"/></node>'
+        for x, label in ((55, "全部"), (385, "未读"), (716, "已读"))
+    )
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]"><node resource-id="ll_filter_container">'
+        '<node resource-id="ll_msg_status">' + options + '</node>'
+        '<node resource-id="btn_confirm" text="确定" clickable="true" bounds="[379,2166][1025,2287]"/>'
+        '</node></hierarchy>'
+    )
 
 
 def _chat_xml(*, older: bool = False, conversation_id: str = "c-1", include_header: bool = True) -> str:
@@ -128,6 +212,8 @@ class _FakeDevice:
         self.dump_error_at: int | None = None
         self.dump_error: DeviceError | None = None
         self.restore_error: DeviceError | None = None
+        self.screenshot_error: DeviceError | None = None
+        self.screen_png = _blank_screen_png()
 
     def _xml(self) -> str:
         """返回当前合成 XML。"""
@@ -153,6 +239,14 @@ class _FakeDevice:
         """返回合成屏幕尺寸。"""
 
         return ScreenSize(1080, 2400)
+
+    def screenshot(self, *, timeout_s: float, parent_operation_id: str | None = None) -> bytes:
+        """返回合成截图，不访问真实设备。"""
+
+        self.calls.append(("screenshot", parent_operation_id))
+        if self.screenshot_error is not None:
+            raise self.screenshot_error
+        return self.screen_png
 
     def tap(self, x: int, y: int, *, timeout_s: float, parent_operation_id: str | None = None) -> None:
         """记录点击并进入下一快照。"""
@@ -488,7 +582,7 @@ class BossMessagesTests(unittest.TestCase):
             device = _FakeDevice(trace, [_messages_xml(selected="未读")])
             result = messages.read_conversation_list(_actions(device), deadline=1e12, operation_id="op-1")
 
-        self.assertEqual(result.filter_mode, messages.ConversationFilterMode.UNREAD)
+        self.assertEqual(result.filter_mode, messages.ConversationFilterMode.ALL.value)
         self.assertEqual(len(result.items), 2)
         self.assertEqual(result.items[0].unread, True)
         self.assertEqual(result.items[0].unread_evidence, "visible_badge_count")
@@ -504,7 +598,10 @@ class BossMessagesTests(unittest.TestCase):
         """只按明确 XML 角标判断未读或已读，缺少可见标记时保持 unknown。"""
 
         no_badge = _messages_xml().replace(
-            '<node resource-id="unread_badge" text="2"/></node>', '</node>', 1
+            '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+            'bounds="[149,522][193,566]"/>',
+            '',
+            1,
         )
         cases = (
             (_messages_xml(), True, "visible_badge_count"),
@@ -578,19 +675,128 @@ class BossMessagesTests(unittest.TestCase):
         self.assertTrue(result.items[0].ref.identity_ambiguous)
         self.assertTrue(result.items[2].ref.identity_ambiguous)
 
-    def test_filter_requires_observed_selected_state(self) -> None:
-        """筛选点击后必须读取 selected 状态，未确认时报告副作用不确定。"""
+    def test_filter_requires_selection_confirmation_and_applied_result(self) -> None:
+        """筛选需验证选中项、确定按钮和结果页取消控件，不能把 selected 当已应用。"""
 
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b3-filter", log_dir=log_dir)
-            device = _FakeDevice(trace, [_messages_xml(selected="全部"), _messages_xml(selected="未读")])
-            result = messages.set_conversation_filter(
-                _actions(device), "unread", deadline=1e12, operation_id="op-3"
+            device = _FakeDevice(trace, [
+                _messages_xml(), _filter_panel_xml(), _filter_panel_xml("未读"),
+                _messages_xml(filter_active=True),
+            ])
+            result = _actions(device).set_conversation_filter("unread", timeout_s=2.0)
+
+        self.assertEqual(result.filter_mode, "unread")
+        self.assertTrue(result.filter_active)
+        self.assertEqual(result.filter_source, "unread")
+        self.assertIn("filter_option_selected", result.status_evidence)
+        self.assertIn("filter_confirm_clicked", result.status_evidence)
+        self.assertIn("filter_applied_cancel_control", result.status_evidence)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 3)
+
+    def test_filter_restore_cancels_once_and_verifies_original_state(self) -> None:
+        """原列表未筛选时只点一次唯一取消控件并核验恢复状态。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-restore", log_dir=log_dir)
+            device = _FakeDevice(trace, [
+                _messages_xml(filter_active=True), _messages_xml(filter_active=False),
+            ])
+            result = _actions(device).restore_conversation_filter(
+                original_active=False, timeout_s=2.0,
             )
 
-        self.assertEqual(result.filter_mode, messages.ConversationFilterMode.UNREAD)
-        self.assertEqual(device.calls[0][0], "foreground")
-        self.assertEqual(device.calls[-1][0], "dump_ui")
+        self.assertFalse(result.filter_active)
+        self.assertEqual(result.filter_source, "unfiltered")
+        self.assertIn("filter_cancelled_once", result.status_evidence)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+
+    def test_existing_filter_is_preserved_without_a_cancel_tap(self) -> None:
+        """运行前已存在的筛选保持不动，不把恢复动作误用于用户状态。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-preserve", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml(filter_active=True)])
+            result = _actions(device).restore_conversation_filter(
+                original_active=True, timeout_s=2.0,
+            )
+
+        self.assertTrue(result.filter_active)
+        self.assertIn("original_filter_preserved", result.status_evidence)
+        self.assertNotIn("tap", [call[0] for call in device.calls])
+
+    def test_empty_or_numeric_badge_text_without_red_image_stays_unknown(self) -> None:
+        """空角标容器或任意数字文本都不能单独证明未读。"""
+
+        xml = _messages_xml().replace(
+            '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+            'bounds="[149,522][193,566]"/>',
+            '<node resource-id="noise_label" text="7"/>',
+            1,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-numeric-noise", log_dir=log_dir)
+            result = _actions(_FakeDevice(trace, [xml])).read_conversation_list(timeout_s=2.0)
+
+        self.assertIsNone(result.items[0].unread)
+        self.assertEqual(result.items[0].unread_evidence, "no_visible_unread_marker")
+        self.assertEqual(result.items[0].filter_source, "unfiltered")
+
+    def test_screenshot_failure_preserves_unknown_unread_state(self) -> None:
+        """角标截图失败时保留行身份，但未读状态继续 unknown。"""
+
+        xml = _messages_xml().replace(
+            '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+            'bounds="[149,522][193,566]"/>',
+            '<node resource-id="noise_label" text="7"/>',
+            1,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-screenshot-failure", log_dir=log_dir)
+            device = _FakeDevice(trace, [xml])
+            device.screenshot_error = DeviceError(operation="screenshot", reason="read_failed")
+            result = _actions(device).read_conversation_list(timeout_s=2.0)
+
+        self.assertIsNone(result.items[0].unread)
+        self.assertEqual(result.items[0].unread_evidence, "screenshot_read_failed")
+        self.assertEqual(result.items[0].filter_source, "unfiltered")
+
+    def test_screenshot_red_badge_can_confirm_only_its_xml_aligned_row(self) -> None:
+        """配对截图红色像素仅确认边界一致的对应行，其他行保持 unknown。"""
+
+        xml = _messages_xml().replace(
+            '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+            'bounds="[149,522][193,566]"/>',
+            '',
+            1,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-red-badge", log_dir=log_dir)
+            device = _FakeDevice(trace, [xml])
+            device.screen_png = _badge_screen_png((149, 522, 193, 566))
+            result = _actions(device).read_conversation_list(timeout_s=3.0)
+
+        self.assertEqual(result.items[0].unread, True)
+        self.assertEqual(result.items[0].unread_evidence, "screenshot_red_badge")
+        self.assertIsNone(result.items[0].unread_count)
+        self.assertIsNone(result.items[1].unread)
+
+    def test_clickable_toolbar_is_not_a_conversation_row(self) -> None:
+        """RecyclerView 外同名资源或可点击控件不会混入会话行。"""
+
+        xml = _messages_xml().replace(
+            '<node class="androidx.recyclerview.widget.RecyclerView"',
+            '<node resource-id="toolbar" clickable="true" bounds="[0,232][1080,489]">'
+            '<node resource-id="tv_name" text="工具栏"/></node>'
+            '<node class="androidx.recyclerview.widget.RecyclerView"',
+            1,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-outside-row", log_dir=log_dir)
+            result = _actions(_FakeDevice(trace, [xml])).read_conversation_list(timeout_s=2.0)
+
+        self.assertEqual(len(result.items), 2)
+        self.assertNotEqual(result.items[0].ref.contact, "工具栏")
 
     def test_scroll_conversation_returns_overlap_evidence(self) -> None:
         """聊天滚动只返回视口，并保留可解释的重复消息证据。"""
@@ -736,8 +942,8 @@ class BossMessagesTests(unittest.TestCase):
             ' selected="true"', ' checkable="true"'
         ).replace('text="全部"', 'text="全部" content-desc="unselected"')
         cases = (
-            (checkable_xml, None, None),
-            (_messages_xml(selected="未读", hidden_badge=True), messages.ConversationFilterMode.UNREAD, None),
+            (checkable_xml, "all", None),
+            (_messages_xml(selected="未读", hidden_badge=True), "all", None),
         )
         with tempfile.TemporaryDirectory() as log_dir:
             for index, (xml, expected_filter, expected_unread) in enumerate(cases):
@@ -745,6 +951,7 @@ class BossMessagesTests(unittest.TestCase):
                     trace = TraceContext.create(f"b3-unknown-evidence-{index}", log_dir=log_dir)
                     result = BossActions(_FakeDevice(trace, [xml])).read_conversation_list(timeout_s=2.0)
                     self.assertEqual(result.filter_mode, expected_filter)
+                    self.assertEqual(result.filter_source, "unfiltered")
                     self.assertEqual(result.items[0].unread, expected_unread)
                     self.assertNotEqual(result.items[0].preview, "2")
 
@@ -769,9 +976,14 @@ class BossMessagesTests(unittest.TestCase):
         """只有通用可见文字、没有联系人或系统证据时不冒称 HR。"""
 
         xml = (
-            '<hierarchy><node text="全部"/><node text="未读"/><node text="已读"/>'
+            '<hierarchy bounds="[0,0][1080,2400]"><node text="全部"/><node text="未读"/><node text="已读"/>'
+            '<node resource-id="tv_filter" text="筛选"/>'
+            '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+            'bounds="[0,489][1080,2218]">'
             '<node resource-id="conversation_row" clickable="true" bounds="[0,100][1000,300]">'
-            '<node text="未知通知"/><node text="有一条更新"/></node></hierarchy>'
+            '<node resource-id="tv_name" text="未知通知"/><node resource-id="tv_msg" text="有一条更新"/>'
+            '<node resource-id="tv_time_v2" text="09:00"/>'
+            '</node></node></hierarchy>'
         )
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b3-unclassified-row", log_dir=log_dir)

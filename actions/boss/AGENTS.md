@@ -7,15 +7,17 @@
 ## 当前结构
 
 - `__init__.py`：导出 B0/B1/B2/B3 facade 类型、职位/会话数据、共享列表页和结构化错误。
-- `types.py`：定义页面状态、动作错误、来源/目标枚举及B1/B3共享的泛型 `ListPage[T]`。
-- `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作。
+- `types.py`：定义页面状态、动作错误、来源/目标枚举及B1/B3共享的泛型 `ListPage[T]`；列表页记录筛选生效状态与来源。
+- `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作及会话筛选恢复。
 - `navigation.py`：保守页面识别、按当前 XML 定位列表入口、探测/打开新职位通知、共享截止时间与 trace 父子关联。
 - `jobs.py`：B1职位列表/详情的当前视口读取、身份重定位和有限详情滚动；不声称完整JD。
-- `messages.py`：B2 身份核验、沟通入口、文本发送与新增消息核验；B3会话筛选/列表及当前聊天视口读取；提供未读/类型/行定位依据与滚动进展，不混淆HR意图。
+- `messages.py`：B2 身份核验、沟通入口、文本发送与新增消息核验；B3筛选面板、结果应用/取消核验、列表截图与XML配对、未读角标判定及当前聊天视口读取；提供筛选来源和滚动进展，不混淆HR意图。
 - `AGENTS.md`：本目录职责与文件索引。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本指南。
 
 ## 公共合同
+
+2026-12-06 未读筛选实现：`set_conversation_filter("unread")` 唯一定位 `tv_filter=筛选` 打开面板，按当前 XML 核对「未读」选中（仅表示选择），点击「确定」后必须以列表 `tv_filter=取消筛选` 确认已应用。`read_conversation_list` 与 `scroll_conversations` 将同期列表 XML/截图配对，行只从唯一 RecyclerView 内的结构化会话容器发现；角标以资源明确的 XML 证据或绑定 `badge_view` 子节点边界的截图红色像素证据判断，空容器、任意数字、未标注小点、裁切/错位行和截图失败均保持 unknown。`ConversationSummary.filter_source` / `ListPage.filter_source` 记录 `unread`、`unfiltered` 或已有筛选来源。`restore_conversation_filter(original_active=...)` 保留启动时已有筛选；启动时未筛选时，仅在唯一 `tv_filter=取消筛选` 存在时点击一次，并复核同控件变为「筛选」。本机人工素材离线回放校准通过，尚未实机验收。
 
 2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
 
