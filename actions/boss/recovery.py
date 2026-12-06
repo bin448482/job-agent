@@ -95,19 +95,25 @@ def _dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
     return tuple(dict.fromkeys(roots))
 
 
+def _candidate_bounds(node: ET.Element) -> tuple[int, int, int, int] | None:
+    """返回可点击候选的有效边界；不可见、禁用或边界非法时返回 None。"""
+
+    if node.attrib.get("clickable", "").casefold() != "true":
+        return None
+    if node.attrib.get("visible-to-user", "true").casefold() == "false":
+        return None
+    if node.attrib.get("enabled", "true").casefold() == "false":
+        return None
+    return messages._parse_bounds(node.attrib.get("bounds"))
+
+
 def _candidates(roots: Iterable[ET.Element]) -> tuple[ClickableCandidate, ...]:
     """仅从指定 XML 子树提取去重候选，同身份同边界重叠标记为歧义。"""
 
     groups: dict[tuple[str, tuple[int, int, int, int]], list[ET.Element]] = {}
     for root in roots:
         for node in root.iter():
-            if node.attrib.get("clickable", "").casefold() != "true":
-                continue
-            if node.attrib.get("visible-to-user", "true").casefold() == "false":
-                continue
-            if node.attrib.get("enabled", "true").casefold() == "false":
-                continue
-            bounds = messages._parse_bounds(node.attrib.get("bounds"))
+            bounds = _candidate_bounds(node)
             if bounds is None:
                 continue
             groups.setdefault((_candidate_identity(node), bounds), []).append(node)
@@ -132,6 +138,19 @@ def _candidates(roots: Iterable[ET.Element]) -> tuple[ClickableCandidate, ...]:
             )
         )
     return tuple(candidates)
+
+
+def _acknowledgment_targets(roots: Iterable[ET.Element]) -> tuple[ET.Element, ...]:
+    """按新鲜弹窗原始节点列出所有可能的确认目标，不先合并歧义组。"""
+
+    targets: list[ET.Element] = []
+    for root in roots:
+        for node in root.iter():
+            if _candidate_bounds(node) is None:
+                continue
+            if _candidate_label(node) in _ACKNOWLEDGMENT_LABELS:
+                targets.append(node)
+    return tuple(targets)
 
 
 def capture_evidence(
@@ -214,12 +233,9 @@ def acknowledge_dialog(
         raise navigation._action_error(
             actions, "candidate_unsupported", operation_id, page
         )
-    acknowledgments = [
-        item
-        for item in candidates
-        if item.label in _ACKNOWLEDGMENT_LABELS and not item.ambiguous
-    ]
-    if len(acknowledgments) != 1:
+    # 唯一性按新鲜弹窗原始节点判断：同组重叠的确认节点也必须计入，
+    # 不能先过滤 ambiguous 候选项，否则会漏掉其它可能被点击的确认目标。
+    if len(_acknowledgment_targets(dialog_roots)) != 1:
         raise navigation._action_error(
             actions, "candidate_ambiguous", operation_id, page
         )

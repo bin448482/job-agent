@@ -357,7 +357,8 @@ B2识别BOSS EditText中完整已校准占位提示为空输入，显式hint也�
 
 **允许**：
 - 候选只来自当前 XML 的 `text`/`content-desc`/`content_description`、`resource-id`、`class`、`clickable`、`enabled`、`visible-to-user` 和 `bounds`；截图与 XML 在同一动作内配对返回。
-- 弹窗确认仅限可见标签恰为“知道了”或“我知道了”、且在弹窗子树内确认候选总数为 1 的单个目标；候选按“XML 身份 + bounds”分组，同组多个可点击节点合并为一个 `ambiguous=True` 候选。
+- 弹窗确认仅限可见标签恰为“知道了”或“我知道了”、且在弹窗子树内所有可能确认目标按新鲜原始节点计数总数为 1 的单个目标；候选按“XML 身份 + bounds”分组，同组多个可点击节点合并为一个 `ambiguous=True` 候选，但唯一性判断不得先过滤这些歧义组。
+- 唯一性按新鲜弹窗原始节点直接计算：同一 `dialog_root` 下两个确认节点即使同资源同边界被折叠为一个歧义候选，也必须与其它位置的确认节点一起计入；混合情况下即使选中非歧义候选也返回 `candidate_ambiguous` 且点击 0 次。
 - 候选 ID 与已合并 `UiCandidateId` 合同对齐（1–32 字符、`^[a-z][a-z0-9_]*$`）；不符合该合同的外部文本在写 trace 前直接拒绝，不进入日志参数。
 - 点击前重读并重新计算候选，不复用旧边界；点击后重读页面，结果未知时保留 `effect_may_have_occurred=True`。
 
@@ -369,13 +370,13 @@ B2识别BOSS EditText中完整已校准占位提示为空输入，显式hint也�
 - 不因弹窗确认成功就宣称未读工作流完成、HR 已回复或消息已读。
 
 **已知限制**：
-- 候选 ID 由“当前 XML 身份 + 边界”派生：控件身份或位置变化后旧 ID 即失效并返回 `candidate_stale`；同身份同边界的多个节点合并为一个 `ambiguous=True` 候选，确认动作返回 `candidate_ambiguous` 且点击 0 次。
+- 候选 ID 由“当前 XML 身份 + 边界”派生：控件身份或位置变化后旧 ID 即失效并返回 `candidate_stale`；同身份同边界的多个节点合并为一个 `ambiguous=True` 候选，确认动作返回 `candidate_ambiguous` 且点击 0 次。若同一弹窗还另有位置不同的确认节点，原始节点总数为 2 以上，选中任一候选项（包括折叠后的非歧义候选）都必须拒绝，不能以“过滤歧义后只剩一个”通过。
 - 候选 label 只在可点击节点子树恰好一个可见文本时生成；容器同时含标题和按钮文本时保持无标签，按 `candidate_unsupported` 拒绝，避免猜测按钮位置。
 - 弹窗容器按资源 ID 或类名包含 `dialog` 识别；若真实防骗弹窗未暴露该特征，会保持非弹窗页面并拒绝确认。弹窗文案、按钮是否可点击、页面识别资源与截图解码尚未在真实手机版本校准，当前只以合成 XML/设备用例验证。
 - 点击后页面若无法重读，只能报告 unknown 和可能副作用，不自动重放；是否已被用户手动关闭也需现场证据判断。
 
 **验证方式**：
-- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一并符合 `UiCandidateId`、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、同身份同边界重叠候选点击 0 次、聊天 Activity 上方防骗弹窗识别且只点击弹窗内按钮（底层同名按钮返回 stale 且 0 次点击）、非合同候选 ID 在写 trace 前拒绝，以及点击后读取失败的 unknown 与设备操作关联。
+- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一并符合 `UiCandidateId`、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、同身份同边界重叠候选点击 0 次、同一弹窗内“折叠歧义组 + 另一个独立确认节点”的混合情况点击 0 次、聊天 Activity 上方防骗弹窗识别且只点击弹窗内按钮（底层同名按钮返回 stale 且 0 次点击）、非合同候选 ID 在写 trace 前拒绝，以及点击后读取失败的 unknown 与设备操作关联。
 - 实机（待执行，需用户确认且手机空闲）：先只读截取真实弹窗 XML/截图，核对候选与标签；再验证唯一“知道了”目标的单次点击、弹窗消失/页面重读、旧候选失效和读取失败时现场保留。实机未通过前不宣称该动作或恢复设计通过。
 
 **facade 签名**：

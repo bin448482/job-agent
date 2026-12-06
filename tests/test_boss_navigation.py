@@ -969,6 +969,36 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(raised.exception.reason, "candidate_ambiguous")
         self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
 
+        mixed = (
+            '<hierarchy><node resource-id="com.hpbr.bosszhipin:id/dialog_root">'
+            '<node text="温馨提示"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/ack" text="知道了" '
+            'clickable="true" bounds="[1,1][11,11]"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/ack" text="知道了" '
+            'clickable="true" bounds="[1,1][11,11]"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/ack" text="知道了" '
+            'clickable="true" bounds="[21,21][31,31]"/>'
+            '</node></hierarchy>'
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir, [("com.hpbr.bosszhipin", ".MainActivity", mixed)]
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            ambiguous = [item for item in evidence.candidates if item.ambiguous]
+            separate = [item for item in evidence.candidates if not item.ambiguous]
+            self.assertEqual(len(ambiguous), 1)
+            self.assertEqual(len(separate), 1)
+            self.assertEqual(separate[0].label, "知道了")
+            with self.assertRaises(BossActionError) as raised:
+                actions.acknowledge_dialog(
+                    separate[0].candidate_id, timeout_s=2.0
+                )
+
+        self.assertEqual(raised.exception.reason, "candidate_ambiguous")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
     def test_acknowledge_dialog_uses_fraud_dialog_button_not_underlying_chat_button(self) -> None:
         """聊天 Activity 上的防骗弹窗被识别，且只点击弹窗内同名确认按钮。"""
 
