@@ -1065,8 +1065,8 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(raised.exception.reason, "candidate_stale")
         self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
 
-    def test_acknowledge_dialog_allows_unknown_label_only_with_single_dialog_control(self) -> None:
-        """未知标签仅在弹窗内唯一控件且显式允许时点击一次，多控件仍拒绝。"""
+    def test_acknowledge_dialog_requires_bound_dismiss_semantics(self) -> None:
+        """未知确定文案即便唯一也不点击；关闭语义可执行，语义变化在点击前拒绝。"""
 
         with tempfile.TemporaryDirectory() as log_dir:
             trace, device = _trace_device(
@@ -1075,7 +1075,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
                     (
                         "com.hpbr.bosszhipin",
                         ".chat.single.activity.ChatRoomActivity",
-                        _dialog_xml(acknowledge_label="确定", extra_button=False),
+                        _dialog_xml(acknowledge_label="关闭", extra_button=False),
                     ),
                     (
                         "com.hpbr.bosszhipin",
@@ -1086,11 +1086,10 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
             )
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
-            self.assertEqual(len(evidence.candidates), 1)
             candidate = evidence.candidates[0]
-            self.assertEqual(candidate.label, "确定")
+            self.assertEqual(candidate.label, "关闭")
             result = actions.acknowledge_dialog(
-                candidate.candidate_id, timeout_s=5.0, allow_unique_dialog_control=True,
+                candidate.candidate_id, timeout_s=5.0, expected_label="关闭",
             )
             taps = [call for call in device.calls if call[0] == "tap"]
 
@@ -1100,20 +1099,35 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as log_dir:
             trace, device = _trace_device(
                 log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml(acknowledge_label="确定"))],
+                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml(acknowledge_label="确定", extra_button=False))],
             )
             actions = BossActions(device)
-            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
-            candidate = next(item for item in evidence.candidates if item.label == "确定")
+            candidate = actions.capture_recovery_evidence(timeout_s=2.0).candidates[0]
             with self.assertRaises(BossActionError) as unsupported:
-                actions.acknowledge_dialog(candidate.candidate_id, timeout_s=2.0)
-            with self.assertRaises(BossActionError) as ambiguous:
                 actions.acknowledge_dialog(
-                    candidate.candidate_id, timeout_s=2.0, allow_unique_dialog_control=True,
+                    candidate.candidate_id, timeout_s=2.0, expected_label="确定",
                 )
 
         self.assertEqual(unsupported.exception.reason, "candidate_unsupported")
-        self.assertEqual(ambiguous.exception.reason, "candidate_ambiguous")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml(acknowledge_label="关闭", extra_button=False)),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml(acknowledge_label="确认删除", extra_button=False)),
+                ],
+            )
+            actions = BossActions(device)
+            candidate = actions.capture_recovery_evidence(timeout_s=2.0).candidates[0]
+            device.index = 1
+            with self.assertRaises(BossActionError) as changed:
+                actions.acknowledge_dialog(
+                    candidate.candidate_id, timeout_s=2.0, expected_label="关闭",
+                )
+
+        self.assertEqual(changed.exception.reason, "candidate_semantics_changed")
         self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
 
     def test_acknowledge_dialog_rejects_non_contract_candidate_id_before_trace(self) -> None:

@@ -388,9 +388,9 @@ class BossActions:
         candidate_id: str,
         *,
         timeout_s: float,
-        allow_unique_dialog_control: bool = False,
+        expected_label: str | None = None,
     ) -> DialogAcknowledgmentResult:
-        """按新鲜弹窗内唯一候选确认一次；未知标签仅允许在弹窗唯一控件时执行。"""
+        """按新鲜弹窗内唯一关闭/知悉目标点击一次，并复核选中语义。"""
 
         if not recovery.is_valid_candidate_id(candidate_id):
             raise ValueError("candidate_id must match the UiCandidateId contract")
@@ -402,10 +402,7 @@ class BossActions:
                 candidate_id,
                 deadline=deadline,
                 operation_id=operation_id,
-                allow_unique_dialog_control=allow_unique_dialog_control,
+                expected_label=expected_label,
             ),
-            parameters={
-                "candidate_id": candidate_id,
-                "unique_dialog_control": allow_unique_dialog_control,
-            },
+            parameters={"candidate_id": candidate_id},
         )

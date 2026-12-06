@@ -355,18 +355,18 @@ B2识别BOSS EditText中完整已校准占位提示为空输入，显式hint也�
 
 **功能**：
 - `capture_recovery_evidence(*, timeout_s)`：在一次业务动作内读取当前前台与页面、原始 UI XML、PNG 截图，并仅从该 XML 提取可见、启用、`clickable=true` 且边界有效的候选。
-- `acknowledge_dialog(candidate_id, *, timeout_s, allow_unique_dialog_control=False)`：只接受一个候选 ID，重新读取当前 UI，要求页面为 `PageKind.DIALOG`，仅在弹窗子树内重算候选，排除聊天 Activity 底层同名按钮。默认模式只对唯一“知道了/我知道了”目标点击一次；`allow_unique_dialog_control=True` 仅在弹窗内恰有一个非歧义、带单一可见标签的可点击控件时允许未知标签，并重读页面。
+- `acknowledge_dialog(candidate_id, *, timeout_s, expected_label=None)`：只接受一个候选 ID，重新读取当前 UI，要求页面为 `PageKind.DIALOG`，仅在弹窗子树内重算候选，排除聊天 Activity 底层同名按钮。程序只对“知道了/我知道了/关闭/关闭弹窗”绑定关闭或知悉语义，并要求弹窗内此类目标唯一；`expected_label` 非空时还要求最新 XML 中同 ID 候选标签完全一致，语义变化返回 `candidate_semantics_changed`。点击后重读页面。
 
 **允许**：
 - 候选只来自当前 XML 的 `text`/`content-desc`/`content_description`、`resource-id`、`class`、`clickable`、`enabled`、`visible-to-user` 和 `bounds`；截图与 XML 在同一动作内配对返回。
-- 弹窗确认默认仅限可见标签恰为“知道了”或“我知道了”、且在弹窗子树内所有可能确认目标按新鲜原始节点计数总数为 1 的单个目标；候选按“XML 身份 + bounds”分组，同组多个可点击节点合并为一个 `ambiguous=True` 候选，但唯一性判断不得先过滤这些歧义组。模型明确归类为 `blocking_dialog` 且请求只提供单选恢复时，可在 `allow_unique_dialog_control=True` 下选择未知标签，但弹窗子树内必须只有一个可点击控件且带单一可见标签。
+- 弹窗确认仅限程序绑定为关闭/知悉语义的可见标签（“知道了/我知道了/关闭/关闭弹窗”），且在弹窗子树内所有此类目标按新鲜原始节点计数总数为 1；候选按“XML 身份 + bounds”分组，同组多个可点击节点合并为一个 `ambiguous=True` 候选，但唯一性判断不得先过滤这些歧义组。模型只能选择 `role=dialog_dismiss` 的候选；删除、提交、通用“确定”等未绑定语义即使唯一也不点击。
 - 唯一性按新鲜弹窗原始节点直接计算：同一 `dialog_root` 下两个确认节点即使同资源同边界被折叠为一个歧义候选，也必须与其它位置的确认节点一起计入；混合情况下即使选中非歧义候选也返回 `candidate_ambiguous` 且点击 0 次。
 - 候选 ID 与已合并 `UiCandidateId` 合同对齐（1–32 字符、`^[a-z][a-z0-9_]*$`）；不符合该合同的外部文本在写 trace 前直接拒绝，不进入日志参数。
 - 点击前重读并重新计算候选，不复用旧边界；点击后重读页面，结果未知时保留 `effect_may_have_occurred=True`。
 
 **禁止**：
 - 不接受调用方直接给坐标、文本、按键或 shell 命令；不提供任意点击、输入、发送、删除或宽泛导航恢复。
-- 不在非 `PageKind.DIALOG` 页面点击；不对标签含糊、多目标、陈旧、`ambiguous=True` 或无法从当前 XML 重现的候选点击。未知标签只在弹窗内唯一受限控件模式下允许，额外控件、容器多文本或角色不适合时仍拒绝。
+- 不在非 `PageKind.DIALOG` 页面点击；不对标签含糊、多目标、陈旧、`ambiguous=True`、语义未绑定或无法从当前 XML 重现的候选点击。删除、提交、通用“确定”等文案即使唯一也拒绝。
 - 不点击聊天 Activity 底层与弹窗确认按钮同名的控件；确认目标必须位于最外层弹窗子树内。
 - 不缓存或复用旧 XML/截图/候选作为下一次动作依据，不把 XML 或图片字节写入 trace。
 - 不因弹窗确认成功就宣称未读工作流完成、HR 已回复或消息已读。
@@ -378,7 +378,7 @@ B2识别BOSS EditText中完整已校准占位提示为空输入，显式hint也�
 - 点击后页面若无法重读，只能报告 unknown 和可能副作用，不自动重放；是否已被用户手动关闭也需现场证据判断。
 
 **验证方式**：
-- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一并符合 `UiCandidateId`、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、同身份同边界重叠候选点击 0 次、同一弹窗内“折叠歧义组 + 另一个独立确认节点”的混合情况点击 0 次、聊天 Activity 上方防骗弹窗识别且只点击弹窗内按钮（底层同名按钮返回 stale 且 0 次点击）、未知标签唯一控件在显式允许时点击一次而多控件仍拒绝、非合同候选 ID 在写 trace 前拒绝，以及点击后读取失败的 unknown 与设备操作关联。
+- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一并符合 `UiCandidateId`、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、同身份同边界重叠候选点击 0 次、同一弹窗内“折叠歧义组 + 另一个独立确认节点”的混合情况点击 0 次、聊天 Activity 上方防骗弹窗识别且只点击弹窗内按钮（底层同名按钮返回 stale 且 0 次点击）、关闭语义单次点击、通用确定与同 ID/bounds 语义变化零点、非合同候选 ID 在写 trace 前拒绝，以及点击后读取失败的 unknown 与设备操作关联。
 - 实机（待执行，需用户确认且手机空闲）：先只读截取真实弹窗 XML/截图，核对候选与标签；再验证唯一“知道了”目标或真实唯一提醒控件的单次点击、弹窗消失/页面重读、旧候选失效和读取失败时现场保留。实机未通过前不宣称该动作或恢复设计通过。
 
 **facade 签名**：
@@ -388,9 +388,9 @@ def capture_recovery_evidence(self, *, timeout_s: float) -> RecoveryEvidence:
 
 def acknowledge_dialog(
     self, candidate_id: str, *, timeout_s: float,
-    allow_unique_dialog_control: bool = False,
+    expected_label: str | None = None,
 ) -> DialogAcknowledgmentResult:
-    """按新鲜弹窗内唯一候选确认一次；未知标签仅允许在弹窗唯一控件时执行。"""
+    """按新鲜弹窗内唯一关闭/知悉目标点击一次，并复核选中语义。"""
 ```
 
 **数据返回结构**：

@@ -16,6 +16,8 @@ from actions.boss import (
     PageKind,
     PageState,
     RecoveryEvidence,
+    dialog_candidates,
+    is_dismiss_label,
 )
 from actions.boss.messages import ConversationRef
 from config.settings import Settings
@@ -33,8 +35,7 @@ from workflows.context import RunContext
 from .checkpoint import CheckpointStore, target_payload
 
 _PROMPT_DIRECTORY = Path(__file__).resolve().parents[2] / "llm" / "prompts"
-_ACKNOWLEDGMENT_LABELS = ("知道了", "我知道了")
-_UNSAFE_CANDIDATE_ROLES = frozenset({"text_input", "list_item", "back", "retry"})
+_KNOWN_ACKNOWLEDGMENT_LABELS = ("知道了", "我知道了")
 _MAX_EXTRA_ATTEMPTS = 2
 
 
@@ -60,7 +61,7 @@ def _candidate_role(candidate: ClickableCandidate) -> str:
 
     label = candidate.label or ""
     resource = (candidate.resource_id or "").casefold()
-    if label in _ACKNOWLEDGMENT_LABELS:
+    if is_dismiss_label(candidate.label):
         return "dialog_dismiss"
     if "dialog" in resource:
         return "dialog"
@@ -76,10 +77,14 @@ def _candidate_role(candidate: ClickableCandidate) -> str:
 
 
 def _request_candidates(evidence: RecoveryEvidence) -> list[UiRecoveryCandidate]:
-    """把当前 XML 候选绑定为有界、可复现 ID 的 LLM 请求项。"""
+    """把弹窗内候选绑定为有界、可复现 ID 的 LLM 请求项。"""
 
     candidates: list[UiRecoveryCandidate] = []
-    for candidate in evidence.candidates[:24]:
+    dialog_items = sorted(
+        dialog_candidates(evidence.ui_xml),
+        key=lambda item: 0 if is_dismiss_label(item.label) else 1,
+    )
+    for candidate in dialog_items[:24]:
         if candidate.ambiguous:
             continue
         candidates.append(UiRecoveryCandidate(
@@ -90,12 +95,18 @@ def _request_candidates(evidence: RecoveryEvidence) -> list[UiRecoveryCandidate]
     return candidates
 
 
-def _acknowledgment_candidates(evidence: RecoveryEvidence) -> list[ClickableCandidate]:
-    """返回当前采集中可确认的“知道了”候选，包含重叠歧义项。"""
+def _dialog_scope_candidates(evidence: RecoveryEvidence) -> tuple[ClickableCandidate, ...]:
+    """只取弹窗内候选项，避免底层聊天同名控件影响恢复唯一性。"""
+
+    return dialog_candidates(evidence.ui_xml)
+
+
+def _dismiss_candidates(evidence: RecoveryEvidence) -> list[ClickableCandidate]:
+    """返回弹窗内程序绑定为关闭/知悉语义的候选。"""
 
     return [
-        candidate for candidate in evidence.candidates
-        if candidate.label in _ACKNOWLEDGMENT_LABELS
+        candidate for candidate in _dialog_scope_candidates(evidence)
+        if is_dismiss_label(candidate.label)
     ]
 
 
@@ -340,7 +351,7 @@ class UnreadRecovery:
                 self.events.append(event)
                 return self._pause("recovery_budget_exhausted", stage, evidence=evidence)
 
-            plan, source, rejection, unique_control = self._plan(evidence, expected_page)
+            plan, source, rejection = self._plan(evidence, expected_page)
             event["plan_source"] = source
             if plan is None:
                 event["classification"] = rejection or "recovery_plan_rejected"
@@ -348,7 +359,7 @@ class UnreadRecovery:
                 self.events.append(event)
                 return self._pause(rejection or "recovery_plan_rejected", stage, evidence=evidence)
             candidate = next(
-                (item for item in evidence.candidates
+                (item for item in _dialog_scope_candidates(evidence)
                  if item.candidate_id == plan.candidate_id),
                 None,
             )
@@ -360,7 +371,6 @@ class UnreadRecovery:
             event["classification"] = plan.anomaly
             event["candidate_id"] = candidate.candidate_id
             event["action"] = plan.recovery_intent
-            event["unique_dialog_control"] = unique_control
             self.checkpoint.update(
                 "recovery_action",
                 target=target_payload(target),
@@ -377,7 +387,7 @@ class UnreadRecovery:
                 result = self.actions.acknowledge_dialog(
                     candidate.candidate_id,
                     timeout_s=_timeout(self.ctx),
-                    allow_unique_dialog_control=unique_control,
+                    expected_label=candidate.label,
                 )
             except BossActionError as error:
                 event["action_error"] = error.reason
@@ -399,6 +409,20 @@ class UnreadRecovery:
                     )
                     return self._pause("recovery_action_unknown", stage, action_error=error)
                 self.recovery_inflight = False
+                if error.reason in {
+                    "candidate_semantics_changed", "candidate_unsupported",
+                    "candidate_ambiguous", "not_dialog_page",
+                }:
+                    event["final_status"] = "stopped_target_revalidation_failed"
+                    self.events.append(event)
+                    self.checkpoint.update(
+                        "recovery_after_action",
+                        page_kind=evidence.page.kind.value,
+                        recovery_attempts=self.attempts,
+                        recovery_actions_executed=self.action_count,
+                        recovery_inflight=False,
+                    )
+                    return self._pause(error.reason, stage, action_error=error)
                 event["final_status"] = "action_not_confirmed"
                 self.events.append(event)
                 self.checkpoint.update(
@@ -444,16 +468,17 @@ class UnreadRecovery:
 
     def _plan(
         self, evidence: RecoveryEvidence, expected_page: PageKind
-    ) -> tuple[UiRecoveryPlan | None, str | None, str | None, bool]:
-        """优先确定性处理唯一已知确认候选，其余交给受限模型归类或停止。"""
+    ) -> tuple[UiRecoveryPlan | None, str | None, str | None]:
+        """已知提醒的确认文案确定性处理，其余弹窗交给受限模型归类。"""
 
-        acknowledgments = _acknowledgment_candidates(evidence)
-        if len(acknowledgments) > 1:
-            return None, "deterministic", "recovery_candidate_ambiguous", False
-        if len(acknowledgments) == 1:
-            candidate = acknowledgments[0]
+        dismiss_candidates = _dismiss_candidates(evidence)
+        if len(dismiss_candidates) > 1:
+            return None, "deterministic", "recovery_candidate_ambiguous"
+        if (len(dismiss_candidates) == 1
+                and dismiss_candidates[0].label in _KNOWN_ACKNOWLEDGMENT_LABELS):
+            candidate = dismiss_candidates[0]
             if candidate.ambiguous:
-                return None, "deterministic", "recovery_candidate_ambiguous", False
+                return None, "deterministic", "recovery_candidate_ambiguous"
             return (
                 UiRecoveryPlan(
                     anomaly="blocking_dialog",
@@ -462,25 +487,24 @@ class UnreadRecovery:
                 ),
                 "deterministic",
                 None,
-                False,
             )
         return self._model_plan(evidence, expected_page)
 
     def _model_plan(
         self, evidence: RecoveryEvidence, expected_page: PageKind
-    ) -> tuple[UiRecoveryPlan | None, str | None, str | None, bool]:
-        """调用视觉/语义模型生成计划，并在程序侧绑定页面、候选和意图。"""
+    ) -> tuple[UiRecoveryPlan | None, str | None, str | None]:
+        """调用视觉/语义模型分类提醒页，并只接受程序绑定的关闭/知悉候选。"""
 
         candidates = _request_candidates(evidence)
         if not candidates:
-            return None, "model", "recovery_no_candidates", False
+            return None, "model", "recovery_no_candidates"
         prompt_path = (
             Path(self.prompt_dir) / "ui_recovery" / "system.md"
             if self.prompt_dir else _PROMPT_DIRECTORY / "ui_recovery" / "system.md"
         )
         prompt = validate_prompt_file(prompt_path)
         if not prompt.valid:
-            return None, "model", prompt.error_code or "recovery_prompt_invalid", False
+            return None, "model", prompt.error_code or "recovery_prompt_invalid"
         request = UiRecoveryRequest(
             contract_version="ui_recovery.v1",
             prompt_version=prompt.version,
@@ -499,31 +523,27 @@ class UnreadRecovery:
             image_png=evidence.screenshot,
         )
         if call.error_code:
-            return None, "model", "recovery_model_failed", False
+            return None, "model", "recovery_model_failed"
         try:
             plan = UiRecoveryPlan.model_validate(call.value)
             validate_ui_recovery_plan(plan, request)
         except (ValidationError, ValueError, TypeError):
-            return None, "model", "recovery_plan_rejected", False
+            return None, "model", "recovery_plan_rejected"
         if plan.recovery_intent == "stop":
-            return None, "model", "recovery_plan_no_action", False
+            return None, "model", "recovery_plan_no_action"
         if plan.anomaly != "blocking_dialog":
-            return None, "model", "recovery_anomaly_intent_mismatch", False
+            return None, "model", "recovery_anomaly_intent_mismatch"
         candidate = next(
-            (item for item in evidence.candidates if item.candidate_id == plan.candidate_id),
+            (item for item in _dialog_scope_candidates(evidence)
+             if item.candidate_id == plan.candidate_id),
             None,
         )
         if candidate is None or candidate.ambiguous:
-            return None, "model", "recovery_candidate_ambiguous", False
-        role = _candidate_role(candidate)
-        if role in _UNSAFE_CANDIDATE_ROLES:
-            return None, "model", "recovery_candidate_role_unsupported", False
-        if candidate.label in _ACKNOWLEDGMENT_LABELS:
-            return plan, "model", None, False
-        if not candidate.label or not candidate.label.strip():
-            return None, "model", "recovery_candidate_unsupported", False
-        # 未知标签只有在弹窗内唯一可点击控件时由动作层复核并执行。
-        return plan, "model", None, True
+            return None, "model", "recovery_candidate_ambiguous"
+        if not is_dismiss_label(candidate.label):
+            # “确定/确认删除”等未绑定关闭或知悉语义的控件即使唯一也不能点击。
+            return None, "model", "recovery_semantics_unsupported"
+        return plan, "model", None
 
     def _pause(
         self,

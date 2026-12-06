@@ -26,6 +26,7 @@ from .types import (
     PageState,
     RecoveryEvidence,
 )
+from .recovery import DISMISS_LABELS, dialog_candidates, is_dismiss_label
 
 __all__ = [
     "BossActionError",
@@ -39,6 +40,7 @@ __all__ = [
     "ConversationSummary",
     "ConversationView",
     "DialogAcknowledgmentResult",
+    "DISMISS_LABELS",
     "JobsSource",
     "JobDetail",
     "JobRef",
@@ -52,4 +54,6 @@ __all__ = [
     "PageKind",
     "PageState",
     "RecoveryEvidence",
+    "dialog_candidates",
+    "is_dismiss_label",
 ]

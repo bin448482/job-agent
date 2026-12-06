@@ -6,7 +6,7 @@
 
 ## 当前结构
 
-- `__init__.py`：导出 B0/B1/B2/B3 facade 类型、恢复证据类型、职位/会话数据、共享列表页和结构化错误。
+- `__init__.py`：导出 B0/B1/B2/B3 facade 类型、恢复证据类型、弹窗内候选/关闭语义函数、职位/会话数据、共享列表页和结构化错误。
 - `types.py`：定义页面状态、动作错误、来源/目标枚举、恢复证据/候选/确认结果及B1/B3共享的泛型 `ListPage[T]`；列表页记录筛选生效状态与来源。
 - `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作、会话筛选恢复及恢复取证/弹窗确认。
 - `navigation.py`：保守页面识别、按当前 XML 定位列表入口、探测/打开新职位通知、共享截止时间与 trace 父子关联。
@@ -53,7 +53,7 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 
 `ConversationSummary.unread` 保持 `True/False/None` 三态，`unread_evidence` 标明行属性、可见角标计数/标记、矛盾或无可见标记；缺少可见信号（包括隐藏角标）或信号相互矛盾时为 `None`，不以空角标判已读。`kind_evidence` 与 `row_evidence` 为分类和行定位提供可追溯依据，未读状态不推导 HR 业务意图。`scroll_conversations` 复用 `ListPage` 的 `viewport_id/changed/overlap_refs/overlap_complete/top_reached/bottom_reached/status_evidence`；进展签名忽略纯坐标位移，边界只认当前 XML 的明确行外标记。局部列表或无进展不会被报告为全量完成。
 
-恢复取证合同（2026-12-07 离线实现，未实机验证）：`capture_recovery_evidence(*, timeout_s)` 在一次动作内返回 `RecoveryEvidence(page, ui_xml, screenshot, candidates)`；`page` 是新鲜识别的 `PageState`，`screenshot` 是 PNG 字节，`candidates` 仅由当前 XML 中可见、启用、`clickable=true` 且边界有效的节点生成，候选 ID 由当前 XML 身份（资源 ID，缺失时类名）与边界确定性派生，因此同一节点重读可复现、同一次采集中唯一。XML 与图片字节只随结果返回，不写入 trace，也不缓存复用旧证据。候选按“XML 身份 + bounds”分组；同组出现多个可点击节点时只返回一个 `ambiguous=True` 候选且不猜标签，确认动作对该候选点击 0 次并返回 `candidate_ambiguous`。`acknowledge_dialog(candidate_id, *, timeout_s, allow_unique_dialog_control=False)` 只接受符合已合并 `UiCandidateId` 合同（1–32 字符、`^[a-z][a-z0-9_]*$`）的单个 ID，并在写 trace 前拒绝其它外部文本：先重读当前 UI，要求 `PageKind.DIALOG`，只在最外层弹窗子树内重算候选，排除聊天 Activity 底层同名按钮，要求该 ID 恰好命中一个非歧义候选。默认模式要求可见标签恰为“知道了”或“我知道了”，且弹窗内所有可能的确认目标按新鲜原始节点计数总数恰为 1（不得先过滤 `ambiguous` 候选再判断唯一性）。`allow_unique_dialog_control=True` 仅供上层在模型把页面归类为阻塞弹窗时使用，要求弹窗内恰有一个带单一可见标签的可点击控件；未知标签只有这时才允许。陈旧、歧义、多控件、非确认标签或非弹窗都在点击前失败，不猜测坐标、不重放。满足后只点击一次并重读页面；点击后页面无法重读时返回 `effect_may_have_occurred=True` 的 unknown，保留现场不重试。
+恢复取证合同（2026-12-07 离线实现，未实机验证）：`capture_recovery_evidence(*, timeout_s)` 在一次动作内返回 `RecoveryEvidence(page, ui_xml, screenshot, candidates)`；`page` 是新鲜识别的 `PageState`，`screenshot` 是 PNG 字节，`candidates` 仅由当前 XML 中可见、启用、`clickable=true` 且边界有效的节点生成，候选 ID 由当前 XML 身份（资源 ID，缺失时类名）与边界确定性派生，因此同一节点重读可复现、同一次采集中唯一。XML 与图片字节只随结果返回，不写入 trace，也不缓存复用旧证据。`dialog_candidates(ui_xml)` 只返回最外层弹窗子树内的候选，供上层避免聊天 Activity 底层同名控件影响唯一性。候选按“XML 身份 + bounds”分组；同组出现多个可点击节点时只返回一个 `ambiguous=True` 候选且不猜标签，确认动作对该候选点击 0 次并返回 `candidate_ambiguous`。`acknowledge_dialog(candidate_id, *, timeout_s, expected_label=None)` 只接受符合已合并 `UiCandidateId` 合同（1–32 字符、`^[a-z][a-z0-9_]*$`）的单个 ID，并在写 trace 前拒绝其它外部文本：先重读当前 UI，要求 `PageKind.DIALOG`，只在最外层弹窗子树内重算候选，排除聊天 Activity 底层同名按钮，要求该 ID 恰好命中一个非歧义候选。程序只把“知道了/我知道了/关闭/关闭弹窗”绑定为关闭或知悉语义；`expected_label` 非空时还要求最新 XML 中同 ID 候选的标签完全一致，否则返回 `candidate_semantics_changed`。弹窗内所有程序绑定的关闭/知悉目标按新鲜原始节点计数总数必须恰为 1（不得先过滤 `ambiguous` 候选再判断唯一性）；“确定/确认删除/提交”等未绑定语义即使唯一也返回 `candidate_unsupported`。陈旧、歧义、多目标、语义变化或非弹窗都在点击前失败，不猜测坐标、不重放。满足后只点击一次并重读页面；点击后页面无法重读时返回 `effect_may_have_occurred=True` 的 unknown，保留现场不重试。
 
 `start_conversation` 先核对职位详情，再进入新沟通或已有会话；若平台提示已沟通过，必须定位唯一明确确认项，然后核验聊天联系人、公司和职位。按钮定位按每个目标文本选最小明确可点击控件；“温馨提示/是否就新职位继续沟通/沟通新职位”确认记为 `new_job_contact`，单纯打开“继续沟通”聊天仍为 `existing_conversation`。`send_text` 保留已有草稿、核对目标和完整输入文本、在输入后记录消息序列基线、单击一次发送，并检查发送失败/发送中标记；核验输入已消耗、无失败/发送中状态，且基线尾部之后恰好新增一条我方同文消息；稳定消息 ID 是辅助证据，无 ID/新时间时可用完整有序基线、同文出现次数及最新尾部或其他消息锚点综合核验。纯同文序列缺少尾部证据时仍为 unknown。历史同文、序列位置不明、发送状态失败或仍在发送均不算本轮成功。发送操作在总截止时间内预留 5 秒恢复输入法；无剩余恢复预算时不派发恢复命令，并独立报告发送与恢复状态。结果未知不自动重发。
 

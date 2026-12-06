@@ -24,8 +24,8 @@ if TYPE_CHECKING:
     from .actions import BossActions
 
 
-# 仅接受明确表示“已读确认”的两个可见按钮文案，其它文本一律不支持。
-_ACKNOWLEDGMENT_LABELS = ("知道了", "我知道了")
+# 程序绑定的关闭/知悉语义允许列表；未列出的“确定/确认删除”等一律不点击。
+DISMISS_LABELS = ("知道了", "我知道了", "关闭", "关闭弹窗")
 # 与 llm.schemas.UiCandidateId 对齐：外部只能传入受长度和字符集限制的候选 ID，
 # 防止任意文本进入公开 trace 参数。
 _CANDIDATE_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -35,6 +35,12 @@ def is_valid_candidate_id(value: object) -> bool:
     """校验候选 ID 是否满足已合并 UiCandidateId 的长度和字符集合同。"""
 
     return isinstance(value, str) and _CANDIDATE_ID.fullmatch(value) is not None
+
+
+def is_dismiss_label(value: object) -> bool:
+    """只把程序已绑定为关闭/知悉的可见文案认作可执行恢复语义。"""
+
+    return isinstance(value, str) and value.strip() in DISMISS_LABELS
 
 
 def _candidate_label(node: ET.Element) -> str | None:
@@ -140,17 +146,24 @@ def _candidates(roots: Iterable[ET.Element]) -> tuple[ClickableCandidate, ...]:
     return tuple(candidates)
 
 
-def _acknowledgment_targets(roots: Iterable[ET.Element]) -> tuple[ET.Element, ...]:
-    """按新鲜弹窗原始节点列出所有可能的确认目标，不先合并歧义组。"""
+def _dismiss_targets(roots: Iterable[ET.Element]) -> tuple[ET.Element, ...]:
+    """按新鲜弹窗原始节点列出所有程序绑定为关闭/知悉的目标。"""
 
     targets: list[ET.Element] = []
     for root in roots:
         for node in root.iter():
             if _candidate_bounds(node) is None:
                 continue
-            if _candidate_label(node) in _ACKNOWLEDGMENT_LABELS:
+            if is_dismiss_label(_candidate_label(node)):
                 targets.append(node)
     return tuple(targets)
+
+
+def dialog_candidates(ui_xml: str) -> tuple[ClickableCandidate, ...]:
+    """只返回最外层弹窗子树内的候选，供上层避免底层同名控件干扰。"""
+
+    roots = _dialog_roots(ET.fromstring(ui_xml))
+    return _candidates(roots) if roots else ()
 
 
 def capture_evidence(
@@ -194,9 +207,9 @@ def acknowledge_dialog(
     *,
     deadline: float,
     operation_id: str,
-    allow_unique_dialog_control: bool = False,
+    expected_label: str | None = None,
 ) -> DialogAcknowledgmentResult:
-    """按弹窗内唯一候选点击一次并重读页面；未知标签仅在唯一控件模式下允许。"""
+    """按新鲜弹窗内唯一关闭/知悉目标点击一次，并在点击前复核语义。"""
 
     if not is_valid_candidate_id(candidate_id):
         raise ValueError("candidate_id must match the UiCandidateId contract")
@@ -230,28 +243,21 @@ def acknowledge_dialog(
         raise navigation._action_error(
             actions, "candidate_ambiguous", operation_id, page
         )
-    if allow_unique_dialog_control:
-        # 模型只能把未知标签候选当作恢复动作，前提是弹窗内只有一个明确可点击控件，
-        # 且该控件恰好对应模型选择的 ID；任何额外控件或容器歧义都不猜。
-        if not target.label or not target.label.strip():
-            raise navigation._action_error(
-                actions, "candidate_unsupported", operation_id, page
-            )
-        if len(candidates) != 1:
-            raise navigation._action_error(
-                actions, "candidate_ambiguous", operation_id, page
-            )
-    else:
-        if target.label not in _ACKNOWLEDGMENT_LABELS:
-            raise navigation._action_error(
-                actions, "candidate_unsupported", operation_id, page
-            )
-        # 唯一性按新鲜弹窗原始节点判断：同组重叠的确认节点也必须计入，
-        # 不能先过滤 ambiguous 候选项，否则会漏掉其它可能被点击的确认目标。
-        if len(_acknowledgment_targets(dialog_roots)) != 1:
-            raise navigation._action_error(
-                actions, "candidate_ambiguous", operation_id, page
-            )
+    if expected_label is not None and target.label != expected_label:
+        # 同 ID/bounds 的控件含义已变化：计划绑定失效，不点击。
+        raise navigation._action_error(
+            actions, "candidate_semantics_changed", operation_id, page
+        )
+    if not is_dismiss_label(target.label):
+        raise navigation._action_error(
+            actions, "candidate_unsupported", operation_id, page
+        )
+    # 唯一性按新鲜弹窗原始节点判断：同组重叠的关闭目标也必须计入，
+    # 不能先过滤 ambiguous 候选项，否则会漏掉其它可能被点击的目标。
+    if len(_dismiss_targets(dialog_roots)) != 1:
+        raise navigation._action_error(
+            actions, "candidate_ambiguous", operation_id, page
+        )
 
     messages._tap_node(actions, target.bounds, page, deadline, operation_id)
     try:
