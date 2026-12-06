@@ -22,6 +22,9 @@ DEFAULTS: dict[str, str] = {
     "LLM_MODEL": "",
     "LLM_API_KEY": "",
     "LLM_TIMEOUT_S": "60",
+    "LLM_GRADER_BASE_URL": "",
+    "LLM_GRADER_MODEL": "",
+    "LLM_GRADER_API_KEY": "",
     "BATCH_SIZE": "5",
     "DAILY_JOB_LIMIT": "10",
     "JOB_COOLDOWN_MINUTES": "30",
@@ -45,6 +48,9 @@ class Settings:
     batch_size: int = int(DEFAULTS["BATCH_SIZE"])
     daily_job_limit: int = int(DEFAULTS["DAILY_JOB_LIMIT"])
     job_cooldown_minutes: int = int(DEFAULTS["JOB_COOLDOWN_MINUTES"])
+    llm_grader_base_url: str = DEFAULTS["LLM_GRADER_BASE_URL"]
+    llm_grader_model: str = DEFAULTS["LLM_GRADER_MODEL"]
+    llm_grader_api_key: str = DEFAULTS["LLM_GRADER_API_KEY"]
 
     def to_adb_config(self):
         """构造设备层使用的 ADB 配置，避免各处重复传路径。"""
@@ -113,6 +119,9 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
         llm_model=values["LLM_MODEL"].strip(),
         llm_api_key=values["LLM_API_KEY"].strip(),
         llm_timeout_s=_positive_float(values, "LLM_TIMEOUT_S"),
+        llm_grader_base_url=values["LLM_GRADER_BASE_URL"].strip(),
+        llm_grader_model=values["LLM_GRADER_MODEL"].strip(),
+        llm_grader_api_key=values["LLM_GRADER_API_KEY"].strip(),
         batch_size=_positive_int(values, "BATCH_SIZE"),
         daily_job_limit=_positive_int(values, "DAILY_JOB_LIMIT"),
         job_cooldown_minutes=_positive_int(values, "JOB_COOLDOWN_MINUTES"),

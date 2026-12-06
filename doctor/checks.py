@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import importlib.util
 import os
 import re
@@ -13,6 +14,8 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
+
+from config.settings import Settings
 
 
 CheckStatus = str
@@ -42,11 +45,12 @@ class DoctorSettings:
     project_root: Path | None = None
     minimum_python: tuple[int, int] = (3, 13)
     required_env_keys: tuple[str, ...] = ()
-    adb_path: Path | None = None
+    adb_path: str | Path | None = None
     database_path: Path | None = None
     trace_directory: Path | None = None
     app_package: str | None = None
     ime_component: str | None = None
+    ime_package: str | None = None
     schema_validator: SchemaValidator | None = None
     database_initializer: Callable[[Path], object] | None = None
     import_modules: tuple[str, ...] = (
@@ -57,6 +61,11 @@ class DoctorSettings:
     env_template: str = ""
     environ: Mapping[str, str] | None = None
     runner: Runner | None = None
+    llm_settings: Settings = Settings()
+    settings_error: str | None = None
+    workflow_profile_path: Path | None = None
+    workflow_prompt_directory: Path | None = None
+    probe_llm: bool = False
 
 
 def _result(
@@ -222,6 +231,27 @@ def locate_adb(
 def _effective_runner(runner: Runner | None) -> Runner:
     """Return the injected command runner or the standard subprocess runner."""
     return runner or subprocess.run
+
+
+def _resolve_adb_executable(
+    adb_path: str | Path | None,
+    *,
+    project_root: Path,
+    environ: Mapping[str, str],
+) -> Path | None:
+    """Resolve a configured ADB command or path relative to the selected project."""
+    if adb_path is None:
+        return locate_adb(environ)
+    raw_candidate = str(adb_path)
+    candidate = Path(raw_candidate).expanduser()
+    if candidate.is_absolute():
+        return candidate
+    if candidate.parent != Path(".") or "/" in raw_candidate or "\\" in raw_candidate:
+        return (project_root / candidate).resolve()
+    located = shutil.which(str(candidate), path=environ.get("PATH"))
+    if located:
+        return Path(located).resolve()
+    return candidate
 
 
 def _execute(
@@ -466,24 +496,35 @@ def check_adb_ime(
     device_serial: str | None,
     adb_path: str | Path | None,
     *,
+    keyboard_package: str | None = None,
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> CheckResult:
-    """Read the selected device's default IME and compare it with configuration."""
-    if not expected_component:
-        return _result("adb.ime", "CONFIG_ERROR", "The expected input-method component is not configured.", "Set the expected IME component in project configuration.", "device")
+    """Verify an explicit IME component or a registered package without changing the default IME."""
+    if not expected_component and not keyboard_package:
+        return _result("adb.ime", "CONFIG_ERROR", "The expected input-method component or package is not configured.", "Set the expected IME component or ADB keyboard package in project configuration.", "device")
     if not device_serial:
         return _result("adb.ime", "SKIP", "IME check skipped because there is no unique ready device.", category="device")
     if adb_path is None:
         return _result("adb.ime", "SKIP", "IME check skipped because ADB is unavailable.", category="device")
-    completed, error = _execute((adb_path, "-s", device_serial, "shell", "settings", "get", "secure", "default_input_method"), runner=runner, environ=environ)
+    if expected_component:
+        completed, error = _execute((adb_path, "-s", device_serial, "shell", "settings", "get", "secure", "default_input_method"), runner=runner, environ=environ)
+    else:
+        completed, error = _execute((adb_path, "-s", device_serial, "shell", "ime", "list", "-a", "-s"), runner=runner, environ=environ)
     if error:
         return _result("adb.ime", "ERROR", f"Default IME query failed ({error}).", "Check ADB connectivity and the configured IME component.", "device")
     assert completed is not None
     actual = (completed.stdout or "").strip()
-    if completed.returncode == 0 and actual == expected_component:
-        return _result("adb.ime", "PASS", "The configured input method is the device's default IME.", category="device")
-    return _result("adb.ime", "ERROR", "The device default IME does not match the configured component.", "Select the expected IME manually on the device.", "device")
+    if expected_component:
+        if completed.returncode == 0 and actual == expected_component:
+            return _result("adb.ime", "PASS", "The configured input method is the device's default IME.", category="device")
+        return _result("adb.ime", "ERROR", "The device default IME does not match the configured component.", "Select the expected IME manually on the device.", "device")
+    candidates = tuple(line.strip() for line in actual.splitlines() if line.strip().startswith((keyboard_package or "") + "/"))
+    if completed.returncode == 0 and len(candidates) == 1:
+        return _result("adb.ime", "PASS", "The configured input-method package has exactly one registered component and can be selected temporarily.", category="device")
+    if completed.returncode == 0 and len(candidates) > 1:
+        return _result("adb.ime", "ERROR", "The configured input-method package has multiple registered components.", "Configure an explicit IME component for deterministic input.", "device")
+    return _result("adb.ime", "ERROR", "The configured input-method package is not registered on the device.", "Install the package or configure an explicit registered IME component.", "device")
 
 
 def check_database_file(database_path: str | Path | None, *, project_root: str | Path | None = None) -> CheckResult:
@@ -585,6 +626,132 @@ def check_imports(
     return _result("smoke.imports", "PASS", f"All {len(modules)} core modules imported successfully.", category="smoke")
 
 
+def check_node() -> CheckResult:
+    """Report whether the optional Node.js runtime for promptfoo is available."""
+    executable = shutil.which("node")
+    if not executable:
+        return _result("evals.node", "SKIP", "Node.js is unavailable; promptfoo evaluation is skipped.", "Install Node.js only when running the optional promptfoo evaluation.", "evals")
+    return _result("evals.node", "PASS", "Node.js is available for optional promptfoo evaluation.", category="evals")
+
+
+def check_promptfoo(project_root: str | Path | None = None) -> CheckResult:
+    """Report whether the optional promptfoo executable is installed without invoking it."""
+    executable = shutil.which("promptfoo")
+    if executable:
+        return _result("evals.promptfoo", "PASS", "promptfoo is available for optional evaluation.", category="evals")
+    root = _root_path(project_root)
+    command_names = ("promptfoo.cmd", "promptfoo.exe", "promptfoo") if os.name == "nt" else ("promptfoo",)
+    if not any((root / "evals" / "promptfoo" / "node_modules" / ".bin" / name).is_file() for name in command_names):
+        return _result("evals.promptfoo", "SKIP", "promptfoo is unavailable; optional evaluation is skipped.", "Install the pinned promptfoo package when running the optional evaluation.", "evals")
+    return _result("evals.promptfoo", "PASS", "promptfoo is available for optional evaluation.", category="evals")
+
+
+def check_llm_probe(settings: DoctorSettings) -> CheckResult:
+    """Optionally send one synthetic JSON probe to the configured model endpoint."""
+    if not settings.probe_llm:
+        return _result("workflow.llm_probe", "SKIP", "LLM connectivity probe is disabled; no request was sent.", "Pass --probe-llm to send one synthetic probe.", "workflow")
+    try:
+        from pydantic import BaseModel
+        from llm.client import request_json
+    except (ImportError, ModuleNotFoundError):
+        return _result("workflow.llm_probe", "CONFIG_ERROR", "LLM connectivity probe requires Pydantic and the shared LLM client.", "Install the project runtime requirements, then rerun with --probe-llm.", "workflow")
+
+    class _SyntheticProbe(BaseModel):
+        """Stable synthetic payload used only for connectivity verification."""
+
+        probe: str = "doctor synthetic probe"
+
+    result = request_json(
+        settings.llm_settings,
+        'Return exactly the JSON object {"probe":"doctor synthetic probe"}.',
+        _SyntheticProbe(),
+    )
+    if result.error_code:
+        return _result("workflow.llm_probe", "ERROR", f"LLM connectivity probe failed ({result.error_code}).", "Check the configured endpoint and credentials without exposing them.", "workflow")
+    if not isinstance(result.value, dict) or result.value.get("probe") != "doctor synthetic probe":
+        return _result("workflow.llm_probe", "ERROR", "LLM connectivity probe returned an unexpected synthetic response.", "Verify that the configured model returns the requested JSON object.", "workflow")
+    return _result("workflow.llm_probe", "PASS", "LLM connectivity probe succeeded with a synthetic payload.", category="workflow")
+
+
+def check_unread_workflow_preflight(settings: DoctorSettings) -> CheckResult:
+    """Run the shared read-only preflight for unread HR messages without breaking doctor startup."""
+    if settings.settings_error:
+        return _result(
+            "workflow.unread_messages",
+            "CONFIG_ERROR",
+            f"Project configuration could not be loaded ({settings.settings_error}); unread-messages preflight is blocked.",
+            "Correct the .env file and rerun doctor check --workflow unread-messages.",
+            "workflow",
+        )
+    try:
+        version = importlib.metadata.version("pydantic")
+    except importlib.metadata.PackageNotFoundError:
+        return _result(
+            "workflow.unread_messages",
+            "CONFIG_ERROR",
+            "Unread-messages preflight is blocked because Pydantic is unavailable.",
+            "Install the project runtime requirements, then rerun doctor check --workflow unread-messages.",
+            "workflow",
+        )
+    except (OSError, ValueError):
+        version = "0"
+    try:
+        major_version = int(version.split(".", 1)[0])
+    except ValueError:
+        major_version = 0
+    if major_version < 2:
+        return _result(
+            "workflow.unread_messages",
+            "CONFIG_ERROR",
+            "Unread-messages preflight is blocked because Pydantic v2 is required.",
+            "Install the project runtime requirements, then rerun doctor check --workflow unread-messages.",
+            "workflow",
+        )
+
+    root = _root_path(settings.project_root)
+    profile_path = settings.workflow_profile_path or root / "llm" / "profile" / "profile.local.json"
+    prompt_directory = settings.workflow_prompt_directory or root / "llm" / "prompts"
+    try:
+        from llm.preflight import check_llm_preflight
+
+        result = check_llm_preflight(
+            settings.llm_settings,
+            profile_path,
+            repo_root=root,
+            prompt_dir=prompt_directory,
+            env_path=root / ".env",
+        )
+    except ModuleNotFoundError as error:
+        if error.name == "pydantic":
+            return _result(
+                "workflow.unread_messages",
+                "CONFIG_ERROR",
+                "Unread-messages preflight is blocked because Pydantic is unavailable.",
+                "Install the project runtime requirements, then rerun doctor check --workflow unread-messages.",
+                "workflow",
+            )
+        return _result(
+            "workflow.unread_messages",
+            "ERROR",
+            "The shared unread-messages preflight could not be loaded.",
+            "Repair the project installation and rerun doctor check.",
+            "workflow",
+        )
+    if result.blocking_codes:
+        return _result(
+            "workflow.unread_messages",
+            "CONFIG_ERROR",
+            "Unread-messages preflight is blocked: " + ", ".join(result.blocking_codes) + ".",
+            "Follow the listed configuration and onboarding steps, then rerun doctor check --workflow unread-messages.",
+            "workflow",
+        )
+    if result.answerable_fact_count == 0:
+        summary = "Shared unread-messages preflight passed with no answerable profile facts; questions will be deferred to the holding message and a manual todo."
+    else:
+        summary = f"Shared unread-messages preflight passed with {result.answerable_fact_count} answerable profile facts."
+    return _result("workflow.unread_messages", "PASS", summary, category="workflow")
+
+
 def exit_code_for(results: Sequence[CheckResult]) -> int:
     """Apply doctor exit-code precedence to the collected result statuses."""
     statuses = {result.status for result in results}
@@ -606,11 +773,11 @@ def _shared_schema_validator() -> SchemaValidator | None:
 
 
 def run_checks(settings: DoctorSettings | None = None) -> tuple[CheckResult, ...]:
-    """Run all thirteen checks, collecting independent results despite failures."""
+    """Run environment checks and the default unread-messages preflight despite independent failures."""
     options = settings or DoctorSettings()
     root = _root_path(options.project_root)
     environment = os.environ if options.environ is None else options.environ
-    adb_path = options.adb_path or locate_adb(environment)
+    adb_path = _resolve_adb_executable(options.adb_path, project_root=root, environ=environment)
     schema_validator = options.schema_validator or _shared_schema_validator()
 
     python_result = check_python(options.minimum_python)
@@ -629,7 +796,7 @@ def run_checks(settings: DoctorSettings | None = None) -> tuple[CheckResult, ...
         environ=environment,
     )
     app_result = check_adb_app(options.app_package, serial, adb_path, runner=options.runner, environ=environment)
-    ime_result = check_adb_ime(options.ime_component, serial, adb_path, runner=options.runner, environ=environment)
+    ime_result = check_adb_ime(options.ime_component, serial, adb_path, keyboard_package=options.ime_package, runner=options.runner, environ=environment)
     database_result = check_database_file(options.database_path, project_root=root)
     schema_result = check_database_schema(options.database_path, schema_validator, project_root=root)
     writable_result = check_database_writable(options.database_path, project_root=root)
@@ -649,4 +816,8 @@ def run_checks(settings: DoctorSettings | None = None) -> tuple[CheckResult, ...
         writable_result,
         trace_result,
         imports_result,
+        check_node(),
+        check_promptfoo(root),
+        check_unread_workflow_preflight(options),
+        check_llm_probe(options),
     )

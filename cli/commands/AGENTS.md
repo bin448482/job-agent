@@ -6,11 +6,11 @@
 
 ## 文件索引
 
-- `doctor.py`：设备、数据库和工作流诊断命令。
+- `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令。
 - `query.py`：只读 SQLite 职位/会话查询命令。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs` 路由到专用处理器。
 - `new_jobs.py`：LLM 配置前置校验、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出。
-- `__init__.py`：导出 doctor、query 和通用 workflow 处理器。
+- `__init__.py`：按需导出 doctor、query 和通用 workflow 处理器，隔离各命令的运行时依赖。
 - `AGENTS.md`：本目录索引和 CLI 输出约束。
 - `CLAUDE.md`：仅包含 `@AGENTS.md`。
 
@@ -19,3 +19,5 @@
 `python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。`--manual`将人工确认授权传给批次入口，仅绕过冷却，日限和unknown暂停保持；默认仍遵守冷却。固定文案不请求LLM，保留配置校验；缺少有效配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。
 
 本目录不运行真实设备/API 验证；批次完整离线检查位于忽略的本机临时目录。
+
+`doctor check` 使用 `llm.preflight.check_llm_preflight()` 的共享合同；需要接入未读工作流预检的编排入口也应直接复用该函数，传入同一项目的已解析 `Settings`、profile 路径、仓库根、prompt 目录和 `.env` 路径。缺少 Pydantic 时，doctor 仍能输出其他环境检查并报告该依赖阻断；这条预检不会应用于 `new-jobs`。

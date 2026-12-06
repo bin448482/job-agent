@@ -1,6 +1,14 @@
 # Doctor 检查与修复设计
 
-本文定义后续 T2 实现 `doctor check`、`doctor fix` 的 T1 范围、检查结果、修复顺序和跨平台行为。
+本文记录 `doctor check`、`doctor fix` 的检查结果、修复顺序和跨平台行为。下列初始基线为历史设计；2026-12-06 补充的未读 HR 共享预检与 onboarding 合同见“实施补充”。
+
+## 实施补充（2026-12-06）
+
+- `doctor check` 默认追加 `workflow.unread_messages`；`--workflow unread-messages` 在报告顶层标明目标。预检调用 `llm.preflight.check_llm_preflight()`，从当前项目根读取 `.env`、提示词与画像路径，并检查 Pydantic v2；检查结果只包含稳定阻断码和空/非空事实计数，不显示画像或凭据。
+- doctor 在调用共享预检前检查 Pydantic 发行版本；依赖缺失时仍输出其他 doctor 结果，并将未读预检标记为 `CONFIG_ERROR`。常规 `new-jobs` 不调用该预检。
+- `doctor fix --workflow unread-messages` 只从 `.env.example` 创建缺失 `.env`、从画像模板创建 `facts: []` 的缺失本地画像，并创建缺少的提示词/评估目录；已存在文件不覆盖。此分支不初始化数据库、不执行 ADB 修复或模型探针，重复运行幂等。
+- 默认 `adb.ime` 按 `ADB_KEYBOARD_PACKAGE` 验证设备注册的唯一组件，不要求该组件是当前默认输入法；显式 `ime_component` 仍沿用默认输入法精确比对。
+- Node.js 与 promptfoo 是评估工具，缺失仅报告 `SKIP`。LLM 探针默认关闭；仅 `doctor check --probe-llm` 发送一次合成请求，不读取画像或会话内容。
 
 ## 基线与假设
 
@@ -27,6 +35,10 @@
 | 11 | 数据库 `database.writable` | 检查数据库及其父目录的写权限能力。优先使用只读权限元数据检查；不得在 check 中插入探测记录或创建探测文件。 | 不可写为 `ERROR`；报告路径及系统错误，不改 ACL/权限。权限预检不保证后续写入必然成功。 |
 | 12 | Trace `trace.directory` | 检查配置的 trace 目录是否存在、为目录且当前用户具备写权限；check 不创建目录、不写探针文件。 | 不存在或不可写为 `ERROR`；目录缺失可由 fix 创建。 |
 | 13 | 冒烟 `smoke.imports` | 导入当前分支实际存在的核心模块（默认 doctor、CLI、device）；配置/数据库模块存在时由调用方追加；导入过程不得连接设备、初始化数据库或写文件。 | 导入异常为 `ERROR`，报告失败模块和异常类型，避免输出密钥或完整配置。 |
+| 14 | 工作流 `workflow.unread_messages` | 调用 `llm.preflight.check_llm_preflight()` 检查 LLM `.env` 配置、Pydantic v2、提示词、画像及 Git 隐私状态。画像没有可答事实不阻断，并在报告中说明该状态。 | 缺失配置、依赖、提示词或画像及隐私状态异常为 `CONFIG_ERROR`；不执行网络、设备或模型探针。 |
+| 15 | 评估依赖 `evals.node` | 检查 Node.js 是否可从 PATH 调用，供可选 promptfoo 评估使用。 | 未安装为 `SKIP`，不阻断 doctor 或工作流。 |
+| 16 | 评估依赖 `evals.promptfoo` | 检查 PATH 或 `evals/promptfoo/node_modules/.bin` 中是否存在 promptfoo 命令，不运行评估。 | 未安装为 `SKIP`，不阻断 doctor 或工作流。 |
+| 17 | 可选模型探针 `workflow.llm_probe` | 默认关闭；仅 `doctor check --probe-llm` 向配置模型发送一次固定合成 JSON 请求，不读取画像或聊天。 | 未显式开启为 `SKIP` 且不发送请求；显式请求失败为 `ERROR`。 |
 
 应用包名、预期 IME、必需配置键和 schema 判定目前没有定义。T2 应复用配置/数据库模块提供的值；若这些值尚不存在，应将其作为待确认的实现输入，不能用猜测值让检查呈现通过。
 
@@ -80,6 +92,9 @@ flowchart TD
 | `doctor check` | 按清单运行只读检查，输出人类可读的分组结果和末尾汇总。 |
 | `doctor fix` | 按修复顺序执行可修复步骤，再运行一次 check；输出每步是否变更及最终检查结果。 |
 | `doctor check --json` | 运行同一套只读检查，在 stdout 输出一个 JSON 文档，不夹杂进度文本；退出码与人类可读模式一致。 |
+| `doctor check --workflow unread-messages --json` | 显式标记未读 HR 工作流；调用同一共享预检。该预检也默认包含在普通 `doctor check`。 |
+| `doctor fix --workflow unread-messages --json` | 只创建未读工作流缺失模板与目录，然后复查；不覆盖本机资料，不执行常规数据库/ADB 修复。 |
+| `doctor check --probe-llm --json` | 显式发送一次合成 LLM 连通性请求；普通 `doctor check` 不发模型请求。 |
 
 JSON 顶层建议固定为 `schema_version`、`command`、`status`、`exit_code`、`project_root`、`platform`、`checks`。每条 check 包含稳定的 `id`、`category`、`status`、简短 `summary`、可选 `remediation`。路径可输出以便用户定位；不得输出 `.env` 值、设备序列号或完整环境变量。JSON 与文本输出必须来自同一结果对象，避免状态/退出码不一致。`doctor fix --json` 不在本次 T1 范围内。
 

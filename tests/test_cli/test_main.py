@@ -38,6 +38,17 @@ class TestArgumentParser(unittest.TestCase):
         args = self.parser.parse_args(["doctor", "workflow"])
         self.assertEqual(args.subcommand, "workflow")
 
+    def test_doctor_check_workflow_option(self):
+        """Unread-messages workflow selection is accepted for doctor check/fix."""
+        args = self.parser.parse_args(["doctor", "check", "--workflow", "unread-messages"])
+        self.assertEqual(args.subcommand, "check")
+        self.assertEqual(args.workflow, "unread-messages")
+
+    def test_doctor_check_probe_option(self):
+        """The explicit synthetic LLM probe is opt-in at the CLI boundary."""
+        args = self.parser.parse_args(["doctor", "check", "--probe-llm"])
+        self.assertTrue(args.probe_llm)
+
     def test_query_jobs_command(self):
         """测试 query jobs 子命令。"""
         args = self.parser.parse_args(["query", "jobs", "--limit", "20"])

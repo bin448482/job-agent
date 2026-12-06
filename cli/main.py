@@ -8,7 +8,32 @@ from collections.abc import Sequence
 
 from config import ConfigError, Settings, load_settings
 
-from .commands import doctor_command, query_command, run_doctor, workflow_command
+def doctor_command(args: argparse.Namespace) -> int:
+    """Load and execute the doctor diagnostic handler only when requested."""
+    from .commands.doctor import doctor_command as handler
+
+    return handler(args)
+
+
+def query_command(args: argparse.Namespace) -> int:
+    """Load and execute the database query handler only when requested."""
+    from .commands.query import query_command as handler
+
+    return handler(args)
+
+
+def workflow_command(args: argparse.Namespace) -> int:
+    """Load and execute a workflow handler only when a workflow is requested."""
+    from .commands.workflow import workflow_command as handler
+
+    return handler(args)
+
+
+def run_doctor(*args: object, **kwargs: object) -> int:
+    """Load and execute the environment doctor without importing workflow handlers."""
+    from .commands.doctor import run_doctor as handler
+
+    return handler(*args, **kwargs)
 
 
 def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
@@ -38,6 +63,12 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         help="输出格式（默认：text）",
     )
     doctor_parser.add_argument("--json", action="store_true", dest="json_output", help="check/fix 输出稳定 JSON 契约")
+    doctor_parser.add_argument("--probe-llm", action="store_true", help="doctor check 显式发送一次合成 LLM 连通性探针")
+    doctor_parser.add_argument(
+        "--workflow",
+        choices=["unread-messages"],
+        help="附加指定工作流的共享启动预检；fix 仅初始化该工作流缺失的模板",
+    )
 
     # query
     query_parser = subparsers.add_parser("query", help="数据查询工具")
@@ -85,16 +116,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if any(argument in {"-h", "--help"} for argument in arguments):
             parser.parse_args(arguments)
+        args = parser.parse_args(arguments)
+        if args.command == "doctor" and args.subcommand in {"check", "fix"}:
+            json_output = bool(getattr(args, "json_output", False)) or getattr(args, "format", "text") == "json"
+            return run_doctor(
+                args.subcommand, json_output=json_output, workflow=args.workflow,
+                probe_llm=args.probe_llm,
+            )
+
         settings = load_settings()
         parser = _make_parser(settings)
         args = parser.parse_args(arguments)
         args.settings = settings
 
         if args.command == "doctor":
-            subcommand = getattr(args, "subcommand", "status")
-            if subcommand in {"check", "fix"}:
-                json_output = bool(getattr(args, "json_output", False)) or getattr(args, "format", "text") == "json"
-                return run_doctor(subcommand, json_output=json_output)
             return doctor_command(args)
 
         handler = getattr(args, "handler", None)

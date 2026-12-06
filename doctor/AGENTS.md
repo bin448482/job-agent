@@ -2,13 +2,13 @@
 
 ## 职责
 
-只读环境检查与安全的本地初始化修复：Python、仓库根、配置、ADB、设备、数据库文件/schema/权限、trace 目录和核心模块导入。doctor 不安装 Python/ADB、不修改 PATH、不安装手机应用、不切换输入法、不覆盖已有配置或数据库。
+只读环境检查与安全的本地初始化修复：Python、仓库根、`.env`、ADB、设备、数据库文件/schema/权限、trace 目录、核心模块导入，以及默认包含的未读 HR 共享预检。doctor 不安装 Python/ADB、不修改 PATH、不安装手机应用、不切换输入法、不覆盖已有配置或数据库。
 
 ## 目录结构
 
 - `__init__.py`：导出 `CheckResult`、`DoctorSettings`、`run_checks`、`run_fixes`、`exit_code_for` 等公共接口。
-- `checks.py`：13 项只读检查及结果/退出码模型。
-- `fixer.py`：幂等修复流程（缺失 `.env`、目录、数据库初始化、ADB server 启动）。
+- `checks.py`：只读环境检查、未读 HR 共享预检及结果/退出码模型。
+- `fixer.py`：幂等常规修复，以及未读工作流缺失模板初始化（空事实画像、不覆盖已有文件）。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 
@@ -27,7 +27,12 @@ CLI：
 python -m cli doctor check
 python -m cli doctor check --json
 python -m cli doctor fix
+python -m cli doctor check --workflow unread-messages --json
+python -m cli doctor check --probe-llm --json
+python -m cli doctor fix --workflow unread-messages --json
 ```
+
+`doctor check` 默认包含未读 HR 共享预检及 Node/promptfoo 可选状态；后两项缺失只报 `SKIP`。`--workflow unread-messages` 在 JSON 中标出目标工作流。未读预检直接调用 `llm.preflight.check_llm_preflight()`，从当前项目根目录读取 `.env`、画像和提示词；Pydantic 缺失时仍输出完整 doctor 报告及阻断原因。默认 IME 检查按 `ADB_KEYBOARD_PACKAGE` 核验唯一注册组件，不要求它成为用户默认输入法；显式组件仍按默认输入法比对。`--probe-llm` 只允许用于 `doctor check`，显式发送一次不含画像事实的合成探针；默认不联网。工作流集成方传入其 `.env` 对应的 `Settings`、画像路径、项目根和提示词目录调用同一函数，勿复制预检规则。`doctor fix --workflow unread-messages` 只创建缺失的 `.env`/空事实画像模板及提示词/评估目录，保留已有文件；不会执行常规数据库或 ADB 修复。
 
 ## 约束
 
@@ -50,7 +55,7 @@ python -m cli doctor check --json
 
 ## 已知限制
 
-- 当前 main 分支没有 `config`、`database` 初始化模块；doctor 的配置/数据库项会如实报告 `CONFIG_ERROR`。
+- `doctor check` 按当前工作目录加载 `.env`；配置解析错误只报告稳定错误信息，不回显值。
 - 应用安装、USB 授权、IME 切换只能人工完成。
 - 合并后仍须复验；doctor 结果不替代阶段验收。
 

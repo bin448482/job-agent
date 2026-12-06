@@ -529,3 +529,15 @@ P0 合同、P1 未读证据、九表 records helper、P2 单会话采集以及 H
 实现前必须解决的黄金集与现有适配器差异：缺失事实当前被当作错误、空证据当前被拒绝、`human_reason` 没有结构化码、`response_mode` 尚未区分“仅意图+待办”和“人工复核”。这些差异纳入 P3，不能通过 promptfoo 评估后仍保留。
 
 当前状态：计划已更新，代码未实施；参考项目画像导入、promptfoo spike、`llm/` 模块、doctor 预检、黄金集评估和未读 CLI 集成均待完成。未进行真实模型调用、设备操作或消息发送，不宣称任何阶段或整体工作流通过。P2/P3 草案基线为 `4b0e32d`。
+
+### Doctor 共享预检与 onboarding（2026-12-06）
+
+落实 7.6 的 doctor 部分：`doctor check` 默认展示 `workflow.unread_messages`，可用 `--workflow unread-messages` 标记目标；doctor 与工作流集成方共用 `llm.preflight.check_llm_preflight()`。check/fix 从当前项目根加载 `.env`，避免此前 CLI 入口先读取默认仓库 `.env` 导致临时项目预检失败；Pydantic 缺失时仍输出 doctor JSON。`doctor fix --workflow unread-messages` 只创建缺失 `.env`、空 `facts` 的本机画像模板及缺失的提示词/评估目录，不覆盖已有文件、不写入业务事实，不初始化数据库、不操作 ADB。按需导入 CLI 命令和工作流包接口，隔离未读 HR 的 Pydantic 导入，使 `new-jobs` 在缺少该依赖时仍可启动并在设备/数据库初始化前报告自己的配置问题。
+
+临时隔离项目的真实命令复跑脚本：`python D:\Temp\job-agent-doctor-preflight-62qk9va0\verify_doctor_preflight.py`。脚本每次从当前工作树重建合成项目副本，覆盖缺配置、首次/二次 fix、有效 LLM 配置与空事实画像、默认 doctor check、画像缺失、用 `python -S` 模拟无 Pydantic 的 check/fix，以及无 site-packages 时 `new-jobs` 的配置隔离和未创建数据库。所有用例断言通过；临时环境其它常规项缺 ADB、IME、数据库文件，因此整体 doctor 退出码为 2，即使未读预检已通过。另执行 `python -m unittest discover -s tests -v`，186 项通过；无真实设备、模型、数据库或真实画像操作。本记录只确认 doctor/onboarding 的离线集成，不表示未读工作流阶段或实机验收通过。
+
+### Doctor 7.6 CLI 缺陷修复与可选检查（2026-12-06）
+
+补齐正常 `.env` 入口：`ADB_KEYBOARD_PACKAGE` 映射到默认输入法包检查，通过设备注册列表确认唯一组件可供工作流临时选择；不要求更改设备默认输入法。显式 `ime_component` 仍核对当前默认组件。`ADB_PATH` 命令名按 PATH 查找，绝对路径直接使用，项目相对路径按所选项目根目录解析，并由 check/fix 共用。配置加载器接受计划中的可选 `LLM_GRADER_BASE_URL`、`LLM_GRADER_MODEL`、`LLM_GRADER_API_KEY`，默认空值供评估端回退主模型。普通 doctor 报告补入 Node 与 promptfoo 的非阻断可用性状态；`--probe-llm` 仅用于 check，且仅以固定合成 JSON 请求验证模型，默认不产生请求。工作流集成方继续共用 `llm.preflight.check_llm_preflight()`。
+
+可复跑验证命令：`python D:\Temp\verify_doctor_cli_synthetic.py`；脚本从当前工作树建立临时副本（排除 `.env`、`data/`、真实画像与私有目录），以模拟 ADB 命令和仅监听本机的合成 HTTP 模型调用实际 CLI。最新证据 `D:\Temp\job-agent-doctor-cli-gau40s6d\verification.json` 覆盖缺配置、两次 fix 幂等、模板空 facts、不创建正式数据库、有效空画像、普通/工作流 check、相对 ADB 路径、默认零请求、显式单次合成探针、缺画像阻断、无 Pydantic 的 doctor 报告与 new-jobs 配置隔离。全套 `python -m unittest discover -s tests -v`：196 项通过。该验证未访问真实设备或外部模型，不读取主树 `.env`、画像或数据库，也不宣称实机工作流通过。

@@ -9,8 +9,8 @@
 - `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation。恢复入口使用原发现记录，将当前聊天核身后读取，或从列表按保存的身份重新定位。视口证据不足时返回 `needs_review`。单会话采集的临时检查见未读消息实施计划。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
-- `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端把 Pydantic 输出模型生成的 JSON Schema 传入系统消息，适配层继续校验枚举、消息原文证据、事实投影和业务边界，并返回 HR 决策或人工待办草稿。运行模式仅为 `draft`、`none`、`human_review`、`intent_and_todo_only`；缺失候选人个人事实产生资料待办，岗位信息问题不因空画像伪报缺失，多意图中的受保护子意图须保留对应人工原因码。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
-- `__init__.py`：导出工作流入口、operation ID 生成器、结果类型与 HR 语义适配接口。
+- `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界，返回 HR 决策或人工待办草稿。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或产生待办，多意图中的受保护子意图须保留对应人工原因码。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
+- `__init__.py`：按需导出工作流入口、operation ID 生成器、结果类型与 HR 语义适配接口，避免新职位批次导入未读语义依赖。
 - `AGENTS.md`：本目录索引和职责约束。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
 

@@ -117,6 +117,19 @@ class LoadSettingsTests(unittest.TestCase):
             settings = load_settings(self._write(directory, "ADB_PATH=/opt/adb\n"))
         self.assertEqual(settings.to_adb_config().adb_path, "/opt/adb")
 
+    def test_optional_grader_keys_are_accepted(self) -> None:
+        """Optional evaluation-provider configuration remains valid for strict runtime loading."""
+        with tempfile.TemporaryDirectory() as directory:
+            settings = load_settings(self._write(
+                directory,
+                "LLM_GRADER_BASE_URL=https://grader.example/v1\n"
+                "LLM_GRADER_MODEL=synthetic-grader\n"
+                "LLM_GRADER_API_KEY=synthetic-key\n",
+            ))
+        self.assertEqual(settings.llm_grader_base_url, "https://grader.example/v1")
+        self.assertEqual(settings.llm_grader_model, "synthetic-grader")
+        self.assertEqual(settings.llm_grader_api_key, "synthetic-key")
+
 
 if __name__ == "__main__":
     unittest.main()
