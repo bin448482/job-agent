@@ -1,8 +1,8 @@
 # job-agent
 
-用 Android ADB 辅助个人求职者处理 BOSS 直聘新职位批次的工具，使用 Python 标准库和 SQLite。
+用 Android ADB 辅助个人求职者处理 BOSS 直聘新职位批次的工具，使用 Python 标准库、Pydantic v2 和 SQLite。
 
-**当前状态（2026-12-05）：** BOSS 新职位批次已在真实设备上进行有限验证；最近一次续跑在后续职位详情导航返回 `timeout/unknown` 后停止。整体批次尚未通过实机验收。自动化测试通过不代表真实设备工作流通过。
+**当前状态（2026-12-06）：** BOSS 新职位批次已在真实设备上进行有限验证；最近一次续跑在后续职位详情导航返回 `timeout/unknown` 后停止。整体批次尚未通过实机验收。未读 HR 的 LLM v2 协议和离线语义适配器已实现，但尚未集成 doctor、CLI、待办数据库或实机工作流。自动化测试通过不代表真实设备工作流通过。
 
 ## 当前能力
 
@@ -10,6 +10,7 @@
 - BOSS 业务动作：B0 导航、B1 当前可见职位读取、B2 沟通与消息发送、B3 会话读取。
 - BOSS 新职位批次：发现并记录职位，按既有状态跳过已完成职位，使用固定招呼并核验发送结果；遇到未知结果时停止并保留现场。
 - SQLite 本地记录、JSONL 操作 trace，以及 `doctor` 环境检查和 CLI。
+- HR LLM v2 语义协议、合成画像投影和独立等待话术适配；只返回建议，不执行设备操作、数据库写入或发送。
 
 目前唯一实现的批次工作流是 BOSS 新职位批次；猎聘动作和跨平台批次尚未实现。职位读取范围受当前可见页面限制，不保证获得完整职位描述。工作流状态、实机记录和限制见[新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)。
 
@@ -19,7 +20,7 @@
 - Android SDK Platform-Tools（提供 `adb`）
 - Android 设备及已启用并授权的 ADB 调试
 
-项目使用 Python 标准库，不需要安装第三方 Python 包。ADB 独立于 Python 环境安装。
+项目依赖 Python 标准库和 Pydantic v2。ADB 独立于 Python 环境安装。
 
 ## 快速开始
 
@@ -28,6 +29,7 @@
 ```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 python -m cli doctor check
 adb devices -l
@@ -53,7 +55,9 @@ python -m cli workflow new-jobs --serial SERIAL
 python -m cli workflow new-jobs --serial SERIAL --manual
 ```
 
-新职位命令始终输出单行 JSON。默认批次大小为 5，每日完成上限为 10，批次冷却为 30 分钟；可在 `.env` 中通过 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。
+新职位命令始终输出单行 JSON。默认批次大小为 5，每日完成上限为 10，批次冷却为 30 分钟；可在 `.env` 中通过 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。该工作流使用固定招呼，不调用 LLM。
+
+未读 HR LLM 协议与共享预检接口见 [`llm/AGENTS.md`](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。当前语义适配器仍需调用方集成；尚未读写真实画像、接入 doctor/CLI、持久化待办或发送等待话术。
 
 ## 环境检查与测试
 

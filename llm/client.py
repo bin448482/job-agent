@@ -1,0 +1,187 @@
+"""发送受限 OpenAI-compatible JSON 请求并归一化所有外部错误。"""
+
+from __future__ import annotations
+
+import json
+import math
+import socket
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Callable, Mapping
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from config.settings import Settings
+
+MAX_RESPONSE_BYTES = 16_384
+
+Transport = Callable[[str, Mapping[str, str], bytes, float], tuple[int, bytes]]
+
+
+class _ChatMessage(BaseModel):
+    """解析兼容服务的消息封套，同时允许供应商附加元数据。"""
+
+    model_config = ConfigDict(extra="allow", strict=True)
+    content: str | None
+
+
+class _Choice(BaseModel):
+    """解析一条候选完成结果。"""
+
+    model_config = ConfigDict(extra="allow", strict=True)
+    message: _ChatMessage
+
+
+class _Envelope(BaseModel):
+    """解析兼容服务的标准 choices 外层封套。"""
+
+    model_config = ConfigDict(extra="allow", strict=True)
+    choices: list[_Choice]
+
+
+@dataclass(frozen=True)
+class JsonCallResult:
+    """只返回解析后的 JSON 值或稳定错误码，不保留响应正文。"""
+
+    value: object | None = field(default=None, repr=False)
+    error_code: str | None = None
+
+
+class DuplicateJsonKey(ValueError):
+    """标记 JSON 中出现同名对象键。"""
+
+
+def validate_llm_settings(settings: Settings) -> str | None:
+    """验证当前模型连接配置并只返回稳定原因码。"""
+
+    if not settings.llm_base_url or not settings.llm_model or not settings.llm_api_key:
+        return "llm_config_missing"
+    parsed = urlsplit(settings.llm_base_url)
+    if (parsed.scheme not in {"http", "https"} or not parsed.netloc
+            or parsed.username or parsed.password or parsed.query or parsed.fragment):
+        return "llm_config_invalid"
+    return None
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """拒绝重复对象键，避免调用方或模型利用后值覆盖制造歧义。"""
+
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise DuplicateJsonKey
+        result[key] = value
+    return result
+
+
+def _reject_non_finite(_value: str) -> None:
+    """拒绝 JSON 标准之外的 NaN 和 Infinity 数值。"""
+
+    raise ValueError("non_finite_number")
+
+
+def parse_json(text: str) -> object:
+    """解析 JSON 并拒绝重复键、非有限数和递归过深输入。"""
+
+    return json.loads(
+        text,
+        object_pairs_hook=_reject_duplicate_keys,
+        parse_constant=_reject_non_finite,
+    )
+
+
+def _urllib_transport(
+    url: str, headers: Mapping[str, str], body: bytes, timeout_s: float
+) -> tuple[int, bytes]:
+    """通过标准库发送一次 POST，并对响应体读取设置上限。"""
+
+    request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            return response.status, response.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        return error.code, b""
+
+
+def request_json(
+    settings: Settings,
+    system_prompt: str,
+    payload: BaseModel,
+    *,
+    transport: Transport | None = None,
+) -> JsonCallResult:
+    """发送 Pydantic 请求并返回严格解析的模型 JSON 或脱敏错误码。"""
+
+    if not isinstance(system_prompt, str) or not system_prompt.strip():
+        return JsonCallResult(error_code="llm_prompt_invalid")
+    config_error = validate_llm_settings(settings)
+    if config_error:
+        return JsonCallResult(error_code=config_error)
+    timeout_s = settings.llm_timeout_s
+    if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s) or timeout_s <= 0):
+        return JsonCallResult(error_code="llm_config_invalid")
+    try:
+        user_json = payload.model_dump_json(exclude_none=False)
+        request_body = json.dumps({
+            "model": settings.llm_model,
+            "temperature": 0,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_json},
+            ],
+        }, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, ValidationError):
+        return JsonCallResult(error_code="input_invalid")
+
+    headers = {
+        "Authorization": f"Bearer {settings.llm_api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    endpoint = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
+    try:
+        status, response_body = (transport or _urllib_transport)(
+            endpoint, headers, request_body, float(timeout_s)
+        )
+    except (TimeoutError, socket.timeout):
+        return JsonCallResult(error_code="llm_timeout")
+    except urllib.error.HTTPError:
+        return JsonCallResult(error_code="llm_http_error")
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, (TimeoutError, socket.timeout)):
+            return JsonCallResult(error_code="llm_timeout")
+        return JsonCallResult(error_code="llm_transport_error")
+    except Exception:
+        return JsonCallResult(error_code="llm_transport_error")
+    if isinstance(status, bool) or not isinstance(status, int) or not isinstance(response_body, bytes):
+        return JsonCallResult(error_code="llm_transport_error")
+    if status < 200 or status >= 300:
+        return JsonCallResult(error_code="llm_http_error")
+    if len(response_body) > MAX_RESPONSE_BYTES:
+        return JsonCallResult(error_code="llm_response_too_large")
+
+    try:
+        envelope_data = parse_json(response_body.decode("utf-8"))
+    except DuplicateJsonKey:
+        return JsonCallResult(error_code="model_json_duplicate_key")
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return JsonCallResult(error_code="model_json_invalid")
+    try:
+        envelope = _Envelope.model_validate(envelope_data)
+        if not envelope.choices or not envelope.choices[0].message.content:
+            return JsonCallResult(error_code="model_json_invalid")
+        decision_value = parse_json(envelope.choices[0].message.content)
+    except DuplicateJsonKey:
+        return JsonCallResult(error_code="model_json_duplicate_key")
+    except (ValidationError, TypeError, ValueError, RecursionError):
+        return JsonCallResult(error_code="model_json_invalid")
+    return JsonCallResult(value=decision_value)
+
+
+__all__ = [
+    "JsonCallResult", "Transport", "parse_json", "request_json", "validate_llm_settings",
+]

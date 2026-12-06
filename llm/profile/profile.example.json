@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "source": {
+    "kind": "fact_list_markdown",
+    "revision": 1
+  },
+  "identity": {
+    "disclosure": "求职智能体代为与您沟通",
+    "first_reply_order": "answer_then_disclose"
+  },
+  "keeps_contact": false,
+  "facts": [
+    {
+      "id": "sample_skill_area",
+      "topic": "示例技术方向",
+      "text": "虚构示例：后端服务开发",
+      "handling": "answerable",
+      "source_revision": 1
+    },
+    {
+      "id": "sample_internal_note",
+      "topic": "示例内部备注",
+      "text": "虚构示例：只供人工判断",
+      "handling": "internal_only",
+      "source_revision": 1
+    },
+    {
+      "id": "sample_resume_pointer",
+      "topic": "示例简历指针",
+      "text": "以简历为准",
+      "handling": "answerable",
+      "source_revision": 1
+    }
+  ]
+}

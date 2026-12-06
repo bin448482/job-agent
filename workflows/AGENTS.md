@@ -1,12 +1,14 @@
 # workflows 目录索引
 
-本目录保留通用决定管线，并新增独立的 BOSS 新职位批次工作流、SQLite 记录和招呼生成适配。
+本目录保留通用决定管线，并提供 BOSS 新职位批次工作流、SQLite 记录、固定招呼适配及离线可调用的 HR LLM 语义协议。
 
 - `decision.py`：工作流决定与结果数据类型、同步/异步执行管线，以及审计数据库 Protocol。
 - `handlers.py`：CLI 与 Orca worker 可调用的未读 HR、新职位工作流入口。
 - `context.py`：批次共享 SQLite 连接、唯一 operation ID 和单调时钟预算。
 - `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定和操作终态。
 - `llm.py`：保留现有配置校验和兼容入口，返回用户指定固定智能体招呼，不发起LLM请求。
+- `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
+- `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。
 - `boss/`：BOSS 专属工作流及 HR 语义决策适配；入口与索引见 `boss/AGENTS.md`。
 - `__init__.py`：公开通用与 BOSS 工作流主要类型和入口。
 - `CLAUDE.md`：转引本目录指南。
@@ -29,7 +31,7 @@
 
 `reconcile_input_only_attempt`供用户已复核旧trace未点发送且明确授权续接时审计输入失败：仅paused/input_text_unconfirmed及唯一unknown发送决定可匹配，旧unknown/action_taken与本地证据路径完整保存在input_attempt_audit，发送决定收尾failed/false；真正新增消息未确认等其他unknown拒绝收尾。此接口不是批次自动恢复入口，也不伪造职位完成。
 
-`workflows.boss.hr_decision.decide_hr_intent`使用调用方传入的 Settings、当前 `ConversationView` 和已确认候选人事实调用 OpenAI-compatible Chat Completions 接口，返回带原文证据的五分类建议。配置/传输/模型合同错误仅返回稳定错误码，不包含聊天正文、凭据或模型原始响应；回复草稿不构成发送授权。工作流临时离线验证存放于 `D:\Temp\opencode`，不提交测试文件；本适配层不执行设备或发送动作。
+`workflows.boss.hr_decision.decide_hr_intent` 使用 Pydantic v2 JSON 合同、`llm/` 外置提示词、画像权限投影和消息处理指针生成 HR 语义建议；旧 `Mapping[str,str]` 参数继续兼容，新调用传 `Profile` 或经共享预检加载的画像路径。结构/证据/事实失败只返回稳定错误码，首轮披露由程序绑定；`generate_holding_message` 使用独立话术合同并在失败时固定回退。待办仅作为返回对象交给上层，适配层不写数据库、不执行设备或发送。未读工作流的 doctor/CLI、待办持久化、真实画像导入及实机验证尚未集成。
 
 批次对职位级completed/needs_reconciliation均跳过并继续后续未沟通职位；两个独立跳过计数按唯一job_id记录，不对旧目标进行详情打开、沟通、发送。全局pending operation仍需核对，unknown原决定不被跳过规则修改；本次追加仅离线验证，不操作手机。
 
