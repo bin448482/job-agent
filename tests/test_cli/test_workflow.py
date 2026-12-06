@@ -198,13 +198,17 @@ class TestUnreadDatabaseOverride(unittest.TestCase):
                                 with patch(
                                     "workflows.boss.unread_messages.run_unread_message_batch",
                                     return_value={"status": "completed"},
-                                ):
+                                ) as run_batch:
                                     with patch("sys.stdout", new_callable=StringIO) as stdout:
                                         result = self._invoke_cli(str(selected_db), str(default_db))
 
             self.assertEqual(result, 0)
             self.assertEqual(json.loads(stdout.getvalue())["status"], "completed")
             device_factory.assert_called_once()
+            batch_kwargs = run_batch.call_args.kwargs
+            self.assertIsNotNone(batch_kwargs["profile"])
+            self.assertIsNone(batch_kwargs["max_conversations"])
+            self.assertNotIn("capture_only", batch_kwargs)
             self.assertTrue(selected_db.is_file())
             self.assertFalse(default_db.exists())
 
