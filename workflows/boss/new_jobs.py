@@ -220,6 +220,7 @@ def run_new_job_batch(
         discovered_jobs: dict[str, int] = {}
         seen_keys: set[str] = set()
         skipped_ids: set[int] = set()
+        vanished_ids: set[int] = set()
         while True:
             if ctx.remaining_seconds() <= 0:
                 status = "completed" if counts.greetings_sent else "paused"
@@ -284,6 +285,8 @@ def run_new_job_batch(
                         counts.duplicates_skipped += 1
                         counts.skipped_reconciliation += 1
                     continue
+                if job_id in vanished_ids:
+                    continue
                 candidate = summary
                 break
 
@@ -322,6 +325,10 @@ def run_new_job_batch(
                 detail = actions.open_job(candidate.ref, timeout_s=_remaining_timeout(ctx))
                 records.save_job_detail(ctx, job_id, detail)
             except (BossActionError, DeviceError) as error:
+                if (isinstance(error, BossActionError) and error.reason == "job_not_visible"
+                        and not error.effect_may_have_occurred):
+                    vanished_ids.add(job_id)
+                    continue
                 return _stop_for_action_error(ctx, counts, error, errors=errors)
             except records.RecordError as error:
                 return _finish(ctx, counts, status="paused", reason=error.reason, errors=[error.reason],

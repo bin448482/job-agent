@@ -17,6 +17,8 @@
 
 ## 接口与约束
 
+新职位卡在点击前消失时，批次重读新职位列表并重新选取候选。该职位 ID 仅在本批次跳过，避免反复选择同一张消失的卡。可能已点击的错误仍暂停。
+
 按用户追加决定，已完成和needs_reconciliation（沟通/发送pending、unknown或performed未完成）的职位均在列表阶段跳过，不open_job、不沟通、不发送，继续后续not_contacted职位；不再因职位级待核对整批暂停。全局无终态operation、非沟通发送类型未解决决定、设备错误、来源丢失仍保留原暂停行为。结果skipped_completed/skipped_reconciliation按本次运行唯一job_id各计一次，duplicates_skipped为两者总和；本轮成功后再次遇到该职位也计completed跳过一次。待核对原记录保持原状，不视为核对或完成；实机跳过后续职位尚未验证。
 
 - 入口为 `run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes, manual_authorized=False)`。人工已确认时仅跳过批次冷却；默认/自动模式仍遵守配置冷却，所有模式均保留自然日日限和unknown立即停止。

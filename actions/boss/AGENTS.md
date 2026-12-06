@@ -18,6 +18,8 @@
 
 ## 公共合同
 
+综合列表内已核验职位的公司控件完整位于可见视口内时，直接点击公司区域。没有独立点击区域时仍按整卡可见性定位。
+
 2026-12-06 未读筛选实现：`set_conversation_filter("unread")` 唯一定位 `tv_filter=筛选` 打开面板，按当前 XML 核对「未读」选中（仅表示选择），点击「确定」后必须以列表 `tv_filter=取消筛选` 确认已应用。`read_conversation_list` 与 `scroll_conversations` 将同期列表 XML/截图配对，行只从唯一 RecyclerView 内的结构化会话容器发现；角标以资源明确的 XML 证据或绑定 `badge_view` 子节点边界的截图红色像素证据判断，空容器、任意数字、未标注小点、裁切/错位行和截图失败均保持 unknown。`ConversationSummary.filter_source` / `ListPage.filter_source` 记录 `unread`、`unfiltered` 或已有筛选来源。`restore_conversation_filter(original_active=...)` 保留启动时已有筛选；启动时未筛选时，仅在唯一 `tv_filter=取消筛选` 存在时点击一次，并复核同控件变为「筛选」。本机人工素材离线回放校准通过，尚未实机验收。
 
 2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。

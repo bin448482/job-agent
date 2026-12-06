@@ -739,8 +739,9 @@ def _fully_visible_card(
         card = matches[0]
         if card.bounds is None:
             raise _error(actions, "target_unavailable", operation_id, before.state)
-        left, top, right, bottom = card.bounds
         box_left, box_top, box_right, box_bottom = before.container
+        # 有明确公司控件时，只需该点击区域完整位于卡片与视口内。
+        left, top, right, bottom = card.target_bounds or card.bounds
         if box_left <= left and right <= box_right and box_top + 4 < top and bottom < box_bottom - 4:
             return before, card
         if attempt == 3 or left < box_left or right > box_right:
