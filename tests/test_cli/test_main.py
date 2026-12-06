@@ -81,6 +81,15 @@ class TestArgumentParser(unittest.TestCase):
         args = self.parser.parse_args(["workflow", "test-wf", "--format", "json"])
         self.assertEqual(args.format, "json")
 
+    def test_workflow_new_jobs_evidence_dir(self):
+        """测试 new-jobs 可选本机取证目录参数解析。"""
+        args = self.parser.parse_args([
+            "workflow", "new-jobs", "--serial", "serial-1",
+            "--evidence-dir", "data/acceptance/demo",
+        ])
+        self.assertEqual(args.serial, "serial-1")
+        self.assertEqual(args.evidence_dir, "data/acceptance/demo")
+
     def test_unread_workflow_database_override(self):
         """Unread workflow accepts a one-run database path override."""
         args = self.parser.parse_args([

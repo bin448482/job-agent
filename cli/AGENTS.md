@@ -37,7 +37,7 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ### workflow（工作流执行）
 ```
 python -m cli workflow WORKFLOW_ID [--format text|json]
-python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]
+python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR]
 python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--db PATH] [--max-conversations N]
 ```
 通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。缺少 LLM 配置时在设备构造和数据库访问前结束。`--help` 不读取 `.env`。
@@ -46,7 +46,7 @@ python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--auth
 
 `unread-messages --db PATH` 仅覆盖本次进程内的 `Settings.db_path`，不读取额外配置文件；未指定时仍使用 `.env` 的 `DB_PATH`。指定路径必须是已存在且通过 `quick_check`、包含完整九表的 SQLite 库，校验失败以单行 JSON 返回且不创建设备。`new-jobs` 不支持 `--db`，传入时明确返回拒绝结果。
 
-`--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求LLM，保留配置校验。
+`--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求LLM，保留配置校验。`--evidence-dir` 可选，按 open_job 操作 ID 与点击次数保存点击前列表截图/XML、目标矩形与点击点、点击后详情截图/XML 和标注 HTML；目录建议放在忽略的 `data/acceptance` 下，传入后会增加本机诊断设备读取，默认不启用。
 
 ## 依赖
 

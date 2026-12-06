@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import TypeVar
 
 from device.android_adb import AndroidAdbDevice
@@ -226,14 +227,24 @@ class BossActions:
             parameters={"direction": direction},
         )
 
-    def open_job(self, ref: JobRef, *, timeout_s: float) -> JobDetail:
-        """按最新职位身份重新定位并读取该职位的有限详情视口。"""
+    def open_job(
+        self,
+        ref: JobRef,
+        *,
+        timeout_s: float,
+        evidence_dir: str | Path | None = None,
+    ) -> JobDetail:
+        """按最新职位身份重新定位并读取该职位的有限详情视口。
+
+        evidence_dir 可选，用于本机保存同一次点击前后截图/XML、目标矩形和点击点。
+        """
 
         return self._run_action(
             "open_job",
             timeout_s,
             lambda deadline, operation_id: jobs.open_job(
-                self, ref, deadline=deadline, operation_id=operation_id
+                self, ref, deadline=deadline, operation_id=operation_id,
+                **({"evidence_dir": evidence_dir} if evidence_dir is not None else {}),
             ),
         )
 

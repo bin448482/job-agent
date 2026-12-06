@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from actions.boss import BossActions, JobsSource
@@ -18,10 +20,14 @@ _PACKAGE = "com.hpbr.bosszhipin"
 _RID = f"{_PACKAGE}:id/"
 
 
-def _text_node(resource_id: str, text: str) -> str:
+def _text_node(resource_id: str, text: str, *, bounds: str | None = None) -> str:
     """创建带合成显示值的 UI 节点，不使用真实职位资料。"""
 
-    return f'<node class="android.widget.TextView" resource-id="{_RID}{resource_id}" text="{escape(text)}"/>'
+    bounds_attr = f' bounds="{bounds}"' if bounds else ""
+    return (
+        f'<node class="android.widget.TextView" resource-id="{_RID}{resource_id}" '
+        f'text="{escape(text)}"{bounds_attr}/>'
+    )
 
 
 def _card(
@@ -45,6 +51,29 @@ def _card(
         '<node class="android.widget.TextView" text="合成经验"/>'
         '<node class="android.widget.TextView" text="合成学历"/>'
         '</node></node>'
+    )
+
+
+def _interact_card(
+    title: str,
+    company: str = "合成公司",
+    recruiter: str = "合成招聘者",
+    *,
+    row_bounds: str = "[0,200][1080,700]",
+    company_bounds: str = "[40,260][500,320]",
+    salary: str = "20-30K",
+) -> str:
+    """构造真机新职位页的 clickable 外层行、公司点击区域与职位身份。"""
+
+    return (
+        f'<node class="android.widget.LinearLayout" clickable="true" bounds="{row_bounds}">'
+        f'<node resource-id="{_RID}cl_card_container"/>'
+        f'<node resource-id="{_RID}boss_job_card_view"/>'
+        f'{_text_node("tv_position_name", title)}'
+        f'{_text_node("tv_salary_statue", salary)}'
+        f'{_text_node("tv_company_name", company, bounds=company_bounds)}'
+        f'{_text_node("tv_employer", recruiter)}'
+        '</node>'
     )
 
 
@@ -173,6 +202,15 @@ class _FakeDevice:
         self.calls.append(("tap", (x, y, timeout_s)))
         self.parents.append(parent_operation_id)
         self._advance()
+
+    def screenshot(
+        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
+    ) -> bytes:
+        """返回合成 PNG 字节并记录调用预算关联，不连接设备。"""
+
+        self.calls.append(("screenshot", (timeout_s,)))
+        self.parents.append(parent_operation_id)
+        return b"\x89PNG\r\n\x1a\nsynthetic"
 
 
 class BossJobsTests(unittest.TestCase):
@@ -448,6 +486,212 @@ class BossJobsTests(unittest.TestCase):
         self.assertEqual(raised.exception.reason, "identity_conflict")
         self.assertTrue(raised.exception.effect_may_have_occurred)
         self.assertEqual(sum(name == "swipe" for name, _ in device.calls), 1)
+
+    def test_open_job_clicks_visible_company_target_on_clipped_row_without_scroll(self) -> None:
+        """卡片行被视口下缘截断但公司点击区域完整可见时直接点击，不额外滚动。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((
+                        _interact_card(
+                            "贴边职位",
+                            row_bounds="[0,2000][1080,2350]",
+                            company_bounds="[40,2050][500,2110]",
+                        ),
+                    )),
+                    _detail_xml(title="贴边职位", description="合成描述甲乙丙"),
+                    _detail_xml(title="贴边职位", description="丙丁戊", include_title=False),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            ref = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+            ).items[0].ref
+            detail = open_job(
+                actions, ref, deadline=time.monotonic() + 3, operation_id="op-open"
+            )
+
+        first_tap = next(index for index, (name, _) in enumerate(device.calls) if name == "tap")
+        taps = [args for name, args in device.calls if name == "tap"]
+        self.assertFalse(any(name == "swipe" for name, _ in device.calls[:first_tap]))
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][:2], (270, 2080))
+        self.assertEqual(detail.ref.title, "贴边职位")
+
+    def test_open_job_relocates_refreshed_candidate_to_current_bounds(self) -> None:
+        """候选来自旧视口；刷新插入新卡后仍按最新 XML 身份重新定位并点击新坐标。"""
+
+        reference = JobRef(
+            title="刷新职位", company="合成公司", recruiter="合成招聘者",
+            source=JobsSource.RECOMMENDED,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((
+                        _interact_card(
+                            "新插入职位", company="新公司", recruiter="新招聘者",
+                            row_bounds="[0,200][1080,700]",
+                            company_bounds="[40,260][500,320]",
+                        ),
+                        _interact_card(
+                            "刷新职位",
+                            row_bounds="[0,800][1080,1300]",
+                            company_bounds="[40,860][500,920]",
+                        ),
+                    )),
+                    _detail_xml(title="刷新职位", description="合成描述甲乙丙"),
+                    _detail_xml(title="刷新职位", description="丙丁戊", include_title=False),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            detail = open_job(
+                actions, reference, deadline=time.monotonic() + 3, operation_id="op-open"
+            )
+
+        taps = [args for name, args in device.calls if name == "tap"]
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][:2], (270, 890))
+        self.assertEqual(detail.ref.title, "刷新职位")
+
+    def test_open_job_reports_vanished_candidate_without_tapping(self) -> None:
+        """刷新后候选不在当前视口时明确报告 job_not_visible，不猜测、不点击。"""
+
+        reference = JobRef(
+            title="已消失职位", company="合成公司", recruiter="合成招聘者",
+            source=JobsSource.RECOMMENDED,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [_list_xml((_interact_card(
+                    "其他职位", company="其他公司", recruiter="其他招聘者",
+                ),))],
+            )
+            with self.assertRaises(BossActionError) as raised:
+                open_job(
+                    actions, reference, deadline=time.monotonic() + 3,
+                    operation_id="op-open",
+                )
+
+        self.assertEqual(raised.exception.reason, "job_not_visible")
+        self.assertFalse(raised.exception.effect_may_have_occurred)
+        self.assertFalse(any(name == "tap" for name, _ in device.calls))
+
+    def test_open_job_rejects_detail_with_different_identity_fields(self) -> None:
+        """详情标题、公司或招聘者任一明确不同时仍按身份不符失败，不放松核验。"""
+
+        cases = (
+            ("title", dict(title="其他职位", company="合成公司", recruiter="合成招聘者")),
+            ("company", dict(title="目标职位", company="另一公司", recruiter="合成招聘者")),
+            ("recruiter", dict(title="目标职位", company="合成公司", recruiter="其他招聘者")),
+        )
+        for field, detail_kwargs in cases:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as log_dir:
+                actions, device = self._actions(
+                    log_dir,
+                    [
+                        _list_xml((_interact_card("目标职位"),)),
+                        _detail_xml(**detail_kwargs),
+                    ],
+                    [".MainActivity", ".BossJobPagerActivity"],
+                )
+                ref = read_job_list(
+                    actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+                ).items[0].ref
+                with self.assertRaises(BossActionError) as raised:
+                    open_job(
+                        actions, ref, deadline=time.monotonic() + 3,
+                        operation_id="op-open",
+                    )
+
+            self.assertEqual(raised.exception.reason, "identity_mismatch")
+            self.assertTrue(raised.exception.effect_may_have_occurred)
+            self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
+
+    def test_open_job_accepts_detail_company_full_name_for_list_abbreviation(self) -> None:
+        """列表公司简称被详情全称完整包含时仍视为同一职位。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_interact_card("目标职位", company="合成公司"),)),
+                    _detail_xml(
+                        title="目标职位", company="合成公司科技有限公司",
+                        description="合成描述甲乙丙",
+                    ),
+                    _detail_xml(
+                        title="目标职位", company="合成公司科技有限公司",
+                        description="丙丁戊", include_title=False,
+                    ),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            ref = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+            ).items[0].ref
+            detail = open_job(
+                actions, ref, deadline=time.monotonic() + 3, operation_id="op-open"
+            )
+
+        self.assertEqual(detail.ref.title, "目标职位")
+        self.assertIn("合成公司", detail.ref.company or "")
+        self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
+
+    def test_open_job_writes_paired_click_evidence_when_requested(self) -> None:
+        """可选取证按操作 ID 和点击次数保存点击前后 XML、截图、矩形与点击点。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((
+                        _interact_card(
+                            "取证职位",
+                            row_bounds="[0,2000][1080,2350]",
+                            company_bounds="[40,2050][500,2110]",
+                        ),
+                    )),
+                    _detail_xml(title="取证职位", description="合成描述甲乙丙"),
+                    _detail_xml(title="取证职位", description="丙丁戊", include_title=False),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            ref = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+            ).items[0].ref
+            open_job(
+                actions, ref, deadline=time.monotonic() + 3,
+                operation_id="op-open", evidence_dir=log_dir,
+            )
+            evidence_dir = Path(log_dir)
+
+            payload = json.loads(
+                (evidence_dir / "op-open-attempt1.json").read_text(encoding="utf-8")
+            )
+            annotation = (evidence_dir / "op-open-attempt1-before.html").read_text(
+                encoding="utf-8"
+            )
+            before_xml = (evidence_dir / "op-open-attempt1-before.xml").read_text(
+                encoding="utf-8"
+            )
+            self.assertTrue((evidence_dir / "op-open-attempt1-before.png").is_file())
+            self.assertTrue((evidence_dir / "op-open-attempt1-after.xml").is_file())
+            self.assertTrue((evidence_dir / "op-open-attempt1-after.png").is_file())
+
+        self.assertEqual(payload["operation_id"], "op-open")
+        self.assertEqual(payload["attempt"], 1)
+        self.assertEqual(payload["outcome"], "opened")
+        self.assertEqual(payload["card_bounds"], [0, 2000, 1080, 2350])
+        self.assertEqual(payload["target_bounds"], [40, 2050, 500, 2110])
+        self.assertEqual(payload["container_bounds"], [0, 100, 1080, 2218])
+        self.assertEqual(payload["tap"], [270, 2080])
+        self.assertIn("left:270px", annotation)
+        self.assertIn("取证职位", before_xml)
 
     def test_expired_deadline_stops_before_device_read(self) -> None:
         """共享截止时间已过时不派发任何 D1/D2 设备操作。"""
