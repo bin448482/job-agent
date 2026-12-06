@@ -15,7 +15,7 @@
 - `test_boss_messages.py`：B2真实新职位确认、既有会话口径、发送前基线/旧消息状态/发送失败与发送中/恢复预算；B3会话筛选、系统通知、身份歧义、未读三态及来源、行分类依据、列表滚动进展/边界、消息视口及共享facade trace。
 - `test_config.py`：.env 解析、默认值、覆盖值、非法键/值报错、可选 grader 键兼容，以及同名系统环境变量被忽略的约定。
 - `test_cli/`：CLI 参数与 doctor/query/workflow JSON；doctor 覆盖共享未读预检、Pydantic 缺失时仍启动、IME 包注册核验、可选 Node/promptfoo 状态、显式合成 LLM 探针，以及空事实模板幂等创建和已有画像保护。
-- `testdata/hr_reply_golden.json`：长期维护的纯合成 HR 意图黄金数据；不含真实聊天、个人资料、凭据或 `data/` 内容，回复策略未定稿项以 `decision_pending` 标记。该文件是工作流临时检查规则的精确数据例外，不是通过结论。
+- `testdata/hr_reply_golden.json`：长期维护的纯合成 HR 意图黄金数据；不含真实聊天、个人资料、凭据或 `data/` 内容。四例曾写入的 `decision_pending` 从 `expected.response_mode` 移除，保留为案例策略注记，不属于生产模式枚举；此数据是工作流临时检查规则的精确例外，不是通过结论。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 

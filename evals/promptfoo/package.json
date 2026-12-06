@@ -1,0 +1,8 @@
+{
+  "name": "job-agent-hr-promptfoo-evals",
+  "private": true,
+  "description": "Synthetic-only formal HR decision evaluations",
+  "devDependencies": {
+    "promptfoo": "^0.127.0"
+  }
+}
