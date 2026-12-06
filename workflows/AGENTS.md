@@ -8,7 +8,7 @@
 - `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定和操作终态。
 - `llm.py`：保留现有配置校验和兼容入口，返回用户指定固定智能体招呼，不发起LLM请求。
 - `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；每次请求把 `llm/` 中对应 Pydantic 输出模型生成的 schema 传给模型，适配层继续独立校验枚举、处理指针证据、重复消息歧义、事实和业务边界；多意图的缺失事实按各项分别核对后合并实际缺失键，不清空也不添加无关键；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
-- `boss/unread_messages.py`：串行扫描未读 HR、恢复 pending 发现、先验证未读筛选及结果页、恢复运行前筛选、持久化决定/人工待办，并在本轮授权且新鲜度核验通过后调用 B2；未知发送会阻止后续操作。支持单次会话上限和无需 Profile/模型适配器的 capture-only 采集分支。已知无副作用列表读取 timeout/invalid_page 可经 `doctor.runtime` 分类后仅重采一次前台和列表状态，且必须再次证明消息页；原因、次数、页面核验及筛选恢复结果写入脱敏 `runtime_recovery` 摘要。
+- `boss/unread_messages.py`：串行扫描未读 HR、恢复 pending 发现、先验证未读筛选及结果页、恢复运行前筛选、持久化完整采集、基于该采集执行 HR 决策及待办持久化，并在本轮授权且新鲜度核验通过后调用 B2；未知发送会阻止后续操作。支持正整数单次会话上限，不设跳过模型判断的仅采集模式。已知无副作用列表读取 timeout/invalid_page 可经 `doctor.runtime` 分类后仅重采一次前台和列表状态，且必须再次证明消息页；原因、次数、页面核验及筛选恢复结果写入脱敏 `runtime_recovery` 摘要。
 - `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。
 - `boss/`：BOSS 专属工作流及 HR 语义决策适配；入口与索引见 `boss/AGENTS.md`。
 - `__init__.py`：按请求惰性公开通用与 BOSS 工作流主要类型和入口，避免导入单个工作流时加载无关依赖。
@@ -36,7 +36,7 @@
 
 `workflows.boss.hr_decision.decide_hr_intent` 使用 Pydantic v2 JSON 合同、`llm/` 外置提示词、画像权限投影和消息处理指针生成 HR 语义建议；旧 `Mapping[str,str]` 参数继续兼容，新调用传 `Profile` 或经共享预检加载的画像路径。结构/证据/事实失败只返回稳定错误码，首轮披露由程序绑定；`generate_holding_message` 使用独立话术合同，对生成结果和固定回退共同检查无标签邮箱、常见中国及北美手机号、披露、长度及承诺边界。适配器不写数据库、不执行设备或发送，持久化与执行由 `boss/unread_messages.py` 编排。
 
-未读入口 `run_unread_message_batch(ctx, actions, *, settings, profile, authorize_replies, keyboard_package, max_conversations=None, capture_only=False, ...)` 使用 BOSS 公共列表/会话/B2 动作和既有九表。会话上限必须为正整数，计入本轮 pending 恢复与新未读采集；缺省不限量，原决策行为保持不变。capture-only 不要求 Profile，跳过 pending 的语义处理，只能在列表中按完整稳定身份匹配 pending 并恢复，或先登记新 pending 再打开已核验 HR 未读行；采集完成后不生成语义决定/回复/等待话术，不发送，达到上限立即结束并走筛选恢复。响应决定模式的四种生产 `response_mode` 分别为 `draft`、`none`、`human_review`、`intent_and_todo_only`；`decision_pending` 只持久化待办，不构成发送授权。`--authorize-replies` 缺省时仍允许设备扫描、聊天读取、决策与待办写入，但不会发送；pending 发现可在后续授权运行中按原决定恢复。等待话术和事实回复均需当前入站新鲜度复核，B2 只发送一次；仅已核验新增 outbound 与发送决定同事务写入。`inflight`/`unknown` 回复或 unknown 发现会暂停并禁止重放；普通人工待办不阻断后续会话。
+未读入口 `run_unread_message_batch(ctx, actions, *, settings, profile, authorize_replies, keyboard_package, max_conversations=None, ...)` 使用 BOSS 公共列表/会话/B2 动作和既有九表。所有运行都要求 Profile 与语义适配器；会话上限必须为正整数，计入本轮 pending 恢复与新未读采集；缺省不限量，原决策行为保持不变。每次会话先持久化完整采集，再以同一采集上下文执行语义处理，不跳过模型决策。响应决定模式的四种生产 `response_mode` 分别为 `draft`、`none`、`human_review`、`intent_and_todo_only`；`decision_pending` 只持久化待办，不构成发送授权。`--authorize-replies` 缺省时仍允许设备扫描、聊天读取、决策与待办写入，但不会发送；pending 发现可在后续授权运行中按原决定恢复。等待话术和事实回复均需当前入站新鲜度复核，B2 只发送一次；仅已核验新增 outbound 与发送决定同事务写入。`inflight`/`unknown` 回复或 unknown 发现会暂停并禁止重放；普通人工待办不阻断后续会话。
 
 CLI 在数据库打开和设备构造前调用 `llm.preflight.check_llm_preflight()`；随后只打开且校验已有业务库，不隐式创建空库，`new-jobs` 保持独立，不加载未读/Pydantic 运行栈。未读工作流运行结果始终为单行 JSON，避免输出聊天正文、提示词或模型原文。未读多会话实机验收仍未执行。
 

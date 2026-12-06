@@ -59,10 +59,7 @@ def workflow_command(args: argparse.Namespace) -> int:
             print("Error: --db is only supported with unread-messages", file=sys.stderr)
         return 2
 
-    unread_options_requested = (
-        getattr(args, "capture_only", False)
-        or getattr(args, "max_conversations", None) is not None
-    )
+    unread_options_requested = getattr(args, "max_conversations", None) is not None
     if unread_options_requested and workflow_id != "unread-messages":
         print(json.dumps({
             "workflow": workflow_id or "unknown",
