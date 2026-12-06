@@ -1,5 +1,46 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-07 人才经纪人角色与客户公司标签身份修正
+
+### 复现与具体冲突字段
+
+点击前后证据已确认点中正确职位，身份失败来自列表与详情对同一招聘者角色、客户公司的读取差异。用虚构值复现：
+
+- 列表：`tv_position_name=合成职位甲`、`tv_employer=林青 · 人才经纪人`、`tv_company_name=星海客户公司`。
+- 详情：`tv_job_name=合成职位甲`、`tv_boss_name=林青`、`tv_boss_title=代理机构 • 人才经纪人`、`tv_com_name=客户公司：星海客户公司`。
+
+修正前有两个具体冲突：
+
+1. **招聘者角色未被识别**：`_ROLE_WORDS` 没有“人才经纪人”，列表引用保留 `林青 · 人才经纪人`，详情 `tv_boss_name` 为 `林青`，`_identity_match` 对 recruiter 精确比较后返回 `identity_mismatch`。
+2. **代理机构标题被当成客户公司**：详情缺少 `tv_com_name` 时，`_detail_values` 从 `tv_boss_title` 前段取公司，只排除了“猎头”，会把 `代理机构` 写入 company；滚动后出现 `tv_com_name` 时，`_read_detail` 的保留品牌分支又会用该值覆盖真正的客户公司。详情 `tv_com_name` 的 `客户公司：` 标签此前也未剥离，返回的是带标签文本。
+
+### 最小修正
+
+- `actions/boss/jobs.py`：`_ROLE_WORDS` 增加“人才经纪人”，列表/详情共用 `_normalize_recruiter` 去掉角色段。
+- 新增 `_normalize_company`：只剥离明确的 `客户公司：`/`客户公司:` 标签并返回实际客户公司名，其它公司文本保持原样；列表 `tv_company_name` 与详情 `tv_com_name` 共用。
+- `tv_boss_title` 公司回退仅在标题角色不是代理机构/人才经纪人/猎头时使用；中介方前缀不再作为客户公司。
+- 滚动后保留已核验品牌的既有分支增加 `before.company` 非空条件，避免用“未知/代理机构”覆盖滚动后读到的客户公司。
+- `actions/boss/messages.py`：聊天副标题“公司 · 角色”解析排除 `代理机构`/`人才经纪人`，避免把中介方当公司。B2 `start_conversation` 继续调用 `jobs._restore_detail_identity` 与同一 `_detail_values`/`_identity_match`，因此沟通前与 B1 共用相同身份语义。
+- 真不同的客户公司（如 `客户公司：另一家客户公司`）或不同联系人（如 `周岚`）仍在点击沟通前返回 `identity_mismatch`，不因角色/标签规范化而放宽。
+
+### 验证
+
+- `python -m unittest tests.test_boss_jobs -v`：20 方法通过。新增：
+  - `test_open_job_accepts_client_company_label_and_agency_recruiter_role`：虚构角色/客户公司标签结构，修正前 recruiter 冲突导致 `identity_mismatch`，修正后打开成功且 `company=星海客户公司`、`recruiter=林青`。
+  - `test_read_job_detail_does_not_use_agency_header_as_company`：缺少 `tv_com_name` 时 `detail.ref.company` 不再是 `代理机构`，滚动后为客户公司。
+  - `test_open_job_still_rejects_different_client_company_and_contact`：不同客户公司/不同联系人仍拒绝，单次点击后停止。
+- `python -m unittest tests.test_boss_messages -v`：37 方法通过。新增：
+  - `test_start_conversation_shares_agency_role_and_client_company_semantics`：B2 沟通前接受同一角色/客户公司语义，进入 `new_contact`，联系人/公司归一。
+  - `test_start_conversation_rejects_different_agency_contact_or_client_company`：不同联系人/客户公司在点击沟通前拒绝。
+- `python -m unittest discover -s tests -q`：217 tests OK。
+- 本轮未操作手机、未读取真实文件；全部为虚构值与合成 XML。
+
+### 未覆盖边界
+
+- 只处理已观察到的“人才经纪人”角色和“客户公司：”标签；其他中介角色文案或公司标签仍需现场证据后再扩展，不按实例姓名硬编码。
+- `tv_boss_title` 的前缀是否始终是中介方取决于角色段；未观察到的新版式不能据本规则推断客户公司。
+- 尚未实机复验本修正；整体批次是否通过仍以实机结果为准。
+
 ## 2026-12-07 刷新候选点击定位与同次点击取证（open_job）
 
 ### 根因与可复现行为

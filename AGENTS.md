@@ -168,6 +168,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-07 招聘者角色与客户公司身份读取修正：列表 `tv_employer` 的“姓名 · 人才经纪人”与详情 `tv_boss_name` 姓名共用归一，角色词表增加“人才经纪人”；列表 `tv_company_name` 与详情 `tv_com_name` 共用客户公司规范化，仅剥离明确的 `客户公司：` 标签；`tv_boss_title` 前段只在角色不是代理机构/人才经纪人/猎头时作为公司回退，中介方不冒充客户公司；滚动后保留品牌分支要求初始公司非空。B2 沟通前继续复用 B1 的详情身份读取/匹配，聊天副标题同样排除代理机构/人才经纪人。虚构值回归 `tests.test_boss_jobs` 20 方法、`tests.test_boss_messages` 37 方法、全量 217 tests 通过；真不同公司/联系人仍拒绝；本轮未操作手机、未读取真实文件。
+
 2026-12-07 B1 open_job 点击定位与取证最小修正：有独立公司控件时按该点击区域完整可见判断，整卡被视口截断但公司区域可见则直接点击、不再多余滚动；无独立点击区域仍按整卡可见性。点击前仍按最新 XML 唯一身份重定位，身份不唯一/目标消失/详情字段不符仍明确失败并保留可能副作用。新职位批次仅对无副作用的 job_not_visible 在本批次跳过该职位 ID 并重读列表继续。新增 CLI `--evidence-dir`，按操作 ID 和点击次数保存点击前列表截图/XML、卡片/公司矩形、实际点击点、点击后详情截图/XML 与标注 HTML；默认不启用。离线 `tests.test_boss_jobs` 17 方法、CLI 端到端取证 1 方法、整合本地 main 后全量 212 tests OK，临时批次恢复 1 方法通过；本轮未操作手机，未宣称实机或整体批次通过，真实身份冲突以配对证据为准。
 
 2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。

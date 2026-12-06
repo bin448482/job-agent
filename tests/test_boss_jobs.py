@@ -100,15 +100,18 @@ def _detail_xml(
     include_title: bool = True,
     location: str = "合成地点",
     company_from_header: bool = False,
+    boss_title: str | None = None,
+    include_company: bool = True,
 ) -> str:
     """构造合成详情页；详情文本不代表真实 JD 或全文完整。"""
 
     title_node = _text_node("tv_job_name", title) if include_title else ""
-    company_node = (
-        _text_node("tv_boss_title", f"{company} • {recruiter}")
-        if company_from_header
-        else _text_node("tv_com_name", company)
-    )
+    if company_from_header:
+        company_node = _text_node("tv_boss_title", f"{company} • {recruiter}")
+    else:
+        company_node = _text_node("tv_com_name", company) if include_company else ""
+        if boss_title is not None:
+            company_node += _text_node("tv_boss_title", boss_title)
     return (
         '<hierarchy>'
         f'<node class="androidx.recyclerview.widget.RecyclerView" resource-id="{_RID}rv_list" '
@@ -252,13 +255,16 @@ class BossJobsTests(unittest.TestCase):
             )
         self.assertIsNone(nearby_page.source)
 
-    def test_read_job_list_normalizes_card_badge_and_recruiter_role(self) -> None:
-        """列表徽标字符与“姓名 · 角色”不应造成身份与详情不一致。"""
+    def test_read_job_list_normalizes_card_badge_recruiter_role_and_company_label(self) -> None:
+        """列表徽标、招聘者角色与“客户公司：”标签不应造成身份与详情不一致。"""
 
         with tempfile.TemporaryDirectory() as log_dir:
             actions, _ = self._actions(
                 log_dir,
-                [_list_xml((_card("合成职位 &@", recruiter="合成招聘者 · 招聘者"),))],
+                [_list_xml((_card(
+                    "合成职位 &@", company="客户公司：星海客户公司",
+                    recruiter="合成招聘者 · 人才经纪人",
+                ),))],
             )
             page = read_job_list(
                 actions, deadline=time.monotonic() + 3, operation_id="op-b1"
@@ -266,6 +272,7 @@ class BossJobsTests(unittest.TestCase):
 
         self.assertEqual(page.items[0].ref.title, "合成职位")
         self.assertEqual(page.items[0].ref.recruiter, "合成招聘者")
+        self.assertEqual(page.items[0].ref.company, "星海客户公司")
 
     def test_scroll_jobs_reports_overlap_and_content_direction(self) -> None:
         """按 down/up 内容方向计算手势，并只记录唯一身份重叠与视口变化。"""
@@ -692,6 +699,107 @@ class BossJobsTests(unittest.TestCase):
         self.assertEqual(payload["tap"], [270, 2080])
         self.assertIn("left:270px", annotation)
         self.assertIn("取证职位", before_xml)
+
+    def test_open_job_accepts_client_company_label_and_agency_recruiter_role(self) -> None:
+        """列表“姓名 · 人才经纪人”与详情姓名同人；详情“客户公司：”标签不作为公司名。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_interact_card(
+                        "合成职位甲", company="星海客户公司", recruiter="林青 · 人才经纪人",
+                    ),)),
+                    _detail_xml(
+                        title="合成职位甲", company="客户公司：星海客户公司",
+                        recruiter="林青", boss_title="代理机构 • 人才经纪人",
+                        description="合成描述甲乙丙",
+                    ),
+                    _detail_xml(
+                        title="合成职位甲", company="客户公司：星海客户公司",
+                        recruiter="林青", boss_title="代理机构 • 人才经纪人",
+                        description="丙丁戊", include_title=False,
+                    ),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            ref = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+            ).items[0].ref
+            detail = open_job(
+                actions, ref, deadline=time.monotonic() + 3, operation_id="op-open"
+            )
+
+        self.assertEqual(detail.ref.title, "合成职位甲")
+        self.assertEqual(detail.ref.company, "星海客户公司")
+        self.assertEqual(detail.ref.recruiter, "林青")
+        self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
+
+    def test_read_job_detail_does_not_use_agency_header_as_company(self) -> None:
+        """缺少 tv_com_name 时代理机构标题不得冒充客户公司，滚动后再读取客户公司。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, _ = self._actions(
+                log_dir,
+                [
+                    _detail_xml(
+                        title="合成职位甲", recruiter="林青",
+                        boss_title="代理机构 • 人才经纪人", include_company=False,
+                        description="合成描述甲乙丙",
+                    ),
+                    _detail_xml(
+                        title="合成职位甲", company="客户公司：星海客户公司",
+                        recruiter="林青", boss_title="代理机构 • 人才经纪人",
+                        description="合成描述甲乙丙", include_title=False,
+                    ),
+                ],
+                [".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            detail = read_job_detail(
+                actions, deadline=time.monotonic() + 3, operation_id="op-detail"
+            )
+
+        self.assertEqual(detail.ref.company, "星海客户公司")
+        self.assertNotIn("代理机构", detail.ref.company or "")
+
+    def test_open_job_still_rejects_different_client_company_and_contact(self) -> None:
+        """客户公司标签和招聘者角色规范化后仍拒绝真实不同的公司或联系人。"""
+
+        cases = (
+            ("company", dict(
+                title="合成职位甲", company="客户公司：另一家客户公司",
+                recruiter="林青", boss_title="代理机构 • 人才经纪人",
+            )),
+            ("contact", dict(
+                title="合成职位甲", company="客户公司：星海客户公司",
+                recruiter="周岚", boss_title="代理机构 • 人才经纪人",
+            )),
+        )
+        for field, detail_kwargs in cases:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as log_dir:
+                actions, device = self._actions(
+                    log_dir,
+                    [
+                        _list_xml((_interact_card(
+                            "合成职位甲", company="星海客户公司",
+                            recruiter="林青 · 人才经纪人",
+                        ),)),
+                        _detail_xml(description="合成描述甲乙丙", **detail_kwargs),
+                    ],
+                    [".MainActivity", ".BossJobPagerActivity"],
+                )
+                ref = read_job_list(
+                    actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+                ).items[0].ref
+                with self.assertRaises(BossActionError) as raised:
+                    open_job(
+                        actions, ref, deadline=time.monotonic() + 3,
+                        operation_id="op-open",
+                    )
+
+            self.assertEqual(raised.exception.reason, "identity_mismatch")
+            self.assertTrue(raised.exception.effect_may_have_occurred)
+            self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
 
     def test_expired_deadline_stops_before_device_read(self) -> None:
         """共享截止时间已过时不派发任何 D1/D2 设备操作。"""

@@ -164,6 +164,7 @@ def _chat_xml(*, older: bool = False, conversation_id: str = "c-1", include_head
 def _send_chat_xml(
     *, input_text: str = "", outbound: tuple[str, ...] = (), contact: str = "张三",
     message_ids: tuple[str, ...] | None = None,
+    company: str = "示例公司", job: str = "后端工程师",
 ) -> str:
     """构造有可核验会话、职位、单一编辑框和发送控件的聊天页。"""
 
@@ -176,22 +177,34 @@ def _send_chat_xml(
     return (
         '<hierarchy><node text="聊天"/>'
         f'<node resource-id="chat_header_contact" conversation-id="c-1" text="{html.escape(contact, quote=True)}"/>'
-        '<node resource-id="chat_header_company" text="示例公司"/>'
-        '<node resource-id="chat_position" text="后端工程师"/>'
+        f'<node resource-id="chat_header_company" text="{html.escape(company, quote=True)}"/>'
+        f'<node resource-id="chat_position" text="{html.escape(job, quote=True)}"/>'
         f'<node resource-id="chat_input" class="android.widget.EditText" text="{html.escape(input_text, quote=True)}" bounds="[0,2000][900,2150]"/>'
         '<node resource-id="btn_send" clickable="true" text="发送" bounds="[900,2000][1080,2150]"/>'
         f'{messages_xml}</hierarchy>'
     )
 
 
-def _job_detail_xml(*, action: str = "立即沟通") -> str:
+def _job_detail_xml(
+    *, action: str = "立即沟通", title: str = "后端工程师",
+    company: str = "示例公司", recruiter: str = "张三",
+    boss_title: str | None = None, include_company: bool = True,
+) -> str:
     """构造身份完整并带唯一沟通按钮的职位详情。"""
 
+    company_node = (
+        f'<node resource-id="tv_com_name" text="{html.escape(company, quote=True)}"/>'
+        if include_company else ""
+    )
+    boss_title_node = (
+        f'<node resource-id="tv_boss_title" text="{html.escape(boss_title, quote=True)}"/>'
+        if boss_title is not None else ""
+    )
     return (
         '<hierarchy><node text="职位描述"/><node resource-id="rv_list" bounds="[0,100][1080,2200]">'
-        '<node resource-id="tv_job_name" text="后端工程师"/>'
-        '<node resource-id="tv_com_name" text="示例公司"/>'
-        '<node resource-id="tv_boss_name" text="张三"/>'
+        f'<node resource-id="tv_job_name" text="{html.escape(title, quote=True)}"/>'
+        f'{company_node}{boss_title_node}'
+        f'<node resource-id="tv_boss_name" text="{html.escape(recruiter, quote=True)}"/>'
         f'<node resource-id="btn_chat" clickable="true" text="{action}" bounds="[400,1900][700,2050]"/>'
         '</node></hierarchy>'
     )
@@ -342,6 +355,50 @@ class BossMessagesTests(unittest.TestCase):
                 BossActions(device).start_conversation(ref, timeout_s=2.0)
         self.assertEqual(raised.exception.reason, "identity_mismatch")
         self.assertTrue(raised.exception.effect_may_have_occurred)
+
+    def test_start_conversation_shares_agency_role_and_client_company_semantics(self) -> None:
+        """B2 沟通前与 B1 共用“人才经纪人”和“客户公司：”语义，代理机构不冒充公司。"""
+
+        ref = JobRef(title="合成职位甲", company="星海客户公司", recruiter="林青")
+        detail = _job_detail_xml(
+            title="合成职位甲", company="客户公司：星海客户公司",
+            recruiter="林青", boss_title="代理机构 • 人才经纪人",
+        )
+        chat = _send_chat_xml(contact="林青", company="星海客户公司", job="合成职位甲")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-agency-identity", log_dir=log_dir)
+            device = _FakeDevice(trace, [detail, chat])
+            result = BossActions(device).start_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.mode, "new_contact")
+        self.assertEqual(result.ref.contact, "林青")
+        self.assertEqual(result.ref.company, "星海客户公司")
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+
+    def test_start_conversation_rejects_different_agency_contact_or_client_company(self) -> None:
+        """代理机构结构中真实不同的联系人/客户公司仍在点击沟通前拒绝。"""
+
+        ref = JobRef(title="合成职位甲", company="星海客户公司", recruiter="林青")
+        cases = (
+            ("contact", dict(
+                title="合成职位甲", company="客户公司：星海客户公司",
+                recruiter="周岚", boss_title="代理机构 • 人才经纪人",
+            )),
+            ("company", dict(
+                title="合成职位甲", company="客户公司：另一家客户公司",
+                recruiter="林青", boss_title="代理机构 • 人才经纪人",
+            )),
+        )
+        for field, overrides in cases:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as log_dir:
+                detail = _job_detail_xml(**overrides)
+                trace = TraceContext.create("b2-agency-reject", log_dir=log_dir)
+                device = _FakeDevice(trace, [detail])
+                with self.assertRaises(BossActionError) as raised:
+                    BossActions(device).start_conversation(ref, timeout_s=2.0)
+
+            self.assertEqual(raised.exception.reason, "identity_mismatch")
+            self.assertFalse(any(call[0] == "tap" for call in device.calls))
 
     def test_send_text_verifies_exact_draft_and_new_outbound_delta_once(self) -> None:
         """保留同文历史消息，通过新增消息数量证明本轮只发送一次。"""

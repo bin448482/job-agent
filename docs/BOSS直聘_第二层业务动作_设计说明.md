@@ -1,5 +1,7 @@
 # BOSS直聘第二层业务动作设计说明
 
+2026-12-07 人才经纪人角色与客户公司标签身份修正：列表 `tv_employer=姓名 · 人才经纪人` 与详情 `tv_boss_name=姓名` 视为同一招聘者，角色词表增加“人才经纪人”；列表 `tv_company_name` 与详情 `tv_com_name` 共用客户公司规范化，只剥离明确的 `客户公司：`/`客户公司:` 标签。详情缺少 `tv_com_name` 时，`tv_boss_title` 前段仅在角色不是代理机构/人才经纪人/猎头时作为公司回退，中介方不冒充客户公司；滚动后保留已核验品牌的分支要求初始公司非空，避免覆盖滚动后读到的客户公司。B2 `start_conversation` 继续复用 B1 的 `_restore_detail_identity`、`_detail_values` 与 `_identity_match`，聊天副标题解析同样排除代理机构/人才经纪人，因此沟通前与 B1 共用身份语义。真不同客户公司/不同联系人仍分别返回 `identity_mismatch`，不按实例姓名或代理机构放宽。合成回归 `tests.test_boss_jobs` 20 方法、`tests.test_boss_messages` 37 方法及全量 217 tests 通过；本轮未操作手机或读取真实文件。
+
 2026-12-07 B1 open_job 点击定位与同次点击取证最小修正：综合列表存在独立公司控件时，以该点击区域完整位于列表视口内作为可点击条件；整卡被视口边缘截断但公司区域完整可见时直接点击，不再为整卡边界触发多余滚动。无独立点击区域仍按整卡可见性。点击前始终按最新 XML 唯一身份重定位；身份不唯一、目标消失或详情标题/公司/招聘者不一致仍分别报 `target_ambiguous`/`job_not_visible`/`identity_mismatch` 等，保留原停止与可能副作用合同。新增可选 `evidence_dir`，按操作 ID 和点击次数保存点击前列表截图/XML、卡片与目标矩形、实际点击点、点击后详情截图/XML 及标注 HTML，仅本机诊断；默认不启用、不改变业务判定。新职位批次对无副作用的 `job_not_visible` 只在本批次跳过该职位 ID 并重读列表继续。离线 `tests.test_boss_jobs` 17 方法、正式 CLI 到 `open_job` 的端到端取证 1 方法与整合本地 main 后全量 212 测试通过，临时批次恢复 1 方法通过；本轮未操作手机，未验证真实设备上的身份冲突根因，配对实机证据见实施计划。
 
 2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
@@ -123,7 +125,7 @@ flowchart TD
 |---|---|---|
 | `read_job_list()` | 读取当前可见职位卡片及可点击范围 | 返回ListPage；骨架加载、空列表和读取失败分开 |
 | `scroll_jobs(direction)` | 在职位容器内滚动，再读列表 | 返回新ListPage；重叠项保留可去重依据，不能靠下标连续定位 |
-| `open_job(ref)` | 按最新 XML 重定位唯一身份→点击公司区域或整卡→读详情核对 | 返回JobDetail或身份不符；公司点击区域完整可见即可点，整卡截断但无独立点击区域时先滚动，不用旧坐标点；可选 `evidence_dir` 保存同次点击前后证据 |
+| `open_job(ref)` | 按最新 XML 重定位唯一身份→点击公司区域或整卡→读详情核对 | 返回JobDetail或身份不符；招聘者“姓名 · 人才经纪人”与详情姓名归一，详情“客户公司：”标签剥离且代理机构标题不冒充公司；公司点击区域完整可见即可点，整卡截断但无独立点击区域时先滚动，不用旧坐标点；可选 `evidence_dir` 保存同次点击前后证据 |
 | `read_job_detail()` | 读当前详情、必要时展开/滚动、合并重叠段 | 返回已采文本及完整度；不能保证全文时明确partial，不以按钮存在证明完整JD |
 | `start_conversation(ref)` | 当前详情重核职位→立即/继续沟通→识别同HR新职位确认→核验聊天目标 | 返回ConversationRef、ActionResult及观察到的平台自动招呼/职位卡；进入已有聊天不等于新发消息 |
 

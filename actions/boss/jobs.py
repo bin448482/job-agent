@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
@@ -256,7 +257,7 @@ def _list_snapshot(
             _resource(node) == "tv_company_name" and _bounds(node) is not None for node in row_nodes
         ):
             continue
-        company = _field(row, "tv_company_name")
+        company = _normalize_company(_field(row, "tv_company_name"))
         recruiter = _normalize_recruiter(_field(row, "tv_employer"))
         salary = _field(row, "tv_salary_statue")
         requirement = next(
@@ -474,7 +475,10 @@ def scroll_jobs(
 
 
 _ROLE_WORDS = ("招聘者", "招聘", "HR", "人事", "经理", "总监", "主管", "猎头",
-               "顾问", "负责人", "创始人", "CEO", "CTO")
+               "顾问", "负责人", "创始人", "CEO", "CTO", "人才经纪人")
+# 详情招聘者标题可能展示中介/猎头方；其前缀不是客户公司，不能作为公司身份。
+_AGENCY_MARKERS = ("代理机构", "人才经纪人", "猎头")
+_CLIENT_COMPANY_LABEL = re.compile(r"^客户公司\s*[:：]\s*(?P<company>.+)$")
 
 
 def _normalize_title(value: str | None) -> str | None:
@@ -501,6 +505,18 @@ def _normalize_recruiter(value: str | None) -> str | None:
     return normalized or None
 
 
+def _normalize_company(value: str | None) -> str | None:
+    """去掉详情“客户公司：”标签，返回实际客户公司名；其它值保持原样。"""
+
+    if value is None:
+        return None
+    text = value.strip()
+    match = _CLIENT_COMPANY_LABEL.match(text)
+    if match:
+        text = match.group("company").strip()
+    return text or None
+
+
 def _detail_values(root: ET.Element) -> dict[str, str | None]:
     """按详情中实测过的资源 ID 读取职位字段及采集范围文本。"""
 
@@ -510,16 +526,19 @@ def _detail_values(root: ET.Element) -> dict[str, str | None]:
     }
     values["title"] = _normalize_title(values.get("title"))
     values["recruiter"] = _normalize_recruiter(values.get("recruiter"))
+    values["company"] = _normalize_company(values.get("company"))
     if not values.get("company"):
-        # 真机详情页没有 tv_com_name，公司名位于 tv_boss_title 的“公司 • 角色”前段。
+        # 真机详情页没有 tv_com_name，公司名位于 tv_boss_title 的“公司 • 角色”前段；
+        # 角色明确是代理机构/人才经纪人/猎头时，前缀是中介方而非客户公司，保持未知。
         header = _field(root, "tv_boss_title") or ""
+        prefix, role = header, ""
         for separator in ("•", "·"):
             if separator in header:
-                header = header.split(separator, 1)[0]
+                prefix, role = header.split(separator, 1)
                 break
-        company = header.strip()
-        if company and "猎头" not in header:
-            values["company"] = company
+        company = prefix.strip()
+        if company and not any(marker in role or marker in header for marker in _AGENCY_MARKERS):
+            values["company"] = _normalize_company(company)
     return values
 
 
@@ -708,7 +727,8 @@ def _read_detail(
     # 招聘者标题中的雇主品牌与下方工商公司名是不同字段，不能因不互含而判为换职位。
     # 仅在同一详情滚动前后具有完全相同的非空JD锚点时保留已核验品牌；不推导品牌/法人别名。
     if (not _field(root, "tv_com_name") and _field(root, "tv_boss_title")
-            and _field(next_root, "tv_com_name") and before.get("description")
+            and _field(next_root, "tv_com_name") and before.get("company")
+            and before.get("description")
             and before["description"] == after.get("description")):
         after["company"] = before.get("company")
     after_detail = _make_detail(before, after, expected_ref,

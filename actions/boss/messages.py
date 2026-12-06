@@ -1425,7 +1425,10 @@ def _company_from_subtitle(value: str | None) -> str | None:
 
     if value is None:
         return None
-    roles = {"招聘者", "招聘经理", "招聘hr", "hr", "boss", "招聘专员", "猎头", "猎头顾问", "招聘顾问"}
+    roles = {
+        "招聘者", "招聘经理", "招聘hr", "hr", "boss", "招聘专员", "猎头",
+        "猎头顾问", "招聘顾问", "人才经纪人", "代理机构",
+    }
     parts = [part.strip() for part in re.split(r"[·•]", value) if part.strip()]
     companies = [part for part in parts if part.casefold() not in roles]
     return companies[0] if companies else None
