@@ -6,9 +6,10 @@
 
 ## 目录结构
 
-- `__init__.py`：导出 `CheckResult`、`DoctorSettings`、`run_checks`、`run_fixes`、`exit_code_for` 等公共接口。
+- `__init__.py`：导出 `CheckResult`、`DoctorSettings`、`run_checks`、`run_fixes`、`exit_code_for` 和运行期诊断接口。
 - `checks.py`：只读环境检查、未读 HR 共享预检及结果/退出码模型。
 - `fixer.py`：幂等常规修复，以及未读工作流缺失模板初始化（空事实画像、不覆盖已有文件）。
+- `runtime.py`：按阶段、稳定错误码、副作用可能性和本轮次数对白名单运行期读取故障分类；不执行检查、ADB/UI 命令或修复。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 
@@ -19,7 +20,15 @@ from doctor import DoctorSettings, run_checks, run_fixes, exit_code_for
 
 report = run_checks(DoctorSettings(project_root=...))
 fix_report = run_fixes(DoctorSettings(project_root=...))
+
+from doctor import diagnose_runtime_fault
+diagnosis = diagnose_runtime_fault(
+    stage="read_conversation_list", reason="timeout",
+    effect_may_have_occurred=False, attempts=0,
+)
 ```
+
+未读工作流只在明确的无副作用消息列表读取故障上使用该分类器，并最多重采一次前台/列表状态。运行期分类器不是 `doctor check` 或 `doctor fix` 的别名；不会调用现有 ADB server、数据库初始化或模板修复器。
 
 CLI：
 
@@ -38,6 +47,7 @@ python -m cli doctor fix --workflow unread-messages --json
 
 - `check` 只读：不创建文件、不启动 ADB server、不写设备。
 - `fix` 只做本地初始化和 ADB server 启动；每步幂等，不删除已生成文件，不停止已有 server。
+- 运行期分类器纯计算，只返回稳定分类和最多一个动作建议；实际只读状态重采由未读工作流按白名单显式调用。
 - 已有数据库不覆盖、不清空、不自动迁移；schema 不兼容时停止并报告。
 - 输出不得包含 `.env` 值、设备序列号或凭据。
 - 默认冒烟导入仅检查当前分支存在的 `doctor`、`cli`、`device`；配置/数据库模块存在时由调用方追加。
@@ -57,6 +67,7 @@ python -m cli doctor check --json
 
 - `doctor check` 按当前工作目录加载 `.env`；配置解析错误只报告稳定错误信息，不回显值。
 - 应用安装、USB 授权、IME 切换只能人工完成。
+- 运行期分类器不自动修复配置/依赖、设备授权、IME、数据库/schema、身份或新鲜度问题，也不重放沟通、输入或发送。
 - 合并后仍须复验；doctor 结果不替代阶段验收。
 
 ## 同步维护要求

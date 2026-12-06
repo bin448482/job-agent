@@ -7,7 +7,7 @@
 ## 文件索引
 
 - `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation。恢复入口使用原发现记录，将当前聊天核身后读取，或从列表按保存的身份重新定位。视口证据不足时返回 `needs_review`。单会话采集的临时检查见未读消息实施计划。
-- `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记。
+- `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
 - `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界。文本证据必须含处理指针入站锚点；重复的入站正文统一转为身份歧义、引用全部重复锚点并建立待办；纯媒体无文本证据时统一为 uncertain/none。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或待办，多意图中的受保护子意图须保留对应人工原因码，所需个人事实逐项核对后仅汇总实际缺失键。仅当面试之外另有到岗或独立档期问题时才额外分类 availability。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
