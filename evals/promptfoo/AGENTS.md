@@ -1,0 +1,18 @@
+# promptfoo 评估目录索引
+
+本目录提供 HR 意图适配器的 Promptfoo 正式评估入口。所有案例来自合成黄金集，生产适配器只通过导入主树模块调用，不写数据库、不操作设备、不发送消息。
+
+- `run_formal.py`：生成逐轮配置，关闭缓存、telemetry 和 sharing，执行三轮独立评估并把脱敏摘要写入所选项目根目录 `data/evals/`；支持项目根目录和 `.env` 显式定位。
+- `diagnose_local.py`：必须显式 `--include-real` 的非门槛诊断入口；读取本地预生成案例 JSON，不查询数据库或设备，可 `--dry-run`。
+- `validate_offline.py`：只用黄金集及临时虚构 `.env` 验证请求投影、rubric/断言分母、诊断入口与配置加载，不请求模型。
+- `decision_provider.py`：Promptfoo Python provider，调用主树 `workflows.boss.hr_decision.decide_hr_intent`。
+- `judge_provider.py`：独立评分 provider；优先读取同一 `.env` 中的 `LLM_GRADER_*`，未配置时回退到 `LLM_*` 并记录同模型自评限制。
+- `_support.py`：定位 checkout 和本机配置文件、通过项目配置加载器读取业务配置、把黄金画像与消息投影到生产请求 schema，并记录脱敏 provider 事件。
+- `rubrics.py`：将黄金集的语义检查键映射为逐案 rubric 文本。
+- `prompt.txt`：仅把合成输入交给决策 provider。
+- `package.json`、`package-lock.json`：固定 Promptfoo 版本和 npm 依赖。
+- `README.md`：安装、三轮复跑、结果字段和隐私核查说明。
+- `.gitignore`：排除 npm 安装目录与本地运行 JSON。
+- `AGENTS.md`、`CLAUDE.md`：目录索引及其 Claude Code 转引入口。
+
+正式结果、Promptfoo 状态、provider 调用事件和运行时配置均位于所选项目根目录忽略的 `data/evals/`，不提交到 Git。正式评估不接触真实画像或聊天；本地诊断原始结果可能包含本地输入和模型回答，必须留在忽略目录且不得上传。不得把真实画像、聊天、业务库值、凭据或完整模型输出写入仓库。

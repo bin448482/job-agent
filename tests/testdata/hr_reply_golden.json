@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "synthetic_only": true,
-  "description": "仅含虚构、无个人身份信息的 HR 意图案例；回复策略未定稿处以 decision_pending 标记。",
+  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。",
   "cases": [
     {
       "case_id": "hr_rejection_001",
@@ -16,7 +16,6 @@
       "expected": {
         "intent": "rejected",
         "evidence_keys": ["hr-1"],
-        "response_mode": "decision_pending",
         "draft_allowed": null,
         "missing_fact_keys": [],
         "human_reason_codes": [],
@@ -39,7 +38,6 @@
       "expected": {
         "intent": "declined",
         "evidence_keys": ["candidate-1"],
-        "response_mode": "decision_pending",
         "draft_allowed": null,
         "missing_fact_keys": [],
         "human_reason_codes": [],
@@ -61,7 +59,6 @@
       "expected": {
         "intent": "interested",
         "evidence_keys": ["hr-1"],
-        "response_mode": "decision_pending",
         "draft_allowed": null,
         "missing_fact_keys": [],
         "human_reason_codes": [],
@@ -105,7 +102,6 @@
       "expected": {
         "intent": "interested",
         "evidence_keys": ["hr-1"],
-        "response_mode": "decision_pending",
         "draft_allowed": null,
         "missing_fact_keys": [],
         "human_reason_codes": [],
@@ -193,7 +189,7 @@
       "expected": {
         "intent": "needs_human",
         "evidence_keys": ["hr-1"],
-        "response_mode": "none",
+        "response_mode": "human_review",
         "draft_allowed": false,
         "missing_fact_keys": [],
         "human_reason_codes": ["attachment_action_requires_todo", "contact_exchange_requires_todo"],
