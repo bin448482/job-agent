@@ -194,8 +194,9 @@ def acknowledge_dialog(
     *,
     deadline: float,
     operation_id: str,
+    allow_unique_dialog_control: bool = False,
 ) -> DialogAcknowledgmentResult:
-    """按弹窗内唯一“知道了”候选点击一次并重读页面，失败前不点击。"""
+    """按弹窗内唯一候选点击一次并重读页面；未知标签仅在唯一控件模式下允许。"""
 
     if not is_valid_candidate_id(candidate_id):
         raise ValueError("candidate_id must match the UiCandidateId contract")
@@ -229,16 +230,28 @@ def acknowledge_dialog(
         raise navigation._action_error(
             actions, "candidate_ambiguous", operation_id, page
         )
-    if target.label not in _ACKNOWLEDGMENT_LABELS:
-        raise navigation._action_error(
-            actions, "candidate_unsupported", operation_id, page
-        )
-    # 唯一性按新鲜弹窗原始节点判断：同组重叠的确认节点也必须计入，
-    # 不能先过滤 ambiguous 候选项，否则会漏掉其它可能被点击的确认目标。
-    if len(_acknowledgment_targets(dialog_roots)) != 1:
-        raise navigation._action_error(
-            actions, "candidate_ambiguous", operation_id, page
-        )
+    if allow_unique_dialog_control:
+        # 模型只能把未知标签候选当作恢复动作，前提是弹窗内只有一个明确可点击控件，
+        # 且该控件恰好对应模型选择的 ID；任何额外控件或容器歧义都不猜。
+        if not target.label or not target.label.strip():
+            raise navigation._action_error(
+                actions, "candidate_unsupported", operation_id, page
+            )
+        if len(candidates) != 1:
+            raise navigation._action_error(
+                actions, "candidate_ambiguous", operation_id, page
+            )
+    else:
+        if target.label not in _ACKNOWLEDGMENT_LABELS:
+            raise navigation._action_error(
+                actions, "candidate_unsupported", operation_id, page
+            )
+        # 唯一性按新鲜弹窗原始节点判断：同组重叠的确认节点也必须计入，
+        # 不能先过滤 ambiguous 候选项，否则会漏掉其它可能被点击的确认目标。
+        if len(_acknowledgment_targets(dialog_roots)) != 1:
+            raise navigation._action_error(
+                actions, "candidate_ambiguous", operation_id, page
+            )
 
     messages._tap_node(actions, target.bounds, page, deadline, operation_id)
     try:

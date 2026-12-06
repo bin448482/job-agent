@@ -34,6 +34,8 @@ from .checkpoint import CheckpointStore, target_payload
 
 _PROMPT_DIRECTORY = Path(__file__).resolve().parents[2] / "llm" / "prompts"
 _ACKNOWLEDGMENT_LABELS = ("知道了", "我知道了")
+_UNSAFE_CANDIDATE_ROLES = frozenset({"text_input", "list_item", "back", "retry"})
+_MAX_EXTRA_ATTEMPTS = 2
 
 
 def _timeout(ctx: RunContext) -> float:
@@ -193,15 +195,52 @@ class UnreadRecovery:
     evidence_count: int = 0
     events: list[dict[str, Any]] = field(default_factory=list)
     last_evidence_ref: str | None = None
+    recovery_inflight: bool = False
+    current_target: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        """拒绝不能产生有效恢复动作的预算配置。"""
+        """校验预算并从最新断点恢复累计尝试、已执行动作和未决动作状态。"""
 
         if type(self.budget) is not int or self.budget <= 0:
             raise records.RecordError("recovery_budget_invalid")
+        state = self.checkpoint.state
+        if self.attempts == 0:
+            self.attempts = int(state.get("recovery_attempts") or 0)
+        if self.action_count == 0:
+            self.action_count = int(state.get("recovery_actions_executed") or 0)
+        self.recovery_inflight = bool(state.get("recovery_inflight"))
+        self.current_target = state.get("target")
+
+    def begin_target(self, target: ConversationRef | None) -> None:
+        """只在目标变化时重置该目标的恢复预算，续接同一目标时保留累计状态。"""
+
+        if target is None:
+            return
+        payload = target_payload(target)
+        if payload != self.current_target:
+            self.attempts = 0
+            self.action_count = 0
+            self.recovery_inflight = False
+            self.current_target = payload
+            self.checkpoint.update(
+                "target_begin",
+                target=payload,
+                recovery_attempts=0,
+                recovery_actions_executed=0,
+                recovery_inflight=False,
+                side_effect_state="not_started",
+            )
+        else:
+            self.checkpoint.update(
+                "target_begin",
+                target=payload,
+                recovery_attempts=self.attempts,
+                recovery_actions_executed=self.action_count,
+                recovery_inflight=self.recovery_inflight,
+            )
 
     def summary(self) -> dict[str, Any]:
-        """返回只含稳定页面类型、动作计数和证据引用的脱敏摘要。"""
+        """返回只含稳定页面类型、计数和证据引用的脱敏摘要。"""
 
         return {
             "attempts": self.attempts,
@@ -210,6 +249,7 @@ class UnreadRecovery:
             "events": list(self.events),
             "last_evidence_ref": self.last_evidence_ref,
             "budget": self.budget,
+            "recovery_inflight": self.recovery_inflight,
         }
 
     def recover(
@@ -219,19 +259,25 @@ class UnreadRecovery:
         target: ConversationRef | None,
         stage: str,
         reason: str,
+        accepted_pages: tuple[PageKind, ...] | None = None,
     ) -> RecoveryOutcome:
-        """循环取证并最多执行预算内的单步恢复，页面匹配后交回业务步骤。"""
+        """循环取证并执行预算内单步恢复；每次动作后重新取证再复核目标页。"""
 
+        accepted = tuple(accepted_pages or (expected_page,))
+        self.begin_target(target)
         self.checkpoint.update(
             "recovery_started",
             target=target_payload(target),
-            page_kind=None,
-            pause_reason=None,
             last_confirmed_action=reason,
+            recovery_attempts=self.attempts,
+            recovery_actions_executed=self.action_count,
+            recovery_inflight=self.recovery_inflight,
         )
-        while self.attempts < self.budget:
+        while True:
             if self.ctx.remaining_seconds() <= 0:
                 return self._pause("recovery_budget_exhausted", stage)
+            if self.attempts > self.budget + _MAX_EXTRA_ATTEMPTS:
+                return self._pause("recovery_attempt_budget_exhausted", stage)
             try:
                 evidence = self.actions.capture_recovery_evidence(timeout_s=_timeout(self.ctx))
             except BossActionError as error:
@@ -239,6 +285,7 @@ class UnreadRecovery:
             except records.RecordError as error:
                 return self._pause(error.reason, stage)
             self.evidence_count += 1
+            self.attempts += 1
             evidence_ref = save_evidence(
                 self.evidence_root,
                 evidence,
@@ -251,6 +298,8 @@ class UnreadRecovery:
                 "stage": stage,
                 "page_kind": evidence.page.kind.value,
                 "evidence_ref": evidence_ref,
+                "attempt": self.attempts,
+                "actions_before": self.action_count,
                 "action_count": 0,
             }
             self.checkpoint.update(
@@ -259,16 +308,20 @@ class UnreadRecovery:
                 page_kind=evidence.page.kind.value,
                 foreground_activity=evidence.page.activity,
                 evidence_ref=evidence_ref,
-                pause_reason=None,
+                recovery_attempts=self.attempts,
+                recovery_actions_executed=self.action_count,
+                recovery_inflight=self.recovery_inflight,
             )
-            if evidence.page.kind == expected_page:
+            if evidence.page.kind in accepted:
                 event["final_status"] = "recovered_without_action"
                 event["classification"] = "page_already_expected"
                 self.events.append(event)
+                self.recovery_inflight = False
                 self.checkpoint.update(
                     "recovery_confirmed",
                     page_kind=evidence.page.kind.value,
                     final_status="recovered_without_action",
+                    recovery_inflight=False,
                 )
                 return RecoveryOutcome("recovered", evidence.page, None, tuple(self.events))
             if evidence.page.kind != PageKind.DIALOG:
@@ -276,8 +329,18 @@ class UnreadRecovery:
                 event["final_status"] = "stopped_page_unexpected"
                 self.events.append(event)
                 return self._pause("recovery_page_unexpected", stage, evidence=evidence)
+            if self.recovery_inflight:
+                event["classification"] = "previous_recovery_action_unresolved"
+                event["final_status"] = "stopped_unknown_effect"
+                self.events.append(event)
+                return self._pause("recovery_action_unknown", stage, evidence=evidence)
+            if self.action_count >= self.budget:
+                event["classification"] = "recovery_budget_exhausted"
+                event["final_status"] = "stopped_budget_exhausted"
+                self.events.append(event)
+                return self._pause("recovery_budget_exhausted", stage, evidence=evidence)
 
-            plan, source, rejection = self._plan(evidence, expected_page)
+            plan, source, rejection, unique_control = self._plan(evidence, expected_page)
             event["plan_source"] = source
             if plan is None:
                 event["classification"] = rejection or "recovery_plan_rejected"
@@ -297,6 +360,7 @@ class UnreadRecovery:
             event["classification"] = plan.anomaly
             event["candidate_id"] = candidate.candidate_id
             event["action"] = plan.recovery_intent
+            event["unique_dialog_control"] = unique_control
             self.checkpoint.update(
                 "recovery_action",
                 target=target_payload(target),
@@ -304,29 +368,61 @@ class UnreadRecovery:
                 evidence_ref=evidence_ref,
                 last_confirmed_action=plan.recovery_intent,
                 action_index=self.action_count + 1,
-                pause_reason=None,
+                recovery_action_index=self.action_count + 1,
+                recovery_attempts=self.attempts,
+                recovery_actions_executed=self.action_count,
+                recovery_inflight=True,
             )
-            self.attempts += 1
-            self.action_count += 1
-            event["action_count"] = 1
             try:
                 result = self.actions.acknowledge_dialog(
-                    candidate.candidate_id, timeout_s=_timeout(self.ctx)
+                    candidate.candidate_id,
+                    timeout_s=_timeout(self.ctx),
+                    allow_unique_dialog_control=unique_control,
                 )
             except BossActionError as error:
                 event["action_error"] = error.reason
                 event["effect_may_have_occurred"] = error.effect_may_have_occurred
                 if error.effect_may_have_occurred:
+                    self.action_count += 1
+                    self.recovery_inflight = True
                     event["final_status"] = "stopped_unknown_effect"
+                    event["action_count"] = 1
                     self.events.append(event)
+                    self.checkpoint.update(
+                        "recovery_after_action",
+                        page_kind=evidence.page.kind.value,
+                        action_index=self.action_count,
+                        recovery_action_index=self.action_count,
+                        recovery_actions_executed=self.action_count,
+                        recovery_inflight=True,
+                        side_effect_state="recovery_action_unknown",
+                    )
                     return self._pause("recovery_action_unknown", stage, action_error=error)
+                self.recovery_inflight = False
                 event["final_status"] = "action_not_confirmed"
                 self.events.append(event)
+                self.checkpoint.update(
+                    "recovery_after_action",
+                    page_kind=evidence.page.kind.value,
+                    recovery_attempts=self.attempts,
+                    recovery_actions_executed=self.action_count,
+                    recovery_inflight=False,
+                )
                 continue
             except records.RecordError as error:
+                self.recovery_inflight = False
                 event["final_status"] = "stopped_budget_exhausted"
                 self.events.append(event)
+                self.checkpoint.update(
+                    "recovery_after_action",
+                    recovery_attempts=self.attempts,
+                    recovery_actions_executed=self.action_count,
+                    recovery_inflight=False,
+                )
                 return self._pause(error.reason, stage)
+            self.action_count += 1
+            self.recovery_inflight = False
+            event["action_count"] = 1
             event["result_page"] = result.page.kind.value
             event["final_status"] = "action_applied"
             self.events.append(event)
@@ -337,30 +433,27 @@ class UnreadRecovery:
                 evidence_ref=evidence_ref,
                 last_confirmed_action=plan.recovery_intent,
                 action_index=self.action_count,
-                pause_reason=None,
+                recovery_action_index=self.action_count,
+                recovery_attempts=self.attempts,
+                recovery_actions_executed=self.action_count,
+                recovery_inflight=False,
+                side_effect_state="recovery_action_applied",
             )
-            if result.page.kind == expected_page:
-                self.checkpoint.update(
-                    "recovery_confirmed",
-                    target=target_payload(target),
-                    page_kind=result.page.kind.value,
-                    final_status="recovered_after_action",
-                )
-                return RecoveryOutcome("recovered", result.page, None, tuple(self.events))
-        return self._pause("recovery_budget_exhausted", stage)
+            # 不直接相信点击后的页面结论：下一轮重新采集截图/XML/前台证据，
+            # 再从新证据确认弹窗是否消失、目标页是否可续接。
 
     def _plan(
         self, evidence: RecoveryEvidence, expected_page: PageKind
-    ) -> tuple[UiRecoveryPlan | None, str | None, str | None]:
-        """优先使用确定性唯一确认候选，无法确定时才调用受限模型。"""
+    ) -> tuple[UiRecoveryPlan | None, str | None, str | None, bool]:
+        """优先确定性处理唯一已知确认候选，其余交给受限模型归类或停止。"""
 
         acknowledgments = _acknowledgment_candidates(evidence)
         if len(acknowledgments) > 1:
-            return None, "deterministic", "recovery_candidate_ambiguous"
+            return None, "deterministic", "recovery_candidate_ambiguous", False
         if len(acknowledgments) == 1:
             candidate = acknowledgments[0]
             if candidate.ambiguous:
-                return None, "deterministic", "recovery_candidate_ambiguous"
+                return None, "deterministic", "recovery_candidate_ambiguous", False
             return (
                 UiRecoveryPlan(
                     anomaly="blocking_dialog",
@@ -369,24 +462,25 @@ class UnreadRecovery:
                 ),
                 "deterministic",
                 None,
+                False,
             )
         return self._model_plan(evidence, expected_page)
 
     def _model_plan(
         self, evidence: RecoveryEvidence, expected_page: PageKind
-    ) -> tuple[UiRecoveryPlan | None, str | None, str | None]:
-        """调用视觉/语义模型生成计划，并在程序侧完成候选和意图绑定。"""
+    ) -> tuple[UiRecoveryPlan | None, str | None, str | None, bool]:
+        """调用视觉/语义模型生成计划，并在程序侧绑定页面、候选和意图。"""
 
         candidates = _request_candidates(evidence)
         if not candidates:
-            return None, "model", "recovery_no_candidates"
+            return None, "model", "recovery_no_candidates", False
         prompt_path = (
             Path(self.prompt_dir) / "ui_recovery" / "system.md"
             if self.prompt_dir else _PROMPT_DIRECTORY / "ui_recovery" / "system.md"
         )
         prompt = validate_prompt_file(prompt_path)
         if not prompt.valid:
-            return None, "model", prompt.error_code or "recovery_prompt_invalid"
+            return None, "model", prompt.error_code or "recovery_prompt_invalid", False
         request = UiRecoveryRequest(
             contract_version="ui_recovery.v1",
             prompt_version=prompt.version,
@@ -405,25 +499,31 @@ class UnreadRecovery:
             image_png=evidence.screenshot,
         )
         if call.error_code:
-            return None, "model", "recovery_model_failed"
+            return None, "model", "recovery_model_failed", False
         try:
             plan = UiRecoveryPlan.model_validate(call.value)
             validate_ui_recovery_plan(plan, request)
         except (ValidationError, ValueError, TypeError):
-            return None, "model", "recovery_plan_rejected"
+            return None, "model", "recovery_plan_rejected", False
         if plan.recovery_intent == "stop":
-            return None, "model", "recovery_plan_no_action"
-        if plan.recovery_intent != "dismiss_dialog":
-            return None, "model", "recovery_intent_unsupported"
+            return None, "model", "recovery_plan_no_action", False
+        if plan.anomaly != "blocking_dialog":
+            return None, "model", "recovery_anomaly_intent_mismatch", False
         candidate = next(
             (item for item in evidence.candidates if item.candidate_id == plan.candidate_id),
             None,
         )
         if candidate is None or candidate.ambiguous:
-            return None, "model", "recovery_candidate_ambiguous"
-        if candidate.label not in _ACKNOWLEDGMENT_LABELS:
-            return None, "model", "recovery_intent_unbound"
-        return plan, "model", None
+            return None, "model", "recovery_candidate_ambiguous", False
+        role = _candidate_role(candidate)
+        if role in _UNSAFE_CANDIDATE_ROLES:
+            return None, "model", "recovery_candidate_role_unsupported", False
+        if candidate.label in _ACKNOWLEDGMENT_LABELS:
+            return plan, "model", None, False
+        if not candidate.label or not candidate.label.strip():
+            return None, "model", "recovery_candidate_unsupported", False
+        # 未知标签只有在弹窗内唯一可点击控件时由动作层复核并执行。
+        return plan, "model", None, True
 
     def _pause(
         self,
@@ -442,6 +542,9 @@ class UnreadRecovery:
             evidence_ref=self.last_evidence_ref,
             pause_reason=reason,
             final_status="paused",
+            recovery_attempts=self.attempts,
+            recovery_actions_executed=self.action_count,
+            recovery_inflight=self.recovery_inflight,
         )
         page = evidence.page if evidence else (
             action_error.page if action_error else None

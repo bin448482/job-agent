@@ -34,7 +34,9 @@ def _resume_fields(previous: dict[str, Any] | None) -> dict[str, Any]:
     keys = (
         "target", "observation_key", "conversation_key", "pending_decision_id",
         "capture_key", "last_confirmed_action", "action_index", "recovery_attempts",
-        "page_kind", "foreground_activity", "identity_summary", "filter_active",
+        "recovery_actions_executed", "recovery_action_index", "recovery_inflight",
+        "page_kind", "foreground_activity", "identity_summary",
+        "original_filter_active", "current_filter_active", "filter_touched",
         "evidence_ref", "side_effect_state",
     )
     return {
@@ -81,10 +83,11 @@ class CheckpointStore:
 
         keys = (
             "resumed_from", "resumed_stage", "stage", "recovery_attempts",
+            "recovery_actions_executed", "recovery_action_index", "recovery_inflight",
             "action_index", "last_confirmed_action", "page_kind", "foreground_activity",
-            "identity_summary", "filter_active", "evidence_ref", "side_effect_state",
-            "pause_reason", "observation_key", "conversation_key", "pending_decision_id",
-            "capture_key",
+            "identity_summary", "original_filter_active", "current_filter_active",
+            "filter_touched", "evidence_ref", "side_effect_state", "pause_reason",
+            "observation_key", "conversation_key", "pending_decision_id", "capture_key",
         )
         summary = {key: self.state[key] for key in keys if key in self.state}
         summary["target_present"] = self.state.get("target") is not None

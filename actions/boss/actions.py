@@ -384,9 +384,13 @@ class BossActions:
         )
 
     def acknowledge_dialog(
-        self, candidate_id: str, *, timeout_s: float
+        self,
+        candidate_id: str,
+        *,
+        timeout_s: float,
+        allow_unique_dialog_control: bool = False,
     ) -> DialogAcknowledgmentResult:
-        """按新鲜 UI 中唯一的“知道了”候选确认一次弹窗并重读页面。"""
+        """按新鲜弹窗内唯一候选确认一次；未知标签仅允许在弹窗唯一控件时执行。"""
 
         if not recovery.is_valid_candidate_id(candidate_id):
             raise ValueError("candidate_id must match the UiCandidateId contract")
@@ -394,7 +398,14 @@ class BossActions:
             "acknowledge_dialog",
             timeout_s,
             lambda deadline, operation_id: recovery.acknowledge_dialog(
-                self, candidate_id, deadline=deadline, operation_id=operation_id
+                self,
+                candidate_id,
+                deadline=deadline,
+                operation_id=operation_id,
+                allow_unique_dialog_control=allow_unique_dialog_control,
             ),
-            parameters={"candidate_id": candidate_id},
+            parameters={
+                "candidate_id": candidate_id,
+                "unique_dialog_control": allow_unique_dialog_control,
+            },
         )

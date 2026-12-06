@@ -729,8 +729,9 @@ LLM 只返回结构化恢复计划，不直接执行设备动作。计划至少�
 已实现范围：
 
 - `workflows/boss/checkpoint.py` 复用既有 `workflow_decisions`（`decision_type=unread_checkpoint`、`subject_type=conversation`）保存运行阶段、目标身份、observation/capture/pending 键、恢复次数、页面类型、前台 Activity、筛选状态、副作用状态和证据引用；每个动作前更新，动作后再次更新，暂停时保留开放断点，正常结束标记 resolved。旧库无需新增表或迁移。
-- `workflows/boss/unread_recovery.py` 先重新采集页面、XML、截图、前台状态与候选；存在唯一“知道了/我知道了”候选时确定性处理，否则调用受限 `ui_recovery` 模型。计划只允许 `dismiss_dialog` 或明确的 `stop`；`dismiss_dialog` 候选必须来自本次 XML、非歧义、标签为确认文案，`stop` 必须不选择候选。任何缺失、多个、陈旧、非确认标签、请求外候选或停止计划都在点击前拒绝。每次只点击一次，点击后重读页面，预算内仍异常则继续重新取证，超过 2 次恢复动作或时间预算耗尽即暂停。`ui_recovery` 提示词已升级为 v2，不再强迫模型在无安全候选时猜测控件。
-- `workflows/boss/unread_capture.py` 在打开/读取/滚动聊天遇到弹窗时先恢复再只读当前聊天；`workflows/boss/unread_messages.py` 在消息入口、列表读取、pending 恢复、采集、模型决定、回复预留、发送结果等副作用边界写入 checkpoint，并优先恢复最新断点对应的 pending。输入或发送结果可能发生时不重放，继续走既有 reconciliation 合同。
+- `workflows/boss/unread_recovery.py` 先重新采集页面、XML、截图、前台状态与候选；存在唯一“知道了/我知道了”候选时确定性处理，否则调用受限 `ui_recovery` 模型。计划只允许 `dismiss_dialog` 或明确的 `stop`；`dismiss_dialog` 必须归类为 `blocking_dialog`，候选必须来自本次 XML、非歧义，已知确认标签直接执行，未知标签只有在弹窗内只有一个可点击控件时才允许由动作层复核执行；`stop` 必须不选择候选。任何缺失、多个、陈旧、非确认标签、请求外候选、页面/意图不匹配或停止计划都在点击前拒绝。每次只点击一次，点击后重新采集截图/XML/前台证据并从新证据复核；预算内仍异常则继续重新取证，超过 2 次已执行恢复动作或时间预算耗尽即暂停。`ui_recovery` 提示词已升级为 v3，不再强迫模型在无安全候选时猜测控件。
+- `workflows/boss/unread_capture.py` 在打开/读取/滚动聊天遇到弹窗时先恢复再只读当前聊天；`workflows/boss/unread_messages.py` 在消息入口、列表读取、pending 恢复、采集、模型决定、回复预留、发送结果等副作用边界写入 checkpoint。`open_messages` 对 DIALOG 抛出的 `unsupported_page` 现在按页面证据进入同一恢复流程；已有 pending 的重启先读取当前页面，若已在目标聊天页则直接续接，不重新进入消息列表，原筛选基准单独保存。输入或发送结果可能发生时不重放，继续走既有 reconciliation 合同。
+- checkpoint 区分本目标的累计恢复尝试、已执行动作、动作 inflight、原始筛选、当前筛选和筛选是否已触碰。恢复预算按已执行动作跨重启累计；已耗预算时只重新取证查看当前页并暂停，不再点击。动作前写入 inflight，动作后按实际结果清除；若进程在动作或提交中间中断，重启不会重放未决恢复动作，已提交决定和消息键按既有稳定键去重。
 - `actions/boss/messages.py` 在聊天页缺少列表稳定 ID 时，仅当联系人和公司字段均由当前 XML 明确给出且匹配、职位字段若可见也匹配时才允许核验；否则仍返回 `identity_unavailable`/`identity_mismatch`。
 - 人工已关闭弹窗的当前聊天页会在下次运行重新核验身份后从 pending 续接，不重复创建 observation/capture；进程重启只读取最新开放 checkpoint，已提交决定、消息和发送预留按既有稳定键去重。
 
@@ -741,4 +742,4 @@ $env:PYTHONPATH = (Get-Location).Path
 python D:\Temp\job-agent-recovery-check\test_unread_recovery_e2e.py -v
 ```
 
-该脚本覆盖 9 个场景：已知弹窗关闭后续接、首次关闭未生效后预算内重试、预算耗尽暂停、模型返回不存在候选被拒绝、模型明确停止后零点击暂停、多个确认候选暂停、恢复后身份无法证明、发送 unknown 后第二次进程不重放、人工关闭弹窗后进程重启从最新 checkpoint 续接。断言包含实际点击次数、证据采集次数、决定/发送计数、pending 去重、checkpoint 恢复来源与开放状态，以及 CLI 摘要不含聊天正文、控件标签、XML 或证据绝对路径。本次 `python -m unittest discover -s tests -v` 为 218 项通过，临时脚本 9 项通过；尚未连接真实手机、正式业务库或真实模型，P2 实机验收仍未完成。
+该脚本覆盖 14 个场景：已知弹窗关闭后用新证据续接、首次关闭未生效后预算内重试、预算耗尽并跨重启只查看新页、模型返回不存在候选被拒绝、模型 stop/异常类型与意图不匹配时零点击、模型对未知标签唯一控件允许一次恢复、多个确认候选暂停、恢复后身份无法证明、发送 unknown 后第二次进程不重放、人工关闭弹窗后从当前聊天页续接并保留原筛选、已提交决定在闭环中断后不重复、恢复动作 unknown 后不重放、checkpoint 收尾写失败不报告完成，以及真实 `BossActions` + 合成底层设备 XML 的 `open_messages` DIALOG 入口恢复。断言包含实际点击次数、点击前后不同证据、证据采集次数、决定/发送计数、pending 去重、恢复预算与 inflight 跨进程状态、原筛选/当前筛选、checkpoint 恢复来源与开放状态，以及 CLI 摘要不含聊天正文、控件标签、XML 或证据绝对路径。本次 `python -m unittest discover -s tests -v` 为 219 项通过，临时脚本 14 项通过；尚未连接真实手机、正式业务库或真实模型，P2 实机验收仍未完成。
