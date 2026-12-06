@@ -80,6 +80,28 @@ class TestArgumentParser(unittest.TestCase):
         args = self.parser.parse_args(["workflow", "test-wf", "--format", "json"])
         self.assertEqual(args.format, "json")
 
+    def test_unread_workflow_database_override(self):
+        """Unread workflow accepts a one-run database path override."""
+        args = self.parser.parse_args([
+            "workflow", "unread-messages", "--serial", "synthetic", "--db", "acceptance.sqlite3",
+        ])
+        self.assertEqual(args.db, "acceptance.sqlite3")
+
+    def test_database_override_defaults_to_unset(self):
+        """Other workflow invocations do not override the configured database by default."""
+        args = self.parser.parse_args(["workflow", "unread-messages", "--serial", "synthetic"])
+        self.assertIsNone(args.db)
+
+    @patch("cli.main.load_settings")
+    def test_new_jobs_override_is_rejected_before_loading_settings(self, mock_load_settings):
+        """The unsupported new-jobs option is rejected before configuration loading."""
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            result = main(["workflow", "new-jobs", "--serial", "synthetic", "--db", "unused.sqlite3"])
+
+        self.assertEqual(result, 2)
+        self.assertIn("db_override_unsupported", stdout.getvalue())
+        mock_load_settings.assert_not_called()
+
 
 class TestMainFunction(unittest.TestCase):
     """主函数行为测试。"""

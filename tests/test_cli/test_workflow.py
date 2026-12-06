@@ -2,11 +2,17 @@
 
 import argparse
 import json
+import tempfile
 import unittest
 from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from cli.commands.workflow import _format_result, workflow_command
+from cli.main import main
+from config.settings import Settings
+from database.queries import open_db
 
 
 class TestResultFormatting(unittest.TestCase):
@@ -126,6 +132,114 @@ class TestWorkflowCommand(unittest.TestCase):
                 result = workflow_command(args)
 
         self.assertEqual(result, 1)
+
+    @patch("cli.commands.workflow.new_jobs_command")
+    def test_new_jobs_explicitly_rejects_database_override(self, mock_new_jobs):
+        """new-jobs reports that the unread-only database option is unsupported."""
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            result = workflow_command(argparse.Namespace(
+                workflow_id="new-jobs", serial="synthetic", db="acceptance.sqlite3",
+            ))
+
+        self.assertEqual(result, 2)
+        self.assertEqual(json.loads(stdout.getvalue())["reason"], "db_override_unsupported")
+        mock_new_jobs.assert_not_called()
+
+    @patch("cli.commands.workflow.new_jobs_command")
+    def test_new_jobs_without_override_preserves_existing_route(self, mock_new_jobs):
+        """new-jobs still reaches its existing handler when no override is supplied."""
+        mock_new_jobs.return_value = 0
+        result = workflow_command(argparse.Namespace(
+            workflow_id="new-jobs", serial="synthetic", db=None,
+        ))
+
+        self.assertEqual(result, 0)
+        mock_new_jobs.assert_called_once()
+
+
+class TestUnreadDatabaseOverride(unittest.TestCase):
+    """未读 CLI 数据库路径覆盖及设备创建边界测试。"""
+
+    def _invoke_cli(self, db_path: str, default_db: str) -> int:
+        """Invoke the production CLI route with isolated settings and a synthetic path."""
+        with patch("cli.main.load_settings", return_value=Settings(db_path=default_db)):
+            return main([
+                "workflow", "unread-messages", "--serial", "synthetic", "--max-seconds", "60",
+                "--db", db_path,
+            ])
+
+    def _successful_preflight(self):
+        """Return a synthetic profile and passing preflight result for local database tests."""
+        return (
+            patch(
+                "llm.preflight.check_llm_preflight",
+                return_value=SimpleNamespace(ok=True, blocking_codes=[]),
+            ),
+            patch(
+                "llm.preflight.load_profile",
+                return_value=SimpleNamespace(valid=True, profile=object(), error_code=None),
+            ),
+        )
+
+    def test_override_opens_only_existing_complete_database(self):
+        """The selected synthetic database opens and the configured fallback stays untouched."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected_db = root / "acceptance.sqlite3"
+            default_db = root / "default.sqlite3"
+            connection = open_db(selected_db)
+            connection.close()
+            check_preflight, load_profile = self._successful_preflight()
+            with check_preflight, load_profile:
+                with patch("cli.commands.unread_messages.AndroidAdbDevice") as device_factory:
+                    with patch("cli.commands.unread_messages.TraceContext.create", return_value=object()):
+                        with patch("cli.commands.unread_messages.BossActions"):
+                            with patch("cli.commands.unread_messages.RunContext"):
+                                with patch(
+                                    "workflows.boss.unread_messages.run_unread_message_batch",
+                                    return_value={"status": "completed"},
+                                ):
+                                    with patch("sys.stdout", new_callable=StringIO) as stdout:
+                                        result = self._invoke_cli(str(selected_db), str(default_db))
+
+            self.assertEqual(result, 0)
+            self.assertEqual(json.loads(stdout.getvalue())["status"], "completed")
+            device_factory.assert_called_once()
+            self.assertTrue(selected_db.is_file())
+            self.assertFalse(default_db.exists())
+
+    def test_missing_empty_and_corrupt_databases_fail_before_device_creation(self):
+        """Invalid paths return one JSON result without creating a database or device."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing_db = root / "missing.sqlite3"
+            empty_db = root / "empty.sqlite3"
+            empty_db.touch()
+            corrupt_db = root / "corrupt.sqlite3"
+            corrupt_contents = b"synthetic corrupt sqlite bytes"
+            corrupt_db.write_bytes(corrupt_contents)
+            check_preflight, load_profile = self._successful_preflight()
+            with check_preflight, load_profile:
+                with patch("cli.commands.unread_messages.AndroidAdbDevice") as device_factory:
+                    for database_path in (missing_db, empty_db, corrupt_db):
+                        with self.subTest(path=database_path.name):
+                            with patch("sys.stdout", new_callable=StringIO) as stdout:
+                                result = self._invoke_cli(
+                                    str(database_path), str(root / "default.sqlite3")
+                                )
+
+                            self.assertEqual(result, 1)
+                            payload = json.loads(stdout.getvalue())
+                            self.assertEqual(payload["status"], "failed")
+                            self.assertIn(payload["reason"], {
+                                "database_unavailable", "database_schema_invalid",
+                            })
+                            self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+                            device_factory.assert_not_called()
+
+            self.assertFalse(missing_db.exists())
+            self.assertEqual(empty_db.stat().st_size, 0)
+            self.assertEqual(corrupt_db.read_bytes(), corrupt_contents)
 
 
 if __name__ == "__main__":

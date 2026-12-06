@@ -13,7 +13,7 @@
   - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）
   - `query.py`: 数据查询工具
-  - `workflow.py`: 保留通用工作流入口，并路由新职位批次命令
+  - `workflow.py`: 保留通用工作流入口，并路由新职位批次和未读 HR 命令
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，LLM 配置缺失时不创建设备或访问数据库
   - `unread_messages.py`: 未读 HR 共享预检、profile 加载、资源初始化和单行 JSON 输出
   - `AGENTS.md`: 子命令目录索引与公共约束
@@ -38,11 +38,13 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ```
 python -m cli workflow WORKFLOW_ID [--format text|json]
 python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]
-python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies]
+python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--db PATH]
 ```
 通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。缺少 LLM 配置时在设备构造和数据库访问前结束。`--help` 不读取 `.env`。
 
 `unread-messages` 先调用 `llm.preflight.check_llm_preflight()` 校验配置、画像、提示词和隐私状态，失败时在打开数据库或创建设备前输出单行 JSON。缺省只扫描、采集、决策和持久化待办，不发送；`--authorize-replies` 明确授权本次策略允许的批量文本回复，不逐条询问。工作流覆盖可答草稿、不回复、待人工、仅意图与待办四种生产响应模式；`decision_pending` 始终不构成发送授权。未知发送保留现场并暂停，已确认任务不阻断后续会话。命令预算默认 600 秒；输出不包含聊天正文、提示词或模型原始响应。
+
+`unread-messages --db PATH` 仅覆盖本次进程内的 `Settings.db_path`，不读取额外配置文件；未指定时仍使用 `.env` 的 `DB_PATH`。指定路径必须是已存在且通过 `quick_check`、包含完整九表的 SQLite 库，校验失败以单行 JSON 返回且不创建设备。`new-jobs` 不支持 `--db`，传入时明确返回拒绝结果。
 
 `--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求LLM，保留配置校验。
 

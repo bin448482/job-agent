@@ -47,6 +47,17 @@ def workflow_command(args: argparse.Namespace) -> int:
     """
     workflow_id = getattr(args, "workflow_id", None)
     output_format = getattr(args, "format", "text")
+    db_override = getattr(args, "db", None)
+
+    if db_override is not None and workflow_id != "unread-messages":
+        if workflow_id == "new-jobs":
+            print(json.dumps({
+                "workflow": "new_jobs", "status": "failed", "reason": "db_override_unsupported",
+                "errors": ["db_override_unsupported"],
+            }, separators=(",", ":")))
+        else:
+            print("Error: --db is only supported with unread-messages", file=sys.stderr)
+        return 2
 
     if workflow_id == "new-jobs":
         serial = getattr(args, "serial", None)

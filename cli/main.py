@@ -94,6 +94,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
     workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs 和 unread-messages")
     workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（设备工作流必填）")
+    workflow_parser.add_argument("--db", default=None, help="未读工作流数据库路径（默认读取 .env 的 DB_PATH）")
     workflow_parser.add_argument("--manual", action="store_true", help="人工已确认本次新职位批次，跳过冷却（日限仍生效）")
     workflow_parser.add_argument(
         "--authorize-replies", action="store_true",
@@ -122,6 +123,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if any(argument in {"-h", "--help"} for argument in arguments):
             parser.parse_args(arguments)
         args = parser.parse_args(arguments)
+        if (
+            args.command == "workflow"
+            and getattr(args, "db", None) is not None
+            and getattr(args, "workflow_id", None) != "unread-messages"
+        ):
+            return workflow_command(args)
         if args.command == "doctor" and args.subcommand in {"check", "fix"}:
             json_output = bool(getattr(args, "json_output", False)) or getattr(args, "format", "text") == "json"
             return run_doctor(

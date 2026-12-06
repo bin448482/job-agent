@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,9 @@ def unread_messages_command(args: Any) -> int:
 
     operation_id = f"unread-{uuid.uuid4().hex}"
     settings: Settings = getattr(args, "settings")
+    db_override = getattr(args, "db", None)
+    if db_override is not None:
+        settings = replace(settings, db_path=db_override)
     max_seconds = getattr(args, "max_seconds", 600)
     serial = getattr(args, "serial", None)
     if type(max_seconds) is not int or max_seconds <= 0:
