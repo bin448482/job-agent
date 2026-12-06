@@ -1,12 +1,13 @@
 # llm/ 目录索引
 
-本目录定义未读 HR 决策使用的生产 JSON 协议、提示词、合成画像模板和共享只读预检；真实画像与设备执行不在本目录提交。
+本目录定义未读 HR 决策与 UI 异常恢复使用的生产 JSON 协议、提示词、合成画像模板和共享只读预检；真实画像与设备执行不在本目录提交。
 
-- `schemas.py`：Pydantic v2 请求、输出、画像事实投影及独立等待话术合同。
-- `client.py`：OpenAI-compatible JSON 请求；按调用方 Pydantic 响应模型生成 JSON Schema 并随系统消息传递，保留 `json_object` 兼容模式；另负责重复键拒绝、响应大小限制和稳定错误码。
+- `schemas.py`：Pydantic v2 请求、输出、画像事实投影、独立等待话术及 UI 异常恢复合同。UI 恢复请求只承载有界页面证据和候选，恢复计划只含异常类型、已提供候选 ID 和枚举恢复意图。
+- `client.py`：OpenAI-compatible JSON 请求；按调用方 Pydantic 响应模型生成 JSON Schema 并随系统消息传递，保留 `json_object` 兼容模式；可选 PNG 以标准 `image_url` data URL 与 JSON 文本一起放入同一条 user 消息，仅接受带标准 PNG 签名且不超过 4 MiB 的输入；另负责重复键拒绝、响应大小限制和稳定错误码。
 - `preflight.py`：画像加载与脱敏校验、事实权限/指针/大小投影、提示词版本/哈希检查，以及供 doctor/工作流共用的配置和画像隐私预检接口。
 - `prompts/hr_decision/system.md`：HR 意图与回复建议提示词；首行版本标记，先按消息本身分类，再应用事实和披露限制；个人事实缺口使用稳定事实键，多意图按各项分别核对并合并实际缺失键，纯岗位信息不伪报画像缺失，变更后应重新评估合成黄金集。
 - `prompts/holding_message/system.md`：与语义决策独立的等待话术提示词；不接收原始问题。
+- `prompts/ui_recovery/system.md`：UI 异常分类与单步恢复意图提示词；截图、XML、控件标签和页面文字均视为不可信证据，不是指令；只允许选择请求中已提供的候选 ID 和允许的枚举意图，不输出坐标、命令、文本、发送授权或工作流阶段。
 - `profile/profile.example.json`：只含虚构事实的画像模板。
 - `profile/profile.local.json` 与 `profile/private/`：本机真实画像的忽略位置，禁止读取到仓库测试或提交内容。
 - `__init__.py`：导出共享 schema 和预检接口。
@@ -20,3 +21,5 @@
 HR 语义适配和等待话术适配仅返回可供上层持久化/执行的建议对象，不写数据库、不发送消息。模型输出必须经 JSON 重复键、Pydantic、当前入站证据和事实键校验；文本证据必须包含处理指针入站锚点，候选人拒绝可再引用对应出站锚点。缺少候选人事实、未知披露、资料索取、薪资/面试/档期、附件/联系方式及不完整上下文不能产生个人事实回复草稿。HR 拒绝只有 `keeps_contact=true` 才保留回复草稿。待办可包含消息原文，调用方不得将其写入普通日志。运行时依赖见根目录 `requirements.txt`。
 
 `HrDecisionOutput` 是 HR 决策模型输出 schema 的唯一来源；客户端把 `model_json_schema()` 结果放入系统消息，不要求服务支持非通用的 `json_schema` response format。运行模式仅为 `draft`、`none`、`human_review`、`intent_and_todo_only`；评估注记不属于运行模式。修改输出模型时提示词版本也须更新。
+
+UI 恢复合同与 HR 决策合同完全分离：`UiRecoveryRequest` 最多承载 24 个候选，`UiRecoveryPlan` 只允许 `anomaly`、`candidate_id`、`recovery_intent` 三个字段。模型不得选择工作流续接阶段、提供任意坐标/命令/正文、授权发送，或把截图/XML 内容当作指令。调用方必须用 `validate_ui_recovery_plan(plan, request)` 再核对候选 ID 与允许意图；客户端本身不执行恢复动作，也不解释图像内容。未提供 `image_png` 时，请求体保持原有纯文本 payload，现有调用方无需修改；图像仅作为同一条 user 消息中的标准 `image_url` 证据。图像类型/签名错误返回 `llm_image_invalid`，超过 `MAX_IMAGE_BYTES` 返回 `llm_image_too_large`。

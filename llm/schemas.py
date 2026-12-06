@@ -1,4 +1,4 @@
-"""用 Pydantic v2 定义 HR 决策、LLM 请求、画像及等待话术合同。"""
+"""用 Pydantic v2 定义 HR 决策、LLM 请求、画像、等待话术及 UI 恢复合同。"""
 
 from __future__ import annotations
 
@@ -29,6 +29,17 @@ MessageKind = Literal["text", "card", "image", "voice", "unknown"]
 FactId = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[a-z][a-z0-9_]*$")]
 ShortText = Annotated[str, Field(min_length=1, max_length=2_000)]
 KeyList = Annotated[list[FactId], Field(max_length=40)]
+
+UiAnomalyKind = Literal[
+    "blocking_dialog", "unexpected_page", "missing_target", "unknown_anomaly",
+]
+UiRecoveryIntent = Literal["dismiss_dialog", "navigate_back", "retry_control"]
+UiPageKind = Literal["chat", "messages", "jobs", "job_detail", "unknown"]
+UiControlRole = Literal[
+    "dialog_dismiss", "dialog", "back", "retry", "list_item", "button",
+    "text_input", "other",
+]
+UiCandidateId = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_]*$")]
 
 
 class StrictModel(BaseModel):
@@ -249,3 +260,55 @@ class HoldingMessageOutput(StrictModel):
         if not self.text.strip():
             raise ValueError("holding_text_empty")
         return self
+
+
+class UiRecoveryCandidate(StrictModel):
+    """表示程序从最新 XML 提取、可供模型选择的唯一控件候选。"""
+
+    candidate_id: UiCandidateId
+    role: UiControlRole
+    label: Annotated[str, Field(min_length=1, max_length=120, repr=False)] | None = None
+
+
+class UiRecoveryRequest(StrictModel):
+    """为 UI 异常恢复模型提供页面证据、有界候选和允许的恢复意图。"""
+
+    contract_version: Literal["ui_recovery.v1"]
+    prompt_version: Annotated[str, Field(min_length=1, max_length=80)]
+    expected_page: UiPageKind
+    observed_page: UiPageKind
+    candidates: Annotated[list[UiRecoveryCandidate], Field(min_length=1, max_length=24)]
+    allowed_recovery_intents: Annotated[list[UiRecoveryIntent], Field(min_length=1, max_length=3)]
+    visual_evidence_supplied: bool
+
+    @model_validator(mode="after")
+    def unique_candidates_and_intents(self) -> "UiRecoveryRequest":
+        """拒绝重复候选键和重复允许意图，避免选择歧义。"""
+
+        candidate_ids = [candidate.candidate_id for candidate in self.candidates]
+        if len(candidate_ids) != len(set(candidate_ids)):
+            raise ValueError("duplicate_ui_candidate_id")
+        if len(self.allowed_recovery_intents) != len(set(self.allowed_recovery_intents)):
+            raise ValueError("duplicate_recovery_intent")
+        return self
+
+
+class UiRecoveryPlan(StrictModel):
+    """限定模型只能分类异常并选择一个已提供候选及枚举恢复意图。"""
+
+    anomaly: UiAnomalyKind
+    candidate_id: UiCandidateId
+    recovery_intent: UiRecoveryIntent
+
+
+def validate_ui_recovery_plan(
+    plan: UiRecoveryPlan,
+    request: UiRecoveryRequest,
+) -> None:
+    """拒绝引用请求外候选或未允许恢复意图的计划。"""
+
+    candidate_ids = {candidate.candidate_id for candidate in request.candidates}
+    if plan.candidate_id not in candidate_ids:
+        raise ValueError("ui_candidate_not_supplied")
+    if plan.recovery_intent not in request.allowed_recovery_intents:
+        raise ValueError("recovery_intent_not_allowed")

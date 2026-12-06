@@ -1,7 +1,12 @@
-"""发送受限 OpenAI-compatible JSON 请求并归一化所有外部错误。"""
+"""发送受限 OpenAI-compatible JSON 请求并归一化所有外部错误。
+
+文本调用保持原 payload；可选 PNG 输入以标准 image_url data URL 与 JSON 文本
+一起放入同一条 user 消息。PNG 必须带标准签名且不超过 4 MiB。
+"""
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import socket
@@ -16,6 +21,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from config.settings import Settings
 
 MAX_RESPONSE_BYTES = 16_384
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 Transport = Callable[[str, Mapping[str, str], bytes, float], tuple[int, bytes]]
 
@@ -92,6 +99,21 @@ def parse_json(text: str) -> object:
     )
 
 
+def _encode_png_data_url(image_png: bytes | None) -> tuple[str | None, str | None]:
+    """校验 PNG 类型、签名和大小，并编码为 OpenAI-compatible data URL。"""
+
+    if image_png is None:
+        return None, None
+    if not isinstance(image_png, bytes):
+        return None, "llm_image_invalid"
+    if len(image_png) > MAX_IMAGE_BYTES:
+        return None, "llm_image_too_large"
+    if len(image_png) < len(_PNG_SIGNATURE) or not image_png.startswith(_PNG_SIGNATURE):
+        return None, "llm_image_invalid"
+    encoded = base64.b64encode(image_png).decode("ascii")
+    return f"data:image/png;base64,{encoded}", None
+
+
 def _urllib_transport(
     url: str, headers: Mapping[str, str], body: bytes, timeout_s: float
 ) -> tuple[int, bytes]:
@@ -112,8 +134,9 @@ def request_json(
     *,
     response_schema: type[BaseModel] | None = None,
     transport: Transport | None = None,
+    image_png: bytes | None = None,
 ) -> JsonCallResult:
-    """发送 Pydantic 请求和可选响应 schema，并返回严格解析的模型 JSON。"""
+    """发送 Pydantic 请求和可选 PNG，并返回严格解析的模型 JSON。"""
 
     if not isinstance(system_prompt, str) or not system_prompt.strip():
         return JsonCallResult(error_code="llm_prompt_invalid")
@@ -124,8 +147,17 @@ def request_json(
     if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
             or not math.isfinite(timeout_s) or timeout_s <= 0):
         return JsonCallResult(error_code="llm_config_invalid")
+    image_url, image_error = _encode_png_data_url(image_png)
+    if image_error:
+        return JsonCallResult(error_code=image_error)
     try:
         user_json = payload.model_dump_json(exclude_none=False)
+        user_content: str | list[dict[str, object]] = user_json
+        if image_url is not None:
+            user_content = [
+                {"type": "text", "text": user_json},
+                {"type": "image_url", "image_url": {"url": image_url}},
+            ]
         schema_prompt = system_prompt
         if response_schema is not None:
             if not isinstance(response_schema, type) or not issubclass(response_schema, BaseModel):
@@ -149,7 +181,7 @@ def request_json(
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": schema_prompt},
-                {"role": "user", "content": user_json},
+                {"role": "user", "content": user_content},
             ],
         }, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     except (TypeError, ValueError, ValidationError):
@@ -201,5 +233,6 @@ def request_json(
 
 
 __all__ = [
-    "JsonCallResult", "Transport", "parse_json", "request_json", "validate_llm_settings",
+    "JsonCallResult", "MAX_IMAGE_BYTES", "Transport", "parse_json", "request_json",
+    "validate_llm_settings",
 ]
