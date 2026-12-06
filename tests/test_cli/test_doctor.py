@@ -194,9 +194,10 @@ class DoctorCliTests(unittest.TestCase):
 
     def test_optional_evaluation_checks_and_default_probe_are_nonblocking(self) -> None:
         """Missing Node/promptfoo and a disabled model probe are explicit skips without requests."""
-        with patch("doctor.checks.shutil.which", return_value=None):
-            self.assertEqual(check_node().status, "SKIP")
-            self.assertEqual(check_promptfoo().status, "SKIP")
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("doctor.checks.shutil.which", return_value=None):
+                self.assertEqual(check_node().status, "SKIP")
+                self.assertEqual(check_promptfoo(directory).status, "SKIP")
         with patch("llm.client.request_json") as request:
             result = check_llm_probe(self.settings)
         self.assertEqual(result.status, "SKIP")
