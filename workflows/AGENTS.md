@@ -8,7 +8,7 @@
 - `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定和操作终态。
 - `llm.py`：保留现有配置校验和兼容入口，返回用户指定固定智能体招呼，不发起LLM请求。
 - `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；每次请求把 `llm/` 中对应 Pydantic 输出模型生成的 schema 传给模型，适配层继续独立校验枚举、处理指针证据、重复消息歧义、事实和业务边界；多意图的缺失事实按各项分别核对后合并实际缺失键，不清空也不添加无关键；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
-- `boss/unread_messages.py`：串行扫描未读 HR、恢复 pending 发现、先验证未读筛选及结果页、恢复运行前筛选、持久化决定/人工待办，并在本轮授权且新鲜度核验通过后调用 B2；未知发送会阻止后续操作。
+- `boss/unread_messages.py`：串行扫描未读 HR、恢复 pending 发现、先验证未读筛选及结果页、恢复运行前筛选、持久化决定/人工待办，并在本轮授权且新鲜度核验通过后调用 B2；未知发送会阻止后续操作。已知无副作用列表读取 timeout/invalid_page 可经 `doctor.runtime` 分类后仅重采一次前台和列表状态，且必须再次证明消息页；原因、次数、页面核验及筛选恢复结果写入脱敏 `runtime_recovery` 摘要。
 - `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。
 - `boss/`：BOSS 专属工作流及 HR 语义决策适配；入口与索引见 `boss/AGENTS.md`。
 - `__init__.py`：按请求惰性公开通用与 BOSS 工作流主要类型和入口，避免导入单个工作流时加载无关依赖。

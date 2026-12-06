@@ -27,7 +27,7 @@
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
 - workflows/：保留通用决定管线，并实现 BOSS 新职位批次、带原筛选状态恢复的未读 HR 多会话闭环编排、九表记录及 HR 语义适配；模块文档见 workflows/AGENTS.md。
 - llm/：Pydantic v2 决策/画像合同、外置提示词、合成模板、JSON 客户端与共享预检；模块文档见 llm/AGENTS.md，真实画像只留本机。
-- doctor/：只读环境检查（含可选 Node/promptfoo 状态与显式合成 LLM 探针）、默认未读 HR 共享预检、退出码/结果模型与安全本地修复；模块文档见 doctor/AGENTS.md。
+- doctor/：只读环境检查（含可选 Node/promptfoo 状态与显式合成 LLM 探针）、默认未读 HR 共享预检、退出码/结果模型、安全本地修复及未读列表故障的有限运行期分类；模块文档见 doctor/AGENTS.md。
 - cli/：`python -m cli` 命令行接口，含 doctor check/fix（`--probe-llm` 仅显式请求合成探针）、query、BOSS 新职位批次和未读 HR workflow JSON 入口；未读工作流支持单次 `--db PATH` 覆盖；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），含 skill 同步与数据库初始化/schema 管理；模块文档见 scripts/AGENTS.md。
 - evals/：开发期模型评估；`evals/promptfoo/` 的正式评估使用合成黄金集，显式本地诊断读取预生成 JSON；结果写入所选项目根目录忽略的 `data/evals/`；目录索引见 evals/AGENTS.md。

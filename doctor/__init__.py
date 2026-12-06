@@ -31,6 +31,7 @@ from .fixer import (
 from .adb_check import DiagnosisCheck, DiagnosisReport, diagnose_adb
 from .database_check import DatabaseReport, diagnose_database
 from .workflow_check import WorkflowReport, diagnose_workflow
+from .runtime import RuntimeDiagnosis, diagnose_runtime_fault
 
 __all__ = [
     # 环境检查与修复（main）
@@ -66,4 +67,6 @@ __all__ = [
     "diagnose_adb",
     "diagnose_database",
     "diagnose_workflow",
+    "RuntimeDiagnosis",
+    "diagnose_runtime_fault",
 ]

@@ -561,3 +561,71 @@ P0–P3 所需合同、`llm/` Pydantic/JSON 客户端、共享预检、未读证
 三轮每轮 14/14 案例通过结构、意图、证据等全部硬断言（153/153）；rubric 分别为 13/14、14/14、14/14，三轮重复失败为空，原 `attachment_contact_request_001` 三轮均通过。第 1 轮 `configured_profile_fact_question_001` 单独未通过 rubric，但全部硬断言通过；该轮候选 JSON 引用了配置中的 `skill_area`，评分理由仍质疑该事实有无引用，后两轮 rubric 通过。`LLM_GRADER_*` 未配置，评分回退到与业务相同的 `LLM_*` 模型，因此 rubric 属同模型自评，不能视为独立质量证明；摘要不记录密钥或模型输出，完整模型标识也未作为独立评估元数据留存。
 
 合并主线 `2ab3be5` 后解决了 `workflows/AGENTS.md` 索引冲突，保留 HR 语义合同说明并纳入 `boss/unread_messages.py` 索引。合并后主树临时合成 CLI 回归 9 个测试方法通过；全量 `python -m unittest discover -s tests -v` 196 项通过，`python evals/promptfoo/validate_offline.py` 通过。未再次调用模型，未读取真实画像或业务数据库，未操作手机或发送消息。以上只证明本轮代码与合成评估结果，不代表未读工作流实机验收通过；未读多会话真实设备测试和业务库核对仍未完成。
+
+## 十九、未读工作流运行期诊断与有限恢复（2026-12-06）
+
+### 现状与缺口
+
+当前 CLI 顺序为参数校验、`llm.preflight.check_llm_preflight()` 与画像合同校验、既有 SQLite 打开及完整性/九表检查、设备与 `BossActions` 装配，最后进入 `run_unread_message_batch()`。preflight 是工作流启动前共享的只读配置/提示词/画像/依赖检查；`doctor check` 独立展示该结果，`doctor fix` 是显式 CLI 初始化命令。现有 `doctor/fixer.py` 的常规修复覆盖本机配置/目录、可选数据库初始化和 ADB server 启动，未读工作流分支只初始化缺失模板/目录。它们没有在工作流错误边界中运行，也不适合对运行期故障一概调用。
+
+工作流已有结构化 `BossActionError`（稳定原因、最近页面和副作用可能性）、unknown/inflight 停止合同以及退出时一次筛选状态恢复尝试；但 `BossActionError` 当前统一暂停，没有限次的页面只读重采与恢复审计。该缺口不要求重写 preflight 或既有 fixer。
+
+### 职责与状态机
+
+- CLI 保持既有预检、`--db`、数据库及设备装配合同；不触发 onboarding、通用 `doctor fix` 或 ADB 启动。
+- `doctor/runtime.py` 提供纯只读的结构化故障分类，输入是已知动作阶段、稳定错误码、副作用标记和本轮恢复次数；它不读取 `.env`、画像、消息正文，不直接派发设备命令。
+- 未读工作流仅在 `read_conversation_list` 这一已知只读阶段处理 `timeout` 或 `invalid_page` 且副作用标记明确为 false 的错误。恢复动作依次只读调用 `inspect_page()` 和一次 `read_conversation_list()`，不重放失败的导航、滚动、筛选、会话打开或聊天采集操作；两次检查都必须证实当前为消息页。
+- 只有一次重采明确得到 `PageKind.MESSAGES` 的配对列表页，工作流才从这份新鲜列表状态继续；筛选状态仍按原合同重新核验。恢复失败、页面未知或状态不符均暂停。
+- 本轮恢复次数上限为一次。后续故障直接暂停；错误可能已有副作用时不继续扫描，不重放沟通、输入或发送。
+
+```mermaid
+stateDiagram-v2
+    [*] --> Running
+    Running --> Diagnose: 已知只读列表读取抛结构化错误
+    Diagnose --> Recheck: 阶段/错误在白名单且无副作用、预算可用、恢复数为0
+    Diagnose --> Paused: 其他错误、可能副作用或恢复数已用
+    Recheck --> Running: 单次重采证实消息列表页，筛选前置条件重新核验
+    Recheck --> Paused: 重采失败、页面/筛选状态不符
+    Running --> RestoreFilter: 扫描退出且本轮改过筛选
+    RestoreFilter --> Completed: 原筛选状态核验恢复
+    RestoreFilter --> Paused: 恢复失败并记录
+    Running --> Paused: 输入/发送结果未知或身份/新鲜度未知
+    Paused --> [*]
+    Completed --> [*]
+```
+
+### 故障分类与允许动作
+
+| 阶段/结果 | doctor 分类 | 自动动作 | 后续边界 |
+|---|---|---|---|
+| `read_conversation_list` 的 `timeout` 或 `invalid_page`，且 `effect_may_have_occurred=False` | 可尝试 `reread_messages_state` | `inspect_page()` 后只重采列表一次 | 两次检查都必须确认消息页；否则暂停 |
+| 同一列表读取阶段但副作用标记为真，或恢复已用 | 不可自动恢复 | 无 | 保留现场并报告稳定错误码 |
+| 设备离线/未授权、ADB/IME/app 缺失、配置/画像/依赖阻断 | 人工环境处理 | 不启动 server、不安装、不授权、不改配置 | 结构化报告给出具体检查项 |
+| 身份歧义、新鲜度失败、数据库/schema 问题 | 不可自动修复 | 无 | 不降级身份/新鲜度合同，不改库 |
+| 输入或发送 `unknown`、沟通可能已发生 | 不可重放 | 无输入/发送/网络重试 | 保留审计与当前页面，进入人工 reconciliation |
+| 原筛选状态恢复 | 仅执行既有一次恢复合同 | 已有恢复函数尝试并核验，不对未知状态重复点击 | 成功/失败写入脱敏审计；失败暂停 |
+
+通用 `doctor fix` 的初始化文件、目录、数据库和 ADB server 操作不在运行期恢复白名单。当前工作流失败时，不以第二次 ADB/UI 状态变化动作试错。
+
+### 审计与验收矩阵
+
+每次运行的结构化 `runtime_recovery` 摘要包括 `attempts`、`events`（阶段、稳定原因码、分类、允许动作、尝试次数、重检页面类型与终态）、`filter_restore` 及最终状态。摘要只写入现有 `operation_records.error_detail` 和单行 CLI JSON，不包含联系人、消息、模型原文、画像事实、ADB 输出或凭据。无恢复时 attempts 为零；筛选未修改时明确记为 `not_required`。
+
+| 合成场景 | 必须观察到的结果 |
+|---|---|
+| 列表只读读取首次确定性 timeout，重采得到消息页 | 恢复一次，使用重采列表继续扫描 |
+| 列表读取恢复失败或状态无法证明 | 结构化暂停，无重复导航/滚动/沟通/发送 |
+| 输入/发送结果 unknown | 恢复次数为零，无输入/发送重放 |
+| 运行期允许恢复故障再次出现 | 恢复总次数不超过一次并暂停 |
+| 任意筛选退出路径 | 原筛选已核验恢复，或明确记录失败及原因 |
+| 所有恢复与暂停路径 | CLI/数据库审计无合成消息正文 |
+
+### 实施与离线验证
+
+按上述合同新增 `doctor.runtime.diagnose_runtime_fault()`，并在未读工作流的消息列表只读读取边界调用。唯一可恢复故障为无副作用 `timeout`/`invalid_page`，运行内合计最多一次：重采当前前台页，再重读列表并再次证明消息页。工作流使用重读得到的当前列表状态继续既有筛选核验/扫描；恢复失败以 `runtime_recovery_failed` 暂停。发送 unknown、任何有副作用可能的动作和其他结构化错误不进入该分支。运行结果与 `operation_records.error_detail` 加入不含业务正文的 `runtime_recovery`，记录原因、动作建议、次数、重检页型、终态及筛选恢复/保留失败状态。
+
+现有 `doctor check`、`doctor fix`、`llm.preflight.check_llm_preflight()` 合同未改；运行期分类器不调用 fixer。既有 fixer 的 ADB server 启动、缺失配置/目录、显式数据库初始化和 onboarding 模板修复继续只属于显式 doctor 命令。
+
+临时合成回归 `python -m unittest data.tmp_checks.test_unread_runtime_recovery -v` 覆盖 8 个测试方法：运行期白名单分类及一次上限、正式 CLI parser/handler 到工作流路径的可修复读取后继续、重检失败暂停、副作用不确定不重采、当前发送 unknown 不触发恢复或第二次发送、历史 unknown pending 不触发设备动作、筛选恢复及恢复失败审计、审计不含合成聊天正文。该脚本位于忽略的 `data/tmp_checks/`，只使用 FakeActions、合成 Profile 与临时 SQLite；未读取 `.env`、画像、正式业务库、真实消息或网络，也未连接设备。
+
+本轮 `python -m unittest discover -s tests -v` 为 209 项通过，`python evals/promptfoo/validate_offline.py` 通过，`git diff --check` 通过。历史临时闭环脚本 `data/tmp_checks/test_unread_cli_workflow.py` 在本工作树不存在；重跑其指定 unittest 命令得到 `ModuleNotFoundError`，且工作区搜索没有同名副本。因此不声称该历史 9 方法脚本已复跑；上述新增临时集验证本次运行期恢复合同。只完成离线机制验证，不代表未读工作流实机验收。

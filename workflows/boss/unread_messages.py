@@ -25,6 +25,7 @@ from workflows.context import RunContext
 from workflows.decision import WorkflowDecision
 from workflows.records import RecordError
 from workflows import records
+from doctor.runtime import diagnose_runtime_fault
 
 from .hr_decision import HrDecision, decide_hr_intent, generate_holding_message
 from .unread_capture import capture_unread, resume_unread
@@ -51,6 +52,68 @@ def _timeout(ctx: RunContext) -> float:
     if remaining <= 0:
         raise RecordError("unread_budget_exhausted")
     return remaining
+
+
+def _read_message_list(
+    ctx: RunContext,
+    actions: BossActions,
+    recovery: dict[str, Any],
+) -> Any:
+    """Read the current list, allowing one verified recovery for a safe read fault."""
+
+    try:
+        return actions.read_conversation_list(timeout_s=_timeout(ctx))
+    except BossActionError as error:
+        diagnosis = diagnose_runtime_fault(
+            stage="read_conversation_list",
+            reason=error.reason,
+            effect_may_have_occurred=error.effect_may_have_occurred,
+            attempts=recovery["attempts"],
+        )
+        event: dict[str, Any] = {
+            "stage": "read_conversation_list",
+            "reason": error.reason,
+            "effect_may_have_occurred": error.effect_may_have_occurred,
+            **diagnosis.to_dict(),
+            "attempt": 0,
+        }
+        recovery["events"].append(event)
+        if diagnosis.recovery_action is None:
+            event["final_status"] = "stopped_without_replay"
+            raise
+
+        recovery["attempts"] += 1
+        event["attempt"] = recovery["attempts"]
+        try:
+            page = actions.inspect_page(timeout_s=_timeout(ctx))
+            event["recheck_page"] = page.kind.value
+            if page.kind != PageKind.MESSAGES:
+                event["final_status"] = "stopped_page_unconfirmed"
+                raise _UnreadWorkflowPause("runtime_recovery_failed", page.kind)
+            listing = actions.read_conversation_list(timeout_s=_timeout(ctx))
+            listing_page = getattr(listing, "page", None)
+            listing_kind = getattr(listing_page, "kind", PageKind.UNKNOWN)
+            event["reread_page"] = listing_kind.value
+            if listing_kind != PageKind.MESSAGES:
+                event["final_status"] = "stopped_page_unconfirmed"
+                raise _UnreadWorkflowPause("runtime_recovery_failed", listing_kind)
+            event["final_status"] = "resumed_after_verified_reread"
+            return listing
+        except _UnreadWorkflowPause:
+            raise
+        except BossActionError as recovery_error:
+            event["recheck_error"] = recovery_error.reason
+            event["final_status"] = "stopped_recheck_failed"
+            page_kind = recovery_error.page.kind if recovery_error.page else PageKind.UNKNOWN
+            raise _UnreadWorkflowPause("runtime_recovery_failed", page_kind) from recovery_error
+        except RecordError as recovery_error:
+            event["recheck_error"] = recovery_error.reason
+            event["final_status"] = "stopped_recheck_failed"
+            raise _UnreadWorkflowPause("runtime_recovery_failed", PageKind.UNKNOWN) from recovery_error
+        except Exception as recovery_error:
+            event["recheck_error"] = type(recovery_error).__name__
+            event["final_status"] = "stopped_recheck_failed"
+            raise _UnreadWorkflowPause("runtime_recovery_failed", PageKind.UNKNOWN) from recovery_error
 
 
 def _identity(ref: ConversationRef) -> tuple[str, ...] | None:
@@ -487,14 +550,19 @@ def run_unread_message_batch(
     status, reason, final_page = "completed", None, "unknown"
     original_filter_active: bool | None = None
     filter_touched = False
+    recovery: dict[str, Any] = {
+        "attempts": 0,
+        "events": [],
+        "filter_restore": {"status": "not_required", "reason": None},
+    }
     pending_replies = records.unresolved_hr_replies(ctx.connection)
     if pending_replies:
         status, reason = "paused", "unresolved_reply_requires_reconciliation"
-        return _finish(ctx, status, reason, counts, final_page, None)
+        return _finish(ctx, status, reason, counts, final_page, None, recovery)
     pending_discoveries = records.unresolved_unread_discoveries(ctx.connection)
     if any(item["action_result"] == "unknown" for item in pending_discoveries):
         status, reason = "paused", "unresolved_discovery_requires_reconciliation"
-        return _finish(ctx, status, reason, counts, final_page, None)
+        return _finish(ctx, status, reason, counts, final_page, None, recovery)
 
     try:
         page = actions.open_messages(timeout_s=_timeout(ctx))
@@ -502,7 +570,7 @@ def run_unread_message_batch(
             return _finish(ctx, "paused", "messages_navigation_unconfirmed", counts,
                            page.kind.value, None)
         final_page = page.kind.value
-        page = actions.read_conversation_list(timeout_s=_timeout(ctx))
+        page = _read_message_list(ctx, actions, recovery)
         original_filter_active = page.filter_active
 
         handled: set[tuple[str, ...]] = set()
@@ -552,7 +620,7 @@ def run_unread_message_batch(
             if page.kind != PageKind.MESSAGES:
                 return _finish(ctx, "paused", "return_to_messages_unconfirmed", counts,
                                page.kind.value, None)
-            page = actions.read_conversation_list(timeout_s=_timeout(ctx))
+            page = _read_message_list(ctx, actions, recovery)
 
         if original_filter_active is False:
             if page.filter_active is not False:
@@ -564,6 +632,7 @@ def run_unread_message_batch(
         elif original_filter_active is True:
             if page.filter_active is not True:
                 raise _UnreadWorkflowPause("filter_original_state_changed", PageKind.MESSAGES)
+            recovery["filter_restore"] = {"status": "preserved", "reason": None}
             status, reason = "partial", "preexisting_filter_scope_limited"
         else:
             raise _UnreadWorkflowPause("filter_state_unavailable", PageKind.MESSAGES)
@@ -642,7 +711,7 @@ def run_unread_message_batch(
                 page = actions.return_to("messages", timeout_s=_timeout(ctx))
                 if page.kind != PageKind.MESSAGES:
                     raise _UnreadWorkflowPause("return_to_messages_unconfirmed", page.kind)
-                page = actions.read_conversation_list(timeout_s=_timeout(ctx))
+                page = _read_message_list(ctx, actions, recovery)
                 continue
 
             if page.bottom_reached is True:
@@ -675,16 +744,27 @@ def run_unread_message_batch(
         status, reason = "paused", "unread_workflow_interrupted"
 
     if filter_touched:
+        recovery["filter_restore"] = {"status": "attempted", "reason": None}
         try:
             actions.restore_conversation_filter(
                 original_active=False, timeout_s=_timeout(ctx),
             )
+            recovery["filter_restore"]["status"] = "restored"
             final_page = PageKind.MESSAGES.value
         except BossActionError as error:
+            recovery["filter_restore"] = {
+                "status": "failed",
+                "reason": error.reason,
+                "effect_may_have_occurred": error.effect_may_have_occurred,
+            }
             if status in {"completed", "partial"}:
                 status, reason = "paused", "filter_restore_unconfirmed"
             final_page = error.page.kind.value if error.page else final_page
-        except Exception:
+        except Exception as error:
+            recovery["filter_restore"] = {
+                "status": "failed",
+                "reason": type(error).__name__,
+            }
             if status in {"completed", "partial"}:
                 status, reason = "paused", "filter_restore_unconfirmed"
 
@@ -692,11 +772,12 @@ def run_unread_message_batch(
     unresolved = len(records.unresolved_unread_discoveries(ctx.connection))
     if unresolved and status == "completed":
         status, reason = "partial", "unread_items_pending"
-    return _finish(ctx, status, reason, counts, final_page, None)
+    return _finish(ctx, status, reason, counts, final_page, None, recovery)
 
 
 def _finish(ctx: RunContext, status: str, reason: str | None, counts: dict[str, int],
-            final_page: str, scan_scope: str | None) -> dict[str, Any]:
+            final_page: str, scan_scope: str | None,
+            recovery: dict[str, Any] | None = None) -> dict[str, Any]:
     """原子收尾 operation 并输出不含聊天正文或模型响应的计数摘要。"""
 
     try:
@@ -707,7 +788,11 @@ def _finish(ctx: RunContext, status: str, reason: str | None, counts: dict[str, 
             reason=reason,
             completed=counts["replies_sent"],
             detail={"replies_sent": counts["replies_sent"],
-                    "human_tasks_pending": counts["human_tasks_pending"]},
+                    "human_tasks_pending": counts["human_tasks_pending"],
+                    "runtime_recovery": recovery or {
+                        "attempts": 0, "events": [],
+                        "filter_restore": {"status": "not_required", "reason": None},
+                    }},
         )
     except Exception:
         status, reason = "paused", "operation_finalize_failed"
@@ -721,6 +806,10 @@ def _finish(ctx: RunContext, status: str, reason: str | None, counts: dict[str, 
         "unread_remaining": None,
         "unresolved_pending": len(records.unresolved_unread_discoveries(ctx.connection)),
         "final_page": final_page,
+        "runtime_recovery": recovery or {
+            "attempts": 0, "events": [],
+            "filter_restore": {"status": "not_required", "reason": None},
+        },
         "input_method_restore": {
             "restored": counts["input_method_restored"],
             "failed_or_unconfirmed": counts["input_method_restore_failed"],
