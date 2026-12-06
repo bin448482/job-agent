@@ -6,7 +6,7 @@
 
 ## 文件索引
 
-- `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令。
+- `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令；`doctor adb`/`status` 的 ADB 诊断复用共享只读二进制、server 和唯一设备合同，不启动 server。
 - `query.py`：只读 SQLite 职位/会话查询命令。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs` 和 `unread-messages` 路由到专用处理器；数据库路径覆盖仅用于后者。
 - `new_jobs.py`：LLM 配置前置校验、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出。

@@ -259,6 +259,7 @@ def _execute(
     *,
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
+    timeout: float = 10,
 ) -> tuple[subprocess.CompletedProcess[str] | None, str | None]:
     """Run an argument-vector command and translate launch failures safely."""
     try:
@@ -266,7 +267,7 @@ def _execute(
             [str(part) for part in command],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=timeout,
             check=False,
             env=None if environ is None else dict(environ),
         )
@@ -280,12 +281,13 @@ def check_adb_binary(
     *,
     environ: Mapping[str, str] | None = None,
     runner: Runner | None = None,
+    timeout: float = 10,
 ) -> CheckResult:
     """Locate adb, execute its version command, and report the parsed version."""
     executable = Path(adb_path).expanduser() if adb_path is not None else locate_adb(environ)
     if executable is None or not executable.is_file():
         return _result("adb.binary", "ERROR", "ADB executable was not found.", "Install Android SDK Platform-Tools and add platform-tools to PATH.", "adb")
-    completed, error = _execute((executable, "version"), runner=runner, environ=environ)
+    completed, error = _execute((executable, "version"), runner=runner, environ=environ, timeout=timeout)
     if error:
         return _result("adb.binary", "ERROR", f"ADB could not be executed ({error}).", "Check the executable path and operating-system permissions.", "adb")
     assert completed is not None
@@ -423,13 +425,16 @@ def _check_adb_devices_data(
     server_available: bool,
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
+    timeout: float = 10,
 ) -> tuple[CheckResult, str | None]:
     """List ADB devices after a separate endpoint probe and retain one serial internally."""
     if not server_available:
         return _result("adb.devices", "SKIP", "Device check skipped because the ADB server is unavailable.", category="device"), None
     if adb_path is None or not Path(adb_path).is_file():
         return _result("adb.devices", "SKIP", "Device check skipped because the ADB executable is unavailable.", category="device"), None
-    completed, error = _execute((adb_path, "devices", "-l"), runner=runner, environ=environ)
+    completed, error = _execute(
+        (adb_path, "devices", "-l"), runner=runner, environ=environ, timeout=timeout
+    )
     if error:
         return _result("adb.devices", "ERROR", f"ADB device listing failed ({error}).", "Check ADB and device connectivity.", "device"), None
     assert completed is not None
@@ -461,9 +466,16 @@ def check_adb_devices(
     server_available: bool = False,
     runner: Runner | None = None,
     environ: Mapping[str, str] | None = None,
+    timeout: float = 10,
 ) -> CheckResult:
     """Check for exactly one ready device without exposing its serial number."""
-    result, _ = _check_adb_devices_data(adb_path, server_available=server_available, runner=runner, environ=environ)
+    result, _ = _check_adb_devices_data(
+        adb_path,
+        server_available=server_available,
+        runner=runner,
+        environ=environ,
+        timeout=timeout,
+    )
     return result
 
 

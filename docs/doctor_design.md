@@ -112,13 +112,22 @@ ADB 应优先从 PATH 查找，并按项目现有配置支持的 SDK 根目录�
 
 ## T2 实现前待核实项
 
-- 将本设计映射到实际模块：`adb_check` 的现有输出/调用约定，以及 database/workflow 占位是否存在。
+- 将本设计映射到实际模块：`adb_check` 的现有输出/调用约定，以及 database/workflow 占位是否存在。2026-12-06：`adb_check` 已改为复用 `doctor check` 的 ADB 只读合同；database/workflow 独立诊断仍为占位，详见下节。
 - 确认 Python 最低版本、配置必需键及 `.env` 模板的正式来源。
 - 确认数据库实现、路径、schema 版本识别和初始化幂等性。
 - 确认应用包名和 IME 组件来源，以及无设备/多设备状态是否与正式工作流一致。
 - 确认 CLI 框架现有参数解析、日志输出和测试入口，并据此更新 `tests/test_doctor/`。
 
 以上未核实项不会阻止以本文件作为 T2 设计基线；实现遇到与实际模块接口冲突时，应先记录差异并更新本设计，再按仓库规则同步文档索引。
+
+## 独立 ADB 诊断（2026-12-06）
+
+`doctor adb` 和 `doctor status` 不再维护第二套 ADB 判定。`diagnose_adb()` 直接复用 `check_adb_binary()`、`check_adb_server()` 和 `check_adb_devices()`，报告 `adb.binary`、`adb.server`、`adb.devices`：
+
+- server 检查只连接既有 ADB endpoint，不通过 `adb devices` 隐式启动 server；需要启动时仍由 `doctor fix` 显式执行。
+- 无设备、多个可用设备、`unauthorized`/`offline`、版本命令失败和 server 不可达均报告 failed，不再把空设备列表标为 ok。
+- CLI 的超时参数传递给共享命令执行；`doctor check` 的默认超时和检查集合不变。
+- `doctor database` / `doctor workflow` 仍为占位报告；真实数据库、schema、权限和工作流状态以 `doctor check`、业务表查询和运行记录为准。
 
 ## 运行期分类器边界（2026-12-06）
 
