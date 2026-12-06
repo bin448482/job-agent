@@ -402,9 +402,12 @@ def _identity_match(expected: JobRef, observed: JobRef) -> bool | None:
     if expected.source and observed.source and expected.source != observed.source:
         return False
     observed_values = dict(_identity_fields(observed))
+    # 已可见字段与期望值明确不同即可判定不是同一职位；其他字段缺失不得掩盖这一事实。
+    if any(name in observed_values and observed_values[name] != value for name, value in fields):
+        return False
     if any(name not in observed_values for name, _ in fields):
         return None
-    return all(observed_values[name] == value for name, value in fields)
+    return True
 
 
 def _overlap(before: tuple[JobSummary, ...], after: tuple[JobSummary, ...]) -> tuple[tuple[JobRef, ...], bool]:

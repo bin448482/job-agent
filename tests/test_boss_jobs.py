@@ -384,6 +384,11 @@ class BossJobsTests(unittest.TestCase):
             ),
             (_list_xml((_card("职位"),)), JobRef(), "identity_unavailable"),
             (
+                _list_xml((_card("其他职位", recruiter=""),)),
+                JobRef(title="目标职位", company="合成公司", recruiter="合成招聘者"),
+                "job_not_visible",
+            ),
+            (
                 _list_xml((_card("半露职位", bounds="[0,2100][1080,2300]"),)),
                 JobRef(title="半露职位", company="合成公司", recruiter="合成招聘者"),
                 "target_not_fully_visible",
