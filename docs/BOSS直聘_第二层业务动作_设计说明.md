@@ -100,6 +100,9 @@ flowchart TD
 | `ListPage[T]` | items、当前视口标识、顶部/底部证据、是否变化；未遍历不声称全量，无变化也不等同到尾 |
 | `ConversationView` | ref、messages、读取范围、最新尾部是否可见、缺失/截断说明、用于回复的上下文引用 |
 | `ActionResult` | status=performed/not_performed/unknown、实际效果、原因与证据引用、是否留下输入草稿或中间弹窗 |
+| `ClickableCandidate` | 一次 UI 采集内可见、启用、`clickable=true` 且有有效边界的候选；`candidate_id` 只由当前 XML 身份（资源 ID，缺失时类名）与边界确定性派生，不透明、同次采集唯一、同节点重读可复现；label 仅在子树只有一个可见文本时给出 |
+| `RecoveryEvidence` | 一次动作内配对的新鲜 `PageState`、原始 XML、PNG 截图字节与有限 `ClickableCandidate` 元组；XML/图片只随结果返回，不写入 trace |
+| `DialogAcknowledgmentResult` | 按候选 ID 确认“知道了/我知道了”弹窗后重读到的实际 `PageState` 及所用候选 ID |
 
 无稳定ID时只提供可复核身份，重复或不完整时报告定位歧义；标题+公司不能自动证明永久唯一。内容哈希不等于消息ID，相同文字重复入站需保留次数与顺序，不能合成同一消息。
 
@@ -343,3 +346,68 @@ B2识别BOSS EditText中完整已校准占位提示为空输入，显式hint也�
 
 本机 data/acceptance/manual-unread-20261206-130025/ 人工素材以本地程序处理，没有输出聊天正文或把原始截图/XML加入仓库。脱敏回放确认筛选面板选项、确认后的「取消筛选」、独立取消后的「筛选」状态一致；用户标记的两条正例均识别为未读，未标记顶行保持 unknown。另有一份 cancel-state 口述 JSON 标注原列表 unfiltered，但配套 view.xml 的 tv_filter 实际显示「取消筛选」；该标签与控件冲突，因此不用于确定页面状态，取消行为以独立前后控件证据为准。回放命令只输出匿名行数、类型、未读布尔和证据码，可在本机运行 python -m data.tmp_checks.manual_unread_replay（脚本位于忽略目录，不提交）。自动测试验证筛选/恢复点击数量、RecyclerView 行范围、合成红角标与截图失败边界。此结果仅为离线校准；后续需手机空闲且经用户确认后验证筛选应用、实际列表滚动/返回后的 XML-截图对应、一次取消与原状态恢复，再按项目阶段验收报告实机结果。
 综合列表点击职位时，以已核验卡片内的公司控件作为点击区域。该控件完整露出时即可点击，卡片边缘贴近视口不会触发额外拖动。
+
+## 17 恢复取证与单步弹窗确认（2026-12-07，离线实现，未实机验证）
+
+**目标**：为未读 HR 工作流的异常恢复提供同一时刻、可复核的页面/XML/截图证据，并只开放一个语义明确、可独立验证的弹窗确认步骤；不把恢复扩大成任意坐标、键盘、文本输入、发送、删除或宽泛导航。
+
+**功能**：
+- `capture_recovery_evidence(*, timeout_s)`：在一次业务动作内读取当前前台与页面、原始 UI XML、PNG 截图，并仅从该 XML 提取可见、启用、`clickable=true` 且边界有效的候选。
+- `acknowledge_dialog(candidate_id, *, timeout_s)`：只接受一个候选 ID，重新读取当前 UI，要求页面为 `PageKind.DIALOG`，重算候选后仅对唯一“知道了/我知道了”目标点击一次，并重读页面。
+
+**允许**：
+- 候选只来自当前 XML 的 `text`/`content-desc`/`content_description`、`resource-id`、`class`、`clickable`、`enabled`、`visible-to-user` 和 `bounds`；截图与 XML 在同一动作内配对返回。
+- 弹窗确认仅限可见标签恰为“知道了”或“我知道了”、且在新鲜 UI 中确认候选总数为 1 的单个目标。
+- 点击前重读并重新计算候选，不复用旧边界；点击后重读页面，结果未知时保留 `effect_may_have_occurred=True`。
+
+**禁止**：
+- 不接受调用方直接给坐标、文本、按键或 shell 命令；不提供任意点击、输入、发送、删除或宽泛导航恢复。
+- 不在非 `PageKind.DIALOG` 页面点击；不对标签含糊、多目标、陈旧或无法从当前 XML 重现的候选点击。
+- 不缓存或复用旧 XML/截图/候选作为下一次动作依据，不把 XML 或图片字节写入 trace。
+- 不因弹窗确认成功就宣称未读工作流完成、HR 已回复或消息已读。
+
+**已知限制**：
+- 候选 ID 由“当前 XML 身份 + 边界”派生：控件身份或位置变化后旧 ID 即失效并返回 `candidate_stale`；同一身份与边界的重叠节点按首次出现去重。
+- 候选 label 只在可点击节点子树恰好一个可见文本时生成；容器同时含标题和按钮文本时保持无标签，按 `candidate_unsupported` 拒绝，避免猜测按钮位置。
+- 弹窗文案、按钮是否可点击、页面识别资源与截图解码尚未在真实手机版本校准；当前只以合成 XML/设备用例验证。
+- 点击后页面若无法重读，只能报告 unknown 和可能副作用，不自动重放；是否已被用户手动关闭也需现场证据判断。
+
+**验证方式**：
+- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、以及点击后读取失败的 unknown 与设备操作关联。
+- 实机（待执行，需用户确认且手机空闲）：先只读截取真实弹窗 XML/截图，核对候选与标签；再验证唯一“知道了”目标的单次点击、弹窗消失/页面重读、旧候选失效和读取失败时现场保留。实机未通过前不宣称该动作或恢复设计通过。
+
+**facade 签名**：
+```python
+def capture_recovery_evidence(self, *, timeout_s: float) -> RecoveryEvidence:
+    """采集当前页面、原始 XML、截图与仅由 XML 推导的可点击候选。"""
+
+def acknowledge_dialog(
+    self, candidate_id: str, *, timeout_s: float
+) -> DialogAcknowledgmentResult:
+    """按新鲜 UI 中唯一的“知道了”候选确认一次弹窗并重读页面。"""
+```
+
+**数据返回结构**：
+```python
+@dataclass(frozen=True)
+class ClickableCandidate:
+    candidate_id: str
+    label: str | None
+    bounds: tuple[int, int, int, int]
+    resource_id: str | None = None
+    class_name: str | None = None
+
+@dataclass(frozen=True)
+class RecoveryEvidence:
+    page: PageState
+    ui_xml: str
+    screenshot: bytes
+    candidates: tuple[ClickableCandidate, ...]
+
+@dataclass(frozen=True)
+class DialogAcknowledgmentResult:
+    candidate_id: str
+    page: PageState
+```
+
+错误原因至少包括：`unsupported_page`（当前无法作为 BOSS 证据采集）、`not_dialog_page`、`candidate_stale`、`candidate_ambiguous`、`candidate_unsupported`，以及点击后读取失败时设备层原因加可能副作用。以上均为离线合同，不构成本轮手机执行授权。
