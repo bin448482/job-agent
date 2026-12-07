@@ -2,18 +2,19 @@
 
 ## 目录职责
 
-承载各招聘平台的业务动作实现，按平台分包。平台动作复用 `device/` 的设备接口；工作流编排、模型决策和持久化不在本目录。
+承载各招聘平台的业务动作实现，按平台分包，并内置供平台动作调用的设备原语层。设备原语已由原独立设备接口包并入 `actions/device/`，不再作为独立顶层包；工作流编排、模型决策和持久化不在本目录。
 
 ## 当前结构
 
 - `__init__.py`：声明本包用途，不导出平台实现。
 - `boss/`：BOSS 直聘业务动作（B0 导航、B1 职位读取、B2 沟通发送、B3 会话读取及经核验的未读筛选/恢复）；文件索引见 `boss/AGENTS.md`。
+- `actions/device/`：actions 内部的 Android ADB 设备原语（原第一层设备接口），提供设备发现/绑定、读取、基础操作、文本输入与输入法恢复、JSONL trace 和只读诊断；文件索引见 `actions/device/AGENTS.md`。
 - `AGENTS.md`：本目录职责与索引。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本指南。
 
 ## 入口与接口
 
-平台包各自定义对外 facade，本目录不提供跨平台的统一 Protocol 或工厂。BOSS 的公共入口是 `actions.boss.BossActions(device)`，签名与限制见 `boss/AGENTS.md`。
+平台包各自定义对外 facade，本目录不提供跨平台的统一 Protocol 或工厂。BOSS 的公共入口是 `actions.boss.BossActions(device)`，签名与限制见 `boss/AGENTS.md`。设备原语入口为 `from actions.device import AdbConfig, AndroidAdbDevice, TraceContext, list_devices` 与 `from actions.device.interface import ...`；`actions/boss` 内部使用 `from ..device.interface import ...`。设备原语能力与限制见 `actions/device/AGENTS.md`。
 
 ## 开发页面动作：一个 worker 操作录屏，另一个 worker 实现工作流
 
@@ -34,4 +35,4 @@
 
 ## 同步维护要求
 
-新增、删除、改名或移动本目录文件及平台子包时，同步更新本文件、对应平台 `AGENTS.md` 与根目录 `AGENTS.md` 索引。
+新增、删除、改名或移动本目录文件、平台子包或设备原语文件时，同步更新本文件、对应平台或设备子目录的 `AGENTS.md` 与根目录 `AGENTS.md` 索引。
