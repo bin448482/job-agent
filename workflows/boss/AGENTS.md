@@ -10,6 +10,8 @@
 - `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、完整采集持久化、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记；支持正整数 `max_conversations` 单次上限，所有路径都要求 Profile 与语义适配器，不设跳过模型判断的仅采集分支。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。异常弹窗由 `unread_recovery` 处理；每个阶段和模型/预留/发送边界写入 checkpoint，运行结束时返回脱敏 checkpoint 摘要。
 - `unread_recovery.py`：编排恢复取证、确定性弹窗确认、受限 `ui_recovery` 模型计划、程序候选/意图/页面/语义绑定和单步执行。模型只接收弹窗内有界候选和截图，只能选择程序绑定为关闭/知悉语义的候选或 stop；删除、提交、通用“确定”等未绑定语义零点击暂停。原始 XML/截图/前台/候选写入忽略目录，摘要不含标签或正文。
 - `checkpoint.py`：把未读阶段、目标、observation/capture/pending 键、恢复尝试/已执行动作/inflight、页面/前台、原始筛选/当前筛选/筛选用途、副作用状态和证据引用写入 `workflow_decisions` 的 `unread_checkpoint`；跨进程只读取最新开放断点，暂停保留，正常结束关闭，旧库无需迁移。
+- `graph_runtime.py`：装配同步 LangGraph 运行时；按业务库派生独立 SQLite 检查点文件（`<业务库>.lg-checkpoints.sqlite3`），提供 `checkpoint_session` 与 `graph_config`，不持有设备、模型或业务顺序。
+- `unread_graph.py`：阶段 1 未读 HR 图骨架，提供 `UnreadGraphHooks`、`build_unread_graph`、`run_unread_graph`。图内依次调度业务准入（零设备短路）、首次前台读取、BOSS 直接识页或条件边进入切换并重读前台、动作前按业务库根 operation 原预留绑定目标/步骤、重读前台/页面/身份后原子预留或只读核对、图内终态和收尾；图外只做静态预检、依赖装配（含根 operation 线程绑定）和输出。正式业务节点按阶段 3 接续。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
 - `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界。文本证据必须含处理指针入站锚点；重复的入站正文统一转为身份歧义、引用全部重复锚点并建立待办；纯媒体无文本证据时统一为 uncertain/none。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或待办，多意图中的受保护子意图须保留对应人工原因码，所需个人事实逐项核对后仅汇总实际缺失键。仅当面试之外另有到岗或独立档期问题时才额外分类 availability。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
@@ -18,6 +20,8 @@
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
 
 ## 接口与约束
+
+图运行时阶段 1 合同：`run_unread_graph(connection, *, business_db_path, hooks, workflow_id="unread_hr_graph", platform="boss", operation_id=None, initial_fields=None, max_seconds=600, recursion_limit=25)` 使用同步 `StateGraph` + `SqliteSaver`，把业务库中未结根 `operation_id` 作为 `thread_id` 复用以避免重启换线程；不同业务库各自对应独立检查点文件。`records.ensure_root_operation` 以 `BEGIN IMMEDIATE` 原子复用/创建根 operation；`records.latest_root_graph_action` 在恢复时先按业务库根 operation 读取原预留，即使 snapshot 缺失/滞后也不按新计划另建目标。业务键为 `workflow + subject_type/subject_key + action_type`：同一会话的微信、电话和文本回复各自独立，同动作跨批按原记录跳过，不会被另一动作冒名核销。`records.reserve_graph_action` 在同一个 `BEGIN IMMEDIATE` 写事务内按业务键原子预留并在提交前取得本机 OS 执行锁，使可观察预留与独占权绑定；`records.acquire_graph_action_hold` 的锁不设 TTL，进程死亡时由操作系统释放；其他活跃进程持有期间只暂停、不得抢写 `not_performed`/`unknown`。`unresolved_root_graph_action` 先绑定根 operation 的未决动作，存在开放动作时不开始新步骤；`latest_root_graph_action(action_type=...)` 按实际步骤接手已终态记录，`has_unresolved_graph_action` 阻止仍有未决动作时收尾。`records.record_graph_action_result` 幂等写入结果，并允许 `unknown` 在每次运行的单次只读观察预算内凭新证据升级为 `performed`/`not_performed`；不设永久累计上限阻断后续新证据，`unknown`/`not_performed` 不得报告必做业务已完成，执行本身永不重放。`records.graph_action_counts` 只统计本次根 operation，不跨历史批次累计。`unread_graph` 的 `_start_planned_action` 要求两次识页的 action key、action type、页面类别和稳定身份一致；第二次计划缺失、步骤变更、登录/弹窗/未知页或空身份只暂停且零执行。`_reconcile_existing` 只用业务库原预留构造 observe/execute 上下文，不接受新 UI 计划或空图快照；观察结果若携带不同动作键或步骤，不核销原预留。任何设备动作前重读前台、页面与身份，错目标只暂停；暂停终态不结束根 operation，完成/失败终态才收尾，仍有未决动作时不得结束。检查点只保存稳定键与状态，不存聊天正文、图片字节、设备句柄或凭据。
 
 新职位卡在点击前消失时，批次重读新职位列表并重新选取候选。该职位 ID 仅在本批次跳过，避免反复选择同一张消失的卡。可能已点击的错误仍暂停。
 
@@ -45,6 +49,12 @@
 - 本次临时离线回归放在项目外临时目录，覆盖 14 例合成黄金集表达性、v2 请求/响应、画像投影/预检、证据与事实边界、披露、待办和等待回退；运行结果随本次交付报告，不把临时脚本加入仓库。没有真实网络、设备、数据库写入、消息发送或真实画像读取。
 
 ## 同步维护
+
+2026-12-07 阶段 1 图运行时持久化缺陷修正：`reserve_graph_action` 现在在同一数据库写事务内取得本机 OS 执行锁后再提交，消除"预留已提交但 `_execute` 尚未上锁"的竞争窗口；竞争实例只能 resume 到 `reservation_active`，不能先写 `not_performed`。业务键加入 `action_type`，同会话的微信、电话、文本回复各自独立，同动作跨批按原记录跳过；`unresolved_root_graph_action` 先绑定根 operation 的开放动作，未决时不开始新步骤，`latest_root_graph_action` 按步骤接手已终态记录，`has_unresolved_graph_action` 阻止有未决动作时收尾。工作树外复验新增正常图实例可控交错（原执行者暂停后子图同批运行，子图 `reservation_active`、原执行者 performed 且出站 1）、微信/电话同键独立、同动作跨批跳过、同会话不同入站文本键独立，三断点/旧 A/B/持有者/竞速/计数/219 项 unittest 均通过；未实机验证。
+
+2026-12-07 阶段 1 图运行时二次复验修正：新增两次识页一致性（第二次计划缺失、同键异步骤、登录页、空身份均零执行暂停）、业务库原预留观察上下文（新 UI 计划或空快照不得冒充原对象，异动作键/步骤证据不核销原预留）和本机 OS 执行锁（取代 PID/300s TTL，长时执行不因时间失权，进程死亡自动释放）。恢复仍先按业务库未结根 operation 的最新 `graph_action` 绑定原目标/步骤/预留，动作前重读前台、页面与身份，错目标只暂停；`unknown` 每次运行在单次只读预算内可凭新证据升级为 `performed`/`not_performed`，不设永久累计上限阻断后续新证据，执行次数不增加；`not_performed`/`unknown` 不再报告必做业务完成；批次计数只统计根 operation。工作树外合成复验覆盖上述四类计划一致性、异键/异步骤观察、同包换会话、异包、snapshot.next 直接恢复、三断点、unknown 累积后新证据、越过旧 TTL 的活跃持有者及双执行方争同键，`python -m unittest discover -s tests -v` 219 项通过；未实机、真实模型或真实库验证。
+
+2026-12-07 阶段 1 图运行时已离线落地：新增 `graph_runtime.py` 与 `unread_graph.py`，`records` 增加根 operation 原子复用和 `graph_action` 预留/幂等结果接口。本机 Python 3.13.5 验证 `StateGraph` 同步编译执行、`SqliteSaver` 持久化与同线程恢复；工作树外临时检查覆盖 BOSS 直接识页、其他应用切换后重读、切换失败暂停、恢复时前台改变、三种业务/点击/检查点断点、两库隔离、双执行方争同键和 CLI 合同。未改动两条生产控制流，未操作实机、真实模型、真实库、`.env` 或画像；正式业务节点仍按阶段 3/4 接续。
 
 2026-12-06 P2 独立快照：`capture_unread` 先保存 `unread_discovery` observation，再打开聊天；`save_hr_capture` 以 `decision_type=hr_capture`、`subject_type=capture` 独立保存每次按时间排序的双方快照。采集不再要求先匹配 conversation，也不再在首个我方出站处停止；设备失败/预算耗尽会落已读范围，恢复同一 observation 复用同一 `capture_key`。`unread_messages` 从快照尾部和最后出站判断是否已答，并用最新 HR 入站的消息键作为目标；快照键不等于消息键或发送授权。离线覆盖同文不同锚点、无稳定跨次身份、跨出站、部分读取和恢复幂等；未实机验证，且 `history_start_visible` 由设备 XML 标记决定，尚未校准。
 
