@@ -814,3 +814,21 @@ python D:\Temp\job-agent-recovery-check\test_unread_recovery_e2e.py -v
 4. **证据覆盖与预算**：`VisualEvidenceStore` 启动时扫描同 operation 的最大序号续接，重启不再从零覆盖；审核记录中的帧引用可回读 `screen.png`/`ui.xml`。移除固定新入站轮次上限与未使用 helper/局部变量；图执行递归上限改为随 `max_seconds` 派生，避免早于时间/会话上限终止。
 
 工作树外脚本 `verify.py` 现为 98 个检查通过，覆盖上述两位 HR、14 个审核点/阶段次序、五个进程中断点（预留未点、入口已点未确认、确认已点未记、输入后未发送、发送已点未记）与证据取回。`python -m unittest discover -s tests -v` 为 271 项通过（新增 1 个 `send_text` 发送前审核阻断方法）。仍未连接真实手机、模型、正式库、画像或 `.env`；实机验收仍待协调端执行。
+
+### 阶段 3 合同修正：先核验再写入与 unknown 发送只读收敛（2026-12-07）
+
+协调端 `D:\Temp\opencode\unread-graph-check\coordinator_order_recovery.py` 复现的两个合同缺口已修正，脚本本身未修改。
+
+1. **先核验再写入**：`workflows/boss/unread_capture.py` 把采集拆成 `begin_capture_unread`/`begin_resume_unread`（登记 observation 并打开）与 `collect_capture`（读取历史），后者在写正式消息和 complete 快照之前调用 `confirm` 回调。图节点先审核 `unread_chat_open/open_check`，采集完成后再用本次实际采集页面的新帧审核 `unread_capture/capture_check`，两处都使用不同的实际截图/XML；审核不通过时只保留 discovery、pending、视觉审核、部分快照和诊断，不写 `hr_messages`、不写 complete 快照、不进入意图判断或发送。首次进入、旧 pending 恢复和新入站重采集共用该顺序；新入站先写入确证的新上下文，再回到 `decide` 重新判断。协调端 identity 反例实测：`paused / chat_open_not_confirmed`、发送 0、`hr_messages` 新增 0、`hr_capture complete` 为 0。
+2. **已落库 unknown 发送可只读核对**：`records.mark_graph_action_inflight` 允许在点击发送前把原发送前帧引用写入 inflight 转换；`records.graph_action_evidence` 只读取该预留记录自身绑定的证据，不再使用任意 `latest_reference`。恢复必须核对当前聊天身份、目标入站仍在可见上下文、同文出站计数只比原快照多一，并把原发送前帧与恢复后的新帧一起送入 `unread_reply/send_check` 审核。证据齐全时 `records.reconcile_hr_reply_unknown` 在同一事务把 `hr_reply` 从 unknown 收敛为 performed、出站消息只入库一次，并将 `graph_action` 记录为 performed；错会话、证据不足或原出站仍未知时保持可重试暂停，不输入、不点击发送。协调端 send 反例实测：首轮 `paused / reply_send_unknown` 且两表 unknown；第一次恢复实际调用 `send_check` 审核、发送 0 并收敛为 performed；第二次恢复不再调用 `send_check`、发送 0，幂等。
+
+工作树外 `D:\Temp\opencode\unread-graph-check\verify.py` 扩为 150 个检查并通过，新增 identity/capture 审核顺序、zero 消息/zero complete、unknown 两表收敛、两次连续恢复、旧同文出站负例、错身份负例和“已记结果未推进”中断的恢复。复跑命令：
+
+```powershell
+$env:JOB_AGENT_ROOT = (Get-Location).Path
+python D:\Temp\opencode\unread-graph-check\verify.py
+python D:\Temp\opencode\unread-graph-check\coordinator_order_recovery.py
+python -m unittest discover -s tests -v
+```
+
+`python -m unittest discover -s tests -v` 为 271 项通过。本轮仍未连接真实手机、真实模型、正式业务库、画像或 `.env`；实机单会话验收继续由协调端负责，离线与合成通过不代表实机通过。
