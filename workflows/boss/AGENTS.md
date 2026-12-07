@@ -10,6 +10,8 @@
 - `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、完整采集持久化、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记；支持正整数 `max_conversations` 单次上限，所有路径都要求 Profile 与语义适配器，不设跳过模型判断的仅采集分支。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。异常弹窗由 `unread_recovery` 处理；每个阶段和模型/预留/发送边界写入 checkpoint，运行结束时返回脱敏 checkpoint 摘要。
 - `unread_recovery.py`：编排恢复取证、确定性弹窗确认、受限 `ui_recovery` 模型计划、程序候选/意图/页面/语义绑定和单步执行。模型只接收弹窗内有界候选和截图，只能选择程序绑定为关闭/知悉语义的候选或 stop；删除、提交、通用“确定”等未绑定语义零点击暂停。原始 XML/截图/前台/候选写入忽略目录，摘要不含标签或正文。
 - `checkpoint.py`：把未读阶段、目标、observation/capture/pending 键、恢复尝试/已执行动作/inflight、页面/前台、原始筛选/当前筛选/筛选用途、副作用状态和证据引用写入 `workflow_decisions` 的 `unread_checkpoint`；跨进程只读取最新开放断点，暂停保留，正常结束关闭，旧库无需迁移。
+- `graph_runtime.py`：装配同步 LangGraph 运行时；按业务库派生独立 SQLite 检查点文件（`<业务库>.lg-checkpoints.sqlite3`），提供 `checkpoint_session` 与 `graph_config`，不持有设备、模型或业务顺序。
+- `unread_graph.py`：阶段 1 未读 HR 图骨架，提供 `UnreadGraphHooks`、`build_unread_graph`、`run_unread_graph`。图内依次调度业务准入（零设备短路）、首次前台读取、BOSS 直接识页或条件边进入切换并重读前台、动作前原子预留与未知不重放、图内终态和收尾；图外只做静态预检、依赖装配（含根 operation 线程绑定）和输出。正式业务节点按阶段 3 接续。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
 - `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界。文本证据必须含处理指针入站锚点；重复的入站正文统一转为身份歧义、引用全部重复锚点并建立待办；纯媒体无文本证据时统一为 uncertain/none。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或待办，多意图中的受保护子意图须保留对应人工原因码，所需个人事实逐项核对后仅汇总实际缺失键。仅当面试之外另有到岗或独立档期问题时才额外分类 availability。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
@@ -18,6 +20,8 @@
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
 
 ## 接口与约束
+
+图运行时阶段 1 合同：`run_unread_graph(connection, *, business_db_path, hooks, workflow_id="unread_hr_graph", platform="boss", operation_id=None, initial_fields=None, max_seconds=600, recursion_limit=25)` 使用同步 `StateGraph` + `SqliteSaver`，把业务库中未结根 `operation_id` 作为 `thread_id` 复用以避免重启换线程；不同业务库各自对应独立检查点文件。`records.ensure_root_operation` 以 `BEGIN IMMEDIATE` 原子复用/创建根 operation；`records.reserve_graph_action` 在设备动作前按稳定业务键原子预留，二次执行方只得到 `authority=False` 和已有状态，`unknown` 只观察不重放，结果用 `record_graph_action_result` 幂等写入。`unread_graph` 的节点负责本图内的前台判定、切换后重读、识页、动作核对和终态；暂停终态不结束根 operation，完成/失败终态才收尾。检查点只保存稳定键与状态，不存聊天正文、图片字节、设备句柄或凭据。
 
 新职位卡在点击前消失时，批次重读新职位列表并重新选取候选。该职位 ID 仅在本批次跳过，避免反复选择同一张消失的卡。可能已点击的错误仍暂停。
 
@@ -45,6 +49,8 @@
 - 本次临时离线回归放在项目外临时目录，覆盖 14 例合成黄金集表达性、v2 请求/响应、画像投影/预检、证据与事实边界、披露、待办和等待回退；运行结果随本次交付报告，不把临时脚本加入仓库。没有真实网络、设备、数据库写入、消息发送或真实画像读取。
 
 ## 同步维护
+
+2026-12-07 阶段 1 图运行时已离线落地：新增 `graph_runtime.py` 与 `unread_graph.py`，`records` 增加根 operation 原子复用和 `graph_action` 预留/幂等结果接口。本机 Python 3.13.5 验证 `StateGraph` 同步编译执行、`SqliteSaver` 持久化与同线程恢复；工作树外临时检查覆盖 BOSS 直接识页、其他应用切换后重读、切换失败暂停、恢复时前台改变、三种业务/点击/检查点断点、两库隔离、双执行方争同键和 CLI 合同。未改动两条生产控制流，未操作实机、真实模型、真实库、`.env` 或画像；正式业务节点仍按阶段 3/4 接续。
 
 2026-12-06 P2 独立快照：`capture_unread` 先保存 `unread_discovery` observation，再打开聊天；`save_hr_capture` 以 `decision_type=hr_capture`、`subject_type=capture` 独立保存每次按时间排序的双方快照。采集不再要求先匹配 conversation，也不再在首个我方出站处停止；设备失败/预算耗尽会落已读范围，恢复同一 observation 复用同一 `capture_key`。`unread_messages` 从快照尾部和最后出站判断是否已答，并用最新 HR 入站的消息键作为目标；快照键不等于消息键或发送授权。离线覆盖同文不同锚点、无稳定跨次身份、跨出站、部分读取和恢复幂等；未实机验证，且 `history_start_visible` 由设备 XML 标记决定，尚未校准。
 

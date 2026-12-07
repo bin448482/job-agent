@@ -12,6 +12,7 @@
 - SQLite 本地记录、JSONL 操作 trace，以及 `doctor` 环境检查和 CLI。
 - 未读 HR 语义协议、合成画像投影、独立等待话术、未读筛选扫描、完整聊天快照、待办与授权回复；异常弹窗支持有界取证、受限恢复计划和单步确认，断点复用九表持久化。
 - HR LLM v2 语义协议、合成画像投影和独立等待话术适配；只返回建议，不执行设备操作、数据库写入或发送。
+- 同步 LangGraph 图运行时基座（阶段 1）：按业务库隔离检查点文件、未结根 operation 复用线程、设备动作前按稳定键原子预留、`unknown` 只观察不重放；当前仅提供未读图的入口/终态骨架，正式业务节点按阶段 3/4 接续。
 
 目前唯一实现的批次工作流是 BOSS 新职位批次；猎聘动作和跨平台批次尚未实现。职位读取范围受当前可见页面限制，不保证获得完整职位描述。工作流状态、实机记录和限制见[新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)。
 
@@ -21,7 +22,9 @@
 - Android SDK Platform-Tools（提供 `adb`）
 - Android 设备及已启用并授权的 ADB 调试
 
-项目依赖 Python 标准库和 Pydantic v2。ADB 独立于 Python 环境安装。
+项目依赖 Python 标准库、Pydantic v2、同步 LangGraph（含 SQLite checkpointer）和 Pillow。`requirements.txt` 固定了在本机 Python 3.13 验证过的图运行时版本；ADB 独立于 Python 环境安装。
+
+图运行时会为每个业务库写一个同名检查点文件（`<业务库>.lg-checkpoints.sqlite3`），不同验收库相互隔离；同一未结根 operation 作为 `thread_id` 跨进程复用。检查点只保存稳定键、阶段和状态，不保存连接对象、设备句柄、聊天正文或图片字节。业务数据仍只写现有 SQLite 九表。
 
 ## 快速开始
 

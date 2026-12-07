@@ -7,6 +7,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, TYPE_CHECKING
 
@@ -191,6 +192,236 @@ def _decode_record_json(value: str | None) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("version") != _HR_RECORD_VERSION:
         raise RecordError("hr_record_version_unsupported")
     return payload
+
+
+GRAPH_ACTION_DECISION = "graph_action"
+_GRAPH_ACTION_SUBJECT_TYPES = frozenset({"conversation", "job", "message", "capture"})
+_GRAPH_ACTION_STATES = frozenset({"reserved", "performed", "unknown", "not_performed"})
+
+
+@dataclass(frozen=True)
+class GraphActionLease:
+    """描述一次图动作预留的持久化记录与唯一执行权。"""
+
+    decision_id: int
+    authority: bool
+    state: str
+
+
+def _begin_immediate(conn: sqlite3.Connection) -> None:
+    """开启串行写事务，使并发进程争同一业务键时只有一方能写入。"""
+
+    if conn.in_transaction:
+        raise RecordError("graph_transaction_conflict")
+    try:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.Error as error:
+        raise RecordError("graph_transaction_unavailable") from error
+
+
+def latest_open_operation(conn: sqlite3.Connection, workflow_id: str) -> str | None:
+    """返回业务库中尚未结束的最新根 operation，供重启时复用图线程。"""
+
+    if not isinstance(workflow_id, str) or not workflow_id.strip():
+        raise RecordError("operation_workflow_invalid")
+    row = conn.execute(
+        """SELECT operation_id FROM operation_records
+           WHERE workflow_id = ? AND final_status IS NULL
+           ORDER BY rowid DESC LIMIT 1""",
+        (workflow_id,),
+    ).fetchone()
+    return None if row is None else str(row["operation_id"])
+
+
+def ensure_root_operation(
+    conn: sqlite3.Connection,
+    *,
+    workflow_id: str,
+    platform: str,
+    operation_id: str | None = None,
+    started_at: str | None = None,
+) -> tuple[str, bool]:
+    """原子复用未结根 operation 或新建一个，返回 (operation_id, created)。
+
+    使用 ``BEGIN IMMEDIATE`` 串行化并发进程，避免两个执行方各自生成新线程。
+    """
+
+    if platform not in {"boss", "liepin"}:
+        raise RecordError("hr_platform_invalid")
+    workflow_id = _validate_record_key(workflow_id, "operation_workflow_invalid")
+    candidate = _validate_record_key(
+        operation_id or f"{workflow_id}-{uuid.uuid4().hex}", "operation_id_invalid"
+    )
+    now = started_at or datetime.now().astimezone().isoformat(timespec="seconds")
+    _begin_immediate(conn)
+    try:
+        existing = latest_open_operation(conn, workflow_id)
+        if existing is not None:
+            conn.commit()
+            return existing, False
+        insert_model(conn, OperationRecord(
+            operation_id=candidate,
+            platform=platform,
+            workflow_id=workflow_id,
+            started_at=now,
+        ))
+        conn.commit()
+        return candidate, True
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("operation_create_conflict") from error
+
+
+def _graph_action_state(action_result: str | None, decision_value: str | None) -> str:
+    """把已存在的图动作记录映射为可观察状态，未知格式按未决处理。"""
+
+    if action_result in {"performed", "unknown", "not_performed"}:
+        return action_result
+    try:
+        payload = _decode_record_json(decision_value)
+    except RecordError:
+        return "unknown"
+    state = payload.get("state")
+    return state if state in _GRAPH_ACTION_STATES else "unknown"
+
+
+def reserve_graph_action(
+    ctx: RunContext,
+    *,
+    workflow_id: str,
+    action_type: str,
+    subject_type: str,
+    subject_key: str,
+    payload: dict[str, Any] | None = None,
+) -> GraphActionLease:
+    """在调用设备前按稳定业务键原子预留；已有记录只返回观察状态。"""
+
+    workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
+    action_type = _validate_record_key(action_type, "graph_action_type_invalid")
+    subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
+    if subject_type not in _GRAPH_ACTION_SUBJECT_TYPES:
+        raise RecordError("graph_action_subject_type_invalid")
+    _begin_immediate(ctx.connection)
+    try:
+        row = ctx.connection.execute(
+            """SELECT id, decision_value, action_result FROM workflow_decisions
+               WHERE workflow_id = ? AND decision_type = ? AND subject_type = ?
+                 AND subject_key = ?
+               ORDER BY id DESC LIMIT 1""",
+            (workflow_id, GRAPH_ACTION_DECISION, subject_type, subject_key),
+        ).fetchone()
+        if row is not None:
+            state = _graph_action_state(row["action_result"], row["decision_value"])
+            ctx.connection.commit()
+            return GraphActionLease(int(row["id"]), False, state)
+        encoded = _record_json({
+            "version": _HR_RECORD_VERSION,
+            "state": "reserved",
+            "action_type": action_type,
+            "subject_type": subject_type,
+            "subject_key": subject_key,
+            "payload": dict(payload or {}),
+        })
+        now = ctx.now_local()
+        decision_id = int(insert_model(ctx.connection, WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=workflow_id,
+            decision_type=GRAPH_ACTION_DECISION,
+            subject_type=subject_type,
+            subject_key=subject_key,
+            decision_value=encoded,
+            authorized=False,
+            authorization_note="graph_action_reserved",
+            action_taken=False,
+            action_result="pending",
+            created_at=now,
+            updated_at=now,
+        )))
+        ctx.connection.commit()
+        return GraphActionLease(decision_id, True, "reserved")
+    except RecordError:
+        ctx.connection.rollback()
+        raise
+    except sqlite3.Error as error:
+        ctx.connection.rollback()
+        raise RecordError("graph_action_reserve_failed") from error
+
+
+def record_graph_action_result(
+    ctx: RunContext,
+    decision_id: int,
+    result: str,
+    *,
+    workflow_id: str,
+    subject_key: str,
+    payload: dict[str, Any] | None = None,
+) -> bool:
+    """幂等记录图动作结果；相同结果不重复写，状态冲突返回稳定错误。"""
+
+    if result not in {"performed", "unknown", "not_performed"}:
+        raise RecordError("graph_action_result_invalid")
+    workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
+    subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
+    expected_taken = int(result != "not_performed")
+    _begin_immediate(ctx.connection)
+    try:
+        row = ctx.connection.execute(
+            """SELECT * FROM workflow_decisions
+               WHERE id = ? AND decision_type = ? AND workflow_id = ?
+                 AND subject_key = ?""",
+            (decision_id, GRAPH_ACTION_DECISION, workflow_id, subject_key),
+        ).fetchone()
+        if row is None:
+            raise RecordError("graph_action_update_target_invalid")
+        if row["action_result"] != "pending":
+            if row["action_result"] == result and row["action_taken"] == expected_taken:
+                ctx.connection.commit()
+                return False
+            raise RecordError("graph_action_state_conflict")
+        value = _decode_record_json(row["decision_value"])
+        value["state"] = result
+        if payload is not None:
+            value["result"] = dict(payload)
+        now = ctx.now_local()
+        cursor = ctx.connection.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?,
+                 action_result = ?, action_at = ?, updated_at = ?
+               WHERE id = ? AND decision_type = ? AND workflow_id = ?
+                 AND subject_key = ? AND action_result = 'pending'""",
+            (_record_json(value), expected_taken, result, now, now,
+             decision_id, GRAPH_ACTION_DECISION, workflow_id, subject_key),
+        )
+        if cursor.rowcount != 1:
+            raise RecordError("graph_action_update_conflict")
+        ctx.connection.commit()
+        return True
+    except RecordError:
+        ctx.connection.rollback()
+        raise
+    except sqlite3.Error as error:
+        ctx.connection.rollback()
+        raise RecordError("graph_action_record_failed") from error
+
+
+def graph_action_counts(conn: sqlite3.Connection, workflow_id: str) -> dict[str, int]:
+    """汇总图动作业务计数，供 CLI 输出与断点核验使用。"""
+
+    counts = {"total": 0, "pending": 0, "performed": 0, "unknown": 0, "not_performed": 0}
+    rows = conn.execute(
+        """SELECT action_result, COUNT(*) FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = ?
+           GROUP BY action_result""",
+        (workflow_id, GRAPH_ACTION_DECISION),
+    ).fetchall()
+    for action_result, count in rows:
+        key = action_result if action_result in counts else "pending"
+        counts[key] += int(count)
+        counts["total"] += int(count)
+    return counts
 
 
 def save_unread_checkpoint(

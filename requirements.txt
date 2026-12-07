@@ -1,2 +1,14 @@
 # 运行时 schema 校验依赖；v2 是业务合同要求。
 pydantic>=2.7,<3
+
+# 同步 LangGraph 图运行时与 SQLite 检查点。以下版本已在本机
+# Python 3.13.5 + SQLite 3.49.1 验证：StateGraph 同步编译/执行，
+# SqliteSaver 持久化与同线程恢复。langgraph-checkpoint 的传递依赖
+# （langchain-core 0.3.81、ormsgpack 1.12.1、aiosqlite 0.22.1、
+# sqlite-vec 0.1.9）由 pip 解析，升级前先跑图运行时检查。
+langgraph==0.2.76
+langgraph-checkpoint==2.1.2
+langgraph-checkpoint-sqlite==2.0.11
+
+# 视觉裁切、遮蔽和动作前后对照帧使用的图像库；阶段 2 视觉审核接入。
+Pillow>=10.4,<11
