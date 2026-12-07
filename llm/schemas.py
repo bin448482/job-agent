@@ -148,7 +148,7 @@ class DecisionMessage(StrictModel):
     key: Annotated[str, Field(min_length=1, max_length=160)]
     direction: Direction
     type: MessageKind
-    text: Annotated[str, Field(max_length=8_000, repr=False)] | None
+    text: Annotated[str | None, Field(max_length=8_000, repr=False)]
 
 
 class ProcessingPointer(StrictModel):
@@ -267,7 +267,7 @@ class UiRecoveryCandidate(StrictModel):
 
     candidate_id: UiCandidateId
     role: UiControlRole
-    label: Annotated[str, Field(min_length=1, max_length=120, repr=False)] | None = None
+    label: Annotated[str | None, Field(min_length=1, max_length=120, repr=False)] = None
 
 
 class UiRecoveryRequest(StrictModel):

@@ -751,9 +751,9 @@ class ForegroundFacts(StrictModel):
 class TargetFacts(StrictModel):
     """承载来自 XML 的目标身份事实，不含聊天正文或凭据。"""
 
-    job: Annotated[str, Field(min_length=1, max_length=120, repr=False)] | None = None
-    company: Annotated[str, Field(min_length=1, max_length=120, repr=False)] | None = None
-    contact: Annotated[str, Field(min_length=1, max_length=80, repr=False)] | None = None
+    job: Annotated[str | None, Field(min_length=1, max_length=120, repr=False)] = None
+    company: Annotated[str | None, Field(min_length=1, max_length=120, repr=False)] = None
+    contact: Annotated[str | None, Field(min_length=1, max_length=80, repr=False)] = None
     conversation_ref: Annotated[str, Field(min_length=1, max_length=80)] | None = None
     job_ref: Annotated[str, Field(min_length=1, max_length=80)] | None = None
 

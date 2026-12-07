@@ -196,6 +196,28 @@ class ReviewRegistryTests(unittest.TestCase):
         self.assertTrue(prompt.valid, prompt.error_code)
         self.assertEqual(prompt.version, "visual_review_v1")
 
+    def test_target_facts_repr_hides_identity_values(self):
+        """目标身份合成值不出现在对象 repr，但序列化与请求合同仍保留。"""
+
+        target = _target()
+        values = ("合成职位", "合成公司", "合成联系人")
+        target_repr = repr(target)
+        for value in values:
+            with self.subTest(value=value):
+                self.assertNotIn(value, target_repr)
+        dumped = target.model_dump()
+        self.assertEqual(dumped["job"], values[0])
+        self.assertEqual(dumped["company"], values[1])
+        self.assertEqual(dumped["contact"], values[2])
+
+        request = _request("unread_chat_open", "open_check")
+        for value in values:
+            with self.subTest(request_repr=value):
+                self.assertNotIn(value, repr(request))
+        payload = json.loads(request.model_dump_json())
+        self.assertEqual(payload["target"]["company"], values[1])
+        self.assertEqual(payload["target"]["contact"], values[2])
+
 
 class StageBindingTests(unittest.TestCase):
     """覆盖按动作阶段绑定真实帧，不能伪造未来帧。"""
