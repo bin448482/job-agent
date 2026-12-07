@@ -6,7 +6,7 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| device/ | ADB 设备接口、绑定状态、结构化错误和 trace |
+| actions/device/ | ADB 设备原语、绑定状态、结构化错误和 trace |
 | actions/boss/ | BOSS 导航、职位读取、会话读取与沟通动作 |
 | database/ | SQLite schema、数据模型和查询接口 |
 | doctor/ | 环境检查与支持的本地修复 |

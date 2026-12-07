@@ -1,16 +1,16 @@
-# device/ 目录指南
+# actions/device/ 目录指南
 
 ## 目录职责
 
-承载第一层设备接口的标准库实现：D0 设备发现与显式绑定、结构化错误、JSONL trace 和只读 doctor；并提供 D1-D3 的 facade 调用签名与共用 ADB transport 基线。
+承载 actions 内部的 Android ADB 设备原语（原第一层设备接口），供 `actions/boss` 等业务动作调用，不再作为独立顶层包。提供设备发现与显式绑定、结构化错误、JSONL trace、只读 doctor，以及读取、基础操作、文本输入与输入法恢复的设备原语和共用 ADB transport 基线。原顶层 `device/` 包已取消，实现整体并入本目录。
 
 ## 当前结构
 
-- `interface.py`：D0-D3 公共数据类型、`Device` 协议、配置和错误类型。
-- `android_adb.py`：使用参数数组执行 ADB，解析设备清单、按 serial 查询状态，并提供绑定目标的共享 transport 和 D1-D3 facade 委托入口。
-- `read.py`：D1 前台、屏幕尺寸、UI XML 与 PNG 截图读取。
-- `actions.py`：D2 应用启动、点击、滑动和基础按键动作。
-- `text_input.py`：D3 文本提交，以及 `InputMethodSession` 的准备/恢复接口；使用 ADBKeyBoard 时验证安装、记录原默认项、临时启用/选择并按会话恢复。`input_text` 不负责聚焦或发送，只有显式replace_existing才清空本轮待重试输入。
+- `interface.py`：设备原语公共数据类型、`Device` 协议、配置和错误类型。
+- `android_adb.py`：使用参数数组执行 ADB，解析设备清单、按 serial 查询状态，并提供绑定目标的共享 transport 和设备原语 facade 委托入口。
+- `read.py`：前台、屏幕尺寸、UI XML 与 PNG 截图读取。
+- `actions.py`：应用启动、点击、滑动和基础按键动作。
+- `text_input.py`：文本提交，以及 `InputMethodSession` 的准备/恢复接口；使用 ADBKeyBoard 时验证安装、记录原默认项、临时启用/选择并按会话恢复。`input_text` 不负责聚焦或发送，只有显式replace_existing才清空本轮待重试输入。
 - `trace.py`：为每次运行写入被忽略的 `data/logs/` JSONL 追踪日志。
 - `doctor.py`：只读检查 ADB 版本、连接清单和可选绑定目标；`Adjustment("set_adb_path", path)` / `apply_adjustment` 返回新局部配置（不执行候选文件、不持久化），`verify` 只复验具名读取，动作返回 unverified。
 - `__init__.py`：公共导出。
@@ -19,19 +19,21 @@
 
 ## 入口与接口
 
-ADBKeyBoard input_text不查询mServedView或焦点，不把DecorView当作输入失败；D3仅提交广播，真实文本成功由业务层XML全文核验。B2按最新编辑框bounds点中心，首轮等待800ms，若读回仍为空/占位则等待400ms再输入一次，最多两次输入、发送只一次，始终共享调用方预算与恢复预留。仅显式replace_existing=True在广播前清空本轮已确认空输入；设备层不自动聚焦、重试或发送。设备既有连接轮询测试改为DecorView/查询超时不阻断单次广播，以及显式清空顺序；保留原载荷/隐私/派发超时断言。
+`actions/boss` 内部使用 `from ..device.interface import ...`；其他模块使用 `from actions.device import ...` 或 `from actions.device.interface import ...`。
+
+ADBKeyBoard input_text不查询mServedView或焦点，不把DecorView当作输入失败；文本输入原语仅提交广播，真实文本成功由业务层XML全文核验。B2按最新编辑框bounds点中心，首轮等待800ms，若读回仍为空/占位则等待400ms再输入一次，最多两次输入、发送只一次，始终共享调用方预算与恢复预留。仅显式replace_existing=True在广播前清空本轮已确认空输入；设备区域不自动聚焦、重试或发送。设备既有连接轮询测试改为DecorView/查询超时不阻断单次广播，以及显式清空顺序；保留原载荷/隐私/派发超时断言。
 
 实机限制补充（2026-12-05）：`tap` 传输返回仅证明命令完成；曾出现真实 `adb -s <绑定设备> shell input tap x y` 返回0且输出为空，但同一动作时段 InputDispatcher 新增输入注入失败。截图/UI导航结果必须单独核验，不能用 doctor ok 或命令退出0声称触摸已到达应用；未确定该系统拦截的具体原因，未更改系统设置。证据见新职位批次实施计划“系统输入注入失败的关联证据”节。
 
-D1–D3 facade 方法还接受可选的 `parent_operation_id`，供业务动作将设备操作挂到自己的 trace 操作下；输入法准备/恢复使用同一父操作关联，ADB 子命令仍挂在对应设备操作下。
+设备原语 facade 方法还接受可选的 `parent_operation_id`，供业务动作将设备操作挂到自己的 trace 操作下；输入法准备/恢复使用同一父操作关联，ADB 子命令仍挂在对应设备操作下。
 
-从 `device` 导入 `AdbConfig`、`TraceContext`、`list_devices`、`AndroidAdbDevice`、`diagnose`、阶段数据类型和错误类。共享命令 helper `_run_device_command(operation, args, *, timeout_s, started_at=None, parent_operation_id=None, minimum_runtime_s=0.0, output="text", may_have_side_effects=False)` 自动绑定实例 serial，只接受 argv 参数；`output` 为 `"text"` 返回 `str`、`"bytes"` 返回 `bytes`。`timeout_s` 是 facade 调用总预算；多命令方法在入口记录一个 `time.monotonic()` 并向每次 helper 调用传入相同的 `started_at` 与公共操作 `parent_operation_id`，helper 自动使用剩余预算。滑动还传入 `minimum_runtime_s=duration_ms / 1000`，不足以完成动作时在派发前超时。D1/D2 公共操作有独立 start/end trace ID，所有 ADB 子命令作为其子事件；命令成功但后续解析或业务输出校验失败时，公共操作仍记录 failed 并在结构化异常上返回该 operation ID，底层 ADB 命令结果保留为独立成功/失败记录。日志不记录原始参数或输出正文。副作用命令一经派发后发生超时、非零退出或业务输出拒绝，`effect_may_have_occurred` 为 true；超时预算耗尽或其他派发前错误保持 false。D1 的 UI dump 会在设备临时目录创建 XML 并尝试删除，因此这两条命令均标记可能有副作用；读取 XML 文件和截图查询仍为只读。该 helper 是设备阶段模块的内部协作接口，不作为业务层任意 ADB 命令入口。
+从 `actions.device` 导入 `AdbConfig`、`TraceContext`、`list_devices`、`AndroidAdbDevice`、`diagnose`、阶段数据类型和错误类。共享命令 helper `_run_device_command(operation, args, *, timeout_s, started_at=None, parent_operation_id=None, minimum_runtime_s=0.0, output="text", may_have_side_effects=False)` 自动绑定实例 serial，只接受 argv 参数；`output` 为 `"text"` 返回 `str`、`"bytes"` 返回 `bytes`。`timeout_s` 是 facade 调用总预算；多命令方法在入口记录一个 `time.monotonic()` 并向每次 helper 调用传入相同的 `started_at` 与公共操作 `parent_operation_id`，helper 自动使用剩余预算。滑动还传入 `minimum_runtime_s=duration_ms / 1000`，不足以完成动作时在派发前超时。读取/操作公共操作有独立 start/end trace ID，所有 ADB 子命令作为其子事件；命令成功但后续解析或业务输出校验失败时，公共操作仍记录 failed 并在结构化异常上返回该 operation ID，底层 ADB 命令结果保留为独立成功/失败记录。日志不记录原始参数或输出正文。副作用命令一经派发后发生超时、非零退出或业务输出拒绝，`effect_may_have_occurred` 为 true；超时预算耗尽或其他派发前错误保持 false。UI dump 会在设备临时目录创建 XML 并尝试删除，因此这两条命令均标记可能有副作用；读取 XML 文件和截图查询仍为只读。该 helper 是设备原语层的内部协作接口，不作为业务层任意 ADB 命令入口。
 
-D1 的 `read.py` 实现 `get_foreground_app(device, *, timeout_s=5.0, parent_operation_id=None)`、`get_screen_size(device, *, timeout_s=5.0, parent_operation_id=None)`、`dump_ui(device, *, timeout_s=5.0, parent_operation_id=None)`、`screenshot(device, *, timeout_s=5.0, parent_operation_id=None)`；D2 的 `actions.py` 实现 `launch_app(device, package, *, timeout_s=5.0, parent_operation_id=None)`、`tap(device, x, y, *, timeout_s=5.0, parent_operation_id=None)`、`swipe(device, x1, y1, x2, y2, duration_ms, *, timeout_s=5.0, parent_operation_id=None)`、`press_key(device, key, *, timeout_s=5.0, parent_operation_id=None)`；D3 的 `text_input.py` 实现 `input_text(...)`、`prepare_input_method(...)` 和 `restore_input_method(...)`，均通过 `AndroidAdbDevice` 同名 facade 对业务层公开。准备/恢复会记录原输入法和本次临时启用状态，发送动作仍需另行核验正文与发送结果；键盘包名由 `.env` 的 `ADB_KEYBOARD_PACKAGE` 提供。共享 protocol、transport、facade、导出和指南由集成端维护。
+读取原语 `read.py` 实现 `get_foreground_app(device, *, timeout_s=5.0, parent_operation_id=None)`、`get_screen_size(device, *, timeout_s=5.0, parent_operation_id=None)`、`dump_ui(device, *, timeout_s=5.0, parent_operation_id=None)`、`screenshot(device, *, timeout_s=5.0, parent_operation_id=None)`；操作原语 `actions.py` 实现 `launch_app(device, package, *, timeout_s=5.0, parent_operation_id=None)`、`tap(device, x, y, *, timeout_s=5.0, parent_operation_id=None)`、`swipe(device, x1, y1, x2, y2, duration_ms, *, timeout_s=5.0, parent_operation_id=None)`、`press_key(device, key, *, timeout_s=5.0, parent_operation_id=None)`；文本输入原语 `text_input.py` 实现 `input_text(...)`、`prepare_input_method(...)` 和 `restore_input_method(...)`，均通过 `AndroidAdbDevice` 同名 facade 对业务层公开。准备/恢复会记录原输入法和本次临时启用状态，发送动作仍需另行核验正文与发送结果；键盘包名由 `.env` 的 `ADB_KEYBOARD_PACKAGE` 提供。共享 protocol、transport、facade、导出和指南由集成端维护。
 
 ## 扩展规范
 
-新增或修改第一层设备接口时，严格按以下流程执行，不跳过任何步骤。
+新增或修改设备原语层（actions/device）接口时，严格按以下流程执行，不跳过任何步骤。
 
 ### 扩展决策（4步流程）
 
@@ -85,7 +87,7 @@ def new_function(device, param1, param2, *, timeout_s=5.0, parent_operation_id=N
 ```
 ```
 
-同时更新本文件（device/AGENTS.md）的「当前结构」和「已知限制」部分，确保索引和约束保持一致。
+同时更新本文件（actions/device/AGENTS.md）的「当前结构」和「已知限制」部分，确保索引和约束保持一致。
 
 #### 4. 实施与验证（顺序严格）
 

@@ -20,6 +20,6 @@ fix 会执行 doctor 支持的本地修复并复查。fix --workflow unread-mess
 
 ## 脚本边界
 
-scripts/doctor.py 是可选的兼容包装器，最终仍以仓库根目录运行 python -m cli doctor。它不是另一套 doctor 实现。skill 中没有手机验收脚本或直接调用 device/workflow API 的脚本。
+scripts/doctor.py 是可选的兼容包装器，最终仍以仓库根目录运行 python -m cli doctor。它不是另一套 doctor 实现。skill 中没有手机验收脚本或直接调用设备原语/workflow API 的脚本。
 
 doctor 的其余检查项、退出码和结果字段以 doctor/AGENTS.md 与 cli/AGENTS.md 为准。设备解锁、登录、系统授权和业务操作不由 doctor 自动完成。
