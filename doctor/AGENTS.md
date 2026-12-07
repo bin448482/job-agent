@@ -7,7 +7,7 @@
 ## 目录结构
 
 - `__init__.py`：导出 `CheckResult`、`DoctorSettings`、`run_checks`、`run_fixes`、`exit_code_for` 和运行期诊断接口。
-- `checks.py`：只读环境检查、未读 HR 共享预检及结果/退出码模型。
+- `checks.py`：只读环境检查、未读 HR 共享预检及结果/退出码模型。核心模块导入检查使用 `actions.device`，业务库结构由初始化脚本的只读校验函数核对。
 - `adb_check.py`：把 `doctor adb`/`doctor status` 的 ADB 报告适配到 `checks.py` 的只读二进制、server endpoint 和唯一设备合同；不启动 server，不回显序列号。
 - `database_check.py`：数据库诊断占位报告；真实文件/schema/权限检查以 `doctor check` 为准。
 - `workflow_check.py`：工作流追踪诊断占位报告；真实工作流状态以业务表查询和运行记录为准。

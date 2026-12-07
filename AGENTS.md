@@ -33,7 +33,7 @@
 - cli/：`python -m cli` 命令行接口，含 doctor check/fix（`--probe-llm` 仅显式请求合成探针）、query、BOSS 新职位批次和未读 HR workflow JSON 入口；未读工作流支持 `--db PATH`、`--max-conversations N` 及独立 `--authorize-replies/--authorize-resume/--authorize-wechat/--authorize-phone` 授权；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），含 skill 同步与数据库初始化/schema 管理；模块文档见 scripts/AGENTS.md。
 - evals/：开发期模型评估；`evals/promptfoo/` 的正式评估使用合成黄金集，显式本地诊断读取预生成 JSON；结果写入所选项目根目录忽略的 `data/evals/`；目录索引见 evals/AGENTS.md。
-- tests/：设备接口、BOSS 业务动作和各业务层标准库 unittest；目录索引见 tests/AGENTS.md。
+- tests/：BOSS 业务动作、CLI、配置、doctor 与 LLM 合同的标准库 unittest；独立设备原语测试已按项目决定移除；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
 - skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`，详细资料在 `references/`、可执行脚本在 `scripts/`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。

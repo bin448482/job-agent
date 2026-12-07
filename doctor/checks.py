@@ -56,7 +56,7 @@ class DoctorSettings:
     import_modules: tuple[str, ...] = (
         "doctor",
         "cli",
-        "device",
+        "actions.device",
     )
     env_template: str = ""
     environ: Mapping[str, str] | None = None
@@ -612,7 +612,7 @@ def check_trace_directory(trace_directory: str | Path | None, *, project_root: s
 
 
 def check_imports(
-    modules: Sequence[str] = ("doctor", "cli", "device"),
+    modules: Sequence[str] = ("doctor", "cli", "actions.device"),
     *,
     project_root: str | Path | None = None,
 ) -> CheckResult:

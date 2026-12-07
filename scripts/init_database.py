@@ -7,6 +7,7 @@
 """
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,27 @@ if str(REPO_ROOT) not in sys.path:
 
 from config import ConfigError, load_settings
 from database.queries import SCHEMA_PATH
+from workflows.records import RecordError, require_hr_capture_schema
+
+
+def validate_schema(db_path: Path) -> bool:
+    """只读核对业务库是否包含共享 schema 的表、列、显式索引和视图。"""
+    catalog = "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"
+    columns = "SELECT name, type, pk FROM pragma_table_info(?)"
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(":memory:")) as expected, closing(sqlite3.connect(uri, uri=True)) as actual:
+        expected.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        required = set(expected.execute(catalog))
+        if not required.issubset(actual.execute(catalog)):
+            return False
+        try:
+            require_hr_capture_schema(actual)
+        except RecordError:
+            return False
+        return all(
+            set(expected.execute(columns, (name,))).issubset(actual.execute(columns, (name,)))
+            for kind, name, _ in required if kind == "table"
+        )
 
 
 def init_database(db_path: str) -> None:
