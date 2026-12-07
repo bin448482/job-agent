@@ -21,6 +21,28 @@ from .schemas import (
     ProfileSource,
     ProjectedFact,
 )
+from .visual_review import (
+    REVIEW_POINTS,
+    ControlExpectation,
+    ControlObservation,
+    ControlRule,
+    ControlSpec,
+    ForegroundFacts,
+    FrameInput,
+    ReviewSpec,
+    StageSpec,
+    TargetFacts,
+    VisualFrame,
+    VisualObservationOutput,
+    VisualReviewRequest,
+    VisualReviewResult,
+    build_visual_request,
+    review_spec,
+    review_visual,
+    route_observation,
+    validate_visual_observation,
+    visual_action,
+)
 
 __all__ = [
     "HrDecisionOutput", "HrDecisionRequest", "HoldingMessageOutput",
@@ -28,4 +50,9 @@ __all__ = [
     "ProfileIdentity", "ProfileLoadResult", "ProfileProjection", "ProfileSource",
     "PromptValidation", "ProjectedFact",
     "check_llm_preflight", "load_profile", "project_profile", "validate_prompt_file",
+    "REVIEW_POINTS", "ControlExpectation", "ControlObservation", "ControlRule",
+    "ControlSpec", "ForegroundFacts", "FrameInput", "ReviewSpec", "StageSpec",
+    "TargetFacts", "VisualFrame", "VisualObservationOutput", "VisualReviewRequest",
+    "VisualReviewResult", "build_visual_request", "review_spec", "review_visual",
+    "route_observation", "validate_visual_observation", "visual_action",
 ]
