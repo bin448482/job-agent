@@ -8,9 +8,10 @@
 
 - `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令；`doctor adb`/`status` 的 ADB 诊断复用共享只读二进制、server 和唯一设备合同，不启动 server。
 - `query.py`：只读 SQLite 职位/会话查询命令。
-- `workflow.py`：保留通用工作流命令，并将 `new-jobs` 和 `unread-messages` 路由到专用处理器；数据库路径覆盖仅用于后者。
+- `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages` 和 `chat-shortcut` 路由到专用处理器；数据库路径覆盖仅用于未读，`--action` 仅用于顶部入口。
 - `new_jobs.py`：LLM 配置前置校验、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出。
 - `unread_messages.py`：入口先执行 LLM/profile/prompt 共享预检，成功后才打开并校验既有 SQLite 业务库，再构建设备资源运行 `unread-messages`；失败不隐式建库。工作流返回脱敏运行期恢复摘要；CLI 不自行调用 `doctor fix`。
+- `chat_shortcut.py`：校验 `serial/action/cancel 会话键` 后构建设备运行当前聊天顶部入口单次点击或取消预览；不打开数据库、不调用模型，输出单行脱敏 JSON。
 - `__init__.py`：按需导出 doctor、query 和通用 workflow 处理器，隔离各命令的运行时依赖。
 - `AGENTS.md`：本目录索引和 CLI 输出约束。
 - `CLAUDE.md`：仅包含 `@AGENTS.md`。

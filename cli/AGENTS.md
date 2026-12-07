@@ -14,9 +14,10 @@
   - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）
   - `query.py`: 数据查询工具
-  - `workflow.py`: 保留通用工作流入口，并路由新职位批次和未读 HR 命令
+  - `workflow.py`: 保留通用工作流入口，并路由新职位批次、未读 HR 和聊天顶部入口命令
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，LLM 配置缺失时不创建设备或访问数据库
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
+  - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON
   - `AGENTS.md`: 子命令目录索引与公共约束
   - `CLAUDE.md`: 仅通过 `@AGENTS.md` 转引子命令指南
 
@@ -40,12 +41,15 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 python -m cli workflow WORKFLOW_ID [--format text|json]
 python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]
 python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--db PATH] [--max-conversations N]
+python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N]
 ```
 通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。缺少 LLM 配置时在设备构造和数据库访问前结束。`--help` 不读取 `.env`。
 
 `unread-messages` 先调用 `llm.preflight.check_llm_preflight()` 校验配置、画像、提示词和隐私状态，失败时在打开数据库或创建设备前输出单行 JSON。缺省只扫描、先持久化完整采集、再基于该上下文决策并持久化待办，不发送；`--authorize-replies` 明确授权本次策略允许的批量文本回复，不逐条询问。`--authorize-resume`、`--authorize-wechat`、`--authorize-phone` 分别授权当次发简历、换微信、换电话，和文本授权相互独立；省略时对应动作不执行，既有只读/仅文本行为保留。命令装配后只调用 `workflows.boss.unread_graph.run_unread_graph` 并编码单行 JSON/退出码；业务顺序、前台读取、筛选、循环、采集、决策、三项动作、回复、恢复和收尾都在持久化状态图内。`--max-conversations N` 接受正整数并限制本次实际打开/采集会话数；省略保持原有不限量行为。未知导航、未读状态、身份或采集结果不会扩展目标范围；达到上限立即停止扫描并走既有筛选恢复路径。异常弹窗会在正式命令内自动取证并执行有界单步恢复，结果摘要包含 `runtime_recovery.ui_recovery` 和 `checkpoint`，原始证据只写本机忽略目录。输出不包含聊天正文、提示词、模型原始响应、控件标签或证据绝对路径。
 
 `unread-messages --db PATH` 仅覆盖本次进程内的 `Settings.db_path`，不读取额外配置文件；未指定时仍使用 `.env` 的 `DB_PATH`。指定路径必须是已存在且通过 `quick_check`、包含完整九表的 SQLite 库，校验失败以单行 JSON 返回且不创建设备。`new-jobs` 不支持 `--db`，传入时明确返回拒绝结果。
+
+`chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
 
 `--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求LLM，保留配置校验。
 

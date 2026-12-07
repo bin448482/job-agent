@@ -355,30 +355,31 @@ B2识别BOSS EditText中完整已校准占位提示为空输入，显式hint也�
 
 **功能**：
 - `capture_recovery_evidence(*, timeout_s)`：在一次业务动作内读取当前前台与页面、原始 UI XML、PNG 截图，并仅从该 XML 提取可见、启用、`clickable=true` 且边界有效的候选。
-- `acknowledge_dialog(candidate_id, *, timeout_s, expected_label=None)`：只接受一个候选 ID，重新读取当前 UI，要求页面为 `PageKind.DIALOG`，仅在弹窗子树内重算候选，排除聊天 Activity 底层同名按钮。程序只对“知道了/我知道了/关闭/关闭弹窗”绑定关闭或知悉语义，并要求弹窗内此类目标唯一；`expected_label` 非空时还要求最新 XML 中同 ID 候选标签完全一致，语义变化返回 `candidate_semantics_changed`。点击后重读页面。
+- `acknowledge_dialog(candidate_id, *, timeout_s, expected_label=None)`：只接受一个候选 ID，重新读取当前 UI，要求页面为 `PageKind.DIALOG`，仅在真实最外层弹窗子树内重算候选，排除聊天消息内嵌卡片与底层同名按钮。程序只对“知道了/我知道了/关闭/关闭弹窗”绑定关闭或知悉语义，并要求弹窗内此类目标唯一；`expected_label` 非空时还要求最新 XML 中同 ID 候选标签完全一致，语义变化返回 `candidate_semantics_changed`。点击后重读页面。
 
 **允许**：
 - 候选只来自当前 XML 的 `text`/`content-desc`/`content_description`、`resource-id`、`class`、`clickable`、`enabled`、`visible-to-user` 和 `bounds`；截图与 XML 在同一动作内配对返回。
 - 弹窗确认仅限程序绑定为关闭/知悉语义的可见标签（“知道了/我知道了/关闭/关闭弹窗”），且在弹窗子树内所有此类目标按新鲜原始节点计数总数为 1；候选按“XML 身份 + bounds”分组，同组多个可点击节点合并为一个 `ambiguous=True` 候选，但唯一性判断不得先过滤这些歧义组。模型只能选择 `role=dialog_dismiss` 的候选；删除、提交、通用“确定”等未绑定语义即使唯一也不点击。
 - 唯一性按新鲜弹窗原始节点直接计算：同一 `dialog_root` 下两个确认节点即使同资源同边界被折叠为一个歧义候选，也必须与其它位置的确认节点一起计入；混合情况下即使选中非歧义候选也返回 `candidate_ambiguous` 且点击 0 次。
+- 聊天消息流 `ll_card_view`/`ll_more_button_view`/`ll_two_button_view` 子树先整体排除，再识别真实弹窗；卡片内的 `tv_dialog_btn_left/right` 不构成弹窗页面或弹窗候选。卡片与真实外层提醒并存时页面仍为 `DIALOG`，确认动作仍只落在真实弹窗外层。
 - 候选 ID 与已合并 `UiCandidateId` 合同对齐（1–32 字符、`^[a-z][a-z0-9_]*$`）；不符合该合同的外部文本在写 trace 前直接拒绝，不进入日志参数。
 - 点击前重读并重新计算候选，不复用旧边界；点击后重读页面，结果未知时保留 `effect_may_have_occurred=True`。
 
 **禁止**：
 - 不接受调用方直接给坐标、文本、按键或 shell 命令；不提供任意点击、输入、发送、删除或宽泛导航恢复。
 - 不在非 `PageKind.DIALOG` 页面点击；不对标签含糊、多目标、陈旧、`ambiguous=True`、语义未绑定或无法从当前 XML 重现的候选点击。删除、提交、通用“确定”等文案即使唯一也拒绝。
-- 不点击聊天 Activity 底层与弹窗确认按钮同名的控件；确认目标必须位于最外层弹窗子树内。
+- 不点击聊天 Activity 底层与弹窗确认按钮同名的控件；确认目标必须位于最外层真实弹窗子树内，聊天消息内嵌卡片整棵子树不参与弹窗识别或候选。
 - 不缓存或复用旧 XML/截图/候选作为下一次动作依据，不把 XML 或图片字节写入 trace。
 - 不因弹窗确认成功就宣称未读工作流完成、HR 已回复或消息已读。
 
 **已知限制**：
 - 候选 ID 由“当前 XML 身份 + 边界”派生：控件身份或位置变化后旧 ID 即失效并返回 `candidate_stale`；同身份同边界的多个节点合并为一个 `ambiguous=True` 候选，确认动作返回 `candidate_ambiguous` 且点击 0 次。若同一弹窗还另有位置不同的确认节点，原始节点总数为 2 以上，选中任一候选项（包括折叠后的非歧义候选）都必须拒绝，不能以“过滤歧义后只剩一个”通过。
 - 候选 label 只在可点击节点子树恰好一个可见文本时生成；容器同时含标题和按钮文本时保持无标签，按 `candidate_unsupported` 拒绝，避免猜测按钮位置。
-- 弹窗容器按资源 ID 或类名包含 `dialog` 识别；若真实防骗弹窗未暴露该特征，会保持非弹窗页面并拒绝确认。弹窗文案、按钮是否可点击、页面识别资源与截图解码尚未在真实手机版本校准，当前只以合成 XML/设备用例验证。
+- 弹窗容器按资源 ID 或类名包含 `dialog` 识别；若真实防骗弹窗未暴露该特征，会保持非弹窗页面并拒绝确认。2026-12-07 补充：聊天消息内嵌卡片的 `tv_dialog_btn_left/right` 也含 `dialog`，现已通过排除消息卡片子树避免误判；该修正只有合成 XML 用例，尚未在真实手机版本确认。弹窗文案、按钮是否可点击、页面识别资源与截图解码尚未在真实手机版本校准，当前只以合成 XML/设备用例验证。
 - 点击后页面若无法重读，只能报告 unknown 和可能副作用，不自动重放；是否已被用户手动关闭也需现场证据判断。
 
 **验证方式**：
-- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一并符合 `UiCandidateId`、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、同身份同边界重叠候选点击 0 次、同一弹窗内“折叠歧义组 + 另一个独立确认节点”的混合情况点击 0 次、聊天 Activity 上方防骗弹窗识别且只点击弹窗内按钮（底层同名按钮返回 stale 且 0 次点击）、关闭语义单次点击、通用确定与同 ID/bounds 语义变化零点、非合同候选 ID 在写 trace 前拒绝，以及点击后读取失败的 unknown 与设备操作关联。
+- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossRecoveryEvidenceTests` 覆盖配对证据、候选 ID 可复现且唯一并符合 `UiCandidateId`、XML/截图不入 trace、唯一目标单次点击并重读、陈旧/歧义/非确认标签/非弹窗在点击前拒绝、同身份同边界重叠候选点击 0 次、同一弹窗内“折叠歧义组 + 另一个独立确认节点”的混合情况点击 0 次、聊天 Activity 上方防骗弹窗识别且只点击弹窗内按钮（底层同名按钮返回 stale 且 0 次点击）、关闭语义单次点击、通用确定与同 ID/bounds 语义变化零点、非合同候选 ID 在写 trace 前拒绝，以及点击后读取失败的 unknown 与设备操作关联。2026-12-07 追加：仅聊天内嵌卡片保持 `CHAT` 且弹窗候选为空；卡片与真实外层提醒并存时为 `DIALOG`，只点击外层关闭，卡片按钮返回 `candidate_stale`，输入框与业务按钮零点击。
 - 实机（待执行，需用户确认且手机空闲）：先只读截取真实弹窗 XML/截图，核对候选与标签；再验证唯一“知道了”目标或真实唯一提醒控件的单次点击、弹窗消失/页面重读、旧候选失效和读取失败时现场保留。实机未通过前不宣称该动作或恢复设计通过。
 
 **facade 签名**：
@@ -418,6 +419,49 @@ class DialogAcknowledgmentResult:
 ```
 
 错误原因至少包括：`unsupported_page`（当前无法作为 BOSS 证据采集）、`not_dialog_page`、`candidate_stale`、`candidate_ambiguous`、`candidate_unsupported`，以及点击后读取失败时设备层原因加可能副作用；不符合 `UiCandidateId` 的候选 ID 在 facade 写 trace 前直接抛 `ValueError`。以上均为离线合同，不构成本轮手机执行授权。
+
+## 18 聊天顶部入口单次点击与取消预览（2026-12-07，离线实现，未实机验证）
+
+**目标**：为当前聊天顶部工具栏的“发简历/换微信/换电话”入口提供一次可复核的独立点击，并给协调端一个只按明确取消关闭入口预览的正式路径；不确认交换、不二次发送、不点消息卡片、不并入日常未读自动处理。
+
+**功能**：
+- `tap_chat_shortcut(action, *, timeout_s)`：只接受 `resume|wechat|phone`，对应精确标签 `发简历|换微信|换电话`。当前页必须是 `ChatRoomActivity` 的 `CHAT`；在同一份最新 XML 中只找资源 ID 后缀 `mTextView` 且标签完全相等的节点，并排除 `mRecycleView`/`recyclerview`/`ll_card_view` 等消息流子树中的同名标签。标签本身可不可点击；只点击与标签同 bounds 的最近可点击祖先，父节点不可点击、上一级同 bounds 可点击才执行一次点击。
+- `cancel_chat_shortcut(*, timeout_s, expected_conversation=None)`：当前页为 `DIALOG` 时只选择“取消/关闭/暂不/以后再说/不了”的明确取消候选；多个取消返回 `cancel_ambiguous`，没有取消返回 `cancel_unavailable`，已回到 `CHAT` 返回 `already_closed`，都不猜测或点击确认/交换/发送。点击后要求回到聊天页，并用可选不可逆 `conversation_key` 或前后聊天明确字段核对原会话。
+- 正式 CLI：`python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phone|cancel [--expect-conversation KEY]`。命令不打开数据库、不调用 LLM，stdout 始终为单行 JSON。
+
+**允许**：
+- 点击前后各采集一份页面、原始 XML 和截图；只在 BOSS 页面内采集，离开 BOSS 后不截图。
+- 返回 `status`、`action`、`clicks`、`identity`、`conversation_key`、页面类型和证据相对引用；会话键由联系人/公司/职位的明确字段派生为不可逆短哈希。
+- 点击后出现真实弹窗记 `preview_opened`；仍在聊天页记 `click_unconfirmed`；离开聊天页记 `page_changed`。
+
+**禁止**：
+- 不点击确认/交换/发送/删除等业务按钮；不在 `DIALOG` 中猜测取消位置，没有明确取消就零点击。
+- 不点击聊天消息内嵌卡片中的同名入口；不按标签包含、坐标或索引猜测顶部入口。
+- 点击后结果不明、仍在聊天页或证据读取失败时只保留一次点击事实，不自动重放。
+- 不把一次人工确认电话/微信当成未来默认授权；入口若直接发起请求，只按实际页面原样报告。
+
+**已知限制**：
+- 顶部入口依赖资源 ID 后缀 `mTextView` 和同 bounds 可点击祖先；真实版本若改用其它资源或让标签本身可点击但祖先 bounds 不同，会保持零点击并返回 `shortcut_not_clickable`/`shortcut_unavailable`。
+- 聊天页身份字段缺失时 `conversation_key` 可能为空，取消后只能报告 `identity_unavailable`，不能宣称已核对原会话。
+- 点击后仍停留聊天页无法区分“点击未生效”和“入口已直接发起请求但无弹窗”，统一记 `click_unconfirmed`，由人工查看证据判断。
+- 实机脱敏观察（2026-12-07，来自协调端）：顶部“发简历”第一次点击后仍在聊天页；用户再次明确指示单击后顶部简历图标出现勾选、内嵌附件请求的同意/拒绝按钮变灰，没有二次确认，仍未验证对方收件；“换电话”出现交换电话确认弹窗，经用户单独确认一次后同一会话顶部显示请求中；“换微信”出现独立交换微信确认框，经用户再次单独确认后返回同一聊天页，电话和微信两个顶部入口均显示请求中，等待对方，不等同于交换完成。顶部三图标按原始 1080x2400 截图裁剪验收为电话灰色时钟+请求中、微信灰色时钟+请求中、发简历青绿色圆底白色对勾；XML 仅补证，通用 `mStatusView` 存在不能判定三项均打勾。该确认是一次人工操作，不构成未来默认授权；正式 CLI 的三入口串行复验仍待执行。
+
+**验证方式**：
+- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossChatShortcutTests` 覆盖顶部与下方卡片同名时只点顶部、同 bounds 可点击祖先、非聊天页/缺失/重复标签零点击、点击后无变化只保留一次点击、离开聊天页原样报告、明确取消单次点击并核对原会话、会话键不符不宣称关闭、已回到聊天或没有明确取消时零点击；`tests/test_cli/test_workflow.py` 覆盖命令参数、路由和单行脱敏 JSON。
+- 实机（待执行）：在用户确认且手机空闲时，由协调端先只读核对当前聊天与顶部入口，再串行执行单个入口；每次保留前后截图/XML/前台，失败或 unknown 不重放。
+
+**facade 签名**：
+```python
+def tap_chat_shortcut(self, action: str, *, timeout_s: float) -> ChatShortcutResult:
+    """在当前聊天顶部工具栏按精确标签单次点击一个入口。"""
+
+def cancel_chat_shortcut(
+    self, *, timeout_s: float, expected_conversation: str | None = None,
+) -> ChatShortcutResult:
+    """按当前页面显式取消入口预览一次，或确认已回到原聊天。"""
+```
+
+**数据返回结构**：
 
 ## B2/B3 聊天顶部动作（发简历、换微信、换电话）
 
@@ -463,3 +507,5 @@ class ChatShortcutResult:
     conversation_key: str | None = None
     identity: str | None = None
 ```
+
+以上均为离线合同，不构成本轮手机执行授权。

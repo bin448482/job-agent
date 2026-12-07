@@ -9,6 +9,7 @@
 - `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation；打开前先保存不要求跨次会话身份的 observation，打开并核验聊天后从最新尾部向上读取到可证明历史起点，跨过我方出站，把按时间排序的全部可见双方消息、读取边界、缺失原因和可证明消息键独立保存为 `hr_capture`。设备失败或预算耗尽时保留已取得范围；同一 observation 的恢复只更新同一快照。没有稳定消息身份或快照不完整时返回 `needs_review`，不产生发送资格。
 - `unread_messages.py` 是未读正式入口的薄包装：`run_unread_message_batch(...)` 只做参数校验后进入 `unread_graph.run_unread_graph(...)`，旧业务循环已删除；仍导出列表读取、决策视图、发送预留等可复用 helper 供图节点使用。支持正整数 `max_conversations` 单次上限；所有路径都要求 Profile 与语义适配器，不设跳过模型判断的仅采集分支。
 - `unread_recovery.py`：编排恢复取证、确定性弹窗确认、受限 `ui_recovery` 模型计划、程序候选/意图/页面/语义绑定和单步执行。模型只接收弹窗内有界候选和截图，只能选择程序绑定为关闭/知悉语义的候选或 stop；删除、提交、通用“确定”等未绑定语义零点击暂停。原始 XML/截图/前台/候选写入忽略目录，摘要不含标签或正文。
+- `chat_shortcut.py`：当前聊天顶部入口的单次点击或显式取消预览；保存点击前后页面/XML/截图到忽略目录，输出不含标签/联系人/正文的单行摘要，未知结果不重放，未并入未读自动批次。
 - `checkpoint.py`：把未读阶段、目标、observation/capture/pending 键、恢复尝试/已执行动作/inflight、页面/前台、原始筛选/当前筛选/筛选用途、副作用状态和证据引用写入 `workflow_decisions` 的 `unread_checkpoint`；跨进程只读取最新开放断点，暂停保留，正常结束关闭，旧库无需迁移。
 - `graph_runtime.py`：装配同步 LangGraph 运行时；按业务库派生独立 SQLite 检查点文件（`<业务库>.lg-checkpoints.sqlite3`），提供 `checkpoint_session` 与 `graph_config`，不持有设备、模型或业务顺序。
 - `unread_graph.py`：未读 HR 正式业务图。`run_unread_graph(connection, *, ctx, actions, settings, profile, business_db_path, authorize_replies=False, authorize_resume=False, authorize_wechat=False, authorize_phone=False, keyboard_package, transport=None, prompt_dir=None, decision_adapter=None, holding_adapter=None, max_conversations=None, recovery_dir=None, recovery_budget=2, max_seconds=600, recursion_limit=None)` 用同步 `StateGraph` + `SqliteSaver` 把业务准入、首次前台读取、切换后重读、识页、导航消息页、原筛选记录与截图审核、列表循环挑选、打开并持久化双方上下文、开聊/采集截图审核、基于已存上下文做 HR 语义判断、发简历/换微信/换电话（入口与确认分步）、最终文本回复（输入与发送分步）、单步异常恢复、返回列表、筛选恢复和收尾串成一张图；未显式给 `recursion_limit` 时随 `max_seconds` 派生，避免早于时间预算终止。旧入口的直接控制循环已删除，`run_unread_message_batch` 只委托本模块。
@@ -70,6 +71,8 @@
 2026-12-05 配置随后补齐，真实单职位尝试在通知入口以source_mismatch暂停并保留现场；发送blocked且未派发，LLM/沟通/发送均0，正式settings.db_path首次建库且jobs/discoveries/conversations/messages均0。最终特殊职位列表，程序来源未核验，证据与导航unknown和发送未执行的区别见实施计划；本次未重试入口。
 
 2026-12-05 用户授权仅1职位真实招呼验证；本次止于配置预检，`blocked / llm_config_missing`。worker及Git主工作区均无 `.env`，默认库均不存在；未操作设备、沟通、发送或调用真实LLM，未创建正式库。详情及可复跑证据见实施计划“单职位真实发送授权后的配置预检”节，整体工作流尚未实机通过。
+
+2026-12-07 聊天顶部入口独立工作流（离线实现，未并入未读批次）：`run_chat_shortcut(actions, *, action, operation_id, evidence_root, timeout_s, expected_conversation=None)` 只在当前 `ChatRoomActivity` 聊天页按最新 XML 的顶部 `mTextView` 精确标签点击 `resume|wechat|phone` 一次，或按明确取消关闭当前预览；点击前后页面/XML/截图写入 `data/` 忽略目录，CLI 只输出页面类型、点击次数、身份状态、不可逆会话键和证据相对引用。消息流内嵌卡片中的同名标签被排除；作用不明、点击后仍在聊天页或读取失败都保留一次点击事实不重放；取消只接受明确取消候选，不点确认/交换/发送，关闭后按可选会话键或前后明确字段核对原会话。实机已观察脱敏流程：发简历第一次点击后仍在聊天页；用户再次明确指示单击后顶部简历图标出现勾选、内嵌附件请求的同意/拒绝按钮变灰，没有二次确认，仍未验证对方收件；换电话出现交换电话确认框并经用户单独确认一次后同一会话顶部显示请求中；换微信独立确认框后经用户再次单独确认，返回同一聊天页且电话/微信两个顶部入口显示请求中，等待对方，不等同于交换完成。顶部三图标按原始 1080x2400 截图裁剪验收为电话灰色时钟+请求中、微信灰色时钟+请求中、发简历青绿色圆底白色对勾；XML 仅补证，通用 `mStatusView` 存在不能判定三项均打勾。上述人工确认是一次操作，不构成未来默认授权；正式 CLI 三入口串行复验仍待执行。
 
 ## 阶段 3 迁移状态（2026-12-07）
 

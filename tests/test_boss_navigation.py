@@ -269,6 +269,78 @@ def _inline_card_xml(*, with_dialog: bool = False) -> str:
     return "<hierarchy>" + chat + (dialog if with_dialog else "") + "</hierarchy>"
 
 
+def _chat_shortcut_xml(
+    *,
+    top_label: str = "换微信",
+    card_label: str | None = None,
+    duplicate_top: bool = False,
+    with_dialog: bool = False,
+    dialog_cancel: bool = True,
+    dialog_labels: tuple[str, ...] | None = None,
+    contact: str = "示例联系人",
+    company: str = "示例公司",
+) -> str:
+    """构造顶部工具栏入口、可选同名消息卡与可选确认弹窗的合成聊天页。"""
+
+    top = (
+        '<node clickable="true" bounds="[700,100][860,160]">'
+        '<node clickable="false" bounds="[700,100][860,160]">'
+        f'<node resource-id="com.hpbr.bosszhipin:id/mTextView" text="{top_label}" '
+        'clickable="false" bounds="[700,100][860,160]"/>'
+        "</node></node>"
+    )
+    if duplicate_top:
+        top += (
+            '<node clickable="true" bounds="[870,100][1030,160]">'
+            '<node clickable="false" bounds="[870,100][1030,160]">'
+            f'<node resource-id="com.hpbr.bosszhipin:id/mTextView" text="{top_label}" '
+            'clickable="false" bounds="[870,100][1030,160]"/>'
+            "</node></node>"
+        )
+    card = ""
+    if card_label is not None:
+        card = (
+            '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView">'
+            '<node class="android.widget.LinearLayout">'
+            '<node resource-id="com.hpbr.bosszhipin:id/ll_card_view">'
+            '<node resource-id="com.hpbr.bosszhipin:id/ll_more_button_view">'
+            '<node resource-id="com.hpbr.bosszhipin:id/ll_two_button_view">'
+            '<node clickable="true" bounds="[100,900][500,1000]">'
+            f'<node resource-id="com.hpbr.bosszhipin:id/mTextView" text="{card_label}" '
+            'clickable="false" bounds="[100,900][500,1000]"/>'
+            "</node></node></node></node></node></node>"
+        )
+    dialog = ""
+    if with_dialog:
+        labels = dialog_labels or (
+            ("取消", "确认") if dialog_cancel else ("确认",)
+        )
+        buttons = ""
+        for index, label in enumerate(labels):
+            left = 100 + index * 400
+            buttons += (
+                f'<node text="{label}" clickable="true" '
+                f'bounds="[{left},1300][{left + 300},1400]"/>'
+            )
+        dialog = (
+            '<node resource-id="com.hpbr.bosszhipin:id/dialog_root">'
+            '<node text="交换微信"/>' + buttons + "</node>"
+        )
+    return (
+        "<hierarchy>"
+        f'<node resource-id="com.hpbr.bosszhipin:id/chat_header_contact" text="{contact}"/>'
+        f'<node resource-id="com.hpbr.bosszhipin:id/tv_sub_title" text="{company} · 招聘者"/>'
+        + top
+        + '<node class="android.widget.EditText" '
+        'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar" '
+        'bounds="[0,1500][900,1600]"/>'
+        + '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="示例消息"/>'
+        + card
+        + dialog
+        + "</hierarchy>"
+    )
+
+
 def _trace_device(
     log_dir: str,
     snapshots: list[tuple[str, str | None, str]],
@@ -1333,6 +1405,197 @@ class ChatShortcutLocatorTests(unittest.TestCase):
 
         root = ET.fromstring(self._toolbar_xml(duplicate=True))
         self.assertEqual(shortcuts._toolbar_bounds(root, "发简历"), (None, "shortcut_ambiguous"))
+
+
+class BossChatShortcutTests(unittest.TestCase):
+    """覆盖当前聊天顶部入口单次点击、同名卡片排除和取消预览合同。"""
+
+    def test_tap_uses_top_toolbar_label_not_same_label_message_card(self) -> None:
+        """顶部同名入口与下方消息卡并存时只点击顶部同边界可点击祖先。"""
+
+        before = _chat_shortcut_xml(top_label="换微信", card_label="换微信")
+        after = _chat_shortcut_xml(
+            top_label="换微信", card_label="换微信", with_dialog=True
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", before),
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", after),
+                ],
+            )
+            result = BossActions(device).tap_chat_shortcut("wechat", timeout_s=5.0)
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(result.status, "preview_opened")
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][1:3], (780, 130))
+        self.assertEqual(result.page_after.kind, PageKind.DIALOG)
+        self.assertIsNotNone(result.before)
+        self.assertIsNotNone(result.after)
+        self.assertIsNotNone(result.conversation_key)
+
+    def test_tap_on_wrong_page_or_missing_label_clicks_nothing(self) -> None:
+        """非聊天页、标签缺失或重复时保持零点击。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, wrong = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())],
+            )
+            wrong_result = BossActions(wrong).tap_chat_shortcut("wechat", timeout_s=2.0)
+
+            trace, missing = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                  _chat_shortcut_xml(top_label="发简历"))],
+            )
+            missing_result = BossActions(missing).tap_chat_shortcut("wechat", timeout_s=2.0)
+
+            trace, ambiguous = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                  _chat_shortcut_xml(top_label="换微信", duplicate_top=True))],
+            )
+            ambiguous_result = BossActions(ambiguous).tap_chat_shortcut("wechat", timeout_s=2.0)
+
+        self.assertEqual(wrong_result.status, "not_chat_page")
+        self.assertEqual(missing_result.status, "shortcut_unavailable")
+        self.assertEqual(ambiguous_result.status, "shortcut_ambiguous")
+        self.assertEqual(wrong_result.clicks + missing_result.clicks + ambiguous_result.clicks, 0)
+        self.assertEqual([call[0] for call in wrong.calls].count("tap"), 0)
+        self.assertEqual([call[0] for call in missing.calls].count("tap"), 0)
+        self.assertEqual([call[0] for call in ambiguous.calls].count("tap"), 0)
+
+    def test_tap_without_visible_change_reports_unconfirmed_and_never_replays(self) -> None:
+        """点击后仍在聊天页且无弹窗时只保留一次点击，不自动重试。"""
+
+        xml = _chat_shortcut_xml(top_label="发简历")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", xml),
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", xml),
+                ],
+            )
+            result = BossActions(device).tap_chat_shortcut("resume", timeout_s=5.0)
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(result.status, "click_unconfirmed")
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(result.page_after.kind, PageKind.CHAT)
+
+    def test_tap_reports_page_changed_when_entry_leaves_chat(self) -> None:
+        """入口直接切到其他 BOSS 页面时原样报告，不追加确认或回退。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                     _chat_shortcut_xml(top_label="发简历")),
+                    ("com.hpbr.bosszhipin", ".resume.SendResumeActivity", _jobs_xml()),
+                ],
+            )
+            result = BossActions(device).tap_chat_shortcut("resume", timeout_s=5.0)
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(result.status, "page_changed")
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(len(taps), 1)
+
+    def test_cancel_taps_only_explicit_cancel_and_verifies_original_chat(self) -> None:
+        """关闭预览只点明确取消，不点确认，并在回到聊天后核对原会话。"""
+
+        chat = _chat_shortcut_xml(top_label="换微信")
+        dialog = _chat_shortcut_xml(top_label="换微信", with_dialog=True)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, baseline = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", chat)],
+            )
+            existing = BossActions(baseline).cancel_chat_shortcut(timeout_s=2.0)
+            key = existing.conversation_key
+
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", dialog),
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", chat),
+                ],
+            )
+            result = BossActions(device).cancel_chat_shortcut(
+                timeout_s=5.0, expected_conversation=key
+            )
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(existing.status, "already_closed")
+        self.assertEqual(result.status, "closed")
+        self.assertEqual(result.identity, "verified")
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][1:3], (250, 1350))
+
+    def test_cancel_reports_mismatched_identity_and_never_claims_closed(self) -> None:
+        """关闭后会话键不符时保留点击事实但不宣称已回到原会话。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                     _chat_shortcut_xml(with_dialog=True)),
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                     _chat_shortcut_xml(contact="另一联系人")),
+                ],
+            )
+            result = BossActions(device).cancel_chat_shortcut(
+                timeout_s=5.0, expected_conversation="0000000000000000"
+            )
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(result.status, "closed_unverified")
+        self.assertEqual(result.reason, "identity_mismatch")
+        self.assertEqual(result.identity, "mismatch")
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(len(taps), 1)
+
+    def test_cancel_on_chat_or_without_explicit_cancel_clicks_nothing(self) -> None:
+        """已回到聊天或预览没有明确取消控件时保持零点击。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, already = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                  _chat_shortcut_xml())],
+            )
+            already_result = BossActions(already).cancel_chat_shortcut(timeout_s=2.0)
+
+            trace, unavailable = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                  _chat_shortcut_xml(with_dialog=True, dialog_cancel=False))],
+            )
+            unavailable_result = BossActions(unavailable).cancel_chat_shortcut(timeout_s=2.0)
+
+            trace, ambiguous = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                  _chat_shortcut_xml(with_dialog=True, dialog_labels=("取消", "取消")))],
+            )
+            ambiguous_result = BossActions(ambiguous).cancel_chat_shortcut(timeout_s=2.0)
+
+        self.assertEqual(already_result.status, "already_closed")
+        self.assertEqual(unavailable_result.status, "cancel_unavailable")
+        self.assertEqual(ambiguous_result.status, "cancel_ambiguous")
+        self.assertEqual(already_result.clicks + unavailable_result.clicks + ambiguous_result.clicks, 0)
+        self.assertEqual([call[0] for call in already.calls].count("tap"), 0)
+        self.assertEqual([call[0] for call in unavailable.calls].count("tap"), 0)
+        self.assertEqual([call[0] for call in ambiguous.calls].count("tap"), 0)
 
 
 if __name__ == "__main__":

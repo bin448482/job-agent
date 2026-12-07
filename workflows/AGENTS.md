@@ -13,6 +13,7 @@
 - `boss/unread_graph.py`：未读 HR 正式 `StateGraph`；图内完成业务准入、首次前台读取、切换后重读、识页、筛选、循环挑选、采集落库、HR 判断、三个顶部动作、文本回复、单步恢复、筛选恢复和收尾。重启从入口重读前台后按 pending/未决动作续接。
 - `boss/unread_visual.py`：将同次截图/XML/前台证据送入 `llm/visual_review.py`，按动作阶段构建受限请求并收敛 execute/skip/hold；不点击、不写库、不授权。
 - `boss/unread_recovery.py`：在业务步骤遇到异常弹窗时重新采集页面/XML/截图/前台状态与候选，优先确定性确认唯一“知道了”候选，必要时调用受限 `ui_recovery` 计划；程序再次绑定页面、候选、标签、意图和预算，每次只执行一个恢复动作并在动作后重新取证。原始证据写入忽略目录，摘要只返回稳定键、计数和相对引用。
+- `boss/chat_shortcut.py`：当前聊天顶部入口的单次点击或显式取消预览独立工作流；保存前后页面/XML/截图到忽略目录，输出脱敏摘要，不并入日常未读自动处理。
 - `boss/checkpoint.py`：复用 `workflow_decisions` 保存未读工作流的阶段、目标身份、observation/capture/pending 键、恢复次数、页面/前台、筛选、副作用状态和证据引用；支持读取最新开放断点、暂停保留和正常结束关闭，不新增表或迁移旧库。
 - `boss/graph_runtime.py`：同步 LangGraph 运行时装配；按业务库派生独立检查点文件并暴露同步 `SqliteSaver` 会话，不持有设备、模型或业务顺序。
 - `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。

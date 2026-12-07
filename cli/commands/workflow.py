@@ -69,6 +69,21 @@ def workflow_command(args: argparse.Namespace) -> int:
         }, separators=(",", ":")))
         return 2
 
+    action = getattr(args, "action", None)
+    if action is not None and workflow_id != "chat-shortcut":
+        print(json.dumps({
+            "workflow": workflow_id or "unknown",
+            "status": "failed",
+            "reason": "action_unsupported",
+            "errors": ["action_unsupported"],
+        }, separators=(",", ":")))
+        return 2
+
+    if workflow_id == "chat-shortcut":
+        from .chat_shortcut import chat_shortcut_command
+
+        return chat_shortcut_command(args)
+
     if workflow_id == "new-jobs":
         serial = getattr(args, "serial", None)
         if not isinstance(serial, str) or not serial.strip():
