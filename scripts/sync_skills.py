@@ -22,55 +22,37 @@ class SkillManager:
         self.claude_skills_dir.mkdir(parents=True, exist_ok=True)
         self.codex_skills_dir.mkdir(parents=True, exist_ok=True)
 
-    def sync_to_claude(self, skill_name: str) -> None:
-        """Sync skill from skills/ to .claude/skills/."""
+    def _sync_to(self, skill_name: str, destination_root: Path, label: str) -> None:
+        """把单个 skill（目录或平面文件）复制到指定 agent 目录。"""
         # 尝试目录形式（skill_name/SKILL.md）
         skill_dir = self.skills_dir / skill_name
         skill_file = skill_dir / "SKILL.md"
-        
+
         if skill_file.exists():
-            # 同步整个目录
-            dest_dir = self.claude_skills_dir / skill_name
+            dest_dir = destination_root / skill_name
             if dest_dir.exists():
                 shutil.rmtree(dest_dir)
             shutil.copytree(skill_dir, dest_dir)
-            print(f"✓ Synced {skill_name}/ to .claude/skills/")
+            print(f"✓ Synced {skill_name}/ to {label}")
             return
-        
+
         # 尝试平面文件形式（skill_name.md）
         source = self.skills_dir / f"{skill_name}.md"
-        dest = self.claude_skills_dir / f"{skill_name}.md"
+        dest = destination_root / f"{skill_name}.md"
 
         if not source.exists():
             raise FileNotFoundError(f"Skill not found: {source} or {skill_file}")
 
         shutil.copy2(source, dest)
-        print(f"✓ Synced {skill_name}.md to .claude/skills/")
+        print(f"✓ Synced {skill_name}.md to {label}")
+
+    def sync_to_claude(self, skill_name: str) -> None:
+        """Sync skill from skills/ to .claude/skills/."""
+        self._sync_to(skill_name, self.claude_skills_dir, ".claude/skills/")
 
     def sync_to_codex(self, skill_name: str) -> None:
         """Sync skill from skills/ to .agents/skills/."""
-        # 尝试目录形式（skill_name/SKILL.md）
-        skill_dir = self.skills_dir / skill_name
-        skill_file = skill_dir / "SKILL.md"
-        
-        if skill_file.exists():
-            # 同步整个目录
-            dest_dir = self.codex_skills_dir / skill_name
-            if dest_dir.exists():
-                shutil.rmtree(dest_dir)
-            shutil.copytree(skill_dir, dest_dir)
-            print(f"✓ Synced {skill_name}/ to .agents/skills/")
-            return
-        
-        # 尝试平面文件形式（skill_name.md）
-        source = self.skills_dir / f"{skill_name}.md"
-        dest = self.codex_skills_dir / f"{skill_name}.md"
-
-        if not source.exists():
-            raise FileNotFoundError(f"Skill not found: {source} or {skill_file}")
-
-        shutil.copy2(source, dest)
-        print(f"✓ Synced {skill_name}.md to .agents/skills/")
+        self._sync_to(skill_name, self.codex_skills_dir, ".agents/skills/")
 
     def sync_all(self) -> None:
         """Sync all skills to both agent directories."""
