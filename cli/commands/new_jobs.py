@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -13,6 +12,8 @@ from device import AndroidAdbDevice, TraceContext
 from workflows.boss.new_jobs import new_operation_id, run_new_job_batch
 from workflows.context import RunContext
 from workflows.llm import LLMError, compose_greeting, validate_llm_settings
+
+from .._output import emit_json as _emit
 
 
 def new_jobs_command(args: object) -> int:
@@ -107,13 +108,6 @@ def new_jobs_command(args: object) -> int:
     finally:
         if connection is not None:
             connection.close()
-
-
-def _emit(payload: dict[str, object], exit_code: int) -> int:
-    """把一份状态 JSON 以单行输出，不包含职位或消息正文。"""
-
-    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-    return exit_code
 
 
 __all__ = ["new_jobs_command"]

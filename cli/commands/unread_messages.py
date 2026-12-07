@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import uuid
 from dataclasses import replace
@@ -14,6 +13,8 @@ from config.settings import Settings
 from database.queries import open_db
 from device import AndroidAdbDevice, TraceContext
 from workflows.context import RunContext
+
+from .._output import emit_json as _emit
 
 
 _REQUIRED_TABLES = frozenset({
@@ -175,13 +176,6 @@ def _failed(
             "capture_count": 0,
         })
     return payload
-
-
-def _emit(payload: dict[str, Any], exit_code: int) -> int:
-    """将一个脱敏工作流结果序列化为 stdout 单行 JSON。"""
-
-    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-    return exit_code
 
 
 __all__ = ["unread_messages_command"]

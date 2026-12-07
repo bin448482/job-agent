@@ -17,7 +17,7 @@
 
 ## 运行合同
 
-`python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。`--manual`将人工确认授权传给批次入口，仅绕过冷却，日限和unknown暂停保持；默认仍遵守冷却。固定文案不请求LLM，保留配置校验；缺少有效配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。
+`python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。`--manual`将人工确认授权传给批次入口，仅绕过冷却，日限和unknown暂停保持；默认仍遵守冷却。固定文案不请求LLM，保留配置校验；缺少有效配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。`new-jobs`、`unread-messages` 与顶层 CLI 错误分支共用 `cli/_output.py` 的紧凑单行 JSON 序列化，避免各自复制 `json.dumps` 参数。
 
 `python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--db PATH] [--max-conversations N]` 先复用 doctor 的 `check_llm_preflight()`，预检失败不得打开数据库或创建设备；只有预检成功才加载画像。所有路径均以 `open_db(settings.db_path, initialize=False, create=False)` 打开并校验既有业务库，失败时不创建文件、不构建设备。`--db` 只在本次进程内覆盖未读命令的 `Settings.db_path`，不读取额外配置文件；指定库必须已存在、`quick_check` 通过且包含完整九表。其他 workflow（包括 `new-jobs`）传入 `--db` 时明确拒绝。`--max-conversations N` 必须是正整数，范围计入被确认的 pending 恢复和新未读会话；缺省不限制并维持原有行为。达到上限后立即结束扫描并执行原筛选恢复。每次会话先持久化完整采集，再以同一采集上下文执行模型判断、草稿/等待话术生成和既有发送授权合同。`open_messages` 的 DIALOG 异常和聊天弹窗进入同一有界恢复；有 pending 的重启先检查当前聊天页，已可核验时直接续接。恢复预算、inflight、原始/当前筛选和阶段摘要随 `runtime_recovery` 与 `checkpoint` 输出；原始证据只写本机忽略目录，不写入 stdout。unknown导航/未读/身份/采集结果不会扩大范围。发送授权只由 `--authorize-replies` 使用，`decision_pending` 永不构成发送授权。结果始终为单行 JSON；离线测试不构成实机验收。
 

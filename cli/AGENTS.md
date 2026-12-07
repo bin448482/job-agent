@@ -9,6 +9,7 @@
 - `__init__.py`: 导出主函数 `main()`
 - `__main__.py`: 支持 `python -m cli` 的入口点
 - `main.py`: 命令路由和参数解析（argparse）
+- `_output.py`: 共享的单行 JSON 输出 helper，统一 doctor/query 之外工作流命令的序列化与退出码
 - `commands/`: 子命令实现模块
   - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）

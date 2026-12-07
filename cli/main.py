@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Sequence
 
 from config import ConfigError, Settings, load_settings
+from ._output import emit_json
 
 def doctor_command(args: argparse.Namespace) -> int:
     """Load and execute the doctor diagnostic handler only when requested."""
@@ -172,8 +172,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "conversation_limit": parsed_limit,
                         "capture_count": 0,
                     })
-                print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-                return 2
+                return emit_json(payload, 2)
             args.max_conversations = parsed_limit
         if args.command == "doctor" and args.subcommand in {"check", "fix"}:
             json_output = bool(getattr(args, "json_output", False)) or getattr(args, "format", "text") == "json"
@@ -205,8 +204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         ),
                         "capture_count": 0,
                     })
-                print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-                return 2
+                return emit_json(payload, 2)
             raise
         parser = _make_parser(settings)
         args = parser.parse_args(arguments)
