@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
@@ -21,6 +21,7 @@ from .graph_runtime import checkpoint_path, checkpoint_session, graph_config
 
 
 UNREAD_GRAPH_WORKFLOW_ID = "unread_hr_graph"
+DEFAULT_RECONCILE_BUDGET = 2
 
 
 class UnreadGraphState(TypedDict, total=False):
@@ -35,6 +36,7 @@ class UnreadGraphState(TypedDict, total=False):
     foreground_package: str | None
     foreground_activity: str | None
     page_kind: str
+    page_identity: dict[str, Any] | None
     admission_ok: bool
     admission_reason: str | None
     switch_attempts: int
@@ -42,11 +44,17 @@ class UnreadGraphState(TypedDict, total=False):
     switch_ok: bool
     action_type: str | None
     action_key: str | None
+    pinned_action_type: str | None
+    pinned_action_key: str | None
+    pinned_identity: dict[str, Any] | None
+    pinned_page_kind: str | None
     reservation_id: int | None
     action_authority: bool
     action_state: str
     action_result: str | None
     action_detail: dict[str, Any] | None
+    holder_active: bool
+    reconcile_attempts: int
     counts: dict[str, int]
     pause_reason: str | None
     terminal: str | None
@@ -58,8 +66,8 @@ class UnreadGraphHooks:
     """由调用方装配的设备与业务能力；图只按稳定阶段调用。
 
     每个回调只返回稳定枚举、键和证据引用，不返回聊天正文、图片字节、
-    设备句柄、凭据或模型原文。失败用稳定 ``reason`` 表达，异常由图折叠为
-    不可用并进入暂停终态。
+    设备句柄、凭据或模型原文。``identify_page`` 必须只读：它返回页面类别、
+    当前稳定身份和目标动作计划，供图在动作前再次核对前台、页面和身份。
     """
 
     admission: Callable[[], dict[str, Any]]
@@ -95,12 +103,30 @@ def _action_result(outcome: dict[str, Any] | None) -> str:
     return result if result in {"performed", "unknown", "not_performed"} else "unknown"
 
 
+def _same_identity(pinned: dict[str, Any], current: dict[str, Any]) -> bool:
+    """要求当前身份包含原稳定目标的全部键值，避免错目标被执行。"""
+
+    if not isinstance(pinned, dict) or not isinstance(current, dict):
+        return False
+    for key, value in pinned.items():
+        if key not in current or current[key] != value:
+            return False
+    return True
+
+
 class _UnreadGraphNodes:
     """把同步图节点绑定到同一根 operation、注入能力和动作预留记录。"""
 
-    def __init__(self, ctx: RunContext, hooks: UnreadGraphHooks) -> None:
+    def __init__(
+        self,
+        ctx: RunContext,
+        hooks: UnreadGraphHooks,
+        *,
+        reconcile_budget: int = DEFAULT_RECONCILE_BUDGET,
+    ) -> None:
         self.ctx = ctx
         self.hooks = hooks
+        self.reconcile_budget = reconcile_budget
 
     def admission(self, state: UnreadGraphState) -> dict[str, Any]:
         """先做无设备业务准入；暂停后重启也重新核对，失败零设备短路。"""
@@ -174,91 +200,245 @@ class _UnreadGraphNodes:
         current = _hook(self.hooks.read_foreground)
         if current is None or current.get("foreground") != "boss":
             return {"stage": "identify_page", **_pause("foreground_changed_before_identify")}
-        outcome = _hook(self.hooks.identify_page)
-        if outcome is None:
-            return {"stage": "identify_page", **_pause("page_identify_unavailable")}
-        page_kind = outcome.get("page_kind")
-        if not outcome.get("ok", False) or not page_kind or page_kind == "unknown":
-            return {
-                "stage": "identify_page",
-                **_pause(str(outcome.get("reason") or "page_unknown")),
-            }
-        update: dict[str, Any] = {"stage": "page_identified", "page_kind": str(page_kind)}
-        plan = outcome.get("action")
+        page = self._current_page()
+        if "terminal" in page:
+            return page
+        update: dict[str, Any] = {
+            "stage": "page_identified",
+            "page_kind": page["kind"],
+            "page_identity": page["identity"],
+        }
+        plan = page["plan"]
         if isinstance(plan, dict) and plan.get("type") and plan.get("key"):
             update["action_type"] = str(plan["type"])
             update["action_key"] = str(plan["key"])
         return update
 
+    def _current_page(self) -> dict[str, Any]:
+        """只读取当前页面、身份和计划，不执行任何设备动作。"""
+
+        outcome = _hook(self.hooks.identify_page)
+        if outcome is None:
+            return {"stage": "action_boundary", **_pause("page_identify_unavailable")}
+        page_kind = outcome.get("page_kind")
+        if not outcome.get("ok", False) or not page_kind or page_kind == "unknown":
+            return {
+                "stage": "action_boundary",
+                **_pause(str(outcome.get("reason") or "page_unknown")),
+            }
+        identity = outcome.get("identity")
+        plan = outcome.get("action")
+        return {
+            "kind": str(page_kind),
+            "identity": identity if isinstance(identity, dict) else None,
+            "plan": plan if isinstance(plan, dict) else None,
+        }
+
+    def _pinned_update(self, lease: records.GraphActionLease) -> dict[str, Any]:
+        """记录本次绑定到的原稳定目标、步骤和预留，供审计与续接。"""
+
+        return {
+            "reservation_id": lease.decision_id,
+            "pinned_action_type": lease.action_type,
+            "pinned_action_key": lease.subject_key,
+            "pinned_identity": lease.target,
+            "pinned_page_kind": lease.page_kind,
+            "reconcile_attempts": lease.reconcile_attempts,
+        }
+
+    def _result_update(
+        self,
+        result: str,
+        evidence: dict[str, Any] | None,
+        *,
+        authority: bool,
+    ) -> dict[str, Any]:
+        """按已确认结果产生终态；未完成或未知必做动作绝不报告 completed。"""
+
+        update: dict[str, Any] = {
+            "stage": "action_recorded",
+            "action_authority": authority,
+            "action_state": result,
+            "action_result": result,
+            "action_detail": evidence if isinstance(evidence, dict) else None,
+            "counts": records.graph_action_counts(self.ctx.connection, self.ctx.operation_id),
+        }
+        if result == "performed":
+            update["terminal"] = "completed"
+            update["pause_reason"] = None
+        elif result == "not_performed":
+            update.update(_pause("action_not_performed"))
+        else:
+            update.update(_pause("action_unknown"))
+        return update
+
     def action_boundary(self, state: UnreadGraphState) -> dict[str, Any]:
-        """在设备动作前原子预留，并按记录状态决定执行、观察或不重放。"""
+        """设备动作前先按业务库原预留核对，再决定执行、观察或暂停。"""
+
+        current = _hook(self.hooks.read_foreground)
+        if current is None or current.get("foreground") != "boss":
+            return {
+                "stage": "action_boundary",
+                **_pause("foreground_changed_before_action"),
+            }
+        page = self._current_page()
+        if "terminal" in page:
+            return page
+        try:
+            lease = records.latest_root_graph_action(
+                self.ctx.connection,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                operation_id=self.ctx.operation_id,
+            )
+            if lease is None:
+                return self._start_planned_action(
+                    state, page["kind"], page["identity"], page["plan"]
+                )
+            return self._reconcile_existing(
+                state, lease, page["kind"], page["identity"]
+            )
+        except records.RecordError:
+            return {"stage": "action_boundary", **_pause("action_record_failed")}
+
+    def _start_planned_action(
+        self,
+        state: UnreadGraphState,
+        page_kind: str,
+        identity: dict[str, Any] | None,
+        plan: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """无既有预留时按当前计划建立唯一目标；计划漂移只暂停不执行。"""
 
         action_type = state.get("action_type")
         action_key = state.get("action_key")
+        planned_type = None
+        planned_key = None
+        if isinstance(plan, dict) and plan.get("type") and plan.get("key"):
+            planned_type = str(plan["type"])
+            planned_key = str(plan["key"])
+        if not action_type and planned_type:
+            action_type, action_key = planned_type, planned_key
         if not action_type or not action_key:
             return {
                 "stage": "business_ready",
                 "action_state": "not_planned",
                 "terminal": "completed",
             }
-        current = _hook(self.hooks.read_foreground)
-        if current is None or current.get("foreground") != "boss":
-            return {"stage": "action_boundary", **_pause(
-                "foreground_changed_before_action"
-            )}
-        try:
-            lease = records.reserve_graph_action(
-                self.ctx,
-                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-                action_type=str(action_type),
-                subject_type="conversation",
-                subject_key=str(action_key),
-            )
-            authority = lease.authority
-            if authority:
-                outcome = _hook(self.hooks.execute_action, dict(state))
-                result = _action_result(outcome)
-                detail = outcome.get("detail") if outcome else None
-            elif lease.state == "reserved":
-                observation = _hook(self.hooks.observe_action, dict(state))
-                result = _action_result(observation)
-                detail = observation.get("detail") if observation else None
-                authority = False
-            else:
-                result = lease.state
-                detail = None
-            records.record_graph_action_result(
-                self.ctx, lease.decision_id, result,
-                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-                subject_key=str(action_key),
-                payload=detail if isinstance(detail, dict) else None,
-            )
-        except records.RecordError:
-            return {"stage": "action_boundary", **_pause("action_record_failed")}
-        update: dict[str, Any] = {
-            "stage": "action_recorded",
-            "reservation_id": lease.decision_id,
-            "action_authority": authority,
-            "action_state": result,
-            "action_result": result,
-            "action_detail": detail if isinstance(detail, dict) else None,
-            "counts": records.graph_action_counts(
-                self.ctx.connection, UNREAD_GRAPH_WORKFLOW_ID
-            ),
+        if planned_key is not None and planned_key != str(action_key):
+            return {"stage": "action_boundary", **_pause("plan_changed")}
+        initial_identity = state.get("page_identity")
+        if isinstance(initial_identity, dict):
+            if identity is None:
+                return {"stage": "action_boundary", **_pause("identity_unavailable")}
+            if not _same_identity(initial_identity, identity):
+                return {"stage": "action_boundary", **_pause("target_mismatch")}
+        lease = records.reserve_graph_action(
+            self.ctx,
+            workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+            action_type=str(action_type),
+            subject_type="conversation",
+            subject_key=str(action_key),
+            payload={"target": identity, "page_kind": page_kind},
+        )
+        if lease.authority:
+            return self._execute(lease, state)
+        return self._reconcile_existing(state, lease, page_kind, identity)
+
+    def _execute(
+        self,
+        lease: records.GraphActionLease,
+        state: UnreadGraphState,
+    ) -> dict[str, Any]:
+        """首次取得执行权后执行一次，并以业务键提交结果。"""
+
+        outcome = _hook(self.hooks.execute_action, dict(state))
+        result = _action_result(outcome)
+        evidence = outcome.get("detail") if outcome else None
+        records.record_graph_action_result(
+            self.ctx, lease.decision_id, result,
+            workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+            subject_key=lease.subject_key or "",
+            evidence=evidence if isinstance(evidence, dict) else None,
+            observed=False,
+        )
+        return {
+            **self._pinned_update(lease),
+            **self._result_update(result, evidence, authority=True),
         }
-        if result == "unknown":
-            update.update(_pause("action_unknown"))
-        else:
-            update["terminal"] = "completed"
-            update["pause_reason"] = None
-        return update
+
+    def _reconcile_existing(
+        self,
+        state: UnreadGraphState,
+        lease: records.GraphActionLease,
+        page_kind: str,
+        identity: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """核对原目标与预留；活跃持有者或错目标只暂停，绝不执行新计划。"""
+
+        base = self._pinned_update(lease)
+        if lease.page_kind and page_kind and lease.page_kind != page_kind:
+            return {"stage": "action_boundary", **base, **_pause("page_mismatch")}
+        if lease.target is not None:
+            if identity is None:
+                return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
+            if not _same_identity(lease.target, identity):
+                return {"stage": "action_boundary", **base, **_pause("target_mismatch")}
+        if lease.state == "performed":
+            return {
+                "stage": "action_recorded", **base,
+                **self._result_update("performed", None, authority=False),
+            }
+        if lease.state == "not_performed":
+            return {
+                "stage": "action_recorded", **base,
+                **self._result_update("not_performed", None, authority=False),
+            }
+        if lease.holder_active:
+            return {
+                "stage": "action_boundary", **base, "holder_active": True,
+                **_pause("reservation_active"),
+            }
+        if lease.reconcile_attempts >= self.reconcile_budget:
+            return {"stage": "action_boundary", **base, **_pause("reconcile_budget_exhausted")}
+        observation = _hook(self.hooks.observe_action, dict(state))
+        result = _action_result(observation)
+        evidence = observation.get("detail") if observation else None
+        records.record_graph_action_result(
+            self.ctx, lease.decision_id, result,
+            workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+            subject_key=lease.subject_key or "",
+            evidence=evidence if isinstance(evidence, dict) else None,
+            observed=True,
+        )
+        return {
+            **base,
+            "reconcile_attempts": lease.reconcile_attempts + 1,
+            **self._result_update(result, evidence, authority=False),
+        }
 
     def finalize(self, state: UnreadGraphState) -> dict[str, Any]:
-        """由图产生最终终态；完成时收尾 operation，暂停保留根线程。"""
+        """由图产生最终终态；未决动作保留根 operation，不跨批次收尾。"""
 
         terminal = state.get("terminal") or "paused"
         reason = state.get("pause_reason")
-        counts = records.graph_action_counts(self.ctx.connection, UNREAD_GRAPH_WORKFLOW_ID)
+        counts = records.graph_action_counts(self.ctx.connection, self.ctx.operation_id)
+        try:
+            latest = records.latest_root_graph_action(
+                self.ctx.connection,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                operation_id=self.ctx.operation_id,
+            )
+        except records.RecordError:
+            # 无法读取既有预留时不能臆测已收尾，保留根 operation 供人工核对。
+            latest = None
+            if terminal == "completed":
+                terminal, reason = "paused", "action_record_unreadable"
+        if (
+            terminal == "completed"
+            and latest is not None
+            and latest.state in {"reserved", "unknown", "not_performed"}
+        ):
+            terminal, reason = "paused", "unresolved_action_requires_reconciliation"
         if terminal in {"completed", "failed"}:
             try:
                 records.finalize_operation(
@@ -279,11 +459,9 @@ class _UnreadGraphNodes:
 def _resume_target(state: UnreadGraphState) -> str:
     """按持久阶段选择恢复核对节点，避免恢复时先走无关业务节点。"""
 
-    if state.get("action_key") and state.get("action_state") in {
-        "reserved", "performed", "unknown",
-    }:
+    if state.get("pinned_action_key") or state.get("action_key"):
         return "action_boundary"
-    if state.get("stage") in {"action_recorded", "business_ready"}:
+    if state.get("stage") in {"action_recorded", "business_ready", "action_boundary"}:
         return "action_boundary"
     return "identify_page"
 
@@ -328,10 +506,16 @@ def build_unread_graph(
     ctx: RunContext,
     hooks: UnreadGraphHooks,
     checkpointer: Any,
+    reconcile_budget: int = DEFAULT_RECONCILE_BUDGET,
+    interrupt_before: Sequence[str] | None = None,
 ) -> Any:
-    """编译未读 HR 同步图，节点串行执行并写入同步 SQLite 检查点。"""
+    """编译未读 HR 同步图，节点串行执行并写入同步 SQLite 检查点。
 
-    nodes = _UnreadGraphNodes(ctx, hooks)
+    ``interrupt_before`` 保留给调用方在指定节点前暂停（例如动作前人工确认
+    或复验脚本构造 snapshot.next 场景）；生产入口默认不中断。
+    """
+
+    nodes = _UnreadGraphNodes(ctx, hooks, reconcile_budget=reconcile_budget)
     builder = StateGraph(UnreadGraphState)
     builder.add_node("admission", nodes.admission)
     builder.add_node("read_foreground", nodes.read_foreground)
@@ -360,7 +544,10 @@ def build_unread_graph(
     })
     builder.add_edge("action_boundary", "finalize")
     builder.add_edge("finalize", END)
-    return builder.compile(checkpointer=checkpointer)
+    return builder.compile(
+        checkpointer=checkpointer,
+        interrupt_before=list(interrupt_before or ()),
+    )
 
 
 def _result_payload(
@@ -392,6 +579,9 @@ def _result_payload(
         "switch_attempts": final_state.get("switch_attempts"),
         "action_state": final_state.get("action_state"),
         "action_authority": final_state.get("action_authority"),
+        "pinned_action_key": final_state.get("pinned_action_key"),
+        "reconcile_attempts": final_state.get("reconcile_attempts"),
+        "holder_active": final_state.get("holder_active"),
         "counts": counts,
         "operation_open": operation_open,
         "checkpoint_path": str(checkpoint_file),
@@ -409,6 +599,7 @@ def run_unread_graph(
     initial_fields: Mapping[str, Any] | None = None,
     max_seconds: int = 600,
     recursion_limit: int = 25,
+    reconcile_budget: int = DEFAULT_RECONCILE_BUDGET,
 ) -> dict[str, Any]:
     """同步执行未读图：复用根 operation 线程，检查点按业务库隔离。
 
@@ -417,6 +608,8 @@ def run_unread_graph(
 
     if type(max_seconds) is not int or max_seconds <= 0:
         raise records.RecordError("max_seconds_invalid")
+    if type(reconcile_budget) is not int or reconcile_budget <= 0:
+        raise records.RecordError("reconcile_budget_invalid")
     root_operation, created = records.ensure_root_operation(
         connection, workflow_id=workflow_id, platform=platform, operation_id=operation_id,
     )
@@ -427,7 +620,10 @@ def run_unread_graph(
     final_state: dict[str, Any]
     try:
         with checkpoint_session(business_db_path) as saver:
-            graph = build_unread_graph(ctx=ctx, hooks=hooks, checkpointer=saver)
+            graph = build_unread_graph(
+                ctx=ctx, hooks=hooks, checkpointer=saver,
+                reconcile_budget=reconcile_budget,
+            )
             snapshot = graph.get_state(config)
             values = dict(snapshot.values or {})
             pending = tuple(snapshot.next or ())
@@ -454,7 +650,7 @@ def run_unread_graph(
                     "finished": False,
                     "switch_attempts": 0,
                     "max_switch_attempts": 2,
-                    "counts": records.graph_action_counts(connection, workflow_id),
+                    "counts": records.graph_action_counts(connection, root_operation),
                 }
                 if initial_fields:
                     initial.update(dict(initial_fields))
@@ -463,12 +659,12 @@ def run_unread_graph(
         return _result_payload(
             operation_id=root_operation, created=created, resumed=resumed,
             final_state={"stage": "graph_execution", "terminal": None},
-            counts=records.graph_action_counts(connection, workflow_id),
+            counts=records.graph_action_counts(connection, root_operation),
             checkpoint_file=checkpoint_file,
             operation_open=True,
         ) | {"status": "failed", "reason": "graph_execution_failed"}
 
-    counts = records.graph_action_counts(connection, workflow_id)
+    counts = records.graph_action_counts(connection, root_operation)
     row = connection.execute(
         "SELECT final_status FROM operation_records WHERE operation_id = ?",
         (root_operation,),
@@ -485,6 +681,7 @@ def run_unread_graph(
 
 
 __all__ = [
+    "DEFAULT_RECONCILE_BUDGET",
     "UNREAD_GRAPH_WORKFLOW_ID",
     "UnreadGraphHooks",
     "UnreadGraphState",
