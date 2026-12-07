@@ -19,6 +19,57 @@ if TYPE_CHECKING:
 BOSS_PACKAGE = "com.hpbr.bosszhipin"
 _SALARY = re.compile(r"\d+(?:\.\d+)?\s*(?:-|~|至)\s*\d+(?:\.\d+)?\s*[kKwW万]")
 _LOGIN_LABELS = {"登录", "登录/注册", "手机号登录", "验证码登录", "微信登录"}
+# 聊天消息流内嵌卡片的容器资源后缀；卡片里的 dialog 按钮属于消息内容而非模态弹窗。
+_INLINE_CARD_SUFFIXES = frozenset(
+    {"ll_card_view", "ll_more_button_view", "ll_two_button_view"}
+)
+
+
+def _resource_suffix(node: ET.Element) -> str:
+    """返回节点资源 ID 的最后一段并规范化大小写，供结构判定复用。"""
+
+    resource = node.attrib.get("resource-id", "").strip().casefold()
+    return resource.rsplit("/", 1)[-1] if resource else ""
+
+
+def _is_dialog_node(node: ET.Element) -> bool:
+    """按资源 ID 或类名识别弹窗节点，与页面识别使用同一保守依据。"""
+
+    return any(
+        "dialog" in node.attrib.get(name, "").casefold()
+        for name in ("resource-id", "class")
+    )
+
+
+def _inline_card_nodes(root: ET.Element) -> set[ET.Element]:
+    """返回聊天消息流内嵌卡片子树内的所有节点，供排除其中的 dialog 按钮。"""
+
+    inline: set[ET.Element] = set()
+    for node in root.iter():
+        if _resource_suffix(node) in _INLINE_CARD_SUFFIXES:
+            inline.update(node.iter())
+    return inline
+
+
+def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
+    """返回最外层真实弹窗子树，排除聊天消息流内嵌卡片里的同名按钮。"""
+
+    inline = _inline_card_nodes(root)
+    parents = {child: parent for parent in root.iter() for child in parent}
+    matches = [
+        node
+        for node in root.iter()
+        if node not in inline and _is_dialog_node(node)
+    ]
+    match_set = set(matches)
+    roots: list[ET.Element] = []
+    for node in matches:
+        ancestor = parents.get(node)
+        while ancestor is not None and ancestor not in match_set:
+            ancestor = parents.get(ancestor)
+        if ancestor is None:
+            roots.append(node)
+    return tuple(dict.fromkeys(roots))
 
 
 def _remaining_timeout(
@@ -86,7 +137,8 @@ def _classify_ui(
     )
     if any(value.casefold() in _LOGIN_LABELS for value in text_values) or "login" in resources:
         return PageState(PageKind.LOGIN, foreground_package, foreground_activity, ("login_marker",))
-    if "dialog" in resources:
+    # 仅聊天消息内嵌卡片里的 dialog 按钮不算模态弹窗；真实弹窗仍优先识别。
+    if dialog_roots(root):
         return PageState(PageKind.DIALOG, foreground_package, foreground_activity, ("dialog_resource",))
     if foreground_activity and foreground_activity.endswith("ChatRoomActivity"):
         return PageState(PageKind.CHAT, foreground_package, foreground_activity, ("chat_activity",))

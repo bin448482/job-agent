@@ -743,3 +743,11 @@ python D:\Temp\job-agent-recovery-check\test_unread_recovery_e2e.py -v
 ```
 
 该脚本覆盖 19 个场景：已知弹窗关闭后用新证据续接、首次关闭未生效后预算内重试、预算耗尽并跨重启只查看新页、模型返回不存在候选被拒绝、模型 stop/异常类型与意图不匹配时零点击、模型执行程序绑定的关闭候选、删除弹窗与通用“确定”在模型返回 dismiss 时零点击、多个确认候选暂停、恢复后身份无法证明、发送 unknown 后第二次进程不重放、人工关闭弹窗后从当前聊天页续接并保留原筛选、已提交决定在闭环中断后不重复、恢复动作 unknown 后不重放、checkpoint 收尾写失败不报告完成，以及真实 `BossActions` + 合成底层设备 XML 的 `open_messages` DIALOG 入口恢复、删除/通用确认零点击、模型合法关闭、选定后同 ID/bounds 语义变更零点击和弹窗内外同名控件隔离。断言包含实际点击次数、点击前后不同证据、证据采集次数、决定/发送计数、pending 去重、恢复预算与 inflight 跨进程状态、原筛选/当前筛选、checkpoint 恢复来源与开放状态，以及 CLI 摘要不含聊天正文、控件标签、XML 或证据绝对路径。本次 `python -m unittest discover -s tests -v` 为 219 项通过，临时脚本 19 项通过；尚未连接真实手机、正式业务库或真实模型，P2 实机验收仍未完成。
+
+### 聊天内嵌卡片误判修正（2026-12-07，离线实现，待实机复验）
+
+正式 CLI 实机已自行进入原未读 HR 会话后，`ChatRoomActivity` 的消息流内嵌卡片被识别成 `DIALOG`：去标识结构为 `mRecycleView > 多层 LinearLayout > ll_card_view > ll_more_button_view > ll_two_button_view > LinearLayout > tv_dialog_btn_left/right`，其中 `dialog` 只出现在卡片按钮资源 ID 上，同页仍有聊天输入框 `editText_with_scrollbar`。原页面识别和 `dialog_candidates` 都只要资源 ID 含 `dialog` 就当作弹窗，导致恢复流程把消息卡当阻断提醒并停止。
+
+修正把页面识别和恢复候选统一到 `navigation.dialog_roots`：先整棵排除 `ll_card_view`/`ll_more_button_view`/`ll_two_button_view` 消息卡片子树，再按资源 ID 或类名中的 `dialog` 取最外层真实弹窗。仅内嵌卡片时页面回到 `CHAT` 且弹窗候选为空；卡片与真实外层提醒并存时仍为 `DIALOG`，`acknowledge_dialog` 仍只接受真实弹窗外层内唯一关闭/知悉目标，卡片按钮、输入框和其它业务按钮零点击。既有真实弹窗识别、歧义/陈旧/语义变化拒绝和点击后 unknown 不重放合同保持不变。
+
+离线验证：`tests/test_boss_navigation.py` 新增“仅卡片保持 CHAT 且无弹窗候选”“卡片与真实提醒并存只点外层关闭、卡片 stale 零点击、输入未点击”及页面分类用例；`python -m unittest discover -s tests -v` 全量通过。本次只使用合成 XML，未操作真实手机、正式业务库或真实模型，未保存真实 XML/聊天，协调端随后使用同一验收库实机复验。

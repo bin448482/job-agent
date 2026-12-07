@@ -76,31 +76,6 @@ def _candidate_id(identity: str, bounds: tuple[int, int, int, int]) -> str:
     return "cand_" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def _is_dialog_node(node: ET.Element) -> bool:
-    """按资源 ID 或类名识别弹窗容器，与页面识别使用同一保守依据。"""
-
-    return any(
-        "dialog" in node.attrib.get(name, "").casefold()
-        for name in ("resource-id", "class")
-    )
-
-
-def _dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
-    """返回最外层弹窗子树，供确认按钮限定在弹窗内部。"""
-
-    parents = {child: parent for parent in root.iter() for child in parent}
-    matches = [node for node in root.iter() if _is_dialog_node(node)]
-    match_set = set(matches)
-    roots: list[ET.Element] = []
-    for node in matches:
-        ancestor = parents.get(node)
-        while ancestor is not None and ancestor not in match_set:
-            ancestor = parents.get(ancestor)
-        if ancestor is None:
-            roots.append(node)
-    return tuple(dict.fromkeys(roots))
-
-
 def _candidate_bounds(node: ET.Element) -> tuple[int, int, int, int] | None:
     """返回可点击候选的有效边界；不可见、禁用或边界非法时返回 None。"""
 
@@ -162,7 +137,7 @@ def _dismiss_targets(roots: Iterable[ET.Element]) -> tuple[ET.Element, ...]:
 def dialog_candidates(ui_xml: str) -> tuple[ClickableCandidate, ...]:
     """只返回最外层弹窗子树内的候选，供上层避免底层同名控件干扰。"""
 
-    roots = _dialog_roots(ET.fromstring(ui_xml))
+    roots = navigation.dialog_roots(ET.fromstring(ui_xml))
     return _candidates(roots) if roots else ()
 
 
@@ -221,14 +196,14 @@ def acknowledge_dialog(
         raise navigation._action_error(
             actions, "not_dialog_page", operation_id, page
         )
-    dialog_roots = _dialog_roots(ET.fromstring(ui_xml))
-    if not dialog_roots:
+    roots = navigation.dialog_roots(ET.fromstring(ui_xml))
+    if not roots:
         raise navigation._action_error(
             actions, "not_dialog_page", operation_id, page
         )
 
-    # 只在弹窗子树内重算候选，排除聊天 Activity 底层同名的确认按钮。
-    candidates = _candidates(dialog_roots)
+    # 只在弹窗子树内重算候选，排除聊天消息卡片和底层同名的确认按钮。
+    candidates = _candidates(roots)
     matches = [item for item in candidates if item.candidate_id == candidate_id]
     if not matches:
         raise navigation._action_error(
@@ -254,7 +229,7 @@ def acknowledge_dialog(
         )
     # 唯一性按新鲜弹窗原始节点判断：同组重叠的关闭目标也必须计入，
     # 不能先过滤 ambiguous 候选项，否则会漏掉其它可能被点击的目标。
-    if len(_dismiss_targets(dialog_roots)) != 1:
+    if len(_dismiss_targets(roots)) != 1:
         raise navigation._action_error(
             actions, "candidate_ambiguous", operation_id, page
         )
