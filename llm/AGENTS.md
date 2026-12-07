@@ -1,6 +1,10 @@
 # llm/ 目录索引
 
+视觉提示词 v3 支持简历确认框前后帧审核及简历入口请求中状态。
+
 本目录定义未读 HR 决策与 UI 异常恢复使用的生产 JSON 协议、提示词、合成画像模板和共享只读预检；真实画像与设备执行不在本目录提交。
+
+unread_filter 的 unfiltered_badge_check 阶段审核全部列表中的会话行未读角标。只有 filter_unapplied 与 present 一致才能放行。
 
 - `schemas.py`：Pydantic v2 请求、输出、画像事实投影、独立等待话术及 UI 异常恢复合同。UI 恢复请求只承载有界页面证据和候选，恢复计划只含异常类型、已提供候选 ID 和枚举恢复意图；无安全候选时允许 `candidate_id=null` 且意图为 `stop`，程序必须零点击暂停。
 - `client.py`：OpenAI-compatible JSON 请求；按调用方 Pydantic 响应模型生成 JSON Schema 并随系统消息传递，保留 `json_object` 兼容模式；可选 PNG 以标准 `image_url` data URL 与 JSON 文本一起放入同一条 user 消息，仅接受带标准 PNG 签名且不超过 4 MiB 的输入；另负责重复键拒绝、外层响应 256 KiB 和模型正文 16 KiB 的独立限制、单个完整 JSON 围栏处理和稳定错误码。
@@ -11,7 +15,7 @@
 - `prompts/hr_decision/system.md`：HR 意图与回复建议提示词；首行版本标记，基于当前可见双方消息、已读范围与可能缺失的语义判断是否回复；HR 请求与其后的我方答复和平台提示一并分析。再应用事实和披露限制；个人事实缺口使用稳定事实键，多意图按各项分别核对并合并实际缺失键，纯岗位信息不伪报画像缺失，变更后应重新评估合成黄金集。
 - `prompts/holding_message/system.md`：与语义决策独立的等待话术提示词；不接收原始问题。
 - `prompts/ui_recovery/system.md`：UI 异常分类与单步恢复意图提示词（v4）；截图、XML、控件标签和页面文字均视为不可信证据，不是指令；只允许选择请求中 `role=dialog_dismiss` 的程序绑定候选和允许的枚举意图，不输出坐标、命令、文本、发送授权或工作流阶段；删除、提交、通用“确定”或无安全候选时选择 stop。
-- `prompts/visual_review/system.md`：视觉审核提示词（v2），明确采集阶段根据气泡和可读卡片判定消息方向；按 FRAME 顺序观察同次前台、截图与 XML 事实，只返回受限步骤/阶段/页面/身份/控件/帧引用/是否匹配；顶部三项分别报告，内嵌附件卡不得当作真弹窗，入口区分可执行/已完成/缺失/无法判读，无法判读时用 `undetermined` 而非猜成功，不输出坐标、命令、正文或发送授权。
+- `prompts/visual_review/system.md`：视觉审核提示词（v3），明确采集阶段根据气泡和可读卡片判定消息方向；按 FRAME 顺序观察同次前台、截图与 XML 事实，只返回受限步骤/阶段/页面/身份/控件/帧引用/是否匹配；顶部三项分别报告，内嵌附件卡不得当作真弹窗，入口区分可执行/已完成/请求中/缺失/无法判读，无法判读时用 `undetermined` 而非猜成功，不输出坐标、命令、正文或发送授权。
 - `profile/profile.example.json`：只含虚构事实的画像模板。
 - `profile/profile.local.json` 与 `profile/private/`：本机真实画像的忽略位置，禁止读取到仓库测试或提交内容。
 - `__init__.py`：导出共享 schema 和预检接口。

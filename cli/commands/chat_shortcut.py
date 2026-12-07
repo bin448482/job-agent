@@ -12,7 +12,7 @@ from config.settings import Settings
 from actions.device import AndroidAdbDevice, TraceContext
 from workflows.boss.chat_shortcut import run_chat_shortcut
 
-_SUPPORTED_ACTIONS = frozenset({"resume", "wechat", "phone", "cancel"})
+_SUPPORTED_ACTIONS = frozenset({"resume", "confirm-resume", "wechat", "phone", "cancel"})
 _OK_STATUSES = frozenset({
     "preview_opened", "click_unconfirmed", "page_changed", "closed", "already_closed",
 })

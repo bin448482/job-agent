@@ -555,6 +555,22 @@ class _UnreadGraphNodes:
                 "unread", timeout_s=_timeout(self.r.ctx)
             )
         except BossActionError as error:
+            if error.reason == "filter_option_unavailable" and error.page and error.page.kind == PageKind.MESSAGES:
+                try:
+                    listing = self.r.actions.read_conversation_list(timeout_s=_timeout(self.r.ctx))
+                except BossActionError as read_error:
+                    return {"stage": "apply_filter", **_pause(state, read_error.reason, "messages")}
+                if listing.filter_active is False and any(
+                    row.kind == ConversationKind.HR and row.unread is True for row in listing.items
+                ):
+                    frame = self._capture(state, "filter", "current", "全部列表可见未读会话")
+                    if frame is not None:
+                        review = self._review(
+                            review_point="unread_filter", stage="unfiltered_badge_check",
+                            frames=[frame], target=None, label="unfiltered_unread_badge",
+                        )
+                        if review.route == "proceed":
+                            return {"stage": "list_ready", "current_filter_active": False}
             return {"stage": "apply_filter", **_pause(state, error.reason, error.page.kind.value if error.page else "messages")}
         if listing.filter_active is not True or listing.filter_mode != "unread":
             return {"stage": "apply_filter", **_pause(state, "unread_filter_unconfirmed", "messages")}
@@ -1269,6 +1285,21 @@ class _UnreadGraphNodes:
             self._mark_partial("resume_not_performed")
             return {"stage": "resume_action", "resume_state": "not_performed"}
         after = self._capture(state, "resume", "after", "发简历点击后")
+        if after is not None and after.page.kind == PageKind.DIALOG:
+            confirm_review = self._review(
+                review_point="unread_resume", stage="confirm_check",
+                frames=[_recast(entry, "before", "目标会话的简历入口"), after],
+                target=_ref_from_state(state), label=f"resume_confirm:{conversation_key}",
+            )
+            if confirm_review.action != "execute":
+                return {"stage": "resume_action", **_pause(state, "resume_confirm_unverified", "dialog")}
+            try:
+                confirmed = self.r.actions.confirm_chat_shortcut("resume", timeout_s=_timeout(self.r.ctx))
+            except BossActionError as error:
+                return {"stage": "resume_action", **_pause(state, error.reason, "dialog")}
+            if confirmed.clicks != 1:
+                return {"stage": "resume_action", **_pause(state, confirmed.status, "dialog")}
+            after = self._capture(state, "resume", "after", "确认发送附件简历后")
         if after is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": "resume", "stage": "after"}, observed=False):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -1281,7 +1312,8 @@ class _UnreadGraphNodes:
         result = "performed" if review.route == "proceed" or review.status == "passed" else "unknown"
         if not self._record_graph(
             lease, result, conversation_key,
-            {"action": "resume", "stage": "after", "route": review.route or review.status},
+            {"action": "resume", "stage": "after", "route": review.route or review.status,
+             "observed_page": review.observation.observed_page if review.observation else None},
             observed=False,
         ):
             return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}

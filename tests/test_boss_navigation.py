@@ -1395,6 +1395,14 @@ class ChatShortcutLocatorTests(unittest.TestCase):
         self.assertEqual(shortcuts._toolbar_bounds(root, "发简历"), ((0, 20, 180, 120), "ok"))
         self.assertEqual(shortcuts._toolbar_bounds(root, "换微信"), ((200, 20, 380, 120), "ok"))
         self.assertEqual(shortcuts._toolbar_bounds(root, "换电话"), ((400, 20, 580, 120), "ok"))
+        toolbar = ET.fromstring(self._toolbar_xml().replace(
+            "<hierarchy>", '<hierarchy><node resource-id="mTempExchangeLayout">',
+        ).replace("</hierarchy>", "</node></hierarchy>"))
+        button = toolbar[0][0]
+        button[0].set("bounds", "[30,60][150,100]")
+        self.assertEqual(shortcuts._toolbar_bounds(toolbar, "发简历"), ((0, 20, 180, 120), "ok"))
+        button.append(toolbar[0][1][0])
+        self.assertEqual(shortcuts._toolbar_bounds(toolbar, "发简历"), (None, "shortcut_not_clickable"))
 
     def test_toolbar_bounds_rejects_duplicate_exact_label(self) -> None:
         """同屏出现两个顶部同名标签时返回歧义，不猜一个坐标。"""

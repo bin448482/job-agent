@@ -1,5 +1,7 @@
 # cli/commands 目录指南
 
+chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与唯一确认控件核实动作。
+
 ## 目录职责
 
 提供 `python -m cli` 的命令处理器。新职位和未读 HR 命令负责加载已解析配置、检查各自启动合同、绑定调用方给出的设备 serial 和格式化状态 JSON；业务顺序分别由工作流模块实现。

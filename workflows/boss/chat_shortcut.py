@@ -99,6 +99,8 @@ def run_chat_shortcut(
             result = actions.cancel_chat_shortcut(
                 timeout_s=timeout_s, expected_conversation=expected_conversation
             )
+        elif action == "confirm-resume":
+            result = actions.confirm_chat_shortcut("resume", timeout_s=timeout_s)
         else:
             result = actions.tap_chat_shortcut(action, timeout_s=timeout_s)
     except BossActionError as error:

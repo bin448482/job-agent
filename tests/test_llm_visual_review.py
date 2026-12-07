@@ -194,7 +194,7 @@ class ReviewRegistryTests(unittest.TestCase):
 
         prompt = validate_prompt_file("llm/prompts/visual_review/system.md")
         self.assertTrue(prompt.valid, prompt.error_code)
-        self.assertEqual(prompt.version, "visual_review_v2")
+        self.assertEqual(prompt.version, "visual_review_v3")
 
     def test_target_facts_repr_hides_identity_values(self):
         """目标身份合成值不出现在对象 repr，但序列化与请求合同仍保留。"""

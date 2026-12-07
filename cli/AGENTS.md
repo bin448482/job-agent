@@ -1,5 +1,7 @@
 # cli 模块索引
 
+chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点击一次。
+
 ## 目录职责
 
 `cli/` 是 job-agent 的命令行接口模块，提供本地开发和测试的 CLI 工具。

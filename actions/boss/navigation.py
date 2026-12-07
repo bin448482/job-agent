@@ -51,6 +51,13 @@ def _inline_card_nodes(root: ET.Element) -> set[ET.Element]:
     return inline
 
 
+def is_resume_confirmation(root: ET.Element) -> bool:
+    """识别附件简历预览专有标题和独立按钮栏，排除聊天消息内容。"""
+    titles = [node for node in root.iter() if _resource_suffix(node) == "mtitleview"
+              and node.get("text", "").strip().rstrip("？?") == "确定发送附件简历吗"]
+    return len(titles) == 1 and any(_resource_suffix(node) == "ll_buttons" for node in root.iter())
+
+
 def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
     """返回最外层真实弹窗子树，排除聊天消息流内嵌卡片里的同名按钮。"""
 
@@ -61,6 +68,12 @@ def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
         for node in root.iter()
         if node not in inline and _is_dialog_node(node)
     ]
+    for node in root.iter():
+        if node in inline or _resource_suffix(node) != "cl_container":
+            continue
+        panel = parents.get(node)
+        if panel is not None and panel not in inline and is_resume_confirmation(panel):
+            matches.append(panel)
     match_set = set(matches)
     roots: list[ET.Element] = []
     for node in matches:

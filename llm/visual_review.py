@@ -34,7 +34,7 @@ from .visual_image import (
     compose_review_image,
 )
 
-VISUAL_PROMPT_VERSION = "visual_review_v2"
+VISUAL_PROMPT_VERSION = "visual_review_v3"
 _PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 
 ReviewPoint = Literal[
@@ -81,7 +81,7 @@ PageObservation = Literal[
     "attachment_card_present", "scroll_overlap",
     "resume_actionable", "resume_missing", "resume_already_checked",
     "resume_unknown_badge", "resume_no_change",
-    "resume_check_appeared", "resume_preview",
+    "resume_check_appeared", "resume_preview", "resume_requesting",
     "wechat_actionable", "wechat_missing", "wechat_unknown_badge",
     "wechat_already_requesting",
     "wechat_dialog_confirm", "wechat_returned_chat", "wechat_clock_requesting",
@@ -382,6 +382,16 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
         identity_required=False,
         stages=(
             StageSpec(
+                stage="unfiltered_badge_check",
+                frames=("current",),
+                allowed_observations=_pair("filter_unapplied", "filter_applied", "list_loading",
+                                           "list_occluded", "page_unknown"),
+                matched_observations=_pair("filter_unapplied"),
+                controls=(ControlSpec("unread_badge", "会话行头像旁的未读角标", "current",
+                                      ("present", "absent", "unknown_badge", "system_notification")),),
+                rules=_rules(("filter_unapplied", (_rule("unread_badge", "current", "present"),))),
+            ),
+            StageSpec(
                 stage="entry",
                 frames=("current",),
                 allowed_observations=_pair(
@@ -465,15 +475,15 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
                 frames=("current",),
                 allowed_observations=_pair(
                     "resume_actionable", "resume_missing", "resume_already_checked",
-                    "resume_unknown_badge", "page_loading", "page_unknown",
+                    "resume_requesting", "resume_unknown_badge", "page_loading", "page_unknown",
                 ),
                 matched_observations=_pair(
-                    "resume_actionable", "resume_already_checked"
+                    "resume_actionable", "resume_already_checked", "resume_requesting"
                 ),
-                skip_observations=_pair("resume_already_checked"),
+                skip_observations=_pair("resume_already_checked", "resume_requesting"),
                 controls=(
                     ControlSpec("resume", "简历入口", "current",
-                                ("present", "green_check", "absent", "unknown_badge")),
+                                ("present", "green_check", "clock_requesting", "absent", "unknown_badge")),
                 ),
                 rules=_rules(
                     ("resume_actionable",
@@ -482,18 +492,28 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
                      (_rule("resume", "current", "absent"),)),
                     ("resume_already_checked",
                      (_rule("resume", "current", "green_check"),)),
+                    ("resume_requesting", (_rule("resume", "current", "clock_requesting"),)),
                     ("resume_unknown_badge",
                      (_rule("resume", "current", "unknown_badge"),)),
                 ),
             ),
             StageSpec(
+                stage="confirm_check",
+                frames=("before", "after"),
+                allowed_observations=_pair("resume_preview", "page_loading", "page_unknown"),
+                matched_observations=_pair("resume_preview"),
+                controls=(ControlSpec("resume", "附件简历弹窗确认按钮", "after",
+                                      ("dialog_confirm", "absent")),),
+                rules=_rules(("resume_preview", (_rule("resume", "after", "dialog_confirm"),))),
+            ),
+            StageSpec(
                 stage="after_click",
                 frames=("before", "after"),
                 allowed_observations=_pair(
-                    "resume_check_appeared", "resume_preview", "resume_no_change",
+                    "resume_check_appeared", "resume_requesting", "resume_preview", "resume_no_change",
                     "page_loading", "page_unknown",
                 ),
-                matched_observations=_pair("resume_check_appeared"),
+                matched_observations=_pair("resume_check_appeared", "resume_requesting"),
                 controls=(
                     ControlSpec("resume", "简历入口", "before",
                                 ("absent", "present", "unknown_badge")),
@@ -508,6 +528,7 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
                 rules=_rules(
                     ("resume_check_appeared",
                      (_rule("resume", "after", "green_check"),)),
+                    ("resume_requesting", (_rule("resume", "after", "clock_requesting"),)),
                     ("resume_preview", (_rule("resume", "after", "preview"),)),
                     ("resume_no_change",
                      (_rule("resume", "after", "absent", "present", "unknown_badge"),)),

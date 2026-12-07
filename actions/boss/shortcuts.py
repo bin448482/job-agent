@@ -68,7 +68,7 @@ def _label_matches(node: ET.Element, expected: str) -> bool:
 def _toolbar_bounds(
     root: ET.Element, expected: str
 ) -> tuple[tuple[int, int, int, int] | None, str]:
-    """在顶部工具栏范围内定位唯一精确标签及其同边界可点击祖先。"""
+    """用唯一标签定位同边界按钮，或交换栏内只含该标签的独立按钮。"""
 
     parents = {child: parent for parent in root.iter() for child in parent}
     matches: list[tuple[ET.Element, tuple[int, int, int, int]]] = []
@@ -94,10 +94,19 @@ def _toolbar_bounds(
         if current.attrib.get("clickable", "").casefold() == "true":
             if not _visible(current):
                 return None, "shortcut_not_clickable"
-            # 只点击与标签同边界的可点击祖先，避免误点整个工具栏或消息容器。
-            if messages._parse_bounds(current.attrib.get("bounds")) != bounds:
-                return None, "shortcut_not_clickable"
-            return bounds, "ok"
+            button = messages._parse_bounds(current.attrib.get("bounds"))
+            if button == bounds:
+                return bounds, "ok"
+            toolbar = parents.get(current)
+            while toolbar is not None and navigation._resource_suffix(toolbar) != "mtempexchangelayout":
+                toolbar = parents.get(toolbar)
+            labels = [child for child in current.iter()
+                      if navigation._resource_suffix(child) == _LABEL_RESOURCE_SUFFIX and _visible(child)]
+            if (toolbar is not None and labels == [node] and button
+                    and button[0] <= bounds[0] < bounds[2] <= button[2]
+                    and button[1] <= bounds[1] < bounds[3] <= button[3]):
+                return button, "ok"
+            return None, "shortcut_not_clickable"
         current = parents.get(current)
     return None, "shortcut_not_clickable"
 
@@ -292,6 +301,10 @@ def confirm_chat_shortcut(
         item for item in recovery.dialog_candidates(ui_xml)
         if item.label in CONFIRM_LABELS
     ]
+    resume_dialog = any(navigation.is_resume_confirmation(root)
+                        for root in navigation.dialog_roots(ET.fromstring(ui_xml)))
+    if (action == "resume") != resume_dialog:
+        candidates = []
     if not candidates:
         return ChatShortcutResult(
             action=action, status="confirm_unavailable", reason=None, clicks=0,
