@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +24,8 @@ from doctor.checks import (
 )
 from doctor.fixer import FixReport, FixStep, fix_unread_templates
 
+from ._runner import run_cli_isolated
+
 
 class DoctorCliTests(unittest.TestCase):
     """覆盖 doctor check/fix 的文本和 JSON 执行路径。"""
@@ -34,27 +34,6 @@ class DoctorCliTests(unittest.TestCase):
         """构建固定的设置，避免测试依赖真实设备或本机配置。"""
         self.settings = DoctorSettings(project_root=Path.cwd(), import_modules=(), environ={})
         self.checks = (CheckResult("host.python", "PASS", "supported", category="host"),)
-
-    def _run_isolated_cli(self, *arguments: str, no_site: bool = False) -> subprocess.CompletedProcess[str]:
-        """Run the real CLI from a temporary root with package sites and adb isolated as requested."""
-        source_root = Path(__file__).resolve().parents[2]
-        environment = dict(os.environ)
-        for key in ("ANDROID_SDK_ROOT", "ANDROID_HOME", "LOCALAPPDATA", "ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_PORT"):
-            environment.pop(key, None)
-        environment.pop("PYTHONHOME", None)
-        adb_path = shutil.which("adb")
-        if adb_path:
-            adb_directory = os.path.normcase(str(Path(adb_path).parent.resolve()))
-            environment["PATH"] = os.pathsep.join(
-                entry for entry in environment.get("PATH", "").split(os.pathsep)
-                if entry and os.path.normcase(str(Path(entry).resolve())) != adb_directory
-            )
-        environment["PYTHONPATH"] = str(source_root)
-        command = [sys.executable] + (["-S"] if no_site else []) + ["-m", "cli", *arguments]
-        with tempfile.TemporaryDirectory() as directory:
-            return subprocess.run(
-                command, cwd=directory, env=environment, capture_output=True, text=True, check=False,
-            )
 
     def test_check_json_has_contract_and_exit_code(self) -> None:
         """check JSON 应包含稳定顶层字段并返回汇总退出码。"""
@@ -99,14 +78,14 @@ class DoctorCliTests(unittest.TestCase):
 
     def test_module_entrypoint_emits_valid_json(self) -> None:
         """真实模块入口应执行 doctor check 并仅向 stdout 写 JSON。"""
-        completed = self._run_isolated_cli("doctor", "check", "--json")
+        completed = run_cli_isolated("doctor", "check", "--json")
         payload = json.loads(completed.stdout)
         self.assertEqual(payload["command"], "doctor check")
         self.assertEqual(payload["exit_code"], completed.returncode)
 
     def test_module_entrypoint_reports_missing_pydantic_without_import_failure(self) -> None:
         """Doctor must still emit its report when runtime packages are hidden from Python."""
-        completed = self._run_isolated_cli(
+        completed = run_cli_isolated(
             "doctor", "check", "--workflow", "unread-messages", "--json", no_site=True,
         )
         payload = json.loads(completed.stdout)
