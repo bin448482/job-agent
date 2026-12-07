@@ -20,9 +20,10 @@
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS导航、JD采集、沟通发送、未读与清理的调研及动作接口草案，待用户审核；不是已实现业务或手机执行授权。
 - docs/BOSS直聘_新职位批次工作流_实施计划.md：BOSS 新职位批次合同、实现状态及离线/实机证据；整体工作流是否通过以实机验收为准。
 - docs/BOSS直聘_未读消息工作流_实施计划.md：未读 HR 采集与语义决策合同、合成评估及阶段记录。CLI 支持限制会话数，统一执行画像与模型配置预检；未读工作流尚未实机验收。
+- docs/BOSS直聘_聊天顶部入口工作流_实施计划.md：当前聊天顶部“发简历/换微信/换电话”单次点击与明确取消预览的独立 CLI 工作流、脱敏实机观察、离线验证及待实机项；不并入日常未读批次。
 - device/：D0–D3 设备接口、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
-- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
+- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、聊天顶部入口单次点击/取消、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；模块文档见 actions/AGENTS.md。
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
 - workflows/：保留通用决定管线，并实现 BOSS 新职位批次、带原筛选状态恢复的未读 HR 多会话闭环编排、每次采集独立完整聊天快照、九表记录、HR 语义适配及异常弹窗取证/断点续接；模块文档见 workflows/AGENTS.md。

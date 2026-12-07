@@ -419,3 +419,62 @@ class DialogAcknowledgmentResult:
 ```
 
 错误原因至少包括：`unsupported_page`（当前无法作为 BOSS 证据采集）、`not_dialog_page`、`candidate_stale`、`candidate_ambiguous`、`candidate_unsupported`，以及点击后读取失败时设备层原因加可能副作用；不符合 `UiCandidateId` 的候选 ID 在 facade 写 trace 前直接抛 `ValueError`。以上均为离线合同，不构成本轮手机执行授权。
+
+## 18 聊天顶部入口单次点击与取消预览（2026-12-07，离线实现，未实机验证）
+
+**目标**：为当前聊天顶部工具栏的“发简历/换微信/换电话”入口提供一次可复核的独立点击，并给协调端一个只按明确取消关闭入口预览的正式路径；不确认交换、不二次发送、不点消息卡片、不并入日常未读自动处理。
+
+**功能**：
+- `tap_chat_shortcut(action, *, timeout_s)`：只接受 `resume|wechat|phone`，对应精确标签 `发简历|换微信|换电话`。当前页必须是 `ChatRoomActivity` 的 `CHAT`；在同一份最新 XML 中只找资源 ID 后缀 `mTextView` 且标签完全相等的节点，并排除 `mRecycleView`/`recyclerview`/`ll_card_view` 等消息流子树中的同名标签。标签本身可不可点击；只点击与标签同 bounds 的最近可点击祖先，父节点不可点击、上一级同 bounds 可点击才执行一次点击。
+- `cancel_chat_shortcut(*, timeout_s, expected_conversation=None)`：当前页为 `DIALOG` 时只选择“取消/关闭/暂不/以后再说/不了”的明确取消候选；多个取消返回 `cancel_ambiguous`，没有取消返回 `cancel_unavailable`，已回到 `CHAT` 返回 `already_closed`，都不猜测或点击确认/交换/发送。点击后要求回到聊天页，并用可选不可逆 `conversation_key` 或前后聊天明确字段核对原会话。
+- 正式 CLI：`python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phone|cancel [--expect-conversation KEY]`。命令不打开数据库、不调用 LLM，stdout 始终为单行 JSON。
+
+**允许**：
+- 点击前后各采集一份页面、原始 XML 和截图；只在 BOSS 页面内采集，离开 BOSS 后不截图。
+- 返回 `status`、`action`、`clicks`、`identity`、`conversation_key`、页面类型和证据相对引用；会话键由联系人/公司/职位的明确字段派生为不可逆短哈希。
+- 点击后出现真实弹窗记 `preview_opened`；仍在聊天页记 `click_unconfirmed`；离开聊天页记 `page_changed`。
+
+**禁止**：
+- 不点击确认/交换/发送/删除等业务按钮；不在 `DIALOG` 中猜测取消位置，没有明确取消就零点击。
+- 不点击聊天消息内嵌卡片中的同名入口；不按标签包含、坐标或索引猜测顶部入口。
+- 点击后结果不明、仍在聊天页或证据读取失败时只保留一次点击事实，不自动重放。
+- 不把一次人工确认电话/微信当成未来默认授权；入口若直接发起请求，只按实际页面原样报告。
+
+**已知限制**：
+- 顶部入口依赖资源 ID 后缀 `mTextView` 和同 bounds 可点击祖先；真实版本若改用其它资源或让标签本身可点击但祖先 bounds 不同，会保持零点击并返回 `shortcut_not_clickable`/`shortcut_unavailable`。
+- 聊天页身份字段缺失时 `conversation_key` 可能为空，取消后只能报告 `identity_unavailable`，不能宣称已核对原会话。
+- 点击后仍停留聊天页无法区分“点击未生效”和“入口已直接发起请求但无弹窗”，统一记 `click_unconfirmed`，由人工查看证据判断。
+- 实机脱敏观察（2026-12-07，来自协调端）：顶部“发简历”点击后仍在聊天页，附件发送未核实；“换电话”出现交换电话确认弹窗，经用户单独确认一次后同一会话顶部显示请求中；“换微信”出现独立交换微信确认框，经用户再次单独确认后返回同一聊天页，电话和微信两个顶部入口均显示请求中，等待对方，不等同于交换完成。该确认是一次人工操作，不构成未来默认授权；正式 CLI 的三入口串行复验仍待执行。
+
+**验证方式**：
+- 离线：`python -m unittest discover -s tests -v`。`tests/test_boss_navigation.py` 的 `BossChatShortcutTests` 覆盖顶部与下方卡片同名时只点顶部、同 bounds 可点击祖先、非聊天页/缺失/重复标签零点击、点击后无变化只保留一次点击、离开聊天页原样报告、明确取消单次点击并核对原会话、会话键不符不宣称关闭、已回到聊天或没有明确取消时零点击；`tests/test_cli/test_workflow.py` 覆盖命令参数、路由和单行脱敏 JSON。
+- 实机（待执行）：在用户确认且手机空闲时，由协调端先只读核对当前聊天与顶部入口，再串行执行单个入口；每次保留前后截图/XML/前台，失败或 unknown 不重放。
+
+**facade 签名**：
+```python
+def tap_chat_shortcut(self, action: str, *, timeout_s: float) -> ChatShortcutResult:
+    """在当前聊天顶部工具栏按精确标签单次点击一个入口。"""
+
+def cancel_chat_shortcut(
+    self, *, timeout_s: float, expected_conversation: str | None = None,
+) -> ChatShortcutResult:
+    """按当前页面显式取消入口预览一次，或确认已回到原聊天。"""
+```
+
+**数据返回结构**：
+```python
+@dataclass(frozen=True)
+class ChatShortcutResult:
+    action: str
+    status: str
+    reason: str | None
+    clicks: int
+    page_before: PageState
+    page_after: PageState | None
+    before: RecoveryEvidence | None
+    after: RecoveryEvidence | None
+    conversation_key: str | None = None
+    identity: str | None = None
+```
+
+以上均为离线合同，不构成本轮手机执行授权。

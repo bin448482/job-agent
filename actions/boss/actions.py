@@ -10,15 +10,15 @@ from typing import TypeVar
 from device.android_adb import AndroidAdbDevice
 from device.interface import DeviceError
 
-from . import jobs, messages, navigation, recovery
+from . import jobs, messages, navigation, recovery, shortcuts
 from .jobs import JobDetail, JobRef, JobSummary
 from .messages import (
     ConversationFilterMode, ConversationRef, ConversationSummary, ConversationView,
     ConversationStartResult, SendTextResult,
 )
 from .types import (
-    BossActionError, DialogAcknowledgmentResult, JobsSource, ListPage, NavigationTarget,
-    PageState, RecoveryEvidence,
+    BossActionError, ChatShortcutResult, DialogAcknowledgmentResult, JobsSource, ListPage,
+    NavigationTarget, PageState, RecoveryEvidence,
 )
 
 
@@ -405,4 +405,32 @@ class BossActions:
                 expected_label=expected_label,
             ),
             parameters={"candidate_id": candidate_id},
+        )
+
+    def tap_chat_shortcut(self, action: str, *, timeout_s: float) -> ChatShortcutResult:
+        """在当前聊天顶部工具栏按精确标签单次点击一个入口。"""
+
+        return self._run_action(
+            "tap_chat_shortcut",
+            timeout_s,
+            lambda deadline, operation_id: shortcuts.tap_chat_shortcut(
+                self, action, deadline=deadline, operation_id=operation_id
+            ),
+            parameters={"action": action},
+        )
+
+    def cancel_chat_shortcut(
+        self, *, timeout_s: float, expected_conversation: str | None = None,
+    ) -> ChatShortcutResult:
+        """按当前页面显式取消入口预览一次，或确认已回到原聊天。"""
+
+        return self._run_action(
+            "cancel_chat_shortcut",
+            timeout_s,
+            lambda deadline, operation_id: shortcuts.cancel_chat_shortcut(
+                self,
+                deadline=deadline,
+                operation_id=operation_id,
+                expected_conversation=expected_conversation,
+            ),
         )

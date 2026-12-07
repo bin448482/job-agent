@@ -9,6 +9,7 @@
 - `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation；打开前先保存不要求跨次会话身份的 observation，打开并核验聊天后从最新尾部向上读取到可证明历史起点，跨过我方出站，把按时间排序的全部可见双方消息、读取边界、缺失原因和可证明消息键独立保存为 `hr_capture`。设备失败或预算耗尽时保留已取得范围；同一 observation 的恢复只更新同一快照。没有稳定消息身份或快照不完整时返回 `needs_review`，不产生发送资格。
 - `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、完整采集持久化、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记；支持正整数 `max_conversations` 单次上限，所有路径都要求 Profile 与语义适配器，不设跳过模型判断的仅采集分支。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。异常弹窗由 `unread_recovery` 处理；每个阶段和模型/预留/发送边界写入 checkpoint，运行结束时返回脱敏 checkpoint 摘要。
 - `unread_recovery.py`：编排恢复取证、确定性弹窗确认、受限 `ui_recovery` 模型计划、程序候选/意图/页面/语义绑定和单步执行。模型只接收弹窗内有界候选和截图，只能选择程序绑定为关闭/知悉语义的候选或 stop；删除、提交、通用“确定”等未绑定语义零点击暂停。原始 XML/截图/前台/候选写入忽略目录，摘要不含标签或正文。
+- `chat_shortcut.py`：当前聊天顶部入口的单次点击或显式取消预览；保存点击前后页面/XML/截图到忽略目录，输出不含标签/联系人/正文的单行摘要，未知结果不重放，未并入未读自动批次。
 - `checkpoint.py`：把未读阶段、目标、observation/capture/pending 键、恢复尝试/已执行动作/inflight、页面/前台、原始筛选/当前筛选/筛选用途、副作用状态和证据引用写入 `workflow_decisions` 的 `unread_checkpoint`；跨进程只读取最新开放断点，暂停保留，正常结束关闭，旧库无需迁移。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
@@ -59,5 +60,7 @@
 2026-12-05 配置随后补齐，真实单职位尝试在通知入口以source_mismatch暂停并保留现场；发送blocked且未派发，LLM/沟通/发送均0，正式settings.db_path首次建库且jobs/discoveries/conversations/messages均0。最终特殊职位列表，程序来源未核验，证据与导航unknown和发送未执行的区别见实施计划；本次未重试入口。
 
 2026-12-05 用户授权仅1职位真实招呼验证；本次止于配置预检，`blocked / llm_config_missing`。worker及Git主工作区均无 `.env`，默认库均不存在；未操作设备、沟通、发送或调用真实LLM，未创建正式库。详情及可复跑证据见实施计划“单职位真实发送授权后的配置预检”节，整体工作流尚未实机通过。
+
+2026-12-07 聊天顶部入口独立工作流（离线实现，未并入未读批次）：`run_chat_shortcut(actions, *, action, operation_id, evidence_root, timeout_s, expected_conversation=None)` 只在当前 `ChatRoomActivity` 聊天页按最新 XML 的顶部 `mTextView` 精确标签点击 `resume|wechat|phone` 一次，或按明确取消关闭当前预览；点击前后页面/XML/截图写入 `data/` 忽略目录，CLI 只输出页面类型、点击次数、身份状态、不可逆会话键和证据相对引用。消息流内嵌卡片中的同名标签被排除；作用不明、点击后仍在聊天页或读取失败都保留一次点击事实不重放；取消只接受明确取消候选，不点确认/交换/发送，关闭后按可选会话键或前后明确字段核对原会话。实机已观察脱敏流程：发简历点击后仍在聊天页，附件发送未核实；换电话出现交换电话确认框并经用户单独确认一次后同一会话顶部显示请求中；换微信独立确认框后经用户再次单独确认，返回同一聊天页且电话/微信两个顶部入口显示请求中，等待对方，不等同于交换完成。该确认是一次人工操作，不构成未来默认授权。上述流程仍待正式 CLI 串行复验。
 
 增加、删除或改名文件，或调整接口/停止合同后，同步更新本指南和父目录 `workflows/AGENTS.md`。

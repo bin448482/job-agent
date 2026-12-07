@@ -92,8 +92,10 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
-    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs 和 unread-messages")
+    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs、unread-messages 和 chat-shortcut")
     workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（设备工作流必填）")
+    workflow_parser.add_argument("--action", choices=["resume", "wechat", "phone", "cancel"], help="chat-shortcut 顶部入口；cancel 仅关闭明确预览")
+    workflow_parser.add_argument("--expect-conversation", default=None, help="chat-shortcut cancel 关闭后核对的会话键")
     workflow_parser.add_argument("--db", default=None, help="未读工作流数据库路径（默认读取 .env 的 DB_PATH）")
     workflow_parser.add_argument("--manual", action="store_true", help="人工已确认本次新职位批次，跳过冷却（日限仍生效）")
     workflow_parser.add_argument(
