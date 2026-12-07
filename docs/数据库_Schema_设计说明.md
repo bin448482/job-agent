@@ -334,7 +334,7 @@ WHERE operation_id = ?;
 python scripts/init_database.py --db data/job_agent.sqlite3
 ```
 
-此脚本执行 `scripts/schema.sql` 中的所有 CREATE TABLE 语句。
+此脚本通过 `database.queries.SCHEMA_PATH` 执行 `database/schema.sql` 中的所有 CREATE TABLE、索引和视图语句。
 
 ### 5.2 查看表结构
 
