@@ -29,6 +29,8 @@
 
 ## 当前状态
 
+2026-12-07 阶段 1 图运行时持久化缺陷修正：`reserve_graph_action` 在同一个 SQLite 写事务内取得本机 OS 执行锁后才提交，预留与独占权绑定，竞争实例不能先写 `not_performed`；业务键加入 `action_type`，同会话的微信、电话、文本回复各自独立，同动作跨批按原记录跳过；`unresolved_root_graph_action` 先绑定开放动作、未决时不开始新步骤，`latest_root_graph_action` 按步骤接手已终态记录，`has_unresolved_graph_action` 阻止未决动作被收尾。工作树外复验覆盖正常图实例可控交错、两边界死亡、微信/电话同键独立、同动作跨批跳过、同会话不同入站键独立，旧 A/B、持有者、竞速、计数和 219 项 unittest 通过；未实机验证。
+
 2026-12-07 阶段 1 图运行时二次复验修正：恢复时先按业务库未结根 operation 的原 `graph_action` 绑定目标/步骤/预留，snapshot 缺失或滞后也不会按新计划执行或结束开放动作；动作前重读前台、页面与身份，错目标只暂停。启动动作要求两次识页的 action key/type、页面类别和稳定身份一致，第二次计划缺失、异步骤、登录页或空身份均零执行暂停；`_reconcile_existing` 只用业务库原预留构造观察/执行上下文，异动作键或步骤的证据不核销原预留。`unknown` 每次运行在单次只读预算内可凭新证据升级为确定终态，不设永久累计上限，执行不重放；`not_performed`/`unknown` 不报告必做业务完成。活跃执行由本机 OS 文件锁持有（无 TTL，进程死亡释放），第二进程只暂停；计数限定根 operation。工作树外合成复验覆盖四类计划一致性、异键/异步骤观察、同包换会话、异包、snapshot.next 直接恢复、三断点、unknown 累积后新证据、越过旧 TTL 的活跃持有者与双执行方争同键，219 项 unittest 通过；未实机验证。
 
 2026-12-07 阶段 1 图运行时已离线落地：`boss/graph_runtime.py` 与 `boss/unread_graph.py` 提供同步 `StateGraph` + `SqliteSaver` 的未读图骨架，`records` 新增根 operation 原子复用及 `graph_action` 预留/幂等结果记录。同一业务库的未结根 operation 作为线程复用，不同业务库检查点文件隔离；设备动作前按稳定键原子预留，未知结果只观察不重放。阶段 1 未改动 `new_jobs.py` / `unread_messages.py` 两条生产控制流，未操作实机、真实模型或真实库；工作树外临时检查覆盖入口两种起点、切换失败、恢复时前台改变、三类断点、两库隔离和双执行方争同键。正式业务节点按阶段 3/4 接续。

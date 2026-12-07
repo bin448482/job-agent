@@ -303,10 +303,23 @@ class _UnreadGraphNodes:
         if "terminal" in page:
             return page
         try:
+            unresolved = records.unresolved_root_graph_action(
+                self.ctx.connection,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                operation_id=self.ctx.operation_id,
+            )
+            if unresolved is not None:
+                return self._reconcile_existing(
+                    unresolved, page["kind"], page["identity"]
+                )
+            action_type = state.get("action_type")
+            if not action_type and isinstance(page.get("plan"), dict):
+                action_type = page["plan"].get("type")
             lease = records.latest_root_graph_action(
                 self.ctx.connection,
                 workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
                 operation_id=self.ctx.operation_id,
+                action_type=str(action_type) if action_type else None,
             )
             if lease is None:
                 return self._start_planned_action(
@@ -390,7 +403,9 @@ class _UnreadGraphNodes:
     def _execute(self, lease: records.GraphActionLease) -> dict[str, Any]:
         """首次取得执行权后在本机执行锁内执行一次并提交结果。"""
 
-        hold = records.acquire_graph_action_hold(self.ctx.connection, lease.decision_id)
+        hold = lease.hold
+        if hold is None:
+            hold = records.acquire_graph_action_hold(self.ctx.connection, lease.decision_id)
         if hold is None:
             return {
                 "stage": "action_boundary", **self._pinned_update(lease),
@@ -423,33 +438,42 @@ class _UnreadGraphNodes:
         """核对原目标与预留；持有者、错目标或错步骤只暂停，绝不核销原预留。"""
 
         base = self._pinned_update(lease)
-        if page_kind in _ACTION_INELIGIBLE_PAGES:
-            return {"stage": "action_boundary", **base, **_pause("page_not_actionable")}
-        if lease.page_kind and page_kind != lease.page_kind:
-            return {"stage": "action_boundary", **base, **_pause("page_mismatch")}
-        if not _valid_identity(lease.target):
-            return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
-        if not _valid_identity(identity):
-            return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
-        if not _same_identity(lease.target, identity):
-            return {"stage": "action_boundary", **base, **_pause("target_mismatch")}
-        if lease.state == "performed":
-            return {
-                "stage": "action_recorded", **base,
-                **self._result_update("performed", None, authority=False),
-            }
-        if lease.state == "not_performed":
-            return {
-                "stage": "action_recorded", **base,
-                **self._result_update("not_performed", None, authority=False),
-            }
-        hold = records.acquire_graph_action_hold(self.ctx.connection, lease.decision_id)
-        if hold is None:
-            return {
-                "stage": "action_boundary", **base, "holder_active": True,
-                **_pause("reservation_active"),
-            }
+        hold = lease.hold
         try:
+            if page_kind in _ACTION_INELIGIBLE_PAGES:
+                return {"stage": "action_boundary", **base, **_pause("page_not_actionable")}
+            if lease.page_kind and page_kind != lease.page_kind:
+                return {"stage": "action_boundary", **base, **_pause("page_mismatch")}
+            if not _valid_identity(lease.target):
+                return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
+            if not _valid_identity(identity):
+                return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
+            if not _same_identity(lease.target, identity):
+                return {"stage": "action_boundary", **base, **_pause("target_mismatch")}
+            if lease.state == "performed":
+                return {
+                    "stage": "action_recorded", **base,
+                    **self._result_update("performed", None, authority=False),
+                }
+            if lease.state == "not_performed":
+                return {
+                    "stage": "action_recorded", **base,
+                    **self._result_update("not_performed", None, authority=False),
+                }
+            if hold is None:
+                if lease.holder_active:
+                    return {
+                        "stage": "action_boundary", **base, "holder_active": True,
+                        **_pause("reservation_active"),
+                    }
+                hold = records.acquire_graph_action_hold(
+                    self.ctx.connection, lease.decision_id
+                )
+            if hold is None:
+                return {
+                    "stage": "action_boundary", **base, "holder_active": True,
+                    **_pause("reservation_active"),
+                }
             latest = records.graph_action_by_id(
                 self.ctx.connection,
                 lease.decision_id,
@@ -497,7 +521,8 @@ class _UnreadGraphNodes:
                 **self._result_update(result, evidence, authority=False),
             }
         finally:
-            hold.release()
+            if hold is not None:
+                hold.release()
 
     def finalize(self, state: UnreadGraphState) -> dict[str, Any]:
         """由图产生最终终态；未决动作保留根 operation，不跨批次收尾。"""
@@ -506,21 +531,17 @@ class _UnreadGraphNodes:
         reason = state.get("pause_reason")
         counts = records.graph_action_counts(self.ctx.connection, self.ctx.operation_id)
         try:
-            latest = records.latest_root_graph_action(
+            unresolved = records.has_unresolved_graph_action(
                 self.ctx.connection,
                 workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
                 operation_id=self.ctx.operation_id,
             )
         except records.RecordError:
             # 无法读取既有预留时不能臆测已收尾，保留根 operation 供人工核对。
-            latest = None
+            unresolved = True
             if terminal == "completed":
                 terminal, reason = "paused", "action_record_unreadable"
-        if (
-            terminal == "completed"
-            and latest is not None
-            and latest.state in {"reserved", "unknown", "not_performed"}
-        ):
+        if terminal == "completed" and unresolved:
             terminal, reason = "paused", "unresolved_action_requires_reconciliation"
         if terminal in {"completed", "failed"}:
             try:

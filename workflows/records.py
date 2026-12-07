@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 import uuid
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
@@ -216,6 +216,7 @@ class GraphActionLease:
     owner_pid: int | None = None
     reconcile_attempts: int = 0
     holder_active: bool = False
+    hold: Any | None = None
 
 
 def _connection_main_path(conn: sqlite3.Connection) -> str:
@@ -402,10 +403,11 @@ def reserve_graph_action(
     subject_key: str,
     payload: dict[str, Any] | None = None,
 ) -> GraphActionLease:
-    """在调用设备前按稳定业务键原子预留；已有记录只返回观察状态。
+    """按 workflow+主体键+动作类型原子预留，并把独占权与可观察记录绑定。
 
-    新预留记录当前进程为持有者并写入领取/心跳时间；其他活跃进程看到
-    该记录时只能等待或暂停，不能用未出现气泡抢先写入终态。
+    业务键包含动作类型，同一会话的微信、电话和文本回复各自独立；已有
+    同类型记录只返回观察状态。新建记录在同一数据库写事务内取得本机执行
+    锁后才提交，避免"预留已提交但尚未上锁"的竞争窗口。
     """
 
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
@@ -414,18 +416,36 @@ def reserve_graph_action(
     if subject_type not in _GRAPH_ACTION_SUBJECT_TYPES:
         raise RecordError("graph_action_subject_type_invalid")
     now = ctx.now_local()
+    hold = None
     _begin_immediate(ctx.connection)
     try:
-        row = ctx.connection.execute(
+        rows = ctx.connection.execute(
             """SELECT id, decision_value, action_result, subject_key
                FROM workflow_decisions
                WHERE workflow_id = ? AND decision_type = ? AND subject_type = ?
                  AND subject_key = ?
-               ORDER BY id DESC LIMIT 1""",
+               ORDER BY id DESC""",
             (workflow_id, GRAPH_ACTION_DECISION, subject_type, subject_key),
-        ).fetchone()
-        if row is not None:
-            lease = _lease_from_row(row)
+        ).fetchall()
+        existing = None
+        for row in rows:
+            try:
+                value = _decode_record_json(row["decision_value"])
+            except RecordError:
+                continue
+            if value.get("action_type") == action_type:
+                existing = row
+                break
+        if existing is not None:
+            lease = _lease_from_row(existing)
+            if lease.state in {"performed", "not_performed"}:
+                ctx.connection.commit()
+                return lease
+            hold = acquire_graph_action_hold(ctx.connection, lease.decision_id)
+            if hold is None:
+                lease = replace(lease, holder_active=True)
+            else:
+                lease = replace(lease, hold=hold, holder_active=False)
             ctx.connection.commit()
             return lease
         encoded = _record_json({
@@ -455,6 +475,9 @@ def reserve_graph_action(
             created_at=now,
             updated_at=now,
         )))
+        hold = acquire_graph_action_hold(ctx.connection, decision_id)
+        if hold is None:
+            raise RecordError("graph_action_hold_conflict")
         ctx.connection.commit()
         inner = dict(payload or {})
         return GraphActionLease(
@@ -468,11 +491,16 @@ def reserve_graph_action(
             owner_pid=os.getpid(),
             reconcile_attempts=0,
             holder_active=False,
+            hold=hold,
         )
     except RecordError:
+        if hold is not None:
+            hold.release()
         ctx.connection.rollback()
         raise
     except sqlite3.Error as error:
+        if hold is not None:
+            hold.release()
         ctx.connection.rollback()
         raise RecordError("graph_action_reserve_failed") from error
 
@@ -482,25 +510,71 @@ def latest_root_graph_action(
     *,
     workflow_id: str,
     operation_id: str,
+    action_type: str | None = None,
 ) -> GraphActionLease | None:
-    """读取根 operation 最新图动作记录，作为恢复时的业务库事实来源。
+    """读取根 operation 的图动作记录，作为恢复时的业务库事实来源。
 
-    该读取先于任何设备动作，用于绑定原稳定目标、步骤和预留；即使图
-    snapshot 缺失或滞后，也不会按新计划另建目标或结束开放动作。
+    传入 ``action_type`` 时只绑定同一步骤；同一会话的微信、电话和文本
+    回复互不代替。该读取先于任何设备动作，即使 snapshot 缺失或滞后也
+    不会按新计划另建目标或结束开放动作。
     """
 
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
     operation_id = _validate_record_key(operation_id, "graph_action_operation_invalid")
-    row = conn.execute(
+    rows = conn.execute(
         """SELECT id, decision_value, action_result, subject_key
            FROM workflow_decisions
            WHERE operation_id = ? AND workflow_id = ? AND decision_type = ?
-           ORDER BY id DESC LIMIT 1""",
+           ORDER BY id DESC""",
         (operation_id, workflow_id, GRAPH_ACTION_DECISION),
-    ).fetchone()
-    if row is None:
-        return None
-    return _lease_from_row(row)
+    ).fetchall()
+    for row in rows:
+        if action_type is None:
+            return _lease_from_row(row)
+        try:
+            value = _decode_record_json(row["decision_value"])
+        except RecordError:
+            continue
+        if value.get("action_type") == action_type:
+            return _lease_from_row(row)
+    return None
+
+
+def unresolved_root_graph_action(
+    conn: sqlite3.Connection,
+    *,
+    workflow_id: str,
+    operation_id: str,
+) -> GraphActionLease | None:
+    """返回根 operation 最新未决动作，用于阻止新计划绕过开放动作。"""
+
+    workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
+    operation_id = _validate_record_key(operation_id, "graph_action_operation_invalid")
+    rows = conn.execute(
+        """SELECT id, decision_value, action_result, subject_key
+           FROM workflow_decisions
+           WHERE operation_id = ? AND workflow_id = ? AND decision_type = ?
+           ORDER BY id DESC""",
+        (operation_id, workflow_id, GRAPH_ACTION_DECISION),
+    ).fetchall()
+    for row in rows:
+        state = _graph_action_state(row["action_result"], row["decision_value"])
+        if state in {"reserved", "unknown", "not_performed"}:
+            return _lease_from_row(row)
+    return None
+
+
+def has_unresolved_graph_action(
+    conn: sqlite3.Connection,
+    *,
+    workflow_id: str,
+    operation_id: str,
+) -> bool:
+    """判断根 operation 是否仍有未决动作；有则不得结束该批次。"""
+
+    return unresolved_root_graph_action(
+        conn, workflow_id=workflow_id, operation_id=operation_id,
+    ) is not None
 
 
 def graph_action_by_id(
