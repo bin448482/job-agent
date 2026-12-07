@@ -11,8 +11,8 @@
 - `unread_recovery.py`：编排恢复取证、确定性弹窗确认、受限 `ui_recovery` 模型计划、程序候选/意图/页面/语义绑定和单步执行。模型只接收弹窗内有界候选和截图，只能选择程序绑定为关闭/知悉语义的候选或 stop；删除、提交、通用“确定”等未绑定语义零点击暂停。原始 XML/截图/前台/候选写入忽略目录，摘要不含标签或正文。
 - `checkpoint.py`：把未读阶段、目标、observation/capture/pending 键、恢复尝试/已执行动作/inflight、页面/前台、原始筛选/当前筛选/筛选用途、副作用状态和证据引用写入 `workflow_decisions` 的 `unread_checkpoint`；跨进程只读取最新开放断点，暂停保留，正常结束关闭，旧库无需迁移。
 - `graph_runtime.py`：装配同步 LangGraph 运行时；按业务库派生独立 SQLite 检查点文件（`<业务库>.lg-checkpoints.sqlite3`），提供 `checkpoint_session` 与 `graph_config`，不持有设备、模型或业务顺序。
-- `unread_graph.py`：未读 HR 正式业务图。`run_unread_graph(connection, *, ctx, actions, settings, profile, business_db_path, authorize_replies=False, authorize_resume=False, authorize_wechat=False, authorize_phone=False, keyboard_package, transport=None, prompt_dir=None, decision_adapter=None, holding_adapter=None, max_conversations=None, recovery_dir=None, recovery_budget=2, max_seconds=600, recursion_limit=250)` 用同步 `StateGraph` + `SqliteSaver` 把业务准入、首次前台读取、切换后重读、识页、导航消息页、原筛选记录与应用、列表循环挑选、打开并持久化双方上下文、基于已存上下文做 HR 语义判断、发简历/换微信/换电话、最终文本回复、单步异常恢复、返回列表、筛选恢复和收尾串成一张图。旧入口的直接控制循环已删除，`run_unread_message_batch` 只委托本模块。
-- `unread_visual.py`：把同一采集的截图、XML 与前台事实送入 `llm.visual_review`，按真实动作阶段构建受限请求并收敛为 execute/skip/hold；只负责取证、拼帧和审核调用，不点击手机、不写业务库、不授权发送。顶部入口、确认框和返回后状态分别审核。
+- `unread_graph.py`：未读 HR 正式业务图。`run_unread_graph(connection, *, ctx, actions, settings, profile, business_db_path, authorize_replies=False, authorize_resume=False, authorize_wechat=False, authorize_phone=False, keyboard_package, transport=None, prompt_dir=None, decision_adapter=None, holding_adapter=None, max_conversations=None, recovery_dir=None, recovery_budget=2, max_seconds=600, recursion_limit=None)` 用同步 `StateGraph` + `SqliteSaver` 把业务准入、首次前台读取、切换后重读、识页、导航消息页、原筛选记录与截图审核、列表循环挑选、打开并持久化双方上下文、开聊/采集截图审核、基于已存上下文做 HR 语义判断、发简历/换微信/换电话（入口与确认分步）、最终文本回复（输入与发送分步）、单步异常恢复、返回列表、筛选恢复和收尾串成一张图；未显式给 `recursion_limit` 时随 `max_seconds` 派生，避免早于时间预算终止。旧入口的直接控制循环已删除，`run_unread_message_batch` 只委托本模块。
+- `unread_visual.py`：把同一采集的截图、XML 与前台事实送入 `llm.visual_review`，按真实动作阶段构建受限请求并收敛为 execute/skip/hold；`VisualEvidenceStore` 按 operation+递增序号保存帧，重启从既有最大序号续接，并可按引用回读此前截图/前台事实用于发送中断恢复。只负责取证、拼帧、审核调用与证据引用，不点击手机、不写业务库、不授权发送。顶部入口、确认框和返回后状态分别审核。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
 - `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界。文本证据必须含处理指针入站锚点；重复的入站正文统一转为身份歧义、引用全部重复锚点并建立待办；纯媒体无文本证据时统一为 uncertain/none。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或待办，多意图中的受保护子意图须保留对应人工原因码，所需个人事实逐项核对后仅汇总实际缺失键。仅当面试之外另有到岗或独立档期问题时才额外分类 availability。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
@@ -73,10 +73,12 @@
 
 ## 阶段 3 迁移状态（2026-12-07）
 
-未读 HR 已从旧 `run_unread_message_batch` 控制循环迁移为一张持久化 `StateGraph`：CLI 只做静态预检、装配、单行 JSON/退出码和释放资源。图内先保存双方上下文和入站指针，再让 LLM 基于该上下文判断并写库；明确拒绝跳过三个顶部动作，非拒绝按发简历→换微信→换电话执行，最后重读最新入站，出现新入站先保存再重新判断。顶部动作按会话+动作类型在通用 `graph_action` 去重，文本回复按入站键在 `hr_reply` 去重；输入前写 `inflight`，重启只观察不重放。正式 CLI 新增 `--authorize-resume/--authorize-wechat/--authorize-phone`，与 `--authorize-replies` 分开；缺省不执行对应动作，既有只读/仅文本行为保留。
+未读 HR 已从旧 `run_unread_message_batch` 控制循环迁移为一张持久化 `StateGraph`：CLI 只做静态预检、装配、单行 JSON/退出码和释放资源。图内先保存双方上下文和入站指针，再让 LLM 基于该上下文判断并写库；明确拒绝跳过三个顶部动作，非拒绝按发简历→换微信→换电话执行，最后重读最新入站，出现新入站先保存再重新判断。顶部动作按目标会话+动作类型在通用 `graph_action` 去重，入口/确认与输入/发送各自预留；文本回复按入站键在 `hr_reply` 去重。点击前写 `inflight`，重启只观察不重放；未决发送凭重启后的当前截图和已存帧核对。正式 CLI 新增 `--authorize-resume/--authorize-wechat/--authorize-phone`，与 `--authorize-replies` 分开；缺省不执行对应动作，既有只读/仅文本行为保留。
+
+七个未读审核点均已接入：`unread_filter/apply_check+entry`、`unread_chat_open/open_check`、`unread_capture/capture_check`、`unread_resume/existing_check+after_click`、`unread_wechat` 与 `unread_phone` 的 `entry_check+confirm_check+after_return`、`unread_reply/input_check+send_check`。`actions.boss.messages.send_text` 新增 `before_send` 钩子，在全文输入核验后、发送点击前调用；审核 hold 时抛 `input_review_rejected` 并零点发送。每次审核以 `visual_review` 记录写入 `workflow_decisions`，包含审核点、阶段、路由、观察页、身份和实际帧引用；帧证据按 operation+递增序号保存，重启从既有最大序号续接，不覆盖前次截图/XML。
 
 内嵌卡与真实弹窗区分来自 `actions/boss/navigation.dialog_roots`（排除消息流卡片子树）；顶部入口/确认使用 `actions/boss/shortcuts.py`，只按精确标签和同边界可点击祖先点击一次，确认只接受弹窗内唯一确定语义。视觉审核实际复用 `llm/visual_review.py` 的前后帧合同。
 
-工作树外合成验收使用正式 CLI 入口、假设备 facade、假视觉/决策 transport 和临时 SQLite，覆盖 BOSS/非 BOSS 起点、切换失败零业务点击、拒绝、已有对勾/请求中、无授权与各授权组合、pending 恢复、限额、三项各一次、恶意内嵌卡与真实弹窗、以及三个进程真实中断点（预留未点、确认已点未记、结果已记未推进检查点）的恢复；脚本位于工作树外，未提交。`python -m unittest discover -s tests -v` 为 270 项通过。未连接真实手机、真实模型、正式业务库、画像或 `.env`；真实单会话验收仍由协调端后续通过正式 CLI 执行，本状态不表示实机通过。
+工作树外合成验收使用正式 CLI 入口、假设备 facade、真实 `send_text`（假设备边界）、假视觉/决策 transport 和临时 SQLite，覆盖 BOSS/非 BOSS 起点、切换失败零业务点击、拒绝、已有对勾/请求中、无授权与各授权组合、pending 恢复、限额、同批次两位 HR 各自动作与九表记录、七个审核点的具体阶段次序、错误身份、未知不重放、新入站重判、真实弹窗与内嵌卡，以及五个进程真实中断点（预留未点、入口已点未确认、确认已点未记、输入后未发送、发送已点未记结果）的恢复与证据取回；脚本位于工作树外，未提交。`python -m unittest discover -s tests -v` 为 271 项通过。未连接真实手机、真实模型、正式业务库、画像或 `.env`；真实单会话验收仍由协调端后续通过正式 CLI 执行，本状态不表示实机通过。
 
 增加、删除或改名文件，或调整接口/停止合同后，同步更新本指南和父目录 `workflows/AGENTS.md`。

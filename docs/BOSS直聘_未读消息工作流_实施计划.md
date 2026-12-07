@@ -795,3 +795,14 @@ python D:\Temp\job-agent-recovery-check\test_unread_recovery_e2e.py -v
 - 内嵌卡与真实弹窗区分由仓库动作单测覆盖（内嵌卡保持 CHAT、卡片按钮非候选、真实外层弹窗仍 DIALOG、顶部精确标签/歧义拒绝）。
 
 `python -m unittest discover -s tests -v`：270 项通过（新增 4 个内嵌卡/弹窗场景方法和 2 个顶部标签定位方法）。本次未连接真实手机、真实模型、正式业务库、画像或 `.env`，未发送真实消息；真实单会话验收、真实确认框标签与三动作实机状态仍待协调端通过正式 CLI 执行，不宣称实机通过。
+
+### 验收缺口修复（2026-12-07）
+
+协调端在 `8e4fd84` 的独立检查发现并已修复以下缺口：
+
+1. **审核点覆盖**：此前只有 `unread_resume/wechat/phone` 八个阶段，筛选、开聊、采集、回复未接。现在七个未读审核点均接入并控制下一动作：`unread_filter/apply_check+entry`、`unread_chat_open/open_check`、`unread_capture/capture_check`、`unread_resume/existing_check+after_click`、`unread_wechat|phone` 的 `entry_check+confirm_check+after_return`、`unread_reply/input_check+send_check`。`send_text` 新增 `before_send` 钩子，在输入全文核验后、发送点击前调用；审核 hold 时返回 `input_review_rejected` 且发送点击为零。每次审核写入 `workflow_decisions.visual_review`，记录审核点、阶段、路由、观察页、身份和实际帧引用；协调端脚本现在记录到 14 个点/阶段，包含 `unread_reply/input_check` 与 `send_check`。
+2. **动作串用**：`latest_root_graph_action` 新增 `subject_key` 过滤，顶部动作按目标会话+动作类型读取。同批次两位 HR 的合成运行各完成简历/微信入口+确认/电话入口+确认，各自九表会话与消息；第二位的动作不再被第一位的 `performed` 记录顶替。跨批次仍由 `reserve_graph_action` 按业务键复用或只读恢复。
+3. **预留粒度**：交换入口与确认改为 `unread_wechat_entry`/`unread_wechat_confirm`（电话同理）两个记录；回复输入与发送改为 `unread_reply_input`/`unread_reply_send` 两个记录，`hr_reply` 继续绑定入站键。每个点击前写 inflight，活跃持有者不可被抢。新增真实进程中断验证：入口已点未确认、输入后未发送、发送已点未记结果；恢复只读当前截图/已存帧，不重放。入口预留未点重启时重新做当前截图判定；简历 `existing_check` 只有“已勾”才把未决转成功，`actionable` 不会被记为 performed。
+4. **证据覆盖与预算**：`VisualEvidenceStore` 启动时扫描同 operation 的最大序号续接，重启不再从零覆盖；审核记录中的帧引用可回读 `screen.png`/`ui.xml`。移除固定新入站轮次上限与未使用 helper/局部变量；图执行递归上限改为随 `max_seconds` 派生，避免早于时间/会话上限终止。
+
+工作树外脚本 `verify.py` 现为 98 个检查通过，覆盖上述两位 HR、14 个审核点/阶段次序、五个进程中断点（预留未点、入口已点未确认、确认已点未记、输入后未发送、发送已点未记）与证据取回。`python -m unittest discover -s tests -v` 为 271 项通过（新增 1 个 `send_text` 发送前审核阻断方法）。仍未连接真实手机、模型、正式库、画像或 `.env`；实机验收仍待协调端执行。

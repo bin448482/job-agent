@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,6 @@ from llm.visual_review import (
     FrameInput,
     ForegroundFacts,
     TargetFacts,
-    VisualAction,
     VisualReviewRequest,
     VisualReviewResult,
     build_visual_request,
@@ -85,6 +85,49 @@ class VisualEvidenceStore:
     sequence: int = 0
     refs: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        """从同一 operation 的既有证据目录续接序号，避免重启覆盖旧截图。"""
+
+        self.sequence = max(self.sequence, self._existing_sequence())
+
+    def _existing_sequence(self) -> int:
+        """扫描忽略目录中本 operation 的最大证据序号。"""
+
+        directory = Path(self.root) / "".join(
+            character for character in self.operation_id
+            if character.isalnum() or character in "-_"
+        )
+        if not directory.is_dir():
+            return 0
+        highest = 0
+        for child in directory.iterdir():
+            prefix = child.name.split("-", 1)[0]
+            if child.is_dir() and prefix.isdigit():
+                highest = max(highest, int(prefix))
+        return highest
+
+    def latest_reference(self, stage: str) -> str | None:
+        """返回本 operation 下指定阶段的最高序号证据相对引用。"""
+
+        safe_operation = "".join(
+            character for character in self.operation_id
+            if character.isalnum() or character in "-_"
+        )
+        root = Path(self.root) / safe_operation
+        if not root.is_dir():
+            return None
+        matches = sorted(
+            (
+                (int(child.name.split("-", 1)[0]), child.name)
+                for child in root.iterdir()
+                if child.is_dir()
+                and child.name.endswith(f"-{stage}")
+                and child.name.split("-", 1)[0].isdigit()
+            ),
+            reverse=True,
+        )
+        return f"{safe_operation}/{matches[0][1]}" if matches else None
+
     def next_sequence(self) -> int:
         """递增本运行内的证据序号，使同一阶段的多次取证可区分。"""
 
@@ -103,6 +146,36 @@ class VisualEvidenceStore:
         )
         self.refs.append(reference)
         return reference
+
+    def load_frame(
+        self, reference: str, *, role: str, caption: str, expected_package: str,
+    ) -> CapturedFrame:
+        """按相对引用取回此前保存的截图和前台事实，供重启后的前后帧审核。"""
+
+        directory = Path(self.root) / reference
+        png = (directory / "screen.png").read_bytes()
+        foreground = json.loads((directory / "foreground.json").read_text(encoding="utf-8"))
+        try:
+            kind = PageKind(str(foreground.get("page_kind") or "unknown"))
+        except ValueError:
+            kind = PageKind.UNKNOWN
+        page = PageState(
+            kind=kind,
+            package=foreground.get("package"),
+            activity=foreground.get("activity"),
+        )
+        return CapturedFrame(
+            input=FrameInput(
+                frame_id="f1",  # type: ignore[arg-type]
+                role=role,  # type: ignore[arg-type]
+                caption=caption,
+                source_ref=reference,
+                png=png,
+                foreground=foreground_facts(page, expected_package=expected_package),
+            ),
+            page=page,
+            reference=reference,
+        )
 
 
 @dataclass(frozen=True)
@@ -208,16 +281,9 @@ def review_stage(
     )
 
 
-def action_authorized(result: VisualReviewResult) -> VisualAction:
-    """把审核结果收敛为业务图动作：执行一次、跳过或保持现场。"""
-
-    return result.action
-
-
 __all__ = [
     "CapturedFrame",
     "VisualEvidenceStore",
-    "action_authorized",
     "capture_frame",
     "foreground_facts",
     "foreground_page",

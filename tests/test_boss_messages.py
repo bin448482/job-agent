@@ -284,7 +284,7 @@ class _FakeDevice:
 
     def input_text(
         self, text: str, *, method: str, keyboard_package: str, timeout_s: float,
-        parent_operation_id: str | None = None,
+        parent_operation_id: str | None = None, replace_existing: bool = False,
     ) -> None:
         """记录提交给假设备的精确文本，不将其转成按键或发送动作。"""
 
@@ -370,6 +370,30 @@ class BossMessagesTests(unittest.TestCase):
         taps = [call for call in device.calls if call[0] == "tap"]
         self.assertEqual(len(taps), 2)
         self.assertEqual(taps[-1][1:3], (990, 2075))
+
+    def test_send_text_before_send_review_blocks_send_click(self) -> None:
+        """输入核验通过但发送前审核拒绝时不点击发送，并返回明确原因。"""
+
+        greeting = "您好，我关注这个岗位。"
+        chat_before = _send_chat_xml()
+        chat_draft = _send_chat_xml(input_text=greeting)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-review", log_dir=log_dir)
+            device = _FakeDevice(trace, [chat_before, chat_draft, chat_draft])
+            result = BossActions(device).send_text(
+                ConversationRef(contact="张三", company="示例公司", job="后端工程师"),
+                greeting,
+                keyboard_package="com.android.adbkeyboard",
+                timeout_s=10.0,
+                before_send=lambda: False,
+            )
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(result.status, "not_performed")
+        self.assertEqual(result.reason, "input_review_rejected")
+        self.assertEqual(result.new_outbound_messages, 0)
+        self.assertEqual([call[1] for call in device.calls if call[0] == "input_text"], [greeting])
+        self.assertEqual([call[1:3] for call in taps], [(450, 2075)])
 
     def test_send_text_preserves_draft_and_does_not_send_on_identity_mismatch(self) -> None:
         """已有草稿原样保留，身份不符时不准备输入法、不点击或发送。"""

@@ -519,16 +519,19 @@ def latest_root_graph_action(
     workflow_id: str,
     operation_id: str,
     action_type: str | None = None,
+    subject_key: str | None = None,
 ) -> GraphActionLease | None:
     """读取根 operation 的图动作记录，作为恢复时的业务库事实来源。
 
-    传入 ``action_type`` 时只绑定同一步骤；同一会话的微信、电话和文本
-    回复互不代替。该读取先于任何设备动作，即使 snapshot 缺失或滞后也
-    不会按新计划另建目标或结束开放动作。
+    传入 ``action_type`` 时只绑定同一步骤；传入 ``subject_key`` 时只绑定同一
+    目标会话/消息，避免把上一会话的动作结果当成当前目标。同一会话的简历、
+    微信、电话互不代替。
     """
 
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
     operation_id = _validate_record_key(operation_id, "graph_action_operation_invalid")
+    if subject_key is not None:
+        subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
     rows = conn.execute(
         """SELECT id, decision_value, action_result, subject_key
            FROM workflow_decisions
@@ -537,6 +540,8 @@ def latest_root_graph_action(
         (operation_id, workflow_id, GRAPH_ACTION_DECISION),
     ).fetchall()
     for row in rows:
+        if subject_key is not None and row["subject_key"] != subject_key:
+            continue
         if action_type is None:
             return _lease_from_row(row)
         try:
@@ -1255,6 +1260,98 @@ def load_hr_capture(conn: sqlite3.Connection, capture_key: str) -> dict[str, Any
     if row is None:
         return None
     return _decode_record_json(row["decision_value"])
+
+
+def save_visual_review(
+    ctx: RunContext,
+    capture_ref: str,
+    payload: dict[str, Any],
+) -> int:
+    """保存一次视觉审核的脱敏结论、帧引用和程序动作，供事后关联取证。"""
+
+    capture_ref = _validate_record_key(capture_ref, "visual_review_ref_invalid")
+    if not isinstance(payload, dict):
+        raise RecordError("visual_review_payload_invalid")
+    now = ctx.now_local()
+    value = _record_json({
+        "version": _HR_RECORD_VERSION,
+        "state": "reviewed",
+        **payload,
+    })
+    with transaction(ctx.connection):
+        _hr_operation_platform(ctx)
+        existing = ctx.connection.execute(
+            """SELECT id FROM workflow_decisions
+               WHERE operation_id = ? AND workflow_id = ? AND decision_type = 'visual_review'
+                 AND subject_type = 'capture' AND subject_key = ?""",
+            (ctx.operation_id, HR_WORKFLOW_ID, capture_ref),
+        ).fetchone()
+        if existing is not None:
+            ctx.connection.execute(
+                """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, updated_at = ?
+                   WHERE id = ? AND operation_id = ?""",
+                (value, "reviewed", now, existing["id"], ctx.operation_id),
+            )
+            return int(existing["id"])
+        record = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID,
+            decision_type="visual_review",
+            subject_type="capture",
+            subject_key=capture_ref,
+            decision_value=value,
+            authorized=False,
+            authorization_note="visual_review_observation",
+            action_taken=False,
+            action_result="reviewed",
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, record))
+
+
+def visual_review_records(
+    conn: sqlite3.Connection,
+    operation_id: str,
+) -> list[dict[str, Any]]:
+    """按根 operation 读取视觉审核记录，供合成验收核对点/阶段/次序。"""
+
+    operation_id = _validate_record_key(operation_id, "visual_review_operation_invalid")
+    rows = conn.execute(
+        """SELECT id, subject_key, decision_value FROM workflow_decisions
+           WHERE operation_id = ? AND workflow_id = ? AND decision_type = 'visual_review'
+           ORDER BY id""",
+        (operation_id, HR_WORKFLOW_ID),
+    ).fetchall()
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        payload = _decode_record_json(row["decision_value"])
+        payload["capture_ref"] = row["subject_key"]
+        records.append(payload)
+    return records
+
+
+def latest_hr_reply(
+    conn: sqlite3.Connection,
+    message_key: str,
+) -> dict[str, Any] | None:
+    """读取某入站键最近一次回复预留，供输入/发送中断后的只读恢复。"""
+
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    row = conn.execute(
+        """SELECT wd.id, wd.operation_id, wd.action_result, wd.action_taken, wd.decision_value
+           FROM workflow_decisions AS wd JOIN operation_records AS op
+             ON op.operation_id = wd.operation_id
+           WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'hr_reply'
+             AND wd.subject_type = 'message' AND wd.subject_key = ?
+           ORDER BY wd.id DESC LIMIT 1""",
+        (HR_WORKFLOW_ID, HR_WORKFLOW_ID, message_key),
+    ).fetchone()
+    if row is None:
+        return None
+    record = dict(row)
+    record["payload"] = _decode_record_json(row["decision_value"])
+    return record
 
 
 def previous_hr_decision(conn: sqlite3.Connection, message_key: str) -> dict[str, Any] | None:
