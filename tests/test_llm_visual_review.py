@@ -175,7 +175,11 @@ class ReviewRegistryTests(unittest.TestCase):
                                     <= set(stage.allowed_observations))
 
     def test_every_stage_accepts_a_synthetic_matched_observation(self):
-        """每个审核阶段的默认合成观察都能通过校验并放行。"""
+        """每个审核阶段的默认合成观察都能通过校验并放行。
+
+        默认观察覆盖 unread_resume/after_click 的后置帧青绿对勾（resume_check_appeared），
+        因此不再单列该方法级用例。
+        """
 
         for point in REVIEW_POINTS:
             for stage in review_spec(point).stages:
@@ -281,7 +285,10 @@ class ActionRoutingTests(unittest.TestCase):
     )
 
     def test_three_actions_have_distinct_execute_skip_hold(self):
-        """可执行、已完成/请求中、缺失或无法判读分别映射执行/跳过/保持。"""
+        """可执行、已完成/请求中、缺失或无法判读分别映射执行/跳过/保持。
+
+        该表也承接“缺失与无法判读绝不放行执行”的断言（点击 0、action=hold）。
+        """
 
         for point, stage, control_key, rows in self._CASES:
             for page, state, decision, route, action, clickable in rows:
@@ -305,16 +312,6 @@ class ActionRoutingTests(unittest.TestCase):
                     self.assertEqual(visual_action(resolved), action)
                     self.assertEqual(action == "execute", clickable)
 
-    def test_absent_and_unreadable_never_proceed(self):
-        """缺失和无法判读不再放行执行，只有明确可操作才 proceed。"""
-
-        for point, stage, control_key, rows in self._CASES:
-            for page, state, decision, route, action, clickable in rows:
-                if page.endswith(("_missing", "_unknown_badge")):
-                    with self.subTest(point=point, page=page):
-                        self.assertNotEqual(route, "proceed")
-                        self.assertFalse(clickable)
-
 
 class ResumeSemanticTests(unittest.TestCase):
     """覆盖发简历阶段页面观察与关键控件的一致性。"""
@@ -335,14 +332,6 @@ class ResumeSemanticTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "visual_control_observation_conflict"):
             validate_visual_observation(observation, request)
-
-    def test_resume_check_appeared_with_green_check_passes(self):
-        """后置帧为青绿对勾时允许匹配。"""
-
-        request = self._after_click_request()
-        observation = VisualObservationOutput(**_observation(request))
-        validate_visual_observation(observation, request)
-        self.assertEqual(route_observation(observation, request), "proceed")
 
     def test_resume_conflict_is_rejected_at_call_site(self):
         """调用点把语义冲突归为非法输出且不放行。"""

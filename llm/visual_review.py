@@ -20,11 +20,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from config.settings import Settings
 from .client import JsonCallResult, Transport, request_json
 from .preflight import validate_prompt_file
+from .schemas import StrictModel
 from .visual_image import (
     ControlCrop,
     FrameImage,
@@ -118,12 +119,6 @@ _RECAPTURE_PAGES: frozenset[str] = frozenset(
         "resume_unknown_badge", "wechat_unknown_badge", "phone_unknown_badge",
     }
 )
-
-
-class StrictModel(BaseModel):
-    """拒绝未知字段和隐式类型转换的视觉审核合同基类。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
 
 @dataclass(frozen=True)
