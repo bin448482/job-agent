@@ -23,12 +23,13 @@ from _support import (
     discover_project_root,
     env_file,
     grader_config,
+    install_promptfoo,
     load_cases,
     project_settings,
+    sanitize_console,
 )
 from rubrics import render_rubric
 
-EXPECTED_PROMPTFOO_VERSION = "0.127.0"
 HARD_MARKER = re.compile(r"hard_([a-z_]+)")
 STRATEGY_UNDECIDED_CASES = {
     "hr_rejection_001",
@@ -148,16 +149,6 @@ def _write_config(round_dir: Path, cases: list[dict[str, Any]]) -> Path:
     path = round_dir / "promptfooconfig.json"
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path
-
-
-def _sanitize(text: str, secrets: list[str]) -> str:
-    """遮蔽控制台文本中的配置值和 bearer token。"""
-
-    redacted = text
-    for value in secrets:
-        if value:
-            redacted = redacted.replace(value, "[REDACTED]")
-    return re.sub(r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s\"']+", r"\1[REDACTED]", redacted)
 
 
 def _component_kind(component: dict[str, Any]) -> str:
@@ -281,19 +272,6 @@ def _summarize_eval(path: Path, cases: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _install_promptfoo() -> Path:
-    """确保固定版本的 Promptfoo 可执行入口存在。"""
-
-    package_entry = HERE / "node_modules" / "promptfoo" / "dist" / "src" / "main.js"
-    if package_entry.is_file():
-        return package_entry
-    command = ["npm", "install", "--prefix", str(HERE), "--no-audit", "--no-fund", "promptfoo@" + EXPECTED_PROMPTFOO_VERSION]
-    completed = subprocess.run(command, cwd=HERE, capture_output=True, text=True, check=False)
-    if completed.returncode != 0 or not package_entry.is_file():
-        raise RuntimeError("promptfoo_install_failed")
-    return package_entry
-
-
 def _run_round(package_entry: Path, run_dir: Path, round_number: int,
                cases: list[dict[str, Any]], settings: Any, grader_mode: str,
                project_root: Path, env_path: Path) -> dict[str, Any]:
@@ -324,7 +302,7 @@ def _run_round(package_entry: Path, run_dir: Path, round_number: int,
         secrets.append(grader_key)
     except RuntimeError:
         pass
-    (round_dir / "eval-console.txt").write_text(_sanitize(completed.stdout + completed.stderr, secrets), encoding="utf-8")
+    (round_dir / "eval-console.txt").write_text(sanitize_console(completed.stdout + completed.stderr, secrets), encoding="utf-8")
     events = []
     if events_path.exists():
         for line in events_path.read_text(encoding="utf-8").splitlines():
@@ -420,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
     if not (settings.llm_base_url and settings.llm_model and settings.llm_api_key):
         raise SystemExit("SKIP: business LLM configuration incomplete")
     _, _, _, grader_mode = grader_config(root, config_path)
-    package_entry = _install_promptfoo()
+    package_entry = install_promptfoo()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     output_root = args.output_root.resolve() if args.output_root else root / "data" / "evals"
     run_dir = output_root / ("formal-" + stamp)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -13,7 +14,24 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 PROJECT_ROOT_ENV = "PROMPTFOO_PROJECT_ROOT"
 ENV_FILE_ENV = "PROMPTFOO_ENV_FILE"
+PROMPTFOO_VERSION = "0.127.0"
 _SYNTHETIC_DISCLOSURE = "由虚构求职助手代为与您沟通"
+
+
+def install_promptfoo() -> Path:
+    """确保固定版本的本地 Promptfoo 可执行入口存在，并返回其路径。"""
+
+    package_entry = HERE / "node_modules" / "promptfoo" / "dist" / "src" / "main.js"
+    if package_entry.is_file():
+        return package_entry
+    command = [
+        "npm", "install", "--prefix", str(HERE), "--no-audit", "--no-fund",
+        "promptfoo@" + PROMPTFOO_VERSION,
+    ]
+    completed = subprocess.run(command, cwd=HERE, capture_output=True, text=True, check=False)
+    if completed.returncode != 0 or not package_entry.is_file():
+        raise RuntimeError("promptfoo_install_failed")
+    return package_entry
 
 
 def discover_project_root(start: Path | None = None) -> Path:

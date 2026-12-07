@@ -9,7 +9,7 @@
 - `validate_offline.py` 另以临时纯合成 SQLite/JSON fixture 验证导出配对、证据状态、歧义保留、只读性及失败不回显；fixture 不含真实语料。
 - `decision_provider.py`：Promptfoo Python provider，调用主树 `workflows.boss.hr_decision.decide_hr_intent`。
 - `judge_provider.py`：独立评分 provider；优先读取同一 `.env` 中的 `LLM_GRADER_*`，未配置时回退到 `LLM_*` 并记录同模型自评限制。
-- `_support.py`：定位 checkout 和本机配置文件、通过项目配置加载器读取业务配置、把不含 expected/rubric 的合成画像与消息投影到生产请求 schema，并记录脱敏 provider 事件。
+- `_support.py`：定位 checkout 和本机配置文件、通过项目配置加载器读取业务配置、把不含 expected/rubric 的合成画像与消息投影到生产请求 schema，记录脱敏 provider 事件，并提供固定 Promptfoo 版本安装与控制台凭据遮蔽。
 - `rubrics.py`：将黄金集的语义检查键映射为逐案 rubric 文本；缺失事实键要求与黄金预期集合完全一致，且说明需逐项核对后合并实际缺失事实。
 - `prompt.txt`：仅把合成输入交给决策 provider。
 - `package.json`、`package-lock.json`：固定 Promptfoo 版本和 npm 依赖。

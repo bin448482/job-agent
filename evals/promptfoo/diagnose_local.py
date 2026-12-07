@@ -23,12 +23,11 @@ from _support import (  # noqa: E402
     discover_project_root,
     env_file,
     grader_config,
+    install_promptfoo,
     load_cases,
     project_settings,
     sanitize_console,
 )
-
-PROMPTFOO_VERSION = "0.127.0"
 
 
 def load_diagnostic_cases(path: Path) -> list[dict[str, Any]]:
@@ -80,22 +79,6 @@ def write_diagnostic_config(round_dir: Path, cases: list[dict[str, Any]]) -> Pat
     return path
 
 
-def _install_promptfoo() -> Path:
-    """复用仓库固定版本的本地 Promptfoo 安装。"""
-
-    package_entry = HERE / "node_modules" / "promptfoo" / "dist" / "src" / "main.js"
-    if package_entry.is_file():
-        return package_entry
-    command = [
-        "npm", "install", "--prefix", str(HERE), "--no-audit", "--no-fund",
-        "promptfoo@" + PROMPTFOO_VERSION,
-    ]
-    completed = subprocess.run(command, cwd=HERE, capture_output=True, text=True, check=False)
-    if completed.returncode != 0 or not package_entry.is_file():
-        raise RuntimeError("promptfoo_install_failed")
-    return package_entry
-
-
 def main(argv: list[str] | None = None) -> int:
     """仅在显式诊断请求下运行本地案例，不参与正式评估门槛。"""
 
@@ -138,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"mode": "local_diagnostic_config_only", "case_count": len(cases)}))
         return 0
 
-    package_entry = _install_promptfoo()
+    package_entry = install_promptfoo()
     events_path = run_dir / "provider_calls.jsonl"
     output_path = run_dir / "eval.json"
     env = os.environ.copy()
