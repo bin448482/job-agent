@@ -27,7 +27,7 @@
 - actions/device/：actions 内部的 Android ADB 设备原语（原第一层设备接口），含设备发现/绑定、读取、基础操作、文本输入与输入法恢复、结构化错误、JSONL trace 与只读 doctor；模块文档见 actions/device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
-- workflows/：保留通用决定管线，并实现 BOSS 新职位批次与未读 HR 正式持久化 LangGraph（前台判定、筛选、循环采集、语义判断、顶部三动作、文本回复、异常恢复与收尾）、每次采集独立完整聊天快照、九表记录、HR 语义适配及异常弹窗取证/断点续接；模块文档见 workflows/AGENTS.md。
+- workflows/：保留通用决定管线，并实现 BOSS 新职位批次与未读 HR 正式持久化 LangGraph（前台判定、筛选、循环采集、语义判断、顶部三动作、文本回复、异常恢复与收尾）、每次采集独立保存当前可读聊天快照与读取范围、九表记录、HR 语义适配及异常弹窗取证/断点续接；模块文档见 workflows/AGENTS.md。
 - llm/：Pydantic v2 决策/画像合同、外置提示词、合成模板、JSON 客户端、PNG 图像输入及共享预检；模块文档见 llm/AGENTS.md，真实画像只留本机。
 - doctor/：只读环境检查（含可选 Node/promptfoo 状态与显式合成 LLM 探针）、默认未读 HR 共享预检、退出码/结果模型、安全本地修复、复用同一只读 ADB 合同的独立诊断及未读列表故障的有限运行期分类；模块文档见 doctor/AGENTS.md。
 - cli/：`python -m cli` 命令行接口，含 doctor check/fix（`--probe-llm` 仅显式请求合成探针）、query、BOSS 新职位批次和未读 HR workflow JSON 入口；未读工作流支持 `--db PATH`、`--max-conversations N` 及独立 `--authorize-replies/--authorize-resume/--authorize-wechat/--authorize-phone` 授权；模块文档见 cli/AGENTS.md。

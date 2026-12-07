@@ -520,6 +520,10 @@ def _boundary_evidence(
     bottom = "bottom_visible" if any(
         "没有更多" in label or "底部" in label or label in {"bottom", "bottom_visible"}
         for label in folded
+    ) or any(
+        _resource_suffix(node) == "tv_foot" and node.get("text") == "以上是30天内的联系人"
+        and node not in row_descendants and node.get("visible-to-user", "true") != "false"
+        for node in root.iter()
     ) else None
     return top, bottom
 
@@ -1118,7 +1122,7 @@ def _swipe(
         # 内容向下/后续：手指上滑；内容向上/较早：手指下滑。
         y1, y2 = (bottom, top) if direction == "down" else (top, bottom)
         actions.device.swipe(
-            x, y1, x, y2, 300,
+            x, y1, x, y2, 800 if page.kind == PageKind.MESSAGES else 300,
             timeout_s=_remaining(actions, deadline, operation_id, page),
             parent_operation_id=operation_id,
         )
@@ -1178,21 +1182,23 @@ def scroll_conversations(
     )
 
 
+def conversation_identity(ref: ConversationRef) -> tuple[str, ...] | None:
+    """用平台 ID 或完整联系人、公司、职位标识跨视口的同一会话。"""
+
+    if ref.stable_id:
+        return ("id", ref.stable_id)
+    if ref.contact and ref.company and ref.job:
+        return ("fields", ref.contact, ref.company, ref.job)
+    return None
+
+
 def _conversation_overlap(
     before: tuple[ConversationSummary, ...], after: tuple[ConversationSummary, ...]
 ) -> tuple[tuple[ConversationRef, ...], bool]:
     """返回跨视口唯一可核对的会话身份，并标记身份覆盖是否完整。"""
 
-    def identity(item: ConversationSummary) -> tuple[str, ...] | None:
-        if item.ref.stable_id:
-            return ("id", item.ref.stable_id)
-        fields = (item.ref.contact, item.ref.company, item.ref.job)
-        if all(fields):
-            return ("fields", *(value for value in fields if value is not None))
-        return None
-
-    before_keys = tuple(identity(item) for item in before)
-    after_keys = tuple(identity(item) for item in after)
+    before_keys = tuple(conversation_identity(item.ref) for item in before)
+    after_keys = tuple(conversation_identity(item.ref) for item in after)
     complete = bool(before_keys and after_keys) and all(
         key is not None
         and before_keys.count(key) == 1
@@ -1209,7 +1215,7 @@ def _conversation_overlap(
     return matches, complete
 
 
-def _match_ref(summary: ConversationSummary, ref: ConversationRef | str) -> bool:
+def matches_conversation_ref(summary: ConversationSummary, ref: ConversationRef | str) -> bool:
     """按显式 ID 或可复核字段匹配会话，不用哈希或仅下标定位。"""
 
     if isinstance(ref, str):
@@ -1227,6 +1233,10 @@ def _message_direction(node: ET.Element) -> MessageDirection:
 
     descendants = tuple(node.iter())
     bubble = next((child for child in descendants if child.attrib.get("resource-id", "").endswith("/tv_content_text")), None)
+    if bubble is None:
+        bubble = next((child for child in descendants if _resource_suffix(child) == "ll_card_view"), None)
+    if _resource_suffix(node) == "tv_text":
+        return MessageDirection.SYSTEM
     avatar = next((child for child in descendants if child.attrib.get("resource-id", "").endswith("/iv_avatar")), None)
     if bubble is not None and avatar is not None:
         bubble_bounds = _parse_bounds(bubble.attrib.get("bounds"))
@@ -1292,10 +1302,17 @@ def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
 
     recycler = next((node for node in root.iter() if node.attrib.get("resource-id", "").endswith("/mRecycleView")), None)
     if recycler is not None:
-        parents = {child: parent for parent in recycler.iter() for child in parent}
-        return tuple(parents[node] for node in recycler.iter()
-                     if node.attrib.get("resource-id", "").endswith("/tv_content_text")
-                     and node.attrib.get("visible-to-user", "true") != "false")
+        nodes = []
+        for row in recycler:
+            if row.get("visible-to-user", "true") == "false":
+                continue
+            fields = {_resource_suffix(child) for child in row.iter()}
+            if "tv_content_text" in fields or "ll_card_view" in fields:
+                nodes.append(row)
+            elif fields <= {"", "tv_text"}:
+                nodes.extend(child for child in row.iter() if _resource_suffix(child) == "tv_text"
+                             and child.get("text", "").strip() and not _first_time((child.get("text", ""),)))
+        return tuple(nodes)
     nodes: list[ET.Element] = []
     for node in root.iter():
         if node.attrib.get("visible-to-user", "true").casefold() == "false":
@@ -2083,7 +2100,7 @@ def open_conversation(
     listing = _read_list_snapshot(actions, deadline, operation_id)
     page = listing.page
     assert page is not None
-    matches = [item for item in listing.items if _match_ref(item, ref)]
+    matches = [item for item in listing.items if matches_conversation_ref(item, ref)]
     if not matches:
         raise _error(actions, "target_unavailable", operation_id, page)
     if len(matches) > 1 or matches[0].ref.identity_ambiguous or (

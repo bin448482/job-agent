@@ -151,16 +151,6 @@ def _read_message_list(
             raise _UnreadWorkflowPause("runtime_recovery_failed", PageKind.UNKNOWN) from recovery_error
 
 
-def _identity(ref: ConversationRef) -> tuple[str, ...] | None:
-    """构造只使用平台 ID 或完整联系人身份的列表去重键。"""
-
-    if ref.stable_id:
-        return ("id", ref.stable_id)
-    if ref.contact and ref.company and ref.job:
-        return ("fields", ref.contact, ref.company, ref.job)
-    return None
-
-
 def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> ConversationView:
     """恢复采集契约为 LLM 可读视口，并把消息证据键绑定到对应行。"""
 
@@ -221,53 +211,25 @@ def _disclosure_status(capture: dict[str, Any], profile: Profile) -> str:
     return "unknown"
 
 
-def _target_capture_row(capture: dict[str, Any], message_key: str) -> dict[str, Any]:
-    """按消息证据键在完整快照中定位唯一目标消息。"""
+def _same_context(fresh: ConversationView, capture: dict[str, Any]) -> bool:
+    """比较有序消息和说话方，防止旧草稿用于已经变化的会话。"""
 
-    rows = capture.get("messages", [])
-    matches = [
-        row for row in rows
-        if isinstance(row, dict) and row.get("key") == message_key
-    ]
-    if len(matches) != 1:
-        raise RecordError("captured_inbound_identity_invalid")
-    return matches[0]
+    saved = [(row.get("id"), row.get("direction"), row.get("type"), row.get("content"))
+             for row in capture.get("messages", [])]
+    current = [(m.message_id, m.direction.value, m.type.value, m.content) for m in fresh.messages]
+    return bool(saved) and current == saved
 
 
 def _fresh_target(actions: BossActions, ref: ConversationRef, capture: dict[str, Any],
                   message_key: str, ctx: RunContext) -> bool:
-    """发送前重读聊天并证明目标仍是最新未回复入站消息。"""
+    """发送前复核当前会话仍是模型作决定时的同一会话和上下文。"""
 
     fresh = actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx))
-    if (fresh.latest_tail_visible is not True or fresh.missing_or_truncated
-            or fresh.ref is None or fresh.ref.identity_ambiguous):
-        return False
-    for expected, actual in ((ref.stable_id, fresh.ref.stable_id),
-                             (ref.contact, fresh.ref.contact),
-                             (ref.company, fresh.ref.company),
-                             (ref.job, fresh.ref.job)):
-        if expected is not None and expected != actual:
-            return False
-    visible = [message for message in fresh.messages if message.direction != MessageDirection.SYSTEM]
-    if not visible or visible[-1].direction != MessageDirection.INBOUND:
-        return False
-    target = _target_capture_row(capture, message_key)
-    latest = visible[-1]
-    if target.get("id") and latest.message_id:
-        return target["id"] == latest.message_id
-    signature = (
-        latest.direction.value,
-        latest.type.value,
-        latest.content,
-        latest.timestamp_text,
-    )
-    expected_signature = (
-        target.get("direction"), target.get("type"), target.get("content"), target.get("timestamp"),
-    )
-    equivalent = [message for message in visible if (
-        message.direction.value, message.type.value, message.content, message.timestamp_text,
-    ) == expected_signature]
-    return signature == expected_signature and len(equivalent) == 1
+    return (fresh.ref is not None and not fresh.ref.identity_ambiguous
+            and all(expected is None or actual == expected for expected, actual in (
+                (ref.contact, fresh.ref.contact), (ref.company, fresh.ref.company),
+                (ref.job, fresh.ref.job), (ref.stable_id, fresh.ref.stable_id)))
+            and message_key == capture.get("target_message_key") and _same_context(fresh, capture))
 
 
 def _previous_decision(previous: dict[str, Any]) -> tuple[dict[str, Any], str | None]:

@@ -194,7 +194,7 @@ class ReviewRegistryTests(unittest.TestCase):
 
         prompt = validate_prompt_file("llm/prompts/visual_review/system.md")
         self.assertTrue(prompt.valid, prompt.error_code)
-        self.assertEqual(prompt.version, "visual_review_v1")
+        self.assertEqual(prompt.version, "visual_review_v2")
 
     def test_target_facts_repr_hides_identity_values(self):
         """目标身份合成值不出现在对象 repr，但序列化与请求合同仍保留。"""
@@ -862,7 +862,9 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
         body = json.loads(captured["body"].decode("utf-8"))
         content = body["messages"][1]["content"]
         self.assertEqual(content[0]["type"], "text")
-        text_payload = json.loads(content[0]["text"])
+        instruction, payload = content[0]["text"].rsplit("\n", 1)
+        self.assertIn("control_states", instruction)
+        text_payload = json.loads(payload)
         self.assertEqual(text_payload["review_point"], "unread_resume")
         self.assertEqual(text_payload["stage"], "after_click")
         self.assertEqual([frame["frame_id"] for frame in text_payload["frames"]], ["f1", "f2"])

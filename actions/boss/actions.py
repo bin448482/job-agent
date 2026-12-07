@@ -127,6 +127,10 @@ class BossActions:
         page = result if isinstance(result, PageState) else getattr(result, "page", None)
         if not isinstance(page, PageState):
             page = None
+        summary = {"page_kind": page.kind.value if page is not None else None}
+        if name == "scroll_conversations" and isinstance(result, ListPage):
+            summary.update(changed=result.changed, overlap_count=len(result.overlap_refs),
+                           bottom_reached=result.bottom_reached, top_reached=result.top_reached)
         trace.record(
             operation_id=operation_id,
             operation=operation,
@@ -134,7 +138,7 @@ class BossActions:
             device_alias=self.device.device_alias,
             status="ok",
             duration_ms=int((time.monotonic() - started_at) * 1000),
-            result_summary={"page_kind": page.kind.value if page is not None else None},
+            result_summary=summary,
         )
         return result
 

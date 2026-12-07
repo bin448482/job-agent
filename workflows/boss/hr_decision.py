@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 
 from actions.boss.messages import ConversationView
 from config.settings import Settings
-from llm.client import JsonCallResult, Transport, request_json
+from llm.client import Transport, request_json
 from llm.preflight import (
     ProfileProjection,
     check_llm_preflight,
@@ -242,7 +243,7 @@ def _build_messages(
             raise ValueError("duplicate_or_invalid_message_key")
         direction = getattr(message.direction, "value", message.direction)
         kind = getattr(message.type, "value", message.type)
-        content = message.content if kind == "text" and isinstance(message.content, str) else None
+        content = message.content if kind in {"text", "card"} and isinstance(message.content, str) else None
         messages.append(DecisionMessage(
             key=key,
             direction=direction,
@@ -372,19 +373,26 @@ def decide_hr_intent(
     except (ValidationError, AttributeError, TypeError):
         return _public_error("input_invalid")
 
-    call: JsonCallResult = request_json(
-        settings,
-        prompt.text or "",
-        request,
-        response_schema=HrDecisionOutput,
-        transport=transport,
-    )
-    if call.error_code:
-        return _public_error(call.error_code)
-    try:
-        output = HrDecisionOutput.model_validate(call.value)
-    except ValidationError as error:
-        return _public_error(_classify_validation_error(error))
+    instructions = prompt.text or ""
+    for attempt in range(2):
+        call = request_json(settings, instructions, request, response_schema=HrDecisionOutput,
+                            transport=transport, include_task_in_input=True)
+        if call.error_code:
+            return _public_error(call.error_code)
+        try:
+            output = HrDecisionOutput.model_validate(call.value)
+            break
+        except ValidationError as error:
+            issues = []
+            for problem in error.errors(include_input=False, include_context=False):
+                loc = problem["loc"]
+                name = loc[0] if loc and loc[0] in HrDecisionOutput.model_fields else "output"
+                issues.append(f"{name}/{problem['type']}")
+            details = ", ".join(sorted(set(issues)))
+            logging.getLogger(__name__).warning("HR decision validation: %s", details)
+            if attempt:
+                return _public_error(_classify_validation_error(error))
+            instructions += f"\n上一次输出的字段校验错误为 {details}。请按原始会话重新判断，严格按输出 schema 填写全部字段。"
 
     valid_fact_keys = {fact.id for fact in projection.facts}
     if any(key not in valid_fact_keys for key in output.used_fact_keys):
@@ -403,9 +411,7 @@ def decide_hr_intent(
         and not any(message.direction == "inbound" and message.key in text_by_key
                     for message in messages)
     )
-    context_incomplete = (
-        view.latest_tail_visible is not True or bool(view.missing_or_truncated)
-    )
+    context_incomplete = "context_incomplete" in output.human_reason_codes
     evidence: list[Evidence] = []
     if not media_only:
         for citation in output.evidence:
@@ -470,7 +476,7 @@ def decide_hr_intent(
         "contact_exchange": "contact_exchange_requires_todo",
     }
     one_time = [kind for kind in sub_intents if kind in one_time_codes]
-    if one_time:
+    if one_time and response_mode != "none":
         intent = "needs_human"
         for kind in one_time:
             code = one_time_codes[kind]
@@ -484,7 +490,7 @@ def decide_hr_intent(
         "availability": "availability_requires_human",
     }
     protected = [kind for kind in sub_intents if kind in protected_sub_intents]
-    if protected:
+    if protected and response_mode != "none":
         intent = "needs_human"
         required_codes = {one_time_codes[kind] for kind in one_time}
         required_codes.update(protected_sub_intents[kind] for kind in protected)
@@ -506,20 +512,11 @@ def decide_hr_intent(
         intent, response_mode, reply_text = "interested", "intent_and_todo_only", ""
         reason_codes = ["profile_unconfigured"]
 
-    # 最新尾部不可见或存在截断时，不从局部上下文生成回复。
-    if view.latest_tail_visible is not True or view.missing_or_truncated:
-        intent, response_mode, reply_text = "uncertain", "none", ""
-        reason_codes = [code for code in reason_codes if code not in {
-            "disclosure_history_unknown", "other_review_required",
-        }]
-        if "context_incomplete" not in reason_codes:
-            reason_codes.append("context_incomplete")
-
     disclosure_only_uncertainty = (
         intent == "uncertain"
         and set(reason_codes).issubset({"disclosure_history_unknown", "other_review_required"})
     )
-    if (disclosure_status == "unknown" and not profile_fact_todo and not context_incomplete
+    if (disclosure_status == "unknown" and response_mode != "none" and not profile_fact_todo and not context_incomplete
             and not media_only and len(duplicate_target_keys) <= 1 and not suspicious_request
             and (intent not in {"needs_human", "uncertain"}
                  or response_mode in {"draft", "intent_and_todo_only"}

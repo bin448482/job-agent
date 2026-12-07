@@ -34,7 +34,7 @@ from .visual_image import (
     compose_review_image,
 )
 
-VISUAL_PROMPT_VERSION = "visual_review_v1"
+VISUAL_PROMPT_VERSION = "visual_review_v2"
 _PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 
 ReviewPoint = Literal[
@@ -1166,11 +1166,20 @@ def review_visual(
     except VisualImageError as error:
         return VisualReviewResult("image_invalid", reason=str(error), frames=frame_refs)
 
+    stage_spec = _REVIEW_SPECS[request.review_point].stage(request.stage)
+    rules = [
+        f"{page}: {rule.frame_role}.{rule.control_key} = {' / '.join(sorted(rule.allowed_states))}"
+        for page, requirements in stage_spec.rules for rule in requirements
+    ]
+    instructions = (prompt.text or "") + "\n本阶段允许匹配的观察：" + "、".join(stage_spec.matched_observations)
+    if rules:
+        instructions += "\n同帧观察与控件状态应符合以下对应关系。请根据截图选择观察：\n" + "\n".join(rules)
     call: JsonCallResult = request_json(
         settings,
-        prompt.text or "",
+        instructions,
         request,
         response_schema=VisualObservationOutput,
+        include_task_in_input=True,
         transport=transport,
         image_png=image,
     )

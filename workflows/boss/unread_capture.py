@@ -17,6 +17,8 @@ from actions.boss.messages import (
     Message,
     MessageDirection,
     MessageType,
+    conversation_identity,
+    matches_conversation_ref,
 )
 from workflows import records
 from workflows.context import RunContext
@@ -122,86 +124,39 @@ def _message_key(namespace: object, identity: tuple) -> str:
     return f"boss:unread:{digest}"
 
 
-def _merge_older(
-    messages: list[Message],
-    older: ConversationView,
-) -> tuple[list[Message] | None, str | None]:
-    """只合并有唯一有序重叠的旧视口，不把无进展或反向视口拼进历史。"""
-
-    before = [_signature(message) for message in older.messages]
-    after = [_signature(message) for message in messages]
-    overlaps = [
-        count for count in range(1, min(len(before), len(after)) + 1)
-        if before[-count:] == after[:count]
-    ]
-    if len(overlaps) != 1:
-        return None, "history_overlap_unproven"
-    overlap = overlaps[0]
-    if overlap == len(before) and not older.history_start_visible:
-        return None, "history_overlap_unproven"
-    if overlap == len(after) and len(before) > len(after):
-        return None, "history_overlap_unproven"
-    return list(older.messages[:-overlap]) + messages, None
-
-
 def _analyze_snapshot(
-    messages: list[Message],
-    *,
-    tail: bool,
-    history_start: bool,
-    conversation_key: str | None,
+    messages: list[Message], *, history_start: bool, conversation_key: str | None,
 ) -> tuple[str, str | None, list[int], list[tuple]]:
-    """从完整快照判断最后有效方向；只有最新 HR 入站可作为回复目标。"""
+    """为可见 HR 入站建立证据键；回复与否由模型结合前后双方消息判断。"""
 
-    visible = [message for message in messages if message.direction != MessageDirection.SYSTEM]
-    if not tail:
-        return "needs_review", "latest_tail_unproven", [], []
-    if not visible:
-        return "needs_review", "no_inbound_evidence", [], []
-    if visible[-1].direction == MessageDirection.OUTBOUND:
-        return "already_answered", None, [], []
-
-    boundary = max(
-        (index for index, message in enumerate(messages)
-         if message.direction == MessageDirection.OUTBOUND),
-        default=-1,
-    )
-    segment = [
-        index for index, message in enumerate(messages)
-        if index > boundary and message.direction != MessageDirection.SYSTEM
-    ]
-    if not segment:
-        return "needs_review", "no_inbound_evidence", [], []
-    if any(
-        messages[index].direction != MessageDirection.INBOUND
-        or messages[index].type != MessageType.TEXT
-        or not messages[index].content
-        for index in segment
-    ):
-        return "needs_review", "unsupported_or_ambiguous_segment", segment, []
-
-    anchor = None
-    if boundary >= 0 and messages[boundary].message_id:
-        anchor = "outbound:" + messages[boundary].message_id
-    elif boundary < 0 and history_start:
-        anchor = "history_start"
-    identities: list[tuple] = []
-    for offset, index in enumerate(segment):
-        message = messages[index]
-        if message.message_id:
-            identities.append(("id", message.message_id))
-        elif anchor is not None:
-            identities.append(("relative", anchor, offset, _signature(message)))
-        else:
-            return "needs_review", "message_identity_unproven", segment, []
-
+    if not conversation_key:
+        return "needs_review", "conversation_identity_unavailable", [], []
     ids = [message.message_id for message in messages if message.message_id]
     if len(ids) != len(set(ids)):
-        return "needs_review", "duplicate_message_identity", segment, []
-    if not history_start:
-        return "needs_review", "history_start_unproven", segment, identities
-    if not conversation_key:
-        return "needs_review", "conversation_identity_unavailable", segment, identities
+        return "needs_review", "duplicate_message_identity", [], []
+    segment, identities = [], []
+    anchor = "history_start" if history_start else None
+    offset = 0
+    occurrences = {}
+    for index, message in enumerate(messages):
+        if message.direction == MessageDirection.OUTBOUND:
+            anchor = "outbound:" + message.message_id if message.message_id else None
+            offset = 0
+        elif message.direction == MessageDirection.INBOUND and message.content:
+            signature = _signature(message)
+            occurrence = occurrences.get(signature, 0)
+            occurrences[signature] = occurrence + 1
+            if message.message_id:
+                identity = ("id", message.message_id)
+            elif anchor:
+                identity = ("relative", anchor, offset, signature)
+            else:
+                identity = ("observed", signature, occurrence)
+            segment.append(index)
+            identities.append(identity)
+            offset += 1
+    if not segment:
+        return "needs_review", "no_inbound_evidence", [], []
     return "performed", None, segment, identities
 
 
@@ -214,7 +169,7 @@ def _capture_payload(
     decision_id: int,
     messages: list[Message],
     *,
-    tail: bool,
+    tail: bool | None,
     history_start: bool,
     missing: set[str],
     refs: list[str | None],
@@ -252,7 +207,7 @@ def _capture_payload(
         "observed_at": ctx.now_local(),
         "source": "current_chat",
         "complete": complete,
-        "scope": "full_history" if complete else "observed_viewports",
+        "scope": "full_history" if complete else "current_viewport",
         "latest_tail_visible": tail,
         "history_start_visible": history_start,
         "missing_or_truncated": sorted(missing),
@@ -273,7 +228,7 @@ def _persist_partial(
     decision_id: int,
     messages: list[Message],
     *,
-    tail: bool,
+    tail: bool | None,
     history_start: bool,
     missing: set[str],
     refs: list[str | None],
@@ -323,96 +278,21 @@ def _collect(
     recovery: UnreadRecovery | None = None,
     confirm: Callable[[dict], None] | None = None,
 ) -> dict:
-    """从最新尾部向上读取到可证明起点；跨过我方出站，失败时保留已取得范围。
+    """审核并保存当前可读消息及真实读取范围，供模型评估双方上下文。"""
 
-    ``confirm`` 在读取完成、写业务消息和完整快照之前调用，让调用方用本次实际
-    采集的页面证据审核上下文；审核不通过时抛出异常，正式消息与完整快照都不落库。
-    """
-
-    seen: set[str | None] = set()
-    refs: list[str | None] = []
-    missing = set(view.missing_or_truncated)
-    while view.latest_tail_visible is not True and view.context_ref not in seen:
-        seen.add(view.context_ref)
-        refs.append(view.context_ref)
-        try:
-            view = _call_with_recovery(
-                lambda: actions.scroll_conversation(
-                    "down", expected_ref=ref, timeout_s=_timeout(ctx),
-                ),
-                ctx=ctx,
-                actions=actions,
-                ref=ref,
-                expected_page=PageKind.CHAT,
-                recovery=recovery,
-                stage="capture_scroll_tail",
-            )
-        except (BossActionError, records.RecordError) as error:
-            _persist_partial(
-                ctx, ref, conversation_key, observation_key, capture_key, decision_id,
-                list(view.messages), tail=False, history_start=view.history_start_visible,
-                missing=missing, refs=refs, reason=getattr(error, "reason", "capture_interrupted"),
-            )
-            raise
-
-    refs.append(view.context_ref)
-    tail = view.latest_tail_visible is True
     messages = list(view.messages)
+    tail = view.latest_tail_visible
     history_start = view.history_start_visible is True
+    refs = [view.context_ref]
+    missing = set(view.missing_or_truncated)
     _persist_partial(
         ctx, ref, conversation_key, observation_key, capture_key, decision_id,
         messages, tail=tail, history_start=history_start, missing=missing, refs=refs,
-        reason="capture_in_progress" if tail else "latest_tail_unproven",
+        reason="capture_in_progress",
     )
-
-    failure = None if tail else "latest_tail_unproven"
-    while failure is None and not history_start:
-        try:
-            older = _call_with_recovery(
-                lambda: actions.scroll_conversation(
-                    "up", expected_ref=ref, timeout_s=_timeout(ctx),
-                ),
-                ctx=ctx,
-                actions=actions,
-                ref=ref,
-                expected_page=PageKind.CHAT,
-                recovery=recovery,
-                stage="capture_scroll_history",
-            )
-        except (BossActionError, records.RecordError) as error:
-            _persist_partial(
-                ctx, ref, conversation_key, observation_key, capture_key, decision_id,
-                messages, tail=tail, history_start=history_start, missing=missing, refs=refs,
-                reason=getattr(error, "reason", "capture_interrupted"),
-            )
-            raise
-        if older.context_ref in seen:
-            failure = "history_overlap_unproven"
-            break
-        seen.add(older.context_ref)
-        refs.append(older.context_ref)
-        merged, merge_reason = _merge_older(messages, older)
-        if merge_reason is not None:
-            failure = merge_reason
-            break
-        messages = merged
-        missing.update(older.missing_or_truncated)
-        history_start = older.history_start_visible is True
-        view = older
-        _persist_partial(
-            ctx, ref, conversation_key, observation_key, capture_key, decision_id,
-            messages, tail=tail, history_start=history_start, missing=missing, refs=refs,
-            reason="capture_in_progress",
-        )
-
-    if failure is None and not history_start:
-        failure = "history_start_unproven"
-
     result, reason, segment, identities = _analyze_snapshot(
-        messages, tail=tail, history_start=history_start, conversation_key=conversation_key,
+        messages, history_start=history_start, conversation_key=conversation_key,
     )
-    if result == "needs_review" and reason == "history_start_unproven" and failure:
-        reason = failure
     namespace = _message_namespace(ref, conversation_key)
     keys = {
         index: _message_key(namespace, identity)
@@ -588,6 +468,28 @@ def capture_unread(
     )
 
 
+def _open_pending_conversation(
+    ctx: RunContext, actions: BossActions, ref: ConversationRef,
+) -> ConversationView:
+    """在本轮预算内从当前位置向两端寻找原待办，命中后按最新列表复核并打开一次。"""
+
+    if ref.identity_ambiguous or conversation_identity(ref) is None:
+        raise records.RecordError("pending_identity_unavailable")
+    listing = actions.read_conversation_list(timeout_s=_timeout(ctx))
+    directions = ("up",) if listing.bottom_reached else ("up", "down")
+    for direction in directions:
+        seen = set()
+        while True:
+            if any(matches_conversation_ref(row, ref) for row in listing.items):
+                return actions.open_conversation(ref, timeout_s=_timeout(ctx))
+            boundary = listing.top_reached if direction == "up" else listing.bottom_reached
+            if boundary or not listing.viewport_id or listing.viewport_id in seen:
+                break
+            seen.add(listing.viewport_id)
+            listing = actions.scroll_conversations(direction, timeout_s=_timeout(ctx))
+    raise records.RecordError("target_unavailable")
+
+
 def begin_resume_unread(
     ctx: RunContext, actions: BossActions, decision_id: int, *,
     recovery: UnreadRecovery | None = None,
@@ -630,7 +532,7 @@ def begin_resume_unread(
         )
     elif page.kind == PageKind.MESSAGES:
         view = _call_with_recovery(
-            lambda: actions.open_conversation(ref, timeout_s=_timeout(owner)),
+            lambda: _open_pending_conversation(owner, actions, ref),
             ctx=owner,
             actions=actions,
             ref=ref,
@@ -651,6 +553,10 @@ def begin_resume_unread(
     else:
         raise records.RecordError("pending_target_unavailable")
     conversation_key = records.capture_conversation_key(owner.connection, capture_key)
+    previous = records.load_hr_capture(owner.connection, capture_key)
+    if previous and (previous.get("context_refs") or [None])[-1] != view.context_ref:
+        # 改变视口后重新审核并独立保存；原观察和原快照仍可查询。
+        capture_key = _capture_key(f"{observation_key}:{view.context_ref}")
     if conversation_key is None:
         conversation_key = _register_conversation(owner, ref)
     return {

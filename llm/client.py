@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from config.settings import Settings
 
 MAX_RESPONSE_BYTES = 16_384
+MAX_ENVELOPE_BYTES = 256 * 1024
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -122,7 +123,7 @@ def _urllib_transport(
     request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            return response.status, response.read(MAX_RESPONSE_BYTES + 1)
+            return response.status, response.read(MAX_ENVELOPE_BYTES + 1)
     except urllib.error.HTTPError as error:
         return error.code, b""
 
@@ -133,6 +134,7 @@ def request_json(
     payload: BaseModel,
     *,
     response_schema: type[BaseModel] | None = None,
+    include_task_in_input: bool = False,
     transport: Transport | None = None,
     image_png: bytes | None = None,
 ) -> JsonCallResult:
@@ -175,6 +177,12 @@ def request_json(
                 "响应 JSON Schema：\n"
                 f"{schema_json}"
             )
+        if include_task_in_input:
+            instruction = schema_prompt + "\n以下为本次业务输入。请按上述合同只返回一个结果 JSON。"
+            if isinstance(user_content, list):
+                user_content[0] = {"type": "text", "text": instruction + "\n" + user_json}
+            else:
+                user_content = instruction + "\n" + user_content
         request_body = json.dumps({
             "model": settings.llm_model,
             "temperature": 0,
@@ -211,7 +219,7 @@ def request_json(
         return JsonCallResult(error_code="llm_transport_error")
     if status < 200 or status >= 300:
         return JsonCallResult(error_code="llm_http_error")
-    if len(response_body) > MAX_RESPONSE_BYTES:
+    if len(response_body) > MAX_ENVELOPE_BYTES:
         return JsonCallResult(error_code="llm_response_too_large")
 
     try:
@@ -224,7 +232,14 @@ def request_json(
         envelope = _Envelope.model_validate(envelope_data)
         if not envelope.choices or not envelope.choices[0].message.content:
             return JsonCallResult(error_code="model_json_invalid")
-        decision_value = parse_json(envelope.choices[0].message.content)
+        content = envelope.choices[0].message.content
+        if len(content.encode("utf-8")) > MAX_RESPONSE_BYTES:
+            return JsonCallResult(error_code="llm_response_too_large")
+        # 部分兼容服务会给整个 JSON 加一层 Markdown 围栏。只接受完整单块。
+        lines = content.strip().splitlines()
+        if len(lines) >= 3 and lines[0] in {"```json", "```"} and lines[-1] == "```":
+            content = "\n".join(lines[1:-1])
+        decision_value = parse_json(content)
     except DuplicateJsonKey:
         return JsonCallResult(error_code="model_json_duplicate_key")
     except (ValidationError, TypeError, ValueError, RecursionError):
