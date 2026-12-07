@@ -713,18 +713,22 @@ def mark_graph_action_inflight(
     workflow_id: str,
     subject_key: str,
     stage: str,
+    evidence: dict[str, Any] | None = None,
 ) -> None:
     """在真正执行外部动作前写入 inflight 标记，使重启可区分“未点”与“已点未记”。
 
     ``reserve_graph_action`` 只证明唯一执行权，无法区分进程在点击前还是点击后
     退出。点击前把 inflight 写入同一记录的版本化 JSON；恢复读取到 inflight
-    时只做只读观察，绝不重放点击。
+    时只做只读观察，绝不重放点击。调用方可在点击前把原帧引用等证据一并绑定，
+    使“已点未记结果”的中断仍能凭原发送前证据核对。
     """
 
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
     subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
     if not isinstance(stage, str) or not stage.strip():
         raise RecordError("graph_action_stage_invalid")
+    if evidence is not None and not isinstance(evidence, dict):
+        raise RecordError("graph_action_evidence_invalid")
     now = ctx.now_local()
     _begin_immediate(ctx.connection)
     try:
@@ -741,9 +745,12 @@ def mark_graph_action_inflight(
             return
         value = _decode_record_json(row["decision_value"])
         value["inflight"] = True
-        value.setdefault("transitions", []).append({
+        transition = {
             "from": value.get("state"), "to": "inflight", "at": now, "stage": stage,
-        })
+        }
+        if evidence is not None:
+            transition["evidence"] = dict(evidence)
+        value.setdefault("transitions", []).append(transition)
         ctx.connection.execute(
             """UPDATE workflow_decisions SET decision_value = ?, updated_at = ?
                WHERE id = ? AND decision_type = ? AND workflow_id = ?
@@ -758,6 +765,30 @@ def mark_graph_action_inflight(
     except sqlite3.Error as error:
         ctx.connection.rollback()
         raise RecordError("graph_action_record_failed") from error
+
+
+def graph_action_frame_reference(
+    conn: sqlite3.Connection,
+    decision_id: int,
+) -> str | None:
+    """读取该动作在点击前或结果中绑定的原发送前帧引用，不取任意最新截图。"""
+
+    if type(decision_id) is not int or decision_id <= 0:
+        raise RecordError("graph_action_evidence_id_invalid")
+    row = conn.execute(
+        "SELECT decision_value FROM workflow_decisions WHERE id = ? AND decision_type = ?",
+        (decision_id, GRAPH_ACTION_DECISION),
+    ).fetchone()
+    if row is None:
+        raise RecordError("graph_action_evidence_unavailable")
+    payload = _decode_record_json(row["decision_value"])
+    for transition in reversed(payload.get("transitions") or []):
+        evidence = transition.get("evidence")
+        if isinstance(evidence, dict):
+            reference = evidence.get("frame_ref")
+            if isinstance(reference, str) and reference:
+                return reference
+    return None
 
 
 def graph_action_counts(conn: sqlite3.Connection, operation_id: str) -> dict[str, int]:
@@ -1674,6 +1705,69 @@ def record_hr_reply_result(
                  AND decision_type = 'hr_reply' AND subject_type = 'message' AND action_result = 'pending'""",
             (_record_json(payload), expected_action_taken, db_result, now, now,
              decision_id, ctx.operation_id),
+        )
+        if cursor.rowcount != 1:
+            raise RecordError("hr_reply_update_conflict")
+        return True
+
+
+def reconcile_hr_reply_unknown(
+    ctx: RunContext,
+    decision_id: int,
+    outbound_message: HRMessage,
+) -> bool:
+    """凭只读核对证据把已落库 unknown 的回复收敛为 sent，消息只入库一次。"""
+
+    if not isinstance(outbound_message, HRMessage):
+        raise RecordError("hr_reply_outbound_evidence_invalid")
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        platform = _hr_operation_platform(ctx)
+        row = ctx.connection.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND operation_id = ?
+                 AND workflow_id = ? AND decision_type = 'hr_reply'
+                 AND subject_type = 'message'""",
+            (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
+        ).fetchone()
+        if row is None:
+            raise RecordError("hr_reply_update_target_invalid")
+        evidence = _hr_evidence(ctx.connection, row["subject_key"])
+        if evidence["conversation_platform"] != platform:
+            raise RecordError("hr_evidence_platform_mismatch")
+        payload = _decode_record_json(row["decision_value"])
+        if row["action_result"] == "performed" and payload.get("state") == "sent":
+            if payload.get("outbound_message_key") != outbound_message.message_key:
+                raise RecordError("hr_reply_sent_evidence_conflict")
+            _validate_verified_outbound(outbound_message, evidence, payload["reply_text"])
+            return False
+        if row["action_result"] != "unknown" or payload.get("state") != "unknown":
+            raise RecordError("hr_reply_state_conflict")
+        _validate_verified_outbound(outbound_message, evidence, payload["reply_text"])
+        stored = ctx.connection.execute(
+            "SELECT * FROM hr_messages WHERE message_key = ?",
+            (outbound_message.message_key,),
+        ).fetchone()
+        if stored is None:
+            insert_model(ctx.connection, outbound_message)
+        elif not _same_verified_outbound(stored, outbound_message):
+            raise RecordError("hr_reply_outbound_message_key_conflict")
+        conversation = ctx.connection.execute(
+            """UPDATE hr_conversations SET last_outgoing_text = ?, last_outgoing_at = ?, updated_at = ?
+               WHERE conversation_key = ? AND platform = ?""",
+            (payload["reply_text"], outbound_message.observed_at, now,
+             evidence["conversation_key"], platform),
+        )
+        if conversation.rowcount != 1:
+            raise RecordError("hr_reply_conversation_update_failed")
+        payload["state"] = "sent"
+        payload["outbound_message_key"] = outbound_message.message_key
+        payload["reconciled_from"] = "unknown"
+        cursor = ctx.connection.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, action_taken = 1,
+                 action_result = 'performed', action_at = ?, updated_at = ?
+               WHERE id = ? AND operation_id = ? AND decision_type = 'hr_reply'
+                 AND subject_type = 'message' AND action_result = 'unknown'""",
+            (_record_json(payload), now, now, decision_id, ctx.operation_id),
         )
         if cursor.rowcount != 1:
             raise RecordError("hr_reply_update_conflict")

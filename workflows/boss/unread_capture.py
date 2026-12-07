@@ -321,8 +321,13 @@ def _collect(
     *,
     defer_completion: bool = False,
     recovery: UnreadRecovery | None = None,
+    confirm: Callable[[dict], None] | None = None,
 ) -> dict:
-    """从最新尾部向上读取到可证明起点；跨过我方出站，失败时保留已取得范围。"""
+    """从最新尾部向上读取到可证明起点；跨过我方出站，失败时保留已取得范围。
+
+    ``confirm`` 在读取完成、写业务消息和完整快照之前调用，让调用方用本次实际
+    采集的页面证据审核上下文；审核不通过时抛出异常，正式消息与完整快照都不落库。
+    """
 
     seen: set[str | None] = set()
     refs: list[str | None] = []
@@ -430,6 +435,8 @@ def _collect(
         tail=tail, history_start=history_start, missing=missing, refs=refs,
         result=result, reason=reason, segment=segment, keys=keys, complete=complete,
     )
+    if confirm is not None:
+        confirm(capture)
     records.commit_hr_capture(
         ctx, decision_id, capture, entries, finalize=not defer_completion,
     )
@@ -474,6 +481,7 @@ def capture_current_chat(
     observation_decision_id: int,
     capture_key: str,
     recovery: UnreadRecovery | None = None,
+    confirm: Callable[[dict], None] | None = None,
 ) -> dict:
     """从当前已打开的聊天再次采集一份独立快照，不重新打开会话。"""
 
@@ -489,15 +497,15 @@ def capture_current_chat(
         view,
         defer_completion=True,
         recovery=recovery,
+        confirm=confirm,
     )
 
 
-def capture_unread(
+def begin_capture_unread(
     ctx: RunContext, actions: BossActions, row: ConversationSummary, *,
-    defer_completion: bool = False,
     recovery: UnreadRecovery | None = None,
 ) -> dict:
-    """先登记本次观察，再从已确认未读 HR 行打开并保存独立完整快照。"""
+    """先登记本次观察并打开会话，返回尚未写业务消息/快照的采集上下文。"""
 
     if row.kind != ConversationKind.HR or row.unread is not True:
         raise records.RecordError("confirmed_unread_hr_required")
@@ -538,18 +546,53 @@ def capture_unread(
             stage="capture_read",
         )
     conversation_key = _register_conversation(ctx, ref)
+    return {
+        "ctx": ctx,
+        "ref": ref,
+        "view": view,
+        "conversation_key": conversation_key,
+        "observation_key": key,
+        "capture_key": capture_key,
+        "decision_id": decision_id,
+    }
+
+
+def collect_capture(
+    opened: dict, actions: BossActions, *,
+    defer_completion: bool = False,
+    recovery: UnreadRecovery | None = None,
+    confirm: Callable[[dict], None] | None = None,
+) -> dict:
+    """审核通过后才采集并提交本次业务消息证据与快照。"""
+
     return _collect(
-        ctx, actions, ref, conversation_key, key, capture_key, decision_id, view,
-        defer_completion=defer_completion, recovery=recovery,
+        opened["ctx"], actions, opened["ref"], opened["conversation_key"],
+        opened["observation_key"], opened["capture_key"], opened["decision_id"],
+        opened["view"], defer_completion=defer_completion, recovery=recovery,
+        confirm=confirm,
     )
 
 
-def resume_unread(
-    ctx: RunContext, actions: BossActions, decision_id: int, *,
+def capture_unread(
+    ctx: RunContext, actions: BossActions, row: ConversationSummary, *,
     defer_completion: bool = False,
     recovery: UnreadRecovery | None = None,
+    confirm: Callable[[dict], None] | None = None,
 ) -> dict:
-    """只恢复指定 pending：当前聊天只读核身，消息列表按原身份打开，不依赖角标。"""
+    """先登记观察并打开，再采集快照；保留旧调用方的单函数入口。"""
+
+    opened = begin_capture_unread(ctx, actions, row, recovery=recovery)
+    return collect_capture(
+        opened, actions, defer_completion=defer_completion, recovery=recovery,
+        confirm=confirm,
+    )
+
+
+def begin_resume_unread(
+    ctx: RunContext, actions: BossActions, decision_id: int, *,
+    recovery: UnreadRecovery | None = None,
+) -> dict:
+    """恢复 pending 观察并打开/读取目标聊天，返回尚未写快照的上下文。"""
 
     pending = next((row for row in records.unresolved_unread_discoveries(ctx.connection)
                     if row['decision_id'] == decision_id and row['action_result'] == 'pending'), None)
@@ -610,15 +653,36 @@ def resume_unread(
     conversation_key = records.capture_conversation_key(owner.connection, capture_key)
     if conversation_key is None:
         conversation_key = _register_conversation(owner, ref)
-    return _collect(
-        owner, actions, ref, conversation_key, observation_key, capture_key,
-        decision_id, view, defer_completion=defer_completion, recovery=recovery,
+    return {
+        "ctx": owner,
+        "ref": ref,
+        "view": view,
+        "conversation_key": conversation_key,
+        "observation_key": observation_key,
+        "capture_key": capture_key,
+        "decision_id": decision_id,
+    }
+
+
+def resume_unread(
+    ctx: RunContext, actions: BossActions, decision_id: int, *,
+    defer_completion: bool = False,
+    recovery: UnreadRecovery | None = None,
+) -> dict:
+    """恢复 pending 并采集；保留旧调用方的单函数入口。"""
+
+    opened = begin_resume_unread(ctx, actions, decision_id, recovery=recovery)
+    return collect_capture(
+        opened, actions, defer_completion=defer_completion, recovery=recovery
     )
 
 
 __all__ = [
+    "begin_capture_unread",
+    "begin_resume_unread",
     "capture_current_chat",
     "capture_unread",
+    "collect_capture",
     "message_key_for",
     "new_capture_keys",
     "resume_unread",

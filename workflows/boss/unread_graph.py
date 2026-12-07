@@ -33,11 +33,12 @@ from workflows.context import RunContext
 from .checkpoint import CheckpointStore, target_payload
 from .graph_runtime import checkpoint_path, checkpoint_session, graph_config
 from .unread_capture import (
+    begin_capture_unread,
+    begin_resume_unread,
     capture_current_chat,
-    capture_unread,
+    collect_capture,
     message_key_for,
     new_capture_keys,
-    resume_unread,
 )
 from .unread_recovery import UnreadRecovery
 from .unread_visual import VisualEvidenceStore, capture_frame, review_stage
@@ -183,6 +184,16 @@ def _pause(state: UnreadGraphState, reason: str, page: str | None = None) -> dic
         "finished": False,
         **({"page_kind": page} if page else {}),
     }
+
+
+class _CaptureReviewBlocked(Exception):
+    """采集后审核未通过：携带暂停/恢复节点结果退出，阻止正式消息与完整快照落库。"""
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        """保存要由原业务节点返回的暂停或恢复结果。"""
+
+        self.result = result
+        super().__init__(str(result.get("reason") or "capture_review_blocked"))
 
 
 def _identity_key(ref: ConversationRef | None) -> str | None:
@@ -659,14 +670,14 @@ class _UnreadGraphNodes:
         return {"stage": "list_scrolled", "seen_viewports": seen[-60:]}
 
     # ---- 打开与采集 ---------------------------------------------------
-    def _review_capture(
+    def _review_open(
         self, state: UnreadGraphState, ref: ConversationRef,
-        conversation_key: str | None, capture_result: str | None, stage: str,
+        conversation_key: str | None, stage: str,
     ) -> dict[str, Any] | None:
-        """采集后审核目标聊天与气泡方向；不通过则不进入语义判断。"""
+        """打开会话后、采集前审核目标身份；不通过不读取历史也不写业务事实。"""
 
-        if capture_result != "performed" or not conversation_key:
-            return None
+        if not conversation_key:
+            return {"stage": stage, **_pause(state, "conversation_identity_unavailable", "chat")}
         frame = self._capture(state, "chat_open", "current", "打开会话后")
         if frame is None:
             return {"stage": stage, **_pause(state, "visual_frame_unavailable", "chat")}
@@ -680,13 +691,38 @@ class _UnreadGraphNodes:
             return self._request_recovery(state, stage, "chat", "visual_blocking_dialog")
         if opened.route != "proceed":
             return {"stage": stage, **_pause(state, "chat_open_not_confirmed", "chat")}
+        return None
+
+    def _confirm_capture(
+        self, state: UnreadGraphState, ref: ConversationRef,
+        conversation_key: str | None, stage: str,
+    ) -> dict[str, Any]:
+        """采集完成后、写业务消息/完整快照前审核本次实际采集的页面上下文。"""
+
+        frame = self._capture(state, "capture", "current", "采集上下文")
+        if frame is None:
+            return {"stage": stage, **_pause(state, "visual_frame_unavailable", "chat")}
         captured = self._review(
             review_point="unread_capture", stage="capture_check", frames=[frame],
             target=ref, label=f"capture:{conversation_key}",
         )
+        if captured.status == "input_invalid":
+            return {"stage": stage, **_pause(state, "capture_visual_invalid", "chat")}
+        if captured.route == "recover":
+            return self._request_recovery(state, stage, "chat", "visual_blocking_dialog")
         if captured.route != "proceed":
             return {"stage": stage, **_pause(state, "capture_visual_not_confirmed", "chat")}
-        return None
+        return {"stage": stage}
+
+    def _confirm_capture_or_raise(
+        self, state: UnreadGraphState, ref: ConversationRef,
+        conversation_key: str | None, stage: str,
+    ) -> None:
+        """供采集回调使用：审核未通过时携带节点结果退出，阻止正式写入。"""
+
+        result = self._confirm_capture(state, ref, conversation_key, stage)
+        if result.get("reason"):
+            raise _CaptureReviewBlocked(result)
 
     def resume_pending(self, state: UnreadGraphState) -> dict[str, Any]:
         """续接旧 pending 观察：从当前聊天或按原身份打开后重新采集。"""
@@ -703,15 +739,31 @@ class _UnreadGraphNodes:
         )
         if pending is None:
             return {"stage": "resume_pending", **_pause(state, "pending_target_unavailable", "messages")}
+        pending_target = state.get("target_message_key")
+        if (
+            isinstance(pending_target, str)
+            and state.get("capture_key")
+            and state.get("conversation_key")
+        ):
+            pending_send = self._latest(REPLY_SEND_TYPE, pending_target)
+            if pending_send is not None and (
+                pending_send.inflight or pending_send.state in {"reserved", "unknown"}
+            ):
+                # 未决发送优先只读核对，不重新采集覆盖原发送前快照与帧引用。
+                return {
+                    "stage": "pending_send_reconcile",
+                    "capture_result": "reply_reconcile",
+                    "target_message_key": pending_target,
+                    "entry_mode": "fresh",
+                }
         owner = pending["operation_id"]
         pending_ref = _pending_target(pending)
         if pending_ref is not None:
             self.r.ui_recovery.begin_target(pending_ref)
         owner_ctx = replace(self.r.ctx, operation_id=owner)
         try:
-            capture = resume_unread(
-                owner_ctx, self.r.actions, decision_id,
-                defer_completion=True, recovery=self.r.ui_recovery,
+            opened = begin_resume_unread(
+                owner_ctx, self.r.actions, decision_id, recovery=self.r.ui_recovery,
             )
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
@@ -721,9 +773,30 @@ class _UnreadGraphNodes:
             return {"stage": "resume_pending", **_pause(state, error.reason, error.page.value)}
         except records.RecordError as error:
             return {"stage": "resume_pending", **_pause(state, error.reason)}
-        ref = _ref_from_state({"target": (capture.get("ref") or {})})
-        if ref is None:
-            return {"stage": "resume_pending", **_pause(state, "pending_identity_unavailable", "chat")}
+        ref = opened["ref"]
+        blocked = self._review_open(
+            state, ref, opened.get("conversation_key"), "resume_pending",
+        )
+        if blocked is not None:
+            return blocked
+        try:
+            capture = collect_capture(
+                opened, self.r.actions,
+                defer_completion=True, recovery=self.r.ui_recovery,
+                confirm=lambda item: self._confirm_capture_or_raise(
+                    state, ref, opened.get("conversation_key"), "resume_pending",
+                ),
+            )
+        except _CaptureReviewBlocked as error:
+            return error.result
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(state, "resume_pending", "chat", error.reason)
+            return {"stage": "resume_pending", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+        except _UnreadWorkflowPause as error:
+            return {"stage": "resume_pending", **_pause(state, error.reason, error.page.value)}
+        except records.RecordError as error:
+            return {"stage": "resume_pending", **_pause(state, error.reason)}
         capture_result = capture.get("result")
         target_key = state.get("target_message_key") or capture.get("target_message_key")
         if capture_result == "already_answered" and isinstance(target_key, str):
@@ -753,12 +826,6 @@ class _UnreadGraphNodes:
             "candidate": None,
             "entry_mode": "fresh",
         }
-        blocked = self._review_capture(
-            state, ref, capture.get("conversation_key"),
-            capture.get("result"), "resume_pending",
-        )
-        if blocked is not None:
-            return blocked
         self._update_checkpoint(
             "resume_captured",
             target=target_payload(ref),
@@ -783,9 +850,8 @@ class _UnreadGraphNodes:
             return {"stage": "open_capture", **_pause(state, error.reason, "messages")}
         self.r.ui_recovery.begin_target(row.ref)
         try:
-            capture = capture_unread(
-                self.r.ctx, self.r.actions, row,
-                defer_completion=True, recovery=self.r.ui_recovery,
+            opened = begin_capture_unread(
+                self.r.ctx, self.r.actions, row, recovery=self.r.ui_recovery,
             )
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
@@ -796,6 +862,29 @@ class _UnreadGraphNodes:
         except records.RecordError as error:
             return {"stage": "open_capture", **_pause(state, error.reason)}
         ref = row.ref
+        blocked = self._review_open(
+            state, ref, opened.get("conversation_key"), "open_capture",
+        )
+        if blocked is not None:
+            return blocked
+        try:
+            capture = collect_capture(
+                opened, self.r.actions,
+                defer_completion=True, recovery=self.r.ui_recovery,
+                confirm=lambda item: self._confirm_capture_or_raise(
+                    state, ref, opened.get("conversation_key"), "open_capture",
+                ),
+            )
+        except _CaptureReviewBlocked as error:
+            return error.result
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(state, "open_capture", "chat", error.reason)
+            return {"stage": "open_capture", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+        except _UnreadWorkflowPause as error:
+            return {"stage": "open_capture", **_pause(state, error.reason, error.page.value)}
+        except records.RecordError as error:
+            return {"stage": "open_capture", **_pause(state, error.reason)}
         self.r.counts["discovered"] += 1
         self.r.counts["opened"] += 1
         self.r.counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
@@ -819,12 +908,6 @@ class _UnreadGraphNodes:
             "phone_state": None,
             "reply_state": None,
         }
-        blocked = self._review_capture(
-            state, ref, capture.get("conversation_key"),
-            capture.get("result"), "open_capture",
-        )
-        if blocked is not None:
-            return blocked
         self._update_checkpoint(
             "target_captured",
             target=target_payload(ref),
@@ -1557,11 +1640,26 @@ class _UnreadGraphNodes:
         if not visible:
             return {"stage": "reply", **_pause(state, "reply_context_unavailable", "chat")}
         early_send = self._latest(REPLY_SEND_TYPE, target_key)
-        if early_send is not None and (early_send.state == "unknown" or early_send.inflight):
+        needs_reconcile = False
+        if early_send is not None and early_send.state == "performed":
+            recorded_reply = records.latest_hr_reply(owner.connection, target_key)
+            needs_reconcile = (
+                recorded_reply is not None
+                and recorded_reply["operation_id"] == owner.operation_id
+                and recorded_reply["action_result"] == "unknown"
+            )
+        if early_send is not None and (
+            early_send.state == "unknown" or early_send.inflight or needs_reconcile
+        ):
             latest_reply = records.latest_hr_reply(owner.connection, target_key)
             if latest_reply is None or latest_reply["operation_id"] != owner.operation_id:
                 return {"stage": "reply", **_pause(state, "reply_already_reserved", "chat")}
-            if latest_reply["action_result"] in {"unknown", "performed"}:
+            if latest_reply["action_result"] == "performed":
+                return {
+                    "stage": "reply", "reply_state": "sent",
+                    "pending_finish_result": "performed",
+                }
+            if latest_reply["action_result"] not in {"pending", "unknown"}:
                 return {"stage": "reply", **_pause(state, "reply_already_reserved", "chat")}
             prior_decision = records.previous_hr_decision(owner.connection, target_key)
             prior_payload = (prior_decision or {}).get("payload") or {}
@@ -1585,7 +1683,10 @@ class _UnreadGraphNodes:
         if latest_key is None:
             return {"stage": "reply", **_pause(state, "reply_target_identity_unproven", "chat")}
         if latest_key != target_key:
-            # 新入站先保存新快照；不做固定轮次上限，由 max_seconds 预算约束。
+            # 新入站先审核当前页面，再用新快照保存并重新判断。
+            blocked = self._review_open(state, ref, conversation_key, "reply_recapture")
+            if blocked is not None:
+                return blocked
             observation_key, capture_key = new_capture_keys()
             observation_decision = state.get("pending_decision_id")
             if not isinstance(observation_decision, int):
@@ -1597,7 +1698,12 @@ class _UnreadGraphNodes:
                     observation_decision_id=observation_decision,
                     capture_key=capture_key,
                     recovery=self.r.ui_recovery,
+                    confirm=lambda item: self._confirm_capture_or_raise(
+                        state, ref, conversation_key, "reply_recapture",
+                    ),
                 )
+            except _CaptureReviewBlocked as error:
+                return {"stage": "reply", **error.result}
             except (BossActionError, records.RecordError) as error:
                 reason = getattr(error, "reason", "reply_capture_unavailable")
                 return {"stage": "reply", **_pause(state, reason, "chat")}
@@ -1795,6 +1901,10 @@ class _UnreadGraphNodes:
                     self.r.ctx, send_lease.decision_id,
                     workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
                     subject_key=target_key, stage="reply_send",
+                    evidence={
+                        "action": "reply", "step": "send",
+                        "frame_ref": frame.reference,
+                    },
                 )
             except records.RecordError:
                 self._set_pause("graph_action_record_failed")
@@ -1849,17 +1959,21 @@ class _UnreadGraphNodes:
             )
             if review.route != "proceed":
                 if send_lease is not None:
+                    evidence = {"action": "reply", "step": "send",
+                                "route": review.route or review.status}
+                    if hook.get("before") is not None:
+                        evidence["frame_ref"] = hook["before"].reference
                     self._record_graph(
-                        send_lease, "unknown", target_key,
-                        {"action": "reply", "step": "send",
-                         "route": review.route or review.status},
-                        observed=False,
+                        send_lease, "unknown", target_key, evidence, observed=False,
                     )
                 records.record_hr_reply_result(owner, reply_decision_id, "unknown")
                 return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_send_unknown", "chat")}
             return self._record_reply_sent(
                 state, owner, target_key, conversation_key, reply_text, mode,
                 reply_decision_id, send_lease,
+                frame_ref=(
+                    hook["before"].reference if hook.get("before") is not None else None
+                ),
             )
 
         if send_result.status in {"not_performed", "failed"}:
@@ -1898,10 +2012,11 @@ class _UnreadGraphNodes:
             }
 
         if send_lease is not None:
+            evidence = {"action": "reply", "step": "send", "reason": send_result.reason}
+            if hook.get("before") is not None:
+                evidence["frame_ref"] = hook["before"].reference
             self._record_graph(
-                send_lease, "unknown", target_key,
-                {"action": "reply", "step": "send", "reason": send_result.reason},
-                observed=False,
+                send_lease, "unknown", target_key, evidence, observed=False,
             )
         records.record_hr_reply_result(owner, reply_decision_id, "unknown")
         self.r.counts["input_method_restored"] += int(send_result.input_method_restore == "restored")
@@ -1918,20 +2033,28 @@ class _UnreadGraphNodes:
         self, state: UnreadGraphState, owner: RunContext, target_key: str,
         conversation_key: str, reply_text: str, mode: str | None,
         reply_decision_id: int, send_lease: records.GraphActionLease | None,
+        *, frame_ref: str | None = None,
     ) -> dict[str, Any]:
         """发送已核验：记录发送终态并写入唯一新增出站消息。"""
 
-        if send_lease is not None and send_lease.state == "reserved":
+        if send_lease is not None and send_lease.state != "performed":
+            evidence = {"action": "reply", "step": "send"}
+            if isinstance(frame_ref, str) and frame_ref:
+                evidence["frame_ref"] = frame_ref
             if not self._record_graph(
-                send_lease, "performed", target_key,
-                {"action": "reply", "step": "send"}, observed=False,
+                send_lease, "performed", target_key, evidence,
+                observed=send_lease.state == "unknown" or send_lease.inflight,
             ):
                 return {"stage": "reply", **_pause(state, "graph_action_record_failed", "chat")}
         outbound = _outbound_record(owner, conversation_key, target_key, reply_text)
         try:
-            records.record_hr_reply_result(
-                owner, reply_decision_id, "sent", outbound_message=outbound
-            )
+            latest = records.latest_hr_reply(owner.connection, target_key)
+            if latest is not None and int(latest["id"]) == reply_decision_id and latest["action_result"] == "unknown":
+                records.reconcile_hr_reply_unknown(owner, reply_decision_id, outbound)
+            else:
+                records.record_hr_reply_result(
+                    owner, reply_decision_id, "sent", outbound_message=outbound
+                )
         except records.RecordError as error:
             return {"stage": "reply", **_pause(state, error.reason, "chat")}
         self.r.counts["replies_sent"] += 1
@@ -1955,21 +2078,61 @@ class _UnreadGraphNodes:
             )
         except BossActionError:
             return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+        if fresh.ref is None or fresh.ref.identity_ambiguous:
+            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+        for expected, actual in (
+            (ref.stable_id, fresh.ref.stable_id),
+            (ref.contact, fresh.ref.contact),
+            (ref.company, fresh.ref.company),
+            (ref.job, fresh.ref.job),
+        ):
+            if expected is not None and expected != actual:
+                return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
         visible = [m for m in fresh.messages if m.direction.value != "system"]
         if not visible or visible[-1].direction.value != "outbound":
             return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
         if (visible[-1].content or "").strip() != reply_text.strip():
             return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
-        before_ref = self.r.visual.latest_reference("reply_current")
+        # 目标入站必须仍在本次可见上下文中，且不能把旧同文出站当作新增证据。
+        visible_keys = {
+            key for key in (
+                message_key_for(ref, conversation_key, message) for message in visible
+            ) if key
+        }
+        if target_key not in visible_keys:
+            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+        capture = records.load_hr_capture(owner.connection, state.get("capture_key") or "")
+        if capture is None:
+            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+        captured_same_text = sum(
+            1 for row in capture.get("messages") or []
+            if isinstance(row, dict)
+            and row.get("direction") == "outbound"
+            and isinstance(row.get("content"), str)
+            and row["content"].strip() == reply_text.strip()
+        )
+        current_same_text = sum(
+            1 for message in visible
+            if message.direction.value == "outbound"
+            and (message.content or "").strip() == reply_text.strip()
+        )
+        if current_same_text != captured_same_text + 1:
+            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+        try:
+            before_ref = records.graph_action_frame_reference(
+                owner.connection, send_lease.decision_id
+            )
+        except records.RecordError:
+            before_ref = None
         after = self._capture(state, "reply", "after", "回复发送结果核对")
-        if before_ref is None or after is None:
+        if not isinstance(before_ref, str) or after is None:
             return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
         try:
             before = self.r.visual.load_frame(
                 before_ref, role="before", caption="回复输入后",
                 expected_package=self.r.actions.boss_package,
             )
-        except OSError:
+        except (OSError, records.RecordError):
             return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
         review = self._review(
             review_point="unread_reply", stage="send_check",
@@ -1980,7 +2143,7 @@ class _UnreadGraphNodes:
         self.r.counts["reply_send_reconciled"] += 1
         return self._record_reply_sent(
             state, owner, target_key, conversation_key, reply_text, mode,
-            reply_decision_id, send_lease,
+            reply_decision_id, send_lease, frame_ref=before_ref,
         )
 
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
