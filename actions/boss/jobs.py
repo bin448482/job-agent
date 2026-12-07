@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from device.interface import DeviceError
+from actions.device.interface import DeviceError
 
 from . import navigation
 from .types import BossActionError, JobsSource, ListPage, PageKind, PageState

@@ -14,8 +14,8 @@ from actions.boss import BossActions
 from actions.boss.types import BossActionError, JobsSource, PageKind, PageState
 from cli.commands.new_jobs import new_jobs_command
 from config.settings import Settings
-from device.interface import DeviceState, ForegroundApp, ScreenSize
-from device.trace import TraceContext
+from actions.device.interface import DeviceState, ForegroundApp, ScreenSize
+from actions.device.trace import TraceContext
 
 
 _PACKAGE = "com.hpbr.bosszhipin"

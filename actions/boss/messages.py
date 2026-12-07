@@ -12,7 +12,7 @@ from enum import Enum
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Callable
 
-from device.interface import DeviceError
+from actions.device.interface import DeviceError
 
 from . import navigation
 from .types import BossActionError, ListPage, PageKind, PageState

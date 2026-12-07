@@ -8,8 +8,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
 
-from device.android_adb import AndroidAdbDevice
-from device.interface import DeviceError
+from actions.device.android_adb import AndroidAdbDevice
+from actions.device.interface import DeviceError
 
 from . import jobs, messages, navigation, recovery, shortcuts
 from .jobs import JobDetail, JobRef, JobSummary

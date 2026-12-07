@@ -12,7 +12,7 @@ import hashlib
 import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING
 
-from device.interface import DeviceError
+from actions.device.interface import DeviceError
 
 from . import messages, navigation, recovery
 from .types import BossActionError, ChatShortcutResult, PageKind, PageState, RecoveryEvidence

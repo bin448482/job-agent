@@ -11,7 +11,7 @@ import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-from device import AdbConfig, AndroidAdbDevice, DeviceOperationError, TraceContext
+from actions.device import AdbConfig, AndroidAdbDevice, DeviceOperationError, TraceContext
 
 
 def completed_text(stdout: str = "", stderr: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
@@ -96,7 +96,7 @@ class DeviceReadTests(unittest.TestCase):
             "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
             "mResumedActivity: ActivityRecord{aa12 u0 com.example.app/.MainActivity t42}\n"
         )
-        with patch("device.android_adb.subprocess.run", return_value=completed_text(output)) as run:
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed_text(output)) as run:
             result = self.device.get_foreground_app(timeout_s=2.5, parent_operation_id="boss-op-7")
 
         self.assertEqual((result.package, result.activity), ("com.example.app", ".MainActivity"))
@@ -128,7 +128,7 @@ class DeviceReadTests(unittest.TestCase):
             "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n",
         ):
             with self.subTest(output=output), patch(
-                "device.android_adb.subprocess.run", return_value=completed_text(output)
+                "actions.device.android_adb.subprocess.run", return_value=completed_text(output)
             ):
                 result = self.device.get_foreground_app()
                 self.assertIsNone(result.package)
@@ -142,7 +142,7 @@ class DeviceReadTests(unittest.TestCase):
             "topResumedActivity=ActivityRecord{u0 com.second/.Two}",
         ):
             with self.subTest(output=output), patch(
-                "device.android_adb.subprocess.run", return_value=completed_text(output)
+                "actions.device.android_adb.subprocess.run", return_value=completed_text(output)
             ):
                 with self.assertRaises(DeviceOperationError) as raised:
                     self.device.get_foreground_app()
@@ -160,7 +160,7 @@ class DeviceReadTests(unittest.TestCase):
             ),
         ]
         with (
-            patch("device.android_adb.subprocess.run", side_effect=responses) as run,
+            patch("actions.device.android_adb.subprocess.run", side_effect=responses) as run,
             patch.object(self.device, "_run_device_command", wraps=self.device._run_device_command) as command,
         ):
             size = self.device.get_screen_size(timeout_s=3.0)
@@ -187,7 +187,7 @@ class DeviceReadTests(unittest.TestCase):
             completed_text("Physical size: 1080x2400\n"),
             completed_text(rotation_output),
         ]
-        with patch("device.android_adb.subprocess.run", side_effect=responses):
+        with patch("actions.device.android_adb.subprocess.run", side_effect=responses):
             size = self.device.get_screen_size()
 
         self.assertEqual((size.width, size.height), (1080, 2400))
@@ -207,7 +207,7 @@ class DeviceReadTests(unittest.TestCase):
         for size_output, rotation_output in scenarios:
             with self.subTest(size_output=size_output, rotation_output=rotation_output):
                 with patch(
-                    "device.android_adb.subprocess.run",
+                    "actions.device.android_adb.subprocess.run",
                     side_effect=[completed_text(size_output)]
                     if rotation_output is None
                     else [completed_text(size_output), completed_text(rotation_output)],
@@ -228,7 +228,7 @@ class DeviceReadTests(unittest.TestCase):
             completed_text(),
         ]
         with (
-            patch("device.android_adb.subprocess.run", side_effect=responses) as run,
+            patch("actions.device.android_adb.subprocess.run", side_effect=responses) as run,
             patch.object(self.device, "_run_device_command", wraps=self.device._run_device_command) as command,
         ):
             result = self.device.dump_ui(timeout_s=4.0)
@@ -259,7 +259,7 @@ class DeviceReadTests(unittest.TestCase):
             completed_text('<hierarchy><node text="private page text">'),
             completed_text(stderr="cleanup failure", returncode=1),
         ]
-        with patch("device.android_adb.subprocess.run", side_effect=responses):
+        with patch("actions.device.android_adb.subprocess.run", side_effect=responses):
             with self.assertRaises(DeviceOperationError) as raised:
                 self.device.dump_ui()
 
@@ -279,7 +279,7 @@ class DeviceReadTests(unittest.TestCase):
             completed_text("<hierarchy />"),
             completed_text(stderr="cleanup failure", returncode=1),
         ]
-        with patch("device.android_adb.subprocess.run", side_effect=responses):
+        with patch("actions.device.android_adb.subprocess.run", side_effect=responses):
             with self.assertRaises(DeviceOperationError) as raised:
                 self.device.dump_ui()
 
@@ -291,7 +291,7 @@ class DeviceReadTests(unittest.TestCase):
 
         image = valid_png()
         completed = subprocess.CompletedProcess(["adb"], 0, image, b"")
-        with patch("device.android_adb.subprocess.run", return_value=completed) as run:
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed) as run:
             result = self.device.screenshot()
 
         self.assertEqual(result, image)
@@ -308,7 +308,7 @@ class DeviceReadTests(unittest.TestCase):
         for image in (b"not a png", valid_png(b"corrupt"), valid_png(zlib.compress(b"\x00"))):
             with self.subTest(image=image[:16]):
                 completed = subprocess.CompletedProcess(["adb"], 0, image, b"")
-                with patch("device.android_adb.subprocess.run", return_value=completed):
+                with patch("actions.device.android_adb.subprocess.run", return_value=completed):
                     with self.assertRaises(DeviceOperationError) as raised:
                         self.device.screenshot()
                 self.assertEqual(raised.exception.reason, "invalid_output")
@@ -319,7 +319,7 @@ class DeviceReadTests(unittest.TestCase):
 
         image = valid_png(interlace=1)
         completed = subprocess.CompletedProcess(["adb"], 0, image, b"")
-        with patch("device.android_adb.subprocess.run", return_value=completed):
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed):
             self.assertEqual(self.device.screenshot(), image)
 
 

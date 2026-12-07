@@ -11,7 +11,7 @@ from typing import Any
 from actions.boss import BossActions
 from config.settings import Settings
 from database.queries import open_db
-from device import AndroidAdbDevice, TraceContext
+from actions.device import AndroidAdbDevice, TraceContext
 from workflows.context import RunContext
 
 from .._output import emit_json as _emit

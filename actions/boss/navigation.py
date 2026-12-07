@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from device.interface import DeviceError, DeviceKey
+from actions.device.interface import DeviceError, DeviceKey
 
 from .types import BossActionError, JobsSource, NavigationTarget, PageKind, PageState
 

@@ -9,7 +9,7 @@ from typing import Any
 
 from actions.boss import BossActions
 from config.settings import Settings
-from device import AndroidAdbDevice, TraceContext
+from actions.device import AndroidAdbDevice, TraceContext
 from workflows.boss.chat_shortcut import run_chat_shortcut
 
 _SUPPORTED_ACTIONS = frozenset({"resume", "wechat", "phone", "cancel"})
