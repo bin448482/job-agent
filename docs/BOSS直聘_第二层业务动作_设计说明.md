@@ -418,3 +418,48 @@ class DialogAcknowledgmentResult:
 ```
 
 错误原因至少包括：`unsupported_page`（当前无法作为 BOSS 证据采集）、`not_dialog_page`、`candidate_stale`、`candidate_ambiguous`、`candidate_unsupported`，以及点击后读取失败时设备层原因加可能副作用；不符合 `UiCandidateId` 的候选 ID 在 facade 写 trace 前直接抛 `ValueError`。以上均为离线合同，不构成本轮手机执行授权。
+
+## B2/B3 聊天顶部动作（发简历、换微信、换电话）
+
+**目标**：在已核验的 HR 聊天页按精确标签进入一个顶部业务入口，并在真实确认框中按唯一确定语义确认一次；供未读正式工作流在非拒绝会话中执行一次性动作。
+
+**功能**：
+
+- `tap_chat_shortcut(action, *, timeout_s)`：`action` 取 `resume`/`wechat`/`phone`，只在 `ChatRoomActivity` 顶部按 `mTextView` 精确标签 `发简历/换微信/换电话` 找同边界可点击祖先并点击一次。
+- `confirm_chat_shortcut(action, *, timeout_s)`：只在 `PageKind.DIALOG` 且最外层真实弹窗内存在唯一 `确定/确认/确认交换` 候选时点击一次。
+- `cancel_chat_shortcut(*, timeout_s, expected_conversation=None)`：只按 `取消/关闭/暂不/以后再说/不了` 取消预览。
+
+**允许**：精确可见标签、同边界 clickable 祖先；真实弹窗内唯一确定语义。**禁止**：坐标猜测、包含/模糊匹配、点击消息流内嵌卡片里的同名按钮、把内嵌卡当弹窗、把“确定/发送/提交”等未绑定语义用于弹窗恢复级关闭。
+
+**已知限制**：确认按钮文案因版本可能不同；只绑定上述确定语义，找不到时零点并保留 `confirm_unavailable`。入口点击后无弹窗、预览或页面未变化时只记录 `click_unconfirmed`/`preview_opened`，不重放。真实聊天顶部资源 ID、确认框文案与时钟/对勾像素尚未实机校准；本轮为离线合成验证。
+
+**验证方式**：
+
+- 合成单元测试：内嵌卡保持 CHAT、卡片按钮非弹窗候选、真实外层弹窗仍 DIALOG、顶部标签定位与歧义拒绝（`tests/test_boss_navigation.py`）。
+- 未读图合成端到端（工作树外）：`tap → confirm` 各一次、已有对勾/请求中零点、未知不重放。
+- 实机：未执行；由协调端后续通过正式 CLI 在真实会话中验收。
+
+**facade 签名**：
+
+```python
+def tap_chat_shortcut(self, action: str, *, timeout_s: float) -> ChatShortcutResult
+def confirm_chat_shortcut(self, action: str, *, timeout_s: float) -> ChatShortcutResult
+def cancel_chat_shortcut(self, *, timeout_s: float, expected_conversation: str | None = None) -> ChatShortcutResult
+```
+
+**数据返回结构**：
+
+```python
+@dataclass(frozen=True)
+class ChatShortcutResult:
+    action: str
+    status: str
+    reason: str | None
+    clicks: int
+    page_before: PageState
+    page_after: PageState | None
+    before: RecoveryEvidence | None
+    after: RecoveryEvidence | None
+    conversation_key: str | None = None
+    identity: str | None = None
+```

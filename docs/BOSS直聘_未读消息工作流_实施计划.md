@@ -765,3 +765,33 @@ python D:\Temp\job-agent-recovery-check\test_unread_recovery_e2e.py -v
 ```
 
 该脚本覆盖 19 个场景：已知弹窗关闭后用新证据续接、首次关闭未生效后预算内重试、预算耗尽并跨重启只查看新页、模型返回不存在候选被拒绝、模型 stop/异常类型与意图不匹配时零点击、模型执行程序绑定的关闭候选、删除弹窗与通用“确定”在模型返回 dismiss 时零点击、多个确认候选暂停、恢复后身份无法证明、发送 unknown 后第二次进程不重放、人工关闭弹窗后从当前聊天页续接并保留原筛选、已提交决定在闭环中断后不重复、恢复动作 unknown 后不重放、checkpoint 收尾写失败不报告完成，以及真实 `BossActions` + 合成底层设备 XML 的 `open_messages` DIALOG 入口恢复、删除/通用确认零点击、模型合法关闭、选定后同 ID/bounds 语义变更零点击和弹窗内外同名控件隔离。断言包含实际点击次数、点击前后不同证据、证据采集次数、决定/发送计数、pending 去重、恢复预算与 inflight 跨进程状态、原筛选/当前筛选、checkpoint 恢复来源与开放状态，以及 CLI 摘要不含聊天正文、控件标签、XML 或证据绝对路径。本次 `python -m unittest discover -s tests -v` 为 219 项通过，临时脚本 19 项通过；尚未连接真实手机、正式业务库或真实模型，P2 实机验收仍未完成。
+
+## 二十二、阶段 3：未读 HR 正式迁移到 LangGraph（2026-12-07）
+
+### 接管边界
+
+`python -m cli workflow unread-messages` 现在只做参数校验、共享预检、既有业务库校验、设备/`BossActions` 装配、单行 JSON/退出码和资源释放；装配后直接进入 `workflows/boss/unread_graph.run_unread_graph`。旧 `run_unread_message_batch` 控制循环已删除，入口改为薄包装。图的 `thread_id` 使用业务库中未结的根 operation（`workflow_id=unread_hr`），检查点按业务库派生独立文件；暂停保留根 operation 供重启复用，completed/partial/failed 才收尾。
+
+### 图节点与顺序
+
+`admission → read_foreground → (switch_app → read_foreground) → identify_page → open_messages/resume_pending → apply_filter → 循环(scan_list/scroll_list) → open_capture → decide → resume_action → wechat_action → phone_action → reply → finish_conversation → return_list/restore_filter → finalize`。异常弹窗可经 `recover` 节点单步处理并回到请求恢复的原业务节点；恢复预算和 inflight 沿用 `unread_recovery`。
+
+- 双方上下文先以独立 `hr_capture` 落九表，再由图节点从快照重建 `ConversationView` 调用语义模型；决定与待办先写库，再执行授权副作用。
+- 明确 `rejected` 跳过三个顶部动作，直接进入回复/收尾；非拒绝按发简历→换微信→换电话执行一次。最后重读会话尾部：若出现新 HR 入站，先用新 capture 键保存并回到 `decide` 重新判断；已完成的顶部动作按 `graph_action` 去重。
+- 顶部动作按 `(conversation_key, action_type)` 在通用 `graph_action` 记录中原子预留；文本回复继续用 `hr_reply` 按入站 `message_key` 去重。执行前写 `inflight`，重启读到 inflight/unknown 只做只读视觉核对，不重放点击。
+- 简历勾、微信时钟、电话时钟分别由 `llm/visual_review.py` 审核；入口、确认框、返回后状态是独立阶段。真实确认框只有 `PageKind.DIALOG` 且弹窗内唯一确定语义可确认；聊天消息流内嵌卡片子树在 `navigation.dialog_roots` 中排除，不再把卡片按钮当弹窗。
+- CLI 新增 `--authorize-resume/--authorize-wechat/--authorize-phone`，与 `--authorize-replies` 独立。省略时对应动作零执行；只读扫描、决策、待办和既有仅文本行为保留。
+
+### 合成验收（工作树外）
+
+脚本 `D:\Temp\opencode\unread-graph-check\verify.py` 使用正式 `cli.main` 入口、假设备 facade、假视觉/决策 transport、临时 SQLite 和合成 device-state 文件，运行 `python verify.py`，64 个检查通过，覆盖：
+- BOSS 直接开始零切换、其他应用切换成功后继续、切换失败业务点击 0、退出码 1；
+- 拒绝分支零顶部动作/零回复；已有简历对勾与两项“请求中”零点并记录已完成；
+- 无授权不发送且保留 pending、后续授权运行恢复 pending 并完成三项各一次与回复一次；仅文本授权不执行顶部动作；
+- 原筛选应用与恢复、单会话上限、九表快照/决定/graph_action/hr_reply 记录；
+- 同会话三项动作各一次、微信/电话确认各一次、回复一次；
+- 错误身份在顶部入口前暂停零点击；确认后画面无法判读时记录 unknown 并暂停、零重放；三个顶部动作完成后出现新 HR 入站时先用新快照保存再重新判断、动作不重复；
+- 三个进程真实中断点：动作预留已写未点、确认已点未记结果、结果已记但检查点未推进；恢复从入口先读前台，再按 pending/未决动作续接，断言无重复确认/点击；
+- 内嵌卡与真实弹窗区分由仓库动作单测覆盖（内嵌卡保持 CHAT、卡片按钮非候选、真实外层弹窗仍 DIALOG、顶部精确标签/歧义拒绝）。
+
+`python -m unittest discover -s tests -v`：270 项通过（新增 4 个内嵌卡/弹窗场景方法和 2 个顶部标签定位方法）。本次未连接真实手机、真实模型、正式业务库、画像或 `.env`，未发送真实消息；真实单会话验收、真实确认框标签与三动作实机状态仍待协调端通过正式 CLI 执行，不宣称实机通过。

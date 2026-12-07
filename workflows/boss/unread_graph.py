@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -268,9 +267,13 @@ class _UnreadGraphNodes:
 
     # ---- 共享 helper -------------------------------------------------
     def _counts(self) -> dict[str, int]:
+        """返回当前运行计数的快照，避免图状态直接引用可变字典。"""
+
         return dict(self.r.counts)
 
     def _update_checkpoint(self, stage: str, **fields: Any) -> None:
+        """在阶段变化后写入脱敏断点，不复制聊天正文或证据内容。"""
+
         self.r.checkpoint.update(stage, **fields)
 
     def _mark_partial(self, reason: str) -> None:
@@ -281,6 +284,8 @@ class _UnreadGraphNodes:
             self.r.counts["_reason_text"] = reason
 
     def _set_pause(self, reason: str, page: str | None = None) -> None:
+        """记录暂停终态原因；后续收尾保留根 operation 供重启复用。"""
+
         self.r.counts["_status"] = "paused"
         self.r.counts["_reason_text"] = reason
         if page:
@@ -921,6 +926,8 @@ class _UnreadGraphNodes:
             return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
         if existing is not None and existing.state in {"performed", "not_performed"}:
             self.r.counts[f"{kind}_{existing.state}"] += 1
+            if existing.state == "not_performed":
+                self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", key: existing.state}
         if existing is not None and (existing.state == "unknown" or existing.inflight):
             return self._observe_existing(state, kind, existing)
@@ -1049,17 +1056,17 @@ class _UnreadGraphNodes:
             result = "performed"
         elif review.status == "skip":
             result = "performed"
-        elif review.reason == "visual_route_pause" and after.page.kind == PageKind.CHAT:
-            result = "not_performed"
         else:
-            result = "not_performed"
+            # 点击已发生但画面不能证实对勾或仅预览：保留 unknown，不推断已处理。
+            result = "unknown"
         self._record_top_result(
             lease.decision_id, result, conversation_key,
             {"action": "resume", "stage": "after", "route": review.route or review.status},
         )
         self.r.counts[f"resume_{result}"] += 1
         if result != "performed":
-            self._mark_partial("resume_not_performed")
+            self._set_pause("resume_unknown")
+            return {"stage": "resume_action", "resume_state": result, **_pause(state, "resume_unknown", "chat")}
         return {"stage": "resume_action", "resume_state": result}
 
     def _finish_exchange(
@@ -1130,14 +1137,18 @@ class _UnreadGraphNodes:
             transport=self.r.transport,
             prompt_dir=self.r.prompt_dir,
         )
-        result = "performed" if review.action == "skip" or review.route == "proceed" else "not_performed"
+        result = "performed" if review.action == "skip" or review.route == "proceed" else "unknown"
         self._record_top_result(
             lease.decision_id, result, conversation_key,
             {"action": kind, "stage": "after_return", "route": review.route or review.status},
         )
         self.r.counts[f"{kind}_{result}"] += 1
         if result != "performed":
-            self._mark_partial(f"{kind}_not_performed")
+            self._set_pause(f"{kind}_unknown")
+            return {
+                "stage": f"{kind}_action", f"{kind}_state": "unknown",
+                **_pause(state, f"{kind}_unknown", "chat"),
+            }
         return {"stage": f"{kind}_action", f"{kind}_state": result}
 
     def _observe_existing(
@@ -1669,10 +1680,12 @@ class _UnreadGraphNodes:
 
 
 def _route_after_admission(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     return "finalize" if state.get("terminal") else "read_foreground"
 
 
 def _route_after_foreground(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     return {"boss": "identify_page", "other": "switch_app"}.get(
@@ -1681,12 +1694,14 @@ def _route_after_foreground(state: UnreadGraphState) -> str:
 
 
 def _route_after_switch(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     return "identify_page" if state.get("foreground") == "boss" else "finalize"
 
 
 def _route_after_identify(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     if (
@@ -1698,10 +1713,12 @@ def _route_after_identify(state: UnreadGraphState) -> str:
 
 
 def _route_after_messages(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     return "finalize" if state.get("terminal") else "apply_filter"
 
 
 def _route_after_filter(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     if state.get("entry_mode") == "resume" and isinstance(
@@ -1712,6 +1729,7 @@ def _route_after_filter(state: UnreadGraphState) -> str:
 
 
 def _route_after_scan(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     if isinstance(state.get("candidate"), dict):
@@ -1726,6 +1744,7 @@ def _route_after_scan(state: UnreadGraphState) -> str:
 
 
 def _route_after_scroll(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     if state.get("coverage_unproven"):
@@ -1734,6 +1753,7 @@ def _route_after_scroll(state: UnreadGraphState) -> str:
 
 
 def _route_after_capture(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
@@ -1747,6 +1767,7 @@ def _route_after_capture(state: UnreadGraphState) -> str:
 
 
 def _route_after_decide(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
@@ -1759,6 +1780,7 @@ def _route_after_decide(state: UnreadGraphState) -> str:
 
 
 def _route_after_action(state: UnreadGraphState, kind: str) -> str:
+    """条件边路由：顶部动作后按顺序进入下一动作或回复。"""
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
@@ -1771,6 +1793,7 @@ def _route_after_action(state: UnreadGraphState, kind: str) -> str:
 
 
 def _route_after_reply(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
@@ -1781,10 +1804,12 @@ def _route_after_reply(state: UnreadGraphState) -> str:
 
 
 def _route_after_finish(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     return "finalize" if state.get("terminal") else "return_list"
 
 
 def _route_after_return(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     if state.get("stage") == "conversation_limit":
@@ -1793,10 +1818,12 @@ def _route_after_return(state: UnreadGraphState) -> str:
 
 
 def _route_after_restore(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     return "finalize"
 
 
 def _route_after_recover(state: UnreadGraphState) -> str:
+    """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
     return state.get("recover_target_stage") or "scan_list"
@@ -2140,10 +2167,6 @@ def run_unread_graph(
                 }
                 final_state = dict(graph.invoke(initial, config))
     except Exception:
-        if os.environ.get("JOB_AGENT_GRAPH_DEBUG"):
-            import traceback
-
-            traceback.print_exc()
         return _result_payload(
             runtime,
             {"status": "paused", "reason": "graph_execution_failed", "stage": "graph_execution"},

@@ -7,11 +7,12 @@
 ## 文件索引
 
 - `unread_capture.py` 提供 `capture_unread(ctx, actions, row)` 与 `resume_unread(ctx, actions, decision_id)`。调用前创建 HR operation；打开前先保存不要求跨次会话身份的 observation，打开并核验聊天后从最新尾部向上读取到可证明历史起点，跨过我方出站，把按时间排序的全部可见双方消息、读取边界、缺失原因和可证明消息键独立保存为 `hr_capture`。设备失败或预算耗尽时保留已取得范围；同一 observation 的恢复只更新同一快照。没有稳定消息身份或快照不完整时返回 `needs_review`，不产生发送资格。
-- `unread_messages.py` 提供 `run_unread_message_batch(...)`，负责记录并应用/恢复未读筛选、配对列表视口扫描、pending 发现恢复、完整采集持久化、HR 决策及待办持久化、发送前新鲜度核验、B2 发送与九表结果核记；支持正整数 `max_conversations` 单次上限，所有路径都要求 Profile 与语义适配器，不设跳过模型判断的仅采集分支。仅已知、无副作用的消息列表读取 `timeout`/`invalid_page` 可调用 `doctor.runtime.diagnose_runtime_fault()` 分类，并最多只重采一次前台与列表状态；未证明消息页、恢复再次失败、任何副作用不确定或其他错误均保持暂停/现有结果。每次运行的原因、次数、重检页型及原筛选恢复状态写入脱敏 `runtime_recovery`。异常弹窗由 `unread_recovery` 处理；每个阶段和模型/预留/发送边界写入 checkpoint，运行结束时返回脱敏 checkpoint 摘要。
+- `unread_messages.py` 是未读正式入口的薄包装：`run_unread_message_batch(...)` 只做参数校验后进入 `unread_graph.run_unread_graph(...)`，旧业务循环已删除；仍导出列表读取、决策视图、发送预留等可复用 helper 供图节点使用。支持正整数 `max_conversations` 单次上限；所有路径都要求 Profile 与语义适配器，不设跳过模型判断的仅采集分支。
 - `unread_recovery.py`：编排恢复取证、确定性弹窗确认、受限 `ui_recovery` 模型计划、程序候选/意图/页面/语义绑定和单步执行。模型只接收弹窗内有界候选和截图，只能选择程序绑定为关闭/知悉语义的候选或 stop；删除、提交、通用“确定”等未绑定语义零点击暂停。原始 XML/截图/前台/候选写入忽略目录，摘要不含标签或正文。
 - `checkpoint.py`：把未读阶段、目标、observation/capture/pending 键、恢复尝试/已执行动作/inflight、页面/前台、原始筛选/当前筛选/筛选用途、副作用状态和证据引用写入 `workflow_decisions` 的 `unread_checkpoint`；跨进程只读取最新开放断点，暂停保留，正常结束关闭，旧库无需迁移。
 - `graph_runtime.py`：装配同步 LangGraph 运行时；按业务库派生独立 SQLite 检查点文件（`<业务库>.lg-checkpoints.sqlite3`），提供 `checkpoint_session` 与 `graph_config`，不持有设备、模型或业务顺序。
-- `unread_graph.py`：阶段 1 未读 HR 图骨架，提供 `UnreadGraphHooks`、`build_unread_graph`、`run_unread_graph`。图内依次调度业务准入（零设备短路）、首次前台读取、BOSS 直接识页或条件边进入切换并重读前台、动作前按业务库根 operation 原预留绑定目标/步骤、重读前台/页面/身份后原子预留或只读核对、图内终态和收尾；图外只做静态预检、依赖装配（含根 operation 线程绑定）和输出。正式业务节点按阶段 3 接续。
+- `unread_graph.py`：未读 HR 正式业务图。`run_unread_graph(connection, *, ctx, actions, settings, profile, business_db_path, authorize_replies=False, authorize_resume=False, authorize_wechat=False, authorize_phone=False, keyboard_package, transport=None, prompt_dir=None, decision_adapter=None, holding_adapter=None, max_conversations=None, recovery_dir=None, recovery_budget=2, max_seconds=600, recursion_limit=250)` 用同步 `StateGraph` + `SqliteSaver` 把业务准入、首次前台读取、切换后重读、识页、导航消息页、原筛选记录与应用、列表循环挑选、打开并持久化双方上下文、基于已存上下文做 HR 语义判断、发简历/换微信/换电话、最终文本回复、单步异常恢复、返回列表、筛选恢复和收尾串成一张图。旧入口的直接控制循环已删除，`run_unread_message_batch` 只委托本模块。
+- `unread_visual.py`：把同一采集的截图、XML 与前台事实送入 `llm.visual_review`，按真实动作阶段构建受限请求并收敛为 execute/skip/hold；只负责取证、拼帧和审核调用，不点击手机、不写业务库、不授权发送。顶部入口、确认框和返回后状态分别审核。
 
 - `new_jobs.py`：执行通知导航、职位发现与保存、固定招呼取得、沟通/发送核验、额度/冷却和批次收尾。
 - `hr_decision.py`：使用 `llm/` 的 Pydantic v2 合同和外置提示词分析 `ConversationView` 与画像事实；客户端将输出模型的 JSON Schema 放入系统消息，适配层绑定入站处理指针并校验枚举、消息原文证据、事实投影和业务边界。文本证据必须含处理指针入站锚点；重复的入站正文统一转为身份歧义、引用全部重复锚点并建立待办；纯媒体无文本证据时统一为 uncertain/none。运行模式为 `draft`、`none`、`human_review`、`intent_and_todo_only`，评估注记不是运行模式；缺失候选人个人事实产生资料待办且不生成个人事实草稿，岗位信息问题不因空画像伪报缺失或待办，多意图中的受保护子意图须保留对应人工原因码，所需个人事实逐项核对后仅汇总实际缺失键。仅当面试之外另有到岗或独立档期问题时才额外分类 availability。独立等待话术会拒绝无标签邮箱及常见中国手机号形式，模型结果和固定回退共用披露、联系方式、长度与承诺校验，身份披露末尾标点保留且不重复添加句号；不执行设备操作、数据库写入或发送。
@@ -21,7 +22,7 @@
 
 ## 接口与约束
 
-图运行时阶段 1 合同：`run_unread_graph(connection, *, business_db_path, hooks, workflow_id="unread_hr_graph", platform="boss", operation_id=None, initial_fields=None, max_seconds=600, recursion_limit=25)` 使用同步 `StateGraph` + `SqliteSaver`，把业务库中未结根 `operation_id` 作为 `thread_id` 复用以避免重启换线程；不同业务库各自对应独立检查点文件。`records.ensure_root_operation` 以 `BEGIN IMMEDIATE` 原子复用/创建根 operation；`records.latest_root_graph_action` 在恢复时先按业务库根 operation 读取原预留，即使 snapshot 缺失/滞后也不按新计划另建目标。业务键为 `workflow + subject_type/subject_key + action_type`：同一会话的微信、电话和文本回复各自独立，同动作跨批按原记录跳过，不会被另一动作冒名核销。`records.reserve_graph_action` 在同一个 `BEGIN IMMEDIATE` 写事务内按业务键原子预留并在提交前取得本机 OS 执行锁，使可观察预留与独占权绑定；`records.acquire_graph_action_hold` 的锁不设 TTL，进程死亡时由操作系统释放；其他活跃进程持有期间只暂停、不得抢写 `not_performed`/`unknown`。`unresolved_root_graph_action` 先绑定根 operation 的未决动作，存在开放动作时不开始新步骤；`latest_root_graph_action(action_type=...)` 按实际步骤接手已终态记录，`has_unresolved_graph_action` 阻止仍有未决动作时收尾。`records.record_graph_action_result` 幂等写入结果，并允许 `unknown` 在每次运行的单次只读观察预算内凭新证据升级为 `performed`/`not_performed`；不设永久累计上限阻断后续新证据，`unknown`/`not_performed` 不得报告必做业务已完成，执行本身永不重放。`records.graph_action_counts` 只统计本次根 operation，不跨历史批次累计。`unread_graph` 的 `_start_planned_action` 要求两次识页的 action key、action type、页面类别和稳定身份一致；第二次计划缺失、步骤变更、登录/弹窗/未知页或空身份只暂停且零执行。`_reconcile_existing` 只用业务库原预留构造 observe/execute 上下文，不接受新 UI 计划或空图快照；观察结果若携带不同动作键或步骤，不核销原预留。任何设备动作前重读前台、页面与身份，错目标只暂停；暂停终态不结束根 operation，完成/失败终态才收尾，仍有未决动作时不得结束。检查点只保存稳定键与状态，不存聊天正文、图片字节、设备句柄或凭据。
+未读正式图合同：`run_unread_graph` 使用同步 `StateGraph` + `SqliteSaver`，把业务库中未结根 `operation_id` 作为 `thread_id` 复用以避免重启换线程；不同业务库各自对应独立检查点文件。根 operation 的 `workflow_id` 为 `unread_hr`，沿用既有 HR 九表记录。重启或中断恢复统一从入口重跑：先读前台，再按数据库中的 pending 发现与未决动作回到原业务断点；业务动作按稳定键去重。`records.ensure_root_operation` 以 `BEGIN IMMEDIATE` 原子复用/创建根 operation；`records.latest_root_graph_action` 在恢复时先按业务库根 operation 读取原预留，即使 snapshot 缺失/滞后也不按新计划另建目标。业务键为 `workflow + subject_type/subject_key + action_type`：同一会话的简历、微信、电话各自独立，同动作跨批按原记录跳过，不会被另一动作冒名核销。`records.reserve_graph_action` 在同一个 `BEGIN IMMEDIATE` 写事务内按业务键原子预留并在提交前取得本机 OS 执行锁，使可观察预留与独占权绑定；`records.acquire_graph_action_hold` 的锁不设 TTL，进程死亡时由操作系统释放；其他活跃进程持有期间只暂停、不得抢写 `not_performed`/`unknown`。`unresolved_root_graph_action` 先绑定根 operation 的未决动作，存在开放动作时不开始新步骤；`latest_root_graph_action(action_type=...)` 按实际步骤接手已终态记录，`has_unresolved_graph_action` 阻止仍有未决动作时收尾。`records.record_graph_action_result` 幂等写入结果，并允许 `unknown` 在每次运行的单次只读观察预算内凭新证据升级为 `performed`/`not_performed`；不设永久累计上限阻断后续新证据，`unknown`/`not_performed` 不得报告必做业务已完成，执行本身永不重放。`records.graph_action_counts` 只统计本次根 operation，不跨历史批次累计。`unread_graph` 的顶部动作节点先只读识页并调用视觉审核，入口可操作才预留并点击；入口已显示对勾/请求中直接记录完成、不点击。`inflight` 标记在真正点击前写入，重启读到 inflight/unknown 时只做只读视觉核对，新证据可升级为 `performed`，否则暂停且不重放。真实确认框只允许 `PageKind.DIALOG` 且弹窗内唯一确定语义；聊天内嵌卡子树在 `navigation.dialog_roots` 中排除。任何设备动作前重读前台、页面与身份，错目标只暂停；暂停终态不结束根 operation，完成/部分/失败终态才收尾，仍有未决动作时不得结束。检查点只保存稳定键与状态，不存聊天正文、图片字节、设备句柄或凭据。
 
 新职位卡在点击前消失时，批次重读新职位列表并重新选取候选。该职位 ID 仅在本批次跳过，避免反复选择同一张消失的卡。可能已点击的错误仍暂停。
 
@@ -69,5 +70,13 @@
 2026-12-05 配置随后补齐，真实单职位尝试在通知入口以source_mismatch暂停并保留现场；发送blocked且未派发，LLM/沟通/发送均0，正式settings.db_path首次建库且jobs/discoveries/conversations/messages均0。最终特殊职位列表，程序来源未核验，证据与导航unknown和发送未执行的区别见实施计划；本次未重试入口。
 
 2026-12-05 用户授权仅1职位真实招呼验证；本次止于配置预检，`blocked / llm_config_missing`。worker及Git主工作区均无 `.env`，默认库均不存在；未操作设备、沟通、发送或调用真实LLM，未创建正式库。详情及可复跑证据见实施计划“单职位真实发送授权后的配置预检”节，整体工作流尚未实机通过。
+
+## 阶段 3 迁移状态（2026-12-07）
+
+未读 HR 已从旧 `run_unread_message_batch` 控制循环迁移为一张持久化 `StateGraph`：CLI 只做静态预检、装配、单行 JSON/退出码和释放资源。图内先保存双方上下文和入站指针，再让 LLM 基于该上下文判断并写库；明确拒绝跳过三个顶部动作，非拒绝按发简历→换微信→换电话执行，最后重读最新入站，出现新入站先保存再重新判断。顶部动作按会话+动作类型在通用 `graph_action` 去重，文本回复按入站键在 `hr_reply` 去重；输入前写 `inflight`，重启只观察不重放。正式 CLI 新增 `--authorize-resume/--authorize-wechat/--authorize-phone`，与 `--authorize-replies` 分开；缺省不执行对应动作，既有只读/仅文本行为保留。
+
+内嵌卡与真实弹窗区分来自 `actions/boss/navigation.dialog_roots`（排除消息流卡片子树）；顶部入口/确认使用 `actions/boss/shortcuts.py`，只按精确标签和同边界可点击祖先点击一次，确认只接受弹窗内唯一确定语义。视觉审核实际复用 `llm/visual_review.py` 的前后帧合同。
+
+工作树外合成验收使用正式 CLI 入口、假设备 facade、假视觉/决策 transport 和临时 SQLite，覆盖 BOSS/非 BOSS 起点、切换失败零业务点击、拒绝、已有对勾/请求中、无授权与各授权组合、pending 恢复、限额、三项各一次、恶意内嵌卡与真实弹窗、以及三个进程真实中断点（预留未点、确认已点未记、结果已记未推进检查点）的恢复；脚本位于工作树外，未提交。`python -m unittest discover -s tests -v` 为 270 项通过。未连接真实手机、真实模型、正式业务库、画像或 `.env`；真实单会话验收仍由协调端后续通过正式 CLI 执行，本状态不表示实机通过。
 
 增加、删除或改名文件，或调整接口/停止合同后，同步更新本指南和父目录 `workflows/AGENTS.md`。

@@ -631,7 +631,7 @@ def run_unread_message_batch(
     authorize_resume: bool = False,
     authorize_wechat: bool = False,
     authorize_phone: bool = False,
-    max_seconds: int = 600,
+    max_seconds: int | None = None,
 ) -> dict[str, Any]:
     """进入未读 HR 正式 LangGraph；旧业务循环已由图节点和条件边替代。"""
 
@@ -656,7 +656,7 @@ def run_unread_message_batch(
         max_conversations=max_conversations,
         recovery_dir=recovery_dir,
         recovery_budget=recovery_budget,
-        max_seconds=max_seconds,
+        max_seconds=ctx.max_seconds if max_seconds is None else max_seconds,
     )
 
 

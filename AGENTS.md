@@ -20,16 +20,16 @@
 - docs/BOSS直聘_两个工作流的LLM截图审核点.md：未读 HR 与新职位批次引入 LangGraph 的实施方案，含截图审核、动作恢复和分阶段验收。
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS导航、JD采集、沟通发送、未读与清理的调研及动作接口草案，待用户审核；不是已实现业务或手机执行授权。
 - docs/BOSS直聘_新职位批次工作流_实施计划.md：BOSS 新职位批次合同、实现状态及离线/实机证据；整体工作流是否通过以实机验收为准。
-- docs/BOSS直聘_未读消息工作流_实施计划.md：未读 HR 采集与语义决策合同、合成评估及阶段记录。CLI 支持限制会话数，统一执行画像与模型配置预检；未读工作流尚未实机验收。
+- docs/BOSS直聘_未读消息工作流_实施计划.md：未读 HR 采集与语义决策合同、合成评估及阶段记录。第二十二节记录正式工作流迁移到持久化 LangGraph、顶部三动作授权与工作树外合成验收；未读工作流尚未实机验收。
 - device/：D0–D3 设备接口、绑定状态、结构化错误、JSONL trace 与只读 doctor；模块文档见 device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
-- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
+- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、聊天顶部发简历/换微信/换电话与确认、内嵌卡与真实弹窗区分、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；模块文档见 actions/AGENTS.md。
 - database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
-- workflows/：保留通用决定管线，并实现 BOSS 新职位批次、带原筛选状态恢复的未读 HR 多会话闭环编排、每次采集独立完整聊天快照、九表记录、HR 语义适配及异常弹窗取证/断点续接；模块文档见 workflows/AGENTS.md。
+- workflows/：保留通用决定管线，并实现 BOSS 新职位批次与未读 HR 正式持久化 LangGraph（前台判定、筛选、循环采集、语义判断、顶部三动作、文本回复、异常恢复与收尾）、每次采集独立完整聊天快照、九表记录、HR 语义适配及异常弹窗取证/断点续接；模块文档见 workflows/AGENTS.md。
 - llm/：Pydantic v2 决策/画像合同、外置提示词、合成模板、JSON 客户端、PNG 图像输入及共享预检；模块文档见 llm/AGENTS.md，真实画像只留本机。
 - doctor/：只读环境检查（含可选 Node/promptfoo 状态与显式合成 LLM 探针）、默认未读 HR 共享预检、退出码/结果模型、安全本地修复、复用同一只读 ADB 合同的独立诊断及未读列表故障的有限运行期分类；模块文档见 doctor/AGENTS.md。
-- cli/：`python -m cli` 命令行接口，含 doctor check/fix（`--probe-llm` 仅显式请求合成探针）、query、BOSS 新职位批次和未读 HR workflow JSON 入口；未读工作流支持单次 `--db PATH` 与 `--max-conversations N`；模块文档见 cli/AGENTS.md。
+- cli/：`python -m cli` 命令行接口，含 doctor check/fix（`--probe-llm` 仅显式请求合成探针）、query、BOSS 新职位批次和未读 HR workflow JSON 入口；未读工作流支持 `--db PATH`、`--max-conversations N` 及独立 `--authorize-replies/--authorize-resume/--authorize-wechat/--authorize-phone` 授权；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），含 skill 同步与数据库初始化/schema 管理；模块文档见 scripts/AGENTS.md。
 - evals/：开发期模型评估；`evals/promptfoo/` 的正式评估使用合成黄金集，显式本地诊断读取预生成 JSON；结果写入所选项目根目录忽略的 `data/evals/`；目录索引见 evals/AGENTS.md。
 - tests/：设备接口、BOSS 业务动作和各业务层标准库 unittest；目录索引见 tests/AGENTS.md。

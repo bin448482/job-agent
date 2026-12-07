@@ -9,11 +9,12 @@
 - `llm.py`：保留现有配置校验和兼容入口，返回用户指定固定智能体招呼，不发起LLM请求。
 - `boss/hr_decision.py`：BOSS HR v2 语义决策和独立等待话术适配；每次请求把 `llm/` 中对应 Pydantic 输出模型生成的 schema 传给模型，适配层继续独立校验枚举、处理指针证据、重复消息歧义、事实和业务边界；多意图的缺失事实按各项分别核对后合并实际缺失键，不清空也不添加无关键；合同及预检接口见 `llm/AGENTS.md` 和 `boss/AGENTS.md`。
 - `boss/unread_capture.py`：先保存本次列表 observation，再打开并核验聊天；从最新尾部向上跨过我方出站读取到可证明历史起点，把按时间排序的全部可见双方消息、读取边界、缺失原因和可证明消息键独立保存为 `hr_capture`。设备失败或预算耗尽时保留已取得范围；同一 observation 的恢复写入复用同一快照键，不重复插入。无稳定跨次会话身份不阻止本次快照保存。
-- `boss/unread_messages.py`：串行扫描未读 HR、恢复 pending 发现、先验证未读筛选及结果页、恢复运行前筛选、持久化完整采集、基于该采集执行 HR 决策及待办持久化，并在本轮授权且新鲜度核验通过后调用 B2；未知发送会阻止后续操作。支持正整数单次会话上限，不设跳过模型判断的仅采集模式。已知无副作用列表读取 timeout/invalid_page 可经 `doctor.runtime` 分类后仅重采一次前台和列表状态，且必须再次证明消息页；原因、次数、页面核验及筛选恢复结果写入脱敏 `runtime_recovery` 摘要。
+- `boss/unread_messages.py`：未读正式入口的薄包装；`run_unread_message_batch` 只校验参数并委托 `unread_graph.run_unread_graph`，保留列表读取/决策视图/发送预留等 helper 供图节点复用。旧控制循环已删除，不设跳过模型判断的仅采集模式。
+- `boss/unread_graph.py`：未读 HR 正式 `StateGraph`；图内完成业务准入、首次前台读取、切换后重读、识页、筛选、循环挑选、采集落库、HR 判断、三个顶部动作、文本回复、单步恢复、筛选恢复和收尾。重启从入口重读前台后按 pending/未决动作续接。
+- `boss/unread_visual.py`：将同次截图/XML/前台证据送入 `llm/visual_review.py`，按动作阶段构建受限请求并收敛 execute/skip/hold；不点击、不写库、不授权。
 - `boss/unread_recovery.py`：在业务步骤遇到异常弹窗时重新采集页面/XML/截图/前台状态与候选，优先确定性确认唯一“知道了”候选，必要时调用受限 `ui_recovery` 计划；程序再次绑定页面、候选、标签、意图和预算，每次只执行一个恢复动作并在动作后重新取证。原始证据写入忽略目录，摘要只返回稳定键、计数和相对引用。
 - `boss/checkpoint.py`：复用 `workflow_decisions` 保存未读工作流的阶段、目标身份、observation/capture/pending 键、恢复次数、页面/前台、筛选、副作用状态和证据引用；支持读取最新开放断点、暂停保留和正常结束关闭，不新增表或迁移旧库。
 - `boss/graph_runtime.py`：同步 LangGraph 运行时装配；按业务库派生独立检查点文件并暴露同步 `SqliteSaver` 会话，不持有设备、模型或业务顺序。
-- `boss/unread_graph.py`：阶段 1 未读 HR 图骨架；图内调度业务准入（零设备短路）、首次前台读取、BOSS 直接识页或切换后重读、动作前原子预留与未知不重放、图内终态和收尾。业务库未结根 operation 作为 `thread_id` 跨进程复用，检查点按业务库隔离；正式业务节点按阶段 3/4 接续。
 - `../llm/`：Pydantic v2 协议、外置提示词、合成画像模板、JSON 客户端及 doctor/工作流共享预检；目录索引见 `llm/AGENTS.md`。
 - `boss/`：BOSS 专属工作流及 HR 语义决策适配；入口与索引见 `boss/AGENTS.md`。
 - `__init__.py`：按请求惰性公开通用与 BOSS 工作流主要类型和入口，避免导入单个工作流时加载无关依赖。
@@ -28,6 +29,8 @@
 旧通用管线的审计写入失败会出现在 `WorkflowResult.errors` 中，已授权动作仍继续执行；新职位批次必须先保存事实/意图，写入失败即停止后续外部动作。调用方应检查整体 `status`。
 
 ## 当前状态
+
+2026-12-07 未读 HR 正式工作流已迁移为持久化 StateGraph：`boss/unread_graph.py` 串起前台判定、导航、筛选、循环挑选、采集落库、语义判断、三个顶部动作、文本回复、恢复和收尾，`boss/unread_messages.py` 只保留委托与可复用 helper；CLI 只做预检/装配/输出。工作树外合成验收覆盖 64 个检查（前台、切换失败、拒绝、已有完成态、无授权/各授权组合、pending、限额、内嵌卡/真实弹窗、三个进程中断点），`python -m unittest discover -s tests -v` 270 项通过。未连接真实手机、模型、正式库、画像或 `.env`，实机单会话验收仍待协调端执行。
 
 2026-12-07 阶段 1 图运行时持久化缺陷修正：`reserve_graph_action` 在同一个 SQLite 写事务内取得本机 OS 执行锁后才提交，预留与独占权绑定，竞争实例不能先写 `not_performed`；业务键加入 `action_type`，同会话的微信、电话、文本回复各自独立，同动作跨批按原记录跳过；`unresolved_root_graph_action` 先绑定开放动作、未决时不开始新步骤，`latest_root_graph_action` 按步骤接手已终态记录，`has_unresolved_graph_action` 阻止未决动作被收尾。工作树外复验覆盖正常图实例可控交错、两边界死亡、微信/电话同键独立、同动作跨批跳过、同会话不同入站键独立，旧 A/B、持有者、竞速、计数和 219 项 unittest 通过；未实机验证。
 
@@ -51,7 +54,7 @@
 
 `workflows.boss.hr_decision.decide_hr_intent` 使用 Pydantic v2 JSON 合同、`llm/` 外置提示词、画像权限投影和消息处理指针生成 HR 语义建议；旧 `Mapping[str,str]` 参数继续兼容，新调用传 `Profile` 或经共享预检加载的画像路径。结构/证据/事实失败只返回稳定错误码，首轮披露由程序绑定；`generate_holding_message` 使用独立话术合同，对生成结果和固定回退共同检查无标签邮箱、常见中国及北美手机号、披露、长度及承诺边界。适配器不写数据库、不执行设备或发送，持久化与执行由 `boss/unread_messages.py` 编排。
 
-未读入口 `run_unread_message_batch(ctx, actions, *, settings, profile, authorize_replies, keyboard_package, max_conversations=None, ...)` 使用 BOSS 公共列表/会话/B2 动作和既有九表。所有运行都要求 Profile 与语义适配器；会话上限必须为正整数，计入本轮 pending 恢复与新未读采集；缺省不限量，原决策行为保持不变。每次会话先持久化完整采集，再以同一采集上下文执行语义处理，不跳过模型决策。响应决定模式的四种生产 `response_mode` 分别为 `draft`、`none`、`human_review`、`intent_and_todo_only`；`decision_pending` 只持久化待办，不构成发送授权。`--authorize-replies` 缺省时仍允许设备扫描、聊天读取、决策与待办写入，但不会发送；pending 发现可在后续授权运行中按原决定恢复。等待话术和事实回复均需当前入站新鲜度复核，B2 只发送一次；仅已核验新增 outbound 与发送决定同事务写入。`inflight`/`unknown` 回复或 unknown 发现会暂停并禁止重放；普通人工待办不阻断后续会话。
+未读正式入口 `run_unread_message_batch(ctx, actions, *, settings, profile, authorize_replies, keyboard_package, ..., authorize_resume=False, authorize_wechat=False, authorize_phone=False, max_conversations=None, max_seconds=600)` 是 `run_unread_graph` 的薄包装；旧控制循环已由图节点和条件边替代。所有运行都要求 Profile 与语义适配器；会话上限必须为正整数，计入本轮 pending 恢复与新未读采集。每次会话先持久化完整采集，再以同一采集上下文执行语义处理，不跳过模型决策。拒绝分支跳过三个顶部动作；非拒绝按发简历→换微信→换电话执行，最后重读最新入站，新入站先保存再判断。顶部动作按会话+动作类型在通用 `graph_action` 去重，文本回复按入站键在 `hr_reply` 去重；`--authorize-replies` 与 `--authorize-resume/--authorize-wechat/--authorize-phone` 相互独立，缺省不执行对应副作用。pending 发现可在后续授权运行中按原决定恢复；`inflight`/`unknown` 只观察不重放。
 
 CLI 在数据库打开和设备构造前调用 `llm.preflight.check_llm_preflight()`；随后只打开且校验已有业务库，不隐式创建空库，`new-jobs` 保持独立，不加载未读/Pydantic 运行栈。未读工作流运行结果始终为单行 JSON，避免输出聊天正文、提示词或模型原文。未读多会话实机验收仍未执行。
 

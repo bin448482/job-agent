@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from actions.boss import BossActionError, BossActions, JobsSource, NavigationTarget, PageKind
+from actions.boss import dialog_candidates
 from device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from device.trace import TraceContext
 
@@ -234,6 +235,40 @@ def _chat_with_fraud_dialog_xml() -> str:
     )
 
 
+def _inline_card_xml(*, with_dialog: bool = False) -> str:
+    """构造聊天消息流内嵌双按钮卡片，可选叠加真实最外层提醒弹窗。"""
+
+    card = (
+        '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView">'
+        '<node class="android.widget.LinearLayout">'
+        '<node class="android.widget.LinearLayout">'
+        '<node resource-id="com.hpbr.bosszhipin:id/ll_card_view">'
+        '<node resource-id="com.hpbr.bosszhipin:id/ll_more_button_view">'
+        '<node resource-id="com.hpbr.bosszhipin:id/ll_two_button_view">'
+        '<node class="android.widget.LinearLayout">'
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_left" '
+        'text="继续沟通" clickable="true" bounds="[100,900][500,1000]"/>'
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_right" '
+        'text="查看详情" clickable="true" bounds="[560,900][960,1000]"/>'
+        '</node></node></node></node></node></node></node>'
+    )
+    chat = (
+        '<node class="android.widget.EditText" clickable="true" '
+        'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar" '
+        'bounds="[0,1500][900,1600]"/>'
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="示例消息"/>'
+        + card
+    )
+    dialog = (
+        '<node resource-id="com.hpbr.bosszhipin:id/dialog_root">'
+        '<node text="温馨提示"/>'
+        '<node text="知道了" clickable="true" bounds="[700,1300][900,1400]"/>'
+        '<node text="取消" clickable="true" bounds="[480,1300][680,1400]"/>'
+        "</node>"
+    )
+    return "<hierarchy>" + chat + (dialog if with_dialog else "") + "</hierarchy>"
+
+
 def _trace_device(
     log_dir: str,
     snapshots: list[tuple[str, str | None, str]],
@@ -287,6 +322,37 @@ class BossNavigationBaselineTests(unittest.TestCase):
             page = BossActions(device).inspect_page(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.CHAT)
+
+    def test_inline_dialog_card_stays_chat_and_hides_dialog_candidates(self) -> None:
+        """聊天内嵌卡片的 dialog 按钮不把页面升级为弹窗，也不产生弹窗候选。"""
+
+        xml = _inline_card_xml()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("chat_inline_card", log_dir=log_dir)
+            device = _FakeDevice(
+                trace,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", xml)],
+            )
+            page = BossActions(device).inspect_page(timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.CHAT)
+        self.assertEqual(page.markers, ("chat_activity",))
+        self.assertEqual(dialog_candidates(xml), ())
+
+    def test_inline_card_with_real_outer_dialog_stays_dialog(self) -> None:
+        """内嵌卡片与真实最外层提醒并存时仍按弹窗识别。"""
+
+        xml = _inline_card_xml(with_dialog=True)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("chat_inline_card_dialog", log_dir=log_dir)
+            device = _FakeDevice(
+                trace,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", xml)],
+            )
+            page = BossActions(device).inspect_page(timeout_s=2.0)
+
+        self.assertEqual(page.kind, PageKind.DIALOG)
+        self.assertEqual(page.markers, ("dialog_resource",))
 
     def test_inspect_page_classifies_supported_and_unknown_page_states(self) -> None:
         """对职位、消息、聊天、登录、弹窗和未知页逐一确认保守识别。"""
@@ -1065,6 +1131,65 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(raised.exception.reason, "candidate_stale")
         self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
 
+    def test_inline_chat_card_never_becomes_dialog_candidate_or_tap(self) -> None:
+        """仅内嵌卡片的聊天页保持 CHAT，卡片按钮不是弹窗候选且无法被确认。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                  _inline_card_xml())],
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            card_button = next(
+                item for item in evidence.candidates
+                if item.bounds == (100, 900, 500, 1000)
+            )
+            with self.assertRaises(BossActionError) as raised:
+                actions.acknowledge_dialog(card_button.candidate_id, timeout_s=2.0)
+
+        self.assertEqual(evidence.page.kind, PageKind.CHAT)
+        self.assertEqual(dialog_candidates(_inline_card_xml()), ())
+        self.assertEqual(raised.exception.reason, "not_dialog_page")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+    def test_inline_chat_card_with_real_dialog_only_taps_outer_dismiss(self) -> None:
+        """卡片与真实提醒并存时只点外层关闭，卡片与输入框保持零点击。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(
+                log_dir,
+                [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                     _inline_card_xml(with_dialog=True)),
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                     _inline_card_xml()),
+                ],
+            )
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            scoped = dialog_candidates(_inline_card_xml(with_dialog=True))
+            card_button = next(
+                item for item in evidence.candidates
+                if item.bounds == (100, 900, 500, 1000)
+            )
+            with self.assertRaises(BossActionError) as raised:
+                actions.acknowledge_dialog(card_button.candidate_id, timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "candidate_stale")
+            dismiss = next(item for item in scoped if item.label == "知道了")
+            result = actions.acknowledge_dialog(
+                dismiss.candidate_id, timeout_s=5.0, expected_label="知道了"
+            )
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(evidence.page.kind, PageKind.DIALOG)
+        self.assertNotIn((100, 900, 500, 1000), [item.bounds for item in scoped])
+        self.assertNotIn((560, 900, 960, 1000), [item.bounds for item in scoped])
+        self.assertEqual(result.page.kind, PageKind.CHAT)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][1:3], (800, 1350))
+
     def test_acknowledge_dialog_requires_bound_dismiss_semantics(self) -> None:
         """未知确定文案即便唯一也不点击；关闭语义可执行，语义变化在点击前拒绝。"""
 
@@ -1155,6 +1280,59 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
 
         self.assertEqual(device.calls, [])
         self.assertEqual(log_text, "")
+
+
+class ChatShortcutLocatorTests(unittest.TestCase):
+    """顶部工具栏只按精确标签和同边界可点击祖先定位。"""
+
+    def _toolbar_xml(self, *, extra_card: bool = False, duplicate: bool = False) -> str:
+        """构造含三个顶部入口的聊天 XML，可选叠加消息流同名标签。"""
+
+        labels = "".join(
+            f'<node clickable="true" bounds="[{index*200},20][{index*200+180},120]">'
+            f'<node resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            f'text="{label}" bounds="[{index*200},20][{index*200+180},120]"/>'
+            f"</node>"
+            for index, label in enumerate(("发简历", "换微信", "换电话"))
+        )
+        duplicate_node = (
+            '<node clickable="true" bounds="[0,20][180,120]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'text="发简历" bounds="[0,20][180,120]"/></node>'
+            if duplicate else ""
+        )
+        card = (
+            '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView">'
+            '<node resource-id="com.hpbr.bosszhipin:id/ll_card_view">'
+            '<node clickable="true" bounds="[0,900][180,1000]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'text="换微信" bounds="[0,900][180,1000]"/></node>'
+            '</node></node>'
+            if extra_card else ""
+        )
+        return "<hierarchy>" + labels + duplicate_node + card + "</hierarchy>"
+
+    def test_toolbar_bounds_finds_exact_label_with_same_bounds_ancestor(self) -> None:
+        """三个顶部入口按精确标签定位；消息流同名卡片不参与工具栏。"""
+
+        import xml.etree.ElementTree as ET
+
+        from actions.boss import shortcuts
+
+        root = ET.fromstring(self._toolbar_xml(extra_card=True))
+        self.assertEqual(shortcuts._toolbar_bounds(root, "发简历"), ((0, 20, 180, 120), "ok"))
+        self.assertEqual(shortcuts._toolbar_bounds(root, "换微信"), ((200, 20, 380, 120), "ok"))
+        self.assertEqual(shortcuts._toolbar_bounds(root, "换电话"), ((400, 20, 580, 120), "ok"))
+
+    def test_toolbar_bounds_rejects_duplicate_exact_label(self) -> None:
+        """同屏出现两个顶部同名标签时返回歧义，不猜一个坐标。"""
+
+        import xml.etree.ElementTree as ET
+
+        from actions.boss import shortcuts
+
+        root = ET.fromstring(self._toolbar_xml(duplicate=True))
+        self.assertEqual(shortcuts._toolbar_bounds(root, "发简历"), (None, "shortcut_ambiguous"))
 
 
 if __name__ == "__main__":

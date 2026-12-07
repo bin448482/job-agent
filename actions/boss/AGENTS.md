@@ -9,11 +9,12 @@
 - `__init__.py`：导出 B0/B1/B2/B3 facade 类型、恢复证据类型、弹窗内候选/关闭语义函数、职位/会话数据、共享列表页和结构化错误。
 - `types.py`：定义页面状态、动作错误、来源/目标枚举、恢复证据/候选/确认结果及B1/B3共享的泛型 `ListPage[T]`；列表页记录筛选生效状态与来源。
 - `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作、会话筛选恢复及恢复取证/弹窗确认。
-- `navigation.py`：保守页面识别、按当前 XML 定位列表入口、探测/打开新职位通知、共享截止时间与 trace 父子关联。
+- `navigation.py`：保守页面识别、按当前 XML 定位列表入口、探测/打开新职位通知、共享截止时间与 trace 父子关联。`dialog_roots` 排除聊天消息流内嵌卡片子树后再识别真实弹窗；内嵌卡里的同名 dialog 按钮不会把聊天页升级为 DIALOG。
+- `shortcuts.py`：聊天顶部动作定位与单次点击。按精确可见标签和同边界可点击祖先定位发简历/换微信/换电话，排除消息流同名卡片；`confirm_chat_shortcut` 只在真实弹窗内按唯一确定语义确认一次，`cancel_chat_shortcut` 只按明确关闭语义取消预览。
 - `jobs.py`：B1职位列表/详情的当前视口读取、身份重定位和有限详情滚动；不声称完整JD。
 - `messages.py`：B2 身份核验、沟通入口、文本发送与新增消息核验；B3筛选面板、结果应用/取消核验、列表截图与XML配对、未读角标判定及当前聊天视口读取；提供筛选来源和滚动进展，不混淆HR意图。
   消息列表在独立公司字段缺失时，支持从 `tv_position` 的“公司 | 职位”双字段格式读取两项；打开前仍在当前列表重定位唯一匹配行，打开后核验聊天身份。
-- `recovery.py`：为未读工作流恢复设计采集配对页面/XML/截图/候选证据，按唯一可复现且符合 `UiCandidateId` 的候选ID执行弹窗内单步“知道了”确认，并拒绝同身份同边界重叠候选。
+- `recovery.py`：为未读工作流恢复设计采集配对页面/XML/截图/候选证据，按唯一可复现且符合 `UiCandidateId` 的候选ID执行弹窗内单步“知道了”确认，并拒绝同身份同边界重叠候选。弹窗子树统一由 `navigation.dialog_roots` 提供，排除聊天消息内嵌卡片。
 - `AGENTS.md`：本目录职责与文件索引。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本指南。
 
@@ -49,7 +50,9 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 
 通知点击后的落地核验最多轮询5轮、约12秒且受调用预算约束，容忍前台Activity与UI切换不同步；依据通知路径、唯一可点击新职位tab（最多点一次）及可见职位卡确认来源，不以Activity字符串或瞬时推荐来源拒绝。纯推荐、标签歧义、通知仍消息页、卡片未加载仍失败；保留原独立“新职位”列表标签兼容合同。
 
-`BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。
+`BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作。顶部动作公开 `tap_chat_shortcut(action, *, timeout_s)`、`confirm_chat_shortcut(action, *, timeout_s)` 和 `cancel_chat_shortcut(*, timeout_s, expected_conversation=None)`，只按精确标签/唯一确定语义点击一次，未知副作用不重放。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。
+
+聊天消息流内嵌卡片的 `llm_card_view/ll_more_button_view/ll_two_button_view` 子树在页面识别和弹窗候选中被排除：卡片内 `dialog` 资源按钮保持 CHAT，不产生弹窗候选；真实最外层提醒仍识别为 DIALOG 且只有其内部关闭目标可点。顶部动作只认 `mTextView` 后缀的精确标签和同边界 clickable 祖先，消息流同名标签不参与。以上为 2026-12-07 离线合成验证，未实机。
 
 `ConversationSummary.unread` 保持 `True/False/None` 三态，`unread_evidence` 标明行属性、可见角标计数/标记、矛盾或无可见标记；缺少可见信号（包括隐藏角标）或信号相互矛盾时为 `None`，不以空角标判已读。`kind_evidence` 与 `row_evidence` 为分类和行定位提供可追溯依据，未读状态不推导 HR 业务意图。`scroll_conversations` 复用 `ListPage` 的 `viewport_id/changed/overlap_refs/overlap_complete/top_reached/bottom_reached/status_evidence`；进展签名忽略纯坐标位移，边界只认当前 XML 的明确行外标记。局部列表或无进展不会被报告为全量完成。
 
@@ -231,6 +234,8 @@ python -m unittest discover -s tests -v
 | 假设某个限制「以后可能消失」 | 明确写在文档和代码注释里，不预留额外逻辑 |
 | 盲目重放页面操作 | 页面变化后重新读取，确认状态后再继续 |
 | 实机失败但宣称成功 | 保留现场、截图、日志，报告具体失败项和环境 |
+
+2026-12-07 内嵌卡与顶部动作（离线合成，未实机）：新增 `shortcuts.py` 与 `tap/confirm/cancel_chat_shortcut`；`navigation.dialog_roots` 排除消息流内嵌卡片后再识别弹窗，`recovery.dialog_candidates` 复用同一子树。单元测试覆盖内嵌卡片保持 CHAT、真实外层弹窗仍为 DIALOG、卡片按钮非弹窗候选、顶部精确标签/同边界祖先定位与歧义拒绝。未连接真实手机或真实 BOSS 页面。
 
 ## 同步维护要求
 
