@@ -21,7 +21,7 @@
 
 ## 接口与约束
 
-图运行时阶段 1 合同：`run_unread_graph(connection, *, business_db_path, hooks, workflow_id="unread_hr_graph", platform="boss", operation_id=None, initial_fields=None, max_seconds=600, recursion_limit=25, reconcile_budget=2)` 使用同步 `StateGraph` + `SqliteSaver`，把业务库中未结根 `operation_id` 作为 `thread_id` 复用以避免重启换线程；不同业务库各自对应独立检查点文件。`records.ensure_root_operation` 以 `BEGIN IMMEDIATE` 原子复用/创建根 operation；`records.latest_root_graph_action` 在恢复时先按业务库根 operation 读取原预留，即使 snapshot 缺失/滞后也不按新计划另建目标。`records.reserve_graph_action` 在设备动作前按稳定业务键原子预留并记录持有者 PID/领取与心跳时间；`records.touch_graph_action` 供长动作刷新心跳，其他活跃进程持有期间只暂停、不得抢写 `not_performed`/`unknown`。`records.record_graph_action_result` 幂等写入结果，并允许 `unknown` 在只读观察预算内凭新证据升级为 `performed`/`not_performed`，`unknown`/`not_performed` 不得报告必做业务已完成；执行本身永不重放。`records.graph_action_counts` 只统计本次根 operation，不跨历史批次累计。`unread_graph` 的节点在每次设备动作前重读前台、页面与稳定身份，错目标只暂停；暂停终态不结束根 operation，完成/失败终态才收尾，仍有未决动作时不得结束。检查点只保存稳定键与状态，不存聊天正文、图片字节、设备句柄或凭据。
+图运行时阶段 1 合同：`run_unread_graph(connection, *, business_db_path, hooks, workflow_id="unread_hr_graph", platform="boss", operation_id=None, initial_fields=None, max_seconds=600, recursion_limit=25)` 使用同步 `StateGraph` + `SqliteSaver`，把业务库中未结根 `operation_id` 作为 `thread_id` 复用以避免重启换线程；不同业务库各自对应独立检查点文件。`records.ensure_root_operation` 以 `BEGIN IMMEDIATE` 原子复用/创建根 operation；`records.latest_root_graph_action` 在恢复时先按业务库根 operation 读取原预留，即使 snapshot 缺失/滞后也不按新计划另建目标。`records.reserve_graph_action` 在设备动作前按稳定业务键原子预留并记录持有者 PID/领取时间；`records.acquire_graph_action_hold` 用本机 OS 文件锁表示活跃执行，不设 TTL，进程死亡时由操作系统释放；其他活跃进程持有期间只暂停、不得抢写 `not_performed`/`unknown`。`records.record_graph_action_result` 幂等写入结果，并允许 `unknown` 在每次运行的单次只读观察预算内凭新证据升级为 `performed`/`not_performed`；不设永久累计上限阻断后续新证据，`unknown`/`not_performed` 不得报告必做业务已完成，执行本身永不重放。`records.graph_action_counts` 只统计本次根 operation，不跨历史批次累计。`unread_graph` 的 `_start_planned_action` 要求两次识页的 action key、action type、页面类别和稳定身份一致；第二次计划缺失、步骤变更、登录/弹窗/未知页或空身份只暂停且零执行。`_reconcile_existing` 只用业务库原预留构造 observe/execute 上下文，不接受新 UI 计划或空图快照；观察结果若携带不同动作键或步骤，不核销原预留。任何设备动作前重读前台、页面与身份，错目标只暂停；暂停终态不结束根 operation，完成/失败终态才收尾，仍有未决动作时不得结束。检查点只保存稳定键与状态，不存聊天正文、图片字节、设备句柄或凭据。
 
 新职位卡在点击前消失时，批次重读新职位列表并重新选取候选。该职位 ID 仅在本批次跳过，避免反复选择同一张消失的卡。可能已点击的错误仍暂停。
 
@@ -50,7 +50,7 @@
 
 ## 同步维护
 
-2026-12-07 阶段 1 图运行时复验修正：独立复验发现 snapshot 缺失/滞后时新计划可另建目标并结束开放动作，以及 `unknown` 终态拒绝再次只读取证。现在恢复先按业务库未结根 operation 的最新 `graph_action` 绑定原目标/步骤/预留，动作前重读前台、页面与身份，错目标只暂停；`unknown` 在既有复核对账预算内可用新证据升级为 `performed`/`not_performed`，执行次数不增加；`not_performed`/`unknown` 不再报告必做业务完成。预留记录增加持有者 PID、领取/心跳时间，活跃执行者持有期间第二进程只暂停；批次计数改为仅统计根 operation。工作树外合成复验覆盖同包换会话、异包、snapshot.next 直接恢复、三断点、unknown 升级、活跃持有者与双执行方争同键，`python -m unittest discover -s tests -v` 219 项通过；未实机、真实模型或真实库验证。
+2026-12-07 阶段 1 图运行时二次复验修正：新增两次识页一致性（第二次计划缺失、同键异步骤、登录页、空身份均零执行暂停）、业务库原预留观察上下文（新 UI 计划或空快照不得冒充原对象，异动作键/步骤证据不核销原预留）和本机 OS 执行锁（取代 PID/300s TTL，长时执行不因时间失权，进程死亡自动释放）。恢复仍先按业务库未结根 operation 的最新 `graph_action` 绑定原目标/步骤/预留，动作前重读前台、页面与身份，错目标只暂停；`unknown` 每次运行在单次只读预算内可凭新证据升级为 `performed`/`not_performed`，不设永久累计上限阻断后续新证据，执行次数不增加；`not_performed`/`unknown` 不再报告必做业务完成；批次计数只统计根 operation。工作树外合成复验覆盖上述四类计划一致性、异键/异步骤观察、同包换会话、异包、snapshot.next 直接恢复、三断点、unknown 累积后新证据、越过旧 TTL 的活跃持有者及双执行方争同键，`python -m unittest discover -s tests -v` 219 项通过；未实机、真实模型或真实库验证。
 
 2026-12-07 阶段 1 图运行时已离线落地：新增 `graph_runtime.py` 与 `unread_graph.py`，`records` 增加根 operation 原子复用和 `graph_action` 预留/幂等结果接口。本机 Python 3.13.5 验证 `StateGraph` 同步编译执行、`SqliteSaver` 持久化与同线程恢复；工作树外临时检查覆盖 BOSS 直接识页、其他应用切换后重读、切换失败暂停、恢复时前台改变、三种业务/点击/检查点断点、两库隔离、双执行方争同键和 CLI 合同。未改动两条生产控制流，未操作实机、真实模型、真实库、`.env` 或画像；正式业务节点仍按阶段 3/4 接续。
 

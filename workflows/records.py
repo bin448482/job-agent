@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import sqlite3
+import tempfile
 import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -198,13 +200,11 @@ def _decode_record_json(value: str | None) -> dict[str, Any]:
 GRAPH_ACTION_DECISION = "graph_action"
 _GRAPH_ACTION_SUBJECT_TYPES = frozenset({"conversation", "job", "message", "capture"})
 _GRAPH_ACTION_STATES = frozenset({"reserved", "performed", "unknown", "not_performed"})
-# 活跃执行者持有预留的有效期；超时后其他进程才可按新证据只读核对。
-GRAPH_ACTION_LEASE_TTL_SECONDS = 300
 
 
 @dataclass(frozen=True)
 class GraphActionLease:
-    """描述一次图动作预留的持久化记录、唯一执行权和活跃持有者信息。"""
+    """描述一次图动作预留的持久化记录、唯一执行权和本机持有状态。"""
 
     decision_id: int
     authority: bool
@@ -218,75 +218,78 @@ class GraphActionLease:
     holder_active: bool = False
 
 
-def _process_alive(pid: int) -> bool:
-    """只查询进程存活，不发送信号，避免 Windows 上误杀真实进程。"""
+def _connection_main_path(conn: sqlite3.Connection) -> str:
+    """返回业务库主文件绝对路径；本机执行锁按该路径隔离。"""
 
-    if type(pid) is not int or pid <= 0:
-        return False
-    if os.name == "nt":
+    for _, name, path in conn.execute("PRAGMA database_list").fetchall():
+        if name == "main" and path:
+            return str(Path(path).resolve())
+    raise RecordError("graph_hold_db_unavailable")
+
+
+class GraphActionHold:
+    """持有一次图动作的本机执行锁；进程死亡时由操作系统释放。"""
+
+    def __init__(self, handle: Any) -> None:
+        self._handle = handle
+
+    def release(self) -> None:
+        """释放并关闭执行锁。"""
+
+        handle = self._handle
+        if handle is None:
+            return
+        self._handle = None
         try:
-            import ctypes
+            if os.name == "nt":
+                import msvcrt
 
-            kernel32 = ctypes.windll.kernel32
-            kernel32.OpenProcess.restype = ctypes.c_void_p
-            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not handle:
-                return False
-            try:
-                exit_code = ctypes.c_ulong()
-                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                    return False
-                return exit_code.value == 259  # STILL_ACTIVE
-            finally:
-                kernel32.CloseHandle(handle)
-        except Exception:
-            return False
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
+def acquire_graph_action_hold(
+    conn: sqlite3.Connection,
+    decision_id: int,
+) -> GraphActionHold | None:
+    """非阻塞取得本机执行锁；返回 None 表示另一进程正在执行该动作。"""
+
+    if type(decision_id) is not int or decision_id <= 0:
+        raise RecordError("graph_hold_decision_invalid")
+    database = _connection_main_path(conn)
+    key = hashlib.sha256(database.encode("utf-8")).hexdigest()[:24]
+    root = Path(tempfile.gettempdir()) / "job-agent-graph-holds" / key
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"action-{decision_id}.hold"
+    handle = open(path, "a+b")
     try:
-        os.kill(pid, 0)
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"1")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return GraphActionHold(handle)
     except OSError:
-        return False
-    return True
-
-
-def _parse_local_time(value: object) -> datetime | None:
-    """把持久化 ISO 时间解析为带时区对象；未知格式返回 None。"""
-
-    if not isinstance(value, str) or not value:
+        handle.close()
         return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.astimezone()
 
 
-def _holder_active(
-    payload: dict[str, Any],
-    *,
-    current_pid: int,
-    now: datetime,
-    ttl_seconds: int,
-) -> bool:
-    """判断另一存活进程是否仍持有该预留；同进程或已过期允许只读核对。"""
-
-    owner_pid = payload.get("owner_pid")
-    if type(owner_pid) is not int or owner_pid <= 0 or owner_pid == current_pid:
-        return False
-    if not _process_alive(owner_pid):
-        return False
-    heartbeat = _parse_local_time(payload.get("heartbeat_at") or payload.get("claimed_at"))
-    if heartbeat is None:
-        return True
-    return (now - heartbeat).total_seconds() <= ttl_seconds
-
-
-def _lease_from_row(
-    row: sqlite3.Row,
-    *,
-    current_pid: int,
-    now: datetime,
-) -> GraphActionLease:
-    """把数据库行转换为带持有者判断的只读锁定记录。"""
+def _lease_from_row(row: sqlite3.Row) -> GraphActionLease:
+    """把数据库行转换为只读锁定记录；持有状态由本机执行锁判断。"""
 
     payload = _decode_record_json(row["decision_value"])
     state = _graph_action_state(row["action_result"], row["decision_value"])
@@ -305,10 +308,7 @@ def _lease_from_row(
         page_kind=page_kind if isinstance(page_kind, str) else None,
         owner_pid=owner_pid if type(owner_pid) is int else None,
         reconcile_attempts=int(payload.get("reconcile_attempts") or 0),
-        holder_active=state == "reserved" and _holder_active(
-            payload, current_pid=current_pid, now=now,
-            ttl_seconds=GRAPH_ACTION_LEASE_TTL_SECONDS,
-        ),
+        holder_active=False,
     )
 
 
@@ -425,9 +425,7 @@ def reserve_graph_action(
             (workflow_id, GRAPH_ACTION_DECISION, subject_type, subject_key),
         ).fetchone()
         if row is not None:
-            lease = _lease_from_row(
-                row, current_pid=os.getpid(), now=datetime.now().astimezone(),
-            )
+            lease = _lease_from_row(row)
             ctx.connection.commit()
             return lease
         encoded = _record_json({
@@ -440,7 +438,6 @@ def reserve_graph_action(
             "owner_pid": os.getpid(),
             "owner_token": uuid.uuid4().hex,
             "claimed_at": now,
-            "heartbeat_at": now,
             "reconcile_attempts": 0,
             "transitions": [],
         })
@@ -503,51 +500,30 @@ def latest_root_graph_action(
     ).fetchone()
     if row is None:
         return None
-    return _lease_from_row(
-        row, current_pid=os.getpid(), now=datetime.now().astimezone(),
-    )
+    return _lease_from_row(row)
 
 
-def touch_graph_action(
-    ctx: RunContext,
+def graph_action_by_id(
+    conn: sqlite3.Connection,
     decision_id: int,
     *,
     workflow_id: str,
     subject_key: str,
-) -> bool:
-    """刷新活跃执行者的预留心跳，避免长动作被其他进程误判为过期。"""
+) -> GraphActionLease | None:
+    """按持久键重新读取预留；用于取得本机执行锁后确认最新业务状态。"""
 
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
     subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
-    now = ctx.now_local()
-    _begin_immediate(ctx.connection)
-    try:
-        row = ctx.connection.execute(
-            """SELECT decision_value FROM workflow_decisions
-               WHERE id = ? AND decision_type = ? AND workflow_id = ?
-                 AND subject_key = ?""",
-            (decision_id, GRAPH_ACTION_DECISION, workflow_id, subject_key),
-        ).fetchone()
-        if row is None:
-            raise RecordError("graph_action_update_target_invalid")
-        value = _decode_record_json(row["decision_value"])
-        value["heartbeat_at"] = now
-        cursor = ctx.connection.execute(
-            """UPDATE workflow_decisions SET decision_value = ?, updated_at = ?
-               WHERE id = ? AND decision_type = ? AND workflow_id = ? AND subject_key = ?""",
-            (_record_json(value), now, decision_id, GRAPH_ACTION_DECISION,
-             workflow_id, subject_key),
-        )
-        if cursor.rowcount != 1:
-            raise RecordError("graph_action_update_conflict")
-        ctx.connection.commit()
-        return True
-    except RecordError:
-        ctx.connection.rollback()
-        raise
-    except sqlite3.Error as error:
-        ctx.connection.rollback()
-        raise RecordError("graph_action_touch_failed") from error
+    row = conn.execute(
+        """SELECT id, decision_value, action_result, subject_key
+           FROM workflow_decisions
+           WHERE id = ? AND decision_type = ? AND workflow_id = ?
+             AND subject_key = ?""",
+        (decision_id, GRAPH_ACTION_DECISION, workflow_id, subject_key),
+    ).fetchone()
+    if row is None:
+        return None
+    return _lease_from_row(row)
 
 
 def record_graph_action_result(

@@ -21,7 +21,8 @@ from .graph_runtime import checkpoint_path, checkpoint_session, graph_config
 
 
 UNREAD_GRAPH_WORKFLOW_ID = "unread_hr_graph"
-DEFAULT_RECONCILE_BUDGET = 2
+# 页面类别本身不能承接业务动作；登录、弹窗和未知页只进入复核/暂停。
+_ACTION_INELIGIBLE_PAGES = frozenset({"unknown", "login", "dialog"})
 
 
 class UnreadGraphState(TypedDict, total=False):
@@ -68,6 +69,8 @@ class UnreadGraphHooks:
     每个回调只返回稳定枚举、键和证据引用，不返回聊天正文、图片字节、
     设备句柄、凭据或模型原文。``identify_page`` 必须只读：它返回页面类别、
     当前稳定身份和目标动作计划，供图在动作前再次核对前台、页面和身份。
+    ``execute_action``/``observe_action`` 收到的是业务库原预留的动作键、步骤、
+    目标和预留 ID，不是可变图状态或新的 UI 计划。
     """
 
     admission: Callable[[], dict[str, Any]]
@@ -103,6 +106,19 @@ def _action_result(outcome: dict[str, Any] | None) -> str:
     return result if result in {"performed", "unknown", "not_performed"} else "unknown"
 
 
+def _valid_identity(identity: object) -> bool:
+    """身份必须是非空稳定键字典；空字典不能承接必做业务动作。"""
+
+    if not isinstance(identity, dict) or not identity:
+        return False
+    for key, value in identity.items():
+        if not isinstance(key, str) or not key:
+            return False
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return False
+    return True
+
+
 def _same_identity(pinned: dict[str, Any], current: dict[str, Any]) -> bool:
     """要求当前身份包含原稳定目标的全部键值，避免错目标被执行。"""
 
@@ -114,19 +130,20 @@ def _same_identity(pinned: dict[str, Any], current: dict[str, Any]) -> bool:
     return True
 
 
+def _identities_consistent(first: object, second: object) -> bool:
+    """要求同一次动作的两次识页身份稳定键完全一致。"""
+
+    if not _valid_identity(first) or not _valid_identity(second):
+        return False
+    return dict(first) == dict(second)
+
+
 class _UnreadGraphNodes:
     """把同步图节点绑定到同一根 operation、注入能力和动作预留记录。"""
 
-    def __init__(
-        self,
-        ctx: RunContext,
-        hooks: UnreadGraphHooks,
-        *,
-        reconcile_budget: int = DEFAULT_RECONCILE_BUDGET,
-    ) -> None:
+    def __init__(self, ctx: RunContext, hooks: UnreadGraphHooks) -> None:
         self.ctx = ctx
         self.hooks = hooks
-        self.reconcile_budget = reconcile_budget
 
     def admission(self, state: UnreadGraphState) -> dict[str, Any]:
         """先做无设备业务准入；暂停后重启也重新核对，失败零设备短路。"""
@@ -261,6 +278,7 @@ class _UnreadGraphNodes:
             "action_state": result,
             "action_result": result,
             "action_detail": evidence if isinstance(evidence, dict) else None,
+            "holder_active": False,
             "counts": records.graph_action_counts(self.ctx.connection, self.ctx.operation_id),
         }
         if result == "performed":
@@ -294,11 +312,22 @@ class _UnreadGraphNodes:
                 return self._start_planned_action(
                     state, page["kind"], page["identity"], page["plan"]
                 )
-            return self._reconcile_existing(
-                state, lease, page["kind"], page["identity"]
-            )
+            return self._reconcile_existing(lease, page["kind"], page["identity"])
         except records.RecordError:
             return {"stage": "action_boundary", **_pause("action_record_failed")}
+
+    def _action_context(self, lease: records.GraphActionLease) -> dict[str, Any]:
+        """只从业务库预留构造动作/观察上下文，不携带新 UI 计划或空快照。"""
+
+        return {
+            "operation_id": self.ctx.operation_id,
+            "reservation_id": lease.decision_id,
+            "action_type": lease.action_type,
+            "action_key": lease.subject_key,
+            "target": lease.target,
+            "page_kind": lease.page_kind,
+            "reconcile_attempts": lease.reconcile_attempts,
+        }
 
     def _start_planned_action(
         self,
@@ -307,60 +336,79 @@ class _UnreadGraphNodes:
         identity: dict[str, Any] | None,
         plan: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        """无既有预留时按当前计划建立唯一目标；计划漂移只暂停不执行。"""
+        """两次识页证据一致才建立动作；缺失、矛盾或空身份只暂停。"""
 
         action_type = state.get("action_type")
         action_key = state.get("action_key")
         planned_type = None
         planned_key = None
-        if isinstance(plan, dict) and plan.get("type") and plan.get("key"):
-            planned_type = str(plan["type"])
-            planned_key = str(plan["key"])
-        if not action_type and planned_type:
-            action_type, action_key = planned_type, planned_key
+        if isinstance(plan, dict):
+            if plan.get("type"):
+                planned_type = str(plan["type"])
+            if plan.get("key"):
+                planned_key = str(plan["key"])
         if not action_type or not action_key:
+            if planned_type or planned_key:
+                return {"stage": "action_boundary", **_pause("plan_changed")}
             return {
                 "stage": "business_ready",
                 "action_state": "not_planned",
                 "terminal": "completed",
             }
-        if planned_key is not None and planned_key != str(action_key):
+        if planned_type is None or planned_key is None:
+            return {"stage": "action_boundary", **_pause("plan_missing")}
+        if planned_key != str(action_key):
             return {"stage": "action_boundary", **_pause("plan_changed")}
+        if planned_type != str(action_type):
+            return {"stage": "action_boundary", **_pause("step_changed")}
+        initial_page_kind = state.get("page_kind")
+        if page_kind in _ACTION_INELIGIBLE_PAGES or initial_page_kind in _ACTION_INELIGIBLE_PAGES:
+            return {"stage": "action_boundary", **_pause("page_not_actionable")}
+        if initial_page_kind and page_kind != initial_page_kind:
+            return {"stage": "action_boundary", **_pause("page_changed")}
         initial_identity = state.get("page_identity")
-        if isinstance(initial_identity, dict):
-            if identity is None:
+        if not _identities_consistent(initial_identity, identity):
+            if not _valid_identity(initial_identity) or not _valid_identity(identity):
                 return {"stage": "action_boundary", **_pause("identity_unavailable")}
-            if not _same_identity(initial_identity, identity):
-                return {"stage": "action_boundary", **_pause("target_mismatch")}
+            return {"stage": "action_boundary", **_pause("target_mismatch")}
         lease = records.reserve_graph_action(
             self.ctx,
             workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
             action_type=str(action_type),
             subject_type="conversation",
             subject_key=str(action_key),
-            payload={"target": identity, "page_kind": page_kind},
+            payload={
+                "target": dict(identity),
+                "page_kind": page_kind,
+                "step": str(action_type),
+            },
         )
         if lease.authority:
-            return self._execute(lease, state)
-        return self._reconcile_existing(state, lease, page_kind, identity)
+            return self._execute(lease)
+        return self._reconcile_existing(lease, page_kind, identity)
 
-    def _execute(
-        self,
-        lease: records.GraphActionLease,
-        state: UnreadGraphState,
-    ) -> dict[str, Any]:
-        """首次取得执行权后执行一次，并以业务键提交结果。"""
+    def _execute(self, lease: records.GraphActionLease) -> dict[str, Any]:
+        """首次取得执行权后在本机执行锁内执行一次并提交结果。"""
 
-        outcome = _hook(self.hooks.execute_action, dict(state))
-        result = _action_result(outcome)
-        evidence = outcome.get("detail") if outcome else None
-        records.record_graph_action_result(
-            self.ctx, lease.decision_id, result,
-            workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-            subject_key=lease.subject_key or "",
-            evidence=evidence if isinstance(evidence, dict) else None,
-            observed=False,
-        )
+        hold = records.acquire_graph_action_hold(self.ctx.connection, lease.decision_id)
+        if hold is None:
+            return {
+                "stage": "action_boundary", **self._pinned_update(lease),
+                "holder_active": True, **_pause("reservation_active"),
+            }
+        try:
+            outcome = _hook(self.hooks.execute_action, self._action_context(lease))
+            result = _action_result(outcome)
+            evidence = outcome.get("detail") if outcome else None
+            records.record_graph_action_result(
+                self.ctx, lease.decision_id, result,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                subject_key=lease.subject_key or "",
+                evidence=evidence if isinstance(evidence, dict) else None,
+                observed=False,
+            )
+        finally:
+            hold.release()
         return {
             **self._pinned_update(lease),
             **self._result_update(result, evidence, authority=True),
@@ -368,21 +416,23 @@ class _UnreadGraphNodes:
 
     def _reconcile_existing(
         self,
-        state: UnreadGraphState,
         lease: records.GraphActionLease,
         page_kind: str,
         identity: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        """核对原目标与预留；活跃持有者或错目标只暂停，绝不执行新计划。"""
+        """核对原目标与预留；持有者、错目标或错步骤只暂停，绝不核销原预留。"""
 
         base = self._pinned_update(lease)
-        if lease.page_kind and page_kind and lease.page_kind != page_kind:
+        if page_kind in _ACTION_INELIGIBLE_PAGES:
+            return {"stage": "action_boundary", **base, **_pause("page_not_actionable")}
+        if lease.page_kind and page_kind != lease.page_kind:
             return {"stage": "action_boundary", **base, **_pause("page_mismatch")}
-        if lease.target is not None:
-            if identity is None:
-                return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
-            if not _same_identity(lease.target, identity):
-                return {"stage": "action_boundary", **base, **_pause("target_mismatch")}
+        if not _valid_identity(lease.target):
+            return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
+        if not _valid_identity(identity):
+            return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
+        if not _same_identity(lease.target, identity):
+            return {"stage": "action_boundary", **base, **_pause("target_mismatch")}
         if lease.state == "performed":
             return {
                 "stage": "action_recorded", **base,
@@ -393,28 +443,61 @@ class _UnreadGraphNodes:
                 "stage": "action_recorded", **base,
                 **self._result_update("not_performed", None, authority=False),
             }
-        if lease.holder_active:
+        hold = records.acquire_graph_action_hold(self.ctx.connection, lease.decision_id)
+        if hold is None:
             return {
                 "stage": "action_boundary", **base, "holder_active": True,
                 **_pause("reservation_active"),
             }
-        if lease.reconcile_attempts >= self.reconcile_budget:
-            return {"stage": "action_boundary", **base, **_pause("reconcile_budget_exhausted")}
-        observation = _hook(self.hooks.observe_action, dict(state))
-        result = _action_result(observation)
-        evidence = observation.get("detail") if observation else None
-        records.record_graph_action_result(
-            self.ctx, lease.decision_id, result,
-            workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-            subject_key=lease.subject_key or "",
-            evidence=evidence if isinstance(evidence, dict) else None,
-            observed=True,
-        )
-        return {
-            **base,
-            "reconcile_attempts": lease.reconcile_attempts + 1,
-            **self._result_update(result, evidence, authority=False),
-        }
+        try:
+            latest = records.graph_action_by_id(
+                self.ctx.connection,
+                lease.decision_id,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                subject_key=lease.subject_key or "",
+            )
+            if latest is None:
+                return {"stage": "action_boundary", **base, **_pause("action_record_unreadable")}
+            base = self._pinned_update(latest)
+            if latest.state == "performed":
+                return {
+                    "stage": "action_recorded", **base,
+                    **self._result_update("performed", None, authority=False),
+                }
+            if latest.state == "not_performed":
+                return {
+                    "stage": "action_recorded", **base,
+                    **self._result_update("not_performed", None, authority=False),
+                }
+            observation = _hook(self.hooks.observe_action, self._action_context(latest))
+            observed_key = observation.get("action_key") if observation else None
+            observed_type = observation.get("action_type") if observation else None
+            if observed_key is not None and str(observed_key) != (latest.subject_key or ""):
+                return {
+                    "stage": "action_boundary", **base,
+                    **_pause("observation_target_mismatch"),
+                }
+            if observed_type is not None and str(observed_type) != (latest.action_type or ""):
+                return {
+                    "stage": "action_boundary", **base,
+                    **_pause("observation_step_mismatch"),
+                }
+            result = _action_result(observation)
+            evidence = observation.get("detail") if observation else None
+            records.record_graph_action_result(
+                self.ctx, latest.decision_id, result,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                subject_key=latest.subject_key or "",
+                evidence=evidence if isinstance(evidence, dict) else None,
+                observed=True,
+            )
+            return {
+                **base,
+                "reconcile_attempts": latest.reconcile_attempts + 1,
+                **self._result_update(result, evidence, authority=False),
+            }
+        finally:
+            hold.release()
 
     def finalize(self, state: UnreadGraphState) -> dict[str, Any]:
         """由图产生最终终态；未决动作保留根 operation，不跨批次收尾。"""
@@ -457,11 +540,9 @@ class _UnreadGraphNodes:
 
 
 def _resume_target(state: UnreadGraphState) -> str:
-    """按持久阶段选择恢复核对节点，避免恢复时先走无关业务节点。"""
+    """按持久阶段选择恢复核对节点；未绑定原预留时先重新识页取证。"""
 
-    if state.get("pinned_action_key") or state.get("action_key"):
-        return "action_boundary"
-    if state.get("stage") in {"action_recorded", "business_ready", "action_boundary"}:
+    if state.get("pinned_action_key") or state.get("stage") == "action_recorded":
         return "action_boundary"
     return "identify_page"
 
@@ -506,7 +587,6 @@ def build_unread_graph(
     ctx: RunContext,
     hooks: UnreadGraphHooks,
     checkpointer: Any,
-    reconcile_budget: int = DEFAULT_RECONCILE_BUDGET,
     interrupt_before: Sequence[str] | None = None,
 ) -> Any:
     """编译未读 HR 同步图，节点串行执行并写入同步 SQLite 检查点。
@@ -515,7 +595,7 @@ def build_unread_graph(
     或复验脚本构造 snapshot.next 场景）；生产入口默认不中断。
     """
 
-    nodes = _UnreadGraphNodes(ctx, hooks, reconcile_budget=reconcile_budget)
+    nodes = _UnreadGraphNodes(ctx, hooks)
     builder = StateGraph(UnreadGraphState)
     builder.add_node("admission", nodes.admission)
     builder.add_node("read_foreground", nodes.read_foreground)
@@ -599,7 +679,6 @@ def run_unread_graph(
     initial_fields: Mapping[str, Any] | None = None,
     max_seconds: int = 600,
     recursion_limit: int = 25,
-    reconcile_budget: int = DEFAULT_RECONCILE_BUDGET,
 ) -> dict[str, Any]:
     """同步执行未读图：复用根 operation 线程，检查点按业务库隔离。
 
@@ -608,8 +687,6 @@ def run_unread_graph(
 
     if type(max_seconds) is not int or max_seconds <= 0:
         raise records.RecordError("max_seconds_invalid")
-    if type(reconcile_budget) is not int or reconcile_budget <= 0:
-        raise records.RecordError("reconcile_budget_invalid")
     root_operation, created = records.ensure_root_operation(
         connection, workflow_id=workflow_id, platform=platform, operation_id=operation_id,
     )
@@ -620,10 +697,7 @@ def run_unread_graph(
     final_state: dict[str, Any]
     try:
         with checkpoint_session(business_db_path) as saver:
-            graph = build_unread_graph(
-                ctx=ctx, hooks=hooks, checkpointer=saver,
-                reconcile_budget=reconcile_budget,
-            )
+            graph = build_unread_graph(ctx=ctx, hooks=hooks, checkpointer=saver)
             snapshot = graph.get_state(config)
             values = dict(snapshot.values or {})
             pending = tuple(snapshot.next or ())
@@ -636,6 +710,7 @@ def run_unread_graph(
                 seed.update({
                     "resumed": True, "finished": False, "terminal": None,
                     "pause_reason": None, "switch_attempts": 0,
+                    "holder_active": False,
                 })
                 final_state = dict(graph.invoke(seed, config))
             elif values.get("terminal") == "completed":
@@ -681,7 +756,6 @@ def run_unread_graph(
 
 
 __all__ = [
-    "DEFAULT_RECONCILE_BUDGET",
     "UNREAD_GRAPH_WORKFLOW_ID",
     "UnreadGraphHooks",
     "UnreadGraphState",
