@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from device.interface import DeviceError
+from actions.device.interface import DeviceError
 
 from . import messages, navigation
 from .types import (

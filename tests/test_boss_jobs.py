@@ -10,8 +10,8 @@ from xml.sax.saxutils import escape
 from actions.boss import BossActions, JobsSource
 from actions.boss.jobs import JobRef, open_job, read_job_detail, read_job_list, scroll_jobs
 from actions.boss.types import BossActionError
-from device.interface import ForegroundApp, ScreenSize
-from device.trace import TraceContext
+from actions.device.interface import ForegroundApp, ScreenSize
+from actions.device.trace import TraceContext
 
 
 _PACKAGE = "com.hpbr.bosszhipin"

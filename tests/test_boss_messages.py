@@ -24,8 +24,8 @@ from actions.boss import (
     jobs,
     messages,
 )
-from device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
-from device.trace import TraceContext
+from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
+from actions.device.trace import TraceContext
 
 
 def _png_chunk(kind: bytes, data: bytes) -> bytes:

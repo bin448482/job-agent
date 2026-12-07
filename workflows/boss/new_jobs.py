@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Callable
 
 from actions.boss import BossActionError, BossActions, JobDetail, JobSummary, JobsSource, PageKind
-from device.interface import DeviceError, DeviceState
+from actions.device.interface import DeviceError, DeviceState
 
 from ..context import RunContext
 from .. import records

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from device import AndroidAdbDevice, DeviceOperationError, DeviceTimeoutError, TraceContext
+from actions.device import AndroidAdbDevice, DeviceOperationError, DeviceTimeoutError, TraceContext
 
 
 def completed(
@@ -40,7 +40,7 @@ class DeviceTextInputTests(unittest.TestCase):
         text = "Hi 'there' \"50% & $(echo unsafe); done"
         encoded = text.replace(" ", "%s")
 
-        with patch("device.android_adb.subprocess.run", return_value=completed()) as run:
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed()) as run:
             device.input_text(text)
 
         argv = run.call_args.args[0]
@@ -56,7 +56,7 @@ class DeviceTextInputTests(unittest.TestCase):
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
 
-        with patch("device.android_adb.subprocess.run") as run:
+        with patch("actions.device.android_adb.subprocess.run") as run:
             for text, method in cases:
                 with self.subTest(text=text), self.assertRaises(DeviceOperationError) as raised:
                     device.input_text(text, method=method)
@@ -75,7 +75,7 @@ class DeviceTextInputTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         for method in ("adb_input", "adb_keyboard"):
             with self.subTest(method=method), patch(
-                "device.android_adb.subprocess.run",
+                "actions.device.android_adb.subprocess.run",
                 side_effect=subprocess.TimeoutExpired(["adb"], 0.01),
             ) as run:
                 with self.assertRaises(DeviceTimeoutError) as raised:
@@ -95,7 +95,7 @@ class DeviceTextInputTests(unittest.TestCase):
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
         for text in ("中文 English 123 ，。！？'\"%s&$(x)", "行一\n行二\t😀", "中" * 1000):
-            with self.subTest(length=len(text)), patch("device.android_adb.subprocess.run", return_value=completed()) as run:
+            with self.subTest(length=len(text)), patch("actions.device.android_adb.subprocess.run", return_value=completed()) as run:
                 device.input_text(text, method="adb_keyboard")
             argv = run.call_args.args[0]
             self.assertEqual(argv[1:-1], ["-s", "selected", "shell", "am", "broadcast", "-p", "com.android.adbkeyboard", "-a", "ADB_INPUT_B64", "--es", "msg"])
@@ -109,7 +109,7 @@ class DeviceTextInputTests(unittest.TestCase):
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
         response = subprocess.CompletedProcess(["adb"], 0, "Error: receiver failed", "")
-        with patch("device.android_adb.subprocess.run", return_value=response):
+        with patch("actions.device.android_adb.subprocess.run", return_value=response):
             with self.assertRaises(DeviceOperationError) as raised:
                 device.input_text("中文", method="adb_keyboard")
         error = raised.exception
@@ -125,7 +125,7 @@ class DeviceTextInputTests(unittest.TestCase):
 
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
-        with patch("device.android_adb.subprocess.run") as run:
+        with patch("actions.device.android_adb.subprocess.run") as run:
             device.input_text("")
             with self.assertRaises(ValueError):
                 device.input_text("test", method="unknown")
@@ -160,7 +160,7 @@ class DeviceTextInputTests(unittest.TestCase):
         """显式输入重试才清空，不增加任何连接查询或发送动作。"""
         device, directory = self.make_device()
         self.addCleanup(directory.cleanup)
-        with patch('device.android_adb.subprocess.run', return_value=completed()) as run:
+        with patch('actions.device.android_adb.subprocess.run', return_value=completed()) as run:
             device.input_text('合成文字', method='adb_keyboard', replace_existing=True)
         self.assertEqual(len(run.call_args_list), 2)
         self.assertIn('ADB_CLEAR_TEXT', run.call_args_list[0].args[0])
@@ -184,7 +184,7 @@ class DeviceTextInputTests(unittest.TestCase):
             completed(stdout=previous),
             completed(),
         ]
-        with patch("device.android_adb.subprocess.run", side_effect=responses) as run:
+        with patch("actions.device.android_adb.subprocess.run", side_effect=responses) as run:
             session = device.prepare_text_input("com.android.adbkeyboard", timeout_s=5)
             device.restore_text_input(session, timeout_s=5)
 

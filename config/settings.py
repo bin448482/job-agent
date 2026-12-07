@@ -55,7 +55,7 @@ class Settings:
     def to_adb_config(self):
         """构造设备层使用的 ADB 配置，避免各处重复传路径。"""
 
-        from device.interface import AdbConfig
+        from actions.device.interface import AdbConfig
 
         return AdbConfig(adb_path=self.adb_path)
 

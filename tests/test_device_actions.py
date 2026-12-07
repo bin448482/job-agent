@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from device import AdbConfig, AndroidAdbDevice, DeviceKey, DeviceOperationError, TraceContext
-from device.actions import launch_app, press_key, swipe, tap
+from actions.device import AdbConfig, AndroidAdbDevice, DeviceKey, DeviceOperationError, TraceContext
+from actions.device.actions import launch_app, press_key, swipe, tap
 
 
 class DeviceActionsTests(unittest.TestCase):
@@ -87,7 +87,7 @@ class DeviceActionsTests(unittest.TestCase):
         actual_trace = TraceContext.create("launch_trace", log_dir=self.trace_directory.name)
         actual_device = AndroidAdbDevice("selected", config=AdbConfig("adb-custom"), trace=actual_trace)
         with patch(
-            "device.android_adb.subprocess.run",
+            "actions.device.android_adb.subprocess.run",
             return_value=subprocess.CompletedProcess(
                 ["adb"], 0, "No activities found to run, monkey aborted.\n", ""
             ),

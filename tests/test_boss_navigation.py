@@ -10,8 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from actions.boss import BossActionError, BossActions, JobsSource, NavigationTarget, PageKind
-from device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
-from device.trace import TraceContext
+from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
+from actions.device.trace import TraceContext
 
 
 class _FakeDevice:

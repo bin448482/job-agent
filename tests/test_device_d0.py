@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from device import (
+from actions.device import (
     AdbConfig,
     Adjustment,
     AndroidAdbDevice,
@@ -45,7 +45,7 @@ class DeviceD0Tests(unittest.TestCase):
 
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
-        with patch("device.android_adb.subprocess.run", return_value=completed("List of devices attached\nA\tdevice\nB\toffline\nC\tunauthorized\nD\tbootloader\n")):
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed("List of devices attached\nA\tdevice\nB\toffline\nC\tunauthorized\nD\tbootloader\n")):
             devices = list_devices(config=AdbConfig("C:\\Android SDK\\adb.exe"), trace=trace)
         self.assertEqual([device.state for device in devices], [DeviceState.READY, DeviceState.OFFLINE, DeviceState.UNAUTHORIZED, DeviceState.UNKNOWN])
 
@@ -54,7 +54,7 @@ class DeviceD0Tests(unittest.TestCase):
 
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
-        with patch("device.android_adb.subprocess.run", return_value=completed("List of devices attached\nother\tdevice\n")):
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed("List of devices attached\nother\tdevice\n")):
             device = AndroidAdbDevice("selected", trace=trace)
             self.assertEqual(device.get_state(), DeviceState.DISCONNECTED)
 
@@ -63,7 +63,7 @@ class DeviceD0Tests(unittest.TestCase):
 
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
-        with patch("device.android_adb.subprocess.run", return_value=completed("List of devices attached\n")) as run:
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed("List of devices attached\n")) as run:
             list_devices(config=AdbConfig("C:\\SDK Folder\\adb.exe"), trace=trace, timeout_s=2.5)
         run.assert_called_once()
         args, kwargs = run.call_args
@@ -76,17 +76,17 @@ class DeviceD0Tests(unittest.TestCase):
 
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
-        with patch("device.android_adb.subprocess.run", side_effect=FileNotFoundError):
+        with patch("actions.device.android_adb.subprocess.run", side_effect=FileNotFoundError):
             with self.assertRaises(DeviceOperationError) as raised:
                 list_devices(trace=trace)
         self.assertEqual(raised.exception.reason, "adb_unavailable")
         self.assertEqual(raised.exception.trace_id, "trace_test")
 
-        with patch("device.android_adb.subprocess.run", side_effect=subprocess.TimeoutExpired(["adb"], 1)):
+        with patch("actions.device.android_adb.subprocess.run", side_effect=subprocess.TimeoutExpired(["adb"], 1)):
             with self.assertRaises(DeviceTimeoutError):
                 list_devices(trace=trace)
 
-        with patch("device.android_adb.subprocess.run", return_value=completed("broken\n")):
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed("broken\n")):
             with self.assertRaises(DeviceOperationError) as raised:
                 list_devices(trace=trace)
         self.assertEqual(raised.exception.reason, "invalid_output")
@@ -97,9 +97,9 @@ class DeviceD0Tests(unittest.TestCase):
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
         serial = "SERIAL-SECRET"
-        with patch("device.android_adb.subprocess.run", return_value=completed(f"List of devices attached\n{serial}\tdevice\n")):
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed(f"List of devices attached\n{serial}\tdevice\n")):
             AndroidAdbDevice(serial, trace=trace).get_state()
-        with patch("device.android_adb.subprocess.run", return_value=completed(stderr=f"failed for {serial}", returncode=1)):
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed(stderr=f"failed for {serial}", returncode=1)):
             with self.assertRaises(DeviceOperationError) as raised:
                 list_devices(trace=trace)
         self.assertNotIn(serial, str(raised.exception))
@@ -117,7 +117,7 @@ class DeviceD0Tests(unittest.TestCase):
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
         responses = [completed("Android Debug Bridge version 1.0.41\n"), completed("List of devices attached\n")]
-        with patch("device.android_adb.subprocess.run", side_effect=responses) as run:
+        with patch("actions.device.android_adb.subprocess.run", side_effect=responses) as run:
             report = diagnose(config=AdbConfig(), trace=trace, failed_operation_id="op-failed")
         self.assertEqual(report.related_operation_id, "op-failed")
         self.assertEqual([call.args[0][1] for call in run.call_args_list], ["version", "devices"])
@@ -144,7 +144,7 @@ class DeviceD0Tests(unittest.TestCase):
         candidate.write_bytes(b"test executable placeholder")
         old = AdbConfig("old-adb")
         device = AndroidAdbDevice("selected", config=old, trace=trace)
-        with patch("device.android_adb.subprocess.run") as run, patch("device.doctor.os.access", return_value=True):
+        with patch("actions.device.android_adb.subprocess.run") as run, patch("actions.device.doctor.os.access", return_value=True):
             result = apply_adjustment(Adjustment("set_adb_path", str(candidate)), config=old,
                                       trace=trace, failed_operation_id="failed-1")
             self.assertEqual(result.status, "applied")
@@ -194,7 +194,7 @@ class DeviceD0Tests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         output = b"\x89PNG\r\n\x1a\n"
         with patch(
-            "device.android_adb.subprocess.run",
+            "actions.device.android_adb.subprocess.run",
             return_value=subprocess.CompletedProcess(["adb"], 0, output, b""),
         ) as run:
             device = AndroidAdbDevice("selected", config=AdbConfig("adb-custom"), trace=trace)
@@ -215,7 +215,7 @@ class DeviceD0Tests(unittest.TestCase):
 
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
-        with patch("device.android_adb.subprocess.run", return_value=completed("screen size: 1080x2400\n")) as run:
+        with patch("actions.device.android_adb.subprocess.run", return_value=completed("screen size: 1080x2400\n")) as run:
             device = AndroidAdbDevice("selected", trace=trace)
             result = device._run_device_command("get_screen_size", ["shell", "wm", "size"], timeout_s=2.0)
 
@@ -229,7 +229,7 @@ class DeviceD0Tests(unittest.TestCase):
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
         with patch(
-            "device.android_adb.subprocess.run",
+            "actions.device.android_adb.subprocess.run",
             side_effect=subprocess.TimeoutExpired(["adb"], 0.01),
         ) as run:
             device = AndroidAdbDevice("selected", trace=trace)
@@ -253,7 +253,7 @@ class DeviceD0Tests(unittest.TestCase):
         trace, directory = self.trace()
         self.addCleanup(directory.cleanup)
         with patch(
-            "device.android_adb.subprocess.run",
+            "actions.device.android_adb.subprocess.run",
             return_value=completed(stderr="failed", returncode=1),
         ):
             device = AndroidAdbDevice("selected", trace=trace)
@@ -272,8 +272,8 @@ class DeviceD0Tests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         device = AndroidAdbDevice("selected", trace=trace)
         with (
-            patch("device.android_adb.time.monotonic", return_value=11.0),
-            patch("device.android_adb.subprocess.run") as run,
+            patch("actions.device.android_adb.time.monotonic", return_value=11.0),
+            patch("actions.device.android_adb.subprocess.run") as run,
         ):
             with self.assertRaises(DeviceTimeoutError) as raised:
                 device._run_device_command(
@@ -294,8 +294,8 @@ class DeviceD0Tests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         device = AndroidAdbDevice("selected", trace=trace)
         with (
-            patch("device.android_adb.time.monotonic", return_value=10.0),
-            patch("device.android_adb.subprocess.run") as run,
+            patch("actions.device.android_adb.time.monotonic", return_value=10.0),
+            patch("actions.device.android_adb.subprocess.run") as run,
         ):
             with self.assertRaises(DeviceTimeoutError) as raised:
                 device._run_device_command(

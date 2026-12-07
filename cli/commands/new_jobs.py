@@ -8,7 +8,7 @@ from pathlib import Path
 from actions.boss import BossActions
 from config.settings import Settings
 from database.queries import open_db
-from device import AndroidAdbDevice, TraceContext
+from actions.device import AndroidAdbDevice, TraceContext
 from workflows.boss.new_jobs import new_operation_id, run_new_job_batch
 from workflows.context import RunContext
 from workflows.llm import LLMError, compose_greeting, validate_llm_settings
