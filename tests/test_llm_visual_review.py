@@ -1,4 +1,4 @@
-"""验证受限视觉审核合同、12 个审核点、图像拼制、帧序/引用与条件边路由。
+"""验证受限视觉审核合同、分阶段帧绑定、图像拼制、语义一致性和条件边路由。
 
 测试只使用合成 PNG、合成 XML 事实和合成模型响应，不访问网络、设备、真实数据库、
 真实画像或历史私有证据。
@@ -34,6 +34,9 @@ from llm.visual_review import (
     validate_visual_observation,
 )
 
+_DEFAULT_PACKAGE = "com.example.boss"
+_OTHER_PACKAGE = "org.example.other"
+
 
 def _solid_png(color=(200, 200, 200), size=(120, 240)) -> bytes:
     """用 Pillow 生成纯色合成 PNG，供拼制和调用点检查使用。"""
@@ -56,12 +59,13 @@ def _settings() -> Settings:
     )
 
 
-def _foreground(*, verified: bool = True, page: str = "chat") -> ForegroundFacts:
+def _foreground(*, package: str = _DEFAULT_PACKAGE, verified: bool = True,
+                page: str = "chat") -> ForegroundFacts:
     """构造由设备核验的合成前台事实。"""
 
     return ForegroundFacts(
         page=page,
-        package="com.example.boss" if verified else None,
+        package=package if verified else None,
         capture_verified=verified,
     )
 
@@ -75,44 +79,53 @@ def _target() -> TargetFacts:
     )
 
 
-def _frames(point: str, png_by_role: dict[str, bytes] | None = None) -> list[FrameInput]:
-    """按审核点声明的帧角色构造合成帧输入。"""
+def _frames(point: str, stage: str, *,
+            package_by_role: dict[str, str] | None = None,
+            source_prefix: str | None = None) -> list[FrameInput]:
+    """按审核阶段声明的帧角色构造合成帧输入。"""
 
-    spec = review_spec(point)
-    images = png_by_role or {}
+    stage_spec = review_spec(point).stage(stage)
+    packages = package_by_role or {}
+    prefix = source_prefix or f"evidence/{point}/{stage}"
     return [
         FrameInput(
             frame_id=f"f{index}",
             role=role,
             caption=f"{role} 合成帧",
-            source_ref=f"evidence/{point}/f{index}.png",
-            png=images.get(role, _solid_png((index * 40, 120, 200))),
+            source_ref=f"{prefix}/f{index}.png",
+            png=_solid_png((index * 40, 120, 200)),
+            foreground=_foreground(package=packages.get(role, _DEFAULT_PACKAGE)),
         )
-        for index, role in enumerate(spec.frames, start=1)
+        for index, role in enumerate(stage_spec.frames, start=1)
     ]
 
 
-def _request(point: str, **overrides):
+def _request(point: str, stage: str, *, frames=None, expected_package=_DEFAULT_PACKAGE,
+             target=None):
     """构建带合成前台与身份事实的审核请求。"""
 
     spec = review_spec(point)
-    values = {
-        "capture_ref": f"capture:{point}",
-        "foreground": _foreground(),
-        "target": _target() if spec.identity_required else None,
-    }
-    values.update(overrides)
-    return build_visual_request(point, _frames(point), **values)
+    return build_visual_request(
+        point,
+        stage,
+        frames if frames is not None else _frames(point, stage),
+        capture_ref=f"capture:{point}:{stage}",
+        expected_package=expected_package,
+        target=target if target is not None else (
+            _target() if spec.identity_required else None
+        ),
+    )
 
 
 def _observation(request, **overrides) -> dict:
     """构造与请求绑定、默认匹配成功的合成观察值。"""
 
-    spec = review_spec(request.review_point)
+    stage_spec = review_spec(request.review_point).stage(request.stage)
     values = {
         "step": request.review_point,
+        "stage": request.stage,
         "decision": "matched",
-        "observed_page": spec.matched_observations[0],
+        "observed_page": stage_spec.matched_observations[0],
         "identity": "target_confirmed" if request.identity_required else "not_applicable",
         "foreground_matches": True,
         "control_states": [
@@ -140,34 +153,36 @@ def _response(content: dict) -> bytes:
 
 
 class ReviewRegistryTests(unittest.TestCase):
-    """覆盖 12 个审核点注册、观察集合和合成匹配观察。"""
+    """覆盖 12 个审核点、分阶段注册和合成匹配观察。"""
 
-    def test_all_twelve_review_points_are_registered(self):
-        """方案中的 12 个时点各有一个自洽注册项。"""
+    def test_all_twelve_review_points_have_stages(self):
+        """方案中的 12 个时点各有一个或多个自洽阶段。"""
 
         self.assertEqual(len(REVIEW_POINTS), 12)
         self.assertEqual(len(set(REVIEW_POINTS)), 12)
         for point in REVIEW_POINTS:
             with self.subTest(point=point):
                 spec = review_spec(point)
-                self.assertIn(tuple(spec.frames), {
-                    ("single",), ("before", "after"), ("before", "action", "after"),
-                })
-                self.assertTrue(spec.allowed_observations)
-                self.assertTrue(set(spec.matched_observations) <= set(spec.allowed_observations))
-                for control in spec.controls:
-                    self.assertIn(control.frame_role, spec.frames)
-                    self.assertTrue(control.allowed_states)
+                self.assertTrue(spec.stages)
+                for stage in spec.stages:
+                    self.assertIn(tuple(stage.frames), {
+                        ("current",), ("before",), ("action",), ("after",),
+                        ("before", "action"), ("action", "after"),
+                        ("before", "after"), ("before", "action", "after"),
+                    })
+                    self.assertTrue(set(stage.matched_observations)
+                                    <= set(stage.allowed_observations))
 
-    def test_every_point_accepts_a_synthetic_matched_observation(self):
-        """每个审核点都能构建请求并通过合成匹配观察，路由为放行。"""
+    def test_every_stage_accepts_a_synthetic_matched_observation(self):
+        """每个审核阶段的默认合成观察都能通过校验并放行。"""
 
         for point in REVIEW_POINTS:
-            with self.subTest(point=point):
-                request = _request(point)
-                observation = VisualObservationOutput(**_observation(request))
-                validate_visual_observation(observation, request)
-                self.assertEqual(route_observation(observation, request), "proceed")
+            for stage in review_spec(point).stages:
+                with self.subTest(point=point, stage=stage.stage):
+                    request = _request(point, stage.stage)
+                    observation = VisualObservationOutput(**_observation(request))
+                    validate_visual_observation(observation, request)
+                    self.assertEqual(route_observation(observation, request), "proceed")
 
     def test_prompt_version_matches_contract(self):
         """外置提示词首行版本与合同常量一致。"""
@@ -177,13 +192,314 @@ class ReviewRegistryTests(unittest.TestCase):
         self.assertEqual(prompt.version, "visual_review_v1")
 
 
+class StageBindingTests(unittest.TestCase):
+    """覆盖按动作阶段绑定真实帧，不能伪造未来帧。"""
+
+    def test_resume_existing_check_uses_only_current_frame(self):
+        """发简历前已有结果审核只绑定当前真实帧。"""
+
+        request = _request("unread_resume", "existing_check")
+        self.assertEqual([frame.role for frame in request.frames], ["current"])
+        observation = VisualObservationOutput(**_observation(request))
+        validate_visual_observation(observation, request)
+
+        with self.assertRaisesRegex(ValueError, "visual_frames_mismatch"):
+            build_visual_request(
+                "unread_resume", "existing_check", _frames("unread_resume", "after_click"),
+                capture_ref="cap", expected_package=_DEFAULT_PACKAGE, target=_target(),
+            )
+
+    def test_resume_after_click_cannot_fake_future_frame(self):
+        """点击后审核要求前置和后置两帧，只给前置帧不能伪造未来帧。"""
+
+        stage_spec = review_spec("unread_resume").stage("after_click")
+        self.assertEqual(stage_spec.frames, ("before", "after"))
+        only_before = _frames("unread_resume", "after_click")[:1]
+        with self.assertRaisesRegex(ValueError, "visual_frames_mismatch"):
+            build_visual_request(
+                "unread_resume", "after_click", only_before,
+                capture_ref="cap", expected_package=_DEFAULT_PACKAGE, target=_target(),
+            )
+
+    def test_wechat_confirm_check_is_independent_action_frame(self):
+        """点确认前可只用确认框当前帧独立审核。"""
+
+        request = _request("unread_wechat", "confirm_check")
+        self.assertEqual([frame.role for frame in request.frames], ["action"])
+        observation = VisualObservationOutput(
+            **_observation(request, observed_page="wechat_dialog_confirm")
+        )
+        validate_visual_observation(observation, request)
+
+    def test_wechat_after_return_uses_only_after_frame(self):
+        """确认后返回审核可绑定单独后置帧。"""
+
+        request = _request("unread_wechat", "after_return")
+        self.assertEqual([frame.role for frame in request.frames], ["after"])
+        observation = VisualObservationOutput(**_observation(request))
+        validate_visual_observation(observation, request)
+
+    def test_send_stage_cannot_use_pre_send_frame_only(self):
+        """发送后审核必须有前置和后置帧，不能只凭发送前画面宣称成功。"""
+
+        only_before = _frames("jobs_greeting_send", "send_check")[:1]
+        with self.assertRaisesRegex(ValueError, "visual_frames_mismatch"):
+            build_visual_request(
+                "jobs_greeting_send", "send_check", only_before,
+                capture_ref="cap", expected_package=_DEFAULT_PACKAGE, target=_target(),
+            )
+
+
+class ResumeSemanticTests(unittest.TestCase):
+    """覆盖发简历阶段页面观察与关键控件的一致性。"""
+
+    def _after_click_request(self):
+        """构造发简历点击后的两帧请求。"""
+
+        return _request("unread_resume", "after_click")
+
+    def test_resume_check_appeared_requires_green_check(self):
+        """观察为出现对勾时，后置帧简历项必须是对勾。"""
+
+        request = self._after_click_request()
+        rows = _observation(request)["control_states"]
+        rows[1] = {"control_key": "resume", "frame_id": "f2", "state": "unknown_badge"}
+        observation = VisualObservationOutput(
+            **_observation(request, observed_page="resume_check_appeared", control_states=rows)
+        )
+        with self.assertRaisesRegex(ValueError, "visual_control_observation_conflict"):
+            validate_visual_observation(observation, request)
+
+    def test_resume_check_appeared_with_green_check_passes(self):
+        """后置帧为青绿对勾时允许匹配。"""
+
+        request = self._after_click_request()
+        observation = VisualObservationOutput(**_observation(request))
+        validate_visual_observation(observation, request)
+        self.assertEqual(route_observation(observation, request), "proceed")
+
+    def test_resume_conflict_is_rejected_at_call_site(self):
+        """调用点把语义冲突归为非法输出且不放行。"""
+
+        request = self._after_click_request()
+        rows = _observation(request)["control_states"]
+        rows[1] = {"control_key": "resume", "frame_id": "f2", "state": "unknown_badge"}
+        content = _observation(
+            request, observed_page="resume_check_appeared", control_states=rows
+        )
+
+        def transport(url, headers, body, timeout_s):
+            return 200, _response(content)
+
+        result = review_visual(_settings(), request, _frames("unread_resume", "after_click"),
+                               transport=transport)
+        self.assertEqual(result.status, "invalid_output")
+        self.assertFalse(result.passed)
+
+
+class AdjacentClockAndSendTests(unittest.TestCase):
+    """覆盖微信/电话相邻时钟、出站失败和真弹窗与内嵌卡冲突。"""
+
+    def test_wechat_clock_must_be_on_wechat_not_phone(self):
+        """微信请求中必须绑定微信项，不能把电话时钟归给微信。"""
+
+        request = _request("unread_wechat", "after_return")
+        rows = [
+            {"control_key": "wechat", "frame_id": "f1", "state": "present"},
+            {"control_key": "resume", "frame_id": "f1", "state": "green_check"},
+            {"control_key": "phone", "frame_id": "f1", "state": "clock_requesting"},
+        ]
+        observation = VisualObservationOutput(
+            **_observation(request, observed_page="wechat_clock_requesting",
+                           control_states=rows)
+        )
+        with self.assertRaisesRegex(ValueError, "visual_control_observation_conflict"):
+            validate_visual_observation(observation, request)
+
+    def test_phone_clock_must_be_on_phone_not_wechat(self):
+        """电话请求中必须绑定电话项，不能把微信时钟归给电话。"""
+
+        request = _request("unread_phone", "after_return")
+        rows = [
+            {"control_key": "phone", "frame_id": "f1", "state": "present"},
+            {"control_key": "resume", "frame_id": "f1", "state": "present"},
+            {"control_key": "wechat", "frame_id": "f1", "state": "clock_requesting"},
+        ]
+        observation = VisualObservationOutput(
+            **_observation(request, observed_page="phone_clock_requesting",
+                           control_states=rows)
+        )
+        with self.assertRaisesRegex(ValueError, "visual_control_observation_conflict"):
+            validate_visual_observation(observation, request)
+
+    def test_send_failed_requires_failed_bubble(self):
+        """发送失败观察要求后置帧出站气泡为 failed。"""
+
+        request = _request("jobs_greeting_send", "send_check")
+        rows = _observation(request)["control_states"]
+        rows[1] = {"control_key": "outbound_bubble", "frame_id": "f2", "state": "new"}
+        observation = VisualObservationOutput(
+            **_observation(request, decision="mismatched", observed_page="send_failed",
+                           control_states=rows)
+        )
+        with self.assertRaisesRegex(ValueError, "visual_control_observation_conflict"):
+            validate_visual_observation(observation, request)
+
+        rows[1] = {"control_key": "outbound_bubble", "frame_id": "f2", "state": "failed"}
+        accepted = VisualObservationOutput(
+            **_observation(request, decision="mismatched", observed_page="send_failed",
+                           control_states=rows)
+        )
+        validate_visual_observation(accepted, request)
+
+    def test_outbound_new_conflicts_with_failed_bubble(self):
+        """声明新增出站时不能同时把气泡记为失败。"""
+
+        request = _request("unread_reply", "send_check")
+        rows = _observation(request)["control_states"]
+        rows[1] = {"control_key": "outbound_bubble", "frame_id": "f2", "state": "failed"}
+        observation = VisualObservationOutput(
+            **_observation(request, observed_page="outbound_new", control_states=rows)
+        )
+        with self.assertRaisesRegex(ValueError, "visual_control_observation_conflict"):
+            validate_visual_observation(observation, request)
+
+    def test_blocking_dialog_conflicts_with_clear_chat(self):
+        """真弹窗观察要求遮挡控件为 blocking_dialog，不能同时声称无遮挡聊天。"""
+
+        request = _request("unread_chat_open", "open_check")
+        rows = [{"control_key": "obstruction", "frame_id": "f1", "state": "none"}]
+        observation = VisualObservationOutput(
+            **_observation(request, decision="mismatched", observed_page="blocking_dialog",
+                           control_states=rows)
+        )
+        with self.assertRaisesRegex(ValueError, "visual_control_observation_conflict"):
+            validate_visual_observation(observation, request)
+
+    def test_chat_target_conflicts_with_blocking_dialog(self):
+        """声明目标聊天时遮挡控件不得同时是阻挡弹窗。"""
+
+        request = _request("unread_chat_open", "open_check")
+        rows = [{"control_key": "obstruction", "frame_id": "f1", "state": "blocking_dialog"}]
+        observation = VisualObservationOutput(
+            **_observation(request, observed_page="chat_target", control_states=rows)
+        )
+        with self.assertRaisesRegex(ValueError, "visual_control_observation_conflict"):
+            validate_visual_observation(observation, request)
+
+
+class ForegroundPackageTests(unittest.TestCase):
+    """覆盖逐帧前台包核对，错包或多帧混入其他应用必须零上传。"""
+
+    def test_other_package_never_uploads(self):
+        """请求前台包为其他应用时，即使 capture_verified 也零上传。"""
+
+        calls = []
+
+        def transport(url, headers, body, timeout_s):
+            calls.append(body)
+            return 200, _response({})
+
+        request = _request(
+            "unread_chat_open", "open_check",
+            frames=_frames("unread_chat_open", "open_check",
+                           package_by_role={"current": _OTHER_PACKAGE}),
+            expected_package=_DEFAULT_PACKAGE,
+        )
+        result = review_visual(_settings(), request,
+                               _frames("unread_chat_open", "open_check",
+                                       package_by_role={"current": _OTHER_PACKAGE}),
+                               transport=transport)
+        self.assertEqual(result.status, "foreground_unverified")
+        self.assertFalse(result.passed)
+        self.assertEqual(calls, [])
+
+    def test_mixed_other_package_in_second_frame_never_uploads(self):
+        """多帧审核中任一帧属于其他应用时零上传。"""
+
+        calls = []
+
+        def transport(url, headers, body, timeout_s):
+            calls.append(body)
+            return 200, _response({})
+
+        frames = _frames("unread_resume", "after_click",
+                         package_by_role={"after": _OTHER_PACKAGE})
+        request = _request("unread_resume", "after_click", frames=frames)
+        result = review_visual(_settings(), request, frames, transport=transport)
+        self.assertEqual(result.status, "foreground_unverified")
+        self.assertEqual(calls, [])
+
+    def test_unverified_foreground_never_uploads(self):
+        """前台未核验时不调用模型、不上传无关画面。"""
+
+        calls = []
+
+        def transport(url, headers, body, timeout_s):
+            calls.append(body)
+            return 200, _response({})
+
+        frames = [
+            FrameInput(frame_id="f1", role="current", caption="当前帧",
+                       source_ref="evidence/unverified/f1.png",
+                       png=_solid_png(), foreground=_foreground(verified=False))
+        ]
+        request = _request("unread_chat_open", "open_check", frames=frames)
+        result = review_visual(_settings(), request, frames, transport=transport)
+        self.assertEqual(result.status, "foreground_unverified")
+        self.assertEqual(calls, [])
+
+
+class SourceRefConsistencyTests(unittest.TestCase):
+    """覆盖实际输入帧与请求声明不一致时传输前拒绝。"""
+
+    def test_wrong_source_ref_is_rejected_before_transport(self):
+        """实际帧原始引用被替换后，调用点在传输前拒绝。"""
+
+        calls = []
+
+        def transport(url, headers, body, timeout_s):
+            calls.append(body)
+            return 200, _response({})
+
+        request = _request("unread_chat_open", "open_check")
+        tampered = [
+            FrameInput(frame_id="f1", role="current", caption="当前帧",
+                       source_ref="unrelated/f1", png=_solid_png(),
+                       foreground=_foreground())
+        ]
+        result = review_visual(_settings(), request, tampered, transport=transport)
+        self.assertEqual(result.status, "input_invalid")
+        self.assertEqual(result.reason, "visual_frame_declaration_mismatch")
+        self.assertEqual(calls, [])
+
+    def test_wrong_frame_count_is_rejected_before_transport(self):
+        """实际帧数量与请求声明不一致时传输前拒绝。"""
+
+        calls = []
+
+        def transport(url, headers, body, timeout_s):
+            calls.append(body)
+            return 200, _response({})
+
+        request = _request("unread_chat_open", "open_check")
+        result = review_visual(_settings(), request, [], transport=transport)
+        self.assertEqual(result.status, "input_invalid")
+        self.assertEqual(calls, [])
+
+
 class FrameOrderAndReferenceTests(unittest.TestCase):
     """覆盖帧序、本次请求外引用和重复引用的拒绝。"""
+
+    def _pair_request(self):
+        """构造两帧发送阶段请求。"""
+
+        return _request("jobs_greeting_send", "send_check")
 
     def test_reversed_frame_order_is_rejected(self):
         """两帧对照必须按声明顺序引用，颠倒即拒绝。"""
 
-        request = _request("jobs_greeting_send")
+        request = self._pair_request()
         observation = VisualObservationOutput(
             **_observation(request, evidence_frames=["f2", "f1"])
         )
@@ -193,7 +509,7 @@ class FrameOrderAndReferenceTests(unittest.TestCase):
     def test_forged_frame_reference_is_rejected(self):
         """引用本次请求之外的帧序号必须被拒绝。"""
 
-        request = _request("jobs_greeting_send")
+        request = self._pair_request()
         observation = VisualObservationOutput(
             **_observation(request, evidence_frames=["f1", "f3"])
         )
@@ -203,72 +519,107 @@ class FrameOrderAndReferenceTests(unittest.TestCase):
     def test_matched_pair_must_reference_both_frames(self):
         """两帧审核在非不确定结论下必须引用全部帧。"""
 
-        request = _request("jobs_greeting_send")
-        observation = VisualObservationOutput(**_observation(request, evidence_frames=["f1"]))
+        request = self._pair_request()
+        observation = VisualObservationOutput(
+            **_observation(request, evidence_frames=["f1"])
+        )
         with self.assertRaisesRegex(ValueError, "visual_frame_order_mismatch"):
             validate_visual_observation(observation, request)
 
     def test_duplicate_evidence_frame_is_rejected_by_contract(self):
         """重复帧引用在合同层即被拒绝。"""
 
-        request = _request("jobs_greeting_send")
+        request = self._pair_request()
         with self.assertRaises(ValidationError):
             VisualObservationOutput(**_observation(request, evidence_frames=["f1", "f1"]))
 
 
-class ControlBindingTests(unittest.TestCase):
-    """覆盖控件键、帧绑定和状态允许值的严格校验。"""
+class IllegalOutputTests(unittest.TestCase):
+    """覆盖非法输出字段、枚举、阶段和不确定原因的拒绝。"""
 
-    def test_missing_control_state_breaks_binding(self):
-        """缺少任一控件观察都不放行。"""
+    def test_action_coordinate_and_free_text_fields_are_rejected(self):
+        """模型不能输出动作、坐标、命令或聊天回复字段。"""
 
-        request = _request("unread_resume")
-        rows = _observation(request)["control_states"][:-1]
-        observation = VisualObservationOutput(**_observation(request, control_states=rows))
-        with self.assertRaisesRegex(ValueError, "visual_control_binding_mismatch"):
-            validate_visual_observation(observation, request)
+        request = _request("unread_chat_open", "open_check")
+        for extra in (
+            {"coordinate": "10,20"},
+            {"command": "adb shell input tap 1 2"},
+            {"text": "任意回复"},
+            {"action": "tap"},
+            {"authorize_send": True},
+        ):
+            with self.subTest(extra=extra), self.assertRaises(ValidationError):
+                VisualObservationOutput(**{**_observation(request), **extra})
 
-    def test_extra_control_state_breaks_binding(self):
-        """增加请求未声明的控件观察同样拒绝。"""
+    def test_invalid_enums_and_stage_are_rejected(self):
+        """步骤、阶段、结论、页面、身份和控件状态都必须属于枚举。"""
 
-        request = _request("unread_resume")
-        rows = _observation(request)["control_states"] + [
-            {"control_key": "other", "frame_id": "f2", "state": "present"}
-        ]
-        observation = VisualObservationOutput(**_observation(request, control_states=rows))
-        with self.assertRaisesRegex(ValueError, "visual_control_binding_mismatch"):
-            validate_visual_observation(observation, request)
-
-    def test_state_outside_allowed_states_is_rejected(self):
-        """动作前简历项不允许出现青绿对勾状态。"""
-
-        request = _request("unread_resume")
+        request = _request("unread_chat_open", "open_check")
+        for override in (
+            {"step": "unknown_step"},
+            {"decision": "confirm"},
+            {"observed_page": "popup"},
+            {"identity": "same"},
+            {"undetermined_reason": "because"},
+        ):
+            with self.subTest(override=override), self.assertRaises(ValidationError):
+                VisualObservationOutput(**_observation(request, **override))
         rows = _observation(request)["control_states"]
-        rows[0] = {"control_key": "resume", "frame_id": "f1", "state": "green_check"}
-        observation = VisualObservationOutput(**_observation(request, control_states=rows))
-        with self.assertRaisesRegex(ValueError, "visual_control_state_not_allowed"):
+        rows[0] = {"control_key": "obstruction", "frame_id": "f1", "state": "clicked"}
+        with self.assertRaises(ValidationError):
+            VisualObservationOutput(**_observation(request, control_states=rows))
+
+    def test_stage_mismatch_is_rejected(self):
+        """输出阶段必须与请求阶段一致。"""
+
+        request = _request("unread_resume", "existing_check")
+        observation = VisualObservationOutput(
+            **_observation(request, stage="after_click")
+        )
+        with self.assertRaisesRegex(ValueError, "visual_stage_mismatch"):
+            validate_visual_observation(observation, request)
+
+    def test_undetermined_reason_consistency(self):
+        """不确定结论必须给原因，确定结论不得携带原因。"""
+
+        request = _request("unread_chat_open", "open_check")
+        with self.assertRaises(ValidationError):
+            VisualObservationOutput(
+                **_observation(request, decision="undetermined", observed_page="page_unknown")
+            )
+        with self.assertRaises(ValidationError):
+            VisualObservationOutput(**_observation(request, undetermined_reason="other"))
+
+    def test_decision_identity_conflict_is_rejected(self):
+        """身份已确认且页面属于成功观察时，不能同时声明不匹配。"""
+
+        request = _request("unread_chat_open", "open_check")
+        observation = VisualObservationOutput(
+            **_observation(request, decision="mismatched", observed_page="chat_target",
+                           identity="target_confirmed")
+        )
+        with self.assertRaisesRegex(ValueError, "visual_decision_identity_conflict"):
             validate_visual_observation(observation, request)
 
 
 class IdentityForegroundTests(unittest.TestCase):
-    """覆盖错会话、前台不一致和身份必填约束。"""
+    """覆盖错会话、身份必填和前台一致性。"""
 
     def test_wrong_session_does_not_pass(self):
         """身份明确不符时即使页面是聊天也不放行，路由为暂停。"""
 
-        request = _request("unread_chat_open")
-        values = _observation(
-            request, decision="mismatched", observed_page="chat_target",
-            identity="identity_mismatch",
+        request = _request("unread_chat_open", "open_check")
+        observation = VisualObservationOutput(
+            **_observation(request, decision="mismatched", observed_page="chat_target",
+                           identity="identity_mismatch")
         )
-        observation = VisualObservationOutput(**values)
         validate_visual_observation(observation, request)
         self.assertEqual(route_observation(observation, request), "pause")
 
     def test_identity_required_but_not_applicable_is_rejected(self):
         """要求身份核对的步骤不能填 not_applicable。"""
 
-        request = _request("unread_chat_open")
+        request = _request("unread_chat_open", "open_check")
         observation = VisualObservationOutput(
             **_observation(request, identity="not_applicable")
         )
@@ -278,7 +629,7 @@ class IdentityForegroundTests(unittest.TestCase):
     def test_matched_requires_foreground_match_and_confirmed_identity(self):
         """结论为匹配时前台必须一致且身份必须确认。"""
 
-        request = _request("unread_chat_open")
+        request = _request("unread_chat_open", "open_check")
         with self.assertRaisesRegex(ValueError, "visual_foreground_conflict"):
             validate_visual_observation(
                 VisualObservationOutput(**_observation(request, foreground_matches=False)),
@@ -290,144 +641,61 @@ class IdentityForegroundTests(unittest.TestCase):
                 request,
             )
 
-    def test_foreground_mismatch_routes_to_recapture(self):
-        """前台与截图冲突时条件边只要求重新取证，不推进业务。"""
 
-        request = _request("jobs_list_source")
-        observation = VisualObservationOutput(
-            **_observation(
-                request, decision="mismatched", observed_page="jobs_list_recommended",
-                foreground_matches=False,
-            )
-        )
-        validate_visual_observation(observation, request)
-        self.assertEqual(route_observation(observation, request), "recapture")
+class EntryRecoveryTests(unittest.TestCase):
+    """覆盖共享入口和恢复阶段的加载、不明与遮挡调用。"""
 
+    def test_entry_loading_and_occlusion_are_callable(self):
+        """入口加载/遮挡/不明观察可实际构建、校验并映射到重采或恢复。"""
 
-class IllegalOutputTests(unittest.TestCase):
-    """覆盖非法输出字段、枚举和不确定原因的拒绝。"""
+        request = _request("jobs_list_source", "entry")
+        for page, expected_route in (
+            ("page_loading", "recapture"),
+            ("page_occluded", "recover"),
+            ("page_unknown", "recapture"),
+        ):
+            with self.subTest(page=page):
+                observation = VisualObservationOutput(
+                    **_observation(request, decision="mismatched", observed_page=page)
+                )
+                validate_visual_observation(observation, request)
+                self.assertEqual(route_observation(observation, request), expected_route)
 
-    def test_action_coordinate_and_free_text_fields_are_rejected(self):
-        """模型不能输出动作、坐标、命令或聊天回复字段。"""
+    def test_recovery_dialog_and_inline_card_are_distinct(self):
+        """恢复阶段真弹窗走恢复，内嵌附件卡放行。"""
 
-        request = _request("unread_chat_open")
-        forbidden = (
-            {"coordinate": "10,20"},
-            {"command": "adb shell input tap 1 2"},
-            {"text": "任意回复"},
-            {"action": "tap"},
-            {"authorize_send": True},
-        )
-        for extra in forbidden:
-            with self.subTest(extra=extra), self.assertRaises(ValidationError):
-                VisualObservationOutput(**{**_observation(request), **extra})
-
-    def test_invalid_enums_are_rejected(self):
-        """步骤、结论、页面、身份和控件状态都必须属于枚举。"""
-
-        request = _request("unread_chat_open")
-        broken = (
-            {"step": "unknown_step"},
-            {"decision": "confirm"},
-            {"observed_page": "popup"},
-            {"identity": "same"},
-            {"undetermined_reason": "because"},
-        )
-        for override in broken:
-            with self.subTest(override=override), self.assertRaises(ValidationError):
-                VisualObservationOutput(**_observation(request, **override))
-        rows = _observation(request)["control_states"]
-        rows[0] = {"control_key": "obstruction", "frame_id": "f1", "state": "clicked"}
-        with self.assertRaises(ValidationError):
-            VisualObservationOutput(**_observation(request, control_states=rows))
-
-    def test_undetermined_reason_consistency(self):
-        """不确定结论必须给原因，确定结论不得携带原因。"""
-
-        request = _request("unread_chat_open")
-        with self.assertRaises(ValidationError):
-            VisualObservationOutput(
-                **_observation(request, decision="undetermined", observed_page="page_unknown")
-            )
-        with self.assertRaises(ValidationError):
-            VisualObservationOutput(**_observation(request, undetermined_reason="other"))
-
-
-class TopThreeDisambiguationTests(unittest.TestCase):
-    """覆盖简历对勾、双时钟、未知角标和真假遮挡的区分。"""
-
-    def test_resume_check_and_two_clocks_are_reported_separately(self):
-        """简历青绿对勾、微信时钟和电话时钟可同时正确归位。"""
-
-        request = _request("unread_resume")
-        rows = [
-            {"control_key": "resume", "frame_id": "f1", "state": "present"},
-            {"control_key": "resume", "frame_id": "f2", "state": "green_check"},
-            {"control_key": "wechat", "frame_id": "f2", "state": "clock_requesting"},
-            {"control_key": "phone", "frame_id": "f2", "state": "clock_requesting"},
-        ]
-        observation = VisualObservationOutput(
-            **_observation(request, observed_page="resume_check_appeared", control_states=rows)
-        )
-        validate_visual_observation(observation, request)
-        self.assertEqual(route_observation(observation, request), "proceed")
-
-    def test_wechat_and_phone_clocks_are_independent(self):
-        """换微信匹配时仍必须单独报告电话和简历入口状态。"""
-
-        request = _request("unread_wechat")
-        rows = [
-            {"control_key": "wechat", "frame_id": "f1", "state": "present"},
-            {"control_key": "wechat", "frame_id": "f2", "state": "dialog_confirm"},
-            {"control_key": "wechat", "frame_id": "f3", "state": "clock_requesting"},
-            {"control_key": "phone", "frame_id": "f3", "state": "clock_requesting"},
-            {"control_key": "resume", "frame_id": "f3", "state": "green_check"},
-        ]
-        observation = VisualObservationOutput(
-            **_observation(
-                request, observed_page="wechat_clock_requesting", control_states=rows
-            )
-        )
-        validate_visual_observation(observation, request)
-        self.assertEqual(route_observation(observation, request), "proceed")
-
-    def test_unknown_badge_is_observed_but_not_matched(self):
-        """未知角标可作为观察，但不构成匹配成功。"""
-
-        request = _request("unread_filter")
-        rows = [{"control_key": "unread_badge", "frame_id": "f2", "state": "unknown_badge"}]
-        observation = VisualObservationOutput(
-            **_observation(
-                request, decision="mismatched", observed_page="filter_unapplied",
-                control_states=rows,
-            )
-        )
-        validate_visual_observation(observation, request)
-        self.assertEqual(route_observation(observation, request), "pause")
-
-    def test_real_dialog_recovers_but_inline_card_proceeds(self):
-        """真阻挡弹窗走单步恢复，消息内嵌附件卡不作为弹窗处理。"""
-
-        dialog_request = _request("unread_chat_open")
+        request = _request("unread_chat_open", "open_check")
         dialog = VisualObservationOutput(
             **_observation(
-                dialog_request, decision="mismatched", observed_page="blocking_dialog",
+                request, decision="mismatched", observed_page="blocking_dialog",
                 control_states=[{"control_key": "obstruction", "frame_id": "f1",
                                  "state": "blocking_dialog"}],
             )
         )
-        validate_visual_observation(dialog, dialog_request)
-        self.assertEqual(route_observation(dialog, dialog_request), "recover")
+        validate_visual_observation(dialog, request)
+        self.assertEqual(route_observation(dialog, request), "recover")
 
         card = VisualObservationOutput(
             **_observation(
-                dialog_request, observed_page="inline_attachment_card",
+                request, observed_page="inline_attachment_card",
                 control_states=[{"control_key": "obstruction", "frame_id": "f1",
                                  "state": "inline_attachment_card"}],
             )
         )
-        validate_visual_observation(card, dialog_request)
-        self.assertEqual(route_observation(card, dialog_request), "proceed")
+        validate_visual_observation(card, request)
+        self.assertEqual(route_observation(card, request), "proceed")
+
+    def test_filter_entry_occlusion_is_callable(self):
+        """未读入口遮挡可实际调用并路由到恢复。"""
+
+        request = _request("unread_filter", "entry")
+        observation = VisualObservationOutput(
+            **_observation(request, decision="mismatched", observed_page="list_occluded",
+                           control_states=[{"control_key": "unread_badge",
+                                            "frame_id": "f1", "state": "unknown_badge"}])
+        )
+        validate_visual_observation(observation, request)
+        self.assertEqual(route_observation(observation, request), "recover")
 
 
 class CompositionTests(unittest.TestCase):
@@ -467,15 +735,15 @@ class CompositionTests(unittest.TestCase):
     def test_invalid_frame_bytes_raise_stable_error(self):
         """非 PNG 字节只返回稳定图像错误码。"""
 
-        frames = [FrameImage(frame_id="f1", role="single", png=b"not-a-png")]
+        frames = [FrameImage(frame_id="f1", role="current", png=b"not-a-png")]
         with self.assertRaisesRegex(VisualImageError, "visual_image_invalid"):
             compose_review_image(frames)
 
 
 class ReviewVisualCallSiteTests(unittest.TestCase):
-    """覆盖调用点图像送达、前台守卫、错会话和非法输出的脱敏返回。"""
+    """覆盖调用点图像送达、错会话和非法输出的脱敏返回。"""
 
-    def _run(self, point, response: dict, *, request=None, frames=None, **kwargs):
+    def _run(self, point, stage, response: dict, *, request=None, frames=None, **kwargs):
         """用合成 transport 运行一次视觉审核并记录请求体。"""
 
         captured = {}
@@ -484,9 +752,9 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
             captured["body"] = body
             return 200, _response(response)
 
-        request = request or _request(point)
+        request = request or _request(point, stage)
         result = review_visual(
-            _settings(), request, frames or _frames(point),
+            _settings(), request, frames or _frames(point, stage),
             transport=transport, **kwargs,
         )
         return result, captured, request
@@ -494,25 +762,24 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
     def test_model_receives_review_image_and_only_desensitized_structure(self):
         """调用点确实发送图像，请求正文只含枚举、身份引用和帧引用。"""
 
-        request = _request("unread_resume")
+        request = _request("unread_resume", "after_click")
+        rows = [
+            {"control_key": "resume", "frame_id": "f1", "state": "present"},
+            {"control_key": "resume", "frame_id": "f2", "state": "green_check"},
+            {"control_key": "wechat", "frame_id": "f2", "state": "clock_requesting"},
+            {"control_key": "phone", "frame_id": "f2", "state": "clock_requesting"},
+        ]
         observation = _observation(
-            request,
-            observed_page="resume_check_appeared",
-            control_states=[
-                {"control_key": "resume", "frame_id": "f1", "state": "present"},
-                {"control_key": "resume", "frame_id": "f2", "state": "green_check"},
-                {"control_key": "wechat", "frame_id": "f2", "state": "clock_requesting"},
-                {"control_key": "phone", "frame_id": "f2", "state": "clock_requesting"},
-            ],
+            request, observed_page="resume_check_appeared", control_states=rows
         )
         result, captured, request = self._run(
-            "unread_resume", observation, request=request,
+            "unread_resume", "after_click", observation, request=request,
             controls=[ControlCrop("resume", "f2", Rect(0, 0, 60, 60))],
         )
         self.assertTrue(result.passed, result.reason)
         self.assertEqual(result.frames, (
-            ("f1", "evidence/unread_resume/f1.png"),
-            ("f2", "evidence/unread_resume/f2.png"),
+            ("f1", "evidence/unread_resume/after_click/f1.png"),
+            ("f2", "evidence/unread_resume/after_click/f2.png"),
         ))
 
         body = json.loads(captured["body"].decode("utf-8"))
@@ -520,7 +787,9 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
         self.assertEqual(content[0]["type"], "text")
         text_payload = json.loads(content[0]["text"])
         self.assertEqual(text_payload["review_point"], "unread_resume")
+        self.assertEqual(text_payload["stage"], "after_click")
         self.assertEqual([frame["frame_id"] for frame in text_payload["frames"]], ["f1", "f2"])
+        self.assertEqual(text_payload["expected_package"], _DEFAULT_PACKAGE)
         self.assertNotIn("chat_text", text_payload)
         self.assertNotIn("coordinate", json.dumps(text_payload))
 
@@ -531,35 +800,17 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
         with Image.open(BytesIO(base64.b64decode(data_url.split(",", 1)[1]))) as image:
             self.assertGreater(image.width, 0)
 
-    def test_unverified_foreground_never_uploads_other_app_screen(self):
-        """前台未核验时不调用模型、不上传无关画面。"""
-
-        requests = []
-
-        def transport(url, headers, body, timeout_s):
-            requests.append(body)
-            return 200, _response({})
-
-        request = _request(
-            "unread_chat_open",
-            foreground=ForegroundFacts(page="unknown", package=None, capture_verified=False),
-        )
-        result = review_visual(_settings(), request, _frames("unread_chat_open"),
-                                transport=transport)
-        self.assertEqual(result.status, "foreground_unverified")
-        self.assertFalse(result.passed)
-        self.assertEqual(requests, [])
-
     def test_wrong_session_response_does_not_pass(self):
         """合成模型返回身份不符时，调用点不放行且只返回脱敏状态。"""
 
-        request = _request("unread_chat_open")
+        request = _request("unread_chat_open", "open_check")
         observation = _observation(
             request, decision="mismatched", observed_page="chat_target",
             identity="identity_mismatch",
             control_states=[{"control_key": "obstruction", "frame_id": "f1", "state": "none"}],
         )
-        result, _, _ = self._run("unread_chat_open", observation, request=request)
+        result, _, _ = self._run("unread_chat_open", "open_check", observation,
+                                 request=request)
         self.assertFalse(result.passed)
         self.assertEqual(result.route, "pause")
         self.assertNotIn("合成联系人", repr(result))
@@ -568,21 +819,23 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
     def test_forged_frame_output_is_rejected(self):
         """模型伪造本次请求外的帧引用时，调用点返回非法输出。"""
 
-        request = _request("jobs_greeting_send")
+        request = _request("jobs_greeting_send", "send_check")
         observation = _observation(request, evidence_frames=["f1", "f3"])
-        result, _, _ = self._run("jobs_greeting_send", observation, request=request)
+        result, _, _ = self._run("jobs_greeting_send", "send_check", observation,
+                                 request=request)
         self.assertEqual(result.status, "invalid_output")
         self.assertFalse(result.passed)
 
     def test_undetermined_output_routes_to_recapture(self):
         """证据冲突或过渡不明时只要求重新取证。"""
 
-        request = _request("unread_capture")
+        request = _request("unread_capture", "capture_check")
         observation = _observation(
             request, decision="undetermined", observed_page="page_unknown",
             undetermined_reason="transition_in_progress", identity="identity_ambiguous",
         )
-        result, _, _ = self._run("unread_capture", observation, request=request)
+        result, _, _ = self._run("unread_capture", "capture_check", observation,
+                                 request=request)
         self.assertFalse(result.passed)
         self.assertEqual(result.route, "recapture")
 

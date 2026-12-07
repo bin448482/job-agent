@@ -50,7 +50,7 @@ class FrameImage:
 
         if self.frame_id not in {"f1", "f2", "f3"}:
             raise VisualImageError("visual_image_frame_id_invalid")
-        if self.role not in {"single", "before", "action", "after"}:
+        if self.role not in {"current", "single", "before", "action", "after"}:
             raise VisualImageError("visual_image_frame_role_invalid")
         if not isinstance(self.png, bytes) or not self.png:
             raise VisualImageError("visual_image_bytes_invalid")
