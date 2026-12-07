@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from device.interface import DeviceError
@@ -93,6 +96,7 @@ class _ListSnapshot:
     state: PageState
     container: tuple[int, int, int, int]
     cards: tuple[_Card, ...]
+    root: ET.Element | None = None
 
 
 _CARD_IDS = {"view_job_card", "tv_position_name"}
@@ -253,7 +257,7 @@ def _list_snapshot(
             _resource(node) == "tv_company_name" and _bounds(node) is not None for node in row_nodes
         ):
             continue
-        company = _field(row, "tv_company_name")
+        company = _normalize_company(_field(row, "tv_company_name"))
         recruiter = _normalize_recruiter(_field(row, "tv_employer"))
         salary = _field(row, "tv_salary_statue")
         requirement = next(
@@ -330,7 +334,7 @@ def _list_snapshot(
         viewport_id=viewport_id,
         status_evidence=tuple(evidence),
     )
-    return _ListSnapshot(page, state, container, tuple(cards))
+    return _ListSnapshot(page, state, container, tuple(cards), root)
 
 
 def _gesture(
@@ -471,7 +475,10 @@ def scroll_jobs(
 
 
 _ROLE_WORDS = ("招聘者", "招聘", "HR", "人事", "经理", "总监", "主管", "猎头",
-               "顾问", "负责人", "创始人", "CEO", "CTO")
+               "顾问", "负责人", "创始人", "CEO", "CTO", "人才经纪人")
+# 详情招聘者标题可能展示中介/猎头方；其前缀不是客户公司，不能作为公司身份。
+_AGENCY_MARKERS = ("代理机构", "人才经纪人", "猎头")
+_CLIENT_COMPANY_LABEL = re.compile(r"^客户公司\s*[:：]\s*(?P<company>.+)$")
 
 
 def _normalize_title(value: str | None) -> str | None:
@@ -498,6 +505,18 @@ def _normalize_recruiter(value: str | None) -> str | None:
     return normalized or None
 
 
+def _normalize_company(value: str | None) -> str | None:
+    """去掉详情“客户公司：”标签，返回实际客户公司名；其它值保持原样。"""
+
+    if value is None:
+        return None
+    text = value.strip()
+    match = _CLIENT_COMPANY_LABEL.match(text)
+    if match:
+        text = match.group("company").strip()
+    return text or None
+
+
 def _detail_values(root: ET.Element) -> dict[str, str | None]:
     """按详情中实测过的资源 ID 读取职位字段及采集范围文本。"""
 
@@ -507,16 +526,19 @@ def _detail_values(root: ET.Element) -> dict[str, str | None]:
     }
     values["title"] = _normalize_title(values.get("title"))
     values["recruiter"] = _normalize_recruiter(values.get("recruiter"))
+    values["company"] = _normalize_company(values.get("company"))
     if not values.get("company"):
-        # 真机详情页没有 tv_com_name，公司名位于 tv_boss_title 的“公司 • 角色”前段。
+        # 真机详情页没有 tv_com_name，公司名位于 tv_boss_title 的“公司 • 角色”前段；
+        # 角色明确是代理机构/人才经纪人/猎头时，前缀是中介方而非客户公司，保持未知。
         header = _field(root, "tv_boss_title") or ""
+        prefix, role = header, ""
         for separator in ("•", "·"):
             if separator in header:
-                header = header.split(separator, 1)[0]
+                prefix, role = header.split(separator, 1)
                 break
-        company = header.strip()
-        if company and "猎头" not in header:
-            values["company"] = company
+        company = prefix.strip()
+        if company and not any(marker in role or marker in header for marker in _AGENCY_MARKERS):
+            values["company"] = _normalize_company(company)
     return values
 
 
@@ -705,7 +727,8 @@ def _read_detail(
     # 招聘者标题中的雇主品牌与下方工商公司名是不同字段，不能因不互含而判为换职位。
     # 仅在同一详情滚动前后具有完全相同的非空JD锚点时保留已核验品牌；不推导品牌/法人别名。
     if (not _field(root, "tv_com_name") and _field(root, "tv_boss_title")
-            and _field(next_root, "tv_com_name") and before.get("description")
+            and _field(next_root, "tv_com_name") and before.get("company")
+            and before.get("description")
             and before["description"] == after.get("description")):
         after["company"] = before.get("company")
     after_detail = _make_detail(before, after, expected_ref,
@@ -720,10 +743,178 @@ def read_job_detail(actions: BossActions, *, deadline: float, operation_id: str)
     return _read_detail(actions, deadline=deadline, operation_id=operation_id)
 
 
+def _evidence_screenshot(
+    actions: BossActions,
+    *,
+    deadline: float,
+    operation_id: str,
+    page: PageState,
+) -> bytes | None:
+    """尝试保存当前屏幕；取证失败不得影响卡片定位或点击。"""
+
+    try:
+        remaining = navigation._remaining_timeout(actions, deadline, operation_id, page)
+        return actions.device.screenshot(
+            timeout_s=remaining, parent_operation_id=operation_id
+        )
+    except (DeviceError, BossActionError):
+        return None
+
+
+def _evidence_html(
+    png_name: str,
+    *,
+    card_bounds: tuple[int, int, int, int] | None,
+    target_bounds: tuple[int, int, int, int] | None,
+    tap: tuple[int, int],
+    width: int,
+    height: int,
+) -> str:
+    """生成叠加卡片、点击区域和实际点击点的本机 HTML 取证标注。"""
+
+    def box(bounds: tuple[int, int, int, int] | None, color: str) -> str:
+        if bounds is None:
+            return ""
+        left, top, right, bottom = bounds
+        return (
+            f'<div style="position:absolute;left:{left}px;top:{top}px;'
+            f'width:{right - left}px;height:{bottom - top}px;'
+            f'border:3px solid {color};box-sizing:border-box;"></div>'
+        )
+
+    x, y = tap
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>open_job evidence</title></head>"
+        f"<body style='margin:0;background:#000;'>"
+        f"<div style='position:relative;width:{width}px;height:{height}px;'>"
+        f"<img src='{png_name}' style='position:absolute;left:0;top:0;'>"
+        f"{box(card_bounds, '#1a73e8')}{box(target_bounds, '#34a853')}"
+        f"<div style='position:absolute;left:{x - 12}px;top:{y}px;width:24px;height:2px;background:#ea4335;'></div>"
+        f"<div style='position:absolute;left:{x}px;top:{y - 12}px;width:2px;height:24px;background:#ea4335;'></div>"
+        "</div></body></html>"
+    )
+
+
+class _OpenEvidence:
+    """把一次 open_job 点击前后的本机图像、XML、矩形与点击点写到同一目录。"""
+
+    def __init__(self, directory: str | Path) -> None:
+        """记录取证目录；实际创建和写入失败均只登记，不中止职位动作。"""
+
+        self.directory = Path(directory)
+        self._payloads: dict[str, dict[str, object]] = {}
+
+    def _write(self, name: str, data: str | bytes) -> bool:
+        """写入一个取证文件；目录或权限错误返回 False 而不抛给业务动作。"""
+
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            target = self.directory / name
+            if isinstance(data, bytes):
+                target.write_bytes(data)
+            else:
+                target.write_text(data, encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
+    def before(
+        self,
+        *,
+        operation_id: str,
+        attempt: int,
+        listing: _ListSnapshot,
+        card: _Card,
+        tap: tuple[int, int],
+        screen_size: tuple[int, int],
+        screenshot: bytes | None,
+    ) -> str:
+        """保存点击前列表 XML、截图、目标矩形和实际点击点，并返回本轮文件前缀。"""
+
+        prefix = f"{operation_id}-attempt{attempt}"
+        errors: list[str] = []
+        if listing.root is not None and not self._write(
+            f"{prefix}-before.xml", ET.tostring(listing.root, encoding="utf-8")
+        ):
+            errors.append("before_xml")
+        payload: dict[str, object] = {
+            "operation_id": operation_id,
+            "attempt": attempt,
+            "phase": "before",
+            "identity": {
+                "title": card.summary.ref.title,
+                "company": card.summary.ref.company,
+                "recruiter": card.summary.ref.recruiter,
+            },
+            "card_bounds": list(card.bounds) if card.bounds is not None else None,
+            "target_bounds": list(card.target_bounds) if card.target_bounds is not None else None,
+            "container_bounds": list(listing.container),
+            "tap": list(tap),
+            "screen_size": [screen_size[0], screen_size[1]],
+            "xml": f"{prefix}-before.xml",
+            "screenshot": None,
+            "annotation": None,
+            "outcome": None,
+            "errors": errors,
+        }
+        if screenshot is not None and self._write(f"{prefix}-before.png", screenshot):
+            payload["screenshot"] = f"{prefix}-before.png"
+            annotation = _evidence_html(
+                f"{prefix}-before.png",
+                card_bounds=card.bounds,
+                target_bounds=card.target_bounds,
+                tap=tap,
+                width=screen_size[0],
+                height=screen_size[1],
+            )
+            if self._write(f"{prefix}-before.html", annotation):
+                payload["annotation"] = f"{prefix}-before.html"
+        self._payloads[prefix] = payload
+        self._save(prefix)
+        return prefix
+
+    def after(
+        self,
+        *,
+        prefix: str,
+        page: PageState,
+        root: ET.Element | None,
+        outcome: str,
+        screenshot: bytes | None,
+    ) -> None:
+        """保存点击后详情 XML/截图并记录结论；未成功打开详情时仍保留现场。"""
+
+        payload = self._payloads.get(prefix)
+        if payload is None:
+            return
+        payload["phase"] = "after"
+        payload["outcome"] = outcome
+        payload["page_kind"] = page.kind.value
+        payload["activity"] = page.activity
+        if root is not None:
+            if self._write(f"{prefix}-after.xml", ET.tostring(root, encoding="utf-8")):
+                payload["after_xml"] = f"{prefix}-after.xml"
+            else:
+                payload["errors"].append("after_xml")  # type: ignore[union-attr]
+        if screenshot is not None and self._write(f"{prefix}-after.png", screenshot):
+            payload["after_screenshot"] = f"{prefix}-after.png"
+        self._save(prefix)
+
+    def _save(self, prefix: str) -> None:
+        """把仍在内存中的同一轮取证汇总写回 JSON。"""
+
+        payload = self._payloads[prefix]
+        if not self._write(
+            f"{prefix}.json", json.dumps(payload, ensure_ascii=False, indent=2)
+        ):
+            payload["errors"].append("json")  # type: ignore[union-attr]
+
+
 def _fully_visible_card(
     actions: BossActions, ref: JobRef, *, deadline: float, operation_id: str,
 ) -> tuple[_ListSnapshot, _Card]:
-    """按身份重定位卡片；触及视口上下边缘时最多滚动三次再确认。"""
+    """按身份重定位卡片；优先保证实际点击区域完整可见，必要时最多滚动三次。"""
 
     for attempt in range(4):
         before = _list_snapshot(actions, deadline=deadline, operation_id=operation_id)
@@ -740,7 +931,8 @@ def _fully_visible_card(
         if card.bounds is None:
             raise _error(actions, "target_unavailable", operation_id, before.state)
         box_left, box_top, box_right, box_bottom = before.container
-        # 有明确公司控件时，只需该点击区域完整位于卡片与视口内。
+        # 有明确公司控件时，只要实际点击区域完整位于视口内即可点击；
+        # 整卡被视口边缘截断但点击区域仍可见，不应再触发多余滚动。
         left, top, right, bottom = card.target_bounds or card.bounds
         if box_left <= left and right <= box_right and box_top + 4 < top and bottom < box_bottom - 4:
             return before, card
@@ -758,11 +950,20 @@ def open_job(
     *,
     deadline: float,
     operation_id: str,
+    evidence_dir: str | Path | None = None,
 ) -> JobDetail:
-    """从最新列表按身份重定位职位，点击后核对详情身份并读取有限视口。"""
+    """从最新列表按身份重定位职位，点击后核对详情身份并读取有限视口。
+
+    传入 evidence_dir 时，按本次操作 ID 与点击次数保存点击前列表截图/XML、
+    目标矩形与实际点击点以及点击后详情截图/XML，仅用于本机诊断。
+    """
 
     if not isinstance(ref, JobRef):
         raise ValueError("ref must be a JobRef")
+    evidence = _OpenEvidence(evidence_dir) if evidence_dir is not None else None
+    detail_state: PageState | None = None
+    detail_root: ET.Element | None = None
+    evidence_prefix: str | None = None
     for click_attempt in range(2):
         try:
             before, card = _fully_visible_card(
@@ -780,23 +981,35 @@ def open_job(
         except DeviceError as error:
             raise _error(actions, error.reason, operation_id, before.state,
                          device_error=error) from error
-        if not (0 <= left < right <= size.width and 0 <= top < bottom <= size.height):
-            raise _error(actions, "target_out_of_bounds", operation_id, before.state)
         if card.target_bounds is not None:
             target_left, target_top, target_right, target_bottom = card.target_bounds
             if not (left <= target_left < target_right <= right and top <= target_top < target_bottom <= bottom):
                 raise _error(actions, "invalid_bounds", operation_id, before.state)
             left, top, right, bottom = card.target_bounds
+        if not (0 <= left < right <= size.width and 0 <= top < bottom <= size.height):
+            raise _error(actions, "target_out_of_bounds", operation_id, before.state)
+        tap_point = ((left + right) // 2, (top + bottom) // 2)
+        if evidence is not None:
+            evidence_prefix = evidence.before(
+                operation_id=operation_id,
+                attempt=click_attempt + 1,
+                listing=before,
+                card=card,
+                tap=tap_point,
+                screen_size=(size.width, size.height),
+                screenshot=_evidence_screenshot(
+                    actions, deadline=deadline, operation_id=operation_id, page=before.state,
+                ),
+            )
         remaining = navigation._remaining_timeout(actions, deadline, operation_id, before.state)
         try:
             actions.device.tap(
-                (left + right) // 2, (top + bottom) // 2,
+                tap_point[0], tap_point[1],
                 timeout_s=remaining, parent_operation_id=operation_id,
             )
         except DeviceError as error:
             raise _error(actions, error.reason, operation_id, before.state,
                          device_error=error) from error
-
 
         landing_deadline = min(deadline, time.monotonic() + 3.0)
         while True:
@@ -806,28 +1019,74 @@ def open_job(
                 error.effect_may_have_occurred = True
                 raise
             if _detail_page(state, root, boss_package=actions.boss_package):
+                detail_state, detail_root = state, root
                 break
             if state.package != actions.boss_package or state.kind != PageKind.JOBS:
+                if evidence is not None and evidence_prefix is not None:
+                    evidence.after(
+                        prefix=evidence_prefix, page=state, root=root,
+                        outcome="detail_not_confirmed",
+                        screenshot=_evidence_screenshot(
+                            actions, deadline=deadline, operation_id=operation_id, page=state,
+                        ),
+                    )
                 raise _error(actions, "detail_not_confirmed", operation_id, state,
                              effect_may_have_occurred=True)
             if time.monotonic() >= landing_deadline:
                 if click_attempt == 1:
+                    if evidence is not None and evidence_prefix is not None:
+                        evidence.after(
+                            prefix=evidence_prefix, page=state, root=root,
+                            outcome="detail_not_confirmed",
+                            screenshot=_evidence_screenshot(
+                                actions, deadline=deadline, operation_id=operation_id, page=state,
+                            ),
+                        )
                     raise _error(actions, "detail_not_confirmed", operation_id, state,
                                  effect_may_have_occurred=True)
+                if evidence is not None and evidence_prefix is not None:
+                    evidence.after(
+                        prefix=evidence_prefix, page=state, root=root,
+                        outcome="detail_not_confirmed_retry",
+                        screenshot=_evidence_screenshot(
+                            actions, deadline=deadline, operation_id=operation_id, page=state,
+                        ),
+                    )
                 break
             time.sleep(min(0.2, navigation._remaining_timeout(actions, deadline, operation_id, state)))
-        if _detail_page(state, root, boss_package=actions.boss_package):
+        if detail_state is not None and detail_root is not None:
             break
 
-    detail = _read_detail(
-        actions, deadline=deadline, operation_id=operation_id,
-        expected_ref=ref, initial_state=state, initial_root=root,
-        earlier_effect=True,
-    )
-    # 列表用公司简称、详情用全称会导致 company 在滚动前后“变化”，不作为身份冲突；
-    # 标题或招聘者冲突仍会阻断。
-    identity_conflicts = detail.field_conflicts
-    if identity_conflicts:
-        raise _error(actions, "identity_conflict", operation_id, state,
+    if detail_state is None or detail_root is None:
+        raise _error(actions, "detail_not_confirmed", operation_id, None,
                      effect_may_have_occurred=True)
-    return detail
+    after_screenshot = (
+        _evidence_screenshot(
+            actions, deadline=deadline, operation_id=operation_id, page=detail_state,
+        )
+        if evidence is not None else None
+    )
+    outcome = "failed"
+    try:
+        detail = _read_detail(
+            actions, deadline=deadline, operation_id=operation_id,
+            expected_ref=ref, initial_state=detail_state, initial_root=detail_root,
+            earlier_effect=True,
+        )
+        # 列表用公司简称、详情用全称会导致 company 在滚动前后“变化”，不作为身份冲突；
+        # 标题或招聘者冲突仍会阻断。
+        if detail.field_conflicts:
+            outcome = "identity_conflict"
+            raise _error(actions, "identity_conflict", operation_id, state,
+                         effect_may_have_occurred=True)
+        outcome = "opened"
+        return detail
+    except BossActionError as error:
+        outcome = error.reason
+        raise
+    finally:
+        if evidence is not None and evidence_prefix is not None:
+            evidence.after(
+                prefix=evidence_prefix, page=detail_state, root=detail_root,
+                outcome=outcome, screenshot=after_screenshot,
+            )

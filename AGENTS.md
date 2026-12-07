@@ -5,7 +5,7 @@
 - **项目名称**：job-agent，依据根目录 README.md 的标题确认。
 - **用途与当前范围**：跨平台求职投递辅助；BOSS 新职位批次已有有限实机尝试记录，但整体流程未通过验收。未读 HR 的 LLM v2 协议、离线语义适配器和 CLI/多会话闭环已集成；尚未完成未读工作流实机验收，不据离线检查宣称实机通过。
 - **本仓库自身的技术栈与运行环境**：运行时使用 Python 标准库、Pydantic v2、SQLite、Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。开发期 `evals/promptfoo/` 另需 Node.js/npm 和固定版本 Promptfoo，不进入运行时依赖。
-- **消费方运行环境**：`device/` 提供 D0–D3 接口；`actions/boss/` 提供 B0导航、B1职位、B2沟通发送、B3会话读取；`workflows/boss/new_jobs.py` 编排新职位批次，`workflows/boss/unread_messages.py` 编排未读 HR；CLI 入口为 `python -m cli workflow new-jobs --serial SERIAL` 和 `python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]`，均输出单行 JSON。
+- **消费方运行环境**：`device/` 提供 D0–D3 接口；`actions/boss/` 提供 B0导航、B1职位、B2沟通发送、B3会话读取；`workflows/boss/new_jobs.py` 编排新职位批次，`workflows/boss/unread_messages.py` 编排未读 HR；CLI 入口为 `python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]` 和 `python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]`，均输出单行 JSON；`--evidence-dir` 仅把 B1 open_job 同次点击前后证据写入忽略的本机目录。
 - **入口与模块关系**：README.md 是项目说明入口；新职位批次状态见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`，未读 HR 语义及工作流状态见 `docs/BOSS直聘_未读消息工作流_实施计划.md` 和 `llm/AGENTS.md`。数据库继续使用现有 SQLite 九表。
 - **项目约束与已知限制**：配置只读 `.env` 文件，不读取系统环境变量；BOSS 新职位批次默认 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`。本次未操作真实手机、正式业务库、真实 LLM 或发送真实消息；promptfoo 正式评估仅用合成黄金集，模型配置由所选项目根目录 `.env` 提供，结果写入同根忽略的 `data/evals/`。README 引用前身项目 job-application-openagent 仅作背景，不是本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、llm/profile/*.local.json、llm/profile/private/、.venv/、venv/、Python 缓存和字节码；真实用户画像和真实问答语料只留在本机，禁止提交。
 
@@ -169,6 +169,12 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 模块文档必须同步维护：以后编写或更新任何模块时，必须同时检查并更新该模块所在子目录的 AGENTS.md，使其中的职责、目录结构、入口、接口、约束、测试命令和已知限制与当前代码一致。若新增模块目录且没有 AGENTS.md，必须在同一变更中创建它；若一次变更涉及多个模块，必须同步更新每个受影响模块目录的 AGENTS.md，不能只更新根文档。
 <!-- RULES:END -->
 ## 四、命令与验证
+
+2026-12-07 B2 会话联系人缺失修正：`start_conversation` 使用已核验详情招聘者/职位/公司补齐列表可能缺失的字段；聊天页显示联系人时必须与详情招聘者一致，不同报 `identity_mismatch`（effect=true）；聊天和详情都没有联系人时在返回前报 `identity_unavailable`（effect=true），不得返回无联系人成功对象让 `save_conversation_start` 事后失败。`records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；沟通点击后的身份错误仍由工作流记为 unknown、暂停且不重放，历史 unknown 决定不清除。合成回归新增 3 方法覆盖详情兜底、无联系人拒绝和聊天联系人冲突；`tests.test_boss_messages` 40 方法、全量 220 tests 通过；本轮未操作手机、未连接真实库、未使用真实素材。
+
+2026-12-07 招聘者角色与客户公司身份读取修正：列表 `tv_employer` 的“姓名 · 人才经纪人”与详情 `tv_boss_name` 姓名共用归一，角色词表增加“人才经纪人”；列表 `tv_company_name` 与详情 `tv_com_name` 共用客户公司规范化，仅剥离明确的 `客户公司：` 标签；`tv_boss_title` 前段只在角色不是代理机构/人才经纪人/猎头时作为公司回退，中介方不冒充客户公司；滚动后保留品牌分支要求初始公司非空。B2 沟通前继续复用 B1 的详情身份读取/匹配，聊天副标题同样排除代理机构/人才经纪人。虚构值回归 `tests.test_boss_jobs` 20 方法、`tests.test_boss_messages` 37 方法、全量 217 tests 通过；真不同公司/联系人仍拒绝；本轮未操作手机、未读取真实文件。
+
+2026-12-07 B1 open_job 点击定位与取证最小修正：有独立公司控件时按该点击区域完整可见判断，整卡被视口截断但公司区域可见则直接点击、不再多余滚动；无独立点击区域仍按整卡可见性。点击前仍按最新 XML 唯一身份重定位，身份不唯一/目标消失/详情字段不符仍明确失败并保留可能副作用。新职位批次仅对无副作用的 job_not_visible 在本批次跳过该职位 ID 并重读列表继续。新增 CLI `--evidence-dir`，按操作 ID 和点击次数保存点击前列表截图/XML、卡片/公司矩形、实际点击点、点击后详情截图/XML 与标注 HTML；默认不启用。离线 `tests.test_boss_jobs` 17 方法、CLI 端到端取证 1 方法、整合本地 main 后全量 212 tests OK，临时批次恢复 1 方法通过；本轮未操作手机，未宣称实机或整体批次通过，真实身份冲突以配对证据为准。
 
 2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
 

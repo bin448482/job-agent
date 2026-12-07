@@ -39,7 +39,7 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ### workflow（工作流执行）
 ```
 python -m cli workflow WORKFLOW_ID [--format text|json]
-python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual]
+python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR]
 python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--db PATH] [--max-conversations N]
 python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N]
 ```
@@ -51,7 +51,7 @@ python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phon
 
 `chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
 
-`--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求LLM，保留配置校验。
+`--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求LLM，保留配置校验。`--evidence-dir` 可选，按 open_job 操作 ID 与点击次数保存点击前列表截图/XML、目标矩形与点击点、点击后详情截图/XML 和标注 HTML；目录建议放在忽略的 `data/acceptance` 下，传入后会增加本机诊断设备读取，默认不启用。
 
 ## 依赖
 

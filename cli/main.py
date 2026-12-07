@@ -119,6 +119,10 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         help="明确授权本次未读 HR 在非拒绝会话中请求交换电话一次",
     )
     workflow_parser.add_argument("--max-seconds", type=int, default=600, help="本次工作流的总时间预算秒数（默认：600）")
+    workflow_parser.add_argument(
+        "--evidence-dir",
+        help="可选：保存 open_job 同一次点击前后截图/XML、目标矩形和点击点；建议放在忽略的 data/acceptance 下",
+    )
     workflow_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式（默认：text）")
     workflow_parser.set_defaults(handler=workflow_command)
 

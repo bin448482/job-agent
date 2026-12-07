@@ -1,5 +1,140 @@
 # BOSS 新职位批次工作流实施计划
 
+## 2026-12-07 B2 会话联系人缺失修正
+
+### 现象与合成复现
+
+正式 CLI 实机前三次 verified send 返回成功；第 4 次 `open_job` 成功、`start_conversation` 返回 chats 页面成功，但随后 `records.save_conversation_start` 以 `conversation_contact_unavailable` 停止，固定招呼未派发。
+
+用虚构值合成复现：列表引用只有 `title/company`，缺少 `recruiter`；已核验详情有 `tv_boss_name=林青`；聊天页只有公司副标题、没有联系人字段。修正前：
+
+1. `start_conversation` 的聊天身份期望仍用 `ref.recruiter`（列表值，None），`_verify_chat_identity` 跳过空联系人，只比较公司；公司匹配后返回 `ConversationStartResult`，其 `ref.contact` 仍为 None。
+2. `records.save_conversation_start` 的 `if not ref.contact` 防御触发 `conversation_contact_unavailable`，沟通已点击但无法落库。
+3. 同一缺口还会接受聊天页与已核验详情不同的联系人：期望联系人为空时不做比较，错误联系人被当成成功对象；这不是唯一身份合同。
+
+### 最小修正
+
+- `actions/boss/messages.py::start_conversation`：使用 `_restore_detail_identity` 返回的已核验详情字段补齐身份基准：
+  - `verified_recruiter = detail_fields["recruiter"] or ref.recruiter`，`job = detail_fields["title"] or ref.title`，`company = detail_fields["company"] or ref.company`。
+  - 聊天身份期望使用 `verified_recruiter`；聊天页若显示联系人则必须与其一致，不同即 `identity_mismatch`（effect=true）。
+  - 聊天联系人和详情招聘者都没有时，在返回前报 `identity_unavailable`（effect=true），不得返回无联系人“成功”对象。
+  - 最终会话引用使用解析后的联系人和已核验 title/company。
+- `records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；工作流既有 unknown 处理不变：沟通点击后出现身份错误仍把 conversation_start 决定记为 unknown、暂停且不重放。历史 unknown 决定不被修改或清除。
+- 未修改 `_verify_chat_identity` 的唯一性阈值：联系人存在时仍要求一致，公司仍允许简称/全称互含；不因列表缺字段而放宽。
+
+### 验证
+
+- `python -m unittest tests.test_boss_messages -v`：40 方法通过。新增：
+  - `test_start_conversation_resolves_contact_from_verified_detail_or_chat`：列表缺 recruiter、详情 recruiter 存在；聊天无联系人或有同人联系人时均返回 `contact=林青`，不再返回 None。
+  - `test_start_conversation_rejects_contact_less_success_without_verified_recruiter`：列表/详情/聊天都没有联系人时报 `identity_unavailable`、effect=true，点击沟通一次后停止，不返回成功对象。
+  - `test_start_conversation_rejects_chat_contact_different_from_verified_detail`：聊天联系人 `周岚` 与已核验详情 `林青` 不一致时报 `identity_mismatch`、effect=true。
+- 修正前同一合成用例分别得到 `contact=None`、无异常成功、以及错误联系人成功；修正后全部符合上述合同。
+- `python -m unittest discover -s tests -q`：220 tests OK。
+- `git diff --check` 通过；仅离线合成测试，未操作手机、未连接真实库、未使用真实素材。
+
+### 未覆盖边界
+
+- 本轮未实机复验，也未读取旧 unknown 决定或真实库；历史 unknown 决定保持原状并继续阻止自动重放。
+- 聊天页联系人字段的资源 ID 未扩展；若真实聊天页把联系人放在其他字段，已核验详情招聘者仍作为兜底，联系人仍须一致才视为唯一。
+- 若详情和列表都没有招聘者、聊天页也没有联系人，B2 现在会安全失败而非落库；是否可从其他明确字段恢复需新的现场证据。
+
+## 2026-12-07 人才经纪人角色与客户公司标签身份修正
+
+### 复现与具体冲突字段
+
+点击前后证据已确认点中正确职位，身份失败来自列表与详情对同一招聘者角色、客户公司的读取差异。用虚构值复现：
+
+- 列表：`tv_position_name=合成职位甲`、`tv_employer=林青 · 人才经纪人`、`tv_company_name=星海客户公司`。
+- 详情：`tv_job_name=合成职位甲`、`tv_boss_name=林青`、`tv_boss_title=代理机构 • 人才经纪人`、`tv_com_name=客户公司：星海客户公司`。
+
+修正前有两个具体冲突：
+
+1. **招聘者角色未被识别**：`_ROLE_WORDS` 没有“人才经纪人”，列表引用保留 `林青 · 人才经纪人`，详情 `tv_boss_name` 为 `林青`，`_identity_match` 对 recruiter 精确比较后返回 `identity_mismatch`。
+2. **代理机构标题被当成客户公司**：详情缺少 `tv_com_name` 时，`_detail_values` 从 `tv_boss_title` 前段取公司，只排除了“猎头”，会把 `代理机构` 写入 company；滚动后出现 `tv_com_name` 时，`_read_detail` 的保留品牌分支又会用该值覆盖真正的客户公司。详情 `tv_com_name` 的 `客户公司：` 标签此前也未剥离，返回的是带标签文本。
+
+### 最小修正
+
+- `actions/boss/jobs.py`：`_ROLE_WORDS` 增加“人才经纪人”，列表/详情共用 `_normalize_recruiter` 去掉角色段。
+- 新增 `_normalize_company`：只剥离明确的 `客户公司：`/`客户公司:` 标签并返回实际客户公司名，其它公司文本保持原样；列表 `tv_company_name` 与详情 `tv_com_name` 共用。
+- `tv_boss_title` 公司回退仅在标题角色不是代理机构/人才经纪人/猎头时使用；中介方前缀不再作为客户公司。
+- 滚动后保留已核验品牌的既有分支增加 `before.company` 非空条件，避免用“未知/代理机构”覆盖滚动后读到的客户公司。
+- `actions/boss/messages.py`：聊天副标题“公司 · 角色”解析排除 `代理机构`/`人才经纪人`，避免把中介方当公司。B2 `start_conversation` 继续调用 `jobs._restore_detail_identity` 与同一 `_detail_values`/`_identity_match`，因此沟通前与 B1 共用相同身份语义。
+- 真不同的客户公司（如 `客户公司：另一家客户公司`）或不同联系人（如 `周岚`）仍在点击沟通前返回 `identity_mismatch`，不因角色/标签规范化而放宽。
+
+### 验证
+
+- `python -m unittest tests.test_boss_jobs -v`：20 方法通过。新增：
+  - `test_open_job_accepts_client_company_label_and_agency_recruiter_role`：虚构角色/客户公司标签结构，修正前 recruiter 冲突导致 `identity_mismatch`，修正后打开成功且 `company=星海客户公司`、`recruiter=林青`。
+  - `test_read_job_detail_does_not_use_agency_header_as_company`：缺少 `tv_com_name` 时 `detail.ref.company` 不再是 `代理机构`，滚动后为客户公司。
+  - `test_open_job_still_rejects_different_client_company_and_contact`：不同客户公司/不同联系人仍拒绝，单次点击后停止。
+- `python -m unittest tests.test_boss_messages -v`：37 方法通过。新增：
+  - `test_start_conversation_shares_agency_role_and_client_company_semantics`：B2 沟通前接受同一角色/客户公司语义，进入 `new_contact`，联系人/公司归一。
+  - `test_start_conversation_rejects_different_agency_contact_or_client_company`：不同联系人/客户公司在点击沟通前拒绝。
+- `python -m unittest discover -s tests -q`：217 tests OK。
+- 本轮未操作手机、未读取真实文件；全部为虚构值与合成 XML。
+
+### 未覆盖边界
+
+- 只处理已观察到的“人才经纪人”角色和“客户公司：”标签；其他中介角色文案或公司标签仍需现场证据后再扩展，不按实例姓名硬编码。
+- `tv_boss_title` 的前缀是否始终是中介方取决于角色段；未观察到的新版式不能据本规则推断客户公司。
+- 尚未实机复验本修正；整体批次是否通过仍以实机结果为准。
+
+## 2026-12-07 刷新候选点击定位与同次点击取证（open_job）
+
+### 根因与可复现行为
+
+列表刷新后存在两类失败，B1 的合成 XML 可分别复现：
+
+1. **点击区域贴边被判为整卡不可见**：`_fully_visible_card` 原先把 `card.bounds`（整行）与列表视口比较，并要求上下各留 4px。综合列表的真实卡片行较高，行底被视口下缘截断时，即使实际点击目标 `tv_company_name` 已完整可见，也会触发滚动；滚动后列表可能刷新或位移，随后按旧视口重定位失败，表现为 `job_not_visible`。
+2. **刷新后候选消失导致整批暂停**：刷新后的列表不再包含候选身份时，`open_job` 正确返回无副作用的 `job_not_visible`，但批次把它当作全局错误暂停；多次运行重复出现同类暂停。
+3. **详情身份误判来自错误点击而非放宽核验**：当点击坐标与当前 XML 不一致而进入相邻职位详情时，严格详情身份核对会返回 `identity_mismatch` 并标记 `effect_may_have_occurred=true`；这是安全合同生效。本次不放宽标题/公司/招聘者比对，只减少错误点击与无谓滚动。
+
+### 最小修正
+
+- `actions/boss/jobs.py::_fully_visible_card`：有独立公司控件时用 `card.target_bounds` 参与可见性判断；公司点击区域完整位于列表视口内即直接点击，整卡被截断不再触发多余滚动。无独立点击区域（`target_bounds is None`）仍按整卡可见性。目标仍须唯一身份匹配且点击区域横向位于容器内。
+- `workflows/boss/new_jobs.py`：新增 `vanished_ids`。仅当 `BossActionError.reason == "job_not_visible"` 且 `effect_may_have_occurred is False` 时，把该职位 ID 记入本批次跳过集合并 `continue` 重读列表；可能已点击的错误、`identity_mismatch`/`identity_conflict`、导航未知及其他错误仍立即暂停。该 ID 只在本次运行跳过，不改写职位事实或决定。
+- `actions/boss/jobs.py::open_job` 新增可选 `evidence_dir`：按本次操作 ID 和点击次数（`attempt1`/`attempt2`）写入点击前列表 XML、截图、卡片/公司矩形、实际点击点、点击后详情 XML/截图与标注 HTML。取证读取失败只登记，不改变定位、点击或身份核验；未传入时不增加设备读取或文件。
+
+### 取证路径
+
+正式 CLI 原先只有 JSONL trace，没有同次点击的截图/XML/坐标配对。现在：
+
+```powershell
+python -m cli workflow new-jobs --serial SERIAL --manual --evidence-dir data/acceptance/<批次目录>
+```
+
+- 每个文件以 B1 `open_job` 的操作 ID 和 `attemptN` 命名，重试可区分；JSON 同时记录 `operation_id`、`attempt`、身份字段、`card_bounds`、`target_bounds`、`container_bounds`、`tap`、`screen_size`、页面类别/Activity 和最终 `outcome`。
+- `*-before.html` 在点击前截图上叠加整卡（蓝）、公司点击区域（绿）和实际点击点十字（红），坐标按屏幕像素直接定位。
+- 目录约定放在忽略的 `data/acceptance`；默认不传 `--evidence-dir` 时不产生任何取证文件或额外截图读取。
+- 该路径用于下一次实机复验配对“点击前 XML/截图 + 目标矩形/点击点 + 点击后详情 XML/截图”；本轮未操作手机，真实设备上的身份冲突根因仍以配对证据为准，不按猜测修改匹配规则。
+
+### 离线验证
+
+- `python -m unittest tests.test_boss_jobs -v`：17 方法通过，新增覆盖：
+  - `test_open_job_clicks_visible_company_target_on_clipped_row_without_scroll`：行被视口下缘截断、公司区域完整可见，点击前无 swipe，点击点为公司中心。
+  - `test_open_job_relocates_refreshed_candidate_to_current_bounds`：旧视口引用 + 刷新插入新卡，按最新 XML 点击新坐标。
+  - `test_open_job_reports_vanished_candidate_without_tapping`：刷新后候选不唯一匹配，返回 `job_not_visible`、无副作用、零点击。
+  - `test_open_job_rejects_detail_with_different_identity_fields`：详情标题/公司/招聘者任一明确不同仍 `identity_mismatch`，单次点击、可能副作用保留。
+  - `test_open_job_accepts_detail_company_full_name_for_list_abbreviation`：列表简称被详情全称包含时仍成功。
+  - `test_open_job_writes_paired_click_evidence_when_requested`：按操作 ID/attempt 生成前后 XML、截图、标注 HTML 与坐标 JSON。
+- `python -m unittest tests.test_cli.test_new_jobs_evidence -v`：1 方法通过，使用合成设备运行正式 `new_jobs_command`，证明 `--evidence-dir` 从 CLI 参数经 `run_new_job_batch` 进入 `BossActions.open_job`，最终由 B1 写出 `{operation_id}-attempt1` 前后 XML/截图、矩形、点击点、标注 HTML 和结果 JSON；点击点为公司矩形中心 (270,290)，批次在后续沟通前按无副作用身份错误暂停。
+- `python -m unittest discover -s tests -q`：整合本地 main 后 212 tests OK（含 `tests.test_cli.test_main` 的 `--evidence-dir` 参数解析和上述 CLI 端到端用例）。
+- 临时（ignored）`python -m unittest data.tmp_checks.test_job_vanish_continue -v`：1 方法通过，验证第一候选 `job_not_visible` 后只在本批次跳过，第二次 `open_job` 选择第二候选；后续 `identity_mismatch` 仍暂停。
+- `git diff --check` 通过。
+
+### main 整合与共存核对
+
+- 基准：本任务开始时子目录分支 HEAD `8148a34`，本地 main `8d68822`，落后 49 个提交；整合过程中 main 又追加 `da8f816 docs: document unread workflow recovery design`，最终以 `da8f816` 为基准。先在保留分支 `backup/boss-card-fix-pre-main-20261207` 提交 `87e9450` 保全原改动，再从 `8d68822` 建立 `bin448482/boss-job-card-fix-main`、cherry-pick 后 rebase 到 `da8f816`，解决文档并发冲突，得到任务提交 `25f11d9`；main 历史完整保留（0 behind、2 ahead，`main` 是 HEAD 祖先）。
+- 新版未读工作流/CLI、`llm/`、doctor 与既有测试随 main 保留；整合后全量 212 tests OK。
+- 主目录未提交的 6 个文件未写入。只读核对：将 `git -C 主目录 diff HEAD` 在临时 worktree 上 `git apply --3way` 时，第二层设计说明干净应用；其余 5 个文件仅在已由本提交包含的相同语义段落/注释上产生冲突（措辞差异），无内容丢失。主目录可丢弃这些已被包含的代码/文档 hunk，只保留干净应用的设计说明改动。
+
+### 未覆盖边界
+
+- 本轮未操作真实手机，未用配对证据确认真机 `identity_mismatch` 的具体字段来源；不宣称批次通过。
+- `evidence_dir` 会在点击前额外执行一次截图读取，属于诊断模式；默认关闭，实机复验需确认其不改变点击时序。
+- `job_not_visible` 的跳过只在本批次生效；若列表持续刷新导致候选反复移动，批次可能继续跳过并在后续候选终止，不把该职位记为已处理或不存在。
+- 公司控件是否始终是安全点击区域、详情身份字段在真实刷新中的差异，仍需下一次实机配对证据校准。
+
 ## 2026-12-05 底部截断卡片先滚动露出再点击（open_job）
 
 本次最小改动：`open_job` 点击前用 `_fully_visible_card` 按身份重定位卡片，并以可滚动视口（rv_list）为可见范围，若卡片触及/越过视口上沿或下沿（含 4px 余量）判为未完整可见，则向下/向上滚动最多 3 次并重读核验，完整落入视口后才点击；仍不可见则报 `target_not_fully_visible` 不点击。点击后 3 秒内未进入详情（可能点击被 MIUI 输入注入偶发丢弃）则重读列表按身份重定位再点一次，仍不进入报 `detail_not_confirmed`。真机证据：`data/acceptance/20261205-210003-manual-batch-bb68bf` 中 job6 卡片 `cl_card_container=[22,2189][1058,2356]` 被 `recycler_view` 视口底(2356)截断导致 `open_job` timeout；同批 job7 在该修复下成功打开并发送。

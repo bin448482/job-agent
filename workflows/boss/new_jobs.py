@@ -7,6 +7,7 @@ import json
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Callable
 
 from actions.boss import BossActionError, BossActions, JobDetail, JobSummary, JobsSource, PageKind
@@ -171,8 +172,12 @@ def run_new_job_batch(
     daily_job_limit: int,
     cooldown_minutes: int,
     manual_authorized: bool = False,
+    evidence_dir: str | Path | None = None,
 ) -> NewJobBatchResult:
-    """逐个核实新职位并发送招呼；人工确认可跳过冷却，日限始终生效。"""
+    """逐个核实新职位并发送招呼；人工确认可跳过冷却，日限始终生效。
+
+    evidence_dir 可选，仅用于把 open_job 同一次点击前后的本机取证写到指定目录。
+    """
 
     for name, value in (
         ("batch_size", batch_size),
@@ -322,9 +327,14 @@ def run_new_job_batch(
 
             job_id = discovered_jobs[_summary_key(candidate)]
             try:
-                detail = actions.open_job(candidate.ref, timeout_s=_remaining_timeout(ctx))
+                detail = actions.open_job(
+                    candidate.ref, timeout_s=_remaining_timeout(ctx),
+                    **({"evidence_dir": evidence_dir} if evidence_dir is not None else {}),
+                )
                 records.save_job_detail(ctx, job_id, detail)
             except (BossActionError, DeviceError) as error:
+                # 刷新后卡片在点击前消失：本批次跳过该职位 ID 并重新读取列表，
+                # 只处理没有发生点击副作用的 job_not_visible。
                 if (isinstance(error, BossActionError) and error.reason == "job_not_visible"
                         and not error.effect_may_have_occurred):
                     vanished_ids.add(job_id)
