@@ -447,6 +447,51 @@ def _register_conversation(ctx: RunContext, ref: ConversationRef) -> str | None:
         raise
 
 
+def new_capture_keys() -> tuple[str, str]:
+    """为同一会话在运行中出现的第二次采集生成新的 observation/capture 键。"""
+
+    observation_key = f"boss:observation:{uuid.uuid4().hex}"
+    return observation_key, _capture_key(observation_key)
+
+
+def message_key_for(ref: ConversationRef, conversation_key: str | None, message: Message) -> str | None:
+    """按采集同一命名空间为单条消息派生稳定键；缺证据身份时返回 None。"""
+
+    if not message.message_id:
+        return None
+    return _message_key(
+        _message_namespace(ref, conversation_key), ("id", message.message_id)
+    )
+
+
+def capture_current_chat(
+    ctx: RunContext,
+    actions: BossActions,
+    ref: ConversationRef,
+    view: ConversationView,
+    *,
+    observation_key: str,
+    observation_decision_id: int,
+    capture_key: str,
+    recovery: UnreadRecovery | None = None,
+) -> dict:
+    """从当前已打开的聊天再次采集一份独立快照，不重新打开会话。"""
+
+    conversation_key = _register_conversation(ctx, ref)
+    return _collect(
+        ctx,
+        actions,
+        ref,
+        conversation_key,
+        observation_key,
+        capture_key,
+        observation_decision_id,
+        view,
+        defer_completion=True,
+        recovery=recovery,
+    )
+
+
 def capture_unread(
     ctx: RunContext, actions: BossActions, row: ConversationSummary, *,
     defer_completion: bool = False,
@@ -571,4 +616,10 @@ def resume_unread(
     )
 
 
-__all__ = ["capture_unread", "resume_unread"]
+__all__ = [
+    "capture_current_chat",
+    "capture_unread",
+    "message_key_for",
+    "new_capture_keys",
+    "resume_unread",
+]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import uuid
 from dataclasses import replace
@@ -135,12 +136,20 @@ def unread_messages_command(args: Any) -> int:
             settings=settings,
             profile=profile,
             authorize_replies=bool(getattr(args, "authorize_replies", False)),
+            authorize_resume=bool(getattr(args, "authorize_resume", False)),
+            authorize_wechat=bool(getattr(args, "authorize_wechat", False)),
+            authorize_phone=bool(getattr(args, "authorize_phone", False)),
             keyboard_package=settings.adb_keyboard_package,
             max_conversations=max_conversations,
+            max_seconds=max_seconds,
         )
         exit_code = 0 if result["status"] in {"completed", "partial"} else 1
         return _emit(result, exit_code)
     except Exception:
+        if os.environ.get("JOB_AGENT_GRAPH_DEBUG"):
+            import traceback
+
+            traceback.print_exc()
         return _emit(_failed(
             operation_id, "workflow_setup_failed",
             max_conversations=max_conversations,

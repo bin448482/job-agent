@@ -17,6 +17,7 @@ from .messages import (
 )
 from .types import (
     BossActionError,
+    ChatShortcutResult,
     ClickableCandidate,
     DialogAcknowledgmentResult,
     JobsSource,
@@ -31,6 +32,7 @@ from .recovery import DISMISS_LABELS, dialog_candidates, is_dismiss_label
 __all__ = [
     "BossActionError",
     "BossActions",
+    "ChatShortcutResult",
     "ClickableCandidate",
     "ConversationFilter",
     "ConversationFilterMode",

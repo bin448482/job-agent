@@ -1,784 +1,2168 @@
-"""定义未读 HR 的同步 LangGraph 骨架，图内调度前台判定与可恢复动作边界。
+"""未读 HR 正式 workflow 的同步 LangGraph：从首次前台读取驱动到批次收尾。
 
-阶段 1 只交付共享入口、终态收尾和动作预留接线；正式业务节点按阶段 3 接续。
-图外只做静态预检、依赖装配和输出，不替图执行前台读取或业务顺序。
+图内节点依次完成业务准入、首次前台读取、切换后复核、识页、导航消息页、原筛选
+记录与应用、列表循环挑选、打开并持久化双方上下文、基于已存上下文做 HR 语义
+判断、三个顶部动作、最终文本回复、异常单步恢复、返回列表、筛选恢复与收尾。
+图外只做静态预检、依赖装配、单行 JSON/退出码和资源释放。
+
+业务事实仍写入现有 SQLite 九表：每次采集是独立快照，顶部动作按会话+动作类型
+在通用 ``graph_action`` 记录中去重，文本回复按入站消息键在 ``hr_reply`` 中预留
+和核销。图状态只保存稳定键、枚举和计数，不保存聊天正文、截图字节或模型原文。
 """
 
 from __future__ import annotations
 
+import os
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
 
+from actions.boss import BossActionError, BossActions, PageKind
+from actions.boss.messages import (
+    ConversationKind,
+    ConversationRef,
+    ConversationSummary,
+)
+from config.settings import Settings
 from workflows import records
 from workflows.context import RunContext
 
+from .checkpoint import CheckpointStore, target_payload
 from .graph_runtime import checkpoint_path, checkpoint_session, graph_config
+from .unread_capture import (
+    capture_current_chat,
+    capture_unread,
+    message_key_for,
+    new_capture_keys,
+    resume_unread,
+)
+from .unread_recovery import UnreadRecovery
+from .unread_visual import VisualEvidenceStore, capture_frame, review_stage
+
+if True:  # 延迟导入业务 helper，避免与 unread_messages 入口形成循环。
+    from .unread_messages import (
+        _UnreadConversationLimit,
+        _UnreadWorkflowPause,
+        _capture_view,
+        _decision_record,
+        _disclosure_status,
+        _fresh_target,
+        _identity,
+        _model_result,
+        _open_messages_with_recovery,
+        _outbound_record,
+        _page_is_list,
+        _pending_target,
+        _previous_decision,
+        _read_message_list,
+        _target_capture_row,
+        _task_record,
+        _timeout,
+    )
 
 
-UNREAD_GRAPH_WORKFLOW_ID = "unread_hr_graph"
-# 页面类别本身不能承接业务动作；登录、弹窗和未知页只进入复核/暂停。
-_ACTION_INELIGIBLE_PAGES = frozenset({"unknown", "login", "dialog"})
+UNREAD_GRAPH_WORKFLOW_ID = records.HR_WORKFLOW_ID
+# 顶部动作按会话+动作类型独立去重；文本回复由 hr_reply 以入站键去重。
+TOP_ACTION_TYPES = {
+    "resume": "unread_resume",
+    "wechat": "unread_wechat",
+    "phone": "unread_phone",
+}
+_TOP_REVIEW_POINTS = {
+    "resume": "unread_resume",
+    "wechat": "unread_wechat",
+    "phone": "unread_phone",
+}
+_SKIP_STATES = {"performed", "already_done"}
 
 
 class UnreadGraphState(TypedDict, total=False):
-    """记录图内可持久化的稳定编排字段，不保存聊天正文或图片字节。"""
+    """图内可持久化的稳定编排字段；不含聊天正文、图片字节或设备句柄。"""
 
     workflow: str
     operation_id: str
     thread_id: str
+    owner_operation_id: str
     stage: str
     resumed: bool
+    finished: bool
+    status: str
+    reason: str | None
+    terminal: str | None
+    pause_reason: str | None
     foreground: str
     foreground_package: str | None
     foreground_activity: str | None
     page_kind: str
-    page_identity: dict[str, Any] | None
-    admission_ok: bool
-    admission_reason: str | None
+    entry_mode: str
+    pending_decision_id: int | None
     switch_attempts: int
     max_switch_attempts: int
-    switch_ok: bool
-    action_type: str | None
-    action_key: str | None
-    pinned_action_type: str | None
-    pinned_action_key: str | None
-    pinned_identity: dict[str, Any] | None
-    pinned_page_kind: str | None
-    reservation_id: int | None
-    action_authority: bool
-    action_state: str
-    action_result: str | None
-    action_detail: dict[str, Any] | None
-    holder_active: bool
-    reconcile_attempts: int
+    original_filter_active: bool | None
+    current_filter_active: bool | None
+    filter_touched: bool
+    coverage_unproven: bool
+    seen_viewports: list[str]
+    observed_rows: list[str]
+    handled: list[str]
+    candidate: dict[str, Any] | None
+    conversation_attempts: int
+    max_conversations: int | None
+    target: dict[str, Any] | None
+    observation_key: str | None
+    capture_key: str | None
+    conversation_key: str | None
+    capture_result: str | None
+    inbound_keys: list[str]
+    target_message_key: str | None
+    decision_saved: bool
+    response_mode: str | None
+    intent: str | None
+    reply_text_present: bool
+    resume_state: str | None
+    wechat_state: str | None
+    phone_state: str | None
+    reply_state: str | None
+    inbound_rounds: int
+    pending_finish_result: str | None
+    finish_leave_open: bool
+    recover_stage: str | None
+    recover_expected_page: str | None
+    recover_reason: str | None
+    recover_target_stage: str | None
     counts: dict[str, int]
-    pause_reason: str | None
-    terminal: str | None
-    finished: bool
+    action_counts: dict[str, int]
+    final_page: str
 
 
 @dataclass
-class UnreadGraphHooks:
-    """由调用方装配的设备与业务能力；图只按稳定阶段调用。
+class _UnreadRuntime:
+    """保存图节点共享的已装配依赖；不进入图状态。"""
 
-    每个回调只返回稳定枚举、键和证据引用，不返回聊天正文、图片字节、
-    设备句柄、凭据或模型原文。``identify_page`` 必须只读：它返回页面类别、
-    当前稳定身份和目标动作计划，供图在动作前再次核对前台、页面和身份。
-    ``execute_action``/``observe_action`` 收到的是业务库原预留的动作键、步骤、
-    目标和预留 ID，不是可变图状态或新的 UI 计划。
-    """
+    ctx: RunContext
+    actions: BossActions
+    settings: Settings
+    profile: Any
+    authorize_replies: bool
+    authorize_actions: dict[str, bool]
+    keyboard_package: str
+    decision_adapter: Callable[..., Any] | None
+    holding_adapter: Callable[..., Any] | None
+    transport: Any
+    prompt_dir: str | None
+    business_db_path: str | Path
+    checkpoint: CheckpointStore
+    ui_recovery: UnreadRecovery
+    visual: VisualEvidenceStore
+    counts: dict[str, int]
+    recovery: dict[str, Any]
+    max_conversations: int | None
+    max_seconds: int
 
-    admission: Callable[[], dict[str, Any]]
-    read_foreground: Callable[[], dict[str, Any]]
-    switch_to_boss: Callable[[], dict[str, Any]]
-    identify_page: Callable[[], dict[str, Any]]
-    execute_action: Callable[[dict[str, Any]], dict[str, Any]]
-    observe_action: Callable[[dict[str, Any]], dict[str, Any]]
+    def owner_ctx(self, state: UnreadGraphState) -> RunContext:
+        """返回当前会话事实写入所属的 operation 上下文。"""
+
+        owner = state.get("owner_operation_id") or self.ctx.operation_id
+        if owner == self.ctx.operation_id:
+            return self.ctx
+        return replace(self.ctx, operation_id=owner)
 
 
-def _hook(call: Callable[..., Any], *args: Any) -> dict[str, Any] | None:
-    """调用注入能力并把异常折叠为不可用，避免细节进入图状态。"""
+def _pause(state: UnreadGraphState, reason: str, page: str | None = None) -> dict[str, Any]:
+    """构造暂停终态并保留可续接的根 operation。"""
 
-    try:
-        result = call(*args) if args else call()
-    except Exception:
+    return {
+        "terminal": "paused",
+        "pause_reason": reason,
+        "status": "paused",
+        "reason": reason,
+        "finished": False,
+        **({"page_kind": page} if page else {}),
+    }
+
+
+def _identity_key(ref: ConversationRef | None) -> str | None:
+    """把会话身份收敛成稳定的本运行去重键。"""
+
+    if ref is None:
         return None
-    return result if isinstance(result, dict) else None
+    identity = _identity(ref)
+    return "|".join(identity) if identity else None
 
 
-def _pause(reason: str) -> dict[str, Any]:
-    """构造图内暂停终态；数据库仍保留未结根 operation 供复用线程。"""
+def _summary_payload(row: ConversationSummary) -> dict[str, Any]:
+    """把选中行压缩为可持久化的稳定字段，不含预览正文。"""
 
-    return {"terminal": "paused", "pause_reason": reason}
-
-
-def _action_result(outcome: dict[str, Any] | None) -> str:
-    """把动作或观察结果归一化为 performed/unknown/not_performed。"""
-
-    if outcome is None:
-        return "unknown"
-    result = outcome.get("result")
-    return result if result in {"performed", "unknown", "not_performed"} else "unknown"
-
-
-def _valid_identity(identity: object) -> bool:
-    """身份必须是非空稳定键字典；空字典不能承接必做业务动作。"""
-
-    if not isinstance(identity, dict) or not identity:
-        return False
-    for key, value in identity.items():
-        if not isinstance(key, str) or not key:
-            return False
-        if value is None or (isinstance(value, str) and not value.strip()):
-            return False
-    return True
+    ref = row.ref
+    return {
+        "ref": dict(target_payload(ref) or {}),
+        "unread_evidence": row.unread_evidence,
+        "kind_evidence": list(row.kind_evidence),
+        "row_evidence": list(row.row_evidence),
+        "unread_count": row.unread_count,
+        "filter_source": row.filter_source,
+    }
 
 
-def _same_identity(pinned: dict[str, Any], current: dict[str, Any]) -> bool:
-    """要求当前身份包含原稳定目标的全部键值，避免错目标被执行。"""
+def _summary_from_payload(payload: dict[str, Any]) -> ConversationSummary:
+    """从图状态中的稳定行字段重建待打开会话摘要。"""
 
-    if not isinstance(pinned, dict) or not isinstance(current, dict):
-        return False
-    for key, value in pinned.items():
-        if key not in current or current[key] != value:
-            return False
-    return True
+    data = payload.get("ref") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        raise records.RecordError("candidate_identity_unavailable")
+    try:
+        ref = ConversationRef(**data)
+    except TypeError as error:
+        raise records.RecordError("candidate_identity_unavailable") from error
+    return ConversationSummary(
+        ref=ref,
+        unread=True,
+        kind=ConversationKind.HR,
+        unread_count=payload.get("unread_count"),
+        unread_evidence=str(payload.get("unread_evidence") or "row_unread_marker"),
+        kind_evidence=tuple(payload.get("kind_evidence") or ()),
+        row_evidence=tuple(payload.get("row_evidence") or ()),
+        filter_source=payload.get("filter_source"),
+    )
 
 
-def _identities_consistent(first: object, second: object) -> bool:
-    """要求同一次动作的两次识页身份稳定键完全一致。"""
+def _ref_from_state(state: UnreadGraphState) -> ConversationRef | None:
+    """从图状态恢复目标会话身份；字段不合法时不猜测。"""
 
-    if not _valid_identity(first) or not _valid_identity(second):
-        return False
-    return dict(first) == dict(second)
+    data = state.get("target")
+    if not isinstance(data, dict):
+        return None
+    try:
+        return ConversationRef(**data)
+    except TypeError:
+        return None
+
+
+def _recast(frame: Any, role: str, caption: str) -> Any:
+    """把同一帧证据换到另一阶段角色，避免重复采集同一页面。"""
+
+    from llm.visual_review import FrameInput
+
+    return type(frame)(
+        input=FrameInput(
+            frame_id="f1",
+            role=role,  # type: ignore[arg-type]
+            caption=caption,
+            source_ref=frame.input.source_ref,
+            png=frame.input.png,
+            foreground=frame.input.foreground,
+        ),
+        page=frame.page,
+        reference=frame.reference,
+    )
 
 
 class _UnreadGraphNodes:
-    """把同步图节点绑定到同一根 operation、注入能力和动作预留记录。"""
+    """绑定同一根 operation、持久断点和注入依赖的同步图节点。"""
 
-    def __init__(self, ctx: RunContext, hooks: UnreadGraphHooks) -> None:
-        self.ctx = ctx
-        self.hooks = hooks
+    def __init__(self, runtime: _UnreadRuntime) -> None:
+        self.r = runtime
 
+    # ---- 共享 helper -------------------------------------------------
+    def _counts(self) -> dict[str, int]:
+        return dict(self.r.counts)
+
+    def _update_checkpoint(self, stage: str, **fields: Any) -> None:
+        self.r.checkpoint.update(stage, **fields)
+
+    def _mark_partial(self, reason: str) -> None:
+        """只要没有暂停，就把未覆盖/未授权等结束原因记为 partial。"""
+
+        if self.r.counts.get("_status") != "paused":
+            self.r.counts["_status"] = "partial"
+            self.r.counts["_reason_text"] = reason
+
+    def _set_pause(self, reason: str, page: str | None = None) -> None:
+        self.r.counts["_status"] = "paused"
+        self.r.counts["_reason_text"] = reason
+        if page:
+            self.r.counts["_page"] = page
+
+    # ---- 入口与前台 ---------------------------------------------------
     def admission(self, state: UnreadGraphState) -> dict[str, Any]:
-        """先做无设备业务准入；暂停后重启也重新核对，失败零设备短路。"""
+        """无设备业务准入：核对未决回复/发现并恢复原筛选基准。"""
 
-        outcome = _hook(self.hooks.admission)
-        if outcome is None:
-            return {"stage": "admission", **_pause("admission_unavailable")}
-        if not outcome.get("ok", False):
-            return {
-                "stage": "admission",
-                **_pause(str(outcome.get("reason") or "admission_rejected")),
-            }
-        return {"stage": "admitted", "admission_ok": True, "admission_reason": None}
+        try:
+            pending_replies = records.unresolved_hr_replies(self.r.ctx.connection)
+            if pending_replies:
+                reason = "unresolved_reply_requires_reconciliation"
+                self._set_pause(reason)
+                return {"stage": "admission", **_pause(state, reason)}
+            pending = records.unresolved_unread_discoveries(self.r.ctx.connection)
+            if any(item["action_result"] == "unknown" for item in pending):
+                reason = "unresolved_discovery_requires_reconciliation"
+                self._set_pause(reason)
+                return {"stage": "admission", **_pause(state, reason)}
+            previous = records.latest_unread_checkpoint(self.r.ctx.connection)
+        except records.RecordError as error:
+            self._set_pause(error.reason)
+            return {"stage": "admission", **_pause(state, error.reason)}
+
+        original = state.get("original_filter_active")
+        current = state.get("current_filter_active")
+        touched = bool(state.get("filter_touched"))
+        pending_decision = state.get("pending_decision_id")
+        if previous is not None:
+            if original is None:
+                original = previous.get("original_filter_active")
+            if current is None:
+                current = previous.get("current_filter_active")
+            touched = bool(previous.get("filter_touched")) or touched
+            if pending_decision is None:
+                pending_decision = previous.get("pending_decision_id")
+        target_decision = pending_decision
+        if pending:
+            pending.sort(
+                key=lambda item: 0 if item["decision_id"] == target_decision else 1
+            )
+            pending_decision = int(pending[0]["decision_id"])
+        entry_mode = "resume" if pending else "fresh"
+        self._update_checkpoint(
+            "workflow_start",
+            original_filter_active=original,
+            current_filter_active=current,
+            filter_touched=touched,
+            pause_reason=None,
+        )
+        return {
+            "stage": "admitted",
+            "entry_mode": entry_mode,
+            "pending_decision_id": pending_decision,
+            "original_filter_active": original,
+            "current_filter_active": current,
+            "filter_touched": touched,
+            "terminal": None,
+            "pause_reason": None,
+            "status": "completed",
+            "reason": None,
+            "coverage_unproven": False,
+            "seen_viewports": list(state.get("seen_viewports") or []),
+            "observed_rows": list(state.get("observed_rows") or []),
+            "handled": list(state.get("handled") or []),
+        }
 
     def read_foreground(self, state: UnreadGraphState) -> dict[str, Any]:
-        """在图内读取当前前台；BOSS 直接识页，其他应用进入切换分支。"""
+        """图的第一次设备读取：只读前台包与 Activity，不执行业务点击。"""
 
-        outcome = _hook(self.hooks.read_foreground)
-        if outcome is None:
-            return {"stage": "foreground_read", **_pause("foreground_unavailable")}
-        foreground = outcome.get("foreground")
-        if foreground not in {"boss", "other", "unknown"}:
-            foreground = "unknown"
+        try:
+            foreground = self.r.actions.device.get_foreground_app(
+                timeout_s=_timeout(self.r.ctx),
+                parent_operation_id=self.r.ctx.operation_id,
+            )
+        except Exception:
+            return {"stage": "foreground_read", **_pause(state, "foreground_unavailable")}
+        package = getattr(foreground, "package", None)
+        activity = getattr(foreground, "activity", None)
+        if package == self.r.actions.boss_package:
+            kind = "boss"
+        elif package:
+            kind = "other"
+        else:
+            kind = "unknown"
         update: dict[str, Any] = {
             "stage": "foreground_read",
-            "foreground": foreground,
-            "foreground_package": outcome.get("package"),
-            "foreground_activity": outcome.get("activity"),
+            "foreground": kind,
+            "foreground_package": package,
+            "foreground_activity": activity,
         }
-        if foreground == "unknown":
-            update.update(_pause("foreground_unknown"))
+        if kind == "unknown":
+            update.update(_pause(state, "foreground_unknown"))
         return update
 
     def switch_app(self, state: UnreadGraphState) -> dict[str, Any]:
-        """执行已有切换动作并重新读取前台；恢复时先复核前台再动作。"""
+        """在其他应用时启动 BOSS 并重新读取前台确认，失败零业务点击。"""
 
-        current = _hook(self.hooks.read_foreground)
-        if current is None:
-            return {"stage": "switch_app", **_pause("foreground_unavailable")}
-        if current.get("foreground") == "boss":
-            return {
-                "stage": "foreground_switched",
-                "foreground": "boss",
-                "foreground_package": current.get("package"),
-                "foreground_activity": current.get("activity"),
-                "switch_ok": True,
-            }
         attempts = int(state.get("switch_attempts") or 0)
         max_attempts = int(state.get("max_switch_attempts") or 2)
         if attempts >= max_attempts:
-            return {"stage": "switch_app", **_pause("foreground_switch_exhausted")}
-        outcome = _hook(self.hooks.switch_to_boss)
-        attempts += 1
-        if outcome is None or not outcome.get("ok", False):
-            reason = str((outcome or {}).get("reason") or "foreground_switch_failed")
+            return {"stage": "switch_app", **_pause(state, "foreground_switch_exhausted")}
+        self._update_checkpoint("foreground_switch", last_confirmed_action="switch_to_boss")
+        try:
+            self.r.actions.enter_app(timeout_s=_timeout(self.r.ctx))
+            foreground = self.r.actions.device.get_foreground_app(
+                timeout_s=_timeout(self.r.ctx),
+                parent_operation_id=self.r.ctx.operation_id,
+            )
+        except Exception:
+            self.r.counts["switch_failures"] += 1
             return {
                 "stage": "switch_app",
-                "switch_attempts": attempts,
-                "switch_ok": False,
-                **_pause(reason),
+                "switch_attempts": attempts + 1,
+                **_pause(state, "foreground_switch_failed"),
             }
+        package = getattr(foreground, "package", None)
+        activity = getattr(foreground, "activity", None)
+        if package != self.r.actions.boss_package:
+            self.r.counts["switch_failures"] += 1
+            return {
+                "stage": "switch_app",
+                "switch_attempts": attempts + 1,
+                "foreground": "other",
+                "foreground_package": package,
+                "foreground_activity": activity,
+                **_pause(state, "foreground_switch_failed"),
+            }
+        self.r.counts["switched"] += 1
         return {
             "stage": "foreground_switched",
-            "switch_attempts": attempts,
-            "switch_ok": True,
+            "foreground": "boss",
+            "foreground_package": package,
+            "foreground_activity": activity,
+            "switch_attempts": attempts + 1,
         }
 
     def identify_page(self, state: UnreadGraphState) -> dict[str, Any]:
-        """在确认 BOSS 前台后识页；识页失败走图内暂停。"""
+        """确认 BOSS 前台后只读识页，按断点选择续接或新批次入口。"""
 
-        current = _hook(self.hooks.read_foreground)
-        if current is None or current.get("foreground") != "boss":
-            return {"stage": "identify_page", **_pause("foreground_changed_before_identify")}
-        page = self._current_page()
-        if "terminal" in page:
-            return page
-        update: dict[str, Any] = {
-            "stage": "page_identified",
-            "page_kind": page["kind"],
-            "page_identity": page["identity"],
-        }
-        plan = page["plan"]
-        if isinstance(plan, dict) and plan.get("type") and plan.get("key"):
-            update["action_type"] = str(plan["type"])
-            update["action_key"] = str(plan["key"])
-        return update
-
-    def _current_page(self) -> dict[str, Any]:
-        """只读取当前页面、身份和计划，不执行任何设备动作。"""
-
-        outcome = _hook(self.hooks.identify_page)
-        if outcome is None:
-            return {"stage": "action_boundary", **_pause("page_identify_unavailable")}
-        page_kind = outcome.get("page_kind")
-        if not outcome.get("ok", False) or not page_kind or page_kind == "unknown":
-            return {
-                "stage": "action_boundary",
-                **_pause(str(outcome.get("reason") or "page_unknown")),
-            }
-        identity = outcome.get("identity")
-        plan = outcome.get("action")
-        return {
-            "kind": str(page_kind),
-            "identity": identity if isinstance(identity, dict) else None,
-            "plan": plan if isinstance(plan, dict) else None,
-        }
-
-    def _pinned_update(self, lease: records.GraphActionLease) -> dict[str, Any]:
-        """记录本次绑定到的原稳定目标、步骤和预留，供审计与续接。"""
-
-        return {
-            "reservation_id": lease.decision_id,
-            "pinned_action_type": lease.action_type,
-            "pinned_action_key": lease.subject_key,
-            "pinned_identity": lease.target,
-            "pinned_page_kind": lease.page_kind,
-            "reconcile_attempts": lease.reconcile_attempts,
-        }
-
-    def _result_update(
-        self,
-        result: str,
-        evidence: dict[str, Any] | None,
-        *,
-        authority: bool,
-    ) -> dict[str, Any]:
-        """按已确认结果产生终态；未完成或未知必做动作绝不报告 completed。"""
-
-        update: dict[str, Any] = {
-            "stage": "action_recorded",
-            "action_authority": authority,
-            "action_state": result,
-            "action_result": result,
-            "action_detail": evidence if isinstance(evidence, dict) else None,
-            "holder_active": False,
-            "counts": records.graph_action_counts(self.ctx.connection, self.ctx.operation_id),
-        }
-        if result == "performed":
-            update["terminal"] = "completed"
-            update["pause_reason"] = None
-        elif result == "not_performed":
-            update.update(_pause("action_not_performed"))
-        else:
-            update.update(_pause("action_unknown"))
-        return update
-
-    def action_boundary(self, state: UnreadGraphState) -> dict[str, Any]:
-        """设备动作前先按业务库原预留核对，再决定执行、观察或暂停。"""
-
-        current = _hook(self.hooks.read_foreground)
-        if current is None or current.get("foreground") != "boss":
-            return {
-                "stage": "action_boundary",
-                **_pause("foreground_changed_before_action"),
-            }
-        page = self._current_page()
-        if "terminal" in page:
-            return page
         try:
-            unresolved = records.unresolved_root_graph_action(
-                self.ctx.connection,
-                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-                operation_id=self.ctx.operation_id,
-            )
-            if unresolved is not None:
-                return self._reconcile_existing(
-                    unresolved, page["kind"], page["identity"]
-                )
-            action_type = state.get("action_type")
-            if not action_type and isinstance(page.get("plan"), dict):
-                action_type = page["plan"].get("type")
-            lease = records.latest_root_graph_action(
-                self.ctx.connection,
-                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-                operation_id=self.ctx.operation_id,
-                action_type=str(action_type) if action_type else None,
-            )
-            if lease is None:
-                return self._start_planned_action(
-                    state, page["kind"], page["identity"], page["plan"]
-                )
-            return self._reconcile_existing(lease, page["kind"], page["identity"])
-        except records.RecordError:
-            return {"stage": "action_boundary", **_pause("action_record_failed")}
-
-    def _action_context(self, lease: records.GraphActionLease) -> dict[str, Any]:
-        """只从业务库预留构造动作/观察上下文，不携带新 UI 计划或空快照。"""
-
-        return {
-            "operation_id": self.ctx.operation_id,
-            "reservation_id": lease.decision_id,
-            "action_type": lease.action_type,
-            "action_key": lease.subject_key,
-            "target": lease.target,
-            "page_kind": lease.page_kind,
-            "reconcile_attempts": lease.reconcile_attempts,
-        }
-
-    def _start_planned_action(
-        self,
-        state: UnreadGraphState,
-        page_kind: str,
-        identity: dict[str, Any] | None,
-        plan: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        """两次识页证据一致才建立动作；缺失、矛盾或空身份只暂停。"""
-
-        action_type = state.get("action_type")
-        action_key = state.get("action_key")
-        planned_type = None
-        planned_key = None
-        if isinstance(plan, dict):
-            if plan.get("type"):
-                planned_type = str(plan["type"])
-            if plan.get("key"):
-                planned_key = str(plan["key"])
-        if not action_type or not action_key:
-            if planned_type or planned_key:
-                return {"stage": "action_boundary", **_pause("plan_changed")}
-            return {
-                "stage": "business_ready",
-                "action_state": "not_planned",
-                "terminal": "completed",
-            }
-        if planned_type is None or planned_key is None:
-            return {"stage": "action_boundary", **_pause("plan_missing")}
-        if planned_key != str(action_key):
-            return {"stage": "action_boundary", **_pause("plan_changed")}
-        if planned_type != str(action_type):
-            return {"stage": "action_boundary", **_pause("step_changed")}
-        initial_page_kind = state.get("page_kind")
-        if page_kind in _ACTION_INELIGIBLE_PAGES or initial_page_kind in _ACTION_INELIGIBLE_PAGES:
-            return {"stage": "action_boundary", **_pause("page_not_actionable")}
-        if initial_page_kind and page_kind != initial_page_kind:
-            return {"stage": "action_boundary", **_pause("page_changed")}
-        initial_identity = state.get("page_identity")
-        if not _identities_consistent(initial_identity, identity):
-            if not _valid_identity(initial_identity) or not _valid_identity(identity):
-                return {"stage": "action_boundary", **_pause("identity_unavailable")}
-            return {"stage": "action_boundary", **_pause("target_mismatch")}
-        lease = records.reserve_graph_action(
-            self.ctx,
-            workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-            action_type=str(action_type),
-            subject_type="conversation",
-            subject_key=str(action_key),
-            payload={
-                "target": dict(identity),
-                "page_kind": page_kind,
-                "step": str(action_type),
-            },
+            page = self.r.actions.inspect_page(timeout_s=_timeout(self.r.ctx))
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(state, "identify_page", "messages", error.reason)
+            return {"stage": "identify_page", **_pause(state, error.reason)}
+        except Exception:
+            return {"stage": "identify_page", **_pause(state, "page_identify_unavailable")}
+        updated = {"stage": "page_identified", "page_kind": page.kind.value}
+        if page.kind in {PageKind.UNKNOWN, PageKind.LOGIN}:
+            # 续跑时仍先尝试进入消息页；新批次也先导航。
+            updated["page_kind"] = page.kind.value
+        self._update_checkpoint(
+            "page_identified",
+            page_kind=page.kind.value,
+            foreground_activity=page.activity,
         )
-        if lease.authority:
-            return self._execute(lease)
-        return self._reconcile_existing(lease, page_kind, identity)
+        return updated
 
-    def _execute(self, lease: records.GraphActionLease) -> dict[str, Any]:
-        """首次取得执行权后在本机执行锁内执行一次并提交结果。"""
+    # ---- 新批次入口 ---------------------------------------------------
+    def open_messages(self, state: UnreadGraphState) -> dict[str, Any]:
+        """导航到消息页并读取列表，固定本轮原筛选基准。"""
 
-        hold = lease.hold
-        if hold is None:
-            hold = records.acquire_graph_action_hold(self.ctx.connection, lease.decision_id)
-        if hold is None:
-            return {
-                "stage": "action_boundary", **self._pinned_update(lease),
-                "holder_active": True, **_pause("reservation_active"),
-            }
         try:
-            outcome = _hook(self.hooks.execute_action, self._action_context(lease))
-            result = _action_result(outcome)
-            evidence = outcome.get("detail") if outcome else None
-            records.record_graph_action_result(
-                self.ctx, lease.decision_id, result,
+            page = _open_messages_with_recovery(
+                self.r.ctx, self.r.actions, self.r.ui_recovery, None
+            )
+            if page.kind != PageKind.MESSAGES:
+                return {"stage": "open_messages", **_pause(state, "messages_navigation_unconfirmed", page.kind.value)}
+            listing = _read_message_list(
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+            )
+        except _UnreadWorkflowPause as error:
+            return {"stage": "open_messages", **_pause(state, error.reason, error.page.value)}
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(state, "open_messages", "messages", error.reason)
+            return {"stage": "open_messages", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+        except records.RecordError as error:
+            return {"stage": "open_messages", **_pause(state, error.reason)}
+        original = state.get("original_filter_active")
+        if original is None:
+            original = listing.filter_active
+        self._update_checkpoint(
+            "list_ready",
+            page_kind=PageKind.MESSAGES.value,
+            original_filter_active=original,
+            current_filter_active=listing.filter_active,
+            filter_touched=bool(state.get("filter_touched")),
+            last_confirmed_action="read_message_list",
+        )
+        return {
+            "stage": "messages_ready",
+            "page_kind": PageKind.MESSAGES.value,
+            "original_filter_active": original,
+            "current_filter_active": listing.filter_active,
+            "final_page": PageKind.MESSAGES.value,
+        }
+
+    def apply_filter(self, state: UnreadGraphState) -> dict[str, Any]:
+        """按原筛选基准应用未读筛选；已有筛选保持并标记范围受限。"""
+
+        original = state.get("original_filter_active")
+        if original is None:
+            return {"stage": "apply_filter", **_pause(state, "filter_state_unavailable", "messages")}
+        if original is True:
+            self.r.recovery["filter_restore"] = {"status": "preserved", "reason": None}
+            self._mark_partial("preexisting_filter_scope_limited")
+            update: dict[str, Any] = {
+                "stage": "filter_applied",
+                "current_filter_active": True,
+                "filter_touched": bool(state.get("filter_touched")),
+            }
+            return update
+        if state.get("filter_touched"):
+            return {"stage": "filter_applied"}
+        try:
+            listing = self.r.actions.set_conversation_filter(
+                "unread", timeout_s=_timeout(self.r.ctx)
+            )
+        except BossActionError as error:
+            return {"stage": "apply_filter", **_pause(state, error.reason, error.page.kind.value if error.page else "messages")}
+        if listing.filter_active is not True or listing.filter_mode != "unread":
+            return {"stage": "apply_filter", **_pause(state, "unread_filter_unconfirmed", "messages")}
+        self.r.counts["filter_applied"] += 1
+        self._update_checkpoint(
+            "filter_applied",
+            original_filter_active=original,
+            current_filter_active=True,
+            filter_touched=True,
+            last_confirmed_action="conversation_filter",
+        )
+        return {
+            "stage": "filter_applied",
+            "current_filter_active": True,
+            "filter_touched": True,
+        }
+
+    # ---- 列表循环 -----------------------------------------------------
+    def scan_list(self, state: UnreadGraphState) -> dict[str, Any]:
+        """读取当前列表并挑选下一个明确未读 HR；无候选时按边界滚动。"""
+
+        if (
+            self.r.max_conversations is not None
+            and int(state.get("conversation_attempts") or 0) >= self.r.max_conversations
+        ):
+            self._mark_partial("conversation_limit_reached")
+            return {"stage": "conversation_limit", "candidate": None}
+        try:
+            listing = _read_message_list(
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+            )
+        except _UnreadWorkflowPause as error:
+            return {"stage": "scan_list", **_pause(state, error.reason, error.page.value)}
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(state, "scan_list", "messages", error.reason)
+            return {"stage": "scan_list", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+        except records.RecordError as error:
+            return {"stage": "scan_list", **_pause(state, error.reason)}
+
+        handled = set(state.get("handled") or [])
+        observed = set(state.get("observed_rows") or [])
+        for row in listing.items:
+            key = _identity_key(row.ref)
+            row_key = key or f"row:{hash(tuple(row.raw_labels))}"
+            if row_key not in observed:
+                observed.add(row_key)
+                if row.kind == ConversationKind.SYSTEM:
+                    self.r.counts["system_skipped"] += 1
+                elif row.kind == ConversationKind.UNKNOWN:
+                    self.r.counts["unknown_skipped"] += 1
+        candidate = next(
+            (
+                row for row in listing.items
+                if row.kind == ConversationKind.HR and row.unread is True
+                and _identity_key(row.ref) not in handled
+            ),
+            None,
+        )
+        update: dict[str, Any] = {
+            "stage": "list_scanned",
+            "observed_rows": sorted(observed),
+            "page_kind": PageKind.MESSAGES.value,
+        }
+        if candidate is not None:
+            if candidate.ref.identity_ambiguous or _identity_key(candidate.ref) is None:
+                return {"stage": "scan_list", **_pause(state, "conversation_identity_ambiguous", "messages")}
+            self._update_checkpoint(
+                "open_target",
+                target=target_payload(candidate.ref),
+                page_kind=PageKind.MESSAGES.value,
+                last_confirmed_action="select_unread_target",
+            )
+            update["candidate"] = _summary_payload(candidate)
+            return update
+        update["candidate"] = None
+        if listing.bottom_reached is True:
+            update["stage"] = "list_exhausted"
+            return update
+        if (
+            listing.bottom_reached is None
+            or not listing.viewport_id
+            or listing.viewport_id in set(state.get("seen_viewports") or [])
+        ):
+            self._mark_partial("list_coverage_unproven")
+            update.update({"stage": "list_coverage_unproven", "coverage_unproven": True})
+            return update
+        return update
+
+    def scroll_list(self, state: UnreadGraphState) -> dict[str, Any]:
+        """向下滚动一次；无进展或到达终点时结束扫描并进入收尾。"""
+
+        try:
+            listing = self.r.actions.scroll_conversations(
+                "down", timeout_s=_timeout(self.r.ctx)
+            )
+        except BossActionError as error:
+            return {"stage": "scroll_list", **_pause(state, error.reason, error.page.kind.value if error.page else "messages")}
+        if listing.changed is not True:
+            self._mark_partial("list_scroll_no_progress")
+            return {"stage": "list_scroll_no_progress", "coverage_unproven": True}
+        seen = list(state.get("seen_viewports") or [])
+        if listing.viewport_id:
+            seen.append(listing.viewport_id)
+        return {"stage": "list_scrolled", "seen_viewports": seen[-60:]}
+
+    # ---- 打开与采集 ---------------------------------------------------
+    def resume_pending(self, state: UnreadGraphState) -> dict[str, Any]:
+        """续接旧 pending 观察：从当前聊天或按原身份打开后重新采集。"""
+
+        decision_id = state.get("pending_decision_id")
+        if not isinstance(decision_id, int):
+            return {"stage": "resume_pending", **_pause(state, "pending_target_unavailable", "messages")}
+        pending = next(
+            (
+                row for row in records.unresolved_unread_discoveries(self.r.ctx.connection)
+                if row["decision_id"] == decision_id
+            ),
+            None,
+        )
+        if pending is None:
+            return {"stage": "resume_pending", **_pause(state, "pending_target_unavailable", "messages")}
+        owner = pending["operation_id"]
+        pending_ref = _pending_target(pending)
+        if pending_ref is not None:
+            self.r.ui_recovery.begin_target(pending_ref)
+        owner_ctx = replace(self.r.ctx, operation_id=owner)
+        try:
+            capture = resume_unread(
+                owner_ctx, self.r.actions, decision_id,
+                defer_completion=True, recovery=self.r.ui_recovery,
+            )
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(state, "resume_pending", "chat", error.reason)
+            return {"stage": "resume_pending", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+        except _UnreadWorkflowPause as error:
+            return {"stage": "resume_pending", **_pause(state, error.reason, error.page.value)}
+        except records.RecordError as error:
+            return {"stage": "resume_pending", **_pause(state, error.reason)}
+        ref = _ref_from_state({"target": (capture.get("ref") or {})})
+        if ref is None:
+            return {"stage": "resume_pending", **_pause(state, "pending_identity_unavailable", "chat")}
+        self.r.counts["opened"] += 1
+        self.r.counts["resumed_pending"] += 1
+        self.r.counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
+        update = {
+            "stage": "pending_captured",
+            "owner_operation_id": owner,
+            "pending_decision_id": decision_id,
+            "target": target_payload(ref),
+            "observation_key": capture.get("observation_key"),
+            "conversation_key": capture.get("conversation_key"),
+            "capture_key": capture.get("capture_key"),
+            "capture_result": capture.get("result"),
+            "inbound_keys": list(capture.get("inbound_keys") or []),
+            "target_message_key": capture.get("target_message_key"),
+            "conversation_attempts": int(state.get("conversation_attempts") or 0) + 1,
+            "page_kind": PageKind.CHAT.value,
+            "final_page": PageKind.CHAT.value,
+            "candidate": None,
+            "entry_mode": "fresh",
+        }
+        self._update_checkpoint(
+            "resume_captured",
+            target=target_payload(ref),
+            observation_key=capture.get("observation_key"),
+            conversation_key=capture.get("conversation_key"),
+            capture_key=capture.get("capture_key"),
+            pending_decision_id=decision_id,
+            last_confirmed_action="resume_captured",
+        )
+        return update
+
+    def open_capture(self, state: UnreadGraphState) -> dict[str, Any]:
+        """打开选中会话并先持久化本次双方上下文，再进入语义判断。"""
+
+        payload = state.get("candidate")
+        if not isinstance(payload, dict):
+            return {"stage": "open_capture", **_pause(state, "candidate_identity_unavailable", "messages")}
+        try:
+            row = _summary_from_payload(payload)
+        except records.RecordError as error:
+            return {"stage": "open_capture", **_pause(state, error.reason, "messages")}
+        self.r.ui_recovery.begin_target(row.ref)
+        try:
+            capture = capture_unread(
+                self.r.ctx, self.r.actions, row,
+                defer_completion=True, recovery=self.r.ui_recovery,
+            )
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(state, "open_capture", "chat", error.reason)
+            return {"stage": "open_capture", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+        except _UnreadWorkflowPause as error:
+            return {"stage": "open_capture", **_pause(state, error.reason, error.page.value)}
+        except records.RecordError as error:
+            return {"stage": "open_capture", **_pause(state, error.reason)}
+        ref = row.ref
+        self.r.counts["discovered"] += 1
+        self.r.counts["opened"] += 1
+        self.r.counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
+        update = {
+            "stage": "target_captured",
+            "owner_operation_id": self.r.ctx.operation_id,
+            "pending_decision_id": capture.get("decision_id"),
+            "target": target_payload(ref),
+            "observation_key": capture.get("observation_key"),
+            "conversation_key": capture.get("conversation_key"),
+            "capture_key": capture.get("capture_key"),
+            "capture_result": capture.get("result"),
+            "inbound_keys": list(capture.get("inbound_keys") or []),
+            "target_message_key": capture.get("target_message_key"),
+            "conversation_attempts": int(state.get("conversation_attempts") or 0) + 1,
+            "page_kind": PageKind.CHAT.value,
+            "final_page": PageKind.CHAT.value,
+            "candidate": None,
+            "inbound_rounds": 0,
+            "resume_state": None,
+            "wechat_state": None,
+            "phone_state": None,
+            "reply_state": None,
+        }
+        self._update_checkpoint(
+            "target_captured",
+            target=target_payload(ref),
+            observation_key=capture.get("observation_key"),
+            conversation_key=capture.get("conversation_key"),
+            capture_key=capture.get("capture_key"),
+            pending_decision_id=capture.get("decision_id"),
+            last_confirmed_action="target_captured",
+        )
+        return update
+
+    # ---- 语义判断 -----------------------------------------------------
+    def decide(self, state: UnreadGraphState) -> dict[str, Any]:
+        """从已保存的采集快照构造上下文并保存 HR 意图与回复决定。"""
+
+        owner = self.r.owner_ctx(state)
+        capture_key = state.get("capture_key")
+        if not isinstance(capture_key, str):
+            return {"stage": "decide", **_pause(state, "captured_context_unavailable", "chat")}
+        capture = records.load_hr_capture(owner.connection, capture_key)
+        if capture is None:
+            return {"stage": "decide", **_pause(state, "captured_context_unavailable", "chat")}
+        ref = _ref_from_state(state)
+        if ref is None:
+            return {"stage": "decide", **_pause(state, "conversation_identity_unavailable", "chat")}
+        if capture.get("result") == "already_answered":
+            self._update_checkpoint("already_answered", last_confirmed_action="capture_complete")
+            return {
+                "stage": "decided",
+                "decision_saved": False,
+                "reply_text_present": False,
+                "response_mode": "none",
+                "intent": None,
+                "pending_finish_result": "already_answered",
+                "finish_leave_open": False,
+            }
+        keys = capture.get("inbound_keys") or []
+        if capture.get("result") != "performed" or not keys or not capture.get("conversation_key"):
+            return {"stage": "decide", **_pause(state, "capture_needs_review", "chat")}
+        message_key = keys[-1]
+        try:
+            for earlier_key in keys[:-1]:
+                earlier = records.hr_evidence(owner.connection, earlier_key)
+                _, created = records.save_hr_followup(owner, earlier_key, {
+                    "message_key": earlier_key,
+                    "original_question": earlier["content"],
+                    "evidence": [{"message_key": earlier_key}],
+                    "intent": "uncertain",
+                    "sub_intents": [],
+                    "reason_codes": ["other_review_required"],
+                    "missing_fact_keys": [],
+                    "suggested_reply": None,
+                    "reason": "earlier_inbound_in_unanswered_segment",
+                })
+                self.r.counts["human_tasks_created"] += int(created)
+            if records.hr_reply_state(owner.connection, message_key) == "performed":
+                return {
+                    "stage": "decided",
+                    "decision_saved": False,
+                    "reply_text_present": False,
+                    "response_mode": "none",
+                    "intent": None,
+                    "pending_finish_result": "performed",
+                    "finish_leave_open": False,
+                    "target_message_key": message_key,
+                }
+            evidence = records.hr_evidence(owner.connection, message_key)
+            previous = records.previous_hr_decision(owner.connection, message_key)
+            if previous is None:
+                view = _capture_view(capture, ref)
+                parameters, decision_text = _model_result(
+                    view, self.r.profile, self.r.settings, message_key,
+                    _disclosure_status(capture, self.r.profile),
+                    transport=self.r.transport, prompt_dir=self.r.prompt_dir,
+                    decision_adapter=self.r.decision_adapter,
+                )
+            else:
+                parameters, decision_text = _previous_decision(previous)
+        except records.RecordError as error:
+            return {"stage": "decide", **_pause(state, error.reason, "chat")}
+        except Exception:
+            return {"stage": "decide", **_pause(state, "hr_decision_unavailable", "chat")}
+
+        mode = parameters.get("response_mode")
+        reason_codes = parameters.get("human_reason_codes") or ["other_review_required"]
+        if (
+            not isinstance(reason_codes, list)
+            or not all(isinstance(code, str) for code in reason_codes)
+            or mode not in {"draft", "none", "human_review", "intent_and_todo_only", "decision_pending"}
+        ):
+            return {"stage": "decide", **_pause(state, "hr_response_mode_invalid", "chat")}
+
+        reply_text = decision_text if mode == "draft" else None
+        if (
+            mode in {"human_review", "intent_and_todo_only"}
+            and self.r.authorize_replies
+        ):
+            try:
+                holding = self.r.holding_adapter(
+                    self.r.profile, message_key, reason_codes, self.r.settings,
+                    transport=self.r.transport, prompt_dir=self.r.prompt_dir,
+                )
+            except Exception:
+                holding = None
+            if holding is not None and getattr(holding, "valid", False):
+                reply_text = holding.text
+                parameters = {**parameters, "holding_fallback": bool(holding.used_fallback)}
+            else:
+                parameters = {
+                    **parameters,
+                    "holding_error_code": getattr(holding, "error_code", None) or "holding_unavailable",
+                }
+
+        authorized = bool(self.r.authorize_replies and reply_text and mode != "decision_pending")
+        try:
+            audit = _decision_record(
+                message_key=message_key,
+                authorized=authorized,
+                parameters=parameters,
+                reply_text=reply_text,
+            )
+            records.save_hr_decision(owner, message_key, audit, reply_text)
+        except records.RecordError as error:
+            return {"stage": "decide", **_pause(state, error.reason, "chat")}
+        self.r.counts["decisions"] += 1
+        self._update_checkpoint(
+            "decision_saved",
+            pending_decision_id=state.get("pending_decision_id"),
+            last_confirmed_action="decision_saved",
+        )
+        needs_task = parameters.get("todo_required") is True or mode in {
+            "human_review", "intent_and_todo_only", "decision_pending",
+        }
+        if needs_task:
+            try:
+                task = _task_record(
+                    message_key, evidence["content"], parameters,
+                    decision_text if mode in {"human_review", "decision_pending"} else None,
+                )
+                _, created = records.save_hr_followup(owner, message_key, task)
+                self.r.counts["human_tasks_created"] += int(created)
+            except records.RecordError as error:
+                return {"stage": "decide", **_pause(state, error.reason, "chat")}
+        intent = str(parameters.get("intent") or "uncertain")
+        return {
+            "stage": "decided",
+            "decision_saved": True,
+            "response_mode": mode,
+            "intent": intent,
+            "reply_text_present": bool(reply_text),
+            "target_message_key": message_key,
+            "pending_finish_result": capture.get("result"),
+            "finish_leave_open": False,
+        }
+
+    # ---- 顶部三项动作 -------------------------------------------------
+    def resume_action(self, state: UnreadGraphState) -> dict[str, Any]:
+        """发简历：入口可辨即可执行一次；已有对勾或不可判读不点击。"""
+
+        return self._top_action(state, "resume")
+
+    def wechat_action(self, state: UnreadGraphState) -> dict[str, Any]:
+        """换微信：入口→确认框→返回后请求中分别审核。"""
+
+        return self._top_action(state, "wechat")
+
+    def phone_action(self, state: UnreadGraphState) -> dict[str, Any]:
+        """换电话：与微信相邻时钟分离判断，按电话动作单独记账。"""
+
+        return self._top_action(state, "phone")
+
+    def _top_action(self, state: UnreadGraphState, kind: str) -> dict[str, Any]:
+        """按会话+动作类型去重并执行一次顶部动作，未知只观察不重放。"""
+
+        key = f"{kind}_state"
+        authorized = bool(self.r.authorize_actions.get(kind, False))
+        ref = _ref_from_state(state)
+        conversation_key = state.get("conversation_key")
+        if ref is None or not conversation_key:
+            return {"stage": f"{kind}_action", **_pause(state, "conversation_identity_unavailable", "chat")}
+        if not authorized:
+            self.r.counts[f"{kind}_not_authorized"] += 1
+            return {"stage": f"{kind}_action", key: "not_authorized"}
+        action_type = TOP_ACTION_TYPES[kind]
+        try:
+            existing = records.latest_root_graph_action(
+                self.r.ctx.connection,
                 workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-                subject_key=lease.subject_key or "",
-                evidence=evidence if isinstance(evidence, dict) else None,
+                operation_id=self.r.ctx.operation_id,
+                action_type=action_type,
+            )
+        except records.RecordError as error:
+            return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
+        if existing is not None and existing.state in {"performed", "not_performed"}:
+            self.r.counts[f"{kind}_{existing.state}"] += 1
+            return {"stage": f"{kind}_action", key: existing.state}
+        if existing is not None and (existing.state == "unknown" or existing.inflight):
+            return self._observe_existing(state, kind, existing)
+        if existing is not None and existing.state == "reserved":
+            # 预留已写但从未开始点击（inflight 为空）：本进程仍持有执行权，可安全执行。
+            try:
+                lease = records.reserve_graph_action(
+                    self.r.ctx,
+                    workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                    action_type=action_type,
+                    subject_type="conversation",
+                    subject_key=conversation_key,
+                    payload={"target": dict(target_payload(ref) or {}), "page_kind": "chat"},
+                )
+            except records.RecordError as error:
+                return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
+            if lease.hold is None and not lease.authority:
+                return {"stage": f"{kind}_action", **_pause(state, "reservation_active", "chat")}
+            return self._execute_top_action(state, kind, lease, ref, conversation_key)
+        return self._start_top_action(state, kind, ref, conversation_key)
+
+    def _start_top_action(
+        self, state: UnreadGraphState, kind: str, ref: ConversationRef, conversation_key: str
+    ) -> dict[str, Any]:
+        """先只读识页并审核入口，再原子预留；已有证据直接记录完成。"""
+
+        entry = self._capture(state, kind, "current", f"{kind} 入口")
+        if entry is None:
+            return {"stage": f"{kind}_action", **_pause(state, "visual_frame_unavailable", "chat")}
+        review = review_stage(
+            settings=self.r.settings,
+            review_point=_TOP_REVIEW_POINTS[kind],
+            stage="entry_check" if kind != "resume" else "existing_check",
+            frames=[entry],
+            expected_package=self.r.actions.boss_package,
+            capture_ref=self._capture_ref(state, kind, "entry"),
+            target=ref,
+            transport=self.r.transport,
+            prompt_dir=self.r.prompt_dir,
+        )
+        if review.action == "skip":
+            return self._record_skip(state, kind, ref, conversation_key, entry)
+        if review.action != "execute":
+            # 缺失、无法判读、加载或遮挡：保留现场，不猜测也不点击。
+            return {"stage": f"{kind}_action", **_pause(state, f"{kind}_{review.reason or 'undetermined'}", "chat")}
+        try:
+            lease = records.reserve_graph_action(
+                self.r.ctx,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                action_type=TOP_ACTION_TYPES[kind],
+                subject_type="conversation",
+                subject_key=conversation_key,
+                payload={"target": dict(target_payload(ref) or {}), "page_kind": "chat"},
+            )
+        except records.RecordError as error:
+            return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
+        if not lease.authority:
+            if lease.state in {"performed", "not_performed"}:
+                self.r.counts[f"{kind}_{lease.state}"] += 1
+                return {"stage": f"{kind}_action", f"{kind}_state": lease.state}
+            return {"stage": f"{kind}_action", **_pause(state, "reservation_active", "chat")}
+        return self._execute_top_action(state, kind, lease, ref, conversation_key, entry)
+
+    def _execute_top_action(
+        self, state: UnreadGraphState, kind: str, lease: records.GraphActionLease,
+        ref: ConversationRef, conversation_key: str, entry: Any = None,
+    ) -> dict[str, Any]:
+        """执行一次顶部动作并在写结果前始终保持 inflight 标记。"""
+
+        try:
+            records.mark_graph_action_inflight(
+                self.r.ctx, lease.decision_id,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                subject_key=conversation_key,
+                stage=f"{kind}_tap",
+            )
+        except records.RecordError as error:
+            return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
+        if entry is None:
+            entry = self._capture(state, kind, "before", f"{kind} 入口")
+            if entry is None:
+                return {"stage": f"{kind}_action", **_pause(state, "visual_frame_unavailable", "chat")}
+        before = _recast(entry, "before", f"{kind} 入口") if kind != "resume" else entry
+        try:
+            tapped = self.r.actions.tap_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
+        except BossActionError as error:
+            result = "unknown" if error.effect_may_have_occurred else "not_performed"
+            self._record_top_result(lease.decision_id, result, conversation_key, {"action": kind, "stage": "tap"})
+            if result == "unknown":
+                self._set_pause("action_unknown")
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            self._mark_partial(f"{kind}_not_performed")
+            return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
+        if tapped.clicks != 1:
+            result = "not_performed"
+            self._record_top_result(lease.decision_id, result, conversation_key, {"action": kind, "stage": "tap"})
+            self._mark_partial(f"{kind}_not_performed")
+            return {"stage": f"{kind}_action", f"{kind}_state": result}
+
+        if kind == "resume":
+            return self._finish_resume(state, lease, conversation_key, entry)
+        return self._finish_exchange(state, kind, lease, conversation_key, before)
+
+    def _finish_resume(
+        self, state: UnreadGraphState, lease: records.GraphActionLease,
+        conversation_key: str, entry: Any,
+    ) -> dict[str, Any]:
+        """发简历点击后审核是否出现对勾或仅预览。"""
+
+        after = self._capture(state, "resume", "after", "发简历点击后")
+        if after is None:
+            self._record_top_result(lease.decision_id, "unknown", conversation_key, {"action": "resume", "stage": "after"})
+            return {"stage": "resume_action", **_pause(state, "resume_unknown", "chat")}
+        review = review_stage(
+            settings=self.r.settings,
+            review_point="unread_resume",
+            stage="after_click",
+            frames=[_recast(entry, "before", "发简历入口"), after],
+            expected_package=self.r.actions.boss_package,
+            capture_ref=self._capture_ref(state, "resume", "after"),
+            target=_ref_from_state(state),
+            transport=self.r.transport,
+            prompt_dir=self.r.prompt_dir,
+        )
+        if review.action == "execute" or review.route == "proceed":
+            result = "performed"
+        elif review.status == "skip":
+            result = "performed"
+        elif review.reason == "visual_route_pause" and after.page.kind == PageKind.CHAT:
+            result = "not_performed"
+        else:
+            result = "not_performed"
+        self._record_top_result(
+            lease.decision_id, result, conversation_key,
+            {"action": "resume", "stage": "after", "route": review.route or review.status},
+        )
+        self.r.counts[f"resume_{result}"] += 1
+        if result != "performed":
+            self._mark_partial("resume_not_performed")
+        return {"stage": "resume_action", "resume_state": result}
+
+    def _finish_exchange(
+        self, state: UnreadGraphState, kind: str, lease: records.GraphActionLease,
+        conversation_key: str, before: Any,
+    ) -> dict[str, Any]:
+        """交换入口点击后判断确认框；确认后审核返回聊天的请求中状态。"""
+
+        action_frame = self._capture(state, kind, "action", f"{kind} 点击后")
+        if action_frame is None:
+            self._record_top_result(lease.decision_id, "unknown", conversation_key, {"action": kind, "stage": "action"})
+            return {"stage": f"{kind}_action", **_pause(state, f"{kind}_unknown", "chat")}
+        if action_frame.page.kind == PageKind.DIALOG:
+            confirm_review = review_stage(
+                settings=self.r.settings,
+                review_point=_TOP_REVIEW_POINTS[kind],
+                stage="confirm_check",
+                frames=[action_frame],
+                expected_package=self.r.actions.boss_package,
+                capture_ref=self._capture_ref(state, kind, "confirm"),
+                target=_ref_from_state(state),
+                transport=self.r.transport,
+                prompt_dir=self.r.prompt_dir,
+            )
+            if confirm_review.action != "execute":
+                # 真实确认框不可辨认时不点击；入口点击可能已发生，保留未知。
+                self._record_top_result(
+                    lease.decision_id, "unknown", conversation_key,
+                    {"action": kind, "stage": "confirm", "route": confirm_review.route or confirm_review.status},
+                )
+                self._set_pause("exchange_confirm_unavailable")
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            try:
+                confirmed = self.r.actions.confirm_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
+            except BossActionError as error:
+                result = "unknown" if error.effect_may_have_occurred else "not_performed"
+                self._record_top_result(lease.decision_id, result, conversation_key, {"action": kind, "stage": "confirm"})
+                if result == "unknown":
+                    return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                self._mark_partial(f"{kind}_not_performed")
+                return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
+            if confirmed.clicks != 1:
+                self._record_top_result(lease.decision_id, "not_performed", conversation_key, {"action": kind, "stage": "confirm"})
+                self._mark_partial(f"{kind}_not_performed")
+                return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
+            after = self._capture(state, kind, "after", f"{kind} 确认后")
+            if after is None:
+                self._record_top_result(lease.decision_id, "unknown", conversation_key, {"action": kind, "stage": "after"})
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return self._judge_exchange_return(state, kind, lease, conversation_key, after)
+        # 入口点击后没有弹窗：可能已直接请求，也可能是内嵌卡/未变化；审核当前帧。
+        return self._judge_exchange_return(state, kind, lease, conversation_key, action_frame)
+
+    def _judge_exchange_return(
+        self, state: UnreadGraphState, kind: str, lease: records.GraphActionLease,
+        conversation_key: str, after: Any,
+    ) -> dict[str, Any]:
+        """确认后只接受返回原聊天的请求中时钟作为成功证据。"""
+
+        review = review_stage(
+            settings=self.r.settings,
+            review_point=_TOP_REVIEW_POINTS[kind],
+            stage="after_return",
+            frames=[after],
+            expected_package=self.r.actions.boss_package,
+            capture_ref=self._capture_ref(state, kind, "after_return"),
+            target=_ref_from_state(state),
+            transport=self.r.transport,
+            prompt_dir=self.r.prompt_dir,
+        )
+        result = "performed" if review.action == "skip" or review.route == "proceed" else "not_performed"
+        self._record_top_result(
+            lease.decision_id, result, conversation_key,
+            {"action": kind, "stage": "after_return", "route": review.route or review.status},
+        )
+        self.r.counts[f"{kind}_{result}"] += 1
+        if result != "performed":
+            self._mark_partial(f"{kind}_not_performed")
+        return {"stage": f"{kind}_action", f"{kind}_state": result}
+
+    def _observe_existing(
+        self, state: UnreadGraphState, kind: str, lease: records.GraphActionLease,
+    ) -> dict[str, Any]:
+        """对 inflight/unknown 旧记录只做只读审核；新证据可升级，不重放点击。"""
+
+        ref = _ref_from_state(state)
+        conversation_key = state.get("conversation_key")
+        frame = self._capture(state, kind, "current", f"{kind} 旧记录核对")
+        if frame is None or ref is None or not conversation_key:
+            return {"stage": f"{kind}_action", **_pause(state, f"{kind}_unknown", "chat")}
+        stage = "after_click" if kind == "resume" else "after_return"
+        review_point = _TOP_REVIEW_POINTS[kind]
+        if stage == "after_click":
+            review = review_stage(
+                settings=self.r.settings,
+                review_point=review_point,
+                stage="existing_check",
+                frames=[frame],
+                expected_package=self.r.actions.boss_package,
+                capture_ref=self._capture_ref(state, kind, "observe"),
+                target=ref,
+                transport=self.r.transport,
+                prompt_dir=self.r.prompt_dir,
+            )
+        else:
+            review = review_stage(
+                settings=self.r.settings,
+                review_point=review_point,
+                stage="after_return",
+                frames=[_recast(frame, "after", f"{kind} 旧记录核对")],
+                expected_package=self.r.actions.boss_package,
+                capture_ref=self._capture_ref(state, kind, "observe"),
+                target=ref,
+                transport=self.r.transport,
+                prompt_dir=self.r.prompt_dir,
+            )
+        if review.action == "skip" or review.route == "proceed":
+            try:
+                records.record_graph_action_result(
+                    self.r.ctx, lease.decision_id, "performed",
+                    workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                    subject_key=conversation_key,
+                    evidence={"action": kind, "stage": "reconcile", "route": review.route or review.status},
+                    observed=True,
+                )
+            except records.RecordError as error:
+                return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
+            self.r.counts[f"{kind}_reconciled"] += 1
+            return {"stage": f"{kind}_action", f"{kind}_state": "performed"}
+        self._set_pause(f"{kind}_unknown")
+        return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+
+    def _record_skip(
+        self, state: UnreadGraphState, kind: str, ref: ConversationRef,
+        conversation_key: str, entry: Any,
+    ) -> dict[str, Any]:
+        """入口已显示完成或请求中：记录已核实，不点击。"""
+
+        try:
+            lease = records.reserve_graph_action(
+                self.r.ctx,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                action_type=TOP_ACTION_TYPES[kind],
+                subject_type="conversation",
+                subject_key=conversation_key,
+                payload={"target": dict(target_payload(ref) or {}), "page_kind": "chat"},
+            )
+            if lease.authority or lease.hold is not None:
+                records.record_graph_action_result(
+                    self.r.ctx, lease.decision_id, "performed",
+                    workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                    subject_key=conversation_key,
+                    evidence={"action": kind, "stage": "entry", "skipped": True},
+                    observed=True,
+                )
+                if lease.hold is not None:
+                    lease.hold.release()
+            elif lease.holder_active:
+                return {"stage": f"{kind}_action", **_pause(state, "reservation_active", "chat")}
+        except records.RecordError as error:
+            return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
+        return {"stage": f"{kind}_action", f"{kind}_state": "already_done"}
+
+    def _record_top_result(
+        self, decision_id: int, result: str, conversation_key: str, evidence: dict[str, Any],
+    ) -> None:
+        """把顶部动作结果幂等写入通用 graph_action 记录。"""
+
+        try:
+            records.record_graph_action_result(
+                self.r.ctx, decision_id, result,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                subject_key=conversation_key,
+                evidence=evidence,
                 observed=False,
             )
-        finally:
-            hold.release()
-        return {
-            **self._pinned_update(lease),
-            **self._result_update(result, evidence, authority=True),
-        }
+        except records.RecordError:
+            # 记录失败不能把动作报告为成功；保留现场由上层暂停。
+            self._set_pause("graph_action_record_failed")
 
-    def _reconcile_existing(
-        self,
-        lease: records.GraphActionLease,
-        page_kind: str,
-        identity: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        """核对原目标与预留；持有者、错目标或错步骤只暂停，绝不核销原预留。"""
+    def _capture(self, state: UnreadGraphState, kind: str, role: str, caption: str) -> Any:
+        """采集并保存一帧当前证据；失败返回 None 由调用方保守处理。"""
 
-        base = self._pinned_update(lease)
-        hold = lease.hold
         try:
-            if page_kind in _ACTION_INELIGIBLE_PAGES:
-                return {"stage": "action_boundary", **base, **_pause("page_not_actionable")}
-            if lease.page_kind and page_kind != lease.page_kind:
-                return {"stage": "action_boundary", **base, **_pause("page_mismatch")}
-            if not _valid_identity(lease.target):
-                return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
-            if not _valid_identity(identity):
-                return {"stage": "action_boundary", **base, **_pause("identity_unavailable")}
-            if not _same_identity(lease.target, identity):
-                return {"stage": "action_boundary", **base, **_pause("target_mismatch")}
-            if lease.state == "performed":
-                return {
-                    "stage": "action_recorded", **base,
-                    **self._result_update("performed", None, authority=False),
-                }
-            if lease.state == "not_performed":
-                return {
-                    "stage": "action_recorded", **base,
-                    **self._result_update("not_performed", None, authority=False),
-                }
-            if hold is None:
-                if lease.holder_active:
-                    return {
-                        "stage": "action_boundary", **base, "holder_active": True,
-                        **_pause("reservation_active"),
-                    }
-                hold = records.acquire_graph_action_hold(
-                    self.ctx.connection, lease.decision_id
-                )
-            if hold is None:
-                return {
-                    "stage": "action_boundary", **base, "holder_active": True,
-                    **_pause("reservation_active"),
-                }
-            latest = records.graph_action_by_id(
-                self.ctx.connection,
-                lease.decision_id,
-                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-                subject_key=lease.subject_key or "",
+            return capture_frame(
+                store=self.r.visual,
+                actions=self.r.actions,
+                timeout_s=_timeout(self.r.ctx),
+                role=role,
+                caption=caption,
+                stage=f"{kind}_{role}",
+                expected_package=self.r.actions.boss_package,
             )
-            if latest is None:
-                return {"stage": "action_boundary", **base, **_pause("action_record_unreadable")}
-            base = self._pinned_update(latest)
-            if latest.state == "performed":
-                return {
-                    "stage": "action_recorded", **base,
-                    **self._result_update("performed", None, authority=False),
-                }
-            if latest.state == "not_performed":
-                return {
-                    "stage": "action_recorded", **base,
-                    **self._result_update("not_performed", None, authority=False),
-                }
-            observation = _hook(self.hooks.observe_action, self._action_context(latest))
-            observed_key = observation.get("action_key") if observation else None
-            observed_type = observation.get("action_type") if observation else None
-            if observed_key is not None and str(observed_key) != (latest.subject_key or ""):
-                return {
-                    "stage": "action_boundary", **base,
-                    **_pause("observation_target_mismatch"),
-                }
-            if observed_type is not None and str(observed_type) != (latest.action_type or ""):
-                return {
-                    "stage": "action_boundary", **base,
-                    **_pause("observation_step_mismatch"),
-                }
-            result = _action_result(observation)
-            evidence = observation.get("detail") if observation else None
-            records.record_graph_action_result(
-                self.ctx, latest.decision_id, result,
-                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-                subject_key=latest.subject_key or "",
-                evidence=evidence if isinstance(evidence, dict) else None,
-                observed=True,
+        except (BossActionError, records.RecordError):
+            return None
+
+    def _capture_ref(self, state: UnreadGraphState, kind: str, stage: str) -> str:
+        """用稳定键构造审核引用，不包含证据绝对路径。"""
+
+        operation = self.r.ctx.operation_id
+        return f"{operation}:{kind}:{stage}"
+
+    # ---- 回复与收尾 ---------------------------------------------------
+    def reply(self, state: UnreadGraphState) -> dict[str, Any]:
+        """重读会话尾部；新入站先保存再判断，否则仅在授权且有草稿时发送一次。"""
+
+        owner = self.r.owner_ctx(state)
+        ref = _ref_from_state(state)
+        target_key = state.get("target_message_key")
+        conversation_key = state.get("conversation_key")
+        if ref is None or not target_key or not conversation_key:
+            return {"stage": "reply", **_pause(state, "conversation_identity_unavailable", "chat")}
+        try:
+            fresh = self.r.actions.read_conversation(
+                expected_ref=ref, timeout_s=_timeout(self.r.ctx)
+            )
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(state, "reply", "chat", error.reason)
+            return {"stage": "reply", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+        except Exception:
+            return {"stage": "reply", **_pause(state, "reply_read_unavailable", "chat")}
+        if fresh.latest_tail_visible is not True or fresh.missing_or_truncated:
+            return {"stage": "reply", **_pause(state, "reply_tail_unproven", "chat")}
+        if fresh.ref is None or fresh.ref.identity_ambiguous:
+            return {"stage": "reply", **_pause(state, "identity_unavailable", "chat")}
+        visible = [m for m in fresh.messages if m.direction.value != "system"]
+        if not visible:
+            return {"stage": "reply", **_pause(state, "reply_context_unavailable", "chat")}
+        if visible[-1].direction.value == "outbound":
+            self.r.counts["no_reply"] += 1
+            return {
+                "stage": "reply",
+                "reply_state": "already_answered",
+                "pending_finish_result": "already_answered",
+            }
+
+        latest_key = message_key_for(ref, conversation_key, visible[-1])
+        if latest_key is None:
+            return {"stage": "reply", **_pause(state, "reply_target_identity_unproven", "chat")}
+        if latest_key != target_key:
+            rounds = int(state.get("inbound_rounds") or 0)
+            if rounds >= 3:
+                return {"stage": "reply", **_pause(state, "reply_new_inbound_loop", "chat")}
+            observation_key, capture_key = new_capture_keys()
+            observation_decision = state.get("pending_decision_id")
+            if not isinstance(observation_decision, int):
+                return {"stage": "reply", **_pause(state, "pending_identity_unavailable", "chat")}
+            try:
+                capture = capture_current_chat(
+                    owner, self.r.actions, ref, fresh,
+                    observation_key=observation_key,
+                    observation_decision_id=observation_decision,
+                    capture_key=capture_key,
+                    recovery=self.r.ui_recovery,
+                )
+            except (BossActionError, records.RecordError) as error:
+                reason = getattr(error, "reason", "reply_capture_unavailable")
+                return {"stage": "reply", **_pause(state, reason, "chat")}
+            self.r.counts["new_inbound_captured"] += 1
+            self._update_checkpoint(
+                "new_inbound_captured",
+                observation_key=observation_key,
+                capture_key=capture_key,
+                conversation_key=capture.get("conversation_key"),
+                last_confirmed_action="new_inbound_captured",
             )
             return {
-                **base,
-                "reconcile_attempts": latest.reconcile_attempts + 1,
-                **self._result_update(result, evidence, authority=False),
+                "stage": "reply",
+                "reply_state": "new_inbound_captured",
+                "observation_key": observation_key,
+                "capture_key": capture_key,
+                "conversation_key": capture.get("conversation_key"),
+                "capture_result": capture.get("result"),
+                "inbound_keys": list(capture.get("inbound_keys") or []),
+                "target_message_key": capture.get("target_message_key"),
+                "inbound_rounds": rounds + 1,
+                "decision_saved": False,
+                "reply_text_present": False,
+                "pending_finish_result": capture.get("result"),
             }
-        finally:
-            if hold is not None:
-                hold.release()
 
-    def finalize(self, state: UnreadGraphState) -> dict[str, Any]:
-        """由图产生最终终态；未决动作保留根 operation，不跨批次收尾。"""
-
-        terminal = state.get("terminal") or "paused"
-        reason = state.get("pause_reason")
-        counts = records.graph_action_counts(self.ctx.connection, self.ctx.operation_id)
+        previous = records.previous_hr_decision(owner.connection, target_key)
+        if previous is None:
+            return {"stage": "reply", **_pause(state, "hr_decision_record_missing", "chat")}
+        payload = previous.get("payload", {})
+        reply_text = payload.get("reply_text")
+        mode = (payload.get("parameters") or {}).get("response_mode")
+        if not isinstance(reply_text, str) or not reply_text or mode in {"none", "decision_pending"}:
+            self.r.counts["no_reply"] += 1
+            return {"stage": "reply", "reply_state": "no_reply", "pending_finish_result": "not_performed"}
+        if not self.r.authorize_replies:
+            self._mark_partial("reply_authorization_missing")
+            return {
+                "stage": "reply",
+                "reply_state": "not_authorized",
+                "finish_leave_open": True,
+            }
+        capture = records.load_hr_capture(owner.connection, state.get("capture_key") or "")
+        if capture is None:
+            return {"stage": "reply", **_pause(state, "captured_context_unavailable", "chat")}
         try:
-            unresolved = records.has_unresolved_graph_action(
-                self.ctx.connection,
-                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
-                operation_id=self.ctx.operation_id,
+            still_fresh = _fresh_target(
+                self.r.actions, ref, capture, target_key, self.r.ctx
             )
         except records.RecordError:
-            # 无法读取既有预留时不能臆测已收尾，保留根 operation 供人工核对。
-            unresolved = True
-            if terminal == "completed":
-                terminal, reason = "paused", "action_record_unreadable"
-        if terminal == "completed" and unresolved:
-            terminal, reason = "paused", "unresolved_action_requires_reconciliation"
-        if terminal in {"completed", "failed"}:
+            still_fresh = False
+        if not still_fresh:
+            self._update_checkpoint(
+                "freshness_changed", last_confirmed_action="freshness_changed",
+                side_effect_state="not_performed",
+            )
+            self._mark_partial("reply_freshness_changed")
+            return {"stage": "reply", "reply_state": "freshness_changed", "pending_finish_result": "not_performed"}
+        try:
+            reply_decision_id, reserved = records.reserve_hr_reply(owner, target_key, int(previous["id"]))
+        except records.RecordError as error:
+            return {"stage": "reply", **_pause(state, error.reason, "chat")}
+        if not reserved:
+            return {"stage": "reply", **_pause(state, "reply_already_reserved", "chat")}
+        self._update_checkpoint(
+            "reply_reserved", last_confirmed_action="reply_reserved", side_effect_state="reserved",
+        )
+        try:
+            send_result = self.r.actions.send_text(
+                ref, reply_text,
+                keyboard_package=self.r.keyboard_package,
+                timeout_s=_timeout(self.r.ctx),
+            )
+        except BossActionError as error:
+            action_result = "unknown" if error.effect_may_have_occurred else "not_performed"
+            records.record_hr_reply_result(owner, reply_decision_id, action_result)
+            self.r.counts["input_method_restore_failed"] += 1
+            self._update_checkpoint(
+                "reply_result", last_confirmed_action="reply_action", side_effect_state=action_result,
+            )
+            if action_result == "unknown":
+                self._set_pause("reply_unknown")
+                return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            self._mark_partial("reply_not_performed")
+            return {"stage": "reply", "reply_state": "not_performed", "pending_finish_result": "not_performed"}
+        if send_result.status == "performed" and send_result.new_outbound_messages == 1:
+            outbound = _outbound_record(owner, conversation_key, target_key, reply_text)
+            records.record_hr_reply_result(owner, reply_decision_id, "sent", outbound_message=outbound)
+            self.r.counts["replies_sent"] += 1
+            self.r.counts["holding_sent"] += int(mode in {"human_review", "intent_and_todo_only"})
+            self.r.counts["input_method_restored"] += int(send_result.input_method_restore == "restored")
+            self.r.counts["input_method_restore_failed"] += int(send_result.input_method_restore != "restored")
+            self._update_checkpoint(
+                "reply_result", last_confirmed_action="reply_sent", side_effect_state="sent",
+            )
+            return {"stage": "reply", "reply_state": "sent", "pending_finish_result": "performed"}
+        result_name = "not_performed" if send_result.status in {"not_performed", "failed"} else "unknown"
+        records.record_hr_reply_result(owner, reply_decision_id, result_name)
+        self.r.counts["input_method_restored"] += int(send_result.input_method_restore == "restored")
+        self.r.counts["input_method_restore_failed"] += int(
+            send_result.input_method_restore not in {"restored", "not_needed"}
+        )
+        self._update_checkpoint(
+            "reply_result", last_confirmed_action="reply_action", side_effect_state=result_name,
+        )
+        if result_name == "unknown":
+            self._set_pause("reply_unknown")
+            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+        self._mark_partial("reply_not_performed")
+        return {"stage": "reply", "reply_state": "not_performed", "pending_finish_result": "not_performed"}
+
+    def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
+        """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
+
+        owner = self.r.owner_ctx(state)
+        decision_id = state.get("pending_decision_id")
+        capture_key = state.get("capture_key")
+        ref = _ref_from_state(state)
+        handled_key = _identity_key(ref)
+        handled = list(state.get("handled") or [])
+        if handled_key and handled_key not in handled:
+            handled.append(handled_key)
+        result = state.get("pending_finish_result") or "not_performed"
+        leave_open = bool(state.get("finish_leave_open"))
+        if leave_open:
+            self._update_checkpoint(
+                "conversation_left_open",
+                pause_reason="reply_authorization_missing",
+                side_effect_state="not_performed",
+            )
+            return {
+                "stage": "conversation_finished",
+                "handled": handled,
+                "finish_leave_open": False,
+                "fingerprint_reset": True,
+            }
+        capture = None
+        if isinstance(capture_key, str):
+            capture = records.load_hr_capture(owner.connection, capture_key)
+        if not isinstance(decision_id, int) or capture is None:
+            return {"stage": "finish_conversation", **_pause(state, "capture_record_unavailable", "chat")}
+        try:
+            if result == "performed":
+                records.finish_unread_discovery(
+                    owner, decision_id, "performed",
+                    evidence_message_key=state.get("target_message_key"), capture=capture,
+                )
+            elif result in {"already_answered", "needs_review"}:
+                records.finish_unread_discovery(owner, decision_id, result, capture=capture)
+            else:
+                records.finish_unread_discovery(owner, decision_id, result, capture=capture)
+        except records.RecordError as error:
+            return {"stage": "finish_conversation", **_pause(state, error.reason, "chat")}
+        self._update_checkpoint(
+            "conversation_finished",
+            last_confirmed_action="conversation_finished",
+            side_effect_state="not_performed" if result != "performed" else None,
+        )
+        return {
+            "stage": "conversation_finished",
+            "handled": handled,
+            "finish_leave_open": False,
+        }
+
+    def return_list(self, state: UnreadGraphState) -> dict[str, Any]:
+        """返回消息列表并重新读取视口，不复用旧行坐标。"""
+
+        if (
+            self.r.max_conversations is not None
+            and int(state.get("conversation_attempts") or 0) >= self.r.max_conversations
+        ):
+            self._mark_partial("conversation_limit_reached")
+            return {"stage": "conversation_limit", "page_kind": "chat"}
+        try:
+            page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
+            if page.kind != PageKind.MESSAGES:
+                return {"stage": "return_list", **_pause(state, "return_to_messages_unconfirmed", page.kind.value)}
+            listing = _read_message_list(
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+            )
+        except _UnreadWorkflowPause as error:
+            return {"stage": "return_list", **_pause(state, error.reason, error.page.value)}
+        except BossActionError as error:
+            return {"stage": "return_list", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+        except records.RecordError as error:
+            return {"stage": "return_list", **_pause(state, error.reason)}
+        self._update_checkpoint(
+            "list_ready",
+            page_kind=PageKind.MESSAGES.value,
+            current_filter_active=listing.filter_active,
+            last_confirmed_action="read_message_list",
+        )
+        return {
+            "stage": "messages_ready",
+            "page_kind": PageKind.MESSAGES.value,
+            "current_filter_active": listing.filter_active,
+            "final_page": PageKind.MESSAGES.value,
+            "candidate": None,
+        }
+
+    def restore_filter(self, state: UnreadGraphState) -> dict[str, Any]:
+        """扫描退出后按原状态恢复筛选；失败暂停并保留现场。"""
+
+        original = state.get("original_filter_active")
+        touched = bool(state.get("filter_touched"))
+        if touched:
+            self.r.recovery["filter_restore"] = {"status": "attempted", "reason": None}
             try:
-                records.finalize_operation(
-                    self.ctx, status=terminal, reason=reason, completed=0,
-                    detail={"graph": True},
+                self.r.actions.restore_conversation_filter(
+                    original_active=False, timeout_s=_timeout(self.r.ctx)
+                )
+            except BossActionError as error:
+                self.r.recovery["filter_restore"] = {
+                    "status": "failed", "reason": error.reason,
+                    "effect_may_have_occurred": error.effect_may_have_occurred,
+                }
+                return {"stage": "restore_filter", **_pause(state, "filter_restore_unconfirmed", error.page.kind.value if error.page else "messages")}
+            except Exception as error:
+                self.r.recovery["filter_restore"] = {
+                    "status": "failed", "reason": type(error).__name__,
+                }
+                return {"stage": "restore_filter", **_pause(state, "filter_restore_unconfirmed", "messages")}
+            self.r.recovery["filter_restore"]["status"] = "restored"
+            self.r.counts["filter_restored"] += 1
+            self._update_checkpoint(
+                "filter_restored",
+                original_filter_active=original,
+                current_filter_active=False,
+                filter_touched=False,
+                last_confirmed_action="restore_conversation_filter",
+            )
+            return {"stage": "filter_restored", "filter_touched": False, "current_filter_active": False}
+        if original is True:
+            self.r.recovery["filter_restore"] = {"status": "preserved", "reason": None}
+        return {"stage": "filter_restored"}
+
+    # ---- 异常恢复 -----------------------------------------------------
+    def _request_recovery(
+        self, state: UnreadGraphState, target_stage: str, expected: str, reason: str,
+    ) -> dict[str, Any]:
+        """登记一次图内恢复请求；恢复成功后回到原业务节点。"""
+
+        self.r.counts["recovery_events"] += 1
+        return {
+            "stage": "recovery_requested",
+            "recover_stage": target_stage,
+            "recover_expected_page": expected,
+            "recover_reason": reason,
+            "terminal": None,
+        }
+
+    def recover(self, state: UnreadGraphState) -> dict[str, Any]:
+        """执行一次有界单步恢复并把页面证据交回原步骤。"""
+
+        expected = state.get("recover_expected_page") or "messages"
+        target_stage = state.get("recover_stage") or "scan_list"
+        reason = state.get("recover_reason") or "recovery_required"
+        try:
+            expected_page = PageKind(expected)
+        except ValueError:
+            return {"stage": "recover", **_pause(state, "recovery_page_invalid", expected)}
+        ref = _ref_from_state(state)
+        outcome = self.r.ui_recovery.recover(
+            expected_page=expected_page,
+            accepted_pages=(expected_page, PageKind.CHAT, PageKind.MESSAGES),
+            target=ref,
+            stage=f"graph_{target_stage}",
+            reason=reason,
+        )
+        self.r.counts["recovery_executed"] += 1
+        if not outcome.recovered or outcome.page is None:
+            return {
+                "stage": "recover",
+                **_pause(state, outcome.reason or "recovery_failed",
+                         outcome.page.kind.value if outcome.page is not None else None),
+            }
+        return {
+            "stage": "recovered",
+            "page_kind": outcome.page.kind.value,
+            "recover_stage": None,
+            "recover_expected_page": None,
+            "recover_reason": None,
+            "recover_target_stage": target_stage,
+        }
+
+    # ---- 收尾 ---------------------------------------------------------
+    def finalize(self, state: UnreadGraphState) -> dict[str, Any]:
+        """由图生成批次终态并只在 completed/partial/failed 时关闭 operation。"""
+
+        status = state.get("status") or "completed"
+        reason = state.get("reason")
+        if status != "paused" and self.r.counts.get("_status") == "partial":
+            status = "partial"
+            reason = reason or self.r.counts.get("_reason_text")
+        if status == "completed":
+            try:
+                unresolved = len(
+                    records.unresolved_unread_discoveries(self.r.ctx.connection)
                 )
             except records.RecordError:
-                terminal, reason = "failed", "operation_finalize_failed"
+                unresolved = 0
+            if unresolved:
+                status, reason = "partial", reason or "unread_items_pending"
+        if status == "paused":
+            self._update_checkpoint(
+                "workflow_paused",
+                pause_reason=reason or state.get("pause_reason"),
+                original_filter_active=state.get("original_filter_active"),
+                current_filter_active=state.get("current_filter_active"),
+                filter_touched=state.get("filter_touched"),
+            )
+        else:
+            try:
+                self.r.checkpoint.resolve(reason)
+            except Exception:
+                status, reason = "paused", "checkpoint_write_failed"
+                self._update_checkpoint("workflow_paused", pause_reason=reason)
+        if status in {"completed", "partial", "failed"}:
+            try:
+                records.finalize_operation(
+                    self.r.ctx,
+                    status=status,
+                    reason=reason,
+                    completed=self.r.counts["replies_sent"],
+                    detail={
+                        "replies_sent": self.r.counts["replies_sent"],
+                        "human_tasks_pending": records.pending_hr_followup_count(
+                            self.r.ctx.connection
+                        ),
+                        "runtime_recovery": self.r.recovery,
+                        "graph": True,
+                    },
+                )
+            except Exception:
+                status, reason = "failed", "operation_finalize_failed"
+        counts = records.graph_action_counts(
+            self.r.ctx.connection, self.r.ctx.operation_id
+        )
         return {
             "stage": "finalized",
-            "terminal": terminal,
-            "pause_reason": reason,
             "finished": True,
-            "counts": counts,
+            "status": status,
+            "reason": reason,
+            "terminal": status,
+            "action_counts": counts,
+            "counts": self._counts(),
         }
 
 
-def _resume_target(state: UnreadGraphState) -> str:
-    """按持久阶段选择恢复核对节点；未绑定原预留时先重新识页取证。"""
-
-    if state.get("pinned_action_key") or state.get("stage") == "action_recorded":
-        return "action_boundary"
-    return "identify_page"
+# ---- 条件路由 ---------------------------------------------------------
 
 
 def _route_after_admission(state: UnreadGraphState) -> str:
-    """准入失败时零设备动作短路到收尾。"""
-
     return "finalize" if state.get("terminal") else "read_foreground"
 
 
 def _route_after_foreground(state: UnreadGraphState) -> str:
-    """按当前前台决定识页、切换或暂停；恢复时走准确的核对节点。"""
-
     if state.get("terminal"):
         return "finalize"
-    foreground = state.get("foreground")
-    if foreground == "boss":
-        if state.get("resumed") and _resume_target(state) == "action_boundary":
-            return "action_boundary"
-        return "identify_page"
-    if foreground == "other":
-        return "switch_app"
-    return "finalize"
+    return {"boss": "identify_page", "other": "switch_app"}.get(
+        str(state.get("foreground")), "finalize"
+    )
 
 
 def _route_after_switch(state: UnreadGraphState) -> str:
-    """切换成功后必须重新读取前台确认。"""
-
     if state.get("terminal"):
         return "finalize"
-    return "read_foreground"
+    return "identify_page" if state.get("foreground") == "boss" else "finalize"
 
 
 def _route_after_identify(state: UnreadGraphState) -> str:
-    """识页成功才进入动作边界。"""
+    if state.get("terminal"):
+        return "finalize"
+    if (
+        state.get("entry_mode") == "resume"
+        and state.get("page_kind") in {"chat", "messages"}
+    ):
+        return "resume_pending"
+    return "open_messages"
 
-    return "finalize" if state.get("terminal") else "action_boundary"
+
+def _route_after_messages(state: UnreadGraphState) -> str:
+    return "finalize" if state.get("terminal") else "apply_filter"
 
 
-def build_unread_graph(
-    *,
-    ctx: RunContext,
-    hooks: UnreadGraphHooks,
-    checkpointer: Any,
-    interrupt_before: Sequence[str] | None = None,
-) -> Any:
-    """编译未读 HR 同步图，节点串行执行并写入同步 SQLite 检查点。
+def _route_after_filter(state: UnreadGraphState) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("entry_mode") == "resume" and isinstance(
+        state.get("pending_decision_id"), int
+    ):
+        return "resume_pending"
+    return "scan_list"
 
-    ``interrupt_before`` 保留给调用方在指定节点前暂停（例如动作前人工确认
-    或复验脚本构造 snapshot.next 场景）；生产入口默认不中断。
-    """
 
-    nodes = _UnreadGraphNodes(ctx, hooks)
+def _route_after_scan(state: UnreadGraphState) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    if isinstance(state.get("candidate"), dict):
+        return "open_capture"
+    if state.get("coverage_unproven"):
+        return "restore_filter"
+    if state.get("stage") in {"list_exhausted", "conversation_limit"}:
+        return "restore_filter"
+    if state.get("stage") == "list_coverage_unproven":
+        return "restore_filter"
+    return "scroll_list"
+
+
+def _route_after_scroll(state: UnreadGraphState) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("coverage_unproven"):
+        return "restore_filter"
+    return "scan_list"
+
+
+def _route_after_capture(state: UnreadGraphState) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("recover_stage"):
+        return "recover"
+    result = state.get("capture_result")
+    if result == "performed":
+        return "decide"
+    if result == "already_answered":
+        return "finish_conversation"
+    return "finalize"
+
+
+def _route_after_decide(state: UnreadGraphState) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("recover_stage"):
+        return "recover"
+    if not state.get("decision_saved"):
+        return "finish_conversation"
+    if state.get("intent") == "rejected":
+        return "reply"
+    return "resume_action"
+
+
+def _route_after_action(state: UnreadGraphState, kind: str) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("recover_stage"):
+        return "recover"
+    return {
+        "resume": "wechat_action",
+        "wechat": "phone_action",
+        "phone": "reply",
+    }[kind]
+
+
+def _route_after_reply(state: UnreadGraphState) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("recover_stage"):
+        return "recover"
+    if state.get("reply_state") == "new_inbound_captured":
+        return "decide"
+    return "finish_conversation"
+
+
+def _route_after_finish(state: UnreadGraphState) -> str:
+    return "finalize" if state.get("terminal") else "return_list"
+
+
+def _route_after_return(state: UnreadGraphState) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("stage") == "conversation_limit":
+        return "restore_filter"
+    return "scan_list"
+
+
+def _route_after_restore(state: UnreadGraphState) -> str:
+    return "finalize"
+
+
+def _route_after_recover(state: UnreadGraphState) -> str:
+    if state.get("terminal"):
+        return "finalize"
+    return state.get("recover_target_stage") or "scan_list"
+
+
+def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
+    """编译未读 HR 正式业务图，节点串行并写入同步 SQLite 检查点。"""
+
+    nodes = _UnreadGraphNodes(runtime)
     builder = StateGraph(UnreadGraphState)
     builder.add_node("admission", nodes.admission)
     builder.add_node("read_foreground", nodes.read_foreground)
     builder.add_node("switch_app", nodes.switch_app)
     builder.add_node("identify_page", nodes.identify_page)
-    builder.add_node("action_boundary", nodes.action_boundary)
+    builder.add_node("open_messages", nodes.open_messages)
+    builder.add_node("apply_filter", nodes.apply_filter)
+    builder.add_node("scan_list", nodes.scan_list)
+    builder.add_node("scroll_list", nodes.scroll_list)
+    builder.add_node("resume_pending", nodes.resume_pending)
+    builder.add_node("open_capture", nodes.open_capture)
+    builder.add_node("decide", nodes.decide)
+    builder.add_node("resume_action", nodes.resume_action)
+    builder.add_node("wechat_action", nodes.wechat_action)
+    builder.add_node("phone_action", nodes.phone_action)
+    builder.add_node("reply", nodes.reply)
+    builder.add_node("finish_conversation", nodes.finish_conversation)
+    builder.add_node("return_list", nodes.return_list)
+    builder.add_node("restore_filter", nodes.restore_filter)
+    builder.add_node("recover", nodes.recover)
     builder.add_node("finalize", nodes.finalize)
+
     builder.set_entry_point("admission")
     builder.add_conditional_edges("admission", _route_after_admission, {
-        "read_foreground": "read_foreground",
-        "finalize": "finalize",
+        "read_foreground": "read_foreground", "finalize": "finalize",
     })
     builder.add_conditional_edges("read_foreground", _route_after_foreground, {
-        "identify_page": "identify_page",
-        "switch_app": "switch_app",
-        "action_boundary": "action_boundary",
+        "identify_page": "identify_page", "switch_app": "switch_app",
         "finalize": "finalize",
     })
     builder.add_conditional_edges("switch_app", _route_after_switch, {
-        "read_foreground": "read_foreground",
-        "finalize": "finalize",
+        "identify_page": "identify_page", "finalize": "finalize",
     })
     builder.add_conditional_edges("identify_page", _route_after_identify, {
-        "action_boundary": "action_boundary",
+        "resume_pending": "resume_pending", "open_messages": "open_messages",
         "finalize": "finalize",
     })
-    builder.add_edge("action_boundary", "finalize")
+    builder.add_conditional_edges("open_messages", _route_after_messages, {
+        "apply_filter": "apply_filter", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("apply_filter", _route_after_filter, {
+        "scan_list": "scan_list", "resume_pending": "resume_pending",
+        "finalize": "finalize",
+    })
+    builder.add_conditional_edges("scan_list", _route_after_scan, {
+        "open_capture": "open_capture", "scroll_list": "scroll_list",
+        "restore_filter": "restore_filter", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("scroll_list", _route_after_scroll, {
+        "scan_list": "scan_list", "restore_filter": "restore_filter",
+        "finalize": "finalize",
+    })
+    builder.add_conditional_edges("resume_pending", _route_after_capture, {
+        "decide": "decide", "finish_conversation": "finish_conversation",
+        "recover": "recover", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("open_capture", _route_after_capture, {
+        "decide": "decide", "finish_conversation": "finish_conversation",
+        "recover": "recover", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("decide", _route_after_decide, {
+        "resume_action": "resume_action", "reply": "reply",
+        "finish_conversation": "finish_conversation", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("resume_action", lambda s: _route_after_action(s, "resume"), {
+        "wechat_action": "wechat_action", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("wechat_action", lambda s: _route_after_action(s, "wechat"), {
+        "phone_action": "phone_action", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("phone_action", lambda s: _route_after_action(s, "phone"), {
+        "reply": "reply", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("reply", _route_after_reply, {
+        "decide": "decide", "finish_conversation": "finish_conversation",
+        "finalize": "finalize",
+    })
+    builder.add_conditional_edges("finish_conversation", _route_after_finish, {
+        "return_list": "return_list", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("return_list", _route_after_return, {
+        "scan_list": "scan_list", "restore_filter": "restore_filter",
+        "finalize": "finalize",
+    })
+    builder.add_conditional_edges("restore_filter", _route_after_restore, {
+        "finalize": "finalize",
+    })
+    builder.add_conditional_edges("recover", _route_after_recover, {
+        "identify_page": "identify_page", "open_messages": "open_messages",
+        "scan_list": "scan_list", "open_capture": "open_capture",
+        "reply": "reply", "resume_pending": "resume_pending",
+        "finalize": "finalize",
+    })
     builder.add_edge("finalize", END)
-    return builder.compile(
-        checkpointer=checkpointer,
-        interrupt_before=list(interrupt_before or ()),
+    return builder.compile(checkpointer=checkpointer)
+
+
+def _base_counts() -> dict[str, int]:
+    """初始化本次运行的脱敏计数。"""
+
+    keys = (
+        "discovered", "opened", "evidence_saved", "decisions", "replies_sent",
+        "holding_sent", "no_reply", "human_tasks_created", "human_tasks_pending",
+        "input_method_restored", "input_method_restore_failed", "system_skipped",
+        "unknown_skipped", "switched", "switch_failures", "filter_applied",
+        "filter_restored", "resumed_pending", "new_inbound_captured",
+        "recovery_events", "recovery_executed",
+        "resume_performed", "resume_not_performed", "resume_reconciled",
+        "resume_not_authorized", "wechat_performed", "wechat_not_performed",
+        "wechat_reconciled", "wechat_not_authorized", "phone_performed",
+        "phone_not_performed", "phone_reconciled", "phone_not_authorized",
     )
+    return {key: 0 for key in keys}
+
+
+def _status_from_runtime(runtime: _UnreadRuntime, final_state: dict[str, Any]) -> tuple[str, str | None]:
+    """从终态或运行时记录推导本次运行状态与原因。"""
+
+    status = str(final_state.get("status") or runtime.counts.get("_status") or "completed")
+    reason = final_state.get("reason")
+    if reason is None:
+        reason = runtime.counts.get("_reason_text")
+    if status == "completed":
+        unresolved = len(records.unresolved_unread_discoveries(runtime.ctx.connection))
+        if unresolved:
+            status, reason = "partial", reason or "unread_items_pending"
+        elif runtime.counts.get("_status") == "partial":
+            status, reason = "partial", runtime.counts.get("_reason_text")
+    return status, reason
 
 
 def _result_payload(
-    *,
-    operation_id: str,
-    created: bool,
-    resumed: bool,
-    final_state: Mapping[str, Any],
-    counts: dict[str, int],
-    checkpoint_file: Path,
-    operation_open: bool,
+    runtime: _UnreadRuntime, final_state: dict[str, Any], *, resumed: bool,
+    created: bool, checkpoint_file: Path,
 ) -> dict[str, Any]:
-    """构造不含聊天正文、模型原文或证据绝对路径的图运行摘要。"""
+    """构造不含聊天正文、模型原文或证据绝对路径的单行结果。"""
 
-    terminal = final_state.get("terminal")
-    status = {"completed": "completed", "failed": "failed"}.get(str(terminal), "paused")
-    return {
-        "workflow": UNREAD_GRAPH_WORKFLOW_ID,
-        "operation_id": operation_id,
-        "thread_id": operation_id,
+    status, reason = _status_from_runtime(runtime, final_state)
+    counts = dict(runtime.counts)
+    for key in ("_status", "_reason", "_reason_text", "_page"):
+        counts.pop(key, None)
+    counts["human_tasks_pending"] = records.pending_hr_followup_count(
+        runtime.ctx.connection
+    )
+    action_counts = records.graph_action_counts(
+        runtime.ctx.connection, runtime.ctx.operation_id
+    )
+    payload: dict[str, Any] = {
+        "workflow": "unread_messages",
+        "operation_id": runtime.ctx.operation_id,
+        "thread_id": runtime.ctx.operation_id,
         "thread_created": created,
         "resumed": resumed,
         "status": status,
-        "terminal": terminal,
+        "reason": reason,
         "stage": final_state.get("stage"),
-        "pause_reason": final_state.get("pause_reason"),
-        "foreground": final_state.get("foreground"),
-        "page_kind": final_state.get("page_kind"),
-        "switch_attempts": final_state.get("switch_attempts"),
-        "action_state": final_state.get("action_state"),
-        "action_authority": final_state.get("action_authority"),
-        "pinned_action_key": final_state.get("pinned_action_key"),
-        "reconcile_attempts": final_state.get("reconcile_attempts"),
-        "holder_active": final_state.get("holder_active"),
+        "scan_scope": "complete" if status == "completed" else "observed_viewports",
         "counts": counts,
-        "operation_open": operation_open,
+        "action_counts": action_counts,
+        "unread_remaining": None,
+        "unresolved_pending": len(
+            records.unresolved_unread_discoveries(runtime.ctx.connection)
+        ),
+        "final_page": final_state.get("page_kind") or runtime.counts.get("_page") or "unknown",
+        "runtime_recovery": runtime.recovery,
+        "input_method_restore": {
+            "restored": runtime.counts["input_method_restored"],
+            "failed_or_unconfirmed": runtime.counts["input_method_restore_failed"],
+        },
+        "checkpoint": runtime.checkpoint.summary(),
         "checkpoint_path": str(checkpoint_file),
     }
+    if runtime.max_conversations is not None:
+        payload["execution_mode"] = "decision"
+        payload["conversation_limit"] = runtime.max_conversations
+        payload["capture_count"] = runtime.counts["opened"]
+    return payload
 
 
 def run_unread_graph(
     connection: sqlite3.Connection,
     *,
+    ctx: RunContext,
+    actions: BossActions,
+    settings: Settings,
+    profile: Any,
     business_db_path: str | Path,
-    hooks: UnreadGraphHooks,
-    workflow_id: str = UNREAD_GRAPH_WORKFLOW_ID,
-    platform: str = "boss",
-    operation_id: str | None = None,
-    initial_fields: Mapping[str, Any] | None = None,
+    authorize_replies: bool = False,
+    authorize_resume: bool = False,
+    authorize_wechat: bool = False,
+    authorize_phone: bool = False,
+    keyboard_package: str,
+    transport: Any = None,
+    prompt_dir: str | None = None,
+    decision_adapter: Callable[..., Any] | None = None,
+    holding_adapter: Callable[..., Any] | None = None,
+    max_conversations: int | None = None,
+    recovery_dir: str | Path | None = None,
+    recovery_budget: int = 2,
     max_seconds: int = 600,
-    recursion_limit: int = 25,
+    recursion_limit: int = 250,
 ) -> dict[str, Any]:
-    """同步执行未读图：复用根 operation 线程，检查点按业务库隔离。
-
-    图外只做依赖装配与输出；前台读取、切换、识页、动作预留和终态都由图节点调度。
-    """
+    """同步执行未读正式图：复用根 operation 线程，检查点按业务库隔离。"""
 
     if type(max_seconds) is not int or max_seconds <= 0:
         raise records.RecordError("max_seconds_invalid")
+    if type(authorize_replies) is not bool:
+        raise records.RecordError("reply_authorization_invalid")
+    if max_conversations is not None and (
+        type(max_conversations) is not int or max_conversations <= 0
+    ):
+        raise records.RecordError("max_conversations_invalid")
+    if profile is None:
+        raise records.RecordError("profile_required")
+    if decision_adapter is None or holding_adapter is None:
+        from .hr_decision import decide_hr_intent, generate_holding_message
+
+        decision_adapter = decision_adapter or decide_hr_intent
+        holding_adapter = holding_adapter or generate_holding_message
+
+    records.require_hr_capture_schema(connection)
     root_operation, created = records.ensure_root_operation(
-        connection, workflow_id=workflow_id, platform=platform, operation_id=operation_id,
+        connection,
+        workflow_id=records.HR_WORKFLOW_ID,
+        platform="boss",
+        operation_id=ctx.operation_id,
     )
-    ctx = RunContext(connection=connection, operation_id=root_operation, max_seconds=max_seconds)
+    root_ctx = ctx if root_operation == ctx.operation_id else replace(
+        ctx, operation_id=root_operation
+    )
+    previous = records.latest_unread_checkpoint(connection)
+    checkpoint = CheckpointStore(root_ctx, previous)
+    evidence_root = (
+        Path(recovery_dir) if recovery_dir is not None
+        else Path(settings.trace_log_dir).parent / "recovery"
+    )
+    ui_recovery = UnreadRecovery(
+        ctx=root_ctx,
+        actions=actions,
+        settings=settings,
+        checkpoint=checkpoint,
+        evidence_root=evidence_root,
+        budget=recovery_budget,
+        transport=transport,
+        prompt_dir=prompt_dir,
+    )
+    runtime = _UnreadRuntime(
+        ctx=root_ctx,
+        actions=actions,
+        settings=settings,
+        profile=profile,
+        authorize_replies=authorize_replies,
+        authorize_actions={
+            "resume": bool(authorize_resume),
+            "wechat": bool(authorize_wechat),
+            "phone": bool(authorize_phone),
+        },
+        keyboard_package=keyboard_package,
+        decision_adapter=decision_adapter,
+        holding_adapter=holding_adapter,
+        transport=transport,
+        prompt_dir=prompt_dir,
+        business_db_path=business_db_path,
+        checkpoint=checkpoint,
+        ui_recovery=ui_recovery,
+        visual=VisualEvidenceStore(evidence_root, root_ctx.operation_id),
+        counts=_base_counts(),
+        recovery={
+            "attempts": 0,
+            "events": [],
+            "filter_restore": {"status": "not_required", "reason": None},
+            "ui_recovery": None,
+        },
+        max_conversations=max_conversations,
+        max_seconds=max_seconds,
+    )
     config = graph_config(root_operation, recursion_limit=recursion_limit)
     checkpoint_file = checkpoint_path(business_db_path)
     resumed = False
     final_state: dict[str, Any]
     try:
         with checkpoint_session(business_db_path) as saver:
-            graph = build_unread_graph(ctx=ctx, hooks=hooks, checkpointer=saver)
+            graph = build_unread_graph(runtime, saver)
             snapshot = graph.get_state(config)
             values = dict(snapshot.values or {})
-            pending = tuple(snapshot.next or ())
-            if pending:
-                resumed = True
-                final_state = dict(graph.invoke(None, config))
-            elif values.get("terminal") in {"paused", "failed"}:
-                resumed = True
-                seed = dict(values)
-                seed.update({
-                    "resumed": True, "finished": False, "terminal": None,
-                    "pause_reason": None, "switch_attempts": 0,
-                    "holder_active": False,
-                })
-                final_state = dict(graph.invoke(seed, config))
-            elif values.get("terminal") == "completed":
+            if values.get("finished") and values.get("status") in {"completed", "partial", "failed"}:
                 final_state = values
+            elif values:
+                # 重启/中断恢复统一从入口重新进入：先读前台，再按数据库中的
+                # pending 发现和未决动作回到原业务断点；业务动作按稳定键去重。
+                resumed = True
+                initial = {
+                    "workflow": UNREAD_GRAPH_WORKFLOW_ID,
+                    "operation_id": root_operation,
+                    "thread_id": root_operation,
+                    "stage": "start",
+                    "resumed": True,
+                    "finished": False,
+                    "terminal": None,
+                    "pause_reason": None,
+                    "status": "completed",
+                    "reason": None,
+                    "switch_attempts": 0,
+                    "max_switch_attempts": 2,
+                    "conversation_attempts": 0,
+                    "max_conversations": max_conversations,
+                    "inbound_rounds": 0,
+                    "handled": list(values.get("handled") or []),
+                    "seen_viewports": list(values.get("seen_viewports") or []),
+                    "observed_rows": list(values.get("observed_rows") or []),
+                    "counts": _base_counts(),
+                }
+                final_state = dict(graph.invoke(initial, config))
             else:
-                initial: dict[str, Any] = {
-                    "workflow": workflow_id,
+                initial = {
+                    "workflow": UNREAD_GRAPH_WORKFLOW_ID,
                     "operation_id": root_operation,
                     "thread_id": root_operation,
                     "stage": "start",
                     "resumed": False,
                     "finished": False,
+                    "terminal": None,
+                    "pause_reason": None,
+                    "status": "completed",
+                    "reason": None,
                     "switch_attempts": 0,
                     "max_switch_attempts": 2,
-                    "counts": records.graph_action_counts(connection, root_operation),
+                    "conversation_attempts": 0,
+                    "max_conversations": max_conversations,
+                    "inbound_rounds": 0,
+                    "counts": _base_counts(),
                 }
-                if initial_fields:
-                    initial.update(dict(initial_fields))
                 final_state = dict(graph.invoke(initial, config))
     except Exception:
-        return _result_payload(
-            operation_id=root_operation, created=created, resumed=resumed,
-            final_state={"stage": "graph_execution", "terminal": None},
-            counts=records.graph_action_counts(connection, root_operation),
-            checkpoint_file=checkpoint_file,
-            operation_open=True,
-        ) | {"status": "failed", "reason": "graph_execution_failed"}
+        if os.environ.get("JOB_AGENT_GRAPH_DEBUG"):
+            import traceback
 
-    counts = records.graph_action_counts(connection, root_operation)
-    row = connection.execute(
-        "SELECT final_status FROM operation_records WHERE operation_id = ?",
-        (root_operation,),
-    ).fetchone()
+            traceback.print_exc()
+        return _result_payload(
+            runtime,
+            {"status": "paused", "reason": "graph_execution_failed", "stage": "graph_execution"},
+            resumed=resumed, created=created, checkpoint_file=checkpoint_file,
+        ) | {"reason": "graph_execution_failed"}
+    finally:
+        runtime.recovery["ui_recovery"] = ui_recovery.summary()
+        runtime.counts["human_tasks_pending"] = records.pending_hr_followup_count(
+            connection
+        )
     return _result_payload(
-        operation_id=root_operation,
-        created=created,
-        resumed=resumed,
-        final_state=final_state,
-        counts=counts,
+        runtime, final_state, resumed=resumed, created=created,
         checkpoint_file=checkpoint_file,
-        operation_open=row is not None and row[0] is None,
     )
 
 
 __all__ = [
+    "TOP_ACTION_TYPES",
     "UNREAD_GRAPH_WORKFLOW_ID",
-    "UnreadGraphHooks",
     "UnreadGraphState",
     "build_unread_graph",
     "run_unread_graph",

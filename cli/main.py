@@ -104,6 +104,18 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         "--authorize-replies", action="store_true",
         help="明确授权本次未读 HR 批量发送经策略核验的文本回复",
     )
+    workflow_parser.add_argument(
+        "--authorize-resume", action="store_true",
+        help="明确授权本次未读 HR 在非拒绝会话中发一次简历",
+    )
+    workflow_parser.add_argument(
+        "--authorize-wechat", action="store_true",
+        help="明确授权本次未读 HR 在非拒绝会话中请求交换微信一次",
+    )
+    workflow_parser.add_argument(
+        "--authorize-phone", action="store_true",
+        help="明确授权本次未读 HR 在非拒绝会话中请求交换电话一次",
+    )
     workflow_parser.add_argument("--max-seconds", type=int, default=600, help="本次工作流的总时间预算秒数（默认：600）")
     workflow_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式（默认：text）")
     workflow_parser.set_defaults(handler=workflow_command)

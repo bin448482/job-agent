@@ -1,0 +1,416 @@
+"""在当前 BOSS 聊天顶部工具栏单次进入一个入口，并按明确授权确认或取消。
+
+顶部入口只接受精确可见标签；本模块不猜测坐标、不重放未知副作用。
+``confirm_chat_shortcut`` 只在当前页面为真实弹窗、弹窗内存在唯一确定语义
+控件时点击一次，用于发简历/换微信/换电话的确认分支；取消入口只接受明确
+关闭语义，不点击确认/交换/发送等业务按钮。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import xml.etree.ElementTree as ET
+from typing import TYPE_CHECKING
+
+from device.interface import DeviceError
+
+from . import messages, navigation, recovery
+from .types import BossActionError, ChatShortcutResult, PageKind, PageState, RecoveryEvidence
+
+if TYPE_CHECKING:
+    from .actions import BossActions
+
+
+# 顶部入口只接受精确可见标签；不做包含、模糊或坐标猜测。
+SHORTCUT_LABELS = {"resume": "发简历", "wechat": "换微信", "phone": "换电话"}
+# 取消预览只接受明确关闭语义，不点击确认/交换/发送等业务按钮。
+CANCEL_LABELS = ("取消", "关闭", "暂不", "以后再说", "不了")
+# 交换确认只接受程序绑定的确定语义；发送/提交等未绑定语义一律拒绝。
+CONFIRM_LABELS = ("确定", "确认", "确认交换")
+_LABEL_RESOURCE_SUFFIX = "mtextview"
+# 消息流容器：其中的同名标签属于聊天内容卡片，不属于顶部工具栏。
+_MESSAGE_FLOW_SUFFIXES = frozenset(
+    {"mrecycleview", "recyclerview", "ll_card_view", "ll_more_button_view", "ll_two_button_view"}
+)
+
+
+def _visible(node: ET.Element) -> bool:
+    """判断节点当前对用户可见且启用。"""
+
+    return (
+        node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and node.attrib.get("enabled", "true").casefold() != "false"
+    )
+
+
+def _inside_message_flow(
+    node: ET.Element, parents: dict[ET.Element, ET.Element]
+) -> bool:
+    """判断节点是否位于聊天消息列表或内嵌卡片子树内。"""
+
+    ancestor = parents.get(node)
+    while ancestor is not None:
+        if navigation._resource_suffix(ancestor) in _MESSAGE_FLOW_SUFFIXES:
+            return True
+        ancestor = parents.get(ancestor)
+    return False
+
+
+def _label_matches(node: ET.Element, expected: str) -> bool:
+    """只接受文本或 content-desc 精确等于目标标签的节点。"""
+
+    return any(
+        node.attrib.get(name, "").strip() == expected
+        for name in ("text", "content-desc", "content_description")
+    )
+
+
+def _toolbar_bounds(
+    root: ET.Element, expected: str
+) -> tuple[tuple[int, int, int, int] | None, str]:
+    """在顶部工具栏范围内定位唯一精确标签及其同边界可点击祖先。"""
+
+    parents = {child: parent for parent in root.iter() for child in parent}
+    matches: list[tuple[ET.Element, tuple[int, int, int, int]]] = []
+    for node in root.iter():
+        if navigation._resource_suffix(node) != _LABEL_RESOURCE_SUFFIX:
+            continue
+        if not _visible(node) or not _label_matches(node, expected):
+            continue
+        if _inside_message_flow(node, parents):
+            continue
+        bounds = messages._parse_bounds(node.attrib.get("bounds"))
+        if bounds is None:
+            continue
+        matches.append((node, bounds))
+    if not matches:
+        return None, "shortcut_unavailable"
+    if len(matches) > 1:
+        return None, "shortcut_ambiguous"
+
+    node, bounds = matches[0]
+    current: ET.Element | None = node
+    while current is not None:
+        if current.attrib.get("clickable", "").casefold() == "true":
+            if not _visible(current):
+                return None, "shortcut_not_clickable"
+            # 只点击与标签同边界的可点击祖先，避免误点整个工具栏或消息容器。
+            if messages._parse_bounds(current.attrib.get("bounds")) != bounds:
+                return None, "shortcut_not_clickable"
+            return bounds, "ok"
+        current = parents.get(current)
+    return None, "shortcut_not_clickable"
+
+
+def _conversation_key(xml: str) -> str | None:
+    """从聊天 XML 的明确字段派生不可逆会话键，用于关闭后核对原会话。"""
+
+    root, _, _ = messages._tree(xml)
+    contact = messages._header_text(
+        root, ("chat_header_contact", "contact_name", "boss_name", "tv_title")
+    )
+    company = next(
+        (
+            messages._company_from_subtitle(value)
+            for token in ("chat_header_company", "company_name", "tv_sub_title")
+            if (value := messages._header_text(root, (token,)))
+        ),
+        None,
+    )
+    company = company or messages._header_text(root, ("tv_company_name",))
+    job = messages._header_text(
+        root, ("tv_position_name", "tv_job_name", "job_title", "tv_position", "position_name")
+    )
+    values = tuple(value for value in (contact, company, job) if value)
+    if not values:
+        return None
+    return hashlib.sha256("|".join(values).encode("utf-8")).hexdigest()[:16]
+
+
+def _capture(
+    actions: BossActions,
+    *,
+    deadline: float,
+    operation_id: str,
+    page: PageState,
+    ui_xml: str | None,
+) -> RecoveryEvidence | None:
+    """在 BOSS 页面内配对页面、原始 XML 和截图；外部页面不采集。"""
+
+    if ui_xml is None:
+        return None
+    try:
+        screenshot = actions.device.screenshot(
+            timeout_s=navigation._remaining_timeout(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise navigation._action_error(
+            actions, error.reason, operation_id, page, device_error=error
+        ) from error
+    return RecoveryEvidence(
+        page=page, ui_xml=ui_xml, screenshot=screenshot, candidates=()
+    )
+
+
+def _after_capture(
+    actions: BossActions,
+    *,
+    deadline: float,
+    operation_id: str,
+    page: PageState,
+    ui_xml: str | None,
+) -> RecoveryEvidence | None:
+    """点击后允许页面离开 BOSS；只在 BOSS 页面内补截图。"""
+
+    if ui_xml is None:
+        return None
+    try:
+        return _capture(
+            actions,
+            deadline=deadline,
+            operation_id=operation_id,
+            page=page,
+            ui_xml=ui_xml,
+        )
+    except BossActionError:
+        # 点击已发生，截图失败不夸大业务结果；XML 与前台仍回报。
+        return RecoveryEvidence(page=page, ui_xml=ui_xml, screenshot=b"", candidates=())
+
+
+def tap_chat_shortcut(
+    actions: BossActions,
+    action: str,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> ChatShortcutResult:
+    """在当前聊天顶部工具栏精确点击一个入口一次，并回报最新页面。"""
+
+    if action not in SHORTCUT_LABELS:
+        raise ValueError("action must be resume, wechat or phone")
+    page, ui_xml = navigation._read_page(
+        actions, deadline=deadline, operation_id=operation_id
+    )
+    before = _capture(
+        actions, deadline=deadline, operation_id=operation_id, page=page, ui_xml=ui_xml
+    )
+    if page.kind != PageKind.CHAT or not (page.activity or "").endswith("ChatRoomActivity"):
+        return ChatShortcutResult(
+            action=action, status="not_chat_page", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+        )
+    if ui_xml is None:
+        return ChatShortcutResult(
+            action=action, status="not_chat_page", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+        )
+    bounds, reason = _toolbar_bounds(ET.fromstring(ui_xml), SHORTCUT_LABELS[action])
+    if bounds is None:
+        return ChatShortcutResult(
+            action=action, status=reason, reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+        )
+
+    key = _conversation_key(ui_xml)
+    messages._tap_node(actions, bounds, page, deadline, operation_id)
+    after_page, after_xml = navigation._read_after_effect(
+        actions,
+        deadline=deadline,
+        operation_id=operation_id,
+        previous_page=page,
+        wait_s=3.0,
+    )
+    after = _after_capture(
+        actions, deadline=deadline, operation_id=operation_id,
+        page=after_page, ui_xml=after_xml,
+    )
+    if after_page.kind == PageKind.DIALOG:
+        status = "preview_opened"
+    elif after_page.kind == PageKind.CHAT:
+        # 入口可能已直接发起请求但界面无新弹窗；保留单次点击，不重放。
+        status = "click_unconfirmed"
+    else:
+        status = "page_changed"
+    return ChatShortcutResult(
+        action=action, status=status, reason=None, clicks=1,
+        page_before=page, page_after=after_page, before=before, after=after,
+        conversation_key=key,
+    )
+
+
+def _identity_outcome(
+    expected: str | None, before_key: str | None, after_key: str | None
+) -> tuple[str, str | None, str | None]:
+    """按可选期望键核对关闭后会话；缺字段时不冒充已核对。"""
+
+    if expected is not None:
+        if after_key is None:
+            return "closed_unverified", "identity_unavailable", "unavailable"
+        if after_key != expected:
+            return "closed_unverified", "identity_mismatch", "mismatch"
+        return "closed", None, "verified"
+    if before_key is not None and after_key is not None:
+        if before_key != after_key:
+            return "closed_unverified", "identity_mismatch", "mismatch"
+        return "closed", None, "verified"
+    if after_key is None:
+        return "closed_unverified", "identity_unavailable", "unavailable"
+    return "closed", None, "unchecked"
+
+
+def confirm_chat_shortcut(
+    actions: BossActions,
+    action: str,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> ChatShortcutResult:
+    """在真实弹窗内按唯一确定语义点击一次，并重读实际页面。
+
+    只接受 ``CONFIRM_LABELS`` 中的确定语义，且必须来自最外层真实弹窗子树；
+    聊天消息内嵌卡里的同名按钮不算弹窗目标。点击前再次核对候选唯一性和
+    标签语义，未知或歧义时零点。
+    """
+
+    if action not in SHORTCUT_LABELS:
+        raise ValueError("action must be resume, wechat or phone")
+    page, ui_xml = navigation._read_page(
+        actions, deadline=deadline, operation_id=operation_id
+    )
+    before = _capture(
+        actions, deadline=deadline, operation_id=operation_id, page=page, ui_xml=ui_xml
+    )
+    before_key = _conversation_key(ui_xml) if ui_xml is not None else None
+    if page.kind != PageKind.DIALOG or ui_xml is None:
+        return ChatShortcutResult(
+            action=action, status="not_dialog_page", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+            conversation_key=before_key,
+        )
+    candidates = [
+        item for item in recovery.dialog_candidates(ui_xml)
+        if item.label in CONFIRM_LABELS
+    ]
+    if not candidates:
+        return ChatShortcutResult(
+            action=action, status="confirm_unavailable", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+            conversation_key=before_key,
+        )
+    if len(candidates) > 1 or candidates[0].ambiguous:
+        return ChatShortcutResult(
+            action=action, status="confirm_ambiguous", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+            conversation_key=before_key,
+        )
+
+    messages._tap_node(actions, candidates[0].bounds, page, deadline, operation_id)
+    after_page, after_xml = navigation._read_after_effect(
+        actions,
+        deadline=deadline,
+        operation_id=operation_id,
+        previous_page=page,
+        wait_s=3.0,
+    )
+    after = _after_capture(
+        actions, deadline=deadline, operation_id=operation_id,
+        page=after_page, ui_xml=after_xml,
+    )
+    after_key = _conversation_key(after_xml) if after_xml is not None else None
+    status, reason, identity = _identity_outcome(None, before_key, after_key)
+    if after_page.kind != PageKind.CHAT:
+        status = "page_changed"
+    return ChatShortcutResult(
+        action=action, status=status, reason=reason, clicks=1,
+        page_before=page, page_after=after_page, before=before, after=after,
+        conversation_key=after_key or before_key, identity=identity,
+    )
+
+
+def cancel_chat_shortcut(
+    actions: BossActions,
+    *,
+    deadline: float,
+    operation_id: str,
+    expected_conversation: str | None = None,
+) -> ChatShortcutResult:
+    """按当前页面关闭入口预览：显式取消一次，或确认已回到原聊天。"""
+
+    page, ui_xml = navigation._read_page(
+        actions, deadline=deadline, operation_id=operation_id
+    )
+    before = _capture(
+        actions, deadline=deadline, operation_id=operation_id, page=page, ui_xml=ui_xml
+    )
+    before_key = _conversation_key(ui_xml) if ui_xml is not None else None
+    if page.kind == PageKind.CHAT:
+        status, reason, identity = _identity_outcome(
+            expected_conversation, before_key, before_key
+        )
+        return ChatShortcutResult(
+            action="cancel", status="already_closed", reason=reason, clicks=0,
+            page_before=page, page_after=page, before=before, after=before,
+            conversation_key=before_key, identity=identity,
+        )
+    if page.kind != PageKind.DIALOG or ui_xml is None:
+        return ChatShortcutResult(
+            action="cancel", status="not_dialog_or_chat", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+            conversation_key=before_key,
+        )
+
+    candidates = [
+        item for item in recovery.dialog_candidates(ui_xml)
+        if item.label in CANCEL_LABELS
+    ]
+    if not candidates:
+        return ChatShortcutResult(
+            action="cancel", status="cancel_unavailable", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+            conversation_key=before_key,
+        )
+    if len(candidates) > 1 or candidates[0].ambiguous:
+        return ChatShortcutResult(
+            action="cancel", status="cancel_ambiguous", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before, after=None,
+            conversation_key=before_key,
+        )
+
+    messages._tap_node(actions, candidates[0].bounds, page, deadline, operation_id)
+    after_page, after_xml = navigation._read_after_effect(
+        actions,
+        deadline=deadline,
+        operation_id=operation_id,
+        previous_page=page,
+        wait_s=3.0,
+    )
+    after = _after_capture(
+        actions, deadline=deadline, operation_id=operation_id,
+        page=after_page, ui_xml=after_xml,
+    )
+    if after_page.kind != PageKind.CHAT:
+        return ChatShortcutResult(
+            action="cancel", status="page_changed", reason=None, clicks=1,
+            page_before=page, page_after=after_page, before=before, after=after,
+            conversation_key=before_key, identity=None,
+        )
+    after_key = _conversation_key(after_xml) if after_xml is not None else None
+    status, reason, identity = _identity_outcome(
+        expected_conversation, before_key, after_key
+    )
+    return ChatShortcutResult(
+        action="cancel", status=status, reason=reason, clicks=1,
+        page_before=page, page_after=after_page, before=before, after=after,
+        conversation_key=after_key, identity=identity,
+    )
+
+
+__all__ = [
+    "CANCEL_LABELS",
+    "CONFIRM_LABELS",
+    "SHORTCUT_LABELS",
+    "cancel_chat_shortcut",
+    "confirm_chat_shortcut",
+    "tap_chat_shortcut",
+]

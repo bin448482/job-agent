@@ -76,6 +76,22 @@ class DialogAcknowledgmentResult:
     page: PageState
 
 
+@dataclass(frozen=True)
+class ChatShortcutResult:
+    """记录聊天顶部入口单次点击、确认或取消预览后的实际页面与配对证据。"""
+
+    action: str
+    status: str
+    reason: str | None
+    clicks: int
+    page_before: PageState
+    page_after: PageState | None
+    before: RecoveryEvidence | None
+    after: RecoveryEvidence | None
+    conversation_key: str | None = None
+    identity: str | None = None
+
+
 _Item = TypeVar("_Item")
 
 

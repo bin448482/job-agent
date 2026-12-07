@@ -124,6 +124,12 @@ def _require_capture_subject_type(conn: sqlite3.Connection) -> None:
         raise RecordError("hr_capture_schema_unsupported")
 
 
+def require_hr_capture_schema(conn: sqlite3.Connection) -> None:
+    """对外暴露未读快照表约束检查，供图运行时建库前复用同一规则。"""
+
+    _require_capture_subject_type(conn)
+
+
 def _validate_record_key(value: str | None, reason: str) -> str:
     """校验数据库关系键必须是无首尾空白的非空字符串。"""
 
@@ -217,6 +223,7 @@ class GraphActionLease:
     reconcile_attempts: int = 0
     holder_active: bool = False
     hold: Any | None = None
+    inflight: bool = False
 
 
 def _connection_main_path(conn: sqlite3.Connection) -> str:
@@ -310,6 +317,7 @@ def _lease_from_row(row: sqlite3.Row) -> GraphActionLease:
         owner_pid=owner_pid if type(owner_pid) is int else None,
         reconcile_attempts=int(payload.get("reconcile_attempts") or 0),
         holder_active=False,
+        inflight=bool(payload.get("inflight")),
     )
 
 
@@ -685,6 +693,60 @@ def record_graph_action_result(
             raise RecordError("graph_action_update_conflict")
         ctx.connection.commit()
         return True
+    except RecordError:
+        ctx.connection.rollback()
+        raise
+    except sqlite3.Error as error:
+        ctx.connection.rollback()
+        raise RecordError("graph_action_record_failed") from error
+
+
+def mark_graph_action_inflight(
+    ctx: RunContext,
+    decision_id: int,
+    *,
+    workflow_id: str,
+    subject_key: str,
+    stage: str,
+) -> None:
+    """在真正执行外部动作前写入 inflight 标记，使重启可区分“未点”与“已点未记”。
+
+    ``reserve_graph_action`` 只证明唯一执行权，无法区分进程在点击前还是点击后
+    退出。点击前把 inflight 写入同一记录的版本化 JSON；恢复读取到 inflight
+    时只做只读观察，绝不重放点击。
+    """
+
+    workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
+    subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
+    if not isinstance(stage, str) or not stage.strip():
+        raise RecordError("graph_action_stage_invalid")
+    now = ctx.now_local()
+    _begin_immediate(ctx.connection)
+    try:
+        row = ctx.connection.execute(
+            """SELECT decision_value, action_result FROM workflow_decisions
+               WHERE id = ? AND decision_type = ? AND workflow_id = ?
+                 AND subject_key = ?""",
+            (decision_id, GRAPH_ACTION_DECISION, workflow_id, subject_key),
+        ).fetchone()
+        if row is None:
+            raise RecordError("graph_action_update_target_invalid")
+        if row["action_result"] != "pending":
+            ctx.connection.commit()
+            return
+        value = _decode_record_json(row["decision_value"])
+        value["inflight"] = True
+        value.setdefault("transitions", []).append({
+            "from": value.get("state"), "to": "inflight", "at": now, "stage": stage,
+        })
+        ctx.connection.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, updated_at = ?
+               WHERE id = ? AND decision_type = ? AND workflow_id = ?
+                 AND subject_key = ? AND action_result = 'pending'""",
+            (_record_json(value), now, decision_id, GRAPH_ACTION_DECISION,
+             workflow_id, subject_key),
+        )
+        ctx.connection.commit()
     except RecordError:
         ctx.connection.rollback()
         raise
@@ -1178,6 +1240,21 @@ def capture_conversation_key(conn: sqlite3.Connection, capture_key: str) -> str 
     payload = _decode_record_json(row["decision_value"])
     value = payload.get("conversation_key")
     return value if isinstance(value, str) and value else None
+
+
+def load_hr_capture(conn: sqlite3.Connection, capture_key: str) -> dict[str, Any] | None:
+    """按快照键读取一份独立聊天快照，供图节点从数据库重建决策上下文。"""
+
+    capture_key = _validate_record_key(capture_key, "hr_capture_key_invalid")
+    row = conn.execute(
+        """SELECT decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_capture'
+             AND subject_type = 'capture' AND subject_key = ?""",
+        (HR_WORKFLOW_ID, capture_key),
+    ).fetchone()
+    if row is None:
+        return None
+    return _decode_record_json(row["decision_value"])
 
 
 def previous_hr_decision(conn: sqlite3.Connection, message_key: str) -> dict[str, Any] | None:
