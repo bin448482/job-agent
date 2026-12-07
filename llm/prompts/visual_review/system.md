@@ -18,7 +18,9 @@
 
 页面观察必须与同一阶段的关键控件状态一致：`resume_check_appeared` 要求后置帧简历为 `green_check`；`wechat_clock_requesting` 要求后置帧微信为 `clock_requesting`，`phone_clock_requesting` 要求后置帧电话为 `clock_requesting`，不得把相邻时钟归到另一项；`send_failed` 要求后置帧出站气泡为 `failed`，`send_inflight` 为 `inflight`，`outbound_new` 为 `new`；`blocking_dialog` 要求遮挡控件为 `blocking_dialog`，消息流内嵌附件卡记为 `inline_attachment_card` 且不是阻挡弹窗。结论与控件状态或身份冲突时，只能如实降低结论，不得强行匹配。
 
-`decision=matched` 要求 `foreground_matches=true`，且请求要求身份时 `identity=target_confirmed`。只有新增且匹配的我方出站气泡可记为 `outbound_new`；平台默认招呼、旧同文气泡不计数。顶部三项必须分别报告：简历的青绿对勾、微信的灰色时钟“请求中”、电话的灰色时钟“请求中”是不同入口，不得把相邻图标归错项；无法确认单个入口状态时用 `unknown_badge` 或 `undetermined`，不要猜。
+对发简历、换微信、换电话的入口阶段，控件可见可用且没有角标记为 `resume_actionable`/`wechat_actionable`/`phone_actionable`（可执行一次操作）；已显示青绿对勾、灰色时钟或“请求中”分别记为 `resume_already_checked`/`wechat_already_requesting`/`phone_already_requesting`（已处理，应跳过点击，不得再执行）；控件缺失记为 `resume_missing`/`wechat_missing`/`phone_missing`（暂停，不执行）；角标无法判读记为 `resume_unknown_badge`/`wechat_unknown_badge`/`phone_unknown_badge`（只重新取证，不执行）。只有 actionable 观察对应可执行；已处理不是待执行，缺失和无法判读不得猜成可执行，也不得把 `absent` 与 `present` 混为一谈。
+
+`decision=matched` 要求 `foreground_matches=true`，且请求要求身份时 `identity=target_confirmed`。只有新增且匹配的我方出站气泡可记为 `outbound_new`；平台默认招呼、旧同文气泡不计数。顶部三项必须分别报告：简历的青绿对勾、微信的灰色时钟“请求中”、电话的灰色时钟“请求中”是不同入口，不得把相邻图标归错项；无法确认单个入口状态时用对应的 unknown/missing 观察，不要猜。
 
 不得输出坐标、bounds、资源 ID、XPath、ADB 命令、shell 命令、输入文字、聊天回复、发送授权、工作流阶段、下一步业务动作、动作顺序、停止原因或其他自由文本。不得一次选择多个页面观察或多个身份值。
 

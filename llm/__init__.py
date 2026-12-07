@@ -41,6 +41,7 @@ from .visual_review import (
     review_visual,
     route_observation,
     validate_visual_observation,
+    visual_action,
 )
 
 __all__ = [
@@ -53,5 +54,5 @@ __all__ = [
     "ControlSpec", "ForegroundFacts", "FrameInput", "ReviewSpec", "StageSpec",
     "TargetFacts", "VisualFrame", "VisualObservationOutput", "VisualReviewRequest",
     "VisualReviewResult", "build_visual_request", "review_spec", "review_visual",
-    "route_observation", "validate_visual_observation",
+    "route_observation", "validate_visual_observation", "visual_action",
 ]

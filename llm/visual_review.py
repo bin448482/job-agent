@@ -78,11 +78,14 @@ PageObservation = Literal[
     "filter_applied", "filter_unapplied", "filter_restored", "list_loading", "list_occluded",
     "bubble_direction_clear", "bubble_direction_ambiguous", "history_boundary",
     "attachment_card_present", "scroll_overlap",
-    "resume_already_checked", "resume_unknown_badge", "resume_no_change",
+    "resume_actionable", "resume_missing", "resume_already_checked",
+    "resume_unknown_badge", "resume_no_change",
     "resume_check_appeared", "resume_preview",
-    "wechat_entry_initial", "wechat_already_requesting",
+    "wechat_actionable", "wechat_missing", "wechat_unknown_badge",
+    "wechat_already_requesting",
     "wechat_dialog_confirm", "wechat_returned_chat", "wechat_clock_requesting",
-    "phone_entry_initial", "phone_already_requesting",
+    "phone_actionable", "phone_missing", "phone_unknown_badge",
+    "phone_already_requesting",
     "phone_dialog_confirm", "phone_returned_chat", "phone_clock_requesting",
     "new_inbound",
 ]
@@ -93,7 +96,8 @@ ControlState = Literal[
     "none", "inline_attachment_card", "blocking_dialog",
     "truncated", "applied", "unapplied", "restored", "loading", "occluded", "dialog_confirm",
 ]
-VisualRoute = Literal["proceed", "recapture", "recover", "pause"]
+VisualRoute = Literal["proceed", "skip", "recapture", "recover", "pause"]
+VisualAction = Literal["execute", "skip", "hold"]
 
 _FRAME_SEQUENCES: frozenset[tuple[FrameRole, ...]] = frozenset({
     ("current",),
@@ -109,7 +113,10 @@ _RECOVER_PAGES: frozenset[str] = frozenset(
     {"blocking_dialog", "page_occluded", "list_occluded"}
 )
 _RECAPTURE_PAGES: frozenset[str] = frozenset(
-    {"page_loading", "list_loading", "still_detail", "page_unknown"}
+    {
+        "page_loading", "list_loading", "still_detail", "page_unknown",
+        "resume_unknown_badge", "wechat_unknown_badge", "phone_unknown_badge",
+    }
 )
 
 
@@ -148,14 +155,17 @@ class StageSpec:
     matched_observations: tuple[PageObservation, ...]
     controls: tuple[ControlSpec, ...] = ()
     rules: tuple[tuple[PageObservation, tuple[ControlRule, ...]], ...] = ()
+    skip_observations: tuple[PageObservation, ...] = ()
 
     def __post_init__(self) -> None:
-        """校验帧序列、匹配集合、控件帧和规则绑定，避免注册表自相矛盾。"""
+        """校验帧序列、匹配集合、跳过集合和控件/规则绑定，避免注册表矛盾。"""
 
         if self.frames not in _FRAME_SEQUENCES:
             raise ValueError("visual_stage_frames_invalid")
         if not set(self.matched_observations) <= set(self.allowed_observations):
             raise ValueError("visual_matched_observation_not_allowed")
+        if not set(self.skip_observations) <= set(self.matched_observations):
+            raise ValueError("visual_skip_observation_not_matched")
         if any(control.frame_role not in self.frames for control in self.controls):
             raise ValueError("visual_control_frame_role_missing")
         if len({control.control_key + control.frame_role for control in self.controls}) != len(
@@ -459,21 +469,26 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
                 stage="existing_check",
                 frames=("current",),
                 allowed_observations=_pair(
-                    "resume_already_checked", "resume_no_change", "resume_unknown_badge",
-                    "page_loading", "page_unknown",
+                    "resume_actionable", "resume_missing", "resume_already_checked",
+                    "resume_unknown_badge", "page_loading", "page_unknown",
                 ),
-                matched_observations=_pair("resume_already_checked"),
+                matched_observations=_pair(
+                    "resume_actionable", "resume_already_checked"
+                ),
+                skip_observations=_pair("resume_already_checked"),
                 controls=(
                     ControlSpec("resume", "简历入口", "current",
-                                ("green_check", "unknown_badge", "absent", "present")),
+                                ("present", "green_check", "absent", "unknown_badge")),
                 ),
                 rules=_rules(
+                    ("resume_actionable",
+                     (_rule("resume", "current", "present"),)),
+                    ("resume_missing",
+                     (_rule("resume", "current", "absent"),)),
                     ("resume_already_checked",
                      (_rule("resume", "current", "green_check"),)),
                     ("resume_unknown_badge",
                      (_rule("resume", "current", "unknown_badge"),)),
-                    ("resume_no_change",
-                     (_rule("resume", "current", "absent", "present"),)),
                 ),
             ),
             StageSpec(
@@ -513,21 +528,29 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
                 stage="entry_check",
                 frames=("current",),
                 allowed_observations=_pair(
-                    "wechat_entry_initial", "wechat_already_requesting",
+                    "wechat_actionable", "wechat_missing", "wechat_unknown_badge",
+                    "wechat_already_requesting",
                     "page_loading", "page_occluded", "page_unknown",
                 ),
-                matched_observations=_pair("wechat_entry_initial"),
+                matched_observations=_pair(
+                    "wechat_actionable", "wechat_already_requesting"
+                ),
+                skip_observations=_pair("wechat_already_requesting"),
                 controls=(
                     ControlSpec("wechat", "微信入口", "current",
-                                ("absent", "present", "clock_requesting", "unknown_badge")),
+                                ("present", "clock_requesting", "absent", "unknown_badge")),
                     ControlSpec("resume", "简历入口", "current",
-                                ("absent", "present", "green_check", "unknown_badge")),
+                                ("present", "green_check", "absent", "unknown_badge")),
                     ControlSpec("phone", "电话入口", "current",
-                                ("absent", "present", "clock_requesting", "unknown_badge")),
+                                ("present", "clock_requesting", "absent", "unknown_badge")),
                 ),
                 rules=_rules(
-                    ("wechat_entry_initial",
-                     (_rule("wechat", "current", "absent", "present", "unknown_badge"),)),
+                    ("wechat_actionable",
+                     (_rule("wechat", "current", "present"),)),
+                    ("wechat_missing",
+                     (_rule("wechat", "current", "absent"),)),
+                    ("wechat_unknown_badge",
+                     (_rule("wechat", "current", "unknown_badge"),)),
                     ("wechat_already_requesting",
                      (_rule("wechat", "current", "clock_requesting"),)),
                 ),
@@ -584,21 +607,29 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
                 stage="entry_check",
                 frames=("current",),
                 allowed_observations=_pair(
-                    "phone_entry_initial", "phone_already_requesting",
+                    "phone_actionable", "phone_missing", "phone_unknown_badge",
+                    "phone_already_requesting",
                     "page_loading", "page_occluded", "page_unknown",
                 ),
-                matched_observations=_pair("phone_entry_initial"),
+                matched_observations=_pair(
+                    "phone_actionable", "phone_already_requesting"
+                ),
+                skip_observations=_pair("phone_already_requesting"),
                 controls=(
                     ControlSpec("phone", "电话入口", "current",
-                                ("absent", "present", "clock_requesting", "unknown_badge")),
+                                ("present", "clock_requesting", "absent", "unknown_badge")),
                     ControlSpec("resume", "简历入口", "current",
-                                ("absent", "present", "green_check", "unknown_badge")),
+                                ("present", "green_check", "absent", "unknown_badge")),
                     ControlSpec("wechat", "微信入口", "current",
-                                ("absent", "present", "clock_requesting", "unknown_badge")),
+                                ("present", "clock_requesting", "absent", "unknown_badge")),
                 ),
                 rules=_rules(
-                    ("phone_entry_initial",
-                     (_rule("phone", "current", "absent", "present", "unknown_badge"),)),
+                    ("phone_actionable",
+                     (_rule("phone", "current", "present"),)),
+                    ("phone_missing",
+                     (_rule("phone", "current", "absent"),)),
+                    ("phone_unknown_badge",
+                     (_rule("phone", "current", "unknown_badge"),)),
                     ("phone_already_requesting",
                      (_rule("phone", "current", "clock_requesting"),)),
                 ),
@@ -912,15 +943,32 @@ def validate_visual_observation(
         raise ValueError("visual_decision_identity_conflict")
 
 
+def visual_action(route: VisualRoute | None) -> VisualAction:
+    """把路由映射为业务图可消费的动作：执行、跳过点击或保持现场。"""
+
+    if route == "proceed":
+        return "execute"
+    if route == "skip":
+        return "skip"
+    return "hold"
+
+
 def route_observation(
     observation: VisualObservationOutput,
     request: VisualReviewRequest,
 ) -> VisualRoute:
-    """把已校验观察映射为条件边输入；不执行动作，只给出分类路由。"""
+    """把已校验观察映射为条件边输入；不执行动作，只给出可辨别路由。
 
+    ``proceed`` 只表示入口可辨且可执行，``skip`` 表示已完成或请求中应跳过点击；
+    缺失、无法判读、加载、遮挡和错会话都不会返回执行。
+    """
+
+    stage = review_spec(request.review_point).stage(request.stage)
     if not observation.foreground_matches:
         return "recapture"
     if observation.decision == "matched":
+        if observation.observed_page in stage.skip_observations:
+            return "skip"
         return "proceed"
     if observation.decision == "undetermined":
         return "recapture"
@@ -1024,6 +1072,18 @@ class VisualReviewResult:
         """指示模型观察已核验且条件边可以放行对应步骤。"""
 
         return self.status == "passed" and self.route == "proceed"
+
+    @property
+    def action(self) -> VisualAction:
+        """返回业务图可消费的下一动作：执行、跳过点击或保持现场。"""
+
+        return visual_action(self.route)
+
+    @property
+    def clickable(self) -> bool:
+        """指示该结果是否允许执行一次点击；只有 execute 为真。"""
+
+        return self.action == "execute"
 
 
 def _prompt_path(prompt_dir: str | Path | None) -> Path:
@@ -1164,9 +1224,11 @@ __all__ = [
     "VisualReviewRequest",
     "VisualReviewResult",
     "VisualRoute",
+    "VisualAction",
     "build_visual_request",
     "review_spec",
     "review_visual",
     "route_observation",
     "validate_visual_observation",
+    "visual_action",
 ]

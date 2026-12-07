@@ -32,6 +32,7 @@ from llm.visual_review import (
     review_visual,
     route_observation,
     validate_visual_observation,
+    visual_action,
 )
 
 _DEFAULT_PACKAGE = "com.example.boss"
@@ -248,6 +249,71 @@ class StageBindingTests(unittest.TestCase):
                 "jobs_greeting_send", "send_check", only_before,
                 capture_ref="cap", expected_package=_DEFAULT_PACKAGE, target=_target(),
             )
+
+
+class ActionRoutingTests(unittest.TestCase):
+    """按发简历/换微信/换电话三动作做表驱动分支检查（点击 1/0/0）。"""
+
+    _CASES = (
+        ("unread_resume", "existing_check", "resume", (
+            ("resume_actionable", "present", "matched", "proceed", "execute", True),
+            ("resume_already_checked", "green_check", "matched", "skip", "skip", False),
+            ("resume_missing", "absent", "mismatched", "pause", "hold", False),
+            ("resume_unknown_badge", "unknown_badge", "undetermined", "recapture",
+             "hold", False),
+        )),
+        ("unread_wechat", "entry_check", "wechat", (
+            ("wechat_actionable", "present", "matched", "proceed", "execute", True),
+            ("wechat_already_requesting", "clock_requesting", "matched", "skip", "skip",
+             False),
+            ("wechat_missing", "absent", "mismatched", "pause", "hold", False),
+            ("wechat_unknown_badge", "unknown_badge", "undetermined", "recapture",
+             "hold", False),
+        )),
+        ("unread_phone", "entry_check", "phone", (
+            ("phone_actionable", "present", "matched", "proceed", "execute", True),
+            ("phone_already_requesting", "clock_requesting", "matched", "skip", "skip",
+             False),
+            ("phone_missing", "absent", "mismatched", "pause", "hold", False),
+            ("phone_unknown_badge", "unknown_badge", "undetermined", "recapture",
+             "hold", False),
+        )),
+    )
+
+    def test_three_actions_have_distinct_execute_skip_hold(self):
+        """可执行、已完成/请求中、缺失或无法判读分别映射执行/跳过/保持。"""
+
+        for point, stage, control_key, rows in self._CASES:
+            for page, state, decision, route, action, clickable in rows:
+                with self.subTest(point=point, page=page):
+                    request = _request(point, stage)
+                    control_states = _observation(request)["control_states"]
+                    for row in control_states:
+                        if row["control_key"] == control_key:
+                            row["state"] = state
+                    values = _observation(
+                        request, decision=decision, observed_page=page,
+                        control_states=control_states,
+                        undetermined_reason=(
+                            "crop_unclear" if decision == "undetermined" else None
+                        ),
+                    )
+                    observation = VisualObservationOutput(**values)
+                    validate_visual_observation(observation, request)
+                    resolved = route_observation(observation, request)
+                    self.assertEqual(resolved, route)
+                    self.assertEqual(visual_action(resolved), action)
+                    self.assertEqual(action == "execute", clickable)
+
+    def test_absent_and_unreadable_never_proceed(self):
+        """缺失和无法判读不再放行执行，只有明确可操作才 proceed。"""
+
+        for point, stage, control_key, rows in self._CASES:
+            for page, state, decision, route, action, clickable in rows:
+                if page.endswith(("_missing", "_unknown_badge")):
+                    with self.subTest(point=point, page=page):
+                        self.assertNotEqual(route, "proceed")
+                        self.assertFalse(clickable)
 
 
 class ResumeSemanticTests(unittest.TestCase):
@@ -799,6 +865,36 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
         from PIL import Image
         with Image.open(BytesIO(base64.b64decode(data_url.split(",", 1)[1]))) as image:
             self.assertGreater(image.width, 0)
+
+    def test_entry_action_is_distinguishable_at_call_site(self):
+        """入口可执行返回 execute，已请求中返回 skip，缺失返回 hold。"""
+
+        request = _request("unread_wechat", "entry_check")
+        base = _observation(request)["control_states"]
+
+        def run(page, state, decision):
+            rows = [dict(row) for row in base]
+            for row in rows:
+                if row["control_key"] == "wechat":
+                    row["state"] = state
+            values = _observation(request, decision=decision, observed_page=page,
+                                  control_states=rows)
+            result, _, _ = self._run("unread_wechat", "entry_check", values,
+                                     request=request)
+            return result
+
+        actionable = run("wechat_actionable", "present", "matched")
+        self.assertEqual(actionable.action, "execute")
+        self.assertTrue(actionable.clickable)
+
+        already = run("wechat_already_requesting", "clock_requesting", "matched")
+        self.assertEqual(already.status, "skip")
+        self.assertEqual(already.action, "skip")
+        self.assertFalse(already.clickable)
+
+        missing = run("wechat_missing", "absent", "mismatched")
+        self.assertEqual(missing.action, "hold")
+        self.assertFalse(missing.clickable)
 
     def test_wrong_session_response_does_not_pass(self):
         """合成模型返回身份不符时，调用点不放行且只返回脱敏状态。"""

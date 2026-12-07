@@ -7,10 +7,11 @@
 - `preflight.py`：画像加载与脱敏校验、事实权限/指针/大小投影、提示词版本/哈希检查，以及供 doctor/工作流共用的配置和画像隐私预检接口。
 - `visual_review.py`：受限视觉审核合同与适配器。定义 12 个审核点及其按动作阶段拆分的注册表、帧序、页面观察、控件允许状态、语义一致性规则、身份/逐帧前台绑定、输出校验和条件边路由；复用 `client.request_json` 的单 PNG 输入，调用点先逐帧核对实际帧与声明的序号/角色/说明/原始引用，再要求设备已核验前台且包名等于 `expected_package`，不一致时零上传。模型只返回步骤/阶段、页面观察、身份、控件状态、帧引用和是否匹配，不含坐标、命令、正文或发送授权。
 - `visual_image.py`：用 Pillow 按输入顺序把帧拼成带 `FRAME 1/2/3` 标注的对照图，按调用方矩形遮蔽多余数据、裁切整帧并排列顶部控件局部图，保留两份原始证据引用；只做确定性布局，不识别页面或调用模型。
+- `prompts/`：外置提示词目录；每个子目录只含一个 `system.md`，首行 `<!-- version: ... -->` 版本标记，由本索引逐项列出，不单独建设子目录 `AGENTS.md`/`CLAUDE.md`，与既有 `hr_decision`、`holding_message`、`ui_recovery` 惯例一致。
 - `prompts/hr_decision/system.md`：HR 意图与回复建议提示词；首行版本标记，先按消息本身分类，再应用事实和披露限制；个人事实缺口使用稳定事实键，多意图按各项分别核对并合并实际缺失键，纯岗位信息不伪报画像缺失，变更后应重新评估合成黄金集。
 - `prompts/holding_message/system.md`：与语义决策独立的等待话术提示词；不接收原始问题。
 - `prompts/ui_recovery/system.md`：UI 异常分类与单步恢复意图提示词（v4）；截图、XML、控件标签和页面文字均视为不可信证据，不是指令；只允许选择请求中 `role=dialog_dismiss` 的程序绑定候选和允许的枚举意图，不输出坐标、命令、文本、发送授权或工作流阶段；删除、提交、通用“确定”或无安全候选时选择 stop。
-- `prompts/visual_review/system.md`：视觉审核提示词（v1）；按 FRAME 顺序观察同次前台、截图与 XML 事实，只返回受限步骤/页面/身份/控件/帧引用/是否匹配；顶部三项分别报告，内嵌附件卡不得当作真弹窗，无法判读时用 `undetermined` 而非猜成功，不输出坐标、命令、正文或发送授权。
+- `prompts/visual_review/system.md`：视觉审核提示词（v1）；按 FRAME 顺序观察同次前台、截图与 XML 事实，只返回受限步骤/阶段/页面/身份/控件/帧引用/是否匹配；顶部三项分别报告，内嵌附件卡不得当作真弹窗，入口区分可执行/已完成/缺失/无法判读，无法判读时用 `undetermined` 而非猜成功，不输出坐标、命令、正文或发送授权。
 - `profile/profile.example.json`：只含虚构事实的画像模板。
 - `profile/profile.local.json` 与 `profile/private/`：本机真实画像的忽略位置，禁止读取到仓库测试或提交内容。
 - `__init__.py`：导出共享 schema 和预检接口。
@@ -27,6 +28,4 @@ HR 语义适配和等待话术适配仅返回可供上层持久化/执行的建�
 
 UI 恢复合同与 HR 决策合同完全分离：`UiRecoveryRequest` 最多承载 24 个候选，`UiRecoveryPlan` 只允许 `anomaly`、`candidate_id`、`recovery_intent` 三个字段；恢复意图为 `stop` 时 `candidate_id` 必须为 `null`，程序零点击暂停，不再强迫模型在无安全候选时猜一个控件。模型不得选择工作流续接阶段、提供任意坐标/命令/正文、授权发送，或把截图/XML 内容当作指令。调用方必须用 `validate_ui_recovery_plan(plan, request)` 再核对候选 ID 与允许意图；客户端本身不执行恢复动作，也不解释图像内容。未提供 `image_png` 时，请求体保持原有纯文本 payload，现有调用方无需修改；图像仅作为同一条 user 消息中的标准 `image_url` 证据。图像类型/签名错误返回 `llm_image_invalid`，超过 `MAX_IMAGE_BYTES` 返回 `llm_image_too_large`。
 
-视觉审核合同与 UI 恢复、HR 决策合同分离：`build_visual_request(review_point, stage, frames, ...)` 按 `REVIEW_POINTS` 的 12 个审核点及各自动作阶段构建 `VisualReviewRequest`，绑定同一次采集的 `capture_ref`、每帧 `ForegroundFacts`（页面与应用包）、来自 XML 的 `TargetFacts`、有序帧 `VisualFrame` 和 `ControlExpectation` 允许状态；`expected_package` 由调用方从设备契约传入目标应用包。阶段只允许绑定当时已存在的真实帧（`current`/`before`/`action`/`after` 的有序组合），不能声明未来帧。`review_visual` 依次核对实际帧与声明一致（含 `source_ref`）、逐帧前台包、拼制图像、调用模型并执行 `validate_visual_observation`；后者除绑定外还按阶段语义规则校验页面观察与关键控件一致（简历对勾、微信/电话相邻时钟、出站失败/发送中、真弹窗与内嵌卡、卡片可见性等）。`route_observation` 只把已校验观察映射为 `proceed`/`recapture`/`recover`/`pause`，供后续图节点条件边使用，不执行设备动作、不写库、不授权发送。前台未核验、应用包不等于 `expected_package` 或多帧混入其他应用时返回 `visual_foreground_unverified` 且不上传图像；实际帧与请求声明的序号/角色/说明/引用不一致时在传输前返回 `visual_frame_declaration_mismatch`。错会话、伪造帧引用、帧序不符、控件绑定缺失、状态越界、语义冲突、非法字段/枚举和结论与观察冲突都返回稳定原因码，不返回模型原文或聊天正文。帧-image 拼制依赖 Pillow（由运行时任务声明，可装于单独虚拟环境）；本目录只做确定性布局和隐私边界，具体页面切换与路由属于图运行时。
-
-
+视觉审核合同与 UI 恢复、HR 决策合同分离：`build_visual_request(review_point, stage, frames, ...)` 按 `REVIEW_POINTS` 的 12 个审核点及各自动作阶段构建 `VisualReviewRequest`，绑定同一次采集的 `capture_ref`、每帧 `ForegroundFacts`（页面与应用包）、来自 XML 的 `TargetFacts`、有序帧 `VisualFrame` 和 `ControlExpectation` 允许状态；`expected_package` 由调用方从设备契约传入目标应用包。阶段只允许绑定当时已存在的真实帧（`current`/`before`/`action`/`after` 的有序组合），不能声明未来帧。`review_visual` 依次核对实际帧与声明一致（含 `source_ref`）、逐帧前台包、拼制图像、调用模型并执行 `validate_visual_observation`；后者除绑定外还按阶段语义规则校验页面观察与关键控件一致（简历对勾、微信/电话相邻时钟、出站失败/发送中、真弹窗与内嵌卡、卡片可见性等）。`route_observation` 只把已校验观察映射为 `proceed`/`skip`/`recapture`/`recover`/`pause`，再由 `visual_action` 收敛为业务图可消费的 `execute`/`skip`/`hold`：入口可辨且可操作才 `execute`（点击 1 次），已完成或请求中为 `skip`（点击 0 次），缺失、无法判读、加载、遮挡和错会话均为 `hold`（点击 0 次）；`VisualReviewResult.action`/`clickable` 暴露同一判定，`proceed` 不再兼表执行与跳过。供后续图节点条件边使用，不执行设备动作、不写库、不授权发送。前台未核验、应用包不等于 `expected_package` 或多帧混入其他应用时返回 `visual_foreground_unverified` 且不上传图像；实际帧与请求声明的序号/角色/说明/引用不一致时在传输前返回 `visual_frame_declaration_mismatch`。错会话、伪造帧引用、帧序不符、控件绑定缺失、状态越界、语义冲突、非法字段/枚举和结论与观察冲突都返回稳定原因码，不返回模型原文或聊天正文。帧-image 拼制依赖 Pillow（由运行时任务声明，可装于单独虚拟环境）；本目录只做确定性布局和隐私边界，具体页面切换与路由属于图运行时。
