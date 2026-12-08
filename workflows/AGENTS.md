@@ -87,8 +87,8 @@ python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-res
 - `__init__.py`：按请求惰性导出 BOSS 工作流入口、结果类型、HR 语义接口和未读图接口。
 - `new_jobs.py`：新职位批次工作流。
 - `unread_messages.py`：未读工作流正式入口的薄包装，并保留列表读取、决策视图、发送预留等图节点 helper。
-- `unread_graph.py`：未读 HR 正式 `StateGraph`，串联页面/筛选/列表/采集/判断/动作/回复/恢复/收尾节点。
-- `unread_capture.py`：登记 observation、打开或恢复待办会话、采集双方消息/附件请求/平台提示、保存读取范围和完整或部分快照。
+- `unread_graph.py`：未读 HR 正式 `StateGraph`，串联页面/筛选/列表/采集/判断/动作/回复/恢复/收尾节点；阶段 A 把上下文视觉审核（`review_context_frame`）与 HR 意图推理（`infer_hr_intent`）拆为只读节点，由 `merge_conversation_results` 校验、`persist_conversation_results` 串行写审核/快照/决定/计数/断点；含聊天正文的采集与草稿只存 `_UnreadRuntime` 本进程句柄，图状态仅存枚举、原因码、相对证据引用与短句柄。
+- `unread_capture.py`：登记 observation、打开或恢复待办会话、采集双方消息/附件请求/平台提示、保存读取范围和完整或部分快照；`prepare_capture`/`commit_capture` 把构造采集上下文档与提交正式消息/完整快照拆开，供只读审核与串行持久化节点衔接。
 - `hr_decision.py`：HR v2 语义决策、证据/事实/业务边界校验及独立等待话术适配；不写库、不操作设备、不发送。
 - `unread_visual.py`：按真实动作阶段采集截图/XML/前台帧并调用受限视觉审核，收敛 execute/skip/hold；不点击、不写业务库、不授权。
 - `unread_recovery.py`：异常弹窗取证、确定性关闭/知悉候选识别、受限 `ui_recovery` 计划、单步执行和动作后复核。
