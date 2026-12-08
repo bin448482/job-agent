@@ -19,6 +19,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, TypedDict
@@ -26,6 +27,8 @@ from typing import Any, Callable, TypedDict
 from langgraph.graph import END, StateGraph
 
 from actions.boss import BossActionError, BossActions, PageKind
+from actions.boss.shortcuts import SHORTCUT_LABELS
+from actions.device.interface import DeviceError
 from actions.boss.messages import (
     ConversationKind,
     ConversationRef,
@@ -466,16 +469,26 @@ def _recast(frame: Any, role: str, caption: str) -> Any:
 
 
 # 聊天顶部三入口的中文标签；用于确认复用帧的 XML 仍包含可审核的入口控件。
-_CHAT_SHORTCUT_LABELS = ("发简历", "换微信", "换电话")
+def _toolbar_signature(xml: str) -> tuple[bytes, ...]:
+    """提取顶部入口的按钮子树，随位置、可点击性及同按钮状态控件的变化而变化。"""
+
+    root = ET.fromstring(xml)
+    parents = {child: parent for parent in root.iter() for child in parent}
+    buttons = []
+    for node in root.iter():
+        if node.get("resource-id", "").rsplit("/", 1)[-1].lower() != "mtextview":
+            continue
+        if not any(node.get(key) in SHORTCUT_LABELS.values() for key in ("text", "content-desc")):
+            continue
+        button = parents.get(node, node)
+        buttons.append(ET.tostring(button, encoding="utf-8"))
+    return tuple(buttons)
 
 
 def _same_frame_size(dimensions: tuple[int, int], size: Any) -> bool:
     """比较截图像素尺寸与设备当前屏幕尺寸，任一方向相反同样视为不一致。"""
 
-    return (
-        tuple(dimensions) == (size.width, size.height)
-        or tuple(dimensions) == (size.height, size.width)
-    )
+    return dimensions == (size.width, size.height)
 
 
 class _UnreadGraphNodes:
@@ -1323,10 +1336,6 @@ class _UnreadGraphNodes:
         status = "pause" if result.get("terminal") == "paused" else (
             "recover" if result.get("recover_stage") else "ok")
         self.r.record_phase("merge", started, status, wait_ms=None if wait_s is None else wait_s * 1000.0)
-        if result.get("stage") == "merge_audit_capture":
-            # 采集审核失败：只读分支不能写库，由紧随其后的串行节点落定向审计后暂停。
-            return {**result, "terminal": None, "status": None, "reason": None,
-                    "finished": None, "pause_reason": None}
         return result
 
     def audit_capture_failure(self, state: UnreadGraphState) -> dict[str, Any]:
@@ -1338,6 +1347,9 @@ class _UnreadGraphNodes:
             return {"stage": "audit_capture_failure", **_pause(
                 state, "visual_review_record_failed", "chat")}
         reason = review.get("reason") or "capture_visual_not_confirmed"
+        if review.get("status") == "ok":
+            decision = state.get("hr_decision_result") or {}
+            reason = decision.get("reason") or "hr_decision_unavailable"
         if review.get("route") == "recover":
             return self._request_recovery(
                 state, "open_capture", "chat", "visual_blocking_dialog")
@@ -1366,14 +1378,12 @@ class _UnreadGraphNodes:
             return {"stage": "results_merged"}
         decision = state.get("hr_decision_result")
         if not isinstance(decision, dict):
-            return {"stage": "merge_conversation_results", **_pause(
-                state, "hr_decision_unavailable", "chat")}
+            return {"stage": "merge_audit_capture"}
         if decision.get("status") == "recompute":
             # 分支在工作线程中无法回读数据库：转到串行节点按已存快照补算。
             return {"stage": "merge_recompute"}
         if decision.get("status") != "ok":
-            reason = decision.get("reason") or "hr_decision_unavailable"
-            return {"stage": "merge_conversation_results", **_pause(state, reason, "chat")}
+            return {"stage": "merge_audit_capture"}
         return {"stage": "results_merged"}
 
     @_timed("persist")
@@ -2033,8 +2043,6 @@ class _UnreadGraphNodes:
         if frame.page.kind != PageKind.CHAT or not frame.input.foreground.capture_verified:
             return False
         xml = frame.ui_xml or ""
-        if not any(label in xml for label in _CHAT_SHORTCUT_LABELS):
-            return False
         if frame.dimensions is None:
             return False
         try:
@@ -2042,6 +2050,7 @@ class _UnreadGraphNodes:
             if (
                 page.kind != PageKind.CHAT
                 or page.package != self.r.actions.boss_package
+                or page.activity != frame.page.activity
             ):
                 return False
             size = self.r.actions.device.get_screen_size(
@@ -2049,13 +2058,17 @@ class _UnreadGraphNodes:
             )
             if not _same_frame_size(frame.dimensions, size):
                 return False
-            self.r.actions.read_conversation(
+            view = self.r.actions.read_conversation(
                 expected_ref=ref, timeout_s=_timeout(self.r.ctx),
             )
-        except (BossActionError, records.RecordError):
+            if view.ref != ref:
+                return False
+            saved = _toolbar_signature(xml)
+            current = self.r.actions.device.dump_ui(timeout_s=_timeout(self.r.ctx))
+            return bool(saved) and saved == _toolbar_signature(current)
+        except (BossActionError, DeviceError, ET.ParseError, records.RecordError):
             # 身份不符或页面已换：不再复用旧帧；由重新采集或既有合同保守处理。
             return False
-        return True
 
     # ---- 发简历 -------------------------------------------------------
     def _run_resume(
