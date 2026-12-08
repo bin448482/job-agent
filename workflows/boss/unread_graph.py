@@ -3086,12 +3086,6 @@ class _UnreadGraphNodes:
     def return_list(self, state: UnreadGraphState) -> dict[str, Any]:
         """返回消息列表并重新读取视口，不复用旧行坐标。"""
 
-        if (
-            self.r.max_conversations is not None
-            and int(state.get("conversation_attempts") or 0) >= self.r.max_conversations
-        ):
-            self._mark_partial("conversation_limit_reached")
-            return {"stage": "conversation_limit", "page_kind": "chat"}
         try:
             page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
             if page.kind != PageKind.MESSAGES:
@@ -3111,6 +3105,19 @@ class _UnreadGraphNodes:
             current_filter_active=listing.filter_active,
             last_confirmed_action="read_message_list",
         )
+        if (
+            self.r.max_conversations is not None
+            and int(state.get("conversation_attempts") or 0) >= self.r.max_conversations
+        ):
+            # 达到会话上限也必须先回到列表再恢复筛选。
+            self._mark_partial("conversation_limit_reached")
+            return {
+                "stage": "conversation_limit",
+                "page_kind": PageKind.MESSAGES.value,
+                "current_filter_active": listing.filter_active,
+                "final_page": PageKind.MESSAGES.value,
+                "candidate": None,
+            }
         return {
             "stage": "messages_ready",
             "page_kind": PageKind.MESSAGES.value,

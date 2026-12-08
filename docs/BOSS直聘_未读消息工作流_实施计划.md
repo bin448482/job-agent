@@ -861,3 +861,7 @@ python -m unittest discover -s tests -v
 验证：`python -m unittest discover -s tests -v` 260 项通过；`evals/promptfoo/validate_offline.py` 通过；共享预检通过（29 条可答事实、`hr_decision_v2_20261208_1`）。另用当前画像和同一会话的只读视图调用一次真实模型（不发送、不操作手机）：模型选择语音/陪伴类迁移事实、返回 `interested/draft`、`missing_fact_keys` 为空，正文保留了迁移事实中的项目名和技术名，并给出“同一类能力、可直接复用、做起来没有问题”的表述。未运行完整实机流程，未发送消息，合成黄金集仍需按新提示词重跑。
 
 顶部三入口联合审核的帧复用此前只检查硬盘上旧的 `foreground.json`，未核对当前设备页面与聊天身份，审核期间切到另一会话或出现遮挡时仍可能用旧帧放行；点击时又从 `capture_frame_ref` 重新加载，而没有绑定本次联合审核实际使用的那一帧。已按方案 11.3 修正：联合审核把本次实际使用的 `capture_key` 与 `evidence_ref` 一并缓存，execute 与 skip 都只消费这份绑定证据，采集键变化即丢弃旧授权重审；串行路径在复用或点击前重新核验当前前台仍是 BOSS 聊天页、聊天身份仍等于目标、当前屏幕尺寸与截图一致、保存的 XML 仍含顶部入口控件，任一不符记 `top_entry_evidence_stale` 并回退到单入口重新采集与审核，unknown 仍不重放。`CapturedFrame` 增加原始 `ui_xml` 与 PNG IHDR 尺寸。工作树外合成检查 17 项通过（稳定同帧、切换会话、换页、尺寸不一致、缺控件、需要重采时引用正确、不同 `capture_key`、身份变化、证据缺失、无点击无错误完成），`python -m unittest discover -s tests` 271 项通过；本轮未连接真实手机、真实模型或正式业务库，未实机验收，离线与合成通过不代表实机通过。
+
+## 未读工作流会话上限收尾修正（2026-12-09）
+
+本轮真机以 `--max-conversations 1` 运行未读工作流，达到上限时 `return_list` 节点在尚未离开聊天页的情况下直接返回 `stage=conversation_limit`，随后 `restore_filter` 在聊天页调用筛选恢复，设备 trace 报 `boss.restore_conversation_filter failed unsupported_page`（page_kind=chat）。修复：删除 `return_list` 开头的提前返回分支，达到上限时仍先 `return_to("messages")` 并重新读取消息列表，写入 `list_ready` 检查点后再进入 `conversation_limit`，使收尾在消息页恢复筛选；`scan_list` 内已有的上限判断不变。离线全量 286 tests 通过。该修复的完整真机收尾复验尚未完成，不得写成实机通过。
