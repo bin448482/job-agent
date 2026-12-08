@@ -11,10 +11,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from actions.boss.messages import ConversationKind, ConversationRef, ConversationSummary
-from actions.boss.types import ListPage, PageState
+from actions.boss.types import BossActionError, ListPage, PageState
 
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+_BUDGET_TIMEOUT_TOLERANCE_S = 0.05
 
 _EXACT_TIME_RE = re.compile(r"(?P<hour>\d{1,2}):(?P<minute>\d{2})")
 _RELATIVE_TIME_RE = re.compile(
@@ -39,6 +41,20 @@ STATUSES = (
     "eligible",
 )
 _STATUS_RANK = {status: rank for rank, status in enumerate(STATUSES)}
+
+
+def _is_budget_timeout(error: BaseException, deadline: float) -> bool:
+    """区分总预算耗尽的 B3 timeout 与未到总期限的设备/动作异常。
+
+    只有 timeout 且已到达（含容差）总截止时刻才视为预算耗尽；其余异常必须继续
+    向上抛出，避免把设备抖动或页面错误当成正常扫描收尾。
+    """
+
+    return (
+        isinstance(error, BossActionError)
+        and error.reason == "timeout"
+        and time.monotonic() >= deadline - _BUDGET_TIMEOUT_TOLERANCE_S
+    )
 
 
 @dataclass(frozen=True)
@@ -328,6 +344,23 @@ def _consume_page(
     )
 
 
+def _consume_confirmed(
+    state: _ScanState,
+    pages: list[ListPage[ConversationSummary]],
+    *,
+    now: datetime,
+    cutoff: datetime,
+) -> None:
+    """按读取顺序把预算截止前已确认的视口计入统计，身份去重避免重复计数。
+
+    只在向上定位阶段预算耗尽时使用：此时没有后续向下遍历，必须保留已确认
+    视口的候选；初始页也可能就是最后可用页，只在此处计一次。
+    """
+
+    for page in pages:
+        _consume_page(state, page, now=now, cutoff=cutoff)
+
+
 def _result(
     *,
     operation_id: str,
@@ -400,23 +433,37 @@ def _scroll_to_top(
     current: ListPage[ConversationSummary],
     *,
     deadline: float,
+    now: datetime,
+    cutoff: datetime,
 ) -> tuple[ListPage[ConversationSummary], bool, bool]:
     """只向上移动到已证明的顶部，不消费页码；返回视口、顶部证据和预算耗尽状态。
 
     只有显式顶部标记才证明到顶；单次向上 `changed=False` 只说明这次手势没有
     移动视口（可能是中间手势未生效），不能据此断言已在列表顶部，因此保守返回未证明。
     向上阶段每页都记录筛选事实，避免中途筛选切换或未知被丢弃。
+
+    向上阶段预算耗尽时不会再向下遍历，因此把已确认的上行视口全部计入，避免
+    预算截止丢失计数；初始页也可能就是最后可用页，在此只计一次，调用方不得
+    再重复消费。未到总期限或非 timeout 的设备/动作异常仍向上抛出。
     """
 
     _observe_filter(state, current)
+    confirmed = [current]
     seen: set[str] = set()
     if current.viewport_id is not None:
         seen.add(current.viewport_id)
     while current.top_reached is not True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            _consume_confirmed(state, confirmed, now=now, cutoff=cutoff)
             return current, False, True
-        following = actions.scroll_conversations("up", timeout_s=remaining)
+        try:
+            following = actions.scroll_conversations("up", timeout_s=remaining)
+        except BossActionError as error:
+            if not _is_budget_timeout(error, deadline):
+                raise
+            _consume_confirmed(state, confirmed, now=now, cutoff=cutoff)
+            return current, False, True
         _observe_filter(state, following)
         if following.changed is False:
             return following, False, False
@@ -424,6 +471,7 @@ def _scroll_to_top(
             if following.viewport_id in seen:
                 return following, False, False
             seen.add(following.viewport_id)
+        confirmed.append(following)
         current = following
     return current, True, False
 
@@ -440,6 +488,8 @@ def _scroll_to_bottom(
     """从已证顶部向下逐屏遍历；用相邻视口共享身份证明无断档。
 
     返回最新视口、底部证据、是否观察到断档、是否无进展停止、是否预算耗尽。
+    向下阶段已逐屏消费；总截止的 timeout 保留已消费计数并标记预算耗尽，
+    未到总期限或非 timeout 的设备/动作异常仍向上抛出。
     """
 
     gap = False
@@ -448,7 +498,12 @@ def _scroll_to_bottom(
         if remaining <= 0:
             return current, False, gap, False, True
         previous = current
-        following = actions.scroll_conversations("down", timeout_s=remaining)
+        try:
+            following = actions.scroll_conversations("down", timeout_s=remaining)
+        except BossActionError as error:
+            if not _is_budget_timeout(error, deadline):
+                raise
+            return current, False, gap, False, True
         _consume_page(state, following, now=now, cutoff=cutoff)
         unchanged = following.changed is False or (
             previous.viewport_id is not None
@@ -497,10 +552,10 @@ def run_message_cleanup(
     cutoff = cleanup_cutoff(sampled_now, deletion_days)
     deadline = time.monotonic() + float(timeout_s)
     state = _ScanState()
-    opened = actions.open_messages(timeout_s=float(timeout_s))
-    state.page = opened
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
+
+    def _budget_result() -> dict[str, Any]:
+        """返回预算耗尽时保留已确认计数的不完整扫描结果。"""
+
         return _result(
             operation_id=operation_id,
             cleanup_days=deletion_days,
@@ -509,11 +564,29 @@ def run_message_cleanup(
             state=state,
         )
 
-    current = actions.read_conversation_list(timeout_s=remaining)
+    try:
+        opened = actions.open_messages(timeout_s=float(timeout_s))
+    except BossActionError as error:
+        if not _is_budget_timeout(error, deadline):
+            raise
+        return _budget_result()
+    state.page = opened
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return _budget_result()
+
+    try:
+        current = actions.read_conversation_list(timeout_s=remaining)
+    except BossActionError as error:
+        if not _is_budget_timeout(error, deadline):
+            raise
+        return _budget_result()
+
     current, top_proven, budget_exhausted = _scroll_to_top(
-        actions, state, current, deadline=deadline,
+        actions, state, current, deadline=deadline, now=sampled_now, cutoff=cutoff,
     )
-    _consume_page(state, current, now=sampled_now, cutoff=cutoff)
+    if not budget_exhausted:
+        _consume_page(state, current, now=sampled_now, cutoff=cutoff)
     gap = False
     no_progress = False
     if not budget_exhausted:
@@ -527,12 +600,12 @@ def run_message_cleanup(
         scan_reason = "filter_active"
     elif state.filter_seen_unknown:
         scan_reason = "filter_unknown"
+    elif budget_exhausted:
+        scan_reason = "budget_exhausted"
     elif not top_proven:
         scan_reason = "top_not_reached"
     elif gap:
         scan_reason = "viewport_gap"
-    elif budget_exhausted:
-        scan_reason = "budget_exhausted"
     elif no_progress:
         scan_reason = "no_progress"
     elif not bottom_proven:
