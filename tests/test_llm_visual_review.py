@@ -198,8 +198,8 @@ class ReviewRegistryTests(unittest.TestCase):
 
         prompt = validate_prompt_file("llm/prompts/visual_review/system.md")
         self.assertTrue(prompt.valid, prompt.error_code)
-        self.assertEqual(prompt.version, "visual_review_v4")
-        self.assertEqual(VISUAL_PROMPT_VERSION, "visual_review_v4")
+        self.assertEqual(prompt.version, "visual_review_v5")
+        self.assertEqual(VISUAL_PROMPT_VERSION, "visual_review_v5")
 
     def test_target_facts_repr_hides_identity_values(self):
         """目标身份合成值不出现在对象 repr，但序列化与请求合同仍保留。"""
@@ -382,6 +382,25 @@ class TopEntriesJointReviewTests(unittest.TestCase):
         self.assertEqual(states["phone"].status, "actionable")
         self.assertEqual(states["phone"].action, "execute")
         self.assertTrue(states["phone"].control_state == "present")
+
+    def test_resume_requesting_with_wechat_actionable_and_phone_missing(self):
+        """简历请求中、微信可操作、电话缺失的混合场景分别映射为跳过/执行/保持。"""
+
+        request = self._joint_request()
+        observation = self._joint_observation(
+            request,
+            {"resume": "clock_requesting", "wechat": "present", "phone": "absent"},
+        )
+        validate_visual_observation(observation, request)
+
+        states = {state.control_key: state for state in top_entry_states(observation, request)}
+        self.assertEqual(states["resume"].status, "requesting")
+        self.assertEqual(states["resume"].control_state, "clock_requesting")
+        self.assertEqual(states["resume"].action, "skip")
+        self.assertEqual(states["wechat"].status, "actionable")
+        self.assertEqual(states["wechat"].action, "execute")
+        self.assertEqual(states["phone"].status, "missing")
+        self.assertEqual(states["phone"].action, "hold")
 
     def test_each_entry_status_maps_to_expected_action(self):
         """可操作/已完成/请求中/缺失/无法判读分别给出五种独立状态。"""

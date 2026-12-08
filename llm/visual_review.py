@@ -34,7 +34,7 @@ from .visual_image import (
     compose_review_image,
 )
 
-VISUAL_PROMPT_VERSION = "visual_review_v4"
+VISUAL_PROMPT_VERSION = "visual_review_v5"
 _PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 
 ReviewPoint = Literal[
