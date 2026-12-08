@@ -10,11 +10,11 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 
 - `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令；`doctor adb`/`status` 的 ADB 诊断复用共享只读二进制、server 和唯一设备合同，不启动 server。
 - `query.py`：只读 SQLite 职位/会话查询命令。
-- `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup` 路由到专用处理器；数据库路径覆盖仅用于未读，`--action` 仅用于顶部入口，`--dry-run` 仅用于清理。
+- `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup` 路由到专用处理器；数据库路径覆盖仅用于未读，`--action` 仅用于顶部入口，`--dry-run`/`--delete` 仅用于清理。
 - `new_jobs.py`：LLM 配置前置校验、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出。
 - `unread_messages.py`：入口先执行 LLM/profile/prompt 共享预检，成功后才打开并校验既有 SQLite 业务库，再构建设备资源运行 `unread-messages`；失败不隐式建库。工作流返回脱敏运行期恢复摘要；CLI 不自行调用 `doctor fix`。
 - `chat_shortcut.py`：校验 `serial/action/cancel 会话键` 后构建设备运行当前聊天顶部入口单次点击或取消预览；不打开数据库、不调用模型，输出单行脱敏 JSON。
-- `cleanup.py`：消息清理入口；显式 `--dry-run` 校验 `serial/--max-seconds` 并构建设备运行只读扫描，非 dry-run 在设置/设备初始化前返回 `deletion_not_calibrated`，拒绝其他工作流专属选项。
+- `cleanup.py`：消息清理入口；`--dry-run` 校验 `serial/--max-seconds` 并构建设备运行只读扫描，`--delete` 打开既有业务库、登记 operation、构建设备运行正式删除批次并在结束后落终态；两种模式互斥，缺省 `mode_required`，拒绝其他工作流专属选项。
 - `__init__.py`：按需导出 doctor、query 和通用 workflow 处理器，隔离各命令的运行时依赖。
 - `AGENTS.md`：本目录索引和 CLI 输出约束。
 - `CLAUDE.md`：仅包含 `@AGENTS.md`。
@@ -27,6 +27,6 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 
 本目录不运行真实设备/API 验证；批次完整离线检查位于忽略的本机临时目录。
 
-`python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]` 是只读消息清理入口。`cli/main.py` 仅在 `--dry-run` 时校验 `serial/--max-seconds` 并通过 `load_settings()` 读取 `MESSAGE_CLEANUP_DAYS`，`ConfigError` 转为 `reason=settings_invalid`（不回显 `.env` 值）；随后才经 `cleanup_command` 构造 `TraceContext`、`AndroidAdbDevice` 与 `BossActions`，调用 `workflows.boss.message_cleanup.run_message_cleanup(dry_run=True)`。省略 `--dry-run` 时在加载 `Settings`、创建设备或调用任何动作前返回 `reason=deletion_not_calibrated`；`workflow.py` 同样在 `run_message_cleanup` 内部对该模式返回固定失败且零设备动作。`--db`、`--manual`、`--action`、`--expect-conversation`、其他工作流授权参数和 `--evidence-dir` 均返回对应 `*_unsupported`，`--dry-run` 用于其他工作流时返回 `dry_run_unsupported`。结果始终为单行脱敏 JSON，不含联系人、公司、职位、预览、证据或本机路径；离线通过不代表真实设备清理通过。
+`python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]` 是只读消息清理入口，`--delete` 是正式删除入口，二者互斥且必须显式给出（缺省 `mode_required`，同时给 `dry_run_delete_conflict`）。`cli/main.py` 在校验 `serial/--max-seconds` 与模式后通过 `load_settings()` 读取 `MESSAGE_CLEANUP_DAYS`，`ConfigError` 转为 `reason=settings_invalid`（不回显 `.env` 值）；随后 `cleanup_command` 分派：`--dry-run` 经 `TraceContext`/`AndroidAdbDevice`/`BossActions` 调用 `run_message_cleanup(dry_run=True)`（不写库、不删）；`--delete` 打开既有业务库（`create=False`、`quick_check`+九表，否则 `database_unavailable`）、登记 `operation_records`、调用 `run_message_cleanup_delete`（已读筛选、先 `reserve_message_cleanup` 再 `delete_conversation`、unknown 停止、恢复筛选、证据写忽略目录）并在结束后写终态，失败返回 `audit_failed`/`workflow_setup_failed`/`workflow_failed`。`--db`、`--manual`、`--action`、`--expect-conversation`、其他工作流授权参数和 `--evidence-dir` 均返回对应 `*_unsupported`；`--delete`/`--dry-run` 用于其他工作流分别返回 `delete_unsupported`/`dry_run_unsupported`。结果始终为单行脱敏 JSON，不含联系人、公司、职位、预览、证据或本机绝对路径；离线通过不代表真实设备清理通过。
 
 `doctor check` 使用 `llm.preflight.check_llm_preflight()` 的共享合同；需要接入未读工作流预检的编排入口也应直接复用该函数，传入同一项目的已解析 `Settings`、profile 路径、仓库根、prompt 目录和 `.env` 路径。缺少 Pydantic 时，doctor 仍能输出其他环境检查并报告该依赖阻断；这条预检不会应用于 `new-jobs`。

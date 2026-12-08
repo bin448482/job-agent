@@ -1,17 +1,32 @@
-"""实现 BOSS 会话清理的保守时间、身份判断和只读 dry-run 扫描。"""
+"""实现 BOSS 会话清理的保守判定、只读 dry-run 扫描与有删除副作用的清理批次。
+
+只读纯函数和工作流复用 B3 列表读取/滚动；删除批次额外复用 B4 会话删除动作和
+`records` 的消息清理派发预留/审计接口，先审计再删除，unknown 立即停止。
+"""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time as datetime_time, timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from actions.boss.messages import ConversationKind, ConversationRef, ConversationSummary
-from actions.boss.types import BossActionError, ListPage, PageState
+from actions.boss.messages import (
+    ConversationFilterMode,
+    ConversationKind,
+    ConversationRef,
+    ConversationSummary,
+)
+from actions.boss.types import BossActionError, DeleteConversationResult, ListPage, PageState
+
+if TYPE_CHECKING:
+    from workflows.context import RunContext
 
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -238,6 +253,19 @@ def _scan_identity(summary: ConversationSummary) -> tuple[str, ...]:
     )
 
 
+def _freeze_identity(ref: ConversationRef) -> ConversationRef:
+    """把会话引用裁剪为可跨视口重新定位的只读身份，不保留坐标或歧义状态。"""
+
+    return ConversationRef(
+        stable_id=_normalized_field(ref.stable_id),
+        contact=_normalized_field(ref.contact),
+        company=_normalized_field(ref.company),
+        job=_normalized_field(ref.job),
+        locator=None,
+        identity_ambiguous=False,
+    )
+
+
 def classify_cleanup_candidate(
     summary: ConversationSummary,
     *,
@@ -264,6 +292,20 @@ def classify_cleanup_candidate(
     if summary.unread:
         return "pending_unread"
     return "eligible"
+
+
+def _assume_read(summary: ConversationSummary) -> ConversationSummary:
+    """已读列表内把角标未知视为已读，但保留显式未读分行的保守跳过。
+
+    “已读”筛选本身证明列表成员是我方已读；角标未识别不再阻断删除，但显式
+    `unread=True` 与筛选矛盾，仍按未读保留。
+    """
+
+    if summary.unread is True:
+        return summary
+    if summary.unread is False:
+        return summary
+    return replace(summary, unread=False)
 
 
 def _merge_status(first: str, second: str) -> str:
@@ -305,8 +347,14 @@ def _consume_page(
     *,
     now: datetime,
     cutoff: datetime,
+    assume_read: bool = False,
+    refs: dict[tuple[str, ...], ConversationRef] | None = None,
 ) -> None:
-    """把一页会话合并到跨视口状态并按唯一身份保守去重。"""
+    """把一页会话合并到跨视口状态并按唯一身份保守去重。
+
+    `assume_read` 仅由已读筛选后的删除批次开启，用于把角标未知视为已读；`refs`
+    开启时按扫描身份记录首次见到的会话引用，供后续唯一重定位使用。
+    """
 
     _observe_filter(state, page)
     complete_identities = tuple(cleanup_identity(item) for item in page.items)
@@ -332,13 +380,17 @@ def _consume_page(
                 and reference_identity not in overlap_identities
             )
         )
+        evaluated = _assume_read(item) if assume_read else item
         status = classify_cleanup_candidate(
-            item,
+            evaluated,
             now=now,
             cutoff=cutoff,
             identity_ambiguous=ambiguous,
         )
-        _record_outcome(state, _scan_identity(item), status)
+        key = _scan_identity(item)
+        if refs is not None:
+            refs.setdefault(key, _freeze_identity(item.ref))
+        _record_outcome(state, key, status)
     state.complete_identities.update(
         identity for identity in complete_identities if identity is not None
     )
@@ -350,6 +402,8 @@ def _consume_confirmed(
     *,
     now: datetime,
     cutoff: datetime,
+    assume_read: bool = False,
+    refs: dict[tuple[str, ...], ConversationRef] | None = None,
 ) -> None:
     """按读取顺序把预算截止前已确认的视口计入统计，身份去重避免重复计数。
 
@@ -358,7 +412,9 @@ def _consume_confirmed(
     """
 
     for page in pages:
-        _consume_page(state, page, now=now, cutoff=cutoff)
+        _consume_page(
+            state, page, now=now, cutoff=cutoff, assume_read=assume_read, refs=refs,
+        )
 
 
 def _result(
@@ -435,6 +491,8 @@ def _scroll_to_top(
     deadline: float,
     now: datetime,
     cutoff: datetime,
+    assume_read: bool = False,
+    refs: dict[tuple[str, ...], ConversationRef] | None = None,
 ) -> tuple[ListPage[ConversationSummary], bool, bool]:
     """只向上移动到已证明的顶部，不消费页码；返回视口、顶部证据和预算耗尽状态。
 
@@ -455,14 +513,18 @@ def _scroll_to_top(
     while current.top_reached is not True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            _consume_confirmed(state, confirmed, now=now, cutoff=cutoff)
+            _consume_confirmed(
+                state, confirmed, now=now, cutoff=cutoff, assume_read=assume_read, refs=refs,
+            )
             return current, False, True
         try:
             following = actions.scroll_conversations("up", timeout_s=remaining)
         except BossActionError as error:
             if not _is_budget_timeout(error, deadline):
                 raise
-            _consume_confirmed(state, confirmed, now=now, cutoff=cutoff)
+            _consume_confirmed(
+                state, confirmed, now=now, cutoff=cutoff, assume_read=assume_read, refs=refs,
+            )
             return current, False, True
         _observe_filter(state, following)
         if following.changed is False:
@@ -484,6 +546,8 @@ def _scroll_to_bottom(
     deadline: float,
     now: datetime,
     cutoff: datetime,
+    assume_read: bool = False,
+    refs: dict[tuple[str, ...], ConversationRef] | None = None,
 ) -> tuple[ListPage[ConversationSummary], bool, bool, bool, bool]:
     """从已证顶部向下逐屏遍历；用相邻视口共享身份证明无断档。
 
@@ -504,7 +568,9 @@ def _scroll_to_bottom(
             if not _is_budget_timeout(error, deadline):
                 raise
             return current, False, gap, False, True
-        _consume_page(state, following, now=now, cutoff=cutoff)
+        _consume_page(
+            state, following, now=now, cutoff=cutoff, assume_read=assume_read, refs=refs,
+        )
         unchanged = following.changed is False or (
             previous.viewport_id is not None
             and following.viewport_id == previous.viewport_id
@@ -622,6 +688,542 @@ def run_message_cleanup(
     )
 
 
+@dataclass
+class _DeleteState:
+    """保存有删除副作用批次的计数、证据引用和停止事实。"""
+
+    scan: _ScanState = field(default_factory=_ScanState)
+    scanned: int = 0
+    eligible: int = 0
+    deleted: int = 0
+    not_performed: int = 0
+    unknown: int = 0
+    audit_failed: int = 0
+    relocated_skipped: int = 0
+    filter_applied: bool | None = None
+    filter_restore_failed: bool = False
+    evidence_ref: str | None = None
+    run_id: str = ""
+
+
+class _EvidenceWriter:
+    """把单个删除候选的 before/menu/confirm/after 截图、XML 与前台写入忽略目录。"""
+
+    def __init__(self, run_dir: Path | None, run_id: str) -> None:
+        """记录本次运行证据根目录与用于相对引用的运行标识。"""
+
+        self.run_dir = run_dir
+        self.run_id = run_id
+        self._manifest: list[dict[str, Any]] = []
+
+    @staticmethod
+    def _safe_key(target_key: str | None) -> str:
+        """把不可逆短键收敛为安全目录名，缺失时使用固定占位。"""
+
+        if isinstance(target_key, str) and len(target_key) == 16 and all(
+            character in "0123456789abcdef" for character in target_key
+        ):
+            return target_key
+        return "unknown-target"
+
+    def _write(self, directory: Path, name: str, data: str | bytes) -> bool:
+        """写入单个证据文件；目录或权限错误返回 False 而不中断删除流程。"""
+
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / name
+            if isinstance(data, bytes):
+                target.write_bytes(data)
+            else:
+                target.write_text(data, encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
+    def capture(self, result: DeleteConversationResult) -> str | None:
+        """保存一个候选的四阶段配对证据，返回本次运行的相对引用。"""
+
+        if self.run_dir is None:
+            return None
+        directory = self.run_dir / self._safe_key(result.target_key)
+        wrote = False
+        for phase in ("before", "menu", "confirmation", "after"):
+            evidence = getattr(result, phase)
+            if evidence is None:
+                continue
+            wrote = self._write(directory, f"{phase}-ui.xml", evidence.ui_xml) or wrote
+            if evidence.screenshot:
+                wrote = self._write(directory, f"{phase}-screen.png", evidence.screenshot) or wrote
+            foreground = {
+                "page_kind": evidence.page.kind.value,
+                "package": evidence.page.package,
+                "activity": evidence.page.activity,
+            }
+            wrote = self._write(
+                directory, f"{phase}-foreground.json",
+                json.dumps(foreground, ensure_ascii=False, sort_keys=True),
+            ) or wrote
+        if not wrote:
+            return None
+        self._manifest.append({
+            "run_id": self.run_id,
+            "target_key": self._safe_key(result.target_key),
+            "status": result.status,
+            "reason": result.reason,
+            "confirm_clicks": result.confirm_clicks,
+            "effect_may_have_occurred": result.effect_may_have_occurred,
+        })
+        self._write(
+            self.run_dir, "manifest.json",
+            json.dumps(self._manifest, ensure_ascii=False, sort_keys=True, indent=2),
+        )
+        return f"{self.run_id}/{self._safe_key(result.target_key)}"
+
+
+def _evidence_run_id(operation_id: str, now: datetime) -> str:
+    """由采样时间和操作指纹派生本机运行目录名，不含设备或用户数据。"""
+
+    return f"{now.strftime('%Y%m%d-%H%M%S')}-{operation_id[-8:]}"
+
+
+def _delete_result(
+    *,
+    operation_id: str,
+    status: str,
+    reason: str | None,
+    cleanup_days: int,
+    state: _DeleteState,
+    scan_complete: bool,
+    scan_reason: str,
+) -> dict[str, Any]:
+    """构造只含脱敏计数、停止原因和相对证据引用的删除批次结果。"""
+
+    counts = state.scan.counts
+    return {
+        "workflow": "message_cleanup",
+        "operation_id": operation_id,
+        "status": status,
+        "reason": reason,
+        "dry_run": False,
+        "cleanup_days": cleanup_days,
+        "filter_applied": state.filter_applied,
+        "scan_complete": scan_complete,
+        "scan_reason": scan_reason,
+        "scanned_conversations": state.scanned,
+        "eligible_conversations": state.eligible,
+        "deleted": state.deleted,
+        "skipped_recent": counts["too_recent"],
+        "skipped_timestamp_unknown": counts["timestamp_unknown"],
+        "skipped_identity_incomplete": counts["identity_incomplete"],
+        "skipped_identity_ambiguous": counts["identity_ambiguous"],
+        "skipped_unsupported_kind": counts["unsupported_kind"],
+        "pending_unread": counts["pending_unread"],
+        "unread_unknown": counts["unread_unknown"],
+        "relocated_skipped": state.relocated_skipped,
+        "not_performed": state.not_performed,
+        "unknown": state.unknown,
+        "audit_failed": state.audit_failed,
+        "filter_restore_failed": state.filter_restore_failed,
+        "final_page": (
+            state.scan.page.kind.value if state.scan.page is not None else "unknown"
+        ),
+        "evidence_ref": state.evidence_ref,
+    }
+
+
+def _delete_failure(
+    operation_id: str, reason: str, *, cleanup_days: int = 0, state: _DeleteState | None = None,
+) -> dict[str, Any]:
+    """构造删除批次在设备动作前的失败摘要，不含设备文本或本机路径。"""
+
+    return _delete_result(
+        operation_id=operation_id,
+        status="failed",
+        reason=reason,
+        cleanup_days=cleanup_days,
+        state=state or _DeleteState(),
+        scan_complete=False,
+        scan_reason="failed",
+    )
+
+
+def _relocate_candidate(
+    actions: Any,
+    key: tuple[str, ...],
+    *,
+    deadline: float,
+    now: datetime,
+    cutoff: datetime,
+) -> tuple[str, ConversationRef | None]:
+    """在最新已读列表中按身份唯一重定位候选，并再次确认仍在已读且超期。
+
+    返回 `("ok", ref)` 表示仍唯一且可证明超期；`("skip", None)` 表示目标已不可
+    唯一定位（无副作用，可继续下一候选）。此步骤不点击行，不复用扫描阶段的旧
+    bounds；设备/页面异常向上抛出由上层停止整批。
+    """
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise BossActionError(
+            reason="timeout", page=None,
+            trace_id=actions.device.trace.trace_id, operation_id="",
+        )
+    page = actions.read_conversation_list(timeout_s=remaining)
+    if page.filter_active is not True or page.filter_source != ConversationFilterMode.READ.value:
+        return "skip", None
+    matches = [
+        item for item in page.items if _scan_identity(item) == key
+    ]
+    if len(matches) != 1:
+        return "skip", None
+    item = matches[0]
+    if item.ref.identity_ambiguous:
+        return "skip", None
+    evaluated = _assume_read(item)
+    if classify_cleanup_candidate(evaluated, now=now, cutoff=cutoff) != "eligible":
+        return "skip", None
+    return "ok", _freeze_identity(item.ref)
+
+
+def _scan_delete_candidates(
+    actions: Any,
+    state: _DeleteState,
+    *,
+    deadline: float,
+    now: datetime,
+    cutoff: datetime,
+) -> tuple[dict[tuple[str, ...], ConversationRef], bool, str]:
+    """在已读筛选下向上到顶再向下遍历，返回候选引用表、scan_complete 和原因。"""
+
+    refs: dict[tuple[str, ...], ConversationRef] = {}
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return refs, False, "budget_exhausted"
+    current = actions.read_conversation_list(timeout_s=remaining)
+    # 扫描首次读取仍须证明“已读”筛选生效；否则不得在未筛选列表上删除。
+    if current.filter_active is not True or current.filter_source != ConversationFilterMode.READ.value:
+        return refs, False, "filter_lost"
+    current, top_proven, budget_exhausted = _scroll_to_top(
+        actions, state.scan, current,
+        deadline=deadline, now=now, cutoff=cutoff, assume_read=True, refs=refs,
+    )
+    if budget_exhausted:
+        return refs, False, "budget_exhausted"
+    _consume_page(
+        state.scan, current, now=now, cutoff=cutoff, assume_read=True, refs=refs,
+    )
+    current, bottom_proven, gap, no_progress, budget_exhausted = _scroll_to_bottom(
+        actions, state.scan, current,
+        deadline=deadline, now=now, cutoff=cutoff, assume_read=True, refs=refs,
+    )
+    if budget_exhausted:
+        return refs, False, "budget_exhausted"
+    if not top_proven:
+        reason = "top_not_reached"
+    elif gap:
+        reason = "viewport_gap"
+    elif no_progress:
+        reason = "no_progress"
+    elif not bottom_proven:
+        reason = "bottom_not_reached"
+    else:
+        reason = "complete"
+    return refs, reason == "complete", reason
+
+
+def _eligible_keys(state: _ScanState) -> list[tuple[str, ...]]:
+    """按扫描顺序返回仍标记为 eligible 的扫描身份键。"""
+
+    return [key for key, status in state.outcomes.items() if status == "eligible"]
+
+
+def _reserve_and_delete(
+    ctx: "RunContext",
+    actions: Any,
+    ref: ConversationRef,
+    *,
+    key: tuple[str, ...],
+    deadline: float,
+    cleanup_days: int,
+    cutoff: datetime,
+    writer: _EvidenceWriter,
+) -> tuple[str, DeleteConversationResult | None, str | None]:
+    """先落审计预留，再派发一次删除，返回 `(结果, 动作结果, 证据相对引用)`。
+
+    结果取值为 `performed`/`not_performed`/`unknown`/`audit_failed`；预留无执行权
+    时按 `not_performed` 处理（本次运行同键已派发或前次未决），不调用删除动作。
+    """
+
+    from workflows import records
+
+    subject_key = "|".join(key)
+    scan = {
+        "cleanup_days": cleanup_days,
+        "cutoff": _shanghai_time(cutoff).isoformat(),
+        "timezone": str(SHANGHAI),
+        "scan_subject": list(key),
+        "identity_kind": key[0],
+    }
+    try:
+        lease = records.reserve_message_cleanup(ctx, subject_key=subject_key, scan=scan)
+    except Exception:
+        return "audit_failed", None, None
+    if not lease.authority:
+        return "not_performed", None, None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        _safe_record(ctx, lease.decision_id, "not_performed", subject_key=subject_key)
+        return "not_performed", None, None
+    try:
+        action = actions.delete_conversation(ref, timeout_s=remaining)
+    except BossActionError:
+        action = DeleteConversationResult(
+            status="unknown", reason="action_error", target_key=None,
+            page_before=None, page_after=None, before=None, menu=None,
+            confirmation=None, after=None, confirm_clicks=0,
+            effect_may_have_occurred=True,
+        )
+    evidence_ref = writer.capture(action)
+    if action.status == "deleted":
+        outcome = "performed"
+    elif action.status == "not_performed":
+        outcome = "not_performed"
+    else:
+        outcome = "unknown"
+    evidence = {
+        "status": action.status,
+        "reason": action.reason,
+        "confirm_clicks": action.confirm_clicks,
+        "effect_may_have_occurred": action.effect_may_have_occurred,
+    }
+    if evidence_ref is not None:
+        evidence["evidence_ref"] = evidence_ref
+    if not _safe_record(
+        ctx, lease.decision_id, outcome, subject_key=subject_key, evidence=evidence,
+    ):
+        return "audit_failed", action, evidence_ref
+    return outcome, action, evidence_ref
+
+
+def _safe_record(
+    ctx: "RunContext",
+    decision_id: int,
+    result: str,
+    *,
+    subject_key: str,
+    evidence: dict[str, Any] | None = None,
+) -> bool:
+    """回写清理结果；任何异常都视为审计失败，调用方必须停止后续删除。"""
+
+    from workflows import records
+
+    try:
+        records.record_message_cleanup_result(
+            ctx, decision_id, result, subject_key=subject_key, evidence=evidence,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _restore_filter(
+    actions: Any, state: _DeleteState, *, original_active: bool | None, deadline: float,
+) -> None:
+    """尽力恢复运行前的筛选状态；失败只标记，不改变已发生的删除事实。
+
+    只有运行前可证明“未筛选”（`original_active is False`）时，取消筛选并核验回到
+    未筛选才算恢复成功；运行前已筛选或状态未知时无法证明恢复成原模式，保守标记
+    `filter_restore_failed`，避免把被替换成“已读”的列表谎报成已恢复。
+    """
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        state.filter_restore_failed = True
+        return
+    try:
+        restored = actions.restore_conversation_filter(
+            original_active=bool(original_active is True), timeout_s=remaining,
+        )
+    except BossActionError:
+        state.filter_restore_failed = True
+        return
+    state.scan.page = restored.page or state.scan.page
+    if original_active is not False:
+        state.filter_restore_failed = True
+        return
+    if restored.filter_active is not False:
+        state.filter_restore_failed = True
+
+
+def run_message_cleanup_delete(
+    ctx: "RunContext",
+    actions: Any,
+    *,
+    cleanup_days: int,
+    operation_id: str,
+    timeout_s: float,
+    evidence_root: str | Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """按保留天数删除“已读且严格超期”的 HR 会话；先审计再删除，unknown 立即停止。
+
+    流程：单次采样上海时间与 cutoff；记录并应用“已读”筛选并核验；在已读列表
+    内向上到顶再向下遍历去重（角标未知在已读筛选内按已读处理）；对每个候选按
+    最新列表唯一重定位并再次确认超期；`reserve_message_cleanup` 落库成功后才
+    调用一次 `delete_conversation`；`deleted` 回写 performed 并继续，`not_performed`
+    记录后停止整批，`unknown` 记录现场后停止整批且不重试；审计失败不派发并停止；
+    结束后尽力恢复原筛选并核验，失败标记 `filter_restore_failed`。
+    """
+
+    if type(cleanup_days) is not int or cleanup_days <= 0:
+        return _delete_failure(operation_id, "cleanup_days_invalid")
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        return _delete_failure(operation_id, "timeout_invalid", cleanup_days=cleanup_days)
+
+    sampled_now = _shanghai_time(now)
+    cutoff = cleanup_cutoff(sampled_now, cleanup_days)
+    deadline = time.monotonic() + float(timeout_s)
+    state = _DeleteState(run_id=_evidence_run_id(operation_id, sampled_now))
+    run_dir = None if evidence_root is None else Path(evidence_root) / state.run_id
+    writer = _EvidenceWriter(run_dir, state.run_id)
+
+    # 阶段 1：导航消息列表并读取/记录运行前筛选状态。
+    try:
+        opened = actions.open_messages(timeout_s=float(timeout_s))
+    except BossActionError as error:
+        if not _is_budget_timeout(error, deadline):
+            return _delete_failure(operation_id, error.reason, cleanup_days=cleanup_days)
+        return _delete_failure(
+            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
+        )
+    state.scan.page = opened
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return _delete_failure(
+            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
+        )
+    try:
+        before_filter = actions.read_conversation_list(timeout_s=remaining)
+    except BossActionError as error:
+        if not _is_budget_timeout(error, deadline):
+            return _delete_failure(operation_id, error.reason, cleanup_days=cleanup_days)
+        return _delete_failure(
+            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
+        )
+    state.scan.page = before_filter.page or state.scan.page
+    original_active = before_filter.filter_active
+
+    # 阶段 2：应用“已读”筛选并要求结果页确认已应用；无法确认则不删除。
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return _delete_failure(
+            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
+        )
+    try:
+        applied = actions.set_conversation_filter(
+            ConversationFilterMode.READ, timeout_s=remaining,
+        )
+    except BossActionError as error:
+        state.filter_applied = False
+        state.filter_restore_failed = True
+        reason = "budget_exhausted" if _is_budget_timeout(error, deadline) else error.reason
+        return _delete_failure(operation_id, reason, cleanup_days=cleanup_days, state=state)
+    state.scan.page = applied.page or state.scan.page
+    if applied.filter_source != ConversationFilterMode.READ.value or applied.filter_active is not True:
+        state.filter_applied = False
+        _restore_filter(actions, state, original_active=original_active, deadline=deadline)
+        return _delete_failure(
+            operation_id, "filter_application_unconfirmed",
+            cleanup_days=cleanup_days, state=state,
+        )
+    state.filter_applied = True
+
+    # 阶段 3：在已读列表内向上到顶再向下遍历、去重并分类候选。
+    try:
+        refs, scan_complete, scan_reason = _scan_delete_candidates(
+            actions, state, deadline=deadline, now=sampled_now, cutoff=cutoff,
+        )
+    except BossActionError as error:
+        _restore_filter(actions, state, original_active=original_active, deadline=deadline)
+        if not _is_budget_timeout(error, deadline):
+            return _delete_failure(
+                operation_id, error.reason, cleanup_days=cleanup_days, state=state,
+            )
+        return _delete_failure(
+            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
+        )
+    state.scanned = len(state.scan.outcomes)
+    state.eligible = state.scan.counts["eligible"]
+
+    # 阶段 4：逐个候选先重定位再审计预留，成功后才派发一次删除。
+    status = "completed"
+    reason: str | None = None
+    for key in _eligible_keys(state.scan):
+        ref = refs.get(key)
+        if ref is None:
+            state.relocated_skipped += 1
+            continue
+        try:
+            relocate, fresh = _relocate_candidate(
+                actions, key, deadline=deadline, now=sampled_now, cutoff=cutoff,
+            )
+        except BossActionError as error:
+            status = "failed"
+            reason = "budget_exhausted" if _is_budget_timeout(error, deadline) else error.reason
+            break
+        if relocate != "ok" or fresh is None:
+            state.relocated_skipped += 1
+            continue
+        outcome, action, evidence_ref = _reserve_and_delete(
+            ctx, actions, fresh, key=key, deadline=deadline,
+            cleanup_days=cleanup_days, cutoff=cutoff, writer=writer,
+        )
+        if evidence_ref is not None and state.evidence_ref is None:
+            state.evidence_ref = evidence_ref
+        if outcome == "performed":
+            state.deleted += 1
+            continue
+        if outcome == "not_performed":
+            state.not_performed += 1
+            status = "stopped"
+            reason = action.reason if action is not None else "not_performed"
+            break
+        if outcome == "unknown":
+            state.unknown += 1
+            status = "stopped"
+            reason = action.reason if action is not None else "unknown"
+            break
+        # 审计失败：不派发后续删除。
+        state.audit_failed += 1
+        status = "failed"
+        reason = "audit_failed"
+        break
+
+    # 阶段 5：尽力恢复运行前筛选状态并核验。
+    _restore_filter(actions, state, original_active=original_active, deadline=deadline)
+
+    if status == "completed" and scan_reason == "filter_lost":
+        status = "failed"
+        reason = "filter_lost"
+    elif status == "completed" and not scan_complete:
+        status = "partial" if state.deleted else "stopped"
+        reason = scan_reason
+    return _delete_result(
+        operation_id=operation_id,
+        status=status,
+        reason=reason,
+        cleanup_days=cleanup_days,
+        state=state,
+        scan_complete=scan_complete,
+        scan_reason=scan_reason,
+    )
+
+
 __all__ = [
     "ConversationTime",
     "SHANGHAI",
@@ -631,4 +1233,5 @@ __all__ = [
     "is_cleanup_eligible",
     "parse_conversation_time",
     "run_message_cleanup",
+    "run_message_cleanup_delete",
 ]

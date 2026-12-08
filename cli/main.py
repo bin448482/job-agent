@@ -124,6 +124,10 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         help="仅扫描并输出候选摘要，不产生删除副作用（仅 cleanup）",
     )
     workflow_parser.add_argument(
+        "--delete", action="store_true",
+        help="cleanup 正式删除已读且严格超期的 HR 会话；与 --dry-run 互斥，需显式给出",
+    )
+    workflow_parser.add_argument(
         "--evidence-dir",
         help="可选：保存 open_job 同一次点击前后截图/XML、目标矩形和点击点；建议放在忽略的 data/acceptance 下",
     )
@@ -169,21 +173,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 cleanup_argument_error,
                 cleanup_command as run_cleanup,
                 cleanup_failure,
-                cleanup_not_calibrated,
                 new_cleanup_operation_id,
             )
 
             operation_id = new_cleanup_operation_id()
-            if not bool(getattr(args, "dry_run", False)):
-                return emit_json(cleanup_not_calibrated(operation_id), 1)
+            dry_run = bool(getattr(args, "dry_run", False))
             reason = cleanup_argument_error(args)
             if reason is not None:
-                return emit_json(cleanup_failure(operation_id, reason, dry_run=True), 2)
+                return emit_json(cleanup_failure(operation_id, reason, dry_run=dry_run), 2)
             try:
                 settings = load_settings()
             except ConfigError:
                 return emit_json(
-                    cleanup_failure(operation_id, "settings_invalid", dry_run=True), 2,
+                    cleanup_failure(operation_id, "settings_invalid", dry_run=dry_run), 2,
                 )
             args.settings = settings
             return run_cleanup(args)
@@ -193,6 +195,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "status": "failed",
                 "reason": "dry_run_unsupported",
                 "errors": ["dry_run_unsupported"],
+            }, 2)
+        if args.command == "workflow" and getattr(args, "delete", False) is True:
+            return emit_json({
+                "workflow": getattr(args, "workflow_id", None) or "unknown",
+                "status": "failed",
+                "reason": "delete_unsupported",
+                "errors": ["delete_unsupported"],
             }, 2)
         if (
             args.command == "workflow"

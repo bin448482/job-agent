@@ -20,7 +20,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，LLM 配置缺失时不创建设备或访问数据库
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
   - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON
-  - `cleanup.py`: 消息清理入口，显式 `--dry-run` 构建设备执行只读扫描；非 dry-run 在设备初始化前返回 `deletion_not_calibrated`
+  - `cleanup.py`: 消息清理入口，`--dry-run` 构建设备执行只读扫描，`--delete` 打开既有业务库执行正式删除批次；二者互斥、缺省 `mode_required`
   - `AGENTS.md`: 子命令目录索引与公共约束
   - `CLAUDE.md`: 仅通过 `@AGENTS.md` 转引子命令指南
 
@@ -46,6 +46,7 @@ python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--
 python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--db PATH] [--max-conversations N]
 python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N]
 python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
+python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 ```
 通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。缺少 LLM 配置时在设备构造和数据库访问前结束。`--help` 不读取 `.env`。
 
@@ -55,7 +56,7 @@ python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
 
 `chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
 
-`cleanup` 是消息清理的安全只读入口，目前只接受显式 `--dry-run`：从 `.env` 读取 `MESSAGE_CLEANUP_DAYS`，导航空消息列表并按 B3 读取/滚动做跨屏去重和候选分类，输出单行脱敏计数；不删除、不写库、不保存证据、不切换筛选。省略 `--dry-run` 时，在加载 `Settings`、创建 trace/设备或调用任何动作前返回 `status=failed`、`reason=deletion_not_calibrated`。`serial` 必须非空，`--max-seconds` 必须为正整数；`--db`、`--manual`、`--action`、其他工作流授权参数和 `--evidence-dir` 明确拒绝（返回对应 `*_unsupported`）。`--dry-run` 只属于 `cleanup`，其他工作流传入时返回 `dry_run_unsupported`。B4 删除动作、菜单/确认框校准与实机验收尚未实现。
+`cleanup` 是消息清理入口，有 `--dry-run` 与 `--delete` 两种互斥模式，二者必须显式给出：都不给返回 `mode_required`，同时给返回 `dry_run_delete_conflict`，都在加载 `Settings`、创建设备或调用动作前完成校验。`--dry-run`：从 `.env` 读取 `MESSAGE_CLEANUP_DAYS`，导航空消息列表并按 B3 读取/滚动做跨屏去重和候选分类，输出单行脱敏计数；不删除、不写库、不保存证据、不切换筛选。`--delete`：打开既有业务库（`create=False`、`quick_check`+九表校验，否则 `database_unavailable`）、登记 `operation_records`、构建设备运行 `run_message_cleanup_delete`（已读筛选、先审计后删除、unknown 停止、恢复筛选、证据写忽略目录），结束后写终态；失败返回 `audit_failed`/`workflow_setup_failed`/`workflow_failed`。`--delete` 只属于 `cleanup`，其他工作流传入返回 `delete_unsupported`。`serial` 必须非空，`--max-seconds` 必须为正整数；`--db`、`--manual`、`--action`、其他工作流授权参数和 `--evidence-dir` 明确拒绝（`*_unsupported`）。`--dry-run` 用于其他工作流返回 `dry_run_unsupported`。结果为单行脱敏 JSON，不含联系人、公司、职位、预览、证据或本机绝对路径；`--delete` 只给相对 `evidence_ref`。真实删除未实机验收。
 
 `--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求LLM，保留配置校验。`--evidence-dir` 可选，按 open_job 操作 ID 与点击次数保存点击前列表截图/XML、目标矩形与点击点、点击后详情截图/XML 和标注 HTML；目录建议放在忽略的 `data/acceptance` 下，传入后会增加本机诊断设备读取，默认不启用。
 
@@ -66,7 +67,7 @@ python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
 - `workflows.handlers` 模块（保留的通用工作流执行）
 - `workflows.boss.new_jobs` 模块（BOSS 新职位批次）
 - `workflows.boss.unread_messages` 模块（BOSS 未读 HR 多会话工作流）
-- `workflows.boss.message_cleanup` 模块（BOSS 消息清理只读 dry-run 扫描）
+- `workflows.boss.message_cleanup` 模块（BOSS 消息清理只读 dry-run 与正式删除批次）
 
 当依赖模块不可用时，CLI 会优雅地返回错误信息。
 
