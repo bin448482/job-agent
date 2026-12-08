@@ -1,0 +1,499 @@
+"""在消息列表按唯一身份删除一个 BOSS 会话，单次确认且可证明成功或返回未知。
+
+本模块只实现 B4 删除动作：调用方给定一个 `ConversationRef`，动作在当前消息列表
+重新定位唯一目标，长按行弹出行内浮层，点击浮层“删除消息”，在“温馨提示”确认框
+核对目标联系人后只点击一次“删除”，再重读列表核验对话框消失、目标行消失且至少
+一个删除前邻近会话仍在。删除不可逆：任一步骤无法唯一确认或页面无法解释时返回
+unknown，绝不自动重试或二次点击。每次点击后只重读一次页面，不做等待轮询或自动
+重试，以保持“结果不确定即 unknown”的合同。候选资格（天数、拒绝例外、是否包含
+未读等）属于工作流策略，不在本动作内判定。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from actions.device.interface import DeviceError
+
+from . import messages, navigation
+from .messages import ConversationRef, ConversationSummary
+from .types import (
+    BossActionError,
+    DeleteConversationResult,
+    PageKind,
+    PageState,
+    RecoveryEvidence,
+)
+
+if TYPE_CHECKING:
+    from .actions import BossActions
+
+
+# 2026-12-07 实机校准：会话行约 850ms 长按弹出行内浮层，选项为“置顶消息/删除消息”。
+LONG_PRESS_MS = 850
+MENU_DELETE_LABEL = "删除消息"
+DIALOG_TITLE = "温馨提示"
+DIALOG_CANCEL_LABEL = "取消"
+DIALOG_CONFIRM_LABEL = "删除"
+_LABEL_FIELDS = ("text", "content-desc", "content_description")
+_BODY_RE = re.compile(r"确认删除与(.+?)的聊天吗[？?]")
+
+
+@dataclass(frozen=True)
+class _ListSnapshot:
+    """保存一次列表解析结果：根元素、行元素和配对的会话事实。"""
+
+    root: ET.Element
+    rows: tuple[ET.Element, ...]
+    items: tuple[ConversationSummary, ...]
+
+
+@dataclass
+class _Progress:
+    """保存删除过程中累积的页面、证据、目标键和确认点击次数。"""
+
+    page_before: PageState | None = None
+    last_page: PageState | None = None
+    before: RecoveryEvidence | None = None
+    menu: RecoveryEvidence | None = None
+    confirmation: RecoveryEvidence | None = None
+    after: RecoveryEvidence | None = None
+    target_key: str | None = None
+    confirm_clicks: int = 0
+
+
+def _visible(node: ET.Element) -> bool:
+    """判断节点当前对用户可见且未被禁用。"""
+
+    return (
+        node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and node.attrib.get("enabled", "true").casefold() != "false"
+    )
+
+
+def _normalized(value: str) -> str:
+    """移除文本中的全部空白并折叠大小写，用于保守的包含比较。"""
+
+    return "".join(value.split()).casefold()
+
+
+def _label_nodes(root: ET.Element, label: str) -> list[ET.Element]:
+    """返回子树内文本或描述精确等于标签的可见节点。"""
+
+    return [
+        node for node in root.iter()
+        if _visible(node)
+        and any(node.attrib.get(name, "").strip() == label for name in _LABEL_FIELDS)
+    ]
+
+
+def _clickable_label_targets(root: ET.Element, label: str) -> list[tuple[ET.Element, tuple[int, int, int, int]]]:
+    """把每个精确标签解析到最近的可点击祖先（或自身），按边界去重返回。
+
+    真机按钮常是外层可点击容器包裹一个不可点击文本；点击实际落在容器上，
+    因此按“最近可点击祖先或自身”解析，边界相同只计一个目标。
+    """
+
+    parents = {child: parent for parent in root.iter() for child in parent}
+    targets: dict[tuple[int, int, int, int], ET.Element] = {}
+    for node in _label_nodes(root, label):
+        current: ET.Element | None = node
+        while current is not None and messages._parse_bounds(current.attrib.get("bounds")) is None:
+            current = parents.get(current)
+        while current is not None and current.attrib.get("clickable", "").casefold() != "true":
+            current = parents.get(current)
+        if current is None or not _visible(current):
+            continue
+        bounds = messages._parse_bounds(current.attrib.get("bounds"))
+        if bounds is None:
+            continue
+        targets.setdefault(bounds, current)
+    return [(element, bounds) for bounds, element in targets.items()]
+
+
+def _capture(
+    actions: BossActions,
+    page: PageState,
+    xml: str | None,
+    deadline: float,
+    operation_id: str,
+    *,
+    require: bool,
+) -> RecoveryEvidence | None:
+    """配对当前页面、XML 与截图；require 时截图失败直接抛出，不采集残缺证据。"""
+
+    if xml is None:
+        return None
+    try:
+        screenshot = actions.device.screenshot(
+            timeout_s=messages._remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        if require:
+            raise messages._error(
+                actions, error.reason, operation_id, page, device_error=error
+            ) from error
+        screenshot = b""
+    return RecoveryEvidence(page=page, ui_xml=xml, screenshot=screenshot, candidates=())
+
+
+def _snapshot(xml: str) -> _ListSnapshot:
+    """复用 B3 行发现与身份归一，返回根、行元素和对应会话事实。"""
+
+    root, _, parents = messages._tree(xml)
+    rows = messages._row_candidates(root, parents)
+    listing = next(
+        (
+            node for node in root.iter()
+            if node.attrib.get("class", "").rsplit(".", 1)[-1] == "RecyclerView"
+            or messages._resource_suffix(node) == "recyclerview"
+        ),
+        None,
+    )
+    viewport_bounds = (
+        messages._parse_bounds(listing.attrib.get("bounds")) if listing is not None else None
+    )
+    items = messages._mark_ambiguity(tuple(
+        messages._summary_from_row(
+            row, index, frame=None, viewport_bounds=viewport_bounds,
+            screenshot_issue="screenshot_not_captured", filter_source=None,
+        )
+        for index, row in enumerate(rows)
+    ))
+    return _ListSnapshot(root=root, rows=rows, items=items)
+
+
+def _matches(
+    snapshot: _ListSnapshot, ref: ConversationRef
+) -> list[tuple[int, ET.Element, ConversationSummary]]:
+    """按 B3 统一身份规则在当前视口匹配会话，返回下标、行元素和会话事实。"""
+
+    return [
+        (index, row, item)
+        for index, (row, item) in enumerate(zip(snapshot.rows, snapshot.items))
+        if messages.matches_conversation_ref(item, ref)
+    ]
+
+
+def _target_key(summary: ConversationSummary) -> str:
+    """由会话显式身份派生不可逆短键，避免把联系人/公司写入 trace 或摘要。"""
+
+    ref = summary.ref
+    payload = "|".join((
+        ref.stable_id or "", ref.contact or "", ref.company or "", ref.job or "",
+    ))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _neighbor_keys(
+    items: tuple[ConversationSummary, ...], target_index: int
+) -> tuple[tuple[str, ...], ...]:
+    """返回删除前目标相邻会话的跨视口身份，供删除后核对列表未整体变化。"""
+
+    keys: list[tuple[str, ...]] = []
+    for index in (target_index - 1, target_index + 1):
+        if 0 <= index < len(items) and index != target_index:
+            key = messages.conversation_identity(items[index].ref)
+            if key is not None:
+                keys.append(key)
+    return tuple(keys)
+
+
+def _long_press(
+    actions: BossActions,
+    bounds: tuple[int, int, int, int],
+    page: PageState,
+    deadline: float,
+    operation_id: str,
+) -> None:
+    """校验行矩形位于屏幕内后，通过公共设备原语原地长按一次。"""
+
+    left, top, right, bottom = bounds
+    try:
+        size = actions.device.get_screen_size(
+            timeout_s=messages._remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+        if not (0 <= left < right <= size.width and 0 <= top < bottom <= size.height):
+            raise messages._error(actions, "target_out_of_bounds", operation_id, page)
+        actions.device.long_press(
+            (left + right) // 2, (top + bottom) // 2, LONG_PRESS_MS,
+            timeout_s=messages._remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise messages._error(
+            actions, error.reason, operation_id, page, device_error=error
+        ) from error
+
+
+def _menu_option(
+    root: ET.Element, target_row: ET.Element
+) -> tuple[str, tuple[int, int, int, int] | None]:
+    """在新鲜 XML 中定位唯一“删除消息”项，并要求它锚定在本次长按的目标行。"""
+
+    options = _clickable_label_targets(root, MENU_DELETE_LABEL)
+    if not options:
+        return "menu_unavailable", None
+    if len(options) > 1:
+        return "menu_ambiguous", None
+    option, option_bounds = options[0]
+    row_bounds = messages._parse_bounds(target_row.attrib.get("bounds"))
+    # 若“删除消息”被解析到目标行自身或其整块边界（行可点击、选项文本不可点击），
+    # 再点即重开行会误触；此时视为位置不符，不点击。
+    if option is target_row or (row_bounds is not None and option_bounds == row_bounds):
+        return "menu_identity_mismatch", None
+    if option in set(target_row.iter()):
+        return "ok", option_bounds
+    # 行内浮层可能渲染为覆盖行的兄弟节点：要求其落在目标行的近似纵向带内。
+    if row_bounds is None:
+        return "menu_identity_mismatch", None
+    height = row_bounds[3] - row_bounds[1]
+    center_x = (option_bounds[0] + option_bounds[2]) // 2
+    center_y = (option_bounds[1] + option_bounds[3]) // 2
+    if (
+        row_bounds[0] <= center_x <= row_bounds[2]
+        and row_bounds[1] - height <= center_y <= row_bounds[3] + height
+    ):
+        return "ok", option_bounds
+    return "menu_identity_mismatch", None
+
+
+def _dialog_verdict(
+    root: ET.Element, expected_contact: str
+) -> tuple[str, tuple[int, int, int, int] | None]:
+    """核对“温馨提示”确认框的标题、命中正文、联系人和唯一取消/删除按钮。"""
+
+    roots = navigation.dialog_roots(root)
+    if not roots:
+        return "confirmation_unavailable", None
+    if len(roots) > 1:
+        return "confirmation_ambiguous", None
+    dialog = roots[0]
+    if not _label_nodes(dialog, DIALOG_TITLE):
+        return "title_missing", None
+    body = "".join(
+        _normalized(value)
+        for node in dialog.iter() if _visible(node)
+        for name in _LABEL_FIELDS
+        if (value := node.attrib.get(name, "").strip())
+    )
+    match = _BODY_RE.search(body)
+    if match is None:
+        return "body_missing", None
+    captured = _normalized(match.group(1))
+    expected = _normalized(expected_contact)
+    if not expected or (expected not in captured and captured not in expected):
+        return "contact_mismatch", None
+    cancels = _clickable_label_targets(dialog, DIALOG_CANCEL_LABEL)
+    confirms = _clickable_label_targets(dialog, DIALOG_CONFIRM_LABEL)
+    if len(cancels) != 1 or len(confirms) != 1:
+        return "buttons_mismatch", None
+    return "ok", confirms[0][1]
+
+
+def _result(
+    *,
+    status: str,
+    reason: str | None,
+    target_key: str | None,
+    page_before: PageState | None,
+    page_after: PageState | None,
+    before: RecoveryEvidence | None,
+    menu: RecoveryEvidence | None,
+    confirmation: RecoveryEvidence | None,
+    after: RecoveryEvidence | None,
+    confirm_clicks: int,
+) -> DeleteConversationResult:
+    """构造删除结果；确认点击发生后若未证明成功，删除效果按可能已发生处理。"""
+
+    return DeleteConversationResult(
+        status=status,
+        reason=reason,
+        target_key=target_key,
+        page_before=page_before,
+        page_after=page_after,
+        before=before,
+        menu=menu,
+        confirmation=confirmation,
+        after=after,
+        confirm_clicks=confirm_clicks,
+        effect_may_have_occurred=confirm_clicks >= 1 and status != "deleted",
+    )
+
+
+def delete_conversation(
+    actions: BossActions,
+    ref: ConversationRef,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> DeleteConversationResult:
+    """按唯一身份删除一个会话；成功可证明，其余不确定一律 unknown 且不重试。"""
+
+    if not isinstance(ref, ConversationRef):
+        raise ValueError("ref must be a ConversationRef")
+    # 身份字段不足时无法跨视口唯一重定位，零点返回，不触发任何设备动作。
+    if messages.conversation_identity(ref) is None:
+        return _result(
+            status="not_performed", reason="identity_incomplete", target_key=None,
+            page_before=None, page_after=None, before=None, menu=None,
+            confirmation=None, after=None, confirm_clicks=0,
+        )
+
+    progress = _Progress()
+
+    def finish(status: str, reason: str | None) -> DeleteConversationResult:
+        """用当前已采集证据和确认点击次数收敛结果。"""
+
+        return _result(
+            status=status, reason=reason, target_key=progress.target_key,
+            page_before=progress.page_before, page_after=progress.last_page,
+            before=progress.before, menu=progress.menu,
+            confirmation=progress.confirmation, after=progress.after,
+            confirm_clicks=progress.confirm_clicks,
+        )
+
+    # 阶段 1：读取消息列表并保存动作前证据（截图 + XML + 前台）。
+    try:
+        page, xml = messages._read_page(actions, deadline, operation_id)
+        progress.page_before = page
+        progress.last_page = page
+        if page.kind != PageKind.MESSAGES:
+            return finish("not_performed", "unsupported_page")
+        if xml is None:
+            return finish("unknown", "page_unreadable")
+        progress.before = _capture(
+            actions, page, xml, deadline, operation_id, require=True
+        )
+    except (BossActionError, DeviceError) as error:
+        progress.last_page = getattr(error, "page", None) or progress.last_page
+        return finish("unknown", error.reason)
+
+    # 阶段 2：要求身份字段充足并按最新 XML 唯一重定位目标；任何歧义零点击返回。
+    if messages.conversation_identity(ref) is None:
+        return finish("not_performed", "identity_incomplete")
+    try:
+        snapshot = _snapshot(xml)
+    except ET.ParseError:
+        return finish("unknown", "page_unreadable")
+    matches = _matches(snapshot, ref)
+    if not matches:
+        return finish("not_performed", "target_unavailable")
+    if len(matches) > 1 or matches[0][2].ref.identity_ambiguous or ref.identity_ambiguous:
+        return finish("not_performed", "target_ambiguous")
+    target_index, _, target_item = matches[0]
+    progress.target_key = _target_key(target_item)
+    if target_item.bounds is None:
+        return finish("not_performed", "target_unavailable")
+    expected_contact = target_item.ref.contact or ref.contact
+    if not expected_contact:
+        return finish("not_performed", "identity_incomplete")
+    neighbors = _neighbor_keys(snapshot.items, target_index)
+
+    # 阶段 3：长按目标行中心一次，随后要求浮层内恰好一个锚定该行的“删除消息”项。
+    try:
+        _long_press(actions, target_item.bounds, page, deadline, operation_id)
+    except BossActionError as error:
+        return finish("unknown", error.reason)
+    try:
+        menu_page, menu_xml = messages._read_page(actions, deadline, operation_id)
+        progress.last_page = menu_page
+    except (BossActionError, DeviceError) as error:
+        progress.last_page = getattr(error, "page", None) or progress.last_page
+        return finish("unknown", error.reason)
+    if menu_xml is None:
+        return finish("unknown", "page_unreadable")
+    progress.menu = _capture(
+        actions, menu_page, menu_xml, deadline, operation_id, require=False
+    )
+    try:
+        menu_snapshot = _snapshot(menu_xml)
+    except ET.ParseError:
+        return finish("unknown", "page_unreadable")
+    # 浮层不显示身份，只能用“新鲜 XML 中目标行仍唯一存在”把浮层绑定到本次目标。
+    menu_matches = _matches(menu_snapshot, ref)
+    if len(menu_matches) != 1:
+        return finish("not_performed", "target_identity_lost")
+    verdict, option_bounds = _menu_option(menu_snapshot.root, menu_matches[0][1])
+    if verdict != "ok" or option_bounds is None:
+        return finish("not_performed", verdict)
+
+    # 阶段 4：点击“删除消息”一次；随后只重读一次，要求出现匹配的确认框。
+    try:
+        messages._tap_node(actions, option_bounds, menu_page, deadline, operation_id)
+    except BossActionError as error:
+        return finish("unknown", error.reason)
+    try:
+        confirm_page, confirm_xml = messages._read_page(actions, deadline, operation_id)
+        progress.last_page = confirm_page
+    except (BossActionError, DeviceError) as error:
+        progress.last_page = getattr(error, "page", None) or progress.last_page
+        return finish("unknown", error.reason)
+    if confirm_xml is None:
+        return finish("unknown", "page_unreadable")
+    progress.confirmation = _capture(
+        actions, confirm_page, confirm_xml, deadline, operation_id, require=False
+    )
+    if confirm_page.kind != PageKind.DIALOG:
+        return finish("not_performed", "confirmation_unavailable")
+    try:
+        confirm_root = ET.fromstring(confirm_xml)
+    except ET.ParseError:
+        return finish("unknown", "page_unreadable")
+    verdict, confirm_bounds = _dialog_verdict(confirm_root, expected_contact)
+    if verdict != "ok" or confirm_bounds is None:
+        return finish("not_performed", verdict)
+
+    # 阶段 5：只点击一次“删除”，随后只重读一次并核验删除结果。
+    try:
+        messages._tap_node(actions, confirm_bounds, confirm_page, deadline, operation_id)
+    except BossActionError as error:
+        # 点击可能已被派发；无法确认时按删除可能生效的 unknown 处理。
+        progress.confirm_clicks = 1
+        return finish("unknown", error.reason)
+    progress.confirm_clicks = 1
+    try:
+        after_page, after_xml = messages._read_page(actions, deadline, operation_id)
+        progress.last_page = after_page
+    except (BossActionError, DeviceError) as error:
+        progress.last_page = getattr(error, "page", None) or progress.last_page
+        return finish("unknown", error.reason)
+    if after_xml is None:
+        return finish("unknown", "page_unreadable")
+    progress.after = _capture(
+        actions, after_page, after_xml, deadline, operation_id, require=False
+    )
+    if after_page.kind != PageKind.MESSAGES:
+        reason = "dialog_still_present" if after_page.kind == PageKind.DIALOG else "left_messages"
+        return finish("unknown", reason)
+    try:
+        after_snapshot = _snapshot(after_xml)
+    except ET.ParseError:
+        return finish("unknown", "page_unreadable")
+    if _matches(after_snapshot, ref):
+        return finish("unknown", "target_still_present")
+    after_keys = {
+        key for key in (
+            messages.conversation_identity(item.ref) for item in after_snapshot.items
+        )
+        if key is not None
+    }
+    if not any(key in after_keys for key in neighbors):
+        return finish("unknown", "anchor_missing")
+    return finish("deleted", None)
+
+
+__all__ = [
+    "DIALOG_CANCEL_LABEL",
+    "DIALOG_CONFIRM_LABEL",
+    "DIALOG_TITLE",
+    "LONG_PRESS_MS",
+    "MENU_DELETE_LABEL",
+    "delete_conversation",
+]

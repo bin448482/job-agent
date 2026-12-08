@@ -153,6 +153,39 @@ def swipe(
         )
 
 
+def long_press(
+    device: Any,
+    x: int,
+    y: int,
+    duration_ms: int,
+    *,
+    timeout_s: float = 5.0,
+    parent_operation_id: str | None = None,
+) -> None:
+    """在指定坐标原地按住指定时长；用同点滑动实现，不缩短时长或自动重试。"""
+
+    _validate_coordinate(x, "x")
+    _validate_coordinate(y, "y")
+    _validate_duration(duration_ms)
+    _validate_timeout(timeout_s)
+    started_at = time.monotonic()
+    with _device_operation(
+        device, "long_press", timeout_s=timeout_s, started_at=started_at,
+        parent_operation_id=parent_operation_id,
+    ) as operation_id:
+        device._run_device_command(
+            "long_press",
+            # 同点滑动是系统输入层可表达“按住”的最小原语；起点终点相同即原地长按。
+            ["shell", "input", "swipe", str(x), str(y), str(x), str(y), str(duration_ms)],
+            timeout_s=timeout_s,
+            started_at=started_at,
+            parent_operation_id=operation_id,
+            minimum_runtime_s=duration_ms / 1000,
+            output="text",
+            may_have_side_effects=True,
+        )
+
+
 def press_key(
     device: Any, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
 ) -> None:
