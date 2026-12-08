@@ -946,9 +946,10 @@ def record_message_cleanup_result(
     """幂等记录一次清理派发结果，拒绝把已终态改成不同结果。
 
     ``reserved`` 只能凭一次派发结果转为 ``performed``/``unknown``/
-    ``not_performed``；同一结果重复回写不改变记录（有证据时只追加观察），
-    不同结果覆盖视为冲突。返回是否真正改变了持久状态。写入失败即抛错，调用
-    方必须停止后续外部动作。
+    ``not_performed``；不同结果覆盖视为冲突。同一结果且证据相同的重放是
+    真正的无操作（整行不变，含 ``updated_at``），返回 ``False``。同一结果
+    但提供新的不同证据时，仅追加一条观察 transition，既有证据与终态保持不变。
+    写入失败即抛错，调用方必须停止后续外部动作。
     """
 
     if result not in _MESSAGE_CLEANUP_RESULTS:
@@ -971,11 +972,21 @@ def record_message_cleanup_result(
             raise RecordError("message_cleanup_update_target_invalid")
         current = _message_cleanup_state(row["action_result"], row["decision_value"])
         value = _decode_record_json(row["decision_value"])
+        provided = None if evidence is None else dict(evidence)
         transition: dict[str, Any] = {"from": current, "to": result, "at": now}
-        if evidence is not None:
-            transition["evidence"] = dict(evidence)
+        if provided is not None:
+            transition["evidence"] = provided
         if current == result:
-            if evidence is None:
+            if provided is None:
+                ctx.connection.commit()
+                return False
+            existing = value.get("transitions") or []
+            if any(
+                isinstance(item, dict)
+                and item.get("to") == result
+                and item.get("evidence") == provided
+                for item in existing
+            ):
                 ctx.connection.commit()
                 return False
             value.setdefault("transitions", []).append(transition)

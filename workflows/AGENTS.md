@@ -97,7 +97,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - 去重范围限定在 `ctx.operation_id`：同次运行同一 `subject_key` 最多派发一次（重复请求返回 `authority=False`、`reason='duplicate_subject'`）；本次运行已有 `reserved`（前次 pending 未落结果）或 `unknown` 时拒绝派发下一条（`authority=False`、`reason='unresolved_predecessor'`），即 unknown 后停止后续预留。
 - 跨运行可重新评估：新的显式 operation 以独立去重域重新读取手机现状再派发，历史决定不直接授权删除。
 - 事务用 `BEGIN IMMEDIATE`（`_begin_immediate`）串行化，使独立连接的并发派发只有一方取得执行权；`reserve` 写入失败抛 `message_cleanup_reserve_failed` 并回滚，不留下可被误认的 `reserved`。
-- `record_message_cleanup_result` 允许 `performed`/`unknown`/`not_performed`：`reserved` 只能转为一次终态；同一结果重复回写不改记录（带证据时仅追加观察），不同结果覆盖抛 `message_cleanup_state_conflict`；写入失败抛错，调用方必须停止后续外部动作。
+- `record_message_cleanup_result` 允许 `performed`/`unknown`/`not_performed`：`reserved` 只能转为一次终态；相同结果且相同证据的重放是真正无操作（整行不变，含 `updated_at`，返回 `False`）；相同结果但提供新的不同证据时只追加一条观察 transition，既有证据与终态保持不变；不同结果覆盖抛 `message_cleanup_state_conflict`；写入失败抛错，调用方必须停止后续外部动作。
 - `dry_run` 路径保持无库访问，本接口仅由未来 B4 删除编排在取得用户授权后调用。
 
 ## 根目录文件索引
