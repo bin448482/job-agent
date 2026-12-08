@@ -857,7 +857,12 @@ class BossMessagesTests(unittest.TestCase):
                 _messages_xml(), _filter_panel_xml(), _filter_panel_xml("未读"),
                 _messages_xml(filter_active=True),
             ])
-            result = _actions(device).set_conversation_filter("unread", timeout_s=2.0)
+            # 筛选入口第一次点击后，首份 XML 仍为列表；随后面板出现，无需再点入口。
+            with patch.object(device, "dump_ui", side_effect=[
+                _messages_xml(), _messages_xml(), _filter_panel_xml(),
+                _filter_panel_xml("未读"), _messages_xml(filter_active=True),
+            ]):
+                result = _actions(device).set_conversation_filter("unread", timeout_s=2.0)
 
         self.assertEqual(result.filter_mode, "unread")
         self.assertTrue(result.filter_active)

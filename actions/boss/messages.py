@@ -809,6 +809,10 @@ def _list_page(
             frame = None
             screenshot_issue = "screenshot_xml_size_mismatch"
     active = _filter_active(root)
+    filter_absent = listing is not None and not any(
+        _resource_suffix(node) == "tv_filter" and node.get("visible-to-user") != "false"
+        for node in root.iter()
+    ) and not any(_resource_suffix(node) == "ll_filter_container" for node in root.iter())
     if filter_source is not None:
         source = filter_source
     elif active is True:
@@ -857,6 +861,7 @@ def _list_page(
         filter_mode=filter_mode,
         filter_active=active,
         filter_source=source,
+        status_evidence=("filter_control_absent",) if filter_absent else (),
         page=page,
     )
 
@@ -999,7 +1004,15 @@ def set_conversation_filter(
         raise _error(actions, "target_unavailable", operation_id, page)
     _tap_control(actions, point, page, deadline, operation_id)
     try:
-        panel_page, panel_xml = _read_page(actions, deadline, operation_id)
+        for attempt in range(3):
+            panel_page, panel_xml = _read_page(actions, deadline, operation_id)
+            if panel_page.kind != PageKind.MESSAGES or not panel_xml:
+                break
+            panel_root = ET.fromstring(panel_xml)
+            if any(_resource_suffix(node) == "ll_filter_container" for node in panel_root.iter()):
+                break
+            if attempt < 2:
+                time.sleep(min(0.25, _remaining(actions, deadline, operation_id, panel_page)))
     except BossActionError as error:
         error.page = error.page or page
         error.effect_may_have_occurred = True

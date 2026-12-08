@@ -122,6 +122,8 @@ class UnreadGraphState(TypedDict, total=False):
     max_switch_attempts: int
     original_filter_active: bool | None
     current_filter_active: bool | None
+    filter_control_absent: bool
+    scan_direction: str
     filter_touched: bool
     coverage_unproven: bool
     seen_viewports: list[str]
@@ -739,6 +741,8 @@ class _UnreadGraphNodes:
         )
         return {
             "stage": "messages_ready",
+            "filter_control_absent": "filter_control_absent" in listing.status_evidence,
+            "scan_direction": "down",
             "page_kind": PageKind.MESSAGES.value,
             "original_filter_active": original,
             "current_filter_active": listing.filter_active,
@@ -749,6 +753,8 @@ class _UnreadGraphNodes:
         """按原筛选基准应用未读筛选，并用截图审核放行；已有筛选保持受限。"""
 
         original = state.get("original_filter_active")
+        if state.get("filter_control_absent") and not state.get("filter_touched") and original is not True:
+            return {"stage": "list_ready"}
         if original is None:
             return {"stage": "apply_filter", **_pause(state, "filter_state_unavailable", "messages")}
         if original is True:
@@ -778,22 +784,21 @@ class _UnreadGraphNodes:
                 "unread", timeout_s=_timeout(self.r.ctx)
             )
         except BossActionError as error:
-            if error.reason == "filter_option_unavailable" and error.page and error.page.kind == PageKind.MESSAGES:
+            if error.reason == "filter_option_unavailable":
+                self._capture(state, "filter_panel", "current", "未找到未读选项的筛选页")
+            if (error.reason == "target_unavailable" and error.page
+                    and error.page.kind == PageKind.MESSAGES):
                 try:
                     listing = self.r.actions.read_conversation_list(timeout_s=_timeout(self.r.ctx))
                 except BossActionError as read_error:
-                    return {"stage": "apply_filter", **_pause(state, read_error.reason, "messages")}
-                if listing.filter_active is False and any(
-                    row.kind == ConversationKind.HR and row.unread is True for row in listing.items
-                ):
-                    frame = self._capture(state, "filter", "current", "全部列表可见未读会话")
-                    if frame is not None:
-                        review = self._review(
-                            review_point="unread_filter", stage="unfiltered_badge_check",
-                            frames=[frame], target=None, label="unfiltered_unread_badge",
-                        )
-                        if review.route == "proceed":
-                            return {"stage": "list_ready", "current_filter_active": False}
+                    return {"stage": "apply_filter", **_pause(
+                        state, read_error.reason, "messages")}
+                if "filter_control_absent" in listing.status_evidence:
+                    return {
+                        "stage": "list_ready", "current_filter_active": listing.filter_active,
+                        "filter_control_absent": True, "scan_direction": "down",
+                        "seen_viewports": [],
+                    }
             return {"stage": "apply_filter", **_pause(state, error.reason, error.page.kind.value if error.page else "messages")}
         if listing.filter_active is not True or listing.filter_mode != "unread":
             return {"stage": "apply_filter", **_pause(state, "unread_filter_unconfirmed", "messages")}
@@ -844,6 +849,11 @@ class _UnreadGraphNodes:
         except records.RecordError as error:
             return {"stage": "scan_list", **_pause(state, error.reason)}
 
+        manual_scan = state.get("filter_control_absent", False)
+        if manual_scan and "filter_control_absent" not in listing.status_evidence:
+            return {"stage": "filter_reappeared", "filter_control_absent": False,
+                    "original_filter_active": listing.filter_active, "candidate": None,
+                    "seen_viewports": []}
         handled = set(state.get("handled") or [])
         observed = set(state.get("observed_rows") or [])
         for row in listing.items:
@@ -880,35 +890,39 @@ class _UnreadGraphNodes:
             update["candidate"] = _summary_payload(candidate)
             return update
         update["candidate"] = None
-        if listing.bottom_reached is True:
+        direction = state.get("scan_direction", "down")
+        boundary = listing.top_reached if direction == "up" else listing.bottom_reached
+        if boundary is True:
+            if manual_scan and direction == "down" and not listing.top_reached:
+                return {**update, "scan_direction": "up", "seen_viewports": []}
             update["stage"] = "list_exhausted"
             return update
         if (
-            listing.bottom_reached is None
+            (not manual_scan and listing.bottom_reached is None)
             or not listing.viewport_id
             or listing.viewport_id in set(state.get("seen_viewports") or [])
         ):
             self._mark_partial("list_coverage_unproven")
             update.update({"stage": "list_coverage_unproven", "coverage_unproven": True})
             return update
+        update["seen_viewports"] = [*(state.get("seen_viewports") or []), listing.viewport_id][-60:]
         return update
 
     def scroll_list(self, state: UnreadGraphState) -> dict[str, Any]:
-        """向下滚动一次；无进展或到达终点时结束扫描并进入收尾。"""
+        """逐屏查找未读；无筛选入口且下滑无进展时，再查起始视口上方。"""
 
         try:
             listing = self.r.actions.scroll_conversations(
-                "down", timeout_s=_timeout(self.r.ctx)
+                state.get("scan_direction", "down"), timeout_s=_timeout(self.r.ctx)
             )
         except BossActionError as error:
             return {"stage": "scroll_list", **_pause(state, error.reason, error.page.kind.value if error.page else "messages")}
         if listing.changed is not True:
+            if state.get("filter_control_absent") and state.get("scan_direction", "down") == "down":
+                return {"stage": "list_scrolled", "scan_direction": "up", "seen_viewports": []}
             self._mark_partial("list_scroll_no_progress")
             return {"stage": "list_scroll_no_progress", "coverage_unproven": True}
-        seen = list(state.get("seen_viewports") or [])
-        if listing.viewport_id:
-            seen.append(listing.viewport_id)
-        return {"stage": "list_scrolled", "seen_viewports": seen[-60:]}
+        return {"stage": "list_scrolled"}
 
     # ---- 打开与采集 ---------------------------------------------------
     def _review_open(
@@ -3328,6 +3342,8 @@ def _route_after_scan(state: UnreadGraphState) -> str:
     """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
+    if state.get("stage") == "filter_reappeared":
+        return "apply_filter"
     if isinstance(state.get("candidate"), dict):
         return "open_capture"
     if state.get("coverage_unproven"):
@@ -3560,6 +3576,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
         "finalize": "finalize",
     })
     builder.add_conditional_edges("scan_list", _route_after_scan, {
+        "apply_filter": "apply_filter",
         "open_capture": "open_capture", "scroll_list": "scroll_list",
         "restore_filter": "restore_filter", "finalize": "finalize",
     })
