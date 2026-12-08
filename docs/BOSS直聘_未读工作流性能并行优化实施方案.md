@@ -1,6 +1,6 @@
 # BOSS 未读 HR 单会话性能并行优化实施方案
 
-> 状态：设计已确认；阶段 A（只读审核/决定与串行持久化拆分）已离线实施，阶段 B–E 未实施；整体未实机验收。
+> 状态：设计已确认；阶段 A（只读审核/决定与串行持久化拆分）与阶段 B（两分支同一 superstep 并行、汇合后串行持久化）已离线实施，阶段 C–E 未实施；整体未实机验收。
 > 确认日期：2026-12-07。阶段 A 实施日期：2026-12-08。
 > 适用范围：`python -m cli workflow unread-messages` 的单手机、单会话主路径。
 > 前置文档：[两个工作流的 LangGraph 引入实施方案](BOSS直聘_两个工作流的LLM截图审核点.md)。
@@ -633,7 +633,7 @@ LangGraph 对同名状态键采用覆盖语义。所有并行分支必须返回�
 - 旧验收数据库可以读取新图检查点。
 - 单行 JSON、授权参数和 evidence 目录保持兼容。
 
-上述项目完成前，本文状态保持“阶段 A 已离线实施，阶段 B–E 未实施，整体未实机验收”。
+上述项目完成前，本文状态保持“阶段 A 与阶段 B 已离线实施，阶段 C–E 未实施，整体未实机验收”。
 
 ## 二十、阶段 A 实施记录（2026-12-08）
 
@@ -663,3 +663,31 @@ LangGraph 对同名状态键采用覆盖语义。所有并行分支必须返回�
 - `python -m unittest discover -s tests -v` 260 项通过；`git diff --check` 无错误。
 
 未测项：真实模型并发、真实设备、真实证据复用与阶段 B–E。阶段 A 不产生并行收益，不宣称性能改善或实机通过。
+
+## 二十一、阶段 B 实施记录（2026-12-08）
+
+本轮只实施第十五节阶段 B：让 `review_context_frame` 与 `infer_hr_intent` 在同一 superstep 并行启动，`merge_conversation_results` 用列表汇合边等待两个只读分支后再统一串行持久化；设备动作、SQLite、证据序号、计数与动作预留仍保持单线程串行。未操作真实手机、真实模型、正式业务库、画像或 `.env`。
+
+线程约束核对（先验证后实施）：`langgraph==0.2.76` 同步 runner 的 `tick` 在单任务且无超时/waiter 时走主线程，而多任务 superstep 走 `ThreadPoolExecutor`。用最小图实测：串行单节点 tid 为主线程；`open_capture` 扇出两分支的 tid 均为工作线程且时间窗口真实重叠；汇合节点回到主线程且晚于两分支结束。业务库连接由 `database/queries.py:open_db` 用默认 `check_same_thread=True` 创建，故两分支绝不可访问该连接。
+
+改动文件：
+
+- `workflows/boss/unread_graph.py`：
+  - `_route_after_capture` 在 `capture_result ∈ {performed, needs_review}` 时返回 `["review_context_frame", "infer_hr_intent"]`，实现同一 superstep 扇出。
+  - `build_unread_graph` 用 `add_edge(["review_context_frame", "infer_hr_intent"], "merge_conversation_results")` 列表汇合边取代旧的两条串行边；新增 `infer_hr_intent_serial` 节点与 `_route_after_serial_intent`。
+  - 新增 `_decision_prefetch`：`open_capture` 串行读取 `records.hr_reply_state`/`records.previous_hr_decision`，连同 `capture` 存入 `prepared["decision_prefetch"]`；`_decision_result` 新增 `prefetch` 参数，传入时不访问业务库。
+  - `infer_hr_intent` 改为只用本进程 `capture` 与预取事实计算；句柄缺失（进程重启/旧检查点）返回 `status=recompute`，不在工作线程回读数据库。
+  - `merge_conversation_results` 见 `status=recompute` 返回 `stage=merge_recompute`；`_route_after_merge` 据此转 `infer_hr_intent_serial`，该节点在主线程按 `capture_key` 回读已存快照补算，再经 `_route_after_serial_intent` 回汇合复检，不重放任何设备动作。
+  - `_UnreadRuntime` 新增 `threading.Lock` 的 `scratch_lock` 保护 `scratch`/`reviews`，新增 `put_review`/`pop_review`；`persist_conversation_results` 改用 `pop_review`。
+  - `review_context_frame` 的追溯模型审核与 payload 构造异常均收敛为私有暂停结果，保证分支异常不抛到图外；两分支只返回 `capture_review_result`/`hr_decision_result` 私有键，不写顶层 `stage`/`status`/`pause_reason`/`counts`/`target_message_key`。
+- `workflows/boss/AGENTS.md`、`workflows/AGENTS.md`：同步节点、接口、线程约束与阶段 B 状态。
+- 本文：状态与本节实施记录。
+
+离线验证（`data/tmp_checks/`，忽略目录，未提交）：
+
+- `verify_phase_b.py`（假 actions/transport + 临时 SQLite + 正式 `build_unread_graph`）27 项：两分支真实时间重叠（合成延迟 0.3s，overlap≈0.31s）且均在非主线程；各只返回私有键；分支时间窗口内零 `save_visual_review`/`save_hr_decision`/`commit_hr_capture`、零设备动作；汇合后单次 `commit_hr_capture` 且晚于两分支结束；最终态不含聊天正文/草稿/PNG 基址；视觉分支读帧失败时整体暂停，零新增 `hr_decision`/`hr_messages`/写入/设备动作。
+- `verify_phase_b_recovery.py` 18 项：句柄缺失→`recompute`→串行按 complete 快照补算 `ok`，零设备动作、零新增消息；`hr_reply_state=performed` 经串行预取短路为 `already_answered` 且零模型调用；旧检查点路由、`capture` 扇出与 `merge` 补算路由成立。
+- `verify_phase_b_edges.py`：正式图具备扇出/汇合/补算边，且不再存在旧的两条串行边。
+- `python -m unittest discover -s tests -v` 260 项通过；`git diff --check` 无错误。
+
+未测项：真实模型并发限额、真实设备总时长、真实证据复用与阶段 C–E。阶段 B 只在合成延迟下证明两分支真实重叠与“汇合前零写入”；不宣称真实性能改善、真实模型并发或实机通过。

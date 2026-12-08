@@ -16,6 +16,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, TypedDict
@@ -174,6 +175,9 @@ class _UnreadRuntime:
     max_seconds: int
     scratch: dict[str, Any] = field(default_factory=dict)
     scratch_order: list[str] = field(default_factory=list)
+    # 两个只读分支在不同工作线程中会同时读写本进程 scratch/reviews；
+    # 用锁保护这两个内存容器，业务库与证据序号仍只在串行节点使用。
+    scratch_lock: Any = field(default_factory=threading.Lock)
     # 本进程内保存含聊天正文/草稿的采集与决定结果；键为不可逆随机句柄，
     # 只出现在图状态的短引用里，绝不进入检查点。
     scratch_limit: int = 32
@@ -193,10 +197,11 @@ class _UnreadRuntime:
         """把含敏感正文的本次运行结果存入本进程存储，返回不可逆随机句柄。"""
 
         handle = secrets.token_hex(16)
-        self.scratch[handle] = value
-        self.scratch_order.append(handle)
-        while len(self.scratch_order) > self.scratch_limit:
-            self.scratch.pop(self.scratch_order.pop(0), None)
+        with self.scratch_lock:
+            self.scratch[handle] = value
+            self.scratch_order.append(handle)
+            while len(self.scratch_order) > self.scratch_limit:
+                self.scratch.pop(self.scratch_order.pop(0), None)
         return handle
 
     def get_scratch(self, handle: str | None) -> Any:
@@ -204,16 +209,30 @@ class _UnreadRuntime:
 
         if not isinstance(handle, str):
             return None
-        return self.scratch.get(handle)
+        with self.scratch_lock:
+            return self.scratch.get(handle)
 
     def drop_scratch(self, handle: str | None) -> None:
         """在持久化完成后释放含敏感正文的本次运行结果。"""
 
         if not isinstance(handle, str):
             return
-        self.scratch.pop(handle, None)
-        if handle in self.scratch_order:
-            self.scratch_order.remove(handle)
+        with self.scratch_lock:
+            self.scratch.pop(handle, None)
+            if handle in self.scratch_order:
+                self.scratch_order.remove(handle)
+
+    def put_review(self, frame_ref: str, value: Any) -> None:
+        """暂存一次只读审核的脱敏结果，供串行节点写审核记录。"""
+
+        with self.scratch_lock:
+            self.reviews[frame_ref] = value
+
+    def pop_review(self, frame_ref: Any) -> Any:
+        """取出并移除一次审核结果；供串行持久化节点使用。"""
+
+        with self.scratch_lock:
+            return self.reviews.pop(frame_ref, None) if isinstance(frame_ref, str) else None
 
 
 def _pause(state: UnreadGraphState, reason: str, page: str | None = None) -> dict[str, Any]:
@@ -940,6 +959,9 @@ class _UnreadGraphNodes:
         frame = self._capture(state, "capture", "current", "采集上下文")
         if frame is None:
             return {"stage": "open_capture", **_pause(state, "visual_frame_unavailable", "chat")}
+        # 并行分支在工作线程中不能访问业务库连接；把 HR 判断所需的既有
+        # 回复状态与历史决定在串行节点预取，连同 capture 一起暂存本进程。
+        prepared["decision_prefetch"] = self._decision_prefetch(self.r.ctx, capture)
         handle = self.r.put_scratch(prepared)
         update = {
             "stage": "target_captured",
@@ -1001,10 +1023,17 @@ class _UnreadGraphNodes:
                 "reason": "visual_frame_unavailable", "evidence_ref": frame_ref,
             }}
         label = f"capture:{state.get('conversation_key')}"
-        capture_ref, result = self._review_readonly(
-            review_point="unread_capture", stage="capture_check", frames=[frame],
-            target=ref, label=label,
-        )
+        try:
+            capture_ref, result = self._review_readonly(
+                review_point="unread_capture", stage="capture_check", frames=[frame],
+                target=ref, label=label,
+            )
+        except Exception:
+            # 工作线程分支内的异常必须收敛为私有暂停结果，不抛到图外。
+            return {"capture_review_result": {
+                "status": "error", "route": "pause",
+                "reason": "capture_visual_unavailable", "evidence_ref": frame_ref,
+            }}
         if result.status == "input_invalid":
             return {"capture_review_result": {
                 "status": "invalid", "route": "pause",
@@ -1020,13 +1049,17 @@ class _UnreadGraphNodes:
                 "status": "pause", "route": "pause",
                 "reason": "capture_visual_not_confirmed", "evidence_ref": frame_ref,
             }}
-        self.r.reviews[frame_ref] = (
-            capture_ref,
-            self._review_payload(
+        try:
+            payload = self._review_payload(
                 review_point="unread_capture", stage="capture_check", label=label,
                 result=result,
-            ),
-        )
+            )
+        except Exception:
+            return {"capture_review_result": {
+                "status": "error", "route": "pause",
+                "reason": "capture_visual_unavailable", "evidence_ref": frame_ref,
+            }}
+        self.r.put_review(frame_ref, (capture_ref, payload))
         return {
             "capture_review_result": {
                 "status": "ok", "route": "proceed", "reason": None,
@@ -1034,13 +1067,40 @@ class _UnreadGraphNodes:
             },
         }
 
-    def infer_hr_intent(
-        self, state: UnreadGraphState, *, use_handle: bool = True,
-    ) -> dict[str, Any]:
-        """只读计算 HR 意图与回复策略，返回私有结果，不写库、不更新计数。
+    def infer_hr_intent(self, state: UnreadGraphState) -> dict[str, Any]:
+        """并行只读分支：用本进程预取的采集与既有事实计算 HR 意图。
 
-        含聊天正文的模型参数与回复草稿只存本进程结果存储，图状态只返回
-        状态、路由、回复模式和不可逆随机句柄。
+        本节点可能在工作线程中运行，因此不访问业务库连接、不写库、不更新
+        计数或证据序号。句柄缺失（进程重启、旧检查点）时返回 ``recompute``
+        私有结果，由汇合节点转到串行重算节点，而不是在工作线程里回读数据库。
+        """
+
+        if state.get("terminal") or state.get("recover_stage"):
+            return {}
+        ref = _ref_from_state(state)
+        if ref is None:
+            return {"hr_decision_result": {
+                "status": "error", "route": "pause",
+                "reason": "conversation_identity_unavailable",
+            }}
+        prepared = self.r.get_scratch(state.get("capture_handle"))
+        if not isinstance(prepared, dict) or not isinstance(prepared.get("capture"), dict):
+            return {"hr_decision_result": {
+                "status": "recompute", "route": "none",
+                "reason": "capture_handle_unavailable",
+            }}
+        owner = self.r.owner_ctx(state)
+        prefetch = prepared.get("decision_prefetch")
+        return {"hr_decision_result": self._decision_result(
+            owner, prepared["capture"], ref,
+            prefetch=prefetch if isinstance(prefetch, dict) else None,
+        )}
+
+    def infer_hr_intent_serial(self, state: UnreadGraphState) -> dict[str, Any]:
+        """串行重算 HR 意图：仅在句柄缺失时按已存快照补算，不重放设备动作。
+
+        该节点在主线程运行，可按 ``capture_key`` 回读数据库；已完成回复仍按
+        既有记录跳过，不因并行优化自动重试或重放 unknown。
         """
 
         if state.get("terminal") or state.get("recover_stage"):
@@ -1052,15 +1112,11 @@ class _UnreadGraphNodes:
                 "status": "error", "route": "pause",
                 "reason": "conversation_identity_unavailable",
             }}
-        capture: dict[str, Any] | None = None
-        if use_handle:
-            prepared = self.r.get_scratch(state.get("capture_handle"))
-            if isinstance(prepared, dict) and isinstance(prepared.get("capture"), dict):
-                capture = prepared["capture"]
-        if capture is None:
-            capture_key = state.get("capture_key")
-            if isinstance(capture_key, str):
-                capture = records.load_hr_capture(owner.connection, capture_key)
+        capture_key = state.get("capture_key")
+        capture = (
+            records.load_hr_capture(owner.connection, capture_key)
+            if isinstance(capture_key, str) else None
+        )
         if not isinstance(capture, dict):
             return {"hr_decision_result": {
                 "status": "error", "route": "pause",
@@ -1090,6 +1146,9 @@ class _UnreadGraphNodes:
         if not isinstance(decision, dict):
             return {"stage": "merge_conversation_results", **_pause(
                 state, "hr_decision_unavailable", "chat")}
+        if decision.get("status") == "recompute":
+            # 分支在工作线程中无法回读数据库：转到串行节点按已存快照补算。
+            return {"stage": "merge_recompute"}
         if decision.get("status") != "ok":
             reason = decision.get("reason") or "hr_decision_unavailable"
             return {"stage": "merge_conversation_results", **_pause(state, reason, "chat")}
@@ -1109,7 +1168,7 @@ class _UnreadGraphNodes:
         capture = prepared["capture"]
         performed = state.get("capture_result") == "performed"
         review = state.get("capture_review_result") or {}
-        record = self.r.reviews.pop(review.get("evidence_ref"), None)
+        record = self.r.pop_review(review.get("evidence_ref"))
         if record is None or not self._save_review(record[0], record[1]):
             return {"stage": "persist_conversation_results", **_pause(
                 state, "visual_review_record_failed", "chat")}
@@ -1139,13 +1198,38 @@ class _UnreadGraphNodes:
         return {**cleared, "stage": "target_captured"}
 
     # ---- 语义判断 -----------------------------------------------------
+    def _decision_prefetch(
+        self, owner: RunContext, capture: dict[str, Any],
+    ) -> dict[str, Any]:
+        """串行预取 HR 意图判断所需的数据库事实，供并行只读分支使用。
+
+        业务库连接为默认 ``check_same_thread=True``，并行分支在工作线程中不得
+        读取；因此 ``hr_reply_state`` 与 ``previous_hr_decision`` 只在串行节点
+        取值放入本进程结果存储，``infer_hr_intent`` 只用这些事实计算。
+        """
+
+        keys = capture.get("inbound_keys") or []
+        if capture.get("result") != "performed" or not keys or not capture.get("conversation_key"):
+            return {"message_key": None, "reply_state": None, "previous": None}
+        message_key = keys[-1]
+        try:
+            return {
+                "message_key": message_key,
+                "reply_state": records.hr_reply_state(owner.connection, message_key),
+                "previous": records.previous_hr_decision(owner.connection, message_key),
+            }
+        except records.RecordError as error:
+            return {"error": error.reason}
+
     def _decision_result(
         self, owner: RunContext, capture: dict[str, Any], ref: ConversationRef,
+        *, prefetch: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """只读计算 HR 意图与回复策略，返回私有结果与不可逆随机句柄。
 
         含聊天正文的模型参数、回复草稿和等待话术只写入本进程结果存储；返回
-        给图状态的字段只有状态、路由、回复模式、目标消息键和句柄。
+        给图状态的字段只有状态、路由、回复模式、目标消息键和句柄。传入
+        ``prefetch`` 时不访问业务库连接，供并行分支安全调用。
         """
 
         keys = capture.get("inbound_keys") or []
@@ -1153,13 +1237,22 @@ class _UnreadGraphNodes:
             return {"status": "skip", "route": "none", "reason": "capture_needs_review"}
         message_key = keys[-1]
         try:
-            if records.hr_reply_state(owner.connection, message_key) == "performed":
+            if prefetch is not None:
+                if prefetch.get("error"):
+                    return {"status": "error", "route": "pause", "reason": prefetch["error"]}
+                reply_state = prefetch.get("reply_state")
+            else:
+                reply_state = records.hr_reply_state(owner.connection, message_key)
+            if reply_state == "performed":
                 return {
                     "status": "ok", "route": "proceed", "reason": None,
                     "already_answered": True, "response_mode": "none",
                     "target_message_key": message_key,
                 }
-            previous = records.previous_hr_decision(owner.connection, message_key)
+            previous = (
+                prefetch.get("previous") if prefetch is not None
+                else records.previous_hr_decision(owner.connection, message_key)
+            )
             # 消息键相同也可能有新的出站内容，按模型所见快照复用决定。
             model_context = [capture.get(key) for key in (
                 "messages", "scope", "latest_tail_visible", "history_start_visible", "missing_or_truncated",
@@ -2779,16 +2872,18 @@ def _route_after_scroll(state: UnreadGraphState) -> str:
     return "scan_list"
 
 
-def _route_after_capture(state: UnreadGraphState) -> str:
-    """条件边路由：根据图状态返回下一节点名。"""
+def _route_after_capture(state: UnreadGraphState) -> str | list[str]:
+    """条件边路由：采集完成后同一 superstep 并行启动两个只读分支。"""
+
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
     result = state.get("capture_result")
     if result in {"performed", "needs_review"}:
-        # 阶段 A：先只读审核，再串行提交，含仅需部分快照的 needs_review。
-        return "review_context_frame"
+        # 阶段 B：上下文视觉审核与 HR 意图推理同一 superstep 并行只读，
+        # 汇合后再由串行节点统一写业务事实；含仅需部分快照的 needs_review。
+        return ["review_context_frame", "infer_hr_intent"]
     if result == "reply_reconcile":
         return "reply"
     if result == "already_answered":
@@ -2820,7 +2915,20 @@ def _route_after_merge(state: UnreadGraphState) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("stage") == "merge_recompute":
+        # 分支在无业务库句柄的工作线程中运行：回主线程按已存快照串行补算。
+        return "infer_hr_intent_serial"
     return "persist_conversation_results"
+
+
+def _route_after_serial_intent(state: UnreadGraphState) -> str:
+    """条件边路由：串行补算 HR 意图后回汇合节点复检。"""
+
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("recover_stage"):
+        return "recover"
+    return "merge_conversation_results"
 
 
 def _route_after_persist(state: UnreadGraphState) -> str:
@@ -2919,6 +3027,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_node("open_capture", nodes.open_capture)
     builder.add_node("review_context_frame", nodes.review_context_frame)
     builder.add_node("infer_hr_intent", nodes.infer_hr_intent)
+    builder.add_node("infer_hr_intent_serial", nodes.infer_hr_intent_serial)
     builder.add_node("merge_conversation_results", nodes.merge_conversation_results)
     builder.add_node("persist_conversation_results", nodes.persist_conversation_results)
     builder.add_node("decide", nodes.decide)
@@ -2974,15 +3083,25 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     })
     builder.add_conditional_edges("open_capture", _route_after_capture, {
         "review_context_frame": "review_context_frame",
+        "infer_hr_intent": "infer_hr_intent",
         "decide": "decide", "finish_conversation": "finish_conversation",
         "recover": "recover", "reply": "reply", "finalize": "finalize",
     })
-    builder.add_edge("review_context_frame", "infer_hr_intent")
-    builder.add_edge("infer_hr_intent", "merge_conversation_results")
+    # 两个只读分支由 open_capture 在同一 superstep 并行启动；列表汇合边
+    # 等待两者都结束再进入 merge_conversation_results。
+    builder.add_edge(
+        ["review_context_frame", "infer_hr_intent"], "merge_conversation_results",
+    )
     builder.add_conditional_edges("merge_conversation_results", _route_after_merge, {
         "persist_conversation_results": "persist_conversation_results",
+        "infer_hr_intent_serial": "infer_hr_intent_serial",
         "recover": "recover", "finalize": "finalize",
     })
+    builder.add_conditional_edges(
+        "infer_hr_intent_serial", _route_after_serial_intent, {
+            "merge_conversation_results": "merge_conversation_results",
+            "recover": "recover", "finalize": "finalize",
+        })
     builder.add_conditional_edges(
         "persist_conversation_results", _route_after_persist, {
             "resume_action": "resume_action", "reply": "reply",
