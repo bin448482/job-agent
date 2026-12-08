@@ -57,7 +57,8 @@ class _ScanState:
     outcomes: dict[tuple[str, ...], str] = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=lambda: {status: 0 for status in STATUSES})
     complete_identities: set[tuple[str, ...]] = field(default_factory=set)
-    filters_inactive: bool = True
+    filter_seen_active: bool = False
+    filter_seen_unknown: bool = False
     filter_active: bool | None = None
     page: PageState | None = None
 
@@ -282,7 +283,10 @@ def _consume_page(
 
     state.page = page.page or state.page
     state.filter_active = page.filter_active
-    state.filters_inactive = state.filters_inactive and page.filter_active is False
+    if page.filter_active is True:
+        state.filter_seen_active = True
+    elif page.filter_active is None:
+        state.filter_seen_unknown = True
     complete_identities = tuple(cleanup_identity(item) for item in page.items)
     reference_identities = tuple(_reference_identity(item.ref) for item in page.items)
     overlap_identities = {
@@ -323,9 +327,10 @@ def _result(
     operation_id: str,
     cleanup_days: int,
     scan_complete: bool,
+    scan_reason: str,
     state: _ScanState,
 ) -> dict[str, Any]:
-    """构造只含计数和页面类别的脱敏 dry-run 结果。"""
+    """构造只含计数、扫描范围和停止原因的脱敏 dry-run 结果。"""
 
     counts = state.counts
     return {
@@ -336,6 +341,7 @@ def _result(
         "dry_run": True,
         "cleanup_days": cleanup_days,
         "scan_complete": scan_complete,
+        "scan_reason": scan_reason,
         "scanned_conversations": len(state.outcomes),
         "eligible_conversations": counts["eligible"],
         "deleted": 0,
@@ -364,6 +370,7 @@ def _failure(operation_id: str, reason: str, *, cleanup_days: int = 0) -> dict[s
         "dry_run": True,
         "cleanup_days": cleanup_days,
         "scan_complete": False,
+        "scan_reason": "failed",
         "scanned_conversations": 0,
         "eligible_conversations": 0,
         "deleted": 0,
@@ -379,6 +386,71 @@ def _failure(operation_id: str, reason: str, *, cleanup_days: int = 0) -> dict[s
         "filter_active": None,
         "final_page": "unknown",
     }
+
+
+def _scroll_to_top(
+    actions: Any,
+    current: ListPage[ConversationSummary],
+    *,
+    deadline: float,
+) -> tuple[ListPage[ConversationSummary], bool, bool]:
+    """只向上移动到已证明的顶部，不消费页码；返回视口、顶部证据和预算耗尽状态。
+
+    顶部证据来自显式顶部标记，或向上滚动不再产生新内容（已无更早会话）。
+    """
+
+    seen: set[str] = set()
+    if current.viewport_id is not None:
+        seen.add(current.viewport_id)
+    while current.top_reached is not True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return current, False, True
+        following = actions.scroll_conversations("up", timeout_s=remaining)
+        if following.changed is False:
+            return following, True, False
+        if following.viewport_id is not None:
+            if following.viewport_id in seen:
+                return following, False, False
+            seen.add(following.viewport_id)
+        current = following
+    return current, True, False
+
+
+def _scroll_to_bottom(
+    actions: Any,
+    state: _ScanState,
+    current: ListPage[ConversationSummary],
+    *,
+    deadline: float,
+    now: datetime,
+    cutoff: datetime,
+) -> tuple[ListPage[ConversationSummary], bool, bool, bool, bool]:
+    """从已证顶部向下逐屏遍历；用相邻视口共享身份证明无断档。
+
+    返回最新视口、底部证据、是否观察到断档、是否无进展停止、是否预算耗尽。
+    """
+
+    gap = False
+    while current.bottom_reached is not True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return current, False, gap, False, True
+        previous = current
+        following = actions.scroll_conversations("down", timeout_s=remaining)
+        _consume_page(state, following, now=now, cutoff=cutoff)
+        unchanged = following.changed is False or (
+            previous.viewport_id is not None
+            and following.viewport_id == previous.viewport_id
+        )
+        if unchanged:
+            return following, following.bottom_reached is True, gap, (
+                following.bottom_reached is not True
+            ), False
+        if not following.overlap_refs:
+            gap = True
+        current = following
+    return current, True, gap, False, False
 
 
 def run_message_cleanup(
@@ -422,37 +494,46 @@ def run_message_cleanup(
             operation_id=operation_id,
             cleanup_days=deletion_days,
             scan_complete=False,
+            scan_reason="budget_exhausted",
             state=state,
         )
 
     current = actions.read_conversation_list(timeout_s=remaining)
-    _consume_page(state, current, now=sampled_now, cutoff=cutoff)
-    while current.bottom_reached is not True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        following = actions.scroll_conversations("down", timeout_s=remaining)
-        _consume_page(state, following, now=sampled_now, cutoff=cutoff)
-        unchanged = (
-            following.changed is False
-            or (
-                current.viewport_id is not None
-                and following.viewport_id == current.viewport_id
-            )
-        )
-        current = following
-        if unchanged:
-            break
-
-    scan_complete = bool(
-        current.bottom_reached is True
-        and state.filters_inactive
-        and current.filter_active is False
+    current, top_proven, budget_exhausted = _scroll_to_top(
+        actions, current, deadline=deadline,
     )
+    _consume_page(state, current, now=sampled_now, cutoff=cutoff)
+    gap = False
+    no_progress = False
+    if not budget_exhausted:
+        current, bottom_proven, gap, no_progress, budget_exhausted = _scroll_to_bottom(
+            actions, state, current, deadline=deadline, now=sampled_now, cutoff=cutoff,
+        )
+    else:
+        bottom_proven = False
+
+    if state.filter_seen_active:
+        scan_reason = "filter_active"
+    elif state.filter_seen_unknown:
+        scan_reason = "filter_unknown"
+    elif not top_proven:
+        scan_reason = "top_not_reached"
+    elif gap:
+        scan_reason = "viewport_gap"
+    elif budget_exhausted:
+        scan_reason = "budget_exhausted"
+    elif no_progress:
+        scan_reason = "no_progress"
+    elif not bottom_proven:
+        scan_reason = "bottom_not_reached"
+    else:
+        scan_reason = "complete"
+    scan_complete = scan_reason == "complete"
     return _result(
         operation_id=operation_id,
         cleanup_days=deletion_days,
         scan_complete=scan_complete,
+        scan_reason=scan_reason,
         state=state,
     )
 
