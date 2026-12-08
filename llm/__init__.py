@@ -23,6 +23,7 @@ from .schemas import (
 )
 from .visual_review import (
     REVIEW_POINTS,
+    TOP_ENTRY_KEYS,
     ControlExpectation,
     ControlObservation,
     ControlRule,
@@ -32,6 +33,8 @@ from .visual_review import (
     ReviewSpec,
     StageSpec,
     TargetFacts,
+    TopEntryState,
+    TopEntryStatus,
     VisualFrame,
     VisualObservationOutput,
     VisualReviewRequest,
@@ -40,6 +43,7 @@ from .visual_review import (
     review_spec,
     review_visual,
     route_observation,
+    top_entry_states,
     validate_visual_observation,
     visual_action,
 )
@@ -55,4 +59,5 @@ __all__ = [
     "TargetFacts", "VisualFrame", "VisualObservationOutput", "VisualReviewRequest",
     "VisualReviewResult", "build_visual_request", "review_spec", "review_visual",
     "route_observation", "validate_visual_observation", "visual_action",
+    "TOP_ENTRY_KEYS", "TopEntryState", "TopEntryStatus", "top_entry_states",
 ]

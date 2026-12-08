@@ -34,7 +34,7 @@ from .visual_image import (
     compose_review_image,
 )
 
-VISUAL_PROMPT_VERSION = "visual_review_v3"
+VISUAL_PROMPT_VERSION = "visual_review_v4"
 _PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 
 ReviewPoint = Literal[
@@ -49,6 +49,7 @@ ReviewPoint = Literal[
     "unread_resume",
     "unread_wechat",
     "unread_phone",
+    "unread_top_entries",
     "unread_reply",
 ]
 FrameRole = Literal["current", "before", "action", "after"]
@@ -694,6 +695,29 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
             ),
         ),
     ),
+    "unread_top_entries": ReviewSpec(
+        review_point="unread_top_entries",
+        identity_required=True,
+        stages=(
+            StageSpec(
+                stage="entry_check",
+                frames=("current",),
+                allowed_observations=_pair(
+                    "chat_target", "page_loading", "page_occluded", "page_unknown",
+                ),
+                matched_observations=_pair("chat_target"),
+                controls=(
+                    ControlSpec("resume", "简历入口", "current",
+                                ("present", "green_check", "clock_requesting", "absent",
+                                 "unknown_badge")),
+                    ControlSpec("wechat", "微信入口", "current",
+                                ("present", "clock_requesting", "absent", "unknown_badge")),
+                    ControlSpec("phone", "电话入口", "current",
+                                ("present", "clock_requesting", "absent", "unknown_badge")),
+                ),
+            ),
+        ),
+    ),
     "unread_reply": ReviewSpec(
         review_point="unread_reply",
         identity_required=True,
@@ -995,6 +1019,62 @@ def route_observation(
     return "pause"
 
 
+TOP_ENTRY_KEYS: tuple[str, ...] = ("resume", "wechat", "phone")
+TopEntryStatus = Literal[
+    "actionable", "already_checked", "requesting", "missing", "unknown",
+]
+_TOP_ENTRY_STATUS: dict[str, tuple[TopEntryStatus, VisualRoute]] = {
+    "present": ("actionable", "proceed"),
+    "green_check": ("already_checked", "skip"),
+    "clock_requesting": ("requesting", "skip"),
+    "absent": ("missing", "pause"),
+    "unknown_badge": ("unknown", "recapture"),
+}
+
+
+@dataclass(frozen=True)
+class TopEntryState:
+    """表示一次联合审核对单个顶部入口的可辨别状态与建议动作。"""
+
+    control_key: str
+    status: TopEntryStatus
+    route: VisualRoute
+    action: VisualAction
+    control_state: ControlState
+
+
+def top_entry_states(
+    observation: VisualObservationOutput,
+    request: VisualReviewRequest,
+) -> tuple[TopEntryState, ...]:
+    """把联合审核观察拆成简历/微信/电话三个独立状态，供图节点分别路由。
+
+    只接受已通过 ``validate_visual_observation`` 的 ``unread_top_entries`` 观察。只有
+    结论为 ``chat_target`` 且匹配时才逐项读取控件状态：可操作给执行、勾选和请求中给
+    跳过、缺失暂停、无法判读重取证。页面加载、遮挡、不明或身份不符时三项统一为
+    未知并保持现场，不因一个入口未知而伪造其它入口状态。
+    """
+
+    if request.review_point != "unread_top_entries":
+        raise ValueError("visual_top_entry_review_required")
+    stage = review_spec("unread_top_entries").stage(request.stage)
+    if (observation.observed_page not in stage.matched_observations
+            or observation.decision != "matched"):
+        route = route_observation(observation, request)
+        action = visual_action(route)
+        return tuple(
+            TopEntryState(key, "unknown", route, action, "unknown_badge")  # type: ignore[arg-type]
+            for key in TOP_ENTRY_KEYS
+        )
+    states = {row.control_key: row.state for row in observation.control_states}
+    entries: list[TopEntryState] = []
+    for key in TOP_ENTRY_KEYS:
+        state = states[key]
+        status, route = _TOP_ENTRY_STATUS[state]
+        entries.append(TopEntryState(key, status, route, visual_action(route), state))
+    return tuple(entries)
+
+
 @dataclass(frozen=True)
 class FrameInput:
     """承载构建请求和拼图所需的单帧 PNG、证据引用、前台事实和可选区域。"""
@@ -1242,7 +1322,10 @@ __all__ = [
     "ReviewPoint",
     "ReviewSpec",
     "StageSpec",
+    "TOP_ENTRY_KEYS",
     "TargetFacts",
+    "TopEntryState",
+    "TopEntryStatus",
     "VISUAL_PROMPT_VERSION",
     "VisualFrame",
     "VisualObservationOutput",
@@ -1254,6 +1337,7 @@ __all__ = [
     "review_spec",
     "review_visual",
     "route_observation",
+    "top_entry_states",
     "validate_visual_observation",
     "visual_action",
 ]
