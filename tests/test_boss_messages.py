@@ -116,6 +116,37 @@ def _messages_xml(
     )
 
 
+def _real_structure_list_xml(
+    *,
+    receipt: str = "[已读]",
+    include_receipt: bool = True,
+    row_bounds: str = "[0,370][1080,555]",
+) -> str:
+    """构造与真机一致的行结构：空 badge_view 包住头像，无可校准的小角标子控件。"""
+
+    receipt_node = (
+        f'<node resource-id="iv_msg_status" text="{receipt}" bounds="[228,462][334,514]"/>'
+        if include_receipt else ""
+    )
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node resource-id="tab_container"><node resource-id="tab_全部" text="全部"/></node>'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'scrollable="true" bounds="[0,370][1080,2218]">'
+        f'<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true" '
+        f'bounds="{row_bounds}" conversation-id="c-real">'
+        '<node resource-id="badge_view" class="android.widget.FrameLayout" bounds="[55,378][193,516]"/>'
+        '<node resource-id="iv_avatar" class="android.widget.ImageView" bounds="[55,384][187,516]"/>'
+        '<node resource-id="tv_name" text="合成联系人" bounds="[228,390][371,449]"/>'
+        '<node resource-id="tv_position" text="合成公司 | 合成职位" bounds="[371,395][651,444]"/>'
+        f'{receipt_node}'
+        '<node resource-id="tv_msg" text="合成预览正文" bounds="[345,462][888,514]"/>'
+        '<node resource-id="tv_time_v2" text="11月24日" bounds="[888,466][1025,511]"/>'
+        '</node></node></hierarchy>'
+    )
+
+
 def _filter_panel_xml(selected: str = "全部") -> str:
     """构造有显式 selected 状态及唯一确认控件的合成筛选面板。"""
 
@@ -742,7 +773,7 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIn("visible_bounds", result.items[0].row_evidence)
         self.assertEqual(result.items[1].kind, messages.ConversationKind.SYSTEM)
         self.assertIsNone(result.items[1].unread)
-        self.assertEqual(result.items[1].unread_evidence, "no_visible_unread_marker")
+        self.assertEqual(result.items[1].unread_evidence, "badge_subcontrol_unavailable")
 
         weekday_xml = _messages_xml().replace('text="10:20"', 'text="星期一"')
         with tempfile.TemporaryDirectory() as log_dir:
@@ -953,6 +984,79 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.items[0].unread_evidence, "screenshot_red_badge")
         self.assertIsNone(result.items[0].unread_count)
         self.assertIsNone(result.items[1].unread)
+
+    def test_real_row_without_badge_subcontrol_stays_unknown_not_read(self) -> None:
+        """复现真机结构与清理问题：完整行仅有空 badge_view 且无显式未读属性时仍为 unknown。
+
+        真机 2026-12-08 观察：badge_view 是包住头像的空 FrameLayout，没有可校准的
+        右上角小角标子控件，行也不暴露 unread 属性。缺少可靠无未读证据时不得据此
+        判我方已读，清理候选保持 unread_unknown。
+        """
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-real-row-unknown", log_dir=log_dir)
+            device = _FakeDevice(trace, [_real_structure_list_xml()])
+            result = _actions(device).read_conversation_list(timeout_s=2.0)
+
+        self.assertEqual(len(result.items), 1)
+        summary = result.items[0]
+        self.assertEqual(summary.kind, messages.ConversationKind.HR)
+        self.assertIsNone(summary.unread)
+        self.assertEqual(summary.unread_evidence, "badge_subcontrol_unavailable")
+        # 清理分类：无我方已读证据时不得进入候选。
+        from workflows.boss.message_cleanup import classify_cleanup_candidate, cleanup_cutoff
+        from datetime import datetime
+
+        now = datetime(2026, 12, 8, 23, 0, 0)
+        self.assertEqual(
+            classify_cleanup_candidate(summary, now=now, cutoff=cleanup_cutoff(now, 7)),
+            "unread_unknown",
+        )
+
+    def test_outbound_receipt_preview_is_not_our_side_read(self) -> None:
+        """发出的消息预览回执 [已读]/[送达] 只描述对方读我方消息，不能证明我方已读。"""
+
+        for index, receipt in enumerate(("[已读]", "[送达]")):
+            with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create(f"b3-receipt-{index}", log_dir=log_dir)
+                device = _FakeDevice(trace, [_real_structure_list_xml(receipt=receipt)])
+                result = _actions(device).read_conversation_list(timeout_s=2.0)
+
+                summary = result.items[0]
+                self.assertIsNone(summary.unread)
+                self.assertEqual(summary.unread_evidence, "badge_subcontrol_unavailable")
+
+    def test_red_avatar_pixels_do_not_prove_read_or_unread(self) -> None:
+        """头像本身是红色时既不能判我方已读也不能判未读；缺少角标子控件保持 unknown。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-red-avatar", log_dir=log_dir)
+            device = _FakeDevice(trace, [_real_structure_list_xml()])
+            # 整块头像填充纯红，模拟真机红色头像；无角标子控件时不得据此判定。
+            device.screen_png = _badge_screen_png((55, 378, 193, 516))
+            result = _actions(device).read_conversation_list(timeout_s=2.0)
+
+        summary = result.items[0]
+        self.assertIsNone(summary.unread)
+        self.assertEqual(summary.unread_evidence, "badge_subcontrol_unavailable")
+
+    def test_clipped_or_missing_screenshot_row_stays_unknown(self) -> None:
+        """行越出视口或截图缺失时不因空 badge_view 判读，保持 unknown。"""
+
+        clipped = _real_structure_list_xml(row_bounds="[0,2130][1080,2340]")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-clipped", log_dir=log_dir)
+            clipped_result = _actions(_FakeDevice(trace, [clipped])).read_conversation_list(timeout_s=2.0)
+        self.assertIsNone(clipped_result.items[0].unread)
+        self.assertEqual(clipped_result.items[0].unread_evidence, "row_incomplete_or_clipped")
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-no-shot", log_dir=log_dir)
+            device = _FakeDevice(trace, [_real_structure_list_xml()])
+            device.screenshot_error = DeviceError(operation="screenshot", reason="read_failed")
+            no_shot = _actions(device).read_conversation_list(timeout_s=2.0)
+        self.assertIsNone(no_shot.items[0].unread)
+        self.assertEqual(no_shot.items[0].unread_evidence, "screenshot_read_failed")
 
     def test_clickable_toolbar_is_not_a_conversation_row(self) -> None:
         """RecyclerView 外同名资源或可点击控件不会混入会话行。"""
