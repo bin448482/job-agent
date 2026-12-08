@@ -289,11 +289,17 @@ class _UnreadRuntime:
             ]
         return max(ends) if ends else None
 
-    def put_top_entries(self, conversation_key: str, states: dict[str, Any]) -> None:
-        """按会话暂存一次联合审核的三入口脱敏状态，供三个串行动作节点消费。"""
+    def put_top_entries(
+        self, conversation_key: str, states: dict[str, Any], *,
+        capture_key: Any, evidence_ref: str,
+    ) -> None:
+        """按会话暂存联合审核三入口状态，并绑定其实际依据的采集键与证据引用。"""
 
         with self.scratch_lock:
-            self.top_entries[conversation_key] = {"states": dict(states), "touched": False}
+            self.top_entries[conversation_key] = {
+                "states": dict(states), "touched": False,
+                "capture_key": capture_key, "evidence_ref": evidence_ref,
+            }
 
     def get_top_entries(self, conversation_key: Any) -> Any:
         """取回该会话的联合审核缓存（含是否已被后续动作改变页面）。"""
@@ -453,6 +459,21 @@ def _recast(frame: Any, role: str, caption: str) -> Any:
         ),
         page=frame.page,
         reference=frame.reference,
+        ui_xml=getattr(frame, "ui_xml", None),
+        dimensions=getattr(frame, "dimensions", None),
+    )
+
+
+# 聊天顶部三入口的中文标签；用于确认复用帧的 XML 仍包含可审核的入口控件。
+_CHAT_SHORTCUT_LABELS = ("发简历", "换微信", "换电话")
+
+
+def _same_frame_size(dimensions: tuple[int, int], size: Any) -> bool:
+    """比较截图像素尺寸与设备当前屏幕尺寸，任一方向相反同样视为不一致。"""
+
+    return (
+        tuple(dimensions) == (size.width, size.height)
+        or tuple(dimensions) == (size.height, size.width)
     )
 
 
@@ -472,6 +493,11 @@ class _UnreadGraphNodes:
         """在阶段变化后写入脱敏断点，不复制聊天正文或证据内容。"""
 
         self.r.checkpoint.update(stage, **fields)
+
+    def _bump(self, key: str, amount: int = 1) -> None:
+        """累加一个可能不在初始计数键内的运行计数，避免 KeyError 中断图。"""
+
+        self.r.counts[key] = self.r.counts.get(key, 0) + amount
 
     def _mark_partial(self, reason: str) -> None:
         """只要没有暂停，就把未覆盖/未授权等结束原因记为 partial。"""
@@ -1647,34 +1673,47 @@ class _UnreadGraphNodes:
         """
 
         action = entry.get("action")
+        if action not in {"skip", "execute"}:
+            return None
+        # 只承认联合审核实际使用的那份证据：采集键或证据引用变了就不据此记账或
+        # 点击，交由调用方在设备串行节点重新采集该入口并单独审核。
+        cache = self.r.get_top_entries(conversation_key) or {}
+        if (
+            cache.get("capture_key") != state.get("capture_key")
+            or not isinstance(cache.get("evidence_ref"), str)
+        ):
+            self._bump("top_entry_evidence_stale")
+            return None
+        frame = self._load_bound_entry_frame(cache["evidence_ref"], ref)
+        if frame is None:
+            self._bump("top_entry_evidence_stale")
+            return None
         if action == "skip":
+            self.r.mark_top_touched(conversation_key)
             if kind == "resume":
                 return self._record_resume_skip(state, ref, conversation_key)
             return self._record_exchange_skip(state, ref, conversation_key, kind, None, None)
-        if action != "execute":
-            return None
-        frame = self._load_capture_frame(state)
-        if frame is None:
-            return None
         # 点击可能改变页面：先标记联合授权失效，后续入口须重新采集与审核。
         self.r.mark_top_touched(conversation_key)
         if kind == "resume":
             return self._start_resume(state, ref, conversation_key, frame)
         return self._start_exchange_entry(state, ref, conversation_key, kind, frame)
 
-    def _load_capture_frame(self, state: UnreadGraphState) -> Any:
-        """只读加载采集时保存的聊天帧，供联合授权的首次入口点击前后对照使用。"""
+    def _load_bound_entry_frame(
+        self, evidence_ref: str, ref: ConversationRef,
+    ) -> Any:
+        """按联合审核绑定的引用取帧，并确认当前设备仍是同一目标聊天页。"""
 
-        frame_ref = state.get("capture_frame_ref")
-        if not isinstance(frame_ref, str):
-            return None
         try:
-            return self.r.visual.load_frame(
-                frame_ref, role="current", caption="顶部入口",
+            frame = self.r.visual.load_frame(
+                evidence_ref, role="current", caption="顶部入口",
                 expected_package=self.r.actions.boss_package,
             )
         except (OSError, ValueError, KeyError):
             return None
+        if not self._frame_still_valid(frame, ref):
+            return None
+        return _recast(frame, "current", "顶部入口")
 
     def _latest(
         self, action_type: str, conversation_key: str
@@ -1849,8 +1888,11 @@ class _UnreadGraphNodes:
                 state, "conversation_identity_unavailable", "chat")}
         cached = self.r.get_top_entries(conversation_key)
         if isinstance(cached, dict):
-            # 本会话已联合审核过：不重复发起模型请求（含回复重采集后的复判）。
-            return {"stage": "top_entries"}
+            if cached.get("capture_key") == state.get("capture_key"):
+                # 本会话已联合审核且依据仍是当前采集：不重复发起模型请求。
+                return {"stage": "top_entries"}
+            # 采集键已变（回复重采/恢复）：旧证据与旧授权一并失效，按新帧重审。
+            self.r.drop_top_entries(conversation_key)
         frame = self._reuse_or_capture_chat_frame(state)
         if frame is None:
             return {"stage": "top_entries", **_pause(
@@ -1886,7 +1928,12 @@ class _UnreadGraphNodes:
             }
             for entry in review.entries
         }
-        self.r.put_top_entries(conversation_key, states)
+        # 绑定本次联合审核实际使用的帧与采集键：点击时只认这一份证据，不事后回读
+        # state 里的旧引用，避免审核期间换会话或重采后仍用旧帧放行。
+        self.r.put_top_entries(
+            conversation_key, states,
+            capture_key=state.get("capture_key"), evidence_ref=frame.reference,
+        )
         return {
             "stage": "top_entries",
             "top_entry_result": {
@@ -1901,12 +1948,15 @@ class _UnreadGraphNodes:
     def _reuse_or_capture_chat_frame(self, state: UnreadGraphState) -> Any:
         """优先复用采集时保存的聊天帧；证据失效或页面变化时在串行节点重采一帧。
 
-        复用条件：帧文件可读、前台包仍为 BOSS、页面仍是聊天页。任一条件不成立即
-        重新采集，避免在上一动作已改变页面后仍用旧帧做联合授权。
+        复用条件不只看硬盘旧证据：帧文件可读、保存的前台页仍是聊天页、保存的 XML
+        仍含顶部入口控件、且当前设备前台仍是 BOSS 聊天页、当前聊天身份仍等于目标、
+        当前屏幕尺寸与截图一致。任一条件不成立即重新采集，避免审核期间切到别的会话
+        或遮挡后仍用旧帧放行。
         """
 
         frame_ref = state.get("capture_frame_ref")
-        if isinstance(frame_ref, str):
+        ref = _ref_from_state(state)
+        if isinstance(frame_ref, str) and ref is not None:
             try:
                 frame = self.r.visual.load_frame(
                     frame_ref, role="current", caption="顶部入口联合审核",
@@ -1914,13 +1964,39 @@ class _UnreadGraphNodes:
                 )
             except (OSError, ValueError, KeyError):
                 frame = None
-            if (
-                frame is not None
-                and frame.page.kind == PageKind.CHAT
-                and frame.input.foreground.capture_verified
-            ):
+            if frame is not None and self._frame_still_valid(frame, ref):
                 return _recast(frame, "current", "顶部入口联合审核")
         return self._capture(state, "top_entries", "current", "顶部入口联合审核")
+
+    def _frame_still_valid(self, frame: Any, ref: ConversationRef) -> bool:
+        """串行核对已存帧与当前设备：页面、控件、身份与尺寸全部一致才算可复用。"""
+
+        if frame.page.kind != PageKind.CHAT or not frame.input.foreground.capture_verified:
+            return False
+        xml = frame.ui_xml or ""
+        if not any(label in xml for label in _CHAT_SHORTCUT_LABELS):
+            return False
+        if frame.dimensions is None:
+            return False
+        try:
+            page = self.r.actions.inspect_page(timeout_s=_timeout(self.r.ctx))
+            if (
+                page.kind != PageKind.CHAT
+                or page.package != self.r.actions.boss_package
+            ):
+                return False
+            size = self.r.actions.device.get_screen_size(
+                timeout_s=_timeout(self.r.ctx),
+            )
+            if not _same_frame_size(frame.dimensions, size):
+                return False
+            self.r.actions.read_conversation(
+                expected_ref=ref, timeout_s=_timeout(self.r.ctx),
+            )
+        except (BossActionError, records.RecordError):
+            # 身份不符或页面已换：不再复用旧帧；由重新采集或既有合同保守处理。
+            return False
+        return True
 
     # ---- 发简历 -------------------------------------------------------
     def _run_resume(
@@ -3508,7 +3584,7 @@ def _base_counts() -> dict[str, int]:
         "phone_reconciled", "phone_not_authorized",
         "phone_entry_performed", "phone_entry_not_performed",
         "phone_confirm_performed", "phone_confirm_not_performed",
-        "reply_send_reconciled",
+        "reply_send_reconciled", "top_entry_evidence_stale",
     )
     return {key: 0 for key in keys}
 

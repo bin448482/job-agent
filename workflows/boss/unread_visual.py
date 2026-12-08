@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,19 @@ from llm.visual_review import (
 from workflows import records
 
 from .unread_recovery import save_evidence
+
+
+def png_dimensions(png: bytes) -> tuple[int, int] | None:
+    """从 PNG 的 IHDR 头读取像素宽高；格式不符时返回 None，不抛图像解析异常。"""
+
+    if not isinstance(png, bytes) or not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) < 24:
+        return None
+    if png[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack_from(">II", png, 16)
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
 
 
 _BOSS_FOREGROUND_PAGE = {
@@ -152,11 +166,13 @@ class VisualEvidenceStore:
     def load_frame(
         self, reference: str, *, role: str, caption: str, expected_package: str,
     ) -> CapturedFrame:
-        """按相对引用取回此前保存的截图和前台事实，供重启后的前后帧审核。"""
+        """按相对引用取回此前保存的截图、原始 XML 和前台事实，供重启后的前后帧审核。"""
 
         directory = Path(self.root) / reference
         png = (directory / "screen.png").read_bytes()
         foreground = json.loads((directory / "foreground.json").read_text(encoding="utf-8"))
+        xml_path = directory / "ui.xml"
+        ui_xml = xml_path.read_text(encoding="utf-8") if xml_path.is_file() else None
         try:
             kind = PageKind(str(foreground.get("page_kind") or "unknown"))
         except ValueError:
@@ -177,16 +193,20 @@ class VisualEvidenceStore:
             ),
             page=page,
             reference=reference,
+            ui_xml=ui_xml,
+            dimensions=png_dimensions(png),
         )
 
 
 @dataclass(frozen=True)
 class CapturedFrame:
-    """携带已保存证据的帧输入与其页面事实，供构建请求使用。"""
+    """携带已保存证据的帧输入、页面事实、原始 XML 与截图尺寸，供复用前核对。"""
 
     input: FrameInput
     page: PageState
     reference: str
+    ui_xml: str | None = None
+    dimensions: tuple[int, int] | None = None
 
 
 def capture_frame(
@@ -225,6 +245,8 @@ def capture_frame(
         ),
         page=page,
         reference=reference,
+        ui_xml=evidence.ui_xml,
+        dimensions=png_dimensions(evidence.screenshot),
     )
 
 
