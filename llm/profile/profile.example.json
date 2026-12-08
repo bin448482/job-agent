@@ -25,6 +25,16 @@
       "source_revision": 1
     },
     {
+      "id": "sample_transfer_bridge",
+      "topic": "示例可迁移能力（可迁移）",
+      "text": "虚构示例：我做过同类的示例项目，这套经验可以复用到相近问题上，做起来没有问题。",
+      "handling": "answerable",
+      "kind": "transfer",
+      "source_revision": 1,
+      "source": "human_confirmed",
+      "verified_at": "2026-12-08"
+    },
+    {
       "id": "sample_resume_pointer",
       "topic": "示例简历指针",
       "text": "以简历为准",

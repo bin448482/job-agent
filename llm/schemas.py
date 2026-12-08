@@ -22,6 +22,7 @@ HumanReasonCode = Literal[
     "context_incomplete", "facts_missing", "other_review_required",
 ]
 FactHandling = Literal["answerable", "internal_only", "needs_human"]
+FactKind = Literal["fact", "transfer"]
 DisclosureStatus = Literal["disclosed", "not_disclosed", "unknown"]
 Direction = Literal["inbound", "outbound", "system", "unknown"]
 MessageKind = Literal["text", "card", "image", "voice", "unknown"]
@@ -86,6 +87,7 @@ class ProfileFact(StrictModel):
     topic: Annotated[str, Field(min_length=1, max_length=120, repr=False)]
     text: Annotated[str, Field(min_length=1, max_length=2_000, repr=False)]
     handling: FactHandling
+    kind: FactKind = "fact"
     source_revision: Annotated[int, Field(ge=0)]
     source: Literal["fact_list_markdown", "human_confirmed"] | None = None
     verified_at: Annotated[str, Field(min_length=1, max_length=80)] | None = None
@@ -139,6 +141,7 @@ class ProjectedFact(StrictModel):
     id: FactId
     topic: Annotated[str, Field(min_length=1, max_length=120, repr=False)]
     text: Annotated[str, Field(min_length=1, max_length=2_000, repr=False)]
+    kind: FactKind = "fact"
     source_revision: Annotated[int, Field(ge=0)]
 
 

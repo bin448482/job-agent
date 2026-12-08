@@ -156,6 +156,7 @@ def project_profile(profile: Profile) -> ProfileProjection:
             id=fact.id,
             topic=fact.topic,
             text=fact.text,
+            kind=fact.kind,
             source_revision=fact.source_revision,
         ))
     return ProfileProjection(facts=tuple(projected), omitted_fact_keys=tuple(omitted))

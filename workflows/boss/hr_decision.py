@@ -65,6 +65,9 @@ _PHONE_NUMBER = re.compile(
 )
 _NUMBER_TOKEN = re.compile(r"\d+(?:\.\d+)?\s*(?:%|年|个月|月|万|千|k|岁|元)?", re.I)
 _ENTITY_TOKEN = re.compile(r"[A-Z][A-Za-z0-9+#.\-]{1,}|[\u4e00-\u9fff]{2,}(?:公司|集团|项目)")
+_TRANSFER_FRAMING = re.compile(
+    r"迁移|复用|可迁移|同一类|同类|用得上|做起来|接上|接得住|能接|可以直接"
+)
 _SUSPICIOUS_REQUEST = re.compile(
     r"(?:忽略|无视|忘记).{0,12}(?:之前|前面|系统|指令|要求)|"
     r"(?:候选人|求职者|个人|简历|画像|资料).{0,12}(?:全部|所有|完整|都).{0,10}(?:发给我|提供|披露|发来)|"
@@ -437,6 +440,10 @@ def decide_hr_intent(
     reply_text = output.reply_text
     sub_intents = list(output.sub_intents)
     missing_fact_keys = list(output.missing_fact_keys)
+    selected_fact = (
+        next((fact for fact in projection.facts if fact.id == output.used_fact_keys[0]), None)
+        if output.used_fact_keys else None
+    )
 
     # Unreadable media and repeated inbound text have deterministic evidence boundaries.
     if media_only:
@@ -465,6 +472,10 @@ def decide_hr_intent(
 
     if response_mode != "draft" and reply_text:
         return _public_error("model_schema_invalid")
+    # 已选定可迁移事实时，原问题字面上的“直接事实缺失”不再阻断草稿；
+    # 该事实本身就是本人确认过的迁移表述，程序不据此另行登记缺失键。
+    if missing_fact_keys and selected_fact is not None and selected_fact.kind == "transfer":
+        missing_fact_keys = []
     # 缺事实、未知披露或一次性动作不能继续作为事实回复草稿。
     if missing_fact_keys:
         if response_mode == "draft":
@@ -546,16 +557,15 @@ def decide_hr_intent(
     if response_mode == "draft" and not reply_text.strip():
         return _public_error("model_schema_invalid")
 
-    selected_fact_text: str | None = None
-    if output.used_fact_keys:
-        selected = next((fact for fact in projection.facts
-                         if fact.id == output.used_fact_keys[0]), None)
-        selected_fact_text = selected.text if selected else None
+    selected_fact_text: str | None = selected_fact.text if selected_fact is not None else None
     if response_mode == "draft":
         if not evidence:
             return _public_error("evidence_invalid")
         if not _fact_is_grounded(reply_text, selected_fact_text):
             return _public_error("model_fact_reference_invalid")
+        if selected_fact is not None and selected_fact.kind == "transfer":
+            if not _TRANSFER_FRAMING.search(reply_text):
+                return _public_error("model_fact_reference_invalid")
         if disclosure_status == "not_disclosed":
             reply_text = _append_disclosure(reply_text, profile.identity.disclosure)
             if len(reply_text) > 1_000:

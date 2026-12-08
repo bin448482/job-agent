@@ -115,7 +115,10 @@ def _verify_production_projection(root: Path, cases: list[dict[str, Any]]) -> No
 
         def offline_transport(_url, _headers, body, _timeout):
             request = json.loads(body.decode("utf-8"))
-            captured.update(json.loads(request["messages"][1]["content"]))
+            content = request["messages"][1]["content"]
+            marker = "请按上述合同只返回一个结果 JSON。\n"
+            _require(marker in content, "offline_instruction_marker_missing")
+            captured.update(json.loads(content.split(marker, 1)[1]))
             return 503, b""
 
         result = decide_hr_intent(
@@ -179,10 +182,12 @@ def _verify_production_projection(root: Path, cases: list[dict[str, Any]]) -> No
             ProfileFact(id="skill_area", topic="skill_area", text="backend services", handling="answerable", source_revision=1),
             ProfileFact(id="internal_note", topic="internal_note", text="synthetic internal-only", handling="internal_only", source_revision=1),
             ProfileFact(id="resume_pointer", topic="resume_pointer", text="以简历为准", handling="answerable", source_revision=1),
+            ProfileFact(id="transfer_bridge", topic="transfer_bridge", text="synthetic transferable experience", handling="answerable", kind="transfer", source_revision=1),
         ],
     )
     projection = project_profile(mixed)
-    _require([fact.id for fact in projection.facts] == ["skill_area"], "profile_filter_negative_case_failed")
+    _require([fact.id for fact in projection.facts] == ["skill_area", "transfer_bridge"], "profile_filter_negative_case_failed")
+    _require([fact.kind for fact in projection.facts] == ["fact", "transfer"], "profile_transfer_kind_failed")
 
 
 def _synthetic_result(cases: list[dict[str, Any]]) -> dict[str, Any]:
