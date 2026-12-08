@@ -99,10 +99,10 @@ python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
 - `__init__.py`：按请求惰性导出 BOSS 工作流入口、结果类型、HR 语义接口和未读图接口。
 - `new_jobs.py`：新职位批次工作流。
 - `unread_messages.py`：未读工作流正式入口的薄包装，并保留列表读取、决策视图、发送预留等图节点 helper。
-- `unread_graph.py`：未读 HR 正式 `StateGraph`，串联页面/筛选/列表/采集/判断/动作/回复/恢复/收尾节点。
-- `unread_capture.py`：登记 observation、打开或恢复待办会话、采集双方消息/附件请求/平台提示、保存读取范围和完整或部分快照。
+- `unread_graph.py`：未读 HR 正式 `StateGraph`，串联页面/筛选/列表/采集/判断/动作/回复/恢复/收尾节点；阶段 A 把上下文视觉审核（`review_context_frame`）与 HR 意图推理（`infer_hr_intent`）拆为只读节点，由 `merge_conversation_results` 校验、`persist_conversation_results` 串行写审核/快照/决定/计数/断点；阶段 B 让 `open_capture` 在同一 superstep 并行启动上述两个只读分支，用列表汇合边等待两者后再进入 `merge_conversation_results`，设备动作、SQLite、证据序号、计数与动作预留仍只在串行节点；分支代码可能运行在工作线程，不得访问业务库连接（`hr_reply_state`/`previous_hr_decision` 已在 `open_capture` 串行预取），句柄缺失时 `infer_hr_intent` 返回 `recompute` 由串行节点 `infer_hr_intent_serial` 按已存快照补算，不重放设备动作；含聊天正文的采集与草稿只存 `_UnreadRuntime` 本进程句柄，图状态仅存枚举、原因码、相对证据引用与短句柄。阶段 C/D 在 `decide`/`persist` 之后、`resume_action` 之前增加 `review_top_entries`：仅当任一顶部动作被授权时，用 `capture_frame_ref` 同一聊天帧发一次 `unread_top_entries/entry_check` 联合审核，三入口状态按会话暂存并由三个串行动作首次消费（可操作即同帧点击一次并标记失效，请求中/已完成跳过，缺失/不可判读回退单入口重采审核），避免用陈旧授权；采集新会话与收尾时释放缓存。新增 `_timed` 装饰器与 `phase_timings` 输出按真实单调时钟记录 capture/context_review/hr_intent/merge/persist/top_entries/resume/wechat/phone/reply 阶段耗时（merge 另记 `wait_ms`），仅含阶段名、起止、耗时/等待与状态词，不含正文或证据路径。
+- `unread_capture.py`：登记 observation、打开或恢复待办会话、采集双方消息/附件请求/平台提示、保存读取范围和完整或部分快照；`prepare_capture`/`commit_capture` 把构造采集上下文档与提交正式消息/完整快照拆开，供只读审核与串行持久化节点衔接。
 - `hr_decision.py`：HR v2 语义决策、证据/事实/业务边界校验及独立等待话术适配；不写库、不操作设备、不发送。
-- `unread_visual.py`：按真实动作阶段采集截图/XML/前台帧并调用受限视觉审核，收敛 execute/skip/hold；不点击、不写业务库、不授权。
+- `unread_visual.py`：按真实动作阶段采集截图/XML/前台帧并调用受限视觉审核，收敛 execute/skip/hold；`review_top_entries` 对同一聊天帧发一次顶部三入口联合审核并拆出三个 `TopEntryState`，失败/schema 不符时不放行；不点击、不写业务库、不授权。
 - `unread_recovery.py`：异常弹窗取证、确定性关闭/知悉候选识别、受限 `ui_recovery` 计划、单步执行和动作后复核。
 - `checkpoint.py`：在 `workflow_decisions` 保存未读阶段、目标、observation/capture/pending 键、恢复次数、页面/前台、筛选、副作用状态和证据引用。
 - `graph_runtime.py`：装配同步 LangGraph/SqliteSaver 运行时，按业务库派生检查点文件；不持有设备、模型或业务顺序。

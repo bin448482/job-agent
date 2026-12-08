@@ -22,15 +22,18 @@ from llm.visual_image import (
 )
 from llm.visual_review import (
     REVIEW_POINTS,
+    TOP_ENTRY_KEYS,
     ForegroundFacts,
     FrameInput,
     TargetFacts,
     VisualObservationOutput,
     VisualReviewResult,
+    VISUAL_PROMPT_VERSION,
     build_visual_request,
     review_spec,
     review_visual,
     route_observation,
+    top_entry_states,
     validate_visual_observation,
     visual_action,
 )
@@ -154,13 +157,14 @@ def _response(content: dict) -> bytes:
 
 
 class ReviewRegistryTests(unittest.TestCase):
-    """覆盖 12 个审核点、分阶段注册和合成匹配观察。"""
+    """覆盖 13 个审核点、分阶段注册和合成匹配观察。"""
 
-    def test_all_twelve_review_points_have_stages(self):
-        """方案中的 12 个时点各有一个或多个自洽阶段。"""
+    def test_all_review_points_have_stages(self):
+        """方案中的每个审核点各有一个或多个自洽阶段。"""
 
-        self.assertEqual(len(REVIEW_POINTS), 12)
-        self.assertEqual(len(set(REVIEW_POINTS)), 12)
+        self.assertEqual(len(REVIEW_POINTS), 13)
+        self.assertEqual(len(set(REVIEW_POINTS)), 13)
+        self.assertIn("unread_top_entries", REVIEW_POINTS)
         for point in REVIEW_POINTS:
             with self.subTest(point=point):
                 spec = review_spec(point)
@@ -194,7 +198,8 @@ class ReviewRegistryTests(unittest.TestCase):
 
         prompt = validate_prompt_file("llm/prompts/visual_review/system.md")
         self.assertTrue(prompt.valid, prompt.error_code)
-        self.assertEqual(prompt.version, "visual_review_v3")
+        self.assertEqual(prompt.version, "visual_review_v5")
+        self.assertEqual(VISUAL_PROMPT_VERSION, "visual_review_v5")
 
     def test_target_facts_repr_hides_identity_values(self):
         """目标身份合成值不出现在对象 repr，但序列化与请求合同仍保留。"""
@@ -333,6 +338,219 @@ class ActionRoutingTests(unittest.TestCase):
                     self.assertEqual(resolved, route)
                     self.assertEqual(visual_action(resolved), action)
                     self.assertEqual(action == "execute", clickable)
+
+
+class TopEntriesJointReviewTests(unittest.TestCase):
+    """覆盖顶部三入口联合审核：一次审核分别给出简历/微信/电话状态。"""
+
+    def _joint_request(self):
+        """构建单帧联合审核请求，含三入口控件期望。"""
+
+        return _request("unread_top_entries", "entry_check")
+
+    def _joint_observation(self, request, states: dict[str, str], **overrides):
+        """按入口键设置控件状态，其余默认匹配。"""
+
+        rows = _observation(request)["control_states"]
+        for row in rows:
+            if row["control_key"] in states:
+                row["state"] = states[row["control_key"]]
+        return VisualObservationOutput(
+            **_observation(request, control_states=rows, **overrides)
+        )
+
+    def test_joint_review_reports_three_independent_states(self):
+        """合法混合状态一次返回三项，方向/相邻时钟不得错配。"""
+
+        request = self._joint_request()
+        self.assertEqual(
+            [control.control_key for control in request.control_expectations],
+            list(TOP_ENTRY_KEYS),
+        )
+        observation = self._joint_observation(
+            request,
+            {"resume": "green_check", "wechat": "clock_requesting", "phone": "present"},
+        )
+        validate_visual_observation(observation, request)
+
+        states = {state.control_key: state for state in top_entry_states(observation, request)}
+        self.assertEqual(set(states), set(TOP_ENTRY_KEYS))
+        self.assertEqual(states["resume"].status, "already_checked")
+        self.assertEqual(states["resume"].action, "skip")
+        self.assertEqual(states["wechat"].status, "requesting")
+        self.assertEqual(states["wechat"].action, "skip")
+        self.assertEqual(states["phone"].status, "actionable")
+        self.assertEqual(states["phone"].action, "execute")
+        self.assertTrue(states["phone"].control_state == "present")
+
+    def test_resume_requesting_with_wechat_actionable_and_phone_missing(self):
+        """简历请求中、微信可操作、电话缺失的混合场景分别映射为跳过/执行/保持。"""
+
+        request = self._joint_request()
+        observation = self._joint_observation(
+            request,
+            {"resume": "clock_requesting", "wechat": "present", "phone": "absent"},
+        )
+        validate_visual_observation(observation, request)
+
+        states = {state.control_key: state for state in top_entry_states(observation, request)}
+        self.assertEqual(states["resume"].status, "requesting")
+        self.assertEqual(states["resume"].control_state, "clock_requesting")
+        self.assertEqual(states["resume"].action, "skip")
+        self.assertEqual(states["wechat"].status, "actionable")
+        self.assertEqual(states["wechat"].action, "execute")
+        self.assertEqual(states["phone"].status, "missing")
+        self.assertEqual(states["phone"].action, "hold")
+
+    def test_each_entry_status_maps_to_expected_action(self):
+        """可操作/已完成/请求中/缺失/无法判读分别给出五种独立状态。"""
+
+        request = self._joint_request()
+        cases = (
+            ("present", "actionable", "proceed", "execute"),
+            ("green_check", "already_checked", "skip", "skip"),
+            ("clock_requesting", "requesting", "skip", "skip"),
+            ("absent", "missing", "pause", "hold"),
+            ("unknown_badge", "unknown", "recapture", "hold"),
+        )
+        for state, status, route, action in cases:
+            with self.subTest(state=state):
+                observation = self._joint_observation(request, {"resume": state})
+                validate_visual_observation(observation, request)
+                resume = next(
+                    item for item in top_entry_states(observation, request)
+                    if item.control_key == "resume"
+                )
+                self.assertEqual(resume.status, status)
+                self.assertEqual(resume.route, route)
+                self.assertEqual(resume.action, action)
+
+    def test_unknown_entry_does_not_fake_other_entries(self):
+        """一个入口无法判读时其余入口保持各自已读状态，不被牵连改写。"""
+
+        request = self._joint_request()
+        observation = self._joint_observation(
+            request,
+            {"resume": "unknown_badge", "wechat": "clock_requesting", "phone": "absent"},
+        )
+        validate_visual_observation(observation, request)
+        states = {state.control_key: state for state in top_entry_states(observation, request)}
+        self.assertEqual(states["resume"].status, "unknown")
+        self.assertEqual(states["wechat"].status, "requesting")
+        self.assertEqual(states["phone"].status, "missing")
+
+    def test_non_matched_page_yields_unknown_for_all_entries(self):
+        """页面加载/遮挡/错会话时三项统一未知并保持现场，不猜可执行。"""
+
+        request = self._joint_request()
+        for page, decision in (
+            ("page_loading", "mismatched"),
+            ("page_unknown", "undetermined"),
+        ):
+            with self.subTest(page=page):
+                observation = self._joint_observation(
+                    request, {}, decision=decision, observed_page=page,
+                    undetermined_reason=(
+                        "other" if decision == "undetermined" else None
+                    ),
+                )
+                validate_visual_observation(observation, request)
+                for state in top_entry_states(observation, request):
+                    self.assertEqual(state.status, "unknown")
+                    self.assertEqual(state.action, "hold")
+
+    def test_wechat_green_check_is_rejected(self):
+        """微信/电话入口不接受简历专属的青绿对勾状态。"""
+
+        request = self._joint_request()
+        rows = _observation(request)["control_states"]
+        for row in rows:
+            if row["control_key"] == "wechat":
+                row["state"] = "green_check"
+        with self.assertRaisesRegex(ValueError, "visual_control_state_not_allowed"):
+            observation = VisualObservationOutput(
+                **_observation(request, control_states=rows)
+            )
+            validate_visual_observation(observation, request)
+
+    def test_missing_entry_control_is_rejected(self):
+        """三入口必须各自报告，遗漏任一入口即非法输出。"""
+
+        request = self._joint_request()
+        rows = _observation(request)["control_states"]
+        rows = [row for row in rows if row["control_key"] != "phone"]
+        with self.assertRaisesRegex(ValueError, "visual_control_binding_mismatch"):
+            validate_visual_observation(
+                VisualObservationOutput(**_observation(request, control_states=rows)),
+                request,
+            )
+
+    def test_top_entry_states_rejects_wrong_review_point(self):
+        """单入口审核结果不能冒充联合审核三态。"""
+
+        request = _request("unread_resume", "existing_check")
+        observation = VisualObservationOutput(**_observation(request))
+        with self.assertRaisesRegex(ValueError, "visual_top_entry_review_required"):
+            top_entry_states(observation, request)
+
+    def test_extra_entry_control_is_rejected(self):
+        """联合审核不接受三入口以外的控件，防止伪造第四项。"""
+
+        request = self._joint_request()
+        rows = _observation(request)["control_states"]
+        rows.append({"control_key": "email", "frame_id": "f1", "state": "present"})
+        with self.assertRaisesRegex(ValueError, "visual_control_binding_mismatch"):
+            validate_visual_observation(
+                VisualObservationOutput(**_observation(request, control_states=rows)),
+                request,
+            )
+
+    def test_joint_review_wrong_identity_pauses(self):
+        """联合审核身份不符时三项均为未知，不因聊天页外观放行。"""
+
+        request = self._joint_request()
+        observation = self._joint_observation(
+            request,
+            {"resume": "present", "wechat": "present", "phone": "present"},
+            decision="mismatched", identity="identity_mismatch",
+        )
+        validate_visual_observation(observation, request)
+        for state in top_entry_states(observation, request):
+            self.assertEqual(state.status, "unknown")
+            self.assertEqual(state.action, "hold")
+
+    def test_joint_review_call_site_routes_and_uploads(self):
+        """调用点发送图像、校验通过并对三入口分别返回执行/跳过/保持。"""
+
+        request = self._joint_request()
+        rows = _observation(request)["control_states"]
+        for row in rows:
+            row["state"] = {
+                "resume": "green_check",
+                "wechat": "absent",
+                "phone": "present",
+            }[row["control_key"]]
+        content = _observation(request, control_states=rows)
+
+        captured = {}
+
+        def transport(url, headers, body, timeout_s):
+            captured["body"] = body
+            return 200, _response(content)
+
+        result = review_visual(
+            _settings(), request, _frames("unread_top_entries", "entry_check"),
+            transport=transport,
+        )
+        self.assertIn("body", captured)
+        self.assertIsNotNone(result.observation)
+        states = {
+            state.control_key: state
+            for state in top_entry_states(result.observation, request)
+        }
+        self.assertEqual(states["resume"].action, "skip")
+        self.assertEqual(states["wechat"].action, "hold")
+        self.assertEqual(states["phone"].action, "execute")
 
 
 class ResumeSemanticTests(unittest.TestCase):

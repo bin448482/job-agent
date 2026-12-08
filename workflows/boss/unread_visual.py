@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,14 +20,29 @@ from llm.visual_review import (
     FrameInput,
     ForegroundFacts,
     TargetFacts,
+    TopEntryState,
     VisualReviewRequest,
     VisualReviewResult,
     build_visual_request,
     review_visual,
+    top_entry_states,
 )
 from workflows import records
 
 from .unread_recovery import save_evidence
+
+
+def png_dimensions(png: bytes) -> tuple[int, int] | None:
+    """从 PNG 的 IHDR 头读取像素宽高；格式不符时返回 None，不抛图像解析异常。"""
+
+    if not isinstance(png, bytes) or not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) < 24:
+        return None
+    if png[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack_from(">II", png, 16)
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
 
 
 _BOSS_FOREGROUND_PAGE = {
@@ -150,11 +166,13 @@ class VisualEvidenceStore:
     def load_frame(
         self, reference: str, *, role: str, caption: str, expected_package: str,
     ) -> CapturedFrame:
-        """按相对引用取回此前保存的截图和前台事实，供重启后的前后帧审核。"""
+        """按相对引用取回此前保存的截图、原始 XML 和前台事实，供重启后的前后帧审核。"""
 
         directory = Path(self.root) / reference
         png = (directory / "screen.png").read_bytes()
         foreground = json.loads((directory / "foreground.json").read_text(encoding="utf-8"))
+        xml_path = directory / "ui.xml"
+        ui_xml = xml_path.read_text(encoding="utf-8") if xml_path.is_file() else None
         try:
             kind = PageKind(str(foreground.get("page_kind") or "unknown"))
         except ValueError:
@@ -175,16 +193,20 @@ class VisualEvidenceStore:
             ),
             page=page,
             reference=reference,
+            ui_xml=ui_xml,
+            dimensions=png_dimensions(png),
         )
 
 
 @dataclass(frozen=True)
 class CapturedFrame:
-    """携带已保存证据的帧输入与其页面事实，供构建请求使用。"""
+    """携带已保存证据的帧输入、页面事实、原始 XML 与截图尺寸，供复用前核对。"""
 
     input: FrameInput
     page: PageState
     reference: str
+    ui_xml: str | None = None
+    dimensions: tuple[int, int] | None = None
 
 
 def capture_frame(
@@ -223,6 +245,8 @@ def capture_frame(
         ),
         page=page,
         reference=reference,
+        ui_xml=evidence.ui_xml,
+        dimensions=png_dimensions(evidence.screenshot),
     )
 
 
@@ -281,12 +305,60 @@ def review_stage(
     )
 
 
+@dataclass(frozen=True)
+class TopEntryReview:
+    """一次联合审核的脱敏结果：整体审核结论加三入口独立状态。"""
+
+    result: VisualReviewResult
+    entries: tuple[TopEntryState, ...] = ()
+
+
+def review_top_entries(
+    *,
+    settings: Settings,
+    frames: list[CapturedFrame],
+    expected_package: str,
+    capture_ref: str,
+    target: ConversationRef | None,
+    transport: Any = None,
+    prompt_dir: str | Path | None = None,
+) -> TopEntryReview:
+    """对同一聊天帧做一次顶部三入口联合审核，返回三入口独立可路由状态。
+
+    只构建并发出一次 ``unread_top_entries/entry_check`` 视觉请求；审核失败、schema
+    不符或身份/前台不一致时 ``entries`` 为空，调用方据此把三入口全部视为未知，不放行
+    任何点击。该函数只读模型，不点击、不写库、不分配证据序号。
+    """
+
+    inputs = _ordered_frames(frames)
+    try:
+        request = build_visual_request(
+            "unread_top_entries", "entry_check", inputs,
+            capture_ref=capture_ref, expected_package=expected_package,
+            target=target_facts(target),
+        )
+    except ValueError:
+        return TopEntryReview(result=VisualReviewResult("input_invalid", reason="visual_request_invalid"))
+    result = review_visual(
+        settings, request, inputs, transport=transport, prompt_dir=prompt_dir,
+    )
+    if result.observation is None:
+        return TopEntryReview(result=result)
+    try:
+        entries = top_entry_states(result.observation, request)
+    except ValueError:
+        return TopEntryReview(result=result)
+    return TopEntryReview(result=result, entries=entries)
+
+
 __all__ = [
     "CapturedFrame",
+    "TopEntryReview",
     "VisualEvidenceStore",
     "capture_frame",
     "foreground_facts",
     "foreground_page",
     "review_stage",
+    "review_top_entries",
     "target_facts",
 ]
