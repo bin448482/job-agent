@@ -1,7 +1,7 @@
 # BOSS 未读 HR 单会话性能并行优化实施方案
 
-> 状态：设计已确认，尚未实施，尚未实机验收。
-> 确认日期：2026-12-07。
+> 状态：设计已确认；阶段 A（只读审核/决定与串行持久化拆分）已离线实施，阶段 B–E 未实施；整体未实机验收。
+> 确认日期：2026-12-07。阶段 A 实施日期：2026-12-08。
 > 适用范围：`python -m cli workflow unread-messages` 的单手机、单会话主路径。
 > 前置文档：[两个工作流的 LangGraph 引入实施方案](BOSS直聘_两个工作流的LLM截图审核点.md)。
 > 本文只记录经用户同意的性能优化设计和实施顺序，不表示运行代码已修改，也不表示工作流已通过实机验收。
@@ -633,4 +633,33 @@ LangGraph 对同名状态键采用覆盖语义。所有并行分支必须返回�
 - 旧验收数据库可以读取新图检查点。
 - 单行 JSON、授权参数和 evidence 目录保持兼容。
 
-上述项目完成前，本文状态保持“设计已确认，尚未实施，尚未实机验收”。
+上述项目完成前，本文状态保持“阶段 A 已离线实施，阶段 B–E 未实施，整体未实机验收”。
+
+## 二十、阶段 A 实施记录（2026-12-08）
+
+本轮只实施第十五节阶段 A：把上下文视觉审核与 HR 意图推理改成只读计算，把 SQLite、证据、计数与 checkpoint 写入集中到其后的串行节点；图仍按普通边串行，行为与阶段 A 前等价，为阶段 B 的并行边做准备。未操作真实手机、真实模型、正式业务库、画像或 `.env`。
+
+改动文件：
+
+- `workflows/boss/unread_capture.py`：新增 `prepare_capture(opened)` 构造含聊天正文的 `capture`/`entries` 并先落部分快照，`commit_capture(...)` 提交正式消息与完整快照；`_collect(..., commit=False)` 复用同一构造且不提交。
+- `workflows/boss/unread_graph.py`：
+  - `UnreadGraphState` 新增可选字段 `capture_frame_ref`、`capture_handle`、`capture_review_result`、`hr_decision_result`。
+  - `_UnreadRuntime` 新增本进程 `scratch`（`secrets.token_hex` 不可逆句柄）、`reviews`（只读审核结果按证据引用暂存，脱敏）。
+  - `open_capture` 只做设备动作、`_review_open`、采集上下文帧、`prepare_capture`、保存本进程句柄，不提交正式写入。
+  - 新增 `review_context_frame`（回读已保存帧，调 `review_stage` 得 `capture_review_result`，不写 `save_visual_review`）、`infer_hr_intent`（内存 capture 或已存快照做 HR 判断，得 `hr_decision_result`，不写库、不更新计数）、`merge_conversation_results`（校验两结果，任一失败只暂停）、`persist_conversation_results`（依次 `save_visual_review`→`commit_hr_capture`→`save_hr_decision`/`save_hr_followup`→计数→`_update_checkpoint`）。
+  - `_review` 拆分为只读 `_review_readonly` 与写库 `_save_review`；`decide` 拆分为只读 `_decision_result` 与写库 `_persist_decision`，旧 `decide` 路径保留用于 pending 续接与回复重采集后的续判。
+  - 边：`open_capture -> review_context_frame -> infer_hr_intent -> merge_conversation_results -> persist_conversation_results`；`resume_pending` 仍走旧 `decide` 节点。
+  - `VisualEvidenceStore` 序号只在串行节点（`open_capture` 采集、`persist_conversation_results` 写审核记录）分配。
+- `workflows/boss/AGENTS.md`、`workflows/AGENTS.md`：同步节点、接口与阶段 A 状态。
+- 本文：状态与本节实施记录。
+
+离线验证（`data/tmp_checks/verify_phase_a.py`，忽略目录，未提交）：假 actions/transport + 临时 SQLite，37 项检查全部通过，覆盖：
+
+- `open_capture` 后仅有部分快照，`hr_decision` 与 `hr_messages` 为 0；
+- `review_context_frame`、`infer_hr_intent` 独立调用且不写库、不增计数；
+- 汇合后 `persist_conversation_results` 才写正式消息、complete 快照、决定与审核记录；
+- 图 `values()`、持久化返回与断点摘要均不含聊天正文、回复草稿或 PNG 字节；
+- 旧检查点按 `stage`/`pending_decision_id` 路由、缺新字段时只读节点保守暂停、新节点注册与串行边成立；
+- `python -m unittest discover -s tests -v` 260 项通过；`git diff --check` 无错误。
+
+未测项：真实模型并发、真实设备、真实证据复用与阶段 B–E。阶段 A 不产生并行收益，不宣称性能改善或实机通过。

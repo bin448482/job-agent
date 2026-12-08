@@ -277,14 +277,54 @@ def _collect(
     defer_completion: bool = False,
     recovery: UnreadRecovery | None = None,
     confirm: Callable[[dict], None] | None = None,
+    commit: bool = True,
 ) -> dict:
-    """审核并保存当前可读消息及真实读取范围，供模型评估双方上下文。"""
+    """构造当前可读消息及真实读取范围的快照；commit 关闭时只保留部分快照。
 
+    正式消息与完整快照的提交可延后到只读审核之后的串行节点；关闭 commit 时
+    仍按现状先落部分快照，供中断恢复使用。
+    """
+
+    prepared = prepare_capture({
+        "ctx": ctx,
+        "ref": ref,
+        "conversation_key": conversation_key,
+        "observation_key": observation_key,
+        "capture_key": capture_key,
+        "decision_id": decision_id,
+        "view": view,
+    })
+    capture = prepared["capture"]
+    entries = prepared["entries"]
+    if confirm is not None:
+        confirm(capture)
+    if commit:
+        records.commit_hr_capture(
+            ctx, decision_id, capture, entries, finalize=not defer_completion,
+        )
+    return capture
+
+
+def prepare_capture(opened: dict) -> dict:
+    """构造完整采集上下文并先落部分快照，但不提交正式消息与完整快照。
+
+    只读审核与 HR 判断可在提交前完成；正式写入由串行持久化节点调用
+    ``commit_capture`` 执行。返回的 capture 含聊天正文，只能留在本进程内存，
+    不得写入图状态或检查点。
+    """
+
+    view = opened["view"]
     messages = list(view.messages)
     tail = view.latest_tail_visible
     history_start = view.history_start_visible is True
     refs = [view.context_ref]
     missing = set(view.missing_or_truncated)
+    ctx = opened["ctx"]
+    ref = opened["ref"]
+    conversation_key = opened["conversation_key"]
+    observation_key = opened["observation_key"]
+    capture_key = opened["capture_key"]
+    decision_id = opened["decision_id"]
     _persist_partial(
         ctx, ref, conversation_key, observation_key, capture_key, decision_id,
         messages, tail=tail, history_start=history_start, missing=missing, refs=refs,
@@ -315,12 +355,16 @@ def _collect(
         tail=tail, history_start=history_start, missing=missing, refs=refs,
         result=result, reason=reason, segment=segment, keys=keys, complete=complete,
     )
-    if confirm is not None:
-        confirm(capture)
-    records.commit_hr_capture(
-        ctx, decision_id, capture, entries, finalize=not defer_completion,
-    )
-    return capture
+    return {"capture": capture, "entries": entries}
+
+
+def commit_capture(
+    ctx: RunContext, decision_id: int, capture: dict, entries: list[tuple[str, str]],
+    *, finalize: bool = False,
+) -> None:
+    """串行提交正式入站消息与完整快照；validated 审核后的唯一写入入口。"""
+
+    records.commit_hr_capture(ctx, decision_id, capture, entries, finalize=finalize)
 
 
 def _register_conversation(ctx: RunContext, ref: ConversationRef) -> str | None:
@@ -589,7 +633,9 @@ __all__ = [
     "capture_current_chat",
     "capture_unread",
     "collect_capture",
+    "commit_capture",
     "message_key_for",
     "new_capture_keys",
+    "prepare_capture",
     "resume_unread",
 ]
