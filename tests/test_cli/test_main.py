@@ -7,6 +7,7 @@ from io import StringIO
 from unittest.mock import MagicMock, patch
 
 from cli.main import _make_parser, main
+from config import ConfigError
 
 
 class TestArgumentParser(unittest.TestCase):
@@ -89,6 +90,19 @@ class TestArgumentParser(unittest.TestCase):
         ])
         self.assertEqual(args.serial, "serial-1")
         self.assertEqual(args.evidence_dir, "data/acceptance/demo")
+
+    def test_cleanup_dry_run_option_is_explicit_and_defaults_false(self):
+        """cleanup 接受显式 dry-run，未传入时不能默认开启只读模式。"""
+
+        dry_run = self.parser.parse_args([
+            "workflow", "cleanup", "--serial", "synthetic", "--dry-run",
+        ])
+        default = self.parser.parse_args([
+            "workflow", "cleanup", "--serial", "synthetic",
+        ])
+        self.assertEqual(dry_run.workflow_id, "cleanup")
+        self.assertTrue(dry_run.dry_run)
+        self.assertFalse(default.dry_run)
 
     def test_unread_workflow_database_override(self):
         """Unread workflow accepts a one-run database path override."""
@@ -215,6 +229,69 @@ class TestMainFunction(unittest.TestCase):
         mock_handler.return_value = 1
         result = main(["doctor"])
         self.assertEqual(result, 1)
+
+    @patch("cli.main.load_settings")
+    def test_cleanup_missing_serial_emits_sanitized_json(self, mock_load_settings):
+        """cleanup 缺少 serial 时在配置和设备初始化前输出单行脱敏错误。"""
+
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            result = main(["workflow", "cleanup", "--dry-run"])
+
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(result, 2)
+        self.assertEqual(payload["reason"], "serial_required")
+        self.assertTrue(payload["dry_run"])
+        self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+        mock_load_settings.assert_not_called()
+
+    @patch("cli.main.load_settings")
+    def test_cleanup_config_error_does_not_leak_secret(self, mock_load_settings):
+        """cleanup 配置错误只输出稳定错误码，不把 .env 内容写到终端。"""
+
+        mock_load_settings.side_effect = ConfigError("MESSAGE_CLEANUP_DAYS=secret-value")
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            with patch("sys.stderr", new_callable=StringIO) as stderr:
+                result = main([
+                    "workflow", "cleanup", "--serial", "synthetic", "--dry-run",
+                ])
+
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(result, 2)
+        self.assertEqual(payload["reason"], "settings_invalid")
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertNotIn("secret-value", stdout.getvalue())
+        self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+
+    @patch("cli.main.load_settings")
+    def test_cleanup_without_dry_run_fails_before_settings_or_device(self, mock_load_settings):
+        """未校准的正式删除模式在加载配置或构建设备前固定失败。"""
+
+        with patch("cli.commands.cleanup.AndroidAdbDevice") as device_factory:
+            with patch("sys.stdout", new_callable=StringIO) as stdout:
+                result = main(["workflow", "cleanup", "--serial", "synthetic"])
+
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(result, 1)
+        self.assertEqual(payload["reason"], "deletion_not_calibrated")
+        self.assertFalse(payload["dry_run"])
+        self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+        mock_load_settings.assert_not_called()
+        device_factory.assert_not_called()
+
+    @patch("cli.main.load_settings")
+    def test_dry_run_is_rejected_for_other_workflows_before_settings(self, mock_load_settings):
+        """dry-run 只属于 cleanup，其他工作流不得静默忽略该参数。"""
+
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            result = main([
+                "workflow", "new-jobs", "--serial", "synthetic", "--dry-run",
+            ])
+
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(result, 2)
+        self.assertEqual(payload["reason"], "dry_run_unsupported")
+        self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+        mock_load_settings.assert_not_called()
 
     def test_keyboard_interrupt_handling(self):
         """测试键盘中断处理。"""

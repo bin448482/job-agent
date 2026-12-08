@@ -28,6 +28,7 @@ DEFAULTS: dict[str, str] = {
     "BATCH_SIZE": "5",
     "DAILY_JOB_LIMIT": "10",
     "JOB_COOLDOWN_MINUTES": "30",
+    "MESSAGE_CLEANUP_DAYS": "7",
 }
 
 
@@ -48,6 +49,7 @@ class Settings:
     batch_size: int = int(DEFAULTS["BATCH_SIZE"])
     daily_job_limit: int = int(DEFAULTS["DAILY_JOB_LIMIT"])
     job_cooldown_minutes: int = int(DEFAULTS["JOB_COOLDOWN_MINUTES"])
+    message_cleanup_days: int = int(DEFAULTS["MESSAGE_CLEANUP_DAYS"])
     llm_grader_base_url: str = DEFAULTS["LLM_GRADER_BASE_URL"]
     llm_grader_model: str = DEFAULTS["LLM_GRADER_MODEL"]
     llm_grader_api_key: str = DEFAULTS["LLM_GRADER_API_KEY"]
@@ -125,4 +127,5 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
         batch_size=_positive_int(values, "BATCH_SIZE"),
         daily_job_limit=_positive_int(values, "DAILY_JOB_LIMIT"),
         job_cooldown_minutes=_positive_int(values, "JOB_COOLDOWN_MINUTES"),
+        message_cleanup_days=_positive_int(values, "MESSAGE_CLEANUP_DAYS"),
     )

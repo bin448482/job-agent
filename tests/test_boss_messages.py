@@ -743,7 +743,29 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.items[1].kind, messages.ConversationKind.SYSTEM)
         self.assertIsNone(result.items[1].unread)
         self.assertEqual(result.items[1].unread_evidence, "no_visible_unread_marker")
+
+        weekday_xml = _messages_xml().replace('text="10:20"', 'text="星期一"')
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-list-weekday", log_dir=log_dir)
+            device = _FakeDevice(trace, [weekday_xml])
+            weekday = messages.read_conversation_list(
+                _actions(device), deadline=1e12, operation_id="op-2",
+            )
+        self.assertEqual(weekday.items[0].timestamp_text, "星期一")
         self.assertIn("visible_system_marker", result.items[1].kind_evidence)
+
+        # 预览正文里的日期形状不能被当作会话时间；只读取已校准的 tv_time_v2。
+        preview_date_xml = _messages_xml().replace(
+            'text="你好，最近怎么样"', 'text="约你11月29日面试"', 1,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-list-preview-date", log_dir=log_dir)
+            device = _FakeDevice(trace, [preview_date_xml])
+            preview_date = messages.read_conversation_list(
+                _actions(device), deadline=1e12, operation_id="op-3",
+            )
+        self.assertEqual(preview_date.items[0].timestamp_text, "10:20")
+        self.assertEqual(preview_date.items[0].preview, "约你11月29日面试")
 
     def test_conversation_unread_evidence_preserves_yes_no_unknown(self) -> None:
         """只按明确 XML 角标判断未读或已读，缺少可见标记时保持 unknown。"""

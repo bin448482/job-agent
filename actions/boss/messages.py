@@ -182,7 +182,8 @@ class _PngFrame:
 
 
 _TIME_RE = re.compile(
-    r"(?:\d{1,2}:\d{2}|昨天|前天|今天|刚刚|\d{1,2}月\d{1,2}日|\d{4}[-/]\d{1,2}[-/]\d{1,2})"
+    r"(?:\d{1,2}:\d{2}|昨天|前天|今天|刚刚|(?:星期|周)[一二三四五六日天]|"
+    r"\d{1,2}月\d{1,2}日|\d{4}[-/]\d{1,2}[-/]\d{1,2})"
 )
 _COUNT_RE = re.compile(r"^\s*(\d{1,4})\s*$")
 _FILTER_LABELS = {
@@ -499,6 +500,19 @@ def _first_time(labels: tuple[str, ...]) -> str | None:
     return next((label for label in labels if _TIME_RE.search(label)), None)
 
 
+def _list_time(row: ET.Element) -> str | None:
+    """只从已校准的时间字段读取会话时间，避免把预览或薪资当成时间。"""
+
+    values = [
+        node.attrib.get("text", "").strip()
+        for node in row.iter()
+        if node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and _resource_suffix(node) == "tv_time_v2"
+    ]
+    values = [value for value in values if value]
+    return values[0] if len(values) == 1 else None
+
+
 def _boundary_evidence(
     root: ET.Element, rows: tuple[ET.Element, ...]
 ) -> tuple[str | None, str | None]:
@@ -649,7 +663,7 @@ def _summary_from_row(
     if explicit_contact is None and (company or job or row_kind in {"hr", "recruiter"}):
         explicit_contact = _field_by_marker(row, ("tv_name",))
     contact = explicit_contact or (labels[0] if labels and (company or job or row_kind in {"hr", "recruiter"}) else None)
-    timestamp_text = _first_time(labels)
+    timestamp_text = _list_time(row)
     preview_candidates = [label for label in labels if label != contact and label != timestamp_text]
     preview = preview_candidates[-1] if preview_candidates else None
     marker_text = " ".join(labels).casefold()

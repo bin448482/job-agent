@@ -49,6 +49,20 @@ def workflow_command(args: argparse.Namespace) -> int:
     output_format = getattr(args, "format", "text")
     db_override = getattr(args, "db", None)
 
+    if workflow_id == "cleanup":
+        from .cleanup import cleanup_command
+
+        return cleanup_command(args)
+
+    if getattr(args, "dry_run", False) is True and workflow_id != "cleanup":
+        print(json.dumps({
+            "workflow": workflow_id or "unknown",
+            "status": "failed",
+            "reason": "dry_run_unsupported",
+            "errors": ["dry_run_unsupported"],
+        }, separators=(",", ":")))
+        return 2
+
     if db_override is not None and workflow_id != "unread-messages":
         if workflow_id == "new-jobs":
             print(json.dumps({

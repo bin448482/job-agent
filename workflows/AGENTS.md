@@ -1,11 +1,11 @@
 # workflows 目录索引
 
-本目录实现求职工作流的业务编排、持久化边界和 BOSS 专属支持能力。当前对外可见的工作流由 CLI 分为 `new-jobs`、`unread-messages` 和 `chat-shortcut` 三个入口；根目录保留通用决定管线与共享运行时，`boss/` 承载 BOSS 专属工作流、页面语义和恢复逻辑。
+本目录实现求职工作流的业务编排、持久化边界和 BOSS 专属支持能力。当前对外可见的工作流由 CLI 分为 `new-jobs`、`unread-messages`、`chat-shortcut` 和只读 `cleanup` 四个入口；根目录保留通用决定管线与共享运行时，`boss/` 承载 BOSS 专属工作流、页面语义和恢复逻辑。
 
 ## 目录职责
 
 - 根目录：通用工作流合同、共享运行上下文、SQLite 九表记录、兼容入口及 BOSS 子包导出。
-- `boss/`：BOSS 新职位批次、未读 HR 持久化图、聊天顶部单次动作、HR 语义判断、采集、视觉审核、异常恢复和检查点。
+- `boss/`：BOSS 新职位批次、未读 HR 持久化图、聊天顶部单次动作、HR 语义判断、采集、视觉审核、异常恢复、检查点和只读消息清理扫描。
 - 本目录不实现设备原语或页面动作；设备与 BOSS 页面能力由 `actions/device/`、`actions/boss/` 提供。
 - 工作流使用现有 SQLite 九表；除 LangGraph 检查点文件外，不新增业务表或调度引擎。
 
@@ -15,14 +15,15 @@
 
 | 类别 | 当前文件 | 职责 |
 |---|---|---|
-| CLI 可见业务入口 | `boss/new_jobs.py`、`boss/unread_messages.py`、`boss/chat_shortcut.py` | 接收参数、执行一个明确的业务批次或单次动作；对外工作流仍只有三个 CLI 入口。 |
+| CLI 可见业务入口 | `boss/new_jobs.py`、`boss/unread_messages.py`、`boss/chat_shortcut.py`、`boss/message_cleanup.py` | 接收参数、执行一个明确的业务批次或单次动作；对外工作流入口为 `new-jobs`、`unread-messages`、`chat-shortcut` 与只读 `cleanup`。 |
 | 图编排与检查点 | `boss/unread_graph.py`、`boss/checkpoint.py`、`boss/graph_runtime.py` | 保存未读工作流的节点顺序、条件边、恢复状态和 LangGraph/SqliteSaver 装配。 |
 | 采集、语义与视觉 | `boss/unread_capture.py`、`boss/hr_decision.py`、`boss/unread_visual.py` | 分别负责会话采集、HR 语义判定和受限截图审核；不直接发送或删除。 |
 | 异常恢复 | `boss/unread_recovery.py` | 识别弹窗、保存现场、生成恢复候选并执行单步复核。 |
+| 只读清理扫描 | `boss/message_cleanup.py` | 保守时间/身份/候选纯函数和只读分页 dry-run；不删除、不写库、不保存证据。 |
 | 共享运行与持久化 | `context.py`、`records.py`、`decision.py`、`handlers.py`、`llm.py` | 运行上下文、九表事务、通用决定合同、兼容入口和模型适配边界；供多个工作流复用。 |
 | 包导出与文档 | `__init__.py`、`AGENTS.md`、`CLAUDE.md` | 惰性导出、目录索引和运行时规则转引，不承载业务顺序。 |
 
-`workflows/boss/` 中辅助文件的存在不等于新增对外工作流；只有 CLI 合同和实机验收都定义后，才能登记为新的工作流入口。未来的消息清理实现应继续复用 `records.py` 和 `actions/boss/`，不得在本目录复制设备原语或另建第二套持久化层。
+`workflows/boss/` 中辅助文件的存在不等于新增对外工作流；只有 CLI 合同和实机验收都定义后，才能登记为新的工作流入口。消息清理当前只登记只读 dry-run；未来的 B4 删除动作应继续复用 `records.py` 和 `actions/boss/`，不得在本目录复制设备原语或另建第二套持久化层。
 
 ## 对外工作流入口
 
@@ -70,6 +71,17 @@ python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-res
 
 `boss/chat_shortcut.py` 处理当前聊天顶部入口的单次点击，或显式取消附件简历预览。它保存点击前后页面、XML、截图和脱敏摘要，未知结果不重放；该入口不并入日常未读批次，也不承担自动回复判断。
 
+### 4. 消息清理只读 dry-run `cleanup`
+
+```text
+python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
+  -> cli/commands/cleanup.py
+  -> workflows/boss/message_cleanup.py:run_message_cleanup
+  -> actions/boss（B3 open_messages / read_conversation_list / scroll_conversations）
+```
+
+`boss/message_cleanup.py` 定义保守时间/身份/候选纯函数（`parse_conversation_time`、`cleanup_cutoff`、`is_cleanup_eligible`、`cleanup_identity`、`classify_cleanup_candidate`）和 `run_message_cleanup(actions, *, deletion_days, dry_run, operation_id, timeout_s, now=None)`。当前只支持 `dry_run=True`：单次采样上海时间 `now` 和严格 N 个 24 小时 cutoff，只复用 B3 打开/读取/滚动完成分页、跨屏去重和候选分类，返回脱敏计数；不删除、不写数据库、不保存证据、不切换或恢复筛选。非 dry-run 在访问任何设备动作前返回 `reason=deletion_not_calibrated`。B4 删除动作、菜单/确认框校准、删除审计与实机验收仍未实现。
+
 ## 根目录文件索引
 
 - `__init__.py`：按请求惰性导出通用与 BOSS 工作流主要类型和入口，避免导入一个工作流时加载无关依赖。
@@ -95,6 +107,7 @@ python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-res
 - `checkpoint.py`：在 `workflow_decisions` 保存未读阶段、目标、observation/capture/pending 键、恢复次数、页面/前台、筛选、副作用状态和证据引用。
 - `graph_runtime.py`：装配同步 LangGraph/SqliteSaver 运行时，按业务库派生检查点文件；不持有设备、模型或业务顺序。
 - `chat_shortcut.py`：聊天顶部单次点击或显式取消独立工作流。
+- `message_cleanup.py`：保守时间/身份/候选纯函数和只读分页 dry-run 扫描；不删除、不写库、不保存证据。
 - `AGENTS.md`：`boss/` 文件职责、接口合同和阶段状态。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引该层指南。
 
@@ -109,7 +122,8 @@ CLI
 │                     -> unread_capture.py / hr_decision.py / unread_visual.py
 │                     -> unread_recovery.py / checkpoint.py / graph_runtime.py
 │                     -> actions/boss + records.py
-└── chat-shortcut -> boss/chat_shortcut.py -> actions/boss
+├── chat-shortcut -> boss/chat_shortcut.py -> actions/boss
+└── cleanup       -> boss/message_cleanup.py -> actions/boss（只读 B3）
 ```
 
 - `records.py` 是共享业务持久化边界；工作流不得在节点内另拼一套九表写入逻辑。

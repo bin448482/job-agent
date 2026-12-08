@@ -67,6 +67,7 @@ class LoadSettingsTests(unittest.TestCase):
         self.assertEqual(settings.default_timeout_s, 5.0)
         self.assertEqual(settings.llm_api_key, "")
         self.assertEqual(settings.llm_timeout_s, 60.0)
+        self.assertEqual(settings.message_cleanup_days, 7)
 
     def test_file_overrides_values(self) -> None:
         """文件中的键覆盖默认值，未出现的键保持默认。"""
@@ -77,13 +78,15 @@ class LoadSettingsTests(unittest.TestCase):
                 "ADB_PATH=C:/tools/adb.exe\n"
                 "DB_PATH=data/custom.db\n"
                 "DEFAULT_TIMEOUT_S=2.5\n"
-                "LLM_MODEL=test-model\n",
+                "LLM_MODEL=test-model\n"
+                "MESSAGE_CLEANUP_DAYS=3\n",
             )
             settings = load_settings(path)
         self.assertEqual(settings.adb_path, "C:/tools/adb.exe")
         self.assertEqual(settings.db_path, "data/custom.db")
         self.assertEqual(settings.default_timeout_s, 2.5)
         self.assertEqual(settings.llm_model, "test-model")
+        self.assertEqual(settings.message_cleanup_days, 3)
         self.assertEqual(settings.boss_package, "com.hpbr.bosszhipin")
 
     def test_invalid_values_and_unknown_keys_fail(self) -> None:
@@ -95,6 +98,12 @@ class LoadSettingsTests(unittest.TestCase):
             "DEFAULT_TIMEOUT_S=abc\n",
             "DEFAULT_TIMEOUT_S=0\n",
             "LLM_TIMEOUT_S=inf\n",
+            "MESSAGE_CLEANUP_DAYS=0\n",
+            "MESSAGE_CLEANUP_DAYS=-1\n",
+            "MESSAGE_CLEANUP_DAYS=1.5\n",
+            "MESSAGE_CLEANUP_DAYS=true\n",
+            "MESSAGE_CLEANUP_DAYS=\n",
+            "MESSAGE_CLEANUP_DAYS=7天\n",
         )
         for text in cases:
             with self.subTest(text=text):
@@ -106,9 +115,13 @@ class LoadSettingsTests(unittest.TestCase):
         """按用户要求，同名系统环境变量不得影响配置结果。"""
 
         with tempfile.TemporaryDirectory() as directory:
-            with mock.patch.dict(os.environ, {"ADB_PATH": "/from/system/adb"}):
+            with mock.patch.dict(
+                os.environ,
+                {"ADB_PATH": "/from/system/adb", "MESSAGE_CLEANUP_DAYS": "2"},
+            ):
                 settings = load_settings(Path(directory) / ".env")
         self.assertEqual(settings.adb_path, "adb")
+        self.assertEqual(settings.message_cleanup_days, 7)
 
     def test_to_adb_config_uses_configured_path(self) -> None:
         """生成的设备配置携带 .env 中的 ADB 路径。"""

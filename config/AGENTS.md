@@ -33,6 +33,7 @@ device_config = settings.to_adb_config()
 | `BATCH_SIZE` | `5` | BOSS 单批次目标沟通职位数 |
 | `DAILY_JOB_LIMIT` | `10` | 本机自然日内成功完成职位额度 |
 | `JOB_COOLDOWN_MINUTES` | `30` | 完成批次或有完成的时间预算停止后的冷却 |
+| `MESSAGE_CLEANUP_DAYS` | `7` | 消息清理保留天数；正整数天，严格按 N 个 24 小时计算截止时间 |
 | `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_TIMEOUT_S` | 空 / 空 / 空 / `60` | 新职位招呼使用的 OpenAI 兼容生成接口；密钥只从 `.env` 加载 |
 | `LLM_GRADER_BASE_URL` / `LLM_GRADER_MODEL` / `LLM_GRADER_API_KEY` | 空 | promptfoo 可选独立评分接口；未配置时由评估端回退到 `LLM_*` |
 

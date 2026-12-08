@@ -92,7 +92,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
-    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs、unread-messages 和 chat-shortcut")
+    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs、unread-messages、chat-shortcut 和 cleanup")
     workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（设备工作流必填）")
     workflow_parser.add_argument("--action", choices=["resume", "confirm-resume", "wechat", "phone", "cancel"], help="chat-shortcut 顶部入口；confirm-resume 确认当前附件简历预览，cancel 关闭预览")
     workflow_parser.add_argument("--expect-conversation", default=None, help="chat-shortcut cancel 关闭后核对的会话键")
@@ -119,6 +119,10 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         help="明确授权本次未读 HR 在非拒绝会话中请求交换电话一次",
     )
     workflow_parser.add_argument("--max-seconds", type=int, default=600, help="本次工作流的总时间预算秒数（默认：600）")
+    workflow_parser.add_argument(
+        "--dry-run", action="store_true",
+        help="仅扫描并输出候选摘要，不产生删除副作用（仅 cleanup）",
+    )
     workflow_parser.add_argument(
         "--evidence-dir",
         help="可选：保存 open_job 同一次点击前后截图/XML、目标矩形和点击点；建议放在忽略的 data/acceptance 下",
@@ -160,6 +164,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         if any(argument in {"-h", "--help"} for argument in arguments):
             parser.parse_args(arguments)
         args = parser.parse_args(arguments)
+        if args.command == "workflow" and getattr(args, "workflow_id", None) == "cleanup":
+            from .commands.cleanup import (
+                cleanup_argument_error,
+                cleanup_command as run_cleanup,
+                cleanup_failure,
+                cleanup_not_calibrated,
+                new_cleanup_operation_id,
+            )
+
+            operation_id = new_cleanup_operation_id()
+            if not bool(getattr(args, "dry_run", False)):
+                return emit_json(cleanup_not_calibrated(operation_id), 1)
+            reason = cleanup_argument_error(args)
+            if reason is not None:
+                return emit_json(cleanup_failure(operation_id, reason, dry_run=True), 2)
+            try:
+                settings = load_settings()
+            except ConfigError:
+                return emit_json(
+                    cleanup_failure(operation_id, "settings_invalid", dry_run=True), 2,
+                )
+            args.settings = settings
+            return run_cleanup(args)
+        if args.command == "workflow" and getattr(args, "dry_run", False) is True:
+            return emit_json({
+                "workflow": getattr(args, "workflow_id", None) or "unknown",
+                "status": "failed",
+                "reason": "dry_run_unsupported",
+                "errors": ["dry_run_unsupported"],
+            }, 2)
         if (
             args.command == "workflow"
             and (
