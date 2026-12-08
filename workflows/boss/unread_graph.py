@@ -291,14 +291,15 @@ class _UnreadRuntime:
 
     def put_top_entries(
         self, conversation_key: str, states: dict[str, Any], *,
-        capture_key: Any, evidence_ref: str,
+        capture_key: Any, evidence_ref: str, overall_route: str,
     ) -> None:
-        """按会话暂存联合审核三入口状态，并绑定其实际依据的采集键与证据引用。"""
+        """按会话暂存联合审核三入口状态，并绑定其依据的采集键、帧引用与整体结论。"""
 
         with self.scratch_lock:
             self.top_entries[conversation_key] = {
                 "states": dict(states), "touched": False,
                 "capture_key": capture_key, "evidence_ref": evidence_ref,
+                "overall_route": overall_route,
             }
 
     def get_top_entries(self, conversation_key: Any) -> Any:
@@ -1183,26 +1184,27 @@ class _UnreadGraphNodes:
                 target=ref, label=label,
             )
         except Exception:
-            # 工作线程分支内的异常必须收敛为私有暂停结果，不抛到图外。
+            # 工作线程分支内的异常必须收敛为私有暂停结果，不抛到图外；此时没有
+            # 模型结论，只保留稳定原因与已知证据引用，不写原文或图像。
             return {"capture_review_result": {
                 "status": "error", "route": "pause",
                 "reason": "capture_visual_unavailable", "evidence_ref": frame_ref,
             }}
         if result.status == "input_invalid":
-            return {"capture_review_result": {
-                "status": "invalid", "route": "pause",
-                "reason": "capture_visual_invalid", "evidence_ref": frame_ref,
-            }}
+            return {"capture_review_result": self._capture_failure(
+                "invalid", "pause", "capture_visual_invalid", frame_ref,
+                capture_ref, result, label,
+            )}
         if result.route == "recover":
-            return {"capture_review_result": {
-                "status": "pause", "route": "recover",
-                "reason": "visual_blocking_dialog", "evidence_ref": frame_ref,
-            }}
+            return {"capture_review_result": self._capture_failure(
+                "pause", "recover", "visual_blocking_dialog", frame_ref,
+                capture_ref, result, label,
+            )}
         if result.route != "proceed":
-            return {"capture_review_result": {
-                "status": "pause", "route": "pause",
-                "reason": "capture_visual_not_confirmed", "evidence_ref": frame_ref,
-            }}
+            return {"capture_review_result": self._capture_failure(
+                "pause", "pause", "capture_visual_not_confirmed", frame_ref,
+                capture_ref, result, label,
+            )}
         try:
             payload = self._review_payload(
                 review_point="unread_capture", stage="capture_check", label=label,
@@ -1219,6 +1221,33 @@ class _UnreadGraphNodes:
                 "status": "ok", "route": "proceed", "reason": None,
                 "evidence_ref": frame_ref,
             },
+        }
+
+    def _capture_failure(
+        self, status: str, route: str, reason: str, frame_ref: str,
+        capture_ref: str, result: Any, label: str,
+    ) -> dict[str, Any]:
+        """构造采集审核失败的脱敏结果，并暂存待串行节点落库的审核 payload。
+
+        审核失败同样要留下可关联的视觉结论与帧引用，但本节点可能在只读工作线程中
+        运行，不能写库；这里只把脱敏 payload 放进本进程存储，由汇合后的串行审计
+        节点恰写入一次。模型异常没有结论时由调用方走另一分支，不经过此处。
+        """
+
+        try:
+            payload = self._review_payload(
+                review_point="unread_capture", stage="capture_check", label=label,
+                result=result,
+            )
+            self.r.put_review(frame_ref, (capture_ref, payload))
+        except Exception:
+            return {
+                "status": "error", "route": "pause",
+                "reason": "capture_visual_unavailable", "evidence_ref": frame_ref,
+            }
+        return {
+            "status": status, "route": route, "reason": reason,
+            "evidence_ref": frame_ref, "audit_required": True,
         }
 
     @_timed("hr_intent")
@@ -1294,7 +1323,25 @@ class _UnreadGraphNodes:
         status = "pause" if result.get("terminal") == "paused" else (
             "recover" if result.get("recover_stage") else "ok")
         self.r.record_phase("merge", started, status, wait_ms=None if wait_s is None else wait_s * 1000.0)
+        if result.get("stage") == "merge_audit_capture":
+            # 采集审核失败：只读分支不能写库，由紧随其后的串行节点落定向审计后暂停。
+            return {**result, "terminal": None, "status": None, "reason": None,
+                    "finished": None, "pause_reason": None}
         return result
+
+    def audit_capture_failure(self, state: UnreadGraphState) -> dict[str, Any]:
+        """串行落库采集审核失败审计，随后按原原因暂停；每次失败恰写一次。"""
+
+        review = state.get("capture_review_result") or {}
+        record = self.r.pop_review(review.get("evidence_ref"))
+        if record is not None and not self._save_review(record[0], record[1]):
+            return {"stage": "audit_capture_failure", **_pause(
+                state, "visual_review_record_failed", "chat")}
+        reason = review.get("reason") or "capture_visual_not_confirmed"
+        if review.get("route") == "recover":
+            return self._request_recovery(
+                state, "open_capture", "chat", "visual_blocking_dialog")
+        return {"stage": "audit_capture_failure", **_pause(state, reason, "chat")}
 
     def _merge_conversation_results(self, state: UnreadGraphState) -> dict[str, Any]:
         """汇合节点主体：仅校验结果并决定路由，不做任何设备或数据库写入。"""
@@ -1305,6 +1352,9 @@ class _UnreadGraphNodes:
         if not isinstance(review, dict):
             return {"stage": "merge_conversation_results", **_pause(
                 state, "capture_visual_not_confirmed", "chat")}
+        if review.get("audit_required"):
+            # 审核失败也要留痕：转到串行节点恰写一次脱敏审核记录后暂停。
+            return {"stage": "merge_audit_capture"}
         if review.get("route") == "recover":
             return self._request_recovery(
                 state, "open_capture", "chat", "visual_blocking_dialog")
@@ -1623,13 +1673,21 @@ class _UnreadGraphNodes:
         if not authorized:
             self.r.counts[f"{kind}_not_authorized"] += 1
             return {"stage": f"{kind}_action", f"{kind}_state": "not_authorized"}
+        cache = self.r.get_top_entries(conversation_key)
+        if isinstance(cache, dict) and cache.get("overall_route") != "proceed":
+            # 整体联合结论非 proceed：三入口全部保持现场，不得改走单入口审核绕开。
+            self._bump(f"{kind}_joint_hold")
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(
+                state, "top_entries_not_confirmed", "chat")}
         joint = self._fresh_joint_entry(state, kind, conversation_key)
         if joint is not None:
             applied = self._apply_joint_entry(state, ref, conversation_key, kind, joint)
             if applied is not None:
                 return applied
-            # 联合审核给出 keep/hold 或帧不可读：回退到本入口重新采集与单入口审核，
-            # 不用同一帧强行点击；确实不可操作时由既有合同暂停。
+            # 联合审核已有结论但该入口证据失效：保持现场，不降级为单入口审核。
+            self._bump(f"{kind}_joint_hold")
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(
+                state, "top_entries_not_confirmed", "chat")}
         if kind == "resume":
             return self._run_resume(state, ref, conversation_key)
         return self._run_exchange(state, ref, conversation_key, kind)
@@ -1933,6 +1991,7 @@ class _UnreadGraphNodes:
         self.r.put_top_entries(
             conversation_key, states,
             capture_key=state.get("capture_key"), evidence_ref=frame.reference,
+            overall_route=review.result.route,
         )
         return {
             "stage": "top_entries",
@@ -3322,6 +3381,9 @@ def _route_after_merge(state: UnreadGraphState) -> str:
     if state.get("stage") == "merge_recompute":
         # 分支在无业务库句柄的工作线程中运行：回主线程按已存快照串行补算。
         return "infer_hr_intent_serial"
+    if state.get("stage") == "merge_audit_capture":
+        # 采集审核失败：先由串行节点落定向审计记录，再按原原因暂停。
+        return "audit_capture_failure"
     return "persist_conversation_results"
 
 
@@ -3442,6 +3504,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_node("infer_hr_intent", nodes.infer_hr_intent)
     builder.add_node("infer_hr_intent_serial", nodes.infer_hr_intent_serial)
     builder.add_node("merge_conversation_results", nodes.merge_conversation_results)
+    builder.add_node("audit_capture_failure", nodes.audit_capture_failure)
     builder.add_node("persist_conversation_results", nodes.persist_conversation_results)
     builder.add_node("decide", nodes.decide)
     builder.add_node("review_top_entries", nodes.review_top_entries)
@@ -3509,8 +3572,15 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_conditional_edges("merge_conversation_results", _route_after_merge, {
         "persist_conversation_results": "persist_conversation_results",
         "infer_hr_intent_serial": "infer_hr_intent_serial",
+        "audit_capture_failure": "audit_capture_failure",
         "recover": "recover", "finalize": "finalize",
     })
+    builder.add_conditional_edges(
+        "audit_capture_failure", _route_after_serial_intent, {
+            "recover": "recover", "finalize": "finalize",
+            "merge_conversation_results": "merge_conversation_results",
+        },
+    )
     builder.add_conditional_edges(
         "infer_hr_intent_serial", _route_after_serial_intent, {
             "merge_conversation_results": "merge_conversation_results",
@@ -3585,6 +3655,7 @@ def _base_counts() -> dict[str, int]:
         "phone_entry_performed", "phone_entry_not_performed",
         "phone_confirm_performed", "phone_confirm_not_performed",
         "reply_send_reconciled", "top_entry_evidence_stale",
+        "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
     )
     return {key: 0 for key in keys}
 
