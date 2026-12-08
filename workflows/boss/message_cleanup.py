@@ -272,6 +272,17 @@ def _record_outcome(state: _ScanState, key: tuple[str, ...], status: str) -> boo
     return False
 
 
+def _observe_filter(state: _ScanState, page: ListPage[ConversationSummary]) -> None:
+    """记录一页的筛选事实；向上/向下任何阶段的筛选变化或未知都不得丢失。"""
+
+    state.page = page.page or state.page
+    state.filter_active = page.filter_active
+    if page.filter_active is True:
+        state.filter_seen_active = True
+    elif page.filter_active is None:
+        state.filter_seen_unknown = True
+
+
 def _consume_page(
     state: _ScanState,
     page: ListPage[ConversationSummary],
@@ -281,12 +292,7 @@ def _consume_page(
 ) -> None:
     """把一页会话合并到跨视口状态并按唯一身份保守去重。"""
 
-    state.page = page.page or state.page
-    state.filter_active = page.filter_active
-    if page.filter_active is True:
-        state.filter_seen_active = True
-    elif page.filter_active is None:
-        state.filter_seen_unknown = True
+    _observe_filter(state, page)
     complete_identities = tuple(cleanup_identity(item) for item in page.items)
     reference_identities = tuple(_reference_identity(item.ref) for item in page.items)
     overlap_identities = {
@@ -390,15 +396,19 @@ def _failure(operation_id: str, reason: str, *, cleanup_days: int = 0) -> dict[s
 
 def _scroll_to_top(
     actions: Any,
+    state: _ScanState,
     current: ListPage[ConversationSummary],
     *,
     deadline: float,
 ) -> tuple[ListPage[ConversationSummary], bool, bool]:
     """只向上移动到已证明的顶部，不消费页码；返回视口、顶部证据和预算耗尽状态。
 
-    顶部证据来自显式顶部标记，或向上滚动不再产生新内容（已无更早会话）。
+    只有显式顶部标记才证明到顶；单次向上 `changed=False` 只说明这次手势没有
+    移动视口（可能是中间手势未生效），不能据此断言已在列表顶部，因此保守返回未证明。
+    向上阶段每页都记录筛选事实，避免中途筛选切换或未知被丢弃。
     """
 
+    _observe_filter(state, current)
     seen: set[str] = set()
     if current.viewport_id is not None:
         seen.add(current.viewport_id)
@@ -407,8 +417,9 @@ def _scroll_to_top(
         if remaining <= 0:
             return current, False, True
         following = actions.scroll_conversations("up", timeout_s=remaining)
+        _observe_filter(state, following)
         if following.changed is False:
-            return following, True, False
+            return following, False, False
         if following.viewport_id is not None:
             if following.viewport_id in seen:
                 return following, False, False
@@ -500,7 +511,7 @@ def run_message_cleanup(
 
     current = actions.read_conversation_list(timeout_s=remaining)
     current, top_proven, budget_exhausted = _scroll_to_top(
-        actions, current, deadline=deadline,
+        actions, state, current, deadline=deadline,
     )
     _consume_page(state, current, now=sampled_now, cutoff=cutoff)
     gap = False
