@@ -82,11 +82,29 @@ python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
 
 `boss/message_cleanup.py` 定义保守时间/身份/候选纯函数（`parse_conversation_time`、`cleanup_cutoff`、`is_cleanup_eligible`、`cleanup_identity`、`classify_cleanup_candidate`）和 `run_message_cleanup(actions, *, deletion_days, dry_run, operation_id, timeout_s, now=None)`。当前只支持 `dry_run=True`：单次采样上海时间 `now` 和严格 N 个 24 小时 cutoff，只复用 B3 打开/读取/滚动完成分页、跨屏去重和候选分类，返回脱敏计数；不删除、不写数据库、不保存证据、不切换或恢复筛选。非 dry-run 在访问任何设备动作前返回 `reason=deletion_not_calibrated`。B4 删除动作、菜单/确认框校准、删除审计与实机验收仍未实现。
 
+### 消息清理派发预留接口（供未来 B4 编排调用）
+
+`records.py` 为删除阶段提供按本次运行去重的派发预留/审计接口，当前 dry-run 不调用它、不访问数据库：
+
+```text
+reserve_message_cleanup(ctx, *, subject_key, scan=None) -> MessageCleanupLease
+record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence=None) -> bool
+```
+
+合同：
+
+- 以 `workflow_decisions` 记录 `workflow_id='message_cleanup'`、`decision_type='message_cleanup'`、`subject_type='conversation'`，`subject_key` 为会话指纹（稳定 ID 或完整身份键）；不写 `hr_conversations`/`hr_messages`，不新增表。
+- 去重范围限定在 `ctx.operation_id`：同次运行同一 `subject_key` 最多派发一次（重复请求返回 `authority=False`、`reason='duplicate_subject'`）；本次运行已有 `reserved`（前次 pending 未落结果）或 `unknown` 时拒绝派发下一条（`authority=False`、`reason='unresolved_predecessor'`），即 unknown 后停止后续预留。
+- 跨运行可重新评估：新的显式 operation 以独立去重域重新读取手机现状再派发，历史决定不直接授权删除。
+- 事务用 `BEGIN IMMEDIATE`（`_begin_immediate`）串行化，使独立连接的并发派发只有一方取得执行权；`reserve` 写入失败抛 `message_cleanup_reserve_failed` 并回滚，不留下可被误认的 `reserved`。
+- `record_message_cleanup_result` 允许 `performed`/`unknown`/`not_performed`：`reserved` 只能转为一次终态；同一结果重复回写不改记录（带证据时仅追加观察），不同结果覆盖抛 `message_cleanup_state_conflict`；写入失败抛错，调用方必须停止后续外部动作。
+- `dry_run` 路径保持无库访问，本接口仅由未来 B4 删除编排在取得用户授权后调用。
+
 ## 根目录文件索引
 
 - `__init__.py`：按请求惰性导出通用与 BOSS 工作流主要类型和入口，避免导入一个工作流时加载无关依赖。
 - `context.py`：保存一次批次运行共享的 SQLite 连接、唯一 operation ID、单调时钟和总时间预算。
-- `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定、operation、`graph_action`、`hr_reply`、采集快照、视觉审核和未读检查点；负责事务、幂等、预留/核销和审计边界，是各工作流的共享持久化层。
+- `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定、operation、`graph_action`、`hr_reply`、采集快照、视觉审核、未读检查点和消息清理派发预留；负责事务、幂等、预留/核销和审计边界，是各工作流的共享持久化层。
 - `decision.py`：通用工作流决定/结果类型、同步/异步执行管线及 `WorkflowDatabase` Protocol。
 - `handlers.py`：通用决定管线的未读 HR/新职位同步与异步入口；当前 BOSS 正式 CLI 不经过该兼容层。
 - `llm.py`：保留现有配置校验和固定招呼兼容函数，不发起真实模型请求；HR 语义判断位于 `boss/hr_decision.py`。
