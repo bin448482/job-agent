@@ -623,7 +623,9 @@ def _visual_badge(
         ):
             overlays.append(bounds)
     if len(overlays) != 1:
-        return None, "no_visible_unread_marker" if not overlays else "badge_overlay_ambiguous"
+        # 真机行目前只有包住头像的空 badge_view，没有可校准的右上角小角标子控件；
+        # 无法定位角标区域，既不能据此判未读，也不能据空白判已读（见设计说明§7）。
+        return None, "badge_subcontrol_unavailable" if not overlays else "badge_overlay_ambiguous"
     pixels = _red_pixels(frame, overlays[0])
     if pixels is None:
         return None, "badge_image_region_invalid"
