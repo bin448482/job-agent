@@ -6,6 +6,7 @@ import html
 import json
 import struct
 import tempfile
+import time
 import unittest
 import zlib
 from functools import lru_cache
@@ -576,6 +577,30 @@ class BossMessagesTests(unittest.TestCase):
                 )
         self.assertEqual(raised.exception.reason, "identity_mismatch")
         self.assertFalse(any(call[0] in {"tap", "input_text", "prepare_text_input"} for call in device.calls))
+
+    def test_send_text_verify_identity_false_sends_by_context_only(self) -> None:
+        """未读回复不按列表身份拦截：联系人/公司/职位全不同仍发送成功。"""
+
+        greeting = "您好，我关注这个岗位。"
+        other_identity = {"contact": "李四", "company": "另一家公司", "job": "另一个职位"}
+        chat_before = _send_chat_xml(**other_identity)
+        chat_draft = _send_chat_xml(input_text=greeting, **other_identity)
+        chat_after = _send_chat_xml(outbound=(greeting,), **other_identity)
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-send-context-only", log_dir=log_dir)
+            device = _FakeDevice(trace, [chat_before, chat_draft, chat_after])
+            result = messages.send_text(
+                BossActions(device), ref, greeting,
+                keyboard_package="com.android.adbkeyboard",
+                deadline=time.monotonic() + 10.0,
+                operation_id="offline-send-context-only",
+                verify_identity=False,
+            )
+
+        self.assertEqual(result.status, "performed")
+        self.assertEqual(result.new_outbound_messages, 1)
+        self.assertEqual(result.input_method_restore, "restored")
 
     def test_send_text_unknown_history_and_restore_failure_are_reported_separately(self) -> None:
         """历史同文不能证明本轮发送，恢复失败也不覆盖已核验发送结果。"""

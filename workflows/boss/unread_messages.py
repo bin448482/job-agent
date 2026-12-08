@@ -222,14 +222,15 @@ def _same_context(fresh: ConversationView, capture: dict[str, Any]) -> bool:
 
 def _fresh_target(actions: BossActions, ref: ConversationRef, capture: dict[str, Any],
                   message_key: str, ctx: RunContext) -> bool:
-    """发送前复核当前会话仍是模型作决定时的同一会话和上下文。"""
+    """发送前复核当前会话仍是模型作决定时的同一聊天上下文。
 
-    fresh = actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx))
-    return (fresh.ref is not None and not fresh.ref.identity_ambiguous
-            and all(expected is None or actual == expected for expected, actual in (
-                (ref.contact, fresh.ref.contact), (ref.company, fresh.ref.company),
-                (ref.job, fresh.ref.job), (ref.stable_id, fresh.ref.stable_id)))
-            and message_key == capture.get("target_message_key") and _same_context(fresh, capture))
+    ref 仅保持调用方签名兼容，不参与比较：列表行的联系人/公司/职位/稳定 ID
+    不再作为未读回复的发送前置条件，同一会话由目标消息键相同且有序消息
+    上下文未变化来证明。
+    """
+
+    fresh = actions.read_conversation(timeout_s=_timeout(ctx))
+    return message_key == capture.get("target_message_key") and _same_context(fresh, capture)
 
 
 def _previous_decision(previous: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
@@ -484,6 +485,9 @@ def _process_capture(
             reply_text,
             keyboard_package=keyboard_package,
             timeout_s=_timeout(ctx),
+            # 未读回复不按列表身份拦截：同一会话已由 _fresh_target 的
+            # 发送前上下文一致（目标消息键 + 有序消息序列）证明。
+            verify_identity=False,
         )
     except BossActionError as error:
         action_result = "unknown" if error.effect_may_have_occurred else "not_performed"

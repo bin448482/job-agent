@@ -1864,6 +1864,7 @@ def send_text(
     keyboard_package: str,
     resume_verified_draft: bool = False,
     before_send: Callable[[], bool] | None = None,
+    verify_identity: bool = True,
     deadline: float,
     operation_id: str,
 ) -> SendTextResult:
@@ -1872,6 +1873,11 @@ def send_text(
     ``before_send`` 在全文输入核验通过、发送点击之前调用。返回 False 时
     不记录发送基线、不点击发送，并以 ``input_review_rejected`` 返回
     not_performed；调用方据此把输入与发送的审核/预留分开。
+
+    ``verify_identity=False`` 供未读回复使用：职位只是列表展示元数据，不参与
+    聊天身份核对；同一会话由调用方以发送前上下文一致（目标消息键与有序消息
+    序列未变化）保证，因此跳过全部 ``_verify_chat_identity`` 与职位文本核对，
+    只保留页面、输入框、草稿、全文与新增出站等机械核验。
     """
 
     if not isinstance(ref, ConversationRef):
@@ -1881,9 +1887,10 @@ def send_text(
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.CHAT or xml is None:
         raise _error(actions, "unsupported_page", operation_id, page)
-    _verify_chat_identity(actions, xml, ref, page, operation_id)
+    if verify_identity:
+        _verify_chat_identity(actions, xml, ref, page, operation_id)
     root = ET.fromstring(xml)
-    if ref.job and not _contains_identity(_all_labels(root), ref.job):
+    if verify_identity and ref.job and not _contains_identity(_all_labels(root), ref.job):
         raise _error(actions, "identity_mismatch", operation_id, page)
     fields = _edit_fields(root)
     if len(fields) != 1:
@@ -1930,7 +1937,8 @@ def send_text(
                 refreshed_page, refreshed_xml = _read_page(actions, send_deadline, operation_id)
                 if refreshed_page.kind != PageKind.CHAT or refreshed_xml is None:
                     raise _error(actions, "chat_changed", operation_id, refreshed_page)
-                _verify_chat_identity(actions, refreshed_xml, ref, refreshed_page, operation_id)
+                if verify_identity:
+                    _verify_chat_identity(actions, refreshed_xml, ref, refreshed_page, operation_id)
                 refreshed_root = ET.fromstring(refreshed_xml)
                 refreshed_fields = _edit_fields(refreshed_root)
                 if len(refreshed_fields) != 1:
@@ -1954,7 +1962,8 @@ def send_text(
                 input_page, input_xml = _read_page(actions, send_deadline, operation_id)
                 if input_page.kind != PageKind.CHAT or input_xml is None:
                     raise _error(actions, "input_verification_unavailable", operation_id, input_page, effect=True)
-                _verify_chat_identity(actions, input_xml, ref, input_page, operation_id)
+                if verify_identity:
+                    _verify_chat_identity(actions, input_xml, ref, input_page, operation_id)
                 input_root = ET.fromstring(input_xml)
                 input_fields = _edit_fields(input_root)
                 if (len(input_fields) == 1 and input_fields[0].attrib.get("text", "") != text
@@ -1975,7 +1984,8 @@ def send_text(
                         input_page, input_xml = _read_page(actions, send_deadline, operation_id)
                         if input_page.kind != PageKind.CHAT or input_xml is None:
                             raise _error(actions, "input_verification_unavailable", operation_id, input_page, effect=True)
-                        _verify_chat_identity(actions, input_xml, ref, input_page, operation_id)
+                        if verify_identity:
+                            _verify_chat_identity(actions, input_xml, ref, input_page, operation_id)
                         input_root = ET.fromstring(input_xml)
                         input_fields = _edit_fields(input_root)
                 if len(input_fields) != 1 or input_fields[0].attrib.get("text", "") != text:
@@ -1996,7 +2006,8 @@ def send_text(
                     result_page, result_xml = _read_page(actions, send_deadline, operation_id)
                     if result_page.kind != PageKind.CHAT or result_xml is None:
                         raise _error(actions, "send_result_unknown", operation_id, result_page, effect=True)
-                    _verify_chat_identity(actions, result_xml, ref, result_page, operation_id)
+                    if verify_identity:
+                        _verify_chat_identity(actions, result_xml, ref, result_page, operation_id)
                     result_root = ET.fromstring(result_xml)
                     after_view = _view_from_xml(result_page, result_xml, ref)
                     added_indexes, baseline_tail = _added_message_indexes(

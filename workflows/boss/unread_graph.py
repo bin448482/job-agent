@@ -2801,6 +2801,9 @@ class _UnreadGraphNodes:
                 timeout_s=_timeout(self.r.ctx),
                 resume_verified_draft=resume_existing,
                 before_send=before_send,
+                # 未读回复不按列表身份拦截：同一会话已由 _fresh_target 的
+                # 发送前上下文一致（目标消息键 + 有序消息序列）证明。
+                verify_identity=False,
             )
         except BossActionError as error:
             action_result = "unknown" if error.effect_may_have_occurred else "not_performed"

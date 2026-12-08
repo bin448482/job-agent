@@ -580,3 +580,28 @@ class ChatShortcutResult:
 ## 未读筛选入口与列表滚动
 
 B3 在消息列表区分右上角筛选按钮缺失和点击后面板未确认。前者通过 `ListPage.status_evidence` 交给工作流按视口滚动查找；后者保留现场。按钮存在时依次核验未读选项、选中状态、确认按钮以及筛选生效后的列表。
+
+## 发送前身份核对（2026-12-09）
+
+**目标**：解决真机未读回复在同一联系人/公司的聊天页被 `identity_mismatch` 拒绝的问题。聊天页头部只有 `tv_title` 联系人和 `tv_sub_title`（形如“公司 · HRM”），没有 `tv_position_name` 等职位字段；按列表行职位文本拦截会导致聊天页不显示职位时永远无法发送。
+
+**功能与规则**：
+
+- `send_text` 新增 `verify_identity: bool = True` 关键字参数。
+- 默认 `verify_identity=True`（`new_jobs` 固定招呼路径）：行为与既有版本完全一致——先 `_verify_chat_identity` 核对聊天身份（稳定会话 ID 或联系人+公司），再要求列表行职位文本出现在页面标签中，缺失或不同按 `identity_mismatch` 拒绝。
+- 未读回复路径 `verify_identity=False`：职位只是列表/展示元数据，不参与聊天身份核对；联系人、公司、职位与列表行不同不拦截发送。同一会话由工作流以发送前上下文一致保证：目标消息键相同且有序消息序列（`_same_context`）未变化，否则返回 False 不发送。
+- 两种口径下均保留的机械安全条件：当前页必须是 CHAT（`unsupported_page`/`chat_changed`）、输入框唯一（`message_input_unavailable`）、占位无法判读（`input_placeholder_ambiguous`）、已有陌生草稿（`draft_present`）、输入后全文不一致（`input_text_unconfirmed`）、发送控件不可定位（`send_control_unavailable`）、发送预算不足（`send_restore_budget_unavailable`）、发送前审核拒绝（`input_review_rejected`）、发送失败/发送中状态与新增出站消息核验不变。
+
+**facade 签名**：
+
+```python
+def send_text(
+    self, ref: ConversationRef, text: str, *, keyboard_package: str, timeout_s: float,
+    resume_verified_draft: bool = False, before_send: Callable[[], bool] | None = None,
+    verify_identity: bool = True,
+) -> SendTextResult
+```
+
+**验证方式**：`tests/test_boss_messages.py` 离线合成回归——新增 `verify_identity=False` 用例覆盖联系人/公司/职位全不同仍 `performed` 且新增 1 条出站；默认口径联系人不同仍 `identity_mismatch` 且零点击零输入。实机复验以未读工作流实施计划为准。
+
+**已知限制**：本修正仅离线验证；真实发送尚未由本 Task 执行。默认口径下“聊天页必须显示职位文本”的既有限制仍在，仅供 `new_jobs` 固定招呼继续使用。

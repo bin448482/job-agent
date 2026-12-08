@@ -25,6 +25,8 @@
 
 消息列表的 `status_evidence` 中，`filter_control_absent` 表示已识别列表、没有可见筛选按钮且未显示筛选面板。点击筛选入口一次后，动作会在预算内重新读取面板，等待选项出现。
 
+2026-12-09 发送前身份核对口径修正：`send_text` 新增关键字参数 `verify_identity: bool = True`。默认 True 保持既有行为不变（`new_jobs` 固定招呼继续走联系人/公司严格核对与职位文本核对）。未读回复调用 `verify_identity=False`：职位只是列表/展示元数据，不参与聊天身份核对；联系人、公司、职位与列表行不同不拦截发送，同一会话由工作流以发送前上下文一致（目标消息键相同且有序消息序列未变化，见 `workflows/boss/unread_messages.py` 的 `_fresh_target`）保证。两种口径均保留全部机械安全条件：当前页必须仍是 CHAT、输入框唯一、占位/已有草稿保护、输入全文核验、发送单击一次、新增出站消息核验与输入法恢复报告。离线合成回归 `tests/test_boss_messages.py` 47 方法通过（含新增 1 方法：身份全不同 + `verify_identity=False` 仍 performed 且新增 1 条出站；默认口径联系人不同仍 `identity_mismatch` 零点）；实机复验以未读工作流实施计划为准，真实发送尚未由本 Task 执行。
+
 2026-12-07 B2 会话联系人缺失修正：`start_conversation` 以 `_restore_detail_identity` 返回的已核验详情字段补齐身份：联系人为 `detail_fields["recruiter"] or ref.recruiter`，职位为 `detail_fields["title"] or ref.title`，公司为 `detail_fields["company"] or ref.company`。聊天页显示联系人时必须与已核验详情招聘者一致，不同报 `identity_mismatch`（effect=true）；聊天页与详情都没有联系人时，在返回前报 `identity_unavailable`（effect=true），不得返回无联系人成功对象。`records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；工作流既有 unknown 决定处理和“沟通不重放”合同不变，历史 unknown 决定不清除。
 
 2026-12-07 招聘者角色与客户公司读取修正：列表 `tv_employer` 的“姓名 · 人才经纪人”与详情 `tv_boss_name` 的姓名共用 `_normalize_recruiter`，角色词表包含“人才经纪人”。列表 `tv_company_name` 与详情 `tv_com_name` 共用 `_normalize_company`，只剥离明确的 `客户公司：`/`客户公司:` 标签；详情缺少 `tv_com_name` 时，`tv_boss_title` 前段仅在角色不是代理机构/人才经纪人/猎头时作为公司回退，中介方不冒充客户公司；滚动后保留已核验品牌的既有分支要求初始公司非空。B2 `start_conversation` 继续复用 `jobs._restore_detail_identity`、`_detail_values` 和 `_identity_match`，聊天副标题解析也排除代理机构/人才经纪人。真不同公司或联系人仍返回 `identity_mismatch`。
