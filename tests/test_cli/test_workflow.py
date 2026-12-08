@@ -23,6 +23,7 @@ from workflows.boss.message_cleanup import (
     cleanup_identity,
     is_cleanup_eligible,
     parse_conversation_time,
+    run_message_cleanup_delete,
 )
 
 
@@ -667,6 +668,574 @@ class TestChatShortcutCommand(unittest.TestCase):
         args = routed.call_args.args[0]
         self.assertEqual(args.action, "cancel")
         self.assertEqual(args.expect_conversation, "0123456789abcdef")
+
+
+class _FakeCleanupActions:
+    """合成清理设备动作：按显式读队列返回列表页，记录筛选/删除调用顺序。"""
+
+    def __init__(self, *, reads, applied=None, filter_ok=True, restore_ok=True,
+                 delete_results=None, original_active=False):
+        """保存显式读队列、已读筛选结果页与删除结果队列。"""
+
+        self._reads = list(reads)
+        self._applied = applied
+        self._filter_ok = filter_ok
+        self._restore_ok = restore_ok
+        self._delete_results = list(delete_results or [])
+        self._deleted_keys = set()
+        self.original_active = original_active
+        self.delete_calls = []
+        self.filter_calls = []
+        self.restore_calls = []
+        self.call_order = []
+        self.device = SimpleNamespace(trace=SimpleNamespace(trace_id="synthetic-trace"))
+
+    def open_messages(self, *, timeout_s):
+        """返回合成消息列表页面状态。"""
+
+        from actions.boss.types import PageKind, PageState
+
+        self.call_order.append("open_messages")
+        return PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin")
+
+    def read_conversation_list(self, *, timeout_s):
+        """按队列弹出下一页；队列耗尽后重复最后一页并剔除已删除会话。"""
+
+        self.call_order.append("read_conversation_list")
+        page = self._reads.pop(0) if len(self._reads) > 1 else self._reads[0]
+        return _without_deleted(page, self._deleted_keys)
+
+    def set_conversation_filter(self, mode, *, timeout_s):
+        """模拟应用已读筛选；filter_ok=False 时返回未确认结果。"""
+
+        self.filter_calls.append(mode)
+        self.call_order.append("set_conversation_filter")
+        if not self._filter_ok:
+            return _list([], active=False, source="filter_state_unknown")
+        return self._applied if self._applied is not None else _list(
+            [], active=True, source="read",
+        )
+
+    def scroll_conversations(self, direction, *, timeout_s):
+        """不应在已到顶/底的合成视口上被调用。"""
+
+        self.call_order.append(f"scroll_{direction}")
+        raise AssertionError("scroll_conversations must not be called on a settled viewport")
+
+    def restore_conversation_filter(self, *, original_active, timeout_s):
+        """模拟恢复筛选；restore_ok=False 时仍返回已筛选列表。"""
+
+        self.restore_calls.append(original_active)
+        self.call_order.append("restore_conversation_filter")
+        if not self._restore_ok:
+            return _list([], active=True, source="read")
+        return _list([], active=False, source="unfiltered")
+
+    def delete_conversation(self, ref, *, timeout_s):
+        """返回队列中的删除结果并记录；仅 deleted 才从后续读中剔除目标。"""
+
+        self.delete_calls.append(ref)
+        self.call_order.append("delete_conversation")
+        if self._delete_results:
+            result = self._delete_results.pop(0)
+        else:
+            result = _deleted_result(ref)
+        if result.status == "deleted":
+            self._deleted_keys.add(_ref_key(ref))
+        return result
+
+
+def _ref_key(ref):
+    """由引用生成比较用身份键。"""
+
+    if ref.stable_id:
+        return ("stable_id", ref.stable_id)
+    return ("fields", "hr", ref.contact, ref.company, ref.job)
+
+
+def _without_deleted(page, deleted_keys):
+    """复制列表页并剔除已删除会话。"""
+
+    if not deleted_keys:
+        return page
+    from dataclasses import replace
+
+    remaining = tuple(
+        item for item in page.items if _ref_key(item.ref) not in deleted_keys
+    )
+    return replace(page, items=remaining)
+
+
+def _list(items, *, active, source, top=True, bottom=True):
+    """构造一个已到顶/底的合成列表页。"""
+
+    from actions.boss.types import ListPage
+
+    return ListPage(
+        items=tuple(items),
+        changed=True,
+        top_reached=True if top else None,
+        bottom_reached=True if bottom else None,
+        filter_active=active,
+        filter_source=source,
+    )
+
+
+def _deleted_result(ref):
+    """构造成功的 BOSS 删除结果。"""
+
+    from actions.boss.types import DeleteConversationResult, PageKind, PageState
+
+    page = PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin")
+    return DeleteConversationResult(
+        status="deleted", reason=None, target_key="0123456789abcdef",
+        page_before=page, page_after=page, before=None, menu=None,
+        confirmation=None, after=None, confirm_clicks=1,
+        effect_may_have_occurred=False,
+    )
+
+
+def _status_result(status, reason):
+    """构造指定状态的 BOSS 删除结果。"""
+
+    from actions.boss.types import DeleteConversationResult, PageKind, PageState
+
+    page = PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin")
+    return DeleteConversationResult(
+        status=status, reason=reason, target_key="0123456789abcdef",
+        page_before=page, page_after=page, before=None, menu=None,
+        confirmation=None, after=None,
+        confirm_clicks=0 if status == "not_performed" else 1,
+        effect_may_have_occurred=status == "unknown",
+    )
+
+
+def _result_with_evidence(ref):
+    """构造一个带四阶段配对证据、状态为 deleted 的删除结果。"""
+
+    from actions.boss.types import (
+        DeleteConversationResult,
+        PageKind,
+        PageState,
+        RecoveryEvidence,
+    )
+
+    page = PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin")
+    evidence = RecoveryEvidence(
+        page=page, ui_xml="<hierarchy/>", screenshot=b"PNG", candidates=(),
+    )
+    return DeleteConversationResult(
+        status="deleted", reason=None, target_key="0123456789abcdef",
+        page_before=page, page_after=page, before=evidence, menu=evidence,
+        confirmation=evidence, after=evidence, confirm_clicks=1,
+        effect_may_have_occurred=False,
+    )
+
+
+def _old_summary(stable_id, *, unread=False, timestamp="2026/11/01"):
+    """构造一个合成 HR 会话（默认已读、超期）。"""
+
+    return ConversationSummary(
+        ref=ConversationRef(
+            stable_id=stable_id, contact="Synthetic Contact",
+            company="Synthetic Company", job="Synthetic Job",
+        ),
+        preview="Synthetic preview must stay private",
+        timestamp_text=timestamp,
+        timestamp=timestamp,
+        unread=unread,
+        kind=ConversationKind.HR,
+        bounds=(0, 0, 100, 100),
+    )
+
+
+class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
+    """有删除副作用的清理批次：筛选、候选、先审计后删除、停止与恢复。"""
+
+    NOW = datetime(2026, 12, 8, 12, 0, tzinfo=SHANGHAI)
+
+    def _ctx(self, operation_id="op-cleanup-delete"):
+        """建立内存业务库与 operation 记录，返回 RunContext。"""
+
+        from database.models import OperationRecord
+        from database.queries import insert_model, transaction
+        from workflows.context import RunContext
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=operation_id, platform="boss",
+                workflow_id="message_cleanup", started_at=self.NOW.isoformat(),
+            ))
+        return RunContext(connection=connection, operation_id=operation_id, max_seconds=120)
+
+    def _cleanup_rows(self, ctx):
+        """读取本次运行写入的清理决定行。"""
+
+        return ctx.connection.execute(
+            """SELECT subject_key, action_result, action_taken
+               FROM workflow_decisions WHERE workflow_id = 'message_cleanup'
+               ORDER BY id"""
+        ).fetchall()
+
+    def test_deletes_read_expired_and_keeps_unread_and_recent(self):
+        """已读超期会话删除一次；未读与过近会话跳过并计数；先审计后删除。"""
+
+        expired = _old_summary("c-old")
+        unread = _old_summary("c-unread", unread=True)
+        recent = _old_summary("c-recent", timestamp="2026/12/08")
+        items = [expired, unread, recent]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),  # 运行前筛选
+                _list(items, active=True, source="read"),         # 扫描
+                _list(items, active=True, source="read"),         # 重定位
+            ],
+            applied=_list(items, active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual(result["pending_unread"], 1)
+        self.assertEqual(result["skipped_recent"], 1)
+        self.assertEqual(result["eligible_conversations"], 1)
+        self.assertTrue(result["filter_applied"])
+        self.assertEqual(len(actions.delete_calls), 1)
+        self.assertEqual(actions.delete_calls[0].stable_id, "c-old")
+        self.assertLess(
+            actions.call_order.index("set_conversation_filter"),
+            actions.call_order.index("delete_conversation"),
+        )
+        rows = self._cleanup_rows(ctx)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["action_result"], "performed")
+        self.assertEqual(rows[0]["action_taken"], 1)
+        self.assertEqual(actions.restore_calls, [False])
+        self.assertFalse(result["filter_restore_failed"])
+
+    def test_filter_application_unconfirmed_does_not_delete(self):
+        """无法确认已读筛选时不删除并报告 filter_application_unconfirmed。"""
+
+        expired = _old_summary("c-old")
+        actions = _FakeCleanupActions(
+            reads=[_list([expired], active=False, source="unfiltered")],
+            filter_ok=False,
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["reason"], "filter_application_unconfirmed")
+        self.assertFalse(result["filter_applied"])
+        self.assertEqual(actions.delete_calls, [])
+
+    def test_not_performed_stops_batch_after_recording(self):
+        """删除返回 not_performed 时记录并停止整批，不删除下一条。"""
+
+        first = _old_summary("c-1")
+        second = _old_summary("c-2")
+        items = [first, second]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=True, source="read"),
+                _list(items, active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+            delete_results=[_status_result("not_performed", "target_unavailable")],
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["reason"], "target_unavailable")
+        self.assertEqual(result["deleted"], 0)
+        self.assertEqual(result["not_performed"], 1)
+        self.assertEqual(len(actions.delete_calls), 1)
+        rows = self._cleanup_rows(ctx)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["action_result"], "not_performed")
+
+    def test_unknown_stops_batch_and_does_not_delete_second(self):
+        """删除返回 unknown 时记录 unknown 并立即停止，不重试也不删第二条。"""
+
+        first = _old_summary("c-1")
+        second = _old_summary("c-2")
+        items = [first, second]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=True, source="read"),
+                _list(items, active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+            delete_results=[_status_result("unknown", "target_still_present")],
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["unknown"], 1)
+        self.assertEqual(result["deleted"], 0)
+        self.assertEqual(len(actions.delete_calls), 1)
+        rows = self._cleanup_rows(ctx)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["action_result"], "unknown")
+        self.assertEqual(rows[0]["action_taken"], 1)
+
+    def test_relocation_skips_target_no_longer_present(self):
+        """重定位时目标已不在已读列表则跳过、不删除也不写审计。"""
+
+        expired = _old_summary("c-old")
+        actions = _FakeCleanupActions(
+            reads=[
+                _list([expired], active=False, source="unfiltered"),
+                _list([expired], active=True, source="read"),
+                _list([], active=True, source="read"),  # 重定位时目标消失
+            ],
+            applied=_list([expired], active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["deleted"], 0)
+        self.assertEqual(result["relocated_skipped"], 1)
+        self.assertEqual(actions.delete_calls, [])
+        self.assertEqual(self._cleanup_rows(ctx), [])
+
+    def test_filter_restore_failure_is_reported_but_deletion_stands(self):
+        """筛选恢复失败标记 filter_restore_failed，但已发生的删除事实不变。"""
+
+        expired = _old_summary("c-old")
+        items = [expired]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=True, source="read"),
+                _list(items, active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+            restore_ok=False,
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["deleted"], 1)
+        self.assertTrue(result["filter_restore_failed"])
+
+    def test_audit_failure_before_delete_stops_without_authority(self):
+        """审计预留失败时不派发删除并停止整批。"""
+
+        expired = _old_summary("c-old")
+        items = [expired]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=True, source="read"),
+                _list(items, active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        with patch(
+            "workflows.records.reserve_message_cleanup",
+            side_effect=RuntimeError("audit unavailable"),
+        ):
+            result = run_message_cleanup_delete(
+                ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+                timeout_s=60, now=self.NOW,
+            )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["reason"], "audit_failed")
+        self.assertEqual(result["audit_failed"], 1)
+        self.assertEqual(actions.delete_calls, [])
+
+    def test_filter_lost_before_scan_does_not_delete(self):
+        """扫描首次读取已不再显示已读筛选时停止且不删除。"""
+
+        expired = _old_summary("c-old")
+        actions = _FakeCleanupActions(
+            reads=[
+                _list([expired], active=False, source="unfiltered"),
+                _list([expired], active=False, source="unfiltered"),  # 筛选丢失
+            ],
+            applied=_list([expired], active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["reason"], "filter_lost")
+        self.assertEqual(actions.delete_calls, [])
+
+    def test_output_is_sanitized(self):
+        """正常工作流结果不含联系人、公司、职位、预览或本机路径。"""
+
+        expired = _old_summary("c-old")
+        items = [expired]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=True, source="read"),
+                _list(items, active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+        serialized = json.dumps(result, ensure_ascii=False)
+        for forbidden in ("Synthetic Contact", "Synthetic Company", "Synthetic Job",
+                          "Synthetic preview", "data/", "data\\"):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_evidence_written_to_ignored_dir_with_relative_ref(self):
+        """带证据的删除把 before/menu/confirm/after 写入证据目录并给出相对引用。"""
+
+        expired = _old_summary("c-old")
+        items = [expired]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=True, source="read"),
+                _list(items, active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+            delete_results=[_result_with_evidence(expired)],
+        )
+        ctx = self._ctx()
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_message_cleanup_delete(
+                ctx, actions, cleanup_days=7, operation_id="op-cleanup-abcd1234",
+                timeout_s=60, evidence_root=directory, now=self.NOW,
+            )
+            evidence_ref = result["evidence_ref"]
+            self.assertIsNotNone(evidence_ref)
+            target_dir = Path(directory) / evidence_ref
+            self.assertTrue((target_dir / "before-ui.xml").is_file())
+            self.assertTrue((target_dir / "after-screen.png").is_file())
+            self.assertTrue((Path(directory) / evidence_ref.split("/")[0]
+                             / "manifest.json").is_file())
+
+        self.assertEqual(result["deleted"], 1)
+        # 相对引用不含绝对路径前缀。
+        self.assertNotIn(directory, json.dumps(result, ensure_ascii=False))
+
+
+class TestMessageCleanupDeleteCommand(unittest.TestCase):
+    """正式删除 CLI 的参数互斥、退出码与路由。"""
+
+    def _args(self, **overrides):
+        """构造含 --delete 的清理参数命名空间。"""
+
+        values = {
+            "workflow_id": "cleanup",
+            "serial": "synthetic",
+            "action": None,
+            "db": None,
+            "max_conversations": None,
+            "manual": False,
+            "authorize_replies": False,
+            "authorize_resume": False,
+            "authorize_wechat": False,
+            "authorize_phone": False,
+            "evidence_dir": None,
+            "format": "json",
+            "expect_conversation": None,
+            "max_seconds": 60,
+            "dry_run": False,
+            "delete": True,
+        }
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    def test_dry_run_and_delete_conflict_exits_two(self):
+        """同时给出 --dry-run 与 --delete 时在设备前返回参数错误退出码 2。"""
+
+        with patch("cli.commands.cleanup.AndroidAdbDevice") as device_factory:
+            with patch("sys.stdout", new_callable=StringIO) as stdout:
+                result = workflow_command(self._args(dry_run=True, delete=True))
+
+        self.assertEqual(result, 2)
+        self.assertEqual(json.loads(stdout.getvalue())["reason"], "dry_run_delete_conflict")
+        device_factory.assert_not_called()
+
+    def test_delete_runs_delete_workflow_and_maps_exit(self):
+        """--delete 走进正式删除工作流；completed 映射退出码 0。"""
+
+        payload = {
+            "workflow": "message_cleanup", "operation_id": "message-cleanup-x",
+            "status": "completed", "reason": None, "dry_run": False,
+            "cleanup_days": 7, "deleted": 1, "evidence_ref": None,
+        }
+        with patch("cli.commands.cleanup._run_delete", return_value=payload) as runner:
+            with patch("sys.stdout", new_callable=StringIO) as stdout:
+                result = workflow_command(self._args(settings=Settings()))
+
+        self.assertEqual(result, 0)
+        runner.assert_called_once()
+        self.assertEqual(json.loads(stdout.getvalue())["deleted"], 1)
+
+    def test_delete_stopped_maps_exit_one(self):
+        """删除批次非 completed（如 stopped/unknown）映射退出码 1。"""
+
+        payload = {"workflow": "message_cleanup", "status": "stopped",
+                   "reason": "target_still_present", "dry_run": False, "deleted": 0}
+        with patch("cli.commands.cleanup._run_delete", return_value=payload):
+            with patch("sys.stdout", new_callable=StringIO):
+                result = workflow_command(self._args(settings=Settings()))
+
+        self.assertEqual(result, 1)
+
+    def test_delete_unsupported_for_other_workflows(self):
+        """--delete 只属于 cleanup，其他工作流不得静默接受。"""
+
+        with patch("cli.main.load_settings") as load_settings:
+            with patch("sys.stdout", new_callable=StringIO) as stdout:
+                result = main([
+                    "workflow", "new-jobs", "--serial", "synthetic", "--delete",
+                ])
+
+        self.assertEqual(result, 2)
+        self.assertEqual(json.loads(stdout.getvalue())["reason"], "delete_unsupported")
+        load_settings.assert_not_called()
 
 
 if __name__ == "__main__":

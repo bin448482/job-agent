@@ -1,8 +1,8 @@
 # BOSS直聘 消息清理工作流 实施计划
 
-> 日期：2026-12-08。当前状态：安全 dry-run 阶段已离线实现并通过全量 unittest；默认保留 7 天，CLI 显式 `--dry-run` 只读取/滚动消息列表并输出脱敏候选计数。B4 删除动作、菜单、长按、确认框和删除后核验仍未实现或校准；非 dry-run 在任何设备副作用前返回 `deletion_not_calibrated`。本阶段未操作真实手机、未运行 ADB 业务动作、未写入正式 SQLite、未读取 `data/`、未调用 LLM 或网络；真实设备清理未验证，列表重复遍历与底部 30 天历史边界仍未证明完整覆盖。
+> 日期：2026-12-08。当前状态：安全 dry-run 阶段（只读扫描、脱敏计数）与有删除副作用的正式删除批次均已离线实现并通过全量 unittest；默认保留 7 天。CLI 显式 `--dry-run` 只读取/滚动消息列表并输出脱敏候选计数；显式 `--delete` 在“已读”筛选下删除严格超期的 HR 会话，先审计再删除、unknown 立即停止、删除后核验、结束恢复原筛选。`--dry-run` 与 `--delete` 互斥，缺省为参数错误（不再隐式删除或隐式降级）。B4 删除动作已合入 main（长按、菜单、确认框、删除后核验）；真机删除仍未实机验收，仅验证到动作层校准。本阶段未操作真实手机、未运行 ADB 业务动作、未写入正式 SQLite、未读取 `data/` 的真实内容、未调用 LLM 或网络；真实设备清理未验证，列表底部 30 天历史边界仍未证明完整覆盖。
 >
-> 已确认的删除对象是：**删除 BOSS 手机端消息列表中的整个会话**，不是撤回或删除会话里的单条消息，也不删除本机 `hr_conversations` / `hr_messages` 历史。当前安全阶段只扫描候选，不执行删除。
+> 已确认的删除对象是：**删除 BOSS 手机端消息列表中的整个会话**，不是撤回或删除会话里的单条消息，也不删除本机 `hr_conversations` / `hr_messages` 历史。删除只作用于消息列表“已读”筛选中最后活动严格早于 `MESSAGE_CLEANUP_DAYS` 天的 HR 会话；未读一律保留。
 
 ## 一、目标与范围
 
@@ -31,7 +31,7 @@
 - 不承诺覆盖 BOSS 的完整历史；当前消息列表只证明当前可遍历范围。
 - 不把“列表中暂时不可见”当作“手机端已删除”。
 - 不在实机菜单、确认框和删除后页面尚未校准时猜测控件。
-- 本阶段不新增 B4 删除动作、长按、菜单、确认控件、删除、筛选切换或筛选恢复；非 dry-run 固定安全失败。
+- 删除批次确定性使用 B4 删除动作与“已读”筛选；不做猜测控件、不重试未知、不跨筛选乱删、不新增数据库表。
 
 ## 二、当前实现依据与缺口
 
@@ -85,13 +85,18 @@
 
 ### 2.4 当前缺口
 
-- 没有 B4 `delete_conversation` 动作。
+- B4 `delete_conversation` 动作已合入 main（长按→删除消息→确认框→单击删除→核验），并已由删除批次工作流复用；动作层只经合成回归验证，真实删除未实机验证。
 - `ConversationSummary.timestamp` 尚未归一化为 `datetime`，目前只是显示文本。
-- 现有设备接口只有 `tap`、`swipe`、按键和输入能力，没有明确的 `long_press`；不得用零距离 `swipe` 冒充长按。
-- 删除菜单、确认框、确认按钮、删除完成反馈和删除后页面尚未在目标 BOSS 版本校准；本轮没有长按或删除。
-- 当前消息列表是否支持直接管理按钮、只能长按，或其他删除入口尚不能确认；必须以只读页面观察后再校准。
+- 删除菜单、确认框、确认按钮、删除完成反馈和删除后页面已在动作层合成校准，但尚未在真实 BOSS 版本实机删除复核。
+- 删除批次工作流与 CLI `--delete` 已离线实现，但真实设备上的筛选应用/恢复、重定位与删除后页面行为尚未观察。
 - 当前尚未确认列表底部“30天”边界，因此工作流只能声明本轮已遍历范围，不能声明全量清理。
-- 当前已有配置键、清理 CLI dry-run 和只读扫描工作流；B4 删除动作、删除审计和实机删除仍不存在。
+
+### 2.4b 2026-12-08 删除批次实施状态
+
+- 已新增 `run_message_cleanup_delete(ctx, actions, *, cleanup_days, operation_id, timeout_s, evidence_root=None, now=None)`：单次采样 now/cutoff；记录并应用“已读”筛选并核验；已读列表内向上到顶再向下遍历去重（角标未知按已读，显式未读/系统/未知/时间未知/身份不完整或歧义仍跳过）；逐候选唯一重定位并再次确认超期；先 `records.reserve_message_cleanup` 再 `actions.delete_conversation`；`deleted`→`performed` 继续、`not_performed` 停止、`unknown` 停止且不重试、审计失败不派发并停止；结束恢复筛选并标记 `filter_restore_failed`；证据写 `data/acceptance/<run-id>/`。
+- CLI 新增 `--delete`（与 `--dry-run` 互斥、缺省 `mode_required`）：打开既有业务库（`create=False`，`quick_check` + 九表校验），登记 `operation_records`，构建设备运行删除批次，结束后写 `final_status`/`final_reason`；失败分支返回 `database_unavailable`/`audit_failed`/`workflow_setup_failed`/`workflow_failed`。
+- 离线合成回归覆盖参数互斥与缺省、已读筛选应用与失败、候选复用、先审计后删除、`not_performed` 停止、`unknown` 停止且不删第二条、重定位跳过、筛选恢复失败、证据相对引用、脱敏输出与退出码；未打开真实设备/库、未读真实 `data/`、未调用 LLM 或网络。
+- 真实删除仍未实机验收；列表底部 30 天历史边界仍未证明。
 
 ### 2.5 2026-12-08 安全 dry-run 实施状态
 
@@ -100,7 +105,7 @@
 - 已实现 `parse_conversation_time`、`cleanup_cutoff`、`is_cleanup_eligible`、`cleanup_identity`、`classify_cleanup_candidate` 和 `run_message_cleanup`。单次运行只采样一次上海时间 `now` 和 cutoff，保留期为严格 N 个 24 小时；日期精度使用当天 `23:59:59` 上界，裸 `HH:mm` 为 `timestamp_unknown`。
 - dry-run 分页只调用现有 `open_messages`、`read_conversation_list` 和 `scroll_conversations`；按稳定 ID 或完整类型/联系人/公司/职位身份跨屏去重，重复或无重叠证据的身份冲突保守归为 `identity_ambiguous`。不打开会话、不切换筛选、不执行筛选恢复。
 - 候选状态区分 `unsupported_kind`、`timestamp_unknown`、`too_recent`、`identity_incomplete`、`identity_ambiguous`、`unread_unknown`、`pending_unread` 和 `eligible`；只有明确已读 HR 且其他证据完整时才为 `eligible`，dry-run 中仍不删除。
-- CLI `python -m cli workflow cleanup --serial SERIAL --dry-run` 输出单行脱敏 JSON。非 dry-run 在加载配置、创建设备或调用动作前返回 `deletion_not_calibrated`。
+- CLI `python -m cli workflow cleanup --serial SERIAL --dry-run` 输出单行脱敏 JSON；`--delete` 另行执行删除批次（见 2.4b），二者互斥、缺省 `mode_required`。
 - 当前 `scan_complete=True` 要求向下遍历得到明确底部证据且筛选保持未启用；预算耗尽、内容不再变化或筛选状态无法证明时为 `False`。重复视口和未观察到的底部 30 天边界仍使全量历史覆盖不可宣称。
 - 离线回归覆盖配置、时间、身份、候选优先级、分页去重、脱敏结果、CLI 参数/路由及非 dry-run 零动作；本阶段未操作手机、未读取真实 `data/`、未写正式数据库、未调用 LLM 或网络。
 
@@ -327,7 +332,9 @@ class DeleteConversationResult:
 
 ## 七、第三层工作流合同
 
-当前已实现的是本节的只读 dry-run 子集：`run_message_cleanup(actions, *, deletion_days, dry_run, operation_id, timeout_s, now=None)` 只使用 B3 列表读取/滚动，单次采样 `now`，按保守候选规则输出脱敏计数，不写数据库、不保存证据、不执行删除或筛选恢复。以下 7.1–7.5 是未来删除阶段的完整设计，尚未实现，不得据此宣称删除合同已通过。
+只读 dry-run 子集 `run_message_cleanup(actions, *, deletion_days, dry_run, operation_id, timeout_s, now=None)` 只使用 B3 列表读取/滚动，单次采样 `now`，按保守候选规则输出脱敏计数，不写数据库、不保存证据、不执行删除或筛选恢复。
+
+正式删除批次 `run_message_cleanup_delete(ctx, actions, *, cleanup_days, operation_id, timeout_s, evidence_root=None, now=None)` 已按 7.2–7.5 的流程离线实现（已读筛选、先审计后删除、unknown 停止、删除后核验、恢复筛选、证据落盘）；真实删除仍未实机验收，不得据此宣称删除合同已通过。以下 7.1–7.5 为设计合同，删除批次实现与之对应。
 
 ### 7.1 模块和入口
 
@@ -420,9 +427,10 @@ flowchart TD
 
 ```powershell
 python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
+python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 ```
 
-`--dry-run` 是当前唯一会构建设备并执行只读扫描的模式。省略 `--dry-run` 时，命令在加载 `Settings`、创建 trace/设备或调用任何动作前返回 `status=failed`、`reason=deletion_not_calibrated`。`serial` 必须非空，`--max-seconds` 必须为正整数；`--db`、`--manual`、`--action`、其他工作流的授权参数和 `--evidence-dir` 明确拒绝。
+`--dry-run` 与 `--delete` 必须显式且互斥：两者同时给出返回 `reason=dry_run_delete_conflict`；都不给返回 `reason=mode_required`。二者都在加载 `Settings`、创建 trace/设备或调用任何动作前完成参数校验。`serial` 必须非空，`--max-seconds` 必须为正整数；`--db`、`--manual`、`--action`、其他工作流的授权参数和 `--evidence-dir` 明确拒绝。`--delete` 是唯一会产生删除副作用的模式；`--delete` 用于其他工作流时返回 `delete_unsupported`。
 
 成功 dry-run 输出示例（全部为合成计数）：
 
@@ -452,33 +460,70 @@ python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
 }
 ```
 
+成功删除批次输出示例（全部为合成计数）：
+
+```json
+{
+  "workflow": "message_cleanup",
+  "operation_id": "message-cleanup-...",
+  "status": "completed",
+  "reason": null,
+  "dry_run": false,
+  "cleanup_days": 7,
+  "filter_applied": true,
+  "scan_complete": true,
+  "scan_reason": "complete",
+  "scanned_conversations": 9,
+  "eligible_conversations": 2,
+  "deleted": 2,
+  "skipped_recent": 5,
+  "skipped_timestamp_unknown": 0,
+  "skipped_identity_incomplete": 0,
+  "skipped_identity_ambiguous": 0,
+  "skipped_unsupported_kind": 2,
+  "pending_unread": 0,
+  "unread_unknown": 0,
+  "relocated_skipped": 0,
+  "not_performed": 0,
+  "unknown": 0,
+  "audit_failed": 0,
+  "filter_restore_failed": false,
+  "final_page": "messages",
+  "evidence_ref": "20261208-120000-1234abcd/0123456789abcdef"
+}
+```
+
 约束：
 
-- 输出始终为单行 JSON，不输出聊天正文、联系人姓名、公司、职位、控件标签、截图/XML、证据绝对路径或数据库真实路径。
-- 当前 dry-run 不保存证据目录，因此不返回 `evidence_ref`。
-- `deleted` 固定为 0；`not_performed` 表示 dry-run 中满足候选条件但未删除的数量。
-- `scan_complete=False` 表示预算耗尽、列表不再变化、筛选无法证明未启用或底部边界不足；不能把 `eligible_conversations` 描述为完整历史中的全部超期会话。
-- 退出码：`0` 表示只读扫描按合同完成；`2` 表示参数或配置错误；`1` 表示导航、读取、工作流失败或 `deletion_not_calibrated`。
-- 不提供隐藏删除开关、额外确认令牌或默认删除。未来 B4 校准和用户授权后，才可另行设计有删除副作用的模式。
+- 输出始终为单行 JSON，不输出聊天正文、联系人姓名、公司、职位、控件标签、截图/XML、证据绝对路径或数据库真实路径；`evidence_ref` 只给相对引用。
+- dry-run 不保存证据目录，因此不返回 `evidence_ref`；`deleted` 固定为 0，`not_performed` 表示 dry-run 中满足候选条件但未删除的数量。
+- 删除批次：`deleted` 为回写 `performed` 的唯一成功数；`not_performed`/`unknown` 为触发停止的对应结果（各最多 1，随即停止整批）；`audit_failed>0` 表示审计失败后未继续派发；`filter_restore_failed=True` 表示结束未能把列表恢复到运行前状态，但不改变已发生的删除事实。
+- `scan_complete=False` 表示预算耗尽、列表不再变化、筛选无法证明或底部边界不足；不能把 `eligible_conversations` 描述为完整历史中的全部超期会话。
+- 退出码：`0` 表示按合同完成（dry-run 扫描完成，或删除批次 `status=completed`）；`2` 表示参数或配置错误；`1` 表示动作 `unknown`、审计失败、导航异常或删除批次非 `completed`（如 `stopped`/`partial`/`failed`）。
 
-## 九、持久化与审计（未来删除阶段，尚未实现）
+## 八之二、有删除副作用的工作流（已离线实现，未实机验收）
 
-当前 dry-run 不打开数据库、不写审计、不创建证据目录。以下内容只适用于未来删除阶段。
+`run_message_cleanup_delete(ctx, actions, *, cleanup_days, operation_id, timeout_s, evidence_root=None, now=None)` 与 `run_message_cleanup` 并列，流程：
 
-### 9.1 使用的九表
+1. 单次采样上海时间 `now` 与 `cutoff=now-N天`。
+2. `open_messages` 打开消息列表，读取并记录运行前筛选状态（`filter_active`）。
+3. `set_conversation_filter(READ)` 应用“已读”筛选，要求结果页 `filter_source=="read"` 且 `filter_active is True`；无法确认则恢复并报告 `filter_application_unconfirmed`，不删除。
+4. 在已读列表内向上到顶再向下遍历去重：仍用 `classify_cleanup_candidate` 判定，但“已读筛选内角标未知按已读处理”，显式 `unread=True`/SYSTEM/UNKNOWN/时间未知/身份不完整或歧义仍跳过并计数。
+5. 对每个 `eligible` 候选按最新列表用扫描身份键唯一重定位（不复用旧 bounds），再次确认仍在已读且仍严格超期；不唯一或已不再满足则 `relocated_skipped` 并继续。
+6. 先 `records.reserve_message_cleanup` 按本次运行去重预留并落库，成功取得执行权后才调用一次 `actions.delete_conversation`；预留/回写异常视为 `audit_failed`，不派发删除并停止。
+7. 结果：`deleted`→`record_message_cleanup_result("performed")` 并继续下一条；`not_performed`→记录并停止整批；`unknown`→记录 unknown、保存现场、立即停止整批且不重试。
+8. 结束后尽力恢复运行前筛选并核验：仅当运行前可证明未筛选时，取消筛选并核验回到未筛选才算恢复成功；否则保守标记 `filter_restore_failed`。恢复失败不改变已发生删除事实。
+9. 证据写入忽略目录 `data/acceptance/<run-id>/<target-key>/`：对每个实际进入删除的候选保存 `before/menu/confirmation/after` 截图、XML 与前台，另写 `manifest.json`；stdout 只给脱敏计数与相对 `evidence_ref`。
 
-- `operation_records`
-  - `workflow_id`: `message_cleanup`
-  - `platform`: `boss`
-  - 记录开始、结束、最终状态、原因和动作计数。
-- `workflow_decisions`
-  - `decision_type`: `message_cleanup`
-  - `subject_type`: `conversation`
-  - `subject_key`: 稳定 ID 或完整身份键
-  - `decision_value`: 不含正文的 JSON，建议包含：
-    - `cleanup_days`
-    - `cutoff`
-    - `timezone`
+`subject_key` 为扫描身份键的 `|` 连接串（稳定 ID 或类型+联系人+公司+职位）；去重范围限定单次 operation。删除批次打开既有业务库（`create=False`）并登记 `operation_records`，结束后写 `final_status`/`final_reason`。
+
+## 九、持久化与审计
+
+删除批次使用现有九表，不新增表：
+
+- `operation_records`：`workflow_id='message_cleanup'`、`platform='boss'`，记录开始与结束终态；写入失败视为审计失败，不派发删除。
+- `workflow_decisions`：`decision_type='message_cleanup'`、`subject_type='conversation'`、`subject_key` 为扫描身份键；`decision_value` 只含天数、cutoff、时区、身份类别等脱敏字段；`action_result` 取 `performed`/`not_performed`/`unknown`，`action_taken` 在非 `not_performed` 时为 1。
+- 不写入 `hr_conversations`/`hr_messages`，不把手机端删除伪造成本机消息删除；原始截图/XML 只留 `data/acceptance/` 忽略目录。
     - `timestamp_text_kind`（不要保存原始聊天正文）
     - `precision`
     - `target_fingerprint`
@@ -501,9 +546,9 @@ python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
 - 删除结果 `unknown` 后不得自动重放同一确认点击，也不得在同次运行继续删下一条。
 - 用户下一次显式运行时会重新读取手机现状；不得仅凭历史决定记录直接删除。
 
-## 十、证据、隐私和失败停止（未来删除阶段）
+## 十、证据、隐私和失败停止
 
-当前 dry-run 不保存截图、XML 或证据目录；正常 stdout 仍只含脱敏计数。未来实际进入删除流程时，每个候选（至少是实际进入删除流程的候选）在忽略目录保存：
+dry-run 不保存截图、XML 或证据目录；删除批次对每个实际进入删除的候选（`evidence_root` 非空时）在忽略目录保存：
 
 ```text
 data/acceptance/<run-id>/
@@ -514,29 +559,31 @@ data/acceptance/<run-id>/
     before-foreground.json
     menu-ui.xml
     menu-screen.png
-    confirm-ui.xml
-    confirm-screen.png
+    menu-foreground.json
+    confirmation-ui.xml
+    confirmation-screen.png
+    confirmation-foreground.json
     after-ui.xml
     after-screen.png
     after-foreground.json
 ```
 
-只保存本机，不提交真实会话、联系人、公司、截图或 XML。证据摘要不包含正文；正常 stdout 不返回姓名和路径。
+只保存本机，不提交真实会话、联系人、公司、截图或 XML。证据摘要不包含正文；正常 stdout 不返回姓名和绝对路径，只给相对 `evidence_ref=<run-id>/<target-key>`。
 
-立即停止整批删除的条件：
+立即停止整批删除的条件（均已实现）：
 
 - 页面不再是消息列表或聊天页意外被打开。
-- 目标身份不唯一或确认框目标与候选不匹配。
-- 筛选在运行中变化。
-- 滚动没有重叠锚点，无法证明当前列表是同一范围。
-- 确认框出现多个删除候选或多个确认控件。
-- 确认点击后 timeout、断连、页面未知或目标仍然存在但状态无法解释。
-- 审计写入失败。
+- 目标身份不唯一或确认框目标与候选不匹配（B4 动作返回 `not_performed`）。
+- 筛选在运行中变化（重定位读到非已读筛选则跳过；扫描首次读取已不显示已读筛选则 `filter_lost`、`status=failed`、不删除）。
+- 滚动没有重叠锚点，无法证明当前列表是同一范围（`scan_complete=False`，仍处理已确认候选）。
+- 确认框出现多个删除候选或多个确认控件（B4 动作 `not_performed`）。
+- 确认点击后 timeout、断连、页面未知或目标仍然存在但状态无法解释（B4 动作 `unknown`）。
+- 审计写入失败（`audit_failed`，不派发后续删除）。
 - 任何 `unknown` 结果。
 
 ## 十一、离线测试与当前验证结果
 
-离线测试使用合成会话、合成 XML/mock 动作和临时配置，不访问真实手机、正式数据库或 `data/`。当前已覆盖：
+离线测试使用合成会话、合成 XML/mock 动作和临时配置，不访问真实手机、正式数据库或 `data/` 的真实内容。当前已覆盖：
 
 - 配置：默认 `7`、合法正整数、`0`/负数/小数/布尔文本/空值/带单位文本拒绝、系统环境变量被忽略。
 - 时间：`刚刚`、`今天`、`昨天`、`前天`、`HH:mm` 未知、带时分相对日期、`星期X`/`周X`、`M月D日`、跨年推断、`YYYY-MM-DD`、未来/非法日期、固定 `Asia/Shanghai`。
@@ -544,10 +591,10 @@ data/acceptance/<run-id>/
 - 身份：稳定 ID 优先；无稳定 ID 时要求类型/联系人/公司/职位完整组合；重复或无重叠证据的身份冲突不进入 `eligible`。
 - 候选：系统/未知类型、时间未知、过近、身份不完整/歧义、未读未知/待处理、明确已读超期 HR 的完整优先级。
 - dry-run：只调用 B3 打开/读取/滚动；跨屏去重、保守合并、预算/无进展停止、`scan_complete` 判定和脱敏单行结果。
-- CLI：参数校验、路由、只读依赖装配、拒绝其他工作流选项，以及非 dry-run 在动作调用前返回 `deletion_not_calibrated`。
-- B4 删除、菜单、确认框、删除后核验、审计和筛选恢复没有实现，也没有对应通过结论。
+- CLI：参数校验、路由、只读依赖装配、拒绝其他工作流选项；`--dry-run`/`--delete` 互斥与缺省 `mode_required`；`--delete` 用于其他工作流返回 `delete_unsupported`。
+- 删除批次（合成 + 内存 SQLite）：已读筛选应用与失败、候选复用、先审计后删除（决定行先于 delete 调用）、`not_performed` 停止、`unknown` 停止且不删第二条、重定位跳过、筛选恢复失败标记、审计失败不派发、证据相对引用与脱敏输出、退出码映射。
 
-验证命令：`python -m unittest discover -s tests -v`。全量结果以最终执行记录为准；离线通过不代表真实设备清理通过。
+验证命令：`python -m unittest discover -s tests -v`。全量结果以最终执行记录为准；离线通过不代表真实设备清理通过。B4 删除动作已合入 main 并有独立合成回归，但真实删除仍未实机验收，仅验证到动作层校准；列表底部 30 天历史边界仍未证明。
 
 ## 十二、实机验收计划（尚未执行）
 
@@ -583,19 +630,23 @@ data/acceptance/<run-id>/
 
 ### 阶段 3：CLI（离线完成）
 
-已新增 `cli/commands/cleanup.py` 并接入 `cli/main.py` / `cli/commands/workflow.py`。`--dry-run` 执行只读扫描；非 dry-run 在设置和设备初始化前返回 `deletion_not_calibrated`。
+已新增 `cli/commands/cleanup.py` 并接入 `cli/main.py` / `cli/commands/workflow.py`。`--dry-run` 执行只读扫描；`--delete` 执行正式删除批次。二者互斥，缺省返回 `mode_required`；`--delete` 用于其他工作流返回 `delete_unsupported`。
 
 ### 阶段 4：离线验证（完成）
 
 配置、时间、身份、候选、分页、脱敏和 CLI 合同已加入现有 unittest；最终全量结果和隐私检查记录在本任务交付中。未增加工作流临时提交文件。
 
-### 阶段 5：B4 删除动作（未开始）
+### 阶段 5：B4 删除动作（已合入 main，动作层已合成验证，未实机删除）
 
-仍需在用户批准的测试会话上校准入口/菜单、确认框、按钮语义和删除后页面；如确需长按，先扩展并验证设备原语。实现后才有条件设计审计、删除和筛选恢复。
+`actions/boss/cleanup.py` 实现 `delete_conversation`：唯一重定位目标、850ms 长按、点击唯一锚定该行的“删除消息”、在“温馨提示”确认框核对联系人后单击一次“删除”，再核验对话框消失、目标行消失且邻近锚点仍在；任一步不确定返回 `unknown`，零重试、确认点击≤1。`tests/test_boss_cleanup.py` 覆盖成功与各类零点/可能已生效的 unknown。真实手机删除仍未实机验证。
+
+### 阶段 5b：删除批次工作流与 CLI（离线完成）
+
+`workflows/boss/message_cleanup.py` 新增 `run_message_cleanup_delete`：单次采样 now/cutoff；记录并应用“已读”筛选并核验；已读列表内向上到顶再向下遍历去重（角标未知按已读）；逐候选唯一重定位并再次确认超期；先 `reserve_message_cleanup` 再 `delete_conversation`；`deleted` 继续、`not_performed`/`unknown` 停止、审计失败不派发；结束恢复筛选并标记 `filter_restore_failed`；证据写忽略目录。CLI `--delete` 装配既有库、登记 operation、运行并落终态。离线合成回归覆盖全部停止/恢复/审计/脱敏/退出码路径。
 
 ### 阶段 6：实机验收（未开始）
 
-真实设备 dry-run 和任何删除都尚未执行；删除工作流不得标记通过，直到按第十二节完成获批测试并记录成功、跳过和未测项。
+真实设备 dry-run 与任何删除都尚未执行；删除工作流不得标记通过，直到按第十二节完成获批测试并记录成功、跳过和未测项。列表底部 30 天历史边界仍未证明。
 
 ## 十四、风险与已知限制
 
@@ -607,17 +658,20 @@ data/acceptance/<run-id>/
 - 删除手机端会话不等同于对方撤回、对方删除或平台服务器永久删除。
 - 本机历史会继续保留，重复运行可能看到已被手机删除但仍在本地数据库中的旧会话；不得用本机记录强行恢复手机端。
 - 未读会话一律保留，系统通知按首版类型范围跳过。跨筛选处理仍待确认。
-- 当前 dry-run 只声明本次实际遍历且能证明的范围；重复视口、无进展停止或缺少底部 30 天边界时，不能宣称覆盖完整历史。
-- 当前 `scan_complete=True` 仍只表示本次可读列表到明确底部且未启用筛选，不等于证明平台 30 天以外历史不存在。
+- 当前删除批次只声明本次实际遍历且能证明的范围；重复视口、无进展停止或缺少底部 30 天边界时，不能宣称覆盖完整历史。
+- 当前 `scan_complete=True` 仍只表示本次可读列表到明确底部，不等于证明平台 30 天以外历史不存在。
+- 已读筛选内“角标未知按已读处理”依赖筛选本身证明成员已读；若平台“已读”筛选语义与本假设不符，需在实机验收中重新校准。
+- 删除批次要求既有业务库存在且 `quick_check` 通过、含完整九表；否则返回 `database_unavailable` 且不派发删除。
+- 真机删除只验证到动作层校准（合成回归）；删除批次与恢复筛选的实机行为尚未观察。
 
 ## 十五、已确认决策与剩余校准项
 
-已确认：删除手机端整个会话；使用列表显示的最后活动时间；固定上海时区和严格 N 个 24 小时；默认 7 天且只读 `.env`；未读跳过并计数；首版只处理明确 HR；身份优先稳定 ID，否则要求完整字段；CLI 名称 `cleanup`；当前仅开放显式 dry-run。
+已确认：删除手机端整个会话；使用列表显示的最后活动时间；固定上海时区和严格 N 个 24 小时；默认 7 天且只读 `.env`；未读跳过并计数；首版只处理明确 HR；身份优先稳定 ID，否则要求完整字段；CLI 名称 `cleanup`；`--dry-run` 与 `--delete` 显式互斥、缺省参数错误。
 
-仍未确认或未校准：B4 删除入口是长按还是可见菜单；删除菜单如何显示目标身份；确认框标题、说明、取消和确认控件；确认后的页面变化和删除后核验锚点；是否需要在设备层新增 `long_press`。这些问题只阻断有删除副作用的阶段，不阻断当前只读 dry-run。
+B4 入口已按 850ms 长按→“删除消息”→“温馨提示”确认框→单击“删除”→核验目标消失且邻近锚点仍在实现，并有合成回归；仍需在获批的真实测试会话上实机复核菜单/确认框/删除后页面与筛选恢复。
 
 ## 十六、完成定义
 
-当前“安全 dry-run 阶段”的完成条件是：配置与校验可运行；保守时间、截止时间、身份和候选纯函数有离线回归；分页 dry-run 只使用 B3 只读/滚动能力；CLI 输出单行脱敏 JSON；非 dry-run 在任何设备副作用前返回 `deletion_not_calibrated`；文档与模块索引同步；全量 unittest 和 `git diff --check` 通过。该阶段完成不构成真实设备清理验收。
+“安全 dry-run 阶段”的完成条件：配置与校验可运行；保守时间、截止时间、身份和候选纯函数有离线回归；分页 dry-run 只使用 B3 只读/滚动能力；CLI 输出单行脱敏 JSON；文档与模块索引同步；全量 unittest 和 `git diff --check` 通过。该阶段完成不构成真实设备清理验收。
 
-未来“有删除副作用的首版”还必须满足：B4 动作只在唯一目标和明确确认框下点击一次；工作流先写审计再删除；unknown 后停止且不连续盲删；筛选恢复和删除后核验有实机证据；本机 `hr_conversations` / `hr_messages` 保持不变；并经用户指定真实测试会话验收。
+“有删除副作用的首版”离线完成条件：B4 动作只在唯一目标和明确确认框下点击一次；工作流先写审计再删除；unknown 后停止且不连续盲删；筛选恢复和删除后核验有离线回归；本机 `hr_conversations` / `hr_messages` 保持不变。这些已在离线合成测试中满足，但**仍须经用户指定真实测试会话实机验收**，并记录成功、跳过和未测项。

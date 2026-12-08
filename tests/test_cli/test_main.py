@@ -263,20 +263,35 @@ class TestMainFunction(unittest.TestCase):
         self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
 
     @patch("cli.main.load_settings")
-    def test_cleanup_without_dry_run_fails_before_settings_or_device(self, mock_load_settings):
-        """未校准的正式删除模式在加载配置或构建设备前固定失败。"""
+    def test_cleanup_without_mode_fails_before_settings_or_device(self, mock_load_settings):
+        """cleanup 必须显式给出 --dry-run 或 --delete，否则在配置/设备前报参数错误。"""
 
         with patch("cli.commands.cleanup.AndroidAdbDevice") as device_factory:
             with patch("sys.stdout", new_callable=StringIO) as stdout:
                 result = main(["workflow", "cleanup", "--serial", "synthetic"])
 
         payload = json.loads(stdout.getvalue())
-        self.assertEqual(result, 1)
-        self.assertEqual(payload["reason"], "deletion_not_calibrated")
+        self.assertEqual(result, 2)
+        self.assertEqual(payload["reason"], "mode_required")
         self.assertFalse(payload["dry_run"])
         self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
         mock_load_settings.assert_not_called()
         device_factory.assert_not_called()
+
+    @patch("cli.main.load_settings")
+    def test_cleanup_dry_run_and_delete_are_mutually_exclusive(self, mock_load_settings):
+        """--dry-run 与 --delete 互斥，同时给出时在配置/设备前报参数错误。"""
+
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            result = main([
+                "workflow", "cleanup", "--serial", "synthetic", "--dry-run", "--delete",
+            ])
+
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(result, 2)
+        self.assertEqual(payload["reason"], "dry_run_delete_conflict")
+        self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+        mock_load_settings.assert_not_called()
 
     @patch("cli.main.load_settings")
     def test_dry_run_is_rejected_for_other_workflows_before_settings(self, mock_load_settings):
