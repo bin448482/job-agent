@@ -19,10 +19,12 @@ from llm.visual_review import (
     FrameInput,
     ForegroundFacts,
     TargetFacts,
+    TopEntryState,
     VisualReviewRequest,
     VisualReviewResult,
     build_visual_request,
     review_visual,
+    top_entry_states,
 )
 from workflows import records
 
@@ -281,12 +283,60 @@ def review_stage(
     )
 
 
+@dataclass(frozen=True)
+class TopEntryReview:
+    """一次联合审核的脱敏结果：整体审核结论加三入口独立状态。"""
+
+    result: VisualReviewResult
+    entries: tuple[TopEntryState, ...] = ()
+
+
+def review_top_entries(
+    *,
+    settings: Settings,
+    frames: list[CapturedFrame],
+    expected_package: str,
+    capture_ref: str,
+    target: ConversationRef | None,
+    transport: Any = None,
+    prompt_dir: str | Path | None = None,
+) -> TopEntryReview:
+    """对同一聊天帧做一次顶部三入口联合审核，返回三入口独立可路由状态。
+
+    只构建并发出一次 ``unread_top_entries/entry_check`` 视觉请求；审核失败、schema
+    不符或身份/前台不一致时 ``entries`` 为空，调用方据此把三入口全部视为未知，不放行
+    任何点击。该函数只读模型，不点击、不写库、不分配证据序号。
+    """
+
+    inputs = _ordered_frames(frames)
+    try:
+        request = build_visual_request(
+            "unread_top_entries", "entry_check", inputs,
+            capture_ref=capture_ref, expected_package=expected_package,
+            target=target_facts(target),
+        )
+    except ValueError:
+        return TopEntryReview(result=VisualReviewResult("input_invalid", reason="visual_request_invalid"))
+    result = review_visual(
+        settings, request, inputs, transport=transport, prompt_dir=prompt_dir,
+    )
+    if result.observation is None:
+        return TopEntryReview(result=result)
+    try:
+        entries = top_entry_states(result.observation, request)
+    except ValueError:
+        return TopEntryReview(result=result)
+    return TopEntryReview(result=result, entries=entries)
+
+
 __all__ = [
     "CapturedFrame",
+    "TopEntryReview",
     "VisualEvidenceStore",
     "capture_frame",
     "foreground_facts",
     "foreground_page",
     "review_stage",
+    "review_top_entries",
     "target_facts",
 ]

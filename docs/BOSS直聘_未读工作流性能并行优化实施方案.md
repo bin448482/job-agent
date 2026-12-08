@@ -1,7 +1,7 @@
 # BOSS 未读 HR 单会话性能并行优化实施方案
 
-> 状态：设计已确认；阶段 A（只读审核/决定与串行持久化拆分）与阶段 B（两分支同一 superstep 并行、汇合后串行持久化）已离线实施，阶段 C–E 未实施；整体未实机验收。
-> 确认日期：2026-12-07。阶段 A 实施日期：2026-12-08。
+> 状态：设计已确认；阶段 A（只读审核/决定与串行持久化拆分）、阶段 B（两分支同一 superstep 并行、汇合后串行持久化）、阶段 C（顶部三入口联合审核）与阶段 D（同帧证据复用与脱敏阶段计时）已离线实施并接线，阶段 E 完整实机验收未执行；整体未实机验收。
+> 确认日期：2026-12-07。阶段 A 实施日期：2026-12-08。阶段 C/D 实施日期：2026-12-08。
 > 适用范围：`python -m cli workflow unread-messages` 的单手机、单会话主路径。
 > 前置文档：[两个工作流的 LangGraph 引入实施方案](BOSS直聘_两个工作流的LLM截图审核点.md)。
 > 本文只记录经用户同意的性能优化设计和实施顺序，不表示运行代码已修改，也不表示工作流已通过实机验收。
@@ -691,3 +691,27 @@ LangGraph 对同名状态键采用覆盖语义。所有并行分支必须返回�
 - `python -m unittest discover -s tests -v` 260 项通过；`git diff --check` 无错误。
 
 未测项：真实模型并发限额、真实设备总时长、真实证据复用与阶段 C–E。阶段 B 只在合成延迟下证明两分支真实重叠与“汇合前零写入”；不宣称真实性能改善、真实模型并发或实机通过。
+
+## 二十二、阶段 C/D 实施记录（2026-12-08）
+
+本轮只实施第十五节阶段 C（顶部三入口联合审核）与阶段 D（同帧证据复用与脱敏阶段计时），按第十至十四节把二者在生产图中接线。设备动作仍严格串行；未操作真实手机、真实模型、正式业务库、画像或 `.env`；不宣称性能改善或实机通过。
+
+改动文件：
+
+- `workflows/boss/unread_visual.py`：新增 `TopEntryReview` 与 `review_top_entries(...)`。后者用同一 `CapturedFrame` 只构建并发出**一次** `unread_top_entries/entry_check` 视觉请求，经 `top_entry_states` 拆成简历/微信/电话三个 `TopEntryState`；审核失败、schema 不符或身份/前台不一致时 `entries` 为空，调用方据此把三入口全部视为未知，不放行任何点击。该函数只读模型，不点击、不写库、不分配证据序号。复用既有 v5 联合审核合同（af20b99），不新增合同。
+- `workflows/boss/unread_graph.py`：
+  - 新增节点 `review_top_entries`（`decide`/`persist` 之后、`resume_action` 之前）：仅当 `top_authorized`（任一顶部动作被授权）时执行；优先复用 `capture_frame_ref` 指向的同一聊天帧（`_reuse_or_capture_chat_frame` 仅当帧可读、前台包仍为 BOSS、页面仍为聊天页时复用，否则在串行节点重采一帧）；一次性审核后把三入口状态按会话存入 `_UnreadRuntime.top_entries`，并写 `top_entry_result` 脱敏摘要（证据引用、页面、三入口状态词，不含正文）。同一会话已审核过则不重复请求模型；审核失败/schema 不符暂停；`recover` 路由经新增 `review_top_entries`→`recover`→`review_top_entries` 边回到本节点。
+  - `run_top_entry_review` 装饰 `@_timed("top_entries")`，其余受测节点用 `_timed` 记录 `capture`/`context_review`/`hr_intent`/`persist`/`resume`/`wechat`/`phone`/`reply`；`merge_conversation_results` 单独记录 `merge` 并计算真实汇合等待 `wait_ms`（本节点开始时刻减两分支最晚结束）。
+  - 三个动作节点 `resume_action`/`wechat_action`/`phone_action` 在无既有动作预留、且缓存未被先前动作改变页面时，优先消费联合审核状态（`_fresh_joint_entry`/`_apply_joint_entry`）：可操作即用同一采集帧执行一次点击，并 `mark_top_touched` 使缓存失效，后续入口重新采集与审核，避免用陈旧授权；请求中/已完成按既有合同记录跳过；缺失或无法判读返回 `None` 回退到各入口单独重采审核。
+  - `open_capture` 采集新会话时 `drop_top_entries` 释放上一会话缓存；`finish_conversation` 收尾时释放本会话缓存。`admission` 输出 `top_authorized`；`UnreadGraphState` 新增可选字段 `top_authorized`、`top_entry_result`，旧检查点不因缺字段改变路由。
+  - `_UnreadRuntime` 新增 `phase_timings`/`top_entries`（均用 `scratch_lock` 保护）与 `record_phase`/`phase_timing_payload`/`latest_phase_end`/`put_top_entries`/`get_top_entries`/`mark_top_touched`/`drop_top_entries`；`_result_payload` 输出 `phase_timings`，只含阶段名、单调起止、耗时/等待毫秒与状态词，不含聊天正文、模型原文、截图字节或证据绝对路径。
+- `workflows/boss/AGENTS.md`、`workflows/AGENTS.md`：同步节点、联合审核接口、计时与阶段 C/D 状态。
+- 本文：状态与本节实施记录。
+
+离线验证（工作树外 `D:/Temp/opencode/unread-d-verification/`，不提交）：
+
+- `python D:/Temp/opencode/unread-d-verification/verify_phase_d.py --repo . --mode baseline --json-out ...`：21 项真实断言通过（基线语义、证据复用/失效/不可读/身份改动探针、设备串行、脱敏与单行 JSON 不变）。
+- `python D:/Temp/opencode/unread-d-verification/verify_phase_d.py --repo . --mode final --json-out D:/Temp/opencode/unread-d-verification/cd-worker.json`：26 项全部通过，四道硬门槛成立——(1) `phase_timings` 存在且含 capture/context_review/hr_intent/merge/persist/top_entries/resume/wechat/phone/reply；(2) 上下文审核与 HR 意图两分支模型窗口真实重叠、屏障探针 confirmed 且 3/3 轮一致；(3) 每轮 `unread_top_entries/entry_check` 真实调用**恰一次**（`joint_calls=1`，非伪造计时键）；(4) 该联合请求帧 `source_ref` 等于上下文审核采集帧 `capture_frame_ref`（`same_frame=True`）。脚本的两组自证（伪造计时零调用、旧单入口同帧却联合异帧、重复联合三个反例 + 正确联合正例；v5 合同三项混合状态与非法状态拒绝）均通过。
+- `python -m unittest discover -s tests -v`：271 项通过；`git diff --check` 无错误。
+
+未测项：真实模型并发限额与顶层联合审核在三种入口状态下的真实稳定性、真实设备总时长、真实证据复用不漏页面变化、阶段 E 完整实机验收。本轮只在合成假设备/假 transport + 临时 SQLite 下证明接线与门槛成立，不宣称真实性能改善、真实模型行为或实机通过。

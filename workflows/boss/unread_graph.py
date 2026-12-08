@@ -12,11 +12,13 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import secrets
 import sqlite3
 import threading
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, TypedDict
@@ -47,7 +49,12 @@ from .unread_capture import (
     prepare_capture,
 )
 from .unread_recovery import UnreadRecovery
-from .unread_visual import VisualEvidenceStore, capture_frame, review_stage
+from .unread_visual import (
+    VisualEvidenceStore,
+    capture_frame,
+    review_stage,
+    review_top_entries as run_top_entry_review,
+)
 
 if True:  # 延迟导入业务 helper，避免与 unread_messages 入口形成循环。
     from .unread_messages import (
@@ -129,6 +136,8 @@ class UnreadGraphState(TypedDict, total=False):
     capture_handle: str | None
     capture_review_result: dict[str, Any] | None
     hr_decision_result: dict[str, Any] | None
+    top_authorized: bool
+    top_entry_result: dict[str, Any] | None
     inbound_keys: list[str]
     target_message_key: str | None
     decision_saved: bool
@@ -184,6 +193,10 @@ class _UnreadRuntime:
     # 只读视觉审核结果按证据引用暂存，供串行持久化节点写审核记录；
     # 值含脱敏观察与帧引用，不含聊天正文。
     reviews: dict[str, Any] = field(default_factory=dict)
+    # 阶段计时结果；只存枚举阶段、单调起止、耗时/等待与状态，不含正文或路径。
+    phase_timings: list[dict[str, Any]] = field(default_factory=list)
+    # 顶部联合审核三入口状态按会话暂存，供三个串行动作节点分别消费，避免重复审核。
+    top_entries: dict[str, Any] = field(default_factory=dict)
 
     def owner_ctx(self, state: UnreadGraphState) -> RunContext:
         """返回当前会话事实写入所属的 operation 上下文。"""
@@ -233,6 +246,80 @@ class _UnreadRuntime:
 
         with self.scratch_lock:
             return self.reviews.pop(frame_ref, None) if isinstance(frame_ref, str) else None
+
+    def record_phase(
+        self, phase: str, started_at: float, status: str, *, wait_ms: float | None = None,
+    ) -> None:
+        """结束某阶段并追加一条脱敏计时；起点由调用方用真实单调时钟给出。
+
+        只写阶段名、单调起点/终点、毫秒耗时、可选等待毫秒与稳定状态词，不含聊天
+        正文、模型原文、截图字节或证据绝对路径。可在工作线程中安全调用。
+        """
+
+        ended = time.monotonic()
+        entry: dict[str, Any] = {
+            "phase": phase,
+            "started_at": started_at,
+            "ended_at": ended,
+            "duration_ms": round((ended - started_at) * 1000.0, 3),
+            "status": status,
+        }
+        if wait_ms is not None:
+            entry["wait_ms"] = round(max(0.0, wait_ms), 3)
+        with self.scratch_lock:
+            self.phase_timings.append(entry)
+
+    def phase_timing_payload(self) -> dict[str, list[dict[str, Any]]]:
+        """把阶段计时按阶段名聚合为脱敏字典，供结果 JSON 输出。"""
+
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        with self.scratch_lock:
+            for entry in self.phase_timings:
+                grouped.setdefault(str(entry.get("phase")), []).append(dict(entry))
+        return grouped
+
+    def latest_phase_end(self, phases: tuple[str, ...]) -> float | None:
+        """返回指定阶段中最近一次结束时刻，用于计算汇合等待。"""
+
+        with self.scratch_lock:
+            ends = [
+                float(entry["ended_at"])
+                for entry in self.phase_timings
+                if entry.get("phase") in phases and "ended_at" in entry
+            ]
+        return max(ends) if ends else None
+
+    def put_top_entries(self, conversation_key: str, states: dict[str, Any]) -> None:
+        """按会话暂存一次联合审核的三入口脱敏状态，供三个串行动作节点消费。"""
+
+        with self.scratch_lock:
+            self.top_entries[conversation_key] = {"states": dict(states), "touched": False}
+
+    def get_top_entries(self, conversation_key: Any) -> Any:
+        """取回该会话的联合审核缓存（含是否已被后续动作改变页面）。"""
+
+        if not isinstance(conversation_key, str):
+            return None
+        with self.scratch_lock:
+            return self.top_entries.get(conversation_key)
+
+    def mark_top_touched(self, conversation_key: Any) -> None:
+        """某顶部入口点击可能已改变页面后，标记缓存授权失效，后续入口须重新核验。"""
+
+        if not isinstance(conversation_key, str):
+            return
+        with self.scratch_lock:
+            cache = self.top_entries.get(conversation_key)
+            if isinstance(cache, dict):
+                cache["touched"] = True
+
+    def drop_top_entries(self, conversation_key: Any) -> None:
+        """会话收尾后释放联合审核缓存，避免跨会话误用旧状态。"""
+
+        if not isinstance(conversation_key, str):
+            return
+        with self.scratch_lock:
+            self.top_entries.pop(conversation_key, None)
 
 
 def _pause(state: UnreadGraphState, reason: str, page: str | None = None) -> dict[str, Any]:
@@ -313,6 +400,41 @@ def _ref_from_state(state: UnreadGraphState) -> ConversationRef | None:
         return ConversationRef(**data)
     except TypeError:
         return None
+
+
+def _timed(phase: str) -> Callable[[Callable[..., dict[str, Any]]], Callable[..., dict[str, Any]]]:
+    """包装图节点，用真实单调时钟记录该阶段耗时与结束状态。
+
+    只在节点确实执行时计时：被跳过（返回空字典）的节点仍会记录一个零耗时的 ok
+    条目，便于比较阶段是否真实发生；状态取自节点结果里的 ``stage``/暂停原因，不含
+    聊天正文、模型原文或证据路径。
+    """
+
+    def decorator(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        """返回带计时的同名节点函数。"""
+
+        @functools.wraps(func)
+        def wrapper(self: Any, state: UnreadGraphState) -> dict[str, Any]:
+            """记录阶段起点、执行节点，并按结果写入脱敏耗时条目。"""
+
+            started = time.monotonic()
+            try:
+                result = func(self, state)
+            except Exception:
+                self.r.record_phase(phase, started, "error")
+                raise
+            if result.get("terminal") == "paused":
+                status = "pause"
+            elif result.get("recover_stage"):
+                status = "recover"
+            else:
+                status = "ok"
+            self.r.record_phase(phase, started, status)
+            return result
+
+        return wrapper
+
+    return decorator
 
 
 def _recast(frame: Any, role: str, caption: str) -> Any:
@@ -422,6 +544,7 @@ class _UnreadGraphNodes:
             "seen_viewports": list(state.get("seen_viewports") or []),
             "observed_rows": list(state.get("observed_rows") or []),
             "handled": list(state.get("handled") or []),
+            "top_authorized": any(self.r.authorize_actions.values()),
         }
 
     def read_foreground(self, state: UnreadGraphState) -> dict[str, Any]:
@@ -916,6 +1039,7 @@ class _UnreadGraphNodes:
         )
         return update
 
+    @_timed("capture")
     def open_capture(self, state: UnreadGraphState) -> dict[str, Any]:
         """打开选中会话并保存采集上下文档；正式入库延后到串行持久化节点。"""
 
@@ -959,6 +1083,8 @@ class _UnreadGraphNodes:
         frame = self._capture(state, "capture", "current", "采集上下文")
         if frame is None:
             return {"stage": "open_capture", **_pause(state, "visual_frame_unavailable", "chat")}
+        # 新会话采集：释放上一会话残留的联合审核缓存，避免跨会话误用旧授权。
+        self.r.drop_top_entries(capture.get("conversation_key"))
         # 并行分支在工作线程中不能访问业务库连接；把 HR 判断所需的既有
         # 回复状态与历史决定在串行节点预取，连同 capture 一起暂存本进程。
         prepared["decision_prefetch"] = self._decision_prefetch(self.r.ctx, capture)
@@ -976,6 +1102,7 @@ class _UnreadGraphNodes:
             "capture_frame_ref": frame.reference,
             "capture_review_result": None,
             "hr_decision_result": None,
+            "top_entry_result": None,
             "inbound_keys": list(capture.get("inbound_keys") or []),
             "target_message_key": capture.get("target_message_key"),
             "conversation_attempts": int(state.get("conversation_attempts") or 0) + 1,
@@ -1000,6 +1127,7 @@ class _UnreadGraphNodes:
         return update
 
     # ---- 只读审核与串行持久化 -----------------------------------------
+    @_timed("context_review")
     def review_context_frame(self, state: UnreadGraphState) -> dict[str, Any]:
         """只读取已保存的采集帧做上下文审核，返回私有结果，不写业务记录。"""
 
@@ -1067,6 +1195,7 @@ class _UnreadGraphNodes:
             },
         }
 
+    @_timed("hr_intent")
     def infer_hr_intent(self, state: UnreadGraphState) -> dict[str, Any]:
         """并行只读分支：用本进程预取的采集与既有事实计算 HR 意图。
 
@@ -1096,6 +1225,7 @@ class _UnreadGraphNodes:
             prefetch=prefetch if isinstance(prefetch, dict) else None,
         )}
 
+    @_timed("hr_intent")
     def infer_hr_intent_serial(self, state: UnreadGraphState) -> dict[str, Any]:
         """串行重算 HR 意图：仅在句柄缺失时按已存快照补算，不重放设备动作。
 
@@ -1125,7 +1255,23 @@ class _UnreadGraphNodes:
         return {"hr_decision_result": self._decision_result(owner, capture, ref)}
 
     def merge_conversation_results(self, state: UnreadGraphState) -> dict[str, Any]:
-        """校验两个只读分支结果；任一失败只暂停，不进入写入节点。"""
+        """校验两个只读分支结果；任一失败只暂停，不进入写入节点。
+
+        汇合前计算真实的汇合等待：本节点开始时刻减去两个只读分支中最晚的结束时刻。
+        计时只写阶段名、耗时与等待毫秒，不含正文。
+        """
+
+        started = time.monotonic()
+        branch_end = self.r.latest_phase_end(("context_review", "hr_intent"))
+        wait_s = max(0.0, started - branch_end) if branch_end is not None else None
+        result = self._merge_conversation_results(state)
+        status = "pause" if result.get("terminal") == "paused" else (
+            "recover" if result.get("recover_stage") else "ok")
+        self.r.record_phase("merge", started, status, wait_ms=None if wait_s is None else wait_s * 1000.0)
+        return result
+
+    def _merge_conversation_results(self, state: UnreadGraphState) -> dict[str, Any]:
+        """汇合节点主体：仅校验结果并决定路由，不做任何设备或数据库写入。"""
 
         if state.get("terminal") or state.get("recover_stage"):
             return {}
@@ -1154,6 +1300,7 @@ class _UnreadGraphNodes:
             return {"stage": "merge_conversation_results", **_pause(state, reason, "chat")}
         return {"stage": "results_merged"}
 
+    @_timed("persist")
     def persist_conversation_results(self, state: UnreadGraphState) -> dict[str, Any]:
         """串行写审核记录、正式快照与决定；任一步失败即暂停且不再写后续事实。"""
 
@@ -1184,9 +1331,10 @@ class _UnreadGraphNodes:
         self.r.counts["discovered"] += 1
         self.r.counts["opened"] += 1
         self.r.counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
+        # 保留 capture_frame_ref 供其后顶部联合审核复用同一聊天帧；含正文的
+        # scratch 句柄与只读分支结果在此清除，避免正文进入后续节点或检查点。
         cleared = {
             "capture_handle": None,
-            "capture_frame_ref": None,
             "capture_review_result": None,
             "hr_decision_result": None,
         }
@@ -1415,23 +1563,31 @@ class _UnreadGraphNodes:
         return self._persist_decision({**state, "hr_decision_result": result}, owner, capture)
 
     # ---- 顶部三项动作 -------------------------------------------------
+    @_timed("resume")
     def resume_action(self, state: UnreadGraphState) -> dict[str, Any]:
         """发简历：入口可辨即可执行一次；已有对勾或不可判读不点击。"""
 
         return self._top_action(state, "resume")
 
+    @_timed("wechat")
     def wechat_action(self, state: UnreadGraphState) -> dict[str, Any]:
         """换微信：入口→确认框→返回后请求中分别审核。"""
 
         return self._top_action(state, "wechat")
 
+    @_timed("phone")
     def phone_action(self, state: UnreadGraphState) -> dict[str, Any]:
         """换电话：与微信相邻时钟分离判断，按电话动作单独记账。"""
 
         return self._top_action(state, "phone")
 
     def _top_action(self, state: UnreadGraphState, kind: str) -> dict[str, Any]:
-        """按会话+动作类型去重并执行一次顶部动作，未知只观察不重放。"""
+        """按会话+动作类型去重并执行一次顶部动作，未知只观察不重放。
+
+        首次尝试（无任何既有动作预留）优先消费本次联合审核的三入口状态，用同一帧
+        判定本入口可执行/跳过/保持；已有预留、或联合审核因前一动作改变了页面而失效时
+        回退到各入口自己的重新采集与审核，避免用陈旧授权点击。
+        """
 
         authorized = bool(self.r.authorize_actions.get(kind, False))
         ref = _ref_from_state(state)
@@ -1441,9 +1597,84 @@ class _UnreadGraphNodes:
         if not authorized:
             self.r.counts[f"{kind}_not_authorized"] += 1
             return {"stage": f"{kind}_action", f"{kind}_state": "not_authorized"}
+        joint = self._fresh_joint_entry(state, kind, conversation_key)
+        if joint is not None:
+            applied = self._apply_joint_entry(state, ref, conversation_key, kind, joint)
+            if applied is not None:
+                return applied
+            # 联合审核给出 keep/hold 或帧不可读：回退到本入口重新采集与单入口审核，
+            # 不用同一帧强行点击；确实不可操作时由既有合同暂停。
         if kind == "resume":
             return self._run_resume(state, ref, conversation_key)
         return self._run_exchange(state, ref, conversation_key, kind)
+
+    def _fresh_joint_entry(
+        self, state: UnreadGraphState, kind: str, conversation_key: str,
+    ) -> dict[str, Any] | None:
+        """返回本入口可用的联合审核状态；无缓存、已失效或已有预留时返回 None。
+
+        只有本次会话、缓存未被先前动作改变页面、且该入口尚无任何预留记录时，才把
+        联合审核作为首次尝试的入口判定。已有 unknown/inflight/reserved/performed 时
+        仍由既有去重逻辑处理，绝不再点。
+        """
+
+        cache = self.r.get_top_entries(conversation_key)
+        if not isinstance(cache, dict) or cache.get("touched"):
+            return None
+        if kind == "resume":
+            if self._latest("unread_resume", conversation_key) is not None:
+                return None
+        else:
+            entry_type = EXCHANGE_ENTRY_TYPES[kind]
+            confirm_type = EXCHANGE_CONFIRM_TYPES[kind]
+            if (
+                self._latest(entry_type, conversation_key) is not None
+                or self._latest(confirm_type, conversation_key) is not None
+            ):
+                return None
+        entry = (cache.get("states") or {}).get(kind)
+        return entry if isinstance(entry, dict) else None
+
+    def _apply_joint_entry(
+        self, state: UnreadGraphState, ref: ConversationRef, conversation_key: str,
+        kind: str, entry: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """按联合审核给出的入口状态执行：跳过或复用同一帧点击一次。
+
+        可操作时用采集帧直接点击一次（点击后标记联合授权失效，后续入口重新审核）；
+        已请求中/已完成时按既有合同记录跳过；缺失或无法判读时返回 None，交由调用方
+        在设备串行节点重新采集该入口并单独审核，避免用可能已过期的同一帧强行判断。
+        """
+
+        action = entry.get("action")
+        if action == "skip":
+            if kind == "resume":
+                return self._record_resume_skip(state, ref, conversation_key)
+            return self._record_exchange_skip(state, ref, conversation_key, kind, None, None)
+        if action != "execute":
+            return None
+        frame = self._load_capture_frame(state)
+        if frame is None:
+            return None
+        # 点击可能改变页面：先标记联合授权失效，后续入口须重新采集与审核。
+        self.r.mark_top_touched(conversation_key)
+        if kind == "resume":
+            return self._start_resume(state, ref, conversation_key, frame)
+        return self._start_exchange_entry(state, ref, conversation_key, kind, frame)
+
+    def _load_capture_frame(self, state: UnreadGraphState) -> Any:
+        """只读加载采集时保存的聊天帧，供联合授权的首次入口点击前后对照使用。"""
+
+        frame_ref = state.get("capture_frame_ref")
+        if not isinstance(frame_ref, str):
+            return None
+        try:
+            return self.r.visual.load_frame(
+                frame_ref, role="current", caption="顶部入口",
+                expected_package=self.r.actions.boss_package,
+            )
+        except (OSError, ValueError, KeyError):
+            return None
 
     def _latest(
         self, action_type: str, conversation_key: str
@@ -1595,6 +1826,101 @@ class _UnreadGraphNodes:
             )
         except (BossActionError, records.RecordError):
             return None
+
+    # ---- 顶部三入口联合审核 -------------------------------------------
+    @_timed("top_entries")
+    def review_top_entries(self, state: UnreadGraphState) -> dict[str, Any]:
+        """一次联合审核顶部三入口，复用采集聊天帧并缓存三入口状态。
+
+        仅当三入口任一已授权时执行，避免无授权的多余模型调用。优先复用
+        ``capture_frame_ref`` 指向的同一聊天帧；页面或身份不一致时在串行节点重新
+        采集一帧。只发一次 ``unread_top_entries/entry_check`` 请求，不点击、不写库；
+        审核失败、schema 不符或身份不符时三入口全部未知并保持现场，不放行点击。
+        """
+
+        if state.get("terminal") or state.get("recover_stage"):
+            return {}
+        if not state.get("top_authorized"):
+            return {"stage": "top_entries", "top_entry_result": None}
+        ref = _ref_from_state(state)
+        conversation_key = state.get("conversation_key")
+        if ref is None or not isinstance(conversation_key, str):
+            return {"stage": "top_entries", **_pause(
+                state, "conversation_identity_unavailable", "chat")}
+        cached = self.r.get_top_entries(conversation_key)
+        if isinstance(cached, dict):
+            # 本会话已联合审核过：不重复发起模型请求（含回复重采集后的复判）。
+            return {"stage": "top_entries"}
+        frame = self._reuse_or_capture_chat_frame(state)
+        if frame is None:
+            return {"stage": "top_entries", **_pause(
+                state, "visual_frame_unavailable", "chat")}
+        capture_ref = self._review_capture_ref(
+            "unread_top_entries", "entry_check", f"top_entries:{conversation_key}")
+        try:
+            review = run_top_entry_review(
+                settings=self.r.settings,
+                frames=[frame],
+                expected_package=self.r.actions.boss_package,
+                capture_ref=capture_ref,
+                target=ref,
+                transport=self.r.transport,
+                prompt_dir=self.r.prompt_dir,
+            )
+        except Exception:
+            return {"stage": "top_entries", **_pause(
+                state, "top_entries_visual_unavailable", "chat")}
+        if review.result.status == "input_invalid":
+            return {"stage": "top_entries", **_pause(
+                state, "top_entries_visual_invalid", "chat")}
+        if review.result.route == "recover":
+            return self._request_recovery(
+                state, "review_top_entries", "chat", "visual_blocking_dialog")
+        if not review.entries:
+            return {"stage": "top_entries", **_pause(
+                state, "top_entries_not_confirmed", "chat")}
+        states = {
+            entry.control_key: {
+                "status": entry.status, "route": entry.route, "action": entry.action,
+                "control_state": entry.control_state,
+            }
+            for entry in review.entries
+        }
+        self.r.put_top_entries(conversation_key, states)
+        return {
+            "stage": "top_entries",
+            "top_entry_result": {
+                "evidence_ref": frame.reference,
+                "page": frame.page.kind.value,
+                "entries": {
+                    key: value["status"] for key, value in states.items()
+                },
+            },
+        }
+
+    def _reuse_or_capture_chat_frame(self, state: UnreadGraphState) -> Any:
+        """优先复用采集时保存的聊天帧；证据失效或页面变化时在串行节点重采一帧。
+
+        复用条件：帧文件可读、前台包仍为 BOSS、页面仍是聊天页。任一条件不成立即
+        重新采集，避免在上一动作已改变页面后仍用旧帧做联合授权。
+        """
+
+        frame_ref = state.get("capture_frame_ref")
+        if isinstance(frame_ref, str):
+            try:
+                frame = self.r.visual.load_frame(
+                    frame_ref, role="current", caption="顶部入口联合审核",
+                    expected_package=self.r.actions.boss_package,
+                )
+            except (OSError, ValueError, KeyError):
+                frame = None
+            if (
+                frame is not None
+                and frame.page.kind == PageKind.CHAT
+                and frame.input.foreground.capture_verified
+            ):
+                return _recast(frame, "current", "顶部入口联合审核")
+        return self._capture(state, "top_entries", "current", "顶部入口联合审核")
 
     # ---- 发简历 -------------------------------------------------------
     def _run_resume(
@@ -2019,6 +2345,7 @@ class _UnreadGraphNodes:
         return {"stage": f"{kind}_action", f"{kind}_state": "already_done"}
 
     # ---- 回复与收尾 ---------------------------------------------------
+    @_timed("reply")
     def reply(self, state: UnreadGraphState) -> dict[str, Any]:
         """重读当前会话；上下文变化时重新保存和判断，有授权和草稿时才发送。"""
 
@@ -2543,6 +2870,7 @@ class _UnreadGraphNodes:
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
+        self.r.drop_top_entries(state.get("conversation_key"))
         owner = self.r.owner_ctx(state)
         decision_id = state.get("pending_decision_id")
         capture_key = state.get("capture_key")
@@ -2945,7 +3273,7 @@ def _route_after_persist(state: UnreadGraphState) -> str:
 
 
 def _route_after_decide(state: UnreadGraphState) -> str:
-    """条件边路由：根据图状态返回下一节点名。"""
+    """条件边路由：决定保存后先做一次顶部联合审核，再由三个串行动作消费。"""
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
@@ -2954,6 +3282,15 @@ def _route_after_decide(state: UnreadGraphState) -> str:
         return "finish_conversation"
     if state.get("intent") == "rejected":
         return "reply"
+    return "review_top_entries"
+
+
+def _route_after_top_entries(state: UnreadGraphState) -> str:
+    """条件边路由：联合审核后进入首个顶部动作；审核失败已暂停则直接收尾。"""
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("recover_stage"):
+        return "recover"
     return "resume_action"
 
 
@@ -3031,6 +3368,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_node("merge_conversation_results", nodes.merge_conversation_results)
     builder.add_node("persist_conversation_results", nodes.persist_conversation_results)
     builder.add_node("decide", nodes.decide)
+    builder.add_node("review_top_entries", nodes.review_top_entries)
     builder.add_node("resume_action", nodes.resume_action)
     builder.add_node("wechat_action", nodes.wechat_action)
     builder.add_node("phone_action", nodes.phone_action)
@@ -3104,13 +3442,17 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
         })
     builder.add_conditional_edges(
         "persist_conversation_results", _route_after_persist, {
-            "resume_action": "resume_action", "reply": "reply",
-            "finish_conversation": "finish_conversation", "finalize": "finalize",
-            "recover": "recover",
+            "review_top_entries": "review_top_entries", "resume_action": "resume_action",
+            "reply": "reply", "finish_conversation": "finish_conversation",
+            "finalize": "finalize", "recover": "recover",
         })
     builder.add_conditional_edges("decide", _route_after_decide, {
-        "resume_action": "resume_action", "reply": "reply",
-        "finish_conversation": "finish_conversation", "finalize": "finalize",
+        "review_top_entries": "review_top_entries", "resume_action": "resume_action",
+        "reply": "reply", "finish_conversation": "finish_conversation",
+        "finalize": "finalize",
+    })
+    builder.add_conditional_edges("review_top_entries", _route_after_top_entries, {
+        "resume_action": "resume_action", "recover": "recover", "finalize": "finalize",
     })
     builder.add_conditional_edges("resume_action", lambda s: _route_after_action(s, "resume"), {
         "wechat_action": "wechat_action", "finalize": "finalize",
@@ -3138,6 +3480,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_conditional_edges("recover", _route_after_recover, {
         "identify_page": "identify_page", "open_messages": "open_messages",
         "scan_list": "scan_list", "open_capture": "open_capture",
+        "review_top_entries": "review_top_entries",
         "reply": "reply", "resume_pending": "resume_pending",
         "finalize": "finalize",
     })
@@ -3226,6 +3569,9 @@ def _result_payload(
         },
         "checkpoint": runtime.checkpoint.summary(),
         "checkpoint_path": str(checkpoint_file),
+        # 阶段计时的脱敏字典：只含阶段名、单调起止、耗时/等待毫秒与状态词，
+        # 不含聊天正文、模型原文、截图字节或证据绝对路径。
+        "phase_timings": runtime.phase_timing_payload(),
     }
     if runtime.max_conversations is not None:
         payload["execution_mode"] = "decision"
