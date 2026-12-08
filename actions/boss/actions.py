@@ -11,15 +11,16 @@ from typing import TypeVar
 from actions.device.android_adb import AndroidAdbDevice
 from actions.device.interface import DeviceError
 
-from . import jobs, messages, navigation, recovery, shortcuts
+from . import cleanup, jobs, messages, navigation, recovery, shortcuts
 from .jobs import JobDetail, JobRef, JobSummary
 from .messages import (
     ConversationFilterMode, ConversationRef, ConversationSummary, ConversationView,
     ConversationStartResult, SendTextResult,
 )
 from .types import (
-    BossActionError, ChatShortcutResult, DialogAcknowledgmentResult, JobsSource, ListPage,
-    NavigationTarget, PageState, RecoveryEvidence,
+    BossActionError, ChatShortcutResult, DeleteConversationResult,
+    DialogAcknowledgmentResult, JobsSource, ListPage, NavigationTarget, PageState,
+    RecoveryEvidence,
 )
 
 
@@ -362,6 +363,19 @@ class BossActions:
             "open_conversation",
             timeout_s,
             lambda deadline, operation_id: messages.open_conversation(
+                self, ref, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def delete_conversation(
+        self, ref: ConversationRef, *, timeout_s: float
+    ) -> DeleteConversationResult:
+        """按唯一身份长按并删除一个会话，确认一次后核验结果或返回未知。"""
+
+        return self._run_action(
+            "delete_conversation",
+            timeout_s,
+            lambda deadline, operation_id: cleanup.delete_conversation(
                 self, ref, deadline=deadline, operation_id=operation_id
             ),
         )

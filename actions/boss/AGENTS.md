@@ -8,11 +8,12 @@
 
 ## 当前结构
 
-- `__init__.py`：导出 B0/B1/B2/B3 facade 类型、恢复证据类型、弹窗内候选/关闭语义函数、职位/会话数据、共享列表页和结构化错误。
-- `types.py`：定义页面状态、动作错误、来源/目标枚举、恢复证据/候选/确认结果及B1/B3共享的泛型 `ListPage[T]`；列表页记录筛选生效状态与来源。
-- `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3 动作、会话筛选恢复及恢复取证/弹窗确认。
+- `__init__.py`：导出 B0/B1/B2/B3/B4 facade 类型、恢复证据类型、弹窗内候选/关闭语义函数、职位/会话数据、共享列表页和结构化错误。
+- `types.py`：定义页面状态、动作错误、来源/目标枚举、恢复证据/候选/确认结果、B4 删除结果 `DeleteConversationResult` 及B1/B3共享的泛型 `ListPage[T]`；列表页记录筛选生效状态与来源。
+- `actions.py`：薄 `BossActions` facade；统一分配 BOSS operation ID、总预算和 trace，公开 B0/B1/B2/B3/B4 动作、会话筛选恢复及恢复取证/弹窗确认。
 - `navigation.py`：保守页面识别、按当前 XML 定位列表入口、探测/打开新职位通知、共享截止时间与 trace 父子关联。`dialog_roots` 排除聊天消息流内嵌卡片子树后再识别真实弹窗；内嵌卡里的同名 dialog 按钮不会把聊天页升级为 DIALOG。
 - `shortcuts.py`：聊天顶部动作定位与单次点击。按精确可见标签和同边界可点击祖先，或 mTempExchangeLayout 中只含该标签的独立可点击按钮的整块边界定位并点击中心，适用于发简历/换微信/换电话，排除消息流同名卡片；`confirm_chat_shortcut` 只在真实弹窗内按唯一确定语义确认一次，`cancel_chat_shortcut` 只按明确关闭语义取消预览。
+- `cleanup.py`：B4 单会话删除。按 `ConversationRef` 在最新消息列表唯一重定位目标，长按行（约 850ms）弹出行内浮层，点击唯一锚定该行的“删除消息”项，在“温馨提示”确认框核对联系人后只点击一次“删除”，再重读列表核验对话框消失、目标行消失且删除前邻近锚点仍在；任一步不确定返回 unknown，绝不自动重试或二次点击。候选资格（天数、未读/拒绝例外）不在此判定。
 - `jobs.py`：B1职位列表/详情的当前视口读取、身份重定位和有限详情滚动；不声称完整JD。
 - `messages.py`：B2 身份核验、沟通入口、文本发送与新增消息核验；B3筛选面板、结果应用/取消核验、列表截图与XML配对、未读角标判定及当前聊天视口读取；提供筛选来源和滚动进展，不混淆HR意图。列表跨屏查找和点击前重定位共用 matches_conversation_ref 核对身份字段。列表慢滑后记录相邻视口重叠条数及边界；tv_foot 的近 30 天联系人提示是列表末端证据。聊天读取保留文字气泡、内嵌附件请求卡及独立平台提示的可见顺序。
   消息列表在独立公司字段缺失时，支持从 `tv_position` 的“公司 | 职位”双字段格式读取两项；打开前仍在当前列表重定位唯一匹配行，打开后核验聊天身份。会话行时间文本（`timestamp_text`）保留平台原文，可识别 `HH:mm`、`刚刚`、`今天/昨天/前天`、`星期X/周X`、`M月D日` 与 `YYYY-MM-DD` 等显示形状；含义转换由 `workflows/boss/message_cleanup.py` 的保守纯函数完成，动作层不把显示文本伪造成已确认 `datetime`。
@@ -58,7 +59,7 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 
 通知点击后的落地核验最多轮询5轮、约12秒且受调用预算约束，容忍前台Activity与UI切换不同步；依据通知路径、唯一可点击新职位tab（最多点一次）及可见职位卡确认来源，不以Activity字符串或瞬时推荐来源拒绝。纯推荐、标签歧义、通知仍消息页、卡片未加载仍失败；保留原独立“新职位”列表标签兼容合同。
 
-`BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作。顶部动作公开 `tap_chat_shortcut(action, *, timeout_s)`、`confirm_chat_shortcut(action, *, timeout_s)` 和 `cancel_chat_shortcut(*, timeout_s, expected_conversation=None)`，只按精确标签/唯一确定语义点击一次，未知副作用不重放。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。
+`BossActions(device)` 接受已绑定的 `AndroidAdbDevice`；可选关键字 `boss_package` 指定识别的 BOSS 包名，默认 `com.hpbr.bosszhipin`。B0公开 `inspect_page/enter_app/open_messages(*, timeout_s)`、`open_jobs(source, *, timeout_s)`、`return_to(target, *, timeout_s)`；B1公开 `read_job_list/scroll_jobs/open_job/read_job_detail`；B2公开 `start_conversation(ref, *, timeout_s)` 和 `send_text(ref, text, *, keyboard_package, timeout_s)`；B3公开会话筛选、列表和当前聊天读取动作；B4公开 `delete_conversation(ref, *, timeout_s)`（删除动作合同见下）。顶部动作公开 `tap_chat_shortcut(action, *, timeout_s)`、`confirm_chat_shortcut(action, *, timeout_s)` 和 `cancel_chat_shortcut(*, timeout_s, expected_conversation=None)`，只按精确标签/唯一确定语义点击一次，未知副作用不重放。调用方提供每次动作共享的总预算。所有模块helper首参为 `actions`，使用关键字 `deadline` 和 `operation_id`；职位与会话列表共享 `types.ListPage[T]`。滚动方向按内容解释，`down` 表示浏览后续内容并执行手势上滑。`open_jobs(new_notice)` 只根据真实通知/已在列表状态导航并核验来源；无通知时返回带 `no_notification` 标记的消息页，推荐列表不会被冒称新职位，`new_tab` 尚不支持。
 
 聊天消息流内嵌卡片的 `llm_card_view/ll_more_button_view/ll_two_button_view` 子树在页面识别和弹窗候选中被排除：卡片内 `dialog` 资源按钮保持 CHAT，不产生弹窗候选；真实最外层提醒仍识别为 DIALOG 且只有其内部关闭目标可点。顶部动作只认 `mTextView` 后缀的精确标签和同边界 clickable 祖先，消息流同名标签不参与。以上为 2026-12-07 离线合成验证，未实机。
 
@@ -73,6 +74,16 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 聊天顶部入口合同（2026-12-07 离线实现，未实机验证）：`tap_chat_shortcut(action, *, timeout_s)` 只接受 `resume|wechat|phone`，对应精确标签 `发简历|换微信|换电话`；先要求当前页为 `ChatRoomActivity` 的 `CHAT`，再在同一份最新 XML 中只找资源 ID 后缀 `mTextView` 且可见、标签完全相等的节点。位于 `mRecycleView`/`recyclerview`/`ll_card_view` 等消息流子树内的同名标签不参与顶部入口定位。标签本身可不 clickable；必须找到与标签同 bounds 的最近可点击祖先，父节点不可点击、上一级同 bounds 可点击才执行一次点击。点击前采集页面/XML/截图，点击后重新读取页面并采集证据：真实弹窗出现记 `preview_opened`，仍在聊天页记 `click_unconfirmed`（可能已直接发起请求但界面无弹窗，不重放），离开聊天页记 `page_changed`。`cancel_chat_shortcut(*, timeout_s, expected_conversation=None)` 在当前 `DIALOG` 内只选择“取消/关闭/暂不/以后再说/不了”的明确取消候选；多个取消记 `cancel_ambiguous`，没有取消记 `cancel_unavailable`，已回到聊天记 `already_closed`，都不猜测或点确认。点击后要求回到 `CHAT`，并按可选的不可逆 `conversation_key` 或前后聊天明确字段核对原会话；字段缺失或不等记 `closed_unverified`，不宣称已回到原会话。返回对象只带页面类型、点击次数、身份状态、会话键和配对证据，不把标签、联系人、公司或聊天正文写入 CLI 摘要。
 
 `start_conversation` 先核对职位详情，再进入新沟通或已有会话；若平台提示已沟通过，必须定位唯一明确确认项，然后核验聊天联系人、公司和职位。按钮定位按每个目标文本选最小明确可点击控件；“温馨提示/是否就新职位继续沟通/沟通新职位”确认记为 `new_job_contact`，单纯打开“继续沟通”聊天仍为 `existing_conversation`。`send_text` 保留已有草稿、核对目标和完整输入文本、在输入后记录消息序列基线、单击一次发送，并检查发送失败/发送中标记；核验输入已消耗、无失败/发送中状态，且基线尾部之后恰好新增一条我方同文消息；稳定消息 ID 是辅助证据，无 ID/新时间时可用完整有序基线、同文出现次数及最新尾部或其他消息锚点综合核验。纯同文序列缺少尾部证据时仍为 unknown。历史同文、序列位置不明、发送状态失败或仍在发送均不算本轮成功。发送操作在总截止时间内预留 5 秒恢复输入法；无剩余恢复预算时不派发恢复命令，并独立报告发送与恢复状态。结果未知不自动重发。可选 `before_send` 钩子在全文输入核验通过后、发送点击前调用；返回 False 时不记录发送基线、不点击发送，并以 `input_review_rejected` 返回 not_performed，供上层把输入审核与发送审核分开（2026-12-07 仓库单测与工作树外合成验证，未实机）。
+
+B4 会话删除合同（2026-12-08 离线实现，未实机删除验证）：`delete_conversation(ref: ConversationRef, *, timeout_s)` 只删除调用方明确指定的一个会话，返回 `types.DeleteConversationResult`。身份字段不足（既无 `stable_id`，又缺 `contact/company/job` 任一）时零点返回 `not_performed/identity_incomplete`。动作按以下顺序执行，每步后只重读一次、不等待轮询、不自动重试：
+
+1. 读取当前页面，要求 `PageKind.MESSAGES`，否则 `not_performed/unsupported_page`；保存动作前证据（截图 + XML + 前台）。截图失败直接抛错，不采集残缺证据。
+2. 用 B3 同一 `conversation_identity` 与 `matches_conversation_ref` 在最新 XML 唯一重定位目标；无匹配 `target_unavailable`、多匹配或 `identity_ambiguous` `target_ambiguous`，均零点击。
+3. 对目标行矩形中心调用设备原语 `long_press(…, 850)`（`LONG_PRESS_MS`）；随后重读并要求最新 XML 中目标行仍唯一存在（浮层不显示身份，只能以此把浮层绑定到本次目标），否则 `target_identity_lost`。浮层内必须恰好一个可点击“删除消息”项，且该项落在目标行子树或目标行近似纵向带内；缺失 `menu_unavailable`、多个 `menu_ambiguous`、位置不符 `menu_identity_mismatch`，均零点。
+4. 点击“删除消息”一次；重读后要求 `PageKind.DIALOG`，否则 `confirmation_unavailable`。确认框必须是唯一真实弹窗（排除聊天内嵌卡片），标题含“温馨提示”，正文匹配 `确认删除与…的聊天吗？` 且点名联系人包含本次目标联系人，且恰好一个可点击“取消”、一个可点击“删除”；任一不符按 `title_missing/body_missing/contact_mismatch/buttons_mismatch/confirmation_ambiguous` 零点放弃。
+5. 只点击“删除”一次；重读后要求回到 `PageKind.MESSAGES`、目标身份不再出现、且删除前目标相邻会话至少一个仍在（`anchor_missing` 视为无法证明）。全部满足记 `deleted`；否则 `unknown`，`confirm_clicks=1` 且 `effect_may_have_occurred=True`。
+
+`effect_may_have_occurred` 仅在已点击“删除”仍未证明成功时为真；所有 `not_performed` 分支都必须零点。结果对象只含不可逆 `target_key`、页面、`before/menu/confirmation/after` 证据、`confirm_clicks(0/1)` 和副作用标记，不含联系人/公司/聊天正文。该动作未接入 workflows/cli/database，是否纳入清理工作流由上层决定；候选资格（天数、未读/拒绝例外）不在动作内判定。
 
 ## 真机校准（2026-12-05）
 

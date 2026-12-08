@@ -594,6 +594,24 @@ class AndroidAdbDevice:
             parent_operation_id=parent_operation_id,
         )
 
+    def long_press(
+        self,
+        x: int,
+        y: int,
+        duration_ms: int,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """委托 D2 原地长按实现。"""
+
+        from .actions import long_press
+
+        return long_press(
+            self, x, y, duration_ms, timeout_s=timeout_s,
+            parent_operation_id=parent_operation_id,
+        )
+
     def press_key(
         self, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
     ) -> None:

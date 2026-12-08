@@ -110,6 +110,17 @@ class Device(Protocol):
     ) -> None:
         """请求按指定路径和持续时间滑动。"""
 
+    def long_press(
+        self,
+        x: int,
+        y: int,
+        duration_ms: int,
+        *,
+        timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """请求在指定坐标按住指定时长并可关联调用方操作。"""
+
     def input_text(
         self,
         text: str,

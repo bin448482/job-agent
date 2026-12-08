@@ -92,6 +92,29 @@ class ChatShortcutResult:
     identity: str | None = None
 
 
+@dataclass(frozen=True)
+class DeleteConversationResult:
+    """记录一次 BOSS 会话删除的结论、证据、确认点击次数和可能已生效标记。
+
+    status 只有 `deleted`（对话框消失、目标行消失且邻近锚点仍在）、
+    `not_performed`（确认点击前已零点放弃）或 `unknown`（结果无法解释）三态。
+    `effect_may_have_occurred` 仅在已点击“删除”但仍未证明成功时为真；任何
+    `not_performed` 都必须是零点，绝不自动重试或二次点击。
+    """
+
+    status: str
+    reason: str | None
+    target_key: str | None
+    page_before: PageState | None
+    page_after: PageState | None
+    before: RecoveryEvidence | None
+    menu: RecoveryEvidence | None
+    confirmation: RecoveryEvidence | None
+    after: RecoveryEvidence | None
+    confirm_clicks: int
+    effect_may_have_occurred: bool
+
+
 _Item = TypeVar("_Item")
 
 
