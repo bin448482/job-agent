@@ -349,6 +349,27 @@ class _FakeDevice:
         self.calls.append(("input_text", text, method, keyboard_package, parent_operation_id))
 
 
+class _FakeClock:
+    """推进合成时钟并记录面板轮询的睡眠时长，避免测试真实等待。"""
+
+    def __init__(self) -> None:
+        """从固定起点开始计时的合成单调时钟。"""
+
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        """返回当前合成单调时间。"""
+
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """记录睡眠并把合成时间向前推进相同秒数。"""
+
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
 def _actions(device: _FakeDevice):
     """创建使用独立日志目录的 BOSS actions 对象。"""
 
@@ -1037,6 +1058,62 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIn("filter_confirm_clicked", result.status_evidence)
         self.assertIn("filter_applied_cancel_control", result.status_evidence)
         self.assertEqual([call[0] for call in device.calls].count("tap"), 3)
+
+    def test_filter_polls_for_panel_animation_within_budget(self) -> None:
+        """面板展开慢时按预算轮询；前四次仍读到列表也不能过早判为无选项。"""
+
+        clock = _FakeClock()
+        dumps = [_messages_xml()] * 5 + [
+            _filter_panel_xml(), _filter_panel_xml("未读"),
+            _messages_xml(filter_active=True),
+        ]
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-poll", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            with patch.object(device, "dump_ui", side_effect=dumps), \
+                    patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                result = _actions(device).set_conversation_filter("unread", timeout_s=10.0)
+
+        self.assertEqual(result.filter_mode, "unread")
+        self.assertTrue(result.filter_active)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 3)
+        self.assertGreaterEqual(len(clock.sleeps), 4)
+        self.assertLessEqual(sum(clock.sleeps), messages._FILTER_PANEL_WAIT_SECONDS)
+
+    def test_missing_filter_panel_reports_stable_error_without_option_tap(self) -> None:
+        """面板在等待上限内始终不出现时如实失败，且不点击任何选项坐标。"""
+
+        clock = _FakeClock()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-missing", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                with self.assertRaises(BossActionError) as raised:
+                    _actions(device).set_conversation_filter("read", timeout_s=10.0)
+
+        self.assertEqual(raised.exception.reason, "filter_option_unavailable")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+        self.assertLessEqual(sum(clock.sleeps), messages._FILTER_PANEL_WAIT_SECONDS + 1e-6)
+
+    def test_filter_panel_wait_does_not_sleep_past_tiny_budget(self) -> None:
+        """剩余预算极小时轮询不越界睡眠，也不猜测点击选项坐标。"""
+
+        clock = _FakeClock()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-budget", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                with self.assertRaises(BossActionError) as raised:
+                    _actions(device).set_conversation_filter("read", timeout_s=0.1)
+
+        self.assertIn(raised.exception.reason, {"timeout", "filter_option_unavailable"})
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertLessEqual(sum(clock.sleeps), 0.1 + 1e-6)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
 
     def test_filter_restore_cancels_once_and_verifies_original_state(self) -> None:
         """原列表未筛选时只点一次唯一取消控件并核验恢复状态。"""

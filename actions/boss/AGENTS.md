@@ -23,7 +23,9 @@
 
 ## 公共合同
 
-消息列表的 `status_evidence` 中，`filter_control_absent` 表示已识别列表、没有可见筛选按钮且未显示筛选面板。点击筛选入口一次后，动作会在预算内重新读取面板，等待选项出现。
+消息列表的 `status_evidence` 中，`filter_control_absent` 表示已识别列表、没有可见筛选按钮且未显示筛选面板。点击筛选入口一次后，动作会在剩余预算内按短间隔轮询等待 `ll_filter_container` 出现（建议 0.25 秒、上限 3 秒或剩余预算较小值），出现即继续；超时仍按 `filter_panel_unconfirmed`/`filter_option_unavailable` 如实失败，且不在面板未出现时点击任何选项坐标。
+
+2026-12-09 筛选面板展开等待修正：`set_conversation_filter` 打开面板后，原先固定 3 次、每次 0.25 秒（约 0.75 秒）的读取低于实机约 1.5 秒的面板动画，常把列表页当作面板而报 `filter_option_unavailable`。现改为受共享总预算约束的有界轮询：读取到 `ll_filter_container` 即继续，否则每轮最多睡 `min(0.25, 距本地轮询上限)`，本地轮询上限为 `min(总截止时刻, 当前 + 3 秒)`；预算极小时不会睡眠越界，超时后仍以原错误码如实失败且零选项点击。离线合成回归新增 3 方法（4 次读列表后才出现面板仍成功、始终不出现面板报稳定错误且仅一次入口点击、0.1 秒预算不越界睡眠）；本轮未操作手机、未连接真实库。
 
 2026-12-09 滚动筛选来源透传修正：`scroll_conversations` 读取滚动前快照时传入 `filter_source=getattr(actions, "_conversation_filter_source", None)`，使滚动后 `ListPage.filter_source` 与 `filter_active` 保持一致。此前该方法未传筛选来源，`_list_page` 在筛选生效时会把来源回退为 `existing_filter`，工作流 `_read_filter_active` 要求 `read` 因而首次滚动即报 `filter_lost`。未设置该属性时行为不变（`unfiltered`/`existing_filter` 逻辑保留）。只改动作层透传，不放宽工作流“必须确认已读筛选”的安全合同。离线合成回归新增 2 方法覆盖已读来源透传与未注入时的 `existing_filter` 保持；`tests/test_boss_messages.py` 51 方法、全量 365 tests 通过；本轮未操作手机、未连接真实库。
 

@@ -192,6 +192,11 @@ _FILTER_LABELS = {
     ConversationFilterMode.READ: ("已读", "read"),
 }
 
+# 真机筛选面板有明显展开动画，约 1.5 秒才出现；按短间隔轮询并在共享预算内等待，
+# 上限 3 秒，避免固定极短重试在面板动画完成前读到列表页。
+_FILTER_PANEL_WAIT_SECONDS = 3.0
+_FILTER_PANEL_POLL_INTERVAL = 0.25
+
 # 真机 2026-12-05 观察到消息列表顶部为“全部/新招呼/仅沟通/有交换”，
 # 且节点不暴露 selected/checked，选中状态只能靠列表内容变化间接判断。
 _SYSTEM_MARKERS = ("发布了新职位", "新职位", "系统通知", "系统消息", "system", "new job")
@@ -1005,16 +1010,19 @@ def set_conversation_filter(
     if point is None:
         raise _error(actions, "target_unavailable", operation_id, page)
     _tap_control(actions, point, page, deadline, operation_id)
+    poll_deadline = min(deadline, time.monotonic() + _FILTER_PANEL_WAIT_SECONDS)
     try:
-        for attempt in range(3):
+        while True:
             panel_page, panel_xml = _read_page(actions, deadline, operation_id)
             if panel_page.kind != PageKind.MESSAGES or not panel_xml:
                 break
             panel_root = ET.fromstring(panel_xml)
             if any(_resource_suffix(node) == "ll_filter_container" for node in panel_root.iter()):
                 break
-            if attempt < 2:
-                time.sleep(min(0.25, _remaining(actions, deadline, operation_id, panel_page)))
+            wait = poll_deadline - time.monotonic()
+            if wait <= 0:
+                break
+            time.sleep(min(_FILTER_PANEL_POLL_INTERVAL, wait))
     except BossActionError as error:
         error.page = error.page or page
         error.effect_may_have_occurred = True
