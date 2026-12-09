@@ -16,6 +16,7 @@ import contextlib
 import contextvars
 import json
 import math
+import re
 import threading
 import time
 import uuid
@@ -37,8 +38,31 @@ _INT_FIELDS = frozenset({
 _FLOAT_FIELDS = frozenset({
     "ts_wall", "ts_mono", "duration_ms", "wait_ms",
 })
-_ALLOWED_FIELDS = _STR_FIELDS | _INT_FIELDS | _FLOAT_FIELDS
+_DICT_FIELDS = frozenset({"counts"})
+_ALLOWED_FIELDS = _STR_FIELDS | _INT_FIELDS | _FLOAT_FIELDS | _DICT_FIELDS
 _MAX_STRING = 160
+
+SUMMARY_COUNTS: dict[str, tuple[str, ...]] = {
+    "new_jobs": (
+        "jobs_seen", "jobs_saved", "duplicates_skipped", "skipped_completed",
+        "skipped_reconciliation", "contacts_started", "greetings_sent",
+    ),
+    "unread_messages": (
+        "opened", "discovered", "resumed_pending", "decisions", "evidence_saved",
+        "human_tasks_created", "human_tasks_pending", "system_skipped", "unknown_skipped",
+        "no_reply", "resume_performed", "resume_not_performed", "wechat_performed",
+        "wechat_not_performed", "phone_performed", "phone_not_performed",
+        "new_inbound_captured", "input_method_restore_failed",
+    ),
+    "chat_shortcut": ("clicks",),
+    "message_cleanup": (
+        "scan_complete", "dry_run", "scanned_conversations", "eligible_conversations",
+        "deleted", "not_performed", "unknown", "audit_failed", "skipped_recent",
+        "skipped_timestamp_unknown", "skipped_identity_incomplete",
+        "skipped_identity_ambiguous", "skipped_unsupported_kind",
+    ),
+}
+"""各工作流的摘要计数合同；只在业务代码已核实终态结果时写。"""
 
 
 class MonitorError(RuntimeError):
@@ -73,6 +97,17 @@ def _clean_value(field: str, value: Any) -> Any:
 
     if value is None:
         return None
+    if field in _DICT_FIELDS:
+        if not isinstance(value, Mapping):
+            return None
+        cleaned = {}
+        for key, item in value.items():
+            if (isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}", key)
+                    and isinstance(item, int)):
+                cleaned[key] = item
+                if len(cleaned) == 40:
+                    break
+        return cleaned or None
     if field in _STR_FIELDS:
         text = str(value)
         text = "".join(character for character in text if character.isprintable())
@@ -173,6 +208,32 @@ class Journal:
         """删除本操作的停止哨兵；返回是否确有删除。"""
 
         return clear_stop(self.operation_id, root=self.root)
+
+
+def emit_summary(
+    journal: Journal | None, workflow: str, *, status: str,
+    reason: str | None = None, counts: Mapping[str, Any] | None = None,
+) -> bool:
+    """只在业务代码已核实终态结果时写白名单摘要；失败不影响业务结果。"""
+
+    try:
+        if journal is None or workflow not in SUMMARY_COUNTS:
+            return False
+        source = counts if isinstance(counts, Mapping) else {}
+        normalized: dict[str, int | bool] = {}
+        for key in SUMMARY_COUNTS[workflow]:
+            value = source.get(key)
+            if key in {"scan_complete", "dry_run"}:
+                normalized[key] = bool(value)
+            else:
+                try:
+                    normalized[key] = int(value)
+                except (TypeError, ValueError, OverflowError):
+                    normalized[key] = 0
+        journal.emit("summary", workflow=workflow, status=status, reason=reason, counts=normalized)
+        return True
+    except Exception:
+        return False
 
 
 class _Run:
@@ -449,11 +510,13 @@ def latency_summary(
 __all__ = [
     "Journal",
     "MonitorError",
+    "SUMMARY_COUNTS",
     "bind",
     "clear_stop",
     "current_journal",
     "default_monitor_root",
     "dispatch_run",
+    "emit_summary",
     "journal_for",
     "latency_summary",
     "latest_run_path",

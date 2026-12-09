@@ -13,13 +13,14 @@ import json
 import tempfile
 import threading
 import unittest
+from collections import UserDict
 from pathlib import Path
 from unittest.mock import patch
 
 from pydantic import BaseModel
 
 from config.settings import Settings
-from doctor.monitor import build_report, render_text, run_monitor, select_run
+from doctor.monitor import MonitorSelection, build_report, render_text, run_monitor, select_run
 from llm.client import request_json
 from workflows import monitor
 from workflows.boss.unread_graph import _node_monitor
@@ -116,6 +117,301 @@ class JournalWriteParseTests(unittest.TestCase):
             journal = monitor.Journal("op-broken", root=directory)
             journal.path = Path(directory)  # 指向目录：open 会抛 IsADirectoryError
             journal.emit("run.start", workflow="x")  # 不应抛出
+
+
+class SummaryContractTests(unittest.TestCase):
+    """验证终态摘要白名单、类型边界与失败降级，不调用业务工作流。"""
+
+    def test_counts_dictionary_filters_types_keys_and_limits(self):
+        """counts 只保留合法键与 int/bool，最多保留四十个合法项。"""
+
+        counts = UserDict({
+            "integer": 2, "flag": True, "false_flag": False, "text": "SECRET-正文",
+            "float": 1.0, "none": None, "list": [], "nested": {"x": 1},
+            "bad-key": 1, "": 1, "x" * 41: 1, "姓名": 1, 5: 1,
+            "x" * 40: 3,
+        })
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("counts", root=directory)
+            journal.emit("summary", counts=counts, private_counts={"leak": 1})
+            event = monitor.read_events(journal.path)[0]
+            self.assertEqual(event["counts"], {
+                "integer": 2, "flag": True, "false_flag": False, "x" * 40: 3,
+            })
+            self.assertIs(event["counts"]["flag"], True)
+            self.assertIs(event["counts"]["false_flag"], False)
+            self.assertNotIn("private_counts", event)
+            journal.emit("summary", counts={f"k{i}": i for i in range(45)})
+            limited = monitor.read_events(journal.path)[1]["counts"]
+            self.assertEqual(limited, {f"k{i}": i for i in range(40)})
+
+    def test_empty_or_non_mapping_counts_are_omitted(self):
+        """空清洗结果与非 Mapping 不写 counts 字段。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("counts-empty", root=directory)
+            for value in (None, {}, [], "counts", 1, True, {"bad": 1.5}):
+                with self.subTest(value=value):
+                    journal.emit("summary", counts=value)
+                    self.assertNotIn("counts", monitor.read_events(journal.path)[-1])
+
+    def test_emit_summary_rejects_missing_or_unknown_target(self):
+        """缺 journal 或未知工作流返回 False 且不写入事件。"""
+
+        observer = _CaptureObserver()
+        self.assertFalse(monitor.emit_summary(None, "new_jobs", status="ok"))
+        self.assertFalse(monitor.emit_summary(observer, "unknown", status="ok"))
+        self.assertEqual(observer.events, [])
+
+    def test_emit_summary_normalizes_allowed_counts(self):
+        """终态摘要保留固定键顺序、补零、整数转换与清理布尔值。"""
+
+        observer = _CaptureObserver()
+        for workflow, keys in monitor.SUMMARY_COUNTS.items():
+            with self.subTest(workflow=workflow):
+                self.assertTrue(monitor.emit_summary(observer, workflow, status="completed"))
+                event = observer.events[-1]
+                self.assertEqual(list(event["counts"]), list(keys))
+                self.assertEqual(event["counts"], {
+                    key: False if key in {"scan_complete", "dry_run"} else 0 for key in keys
+                })
+        self.assertTrue(monitor.emit_summary(observer, "message_cleanup", status="stopped",
+                                           reason="stop_requested", counts={
+            "scan_complete": False, "dry_run": True, "deleted": "2", "unknown": None,
+            "audit_failed": "invalid", "not_performed": float("inf"), "private": 99,
+        }))
+        event = observer.events[-1]
+        self.assertIs(event["counts"]["scan_complete"], False)
+        self.assertIs(event["counts"]["dry_run"], True)
+        self.assertEqual(event["counts"]["deleted"], 2)
+        self.assertEqual(event["counts"]["unknown"], 0)
+        self.assertEqual(event["counts"]["audit_failed"], 0)
+        self.assertEqual(event["counts"]["not_performed"], 0)
+        self.assertNotIn("private", event["counts"])
+        self.assertEqual((event["status"], event["reason"]), ("stopped", "stop_requested"))
+
+    def test_emit_summary_writes_journal_and_swallows_errors(self):
+        """实际写入保留 bool 类型；观察者异常不会向业务传播。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("summary", root=directory)
+            self.assertTrue(monitor.emit_summary(journal, "message_cleanup", status="ok",
+                                                counts={"scan_complete": True}))
+            event = monitor.read_events(journal.path)[0]
+            self.assertEqual(event["event"], "summary")
+            self.assertIs(event["counts"]["scan_complete"], True)
+        self.assertFalse(monitor.emit_summary(_RaisingObserver(), "new_jobs", status="ok"))
+
+
+class UnifiedDiagnosisTests(unittest.TestCase):
+    """验证通用诊断合同、活动配对、完整性和新增输出脱敏。"""
+
+    def _report(self, events: list[dict], *, complete: bool = False, **kwargs) -> dict:
+        """包装合成事件；可添加带非空摘要的完整运行边界。"""
+
+        if complete:
+            events = [{"event": "run.start", "workflow": "new_jobs"}, *events,
+                      {"event": "summary", "status": "ok", "counts": {"jobs_seen": 2}},
+                      {"event": "run.end", "status": "ok"}]
+        return build_report(MonitorSelection("synthetic", Path("unused"), tuple(events)), **kwargs)
+
+    def test_missing_summary_is_partial_and_incomplete(self):
+        """run.end 不代替业务摘要；summary 缺失时进度未知。"""
+
+        report = self._report([{"event": "run.end", "status": "ok", "count": 77}])
+        self.assertEqual(report["workflow_summary"], {
+            "present": False, "status": None, "reason": None, "counts": {},
+        })
+        self.assertEqual(report["progress"], {"known": False, "counts": {}})
+        self.assertEqual((report["basis"], report["health"]), ("partial", "incomplete"))
+        self.assertEqual(report["activity"], {"kind": None, "name": None, "status": None})
+        self.assertIsNone(report["primary_issue"])
+        self.assertEqual(report["next_action"], "无。")
+
+    def test_phase_end_alone_provides_activity(self):
+        """只有 phase.end 的新职位事件仍提供统一活动。"""
+
+        report = self._report([{"event": "phase.end", "phase": "open_job", "status": "ok"}])
+        self.assertEqual(report["activity"], {"kind": "phase", "name": "open_job", "status": "ok"})
+
+    def test_activity_pairs_by_time_and_keeps_latest_open(self):
+        """乱序时间戳、并行分支和同名嵌套活动按开始/结束配对。"""
+
+        events = [
+            {"event": "node.end", "node": "outer", "ts_mono": 9, "status": "ok"},
+            {"event": "phase.start", "phase": "scan", "ts_mono": 1},
+            {"event": "node.start", "node": "outer", "ts_mono": 2},
+            {"event": "step.start", "step": "read", "branch": "a", "ts_mono": 3},
+            {"event": "step.start", "step": "read", "branch": "b", "ts_mono": 4},
+            {"event": "step.end", "step": "read", "branch": "b", "ts_mono": 5, "status": "ok"},
+            {"event": "step.start", "step": "read", "branch": "a", "ts_mono": 6},
+            {"event": "step.end", "step": "read", "branch": "a", "ts_mono": 7, "status": "ok"},
+        ]
+        self.assertEqual(self._report(events)["activity"], {
+            "kind": "step", "name": "read", "status": "running",
+        })
+        events.extend([
+            {"event": "step.end", "step": "read", "branch": "a", "ts_mono": 10, "status": "ok"},
+            {"event": "phase.end", "phase": "scan", "ts_mono": 11, "status": "completed"},
+        ])
+        self.assertEqual(self._report(events)["activity"], {
+            "kind": "phase", "name": "scan", "status": "completed",
+        })
+
+    def test_llm_and_action_activity(self):
+        """LLM request/response/error 与单次 action 均有稳定活动表示。"""
+
+        request = {"event": "llm.request", "stage": "review", "status": "inflight", "thread": "t"}
+        self.assertEqual(self._report([request])["activity"], {
+            "kind": "llm", "name": "review", "status": "inflight",
+        })
+        for ending, status in (("llm.response", "ok"), ("llm.error", "error")):
+            with self.subTest(ending=ending):
+                report = self._report([request, {**request, "event": ending, "status": status}])
+                self.assertEqual(report["activity"], {"kind": "llm", "name": "review", "status": status})
+        self.assertEqual(self._report([{"event": "action", "action": "a" * 16,
+                                        "status": "performed"}])["activity"], {
+            "kind": "action", "name": "action", "status": "performed",
+        })
+
+    def test_generic_issue_sources_and_next_action(self):
+        """所有通用问题来源有固定优先级文案，停止/失败不猜测业务健康。"""
+
+        cases = [
+            ("delete.result", "unknown", "delete_result_unknown", "核对该动作的设备证据与业务审计；确认前不要重放。", "attention"),
+            ("step.end", "unknown", "action_result_unknown", "核对该动作的设备证据与业务审计；确认前不要重放。", "attention"),
+            ("reserve", "failed", "audit_reservation_failed", "先核对安全状态（审计/筛选/身份）后再继续。", "attention"),
+            ("llm.error", "error", "llm_error", "查看对应运行错误并保留现场。", "attention"),
+            ("node.end", "error", "node_error", "查看对应运行错误并保留现场。", "attention"),
+            ("phase.end", "failed", "phase_error", "查看对应运行错误并保留现场。", "attention"),
+            ("phase.end", "error", "phase_error", "查看对应运行错误并保留现场。", "attention"),
+            ("phase.end", "unknown", "phase_error", "查看对应运行错误并保留现场。", "attention"),
+            ("step.end", "failed", "step_error", "查看对应运行错误并保留现场。", "attention"),
+            ("step.end", "error", "step_error", "查看对应运行错误并保留现场。", "attention"),
+            ("guard.stop", "stopped", "stopped", "按停止原因检查运行证据；不要自动继续。", "ok"),
+            ("run.end", "failed", "workflow_failed", "查看工作流失败原因并保留现场。", "ok"),
+            ("run.end", "timeout", "timeout", "按停止原因检查运行证据；不要自动继续。", "ok"),
+        ]
+        for event, status, code, advice, health in cases:
+            with self.subTest(event=event, status=status):
+                report = self._report([{"event": event, "status": status, "action": "a" * 16}], complete=True)
+                self.assertEqual(report["primary_issue"], {"code": code, "count": 1})
+                self.assertEqual(report["next_action"], advice)
+                self.assertEqual(report["health"], health)
+                if status == "timeout":
+                    self.assertIn({"code": "workflow_failed", "count": 1}, report["issues"])
+
+    def test_issue_priority_frequency_and_alphabetical_tie(self):
+        """首要问题先比优先级，再比次数和字母序。"""
+
+        events = [{"event": "phase.end", "status": "error"}] * 4
+        events += [{"event": "delete.result", "action": "a" * 16, "status": "unknown"}] * 2
+        events += [{"event": "step.end", "status": "unknown"}]
+        self.assertEqual(self._report(events)["primary_issue"], {"code": "delete_result_unknown", "count": 2})
+        events += [{"event": "step.end", "status": "unknown"}]
+        self.assertEqual(self._report(events)["primary_issue"], {"code": "action_result_unknown", "count": 2})
+
+    def test_delete_identity_and_pending_targets_make_basis_partial(self):
+        """缺有效短哈希或派发后无终态，不能声称证据完整。"""
+
+        cases = [
+            [{"event": "delete.start", "action": "a" * 16}],
+            [{"event": "delete.start", "action": "a" * 16},
+             {"event": "delete.result", "action": "b" * 16, "status": "deleted"}],
+            [{"event": "delete.start", "action": "a" * 16},
+             {"event": "delete.result", "action": "a" * 16, "status": "running"}],
+            [{"event": "delete.result", "status": "deleted"}],
+            [{"event": "delete.result", "action": "invalid", "status": "deleted"}],
+        ]
+        for events in cases:
+            with self.subTest(events=events):
+                report = self._report(events, complete=True)
+                self.assertEqual((report["basis"], report["health"]), ("partial", "incomplete"))
+        report = self._report([
+            {"event": "delete.start", "action": "a" * 16},
+            {"event": "delete.result", "action": "a" * 16, "status": "deleted"},
+            {"event": "delete.result", "action": "a" * 16, "status": "deleted"},
+        ], complete=True)
+        self.assertEqual((report["basis"], report["health"]), ("complete", "ok"))
+
+    def test_conflicts_and_negative_counts_are_inconsistent(self):
+        """删除终态矛盾和负计数覆盖 partial，并产生计数问题。"""
+
+        cases = [
+            [{"event": "delete.result", "action": "a" * 16, "status": "deleted"},
+             {"event": "delete.result", "action": "a" * 16, "status": "not_performed"}],
+            [{"event": "delete.result", "action": "invalid", "status": "deleted"},
+             {"event": "delete.result", "action": "invalid", "status": "not_performed"}],
+            [{"event": "summary", "counts": {"deleted": -1}}],
+            [{"event": "scan.screen", "count": -1}],
+        ]
+        for events in cases:
+            with self.subTest(events=events):
+                report = self._report(events)
+                self.assertEqual((report["basis"], report["health"]), ("inconsistent", "attention"))
+                self.assertEqual(report["primary_issue"], {"code": "counts_inconsistent", "count": 1})
+                self.assertEqual(report["next_action"], "核对计数矛盾，依据已标为 inconsistent。")
+
+    def test_latest_summary_controls_progress_and_types(self):
+        """进度仅透传最近摘要；标量 count 不当作对象进度，新增字段类型稳定。"""
+
+        events = [
+            {"event": "summary", "status": "old", "counts": {"deleted": 99}},
+            {"event": "summary", "status": "ok", "reason": "done", "counts": {"dry_run": True, "deleted": 2}},
+            {"event": "run.end", "status": "ok"},
+        ]
+        report = self._report(events, include_summary=False)
+        self.assertEqual(report["workflow_summary"], {
+            "present": True, "status": "ok", "reason": "done", "counts": {"dry_run": True, "deleted": 2},
+        })
+        self.assertEqual(report["progress"], {"known": True, "counts": {"dry_run": True, "deleted": 2}})
+        self.assertEqual(report["basis"], "complete")
+        self.assertNotIn("latency", report)
+        self.assertEqual(report["schema_version"], "1")
+        for key, expected in {"health": str, "activity": dict, "progress": dict,
+                              "workflow_summary": dict, "issues": list, "basis": str,
+                              "next_action": str}.items():
+            self.assertIsInstance(report[key], expected)
+        events.append({"event": "summary", "count": 1000})
+        report = self._report(events)
+        self.assertTrue(report["workflow_summary"]["present"])
+        self.assertEqual(report["progress"], {"known": False, "counts": {}})
+        self.assertEqual((report["basis"], report["health"]), ("partial", "incomplete"))
+
+    def test_five_text_sections_and_new_outputs_are_sanitized(self):
+        """五段文本顺序稳定，文本/JSON 均不暴露 action、正文或路径。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("sanitized", root=directory)
+            journal.emit("run.start", workflow="message_cleanup")
+            journal.emit("action", action="abcdef0123456789", status="performed",
+                         chat_body="SECRET-正文", evidence_path="C:/private/evidence.png")
+            monitor.emit_summary(journal, "message_cleanup", status="ok", counts={"deleted": 1})
+            journal.emit("run.end", status="ok")
+            outputs = []
+            for as_json in (False, True):
+                stream = io.StringIO()
+                self.assertEqual(run_monitor(operation="sanitized", as_json=as_json,
+                                             root=directory, output=stream), 0)
+                outputs.append(stream.getvalue())
+            text, raw_json = outputs
+            positions = [text.index(label) for label in (
+                "status:", "activity:", "workflow summary:", "primary issue:", "recent steps:",
+            )]
+            self.assertEqual(positions, sorted(positions))
+            self.assertIn("next action: 无。", text)
+            self.assertTrue(json.loads(raw_json)["progress"]["known"])
+            self.assertIn("workflow summary: 未记录", self._missing_summary_text())
+            for output in outputs:
+                for secret in ("abcdef0123456789", "SECRET-正文", "C:/private", directory):
+                    self.assertNotIn(secret, output)
+
+    def _missing_summary_text(self) -> str:
+        """渲染缺摘要的合成运行供明确未记录文案断言。"""
+
+        stream = io.StringIO()
+        render_text(self._report([]), output=stream)
+        return stream.getvalue()
 
 
 class LatencyAndOverlapTests(unittest.TestCase):
