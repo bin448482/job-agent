@@ -280,6 +280,7 @@ def review_stage(
     transport: Any = None,
     prompt_dir: str | Path | None = None,
     goal: str | None = None,
+    observer: Any = None,
 ) -> VisualReviewResult:
     """构建受限请求并调用视觉审核；返回 execute/skip/hold 的脱敏结果。"""
 
@@ -302,6 +303,7 @@ def review_stage(
         inputs,
         transport=transport,
         prompt_dir=prompt_dir,
+        observer=observer,
     )
 
 
@@ -322,6 +324,7 @@ def review_top_entries(
     target: ConversationRef | None,
     transport: Any = None,
     prompt_dir: str | Path | None = None,
+    observer: Any = None,
 ) -> TopEntryReview:
     """对同一聊天帧做一次顶部三入口联合审核，返回三入口独立可路由状态。
 
@@ -341,6 +344,7 @@ def review_top_entries(
         return TopEntryReview(result=VisualReviewResult("input_invalid", reason="visual_request_invalid"))
     result = review_visual(
         settings, request, inputs, transport=transport, prompt_dir=prompt_dir,
+        observer=observer,
     )
     if result.observation is None:
         return TopEntryReview(result=result)

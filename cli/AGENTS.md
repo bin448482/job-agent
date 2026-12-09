@@ -14,9 +14,9 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
 - `_output.py`: 共享的单行 JSON 输出 helper，统一 doctor/query 之外工作流命令的序列化与退出码
 - `commands/`: 子命令实现模块
   - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
-  - `doctor.py`: 诊断工具（ADB、数据库、工作流）
+  - `doctor.py`: 诊断工具（ADB、数据库、工作流）与 `doctor monitor` 只读运行观察器转发
   - `query.py`: 数据查询工具
-  - `workflow.py`: 保留通用工作流入口，并路由新职位批次、未读 HR、聊天顶部入口和消息清理命令
+  - `workflow.py`: 保留通用工作流入口，并路由新职位批次、未读 HR、聊天顶部入口和消息清理命令；各工作流分派经 `workflows.monitor.dispatch_run` 统一发出 `run.start/run.end`（工作流名、退出码、耗时）
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，LLM 配置缺失时不创建设备或访问数据库
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
   - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON
@@ -28,9 +28,12 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
 
 ### doctor（诊断工具）
 ```
-python -m cli doctor [status|adb|database|workflow|check|fix] [--format text|json] [--workflow unread-messages] [--probe-llm]
+python -m cli doctor [status|adb|database|workflow|check|fix|monitor] [--format text|json] [--workflow unread-messages] [--probe-llm]
+python -m cli doctor monitor [--operation ID | --latest] [--follow] [--summary] [--stop-request] [--steps N]
 ```
 调用 `doctor` 模块的诊断函数，输出诊断报告。`check` 默认包含未读 HR 共享预检和 Node/promptfoo 可选状态；`--workflow unread-messages` 显示目标工作流；`fix --workflow unread-messages` 只初始化缺失的工作流模板和目录。check/fix 以当前工作目录为项目根读取 `.env`，不会依赖主仓库配置。ADB 命令、绝对路径或项目根相对路径读取 `.env` 的 `ADB_PATH`；默认 IME 按 `ADB_KEYBOARD_PACKAGE` 检查唯一注册组件，不要求改变设备默认输入法。`doctor check --probe-llm` 才发送一次不含画像事实的合成连通性探针，默认零请求。
+
+`doctor monitor` 为只读运行观察器：读取 `workflows.monitor.Journal` 写入的 `data/logs/monitor/*.jsonl`，按 `--operation` 或 `--latest`（不区分 workflow）选择一次运行，显示当前阶段、活跃节点/分支、在途 LLM 调用、最近步骤、耗时分布（含 p50/p95）与错误；`--summary` 展示各阶段与并行分支耗时分布，`--follow` 边运行边刷新、进程结束自动退出，`--stop-request` 只写停止哨兵（停止在运行中的节点边界生效）。该命令不需要 `.env`/Settings，先于配置加载返回；不写业务库、不操作设备、不调用模型，输出不含聊天正文、提示词原文、模型输出、姓名、路径或凭据。
 
 ### query（数据查询）
 ```

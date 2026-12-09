@@ -197,8 +197,23 @@ def _format_report(report: Any, format_type: str = "text") -> str:
 
 
 def doctor_command(args: argparse.Namespace) -> int:
-    """执行医生诊断命令（status/adb/database/workflow）。"""
+    """执行医生诊断命令（status/adb/database/workflow/monitor）。"""
     subcommand = getattr(args, "subcommand", "status")
+
+    if subcommand == "monitor":
+        # 只读观察运行事件日志：不加载 Settings、不写业务库、不操作设备、不调用模型。
+        from doctor.monitor import run_monitor
+
+        return run_monitor(
+            operation=getattr(args, "operation", None),
+            latest=bool(getattr(args, "latest", False)),
+            follow=bool(getattr(args, "follow", False)),
+            as_json=getattr(args, "format", "text") == "json",
+            summary=bool(getattr(args, "summary", False)),
+            stop_request=bool(getattr(args, "stop_request", False)),
+            steps=int(getattr(args, "steps", 8) or 8),
+        )
+
     settings = getattr(args, "settings", None) or load_settings()
     output_format = getattr(args, "format", "text")
 

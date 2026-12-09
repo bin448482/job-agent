@@ -32,6 +32,13 @@ from .adb_check import DiagnosisCheck, DiagnosisReport, diagnose_adb
 from .database_check import DatabaseReport, diagnose_database
 from .workflow_check import WorkflowReport, diagnose_workflow
 from .runtime import RuntimeDiagnosis, diagnose_runtime_fault
+from .monitor import (
+    MonitorSelection,
+    build_report,
+    render_text,
+    run_monitor,
+    select_run,
+)
 
 __all__ = [
     # 环境检查与修复（main）
@@ -69,4 +76,10 @@ __all__ = [
     "diagnose_workflow",
     "RuntimeDiagnosis",
     "diagnose_runtime_fault",
+    # 运行事件日志观察（monitor）
+    "MonitorSelection",
+    "build_report",
+    "render_text",
+    "run_monitor",
+    "select_run",
 ]
