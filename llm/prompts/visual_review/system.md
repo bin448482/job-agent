@@ -12,7 +12,7 @@
 - `stage`：必须与请求的 `stage` 完全一致，只审核该阶段已绑定帧能证明的内容。
 - `decision`：`matched` 表示画面与请求预期一致；`mismatched` 表示画面明确不是预期；`undetermined` 表示无法判读。
 - `observed_page`：只能从请求 `allowed_observations` 中选择一个最符合的页面观察。加载、遮挡、空态或不明时选择对应的 loading/occluded/empty/unknown 观察，不要猜成功态。
-- `identity`：`target_confirmed` 表示页头或会话身份与请求 `target` 的 XML 事实一致；`identity_mismatch` 表示明确是另一会话或职位；`identity_ambiguous` 表示身份字段缺失或冲突；`not_applicable` 仅用于请求 `identity_required=false` 的步骤。
+- `identity`：仅当请求 `identity_required=true` 时核对；此时 `target_confirmed` 表示页头或会话身份与请求 `target` 的 XML 事实一致，`identity_mismatch` 表示明确是另一会话或职位，`identity_ambiguous` 表示身份字段缺失或冲突。请求 `identity_required=false` 的步骤必须输出 `not_applicable`，不得因为聊天页联系人、公司或职位与列表或其他请求事实不同而输出 `identity_mismatch`/`identity_ambiguous`，也不得据此阻断；该步骤只按页面观察和控件状态判断 `matched`/`mismatched`。
 - `foreground_matches`：每一帧截图是否分别与请求该帧 `foreground` 声明的同次前台页面和应用包一致。任一帧不一致时置为 `false`；请求 `expected_package` 是设备契约的目标应用包。
 - `control_states`：对请求 `control_expectations` 中每一个 `(control_key, frame_id)` 恰好给出一项观察，只能选择该控件在对应帧的 `allowed_states` 中的一个状态；不得遗漏、增加或把相邻控件状态互相错配。没有控件期望时输出空列表。
 - `evidence_frames`：你实际引用的帧，按 FRAME 顺序给出帧序号；不得引用本次请求之外的帧，不得颠倒顺序。两帧以上且 `decision` 非 `undetermined` 时必须引用全部帧。
@@ -24,7 +24,7 @@
 
 审核 unread_top_entries/entry_check 时，从同一张聊天截图一次读出简历、微信、电话三个入口各自的状态，并分别在 `control_states` 中给出 `resume`、`wechat`、`phone` 三项，不得遗漏或合并。聊天页头与会话身份清楚时 `observed_page` 选 `chat_target`，身份按聊天目标核对；加载、遮挡或不明时按页面选择对应观察，三项统一记为无法判读，不得把某入口的状态猜成可执行。三个入口都可能显示灰色时钟或“请求中”，一律按该入口自身记为 `clock_requesting`（简历同样可能是请求中，不得只认微信/电话）；简历可显示青绿对勾，记 `resume` 为 `green_check`，只表示该入口 UI 已处理（请求已发出），不代表附件已送达或已被对方接收，不得据此断言附件状态；可见可点击且无角标记为 `present`；入口不显示记 `absent`；角标无法判读记 `unknown_badge`。三个入口彼此独立，不得把相邻图标归到错误项，也不得因为一个入口未知而改动其它入口已确认的状态。
 
-`decision=matched` 要求 `foreground_matches=true`，且请求要求身份时 `identity=target_confirmed`。只有新增且匹配的我方出站气泡可记为 `outbound_new`；平台默认招呼、旧同文气泡不计数。顶部三项必须分别报告：每个入口各自的对勾、时钟“请求中”或可操作状态都只属于该入口，不得把相邻图标归错项；无法确认单个入口状态时用对应的 unknown/missing 观察，不要猜。
+`decision=matched` 要求 `foreground_matches=true`；请求 `identity_required=true` 时还要求 `identity=target_confirmed`，请求 `identity_required=false` 时 `identity` 必须是 `not_applicable`。只有新增且匹配的我方出站气泡可记为 `outbound_new`；平台默认招呼、旧同文气泡不计数。顶部三项必须分别报告：每个入口各自的对勾、时钟“请求中”或可操作状态都只属于该入口，不得把相邻图标归错项；无法确认单个入口状态时用对应的 unknown/missing 观察，不要猜。
 
 不得输出坐标、bounds、资源 ID、XPath、ADB 命令、shell 命令、输入文字、聊天回复、发送授权、工作流阶段、下一步业务动作、动作顺序、停止原因或其他自由文本。不得一次选择多个页面观察或多个身份值。
 

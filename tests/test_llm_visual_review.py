@@ -215,7 +215,7 @@ class ReviewRegistryTests(unittest.TestCase):
         self.assertEqual(dumped["company"], values[1])
         self.assertEqual(dumped["contact"], values[2])
 
-        request = _request("unread_chat_open", "open_check")
+        request = _request("unread_top_entries", "entry_check")
         for value in values:
             with self.subTest(request_repr=value):
                 self.assertNotIn(value, repr(request))
@@ -888,7 +888,7 @@ class IllegalOutputTests(unittest.TestCase):
     def test_decision_identity_conflict_is_rejected(self):
         """身份已确认且页面属于成功观察时，不能同时声明不匹配。"""
 
-        request = _request("unread_chat_open", "open_check")
+        request = _request("unread_top_entries", "entry_check")
         observation = VisualObservationOutput(
             **_observation(request, decision="mismatched", observed_page="chat_target",
                            identity="target_confirmed")
@@ -898,12 +898,12 @@ class IllegalOutputTests(unittest.TestCase):
 
 
 class IdentityForegroundTests(unittest.TestCase):
-    """覆盖错会话、身份必填和前台一致性。"""
+    """覆盖仍需身份的审核点（顶部三入口）的错会话、身份必填和前台一致性。"""
 
     def test_wrong_session_does_not_pass(self):
         """身份明确不符时即使页面是聊天也不放行，路由为暂停。"""
 
-        request = _request("unread_chat_open", "open_check")
+        request = _request("unread_top_entries", "entry_check")
         observation = VisualObservationOutput(
             **_observation(request, decision="mismatched", observed_page="chat_target",
                            identity="identity_mismatch")
@@ -914,17 +914,27 @@ class IdentityForegroundTests(unittest.TestCase):
     def test_identity_required_but_not_applicable_is_rejected(self):
         """要求身份核对的步骤不能填 not_applicable。"""
 
-        request = _request("unread_chat_open", "open_check")
+        request = _request("unread_top_entries", "entry_check")
         observation = VisualObservationOutput(
             **_observation(request, identity="not_applicable")
         )
         with self.assertRaisesRegex(ValueError, "visual_identity_missing"):
             validate_visual_observation(observation, request)
 
+    def test_identity_required_point_rejects_missing_target(self):
+        """仍需身份的审核点缺少 target 时在请求构建阶段即被拒绝。"""
+
+        with self.assertRaisesRegex(ValueError, "target_facts_required"):
+            build_visual_request(
+                "unread_top_entries", "entry_check",
+                _frames("unread_top_entries", "entry_check"),
+                capture_ref="cap", expected_package=_DEFAULT_PACKAGE, target=None,
+            )
+
     def test_matched_requires_foreground_match_and_confirmed_identity(self):
         """结论为匹配时前台必须一致且身份必须确认。"""
 
-        request = _request("unread_chat_open", "open_check")
+        request = _request("unread_top_entries", "entry_check")
         with self.assertRaisesRegex(ValueError, "visual_foreground_conflict"):
             validate_visual_observation(
                 VisualObservationOutput(**_observation(request, foreground_matches=False)),
@@ -935,6 +945,116 @@ class IdentityForegroundTests(unittest.TestCase):
                 VisualObservationOutput(**_observation(request, identity="identity_ambiguous")),
                 request,
             )
+
+
+class ChatContextOnlyIdentityTests(unittest.TestCase):
+    """打开、采集和回复只按实际聊天上下文审核，不再以列表身份拦截。"""
+
+    def test_chat_open_without_target_proceeds(self):
+        """请求不带 target 时，聊天页清晰仍按聊天目标放行。"""
+
+        request = _request("unread_chat_open", "open_check")
+        self.assertFalse(request.identity_required)
+        self.assertIsNone(request.target)
+        observation = VisualObservationOutput(
+            **_observation(request, observed_page="chat_target", identity="not_applicable")
+        )
+        validate_visual_observation(observation, request)
+        self.assertEqual(route_observation(observation, request), "proceed")
+        self.assertEqual(visual_action(route_observation(observation, request)), "execute")
+
+    def test_chat_open_rejects_identity_verdicts_when_not_required(self):
+        """身份不参与该阶段时，模型不得用联系方式或职位差异输出错会话并阻断。"""
+
+        request = _request("unread_chat_open", "open_check")
+        for identity in ("identity_mismatch", "identity_ambiguous", "target_confirmed"):
+            with self.subTest(identity=identity):
+                observation = VisualObservationOutput(
+                    **_observation(request, observed_page="chat_target", identity=identity)
+                )
+                with self.assertRaisesRegex(ValueError, "visual_identity_not_applicable"):
+                    validate_visual_observation(observation, request)
+
+    def test_chat_open_different_target_facts_do_not_block(self):
+        """即使调用方带回与聊天页不同的 target 事实，结论仍只由页面观察决定。"""
+
+        different = TargetFacts(
+            job="另一合成职位", company="另一合成公司", contact="另一合成联系人",
+            conversation_ref="conv:other",
+        )
+        request = build_visual_request(
+            "unread_chat_open", "open_check",
+            _frames("unread_chat_open", "open_check"),
+            capture_ref="cap", expected_package=_DEFAULT_PACKAGE, target=different,
+        )
+        observation = VisualObservationOutput(
+            **_observation(request, observed_page="chat_target", identity="not_applicable")
+        )
+        validate_visual_observation(observation, request)
+        self.assertEqual(route_observation(observation, request), "proceed")
+
+    def test_capture_with_clear_direction_proceeds(self):
+        """气泡方向清楚时即使身份展示不同也照常放行采集。"""
+
+        request = _request("unread_capture", "capture_check")
+        self.assertFalse(request.identity_required)
+        self.assertIsNone(request.target)
+        observation = VisualObservationOutput(
+            **_observation(
+                request, observed_page="bubble_direction_clear", identity="not_applicable",
+            )
+        )
+        validate_visual_observation(observation, request)
+        self.assertEqual(route_observation(observation, request), "proceed")
+
+    def test_capture_rejects_identity_verdicts_when_not_required(self):
+        """采集审核不再接受错会话结论，避免因列表身份差异暂停。"""
+
+        request = _request("unread_capture", "capture_check")
+        observation = VisualObservationOutput(
+            **_observation(
+                request, observed_page="bubble_direction_clear", identity="identity_mismatch",
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "visual_identity_not_applicable"):
+            validate_visual_observation(observation, request)
+
+    def test_reply_input_and_send_checks_proceed_without_identity(self):
+        """回复输入全文正确、发送后出现新增出站时，不因身份展示不同而阻断。"""
+
+        input_request = _request("unread_reply", "input_check")
+        self.assertFalse(input_request.identity_required)
+        self.assertIsNone(input_request.target)
+        input_observation = VisualObservationOutput(
+            **_observation(
+                input_request, observed_page="input_text_correct", identity="not_applicable",
+            )
+        )
+        validate_visual_observation(input_observation, input_request)
+        self.assertEqual(route_observation(input_observation, input_request), "proceed")
+
+        send_request = _request("unread_reply", "send_check")
+        self.assertFalse(send_request.identity_required)
+        self.assertIsNone(send_request.target)
+        send_observation = VisualObservationOutput(
+            **_observation(
+                send_request, observed_page="outbound_new", identity="not_applicable",
+            )
+        )
+        validate_visual_observation(send_observation, send_request)
+        self.assertEqual(route_observation(send_observation, send_request), "proceed")
+
+    def test_reply_rejects_identity_verdicts_when_not_required(self):
+        """回复审核阶段不得用身份差异替代气泡或输入框观察。"""
+
+        request = _request("unread_reply", "send_check")
+        observation = VisualObservationOutput(
+            **_observation(
+                request, observed_page="outbound_new", identity="identity_mismatch",
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "visual_identity_not_applicable"):
+            validate_visual_observation(observation, request)
 
 
 class EntryRecoveryTests(unittest.TestCase):
@@ -1128,15 +1248,17 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
         self.assertFalse(missing.clickable)
 
     def test_wrong_session_response_does_not_pass(self):
-        """合成模型返回身份不符时，调用点不放行且只返回脱敏状态。"""
+        """仍需身份的审核点返回身份不符时，调用点不放行且只返回脱敏状态。"""
 
-        request = _request("unread_chat_open", "open_check")
+        request = _request("unread_top_entries", "entry_check")
+        rows = _observation(request)["control_states"]
+        for row in rows:
+            row["state"] = "present"
         observation = _observation(
             request, decision="mismatched", observed_page="chat_target",
-            identity="identity_mismatch",
-            control_states=[{"control_key": "obstruction", "frame_id": "f1", "state": "none"}],
+            identity="identity_mismatch", control_states=rows,
         )
-        result, _, _ = self._run("unread_chat_open", "open_check", observation,
+        result, _, _ = self._run("unread_top_entries", "entry_check", observation,
                                  request=request)
         self.assertFalse(result.passed)
         self.assertEqual(result.route, "pause")
@@ -1159,7 +1281,7 @@ class ReviewVisualCallSiteTests(unittest.TestCase):
         request = _request("unread_capture", "capture_check")
         observation = _observation(
             request, decision="undetermined", observed_page="page_unknown",
-            undetermined_reason="transition_in_progress", identity="identity_ambiguous",
+            undetermined_reason="transition_in_progress", identity="not_applicable",
         )
         result, _, _ = self._run("unread_capture", "capture_check", observation,
                                  request=request)

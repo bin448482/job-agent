@@ -865,3 +865,13 @@ python -m unittest discover -s tests -v
 ## 未读工作流会话上限收尾修正（2026-12-09）
 
 本轮真机以 `--max-conversations 1` 运行未读工作流，达到上限时 `return_list` 节点在尚未离开聊天页的情况下直接返回 `stage=conversation_limit`，随后 `restore_filter` 在聊天页调用筛选恢复，设备 trace 报 `boss.restore_conversation_filter failed unsupported_page`（page_kind=chat）。修复：删除 `return_list` 开头的提前返回分支，达到上限时仍先 `return_to("messages")` 并重新读取消息列表，写入 `list_ready` 检查点后再进入 `conversation_limit`，使收尾在消息页恢复筛选；`scan_list` 内已有的上限判断不变。离线全量 286 tests 通过。该修复的完整真机收尾复验尚未完成，不得写成实机通过。
+
+## 打开/采集/回复审核不再按列表身份拦截（2026-12-09）
+
+真实会话中聊天页只显示“公司·角色”或显示的职位与列表行不同，导致 `unread_chat_open`、`unread_capture`、`unread_reply` 在聊天页被视觉审核判为 `identity_mismatch` 并暂停。按用户确认的口径，未读回复只依据实际打开的聊天上下文，列表行的联系人/公司/职位/稳定 ID 不再作为打开、采集或回复审核的拦截条件。
+
+- `llm/visual_review.py`：三个审核点 `identity_required` 改为 `false`；阶段、允许观察、匹配观察、控件与规则不变。`unread_top_entries`、`unread_resume`、`unread_wechat`、`unread_phone`、`unread_filter`、`jobs_*` 等其余审核点仍为 `true`。
+- `workflows/boss/unread_visual.py`：`review_stage` 对 `identity_required=false` 的审核点传 `target=None`，不再把列表行身份送入模型；其它审核点与顶部三入口联合审核的 target 不变。
+- `llm/prompts/visual_review/system.md`：明确身份只在请求 `identity_required=true` 时核对；`identity_required=false` 必须输出 `identity=not_applicable`，不得因联系人或职位不同输出 `identity_mismatch`/`identity_ambiguous`，也不得据此阻断；页面观察与控件状态仍决定 `matched`/`mismatched`，打开页仍要求 `chat_target`，采集仍要求 `bubble_direction_clear`，回复仍要求输入全文正确与新增出站气泡。
+- `tests/test_llm_visual_review.py`：新增打开/采集/回复在无 target 或身份展示不同时仍 `proceed` 的用例，并验证这些审核点拒绝任何身份结论；原“错会话不放行”“身份必填”“匹配需确认身份”“身份与结论冲突”用例改为绑定仍需身份的 `unread_top_entries`，保留原有拦截语义。
+- 验证：在仓库根运行 `python -m unittest discover -s tests -q`，351 项通过；`git diff --check` 无错误。本轮未操作手机、未使用 ADB、未调用真实模型、未连接正式业务库或画像；该口径的实机未读批次复验尚未执行，不得写成实机通过。

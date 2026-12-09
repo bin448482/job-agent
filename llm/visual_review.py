@@ -424,7 +424,7 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
     ),
     "unread_chat_open": ReviewSpec(
         review_point="unread_chat_open",
-        identity_required=True,
+        identity_required=False,
         stages=(
             StageSpec(
                 stage="open_check",
@@ -453,7 +453,7 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
     ),
     "unread_capture": ReviewSpec(
         review_point="unread_capture",
-        identity_required=True,
+        identity_required=False,
         stages=(
             StageSpec(
                 stage="capture_check",
@@ -720,7 +720,7 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
     ),
     "unread_reply": ReviewSpec(
         review_point="unread_reply",
-        identity_required=True,
+        identity_required=False,
         stages=(
             StageSpec(
                 stage="input_check",

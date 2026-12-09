@@ -24,6 +24,7 @@ from llm.visual_review import (
     VisualReviewRequest,
     VisualReviewResult,
     build_visual_request,
+    review_spec,
     review_visual,
     top_entry_states,
 )
@@ -282,17 +283,22 @@ def review_stage(
     goal: str | None = None,
     observer: Any = None,
 ) -> VisualReviewResult:
-    """构建受限请求并调用视觉审核；返回 execute/skip/hold 的脱敏结果。"""
+    """构建受限请求并调用视觉审核；返回 execute/skip/hold 的脱敏结果。
+
+    身份要求为假的审核点（打开聊天、采集上下文、文本回复）只观察页面与控件，
+    因此不把列表行身份传给模型，避免聊天页联系人/公司/职位展示差异被误判为错会话。
+    """
 
     inputs = _ordered_frames(frames)
     try:
+        spec = review_spec(review_point)  # type: ignore[arg-type]
         request: VisualReviewRequest = build_visual_request(
             review_point,  # type: ignore[arg-type]
             stage,
             inputs,
             capture_ref=capture_ref,
             expected_package=expected_package,
-            target=target_facts(target),
+            target=target_facts(target) if spec.identity_required else None,
             goal=goal,
         )
     except ValueError:
