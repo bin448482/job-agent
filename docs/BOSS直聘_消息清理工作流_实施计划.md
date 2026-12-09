@@ -137,6 +137,7 @@
 - 最小修正：B4 `delete_conversation` 在“页面仍为 `MESSAGES` 且当前 XML 完全没有置顶/删除项（无副作用）”时，按同一行矩形重按一次，最多两次（`MENU_OPEN_ATTEMPTS=2`）；菜单已出现但缺项/几何不符/歧义或页面已变化时不重按。删除点击与确认点击仍各至多一次。新增合成回归 `test_long_press_dropped_retries_once_then_deletes`；`tests.test_boss_cleanup` 32 方法、全量 413 项通过。
 - 实机 live9：长按重试后菜单正常弹出、点击“删除消息”进入“温馨提示”确认框，但返回 `buttons_mismatch`、deleted=0。现场 XML 显示 `cl_container`（[96,964][984,1161]）只包标题+正文，取消/删除在下方独立的 `btn_container_view`/`ll_buttons`（[96,1227][984,1392]），而旧判据要求按钮必须在 `cl_container` 内。已把确认框解析改为：全页取唯一 `ll_buttons`，要求唯一取消/删除都在其内且整页无第二组候选；标题/正文在 `cl_container` 内；按钮栏在容器内或紧邻其下方（水平投影相交、纵向间距 0–300px）；外框取容器与按钮栏并集并禁止全屏。原“按钮在容器内”的旧布局仍兼容。新增实机布局回归 `test_proprietary_confirmation_buttons_below_container_deletes`；`tests.test_boss_cleanup` 33 方法、全量 414 项通过。
 - 上述方向与长按均为实机校准驱动；真实删除是否最终成功（整会话消失、邻近锚点仍在、业务库审计）仍以随后的实机批次结果为准，未成功前不宣称清理工作流实机通过。
+- 实机 live10（`message-cleanup-4c49da9545ad43d4a4d8f14f89cf2fbe`，`--max-seconds 1200`）：上述方向、长按重试、按钮栏兼容三处修正生效后，从列表最旧端起逐屏真实删除，**成功 `deleted=52`**（每条 `delete.result=deleted`，目标行消失且邻近锚点仍在，逐条先 `reserve` 后删除并落 `performed`），中途 1 条系统订阅账号 `unsupported_kind` 跳过；第 53 条删除后核验时 20 分钟总预算耗尽，返回 `unknown`（`timeout`，已点删除一次、未重试），整批随之停止，`reason=timeout`、`scan_complete=false`。业务库 `workflow_decisions` 对账：`performed=52`+`unknown=1`，`integrity_check=ok`，operation 终态 `stopped/timeout`；筛选全程未应用、结束保持未筛选；设备现场无残留对话框/菜单。结论：B4 删除动作与逐屏删除链路已实机走通并完成 52 条真实删除；单批因预算未完成全量扫描、仍有 1 条 unknown 待下次新批次重新评估，30 天页脚之外的历史仍不可证。
 
 ### 2.5 2026-12-08 安全 dry-run 实施状态
 
