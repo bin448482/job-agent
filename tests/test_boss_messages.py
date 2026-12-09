@@ -197,8 +197,13 @@ def _send_chat_xml(
     *, input_text: str = "", outbound: tuple[str, ...] = (), contact: str = "张三",
     message_ids: tuple[str, ...] | None = None,
     company: str = "示例公司", job: str = "后端工程师", include_contact: bool = True,
+    input_resource_id: str = "chat_input",
 ) -> str:
-    """构造有可核验会话、职位、单一编辑框和发送控件的聊天页。"""
+    """构造有可核验会话、职位、单一编辑框和发送控件的聊天页。
+
+    ``input_resource_id`` 可改为真机聊天页的 ``editText_with_scrollbar``，
+    以便占位提示按 BOSS 完整提示集合识别。
+    """
 
     ids = message_ids or tuple(f"message-{index}" for index in range(len(outbound)))
     messages_xml = "".join(
@@ -215,7 +220,7 @@ def _send_chat_xml(
         f'{contact_node}'
         f'<node resource-id="chat_header_company" text="{html.escape(company, quote=True)}"/>'
         f'<node resource-id="chat_position" text="{html.escape(job, quote=True)}"/>'
-        f'<node resource-id="chat_input" class="android.widget.EditText" text="{html.escape(input_text, quote=True)}" bounds="[0,2000][900,2150]"/>'
+        f'<node resource-id="{input_resource_id}" class="android.widget.EditText" text="{html.escape(input_text, quote=True)}" bounds="[0,2000][900,2150]"/>'
         '<node resource-id="btn_send" clickable="true" text="发送" bounds="[900,2000][1080,2150]"/>'
         f'{messages_xml}</hierarchy>'
     )
@@ -601,6 +606,83 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.status, "performed")
         self.assertEqual(result.new_outbound_messages, 1)
         self.assertEqual(result.input_method_restore, "restored")
+
+    def test_send_text_treats_real_reply_placeholder_as_empty_input(self) -> None:
+        """真机输入框占位“回复消息”不算草稿；仍拦截真实草稿。
+
+        占位文本按精确相等识别为空，包含该字样的真实草稿保持原文并返回
+        ``draft_present``，不点击、不输入、不准备输入法。
+        """
+
+        greeting = "您好，我关注这个岗位。"
+        real_field = {"input_resource_id": "com.hpbr.bosszhipin:id/editText_with_scrollbar"}
+        chat_placeholder = _send_chat_xml(input_text="回复消息", **real_field)
+        chat_draft = _send_chat_xml(input_text=greeting, **real_field)
+        chat_after = _send_chat_xml(outbound=(greeting,), **real_field)
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-reply-placeholder", log_dir=log_dir)
+            device = _FakeDevice(trace, [chat_placeholder, chat_draft, chat_after])
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+            )
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(result.status, "performed")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.new_outbound_messages, 1)
+        self.assertEqual([call[1] for call in device.calls if call[0] == "input_text"], [greeting])
+        self.assertEqual(len(taps), 2)
+
+        for draft in ("回复消息，您好", "用户已有草稿"):
+            with self.subTest(draft=draft), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create("b2-reply-placeholder-draft", log_dir=log_dir)
+                device = _FakeDevice(trace, [_send_chat_xml(input_text=draft, **real_field)])
+                with self.assertRaises(BossActionError) as raised:
+                    BossActions(device).send_text(
+                        ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=1.0,
+                    )
+
+            self.assertEqual(raised.exception.reason, "draft_present")
+            self.assertFalse(any(
+                call[0] in {"tap", "input_text", "prepare_text_input"} for call in device.calls
+            ))
+
+    def test_send_text_confirms_exact_tail_outbound_when_extra_rows_appear(self) -> None:
+        """无稳定 ID 且同屏多出非出站行时，全文一致的尾部出站仍可确认为 performed。
+
+        兜底只要求唯一新增出站整段等于本次文本、位于最新尾部、输入框已恢复为空
+        且无失败/发送中状态；输入框未清空时不得据此判定成功。
+        """
+
+        greeting = "您好，我关注这个岗位。"
+        before = _send_chat_xml(outbound=("旧消息",), message_ids=("old",))
+        draft = _send_chat_xml(input_text=greeting, outbound=("旧消息",), message_ids=("old",))
+        added_rows = (
+            '<node resource-id="message_item" data-id="receipt" direction="inbound" type="text">'
+            '<node text="对方回执"/></node>'
+            f'<node resource-id="message_item" direction="outbound" type="text">'
+            f'<node text="{html.escape(greeting, quote=True)}"/></node>'
+        )
+        header_without_messages = before.split('<node resource-id="message_item"', 1)[0]
+        after_confirmed = f"{header_without_messages}{added_rows}</hierarchy>"
+        after_draft_left = _send_chat_xml(
+            input_text=greeting, outbound=("旧消息",), message_ids=("old",),
+        ).replace("</hierarchy>", f"{added_rows}</hierarchy>")
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+
+        cases = (("consumed", after_confirmed, "performed", 1), ("draft", after_draft_left, "unknown", 0))
+        for name, after, expected_status, expected_count in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create(f"b2-exact-tail-{name}", log_dir=log_dir)
+                device = _FakeDevice(trace, [before, draft, after])
+                result = BossActions(device).send_text(
+                    ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+                )
+
+            self.assertEqual(result.status, expected_status)
+            self.assertEqual(result.new_outbound_messages, expected_count)
+            self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
 
     def test_send_text_unknown_history_and_restore_failure_are_reported_separately(self) -> None:
         """历史同文不能证明本轮发送，恢复失败也不覆盖已核验发送结果。"""

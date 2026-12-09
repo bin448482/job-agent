@@ -605,3 +605,26 @@ def send_text(
 **验证方式**：`tests/test_boss_messages.py` 离线合成回归——新增 `verify_identity=False` 用例覆盖联系人/公司/职位全不同仍 `performed` 且新增 1 条出站；默认口径联系人不同仍 `identity_mismatch` 且零点击零输入。实机复验以未读工作流实施计划为准。
 
 **已知限制**：本修正仅离线验证；真实发送尚未由本 Task 执行。默认口径下“聊天页必须显示职位文本”的既有限制仍在，仅供 `new_jobs` 固定招呼继续使用。
+
+## 回复占位符识别与兜底发送核验（2026-12-09）
+
+**目标**：修复真机未读回复发现的两个 B2 缺陷。一是聊天输入框为空时界面显示占位提示“回复消息”，`_input_value` 未把它识别为空，`send_text` 在空输入上误报 `draft_present`，导致正式未读回复无法发出。二是真机发送后动作返回 `unknown / new_outbound_identity_unconfirmed`，但只读复核确认聊天里恰好新增一条全文完全一致的我方出站、输入框已恢复占位，应判为 `performed`。
+
+**功能与规则**：
+
+- `_input_value` 对 `editText_with_scrollbar` 的完整占位集合新增“回复消息”，只按整段相等识别为空。包含“回复消息”但另有内容的真实草稿仍返回原文，由既有草稿保护拒绝；已实测的“介绍自己回复率更高哦~”等集合与提示特征歧义返回 `None` 的规则不变。
+- `send_text` 在 `len(additions) == 1` 分支保留全部严格条件，另加兜底 `performed`（代码内 `exact_tail_outbound`）。唯一新增文本出站（方向/类型过滤已在 additions 中完成）同时满足：
+  - `(message.content or "") == text` 全文完全一致，不是仅包含其中一行；
+  - `index == len(after_view.messages) - 1`，即位于最新尾部；
+  - `input_consumed` 为真，输入框为空或已恢复占位；
+  - `delivery_state == "clear"`，无发送失败/发送中标记；
+  - `after_view.latest_tail_visible is not False`；
+  - 该消息 ID 未在发送前出现过（`not same_id_seen`，防止把旧消息重分类为新发送）。
+- 满足时置 `send_status="performed"`、`new_outbound_count=1`，不要求 `fresh_id`、`sequence_evidence`、`baseline_tail` 或 `added_indexes == {index}` 全部成立：同屏多出一行非出站（回执/系统提示）或多行新增时仍可确认。
+- 既有失败（`send_failed`）、发送中（`send_pending_unconfirmed`）、多条同文歧义（`new_outbound_message_ambiguous`）、超时未确认（`new_outbound_message_unconfirmed`）与历史同文、旧 ID 状态变化等 unknown 分支全部保留；`send_dispatched` 后仍绝不重试点击。
+
+**facade 签名**：不变，`send_text(self, ref, text, *, keyboard_package, timeout_s, ...) -> SendTextResult`。
+
+**验证方式**：`tests/test_boss_messages.py` 离线合成回归新增两个用例。占位符用例断言真机占位“回复消息”不再报 `draft_present`，完成一次发送并返回 `performed`、`new_outbound_messages=1`，同时断言“回复消息，您好”与普通草稿仍 `draft_present` 且零点击零输入。兜底用例构造无 message id 的全文一致出站并额外新增一行非出站行（使 `added_indexes == {index}` 不成立）、输入框为空，断言 `performed`、`new_outbound_messages=1`；负例为同样新增但输入框未清空，保持 `unknown` 且不计数。两个用例在移除对应修正后分别失败。
+
+**已知限制**：本修正仅离线验证；真实发送仍由协调端执行，未在本 Task 内操作手机或 ADB。兜底口径以“整段正文完全一致 + 输入框已清空 + 尾部可见”为凭据，不区分平台是否回显时间戳或投递回执；若输入框因输入法或页面刷新短暂保留同文文本，会按 `input_consumed` 不成立保持 `unknown`，不会误判成功。
