@@ -4075,6 +4075,10 @@ def run_unread_graph(
             resumed=resumed, created=created, checkpoint_file=checkpoint_file,
         ) | {"reason": "graph_execution_failed"}
         monitor.note_device_trace(journal, device_trace)
+        monitor.emit_summary(
+            journal, "unread_messages", status=payload.get("status"),
+            reason=payload.get("reason"), counts=payload.get("counts"),
+        )
         if journal is not None and owns_journal:
             journal.emit(
                 "run.end", workflow="unread_messages", status=payload.get("status"),
@@ -4092,10 +4096,9 @@ def run_unread_graph(
     )
     monitor.note_device_trace(journal, device_trace)
     if journal is not None:
-        journal.emit(
-            "summary", workflow="unread_messages", status=payload.get("status"),
-            reason=payload.get("reason"),
-            count=int(payload.get("counts", {}).get("opened", 0)),
+        monitor.emit_summary(
+            journal, "unread_messages", status=payload.get("status"),
+            reason=payload.get("reason"), counts=payload.get("counts"),
         )
         if owns_journal:
             journal.emit(
