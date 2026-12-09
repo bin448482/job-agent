@@ -165,6 +165,25 @@ def _filter_panel_xml(selected: str = "全部") -> str:
     )
 
 
+def _messages_with_panel_shell_xml(labels: tuple[str, ...] = ()) -> str:
+    """构造列表仍在、筛选容器已展开但只渲染部分选项的动画中间态。
+
+    真机面板动画期间列表行仍留在层级里，因此页面仍识别为消息列表；
+    ``labels`` 为空表示选项尚未渲染，用它可以验证“容器出现”不等于“目标选项可用”。
+    """
+
+    options = "".join(
+        f'<node resource-id="ll_options" clickable="true" bounds="[{x},1146][{x + 300},1254]">'
+        f'<node resource-id="tv_option_name" text="{label}" bounds="[{x},1146][{x + 300},1254]"/></node>'
+        for x, label in zip((55, 385, 716), labels)
+    )
+    overlay = (
+        '<node resource-id="ll_filter_container"><node resource-id="ll_msg_status">'
+        + options + '</node></node>'
+    )
+    return _messages_xml().replace("</hierarchy>", overlay + "</hierarchy>")
+
+
 def _chat_xml(*, older: bool = False, conversation_id: str = "c-1", include_header: bool = True) -> str:
     """构造含方向、类型和时间的合成聊天视口。"""
 
@@ -1059,13 +1078,17 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIn("filter_applied_cancel_control", result.status_evidence)
         self.assertEqual([call[0] for call in device.calls].count("tap"), 3)
 
-    def test_filter_polls_for_panel_animation_within_budget(self) -> None:
-        """面板展开慢时按预算轮询；前四次仍读到列表也不能过早判为无选项。"""
+    def test_filter_waits_for_target_option_past_panel_shell(self) -> None:
+        """容器展开但目标选项未渲染时继续轮询；选项出现后再选中、确认并核验结果。"""
 
         clock = _FakeClock()
-        dumps = [_messages_xml()] * 5 + [
-            _filter_panel_xml(), _filter_panel_xml("未读"),
-            _messages_xml(filter_active=True),
+        dumps = [
+            _messages_xml(),                      # 初始读取：列表
+            _messages_xml(),                      # 第一次轮询：仍无面板
+            _messages_with_panel_shell_xml(),     # 第二次轮询：容器出现，选项未渲染
+            _filter_panel_xml(),                  # 第三次轮询：目标选项出现
+            _filter_panel_xml("未读"),            # 点击选项后
+            _messages_xml(filter_active=True),    # 点击确定后
         ]
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b3-filter-poll", log_dir=log_dir)
@@ -1073,22 +1096,31 @@ class BossMessagesTests(unittest.TestCase):
             with patch.object(device, "dump_ui", side_effect=dumps), \
                     patch.object(messages.time, "monotonic", clock.monotonic), \
                     patch.object(messages.time, "sleep", clock.sleep):
-                result = _actions(device).set_conversation_filter("unread", timeout_s=10.0)
+                result = _actions(device).set_conversation_filter("unread", timeout_s=20.0)
 
         self.assertEqual(result.filter_mode, "unread")
         self.assertTrue(result.filter_active)
         self.assertEqual([call[0] for call in device.calls].count("tap"), 3)
-        self.assertGreaterEqual(len(clock.sleeps), 4)
+        self.assertGreaterEqual(len(clock.sleeps), 2)
         self.assertLessEqual(sum(clock.sleeps), messages._FILTER_PANEL_WAIT_SECONDS)
 
-    def test_missing_filter_panel_reports_stable_error_without_option_tap(self) -> None:
-        """面板在等待上限内始终不出现时如实失败，且不点击任何选项坐标。"""
+    def test_missing_target_option_reports_stable_error_without_option_tap(self) -> None:
+        """面板已展开但目标选项始终缺失时如实失败，且不点击任何选项坐标。"""
 
         clock = _FakeClock()
+        shell = _messages_with_panel_shell_xml(("全部", "未读"))
+        state = {"n": 0}
+
+        def dump(*_args, **_kwargs):
+            """首次读取返回列表，其余始终返回缺少目标选项的面板。"""
+            state["n"] += 1
+            return _messages_xml() if state["n"] == 1 else shell
+
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b3-filter-missing", log_dir=log_dir)
             device = _FakeDevice(trace, [_messages_xml()])
-            with patch.object(messages.time, "monotonic", clock.monotonic), \
+            with patch.object(device, "dump_ui", side_effect=dump), \
+                    patch.object(messages.time, "monotonic", clock.monotonic), \
                     patch.object(messages.time, "sleep", clock.sleep):
                 with self.assertRaises(BossActionError) as raised:
                     _actions(device).set_conversation_filter("read", timeout_s=10.0)
@@ -1097,6 +1129,39 @@ class BossMessagesTests(unittest.TestCase):
         self.assertTrue(raised.exception.effect_may_have_occurred)
         self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
         self.assertLessEqual(sum(clock.sleeps), messages._FILTER_PANEL_WAIT_SECONDS + 1e-6)
+
+    def test_filter_panel_wait_survives_slow_reads(self) -> None:
+        """每次读取约耗 3 秒时，仍能在等待上限内完成第二次轮询读取并找到目标选项。"""
+
+        clock = _FakeClock()
+        reads = [
+            _messages_xml(),          # 初始读取
+            _messages_xml(),          # 第一次轮询：无面板
+            _filter_panel_xml(),      # 第二次轮询：目标选项出现
+            _filter_panel_xml("未读"),
+            _messages_xml(filter_active=True),
+        ]
+        state = {"n": 0}
+
+        def slow_dump(*_args, **_kwargs):
+            """每次 UI 读取推进 3 秒，模拟真机 dump 的耗时。"""
+            clock.now += 3.0
+            xml = reads[min(state["n"], len(reads) - 1)]
+            state["n"] += 1
+            return xml
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-slow", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            with patch.object(device, "dump_ui", side_effect=slow_dump), \
+                    patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                result = _actions(device).set_conversation_filter("unread", timeout_s=25.0)
+
+        self.assertEqual(result.filter_mode, "unread")
+        self.assertTrue(result.filter_active)
+        self.assertGreaterEqual(state["n"], 3)  # 至少完成第二次轮询读取
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 3)
 
     def test_filter_panel_wait_does_not_sleep_past_tiny_budget(self) -> None:
         """剩余预算极小时轮询不越界睡眠，也不猜测点击选项坐标。"""

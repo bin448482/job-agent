@@ -192,9 +192,9 @@ _FILTER_LABELS = {
     ConversationFilterMode.READ: ("已读", "read"),
 }
 
-# 真机筛选面板有明显展开动画，约 1.5 秒才出现；按短间隔轮询并在共享预算内等待，
-# 上限 3 秒，避免固定极短重试在面板动画完成前读到列表页。
-_FILTER_PANEL_WAIT_SECONDS = 3.0
+# 真机每轮 _read_page 读取约 3 秒；筛选面板展开后目标选项可能仍未渲染。
+# 等待上限放大到约 10 秒，确保共享预算内至少能完成 2–3 次读取，而不是第一次读完就误判。
+_FILTER_PANEL_WAIT_SECONDS = 10.0
 _FILTER_PANEL_POLL_INTERVAL = 0.25
 
 # 真机 2026-12-05 观察到消息列表顶部为“全部/新招呼/仅沟通/有交换”，
@@ -1012,17 +1012,21 @@ def set_conversation_filter(
     _tap_control(actions, point, page, deadline, operation_id)
     poll_deadline = min(deadline, time.monotonic() + _FILTER_PANEL_WAIT_SECONDS)
     try:
+        panel_page, panel_xml = _read_page(actions, deadline, operation_id)
         while True:
-            panel_page, panel_xml = _read_page(actions, deadline, operation_id)
+            # 只有目标选项真正出现才继续；容器出现但选项未渲染时继续在窗口内轮询。
             if panel_page.kind != PageKind.MESSAGES or not panel_xml:
                 break
-            panel_root = ET.fromstring(panel_xml)
-            if any(_resource_suffix(node) == "ll_filter_container" for node in panel_root.iter()):
+            if _option_node(ET.fromstring(panel_xml), target) is not None:
                 break
             wait = poll_deadline - time.monotonic()
             if wait <= 0:
                 break
             time.sleep(min(_FILTER_PANEL_POLL_INTERVAL, wait))
+            # 睡眠后窗口已耗尽就不再派发读取，避免用总预算做一次注定超时的读取。
+            if poll_deadline - time.monotonic() <= 0:
+                break
+            panel_page, panel_xml = _read_page(actions, deadline, operation_id)
     except BossActionError as error:
         error.page = error.page or page
         error.effect_may_have_occurred = True
