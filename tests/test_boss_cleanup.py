@@ -12,6 +12,7 @@ from actions.boss import (
     DeleteConversationResult,
     PageKind,
 )
+from actions.boss.navigation import _classify_ui
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
 
@@ -280,6 +281,91 @@ def _dialog_xml(
         f'<node resource-id="tv_dialog_title" text="{title}"/>'
         f'<node resource-id="tv_dialog_msg" text="{body}"/>'
         f'{cancel_node}{confirm_nodes}</node></hierarchy>'
+    )
+
+
+# BOSS 专有删除确认框几何：cl_container 有限尺寸弹层，标题/正文/按钮栏共同归属它。
+_PROP_CONTAINER = "[120,1000][960,1560]"
+_PROP_FULLSCREEN = "[0,0][1080,2400]"
+_PROP_TITLE = "[160,1040][920,1120]"
+_PROP_CONTENT = "[160,1160][920,1360]"
+_PROP_BAR = "[160,1440][920,1560]"
+_PROP_CANCEL = "[180,1460][480,1540]"
+_PROP_CONFIRM = "[600,1460][900,1540]"
+_PROP_CONFIRM_CENTER = (750, 1500)
+_PROP_PKG = "com.hpbr.bosszhipin:id/"
+
+
+def _prop_button(label: str, base_bounds: str, index: int) -> str:
+    """构造按钮栏内可点击按钮；重复项用不同横向边界以便解析为多个独立目标。"""
+
+    left, top, right, bottom = _bounds_tuple(base_bounds)
+    shift = index * 10
+    bounds = f"[{left + shift},{top}][{right + shift},{bottom}]"
+    resource = "btn_cancel" if label == "取消" else "btn_confirm"
+    return (
+        f'<node resource-id="{_PROP_PKG}{resource}" text="{label}" '
+        f'clickable="true" bounds="{bounds}"/>'
+    )
+
+
+def _proprietary_confirm_xml(
+    *,
+    body: str = "确认删除与 张三 的聊天吗？",
+    titles: int = 1,
+    contents: int = 1,
+    cancels: int = 1,
+    confirms: int = 1,
+    delete_in_bar: bool = True,
+    full_screen: bool = False,
+) -> str:
+    """构造 BOSS 专有删除确认框：无 dialog 资源/class，经通用 classifier 应为 UNKNOWN。
+
+    结构为 hierarchy 包装 → FrameLayout/LinearLayout/cl_container，其内含 tv_title、
+    RecyclerView 包裹的 tv_content，以及 btn_container_view/ll_buttons 下的取消/删除按钮。
+    """
+
+    container_bounds = _PROP_FULLSCREEN if full_screen else _PROP_CONTAINER
+    title_nodes = "".join(
+        f'<node resource-id="{_PROP_PKG}tv_title" text="温馨提示" '
+        f'bounds="{_PROP_TITLE}"/>' for _ in range(titles)
+    )
+    content_nodes = "".join(
+        f'<node resource-id="{_PROP_PKG}tv_content" text="{body}" '
+        f'bounds="{_PROP_CONTENT}"/>' for _ in range(contents)
+    )
+    cancel_nodes = "".join(
+        _prop_button("取消", _PROP_CANCEL, index) for index in range(cancels)
+    )
+    confirm_nodes = "".join(
+        _prop_button("删除", _PROP_CONFIRM, index) for index in range(confirms)
+    )
+    bar_contents = cancel_nodes + (confirm_nodes if delete_in_bar else "")
+    outside_delete = "" if delete_in_bar else confirm_nodes
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node class="android.widget.FrameLayout">'
+        '<node class="android.widget.LinearLayout">'
+        f'<node resource-id="{_PROP_PKG}cl_container" bounds="{container_bounds}">'
+        f'{title_nodes}'
+        '<node class="androidx.recyclerview.widget.RecyclerView" '
+        f'bounds="{_PROP_CONTENT}">{content_nodes}</node>'
+        f'<node resource-id="{_PROP_PKG}btn_container_view" bounds="{_PROP_BAR}">'
+        f'<node resource-id="{_PROP_PKG}ll_buttons" bounds="{_PROP_BAR}">'
+        f'{bar_contents}</node></node>'
+        f'{outside_delete}'
+        '</node></node></node></hierarchy>'
+    )
+
+
+def _unknown_non_proprietary_xml() -> str:
+    """构造无 cl_container/ll_buttons 的未知页，确认不可用时不得猜测点击。"""
+
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node resource-id="tv_hint" text="加载中" bounds="[400,1100][680,1160]"/>'
+        '<node resource-id="btn_ok" text="删除" clickable="true" bounds="[600,1500][900,1600]"/>'
+        '</hierarchy>'
     )
 
 
@@ -786,6 +872,137 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "buttons_mismatch")
         self.assertEqual(result.confirm_clicks, 0)
+
+    def test_proprietary_confirmation_unknown_same_foreground_deletes(self) -> None:
+        """专有确认框经通用 classifier 判 UNKNOWN，同包同 Activity 且严格命中时点唯一删除。"""
+
+        confirm_xml = _proprietary_confirm_xml()
+        # 前提：通用页面识别把该确认框判为 UNKNOWN（无 dialog 资源/class）。
+        classified = _classify_ui(
+            "com.hpbr.bosszhipin", ".MainActivity", confirm_xml
+        )
+        self.assertEqual(classified.kind, PageKind.UNKNOWN)
+        device, result = _run(
+            [_real_list_xml(), _real_overlay_only_xml(),
+             confirm_xml, _real_list_xml(include_target=False)],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "deleted")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.confirm_clicks, 1)
+        self.assertFalse(result.effect_may_have_occurred)
+        self.assertEqual(result.confirmation.page.kind, PageKind.UNKNOWN)
+        self.assertEqual(_tap_positions(device).count(_PROP_CONFIRM_CENTER), 1)
+        self.assertEqual(_back_count(device), 0)
+
+    def test_proprietary_confirmation_contact_mismatch_zero_click(self) -> None:
+        """专有确认框点名其他联系人（非子串包含反向）时零点放弃。"""
+
+        cases = {
+            "other_contact": "确认删除与 李四 的聊天吗？",
+            "substring": "确认删除与 张三丰 的聊天吗？",
+            "extra_content": "确认删除与 张三 的聊天吗？确认删除与 李四 的聊天吗？",
+        }
+        for name, body in cases.items():
+            with self.subTest(body=name):
+                device, result = _run(
+                    [_real_list_xml(), _real_overlay_only_xml(),
+                     _proprietary_confirm_xml(body=body)],
+                    ConversationRef(stable_id="c-1", contact="张三"),
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertIn(result.reason, {"contact_mismatch", "body_missing"})
+                self.assertEqual(result.confirm_clicks, 0)
+                self.assertEqual(_tap_positions(device).count(_PROP_CONFIRM_CENTER), 0)
+
+    def test_proprietary_confirmation_structure_variants_zero_click(self) -> None:
+        """专有结构不唯一/按钮越出按钮栏/全屏 surface 时零点放弃，不猜测。"""
+
+        cases = {
+            "duplicate_title": (_proprietary_confirm_xml(titles=2), "title_missing"),
+            "duplicate_content": (_proprietary_confirm_xml(contents=2), "body_missing"),
+            "duplicate_cancel": (_proprietary_confirm_xml(cancels=2), "buttons_mismatch"),
+            "duplicate_delete": (_proprietary_confirm_xml(confirms=2), "buttons_mismatch"),
+            "delete_outside_bar": (
+                _proprietary_confirm_xml(delete_in_bar=False), "buttons_mismatch"
+            ),
+            "full_screen_surface": (
+                _proprietary_confirm_xml(full_screen=True),
+                "confirmation_identity_mismatch",
+            ),
+        }
+        for name, (confirm_xml, reason) in cases.items():
+            with self.subTest(structure=name):
+                device, result = _run(
+                    [_real_list_xml(), _real_overlay_only_xml(), confirm_xml],
+                    ConversationRef(stable_id="c-1", contact="张三"),
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.confirm_clicks, 0)
+                self.assertEqual(_tap_positions(device).count(_PROP_CONFIRM_CENTER), 0)
+
+    def test_proprietary_confirmation_foreground_mismatch_zero_click(self) -> None:
+        """专有确认框所在前台与动作前不一致（Activity 或包）时零点放弃。"""
+
+        cases = {
+            # Activity 改变：仍返回 XML，但 _same_foreground 不成立 → confirmation_unavailable。
+            "activity_mismatch": (
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity"),
+                    ("com.hpbr.bosszhipin", ".MainActivity"),
+                    ("com.hpbr.bosszhipin", ".OtherActivity"),
+                ],
+                "confirmation_unavailable",
+            ),
+            # 包改变：_read_page 对非 BOSS 前台不返回 XML → page_unreadable。
+            "package_mismatch": (
+                [
+                    ("com.hpbr.bosszhipin", ".MainActivity"),
+                    ("com.hpbr.bosszhipin", ".MainActivity"),
+                    ("com.example.other", ".MainActivity"),
+                ],
+                "page_unreadable",
+            ),
+        }
+        for name, (sequence, reason) in cases.items():
+            with self.subTest(foreground=name):
+                snapshots = [_real_list_xml(), _real_overlay_only_xml(),
+                             _proprietary_confirm_xml(), _real_list_xml()]
+                device, result = _run(
+                    snapshots,
+                    ConversationRef(stable_id="c-1", contact="张三"),
+                    foregrounds=sequence,
+                )
+                self.assertEqual(result.status, "not_performed" if reason == "confirmation_unavailable" else "unknown")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.confirm_clicks, 0)
+                self.assertEqual(_tap_positions(device).count(_PROP_CONFIRM_CENTER), 0)
+
+    def test_unknown_non_proprietary_confirmation_zero_click(self) -> None:
+        """非专有结构的 UNKNOWN 页不得被误判为确认框，零点放弃。"""
+
+        device, result = _run(
+            [_real_list_xml(), _real_overlay_only_xml(), _unknown_non_proprietary_xml()],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "not_performed")
+        self.assertEqual(result.reason, "confirmation_unavailable")
+        self.assertEqual(result.confirm_clicks, 0)
+        self.assertEqual(_tap_positions(device).count(_PROP_CONFIRM_CENTER), 0)
+
+    def test_standard_dialog_still_present_alongside_proprietary_path(self) -> None:
+        """标准物理弹窗（dialog 资源）仍走原 DIALOG 分支，不被专有兼容结构影响。"""
+
+        device, result = _run(
+            [_list_xml(_three_rows()), _menu_xml(delete="single"),
+             _dialog_xml(), _list_xml(_three_rows(include_a=False))],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "deleted")
+        self.assertEqual(result.confirm_clicks, 1)
+        self.assertEqual(result.confirmation.page.kind, PageKind.DIALOG)
+        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
 
     def test_target_still_present_after_delete_is_unknown_with_effect(self) -> None:
         """点击删除后目标行仍在，返回可能已生效的 unknown 且不重试。"""

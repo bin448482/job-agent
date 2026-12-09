@@ -391,14 +391,147 @@ def _close_menu(
     return len(_matches(snapshot, ref)) == 1
 
 
-def _dialog_verdict(
-    root: ET.Element, expected_contact: str
+def _same_foreground(before: PageState | None, current: PageState) -> bool:
+    """判断确认页与动作前页面的前台包与 Activity 是否完全相同且均非空。"""
+
+    if before is None:
+        return False
+    return (
+        bool(current.package) and bool(current.activity)
+        and current.package == before.package
+        and current.activity == before.activity
+    )
+
+
+def _screen_bounds(
+    actions: BossActions,
+    page: PageState,
+    deadline: float,
+    operation_id: str,
+) -> tuple[int, int] | None:
+    """读取屏幕宽高；失败返回 None，调用方据此跳过全屏比对但不放宽其它几何。"""
+
+    try:
+        size = actions.device.get_screen_size(
+            timeout_s=messages._remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return None
+    return size.width, size.height
+
+
+def _proprietary_confirmation_verdict(
+    root: ET.Element,
+    expected_contact: str,
+    *,
+    screen_size: tuple[int, int] | None = None,
 ) -> tuple[str, tuple[int, int, int, int] | None]:
-    """核对“温馨提示”确认框的标题、命中正文、联系人和唯一取消/删除按钮。"""
+    """严格识别 BOSS 专有删除确认框并返回唯一删除按钮边界。
+
+    这是 B4 局部兼容结构，只接受精确命中：唯一 `cl_container`、其内唯一
+    `tv_title=温馨提示`、唯一 `tv_content` 全文严格匹配“确认删除与 <联系人> 的聊天吗？”
+    且归一后精确等于目标联系人（非子串）、唯一 `ll_buttons` 内恰好一个可点击
+    “取消”和“删除”、且标题/正文/按钮栏共同归属同一有限尺寸 surface（不能是全屏
+    hierarchy）。任一不满足返回明确状态与 None，调用方据此零点放弃。
+    """
+
+    containers = [
+        node for node in root.iter()
+        if _visible(node) and messages._resource_suffix(node) == "cl_container"
+    ]
+    if not containers:
+        return "confirmation_unavailable", None
+    if len(containers) > 1:
+        return "confirmation_ambiguous", None
+    container = containers[0]
+
+    titles = [
+        node for node in container.iter()
+        if _visible(node) and messages._resource_suffix(node) == "tv_title"
+    ]
+    if len(titles) != 1 or titles[0].attrib.get("text", "").strip() != DIALOG_TITLE:
+        return "title_missing", None
+    title = titles[0]
+
+    contents = [
+        node for node in container.iter()
+        if _visible(node) and messages._resource_suffix(node) == "tv_content"
+    ]
+    if len(contents) != 1:
+        return "body_missing", None
+    content = contents[0]
+    raw = content.attrib.get("text", "").strip() or content.attrib.get(
+        "content-desc", ""
+    ).strip()
+    match = _BODY_RE.fullmatch(raw)
+    if match is None:
+        return "body_missing", None
+    captured = _normalized(match.group(1))
+    expected = _normalized(expected_contact)
+    if not expected or captured != expected:
+        return "contact_mismatch", None
+
+    bars = [
+        node for node in container.iter()
+        if _visible(node) and messages._resource_suffix(node) == "ll_buttons"
+    ]
+    if len(bars) != 1:
+        return "buttons_mismatch", None
+    bar = bars[0]
+    bar_bounds = messages._parse_bounds(bar.attrib.get("bounds"))
+    if bar_bounds is None:
+        return "buttons_mismatch", None
+
+    bar_cancels = _clickable_label_targets(bar, DIALOG_CANCEL_LABEL)
+    bar_confirms = _clickable_label_targets(bar, DIALOG_CONFIRM_LABEL)
+    # 目标必须落在按钮栏内，且整棵容器内不允许出现按钮栏之外的额外候选。
+    if len(bar_cancels) != 1 or len(bar_confirms) != 1:
+        return "buttons_mismatch", None
+    if len(_clickable_label_targets(container, DIALOG_CANCEL_LABEL)) != 1:
+        return "buttons_mismatch", None
+    if len(_clickable_label_targets(container, DIALOG_CONFIRM_LABEL)) != 1:
+        return "buttons_mismatch", None
+    cancel_bounds = bar_cancels[0][1]
+    confirm_bounds = bar_confirms[0][1]
+    if cancel_bounds == confirm_bounds:
+        return "buttons_mismatch", None
+    if not (_contains(bar_bounds, cancel_bounds) and _contains(bar_bounds, confirm_bounds)):
+        return "buttons_mismatch", None
+
+    title_bounds = messages._parse_bounds(title.attrib.get("bounds"))
+    content_bounds = messages._parse_bounds(content.attrib.get("bounds"))
+    # 标题/正文/按钮栏必须共同归属唯一 cl_container 这个弹层外框，不是全屏 hierarchy。
+    surface = messages._parse_bounds(container.attrib.get("bounds"))
+    if surface is None:
+        return "confirmation_identity_mismatch", None
+    for inner in (title_bounds, content_bounds, bar_bounds):
+        if inner is None or not _contains(surface, inner):
+            return "confirmation_identity_mismatch", None
+    # 弹层外框必须是有限尺寸，不能铺满整屏（排除把全屏容器当确认框）。
+    if screen_size is not None:
+        screen_width, screen_height = screen_size
+        if (surface[2] - surface[0]) >= screen_width and (
+            surface[3] - surface[1]
+        ) >= screen_height:
+            return "confirmation_identity_mismatch", None
+    return "ok", confirm_bounds
+
+
+def _dialog_verdict(
+    root: ET.Element,
+    expected_contact: str,
+    *,
+    screen_size: tuple[int, int] | None = None,
+) -> tuple[str, tuple[int, int, int, int] | None]:
+    """核对确认框：优先标准弹窗子树，缺失时回退 B4 专有删除确认结构。"""
 
     roots = navigation.dialog_roots(root)
     if not roots:
-        return "confirmation_unavailable", None
+        # 通用页面识别不变；标准弹窗缺失时只尝试严格命中的 B4 专有结构。
+        return _proprietary_confirmation_verdict(
+            root, expected_contact, screen_size=screen_size
+        )
     if len(roots) > 1:
         return "confirmation_ambiguous", None
     dialog = roots[0]
@@ -577,13 +710,26 @@ def delete_conversation(
     progress.confirmation = _capture(
         actions, confirm_page, confirm_xml, deadline, operation_id, require=False
     )
-    if confirm_page.kind != PageKind.DIALOG:
+    # 标准弹窗仍按原流程；BOSS 专有确认框只在通用分类为 UNKNOWN 且前后
+    # 前台包与 Activity 完全相同、专有结构严格命中时放行，其余 kind/前台变化拒绝。
+    standard_dialog = confirm_page.kind == PageKind.DIALOG
+    proprietary_overlay = confirm_page.kind == PageKind.UNKNOWN and _same_foreground(
+        page, confirm_page
+    )
+    if not standard_dialog and not proprietary_overlay:
         return finish("not_performed", "confirmation_unavailable")
     try:
         confirm_root = ET.fromstring(confirm_xml)
     except ET.ParseError:
         return finish("unknown", "page_unreadable")
-    verdict, confirm_bounds = _dialog_verdict(confirm_root, expected_contact)
+    # 仅专有 overlay 需要屏幕尺寸做全屏排除；标准弹窗不额外读取设备。
+    screen_size = (
+        None if standard_dialog
+        else _screen_bounds(actions, confirm_page, deadline, operation_id)
+    )
+    verdict, confirm_bounds = _dialog_verdict(
+        confirm_root, expected_contact, screen_size=screen_size
+    )
     if verdict != "ok" or confirm_bounds is None:
         return finish("not_performed", verdict)
 

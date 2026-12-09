@@ -184,15 +184,18 @@ flowchart TD
 
 已按 2026-12-07 实机校准事实实现 `actions/boss/cleanup.py::delete_conversation` 和第一层 `long_press` 原语。校准事实：会话行长按约 850ms 弹出行内浮层，选项依次为“置顶消息”“删除消息”，浮层不显示身份；点“删除消息”出现“温馨提示”对话框，正文“确认删除与 <联系人> 的聊天吗？”，按钮“取消”“删除”；点取消可无损回退（列表像素与选择前一致）。2026-12-09 实机删除首条候选时，长按正确命中目标行、浮层高亮正确，但旧几何把内缩选项并集当外框而误报 `menu_identity_mismatch`。随后按“根节点 bounds 即外框”修正后重测仍返回同一错误：真实 Android hierarchy 是 `<hierarchy rotation=...>` 包装节点本身没有 `bounds`，弹出层外框落在首个 `FrameLayout` 子节点，故读 `root.attrib["bounds"]` 恒为 `None`。本轮改为在两菜单项的共同祖先里取离 hierarchy 最近且带有效 bounds 的节点作为外框；该实机重测仍为 0 删除，证据仅留本机，不提交截图/XML/真实身份，真实删除整体仍未实机验收。2026-12-09 进一步定位到后续 gate：长按后 `menu-foreground.json` 与长按前同包同 Activity（`.module.main.activity.MainActivity`），但 `menu-ui.xml` 只含弹出层、通用 `_classify_ui` 返回 `UNKNOWN`，旧的“必须是 `MESSAGES`”前置检查在几何验证前就拒绝，丢弃了可信浮层几何。现在把顺序改为“解析唯一菜单项 → surface 几何验证 → 最终页类型 gate”，并仅对同包同 Activity 的 overlay-only `UNKNOWN` 局部放行；其他页不放宽，仍未实机删除验证。
 
+2026-12-09 正式实机 `message-cleanup-a69ce52c0d9d4bc18f4680317b6bd005` 已成功应用“已读”筛选、命中唯一菜单并打开 BOSS 确认框，但该确认框不含资源/class 含 `dialog` 的节点，通用 `_classify_ui` 仍判 `UNKNOWN`；B4 旧逻辑只接受 `PageKind.DIALOG`，因此返回 `confirmation_unavailable`、确认点击 0、删除 0，筛选恢复也 failed。本轮只在 B4 内新增严格识别的专有确认结构解析，不修改通用 `navigation._classify_ui`：唯一 `cl_container` 子树内必须含唯一 `tv_title=温馨提示`、唯一 `tv_content` 全文严格匹配 `确认删除与 <联系人> 的聊天吗？`（`fullmatch`，非子串）且归一后精确等于目标联系人、唯一 `ll_buttons` 内恰好一个可点击“取消”和一个可点击“删除”，标题/正文/按钮栏共同落在 `cl_container` 有限尺寸外框内（不能铺满整屏），且整棵容器内没有按钮栏外的额外取消/删除候选。`_dialog_verdict` 仍优先走标准 `navigation.dialog_roots`，无标准弹窗时才回退专有结构；`delete_conversation` 确认阶段仅当 `PageKind.UNKNOWN` 且前后 package 与 activity 完全相同、专有解析 `ok` 时才点击唯一删除，其余 UNKNOWN/其他 kind/前后台变化都零点击，结果保持 `not_performed`。该专有结构只是 B4 局部兼容分类器，通用把此类页面判为 UNKNOWN 的合同不变；本轮无真实设备/DB/LLM 操作，筛选恢复失败仍为 known follow-up。
+
 **目标**：在消息列表按调用方给定的一个 `ConversationRef` 删除手机端会话，删除不可逆，因此必须唯一目标、单击一次、可证明成功或返回 unknown。
 
 **允许**：
 - 只删除调用方明确指定的一个会话，身份来自 `ConversationRef`（优先 `stable_id`，否则 `contact/company/job` 完整组合）。
 - 当前页必须是消息列表；目标必须能在最新 XML 中唯一重定位。长按后浮层独占使通用 `_classify_ui` 返回 `UNKNOWN` 时，只有先在同一份最新浮层 XML 内验证唯一可点击“置顶消息/删除消息”且 surface 几何绑定到长按前行、再满足同一非空 `package` 与同一非空 `activity` 均与长按前完全一致，才局部放行该 overlay-only 页；其他 kind 或前台不同一律 `menu_identity_mismatch` 零点放弃。此处不修改通用页面 classifier。
+- 确认阶段标准 `PageKind.DIALOG` 仍按原流程；BOSS 专有删除确认框不含 `dialog` 资源/class，通用判 `UNKNOWN`，B4 局部兼容解析仅在**同包同 Activity（均非空、与动作前完全一致）**、且严格命中“唯一 `cl_container` + 唯一 `tv_title=温馨提示` + 唯一 `tv_content` 全文严格匹配 `确认删除与 <目标联系人> 的聊天吗？` + 唯一 `ll_buttons` 内唯一可点击“取消/删除” + 共同落在有限尺寸 `cl_container` 外框内”时，才点击唯一删除按钮。这是 B4-local compatibility classifier，不把全局 `UNKNOWN` 改成 `DIALOG`；通用页面识别合同不变。
 
 **禁止**：
 - 不按旧列表行号或仅联系人同名定位；目标缺失、多匹配或身份歧义一律零点击放弃。
-- 浮层缺删除项/多项/位置不符、确认框标题或正文不符、点名联系人与目标不符、取消/删除按钮缺失或重复，一律零点放弃。
+- 浮层缺删除项/多项/位置不符、确认框标题或正文不符、点名联系人与目标不符、取消/删除按钮缺失或重复、专有结构不唯一/按钮越出按钮栏/外框铺满整屏、前后 package 或 activity 变化，一律零点放弃（不点“取消”，保留现场）。
 - 任一步无法唯一确认、超时、断连或页面无法解释 → unknown；绝不自动重试或第二次点击。
 
 **已知限制**：
@@ -228,6 +231,8 @@ def delete_conversation(self, ref: ConversationRef, *, timeout_s: float) -> Dele
 **验证方式**：
 - 离线：`tests/test_boss_cleanup.py` 覆盖唯一目标成功、目标缺失、重复身份、身份字段不足、浮层缺删除项/多项、确认框标题/正文/联系人/取消按钮/重复删除按钮不符、删除后目标仍在、删除后页面跳变、删除后重读失败、邻居锚点缺失，并断言零点击与 `confirm_clicks≤1`、不重试。浮层 fixture 采用真实层级：`<hierarchy>` 无 bounds、首个 `FrameLayout` 带外框、内嵌重复 `FrameLayout`/`ll_list`/`cl_item` 与内缩 `tv_text`，并断言删除项点击中心来自 `cl_item`；几何失败用例覆盖横向偏离、纵向过远、外框本身全屏、全屏 `FrameLayout` 祖先、菜单项越出外框、共同祖先全部缺 bounds，六者均零点击 + 一次 BACK + 不执行确认。2026-12-09 overlay-only UNKNOWN 回归：只含弹出层节点（无列表行/筛选）的实机形状 XML 经通用 classifier 判 `UNKNOWN`，在同包同 Activity、唯一 pin/delete 且 surface 几何通过时仍进入同联系人确认框并成功删除（断言 `result.menu.page.kind == UNKNOWN`）；Activity 不一致 `menu_identity_mismatch` 零点 + 一次 BACK，前台包不同 `menu_close_unconfirmed` 且不 BACK，UNKNOWN 下几何横向偏离/纵向过远/缺删除项/多项删除分别 `menu_identity_mismatch`/`menu_unavailable`/`menu_ambiguous` 零点 + 一次 BACK。
 - 实机：尚未执行；需用户指定可删除目标并在授权下逐批实测长按/菜单/确认/删除后验。
+
+2026-12-09 BOSS 专有删除确认框回归（`tests.test_boss_cleanup` 24→31 方法）：新增 fixture 把真实确认框改成 hierarchy 包装 → FrameLayout/LinearLayout/`cl_container` → `tv_title`/RecyclerView 包裹的 `tv_content`/`btn_container_view` › `ll_buttons` › 取消/删除按钮，并断言通用 `_classify_ui` 判 `UNKNOWN`；正例在浮层独占 UNKNOWN 后开确认框、同包同 Activity、精确联系人“张三”且唯一按钮时只点唯一删除（点击中心落在 `ll_buttons` 内删除按钮），后续目标消失+邻居保留 → `deleted`、`confirm_clicks=1`、`result.confirmation.page.kind == UNKNOWN`、不 BACK。负例覆盖：正文点名李四/张三丰/两条拼接（`contact_mismatch`/`body_missing`）、重复 title/重复 content/重复取消/重复删除/删除按钮在按钮栏外（`title_missing`/`body_missing`/`buttons_mismatch`）、`cl_container` 铺满整屏（`confirmation_identity_mismatch`）、Activity 改变（`confirmation_unavailable`）、包改变（`page_unreadable`）均 0 次确认点击且不删除；无 `cl_container`/`ll_buttons` 的通用 UNKNOWN 页 `confirmation_unavailable` 零点，防止把页面散落“删除”文案当弹窗。既有标准 `PageKind.DIALOG` fixture 路径继续通过（`test_standard_dialog_still_present_alongside_proprietary_path` 断言 `confirmation.page.kind == DIALOG`）。
 
 参考工程使用列表行长按/菜单删除；本项目现已补第一层 `long_press(x, y, duration_ms)`，业务层不再自行拼 ADB 或把隐含零距离滑动当未声明接口。
 
