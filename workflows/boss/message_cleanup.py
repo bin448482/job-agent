@@ -1045,9 +1045,11 @@ def _reserve_and_delete(
     if remaining <= 0:
         _safe_record(ctx, lease.decision_id, "not_performed", subject_key=subject_key)
         return "not_performed", None, None
+    device_operation_id: str | None = None
     try:
         action = actions.delete_conversation(ref, timeout_s=remaining)
-    except BossActionError:
+    except BossActionError as error:
+        device_operation_id = error.device_operation_id
         action = DeleteConversationResult(
             status="unknown", reason="action_error", target_key=None,
             page_before=None, page_after=None, before=None, menu=None,
@@ -1071,6 +1073,7 @@ def _reserve_and_delete(
         evidence["evidence_ref"] = evidence_ref
     if not _safe_record(
         ctx, lease.decision_id, outcome, subject_key=subject_key, evidence=evidence,
+        device_operation_id=device_operation_id,
     ):
         return "audit_failed", action, evidence_ref
     return outcome, action, evidence_ref
@@ -1083,6 +1086,7 @@ def _safe_record(
     *,
     subject_key: str,
     evidence: dict[str, Any] | None = None,
+    device_operation_id: str | None = None,
 ) -> bool:
     """回写清理结果；任何异常都视为审计失败，调用方必须停止后续删除。"""
 
@@ -1091,6 +1095,7 @@ def _safe_record(
     try:
         records.record_message_cleanup_result(
             ctx, decision_id, result, subject_key=subject_key, evidence=evidence,
+            device_operation_id=device_operation_id,
         )
         return True
     except Exception:
