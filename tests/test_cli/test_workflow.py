@@ -15,9 +15,11 @@ from cli.commands.workflow import _format_result, workflow_command
 from cli.main import main
 from config.settings import Settings
 from database.queries import open_db
+from workflows import monitor
 from workflows.boss.message_cleanup import (
     SHANGHAI,
     ConversationTime,
+    _target_hash,
     classify_cleanup_candidate,
     cleanup_cutoff,
     cleanup_identity,
@@ -675,7 +677,7 @@ class _FakeCleanupActions:
 
     def __init__(self, *, reads, scrolls=None, applied=None, filter_ok=True,
                  restore_ok=True, restore_page=None, delete_results=None,
-                 original_active=False, clock=None):
+                 original_active=False, clock=None, on_delete=None):
         """保存显式读取/滚动队列、已读筛选结果页与删除结果队列。"""
 
         self._reads = list(reads)
@@ -687,6 +689,7 @@ class _FakeCleanupActions:
         self._delete_results = list(delete_results or [])
         self._deleted_keys = set()
         self._clock = clock
+        self._on_delete = on_delete
         self.original_active = original_active
         self.delete_calls = []
         self.filter_calls = []
@@ -757,6 +760,8 @@ class _FakeCleanupActions:
             self._deleted_keys.add(_ref_key(ref))
         if self._clock is not None:
             self._clock["t"] += 100.0
+        if self._on_delete is not None:
+            self._on_delete(ref)
         return result
 
 
@@ -870,6 +875,18 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
     """有删除副作用的清理批次：筛选、候选、先审计后删除、停止与恢复。"""
 
     NOW = datetime(2026, 12, 8, 12, 0, tzinfo=SHANGHAI)
+
+    def setUp(self):
+        """把监控事件与停止哨兵隔离到临时目录，避免污染本机忽略目录。"""
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.monitor_dir = Path(temporary.name)
+        patcher = patch(
+            "workflows.monitor.default_monitor_root", return_value=self.monitor_dir,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _ctx(self, operation_id="op-cleanup-delete"):
         """建立内存业务库与 operation 记录，返回 RunContext。"""
@@ -1298,6 +1315,145 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["deleted"], 1)
         # 相对引用不含绝对路径前缀。
         self.assertNotIn(directory, json.dumps(result, ensure_ascii=False))
+
+    def _read_events(self, operation_id="op-cleanup-delete"):
+        """读取本次运行写入临时监控目录的事件。"""
+
+        return monitor.read_events(self.monitor_dir / f"{operation_id}.jsonl")
+
+    def test_candidate_events_are_ordered_and_sanitized(self):
+        """候选级事件候选→预留→删除开始→删除结果有序，且不含身份/正文/路径。"""
+
+        expired = _old_summary("c-old")
+        items = [expired]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list([], active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "completed")
+        events = self._read_events()
+        names = [event["event"] for event in events]
+        for required in ("open_messages", "filter_apply", "scan.screen",
+                         "candidate", "reserve", "delete.start", "delete.result",
+                         "restore_filter", "run.end"):
+            self.assertIn(required, names)
+
+        target = _target_hash(("stable_id", "c-old"))
+        ordered = [
+            event for event in events
+            if event.get("action") == target
+            and event["event"] in {"candidate", "reserve", "delete.start", "delete.result"}
+        ]
+        self.assertEqual(
+            [event["event"] for event in ordered],
+            ["candidate", "reserve", "delete.start", "delete.result"],
+        )
+        self.assertEqual(ordered[0]["status"], "expired")
+        self.assertEqual(ordered[3]["status"], "deleted")
+
+        raw = (self.monitor_dir / "op-cleanup-delete.jsonl").read_text(encoding="utf-8")
+        for forbidden in ("Synthetic Contact", "Synthetic Company", "Synthetic Job",
+                          "Synthetic preview", str(self.monitor_dir)):
+            self.assertNotIn(forbidden, raw)
+
+    def test_unknown_stop_still_emits_delete_result(self):
+        """删除返回 unknown 时停止整批，但已派发的 delete.result 仍被记录。"""
+
+        expired = _old_summary("c-old")
+        items = [expired]
+        actions = _FakeCleanupActions(
+            reads=[_list(items, active=False, source="unfiltered")],
+            applied=_list(items, active=True, source="read"),
+            delete_results=[_status_result("unknown", "target_still_present")],
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["unknown"], 1)
+        results = [
+            event for event in self._read_events()
+            if event["event"] == "delete.result"
+        ]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["status"], "unknown")
+        self.assertEqual(results[0]["action"], _target_hash(("stable_id", "c-old")))
+
+    def test_stop_sentinel_between_deletes_skips_second(self):
+        """哨兵在两条删除之间命中时不再派发第二条，已删除的保留计数。"""
+
+        first = _old_summary("c-1")
+        second = _old_summary("c-2")
+        items = [first, second]
+
+        def stop_after_first(ref):
+            """第一条删除完成后写入停止哨兵，模拟外部停止请求。"""
+
+            monitor.request_stop("op-cleanup-delete", root=self.monitor_dir)
+
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+            on_delete=stop_after_first,
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["reason"], "stop_requested")
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual([ref.stable_id for ref in actions.delete_calls], ["c-1"])
+        events = self._read_events()
+        self.assertTrue(any(event["event"] == "guard.stop" for event in events))
+        starts = [event for event in events if event["event"] == "delete.start"]
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0]["action"], _target_hash(("stable_id", "c-1")))
+        self.assertNotEqual(starts[0]["action"], _target_hash(("stable_id", "c-2")))
+
+    def test_event_write_failure_does_not_change_deletion(self):
+        """事件写入抛错时清理结果与删除计数不受影响。"""
+
+        expired = _old_summary("c-old")
+        items = [expired]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list([], active=True, source="read"),
+            ],
+            applied=_list(items, active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        with patch.object(monitor.Journal, "emit", side_effect=RuntimeError("boom")):
+            result = run_message_cleanup_delete(
+                ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+                timeout_s=60, now=self.NOW,
+            )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual(len(actions.delete_calls), 1)
 
 
 class TestMessageCleanupDeleteCommand(unittest.TestCase):
