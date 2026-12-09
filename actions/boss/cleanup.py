@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from actions.device.interface import DeviceError
+from actions.device.interface import DeviceError, DeviceKey
 
 from . import messages, navigation
 from .messages import ConversationRef, ConversationSummary
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 # 2026-12-07 实机校准：会话行约 850ms 长按弹出行内浮层，选项为“置顶消息/删除消息”。
 LONG_PRESS_MS = 850
+MENU_PIN_LABEL = "置顶消息"
 MENU_DELETE_LABEL = "删除消息"
 DIALOG_TITLE = "温馨提示"
 DIALOG_CANCEL_LABEL = "取消"
@@ -232,36 +233,100 @@ def _long_press(
         ) from error
 
 
-def _menu_option(
-    root: ET.Element, target_row: ET.Element
-) -> tuple[str, tuple[int, int, int, int] | None]:
-    """在新鲜 XML 中定位唯一“删除消息”项，并要求它锚定在本次长按的目标行。"""
+def _union_bounds(
+    bounds: tuple[tuple[int, int, int, int], ...]
+) -> tuple[int, int, int, int]:
+    """把多个矩形合并成覆盖它们的外接矩形。"""
 
-    options = _clickable_label_targets(root, MENU_DELETE_LABEL)
-    if not options:
-        return "menu_unavailable", None
-    if len(options) > 1:
+    return (
+        min(item[0] for item in bounds),
+        min(item[1] for item in bounds),
+        max(item[2] for item in bounds),
+        max(item[3] for item in bounds),
+    )
+
+
+def _menu_belongs_to_row(
+    menu: tuple[int, int, int, int],
+    row: tuple[int, int, int, int],
+    press_x: int,
+) -> bool:
+    """按几何关系判断浮层是否贴靠长按前记录的目标行，不依赖行节点仍可见。"""
+
+    menu_left, menu_top, menu_right, menu_bottom = menu
+    row_left, row_top, row_right, row_bottom = row
+    # 长按点必须落在浮层横向范围内，避免把别处的同名浮层误绑到目标行。
+    if not (menu_left <= press_x <= menu_right):
+        return False
+    # 浮层与目标行必须在同一水平带内。
+    if menu_right < row_left or menu_left > row_right:
+        return False
+    height = row_bottom - row_top
+    if height <= 0:
+        return False
+    # 纵向相交，或起点与行边界相邻且距离不超过一行高度，都视为贴靠目标行。
+    if menu_top <= row_bottom and menu_bottom >= row_top:
+        return True
+    gap = min(
+        abs(menu_top - row_top),
+        abs(menu_top - row_bottom),
+        abs(menu_bottom - row_top),
+        abs(menu_bottom - row_bottom),
+    )
+    return gap <= height
+
+
+def _menu_target(
+    root: ET.Element,
+    row_bounds: tuple[int, int, int, int],
+    press_x: int,
+) -> tuple[str, tuple[int, int, int, int] | None]:
+    """要求浮层内恰好一个“置顶消息”和一个“删除消息”，并绑定到长按前的目标行。"""
+
+    pins = _clickable_label_targets(root, MENU_PIN_LABEL)
+    deletes = _clickable_label_targets(root, MENU_DELETE_LABEL)
+    if len(pins) > 1 or len(deletes) > 1:
         return "menu_ambiguous", None
-    option, option_bounds = options[0]
-    row_bounds = messages._parse_bounds(target_row.attrib.get("bounds"))
-    # 若“删除消息”被解析到目标行自身或其整块边界（行可点击、选项文本不可点击），
-    # 再点即重开行会误触；此时视为位置不符，不点击。
-    if option is target_row or (row_bounds is not None and option_bounds == row_bounds):
+    if not pins or not deletes:
+        return "menu_unavailable", None
+    delete_bounds = deletes[0][1]
+    menu_bounds = _union_bounds((pins[0][1], delete_bounds))
+    if not _menu_belongs_to_row(menu_bounds, row_bounds, press_x):
         return "menu_identity_mismatch", None
-    if option in set(target_row.iter()):
-        return "ok", option_bounds
-    # 行内浮层可能渲染为覆盖行的兄弟节点：要求其落在目标行的近似纵向带内。
-    if row_bounds is None:
-        return "menu_identity_mismatch", None
-    height = row_bounds[3] - row_bounds[1]
-    center_x = (option_bounds[0] + option_bounds[2]) // 2
-    center_y = (option_bounds[1] + option_bounds[3]) // 2
-    if (
-        row_bounds[0] <= center_x <= row_bounds[2]
-        and row_bounds[1] - height <= center_y <= row_bounds[3] + height
-    ):
-        return "ok", option_bounds
-    return "menu_identity_mismatch", None
+    return "ok", delete_bounds
+
+
+def _close_menu(
+    actions: BossActions,
+    ref: ConversationRef,
+    page: PageState | None,
+    deadline: float,
+    operation_id: str,
+) -> bool:
+    """点“删除消息”前放弃时按一次 BACK 关浮层，并核验仍回原列表且目标行仍在。"""
+
+    # 前台已不是 BOSS 时按 BACK 会误操作其他应用，直接判为未确认。
+    if page is not None and page.package is not None and page.package != actions.boss_package:
+        return False
+    try:
+        actions.device.press_key(
+            DeviceKey.BACK,
+            timeout_s=messages._remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return False
+    try:
+        new_page, new_xml = messages._read_page(actions, deadline, operation_id)
+    except (BossActionError, DeviceError):
+        return False
+    if new_page.kind != PageKind.MESSAGES or new_xml is None:
+        return False
+    try:
+        snapshot = _snapshot(new_xml)
+    except ET.ParseError:
+        return False
+    return len(_matches(snapshot, ref)) == 1
 
 
 def _dialog_verdict(
@@ -396,9 +461,19 @@ def delete_conversation(
         return finish("not_performed", "identity_incomplete")
     neighbors = _neighbor_keys(snapshot.items, target_index)
 
-    # 阶段 3：长按目标行中心一次，随后要求浮层内恰好一个锚定该行的“删除消息”项。
+    # 阶段 3：长按目标行中心一次，用长按前的行矩形把浮层绑定到本次目标。
+    target_bounds = target_item.bounds
+    press_x = (target_bounds[0] + target_bounds[2]) // 2
+
+    def abandon_menu(reason: str) -> DeleteConversationResult:
+        """点“删除消息”前放弃：按一次 BACK 关浮层并核验回到原列表目标行。"""
+
+        if _close_menu(actions, ref, progress.last_page, deadline, operation_id):
+            return finish("not_performed", reason)
+        return finish("not_performed", "menu_close_unconfirmed")
+
     try:
-        _long_press(actions, target_item.bounds, page, deadline, operation_id)
+        _long_press(actions, target_bounds, page, deadline, operation_id)
     except BossActionError as error:
         return finish("unknown", error.reason)
     try:
@@ -406,23 +481,22 @@ def delete_conversation(
         progress.last_page = menu_page
     except (BossActionError, DeviceError) as error:
         progress.last_page = getattr(error, "page", None) or progress.last_page
-        return finish("unknown", error.reason)
+        return abandon_menu(error.reason)
     if menu_xml is None:
-        return finish("unknown", "page_unreadable")
+        return abandon_menu("page_unreadable")
     progress.menu = _capture(
         actions, menu_page, menu_xml, deadline, operation_id, require=False
     )
+    # 浮层仅暴露选项节点，列表行消失；改用页面、前台与几何关系绑定目标。
+    if menu_page.package != page.package or menu_page.kind != PageKind.MESSAGES:
+        return abandon_menu("menu_identity_mismatch")
     try:
-        menu_snapshot = _snapshot(menu_xml)
+        menu_root = ET.fromstring(menu_xml)
     except ET.ParseError:
-        return finish("unknown", "page_unreadable")
-    # 浮层不显示身份，只能用“新鲜 XML 中目标行仍唯一存在”把浮层绑定到本次目标。
-    menu_matches = _matches(menu_snapshot, ref)
-    if len(menu_matches) != 1:
-        return finish("not_performed", "target_identity_lost")
-    verdict, option_bounds = _menu_option(menu_snapshot.root, menu_matches[0][1])
+        return abandon_menu("page_unreadable")
+    verdict, option_bounds = _menu_target(menu_root, target_bounds, press_x)
     if verdict != "ok" or option_bounds is None:
-        return finish("not_performed", verdict)
+        return abandon_menu(verdict)
 
     # 阶段 4：点击“删除消息”一次；随后只重读一次，要求出现匹配的确认框。
     try:
@@ -495,5 +569,6 @@ __all__ = [
     "DIALOG_TITLE",
     "LONG_PRESS_MS",
     "MENU_DELETE_LABEL",
+    "MENU_PIN_LABEL",
     "delete_conversation",
 ]

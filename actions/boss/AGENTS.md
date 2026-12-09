@@ -87,7 +87,7 @@ B4 会话删除合同（2026-12-08 离线实现，未实机删除验证）：`de
 
 1. 读取当前页面，要求 `PageKind.MESSAGES`，否则 `not_performed/unsupported_page`；保存动作前证据（截图 + XML + 前台）。截图失败直接抛错，不采集残缺证据。
 2. 用 B3 同一 `conversation_identity` 与 `matches_conversation_ref` 在最新 XML 唯一重定位目标；无匹配 `target_unavailable`、多匹配或 `identity_ambiguous` `target_ambiguous`，均零点击。
-3. 对目标行矩形中心调用设备原语 `long_press(…, 850)`（`LONG_PRESS_MS`）；随后重读并要求最新 XML 中目标行仍唯一存在（浮层不显示身份，只能以此把浮层绑定到本次目标），否则 `target_identity_lost`。浮层内必须恰好一个可点击“删除消息”项，且该项落在目标行子树或目标行近似纵向带内；缺失 `menu_unavailable`、多个 `menu_ambiguous`、位置不符 `menu_identity_mismatch`，均零点。
+3. 对目标行矩形中心调用设备原语 `long_press(…, 850)`（`LONG_PRESS_MS`）；长按前按最新 XML 唯一重定位并记录该行 `bounds`。2026-12-09 实机证据修正：长按弹出浮层时 BOSS 的 UI 只暴露浮层节点、列表行消失，因此不再要求目标行仍可见。浮层归属改由：页面仍为 `MESSAGES`、前台应用未变、浮层内恰好一个可点击“置顶消息”和一个可点击“删除消息”，且两选项外接矩形与长按前行矩形在同一水平带、纵向相交或相邻距离不超过一行高、长按点 x 落在浮层横向范围内。缺失 `menu_unavailable`、多项 `menu_ambiguous`、几何不符 `menu_identity_mismatch`。点“删除消息”前的任何放弃分支（含浮层读取失败但无副作用）都按一次 `BACK` 关闭浮层并重读列表，确认仍在 `MESSAGES` 且目标行仍存在后返回 `not_performed`；若无法确认关闭或目标行已不在则 `not_performed/menu_close_unconfirmed`，均零点、不留下未关浮层。
 4. 点击“删除消息”一次；重读后要求 `PageKind.DIALOG`，否则 `confirmation_unavailable`。确认框必须是唯一真实弹窗（排除聊天内嵌卡片），标题含“温馨提示”，正文匹配 `确认删除与…的聊天吗？` 且点名联系人包含本次目标联系人，且恰好一个可点击“取消”、一个可点击“删除”；任一不符按 `title_missing/body_missing/contact_mismatch/buttons_mismatch/confirmation_ambiguous` 零点放弃。
 5. 只点击“删除”一次；重读后要求回到 `PageKind.MESSAGES`、目标身份不再出现、且删除前目标相邻会话至少一个仍在（`anchor_missing` 视为无法证明）。全部满足记 `deleted`；否则 `unknown`，`confirm_clicks=1` 且 `effect_may_have_occurred=True`。
 

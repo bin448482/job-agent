@@ -19,7 +19,10 @@ from actions.device.trace import TraceContext
 _ROW_A = "[0,370][1080,555]"
 _ROW_B = "[0,555][1080,740]"
 _ROW_C = "[0,740][1080,925]"
-_MENU_DELETE = "[700,400][1000,520]"
+# 浮层横向覆盖目标行中心 x=540，纵向紧贴行 A 下沿（555），距 5px。
+_MENU_PIN = "[340,560][740,680]"
+_MENU_DELETE = "[340,680][740,800]"
+_MENU_DELETE_CENTER = (540, 740)
 _CANCEL_BUTTON = "[180,1500][480,1600]"
 _CONFIRM_CENTER = (750, 1550)
 
@@ -69,42 +72,67 @@ def _three_rows(*, include_a: bool = True) -> str:
     return rows
 
 
-def _menu_xml(*, delete: str = "single") -> str:
-    """构造长按后带行内浮层的列表；delete 控制删除项 0/1/2 个。"""
+def _menu_options(*, delete: str = "single") -> str:
+    """构造浮层选项节点，覆盖单个/多个/缺项/容器/错位等定位变体。"""
 
     if delete == "single":
-        extra = (
+        return (
+            f'<node class="android.widget.TextView" resource-id="tv_option" text="置顶消息" '
+            f'clickable="true" bounds="{_MENU_PIN}"/>'
             f'<node class="android.widget.TextView" resource-id="tv_option" text="删除消息" '
             f'clickable="true" bounds="{_MENU_DELETE}"/>'
-            '<node class="android.widget.TextView" resource-id="tv_option" text="置顶消息" '
-            'clickable="true" bounds="[700,280][1000,400]"/>'
         )
-    elif delete == "double":
-        extra = (
+    if delete == "double":
+        return (
+            f'<node resource-id="tv_option" text="置顶消息" clickable="true" bounds="{_MENU_PIN}"/>'
             f'<node resource-id="tv_option" text="删除消息" clickable="true" bounds="{_MENU_DELETE}"/>'
-            '<node resource-id="tv_option" text="删除消息" clickable="true" bounds="[700,520][1000,640]"/>'
+            '<node resource-id="tv_option" text="删除消息" clickable="true" bounds="[340,800][740,920]"/>'
         )
-    elif delete == "wrapped":
+    if delete == "wrapped":
         # 文本不可点击、外层容器可点击：按最近可点击祖先应解析到容器边界。
-        extra = (
-            '<node resource-id="option_row" clickable="true" bounds="[700,400][1000,520]">'
-            '<node resource-id="tv_option" text="删除消息" bounds="[720,430][980,490]"/></node>'
-            '<node resource-id="option_row" clickable="true" bounds="[700,280][1000,400]">'
-            '<node resource-id="tv_option" text="置顶消息" bounds="[720,310][980,370]"/></node>'
+        return (
+            f'<node resource-id="option_row" clickable="true" bounds="{_MENU_PIN}">'
+            '<node resource-id="tv_option" text="置顶消息" bounds="[360,580][720,660]"/></node>'
+            f'<node resource-id="option_row" clickable="true" bounds="{_MENU_DELETE}">'
+            '<node resource-id="tv_option" text="删除消息" bounds="[360,700][720,780]"/></node>'
         )
-    elif delete == "row_bounds":
-        # 只把“删除消息”解析到目标整行边界：应视为位置不符，不点击。
-        extra = (
-            '<node resource-id="tv_option" text="删除消息" bounds="[10,380][1070,540]"/>'
+    if delete == "misplaced":
+        # 浮层横向范围不含目标行中心 x=540：几何不匹配，不点击。
+        return (
+            '<node resource-id="tv_option" text="置顶消息" clickable="true" bounds="[800,560][1000,680]"/>'
+            '<node resource-id="tv_option" text="删除消息" clickable="true" bounds="[800,680][1000,800]"/>'
         )
-    else:
-        extra = (
-            '<node resource-id="tv_option" text="置顶消息" clickable="true" bounds="[700,280][1000,400]"/>'
-        )
-    rows = _row("c-1", "张三", bounds=_ROW_A, extra=extra)
-    rows += _row("c-2", "李四", bounds=_ROW_B)
-    rows += _row("c-3", "王五", bounds=_ROW_C)
-    return _list_xml(rows)
+    # none：只有“置顶消息”，缺少“删除消息”。
+    return (
+        f'<node resource-id="tv_option" text="置顶消息" clickable="true" bounds="{_MENU_PIN}"/>'
+    )
+
+
+def _menu_xml(*, delete: str = "single") -> str:
+    """构造长按后列表行仍在、浮层作为覆盖兄弟节点的消息页。"""
+
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'scrollable="true" bounds="[0,370][1080,2218]">' + _three_rows() + '</node>'
+        + _menu_options(delete=delete) + '</hierarchy>'
+    )
+
+
+def _menu_only_xml(*, delete: str = "single") -> str:
+    """模拟实机浮层独占 UI：列表行节点消失，仅剩筛选栏/列表容器与浮层选项。"""
+
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node text="全部" bounds="[0,470][120,520]"/>'
+        '<node text="未读" bounds="[130,470][250,520]"/>'
+        '<node text="已读" bounds="[260,470][380,520]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'bounds="[0,370][1080,2218]"/>'
+        + _menu_options(delete=delete) + '</hierarchy>'
+    )
 
 
 def _dialog_xml(
@@ -219,9 +247,11 @@ class _FakeDevice:
         self.calls.append(("swipe", x1, y1, x2, y2, duration_ms, parent_operation_id))
 
     def press_key(self, key: DeviceKey, *, timeout_s: float, parent_operation_id: str | None = None) -> None:
-        """提供未使用的基础按键接口。"""
+        """记录按键；BACK 视为关闭浮层并推进到下一页快照。"""
 
         self.calls.append(("press_key", key, parent_operation_id))
+        if key == DeviceKey.BACK:
+            self.index = min(self.index + 1, len(self.snapshots) - 1)
 
     def prepare_text_input(self, keyboard_package: str, *, timeout_s: float, parent_operation_id: str | None = None) -> object:
         """提供未使用的输入法准备接口。"""
@@ -243,6 +273,12 @@ def _tap_positions(device: _FakeDevice) -> list[tuple[int, int]]:
     """返回全部点击坐标，用于断言确认按钮仅点击一次。"""
 
     return [(call[1], call[2]) for call in device.calls if call[0] == "tap"]
+
+
+def _back_count(device: _FakeDevice) -> int:
+    """返回 BACK 按键次数，用于断言放弃浮层时恰好关闭一次。"""
+
+    return sum(1 for call in device.calls if call[0] == "press_key" and call[1] == DeviceKey.BACK)
 
 
 def _run(snapshots: list[str], ref: ConversationRef, *, dump_error_at: int | None = None,
@@ -324,11 +360,30 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(device.calls, [])
         self.assertEqual(result.confirm_clicks, 0)
 
-    def test_menu_missing_delete_option_returns_not_performed(self) -> None:
-        """长按后浮层没有“删除消息”时不点击删除项。"""
+    def test_overlay_only_menu_reaches_confirmation_and_deletes(self) -> None:
+        """浮层独占 UI、列表行消失时仍靠长按前行矩形绑定目标并成功删除。"""
 
         device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="none")],
+            [_list_xml(_three_rows()), _menu_only_xml(delete="single"),
+             _dialog_xml(), _list_xml(_three_rows(include_a=False))],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "deleted")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.confirm_clicks, 1)
+        self.assertFalse(result.effect_may_have_occurred)
+        self.assertEqual(result.page_before.kind, PageKind.MESSAGES)
+        # 浮层内删除项点击一次、确认一次，无 BACK。
+        self.assertEqual(_tap_positions(device)[0], _MENU_DELETE_CENTER)
+        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+        self.assertEqual(_back_count(device), 0)
+
+    def test_menu_missing_delete_option_backs_out_and_keeps_target(self) -> None:
+        """浮层缺少“删除消息”时按一次 BACK 关闭并回到仍有目标的列表。"""
+
+        device, result = _run(
+            [_list_xml(_three_rows()), _menu_xml(delete="none"),
+             _list_xml(_three_rows())],
             ConversationRef(stable_id="c-1", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
@@ -336,17 +391,20 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(result.confirm_clicks, 0)
         self.assertEqual(_tap_positions(device), [])
         self.assertEqual([call[0] for call in device.calls].count("long_press"), 1)
+        self.assertEqual(_back_count(device), 1)
 
-    def test_menu_multiple_delete_options_is_ambiguous(self) -> None:
-        """浮层出现多个“删除消息”项时放弃，不点击任一项。"""
+    def test_menu_multiple_delete_options_backs_out(self) -> None:
+        """浮层出现多个“删除消息”项时放弃并关闭浮层，不点击任一项。"""
 
         device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="double")],
+            [_list_xml(_three_rows()), _menu_xml(delete="double"),
+             _list_xml(_three_rows())],
             ConversationRef(stable_id="c-1", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "menu_ambiguous")
         self.assertEqual(_tap_positions(device), [])
+        self.assertEqual(_back_count(device), 1)
 
     def test_wrapped_delete_option_resolves_to_clickable_container(self) -> None:
         """删除项文本不可点击、外层容器可点击时，按最近可点击祖先点击容器中心。"""
@@ -358,19 +416,51 @@ class BossCleanupTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "deleted")
         self.assertEqual(result.confirm_clicks, 1)
-        # 第一次 tap 落在容器中心 (850, 460)，不是不可点击文本本身。
-        self.assertEqual(_tap_positions(device)[0], (850, 460))
+        # 第一次 tap 落在容器中心，不是不可点击文本本身。
+        self.assertEqual(_tap_positions(device)[0], _MENU_DELETE_CENTER)
 
-    def test_delete_option_resolving_to_row_bounds_is_rejected(self) -> None:
-        """删除项只有目标整行边界时按位置不符放弃，避免重开行误触。"""
+    def test_menu_geometry_mismatch_backs_out_without_click(self) -> None:
+        """浮层矩形不含目标行中心时按位置不符放弃并关闭浮层。"""
 
         device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="row_bounds")],
+            [_list_xml(_three_rows()), _menu_xml(delete="misplaced"),
+             _list_xml(_three_rows())],
             ConversationRef(stable_id="c-1", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "menu_identity_mismatch")
         self.assertEqual(_tap_positions(device), [])
+        self.assertEqual(_back_count(device), 1)
+
+    def test_menu_read_failure_backs_out_without_effect(self) -> None:
+        """长按后读取浮层失败但未点删除时，按一次 BACK 关闭并返回零点 not_performed。"""
+
+        device, result = _run(
+            [_list_xml(_three_rows()), _menu_xml(delete="single"),
+             _list_xml(_three_rows())],
+            ConversationRef(stable_id="c-1", contact="张三"),
+            dump_error_at=2,
+            dump_error=DeviceError(operation="dump_ui", reason="disconnected", operation_id="dev-1"),
+        )
+        self.assertEqual(result.status, "not_performed")
+        self.assertEqual(result.reason, "disconnected")
+        self.assertEqual(result.confirm_clicks, 0)
+        self.assertFalse(result.effect_may_have_occurred)
+        self.assertEqual(_tap_positions(device), [])
+        self.assertEqual(_back_count(device), 1)
+
+    def test_abandon_reports_unconfirmed_when_target_gone_after_back(self) -> None:
+        """关闭浮层后目标行已不在列表时，返回未确认的 not_performed 且零点击。"""
+
+        device, result = _run(
+            [_list_xml(_three_rows()), _menu_xml(delete="none"),
+             _list_xml(_three_rows(include_a=False))],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "not_performed")
+        self.assertEqual(result.reason, "menu_close_unconfirmed")
+        self.assertEqual(_tap_positions(device), [])
+        self.assertEqual(_back_count(device), 1)
 
     def test_dialog_title_mismatch_does_not_click_delete(self) -> None:
         """确认框标题不是“温馨提示”时放弃，绝不点击删除。"""
