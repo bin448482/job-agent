@@ -68,6 +68,14 @@ def _phase(journal: monitor.Journal | None, phase: str, status: str = "ok", **fi
     journal.emit("phase.end", phase=phase, status=status, **fields)
 
 
+def _phase_start(journal: monitor.Journal | None, phase: str, **fields: object) -> None:
+    """在既有动作开始前发一条脱敏 phase 事件；journal 缺失时为空操作。"""
+
+    if journal is None:
+        return
+    journal.emit("phase.start", phase=phase, status="running", **fields)
+
+
 def _summary_key(summary: JobSummary) -> str:
     """为当前运行识别卡片，不把临时卡片坐标当作职位身份。"""
 
@@ -103,6 +111,21 @@ def _result(
 ) -> NewJobBatchResult:
     """组装不包含职位正文、聊天正文或凭据的批次报告。"""
 
+    monitor.emit_summary(
+        monitor.journal_for(ctx.operation_id),
+        "new_jobs",
+        status=status,
+        reason=reason,
+        counts={
+            "jobs_seen": counts.jobs_seen,
+            "jobs_saved": counts.jobs_saved,
+            "duplicates_skipped": counts.duplicates_skipped,
+            "skipped_completed": counts.skipped_completed,
+            "skipped_reconciliation": counts.skipped_reconciliation,
+            "contacts_started": counts.contacts_started,
+            "greetings_sent": counts.greetings_sent,
+        },
+    )
     return NewJobBatchResult(
         operation_id=ctx.operation_id,
         workflow="new_jobs",
@@ -230,6 +253,7 @@ def run_new_job_batch(
         return _result(ctx, counts, status="failed", reason="operation_create_failed", errors=["operation_create_failed"])
 
     try:
+        _phase_start(journal, "open_jobs")
         page = actions.open_jobs(JobsSource.NEW_NOTICE, timeout_s=_remaining_timeout(ctx))
         _phase(journal, "open_jobs", status="ok")
         if "no_notification" in page.markers:
@@ -259,6 +283,7 @@ def run_new_job_batch(
                 return _finish(ctx, counts, status=status, reason="daily_limit_reached", errors=errors,
                                operation_status="closed")
 
+            _phase_start(journal, "read_job_list")
             listing = actions.read_job_list(timeout_s=_remaining_timeout(ctx))
             _phase(journal, "read_job_list", status="ok", count=len(listing.items))
             if listing.source != JobsSource.NEW_NOTICE:
@@ -277,6 +302,7 @@ def run_new_job_batch(
                 )
 
             candidate: JobSummary | None = None
+            _phase_start(journal, "select_candidate")
             for summary in listing.items:
                 key = _summary_key(summary)
                 if key not in seen_keys:
@@ -346,6 +372,7 @@ def run_new_job_batch(
 
             job_id = discovered_jobs[_summary_key(candidate)]
             _phase(journal, "select_candidate", status="ok")
+            _phase_start(journal, "open_job")
             try:
                 detail = actions.open_job(
                     candidate.ref, timeout_s=_remaining_timeout(ctx),
@@ -369,6 +396,7 @@ def run_new_job_batch(
                                errors=["job_detail_save_failed"], operation_status="paused")
 
             try:
+                _phase_start(journal, "compose_greeting")
                 greeting = compose_greeting(detail)
                 _phase(journal, "compose_greeting", status="ok")
             except Exception as error:
@@ -391,6 +419,7 @@ def run_new_job_batch(
                 return _finish(ctx, counts, status=status, reason="time_budget_reached", errors=errors,
                                operation_status="closed")
 
+            _phase_start(journal, "start_conversation")
             conversation_decision = records.create_decision(
                 ctx, job_id, "conversation_start", "verified_job_detail",
             )
@@ -419,6 +448,7 @@ def run_new_job_batch(
                 counts.contacts_started += 1
 
             greeting_hash = hashlib.sha256(greeting.encode("utf-8")).hexdigest()
+            _phase_start(journal, "send_text")
             send_decision = records.create_decision(
                 ctx,
                 job_id,
@@ -481,6 +511,7 @@ def run_new_job_batch(
                 )
 
             try:
+                _phase_start(journal, "return_to_jobs")
                 returned = actions.return_to("jobs", timeout_s=_remaining_timeout(ctx))
                 _phase(journal, "return_to_jobs", status="ok")
             except (BossActionError, DeviceError) as error:
