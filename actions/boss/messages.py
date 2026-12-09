@@ -196,6 +196,8 @@ _FILTER_LABELS = {
 # 等待上限放大到约 10 秒，确保共享预算内至少能完成 2–3 次读取，而不是第一次读完就误判。
 _FILTER_PANEL_WAIT_SECONDS = 10.0
 _FILTER_PANEL_POLL_INTERVAL = 0.25
+# 真机偶发“点击筛选后窗口内既无面板也无目标选项”，允许补点一次，最多两次点击打开。
+_FILTER_OPEN_MAX_ATTEMPTS = 2
 
 # 真机 2026-12-05 观察到消息列表顶部为“全部/新招呼/仅沟通/有交换”，
 # 且节点不暴露 selected/checked，选中状态只能靠列表内容变化间接判断。
@@ -986,6 +988,105 @@ def _tap_control(
         raise _error(actions, error.reason, operation_id, page, effect=effect, device_error=error) from error
 
 
+def _filter_panel_absent(root: ET.Element) -> bool:
+    """判断当前 XML 里没有已展开的筛选面板容器。"""
+
+    return all(_resource_suffix(node) != "ll_filter_container" for node in root.iter())
+
+
+def _wait_for_filter_option(
+    actions: BossActions,
+    target: str,
+    deadline: float,
+    operation_id: str,
+) -> tuple[PageState, str | None, bool]:
+    """在一次约 10 秒窗口内轮询，直到目标选项出现或窗口耗尽。"""
+
+    poll_deadline = min(deadline, time.monotonic() + _FILTER_PANEL_WAIT_SECONDS)
+    page, xml = _read_page(actions, deadline, operation_id)
+    while True:
+        # 只有目标选项真正出现才算打开成功；容器出现但选项未渲染时继续轮询。
+        if page.kind != PageKind.MESSAGES or not xml:
+            return page, xml, False
+        if _option_node(ET.fromstring(xml), target) is not None:
+            return page, xml, True
+        wait = poll_deadline - time.monotonic()
+        if wait <= 0:
+            return page, xml, False
+        time.sleep(min(_FILTER_PANEL_POLL_INTERVAL, wait))
+        # 睡眠后窗口已耗尽就不再派发读取，避免用总预算做一次注定超时的读取。
+        if poll_deadline - time.monotonic() <= 0:
+            return page, xml, False
+        page, xml = _read_page(actions, deadline, operation_id)
+
+
+def _filter_retry_needed(page: PageState, xml: str | None) -> bool:
+    """判断首次窗口未拿到目标选项后，是否还需要重读列表尝试补点。
+
+    只有最近一次读取仍是消息列表、没有面板容器且顶部仍为“筛选”时才可能补点；
+    面板已出现、已变“取消筛选”或页面无法确认时都不重复点击，按当前状态继续判断。
+    """
+
+    if page.kind != PageKind.MESSAGES or not xml:
+        return False
+    root = ET.fromstring(xml)
+    if not _filter_panel_absent(root):
+        return False
+    return _unique_control_point(xml, "tv_filter", "筛选") is not None
+
+
+def _retry_filter_point(
+    actions: BossActions,
+    deadline: float,
+    operation_id: str,
+) -> tuple[tuple[int, int] | None, PageState, str | None]:
+    """重读列表确认仍为“筛选”且无面板时返回补点坐标；否则沿用当前状态。"""
+
+    page, xml = _read_page(actions, deadline, operation_id)
+    if page.kind != PageKind.MESSAGES or not xml:
+        return None, page, xml
+    if not _filter_panel_absent(ET.fromstring(xml)):
+        return None, page, xml
+    return _unique_control_point(xml, "tv_filter", "筛选"), page, xml
+
+
+def _filter_open_summary(xml: str | None, target: str, attempts: int) -> dict[str, object]:
+    """生成不含正文的筛选面板失败摘要，供 action parameters 与 trace 定位。"""
+
+    if not xml:
+        return {"panel_container": False, "node_count": 0,
+                "has_target_option": False, "attempts": attempts}
+    root = ET.fromstring(xml)
+    nodes = list(root.iter())
+    return {
+        "panel_container": any(_resource_suffix(node) == "ll_filter_container" for node in nodes),
+        "node_count": len(nodes),
+        "has_target_option": _option_node(root, target) is not None,
+        "attempts": attempts,
+    }
+
+
+def _filter_failure(
+    actions: BossActions,
+    reason: str,
+    operation_id: str,
+    page: PageState | None,
+    summary: dict[str, object],
+) -> BossActionError:
+    """构造带脱敏面板摘要的错误，并把摘要写入动作 trace。"""
+
+    error = _error(actions, reason, operation_id, page, effect=True)
+    error.parameters = dict(summary)
+    actions.device.trace.record(
+        level="ERROR",
+        operation_id=operation_id,
+        operation="boss.set_conversation_filter",
+        event="filter_diagnostics",
+        parameters=dict(summary),
+    )
+    return error
+
+
 def set_conversation_filter(
     actions: BossActions,
     mode: ConversationFilterMode | str,
@@ -1010,33 +1111,44 @@ def set_conversation_filter(
     if point is None:
         raise _error(actions, "target_unavailable", operation_id, page)
     _tap_control(actions, point, page, deadline, operation_id)
-    poll_deadline = min(deadline, time.monotonic() + _FILTER_PANEL_WAIT_SECONDS)
+    attempts = 0
+    has_option = False
+    panel_page, panel_xml = page, xml
     try:
-        panel_page, panel_xml = _read_page(actions, deadline, operation_id)
-        while True:
-            # 只有目标选项真正出现才继续；容器出现但选项未渲染时继续在窗口内轮询。
-            if panel_page.kind != PageKind.MESSAGES or not panel_xml:
+        while attempts < _FILTER_OPEN_MAX_ATTEMPTS:
+            attempts += 1
+            panel_page, panel_xml, has_option = _wait_for_filter_option(
+                actions, target, deadline, operation_id,
+            )
+            if has_option or attempts >= _FILTER_OPEN_MAX_ATTEMPTS:
                 break
-            if _option_node(ET.fromstring(panel_xml), target) is not None:
+            if not _filter_retry_needed(panel_page, panel_xml):
+                # 面板已出现、已变“取消筛选”或页面无法确认：不再点击，按当前状态继续判断。
                 break
-            wait = poll_deadline - time.monotonic()
-            if wait <= 0:
+            # 仍为“筛选”且无面板：重读列表确认状态后补点一次。
+            retry_point, fresh_page, fresh_xml = _retry_filter_point(
+                actions, deadline, operation_id,
+            )
+            if retry_point is None:
+                panel_page, panel_xml = fresh_page, fresh_xml
                 break
-            time.sleep(min(_FILTER_PANEL_POLL_INTERVAL, wait))
-            # 睡眠后窗口已耗尽就不再派发读取，避免用总预算做一次注定超时的读取。
-            if poll_deadline - time.monotonic() <= 0:
-                break
-            panel_page, panel_xml = _read_page(actions, deadline, operation_id)
+            _tap_control(actions, retry_point, fresh_page, deadline, operation_id)
     except BossActionError as error:
         error.page = error.page or page
         error.effect_may_have_occurred = True
         raise
     if panel_page.kind != PageKind.MESSAGES or panel_xml is None:
-        raise _error(actions, "filter_panel_unconfirmed", operation_id, panel_page, effect=True)
+        summary = _filter_open_summary(panel_xml, target, attempts)
+        raise _filter_failure(
+            actions, "filter_panel_unconfirmed", operation_id, panel_page, summary,
+        )
     panel_root = ET.fromstring(panel_xml)
     option = _option_node(panel_root, target)
     if option is None:
-        raise _error(actions, "filter_option_unavailable", operation_id, panel_page, effect=True)
+        summary = _filter_open_summary(panel_xml, target, attempts)
+        raise _filter_failure(
+            actions, "filter_option_unavailable", operation_id, panel_page, summary,
+        )
     option_node, label_node = option
     if not _is_selected(panel_root, option_node):
         option_bounds = _parse_bounds(option_node.attrib.get("bounds"))
