@@ -10,7 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from actions.boss.messages import ConversationKind, ConversationRef, ConversationSummary
+from actions.boss.messages import (
+    ConversationFilterMode,
+    ConversationKind,
+    ConversationRef,
+    ConversationSummary,
+)
 from cli.commands.workflow import _format_result, workflow_command
 from cli.main import main
 from config.settings import Settings
@@ -1037,6 +1042,102 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["deleted"], 0)
         self.assertEqual(result["scan_reason"], "complete")
         self.assertEqual(actions.scroll_calls, ["down"])
+
+    def test_delete_does_not_scroll_up_and_reports_top_not_verified(self):
+        """删除批次不再上滑：起始页无顶部标记时直接向下处理，边界报 top_not_verified。"""
+
+        recent = _old_summary("c-recent", timestamp="2026/12/08")
+        actions = _FakeCleanupActions(
+            reads=[_list([recent], active=False, source="unfiltered")],
+            applied=_list([recent], active=True, source="read", top=False, bottom=True),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertNotIn("up", actions.scroll_calls)
+        self.assertEqual(actions.delete_calls, [])
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["reason"], "top_not_verified")
+        self.assertFalse(result["scan_complete"])
+
+    def test_delete_from_applied_viewport_scrolls_down_only(self):
+        """起始页无顶部标记时从当前视口直接向下删除，全程不出现向上滚动。"""
+
+        recent = _old_summary("c-recent", timestamp="2026/12/08")
+        expired = _old_summary("c-old")
+        first_screen = _list(
+            [recent], active=True, source="read", top=False, bottom=False,
+        )
+        second_screen = _list(
+            [expired], active=True, source="read", bottom=True, overlap=True,
+        )
+        actions = _FakeCleanupActions(
+            reads=[
+                _list([recent], active=False, source="unfiltered"),
+                _list([], active=True, source="read"),  # 删除后重读当前视口
+            ],
+            scrolls=[second_screen],
+            applied=first_screen,
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertNotIn("up", actions.scroll_calls)
+        self.assertEqual(actions.scroll_calls, ["down"])
+        self.assertEqual(actions.filter_calls, [ConversationFilterMode.READ])
+        self.assertEqual([ref.stable_id for ref in actions.delete_calls], ["c-old"])
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual(result["reason"], "top_not_verified")
+        self.assertFalse(result["scan_complete"])
+
+    def test_explicit_top_marker_still_completes_without_scroll_up(self):
+        """起始页带显式顶部标记时仍可声明完整扫描，且不调用向上滚动。"""
+
+        recent = _old_summary("c-recent", timestamp="2026/12/08")
+        actions = _FakeCleanupActions(
+            reads=[_list([recent], active=False, source="unfiltered")],
+            applied=_list([recent], active=True, source="read", top=True, bottom=True),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertNotIn("up", actions.scroll_calls)
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["scan_complete"])
+        self.assertEqual(result["scan_reason"], "complete")
+
+    def test_filter_lost_on_downward_scroll_stops_batch(self):
+        """向下滚动后已读筛选丢失时立即停止，不删除也不宣称完整扫描。"""
+
+        recent = _old_summary("c-recent", timestamp="2026/12/08")
+        actions = _FakeCleanupActions(
+            reads=[_list([recent], active=False, source="unfiltered")],
+            scrolls=[_list([recent], active=False, source="unfiltered")],
+            applied=_list([recent], active=True, source="read", top=True, bottom=False),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["reason"], "filter_lost")
+        self.assertFalse(result["scan_complete"])
+        self.assertEqual(actions.delete_calls, [])
 
     def test_no_progress_scroll_stops_without_delete(self):
         """向下滚动不再移动视口时在边界停止，不删除也不谎报完整扫描。"""

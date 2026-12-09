@@ -976,10 +976,15 @@ def _collect_screen_candidates(
 
 
 def _settled_result(*, top_proven: bool, gap: bool) -> tuple[bool, str]:
-    """向下遍历到边界时判断能否声明完整扫描。"""
+    """向下遍历到边界时判断能否声明完整扫描。
+
+    删除批次不再上滑到顶：应用“已读”筛选后的首个视口就是唯一起点。只有该起始页
+    自带 B3 显式顶部标记（`top_reached=True`）才算顶部已证明；否则保守返回新原因
+    `top_not_verified`，与 dry-run 上滑未到顶的 `top_not_reached` 区分。
+    """
 
     if not top_proven:
-        return False, "top_not_reached"
+        return False, "top_not_verified"
     if gap:
         return False, "viewport_gap"
     return True, "complete"
@@ -1000,23 +1005,21 @@ def _delete_by_screen(
 ) -> tuple[bool, str]:
     """在已读列表内逐屏定位并删除，返回 `(scan_complete, scan_reason)`。
 
-    `current` 是应用“已读”筛选后刚读取的结果页，直接复用以免重复读取。先移动到
-    已证明的顶部，再逐屏向下：每屏只处理当前视口中“HR + 时间严格早于 cutoff +
-    身份唯一完整”的行；删除一条后重读当前视口继续（列表位移可能带入新行），
-    本屏没有候选才向下滚一屏。已处理身份集合保证同次运行不重复派发；旧 bounds、
-    旧行号与旧 XML 一律不复用。单屏读取和单条删除都只使用剩余预算。
+    `current` 是应用“已读”筛选后刚读取的结果页，直接复用以免重复读取。平台行为：
+    应用“已读”筛选后列表停在顶部，向下滚动保持筛选，向上滚动会清除筛选。因此这里
+    不再上滑到顶，而是以应用筛选后的首个视口为起点逐屏向下：每屏先校验仍是“已读”
+    筛选，再只处理当前视口中“HR + 时间严格早于 cutoff + 身份唯一完整”的行；删除
+    一条后重读当前视口继续（列表位移可能带入新行），本屏没有候选才向下滚一屏。
+    顶部只有起始页自带 B3 显式标记（`top_reached=True`）才算证明，否则边界收尾报告
+    `top_not_verified`。已处理身份集合保证同次运行不重复派发；旧 bounds、旧行号与
+    旧 XML 一律不复用。单屏读取和单条删除都只使用剩余预算。
     每条删除前检查停止哨兵：命中则不再派发下一条，已发生的删除保留不重试。
     """
 
     # 扫描首次读取仍须证明“已读”筛选生效；否则不得在未筛选列表上删除。
     if not _read_filter_active(current):
         return False, "filter_lost"
-    current, top_proven, budget_exhausted = _scroll_to_top(
-        actions, state.scan, current,
-        deadline=deadline, now=now, cutoff=cutoff, assume_read=True,
-    )
-    if budget_exhausted:
-        return False, "budget_exhausted"
+    top_proven = current.top_reached is True
 
     handled: set[tuple[str, ...]] = set()
     gap = False
@@ -1263,14 +1266,16 @@ def run_message_cleanup_delete(
 ) -> dict[str, Any]:
     """按保留天数删除“已读且严格超期”的 HR 会话；先审计再删除，unknown 立即停止。
 
-    流程：单次采样上海时间与 cutoff；记录并应用“已读”筛选并核验；在已读列表
-    内向上到已证明的顶部，再逐屏向下定位删除——每屏对当前视口中“HR + 时间严格
-    早于 cutoff + 身份唯一完整”的行按顺序执行，删除一条后重读当前视口继续，
-    本屏无候选才向下滚一屏（角标未知在已读筛选内按已读处理）；每条的
-    `reserve_message_cleanup` 落库成功后才调用一次 `delete_conversation`；
-    `deleted` 回写 performed 并继续，`not_performed` 记录后停止整批，`unknown`
-    记录现场后停止整批且不重试；审计失败不派发并停止；结束后尽力恢复原筛选并
-    核验，只有仍明确处于已读筛选或无法读取时才标记 `filter_restore_failed`。
+    流程：单次采样上海时间与 cutoff；记录并应用“已读”筛选并核验；不再上滑到顶，
+    直接以应用筛选后的首个视口为起点逐屏向下定位删除（平台上滑会清除“已读”筛选）
+    ——每屏先校验仍是“已读”筛选，再对“HR + 时间严格早于 cutoff + 身份唯一完整”
+    的行按顺序执行，删除一条后重读当前视口继续，本屏无候选才向下滚一屏（角标未知
+    在已读筛选内按已读处理）；顶部只在起始页自带 B3 显式标记时才视为已证明，否则
+    边界收尾报告 `top_not_verified`；每条的 `reserve_message_cleanup` 落库成功后才
+    调用一次 `delete_conversation`；`deleted` 回写 performed 并继续，`not_performed`
+    记录后停止整批，`unknown` 记录现场后停止整批且不重试；审计失败不派发并停止；
+    结束后尽力恢复原筛选并核验，只有仍明确处于已读筛选或无法读取时才标记
+    `filter_restore_failed`。
     """
 
     if type(cleanup_days) is not int or cleanup_days <= 0:
