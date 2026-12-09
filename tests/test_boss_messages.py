@@ -1045,6 +1045,40 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.filter_source, "existing_filter")
         self.assertTrue(result.filter_active)
 
+    def test_scroll_reuses_provided_before_without_rereading(self) -> None:
+        """传入 before 时滚动前零快照读取，changed/overlap/filter_source 与重新读取一致。"""
+
+        first = _messages_xml(filter_active=True)
+        second = first.replace('text="张三"', 'text="李四"', 1)
+        before = messages._list_page(
+            PageState(PageKind.MESSAGES), first, filter_source="read",
+        )
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            baseline_trace = TraceContext.create("b3-scroll-baseline", log_dir=log_dir)
+            baseline_device = _FakeDevice(baseline_trace, [first, second])
+            baseline_actions = _actions(baseline_device)
+            baseline_actions._conversation_filter_source = "read"
+            baseline = baseline_actions.scroll_conversations("down", timeout_s=2.0)
+            baseline_shots = [call for call in baseline_device.calls if call[0] == "screenshot"]
+
+            reuse_trace = TraceContext.create("b3-scroll-reuse", log_dir=log_dir)
+            reuse_device = _FakeDevice(reuse_trace, [first, second])
+            reuse = _actions(reuse_device).scroll_conversations(
+                "down", timeout_s=2.0, before=before,
+            )
+            reuse_shots = [call for call in reuse_device.calls if call[0] == "screenshot"]
+
+        # 未传 before：读滚动前快照再加滚动后快照，共 2 次截图；传 before：只读滚动后 1 次。
+        self.assertEqual(len(baseline_shots), 2)
+        self.assertEqual(len(reuse_shots), 1)
+        self.assertTrue(reuse.changed)
+        self.assertEqual(reuse.changed, baseline.changed)
+        self.assertEqual(reuse.overlap_refs, baseline.overlap_refs)
+        self.assertEqual(reuse.filter_source, "read")
+        self.assertEqual(reuse.filter_source, baseline.filter_source)
+        self.assertTrue(reuse.filter_active)
+
     def test_duplicate_identity_is_ambiguous_without_collapsing_rows(self) -> None:
         """重复可见联系人保留两行并标记歧义，不能只按文本点击。"""
 
@@ -1447,6 +1481,66 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIsNone(result.items[0].unread_count)
         self.assertIsNone(result.items[1].unread)
 
+    def test_lazy_png_decode_skips_pixels_without_overlay(self) -> None:
+        """无唯一 overlay 时不触发逐行 unfilter，仍稳定产出 badge_subcontrol_unavailable。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-lazy-skip", log_dir=log_dir)
+            device = _FakeDevice(trace, [_real_structure_list_xml()])
+            with patch.object(
+                messages, "_unfilter_png", side_effect=AssertionError("pixels decoded"),
+            ):
+                result = _actions(device).read_conversation_list(timeout_s=2.0)
+
+        self.assertIsNone(result.items[0].unread)
+        self.assertEqual(result.items[0].unread_evidence, "badge_subcontrol_unavailable")
+
+    def test_corrupt_png_still_reports_screenshot_invalid(self) -> None:
+        """头/IDAT 解压失败仍在列表解析阶段收敛为 screenshot_invalid，不抛出。"""
+
+        no_badge = _messages_xml().replace(
+            '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+            'bounds="[149,522][193,566]"/>',
+            '',
+            1,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-corrupt-png", log_dir=log_dir)
+            device = _FakeDevice(trace, [no_badge])
+            device.screen_png = b"\x89PNG\r\n\x1a\nnot-a-real-png"
+            result = _actions(device).read_conversation_list(timeout_s=2.0)
+
+        self.assertIsNone(result.items[0].unread)
+        self.assertEqual(result.items[0].unread_evidence, "screenshot_invalid")
+
+    def test_invalid_png_filter_converges_without_raising(self) -> None:
+        """逐行 unfilter 时才发现的非法过滤器收敛为 screenshot_invalid，不冒出解析。"""
+
+        width, height = 1080, 2400
+        scanlines = bytearray()
+        for y in range(height):
+            scanlines.append(5 if y == 0 else 0)
+            scanlines.extend(b"\xff\xff\xff" * width)
+        header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        bad_filter = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(
+            b"IDAT", zlib.compress(scanlines)
+        ) + _png_chunk(b"IEND", b"")
+        # 保留唯一 badge overlay 但移除 XML 角标，使未读证据取决于像素统计。
+        no_badge = _messages_xml().replace(
+            '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+            'bounds="[149,522][193,566]"/>',
+            '',
+            1,
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-bad-filter", log_dir=log_dir)
+            device = _FakeDevice(trace, [no_badge])
+            device.screen_png = bad_filter
+            result = _actions(device).read_conversation_list(timeout_s=3.0)
+
+        self.assertIsNone(result.items[0].unread)
+        self.assertEqual(result.items[0].unread_evidence, "screenshot_invalid")
+
     def test_real_row_without_badge_subcontrol_stays_unknown_not_read(self) -> None:
         """复现真机结构与清理问题：完整行仅有空 badge_view 且无显式未读属性时仍为 unknown。
 
@@ -1623,11 +1717,12 @@ class BossMessagesTests(unittest.TestCase):
             called: list[tuple[str, str]] = []
             patches = []
             for module, name, _ in methods:
-                def invoke(owner, *args, deadline, operation_id, expected_ref=None, _name=name):
+                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, _name=name):
                     """记录薄 facade 传递的绑定对象、总截止时间和操作 ID。"""
 
                     self.assertIs(owner, actions)
                     self.assertIsNone(expected_ref)
+                    self.assertIsNone(before)
                     self.assertGreater(deadline, 0)
                     called.append((_name, operation_id))
                     return result

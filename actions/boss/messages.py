@@ -171,14 +171,25 @@ class _Node:
     parent: ET.Element | None
 
 
-@dataclass(frozen=True)
 class _PngFrame:
-    """保存截图像素，用于在 XML 行边界内核对未读角标。"""
+    """保存截图头信息与压缩原始行，首次访问像素时才 unfilter 并缓存。"""
 
-    width: int
-    height: int
-    channels: int
-    rows: tuple[bytearray, ...]
+    def __init__(self, width: int, height: int, channels: int, raw: bytes) -> None:
+        """记录尺寸、通道与已解压的 PNG 原始扫描线，暂不逐行还原像素。"""
+
+        self.width = width
+        self.height = height
+        self.channels = channels
+        self._raw = raw
+        self._rows: tuple[bytearray, ...] | None = None
+
+    @property
+    def rows(self) -> tuple[bytearray, ...]:
+        """首次访问像素时按行过滤器还原并缓存；无像素需求时永不触发。"""
+
+        if self._rows is None:
+            self._rows = _unfilter_png(self._raw, self.width, self.height, self.channels)
+        return self._rows
 
 
 _TIME_RE = re.compile(
@@ -330,7 +341,11 @@ def _first_bounds(element: ET.Element) -> tuple[int, int, int, int] | None:
 
 
 def _decode_png(data: bytes) -> _PngFrame:
-    """用标准库解码非交错 8-bit RGB/RGBA PNG，避免运行时图像依赖。"""
+    """校验 PNG 头并解压 IDAT；像素行延迟到首次访问时才 unfilter。
+
+    头/长度或 zlib 解压失败仍在此立即抛错，由 `_list_page` 收敛为
+    `screenshot_invalid`；逐行 unfilter（含非法过滤器）延后到真正访问像素时。
+    """
 
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("invalid_png")
@@ -362,7 +377,15 @@ def _decode_png(data: bytes) -> _PngFrame:
     raw = zlib.decompress(compressed)
     if len(raw) != height * (stride + 1):
         raise ValueError("invalid_png_size")
+    return _PngFrame(width, height, channels, raw)
 
+
+def _unfilter_png(
+    raw: bytes, width: int, height: int, channels: int
+) -> tuple[bytearray, ...]:
+    """按 PNG 行过滤器还原全部扫描线；非法过滤器类型抛原生错误交调用方收敛。"""
+
+    stride = width * channels
     rows: list[bytearray] = []
     previous = bytearray(stride)
     offset = 0
@@ -390,12 +413,12 @@ def _decode_png(data: bytes) -> _PngFrame:
                 base = left + up - upper_left
                 pa, pb, pc = abs(base - left), abs(base - up), abs(base - upper_left)
                 value += left if pa <= pb and pa <= pc else up if pb <= pc else upper_left
-            elif filter_type != 0:
+            else:
                 raise ValueError("invalid_png_filter")
             row[index] = value & 255
         rows.append(row)
         previous = row
-    return _PngFrame(width, height, channels, tuple(rows))
+    return tuple(rows)
 
 
 def _red_pixels(frame: _PngFrame, bounds: tuple[int, int, int, int]) -> tuple[int, int] | None:
@@ -635,7 +658,11 @@ def _visual_badge(
         # 真机行目前只有包住头像的空 badge_view，没有可校准的右上角小角标子控件；
         # 无法定位角标区域，既不能据此判未读，也不能据空白判已读（见设计说明§7）。
         return None, "badge_subcontrol_unavailable" if not overlays else "badge_overlay_ambiguous"
-    pixels = _red_pixels(frame, overlays[0])
+    try:
+        pixels = _red_pixels(frame, overlays[0])
+    except ValueError:
+        # 非法行过滤器等惰性解码错误收敛为截图级证据，不冒出列表解析。
+        return None, "screenshot_invalid"
     if pixels is None:
         return None, "badge_image_region_invalid"
     red, area = pixels
@@ -1374,15 +1401,22 @@ def scroll_conversations(
     *,
     deadline: float,
     operation_id: str,
+    before: ListPage[ConversationSummary] | None = None,
 ) -> ListPage[ConversationSummary]:
-    """按内容方向滚动会话列表一次并读取新视口；down 表示浏览下方内容。"""
+    """按内容方向滚动会话列表一次并读取新视口；down 表示浏览下方内容。
+
+    传入 ``before``（刚消费的当前视口）时跳过滚动前的重新读取，直接用其计算
+    changed/overlap/filter_source；调用方须保证 ``before`` 的 filter_source 与
+    filter_active 仍与当前屏幕一致。未传时行为与现行完全一致（先重新读取）。
+    """
 
     if direction not in {"up", "down"}:
         raise ValueError("direction must be up or down")
-    before = _read_list_snapshot(
-        actions, deadline, operation_id,
-        filter_source=getattr(actions, "_conversation_filter_source", None),
-    )
+    if before is None:
+        before = _read_list_snapshot(
+            actions, deadline, operation_id,
+            filter_source=getattr(actions, "_conversation_filter_source", None),
+        )
     page = before.page
     assert page is not None
     _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)

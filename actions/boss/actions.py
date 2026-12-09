@@ -360,15 +360,23 @@ class BossActions:
         )
 
     def scroll_conversations(
-        self, direction: str, *, timeout_s: float
+        self,
+        direction: str,
+        *,
+        timeout_s: float,
+        before: ListPage[ConversationSummary] | None = None,
     ) -> ListPage[ConversationSummary]:
-        """按内容方向滚动会话列表一次并读取新视口。"""
+        """按内容方向滚动会话列表一次并读取新视口。
+
+        ``before`` 可选传入刚消费的当前视口，跳过滚动前的重复读取；不传时行为不变。
+        """
 
         return self._run_action(
             "scroll_conversations",
             timeout_s,
             lambda deadline, operation_id: messages.scroll_conversations(
-                self, direction, deadline=deadline, operation_id=operation_id
+                self, direction, deadline=deadline, operation_id=operation_id,
+                before=before,
             ),
             parameters={"direction": direction},
         )

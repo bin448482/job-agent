@@ -59,6 +59,8 @@
 
 ## 同步维护
 
+2026-12-09 清理扫描提速（截图惰性解码与滚动复用当前屏）：`_scroll_to_top`、`_scroll_to_bottom` 与删除批次 `_delete_by_screen` 的每次 `scroll_conversations` 调用把刚消费的 `current` 页作为 `before` 传入，跳过滚动前重复读取；`before` 的 filter_source/filter_active 由当前页保证，changed/overlap/filter_source 语义与未传时一致。配合动作层截图惰性解码（无 badge overlay 行不再解整屏像素），dry-run/删除逐屏计数、筛选合同、删除审计与 unknown 停止合同均不变。离线 `tests/test_boss_messages.py` 66 方法、全量 392 项通过；未操作手机、未连接真实库、未实机验收。
+
 2026-12-07 阶段 1 图运行时持久化缺陷修正：`reserve_graph_action` 现在在同一数据库写事务内取得本机 OS 执行锁后再提交，消除"预留已提交但 `_execute` 尚未上锁"的竞争窗口；竞争实例只能 resume 到 `reservation_active`，不能先写 `not_performed`。业务键加入 `action_type`，同会话的微信、电话、文本回复各自独立，同动作跨批按原记录跳过；`unresolved_root_graph_action` 先绑定根 operation 的开放动作，未决时不开始新步骤，`latest_root_graph_action` 按步骤接手已终态记录，`has_unresolved_graph_action` 阻止有未决动作时收尾。工作树外复验新增正常图实例可控交错（原执行者暂停后子图同批运行，子图 `reservation_active`、原执行者 performed 且出站 1）、微信/电话同键独立、同动作跨批跳过、同会话不同入站文本键独立，三断点/旧 A/B/持有者/竞速/计数/219 项 unittest 均通过；未实机验证。
 
 2026-12-07 阶段 1 图运行时二次复验修正：新增两次识页一致性（第二次计划缺失、同键异步骤、登录页、空身份均零执行暂停）、业务库原预留观察上下文（新 UI 计划或空快照不得冒充原对象，异动作键/步骤证据不核销原预留）和本机 OS 执行锁（取代 PID/300s TTL，长时执行不因时间失权，进程死亡自动释放）。恢复仍先按业务库未结根 operation 的最新 `graph_action` 绑定原目标/步骤/预留，动作前重读前台、页面与身份，错目标只暂停；`unknown` 每次运行在单次只读预算内可凭新证据升级为 `performed`/`not_performed`，不设永久累计上限阻断后续新证据，执行次数不增加；`not_performed`/`unknown` 不再报告必做业务完成；批次计数只统计根 operation。工作树外合成复验覆盖上述四类计划一致性、异键/异步骤观察、同包换会话、异包、snapshot.next 直接恢复、三断点、unknown 累积后新证据、越过旧 TTL 的活跃持有者及双执行方争同键，`python -m unittest discover -s tests -v` 219 项通过；未实机、真实模型或真实库验证。
