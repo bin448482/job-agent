@@ -671,22 +671,27 @@ class TestChatShortcutCommand(unittest.TestCase):
 
 
 class _FakeCleanupActions:
-    """合成清理设备动作：按显式读队列返回列表页，记录筛选/删除调用顺序。"""
+    """合成清理设备动作：按显式读取/滚动队列返回列表页，记录筛选、滚动与删除顺序。"""
 
-    def __init__(self, *, reads, applied=None, filter_ok=True, restore_ok=True,
-                 delete_results=None, original_active=False):
-        """保存显式读队列、已读筛选结果页与删除结果队列。"""
+    def __init__(self, *, reads, scrolls=None, applied=None, filter_ok=True,
+                 restore_ok=True, restore_page=None, delete_results=None,
+                 original_active=False, clock=None):
+        """保存显式读取/滚动队列、已读筛选结果页与删除结果队列。"""
 
         self._reads = list(reads)
+        self._scrolls = list(scrolls or [])
         self._applied = applied
         self._filter_ok = filter_ok
         self._restore_ok = restore_ok
+        self._restore_page = restore_page
         self._delete_results = list(delete_results or [])
         self._deleted_keys = set()
+        self._clock = clock
         self.original_active = original_active
         self.delete_calls = []
         self.filter_calls = []
         self.restore_calls = []
+        self.scroll_calls = []
         self.call_order = []
         self.device = SimpleNamespace(trace=SimpleNamespace(trace_id="synthetic-trace"))
 
@@ -702,6 +707,8 @@ class _FakeCleanupActions:
         """按队列弹出下一页；队列耗尽后重复最后一页并剔除已删除会话。"""
 
         self.call_order.append("read_conversation_list")
+        if not self._reads:
+            raise AssertionError("unexpected read_conversation_list")
         page = self._reads.pop(0) if len(self._reads) > 1 else self._reads[0]
         return _without_deleted(page, self._deleted_keys)
 
@@ -717,18 +724,24 @@ class _FakeCleanupActions:
         )
 
     def scroll_conversations(self, direction, *, timeout_s):
-        """不应在已到顶/底的合成视口上被调用。"""
+        """按滚动队列返回新视口；队列耗尽后重复最后一页并剔除已删除会话。"""
 
+        self.scroll_calls.append(direction)
         self.call_order.append(f"scroll_{direction}")
-        raise AssertionError("scroll_conversations must not be called on a settled viewport")
+        if not self._scrolls:
+            raise AssertionError(f"unexpected scroll_conversations({direction})")
+        page = self._scrolls.pop(0) if len(self._scrolls) > 1 else self._scrolls[0]
+        return _without_deleted(page, self._deleted_keys)
 
     def restore_conversation_filter(self, *, original_active, timeout_s):
-        """模拟恢复筛选；restore_ok=False 时仍返回已筛选列表。"""
+        """模拟恢复筛选；restore_ok=False 时仍返回已读筛选列表。"""
 
         self.restore_calls.append(original_active)
         self.call_order.append("restore_conversation_filter")
         if not self._restore_ok:
             return _list([], active=True, source="read")
+        if self._restore_page is not None:
+            return self._restore_page
         return _list([], active=False, source="unfiltered")
 
     def delete_conversation(self, ref, *, timeout_s):
@@ -742,6 +755,8 @@ class _FakeCleanupActions:
             result = _deleted_result(ref)
         if result.status == "deleted":
             self._deleted_keys.add(_ref_key(ref))
+        if self._clock is not None:
+            self._clock["t"] += 100.0
         return result
 
 
@@ -766,18 +781,20 @@ def _without_deleted(page, deleted_keys):
     return replace(page, items=remaining)
 
 
-def _list(items, *, active, source, top=True, bottom=True):
-    """构造一个已到顶/底的合成列表页。"""
+def _list(items, *, active, source, top=True, bottom=True, changed=True,
+          overlap=False):
+    """构造一个可指定顶部/底部/位移和重叠证据的合成列表页。"""
 
     from actions.boss.types import ListPage
 
     return ListPage(
         items=tuple(items),
-        changed=True,
+        changed=changed,
         top_reached=True if top else None,
         bottom_reached=True if bottom else None,
         filter_active=active,
         filter_source=source,
+        overlap_refs=("synthetic-anchor",) if overlap else (),
     )
 
 
@@ -889,8 +906,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         actions = _FakeCleanupActions(
             reads=[
                 _list(items, active=False, source="unfiltered"),  # 运行前筛选
-                _list(items, active=True, source="read"),         # 扫描
-                _list(items, active=True, source="read"),         # 重定位
+                _list(items, active=True, source="read"),         # 删除后重读视口
             ],
             applied=_list(items, active=True, source="read"),
         )
@@ -902,6 +918,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         )
 
         self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["scan_complete"])
         self.assertEqual(result["deleted"], 1)
         self.assertEqual(result["pending_unread"], 1)
         self.assertEqual(result["skipped_recent"], 1)
@@ -913,12 +930,120 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
             actions.call_order.index("set_conversation_filter"),
             actions.call_order.index("delete_conversation"),
         )
+        last_read = max(
+            index for index, name in enumerate(actions.call_order)
+            if name == "read_conversation_list"
+        )
+        self.assertLess(
+            actions.call_order.index("delete_conversation"), last_read,
+        )
         rows = self._cleanup_rows(ctx)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["action_result"], "performed")
         self.assertEqual(rows[0]["action_taken"], 1)
         self.assertEqual(actions.restore_calls, [False])
         self.assertFalse(result["filter_restore_failed"])
+
+    def test_deletion_shift_continues_same_viewport(self):
+        """删除一条后列表位移：重读当前视口并删除下一条，不重扫全列表。"""
+
+        first = _old_summary("c-1")
+        second = _old_summary("c-2")
+        items = [first, second]
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=True, source="read"),  # 删除第一条后重读
+            ],
+            applied=_list(items, active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["deleted"], 2)
+        self.assertEqual([ref.stable_id for ref in actions.delete_calls], ["c-1", "c-2"])
+        self.assertEqual(actions.scroll_calls, [])
+        rows = self._cleanup_rows(ctx)
+        self.assertEqual([row["action_result"] for row in rows], ["performed", "performed"])
+
+    def test_continues_next_screen_after_scroll(self):
+        """本屏没有候选才向下滚一屏，在新屏定位并删除超期会话。"""
+
+        recent = _old_summary("c-recent", timestamp="2026/12/08")
+        expired = _old_summary("c-old")
+        first_screen = _list([recent], active=True, source="read", bottom=False)
+        second_screen = _list([expired], active=True, source="read", overlap=True)
+        actions = _FakeCleanupActions(
+            reads=[
+                _list([recent], active=False, source="unfiltered"),
+                _list([], active=True, source="read"),  # 删除后第二屏已无目标
+            ],
+            scrolls=[second_screen],
+            applied=first_screen,
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual(actions.scroll_calls, ["down"])
+        self.assertEqual(actions.delete_calls[0].stable_id, "c-old")
+
+    def test_no_candidate_scrolls_to_bottom_and_completes(self):
+        """全部视口都没有候选时逐屏滚到底并报告 completed、deleted=0。"""
+
+        recent = _old_summary("c-recent", timestamp="2026/12/08")
+        first_screen = _list([recent], active=True, source="read", bottom=False)
+        last_screen = _list([recent], active=True, source="read", overlap=True)
+        actions = _FakeCleanupActions(
+            reads=[_list([recent], active=False, source="unfiltered")],
+            scrolls=[last_screen],
+            applied=first_screen,
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["deleted"], 0)
+        self.assertEqual(result["scan_reason"], "complete")
+        self.assertEqual(actions.scroll_calls, ["down"])
+
+    def test_no_progress_scroll_stops_without_delete(self):
+        """向下滚动不再移动视口时在边界停止，不删除也不谎报完整扫描。"""
+
+        screen = _list([], active=True, source="read", bottom=False)
+        unchanged = _list(
+            [], active=True, source="read", bottom=False, changed=False,
+        )
+        actions = _FakeCleanupActions(
+            reads=[_list([], active=False, source="unfiltered")],
+            scrolls=[unchanged],
+            applied=screen,
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["reason"], "no_progress")
+        self.assertFalse(result["scan_complete"])
+        self.assertEqual(actions.delete_calls, [])
 
     def test_filter_application_unconfirmed_does_not_delete(self):
         """无法确认已读筛选时不删除并报告 filter_application_unconfirmed。"""
@@ -947,11 +1072,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         second = _old_summary("c-2")
         items = [first, second]
         actions = _FakeCleanupActions(
-            reads=[
-                _list(items, active=False, source="unfiltered"),
-                _list(items, active=True, source="read"),
-                _list(items, active=True, source="read"),
-            ],
+            reads=[_list(items, active=False, source="unfiltered")],
             applied=_list(items, active=True, source="read"),
             delete_results=[_status_result("not_performed", "target_unavailable")],
         )
@@ -978,11 +1099,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         second = _old_summary("c-2")
         items = [first, second]
         actions = _FakeCleanupActions(
-            reads=[
-                _list(items, active=False, source="unfiltered"),
-                _list(items, active=True, source="read"),
-                _list(items, active=True, source="read"),
-            ],
+            reads=[_list(items, active=False, source="unfiltered")],
             applied=_list(items, active=True, source="read"),
             delete_results=[_status_result("unknown", "target_still_present")],
         )
@@ -1002,29 +1119,35 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(rows[0]["action_result"], "unknown")
         self.assertEqual(rows[0]["action_taken"], 1)
 
-    def test_relocation_skips_target_no_longer_present(self):
-        """重定位时目标已不在已读列表则跳过、不删除也不写审计。"""
+    def test_budget_exhaustion_keeps_deleted_count(self):
+        """预算在删除后耗尽时停止并保留已删除计数，不继续派发第二条。"""
 
-        expired = _old_summary("c-old")
+        first = _old_summary("c-1")
+        second = _old_summary("c-2")
+        items = [first, second]
+        clock = {"t": 0.0}
         actions = _FakeCleanupActions(
-            reads=[
-                _list([expired], active=False, source="unfiltered"),
-                _list([expired], active=True, source="read"),
-                _list([], active=True, source="read"),  # 重定位时目标消失
-            ],
-            applied=_list([expired], active=True, source="read"),
+            reads=[_list(items, active=False, source="unfiltered")],
+            applied=_list(items, active=True, source="read"),
+            clock=clock,
         )
         ctx = self._ctx()
 
-        result = run_message_cleanup_delete(
-            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
-            timeout_s=60, now=self.NOW,
-        )
+        with patch(
+            "workflows.boss.message_cleanup.time.monotonic",
+            side_effect=lambda: clock["t"],
+        ):
+            result = run_message_cleanup_delete(
+                ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+                timeout_s=60, now=self.NOW,
+            )
 
-        self.assertEqual(result["deleted"], 0)
-        self.assertEqual(result["relocated_skipped"], 1)
-        self.assertEqual(actions.delete_calls, [])
-        self.assertEqual(self._cleanup_rows(ctx), [])
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["reason"], "budget_exhausted")
+        self.assertFalse(result["scan_complete"])
+        self.assertEqual(len(actions.delete_calls), 1)
+        self.assertEqual(len(self._cleanup_rows(ctx)), 1)
 
     def test_filter_restore_failure_is_reported_but_deletion_stands(self):
         """筛选恢复失败标记 filter_restore_failed，但已发生的删除事实不变。"""
@@ -1034,8 +1157,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         actions = _FakeCleanupActions(
             reads=[
                 _list(items, active=False, source="unfiltered"),
-                _list(items, active=True, source="read"),
-                _list(items, active=True, source="read"),
+                _list([], active=True, source="read"),
             ],
             applied=_list(items, active=True, source="read"),
             restore_ok=False,
@@ -1050,17 +1172,35 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["deleted"], 1)
         self.assertTrue(result["filter_restore_failed"])
 
+    def test_filter_restore_success_does_not_misreport_unknown_original(self):
+        """运行前筛选未知但恢复后列表已无筛选时不得误报 filter_restore_failed。"""
+
+        expired = _old_summary("c-old")
+        items = [expired]
+        unknown_filter = _list(
+            items, active=None, source="filter_state_unknown",
+        )
+        actions = _FakeCleanupActions(
+            reads=[unknown_filter, _list([], active=True, source="read")],
+            applied=_list(items, active=True, source="read"),
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["deleted"], 1)
+        self.assertFalse(result["filter_restore_failed"])
+
     def test_audit_failure_before_delete_stops_without_authority(self):
         """审计预留失败时不派发删除并停止整批。"""
 
         expired = _old_summary("c-old")
         items = [expired]
         actions = _FakeCleanupActions(
-            reads=[
-                _list(items, active=False, source="unfiltered"),
-                _list(items, active=True, source="read"),
-                _list(items, active=True, source="read"),
-            ],
+            reads=[_list(items, active=False, source="unfiltered")],
             applied=_list(items, active=True, source="read"),
         )
         ctx = self._ctx()
@@ -1079,16 +1219,18 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["audit_failed"], 1)
         self.assertEqual(actions.delete_calls, [])
 
-    def test_filter_lost_before_scan_does_not_delete(self):
-        """扫描首次读取已不再显示已读筛选时停止且不删除。"""
+    def test_filter_lost_after_delete_stops_batch(self):
+        """删除后重读发现已读筛选丢失时停止整批，不继续下一条。"""
 
-        expired = _old_summary("c-old")
+        first = _old_summary("c-1")
+        second = _old_summary("c-2")
+        items = [first, second]
         actions = _FakeCleanupActions(
             reads=[
-                _list([expired], active=False, source="unfiltered"),
-                _list([expired], active=False, source="unfiltered"),  # 筛选丢失
+                _list(items, active=False, source="unfiltered"),
+                _list(items, active=False, source="unfiltered"),  # 筛选丢失
             ],
-            applied=_list([expired], active=True, source="read"),
+            applied=_list(items, active=True, source="read"),
         )
         ctx = self._ctx()
 
@@ -1099,7 +1241,8 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
 
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["reason"], "filter_lost")
-        self.assertEqual(actions.delete_calls, [])
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual(len(actions.delete_calls), 1)
 
     def test_output_is_sanitized(self):
         """正常工作流结果不含联系人、公司、职位、预览或本机路径。"""
@@ -1109,8 +1252,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         actions = _FakeCleanupActions(
             reads=[
                 _list(items, active=False, source="unfiltered"),
-                _list(items, active=True, source="read"),
-                _list(items, active=True, source="read"),
+                _list([], active=True, source="read"),
             ],
             applied=_list(items, active=True, source="read"),
         )
@@ -1133,8 +1275,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         actions = _FakeCleanupActions(
             reads=[
                 _list(items, active=False, source="unfiltered"),
-                _list(items, active=True, source="read"),
-                _list(items, active=True, source="read"),
+                _list([], active=True, source="read"),
             ],
             applied=_list(items, active=True, source="read"),
             delete_results=[_result_with_evidence(expired)],

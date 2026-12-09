@@ -85,7 +85,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 
 `run_message_cleanup(actions, *, deletion_days, dry_run, operation_id, timeout_s, now=None)` 只支持 `dry_run=True`：单次采样上海时间与严格 N 个 24 小时 cutoff，只复用 B3 打开/读取/滚动完成分页、跨屏去重和候选分类，返回脱敏计数；不删除、不写数据库、不保存证据、不切换或恢复筛选。
 
-`run_message_cleanup_delete(ctx, actions, *, cleanup_days, operation_id, timeout_s, evidence_root=None, now=None)` 实现正式删除：单次采样 now/cutoff；记录并应用“已读”筛选并核验（`filter_source=="read"` 且 `filter_active is True`，否则恢复并报告 `filter_application_unconfirmed`，不删除）；在已读列表内向上到顶再向下遍历去重（“已读筛选内角标未知按已读处理”，显式未读/系统/未知/时间未知/身份不完整或歧义仍跳过并计数）；逐候选按最新列表扫描身份键唯一重定位并再次确认超期（不唯一则 `relocated_skipped` 继续）；先 `records.reserve_message_cleanup` 落库成功后才调用一次 `actions.delete_conversation`；`deleted`→`record_message_cleanup_result("performed")` 继续、`not_performed` 记录后停止整批、`unknown` 记录现场后停止整批且不重试、审计失败(`audit_failed`)不派发并停止；结束尽力恢复运行前筛选并核验（仅运行前可证明未筛选时核验回到未筛选才成功，否则标 `filter_restore_failed`，不改变已发生删除）；证据写忽略目录 `data/acceptance/<run-id>/`，stdout 只给脱敏计数和相对 `evidence_ref`。删除批次打开既有业务库（`create=False`）、登记 `operation_records` 并落终态。真实删除未实机验收。
+`run_message_cleanup_delete(ctx, actions, *, cleanup_days, operation_id, timeout_s, evidence_root=None, now=None)` 实现正式删除：单次采样 now/cutoff；记录并应用“已读”筛选并核验（`filter_source=="read"` 且 `filter_active is True`，否则恢复并报告 `filter_application_unconfirmed`，不删除）；直接复用应用筛选后的结果页，到已证明的顶部后逐屏向下定位删除——每屏按行顺序对“HR + 时间严格早于 cutoff + 身份唯一完整”的行执行（“已读筛选内角标未知按已读处理”，显式未读/系统/未知/时间未知/身份不完整或歧义仍跳过并计数；同屏同身份两行记 `identity_ambiguous`），删除成功后重读当前视口继续本屏（列表位移带入新行），本屏无候选才向下滚一屏，已处理身份集合防止重复派发；每条先 `records.reserve_message_cleanup` 落库成功后才调用一次 `actions.delete_conversation`；`deleted`→`record_message_cleanup_result("performed")` 继续、`not_performed` 记录后停止整批、`unknown` 记录现场后停止整批且不重试、审计失败(`audit_failed`)不派发并停止；到明确底部/滚动无进展/预算耗尽停止，单屏读取、滚动与单条删除都只用剩余预算；结束尽力恢复运行前筛选并核验，只有恢复后仍明确处于“已读”筛选或筛选状态无法读取时才标 `filter_restore_failed`（列表已无筛选视为成功，不改变已发生删除）；证据写忽略目录 `data/acceptance/<run-id>/`，stdout 只给脱敏计数、固定 `relocated_skipped=0` 和相对 `evidence_ref`；单条删除约 10–20 秒。删除批次打开既有业务库（`create=False`）、登记 `operation_records` 并落终态。真实删除未实机验收；2026-12-09 实机首跑 deleted=0/relocated_skipped=24/budget_exhausted 后已从“先全量扫描再重定位”改为逐屏定位删除。
 
 ### 消息清理派发预留接口（供正式删除批次调用）
 
@@ -130,7 +130,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `checkpoint.py`：在 `workflow_decisions` 保存未读阶段、目标、observation/capture/pending 键、恢复次数、页面/前台、筛选、副作用状态和证据引用。
 - `graph_runtime.py`：装配同步 LangGraph/SqliteSaver 运行时，按业务库派生检查点文件；不持有设备、模型或业务顺序。
 - `chat_shortcut.py`：聊天顶部单次点击或显式取消独立工作流。
-- `message_cleanup.py`：保守时间/身份/候选纯函数、只读分页 dry-run 扫描，以及先审计后删除的正式删除批次；dry-run 不删除/不写库/不保存证据，`--delete` 批次复用 B3 筛选/列表与 B4 删除动作和 `records` 预留/审计。
+- `message_cleanup.py`：保守时间/身份/候选纯函数、只读分页 dry-run 扫描，以及逐屏定位、先审计后删除的正式删除批次；dry-run 不删除/不写库/不保存证据，`--delete` 批次复用 B3 筛选/列表与 B4 删除动作和 `records` 预留/审计。
 - `AGENTS.md`：`boss/` 文件职责、接口合同和阶段状态。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引该层指南。
 
