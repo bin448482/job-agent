@@ -25,6 +25,7 @@ from actions.boss.messages import (
     ConversationSummary,
 )
 from actions.boss.types import BossActionError, DeleteConversationResult, ListPage, PageState
+from workflows import monitor
 
 if TYPE_CHECKING:
     from workflows.context import RunContext
@@ -57,6 +58,23 @@ STATUSES = (
     "eligible",
 )
 _STATUS_RANK = {status: rank for rank, status in enumerate(STATUSES)}
+
+
+def _target_hash(key: tuple[str, ...]) -> str:
+    """把会话身份键收敛为不可逆短哈希，供事件关联且不暴露姓名/公司/职位。"""
+
+    return hashlib.sha256("|".join(key).encode("utf-8")).hexdigest()[:16]
+
+
+def _emit(journal: Any, event: str, **fields: Any) -> None:
+    """写入一条脱敏清理事件；任何异常都被吞掉，绝不改变清理结果。"""
+
+    if journal is None:
+        return
+    try:
+        journal.emit(event, workflow="message_cleanup", **fields)
+    except Exception:
+        return
 
 
 def _is_budget_timeout(error: BaseException, deadline: float) -> bool:
@@ -93,6 +111,7 @@ class _ScanState:
     filter_seen_unknown: bool = False
     filter_active: bool | None = None
     page: PageState | None = None
+    screens: int = 0
 
 
 def _shanghai_time(value: datetime | None = None) -> datetime:
@@ -349,13 +368,24 @@ def _consume_page(
     now: datetime,
     cutoff: datetime,
     assume_read: bool = False,
+    journal: Any = None,
 ) -> None:
     """把一页会话合并到跨视口状态并按唯一身份保守去重。
 
     `assume_read` 仅由已读筛选后的删除批次开启，用于把角标未知视为已读。
+    `journal` 存在时按页序号发 `scan.screen`、按行发脱敏 `candidate`（仅身份哈希
+    与是否超期），事件写入失败不影响统计。
     """
 
     _observe_filter(state, page)
+    if journal is not None:
+        state.screens += 1
+        _emit(
+            journal,
+            "scan.screen",
+            count=state.screens,
+            status=("bottom" if page.bottom_reached is True else "continue"),
+        )
     complete_identities = tuple(cleanup_identity(item) for item in page.items)
     reference_identities = tuple(_reference_identity(item.ref) for item in page.items)
     overlap_identities = {
@@ -386,6 +416,14 @@ def _consume_page(
             cutoff=cutoff,
             identity_ambiguous=ambiguous,
         )
+        if journal is not None:
+            _emit(
+                journal,
+                "candidate",
+                action=_target_hash(_scan_identity(item)),
+                status=("expired" if status == "eligible" else "not_eligible"),
+                reason=status,
+            )
         _record_outcome(state, _scan_identity(item), status)
     state.complete_identities.update(
         identity for identity in complete_identities if identity is not None
@@ -399,6 +437,7 @@ def _consume_confirmed(
     now: datetime,
     cutoff: datetime,
     assume_read: bool = False,
+    journal: Any = None,
 ) -> None:
     """按读取顺序把预算截止前已确认的视口计入统计，身份去重避免重复计数。
 
@@ -409,6 +448,7 @@ def _consume_confirmed(
     for page in pages:
         _consume_page(
             state, page, now=now, cutoff=cutoff, assume_read=assume_read,
+            journal=journal,
         )
 
 
@@ -487,6 +527,7 @@ def _scroll_to_top(
     now: datetime,
     cutoff: datetime,
     assume_read: bool = False,
+    journal: Any = None,
 ) -> tuple[ListPage[ConversationSummary], bool, bool]:
     """只向上移动到已证明的顶部，不消费页码；返回视口、顶部证据和预算耗尽状态。
 
@@ -509,6 +550,7 @@ def _scroll_to_top(
         if remaining <= 0:
             _consume_confirmed(
                 state, confirmed, now=now, cutoff=cutoff, assume_read=assume_read,
+                journal=journal,
             )
             return current, False, True
         try:
@@ -518,6 +560,7 @@ def _scroll_to_top(
                 raise
             _consume_confirmed(
                 state, confirmed, now=now, cutoff=cutoff, assume_read=assume_read,
+                journal=journal,
             )
             return current, False, True
         _observe_filter(state, following)
@@ -541,6 +584,7 @@ def _scroll_to_bottom(
     now: datetime,
     cutoff: datetime,
     assume_read: bool = False,
+    journal: Any = None,
 ) -> tuple[ListPage[ConversationSummary], bool, bool, bool, bool]:
     """从已证顶部向下逐屏遍历；用相邻视口共享身份证明无断档。
 
@@ -563,6 +607,7 @@ def _scroll_to_bottom(
             return current, False, gap, False, True
         _consume_page(
             state, following, now=now, cutoff=cutoff, assume_read=assume_read,
+            journal=journal,
         )
         unchanged = following.changed is False or (
             previous.viewport_id is not None
@@ -611,6 +656,29 @@ def run_message_cleanup(
     cutoff = cleanup_cutoff(sampled_now, deletion_days)
     deadline = time.monotonic() + float(timeout_s)
     state = _ScanState()
+    try:
+        journal = monitor.journal_for(operation_id)
+        owns_journal = monitor.current_journal() is None
+    except Exception:
+        journal = None
+        owns_journal = False
+    if owns_journal:
+        _emit(journal, "run.start", status="running")
+
+    def _finish(result: dict[str, Any]) -> dict[str, Any]:
+        """写入 summary（以及独立运行时的 run.end）后返回扫描结果。"""
+
+        _emit(
+            journal, "summary", status=result.get("status"), reason=result.get("reason"),
+            count=int(result.get("eligible_conversations") or 0),
+        )
+        if owns_journal:
+            _emit(
+                journal, "run.end", status=result.get("status"),
+                reason=result.get("reason"),
+                count=int(result.get("eligible_conversations") or 0),
+            )
+        return result
 
     def _budget_result() -> dict[str, Any]:
         """返回预算耗尽时保留已确认计数的不完整扫描结果。"""
@@ -626,31 +694,37 @@ def run_message_cleanup(
     try:
         opened = actions.open_messages(timeout_s=float(timeout_s))
     except BossActionError as error:
+        _emit(journal, "open_messages", status="failed", reason=error.reason)
         if not _is_budget_timeout(error, deadline):
             raise
-        return _budget_result()
+        return _finish(_budget_result())
+    _emit(journal, "open_messages", status="ok")
     state.page = opened
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return _budget_result()
+        return _finish(_budget_result())
 
     try:
         current = actions.read_conversation_list(timeout_s=remaining)
     except BossActionError as error:
         if not _is_budget_timeout(error, deadline):
             raise
-        return _budget_result()
+        return _finish(_budget_result())
 
     current, top_proven, budget_exhausted = _scroll_to_top(
         actions, state, current, deadline=deadline, now=sampled_now, cutoff=cutoff,
+        journal=journal,
     )
     if not budget_exhausted:
-        _consume_page(state, current, now=sampled_now, cutoff=cutoff)
+        _consume_page(
+            state, current, now=sampled_now, cutoff=cutoff, journal=journal,
+        )
     gap = False
     no_progress = False
     if not budget_exhausted:
         current, bottom_proven, gap, no_progress, budget_exhausted = _scroll_to_bottom(
             actions, state, current, deadline=deadline, now=sampled_now, cutoff=cutoff,
+            journal=journal,
         )
     else:
         bottom_proven = False
@@ -672,13 +746,13 @@ def run_message_cleanup(
     else:
         scan_reason = "complete"
     scan_complete = scan_reason == "complete"
-    return _result(
+    return _finish(_result(
         operation_id=operation_id,
         cleanup_days=deletion_days,
         scan_complete=scan_complete,
         scan_reason=scan_reason,
         state=state,
-    )
+    ))
 
 
 @dataclass
@@ -856,12 +930,17 @@ def _collect_screen_candidates(
     *,
     now: datetime,
     cutoff: datetime,
+    journal: Any = None,
+    screen_index: int = 0,
+    emit_screen: bool = False,
 ) -> list[tuple[tuple[str, ...], ConversationRef]]:
     """记录一屏候选状态，并按行顺序返回本屏可立即删除的唯一目标。
 
     只在当前视口内判断身份唯一：同一身份出现两行时记为 `identity_ambiguous`
     而不进入候选。跨屏重复不阻断删除，因为 B4 删除动作会在最新 XML 上再次
     要求唯一，失败即按停止合同处理。返回的引用已去掉坐标，供动作层重定位。
+    `journal` 存在时按行发脱敏 `candidate`（仅身份哈希与是否超期）；`emit_screen`
+    仅在该视口首次出现时为真，避免删除后重读同一视口重复记录 `scan.screen`。
     """
 
     identities = [cleanup_identity(item) for item in page.items]
@@ -869,12 +948,27 @@ def _collect_screen_candidates(
     for identity in identities:
         if identity is not None:
             occurrences[identity] = occurrences.get(identity, 0) + 1
+    if journal is not None and emit_screen:
+        _emit(
+            journal,
+            "scan.screen",
+            count=screen_index,
+            status=("bottom" if page.bottom_reached is True else "continue"),
+        )
     candidates: list[tuple[tuple[str, ...], ConversationRef]] = []
     for item, identity in zip(page.items, identities):
         ambiguous = identity is not None and occurrences[identity] > 1
         status = classify_cleanup_candidate(
             _assume_read(item), now=now, cutoff=cutoff, identity_ambiguous=ambiguous,
         )
+        if journal is not None:
+            _emit(
+                journal,
+                "candidate",
+                action=_target_hash(_scan_identity(item)),
+                status=("expired" if status == "eligible" else "not_eligible"),
+                reason=status,
+            )
         _record_outcome(state.scan, _scan_identity(item), status)
         if status == "eligible" and identity is not None:
             candidates.append((identity, _freeze_identity(item.ref)))
@@ -902,6 +996,7 @@ def _delete_by_screen(
     now: datetime,
     cutoff: datetime,
     cleanup_days: int,
+    journal: Any = None,
 ) -> tuple[bool, str]:
     """在已读列表内逐屏定位并删除，返回 `(scan_complete, scan_reason)`。
 
@@ -910,6 +1005,7 @@ def _delete_by_screen(
     身份唯一完整”的行；删除一条后重读当前视口继续（列表位移可能带入新行），
     本屏没有候选才向下滚一屏。已处理身份集合保证同次运行不重复派发；旧 bounds、
     旧行号与旧 XML 一律不复用。单屏读取和单条删除都只使用剩余预算。
+    每条删除前检查停止哨兵：命中则不再派发下一条，已发生的删除保留不重试。
     """
 
     # 扫描首次读取仍须证明“已读”筛选生效；否则不得在未筛选列表上删除。
@@ -924,13 +1020,25 @@ def _delete_by_screen(
 
     handled: set[tuple[str, ...]] = set()
     gap = False
+    screen_index = 0
+    emit_screen = True
     while True:
         if not _read_filter_active(current):
             return False, "filter_lost"
-        candidates = _collect_screen_candidates(current, state, now=now, cutoff=cutoff)
+        candidates = _collect_screen_candidates(
+            current, state, now=now, cutoff=cutoff,
+            journal=journal, screen_index=screen_index, emit_screen=emit_screen,
+        )
+        emit_screen = False
         candidate = next((item for item in candidates if item[0] not in handled), None)
         if candidate is not None:
             key, ref = candidate
+            if journal is not None and journal.stop_requested():
+                _emit(
+                    journal, "guard.stop", status="stopped", reason="stop_requested",
+                )
+                state.stop_reason = "stop_requested"
+                return False, "stop_requested"
             handled.add(key)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -938,6 +1046,7 @@ def _delete_by_screen(
             outcome, action, evidence_ref = _reserve_and_delete(
                 ctx, actions, ref, key=key, deadline=deadline,
                 cleanup_days=cleanup_days, cutoff=cutoff, writer=writer,
+                journal=journal, target_hash=_target_hash(key),
             )
             if evidence_ref is not None and state.evidence_ref is None:
                 state.evidence_ref = evidence_ref
@@ -990,6 +1099,8 @@ def _delete_by_screen(
         if not following.overlap_refs:
             gap = True
         current = following
+        screen_index += 1
+        emit_screen = True
 
 
 def _delete_final_status(
@@ -1018,11 +1129,15 @@ def _reserve_and_delete(
     cleanup_days: int,
     cutoff: datetime,
     writer: _EvidenceWriter,
+    journal: Any = None,
+    target_hash: str | None = None,
 ) -> tuple[str, DeleteConversationResult | None, str | None]:
     """先落审计预留，再派发一次删除，返回 `(结果, 动作结果, 证据相对引用)`。
 
     结果取值为 `performed`/`not_performed`/`unknown`/`audit_failed`；预留无执行权
     时按 `not_performed` 处理（本次运行同键已派发或前次未决），不调用删除动作。
+    `journal` 存在时按 `reserve`→`delete.start`→`delete.result` 发脱敏事件，只带
+    候选身份哈希与动作结果，不含姓名/公司/职位/正文/路径。
     """
 
     from workflows import records
@@ -1038,13 +1153,17 @@ def _reserve_and_delete(
     try:
         lease = records.reserve_message_cleanup(ctx, subject_key=subject_key, scan=scan)
     except Exception:
+        _emit(journal, "reserve", action=target_hash, status="failed")
         return "audit_failed", None, None
     if not lease.authority:
+        _emit(journal, "reserve", action=target_hash, status="not_authorized")
         return "not_performed", None, None
+    _emit(journal, "reserve", action=target_hash, status="reserved")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         _safe_record(ctx, lease.decision_id, "not_performed", subject_key=subject_key)
         return "not_performed", None, None
+    _emit(journal, "delete.start", action=target_hash)
     try:
         action = actions.delete_conversation(ref, timeout_s=remaining)
     except BossActionError:
@@ -1055,6 +1174,10 @@ def _reserve_and_delete(
             effect_may_have_occurred=True,
         )
     evidence_ref = writer.capture(action)
+    _emit(
+        journal, "delete.result", action=target_hash,
+        status=action.status, reason=action.reason,
+    )
     if action.status == "deleted":
         outcome = "performed"
     elif action.status == "not_performed":
@@ -1166,39 +1289,68 @@ def run_message_cleanup_delete(
     state = _DeleteState(run_id=_evidence_run_id(operation_id, sampled_now))
     run_dir = None if evidence_root is None else Path(evidence_root) / state.run_id
     writer = _EvidenceWriter(run_dir, state.run_id)
+    try:
+        journal = monitor.journal_for(operation_id)
+        owns_journal = monitor.current_journal() is None
+    except Exception:
+        journal = None
+        owns_journal = False
+    if owns_journal:
+        _emit(journal, "run.start", status="running")
+
+    def _finish(result: dict[str, Any]) -> dict[str, Any]:
+        """写入 summary（以及独立运行时的 run.end）后返回删除结果。"""
+
+        _emit(
+            journal, "summary", status=result.get("status"), reason=result.get("reason"),
+            count=int(result.get("scanned_conversations") or 0),
+        )
+        if owns_journal:
+            _emit(
+                journal, "run.end", status=result.get("status"),
+                reason=result.get("reason"),
+                count=int(result.get("deleted") or 0),
+            )
+        return result
 
     # 阶段 1：导航消息列表并读取/记录运行前筛选状态。
     try:
         opened = actions.open_messages(timeout_s=float(timeout_s))
     except BossActionError as error:
+        _emit(journal, "open_messages", status="failed", reason=error.reason)
         if not _is_budget_timeout(error, deadline):
-            return _delete_failure(operation_id, error.reason, cleanup_days=cleanup_days)
-        return _delete_failure(
+            return _finish(
+                _delete_failure(operation_id, error.reason, cleanup_days=cleanup_days)
+            )
+        return _finish(_delete_failure(
             operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
-        )
+        ))
+    _emit(journal, "open_messages", status="ok")
     state.scan.page = opened
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return _delete_failure(
+        return _finish(_delete_failure(
             operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
-        )
+        ))
     try:
         before_filter = actions.read_conversation_list(timeout_s=remaining)
     except BossActionError as error:
         if not _is_budget_timeout(error, deadline):
-            return _delete_failure(operation_id, error.reason, cleanup_days=cleanup_days)
-        return _delete_failure(
+            return _finish(
+                _delete_failure(operation_id, error.reason, cleanup_days=cleanup_days)
+            )
+        return _finish(_delete_failure(
             operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
-        )
+        ))
     state.scan.page = before_filter.page or state.scan.page
     original_active = before_filter.filter_active
 
     # 阶段 2：应用“已读”筛选并要求结果页确认已应用；无法确认则不删除。
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return _delete_failure(
+        return _finish(_delete_failure(
             operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
-        )
+        ))
     try:
         applied = actions.set_conversation_filter(
             ConversationFilterMode.READ, timeout_s=remaining,
@@ -1207,16 +1359,28 @@ def run_message_cleanup_delete(
         state.filter_applied = False
         state.filter_restore_failed = True
         reason = "budget_exhausted" if _is_budget_timeout(error, deadline) else error.reason
-        return _delete_failure(operation_id, reason, cleanup_days=cleanup_days, state=state)
+        _emit(journal, "filter_apply", status="failed", reason=reason)
+        return _finish(
+            _delete_failure(operation_id, reason, cleanup_days=cleanup_days, state=state)
+        )
     state.scan.page = applied.page or state.scan.page
     if applied.filter_source != ConversationFilterMode.READ.value or applied.filter_active is not True:
         state.filter_applied = False
+        _emit(
+            journal, "filter_apply", status="unconfirmed",
+            reason="filter_application_unconfirmed",
+        )
         _restore_filter(actions, state, original_active=original_active, deadline=deadline)
-        return _delete_failure(
+        _emit(
+            journal, "restore_filter",
+            status=("failed" if state.filter_restore_failed else "ok"),
+        )
+        return _finish(_delete_failure(
             operation_id, "filter_application_unconfirmed",
             cleanup_days=cleanup_days, state=state,
-        )
+        ))
     state.filter_applied = True
+    _emit(journal, "filter_apply", status="applied")
 
     # 阶段 3：在已读列表内逐屏定位删除；删除后重读当前视口，本屏无候选才滚屏。
     scan_complete = False
@@ -1225,24 +1389,33 @@ def run_message_cleanup_delete(
         scan_complete, scan_reason = _delete_by_screen(
             ctx, actions, state, writer, applied,
             deadline=deadline, now=sampled_now, cutoff=cutoff, cleanup_days=cleanup_days,
+            journal=journal,
         )
     except BossActionError as error:
         _restore_filter(actions, state, original_active=original_active, deadline=deadline)
+        _emit(
+            journal, "restore_filter",
+            status=("failed" if state.filter_restore_failed else "ok"),
+        )
         if not _is_budget_timeout(error, deadline):
-            return _delete_failure(
+            return _finish(_delete_failure(
                 operation_id, error.reason, cleanup_days=cleanup_days, state=state,
-            )
+            ))
         scan_reason = "budget_exhausted"
     state.scanned = len(state.scan.outcomes)
     state.eligible = state.scan.counts["eligible"]
 
     # 阶段 4：尽力恢复运行前筛选状态并核验。
     _restore_filter(actions, state, original_active=original_active, deadline=deadline)
+    _emit(
+        journal, "restore_filter",
+        status=("failed" if state.filter_restore_failed else "ok"),
+    )
 
     status, reason = _delete_final_status(
         state, scan_complete=scan_complete, scan_reason=scan_reason,
     )
-    return _delete_result(
+    return _finish(_delete_result(
         operation_id=operation_id,
         status=status,
         reason=reason,
@@ -1250,7 +1423,7 @@ def run_message_cleanup_delete(
         state=state,
         scan_complete=scan_complete,
         scan_reason=scan_reason,
-    )
+    ))
 
 
 __all__ = [
