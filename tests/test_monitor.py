@@ -431,7 +431,30 @@ class DispatchObservationTests(unittest.TestCase):
             lines[-1],
             f"monitor: python -m cli doctor monitor --operation {args.operation_id} --follow",
         )
+        # 提示只有单层 monitor: 前缀，开始提示恰好一行。
+        self.assertNotIn("monitor: monitor:", stderr)
+        self.assertEqual(
+            sum(
+                1 for line in lines
+                if line == "monitor: python -m cli doctor monitor --latest --follow"
+            ),
+            1,
+        )
         self.assertEqual([path.stem for path in journal_files], [args.operation_id])
+
+    def test_monitor_hint_strips_redundant_prefix(self) -> None:
+        """构造提示时即使命令已带前缀，也只输出一个 monitor: 前缀。"""
+
+        from cli.commands.workflow import _monitor_hint
+
+        self.assertEqual(
+            _monitor_hint("python -m cli doctor monitor --latest --follow"),
+            "monitor: python -m cli doctor monitor --latest --follow",
+        )
+        self.assertEqual(
+            _monitor_hint("monitor: monitor: python -m cli doctor monitor --latest --follow"),
+            "monitor: python -m cli doctor monitor --latest --follow",
+        )
 
     def test_quiet_suppresses_default_hint(self):
         """--quiet 关闭开始与结束提示且不产生任何 stderr 输出。"""

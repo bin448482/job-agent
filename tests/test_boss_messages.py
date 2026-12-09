@@ -290,6 +290,7 @@ class _FakeDevice:
         self.dump_error: DeviceError | None = None
         self.restore_error: DeviceError | None = None
         self.screenshot_error: DeviceError | None = None
+        self.on_back = None
         self.screen_png = _blank_screen_png()
 
     def _xml(self) -> str:
@@ -338,9 +339,11 @@ class _FakeDevice:
         self.index = min(self.index + 1, len(self.snapshots) - 1)
 
     def press_key(self, key: DeviceKey, *, timeout_s: float, parent_operation_id: str | None = None) -> None:
-        """提供未使用的基础按键接口。"""
+        """记录基础按键；BACK 可通过 on_back 回调切换后续 XML 快照。"""
 
         self.calls.append(("press_key", key, parent_operation_id))
+        if key == DeviceKey.BACK and self.on_back is not None:
+            self.on_back()
 
     def prepare_text_input(
         self, keyboard_package: str, *, timeout_s: float, parent_operation_id: str | None = None,
@@ -1295,6 +1298,97 @@ class BossMessagesTests(unittest.TestCase):
 
         self.assertTrue(result.filter_active)
         self.assertIn("original_filter_preserved", result.status_evidence)
+        self.assertNotIn("tap", [call[0] for call in device.calls])
+
+    def test_filter_failure_closes_panel_with_one_back(self) -> None:
+        """面板已展开但目标选项缺失时，失败前按一次 BACK 关闭并确认回到未筛选列表。"""
+
+        clock = _FakeClock()
+        shell = _messages_with_panel_shell_xml(("全部", "未读"))
+        state = {"panel": True}
+
+        def dump(*_args, **_kwargs):
+            """面板期间返回缺目标选项的面板，BACK 之后返回未筛选列表。"""
+
+            return shell if state["panel"] else _messages_xml()
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-close", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            device.on_back = lambda: state.update(panel=False)
+            with patch.object(device, "dump_ui", side_effect=dump), \
+                    patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                with self.assertRaises(BossActionError) as raised:
+                    _actions(device).set_conversation_filter("read", timeout_s=10.0)
+
+        self.assertEqual(raised.exception.reason, "filter_option_unavailable")
+        self.assertEqual(
+            [call[1] for call in device.calls if call[0] == "press_key"], [DeviceKey.BACK],
+        )
+        self.assertFalse(state["panel"], "失败收尾应关闭筛选面板")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+
+    def test_filter_failure_after_confirm_does_not_press_back(self) -> None:
+        """点击“确定”之后失败不得再按 BACK，并保留可能副作用。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-confirmed", log_dir=log_dir)
+            device = _FakeDevice(trace, [
+                _messages_xml(), _filter_panel_xml("已读"), _messages_xml(),
+            ])
+            with self.assertRaises(BossActionError) as raised:
+                _actions(device).set_conversation_filter("read", timeout_s=2.0)
+
+        self.assertEqual(raised.exception.reason, "filter_application_unconfirmed")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertNotIn("press_key", [call[0] for call in device.calls])
+
+    def test_restore_recovers_cancel_control_after_panel_back(self) -> None:
+        """恢复时 tv_filter 被面板遮挡，按一次 BACK 后重读并成功取消筛选。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-restore-covered", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml(filter_active=True)])
+            dumps = [
+                _messages_xml(filter_active=True),   # 初始快照：已应用筛选
+                _messages_with_panel_shell_xml(),    # 取消控件被面板遮挡
+                _messages_xml(filter_active=True),   # BACK 后重新可见取消控件
+                _messages_xml(filter_active=False),  # 点击取消后的未筛选列表
+            ]
+            with patch.object(device, "dump_ui", side_effect=dumps):
+                result = _actions(device).restore_conversation_filter(
+                    original_active=False, timeout_s=2.0,
+                )
+
+        self.assertFalse(result.filter_active)
+        self.assertIn("filter_cancelled_once", result.status_evidence)
+        self.assertEqual(
+            [call[1] for call in device.calls if call[0] == "press_key"], [DeviceKey.BACK],
+        )
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+
+    def test_restore_reports_unavailable_after_back_still_covered(self) -> None:
+        """BACK 后重读仍被面板遮挡时稳定报 filter_cancel_control_unavailable。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-restore-covered-twice", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml(filter_active=True)])
+            dumps = [
+                _messages_xml(filter_active=True),
+                _messages_with_panel_shell_xml(),
+                _messages_with_panel_shell_xml(),
+            ]
+            with patch.object(device, "dump_ui", side_effect=dumps):
+                with self.assertRaises(BossActionError) as raised:
+                    _actions(device).restore_conversation_filter(
+                        original_active=False, timeout_s=2.0,
+                    )
+
+        self.assertEqual(raised.exception.reason, "filter_cancel_control_unavailable")
+        self.assertEqual(
+            [call[1] for call in device.calls if call[0] == "press_key"], [DeviceKey.BACK],
+        )
         self.assertNotIn("tap", [call[0] for call in device.calls])
 
     def test_empty_or_numeric_badge_text_without_red_image_stays_unknown(self) -> None:

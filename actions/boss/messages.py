@@ -12,7 +12,7 @@ from enum import Enum
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Callable
 
-from actions.device.interface import DeviceError
+from actions.device.interface import DeviceError, DeviceKey
 
 from . import navigation
 from .types import BossActionError, ListPage, PageKind, PageState
@@ -198,6 +198,8 @@ _FILTER_PANEL_WAIT_SECONDS = 10.0
 _FILTER_PANEL_POLL_INTERVAL = 0.25
 # 真机偶发“点击筛选后窗口内既无面板也无目标选项”，允许补点一次，最多两次点击打开。
 _FILTER_OPEN_MAX_ATTEMPTS = 2
+# 失败/恢复时用于关闭筛选面板的单次 BACK 超时：有界、best-effort，不占用后续轮询预算。
+_FILTER_CLOSE_BACK_TIMEOUT_S = 5.0
 
 # 真机 2026-12-05 观察到消息列表顶部为“全部/新招呼/仅沟通/有交换”，
 # 且节点不暴露 selected/checked，选中状态只能靠列表内容变化间接判断。
@@ -1087,6 +1089,83 @@ def _filter_failure(
     return error
 
 
+def _abandon_filter_panel(
+    actions: BossActions,
+    page: PageState | None,
+    known_xml: str | None,
+    deadline: float,
+    operation_id: str,
+) -> None:
+    """未点“确定”前失败时按一次 BACK 关面板，并重读确认回到未应用列表。
+
+    只在最近一次读取确认面板已展开时才按 BACK，避免在普通列表误触返回；
+    BACK 失败、前台已不是 BOSS、重读不是消息列表或筛选状态变化时不做进一步
+    动作，由调用方保留原错误并标记可能副作用。
+    """
+
+    if page is not None and page.package is not None and page.package != actions.boss_package:
+        return
+    if known_xml is None:
+        return
+    try:
+        known_root = ET.fromstring(known_xml)
+    except ET.ParseError:
+        return
+    if _filter_panel_absent(known_root):
+        return
+    try:
+        actions.device.press_key(
+            DeviceKey.BACK,
+            timeout_s=_FILTER_CLOSE_BACK_TIMEOUT_S,
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return
+    try:
+        # 重读只用于确认面板已关闭；即使仍被遮挡也交由调用方保留原错误。
+        _read_page(actions, deadline, operation_id)
+    except (BossActionError, DeviceError):
+        return
+
+
+def _recover_cancel_control(
+    actions: BossActions,
+    page: PageState,
+    xml: str,
+    deadline: float,
+    operation_id: str,
+) -> tuple[tuple[int, int] | None, PageState, str | None]:
+    """``tv_filter`` 缺失可能被筛选面板遮挡：下一层 BACK 后重读一次再定位。
+
+    只在最近读取里确实存在面板容器时按 BACK，避免误关正常列表；重读仍找不到
+    取消控件时返回 ``None`` 坐标，由调用方报稳定失败。
+    """
+
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None, page, xml
+    if _filter_panel_absent(root):
+        return None, page, xml
+    if page.package is not None and page.package != actions.boss_package:
+        return None, page, xml
+    try:
+        actions.device.press_key(
+            DeviceKey.BACK,
+            timeout_s=_FILTER_CLOSE_BACK_TIMEOUT_S,
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return None, page, xml
+    try:
+        new_page, new_xml = _read_page(actions, deadline, operation_id)
+    except (BossActionError, DeviceError):
+        return None, page, xml
+    if new_page.kind != PageKind.MESSAGES or new_xml is None:
+        return None, new_page, new_xml
+    return _unique_control_point(new_xml, "tv_filter", "取消筛选"), new_page, new_xml
+
+
 def set_conversation_filter(
     actions: BossActions,
     mode: ConversationFilterMode | str,
@@ -1114,6 +1193,7 @@ def set_conversation_filter(
     attempts = 0
     has_option = False
     panel_page, panel_xml = page, xml
+    confirmed = False
     try:
         while attempts < _FILTER_OPEN_MAX_ATTEMPTS:
             attempts += 1
@@ -1133,47 +1213,47 @@ def set_conversation_filter(
                 panel_page, panel_xml = fresh_page, fresh_xml
                 break
             _tap_control(actions, retry_point, fresh_page, deadline, operation_id)
-    except BossActionError as error:
-        error.page = error.page or page
-        error.effect_may_have_occurred = True
-        raise
-    if panel_page.kind != PageKind.MESSAGES or panel_xml is None:
-        summary = _filter_open_summary(panel_xml, target, attempts)
-        raise _filter_failure(
-            actions, "filter_panel_unconfirmed", operation_id, panel_page, summary,
-        )
-    panel_root = ET.fromstring(panel_xml)
-    option = _option_node(panel_root, target)
-    if option is None:
-        summary = _filter_open_summary(panel_xml, target, attempts)
-        raise _filter_failure(
-            actions, "filter_option_unavailable", operation_id, panel_page, summary,
-        )
-    option_node, label_node = option
-    if not _is_selected(panel_root, option_node):
-        option_bounds = _parse_bounds(option_node.attrib.get("bounds"))
-        option_bounds = option_bounds or _parse_bounds(label_node.attrib.get("bounds"))
-        if option_bounds is None:
-            raise _error(actions, "filter_option_unavailable", operation_id, panel_page, effect=True)
-        option_point = ((option_bounds[0] + option_bounds[2]) // 2,
-                        (option_bounds[1] + option_bounds[3]) // 2)
-        _tap_control(actions, option_point, panel_page, deadline, operation_id)
-        try:
-            panel_page, panel_xml = _read_page(actions, deadline, operation_id)
-        except BossActionError as error:
-            error.page = error.page or panel_page
-            error.effect_may_have_occurred = True
-            raise
         if panel_page.kind != PageKind.MESSAGES or panel_xml is None:
-            raise _error(actions, "filter_selection_unconfirmed", operation_id, panel_page, effect=True)
+            summary = _filter_open_summary(panel_xml, target, attempts)
+            raise _filter_failure(
+                actions, "filter_panel_unconfirmed", operation_id, panel_page, summary,
+            )
         panel_root = ET.fromstring(panel_xml)
         option = _option_node(panel_root, target)
-        if option is None or not _is_selected(panel_root, option[0]):
-            raise _error(actions, "filter_selection_unconfirmed", operation_id, panel_page, effect=True)
-    confirm = _unique_control_point(panel_xml, "btn_confirm", "确定")
-    if confirm is None:
-        raise _error(actions, "filter_confirm_unavailable", operation_id, panel_page, effect=True)
-    _tap_control(actions, confirm, panel_page, deadline, operation_id, effect=True)
+        if option is None:
+            summary = _filter_open_summary(panel_xml, target, attempts)
+            raise _filter_failure(
+                actions, "filter_option_unavailable", operation_id, panel_page, summary,
+            )
+        option_node, label_node = option
+        if not _is_selected(panel_root, option_node):
+            option_bounds = _parse_bounds(option_node.attrib.get("bounds"))
+            option_bounds = option_bounds or _parse_bounds(label_node.attrib.get("bounds"))
+            if option_bounds is None:
+                raise _error(actions, "filter_option_unavailable", operation_id, panel_page, effect=True)
+            option_point = ((option_bounds[0] + option_bounds[2]) // 2,
+                            (option_bounds[1] + option_bounds[3]) // 2)
+            _tap_control(actions, option_point, panel_page, deadline, operation_id)
+            panel_page, panel_xml = _read_page(actions, deadline, operation_id)
+            if panel_page.kind != PageKind.MESSAGES or panel_xml is None:
+                raise _error(actions, "filter_selection_unconfirmed", operation_id, panel_page, effect=True)
+            panel_root = ET.fromstring(panel_xml)
+            option = _option_node(panel_root, target)
+            if option is None or not _is_selected(panel_root, option[0]):
+                raise _error(actions, "filter_selection_unconfirmed", operation_id, panel_page, effect=True)
+        confirm = _unique_control_point(panel_xml, "btn_confirm", "确定")
+        if confirm is None:
+            raise _error(actions, "filter_confirm_unavailable", operation_id, panel_page, effect=True)
+        # 从这里开始视为已进入“确定”阶段：此后任何失败都不再按 BACK。
+        confirmed = True
+        _tap_control(actions, confirm, panel_page, deadline, operation_id, effect=True)
+    except BossActionError as error:
+        error.page = error.page or panel_page
+        if not confirmed:
+            # 已经点过“筛选”，失败前先尽量关掉面板；无论 BACK 是否成功都保留可能副作用。
+            _abandon_filter_panel(actions, error.page, panel_xml, deadline, operation_id)
+        error.effect_may_have_occurred = True
+        raise
     try:
         result = _read_list_snapshot(
             actions, deadline, operation_id, filter_source=enum_mode.value,
@@ -1231,6 +1311,11 @@ def restore_conversation_filter(
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, page)
     point = _unique_control_point(xml, "tv_filter", "取消筛选")
+    if point is None:
+        # 取消控件可能被仍展开的筛选面板遮挡：下一层 BACK 后重读一次再定位。
+        point, page, xml = _recover_cancel_control(
+            actions, page, xml, deadline, operation_id,
+        )
     if point is None:
         raise _error(actions, "filter_cancel_control_unavailable", operation_id, page)
     _tap_control(actions, point, page, deadline, operation_id, effect=True)

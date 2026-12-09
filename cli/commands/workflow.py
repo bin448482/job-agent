@@ -179,6 +179,19 @@ def _extract_operation_id(output: str) -> str | None:
     return None
 
 
+def _monitor_hint(command: str) -> str:
+    """构造单行监控提示，保证只有一个 ``monitor: `` 前缀。
+
+    调用方传入的应是 ``python -m cli doctor monitor ...`` 命令本身；若其中已带
+    ``monitor: `` 前缀则先剥离，避免出现 ``monitor: monitor: ...`` 重复。
+    """
+
+    body = command.strip()
+    while body.startswith("monitor:"):
+        body = body[len("monitor:"):].lstrip()
+    return f"monitor: {body}"
+
+
 def _write_stdout(text: str) -> None:
     """把捕获的 stdout 原样写回真实 stdout；失败不改变业务结果。"""
 
@@ -225,7 +238,7 @@ def dispatch_logged(
     with monitor.dispatch_run(workflow_id, operation_id=operation_id) as run:
         if not quiet:
             print(
-                "monitor: python -m cli doctor monitor --latest --follow",
+                _monitor_hint("python -m cli doctor monitor --latest --follow"),
                 file=sys.stderr,
                 flush=True,
             )
@@ -255,7 +268,9 @@ def dispatch_logged(
             if not quiet:
                 precise = _extract_operation_id(captured.getvalue()) or run.operation_id
                 print(
-                    f"monitor: python -m cli doctor monitor --operation {precise} --follow",
+                    _monitor_hint(
+                        f"python -m cli doctor monitor --operation {precise} --follow"
+                    ),
                     file=sys.stderr,
                     flush=True,
                 )
