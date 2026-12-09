@@ -974,7 +974,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(actions.restore_calls, [])
         self.assertNotIn("set_conversation_filter", actions.call_order)
         self.assertNotIn("restore_conversation_filter", actions.call_order)
-        self.assertEqual(actions.scroll_calls, ["up", "up", "down"])
+        self.assertEqual(actions.scroll_calls, ["down", "down", "up"])
         self.assertEqual(actions.swipe_counts, [4, 4, 1])
         self.assertEqual(
             [ref.stable_id for ref in actions.delete_calls],
@@ -1040,7 +1040,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
 
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["deleted"], 1)
-        self.assertEqual(actions.scroll_calls, ["down"])
+        self.assertEqual(actions.scroll_calls, ["up"])
         self.assertEqual(actions.swipe_counts, [1])
         self.assertEqual(actions.delete_calls[0].stable_id, "c-old")
 
@@ -1069,10 +1069,10 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["deleted"], 0)
         self.assertEqual(result["scan_reason"], "complete")
-        self.assertEqual(actions.scroll_calls, ["down"])
+        self.assertEqual(actions.scroll_calls, ["up"])
 
-    def test_down_no_progress_without_top_marker_reports_top_not_verified(self):
-        """向较新方向滚不动又无显式顶部标记时报 top_not_verified，已删计数保留。"""
+    def test_up_no_progress_without_top_marker_reports_top_not_verified(self):
+        """向较新方向（up）滚不动又无显式顶部标记时报 top_not_verified，已删计数保留。"""
 
         expired = _old_summary("c-old")
         screen = _list(
@@ -1091,8 +1091,8 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
             timeout_s=60, now=self.NOW,
         )
 
-        self.assertNotIn("up", actions.scroll_calls)
-        self.assertEqual(actions.scroll_calls, ["down"])
+        self.assertNotIn("down", actions.scroll_calls)
+        self.assertEqual(actions.scroll_calls, ["up"])
         self.assertEqual(result["deleted"], 1)
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["reason"], "top_not_verified")
@@ -1129,7 +1129,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual([ref.stable_id for ref in actions.delete_calls], ["c-old"])
         self.assertEqual(result["deleted"], 1)
         self.assertEqual(result["status"], "completed")
-        self.assertEqual(actions.scroll_calls, ["up"])
+        self.assertEqual(actions.scroll_calls, ["down"])
         self.assertEqual(actions.swipe_counts, [4])
 
     def test_single_screen_with_top_and_bottom_markers_completes_without_seek(self):
@@ -1196,7 +1196,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertFalse(result["scan_complete"])
         self.assertEqual(result["deleted"], 0)
         self.assertEqual(actions.delete_calls, [])
-        self.assertEqual(actions.scroll_calls, ["up"])
+        self.assertEqual(actions.scroll_calls, ["down"])
         self.assertEqual(actions.swipe_counts, [4])
         self.assertEqual(self._cleanup_rows(ctx), [])
 

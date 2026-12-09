@@ -959,10 +959,12 @@ def _seek_oldest(
     deadline: float,
     journal: Any = None,
 ) -> tuple[ListPage[ConversationSummary], bool, str | None]:
-    """批量向上滚动快速归位 BOSS 当前可加载列表的最旧端。
+    """批量向旧端滚动快速归位 BOSS 当前可加载列表的最旧端。
 
-    每批执行至多 4 次 ``up`` 手势后只读取一个最终视口（B3 ``swipe_count``）；
-    归位途中的视口不分类、不计数，删除单遍会从最旧端逐屏重新处理。只有某批
+    每批执行至多 4 次 ``down`` 手势后只读取一个最终视口（B3 ``swipe_count``）；
+    实机校准：BOSS 会话列表 ``down`` 手势向较旧内容滚动、``up`` 向较新内容
+    滚动（与 dry-run ``_scroll_to_bottom`` 一致）；``tv_foot=以上是30天内的
+    联系人`` 是列表最旧端页脚。归位途中的视口不分类、不计数，删除单遍会从最旧端逐屏重新处理。只有某批
     最终视口显式带 `bottom_reached=True` 才证明到达最旧端并返回该视口；若一批
     手势后视口没有变化且无底部证据，返回 `oldest_boundary_unverified`（零删除，
     不把“没滚不动”伪造为到底）。预算耗尽返回 `budget_exhausted`，停止哨兵命中
@@ -988,7 +990,7 @@ def _seek_oldest(
         batch += 1
         try:
             following = actions.scroll_conversations(
-                "up", timeout_s=remaining, before=current,
+                "down", timeout_s=remaining, before=current,
                 swipe_count=_SEEK_OLDEST_SWIPES_PER_BATCH,
             )
         except BossActionError as error:
@@ -1113,7 +1115,8 @@ def _delete_by_screen(
     复用以免重复读取。每屏先校验仍是消息列表且处于明确未筛选状态，再按行顺序
     只处理当前视口中“HR + 时间严格早于 cutoff + 身份唯一完整”的行（unread 标志
     不再阻断删除）；删除一条后重读当前视口继续本屏（列表位移可能带入新行），
-    本屏没有候选才 ``down`` 滚一屏向较新方向，且要求相邻视口有重叠、无断档。
+    本屏没有候选才 ``up`` 滚一屏向较新方向（实机校准：``up`` 向较新、``down``
+    向较旧），且要求相邻视口有重叠、无断档。
     直到某屏显式带 B3 顶部标记（`top_reached=True`）才算到达最新端并可声明完整；
     向新方向滚不动但无顶部标记时报告 `top_not_verified`（已删除保留计数）。
     已处理身份集合保证同次运行不重复派发；旧 bounds、旧行号与旧 XML 一律不复用。
@@ -1190,7 +1193,7 @@ def _delete_by_screen(
             return False, "budget_exhausted"
         try:
             following = actions.scroll_conversations(
-                "down", timeout_s=remaining, before=current,
+                "up", timeout_s=remaining, before=current,
             )
         except BossActionError as error:
             if not _is_budget_timeout(error, deadline):

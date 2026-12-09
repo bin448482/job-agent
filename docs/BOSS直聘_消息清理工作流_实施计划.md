@@ -125,8 +125,8 @@
 ### 2.4f 2026-12-09 改为清除既有筛选、快速归位最旧端、单遍删除（离线完成，未实机）
 
 - 用户最新明确决定：若 `tv_filter=取消筛选` 表示现有筛选已激活，先单击一次并核验恢复为无筛选的 `tv_filter=筛选`；不再应用“已读”筛选，也不恢复运行前筛选（批次结束保持未筛选）。`filter_active=False` 时零过滤点击；`None`/歧义/取消后无法核验时停止、零删除。`filter_applied` 固定 False，monitor `filter_apply` 发 `status=not_required, reason=clear_existing_only`。
-- 快速归位：B3 `scroll_conversations` 新增有界 `swipe_count`（默认 1，只接受 1–4 整数），工作流每批 4 次 `up` 手势后只读一个最终视口；只有显式 `bottom_reached=True`（如列表底部“以上是30天内的联系人”页脚）才证明到达 BOSS 当前可加载列表最旧端，视口无进展又无底部标记时报 `oldest_boundary_unverified`、零删除。该页脚只证明约 30 天可见历史边界，不证明更早历史已扫描。
-- 单遍删除：从已证明最旧端按行顺序分类，删除后重读当前视口继续本屏；本屏无候选才 `down` 一屏向较新方向，要求相邻视口重叠（断档 `viewport_gap` 即停，不跳屏）；显式 `top_reached=True` 才算完整，无显式最新端标记报 `top_not_verified`（已删计数保留、结果 partial）。
+- 快速归位：B3 `scroll_conversations` 新增有界 `swipe_count`（默认 1，只接受 1–4 整数），工作流每批 4 次 `down` 手势后只读一个最终视口；只有显式 `bottom_reached=True`（如列表底部“以上是30天内的联系人”页脚）才证明到达 BOSS 当前可加载列表最旧端，视口无进展又无底部标记时报 `oldest_boundary_unverified`、零删除。该页脚只证明约 30 天可见历史边界，不证明更早历史已扫描。实机校准（2026-12-09）：BOSS 会话列表 `down` 手势向较旧内容滚动、`up` 向较新内容滚动，故归位最旧端用 `down`、单遍向新用 `up`；此前实现把两者写反，2026-12-09 实机 `oldest_boundary_unverified`（deleted=0）即由此触发，已修正并改写合成方向断言。
+- 单遍删除：从已证明最旧端按行顺序分类，删除后重读当前视口继续本屏；本屏无候选才 `up` 一屏向较新方向，要求相邻视口重叠（断档 `viewport_gap` 即停，不跳屏）；显式 `top_reached=True` 才算完整，无显式最新端标记报 `top_not_verified`（已删计数保留、结果 partial）。
 - 未读策略：用户明确覆盖此前决定，严格超期且身份完整的 HR 会话不论 `unread=True/False/None` 都可删；实现只在正式删除路径忽略 unread 标志（`_classify_delete_candidate`），dry-run 仍按 `pending_unread`/`unread_unknown` 统计，不改写原始 unread 事实。
 - 离线合成回归覆盖：无筛选零点击、一次取消并核验、READ 应用次数 0、未知/取消失败零删除、批量归位直达底部后单遍向新、未证底部零删除、逐条删除重读不跳屏、未读超期删除、近期/未知时间/系统/身份不完整或歧义保留、gap/顶部未证/预算/stop/unknown/审计合同。`tests.test_boss_messages` 68 方法、全量 412 项通过。真实删除仍未实机验收，须由协调端另行安排实机操作。
 
@@ -424,7 +424,7 @@ dry-run 仍按原有只读分页规则遍历并在结束时输出计数；删除
 
 - 先确认当前页是 BOSS 消息列表，并处理运行前筛选：已激活筛选时单击唯一“取消筛选”并核验 `filter_active is False`，未激活不点击、状态未知停止；此后不应用任何读/未读筛选，`filter_applied` 固定 False。
 - dry-run 每屏读取当前可见会话，使用内容签名、重叠身份和边界证据跨屏遍历；只处理实际读取到的行，不能把数据库记录补成“列表中存在”。
-- 删除批次不先做全量扫描再回头找：每批至多 4 次 `up` 手势批量归位，只读最终视口，只有显式底部标记证明最旧端（归位页不分类）；随后从最旧端单遍向较新方向逐屏处理，每屏对“HR + 时间严格早于 cutoff + 身份唯一完整”的行按行顺序执行一次删除（unread 不阻断；最新 XML 唯一重定位就在当前视口，B4 动作自身再次核验唯一性和身份）。相邻视口必须重叠，断档即停。
+- 删除批次不先做全量扫描再回头找：每批至多 4 次 `down` 手势批量归位（BOSS 列表 `down` 向较旧），只读最终视口，只有显式底部标记证明最旧端（归位页不分类）；随后从最旧端单遍向较新方向逐屏处理，每屏对“HR + 时间严格早于 cutoff + 身份唯一完整”的行按行顺序执行一次删除（unread 不阻断；最新 XML 唯一重定位就在当前视口，B4 动作自身再次核验唯一性和身份）。相邻视口必须重叠，断档即停。
 - 删除成功后重读当前视口继续处理本屏：列表位移会把下方行带入视口，因此不得复用删除前的 bounds、行号或 XML；只有本屏已无未处理候选时才向下滚一屏。
 - 使用已处理身份集合避免同次运行重复派发；同一屏内同一身份出现两行时记 `identity_ambiguous` 并跳过，不猜测目标。
 - 到达显式顶部标记且无断档时才记录 `scan_complete=True`（仍只限 BOSS 当前约 30 天可见范围）；归位未证明、无显式顶部标记、预算耗尽、断档或筛选状态异常时不宣称完整覆盖，结果必须报告 `scan_complete=False` 与对应 `scan_reason`。
@@ -536,7 +536,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 1. 单次采样上海时间 `now` 与 `cutoff=now-N天`。
 2. `open_messages` 打开消息列表，读取并记录运行前筛选状态（`filter_active`）。
 3. 清除已有筛选：已激活时以 B3 `restore_conversation_filter(original_active=False)` 单击唯一“取消筛选”并核验 `filter_active is False`，未激活零点击，`None` 停止并报告 `filter_unknown`；取消失败零删除。`filter_applied` 固定 False，不调用 `set_conversation_filter`。
-4. 每批至多 4 次 `up` 手势批量归位（B3 `swipe_count=4`，批次间只读最终视口，不分类），只有显式 `bottom_reached=True` 才证明到达最旧端；视口无进展又无底部标记报 `oldest_boundary_unverified`、零删除。底部页脚只证明约 30 天可见边界。
+4. 每批至多 4 次 `down` 手势批量归位（B3 `swipe_count=4`，批次间只读最终视口，不分类），只有显式 `bottom_reached=True` 才证明到达最旧端；视口无进展又无底部标记报 `oldest_boundary_unverified`、零删除。底部页脚只证明约 30 天可见边界。
 5. 从最旧端单遍向较新方向逐屏遍历；每屏用删除分类判定（`ignore_unread`，不改写原始 unread 事实），SYSTEM/UNKNOWN/时间未知/身份不完整或歧义仍跳过并计数，同一屏同一身份两行记 `identity_ambiguous`。每屏按行顺序取第一个未处理的 `eligible` 候选：当前视口就是最新 XML，唯一重定位与严格超期在这里再次确认；已处理身份集合防止同次运行重复派发，旧 bounds/行号/XML 不复用。
 6. 先 `records.reserve_message_cleanup` 按本次运行去重预留并落库，成功取得执行权后才调用一次 `actions.delete_conversation`；预留/回写异常视为 `audit_failed`，不派发删除并停止。
 7. 结果：`deleted`→`record_message_cleanup_result("performed")`、计数 +1，并重读当前视口继续本屏（不滚动，避免跳过被位移带入的行）；`not_performed`→记录并停止整批；`unknown`→记录 unknown、保存现场、立即停止整批且不重试。本屏无候选才向新方向滚一屏并要求相邻视口重叠（断档即停）；显式顶部标记才完整，无标记报 `top_not_verified`，预算耗尽按阶段保留计数。
@@ -671,7 +671,7 @@ data/acceptance/<run-id>/
 
 ### 阶段 5b：删除批次工作流与 CLI（离线完成，2026-12-09 改为逐屏定位）
 
-`workflows/boss/message_cleanup.py` 的 `run_message_cleanup_delete`：单次采样 now/cutoff；清除运行前已有筛选并核验未筛选（不应用 READ 筛选、结束保持未筛选）；批量上滑快速归位显式底部标记，再从最旧端单遍向较新方向逐屏删除，删除一条即重读当前视口继续，本屏无候选才滚一屏并要求重叠（超期 HR 不论 unread 都删）；显式 `top_reached=True` 才证明完整，否则 `scan_reason=top_not_verified`；每条先 `reserve_message_cleanup` 再 `delete_conversation`；`deleted` 继续、`not_performed`/`unknown` 停止、审计失败不派发；证据写忽略目录。CLI `--delete` 装配既有库、登记 operation、运行并落终态。离线合成回归覆盖逐屏主循环、停止/预算/恢复/审计/脱敏/退出码路径。dry-run 与删除批次均接入 `workflows.monitor` 阶段事件与 `stop_requested()` 哨兵（见 2.4d）。
+清理批次 `run_message_cleanup_delete`：单次采样 now/cutoff；清除运行前已有筛选并核验未筛选（不应用 READ 筛选、结束保持未筛选）；批量 `down` 手势快速归位显式底部标记，再从最旧端单遍向较新方向逐屏删除，删除一条即重读当前视口继续，本屏无候选才滚一屏并要求重叠（超期 HR 不论 unread 都删）；显式 `top_reached=True` 才证明完整，否则 `scan_reason=top_not_verified`；每条先 `reserve_message_cleanup` 再 `delete_conversation`；`deleted` 继续、`not_performed`/`unknown` 停止、审计失败不派发；证据写忽略目录。CLI `--delete` 装配既有库、登记 operation、运行并落终态。离线合成回归覆盖逐屏主循环、停止/预算/恢复/审计/脱敏/退出码路径。dry-run 与删除批次均接入 `workflows.monitor` 阶段事件与 `stop_requested()` 哨兵（见 2.4d）。
 
 ### 阶段 6：实机验收（未通过）
 
