@@ -338,6 +338,26 @@ def _menu_target(
     return "ok", delete_bounds
 
 
+def _menu_host_matches(before: PageState, menu_page: PageState) -> bool:
+    """判定长按后页面能否承载本次目标浮层：消息列表，或同前台同 Activity 的纯浮层未知页。
+
+    浮层独占时 BOSS 的 hierarchy 只剩弹出层节点，通用页面识别会得 `UNKNOWN`。此类
+    页面只有在唯一菜单项与 surface 几何已单独通过、且前台包与 Activity 都与长按前
+    完全一致时才允许继续；其他未知页或任何非消息列表页一律拒绝。这里只为 B4 的
+    overlay-only 菜单局部放行，不修改通用页面 classifier。
+    """
+
+    if menu_page.package != before.package:
+        return False
+    if menu_page.kind == PageKind.MESSAGES:
+        return True
+    if menu_page.kind != PageKind.UNKNOWN:
+        return False
+    return bool(menu_page.package) and bool(menu_page.activity) and (
+        menu_page.activity == before.activity
+    )
+
+
 def _close_menu(
     actions: BossActions,
     ref: ConversationRef,
@@ -529,16 +549,17 @@ def delete_conversation(
     progress.menu = _capture(
         actions, menu_page, menu_xml, deadline, operation_id, require=False
     )
-    # 浮层仅暴露选项节点，列表行消失；改用页面、前台与几何关系绑定目标。
-    if menu_page.package != page.package or menu_page.kind != PageKind.MESSAGES:
-        return abandon_menu("menu_identity_mismatch")
     try:
         menu_root = ET.fromstring(menu_xml)
     except ET.ParseError:
         return abandon_menu("page_unreadable")
+    # 先在最新浮层 XML 内定位唯一置顶/删除项并绑定到长按前目标行几何。
     verdict, option_bounds = _menu_target(menu_root, target_bounds, press_x)
     if verdict != "ok" or option_bounds is None:
         return abandon_menu(verdict)
+    # 几何通过后再做最终页类型 gate：浮层独占时页面可能被判 UNKNOWN。
+    if not _menu_host_matches(page, menu_page):
+        return abandon_menu("menu_identity_mismatch")
 
     # 阶段 4：点击“删除消息”一次；随后只重读一次，要求出现匹配的确认框。
     try:

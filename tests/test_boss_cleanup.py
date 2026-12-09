@@ -192,6 +192,26 @@ def _real_menu_xml() -> str:
     )
 
 
+def _overlay_only_xml(*, delete: str = "single", surface: str | None = None) -> str:
+    """构造实机形状的浮层独占 hierarchy：只剩弹出层节点，通用识别判 UNKNOWN。"""
+
+    bounds = surface or _MENU_SURFACES[delete]
+    return (
+        '<hierarchy rotation="0">'
+        + _popup_wrapper(bounds, _menu_options(delete=delete)) + '</hierarchy>'
+    )
+
+
+def _real_overlay_only_xml() -> str:
+    """实机几何的浮层独占 hierarchy：外框 [540,825][955,1101]，无列表/筛选节点。"""
+
+    options = (
+        _option_item("置顶消息", _REAL_PIN)
+        + _option_item("删除消息", _REAL_DELETE)
+    )
+    return '<hierarchy rotation="0">' + _popup_wrapper(_REAL_SURFACE, options) + '</hierarchy>'
+
+
 def _row(
     conversation_id: str,
     contact: str,
@@ -291,6 +311,8 @@ class _FakeDevice:
         self.dump_error: DeviceError | None = None
         self.screenshot_error: DeviceError | None = None
         self.activity = ".MainActivity"
+        # 可选的逐次前台序列（包名, Activity），用于覆盖长按前后前台不一致。
+        self.foregrounds: list[tuple[str, str]] | None = None
 
     def _xml(self) -> str:
         """返回当前快照 XML。"""
@@ -298,9 +320,12 @@ class _FakeDevice:
         return self.snapshots[min(self.index, len(self.snapshots) - 1)]
 
     def get_foreground_app(self, *, timeout_s: float, parent_operation_id: str | None = None) -> ForegroundApp:
-        """返回 BOSS 前台并记录父操作。"""
+        """返回 BOSS 前台并记录父操作；有前台序列时按当前下标返回。"""
 
         self.calls.append(("foreground", parent_operation_id))
+        if self.foregrounds is not None:
+            package, activity = self.foregrounds[min(self.index, len(self.foregrounds) - 1)]
+            return ForegroundApp(package, activity)
         return ForegroundApp("com.hpbr.bosszhipin", self.activity)
 
     def dump_ui(self, *, timeout_s: float, parent_operation_id: str | None = None) -> str:
@@ -384,7 +409,8 @@ def _back_count(device: _FakeDevice) -> int:
 
 
 def _run(snapshots: list[str], ref: ConversationRef, *, dump_error_at: int | None = None,
-         dump_error: DeviceError | None = None, screenshot_error: DeviceError | None = None):
+         dump_error: DeviceError | None = None, screenshot_error: DeviceError | None = None,
+         foregrounds: list[tuple[str, str]] | None = None):
     """在独立日志目录中构造假设备并执行一次删除动作。"""
 
     with tempfile.TemporaryDirectory() as log_dir:
@@ -393,6 +419,7 @@ def _run(snapshots: list[str], ref: ConversationRef, *, dump_error_at: int | Non
         device.dump_error_at = dump_error_at
         device.dump_error = dump_error
         device.screenshot_error = screenshot_error
+        device.foregrounds = foregrounds
         result = BossActions(device).delete_conversation(ref, timeout_s=3.0)
     return device, result
 
@@ -503,6 +530,92 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(_tap_positions(device)[0], _REAL_DELETE_CENTER)
         self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
         self.assertEqual(_back_count(device), 0)
+
+    def test_overlay_only_unknown_same_activity_deletes(self) -> None:
+        """浮层独占使页面被判 UNKNOWN，但同包同 Activity 且几何通过时仍可删除。
+
+        真实形状：长按后 hierarchy 只剩弹出层节点，通用 classifier 返回 UNKNOWN；
+        长按前为 MESSAGES、前后 Activity 均为 .MainActivity，surface 与长按前行几何
+        一致，因此只放行本次 overlay-only 菜单，后续仍走确认框与删除后核验。
+        """
+
+        device, result = _run(
+            [_real_list_xml(), _real_overlay_only_xml(),
+             _dialog_xml(), _real_list_xml(include_target=False)],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "deleted")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.confirm_clicks, 1)
+        self.assertFalse(result.effect_may_have_occurred)
+        self.assertEqual(result.page_before.kind, PageKind.MESSAGES)
+        # 长按后页面自身被判 UNKNOWN，但被 B4 overlay-only 规则局部接受。
+        self.assertIsNotNone(result.menu)
+        self.assertEqual(result.menu.page.kind, PageKind.UNKNOWN)
+        self.assertEqual(_tap_positions(device)[0], _REAL_DELETE_CENTER)
+        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+        self.assertEqual(_back_count(device), 0)
+
+    def test_overlay_only_unknown_activity_mismatch_backs_out(self) -> None:
+        """长按前后 Activity 不一致时即使几何一致也拒绝，零点并一次 BACK。"""
+
+        device, result = _run(
+            [_real_list_xml(), _real_overlay_only_xml(), _real_list_xml()],
+            ConversationRef(stable_id="c-1", contact="张三"),
+            foregrounds=[
+                ("com.hpbr.bosszhipin", ".MainActivity"),
+                ("com.hpbr.bosszhipin", ".OtherActivity"),
+                ("com.hpbr.bosszhipin", ".MainActivity"),
+            ],
+        )
+        self.assertEqual(result.status, "not_performed")
+        self.assertEqual(result.reason, "menu_identity_mismatch")
+        self.assertEqual(result.confirm_clicks, 0)
+        self.assertEqual(_tap_positions(device), [])
+        self.assertEqual(_back_count(device), 1)
+
+    def test_overlay_only_unknown_package_mismatch_backs_out(self) -> None:
+        """长按后前台包不同时拒绝继续，不点击菜单删除。
+
+        `_read_page` 对非 BOSS 前台不返回 XML，因此安全路径收敛为
+        page_unreadable→menu_close_unconfirmed：不按 BACK、不点击。
+        """
+
+        device, result = _run(
+            [_real_list_xml(), _real_overlay_only_xml(), _real_list_xml()],
+            ConversationRef(stable_id="c-1", contact="张三"),
+            foregrounds=[
+                ("com.hpbr.bosszhipin", ".MainActivity"),
+                ("com.example.other", ".MainActivity"),
+                ("com.hpbr.bosszhipin", ".MainActivity"),
+            ],
+        )
+        self.assertEqual(result.status, "not_performed")
+        self.assertEqual(result.reason, "menu_close_unconfirmed")
+        self.assertEqual(result.confirm_clicks, 0)
+        self.assertEqual(_tap_positions(device), [])
+        self.assertEqual(_back_count(device), 0)
+
+    def test_overlay_only_unknown_geometry_variants_back_out(self) -> None:
+        """UNKNOWN 页也要求唯一且几何绑定的菜单；不符时零点并一次 BACK。"""
+
+        cases = {
+            "misplaced": (_overlay_only_xml(delete="misplaced"), "menu_identity_mismatch"),
+            "far_vertical": (_overlay_only_xml(delete="far_vertical"), "menu_identity_mismatch"),
+            "missing_delete": (_overlay_only_xml(delete="none"), "menu_unavailable"),
+            "ambiguous_delete": (_overlay_only_xml(delete="double"), "menu_ambiguous"),
+        }
+        for name, (menu_xml, reason) in cases.items():
+            with self.subTest(geometry=name):
+                device, result = _run(
+                    [_real_list_xml(), menu_xml, _real_list_xml()],
+                    ConversationRef(stable_id="c-1", contact="张三"),
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.confirm_clicks, 0)
+                self.assertEqual(_tap_positions(device), [])
+                self.assertEqual(_back_count(device), 1)
 
     def test_menu_missing_delete_option_backs_out_and_keeps_target(self) -> None:
         """浮层缺少“删除消息”时按一次 BACK 关闭并回到仍有目标的列表。"""
