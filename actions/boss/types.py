@@ -154,8 +154,14 @@ class BossActionError(Exception):
         operation_id: str | None,
         effect_may_have_occurred: bool = False,
         device_operation_id: str | None = None,
+        trace_available: bool = True,
+        trace_error: str | None = None,
     ) -> None:
-        """创建可关联的业务动作错误，不携带 UI 文本或设备输出正文。"""
+        """创建可关联的业务动作错误，不携带 UI 文本或设备输出正文。
+
+        ``trace_available``/``trace_error`` 向后兼容：缺省为可用且无原因，由设备
+        错误映射处填入，供工作流记录 trace 不可用标记。
+        """
 
         self.reason = reason
         self.page = page
@@ -163,4 +169,6 @@ class BossActionError(Exception):
         self.operation_id = operation_id
         self.effect_may_have_occurred = effect_may_have_occurred
         self.device_operation_id = device_operation_id
+        self.trace_available = bool(trace_available)
+        self.trace_error = trace_error
         super().__init__(f"BOSS action failed: {reason}")

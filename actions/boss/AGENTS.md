@@ -23,6 +23,8 @@
 
 ## 公共合同
 
+2026-12-09 trace 不可用字段：`BossActionError` 新增向后兼容的 `trace_available`（默认 true）/`trace_error`（默认 None）。`BossActions._run_action` 在 DeviceError→BossActionError 映射处填入设备错误的同名字段，并在既有 `BossActionError` 出口按当前 trace 刷新，使工作流可判断本次动作失败时设备 JSONL trace 是否可用；字段不改变动作成功/失败/unknown 判定、重试或停止条件，也不包含路径或异常正文。
+
 消息列表的 `status_evidence` 中，`filter_control_absent` 表示已识别列表、没有可见筛选按钮且未显示筛选面板。点击筛选入口一次后，动作会在剩余预算内按短间隔轮询等待 `ll_filter_container` 出现（建议 0.25 秒、上限 3 秒或剩余预算较小值），出现即继续；超时仍按 `filter_panel_unconfirmed`/`filter_option_unavailable` 如实失败，且不在面板未出现时点击任何选项坐标。
 
 2026-12-09 筛选面板展开等待修正：`set_conversation_filter` 打开面板后，原先固定 3 次、每次 0.25 秒（约 0.75 秒）的读取低于实机约 1.5 秒的面板动画，常把列表页当作面板而报 `filter_option_unavailable`。现改为受共享总预算约束的有界轮询：读取到 `ll_filter_container` 即继续，否则每轮最多睡 `min(0.25, 距本地轮询上限)`，本地轮询上限为 `min(总截止时刻, 当前 + 3 秒)`；预算极小时不会睡眠越界，超时后仍以原错误码如实失败且零选项点击。离线合成回归新增 3 方法（4 次读列表后才出现面板仍成功、始终不出现面板报稳定错误且仅一次入口点击、0.1 秒预算不越界睡眠）；本轮未操作手机、未连接真实库。

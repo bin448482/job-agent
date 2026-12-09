@@ -623,6 +623,7 @@ def record_graph_action_result(
     evidence: dict[str, Any] | None = None,
     observed: bool = False,
     device_operation_id: str | None = None,
+    device_trace: dict[str, Any] | None = None,
 ) -> bool:
     """幂等记录图动作结果，并允许 ``unknown`` 凭新证据升级为终态。
 
@@ -630,8 +631,8 @@ def record_graph_action_result(
     才可升级为 ``performed``/``not_performed``。已终态记录不因重复写入而
     改变，也不允许在无新证据时反转。
 
-    ``device_operation_id`` 仅在调用方提供时写入决策 JSON 的顶层，缺省时
-    不写该键，也从不写 null。
+    ``device_operation_id`` 与 ``device_trace`` 仅在调用方提供时写入决策 JSON 的
+    顶层，缺省时不写该键，也从不写 null。
     """
 
     if result not in {"performed", "unknown", "not_performed"}:
@@ -640,6 +641,8 @@ def record_graph_action_result(
         raise RecordError("graph_action_evidence_invalid")
     if device_operation_id is not None and not isinstance(device_operation_id, str):
         raise RecordError("graph_action_device_operation_id_invalid")
+    if device_trace is not None and not isinstance(device_trace, dict):
+        raise RecordError("graph_action_device_trace_invalid")
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
     subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
     now = ctx.now_local()
@@ -656,6 +659,8 @@ def record_graph_action_result(
         value = _decode_record_json(row["decision_value"])
         if device_operation_id is not None:
             value["device_operation_id"] = device_operation_id
+        if device_trace is not None:
+            value["device_trace"] = dict(device_trace)
         current_state = value.get("state")
         db_state = row["action_result"]
         transition = {
@@ -951,6 +956,7 @@ def record_message_cleanup_result(
     subject_key: str,
     evidence: dict[str, Any] | None = None,
     device_operation_id: str | None = None,
+    device_trace: dict[str, Any] | None = None,
 ) -> bool:
     """幂等记录一次清理派发结果，拒绝把已终态改成不同结果。
 
@@ -960,8 +966,8 @@ def record_message_cleanup_result(
     但提供新的不同证据时，仅追加一条观察 transition，既有证据与终态保持不变。
     写入失败即抛错，调用方必须停止后续外部动作。
 
-    ``device_operation_id`` 仅在调用方提供时写入决策 JSON 的顶层，缺省时
-    不写该键，也从不写 null。
+    ``device_operation_id`` 与 ``device_trace`` 仅在调用方提供时写入决策 JSON 的
+    顶层，缺省时不写该键，也从不写 null。
     """
 
     if result not in _MESSAGE_CLEANUP_RESULTS:
@@ -970,6 +976,8 @@ def record_message_cleanup_result(
         raise RecordError("message_cleanup_evidence_invalid")
     if device_operation_id is not None and not isinstance(device_operation_id, str):
         raise RecordError("message_cleanup_device_operation_id_invalid")
+    if device_trace is not None and not isinstance(device_trace, dict):
+        raise RecordError("message_cleanup_device_trace_invalid")
     subject_key = _validate_record_key(subject_key, "message_cleanup_subject_invalid")
     now = ctx.now_local()
     _begin_immediate(ctx.connection)
@@ -988,6 +996,8 @@ def record_message_cleanup_result(
         value = _decode_record_json(row["decision_value"])
         if device_operation_id is not None:
             value["device_operation_id"] = device_operation_id
+        if device_trace is not None:
+            value["device_trace"] = dict(device_trace)
         provided = None if evidence is None else dict(evidence)
         transition: dict[str, Any] = {"from": current, "to": result, "at": now}
         if provided is not None:
@@ -2367,13 +2377,16 @@ def finish_decision(
     *,
     action_taken: bool,
     device_operation_id: str | None = None,
+    device_trace: dict[str, Any] | None = None,
 ) -> None:
     """写入动作实际结果；pending 或 unknown 永不伪装成未执行。
 
-    ``device_operation_id`` 仅在调用方提供时写入决策 JSON 的顶层，缺省时
-    不写该键，也从不写 null。
+    ``device_operation_id`` 与 ``device_trace`` 仅在调用方提供时写入决策 JSON 的
+    顶层，缺省时不写该键，也从不写 null。
     """
 
+    if device_trace is not None and not isinstance(device_trace, dict):
+        raise RecordError("decision_device_trace_invalid")
     now = ctx.now_local()
     with transaction(ctx.connection):
         row = ctx.connection.execute(
@@ -2382,7 +2395,7 @@ def finish_decision(
         ).fetchone()
         if row is None:
             raise RecordError("decision_update_failed")
-        if device_operation_id is not None:
+        if device_operation_id is not None or device_trace is not None:
             try:
                 value = _decode_record_json(row["decision_value"])
             except RecordError:
@@ -2393,7 +2406,10 @@ def finish_decision(
                     "version": _HR_RECORD_VERSION,
                     "original": original if isinstance(original, str) else None,
                 }
-            value["device_operation_id"] = device_operation_id
+            if device_operation_id is not None:
+                value["device_operation_id"] = device_operation_id
+            if device_trace is not None:
+                value["device_trace"] = dict(device_trace)
             encoded = _record_json(value)
         else:
             encoded = row["decision_value"]

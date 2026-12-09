@@ -12,6 +12,7 @@ from typing import Callable
 
 from actions.boss import BossActionError, BossActions, JobDetail, JobSummary, JobsSource, PageKind
 from actions.device.interface import DeviceError, DeviceState
+from actions.device.trace import trace_unavailable_marker
 
 from ..context import RunContext
 from .. import monitor, records
@@ -161,6 +162,7 @@ def _stop_for_action_error(
             "unknown" if error.effect_may_have_occurred else "failed",
             action_taken=error.effect_may_have_occurred,
             device_operation_id=device_operation_id,
+            device_trace=trace_unavailable_marker(error),
         )
     try:
         return _finish(
@@ -201,6 +203,8 @@ def run_new_job_batch(
     counts = _Counts()
     errors: list[str] = []
     journal = monitor.journal_for(ctx.operation_id)
+    device_trace = getattr(getattr(actions, "device", None), "trace", None)
+    monitor.note_device_trace(journal, device_trace)
     if records.pending_operation_ids(ctx.connection):
         return _result(ctx, counts, status="paused", reason="pending_operation", errors=["pending_operation"])
     if any(row['decision_type'] not in {'conversation_start', 'send_text'}
@@ -215,6 +219,8 @@ def run_new_job_batch(
         device_state = actions.device.get_state(timeout_s=_remaining_timeout(ctx))
     except DeviceError as error:
         return _result(ctx, counts, status="skipped", reason=error.reason, errors=[error.reason])
+    finally:
+        monitor.note_device_trace(journal, device_trace)
     if device_state != DeviceState.READY:
         return _result(ctx, counts, status="skipped", reason=f"device_{device_state.value}", errors=[])
 
@@ -451,6 +457,7 @@ def run_new_job_batch(
                 records.finish_decision(
                     ctx, send_decision, result,
                     action_taken=sent.status in {"unknown", "failed"},
+                    device_trace=trace_unavailable_marker(device_trace),
                 )
                 reason = sent.reason or "send_not_verified"
                 return _finish(ctx, counts, status="paused", reason=reason, errors=[reason],
@@ -492,6 +499,8 @@ def run_new_job_batch(
     except Exception:
         return _finish(ctx, counts, status="paused", reason="workflow_failed", errors=["workflow_failed"],
                        operation_status="paused")
+    finally:
+        monitor.note_device_trace(journal, device_trace)
 
 
 def new_operation_id() -> str:

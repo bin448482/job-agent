@@ -57,6 +57,14 @@ def _safe_error_summary(returncode: int) -> str:
     return f"ADB command failed with exit code {returncode}"
 
 
+def _attach_trace_state(error: DeviceError, trace: TraceContext) -> DeviceError:
+    """把当前 trace 可用性附到设备错误上，再原样上抛以保持既有错误语义。"""
+
+    error.trace_available = trace.available
+    error.trace_error = trace.error
+    return error
+
+
 @contextmanager
 def _device_operation(
     device: AndroidAdbDevice,
@@ -98,7 +106,7 @@ def _device_operation(
             error_type=type(error).__name__,
             error_summary=str(error),
         )
-        raise
+        raise _attach_trace_state(error, trace)
     else:
         trace.record(
             operation_id=operation_id,
@@ -323,7 +331,7 @@ def list_devices(
             error_type=type(error).__name__,
             error_summary=str(error),
         )
-        raise
+        raise _attach_trace_state(error, actual_trace)
 
     actual_trace.record(
         operation_id=operation_id,
@@ -386,7 +394,7 @@ class AndroidAdbDevice:
                 error_type=type(error).__name__,
                 error_summary=str(error),
             )
-            raise
+            raise _attach_trace_state(error, self.trace)
         self.trace.record(
             operation_id=operation_id,
             operation="get_state",
@@ -467,6 +475,8 @@ class AndroidAdbDevice:
                 log_path=self.trace.log_path,
                 effect_may_have_occurred=False,
                 message="ADB command exceeded its remaining timeout budget before dispatch",
+                trace_available=self.trace.available,
+                trace_error=self.trace.error,
             )
             self.trace.record(
                 level="ERROR",
@@ -510,7 +520,7 @@ class AndroidAdbDevice:
                 error_type=type(error).__name__,
                 error_summary=str(error),
             )
-            raise
+            raise _attach_trace_state(error, self.trace)
 
         self.trace.record(
             operation_id=operation_id,

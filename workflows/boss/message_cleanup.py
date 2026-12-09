@@ -25,6 +25,7 @@ from actions.boss.messages import (
     ConversationSummary,
 )
 from actions.boss.types import BossActionError, DeleteConversationResult, ListPage, PageState
+from actions.device.trace import trace_unavailable_marker
 from workflows import monitor
 
 if TYPE_CHECKING:
@@ -662,12 +663,15 @@ def run_message_cleanup(
     except Exception:
         journal = None
         owns_journal = False
+    device_trace = getattr(getattr(actions, "device", None), "trace", None)
+    monitor.note_device_trace(journal, device_trace)
     if owns_journal:
         _emit(journal, "run.start", status="running")
 
     def _finish(result: dict[str, Any]) -> dict[str, Any]:
         """写入 summary（以及独立运行时的 run.end）后返回扫描结果。"""
 
+        monitor.note_device_trace(journal, device_trace)
         _emit(
             journal, "summary", status=result.get("status"), reason=result.get("reason"),
             count=int(result.get("eligible_conversations") or 0),
@@ -1165,10 +1169,12 @@ def _reserve_and_delete(
         return "not_performed", None, None
     _emit(journal, "delete.start", action=target_hash)
     device_operation_id: str | None = None
+    device_trace: dict[str, Any] | None = None
     try:
         action = actions.delete_conversation(ref, timeout_s=remaining)
     except BossActionError as error:
         device_operation_id = error.device_operation_id
+        device_trace = trace_unavailable_marker(error)
         action = DeleteConversationResult(
             status="unknown", reason="action_error", target_key=None,
             page_before=None, page_after=None, before=None, menu=None,
@@ -1186,6 +1192,10 @@ def _reserve_and_delete(
         outcome = "not_performed"
     else:
         outcome = "unknown"
+    if device_trace is None and outcome != "performed":
+        device_trace = trace_unavailable_marker(
+            getattr(getattr(actions, "device", None), "trace", None)
+        )
     evidence = {
         "status": action.status,
         "reason": action.reason,
@@ -1196,7 +1206,7 @@ def _reserve_and_delete(
         evidence["evidence_ref"] = evidence_ref
     if not _safe_record(
         ctx, lease.decision_id, outcome, subject_key=subject_key, evidence=evidence,
-        device_operation_id=device_operation_id,
+        device_operation_id=device_operation_id, device_trace=device_trace,
     ):
         return "audit_failed", action, evidence_ref
     return outcome, action, evidence_ref
@@ -1210,6 +1220,7 @@ def _safe_record(
     subject_key: str,
     evidence: dict[str, Any] | None = None,
     device_operation_id: str | None = None,
+    device_trace: dict[str, Any] | None = None,
 ) -> bool:
     """回写清理结果；任何异常都视为审计失败，调用方必须停止后续删除。"""
 
@@ -1218,7 +1229,7 @@ def _safe_record(
     try:
         records.record_message_cleanup_result(
             ctx, decision_id, result, subject_key=subject_key, evidence=evidence,
-            device_operation_id=device_operation_id,
+            device_operation_id=device_operation_id, device_trace=device_trace,
         )
         return True
     except Exception:
@@ -1300,12 +1311,15 @@ def run_message_cleanup_delete(
     except Exception:
         journal = None
         owns_journal = False
+    device_trace = getattr(getattr(actions, "device", None), "trace", None)
+    monitor.note_device_trace(journal, device_trace)
     if owns_journal:
         _emit(journal, "run.start", status="running")
 
     def _finish(result: dict[str, Any]) -> dict[str, Any]:
         """写入 summary（以及独立运行时的 run.end）后返回删除结果。"""
 
+        monitor.note_device_trace(journal, device_trace)
         _emit(
             journal, "summary", status=result.get("status"), reason=result.get("reason"),
             count=int(result.get("scanned_conversations") or 0),
