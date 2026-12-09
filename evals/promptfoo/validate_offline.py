@@ -297,8 +297,9 @@ def _local_model_server(cases: list[dict[str, Any]]):
 
 
 def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scratch: Path) -> None:
-    """核对动态断言、逐例 rubric、固定分母和本地诊断 dry-run。"""
+    """核对动态断言、逐例 rubric、按黄金集推导的分母和本地诊断 dry-run。"""
 
+    case_count = len(cases)
     for case in cases:
         expected = case["expected"]
         assertion_names = [
@@ -323,18 +324,18 @@ def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scrat
     config_dir.mkdir()
     config_path = _write_config(config_dir, cases)
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    _require(len(config["tests"]) == 14, "formal_testcase_denominator_not_14")
-    _require(len({row["description"] for row in config["tests"]}) == 14,
+    _require(len(config["tests"]) == case_count, "formal_testcase_denominator_mismatch")
+    _require(len({row["description"] for row in config["tests"]}) == case_count,
              "dynamic_rubric_not_unique_per_case")
 
     good_path = scratch / "good-result.json"
     good_path.write_text(json.dumps(_synthetic_result(cases)), encoding="utf-8")
     good = _summarize_eval(good_path, cases)
-    _require(good["case_count"] == 14 and good["hard_case_passed"] == 14,
+    _require(good["case_count"] == case_count and good["hard_case_passed"] == case_count,
              "synthetic_positive_runner_case_failed")
     _require(good["rubric"] == {
-        "total": 14, "passed": 14, "failed": 0, "score_count": 14,
-        "scores": [1.0] * 14, "mean_score": 1.0,
+        "total": case_count, "passed": case_count, "failed": 0, "score_count": case_count,
+        "scores": [1.0] * case_count, "mean_score": 1.0,
     }, "rubric_positive_denominator_failed")
 
     bad_payload = _synthetic_result(cases)
@@ -356,9 +357,9 @@ def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scrat
     bad = _summarize_eval(bad_path, cases)
     _require(bad["hard_assertions"]["total"] == good["hard_assertions"]["total"],
              "hard_assertion_denominator_drifted")
-    _require(bad["rubric"]["total"] == 14 and bad["rubric"]["failed"] >= 3,
+    _require(bad["rubric"]["total"] == case_count and bad["rubric"]["failed"] >= 3,
              "missing_or_duplicate_case_escaped_rubric_denominator")
-    _require(bad["hard_case_passed"] < 14, "synthetic_negative_runner_case_not_detected")
+    _require(bad["hard_case_passed"] < case_count, "synthetic_negative_runner_case_not_detected")
 
     package_entry = HERE / "node_modules" / "promptfoo" / "dist" / "src" / "main.js"
     if package_entry.is_file():
@@ -389,13 +390,13 @@ def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scrat
         _require(local_summary["promptfoo_exit_code"] == 0,
                  "local_promptfoo_cli_smoke_failed")
         local_runtime = local_summary["runtime"]
-        _require(local_runtime.get("hard_case_passed") == 14,
+        _require(local_runtime.get("hard_case_passed") == case_count,
                  "local_promptfoo_hard_positive_case_failed")
         _require(local_runtime.get("rubric") == {
-            "total": 14, "passed": 14, "failed": 0, "score_count": 14,
-            "scores": [1.0] * 14, "mean_score": 1.0,
+            "total": case_count, "passed": case_count, "failed": 0, "score_count": case_count,
+            "scores": [1.0] * case_count, "mean_score": 1.0,
         }, "local_promptfoo_rubric_positive_case_failed")
-        _require(stats["decision"] == 14 and stats["judge"] == 14 and stats["unknown"] == 0,
+        _require(stats["decision"] == case_count and stats["judge"] == case_count and stats["unknown"] == 0,
                  "local_mock_provider_call_counts_failed")
 
     input_path = root / "tests" / "testdata" / "hr_reply_golden.json"
