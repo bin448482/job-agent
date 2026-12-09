@@ -974,6 +974,34 @@ class BossMessagesTests(unittest.TestCase):
                     if expected_bottom is None:
                         self.assertNotIn("list_complete", result.status_evidence)
 
+    def test_scroll_preserves_current_filter_source(self) -> None:
+        """滚动读取沿用当前筛选来源，避免把已应用筛选降级为 existing_filter。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-scroll-filter-source", log_dir=log_dir)
+            actions = _actions(_FakeDevice(trace, [
+                _messages_xml(filter_active=True), _messages_xml(filter_active=True),
+            ]))
+            actions._conversation_filter_source = "read"
+            result = actions.scroll_conversations("down", timeout_s=2.0)
+
+        self.assertEqual(result.filter_source, "read")
+        self.assertTrue(result.filter_active)
+        self.assertEqual(result.items[0].filter_source, "read")
+
+    def test_scroll_without_known_filter_source_keeps_existing_filter(self) -> None:
+        """未注入筛选来源时沿用 existing_filter，不伪造已读来源。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-scroll-filter-existing", log_dir=log_dir)
+            actions = _actions(_FakeDevice(trace, [
+                _messages_xml(filter_active=True), _messages_xml(filter_active=True),
+            ]))
+            result = actions.scroll_conversations("down", timeout_s=2.0)
+
+        self.assertEqual(result.filter_source, "existing_filter")
+        self.assertTrue(result.filter_active)
+
     def test_duplicate_identity_is_ambiguous_without_collapsing_rows(self) -> None:
         """重复可见联系人保留两行并标记歧义，不能只按文本点击。"""
 

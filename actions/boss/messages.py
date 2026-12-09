@@ -1170,7 +1170,10 @@ def scroll_conversations(
 
     if direction not in {"up", "down"}:
         raise ValueError("direction must be up or down")
-    before = _read_list_snapshot(actions, deadline, operation_id)
+    before = _read_list_snapshot(
+        actions, deadline, operation_id,
+        filter_source=getattr(actions, "_conversation_filter_source", None),
+    )
     page = before.page
     assert page is not None
     _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
