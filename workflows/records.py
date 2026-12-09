@@ -622,18 +622,24 @@ def record_graph_action_result(
     subject_key: str,
     evidence: dict[str, Any] | None = None,
     observed: bool = False,
+    device_operation_id: str | None = None,
 ) -> bool:
     """幂等记录图动作结果，并允许 ``unknown`` 凭新证据升级为终态。
 
     ``unknown`` 每次只读取证都写入审计与尝试计数；只有同时满足业务证据时
     才可升级为 ``performed``/``not_performed``。已终态记录不因重复写入而
     改变，也不允许在无新证据时反转。
+
+    ``device_operation_id`` 仅在调用方提供时写入决策 JSON 的顶层，缺省时
+    不写该键，也从不写 null。
     """
 
     if result not in {"performed", "unknown", "not_performed"}:
         raise RecordError("graph_action_result_invalid")
     if evidence is not None and not isinstance(evidence, dict):
         raise RecordError("graph_action_evidence_invalid")
+    if device_operation_id is not None and not isinstance(device_operation_id, str):
+        raise RecordError("graph_action_device_operation_id_invalid")
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
     subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
     now = ctx.now_local()
@@ -648,6 +654,8 @@ def record_graph_action_result(
         if row is None:
             raise RecordError("graph_action_update_target_invalid")
         value = _decode_record_json(row["decision_value"])
+        if device_operation_id is not None:
+            value["device_operation_id"] = device_operation_id
         current_state = value.get("state")
         db_state = row["action_result"]
         transition = {
@@ -942,6 +950,7 @@ def record_message_cleanup_result(
     *,
     subject_key: str,
     evidence: dict[str, Any] | None = None,
+    device_operation_id: str | None = None,
 ) -> bool:
     """幂等记录一次清理派发结果，拒绝把已终态改成不同结果。
 
@@ -950,12 +959,17 @@ def record_message_cleanup_result(
     真正的无操作（整行不变，含 ``updated_at``），返回 ``False``。同一结果
     但提供新的不同证据时，仅追加一条观察 transition，既有证据与终态保持不变。
     写入失败即抛错，调用方必须停止后续外部动作。
+
+    ``device_operation_id`` 仅在调用方提供时写入决策 JSON 的顶层，缺省时
+    不写该键，也从不写 null。
     """
 
     if result not in _MESSAGE_CLEANUP_RESULTS:
         raise RecordError("message_cleanup_result_invalid")
     if evidence is not None and not isinstance(evidence, dict):
         raise RecordError("message_cleanup_evidence_invalid")
+    if device_operation_id is not None and not isinstance(device_operation_id, str):
+        raise RecordError("message_cleanup_device_operation_id_invalid")
     subject_key = _validate_record_key(subject_key, "message_cleanup_subject_invalid")
     now = ctx.now_local()
     _begin_immediate(ctx.connection)
@@ -972,6 +986,8 @@ def record_message_cleanup_result(
             raise RecordError("message_cleanup_update_target_invalid")
         current = _message_cleanup_state(row["action_result"], row["decision_value"])
         value = _decode_record_json(row["decision_value"])
+        if device_operation_id is not None:
+            value["device_operation_id"] = device_operation_id
         provided = None if evidence is None else dict(evidence)
         transition: dict[str, Any] = {"from": current, "to": result, "at": now}
         if provided is not None:
@@ -2350,15 +2366,42 @@ def finish_decision(
     result: str,
     *,
     action_taken: bool,
+    device_operation_id: str | None = None,
 ) -> None:
-    """写入动作实际结果；pending 或 unknown 永不伪装成未执行。"""
+    """写入动作实际结果；pending 或 unknown 永不伪装成未执行。
+
+    ``device_operation_id`` 仅在调用方提供时写入决策 JSON 的顶层，缺省时
+    不写该键，也从不写 null。
+    """
 
     now = ctx.now_local()
     with transaction(ctx.connection):
+        row = ctx.connection.execute(
+            """SELECT decision_value FROM workflow_decisions WHERE id = ? AND operation_id = ?""",
+            (decision_id, ctx.operation_id),
+        ).fetchone()
+        if row is None:
+            raise RecordError("decision_update_failed")
+        if device_operation_id is not None:
+            try:
+                value = _decode_record_json(row["decision_value"])
+            except RecordError:
+                value = None
+            if value is None:
+                original = row["decision_value"]
+                value = {
+                    "version": _HR_RECORD_VERSION,
+                    "original": original if isinstance(original, str) else None,
+                }
+            value["device_operation_id"] = device_operation_id
+            encoded = _record_json(value)
+        else:
+            encoded = row["decision_value"]
         cursor = ctx.connection.execute(
             """UPDATE workflow_decisions SET action_taken = ?, action_result = ?,
-               action_at = ?, updated_at = ? WHERE id = ? AND operation_id = ?""",
-            (int(action_taken), result, now, now, decision_id, ctx.operation_id),
+               action_at = ?, updated_at = ?, decision_value = ? WHERE id = ? AND operation_id = ?""",
+            (int(action_taken), result, now, now, encoded,
+             decision_id, ctx.operation_id),
         )
         if cursor.rowcount != 1:
             raise RecordError("decision_update_failed")

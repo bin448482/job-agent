@@ -9,6 +9,11 @@
 - 本目录不实现设备原语或页面动作；设备与 BOSS 页面能力由 `actions/device/`、`actions/boss/` 提供。
 - 工作流使用现有 SQLite 九表；除 LangGraph 检查点文件外，不新增业务表或调度引擎。
 
+## 记录持久化
+
+`records.py` 的结果写入函数支持可选顶层字段 `device_operation_id`：
+`record_graph_action_result()`、`record_message_cleanup_result()` 和 `finish_decision()` 均接受关键字参数 `device_operation_id: str | None = None`。仅当调用方提供非 `None` 值时，该键才写入 `workflow_decisions.decision_value` JSON；缺省时不写该键，也从不写 null。字段值来自 `BossActionError.device_operation_id`（op-N 格式），来源包括 `unread_graph` 的顶部动作/发送失败、`new_jobs` 的 conversation_start/send_text 失败、`message_cleanup` 的 delete_conversation 结果。不改 database/schema.sql、database/models.py、database/queries.py；不新增表/列/迁移；对旧记录无影响。
+
 ## 文件分类
 
 文件按职责拆分，不按“每个文件一个工作流”拆分：

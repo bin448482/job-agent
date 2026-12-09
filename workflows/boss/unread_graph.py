@@ -1907,8 +1907,13 @@ class _UnreadGraphNodes:
     def _record_graph(
         self, lease: records.GraphActionLease, result: str, conversation_key: str,
         evidence: dict[str, Any], *, observed: bool,
+        device_operation_id: str | None = None,
     ) -> bool:
-        """写入具体动作步骤结果；失败时暂停，绝不把未记录当成功继续。"""
+        """写入具体动作步骤结果；失败时暂停，绝不把未记录当成功继续。
+
+        ``device_operation_id`` 仅在调用方提供时写入决策 JSON 的顶层，缺省时
+        不写该键，也从不写 null。
+        """
 
         try:
             records.record_graph_action_result(
@@ -1917,6 +1922,7 @@ class _UnreadGraphNodes:
                 subject_key=conversation_key,
                 evidence=evidence,
                 observed=observed,
+                device_operation_id=device_operation_id,
             )
         except records.RecordError:
             self._set_pause("graph_action_record_failed")
@@ -2230,7 +2236,7 @@ class _UnreadGraphNodes:
             tapped = self.r.actions.tap_chat_shortcut("resume", timeout_s=_timeout(self.r.ctx))
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
-            if not self._record_graph(lease, result, conversation_key, {"action": "resume", "stage": "tap"}, observed=False):
+            if not self._record_graph(lease, result, conversation_key, {"action": "resume", "stage": "tap"}, observed=False, device_operation_id=error.device_operation_id):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
                 return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
@@ -2398,7 +2404,7 @@ class _UnreadGraphNodes:
             tapped = self.r.actions.tap_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
-            if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry"}, observed=False):
+            if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry"}, observed=False, device_operation_id=error.device_operation_id):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
                 return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
@@ -2486,7 +2492,7 @@ class _UnreadGraphNodes:
             confirmed = self.r.actions.confirm_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
-            if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "confirm"}, observed=False):
+            if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "confirm"}, observed=False, device_operation_id=error.device_operation_id):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
                 return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
@@ -2892,7 +2898,7 @@ class _UnreadGraphNodes:
                 self._record_graph(
                     send_lease, "unknown" if action_result == "unknown" else "not_performed",
                     target_key, {"action": "reply", "step": "send", "reason": error.reason},
-                    observed=False,
+                    observed=False, device_operation_id=error.device_operation_id,
                 )
             records.record_hr_reply_result(owner, reply_decision_id, action_result)
             self.r.counts["input_method_restore_failed"] += 1

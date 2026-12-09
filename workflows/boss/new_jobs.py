@@ -154,11 +154,13 @@ def _stop_for_action_error(
     reason = error.reason
     errors.append(reason)
     if decision_id is not None:
+        device_operation_id = getattr(error, "device_operation_id", None)
         records.finish_decision(
             ctx,
             decision_id,
             "unknown" if error.effect_may_have_occurred else "failed",
             action_taken=error.effect_may_have_occurred,
+            device_operation_id=device_operation_id,
         )
     try:
         return _finish(
