@@ -27,6 +27,12 @@ if TYPE_CHECKING:
     from .unread_recovery import UnreadRecovery
 
 
+# 补读历史会持续向上滚动；至少为后续发送保留足够预算，低于该值不再补读。
+HISTORY_RESERVE_SECONDS = 90.0
+# 连续多少个视口签名不变视为到达边界或无法继续移动；不设固定屏数上限。
+HISTORY_STAGNANT_LIMIT = 2
+
+
 def _timeout(ctx: RunContext) -> float:
     """每次设备操作都共享本轮剩余时间。"""
 
@@ -160,6 +166,169 @@ def _analyze_snapshot(
     return "performed", None, segment, identities
 
 
+def _stable_message_key(message: Message) -> tuple:
+    """为跨视口去重生成稳定键：优先平台消息 ID，缺失时用可见内容与时间。"""
+
+    if message.message_id:
+        return ("id", message.message_id)
+    return (
+        "observed",
+        message.direction.value,
+        message.type.value,
+        message.content or "",
+        message.timestamp_text or "",
+    )
+
+
+def _viewport_signature(messages: list[Message] | tuple[Message, ...]) -> tuple[tuple, ...]:
+    """把一屏消息压缩为有序稳定键，用于判断视图是否仍在移动。"""
+
+    return tuple(_stable_message_key(message) for message in messages)
+
+
+def _target_message_key(
+    messages: list[Message],
+    *,
+    ref: ConversationRef,
+    conversation_key: str | None,
+    history_start: bool,
+) -> str | None:
+    """按采集同一规则计算最新视口的目标入站键；用于补读后核对目标仍在底部。"""
+
+    if not conversation_key:
+        return None
+    result, _, segment, identities = _analyze_snapshot(
+        messages, history_start=history_start, conversation_key=conversation_key,
+    )
+    if result != "performed" or not segment:
+        return None
+    return _message_key(_message_namespace(ref, conversation_key), identities[-1])
+
+
+def collect_conversation_history(
+    ctx: RunContext,
+    actions: BossActions,
+    ref: ConversationRef,
+    view: ConversationView,
+    *,
+    conversation_key: str | None,
+) -> dict:
+    """打开会话并保存当前视口后只读向上补读 JD 历史，再回到底部。
+
+    向上滚动按稳定消息键去重合并，保持从旧到新；连续两次视图签名不变或明确到
+    顶部即停。随后向下滚回底部，连续两次视图签名不变或明确看到最新尾部即停。
+    不设固定屏数，唯一硬上限是本次运行总时间预算。重新读取最新视口并要求签名
+    与补读前一致、目标入站仍在，否则抛 ``history_restore_unconfirmed`` 暂停，
+    不在错误页面决策或发送。向上滚动失败保留已收集历史继续回到底部；剩余预算
+    不足以完成后续发送时直接跳过补读，完全不移动当前视口。
+    """
+
+    baseline = list(view.messages)
+    baseline_signature = _viewport_signature(baseline)
+    merged = list(baseline)
+    seen = {_stable_message_key(message) for message in merged}
+    reached_top = view.history_start_visible is True
+    partial = False
+    skipped = False
+    scrolled = False
+
+    if not reached_top and ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
+        # 预算不足以保证补读后仍能完成发送：保持原视口，不冒险滚动。
+        skipped = True
+    elif not reached_top:
+        last_signature = baseline_signature
+        stagnant = 0
+        try:
+            while True:
+                if ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
+                    break
+                scrolled = True
+                viewport = actions.scroll_conversation(
+                    "up", timeout_s=_timeout(ctx), expected_ref=ref,
+                )
+                signature = _viewport_signature(viewport.messages)
+                if signature == last_signature:
+                    stagnant += 1
+                else:
+                    stagnant = 0
+                last_signature = signature
+                older: list[Message] = []
+                for message in viewport.messages:
+                    key = _stable_message_key(message)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    older.append(message)
+                merged = older + merged
+                if viewport.history_start_visible is True:
+                    reached_top = True
+                    break
+                if stagnant >= HISTORY_STAGNANT_LIMIT:
+                    break
+        except BossActionError:
+            # 向上滚动失败只损失补读范围；仍需尝试回到底部并核对最新视口。
+            partial = True
+
+    if scrolled:
+        stagnant = 0
+        try:
+            while True:
+                if ctx.remaining_seconds() <= 0:
+                    raise records.RecordError("history_restore_unconfirmed")
+                viewport = actions.scroll_conversation(
+                    "down", timeout_s=_timeout(ctx), expected_ref=ref,
+                )
+                signature = _viewport_signature(viewport.messages)
+                if viewport.latest_tail_visible is True:
+                    break
+                if signature == last_signature:
+                    stagnant += 1
+                    if stagnant >= HISTORY_STAGNANT_LIMIT:
+                        break
+                else:
+                    stagnant = 0
+                last_signature = signature
+            fresh = actions.read_conversation(
+                expected_ref=ref, timeout_s=_timeout(ctx),
+            )
+        except BossActionError as error:
+            raise records.RecordError("history_restore_unconfirmed") from error
+        if _viewport_signature(fresh.messages) != baseline_signature:
+            raise records.RecordError("history_restore_unconfirmed")
+        history_start = view.history_start_visible is True or reached_top
+        target_key = _target_message_key(
+            baseline, ref=ref, conversation_key=conversation_key,
+            history_start=history_start,
+        )
+        fresh_target = _target_message_key(
+            list(fresh.messages), ref=ref, conversation_key=conversation_key,
+            history_start=history_start,
+        )
+        if target_key is not None and fresh_target != target_key:
+            raise records.RecordError("history_restore_unconfirmed")
+
+    return {
+        "messages": tuple(merged),
+        "reached_top": reached_top,
+        "partial": partial,
+        "skipped": skipped,
+    }
+
+
+def _history_messages(current: list[Message], history: dict) -> list[Message]:
+    """从补读结果中取早于最新视口的消息，按稳定键排除当前视口消息。"""
+
+    current_keys = {_stable_message_key(message) for message in current}
+    merged = history.get("messages") if isinstance(history, dict) else None
+    if not isinstance(merged, (list, tuple)):
+        return []
+    return [
+        message for message in merged
+        if isinstance(message, Message)
+        and _stable_message_key(message) not in current_keys
+    ]
+
+
 def _capture_payload(
     ctx: RunContext,
     ref: ConversationRef,
@@ -178,8 +347,15 @@ def _capture_payload(
     segment: list[int],
     keys: dict[int, str],
     complete: bool,
+    history: list[Message] | None = None,
+    history_meta: dict | None = None,
 ) -> dict:
-    """构造可独立查询的按时间排序快照，并保留读取边界和消息证据键。"""
+    """构造可独立查询的按时间排序快照，并保留读取边界和消息证据键。
+
+    ``messages`` 只承载最新视口并决定正式消息证据；补读到的更早消息单独保存在
+    ``history_messages``，只供快照审计和语义判断上下文，不参与 ``inbound_keys``、
+    ``target_message_key`` 或 ``hr_messages`` 的写入范围。
+    """
 
     rows = []
     for index, message in enumerate(messages):
@@ -193,6 +369,21 @@ def _capture_payload(
         if index in keys:
             row["key"] = keys[index]
         rows.append(row)
+    history_rows = [
+        {
+            "id": message.message_id,
+            "direction": message.direction.value,
+            "type": message.type.value,
+            "content": message.content,
+            "timestamp": message.timestamp_text,
+        }
+        for message in (history or [])
+    ]
+    if history_rows:
+        scope = "current_viewport_plus_history"
+    else:
+        scope = "full_history" if complete else "current_viewport"
+    meta = history_meta or {}
     inbound_keys = [keys[index] for index in segment if index in keys]
     target = inbound_keys[-1] if segment and len(inbound_keys) == len(segment) else None
     return {
@@ -207,12 +398,17 @@ def _capture_payload(
         "observed_at": ctx.now_local(),
         "source": "current_chat",
         "complete": complete,
-        "scope": "full_history" if complete else "current_viewport",
+        "scope": scope,
         "latest_tail_visible": tail,
         "history_start_visible": history_start,
+        "history_reached_top": bool(meta.get("reached_top")),
+        "history_partial": bool(meta.get("partial")),
+        "history_budget_skipped": bool(meta.get("skipped")),
+        "history_message_count": len(history_rows),
         "missing_or_truncated": sorted(missing),
         "context_refs": [item for item in refs if item],
         "messages": rows,
+        "history_messages": history_rows,
         "inbound_keys": inbound_keys,
         "target_message_key": target,
         "ref": _ref_payload(ref),
@@ -233,6 +429,8 @@ def _persist_partial(
     missing: set[str],
     refs: list[str | None],
     reason: str,
+    history: list[Message] | None = None,
+    history_meta: dict | None = None,
 ) -> None:
     """设备失败或预算耗尽时先落已读范围，保留 observation 供后续恢复。"""
 
@@ -253,6 +451,8 @@ def _persist_partial(
         segment=[],
         keys={},
         complete=False,
+        history=history,
+        history_meta=history_meta,
     )
     records.save_hr_capture(
         ctx,
@@ -315,8 +515,12 @@ def prepare_capture(opened: dict) -> dict:
 
     view = opened["view"]
     messages = list(view.messages)
+    history_meta = opened.get("history") if isinstance(opened.get("history"), dict) else {}
+    history_messages = _history_messages(messages, history_meta)
     tail = view.latest_tail_visible
-    history_start = view.history_start_visible is True
+    history_start = (
+        view.history_start_visible is True or history_meta.get("reached_top") is True
+    )
     refs = [view.context_ref]
     missing = set(view.missing_or_truncated)
     ctx = opened["ctx"]
@@ -328,7 +532,7 @@ def prepare_capture(opened: dict) -> dict:
     _persist_partial(
         ctx, ref, conversation_key, observation_key, capture_key, decision_id,
         messages, tail=tail, history_start=history_start, missing=missing, refs=refs,
-        reason="capture_in_progress",
+        reason="capture_in_progress", history=history_messages, history_meta=history_meta,
     )
     result, reason, segment, identities = _analyze_snapshot(
         messages, history_start=history_start, conversation_key=conversation_key,
@@ -354,6 +558,7 @@ def prepare_capture(opened: dict) -> dict:
         ctx, ref, conversation_key, observation_key, capture_key, decision_id, messages,
         tail=tail, history_start=history_start, missing=missing, refs=refs,
         result=result, reason=reason, segment=segment, keys=keys, complete=complete,
+        history=history_messages, history_meta=history_meta,
     )
     return {"capture": capture, "entries": entries}
 
@@ -470,10 +675,14 @@ def begin_capture_unread(
             stage="capture_read",
         )
     conversation_key = _register_conversation(ctx, ref)
+    history = collect_conversation_history(
+        ctx, actions, ref, view, conversation_key=conversation_key,
+    )
     return {
         "ctx": ctx,
         "ref": ref,
         "view": view,
+        "history": history,
         "conversation_key": conversation_key,
         "observation_key": key,
         "capture_key": capture_key,
@@ -603,10 +812,14 @@ def begin_resume_unread(
         capture_key = _capture_key(f"{observation_key}:{view.context_ref}")
     if conversation_key is None:
         conversation_key = _register_conversation(owner, ref)
+    history = collect_conversation_history(
+        owner, actions, ref, view, conversation_key=conversation_key,
+    )
     return {
         "ctx": owner,
         "ref": ref,
         "view": view,
+        "history": history,
         "conversation_key": conversation_key,
         "observation_key": observation_key,
         "capture_key": capture_key,
