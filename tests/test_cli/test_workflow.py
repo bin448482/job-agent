@@ -731,7 +731,7 @@ class _FakeCleanupActions:
             [], active=True, source="read",
         )
 
-    def scroll_conversations(self, direction, *, timeout_s):
+    def scroll_conversations(self, direction, *, timeout_s, before=None):
         """按滚动队列返回新视口；队列耗尽后重复最后一页并剔除已删除会话。"""
 
         self.scroll_calls.append(direction)

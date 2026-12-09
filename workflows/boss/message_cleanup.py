@@ -555,7 +555,9 @@ def _scroll_to_top(
             )
             return current, False, True
         try:
-            following = actions.scroll_conversations("up", timeout_s=remaining)
+            following = actions.scroll_conversations(
+                "up", timeout_s=remaining, before=current,
+            )
         except BossActionError as error:
             if not _is_budget_timeout(error, deadline):
                 raise
@@ -601,7 +603,9 @@ def _scroll_to_bottom(
             return current, False, gap, False, True
         previous = current
         try:
-            following = actions.scroll_conversations("down", timeout_s=remaining)
+            following = actions.scroll_conversations(
+                "down", timeout_s=remaining, before=current,
+            )
         except BossActionError as error:
             if not _is_budget_timeout(error, deadline):
                 raise
@@ -1088,7 +1092,9 @@ def _delete_by_screen(
         if remaining <= 0:
             return False, "budget_exhausted"
         try:
-            following = actions.scroll_conversations("down", timeout_s=remaining)
+            following = actions.scroll_conversations(
+                "down", timeout_s=remaining, before=current,
+            )
         except BossActionError as error:
             if not _is_budget_timeout(error, deadline):
                 raise
