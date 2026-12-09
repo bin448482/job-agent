@@ -20,7 +20,7 @@ def new_jobs_command(args: object) -> int:
     """校验 LLM 配置后创建设备 facade 并运行一次新职位批次。"""
 
     settings: Settings = getattr(args, "settings")
-    operation_id = new_operation_id()
+    operation_id = getattr(args, "operation_id", None) or new_operation_id()
     max_seconds = getattr(args, "max_seconds")
     if isinstance(max_seconds, bool) or not isinstance(max_seconds, int) or max_seconds <= 0:
         return _emit({

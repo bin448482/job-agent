@@ -138,6 +138,15 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         "--evidence-dir",
         help="可选：保存 open_job 同一次点击前后截图/XML、目标矩形和点击点；建议放在忽略的 data/acceptance 下",
     )
+    monitor_group = workflow_parser.add_mutually_exclusive_group()
+    monitor_group.add_argument(
+        "--monitor", action="store_true",
+        help="在 stderr 实时逐行打印本次运行的阶段/步骤/动作/LLM 事件（stdout 仍为单行 JSON）",
+    )
+    monitor_group.add_argument(
+        "--quiet", action="store_true",
+        help="关闭每次运行默认写入 stderr 的 doctor monitor 观察命令提示",
+    )
     workflow_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式（默认：text）")
     workflow_parser.set_defaults(handler=workflow_command)
 
@@ -195,14 +204,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     cleanup_failure(operation_id, "settings_invalid", dry_run=dry_run), 2,
                 )
             args.settings = settings
+            args.operation_id = operation_id
             try:
-                from workflows import monitor as _monitor
+                from .commands.workflow import dispatch_logged as _dispatch
             except Exception:
                 return run_cleanup(args)
-            with _monitor.dispatch_run("message_cleanup") as _run:
-                _code = int(run_cleanup(args))
-                _run.finish(_code)
-                return _code
+            return _dispatch("message_cleanup", lambda: run_cleanup(args), args)
         if args.command == "workflow" and getattr(args, "dry_run", False) is True:
             return emit_json({
                 "workflow": getattr(args, "workflow_id", None) or "unknown",

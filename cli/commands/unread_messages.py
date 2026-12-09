@@ -24,10 +24,16 @@ _REQUIRED_TABLES = frozenset({
 })
 
 
+def new_operation_id() -> str:
+    """生成一次未读工作流的操作标识，供分派日志与结果 JSON 共用同一 ID。"""
+
+    return f"unread-{uuid.uuid4().hex}"
+
+
 def unread_messages_command(args: Any) -> int:
     """未读工作流先运行共享预检，成功后才打开数据库或构建设备动作。"""
 
-    operation_id = f"unread-{uuid.uuid4().hex}"
+    operation_id = getattr(args, "operation_id", None) or new_operation_id()
     settings: Settings = getattr(args, "settings")
     db_override = getattr(args, "db", None)
     if db_override is not None:
