@@ -233,45 +233,46 @@ def _long_press(
         ) from error
 
 
-def _union_bounds(
-    bounds: tuple[tuple[int, int, int, int], ...]
-) -> tuple[int, int, int, int]:
-    """把多个矩形合并成覆盖它们的外接矩形。"""
+def _contains(
+    outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]
+) -> bool:
+    """判断外框是否完整包含内框，用于把菜单项绑定到弹出层外框。"""
 
     return (
-        min(item[0] for item in bounds),
-        min(item[1] for item in bounds),
-        max(item[2] for item in bounds),
-        max(item[3] for item in bounds),
+        outer[0] <= inner[0] and outer[1] <= inner[1]
+        and inner[2] <= outer[2] and inner[3] <= outer[3]
     )
 
 
 def _menu_belongs_to_row(
-    menu: tuple[int, int, int, int],
+    surface: tuple[int, int, int, int],
     row: tuple[int, int, int, int],
     press_x: int,
 ) -> bool:
-    """按几何关系判断浮层是否贴靠长按前记录的目标行，不依赖行节点仍可见。"""
+    """按弹出层外框判断浮层是否贴靠长按前记录的目标行，不依赖内缩选项矩形。"""
 
-    menu_left, menu_top, menu_right, menu_bottom = menu
+    surface_left, surface_top, surface_right, surface_bottom = surface
     row_left, row_top, row_right, row_bottom = row
-    # 长按点必须落在浮层横向范围内，避免把别处的同名浮层误绑到目标行。
-    if not (menu_left <= press_x <= menu_right):
+    # 弹出层外框必须严格窄于目标行，避免把全屏 hierarchy 误当成浮层。
+    if (surface_right - surface_left) >= (row_right - row_left):
         return False
-    # 浮层与目标行必须在同一水平带内。
-    if menu_right < row_left or menu_left > row_right:
+    # 长按点必须落在弹出层横向范围内，避免把别处的同名浮层误绑到目标行。
+    if not (surface_left <= press_x <= surface_right):
+        return False
+    # 弹出层与目标行必须在同一水平带内。
+    if surface_right < row_left or surface_left > row_right:
         return False
     height = row_bottom - row_top
     if height <= 0:
         return False
     # 纵向相交，或起点与行边界相邻且距离不超过一行高度，都视为贴靠目标行。
-    if menu_top <= row_bottom and menu_bottom >= row_top:
+    if surface_top <= row_bottom and surface_bottom >= row_top:
         return True
     gap = min(
-        abs(menu_top - row_top),
-        abs(menu_top - row_bottom),
-        abs(menu_bottom - row_top),
-        abs(menu_bottom - row_bottom),
+        abs(surface_top - row_top),
+        abs(surface_top - row_bottom),
+        abs(surface_bottom - row_top),
+        abs(surface_bottom - row_bottom),
     )
     return gap <= height
 
@@ -290,8 +291,13 @@ def _menu_target(
     if not pins or not deletes:
         return "menu_unavailable", None
     delete_bounds = deletes[0][1]
-    menu_bounds = _union_bounds((pins[0][1], delete_bounds))
-    if not _menu_belongs_to_row(menu_bounds, row_bounds, press_x):
+    # 真机浮层 xml 根节点 bounds 即弹出层外框；内缩选项矩形不作为外框参考。
+    surface = messages._parse_bounds(root.attrib.get("bounds"))
+    if surface is None:
+        return "menu_identity_mismatch", None
+    if not (_contains(surface, pins[0][1]) and _contains(surface, delete_bounds)):
+        return "menu_identity_mismatch", None
+    if not _menu_belongs_to_row(surface, row_bounds, press_x):
         return "menu_identity_mismatch", None
     return "ok", delete_bounds
 
