@@ -76,6 +76,109 @@ def _last(events: list[dict[str, Any]], names: tuple[str, ...]) -> dict[str, Any
     return None
 
 
+# 汇总分布时只聚合每行都会重复写入的候选事件，避免只看到最后几条重复行误判全貌。
+_DISTRIBUTION_EVENTS = frozenset({"candidate"})
+# 这些元事件只标识运行边界，不能作为无 node 事件时的当前阶段回退描述。
+_META_EVENTS = frozenset({"run.start", "run.end", "summary"})
+
+
+def _as_number(value: Any) -> float | None:
+    """把事件字段收敛为 float；bool、缺失或非数值返回 None。"""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _describe_event(record: dict[str, Any]) -> str:
+    """把一条事件压缩为不含正文/路径的阶段描述（事件名加可选标识与计数）。"""
+
+    event = str(record.get("event") or "-")
+    detail = record.get("step") or record.get("phase") or record.get("stage")
+    text = f"{event} {detail}" if detail is not None else event
+    count = record.get("count")
+    if isinstance(count, int) and not isinstance(count, bool):
+        text = f"{text} count={count}"
+    return text
+
+
+def _recent_stage(events: list[dict[str, Any]]) -> str | None:
+    """无 node 事件时，用最近一条有意义事件的描述作为当前阶段。"""
+
+    for record in reversed(events):
+        if record.get("event") in _META_EVENTS:
+            continue
+        return _describe_event(record)
+    return None
+
+
+def _reason_distribution(
+    events: list[dict[str, Any]], *, limit: int = 6,
+) -> list[dict[str, Any]]:
+    """按 (event, status, reason) 汇总重复候选事件，按次数降序取前若干条。"""
+
+    counts: dict[tuple[str, str, str], int] = {}
+    for record in events:
+        event = record.get("event")
+        if event not in _DISTRIBUTION_EVENTS:
+            continue
+        key = (
+            str(event),
+            str(record.get("status") or "-"),
+            str(record.get("reason") or "-"),
+        )
+        counts[key] = counts.get(key, 0) + 1
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [
+        {"event": event, "status": status, "reason": reason, "count": count}
+        for (event, status, reason), count in ordered[:limit]
+    ]
+
+
+def _elapsed_ms(
+    run_start: dict[str, Any], run_end: dict[str, Any] | None, now_mono: float,
+) -> float | None:
+    """返回运行已耗时：运行中用当前单调时刻减起点，已结束优先用 run.end 耗时。"""
+
+    if run_end is not None:
+        duration = _as_number(run_end.get("duration_ms"))
+        if duration is not None:
+            return round(duration, 3)
+        start = _as_number(run_start.get("ts_mono"))
+        end = _as_number(run_end.get("ts_mono"))
+        if start is not None and end is not None:
+            return round(max(0.0, end - start) * 1000.0, 3)
+        return None
+    start = _as_number(run_start.get("ts_mono"))
+    if start is None:
+        return None
+    return round(max(0.0, now_mono - start) * 1000.0, 3)
+
+
+def _last_event_age_ms(events: list[dict[str, Any]], now_mono: float) -> float | None:
+    """返回距最后一条事件已过去的毫秒数；无事件或缺时间戳时返回 None。"""
+
+    if not events:
+        return None
+    timestamp = _as_number(events[-1].get("ts_mono"))
+    if timestamp is None:
+        return None
+    return round(max(0.0, now_mono - timestamp) * 1000.0, 3)
+
+
+def _format_duration_ms(value: float | None) -> str:
+    """把毫秒渲染为易读秒数：不足 60s 显示小数秒，否则显示分秒。"""
+
+    if value is None:
+        return "-"
+    total_s = float(value) / 1000.0
+    if total_s < 60.0:
+        return f"{total_s:.1f}s"
+    minutes = int(total_s // 60)
+    seconds = total_s - minutes * 60
+    return f"{minutes}m{seconds:.0f}s"
+
+
 def _active_nodes(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """配对 node.start/node.end，返回仍未结束的活跃节点（含分支与线程）。"""
 
@@ -175,16 +278,23 @@ def build_report(
     """把一次运行整理为稳定、脱敏的观察字典，供文本与 JSON 共用。"""
 
     events = list(selection.events)
+    now_mono = time.monotonic()
     run_start = _last(events, ("run.start",)) or {}
     run_end = _last(events, ("run.end",))
-    last_node = _last(events, ("node.end", "node.start")) or {}
+    last_node = _last(events, ("node.end", "node.start"))
     workflow = run_start.get("workflow") or (
         _last(events, ("summary",)) or {}
     ).get("workflow")
+    if last_node is not None:
+        current_stage = last_node.get("node") or last_node.get("stage")
+    else:
+        current_stage = _recent_stage(events)
     report: dict[str, Any] = {
         "schema_version": "1",
         "operation_id": selection.operation_id,
         "workflow": workflow,
+        "elapsed_ms": _elapsed_ms(run_start, run_end, now_mono),
+        "last_event_age_ms": _last_event_age_ms(events, now_mono),
         "run": {
             "started": bool(run_start),
             "finished": run_end is not None,
@@ -193,7 +303,7 @@ def build_report(
             "exit_code": run_end.get("exit_code") if run_end else None,
             "duration_ms": run_end.get("duration_ms") if run_end else None,
         },
-        "current_stage": last_node.get("node") or last_node.get("stage"),
+        "current_stage": current_stage,
         "active_nodes": _active_nodes(events),
         "inflight_llm": _inflight_llm(events),
         "errors": _errors(events),
@@ -203,10 +313,13 @@ def build_report(
                 "node": record.get("node"),
                 "branch": record.get("branch"),
                 "status": record.get("status"),
+                "reason": record.get("reason"),
+                "count": record.get("count"),
                 "duration_ms": record.get("duration_ms"),
             }
             for record in events[-max(1, steps):]
         ],
+        "reason_distribution": _reason_distribution(events),
         "event_count": len(events),
     }
     if include_summary:
@@ -227,7 +340,9 @@ def render_text(report: dict[str, Any], *, summary: bool = False, output: TextIO
     print(f"operation: {report.get('operation_id')}  workflow: {report.get('workflow') or '-'}", file=output)
     print(
         f"status: {run.get('status')}  finished: {run.get('finished')}  "
-        f"stage: {report.get('current_stage') or '-'}  events: {report.get('event_count')}",
+        f"stage: {report.get('current_stage') or '-'}  events: {report.get('event_count')}  "
+        f"elapsed: {_format_duration_ms(report.get('elapsed_ms'))}  "
+        f"last_event_age: {_format_duration_ms(report.get('last_event_age_ms'))}",
         file=output,
     )
     if run.get("exit_code") is not None:
@@ -253,10 +368,26 @@ def render_text(report: dict[str, Any], *, summary: bool = False, output: TextIO
     print("recent steps:", file=output)
     for item in report.get("recent_steps") or []:
         branch = f" [{item['branch']}]" if item.get("branch") else ""
-        node = item.get("node") or "-"
-        duration = item.get("duration_ms")
-        tail = f" {duration}ms" if duration is not None else ""
-        print(f"  {item.get('event')} {node}{branch} {item.get('status') or ''}{tail}", file=output)
+        parts = [str(item.get("event")), f"{item.get('node') or '-'}{branch}"]
+        if item.get("status"):
+            parts.append(str(item.get("status")))
+        if item.get("reason") is not None:
+            parts.append(f"reason={item.get('reason')}")
+        if item.get("count") is not None:
+            parts.append(f"count={item.get('count')}")
+        if item.get("duration_ms") is not None:
+            parts.append(f"{item.get('duration_ms')}ms")
+        print("  " + " ".join(parts), file=output)
+
+    distribution = report.get("reason_distribution") or []
+    if distribution:
+        print("reason distribution:", file=output)
+        for item in distribution:
+            print(
+                f"  {item.get('event')} {item.get('status')}/{item.get('reason')}: "
+                f"{item.get('count')}",
+                file=output,
+            )
 
     errors = report.get("errors") or []
     if errors:

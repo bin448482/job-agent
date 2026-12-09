@@ -327,6 +327,14 @@ class MonitorCliTests(unittest.TestCase):
             self.assertEqual(payload["workflow"], "new_jobs")
             self.assertTrue(payload["run"]["finished"])
             self.assertIn("by_node", payload["latency"])
+            # 已结束运行用 run.end 的 duration_ms，且新增字段稳定存在。
+            self.assertEqual(payload["elapsed_ms"], 20.0)
+            self.assertIsNotNone(payload["last_event_age_ms"])
+            self.assertGreaterEqual(payload["last_event_age_ms"], 0.0)
+            self.assertIsInstance(payload["reason_distribution"], list)
+            for step in payload["recent_steps"]:
+                self.assertIn("reason", step)
+                self.assertIn("count", step)
             self.assertNotIn("LEAK-聊天正文", stream.getvalue())
 
     def test_text_report_sanitized(self):
@@ -373,6 +381,92 @@ class MonitorCliTests(unittest.TestCase):
                                root=directory, output=stream)
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(stream.getvalue())["reason"], "operation_not_found")
+
+
+class MonitorDisplayDetailTests(unittest.TestCase):
+    """验证原因/计数/阶段回退、耗时头部与候选事件原因分布（清理类运行）。"""
+
+    def _selection(self, operation_id: str, events: list[dict]) -> object:
+        """把合成事件包装成 build_report 需要的选择对象。"""
+
+        return type("Sel", (), {
+            "operation_id": operation_id, "path": Path("x"), "events": tuple(events),
+        })()
+
+    def _cleanup_events(self) -> list[dict]:
+        """构造扫描中的清理类事件：逐屏 scan.screen 与带 reason 的 candidate。"""
+
+        events: list[dict] = [
+            {"event": "run.start", "workflow": "message_cleanup", "status": "running",
+             "ts_mono": 100.0},
+            {"event": "open_messages", "status": "ok", "ts_mono": 100.5},
+            {"event": "scan.screen", "count": 1, "status": "continue", "ts_mono": 101.0},
+        ]
+        for _ in range(5):
+            events.append({"event": "candidate", "status": "not_eligible",
+                           "reason": "too_recent", "ts_mono": 101.1})
+        events.append({"event": "candidate", "status": "not_eligible",
+                       "reason": "identity_ambiguous", "ts_mono": 101.2})
+        events.append({"event": "candidate", "status": "expired",
+                       "reason": "eligible", "ts_mono": 101.3})
+        events.append({"event": "scan.screen", "count": 2, "status": "continue",
+                       "ts_mono": 102.0})
+        events.append({"event": "candidate", "status": "not_eligible",
+                       "reason": "too_recent", "ts_mono": 102.1})
+        events.append({"event": "scan.screen", "count": 3, "status": "continue",
+                       "ts_mono": 103.0})
+        return events
+
+    def test_cleanup_stage_reason_count_and_distribution(self):
+        """无 node 事件时阶段回退到最近 scan.screen，recent steps 带 reason/count。"""
+
+        report = build_report(self._selection("cleanup-1", self._cleanup_events()), steps=8)
+        self.assertEqual(report["current_stage"], "scan.screen count=3")
+        steps = report["recent_steps"]
+        self.assertTrue(any(item["reason"] == "too_recent" for item in steps))
+        self.assertTrue(any(item["count"] is not None for item in steps))
+        distribution = {
+            (item["event"], item["status"], item["reason"]): item["count"]
+            for item in report["reason_distribution"]
+        }
+        self.assertEqual(distribution[("candidate", "not_eligible", "too_recent")], 6)
+        self.assertEqual(distribution[("candidate", "not_eligible", "identity_ambiguous")], 1)
+        self.assertEqual(distribution[("candidate", "expired", "eligible")], 1)
+
+    def test_cleanup_text_shows_reason_stage_and_distribution(self):
+        """文本头部显示 stage/elapsed/last_event_age，并输出原因分布行。"""
+
+        report = build_report(self._selection("cleanup-1", self._cleanup_events()), steps=8)
+        stream = io.StringIO()
+        render_text(report, output=stream)
+        text = stream.getvalue()
+        self.assertIn("stage: scan.screen count=3", text)
+        self.assertIn("elapsed:", text)
+        self.assertIn("last_event_age:", text)
+        self.assertIn("reason=too_recent", text)
+        self.assertIn("count=3", text)
+        self.assertIn("candidate not_eligible/too_recent: 6", text)
+
+    def test_elapsed_and_last_event_age_present(self):
+        """扫描中运行按当前单调时刻推算已耗时与最后事件年龄。"""
+
+        report = build_report(self._selection("cleanup-1", self._cleanup_events()), steps=8)
+        self.assertIsInstance(report["elapsed_ms"], float)
+        self.assertGreaterEqual(report["elapsed_ms"], 0.0)
+        self.assertIsInstance(report["last_event_age_ms"], float)
+        self.assertGreater(report["last_event_age_ms"], 0.0)
+
+    def test_node_run_stage_unchanged(self):
+        """有 node 事件时仍以节点名作为当前阶段，忽略后续非节点事件。"""
+
+        events = [
+            {"event": "run.start", "workflow": "new_jobs", "ts_mono": 100.0},
+            {"event": "node.start", "node": "open_job", "ts_mono": 100.1},
+            {"event": "node.end", "node": "open_job", "status": "ok", "ts_mono": 100.2},
+            {"event": "scan.screen", "count": 9, "status": "continue", "ts_mono": 100.3},
+        ]
+        report = build_report(self._selection("op", events), steps=8)
+        self.assertEqual(report["current_stage"], "open_job")
 
 
 class DispatchObservationTests(unittest.TestCase):

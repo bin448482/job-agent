@@ -13,7 +13,7 @@
 - `workflow_check.py`：工作流追踪诊断占位报告；真实工作流状态以业务表查询和运行记录为准。
 - `fixer.py`：幂等常规修复，以及未读工作流缺失模板初始化（空事实画像、不覆盖已有文件）。
 - `runtime.py`：按阶段、稳定错误码、副作用可能性和本轮次数对白名单运行期读取故障分类；不执行检查、ADB/UI 命令或修复。
-- `monitor.py`：`doctor monitor` 只读观察器；读取 `workflows.monitor.Journal` 写入的 `data/logs/monitor/<operation_id>.jsonl`，按 operation ID 或 `--latest`（不区分 workflow）选择一次运行，汇总当前阶段、活跃节点/分支、在途 LLM 调用、最近步骤、耗时分布（node/branch 的 count/min/mean/p50/p95/max）、并行分支时间线与错误，渲染为文本或 JSON；`--follow` 实时刷新、进程结束自动退出；`--stop-request` 只写停止哨兵。只读：不写业务库、不操作设备、不调用模型，输出不含正文/路径/凭据。
+- `monitor.py`：`doctor monitor` 只读观察器；读取 `workflows.monitor.Journal` 写入的 `data/logs/monitor/<operation_id>.jsonl`，按 operation ID 或 `--latest`（不区分 workflow）选择一次运行，汇总当前阶段、活跃节点/分支、在途 LLM 调用、最近步骤、耗时分布（node/branch 的 count/min/mean/p50/p95/max）、并行分支时间线与错误，渲染为文本或 JSON；`--follow` 实时刷新、进程结束自动退出；`--stop-request` 只写停止哨兵。最近步骤带 `reason`/`count`（`scan.screen` 的 `count` 为屏序号）；当前阶段优先取 node 事件，无 node 事件时回退到最近一条有意义事件的描述（如 `scan.screen count=12`、`candidate`、`delete.start`、`open_messages`）；头部给出 `elapsed_ms`（已结束用 `run.end.duration_ms`）与 `last_event_age_ms`；并按 `(event, status, reason)` 汇总候选类重复事件，文本输出最多 6 行原因分布（JSON 字段 `reason_distribution`），避免只看到最后几条重复行。只读：不写业务库、不操作设备、不调用模型，输出不含正文/路径/凭据。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 
@@ -72,6 +72,8 @@ python -m cli doctor check --json
 自动检查使用合成输入，不替代实机验证。
 
 ## 已知限制
+
+2026-12-09 monitor 显示补齐：`build_report` 的 `recent_steps` 增加 `reason`/`count`，`current_stage` 在无 node 事件时回退到最近有意义事件（`scan.screen count=N`/`candidate`/`delete.start` 等），头部新增 `elapsed_ms`/`last_event_age_ms`，并新增 `reason_distribution`（按 `(event,status,reason)` 汇总候选事件，文本最多 6 行）。只读消费现有 `workflows.monitor` 字段，不改事件格式、`--follow` 间隔或退出条件（仍以 `run.end` 退出）；输出仍不含正文/姓名/路径。
 
 2026-12-09 无窗口 adb：`checks.py` 的 `_execute` 统一为 adb 子进程增加 `creationflags=CREATE_NO_WINDOW`（仅 Windows，`_adb_subprocess_kwargs()` 提供），`doctor check`/`doctor adb` 的 adb 调用不再闪出控制台窗口；命令参数、超时、返回结果与退出码不变。`fixer.py` 的 `start-server` 自动修复仍直接调用 `_effective_runner`，未在本次允许范围内修改。
 
