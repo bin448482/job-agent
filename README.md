@@ -63,6 +63,28 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 未读 HR LLM 协议与共享预检接口见 [`llm/AGENTS.md`](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。当前语义适配器仍需调用方集成；尚未读写真实画像、接入 doctor/CLI、持久化待办或发送等待话术。
 
+## 运行监控
+
+每次通过 CLI 运行工作流时，默认会在 stderr 提示两行中文，建议另开一个 CLI 终端运行监控命令跟随本次运行；stdout 仍是工作流自己的单行 JSON，提示不会混入其中。用 `--quiet` 可关闭这两条提示。
+
+```powershell
+# 跟随最近一次运行（启动提示给出的命令）
+python -m cli doctor monitor --latest --follow
+
+# 运行结束后按结果 JSON 里的 operation_id 精确查看（结束提示给出的命令）
+python -m cli doctor monitor --operation OPERATION_ID --follow
+```
+
+常用参数：
+
+- `--latest`：选择最近一次写入的运行，不区分工作流。
+- `--operation ID`：按 `operation_id` 选择本次运行，精确且可复现。
+- `--follow`：持续跟随，进程运行中实时刷新；省略时只打印当前已有事件。
+- `--summary`：输出阶段与耗时汇总，适合运行结束后查看。
+- `--stop-request`：向选中运行写入停止哨兵，工作流在安全断点（例如清理批次两条删除之间）停止并返回 `stop_requested`，已发生的动作保留、不重试。
+
+监控可看到每次运行的阶段、活跃节点/分支、在途与并行 LLM 调用、耗时分布和错误；消息清理批次还会显示候选身份短哈希、是否超期、审计与删除结果。监控是只读的：只记录事件枚举与耗时，不含聊天正文、姓名、联系人或本机路径，也不会改变工作流结果或退出码。
+
 ## 环境检查与测试
 
 `doctor check` 用于只读检查本机配置、ADB、设备和项目环境；`doctor fix` 可执行项目支持的本地初始化：

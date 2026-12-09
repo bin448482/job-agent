@@ -2,8 +2,9 @@
 
 每次工作流分派都在 ``workflows.monitor.dispatch_run`` 内记录 ``run.start/run.end``，
 且该次运行的 journal 使用工作流结果 JSON 里的同一个 ``operation_id``。本模块在此
-基础上补默认可观测能力：开始向 stderr 提示一行 ``doctor monitor --latest --follow``
-（始终指向最近一次运行），结束时再按结果里的 ``operation_id`` 输出一行精确提示；
+基础上补默认可观测能力：开始向 stderr 提示两行中文，请另开一个 CLI 终端运行
+``doctor monitor --latest --follow``（始终指向最近一次运行），结束时再按结果里的
+``operation_id`` 输出两行精确提示；
 ``--monitor`` 时于 stderr 实时逐行打印脱敏事件。两者都不写 stdout、不改变单行 JSON
 契约与退出码，``--quiet`` 关闭提示。
 """
@@ -179,17 +180,14 @@ def _extract_operation_id(output: str) -> str | None:
     return None
 
 
-def _monitor_hint(command: str) -> str:
-    """构造单行监控提示，保证只有一个 ``monitor: `` 前缀。
+def _monitor_hint(command: str, lead: str) -> str:
+    """构造两行中文监控提示：一句说明要另开终端，下一行给出命令本身。
 
-    调用方传入的应是 ``python -m cli doctor monitor ...`` 命令本身；若其中已带
-    ``monitor: `` 前缀则先剥离，避免出现 ``monitor: monitor: ...`` 重复。
+    ``lead`` 说明何时、在哪里运行；``command`` 只写监控命令本身。提示整体写 stderr，
+    不进入 stdout，因此不影响单行 JSON 契约。
     """
 
-    body = command.strip()
-    while body.startswith("monitor:"):
-        body = body[len("monitor:"):].lstrip()
-    return f"monitor: {body}"
+    return f"{lead}\n  {command.strip()}"
 
 
 def _write_stdout(text: str) -> None:
@@ -238,7 +236,10 @@ def dispatch_logged(
     with monitor.dispatch_run(workflow_id, operation_id=operation_id) as run:
         if not quiet:
             print(
-                _monitor_hint("python -m cli doctor monitor --latest --follow"),
+                _monitor_hint(
+                    "python -m cli doctor monitor --latest --follow",
+                    "监控：请另开一个 CLI 终端运行：",
+                ),
                 file=sys.stderr,
                 flush=True,
             )
@@ -269,7 +270,8 @@ def dispatch_logged(
                 precise = _extract_operation_id(captured.getvalue()) or run.operation_id
                 print(
                     _monitor_hint(
-                        f"python -m cli doctor monitor --operation {precise} --follow"
+                        f"python -m cli doctor monitor --operation {precise} --follow",
+                        "监控：本次运行可另开一个 CLI 终端查看：",
                     ),
                     file=sys.stderr,
                     flush=True,

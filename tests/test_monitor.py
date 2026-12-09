@@ -424,36 +424,34 @@ class DispatchObservationTests(unittest.TestCase):
         # stdout 仍恰好一行 JSON，且保留命令自己的 operation_id。
         self.assertEqual(len(stdout.strip().splitlines()), 1)
         self.assertEqual(json.loads(stdout)["operation_id"], args.operation_id)
-        # 开始提示 --latest，结束提示精确 operation_id；两者都指向同一个 journal。
+        # 提示为两行中文：一句请另开终端，下一行给命令。
         lines = stderr.strip().splitlines()
-        self.assertEqual(lines[0], "monitor: python -m cli doctor monitor --latest --follow")
+        self.assertEqual(lines[0], "监控：请另开一个 CLI 终端运行：")
+        self.assertEqual(lines[1], "  python -m cli doctor monitor --latest --follow")
+        self.assertIn("另开一个 CLI 终端", stderr)
+        # 结束提示按真实 operation_id 精确输出，同样两行中文。
+        self.assertEqual(lines[-2], "监控：本次运行可另开一个 CLI 终端查看：")
         self.assertEqual(
             lines[-1],
-            f"monitor: python -m cli doctor monitor --operation {args.operation_id} --follow",
+            f"  python -m cli doctor monitor --operation {args.operation_id} --follow",
         )
-        # 提示只有单层 monitor: 前缀，开始提示恰好一行。
-        self.assertNotIn("monitor: monitor:", stderr)
-        self.assertEqual(
-            sum(
-                1 for line in lines
-                if line == "monitor: python -m cli doctor monitor --latest --follow"
-            ),
-            1,
-        )
+        # 不再保留旧的 monitor: 前缀，开始提示的引导句恰好出现一次。
+        self.assertNotIn("monitor:", stderr)
+        self.assertEqual(lines.count("监控：请另开一个 CLI 终端运行："), 1)
         self.assertEqual([path.stem for path in journal_files], [args.operation_id])
 
-    def test_monitor_hint_strips_redundant_prefix(self) -> None:
-        """构造提示时即使命令已带前缀，也只输出一个 monitor: 前缀。"""
+    def test_monitor_hint_renders_two_lines(self) -> None:
+        """构造提示时返回“引导句 + 缩进命令”两行，不添加旧前缀。"""
 
         from cli.commands.workflow import _monitor_hint
 
         self.assertEqual(
-            _monitor_hint("python -m cli doctor monitor --latest --follow"),
-            "monitor: python -m cli doctor monitor --latest --follow",
-        )
-        self.assertEqual(
-            _monitor_hint("monitor: monitor: python -m cli doctor monitor --latest --follow"),
-            "monitor: python -m cli doctor monitor --latest --follow",
+            _monitor_hint(
+                "python -m cli doctor monitor --latest --follow",
+                "监控：请另开一个 CLI 终端运行：",
+            ),
+            "监控：请另开一个 CLI 终端运行：\n"
+            "  python -m cli doctor monitor --latest --follow",
         )
 
     def test_quiet_suppresses_default_hint(self):
