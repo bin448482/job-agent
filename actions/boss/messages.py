@@ -1773,7 +1773,11 @@ def _send_resource_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
 
 
 def _input_value(field: ET.Element) -> str | None:
-    """用显式hint或已校准BOSS完整提示识别空输入；提示特征歧义不覆盖。"""
+    """用显式hint或已校准BOSS完整提示识别空输入；提示特征歧义不覆盖。
+
+    “回复消息”是未读会话输入框的完整占位原文，按精确相等识别为空；
+    包含该字样但另外还有内容的真实草稿仍返回原文，由草稿保护拒绝。
+    """
     text = field.attrib.get("text", "")
     if not text:
         return ""
@@ -1783,7 +1787,7 @@ def _input_value(field: ET.Element) -> str | None:
     if hint and text == hint:
         return ""
     if field.attrib.get("resource-id", "").endswith("/editText_with_scrollbar"):
-        if text.strip() in {"介绍自己回复率更高哦~", "介绍自己回复率更高哦～", "请输入", "请输入消息", "请输入内容"}:
+        if text.strip() in {"回复消息", "介绍自己回复率更高哦~", "介绍自己回复率更高哦～", "请输入", "请输入消息", "请输入内容"}:
             return ""
         if any(token in text for token in ("介绍自己", "回复率更高", "请输入")):
             return None
@@ -2066,6 +2070,18 @@ def send_text(
                             not before_messages or has_other_anchor
                             or before_view.latest_tail_visible is True
                         )
+                        # 用户确认口径的兜底：唯一新增出站整段正文与本次文本完全
+                        # 一致、位于最新尾部、输入框已恢复空/占位且无失败/发送中
+                        # 状态时，即使同屏还多出一行非出站（如回执/系统提示）或缺少
+                        # 稳定 ID、前缀锚点，也确认本轮发送成功。
+                        exact_tail_outbound = (
+                            not same_id_seen
+                            and (message.content or "") == text
+                            and index == len(after_view.messages) - 1
+                            and input_consumed
+                            and delivery_state == "clear"
+                            and after_view.latest_tail_visible is not False
+                        )
                         if (
                             not same_id_seen
                             and (fresh_id or sequence_evidence)
@@ -2076,7 +2092,7 @@ def send_text(
                             and input_consumed
                             and before_view.latest_tail_visible is not False
                             and after_view.latest_tail_visible is not False
-                        ):
+                        ) or exact_tail_outbound:
                             send_status = "performed"
                             new_outbound_count = 1
                         else:
