@@ -54,8 +54,8 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         "subcommand",
         nargs="?",
         default="status",
-        choices=["status", "adb", "database", "workflow", "check", "fix"],
-        help="check/fix 检查修复；status/adb/database/workflow 诊断（默认：status）",
+        choices=["status", "adb", "database", "workflow", "check", "fix", "monitor"],
+        help="check/fix 检查修复；status/adb/database/workflow 诊断；monitor 观察运行日志（默认：status）",
     )
     doctor_parser.add_argument(
         "--format",
@@ -70,6 +70,13 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         choices=["unread-messages"],
         help="附加指定工作流的共享启动预检；fix 仅初始化该工作流缺失的模板",
     )
+    # doctor monitor：只读观察运行事件日志；不写业务库、不操作设备、不调用模型。
+    doctor_parser.add_argument("--operation", help="doctor monitor：按 operation ID 选择一次运行")
+    doctor_parser.add_argument("--latest", action="store_true", help="doctor monitor：选择最近一次运行")
+    doctor_parser.add_argument("--follow", action="store_true", help="doctor monitor：边运行边刷新，进程结束自动退出")
+    doctor_parser.add_argument("--summary", action="store_true", help="doctor monitor：显示各阶段与并行分支耗时分布")
+    doctor_parser.add_argument("--stop-request", action="store_true", help="doctor monitor：写入停止哨兵，请求后续动作停止")
+    doctor_parser.add_argument("--steps", type=int, default=8, help="doctor monitor：文本视图显示的最近步骤数（默认：8）")
 
     # query
     query_parser = subparsers.add_parser("query", help="数据查询工具")
@@ -188,7 +195,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     cleanup_failure(operation_id, "settings_invalid", dry_run=dry_run), 2,
                 )
             args.settings = settings
-            return run_cleanup(args)
+            try:
+                from workflows import monitor as _monitor
+            except Exception:
+                return run_cleanup(args)
+            with _monitor.dispatch_run("message_cleanup") as _run:
+                _code = int(run_cleanup(args))
+                _run.finish(_code)
+                return _code
         if args.command == "workflow" and getattr(args, "dry_run", False) is True:
             return emit_json({
                 "workflow": getattr(args, "workflow_id", None) or "unknown",
@@ -241,6 +255,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.subcommand, json_output=json_output, workflow=args.workflow,
                 probe_llm=args.probe_llm,
             )
+        if args.command == "doctor" and args.subcommand == "monitor":
+            # 只读观察运行日志：不需要 .env/Settings，先于配置加载返回。
+            return doctor_command(args)
 
         try:
             settings = load_settings()

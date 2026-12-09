@@ -40,6 +40,23 @@ def _format_result(result: Any, format_type: str = "text") -> str:
         return str(result)
 
 
+def _dispatch_logged(workflow_id: str, call: Any) -> int:
+    """在统一运行日志内执行一次工作流分派，记录 run.start/run.end。
+
+    覆盖 new-jobs、unread-messages、chat-shortcut 与 cleanup 等入口，不触碰各业务
+    文件内部顺序；日志只含工作流名、退出码与耗时。日志不可用时静默降级。
+    """
+
+    try:
+        from workflows import monitor
+    except Exception:
+        return int(call())
+    with monitor.dispatch_run(workflow_id) as run:
+        code = int(call())
+        run.finish(code)
+        return code
+
+
 def workflow_command(args: argparse.Namespace) -> int:
     """执行工作流命令。
 
@@ -52,7 +69,7 @@ def workflow_command(args: argparse.Namespace) -> int:
     if workflow_id == "cleanup":
         from .cleanup import cleanup_command
 
-        return cleanup_command(args)
+        return _dispatch_logged("message_cleanup", lambda: cleanup_command(args))
 
     if getattr(args, "dry_run", False) is True and workflow_id != "cleanup":
         print(json.dumps({
@@ -96,7 +113,7 @@ def workflow_command(args: argparse.Namespace) -> int:
     if workflow_id == "chat-shortcut":
         from .chat_shortcut import chat_shortcut_command
 
-        return chat_shortcut_command(args)
+        return _dispatch_logged("chat_shortcut", lambda: chat_shortcut_command(args))
 
     if workflow_id == "new-jobs":
         serial = getattr(args, "serial", None)
@@ -106,12 +123,12 @@ def workflow_command(args: argparse.Namespace) -> int:
                 "errors": ["serial_required"],
             }, separators=(",", ":")))
             return 2
-        return new_jobs_command(args)
+        return _dispatch_logged("new_jobs", lambda: new_jobs_command(args))
 
     if workflow_id == "unread-messages":
         from .unread_messages import unread_messages_command
 
-        return unread_messages_command(args)
+        return _dispatch_logged("unread_messages", lambda: unread_messages_command(args))
 
     if not workflow_id:
         print("Error: workflow_id is required", file=sys.stderr)

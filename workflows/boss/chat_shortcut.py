@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from actions.boss import BossActionError
+from workflows import monitor
 
 if TYPE_CHECKING:
     from actions.boss import BossActions, ChatShortcutResult, RecoveryEvidence
@@ -94,6 +95,11 @@ def run_chat_shortcut(
     """执行一次入口点击或取消预览，保存前后证据并返回脱敏摘要。"""
 
     root = Path(evidence_root)
+    journal = monitor.journal_for(operation_id)
+    step = "cancel" if action == "cancel" else (
+        "confirm_resume" if action == "confirm-resume" else f"tap_{action}"
+    )
+    journal.emit("step.start", step=step, action=action, status="running")
     try:
         if action == "cancel":
             result = actions.cancel_chat_shortcut(
@@ -104,6 +110,11 @@ def run_chat_shortcut(
         else:
             result = actions.tap_chat_shortcut(action, timeout_s=timeout_s)
     except BossActionError as error:
+        journal.emit(
+            "step.end", step=step, action=action,
+            status="unknown" if error.effect_may_have_occurred else "failed",
+            error_code=error.reason,
+        )
         return {
             "workflow": "chat_shortcut",
             "operation_id": operation_id,
@@ -125,6 +136,10 @@ def run_chat_shortcut(
     after_ref = _evidence_ref(
         root, result.after, operation_id=operation_id, sequence=2,
         stage=f"after-{action}",
+    )
+    journal.emit(
+        "step.end", step=step, action=action, status=result.status,
+        count=result.clicks if isinstance(result.clicks, int) else None,
     )
     return _payload(
         result, operation_id=operation_id,

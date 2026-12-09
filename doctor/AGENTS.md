@@ -13,6 +13,7 @@
 - `workflow_check.py`：工作流追踪诊断占位报告；真实工作流状态以业务表查询和运行记录为准。
 - `fixer.py`：幂等常规修复，以及未读工作流缺失模板初始化（空事实画像、不覆盖已有文件）。
 - `runtime.py`：按阶段、稳定错误码、副作用可能性和本轮次数对白名单运行期读取故障分类；不执行检查、ADB/UI 命令或修复。
+- `monitor.py`：`doctor monitor` 只读观察器；读取 `workflows.monitor.Journal` 写入的 `data/logs/monitor/<operation_id>.jsonl`，按 operation ID 或 `--latest`（不区分 workflow）选择一次运行，汇总当前阶段、活跃节点/分支、在途 LLM 调用、最近步骤、耗时分布（node/branch 的 count/min/mean/p50/p95/max）、并行分支时间线与错误，渲染为文本或 JSON；`--follow` 实时刷新、进程结束自动退出；`--stop-request` 只写停止哨兵。只读：不写业务库、不操作设备、不调用模型，输出不含正文/路径/凭据。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 
@@ -43,6 +44,7 @@ python -m cli doctor adb --format json
 python -m cli doctor check --workflow unread-messages --json
 python -m cli doctor check --probe-llm --json
 python -m cli doctor fix --workflow unread-messages --json
+python -m cli doctor monitor [--operation ID | --latest] [--follow] [--format text|json] [--summary] [--stop-request] [--steps N]
 ```
 
 `doctor adb` 只复用共享只读检查并报告 `adb.binary`、`adb.server`、`adb.devices`；server 探测不启动服务，无设备/多设备/`unauthorized`/`offline` 均为失败。

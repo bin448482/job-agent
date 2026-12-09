@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
 
@@ -1225,6 +1225,7 @@ def review_visual(
     transport: Transport | None = None,
     prompt_dir: str | Path | None = None,
     max_width: int = 720,
+    observer: Any = None,
 ) -> VisualReviewResult:
     """拼制审核图、调用视觉模型并返回校验后的脱敏观察。
 
@@ -1283,6 +1284,8 @@ def review_visual(
         include_task_in_input=True,
         transport=transport,
         image_png=image,
+        observer=observer,
+        stage=f"visual:{request.review_point}/{request.stage}",
     )
     if call.error_code:
         return VisualReviewResult(

@@ -290,12 +290,15 @@ def _model_result(
     transport: Callable[..., Any] | None,
     prompt_dir: str | None,
     decision_adapter: DecisionAdapter,
+    observer: Any = None,
 ) -> tuple[dict[str, Any], str | None]:
     """调用 HR 决策适配器并将公开合同整理为可审计字段。"""
 
+    extra = {} if observer is None else {"observer": observer}
     result = decision_adapter(
         view, profile, settings, disclosure_status=disclosure_status,
         target_message_key=message_key, transport=transport, prompt_dir=prompt_dir,
+        **extra,
     )
     if not result.valid:
         return ({

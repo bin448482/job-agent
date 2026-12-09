@@ -14,7 +14,7 @@ from actions.boss import BossActionError, BossActions, JobDetail, JobSummary, Jo
 from actions.device.interface import DeviceError, DeviceState
 
 from ..context import RunContext
-from .. import records
+from .. import monitor, records
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,14 @@ class _Counts:
     contacts_started: int = 0
     greetings_sent: int = 0
     input_method_results: list[dict[str, object]] = field(default_factory=list)
+
+
+def _phase(journal: monitor.Journal | None, phase: str, status: str = "ok", **fields: object) -> None:
+    """在既有动作边界发一条脱敏 phase 事件；journal 缺失时为空操作。"""
+
+    if journal is None:
+        return
+    journal.emit("phase.end", phase=phase, status=status, **fields)
 
 
 def _summary_key(summary: JobSummary) -> str:
@@ -190,6 +198,7 @@ def run_new_job_batch(
 
     counts = _Counts()
     errors: list[str] = []
+    journal = monitor.journal_for(ctx.operation_id)
     if records.pending_operation_ids(ctx.connection):
         return _result(ctx, counts, status="paused", reason="pending_operation", errors=["pending_operation"])
     if any(row['decision_type'] not in {'conversation_start', 'send_text'}
@@ -214,6 +223,7 @@ def run_new_job_batch(
 
     try:
         page = actions.open_jobs(JobsSource.NEW_NOTICE, timeout_s=_remaining_timeout(ctx))
+        _phase(journal, "open_jobs", status="ok")
         if "no_notification" in page.markers:
             return _finish(ctx, counts, status="skipped", reason="no_notification", errors=errors)
         if page.kind != PageKind.JOBS or page.source != JobsSource.NEW_NOTICE:
@@ -242,6 +252,7 @@ def run_new_job_batch(
                                operation_status="closed")
 
             listing = actions.read_job_list(timeout_s=_remaining_timeout(ctx))
+            _phase(journal, "read_job_list", status="ok", count=len(listing.items))
             if listing.source != JobsSource.NEW_NOTICE:
                 return _finish(
                     ctx, counts, status="paused", reason="new_job_list_source_lost",
@@ -326,12 +337,14 @@ def run_new_job_batch(
                 continue
 
             job_id = discovered_jobs[_summary_key(candidate)]
+            _phase(journal, "select_candidate", status="ok")
             try:
                 detail = actions.open_job(
                     candidate.ref, timeout_s=_remaining_timeout(ctx),
                     **({"evidence_dir": evidence_dir} if evidence_dir is not None else {}),
                 )
                 records.save_job_detail(ctx, job_id, detail)
+                _phase(journal, "open_job", status="ok")
             except (BossActionError, DeviceError) as error:
                 # 刷新后卡片在点击前消失：本批次跳过该职位 ID 并重新读取列表，
                 # 只处理没有发生点击副作用的 job_not_visible。
@@ -349,6 +362,7 @@ def run_new_job_batch(
 
             try:
                 greeting = compose_greeting(detail)
+                _phase(journal, "compose_greeting", status="ok")
             except Exception as error:
                 reason = getattr(error, "reason", "greeting_generation_failed")
                 if reason == "time_budget_reached":
@@ -376,6 +390,7 @@ def run_new_job_batch(
                 started = actions.start_conversation(candidate.ref, timeout_s=_remaining_timeout(ctx))
                 conversation_key = records.save_conversation_start(ctx, job_id, started)
                 records.finish_decision(ctx, conversation_decision, "performed", action_taken=True)
+                _phase(journal, "start_conversation", status="ok")
             except records.RecordError as error:
                 records.finish_decision(ctx, conversation_decision, "unknown", action_taken=True)
                 return _finish(ctx, counts, status="paused", reason=error.reason,
@@ -409,6 +424,7 @@ def run_new_job_batch(
                     keyboard_package=keyboard_package,
                     timeout_s=_remaining_timeout(ctx),
                 )
+                _phase(journal, "send_text", status=sent.status if sent.status else "ok")
             except TimeoutError:
                 records.finish_decision(ctx, send_decision, "failed", action_taken=False)
                 status = "completed" if counts.greetings_sent else "paused"
@@ -457,6 +473,7 @@ def run_new_job_batch(
 
             try:
                 returned = actions.return_to("jobs", timeout_s=_remaining_timeout(ctx))
+                _phase(journal, "return_to_jobs", status="ok")
             except (BossActionError, DeviceError) as error:
                 return _stop_for_action_error(ctx, counts, error, errors=errors)
             if returned.kind != PageKind.JOBS or returned.source != JobsSource.NEW_NOTICE:

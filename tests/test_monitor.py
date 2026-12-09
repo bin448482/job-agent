@@ -1,0 +1,377 @@
+"""通用监控层与 doctor monitor 观察器的合成回归。
+
+覆盖事件写入/解析、并发写不丢行、并行分支重叠、耗时分布（含 p50/p95）、停止哨兵
+触发与不触发、CLI 文本/JSON 脱敏、日志失败不影响业务，以及两个不同工作流共享同一
+监控与 ``--latest`` 选择逻辑。所有输入均为合成数据，不含真实聊天、画像或路径。
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from config.settings import Settings
+from doctor.monitor import build_report, render_text, run_monitor, select_run
+from llm.client import request_json
+from workflows import monitor
+from workflows.boss.unread_graph import _node_monitor
+
+
+class _Payload(BaseModel):
+    """供 request_json 使用的最小合成请求体。"""
+
+    prompt: str
+
+
+def _success_envelope(content: str) -> bytes:
+    """构造一个最小的 chat-completions 成功封套。"""
+
+    return json.dumps({
+        "choices": [{"message": {"content": content}}],
+    }).encode("utf-8")
+
+
+class _CaptureObserver:
+    """收集 llm 事件的合成观察者。"""
+
+    def __init__(self) -> None:
+        """建立空事件列表。"""
+
+        self.events: list[dict[str, object]] = []
+
+    def emit(self, event: str, **fields: object) -> None:
+        """记录事件名与字段。"""
+
+        self.events.append({"event": event, **fields})
+
+
+class _RaisingObserver:
+    """模拟写入即失败的观察者，用于验证不影响业务。"""
+
+    def emit(self, event: str, **fields: object) -> None:
+        """总是抛出异常。"""
+
+        raise RuntimeError("boom")
+
+
+class JournalWriteParseTests(unittest.TestCase):
+    """验证 JSONL 事件写入、解析与脱敏白名单。"""
+
+    def test_events_round_trip_and_drop_sensitive_fields(self):
+        """写入的事件可原样读回，且白名单外字段（正文/路径）被丢弃。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("op-1", root=directory)
+            journal.emit("node.start", node="scan_list", branch=None, thread="t1")
+            journal.emit("node.end", node="scan_list", status="ok", duration_ms=12.5)
+            journal.emit(
+                "node.end", node="scan_list", chat_body="SECRET-聊天正文",
+                secret_path="C:\\Users\\real\\profile.json",
+            )
+            events = monitor.read_events(journal.path)
+            self.assertEqual([event["event"] for event in events],
+                             ["node.start", "node.end", "node.end"])
+            self.assertEqual(events[0]["operation_id"], "op-1")
+            self.assertEqual(events[1]["duration_ms"], 12.5)
+            raw = journal.path.read_text(encoding="utf-8")
+            self.assertNotIn("SECRET-聊天正文", raw)
+            self.assertNotIn("profile.json", raw)
+
+    def test_concurrent_writes_do_not_lose_lines(self):
+        """多线程并发写入后，读回的行数与成功写入次数一致，且每行都是合法 JSON。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("op-concurrent", root=directory)
+            threads = 8
+            per_thread = 40
+
+            def worker(index: int) -> None:
+                """循环写入带线程标记的事件。"""
+
+                for step in range(per_thread):
+                    journal.emit("step.end", step=f"t{index}-{step}", status="ok")
+
+            workers = [threading.Thread(target=worker, args=(index,)) for index in range(threads)]
+            for worker_thread in workers:
+                worker_thread.start()
+            for worker_thread in workers:
+                worker_thread.join()
+
+            events = monitor.read_events(journal.path)
+            self.assertEqual(len(events), threads * per_thread)
+            self.assertTrue(all(event["event"] == "step.end" for event in events))
+
+    def test_broken_writer_does_not_raise(self):
+        """事件文件路径指向目录时 open 失败，emit 静默吞掉异常。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("op-broken", root=directory)
+            journal.path = Path(directory)  # 指向目录：open 会抛 IsADirectoryError
+            journal.emit("run.start", workflow="x")  # 不应抛出
+
+
+class LatencyAndOverlapTests(unittest.TestCase):
+    """验证耗时分布与并行分支重叠识别。"""
+
+    def test_percentiles_and_stats(self):
+        """p50/p95 采用最近秩法，count/min/mean/max 计算正确。"""
+
+        stats = monitor.latency_summary(
+            [{"event": "node.end", "node": "x", "duration_ms": value}
+             for value in (10, 20, 30, 40)],
+            key="node",
+        )["x"]
+        self.assertEqual(stats["count"], 4)
+        self.assertEqual(stats["min"], 10.0)
+        self.assertEqual(stats["mean"], 25.0)
+        self.assertEqual(stats["p50"], 20.0)
+        self.assertEqual(stats["p95"], 40.0)
+        self.assertEqual(stats["max"], 40.0)
+
+    def test_parallel_branches_are_grouped_and_overlap_detected(self):
+        """两个并行分支各自成组，时间线显示重叠区间。"""
+
+        events = [
+            {"event": "node.start", "node": "review_context_frame", "branch": "context_review",
+             "thread": "w1", "ts_mono": 100.0},
+            {"event": "node.start", "node": "infer_hr_intent", "branch": "hr_intent",
+             "thread": "w2", "ts_mono": 105.0},
+            {"event": "node.end", "node": "review_context_frame", "branch": "context_review",
+             "thread": "w1", "ts_mono": 130.0, "duration_ms": 30.0, "status": "ok"},
+            {"event": "node.end", "node": "infer_hr_intent", "branch": "hr_intent",
+             "thread": "w2", "ts_mono": 160.0, "duration_ms": 55.0, "status": "ok"},
+            {"event": "merge", "node": "merge_conversation_results", "wait_ms": 0.0,
+             "duration_ms": 2.0, "status": "ok"},
+        ]
+        selection = type("Sel", (), {
+            "operation_id": "op", "path": Path("x"), "events": tuple(events),
+        })()
+        report = build_report(selection, steps=10, include_summary=True)
+        by_branch = report["latency"]["by_branch"]
+        self.assertIn("context_review", by_branch)
+        self.assertIn("hr_intent", by_branch)
+        self.assertEqual(by_branch["context_review"]["count"], 1)
+        self.assertEqual(by_branch["hr_intent"]["max"], 55.0)
+        # 两个分支在 [105,130] 区间重叠。
+        context = next(item for item in report["timeline"] if item["name"] == "context_review")
+        intent = next(item for item in report["timeline"] if item["name"] == "hr_intent")
+        overlap = min(context["end"], intent["end"]) - max(context["start"], intent["start"])
+        self.assertGreater(overlap, 0)
+
+
+class StopSentinelTests(unittest.TestCase):
+    """验证停止哨兵触发与不触发。"""
+
+    def test_sentinel_lifecycle(self):
+        """默认未请求；写入后为真；清除后恢复为假。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("op-stop", root=directory)
+            self.assertFalse(journal.stop_requested())
+            journal.request_stop()
+            self.assertTrue(monitor.stop_requested("op-stop", root=directory))
+            self.assertTrue(journal.clear_stop())
+            self.assertFalse(journal.stop_requested())
+
+    def test_node_monitor_stops_before_new_action(self):
+        """哨兵存在时节点入口返回 stopped 并记录 guard.stop，不执行节点体。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("op-stop", root=directory)
+            journal.request_stop()
+            calls: list[str] = []
+
+            def body(state: dict) -> dict:
+                """被观察节点体；命中哨兵时不应调用。"""
+
+                calls.append("ran")
+                return {"stage": "ran"}
+
+            wrapped = _node_monitor("open_capture", body, journal)
+            result = wrapped({"conversation_attempts": 1})
+            self.assertEqual(result["terminal"], "stopped")
+            self.assertEqual(result["status"], "stopped")
+            self.assertEqual(calls, [])
+            events = monitor.read_events(journal.path)
+            self.assertTrue(any(event["event"] == "guard.stop" for event in events))
+
+    def test_exempt_node_runs_even_when_stop_requested(self):
+        """收尾节点（finalize）即使已请求停止仍执行，保证干净落终态。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("op-stop", root=directory)
+            journal.request_stop()
+            calls: list[str] = []
+
+            def body(state: dict) -> dict:
+                """记录并返回终态。"""
+
+                calls.append("ran")
+                return {"stage": "finalized"}
+
+            wrapped = _node_monitor("finalize", body, journal)
+            result = wrapped({})
+            self.assertEqual(result["stage"], "finalized")
+            self.assertEqual(calls, ["ran"])
+
+    def test_no_sentinel_runs_and_emits_node_events(self):
+        """未请求停止时节点正常执行，并写入 node.start/node.end。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = monitor.Journal("op-run", root=directory)
+
+            def body(state: dict) -> dict:
+                """返回正常结果。"""
+
+                return {"stage": "ok"}
+
+            wrapped = _node_monitor("scan_list", body, journal)
+            result = wrapped({})
+            self.assertEqual(result["stage"], "ok")
+            events = [event["event"] for event in monitor.read_events(journal.path)]
+            self.assertIn("node.start", events)
+            self.assertIn("node.end", events)
+
+
+class LlmObserverTests(unittest.TestCase):
+    """验证 llm/client 的 observer 事件与业务不受干扰。"""
+
+    def test_success_emits_request_and_response(self):
+        """成功调用发出 llm.request 与 llm.response，含模型名与耗时。"""
+
+        observer = _CaptureObserver()
+        settings = Settings(llm_base_url="https://example.invalid", llm_model="m1",
+                            llm_api_key="k")
+        result = request_json(
+            settings, "system", _Payload(prompt="hi"),
+            transport=lambda url, headers, body, timeout: (200, _success_envelope('{"ok": true}')),
+            observer=observer, stage="hr_decision",
+        )
+        self.assertEqual(result.value, {"ok": True})
+        names = [event["event"] for event in observer.events]
+        self.assertEqual(names, ["llm.request", "llm.response"])
+        self.assertEqual(observer.events[0]["model"], "m1")
+        self.assertEqual(observer.events[0]["stage"], "hr_decision")
+        self.assertIsInstance(observer.events[1]["duration_ms"], float)
+
+    def test_timeout_emits_error_and_returns_code(self):
+        """超时发出 llm.error 并返回稳定错误码。"""
+
+        observer = _CaptureObserver()
+        settings = Settings(llm_base_url="https://example.invalid", llm_model="m1",
+                            llm_api_key="k")
+
+        def transport(url, headers, body, timeout):
+            """模拟底层超时。"""
+
+            raise TimeoutError
+
+        result = request_json(
+            settings, "system", _Payload(prompt="hi"),
+            transport=transport, observer=observer,
+        )
+        self.assertEqual(result.error_code, "llm_timeout")
+        self.assertEqual(observer.events[-1]["event"], "llm.error")
+        self.assertEqual(observer.events[-1]["error_code"], "llm_timeout")
+
+    def test_raising_observer_does_not_change_result(self):
+        """观察者写入抛错时，request_json 仍返回正常结果。"""
+
+        settings = Settings(llm_base_url="https://example.invalid", llm_model="m1",
+                            llm_api_key="k")
+        result = request_json(
+            settings, "system", _Payload(prompt="hi"),
+            transport=lambda url, headers, body, timeout: (200, _success_envelope('{"ok": 1}')),
+            observer=_RaisingObserver(),
+        )
+        self.assertEqual(result.value, {"ok": 1})
+
+
+class MonitorCliTests(unittest.TestCase):
+    """验证 doctor monitor 运行、脱敏输出与跨工作流 --latest 选择。"""
+
+    def _write_run(self, root: str, operation_id: str, workflow: str) -> None:
+        """写入一次带运行与节点事件以及敏感尝试的合成运行。"""
+
+        journal = monitor.Journal(operation_id, root=root)
+        journal.emit("run.start", workflow=workflow, status="running")
+        journal.emit("node.start", node="scan_list")
+        journal.emit("node.end", node="scan_list", status="ok", duration_ms=5.0)
+        journal.emit("llm.request", model="m1", stage="hr_decision", status="inflight")
+        journal.emit("llm.response", model="m1", stage="hr_decision", status="ok",
+                     duration_ms=9.0)
+        journal.emit("run.end", workflow=workflow, status="completed", exit_code=0,
+                     duration_ms=20.0)
+        journal.emit("summary", workflow=workflow, status="completed",
+                     chat_body="LEAK-聊天正文")
+
+    def test_json_report_is_sanitized_and_contains_latency(self):
+        """JSON 输出可解析、含耗时分布，且不含被丢弃的正文尝试。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_run(directory, "new-jobs-1", "new_jobs")
+            stream = io.StringIO()
+            code = run_monitor(operation="new-jobs-1", as_json=True, summary=True,
+                               root=directory, output=stream)
+            self.assertEqual(code, 0)
+            payload = json.loads(stream.getvalue())
+            self.assertEqual(payload["operation_id"], "new-jobs-1")
+            self.assertEqual(payload["workflow"], "new_jobs")
+            self.assertTrue(payload["run"]["finished"])
+            self.assertIn("by_node", payload["latency"])
+            self.assertNotIn("LEAK-聊天正文", stream.getvalue())
+
+    def test_text_report_sanitized(self):
+        """文本视图包含状态与步骤，且不含被丢弃的正文尝试。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_run(directory, "unread-1", "unread_messages")
+            stream = io.StringIO()
+            code = run_monitor(operation="unread-1", summary=True, root=directory, output=stream)
+            self.assertEqual(code, 0)
+            text = stream.getvalue()
+            self.assertIn("operation: unread-1", text)
+            self.assertIn("recent steps", text)
+            self.assertNotIn("LEAK-聊天正文", text)
+
+    def test_latest_selects_most_recent_across_workflows(self):
+        """--latest 不区分 workflow，选出最近写入的任意运行。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_run(directory, "new-jobs-older", "new_jobs")
+            # 后写的一次修改时间更晚。
+            self._write_run(directory, "cleanup-newer", "message_cleanup")
+            selection = select_run(latest=True, root=directory)
+            self.assertEqual(selection.operation_id, "cleanup-newer")
+            self.assertEqual(selection.events[0]["workflow"], "message_cleanup")
+
+    def test_stop_request_from_cli_writes_sentinel(self):
+        """--stop-request 为选中运行写入停止哨兵。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_run(directory, "op-stop-cli", "new_jobs")
+            stream = io.StringIO()
+            code = run_monitor(operation="op-stop-cli", stop_request=True,
+                               root=directory, output=stream)
+            self.assertEqual(code, 0)
+            self.assertTrue(monitor.stop_requested("op-stop-cli", root=directory))
+
+    def test_missing_operation_reports_failure(self):
+        """指定不存在的 operation 时返回失败退出码。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            stream = io.StringIO()
+            code = run_monitor(operation="does-not-exist", as_json=True,
+                               root=directory, output=stream)
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(stream.getvalue())["reason"], "operation_not_found")
+
+
+if __name__ == "__main__":
+    unittest.main()

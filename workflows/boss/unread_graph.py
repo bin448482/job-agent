@@ -36,7 +36,7 @@ from actions.boss.messages import (
     conversation_identity,
 )
 from config.settings import Settings
-from workflows import records
+from workflows import monitor, records
 from workflows.context import RunContext
 
 from .checkpoint import CheckpointStore, target_payload
@@ -202,6 +202,8 @@ class _UnreadRuntime:
     phase_timings: list[dict[str, Any]] = field(default_factory=list)
     # 顶部联合审核三入口状态按会话暂存，供三个串行动作节点分别消费，避免重复审核。
     top_entries: dict[str, Any] = field(default_factory=dict)
+    # 只读监控事件日志；为 None 时所有 emit 调用均为空操作，不改变业务行为。
+    journal: monitor.Journal | None = None
 
     def owner_ctx(self, state: UnreadGraphState) -> RunContext:
         """返回当前会话事实写入所属的 operation 上下文。"""
@@ -447,6 +449,73 @@ def _timed(phase: str) -> Callable[[Callable[..., dict[str, Any]]], Callable[...
         return wrapper
 
     return decorator
+
+
+# 并行只读分支的稳定 branch 名；观察器据此把同一 superstep 的两条时间线分别显示。
+_PARALLEL_BRANCHES = {
+    "review_context_frame": "context_review",
+    "infer_hr_intent": "hr_intent",
+}
+# 停止哨兵不阻断这些收尾节点：它们不启动新的设备业务动作，用于干净结束与保留现场。
+_STOP_EXEMPT_NODES = frozenset({"finalize", "restore_filter", "finish_conversation"})
+
+
+def _node_monitor(
+    name: str, func: Callable[..., dict[str, Any]], journal: monitor.Journal | None,
+) -> Callable[[UnreadGraphState], dict[str, Any]]:
+    """包装图节点：发 node.start/node.end、记录耗时与分支，并在边界检查停止哨兵。
+
+    只读观察：任何 emit 失败都被 ``Journal`` 吞掉，绝不改变业务结果。命中停止哨兵时
+    在节点入口返回 ``terminal=stopped`` 的干净停止结果，不开始新动作；收尾类节点不受
+    影响，仍负责落终态与保留可续接现场。
+    """
+
+    branch = _PARALLEL_BRANCHES.get(name)
+
+    def wrapped(state: UnreadGraphState) -> dict[str, Any]:
+        """执行一次被观察的节点，并在入口检查停止哨兵。"""
+
+        if journal is not None and name not in _STOP_EXEMPT_NODES and journal.stop_requested():
+            journal.emit(
+                "guard.stop", node=name, branch=branch, status="stopped",
+                reason="stop_requested",
+            )
+            return {
+                "stage": "stopped",
+                "status": "stopped",
+                "reason": "stop_requested",
+                "terminal": "stopped",
+            }
+        attempt = state.get("conversation_attempts")
+        if journal is not None:
+            journal.emit("node.start", node=name, branch=branch, attempt=attempt)
+        started = time.monotonic()
+        try:
+            result = func(state)
+        except Exception:
+            if journal is not None:
+                journal.emit(
+                    "node.end", node=name, branch=branch, attempt=attempt,
+                    status="error",
+                    duration_ms=round((time.monotonic() - started) * 1000.0, 3),
+                )
+            raise
+        if result.get("terminal") == "paused":
+            status = "pause"
+        elif result.get("terminal") == "stopped":
+            status = "stopped"
+        elif result.get("recover_stage"):
+            status = "recover"
+        else:
+            status = "ok"
+        if journal is not None:
+            journal.emit(
+                "node.end", node=name, branch=branch, attempt=attempt, status=status,
+                duration_ms=round((time.monotonic() - started) * 1000.0, 3),
+            )
+        return result
+
+    return wrapped
 
 
 def _recast(frame: Any, role: str, caption: str) -> Any:
@@ -1349,7 +1418,14 @@ class _UnreadGraphNodes:
         result = self._merge_conversation_results(state)
         status = "pause" if result.get("terminal") == "paused" else (
             "recover" if result.get("recover_stage") else "ok")
-        self.r.record_phase("merge", started, status, wait_ms=None if wait_s is None else wait_s * 1000.0)
+        wait_ms = None if wait_s is None else wait_s * 1000.0
+        self.r.record_phase("merge", started, status, wait_ms=wait_ms)
+        if self.r.journal is not None:
+            self.r.journal.emit(
+                "merge", node="merge_conversation_results", status=status,
+                wait_ms=wait_ms,
+                duration_ms=round((time.monotonic() - started) * 1000.0, 3),
+            )
         return result
 
     def audit_capture_failure(self, state: UnreadGraphState) -> dict[str, Any]:
@@ -1514,6 +1590,7 @@ class _UnreadGraphNodes:
                     _disclosure_status(capture, self.r.profile),
                     transport=self.r.transport, prompt_dir=self.r.prompt_dir,
                     decision_adapter=self.r.decision_adapter,
+                    observer=self.r.journal,
                 )
                 parameters["context_digest"] = context_digest
             else:
@@ -1543,6 +1620,7 @@ class _UnreadGraphNodes:
                 holding = self.r.holding_adapter(
                     self.r.profile, message_key, reason_codes, self.r.settings,
                     transport=self.r.transport, prompt_dir=self.r.prompt_dir,
+                    **( {} if self.r.journal is None else {"observer": self.r.journal} ),
                 )
             except Exception:
                 holding = None
@@ -1895,6 +1973,7 @@ class _UnreadGraphNodes:
             target=target,
             transport=self.r.transport,
             prompt_dir=self.r.prompt_dir,
+            observer=self.r.journal,
         )
         return capture_ref, result
 
@@ -1990,6 +2069,7 @@ class _UnreadGraphNodes:
                 target=ref,
                 transport=self.r.transport,
                 prompt_dir=self.r.prompt_dir,
+                observer=self.r.journal,
             )
         except Exception:
             return {"stage": "top_entries", **_pause(
@@ -3229,6 +3309,26 @@ class _UnreadGraphNodes:
 
         status = state.get("status") or "completed"
         reason = state.get("reason")
+        if status == "stopped":
+            # 人工停止：不关闭操作也不解析断点，保留可续接现场。
+            self._update_checkpoint(
+                "workflow_stopped",
+                pause_reason=reason or "stop_requested",
+                original_filter_active=state.get("original_filter_active"),
+                current_filter_active=state.get("current_filter_active"),
+                filter_touched=state.get("filter_touched"),
+            )
+            return {
+                "stage": "finalized",
+                "finished": True,
+                "status": "stopped",
+                "reason": reason or "stop_requested",
+                "terminal": "stopped",
+                "action_counts": records.graph_action_counts(
+                    self.r.ctx.connection, self.r.ctx.operation_id
+                ),
+                "counts": self._counts(),
+            }
         if status != "paused" and self.r.counts.get("_status") == "partial":
             status = "partial"
             reason = reason or self.r.counts.get("_reason_text")
@@ -3528,34 +3628,40 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
 
     nodes = _UnreadGraphNodes(runtime)
     builder = StateGraph(UnreadGraphState)
-    builder.add_node("admission", nodes.admission)
-    builder.add_node("read_foreground", nodes.read_foreground)
-    builder.add_node("switch_app", nodes.switch_app)
-    builder.add_node("identify_page", nodes.identify_page)
-    builder.add_node("open_messages", nodes.open_messages)
-    builder.add_node("apply_filter", nodes.apply_filter)
-    builder.add_node("scan_list", nodes.scan_list)
-    builder.add_node("scroll_list", nodes.scroll_list)
-    builder.add_node("resume_pending", nodes.resume_pending)
-    builder.add_node("restore_pending_filter", nodes.restore_filter)
-    builder.add_node("open_capture", nodes.open_capture)
-    builder.add_node("review_context_frame", nodes.review_context_frame)
-    builder.add_node("infer_hr_intent", nodes.infer_hr_intent)
-    builder.add_node("infer_hr_intent_serial", nodes.infer_hr_intent_serial)
-    builder.add_node("merge_conversation_results", nodes.merge_conversation_results)
-    builder.add_node("audit_capture_failure", nodes.audit_capture_failure)
-    builder.add_node("persist_conversation_results", nodes.persist_conversation_results)
-    builder.add_node("decide", nodes.decide)
-    builder.add_node("review_top_entries", nodes.review_top_entries)
-    builder.add_node("resume_action", nodes.resume_action)
-    builder.add_node("wechat_action", nodes.wechat_action)
-    builder.add_node("phone_action", nodes.phone_action)
-    builder.add_node("reply", nodes.reply)
-    builder.add_node("finish_conversation", nodes.finish_conversation)
-    builder.add_node("return_list", nodes.return_list)
-    builder.add_node("restore_filter", nodes.restore_filter)
-    builder.add_node("recover", nodes.recover)
-    builder.add_node("finalize", nodes.finalize)
+
+    def monitor_node(name: str, func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        """把节点包进只读监控包装（node 事件、耗时、分支与停止哨兵）。"""
+
+        return _node_monitor(name, func, runtime.journal)
+
+    builder.add_node("admission", monitor_node("admission", nodes.admission))
+    builder.add_node("read_foreground", monitor_node("read_foreground", nodes.read_foreground))
+    builder.add_node("switch_app", monitor_node("switch_app", nodes.switch_app))
+    builder.add_node("identify_page", monitor_node("identify_page", nodes.identify_page))
+    builder.add_node("open_messages", monitor_node("open_messages", nodes.open_messages))
+    builder.add_node("apply_filter", monitor_node("apply_filter", nodes.apply_filter))
+    builder.add_node("scan_list", monitor_node("scan_list", nodes.scan_list))
+    builder.add_node("scroll_list", monitor_node("scroll_list", nodes.scroll_list))
+    builder.add_node("resume_pending", monitor_node("resume_pending", nodes.resume_pending))
+    builder.add_node("restore_pending_filter", monitor_node("restore_pending_filter", nodes.restore_filter))
+    builder.add_node("open_capture", monitor_node("open_capture", nodes.open_capture))
+    builder.add_node("review_context_frame", monitor_node("review_context_frame", nodes.review_context_frame))
+    builder.add_node("infer_hr_intent", monitor_node("infer_hr_intent", nodes.infer_hr_intent))
+    builder.add_node("infer_hr_intent_serial", monitor_node("infer_hr_intent_serial", nodes.infer_hr_intent_serial))
+    builder.add_node("merge_conversation_results", monitor_node("merge_conversation_results", nodes.merge_conversation_results))
+    builder.add_node("audit_capture_failure", monitor_node("audit_capture_failure", nodes.audit_capture_failure))
+    builder.add_node("persist_conversation_results", monitor_node("persist_conversation_results", nodes.persist_conversation_results))
+    builder.add_node("decide", monitor_node("decide", nodes.decide))
+    builder.add_node("review_top_entries", monitor_node("review_top_entries", nodes.review_top_entries))
+    builder.add_node("resume_action", monitor_node("resume_action", nodes.resume_action))
+    builder.add_node("wechat_action", monitor_node("wechat_action", nodes.wechat_action))
+    builder.add_node("phone_action", monitor_node("phone_action", nodes.phone_action))
+    builder.add_node("reply", monitor_node("reply", nodes.reply))
+    builder.add_node("finish_conversation", monitor_node("finish_conversation", nodes.finish_conversation))
+    builder.add_node("return_list", monitor_node("return_list", nodes.return_list))
+    builder.add_node("restore_filter", monitor_node("restore_filter", nodes.restore_filter))
+    builder.add_node("recover", monitor_node("recover", nodes.recover))
+    builder.add_node("finalize", monitor_node("finalize", nodes.finalize))
 
     builder.set_entry_point("admission")
     builder.add_conditional_edges("admission", _route_after_admission, {
@@ -3863,6 +3969,7 @@ def run_unread_graph(
         },
         max_conversations=max_conversations,
         max_seconds=max_seconds,
+        journal=monitor.journal_for(root_operation),
     )
     config = graph_config(
         root_operation,
@@ -3875,6 +3982,11 @@ def run_unread_graph(
     checkpoint_file = checkpoint_path(business_db_path)
     resumed = False
     final_state: dict[str, Any]
+    journal = runtime.journal
+    # 分派已开启统一日志（CLI）时，run.start/end 由 dispatch_run 负责，避免重复。
+    owns_journal = journal is not None and monitor.current_journal() is None
+    if journal is not None and owns_journal:
+        journal.emit("run.start", workflow="unread_messages", status="running")
     try:
         with checkpoint_session(business_db_path) as saver:
             graph = build_unread_graph(runtime, saver)
@@ -3939,20 +4051,38 @@ def run_unread_graph(
                 }
                 final_state = dict(graph.invoke(initial, config))
     except Exception:
-        return _result_payload(
+        payload = _result_payload(
             runtime,
             {"status": "paused", "reason": "graph_execution_failed", "stage": "graph_execution"},
             resumed=resumed, created=created, checkpoint_file=checkpoint_file,
         ) | {"reason": "graph_execution_failed"}
+        if journal is not None and owns_journal:
+            journal.emit(
+                "run.end", workflow="unread_messages", status=payload.get("status"),
+                reason=payload.get("reason"), error_code="graph_execution_failed",
+            )
+        return payload
     finally:
         runtime.recovery["ui_recovery"] = ui_recovery.summary()
         runtime.counts["human_tasks_pending"] = records.pending_hr_followup_count(
             connection
         )
-    return _result_payload(
+    payload = _result_payload(
         runtime, final_state, resumed=resumed, created=created,
         checkpoint_file=checkpoint_file,
     )
+    if journal is not None:
+        journal.emit(
+            "summary", workflow="unread_messages", status=payload.get("status"),
+            reason=payload.get("reason"),
+            count=int(payload.get("counts", {}).get("opened", 0)),
+        )
+        if owns_journal:
+            journal.emit(
+                "run.end", workflow="unread_messages", status=payload.get("status"),
+                reason=payload.get("reason"),
+            )
+    return payload
 
 
 __all__ = [
