@@ -277,6 +277,42 @@ def _menu_belongs_to_row(
     return gap <= height
 
 
+def _common_surface(
+    root: ET.Element,
+    first: ET.Element,
+    second: ET.Element,
+) -> tuple[int, int, int, int] | None:
+    """取两菜单项共同祖先中离 hierarchy 最近且带有效 bounds 的节点作为弹出层外框。
+
+    真实 hierarchy 根节点只有 rotation 没有 bounds，弹出层外框落在首个 FrameLayout
+    子节点；因此不能读 root 的 bounds，而要在两项父链的共同祖先里由浅到深找第一个
+    带 bounds 的节点。共同祖先是一条线性链，最浅候选唯一；若最浅候选是全屏容器或
+    外框不合几何约束，由 `_menu_target` 判为身份不符而不猜测。
+    """
+
+    parents = {child: parent for parent in root.iter() for child in parent}
+
+    def ancestors(node: ET.Element) -> list[ET.Element]:
+        """沿父链返回由近到远的祖先节点，末端为根。"""
+
+        chain: list[ET.Element] = []
+        current = parents.get(node)
+        while current is not None:
+            chain.append(current)
+            current = parents.get(current)
+        return chain
+
+    second_ancestors = set(ancestors(second))
+    # reversed 后由离 hierarchy 最近的祖先开始，第一个带有效 bounds 的共同祖先即外框。
+    for ancestor in reversed(ancestors(first)):
+        if ancestor is root or ancestor not in second_ancestors:
+            continue
+        bounds = messages._parse_bounds(ancestor.attrib.get("bounds"))
+        if bounds is not None:
+            return bounds
+    return None
+
+
 def _menu_target(
     root: ET.Element,
     row_bounds: tuple[int, int, int, int],
@@ -291,8 +327,8 @@ def _menu_target(
     if not pins or not deletes:
         return "menu_unavailable", None
     delete_bounds = deletes[0][1]
-    # 真机浮层 xml 根节点 bounds 即弹出层外框；内缩选项矩形不作为外框参考。
-    surface = messages._parse_bounds(root.attrib.get("bounds"))
+    # 真实 hierarchy 根节点无 bounds；外框取两项共同祖先中最近的带 bounds 节点。
+    surface = _common_surface(root, pins[0][0], deletes[0][0])
     if surface is None:
         return "menu_identity_mismatch", None
     if not (_contains(surface, pins[0][1]) and _contains(surface, delete_bounds)):

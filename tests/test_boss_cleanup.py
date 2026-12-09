@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 
@@ -34,7 +35,7 @@ _REAL_PIN = "[557,850][938,940]"
 _REAL_DELETE = "[557,940][938,1030]"
 _REAL_DELETE_CENTER = (747, 985)
 
-# 各合成浮层变体根节点的外框；真机浮层 xml 根节点 bounds 即弹出层外框。
+# 各合成浮层变体首个 FrameLayout 外框；真机 hierarchy 根节点无 bounds，外框在其首个子节点。
 _MENU_SURFACES = {
     "single": "[340,560][740,800]",
     "double": "[340,560][740,920]",
@@ -43,6 +44,152 @@ _MENU_SURFACES = {
     "far_vertical": "[340,1400][740,1640]",
     "none": "[340,560][740,680]",
 }
+
+
+def _bounds_tuple(value: str) -> tuple[int, int, int, int]:
+    """把合成 bounds 字符串解析为整数矩形，供内缩文本节点计算。"""
+
+    left, top, right, bottom = (int(part) for part in re.findall(r"\d+", value))
+    return left, top, right, bottom
+
+
+def _option_item(label: str, bounds: str) -> str:
+    """构造可点击 cl_item 容器包裹内缩不可点击 tv_text 的真实菜单项。"""
+
+    left, top, right, bottom = _bounds_tuple(bounds)
+    text = f"[{left + 20},{top + 16}][{right - 20},{bottom - 16}]"
+    return (
+        '<node class="android.widget.LinearLayout" '
+        'resource-id="com.hpbr.bosszhipin:id/cl_item" clickable="true" '
+        f'bounds="{bounds}">'
+        '<node class="android.widget.TextView" '
+        'resource-id="com.hpbr.bosszhipin:id/tv_text" '
+        f'text="{label}" bounds="{text}"/></node>'
+    )
+
+
+def _menu_options(*, delete: str = "single") -> str:
+    """构造浮层选项节点，覆盖单个/多个/缺项/容器/错位等定位变体。"""
+
+    if delete == "single":
+        return (
+            _option_item("置顶消息", _MENU_PIN)
+            + _option_item("删除消息", _MENU_DELETE)
+        )
+    if delete == "double":
+        return (
+            _option_item("置顶消息", _MENU_PIN)
+            + _option_item("删除消息", _MENU_DELETE)
+            + _option_item("删除消息", "[340,800][740,920]")
+        )
+    if delete == "wrapped":
+        # 文本不可点击、外层 cl_item 可点击：按最近可点击祖先解析到容器边界。
+        return (
+            _option_item("置顶消息", _MENU_PIN)
+            + _option_item("删除消息", _MENU_DELETE)
+        )
+    if delete == "misplaced":
+        # 浮层横向范围不含目标行中心 x=540：几何不匹配，不点击。
+        return (
+            _option_item("置顶消息", "[800,560][1000,680]")
+            + _option_item("删除消息", "[800,680][1000,800]")
+        )
+    if delete == "far_vertical":
+        # 浮层纵向远离目标行 A（下沿 555）：几何不匹配，不点击。
+        return (
+            _option_item("置顶消息", "[340,1400][740,1520]")
+            + _option_item("删除消息", "[340,1520][740,1640]")
+        )
+    # none：只有“置顶消息”，缺少“删除消息”。
+    return _option_item("置顶消息", _MENU_PIN)
+
+
+def _popup_wrapper(surface: str, options: str) -> str:
+    """把菜单项包进多层 FrameLayout/ll_list，外框落在首个 FrameLayout，模拟真实层级。"""
+
+    return (
+        f'<node class="android.widget.FrameLayout" bounds="{surface}">'
+        f'<node class="android.widget.FrameLayout" bounds="{surface}">'
+        '<node class="android.widget.LinearLayout" '
+        'resource-id="com.hpbr.bosszhipin:id/ll_list" '
+        f'bounds="{surface}">{options}</node></node></node>'
+    )
+
+
+def _menu_xml(*, delete: str = "single", surface: str | None = None) -> str:
+    """构造长按后列表行仍在、浮层作为覆盖兄弟节点的消息页。
+
+    根节点只有 rotation 没有 bounds；弹出层外框落在首个 FrameLayout 子节点，
+    列表与筛选节点仅用于合成页面识别，不参与浮层几何绑定。
+    """
+
+    bounds = surface or _MENU_SURFACES[delete]
+    return (
+        '<hierarchy rotation="0">'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'scrollable="true" bounds="[0,370][1080,2218]">' + _three_rows() + '</node>'
+        + _popup_wrapper(bounds, _menu_options(delete=delete)) + '</hierarchy>'
+    )
+
+
+def _menu_only_xml(*, delete: str = "single", surface: str | None = None) -> str:
+    """模拟实机浮层独占 UI：列表行节点消失，仅剩筛选栏/列表容器与浮层选项。"""
+
+    bounds = surface or _MENU_SURFACES[delete]
+    return (
+        '<hierarchy rotation="0">'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node text="全部" bounds="[0,470][120,520]"/>'
+        '<node text="未读" bounds="[130,470][250,520]"/>'
+        '<node text="已读" bounds="[260,470][380,520]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'bounds="[0,370][1080,2218]"/>'
+        + _popup_wrapper(bounds, _menu_options(delete=delete)) + '</hierarchy>'
+    )
+
+
+def _menu_fullscreen_ancestor_xml() -> str:
+    """构造被全屏 FrameLayout 祖先包裹的浮层：最浅带 bounds 的共同祖先是全屏，应拒绝。"""
+
+    inner = _popup_wrapper(_MENU_SURFACES["single"], _menu_options(delete="single"))
+    return (
+        '<hierarchy rotation="0">'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'scrollable="true" bounds="[0,370][1080,2218]">' + _three_rows() + '</node>'
+        '<node class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">'
+        + inner + '</node></hierarchy>'
+    )
+
+
+def _real_list_xml(*, include_target: bool = True) -> str:
+    """构造实机几何的消息列表：目标行 [0,615][1080,825]，长按点 x=540。"""
+
+    rows = ""
+    if include_target:
+        rows += _row("c-1", "张三", bounds=_REAL_TARGET_ROW)
+    rows += _row("c-2", "李四", bounds=_REAL_NEIGHBOR_ROW)
+    return _list_xml(rows)
+
+
+def _real_menu_xml() -> str:
+    """构造实机层级浮层：hierarchy 无 bounds，外框在首个 FrameLayout，选项内缩留 padding。"""
+
+    options = (
+        _option_item("置顶消息", _REAL_PIN)
+        + _option_item("删除消息", _REAL_DELETE)
+    )
+    return (
+        '<hierarchy rotation="0">'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node text="全部" bounds="[0,470][120,520]"/>'
+        '<node text="未读" bounds="[130,470][250,520]"/>'
+        '<node text="已读" bounds="[260,470][380,520]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'bounds="[0,370][1080,2218]"/>'
+        + _popup_wrapper(_REAL_SURFACE, options) + '</hierarchy>'
+    )
 
 
 def _row(
@@ -88,110 +235,6 @@ def _three_rows(*, include_a: bool = True) -> str:
     rows += _row("c-2", "李四", bounds=_ROW_B)
     rows += _row("c-3", "王五", bounds=_ROW_C)
     return rows
-
-
-def _menu_options(*, delete: str = "single") -> str:
-    """构造浮层选项节点，覆盖单个/多个/缺项/容器/错位等定位变体。"""
-
-    if delete == "single":
-        return (
-            f'<node class="android.widget.TextView" resource-id="tv_option" text="置顶消息" '
-            f'clickable="true" bounds="{_MENU_PIN}"/>'
-            f'<node class="android.widget.TextView" resource-id="tv_option" text="删除消息" '
-            f'clickable="true" bounds="{_MENU_DELETE}"/>'
-        )
-    if delete == "double":
-        return (
-            f'<node resource-id="tv_option" text="置顶消息" clickable="true" bounds="{_MENU_PIN}"/>'
-            f'<node resource-id="tv_option" text="删除消息" clickable="true" bounds="{_MENU_DELETE}"/>'
-            '<node resource-id="tv_option" text="删除消息" clickable="true" bounds="[340,800][740,920]"/>'
-        )
-    if delete == "wrapped":
-        # 文本不可点击、外层容器可点击：按最近可点击祖先应解析到容器边界。
-        return (
-            f'<node resource-id="option_row" clickable="true" bounds="{_MENU_PIN}">'
-            '<node resource-id="tv_option" text="置顶消息" bounds="[360,580][720,660]"/></node>'
-            f'<node resource-id="option_row" clickable="true" bounds="{_MENU_DELETE}">'
-            '<node resource-id="tv_option" text="删除消息" bounds="[360,700][720,780]"/></node>'
-        )
-    if delete == "misplaced":
-        # 浮层横向范围不含目标行中心 x=540：几何不匹配，不点击。
-        return (
-            '<node resource-id="tv_option" text="置顶消息" clickable="true" bounds="[800,560][1000,680]"/>'
-            '<node resource-id="tv_option" text="删除消息" clickable="true" bounds="[800,680][1000,800]"/>'
-        )
-    if delete == "far_vertical":
-        # 浮层纵向远离目标行 A（下沿 555）：几何不匹配，不点击。
-        return (
-            '<node resource-id="tv_option" text="置顶消息" clickable="true" bounds="[340,1400][740,1520]"/>'
-            '<node resource-id="tv_option" text="删除消息" clickable="true" bounds="[340,1520][740,1640]"/>'
-        )
-    # none：只有“置顶消息”，缺少“删除消息”。
-    return (
-        f'<node resource-id="tv_option" text="置顶消息" clickable="true" bounds="{_MENU_PIN}"/>'
-    )
-
-
-def _menu_xml(*, delete: str = "single", surface: str | None = None) -> str:
-    """构造长按后列表行仍在、浮层作为覆盖兄弟节点的消息页。
-
-    根节点 bounds 取弹出层外框 surface（缺省按变体给出），而非全屏 hierarchy；
-    列表与筛选节点仅用于合成页面识别，不参与浮层几何绑定。
-    """
-
-    bounds = surface or _MENU_SURFACES[delete]
-    return (
-        f'<hierarchy bounds="{bounds}">'
-        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
-        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
-        'scrollable="true" bounds="[0,370][1080,2218]">' + _three_rows() + '</node>'
-        + _menu_options(delete=delete) + '</hierarchy>'
-    )
-
-
-def _menu_only_xml(*, delete: str = "single", surface: str | None = None) -> str:
-    """模拟实机浮层独占 UI：列表行节点消失，仅剩筛选栏/列表容器与浮层选项。"""
-
-    bounds = surface or _MENU_SURFACES[delete]
-    return (
-        f'<hierarchy bounds="{bounds}">'
-        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
-        '<node text="全部" bounds="[0,470][120,520]"/>'
-        '<node text="未读" bounds="[130,470][250,520]"/>'
-        '<node text="已读" bounds="[260,470][380,520]"/>'
-        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
-        'bounds="[0,370][1080,2218]"/>'
-        + _menu_options(delete=delete) + '</hierarchy>'
-    )
-
-
-def _real_list_xml(*, include_target: bool = True) -> str:
-    """构造实机几何的消息列表：目标行 [0,615][1080,825]，长按点 x=540。"""
-
-    rows = ""
-    if include_target:
-        rows += _row("c-1", "张三", bounds=_REAL_TARGET_ROW)
-    rows += _row("c-2", "李四", bounds=_REAL_NEIGHBOR_ROW)
-    return _list_xml(rows)
-
-
-def _real_menu_xml() -> str:
-    """构造实机几何浮层：根节点 bounds 为外框，两个选项内缩留出 padding。"""
-
-    return (
-        f'<hierarchy bounds="{_REAL_SURFACE}">'
-        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
-        '<node text="全部" bounds="[0,470][120,520]"/>'
-        '<node text="未读" bounds="[130,470][250,520]"/>'
-        '<node text="已读" bounds="[260,470][380,520]"/>'
-        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
-        'bounds="[0,370][1080,2218]"/>'
-        f'<node class="android.widget.TextView" resource-id="tv_option" text="置顶消息" '
-        f'clickable="true" bounds="{_REAL_PIN}"/>'
-        f'<node class="android.widget.TextView" resource-id="tv_option" text="删除消息" '
-        f'clickable="true" bounds="{_REAL_DELETE}"/>'
-        '</hierarchy>'
-    )
 
 
 def _dialog_xml(
@@ -438,10 +481,10 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(_back_count(device), 0)
 
     def test_real_device_geometry_deletes_via_popup_surface(self) -> None:
-        """实机几何：press_x=540 落在弹出层外框内、但在内缩选项左侧，仍成功删除。
+        """实机层级：hierarchy 无 bounds、外框在首个 FrameLayout，press_x 仍落在外框内。
 
-        目标行 [0,615][1080,825]、外框 [540,825][955,1101]、选项左边界 557；
-        旧逻辑拿选项并集当外框会因 17px padding 误判 menu_identity_mismatch。
+        目标行 [0,615][1080,825]、外框 [540,825][955,1101]、内缩 cl_item 左边界 557；
+        旧逻辑读 root bounds 得到 None 或拿选项并集当外框，都会误判 menu_identity_mismatch。
         """
 
         device, result = _run(
@@ -454,7 +497,8 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(result.confirm_clicks, 1)
         self.assertFalse(result.effect_may_have_occurred)
         self.assertEqual(result.page_before.kind, PageKind.MESSAGES)
-        # 长按一次目标行中心，删除项按内缩选项中心点击一次，确认一次。
+        self.assertIsNotNone(result.confirmation)
+        # 长按一次目标行中心，删除项按内缩 cl_item 中心点击一次，确认一次。
         self.assertIn(("long_press", 540, 720, 850), [call[:4] for call in device.calls])
         self.assertEqual(_tap_positions(device)[0], _REAL_DELETE_CENTER)
         self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
@@ -502,24 +546,29 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(_tap_positions(device)[0], _MENU_DELETE_CENTER)
 
     def test_menu_geometry_mismatch_backs_out_without_click(self) -> None:
-        """浮层外框与目标行几何不符时按位置不符放弃并关闭浮层，绝不点击删除。
+        """浮层外框与目标行几何不符或缺失时放弃并关闭浮层，绝不点击删除。
 
-        覆盖横向偏离、纵向过远、全屏 hierarchy 外框和菜单项越出外框四种变体。
+        覆盖横向偏离、纵向过远、外框本身全屏、全屏 FrameLayout 祖先、菜单项越出
+        外框和所有共同祖先缺 bounds 六种变体。
         """
 
         cases = {
             "misplaced": _menu_xml(delete="misplaced"),
             "far_vertical": _menu_xml(delete="far_vertical"),
-            "full_screen": _menu_xml(delete="single", surface="[0,0][1080,2400]"),
+            "full_screen_surface": _menu_xml(delete="single", surface="[0,0][1080,2400]"),
+            "full_screen_ancestor": _menu_fullscreen_ancestor_xml(),
             "option_outside_surface": _menu_xml(
                 delete="single", surface="[340,560][740,680]"
             ),
             "surface_without_bounds": (
-                '<hierarchy><node resource-id="tv_filter" text="筛选" clickable="true" '
+                '<hierarchy rotation="0">'
+                '<node resource-id="tv_filter" text="筛选" clickable="true" '
                 'bounds="[859,383][1025,457]"/>'
                 '<node class="androidx.recyclerview.widget.RecyclerView" '
                 'resource-id="recyclerView" bounds="[0,370][1080,2218]">' + _three_rows()
-                + '</node>' + _menu_options(delete="single") + '</hierarchy>'
+                + '</node>'
+                '<node class="android.widget.FrameLayout">' + _menu_options(delete="single")
+                + '</node></hierarchy>'
             ),
         }
         for name, menu_xml in cases.items():
