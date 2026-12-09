@@ -233,6 +233,13 @@ def _effective_runner(runner: Runner | None) -> Runner:
     return runner or subprocess.run
 
 
+def _adb_subprocess_kwargs() -> dict[str, int]:
+    """Return extra adb launch arguments; suppress console windows on Windows."""
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
 def _resolve_adb_executable(
     adb_path: str | Path | None,
     *,
@@ -270,6 +277,7 @@ def _execute(
             timeout=timeout,
             check=False,
             env=None if environ is None else dict(environ),
+            **_adb_subprocess_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return None, type(exc).__name__

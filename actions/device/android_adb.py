@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from contextlib import contextmanager
@@ -37,6 +38,14 @@ class _CommandResult:
     stdout: str | bytes
     stderr: str | bytes
     returncode: int
+
+
+def _adb_subprocess_kwargs() -> dict[str, int]:
+    """返回启动 adb 的额外参数；Windows 上抑制控制台窗口弹出，其他平台为空。"""
+
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
 
 
 def _validate_timeout(timeout_s: float) -> None:
@@ -152,6 +161,7 @@ def _run_adb(
             text=text,
             timeout=timeout_s,
             check=False,
+            **_adb_subprocess_kwargs(),
         )
     except FileNotFoundError as exc:
         error = DeviceOperationError(

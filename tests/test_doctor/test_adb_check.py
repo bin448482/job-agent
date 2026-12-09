@@ -6,8 +6,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from actions.device.android_adb import _run_adb
+from actions.device.interface import AdbConfig
+from actions.device.trace import TraceContext
 from doctor.adb_check import DiagnosisCheck, DiagnosisReport, diagnose_adb
-from doctor.checks import CheckResult
+from doctor.checks import CheckResult, check_adb_binary
 
 
 def _completed(command, returncode, stdout, stderr=""):
@@ -207,6 +210,84 @@ class TestDiagnoseAdb(unittest.TestCase):
         self.assertEqual(report.checks[1].status, "failed")
         self.assertEqual(report.checks[2].status, "failed")
         self.assertEqual(calls, [])
+
+
+class TestAdbNoWindowLaunch(unittest.TestCase):
+    """验证 adb 子进程在 Windows 分支隐藏控制台窗口、其他平台不带该参数。"""
+
+    def test_device_transport_sets_no_window_flag_on_windows(self) -> None:
+        """设备传输在 Windows 上向 subprocess.run 传 CREATE_NO_WINDOW。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            trace = TraceContext.create("adb-no-window", log_dir=Path(directory))
+            with mock.patch("actions.device.android_adb.os.name", "nt"), \
+                    mock.patch("actions.device.android_adb.subprocess.run") as run:
+                run.return_value = subprocess.CompletedProcess(
+                    ["adb", "version"], 0, "Android Debug Bridge version 1.0.41", "",
+                )
+                _run_adb(
+                    AdbConfig("adb"),
+                    ["version"],
+                    timeout_s=5.0,
+                    trace=trace,
+                    parent_operation_id="op-1",
+                )
+        self.assertEqual(run.call_args.kwargs["creationflags"], 0x08000000)
+
+    def test_device_transport_omits_no_window_flag_elsewhere(self) -> None:
+        """非 Windows 分支不传 creationflags，其余参数不变。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            trace = TraceContext.create("adb-no-window-posix", log_dir=Path(directory))
+            with mock.patch("actions.device.android_adb.os.name", "posix"), \
+                    mock.patch("actions.device.android_adb.subprocess.run") as run:
+                run.return_value = subprocess.CompletedProcess(
+                    ["adb", "version"], 0, "Android Debug Bridge version 1.0.41", "",
+                )
+                _run_adb(
+                    AdbConfig("adb"),
+                    ["version"],
+                    timeout_s=5.0,
+                    trace=trace,
+                    parent_operation_id="op-2",
+                )
+        self.assertNotIn("creationflags", run.call_args.kwargs)
+        self.assertFalse(run.call_args.kwargs["shell"])
+
+    def test_doctor_execute_sets_no_window_flag_on_windows(self) -> None:
+        """doctor 的 adb 命令执行在 Windows 上同样传 CREATE_NO_WINDOW。"""
+
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append(kwargs)
+            return _completed(command, 0, "Android Debug Bridge version 1.0.41")
+
+        with tempfile.TemporaryDirectory() as directory:
+            adb_path = Path(directory) / "adb"
+            adb_path.touch()
+            with mock.patch("doctor.checks.os.name", "nt"):
+                result = check_adb_binary(adb_path, environ={}, runner=runner)
+
+        self.assertEqual(result.status, "PASS")
+        self.assertEqual(calls[0]["creationflags"], 0x08000000)
+
+    def test_doctor_execute_omits_no_window_flag_elsewhere(self) -> None:
+        """doctor 命令执行在非 Windows 分支不带 creationflags。"""
+
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append(kwargs)
+            return _completed(command, 0, "Android Debug Bridge version 1.0.41")
+
+        with tempfile.TemporaryDirectory() as directory:
+            adb_path = Path(directory) / "adb"
+            adb_path.touch()
+            with mock.patch("doctor.checks.os.name", "posix"):
+                check_adb_binary(adb_path, environ={}, runner=runner)
+
+        self.assertNotIn("creationflags", calls[0])
 
 
 if __name__ == "__main__":

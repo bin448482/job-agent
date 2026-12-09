@@ -73,6 +73,8 @@ python -m cli doctor check --json
 
 ## 已知限制
 
+2026-12-09 无窗口 adb：`checks.py` 的 `_execute` 统一为 adb 子进程增加 `creationflags=CREATE_NO_WINDOW`（仅 Windows，`_adb_subprocess_kwargs()` 提供），`doctor check`/`doctor adb` 的 adb 调用不再闪出控制台窗口；命令参数、超时、返回结果与退出码不变。`fixer.py` 的 `start-server` 自动修复仍直接调用 `_effective_runner`，未在本次允许范围内修改。
+
 - `doctor check` 按当前工作目录加载 `.env`；配置解析错误只报告稳定错误信息，不回显值。
 - 应用安装、USB 授权、IME 切换只能人工完成。
 - 运行期分类器不自动修复配置/依赖、设备授权、IME、数据库/schema、身份或新鲜度问题，也不重放沟通、输入或发送。

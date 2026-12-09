@@ -7,7 +7,7 @@
 ## 二、文件索引
 
 - `__init__.py`：测试包声明。
-- `test_adb_check.py`：ADB 诊断工具单元测试（11 个测试）；断言独立诊断复用只读二进制/server/唯一设备合同，无设备不再报 ok。
+- `test_adb_check.py`：ADB 诊断工具单元测试（15 个测试）；断言独立诊断复用只读二进制/server/唯一设备合同，无设备不再报 ok；另含无窗口 adb 回归（设备传输与 doctor `_execute` 在 Windows 分支带 `CREATE_NO_WINDOW`，非 Windows 分支不带）。
 - `test_runtime.py`：运行期故障分类器单元测试（5 个测试）；覆盖唯一允许的列表重检、副作用/次数/阶段/错误码阻断及序列化。
 - `AGENTS.md`：本目录索引（此文件）。
 - `CLAUDE.md`：指向本 AGENTS.md。
@@ -37,8 +37,8 @@ python -m unittest tests.test_doctor.test_adb_check.TestDiagnoseAdb.test_diagnos
 
 ## 五、测试统计
 
-- 总计：16 个测试
-- ADB 诊断：11 个测试
+- 总计：20 个测试
+- ADB 诊断：15 个测试
 - 运行期分类：5 个测试
 
 所有测试 通过（PASSED）。

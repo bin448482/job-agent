@@ -153,6 +153,8 @@ python -m unittest discover -s tests -v
 
 ## 已知限制
 
+2026-12-09 无窗口 adb 子进程（离线实现，未实机）：`android_adb.py` 新增 `_adb_subprocess_kwargs()`，在 `os.name == "nt"` 时为 `subprocess.run` 增加 `creationflags=CREATE_NO_WINDOW`（常量缺失时回退 `0x08000000`），其他平台返回空字典。`_run_adb` 的命令参数、`shell=False`、`capture_output`、超时、trace 字段、输出解析和错误语义均不变。`doctor/checks.py` 的 `_execute` 同样应用该参数以抑制 `doctor check` 的 adb 调用闪窗，返回/退出码不变；`doctor/fixer.py` 的 `start-server` 自动修复仍直接调用 `_effective_runner`，本次未在其允许范围外修改。合成回归 `tests/test_doctor/test_adb_check.py` 覆盖两处 Windows/非 Windows 分支，全量 388 tests 通过；本机实机不再闪窗仍以真实设备调用确认。
+
 2026-12-09 trace 不可用标记（P0-2 离线实现，未实机）：`TraceContext.create` 日志目录/文件创建失败置 `available=False`、`error="trace_create_failed"`；首次 `record` 写入失败置 `error="trace_write_failed"`。两者都只打印一次 stderr 后静默降级，动作照常返回原结果，不抛错、不重试、不阻断。`DeviceError` 新增向后兼容的 `trace_available`（默认 true）/`trace_error`（默认 None），由 `android_adb` 在 `_device_operation`、`_run_device_command`、`get_state`、`list_devices` 的错误出口按当前 trace 填入；`BossActionError` 同样携带并在 `BossActions._run_action` 的 DeviceError→BossActionError 映射与既有 BossActionError 出口透传。`error` 只含稳定原因码，不含路径或异常正文。工作流侧见 `workflows/AGENTS.md`。
 
 2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
