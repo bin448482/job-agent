@@ -206,7 +206,7 @@ def _finalize(connection: sqlite3.Connection, operation_id: str, result: dict[st
 def cleanup_command(args: Any) -> int:
     """校验清理参数后分别执行只读扫描或正式删除批次，并映射退出码。"""
 
-    operation_id = new_cleanup_operation_id()
+    operation_id = getattr(args, "operation_id", None) or new_cleanup_operation_id()
     dry_run = bool(getattr(args, "dry_run", False))
     delete = bool(getattr(args, "delete", False))
 

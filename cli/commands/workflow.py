@@ -1,12 +1,16 @@
 """工作流执行命令：运行和监控工作流。
 
-每次工作流分派都会在 ``workflows.monitor.dispatch_run`` 内记录 ``run.start/run.end``。
-本模块在此基础上补两块默认可观测能力：向 stderr 打印该次运行的 ``doctor monitor``
-观察命令提示（可用 ``--quiet`` 关闭），以及在 ``--monitor`` 时于 stderr 实时逐行
-打印脱敏事件；两者都不写 stdout、不改变单行 JSON 契约与退出码。
+每次工作流分派都在 ``workflows.monitor.dispatch_run`` 内记录 ``run.start/run.end``，
+且该次运行的 journal 使用工作流结果 JSON 里的同一个 ``operation_id``。本模块在此
+基础上补默认可观测能力：开始向 stderr 提示一行 ``doctor monitor --latest --follow``
+（始终指向最近一次运行），结束时再按结果里的 ``operation_id`` 输出一行精确提示；
+``--monitor`` 时于 stderr 实时逐行打印脱敏事件。两者都不写 stdout、不改变单行 JSON
+契约与退出码，``--quiet`` 关闭提示。
 """
 
 import argparse
+import contextlib
+import io
 import json
 import sys
 import threading
@@ -134,6 +138,59 @@ class _JournalFollower:
         self._drain()
 
 
+def _new_operation_id(workflow_id: str) -> str | None:
+    """按工作流生成其结果 JSON 使用的 operation_id，保持与各命令同一格式。"""
+
+    if workflow_id == "message_cleanup":
+        from .cleanup import new_cleanup_operation_id
+
+        return new_cleanup_operation_id()
+    if workflow_id == "new_jobs":
+        from workflows.boss.new_jobs import new_operation_id
+
+        return new_operation_id()
+    if workflow_id == "unread_messages":
+        from .unread_messages import new_operation_id
+
+        return new_operation_id()
+    if workflow_id == "chat_shortcut":
+        from .chat_shortcut import new_operation_id
+
+        return new_operation_id()
+    return None
+
+
+def _extract_operation_id(output: str) -> str | None:
+    """从 stdout 的 JSON 结果里取出 operation_id；无法解析时返回 None。"""
+
+    for line in reversed(output.splitlines()):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            payload = json.loads(stripped)
+        except (ValueError, TypeError):
+            return None
+        if isinstance(payload, dict):
+            value = payload.get("operation_id")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+    return None
+
+
+def _write_stdout(text: str) -> None:
+    """把捕获的 stdout 原样写回真实 stdout；失败不改变业务结果。"""
+
+    if not text:
+        return
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except Exception:
+        return
+
+
 def dispatch_logged(
     workflow_id: str,
     call: Any,
@@ -141,10 +198,11 @@ def dispatch_logged(
 ) -> int:
     """在统一运行日志内执行一次工作流分派，并补默认提示与可选实时跟随。
 
-    默认向 stderr 打印一行该次运行的 ``doctor monitor`` 观察命令（``--quiet`` 关闭）；
-    ``--monitor`` 时另起后台线程把本次运行的事件逐行写到 stderr。覆盖 new-jobs、
-    unread-messages、chat-shortcut 与 cleanup 等入口，不触碰各业务文件内部顺序，
-    stdout 仍由业务代码独占。日志或跟随不可用时静默降级，绝不改变退出码。
+    开始时向 stderr 提示 ``doctor monitor --latest --follow``（始终正确）；分派结束
+    后按结果 JSON 里的 ``operation_id`` 再输出一行精确提示。journal 与结果使用同一个
+    ``operation_id``：由本函数按工作流预生成并注入 ``args``，各命令据此生成结果，
+    因此 ``--monitor`` 跟随的就是该工作流自己的 journal。stdout 仍由业务代码独占，
+    日志、提示或跟随不可用时静默降级，绝不改变退出码。
     """
 
     try:
@@ -155,10 +213,19 @@ def dispatch_logged(
     quiet = bool(getattr(args, "quiet", False)) if args is not None else False
     follow = bool(getattr(args, "monitor", False)) if args is not None else False
 
-    with monitor.dispatch_run(workflow_id) as run:
+    operation_id = getattr(args, "operation_id", None) if args is not None else None
+    if not isinstance(operation_id, str) or not operation_id.strip():
+        operation_id = _new_operation_id(workflow_id)
+    if args is not None and isinstance(operation_id, str) and operation_id:
+        try:
+            setattr(args, "operation_id", operation_id)
+        except Exception:
+            pass
+
+    with monitor.dispatch_run(workflow_id, operation_id=operation_id) as run:
         if not quiet:
             print(
-                f"monitor: python -m cli doctor monitor --operation {run.operation_id} --follow",
+                "monitor: python -m cli doctor monitor --latest --follow",
                 file=sys.stderr,
                 flush=True,
             )
@@ -169,9 +236,29 @@ def dispatch_logged(
                 follower.start()
             except Exception:
                 follower = None
+        captured = io.StringIO()
         try:
-            code = int(call())
+            try:
+                with contextlib.redirect_stdout(captured):
+                    code = int(call())
+            except BaseException:
+                _write_stdout(captured.getvalue())
+                raise
+            _write_stdout(captured.getvalue())
             run.finish(code)
+            if follower is not None:
+                try:
+                    follower.stop()
+                except Exception:
+                    pass
+                follower = None
+            if not quiet:
+                precise = _extract_operation_id(captured.getvalue()) or run.operation_id
+                print(
+                    f"monitor: python -m cli doctor monitor --operation {precise} --follow",
+                    file=sys.stderr,
+                    flush=True,
+                )
             return code
         finally:
             if follower is not None:

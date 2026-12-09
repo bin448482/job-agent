@@ -36,10 +36,16 @@ def _failed(operation_id: str, reason: str, action: str | None) -> dict[str, Any
     }
 
 
+def new_operation_id() -> str:
+    """生成一次聊天顶部入口的操作标识，供分派日志与结果 JSON 共用同一 ID。"""
+
+    return f"chat-shortcut-{uuid.uuid4().hex}"
+
+
 def chat_shortcut_command(args: Any) -> int:
     """校验单次入口参数后构建设备并运行当前聊天快捷入口工作流。"""
 
-    operation_id = f"chat-shortcut-{uuid.uuid4().hex}"
+    operation_id = getattr(args, "operation_id", None) or new_operation_id()
     action = getattr(args, "action", None)
     serial = getattr(args, "serial", None)
     if not isinstance(serial, str) or not serial.strip():

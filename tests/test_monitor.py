@@ -376,13 +376,16 @@ class MonitorCliTests(unittest.TestCase):
 
 
 class DispatchObservationTests(unittest.TestCase):
-    """验证工作流分派的默认监控提示、--monitor 实时事件与 --quiet 抑制。
+    """验证工作流分派的监控提示、--monitor 实时事件与 --quiet 抑制。
 
     分派日志重定向到临时目录，事件全部为合成枚举，不含真实聊天、画像或路径。
+    提示与 journal 都按结果 JSON 的 operation_id 对齐，避免用户看到两份不同日志。
     """
 
-    def _dispatch(self, directory: str, args: argparse.Namespace, call) -> tuple[int, str]:
-        """在临时日志目录内执行一次 dispatch_logged，返回退出码与 stderr 文本。"""
+    def _dispatch(
+        self, directory: str, args: argparse.Namespace, call,
+    ) -> tuple[int, str, str]:
+        """执行一次 dispatch_logged，返回退出码、stdout 与 stderr 文本。"""
 
         from cli.commands.workflow import dispatch_logged
         from workflows.monitor import dispatch_run as real_dispatch_run
@@ -392,30 +395,49 @@ class DispatchObservationTests(unittest.TestCase):
 
             return real_dispatch_run(workflow, operation_id=operation_id, root=directory)
 
+        stdout = io.StringIO()
         stderr = io.StringIO()
         with patch("workflows.monitor.dispatch_run", side_effect=bound):
-            with patch("sys.stderr", stderr):
+            with patch("sys.stdout", stdout), patch("sys.stderr", stderr):
                 code = dispatch_logged("new_jobs", call, args)
-        return code, stderr.getvalue()
+        return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_default_hint_printed_with_operation_id_and_follow(self):
-        """默认在 stderr 打印该次运行的 doctor monitor --follow 观察命令。"""
+    def test_start_hint_uses_latest_and_end_hint_uses_result_operation_id(self):
+        """开始提示 --latest；结束按结果 operation_id 提示，且 journal 同名。"""
+
+        args = argparse.Namespace()
+
+        def call() -> int:
+            """模拟命令：按注入的 operation_id 生成结果并输出单行 JSON。"""
+
+            print(json.dumps(
+                {"operation_id": args.operation_id, "status": "completed"},
+                separators=(",", ":"),
+            ))
+            return 0
 
         with tempfile.TemporaryDirectory() as directory:
-            code, stderr = self._dispatch(
-                directory, argparse.Namespace(), lambda: 0,
-            )
+            code, stdout, stderr = self._dispatch(directory, args, call)
+            journal_files = sorted(Path(directory).glob("*.jsonl"))
+
         self.assertEqual(code, 0)
+        # stdout 仍恰好一行 JSON，且保留命令自己的 operation_id。
+        self.assertEqual(len(stdout.strip().splitlines()), 1)
+        self.assertEqual(json.loads(stdout)["operation_id"], args.operation_id)
+        # 开始提示 --latest，结束提示精确 operation_id；两者都指向同一个 journal。
         lines = stderr.strip().splitlines()
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("monitor: python -m cli doctor monitor --operation "))
-        self.assertTrue(lines[0].endswith(" --follow"))
+        self.assertEqual(lines[0], "monitor: python -m cli doctor monitor --latest --follow")
+        self.assertEqual(
+            lines[-1],
+            f"monitor: python -m cli doctor monitor --operation {args.operation_id} --follow",
+        )
+        self.assertEqual([path.stem for path in journal_files], [args.operation_id])
 
     def test_quiet_suppresses_default_hint(self):
-        """--quiet 关闭默认提示且不产生任何 stderr 输出。"""
+        """--quiet 关闭开始与结束提示且不产生任何 stderr 输出。"""
 
         with tempfile.TemporaryDirectory() as directory:
-            code, stderr = self._dispatch(
+            code, _stdout, stderr = self._dispatch(
                 directory, argparse.Namespace(quiet=True), lambda: 0,
             )
         self.assertEqual(code, 0)
@@ -424,23 +446,26 @@ class DispatchObservationTests(unittest.TestCase):
     def test_monitor_prints_events_to_stderr_and_keeps_exit_code(self):
         """--monitor 逐行打印本次运行事件，退出码与业务返回一致。"""
 
+        args = argparse.Namespace(monitor=True)
+
         def call() -> int:
-            """写入两条合成节点事件后返回成功。"""
+            """写入两条合成节点事件并输出单行 JSON。"""
 
             journal = monitor.current_journal()
             journal.emit("node.start", node="scan_list", status="running")
             journal.emit("node.end", node="scan_list", status="ok", duration_ms=5.0)
+            print(json.dumps({"operation_id": args.operation_id}))
             return 0
 
         with tempfile.TemporaryDirectory() as directory:
-            code, stderr = self._dispatch(
-                directory, argparse.Namespace(monitor=True), call,
-            )
+            code, stdout, stderr = self._dispatch(directory, args, call)
+
         self.assertEqual(code, 0)
+        self.assertEqual(len(stdout.strip().splitlines()), 1)
         self.assertIn("node.start scan_list", stderr)
         self.assertIn("node.end scan_list ok 5.0ms", stderr)
-        # 默认提示与实时事件都在 stderr，不进入 stdout。
-        self.assertIn("doctor monitor", stderr)
+        # 开始/结束提示与实时事件都在 stderr，不进入 stdout。
+        self.assertIn("doctor monitor --latest --follow", stderr)
 
     def test_quiet_with_monitor_still_streams_events(self):
         """--quiet 与 --monitor 同时传入时静默提示但仍显式流式打印事件。"""
@@ -452,7 +477,7 @@ class DispatchObservationTests(unittest.TestCase):
             return 3
 
         with tempfile.TemporaryDirectory() as directory:
-            code, stderr = self._dispatch(
+            code, _stdout, stderr = self._dispatch(
                 directory, argparse.Namespace(monitor=True, quiet=True), call,
             )
         self.assertEqual(code, 3)
@@ -464,11 +489,11 @@ class DispatchObservationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             with patch("workflows.monitor.read_events", side_effect=OSError("boom")):
-                code, stderr = self._dispatch(
+                code, _stdout, stderr = self._dispatch(
                     directory, argparse.Namespace(monitor=True), lambda: 7,
                 )
         self.assertEqual(code, 7)
-        self.assertIn("doctor monitor", stderr)
+        self.assertIn("doctor monitor --latest --follow", stderr)
 
     def test_monitor_output_is_sanitized(self):
         """--monitor 输出只含枚举与耗时，不含正文、路径或姓名。"""
@@ -483,7 +508,7 @@ class DispatchObservationTests(unittest.TestCase):
             return 0
 
         with tempfile.TemporaryDirectory() as directory:
-            code, stderr = self._dispatch(
+            code, _stdout, stderr = self._dispatch(
                 directory, argparse.Namespace(monitor=True), call,
             )
         self.assertEqual(code, 0)

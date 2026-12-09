@@ -204,6 +204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     cleanup_failure(operation_id, "settings_invalid", dry_run=dry_run), 2,
                 )
             args.settings = settings
+            args.operation_id = operation_id
             try:
                 from .commands.workflow import dispatch_logged as _dispatch
             except Exception:
