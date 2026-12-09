@@ -89,6 +89,9 @@ class BossActions:
                 error_type=type(error).__name__,
                 error_summary=error.reason,
             )
+            if not trace.available:
+                error.trace_available = False
+                error.trace_error = trace.error
             raise
         except DeviceError as error:
             action_error = BossActionError(
@@ -98,6 +101,8 @@ class BossActions:
                 operation_id=operation_id,
                 effect_may_have_occurred=error.effect_may_have_occurred,
                 device_operation_id=error.operation_id,
+                trace_available=getattr(error, "trace_available", True),
+                trace_error=getattr(error, "trace_error", None),
             )
             trace.record(
                 level="ERROR",
@@ -111,6 +116,9 @@ class BossActions:
                 error_type=type(action_error).__name__,
                 error_summary=action_error.reason,
             )
+            if not trace.available:
+                action_error.trace_available = False
+                action_error.trace_error = trace.error
             raise action_error from error
         except Exception as error:
             trace.record(

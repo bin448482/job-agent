@@ -11,7 +11,7 @@
 - `read.py`：前台、屏幕尺寸、UI XML 与 PNG 截图读取。
 - `actions.py`：应用启动、点击、滑动、原地长按（`long_press`）和基础按键动作。
 - `text_input.py`：文本提交，以及 `InputMethodSession` 的准备/恢复接口；使用 ADBKeyBoard 时验证安装、记录原默认项、临时启用/选择并按会话恢复。`input_text` 不负责聚焦或发送，只有显式replace_existing才清空本轮待重试输入。
-- `trace.py`：为每次运行写入被忽略的 `data/logs/` JSONL 追踪日志。
+- `trace.py`：为每次运行写入被忽略的 `data/logs/` JSONL 追踪日志；`TraceContext` 暴露只读 `available`/`error`，创建或首次写入失败时记稳定原因码（`trace_create_failed`/`trace_write_failed`）且不抛错；`trace_unavailable_marker()` 把 trace 或错误的不可用状态整理为决策 JSON 的 `device_trace` 标记。
 - `doctor.py`：只读检查 ADB 版本、连接清单和可选绑定目标；`Adjustment("set_adb_path", path)` / `apply_adjustment` 返回新局部配置（不执行候选文件、不持久化），`verify` 只复验具名读取，动作返回 unverified。
 - `__init__.py`：公共导出。
 - `AGENTS.md`：本目录职责和文件索引。
@@ -152,6 +152,8 @@ python -m unittest discover -s tests -v
 在仓库根目录运行 `python -m unittest discover -s tests -v`，并按计划只读执行 `adb version`、`adb devices -l` 和绑定设备状态查询。
 
 ## 已知限制
+
+2026-12-09 trace 不可用标记（P0-2 离线实现，未实机）：`TraceContext.create` 日志目录/文件创建失败置 `available=False`、`error="trace_create_failed"`；首次 `record` 写入失败置 `error="trace_write_failed"`。两者都只打印一次 stderr 后静默降级，动作照常返回原结果，不抛错、不重试、不阻断。`DeviceError` 新增向后兼容的 `trace_available`（默认 true）/`trace_error`（默认 None），由 `android_adb` 在 `_device_operation`、`_run_device_command`、`get_state`、`list_devices` 的错误出口按当前 trace 填入；`BossActionError` 同样携带并在 `BossActions._run_action` 的 DeviceError→BossActionError 映射与既有 BossActionError 出口透传。`error` 只含稳定原因码，不含路径或异常正文。工作流侧见 `workflows/AGENTS.md`。
 
 2026-12-05 20:58移除mServedView硬等待，B2最新XML输入框点击后等800ms广播、全文核验，空占位最多再等400ms输入一次，发送只一次。实机job3续接sent1，后续job4/job5各sent1并返回列表成功，本轮固定招呼新增outbound共3，IME均restored、LLM0；job6打开详情timeout/导航unknown立即停止，未沟通发送。续跑visible/opened/saved=4/2/3、contacts/greetings=2/2、skipped_completed/reconciliation=3/0，正式库合计3/5/3/4→6/9/5/9、verified固定招呼总5、unknown消息0、今日completed5、integrity ok。最终新职位列表GeekInteractAllActivity，证据data/acceptance/20261205-205855-resume-job3-87aed6与20261205-210003-manual-batch-bb68bf；183既有及6临时方法通过，整体批次未通过，保留现场不重试。
 

@@ -35,6 +35,7 @@ from actions.boss.messages import (
     ConversationSummary,
     conversation_identity,
 )
+from actions.device.trace import trace_unavailable_marker
 from config.settings import Settings
 from workflows import monitor, records
 from workflows.context import RunContext
@@ -1908,13 +1909,19 @@ class _UnreadGraphNodes:
         self, lease: records.GraphActionLease, result: str, conversation_key: str,
         evidence: dict[str, Any], *, observed: bool,
         device_operation_id: str | None = None,
+        device_trace: dict[str, Any] | None = None,
     ) -> bool:
         """写入具体动作步骤结果；失败时暂停，绝不把未记录当成功继续。
 
-        ``device_operation_id`` 仅在调用方提供时写入决策 JSON 的顶层，缺省时
-        不写该键，也从不写 null。
+        ``device_operation_id`` 与 ``device_trace`` 仅在调用方提供时写入决策 JSON 的
+        顶层，缺省时不写该键，也从不写 null。失败/未完成结果在 trace 不可用时自动
+        补上 ``device_trace`` 标记。
         """
 
+        if device_trace is None and result != "performed":
+            device_trace = trace_unavailable_marker(
+                getattr(getattr(self.r.actions, "device", None), "trace", None)
+            )
         try:
             records.record_graph_action_result(
                 self.r.ctx, lease.decision_id, result,
@@ -1923,6 +1930,7 @@ class _UnreadGraphNodes:
                 evidence=evidence,
                 observed=observed,
                 device_operation_id=device_operation_id,
+                device_trace=device_trace,
             )
         except records.RecordError:
             self._set_pause("graph_action_record_failed")
@@ -2236,7 +2244,7 @@ class _UnreadGraphNodes:
             tapped = self.r.actions.tap_chat_shortcut("resume", timeout_s=_timeout(self.r.ctx))
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
-            if not self._record_graph(lease, result, conversation_key, {"action": "resume", "stage": "tap"}, observed=False, device_operation_id=error.device_operation_id):
+            if not self._record_graph(lease, result, conversation_key, {"action": "resume", "stage": "tap"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
                 return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
@@ -2404,7 +2412,7 @@ class _UnreadGraphNodes:
             tapped = self.r.actions.tap_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
-            if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry"}, observed=False, device_operation_id=error.device_operation_id):
+            if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
                 return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
@@ -2492,7 +2500,7 @@ class _UnreadGraphNodes:
             confirmed = self.r.actions.confirm_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
-            if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "confirm"}, observed=False, device_operation_id=error.device_operation_id):
+            if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "confirm"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
                 return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
@@ -2899,6 +2907,7 @@ class _UnreadGraphNodes:
                     send_lease, "unknown" if action_result == "unknown" else "not_performed",
                     target_key, {"action": "reply", "step": "send", "reason": error.reason},
                     observed=False, device_operation_id=error.device_operation_id,
+                    device_trace=trace_unavailable_marker(error),
                 )
             records.record_hr_reply_result(owner, reply_decision_id, action_result)
             self.r.counts["input_method_restore_failed"] += 1
@@ -3990,6 +3999,8 @@ def run_unread_graph(
     resumed = False
     final_state: dict[str, Any]
     journal = runtime.journal
+    device_trace = getattr(getattr(actions, "device", None), "trace", None)
+    monitor.note_device_trace(journal, device_trace)
     # 分派已开启统一日志（CLI）时，run.start/end 由 dispatch_run 负责，避免重复。
     owns_journal = journal is not None and monitor.current_journal() is None
     if journal is not None and owns_journal:
@@ -4063,6 +4074,7 @@ def run_unread_graph(
             {"status": "paused", "reason": "graph_execution_failed", "stage": "graph_execution"},
             resumed=resumed, created=created, checkpoint_file=checkpoint_file,
         ) | {"reason": "graph_execution_failed"}
+        monitor.note_device_trace(journal, device_trace)
         if journal is not None and owns_journal:
             journal.emit(
                 "run.end", workflow="unread_messages", status=payload.get("status"),
@@ -4078,6 +4090,7 @@ def run_unread_graph(
         runtime, final_state, resumed=resumed, created=created,
         checkpoint_file=checkpoint_file,
     )
+    monitor.note_device_trace(journal, device_trace)
     if journal is not None:
         journal.emit(
             "summary", workflow="unread_messages", status=payload.get("status"),

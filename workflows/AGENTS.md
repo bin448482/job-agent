@@ -11,8 +11,10 @@
 
 ## 记录持久化
 
-`records.py` 的结果写入函数支持可选顶层字段 `device_operation_id`：
-`record_graph_action_result()`、`record_message_cleanup_result()` 和 `finish_decision()` 均接受关键字参数 `device_operation_id: str | None = None`。仅当调用方提供非 `None` 值时，该键才写入 `workflow_decisions.decision_value` JSON；缺省时不写该键，也从不写 null。字段值来自 `BossActionError.device_operation_id`（op-N 格式），来源包括 `unread_graph` 的顶部动作/发送失败、`new_jobs` 的 conversation_start/send_text 失败、`message_cleanup` 的 delete_conversation 结果。不改 database/schema.sql、database/models.py、database/queries.py；不新增表/列/迁移；对旧记录无影响。
+`records.py` 的结果写入函数支持可选顶层字段 `device_operation_id` 与 `device_trace`：
+`record_graph_action_result()`、`record_message_cleanup_result()` 和 `finish_decision()` 均接受关键字参数 `device_operation_id: str | None = None` 和 `device_trace: dict[str, Any] | None = None`。仅当调用方提供非 `None` 值时，对应键才写入 `workflow_decisions.decision_value` JSON；缺省时不写该键，也从不写 null。`device_operation_id` 来自 `BossActionError.device_operation_id`（op-N 格式），来源包括 `unread_graph` 的顶部动作/发送失败、`new_jobs` 的 conversation_start/send_text 失败、`message_cleanup` 的 delete_conversation 结果。`device_trace` 在设备 trace 不可用时由 `actions.device.trace.trace_unavailable_marker()` 生成，形如 `{"available": false, "error": "trace_create_failed"}`，只在记录失败/unknown 时写入。不改 database/schema.sql、database/models.py、database/queries.py；不新增表/列/迁移；对旧记录无影响。
+
+设备 trace 可用性另由 `monitor.note_device_trace(journal, trace)` 观察：trace 不可用时向本 operation 的 journal 写且只写一条 `device.trace.unavailable`（只含稳定 reason）；new-jobs、unread 图与 message_cleanup 在入口（以及适用的收尾/`_finish`）调用它。该标记不改变动作结果、重试策略或停止条件。
 
 ## 文件分类
 
@@ -26,7 +28,7 @@
 | 异常恢复 | `boss/unread_recovery.py` | 识别弹窗、保存现场、生成恢复候选并执行单步复核。 |
 | 只读清理扫描 | `boss/message_cleanup.py` | 保守时间/身份/候选纯函数、只读分页 dry-run，以及先审计后删除的正式删除批次。 |
 | 共享运行与持久化 | `context.py`、`records.py`、`decision.py`、`handlers.py`、`llm.py` | 运行上下文、九表事务、通用决定合同、兼容入口和模型适配边界；供多个工作流复用。 |
-| 运行可观测 | `monitor.py` | 通用只读事件日志与停止哨兵：`Journal`（线程安全 append-only JSONL）、`run/phase/step/action/node/llm/guard/merge/summary` 事件、`stop_requested`/`request_stop`/`clear_stop`、`latency_summary`（按 node/branch 统计 count/min/mean/p50/p95/max）与 `dispatch_run` 统一分派日志；不绑定任何单一工作流。 |
+| 运行可观测 | `monitor.py` | 通用只读事件日志与停止哨兵：`Journal`（线程安全 append-only JSONL）、`run/phase/step/action/node/llm/guard/merge/summary` 事件、`stop_requested`/`request_stop`/`clear_stop`、`latency_summary`（按 node/branch 统计 count/min/mean/p50/p95/max）、`dispatch_run` 统一分派日志与 `note_device_trace` 设备 trace 不可用一次性标记；不绑定任何单一工作流。 |
 | 包导出与文档 | `__init__.py`、`AGENTS.md`、`CLAUDE.md` | 惰性导出、目录索引和运行时规则转引，不承载业务顺序。 |
 
 `workflows/boss/` 中辅助文件的存在不等于新增对外工作流；只有 CLI 合同和实机验收都定义后，才能登记为新的工作流入口。消息清理登记只读 dry-run 与正式删除两种模式；删除批次继续复用 `records.py` 的派发预留/审计与 `actions/boss/cleanup.py` 的删除动作，不得在本目录复制设备原语或另建第二套持久化层。
@@ -121,7 +123,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `decision.py`：通用工作流决定/结果类型、同步/异步执行管线及 `WorkflowDatabase` Protocol。
 - `handlers.py`：通用决定管线的未读 HR/新职位同步与异步入口；当前 BOSS 正式 CLI 不经过该兼容层。
 - `llm.py`：保留现有配置校验和固定招呼兼容函数，不发起真实模型请求；HR 语义判断位于 `boss/hr_decision.py`。
-- `monitor.py`：通用只读运行可观测层，供全部 CLI 工作流复用。`Journal` 以线程安全 append-only JSONL 写 `data/logs/monitor/<operation_id>.jsonl`（忽略目录），字段限白名单（时间、事件、节点/分支/线程、耗时、状态、模型、提示词哈希前缀、消息/图片大小、等待毫秒），绝不写聊天正文、提示词原文、模型输出、姓名、路径或凭据；任何写入失败都被吞掉，不改变业务结果。事件名含 `run.start/run.end`、`phase.start/phase.end`、`step.start/step.end`、`action`、`node.start/node.end`、`llm.request/llm.response/llm.error`、`merge`、`guard.stop`、`summary`。`stop_requested(request_stop/clear_stop)` 读写 `<operation_id>.stop` 哨兵，只影响后续动作、不撤销已发生副作用。`latency_summary(events, key)` 按 node/branch 统计 count/min/mean/p50/p95/max，并行分支分别统计。`dispatch_run(workflow)` 为通用 CLI 分派提供统一 `run.start/run.end`（含工作流名、退出码、耗时）。
+- `monitor.py`：通用只读运行可观测层，供全部 CLI 工作流复用。`Journal` 以线程安全 append-only JSONL 写 `data/logs/monitor/<operation_id>.jsonl`（忽略目录），字段限白名单（时间、事件、节点/分支/线程、耗时、状态、模型、提示词哈希前缀、消息/图片大小、等待毫秒），绝不写聊天正文、提示词原文、模型输出、姓名、路径或凭据；任何写入失败都被吞掉，不改变业务结果。事件名含 `run.start/run.end`、`phase.start/phase.end`、`step.start/step.end`、`action`、`node.start/node.end`、`llm.request/llm.response/llm.error`、`merge`、`guard.stop`、`summary` 与 `device.trace.unavailable`。`note_device_trace(journal, trace)` 在 trace 不可用时向本 operation 只写一条 `device.trace.unavailable`（仅稳定 reason，先扫描已写内容去重），入口/收尾重复检查不会重复记录。`stop_requested(request_stop/clear_stop)` 读写 `<operation_id>.stop` 哨兵，只影响后续动作、不撤销已发生副作用。`latency_summary(events, key)` 按 node/branch 统计 count/min/mean/p50/p95/max，并行分支分别统计。`dispatch_run(workflow)` 为通用 CLI 分派提供统一 `run.start/run.end`（含工作流名、退出码、耗时）。
 - `boss/`：BOSS 专属工作流及其支持模块，文件职责和更细合同见 `boss/AGENTS.md`。
 - `AGENTS.md`：本目录用途、文件与入口索引、共享边界和同步维护要求。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。

@@ -264,6 +264,32 @@ def journal_for(operation_id: str, root: str | Path | None = None) -> Journal:
     return Journal(operation_id, root=root)
 
 
+def note_device_trace(journal: Journal | None, trace: Any = None) -> bool:
+    """设备 trace 不可用时向本 operation 日志补一条 ``device.trace.unavailable``。
+
+    同一 operation 的日志文件只保留一条该事件（先扫描已写内容再决定是否追加），
+    因此入口和收尾重复检查也不会重复记录。只写稳定原因码，不含路径或凭据；
+    journal 缺失、禁用或 trace 可用时为空操作，绝不改变工作流结果。
+    """
+
+    if journal is None or not getattr(journal, "enabled", False):
+        return False
+    if getattr(trace, "available", True) is not False:
+        return False
+    reason = str(getattr(trace, "error", None) or "device_trace_unavailable")
+    try:
+        path = Path(journal.path)
+        if path.exists() and any(
+            record.get("event") == "device.trace.unavailable"
+            for record in read_events(path)
+        ):
+            return False
+    except (OSError, UnicodeError):
+        pass
+    journal.emit("device.trace.unavailable", reason=reason, status="unavailable")
+    return True
+
+
 # ---------------------------------------------------------------------------
 # 停止哨兵（模块级）
 # ---------------------------------------------------------------------------
@@ -432,6 +458,7 @@ __all__ = [
     "latency_summary",
     "latest_run_path",
     "list_runs",
+    "note_device_trace",
     "percentile",
     "read_events",
     "request_stop",

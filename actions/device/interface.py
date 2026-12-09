@@ -170,8 +170,14 @@ class DeviceError(Exception):
         log_path: str | None = None,
         effect_may_have_occurred: bool = False,
         message: str | None = None,
+        trace_available: bool = True,
+        trace_error: str | None = None,
     ) -> None:
-        """初始化错误上下文；message 只应包含已脱敏的排障摘要。"""
+        """初始化错误上下文；message 只应包含已脱敏的排障摘要。
+
+        ``trace_available``/``trace_error`` 向后兼容：缺省为可用且无原因，由设备层
+        在构造或上抛时按 ``TraceContext`` 填入，调用方可据此记录 trace 不可用。
+        """
 
         self.operation = operation
         self.reason = reason
@@ -179,6 +185,8 @@ class DeviceError(Exception):
         self.operation_id = operation_id
         self.log_path = log_path
         self.effect_may_have_occurred = effect_may_have_occurred
+        self.trace_available = bool(trace_available)
+        self.trace_error = trace_error
         super().__init__(message or f"{operation} failed: {reason}")
 
 

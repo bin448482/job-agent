@@ -18,14 +18,14 @@ class TraceContext:
     """维护一次运行的 trace ID、日志文件和内存中的设备别名。"""
 
     def __init__(self, trace_id: str, log_path: Path | None) -> None:
-        """创建已校验的追踪上下文；日志不可用时保留空路径。"""
+        """创建已校验的追踪上下文；日志不可用时保留空路径和稳定原因码。"""
 
         self.trace_id = trace_id
         self._log_path = log_path
         self._device_aliases: dict[str, str] = {}
         self._next_operation = 0
         self._next_alias = 0
-        self._warned_log_failure = False
+        self._error: str | None = None if log_path is not None else "trace_create_failed"
 
     @classmethod
     def create(
@@ -52,6 +52,18 @@ class TraceContext:
         """返回本次运行日志路径；日志不可用时返回空字符串。"""
 
         return str(self._log_path) if self._log_path is not None else ""
+
+    @property
+    def available(self) -> bool:
+        """返回本次运行是否仍能写入 trace 日志；创建或首次写入失败后为 False。"""
+
+        return self._log_path is not None and self._error is None
+
+    @property
+    def error(self) -> str | None:
+        """返回稳定的 trace 不可用原因码；正常可用时为 None。"""
+
+        return self._error
 
     def new_operation_id(self) -> str:
         """分配当前 trace 内唯一的公开操作 ID。"""
@@ -111,6 +123,23 @@ class TraceContext:
             with self._log_path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(event_data, ensure_ascii=False) + "\n")
         except (OSError, TypeError, ValueError) as exc:
-            if not self._warned_log_failure:
+            if self._error is None:
                 print(f"device trace write unavailable: {exc}", file=sys.stderr)
-                self._warned_log_failure = True
+                self._error = "trace_write_failed"
+
+
+def trace_unavailable_marker(source: object) -> dict[str, Any] | None:
+    """把 trace 上下文或设备/动作错误的不可用状态整理为决策 JSON 的 device_trace 标记。
+
+    ``source`` 可以是 ``TraceContext``（读 ``available``/``error``）或带有
+    ``trace_available``/``trace_error`` 的结构化错误。可用时返回 None，调用方据此
+    不写该键；不可用时返回稳定原因，不包含本机路径或异常正文。
+    """
+
+    available = getattr(source, "available", None)
+    if available is None:
+        available = getattr(source, "trace_available", True)
+    if available is not False:
+        return None
+    error = getattr(source, "error", None) or getattr(source, "trace_error", None)
+    return {"available": False, "error": str(error or "device_trace_unavailable")}
