@@ -1402,16 +1402,22 @@ def scroll_conversations(
     deadline: float,
     operation_id: str,
     before: ListPage[ConversationSummary] | None = None,
+    swipe_count: int = 1,
 ) -> ListPage[ConversationSummary]:
-    """按内容方向滚动会话列表一次并读取新视口；down 表示浏览下方内容。
+    """按内容方向滚动会话列表并读取最终视口；down 表示浏览下方（较新）内容。
 
-    传入 ``before``（刚消费的当前视口）时跳过滚动前的重新读取，直接用其计算
-    changed/overlap/filter_source；调用方须保证 ``before`` 的 filter_source 与
-    filter_active 仍与当前屏幕一致。未传时行为与现行完全一致（先重新读取）。
+    ``swipe_count`` 必须为 1 到 4 的整数（默认 1，保持既有单次滚动行为）：
+    连续执行该次数的手势后只读取一个最终视口，不逐次读取中间视口，供清理
+    批次快速归位最旧端时有界批量上滑。传入 ``before``（刚消费的当前视口）时
+    跳过滚动前的重新读取，直接用其计算 changed/overlap/filter_source；调用方
+    须保证 ``before`` 的 filter_source 与 filter_active 仍与当前屏幕一致。
+    未传时行为与现行完全一致（先重新读取）。
     """
 
     if direction not in {"up", "down"}:
         raise ValueError("direction must be up or down")
+    if type(swipe_count) is not int or not 1 <= swipe_count <= 4:
+        raise ValueError("swipe_count must be an integer between 1 and 4")
     if before is None:
         before = _read_list_snapshot(
             actions, deadline, operation_id,
@@ -1419,7 +1425,8 @@ def scroll_conversations(
         )
     page = before.page
     assert page is not None
-    _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
+    for _ in range(swipe_count):
+        _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
     try:
         new_page, xml = _read_page(actions, deadline, operation_id)
     except BossActionError as error:

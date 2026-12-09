@@ -365,20 +365,25 @@ class BossActions:
         *,
         timeout_s: float,
         before: ListPage[ConversationSummary] | None = None,
+        swipe_count: int = 1,
     ) -> ListPage[ConversationSummary]:
-        """按内容方向滚动会话列表一次并读取新视口。
+        """按内容方向滚动会话列表并读取最终视口。
 
         ``before`` 可选传入刚消费的当前视口，跳过滚动前的重复读取；不传时行为不变。
+        ``swipe_count`` 为 1 到 4 的有界批量手势次数（默认 1）：手势连续执行后
+        只读取一个最终视口，供快速归位列表最旧端。
         """
 
+        if type(swipe_count) is not int or not 1 <= swipe_count <= 4:
+            raise ValueError("swipe_count must be an integer between 1 and 4")
         return self._run_action(
             "scroll_conversations",
             timeout_s,
             lambda deadline, operation_id: messages.scroll_conversations(
                 self, direction, deadline=deadline, operation_id=operation_id,
-                before=before,
+                before=before, swipe_count=swipe_count,
             ),
-            parameters={"direction": direction},
+            parameters={"direction": direction, "swipe_count": swipe_count},
         )
 
     def open_conversation(self, ref: ConversationRef | str, *, timeout_s: float) -> ConversationView:

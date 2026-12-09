@@ -1,8 +1,8 @@
 """实现 BOSS 会话清理的保守判定、只读 dry-run 扫描与有删除副作用的清理批次。
 
-只读纯函数和工作流复用 B3 列表读取/滚动；删除批次额外复用 B4 会话删除动作和
-`records` 的消息清理派发预留/审计接口，在已读列表内逐屏定位、先审计再删除，
-unknown 立即停止。
+只读纯函数和工作流复用 B3 列表读取/滚动；删除批次清除运行前已有筛选后快速
+归位最旧端，再单遍向较新方向逐屏定位删除，并复用 B4 会话删除动作和 `records`
+的预留/审计接口，先审计再删除、unknown 立即停止。
 """
 
 from __future__ import annotations
@@ -12,19 +12,18 @@ import json
 import math
 import re
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, datetime, time as datetime_time, timedelta
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from actions.boss.messages import (
-    ConversationFilterMode,
     ConversationKind,
     ConversationRef,
     ConversationSummary,
 )
-from actions.boss.types import BossActionError, DeleteConversationResult, ListPage, PageState
+from actions.boss.types import BossActionError, DeleteConversationResult, ListPage, PageKind, PageState
 from actions.device.trace import trace_unavailable_marker
 from workflows import monitor
 
@@ -35,6 +34,9 @@ if TYPE_CHECKING:
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 _BUDGET_TIMEOUT_TOLERANCE_S = 0.05
+
+# 快速归位最旧端时每批连续手势次数（B3 允许上限），批次之间只读一次最终视口。
+_SEEK_OLDEST_SWIPES_PER_BATCH = 4
 
 _EXACT_TIME_RE = re.compile(r"(?P<hour>\d{1,2}):(?P<minute>\d{2})")
 _RELATIVE_TIME_RE = re.compile(
@@ -293,8 +295,14 @@ def classify_cleanup_candidate(
     now: datetime,
     cutoff: datetime,
     identity_ambiguous: bool = False,
+    ignore_unread: bool = False,
 ) -> str:
-    """按固定优先级判断候选状态，任何证据缺口都不会落入 eligible。"""
+    """按固定优先级判断候选状态，任何证据缺口都不会落入 eligible。
+
+    ``ignore_unread`` 默认关闭，dry-run 保持既有 unread-aware 语义；仅正式删除
+    路径经 ``_classify_delete_candidate`` 打开它，此时未读标志（True/False/None）
+    不再阻止超期 HR 候选，但类型、时间、身份证据缺口仍按原优先级拦截。
+    """
 
     if summary.kind is not ConversationKind.HR:
         return "unsupported_kind"
@@ -308,6 +316,8 @@ def classify_cleanup_candidate(
         return "identity_ambiguous"
     if identity is None:
         return "identity_incomplete"
+    if ignore_unread:
+        return "eligible"
     if summary.unread is None:
         return "unread_unknown"
     if summary.unread:
@@ -315,18 +325,24 @@ def classify_cleanup_candidate(
     return "eligible"
 
 
-def _assume_read(summary: ConversationSummary) -> ConversationSummary:
-    """已读列表内把角标未知视为已读，但保留显式未读分行的保守跳过。
+def _classify_delete_candidate(
+    summary: ConversationSummary,
+    *,
+    now: datetime,
+    cutoff: datetime,
+    identity_ambiguous: bool = False,
+) -> str:
+    """判断正式删除候选：严格超期 HR 不再因 unread 标志被保留。
 
-    “已读”筛选本身证明列表成员是我方已读；角标未识别不再阻断删除，但显式
-    `unread=True` 与筛选矛盾，仍按未读保留。
+    用户已明确覆盖此前“未读保留”决定：`unread` 为 True、False 或 None 都不
+    阻断时间与身份均可证明的 HR 删除。此函数不改写 summary 的 unread 事实，
+    只在删除路径的分类里忽略它；dry-run 仍走默认 unread-aware 分类。
     """
 
-    if summary.unread is True:
-        return summary
-    if summary.unread is False:
-        return summary
-    return replace(summary, unread=False)
+    return classify_cleanup_candidate(
+        summary, now=now, cutoff=cutoff,
+        identity_ambiguous=identity_ambiguous, ignore_unread=True,
+    )
 
 
 def _merge_status(first: str, second: str) -> str:
@@ -368,14 +384,12 @@ def _consume_page(
     *,
     now: datetime,
     cutoff: datetime,
-    assume_read: bool = False,
     journal: Any = None,
 ) -> None:
     """把一页会话合并到跨视口状态并按唯一身份保守去重。
 
-    `assume_read` 仅由已读筛选后的删除批次开启，用于把角标未知视为已读。
-    `journal` 存在时按页序号发 `scan.screen`、按行发脱敏 `candidate`（仅身份哈希
-    与是否超期），事件写入失败不影响统计。
+    dry-run 按原始 unread 事实分类。`journal` 存在时按页序号发 `scan.screen`、
+    按行发脱敏 `candidate`（仅身份哈希与是否超期），事件写入失败不影响统计。
     """
 
     _observe_filter(state, page)
@@ -410,9 +424,8 @@ def _consume_page(
                 and reference_identity not in overlap_identities
             )
         )
-        evaluated = _assume_read(item) if assume_read else item
         status = classify_cleanup_candidate(
-            evaluated,
+            item,
             now=now,
             cutoff=cutoff,
             identity_ambiguous=ambiguous,
@@ -437,7 +450,6 @@ def _consume_confirmed(
     *,
     now: datetime,
     cutoff: datetime,
-    assume_read: bool = False,
     journal: Any = None,
 ) -> None:
     """按读取顺序把预算截止前已确认的视口计入统计，身份去重避免重复计数。
@@ -448,8 +460,7 @@ def _consume_confirmed(
 
     for page in pages:
         _consume_page(
-            state, page, now=now, cutoff=cutoff, assume_read=assume_read,
-            journal=journal,
+            state, page, now=now, cutoff=cutoff, journal=journal,
         )
 
 
@@ -527,7 +538,6 @@ def _scroll_to_top(
     deadline: float,
     now: datetime,
     cutoff: datetime,
-    assume_read: bool = False,
     journal: Any = None,
 ) -> tuple[ListPage[ConversationSummary], bool, bool]:
     """只向上移动到已证明的顶部，不消费页码；返回视口、顶部证据和预算耗尽状态。
@@ -550,8 +560,7 @@ def _scroll_to_top(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             _consume_confirmed(
-                state, confirmed, now=now, cutoff=cutoff, assume_read=assume_read,
-                journal=journal,
+                state, confirmed, now=now, cutoff=cutoff, journal=journal,
             )
             return current, False, True
         try:
@@ -562,8 +571,7 @@ def _scroll_to_top(
             if not _is_budget_timeout(error, deadline):
                 raise
             _consume_confirmed(
-                state, confirmed, now=now, cutoff=cutoff, assume_read=assume_read,
-                journal=journal,
+                state, confirmed, now=now, cutoff=cutoff, journal=journal,
             )
             return current, False, True
         _observe_filter(state, following)
@@ -586,7 +594,6 @@ def _scroll_to_bottom(
     deadline: float,
     now: datetime,
     cutoff: datetime,
-    assume_read: bool = False,
     journal: Any = None,
 ) -> tuple[ListPage[ConversationSummary], bool, bool, bool, bool]:
     """从已证顶部向下逐屏遍历；用相邻视口共享身份证明无断档。
@@ -611,8 +618,7 @@ def _scroll_to_bottom(
                 raise
             return current, False, gap, False, True
         _consume_page(
-            state, following, now=now, cutoff=cutoff, assume_read=assume_read,
-            journal=journal,
+            state, following, now=now, cutoff=cutoff, journal=journal,
         )
         unchanged = following.changed is False or (
             previous.viewport_id is not None
@@ -774,7 +780,8 @@ class _DeleteState:
     not_performed: int = 0
     unknown: int = 0
     audit_failed: int = 0
-    filter_applied: bool | None = None
+    # 删除批次只清除运行前已有筛选、从不应用“已读”筛选，固定为 False。
+    filter_applied: bool = False
     filter_restore_failed: bool = False
     evidence_ref: str | None = None
     run_id: str = ""
@@ -923,13 +930,99 @@ def _delete_failure(
     )
 
 
-def _read_filter_active(page: ListPage[ConversationSummary]) -> bool:
-    """判断当前视口是否仍明确处于“已读”筛选结果。"""
+def _filter_state_reason(page: ListPage[ConversationSummary]) -> str | None:
+    """返回当前视口不处于明确未筛选状态时的停止原因；未筛选时返回 None。
 
-    return (
-        page.filter_active is True
-        and page.filter_source == ConversationFilterMode.READ.value
-    )
+    删除批次运行前会清除已有筛选，此后只接受 `filter_active is False` 的列表：
+    筛选被重新激活（True）或状态无法确认（None）都必须停止，不在状态不明的
+    列表上继续删除。
+    """
+
+    if page.filter_active is False:
+        return None
+    if page.filter_active is True:
+        return "filter_active"
+    return "filter_unknown"
+
+
+def _is_messages_page(page: ListPage[ConversationSummary]) -> bool:
+    """页面已知时要求仍是消息列表；页面未知（合成页无 page）不据此拦截。"""
+
+    return page.page is None or page.page.kind is PageKind.MESSAGES
+
+
+def _seek_oldest(
+    actions: Any,
+    state: _DeleteState,
+    current: ListPage[ConversationSummary],
+    *,
+    deadline: float,
+    journal: Any = None,
+) -> tuple[ListPage[ConversationSummary], bool, str | None]:
+    """批量向上滚动快速归位 BOSS 当前可加载列表的最旧端。
+
+    每批执行至多 4 次 ``up`` 手势后只读取一个最终视口（B3 ``swipe_count``）；
+    归位途中的视口不分类、不计数，删除单遍会从最旧端逐屏重新处理。只有某批
+    最终视口显式带 `bottom_reached=True` 才证明到达最旧端并返回该视口；若一批
+    手势后视口没有变化且无底部证据，返回 `oldest_boundary_unverified`（零删除，
+    不把“没滚不动”伪造为到底）。预算耗尽返回 `budget_exhausted`，停止哨兵命中
+    返回 `stop_requested`。每批发脱敏 `seek_oldest` 事件（批次号、边缘证明与
+    手势次数，只用 monitor 白名单字段），不含文本、姓名或路径。显式底部标记
+    至多只证明当前约 30 天历史可见边界，不证明更早历史已扫描。
+    """
+
+    filter_reason = _filter_state_reason(current)
+    if filter_reason is not None:
+        return current, False, filter_reason
+    if not _is_messages_page(current):
+        return current, False, "oldest_boundary_unverified"
+    state.scan.page = current.page or state.scan.page
+    batch = 0
+    while current.bottom_reached is not True:
+        if journal is not None and journal.stop_requested():
+            _emit(journal, "guard.stop", status="stopped", reason="stop_requested")
+            return current, False, "stop_requested"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return current, False, "budget_exhausted"
+        batch += 1
+        try:
+            following = actions.scroll_conversations(
+                "up", timeout_s=remaining, before=current,
+                swipe_count=_SEEK_OLDEST_SWIPES_PER_BATCH,
+            )
+        except BossActionError as error:
+            if not _is_budget_timeout(error, deadline):
+                raise
+            return current, False, "budget_exhausted"
+        state.scan.page = following.page or state.scan.page
+        reason = _filter_state_reason(following)
+        if reason is not None:
+            _emit(
+                journal, "seek_oldest", count=batch, status="unverified",
+                reason=f"swipes={_SEEK_OLDEST_SWIPES_PER_BATCH}",
+            )
+            return following, False, reason
+        if not _is_messages_page(following):
+            _emit(
+                journal, "seek_oldest", count=batch, status="unverified",
+                reason=f"swipes={_SEEK_OLDEST_SWIPES_PER_BATCH}",
+            )
+            return following, False, "oldest_boundary_unverified"
+        unchanged = following.changed is False or (
+            current.viewport_id is not None
+            and following.viewport_id == current.viewport_id
+        )
+        bottom = following.bottom_reached is True
+        _emit(
+            journal, "seek_oldest", count=batch,
+            status=("bottom" if bottom else "continue"),
+            reason=f"swipes={_SEEK_OLDEST_SWIPES_PER_BATCH}",
+        )
+        if unchanged and not bottom:
+            return following, False, "oldest_boundary_unverified"
+        current = following
+    return current, True, None
 
 
 def _collect_screen_candidates(
@@ -947,7 +1040,9 @@ def _collect_screen_candidates(
     只在当前视口内判断身份唯一：同一身份出现两行时记为 `identity_ambiguous`
     而不进入候选。跨屏重复不阻断删除，因为 B4 删除动作会在最新 XML 上再次
     要求唯一，失败即按停止合同处理。返回的引用已去掉坐标，供动作层重定位。
-    `journal` 存在时按行发脱敏 `candidate`（仅身份哈希与是否超期）；`emit_screen`
+    删除资格只走 ``_classify_delete_candidate``：超期 HR 不再因 unread 标志
+    被保留，但系统/未知类型、时间未知、身份不完整或歧义仍跳过。`journal`
+    存在时按行发脱敏 `candidate`（仅身份哈希与是否超期）；`emit_screen`
     仅在该视口首次出现时为真，避免删除后重读同一视口重复记录 `scan.screen`。
     """
 
@@ -966,8 +1061,8 @@ def _collect_screen_candidates(
     candidates: list[tuple[tuple[str, ...], ConversationRef]] = []
     for item, identity in zip(page.items, identities):
         ambiguous = identity is not None and occurrences[identity] > 1
-        status = classify_cleanup_candidate(
-            _assume_read(item), now=now, cutoff=cutoff, identity_ambiguous=ambiguous,
+        status = _classify_delete_candidate(
+            item, now=now, cutoff=cutoff, identity_ambiguous=ambiguous,
         )
         if journal is not None:
             _emit(
@@ -984,17 +1079,18 @@ def _collect_screen_candidates(
 
 
 def _settled_result(*, top_proven: bool, gap: bool) -> tuple[bool, str]:
-    """向下遍历到边界时判断能否声明完整扫描。
+    """从最旧端向较新遍历到边界时判断能否声明完整扫描。
 
-    删除批次不再上滑到顶：应用“已读”筛选后的首个视口就是唯一起点。只有该起始页
-    自带 B3 显式顶部标记（`top_reached=True`）才算顶部已证明；否则保守返回新原因
-    `top_not_verified`，与 dry-run 上滑未到顶的 `top_not_reached` 区分。
+    只有新方向边界视口显式带 B3 顶部标记（`top_reached=True`）才算到达最新端；
+    没有显式标记时保守返回 `top_not_verified`，不得宣称完整。出现断档时返回
+    `viewport_gap`。这里的“完整”仍只覆盖 BOSS 当前可加载范围（约 30 天可见
+    历史），不证明更早历史已扫描。
     """
 
-    if not top_proven:
-        return False, "top_not_verified"
     if gap:
         return False, "viewport_gap"
+    if not top_proven:
+        return False, "top_not_verified"
     return True, "complete"
 
 
@@ -1011,31 +1107,30 @@ def _delete_by_screen(
     cleanup_days: int,
     journal: Any = None,
 ) -> tuple[bool, str]:
-    """在已读列表内逐屏定位并删除，返回 `(scan_complete, scan_reason)`。
+    """从已证明最旧端单遍向较新方向逐屏定位并删除，返回 `(scan_complete, scan_reason)`。
 
-    `current` 是应用“已读”筛选后刚读取的结果页，直接复用以免重复读取。平台行为：
-    应用“已读”筛选后列表停在顶部，向下滚动保持筛选，向上滚动会清除筛选。因此这里
-    不再上滑到顶，而是以应用筛选后的首个视口为起点逐屏向下：每屏先校验仍是“已读”
-    筛选，再只处理当前视口中“HR + 时间严格早于 cutoff + 身份唯一完整”的行；删除
-    一条后重读当前视口继续（列表位移可能带入新行），本屏没有候选才向下滚一屏。
-    顶部只有起始页自带 B3 显式标记（`top_reached=True`）才算证明，否则边界收尾报告
-    `top_not_verified`。已处理身份集合保证同次运行不重复派发；旧 bounds、旧行号与
-    旧 XML 一律不复用。单屏读取和单条删除都只使用剩余预算。
-    每条删除前检查停止哨兵：命中则不再派发下一条，已发生的删除保留不重试。
+    `current` 是 `_seek_oldest` 已证明的最旧端视口（`bottom_reached=True`），直接
+    复用以免重复读取。每屏先校验仍是消息列表且处于明确未筛选状态，再按行顺序
+    只处理当前视口中“HR + 时间严格早于 cutoff + 身份唯一完整”的行（unread 标志
+    不再阻断删除）；删除一条后重读当前视口继续本屏（列表位移可能带入新行），
+    本屏没有候选才 ``down`` 滚一屏向较新方向，且要求相邻视口有重叠、无断档。
+    直到某屏显式带 B3 顶部标记（`top_reached=True`）才算到达最新端并可声明完整；
+    向新方向滚不动但无顶部标记时报告 `top_not_verified`（已删除保留计数）。
+    已处理身份集合保证同次运行不重复派发；旧 bounds、旧行号与旧 XML 一律不复用。
+    单屏读取和单条删除都只使用剩余预算。每条删除前检查停止哨兵：命中则不再
+    派发下一条，已发生的删除保留不重试。
     """
 
-    # 扫描首次读取仍须证明“已读”筛选生效；否则不得在未筛选列表上删除。
-    if not _read_filter_active(current):
-        return False, "filter_lost"
-    top_proven = current.top_reached is True
-
     handled: set[tuple[str, ...]] = set()
-    gap = False
     screen_index = 0
     emit_screen = True
     while True:
-        if not _read_filter_active(current):
-            return False, "filter_lost"
+        filter_reason = _filter_state_reason(current)
+        if filter_reason is not None:
+            return False, filter_reason
+        if not _is_messages_page(current):
+            return False, "unsupported_page"
+        state.scan.page = current.page or state.scan.page
         candidates = _collect_screen_candidates(
             current, state, now=now, cutoff=cutoff,
             journal=journal, screen_index=screen_index, emit_screen=emit_screen,
@@ -1086,8 +1181,10 @@ def _delete_by_screen(
                 state.stop_reason = "audit_failed"
             return False, state.stop_reason
 
-        if current.bottom_reached is True:
-            return _settled_result(top_proven=top_proven, gap=gap)
+        if current.top_reached is True:
+            # 本屏已处理且无候选、又显式到达最新端：单遍遍历完整（范围仍限于
+            # BOSS 当前约 30 天可见历史）。
+            return _settled_result(top_proven=True, gap=False)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False, "budget_exhausted"
@@ -1099,18 +1196,24 @@ def _delete_by_screen(
             if not _is_budget_timeout(error, deadline):
                 raise
             return False, "budget_exhausted"
-        if not _read_filter_active(following):
-            return False, "filter_lost"
+        filter_reason = _filter_state_reason(following)
+        if filter_reason is not None:
+            return False, filter_reason
+        if not _is_messages_page(following):
+            return False, "unsupported_page"
         unchanged = following.changed is False or (
             current.viewport_id is not None
             and following.viewport_id == current.viewport_id
         )
         if unchanged:
-            if following.bottom_reached is True:
-                return _settled_result(top_proven=top_proven, gap=gap)
-            return False, "no_progress"
+            if following.top_reached is True:
+                return _settled_result(top_proven=True, gap=False)
+            # 向较新方向已滚不动但没有显式最新端标记：只能报告顶部未证，
+            # 已删除的计数保留在 state 中，结果为 partial/stopped。
+            return False, "top_not_verified"
         if not following.overlap_refs:
-            gap = True
+            # 相邻视口没有可核对重叠即存在断档：停止，不跳屏继续删除。
+            return False, "viewport_gap"
         current = following
         screen_index += 1
         emit_screen = True
@@ -1125,8 +1228,8 @@ def _delete_final_status(
         return "failed", "audit_failed"
     if state.stop_reason is not None:
         return "stopped", state.stop_reason
-    if scan_reason == "filter_lost":
-        return "failed", "filter_lost"
+    if scan_reason in {"filter_unknown", "filter_active", "unsupported_page"}:
+        return "failed", scan_reason
     if scan_complete:
         return "completed", None
     return ("partial" if state.deleted else "stopped"), scan_reason
@@ -1245,35 +1348,69 @@ def _safe_record(
         return False
 
 
-def _restore_filter(
-    actions: Any, state: _DeleteState, *, original_active: bool | None, deadline: float,
-) -> None:
-    """尽力恢复运行前的筛选状态；失败只标记，不改变已发生的删除事实。
+def _sync_delete_counts(state: _DeleteState) -> None:
+    """把扫描状态同步为对外计数；删除阶段任何出口都必须先同步再构造结果。"""
 
-    恢复后以动作层返回的核验页面为准：只有仍明确处于“已读”筛选或筛选状态无法
-    读取时才标记 `filter_restore_failed`。列表已无筛选（`filter_active is False`）
-    即视为恢复成功，即使运行前状态未知也不再误报。
+    state.scanned = len(state.scan.outcomes)
+    state.eligible = state.scan.counts["eligible"]
+
+
+def _clear_existing_filter(
+    actions: Any,
+    state: _DeleteState,
+    current: ListPage[ConversationSummary],
+    *,
+    deadline: float,
+    journal: Any = None,
+) -> tuple[ListPage[ConversationSummary] | None, str | None]:
+    """清除运行前已激活的筛选并核验为未筛选；成功返回最新视口。
+
+    `filter_active=False` 时不点击任何过滤控件；`True` 时用 B3 既有
+    `restore_conversation_filter(original_active=False)` 单击唯一“取消筛选”
+    并要求结果页 `filter_active is False`；`None`（状态未知/歧义）直接停止。
+    失败返回原因且不删除。批次结束后保持未筛选，不再恢复运行前筛选。
     """
 
+    original_active = current.filter_active
+    if original_active is None:
+        _emit(journal, "filter_apply", status="failed", reason="filter_unknown")
+        return None, "filter_unknown"
+    if original_active is False:
+        _emit(
+            journal, "filter_apply", status="not_required",
+            reason="clear_existing_only",
+        )
+        return current, None
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         state.filter_restore_failed = True
-        return
+        _emit(journal, "filter_apply", status="failed", reason="budget_exhausted")
+        return None, "budget_exhausted"
     try:
-        restored = actions.restore_conversation_filter(
-            original_active=bool(original_active is True), timeout_s=remaining,
+        cleared = actions.restore_conversation_filter(
+            original_active=False, timeout_s=remaining,
         )
-    except BossActionError:
+    except BossActionError as error:
+        reason = (
+            "budget_exhausted" if _is_budget_timeout(error, deadline)
+            else error.reason
+        )
         state.filter_restore_failed = True
-        return
-    state.scan.page = restored.page or state.scan.page
-    if restored.filter_active is None:
+        _emit(journal, "filter_apply", status="failed", reason=reason)
+        return None, reason
+    state.scan.page = cleared.page or state.scan.page
+    if cleared.filter_active is not False:
         state.filter_restore_failed = True
-    elif (
-        restored.filter_active is True
-        and restored.filter_source == ConversationFilterMode.READ.value
-    ):
-        state.filter_restore_failed = True
+        _emit(
+            journal, "filter_apply", status="failed",
+            reason="filter_clear_failed",
+        )
+        return None, "filter_clear_failed"
+    _emit(
+        journal, "filter_apply", status="not_required",
+        reason="clear_existing_only",
+    )
+    return cleared, None
 
 
 def run_message_cleanup_delete(
@@ -1286,18 +1423,20 @@ def run_message_cleanup_delete(
     evidence_root: str | Path | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """按保留天数删除“已读且严格超期”的 HR 会话；先审计再删除，unknown 立即停止。
+    """按保留天数删除严格超期的 HR 会话；先审计再删除，unknown 立即停止。
 
-    流程：单次采样上海时间与 cutoff；记录并应用“已读”筛选并核验；不再上滑到顶，
-    直接以应用筛选后的首个视口为起点逐屏向下定位删除（平台上滑会清除“已读”筛选）
-    ——每屏先校验仍是“已读”筛选，再对“HR + 时间严格早于 cutoff + 身份唯一完整”
-    的行按顺序执行，删除一条后重读当前视口继续，本屏无候选才向下滚一屏（角标未知
-    在已读筛选内按已读处理）；顶部只在起始页自带 B3 显式标记时才视为已证明，否则
-    边界收尾报告 `top_not_verified`；每条的 `reserve_message_cleanup` 落库成功后才
-    调用一次 `delete_conversation`；`deleted` 回写 performed 并继续，`not_performed`
-    记录后停止整批，`unknown` 记录现场后停止整批且不重试；审计失败不派发并停止；
-    结束后尽力恢复原筛选并核验，只有仍明确处于已读筛选或无法读取时才标记
-    `filter_restore_failed`。
+    流程：单次采样上海时间与 cutoff；读取运行前筛选状态——已激活时单击一次
+    “取消筛选”并核验恢复未筛选，未激活时不点击任何过滤控件，状态未知时停止；
+    此后不应用任何读/未读筛选（`filter_applied` 固定 False）。随后批量向上
+    快速归位当前可加载列表的最旧端（显式底部标记才算证明，未证明零删除），再
+    从最旧端单遍向较新方向逐屏删除：每屏按行顺序对“HR + 时间严格早于 cutoff
+    + 身份唯一完整”的行执行（unread 标志不再阻断删除），删除一条后重读当前
+    视口继续，本屏无候选才滚一屏且要求相邻视口重叠；显式顶部标记才算完整，
+    否则报告 `top_not_verified`。到达底部只证明约 30 天可见边界。每条的
+    `reserve_message_cleanup` 落库成功后才调用一次 `delete_conversation`；
+    `deleted` 回写 performed 并继续，`not_performed` 记录后停止整批，
+    `unknown` 记录现场后停止整批且不重试；审计失败不派发并停止。批次结束
+    保持未筛选状态，不恢复运行前被清除的筛选。
     """
 
     if type(cleanup_days) is not int or cleanup_days <= 0:
@@ -1373,75 +1512,59 @@ def run_message_cleanup_delete(
             operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
         ))
     state.scan.page = before_filter.page or state.scan.page
-    original_active = before_filter.filter_active
 
-    # 阶段 2：应用“已读”筛选并要求结果页确认已应用；无法确认则不删除。
+    # 阶段 2：清除运行前已有筛选并核验未筛选；不应用任何读/未读筛选。
+    # 状态未知或取消失败时零预留、零删除；`filter_applied` 固定 False。
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return _finish(_delete_failure(
             operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
         ))
-    try:
-        applied = actions.set_conversation_filter(
-            ConversationFilterMode.READ, timeout_s=remaining,
-        )
-    except BossActionError as error:
-        state.filter_applied = False
-        state.filter_restore_failed = True
-        reason = "budget_exhausted" if _is_budget_timeout(error, deadline) else error.reason
-        _emit(journal, "filter_apply", status="failed", reason=reason)
-        return _finish(
-            _delete_failure(operation_id, reason, cleanup_days=cleanup_days, state=state)
-        )
-    state.scan.page = applied.page or state.scan.page
-    if applied.filter_source != ConversationFilterMode.READ.value or applied.filter_active is not True:
-        state.filter_applied = False
-        _emit(
-            journal, "filter_apply", status="unconfirmed",
-            reason="filter_application_unconfirmed",
-        )
-        _restore_filter(actions, state, original_active=original_active, deadline=deadline)
-        _emit(
-            journal, "restore_filter",
-            status=("failed" if state.filter_restore_failed else "ok"),
-        )
+    current, clear_reason = _clear_existing_filter(
+        actions, state, before_filter, deadline=deadline, journal=journal,
+    )
+    if clear_reason is not None or current is None:
         return _finish(_delete_failure(
-            operation_id, "filter_application_unconfirmed",
+            operation_id, clear_reason or "filter_clear_failed",
             cleanup_days=cleanup_days, state=state,
         ))
-    state.filter_applied = True
-    _emit(journal, "filter_apply", status="applied")
 
-    # 阶段 3：在已读列表内逐屏定位删除；删除后重读当前视口，本屏无候选才滚屏。
+    # 阶段 3：批量向上快速归位最旧端；未显式证明底部时零删除。
     scan_complete = False
     scan_reason = "failed"
     try:
-        scan_complete, scan_reason = _delete_by_screen(
-            ctx, actions, state, writer, applied,
-            deadline=deadline, now=sampled_now, cutoff=cutoff, cleanup_days=cleanup_days,
-            journal=journal,
+        current, oldest_proven, seek_reason = _seek_oldest(
+            actions, state, current, deadline=deadline, journal=journal,
         )
     except BossActionError as error:
-        _restore_filter(actions, state, original_active=original_active, deadline=deadline)
-        _emit(
-            journal, "restore_filter",
-            status=("failed" if state.filter_restore_failed else "ok"),
-        )
+        _sync_delete_counts(state)
         if not _is_budget_timeout(error, deadline):
             return _finish(_delete_failure(
                 operation_id, error.reason, cleanup_days=cleanup_days, state=state,
             ))
-        scan_reason = "budget_exhausted"
-    state.scanned = len(state.scan.outcomes)
-    state.eligible = state.scan.counts["eligible"]
+        oldest_proven, seek_reason = False, "budget_exhausted"
+    if seek_reason == "stop_requested":
+        state.stop_reason = "stop_requested"
+    if not oldest_proven:
+        scan_reason = seek_reason or "oldest_boundary_unverified"
+    else:
+        # 阶段 4：从已证明最旧端单遍向较新方向逐屏定位删除。
+        try:
+            scan_complete, scan_reason = _delete_by_screen(
+                ctx, actions, state, writer, current,
+                deadline=deadline, now=sampled_now, cutoff=cutoff,
+                cleanup_days=cleanup_days, journal=journal,
+            )
+        except BossActionError as error:
+            _sync_delete_counts(state)
+            if not _is_budget_timeout(error, deadline):
+                return _finish(_delete_failure(
+                    operation_id, error.reason, cleanup_days=cleanup_days, state=state,
+                ))
+            scan_reason = "budget_exhausted"
+    _sync_delete_counts(state)
 
-    # 阶段 4：尽力恢复运行前筛选状态并核验。
-    _restore_filter(actions, state, original_active=original_active, deadline=deadline)
-    _emit(
-        journal, "restore_filter",
-        status=("failed" if state.filter_restore_failed else "ok"),
-    )
-
+    # 批次结束保持未筛选状态：不恢复运行前被清除的筛选，不再调用恢复动作。
     status, reason = _delete_final_status(
         state, scan_complete=scan_complete, scan_reason=scan_reason,
     )

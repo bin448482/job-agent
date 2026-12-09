@@ -1079,6 +1079,46 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(reuse.filter_source, baseline.filter_source)
         self.assertTrue(reuse.filter_active)
 
+    def test_scroll_swipe_count_repeats_gestures_and_reads_final_viewport_once(self) -> None:
+        """批量手势连续执行 swipe_count 次，中间不读取，只读一个最终视口。"""
+
+        first = _messages_xml()
+        snapshots = [
+            first,
+            first.replace('text="张三"', 'text="李四"', 1),
+            first.replace('text="张三"', 'text="王五"', 1),
+            first.replace('text="张三"', 'text="赵六"', 1),
+        ]
+        before = messages._list_page(PageState(PageKind.MESSAGES), first)
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-scroll-batch", log_dir=log_dir)
+            device = _FakeDevice(trace, snapshots)
+            result = _actions(device).scroll_conversations(
+                "up", timeout_s=2.0, before=before, swipe_count=3,
+            )
+
+        swipes = [call for call in device.calls if call[0] == "swipe"]
+        shots = [call for call in device.calls if call[0] == "screenshot"]
+        self.assertEqual(len(swipes), 3)
+        self.assertEqual(len(shots), 1)
+        self.assertTrue(result.changed)
+        self.assertEqual(result.items[0].ref.contact, "赵六")
+
+    def test_scroll_rejects_unbounded_swipe_count_before_any_gesture(self) -> None:
+        """swipe_count 只接受 1 到 4 的整数，非法值在任何手势前被拒绝。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-scroll-batch-invalid", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            actions = _actions(device)
+            for value in (0, 5, True, 1.5, "2", None):
+                with self.subTest(swipe_count=value):
+                    with self.assertRaises(ValueError):
+                        actions.scroll_conversations("up", timeout_s=2.0, swipe_count=value)
+
+        self.assertEqual([call for call in device.calls if call[0] == "swipe"], [])
+
     def test_duplicate_identity_is_ambiguous_without_collapsing_rows(self) -> None:
         """重复可见联系人保留两行并标记歧义，不能只按文本点击。"""
 
@@ -1717,12 +1757,14 @@ class BossMessagesTests(unittest.TestCase):
             called: list[tuple[str, str]] = []
             patches = []
             for module, name, _ in methods:
-                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, _name=name):
+                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, _name=name):
                     """记录薄 facade 传递的绑定对象、总截止时间和操作 ID。"""
 
                     self.assertIs(owner, actions)
                     self.assertIsNone(expected_ref)
                     self.assertIsNone(before)
+                    if _name == "scroll_conversations":
+                        self.assertEqual(swipe_count, 1)
                     self.assertGreater(deadline, 0)
                     called.append((_name, operation_id))
                     return result
