@@ -1577,9 +1577,10 @@ class _UnreadGraphNodes:
                 prefetch.get("previous") if prefetch is not None
                 else records.previous_hr_decision(owner.connection, message_key)
             )
-            # 消息键相同也可能有新的出站内容，按模型所见快照复用决定。
+            # 消息键相同也可能有新的出站内容或补读到不同历史，按模型所见快照复用决定。
             model_context = [capture.get(key) for key in (
-                "messages", "scope", "latest_tail_visible", "history_start_visible", "missing_or_truncated",
+                "history_messages", "messages", "scope", "latest_tail_visible",
+                "history_start_visible", "missing_or_truncated",
             )]
             context_digest = hashlib.sha256(json.dumps(model_context, sort_keys=True).encode()).hexdigest()
             prior_params = (previous or {}).get("payload", {}).get("parameters", {})

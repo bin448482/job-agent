@@ -875,3 +875,13 @@ python -m unittest discover -s tests -v
 - `llm/prompts/visual_review/system.md`：明确身份只在请求 `identity_required=true` 时核对；`identity_required=false` 必须输出 `identity=not_applicable`，不得因联系人或职位不同输出 `identity_mismatch`/`identity_ambiguous`，也不得据此阻断；页面观察与控件状态仍决定 `matched`/`mismatched`，打开页仍要求 `chat_target`，采集仍要求 `bubble_direction_clear`，回复仍要求输入全文正确与新增出站气泡。
 - `tests/test_llm_visual_review.py`：新增打开/采集/回复在无 target 或身份展示不同时仍 `proceed` 的用例，并验证这些审核点拒绝任何身份结论；原“错会话不放行”“身份必填”“匹配需确认身份”“身份与结论冲突”用例改为绑定仍需身份的 `unread_top_entries`，保留原有拦截语义。
 - 验证：在仓库根运行 `python -m unittest discover -s tests -q`，351 项通过；`git diff --check` 无错误。本轮未操作手机、未使用 ADB、未调用真实模型、未连接正式业务库或画像；该口径的实机未读批次复验尚未执行，不得写成实机通过。
+
+## 回复前向上补读 JD 历史（2026-12-09）
+
+会话里的 JD 可能有多条，且较早的 JD 已经滚出当前视口。按用户要求，打开会话并保存当前视口后增加只读历史补读：用 `actions.scroll_conversation("up", ...)` 逐屏向上，每屏按稳定消息键去重合并（优先 `message_id`，缺失时用 `direction+type+content+timestamp`），保持从旧到新；连续两次视图消息签名不变或视图明确到达顶部才停止。剩余预算不足以完成后续发送时（阈值 `HISTORY_RESERVE_SECONDS=90` 秒）直接跳过补读，不移动当前视口。
+
+补读完成后必须向下滚回底部，再重新读取最新视口：要求消息签名与补读前一致，且本次决策的目标入站消息仍在。无法回到底部、最新视口变化或目标入站消失时以 `history_restore_unconfirmed` 暂停，不决策、不发送；向上滚动失败只损失补读范围，仍保留已收集历史并必须回到底部核对。
+
+上下文与持久化边界：HR 决策使用“历史 + 最新视口”的合并消息（`_capture_view`、`_disclosure_status` 和语义适配器共享该合并上下文）；`target_message_key`、`inbound_keys`、`conversation_key` 仍只由最新视口决定；`commit_capture` 写入 `hr_messages` 的仍只限最新视口消息，历史消息只进入 `hr_capture` 快照 JSON 的 `history_messages`，并在 `scope=current_viewport_plus_history`、`history_message_count`、`history_reached_top`、`history_partial`、`history_budget_skipped` 中标注，便于审计。发送前 `_same_context`/`_fresh_target` 仍只比较最新视口消息与目标消息键，不使用合并后的历史列表。
+
+验证：`python -m unittest discover -s tests -q` 351 项通过；`git diff --check` 无错误。工作树外临时合成检查（假 actions + 临时 SQLite，未提交）覆盖跨多个视口收集到多条 JD 并按旧到新合并、连续两次无进展停止、重复消息去重、目标入站与最新视口仍来自底部、`hr_messages` 只写最新视口、无法回到底部或最新视口变化时暂停且零发送，4 组检查通过。本轮未操作手机、未使用 ADB、未调用真实模型、未连接正式业务库或真实画像，未实机验证。

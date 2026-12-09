@@ -151,12 +151,11 @@ def _read_message_list(
             raise _UnreadWorkflowPause("runtime_recovery_failed", PageKind.UNKNOWN) from recovery_error
 
 
-def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> ConversationView:
-    """恢复采集契约为 LLM 可读视口，并把消息证据键绑定到对应行。"""
+def _capture_rows(rows: Any, *, prefix: str, order_start: int = 0) -> list[Message]:
+    """把快照行恢复为对话消息；无稳定键时用带前缀的序号避免跨段冲突。"""
 
-    rows = capture.get("messages")
     if not isinstance(rows, list):
-        raise RecordError("captured_context_unavailable")
+        raise RecordError("captured_context_invalid")
     messages: list[Message] = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -175,18 +174,33 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> Conversation
         if not isinstance(message_id, str) or not message_id:
             message_id = row.get("id")
         if not isinstance(message_id, str) or not message_id:
-            message_id = f"context:{index}"
+            message_id = f"{prefix}:{index}"
         messages.append(Message(
             message_id=message_id,
             direction=direction,
             type=message_type,
             content=row.get("content") if isinstance(row.get("content"), str) else None,
             timestamp_text=row.get("timestamp") if isinstance(row.get("timestamp"), str) else None,
-            order=index,
+            order=order_start + index,
         ))
+    return messages
+
+
+def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> ConversationView:
+    """恢复采集契约为 LLM 可读视口，并把消息证据键绑定到对应行。
+
+    语义判断使用「补读历史 + 最新视口」的合并上下文；最新视口仍保持在后半段，
+    目标消息键和发送前核对仍只按快照 ``messages`` 的最新视口计算。
+    """
+
+    rows = capture.get("messages")
+    if not isinstance(rows, list):
+        raise RecordError("captured_context_unavailable")
+    history = _capture_rows(capture.get("history_messages") or [], prefix="history")
+    messages = _capture_rows(rows, prefix="context", order_start=len(history))
     return ConversationView(
         ref=ref,
-        messages=tuple(messages),
+        messages=tuple([*history, *messages]),
         read_scope=str(capture.get("scope") or "observed_viewports"),
         latest_tail_visible=capture.get("latest_tail_visible"),
         missing_or_truncated=tuple(capture.get("missing_or_truncated") or ()),
@@ -196,9 +210,12 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> Conversation
 
 
 def _disclosure_status(capture: dict[str, Any], profile: Profile) -> str:
-    """仅在本次采集到明确披露证据时判定历史披露状态。"""
+    """仅在本次采集到明确披露证据时判定历史披露状态。
 
-    messages = capture.get("messages", [])
+    披露可能出现在补读到的最早出站消息中，因此同时检查历史与最新视口。
+    """
+
+    messages = [*(capture.get("history_messages") or []), *(capture.get("messages") or [])]
     if any(
         row.get("direction") == "outbound"
         and isinstance(row.get("content"), str)
