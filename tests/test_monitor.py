@@ -7,12 +7,14 @@
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pydantic import BaseModel
 
@@ -371,6 +373,123 @@ class MonitorCliTests(unittest.TestCase):
                                root=directory, output=stream)
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(stream.getvalue())["reason"], "operation_not_found")
+
+
+class DispatchObservationTests(unittest.TestCase):
+    """验证工作流分派的默认监控提示、--monitor 实时事件与 --quiet 抑制。
+
+    分派日志重定向到临时目录，事件全部为合成枚举，不含真实聊天、画像或路径。
+    """
+
+    def _dispatch(self, directory: str, args: argparse.Namespace, call) -> tuple[int, str]:
+        """在临时日志目录内执行一次 dispatch_logged，返回退出码与 stderr 文本。"""
+
+        from cli.commands.workflow import dispatch_logged
+        from workflows.monitor import dispatch_run as real_dispatch_run
+
+        def bound(workflow: str, operation_id: str | None = None):
+            """把 dispatch_run 的日志根目录固定到临时目录（调用真实实现）。"""
+
+            return real_dispatch_run(workflow, operation_id=operation_id, root=directory)
+
+        stderr = io.StringIO()
+        with patch("workflows.monitor.dispatch_run", side_effect=bound):
+            with patch("sys.stderr", stderr):
+                code = dispatch_logged("new_jobs", call, args)
+        return code, stderr.getvalue()
+
+    def test_default_hint_printed_with_operation_id_and_follow(self):
+        """默认在 stderr 打印该次运行的 doctor monitor --follow 观察命令。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            code, stderr = self._dispatch(
+                directory, argparse.Namespace(), lambda: 0,
+            )
+        self.assertEqual(code, 0)
+        lines = stderr.strip().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("monitor: python -m cli doctor monitor --operation "))
+        self.assertTrue(lines[0].endswith(" --follow"))
+
+    def test_quiet_suppresses_default_hint(self):
+        """--quiet 关闭默认提示且不产生任何 stderr 输出。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            code, stderr = self._dispatch(
+                directory, argparse.Namespace(quiet=True), lambda: 0,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+
+    def test_monitor_prints_events_to_stderr_and_keeps_exit_code(self):
+        """--monitor 逐行打印本次运行事件，退出码与业务返回一致。"""
+
+        def call() -> int:
+            """写入两条合成节点事件后返回成功。"""
+
+            journal = monitor.current_journal()
+            journal.emit("node.start", node="scan_list", status="running")
+            journal.emit("node.end", node="scan_list", status="ok", duration_ms=5.0)
+            return 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            code, stderr = self._dispatch(
+                directory, argparse.Namespace(monitor=True), call,
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("node.start scan_list", stderr)
+        self.assertIn("node.end scan_list ok 5.0ms", stderr)
+        # 默认提示与实时事件都在 stderr，不进入 stdout。
+        self.assertIn("doctor monitor", stderr)
+
+    def test_quiet_with_monitor_still_streams_events(self):
+        """--quiet 与 --monitor 同时传入时静默提示但仍显式流式打印事件。"""
+
+        def call() -> int:
+            """写入一条合成事件。"""
+
+            monitor.current_journal().emit("node.start", node="scan_list")
+            return 3
+
+        with tempfile.TemporaryDirectory() as directory:
+            code, stderr = self._dispatch(
+                directory, argparse.Namespace(monitor=True, quiet=True), call,
+            )
+        self.assertEqual(code, 3)
+        self.assertNotIn("doctor monitor", stderr)
+        self.assertIn("node.start scan_list", stderr)
+
+    def test_journal_read_failure_does_not_change_result(self):
+        """事件读取失败时 --monitor 静默降级，不改变业务退出码。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("workflows.monitor.read_events", side_effect=OSError("boom")):
+                code, stderr = self._dispatch(
+                    directory, argparse.Namespace(monitor=True), lambda: 7,
+                )
+        self.assertEqual(code, 7)
+        self.assertIn("doctor monitor", stderr)
+
+    def test_monitor_output_is_sanitized(self):
+        """--monitor 输出只含枚举与耗时，不含正文、路径或姓名。"""
+
+        def call() -> int:
+            """写入一条带敏感尝试的事件后返回成功。"""
+
+            monitor.current_journal().emit(
+                "node.end", node="scan_list", status="ok",
+                chat_body="LEAK-聊天正文", secret_path="C:\\Users\\real\\profile.json",
+            )
+            return 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            code, stderr = self._dispatch(
+                directory, argparse.Namespace(monitor=True), call,
+            )
+        self.assertEqual(code, 0)
+        self.assertNotIn("LEAK-聊天正文", stderr)
+        self.assertNotIn("profile.json", stderr)
+        self.assertNotIn(directory, stderr)
 
 
 if __name__ == "__main__":
