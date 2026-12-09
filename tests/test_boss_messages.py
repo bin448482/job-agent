@@ -1077,6 +1077,13 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIn("filter_confirm_clicked", result.status_evidence)
         self.assertIn("filter_applied_cancel_control", result.status_evidence)
         self.assertEqual([call[0] for call in device.calls].count("tap"), 3)
+        filter_point = ((859 + 1025) // 2, (383 + 457) // 2)
+        self.assertEqual(
+            sum(1 for call in device.calls
+                if call[0] == "tap" and (call[1], call[2]) == filter_point),
+            1,
+            "面板在首次点击后的窗口内出现时不得补点第二次筛选",
+        )
 
     def test_filter_waits_for_target_option_past_panel_shell(self) -> None:
         """容器展开但目标选项未渲染时继续轮询；选项出现后再选中、确认并核验结果。"""
@@ -1179,6 +1186,85 @@ class BossMessagesTests(unittest.TestCase):
         self.assertTrue(raised.exception.effect_may_have_occurred)
         self.assertLessEqual(sum(clock.sleeps), 0.1 + 1e-6)
         self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+
+    def test_filter_reopens_once_when_first_tap_shows_no_panel(self) -> None:
+        """首次点击后窗口内既无面板也无选项，重读仍为“筛选”时补点一次并成功。"""
+
+        clock = _FakeClock()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-reopen", log_dir=log_dir)
+            device = _FakeDevice(trace, [
+                _messages_xml(),                      # 初始读取：列表
+                _messages_xml(),                      # 第一次点击后：窗口内无面板
+                _filter_panel_xml(),                  # 第二次点击后：面板出现并含目标选项
+                _filter_panel_xml("未读"),            # 点击选项后
+                _messages_xml(filter_active=True),    # 点击确定后
+            ])
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                result = _actions(device).set_conversation_filter("unread", timeout_s=40.0)
+
+        filter_point = ((859 + 1025) // 2, (383 + 457) // 2)
+        filter_taps = [
+            call for call in device.calls
+            if call[0] == "tap" and (call[1], call[2]) == filter_point
+        ]
+        self.assertEqual(result.filter_mode, "unread")
+        self.assertTrue(result.filter_active)
+        self.assertEqual(len(filter_taps), 2, "首次无面板后应补点一次筛选")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 4)
+
+    def test_filter_reports_diagnostics_after_two_missing_panel_attempts(self) -> None:
+        """两次点击都无面板/目标选项时如实失败，参数摘要正确且不点选项坐标。"""
+
+        clock = _FakeClock()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-diagnostics", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                with self.assertRaises(BossActionError) as raised:
+                    _actions(device).set_conversation_filter("read", timeout_s=60.0)
+            records = [
+                json.loads(line)
+                for line in Path(trace.log_path).read_text(encoding="utf-8").splitlines()
+            ]
+
+        error = raised.exception
+        self.assertEqual(error.reason, "filter_option_unavailable")
+        self.assertTrue(error.effect_may_have_occurred)
+        self.assertFalse(error.parameters["panel_container"])
+        self.assertFalse(error.parameters["has_target_option"])
+        self.assertEqual(error.parameters["attempts"], 2)
+        self.assertGreater(error.parameters["node_count"], 0)
+        filter_point = ((859 + 1025) // 2, (383 + 457) // 2)
+        taps = [call for call in device.calls if call[0] == "tap"]
+        self.assertEqual(taps, [call for call in taps if (call[1], call[2]) == filter_point])
+        self.assertEqual(len(taps), 2, "两次点击都应对准筛选入口，不得猜点选项坐标")
+        diagnostics = [row for row in records if row.get("event") == "filter_diagnostics"]
+        self.assertEqual(len(diagnostics), 1)
+        self.assertEqual(diagnostics[0]["parameters"]["attempts"], 2)
+        self.assertFalse(diagnostics[0]["parameters"]["panel_container"])
+        self.assertFalse(diagnostics[0]["parameters"]["has_target_option"])
+
+    def test_filter_retry_does_not_tap_past_exhausted_budget(self) -> None:
+        """首次窗口耗尽总预算时，不因补点逻辑越过预算再点一次筛选。"""
+
+        clock = _FakeClock()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-filter-retry-budget", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                with self.assertRaises(BossActionError) as raised:
+                    _actions(device).set_conversation_filter("read", timeout_s=10.0)
+
+        filter_point = ((859 + 1025) // 2, (383 + 457) // 2)
+        taps = [call for call in device.calls if call[0] == "tap"]
+        self.assertEqual(raised.exception.reason, "timeout")
+        self.assertEqual(len(taps), 1)
+        self.assertEqual((taps[0][1], taps[0][2]), filter_point)
+        self.assertLessEqual(sum(clock.sleeps), 10.0 + 1e-6)
 
     def test_filter_restore_cancels_once_and_verifies_original_state(self) -> None:
         """原列表未筛选时只点一次唯一取消控件并核验恢复状态。"""
