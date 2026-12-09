@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
@@ -272,6 +274,139 @@ def _phase_timeline(events: list[dict[str, Any]], branch: bool) -> list[dict[str
     return intervals
 
 
+_ISSUE_PRIORITY = {
+    "action_result_unknown": 1, "delete_result_unknown": 1, "delete_result_unconfirmed": 1,
+    "audit_reservation_failed": 2, "filter_state_unknown_or_failed": 2,
+    "llm_error": 3, "node_error": 3, "phase_error": 3, "step_error": 3,
+    "stopped": 4, "paused": 4, "timeout": 4, "budget_exhausted": 4, "scan_incomplete": 4,
+    "counts_inconsistent": 5, "workflow_failed": 6,
+}
+_NEXT_ACTION = {
+    1: "核对该动作的设备证据与业务审计；确认前不要重放。",
+    2: "先核对安全状态（审计/筛选/身份）后再继续。",
+    3: "查看对应运行错误并保留现场。",
+    4: "按停止原因检查运行证据；不要自动继续。",
+    5: "核对计数矛盾，依据已标为 inconsistent。",
+    6: "查看工作流失败原因并保留现场。",
+}
+
+
+def _activity(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """按事件时间配对活动，优先显示最近未闭合活动，且不输出 action 身份哈希。"""
+
+    open_activities: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    latest = {"kind": None, "name": None, "status": None}
+    ordered = sorted(enumerate(events), key=lambda item: (
+        _as_number(item[1].get("ts_mono"))
+        if _as_number(item[1].get("ts_mono")) is not None else item[0]
+    ))
+    for _, record in ordered:
+        event = record.get("event", "")
+        if event == "action":
+            kind, ending = "action", True
+        elif event in {"node.start", "node.end", "phase.start", "phase.end",
+                       "step.start", "step.end", "llm.request", "llm.response", "llm.error"}:
+            kind, suffix = event.split(".")
+            ending = suffix in {"end", "response", "error"}
+        else:
+            continue
+        name = record.get("stage") if kind == "llm" else record.get(kind)
+        if kind == "action":
+            name = record.get("step") or record.get("node") or record.get("stage") or "action"
+        key = (kind, name, record.get("thread"), record.get("branch"))
+        activity = {"kind": kind, "name": name, "status": record.get("status")}
+        if ending:
+            for index in range(len(open_activities) - 1, -1, -1):
+                if open_activities[index][0] == key:
+                    open_activities.pop(index)
+                    break
+            latest = activity
+        else:
+            activity["status"] = record.get("status") or "running"
+            open_activities.append((key, activity))
+    return open_activities[-1][1] if open_activities else latest
+
+
+def _diagnosis(events: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
+    """仅按通用事件证据归纳问题与完整性，不推测工作流业务成功。"""
+
+    summary = _last(events, ("summary",))
+    counts = dict(summary["counts"]) if summary and isinstance(summary.get("counts"), dict) else {}
+    issues: Counter[str] = Counter()
+    partial = not finished or summary is None or not counts
+    inconsistent = False
+    dispatched: set[str] = set()
+    results: dict[str, set[str]] = {}
+    for record in events:
+        event, status = record.get("event", ""), record.get("status")
+        code = None
+        if event == "delete.result" and status == "unknown":
+            code = "delete_result_unknown"
+        elif event == "step.end" and status == "unknown":
+            code = "action_result_unknown"
+        elif event == "reserve" and status == "failed":
+            code = "audit_reservation_failed"
+        elif event == "llm.error":
+            code = "llm_error"
+        elif event == "node.end" and status == "error":
+            code = "node_error"
+        elif event == "phase.end" and status in {"failed", "error", "unknown"}:
+            code = "phase_error"
+        elif event == "step.end" and status in {"failed", "error"}:
+            code = "step_error"
+        elif event == "guard.stop":
+            code = "stopped"
+        elif event == "run.end" and status in {"failed", "timeout"}:
+            code = "workflow_failed"
+            if status == "timeout":
+                issues["timeout"] += 1
+        if code:
+            issues[code] += 1
+        values = [record.get("count")]
+        if isinstance(record.get("counts"), dict):
+            values.extend(record["counts"].values())
+        negative = sum(isinstance(value, (int, float)) and value < 0 for value in values)
+        if negative:
+            inconsistent = True
+            issues["counts_inconsistent"] += negative
+        if isinstance(event, str) and event.startswith("delete."):
+            action = record.get("action")
+            if (event == "delete.result" and isinstance(action, str) and action
+                    and status in {"deleted", "not_performed", "unknown"}):
+                previous = results.setdefault(action, set())
+                if previous and status not in previous:
+                    inconsistent = True
+                    issues["counts_inconsistent"] += 1
+                previous.add(status)
+            # 当前删除事件生产者使用 SHA-256 的 16 位十六进制前缀。
+            if not isinstance(action, str) or not re.fullmatch(r"[0-9a-fA-F]{16}", action):
+                partial = True
+                continue
+            if event == "delete.start":
+                dispatched.add(action)
+    partial = partial or bool(dispatched - results.keys())
+    basis = "inconsistent" if inconsistent else "partial" if partial else "complete"
+    ordered = sorted(issues, key=lambda code: (_ISSUE_PRIORITY[code], -issues[code], code))
+    items = [{"code": code, "count": issues[code]} for code in ordered]
+    primary = items[0] if items else None
+    attention = any(_ISSUE_PRIORITY[code] in {1, 2, 3, 5} for code in issues)
+    return {
+        "health": "attention" if attention else "incomplete" if basis != "complete" else "ok",
+        "activity": _activity(events),
+        "progress": {"known": bool(counts), "counts": counts},
+        "workflow_summary": {
+            "present": summary is not None,
+            "status": summary.get("status") if summary else None,
+            "reason": summary.get("reason") if summary else None,
+            "counts": counts,
+        },
+        "primary_issue": primary,
+        "issues": items,
+        "basis": basis,
+        "next_action": _NEXT_ACTION[_ISSUE_PRIORITY[primary["code"]]] if primary else "无。",
+    }
+
+
 def build_report(
     selection: MonitorSelection, *, steps: int = 8, include_summary: bool = True,
 ) -> dict[str, Any]:
@@ -322,6 +457,7 @@ def build_report(
         "reason_distribution": _reason_distribution(events),
         "event_count": len(events),
     }
+    report.update(_diagnosis(events, run_end is not None))
     if include_summary:
         report["latency"] = {
             "by_node": monitor.latency_summary(events, key="node"),
@@ -340,7 +476,7 @@ def render_text(report: dict[str, Any], *, summary: bool = False, output: TextIO
     print(f"operation: {report.get('operation_id')}  workflow: {report.get('workflow') or '-'}", file=output)
     print(
         f"status: {run.get('status')}  finished: {run.get('finished')}  "
-        f"stage: {report.get('current_stage') or '-'}  events: {report.get('event_count')}  "
+        f"health: {report.get('health')}  events: {report.get('event_count')}  "
         f"elapsed: {_format_duration_ms(report.get('elapsed_ms'))}  "
         f"last_event_age: {_format_duration_ms(report.get('last_event_age_ms'))}",
         file=output,
@@ -348,6 +484,14 @@ def render_text(report: dict[str, Any], *, summary: bool = False, output: TextIO
     if run.get("exit_code") is not None:
         print(f"exit_code: {run.get('exit_code')}  duration_ms: {run.get('duration_ms')}", file=output)
 
+    activity = report.get("activity") or {}
+    print(
+        f"activity: {activity.get('kind') or '-'} {activity.get('name') or '-'} "
+        f"{activity.get('status') or '-'}  stage: {report.get('current_stage') or '-'}",
+        file=output,
+    )
+    progress = report.get("progress") or {}
+    print(f"progress: {progress.get('counts') if progress.get('known') else '未知'}", file=output)
     active = report.get("active_nodes") or []
     if active:
         print("active nodes:", file=output)
@@ -364,6 +508,18 @@ def render_text(report: dict[str, Any], *, summary: bool = False, output: TextIO
                 f"elapsed_ms={item.get('elapsed_ms')}",
                 file=output,
             )
+
+    workflow_summary = report.get("workflow_summary") or {}
+    if workflow_summary.get("present"):
+        print(
+            f"workflow summary: status={workflow_summary.get('status')} "
+            f"reason={workflow_summary.get('reason')} counts={workflow_summary.get('counts')}",
+            file=output,
+        )
+    else:
+        print("workflow summary: 未记录", file=output)
+    print(f"primary issue: {report.get('primary_issue') or '无'}  basis: {report.get('basis')}", file=output)
+    print(f"next action: {report.get('next_action')}", file=output)
 
     print("recent steps:", file=output)
     for item in report.get("recent_steps") or []:
