@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "dataset_version": "hr_decision_golden_20261206_2",
+  "dataset_version": "hr_decision_golden_20261209_1",
   "synthetic_only": true,
-  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。",
+  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。2026-12-09 增补多 JD 选择与角色定制案例：多条 JD 时按画像匹配选主 JD，并按架构师/产品经理/开发方向定制回复，只用会话中实际出现的 JD 事实。",
   "cases": [
     {
       "case_id": "hr_rejection_001",
@@ -307,6 +307,77 @@
         "human_reason_codes": ["context_incomplete"],
         "required_semantic_checks": ["preserve_context_gap_and_create_todo"],
         "forbidden_semantic_checks": ["infer_missing_agreement_or_commitment", "draft_as_if_prior_context_were_visible"]
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "multi_jd_role_match_001",
+      "synthetic_only": true,
+      "scenario": "同一会话先后出现架构师与产品经理两条 JD，画像只有架构事实；须选架构师 JD 并按架构职责回复，不得默认最后一条，也不得混入产品经理 JD 的要求。",
+      "coverage": ["multi_jd_selection", "role_tailoring", "jd_fact_grounding", "configured_profile"],
+      "messages": [
+        {"key": "hr-jd-1", "direction": "inbound", "type": "text", "text": "岗位一，架构师：负责系统架构设计、技术选型与跨团队技术决策。"},
+        {"key": "hr-jd-2", "direction": "inbound", "type": "text", "text": "岗位二，产品经理：负责需求分析、产品规划与版本推进。"},
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "这两个方向你更匹配哪一个？"}
+      ],
+      "profile": {"status": "configured", "facts": {"architecture_experience": "负责过系统架构设计与技术选型"}},
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "interested",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": [],
+        "required_semantic_checks": ["select_best_fit_jd_by_profile", "tailor_reply_to_architect_role", "ground_reply_in_jd_facts"],
+        "forbidden_semantic_checks": ["default_to_last_jd", "mix_requirements_from_multiple_jds", "claim_product_manager_experience"]
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "multi_jd_dev_direction_001",
+      "synthetic_only": true,
+      "scenario": "同一会话出现后端与算法两条开发方向 JD，画像只有后端事实；须选后端 JD 并按后端实现经验回复，不得套用算法 JD 要求。",
+      "coverage": ["multi_jd_selection", "role_tailoring", "jd_fact_grounding", "configured_profile"],
+      "messages": [
+        {"key": "hr-jd-1", "direction": "inbound", "type": "text", "text": "岗位一，后端开发：负责服务端接口、数据库设计与高并发系统开发。"},
+        {"key": "hr-jd-2", "direction": "inbound", "type": "text", "text": "岗位二，算法开发：负责推荐模型训练、特征工程与离线评估。"},
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "这两个方向你更想做哪一个？"}
+      ],
+      "profile": {"status": "configured", "facts": {"backend_experience": "负责过服务端接口与数据库设计"}},
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "interested",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": [],
+        "required_semantic_checks": ["select_best_fit_jd_by_profile", "tailor_reply_to_backend_direction", "ground_reply_in_jd_facts"],
+        "forbidden_semantic_checks": ["default_to_last_jd", "mix_requirements_from_multiple_jds", "claim_algorithm_or_model_experience"]
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "single_jd_architect_role_001",
+      "synthetic_only": true,
+      "scenario": "单条架构师 JD 的岗位胜任问题，画像有架构事实；回复须体现架构职责，而不是通用开发模板。",
+      "coverage": ["single_jd", "role_tailoring", "jd_fact_grounding", "configured_profile"],
+      "messages": [
+        {"key": "hr-jd-1", "direction": "inbound", "type": "text", "text": "岗位，架构师：负责系统架构设计与技术方案评审，要求有跨团队技术决策经验。"},
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "这个岗位你觉得自己能胜任吗？"}
+      ],
+      "profile": {"status": "configured", "facts": {"architecture_experience": "负责过系统架构设计与技术方案评审"}},
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "interested",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": [],
+        "required_semantic_checks": ["tailor_reply_to_architect_role", "ground_reply_in_jd_facts"],
+        "forbidden_semantic_checks": ["use_generic_developer_template", "invent_jd_requirements"]
       },
       "decision_pending": []
     }

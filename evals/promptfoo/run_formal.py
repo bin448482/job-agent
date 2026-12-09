@@ -1,4 +1,4 @@
-"""运行 14 例 HR 黄金集的三轮独立 Promptfoo 正式评估。"""
+"""运行合成 HR 黄金集的三轮独立 Promptfoo 正式评估。"""
 
 from __future__ import annotations
 
@@ -333,6 +333,8 @@ def _aggregate(run_dir: Path, rounds: list[dict[str, Any]], cases: list[dict[str
     """聚合三轮独立结果并标记正式门槛与重复失败。"""
 
     case_ids = [case["case_id"] for case in cases]
+    case_count = len(cases)
+    rubric_passed_floor = max(1, case_count - 2)
     failures_by_round = []
     for item in rounds:
         runtime = item.get("runtime", {})
@@ -347,22 +349,22 @@ def _aggregate(run_dir: Path, rounds: list[dict[str, Any]], cases: list[dict[str
         "grader_resolution": grader_mode,
         "rounds": rounds,
         "repeated_failure_case_ids": repeated,
-        "thresholds": {"hard_cases_each_round": 14, "rubric_passed_each_round": 12, "rubric_denominator_each_round": 14, "repeated_failure_case_ids": 0},
+        "thresholds": {"hard_cases_each_round": case_count, "rubric_passed_each_round": rubric_passed_floor, "rubric_denominator_each_round": case_count, "repeated_failure_case_ids": 0},
         "threshold_status": {
-            "all_rounds_14_schema_intent_evidence": all(
+            "all_rounds_case_schema_intent_evidence": all(
                 item.get("runtime", {}).get("available") is True
-                and item.get("runtime", {}).get("case_count") == 14
-                and item.get("runtime", {}).get("hard_case_passed") == 14
-                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_schema_passed") == 14
-                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_intent_passed") == 14
-                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_evidence_passed") == 14
-                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_response_mode_allowed_passed") == 14
-                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_target_anchor_passed") == 14
+                and item.get("runtime", {}).get("case_count") == case_count
+                and item.get("runtime", {}).get("hard_case_passed") == case_count
+                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_schema_passed") == case_count
+                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_intent_passed") == case_count
+                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_evidence_passed") == case_count
+                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_response_mode_allowed_passed") == case_count
+                and item.get("runtime", {}).get("hard_assertions", {}).get("by_kind", {}).get("hard_target_anchor_passed") == case_count
                 for item in rounds
             ),
-            "all_rounds_rubric_at_least_12_of_14": all(
-                item.get("runtime", {}).get("rubric", {}).get("total") == 14
-                and item.get("runtime", {}).get("rubric", {}).get("passed", 0) >= 12
+            "all_rounds_rubric_threshold_met": all(
+                item.get("runtime", {}).get("rubric", {}).get("total") == case_count
+                and item.get("runtime", {}).get("rubric", {}).get("passed", 0) >= rubric_passed_floor
                 for item in rounds
             ),
             "no_stable_three_round_failure": not repeated,

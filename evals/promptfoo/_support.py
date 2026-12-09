@@ -192,8 +192,8 @@ def load_cases(project_root: str | Path | None = None,
     if not isinstance(payload, dict):
         raise RuntimeError("synthetic_golden_invalid")
     cases = payload.get("cases")
-    if payload.get("synthetic_only") is not True or not isinstance(cases, list) or len(cases) != 14:
-        raise RuntimeError("synthetic_golden_must_contain_14_cases")
+    if payload.get("synthetic_only") is not True or not isinstance(cases, list) or not cases:
+        raise RuntimeError("synthetic_golden_cases_invalid")
     if any(not isinstance(case, dict) or case.get("synthetic_only") is not True for case in cases):
         raise RuntimeError("non_synthetic_case_in_golden")
     case_ids = [case.get("case_id") for case in cases]
