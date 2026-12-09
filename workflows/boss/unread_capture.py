@@ -29,9 +29,7 @@ if TYPE_CHECKING:
 
 # 补读历史会持续向上滚动；至少为后续发送保留足够预算，低于该值不再补读。
 HISTORY_RESERVE_SECONDS = 90.0
-# 单次补读的向上/向下滚动上限，防止语料持续变化时无界滚动。
-MAX_HISTORY_SCREENS = 12
-# 连续多少个视口签名不变视为到达边界或无法继续移动。
+# 连续多少个视口签名不变视为到达边界或无法继续移动；不设固定屏数上限。
 HISTORY_STAGNANT_LIMIT = 2
 
 
@@ -218,10 +216,11 @@ def collect_conversation_history(
     """打开会话并保存当前视口后只读向上补读 JD 历史，再回到底部。
 
     向上滚动按稳定消息键去重合并，保持从旧到新；连续两次视图签名不变或明确到
-    顶部即停。随后向下滚回底部，重新读取并要求最新视口签名与补读前一致、目标
-    入站仍在，否则抛 ``history_restore_unconfirmed`` 暂停，不在错误页面决策或
-    发送。向上滚动失败保留已收集历史继续回到底部；剩余预算不足以完成后续发送
-    时直接跳过补读，完全不移动当前视口。
+    顶部即停。随后向下滚回底部，连续两次视图签名不变或明确看到最新尾部即停。
+    不设固定屏数，唯一硬上限是本次运行总时间预算。重新读取最新视口并要求签名
+    与补读前一致、目标入站仍在，否则抛 ``history_restore_unconfirmed`` 暂停，
+    不在错误页面决策或发送。向上滚动失败保留已收集历史继续回到底部；剩余预算
+    不足以完成后续发送时直接跳过补读，完全不移动当前视口。
     """
 
     baseline = list(view.messages)
@@ -240,7 +239,7 @@ def collect_conversation_history(
         last_signature = baseline_signature
         stagnant = 0
         try:
-            for _ in range(MAX_HISTORY_SCREENS):
+            while True:
                 if ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
                     break
                 scrolled = True
@@ -273,7 +272,7 @@ def collect_conversation_history(
     if scrolled:
         stagnant = 0
         try:
-            for _ in range(MAX_HISTORY_SCREENS + HISTORY_STAGNANT_LIMIT):
+            while True:
                 if ctx.remaining_seconds() <= 0:
                     raise records.RecordError("history_restore_unconfirmed")
                 viewport = actions.scroll_conversation(
