@@ -135,6 +135,7 @@
 - 实机 `cleanup --delete`（live7）在归位阶段即 `oldest_boundary_unverified`、deleted=0：排查确认 BOSS 会话列表 `down` 手势向较旧、`up` 向较新（与 dry-run 的 `_scroll_to_bottom` 一致），而正式删除此前把“归位最旧端”写成 `up`、“向新删除”写成 `down`，两者方向写反。已改为 `seek_oldest` 用 `down`、`_delete_by_screen` 用 `up`，同步改正合成方向断言与 AGENTS/docs；全量 412 项通过，提交 `b94f62d`。
 - 修正后实机（live8）成功归位到列表底部页脚“以上是30天内的联系人”，识别到 6 条超期 HR 候选并进入 `reserve → delete.start`，但 `delete.result=not_performed/menu_unavailable`：长按后页面 XML 与长按前完全一致，菜单未弹出。手动在同一行（540,507）长按约 850ms 后菜单正常显示“置顶消息/删除消息”，证明目标行与坐标正确，失败是 MIUI 偶发丢弃注入的长按。
 - 最小修正：B4 `delete_conversation` 在“页面仍为 `MESSAGES` 且当前 XML 完全没有置顶/删除项（无副作用）”时，按同一行矩形重按一次，最多两次（`MENU_OPEN_ATTEMPTS=2`）；菜单已出现但缺项/几何不符/歧义或页面已变化时不重按。删除点击与确认点击仍各至多一次。新增合成回归 `test_long_press_dropped_retries_once_then_deletes`；`tests.test_boss_cleanup` 32 方法、全量 413 项通过。
+- 实机 live9：长按重试后菜单正常弹出、点击“删除消息”进入“温馨提示”确认框，但返回 `buttons_mismatch`、deleted=0。现场 XML 显示 `cl_container`（[96,964][984,1161]）只包标题+正文，取消/删除在下方独立的 `btn_container_view`/`ll_buttons`（[96,1227][984,1392]），而旧判据要求按钮必须在 `cl_container` 内。已把确认框解析改为：全页取唯一 `ll_buttons`，要求唯一取消/删除都在其内且整页无第二组候选；标题/正文在 `cl_container` 内；按钮栏在容器内或紧邻其下方（水平投影相交、纵向间距 0–300px）；外框取容器与按钮栏并集并禁止全屏。原“按钮在容器内”的旧布局仍兼容。新增实机布局回归 `test_proprietary_confirmation_buttons_below_container_deletes`；`tests.test_boss_cleanup` 33 方法、全量 414 项通过。
 - 上述方向与长按均为实机校准驱动；真实删除是否最终成功（整会话消失、邻近锚点仍在、业务库审计）仍以随后的实机批次结果为准，未成功前不宣称清理工作流实机通过。
 
 ### 2.5 2026-12-08 安全 dry-run 实施状态

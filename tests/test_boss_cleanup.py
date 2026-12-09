@@ -358,9 +358,38 @@ def _proprietary_confirm_xml(
     )
 
 
+# 2026-12-09 实机布局：cl_container 只包标题+正文，按钮在下方独立 btn_container_view/ll_buttons。
+_PROP_BELOW_CONTAINER = "[96,964][984,1161]"
+_PROP_BELOW_BAR = "[96,1227][984,1392]"
+_PROP_BELOW_CANCEL = "[140,1227][518,1348]"
+_PROP_BELOW_CONFIRM = "[562,1227][940,1348]"
+_PROP_BELOW_CONFIRM_CENTER = (751, 1287)
+
+
+def _proprietary_confirm_below_xml() -> str:
+    """构造按钮栏位于 cl_container 下方独立容器（2026-12-09 实机布局）的专有确认框。"""
+
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node class="android.widget.FrameLayout">'
+        '<node class="android.widget.LinearLayout" bounds="[96,964][984,1392]">'
+        f'<node resource-id="{_PROP_PKG}cl_container" bounds="{_PROP_BELOW_CONTAINER}">'
+        f'<node resource-id="{_PROP_PKG}tv_title" text="温馨提示" bounds="[151,1019][351,1087]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" bounds="[151,1109][929,1161]">'
+        f'<node resource-id="{_PROP_PKG}tv_content" text="确认删除与 张三 的聊天吗？" '
+        'bounds="[151,1109][929,1161]"/></node></node>'
+        f'<node resource-id="{_PROP_PKG}btn_container_view" bounds="{_PROP_BELOW_BAR}">'
+        f'<node resource-id="{_PROP_PKG}ll_buttons" bounds="{_PROP_BELOW_BAR}">'
+        f'<node resource-id="{_PROP_PKG}btn_cancel" text="取消" clickable="true" '
+        f'bounds="{_PROP_BELOW_CANCEL}"/>'
+        f'<node resource-id="{_PROP_PKG}btn_confirm" text="删除" clickable="true" '
+        f'bounds="{_PROP_BELOW_CONFIRM}"/>'
+        '</node></node></node></node></hierarchy>'
+    )
+
+
 def _unknown_non_proprietary_xml() -> str:
     """构造无 cl_container/ll_buttons 的未知页，确认不可用时不得猜测点击。"""
-
     return (
         '<hierarchy bounds="[0,0][1080,2400]">'
         '<node resource-id="tv_hint" text="加载中" bounds="[400,1100][680,1160]"/>'
@@ -909,6 +938,27 @@ class BossCleanupTests(unittest.TestCase):
         self.assertFalse(result.effect_may_have_occurred)
         self.assertEqual(result.confirmation.page.kind, PageKind.UNKNOWN)
         self.assertEqual(_tap_positions(device).count(_PROP_CONFIRM_CENTER), 1)
+        self.assertEqual(_back_count(device), 0)
+
+    def test_proprietary_confirmation_buttons_below_container_deletes(self) -> None:
+        """实机布局：按钮栏在 cl_container 下方独立容器，仍唯一识别并点击删除一次。"""
+
+        confirm_xml = _proprietary_confirm_below_xml()
+        classified = _classify_ui(
+            "com.hpbr.bosszhipin", ".MainActivity", confirm_xml
+        )
+        self.assertEqual(classified.kind, PageKind.UNKNOWN)
+        device, result = _run(
+            [_real_list_xml(), _real_overlay_only_xml(),
+             confirm_xml, _real_list_xml(include_target=False)],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "deleted")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.confirm_clicks, 1)
+        self.assertEqual(
+            _tap_positions(device).count(_PROP_BELOW_CONFIRM_CENTER), 1
+        )
         self.assertEqual(_back_count(device), 0)
 
     def test_proprietary_confirmation_contact_mismatch_zero_click(self) -> None:

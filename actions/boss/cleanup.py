@@ -434,9 +434,10 @@ def _proprietary_confirmation_verdict(
 
     这是 B4 局部兼容结构，只接受精确命中：唯一 `cl_container`、其内唯一
     `tv_title=温馨提示`、唯一 `tv_content` 全文严格匹配“确认删除与 <联系人> 的聊天吗？”
-    且归一后精确等于目标联系人（非子串）、唯一 `ll_buttons` 内恰好一个可点击
-    “取消”和“删除”、且标题/正文/按钮栏共同归属同一有限尺寸 surface（不能是全屏
-    hierarchy）。任一不满足返回明确状态与 None，调用方据此零点放弃。
+    且归一后精确等于目标联系人（非子串）、全页唯一 `ll_buttons` 内恰好一个可点击
+    “取消”和“删除”、标题/正文在 `cl_container` 内、按钮栏在容器内或紧邻其下方、
+    外框并集为有限尺寸 surface（不能是全屏 hierarchy）。任一不满足返回明确状态与
+    None，调用方据此零点放弃。
     """
 
     containers = [
@@ -475,8 +476,12 @@ def _proprietary_confirmation_verdict(
     if not expected or captured != expected:
         return "contact_mismatch", None
 
+    # 按钮栏可能位于 cl_container 内（旧布局），也可能是其下方独立的
+    # btn_container_view/ll_buttons（2026-12-09 实机布局：cl_container 只含标题+正文）。
+    # 因此在整个当前 XML 里取唯一可见 ll_buttons，要求唯一的取消/删除都在该栏内，
+    # 且整页不再出现第二组取消/删除候选。
     bars = [
-        node for node in container.iter()
+        node for node in root.iter()
         if _visible(node) and messages._resource_suffix(node) == "ll_buttons"
     ]
     if len(bars) != 1:
@@ -488,12 +493,11 @@ def _proprietary_confirmation_verdict(
 
     bar_cancels = _clickable_label_targets(bar, DIALOG_CANCEL_LABEL)
     bar_confirms = _clickable_label_targets(bar, DIALOG_CONFIRM_LABEL)
-    # 目标必须落在按钮栏内，且整棵容器内不允许出现按钮栏之外的额外候选。
     if len(bar_cancels) != 1 or len(bar_confirms) != 1:
         return "buttons_mismatch", None
-    if len(_clickable_label_targets(container, DIALOG_CANCEL_LABEL)) != 1:
+    if len(_clickable_label_targets(root, DIALOG_CANCEL_LABEL)) != 1:
         return "buttons_mismatch", None
-    if len(_clickable_label_targets(container, DIALOG_CONFIRM_LABEL)) != 1:
+    if len(_clickable_label_targets(root, DIALOG_CONFIRM_LABEL)) != 1:
         return "buttons_mismatch", None
     cancel_bounds = bar_cancels[0][1]
     confirm_bounds = bar_confirms[0][1]
@@ -504,14 +508,28 @@ def _proprietary_confirmation_verdict(
 
     title_bounds = messages._parse_bounds(title.attrib.get("bounds"))
     content_bounds = messages._parse_bounds(content.attrib.get("bounds"))
-    # 标题/正文/按钮栏必须共同归属唯一 cl_container 这个弹层外框，不是全屏 hierarchy。
-    surface = messages._parse_bounds(container.attrib.get("bounds"))
-    if surface is None:
+    container_bounds = messages._parse_bounds(container.attrib.get("bounds"))
+    if container_bounds is None:
         return "confirmation_identity_mismatch", None
-    for inner in (title_bounds, content_bounds, bar_bounds):
-        if inner is None or not _contains(surface, inner):
+    for inner in (title_bounds, content_bounds):
+        if inner is None or not _contains(container_bounds, inner):
             return "confirmation_identity_mismatch", None
-    # 弹层外框必须是有限尺寸，不能铺满整屏（排除把全屏容器当确认框）。
+    # 按钮栏在容器内（旧布局）或容器下方紧邻（实机布局）都接受；跨容器时要求
+    # 水平投影相交且纵向相邻，避免把无关的两块拼成确认框。
+    if not _contains(container_bounds, bar_bounds):
+        horizontal_overlap = max(container_bounds[0], bar_bounds[0]) < min(
+            container_bounds[2], bar_bounds[2]
+        )
+        gap = bar_bounds[1] - container_bounds[3]
+        if not horizontal_overlap or not 0 <= gap <= 300:
+            return "confirmation_identity_mismatch", None
+    # 以外框并集为弹层 surface；必须有限尺寸，不能铺满整屏。
+    surface = (
+        min(container_bounds[0], bar_bounds[0]),
+        min(container_bounds[1], bar_bounds[1]),
+        max(container_bounds[2], bar_bounds[2]),
+        max(container_bounds[3], bar_bounds[3]),
+    )
     if screen_size is not None:
         screen_width, screen_height = screen_size
         if (surface[2] - surface[0]) >= screen_width and (
