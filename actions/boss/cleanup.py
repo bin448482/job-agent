@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 
 # 2026-12-07 实机校准：会话行约 850ms 长按弹出行内浮层，选项为“置顶消息/删除消息”。
 LONG_PRESS_MS = 850
+# 2026-12-09 实机校准：MIUI 偶发丢弃注入的长按；仅当长按后仍是原消息列表（无菜单、
+# 无副作用）时，在同一行矩形上重按一次，最多尝试两次。删除点击仍只发生一次。
+MENU_OPEN_ATTEMPTS = 2
 MENU_PIN_LABEL = "置顶消息"
 MENU_DELETE_LABEL = "删除消息"
 DIALOG_TITLE = "温馨提示"
@@ -656,7 +659,9 @@ def delete_conversation(
         return finish("not_performed", "identity_incomplete")
     neighbors = _neighbor_keys(snapshot.items, target_index)
 
-    # 阶段 3：长按目标行中心一次，用长按前的行矩形把浮层绑定到本次目标。
+    # 阶段 3：长按目标行中心，用长按前的行矩形把浮层绑定到本次目标。本机 MIUI
+    # 偶发丢弃注入的长按；仅当长按后页面仍是原消息列表（无菜单、无副作用）时，
+    # 在同一行矩形上重按一次，最多尝试两次；唯一删除点击仍只发生一次。
     target_bounds = target_item.bounds
     press_x = (target_bounds[0] + target_bounds[2]) // 2
 
@@ -667,29 +672,47 @@ def delete_conversation(
             return finish("not_performed", reason)
         return finish("not_performed", "menu_close_unconfirmed")
 
-    try:
-        _long_press(actions, target_bounds, page, deadline, operation_id)
-    except BossActionError as error:
-        return finish("unknown", error.reason)
-    try:
-        menu_page, menu_xml = messages._read_page(actions, deadline, operation_id)
-        progress.last_page = menu_page
-    except (BossActionError, DeviceError) as error:
-        progress.last_page = getattr(error, "page", None) or progress.last_page
-        return abandon_menu(error.reason)
-    if menu_xml is None:
-        return abandon_menu("page_unreadable")
+    menu_page: PageState | None = None
+    menu_xml: str | None = None
+    verdict: str | None = None
+    option_bounds: tuple[int, int, int, int] | None = None
+    for _attempt in range(MENU_OPEN_ATTEMPTS):
+        try:
+            _long_press(actions, target_bounds, page, deadline, operation_id)
+        except BossActionError as error:
+            return finish("unknown", error.reason)
+        try:
+            menu_page, menu_xml = messages._read_page(actions, deadline, operation_id)
+            progress.last_page = menu_page
+        except (BossActionError, DeviceError) as error:
+            progress.last_page = getattr(error, "page", None) or progress.last_page
+            return abandon_menu(error.reason)
+        if menu_xml is None:
+            return abandon_menu("page_unreadable")
+        try:
+            menu_root = ET.fromstring(menu_xml)
+        except ET.ParseError:
+            return abandon_menu("page_unreadable")
+        # 先在最新浮层 XML 内定位唯一置顶/删除项并绑定到长按前目标行几何。
+        verdict, option_bounds = _menu_target(menu_root, target_bounds, press_x)
+        if verdict == "ok" and option_bounds is not None:
+            break
+        # 只在“菜单项完全不出现（既无置顶也无删除）且页面仍是原消息列表”时，才判定
+        # 长按被丢弃并允许重按一次；菜单已出现但缺项/几何不符/歧义，或页面已变化时，
+        # 立即按原保守合同放弃，不重复长按。
+        menu_absent = (
+            verdict == "menu_unavailable"
+            and menu_page.kind == PageKind.MESSAGES
+            and not _clickable_label_targets(menu_root, MENU_PIN_LABEL)
+            and not _clickable_label_targets(menu_root, MENU_DELETE_LABEL)
+        )
+        if not menu_absent:
+            break
     progress.menu = _capture(
         actions, menu_page, menu_xml, deadline, operation_id, require=False
     )
-    try:
-        menu_root = ET.fromstring(menu_xml)
-    except ET.ParseError:
-        return abandon_menu("page_unreadable")
-    # 先在最新浮层 XML 内定位唯一置顶/删除项并绑定到长按前目标行几何。
-    verdict, option_bounds = _menu_target(menu_root, target_bounds, press_x)
     if verdict != "ok" or option_bounds is None:
-        return abandon_menu(verdict)
+        return abandon_menu(verdict or "menu_unavailable")
     # 几何通过后再做最终页类型 gate：浮层独占时页面可能被判 UNKNOWN。
     if not _menu_host_matches(page, menu_page):
         return abandon_menu("menu_identity_mismatch")

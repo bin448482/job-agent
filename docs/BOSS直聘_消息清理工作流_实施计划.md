@@ -130,6 +130,13 @@
 - 未读策略：用户明确覆盖此前决定，严格超期且身份完整的 HR 会话不论 `unread=True/False/None` 都可删；实现只在正式删除路径忽略 unread 标志（`_classify_delete_candidate`），dry-run 仍按 `pending_unread`/`unread_unknown` 统计，不改写原始 unread 事实。
 - 离线合成回归覆盖：无筛选零点击、一次取消并核验、READ 应用次数 0、未知/取消失败零删除、批量归位直达底部后单遍向新、未证底部零删除、逐条删除重读不跳屏、未读超期删除、近期/未知时间/系统/身份不完整或歧义保留、gap/顶部未证/预算/stop/unknown/审计合同。`tests.test_boss_messages` 68 方法、全量 412 项通过。真实删除仍未实机验收，须由协调端另行安排实机操作。
 
+### 2.4g 2026-12-09 实机方向校准与长按重投（实机进行中）
+
+- 实机 `cleanup --delete`（live7）在归位阶段即 `oldest_boundary_unverified`、deleted=0：排查确认 BOSS 会话列表 `down` 手势向较旧、`up` 向较新（与 dry-run 的 `_scroll_to_bottom` 一致），而正式删除此前把“归位最旧端”写成 `up`、“向新删除”写成 `down`，两者方向写反。已改为 `seek_oldest` 用 `down`、`_delete_by_screen` 用 `up`，同步改正合成方向断言与 AGENTS/docs；全量 412 项通过，提交 `b94f62d`。
+- 修正后实机（live8）成功归位到列表底部页脚“以上是30天内的联系人”，识别到 6 条超期 HR 候选并进入 `reserve → delete.start`，但 `delete.result=not_performed/menu_unavailable`：长按后页面 XML 与长按前完全一致，菜单未弹出。手动在同一行（540,507）长按约 850ms 后菜单正常显示“置顶消息/删除消息”，证明目标行与坐标正确，失败是 MIUI 偶发丢弃注入的长按。
+- 最小修正：B4 `delete_conversation` 在“页面仍为 `MESSAGES` 且当前 XML 完全没有置顶/删除项（无副作用）”时，按同一行矩形重按一次，最多两次（`MENU_OPEN_ATTEMPTS=2`）；菜单已出现但缺项/几何不符/歧义或页面已变化时不重按。删除点击与确认点击仍各至多一次。新增合成回归 `test_long_press_dropped_retries_once_then_deletes`；`tests.test_boss_cleanup` 32 方法、全量 413 项通过。
+- 上述方向与长按均为实机校准驱动；真实删除是否最终成功（整会话消失、邻近锚点仍在、业务库审计）仍以随后的实机批次结果为准，未成功前不宣称清理工作流实机通过。
+
 ### 2.5 2026-12-08 安全 dry-run 实施状态
 
 - `MESSAGE_CLEANUP_DAYS` 已加入 `.env.example`、`Settings` 和配置校验，默认 `7`，只接受正整数且只读取 `.env`。

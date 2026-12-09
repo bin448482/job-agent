@@ -537,6 +537,22 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual([call[0] for call in device.calls].count("long_press"), 1)
         self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
 
+    def test_long_press_dropped_retries_once_then_deletes(self) -> None:
+        """首次长按被丢弃（页面仍是原列表）时同点重按一次并成功删除，删除点击仍仅一次。"""
+
+        device, result = _run(
+            [_list_xml(_three_rows()), _list_xml(_three_rows()),
+             _menu_xml(delete="single"), _dialog_xml(),
+             _list_xml(_three_rows(include_a=False))],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "deleted")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.confirm_clicks, 1)
+        # 首次长按未弹菜单，重按一次才弹出；确认删除仍只点击一次。
+        self.assertEqual([call[0] for call in device.calls].count("long_press"), 2)
+        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+
     def test_missing_target_returns_zero_click_not_performed(self) -> None:
         """列表中没有目标身份时不长按、不点击。"""
 
