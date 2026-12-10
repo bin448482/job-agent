@@ -534,7 +534,7 @@ def _diagnosis(events: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
             code = "step_error"
         elif event == "guard.stop":
             code = "stopped"
-        elif event == "run.end" and status in {"failed", "timeout"}:
+        elif event == "run.end" and summary is None and status in {"failed", "timeout"}:
             code = "workflow_failed"
             if status == "timeout":
                 issues["timeout"] += 1
@@ -561,6 +561,16 @@ def _diagnosis(events: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
                 continue
             if event == "delete.start":
                 dispatched.add(action)
+    if summary is not None and isinstance(summary.get("status"), str):
+        summary_issue = {
+            "paused": "paused",
+            "stopped": "stopped",
+            "failed": "workflow_failed",
+            "error": "workflow_failed",
+            "timeout": "timeout",
+        }.get(summary["status"])
+        if summary_issue is not None and not issues[summary_issue]:
+            issues[summary_issue] = 1
     partial = partial or bool(dispatched - results.keys())
     cleanup = None
     if workflow == "message_cleanup":
@@ -571,7 +581,7 @@ def _diagnosis(events: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
     ordered = sorted(issues, key=lambda code: (_ISSUE_PRIORITY[code], -issues[code], code))
     items = [{"code": code, "count": issues[code]} for code in ordered]
     primary = items[0] if items else None
-    attention = any(_ISSUE_PRIORITY[code] in {1, 2, 3, 5} for code in issues)
+    attention = any(_ISSUE_PRIORITY[code] in {1, 2, 3, 5, 6} for code in issues)
     workflow_summary: dict[str, Any] = {
         "present": summary is not None,
         "status": _safe_token(summary.get("status")) if summary else None,
@@ -591,7 +601,8 @@ def _diagnosis(events: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
             "clicks": counts.get("clicks"),
         })
     return {
-        "health": "attention" if attention else "incomplete" if basis != "complete" else "ok",
+        "health": "attention" if attention else "incomplete"
+        if issues or basis != "complete" or not finished else "ok",
         "activity": _activity(events),
         "progress": {"known": bool(counts), "counts": counts},
         "workflow_summary": workflow_summary,
