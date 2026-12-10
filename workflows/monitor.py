@@ -45,7 +45,7 @@ _MAX_STRING = 160
 SUMMARY_COUNTS: dict[str, tuple[str, ...]] = {
     "new_jobs": (
         "jobs_seen", "jobs_saved", "duplicates_skipped", "skipped_completed",
-        "skipped_reconciliation", "contacts_started", "greetings_sent",
+        "skipped_reconciliation", "skipped_closed", "contacts_started", "greetings_sent",
     ),
     "unread_messages": (
         "opened", "discovered", "resumed_pending", "decisions", "evidence_saved",

@@ -78,6 +78,9 @@ def new_jobs_command(args: object) -> int:
             cooldown_minutes=settings.job_cooldown_minutes,
             manual_authorized=getattr(args, "manual", False),
             evidence_dir=getattr(args, "evidence_dir", None),
+            # 提供 settings 才启用“沟通入口缺失”截图审核；未配置模型时审核失败即按原合同暂停。
+            settings=settings,
+            evidence_root=getattr(args, "evidence_dir", None),
         )
         return _emit(result.as_dict(), 0 if result.status in {"completed", "skipped"} else 1)
     except Exception:

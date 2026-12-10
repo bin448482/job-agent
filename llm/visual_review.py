@@ -34,13 +34,14 @@ from .visual_image import (
     compose_review_image,
 )
 
-VISUAL_PROMPT_VERSION = "visual_review_v5"
+VISUAL_PROMPT_VERSION = "visual_review_v6"
 _PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 
 ReviewPoint = Literal[
     "jobs_list_source",
     "jobs_card_detail",
     "jobs_contact_transition",
+    "jobs_action_missing",
     "jobs_greeting_send",
     "jobs_return_list",
     "unread_filter",
@@ -70,7 +71,7 @@ PageObservation = Literal[
     "jobs_list_new_notice", "jobs_list_new_tab", "jobs_list_recommended", "messages_list",
     "page_loading", "page_empty", "page_occluded", "page_unknown",
     "card_complete", "card_truncated", "card_missing",
-    "job_detail_match", "job_detail_mismatch", "job_detail_target",
+    "job_detail_match", "job_detail_mismatch", "job_detail_target", "job_closed",
     "chat_target", "chat_existing", "platform_greeting", "limit_prompt",
     "still_chat", "still_detail",
     "header_control", "inline_attachment_card", "blocking_dialog",
@@ -309,6 +310,29 @@ _REVIEW_SPECS: dict[ReviewPoint, ReviewSpec] = {
                 controls=(
                     ControlSpec("contact_button", "沟通入口", "before",
                                 ("enabled", "disabled", "absent")),
+                ),
+            ),
+        ),
+    ),
+    "jobs_action_missing": ReviewSpec(
+        review_point="jobs_action_missing",
+        identity_required=False,
+        stages=(
+            StageSpec(
+                stage="check",
+                frames=("current",),
+                allowed_observations=_pair(
+                    "job_closed", "still_detail", "page_loading", "page_occluded",
+                    "page_unknown",
+                ),
+                matched_observations=_pair("job_closed"),
+                skip_observations=_pair("job_closed"),
+                controls=(
+                    ControlSpec("contact_button", "沟通入口", "current",
+                                ("absent", "enabled", "disabled")),
+                ),
+                rules=_rules(
+                    ("job_closed", (_rule("contact_button", "current", "absent"),)),
                 ),
             ),
         ),

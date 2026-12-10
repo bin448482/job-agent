@@ -13,9 +13,12 @@ from typing import Callable
 from actions.boss import BossActionError, BossActions, JobDetail, JobSummary, JobsSource, PageKind
 from actions.device.interface import DeviceError, DeviceState
 from actions.device.trace import trace_unavailable_marker
+from config.settings import Settings
+from typing import Any
 
 from ..context import RunContext
 from .. import monitor, records
+from .unread_visual import VisualEvidenceStore, capture_frame, review_stage
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,7 @@ class NewJobBatchResult:
     duplicates_skipped: int
     skipped_completed: int
     skipped_reconciliation: int
+    skipped_closed: int
     contacts_started: int
     greetings_sent: int
     input_method_results: tuple[dict[str, object], ...]
@@ -55,6 +59,7 @@ class _Counts:
     duplicates_skipped: int = 0
     skipped_completed: int = 0
     skipped_reconciliation: int = 0
+    skipped_closed: int = 0
     contacts_started: int = 0
     greetings_sent: int = 0
     input_method_results: list[dict[str, object]] = field(default_factory=list)
@@ -101,6 +106,58 @@ def _remaining_timeout(ctx: RunContext) -> float:
     return min(ctx.timeout_s, remaining)
 
 
+def _job_closed_by_vision(
+    ctx: RunContext,
+    actions: BossActions,
+    *,
+    settings: Settings | None,
+    store: VisualEvidenceStore | None,
+    transport: Any,
+    prompt_dir: Any,
+    journal: monitor.Journal | None,
+) -> bool:
+    """在详情页找不到沟通入口时，用当前截图判定该职位是否已关闭。
+
+    只有视觉审核明确给出 ``job_closed``（页面已停止招聘/已关闭且无沟通入口）
+    才返回 True；未配置模型、审核失败、页面不明或结论非匹配一律返回 False，
+    由调用方按原合同暂停，不把无法判读当成已关闭。
+    """
+
+    if settings is None or store is None:
+        return False
+    try:
+        frame = capture_frame(
+            store=store,
+            actions=actions,
+            timeout_s=_remaining_timeout(ctx),
+            role="current",
+            caption="详情页沟通入口缺失",
+            stage="action_missing_check",
+            expected_package=settings.boss_package,
+        )
+        result = review_stage(
+            settings=settings,
+            review_point="jobs_action_missing",
+            stage="check",
+            frames=[frame],
+            expected_package=settings.boss_package,
+            capture_ref=frame.reference,
+            target=None,
+            transport=transport,
+            prompt_dir=prompt_dir,
+            observer=journal,
+        )
+    except Exception:
+        return False
+    observation = result.observation
+    return bool(
+        result.status == "passed"
+        and observation is not None
+        and observation.decision == "matched"
+        and observation.observed_page == "job_closed"
+    )
+
+
 def _result(
     ctx: RunContext,
     counts: _Counts,
@@ -122,6 +179,7 @@ def _result(
             "duplicates_skipped": counts.duplicates_skipped,
             "skipped_completed": counts.skipped_completed,
             "skipped_reconciliation": counts.skipped_reconciliation,
+            "skipped_closed": counts.skipped_closed,
             "contacts_started": counts.contacts_started,
             "greetings_sent": counts.greetings_sent,
         },
@@ -136,6 +194,7 @@ def _result(
         duplicates_skipped=counts.duplicates_skipped,
         skipped_completed=counts.skipped_completed,
         skipped_reconciliation=counts.skipped_reconciliation,
+        skipped_closed=counts.skipped_closed,
         contacts_started=counts.contacts_started,
         greetings_sent=counts.greetings_sent,
         input_method_results=tuple(counts.input_method_results),
@@ -208,10 +267,16 @@ def run_new_job_batch(
     cooldown_minutes: int,
     manual_authorized: bool = False,
     evidence_dir: str | Path | None = None,
+    settings: Settings | None = None,
+    transport: Any = None,
+    prompt_dir: Any = None,
+    evidence_root: str | Path | None = None,
 ) -> NewJobBatchResult:
     """逐个核实新职位并发送招呼；人工确认可跳过冷却，日限始终生效。
 
     evidence_dir 可选，仅用于把 open_job 同一次点击前后的本机取证写到指定目录。
+    settings 提供时才启用“沟通入口缺失”截图审核：仅当视觉审核明确判定职位已关闭
+    时跳过该职位并返回列表继续；未提供或审核不明确时按原合同暂停。
     """
 
     for name, value in (
@@ -227,6 +292,13 @@ def run_new_job_batch(
     errors: list[str] = []
     journal = monitor.journal_for(ctx.operation_id)
     device_trace = getattr(getattr(actions, "device", None), "trace", None)
+    visual_store = None
+    if settings is not None:
+        root = (
+            Path(evidence_root) if evidence_root is not None
+            else Path(settings.trace_log_dir).parent / "recovery"
+        )
+        visual_store = VisualEvidenceStore(root, ctx.operation_id)
     monitor.note_device_trace(journal, device_trace)
     if records.pending_operation_ids(ctx.connection):
         return _result(ctx, counts, status="paused", reason="pending_operation", errors=["pending_operation"])
@@ -438,6 +510,38 @@ def run_new_job_batch(
                 return _finish(ctx, counts, status=status, reason="time_budget_reached", errors=errors,
                                operation_status="closed")
             except (BossActionError, DeviceError) as error:
+                # 详情页没有可用的沟通入口且零点击副作用时，先看截图确认职位是否已关闭；
+                # 只有明确关闭才跳过该职位并返回列表继续，其余情况保持原暂停合同。
+                if (
+                    isinstance(error, BossActionError)
+                    and error.reason == "communication_action_unavailable"
+                    and not error.effect_may_have_occurred
+                    and _job_closed_by_vision(
+                        ctx, actions,
+                        settings=settings, store=visual_store, transport=transport,
+                        prompt_dir=prompt_dir, journal=journal,
+                    )
+                ):
+                    records.finish_decision(
+                        ctx, conversation_decision, "not_performed", action_taken=False,
+                    )
+                    counts.skipped_closed += 1
+                    _phase(journal, "start_conversation", status="skipped", reason="job_closed")
+                    try:
+                        _phase_start(journal, "return_to_jobs")
+                        returned = actions.return_to("jobs", timeout_s=_remaining_timeout(ctx))
+                        _phase(journal, "return_to_jobs", status="ok")
+                    except (BossActionError, DeviceError) as nav_error:
+                        return _stop_for_action_error(ctx, counts, nav_error, errors=errors)
+                    if (
+                        returned.kind != PageKind.JOBS
+                        or returned.source != JobsSource.NEW_NOTICE
+                    ):
+                        return _finish(
+                            ctx, counts, status="paused", reason="return_to_jobs_unverified",
+                            errors=["return_to_jobs_unverified"], operation_status="paused",
+                        )
+                    continue
                 return _stop_for_action_error(
                     ctx, counts, error, errors=errors, decision_id=conversation_decision,
                 )

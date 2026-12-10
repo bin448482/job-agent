@@ -162,9 +162,10 @@ class ReviewRegistryTests(unittest.TestCase):
     def test_all_review_points_have_stages(self):
         """方案中的每个审核点各有一个或多个自洽阶段。"""
 
-        self.assertEqual(len(REVIEW_POINTS), 13)
-        self.assertEqual(len(set(REVIEW_POINTS)), 13)
+        self.assertEqual(len(REVIEW_POINTS), 14)
+        self.assertEqual(len(set(REVIEW_POINTS)), 14)
         self.assertIn("unread_top_entries", REVIEW_POINTS)
+        self.assertIn("jobs_action_missing", REVIEW_POINTS)
         for point in REVIEW_POINTS:
             with self.subTest(point=point):
                 spec = review_spec(point)
@@ -182,7 +183,8 @@ class ReviewRegistryTests(unittest.TestCase):
         """每个审核阶段的默认合成观察都能通过校验并放行。
 
         默认观察覆盖 unread_resume/after_click 的后置帧青绿对勾（resume_check_appeared），
-        因此不再单列该方法级用例。
+        因此不再单列该方法级用例。已声明跳过观察的阶段（如 jobs_action_missing 的
+        job_closed）默认匹配后路由为 skip，表示跳过该职位而不执行点击。
         """
 
         for point in REVIEW_POINTS:
@@ -191,15 +193,20 @@ class ReviewRegistryTests(unittest.TestCase):
                     request = _request(point, stage.stage)
                     observation = VisualObservationOutput(**_observation(request))
                     validate_visual_observation(observation, request)
-                    self.assertEqual(route_observation(observation, request), "proceed")
+                    expected = (
+                        "skip"
+                        if stage.matched_observations[0] in stage.skip_observations
+                        else "proceed"
+                    )
+                    self.assertEqual(route_observation(observation, request), expected)
 
     def test_prompt_version_matches_contract(self):
         """外置提示词首行版本与合同常量一致。"""
 
         prompt = validate_prompt_file("llm/prompts/visual_review/system.md")
         self.assertTrue(prompt.valid, prompt.error_code)
-        self.assertEqual(prompt.version, "visual_review_v5")
-        self.assertEqual(VISUAL_PROMPT_VERSION, "visual_review_v5")
+        self.assertEqual(prompt.version, "visual_review_v6")
+        self.assertEqual(VISUAL_PROMPT_VERSION, "visual_review_v6")
 
     def test_target_facts_repr_hides_identity_values(self):
         """目标身份合成值不出现在对象 repr，但序列化与请求合同仍保留。"""
