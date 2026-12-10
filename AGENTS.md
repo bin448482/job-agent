@@ -16,7 +16,7 @@
 - README.md：项目定位、需求状态、开发纪律及本机开发环境说明。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
-- docs/：文档目录；设备原语层入口为 设备操作_第一层接口_实施计划.md，第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，第三层入口为 BOSS直聘_新职位批次工作流_实施计划.md，doctor 设计见 doctor_design.md，skill 管理见 Skill管理与Agent配置指南.md；文件索引和维护约束见 docs/AGENTS.md。
+- docs/：文档目录；第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，第三层入口为 BOSS直聘_新职位批次工作流_实施计划.md，skill 管理见 Skill管理与Agent配置指南.md；文件索引和维护约束见 docs/AGENTS.md。
 - docs/BOSS直聘_两个工作流的LLM截图审核点.md：未读 HR 与新职位批次引入 LangGraph 的实施方案，含截图审核、动作恢复和分阶段验收。
 - docs/BOSS直聘_未读工作流性能并行优化实施方案.md：未读 HR 单会话性能基线与并行优化设计，含模型审核/意图 fan-out、顶部三入口联合审核、串行持久化、证据复用、分阶段实施及实机验收目标；状态为阶段 A–D 已离线实施、阶段 E 未实施，整体未实机验收。
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS导航、JD采集、沟通发送、未读与清理的调研及动作接口草案；B0/B1/B2/B3/B4有离线实现，B4清理删除动作已合入并有合成回归但未经实机验收。
@@ -44,7 +44,7 @@
 - skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`，详细资料在 `references/`、可执行脚本在 `scripts/`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。
 - .claude/：Claude Code 项目配置目录；`skills/` 为同步副本，CLAUDE.md 转引根规则。
 - .agents/：Codex 项目配置目录；`skills/` 为同步副本，AGENTS.md/CLAUDE.md 说明运行时加载方式。
-- 根目录文档关系：README.md 提供项目入口，docs/ 分别维护设备接口实施计划、BOSS 业务动作设计、第三层工作流实施计划、doctor 设计与 skill 管理指南、数据库说明；根目录和各业务层目录下的 CLAUDE.md 分别转引对应 AGENTS.md。文档不自动构成执行授权。全局规则母本位于上述外部初始化提示词。
+- 根目录文档关系：README.md 提供项目入口，docs/ 分别维护 BOSS 业务动作设计、第三层工作流实施计划、skill 管理指南、数据库说明；根目录和各业务层目录下的 CLAUDE.md 分别转引对应 AGENTS.md。文档不自动构成执行授权。全局规则母本位于上述外部初始化提示词。
 
 ## 三、全局工作规则与编码规范
 <!-- RULES:BEGIN -->

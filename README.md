@@ -104,7 +104,6 @@ python -m unittest discover -s tests -v
 
 ## 项目文档
 
-- [设备接口实施计划](docs/设备操作_第一层接口_实施计划.md)：设备原语（现位于 `actions/device/`，原 D0–D3 设备接口）的阶段实施与验证记录。
 - [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md)：BOSS 页面动作的设计与范围。
 - [BOSS 新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)：工作流合同、实现状态、实机证据和未完成项。
 - [配置说明](config/AGENTS.md)：`.env` 配置项及校验约束。

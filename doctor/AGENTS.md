@@ -86,4 +86,4 @@ python -m cli doctor check --json
 
 ## 同步维护要求
 
-新增、删除、改名或移动本目录文件时，同步更新本文件、根目录 `AGENTS.md` 和 `tests/AGENTS.md`；修改检查项或退出码规则时同步更新 `docs/doctor_design.md` 与 skill 的 `references/doctor.md`。
+新增、删除、改名或移动本目录文件时，同步更新本文件、根目录 `AGENTS.md` 和 `tests/AGENTS.md`；修改检查项或退出码规则时同步更新本文件与 skill 的 `references/doctor.md`。

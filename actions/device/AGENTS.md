@@ -59,7 +59,7 @@ ADBKeyBoard input_text不查询mServedView或焦点，不把DecorView当作输�
 
 #### 3. 更新设计文档
 
-在 `docs/设备操作_第一层接口_实施计划.md` 中新增或修改对应阶段的章节：
+在本文件记录对应阶段的设计与验证说明：
 
 ```markdown
 ## D<N> 新功能名称
