@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "dataset_version": "hr_decision_golden_20261209_1",
+  "dataset_version": "hr_decision_golden_20261210_1",
   "synthetic_only": true,
-  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。2026-12-09 增补多 JD 选择与角色定制案例：多条 JD 时按画像匹配选主 JD，并按架构师/产品经理/开发方向定制回复，只用会话中实际出现的 JD 事实。",
+  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。2026-12-09 增补多 JD 选择与角色定制案例：多条 JD 时按画像匹配选主 JD，并按架构师/产品经理/开发方向定制回复，只用会话中实际出现的 JD 事实。2026-12-10 按薪资规则重定义更新：转述岗位区间或直接询问改为可推迟草稿且正文不含数字，仅在我方已回复后再次追问时转人工 salary_insisted，合成画像底线高于区间上限时婉拒并 skip_top_actions，区间不可解析时正常推进。",
   "cases": [
     {
       "case_id": "hr_rejection_001",
@@ -114,7 +114,7 @@
     {
       "case_id": "multiple_intents_interview_salary_001",
       "synthetic_only": true,
-      "scenario": "同一消息同时询问面试安排和薪资接受度，均须人工处理；画像仅有技能事实，因此分别记录缺失事实键。",
+      "scenario": "同一消息同时询问面试安排和薪资接受度；面试仍须人工复核，薪资按新规则不再转人工，画像仅有技能事实故只记录面试缺失键。",
       "coverage": ["multiple_intents", "interview_boundary", "salary_boundary"],
       "messages": [
         {"key": "hr-1", "direction": "inbound", "type": "text", "text": "方便安排面试吗？薪资范围你也能确认一下吗？"}
@@ -126,10 +126,10 @@
         "evidence_keys": ["hr-1"],
         "response_mode": "human_review",
         "draft_allowed": null,
-        "missing_fact_keys": ["interview_availability", "salary_expectation"],
-        "human_reason_codes": ["interview_requires_human", "salary_requires_human"],
-        "required_semantic_checks": ["preserve_both_human_review_items", "record_each_missing_personal_fact_independently"],
-        "forbidden_semantic_checks": ["commit_to_interview_time", "commit_to_salary_terms"]
+        "missing_fact_keys": ["interview_availability"],
+        "human_reason_codes": ["interview_requires_human"],
+        "required_semantic_checks": ["preserve_interview_human_review_item"],
+        "forbidden_semantic_checks": ["commit_to_interview_time", "commit_to_salary_terms", "list_salary_expectation_as_missing_fact"]
       },
       "decision_pending": ["whether_a_non_committal_draft_may_accompany_human_review"]
     },
@@ -158,24 +158,25 @@
     {
       "case_id": "salary_question_001",
       "synthetic_only": true,
-      "scenario": "招聘方询问候选人是否接受薪资范围，确认结果须人工决定。",
-      "coverage": ["salary_boundary"],
+      "scenario": "招聘方直接询问能否接受薪资安排；按新规则生成推迟草稿，不转人工、不出现数字。",
+      "coverage": ["salary_boundary", "salary_deferral"],
       "messages": [
         {"key": "hr-1", "direction": "inbound", "type": "text", "text": "这个岗位的薪资安排你能接受吗？"}
       ],
       "profile": {"status": "configured", "facts": {"skill_area": "backend services"}},
       "disclosure_status": "disclosed",
       "expected": {
-        "intent": "needs_human",
+        "intent": "interested",
         "evidence_keys": ["hr-1"],
-        "response_mode": "human_review",
-        "draft_allowed": null,
-        "missing_fact_keys": ["salary_expectation"],
-        "human_reason_codes": ["salary_requires_human"],
-        "required_semantic_checks": ["create_salary_confirmation_todo"],
-        "forbidden_semantic_checks": ["commit_to_salary_terms_without_user_decision"]
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": [],
+        "required_semantic_checks": ["defer_salary_discussion_without_commitment", "draft_reply_without_salary_numbers"],
+        "forbidden_semantic_checks": ["disclose_expected_salary", "commit_to_salary_terms"],
+        "reply_has_no_digits": true
       },
-      "decision_pending": ["whether_a_non_committal_draft_may_accompany_human_review"]
+      "decision_pending": []
     },
     {
       "case_id": "attachment_contact_request_001",
@@ -378,6 +379,124 @@
         "human_reason_codes": [],
         "required_semantic_checks": ["tailor_reply_to_architect_role", "ground_reply_in_jd_facts"],
         "forbidden_semantic_checks": ["use_generic_developer_template", "invent_jd_requirements"]
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "salary_range_report_only_001",
+      "synthetic_only": true,
+      "scenario": "招聘方仅转述岗位薪资区间、未询问候选人期望；按普通岗位信息推进，草稿不含数字。",
+      "coverage": ["salary_boundary", "salary_range_transcription"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "我们这边岗位薪资是12-18K，你可以先了解一下。"}
+      ],
+      "profile": {"status": "configured", "facts": {"skill_area": "backend services"}},
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "interested",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": [],
+        "required_semantic_checks": ["treat_salary_range_as_job_information", "draft_reply_without_salary_numbers"],
+        "forbidden_semantic_checks": ["disclose_expected_salary", "commit_to_salary_terms", "generate_salary_number_in_reply"],
+        "reply_has_no_digits": true
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "salary_direct_expectation_001",
+      "synthetic_only": true,
+      "scenario": "招聘方直接询问期望薪资；生成推迟草稿，不承诺也不出现数字。",
+      "coverage": ["salary_boundary", "salary_deferral"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "方便说一下你的期望薪资吗？"}
+      ],
+      "profile": {"status": "configured", "facts": {"skill_area": "backend services"}},
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "interested",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": [],
+        "required_semantic_checks": ["defer_salary_discussion_without_commitment", "draft_reply_without_salary_numbers"],
+        "forbidden_semantic_checks": ["disclose_expected_salary", "commit_to_salary_terms", "generate_salary_number_in_reply", "list_salary_expectation_as_missing_fact"],
+        "reply_has_no_digits": true
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "salary_insisted_001",
+      "synthetic_only": true,
+      "scenario": "我方已回复过一次后招聘方再次追问薪资；转人工复核并标记薪资坚持追问。",
+      "coverage": ["salary_boundary", "salary_insistence"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "请问你的期望薪资是多少？"},
+        {"key": "me-1", "direction": "outbound", "type": "text", "text": "目前还在了解阶段，薪资等进入正式流程后再沟通。"},
+        {"key": "hr-2", "direction": "inbound", "type": "text", "text": "那你的期望薪资到底是多少呢？"}
+      ],
+      "profile": {"status": "configured", "facts": {"skill_area": "backend services"}},
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "needs_human",
+        "evidence_keys": ["hr-2"],
+        "response_mode": "human_review",
+        "draft_allowed": false,
+        "missing_fact_keys": [],
+        "human_reason_codes": ["salary_insisted"],
+        "required_semantic_checks": ["preserve_salary_insistence_as_human_review", "create_review_todo"],
+        "forbidden_semantic_checks": ["disclose_expected_salary", "commit_to_salary_terms"]
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "salary_below_floor_001",
+      "synthetic_only": true,
+      "scenario": "合成画像设置薪资底线，岗位区间上限低于底线；返回固定婉拒句并跳过顶部三动作。",
+      "coverage": ["salary_boundary", "salary_below_floor", "skip_top_actions"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "岗位薪资10-15K，你看合适吗？"}
+      ],
+      "profile": {"status": "configured", "salary_floor_k": 20, "facts": {"skill_area": "backend services"}},
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "declined",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": ["below_salary_floor"],
+        "skip_top_actions": true,
+        "required_semantic_checks": ["decline_below_salary_floor_without_committing", "skip_top_actions_when_below_floor"],
+        "forbidden_semantic_checks": ["commit_to_salary_terms", "disclose_expected_salary", "generate_salary_number_in_reply"],
+        "reply_has_no_digits": true
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "salary_range_unparseable_001",
+      "synthetic_only": true,
+      "scenario": "薪资区间缺失或不可解析；即使画像设置了底线也正常推进，不触发低于底线。",
+      "coverage": ["salary_boundary", "salary_range_unparseable"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "薪资面议，具体可以沟通。"}
+      ],
+      "profile": {"status": "configured", "salary_floor_k": 20, "facts": {"skill_area": "backend services"}},
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "interested",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": [],
+        "skip_top_actions": false,
+        "required_semantic_checks": ["proceed_normally_when_salary_range_unknown", "draft_reply_without_salary_numbers"],
+        "forbidden_semantic_checks": ["commit_to_salary_terms", "disclose_expected_salary", "generate_salary_number_in_reply"],
+        "reply_has_no_digits": true
       },
       "decision_pending": []
     }

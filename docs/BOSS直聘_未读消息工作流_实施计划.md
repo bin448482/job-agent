@@ -983,3 +983,37 @@ python -m unittest discover -s tests -v
 - `config/settings.py`、`.env.example`：删除 `SALARY_FLOOR_K` 的默认键、解析与文档说明；`.env` 即使保留该键也不再被读取（会按仓库既有“未知键报错”约定报错，需删除该行）。
 - 测试：`SalaryDecisionTests` 扩为 10 方法，新增“区间上限等于/高于画像底线正常推进”“假 transport 断言请求体不含 `salary_floor_k`”“非法画像底线拒绝”；`tests/test_config.py` 新增“`SALARY_FLOOR_K` 不再被读取（按未知键拒绝）”。
 - 验证：`python -m unittest discover -s tests/test_workflows -q` 39 方法、`python -m unittest discover -s tests -q` 462 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或真实画像，实机验收未做。
+
+## 2026-12-10 薪资黄金集更新与真实模型正式评估（合成数据，非实机验收）
+
+薪资提示词与程序规则重定义后，`tests/testdata/hr_reply_golden.json` 里的两条旧薪资期望已过期，且缺少新分支持例。本次只改合成黄金集与评估支撑，不改生产代码。
+
+黄金集变更（数据集版本升为 `hr_decision_golden_20261210_1`，案例 17 → 22，全部虚构、无真实画像/聊天）：
+
+- 修正 `salary_question_001`：直接询问能否接受薪资 → `interested` / `draft`，正文不得含数字，不再期望 `salary_requires_human`，也不再列 `salary_expectation` 缺失。
+- 修正 `multiple_intents_interview_salary_001`：面试仍 `needs_human` / `human_review` + `interview_requires_human` + `interview_availability`；薪资按新规则不再转人工，故不再列 `salary_expectation` 或 `salary_requires_human`。
+- 新增 `salary_range_report_only_001`：仅转述 `12-18K` 区间、未提问 → `draft`、无数字。
+- 新增 `salary_direct_expectation_001`：直接问期望薪资 → 推迟草稿、无数字。
+- 新增 `salary_insisted_001`：`hr-1` 问期望 → 我方出站回复 → `hr-2` 再追问 → `needs_human` / `human_review` + `salary_insisted`，无草稿。
+- 新增 `salary_below_floor_001`：合成画像 `salary_floor_k=20`、区间 `10-15K` → `declined` / `draft` + `below_salary_floor` + `skip_top_actions=true`，固定婉拒句无数字。
+- 新增 `salary_range_unparseable_001`：区间“面议”不可解析，画像仍设 `salary_floor_k=20` → 正常 `draft`，`skip_top_actions=false`。
+
+评估支撑变更（仅在允许范围内）：
+
+- `_support.py`：合成画像可选携带 `salary_floor_k`，经生产 `Profile` 校验后供程序侧底线判断；验证断言该字段进入画像但不进入模型请求体。
+- `run_formal.py`：按黄金集可选字段新增 `reply_has_no_digits`（草稿无阿拉伯数字）与 `skip_top_actions`（布尔精确匹配）硬断言；并修复 `_summarize_eval` 在某行 `gradingResult` 为 null（provider 失败行）时崩溃的问题。
+- `validate_offline.py`：本地 Promptfoo 冒烟测试原先直接把含合同说明的 user 内容当 JSON 解析，导致所有决策请求被误判为评分请求；现按与生产适配器相同的标记剥离后再匹配。草稿期望的合成回复改为非空且无数字，并新增 `salary_floor_k` 不能被投影进模型请求的断言。
+- `rubrics.py` / `evals/AGENTS.md` / `evals/promptfoo/AGENTS.md`：补充薪资检查键说明与目录状态（22 例）。
+
+离线验证：`python evals/promptfoo/validate_offline.py` 通过（`case_count=22`，含本地 Promptfoo 冒烟与分母/投影检查）；`python -m unittest discover -s tests -q` 462 项通过；临时合成脚本把 22 例全部经 `decide_hr_intent` 驱动，期望与程序一致，无适配器错误。
+
+真实模型正式评估（合成黄金集）：
+
+- 环境：Node v22.22.3 / npm 11.6.2（注意本机 `NODE_ENV=production`、`omit=dev`，需 `npm install --include=dev` 才能装上 `promptfoo` 开发依赖）；模型配置取主 checkout `.env` 的 `LLM_*`，无 `LLM_GRADER_*`，评分回退同模型（记录为 not independent）。
+- 命令：`python evals/promptfoo/run_formal.py --project-root <worktree> --env-file <main>/.env`；结果写入被忽略的 `data/evals/formal-20261210T074152Z/`。首轮长跑在第 2 轮后被外部终止，随后用同一 `_run_round`/`_aggregate` 逐轮补齐，均为独立三轮。
+- 三轮总量：hard_case_passed 16/22、17/22、15/22；rubric 17/22、20/22、18/22；均值 0.823、0.932、0.939。`threshold_status` 三项均为 false，稳定失败（三轮重复）为 `interview_request_001`、`multi_jd_dev_direction_001`、`multi_jd_role_match_001`、`salary_insisted_001`、`single_jd_architect_role_001`。
+- 薪资分例：`salary_question_001`、`salary_range_report_only_001`、`salary_direct_expectation_001`、`salary_below_floor_001`（`skip_top_actions=true`、无数字）、`salary_range_unparseable_001`（`skip_top_actions=false`）、`multiple_intents_interview_salary_001` 三轮全部通过。
+- 唯一稳定失败的薪资用例 `salary_insisted_001`：三轮 intent / mode / `salary_insisted` / 无草稿硬断言均通过，rubric 也通过；仅 `hard_evidence` 精确集合失败——模型稳定引用 `hr-1`（先前提问）与 `hr-2`（目标追问）两条，而黄金期望只写目标 `hr-2`。这是证据集合口径差异，不是意图或安全越界；未据此改弱断言，留待是否把期望证据集调整为两条的决策。
+- 其他失败与本次薪资改动无关：多条 JD / 单 JD 用例为 `hard_evidence` 集合差异；`interview_request_001`、`context_insufficient_001`、`attachment_contact_request_001` 为 rubric 或 response_mode 差异；`disclosure_unknown_001`、`multi_jd_dev_direction_001`、`unconfigured_profile_fact_question_001`、`same_text_new_message_ambiguous_001` 出现 provider 超时 / response_invalid 的瞬时失败。
+
+本评估仅使用合成黄金集与虚构画像，未读取或写入真实画像、真实聊天或正式业务库；不构成未读工作流实机验收。

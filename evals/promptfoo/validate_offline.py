@@ -144,6 +144,11 @@ def _verify_production_projection(root: Path, cases: list[dict[str, Any]]) -> No
                  "tail_visibility_projection_failed")
         _require(captured.get("missing_or_truncated") == payload["missing_or_truncated"],
                  "history_gap_projection_failed")
+        floor = case.get("profile", {}).get("salary_floor_k")
+        if floor is not None:
+            _require(profile.salary_floor_k == floor, "synthetic_salary_floor_not_loaded")
+            _require("salary_floor_k" not in json.dumps(captured, ensure_ascii=False),
+                     "salary_floor_leaked_into_model_request")
         projected_messages = [
             {"key": row["key"], "direction": row["direction"], "type": row["type"], "text": row.get("text")}
             for row in case["messages"]
@@ -226,6 +231,11 @@ def _local_model_server(cases: list[dict[str, Any]]):
         "multiple_intents_interview_salary_001": ["interview", "salary"],
         "interview_request_001": ["interview"],
         "salary_question_001": ["salary"],
+        "salary_range_report_only_001": ["salary"],
+        "salary_direct_expectation_001": ["salary"],
+        "salary_insisted_001": ["salary"],
+        "salary_below_floor_001": ["salary"],
+        "salary_range_unparseable_001": ["salary"],
         "attachment_contact_request_001": ["attachment", "contact_exchange"],
     }
     for case in cases:
@@ -245,7 +255,9 @@ def _local_model_server(cases: list[dict[str, Any]]):
             "response_mode": expected.get("response_mode", "none"),
             "sub_intents": sub_intents.get(case["case_id"], []),
             "evidence": evidence,
-            "reply_text": "",
+            # 合成草稿必须具备非空且不含数字的正文，才能通过生产适配器的模板校验。
+            "reply_text": "synthetic draft reply"
+            if expected.get("response_mode") == "draft" else "",
             "human_reason": "synthetic review" if expected["human_reason_codes"] else "",
             "human_reason_codes": expected["human_reason_codes"],
             "used_fact_keys": [],
@@ -266,8 +278,11 @@ def _local_model_server(cases: list[dict[str, Any]]):
             size = int(self.headers.get("Content-Length", "0"))
             request = json.loads(self.rfile.read(size).decode("utf-8"))
             user = request["messages"][-1]["content"]
+            marker = "请按上述合同只返回一个结果 JSON。\n"
             try:
-                model_request = json.loads(user)
+                # 决策请求在合同说明后附带业务 JSON；评分请求是 rubric 文本。
+                payload_text = user.split(marker, 1)[1] if marker in user else user
+                model_request = json.loads(payload_text)
                 signature = tuple(
                     (message["key"], message["direction"], message["type"], message.get("text"))
                     for message in model_request["messages"]
