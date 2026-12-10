@@ -27,7 +27,7 @@ from typing import Any, Callable, TypedDict
 from langgraph.graph import END, StateGraph
 
 from actions.boss import BossActionError, BossActions, PageKind
-from actions.boss.shortcuts import SHORTCUT_LABELS
+from actions.boss.shortcuts import SHORTCUT_LABELS, classify_top_entry_labels
 from actions.device.interface import DeviceError
 from actions.boss.messages import (
     ConversationKind,
@@ -157,6 +157,7 @@ class UnreadGraphState(TypedDict, total=False):
     hr_decision_result: dict[str, Any] | None
     top_authorized: bool
     top_entry_result: dict[str, Any] | None
+    top_entry_confirmed: bool
     # 并行分支因无法纯本地复用采集帧而把顶部联合审核推迟给串行节点。
     top_entry_parallel_deferred: bool
     inbound_keys: list[str]
@@ -1464,6 +1465,7 @@ class _UnreadGraphNodes:
             "capture_review_result": None,
             "hr_decision_result": None,
             "top_entry_result": None,
+            "top_entry_confirmed": False,
             "inbound_keys": list(capture.get("inbound_keys") or []),
             "target_message_key": capture.get("target_message_key"),
             "conversation_attempts": int(state.get("conversation_attempts") or 0) + 1,
@@ -2039,6 +2041,19 @@ class _UnreadGraphNodes:
         if not authorized:
             self.r.counts[f"{kind}_not_authorized"] += 1
             return {"stage": f"{kind}_action", f"{kind}_state": "not_authorized"}
+        structural = self._read_structural_top_entry(state, ref, kind)
+        if structural in {"requested", "done"}:
+            if kind == "resume":
+                return self._record_resume_skip(state, ref, conversation_key)
+            return self._record_exchange_skip(state, ref, conversation_key, kind, None, None)
+        if structural == "executable":
+            entry_frame = self._capture(state, kind, "current", f"{kind} 结构判定入口")
+            if entry_frame is None:
+                return {"stage": f"{kind}_action", **_pause(
+                    state, "visual_frame_unavailable", "chat")}
+            if kind == "resume":
+                return self._start_resume(state, ref, conversation_key, entry_frame)
+            return self._start_exchange_entry(state, ref, conversation_key, kind, entry_frame)
         cache = self.r.get_top_entries(conversation_key)
         if isinstance(cache, dict) and cache.get("overall_route") != "proceed":
             # 整体联合结论非 proceed：三入口全部保持现场，不得改走单入口审核绕开。
@@ -2057,6 +2072,27 @@ class _UnreadGraphNodes:
         if kind == "resume":
             return self._run_resume(state, ref, conversation_key)
         return self._run_exchange(state, ref, conversation_key, kind)
+
+    def _read_structural_top_entry(
+        self, state: UnreadGraphState, ref: ConversationRef, kind: str,
+    ) -> str:
+        """从当前聊天页最新 XML 唯一分类入口；结构不完整时交回视觉审核。"""
+
+        try:
+            page = self.r.actions.inspect_page(timeout_s=_timeout(self.r.ctx))
+            if (page.kind != PageKind.CHAT or page.package != self.r.actions.boss_package
+                    or not (page.activity or "").endswith("ChatRoomActivity")):
+                return "unknown"
+            current = self.r.actions.read_conversation(
+                expected_ref=ref, timeout_s=_timeout(self.r.ctx))
+            if current.ref != ref:
+                return "unknown"
+            xml = self.r.actions.device.dump_ui(timeout_s=_timeout(self.r.ctx))
+            labels = classify_top_entry_labels(xml)
+            return labels.get(kind, "unknown") if all(
+                value != "unknown" for value in labels.values()) else "unknown"
+        except (BossActionError, DeviceError, ET.ParseError, records.RecordError):
+            return "unknown"
 
     def _fresh_joint_entry(
         self, state: UnreadGraphState, kind: str, conversation_key: str,
@@ -2372,20 +2408,7 @@ class _UnreadGraphNodes:
 
         if state.get("terminal") or state.get("recover_stage"):
             return {}
-        if state.get("capture_result") != "performed" or not state.get("top_authorized"):
-            return {"stage": "top_entries"}
-        ref = _ref_from_state(state)
-        conversation_key = state.get("conversation_key")
-        if ref is None or not isinstance(conversation_key, str):
-            return {"stage": "top_entries", "top_entry_parallel_deferred": True}
-        cached = self.r.get_top_entries(conversation_key)
-        if isinstance(cached, dict) and cached.get("capture_key") == state.get("capture_key"):
-            # 同一采集已审核：不再重复请求。
-            return {"stage": "top_entries"}
-        frame = self._load_saved_frame_local(state, ref)
-        if frame is None:
-            return {"stage": "top_entries", "top_entry_parallel_deferred": True}
-        return self._run_top_entry_review(state, frame, ref, conversation_key)
+        return {"stage": "top_entries", "top_entry_parallel_deferred": True}
 
     @_timed("top_entries")
     def review_top_entries(self, state: UnreadGraphState) -> dict[str, Any]:
@@ -2417,11 +2440,29 @@ class _UnreadGraphNodes:
         if frame is None:
             return {"stage": "top_entries", **_pause(
                 state, "visual_frame_unavailable", "chat")}
+        labels = classify_top_entry_labels(frame.ui_xml or "")
+        if all(value != "unknown" for value in labels.values()):
+            states = {
+                key: {"status": value, "route": "proceed" if value == "executable" else "skip",
+                      "action": "execute" if value == "executable" else "skip",
+                      "control_state": "enabled" if value == "executable" else value}
+                for key, value in labels.items()
+            }
+            self.r.put_top_entries(
+                conversation_key, states, capture_key=state.get("capture_key"),
+                evidence_ref=frame.reference, overall_route="proceed",
+            )
+            return {"stage": "top_entries", "top_entry_result": {
+                "evidence_ref": frame.reference, "page": frame.page.kind.value,
+                "entries": {key: value["status"] for key, value in states.items()},
+                "source": "xml",
+            }}
         return self._run_top_entry_review(state, frame, ref, conversation_key)
 
     def _run_top_entry_review(
         self, state: UnreadGraphState, frame: Any,
         ref: ConversationRef, conversation_key: str,
+        *, model: str | None = None,
     ) -> dict[str, Any]:
         """用给定帧发起一次顶部联合审核（只读模型，无设备动作）并缓存结果。"""
 
@@ -2437,6 +2478,7 @@ class _UnreadGraphNodes:
                 transport=self.r.transport,
                 prompt_dir=self.r.prompt_dir,
                 observer=self.r.journal,
+                model=model,
             )
         except Exception:
             return {"stage": "top_entries", **_pause(
@@ -2474,6 +2516,40 @@ class _UnreadGraphNodes:
                 },
             },
         }
+
+    @_timed("top_entries_confirm")
+    def confirm_top_entries(self, state: UnreadGraphState) -> dict[str, Any]:
+        """在三个顶部动作结束后联合确认一次；失败最多重审一次，不重放动作。"""
+
+        ref = _ref_from_state(state)
+        conversation_key = state.get("conversation_key")
+        if ref is None or not isinstance(conversation_key, str):
+            return {"stage": "top_entries_confirm", **_pause(
+                state, "conversation_identity_unavailable", "chat")}
+        frame = self._capture(state, "top_entries_confirm", "current", "顶部入口最终状态")
+        if frame is None:
+            return {"stage": "top_entries_confirm", **_pause(
+                state, "top_entry_confirm_unavailable", "chat")}
+        review = None
+        for attempt in range(2):
+            try:
+                review = run_top_entry_review(
+                    settings=self.r.settings, frames=[frame],
+                    expected_package=self.r.actions.boss_package,
+                    capture_ref=self._review_capture_ref(
+                        "unread_top_entries", "entry_check",
+                        f"top_entries_final:{conversation_key}:{attempt}"),
+                    target=ref, transport=self.r.transport,
+                    prompt_dir=self.r.prompt_dir, observer=self.r.journal,
+                    model=(getattr(self.r.settings, "llm_fallback_model", "") if attempt else None),
+                )
+            except Exception:
+                review = None
+            if review is not None and len(review.entries) == 3 and all(
+                    entry.action == "skip" for entry in review.entries):
+                return {"stage": "top_entries_confirm", "top_entry_confirmed": True}
+        return {"stage": "top_entries_confirm", **_pause(
+            state, "top_entry_confirm_unavailable", "chat")}
 
     def _load_saved_frame_local(
         self, state: UnreadGraphState, ref: ConversationRef,
@@ -2662,13 +2738,6 @@ class _UnreadGraphNodes:
             return {"stage": "resume_action", "resume_state": "not_performed"}
         after = self._capture(state, "resume", "after", "发简历点击后")
         if after is not None and after.page.kind == PageKind.DIALOG:
-            confirm_review = self._review(
-                review_point="unread_resume", stage="confirm_check",
-                frames=[_recast(entry, "before", "目标会话的简历入口"), after],
-                target=_ref_from_state(state), label=f"resume_confirm:{conversation_key}",
-            )
-            if confirm_review.action != "execute":
-                return {"stage": "resume_action", **_pause(state, "resume_confirm_unverified", "dialog")}
             try:
                 confirmed = self.r.actions.confirm_chat_shortcut("resume", timeout_s=_timeout(self.r.ctx))
             except BossActionError as error:
@@ -2680,16 +2749,12 @@ class _UnreadGraphNodes:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": "resume", "stage": "after"}, observed=False):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
             return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
-        review = self._review(
-            review_point="unread_resume", stage="after_click",
-            frames=[_recast(entry, "before", "发简历入口"), after],
-            target=_ref_from_state(state), label=f"resume_after:{conversation_key}",
-        )
-        result = "performed" if review.route == "proceed" or review.status == "passed" else "unknown"
+        status = classify_top_entry_labels(after.ui_xml or "").get("resume", "unknown")
+        result = "performed" if status in {"requested", "done"} else "unknown"
         if not self._record_graph(
             lease, result, conversation_key,
-            {"action": "resume", "stage": "after", "route": review.route or review.status,
-             "observed_page": review.observation.observed_page if review.observation else None},
+            {"action": "resume", "stage": "after", "status": status,
+             "observed_page": after.page.kind.value},
             observed=False,
         ):
             return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -2868,13 +2933,6 @@ class _UnreadGraphNodes:
     ) -> dict[str, Any]:
         """确认真实弹窗一次；确认与入口使用各自预留和 inflight。"""
 
-        review = self._review(
-            review_point=_TOP_REVIEW_POINTS[kind], stage="confirm_check",
-            frames=[action_frame], target=_ref_from_state(state),
-            label=f"{kind}_confirm:{conversation_key}",
-        )
-        if review.action != "execute":
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
         ref = _ref_from_state(state)
         if ref is None:
             return {"stage": f"{kind}_action", **_pause(state, "conversation_identity_unavailable", "chat")}
@@ -2968,18 +3026,15 @@ class _UnreadGraphNodes:
     ) -> dict[str, Any]:
         """只接受返回原聊天的请求中时钟；否则保留 unknown。"""
 
-        review = self._review(
-            review_point=_TOP_REVIEW_POINTS[kind], stage="after_return", frames=[after],
-            target=_ref_from_state(state), label=f"{kind}_return:{conversation_key}",
-        )
-        result = "performed" if review.action == "skip" or review.route == "proceed" else "unknown"
+        status = classify_top_entry_labels(after.ui_xml or "").get(kind, "unknown")
+        result = "performed" if status in {"requested", "done"} else "unknown"
         if confirm_lease is not None:
-            if not self._record_graph(confirm_lease, result, conversation_key, {"action": kind, "step": "confirm", "route": review.route or review.status}, observed=confirm_lease.inflight or result == "performed"):
+            if not self._record_graph(confirm_lease, result, conversation_key, {"action": kind, "step": "confirm", "status": status}, observed=confirm_lease.inflight or result == "performed"):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             self.r.counts[f"{kind}_{result}"] += 1
         elif entry_lease is not None:
             # 入口点击后无弹窗，只以请求中时钟判断；记录入口完成。
-            if not self._record_graph(entry_lease, "performed", conversation_key, {"action": kind, "step": "entry", "route": review.route or review.status}, observed=False):
+            if not self._record_graph(entry_lease, result, conversation_key, {"action": kind, "step": "entry", "status": status}, observed=False):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             self.r.counts[f"{kind}_{result}"] += 1
         if result != "performed":
@@ -4386,11 +4441,23 @@ def _route_after_action(state: UnreadGraphState, kind: str) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if kind == "phone" and state.get("top_authorized"):
+        return "confirm_top_entries"
     return {
         "resume": "wechat_action",
         "wechat": "phone_action",
         "phone": "reply",
     }[kind]
+
+
+def _route_after_top_confirm(state: UnreadGraphState) -> str:
+    """最终顶部入口确认通过后才允许进入文本回复。"""
+
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("recover_stage"):
+        return "recover"
+    return "reply" if state.get("top_entry_confirmed") else "finalize"
 
 
 def _route_after_reply(state: UnreadGraphState) -> str:
@@ -4471,6 +4538,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_node("resume_action", monitor_node("resume_action", nodes.resume_action))
     builder.add_node("wechat_action", monitor_node("wechat_action", nodes.wechat_action))
     builder.add_node("phone_action", monitor_node("phone_action", nodes.phone_action))
+    builder.add_node("confirm_top_entries", monitor_node("confirm_top_entries", nodes.confirm_top_entries))
     builder.add_node("reply", monitor_node("reply", nodes.reply))
     builder.add_node("finish_conversation", monitor_node("finish_conversation", nodes.finish_conversation))
     builder.add_node("return_list", monitor_node("return_list", nodes.return_list))
@@ -4579,7 +4647,10 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
         "phone_action": "phone_action", "finalize": "finalize",
     })
     builder.add_conditional_edges("phone_action", lambda s: _route_after_action(s, "phone"), {
-        "reply": "reply", "finalize": "finalize",
+        "confirm_top_entries": "confirm_top_entries", "reply": "reply", "finalize": "finalize",
+    })
+    builder.add_conditional_edges("confirm_top_entries", _route_after_top_confirm, {
+        "reply": "reply", "recover": "recover", "finalize": "finalize",
     })
     builder.add_conditional_edges("reply", _route_after_reply, {
         "decide": "decide", "finish_conversation": "finish_conversation",

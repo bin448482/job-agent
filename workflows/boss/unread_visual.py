@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -327,6 +327,7 @@ def review_top_entries(
     transport: Any = None,
     prompt_dir: str | Path | None = None,
     observer: Any = None,
+    model: str | None = None,
 ) -> TopEntryReview:
     """对同一聊天帧做一次顶部三入口联合审核，返回三入口独立可路由状态。
 
@@ -344,8 +345,9 @@ def review_top_entries(
         )
     except ValueError:
         return TopEntryReview(result=VisualReviewResult("input_invalid", reason="visual_request_invalid"))
+    review_settings = replace(settings, llm_model=model) if model else settings
     result = review_visual(
-        settings, request, inputs, transport=transport, prompt_dir=prompt_dir,
+        review_settings, request, inputs, transport=transport, prompt_dir=prompt_dir,
         observer=observer,
     )
     if result.observation is None:
