@@ -15,7 +15,7 @@
 
 | 冲突点 | 对方做法 | 本项目约束 | 后果 |
 |---|---|---|---|
-| 事实源 | 所有内容先汇入 `schema/resume-data.md`，以它为唯一中转格式 | `llm/profile/*.local.json` 是唯一事实源；禁止并行的简历事实文件 | 直接接会产生两套事实，HR 问答口径分裂 |
+| 事实源 | 所有内容先汇入 `schema/resume-data.md`，以它为唯一中转格式 | `llm/profile/*.local.json` 是唯一长期事实源；本项目的 ResumeData JSON 只在确认后从 profile 生成，可校验、可重建，不独立维护事实 | 直接把外部 schema 当事实源会产生两套事实，HR 问答口径分裂 |
 | 渲染方式 | 读模板 HTML，人工把示例文本替换成真实内容 | `render_resume_html(Profile)` 由画像数据驱动生成 | 模板是填空式，接不到自动渲染 |
 | 入口能力 | 依赖 Claude 读 PDF、WebFetch LinkedIn | 运行时只有 Python 标准库，无 PDF 解析 | LinkedIn/PDF 导入在自动化里跑不了 |
 | 元数据 | frontmatter 只有 `name`/`description` | 要求 `id/name/description/tags/supports` | 需小改才能被本仓库的 skill 索引识别 |
@@ -35,7 +35,7 @@
 ## 四、使用边界（A 方案的硬规则）
 
 - 事实只能来自本机画像中 `handling=answerable` 且非指针的事实；模板里的示例姓名、公司、邮箱、电话与数字一律替换或删除。
-- 不得把内容写进 `offer-toolkit/schema/resume-data.md`，也不要新建并行的简历事实文件。
+- 不得把内容写进 `offer-toolkit/schema/resume-data.md`。本项目 `data/resume/<姓名>-resume.json` 是 profile 的可重建交换副本，不是并行事实源。
 - 画像不保存手机号/邮箱/微信号；成品需要联系方式时由用户在本机自行填写，不写进画像 facts。
 - 成品只是派生展示，改成品不改变画像，也不扩大模型可回答的范围。
 - 本目录不授予发送或投递权限。

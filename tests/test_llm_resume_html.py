@@ -8,8 +8,20 @@ from pathlib import Path
 import re
 import unittest
 
-from llm import render_resume_html
+from pydantic import ValidationError
+
+from llm import (
+    ResumeData,
+    ResumeEntry,
+    apply_resume_data,
+    diff_resume_data,
+    facts_from_resume_data,
+    render_resume_html,
+    resume_data_from_profile,
+    supplement_questions,
+)
 from llm.preflight import load_profile
+from llm.preflight import _is_pointer_fact
 from llm.schemas import Profile, ProfileFact
 
 
@@ -287,6 +299,141 @@ class ResumeHtmlTests(unittest.TestCase):
                     render_resume_html(_profile(), template=template)
 
 
+class ResumeDataTests(unittest.TestCase):
+    """覆盖 ResumeData 投影、确认回写、版本更新和缺失事实追问。"""
+
+    def test_golden_profile_projects_ordered_answerable_entries_and_round_trips(self):
+        """黄金画像只输出可答非指针事实，且 JSON 可由严格合同回读。"""
+
+        path = Path(__file__).parent / "testdata" / "resume_profile_golden.json"
+        golden = json.loads(path.read_text(encoding="utf-8"))
+        profile = Profile.model_validate(golden["profile"])
+        data = resume_data_from_profile(profile)
+        self.assertEqual(data.revision, profile.source.revision)
+        self.assertEqual(
+            [entry.section for entry in data.entries],
+            sorted((entry.section for entry in data.entries), key=(
+                "summary", "education", "experience", "project", "skill", "award", "other",
+            ).index),
+        )
+        expected_ids = [fact.id for fact in profile.facts
+                        if fact.handling == "answerable" and not _is_pointer_fact(fact.text)]
+        self.assertEqual({entry.id for entry in data.entries}, set(expected_ids))
+        for section in dict.fromkeys(entry.section for entry in data.entries):
+            expected_section_ids = [fact.id for _, fact in sorted(
+                ((index, fact) for index, fact in enumerate(profile.facts)
+                 if fact.handling == "answerable" and not _is_pointer_fact(fact.text)
+                 and (fact.section or "other") == section),
+                key=lambda row: (row[1].order is None,
+                                 row[1].order if row[1].order is not None else 0, row[0]),
+            )]
+            self.assertEqual([entry.id for entry in data.entries if entry.section == section],
+                             expected_section_ids)
+        encoded = json.dumps(data.model_dump(mode="json"), ensure_ascii=False)
+        self.assertEqual(ResumeData.model_validate_json(encoded), data)
+
+    def test_facts_conversion_requires_timestamp_only_for_confirmed_ids(self):
+        """确认项带人工来源和时间，其他项降为待确认且不伪造来源。"""
+
+        data = ResumeData(schema_version=1, revision=4, entries=[
+            ResumeEntry(id="confirmed", section="experience", topic="经历", text="虚构经历"),
+            ResumeEntry(id="pending", section="skill", topic="技能", text="虚构技能", kind="transfer"),
+        ])
+        with self.assertRaisesRegex(ValueError, "^human_fact_verification_missing$"):
+            facts_from_resume_data(data, confirmed_ids={"confirmed"}, source_revision=5)
+        facts = facts_from_resume_data(
+            data, confirmed_ids={"confirmed"}, source_revision=5, verified_at="2026-12-11T10:00:00+08:00",
+        )
+        self.assertEqual((facts[0].handling, facts[0].source, facts[0].verified_at),
+                         ("answerable", "human_confirmed", "2026-12-11T10:00:00+08:00"))
+        self.assertEqual((facts[1].handling, facts[1].source, facts[1].verified_at),
+                         ("needs_human", None, None))
+        self.assertEqual((facts[1].kind, facts[1].section), ("transfer", "skill"))
+
+    def test_apply_updates_appends_and_retires_only_removed_resume_ids(self):
+        """更新保留稳定 ID，删除只退役旧快照条目且不改其他画像事实。"""
+
+        profile = _profile(
+            _fact("alpha", topic="旧主题", text="旧文本", section="experience"),
+            _fact("beta", topic="待退役", text="原文保留", section="project"),
+            _fact("private_note", topic="内部备注", text="不属于简历 JSON", handling="internal_only"),
+        )
+        old_data = ResumeData(schema_version=1, revision=1, entries=[
+            ResumeEntry(id="alpha", section="experience", topic="旧主题", text="旧文本"),
+            ResumeEntry(id="beta", section="project", topic="待退役", text="原文保留"),
+        ])
+        new_data = ResumeData(schema_version=1, revision=1, entries=[
+            ResumeEntry(id="alpha", section="experience", topic="新主题", text="新文本", order=0),
+            ResumeEntry(id="gamma", section="skill", topic="新增", text="虚构新技能"),
+        ])
+        before = profile.model_dump()
+        updated = apply_resume_data(
+            profile, old_data, new_data, confirmed_ids={"alpha"}, verified_at="2026-12-11T10:00:00+08:00",
+        )
+        by_id = {fact.id: fact for fact in updated.facts}
+        self.assertEqual(updated.source.revision, profile.source.revision + 1)
+        self.assertEqual(by_id["alpha"].id, "alpha")
+        self.assertEqual((by_id["alpha"].topic, by_id["alpha"].text, by_id["alpha"].handling),
+                         ("新主题", "新文本", "answerable"))
+        self.assertEqual((by_id["gamma"].handling, by_id["gamma"].source_revision),
+                         ("needs_human", updated.source.revision))
+        self.assertEqual((by_id["beta"].handling, by_id["beta"].text, by_id["beta"].source_revision),
+                         ("internal_only", "原文保留", updated.source.revision))
+        self.assertEqual(by_id["private_note"].model_dump(), profile.facts[2].model_dump())
+        self.assertEqual(profile.model_dump(), before)
+
+    def test_diff_reports_all_categories_in_input_order(self):
+        """差异按稳定 ID 分类，类别内部顺序沿用对应快照。"""
+
+        old = ResumeData(schema_version=1, revision=1, entries=[
+            ResumeEntry(id="keep", section="skill", topic="技能", text="相同"),
+            ResumeEntry(id="change", section="other", topic="旧", text="旧"),
+            ResumeEntry(id="remove", section="award", topic="奖项", text="旧奖项"),
+        ])
+        new = ResumeData(schema_version=1, revision=2, entries=[
+            ResumeEntry(id="add", section="summary", topic="新增", text="新项"),
+            ResumeEntry(id="change", section="other", topic="新", text="新"),
+            ResumeEntry(id="keep", section="skill", topic="技能", text="相同"),
+        ])
+        diff = diff_resume_data(old, new)
+        self.assertEqual((diff.added_ids, diff.updated_ids, diff.removed_ids, diff.unchanged_ids),
+                         (("add",), ("change",), ("remove",), ("keep",)))
+
+    def test_supplement_questions_known_unknown_deduplicate_and_filter(self):
+        """已知键有具体追问，未知键通用追问，并过滤重复和已可答事实。"""
+
+        profile = _profile(_fact("years_experience", text="相关经验 5 年"))
+        questions = supplement_questions([
+            "years_experience", "salary_expectation", "salary_expectation",
+            "interview_availability", "custom_metric", "bad-key",
+        ], profile=profile)
+        self.assertEqual([question.fact_id for question in questions], [
+            "salary_expectation", "interview_availability", "custom_metric",
+        ])
+        by_id = {question.fact_id: question for question in questions}
+        self.assertIn("范围", by_id["salary_expectation"].question)
+        self.assertIn("留待人工", by_id["salary_expectation"].question)
+        self.assertIn("时区", by_id["interview_availability"].question)
+        self.assertIn("提前", by_id["interview_availability"].question)
+        self.assertIn("HR 追问了 custom_metric", by_id["custom_metric"].question)
+        self.assertIn("起止", supplement_questions(["years_experience"])[0].question)
+
+    def test_resume_data_rejects_contacts_duplicate_ids_and_overflow(self):
+        """交换层沿用画像联系方式禁令，并为重复键和超限提供稳定错误码。"""
+
+        with self.assertRaisesRegex(ValidationError, "profile_contact_data_forbidden"):
+            ResumeEntry(id="email_address", section="other", topic="联系", text="demo@example.test")
+        entry = ResumeEntry(id="same", section="other", topic="主题", text="虚构事实")
+        with self.assertRaisesRegex(ValidationError, "duplicate_resume_entry_id"):
+            ResumeData(schema_version=1, revision=0, entries=[entry, entry])
+        overflow = [
+            ResumeEntry(id=f"entry_{index}", section="other", topic="主题", text="虚构事实")
+            for index in range(501)
+        ]
+        with self.assertRaisesRegex(ValidationError, "resume_data_too_many_entries"):
+            ResumeData(schema_version=1, revision=0, entries=overflow)
+
+
 class ResumeInterviewSkillTests(unittest.TestCase):
     """用标准库检查访谈入口与画像确认规则，避免依赖模型或 YAML 库。"""
 
@@ -307,9 +454,13 @@ class ResumeInterviewSkillTests(unittest.TestCase):
             "### 入口一：对话式创建",
             "### 入口二：已有简历或资料导入",
             "### 入口三：外部资料导入",
-            "该画像是唯一事实数据源",
+            "该画像是唯一长期事实源",
+            "canonical ResumeData 交换副本",
             '新事实默认 `handling="needs_human"`',
             "只有用户确认该事实可用于回答后才改为 `answerable`",
+            "## 后续更新与追加",
+            "## HR 追问补充闭环",
+            "待办仍须通过既有 `inbox reply` 或 `dismiss` 显式处理",
         ):
             self.assertIn(rule, body)
 
