@@ -100,9 +100,11 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM
 ```
 
-`--conversation` 必填，接受精确 `conversation_key` 或 Inbox `item_id`，且该会话必须已在业务库保存；`--authorize-replies` 默认开启，可用 `--no-authorize-replies` 关闭；关闭时只做决策与审计、绝不发送。命令按“回到消息列表 → 在当前视口定位该会话 → 打开 → 读取当前视口 → 语义决策 → 视觉审核 → 发一次 → 审计”执行，并输出单行 JSON：`status`（`sent|no_reply|not_authorized|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key` 与 `phase_timings`。
+`--conversation` 必填，接受精确 `conversation_key` 或 Inbox `item_id`，且该会话必须已在业务库保存；`--authorize-replies` 默认开启，可用 `--no-authorize-replies` 关闭；关闭时只做决策与审计、绝不发送。命令按“回到消息列表 → 在当前视口定位该会话（无命中时有界翻页兜底）→ 打开 → 读取当前视口 → 语义决策 → 视觉审核 → 发一次 → 审计”执行，并输出单行 JSON：`status`（`sent|no_reply|not_authorized|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key`、`locate_scans` 与 `phase_timings`。
 
-限制：只在消息列表**当前视口**定位目标，不翻页、不扫描列表多屏、不补读聊天历史；目标不在当前屏时返回 `not_found`。不点顶部动作、不删除。决策非 `draft`（`human_review`/`none` 等）或没有草稿时返回 `no_reply`，不生成等待话术；只有 `draft` 且未被显式关闭授权时才发送。发送前复用批量回复同一视觉审核点（`unread_reply/input_check` 与 `send_check`），任一审核 hold 时不发送或记为 unknown。同一入站 `message_key` 已有 `performed` 回复时不重复发送（返回 `sent` 且 `reason=already_sent`），已有 `pending`/`unknown` 时返回 `blocked` 且不重放。典型单次耗时目标约一分钟内。该入口复用九表已有 `hr_decision`/`hr_reply` 审计类型，未新增表；**尚未实机验证**。
+定位规则：先读一次消息列表当前视口并匹配；无命中时用 `locate_conversation` 向两端做有界兜底，受本次剩余预算与总时限（默认 20 秒，常量见 `workflows/boss/unread_reply.py`）约束，并记录实际滚动次数 `locate_scans`。兜底命中则继续打开；仍未命中返回 `not_found`，`reason` 区分 `conversation_not_visible`（列表已到边界/无进展）与 `budget_exhausted`（触及时间或屏数上限）。不补读聊天历史、不打开其它会话。
+
+限制：不补读聊天历史；决策非 `draft`（`human_review`/`none` 等）或没有草稿时返回 `no_reply`，不生成等待话术；只有 `draft` 且未被显式关闭授权时才发送。发送前复用批量回复同一视觉审核点（`unread_reply/input_check` 与 `send_check`），任一审核 hold 时不发送或记为 unknown。同一入站 `message_key` 已有 `performed` 回复时不重复发送（返回 `sent` 且 `reason=already_sent`），已有 `pending`/`unknown` 时返回 `blocked` 且不重放。不点顶部动作、不删除。典型单次耗时目标约一分钟内。该入口复用九表已有 `hr_decision`/`hr_reply` 审计类型，未新增表；**尚未实机验证**。
 
 ## 运行监控
 

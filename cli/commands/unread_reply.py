@@ -42,6 +42,7 @@ def _failed(operation_id: str, reason: str) -> dict[str, Any]:
         "conversation_key": None,
         "action_result": None,
         "message_key": None,
+        "locate_scans": 0,
         "phase_timings": {},
     }
 
