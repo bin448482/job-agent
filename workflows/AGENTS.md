@@ -28,7 +28,7 @@
 | 异常恢复 | `boss/unread_recovery.py` | 识别弹窗、保存现场、生成恢复候选并执行单步复核。 |
 | 只读清理扫描 | `boss/message_cleanup.py` | 保守时间/身份/候选纯函数、只读分页 dry-run，以及先审计后删除的正式删除批次。 |
 | 共享运行与持久化 | `context.py`、`records.py`、`decision.py`、`handlers.py`、`llm.py` | 运行上下文、九表事务、通用决定合同、兼容入口和模型适配边界；供多个工作流复用。 |
-| 运行可观测 | `monitor.py` | 通用只读事件日志与停止哨兵：`Journal`（线程安全 append-only JSONL）、`run/phase/step/action/node/llm/guard/merge/summary` 事件、`stop_requested`/`request_stop`/`clear_stop`、`latency_summary`（按 node/branch 统计 count/min/mean/p50/p95/max）、`dispatch_run` 统一分派日志与 `note_device_trace` 设备 trace 不可用一次性标记；不绑定任何单一工作流。 |
+| 运行可观测 | `monitor.py` | 通用只读事件日志与停止哨兵：`Journal`（线程安全 append-only JSONL）、`run/phase/step/action/node/llm/guard/merge/summary` 事件、`SUMMARY_COUNTS` 与 `emit_summary` 四工作流终态摘要、`counts` 字典白名单清洗、`stop_requested`/`request_stop`/`clear_stop`、`latency_summary`、`dispatch_run` 与 `note_device_trace`；不绑定单一工作流。 |
 | 包导出与文档 | `__init__.py`、`AGENTS.md`、`CLAUDE.md` | 惰性导出、目录索引和运行时规则转引，不承载业务顺序。 |
 
 `workflows/boss/` 中辅助文件的存在不等于新增对外工作流；只有 CLI 合同和实机验收都定义后，才能登记为新的工作流入口。消息清理登记只读 dry-run 与正式删除两种模式；删除批次继续复用 `records.py` 的派发预留/审计与 `actions/boss/cleanup.py` 的删除动作，不得在本目录复制设备原语或另建第二套持久化层。
@@ -46,6 +46,8 @@ python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]
 ```
 
 `boss/new_jobs.py` 负责通知导航、职位发现与保存、职位级去重、固定招呼沟通与发送核验、日限/冷却判断及批次收尾。职位级 `completed` 或 `needs_reconciliation` 会跳过并继续后续未沟通职位；`job_not_visible` 仅在确认无副作用时重读列表继续，其他未知结果暂停且不重放。写入失败必须停止后续外部动作。批次是否通过只以对应实机验收为准。
+
+批次结束写入统一 `new_jobs` summary（计数白名单见 `SUMMARY_COUNTS`）；每个阶段记录成对的 `phase.start`/`phase.end`。
 
 ### 2. 未读 HR 消息 `unread-messages`
 
@@ -68,6 +70,8 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 - `--max-conversations` 必须为正整数，并计入 pending 恢复和新未读采集；每次运行都要求 Profile 与语义适配器，不提供跳过模型判断的仅采集模式。
 - 同一业务库的未结根 operation 作为 LangGraph thread 复用，不同业务库使用独立检查点文件；图状态不保存聊天正文、截图字节、设备句柄或凭据。
 
+图运行结束写入统一 `unread_messages` summary；计数来自最终图状态/payload，涵盖打开、发现、恢复、决定、证据、人工任务、跳过、动作执行/未执行、新入站及输入法恢复失败，键白名单见 `SUMMARY_COUNTS`。
+
 ### 3. 聊天顶部单次动作 `chat-shortcut`
 
 ```text
@@ -78,6 +82,8 @@ python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-res
 ```
 
 `boss/chat_shortcut.py` 处理当前聊天顶部入口的单次点击，或显式取消附件简历预览。它保存点击前后页面、XML、截图和脱敏摘要，未知结果不重放；该入口不并入日常未读批次，也不承担自动回复判断。
+
+动作完成或失败均写入统一 `chat_shortcut` summary（`clicks` 计数白名单见 `SUMMARY_COUNTS`）。
 
 ### 4. 消息清理 `cleanup`（只读 dry-run 与正式删除）
 
@@ -96,6 +102,8 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 `run_message_cleanup_delete(ctx, actions, *, cleanup_days, operation_id, timeout_s, evidence_root=None, now=None)` 实现正式删除：单次采样 now/cutoff；读取运行前筛选状态，已激活时单击一次“取消筛选”并核验恢复未筛选、未激活时零过滤点击、未知/取消失败则零删除停止，此后不应用任何筛选（`filter_applied` 固定 False，结束保持未筛选）；每批至多 4 次 `down` 手势快速归位最旧端，只有显式 `bottom_reached=True` 才证明到达当前可加载列表最旧端（约 30 天可见边界，未证明报 `oldest_boundary_unverified`、零删除），再单遍向较新方向逐屏删除——每屏按行顺序对“HR + 时间严格早于 cutoff + 身份唯一完整”的行执行（超期 HR 不论 unread=True/False/None 都删，dry-run 分类不变；系统/未知/时间未知/身份不完整或歧义仍跳过；同屏同身份两行记 `identity_ambiguous`），删除成功后优先用动作返回的 `after` 证据重建当前视口继续本屏（`after` 缺失或页面不是消息列表时才回退 `read_conversation_list`，列表位移带入新行），本屏无候选才 `up` 滚一屏且要求相邻视口重叠（断档即停），已处理身份集合防止重复派发；每条先 `records.reserve_message_cleanup` 落库成功后才调用一次 `actions.delete_conversation`，并把刚消费的 `current` 作为 `before` 传入以跳过动作阶段 1 的重复整页读取（动作仍自行做前台守卫，证据不可用时回退完整读取）；`deleted`→`record_message_cleanup_result("performed")` 继续、`not_performed` 记录后停止整批、`unknown` 记录现场后停止整批且不重试、审计失败(`audit_failed`)不派发并停止；到显式顶部标记才算完整，否则报 `scan_reason=top_not_verified`（与 dry-run 上滑未到顶的 `top_not_reached` 区分），单屏读取、滚动与单条删除都只用剩余预算；每屏继续校验仍是消息列表且未筛选，筛选被重新激活/状态未知立即停止；证据写忽略目录 `data/acceptance/<run-id>/`，stdout 只给脱敏计数、固定 `relocated_skipped=0` 和相对 `evidence_ref`；单条删除约 10–20 秒（2026-12-10 复用页面快照后预计约 12 秒，未实机校准）。删除批次打开既有业务库（`create=False`）、登记 `operation_records` 并落终态。真实删除未实机验收；2026-12-09 实机首跑 deleted=0/relocated_skipped=24/budget_exhausted 后已从“先全量扫描再重定位”改为逐屏定位删除，同日再改为本次清除筛选+最旧归位+单遍删除流程。
 
 清理批次（dry-run 扫描与正式删除）已接入 `workflows.monitor`：用 `monitor.journal_for(operation_id)` 取得日志，发 `open_messages`、`filter_apply`（删除批次为 `not_required/clear_existing_only`）、`seek_oldest`（仅批次号、边缘证明、手势次数，走白名单字段）、`scan.screen`（页序号与是否到底）、`candidate`（仅候选身份短哈希与是否超期，不含姓名/公司/职位/正文）、`reserve`、`delete.start`、`delete.result`（deleted/not_performed/unknown）、`summary` 与（独立运行时）`run.start/run.end`。每条删除前检查 `journal.stop_requested()`：命中时不再派发下一条，发 `guard.stop`，结果 `status=stopped`、`reason=stop_requested`，已发生删除保留且不重试。事件写入失败被吞掉，不改变清理结果；CLI 分派已由 `dispatch_run` 负责 `run.start/run.end` 时不重复发送。用户可用 `doctor monitor --follow` 观察删除过程，并用 `--stop-request` 在两条删除之间安全停止。`run_message_cleanup` 的 dry-run 同样发 `open_messages`、`scan.screen`、`candidate`、`summary` 与独立运行时的 `run.start/run.end`。
+
+dry-run 与删除批次结束均写入统一 `message_cleanup` summary（计数白名单见 `SUMMARY_COUNTS`）：包括 scan/dry-run 状态、扫描与候选数、deleted/not_performed/unknown/audit_failed，以及跳过分类计数；monitor 另将候选事件与删除派发/终态交叉核对。
 
 ### 消息清理派发预留接口（供正式删除批次调用）
 
@@ -123,7 +131,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `decision.py`：通用工作流决定/结果类型、同步/异步执行管线及 `WorkflowDatabase` Protocol。
 - `handlers.py`：通用决定管线的未读 HR/新职位同步与异步入口；当前 BOSS 正式 CLI 不经过该兼容层。
 - `llm.py`：保留现有配置校验和固定招呼兼容函数，不发起真实模型请求；HR 语义判断位于 `boss/hr_decision.py`。
-- `monitor.py`：通用只读运行可观测层，供全部 CLI 工作流复用。`Journal` 以线程安全 append-only JSONL 写 `data/logs/monitor/<operation_id>.jsonl`（忽略目录），字段限白名单（时间、事件、节点/分支/线程、耗时、状态、模型、提示词哈希前缀、消息/图片大小、等待毫秒），绝不写聊天正文、提示词原文、模型输出、姓名、路径或凭据；任何写入失败都被吞掉，不改变业务结果。事件名含 `run.start/run.end`、`phase.start/phase.end`、`step.start/step.end`、`action`、`node.start/node.end`、`llm.request/llm.response/llm.error`、`merge`、`guard.stop`、`summary` 与 `device.trace.unavailable`。`note_device_trace(journal, trace)` 在 trace 不可用时向本 operation 只写一条 `device.trace.unavailable`（仅稳定 reason，先扫描已写内容去重），入口/收尾重复检查不会重复记录。`stop_requested(request_stop/clear_stop)` 读写 `<operation_id>.stop` 哨兵，只影响后续动作、不撤销已发生副作用。`latency_summary(events, key)` 按 node/branch 统计 count/min/mean/p50/p95/max，并行分支分别统计。`dispatch_run(workflow)` 为通用 CLI 分派提供统一 `run.start/run.end`（含工作流名、退出码、耗时）。
+- `monitor.py`：通用只读运行可观测层，供全部 CLI 工作流复用。`Journal` 以线程安全 append-only JSONL 写 `data/logs/monitor/<operation_id>.jsonl`（忽略目录），字段限白名单；`counts` 仅接受 mapping 中最多 40 项、键匹配 `[A-Za-z0-9_]{1,40}` 且值为整数的条目。日志不写聊天正文、提示词原文、模型输出、姓名、路径或凭据；写入失败不改变业务结果。`SUMMARY_COUNTS` 定义 `new_jobs`、`unread_messages`、`chat_shortcut`、`message_cleanup` 各自的摘要计数键；`emit_summary` 只接受已知 workflow 并生成完整白名单键，清理的 `scan_complete`/`dry_run` 规范为 bool，其余计数转为整数，缺失/非法值补 0。事件名含 `run.start/run.end`、`phase.start/phase.end`、`step.start/step.end`、`action`、`node.start/node.end`、`llm.request/llm.response/llm.error`、`merge`、`guard.stop`、`summary` 与 `device.trace.unavailable`。`note_device_trace` 只写稳定 reason；停止哨兵只影响后续动作；`latency_summary` 统计耗时；`dispatch_run` 统一记录 CLI 生命周期。
 - `boss/`：BOSS 专属工作流及其支持模块，文件职责和更细合同见 `boss/AGENTS.md`。
 - `AGENTS.md`：本目录用途、文件与入口索引、共享边界和同步维护要求。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
