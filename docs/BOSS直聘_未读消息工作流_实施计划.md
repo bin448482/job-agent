@@ -1093,7 +1093,7 @@ python -m unittest discover -s tests -v
 
 本轮未修改 `actions/`、`cli/`、`database/`、`monitor`、`unread_graph.py`，未放宽任何硬断言，未改其它用例期望，未写任何真实薪资数值或个人数据；未操作手机/ADB、未读取真实画像/聊天、未调用正式业务库，不构成未读工作流实机验收。
 
-## 2026-12-10 明确拒绝后删除手机端会话（默认关闭，独立授权，离线完成，未实机）
+## 2026-12-10 明确拒绝后删除手机端会话（独立授权；初版默认关闭，同日后续改为默认开启）
 
 用户确认：未读工作流遇到明确拒绝（`intent=rejected`）时可删除手机端会话，本地 `hr_conversations`/`hr_messages` 记录保留；删除默认关闭、需单独授权；只有“确定无副作用”的失败允许一次有界恢复后再试一次，`unknown` 一律停止、不重试。
 
@@ -1143,3 +1143,12 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `UnreadReplyEntryTests`（草稿+授权发送一次并写审计、未授权零发送、`human_review`/`none` 零发送、定位不到 `not_found`、身份歧义 `blocked`、`performed` 不重复发送、`unknown` 阻断重放、视觉 hold 零点发送、`phase_timings` 固定键）10 方法；`tests/test_cli/test_workflow.py` 新增 `TestUnreadReplyCommand`（解析默认关闭授权、单行 JSON 与授权透传、`not_authorized` 退出码 1、缺 `--conversation`/`--serial` 退出码 2）5 方法。`python -m unittest discover -s tests -q` 480 项通过；`python -m unittest discover -s tests/test_workflows -q` 70 项通过；`git diff --check` 无错误。
 
 本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；单会话回复入口**未实机验证**，不宣称实机通过。
+
+## 2026-12-10 默认授权调整：删除被拒会话与单会话回复默认开启（离线完成，未实机）
+
+用户明确要求把两项改为默认开启，避免每次手工加参数：
+
+- `--authorize-delete-rejected` 改为 `argparse.BooleanOptionalAction`，默认 `True`；关闭方式为 `--no-authorize-delete-rejected`。删除仍只在 `intent=rejected` 后执行，仍要求身份唯一定位、`unknown` 立即停止不重试、只删手机端并保留本地 `hr_conversations`/`hr_messages`。
+- `--authorize-replies` 改为 `BooleanOptionalAction` 且解析期默认 `None`，由 `cli/main.py` 的 `_resolve_authorization_defaults` 按工作流补齐：`unread-reply` 默认 `True`，`unread-messages` 批量仍默认 `False`（一次影响多个真实 HR，保持显式开启）。
+
+批量 `unread-messages` 的文本回复默认值**未改变**；如需同样改为默认开启，需另行确认。测试：`tests/test_cli/test_workflow.py` 更新删除授权默认值与 `--no-` 透传、单会话授权默认开启，并新增默认关闭用例；`python -m unittest discover -s tests -q` 482 项、`tests/test_workflows` 70 项、`tests/test_database` 6 项通过。未实机验证。

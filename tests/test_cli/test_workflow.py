@@ -268,21 +268,21 @@ class TestUnreadDatabaseOverride(unittest.TestCase):
 
 
 class TestUnreadDeleteRejectedAuthorization(unittest.TestCase):
-    """--authorize-delete-rejected 默认关闭，且仅在显式给出时透传给未读图。"""
+    """--authorize-delete-rejected 默认开启，可显式用 --no- 关闭后透传给未读图。"""
 
-    def test_parser_defaults_off_and_accepts_explicit_flag(self):
-        """删除被拒会话独立授权默认关闭，显式传入才为真。"""
+    def test_parser_defaults_on_and_accepts_no_flag(self):
+        """删除被拒会话默认开启，显式关闭后为假。"""
 
         parser = _make_parser()
         default = parser.parse_args([
             "workflow", "unread-messages", "--serial", "synthetic",
         ])
-        self.assertFalse(default.authorize_delete_rejected)
-        enabled = parser.parse_args([
+        self.assertTrue(default.authorize_delete_rejected)
+        disabled = parser.parse_args([
             "workflow", "unread-messages", "--serial", "synthetic",
-            "--authorize-delete-rejected",
+            "--no-authorize-delete-rejected",
         ])
-        self.assertTrue(enabled.authorize_delete_rejected)
+        self.assertFalse(disabled.authorize_delete_rejected)
 
     def _invoke(self, extra):
         """按显式参数调用未读 CLI，返回退出码与批次调用替身。"""
@@ -324,10 +324,18 @@ class TestUnreadDeleteRejectedAuthorization(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertTrue(run_batch.call_args.kwargs["authorize_delete_rejected"])
 
-    def test_omitted_flag_defaults_to_false(self):
-        """未显式授权时透传默认 False，不删除任何会话。"""
+    def test_omitted_flag_defaults_to_true(self):
+        """默认开启时透传 True，允许在明确拒绝后删除手机端会话。"""
 
         result, run_batch = self._invoke([])
+
+        self.assertEqual(result, 0)
+        self.assertTrue(run_batch.call_args.kwargs["authorize_delete_rejected"])
+
+    def test_no_flag_is_passed_to_graph(self):
+        """显式 --no-authorize-delete-rejected 时透传 False，不删除任何会话。"""
+
+        result, run_batch = self._invoke(["--no-authorize-delete-rejected"])
 
         self.assertEqual(result, 0)
         self.assertFalse(run_batch.call_args.kwargs["authorize_delete_rejected"])
@@ -2034,8 +2042,8 @@ class TestUnreadReplyCommand(unittest.TestCase):
                 ])
             return result, stdout.getvalue(), runner
 
-    def test_parser_defaults_authorization_off_and_accepts_conversation(self):
-        """解析器接受 --conversation，--authorize-replies 默认关闭。"""
+    def test_parser_defaults_unset_and_accepts_conversation(self):
+        """解析器接受 --conversation；--authorize-replies 未指定时留空待按工作流补默认值。"""
 
         parser = _make_parser()
         default = parser.parse_args([
@@ -2043,12 +2051,25 @@ class TestUnreadReplyCommand(unittest.TestCase):
             "--conversation", self.CONVERSATION,
         ])
         self.assertEqual(default.conversation, self.CONVERSATION)
-        self.assertFalse(default.authorize_replies)
+        self.assertIsNone(default.authorize_replies)
         enabled = parser.parse_args([
             "workflow", "unread-reply", "--serial", "synthetic",
             "--conversation", self.CONVERSATION, "--authorize-replies",
         ])
         self.assertTrue(enabled.authorize_replies)
+        disabled = parser.parse_args([
+            "workflow", "unread-reply", "--serial", "synthetic",
+            "--conversation", self.CONVERSATION, "--no-authorize-replies",
+        ])
+        self.assertFalse(disabled.authorize_replies)
+
+    def test_omitted_authorization_allows_single_conversation_reply(self):
+        """单会话入口未显式给出授权时按默认开启把 True 透传给编排入口。"""
+
+        result, _output, runner = self._invoke(status="sent")
+
+        self.assertEqual(result, 0)
+        self.assertTrue(runner.call_args.kwargs["authorize_replies"])
 
     def test_sent_emits_single_json_line_and_passes_authorization(self):
         """已发送结果输出单行 JSON、退出码 0，并把授权透传给编排入口。"""

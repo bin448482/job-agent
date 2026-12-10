@@ -154,8 +154,11 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         help="未读工作流本次最多打开的未读会话数（正整数）",
     )
     workflow_parser.add_argument(
-        "--authorize-replies", action="store_true",
-        help="明确授权本次未读 HR 批量发送经策略核验的文本回复",
+        "--authorize-replies", action=argparse.BooleanOptionalAction, default=None,
+        help=(
+            "授权发送经策略核验的文本回复；unread-reply 默认开启，"
+            "unread-messages 需显式给出"
+        ),
     )
     workflow_parser.add_argument(
         "--authorize-resume", action="store_true",
@@ -170,10 +173,10 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         help="明确授权本次未读 HR 在非拒绝会话中请求交换电话一次",
     )
     workflow_parser.add_argument(
-        "--authorize-delete-rejected", action="store_true",
+        "--authorize-delete-rejected", action=argparse.BooleanOptionalAction, default=True,
         help=(
-            "明确授权本次未读 HR 删除被模型判为明确拒绝的会话"
-            "（仅手机端；默认关闭）"
+            "删除被模型判为明确拒绝的会话；默认开启，"
+            "用 --no-authorize-delete-rejected 关闭（仅手机端）"
         ),
     )
     workflow_parser.add_argument("--max-seconds", type=int, default=600, help="本次工作流的总时间预算秒数（默认：600）")
@@ -221,6 +224,15 @@ def _positive_conversation_limit(value: object) -> int | None:
     if type(value) is int and value > 0:
         return value
     return None
+
+
+def _resolve_authorization_defaults(args: argparse.Namespace) -> None:
+    """补齐文本回复授权缺省：单会话默认发送，批量工作流仍需显式开启。"""
+
+    if getattr(args, "command", None) != "workflow":
+        return
+    if getattr(args, "authorize_replies", None) is None:
+        args.authorize_replies = getattr(args, "workflow_id", None) == "unread-reply"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -364,6 +376,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser = _make_parser(settings)
         args = parser.parse_args(arguments)
         args.settings = settings
+        _resolve_authorization_defaults(args)
 
         if args.command == "doctor":
             return doctor_command(args)
