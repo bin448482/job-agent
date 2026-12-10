@@ -1463,7 +1463,10 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertEqual(runtime.counts["replies_sent"], 1)
 
     def test_reply_records_without_sending_when_replies_unauthorized(self):
-        """未授权回复时只记录决定，不调用发送路径。"""
+        """显式 --no-authorize-replies（运行时 False）只记录决定，不调用发送路径。
+
+        默认值已改为执行，因此未发送场景现在只对应显式关闭，而不是缺省。
+        """
 
         runtime, result, sent, _ = self._reply(authorize_replies=False)
 
@@ -1616,7 +1619,10 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         return result, audits, delete_calls
 
     def test_not_authorized_records_audit_without_delete(self):
-        """未授权时零删除，只记 not_authorized 审计并回落到原拒绝路径。"""
+        """显式 --no-authorize-delete-rejected 时零删除，只记 not_authorized 并回落。
+
+        删除默认已开启，因此未删除路径现在只对应显式关闭，而不是缺省。
+        """
 
         runtime = self._runtime(authorize=False)
         result, audits, delete_calls = self._execute(

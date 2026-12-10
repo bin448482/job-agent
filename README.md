@@ -82,15 +82,18 @@ python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL
 
 所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90）、`--monitor` 或 `--quiet`，沿用下述监控入口。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是九表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
 
-未读 HR 批次入口为 `python -m cli workflow unread-messages --serial SERIAL`。其发送与顶部动作各自需要独立授权：`--authorize-replies`（文本回复）、`--authorize-resume`、`--authorize-wechat`、`--authorize-phone`。明确拒绝（`intent=rejected`）后的手机端会话删除默认执行，可用 `--no-authorize-delete-rejected` 关闭：
+未读 HR 批次入口为 `python -m cli workflow unread-messages --serial SERIAL`。打开未读会话本身已消耗未读状态，因此五类动作默认全部执行：文本回复（`--authorize-replies`）、发简历（`--authorize-resume`）、换微信（`--authorize-wechat`）、换电话（`--authorize-phone`）与明确拒绝（`intent=rejected`）后的手机端会话删除（`--authorize-delete-rejected`）。每个开关都可用对应的 `--no-*` 关闭；关闭后该动作只走既有的决策/审计路径，不产生设备副作用。
 
 ```powershell
+# 默认执行全部动作
 python -m cli workflow unread-messages --serial SERIAL
-# 如需关闭默认删除
+# 只关闭文本回复，其余动作仍执行
+python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies
+# 关闭默认删除
 python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rejected
 ```
 
-该删除只作用于手机端会话（B4 `delete_conversation`），保留本地 `hr_conversations`/`hr_messages` 记录；每次尝试写一条 `rejected_delete` 审计决定。结果 `unknown` 或 `effect_may_have_occurred=true` 一律立即停止且不重试；只有“确定无副作用”的失败允许一次有界恢复后再试一次，仍失败即停止。该功能默认开启，可用 `--no-authorize-delete-rejected` 关闭；尚未实机验证。
+风险提示：默认会向 HR 自动发送文本回复、请求交换简历/微信/电话，并删除被判为明确拒绝的会话，请确认在无人值守时仍可接受。删除只作用于手机端会话（B4 `delete_conversation`），保留本地 `hr_conversations`/`hr_messages` 记录；每次尝试写一条 `rejected_delete` 审计决定。结果 `unknown` 或 `effect_may_have_occurred=true` 一律立即停止且不重试；只有“确定无副作用”的失败允许一次有界恢复后再试一次，仍失败即停止。默认执行与 `--no-*` 关闭均尚未实机验证。
 
 未读工作流的视觉审核改为“程序优先、模型兜底”，由 `.env` 的 `VISUAL_REVIEW_MODE` 控制：`fallback`（默认）下，程序能用结构证据给出确定结论时不调用视觉模型（未读筛选控件文本/列表状态、聊天页识别与控件、采集气泡方向、文本发送后 B2 的新增出站核验），只在结构未知/歧义时回退模型；`always` 恢复全量调用，用于回退。`fallback` 下顶部三入口联合审核与上下文审核、HR 意图推理在同一 superstep 并行执行，筛选审核（若仍需调用）与随后的列表读取也并行，减少串行等待。该策略尚未实机验证；如需完全回到旧行为，将 `VISUAL_REVIEW_MODE` 设为 `always`。
 

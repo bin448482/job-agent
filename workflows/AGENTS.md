@@ -56,7 +56,7 @@ python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]
 ### 2. 未读 HR 消息 `unread-messages`
 
 ```text
-python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N] [--authorize-replies | --no-authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--authorize-delete-rejected | --no-authorize-delete-rejected]
+python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N] [--authorize-replies | --no-authorize-replies] [--authorize-resume | --no-authorize-resume] [--authorize-wechat | --no-authorize-wechat] [--authorize-phone | --no-authorize-phone] [--authorize-delete-rejected | --no-authorize-delete-rejected]
   -> cli/commands/unread_messages.py
   -> workflows/boss/unread_messages.py:run_unread_message_batch
   -> workflows/boss/unread_graph.py:run_unread_graph
@@ -71,7 +71,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 - 回复前向上补读 JD 历史（`unread_capture.collect_conversation_history`）：最新视口业务消息（排除系统行）不超过 `HISTORY_SHORT_VIEWPORT_LIMIT`（8）视为短会话，不滚动、历史按空处理并标 `history_skipped_short_viewport`；否则向上滚到某次业务视图无变化或显式顶部即停，并受 `HISTORY_SCROLL_LIMIT`（6 次）与 `HISTORY_SCROLL_BUDGET_SECONDS`（20 秒）硬上限约束（超限 `history_partial=true`），再向下滚回底部（某次业务视图无变化或显式最新尾部即停）。回底后仍要求最新业务消息键未变且目标入站仍在，否则 `history_restore_unconfirmed` 暂停，不决策、不发送。
 - 顶部动作按目标会话和动作类型在 `graph_action` 去重；文本回复按入站消息键在 `hr_reply` 去重。
 - 所有外部动作在点击前预留，点击前写 `inflight`，未知结果只观察、不重放；证据不足或错会话暂停并保留现场。
-- `--authorize-replies` 与 `--authorize-resume/--authorize-wechat/--authorize-phone` 相互独立，缺省不执行对应副作用。
+- `--authorize-replies` 与 `--authorize-resume/--authorize-wechat/--authorize-phone` 相互独立；打开未读会话已消耗未读状态，故 CLI 侧五项动作（含删除）默认全部执行，只有对应 `--no-*` 显式关闭时才不执行该副作用并走既有 `*_not_authorized` 审计。仍可用 `--authorize-*` 显式开启；未实机验证。
 - `--max-conversations` 必须为正整数，并计入 pending 恢复和新未读采集；每次运行都要求 Profile 与语义适配器，不提供跳过模型判断的仅采集模式。
 - 同一业务库的未结根 operation 作为 LangGraph thread 复用，不同业务库使用独立检查点文件；图状态不保存聊天正文、截图字节、设备句柄或凭据。
 

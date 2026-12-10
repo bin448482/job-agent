@@ -1238,3 +1238,29 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 - 修复：`unread_pending` 恢复路径遇到 `identity_mismatch`、`identity_unavailable`、`identity_ambiguous` 或 `pending_identity_unavailable` 时，把该发现记为 `not_performed` 终态并路由回 `open_messages` 开始全新扫描，计数 `resume_abandoned`；审计写入失败才在 `resume_abandon_failed` 暂停；其它动作失败（如 `read_failed`）保持原暂停合同。不重放任何已发生的动作。
 - 测试：`tests/test_workflows/test_workflows.py` 新增 `UnreadResumeAbandonTests` 4 方法（身份不一致放弃并转新扫描、`RecordError` 同处理、非身份失败仍暂停、审计失败不继续）；`tests/test_workflows` 100 项、主 `discover` 482 项、`tests/test_database` 6 项通过。
 - 未验证：实机复验未做，需用户确认设备后再跑一次“中断 → 重跑”场景。
+
+## 2026-12-10 未读动作改为默认执行（离线完成，未实机）
+
+背景：打开未读会话本身已消耗未读状态，因此再要求额外授权没有意义。用户确认把未读相关动作全部改为默认执行，仅保留显式关闭用于调试。
+
+范围（全部默认开启）：
+
+- 文本回复 `--authorize-replies`
+- 发简历 `--authorize-resume`
+- 换微信 `--authorize-wechat`
+- 换电话 `--authorize-phone`
+- 拒绝后删除 `--authorize-delete-rejected`（此前已默认开启）
+
+实现：
+
+1. `cli/main.py` 的五个开关统一为 `argparse.BooleanOptionalAction`；其中 `--authorize-delete-rejected` 解析期即为 `True`，其余四项解析期保留 `None`，由 `_resolve_authorization_defaults` 仅对 `unread-messages`/`unread-reply` 补成 `True`。
+   - 为什么不在解析期直接 `default=True`：`workflow` 子解析器与 `cleanup` 共享；`cleanup_argument_error` 以“值为 True”识别用户显式传入了不支持的工作流授权参数。若解析期默认 `True`，每次 `cleanup` 都会被误判为 `authorize_replies_unsupported`。保留 `None` 让清理入口继续按“显式传入”检测，同时不改变其原有行为。
+2. 透传布尔值保持不变：`unread-messages`/`unread-reply` 命令仍把 `authorize_*` 作为布尔传给 `run_unread_message_batch`/`run_unread_reply`；`--no-*` 时为 `False`，走既有 `*_not_authorized` 决策/审计路径，零设备副作用。
+3. 兼容：旧写法 `--authorize-resume` 等仍可用（显式传入不报错，与默认一致）。
+4. 未放宽任何合同：unknown 不重放、只点一次、发送后核验、identity/审计、数字兜底均未改。
+
+风险：默认会向 HR 自动发送文本回复、请求交换简历/微信/电话，并删除被判为明确拒绝的会话；无人值守时需要确认可接受。
+
+测试：`tests/test_cli/test_workflow.py` 把原 `TestUnreadDeleteRejectedAuthorization` 扩展为 `TestUnreadActionAuthorizations`：显式/`--no-*` 解析、默认调用五个参数全部为 `True`、逐个 `--no-*` 只关闭对应动作；`unread-reply` 新增 `--no-authorize-replies` 透传 `False` 的用例。`tests/test_workflows/test_workflows.py` 两个“未授权”方法仅更新说明，明确现在只对应显式 `--no-*`。`python -m unittest discover -s tests/test_workflows -q` 100 项、`python -m unittest discover -s tests -q` 482 项通过；`git diff --check` 无错误。
+
+本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；默认执行与 `--no-*` 关闭均**未实机验证**，不宣称实机通过。
