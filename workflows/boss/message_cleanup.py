@@ -12,6 +12,7 @@ import json
 import math
 import re
 import time
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as datetime_time, timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from actions.boss.messages import (
 from actions.boss.types import BossActionError, DeleteConversationResult, ListPage, PageKind, PageState
 from actions.device.trace import trace_unavailable_marker
 from workflows import monitor
+from database.queries import InboxQueryError, has_pending_followup_for_ref
 
 if TYPE_CHECKING:
     from workflows.context import RunContext
@@ -95,6 +97,7 @@ _CLEANUP_SUMMARY_KEYS = (
     "skipped_identity_incomplete",
     "skipped_identity_ambiguous",
     "skipped_unsupported_kind",
+    "skipped_pending_followup",
 )
 
 
@@ -802,6 +805,9 @@ class _DeleteState:
     deleted: int = 0
     not_performed: int = 0
     unknown: int = 0
+    skipped_pending_followup: int = 0
+    skipped_pending_keys: set[tuple[str, ...]] = field(default_factory=set)
+    pending_contacts: frozenset[str] | None = None
     audit_failed: int = 0
     # 删除批次只清除运行前已有筛选、从不应用“已读”筛选，固定为 False。
     filter_applied: bool = False
@@ -922,6 +928,7 @@ def _delete_result(
         "skipped_identity_incomplete": counts["identity_incomplete"],
         "skipped_identity_ambiguous": counts["identity_ambiguous"],
         "skipped_unsupported_kind": counts["unsupported_kind"],
+        "skipped_pending_followup": state.skipped_pending_followup,
         "pending_unread": counts["pending_unread"],
         "unread_unknown": counts["unread_unknown"],
         # 逐屏定位删除不再先全量扫描再回头重定位，该字段保留为固定 0 以兼容输出。
@@ -1053,6 +1060,7 @@ def _seek_oldest(
 def _collect_screen_candidates(
     page: ListPage[ConversationSummary],
     state: _DeleteState,
+    ctx: "RunContext",
     *,
     now: datetime,
     cutoff: datetime,
@@ -1089,18 +1097,83 @@ def _collect_screen_candidates(
         status = _classify_delete_candidate(
             item, now=now, cutoff=cutoff, identity_ambiguous=ambiguous,
         )
+        pending_reason = None
+        if status == "eligible" or (
+            status == "identity_incomplete"
+            and item.kind is ConversationKind.HR
+            and is_cleanup_eligible(parse_conversation_time(item.timestamp_text, now=now), cutoff)
+        ):
+            pending_reason = _pending_followup_reason(ctx, state, item.ref)
+        if pending_reason is not None:
+            pending_key = _scan_identity(item)
+            if pending_key not in state.skipped_pending_keys:
+                state.skipped_pending_keys.add(pending_key)
+                state.skipped_pending_followup += 1
         if journal is not None:
             _emit(
                 journal,
                 "candidate",
                 action=_target_hash(_scan_identity(item)),
                 status=("expired" if status == "eligible" else "not_eligible"),
-                reason=status,
+                reason=pending_reason or status,
             )
         _record_outcome(state.scan, _scan_identity(item), status)
-        if status == "eligible" and identity is not None:
+        if status == "eligible" and identity is not None and pending_reason is None:
             candidates.append((identity, _freeze_identity(item.ref)))
     return candidates
+
+
+def _legacy_pending_followup_contacts(ctx: "RunContext", state: _DeleteState) -> frozenset[str]:
+    """Load normalized contacts with pending followups for legacy conversation keys.
+
+    This temporary read-only fallback protects old `boss:observed:*` records until T7
+    unifies contact matching and conversation-key derivation.
+    """
+
+    if state.pending_contacts is None:
+        rows = ctx.connection.execute(
+            """SELECT DISTINCT c.contact_name
+               FROM workflow_decisions AS wd
+               JOIN operation_records AS op ON op.operation_id = wd.operation_id
+               JOIN hr_messages AS m ON m.message_key = wd.subject_key
+               JOIN hr_conversations AS c ON c.conversation_key = m.conversation_key
+               WHERE op.workflow_id = 'unread_hr' AND wd.workflow_id = 'unread_hr'
+                 AND wd.decision_type = 'hr_followup'
+                 AND wd.subject_type = 'message' AND wd.action_result = 'pending'"""
+        ).fetchall()
+        state.pending_contacts = frozenset(
+            value for row in rows
+            if (value := _normalized_field(row[0])) is not None
+        )
+    return state.pending_contacts
+
+
+def _pending_followup_reason(
+    ctx: "RunContext", state: _DeleteState, ref: ConversationRef,
+) -> str | None:
+    """Return the exact or conservative contact-match reason before cleanup deletion."""
+
+    if ref.identity_ambiguous:
+        return None
+    try:
+        match = has_pending_followup_for_ref(ctx.connection, ref)
+    except InboxQueryError as error:
+        if str(error) != "inbox_ref_identity_incomplete":
+            # Unreadable inbox state cannot prove that deletion is clear.
+            return "pending_followup_contact" if _normalized_field(ref.contact) else "pending_followup_exact"
+        match = {"has_pending": False}
+    except sqlite3.Error:
+        return "pending_followup_contact" if _normalized_field(ref.contact) else "pending_followup_exact"
+    if match.get("has_pending"):
+        return "pending_followup_exact"
+    contact = _normalized_field(ref.contact)
+    if contact:
+        try:
+            if contact in _legacy_pending_followup_contacts(ctx, state):
+                return "pending_followup_contact"
+        except sqlite3.Error:
+            return "pending_followup_contact"
+    return None
 
 
 def _settled_result(*, top_proven: bool, gap: bool) -> tuple[bool, str]:
@@ -1183,7 +1256,7 @@ def _delete_by_screen(
             return False, "unsupported_page"
         state.scan.page = current.page or state.scan.page
         candidates = _collect_screen_candidates(
-            current, state, now=now, cutoff=cutoff,
+            current, state, ctx, now=now, cutoff=cutoff,
             journal=journal, screen_index=screen_index, emit_screen=emit_screen,
         )
         emit_screen = False
