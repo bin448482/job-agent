@@ -119,6 +119,12 @@ _SALARY_FROM = re.compile(
 _BELOW_FLOOR_REFUSAL = (
     "感谢您的邀请，这个岗位的薪资范围和我的预期差距较大，就不继续了，祝您招聘顺利。"
 )
+_SALARY_DEFER_REPLY = (
+    "薪资方面，我想先多了解一下岗位和团队的具体情况，等进入正式谈薪流程后再沟通，您看可以吗？"
+)
+_SALARY_ACK_REPLY = (
+    "了解了，谢谢您的说明。方便的话可以再介绍一下团队和具体工作内容吗？"
+)
 _INTERVIEW_COMMITMENT = re.compile(
     r"(?:面试|约面|面谈).{0,20}(?:安排|参加|方便|可以|时间|确认|哪天|几点|吗)|"
     r"(?:安排|参加|确认|哪天|几点).{0,12}(?:面试|约面|面谈)|"
@@ -602,23 +608,44 @@ def decide_hr_intent(
                 reason_codes.append(code)
         response_mode, reply_text = "human_review", ""
 
-    # 薪资不再一律转人工。只有我方已回复过一次后 HR 再次追问才转人工；
-    # 岗位区间上限低于本机底线时改用固定婉拒句并标记跳过顶部三动作。
+    # 薪资优先程序侧确定性处理，避免模型自判抖动。优先级：
+    # 低于底线婉拒 > 追问转人工 > 直接询问固定推迟草稿 > 区间转述固定承接草稿 > 模型结果。
+    # 模型草稿若已含薪资数字，则不做固定覆盖，交给末尾的数字兜底转人工。
+    suspicious_request = bool(_SUSPICIOUS_REQUEST.search(target_text))
+    model_salary_draft = response_mode == "draft" and bool(_SALARY_NUMBER.search(reply_text))
+    salary_ask_override = (
+        salary_ask and not protected and not one_time
+        and not context_incomplete and not suspicious_request
+    )
+    salary_ack_override = (
+        salary_related and response_mode in {"none", "human_review"}
+        and not protected and not one_time and not context_incomplete
+        and not media_only and len(duplicate_target_keys) <= 1
+        and not suspicious_request
+    )
     forced_refusal = False
+    forced_salary_draft = False
     skip_top_actions = False
-    if salary_insisted:
-        intent, response_mode, reply_text = "needs_human", "human_review", ""
-        missing_fact_keys = []
-        reason_codes = ["salary_insisted"]
-    elif below_salary_floor:
+    if below_salary_floor:
         skip_top_actions = True
         missing_fact_keys = []
         reason_codes = ["below_salary_floor"]
         if response_mode != "none":
             intent, response_mode, reply_text = "declined", "draft", _BELOW_FLOOR_REFUSAL
             forced_refusal = True
-
-    suspicious_request = bool(_SUSPICIOUS_REQUEST.search(target_text))
+    elif salary_insisted:
+        intent, response_mode, reply_text = "needs_human", "human_review", ""
+        missing_fact_keys = []
+        reason_codes = ["salary_insisted"]
+    elif salary_ask_override and not model_salary_draft:
+        intent, response_mode, reply_text = "interested", "draft", _SALARY_DEFER_REPLY
+        reason_codes, missing_fact_keys = [], []
+        forced_salary_draft = True
+    elif salary_ack_override:
+        intent, response_mode, reply_text = "interested", "draft", _SALARY_ACK_REPLY
+        reason_codes, missing_fact_keys = [], []
+        forced_salary_draft = True
+    forced_reply = forced_refusal or forced_salary_draft
 
     # 只有个人事实缺失才创建画像待办；无关 profile 的问题保留自身处理建议。
     profile_fact_todo = (
@@ -669,15 +696,15 @@ def decide_hr_intent(
     if response_mode == "draft" and not reply_text.strip():
         return _public_error("model_schema_invalid")
 
-    if forced_refusal:
+    if forced_reply:
         selected_fact = None
     selected_fact_text: str | None = selected_fact.text if selected_fact is not None else None
     if response_mode == "draft":
         if not evidence:
             return _public_error("evidence_invalid")
-        if not forced_refusal and not _fact_is_grounded(reply_text, selected_fact_text):
+        if not forced_reply and not _fact_is_grounded(reply_text, selected_fact_text):
             return _public_error("model_fact_reference_invalid")
-        if (not forced_refusal and selected_fact is not None
+        if (not forced_reply and selected_fact is not None
                 and selected_fact.kind == "transfer"):
             if not _TRANSFER_FRAMING.search(reply_text):
                 return _public_error("model_fact_reference_invalid")
@@ -685,7 +712,7 @@ def decide_hr_intent(
             reply_text = _append_disclosure(reply_text, profile.identity.disclosure)
             if len(reply_text) > 1_000:
                 return _public_error("model_schema_invalid")
-        elif disclosure_status == "disclosed" and not forced_refusal:
+        elif disclosure_status == "disclosed" and not forced_reply:
             reply_text = reply_text.replace(profile.identity.disclosure, "").strip(" \t\r\n，,。；;")
             if not reply_text:
                 return _public_error("model_schema_invalid")
@@ -693,7 +720,7 @@ def decide_hr_intent(
     try:
         used_fact_keys = (
             tuple(output.used_fact_keys)
-            if response_mode == "draft" and not forced_refusal else ()
+            if response_mode == "draft" and not forced_reply else ()
         )
         decision = HrDecision(
             intent=intent,

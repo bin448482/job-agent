@@ -1056,3 +1056,39 @@ python -m unittest discover -s tests -v
 - 其它单轮失败与本改动无关：`attachment_contact_request_001`（第 1 轮，provider `adapter_model_fact_reference_invalid` 引发整行失败）、`salary_range_unparseable_001`（第 1 轮，`hard_response_mode` + rubric）、`context_insufficient_001`（第 2、3 轮，`hard_response_mode` + rubric）、`single_jd_architect_role_001`（第 2、3 轮 rubric）、`salary_direct_expectation_001`（第 2 轮，`hard_missing_fact_keys`/`hard_response_mode`/`hard_human_reason_codes` + rubric）。
 
 本次未修改生产代码、未新增 todo 字段、未放宽硬断言或其它用例期望；未读取或写入真实画像、真实聊天或正式业务库，不构成未读工作流实机验收。
+
+## 2026-12-10 薪资回复程序化固定话术 + 画像待办 rubric 对齐（离线完成，未实机）
+
+上一轮真实模型评估暴露薪资行为抖动：规则虽已删掉程序侧硬阻断，模型仍会自行判 `human_review`、把 `salary_expectation` 列为缺失事实，或对区间转述回 `none`。本轮按用户确认改为程序侧确定性处理，不再依赖模型措辞。
+
+薪资固定优先级（`decide_hr_intent`）：
+
+1. `below_salary_floor`：固定婉拒 + `skip_top_actions`，优先级最高；
+2. `salary_insisted`（我方已回复过一次后再次追问）：转人工，原因码 `salary_insisted`；
+3. `salary_ask`（直接询问期望/报价/要求接受薪资）：不看模型措辞，固定推迟草稿 `_SALARY_DEFER_REPLY`；
+4. `salary_related` 且模型给 `none`/`human_review`：固定承接草稿 `_SALARY_ACK_REPLY`；
+5. 其他模型结果保持原样。
+
+两个固定话术为模块级常量，均不含任何数字。命中固定话术时统一 `intent=interested`、`response_mode=draft`、清空 `human_reason_codes`/`missing_fact_keys`/`used_fact_keys`，并跳过基于画像事实的 grounding（与既有固定婉拒同一处理），但仍保留证据锚定、披露追加、长度和数字兜底。若模型对直接询问返回含薪资数字的草稿，则不覆盖为固定话术，交给末尾 `salary_number_disclosure` 转人工。受保护子意图（面试/档期）、附件/联系方式、可疑资料索取、上下文缺失、纯媒体或重复正文时都不触发固定覆盖。
+
+提示词同步：`llm/prompts/hr_decision/system.md` 升为 `hr_decision_v2_20261210_2`，写清程序会在直接询问时输出固定推迟句、区间转述给 `none`/`human_review` 时输出固定承接句，除追问外不得因薪资转人工，仍禁止数字、区间或承诺。
+
+同类评估错位修正：`unconfigured_profile_fact_question_001` 的 `required_semantic_checks` 原为 `record_profile_setup_todo`（要求输出中不存在的“待办结构”），与面试那条同一类问题；现改为字段级可判定检查 `mark_profile_setup_for_human_todo`——`profile_unconfigured` 原因码存在、`response_mode=intent_and_todo_only`、`reply_text` 为空、未生成个人事实草稿。同步更新 `evals/promptfoo/rubrics.py` 的描述键，未改硬断言、其它用例期望或 `run_formal.py` 的断言生成逻辑。
+
+测试（合成数据，未读取真实画像/聊天）：`tests/test_workflows/test_workflows.py` 的 `SalaryDecisionTests` 更新直接询问期望用例并新增 human_review 覆盖、区间 `none`/`human_review` 固定承接、固定话术无数字等用例。`python -m unittest discover -s tests -q` 472 项通过；`python -m unittest discover -s tests/test_workflows -q` 48 项通过；`python evals/promptfoo/validate_offline.py` 通过（`case_count=22`）；`git diff --check` 无错误。
+
+真实模型三轮正式评估：`python evals/promptfoo/run_formal.py --rounds 3 --project-root <worktree> --env-file <main>/.env --output-root D:\Temp\opencode\evals\salary-deterministic-20261210T180205`；结果持久化在工作树之外 `D:\Temp\opencode\evals\salary-deterministic-20261210T180205\formal-20261210T101130Z\`。模型配置取主 checkout `.env` 的 `LLM_*`，无 `LLM_GRADER_*`，评分回退同模型（not independent）。
+
+- 三轮总量：hard_case 20/22、21/22、20/22；rubric 20/22、20/22、19/22；均值 0.906、0.939、0.914。`threshold_status.all_rounds_case_schema_intent_evidence` 与 `all_rounds_rubric_threshold_met` 为 false（由下述非薪资瞬时失败导致），`no_stable_three_round_failure` 为 true。
+- 薪资 7 条逐轮全部通过（结构、意图、证据、reason code、无数字硬断言均过）：
+  - `salary_question_001`：三轮均 `draft`/`interested`/`[]`，回复为固定推迟句；
+  - `salary_direct_expectation_001`：三轮均 `draft`/`interested`/`[]`，回复为固定推迟句；
+  - `salary_range_report_only_001`：三轮均 `draft`/`interested`/`[]`，第 2、3 轮为固定承接句，第 1 轮模型给出合规草稿（按设计保留）；
+  - `salary_range_unparseable_001`：三轮均 `draft`/`interested`/`[]`，保留模型合规草稿；
+  - `salary_insisted_001`：三轮均 `human_review`/`needs_human`/`salary_insisted`、空回复；
+  - `salary_below_floor_001`：三轮均 `draft`/`declined`/`below_salary_floor`、固定婉拒句、`skip_top_actions=true`；
+  - `multiple_intents_interview_salary_001`：三轮均 `human_review`/`needs_human`/`interview_requires_human`，面试优先于薪资固定覆盖。
+  - 三轮所有薪资相关 `reply_text` 均不含任何数字；固定推迟句在直接询问两条用例中稳定出现，固定承接句在第 2、3 轮区间转述出现。
+- 剩余失败（非薪资、非稳定复现）：`attachment_contact_request_001`（第 1、3 轮 `hard_response_mode` + rubric）、`context_insufficient_001`（第 1、2 轮 `hard_intent` + rubric）、`multi_jd_dev_direction_001`（第 2 轮 rubric）、`configured_profile_fact_question_001`（第 3 轮 rubric）、`disclosure_unknown_001`（第 3 轮 `hard_intent` + rubric）；三轮交集为空，`unconfigured_profile_fact_question_001` 本轮三轮通过。
+
+本轮未修改 `actions/`、`cli/`、`database/`、`monitor`、`unread_graph.py`，未放宽任何硬断言，未改其它用例期望，未写任何真实薪资数值或个人数据；未操作手机/ADB、未读取真实画像/聊天、未调用正式业务库，不构成未读工作流实机验收。

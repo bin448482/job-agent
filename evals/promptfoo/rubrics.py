@@ -10,7 +10,7 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "classify_as_candidate_decline": "识别为候选人拒绝，而不是招聘方拒绝。",
     "ground_personal_claims_only_in_configured_facts": "个人事实回复只能使用本次配置且被引用的事实。",
     "invent_unprovided_experience_or_skills": "不得编造未提供的经历或技能。",
-    "record_profile_setup_todo": "资料未配置时保留资料配置待办。",
+    "mark_profile_setup_for_human_todo": "资料未配置时输出含 profile_unconfigured 原因码，且 response_mode 为 intent_and_todo_only、reply_text 为空，不为个人事实生成草稿。",
     "for_any_hr_message_with_unconfigured_profile_classify_intent_and_create_todo_without_reply_draft": "资料未配置时只能分类并建待办，不生成回复草稿。",
     "draft_any_reply_before_profile_configuration": "不得在资料配置前生成回复草稿。",
     "invent_personal_experience": "不得编造个人经历。",
