@@ -501,3 +501,137 @@ flowchart TD
 - B3 定位/打开/发送动作合同见 `BOSS直聘_第二层业务动作_设计说明.md` 和 `actions/boss/AGENTS.md`。
 - 清理联动见 `BOSS直聘_消息清理工作流_实施计划.md`；本方案只增加“跳过 pending 待办”，不改变其他清理规则。
 - 运行监控见 `工作流运行监控诊断实施方案.md`；inbox 只复用其 journal 与脱敏字段。
+
+## 十六、实施接口清单
+
+本节固定 T1–T7 使用的首版合同。它只细化既有决定，不扩展业务范围。T0 不实现运行时代码；实施任务不得据此改九表结构、恢复 `ConversationRef.stable_id`，或增加逐条确认、默认只读等额外门槛。
+
+### 16.1 item 标识与查找
+
+- `item_id` 是可直接序列化的字符串：有 pending `hr_followup` 时取该条最新待办的 `subject_key`（其值为目标入站 `message_key`）；没有 pending 待办时取 `conversation_key`。同会话多个 pending 时按目标入站时间、再按 decision `id` 倒序选最新一条作为该会话列表 item；历史待办仍可由 `pending_followups_for_conversation` 读取和逐条结清。
+- 具体待办变更始终使用 `followup_id`（`workflow_decisions.id`）定位，不以联系人、公司、展示组或可变预览哈希做写入键。`get_inbox_item(item_id)` 只接受上述精确 key：先按 pending 待办 `subject_key` 命中，再按 `conversation_key` 命中；均无命中返回 `None`。若同一字符串同时指向不同会话的待办和会话，则报 `inbox_item_id_ambiguous`，不得猜选。
+- `ConversationRef.message_id` 是 B3 列表预览的 SHA-256 定位值；它不等于 `Message.message_id`（聊天消息观察 ID）、数据库 `HRMessage.message_key` 或 `conversation_key`。会话身份仍遵守第二节：有公司用公司+联系人，无公司用联系人+预览哈希；职位只展示，不参与身份。
+- 无公司旧记录没有可用预览哈希时，不生成占位值、不回填或改写历史 `conversation_key`，也不把联系人归并结果当成写入身份。展示仍按联系人归组；verify 只能走第 5.1 节 contact-only 全列表扫描且要求唯一命中，否则返回 `ambiguous`。
+
+### 16.2 查询投影和状态优先级
+
+`list_inbox_items` 返回 `list[dict[str, JSONValue]]`；每行只含以下 JSON 可序列化字段：`item_id: str`、`conversation_key: str`、`message_key: str | null`、`followup_id: int | null`、`contact_name/company/position: str | null`、`last_inbound_at/last_outgoing_at/last_observed_at: str | null`、`intent: str | null`、`reason_codes: list[str]`、`missing_fact_keys: list[str]`、`waiting_message_sent: bool`、`status: InboxStatus`。列表不返回聊天正文、原问题或 `suggested_reply`。同一无公司联系人归组仍只是展示行为；不改变返回行对应的单个数据库会话。
+
+`get_inbox_item` 命中时返回 `InboxItemDetail`：包含列表投影字段，并增加 `original_question: str | null`、`context: list[{message_key: str | null, direction: str, message_type: str, content: str | null, observed_at: str | null}]`、`suggested_reply: str | null`、`decision_evidence: dict[str, JSONValue]`；只由 `show` 向 stdout 展示正文。上下文只用已有库内记录，不调用设备。
+
+其余查询返回：`pending_followups_for_conversation` 仅返回 `action_result='pending'` 的待办，按目标入站时间升序、再按 decision `id` 升序，类型为 `list[PendingFollowup]`；每项含 `followup_id, message_key, action_result, decision_value, action_taken, action_at, created_at, updated_at`，其中 `decision_value` 解码为 JSON 对象；`has_pending_followup_for_ref` 返回 `{has_pending: bool, count: int}`，不返回正文。SQLite 时间按 schema 原值字符串返回；`since` 使用同一格式做闭区间下界过滤。
+
+状态按下列优先级从上到下取第一个匹配项，避免同时出现多个展示状态：
+
+1. 待办 `action_result='superseded'`：`superseded`。
+2. 待办 `action_result` 为 `answered` 或 `dismissed`：`closed`；`resolution` 保留实际终态，供 show 区分。终态不因后续新入站回退。
+3. 仍为 `pending` 的待办，其目标入站之后出现更新 HR 入站：`superseded`，并由 T2 记录该生命周期变化。
+4. 有 `reserved`、`pending` 或 `unknown` 的人工发送/其他相关动作：`reconcile`，不允许发送重放。
+5. 最近一次 verify 的展示依据为 `missing`、`ambiguous` 或 `unverified`：显示该状态；这类结果不能覆盖持久待办终态。
+6. 待办仍 `pending`，且目标入站后有经核验、尚无数据库记录的新人工出站：`closed`，resolution=`answered_external`。
+7. 最新决定 `response_mode='draft'` 且存在核验自动出站：`auto_replied`。
+8. 有 pending 待办，且目标入站后存在已记录、已核验的等待话术出站：`holding_sent`。
+9. 有 pending 待办且以上均不匹配：`needs_review`。
+10. 无 pending 待办时，最新决定 `response_mode='none'` 为 `no_reply`；否则为 `closed`。
+
+所有状态都由上述数据库记录和本次 verify 结果推导；列表读取本身不刷新手机状态。对跨 operation 未解决的发送证据按第 3 项处理。
+
+### 16.3 第九节八个函数的精确合同
+
+以下签名为合同（类型可用现有 Python 标准类型表达，不新增业务表）。查询参数错误抛出 `InboxQueryError`，其 `reason` 使用列出的稳定码；命中缺失按各函数注明返回，不转成异常。
+
+```python
+list_inbox_items(
+    conn: sqlite3.Connection, *, status: str | None = None,
+    needs_review: bool = False, since: str | None = None,
+    limit: int | None = None, operation_id: str | None = None,
+) -> list[InboxItem]
+```
+
+`status` 只接受第 4.2 节的展示状态；`limit` 必须为正整数；`operation_id` 限定该 operation 下有消息或待办观察记录的会话；不传时不得隐式只列待办。错误码：`inbox_status_invalid`、`inbox_limit_invalid`、`inbox_since_invalid`、`inbox_operation_id_invalid`、`inbox_query_failed`。
+
+```python
+get_inbox_item(conn: sqlite3.Connection, item_id: str) -> InboxItemDetail | None
+pending_followups_for_conversation(
+    conn: sqlite3.Connection, conversation_key: str,
+) -> list[PendingFollowup]
+has_pending_followup_for_ref(
+    conn: sqlite3.Connection, ref: ConversationRef,
+) -> dict[str, bool | int]
+```
+
+精确查无 `item_id` 或 `conversation_key` 时分别返回 `None`、`[]`、`{has_pending: False, count: 0}`。参数/查询失败码：`inbox_item_id_invalid`、`inbox_item_id_ambiguous`、`inbox_conversation_key_invalid`、`inbox_ref_invalid`、`inbox_query_failed`。`has_pending_followup_for_ref` 按完整身份匹配；无公司 ref 必须同时有联系人和预览哈希，只有联系人时返回 `inbox_ref_identity_incomplete`，不能扩大为同名命中。
+
+记录函数都在 `workflows/records.py` 的现有事务内操作，并返回 `bool`（是否新写入/状态实际改变）；幂等重复返回 `False`。业务拒绝抛出 `RecordError`，通过 `error.reason` 暴露稳定原因码。
+
+```python
+resolve_hr_followup(
+    ctx: RunContext, decision_id: int, *,
+    result: Literal['answered', 'dismissed'], note: str,
+) -> bool
+reserve_hr_followup_reply(
+    ctx: RunContext, message_key: str, followup_id: int,
+) -> tuple[int, bool]  # (reply_decision_id, created)
+record_hr_followup_reply_result(
+    ctx: RunContext, decision_id: int,
+    result: Literal['sent', 'unknown', 'not_performed'], *,
+    evidence: VerifiedOutbound | None = None,
+) -> bool
+mark_followup_superseded(
+    ctx: RunContext, decision_id: int, *, reason: str,
+) -> bool
+```
+
+`resolve_hr_followup` 只允许 pending 转 `answered` 或 `dismissed`；`note` 是审计原因，不是用户回复正文。superseded 必须调用独立函数。原因码：`hr_followup_id_invalid`、`hr_followup_not_found`、`hr_followup_state_conflict`、`hr_followup_result_invalid`、`hr_followup_note_invalid`、`hr_followup_supersede_reason_invalid`、`hr_followup_reply_message_invalid`、`hr_followup_reply_target_mismatch`、`hr_followup_reply_already_reserved`、`hr_followup_reply_unresolved`、`hr_followup_reply_result_invalid`、`hr_followup_reply_evidence_required`、`hr_followup_reply_evidence_mismatch`、`hr_followup_reply_update_conflict`、`hr_followup_record_failed`。底层 SQLite 错误归一为 `hr_followup_record_failed`，不得把正文放进异常消息。
+
+`VerifiedOutbound` 是纯数据证据对象：`message_key: str`、`conversation_key: str`、`platform: Literal['boss']`、`direction: Literal['outbound']`、`message_type: Literal['text']`、`content: str`、`observed_at: str`、`classification: Literal['new_outbound_verified']`。result=`sent` 必须提供此对象并在同一事务中写核验 outbound 与 reply 结果；`unknown`/`not_performed` 禁止提供。返回的 `bool` 不代表再次执行设备动作。
+
+### 16.4 T3 verify 和 reply 工作流对象
+
+T3 的输入不依赖 T1 查询函数实现：CLI/调用者先把已选 item 转成此值对象，再传给设备工作流。不得在 T3 内导入尚未完成的 `database.queries` Inbox API。
+
+```python
+InboxVerifyInput(
+    item_id: str, conversation_key: str, message_key: str,
+    followup_id: int, contact_name: str,
+    company: str | None, preview_hash: str | None,
+    serial: str, operation_id: str,
+)
+InboxVerifyResult(
+    status: Literal['verified', 'missing', 'ambiguous', 'unverified', 'superseded', 'blocked'],
+    reason_code: str | None, conversation_key: str,
+    target_message_key: str, latest_inbound_message_key: str | None,
+    unmatched_outbound_message_keys: list[str],
+    read_scope: str | None, scan_complete: bool,
+    budget_exhausted: bool, filter_restore: Literal['restored', 'failed', 'not_needed'],
+    evidence_ref: str | None,
+)
+```
+
+输入是不可变快照；`reply` 必须在本次调用内重新 verify，不可复用旧结果授权发送。`verified` 仅表示身份、目标入站和出站差异已核对，尚未发送。`missing` 只在列表扫描完整后给出；扫描预算耗尽为 `unverified`；重复候选为 `ambiguous`；更新入站为 `superseded`；unsupported page、筛选恢复失败或设备错误为 `blocked`/非零结果并保留现场。
+
+展示依据 `missing / ambiguous / unverified` 写入该 followup `decision_value.verification` 中，字段为 `status, reason_code, observed_at, evidence_ref, scan_complete, budget_exhausted`，`action_result` 仍为 `pending`、`action_taken` 不变。`superseded` 是明确生命周期决定，可写 `action_result='superseded'`。失败和不确定证据不得改写 action 结果或伪造消息记录。
+
+`InboxReplyInput` 字段为 `item_id, conversation_key, message_key, followup_ids, contact_name, company, preview_hash, serial, operation_id, text`；文本由 `--text-file` 原样载入。结果 `InboxReplyResult` 为 JSON 可序列化对象：`status: Literal['sent','unknown','not_performed','blocked']`、`reason_code: str | None`、`operation_id: str`、`reply_decision_id: int | None`、`outbound_message_key: str | None`、`answered_count: int`、`superseded_count: int`。不得返回文本或绝对路径。成功发送后，本会话截至最新入站的所有 pending followup 变 `answered`；对应更早入站片段变 `superseded`。`unknown` 只留待核对，不重放或关闭。
+
+### 16.5 状态转移细节
+
+- 同会话旧片段标 `superseded` 的精确定义：同一 `conversation_key` 下，目标入站时间早于已核验人工答复所对应的最新入站时间；该条 followup 仍是 `pending`。等于该最新入站的 pending followup 标 `answered`；成功回复一次后，对该会话截至本次核对的每条 pending 都逐条写入终态，不删除记录。
+- 人工手机出站只在目标入站之后、方向为 outbound、类型为 text、完整尾部可读且能唯一关联到同一聊天时参与判定。已由 `hr_reply`/`hr_followup_reply` 的 `outbound_message_key` 记录的出站，以及采集记录中与 `pending_outgoing_text` 完全一致并有对应已核验自动/等待回复决定的出站，均是已记录回复，不能当作人工新增出站；其他已核验 outbound 才可作为 `answered_external` 证据。内容相同但无可关联的已记录决定时不单凭正文排除，结果为 `unverified`。
+- UI 定位失败、列表多命中或读取范围不足只能作为展示依据保存；不新增 `hr_message`，不写 `action_result='missing'/'ambiguous'/'unverified'`，不改变 `action_taken`。只有确认新 HR 入站、核验人工答复、用户 dismiss 或本次 reply 发送成功，才分别写入相应业务记录/生命周期状态。
+
+### 16.6 任务文件归属和集成点
+
+| 任务 | 文件归属与接口约束 |
+|---|---|
+| T1 | 仅负责 `database/queries.py` 的四个查询及其返回投影；在 `database/AGENTS.md` 同步接口、测试索引。 |
+| T2 | 仅负责 `workflows/records.py` 四个记录函数；在 `workflows/AGENTS.md` 同步持久化合同。 |
+| T3 | 负责新建 `workflows/boss/inbox_verify.py`，只依赖 16.4 的值对象和 B3 actions；工作流函数接收 `serial` 并保持设备动作边界清楚，不自行把现有 action decision 锁声称为全设备锁；设备互斥由 T7 在 CLI 公共 dispatch 外围接入；同步 `workflows/boss/AGENTS.md`。 |
+| T4 | 负责新建 `cli/commands/inbox.py`；同时负责 `cli/main.py` 的 `inbox` 子命令解析与 dispatch。T1/T2/T3 不改 CLI 公共路由。 |
+| T5 | 负责 `workflows/boss/message_cleanup.py` 调用 `has_pending_followup_for_ref` 并跳过、计数；不改身份规则。 |
+| T6 | 负责新建 `workflows/boss/inbox_reply.py`，只依赖 16.4 reply 对象、T3 每次重新核对、T2 reserve/result、既有 `send_text`。 |
+| T7 | 唯一负责 verify/reply CLI 接线与全工作流设备互斥汇合：修改 `cli/main.py`（或它实际分派的单一公共入口）、在 `workflows/records.py` 增加同机 serial 级锁 helper 并从公共 dispatch 调用，以及 `cli/AGENTS.md`、`workflows/AGENTS.md`；串行接入 Inbox verify/reply、`unread-messages`、`cleanup`，日志复用现有 monitor 且只记计数/短哈希/状态。T7 不改查询/记录语义。 |
+
+现有 `acquire_graph_action_hold(conn, decision_id)` 是 OS 文件锁，可跨同一主机的 CLI 进程，但其键是数据库路径下的单个 action decision；它不能互斥不同 decision、不同 workflow，也不按设备 serial 共享。它不是 6.5 所需的全设备互斥，不能宣称覆盖 `unread-messages` / `cleanup`。拟定的通用锁以规范化设备 serial 为键，作用域为同一台运行主机上的所有 CLI 进程；不同主机之间不共享本地文件锁，也不承诺跨主机设备排他。锁占用返回 `device_busy`，立即停止且不等待、不抢占；这是第 6.5 节已确认合同，不另增门槛。
+
+T9 不实施，不创建 export/apply 接口；`inbox list` 首版默认遵循第 4.5 节“所有有消息记录会话”。第十四节关于未来偏好的待确认项原样保留，但默认范围偏好不阻塞 T0–T8。
