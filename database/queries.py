@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -20,6 +24,24 @@ from .models import (
 
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+INBOX_STATUSES = frozenset({
+    "needs_review", "holding_sent", "auto_replied", "no_reply", "reconcile",
+    "missing", "ambiguous", "unverified", "closed", "superseded",
+})
+_INBOX_REVIEW_STATUSES = frozenset({
+    "needs_review", "holding_sent", "reconcile", "missing", "ambiguous",
+})
+_INBOX_DECISION_WORKFLOW = "unread_hr"
+
+
+class InboxQueryError(ValueError):
+    """Expose a stable reason code for invalid inbox queries or failed reads."""
+
+    def __init__(self, reason: str) -> None:
+        """Store the public reason code without including database content."""
+        self.reason = reason
+        super().__init__(reason)
 
 
 def open_db(
@@ -277,6 +299,399 @@ def query_operation_summary(
 ) -> dict[str, Any] | None:
     """Query the operation-summary view through an explicit view API."""
     return get_operation_summary(conn, operation_id)
+
+
+def _inbox_decode(value: str | None) -> dict[str, Any]:
+    """Decode a decision payload into a mapping, treating malformed data as empty."""
+    if not value:
+        return {}
+    try:
+        decoded = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def _inbox_clean(value: Any) -> str | None:
+    """Normalize optional identity strings using the repository's key convention."""
+    if not isinstance(value, str):
+        return None
+    cleaned = re.sub(r"\s+", " ", value.strip())
+    return cleaned or None
+
+
+def _inbox_error(reason: str, error: Exception) -> InboxQueryError:
+    """Build a content-free public query error from an internal failure."""
+    return InboxQueryError(reason)
+
+
+def _inbox_followups(conn: sqlite3.Connection, conversation_key: str) -> list[dict[str, Any]]:
+    """Load followup decisions for one conversation with their target-message times."""
+    rows = conn.execute(
+        """SELECT wd.id, wd.subject_key, wd.decision_value, wd.authorized,
+                  wd.authorization_note, wd.action_taken, wd.action_result,
+                  wd.action_at, wd.created_at, wd.updated_at,
+                  m.observed_at AS target_observed_at
+           FROM workflow_decisions AS wd
+           JOIN operation_records AS op ON op.operation_id = wd.operation_id
+           LEFT JOIN hr_messages AS m
+             ON m.message_key = wd.subject_key AND m.conversation_key = ?
+           WHERE op.workflow_id = ? AND wd.workflow_id = ?
+             AND wd.decision_type = 'hr_followup'
+             AND wd.subject_type = 'message' AND m.message_key IS NOT NULL
+           ORDER BY COALESCE(m.observed_at, '') ASC, wd.id ASC""",
+        (conversation_key, _INBOX_DECISION_WORKFLOW, _INBOX_DECISION_WORKFLOW),
+    ).fetchall()
+    result = []
+    for row in rows:
+        payload = _inbox_decode(row["decision_value"])
+        result.append({
+            "followup_id": int(row["id"]),
+            "message_key": str(row["subject_key"]),
+            "action_result": row["action_result"],
+            "decision_value": payload,
+            "action_taken": bool(row["action_taken"]),
+            "action_at": row["action_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "target_observed_at": row["target_observed_at"],
+            "authorized": bool(row["authorized"]),
+            "authorization_note": row["authorization_note"],
+        })
+    return result
+
+
+def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> dict[str, Any]:
+    """Derive one conversation's safe inbox row from its messages and decisions."""
+    key = str(conversation["conversation_key"])
+    messages = conn.execute(
+        """SELECT message_key, direction, message_type, content, observed_at
+           FROM hr_messages WHERE conversation_key = ? ORDER BY observed_at, id""",
+        (key,),
+    ).fetchall()
+    inbound = [row for row in messages if row["direction"] == "inbound"]
+    outbound = [row for row in messages if row["direction"] == "outbound"]
+    last_inbound = inbound[-1] if inbound else None
+    last_outgoing = outbound[-1] if outbound else None
+    last_observed = max((row["observed_at"] for row in messages if row["observed_at"]), default=None)
+    followups = _inbox_followups(conn, key)
+    pending = [item for item in followups if item["action_result"] == "pending"]
+    latest_followup = pending[-1] if pending else (followups[-1] if followups else None)
+    target_key = latest_followup["message_key"] if latest_followup else None
+    target_time = latest_followup["target_observed_at"] if latest_followup else None
+    payload = latest_followup["decision_value"] if latest_followup else {}
+
+    decisions = conn.execute(
+        """SELECT wd.id, wd.decision_type, wd.subject_key, wd.decision_value,
+                  wd.action_result, wd.action_taken, wd.created_at
+           FROM workflow_decisions AS wd
+           JOIN operation_records AS op ON op.operation_id = wd.operation_id
+           WHERE op.workflow_id = ? AND wd.workflow_id = ?
+             AND wd.subject_type = 'message' AND wd.subject_key IN
+                 (SELECT message_key FROM hr_messages WHERE conversation_key = ?)
+           ORDER BY wd.id""",
+        (_INBOX_DECISION_WORKFLOW, _INBOX_DECISION_WORKFLOW, key),
+    ).fetchall()
+    parsed = [(row, _inbox_decode(row["decision_value"])) for row in decisions]
+    latest_decision = next(((row, data) for row, data in reversed(parsed)
+                            if row["decision_type"] == "hr_decision"), (None, {}))
+    latest_parameters = latest_decision[1].get("parameters", {})
+    if not isinstance(latest_parameters, dict):
+        latest_parameters = {}
+    waiting_sent = any(
+        row["decision_type"] == "hr_reply"
+        and row["action_result"] == "performed"
+        and row["subject_key"] == target_key
+        and isinstance(data.get("reply_text"), str)
+        and data.get("outbound_message_key") in {message["message_key"] for message in outbound}
+        and latest_parameters.get("response_mode") in {"human_review", "intent_and_todo_only"}
+        for row, data in parsed
+    )
+
+    status = "closed"
+    resolution = None
+    if latest_followup and latest_followup["action_result"] == "superseded":
+        status, resolution = "superseded", "superseded"
+    elif latest_followup and latest_followup["action_result"] in {"answered", "dismissed"}:
+        status, resolution = "closed", latest_followup["action_result"]
+    elif pending:
+        newer_inbound = bool(target_time and last_inbound and last_inbound["observed_at"]
+                             and last_inbound["observed_at"] > target_time)
+        if newer_inbound:
+            status = "superseded"
+        else:
+            unresolved = any(
+                row["decision_type"] == "hr_followup_reply"
+                and row["action_result"] in {"pending", "unknown"}
+                for row, _ in parsed
+            )
+            if unresolved:
+                status = "reconcile"
+            else:
+                verification = payload.get("verification")
+                verify_status = verification.get("status") if isinstance(verification, dict) else None
+                if verify_status in {"missing", "ambiguous", "unverified"}:
+                    status = verify_status
+                else:
+                    sent_reply = False
+                    if target_time:
+                        sent_reply = any(
+                            row["direction"] == "outbound" and row["observed_at"]
+                            and row["observed_at"] > target_time
+                            and not any(
+                                drow["decision_type"] in {"hr_reply", "hr_followup_reply"}
+                                and drow["action_result"] == "performed"
+                                and (ddata.get("outbound_message_key") == row["message_key"]
+                                     or drow["subject_key"] == row["message_key"])
+                                for drow, ddata in parsed
+                            )
+                            for row in messages
+                        )
+                    if sent_reply:
+                        status, resolution = "closed", "answered_external"
+                    elif (latest_decision[0] is not None
+                          and latest_parameters.get("response_mode") == "draft"
+                          and any(
+                              row["decision_type"] == "hr_reply"
+                              and row["subject_key"] == latest_decision[0]["subject_key"]
+                              and row["action_result"] == "performed"
+                              for row, _ in parsed
+                          )):
+                        status = "auto_replied"
+                    else:
+                        status = "holding_sent" if waiting_sent else "needs_review"
+    else:
+        unresolved = any(
+            row["decision_type"] == "hr_followup_reply"
+            and row["action_result"] in {"pending", "unknown"}
+            for row, _ in parsed
+        )
+        verification = payload.get("verification")
+        verify_status = verification.get("status") if isinstance(verification, dict) else None
+        if unresolved:
+            status = "reconcile"
+        elif verify_status in {"missing", "ambiguous", "unverified"}:
+            status = verify_status
+        elif (latest_decision[0] is not None
+              and latest_parameters.get("response_mode") == "draft"
+              and any(row["decision_type"] == "hr_reply"
+                      and row["subject_key"] == latest_decision[0]["subject_key"]
+                      and row["action_result"] == "performed"
+                      for row, _ in parsed)):
+            status = "auto_replied"
+        elif latest_decision[0] is not None and latest_parameters.get("response_mode") == "none":
+            status = "no_reply"
+
+    reasons = payload.get("reason_codes", [])
+    missing = payload.get("missing_fact_keys", [])
+    if not isinstance(reasons, list):
+        reasons = []
+    if not isinstance(missing, list):
+        missing = []
+    item_id = target_key if pending and target_key else key
+    return {
+        "item_id": item_id,
+        "conversation_key": key,
+        "message_key": target_key,
+        "followup_id": latest_followup["followup_id"] if latest_followup else None,
+        "contact_name": conversation["contact_name"],
+        "company": conversation["company"],
+        "position": conversation["position"],
+        "last_inbound_at": last_inbound["observed_at"] if last_inbound else None,
+        "last_outgoing_at": last_outgoing["observed_at"] if last_outgoing else None,
+        "last_observed_at": last_observed,
+        "intent": payload.get("intent") or (latest_parameters.get("intent") if latest_decision[0] else None),
+        "reason_codes": [item for item in reasons if isinstance(item, str)],
+        "missing_fact_keys": [item for item in missing if isinstance(item, str)],
+        "waiting_message_sent": bool(waiting_sent),
+        "status": status,
+        "_latest_followup_id": latest_followup["followup_id"] if latest_followup else None,
+        "_resolution": resolution,
+        "_payload": payload,
+        "_followups": followups,
+        "_messages": messages,
+        "_decisions": parsed,
+    }
+
+
+def list_inbox_items(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+    needs_review: bool = False,
+    since: str | None = None,
+    limit: int | None = None,
+    operation_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """List one safe, JSON-ready inbox projection per recorded conversation."""
+    if status is not None and (not isinstance(status, str) or status not in INBOX_STATUSES):
+        raise InboxQueryError("inbox_status_invalid")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0):
+        raise InboxQueryError("inbox_limit_invalid")
+    if since is not None:
+        try:
+            if not isinstance(since, str) or not since.strip():
+                raise ValueError
+            datetime.fromisoformat(since)
+        except ValueError:
+            raise InboxQueryError("inbox_since_invalid") from None
+    if operation_id is not None and (not isinstance(operation_id, str) or not operation_id.strip()):
+        raise InboxQueryError("inbox_operation_id_invalid")
+    try:
+        sql = """SELECT c.* FROM hr_conversations AS c
+                 WHERE EXISTS (SELECT 1 FROM hr_messages AS m WHERE m.conversation_key = c.conversation_key)"""
+        params: list[Any] = []
+        operation_conversation_keys: set[str] | None = None
+        if operation_id is not None:
+            observations = conn.execute(
+                """SELECT decision_type, subject_key, decision_value
+                   FROM workflow_decisions WHERE operation_id = ? AND workflow_id = ?""",
+                (operation_id, _INBOX_DECISION_WORKFLOW),
+            ).fetchall()
+            message_keys = {
+                str(row["subject_key"]) for row in observations
+                if row["decision_type"] in {"hr_followup", "hr_decision", "hr_reply", "hr_followup_reply"}
+            }
+            operation_conversation_keys = set()
+            if message_keys:
+                placeholders = ",".join("?" for _ in message_keys)
+                operation_conversation_keys.update(
+                    str(row[0]) for row in conn.execute(
+                        f"SELECT DISTINCT conversation_key FROM hr_messages WHERE message_key IN ({placeholders})",
+                        tuple(message_keys),
+                    ).fetchall()
+                )
+            for row in observations:
+                if row["decision_type"] == "hr_capture":
+                    capture = _inbox_decode(row["decision_value"])
+                    key = capture.get("conversation_key")
+                    if isinstance(key, str):
+                        operation_conversation_keys.add(key)
+            placeholders = ",".join("?" for _ in operation_conversation_keys) or "NULL"
+            sql += f" AND c.conversation_key IN ({placeholders})"
+            params.extend(sorted(operation_conversation_keys))
+        sql += " ORDER BY c.conversation_key"
+        rows = conn.execute(sql, params).fetchall()
+        result = []
+        for conversation in rows:
+            projection = _inbox_projection(conn, conversation)
+            if since is not None and (projection["last_observed_at"] is None
+                                      or projection["last_observed_at"] < since):
+                continue
+            if status is not None and projection["status"] != status:
+                continue
+            if needs_review and projection["status"] not in _INBOX_REVIEW_STATUSES:
+                continue
+            result.append({key: value for key, value in projection.items()
+                           if not key.startswith("_")})
+        result.sort(key=lambda row: (row["last_observed_at"] or "", row["conversation_key"]), reverse=True)
+        return result[:limit] if limit is not None else result
+    except InboxQueryError:
+        raise
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
+
+
+def get_inbox_item(conn: sqlite3.Connection, item_id: str) -> dict[str, Any] | None:
+    """Return a single exact inbox item, including its separately projected context."""
+    if not isinstance(item_id, str) or not item_id.strip():
+        raise InboxQueryError("inbox_item_id_invalid")
+    try:
+        conversations = conn.execute(
+            """SELECT DISTINCT c.* FROM hr_conversations AS c
+               LEFT JOIN hr_messages AS m ON m.conversation_key = c.conversation_key
+               LEFT JOIN workflow_decisions AS wd ON wd.subject_key = m.message_key
+                 AND wd.decision_type = 'hr_followup' AND wd.action_result = 'pending'
+               WHERE c.conversation_key = ? OR wd.subject_key = ?""",
+            (item_id, item_id),
+        ).fetchall()
+        matches = []
+        for conversation in conversations:
+            projection = _inbox_projection(conn, conversation)
+            if projection["item_id"] == item_id or projection["conversation_key"] == item_id:
+                matches.append((conversation, projection))
+        keys = {projection["conversation_key"] for _, projection in matches}
+        if len(keys) > 1:
+            raise InboxQueryError("inbox_item_id_ambiguous")
+        if not matches:
+            return None
+        conversation, projection = matches[0]
+        result = {key: value for key, value in projection.items() if not key.startswith("_")}
+        followup = next((item for item in projection["_followups"]
+                         if item["followup_id"] == projection["followup_id"]), None)
+        payload = followup["decision_value"] if followup else projection["_payload"]
+        evidence = payload.get("evidence")
+        if isinstance(evidence, list):
+            evidence = {"items": evidence}
+        if not isinstance(evidence, dict):
+            evidence = {}
+        result.update({
+            "resolution": projection["_resolution"],
+            "original_question": payload.get("original_question"),
+            "context": [dict(row) for row in projection["_messages"]],
+            "suggested_reply": payload.get("suggested_reply"),
+            "decision_evidence": evidence,
+        })
+        return result
+    except InboxQueryError:
+        raise
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
+
+
+def pending_followups_for_conversation(
+    conn: sqlite3.Connection, conversation_key: str,
+) -> list[dict[str, Any]]:
+    """Return pending followups in message-time order without exposing question text."""
+    if not isinstance(conversation_key, str) or not conversation_key.strip():
+        raise InboxQueryError("inbox_conversation_key_invalid")
+    try:
+        return [
+            {key: item[key] for key in (
+                "followup_id", "message_key", "action_result", "decision_value",
+                "action_taken", "action_at", "created_at", "updated_at",
+            )}
+            for item in _inbox_followups(conn, conversation_key)
+            if item["action_result"] == "pending"
+        ]
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
+
+
+def has_pending_followup_for_ref(
+    conn: sqlite3.Connection, ref: Any,
+) -> dict[str, bool | int]:
+    """Count pending followups for one complete company/contact or contact/preview identity."""
+    if ref is None:
+        raise InboxQueryError("inbox_ref_invalid")
+    try:
+        contact = _inbox_clean(getattr(ref, "contact", None))
+        company = _inbox_clean(getattr(ref, "company", None))
+        message_id = getattr(ref, "message_id", None)
+        if not contact or getattr(ref, "identity_ambiguous", False):
+            raise InboxQueryError("inbox_ref_invalid")
+        if company:
+            digest = hashlib.sha256(f"{company}\x1f{contact}".encode("utf-8")).hexdigest()[:32]
+            conversation_key = f"boss:contact:{digest}"
+        else:
+            if not isinstance(message_id, str) or not message_id.strip():
+                raise InboxQueryError("inbox_ref_identity_incomplete")
+            digest = hashlib.sha256(f"{contact}\x1f{message_id}".encode("utf-8")).hexdigest()[:32]
+            conversation_key = f"boss:message:{digest}"
+        count = int(conn.execute(
+            """SELECT COUNT(*) FROM workflow_decisions AS wd
+               JOIN operation_records AS op ON op.operation_id = wd.operation_id
+               JOIN hr_messages AS m ON m.message_key = wd.subject_key
+               WHERE op.workflow_id = ? AND wd.workflow_id = ?
+                 AND wd.decision_type = 'hr_followup' AND wd.subject_type = 'message'
+                 AND wd.action_result = 'pending' AND m.conversation_key = ?""",
+            (_INBOX_DECISION_WORKFLOW, _INBOX_DECISION_WORKFLOW, conversation_key),
+        ).fetchone()[0])
+        return {"has_pending": count > 0, "count": count}
+    except InboxQueryError:
+        raise
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
 
 
 __all__ = [
