@@ -1,6 +1,6 @@
 # BOSS 未读 HR 单会话性能并行优化实施方案
 
-> 状态：设计已确认；阶段 A（只读审核/决定与串行持久化拆分）、阶段 B（两分支同一 superstep 并行、汇合后串行持久化）、阶段 C（顶部三入口联合审核）与阶段 D（同帧证据复用与脱敏阶段计时）已离线实施并接线，阶段 E 完整实机验收未执行；整体未实机验收。
+> 状态：设计已确认；阶段 A（只读审核/决定与串行持久化拆分）、阶段 B（两分支同一 superstep 并行、汇合后串行持久化）、阶段 C（顶部三入口联合审核）与阶段 D（同帧证据复用与脱敏阶段计时）已离线实施并接线，阶段 E 完整实机验收未执行；阶段 E 前置实机观察见第二十三节（2026-12-09）；整体未实机验收。
 > 确认日期：2026-12-07。阶段 A 实施日期：2026-12-08。阶段 C/D 实施日期：2026-12-08。
 > 适用范围：`python -m cli workflow unread-messages` 的单手机、单会话主路径。
 > 前置文档：[两个工作流的 LangGraph 引入实施方案](BOSS直聘_两个工作流的LLM截图审核点.md)。
@@ -715,3 +715,30 @@ LangGraph 对同名状态键采用覆盖语义。所有并行分支必须返回�
 - `python -m unittest discover -s tests -v`：271 项通过；`git diff --check` 无错误。
 
 未测项：真实模型并发限额与顶层联合审核在三种入口状态下的真实稳定性、真实设备总时长、真实证据复用不漏页面变化、阶段 E 完整实机验收。本轮只在合成假设备/假 transport + 临时 SQLite 下证明接线与门槛成立，不宣称真实性能改善、真实模型行为或实机通过。
+
+## 二十三、阶段 E 前置实机观察（2026-12-09 01:09–01:12）
+
+本次在真机上使用修复提交 `c4be148`（会话上限收尾，2026-12-09 01:02）之后的代码运行。模式为真实模型 `decision`，命令限制 `--max-conversations 1`；回复、简历、微信、电话四个授权开关均未开启。验收库为忽略目录 `data/acceptance/live-20261209e/business.sqlite3`，不提交该库。
+
+`live-20261209e/run.json` 的阶段计时如下：
+
+| 阶段 | duration_ms | 单调时钟窗口（如有） |
+|---|---:|---|
+| capture | 33261.4 | — |
+| context_review | 8014.0 | 108788.2460–108796.2598 |
+| hr_intent | 20320.1 | 108788.2460–108808.5662 |
+| merge | 0.037 | 等待 8.211ms |
+| persist | 53.1 | — |
+| top_entries | 0.005 | `top_authorized=false`，未执行联合审核 |
+| resume | 0.017 | — |
+| wechat | 0.029 | — |
+| phone | 0.014 | — |
+| reply | 3025.2 | — |
+
+`context_review` 的完整窗口落在 `hr_intent` 窗口内，二者重叠约 8014ms，说明两分支在这次真机运行中真实重叠；汇合等待为 8.211ms。
+
+运行计数：`discovered=1`、`opened=1`、`evidence_saved=1`、`decisions=1`、`no_reply=1`、`human_tasks_created=1`、`human_tasks_pending=1`、`system_skipped=1`、`filter_applied=1`、`filter_restored=1`、`resume_not_authorized=1`、`wechat_not_authorized=1`、`phone_not_authorized=1`；`action_counts.total=0`、`unresolved_pending=0`。运行以 `status=partial`、`reason=conversation_limit_reached`、`stage=finalized` 收尾，`final_page=messages`，`runtime_recovery.filter_restore.status=restored`。
+
+结论与缺口：并行分支在真机上实际重叠；单会话上限收尾在消息页恢复了筛选。顶部三入口联合审核后的真实点击路径一次也未执行，因为三种动作均未授权。新旧路径对照、分支失败暂停、重启恢复和旧检查点兼容均未验证。2026-12-09 白天之后的 `c4ec463`（聊天页打开/采集/回复不再按列表身份拦截）以及 `04bec31`、`746b604`（回复前向上补读 JD 历史）不在本次凌晨证据覆盖范围。
+
+以上为阶段 E 前置观察，阶段 E 完整验收仍未执行。

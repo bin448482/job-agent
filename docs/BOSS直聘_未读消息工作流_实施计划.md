@@ -864,7 +864,7 @@ python -m unittest discover -s tests -v
 
 ## 未读工作流会话上限收尾修正（2026-12-09）
 
-本轮真机以 `--max-conversations 1` 运行未读工作流，达到上限时 `return_list` 节点在尚未离开聊天页的情况下直接返回 `stage=conversation_limit`，随后 `restore_filter` 在聊天页调用筛选恢复，设备 trace 报 `boss.restore_conversation_filter failed unsupported_page`（page_kind=chat）。修复：删除 `return_list` 开头的提前返回分支，达到上限时仍先 `return_to("messages")` 并重新读取消息列表，写入 `list_ready` 检查点后再进入 `conversation_limit`，使收尾在消息页恢复筛选；`scan_list` 内已有的上限判断不变。离线全量 286 tests 通过。该修复的完整真机收尾复验尚未完成，不得写成实机通过。
+本轮真机以 `--max-conversations 1` 运行未读工作流，达到上限时 `return_list` 节点在尚未离开聊天页的情况下直接返回 `stage=conversation_limit`，随后 `restore_filter` 在聊天页调用筛选恢复，设备 trace 报 `boss.restore_conversation_filter failed unsupported_page`（page_kind=chat）。修复：删除 `return_list` 开头的提前返回分支，达到上限时仍先 `return_to("messages")` 并重新读取消息列表，写入 `list_ready` 检查点后再进入 `conversation_limit`，使收尾在消息页恢复筛选；`scan_list` 内已有的上限判断不变。离线全量 286 tests 通过。该修复之后的凌晨真机运行以 `filter_applied=1`、`filter_restored=1`、`final_page=messages` 收尾；完整多会话收尾与阶段 E 全套验收仍未完成。
 
 ## 打开/采集/回复审核不再按列表身份拦截（2026-12-09）
 
@@ -891,3 +891,15 @@ python -m unittest discover -s tests -v
 按用户口径删除 `MAX_HISTORY_SCREENS=12` 及所有按固定次数截断的循环。向上只按“连续两次视图签名不变”或“明确到达顶部”停止，向下只按“连续两次不变”或“明确到达底部/最新尾部”停止；预算不足时向上按 `HISTORY_RESERVE_SECONDS=90` 秒发送预留停止，向下按本次运行总时间预算停止。稳定键去重、旧到新合并、向上失败保留已收集历史并回到底部、视口签名与目标入站核对、失败 `history_restore_unconfirmed` 零发送等合同不变。
 
 验证：`python -m unittest discover -s tests -q` 351 项通过；工作树外临时合成检查新增长历史（需约 14 次上滚才到顶）证明不因旧 12 屏上限提前停止，并覆盖连续无变化停止、顶部/底部停止、90 秒预留停止和总预算耗尽停止；`git diff --check` 无错误。未操作手机、未调用真实模型、未实机验证。
+
+## 2026-12-09 凌晨实机运行（阶段 E 前置）
+
+2026-12-09 01:09–01:12 真机运行使用修复提交 `c4be148`（会话上限收尾，01:02）之后的代码，真实模型 `decision` 模式，`--max-conversations 1`，回复、简历、微信、电话授权开关均未开启。验收库 `data/acceptance/live-20261209e/business.sqlite3` 位于本机忽略目录，不提交。
+
+`live-20261209e/run.json` 记录 `capture=33261.4ms`、`context_review=8014.0ms`（108788.2460–108796.2598）、`hr_intent=20320.1ms`（108788.2460–108808.5662）、`merge=0.037ms`（等待 8.211ms）、`persist=53.1ms`、`top_entries=0.005ms`、`resume=0.017ms`、`wechat=0.029ms`、`phone=0.014ms`、`reply=3025.2ms`。上下文审核窗口完全落在意图判断窗口内，重叠约 8014ms，证明这次真机运行中的两个分支实际重叠；`top_authorized=false`，顶部联合审核未执行。
+
+计数为 `discovered/opened/evidence_saved/decisions=1`、`no_reply=1`、`human_tasks_created=1`、`human_tasks_pending=1`、`system_skipped=1`、`filter_applied/filter_restored=1`、`resume_not_authorized/wechat_not_authorized/phone_not_authorized=1`；`action_counts.total=0`、`unresolved_pending=0`。运行 `status=partial`、`reason=conversation_limit_reached`、`stage=finalized`，以 `final_page=messages` 收尾，筛选恢复状态为 `restored`。该记录证明真机并行发生及单会话上限时恢复筛选，不证明完整工作流或阶段 E 验收通过。真实顶部点击路径、新旧路径对照、分支失败暂停、重启恢复和旧检查点兼容仍未验证；2026-12-09 白天之后的 `c4ec463`、`04bec31`、`746b604` 修正不在本次证据范围。
+
+同日另一次运行 `live-20261209d/run.json` 到达单会话上限时记录 `pause_reason=reply_authorization_missing`、筛选状态 `preserved`、`final_page=messages`。其 `manual_reply.json` 记录动作层结果 `status=unknown`、`reason=new_outbound_identity_unconfirmed`、`new_outbound=0`；随后只读复核 `manual_reply_verified.json` 显示最后一条出站与草稿全文一致、出现一次且输入框为空，结论为动作层未能自行证明，但回复已出现在聊天中。未重放发送。上述证据文件留在本机忽略目录，不提交内容。
+
+以上均为阶段 E 前置观察，阶段 E 完整验收仍未完成。
