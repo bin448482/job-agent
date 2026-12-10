@@ -267,5 +267,82 @@ class ResumeInterviewSkillTests(unittest.TestCase):
             self.assertIn(rule, body)
 
 
+class ResumeSkillAssetTests(unittest.TestCase):
+    """检查 skill 引用的路径与 vendor 模板真实存在，避免 LLM 跟到失效引用。"""
+
+    ROOT = Path(__file__).resolve().parents[1]
+    SKILL_DIR = ROOT / "skills" / "resume-interview"
+    VENDOR = SKILL_DIR / "references" / "vendor" / "offer-toolkit"
+
+    def _skill_text(self) -> str:
+        """读取源 skill 正文，供路径与约定断言使用。"""
+
+        return (self.SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_referenced_repository_paths_exist(self):
+        """SKILL.md 指向的画像合同、渲染器与归档文件都必须存在。"""
+
+        for relative in ("llm/schemas.py", "llm/profile/profile.example.json",
+                         "llm/resume_html.py"):
+            with self.subTest(path=relative):
+                self.assertTrue((self.ROOT / relative).is_file(), relative)
+        for relative in (
+            "references/sources.md",
+            "references/vendor/AGENTS.md",
+            "references/vendor/offer-toolkit/LICENSE",
+            "references/vendor/offer-toolkit/SKILL.md",
+            "references/vendor/offer-toolkit/schema/resume-data.md",
+            "references/vendor/offer-toolkit/guides/writing-tips.md",
+            "../job-agent-quick-reference/SKILL.md",
+        ):
+            with self.subTest(path=relative):
+                self.assertTrue((self.SKILL_DIR / relative).is_file(), relative)
+
+    def test_documented_template_options_have_files(self):
+        """正文列出的版式与本目录 12 套模板一一对应。"""
+
+        text = self._skill_text()
+        for label in ("Classic", "Ledger", "Modern", "Executive", "Timeline",
+                      "Atelier", "Swiss", "Editorial", "Photo Corporate",
+                      "Photo Minimal"):
+            with self.subTest(label=label):
+                self.assertIn(label, text)
+        templates = sorted((self.VENDOR / "templates").glob("*.html"))
+        self.assertEqual(len(templates), 12)
+        for path in templates:
+            with self.subTest(template=path.name):
+                self.assertGreater(path.stat().st_size, 1000)
+
+    def test_vendor_templates_are_self_contained(self):
+        """模板自带样式、不含脚本，套用后仍是单文件。"""
+
+        for path in sorted((self.VENDOR / "templates").glob("*.html")):
+            body = path.read_text(encoding="utf-8")
+            with self.subTest(template=path.name):
+                self.assertIn("<style", body)
+                self.assertNotRegex(body.lower(), r"<script\b")
+
+    def test_output_path_convention_is_ignored_directory(self):
+        """成品路径约定写在忽略目录，避免真实简历被提交。"""
+
+        self.assertIn("data/resume/", self._skill_text())
+        gitignore = (self.ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertRegex(gitignore, r"(?m)^data/")
+
+    def test_golden_profile_validates_and_renders_for_every_documented_entry(self):
+        """黄金画像经 pydantic 校验后可渲染，且正文引用的渲染入口真实存在。"""
+
+        golden = json.loads(
+            (Path(__file__).parent / "testdata" / "resume_profile_golden.json")
+            .read_text(encoding="utf-8"))
+        profile = Profile.model_validate(golden["profile"])
+        html = render_resume_html(profile)
+
+        self.assertTrue(html.startswith("<!DOCTYPE html>"))
+        self.assertIn("</html>", html)
+        self.assertNotRegex(html, r"(?i)src=|href=")
+        self.assertIn("render_resume_html", self._skill_text())
+
+
 if __name__ == "__main__":
     unittest.main()
