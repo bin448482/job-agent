@@ -901,6 +901,34 @@ def _list_page(
         filter_source=source,
         status_evidence=("filter_control_absent",) if filter_absent else (),
         page=page,
+        ui_xml=xml,
+        screenshot=screenshot if frame is not None else None,
+    )
+
+
+def parse_conversation_list(
+    page: PageState,
+    xml: str,
+    *,
+    screenshot: bytes | None = None,
+    screenshot_issue: str | None = None,
+    filter_source: str | None = None,
+) -> ListPage[ConversationSummary]:
+    """解析调用方已取得的列表页面证据，不访问设备，也不声称页面仍然新鲜。
+
+    供工作流在同一动作返回的 ``after`` 截图上重建视口，避免为同一页面重复读取
+    设备。``page`` 必须是 ``PageState``，``xml`` 必须是非空 ``str``；截图按
+    ``_list_page`` 既有规则做配对校验。解析结果与直接读取该页面一致，但本函数
+    不重新采集，也不证明距上次读取的页面变化。
+    """
+
+    if not isinstance(page, PageState):
+        raise ValueError("page must be a PageState")
+    if not isinstance(xml, str) or not xml.strip():
+        raise ValueError("xml must be a non-empty str")
+    return _list_page(
+        page, xml, screenshot=screenshot, screenshot_issue=screenshot_issue,
+        filter_source=filter_source,
     )
 
 
@@ -1861,7 +1889,7 @@ def _tap_node(
 
     left, top, right, bottom = bounds
     try:
-        size = actions.device.get_screen_size(
+        size = actions._cached_screen_size(
             timeout_s=_remaining(actions, deadline, operation_id, page),
             parent_operation_id=operation_id,
         )

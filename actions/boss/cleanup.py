@@ -24,6 +24,7 @@ from .messages import ConversationRef, ConversationSummary
 from .types import (
     BossActionError,
     DeleteConversationResult,
+    ListPage,
     PageKind,
     PageState,
     RecoveryEvidence,
@@ -219,7 +220,7 @@ def _long_press(
 
     left, top, right, bottom = bounds
     try:
-        size = actions.device.get_screen_size(
+        size = actions._cached_screen_size(
             timeout_s=messages._remaining(actions, deadline, operation_id, page),
             parent_operation_id=operation_id,
         )
@@ -614,8 +615,16 @@ def delete_conversation(
     *,
     deadline: float,
     operation_id: str,
+    before: ListPage[ConversationSummary] | None = None,
 ) -> DeleteConversationResult:
-    """按唯一身份删除一个会话；成功可证明，其余不确定一律 unknown 且不重试。"""
+    """按唯一身份删除一个会话；成功可证明，其余不确定一律 unknown 且不重试。
+
+    ``before`` 是调用方刚选目标时消费的列表视口：当其页面仍是消息列表且带有
+    原始 XML 时，本动作只读一次前台作为“仍在同一 BOSS 消息页”守卫，然后复用
+    该 XML 作为动作前证据，跳过阶段 1 的重复整页读取与截图；前台包名或 Activity
+    不符时按 ``not_performed/unsupported_page`` 零点返回。``before`` 缺失或不可用时
+    保持原有完整读取行为，不抛错。后续判定、证据结构、点击次数和 unknown 合同不变。
+    """
 
     if not isinstance(ref, ConversationRef):
         raise ValueError("ref must be a ConversationRef")
@@ -640,21 +649,54 @@ def delete_conversation(
             confirm_clicks=progress.confirm_clicks,
         )
 
-    # 阶段 1：读取消息列表并保存动作前证据（截图 + XML + 前台）。
-    try:
-        page, xml = messages._read_page(actions, deadline, operation_id)
-        progress.page_before = page
-        progress.last_page = page
-        if page.kind != PageKind.MESSAGES:
+    # 阶段 1：读取消息列表并保存动作前证据（截图 + XML + 前台）。调用方已传入
+    # 刚消费的列表视口时，只用一次前台读取确认仍在同一 BOSS 消息页，复用其 XML
+    # 与截图，省掉重复的整页 dump 与截图；前台不符按“页面不是消息列表”零点返回。
+    reused_before = (
+        before is not None
+        and before.page is not None
+        and before.page.kind is PageKind.MESSAGES
+        and isinstance(before.ui_xml, str)
+        and bool(before.ui_xml.strip())
+    )
+    if reused_before:
+        try:
+            foreground = actions.device.get_foreground_app(
+                timeout_s=messages._remaining(
+                    actions, deadline, operation_id, before.page
+                ),
+                parent_operation_id=operation_id,
+            )
+        except (BossActionError, DeviceError) as error:
+            progress.last_page = getattr(error, "page", None) or before.page
+            return finish("unknown", error.reason)
+        progress.page_before = before.page
+        progress.last_page = before.page
+        if (
+            foreground.package != actions.boss_package
+            or foreground.activity != before.page.activity
+        ):
             return finish("not_performed", "unsupported_page")
-        if xml is None:
-            return finish("unknown", "page_unreadable")
-        progress.before = _capture(
-            actions, page, xml, deadline, operation_id, require=True
+        page = before.page
+        xml = before.ui_xml
+        progress.before = RecoveryEvidence(
+            page=page, ui_xml=xml, screenshot=before.screenshot or b"", candidates=(),
         )
-    except (BossActionError, DeviceError) as error:
-        progress.last_page = getattr(error, "page", None) or progress.last_page
-        return finish("unknown", error.reason)
+    else:
+        try:
+            page, xml = messages._read_page(actions, deadline, operation_id)
+            progress.page_before = page
+            progress.last_page = page
+            if page.kind != PageKind.MESSAGES:
+                return finish("not_performed", "unsupported_page")
+            if xml is None:
+                return finish("unknown", "page_unreadable")
+            progress.before = _capture(
+                actions, page, xml, deadline, operation_id, require=True
+            )
+        except (BossActionError, DeviceError) as error:
+            progress.last_page = getattr(error, "page", None) or progress.last_page
+            return finish("unknown", error.reason)
 
     # 阶段 2：要求身份字段充足并按最新 XML 唯一重定位目标；任何歧义零点击返回。
     if messages.conversation_identity(ref) is None:

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from actions.boss import messages
 from actions.boss.messages import (
     ConversationKind,
     ConversationRef,
@@ -1134,6 +1135,31 @@ def _settled_result(*, top_proven: bool, gap: bool) -> tuple[bool, str]:
     return True, "complete"
 
 
+def _after_view(
+    action: DeleteConversationResult | None,
+    current: ListPage[ConversationSummary],
+) -> ListPage[ConversationSummary] | None:
+    """用删除动作紧随其后读取的 ``after`` 证据重建视口，避免重复整页读取。
+
+    只有 ``after`` 页面仍是消息列表且带有非空 XML 时才重建；筛选来源沿用刚消费的
+    ``current``。证据缺失、页面类型不符或 XML 为空时返回 ``None``，由调用方退回
+    原有 ``read_conversation_list`` 路径。重建只解析已取得的证据，不访问设备，也
+    不声称页面在解析后仍然新鲜。
+    """
+
+    after = action.after if action is not None else None
+    if after is None or after.page is None:
+        return None
+    if after.page.kind is not PageKind.MESSAGES:
+        return None
+    if not isinstance(after.ui_xml, str) or not after.ui_xml.strip():
+        return None
+    return messages.parse_conversation_list(
+        after.page, after.ui_xml, screenshot=(after.screenshot or None),
+        filter_source=current.filter_source,
+    )
+
+
 def _delete_by_screen(
     ctx: "RunContext",
     actions: Any,
@@ -1193,7 +1219,7 @@ def _delete_by_screen(
             outcome, action, evidence_ref = _reserve_and_delete(
                 ctx, actions, ref, key=key, deadline=deadline,
                 cleanup_days=cleanup_days, cutoff=cutoff, writer=writer,
-                journal=journal, target_hash=_target_hash(key),
+                journal=journal, target_hash=_target_hash(key), before=current,
             )
             if evidence_ref is not None and state.evidence_ref is None:
                 state.evidence_ref = evidence_ref
@@ -1202,6 +1228,9 @@ def _delete_by_screen(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False, "budget_exhausted"
+                current = _after_view(action, current)
+                if current is not None:
+                    continue
                 try:
                     current = actions.read_conversation_list(timeout_s=remaining)
                 except BossActionError as error:
@@ -1288,11 +1317,14 @@ def _reserve_and_delete(
     writer: _EvidenceWriter,
     journal: Any = None,
     target_hash: str | None = None,
+    before: ListPage[ConversationSummary] | None = None,
 ) -> tuple[str, DeleteConversationResult | None, str | None]:
     """先落审计预留，再派发一次删除，返回 `(结果, 动作结果, 证据相对引用)`。
 
     结果取值为 `performed`/`not_performed`/`unknown`/`audit_failed`；预留无执行权
     时按 `not_performed` 处理（本次运行同键已派发或前次未决），不调用删除动作。
+    `before` 为刚选出目标的当前视口，透传给删除动作以跳过阶段 1 的重复整页读取；
+    动作仍自行做前台守卫并在证据不可用时回退完整读取。
     `journal` 存在时按 `reserve`→`delete.start`→`delete.result` 发脱敏事件，只带
     候选身份哈希与动作结果，不含姓名/公司/职位/正文/路径。
     """
@@ -1324,7 +1356,7 @@ def _reserve_and_delete(
     device_operation_id: str | None = None
     device_trace: dict[str, Any] | None = None
     try:
-        action = actions.delete_conversation(ref, timeout_s=remaining)
+        action = actions.delete_conversation(ref, timeout_s=remaining, before=before)
     except BossActionError as error:
         device_operation_id = error.device_operation_id
         device_trace = trace_unavailable_marker(error)

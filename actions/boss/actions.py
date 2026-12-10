@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from actions.device.android_adb import AndroidAdbDevice
-from actions.device.interface import DeviceError
+from actions.device.interface import DeviceError, ScreenSize
 
 from . import cleanup, jobs, messages, navigation, recovery, shortcuts
 from .jobs import JobDetail, JobRef, JobSummary
@@ -43,6 +43,7 @@ class BossActions:
         self.device = device
         self.boss_package = boss_package
         self._jobs_source = None
+        self._screen_size: ScreenSize | None = None
 
     def _run_action(
         self,
@@ -150,6 +151,22 @@ class BossActions:
             result_summary=summary,
         )
         return result
+
+    def _cached_screen_size(
+        self, *, timeout_s: float, parent_operation_id: str | None = None
+    ) -> ScreenSize:
+        """首次读取并缓存屏幕尺寸，之后同实例复用；读取失败不缓存并照旧抛出。
+
+        缓存只在单个 ``BossActions`` 实例生命周期内有效，因此同一次运行不处理
+        屏幕旋转：旋转后旧尺寸与新坐标不符时，动作会因越界报
+        ``target_out_of_bounds`` 零点失败，而不是用新尺寸放宽判定。
+        """
+
+        if self._screen_size is None:
+            self._screen_size = self.device.get_screen_size(
+                timeout_s=timeout_s, parent_operation_id=parent_operation_id,
+            )
+        return self._screen_size
 
     def inspect_page(self, *, timeout_s: float) -> PageState:
         """读取当前前台和 UI，无法确认的页面保持 unknown。"""
@@ -398,15 +415,22 @@ class BossActions:
         )
 
     def delete_conversation(
-        self, ref: ConversationRef, *, timeout_s: float
+        self, ref: ConversationRef, *, timeout_s: float,
+        before: ListPage[ConversationSummary] | None = None,
     ) -> DeleteConversationResult:
-        """按唯一身份长按并删除一个会话，确认一次后核验结果或返回未知。"""
+        """按唯一身份长按并删除一个会话，确认一次后核验结果或返回未知。
+
+        ``before`` 为调用方刚消费的列表视口；可用时跳过删除动作阶段 1 的重复整页
+        读取与截图，只用一次前台读取确认仍在同一 BOSS 消息页。缺失或不可用时
+        保持原有完整读取行为。
+        """
 
         return self._run_action(
             "delete_conversation",
             timeout_s,
             lambda deadline, operation_id: cleanup.delete_conversation(
-                self, ref, deadline=deadline, operation_id=operation_id
+                self, ref, deadline=deadline, operation_id=operation_id,
+                before=before,
             ),
         )
 

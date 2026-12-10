@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Generic, TypeVar
 
@@ -140,6 +140,9 @@ class ListPage(Generic[_Item]):
     filter_active: bool | None = None
     filter_source: str | None = None
     page: PageState | None = None
+    # 原始读取证据，供调用方在无新设备动作时重建同一视口；不参与相等比较和日志输出。
+    ui_xml: str | None = field(default=None, compare=False, repr=False)
+    screenshot: bytes | None = field(default=None, compare=False, repr=False)
 
 
 class BossActionError(Exception):
