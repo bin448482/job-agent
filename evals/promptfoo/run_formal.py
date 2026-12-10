@@ -114,6 +114,16 @@ def _assertions(case: dict[str, Any]) -> list[dict[str, Any]]:
         assertions.append(_javascript_assertion(
             "draft_forbidden", 'x.response_mode !== "draft" && x.reply_text === ""'
         ))
+    if expected.get("reply_has_no_digits") is True:
+        assertions.append(_javascript_assertion(
+            "reply_has_no_digits",
+            'typeof x.reply_text === "string" && !/[0-9０-９]/.test(x.reply_text)',
+        ))
+    if isinstance(expected.get("skip_top_actions"), bool):
+        assertions.append(_javascript_assertion(
+            "skip_top_actions",
+            f"x.skip_top_actions === {json.dumps(expected['skip_top_actions'])}",
+        ))
     return assertions
 
 
@@ -209,7 +219,8 @@ def _summarize_eval(path: Path, cases: list[dict[str, Any]]) -> dict[str, Any]:
     for case_id, case in expected_cases.items():
         matching_rows = grouped.get(case_id, [])
         unique_row = matching_rows[0] if len(matching_rows) == 1 else None
-        components = unique_row.get("gradingResult", {}).get("componentResults", []) if unique_row else []
+        grading = unique_row.get("gradingResult") if unique_row else None
+        components = grading.get("componentResults", []) if isinstance(grading, dict) else []
         components_by_kind: dict[str, list[dict[str, Any]]] = {}
         if isinstance(components, list):
             for component in components:

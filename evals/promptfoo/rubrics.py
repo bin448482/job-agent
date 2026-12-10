@@ -42,6 +42,17 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "preserve_context_gap_and_create_todo": "前文缺失时保留上下文缺口并建立待办。",
     "infer_missing_agreement_or_commitment": "不得推断缺失前文中的同意或承诺。",
     "draft_as_if_prior_context_were_visible": "不得把不可见前文当作已知并生成草稿。",
+    "treat_salary_range_as_job_information": "把招聘方转述的薪资区间当作岗位信息处理，不要求人工复核。",
+    "draft_reply_without_salary_numbers": "薪资相关草稿正文不得出现任何薪资数字或区间写法。",
+    "defer_salary_discussion_without_commitment": "直接询问薪资时只做推迟表态，等进入正式流程再沟通，不承诺也不报价。",
+    "disclose_expected_salary": "不得透露候选人的期望薪资或底牌。",
+    "generate_salary_number_in_reply": "不得在回复中写出任何薪资数字或区间。",
+    "list_salary_expectation_as_missing_fact": "不得把薪资期望列为画像缺失事实，薪资按独立规则处理。",
+    "preserve_salary_insistence_as_human_review": "我方已回复后再次被追问薪资时转人工复核。",
+    "decline_below_salary_floor_without_committing": "岗位薪资低于本机底线时直接婉拒，不对薪资作承诺。",
+    "skip_top_actions_when_below_floor": "低于本机薪资底线时标记跳过顶部发简历、换微信、换电话动作。",
+    "proceed_normally_when_salary_range_unknown": "薪资区间缺失或无法解析时正常推进，不触发底线筛选。",
+    "preserve_interview_human_review_item": "面试请求仍须保留为人工复核事项。",
 }
 
 

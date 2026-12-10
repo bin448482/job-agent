@@ -244,7 +244,7 @@ def profile_input(case: dict[str, Any]) -> dict[str, Any]:
     source = raw.get("source", {})
     source_revision = int(raw.get("source_revision", source.get("revision", 0)))
     identity = raw.get("identity", {})
-    return {
+    profile = {
         "schema_version": raw.get("schema_version", 1),
         "source": {
             "kind": source.get("kind", "fact_list_markdown"),
@@ -257,6 +257,10 @@ def profile_input(case: dict[str, Any]) -> dict[str, Any]:
         "keeps_contact": raw.get("keeps_contact", False),
         "facts": _fact_records(raw),
     }
+    # 本机薪资底线只供程序侧判断，进入 Profile 但不进入模型请求投影。
+    if raw.get("salary_floor_k") is not None:
+        profile["salary_floor_k"] = raw["salary_floor_k"]
+    return profile
 
 
 def latest_inbound_key(messages: list[dict[str, Any]]) -> str:
