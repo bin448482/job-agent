@@ -22,7 +22,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `workflow.py`: 保留通用工作流入口，并路由新职位批次、未读 HR、聊天顶部入口和消息清理命令；各工作流分派经 `workflows.monitor.dispatch_run` 统一发出 `run.start/run.end`（工作流名、退出码、耗时），且 journal 使用与该次结果 JSON 相同的 `operation_id`；`dispatch_logged` 开始时向 stderr 提示 `doctor monitor --latest --follow`、结束后按结果 `operation_id` 提示精确 `--operation <id> --follow`（`--quiet` 关闭），`--monitor` 时于 stderr 实时逐行打印 `[ts] event node/branch stage status duration` 脱敏事件
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句），不校验 LLM 配置；把 `Settings` 与 `--evidence-dir` 透传给工作流，用于“沟通入口缺失”时的截图审核（仅判定职位已关闭才跳过）
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
-  - `unread_reply.py`: 单会话回复入口，校验参数/预检与既有数据库后构建设备，调用 `workflows.boss.unread_reply.run_unread_reply`；`--conversation` 必填（会话键或 item_id），`--authorize-replies` 默认开启（`--no-authorize-replies` 关闭），支持 `--db`、`--max-seconds`、`--monitor/--quiet`，输出单行 JSON 与既有退出码约定
+  - `unread_reply.py`: 单会话目标入口，校验参数/预检与既有数据库后构建设备，调用 `workflows.boss.unread_graph.run_unread_graph(target_conversation=...)`；不筛选/扫描列表/补读历史，默认执行 resume/wechat/phone/reply 与拒绝删除；对应 `--no-authorize-*` 关闭，输出脱敏 `actions` 摘要及 `sent|no_reply|not_found|blocked|unknown`
   - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON
   - `cleanup.py`: 消息清理入口，`--dry-run` 构建设备执行只读扫描，`--delete` 打开既有业务库执行正式删除批次；二者互斥、缺省 `mode_required`
   - `AGENTS.md`: 子命令目录索引与公共约束
@@ -76,7 +76,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N] [--mon
 
 `unread-messages --db PATH` 仅覆盖本次进程内的 `Settings.db_path`，不读取额外配置文件；未指定时仍使用 `.env` 的 `DB_PATH`。指定路径必须是已存在且通过 `quick_check`、包含完整九表的 SQLite 库，校验失败以单行 JSON 返回且不创建设备。`new-jobs` 不支持 `--db`，传入时明确返回拒绝结果。
 
-`unread-reply` 是单会话回复入口：`--conversation` 必填（精确 `conversation_key` 或 Inbox `item_id`，必须已在业务库保存），`--authorize-replies` 默认开启（`--no-authorize-replies` 关闭）。先跑与 `unread-messages` 相同的共享预检和既有数据库校验，再调用 `workflows.boss.unread_reply.run_unread_reply`。先读当前列表视口匹配；无命中时用 `locate_conversation` 做有界兜底翻页（受剩余预算与总时限约 20 秒约束，记录 `locate_scans`），兜底仍未命中返回 `not_found` 并以 `reason` 区分 `conversation_not_visible`/`budget_exhausted`。不补读历史、不点顶部动作、不删除；结果单行 JSON 含 `status`（`sent|no_reply|not_authorized|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key`、`locate_scans` 与 `phase_timings`。`sent`/`no_reply` 退出码 0，`not_authorized`/`not_found`/`blocked`/`unknown` 为 1，参数或预检错误为 2。未实机验证。
+`unread-reply` 是正式未读图的显式目标模式：`--conversation` 必填（保存的 `conversation_key` 或 Inbox `item_id`）。同一预检与数据库检查后解析会话键，传给 `run_unread_graph(target_conversation=...)`；不调用 `apply_filter`/`scan_list`，从已保存 `ConversationRef` 直接打开，已读会话可处理且不补读历史。非拒绝按 resume→wechat→phone→reply 执行；拒绝跳过顶部动作并走 `rejected_delete`。各动作默认开启，分别可由 `--no-authorize-resume/wechat/phone/replies/delete-rejected` 关闭。输出 `status`（`sent|no_reply|not_found|blocked|unknown`）、reason、会话/消息键、`locate_scans=0`、阶段计时及四动作 `actions` 摘要。披露未知按未披露处理并追加画像披露；附件/联系方式人工原因仅在至少一个顶部动作本次 `performed` 时改为固定确认草稿，否则不声称动作已完成。未实机验证。
 
 `chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action confirm-resume` 在当前附件简历确认框内点击一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
 

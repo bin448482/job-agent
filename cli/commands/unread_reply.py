@@ -1,8 +1,8 @@
-"""单会话回复命令：定位并回复一个已保存 HR 会话，输出单行脱敏 JSON。
+"""单会话 HR 工作流命令：运行正式未读图的显式目标模式并输出脱敏 JSON。
 
 与批量 ``unread-messages`` 共用同一套 settings/profile/preflight 与九表审计，
-但只处理用户显式给出的一个会话：不扫描列表多屏、不补读历史、不执行顶部动作或
-删除。默认不发送，只有显式 ``--authorize-replies`` 且决策为草稿时才点一次发送。
+只处理用户指定的会话，不应用筛选、不扫描列表、不补读历史；非拒绝按正式图执行
+三项顶部动作和草稿回复，拒绝沿用删除审计分支。默认动作授权由 CLI 参数解析器开启。
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ def _failed(operation_id: str, reason: str) -> dict[str, Any]:
         "message_key": None,
         "locate_scans": 0,
         "phase_timings": {},
+        "actions": {name: "skipped" for name in ("resume", "wechat", "phone", "reply")},
     }
 
 
@@ -88,7 +89,8 @@ def unread_reply_command(args: Any) -> int:
         return emit_json(_failed(operation_id, loaded.error_code or "profile_invalid"), 2)
     profile = loaded.profile
 
-    from workflows.boss.unread_reply import run_unread_reply
+    from workflows.boss.unread_reply import _resolve_conversation_key
+    from workflows.boss.unread_graph import run_unread_graph
 
     connection = None
     try:
@@ -117,18 +119,73 @@ def unread_reply_command(args: Any) -> int:
             max_seconds=max_seconds,
             timeout_s=max(60.0, settings.default_timeout_s),
         )
-        result = run_unread_reply(
+        conversation_key = _resolve_conversation_key(connection, conversation.strip())
+        if conversation_key is None:
+            payload = {
+                "workflow": "unread_reply", "operation_id": operation_id,
+                "status": "not_found", "reason": "conversation_not_found",
+                "response_mode": None, "intent": None,
+                "conversation_key": conversation.strip(), "action_result": "skipped",
+                "message_key": None, "locate_scans": 0, "phase_timings": {},
+                "actions": {
+                    name: "skipped" for name in ("resume", "wechat", "phone", "reply")
+                },
+            }
+            return emit_json(payload, 1)
+        result = run_unread_graph(
+            connection,
             ctx,
-            actions,
+            actions=actions,
             settings=settings,
             profile=profile,
-            conversation=conversation.strip(),
-            authorize_replies=bool(getattr(args, "authorize_replies", False)),
+            business_db_path=settings.db_path,
+            authorize_replies=bool(getattr(args, "authorize_replies", True)),
+            authorize_resume=bool(getattr(args, "authorize_resume", True)),
+            authorize_wechat=bool(getattr(args, "authorize_wechat", True)),
+            authorize_phone=bool(getattr(args, "authorize_phone", True)),
+            authorize_delete_rejected=bool(getattr(args, "authorize_delete_rejected", True)),
+            target_conversation=conversation_key,
             keyboard_package=settings.adb_keyboard_package,
+            max_seconds=max_seconds,
         )
-        result = {"workflow": "unread_reply", "operation_id": operation_id, **result}
-        exit_code = 0 if result["status"] in {"sent", "no_reply"} else 1
-        return emit_json(result, exit_code)
+        counts = result.get("counts") or {}
+        action_status = {
+            "resume": _action_status(counts, "resume"),
+            "wechat": _action_status(counts, "wechat"),
+            "phone": _action_status(counts, "phone"),
+            "reply": (
+                "performed" if counts.get("replies_sent") else
+                "unknown" if result.get("reason") and "unknown" in result["reason"] else
+                "not_performed" if result.get("reason") else "skipped"
+            ),
+        }
+        action_unknown = "unknown" in action_status.values()
+        graph_status = result.get("status")
+        if action_unknown:
+            status = "unknown"
+        elif result.get("reason") in {"conversation_ref_unavailable", "conversation_identity_ambiguous"}:
+            status = "not_found"
+        elif result.get("reason") == "reply_authorization_missing":
+            status = "blocked"
+        elif graph_status != "completed" and result.get("reason") not in {
+            None, "unread_items_pending",
+        }:
+            status = "blocked"
+        elif result.get("stage") == "finalized" and graph_status in {"completed", "partial"}:
+            status = "sent" if counts.get("replies_sent") else "no_reply"
+        else:
+            status = "blocked"
+        payload = {
+            "workflow": "unread_reply", "operation_id": operation_id,
+            "status": status, "reason": result.get("reason"),
+            "response_mode": result.get("response_mode"), "intent": result.get("intent"),
+            "conversation_key": result.get("conversation_key") or conversation_key,
+            "action_result": action_status["reply"],
+            "message_key": result.get("message_key"), "locate_scans": 0,
+            "phase_timings": result.get("phase_timings") or {},
+            "actions": action_status,
+        }
+        return emit_json(payload, 0 if status in {"sent", "no_reply"} else 1)
     except Exception:
         return emit_json(_failed(operation_id, "workflow_setup_failed"), 1)
     finally:
@@ -137,3 +194,15 @@ def unread_reply_command(args: Any) -> int:
 
 
 __all__ = ["new_operation_id", "unread_reply_command"]
+
+
+def _action_status(counts: dict[str, Any], action: str) -> str:
+    """把图计数折叠为单会话动作摘要状态。"""
+
+    if counts.get(f"{action}_performed", 0):
+        return "performed"
+    if counts.get(f"{action}_unknown", 0):
+        return "unknown"
+    if counts.get(f"{action}_not_performed", 0):
+        return "not_performed"
+    return "skipped"
