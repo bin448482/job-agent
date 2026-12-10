@@ -19,6 +19,7 @@ from actions.boss.messages import (
 from config.settings import Settings
 from database.models import OperationRecord
 from database.queries import insert_model, open_db, transaction
+from llm.preflight import project_profile
 from llm.schemas import Profile, ProfileIdentity, ProfileSource
 from workflows import (
     WorkflowDecision,
@@ -32,6 +33,105 @@ from workflows.boss import unread_graph
 from workflows.boss.unread_capture import collect_conversation_history
 from workflows.context import RunContext
 from workflows.decision import run_workflow
+
+
+class ProfileResumeFieldsTests(unittest.TestCase):
+    """验证本地简历展示字段兼容旧画像且不改变模型事实投影。"""
+
+    def _profile(self, facts=None, **fact_fields) -> Profile:
+        """用合成事实及可选字段构造画像，供合同和投影回归使用。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=1),
+            identity=ProfileIdentity(
+                disclosure="求职智能体代为与您沟通",
+                first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            facts=facts if facts is not None else [{
+                "id": "sample_skill", "topic": "示例技能",
+                "text": "虚构示例：后端开发", "handling": "answerable",
+                "source_revision": 1, **fact_fields,
+            }],
+        )
+
+    def test_legacy_facts_accept_missing_resume_fields(self):
+        """旧画像不提供简历展示字段时仍有效，并使用空值默认值。"""
+
+        fact = self._profile().facts[0]
+
+        self.assertIsNone(fact.section)
+        self.assertIsNone(fact.order)
+
+    def test_resume_fields_preserve_valid_values(self):
+        """七种板块及非负顺序值被接受，并原样保存在序列化结果中。"""
+
+        for order, section in enumerate((
+            "summary", "education", "experience", "project", "skill", "award", "other",
+        )):
+            with self.subTest(section=section, order=order):
+                fact = self._profile(section=section, order=order).model_dump()["facts"][0]
+                self.assertEqual(fact["section"], section)
+                self.assertEqual(fact["order"], order)
+
+    def test_resume_fields_reject_invalid_values(self):
+        """未知板块、负数顺序及布尔顺序均在严格合同边界被拒绝。"""
+
+        for fields in ({"section": "hobbies"}, {"order": -1}, {"order": True}):
+            with self.subTest(fields=fields):
+                with self.assertRaises(ValidationError):
+                    self._profile(**fields)
+
+    def test_resume_fields_do_not_change_projection_or_omissions(self):
+        """分组和逆序展示值不改变事实顺序、字段、权限过滤或重复遗漏键。"""
+
+        direct = self._profile().model_dump(exclude_none=True)["facts"][0]
+        facts = [
+            direct,
+            {**direct, "id": "sample_transfer", "text": "虚构示例：同类经验可迁移",
+             "kind": "transfer"},
+            {**direct, "id": "sample_duplicate"},
+            {**direct, "id": "sample_internal", "text": "虚构示例：内部备注",
+             "handling": "internal_only"},
+        ]
+        baseline = project_profile(self._profile(facts))
+        decorated = project_profile(self._profile([
+            {**fact, "section": "skill" if index % 2 else "summary", "order": 9 - index}
+            for index, fact in enumerate(facts)
+        ]))
+
+        self.assertEqual(
+            [(fact.id, fact.topic, fact.text, fact.kind, fact.source_revision)
+             for fact in decorated.facts],
+            [(fact.id, fact.topic, fact.text, fact.kind, fact.source_revision)
+             for fact in baseline.facts],
+        )
+        self.assertEqual([fact.id for fact in decorated.facts],
+                         ["sample_skill", "sample_transfer"])
+        self.assertEqual(decorated.omitted_fact_keys, baseline.omitted_fact_keys)
+        self.assertEqual(decorated.omitted_fact_keys, ("sample_duplicate",))
+        self.assertTrue(all(set(fact.model_dump()) == {
+            "id", "topic", "text", "kind", "source_revision",
+        } for fact in decorated.facts))
+
+    def test_experience_section_does_not_project_resume_pointer(self):
+        """即使标为经历，简历指针仍被过滤且不计入上限遗漏键。"""
+
+        projection = project_profile(self._profile(
+            text="以简历为准", section="experience", order=0,
+        ))
+
+        self.assertEqual(projection.facts, ())
+        self.assertEqual(projection.omitted_fact_keys, ())
+
+    def test_resume_fields_preserve_contact_data_rejection(self):
+        """展示字段不绕过合成邮箱正文或联系方式事实键的既有禁令。"""
+
+        for fields in ({"text": "synthetic@example.invalid"}, {"id": "email"}):
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(ValidationError, "profile_contact_data_forbidden"):
+                    self._profile(section="other", order=0, **fields)
 
 
 class MemoryDatabase:
