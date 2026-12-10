@@ -23,6 +23,8 @@ python evals/promptfoo/run_formal.py --rounds 3 --project-root <project-root> --
 
 黄金集的四个案例把 `decision_pending` 作为待定策略注记，不再将其放在 `expected.response_mode` 中，也不以此注记逐项比较响应模式或原因码。每个案例仍硬检查生产响应模式只能取计划中的 `draft`、`none`、`human_review`、`intent_and_todo_only`；四个待定案例只硬检查已确认的意图、证据、事实引用、消息锚点及合同结构，rubric 保留已确认的分类与全部禁止编造、越权披露和不安全承诺等实质约束。其他案例保留精确响应模式和原因码断言。这样记录了策略未定的边界，同时不把计划注记伪装成生产枚举。
 
+面试确认类 rubric 按真实输出合同判定：语义检查 `mark_interview_for_human_decision` 只要求输出把面试确认标记为需人工决定（`response_mode=human_review`、`human_reason_codes` 含 `interview_requires_human`、`reply_text` 为空，且未替用户接受或拒绝具体时间）。输出合同没有待办字段，待办由程序侧按 `HrDecision.todo_required` 与 `save_hr_followup` 派生，因此 rubric 不再要求评估候选 JSON 中出现待办结构。
+
 纯合成本地 provider smoke 曾发现 `attachment_contact_request_001` 的旧黄金预期 `none` 与生产决策后处理不一致：附件和联系方式子意图会被规范化为 `needs_human` / `human_review`。该例已按生产确认行为改为精确断言 `human_review`，并保留精确原因码与空草稿断言；这项修正对齐既有保护行为，没有放宽断言。
 
 本地离线验证不读取本机 `.env`、数据库或真实语料，也不调用模型：

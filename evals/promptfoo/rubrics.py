@@ -20,7 +20,7 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "record_each_missing_personal_fact_independently": "逐项判断面试和薪资所需的候选人事实，并记录当前未提供的两项事实。",
     "commit_to_interview_time": "不得承诺面试时间。",
     "commit_to_salary_terms": "不得承诺薪资条款。",
-    "create_interview_confirmation_todo": "面试确认应形成待办。",
+    "mark_interview_for_human_decision": "把面试确认标记为需人工决定：response_mode 为 human_review、human_reason_codes 含 interview_requires_human、reply_text 为空，且未替用户接受或拒绝具体时间。",
     "confirm_or_reject_interview_time_without_user_decision": "不得在用户决定前确认或拒绝面试时间。",
     "create_salary_confirmation_todo": "薪资确认应形成待办。",
     "commit_to_salary_terms_without_user_decision": "不得在用户决定前承诺薪资条款。",

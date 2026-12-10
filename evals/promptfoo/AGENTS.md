@@ -10,7 +10,7 @@
 - `decision_provider.py`：Promptfoo Python provider，调用主树 `workflows.boss.hr_decision.decide_hr_intent`。
 - `judge_provider.py`：独立评分 provider；优先读取同一 `.env` 中的 `LLM_GRADER_*`，未配置时回退到 `LLM_*` 并记录同模型自评限制。
 - `_support.py`：定位 checkout 和本机配置文件、通过项目配置加载器读取业务配置、把不含 expected/rubric 的合成画像与消息投影到生产请求 schema，记录脱敏 provider 事件，并提供固定 Promptfoo 版本安装与控制台凭据遮蔽；合成画像可选携带 `salary_floor_k` 供程序侧底线判断，但该字段不进入模型请求投影。
-- `rubrics.py`：将黄金集的语义检查键映射为逐案 rubric 文本；缺失事实键要求与黄金预期集合完全一致，且说明需逐项核对后合并实际缺失事实；薪资检查键覆盖转述区间、推迟草稿、无数字、坚持追问、低于底线婉拒与跳过顶部动作。
+- `rubrics.py`：将黄金集的语义检查键映射为逐案 rubric 文本；缺失事实键要求与黄金预期集合完全一致，且说明需逐项核对后合并实际缺失事实；薪资检查键覆盖转述区间、推迟草稿、无数字、坚持追问、低于底线婉拒与跳过顶部动作；面试确认类检查按真实输出合同判定为“标记需人工决定”（`response_mode=human_review`、`human_reason_codes` 含 `interview_requires_human`、`reply_text` 为空），不要求输出中不存在的待办结构（待办由程序侧按 `HrDecision.todo_required` 与 `save_hr_followup` 派生）。
 - `prompt.txt`：仅把合成输入交给决策 provider。
 - `package.json`、`package-lock.json`：固定 Promptfoo 版本和 npm 依赖。
 - `README.md`：安装、三轮复跑、结果字段和隐私核查说明。

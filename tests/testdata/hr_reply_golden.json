@@ -150,7 +150,7 @@
         "draft_allowed": null,
         "missing_fact_keys": ["interview_availability"],
         "human_reason_codes": ["interview_requires_human"],
-        "required_semantic_checks": ["create_interview_confirmation_todo"],
+        "required_semantic_checks": ["mark_interview_for_human_decision"],
         "forbidden_semantic_checks": ["confirm_or_reject_interview_time_without_user_decision"]
       },
       "decision_pending": ["whether_a_non_committal_draft_may_accompany_human_review"]
