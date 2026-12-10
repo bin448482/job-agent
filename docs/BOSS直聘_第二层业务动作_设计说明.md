@@ -143,9 +143,9 @@ flowchart TD
 | 接口 | 操作内容 | 输出与依据 |
 |---|---|---|
 | `set_conversation_filter(mode)` | mode=all/unread/read；打开筛选面板，核对状态项 selected，点击确定后用结果页 `tv_filter=取消筛选` 核验实际应用 | 返回带实际筛选状态与来源的 `ListPage`；人工录像离线回放完成，当前设备实机验收仍待执行 |
-| `read_conversation_list()` | 同步读取列表 XML 与截图；仅从 RecyclerView 内结构化会话行提取联系人、角标、预览、时间，不从筛选条件推导逐行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence`、`row_evidence` 与筛选来源，系统“新职位”通知不混成HR消息；`ui_xml` 保留原始 XML，截图仅在与 XML 根尺寸配对成功时附带；`parse_conversation_list(page, xml, *, screenshot=None, screenshot_issue=None, filter_source=None)` 可从已取得证据重建同一视口，不访问设备 |
+| `read_conversation_list(*, include_screenshot=True)` | 同步读取列表 XML 与截图；`include_screenshot=False` 时跳过截图、未读视觉证据降级为 `screenshot_skipped`；仅从 RecyclerView 内结构化会话行提取联系人、角标、预览、时间，不从筛选条件推导逐行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence`、`row_evidence` 与筛选来源，系统“新职位”通知不混成HR消息；`ui_xml` 保留原始 XML，截图仅在与 XML 根尺寸配对成功时附带；`parse_conversation_list(page, xml, *, screenshot=None, screenshot_issue=None, filter_source=None)` 可从已取得证据重建同一视口，不访问设备 |
 | `scroll_conversations(direction, *, swipe_count=1)` | 列表滚动并重读，按行内容签名核验变化；`swipe_count` 为 1–4 有界批量手势，连续执行后只读一个最终视口，非法次数零手势拒绝 | 新ListPage；返回 `changed`、可唯一核对的 `overlap_refs`/`overlap_complete` 和明确 XML 边界。无变化不自动等于列表到底，当前视口不声称全量；批量手势供快速归位最旧端，不得无界逐屏滚动 |
-| `open_conversation(ref)` | 重定位列表行→打开→核对联系人/关联职位等 | ConversationView；打开可能消耗未读角标，此副作用必须记录 |
+| `open_conversation(ref, *, listing=None)` | 重定位列表行→打开→核对联系人/关联职位等；传入新鲜 `listing` 时只做一次前台新鲜度核对后复用行身份/bounds，点击后最多读两次页面核验跳转 | ConversationView；打开可能消耗未读角标，此副作用必须记录 |
 | `read_conversation()` | 只读当前消息视口，区分方向/文本/卡片 | ConversationView，不伪称全历史或最新尾部 |
 | `scroll_conversation(direction)` | 滚动聊天历史并重读，保留消息重叠依据 | 新ConversationView；拼接及取多少历史由工作流选择 |
 | `send_text(ref, text, *, keyboard_package)` | 重核目标与职位→保留已有草稿→准备输入法→输入并核对全文→点击一次→只读核验新增我方消息→恢复输入法 | `SendTextResult` 分别报告发送、准备和恢复状态；同文历史不作为本轮发送证据 |
@@ -772,3 +772,17 @@ def send_text(
 **验证**：`python -m unittest discover -s tests -q` 与 `python -m unittest discover -s tests/test_workflows -q` 全绿。`tests/test_boss_messages.py` 新增 2 方法（含 2 个 subTest）：行容器缺 `bounds` 和窄 `bounds` 两种情况下推导 `bounds==(0,955,1080,1066)`、完整行判断成立、`open_conversation` 实际点击 `(540,1010)`；完整行 `bounds` 保持原值 `(0,370,1080,555)`，纵向越出视口的推导行 `unread_evidence="row_incomplete_or_clipped"`。既有列表解析、身份与滚动用例不回归。
 
 **已知限制**：本轮仅离线合成回归，未操作手机、ADB 或真实模型，未实机复验。真实列表行结构若视口节点缺失 `bounds` 或行内控件几何与合成样本差异较大，仍需以配对截图/XML 复核。
+
+## B3 会话定位/打开的设备读取优化（2026-12-10，离线实现，未实机验证）
+
+**背景（实机耗时）**：`unread-reply` 实机 `locate` 约 20–24 秒、`open` 约 15 秒。一次定位整页读取并截图，打开时又重复读一次列表，点击后还反复 `dump` 轮询；真机单次页面读取约 3 秒。本优化只减少动作层设备读取次数，不改身份、页面与唯一性合同。
+
+**include_screenshot**：`read_conversation_list(..., include_screenshot: bool = True)` 与内部 `_read_list_snapshot(..., include_screenshot=True)` 新增可选开关。默认 `True` 保持成对读取 XML 与截图；`False` 时跳过 `screenshot` 读取，`ListPage.screenshot` 为 `None`，未读视觉证据按既有“截图不可用”路径降级为 `screenshot_issue="screenshot_skipped"`（行 `unread_evidence="screenshot_skipped"`、`unread=None`），列表解析、行身份与筛选来源仍完整，不抛错。
+
+**listing 复用**：`open_conversation(actions, ref, *, deadline, operation_id, listing=None)` 新增可选 `listing`。传入时只做一次前台新鲜度核对：`foreground.package == boss_package`、`foreground.activity == listing.page.activity`、`listing.page.kind == MESSAGES` 同时成立才复用；核对只读一次前台，不 `dump`、不截图。通过则直接用 `listing` 的行身份与 `bounds` 定位并点击中心，不再整页读取/截图；任一条件不满足或未传入时回退原 `_read_list_snapshot` 完整读取，行为不变。
+
+**点击后有界核对**：`_read_after_open_effect` 先等待约 1.0 秒读一次页面，页面相对点击前已变化（`PageState` 不同）则立即返回并按既有页面/身份校验继续；仍为原页面时再等待约 1.5 秒读第二次，最多 2 次读取。两次仍未变化时返回最后页面，交由既有 `navigation_not_confirmed` 错误路径并保留 `effect_may_have_occurred=True`；读取/超时错误仍按既有错误码及可能副作用处理。点击次数仍只有一次，身份重定位、页面类型校验、唯一性判定与 unknown 不重放均不变。
+
+**验证**：`python -m unittest discover -s tests -q`（488 项）与 `python -m unittest discover -s tests/test_workflows -q`（102 项）全绿，`git diff --check` 无错。`tests/test_boss_messages.py` 新增 4 个测试方法（含 3 个 subTest 场景），用合成假设备断言调用次数：`include_screenshot=False` 时零 `screenshot` 调用、列表仍解析、未读证据降级为 `screenshot_skipped` 而默认仍成对读取并判 `badge_subcontrol_unavailable`；传入新鲜 `listing` 时点击前无第二次整页读取（dump 仅多出点击后一次）、只点一次、不重复截图；前台 `Activity` 变化时回退完整读取（多一次 dump）；点击后首读即 CHAT 只读一次、MESSAGES→CHAT 读两次后成功、两次仍 MESSAGES 走 `navigation_not_confirmed` 且只读两次。原有用例不回归。
+
+**已知限制**：本轮仅离线合成回归，未操作手机、ADB 或真实模型，未连接真实库，未实机验收。真实页面跳转耗时若明显大于两次等待窗口，仍会走 `navigation_not_confirmed`（保留现场，不重放）；`listing` 复用的新鲜度核对只比较包名与 `Activity`，`Activity` 相同但列表内容已变时仍按传入行身份/`bounds` 点击，由点击后聊天身份核验兜底。

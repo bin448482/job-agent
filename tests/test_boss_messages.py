@@ -322,6 +322,9 @@ class _FakeDevice:
         self.screenshot_error: DeviceError | None = None
         self.on_back = None
         self.screen_png = _blank_screen_png()
+        self.foreground_activity = ".MainActivity"
+        # 设置后按 dump 次数依次返回此序列，用于验证点击后有界读取次数。
+        self.dump_snapshots: list[str] | None = None
 
     def _xml(self) -> str:
         """返回当前合成 XML。"""
@@ -332,15 +335,17 @@ class _FakeDevice:
         """返回 BOSS 前台并记录父操作。"""
 
         self.calls.append(("foreground", parent_operation_id))
-        return ForegroundApp("com.hpbr.bosszhipin", ".MainActivity")
+        return ForegroundApp("com.hpbr.bosszhipin", self.foreground_activity)
 
     def dump_ui(self, *, timeout_s: float, parent_operation_id: str | None = None) -> str:
-        """返回当前快照。"""
+        """返回当前快照；设置 ``dump_snapshots`` 时按 dump 次数依次返回。"""
 
         self.calls.append(("dump_ui", parent_operation_id))
         self.dump_count += 1
         if self.dump_count == self.dump_error_at and self.dump_error is not None:
             raise self.dump_error
+        if self.dump_snapshots is not None:
+            return self.dump_snapshots[min(self.dump_count - 1, len(self.dump_snapshots) - 1)]
         return self._xml()
 
     def get_screen_size(self, *, timeout_s: float, parent_operation_id: str | None = None) -> ScreenSize:
@@ -2103,6 +2108,134 @@ class BossMessagesTests(unittest.TestCase):
             view = actions.open_conversation(ref, timeout_s=2.0)
 
         self.assertEqual(view.read_scope, "current_viewport")
+
+    def test_read_conversation_list_include_screenshot_flag(self) -> None:
+        """include_screenshot=False 不读截图、列表仍解析、未读视觉证据降级。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            skip_trace = TraceContext.create("b3-skip-screenshot", log_dir=log_dir)
+            skip_device = _FakeDevice(skip_trace, [_real_structure_list_xml()])
+            skipped = messages.read_conversation_list(
+                _actions(skip_device), deadline=1e12, operation_id="op-skip",
+                include_screenshot=False,
+            )
+            default_trace = TraceContext.create("b3-default-screenshot", log_dir=log_dir)
+            default_device = _FakeDevice(default_trace, [_real_structure_list_xml()])
+            paired = messages.read_conversation_list(
+                _actions(default_device), deadline=1e12, operation_id="op-shot",
+            )
+
+        self.assertNotIn("screenshot", [call[0] for call in skip_device.calls])
+        self.assertIsNone(skipped.screenshot)
+        self.assertEqual(len(skipped.items), 1)
+        self.assertEqual(skipped.items[0].ref.contact, "合成联系人")
+        self.assertIsNone(skipped.items[0].unread)
+        self.assertEqual(skipped.items[0].unread_evidence, "screenshot_skipped")
+        self.assertIn("screenshot", [call[0] for call in default_device.calls])
+        self.assertIsNotNone(paired.screenshot)
+        self.assertEqual(paired.items[0].unread_evidence, "badge_subcontrol_unavailable")
+
+    def test_open_conversation_reuses_fresh_listing_without_reread(self) -> None:
+        """传入新鲜 listing 时点击前不整页读取/截图，仅前台核对一次并点击一次。"""
+
+        clock = _FakeClock()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-open-reuse", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml(), _chat_xml()])
+            actions = BossActions(device)
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                listing = messages.read_conversation_list(
+                    actions, deadline=1e12, operation_id="op-read",
+                )
+                dumps_after_list = device.dump_count
+                shots_after_list = len([call for call in device.calls if call[0] == "screenshot"])
+                view = messages.open_conversation(
+                    actions, listing.items[0].ref,
+                    deadline=1e12, operation_id="op-open", listing=listing,
+                )
+                total_dumps = device.dump_count
+                total_shots = len([call for call in device.calls if call[0] == "screenshot"])
+                foregrounds = [call for call in device.calls if call[0] == "foreground"]
+
+        self.assertEqual(dumps_after_list, 1)
+        # 仅点击后一次读页：若点击前又整页读取，总数会是 3。
+        self.assertEqual(total_dumps, 2)
+        # 复用不重复截图。
+        self.assertEqual(total_shots, shots_after_list)
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+        # 列表读取一次前台 + 复用核对一次前台 + 点击后读页一次前台。
+        self.assertEqual(len(foregrounds), 3)
+        self.assertEqual(view.read_scope, "current_viewport")
+
+    def test_open_conversation_stale_listing_falls_back_to_full_read(self) -> None:
+        """listing 的前台 Activity 已变化时回退完整读取，再点击一次。"""
+
+        clock = _FakeClock()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-open-stale", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml(), _chat_xml()])
+            actions = BossActions(device)
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                listing = messages.read_conversation_list(
+                    actions, deadline=1e12, operation_id="op-read",
+                )
+                dumps_after_list = device.dump_count
+                device.foreground_activity = ".OtherActivity"
+                view = messages.open_conversation(
+                    actions, listing.items[0].ref,
+                    deadline=1e12, operation_id="op-open", listing=listing,
+                )
+                total_dumps = device.dump_count
+
+        self.assertEqual(dumps_after_list, 1)
+        # 列表读取 1 次 + 回退完整读取 1 次 + 点击后读页 1 次 = 3。
+        self.assertEqual(total_dumps, 3)
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+        self.assertEqual(view.read_scope, "current_viewport")
+
+    def test_open_conversation_bounded_post_click_reads(self) -> None:
+        """点击后最多读两次：首读即 CHAT 一次；先旧后新两次；两次仍旧走错误路径。"""
+
+        cases = (
+            ("chat_first", [_messages_xml(), _chat_xml()], "chat", 1, [1.0]),
+            ("messages_then_chat", [_messages_xml(), _messages_xml(), _chat_xml()], "chat", 2, [1.0, 1.5]),
+            ("messages_twice", [_messages_xml(), _messages_xml(), _messages_xml()],
+             "navigation_not_confirmed", 2, [1.0, 1.5]),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (name, dumps, outcome, expected_reads, expected_sleeps) in enumerate(cases):
+                with self.subTest(case=name):
+                    clock = _FakeClock()
+                    trace = TraceContext.create(f"b3-open-bounded-{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, [dumps[0]])
+                    device.dump_snapshots = dumps
+                    actions = BossActions(device)
+                    with patch.object(messages.time, "monotonic", clock.monotonic), \
+                            patch.object(messages.time, "sleep", clock.sleep):
+                        listing = messages.read_conversation_list(
+                            actions, deadline=1e12, operation_id="op-read",
+                        )
+                        dumps_after_list = device.dump_count
+                        if outcome == "chat":
+                            view = messages.open_conversation(
+                                actions, listing.items[0].ref,
+                                deadline=1e12, operation_id="op-open", listing=listing,
+                            )
+                            self.assertEqual(view.read_scope, "current_viewport")
+                        else:
+                            with self.assertRaises(BossActionError) as raised:
+                                messages.open_conversation(
+                                    actions, listing.items[0].ref,
+                                    deadline=1e12, operation_id="op-open", listing=listing,
+                                )
+                            self.assertEqual(raised.exception.reason, outcome)
+                            self.assertTrue(raised.exception.effect_may_have_occurred)
+                        post_click_reads = device.dump_count - dumps_after_list
+                    self.assertEqual(post_click_reads, expected_reads)
+                    self.assertEqual(clock.sleeps, expected_sleeps)
+                    self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
 
     def test_post_filter_and_scroll_read_failures_preserve_possible_effect(self) -> None:
         """筛选点击或列表滚动成功后若复读失败，错误保留可能已发生的效果。"""

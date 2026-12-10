@@ -969,8 +969,13 @@ def _read_list_snapshot(
     operation_id: str,
     *,
     filter_source: str | None = None,
+    include_screenshot: bool = True,
 ) -> ListPage[ConversationSummary]:
-    """读取相邻时刻的列表 XML 与截图；截图失败只使视觉未读证据变 unknown。"""
+    """读取相邻时刻的列表 XML 与截图；截图失败只使视觉未读证据变 unknown。
+
+    ``include_screenshot=False`` 时跳过截图读取，未读视觉证据按既有“截图不可用”
+    路径降级为 ``screenshot_skipped``，仅列表结构与身份可用。
+    """
 
     page, xml = _read_page(actions, deadline, operation_id)
     _require_messages(actions, page, operation_id)
@@ -978,13 +983,16 @@ def _read_list_snapshot(
         raise _error(actions, "invalid_page", operation_id, page)
     screenshot: bytes | None = None
     screenshot_issue: str | None = None
-    try:
-        screenshot = actions.device.screenshot(
-            timeout_s=_remaining(actions, deadline, operation_id, page),
-            parent_operation_id=operation_id,
-        )
-    except DeviceError:
-        screenshot_issue = "screenshot_read_failed"
+    if include_screenshot:
+        try:
+            screenshot = actions.device.screenshot(
+                timeout_s=_remaining(actions, deadline, operation_id, page),
+                parent_operation_id=operation_id,
+            )
+        except DeviceError:
+            screenshot_issue = "screenshot_read_failed"
+    else:
+        screenshot_issue = "screenshot_skipped"
     return _list_page(
         page, xml, screenshot=screenshot, screenshot_issue=screenshot_issue,
         filter_source=filter_source,
@@ -1352,13 +1360,18 @@ def set_conversation_filter(
 
 
 def read_conversation_list(
-    actions: BossActions, *, deadline: float, operation_id: str
+    actions: BossActions, *, deadline: float, operation_id: str, include_screenshot: bool = True
 ) -> ListPage[ConversationSummary]:
-    """成对读取当前列表 XML/截图，并保留实际筛选来源。"""
+    """成对读取当前列表 XML/截图，并保留实际筛选来源。
+
+    ``include_screenshot=False`` 时跳过截图读取，只返回列表结构与身份，未读视觉
+    证据降级为 ``screenshot_skipped``；默认保持成对读取行为不变。
+    """
 
     return _read_list_snapshot(
         actions, deadline, operation_id,
         filter_source=getattr(actions, "_conversation_filter_source", None),
+        include_screenshot=include_screenshot,
     )
 
 
@@ -2407,18 +2420,86 @@ def send_text(
     )
 
 
+# 点击打开会话后最多核验两次页面：先等约 1.0 秒读一次，未变化再等约 1.5 秒读一次。
+_OPEN_CONFIRM_WAITS = (1.0, 1.5)
+
+
+def _reusable_listing(
+    actions: BossActions,
+    listing: ListPage[ConversationSummary] | None,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> ListPage[ConversationSummary]:
+    """用传入列表前做一次前台新鲜度核对；不通过时回退完整读取。
+
+    通过条件：``listing.page`` 为消息列表，且当前前台仍是 BOSS 包、Activity 与
+    ``listing.page.activity`` 完全一致。核对只读一次前台，不重读整页、不截图；
+    未通过或未传入时回退既有完整读取。
+    """
+
+    if listing is not None and listing.page is not None and listing.page.kind == PageKind.MESSAGES:
+        try:
+            foreground = actions.device.get_foreground_app(
+                timeout_s=_remaining(actions, deadline, operation_id, listing.page),
+                parent_operation_id=operation_id,
+            )
+        except DeviceError as error:
+            raise _error(actions, error.reason, operation_id, listing.page, device_error=error) from error
+        if foreground.package == actions.boss_package and foreground.activity == listing.page.activity:
+            return listing
+    return _read_list_snapshot(actions, deadline, operation_id)
+
+
+def _read_after_open_effect(
+    actions: BossActions,
+    *,
+    deadline: float,
+    operation_id: str,
+    previous_page: PageState,
+) -> tuple[PageState, str | None]:
+    """点击打开会话后有界核对：最多读两次页面，页面变化立即返回。
+
+    第一次等待约 1.0 秒后读页；若页面未变化，再等待约 1.5 秒读第二次。两次仍未
+    变化时返回最后一次读到的页面，交由调用方走既有“未确认跳转”错误路径。读取或
+    超时错误保留点击可能已发生的副作用；错误码与既有行为一致。
+    """
+
+    page: PageState = previous_page
+    xml: str | None = None
+    for wait in _OPEN_CONFIRM_WAITS:
+        try:
+            remaining = _remaining(actions, deadline, operation_id, previous_page)
+            time.sleep(min(wait, remaining))
+            page, xml = _read_page(actions, deadline, operation_id)
+        except BossActionError as error:
+            error.page = error.page or previous_page
+            error.effect_may_have_occurred = True
+            raise
+        if page != previous_page:
+            return page, xml
+    return page, xml
+
+
 def open_conversation(
     actions: BossActions,
     ref: ConversationRef | str,
     *,
     deadline: float,
     operation_id: str,
+    listing: ListPage[ConversationSummary] | None = None,
 ) -> ConversationView:
-    """从当前列表按身份重定位并打开会话，记录未读角标可能被消耗。"""
+    """从当前列表按身份重定位并打开会话，记录未读角标可能被消耗。
+
+    可传入刚读取的 ``listing``：只做一次前台新鲜度核对（包名、Activity 与页面类型
+    仍与 ``listing.page`` 一致且为消息列表）后直接用其行身份与 bounds 定位并点击，
+    不再整页读取/截图；核对不通过则回退现有完整读取。点击后最多读两次页面核验跳转，
+    页面变化即继续既有身份/页面校验。
+    """
 
     if not isinstance(ref, (ConversationRef, str)):
         raise ValueError("ref must be ConversationRef or str")
-    listing = _read_list_snapshot(actions, deadline, operation_id)
+    listing = _reusable_listing(actions, listing, deadline=deadline, operation_id=operation_id)
     page = listing.page
     assert page is not None
     matches = [item for item in listing.items if matches_conversation_ref(item, ref)]
@@ -2448,15 +2529,9 @@ def open_conversation(
         )
     except DeviceError as error:
         raise _error(actions, error.reason, operation_id, page, device_error=error) from error
-    try:
-        new_page, new_xml = navigation._read_after_effect(
-            actions,
-            deadline=deadline,
-            operation_id=operation_id,
-            previous_page=page,
-        )
-    except DeviceError as error:
-        raise _error(actions, error.reason, operation_id, page, effect=True, device_error=error) from error
+    new_page, new_xml = _read_after_open_effect(
+        actions, deadline=deadline, operation_id=operation_id, previous_page=page,
+    )
     if new_page.kind != PageKind.CHAT:
         raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if new_xml is None:
