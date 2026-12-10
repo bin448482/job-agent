@@ -1,0 +1,43 @@
+{
+  "description": "纯合成简历黄金集；候选人、学校、公司、项目、奖项、全部数字及确认时间均为虚构，不来源于真实画像。case 只移除指定事实，用最小结构预期验证展示，不保存 HTML 快照。",
+  "profile": {
+    "schema_version": 1,
+    "source": {"kind": "fact_list_markdown", "revision": 1},
+    "identity": {
+      "disclosure": "虚构示例智能体代聊",
+      "first_reply_order": "answer_then_disclose"
+    },
+    "keeps_contact": false,
+    "facts": [
+      {"id": "other_explicit", "topic": "虚构补充", "text": "虚构示例：参与内部读书分享。", "handling": "answerable", "source_revision": 1, "section": "other", "order": 0},
+      {"id": "skill_none_first", "topic": "虚构技能兜底甲", "text": "虚构示例：整理技术文档。", "handling": "answerable", "source_revision": 1, "section": "skill", "order": null},
+      {"id": "award", "topic": "虚构奖项", "text": "虚构示例：获得虚构齿轮奖。", "handling": "answerable", "source_revision": 1, "section": "award", "order": 0},
+      {"id": "skill_tie_first", "topic": "虚构同序技能甲", "text": "虚构示例：使用标准库整理数据。", "handling": "answerable", "source_revision": 1, "section": "skill", "order": 2},
+      {"id": "project_markup", "topic": "虚构项目 <script> & \"演示\"", "text": "虚构示例：项目文本 <script>alert('虚构')</script> 只作文字；甲 < 乙 & 丙 > 丁。", "handling": "answerable", "source_revision": 1, "section": "project", "order": 0},
+      {"id": "experience", "topic": "虚构工作经历", "text": "虚构示例：候选人甲在虚构齿轮公司甲梳理重复步骤，合成演示耗时减少 23%。", "handling": "answerable", "source_revision": 1, "section": "experience", "order": 0},
+      {"id": "education", "topic": "虚构教育背景", "text": "虚构示例：候选人甲毕业于虚构学院甲的虚构专业。", "handling": "answerable", "source_revision": 1, "section": "education", "order": 0},
+      {"id": "summary", "topic": "虚构个人简介", "text": "虚构示例：候选人甲希望从事后端开发。", "handling": "answerable", "source_revision": 1, "section": "summary", "order": 0},
+      {"id": "skill_zero", "topic": "虚构首项技能", "text": "虚构示例：设计可复用的数据转换步骤。", "handling": "answerable", "source_revision": 1, "section": "skill", "order": 0},
+      {"id": "skill_transfer", "topic": "虚构迁移能力", "text": "虚构示例：同类数据整理经验可以迁移并复用到相近任务。", "handling": "answerable", "kind": "transfer", "source_revision": 1, "source": "human_confirmed", "verified_at": "2026-01-02T03:04:05+08:00", "section": "skill", "order": 2},
+      {"id": "skill_none_second", "topic": "虚构技能兜底乙", "text": "虚构示例：复核输出结构。", "handling": "answerable", "source_revision": 1, "section": "skill"},
+      {"id": "other_unassigned", "topic": "虚构未分组事实", "text": "虚构示例：愿意分享通用工具使用心得。", "handling": "answerable", "source_revision": 1, "section": null, "order": null},
+      {"id": "internal", "topic": "虚构内部备注", "text": "虚构示例：仅供内部判断的候选备注。", "handling": "internal_only", "source_revision": 1, "section": "summary", "order": 0},
+      {"id": "unconfirmed", "topic": "虚构待确认事实", "text": "虚构示例：尚待核对的任职职责。", "handling": "needs_human", "source_revision": 1, "section": "experience", "order": 0},
+      {"id": "pointer", "topic": "虚构简历指针", "text": "虚构示例：以简历为准", "handling": "answerable", "source_revision": 1, "section": "project", "order": 0}
+    ]
+  },
+  "expected_fact_ids_by_section": {
+    "summary": ["summary"],
+    "education": ["education"],
+    "experience": ["experience"],
+    "project": ["project_markup"],
+    "skill": ["skill_zero", "skill_tie_first", "skill_transfer", "skill_none_first", "skill_none_second"],
+    "award": ["award"],
+    "other": ["other_explicit", "other_unassigned"]
+  },
+  "excluded_fact_ids": ["internal", "unconfirmed", "pointer"],
+  "cases": [
+    {"id": "all_sections", "omit_fact_ids": [], "expected_sections": ["summary", "education", "experience", "project", "skill", "award", "other"]},
+    {"id": "empty_award", "omit_fact_ids": ["award"], "expected_sections": ["summary", "education", "experience", "project", "skill", "other"]}
+  ]
+}
