@@ -2196,16 +2196,16 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(view.read_scope, "current_viewport")
 
     def test_open_conversation_bounded_post_click_reads(self) -> None:
-        """点击后最多读两次：首读即 CHAT 一次；先旧后新两次；两次仍旧走错误路径。"""
+        """每次点击后最多读两次：确认 CHAT 后停止；仍在列表时只补点一次。"""
 
         cases = (
-            ("chat_first", [_messages_xml(), _chat_xml()], "chat", 1, [1.0]),
-            ("messages_then_chat", [_messages_xml(), _messages_xml(), _chat_xml()], "chat", 2, [1.0, 1.5]),
-            ("messages_twice", [_messages_xml(), _messages_xml(), _messages_xml()],
-             "navigation_not_confirmed", 2, [1.0, 1.5]),
+            ("chat_first", [_messages_xml(), _chat_xml()], "chat", 1, [1.0], 1),
+            ("messages_then_chat", [_messages_xml(), _messages_xml(), _chat_xml()], "chat", 2, [1.0, 1.5], 1),
+            ("messages_twice", [_messages_xml()] * 6,
+             "navigation_not_confirmed", 5, [1.0, 1.5, 1.0, 1.5], 2),
         )
         with tempfile.TemporaryDirectory() as log_dir:
-            for index, (name, dumps, outcome, expected_reads, expected_sleeps) in enumerate(cases):
+            for index, (name, dumps, outcome, expected_reads, expected_sleeps, expected_taps) in enumerate(cases):
                 with self.subTest(case=name):
                     clock = _FakeClock()
                     trace = TraceContext.create(f"b3-open-bounded-{index}", log_dir=log_dir)
@@ -2235,7 +2235,113 @@ class BossMessagesTests(unittest.TestCase):
                         post_click_reads = device.dump_count - dumps_after_list
                     self.assertEqual(post_click_reads, expected_reads)
                     self.assertEqual(clock.sleeps, expected_sleeps)
+                    self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), expected_taps)
+
+    def test_open_conversation_retries_once_after_dropped_click(self) -> None:
+        """原列表连续读到两次后刷新身份，第二次点击进入 CHAT 并核验身份。"""
+
+        dumps = [
+            _messages_xml(), _messages_xml(), _messages_xml(), _messages_xml(),
+            _messages_xml(), _chat_xml(),
+        ]
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-open-retry-success", log_dir=log_dir)
+            device = _FakeDevice(trace, [dumps[0]])
+            device.dump_snapshots = dumps
+            actions = BossActions(device)
+            clock = _FakeClock()
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                listing = actions.read_conversation_list(timeout_s=20.0)
+                result = messages.open_conversation(
+                    actions, listing.items[0].ref, deadline=1e12,
+                    operation_id="op-open", listing=listing,
+                )
+
+        self.assertEqual(result.read_scope, "current_viewport")
+        self.assertEqual(result.ref.contact, "张三")
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+        self.assertEqual(device.dump_count, 6)
+        self.assertEqual(clock.sleeps, [1.0, 1.5, 1.0, 1.5])
+
+    def test_open_conversation_retries_at_most_once(self) -> None:
+        """两次点击都未打开时返回 navigation_not_confirmed，绝不发出第三次点击。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-open-retry-fail", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            device.dump_snapshots = [_messages_xml()] * 6
+            actions = BossActions(device)
+            clock = _FakeClock()
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                listing = actions.read_conversation_list(timeout_s=20.0)
+                with self.assertRaises(BossActionError) as raised:
+                    messages.open_conversation(
+                        actions, listing.items[0].ref, deadline=1e12,
+                        operation_id="op-open", listing=listing,
+                    )
+
+        self.assertEqual(raised.exception.reason, "navigation_not_confirmed")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+        self.assertEqual(device.dump_count, 6)
+        self.assertEqual(clock.sleeps, [1.0, 1.5, 1.0, 1.5])
+
+    def test_open_conversation_does_not_retry_when_dialog_appears(self) -> None:
+        """第一次点击后的页面为弹窗时保留既有错误且只点击一次。"""
+
+        dialog = '<hierarchy><node resource-id="dialog" text="确认操作"/></hierarchy>'
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-open-retry-dialog", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            device.dump_snapshots = [_messages_xml(), dialog]
+            actions = BossActions(device)
+            clock = _FakeClock()
+            with patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                listing = actions.read_conversation_list(timeout_s=20.0)
+                with self.assertRaises(BossActionError) as raised:
+                    messages.open_conversation(
+                        actions, listing.items[0].ref, deadline=1e12,
+                        operation_id="op-open", listing=listing,
+                    )
+
+        self.assertEqual(raised.exception.reason, "navigation_not_confirmed")
+        self.assertEqual(raised.exception.page.kind, PageKind.DIALOG)
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+        self.assertEqual(device.dump_count, 2)
+
+    def test_open_conversation_retry_requires_unique_fresh_target(self) -> None:
+        """重试前最新列表中的目标歧义或缺失时返回原定位错误，不补点。"""
+
+        cases = (
+            ("ambiguous", _messages_xml(duplicate=True), "target_ambiguous"),
+            ("missing", _conversation_list_xml(("李四",)), "target_unavailable"),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (name, refreshed, expected_reason) in enumerate(cases):
+                with self.subTest(case=name):
+                    trace = TraceContext.create(f"b3-open-retry-target-{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, [_messages_xml()])
+                    device.dump_snapshots = [
+                        _messages_xml(), _messages_xml(), _messages_xml(), refreshed,
+                    ]
+                    actions = BossActions(device)
+                    clock = _FakeClock()
+                    with patch.object(messages.time, "monotonic", clock.monotonic), \
+                            patch.object(messages.time, "sleep", clock.sleep):
+                        listing = actions.read_conversation_list(timeout_s=20.0)
+                        with self.assertRaises(BossActionError) as raised:
+                            messages.open_conversation(
+                                actions, listing.items[0].ref, deadline=1e12,
+                                operation_id="op-open", listing=listing,
+                            )
+
+                    self.assertEqual(raised.exception.reason, expected_reason)
                     self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+                    self.assertEqual(device.dump_count, 4)
 
     def test_post_filter_and_scroll_read_failures_preserve_possible_effect(self) -> None:
         """筛选点击或列表滚动成功后若复读失败，错误保留可能已发生的效果。"""

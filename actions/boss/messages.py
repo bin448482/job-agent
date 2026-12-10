@@ -2493,8 +2493,9 @@ def open_conversation(
 
     可传入刚读取的 ``listing``：只做一次前台新鲜度核对（包名、Activity 与页面类型
     仍与 ``listing.page`` 一致且为消息列表）后直接用其行身份与 bounds 定位并点击，
-    不再整页读取/截图；核对不通过则回退现有完整读取。点击后最多读两次页面核验跳转，
-    页面变化即继续既有身份/页面校验。
+    不再整页读取/截图；核对不通过则回退现有完整读取。点击后最多读两次页面核验跳转；
+    两次均仍为原消息列表时，重新读取并唯一重定位目标行后最多再点一次。页面变化、
+    弹窗或不确定结果不重试；点击后的身份核验合同不变。
     """
 
     if not isinstance(ref, (ConversationRef, str)):
@@ -2512,26 +2513,62 @@ def open_conversation(
     item = matches[0]
     if item.kind != ConversationKind.HR:
         raise _error(actions, "unsupported_target_kind", operation_id, page)
-    if item.bounds is None:
-        raise _error(actions, "target_unavailable", operation_id, page)
-    point = ((item.bounds[0] + item.bounds[2]) // 2, (item.bounds[1] + item.bounds[3]) // 2)
-    try:
-        size = actions.device.get_screen_size(
-            timeout_s=_remaining(actions, deadline, operation_id, page),
-            parent_operation_id=operation_id,
+
+    def tap_item(target: ConversationSummary, current_page: PageState) -> None:
+        """核对目标行点击区域并执行一次设备点击。"""
+
+        if target.bounds is None:
+            raise _error(actions, "target_unavailable", operation_id, current_page)
+        point = (
+            (target.bounds[0] + target.bounds[2]) // 2,
+            (target.bounds[1] + target.bounds[3]) // 2,
         )
-        if not (0 <= point[0] < size.width and 0 <= point[1] < size.height):
-            raise _error(actions, "target_out_of_bounds", operation_id, page)
-        actions.device.tap(
-            point[0], point[1],
-            timeout_s=_remaining(actions, deadline, operation_id, page),
-            parent_operation_id=operation_id,
-        )
-    except DeviceError as error:
-        raise _error(actions, error.reason, operation_id, page, device_error=error) from error
+        try:
+            size = actions.device.get_screen_size(
+                timeout_s=_remaining(actions, deadline, operation_id, current_page),
+                parent_operation_id=operation_id,
+            )
+            if not (0 <= point[0] < size.width and 0 <= point[1] < size.height):
+                raise _error(actions, "target_out_of_bounds", operation_id, current_page)
+            actions.device.tap(
+                point[0], point[1],
+                timeout_s=_remaining(actions, deadline, operation_id, current_page),
+                parent_operation_id=operation_id,
+            )
+        except DeviceError as error:
+            raise _error(
+                actions, error.reason, operation_id, current_page, device_error=error,
+            ) from error
+
+    tap_item(item, page)
     new_page, new_xml = _read_after_open_effect(
         actions, deadline=deadline, operation_id=operation_id, previous_page=page,
     )
+    if new_page.kind == PageKind.MESSAGES and new_page.activity == page.activity:
+        # 仅在两次点击后读页都仍是原列表时，才刷新行位置并尝试一次补点。
+        try:
+            refreshed = _read_list_snapshot(actions, deadline, operation_id)
+        except BossActionError as error:
+            error.effect_may_have_occurred = True
+            raise
+        refreshed_page = refreshed.page
+        assert refreshed_page is not None
+        if refreshed_page.activity == page.activity:
+            matches = [item for item in refreshed.items if matches_conversation_ref(item, ref)]
+            if not matches:
+                raise _error(actions, "target_unavailable", operation_id, refreshed_page)
+            if len(matches) > 1 or matches[0].ref.identity_ambiguous or (
+                isinstance(ref, ConversationRef) and ref.identity_ambiguous
+            ):
+                raise _error(actions, "target_ambiguous", operation_id, refreshed_page)
+            item = matches[0]
+            if item.kind != ConversationKind.HR:
+                raise _error(actions, "unsupported_target_kind", operation_id, refreshed_page)
+            tap_item(item, refreshed_page)
+            page = refreshed_page
+            new_page, new_xml = _read_after_open_effect(
+                actions, deadline=deadline, operation_id=operation_id, previous_page=page,
+            )
     if new_page.kind != PageKind.CHAT:
         raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
     if new_xml is None:
