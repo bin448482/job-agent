@@ -47,7 +47,7 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 python -m cli workflow WORKFLOW_ID [--format text|json] [--monitor | --quiet]
 python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR] [--monitor | --quiet]
 python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--db PATH] [--max-conversations N] [--monitor | --quiet]
-python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N] [--monitor | --quiet]
+python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N] [--monitor | --quiet]
 python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N] [--monitor | --quiet]
 python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N] [--monitor | --quiet]
 ```
@@ -59,7 +59,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N] [--mon
 
 `unread-messages --db PATH` 仅覆盖本次进程内的 `Settings.db_path`，不读取额外配置文件；未指定时仍使用 `.env` 的 `DB_PATH`。指定路径必须是已存在且通过 `quick_check`、包含完整九表的 SQLite 库，校验失败以单行 JSON 返回且不创建设备。`new-jobs` 不支持 `--db`，传入时明确返回拒绝结果。
 
-`chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
+`chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action confirm-resume` 在当前附件简历确认框内点击一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
 
 `cleanup` 是消息清理入口，有 `--dry-run` 与 `--delete` 两种互斥模式，二者必须显式给出：都不给返回 `mode_required`，同时给返回 `dry_run_delete_conflict`，都在加载 `Settings`、创建设备或调用动作前完成校验。`--dry-run`：从 `.env` 读取 `MESSAGE_CLEANUP_DAYS`，导航空消息列表并按 B3 读取/滚动做跨屏去重和候选分类，输出单行脱敏计数；不删除、不写库、不保存证据、不切换筛选。`--delete`：打开既有业务库（`create=False`、`quick_check`+九表校验，否则 `database_unavailable`）、登记 `operation_records`、构建设备运行 `run_message_cleanup_delete`（已读筛选、直接以应用筛选后的视口为起点逐屏向下、删除后重读当前视口继续、先审计后删除、unknown 停止、恢复筛选、证据写忽略目录；不再上滑到顶，顶部只在起始页带显式标记时才算证明，否则 `scan_reason=top_not_verified`），结束后写终态；失败返回 `audit_failed`/`workflow_setup_failed`/`workflow_failed`。单条删除预计约 10–20 秒，600 秒预算通常可删除约 20–40 条。`--delete` 只属于 `cleanup`，其他工作流传入返回 `delete_unsupported`。`serial` 必须非空，`--max-seconds` 必须为正整数；`--db`、`--manual`、`--action`、其他工作流授权参数和 `--evidence-dir` 明确拒绝（`*_unsupported`）。`--dry-run` 用于其他工作流返回 `dry_run_unsupported`。结果为单行脱敏 JSON，不含联系人、公司、职位、预览、证据或本机绝对路径；`--delete` 只给相对 `evidence_ref`。真实删除未实机验收。清理批次（dry-run 与 `--delete`）已接入 `workflows.monitor`：事件写入 `data/logs/monitor/<operation_id>.jsonl`，含 `open_messages`/`filter_apply`/`scan.screen`/`candidate`（仅身份短哈希与是否超期）/`reserve`/`delete.start`/`delete.result`/`restore_filter`/`summary`；用户可用 `python -m cli doctor monitor --follow` 观察进程，并用 `doctor monitor --stop-request` 写入停止哨兵，批次在两条删除之间命中后返回 `status=stopped`、`reason=stop_requested`，已发生删除保留且不重试。事件写入失败不影响清理结果。
 
