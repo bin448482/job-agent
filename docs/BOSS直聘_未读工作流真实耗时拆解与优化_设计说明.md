@@ -133,3 +133,13 @@
 4. 是否现在实施 P2–P5，还是先等单会话入口实机验证后再动批量路径。
 
 以上为基于现有证据的方案，未在真机验证收益数字。
+
+## 2026-12-10 落地：视觉兜底与保留点并行（离线完成，未实机）
+
+按上文“可降级为结构判据的审核点（筛选、发送后核验）”与“程序优先、模型兜底”的方向，本轮已离线实施：
+
+- 配置 `VISUAL_REVIEW_MODE`（`fallback` 默认 / `always` 回退）：`fallback` 下，`unread_filter`（`set_conversation_filter` 确认筛选激活且为未读）、`unread_chat_open`（页面识别为聊天页且前台已核验）、`unread_capture`（`_analyze_snapshot=performed`）、`unread_reply` 的 `send_check`（B2 已给出唯一新增出站且正文一致的精确 `performed` 证据）不再调用视觉模型，仅在未知/歧义时回退模型；`input_check` 与顶部三入口、简历/微信/电话、职位关闭截图判定保留。
+- 并行：`open_capture` 后的上下文审核、HR 意图推理与顶部三入口联合审核在同一 superstep 并行（顶部入口在未授权或采集不可判定时零动作跳过）；`apply_filter` 仍需视觉时，把筛选审核（后台线程模型调用）与随后要用的列表读取（主线程只读）并发执行，审核未放行即丢弃并发读到的列表。
+- 观测：`phase_timings` 增加 `top_entries`、`filter_review`、`scan_wait`，新增 `visual_review_skipped`/`visual_review_fallback` 计数（进 `unread_messages` summary 白名单）。
+
+预期收益：每会话少一次（上下文）视觉往返，并把顶部联合审核从串行移到与上下文/意图重叠；仅在 `always` 或结构未知时回退全量模型。实机分段耗时尚未复测；回退方式为 `VISUAL_REVIEW_MODE=always`。本轮未操作真实手机/ADB、未调用真实模型，收益数字待实机校准。

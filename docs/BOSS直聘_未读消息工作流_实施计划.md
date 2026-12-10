@@ -1143,3 +1143,26 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `UnreadReplyEntryTests`（草稿+授权发送一次并写审计、未授权零发送、`human_review`/`none` 零发送、定位不到 `not_found`、身份歧义 `blocked`、`performed` 不重复发送、`unknown` 阻断重放、视觉 hold 零点发送、`phase_timings` 固定键）10 方法；`tests/test_cli/test_workflow.py` 新增 `TestUnreadReplyCommand`（解析默认关闭授权、单行 JSON 与授权透传、`not_authorized` 退出码 1、缺 `--conversation`/`--serial` 退出码 2）5 方法。`python -m unittest discover -s tests -q` 480 项通过；`python -m unittest discover -s tests/test_workflows -q` 70 项通过；`git diff --check` 无错误。
 
 本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；单会话回复入口**未实机验证**，不宣称实机通过。
+
+## 2026-12-10 视觉审核改为兜底模式并把保留点并行（离线完成，未实机）
+
+背景：验收库 64 条视觉审核记录中 62 条 `proceed`、2 条 `pause`，两次 pause 都是已被取消的“列表身份比对”误判；当前规则下视觉未抓到过真实错误。据此把未读工作流改为“程序优先、模型兜底”，并把必须保留的视觉点尽量并行。
+
+配置：新增 `.env` 键 `VISUAL_REVIEW_MODE`，取值 `fallback`（默认）/`always`；非法值在 `load_settings` 报 `ConfigError`。`fallback` 仅在结构结论为 `unknown`/`ambiguous`/`needs_review` 时调用视觉；`always` 保持既有全量调用，作为回退开关。
+
+四个审核点的结构确定性判定与兜底（`workflows/boss/unread_graph.py`）：
+
+1. `unread_filter`：`set_conversation_filter` 已确认 `filter_active=True` 且 `filter_mode="unread"`（控件文本明确）时跳过；原筛选保持分支由 `open_messages` 的列表读取判定。失败仍按既有`unread_filter_unconfirmed`保守暂停。
+2. `unread_chat_open`：页面识别为 `CHAT` 且前台已核验（身份已另由 `read_conversation(expected_ref)` 核对）时跳过；页面 `DIALOG`/`UNKNOWN` 时回退模型。
+3. `unread_capture`：`_analyze_snapshot` 返回 `performed`（气泡方向/证据键明确）时跳过（并行分支与串行 `_confirm_capture` 一致）；`needs_review`/方向歧义回退模型。跳过时不写 `visual_review` 记录，`persist_conversation_results` 对 `skipped` 不再要求审核记录。
+4. `unread_reply`：`input_check` 保留（输入全文核对成本低且是最后一道输入保护）；`send_check` 仅在 B2 无精确 `performed` 证据（兜底恢复 `_recover_reply_send`）时调用；`performed` 且 `new_outbound_messages==1` 时直接记发送。
+
+并行：`open_capture` 在同一 superstep 扇出到 `review_context_frame`、`infer_hr_intent` 与新增 `review_top_entries_parallel` 三条只读分支（后者在未授权或采集非 `performed` 时零动作跳过），以 `add_edge([context,hr,top], "merge_conversation_results")` 汇合后统一等待；顶部联合审核结果按采集键缓存，后续串行 `review_top_entries` 命中缓存不再重复请求。`apply_filter` 在 `always` 下把筛选审核（后台线程模型调用）与随后要用的列表读取（主线程只读）并发执行；审核未放行即暂停并丢弃并发读到的列表，放行则暂存供 `scan_list` 复用。
+
+计时与计数：新增线程安全计数 `visual_review_skipped`（结构确定跳过）与 `visual_review_fallback`（结构未知回退），并进 `SUMMARY_COUNTS["unread_messages"]`；`phase_timings` 增加 `top_entries`（由既有 `@_timed` 记录）、`filter_review`、`scan_wait`。
+
+实现文件：`config/settings.py`、`.env.example`、`workflows/boss/unread_graph.py`、`workflows/monitor.py`。未改 `actions/`、`database/`、`llm/prompts/*`；未删除 `unread_top_entries`、`unread_resume/wechat/phone`、`jobs_action_missing` 视觉点；未放宽 unknown 不重放、只点一次、发送后核验合同。
+
+测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `VisualFallbackModeTests`（11 方法：筛选 fallback 跳过 / always 并发审核+暂存列表 / 审核失败丢弃并发列表、聊天页兜底跳过与回退、采集 performed 跳过与 needs_review 回退、串行采集确认跳过、回复 fallback 跳过 send_check 与 always 保留）、`VisualParallelWiringTests`（5 方法：路由三路扇出、真实图连边汇合、LangGraph 工作线程重叠、并行三入口结果被串行节点复用、未授权零动作）与 `VisualReviewModeConfigTests`（2 方法：默认 fallback/覆盖 always、非法值报错）。`python -m unittest discover -s tests/test_workflows -q` 88 项通过；`python -m unittest discover -s tests -q` 480 项通过（该命令因 `tests/test_workflows` 无 `__init__.py` 不收录本包，工作流用例以 `-s tests/test_workflows` 单跑）；`git diff --check` 无错误。
+
+本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；本策略**未实机验证**，不宣称实机通过。回退方式：将 `VISUAL_REVIEW_MODE` 设为 `always`。

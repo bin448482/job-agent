@@ -34,6 +34,7 @@ device_config = settings.to_adb_config()
 | `DAILY_JOB_LIMIT` | `10` | 本机自然日内成功完成职位额度 |
 | `JOB_COOLDOWN_MINUTES` | `30` | 完成批次或有完成的时间预算停止后的冷却 |
 | `MESSAGE_CLEANUP_DAYS` | `7` | 消息清理保留天数；正整数天，严格按 N 个 24 小时计算截止时间 |
+| `VISUAL_REVIEW_MODE` | `fallback` | 未读工作流视觉审核策略：`fallback` 仅当结构结论未知/歧义时才调用模型，`always` 全量调用（回退用）；其他值在加载时报错 |
 | `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_TIMEOUT_S` | 空 / 空 / 空 / `60` | 未读 HR 语义判断使用的 OpenAI 兼容接口；密钥只从 `.env` 加载。新职位固定招呼不调用 LLM，也不校验这些键 |
 | `LLM_GRADER_BASE_URL` / `LLM_GRADER_MODEL` / `LLM_GRADER_API_KEY` | 空 | promptfoo 可选独立评分接口；未配置时由评估端回退到 `LLM_*` |
 

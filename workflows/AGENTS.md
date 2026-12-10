@@ -74,7 +74,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 - `--max-conversations` 必须为正整数，并计入 pending 恢复和新未读采集；每次运行都要求 Profile 与语义适配器，不提供跳过模型判断的仅采集模式。
 - 同一业务库的未结根 operation 作为 LangGraph thread 复用，不同业务库使用独立检查点文件；图状态不保存聊天正文、截图字节、设备句柄或凭据。
 
-图运行结束写入统一 `unread_messages` summary；计数来自最终图状态/payload，涵盖打开、发现、恢复、决定、证据、人工任务、跳过、低于底线跳过顶部动作（`skipped_below_floor`）、动作执行/未执行、新入站、输入法恢复失败，以及明确拒绝删除的 `rejected_deleted`/`rejected_delete_not_performed`/`rejected_delete_unknown`/`rejected_delete_not_authorized`/`rejected_delete_skipped`，键白名单见 `SUMMARY_COUNTS`。
+图运行结束写入统一 `unread_messages` summary；计数来自最终图状态/payload，涵盖打开、发现、恢复、决定、证据、人工任务、跳过、低于底线跳过顶部动作（`skipped_below_floor`）、视觉兜底跳过/回退（`visual_review_skipped`/`visual_review_fallback`）、动作执行/未执行、新入站、输入法恢复失败，以及明确拒绝删除的 `rejected_deleted`/`rejected_delete_not_performed`/`rejected_delete_unknown`/`rejected_delete_not_authorized`/`rejected_delete_skipped`，键白名单见 `SUMMARY_COUNTS`。
 
 ### 3. 聊天顶部单次动作 `chat-shortcut`
 
