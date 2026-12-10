@@ -712,3 +712,18 @@ B4 入口已按 850ms 长按→“删除消息”→“温馨提示”确认框�
 “安全 dry-run 阶段”的完成条件：配置与校验可运行；保守时间、截止时间、身份和候选纯函数有离线回归；分页 dry-run 只使用 B3 只读/滚动能力；CLI 输出单行脱敏 JSON；文档与模块索引同步；全量 unittest 和 `git diff --check` 通过。该阶段完成不构成真实设备清理验收。
 
 “有删除副作用的首版”离线完成条件：B4 动作只在唯一目标和明确确认框下点击一次；工作流先写审计再删除；unknown 后停止且不连续盲删；筛选清除、归位最旧端、单遍删除与删除后核验有离线回归；本机 `hr_conversations` / `hr_messages` 保持不变。这些已在离线合成测试中满足，但**仍须经用户指定真实测试会话实机验收**，并记录成功、跳过和未测项。
+
+## 十七、2026-12-10 删除批次复用页面快照（离线完成，未实机）
+
+本轮只消除删除批次中的重复整页读取与重复屏幕尺寸读取，不改变删除的可证明成功判定、unknown 即停合同、删除/确认点击次数与证据结构。
+
+改动：
+
+- B3 `ListPage` 新增 `ui_xml`/`screenshot` 证据字段（`compare=False`/`repr=False`），`_list_page` 在列表读取时携带原始 XML，仅当截图成功解码且与 XML 根尺寸配对时才携带截图字节；新增 `messages.parse_conversation_list(page, xml, *, screenshot=None, screenshot_issue=None, filter_source=None)`，从已取得证据重建视口，不访问设备。
+- B4 `delete_conversation` 与 facade `BossActions.delete_conversation` 新增可选 `before` 视口：可用时只用一次 `get_foreground_app` 守卫仍在同一 BOSS 消息页，复用其 XML/截图作为动作前证据，跳过阶段 1 的 `_read_page` 与 `_capture`；不符报 `not_performed/unsupported_page` 零点，缺失/不可用回退原完整读取。
+- 工作流 `_delete_by_screen` 在 `performed` 时优先用 `action.after` 证据重建当前视口，不再调用 `read_conversation_list`；`after` 缺失或页面不是消息列表时回退原读取。`_reserve_and_delete` 把刚消费的 `current` 作为 `before` 传入；首个删除使用 `_seek_oldest` 返回的带 XML 视口，同样走复用路径。
+- `BossActions` 增加单实例屏幕尺寸缓存，`messages._tap_node` 与 `cleanup._long_press` 首次读取后复用；读取失败不缓存。缓存不跨实例、不处理旋转，旋转后只会因越界报 `target_out_of_bounds` 零点失败。
+
+单条删除设备调用（以合成 fake device 计数器为准，含删除后重建视口）：`dump_ui` 5→3、`screenshot` 5→3、`get_foreground_app` 5→4、`long_press` 1→1、`tap` 2→2、`get_screen_size` 3→1（旧实现每次长按/点击各读一次，新实现单实例缓存一次）。其中动作层单独观察为 `dump_ui`/`screenshot` 各 4→3、`get_foreground_app` 4→4；工作流删除后重读由 `read_conversation_list`（+1 次读页/截图/前台）改为解析 `after` 证据（+0）。预计单条约 20 秒降到约 12 秒，未实机计时。
+
+验证：`tests.test_boss_cleanup` 36 方法、`tests.test_boss_messages` 70 方法、`tests.test_cli.test_workflow` 58 方法、`python -m unittest discover -s tests` 436 项全绿，`git diff --check` 无输出。未操作手机、未连接真实库、未执行真实删除，真实耗时与实机删除仍未验收。

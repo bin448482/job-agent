@@ -2002,6 +2002,84 @@ class BossMessagesTests(unittest.TestCase):
                     self.assertTrue(raised.exception.effect_may_have_occurred)
                     self.assertEqual(raised.exception.device_operation_id, "device-op")
 
+    def test_list_page_carries_ui_xml_and_screenshot_evidence(self) -> None:
+        """列表读取保留原始 XML 与成功配对的截图；截图失败或尺寸不符时不附带截图。"""
+
+        xml = _messages_xml()
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-evidence", log_dir=log_dir)
+            device = _FakeDevice(trace, [xml])
+            result = messages.read_conversation_list(
+                _actions(device), deadline=1e12, operation_id="op-1",
+            )
+        self.assertEqual(result.ui_xml, xml)
+        self.assertEqual(result.screenshot, device.screen_png)
+
+        # 截图读取失败：保留 XML，但不携带截图。
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-evidence-no-shot", log_dir=log_dir)
+            failed = _FakeDevice(trace, [xml])
+            failed.screenshot_error = DeviceError(operation="screenshot", reason="read_failed")
+            no_shot = messages.read_conversation_list(
+                _actions(failed), deadline=1e12, operation_id="op-2",
+            )
+        self.assertEqual(no_shot.ui_xml, xml)
+        self.assertIsNone(no_shot.screenshot)
+
+        # 截图与 XML 根尺寸不匹配：同样不携带截图，避免把错配画面当证据复用。
+        mismatched_xml = xml.replace('[0,0][1080,2400]', '[0,0][1000,2000]', 1)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-evidence-mismatch", log_dir=log_dir)
+            mismatched = messages.read_conversation_list(
+                _actions(_FakeDevice(trace, [mismatched_xml])),
+                deadline=1e12, operation_id="op-3",
+            )
+        self.assertIsNone(mismatched.screenshot)
+
+        # 滚动读取同样携带最终视口的 XML 与截图证据。
+        changed = _messages_xml().replace('text="张三"', 'text="李四"', 1)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-evidence-scroll", log_dir=log_dir)
+            scroll_device = _FakeDevice(trace, [_messages_xml(), changed])
+            scrolled = messages.scroll_conversations(
+                _actions(scroll_device), "down", deadline=1e12, operation_id="op-4",
+            )
+        self.assertEqual(scrolled.ui_xml, changed)
+        self.assertEqual(scrolled.screenshot, scroll_device.screen_png)
+
+    def test_parse_conversation_list_matches_direct_read_without_device_access(self) -> None:
+        """复用已取得证据的解析与直接读取一致，且不额外访问设备。"""
+
+        xml = _messages_xml()
+        page = PageState(
+            kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin", activity=".MainActivity",
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-parse-direct", log_dir=log_dir)
+            device = _FakeDevice(trace, [xml])
+            direct = messages.read_conversation_list(
+                _actions(device), deadline=1e12, operation_id="op-direct",
+            )
+        parsed = messages.parse_conversation_list(
+            page, xml, screenshot=device.screen_png,
+            filter_source=direct.filter_source,
+        )
+        self.assertEqual(parsed.items, direct.items)
+        self.assertEqual(
+            tuple(item.ref for item in parsed.items),
+            tuple(item.ref for item in direct.items),
+        )
+        self.assertEqual(parsed.filter_active, direct.filter_active)
+        self.assertEqual(parsed.filter_source, direct.filter_source)
+        self.assertEqual(parsed.viewport_id, direct.viewport_id)
+        self.assertEqual(parsed.ui_xml, xml)
+        self.assertEqual(parsed.screenshot, device.screen_png)
+
+        with self.assertRaises(ValueError):
+            messages.parse_conversation_list("not-a-page", xml)
+        with self.assertRaises(ValueError):
+            messages.parse_conversation_list(page, "   ")
+
 
 if __name__ == "__main__":
     unittest.main()

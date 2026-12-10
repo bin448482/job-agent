@@ -702,6 +702,7 @@ class _FakeCleanupActions:
         self._scroll_error = scroll_error
         self.original_active = original_active
         self.delete_calls = []
+        self.delete_before = []
         self.filter_calls = []
         self.restore_calls = []
         self.scroll_calls = []
@@ -765,10 +766,11 @@ class _FakeCleanupActions:
             return self._restore_page
         return _list([], active=False, source="unfiltered")
 
-    def delete_conversation(self, ref, *, timeout_s):
-        """返回队列中的删除结果并记录；仅 deleted 才从后续读中剔除目标。"""
+    def delete_conversation(self, ref, *, timeout_s, before=None):
+        """返回队列中的删除结果并记录传入的当前视口；仅 deleted 才从后续读中剔除目标。"""
 
         self.delete_calls.append(ref)
+        self.delete_before.append(before)
         self.call_order.append("delete_conversation")
         if self._delete_results:
             result = self._delete_results.pop(0)
@@ -808,7 +810,7 @@ def _list(items, *, active, source, top=True, bottom=True, changed=True,
           overlap=False):
     """构造一个可指定顶部/底部/位移和重叠证据的合成列表页。"""
 
-    from actions.boss.types import ListPage
+    from actions.boss.types import ListPage, PageKind, PageState
 
     return ListPage(
         items=tuple(items),
@@ -818,6 +820,11 @@ def _list(items, *, active, source, top=True, bottom=True, changed=True,
         filter_active=active,
         filter_source=source,
         overlap_refs=("synthetic-anchor",) if overlap else (),
+        page=PageState(
+            kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin",
+            activity=".MainActivity",
+        ),
+        ui_xml="<hierarchy/>",
     )
 
 
@@ -832,6 +839,55 @@ def _deleted_result(ref):
         page_before=page, page_after=page, before=None, menu=None,
         confirmation=None, after=None, confirm_clicks=1,
         effect_may_have_occurred=False,
+    )
+
+
+def _deleted_result_with_after(ref, after_xml: str):
+    """构造带删除后紧邻视口证据的成功删除结果，用于验证复用 after 不再重读。"""
+
+    from actions.boss.types import (
+        DeleteConversationResult,
+        PageKind,
+        PageState,
+        RecoveryEvidence,
+    )
+
+    page = PageState(
+        kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin", activity=".MainActivity",
+    )
+    after = RecoveryEvidence(
+        page=page, ui_xml=after_xml, screenshot=None, candidates=(),
+    )
+    return DeleteConversationResult(
+        status="deleted", reason=None, target_key="0123456789abcdef",
+        page_before=page, page_after=page, before=after, menu=after,
+        confirmation=after, after=after, confirm_clicks=1,
+        effect_may_have_occurred=False,
+    )
+
+
+def _conversation_list_xml(*ids: str) -> str:
+    """构造一份可解析的合成会话列表 XML：超期 HR 行、已未筛选、带顶部与底部标记。"""
+
+    rows = "".join(
+        '<node class="android.view.ViewGroup" resource-id="conversation_row" '
+        f'clickable="true" bounds="[0,{370 + index * 200}][1080,{555 + index * 200}]" '
+        f'conversation-id="{stable_id}">'
+        f'<node resource-id="tv_name" text="Synthetic Contact" bounds="[228,394][500,453]"/>'
+        '<node resource-id="company" text="Synthetic Company"/>'
+        '<node resource-id="job" text="Synthetic Job"/>'
+        '<node resource-id="tv_msg" text="Synthetic preview"/>'
+        '<node resource-id="tv_time_v2" text="2026/11/01"/></node>'
+        for index, stable_id in enumerate(ids)
+    )
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node text="顶部"/>'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'scrollable="true" bounds="[0,370][1080,2218]">' + rows + '</node>'
+        '<node resource-id="tv_foot" text="以上是30天内的联系人"/>'
+        '</hierarchy>'
     )
 
 
@@ -1702,6 +1758,98 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["deleted"], 1)
         self.assertEqual(len(actions.delete_calls), 1)
+
+    def test_delete_reuses_after_snapshot_and_continues_without_rereading(self):
+        """删除成功后用动作返回的 after 证据重建视口，不再重读列表并继续下一条。"""
+
+        first = _old_summary("c-old-a")
+        second = _old_summary("c-old-b")
+        actions = _FakeCleanupActions(
+            reads=[
+                _list(
+                    [first, second], active=False, source="unfiltered",
+                    top=True, bottom=True,
+                ),
+            ],
+            delete_results=[
+                _deleted_result_with_after(first, _conversation_list_xml("c-old-b")),
+                _deleted_result_with_after(second, _conversation_list_xml()),
+            ],
+        )
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["deleted"], 2)
+        self.assertEqual(
+            [ref.stable_id for ref in actions.delete_calls],
+            ["c-old-a", "c-old-b"],
+        )
+        # 两次删除后的视口都来自 after 证据：整页读取只发生在批次开始那一次。
+        self.assertEqual(actions.call_order.count("read_conversation_list"), 1)
+        self.assertNotIn(
+            "read_conversation_list",
+            actions.call_order[actions.call_order.index("delete_conversation"):],
+        )
+        # 每条删除都传入刚消费的当前视口，并带有可复用 XML。
+        self.assertEqual(len(actions.delete_before), 2)
+        for view in actions.delete_before:
+            self.assertIsNotNone(view)
+            self.assertTrue(view.ui_xml)
+
+    def test_delete_falls_back_to_read_when_after_evidence_unusable(self):
+        """after 缺失或页面不是消息列表时仍回退 read_conversation_list，结果不变。"""
+
+        from actions.boss.types import (
+            DeleteConversationResult,
+            PageKind,
+            PageState,
+            RecoveryEvidence,
+        )
+
+        expired = _old_summary("c-old")
+        chat_page = PageState(
+            kind=PageKind.CHAT, package="com.hpbr.bosszhipin", activity=".ChatRoomActivity",
+        )
+        wrong_page = DeleteConversationResult(
+            status="deleted", reason=None, target_key="0123456789abcdef",
+            page_before=chat_page, page_after=chat_page, before=None, menu=None,
+            confirmation=None,
+            after=RecoveryEvidence(
+                page=chat_page, ui_xml=_conversation_list_xml(), screenshot=None,
+                candidates=(),
+            ),
+            confirm_clicks=1, effect_may_have_occurred=False,
+        )
+        cases = (
+            ("missing", _deleted_result(expired)),
+            ("wrong_page", wrong_page),
+        )
+        for name, delete_result in cases:
+            with self.subTest(name=name):
+                actions = _FakeCleanupActions(
+                    reads=[
+                        _list([expired], active=False, source="unfiltered",
+                              top=True, bottom=True),
+                        _list([], active=False, source="unfiltered",
+                              top=True, bottom=True),
+                    ],
+                    delete_results=[delete_result],
+                )
+                ctx = self._ctx()
+
+                result = run_message_cleanup_delete(
+                    ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+                    timeout_s=60, now=self.NOW,
+                )
+
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(result["deleted"], 1)
+                self.assertIn("read_conversation_list", actions.call_order)
 
 
 class TestMessageCleanupDeleteCommand(unittest.TestCase):

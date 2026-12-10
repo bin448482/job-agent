@@ -103,7 +103,7 @@ flowchart TD
 | `ConversationRef` | 稳定ID（如有）、联系人/公司/职位证据和定位线索；同一HR可能关联多个职位，不按职位名强行分成两个聊天 |
 | `ConversationSummary` | ref、预览、原时间文案、可解析时间或范围、未读yes/no/unknown及 XML 依据、计数（如可得）、类型HR/系统/未知及分类依据、行定位依据 |
 | `Message` | 可获得的ID、方向inbound/outbound/system/unknown、类型text/card/image/voice/unknown、内容或类型摘要、原时间与顺序 |
-| `ListPage[T]` | items、当前视口标识、顶部/底部证据、是否变化；未遍历不声称全量，无变化也不等同到尾 |
+| `ListPage[T]` | items、当前视口标识、顶部/底部证据、是否变化、原始 `ui_xml` 与成功配对的截图字节；未遍历不声称全量，无变化也不等同到尾；证据字段 `compare=False`/`repr=False`，不进入相等性和日志 |
 | `ConversationView` | ref、messages、读取范围、最新尾部是否可见、缺失/截断说明、用于回复的上下文引用 |
 | `ActionResult` | status=performed/not_performed/unknown、实际效果、原因与证据引用、是否留下输入草稿或中间弹窗 |
 | `ClickableCandidate` | 一次 UI 采集内可见、启用、`clickable=true` 且有有效边界的候选；`candidate_id` 只由当前 XML 身份（资源 ID，缺失时类名）与边界确定性派生，不透明、同次采集唯一、同节点重读可复现，并须满足 `UiCandidateId`（1–32、`^[a-z][a-z0-9_]*$`）；label 仅在子树只有一个可见文本时给出，同身份同边界重叠节点合并为 `ambiguous=True` 且不猜标签 |
@@ -143,7 +143,7 @@ flowchart TD
 | 接口 | 操作内容 | 输出与依据 |
 |---|---|---|
 | `set_conversation_filter(mode)` | mode=all/unread/read；打开筛选面板，核对状态项 selected，点击确定后用结果页 `tv_filter=取消筛选` 核验实际应用 | 返回带实际筛选状态与来源的 `ListPage`；人工录像离线回放完成，当前设备实机验收仍待执行 |
-| `read_conversation_list()` | 同步读取列表 XML 与截图；仅从 RecyclerView 内结构化会话行提取联系人、角标、预览、时间，不从筛选条件推导逐行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence`、`row_evidence` 与筛选来源，系统“新职位”通知不混成HR消息 |
+| `read_conversation_list()` | 同步读取列表 XML 与截图；仅从 RecyclerView 内结构化会话行提取联系人、角标、预览、时间，不从筛选条件推导逐行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence`、`row_evidence` 与筛选来源，系统“新职位”通知不混成HR消息；`ui_xml` 保留原始 XML，截图仅在与 XML 根尺寸配对成功时附带；`parse_conversation_list(page, xml, *, screenshot=None, screenshot_issue=None, filter_source=None)` 可从已取得证据重建同一视口，不访问设备 |
 | `scroll_conversations(direction, *, swipe_count=1)` | 列表滚动并重读，按行内容签名核验变化；`swipe_count` 为 1–4 有界批量手势，连续执行后只读一个最终视口，非法次数零手势拒绝 | 新ListPage；返回 `changed`、可唯一核对的 `overlap_refs`/`overlap_complete` 和明确 XML 边界。无变化不自动等于列表到底，当前视口不声称全量；批量手势供快速归位最旧端，不得无界逐屏滚动 |
 | `open_conversation(ref)` | 重定位列表行→打开→核对联系人/关联职位等 | ConversationView；打开可能消耗未读角标，此副作用必须记录 |
 | `read_conversation()` | 只读当前消息视口，区分方向/文本/卡片 | ConversationView，不伪称全历史或最新尾部 |
@@ -225,8 +225,18 @@ class DeleteConversationResult:
 
 **facade 签名**：
 ```python
-def delete_conversation(self, ref: ConversationRef, *, timeout_s: float) -> DeleteConversationResult:
-    """按唯一身份长按并删除一个会话，确认一次后核验结果或返回未知。"""
+def delete_conversation(
+    self,
+    ref: ConversationRef,
+    *,
+    timeout_s: float,
+    before: ListPage[ConversationSummary] | None = None,
+) -> DeleteConversationResult:
+    """按唯一身份长按并删除一个会话，确认一次后核验结果或返回未知。
+
+    before 为调用方刚消费的列表视口；可用时用一次前台守卫替代阶段 1 的重复
+    整页读取与截图，缺失或不可用时回退完整读取。
+    """
 ```
 
 **验证方式**：
@@ -234,6 +244,8 @@ def delete_conversation(self, ref: ConversationRef, *, timeout_s: float) -> Dele
 - 实机：尚未执行；需用户指定可删除目标并在授权下逐批实测长按/菜单/确认/删除后验。
 
 2026-12-09 BOSS 专有删除确认框回归（`tests.test_boss_cleanup` 24→31 方法）：新增 fixture 把真实确认框改成 hierarchy 包装 → FrameLayout/LinearLayout/`cl_container` → `tv_title`/RecyclerView 包裹的 `tv_content`/`btn_container_view` › `ll_buttons` › 取消/删除按钮，并断言通用 `_classify_ui` 判 `UNKNOWN`；正例在浮层独占 UNKNOWN 后开确认框、同包同 Activity、精确联系人“张三”且唯一按钮时只点唯一删除（点击中心落在 `ll_buttons` 内删除按钮），后续目标消失+邻居保留 → `deleted`、`confirm_clicks=1`、`result.confirmation.page.kind == UNKNOWN`、不 BACK。负例覆盖：正文点名李四/张三丰/两条拼接（`contact_mismatch`/`body_missing`）、重复 title/重复 content/重复取消/重复删除/删除按钮在按钮栏外（`title_missing`/`body_missing`/`buttons_mismatch`）、`cl_container` 铺满整屏（`confirmation_identity_mismatch`）、Activity 改变（`confirmation_unavailable`）、包改变（`page_unreadable`）均 0 次确认点击且不删除；无 `cl_container`/`ll_buttons` 的通用 UNKNOWN 页 `confirmation_unavailable` 零点，防止把页面散落“删除”文案当弹窗。既有标准 `PageKind.DIALOG` fixture 路径继续通过（`test_standard_dialog_still_present_alongside_proprietary_path` 断言 `confirmation.page.kind == DIALOG`）。
+
+2026-12-10 B4 `before` 复用合同：`delete_conversation` 新增可选关键字 `before: ListPage[ConversationSummary] | None`。当 `before.page` 是 `MESSAGES` 且 `ui_xml` 非空时，动作只调用一次 `get_foreground_app`，要求 `package == boss_package` 且 `activity == before.page.activity`，不符按 `not_performed/unsupported_page` 零点返回；通过后以 `before` 的 XML/截图作为动作前证据，跳过阶段 1 的 `_read_page` 与 `_capture`。`before` 缺失、页面类型不符或 XML 为空时保持原完整读取，不抛错；阶段 2–5 的重定位、长按、确认、删除后核验、点击次数与 unknown 合同不变。`BossActions` 另增加单实例屏幕尺寸缓存，`_tap_node`/`_long_press` 首次读取后复用；缓存不跨实例，不处理旋转，旋转后只会因越界报 `target_out_of_bounds` 零点失败。离线 `tests.test_boss_cleanup` 为 36 方法、全量 436 项通过；未实机。
 
 参考工程使用列表行长按/菜单删除；本项目现已补第一层 `long_press(x, y, duration_ms)`，业务层不再自行拼 ADB 或把隐含零距离滑动当未声明接口。
 

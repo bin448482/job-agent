@@ -9,8 +9,11 @@ import unittest
 from actions.boss import (
     BossActions,
     ConversationRef,
+    ConversationSummary,
     DeleteConversationResult,
+    ListPage,
     PageKind,
+    PageState,
 )
 from actions.boss.navigation import _classify_ui
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
@@ -453,8 +456,9 @@ class _FakeDevice:
         return self._xml()
 
     def get_screen_size(self, *, timeout_s: float, parent_operation_id: str | None = None) -> ScreenSize:
-        """返回合成屏幕尺寸。"""
+        """返回合成屏幕尺寸并记录调用，供缓存回归计数。"""
 
+        self.calls.append(("get_screen_size", parent_operation_id))
         return ScreenSize(1080, 2400)
 
     def screenshot(self, *, timeout_s: float, parent_operation_id: str | None = None) -> bytes:
@@ -525,7 +529,8 @@ def _back_count(device: _FakeDevice) -> int:
 
 def _run(snapshots: list[str], ref: ConversationRef, *, dump_error_at: int | None = None,
          dump_error: DeviceError | None = None, screenshot_error: DeviceError | None = None,
-         foregrounds: list[tuple[str, str]] | None = None):
+         foregrounds: list[tuple[str, str]] | None = None,
+         before: ListPage[ConversationSummary] | None = None):
     """在独立日志目录中构造假设备并执行一次删除动作。"""
 
     with tempfile.TemporaryDirectory() as log_dir:
@@ -535,8 +540,28 @@ def _run(snapshots: list[str], ref: ConversationRef, *, dump_error_at: int | Non
         device.dump_error = dump_error
         device.screenshot_error = screenshot_error
         device.foregrounds = foregrounds
-        result = BossActions(device).delete_conversation(ref, timeout_s=3.0)
+        result = BossActions(device).delete_conversation(
+            ref, timeout_s=3.0, before=before,
+        )
     return device, result
+
+
+def _count(device: _FakeDevice, name: str) -> int:
+    """统计指定设备原语调用次数，用于比较复用前后读取量。"""
+
+    return sum(1 for call in device.calls if call[0] == name)
+
+
+def _before_view(*, activity: str = ".MainActivity", xml: str | None = None):
+    """构造调用方刚消费的列表视口，带页面、原始 XML 与截图证据。"""
+
+    page = PageState(
+        kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin", activity=activity,
+    )
+    return ListPage(
+        items=(), page=page, ui_xml=xml if xml is not None else _list_xml(_three_rows()),
+        screenshot=b"PNG",
+    )
 
 
 class BossCleanupTests(unittest.TestCase):
@@ -1127,6 +1152,90 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(result.reason, "anchor_missing")
         self.assertEqual(result.confirm_clicks, 1)
         self.assertTrue(result.effect_may_have_occurred)
+
+    def test_before_snapshot_skips_one_page_read_and_screenshot(self) -> None:
+        """传入刚消费的列表视口时，只少一次整页 dump 与截图，删除判定不变。"""
+
+        ref = ConversationRef(stable_id="c-1", contact="张三")
+        snapshots = [
+            _list_xml(_three_rows()), _menu_xml(delete="single"),
+            _dialog_xml(), _list_xml(_three_rows(include_a=False)),
+        ]
+
+        baseline_device, baseline = _run(list(snapshots), ref)
+        reuse_device, reused = _run(list(snapshots), ref, before=_before_view())
+
+        self.assertEqual(baseline.status, "deleted")
+        self.assertEqual(reused.status, "deleted")
+        self.assertEqual(reused.confirm_clicks, 1)
+        # 阶段 1 的整页读取与截图被跳过，恰好各少一次；前台守卫与其它阶段仍执行。
+        self.assertEqual(
+            _count(baseline_device, "dump_ui") - _count(reuse_device, "dump_ui"), 1,
+        )
+        self.assertEqual(
+            _count(baseline_device, "screenshot") - _count(reuse_device, "screenshot"), 1,
+        )
+        self.assertEqual(
+            _count(reuse_device, "foreground"), _count(baseline_device, "foreground"),
+        )
+        self.assertEqual(_count(reuse_device, "long_press"), 1)
+        self.assertEqual(_count(reuse_device, "tap"), 2)
+        # 屏幕尺寸读取在单个实例内缓存：长按与两次点击只读一次，不再各读一次。
+        self.assertEqual(_count(baseline_device, "get_screen_size"), 1)
+        self.assertEqual(_count(reuse_device, "get_screen_size"), 1)
+        self.assertEqual(reused.before.page.kind, PageKind.MESSAGES)
+        self.assertEqual(reused.before.screenshot, b"PNG")
+
+    def test_before_foreground_mismatch_returns_zero_click(self) -> None:
+        """复用快照前的前台守卫要求同包同 Activity，不符时零点返回 unsupported_page。"""
+
+        ref = ConversationRef(stable_id="c-1", contact="张三")
+        snapshots = [
+            _list_xml(_three_rows()), _menu_xml(delete="single"),
+            _dialog_xml(), _list_xml(_three_rows(include_a=False)),
+        ]
+        cases = (
+            ("package", _before_view(), [("com.other.app", ".MainActivity")]),
+            ("activity", _before_view(activity=".OtherActivity"), None),
+        )
+        for name, before, foregrounds in cases:
+            with self.subTest(name=name):
+                device, result = _run(
+                    list(snapshots), ref, before=before, foregrounds=foregrounds,
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason, "unsupported_page")
+                self.assertEqual(result.confirm_clicks, 0)
+                self.assertFalse(result.effect_may_have_occurred)
+                self.assertEqual(_count(device, "dump_ui"), 0)
+                self.assertEqual(_count(device, "screenshot"), 0)
+                self.assertEqual(_count(device, "long_press"), 0)
+                self.assertEqual(_count(device, "tap"), 0)
+
+    def test_without_usable_before_keeps_full_page_read(self) -> None:
+        """未传或不满足复用条件的 before 保持原完整读取行为，不抛错也不跳过读取。"""
+
+        ref = ConversationRef(stable_id="c-1", contact="张三")
+        snapshots = [
+            _list_xml(_three_rows()), _menu_xml(delete="single"),
+            _dialog_xml(), _list_xml(_three_rows(include_a=False)),
+        ]
+        unusable = (
+            ("missing", None),
+            ("wrong_page", ListPage(
+                items=(),
+                page=PageState(kind=PageKind.CHAT, package="com.hpbr.bosszhipin"),
+                ui_xml=_list_xml(_three_rows()),
+            )),
+            ("blank_xml", _before_view(xml="   ")),
+        )
+        for name, before in unusable:
+            with self.subTest(name=name):
+                device, result = _run(list(snapshots), ref, before=before)
+                self.assertEqual(result.status, "deleted")
+                self.assertEqual(result.confirm_clicks, 1)
+                self.assertEqual(_count(device, "dump_ui"), 4)
+                self.assertEqual(_count(device, "screenshot"), 4)
 
 
 if __name__ == "__main__":
