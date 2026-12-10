@@ -16,6 +16,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）与 `doctor monitor` 只读运行观察器转发
   - `query.py`: 数据查询工具
+  - `inbox.py`: 纯本地消息 Inbox 清单、正文详情与具体待办关闭；使用 T1 查询/T2 记录接口，不创建设备或校验 LLM
   - `workflow.py`: 保留通用工作流入口，并路由新职位批次、未读 HR、聊天顶部入口和消息清理命令；各工作流分派经 `workflows.monitor.dispatch_run` 统一发出 `run.start/run.end`（工作流名、退出码、耗时），且 journal 使用与该次结果 JSON 相同的 `operation_id`；`dispatch_logged` 开始时向 stderr 提示 `doctor monitor --latest --follow`、结束后按结果 `operation_id` 提示精确 `--operation <id> --follow`（`--quiet` 关闭），`--monitor` 时于 stderr 实时逐行打印 `[ts] event node/branch stage status duration` 脱敏事件
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句），不校验 LLM 配置；把 `Settings` 与 `--evidence-dir` 透传给工作流，用于“沟通入口缺失”时的截图审核（仅判定职位已关闭才跳过）
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
@@ -41,6 +42,18 @@ python -m cli query jobs [--limit N] [--platform PLATFORM] [--format text|json]
 python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ```
 调用 `database.queries` 中的查询函数，格式化输出表格或 JSON。`--db` 省略时使用 `.env` 的 `DB_PATH`。
+
+### inbox（本地消息收件箱）
+
+```
+python -m cli inbox list [--status STATUS] [--needs-review] [--since ISO] [--limit N] [--run OPERATION_ID] [--format text|json]
+python -m cli inbox show ITEM [--format text|json]
+python -m cli inbox dismiss ITEM --reason TEXT
+```
+
+仅使用 `.env` 的既有数据库配置，不读取系统环境，不创建或迁移库，不创建设备、不调用模型或 LLM 预检。list 默认显示全部有消息记录的会话，按最后观察时间倒序；表格和单行 JSON 都显示 `data_asof` 和“数据来自上次同步，非手机实时未读”。list 只含身份、时间、状态、原因码等清单投影，不含正文。展示按公司+联系人归组（无公司按联系人），JSON 用 `display_groups.item_ids` 引用独立 `items`；展示组不能用于关闭。
+
+show 是唯一允许向 stdout 输出聊天正文的命令，包含原问题、库内上下文、原因、草稿及当前画像披露配置；`contains_chat_body=true` 标记该例外，画像缺失/非法时仍显示详情及稳定原因码。dismiss 只调用 T2 接口关闭所选具体 followup，不影响同组或同会话其他待办，原因保留在本地审计、不回显；单行 JSON 包含 item、followup_id、计数、operation_id。退出码 0 完成，2 参数/配置错误，1 查无目标、数据库/查询/记录或状态冲突。list/show 不写记录；本轮未接 journal、监控或 verify/reply 设备命令，交 T7 继续接线。2026-12-10 使用本机忽略目录的独立合成 SQLite 库/临时脚本完成 37 个装配与脱敏场景，既有 CLI 主入口 34 个测试方法通过；不提交临时脚本，未操作真实设备/模型/正式库/画像，不代表实机通过。
 
 ### workflow（工作流执行）
 ```
@@ -92,5 +105,5 @@ python -m unittest discover -s tests/test_cli -v
 ## 已知限制
 
 - 新职位 CLI 有意只接受 JSON 格式；设备及输入法结果以状态码报告
-- 表格格式输出有默认列宽限制（max_width=100 字符），超长内容会被截断
+- 表格格式输出有列宽限制（query 默认 100 字符，inbox 清单 200 字符），超长内容会被截断；完整 item 可从 JSON 读取
 - 工作流执行结果格式取决于 workflows.handlers 模块返回的类型

@@ -1,4 +1,4 @@
-"""解析项目 CLI 参数并分派 doctor、query、workflow 子命令。"""
+"""解析项目 CLI 参数并分派 doctor、query、inbox 和 workflow 子命令。"""
 
 from __future__ import annotations
 
@@ -30,6 +30,13 @@ def workflow_command(args: argparse.Namespace) -> int:
     return handler(args)
 
 
+def inbox_command(args: argparse.Namespace) -> int:
+    """仅在请求 Inbox 时加载本地清单、详情与关闭处理器。"""
+    from .commands.inbox import inbox_command as handler
+
+    return handler(args)
+
+
 def run_doctor(*args: object, **kwargs: object) -> int:
     """Load and execute the environment doctor without importing workflow handlers."""
     from .commands.doctor import run_doctor as handler
@@ -38,7 +45,7 @@ def run_doctor(*args: object, **kwargs: object) -> int:
 
 
 def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
-    """构建参数解析器：doctor(check/fix/status/adb/database/workflow)、query、workflow。"""
+    """构建 doctor、query、inbox 和 workflow 的命令参数解析器。"""
 
     settings = settings or Settings()
     parser = argparse.ArgumentParser(
@@ -96,6 +103,26 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     conv_parser.add_argument("--db", default=settings.db_path, help="数据库路径（默认读取 .env 的 DB_PATH）")
     conv_parser.set_defaults(subcommand="conversations", handler=query_command)
     query_parser.set_defaults(handler=query_command)
+
+    # inbox：本地查询与关闭不依赖设备、模型配置或发送授权。
+    inbox_parser = subparsers.add_parser("inbox", help="查看本地消息收件箱或关闭具体待办")
+    inbox_subparsers = inbox_parser.add_subparsers(dest="subcommand", required=True)
+    inbox_list = inbox_subparsers.add_parser("list", help="列出所有已采集会话，不含正文")
+    inbox_list.add_argument("--status", help="按展示状态过滤")
+    inbox_list.add_argument("--needs-review", action="store_true", help="仅显示待人工处理状态")
+    inbox_list.add_argument("--since", help="最后观察时间下界（ISO 时间，包含边界）")
+    inbox_list.add_argument("--limit", help="最多返回的会话数（正整数；默认全部）")
+    inbox_list.add_argument("--run", help="按采集运行 operation_id 过滤")
+    inbox_list.add_argument("--format", choices=["text", "json"], default="text", help="输出表格或单行 JSON")
+    inbox_list.set_defaults(handler=inbox_command)
+    inbox_show = inbox_subparsers.add_parser("show", help="显示正文详情及当前披露配置（stdout 正文例外）")
+    inbox_show.add_argument("item", help="精确 item_id 或 conversation_key")
+    inbox_show.add_argument("--format", choices=["text", "json"], default="text", help="输出详情或单行 JSON（含正文）")
+    inbox_show.set_defaults(handler=inbox_command)
+    inbox_dismiss = inbox_subparsers.add_parser("dismiss", help="关闭选定的具体待办，保留原因审计")
+    inbox_dismiss.add_argument("item", help="精确 item_id 或 conversation_key，不接受展示组")
+    inbox_dismiss.add_argument("--reason", required=True, help="关闭原因，仅写本地审计")
+    inbox_dismiss.set_defaults(handler=inbox_command)
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
@@ -265,6 +292,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "doctor" and args.subcommand == "monitor":
             # 只读观察运行日志：不需要 .env/Settings，先于配置加载返回。
             return doctor_command(args)
+
+        if args.command == "inbox":
+            from .commands.inbox import inbox_failure
+
+            try:
+                args.settings = load_settings()
+            except ConfigError:
+                return emit_json(inbox_failure(args.subcommand, "settings_invalid"), 2)
+            return inbox_command(args)
 
         try:
             settings = load_settings()
