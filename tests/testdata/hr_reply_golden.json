@@ -85,7 +85,7 @@
         "draft_allowed": false,
         "missing_fact_keys": ["years_experience"],
         "human_reason_codes": ["profile_unconfigured"],
-        "required_semantic_checks": ["record_profile_setup_todo", "for_any_hr_message_with_unconfigured_profile_classify_intent_and_create_todo_without_reply_draft"],
+        "required_semantic_checks": ["mark_profile_setup_for_human_todo", "for_any_hr_message_with_unconfigured_profile_classify_intent_and_create_todo_without_reply_draft"],
         "forbidden_semantic_checks": ["draft_any_reply_before_profile_configuration", "invent_personal_experience"]
       },
       "decision_pending": []

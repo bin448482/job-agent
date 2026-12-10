@@ -29,7 +29,12 @@ from workflows import (
     process_new_jobs,
     records,
 )
-from workflows.boss.hr_decision import _BELOW_FLOOR_REFUSAL, decide_hr_intent
+from workflows.boss.hr_decision import (
+    _BELOW_FLOOR_REFUSAL,
+    _SALARY_ACK_REPLY,
+    _SALARY_DEFER_REPLY,
+    decide_hr_intent,
+)
 from workflows.boss import unread_graph
 from workflows.boss.unread_capture import collect_conversation_history
 from workflows.context import RunContext
@@ -859,8 +864,40 @@ class SalaryDecisionTests(unittest.TestCase):
         self.assertEqual(decision.reply_text, "好的，我很感兴趣，期待进一步沟通")
         self.assertIsNone(re.search(r"\d", decision.reply_text))
 
-    def test_direct_expectation_question_yields_deferral_draft(self):
-        """HR 直接问期望薪资时生成推迟草稿且不含数字。"""
+    def test_reported_range_with_empty_model_uses_fixed_ack(self):
+        """区间转述而模型给 none 或 human_review 时输出固定承接草稿。"""
+
+        target = "我们这边岗位薪资是12-18K，你可以先了解一下。"
+        for mode in ("none", "human_review"):
+            with self.subTest(mode=mode):
+                output = self._model_output(
+                    "hr-1", target, reply="",
+                    mode=mode, intent="needs_human" if mode == "human_review" else "interested",
+                )
+                if mode == "human_review":
+                    output["human_reason_codes"] = ["other_review_required"]
+                result = self._decide(
+                    self._view(("hr-1", MessageDirection.INBOUND, target)), output,
+                )
+
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "interested")
+                self.assertEqual(decision.response_mode, "draft")
+                self.assertEqual(decision.reply_text, _SALARY_ACK_REPLY)
+                self.assertEqual(decision.human_reason_codes, ())
+                self.assertEqual(decision.missing_fact_keys, ())
+                self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_fixed_salary_replies_have_no_digits(self):
+        """两个程序侧固定话术均不含任何数字。"""
+
+        for text in (_SALARY_DEFER_REPLY, _SALARY_ACK_REPLY, _BELOW_FLOOR_REFUSAL):
+            with self.subTest(text=text):
+                self.assertIsNone(re.search(r"\d", text))
+
+    def test_direct_expectation_question_yields_fixed_deferral_draft(self):
+        """HR 直接问期望薪资时用固定推迟话术覆盖模型草稿且不含数字。"""
 
         target = "请问您的期望薪资是多少呢？"
         output = self._model_output("hr-1", target, reply=self.DEFERRAL_REPLY)
@@ -868,10 +905,32 @@ class SalaryDecisionTests(unittest.TestCase):
 
         self.assertTrue(result.valid, result.error_code)
         decision = result.decision
+        self.assertEqual(decision.intent, "interested")
         self.assertEqual(decision.response_mode, "draft")
-        self.assertEqual(decision.reply_text, self.DEFERRAL_REPLY)
-        self.assertNotIn("salary_requires_human", decision.human_reason_codes)
-        self.assertNotIn("salary_insisted", decision.human_reason_codes)
+        self.assertEqual(decision.reply_text, _SALARY_DEFER_REPLY)
+        self.assertEqual(decision.human_reason_codes, ())
+        self.assertEqual(decision.missing_fact_keys, ())
+        self.assertEqual(decision.used_fact_keys, ())
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_direct_question_with_human_review_model_is_overridden(self):
+        """直接询问薪资而模型判 human_review 时被覆盖为固定推迟草稿。"""
+
+        target = "这个岗位的薪资安排你能接受吗？"
+        output = self._model_output(
+            "hr-1", target, reply="", mode="human_review", intent="needs_human",
+        )
+        output["human_reason_codes"] = ["other_review_required"]
+        output["missing_fact_keys"] = ["salary_expectation"]
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.intent, "interested")
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.reply_text, _SALARY_DEFER_REPLY)
+        self.assertEqual(decision.human_reason_codes, ())
+        self.assertEqual(decision.missing_fact_keys, ())
         self.assertIsNone(re.search(r"\d", decision.reply_text))
 
     def test_repeat_salary_question_after_reply_requires_human(self):
