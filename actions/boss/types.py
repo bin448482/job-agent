@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
+
+if TYPE_CHECKING:
+    from .messages import Message
 
 
 class PageKind(str, Enum):
@@ -113,6 +116,25 @@ class DeleteConversationResult:
     after: RecoveryEvidence | None
     confirm_clicks: int
     effect_may_have_occurred: bool
+
+
+@dataclass(frozen=True)
+class MessageLocation:
+    """记录一次只读“定位消息”的结论与脱敏证据。
+
+    `status` 取值 `found`、`not_found`、`ambiguous`、`unsupported_page`、
+    `identity_mismatch` 或 `identity_unavailable`。`message` 仅在唯一命中时为
+    当前视口内的该条消息，其余为 `None`；`matched_count` 为命中条数；空条件
+    只证明页面/身份（`status="found"` 且 `message=None`）时为 0。`target_key`
+    是查找目标的脱敏短哈希，空条件或无法唯一命中时为 `None`。正文只随
+    `message.content` 返回，不含其它隐私字段。
+    """
+
+    status: str
+    page: PageState | None
+    message: Message | None
+    matched_count: int = 0
+    target_key: str | None = None
 
 
 _Item = TypeVar("_Item")

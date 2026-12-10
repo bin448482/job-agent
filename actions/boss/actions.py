@@ -19,8 +19,8 @@ from .messages import (
 )
 from .types import (
     BossActionError, ChatShortcutResult, DeleteConversationResult,
-    DialogAcknowledgmentResult, JobsSource, ListPage, NavigationTarget, PageState,
-    RecoveryEvidence,
+    DialogAcknowledgmentResult, JobsSource, ListPage, MessageLocation,
+    NavigationTarget, PageState, RecoveryEvidence,
 )
 
 
@@ -141,6 +141,8 @@ class BossActions:
         if name == "scroll_conversations" and isinstance(result, ListPage):
             summary.update(changed=result.changed, overlap_count=len(result.overlap_refs),
                            bottom_reached=result.bottom_reached, top_reached=result.top_reached)
+        if name == "locate_message" and isinstance(result, MessageLocation):
+            summary.update(status=result.status, matched_count=result.matched_count)
         trace.record(
             operation_id=operation_id,
             operation=operation,
@@ -455,6 +457,35 @@ class BossActions:
                 self, direction, deadline=deadline, operation_id=operation_id, expected_ref=expected_ref
             ),
             parameters={"direction": direction},
+        )
+
+    def locate_message(
+        self,
+        *,
+        timeout_s: float,
+        ref: ConversationRef | None = None,
+        message_key: str | None = None,
+        content: str | None = None,
+    ) -> MessageLocation:
+        """在当前聊天视口只读定位一条消息，不点击、不滚动、不发送。
+
+        ``message_key`` 按消息显式 ID 精确匹配，``content`` 按裁剪后完全相等匹配，
+        前者优先；两者都为空时只核对页面与（可选）身份。trace 只记录是否存在
+        各条件与结论，不写入消息正文或原始条件文本。
+        """
+
+        return self._run_action(
+            "locate_message",
+            timeout_s,
+            lambda deadline, operation_id: messages.locate_message(
+                self, ref=ref, message_key=message_key, content=content,
+                deadline=deadline, operation_id=operation_id,
+            ),
+            parameters={
+                "has_ref": ref is not None,
+                "has_message_key": message_key is not None,
+                "has_content": content is not None,
+            },
         )
 
     def capture_recovery_evidence(self, *, timeout_s: float) -> RecoveryEvidence:

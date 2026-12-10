@@ -599,6 +599,59 @@ class ChatShortcutResult:
 
 B3 在消息列表区分右上角筛选按钮缺失和点击后面板未确认。前者通过 `ListPage.status_evidence` 交给工作流按视口滚动查找；后者保留现场。按钮存在时依次核验未读选项、选中状态、确认按钮以及筛选生效后的列表。
 
+## B3 只读定位消息 locate_message（2026-12-10，离线实现，未实机验证）
+
+**目标**：让上层在当前聊天页按身份、上下文或消息内容只读定位一条已渲染的消息并拿到结构化结论，用于核对“某条消息是否仍在视口”“按消息 ID/正文核对历史”，不引入第二套“查询/搜索”命名，也不触发任何点击或滚动。
+
+**功能**：
+- `locate_message(*, timeout_s, ref=None, message_key=None, content=None) -> MessageLocation` 只读当前聊天视口：先读取当前页面，必须是 `PageKind.CHAT`，否则返回 `status="unsupported_page"` 且零点击；`ref` 非空时按既有 `_verify_chat_identity` 核对会话身份，不符返回 `status="identity_mismatch"`（或 `identity_unavailable`）。
+- 查找优先级 `message_key` > `content`：`message_key` 按消息显式 ID 裁剪后精确匹配；`content` 按消息正文裁剪后完全相等匹配（不是子串）。二者都为空时只证明页面/身份，返回 `status="found"` 且 `message=None`。
+- 唯一命中返回 `status="found"` 与该条 `Message`、`matched_count=1`、`target_key`（查找目标脱敏短哈希）；多条命中返回 `status="ambiguous"` 并给出 `matched_count`，不挑一条；未命中返回 `status="not_found"`。
+
+**允许**：
+- 只读取一次当前页面并解析既有 `ConversationView` 消息序列；复用既有身份核对、方向/类型/时间/顺序解析。
+- 返回 `status`、`page`、`message`、`matched_count`、`target_key`；正文只随 `message.content` 返回，`target_key` 为不可逆短哈希。
+- trace 只记录是否携带 `ref`/`message_key`/`content` 与结论，不写正文或原始条件文本。
+
+**禁止**：
+- 不点击、不滚动、不发送、不写库；非聊天页或身份不符时零点击。
+- 不做子串/模糊/正则匹配，不按索引或坐标猜测；`content` 命中多条时不挑一条。
+- 不猜测、不滚动重试、不重复读取；不新增独立“查询/搜索”命名或动作。
+
+**已知限制**：
+- 只覆盖当前聊天视口内已渲染的消息，不翻历史、不滚动补读；不在视口内的消息返回 `not_found`。
+- `message_key` 依赖聊天 XML 暴露的消息显式 ID（`message-id`/`data-id` 等），真机普通文字气泡可能无 ID，此时以 `content` 正文匹配为准。
+- 正文匹配用裁剪后整段完全相等，消息正文由多个可见标签拼接（如多行）时，单段 `content` 参数可能不命中。
+- 本轮为离线合成验证，真实 BOSS 聊天页 ID 暴露、正文拼接与视口范围尚未实机校准。
+
+**验证方式**：
+- 离线：`python -m unittest discover -s tests -q`；`tests/test_boss_messages.py` 新增 3 方法覆盖：按 `message_key`/`content` 唯一命中、子串不命中；相同正文多条 `ambiguous` 且给 `matched_count`；缺失 `not_found`；非聊天页 `unsupported_page` 且零点击；`ref` 身份不符 `identity_mismatch`；空条件只证明页面/身份（`found` + `message=None`）。
+- 实机（待执行）：在用户确认且手机空闲时，由协调端先只读核对当前聊天，再用正式调用定位目标；失败或 unknown 不重放、不滚动。
+
+**facade 签名**：
+```python
+def locate_message(
+    self, *, timeout_s: float,
+    ref: ConversationRef | None = None,
+    message_key: str | None = None,
+    content: str | None = None,
+) -> MessageLocation:
+    """在当前聊天视口只读定位一条消息，不点击、不滚动、不发送。"""
+```
+
+**数据返回结构**：
+```python
+@dataclass(frozen=True)
+class MessageLocation:
+    status: str
+    page: PageState | None
+    message: Message | None
+    matched_count: int = 0
+    target_key: str | None = None
+```
+
+以上为离线合同，不构成本轮手机执行授权。
+
 ## 发送前身份核对（2026-12-09）
 
 **目标**：解决真机未读回复在同一联系人/公司的聊天页被 `identity_mismatch` 拒绝的问题。聊天页头部只有 `tv_title` 联系人和 `tv_sub_title`（形如“公司 · HRM”），没有 `tv_position_name` 等职位字段；按列表行职位文本拦截会导致聊天页不显示职位时永远无法发送。

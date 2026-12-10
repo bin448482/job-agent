@@ -14,6 +14,7 @@ from .messages import (
     MessageDirection,
     MessageType,
     SendTextResult,
+    locate_message,
 )
 from .types import (
     BossActionError,
@@ -23,6 +24,7 @@ from .types import (
     DialogAcknowledgmentResult,
     JobsSource,
     ListPage,
+    MessageLocation,
     NavigationTarget,
     PageKind,
     PageState,
@@ -52,6 +54,7 @@ __all__ = [
     "ListPage",
     "Message",
     "MessageDirection",
+    "MessageLocation",
     "MessageType",
     "SendTextResult",
     "NavigationTarget",
@@ -60,4 +63,5 @@ __all__ = [
     "RecoveryEvidence",
     "dialog_candidates",
     "is_dismiss_label",
+    "locate_message",
 ]
