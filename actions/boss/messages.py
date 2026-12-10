@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, Callable
 from actions.device.interface import DeviceError, DeviceKey
 
 from . import navigation
-from .types import BossActionError, ListPage, MessageLocation, PageKind, PageState
+from .types import (
+    BossActionError, ConversationLocation, ListPage, MessageLocation, PageKind, PageState,
+)
 
 if TYPE_CHECKING:
     from .actions import BossActions
@@ -2576,6 +2578,95 @@ def locate_message(
     )
 
 
+def _match_location(
+    listing: ListPage[ConversationSummary], ref: ConversationRef
+) -> ConversationLocation | None:
+    """在当前视口按身份判定唯一/多行命中；无命中返回 None。"""
+
+    matches = tuple(
+        item for item in listing.items if matches_conversation_ref(item, ref)
+    )
+    if not matches:
+        return None
+    if len(matches) > 1:
+        return ConversationLocation(
+            "ambiguous", listing.page, None, matched_count=len(matches),
+        )
+    return ConversationLocation("found", listing.page, matches[0], matched_count=1)
+
+
+def locate_conversation(
+    actions: BossActions,
+    *,
+    ref: ConversationRef,
+    deadline: float,
+    operation_id: str,
+) -> ConversationLocation:
+    """在消息列表按会话身份只读定位唯一一行，不点击、不打开、不发送、不写库。
+
+    先读取一次当前列表：非消息页返回 ``status="unsupported_page"``，且不开始翻页
+    （零点、零滚动）。当前页唯一命中直接返回 ``found``；同一视口命中多行返回
+    ``ambiguous`` 并给出 ``matched_count``，不挑一条。否则先向 ``up``（较新）逐页
+    滚动查找，命中、``top_reached``、无进展（``viewport_id`` 重复或 ``changed``
+    为假）或预算耗尽即止；再向 ``down``（较旧）做同样查找，到 ``bottom_reached``、
+    无进展或预算耗尽即止。全程只读，零点击/长按/输入；未命中返回 ``not_found``。
+    预算不足时返回 ``not_found`` 且 ``budget_exhausted=True``，不越界派发动作。
+    """
+
+    if not isinstance(ref, ConversationRef):
+        raise ValueError("ref must be a ConversationRef")
+    try:
+        listing = _read_list_snapshot(
+            actions, deadline, operation_id,
+            filter_source=getattr(actions, "_conversation_filter_source", None),
+        )
+    except BossActionError as error:
+        if error.reason == "unsupported_page":
+            return ConversationLocation("unsupported_page", error.page, None)
+        if error.reason == "timeout":
+            return ConversationLocation(
+                "not_found", error.page, None, budget_exhausted=True,
+            )
+        raise
+
+    match = _match_location(listing, ref)
+    if match is not None:
+        return match
+
+    scans = 0
+    for direction, boundary in (("up", "top_reached"), ("down", "bottom_reached")):
+        seen: set[str] = set()
+        while True:
+            if getattr(listing, boundary):
+                break
+            if listing.viewport_id:
+                if listing.viewport_id in seen:
+                    break
+                seen.add(listing.viewport_id)
+            if time.monotonic() >= deadline:
+                return ConversationLocation(
+                    "not_found", listing.page, None, scans=scans, budget_exhausted=True,
+                )
+            try:
+                listing = scroll_conversations(
+                    actions, direction, deadline=deadline,
+                    operation_id=operation_id, before=listing,
+                )
+            except BossActionError as error:
+                if error.reason == "timeout":
+                    return ConversationLocation(
+                        "not_found", listing.page, None, scans=scans, budget_exhausted=True,
+                    )
+                raise
+            scans += 1
+            match = _match_location(listing, ref)
+            if match is not None:
+                return replace(match, scans=scans)
+            if listing.changed is False:
+                break
+    return ConversationLocation("not_found", listing.page, None, scans=scans)
+
+
 def _message_overlap(messages: tuple[Message, ...]) -> tuple[str, ...]:
     """生成不含正文的消息视口重叠指纹，不宣称其为稳定消息 ID。"""
 
@@ -2641,6 +2732,7 @@ __all__ = [
     "open_conversation",
     "read_conversation",
     "locate_message",
+    "locate_conversation",
     "read_conversation_list",
     "scroll_conversation",
     "scroll_conversations",

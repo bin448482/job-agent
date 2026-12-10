@@ -652,6 +652,59 @@ class MessageLocation:
 
 以上为离线合同，不构成本轮手机执行授权。
 
+## B3 只读定位会话 locate_conversation（2026-12-10，离线实现，未实机验证）
+
+**目标**：已有 `locate_message` 只能在“当前聊天页”定位一条消息；本动作把“在消息列表里按会话身份找出并报告某一行”落到 B3 动作层，供上层在不打开会话的前提下核对“某会话是否仍在列表、最近一页是否还能看到它”。它与聊天内 `locate_message` 分工：`locate_conversation` 定位“列表行”，`locate_message` 定位“聊天视口内的消息”，二者都只读、不引入“查询/搜索”命名。
+
+**功能**：
+- `BossActions.locate_conversation(ref, *, timeout_s) -> ConversationLocation` 只读消息列表：不点击、不打开、不发送、不写库、不猜坐标。
+- 先读取一次当前列表：非 `PageKind.MESSAGES` 返回 `status="unsupported_page"`，且不开始翻页。
+- 只从 `ListPage.items` 用既有 `matches_conversation_ref` 判定身份。当前视口唯一命中返回 `status="found"`（`summary` 为该行 `ConversationSummary`、`matched_count=1`、`scans=0`）；同页多行命中返回 `status="ambiguous"` 并给 `matched_count`，不挑一条。
+- 当前页未命中时先用 `scroll_conversations("up", before=当前视口)` 向较新方向逐页查找，命中、`top_reached`、无进展（`viewport_id` 重复或 `changed` 为假）或预算耗尽即止；再向较旧方向（`down`，`bottom_reached`）做同样查找。
+- 全程只读；未命中返回 `status="not_found"`。预算不足返回 `not_found` 且 `budget_exhausted=True`，不越界派发动作。`scans` 记录实际滚动次数。
+
+**允许**：
+- 只读列表并复用既有 `matches_conversation_ref`/`conversation_identity`；`scroll_conversations` 允许传入刚读到的 `before` 以免重复读取。
+- 返回 `status`、`page`、`summary`、`matched_count`、`scans`、`budget_exhausted`；不含聊天正文。
+- trace 只记录 `status`/`matched_count`/`scans`，不写联系人/公司/正文。
+
+**禁止**：
+- 不点击、不长按、不输入、不打开会话、不发送、不删除、不写库。
+- 非消息页不得开始翻页；同页多行命中不得挑一条，不得按索引/坐标/模糊正则猜测。
+- 不新增独立“查询/搜索”命名或动作；不调用 LLM、不连库、不操作手机。
+
+**已知限制**：
+- 只覆盖可从 `ListPage.items` 判定的身份：`conversation_identity` 需要显式稳定 ID，或完整 `contact/company/job` 三元组；字段缺失的行不会被误合并。
+- 翻页边界依赖当前 XML 的明确行外标记（`top_reached`/`bottom_reached`）；标记缺失时靠 `viewport_id` 重复或 `changed` 为假判定无进展。
+- 列表底部 30 天历史边界尚未实机证明：`locate_conversation` 不会越过列表已暴露的末端，更早历史是否可找到取决于平台可见范围。
+- 本轮为离线合成验证，真实 BOSS 列表行身份字段、边界标记与翻页行为尚未实机校准。
+
+**验证方式**：
+- 离线：`python -m unittest discover -s tests -q`；`tests/test_boss_messages.py` 新增 6 方法覆盖：当前页唯一命中（零滚动/零点击）；首屏未命中向上翻一页命中；向上到顶后转向向下翻一页命中；到底未命中 `not_found`；同页两行同身份 `ambiguous` 且 `matched_count=2`；非消息页 `unsupported_page` 且零滚动。每个用例都断言设备调用无 `tap`/`long_press`/`input_text`/`prepare_text_input`。
+- 实机（待执行）：在用户确认且手机空闲时，由协调端先只读核对当前消息列表，再用正式调用定位目标；不打开会话、不重放。
+
+**facade 签名**：
+```python
+def locate_conversation(
+    self, ref: ConversationRef, *, timeout_s: float,
+) -> ConversationLocation:
+    """在消息列表按会话身份只读定位唯一一行，不点击、不打开、不发送。"""
+```
+
+**数据返回结构**：
+```python
+@dataclass(frozen=True)
+class ConversationLocation:
+    status: str
+    page: PageState | None
+    summary: ConversationSummary | None = None
+    matched_count: int = 0
+    scans: int = 0
+    budget_exhausted: bool = False
+```
+
+以上为离线合同，不构成本轮手机执行授权。
+
 ## 发送前身份核对（2026-12-09）
 
 **目标**：解决真机未读回复在同一联系人/公司的聊天页被 `identity_mismatch` 拒绝的问题。聊天页头部只有 `tv_title` 联系人和 `tv_sub_title`（形如“公司 · HRM”），没有 `tv_position_name` 等职位字段；按列表行职位文本拦截会导致聊天页不显示职位时永远无法发送。

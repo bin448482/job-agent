@@ -7,7 +7,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 if TYPE_CHECKING:
-    from .messages import Message
+    from .messages import ConversationSummary, Message
 
 
 class PageKind(str, Enum):
@@ -135,6 +135,25 @@ class MessageLocation:
     message: Message | None
     matched_count: int = 0
     target_key: str | None = None
+
+
+@dataclass(frozen=True)
+class ConversationLocation:
+    """记录一次只读“列表定位会话”的结论与脱敏证据。
+
+    `status` 取值 `found`、`ambiguous`、`not_found` 或 `unsupported_page`。
+    `summary` 仅在消息列表当前视口唯一命中时为该行 `ConversationSummary`，其余为
+    `None`；`matched_count` 为当前视口命中行数；`scans` 为本次实际滚动次数；
+    `budget_exhausted` 为真表示因剩余预算不足而停止查找，结论仍是 `not_found`。
+    本类型不包含聊天正文；`summary` 仅携带消息列表行已解析的会话身份与摘要字段。
+    """
+
+    status: str
+    page: PageState | None
+    summary: ConversationSummary | None = None
+    matched_count: int = 0
+    scans: int = 0
+    budget_exhausted: bool = False
 
 
 _Item = TypeVar("_Item")

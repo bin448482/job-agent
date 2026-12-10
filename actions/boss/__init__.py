@@ -14,12 +14,14 @@ from .messages import (
     MessageDirection,
     MessageType,
     SendTextResult,
+    locate_conversation,
     locate_message,
 )
 from .types import (
     BossActionError,
     ChatShortcutResult,
     ClickableCandidate,
+    ConversationLocation,
     DeleteConversationResult,
     DialogAcknowledgmentResult,
     JobsSource,
@@ -40,6 +42,7 @@ __all__ = [
     "ConversationFilter",
     "ConversationFilterMode",
     "ConversationKind",
+    "ConversationLocation",
     "ConversationRef",
     "ConversationStartResult",
     "ConversationSummary",
@@ -63,5 +66,6 @@ __all__ = [
     "RecoveryEvidence",
     "dialog_candidates",
     "is_dismiss_label",
+    "locate_conversation",
     "locate_message",
 ]

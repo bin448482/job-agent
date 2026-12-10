@@ -400,6 +400,38 @@ def _actions(device: _FakeDevice):
     return BossActions(device)
 
 
+def _conversation_list_xml(
+    contacts: tuple[str, ...], *, top: bool = False, bottom: bool = False,
+) -> str:
+    """构造含指定联系人行与可选顶/底边界的合成消息列表页。"""
+
+    rows: list[str] = []
+    for index, contact in enumerate(contacts):
+        y = 489 + index * 211
+        rows.append(
+            '<node class="android.view.ViewGroup" resource-id="conversation_row" '
+            'clickable="true" bounds="[0,{y}][1080,{ey}]" conversation-id="c-{c}">'
+            '<node resource-id="tv_name" text="{c}" bounds="[228,{ny}][500,{by}]"/>'
+            '<node resource-id="company" text="示例公司"/>'
+            '<node resource-id="job" text="后端工程师"/>'
+            '<node resource-id="tv_msg" text="你好"/><node resource-id="tv_time_v2" text="10:20"/>'
+            '</node>'.format(y=y, ey=y + 211, c=contact, ny=y + 45, by=y + 104)
+        )
+    boundary = ""
+    if top:
+        boundary += '<node resource-id="tv_top" text="顶部"/>'
+    if bottom:
+        boundary += '<node class="android.widget.TextView" resource-id="tv_foot" text="没有更多"/>'
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node resource-id="tab_container"><node resource-id="tab_all" text="全部"/></node>'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'scrollable="true" bounds="[0,489][1080,2218]">' + "".join(rows) + '</node>'
+        + boundary + '</hierarchy>'
+    )
+
+
 class BossMessagesTests(unittest.TestCase):
     """覆盖 B2 沟通发送与 B3 会话读取的事实保留和动作边界。"""
 
@@ -2137,6 +2169,122 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIsNone(page_only.message)
         self.assertEqual(page_only.matched_count, 0)
         self.assertIsNone(page_only.target_key)
+
+    _NON_READ_CALLS = {"tap", "long_press", "input_text", "prepare_text_input"}
+
+    def test_locate_conversation_finds_current_row_without_scrolling(self) -> None:
+        """当前列表页唯一命中直接返回 found，零滚动、零点击/长按/输入。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-conv-found", log_dir=log_dir)
+            device = _FakeDevice(trace, [_conversation_list_xml(("张三",))])
+            result = BossActions(device).locate_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.status, "found")
+        self.assertEqual(result.page.kind, PageKind.MESSAGES)
+        self.assertEqual(result.summary.ref.contact, "张三")
+        self.assertEqual(result.matched_count, 1)
+        self.assertEqual(result.scans, 0)
+        self.assertFalse(result.budget_exhausted)
+        self.assertFalse(any(call[0] in self._NON_READ_CALLS for call in device.calls))
+        self.assertFalse(any(call[0] == "swipe" for call in device.calls))
+
+    def test_locate_conversation_scrolls_up_one_page_to_find(self) -> None:
+        """首屏未命中时向较新方向翻一页命中，只滚动一次。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        snapshots = [
+            _conversation_list_xml(("李四",)),
+            _conversation_list_xml(("张三",)),
+        ]
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-conv-up", log_dir=log_dir)
+            device = _FakeDevice(trace, snapshots)
+            result = BossActions(device).locate_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.status, "found")
+        self.assertEqual(result.summary.ref.contact, "张三")
+        self.assertEqual(result.scans, 1)
+        self.assertEqual(len([call for call in device.calls if call[0] == "swipe"]), 1)
+        self.assertFalse(any(call[0] in self._NON_READ_CALLS for call in device.calls))
+
+    def test_locate_conversation_scrolls_to_top_then_down_to_find(self) -> None:
+        """向上到顶后转向较旧方向再翻一页命中，共滚动两次，方向先上后下。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        snapshots = [
+            _conversation_list_xml(("李四",)),
+            _conversation_list_xml(("王五",), top=True),
+            _conversation_list_xml(("张三",)),
+        ]
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-conv-both", log_dir=log_dir)
+            device = _FakeDevice(trace, snapshots)
+            result = BossActions(device).locate_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.status, "found")
+        self.assertEqual(result.summary.ref.contact, "张三")
+        self.assertEqual(result.scans, 2)
+        swipes = [call for call in device.calls if call[0] == "swipe"]
+        self.assertEqual(len(swipes), 2)
+        # 内容向上（较早）时手指下滑：y1 < y2；先上后下两种手势都出现。
+        self.assertLess(swipes[0][2], swipes[0][4])
+        self.assertGreater(swipes[1][2], swipes[1][4])
+        self.assertFalse(any(call[0] in self._NON_READ_CALLS for call in device.calls))
+
+    def test_locate_conversation_reports_not_found_at_bottom(self) -> None:
+        """到顶再到底仍未命中返回 not_found，且未越界翻页。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        snapshots = [
+            _conversation_list_xml(("李四",)),
+            _conversation_list_xml(("王五",), top=True),
+            _conversation_list_xml(("赵六",), bottom=True),
+        ]
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-conv-none", log_dir=log_dir)
+            device = _FakeDevice(trace, snapshots)
+            result = BossActions(device).locate_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.status, "not_found")
+        self.assertIsNone(result.summary)
+        self.assertEqual(result.matched_count, 0)
+        self.assertEqual(result.scans, 2)
+        self.assertFalse(result.budget_exhausted)
+        self.assertFalse(any(call[0] in self._NON_READ_CALLS for call in device.calls))
+
+    def test_locate_conversation_reports_ambiguous_without_picking_one(self) -> None:
+        """同页两行同身份返回 ambiguous 与命中数，不挑一条、零滚动。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-conv-ambiguous", log_dir=log_dir)
+            device = _FakeDevice(trace, [_conversation_list_xml(("张三", "张三"))])
+            result = BossActions(device).locate_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.status, "ambiguous")
+        self.assertIsNone(result.summary)
+        self.assertEqual(result.matched_count, 2)
+        self.assertEqual(result.scans, 0)
+        self.assertFalse(any(call[0] in self._NON_READ_CALLS for call in device.calls))
+        self.assertFalse(any(call[0] == "swipe" for call in device.calls))
+
+    def test_locate_conversation_unsupported_page_does_not_scroll(self) -> None:
+        """非消息页返回 unsupported_page，且不开始翻页、不点击。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-conv-nonpage", log_dir=log_dir)
+            device = _FakeDevice(trace, [_send_chat_xml()])
+            result = BossActions(device).locate_conversation(ref, timeout_s=2.0)
+
+        self.assertEqual(result.status, "unsupported_page")
+        self.assertEqual(result.page.kind, PageKind.CHAT)
+        self.assertIsNone(result.summary)
+        self.assertEqual(result.scans, 0)
+        self.assertFalse(any(call[0] in self._NON_READ_CALLS for call in device.calls))
+        self.assertFalse(any(call[0] == "swipe" for call in device.calls))
 
     def test_parse_conversation_list_matches_direct_read_without_device_access(self) -> None:
         """复用已取得证据的解析与直接读取一致，且不额外访问设备。"""
