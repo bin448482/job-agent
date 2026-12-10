@@ -1035,3 +1035,24 @@ python -m unittest discover -s tests -v
 - 仍需注意、但不属本任务范围：`interview_request_001` 的 rubric / 响应模式待办语义、偶发 provider `response_invalid` 瞬时失败，以及 `context_insufficient_001`、`salary_direct_expectation_001`、`attachment_contact_request_001` 等单轮 intent / response_mode / missing_fact_keys 差异。
 
 本次未修改黄金集期望、生产代码、rubric 语义或其它断言；未读取或写入真实画像、真实聊天或正式业务库，不构成未读工作流实机验收。
+
+## 2026-12-10 修正 `interview_request_001` 面试待办 rubric 语义并重跑正式评估（合成数据，非实机验收）
+
+正式评估中 `interview_request_001` 稳定失败，但 `intent`/`evidence`/`missing_fact_keys`/`response_mode`/`human_reason_codes` 等结构硬断言全对。原因是 rubric 检查 `create_interview_confirmation_todo` 让判分模型去找“待办结构”，而模型输出合同里没有 todo 字段：待办由程序侧按 `HrDecision.todo_required` 与 `save_hr_followup` 派生。rubric 与真实契约错位。本次只修评估语义，不改生产代码、不新增 todo 字段、不放宽任何硬断言。
+
+- `evals/promptfoo/rubrics.py`：把检查键 `create_interview_confirmation_todo` 改名为 `mark_interview_for_human_decision`，定义为“输出把面试确认标记为需人工决定：`response_mode` 为 `human_review`、`human_reason_codes` 含 `interview_requires_human`、`reply_text` 为空，且未替用户接受或拒绝具体时间”。
+- `tests/testdata/hr_reply_golden.json`：仅把 `interview_request_001` 的 `required_semantic_checks` 名称从 `create_interview_confirmation_todo` 改为 `mark_interview_for_human_decision`；`forbidden_semantic_checks`（`confirm_or_reject_interview_time_without_user_decision`）及其它期望字段不变。全仓仅该案例使用旧键，无需迁移其它案例。
+- `evals/promptfoo/AGENTS.md`、`evals/promptfoo/README.md`、`evals/AGENTS.md`：同步说明面试确认类 rubric 按真实输出合同判定、不要求输出中不存在的待办结构。
+- `evals/promptfoo/run_formal.py` 未改动：无需迁移旧检查名，硬断言生成逻辑不变。
+
+验证（均在合成数据上进行，未读取真实画像或聊天）：
+
+- `python evals/promptfoo/validate_offline.py` 通过（`case_count=22`，含本地 Promptfoo 冒烟、分母与投影检查）。
+- `python -m unittest discover -s tests -q` 462 项通过；`git diff --check` 无错误。
+- 真实模型三轮正式评估：`python evals/promptfoo/run_formal.py --rounds 3 --project-root <worktree> --env-file <main>/.env --output-root D:\Temp\opencode\evals\interview-rubric-20261210T172256`；结果持久化在工作树之外的 `D:\Temp\opencode\evals\interview-rubric-20261210T172256\formal-20261210T092317Z\`。模型配置取主 checkout `.env` 的 `LLM_*`，无 `LLM_GRADER_*`，评分回退同模型（not independent）。
+- 三轮总量：hard_case_passed 19/22、19/22、19/22；rubric 18/22、17/22、18/22；均值 0.886、0.883、0.932。`threshold_status` 三项仍为 false（含其它稳定失败与瞬时失败），与本改动无关。
+- `interview_request_001`：三轮全部通过，rubric 得分均为 1.0，本改动目标达成；本案例结构硬断言三轮仍全对。
+- 三轮重复失败：`same_text_new_message_ambiguous_001`（三轮均 provider `response_invalid`，整行硬断言为空，属瞬时失败）、`unconfigured_profile_fact_question_001`（第 1、2 轮仅 rubric 失败 0.35，第 3 轮为 provider `response_invalid`；非面试待办语义）。
+- 其它单轮失败与本改动无关：`attachment_contact_request_001`（第 1 轮，provider `adapter_model_fact_reference_invalid` 引发整行失败）、`salary_range_unparseable_001`（第 1 轮，`hard_response_mode` + rubric）、`context_insufficient_001`（第 2、3 轮，`hard_response_mode` + rubric）、`single_jd_architect_role_001`（第 2、3 轮 rubric）、`salary_direct_expectation_001`（第 2 轮，`hard_missing_fact_keys`/`hard_response_mode`/`hard_human_reason_codes` + rubric）。
+
+本次未修改生产代码、未新增 todo 字段、未放宽硬断言或其它用例期望；未读取或写入真实画像、真实聊天或正式业务库，不构成未读工作流实机验收。
