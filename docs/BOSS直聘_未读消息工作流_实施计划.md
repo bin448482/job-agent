@@ -1166,3 +1166,13 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `VisualFallbackModeTests`（11 方法：筛选 fallback 跳过 / always 并发审核+暂存列表 / 审核失败丢弃并发列表、聊天页兜底跳过与回退、采集 performed 跳过与 needs_review 回退、串行采集确认跳过、回复 fallback 跳过 send_check 与 always 保留）、`VisualParallelWiringTests`（5 方法：路由三路扇出、真实图连边汇合、LangGraph 工作线程重叠、并行三入口结果被串行节点复用、未授权零动作）与 `VisualReviewModeConfigTests`（2 方法：默认 fallback/覆盖 always、非法值报错）。`python -m unittest discover -s tests/test_workflows -q` 88 项通过；`python -m unittest discover -s tests -q` 480 项通过（该命令因 `tests/test_workflows` 无 `__init__.py` 不收录本包，工作流用例以 `-s tests/test_workflows` 单跑）；`git diff --check` 无错误。
 
 本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；本策略**未实机验证**，不宣称实机通过。回退方式：将 `VISUAL_REVIEW_MODE` 设为 `always`。
+
+### 2026-12-10 修正：并行分支严格零设备动作（离线完成，未实机）
+
+问题：并行分支 `review_top_entries_parallel` 之前直接调用串行 `review_top_entries`，后者在复用失败时会走 `_reuse_or_capture_chat_frame`→`_frame_still_valid`（`inspect_page`/`get_screen_size`）→必要时 `_capture`（截图+XML），这些设备动作发生在并行工作线程，违背“设备动作严格串行、只在串行节点”的合同。
+
+修正：`review_top_entries_parallel` 改为纯本地复用——只从 `capture_frame_ref` 读取已保存的截图/XML/前台事实，并用已存证据本地校验页面类型（聊天页）、前台包（前台已核验且等于目标包）、截图尺寸（存在）、XML 含顶部控件（`_toolbar_signature` 非空）、聊天头身份（`_verify_chat_identity` 解析已存 XML 与目标比对），全程不调用任何 `actions.*` 设备读取或截图。复用不成立（帧不可读/证据不足）时返回 `top_entry_parallel_deferred=True` 并零动作跳过（不暂停、不点击），由随后的串行 `review_top_entries` 在主线程按当前设备重新采集并审核。串行节点与并行分支共用只读模型审核 `_run_top_entry_review`；汇合与路由保持现状，`top_authorized=false` 或采集结果非 `performed` 时并行分支仍零动作。
+
+测试（合成假设备，未碰真机）：`VisualParallelWiringTests` 增至 6 方法——新增“并行分支只本地复用已存帧、断言零设备调用（inspect_page/read_conversation/get_screen_size/dump_ui/screenshot/tap/swipe 全 0）且串行命中缓存”与“已存帧不可用时并行零设备调用且不暂停（仅返回 `top_entry_parallel_deferred`），随后串行节点重新采集并审核”；三路重叠断言保留。`python -m unittest discover -s tests/test_workflows -q` 89 项通过；`python -m unittest discover -s tests -q` 480 项通过；`git diff --check` 无错误。
+
+本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；本修正**未实机验证**，不宣称实机通过。

@@ -33,6 +33,7 @@ from actions.boss.messages import (
     ConversationKind,
     ConversationRef,
     ConversationSummary,
+    _verify_chat_identity,
     conversation_identity,
 )
 from actions.device.trace import trace_unavailable_marker
@@ -144,6 +145,8 @@ class UnreadGraphState(TypedDict, total=False):
     hr_decision_result: dict[str, Any] | None
     top_authorized: bool
     top_entry_result: dict[str, Any] | None
+    # 并行分支因无法纯本地复用采集帧而把顶部联合审核推迟给串行节点。
+    top_entry_parallel_deferred: bool
     inbound_keys: list[str]
     target_message_key: str | None
     decision_saved: bool
@@ -2234,27 +2237,41 @@ class _UnreadGraphNodes:
 
     # ---- 顶部三入口联合审核 -------------------------------------------
     def review_top_entries_parallel(self, state: UnreadGraphState) -> dict[str, Any]:
-        """并行扇出分支：采集可判定且三入口已授权时做一次联合审核，否则零动作跳过。
+        """并行扇出分支：只在纯本地复用已存采集帧时审核，否则把审核推迟给串行节点。
 
-        本节点在工作线程中运行，与上下文审核、HR 意图推理同一 superstep 并行；它只做
-        只读模型审核并把三入口状态写入本进程缓存，不写业务库、不点击。汇合节点统一等待
-        三条分支；任一失败按既有暂停合同处理。后续串行节点因同采集键命中缓存而不再重复审核。
+        本节点在工作线程中运行，严格遵守“设备动作只在串行节点”的合同：只从
+        ``capture_frame_ref`` 读取已保存的截图/XML/前台事实，并用其中的页面类型、前台包、
+        截图尺寸、顶部控件与聊天身份做本地校验；绝不调用 ``actions.*`` 设备读取或截图。
+        采集非 ``performed``、未授权或本地复用不成立时返回 ``top_entry_parallel_deferred``
+        标记并零动作跳过（不暂停、不点击），由随后的串行 ``review_top_entries`` 重新采集并
+        审核。复用成立时发起一次只读模型审核并缓存结果，供串行节点按采集键复用。
         """
 
         if state.get("terminal") or state.get("recover_stage"):
             return {}
         if state.get("capture_result") != "performed" or not state.get("top_authorized"):
             return {"stage": "top_entries"}
-        return self.review_top_entries(state)
+        ref = _ref_from_state(state)
+        conversation_key = state.get("conversation_key")
+        if ref is None or not isinstance(conversation_key, str):
+            return {"stage": "top_entries", "top_entry_parallel_deferred": True}
+        cached = self.r.get_top_entries(conversation_key)
+        if isinstance(cached, dict) and cached.get("capture_key") == state.get("capture_key"):
+            # 同一采集已审核：不再重复请求。
+            return {"stage": "top_entries"}
+        frame = self._load_saved_frame_local(state, ref)
+        if frame is None:
+            return {"stage": "top_entries", "top_entry_parallel_deferred": True}
+        return self._run_top_entry_review(state, frame, ref, conversation_key)
 
     @_timed("top_entries")
     def review_top_entries(self, state: UnreadGraphState) -> dict[str, Any]:
-        """一次联合审核顶部三入口，复用采集聊天帧并缓存三入口状态。
+        """串行节点：一次联合审核顶部三入口，复用采集聊天帧并缓存三入口状态。
 
-        仅当三入口任一已授权时执行，避免无授权的多余模型调用。优先复用
-        ``capture_frame_ref`` 指向的同一聊天帧；页面或身份不一致时在串行节点重新
-        采集一帧。只发一次 ``unread_top_entries/entry_check`` 请求，不点击、不写库；
-        审核失败、schema 不符或身份不符时三入口全部未知并保持现场，不放行点击。
+        仅当三入口任一已授权时执行，避免无授权的多余模型调用。本节点在主线程运行，允许
+        设备动作：优先复用 ``capture_frame_ref`` 指向的同一聊天帧（并对当前设备复核），
+        页面或身份不一致时重新采集一帧。只发一次 ``unread_top_entries/entry_check`` 请求，
+        不点击、不写库；审核失败、schema 不符或身份不符时三入口全部未知并保持现场。
         """
 
         if state.get("terminal") or state.get("recover_stage"):
@@ -2277,6 +2294,14 @@ class _UnreadGraphNodes:
         if frame is None:
             return {"stage": "top_entries", **_pause(
                 state, "visual_frame_unavailable", "chat")}
+        return self._run_top_entry_review(state, frame, ref, conversation_key)
+
+    def _run_top_entry_review(
+        self, state: UnreadGraphState, frame: Any,
+        ref: ConversationRef, conversation_key: str,
+    ) -> dict[str, Any]:
+        """用给定帧发起一次顶部联合审核（只读模型，无设备动作）并缓存结果。"""
+
         capture_ref = self._review_capture_ref(
             "unread_top_entries", "entry_check", f"top_entries:{conversation_key}")
         try:
@@ -2326,6 +2351,59 @@ class _UnreadGraphNodes:
                 },
             },
         }
+
+    def _load_saved_frame_local(
+        self, state: UnreadGraphState, ref: ConversationRef,
+    ) -> Any:
+        """只从已存证据加载并本地校验采集聊天帧；不可用时返回 None。
+
+        全部判定源自磁盘上的截图、XML 与前台事实，不触发任何 ``actions.*`` 设备动作；
+        无法本地复用即由调用方退回串行节点重新采集。
+        """
+
+        frame_ref = state.get("capture_frame_ref")
+        if not isinstance(frame_ref, str):
+            return None
+        try:
+            frame = self.r.visual.load_frame(
+                frame_ref, role="current", caption="顶部入口联合审核",
+                expected_package=self.r.actions.boss_package,
+            )
+        except (OSError, ValueError, KeyError):
+            return None
+        if frame is None or not self._saved_frame_reusable(frame, ref):
+            return None
+        return _recast(frame, "current", "顶部入口联合审核")
+
+    def _saved_frame_reusable(self, frame: Any, ref: ConversationRef) -> bool:
+        """仅凭已存证据判定帧可复用：页面、前台包、尺寸、顶部控件与身份全部一致。
+
+        不读取当前设备，因此可在并行工作线程调用；任一证据缺失或聊天头身份与目标不符
+        即返回 False，交由串行节点按当前设备重新采集。
+        """
+
+        page = getattr(frame, "page", None)
+        if page is None or page.kind != PageKind.CHAT:
+            return False
+        facts = getattr(getattr(frame, "input", None), "foreground", None)
+        if facts is None or not getattr(facts, "capture_verified", False):
+            return False
+        if getattr(facts, "package", None) != self.r.actions.boss_package:
+            return False
+        if getattr(frame, "dimensions", None) is None:
+            return False
+        xml = getattr(frame, "ui_xml", None)
+        if not xml:
+            return False
+        try:
+            if not _toolbar_signature(xml):
+                return False
+            _verify_chat_identity(
+                self.r.actions, xml, ref, page, self.r.ctx.operation_id,
+            )
+        except (BossActionError, ET.ParseError):
+            return False
+        return True
 
     def _reuse_or_capture_chat_frame(self, state: UnreadGraphState) -> Any:
         """优先复用采集时保存的聊天帧；证据失效或页面变化时在串行节点重采一帧。

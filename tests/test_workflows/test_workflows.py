@@ -2112,6 +2112,61 @@ def _fake_frame(kind=PageKind.CHAT, verified=True, reference="frame-1"):
     )
 
 
+def _reusable_saved_frame(
+    *, contact="合成联系人", company="合成公司", reference="frame-top",
+):
+    """构造可纯本地复用的已存帧：聊天页、前台包、尺寸、顶部控件与身份都齐全。"""
+
+    ui_xml = (
+        "<hierarchy>"
+        f'<node resource-id="com.example/tv_title" text="{contact}" />'
+        f'<node resource-id="com.example/tv_company_name" text="{company}" />'
+        '<node resource-id="com.example/mTextView" text="发简历" />'
+        '<node resource-id="com.example/mTextView" text="换微信" />'
+        '<node resource-id="com.example/mTextView" text="换电话" />'
+        "</hierarchy>"
+    )
+    return SimpleNamespace(
+        page=PageState(kind=PageKind.CHAT),
+        input=SimpleNamespace(foreground=SimpleNamespace(
+            capture_verified=True, package="com.hpbr.bosszhipin")),
+        reference=reference,
+        ui_xml=ui_xml,
+        dimensions=(1080, 1920),
+    )
+
+
+def _no_device_actions():
+    """构造一个任何设备动作都会报错的假 actions，并统计被调用次数。"""
+
+    calls = {
+        "inspect_page": 0, "read_conversation": 0, "get_screen_size": 0,
+        "dump_ui": 0, "screenshot": 0, "tap": 0, "swipe": 0,
+    }
+
+    def counter(name):
+        def run(*_a, **_k):
+            calls[name] += 1
+            raise AssertionError(f"unexpected device action: {name}")
+        return run
+
+    device = SimpleNamespace(
+        trace=SimpleNamespace(trace_id="synthetic-trace"),
+        get_screen_size=counter("get_screen_size"),
+        dump_ui=counter("dump_ui"),
+        screenshot=counter("screenshot"),
+        tap=counter("tap"),
+        swipe=counter("swipe"),
+    )
+    actions = SimpleNamespace(
+        boss_package="com.hpbr.bosszhipin",
+        device=device,
+        inspect_page=counter("inspect_page"),
+        read_conversation=counter("read_conversation"),
+    )
+    return actions, calls
+
+
 def _visual_runtime(*, mode="fallback", actions=None, visual=None, counts=None):
     """用真实 ``_UnreadRuntime`` 装配测试运行时，复用其计数、计时与缓存方法。"""
 
@@ -2469,12 +2524,17 @@ class VisualParallelWiringTests(unittest.TestCase):
         latest_start = max(start for _, _, start, _ in records)
         self.assertGreaterEqual(earliest_end, latest_start)
 
-    def test_parallel_top_entries_result_reused_by_serial_node(self):
-        """并行分支缓存三入口审核结果后，串行节点按采集键命中缓存不再重复审核。"""
+    def test_parallel_top_entries_reuses_saved_frame_without_device_actions(self):
+        """并行分支只在本地复用已存帧，完全不触发设备动作；结果被串行节点复用。"""
 
-        runtime = _visual_runtime(mode="fallback")
+        actions, calls = _no_device_actions()
+        frame = _reusable_saved_frame(reference="frame-top")
+        visual = SimpleNamespace(
+            sequence=0, load_frame=lambda *a, **k: frame,
+            save=lambda *a, **k: "ref",
+        )
+        runtime = _visual_runtime(mode="fallback", actions=actions, visual=visual)
         node = unread_graph._UnreadGraphNodes(runtime)
-        frame = _fake_frame(reference="frame-top")
         state = {
             "capture_result": "performed",
             "top_authorized": True,
@@ -2485,8 +2545,8 @@ class VisualParallelWiringTests(unittest.TestCase):
         }
         review_calls = []
 
-        def fake_top_review(**kwargs):
-            review_calls.append(kwargs)
+        def fake_top_review(**_kwargs):
+            review_calls.append(1)
             entries = (
                 SimpleNamespace(
                     control_key="resume", status="ready", route="proceed",
@@ -2494,20 +2554,72 @@ class VisualParallelWiringTests(unittest.TestCase):
             )
             return SimpleNamespace(result=_visual_result(route="proceed"), entries=entries)
 
-        with patch.object(
-                unread_graph._UnreadGraphNodes, "_reuse_or_capture_chat_frame",
-                lambda self, s: frame), \
+        with patch.object(unread_graph, "_recast", lambda f, r, c: f), \
                 patch.object(unread_graph, "run_top_entry_review", fake_top_review):
             parallel = node.review_top_entries_parallel(state)
-            self.assertEqual(parallel["stage"], "top_entries")
-            self.assertIn("entries", parallel["top_entry_result"])
-            self.assertEqual(len(review_calls), 1)
-            # 串行节点使用同一采集键：直接命中缓存，不再发起模型请求。
+            # 串行节点使用同一采集键：直接命中缓存，不再重复审核。
             serial = node.review_top_entries(state)
 
+        self.assertEqual(parallel["stage"], "top_entries")
+        self.assertIn("entries", parallel["top_entry_result"])
+        self.assertFalse(parallel.get("top_entry_parallel_deferred"))
+        self.assertEqual(len(review_calls), 1)
         self.assertEqual(serial["stage"], "top_entries")
         self.assertEqual(len(review_calls), 1)
         self.assertIsNotNone(runtime.get_top_entries("conv-1"))
+        self.assertEqual(sum(calls.values()), 0)
+
+    def test_parallel_top_entries_defers_to_serial_when_frame_unavailable(self):
+        """已存帧不可复用时并行分支零设备调用、不暂停，由串行节点重新采集并审核。"""
+
+        actions, calls = _no_device_actions()
+
+        def missing_frame(*_a, **_k):
+            raise OSError("saved frame missing")
+
+        visual = SimpleNamespace(
+            sequence=0, load_frame=missing_frame, save=lambda *a, **k: "ref")
+        runtime = _visual_runtime(mode="fallback", actions=actions, visual=visual)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {
+            "capture_result": "performed",
+            "top_authorized": True,
+            "capture_frame_ref": "frame-missing",
+            "capture_key": "cap-1",
+            "conversation_key": "conv-1",
+            "target": {"contact": "合成联系人", "company": "合成公司"},
+        }
+        captured = {"count": 0}
+        captured_frame = _reusable_saved_frame(reference="frame-serial")
+        review_calls = []
+
+        def fake_capture(_self, _state, _kind, _role, _caption):
+            captured["count"] += 1
+            return captured_frame
+
+        def fake_top_review(**_kwargs):
+            review_calls.append(1)
+            entries = (
+                SimpleNamespace(
+                    control_key="resume", status="ready", route="proceed",
+                    action="execute", control_state="enabled"),
+            )
+            return SimpleNamespace(result=_visual_result(route="proceed"), entries=entries)
+
+        with patch.object(unread_graph._UnreadGraphNodes, "_capture", fake_capture), \
+                patch.object(unread_graph, "_recast", lambda f, r, c: f), \
+                patch.object(unread_graph, "run_top_entry_review", fake_top_review):
+            parallel = node.review_top_entries_parallel(state)
+            self.assertTrue(parallel.get("top_entry_parallel_deferred"))
+            self.assertNotIn("terminal", parallel)
+            self.assertNotIn("pause_reason", parallel)
+            self.assertEqual(captured["count"], 0)
+            self.assertEqual(sum(calls.values()), 0)
+            serial = node.review_top_entries(state)
+
+        self.assertEqual(captured["count"], 1)
+        self.assertIn("entries", serial["top_entry_result"])
+        self.assertEqual(len(review_calls), 1)
 
     def test_parallel_top_entries_noop_without_authorization(self):
         """未授权或采集不可判定时并行分支零动作跳过，不发起模型请求。"""
