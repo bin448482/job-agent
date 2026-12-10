@@ -10,8 +10,8 @@
 | actions/boss/ | BOSS 导航、职位读取、会话读取与沟通动作 |
 | database/ | SQLite schema、数据模型和查询接口 |
 | doctor/ | 环境检查与支持的本地修复 |
-| workflows/ | 工作流决策、编排、持久化和审计 |
-| cli/ | 正式命令入口与结构化结果 |
+| workflows/ | 工作流决策、编排、持久化和审计；含 BOSS 消息清理 dry-run 与正式删除批次 |
+| cli/ | 正式命令入口与结构化结果；含 cleanup 和 chat-shortcut 专用入口 |
 
 跨模块改动时同步维护各受影响目录的 AGENTS.md。技能改动还要同步 skills/、.claude/skills/ 和 .agents/skills/ 三份入口。
 
