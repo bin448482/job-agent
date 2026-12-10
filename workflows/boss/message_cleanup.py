@@ -28,7 +28,7 @@ from actions.boss.messages import (
 from actions.boss.types import BossActionError, DeleteConversationResult, ListPage, PageKind, PageState
 from actions.device.trace import trace_unavailable_marker
 from workflows import monitor
-from database.queries import InboxQueryError, has_pending_followup_for_ref
+from database.queries import cleanup_pending_followup_for_ref
 
 if TYPE_CHECKING:
     from workflows.context import RunContext
@@ -807,7 +807,6 @@ class _DeleteState:
     unknown: int = 0
     skipped_pending_followup: int = 0
     skipped_pending_keys: set[tuple[str, ...]] = field(default_factory=set)
-    pending_contacts: frozenset[str] | None = None
     audit_failed: int = 0
     # 删除批次只清除运行前已有筛选、从不应用“已读”筛选，固定为 False。
     filter_applied: bool = False
@@ -1123,57 +1122,14 @@ def _collect_screen_candidates(
     return candidates
 
 
-def _legacy_pending_followup_contacts(ctx: "RunContext", state: _DeleteState) -> frozenset[str]:
-    """Load normalized contacts with pending followups for legacy conversation keys.
-
-    This temporary read-only fallback protects old `boss:observed:*` records until T7
-    unifies contact matching and conversation-key derivation.
-    """
-
-    if state.pending_contacts is None:
-        rows = ctx.connection.execute(
-            """SELECT DISTINCT c.contact_name
-               FROM workflow_decisions AS wd
-               JOIN operation_records AS op ON op.operation_id = wd.operation_id
-               JOIN hr_messages AS m ON m.message_key = wd.subject_key
-               JOIN hr_conversations AS c ON c.conversation_key = m.conversation_key
-               WHERE op.workflow_id = 'unread_hr' AND wd.workflow_id = 'unread_hr'
-                 AND wd.decision_type = 'hr_followup'
-                 AND wd.subject_type = 'message' AND wd.action_result = 'pending'"""
-        ).fetchall()
-        state.pending_contacts = frozenset(
-            value for row in rows
-            if (value := _normalized_field(row[0])) is not None
-        )
-    return state.pending_contacts
-
-
 def _pending_followup_reason(
     ctx: "RunContext", state: _DeleteState, ref: ConversationRef,
 ) -> str | None:
-    """Return the exact or conservative contact-match reason before cleanup deletion."""
+    """通过统一数据库入口保留精确与历史同联系人 pending 保护。"""
 
     if ref.identity_ambiguous:
         return None
-    try:
-        match = has_pending_followup_for_ref(ctx.connection, ref)
-    except InboxQueryError as error:
-        if str(error) != "inbox_ref_identity_incomplete":
-            # Unreadable inbox state cannot prove that deletion is clear.
-            return "pending_followup_contact" if _normalized_field(ref.contact) else "pending_followup_exact"
-        match = {"has_pending": False}
-    except sqlite3.Error:
-        return "pending_followup_contact" if _normalized_field(ref.contact) else "pending_followup_exact"
-    if match.get("has_pending"):
-        return "pending_followup_exact"
-    contact = _normalized_field(ref.contact)
-    if contact:
-        try:
-            if contact in _legacy_pending_followup_contacts(ctx, state):
-                return "pending_followup_contact"
-        except sqlite3.Error:
-            return "pending_followup_contact"
-    return None
+    return cleanup_pending_followup_for_ref(ctx.connection, ref)
 
 
 def _settled_result(*, top_proven: bool, gap: bool) -> tuple[bool, str]:

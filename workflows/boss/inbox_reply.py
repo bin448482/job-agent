@@ -13,7 +13,7 @@ from actions.boss.messages import (
     send_text,
 )
 from actions.boss.types import BossActionError
-from database.queries import get_inbox_item, pending_followups_for_conversation
+from database.queries import get_inbox_item, has_unresolved_inbox_send, pending_followups_for_conversation
 from workflows.boss.inbox_verify import InboxVerifyInput, run_inbox_verify
 from workflows.boss.unread_capture import _target_message_key, message_key_for
 from workflows.context import RunContext
@@ -107,6 +107,7 @@ def _close_external_reply(
             answered += int(resolve_hr_followup(
                 ctx, followup["followup_id"], result="answered",
                 note="verified_external_outbound:" + ",".join(outbound_keys),
+                external_outbound_keys=tuple(outbound_keys),
             ))
         else:
             superseded += int(mark_followup_superseded(
@@ -199,6 +200,8 @@ def run_inbox_reply(
     target = next((row for row in selected if row["message_key"] == request.message_key), None)
     if target is None or len(selected) != len(request.followup_ids):
         return _result(request, "not_performed", "followup_changed")
+    if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
+        return _result(request, "blocked", "hr_followup_reply_unresolved")
 
     known_outbound = frozenset(
         row["message_key"] for row in item["context"]
@@ -230,6 +233,8 @@ def run_inbox_reply(
         if verified.status != "verified":
             status = "blocked" if verified.status == "blocked" else "not_performed"
             return _result(request, status, verified.reason_code or verified.status)
+        if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
+            return _result(request, "blocked", "hr_followup_reply_unresolved")
         if verified.unmatched_outbound_message_keys:
             answered, superseded = _close_external_reply(
                 ctx, pending, verified.latest_inbound_message_key or "",
@@ -293,6 +298,9 @@ def run_inbox_reply(
                 ctx, target["followup_id"], reason="newer_inbound_requires_sync",
             )
         elif latest_review is not None and latest_review.unmatched_outbound_message_keys:
+            if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
+                return _result(request, "unknown" if state == "unknown" else "not_performed",
+                               "hr_followup_reply_unresolved", decision_id=decision_id)
             answered, superseded = _close_external_reply(
                 ctx, pending, latest_review.latest_inbound_message_key or "",
                 latest_review.unmatched_outbound_message_keys,
@@ -315,6 +323,9 @@ def run_inbox_reply(
                 ctx, target["followup_id"], reason="newer_inbound_requires_sync",
             )
         elif latest_review is not None and latest_review.unmatched_outbound_message_keys:
+            if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
+                return _result(request, "unknown" if state == "unknown" else "not_performed",
+                               "hr_followup_reply_unresolved", decision_id=decision_id)
             answered, superseded = _close_external_reply(
                 ctx, pending, latest_review.latest_inbound_message_key or "",
                 latest_review.unmatched_outbound_message_keys,

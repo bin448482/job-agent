@@ -53,6 +53,7 @@ SUMMARY_COUNTS: dict[str, tuple[str, ...]] = {
         "no_reply", "resume_performed", "resume_not_performed", "wechat_performed",
         "wechat_not_performed", "phone_performed", "phone_not_performed",
         "new_inbound_captured", "input_method_restore_failed", "skipped_below_floor",
+        "skipped_pending_followup",
     ),
     "chat_shortcut": ("clicks",),
     "message_cleanup": (
@@ -60,7 +61,10 @@ SUMMARY_COUNTS: dict[str, tuple[str, ...]] = {
         "deleted", "not_performed", "unknown", "audit_failed", "skipped_recent",
         "skipped_timestamp_unknown", "skipped_identity_incomplete",
         "skipped_identity_ambiguous", "skipped_unsupported_kind",
+        "skipped_pending_followup",
     ),
+    "inbox_verify": ("selected", "verified", "missing", "ambiguous", "unverified", "superseded", "answered"),
+    "inbox_reply": ("selected", "sent", "unknown", "answered", "superseded"),
 }
 """各工作流的摘要计数合同；只在业务代码已核实终态结果时写。"""
 

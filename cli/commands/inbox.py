@@ -1,4 +1,4 @@
-"""读取本地 Inbox 清单、正文详情，并按具体待办关闭且保留审计。"""
+"""读取本地 Inbox、关闭待办并编排设备核对与单条原文人工回复。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ SYNC_NOTICE = "数据来自上次同步，非手机实时未读"
 _LIST_FIELDS = (
     "item_id", "conversation_key", "message_key", "followup_id", "contact_name",
     "company", "position", "last_inbound_at", "last_outgoing_at", "last_observed_at",
-    "intent", "reason_codes", "missing_fact_keys", "waiting_message_sent", "status",
+    "intent", "reason_codes", "missing_fact_keys", "waiting_message_sent", "status", "resolution",
 )
 
 
@@ -146,10 +146,234 @@ def _print_list(payload: dict[str, Any]) -> None:
         print("No results.")
 
 
+def _preview_hash(connection: sqlite3.Connection, item: dict[str, Any]) -> str | None:
+    """从本会话最新采集的 ref 读取列表预览哈希，兼容旧 payload 缺字段。"""
+
+    import re
+
+    if item["company"]:
+        return None
+    rows = connection.execute(
+        """SELECT decision_value FROM workflow_decisions WHERE workflow_id = 'unread_hr'
+             AND decision_type = 'hr_capture' ORDER BY id DESC""",
+    )
+    for row in rows:
+        try:
+            payload = json.loads(row[0])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict) or payload.get("conversation_key") != item["conversation_key"]:
+            continue
+        ref = payload.get("ref")
+        value = ref.get("message_id") if isinstance(ref, dict) else None
+        # Message.message_id 和 message_key 均不可充当列表预览哈希。
+        return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else None
+    return None
+
+
+def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]:
+    """调用 T3 只读核对，记录展示依据并通过既有生命周期入口结清明确结果。"""
+
+    from workflows.boss.inbox_verify import InboxVerifyInput, run_inbox_verify
+    from workflows.records import (
+        mark_followup_superseded, record_hr_followup_verification, resolve_hr_followup,
+    )
+    from database.queries import has_unresolved_inbox_send, pending_followups_for_conversation
+
+    result = run_inbox_verify(
+        InboxVerifyInput(
+            item_id=item["item_id"], conversation_key=item["conversation_key"],
+            message_key=item["message_key"], followup_id=item["followup_id"],
+            contact_name=item["contact_name"], company=item["company"] or None,
+            preview_hash=_preview_hash(ctx.connection, item), serial=actions.device.serial,
+            operation_id=ctx.operation_id,
+        ), actions=actions, timeout_s=max(0.001, ctx.remaining_seconds()),
+        known_outbound_keys=frozenset(
+            row["message_key"] for row in item["context"]
+            if row.get("direction") == "outbound" and isinstance(row.get("message_key"), str)
+        ),
+    )
+    counts = {"selected": 1, result.status: 1}
+    if has_unresolved_inbox_send(ctx.connection, item["conversation_key"]):
+        return {"item": item["item_id"], "status": "blocked", "reason": "hr_followup_reply_unresolved", "counts": {"selected": 1}}
+    if result.status == "superseded":
+        mark_followup_superseded(ctx, item["followup_id"], reason="newer_inbound_requires_sync")
+    elif result.status in {"verified", "missing", "ambiguous", "unverified"}:
+        record_hr_followup_verification(ctx, item["followup_id"], verification={
+            "status": result.status, "reason_code": result.reason_code,
+            "observed_at": ctx.now_local(), "evidence_ref": result.evidence_ref,
+            "scan_complete": result.scan_complete, "budget_exhausted": result.budget_exhausted,
+        })
+        if result.status == "verified" and result.unmatched_outbound_message_keys:
+            counts["answered"] = 0
+            for followup in pending_followups_for_conversation(ctx.connection, item["conversation_key"]):
+                if followup["message_key"] == result.latest_inbound_message_key:
+                    counts["answered"] += int(resolve_hr_followup(
+                        ctx, followup["followup_id"], result="answered",
+                        note="verified_external_outbound:" + ",".join(result.unmatched_outbound_message_keys),
+                        external_outbound_keys=tuple(result.unmatched_outbound_message_keys),
+                    ))
+                else:
+                    counts["superseded"] = counts.get("superseded", 0) + int(mark_followup_superseded(
+                        ctx, followup["followup_id"], reason="newer_inbound_replied",
+                    ))
+    return {
+        "item": item["item_id"], "status": result.status, "reason": result.reason_code,
+        "counts": counts, "scan_complete": result.scan_complete,
+        "budget_exhausted": result.budget_exhausted, "filter_restore": result.filter_restore,
+    }
+
+
+def _device_command(args: Any) -> int:
+    """校验设备命令并装配既有库、T3/T6 和审计；公共 dispatch 已持有设备锁。"""
+
+    from actions.boss import BossActions
+    from actions.device import AndroidAdbDevice, TraceContext
+    from database.queries import pending_followups_for_conversation
+    from workflows import monitor
+    from workflows.boss.inbox_reply import InboxReplyInput, run_inbox_reply
+    from workflows.context import RunContext
+    from workflows.records import RecordError, create_hr_operation, finalize_operation
+    from .unread_messages import _REQUIRED_TABLES
+
+    operation_id = args.operation_id
+    subcommand = args.subcommand
+    workflow = f"inbox_{subcommand}"
+    failure = lambda reason, code: emit_json(inbox_failure(subcommand, reason, operation_id=operation_id), code)
+    if not isinstance(args.serial, str) or not args.serial.strip():
+        return failure("serial_required", 2)
+    try:
+        max_seconds = int(args.max_seconds)
+    except (TypeError, ValueError):
+        return failure("max_seconds_invalid", 2)
+    if max_seconds <= 0:
+        return failure("max_seconds_invalid", 2)
+    all_items = bool(getattr(args, "all", False))
+    if bool(args.item) == all_items:
+        return failure("inbox_item_selection_invalid", 2)
+    text = None
+    if subcommand == "reply":
+        if not getattr(args, "text_file", None):
+            return failure("inbox_reply_text_file_required", 2)
+        try:
+            with Path(args.text_file).open(encoding="utf-8", newline="") as source:
+                text = source.read()
+        except (OSError, UnicodeError, ValueError):
+            return failure("inbox_reply_text_file_invalid", 2)
+        if not text.strip():
+            return failure("inbox_reply_text_invalid", 2)
+    connection = None
+    ctx = None
+    created = False
+    payload = inbox_failure(subcommand, "workflow_setup_failed", operation_id=operation_id)
+    code = 1
+    journal = monitor.current_journal()
+    try:
+        try:
+            connection = open_db(args.settings.db_path, initialize=False, create=False)
+            integrity = connection.execute("PRAGMA quick_check").fetchall()
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if len(integrity) != 1 or integrity[0][0] != "ok" or not _REQUIRED_TABLES.issubset(tables):
+                return failure("database_schema_invalid", 1)
+        except (OSError, sqlite3.Error, ValueError):
+            return failure("database_unavailable", 1)
+        if all_items:
+            items = [get_inbox_item(connection, row["item_id"]) for row in list_inbox_items(connection)
+                     if row["followup_id"] is not None and pending_followups_for_conversation(connection, row["conversation_key"])]
+        else:
+            item = get_inbox_item(connection, args.item)
+            if item is None:
+                return failure("inbox_item_not_found", 1)
+            items = [item]
+        for item in items:
+            if (item is None or item["followup_id"] is None or not item["message_key"]
+                    or not item["contact_name"] or not pending_followups_for_conversation(connection, item["conversation_key"])):
+                return failure("inbox_followup_unavailable", 1)
+            if item["status"] == "reconcile":
+                return failure("hr_followup_reply_unresolved", 1)
+        ctx = RunContext(connection=connection, operation_id=operation_id, max_seconds=max_seconds)
+        create_hr_operation(ctx, "boss")
+        created = True
+        results = []
+        counts: dict[str, int] = {}
+        if items:
+            trace = TraceContext.create(log_dir=args.settings.trace_log_dir)
+            device = AndroidAdbDevice(args.serial.strip(), config=args.settings.to_adb_config(), trace=trace)
+            actions = BossActions(device, boss_package=args.settings.boss_package)
+            monitor.note_device_trace(journal, trace)
+        for index, item in enumerate(items):
+            if ctx.remaining_seconds() <= 0:
+                results.append({"item": item["item_id"], "status": "unverified", "reason": "budget_exhausted", "counts": {}})
+                break
+            if index:
+                actions.return_to("messages", timeout_s=ctx.remaining_seconds())
+            if journal is not None:
+                journal.emit("step.start", workflow=workflow, step=subcommand)
+            if subcommand == "verify":
+                result = _verify_item(ctx, actions, item)
+            else:
+                outcome = run_inbox_reply(
+                    InboxReplyInput(
+                        item_id=item["item_id"], conversation_key=item["conversation_key"],
+                        message_key=item["message_key"], followup_ids=tuple(row["followup_id"] for row in
+                            pending_followups_for_conversation(connection, item["conversation_key"])),
+                        contact_name=item["contact_name"], company=item["company"] or None,
+                        preview_hash=_preview_hash(connection, item), serial=args.serial.strip(),
+                        operation_id=operation_id, text=text,
+                    ), ctx=ctx, actions=actions, keyboard_package=args.settings.adb_keyboard_package,
+                    timeout_s=max(0.001, ctx.remaining_seconds()),
+                )
+                result = {
+                    "item": item["item_id"], "status": outcome.status, "reason": outcome.reason_code,
+                    "reply_decision_id": outcome.reply_decision_id, "outbound_message_key": outcome.outbound_message_key,
+                    "counts": {"selected": 1, "sent": int(outcome.status == "sent"),
+                               "unknown": int(outcome.status == "unknown"), "answered": outcome.answered_count,
+                               "superseded": outcome.superseded_count},
+                }
+            results.append(result)
+            for key, value in result["counts"].items():
+                counts[key] = counts.get(key, 0) + value
+            if journal is not None:
+                journal.emit("step.end", workflow=workflow, step=subcommand, status=result["status"])
+            if result["status"] in {"blocked", "unknown"}:
+                break
+        successful = {"verified", "missing", "ambiguous", "superseded"} if subcommand == "verify" else {"sent"}
+        code = 0 if all(result["status"] in successful for result in results) else 1
+        payload = {
+            "command": "inbox", "subcommand": subcommand, "operation_id": operation_id,
+            "status": results[0]["status"] if len(results) == 1 else "completed" if code == 0 else "failed",
+            "reason": next((row["reason"] for row in results if row["status"] not in successful), None),
+            "item": args.item, "counts": counts, "results": results,
+        }
+    except InboxQueryError as error:
+        payload = inbox_failure(subcommand, error.reason, operation_id=operation_id)
+        code = 1 if error.reason == "inbox_query_failed" else 2
+    except RecordError as error:
+        payload = inbox_failure(subcommand, error.reason, operation_id=operation_id)
+    except (sqlite3.Error, OSError, ValueError):
+        payload = inbox_failure(subcommand, "workflow_setup_failed", operation_id=operation_id)
+    except Exception:
+        payload = inbox_failure(subcommand, "workflow_failed", operation_id=operation_id)
+    finally:
+        if created:
+            try:
+                finalize_operation(ctx, status="completed" if code == 0 else "failed", reason=payload.get("reason"),
+                                   completed=payload["counts"].get("sent", 0), detail={"counts": payload["counts"]})
+            except (RecordError, sqlite3.Error):
+                payload = inbox_failure(subcommand, "hr_followup_record_failed", operation_id=operation_id)
+                code = 1
+        if connection is not None:
+            connection.close()
+    monitor.emit_summary(journal, workflow, status=payload["status"], reason=payload.get("reason"), counts=payload["counts"])
+    return emit_json(payload, code)
+
+
 def inbox_command(args: Any) -> int:
-    """执行纯本地 list/show/dismiss；不创建设备、不运行 LLM 预检或请求。"""
+    """分派本地查询、关闭或设备核对回复；所有分支不调用 LLM。"""
 
     subcommand = args.subcommand
+    if subcommand in {"verify", "reply"}:
+        return _device_command(args)
     operation_id = None
     if subcommand == "dismiss":
         operation_id = getattr(args, "operation_id", None) or f"inbox-dismiss-{uuid.uuid4().hex}"

@@ -1,6 +1,6 @@
 # BOSS直聘_消息Inbox工作流_实施计划
 
-> 更新于 2026-12-10。状态：设计口径已确认，尚未实施。本轮只写文档，未改代码、未连接设备、未调用模型、未实机验收。
+> 更新于 2026-12-10。状态：T1–T7 离线已实施，未实机。已有本地查询/生命周期、verify/reply CLI、pending 清理保护、统一会话身份和同机设备锁；仅用独立合成 SQLite/假设备验证，未连接设备、正式业务库或真实模型。T8 实机验收与 T9 export/apply 未实施。
 
 ## 一、目标与范围
 
@@ -515,7 +515,7 @@ flowchart TD
 
 ### 16.2 查询投影和状态优先级
 
-`list_inbox_items` 返回 `list[dict[str, JSONValue]]`；每行只含以下 JSON 可序列化字段：`item_id: str`、`conversation_key: str`、`message_key: str | null`、`followup_id: int | null`、`contact_name/company/position: str | null`、`last_inbound_at/last_outgoing_at/last_observed_at: str | null`、`intent: str | null`、`reason_codes: list[str]`、`missing_fact_keys: list[str]`、`waiting_message_sent: bool`、`status: InboxStatus`。列表不返回聊天正文、原问题或 `suggested_reply`。同一无公司联系人归组仍只是展示行为；不改变返回行对应的单个数据库会话。
+`list_inbox_items` 返回 `list[dict[str, JSONValue]]`；每行只含以下 JSON 可序列化字段：`item_id: str`、`conversation_key: str`、`message_key: str | null`、`followup_id: int | null`、`contact_name/company/position: str | null`、`last_inbound_at/last_outgoing_at/last_observed_at: str | null`、`intent: str | null`、`reason_codes: list[str]`、`missing_fact_keys: list[str]`、`waiting_message_sent: bool`、`status: InboxStatus`、`resolution: str | null`。列表不返回聊天正文、原问题或 `suggested_reply`。同一无公司联系人归组仍只是展示行为；不改变返回行对应的单个数据库会话。
 
 `get_inbox_item` 命中时返回 `InboxItemDetail`：包含列表投影字段，并增加 `original_question: str | null`、`context: list[{message_key: str | null, direction: str, message_type: str, content: str | null, observed_at: str | null}]`、`suggested_reply: str | null`、`decision_evidence: dict[str, JSONValue]`；只由 `show` 向 stdout 展示正文。上下文只用已有库内记录，不调用设备。
 
@@ -524,9 +524,9 @@ flowchart TD
 状态按下列优先级从上到下取第一个匹配项，避免同时出现多个展示状态：
 
 1. 待办 `action_result='superseded'`：`superseded`。
-2. 待办 `action_result` 为 `answered` 或 `dismissed`：`closed`；`resolution` 保留实际终态，供 show 区分。终态不因后续新入站回退。
+2. 待办 `action_result` 为 `answered` 或 `dismissed`：`closed`；`resolution` 优先取结构化 `decision_value.resolution`，缺省回退 action_result，供 list/show 区分；外部已答为 answered_external，普通答复为 answered，关闭为 dismissed，不解析 note 前缀。终态不因后续新入站回退。
 3. 仍为 `pending` 的待办，其目标入站之后出现更新 HR 入站：`superseded`，并由 T2 记录该生命周期变化。
-4. 有 `reserved`、`pending` 或 `unknown` 的人工发送/其他相关动作：`reconcile`，不允许发送重放。
+4. 同会话存在以下任一未决动作时显示 `reconcile`，不允许发送或当作外部已答关闭：消息键归属该会话的 `hr_followup_reply` 或 `hr_reply`，且 `action_result` 为 `pending/unknown`；或 `graph_action` 的 `subject_type='conversation'`、`subject_key=conversation_key`，且 `action_result` 为 `reserved/pending/unknown`。查询、人工回复预留和 reply 外部出站判定共用 `has_unresolved_inbox_send`；已完成或未执行的动作不算未决。
 5. 最近一次 verify 的展示依据为 `missing`、`ambiguous` 或 `unverified`：显示该状态；这类结果不能覆盖持久待办终态。
 6. 待办仍 `pending`，且目标入站后有经核验、尚无数据库记录的新人工出站：`closed`，resolution=`answered_external`。
 7. 最新决定 `response_mode='draft'` 且存在核验自动出站：`auto_replied`。
@@ -568,6 +568,7 @@ has_pending_followup_for_ref(
 resolve_hr_followup(
     ctx: RunContext, decision_id: int, *,
     result: Literal['answered', 'dismissed'], note: str,
+    external_outbound_keys: tuple[str, ...] | None = None,
 ) -> bool
 reserve_hr_followup_reply(
     ctx: RunContext, message_key: str, followup_id: int,
@@ -582,7 +583,7 @@ mark_followup_superseded(
 ) -> bool
 ```
 
-`resolve_hr_followup` 只允许 pending 转 `answered` 或 `dismissed`；`note` 是审计原因，不是用户回复正文。superseded 必须调用独立函数。原因码：`hr_followup_id_invalid`、`hr_followup_not_found`、`hr_followup_state_conflict`、`hr_followup_result_invalid`、`hr_followup_note_invalid`、`hr_followup_supersede_reason_invalid`、`hr_followup_reply_message_invalid`、`hr_followup_reply_target_mismatch`、`hr_followup_reply_already_reserved`、`hr_followup_reply_unresolved`、`hr_followup_reply_result_invalid`、`hr_followup_reply_evidence_required`、`hr_followup_reply_evidence_mismatch`、`hr_followup_reply_update_conflict`、`hr_followup_record_failed`。底层 SQLite 错误归一为 `hr_followup_record_failed`，不得把正文放进异常消息。
+`resolve_hr_followup` 只允许 pending 转 `answered` 或 `dismissed`；`note` 是审计原因，不是用户回复正文。可选 external_outbound_keys 仅用于 answered，要求非空证据键元组；与状态变更同事务写入结构化 resolution=answered_external 和 external_outbound_message_keys，不传时保持旧调用行为。superseded 必须调用独立函数。原因码：`hr_followup_id_invalid`、`hr_followup_not_found`、`hr_followup_state_conflict`、`hr_followup_result_invalid`、`hr_followup_note_invalid`、`hr_followup_supersede_reason_invalid`、`hr_followup_reply_message_invalid`、`hr_followup_reply_target_mismatch`、`hr_followup_reply_already_reserved`、`hr_followup_reply_unresolved`、`hr_followup_reply_result_invalid`、`hr_followup_reply_evidence_required`、`hr_followup_reply_evidence_mismatch`、`hr_followup_reply_update_conflict`、`hr_followup_record_failed`。底层 SQLite 错误归一为 `hr_followup_record_failed`，不得把正文放进异常消息。
 
 `VerifiedOutbound` 是纯数据证据对象：`message_key: str`、`conversation_key: str`、`platform: Literal['boss']`、`direction: Literal['outbound']`、`message_type: Literal['text']`、`content: str`、`observed_at: str`、`classification: Literal['new_outbound_verified']`。result=`sent` 必须提供此对象并在同一事务中写核验 outbound 与 reply 结果；`unknown`/`not_performed` 禁止提供。返回的 `bool` 不代表再次执行设备动作。
 
@@ -635,3 +636,17 @@ InboxVerifyResult(
 现有 `acquire_graph_action_hold(conn, decision_id)` 是 OS 文件锁，可跨同一主机的 CLI 进程，但其键是数据库路径下的单个 action decision；它不能互斥不同 decision、不同 workflow，也不按设备 serial 共享。它不是 6.5 所需的全设备互斥，不能宣称覆盖 `unread-messages` / `cleanup`。拟定的通用锁以规范化设备 serial 为键，作用域为同一台运行主机上的所有 CLI 进程；不同主机之间不共享本地文件锁，也不承诺跨主机设备排他。锁占用返回 `device_busy`，立即停止且不等待、不抢占；这是第 6.5 节已确认合同，不另增门槛。
 
 T9 不实施，不创建 export/apply 接口；`inbox list` 首版默认遵循第 4.5 节“所有有消息记录会话”。第十四节关于未来偏好的待确认项原样保留，但默认范围偏好不阻塞 T0–T8。
+
+## 十七、T7 离线汇合记录（2026-12-10）
+
+- 基线先确认 T1–T6 均已整合至 ced78ae，收尾快进至 main 的 5d516bc；保留已删除旧文档的结果与引用清理。
+- CLI 接入 `inbox verify ITEM|--all --serial SERIAL`、`inbox reply ITEM --text-file PATH --serial SERIAL`，默认总预算 90 秒，支持 `--max-seconds/--monitor/--quiet`；verify 复用 T3，reply 原样复用 T6 入口签名。正文和绝对路径不进入运行 JSON 或 journal，operation_id 与日志一致；`show` 保留唯一 stdout 正文例外。
+- 公共 dispatch 使用 `records.acquire_device_hold(serial)`。锁跨同机 CLI 进程、工作树和业务库，覆盖 Inbox 核对/回复、未读、清理、新职位和聊天顶部入口；忙时记录 guard/summary 并立即 device_busy，不等待、不抢占。文件锁不是单 decision 锁，不改变九表；不同主机间排他未承诺。
+- 协调端批准增加 `record_hr_followup_verification`，只更新 pending 的 verification 和 updated_at；其它键、subject/action 字段不变，终态不覆盖。成功 verified 替换旧展示依据；superseded 和外部已答使用既有生命周期入口。未知原因码、无效时间、绝对证据路径或父目录引用拒绝。
+- 身份公式统一为 `database.queries.boss_conversation_key`；精确查询合同不变，清理另经 `cleanup_pending_followup_for_ref` 保留历史同联系人保护。删除 `_legacy_pending_followup_contacts` 后，合成旧 observed 键、无公司无预览、同名多个会话仍被保护；重复视口跳过计数只增一次。
+- 审阅发现旧自动回复/会话图动作未决未统一阻断人工回复，协调端授权 T7 修复跨模块合同：投影、预留、reply 共用 `has_unresolved_inbox_send`。合成有公司及无公司两组分别覆盖 hr_reply pending/unknown、hr_followup_reply unknown、graph_action reserved/pending/unknown；有出站气泡时仍 reconcile，预留拒绝、reply 零设备调用、pending 不关闭；无 pending 投影也保持 reconcile，performed/not_performed 不误拦截。
+- `monitor.SUMMARY_COUNTS` 的 unread/cleanup 已纳入 skipped_pending_followup，Inbox 新增核对、发送和结清计数；事件不写正文、联系人、文本文件路径或凭据。
+- 协调端授权外部已答展示收口：resolve_hr_followup 可选 external_outbound_keys，在同一事务写结构化 resolution 和出站证据键；T6/verify 明确传入证据，不解析审计 note。list/show 展示 answered_external，普通 answered/dismissed 及旧调用保持兼容。verify --all 在两条核对之间返回消息列表，已验证连续两会话核对。
+- 临时合成验证在忽略的 `data/t7-check/check.py`：15 个测试方法通过，含十状态投影、核对状态矩阵、无公司旧 payload 兜底与预览变化展示组、原文 CRLF 发送、旧/新待办关闭范围、外部已答结构化展示、unknown 审计不重放、跨进程六入口互斥、九表不变和输出脱敏。脚本及合成库不提交。检查脚本初次有 dataclass 位置参数与私有函数名称错误，修正检查脚本后通过，未据此修改生产规则。
+- 三套回归：`python -m unittest discover -s tests -v` 为 472 方法通过；`python -m unittest discover -s tests/test_workflows -v` 为 48 方法通过；`python -m unittest discover -s tests/test_database -v` 为 6 方法通过。后两套属于主 discover 子集，不累加；本任务未新增、修改或删除已提交测试文件。
+- 未操作真实手机、ADB、正式业务库、真实画像或真实模型；未做实机筛选恢复、实际输入法/网络发送、跨主机排他和约 30 天列表历史边界验证。T8 实机及 T9 export/apply 未实施，离线结果不代表 Inbox 或既有工作流整体实机通过。

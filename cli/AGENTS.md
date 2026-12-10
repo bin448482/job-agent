@@ -1,5 +1,7 @@
 # cli 模块索引
 
+2026-12-10 T7：`main.py` 已接入 `inbox verify ITEM|--all --serial SERIAL` 与 `inbox reply ITEM --text-file PATH --serial SERIAL`；`commands/inbox.py` 装配 T3/T6，读取 UTF-8 原文且保留换行，核对结果经 records 保存展示依据，终态走既有生命周期入口。`commands/workflow.py.dispatch_logged` 在同一 operation journal 内持有 serial 级 OS 锁，覆盖全部六类 CLI 设备入口，跨工作树/库/进程共享，忙时 device_busy 立即返回 1；不承诺跨主机。设备命令始终单行脱敏 JSON，带 operation_id；正文只由 show 输出。verify 的 verified/missing/ambiguous/superseded 返回 0，unverified/blocked/unknown 返回 1；参数配置错误 2。`--max-seconds` 默认 90，支持 `--monitor/--quiet`。仅离线已实施，未实机；临时合成检查见忽略的 `data/t7-check/`。
+
 chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点击一次。
 
 ## 目录职责
@@ -53,7 +55,7 @@ python -m cli inbox dismiss ITEM --reason TEXT
 
 仅使用 `.env` 的既有数据库配置，不读取系统环境，不创建或迁移库，不创建设备、不调用模型或 LLM 预检。list 默认显示全部有消息记录的会话，按最后观察时间倒序；表格和单行 JSON 都显示 `data_asof` 和“数据来自上次同步，非手机实时未读”。list 只含身份、时间、状态、原因码等清单投影，不含正文。展示按公司+联系人归组（无公司按联系人），JSON 用 `display_groups.item_ids` 引用独立 `items`；展示组不能用于关闭。
 
-show 是唯一允许向 stdout 输出聊天正文的命令，包含原问题、库内上下文、原因、草稿及当前画像披露配置；`contains_chat_body=true` 标记该例外，画像缺失/非法时仍显示详情及稳定原因码。dismiss 只调用 T2 接口关闭所选具体 followup，不影响同组或同会话其他待办，原因保留在本地审计、不回显；单行 JSON 包含 item、followup_id、计数、operation_id。退出码 0 完成，2 参数/配置错误，1 查无目标、数据库/查询/记录或状态冲突。list/show 不写记录；本轮未接 journal、监控或 verify/reply 设备命令，交 T7 继续接线。2026-12-10 使用本机忽略目录的独立合成 SQLite 库/临时脚本完成 37 个装配与脱敏场景，既有 CLI 主入口 34 个测试方法通过；不提交临时脚本，未操作真实设备/模型/正式库/画像，不代表实机通过。
+show 是唯一允许向 stdout 输出聊天正文的命令，包含原问题、库内上下文、原因、草稿及当前画像披露配置；`contains_chat_body=true` 标记该例外，画像缺失/非法时仍显示详情及稳定原因码。dismiss 只调用 T2 接口关闭所选具体 followup，不影响同组或同会话其他待办，原因保留在本地审计、不回显；单行 JSON 包含 item、followup_id、计数、operation_id。退出码 0 完成，2 参数/配置错误，1 查无目标、数据库/查询/记录或状态冲突。list/show 不写记录；T7 已接入 verify/reply 的 journal、监控和设备命令。2026-12-10 使用本机忽略目录的独立合成 SQLite 库/临时脚本完成 37 个装配与脱敏场景，既有 CLI 主入口 34 个测试方法通过；不提交临时脚本，未操作真实设备/模型/正式库/画像，不代表实机通过。
 
 ### workflow（工作流执行）
 ```

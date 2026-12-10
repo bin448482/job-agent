@@ -11,7 +11,7 @@ import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -26,7 +26,9 @@ from database.models import (
     OperationRecord,
     WorkflowDecision,
 )
-from database.queries import insert_model, transaction
+from database.queries import (
+    InboxQueryError, boss_conversation_key, has_unresolved_inbox_send, insert_model, transaction,
+)
 
 from .context import RunContext
 from .decision import WorkflowDecision as HRWorkflowDecision
@@ -250,9 +252,11 @@ def _connection_main_path(conn: sqlite3.Connection) -> str:
 
 
 class GraphActionHold:
-    """持有一次图动作的本机执行锁；进程死亡时由操作系统释放。"""
+    """持有图动作或设备的 OS 文件锁句柄；进程退出时由操作系统释放。"""
 
     def __init__(self, handle: Any) -> None:
+        """保存已取得 OS 文件锁的句柄。"""
+
         self._handle = handle
 
     def release(self) -> None:
@@ -274,6 +278,42 @@ class GraphActionHold:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         finally:
             handle.close()
+
+
+def acquire_device_hold(serial: str) -> GraphActionHold | None:
+    """按去除首尾空白的 serial 非阻塞锁定同机设备，跨库、工作树和 CLI 进程共享。"""
+
+    if not isinstance(serial, str) or not serial.strip():
+        raise RecordError("serial_required")
+    key = hashlib.sha256(serial.strip().encode("utf-8")).hexdigest()
+    root = Path(tempfile.gettempdir()) / "job-agent-device-holds"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        handle = open(root / f"{key}.hold", "a+b")
+    except OSError:
+        raise RecordError("device_lock_unavailable") from None
+    try:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"1")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        handle.close()
+        import errno
+
+        if error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+            return None
+        raise RecordError("device_lock_unavailable") from None
+    return GraphActionHold(handle)
 
 
 def acquire_graph_action_hold(
@@ -1188,17 +1228,16 @@ def _conversation_key_text(value: str | None) -> str:
 def _contact_conversation_key(company: str, contact: str) -> str:
     """按规范化公司与联系人派生会话键；同公司同名联系人碰撞时直接复用。"""
 
-    digest = hashlib.sha256(f"{company}\x1f{contact}".encode("utf-8")).hexdigest()[:32]
-    return f"boss:contact:{digest}"
+    return boss_conversation_key(company, contact)
 
 
 def _preview_conversation_key(contact: str, message_id: str | None) -> str:
     """缺公司时按联系人和列表预览哈希派生会话键；缺预览不伪造身份。"""
 
-    if not message_id:
+    try:
+        return boss_conversation_key(None, contact, message_id)
+    except InboxQueryError:
         raise RecordError("conversation_identity_unavailable")
-    digest = hashlib.sha256(f"{contact}\x1f{message_id}".encode("utf-8")).hexdigest()[:32]
-    return f"boss:message:{digest}"
 
 
 def _fill_conversation_blanks(
@@ -1828,14 +1867,86 @@ def _begin_hr_followup_write(conn: sqlite3.Connection) -> None:
         raise RecordError("hr_followup_record_failed") from error
 
 
+def record_hr_followup_verification(
+    ctx: RunContext, decision_id: int, *, verification: dict[str, Any],
+) -> bool:
+    """只更新 pending 待办的核对展示依据；终态不覆盖，其余 payload 原样保留。"""
+
+    if type(decision_id) is not int or decision_id <= 0:
+        raise RecordError("hr_followup_id_invalid")
+    reasons = {
+        "verified": {None, "answered_external"},
+        "missing": {"conversation_missing"},
+        "ambiguous": {"conversation_ambiguous", "contact_ambiguous", "conversation_relocated_ambiguous"},
+        "unverified": {
+            "target_message_unavailable", "target_message_not_visible", "latest_tail_not_visible",
+            "outbound_identity_unavailable", "budget_exhausted", "contact_scan_incomplete",
+            "conversation_scan_incomplete",
+        },
+    }
+    fields = {"status", "reason_code", "observed_at", "evidence_ref", "scan_complete", "budget_exhausted"}
+    if not isinstance(verification, dict) or set(verification) != fields:
+        raise RecordError("hr_followup_verification_invalid")
+    status, reason = verification["status"], verification["reason_code"]
+    if (not isinstance(status, str) or status not in reasons
+            or reason is not None and not isinstance(reason, str)
+            or reason not in reasons[status]
+            or type(verification["scan_complete"]) is not bool
+            or type(verification["budget_exhausted"]) is not bool):
+        raise RecordError("hr_followup_verification_invalid")
+    try:
+        datetime.fromisoformat(verification["observed_at"])
+    except (TypeError, ValueError):
+        raise RecordError("hr_followup_verification_invalid") from None
+    evidence = verification["evidence_ref"]
+    if evidence is not None and (
+        not isinstance(evidence, str) or not evidence or any(ord(char) < 32 for char in evidence)
+        or Path(evidence).is_absolute() or PureWindowsPath(evidence).drive
+        or PureWindowsPath(evidence).root or ".." in PureWindowsPath(evidence).parts
+    ):
+        raise RecordError("hr_followup_verification_invalid")
+    conn = ctx.connection
+    _begin_hr_followup_write(conn)
+    try:
+        _hr_operation_platform(ctx)
+        row = conn.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND workflow_id = ?
+                 AND decision_type = 'hr_followup' AND subject_type = 'message'""",
+            (decision_id, HR_WORKFLOW_ID),
+        ).fetchone()
+        if row is None:
+            raise RecordError("hr_followup_not_found")
+        if row["action_result"] != "pending":
+            conn.commit()
+            return False
+        payload = _decode_record_json(row["decision_value"])
+        if payload.get("verification") == verification:
+            conn.commit()
+            return False
+        payload["verification"] = verification
+        conn.execute(
+            "UPDATE workflow_decisions SET decision_value = ?, updated_at = ? WHERE id = ?",
+            (_record_json(payload), ctx.now_local(), decision_id),
+        )
+        conn.commit()
+        return True
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error:
+        conn.rollback()
+        raise RecordError("hr_followup_record_failed") from None
+
+
 def resolve_hr_followup(
     ctx: RunContext,
     decision_id: int,
     *,
     result: Literal["answered", "dismissed"],
     note: str,
+    external_outbound_keys: tuple[str, ...] | None = None,
 ) -> bool:
-    """把一条 pending 待办按人工结论关闭，并保留原因审计。"""
+    """关闭 pending 并审计；可选外部出站键以结构化字段记录 answered_external。"""
 
     if type(decision_id) is not int or decision_id <= 0:
         raise RecordError("hr_followup_id_invalid")
@@ -1843,6 +1954,11 @@ def resolve_hr_followup(
         raise RecordError("hr_followup_result_invalid")
     if not isinstance(note, str) or not note.strip():
         raise RecordError("hr_followup_note_invalid")
+    if external_outbound_keys is not None and (
+        result != "answered" or not isinstance(external_outbound_keys, tuple) or not external_outbound_keys
+        or any(not isinstance(key, str) or not key or key != key.strip() for key in external_outbound_keys)
+    ):
+        raise RecordError("hr_followup_reply_evidence_mismatch")
     now = ctx.now_local()
     conn = ctx.connection
     _begin_hr_followup_write(conn)
@@ -1850,6 +1966,14 @@ def resolve_hr_followup(
         _hr_operation_platform(ctx)
         row = _hr_followup_for_update(conn, decision_id)
         changed = _followup_transition(conn, row, result=result, now=now, audit={"note": note})
+        if changed and external_outbound_keys is not None:
+            payload = _decode_record_json(conn.execute(
+                "SELECT decision_value FROM workflow_decisions WHERE id = ?", (decision_id,),
+            ).fetchone()[0])
+            payload["resolution"] = "answered_external"
+            payload["external_outbound_message_keys"] = list(external_outbound_keys)
+            conn.execute("UPDATE workflow_decisions SET decision_value = ? WHERE id = ?",
+                         (_record_json(payload), decision_id))
         conn.commit()
         return changed
     except RecordError:
@@ -1939,6 +2063,8 @@ def reserve_hr_followup_reply(
                 raise RecordError("hr_followup_reply_unresolved")
             if prior["action_result"] == "performed" or payload.get("state") == "sent":
                 raise RecordError("hr_followup_reply_already_reserved")
+        if has_unresolved_inbox_send(conn, evidence["conversation_key"]):
+            raise RecordError("hr_followup_reply_unresolved")
         payload = {
             "version": _HR_RECORD_VERSION,
             "state": "reserved",
