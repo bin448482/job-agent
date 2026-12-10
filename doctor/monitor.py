@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
@@ -290,6 +290,167 @@ _NEXT_ACTION = {
     6: "查看工作流失败原因并保留现场。",
 }
 
+_WORKFLOW_COUNTS = monitor.SUMMARY_COUNTS
+_ACTION_HASH = re.compile(r"[0-9a-fA-F]{16}")
+
+
+def _valid_action(value: Any) -> bool:
+    """判断事件身份是否为 monitor 合同使用的短哈希。"""
+
+    return isinstance(value, str) and _ACTION_HASH.fullmatch(value) is not None
+
+
+def _safe_token(value: Any) -> str | None:
+    """仅保留短小稳定的枚举标签，过滤哈希、路径及自由文本。"""
+
+    if not isinstance(value, str) or len(value) > 64 or _valid_action(value):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]+", value):
+        return None
+    return value
+
+
+def _cleanup_summary(events: list[dict[str, Any]], summary: dict[str, Any] | None,
+                     issues: Counter[str]) -> tuple[dict[str, Any], bool, bool, str | None]:
+    """按可靠 action 哈希归并清理候选和删除事件，返回摘要及诊断事实。"""
+
+    candidates: dict[str, set[str]] = defaultdict(set)
+    unkeyed_rows = 0
+    event_rows = 0
+    candidate_conflicts = 0
+    invalid_delete_events = 0
+    dispatched: set[str] = set()
+    terminals: dict[str, set[str]] = defaultdict(set)
+    eligible: set[str] = set()
+    unsupported: set[str] = set()
+
+    for record in events:
+        event = record.get("event")
+        if event == "candidate":
+            event_rows += 1
+            action = record.get("action")
+            reason = record.get("reason")
+            if reason == "identity_incomplete" or not _valid_action(action):
+                unkeyed_rows += 1
+                continue
+            classification = reason if reason in {"eligible", "unsupported_kind"} else None
+            if classification:
+                candidates[action].add(classification)
+        elif isinstance(event, str) and event.startswith("delete."):
+            action = record.get("action")
+            if not _valid_action(action):
+                invalid_delete_events += 1
+                continue
+            if event == "delete.start":
+                dispatched.add(action)
+            elif event == "delete.result" and record.get("status") in {
+                    "deleted", "not_performed", "unknown"}:
+                terminals[action].add(record["status"])
+
+    for action, classes in candidates.items():
+        if len(classes) > 1:
+            candidate_conflicts += 1
+        if "eligible" in classes:
+            eligible.add(action)
+        if "unsupported_kind" in classes:
+            unsupported.add(action)
+    if candidate_conflicts:
+        issues["counts_inconsistent"] += candidate_conflicts
+    conflicts = sum(len(states) > 1 for states in terminals.values())
+    if conflicts:
+        issues["counts_inconsistent"] += conflicts
+    if invalid_delete_events:
+        issues["counts_inconsistent"] += invalid_delete_events
+
+    deleted = sum(states == {"deleted"} for states in terminals.values())
+    not_performed = sum(states == {"not_performed"} for states in terminals.values())
+    unknown = sum("unknown" in states for states in terminals.values())
+    unconfirmed = len(dispatched - terminals.keys())
+    counts = summary.get("counts") if summary and isinstance(summary.get("counts"), dict) else {}
+    summary_deleted = counts.get("deleted")
+    summary_unknown = counts.get("unknown")
+    summary_not_performed = counts.get("not_performed")
+    contradictions = 0
+    summary_eligible = counts.get("eligible_conversations")
+    if candidates and isinstance(summary_eligible, int) and not isinstance(summary_eligible, bool):
+        if summary_eligible != len(eligible):
+            contradictions += 1
+    if terminals:
+        for observed, reported in ((deleted, summary_deleted), (unknown, summary_unknown),
+                                   (not_performed, summary_not_performed)):
+            if isinstance(reported, int) and not isinstance(reported, bool) and reported != observed:
+                contradictions += 1
+    if len(dispatched) > len(eligible):
+        contradictions += 1
+    if contradictions:
+        issues["counts_inconsistent"] += contradictions
+
+    scan_complete = counts.get("scan_complete") if isinstance(counts.get("scan_complete"), bool) else None
+    run_end = _last(events, ("run.end",))
+    stopped = any(record.get("event") == "guard.stop" for record in events)
+    if summary and (summary.get("status") in {"stopped", "timeout", "budget_exhausted"}
+                    or summary.get("reason") in {"stopped", "timeout", "budget_exhausted"}):
+        stopped = True
+    stop_reason = (run_end or {}).get("reason") if run_end else None
+    if run_end and run_end.get("status") in {"failed", "timeout", "stopped"}:
+        stopped = True
+        stop_reason = stop_reason or run_end.get("status")
+    if summary and isinstance(summary.get("reason"), str):
+        stop_reason = summary.get("reason") or stop_reason
+
+    if unknown:
+        status = "partial_unknown"
+    elif unconfirmed:
+        status = "partial_unconfirmed"
+    elif run_end is None:
+        status = "running"
+    elif not (deleted or not_performed or unknown
+              or any(isinstance(counts.get(key), int) and not isinstance(counts.get(key), bool)
+                     and counts.get(key) > 0 for key in ("deleted", "not_performed", "unknown"))) and (
+            run_end.get("status") in {"failed", "timeout", "stopped"}
+            or (summary and summary.get("status") in {"failed", "error"})):
+        status = "failed"
+    elif stopped:
+        status = "stopped"
+    elif scan_complete is not True or eligible - dispatched:
+        status = "partial"
+    else:
+        status = "completed"
+
+    candidate_summary = {
+        "event_rows": event_rows,
+        "unique_identified_candidates": len(candidates),
+        "unkeyed_candidate_rows": unkeyed_rows,
+        "eligible": len(eligible),
+        "unsupported_kind": len(unsupported),
+        "classification_conflicts": candidate_conflicts,
+    }
+    delete_summary = {
+        "dispatched": len(dispatched), "deleted": deleted,
+        "not_performed": not_performed, "unknown": unknown,
+        "unconfirmed": unconfirmed,
+        "not_dispatched": len(eligible - dispatched),
+    }
+    audit_failed = counts.get("audit_failed")
+    basis_partial = bool(unkeyed_rows or invalid_delete_events or unconfirmed or summary is None
+                         or run_end is None or scan_complete is not True)
+    basis_inconsistent = bool(candidate_conflicts or conflicts or contradictions or invalid_delete_events)
+    result = {
+        "present": summary is not None,
+        "status": status,
+        "reason": _safe_token(stop_reason),
+        "counts": {key: counts[key] for key in _WORKFLOW_COUNTS["message_cleanup"] if key in counts},
+        "dry_run": counts.get("dry_run") if isinstance(counts.get("dry_run"), bool) else None,
+        "scan_complete": scan_complete,
+        "candidate_summary": candidate_summary,
+        **delete_summary,
+        "audit_failed": audit_failed if isinstance(audit_failed, int) and not isinstance(audit_failed, bool) else None,
+        "counts_inconsistent": bool(contradictions or conflicts or candidate_conflicts),
+    }
+    if invalid_delete_events:
+        result["invalid_identity_events"] = invalid_delete_events
+    return result, basis_partial, basis_inconsistent, status
+
 
 def _activity(events: list[dict[str, Any]]) -> dict[str, Any]:
     """按事件时间配对活动，优先显示最近未闭合活动，且不输出 action 身份哈希。"""
@@ -328,10 +489,16 @@ def _activity(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _diagnosis(events: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
-    """仅按通用事件证据归纳问题与完整性，不推测工作流业务成功。"""
+    """归约通用诊断和四类工作流白名单业务摘要。"""
 
     summary = _last(events, ("summary",))
-    counts = dict(summary["counts"]) if summary and isinstance(summary.get("counts"), dict) else {}
+    workflow = (summary or {}).get("workflow") or (_last(events, ("run.start",)) or {}).get("workflow")
+    source_counts = summary.get("counts") if summary and isinstance(summary.get("counts"), dict) else {}
+    count_keys = _WORKFLOW_COUNTS.get(workflow, tuple(source_counts))
+    counts = {
+        key: source_counts[key] for key in count_keys
+        if key in source_counts and isinstance(source_counts[key], (int, bool))
+    }
     issues: Counter[str] = Counter()
     partial = not finished or summary is None or not counts
     inconsistent = False
@@ -369,37 +536,54 @@ def _diagnosis(events: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
         if negative:
             inconsistent = True
             issues["counts_inconsistent"] += negative
-        if isinstance(event, str) and event.startswith("delete."):
+        if workflow != "message_cleanup" and isinstance(event, str) and event.startswith("delete."):
             action = record.get("action")
-            if (event == "delete.result" and isinstance(action, str) and action
+            if (workflow != "message_cleanup" and event == "delete.result" and isinstance(action, str) and action
                     and status in {"deleted", "not_performed", "unknown"}):
                 previous = results.setdefault(action, set())
                 if previous and status not in previous:
                     inconsistent = True
                     issues["counts_inconsistent"] += 1
                 previous.add(status)
-            # 当前删除事件生产者使用 SHA-256 的 16 位十六进制前缀。
-            if not isinstance(action, str) or not re.fullmatch(r"[0-9a-fA-F]{16}", action):
+            if not _valid_action(action):
                 partial = True
                 continue
             if event == "delete.start":
                 dispatched.add(action)
     partial = partial or bool(dispatched - results.keys())
+    cleanup = None
+    if workflow == "message_cleanup":
+        cleanup, cleanup_partial, cleanup_inconsistent, _ = _cleanup_summary(events, summary, issues)
+        partial = partial or cleanup_partial
+        inconsistent = inconsistent or cleanup_inconsistent
     basis = "inconsistent" if inconsistent else "partial" if partial else "complete"
     ordered = sorted(issues, key=lambda code: (_ISSUE_PRIORITY[code], -issues[code], code))
     items = [{"code": code, "count": issues[code]} for code in ordered]
     primary = items[0] if items else None
     attention = any(_ISSUE_PRIORITY[code] in {1, 2, 3, 5} for code in issues)
+    workflow_summary: dict[str, Any] = {
+        "present": summary is not None,
+        "status": _safe_token(summary.get("status")) if summary else None,
+        "reason": _safe_token(summary.get("reason")) if summary else None,
+        "counts": counts,
+    }
+    if cleanup is not None:
+        workflow_summary.update(cleanup)
+    elif workflow == "chat_shortcut":
+        step_end = _last(events, ("step.end",))
+        step = _safe_token((step_end or {}).get("step"))
+        action = _safe_token((step_end or {}).get("action"))
+        workflow_summary.update({
+            "action": action,
+            "step": step,
+            "step_status": (step_end or {}).get("status"),
+            "clicks": counts.get("clicks"),
+        })
     return {
         "health": "attention" if attention else "incomplete" if basis != "complete" else "ok",
         "activity": _activity(events),
         "progress": {"known": bool(counts), "counts": counts},
-        "workflow_summary": {
-            "present": summary is not None,
-            "status": summary.get("status") if summary else None,
-            "reason": summary.get("reason") if summary else None,
-            "counts": counts,
-        },
+        "workflow_summary": workflow_summary,
         "primary_issue": primary,
         "issues": items,
         "basis": basis,
@@ -434,7 +618,7 @@ def build_report(
             "started": bool(run_start),
             "finished": run_end is not None,
             "status": run_end.get("status") if run_end else "running",
-            "reason": run_end.get("reason") if run_end else None,
+            "reason": _safe_token(run_end.get("reason")) if run_end else None,
             "exit_code": run_end.get("exit_code") if run_end else None,
             "duration_ms": run_end.get("duration_ms") if run_end else None,
         },
@@ -516,6 +700,26 @@ def render_text(report: dict[str, Any], *, summary: bool = False, output: TextIO
             f"reason={workflow_summary.get('reason')} counts={workflow_summary.get('counts')}",
             file=output,
         )
+        if report.get("workflow") == "chat_shortcut":
+            print(
+                f"  action={workflow_summary.get('action') or '-'} "
+                f"step={workflow_summary.get('step') or '-'} "
+                f"step_status={workflow_summary.get('step_status') or '-'} "
+                f"clicks={workflow_summary.get('clicks')}", file=output,
+            )
+        if report.get("workflow") == "message_cleanup":
+            print(
+                f"  dry_run={workflow_summary.get('dry_run')} "
+                f"scan_complete={workflow_summary.get('scan_complete')} "
+                f"candidates={workflow_summary.get('candidate_summary')} "
+                f"deletions={{'dispatched': {workflow_summary.get('dispatched')}, "
+                f"'deleted': {workflow_summary.get('deleted')}, "
+                f"'not_performed': {workflow_summary.get('not_performed')}, "
+                f"'unknown': {workflow_summary.get('unknown')}, "
+                f"'unconfirmed': {workflow_summary.get('unconfirmed')}, "
+                f"'not_dispatched': {workflow_summary.get('not_dispatched')}}} "
+                f"audit_failed={workflow_summary.get('audit_failed')}", file=output,
+            )
     else:
         print("workflow summary: 未记录", file=output)
     print(f"primary issue: {report.get('primary_issue') or '无'}  basis: {report.get('basis')}", file=output)

@@ -414,6 +414,186 @@ class UnifiedDiagnosisTests(unittest.TestCase):
         return stream.getvalue()
 
 
+class WorkflowBusinessSummaryTests(unittest.TestCase):
+    """验证四种 workflow 的业务摘要只由合成日志证据归约。"""
+
+    def _report(self, workflow: str, events: list[dict]) -> dict:
+        """为合成事件加运行起点并生成报告。"""
+
+        return build_report(MonitorSelection("synthetic", Path("unused"), tuple([
+            {"event": "run.start", "workflow": workflow}, *events,
+        ])))
+
+    def test_non_cleanup_workflows_use_contract_counts(self):
+        """新职位和未读摘要只显示各自计数白名单。"""
+
+        for workflow, counts, key in (
+            ("new_jobs", {"jobs_seen": 2, "contact_name": "SECRET", "job_hash": "a" * 16}, "jobs_seen"),
+            ("unread_messages", {"opened": 3, "body": "SECRET", "phone": "SECRET"}, "opened"),
+        ):
+            report = self._report(workflow, [
+                {"event": "summary", "workflow": workflow, "status": "ok", "counts": counts},
+                {"event": "run.end", "status": "ok"},
+            ])
+            self.assertEqual(report["workflow_summary"]["counts"], {key: counts[key]})
+            self.assertNotIn("SECRET", json.dumps(report))
+            self.assertNotIn("a" * 16, json.dumps(report))
+
+    def test_chat_unknown_is_primary_and_redacted(self):
+        """顶部入口 unknown 成为首要问题，输出不含身份键或证据引用。"""
+
+        report = self._report("chat_shortcut", [
+            {"event": "step.end", "step": "send_resume", "action": "a" * 16,
+             "status": "unknown", "session_key": "PRIVATE", "evidence_path": "C:/private"},
+            {"event": "summary", "workflow": "chat_shortcut", "status": "unknown", "counts": {"clicks": 1}},
+            {"event": "run.end", "status": "failed", "reason": "timeout"},
+        ])
+        self.assertEqual(report["workflow_summary"]["step_status"], "unknown")
+        self.assertEqual(report["workflow_summary"]["clicks"], 1)
+        self.assertEqual(report["primary_issue"]["code"], "action_result_unknown")
+        self.assertIn("确认前不要重放", report["next_action"])
+        for secret in ("a" * 16, "PRIVATE", "C:/private"):
+            self.assertNotIn(secret, json.dumps(report))
+
+    def test_cleanup_sample_candidate_and_delete_reduction(self):
+        """重复视口合并，归约 52 deleted、1 unknown、5 eligible 未派发和 1 unsupported。"""
+
+        events = []
+        for index in range(59):
+            action = f"{index + 1:016x}"
+            reason = "unsupported_kind" if index == 58 else "eligible"
+            events.append({"event": "candidate", "action": action, "reason": reason})
+            if index == 0:
+                events.append({"event": "candidate", "action": action, "reason": reason})
+            if index < 53:
+                events.append({"event": "delete.start", "action": action})
+                events.append({"event": "delete.result", "action": action,
+                               "status": "unknown" if index == 52 else "deleted"})
+        events += [
+            {"event": "summary", "workflow": "message_cleanup", "status": "ok", "counts": {
+                "scan_complete": True, "dry_run": False, "eligible_conversations": 58,
+                "deleted": 52, "unknown": 1, "not_performed": 0, "audit_failed": 0}},
+            {"event": "run.end", "status": "ok"},
+        ]
+        report = self._report("message_cleanup", events)
+        summary = report["workflow_summary"]
+        self.assertEqual(summary["candidate_summary"], {
+            "event_rows": 60, "unique_identified_candidates": 59, "unkeyed_candidate_rows": 0,
+            "eligible": 58, "unsupported_kind": 1, "classification_conflicts": 0,
+        })
+        self.assertEqual({key: summary[key] for key in (
+            "dispatched", "deleted", "not_performed", "unknown", "unconfirmed", "not_dispatched",
+        )}, {
+            "dispatched": 53, "deleted": 52, "not_performed": 0, "unknown": 1,
+            "unconfirmed": 0, "not_dispatched": 5,
+        })
+        self.assertEqual((summary["status"], report["basis"]), ("partial_unknown", "complete"))
+        self.assertEqual(report["primary_issue"]["code"], "delete_result_unknown")
+
+    def test_cleanup_unkeyed_conflicts_not_performed_and_audit_count(self):
+        """不完整身份逐行计数，not_performed 和无终态保持独立且报告 audit_failed。"""
+
+        events = [
+            {"event": "candidate", "action": "f" * 16, "reason": "identity_incomplete"},
+            {"event": "candidate", "action": "f" * 16, "reason": "identity_incomplete"},
+            {"event": "candidate", "action": "1" * 16, "reason": "eligible"},
+            {"event": "candidate", "action": "1" * 16, "reason": "unsupported_kind"},
+            {"event": "delete.start", "action": "1" * 16},
+            {"event": "delete.result", "action": "1" * 16, "status": "not_performed"},
+            {"event": "delete.start", "action": "2" * 16},
+            {"event": "delete.start", "action": "3" * 16},
+            {"event": "delete.result", "action": "unkeyed", "status": "unknown"},
+            {"event": "summary", "workflow": "message_cleanup", "status": "ok", "counts": {
+                "scan_complete": True, "dry_run": False, "audit_failed": 2}},
+            {"event": "run.end", "status": "ok"},
+        ]
+        report = self._report("message_cleanup", events)
+        summary = report["workflow_summary"]
+        self.assertEqual(summary["candidate_summary"]["unkeyed_candidate_rows"], 2)
+        self.assertEqual(summary["candidate_summary"]["classification_conflicts"], 1)
+        self.assertEqual(summary["not_performed"], 1)
+        self.assertEqual(summary["unknown"], 0)
+        self.assertEqual(summary["unconfirmed"], 2)
+        self.assertEqual(summary["audit_failed"], 2)
+        self.assertEqual(summary["status"], "partial_unconfirmed")
+        self.assertEqual(report["basis"], "inconsistent")
+
+    def test_cleanup_unknown_timeout_and_reserve_failure_preserve_facts(self):
+        """unknown 优先级高于 timeout，运行状态和 reservation failure 仍保留。"""
+
+        report = self._report("message_cleanup", [
+            {"event": "candidate", "action": "a" * 16, "reason": "eligible"},
+            {"event": "delete.start", "action": "a" * 16},
+            {"event": "delete.result", "action": "a" * 16, "status": "unknown"},
+            {"event": "reserve", "status": "failed"},
+            {"event": "summary", "workflow": "message_cleanup", "status": "timeout",
+             "reason": "budget_exhausted", "counts": {"scan_complete": False, "dry_run": False,
+             "deleted": 0, "unknown": 1, "not_performed": 0}},
+            {"event": "run.end", "status": "timeout", "reason": "timeout"},
+        ])
+        self.assertEqual(report["run"]["status"], "timeout")
+        self.assertEqual(report["workflow_summary"]["status"], "partial_unknown")
+        self.assertEqual(report["workflow_summary"]["reason"], "budget_exhausted")
+        self.assertEqual(report["primary_issue"]["code"], "delete_result_unknown")
+        self.assertIn({"code": "audit_reservation_failed", "count": 1}, report["issues"])
+
+    def test_cleanup_conclusions_running_stopped_complete_partial_missing_conflict(self):
+        """清理结论覆盖运行中、停止、完整/部分扫描、摘要缺失、终态冲突及计数矛盾。"""
+
+        action = "a" * 16
+        target = [{"event": "candidate", "action": action, "reason": "eligible"},
+                  {"event": "delete.start", "action": action},
+                  {"event": "delete.result", "action": action, "status": "deleted"}]
+        summary = {"event": "summary", "workflow": "message_cleanup", "status": "ok", "counts": {
+            "scan_complete": True, "dry_run": False, "deleted": 1, "unknown": 0, "not_performed": 0}}
+        def report(extra):
+            """附加合成事件并归约清理状态。"""
+
+            return self._report("message_cleanup", [*target, *extra])
+        self.assertEqual(report([])["workflow_summary"]["status"], "running")
+        self.assertEqual(report([summary, {"event": "guard.stop"}, {"event": "run.end", "status": "stopped"}]
+                                )["workflow_summary"]["status"], "stopped")
+        complete = report([summary, {"event": "run.end", "status": "ok"}])
+        self.assertEqual((complete["workflow_summary"]["status"], complete["basis"]), ("completed", "complete"))
+        partial_summary = {**summary, "counts": {**summary["counts"], "scan_complete": False}}
+        self.assertEqual(report([partial_summary, {"event": "run.end", "status": "ok"}]
+                                )["workflow_summary"]["status"], "partial")
+        missing = report([{"event": "run.end", "status": "ok"}])
+        self.assertEqual((missing["workflow_summary"]["status"], missing["basis"]), ("partial", "partial"))
+        conflict = report([{ "event": "delete.result", "action": action, "status": "not_performed"},
+                           summary, {"event": "run.end", "status": "ok"}])
+        self.assertEqual(conflict["basis"], "inconsistent")
+        mismatch_summary = {**summary, "counts": {**summary["counts"], "deleted": 2}}
+        self.assertEqual(report([mismatch_summary, {"event": "run.end", "status": "ok"}])["basis"], "inconsistent")
+
+    def test_text_and_json_share_counts_for_all_four_workflows(self):
+        """四种摘要文本与 JSON 共用计数归约，输出不含合成隐私字段。"""
+
+        cases = {
+            "new_jobs": [{"event": "summary", "workflow": "new_jobs", "status": "ok",
+                          "counts": {"jobs_seen": 4, "jobs_saved": 2, "job_hash": "b" * 16}},
+                         {"event": "run.end", "status": "ok"}],
+            "unread_messages": [{"event": "summary", "workflow": "unread_messages", "status": "ok",
+                                 "counts": {"opened": 1, "discovered": 2, "chat": "PRIVATE"}},
+                                {"event": "run.end", "status": "ok"}],
+            "chat_shortcut": [{"event": "step.end", "step": "send_phone", "status": "ok"},
+                              {"event": "summary", "workflow": "chat_shortcut", "status": "ok",
+                               "counts": {"clicks": 1}}, {"event": "run.end", "status": "ok"}],
+            "message_cleanup": [{"event": "summary", "workflow": "message_cleanup", "status": "ok",
+                                 "counts": {"scan_complete": True, "dry_run": True}},
+                                {"event": "run.end", "status": "ok"}],
+        }
+        for workflow, events in cases.items():
+            with self.subTest(workflow=workflow):
+                report = self._report(workflow, events)
+                stream = io.StringIO()
+                render_text(report, output=stream)
+                self.assertIn(str(report["workflow_summary"]["counts"]), stream.getvalue())
+                output = json.dumps(report) + stream.getvalue()
+                for secret in ("PRIVATE", "b" * 16, "C:/", "evidence_path", "contact_name"):
+                    self.assertNotIn(secret, output)
+
+
 class LatencyAndOverlapTests(unittest.TestCase):
     """验证耗时分布与并行分支重叠识别。"""
 
