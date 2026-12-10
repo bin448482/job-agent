@@ -463,30 +463,32 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.ref.company, "星海客户公司")
         self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
 
-    def test_start_conversation_rejects_different_agency_contact_or_client_company(self) -> None:
-        """代理机构结构中真实不同的联系人/客户公司仍在点击沟通前拒绝。"""
+    def test_start_conversation_uses_detail_display_without_list_comparison(self) -> None:
+        """详情联系人/客户公司与列表不同时不再在沟通前拦截，以详情实读进入沟通。"""
 
         ref = JobRef(title="合成职位甲", company="星海客户公司", recruiter="林青")
         cases = (
-            ("contact", dict(
+            ("contact", "周岚", "星海客户公司", dict(
                 title="合成职位甲", company="客户公司：星海客户公司",
                 recruiter="周岚", boss_title="代理机构 • 人才经纪人",
             )),
-            ("company", dict(
+            ("company", "林青", "另一家客户公司", dict(
                 title="合成职位甲", company="客户公司：另一家客户公司",
                 recruiter="林青", boss_title="代理机构 • 人才经纪人",
             )),
         )
-        for field, overrides in cases:
+        for field, contact, company, overrides in cases:
             with self.subTest(field=field), tempfile.TemporaryDirectory() as log_dir:
                 detail = _job_detail_xml(**overrides)
-                trace = TraceContext.create("b2-agency-reject", log_dir=log_dir)
-                device = _FakeDevice(trace, [detail])
-                with self.assertRaises(BossActionError) as raised:
-                    BossActions(device).start_conversation(ref, timeout_s=2.0)
+                chat = _send_chat_xml(contact=contact, company=company, job="合成职位甲")
+                trace = TraceContext.create("b2-agency-detail", log_dir=log_dir)
+                device = _FakeDevice(trace, [detail, chat])
+                result = BossActions(device).start_conversation(ref, timeout_s=2.0)
 
-            self.assertEqual(raised.exception.reason, "identity_mismatch")
-            self.assertFalse(any(call[0] == "tap" for call in device.calls))
+            self.assertEqual(result.mode, "new_contact")
+            self.assertEqual(result.ref.contact, contact)
+            self.assertEqual(result.ref.company, company)
+            self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
 
     def test_start_conversation_resolves_contact_from_verified_detail_or_chat(self) -> None:
         """列表缺招聘者时，用已核验详情招聘者补齐联系人；聊天同人时也采用该联系人。"""

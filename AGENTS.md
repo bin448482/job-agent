@@ -173,6 +173,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-10 删除新职位列表与详情展示字段比对：实机批次（operation 5cc486b6a3cd4985838d4a78a488c996）成功 1 个后，因第二个职位招聘者展示后缀未剥离触发 `identity_mismatch` 整批暂停；脱敏复比确认标题/公司一致、招聘者仅角色后缀差异。用户决定完全删除点击前后一致性判定——B1 `_read_detail` 删除 `expected_ref` 比对、B2 改用 `_restore_detail_fields` 只回滚读取详情字段；点击前唯一重定位、详情页确认、详情滚动冲突与聊天/发送身份核验保留。合成回归更新 `tests.test_boss_jobs`/`tests.test_boss_messages` 对应用例，全量 452 tests 通过；本轮未操作手机、未实机复验，不宣称新职位批次通过。
+
 2026-12-07 B2 会话联系人缺失修正：`start_conversation` 使用已核验详情招聘者/职位/公司补齐列表可能缺失的字段；聊天页显示联系人时必须与详情招聘者一致，不同报 `identity_mismatch`（effect=true）；聊天和详情都没有联系人时在返回前报 `identity_unavailable`（effect=true），不得返回无联系人成功对象让 `save_conversation_start` 事后失败。`records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；沟通点击后的身份错误仍由工作流记为 unknown、暂停且不重放，历史 unknown 决定不清除。合成回归新增 3 方法覆盖详情兜底、无联系人拒绝和聊天联系人冲突；`tests.test_boss_messages` 40 方法、全量 220 tests 通过；本轮未操作手机、未连接真实库、未使用真实素材。
 
 2026-12-07 招聘者角色与客户公司身份读取修正：列表 `tv_employer` 的“姓名 · 人才经纪人”与详情 `tv_boss_name` 姓名共用归一，角色词表增加“人才经纪人”；列表 `tv_company_name` 与详情 `tv_com_name` 共用客户公司规范化，仅剥离明确的 `客户公司：` 标签；`tv_boss_title` 前段只在角色不是代理机构/人才经纪人/猎头时作为公司回退，中介方不冒充客户公司；滚动后保留品牌分支要求初始公司非空。B2 沟通前继续复用 B1 的详情身份读取/匹配，聊天副标题同样排除代理机构/人才经纪人。虚构值回归 `tests.test_boss_jobs` 20 方法、`tests.test_boss_messages` 37 方法、全量 217 tests 通过；真不同公司/联系人仍拒绝；本轮未操作手机、未读取真实文件。

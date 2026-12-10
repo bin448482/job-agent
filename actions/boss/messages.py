@@ -1911,7 +1911,7 @@ def start_conversation(
     deadline: float,
     operation_id: str,
 ) -> ConversationStartResult:
-    """核对职位详情后进入新沟通或已有会话，并再次验证聊天身份。"""
+    """读取职位详情字段后进入新沟通或已有会话，并验证聊天身份。"""
 
     from . import jobs
     from .jobs import JobRef
@@ -1921,8 +1921,8 @@ def start_conversation(
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.JOB_DETAIL or xml is None:
         raise _error(actions, "unsupported_page", operation_id, page)
-    page, detail_root, detail_fields = jobs._restore_detail_identity(
-        actions, page, ET.fromstring(xml), ref, deadline=deadline, operation_id=operation_id,
+    page, detail_root, detail_fields = jobs._restore_detail_fields(
+        actions, page, ET.fromstring(xml), deadline=deadline, operation_id=operation_id,
     )
 
     buttons = _button_targets(detail_root, {"立即沟通", "继续沟通"})
@@ -1962,9 +1962,9 @@ def start_conversation(
 
     company = detail_fields.get("company") or ref.company
     job = detail_fields.get("title") or ref.title
-    # 列表卡片可能缺少招聘者字段；详情已核验时以其招聘者作为聊天核对和会话联系人基准。
-    verified_recruiter = detail_fields.get("recruiter") or ref.recruiter
-    expected = ConversationRef(contact=verified_recruiter, company=company, job=job)
+    # 列表卡片可能缺少招聘者字段；以详情实读招聘者作为聊天核对和会话联系人基准。
+    detail_recruiter = detail_fields.get("recruiter") or ref.recruiter
+    expected = ConversationRef(contact=detail_recruiter, company=company, job=job)
     _verify_chat_identity(actions, chat_xml, expected, chat_page, operation_id)
     chat_root = ET.fromstring(chat_xml)
     labels = _all_labels(chat_root)
@@ -1982,7 +1982,7 @@ def start_conversation(
         value for header in header_nodes
         if (value := _header_text(header, ("chat_header_contact", "contact_name", "boss_name", "tv_title")))
     ), None)
-    resolved_contact = contact or verified_recruiter
+    resolved_contact = contact or detail_recruiter
     if not resolved_contact:
         # 聊天页与已核验详情都没有联系人；沟通点击已发生，不得返回无联系人“成功”对象。
         raise _error(actions, "identity_unavailable", operation_id, chat_page, effect=True)

@@ -449,8 +449,8 @@ class BossJobsTests(unittest.TestCase):
             self.assertEqual(raised.exception.reason, reason)
             self.assertFalse(any(name == "tap" for name, _ in device.calls))
 
-    def test_open_job_reports_identity_mismatch_as_possible_effect(self) -> None:
-        """详情身份冲突在首屏或滚动后出现时报告可能已发生的点击。"""
+    def test_open_job_accepts_detail_display_and_reports_conflict(self) -> None:
+        """详情展示字段与列表不同不再拦截打开；详情滚动前后冲突仍报告。"""
 
         with tempfile.TemporaryDirectory() as log_dir:
             actions, device = self._actions(
@@ -465,14 +465,11 @@ class BossJobsTests(unittest.TestCase):
             ref = read_job_list(
                 actions, deadline=time.monotonic() + 3, operation_id="op-ref"
             ).items[0].ref
-            with self.assertRaises(BossActionError) as raised:
-                open_job(actions, ref, deadline=time.monotonic() + 3, operation_id="op-open")
+            detail = open_job(actions, ref, deadline=time.monotonic() + 3, operation_id="op-open")
 
-        self.assertEqual(raised.exception.reason, "identity_mismatch")
-        self.assertTrue(raised.exception.effect_may_have_occurred)
-        self.assertNotIn("职位甲", str(raised.exception))
+        self.assertEqual(detail.ref.title, "职位甲")
+        self.assertEqual(detail.ref.company, "公司乙")
         self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
-        self.assertEqual(sum(name == "swipe" for name, _ in device.calls), 0)
 
         with tempfile.TemporaryDirectory() as log_dir:
             actions, device = self._actions(
@@ -588,8 +585,8 @@ class BossJobsTests(unittest.TestCase):
         self.assertFalse(raised.exception.effect_may_have_occurred)
         self.assertFalse(any(name == "tap" for name, _ in device.calls))
 
-    def test_open_job_rejects_detail_with_different_identity_fields(self) -> None:
-        """详情标题、公司或招聘者任一明确不同时仍按身份不符失败，不放松核验。"""
+    def test_open_job_accepts_detail_with_different_display_fields(self) -> None:
+        """详情标题、公司或招聘者与列表不同时以详情实读为准打开，不再逐项比对。"""
 
         cases = (
             ("title", dict(title="其他职位", company="合成公司", recruiter="合成招聘者")),
@@ -609,14 +606,12 @@ class BossJobsTests(unittest.TestCase):
                 ref = read_job_list(
                     actions, deadline=time.monotonic() + 3, operation_id="op-ref"
                 ).items[0].ref
-                with self.assertRaises(BossActionError) as raised:
-                    open_job(
-                        actions, ref, deadline=time.monotonic() + 3,
-                        operation_id="op-open",
-                    )
+                detail = open_job(
+                    actions, ref, deadline=time.monotonic() + 3,
+                    operation_id="op-open",
+                )
 
-            self.assertEqual(raised.exception.reason, "identity_mismatch")
-            self.assertTrue(raised.exception.effect_may_have_occurred)
+            self.assertEqual(getattr(detail.ref, field), detail_kwargs[field])
             self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
 
     def test_open_job_accepts_detail_company_full_name_for_list_abbreviation(self) -> None:
@@ -762,20 +757,20 @@ class BossJobsTests(unittest.TestCase):
         self.assertEqual(detail.ref.company, "星海客户公司")
         self.assertNotIn("代理机构", detail.ref.company or "")
 
-    def test_open_job_still_rejects_different_client_company_and_contact(self) -> None:
-        """客户公司标签和招聘者角色规范化后仍拒绝真实不同的公司或联系人。"""
+    def test_open_job_accepts_different_client_company_and_contact_display(self) -> None:
+        """客户公司标签仍剥离，但详情公司或联系人与列表不同不再拦截打开。"""
 
         cases = (
-            ("company", dict(
+            ("company", "另一家客户公司", dict(
                 title="合成职位甲", company="客户公司：另一家客户公司",
                 recruiter="林青", boss_title="代理机构 • 人才经纪人",
             )),
-            ("contact", dict(
+            ("recruiter", "周岚", dict(
                 title="合成职位甲", company="客户公司：星海客户公司",
                 recruiter="周岚", boss_title="代理机构 • 人才经纪人",
             )),
         )
-        for field, detail_kwargs in cases:
+        for field, expected_value, detail_kwargs in cases:
             with self.subTest(field=field), tempfile.TemporaryDirectory() as log_dir:
                 actions, device = self._actions(
                     log_dir,
@@ -791,14 +786,12 @@ class BossJobsTests(unittest.TestCase):
                 ref = read_job_list(
                     actions, deadline=time.monotonic() + 3, operation_id="op-ref"
                 ).items[0].ref
-                with self.assertRaises(BossActionError) as raised:
-                    open_job(
-                        actions, ref, deadline=time.monotonic() + 3,
-                        operation_id="op-open",
-                    )
+                detail = open_job(
+                    actions, ref, deadline=time.monotonic() + 3,
+                    operation_id="op-open",
+                )
 
-            self.assertEqual(raised.exception.reason, "identity_mismatch")
-            self.assertTrue(raised.exception.effect_may_have_occurred)
+            self.assertEqual(getattr(detail.ref, field), expected_value)
             self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
 
     def test_expired_deadline_stops_before_device_read(self) -> None:

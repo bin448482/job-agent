@@ -229,11 +229,13 @@ def _disclosure_status(capture: dict[str, Any], profile: Profile) -> str:
 
 
 def _same_context(fresh: ConversationView, capture: dict[str, Any]) -> bool:
-    """比较有序消息和说话方，防止旧草稿用于已经变化的会话。"""
+    """比较有序业务消息和说话方，忽略平台提示行以防显示变化误判会话变化。"""
 
     saved = [(row.get("id"), row.get("direction"), row.get("type"), row.get("content"))
-             for row in capture.get("messages", [])]
-    current = [(m.message_id, m.direction.value, m.type.value, m.content) for m in fresh.messages]
+             for row in capture.get("messages", [])
+             if row.get("direction") != MessageDirection.SYSTEM.value]
+    current = [(m.message_id, m.direction.value, m.type.value, m.content)
+               for m in fresh.messages if m.direction != MessageDirection.SYSTEM]
     return bool(saved) and current == saved
 
 

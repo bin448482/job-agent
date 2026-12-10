@@ -564,40 +564,38 @@ def _company_compatible(first: str, second: str) -> bool:
     return bool(left) and bool(right) and (left == right or left in right or right in left)
 
 
-def _restore_detail_identity(
-    actions: BossActions, state: PageState, root: ET.Element, expected: JobRef,
+def _restore_detail_fields(
+    actions: BossActions, state: PageState, root: ET.Element,
     *, deadline: float, operation_id: str,
 ) -> tuple[PageState, ET.Element, dict[str, str | None]]:
-    """必要时在详情容器内向顶部滚动，完整复核原职位身份后才交还沟通入口。"""
+    """在详情容器内向顶部滚动直至身份字段可见或视口不变，返回详情实读字段。
 
-    match = None
+    不再与列表字段比对：展示文本在列表与详情两页并不等价，点击能够进入
+    当前详情页即以该详情为准读取字段，字段仍不可见时原样返回由调用方处理。
+    """
+
+    fields = _detail_values(root)
     for attempt in range(6):
         if state.package != actions.boss_package or state.kind != PageKind.JOB_DETAIL:
             raise _error(actions, "detail_not_confirmed", operation_id, state)
         fields = _detail_values(root)
-        observed = JobRef(
-            title=fields.get("title"), company=fields.get("company"),
-            recruiter=fields.get("recruiter"), source=expected.source,
-        )
-        if (expected.company and observed.company
-                and _company_compatible(expected.company, observed.company)):
-            observed = replace(observed, company=expected.company)
-        match = _identity_match(expected, observed)
-        if match is True:
+        if fields.get("title") and fields.get("company") and fields.get("recruiter"):
             return state, root, fields
+        if attempt == 5:
+            break
         scroll_node = next((node for node in root.iter()
                             if _resource(node) == "rv_list"
                             and node.get("scrollable", "").casefold() == "true"), None)
         bounds = _bounds(scroll_node) if scroll_node is not None else None
-        if attempt == 5 or bounds is None:
+        if bounds is None:
             break
         previous = ET.tostring(root)
         _gesture(actions, bounds, "up", deadline=deadline, operation_id=operation_id, page=state)
         state, root = _read_view(actions, deadline=deadline, operation_id=operation_id)
         if ET.tostring(root) == previous:
+            fields = _detail_values(root)
             break
-    raise _error(actions, "identity_mismatch" if match is False else "identity_unavailable",
-                 operation_id, state)
+    return state, root, fields
 
 
 def _make_detail(
@@ -682,19 +680,9 @@ def _read_detail(
         raise _error(actions, "unsupported_page", operation_id, state,
                      effect_may_have_occurred=earlier_effect)
     before = _detail_values(root)
-    if expected_ref is not None:
-        observed_ref = JobRef(
-            title=before.get("title"), company=before.get("company"),
-            recruiter=before.get("recruiter"), source=expected_ref.source,
-        )
-        if (expected_ref.company and observed_ref.company
-                and _company_compatible(expected_ref.company, observed_ref.company)):
-            observed_ref = replace(observed_ref, company=expected_ref.company)
-        match = _identity_match(expected_ref, observed_ref)
-        if match is not True:
-            reason = "identity_mismatch" if match is False else "identity_unavailable"
-            raise _error(actions, reason, operation_id, state,
-                         effect_may_have_occurred=earlier_effect)
+    # 不再将详情展示字段与列表字段逐项比对：客户端内部以职位 ID 打开详情，
+    # 展示文本在两页的排版与归一化并不等价；点击前唯一重定位与详情页确认
+    # 已在 open_job 中完成，expected_ref 仅保留来源标记供组装结果。
     scroll_node = next(
         (node for node in root.iter()
          if _resource(node) == "rv_list" and node.attrib.get("scrollable", "").casefold() == "true"),
@@ -952,7 +940,7 @@ def open_job(
     operation_id: str,
     evidence_dir: str | Path | None = None,
 ) -> JobDetail:
-    """从最新列表按身份重定位职位，点击后核对详情身份并读取有限视口。
+    """从最新列表按身份重定位职位，点击后确认详情页并读取有限视口。
 
     传入 evidence_dir 时，按本次操作 ID 与点击次数保存点击前列表截图/XML、
     目标矩形与实际点击点以及点击后详情截图/XML，仅用于本机诊断。
@@ -1073,8 +1061,8 @@ def open_job(
             expected_ref=ref, initial_state=detail_state, initial_root=detail_root,
             earlier_effect=True,
         )
-        # 列表用公司简称、详情用全称会导致 company 在滚动前后“变化”，不作为身份冲突；
-        # 标题或招聘者冲突仍会阻断。
+        # 详情滚动前后同一字段读到不同值（如公司简称与全称）不作为冲突；
+        # 标题或招聘者等字段在两视口间明确冲突仍会阻断保存。
         if detail.field_conflicts:
             outcome = "identity_conflict"
             raise _error(actions, "identity_conflict", operation_id, state,
