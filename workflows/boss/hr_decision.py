@@ -93,6 +93,32 @@ _SALARY_COMMITMENT = re.compile(
     r"(?:salary|compensation).{0,24}(?:accept|confirm|expect|range|how much)",
     re.IGNORECASE,
 )
+_SALARY_TERMS = re.compile(
+    r"薪资|工资|薪酬|待遇|薪水|年薪|月薪|salary|compensation",
+    re.IGNORECASE,
+)
+_SALARY_ASK = re.compile(
+    r"(?:期望|预期|意向|希望|目标|要求).{0,12}(?:薪资|工资|薪酬|待遇|薪水|年薪|月薪)|"
+    r"(?:薪资|工资|薪酬|待遇|薪水|年薪|月薪).{0,12}(?:期望|预期|多少|要求|接受|考虑|怎么样|如何|怎么)|"
+    r"(?:你|您).{0,8}(?:要|期望|预期|希望).{0,8}(?:多少|薪资|工资|薪酬)|"
+    r"(?:expected|expect(?:ed)?)\s+(?:salary|compensation|pay)|"
+    r"salary\s+expectation|how\s+much\s+(?:salary|compensation|pay)",
+    re.IGNORECASE,
+)
+_SALARY_NUMBER = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:[kK]|千|万|元)|"
+    r"\d+\s*[-~到至]\s*\d+",
+)
+_SALARY_RANGE = re.compile(
+    r"(?P<low>\d+(?:\.\d+)?)\s*[kK千]?\s*[-~到至]\s*"
+    r"(?P<high>\d+(?:\.\d+)?)\s*[kK千]",
+)
+_SALARY_FROM = re.compile(
+    r"(?P<value>\d+(?:\.\d+)?)\s*[kK千]\s*(?:以上|起)",
+)
+_BELOW_FLOOR_REFUSAL = (
+    "感谢您的邀请，这个岗位的薪资范围和我的预期差距较大，就不继续了，祝您招聘顺利。"
+)
 _INTERVIEW_COMMITMENT = re.compile(
     r"(?:面试|约面|面谈).{0,20}(?:安排|参加|方便|可以|时间|确认|哪天|几点|吗)|"
     r"(?:安排|参加|确认|哪天|几点).{0,12}(?:面试|约面|面谈)|"
@@ -146,6 +172,7 @@ class HrDecision:
     profile_revision: int = 0
     prompt_version: str = ""
     prompt_sha256: str = ""
+    skip_top_actions: bool = False
 
     @property
     def reply_action(self) -> str:
@@ -283,6 +310,53 @@ def _fact_is_grounded(reply_text: str, fact_text: str | None) -> bool:
     normalized_fact = fact_text.casefold().replace(" ", "")
     tokens = [*_NUMBER_TOKEN.findall(reply_text), *_ENTITY_TOKEN.findall(reply_text)]
     return all(token.casefold().replace(" ", "") in normalized_fact for token in tokens)
+
+
+def _parse_salary_ceiling(messages: list[DecisionMessage]) -> float | None:
+    """从非我方消息中解析唯一明确的岗位薪资区间上限（单位千）。
+
+    只接受明确的“数字-数字K”或“数字K以上/起”；出现多个不同区间或无法解析时
+    返回 None，表示未知，不据此拦截正常推进。
+    """
+
+    ranges: set[tuple[float, float | None]] = set()
+    for message in messages:
+        if message.direction == "outbound" or not message.text:
+            continue
+        for match in _SALARY_RANGE.finditer(message.text):
+            low = float(match.group("low"))
+            high = float(match.group("high"))
+            if high < low:
+                low, high = high, low
+            ranges.add((low, high))
+        for match in _SALARY_FROM.finditer(message.text):
+            ranges.add((float(match.group("value")), None))
+    if len(ranges) != 1:
+        return None
+    _, ceiling = next(iter(ranges))
+    return ceiling
+
+
+def _salary_insisted(messages: list[DecisionMessage], target_key: str) -> bool:
+    """判断我方已回复过一次后 HR 又在目标消息里追问薪资。"""
+
+    keys = [message.key for message in messages]
+    if target_key not in keys:
+        return False
+    target_index = keys.index(target_key)
+    for index in range(target_index):
+        earlier = messages[index]
+        if (
+            earlier.direction == "inbound"
+            and earlier.text
+            and _SALARY_ASK.search(earlier.text)
+            and any(
+                messages[follower].direction == "outbound"
+                for follower in range(index + 1, target_index)
+            )
+        ):
+            return True
+    return False
 
 
 def _append_disclosure(reply_text: str, disclosure: str) -> str:
@@ -501,8 +575,18 @@ def decide_hr_intent(
                 reason_codes.append(code)
         response_mode, reply_text = "human_review", ""
 
+    salary_related = "salary" in sub_intents or bool(_SALARY_TERMS.search(target_text))
+    salary_ask = bool(_SALARY_ASK.search(target_text))
+    salary_insisted = salary_ask and _salary_insisted(messages, target)
+    salary_floor = getattr(settings, "salary_floor_k", None)
+    salary_ceiling = _parse_salary_ceiling(messages)
+    below_salary_floor = (
+        salary_floor is not None
+        and salary_ceiling is not None
+        and salary_ceiling < salary_floor
+    )
+
     protected_sub_intents = {
-        "salary": "salary_requires_human",
         "interview": "interview_requires_human",
         "availability": "availability_requires_human",
     }
@@ -517,6 +601,22 @@ def decide_hr_intent(
             if code not in reason_codes:
                 reason_codes.append(code)
         response_mode, reply_text = "human_review", ""
+
+    # 薪资不再一律转人工。只有我方已回复过一次后 HR 再次追问才转人工；
+    # 岗位区间上限低于本机底线时改用固定婉拒句并标记跳过顶部三动作。
+    forced_refusal = False
+    skip_top_actions = False
+    if salary_insisted:
+        intent, response_mode, reply_text = "needs_human", "human_review", ""
+        missing_fact_keys = []
+        reason_codes = ["salary_insisted"]
+    elif below_salary_floor:
+        skip_top_actions = True
+        missing_fact_keys = []
+        reason_codes = ["below_salary_floor"]
+        if response_mode != "none":
+            intent, response_mode, reply_text = "declined", "draft", _BELOW_FLOOR_REFUSAL
+            forced_refusal = True
 
     suspicious_request = bool(_SUSPICIOUS_REQUEST.search(target_text))
 
@@ -560,29 +660,41 @@ def decide_hr_intent(
         intent, response_mode, reply_text = "needs_human", "none", ""
         reason_codes = ["suspicious_information_request"]
 
+    # 薪资话题的草稿正文一律不得出现数字；出现即转人工并给出稳定原因码。
+    if (response_mode == "draft" and not forced_refusal and salary_related
+            and _SALARY_NUMBER.search(reply_text)):
+        intent, response_mode, reply_text = "needs_human", "human_review", ""
+        reason_codes = ["salary_number_disclosure"]
+
     if response_mode == "draft" and not reply_text.strip():
         return _public_error("model_schema_invalid")
 
+    if forced_refusal:
+        selected_fact = None
     selected_fact_text: str | None = selected_fact.text if selected_fact is not None else None
     if response_mode == "draft":
         if not evidence:
             return _public_error("evidence_invalid")
-        if not _fact_is_grounded(reply_text, selected_fact_text):
+        if not forced_refusal and not _fact_is_grounded(reply_text, selected_fact_text):
             return _public_error("model_fact_reference_invalid")
-        if selected_fact is not None and selected_fact.kind == "transfer":
+        if (not forced_refusal and selected_fact is not None
+                and selected_fact.kind == "transfer"):
             if not _TRANSFER_FRAMING.search(reply_text):
                 return _public_error("model_fact_reference_invalid")
         if disclosure_status == "not_disclosed":
             reply_text = _append_disclosure(reply_text, profile.identity.disclosure)
             if len(reply_text) > 1_000:
                 return _public_error("model_schema_invalid")
-        elif disclosure_status == "disclosed":
+        elif disclosure_status == "disclosed" and not forced_refusal:
             reply_text = reply_text.replace(profile.identity.disclosure, "").strip(" \t\r\n，,。；;")
             if not reply_text:
                 return _public_error("model_schema_invalid")
 
     try:
-        used_fact_keys = tuple(output.used_fact_keys) if response_mode == "draft" else ()
+        used_fact_keys = (
+            tuple(output.used_fact_keys)
+            if response_mode == "draft" and not forced_refusal else ()
+        )
         decision = HrDecision(
             intent=intent,
             response_mode=response_mode,
@@ -597,6 +709,7 @@ def decide_hr_intent(
             profile_revision=profile.source.revision,
             prompt_version=prompt.version or "",
             prompt_sha256=prompt.sha256 or "",
+            skip_top_actions=skip_top_actions,
         )
     except (TypeError, ValueError):
         return _public_error("model_schema_invalid")

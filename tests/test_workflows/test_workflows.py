@@ -1,5 +1,7 @@
 """验证工作流入口、授权边界和审计错误处理。"""
 
+import json
+import re
 import unittest
 
 from actions.boss import BossActionError
@@ -10,8 +12,10 @@ from actions.boss.messages import (
     MessageDirection,
     MessageType,
 )
+from config.settings import Settings
 from database.models import OperationRecord
 from database.queries import insert_model, open_db, transaction
+from llm.schemas import Profile, ProfileIdentity, ProfileSource
 from workflows import (
     WorkflowDecision,
     handle_unread_hr,
@@ -19,6 +23,7 @@ from workflows import (
     process_new_jobs,
     records,
 )
+from workflows.boss.hr_decision import _BELOW_FLOOR_REFUSAL, decide_hr_intent
 from workflows.boss.unread_capture import collect_conversation_history
 from workflows.context import RunContext
 from workflows.decision import run_workflow
@@ -628,6 +633,212 @@ class ConversationKeyTests(unittest.TestCase):
             with self.assertRaises(records.RecordError) as caught:
                 records.save_hr_evidence(ctx, second, message_key, "原始内容")
             self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+
+
+class SalaryDecisionTests(unittest.TestCase):
+    """覆盖薪资话题的三类情形、数字披露边界和低于底线婉拒。"""
+
+    DISCLOSURE = "求职智能体代为与您沟通"
+    DEFERRAL_REPLY = "目前还在了解阶段，薪资等进入正式流程后再沟通"
+
+    def _profile(self) -> Profile:
+        """构造不含个人事实的合成画像。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=0),
+            identity=ProfileIdentity(
+                disclosure=self.DISCLOSURE,
+                first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            facts=[],
+        )
+
+    def _settings(self, floor: int | None = None) -> Settings:
+        """构造带合成模型配置和可选薪资底线的设置。"""
+
+        return Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+            salary_floor_k=floor,
+        )
+
+    def _view(self, *rows: tuple[str, MessageDirection, str]) -> ConversationView:
+        """把合成消息按给定顺序包装成会话视口。"""
+
+        messages = tuple(
+            Message(
+                message_id=key,
+                direction=direction,
+                type=MessageType.TEXT,
+                content=text,
+                order=index,
+            )
+            for index, (key, direction, text) in enumerate(rows)
+        )
+        return ConversationView(
+            ref=None,
+            messages=messages,
+            read_scope="current_viewport_plus_history",
+            latest_tail_visible=True,
+        )
+
+    def _model_output(
+        self,
+        target_key: str,
+        target_text: str,
+        *,
+        reply: str,
+        sub_intents: tuple[str, ...] = ("salary",),
+        mode: str = "draft",
+        intent: str = "interested",
+    ) -> dict:
+        """构造符合 v2 合同的合成模型输出。"""
+
+        return {
+            "intent": intent,
+            "response_mode": mode,
+            "sub_intents": list(sub_intents),
+            "evidence": [{"message_key": target_key, "quote": target_text}],
+            "reply_text": reply,
+            "human_reason": "",
+            "human_reason_codes": [],
+            "used_fact_keys": [],
+            "missing_fact_keys": [],
+        }
+
+    def _decide(self, view: ConversationView, output: dict, floor: int | None = None):
+        """以合成传输驱动一次 HR 决策。"""
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回固定模型输出的 JSON 封套。"""
+
+            content = json.dumps(output, ensure_ascii=False)
+            envelope = json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, envelope
+
+        return decide_hr_intent(
+            view,
+            self._profile(),
+            self._settings(floor),
+            disclosure_status="disclosed",
+            transport=transport,
+        )
+
+    def test_reported_range_without_question_stays_draft(self):
+        """HR 只转述岗位区间时不转人工，草稿不含任何数字。"""
+
+        target = "岗位薪资8-12K，欢迎您了解"
+        output = self._model_output(
+            "hr-1", target, reply="好的，我很感兴趣，期待进一步沟通",
+        )
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertNotIn("salary_requires_human", decision.human_reason_codes)
+        self.assertEqual(decision.reply_text, "好的，我很感兴趣，期待进一步沟通")
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_direct_expectation_question_yields_deferral_draft(self):
+        """HR 直接问期望薪资时生成推迟草稿且不含数字。"""
+
+        target = "请问您的期望薪资是多少呢？"
+        output = self._model_output("hr-1", target, reply=self.DEFERRAL_REPLY)
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.reply_text, self.DEFERRAL_REPLY)
+        self.assertNotIn("salary_requires_human", decision.human_reason_codes)
+        self.assertNotIn("salary_insisted", decision.human_reason_codes)
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_repeat_salary_question_after_reply_requires_human(self):
+        """我方已回复过一次后 HR 再次追问薪资时转人工 salary_insisted。"""
+
+        target = "那您期望薪资到底多少？"
+        output = self._model_output("hr-2", target, reply=self.DEFERRAL_REPLY)
+        view = self._view(
+            ("hr-1", MessageDirection.INBOUND, "您的期望薪资是多少？"),
+            ("me-1", MessageDirection.OUTBOUND, "目前还在了解阶段。"),
+            ("hr-2", MessageDirection.INBOUND, target),
+        )
+        result = self._decide(view, output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "human_review")
+        self.assertIn("salary_insisted", decision.human_reason_codes)
+        self.assertEqual(decision.reply_text, "")
+        self.assertIsNotNone(result.human_task)
+
+    def test_draft_with_salary_number_is_rejected_to_human(self):
+        """草稿出现薪资数字时转人工并返回 salary_number_disclosure。"""
+
+        target = "请问您期望薪资多少？"
+        output = self._model_output("hr-1", target, reply="薪资大概6K左右。")
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "human_review")
+        self.assertIn("salary_number_disclosure", decision.human_reason_codes)
+        self.assertEqual(decision.reply_text, "")
+
+    def test_range_below_floor_returns_fixed_refusal_and_skips_top_actions(self):
+        """区间上限低于本机底线时返回固定婉拒句并跳过顶部三动作。"""
+
+        target = "岗位薪资8-10K，有兴趣吗？"
+        output = self._model_output("hr-1", target, reply="好的，我想了解一下。")
+        result = self._decide(
+            self._view(("hr-1", MessageDirection.INBOUND, target)), output, floor=12,
+        )
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.reply_text, _BELOW_FLOOR_REFUSAL)
+        self.assertIn("below_salary_floor", decision.human_reason_codes)
+        self.assertTrue(decision.skip_top_actions)
+        self.assertIsNotNone(result.human_task)
+        self.assertIsNone(re.search(r"\d", _BELOW_FLOOR_REFUSAL))
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_unconfigured_floor_keeps_normal_progression(self):
+        """未配置底线时即使区间很低也正常推进。"""
+
+        target = "岗位薪资8-10K，有兴趣吗？"
+        output = self._model_output("hr-1", target, reply="好的，我想了解一下。")
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertNotIn("below_salary_floor", decision.human_reason_codes)
+        self.assertFalse(decision.skip_top_actions)
+
+    def test_unparseable_range_keeps_normal_progression(self):
+        """区间无法明确解析时按未知处理，不触发低于底线。"""
+
+        target = "薪资面议，欢迎沟通"
+        output = self._model_output("hr-1", target, reply=self.DEFERRAL_REPLY)
+        result = self._decide(
+            self._view(("hr-1", MessageDirection.INBOUND, target)), output, floor=12,
+        )
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertNotIn("below_salary_floor", decision.human_reason_codes)
+        self.assertFalse(decision.skip_top_actions)
 
 
 if __name__ == "__main__":
