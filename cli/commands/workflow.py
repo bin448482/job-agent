@@ -158,6 +158,10 @@ def _new_operation_id(workflow_id: str) -> str | None:
         from .unread_messages import new_operation_id
 
         return new_operation_id()
+    if workflow_id == "unread_reply":
+        from .unread_reply import new_operation_id
+
+        return new_operation_id()
     if workflow_id == "chat_shortcut":
         from .chat_shortcut import new_operation_id
 
@@ -214,8 +218,8 @@ def _call_with_device_hold(workflow_id: str, call: Any, args: Any) -> int:
 
     serial = getattr(args, "serial", None)
     if workflow_id not in {
-        "inbox_verify", "inbox_reply", "unread_messages", "message_cleanup",
-        "new_jobs", "chat_shortcut",
+        "inbox_verify", "inbox_reply", "unread_messages", "unread_reply",
+        "message_cleanup", "new_jobs", "chat_shortcut",
     } or not isinstance(serial, str) or not serial.strip():
         return int(call())
     args.serial = serial.strip()
@@ -360,14 +364,14 @@ def workflow_command(args: argparse.Namespace) -> int:
         }, separators=(",", ":")))
         return 2
 
-    if db_override is not None and workflow_id != "unread-messages":
+    if db_override is not None and workflow_id not in {"unread-messages", "unread-reply"}:
         if workflow_id == "new-jobs":
             print(json.dumps({
                 "workflow": "new_jobs", "status": "failed", "reason": "db_override_unsupported",
                 "errors": ["db_override_unsupported"],
             }, separators=(",", ":")))
         else:
-            print("Error: --db is only supported with unread-messages", file=sys.stderr)
+            print("Error: --db is only supported with unread-messages and unread-reply", file=sys.stderr)
         return 2
 
     unread_options_requested = getattr(args, "max_conversations", None) is not None
@@ -409,6 +413,11 @@ def workflow_command(args: argparse.Namespace) -> int:
         from .unread_messages import unread_messages_command
 
         return _dispatch_logged("unread_messages", lambda: unread_messages_command(args), args)
+
+    if workflow_id == "unread-reply":
+        from .unread_reply import unread_reply_command
+
+        return _dispatch_logged("unread_reply", lambda: unread_reply_command(args), args)
 
     if not workflow_id:
         print("Error: workflow_id is required", file=sys.stderr)

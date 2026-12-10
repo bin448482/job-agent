@@ -4,7 +4,7 @@
 
 2026-12-10 T7：`records.py` 新增 `acquire_device_hold(serial)`，以去除首尾空白的设备 serial SHA-256 为同机 OS 锁键，不依赖业务库、decision 或工作树；忙时返回 None，进程退出自动释放。CLI 六种设备入口共用该锁，不承诺跨主机。`record_hr_followup_verification(ctx, decision_id, *, verification)` 通过 BEGIN IMMEDIATE 只更新 pending 待办的 verification/updated_at，保留其它 payload 与 action 字段，终态返回 False；仅接受已知状态/原因码、有效时间与相对证据引用。成功 verified 也保存以清除旧 missing 等展示依据。会话键统一引用 database.queries.boss_conversation_key；预留复用 has_unresolved_inbox_send，禁止同会话未决人工/自动回复和会话级图动作下的新人工发送。`monitor.py.SUMMARY_COUNTS` 的 unread/cleanup 增加 skipped_pending_followup，另增 inbox_verify/inbox_reply 的选中、状态与结清计数；journal 只记枚举和计数，不写正文/路径。仅离线已实施，未实机。
 
-本目录实现求职工作流的业务编排、持久化边界和 BOSS 专属支持能力。当前对外可见的工作流由 CLI 分为 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup`（只读 dry-run 与正式删除两种模式）四个入口；根目录保留通用决定管线与共享运行时，`boss/` 承载 BOSS 专属工作流、页面语义和恢复逻辑。
+本目录实现求职工作流的业务编排、持久化边界和 BOSS 专属支持能力。当前对外可见的工作流由 CLI 分为 `new-jobs`、`unread-messages`、`unread-reply`（单会话回复）、`chat-shortcut` 和 `cleanup`（只读 dry-run 与正式删除两种模式）；根目录保留通用决定管线与共享运行时，`boss/` 承载 BOSS 专属工作流、页面语义和恢复逻辑。
 
 ## 目录职责
 
@@ -26,7 +26,7 @@
 
 | 类别 | 当前文件 | 职责 |
 |---|---|---|
-| CLI 可见业务入口 | `boss/new_jobs.py`、`boss/unread_messages.py`、`boss/chat_shortcut.py`、`boss/message_cleanup.py` | 接收参数、执行一个明确的业务批次或单次动作；对外工作流入口为 `new-jobs`、`unread-messages`、`chat-shortcut` 与 `cleanup`（只读 dry-run / 正式删除）。 |
+| CLI 可见业务入口 | `boss/new_jobs.py`、`boss/unread_messages.py`、`boss/unread_reply.py`、`boss/chat_shortcut.py`、`boss/message_cleanup.py` | 接收参数、执行一个明确的业务批次或单次动作；对外工作流入口为 `new-jobs`、`unread-messages`、`unread-reply`、`chat-shortcut` 与 `cleanup`（只读 dry-run / 正式删除）。 |
 | 图编排与检查点 | `boss/unread_graph.py`、`boss/checkpoint.py`、`boss/graph_runtime.py` | 保存未读工作流的节点顺序、条件边、恢复状态和 LangGraph/SqliteSaver 装配。 |
 | 采集、语义与视觉 | `boss/unread_capture.py`、`boss/hr_decision.py`、`boss/unread_visual.py` | 分别负责会话采集、HR 语义判定和受限截图审核；不直接发送或删除。 |
 | 异常恢复 | `boss/unread_recovery.py` | 识别弹窗、保存现场、生成恢复候选并执行单步复核。 |
@@ -145,6 +145,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `__init__.py`：按请求惰性导出 BOSS 工作流入口、结果类型、HR 语义接口和未读图接口。
 - `new_jobs.py`：新职位批次工作流。
 - `unread_messages.py`：未读工作流正式入口的薄包装，并保留列表读取、决策视图、发送预留等图节点 helper。
+- `unread_reply.py`：单会话回复入口编排，按会话键/item_id 定位并回复一个已保存会话（当前视口、不补读历史），复用 `unread_capture`/`unread_visual`/`hr_decision`/`records`；默认不发送、unknown 不重放、复用九表审计。
 - `unread_graph.py`：未读 HR 正式 `StateGraph`，串联页面/筛选/列表/采集/判断/动作/回复/恢复/收尾节点；阶段 A 把上下文视觉审核（`review_context_frame`）与 HR 意图推理（`infer_hr_intent`）拆为只读节点，由 `merge_conversation_results` 校验、`persist_conversation_results` 串行写审核/快照/决定/计数/断点；阶段 B 让 `open_capture` 在同一 superstep 并行启动上述两个只读分支，用列表汇合边等待两者后再进入 `merge_conversation_results`，设备动作、SQLite、证据序号、计数与动作预留仍只在串行节点；分支代码可能运行在工作线程，不得访问业务库连接（`hr_reply_state`/`previous_hr_decision` 已在 `open_capture` 串行预取），句柄缺失时 `infer_hr_intent` 返回 `recompute` 由串行节点 `infer_hr_intent_serial` 按已存快照补算，不重放设备动作；含聊天正文的采集与草稿只存 `_UnreadRuntime` 本进程句柄，图状态仅存枚举、原因码、相对证据引用与短句柄。阶段 C/D 在 `decide`/`persist` 之后、`resume_action` 之前增加 `review_top_entries`：仅当任一顶部动作被授权时，用 `capture_frame_ref` 同一聊天帧发一次 `unread_top_entries/entry_check` 联合审核，三入口状态按会话暂存并由三个串行动作首次消费（可操作即同帧点击一次并标记失效，请求中/已完成跳过，缺失/不可判读回退单入口重采审核），避免用陈旧授权；采集新会话与收尾时释放缓存。新增 `_timed` 装饰器与 `phase_timings` 输出按真实单调时钟记录 capture/context_review/hr_intent/merge/persist/top_entries/resume/wechat/phone/reply 阶段耗时（merge 另记 `wait_ms`），仅含阶段名、起止、耗时/等待与状态词，不含正文或证据路径。图节点另经 `_node_monitor` 统一发出 `node.start/node.end`（含 node 名、`branch`、`thread`、耗时、状态），并行两分支（`review_context_frame`=`context_review`、`infer_hr_intent`=`hr_intent`）各自记录以便观察重叠；`merge_conversation_results` 另发 `merge`（含 `wait_ms`）；LLM 调用把 `Journal` 与 stage 传入 `request_json`/视觉审核，发出 `llm.request/response/error`。节点边界检查 `stop_requested`，命中时以 `terminal=stopped`/`status=stopped`/`reason=stop_requested` 干净停止并记 `guard.stop`，不开始新动作；`finalize`/`restore_filter`/`finish_conversation` 不受停止阻断，`finalize` 对 `stopped` 只写检查点、不关闭操作，保留可续接现场。
 - `unread_capture.py`：登记 observation、打开或恢复待办会话、采集双方消息/附件请求/平台提示、保存读取范围和完整或部分快照；打开后只读向上补读 JD 历史并按稳定键去重合并，回位后只核对最新一条业务消息与目标入站（忽略系统提示行、不整屏全等），失败以 `history_restore_unconfirmed` 暂停；`prepare_capture`/`commit_capture` 把构造采集上下文档与提交正式消息/完整快照拆开，供只读审核与串行持久化节点衔接。会话键由 `records.register_boss_hr` 统一派生：公司+联系人 → 仅裁剪/合并空白规范化的 `boss:contact:<sha256(公司\x1f联系人)[:32]>`，同公司同名碰撞直接复用；缺公司 → `boss:message:<sha256(联系人\x1f预览哈希)[:32]>`，其中预览哈希为消息列表 `tv_msg` 原文的 SHA-256；二次采集/续接可传入已保存键（`capture_current_chat`/`_register_conversation` 支持透传）。同一 `(conversation_key, message_key)` 且身份字段一致时证据幂等复用，不一致仍报 `hr_evidence_message_key_conflict`。
 - `hr_decision.py`：HR v2 语义决策、证据/事实/业务边界校验及独立等待话术适配；不写库、不操作设备、不发送。
@@ -168,6 +169,7 @@ CLI
 │                     -> unread_capture.py / hr_decision.py / unread_visual.py
 │                     -> unread_recovery.py / checkpoint.py / graph_runtime.py
 │                     -> actions/boss + records.py
+├── unread-reply  -> boss/unread_reply.py  -> unread_capture/unread_visual/hr_decision + actions/boss + records.py（单会话、不补读历史）
 ├── chat-shortcut -> boss/chat_shortcut.py -> actions/boss
 └── cleanup       -> boss/message_cleanup.py -> actions/boss（dry-run：只读 B3；--delete：B3 筛选/列表 + B4 删除 + records）
 ```

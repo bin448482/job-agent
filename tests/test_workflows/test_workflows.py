@@ -1780,5 +1780,300 @@ class RejectedDeleteRecordTests(unittest.TestCase):
             )
 
 
+class UnreadReplyEntryTests(unittest.TestCase):
+    """单会话回复入口：定位/打开/读取、决策、视觉审核、发送一次与幂等审计。"""
+
+    DISCLOSURE = "求职智能体代为与您沟通"
+    CONVERSATION_KEY = "boss:contact:synthetic"
+    CONTACT = "合成联系人"
+    COMPANY = "合成公司"
+
+    def _profile(self) -> Profile:
+        """构造不含个人事实、披露文案固定的合成画像。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=0),
+            identity=ProfileIdentity(
+                disclosure=self.DISCLOSURE, first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            facts=[],
+        )
+
+    def _ctx(self, operation_id: str = "op-unread-reply") -> RunContext:
+        """建立内存业务库并登记目标会话行，返回运行上下文。"""
+
+        from database.models import HRConversation
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                contact_name=self.CONTACT, company=self.COMPANY, position="合成职位",
+            ))
+        return RunContext(connection=connection, operation_id=operation_id, max_seconds=120)
+
+    def _ref(self) -> ConversationRef:
+        """目标会话列表引用：公司+联系人身份。"""
+
+        return ConversationRef(contact=self.CONTACT, company=self.COMPANY)
+
+    def _view(self) -> ConversationView:
+        """只含一条出站和一条入站的合成聊天视口。"""
+
+        return ConversationView(
+            ref=self._ref(),
+            messages=(
+                Message(message_id="m1", direction=MessageDirection.OUTBOUND,
+                        type=MessageType.TEXT, content="您好", order=0),
+                Message(message_id="m2", direction=MessageDirection.INBOUND,
+                        type=MessageType.TEXT, content="方便聊一下吗", order=1),
+            ),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+            history_start_visible=False,
+        )
+
+    def _summary(self) -> object:
+        """构造与目标身份一致的列表行。"""
+
+        from actions.boss.messages import ConversationKind, ConversationSummary
+
+        return ConversationSummary(
+            ref=self._ref(), kind=ConversationKind.HR, unread=True,
+        )
+
+    def _actions(self, *, items=None, open_error=None, send_behavior="performed"):
+        """构造假设备动作：只在内存中返回列表/会话并记录发送与滚动调用。"""
+
+        from actions.boss.types import ListPage
+
+        view = self._view()
+        listing_items = tuple(items if items is not None else [self._summary()])
+        calls = {"send": [], "attempt": 0, "verify_identity": []}
+
+        class _FakeActions:
+            boss_package = "com.hpbr.bosszhipin"
+
+            def inspect_page(self, *, timeout_s):
+                return PageState(kind=PageKind.MESSAGES, package=self.boss_package)
+
+            def open_messages(self, *, timeout_s):
+                return PageState(kind=PageKind.MESSAGES, package=self.boss_package)
+
+            def read_conversation_list(self, *, timeout_s):
+                return ListPage(
+                    items=listing_items,
+                    page=PageState(kind=PageKind.MESSAGES, package=self.boss_package),
+                )
+
+            def open_conversation(self, ref, *, timeout_s):
+                if open_error is not None:
+                    raise open_error
+                return view
+
+            def read_conversation(self, *, expected_ref, timeout_s):
+                return view
+
+            def send_text(self, ref, text, *, keyboard_package, timeout_s,
+                          verify_identity=True, before_send=None):
+                calls["verify_identity"].append(verify_identity)
+                calls["attempt"] += 1
+                if before_send is not None and not before_send():
+                    raise BossActionError(
+                        reason="input_review_rejected", page=None, trace_id=None,
+                        operation_id="op", effect_may_have_occurred=False,
+                    )
+                if send_behavior == "unknown":
+                    raise BossActionError(
+                        reason="timeout", page=None, trace_id=None,
+                        operation_id="op", effect_may_have_occurred=True,
+                    )
+                calls["send"].append(text)
+                return SimpleNamespace(
+                    status="performed", reason=None, new_outbound_messages=1,
+                    input_method_prepare="ready", input_method_restore="restored",
+                    page=None,
+                )
+
+            def scroll_conversations(self, *args, **kwargs):
+                raise AssertionError("single-session entry must not scroll list")
+
+            def scroll_conversation(self, *args, **kwargs):
+                raise AssertionError("single-session entry must not backfill history")
+
+        return _FakeActions(), calls
+
+    def _run(self, ctx, actions, *, reply_text="好的，简单介绍一下这个岗位吧",
+             mode="draft", intent="interested", authorize=True, review_route="proceed"):
+        """在补丁化的模型/视觉边界上运行一次单会话回复。"""
+
+        parameters = {
+            "intent": intent, "response_mode": mode,
+            "human_reason_codes": [] if mode == "draft" else ["other_review_required"],
+            "sub_intents": [], "evidence_message_keys": ["m2"],
+            "used_fact_keys": [], "missing_fact_keys": [], "todo_required": False,
+            "profile_revision": 0, "prompt_version": "", "prompt_sha256": "",
+        }
+        frame = SimpleNamespace(reference="frame-synthetic")
+        with patch(
+            "workflows.boss.unread_reply._model_result",
+            return_value=(parameters, reply_text if mode == "draft" else None),
+        ), patch(
+            "workflows.boss.unread_reply.capture_frame", return_value=frame,
+        ), patch(
+            "workflows.boss.unread_reply._recast_frame",
+            lambda frame, role, caption: frame,
+        ), patch(
+            "workflows.boss.unread_reply.review_stage",
+            return_value=SimpleNamespace(route=review_route, status="held", reason=None),
+        ):
+            from workflows.boss.unread_reply import run_unread_reply
+
+            return run_unread_reply(
+                ctx, actions, settings=Settings(), profile=self._profile(),
+                conversation=self.CONVERSATION_KEY, authorize_replies=authorize,
+                keyboard_package="synthetic.ime",
+            )
+
+    def _reply_states(self, ctx) -> list[str | None]:
+        """读取本次运行的 hr_reply 审计结果序列。"""
+
+        return [
+            row["action_result"] for row in ctx.connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE decision_type = 'hr_reply' ORDER BY id"
+            )
+        ]
+
+    def test_draft_with_authorization_sends_once_and_audits(self):
+        """草稿且已授权时只点一次发送，并写入 hr_decision/hr_reply 审计。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions()
+        result = self._run(ctx, actions, authorize=True)
+
+        self.assertEqual(result["status"], "sent")
+        self.assertEqual(result["action_result"], "performed")
+        self.assertEqual(result["response_mode"], "draft")
+        self.assertEqual(calls["send"], ["好的，简单介绍一下这个岗位吧"])
+        self.assertEqual(calls["attempt"], 1)
+        self.assertFalse(calls["verify_identity"][0])
+        self.assertEqual(self._reply_states(ctx), ["performed"])
+        self.assertIsNotNone(result["message_key"])
+
+    def test_missing_authorization_never_sends(self):
+        """未授权时不发送，返回 not_authorized 且零点击。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions()
+        result = self._run(ctx, actions, authorize=False)
+
+        self.assertEqual(result["status"], "not_authorized")
+        self.assertEqual(calls["attempt"], 0)
+        self.assertEqual(calls["send"], [])
+
+    def test_human_review_returns_no_reply_without_sending(self):
+        """human_review 决策返回 no_reply 且零发送。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions()
+        result = self._run(ctx, actions, mode="human_review", intent="needs_human")
+
+        self.assertEqual(result["status"], "no_reply")
+        self.assertEqual(calls["attempt"], 0)
+
+    def test_none_decision_returns_no_reply_without_sending(self):
+        """none 决策返回 no_reply 且零发送。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions()
+        result = self._run(ctx, actions, mode="none", intent="not_interested")
+
+        self.assertEqual(result["status"], "no_reply")
+        self.assertEqual(calls["attempt"], 0)
+
+    def test_conversation_not_on_list_returns_not_found(self):
+        """目标会话不在当前列表视口时返回 not_found 且不翻页、不发送。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions(items=[])
+        result = self._run(ctx, actions)
+
+        self.assertEqual(result["status"], "not_found")
+        self.assertEqual(calls["attempt"], 0)
+
+    def test_identity_ambiguity_returns_blocked(self):
+        """同身份多行时返回 blocked 且不打开、不发送。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions(items=[self._summary(), self._summary()])
+        result = self._run(ctx, actions)
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["reason"], "conversation_identity_ambiguous")
+        self.assertEqual(calls["attempt"], 0)
+
+    def test_performed_reply_is_not_sent_twice(self):
+        """同一入站已有 performed 回复时再次运行不再发送。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions()
+        first = self._run(ctx, actions)
+        self.assertEqual(first["status"], "sent")
+
+        second_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-unread-reply-2", max_seconds=120,
+        )
+        second = self._run(second_ctx, actions)
+        self.assertEqual(second["status"], "sent")
+        self.assertEqual(second["reason"], "already_sent")
+        self.assertEqual(len(calls["send"]), 1)
+        self.assertEqual(calls["attempt"], 1)
+
+    def test_unknown_reply_blocks_replay(self):
+        """发送结果 unknown 后再次运行返回 blocked 且不重放。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions(send_behavior="unknown")
+        first = self._run(ctx, actions)
+        self.assertEqual(first["status"], "unknown")
+        self.assertEqual(self._reply_states(ctx), ["unknown"])
+
+        second_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-unread-reply-2", max_seconds=120,
+        )
+        second = self._run(second_ctx, actions)
+        self.assertEqual(second["status"], "blocked")
+        self.assertEqual(second["reason"], "reply_unresolved")
+        self.assertEqual(calls["attempt"], 1)
+        self.assertEqual(calls["send"], [])
+
+    def test_visual_hold_prevents_send(self):
+        """输入审核 hold 时 send_text 零点发送并返回 blocked。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions()
+        result = self._run(ctx, actions, review_route="hold")
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["action_result"], "not_performed")
+        self.assertEqual(calls["send"], [])
+        self.assertEqual(self._reply_states(ctx), ["not_performed"])
+
+    def test_phase_timings_report_required_phases(self):
+        """结果按固定阶段键报告耗时，缺省阶段也给出零值。"""
+
+        ctx = self._ctx()
+        actions, _ = self._actions()
+        result = self._run(ctx, actions)
+
+        self.assertEqual(
+            set(result["phase_timings"]),
+            {"locate", "open", "read", "decide", "review_send", "send"},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1115,3 +1115,31 @@ python -m unittest discover -s tests -v
 测试（合成假设备/动作/恢复，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `UnreadRejectedDeleteTests`（未授权零删除+`not_authorized`、唯一命中删除一次+计数+继续、身份歧义/缺失零删除+`skipped`、`not_performed` 有界恢复后重试一次成功、恢复被拒/失败不再重试、第二次失败无第三次、`unknown` 零重试停止、审计失败不重试、非拒绝意图永不删除、恢复计划选“删除”候选被程序拒绝）与 `RejectedDeleteRecordTests`（审计行字段与非法结果拒绝）；`tests/test_cli/test_workflow.py` 新增 `TestUnreadDeleteRejectedAuthorization`（参数默认关闭、显式透传、缺省 False）。`python -m unittest discover -s tests -q` 475 项通过；`python -m unittest discover -s tests/test_workflows -q` 60 项通过；`git diff --check` 无错误。
 
 本轮未操作真实手机、ADB、真实模型或正式业务库，未实机验证删除；不宣称未读工作流或删除已实机通过。真实设备上“已读会话可能从“未读”筛选列表消失”的可见性边界未证明，此时按合同记为 `skipped_identity_unresolved` 且不删除。
+
+## 2026-12-10 单会话回复入口 unread-reply（离线完成，未实机）
+
+背景：自动生成回复只存在于批量未读工作流（扫描列表、采集、补读历史，单会话数分钟）；`locate_message`/`locate_conversation` 只读，`inbox reply` 只能发人工原文。新增单会话入口，复用现有构件完成“按会话键定位→打开→读取当前视口→语义决策→视觉审核→发一次文字→审计”，不扫描列表多屏、不补读历史、不点顶部动作、不删除。
+
+CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conversation_key|item_id> [--db PATH] [--authorize-replies] [--max-seconds N] [--monitor|--quiet]`。`--conversation` 必填；`--authorize-replies` 默认关闭。输出单行 JSON：`status`（`sent|no_reply|not_authorized|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key` 与 `phase_timings`（locate/open/read/decide/review_send/send）。退出码：`sent`/`no_reply`=0，其余业务终态=1，参数/预检/配置错误=2。
+
+编排（`workflows/boss/unread_reply.py`）：
+
+1. 先跑与 `unread-messages` 相同的 `check_llm_preflight`/`load_profile` 与既有数据库校验（`quick_check` + 九表）；失败时不构建设备。
+2. 按会话键或 Inbox `item_id` 解析目标 `conversation_key`；从九表取已保存 `ConversationRef`（优先最近 `hr_capture.ref`，回退 `hr_conversations` 展示字段），取不到返回 `not_found`，不猜身份。
+3. `inspect_page`/必要时 `open_messages` 回到消息列表，`read_conversation_list` 只在当前视口用 `matches_conversation_ref` 唯一匹配定位（不翻页、不调用 `scroll_conversations`）；无命中 `not_found`，多命中 `blocked`（`conversation_identity_ambiguous`）。
+4. `open_conversation` → `read_conversation(expected_ref=...)` 取当前视口，**不补读历史**（不调用 `scroll_conversation`/`collect_conversation_history`）；当前视口无带正文入站则 `no_reply`。
+5. 用 `_target_message_key` 按与批量采集相同规则派生目标入站 `message_key`；`hr_reply_state` 幂等：`performed`→`sent`/`already_sent` 不重发，`pending`/`unknown`→`blocked` 不重放。
+6. 复用 `_disclosure_status`（仅当前视口 + 是否已到起点）与 `_model_result`/`decide_hr_intent` 得到 `response_mode`/`intent`/草稿；`human_review`/`none`/无草稿→`no_reply`，不生成等待话术；草稿但未授权→`not_authorized`，均零发送。
+7. 发送路径先 `create_hr_operation`+`save_hr_evidence`+`save_hr_decision`（复用 `hr_decision`），再 `reserve_hr_reply`（复用 `hr_reply` 去重）；任一登记失败即 `blocked`、不发送。
+8. `send_text(..., verify_identity=False, before_send=审核回调)` 只点一次：`before_send` 采集输入帧并跑 `unread_reply/input_check`，hold 时零点发送；`performed` 且新增出站为 1 后采集 after 帧与 before 帧跑 `unread_reply/send_check`，hold 或取帧失败记为 `unknown`。
+9. `performed`→`record_hr_reply_result(sent)`（唯一核验出站，复用 `_outbound_record`）；`unknown` 保留现场、不重试；`not_performed` 记 `not_performed` 并返回 `blocked`。`phase_timings` 用单调时钟累计六个阶段耗时。
+
+性能目标：单次典型耗时（无并发模型负载时）约一分钟内；实际耗时由 `phase_timings` 报告，未实机校准。
+
+限制与未覆盖：只在消息列表当前视口定位，目标不在当前屏返回 `not_found`（不翻页）；不补读历史，`disclosure_status` 在长会话未到起点时通常为 `unknown`，此时按既有规则转人工/`no_reply`；不执行简历/微信/电话/删除；复用九表 `hr_decision`/`hr_reply` 审计，未新增表。
+
+实现文件：`cli/main.py`（`--conversation` 与路由/`--db` 白名单）、`cli/commands/unread_reply.py`、`cli/commands/workflow.py`（分派、`operation_id`、设备锁白名单）、`workflows/boss/unread_reply.py`。未改 `unread_graph.py` 节点/路由、`actions/`、`database/`、`llm/` 提示词。
+
+测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `UnreadReplyEntryTests`（草稿+授权发送一次并写审计、未授权零发送、`human_review`/`none` 零发送、定位不到 `not_found`、身份歧义 `blocked`、`performed` 不重复发送、`unknown` 阻断重放、视觉 hold 零点发送、`phase_timings` 固定键）10 方法；`tests/test_cli/test_workflow.py` 新增 `TestUnreadReplyCommand`（解析默认关闭授权、单行 JSON 与授权透传、`not_authorized` 退出码 1、缺 `--conversation`/`--serial` 退出码 2）5 方法。`python -m unittest discover -s tests -q` 480 项通过；`python -m unittest discover -s tests/test_workflows -q` 70 项通过；`git diff --check` 无错误。
+
+本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；单会话回复入口**未实机验证**，不宣称实机通过。

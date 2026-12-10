@@ -80,7 +80,7 @@ python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL
 
 `reply` 命令即本条授权：UTF-8 文件中的原文及换行保持不变，不追加披露、不二次确认；拒绝空白文本。每次发送重新核对目标入站，只发送一次。成功后将同会话最新入站的 pending 记为 answered，更早片段记为 superseded；未知发送保留审计，不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；`dismiss` 仍可用于人工收尾。
 
-所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90）、`--monitor` 或 `--quiet`，沿用下述监控入口。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是九表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
+所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90）、`--monitor` 或 `--quiet`，沿用下述监控入口。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是九表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
 
 未读 HR 批次入口为 `python -m cli workflow unread-messages --serial SERIAL`。其发送与顶部动作各自需要独立授权：`--authorize-replies`（文本回复）、`--authorize-resume`、`--authorize-wechat`、`--authorize-phone`。明确拒绝（`intent=rejected`）后的手机端会话删除默认关闭，需单独 `--authorize-delete-rejected`：
 
@@ -89,6 +89,18 @@ python -m cli workflow unread-messages --serial SERIAL --authorize-delete-reject
 ```
 
 该删除只作用于手机端会话（B4 `delete_conversation`），保留本地 `hr_conversations`/`hr_messages` 记录；每次尝试写一条 `rejected_delete` 审计决定。结果 `unknown` 或 `effect_may_have_occurred=true` 一律立即停止且不重试；只有“确定无副作用”的失败允许一次有界恢复后再试一次，仍失败即停止。该功能默认关闭，且尚未实机验证。
+
+## 单会话回复入口
+
+批量未读工作流要扫描列表、采集并补读历史，单个会话耗时较长。若已有一个会话需要回复，可用单会话入口只处理它：
+
+```powershell
+python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM --authorize-replies
+```
+
+`--conversation` 必填，接受精确 `conversation_key` 或 Inbox `item_id`，且该会话必须已在业务库保存；`--authorize-replies` 默认关闭，未开启时只做决策与审计、绝不发送。命令按“回到消息列表 → 在当前视口定位该会话 → 打开 → 读取当前视口 → 语义决策 → 视觉审核 → 发一次 → 审计”执行，并输出单行 JSON：`status`（`sent|no_reply|not_authorized|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key` 与 `phase_timings`。
+
+限制：只在消息列表**当前视口**定位目标，不翻页、不扫描列表多屏、不补读聊天历史；目标不在当前屏时返回 `not_found`。不点顶部动作、不删除。决策非 `draft`（`human_review`/`none` 等）或没有草稿时返回 `no_reply`，不生成等待话术；只有 `draft` 且显式授权才发送。发送前复用批量回复同一视觉审核点（`unread_reply/input_check` 与 `send_check`），任一审核 hold 时不发送或记为 unknown。同一入站 `message_key` 已有 `performed` 回复时不重复发送（返回 `sent` 且 `reason=already_sent`），已有 `pending`/`unknown` 时返回 `blocked` 且不重放。典型单次耗时目标约一分钟内。该入口复用九表已有 `hr_decision`/`hr_reply` 审计类型，未新增表；**尚未实机验证**。
 
 ## 运行监控
 
