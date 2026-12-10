@@ -7,12 +7,12 @@
 - **本仓库自身的技术栈与运行环境**：运行时使用 Python 标准库、Pydantic v2、SQLite、Android SDK Platform-Tools ADB；自动检查使用标准库 unittest。开发期 `evals/promptfoo/` 另需 Node.js/npm 和固定版本 Promptfoo，不进入运行时依赖。
 - **消费方运行环境**：`actions/device/` 提供设备原语（原第一层 D0–D3 设备接口）；`actions/boss/` 提供 B0导航、B1职位、B2沟通发送、B3会话读取、B4会话删除；`workflows/boss/new_jobs.py` 编排新职位批次，`workflows/boss/unread_messages.py` 编排未读 HR，`workflows/boss/message_cleanup.py` 提供只读 dry-run 清理扫描与有删除副作用的正式清理批次；CLI 入口为 `python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]`、`python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]`、`python -m cli workflow cleanup --serial SERIAL --dry-run` 和 `python -m cli workflow cleanup --serial SERIAL --delete`，均输出单行 JSON；`--evidence-dir` 仅把 B1 open_job 同次点击前后证据写入忽略的本机目录。`cleanup` 必须在 `--dry-run`（只读扫描）与 `--delete`（正式删除：已读筛选、先审计后删除、unknown 停止、恢复筛选）之间显式二选一，互斥且缺省返回 `mode_required`；B4 删除动作已合入 main 并有合成回归，但真实删除仍未实机验收，列表底部 30 天边界仍未证明。
 - **入口与模块关系**：README.md 是项目说明入口；新职位批次状态见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`，未读 HR 语义及工作流状态见 `docs/BOSS直聘_未读消息工作流_实施计划.md` 和 `llm/AGENTS.md`，消息清理（只读 dry-run 与正式删除）状态见 `docs/BOSS直聘_消息清理工作流_实施计划.md`。数据库继续使用现有 SQLite 九表。
-- **项目约束与已知限制**：配置只读 `.env` 文件，不读取系统环境变量；BOSS 新职位批次默认 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`；消息清理保留期默认 `MESSAGE_CLEANUP_DAYS=7`（正整数天，严格按 N 个 24 小时计）。本次未操作真实手机、正式业务库、真实 LLM 或发送真实消息；promptfoo 正式评估仅用合成黄金集，模型配置由所选项目根目录 `.env` 提供，结果写入同根忽略的 `data/evals/`。README 引用前身项目 job-application-openagent 仅作背景，不是本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、llm/profile/*.local.json、llm/profile/private/、.venv/、venv/、Python 缓存和字节码；真实用户画像和真实问答语料只留在本机，禁止提交。
+- **项目约束与已知限制**：配置只读 `.env` 文件，不读取系统环境变量；BOSS 新职位批次默认 `BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`；其固定招呼默认使用通用句，可由本机画像 `new_job_greeting` 覆盖，不调用 LLM，也不要求 `LLM_*` 配置；消息清理保留期默认 `MESSAGE_CLEANUP_DAYS=7`（正整数天，严格按 N 个 24 小时计）。本次未操作真实手机、正式业务库、真实 LLM 或发送真实消息；promptfoo 正式评估仅用合成黄金集，模型配置由所选项目根目录 `.env` 提供，结果写入同根忽略的 `data/evals/`。README 引用前身项目 job-application-openagent 仅作背景，不是本仓库依赖。.gitignore 忽略 data/、.env、*.local.json、llm/profile/*.local.json、llm/profile/private/、.venv/、venv/、Python 缓存和字节码；真实用户画像和真实问答语料只留在本机，禁止提交。
 
 ## 二、根目录索引
 
 - .gitignore：忽略 Python 缓存与字节码、虚拟环境、本机 data/、.env 和 *.local.json；用于避免本机数据与密钥进入 Git。
-- .env.example：本机配置模板，包含批次参数、LLM 及可选 grader 配置键；配置模块只读取 .env、不读取系统环境变量。
+- .env.example：本机配置模板，包含批次参数、未读 HR 的 LLM 及可选 grader 配置键；配置模块只读取 .env、不读取系统环境变量。
 - README.md：项目定位、需求状态、开发纪律及本机开发环境说明。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。

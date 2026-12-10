@@ -17,7 +17,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）与 `doctor monitor` 只读运行观察器转发
   - `query.py`: 数据查询工具
   - `workflow.py`: 保留通用工作流入口，并路由新职位批次、未读 HR、聊天顶部入口和消息清理命令；各工作流分派经 `workflows.monitor.dispatch_run` 统一发出 `run.start/run.end`（工作流名、退出码、耗时），且 journal 使用与该次结果 JSON 相同的 `operation_id`；`dispatch_logged` 开始时向 stderr 提示 `doctor monitor --latest --follow`、结束后按结果 `operation_id` 提示精确 `--operation <id> --follow`（`--quiet` 关闭），`--monitor` 时于 stderr 实时逐行打印 `[ts] event node/branch stage status duration` 脱敏事件
-  - `new_jobs.py`: BOSS 新职位批次专用 CLI，LLM 配置缺失时不创建设备或访问数据库
+  - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句），不校验 LLM 配置
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
   - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON
   - `cleanup.py`: 消息清理入口，`--dry-run` 构建设备执行只读扫描，`--delete` 打开既有业务库执行正式删除批次；二者互斥、缺省 `mode_required`
@@ -51,7 +51,7 @@ python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phon
 python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N] [--monitor | --quiet]
 python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N] [--monitor | --quiet]
 ```
-通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。缺少 LLM 配置时在设备构造和数据库访问前结束。`--help` 不读取 `.env`。
+通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。新职位批次不要求 LLM 配置，不会因缺少 `LLM_*` 提前结束。`--help` 不读取 `.env`。
 
 每次工作流分派（new-jobs、unread-messages、chat-shortcut、cleanup）由 `dispatch_logged` 按工作流预生成 `operation_id` 并注入参数，各命令据此生成结果 JSON，因此该次 journal 文件名与结果里的 `operation_id` 一致。开始向 stderr 提示两行中文（“监控：请另开一个 CLI 终端运行：”与下一行 `  python -m cli doctor monitor --latest --follow`，始终指向最近一次运行；由 `_monitor_hint` 生成，无旧 `monitor: ` 前缀）；分派结束后再按结果 JSON 的 `operation_id` 输出两行中文精确提示 `  python -m cli doctor monitor --operation <id> --follow`，详见 README.md 的“运行监控”小节。stdout 仍为业务单行 JSON，提示不进入 stdout。`--quiet`（与 `--monitor` 互斥，同时给出在参数解析阶段报错）关闭开始与结束提示。`--monitor` 在 stderr 实时逐行打印 `[ts] event node/branch stage status duration` 结构化简文本，只含事件枚举、节点/分支/阶段、状态与耗时，后台线程按 0.75s 轮询该工作流自己的 journal（`operation_id` 由预生成提供，故分派开始即可跟随）、不阻塞或拖慢工作流；运行结束做一次收尾读取，监控读失败只静默降级，绝不改变工作流结果或退出码。二者都不含正文、提示词原文、模型输出、姓名、路径或凭据。
 
@@ -63,7 +63,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N] [--mon
 
 `cleanup` 是消息清理入口，有 `--dry-run` 与 `--delete` 两种互斥模式，二者必须显式给出：都不给返回 `mode_required`，同时给返回 `dry_run_delete_conflict`，都在加载 `Settings`、创建设备或调用动作前完成校验。`--dry-run`：从 `.env` 读取 `MESSAGE_CLEANUP_DAYS`，导航空消息列表并按 B3 读取/滚动做跨屏去重和候选分类，输出单行脱敏计数；不删除、不写库、不保存证据、不切换筛选。`--delete`：打开既有业务库（`create=False`、`quick_check`+九表校验，否则 `database_unavailable`）、登记 `operation_records`、构建设备运行 `run_message_cleanup_delete`（已读筛选、直接以应用筛选后的视口为起点逐屏向下、删除后重读当前视口继续、先审计后删除、unknown 停止、恢复筛选、证据写忽略目录；不再上滑到顶，顶部只在起始页带显式标记时才算证明，否则 `scan_reason=top_not_verified`），结束后写终态；失败返回 `audit_failed`/`workflow_setup_failed`/`workflow_failed`。单条删除预计约 10–20 秒，600 秒预算通常可删除约 20–40 条。`--delete` 只属于 `cleanup`，其他工作流传入返回 `delete_unsupported`。`serial` 必须非空，`--max-seconds` 必须为正整数；`--db`、`--manual`、`--action`、其他工作流授权参数和 `--evidence-dir` 明确拒绝（`*_unsupported`）。`--dry-run` 用于其他工作流返回 `dry_run_unsupported`。结果为单行脱敏 JSON，不含联系人、公司、职位、预览、证据或本机绝对路径；`--delete` 只给相对 `evidence_ref`。真实删除未实机验收。清理批次（dry-run 与 `--delete`）已接入 `workflows.monitor`：事件写入 `data/logs/monitor/<operation_id>.jsonl`，含 `open_messages`/`filter_apply`/`scan.screen`/`candidate`（仅身份短哈希与是否超期）/`reserve`/`delete.start`/`delete.result`/`restore_filter`/`summary`；用户可用 `python -m cli doctor monitor --follow` 观察进程，并用 `doctor monitor --stop-request` 写入停止哨兵，批次在两条删除之间命中后返回 `status=stopped`、`reason=stop_requested`，已发生删除保留且不重试。事件写入失败不影响清理结果。
 
-`--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求LLM，保留配置校验。`--evidence-dir` 可选，按 open_job 操作 ID 与点击次数保存点击前列表截图/XML、目标矩形与点击点、点击后详情截图/XML 和标注 HTML；目录建议放在忽略的 `data/acceptance` 下，传入后会增加本机诊断设备读取，默认不启用。
+`--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求 LLM，也不校验 LLM 配置；画像 `new_job_greeting` 可覆盖默认句。`--evidence-dir` 可选，按 open_job 操作 ID 与点击次数保存点击前列表截图/XML、目标矩形与点击点、点击后详情截图/XML 和标注 HTML；目录建议放在忽略的 `data/acceptance` 下，传入后会增加本机诊断设备读取，默认不启用。
 
 ## 依赖
 

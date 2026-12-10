@@ -9,15 +9,24 @@ from actions.boss import BossActions
 from config.settings import Settings
 from database.queries import open_db
 from actions.device import AndroidAdbDevice, TraceContext
+from llm.preflight import load_profile
+from llm.schemas import Profile
 from workflows.boss.new_jobs import new_operation_id, run_new_job_batch
 from workflows.context import RunContext
-from workflows.llm import LLMError, compose_greeting, validate_llm_settings
+from workflows.llm import compose_greeting
 
 from .._output import emit_json as _emit
 
 
+def _load_profile() -> Profile | None:
+    """读取本机画像用于招呼覆盖；文件缺失或非法时返回 None，不阻断批次。"""
+
+    profile_path = Path.cwd().resolve() / "llm" / "profile" / "profile.local.json"
+    return load_profile(profile_path).profile
+
+
 def new_jobs_command(args: object) -> int:
-    """校验 LLM 配置后创建设备 facade 并运行一次新职位批次。"""
+    """加载本机画像后创建设备 facade 并运行一次新职位批次。"""
 
     settings: Settings = getattr(args, "settings")
     operation_id = getattr(args, "operation_id", None) or new_operation_id()
@@ -38,24 +47,7 @@ def new_jobs_command(args: object) -> int:
             "max_seconds": max_seconds,
             "remaining_seconds": max_seconds,
         }, 2)
-    try:
-        validate_llm_settings(settings)
-    except LLMError as error:
-        return _emit({
-            "operation_id": operation_id,
-            "workflow": "new_jobs",
-            "status": "failed",
-            "reason": error.reason,
-            "jobs_seen": 0,
-            "jobs_saved": 0,
-            "duplicates_skipped": 0,
-            "contacts_started": 0,
-            "greetings_sent": 0,
-            "errors": [error.reason],
-            "input_method_results": [],
-            "max_seconds": max_seconds,
-            "remaining_seconds": max_seconds,
-        }, 1)
+    greeting = compose_greeting(_load_profile())
 
     db_path = Path(settings.db_path)
     if str(db_path) != ":memory:":
@@ -79,9 +71,7 @@ def new_jobs_command(args: object) -> int:
         result = run_new_job_batch(
             ctx,
             actions,
-            compose_greeting=lambda job: compose_greeting(
-                job, settings, timeout_s=ctx.remaining_seconds(),
-            ),
+            compose_greeting=lambda job: greeting,
             keyboard_package=settings.adb_keyboard_package,
             batch_size=settings.batch_size,
             daily_job_limit=settings.daily_job_limit,

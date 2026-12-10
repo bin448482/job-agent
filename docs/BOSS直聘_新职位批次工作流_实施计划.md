@@ -290,7 +290,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual --evidence-dir data/acc
 ```text
 前置检查 → 探测新职位通知 → 打开新职位列表
 → 依次读取职位卡片、打开详情、保存记录
-→ 生成招呼 → 点击沟通 → 发送招呼 → 核验
+→ 取得固定招呼 → 点击沟通 → 发送招呼 → 核验
 → 返回列表继续，直到目标完成、列表到底或安全停止
 → 关闭批次并报告
 ```
@@ -299,7 +299,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual --evidence-dir data/acc
 
 - 不逐职位做“是否投递”的 LLM 评估。参考实现里 `new_job` 模式没有这一步；推荐卡选择属于另一条推荐流程。
 - 不扫描/回复未读 HR，不清理会话，不做定时或跨平台通用流程。
-- 不内置固定招呼模板；招呼由用户或 LLM 生成，失败就不发送。
+- 不做逐职位招呼模板；批次发送一条通用固定招呼（可由本机画像 `new_job_greeting` 覆盖），不调用 LLM。
 - 结果未知时不重试同一职位或同一批次。
 
 ## 2 参考实现的真实流程
@@ -330,7 +330,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual --evidence-dir data/acc
 | B1 职位列表/详情 | 已实现并只读冒烟 | 可使用 |
 | B2 开启沟通/发送 | 已实现详情/会话核对、真实新职位确认文案、单次文本发送、输入后消息序列基线及失败/发送中状态检查；仅离线检查 | 真实输入法、控件、消息 ID/时间证据及发送状态标记待实机验证 |
 | 数据库 | 表结构可用 | 可直接记录 |
-| LLM | 已接入现有 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`、`LLM_TIMEOUT_S` 的 OpenAI 兼容招呼生成 | 仅本机假 HTTP 服务检查；真实服务未调用 |
+| 固定招呼 | 使用通用默认句，可由本机画像 `new_job_greeting` 覆盖；不调用 LLM，也不要求 `LLM_*` 配置 | 仅离线 CLI 检查；真实发送未在本轮验证 |
 
 完整工作流代码已补齐上述缺口；代码与离线临时检查完成，仍须协调端独立验收并后续实机验证。
 
@@ -352,9 +352,9 @@ flowchart TD
     G --> H[保存职位、别名、发现]
     H --> I{详情身份一致?}
     I -- 否 --> P[paused<br/>保留现场]
-    I -- 是 --> J[生成招呼正文]
-    J -- 失败 --> P
-    J -- 成功 --> K[点击继续/立即沟通]
+    I -- 是 --> J[取得固定招呼]
+    J -- 文案校验失败 --> P
+    J -- 通过 --> K[点击继续/立即沟通]
     K --> L{确认进入目标聊天?}
     L -- 否 --> P
     L -- 是 --> M[发送招呼]
@@ -378,14 +378,14 @@ flowchart TD
 
 | 步骤 | 调用 | 成功依据 | 失败/停止 |
 |---|---|---|---|
-| 前置检查 | `get_state`、LLM 校验、冷却/额度查询、残留批次核对 | 设备 ready、配置有效、允许运行 | `skipped` 或 `paused` |
+| 前置检查 | `get_state`、设备/配置检查、冷却/额度查询、残留批次核对 | 设备 ready、配置有效、允许运行 | `skipped` 或 `paused` |
 | 探测通知 | `open_messages` → 只读识别“发布了新职位” | 找到唯一通知 | 无通知 `skipped/no_notification` |
 | 打开列表 | 点击通知进入新职位列表 | 到达职位列表并读到卡片 | 入口失效或页面不符 → `paused` |
 | 读列表 | B1 `read_job_list` / `scroll_jobs("down")` | 返回当前视口 | 空列表、骨架、连续无变化分别处理 |
 | 选卡片 | 跳过已访问、已存在、已沟通/已投递卡片 | 找到下一个可打开卡片 | 无可处理卡片 → 滚动或关闭 |
 | 开详情 | B1 `open_job(ref)` | 详情身份与卡片一致 | 打不开/身份不符 → `paused` |
 | 保存 | 写 `jobs`、`job_listing_aliases`、`job_discoveries` | 事务成功 | 写库失败 → `paused`，不继续点击 |
-| 生成招呼 | `compose_greeting(job)` | 返回非空、符合用户约束的文本 | 失败/空文本 → `paused`，不开启沟通 |
+| 取得固定招呼 | `compose_greeting(profile)` | 画像覆盖值或通用默认句，非空且单行 | 文案为空/跨行/超长 → `paused`，不开启沟通 |
 | 开启沟通 | B2 `start_conversation(ref)` | 进入目标聊天，能看到“由你发起的沟通”、职位名、公司名 | 未确认 → `paused` |
 | 发送招呼 | B2 `send_text(ref, greeting)` | 页面出现新增我方消息 | 结果未知 → `paused`，不重发 |
 | 登记完成 | 写完成决定、更新批次计数 | 计数成功 | 失败 → `paused`，保留现场 |
@@ -483,7 +483,7 @@ workflows/
     __init__.py
     new_jobs.py     本工作流：run_new_job_batch + 结果类型
   records.py        职位、别名、发现、决定、运行收尾
-  llm.py            招呼生成；可选配置校验
+  llm.py            固定招呼：画像覆盖或通用默认句
   context.py        RunContext：SQLite连接、预算、operation_id、动作超时
 ```
 
@@ -501,10 +501,10 @@ def run_new_job_batch(
     """导航到新职位列表，依次保存职位、开启沟通并发送招呼，最后关闭批次。"""
 ```
 
-- `compose_greeting` 与 `keyboard_package` 必须显式传入；招呼生成失败不点击沟通，不回退固定模板。
+- `compose_greeting` 与 `keyboard_package` 必须显式传入；CLI 已传入画像覆盖或通用默认句，不调用模型；批次仍校验文案非空、单行且不超过 500 字符，校验失败不点击沟通。
 - 总预算与 SQLite 连接保存在 `RunContext`；设备动作通过 `BossActions` 公共 facade。
 - 旧的 `workflows/decision.py`、`handlers.py` 通用管线保留，未删除或替换。
-- CLI 为 `python -m cli workflow new-jobs --serial SERIAL [--max-seconds N]`；无需 `--format` 开关且始终输出单行 JSON。只读 `.env`，LLM 配置校验在创建设备对象和打开 SQLite 前完成，stdout 不含正文/密钥。
+- CLI 为 `python -m cli workflow new-jobs --serial SERIAL [--max-seconds N]`；无需 `--format` 开关且始终输出单行 JSON。只读 `.env`；固定招呼不调用 LLM，不要求 `LLM_*` 配置，且画像缺失或非法时回退通用默认句继续；stdout 不含正文/密钥。
 - 输入法恢复预留 5 秒，并受工作流总截止时间约束；发送和恢复状态独立报告，截止时间耗尽后不额外派发恢复命令。
 - 职位详情规范化后通过现有 `job_listing_aliases` 关联回列表身份，薪资/地点变化不改变列表别名；具有同一明确会话 ID 的职位复用同一会话主键。
 
@@ -514,7 +514,7 @@ def run_new_job_batch(
 |---|---|---|
 | P0 | B0 新职位通知探测/打开；列表读取、详情保存、去重、返回列表 | 离线检查完成；待实机检查 |
 | P1 | B2 开启沟通、发送招呼、确认聊天和新增我方消息 | 离线检查完成；待实机检查 |
-| P2 | 招呼生成与前置校验；组装 `run_new_job_batch` | 假 HTTP 检查完成；待实机检查 |
+| P2 | 固定招呼来源（画像覆盖或默认句）与批次组装 | 离线检查完成；待实机检查 |
 | P3 | 批次完成/关闭/额度冷却与单行报告 | 临时 SQLite/假动作完整检查完成；待协调端独立验收 |
 
 当前各项只代表代码与临时检查完成，不代表工作流通过。后续需协调端独立验收，随后由用户按约定进行实机核验。
@@ -532,10 +532,10 @@ python -m unittest data.tmp_checks.test_boss_new_jobs_offline -v
 - 无通知、通知失效、列表骨架、连续无变化、到底；
 - 已存在/已沟通/已投递/别名卡片跳过；
 - 详情身份不符、写库失败、返回列表失败；
-- 招呼生成失败不点击沟通；
+- 招呼文案为空、跨行或超长时不点击沟通；
 - 沟通未确认、发送未知时停止且不重试；
 - 额度/冷却边界、批次关闭与冷却写入。
-- LLM 假 HTTP 成功/错误与 CLI `--help`、LLM 缺失时不构建设备。
+- 画像缺失/非法时仍用默认句运行；CLI `--help` 不读取 `.env`，也不因缺少 `LLM_*` 提前结束。
 
 实机通过标准：
 
@@ -550,7 +550,7 @@ python -m unittest data.tmp_checks.test_boss_new_jobs_offline -v
 
 ## 13 已确认配置与当前结论
 
-配置默认值为 `5 / 10 / 30`；招呼由现有 LLM 配置生成，不做逐职位适配度评估，不回退固定话术；入口仅接受真实 `new_notice`，不将推荐列表当作新职位；旧通用管线保留。
+配置默认值为 `5 / 10 / 30`；固定招呼使用通用默认句，可由本机画像 `new_job_greeting` 覆盖，不调用 LLM，也不要求 `LLM_*` 配置，不做逐职位适配度评估；入口仅接受真实 `new_notice`，不将推荐列表当作新职位；旧通用管线保留。
 
 临时完整检查通过情况及精确命令记在交付报告中。实机验证未执行，因此不声称工作流通过；后续实机需确认通知入口、职位身份、已有会话提示、输入法切换/恢复、发送后新增我方消息和列表返回。
 
@@ -831,3 +831,7 @@ D3删除_wait_input_connection，不再查询dumpsys input_method的mServedView/
 续跑库3/5/3/5→6/9/5/9，结合job3本轮开始库3/5/3/4，最终jobs/discoveries/conversations/messages=6/9/5/9。新增消息合计5：job3固定招呼1、job4/5各平台默认招呼观察1及已验证固定招呼1；本轮verified固定招呼新增3，总5，unknown方向正式消息0，今日completed从2至5，SQLite integrity_check=ok。job1至5均completed，job6 not_contacted；job6导航unknown保留在operation终态，没有伪造发送unknown/已沟通状态。发现新增4为同轮已存在job1再观察及job4/5/6，不做本任务以外清理。
 
 续跑证据data/acceptance/20261205-210003-manual-batch-bb68bf：result.json、progress.json、doctor、逐动作PNG/XML与实际读取ui-*.xml、device-2e7570bf54a94dbb923cee67d3f81f86.jsonl，operation=15b20e9346a340a08b093b4aaa54f1eb。当前视觉实际查看005-send_text-after.png（job4新固定招呼送达）与99-final.png（新职位列表），job3已查看其99-final.png，不据未看图声称视觉核验全部图片。job5发送由全文/方向/新增气泡与trace程序核验，独立证据完整留存。本次仅修输入门槛与等待，不在job6 unknown后扩大修复、继续运行或重放；不合并/release/回收，整体工作流仍未通过。
+
+# 2026-12-10 固定招呼改为画像覆盖与通用默认句
+
+固定招呼不再硬编码在调用链中，也不再依赖 `LLM_BASE_URL`/`LLM_MODEL`/`LLM_API_KEY`：`workflows/llm.py` 改为 `DEFAULT_GREETING` 加 `compose_greeting(profile=None)`，`Profile` 新增可选 `new_job_greeting`（≤500 字符、strip 后非空、不含换行），CLI 在批次前读取本机 `llm/profile/profile.local.json` 并以其覆盖默认句。画像文件缺失、解析失败或未配置该字段时使用默认句“您好，我是个人求职智能体，代为与您沟通”继续批次，不新增对画像的硬依赖；`new-jobs` 不再执行 LLM 配置校验，也不再要求 `LLM_*`。批次仍对最终文案做 strip 非空、换行与长度校验。`llm/profile/profile.example.json`、各层 `AGENTS.md`、README 与 `.env.example` 已同步。本轮仅离线改动，未操作手机、未连接真实库、未调用 LLM；`python -m unittest discover -s tests` 全量 449 tests OK，画像取值/默认句/strip 与非法值拒绝另做一次性脚本核对，整体工作流是否通过仍以实机验收为准。

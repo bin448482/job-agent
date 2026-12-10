@@ -11,7 +11,7 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 - `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令；`doctor adb`/`status` 的 ADB 诊断复用共享只读二进制、server 和唯一设备合同，不启动 server。
 - `query.py`：只读 SQLite 职位/会话查询命令。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup` 路由到专用处理器；数据库路径覆盖仅用于未读，`--action` 仅用于顶部入口，`--dry-run`/`--delete` 仅用于清理。
-- `new_jobs.py`：LLM 配置前置校验、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出。
+- `new_jobs.py`：读取本机画像的 `new_job_greeting`（缺失/非法时用通用默认句）、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出；不校验 LLM 配置。
 - `unread_messages.py`：入口先执行 LLM/profile/prompt 共享预检，成功后才打开并校验既有 SQLite 业务库，再构建设备资源运行 `unread-messages`；失败不隐式建库。工作流返回脱敏运行期恢复摘要；CLI 不自行调用 `doctor fix`。
 - `chat_shortcut.py`：校验 `serial/action/cancel 会话键` 后构建设备运行当前聊天顶部入口单次点击或取消预览；不打开数据库、不调用模型，输出单行脱敏 JSON。
 - `cleanup.py`：消息清理入口；`--dry-run` 校验 `serial/--max-seconds` 并构建设备运行只读扫描，`--delete` 打开既有业务库、登记 operation、构建设备运行正式删除批次并在结束后落终态；两种模式互斥，缺省 `mode_required`，拒绝其他工作流专属选项。
@@ -21,7 +21,7 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 
 ## 运行合同
 
-`python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。`--manual`将人工确认授权传给批次入口，仅绕过冷却，日限和unknown暂停保持；默认仍遵守冷却。`--evidence-dir`可选，只把 B1 open_job 同一次点击前后的截图/XML、目标矩形、实际点击点和标注 HTML 写入本机目录，默认不启用；目录应位于忽略的 `data/acceptance`，不进入 Git 或标准输出。固定文案不请求LLM，保留配置校验；缺少有效配置时不得创建数据库连接、设备对象或调用设备；输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。`new-jobs`、`unread-messages` 与顶层 CLI 错误分支共用 `cli/_output.py` 的紧凑单行 JSON 序列化，避免各自复制 `json.dumps` 参数。
+`python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR]` 使用 `.env` 文件配置，不读取系统环境变量；命令始终输出单行 JSON，无需 `--format` 开关。`--manual`将人工确认授权传给批次入口，仅绕过冷却，日限和unknown暂停保持；默认仍遵守冷却。`--evidence-dir`可选，只把 B1 open_job 同一次点击前后的截图/XML、目标矩形、实际点击点和标注 HTML 写入本机目录，默认不启用；目录应位于忽略的 `data/acceptance`，不进入 Git 或标准输出。固定文案不请求 LLM，也不校验 LLM 配置；招呼优先取本机画像 `new_job_greeting`，画像缺失或非法时使用通用默认句继续运行。输出不得包含职位/消息正文、HTTP 原始响应或 Authorization。`new-jobs`、`unread-messages` 与顶层 CLI 错误分支共用 `cli/_output.py` 的紧凑单行 JSON 序列化，避免各自复制 `json.dumps` 参数。
 
 `python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--db PATH] [--max-conversations N]` 先复用 doctor 的 `check_llm_preflight()`，预检失败不得打开数据库或创建设备；只有预检成功才加载画像。所有路径均以 `open_db(settings.db_path, initialize=False, create=False)` 打开并校验既有业务库，失败时不创建文件、不构建设备。`--db` 只在本次进程内覆盖未读命令的 `Settings.db_path`，不读取额外配置文件；指定库必须已存在、`quick_check` 通过且包含完整九表。其他 workflow（包括 `new-jobs`）传入 `--db` 时明确拒绝。`--max-conversations N` 必须是正整数，范围计入被确认的 pending 恢复和新未读会话；缺省不限制并维持原有行为。达到上限后立即结束扫描并执行原筛选恢复。命令装配后只调用未读正式状态图；每次会话先持久化完整采集，再以同一采集上下文执行模型判断、草稿/等待话术生成和发送授权合同。`--authorize-replies` 与 `--authorize-resume/--authorize-wechat/--authorize-phone` 相互独立，缺省不执行对应副作用。`open_messages` 的 DIALOG 异常和聊天弹窗进入同一有界恢复；有 pending 的重启先检查当前聊天页，已可核验时直接续接。恢复预算、inflight、原始/当前筛选和阶段摘要随 `runtime_recovery` 与 `checkpoint` 输出；原始证据只写本机忽略目录，不写入 stdout。unknown导航/未读/身份/采集结果不会扩大范围。发送授权只由 `--authorize-replies` 使用，`decision_pending` 永不构成发送授权。结果始终为单行 JSON；离线测试不构成实机验收。
 

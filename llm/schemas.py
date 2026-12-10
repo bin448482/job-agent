@@ -112,7 +112,17 @@ class Profile(StrictModel):
     source: ProfileSource
     identity: ProfileIdentity
     keeps_contact: bool
+    new_job_greeting: Annotated[str | None, Field(max_length=500, repr=False)] = None
     facts: Annotated[list[ProfileFact], Field(max_length=500)]
+
+    @model_validator(mode="after")
+    def new_job_greeting_is_single_line(self) -> "Profile":
+        """拒绝空白或跨行的招呼覆盖值，保证可直接作为单条消息发送。"""
+
+        value = self.new_job_greeting
+        if value is not None and (not value.strip() or "\n" in value or "\r" in value):
+            raise ValueError("profile_new_job_greeting_invalid")
+        return self
 
     @model_validator(mode="after")
     def unique_fact_ids(self) -> "Profile":

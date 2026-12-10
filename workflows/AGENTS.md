@@ -45,7 +45,7 @@ python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]
   -> workflows/records.py
 ```
 
-`boss/new_jobs.py` 负责通知导航、职位发现与保存、职位级去重、固定招呼沟通与发送核验、日限/冷却判断及批次收尾。职位级 `completed` 或 `needs_reconciliation` 会跳过并继续后续未沟通职位；`job_not_visible` 仅在确认无副作用时重读列表继续，其他未知结果暂停且不重放。写入失败必须停止后续外部动作。批次是否通过只以对应实机验收为准。
+`boss/new_jobs.py` 负责通知导航、职位发现与保存、职位级去重、固定招呼沟通与发送核验、日限/冷却判断及批次收尾。固定招呼由 CLI 从本机画像 `new_job_greeting` 取得（未配置时用通用默认句），不调用 LLM。职位级 `completed` 或 `needs_reconciliation` 会跳过并继续后续未沟通职位；`job_not_visible` 仅在确认无副作用时重读列表继续，其他未知结果暂停且不重放。写入失败必须停止后续外部动作。批次是否通过只以对应实机验收为准。
 
 批次结束写入统一 `new_jobs` summary（计数白名单见 `SUMMARY_COUNTS`）；每个阶段记录成对的 `phase.start`/`phase.end`。
 
@@ -130,7 +130,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定、operation、`graph_action`、`hr_reply`、采集快照、视觉审核、未读检查点和消息清理派发预留；负责事务、幂等、预留/核销和审计边界，是各工作流的共享持久化层。
 - `decision.py`：通用工作流决定/结果类型、同步/异步执行管线及 `WorkflowDatabase` Protocol。
 - `handlers.py`：通用决定管线的未读 HR/新职位同步与异步入口；当前 BOSS 正式 CLI 不经过该兼容层。
-- `llm.py`：保留现有配置校验和固定招呼兼容函数，不发起真实模型请求；HR 语义判断位于 `boss/hr_decision.py`。
+- `llm.py`：固定招呼文案入口，按画像 `new_job_greeting` 覆盖或通用默认句返回，不发起真实模型请求；HR 语义判断位于 `boss/hr_decision.py`。
 - `monitor.py`：通用只读运行可观测层，供全部 CLI 工作流复用。`Journal` 以线程安全 append-only JSONL 写 `data/logs/monitor/<operation_id>.jsonl`（忽略目录），字段限白名单；`counts` 仅接受 mapping 中最多 40 项、键匹配 `[A-Za-z0-9_]{1,40}` 且值为整数的条目。日志不写聊天正文、提示词原文、模型输出、姓名、路径或凭据；写入失败不改变业务结果。`SUMMARY_COUNTS` 定义 `new_jobs`、`unread_messages`、`chat_shortcut`、`message_cleanup` 各自的摘要计数键；`emit_summary` 只接受已知 workflow 并生成完整白名单键，清理的 `scan_complete`/`dry_run` 规范为 bool，其余计数转为整数，缺失/非法值补 0。事件名含 `run.start/run.end`、`phase.start/phase.end`、`step.start/step.end`、`action`、`node.start/node.end`、`llm.request/llm.response/llm.error`、`merge`、`guard.stop`、`summary` 与 `device.trace.unavailable`。`note_device_trace` 只写稳定 reason；停止哨兵只影响后续动作；`latency_summary` 统计耗时；`dispatch_run` 统一记录 CLI 生命周期。
 - `boss/`：BOSS 专属工作流及其支持模块，文件职责和更细合同见 `boss/AGENTS.md`。
 - `AGENTS.md`：本目录用途、文件与入口索引、共享边界和同步维护要求。

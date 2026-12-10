@@ -194,9 +194,8 @@ class NewJobsEvidenceCliTests(unittest.TestCase):
                 )
 
             with (
-                patch("cli.commands.new_jobs.validate_llm_settings"),
+                patch("cli.commands.new_jobs._load_profile", return_value=None),
                 patch("cli.commands.new_jobs.AndroidAdbDevice", return_value=device),
-                patch("cli.commands.new_jobs.compose_greeting", return_value="合成招呼"),
                 patch.object(BossActions, "open_jobs", open_jobs),
                 patch.object(BossActions, "start_conversation", start_conversation),
                 patch("sys.stdout", new_callable=StringIO) as output,

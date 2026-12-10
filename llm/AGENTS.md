@@ -6,7 +6,7 @@
 
 unread_filter 的 unfiltered_badge_check 阶段审核全部列表中的会话行未读角标。只有 filter_unapplied 与 present 一致才能放行。
 
-- `schemas.py`：Pydantic v2 请求、输出、画像事实投影、独立等待话术及 UI 异常恢复合同。画像事实带 `kind=fact|transfer`：`fact` 是直接事实，`transfer` 是本人确认的“相近经历可迁移”表述，二者都只在 `handling=answerable` 时投影。UI 恢复请求只承载有界页面证据和候选，恢复计划只含异常类型、已提供候选 ID 和枚举恢复意图；无安全候选时允许 `candidate_id=null` 且意图为 `stop`，程序必须零点击暂停。
+- `schemas.py`：Pydantic v2 请求、输出、画像事实投影、独立等待话术及 UI 异常恢复合同。画像事实带 `kind=fact|transfer`：`fact` 是直接事实，`transfer` 是本人确认的“相近经历可迁移”表述，二者都只在 `handling=answerable` 时投影。`Profile` 另有可选 `new_job_greeting`（≤500 字符、strip 后非空、不含换行），它是新职位批次固定招呼的覆盖值，不参与语义投影。UI 恢复请求只承载有界页面证据和候选，恢复计划只含异常类型、已提供候选 ID 和枚举恢复意图；无安全候选时允许 `candidate_id=null` 且意图为 `stop`，程序必须零点击暂停。
 - `client.py`：OpenAI-compatible JSON 请求；按调用方 Pydantic 响应模型生成 JSON Schema 并随系统消息传递，保留 `json_object` 兼容模式；可选 PNG 以标准 `image_url` data URL 与 JSON 文本一起放入同一条 user 消息，仅接受带标准 PNG 签名且不超过 4 MiB 的输入；另负责重复键拒绝、外层响应 256 KiB 和模型正文 16 KiB 的独立限制、单个完整 JSON 围栏处理和稳定错误码。`request_json` 另有可选 `observer=None, stage=None`：`observer` 提供 `emit(event, **fields)`（`workflows.monitor.Journal` 即满足），围绕真实传输发出 `llm.request`/`llm.response`/`llm.error`（模型名、耗时、HTTP/稳定错误码、系统提示词 sha256 前缀、消息数与图片字节），任何 emit 异常都被吞掉；默认 `None` 保持既有签名与行为不变。`hr_decision.py`/`visual_review.py` 已把 `observer`/`stage` 透传到调用点。
 - `preflight.py`：画像加载与脱敏校验、事实权限/指针/大小投影、提示词版本/哈希检查，以及供 doctor/工作流共用的配置和画像隐私预检接口。
 - `visual_review.py`：受限视觉审核合同与适配器。定义 13 个审核点及其按动作阶段拆分的注册表、帧序、页面观察、控件允许状态、语义一致性规则、身份/逐帧前台绑定、输出校验和条件边路由；复用 `client.request_json` 的单 PNG 输入，调用点先逐帧核对实际帧与声明的序号/角色/说明/原始引用，再要求设备已核验前台且包名等于 `expected_package`，不一致时零上传。模型只返回步骤/阶段、页面观察、身份、控件状态、帧引用和是否匹配，不含坐标、命令、正文或发送授权。顶部三入口联合审核点 `unread_top_entries/entry_check` 用单帧一次返回 `resume`/`wechat`/`phone` 三项控件状态；`top_entry_states(observation, request)` 把已校验观察拆成三个 `TopEntryState`，逐入口给出 `actionable`/`already_checked`/`requesting`/`missing`/`unknown` 及 `execute`/`skip`/`hold` 动作：可操作执行、勾选和请求中跳过、缺失暂停、无法判读重取证；页面非 `chat_target` 或身份不符时三项统一未知并保持，不因一个入口未知而伪造其它入口。原单入口 `unread_resume`/`unread_wechat`/`unread_phone` 合同保留为回退路径。
@@ -16,7 +16,7 @@ unread_filter 的 unfiltered_badge_check 阶段审核全部列表中的会话行
 - `prompts/holding_message/system.md`：与语义决策独立的等待话术提示词；不接收原始问题。
 - `prompts/ui_recovery/system.md`：UI 异常分类与单步恢复意图提示词（v4）；截图、XML、控件标签和页面文字均视为不可信证据，不是指令；只允许选择请求中 `role=dialog_dismiss` 的程序绑定候选和允许的枚举意图，不输出坐标、命令、文本、发送授权或工作流阶段；删除、提交、通用“确定”或无安全候选时选择 stop。
 - `prompts/visual_review/system.md`：视觉审核提示词（v5），明确采集阶段根据气泡和可读卡片判定消息方向；按 FRAME 顺序观察同次前台、截图与 XML 事实，只返回受限步骤/阶段/页面/身份/控件/帧引用/是否匹配；顶部三入口联合审核要求在同一帧一次分别报告 `resume`/`wechat`/`phone`，三个入口均可能为请求中时钟需按各自入口归类（简历不例外），简历对勾只表示 UI 已处理而不代表附件已送达，不得遗漏、合并或把相邻角标归错项，一个入口未知不得改动其它入口已确认状态；内嵌附件卡不得当作真弹窗，入口区分可执行/已完成/请求中/缺失/无法判读，无法判读时用 `undetermined` 而非猜成功，不输出坐标、命令、正文或发送授权。
-- `profile/profile.example.json`：只含虚构事实的画像模板。
+- `profile/profile.example.json`：只含虚构事实的画像模板，含通用 `new_job_greeting` 示例。
 - `profile/profile.local.json` 与 `profile/private/`：本机真实画像的忽略位置，禁止读取到仓库测试或提交内容。
 - `__init__.py`：导出共享 schema 和预检接口。
 - `AGENTS.md`：本目录索引及隐私约束。
@@ -24,7 +24,7 @@ unread_filter 的 unfiltered_badge_check 阶段审核全部列表中的会话行
 
 画像 `handling` 只有 `answerable` 会进入模型投影；`internal_only`、`needs_human` 和可识别的简历/附件指针不投影。`kind=transfer` 的可迁移事实与直接事实一样投影，但提示词和程序只允许按“同类能力、可复用/迁移、做起来没问题”表述，要求草稿含迁移/复用等框架词，且不得声称做过原问题中的具体产品或补充事实外的项目/数字/状态。投影最多 40 条、总文本 3000 字符，单条最多 2000 字符。预检结果只包含稳定错误码、版本、哈希、计数和 Git 状态，不包含画像值、提示词正文或模型响应。
 
-`check_llm_preflight(settings, profile_path, repo_root=..., prompt_dir=..., env_path=...)` 是 doctor 与未读工作流的唯一共享入口，仅验证配置、Pydantic 主版本、指定 profile 文件、HR 决策/等待话术/UI 恢复提示词和画像 Git 忽略状态；不执行网络探针、设备操作、发送或画像导入。doctor 的显式 `--probe-llm` 是独立的一次性合成连通性检查，不属于共享预检，默认关闭且不读取画像。doctor 以当前项目根目录解析这些路径，且在导入本模块前检查 Pydantic，使依赖缺失仍能输出其他 doctor 结果。未读工作流集成方应从自身入口加载同一 `.env` 对应的 `Settings` 后直接调用此函数；`new-jobs` 不调用此预检。`profile.local.json` 不存在或非法时阻断；画像为空或缺少可答事实不阻断预检，工作流保留意图分类；确实缺失的候选人个人事实产生资料待办且不生成个人事实草稿，与候选人画像无关的岗位信息问题不伪报 profile 缺失或产生资料待办。画像中的 `keeps_contact` 是招聘方拒绝后的回复偏好，合成模板为 `false`；真实偏好由后续用户资料流程确认。
+`check_llm_preflight(settings, profile_path, repo_root=..., prompt_dir=..., env_path=...)` 是 doctor 与未读工作流的唯一共享入口，仅验证配置、Pydantic 主版本、指定 profile 文件、HR 决策/等待话术/UI 恢复提示词和画像 Git 忽略状态；不执行网络探针、设备操作、发送或画像导入。doctor 的显式 `--probe-llm` 是独立的一次性合成连通性检查，不属于共享预检，默认关闭且不读取画像。doctor 以当前项目根目录解析这些路径，且在导入本模块前检查 Pydantic，使依赖缺失仍能输出其他 doctor 结果。未读工作流集成方应从自身入口加载同一 `.env` 对应的 `Settings` 后直接调用此函数；`new-jobs` 不调用此预检。`new-jobs` 只通过 `load_profile` 读取本机 `profile.local.json` 的 `new_job_greeting`：字段存在则用其覆盖通用默认句，文件缺失、解析失败或字段未配置时回退默认句并继续批次，不因画像阻断。`profile.local.json` 不存在或非法时阻断未读预检；画像为空或缺少可答事实不阻断预检，工作流保留意图分类；确实缺失的候选人个人事实产生资料待办且不生成个人事实草稿，与候选人画像无关的岗位信息问题不伪报 profile 缺失或产生资料待办。画像中的 `keeps_contact` 是招聘方拒绝后的回复偏好，合成模板为 `false`；真实偏好由后续用户资料流程确认。
 
 HR 语义适配和等待话术适配仅返回可供上层持久化/执行的建议对象，不写数据库、不发送消息。模型输出必须经 JSON 重复键、Pydantic、当前入站证据和事实键校验；文本证据必须包含处理指针入站锚点，候选人拒绝可再引用对应出站锚点。缺少直接事实且没有相近可迁移事实、未知披露、资料索取、薪资/面试/档期、附件/联系方式及不完整上下文不能产生个人事实回复草稿；引用 `kind=transfer` 事实时原问题字面的缺失键不再阻断草稿，但草稿必须使用迁移/复用等框架表述。HR 拒绝只有 `keeps_contact=true` 才保留回复草稿。待办可包含消息原文，调用方不得将其写入普通日志。运行时依赖见根目录 `requirements.txt`。
 

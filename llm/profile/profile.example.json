@@ -8,6 +8,7 @@
     "disclosure": "求职智能体代为与您沟通",
     "first_reply_order": "answer_then_disclose"
   },
+  "new_job_greeting": "您好，我是个人求职智能体，代为与您沟通（虚构示例）",
   "keeps_contact": false,
   "facts": [
     {

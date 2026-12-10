@@ -39,7 +39,7 @@ python -m cli doctor check
 adb devices -l
 ```
 
-按需编辑 `.env`。配置文件只从仓库根目录的 `.env` 读取，不读取系统环境变量；数据库和 trace 默认分别写入 `data/job_agent.sqlite3` 与 `data/logs/`。新职位 CLI 目前仍要求 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 配置完整，但批次使用固定招呼，不会调用 LLM 服务。
+按需编辑 `.env`。配置文件只从仓库根目录的 `.env` 读取，不读取系统环境变量；数据库和 trace 默认分别写入 `data/job_agent.sqlite3` 与 `data/logs/`。新职位批次的固定招呼不调用 LLM 服务，因此不需要 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`；招呼文案默认使用通用句，可在本机 `llm/profile/profile.local.json` 的 `new_job_greeting` 字段覆盖。
 
 确认 `adb devices -l` 中目标设备为 `device` 状态后，可先查看命令帮助：
 
@@ -59,7 +59,7 @@ python -m cli workflow new-jobs --serial SERIAL
 python -m cli workflow new-jobs --serial SERIAL --manual
 ```
 
-新职位命令始终输出单行 JSON。默认批次大小为 5，每日完成上限为 10，批次冷却为 30 分钟；可在 `.env` 中通过 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。该工作流使用固定招呼，不调用 LLM。
+新职位命令始终输出单行 JSON。默认批次大小为 5，每日完成上限为 10，批次冷却为 30 分钟；可在 `.env` 中通过 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。该工作流使用固定招呼，不调用 LLM：默认句为“您好，我是个人求职智能体，代为与您沟通”，画像配置 `new_job_greeting` 时以其覆盖。
 
 未读 HR LLM 协议与共享预检接口见 [`llm/AGENTS.md`](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。当前语义适配器仍需调用方集成；尚未读写真实画像、接入 doctor/CLI、持久化待办或发送等待话术。
 
