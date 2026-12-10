@@ -684,33 +684,39 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.input_method_restore, "restored")
 
     def test_send_text_treats_real_reply_placeholder_as_empty_input(self) -> None:
-        """真机输入框占位“回复消息”不算草稿；仍拦截真实草稿。
+        """真机输入框占位不算草稿；仍拦截真实草稿。
 
-        占位文本按精确相等识别为空，包含该字样的真实草稿保持原文并返回
-        ``draft_present``，不点击、不输入、不准备输入法。
+        “回复消息”“和Ta聊一聊~”（含全角变体）按整段相等识别为空；包含该字样
+        但另有内容的真实草稿保持原文并返回``draft_present``，不点击、不输入、
+        不准备输入法。
         """
 
         greeting = "您好，我关注这个岗位。"
         real_field = {"input_resource_id": "com.hpbr.bosszhipin:id/editText_with_scrollbar"}
-        chat_placeholder = _send_chat_xml(input_text="回复消息", **real_field)
-        chat_draft = _send_chat_xml(input_text=greeting, **real_field)
-        chat_after = _send_chat_xml(outbound=(greeting,), **real_field)
         ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace = TraceContext.create("b2-reply-placeholder", log_dir=log_dir)
-            device = _FakeDevice(trace, [chat_placeholder, chat_draft, chat_after])
-            result = BossActions(device).send_text(
-                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+
+        for placeholder in ("回复消息", "和Ta聊一聊~", "和Ta聊一聊～"):
+            with self.subTest(placeholder=placeholder), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create("b2-reply-placeholder", log_dir=log_dir)
+                device = _FakeDevice(trace, [
+                    _send_chat_xml(input_text=placeholder, **real_field),
+                    _send_chat_xml(input_text=greeting, **real_field),
+                    _send_chat_xml(outbound=(greeting,), **real_field),
+                ])
+                result = BossActions(device).send_text(
+                    ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+                )
+                taps = [call for call in device.calls if call[0] == "tap"]
+
+            self.assertEqual(result.status, "performed")
+            self.assertIsNone(result.reason)
+            self.assertEqual(result.new_outbound_messages, 1)
+            self.assertEqual(
+                [call[1] for call in device.calls if call[0] == "input_text"], [greeting],
             )
-            taps = [call for call in device.calls if call[0] == "tap"]
+            self.assertEqual(len(taps), 2)
 
-        self.assertEqual(result.status, "performed")
-        self.assertIsNone(result.reason)
-        self.assertEqual(result.new_outbound_messages, 1)
-        self.assertEqual([call[1] for call in device.calls if call[0] == "input_text"], [greeting])
-        self.assertEqual(len(taps), 2)
-
-        for draft in ("回复消息，您好", "用户已有草稿"):
+        for draft in ("回复消息，您好", "和Ta聊一聊~ 我在补充一句", "用户已有草稿"):
             with self.subTest(draft=draft), tempfile.TemporaryDirectory() as log_dir:
                 trace = TraceContext.create("b2-reply-placeholder-draft", log_dir=log_dir)
                 device = _FakeDevice(trace, [_send_chat_xml(input_text=draft, **real_field)])
