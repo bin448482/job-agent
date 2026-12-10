@@ -70,6 +70,22 @@ unread-messages（设备只读采集）
 - 发送复用现有未读回复的机械安全合同：全文核验、单击一次、unknown 即停、不重放。
 - `workflows.monitor` 和日志只写计数、状态、不可逆短哈希，不写聊天正文。
 
+### 3.1 总体流程图
+
+```mermaid
+flowchart LR
+    PHONE["手机 BOSS 未读"] -->|"unread-messages：设备只读采集"| DB[("SQLite 九表")]
+    DB --> LIST["inbox list / show<br/>只读库，不碰设备"]
+    LIST -->|"需要人工"| VERIFY["inbox verify<br/>设备只读核对"]
+    VERIFY -->|"可以回复"| REPLY["inbox reply<br/>发送一次"]
+    VERIFY -->|"关闭或无法处理"| DISMISS["inbox dismiss<br/>只写库"]
+    REPLY --> DB
+    DISMISS --> DB
+    DB --> CLEAN["cleanup --delete<br/>删除前跳过 pending"]
+```
+
+`unread-messages` 是唯一同步入口；inbox 自己不扫未读。`list/show` 只读库，`dismiss` 只写库，只有 `verify/reply` 碰设备。
+
 ## 四、Inbox 数据模型
 
 ### 4.1 item 粒度
@@ -103,6 +119,19 @@ pending -> answered | dismissed | superseded
 - `answered`：人工答复已核验发送，或核对到“未记录的新出站”证明已在手机上回复。
 - `dismissed`：用户显式关闭，不发送。
 - `superseded`：同一会话出现更新入站，旧待办由新待办接管。
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending
+    pending --> answered: 人工答复已核验发送
+    pending --> dismissed: 用户显式关闭
+    pending --> superseded: 出现更新入站
+    answered --> [*]
+    dismissed --> [*]
+    superseded --> [*]
+```
+
+`missing / ambiguous / unverified / closed` 是展示状态，不写入 `action_result`；持久状态只有上图四种。
 
 `decision_value.state` 同步写入相同状态；读取以 `action_result` 为准，`state` 只作镜像，避免两处矛盾。审计字段使用 `action_taken`、`action_at`、`authorization_note`（`human_confirmed` / `dismissed` / `superseded`）。
 
@@ -151,6 +180,73 @@ pending -> answered | dismissed | superseded
 - 同名联系人、同公司同名联系人必须全局唯一；否则 `ambiguous`。
 - 手动打开兜底：用户可在手机上打开目标聊天，`inbox verify` 只读当前聊天，按联系人和目标消息内容核对。
 
+### 5.4 verify 流程图
+
+```mermaid
+flowchart TD
+    START["inbox verify item"] --> PAGE{"当前是消息列表？"}
+    PAGE -->|"否"| OPEN["open_messages"]
+    OPEN --> PAGE
+    PAGE -->|"是"| FILTER{"有筛选？"}
+    FILTER -->|"是"| CLEAR["记录并清除筛选"]
+    FILTER -->|"否"| LOCATE["locate_conversation ref"]
+    CLEAR --> LOCATE
+    LOCATE --> STATUS{"status"}
+    STATUS -->|"found"| OPENCHAT["open_conversation + read_conversation"]
+    STATUS -->|"ambiguous"| AMB["标 ambiguous，保持 pending"]
+    STATUS -->|"not_found 且 budget_exhausted"| UNV["标 unverified，保持 pending"]
+    STATUS -->|"not_found 且扫描完成"| MISS["标 missing，保持 pending"]
+    STATUS -->|"unsupported_page"| STOP["整批停止，保留现场"]
+    OPENCHAT --> TARGET{"目标入站仍是最新？"}
+    TARGET -->|"否，有新入站"| SUP["标 superseded，要求重新同步"]
+    TARGET -->|"是"| OUT{"目标入站后有未记录出站？"}
+    OUT -->|"有"| ANS["标 answered，answered_external"]
+    OUT -->|"无"| READY["可人工回复"]
+    AMB --> RESTORE["恢复原筛选"]
+    UNV --> RESTORE
+    MISS --> RESTORE
+    SUP --> RESTORE
+    READY --> RESTORE
+    RESTORE --> END["输出单行脱敏 JSON"]
+    STOP --> END
+```
+
+无公司且预览哈希未命中时，`LOCATE` 退化为 contact-only 全列表唯一扫描；只有累计唯一命中才继续。
+
+### 5.5 verify 时序图
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant CLI as cli inbox verify
+    participant DB as SQLite
+    participant A as BossActions
+    participant D as 手机
+    U->>CLI: inbox verify item
+    CLI->>DB: 读取 item、followup、目标消息
+    DB-->>CLI: 身份、message_key、状态
+    CLI->>A: open_messages，记录并清除筛选
+    A->>D: ADB 读取与导航
+    D-->>A: 页面与 XML
+    CLI->>A: locate_conversation ref
+    A->>D: 列表读取或滚动
+    D-->>A: 列表视口
+    A-->>CLI: found / ambiguous / not_found
+    alt found
+        CLI->>A: open_conversation ref
+        A->>D: 点击一次
+        D-->>A: 聊天页
+        CLI->>A: read_conversation，必要时 locate_message
+        A->>D: 读取聊天视口
+        D-->>A: 消息尾部
+        A-->>CLI: 会话与目标消息
+        CLI->>CLI: 核对最新入站与新出站
+    end
+    CLI->>DB: 写 missing / ambiguous / unverified / answered
+    CLI->>A: 恢复原筛选
+    CLI-->>U: 单行脱敏 JSON
+```
+
 ## 六、人工回复发送合同
 
 ### 6.1 授权与文本
@@ -184,6 +280,48 @@ pending -> answered | dismissed | superseded
 - 同一时间只允许一个设备工作流。
 - `inbox verify/reply` 与 `unread-messages`、`cleanup` 串行；复用现有图动作锁或 CLI 层互斥。
 - 运行中发现设备被其他工作流占用时停止，不等待、不抢占。
+
+### 6.6 reply 时序图
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant CLI as cli inbox reply
+    participant DB as SQLite
+    participant A as BossActions
+    participant D as 手机
+    participant M as monitor
+    U->>CLI: inbox reply item --text-file
+    CLI->>DB: 读取 item、pending followups、文本
+    CLI->>A: locate_conversation + open_conversation
+    A->>D: 列表读取、点击一次
+    D-->>A: 聊天页
+    CLI->>A: read_conversation，必要时 locate_message
+    A->>D: 读取聊天尾部
+    D-->>A: 消息尾部
+    A-->>CLI: 当前会话与目标入站
+    CLI->>CLI: 核对身份、最新入站、未记录出站、未决发送
+    alt 核对通过
+        CLI->>DB: reserve_hr_followup_reply reserved
+        CLI->>A: send_text 文本
+        A->>D: 输入并点击发送一次
+        D-->>A: 输入已消耗、新增出站
+        A-->>CLI: performed / unknown
+        alt performed
+            CLI->>DB: 写核验 outbound
+            CLI->>DB: followup answered，旧片段 superseded
+        else unknown
+            CLI->>DB: 写 unknown，保持 pending
+            CLI->>M: 记录 unknown，不含正文
+            Note over CLI: unknown 即停，不重放
+        end
+    else 核对失败
+        CLI->>DB: 标 unverified 或 stale，不发送
+    end
+    CLI-->>U: 单行脱敏 JSON
+```
+
+`reply` 发送前重新核对，不信任上一次 `verify` 的结果。
 
 ## 七、清理联动
 
@@ -251,6 +389,62 @@ mark_followup_superseded(ctx, decision_id, *, reason)
 | 5 | `export/apply` 批量（可选） | 文件往返、逐条发送、unknown 停止、剩余项保持 pending |
 
 阶段 1–2 不碰设备，可先行离线实现；阶段 3–5 必须真机验收，离线全绿不算通过。
+
+### 10.1 编排任务与依赖
+
+以下为实施任务拆分，均为待执行；任务完成只表示相应交付完成，实机验收状态单独记录。表中的新模块路径为拟定落点，实施时先复用现有 helper。每个任务同时维护所涉及模块的 `AGENTS.md`。
+
+| 任务 | 交付与主要修改范围 | 前置依赖 | 并行关系与完成依据 |
+|---|---|---|---|
+| T0 合同对齐 | 固定第九节查询/写接口、item 标识、状态推导、核对结果结构及任务文件归属；确认现有设备互斥可复用位置 | 无 | 先完成，其他任务据此接线；交付接口与字段清单，不启动设备 |
+| T1 Inbox 查询 | `database/queries.py`：列表、详情、pending 查询、无公司展示归并；列表投影不含正文 | T0 | 可与 T2、T3 并行；以合成库检查状态、归并、过滤及正文边界 |
+| T2 待办记录 | `workflows/records.py`：生命周期、人工回复预留/结果、关闭范围与逐条审计 | T0 | 可与 T1、T3 并行；以合成库检查事务、去重、unknown 保留及状态镜像 |
+| T3 设备核对 | 拟建 `workflows/boss/inbox_verify.py`：定位、联系人兜底、目标入站/新出站核对、筛选恢复；复用或补齐第 6.5 节设备互斥能力 | T0 | 可与 T1、T2 并行开发；只依赖 T0 数据结构，离线使用合成输入；真实查询接线在 T7 汇合 |
+| T4 本地 CLI | 拟建 `cli/commands/inbox.py`，由本任务统一修改 `cli/main.py` 路由；先完成 `list/show/dismiss` 参数、输出与错误处理 | T1、T2 | 可与 T3、T5、T6 并行；本阶段不接设备，检查 show 正文例外及其他输出脱敏 |
+| T5 清理联动 | `workflows/boss/message_cleanup.py`：删除前查询 pending，跳过并计数；身份不完整时按第七节处理 | T1、T2 | 可与 T3、T4、T6 并行；检查有 pending 零删除、无 pending 原行为及计数 |
+| T6 人工回复 | 拟建 `workflows/boss/inbox_reply.py`：复用 T3 每次重新核对，调用 T2 预留与结果记录，复用 `send_text` | T1、T2、T3 | 可与 T4、T5 并行；检查一次发送、重复请求、unknown 不重放及关闭范围 |
+| T7 汇合集成 | 串行接入 `verify/reply` CLI、设备互斥入口和 monitor；同步使用说明与模块索引，完成跨模块离线检查 | T1–T6 | 由一个集成人处理公共入口；交付可运行 CLI、实际检查结果和未测项 |
+| T8 实机验收 | 上游未读同步、单条 verify、单条 reply、pending 清理保护及第十一节场景 | T7；上游未读实机前置条件具备 | 全程串行；记录真实结果、失败和未测项，按项目阶段验收约定推进 |
+| T9 可选批量 | `export/apply` 文件往返、逐条处理与中断恢复 | T8 单条回复通过；用户确认纳入范围 | 后续独立任务，当前不派发，不阻塞首版 T0–T8 |
+
+### 10.2 可以并行的批次
+
+1. **第一批：T0 单独完成。** 先固定共享接口和结果结构，避免各任务分别解释身份、待办和状态。
+2. **第二批：T1、T2、T3 可并行。** 查询、记录和设备核对分别由一个任务负责；T3 此时只做代码与合成核对，不操作真实设备。
+3. **第三批：T4、T5 可在 T1、T2 完成后并行启动。** 若 T3 尚未结束，它可继续并行；T6 等 T3 完成后加入，可与尚未完成的 T4、T5 并行。
+4. **第四批：T7 统一汇合。** 所有依赖交付并审阅后，再由集成人顺序接线与检查。
+5. **第五批：T8 串行实机。** 先确认未读同步能提供真实数据，再核对 verify，再验证单条 reply 和清理保护；每阶段报告结果并按项目约定等待用户验收后推进。
+6. **后续：T9。** 单条闭环实机通过且范围确认后另行安排。
+
+```mermaid
+flowchart TD
+    T0["T0 合同与文件归属"] --> T1["T1 查询"]
+    T0 --> T2["T2 记录"]
+    T0 --> T3["T3 设备核对"]
+    T1 --> T4["T4 本地 CLI"]
+    T2 --> T4
+    T1 --> T5["T5 清理联动"]
+    T2 --> T5
+    T1 --> T6["T6 人工回复"]
+    T2 --> T6
+    T3 --> T6
+    T3 --> T7["T7 串行汇合集成"]
+    T4 --> T7
+    T5 --> T7
+    T6 --> T7
+    T7 --> T8["T8 串行实机验收"]
+    UP["上游未读实机前置条件"] --> T8
+    T8 --> T9["T9 可选批量：确认范围后启动"]
+```
+
+### 10.3 必须串行的操作与共享文件
+
+- 并行指开发任务可以同时推进；同一台手机的 `verify/reply/unread-messages/cleanup` 始终串行，真实发送、删除和现场恢复也由同一个设备执行端负责。
+- `database/queries.py` 由 T1 负责，`workflows/records.py` 由 T2 负责，其他任务通过接口使用；需要调整接口时先回到 T0 清单同步，再由文件负责人修改。
+- T4 统一维护 Inbox CLI 和路由；T3、T6 提供工作流入口，不同时改 CLI 公共文件。T7 接手后统一接入设备命令及跨工作流互斥入口。
+- T5 负责清理工作流；设备互斥若涉及该文件，由 T7 在 T5 交付后接线，避免两个任务同时编辑。
+- 同一份 `AGENTS.md`、README 或公共导出文件需要多人修改时，由对应文件负责人汇总；汇合、冲突处理和最终检查顺序执行。
+- 离线任务各用独立合成库和本机临时证据目录，不共享 SQLite 连接或正式业务库。每项交付记录修改文件、检查结果、已知限制和未测项，供 T7 核对。
 
 ## 十一、验收矩阵
 
