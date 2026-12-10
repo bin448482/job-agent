@@ -10,6 +10,8 @@
 
 - `test_llm_visual_review.py` 覆盖逐帧视觉审核、输入任务和业务数据、控件绑定、观察校验与动作路由。
 - `test_llm_resume_html.py`：纯合成画像的单文件 HTML 简历合同，覆盖固定板块顺序、order 稳定排序/None 兜底、未指定板块归 other、受限和指针事实排除、空板块省略、topic/text 转义、无外部引用、确定性/输入不变及虚构画像模板加载。目标命令：`python -m unittest tests.test_llm_resume_html -v`；不读取本机真实画像，不替代浏览器打印或 ATS 实测。
+- `testdata/resume_profile_golden.json`：简历渲染的纯合成黄金画像与最小板块预期，覆盖七板块、显式/隐式 other、order 和 None 排序、三种 handling、指针、transfer、HTML 特殊字符及空奖项板块；其中人物、机构、项目、奖项、数字与时间均为虚构。
+- `test_llm_resume_html.py` 另检查 `skills/resume-interview/SKILL.md` 的 YAML 前言必需字段、三入口及唯一画像/确认后可答规则；仅使用标准库文本断言，不调用模型。
 
 - `test_boss_navigation.py`：B0 页面识别、推荐/主页/详情/聊天/外部启动的真实通知路线、合成 UI 正文不回传、BOSS action trace 与父子设备操作关联；恢复取证/单次弹窗确认覆盖已知确认标签、关闭语义、通用确定/删除文案拒绝、同 ID/bounds 语义变化、弹窗底层同名按钮排除、歧义/陈旧/多控件零点、点击后读取失败 unknown；内嵌卡子树保持 CHAT、卡片按钮非弹窗候选、真实外层弹窗仍 DIALOG，以及聊天顶部精确标签/同边界祖先和独立交换栏按钮整块边界定位与歧义拒绝。
 - `test_boss_cleanup.py`：B4 会话删除动作离线回归——唯一目标成功（长按一次、删除消息一次、确认删除一次、目标消失且邻近锚点仍在）、目标缺失/重复身份/身份字段不足零点、浮层缺删除项/多项、确认框标题/正文/联系人/取消按钮/重复删除按钮不符均零点、删除后目标仍在/页面跳变/重读失败/邻居锚点缺失返回 `effect_may_have_occurred=True` 的 unknown；断言零点击与 `confirm_clicks≤1`、不重试。2026-12-09 新增浮层独占 UI 回归：合成“长按后列表行节点消失、只剩浮层选项”的 XML 仍靠长按前行矩形绑定目标并成功进入确认框；浮层几何不符（横向不含长按点 x）`menu_identity_mismatch` 零点；浮层缺项/多项/读取失败无副作用时按一次 `BACK` 关闭并重读列表确认目标仍在，返回对应 `not_performed`；关闭后目标行已不在则 `menu_close_unconfirmed`；确认框联系人不符仍拒绝。2026-12-09 修正并扩充实机层级几何回归：真实 XML 是 `<hierarchy>` 无 bounds、首个 `FrameLayout` 带外框、内嵌重复 `FrameLayout`/`ll_list`/`cl_item` 与内缩 `tv_text`；目标行 `[0,615][1080,825]`、press_x=540、外框 `[540,825][955,1101]`、`cl_item` 左边界 557，验证按“两菜单项共同祖先里离 hierarchy 最近且带 bounds 的节点”定位外框（读根 bounds 恒 None、旧并集做法 17px 假阴性）仍走到确认框并成功删除、点击中心来自 `cl_item`；`menu_identity_mismatch` 参数化负例扩为横向偏离/纵向过远/外框本身全屏/全屏 `FrameLayout` 祖先/选项越出外框/共同祖先全部缺 bounds 六种，均零点并一次 `BACK`，不执行确认。2026-12-09 新增 overlay-only UNKNOWN 回归：只含弹出层节点、无列表行/筛选的实机形状 hierarchy 经通用 classifier 判 `UNKNOWN`，在同 `package` 同 `Activity` 且唯一 pin/delete 与 surface 几何通过时仍进入同联系人确认框并成功删除（`result.menu.page.kind == UNKNOWN`）；长按前后 Activity 不一致时 `menu_identity_mismatch` 零点并一次 `BACK`，前台包不同时收敛为 `not_performed/menu_close_unconfirmed` 且不按 `BACK`；UNKNOWN 下几何横向偏离/纵向过远/缺删除项/多项删除分别 `menu_identity_mismatch`/`menu_unavailable`/`menu_ambiguous` 零点并一次 `BACK`。2026-12-09 新增 BOSS 专有删除确认框回归（24→31 方法）：fixture 改为 hierarchy 包装 → FrameLayout/LinearLayout/`cl_container` → `tv_title`/RecyclerView 包裹的 `tv_content`/`btn_container_view` › `ll_buttons` › 取消/删除按钮，并断言通用 `_classify_ui` 判 `UNKNOWN`；正例在浮层独占 UNKNOWN 后开确认框、同包同 Activity、精确联系人“张三”且唯一按钮时只点唯一删除、后续目标消失+邻居保留 `deleted` 且 `result.confirmation.page.kind == UNKNOWN`、不 BACK；负例覆盖正文点名李四/张三丰/两条拼接、重复 title/content/取消/删除、删除按钮在按钮栏外、`cl_container` 铺满整屏、Activity 改变、包改变、无 `cl_container`/`ll_buttons` 的通用 UNKNOWN 页均 0 次确认点击且不删除；既有标准 `PageKind.DIALOG` 路径仍断言 `confirmation.page.kind == DIALOG` 并成功删除。全部使用合成坐标，不含真实截图/XML/身份。
@@ -24,6 +26,7 @@
 - `testdata/hr_reply_golden.json`：长期维护的纯合成 HR 意图黄金数据；不含真实聊天、个人资料、凭据或 `data/` 内容。四例曾写入的 `decision_pending` 从 `expected.response_mode` 移除，保留为案例策略注记，不属于生产模式枚举；候选人拒绝需同时锚定目标入站和拒绝出站消息，未配置档期事实不得作为可答画像输入；2026-12-06 组合面试/薪资案例按各自事实边界核对并列出两个缺失事实键，此数据是工作流临时检查规则的精确例外，不是通过结论。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
+- `testdata/AGENTS.md`：长期纯合成测试数据目录索引与隐私约束。
 
 ## 验证方式
 

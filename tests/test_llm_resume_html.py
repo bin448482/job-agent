@@ -2,7 +2,9 @@
 
 from html import escape
 from html.parser import HTMLParser
+import json
 from pathlib import Path
+import re
 import unittest
 
 from llm import render_resume_html
@@ -193,6 +195,76 @@ class ResumeHtmlTests(unittest.TestCase):
         self.assertIn("<section ", result)
         self.assertNotIn("虚构示例：只供人工判断", result)
         self.assertNotIn("以简历为准", result)
+
+    def test_golden_profiles_render_expected_facts(self):
+        """复用合成黄金数据验证完整七板块和无奖项场景的可展示事实及顺序。"""
+
+        path = Path(__file__).parent / "testdata" / "resume_profile_golden.json"
+        golden = json.loads(path.read_text(encoding="utf-8"))
+        for case in golden["cases"]:
+            with self.subTest(case=case["id"]):
+                profile = Profile.model_validate({
+                    **golden["profile"],
+                    "facts": [fact for fact in golden["profile"]["facts"]
+                              if fact["id"] not in case["omit_fact_ids"]],
+                })
+                result = render_resume_html(profile)
+                parser = _DocumentParser()
+                parser.feed(result)
+                self.assertEqual(
+                    [attrs["id"] for tag, attrs in parser.elements if tag == "section"],
+                    case["expected_sections"],
+                )
+                facts = {fact.id: fact for fact in profile.facts}
+                for section, expected_ids in golden["expected_fact_ids_by_section"].items():
+                    if section not in case["expected_sections"]:
+                        self.assertNotIn(f'<section id="{section}">', result)
+                        continue
+                    content = result.split(f'<section id="{section}">')[1].split("</section>")[0]
+                    self.assertEqual(content.count("<article>"), len(expected_ids))
+                    positions = []
+                    for fact_id in expected_ids:
+                        fact = facts[fact_id]
+                        positions.append(content.index(f"<h3>{escape(fact.topic)}</h3>"))
+                        self.assertIn(f"<p>{escape(fact.text)}</p>", content)
+                    self.assertEqual(positions, sorted(positions))
+                for fact in golden["profile"]["facts"]:
+                    if fact["id"] in golden["excluded_fact_ids"] + case["omit_fact_ids"]:
+                        self.assertNotIn(escape(fact["topic"]), result)
+                        self.assertNotIn(escape(fact["text"]), result)
+                self.assertIn("&lt;script&gt;", result)
+                self.assertEqual(result.encode("utf-8"), render_resume_html(profile).encode("utf-8"))
+                self.assertNotRegex(result.lower(), r"https?://|<script\b|@import|url\(")
+                for tag, attrs in parser.elements:
+                    self.assertNotIn(tag, {"script", "link", "img", "iframe", "object", "embed", "a"})
+                    self.assertFalse({"src", "href", "srcset"} & attrs.keys())
+
+
+class ResumeInterviewSkillTests(unittest.TestCase):
+    """用标准库检查访谈入口与画像确认规则，避免依赖模型或 YAML 库。"""
+
+    def test_skill_frontmatter_and_profile_confirmation_rules(self):
+        """检查现有 YAML 前言的必填字段及三入口汇入同一画像的关键约定。"""
+
+        path = Path(__file__).resolve().parents[1] / "skills" / "resume-interview" / "SKILL.md"
+        self.assertTrue(path.is_file())
+        document = path.read_text(encoding="utf-8")
+        frontmatter = re.match(r"\A---\n(.*?)\n---\n(.*)\Z", document, re.DOTALL)
+        self.assertIsNotNone(frontmatter)
+        header, body = frontmatter.groups()
+        for key in ("id", "name", "description", "supports"):
+            self.assertRegex(header, rf"(?m)^{key}:\s*\S")
+        self.assertRegex(header, r"(?m)^id: resume-interview$")
+        self.assertRegex(header, r"supports:\n(?:  - (?:claude|codex)\n?){2}")
+        for rule in (
+            "### 入口一：对话式创建",
+            "### 入口二：已有简历或资料导入",
+            "### 入口三：外部资料导入",
+            "该画像是唯一事实数据源",
+            '新事实默认 `handling="needs_human"`',
+            "只有用户确认该事实可用于回答后才改为 `answerable`",
+        ):
+            self.assertIn(rule, body)
 
 
 if __name__ == "__main__":
