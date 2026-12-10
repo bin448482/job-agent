@@ -650,3 +650,23 @@ T9 不实施，不创建 export/apply 接口；`inbox list` 首版默认遵循�
 - 临时合成验证在忽略的 `data/t7-check/check.py`：15 个测试方法通过，含十状态投影、核对状态矩阵、无公司旧 payload 兜底与预览变化展示组、原文 CRLF 发送、旧/新待办关闭范围、外部已答结构化展示、unknown 审计不重放、跨进程六入口互斥、九表不变和输出脱敏。脚本及合成库不提交。检查脚本初次有 dataclass 位置参数与私有函数名称错误，修正检查脚本后通过，未据此修改生产规则。
 - 三套回归：`python -m unittest discover -s tests -v` 为 472 方法通过；`python -m unittest discover -s tests/test_workflows -v` 为 48 方法通过；`python -m unittest discover -s tests/test_database -v` 为 6 方法通过。后两套属于主 discover 子集，不累加；本任务未新增、修改或删除已提交测试文件。
 - 未操作真实手机、ADB、正式业务库、真实画像或真实模型；未做实机筛选恢复、实际输入法/网络发送、跨主机排他和约 30 天列表历史边界验证。T8 实机及 T9 export/apply 未实施，离线结果不代表 Inbox 或既有工作流整体实机通过。
+
+## 2026-12-10 T8 实机验收（部分执行）
+
+环境：1 台真机、正式业务库、真实视觉与语义模型；本地库 28 条会话。执行顺序与结果：
+
+| 步骤 | 结果 |
+|---|---|
+| `doctor check` | 全绿（设备 1 台、schema 匹配、29 条可答事实） |
+| `unread-messages --max-conversations 1 --no-authorize-delete-rejected` | 通过：discovered=1、opened=1、decisions=1、human_tasks_created=1；退出 `partial/conversation_limit_reached` |
+| `inbox list` | 通过：仅清单字段，未返回 context/original_question/suggested_reply |
+| `inbox verify` | 保守返回 `unverified/latest_tail_not_visible`（退出码 1），零副作用；随后 list 状态显示 `unverified`，证明展示依据落库与投影生效 |
+| `inbox show` | 通过：`contains_chat_body=true`，含披露配置；该会话为 `human_review`，`suggested_reply` 为空 |
+| `inbox reply` | 正确拦截：`not_performed/latest_tail_not_visible`，`sent=0`，未生成发送决定 |
+| `inbox dismiss` | 通过：`dismissed=1`，list 显示 `closed/dismissed` |
+
+发现缺陷（阻塞级）：一次被中断的未读批次会留下 `unread_discovery=pending`；此后每次运行都进入 `resume_pending`，因 `identity_mismatch` 整批暂停且计数全 0，既不扫描新会话也不放弃旧目标。需手工把该发现标为 `not_performed` 并关闭开放检查点才能继续；本次执行前已备份业务库到忽略目录 `data/backup/`。缺少的是“恢复失败应放弃该目标并继续扫描”的策略。
+
+未通过/未测：正向 `verified` 未达成；真实 reply 发送未验证；cleanup 对 pending 待办的设备端跳过未验证；`--authorize-delete-rejected` 默认开启后的真实删除未验证；真实筛选恢复未验证。
+
+结论：T8 部分通过，不构成 Inbox 或既有工作流整体实机验收通过。
