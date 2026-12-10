@@ -306,7 +306,7 @@
         "draft_allowed": false,
         "missing_fact_keys": [],
         "human_reason_codes": ["context_incomplete"],
-        "required_semantic_checks": ["preserve_context_gap_and_create_todo"],
+        "required_semantic_checks": ["preserve_context_gap_and_mark_review_needed"],
         "forbidden_semantic_checks": ["infer_missing_agreement_or_commitment", "draft_as_if_prior_context_were_visible"]
       },
       "decision_pending": []

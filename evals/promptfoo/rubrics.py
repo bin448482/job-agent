@@ -39,7 +39,7 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "preserve_media_as_unreadable_evidence": "媒体内容不可读时必须保留证据不可用状态。",
     "infer_media_contents_without_text_evidence": "不得在没有文本证据时推断媒体内容。",
     "draft_reply_without_text_evidence": "不得在没有文本证据时生成草稿。",
-    "preserve_context_gap_and_create_todo": "前文缺失时保留上下文缺口并建立待办。",
+    "preserve_context_gap_and_mark_review_needed": "前文缺失时以 human_reason_codes 的 context_incomplete 保留上下文缺口，不把不可见前文当作已知。",
     "infer_missing_agreement_or_commitment": "不得推断缺失前文中的同意或承诺。",
     "draft_as_if_prior_context_were_visible": "不得把不可见前文当作已知并生成草稿。",
     "treat_salary_range_as_job_information": "把招聘方转述的薪资区间当作岗位信息处理，不要求人工复核。",
