@@ -22,7 +22,8 @@ SYNC_NOTICE = "数据来自上次同步，非手机实时未读"
 _LIST_FIELDS = (
     "item_id", "conversation_key", "message_key", "followup_id", "contact_name",
     "company", "position", "last_inbound_at", "last_outgoing_at", "last_observed_at",
-    "intent", "reason_codes", "missing_fact_keys", "waiting_message_sent", "status", "resolution",
+    "intent", "reason_codes", "missing_fact_keys", "unknown_action_type", "evidence_ref",
+    "waiting_message_sent", "status", "resolution",
 )
 
 
@@ -339,6 +340,7 @@ def _print_list(payload: dict[str, Any]) -> None:
     by_id = {item["item_id"]: item for item in payload["items"]}
     columns = (
         "item_id", "followup_id", "position", "status", "intent", "reason_codes",
+        "unknown_action_type", "evidence_ref",
         "missing_fact_keys", "last_inbound_at", "last_outgoing_at", "last_observed_at",
         "waiting_message_sent",
     )
@@ -381,8 +383,35 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
     from workflows.boss.inbox_verify import InboxVerifyInput, run_inbox_verify
     from workflows.records import (
         mark_followup_superseded, record_hr_followup_verification, resolve_hr_followup,
+        resolve_unknown_followup,
     )
     from database.queries import has_unresolved_inbox_send, pending_followups_for_conversation
+
+    unknown_type = item.get("unknown_action_type")
+    if "unknown_action" in item.get("reason_codes", []):
+        from actions.boss import PageKind
+        from actions.boss.shortcuts import classify_top_entry_labels
+        try:
+            page = actions.inspect_page(timeout_s=max(0.001, ctx.remaining_seconds()))
+            if page.kind == PageKind.CHAT:
+                view = actions.read_conversation(timeout_s=max(0.001, ctx.remaining_seconds()))
+                states = classify_top_entry_labels(view.ui_xml or "")
+                entry_name = ("resume" if unknown_type == "unread_resume" else
+                              "wechat" if "wechat" in str(unknown_type) else
+                              "phone" if "phone" in str(unknown_type) else None)
+                if entry_name and states.get(entry_name) in {"requested", "done"}:
+                    evidence_ref = item.get("evidence_ref")
+                    if evidence_ref:
+                        changed = resolve_unknown_followup(
+                            ctx, item["followup_id"], evidence_ref=evidence_ref,
+                        )
+                        return {"item": item["item_id"], "status": "verified" if changed else "pending",
+                                "reason": None if changed else "already_closed",
+                                "counts": {"selected": 1, "verified": int(changed)}}
+        except Exception:
+            pass
+        return {"item": item["item_id"], "status": "unverified", "reason": "action_not_proven",
+                "counts": {"selected": 1, "unverified": 1}}
 
     result = run_inbox_verify(
         InboxVerifyInput(
@@ -398,11 +427,48 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
         ),
     )
     counts = {"selected": 1, result.status: 1}
-    if has_unresolved_inbox_send(ctx.connection, item["conversation_key"]):
+    if (has_unresolved_inbox_send(ctx.connection, item["conversation_key"])
+            and "unknown_send" not in item.get("reason_codes", [])):
         return {"item": item["item_id"], "status": "blocked", "reason": "hr_followup_reply_unresolved", "counts": {"selected": 1}}
+    if "unknown_send" in item.get("reason_codes", []) and result.status == "verified":
+        rows = ctx.connection.execute(
+            """SELECT decision_value FROM workflow_decisions WHERE workflow_id = 'unread_hr'
+               AND decision_type = 'hr_reply' AND subject_type = 'message' AND subject_key = ?
+               ORDER BY id DESC LIMIT 1""", (item["message_key"],),
+        ).fetchall()
+        expected = None
+        if rows:
+            try:
+                expected = json.loads(rows[0][0]).get("reply_text")
+            except (TypeError, ValueError):
+                expected = None
+        keys = result.unmatched_outbound_message_keys
+        texts = result.unmatched_outbound_texts
+        if (isinstance(expected, str) and len(keys) == 1 and len(texts) == 1
+                and texts[0] == expected.strip()
+                and result.evidence_ref):
+            changed = resolve_unknown_followup(
+                ctx, item["followup_id"], evidence_ref=result.evidence_ref,
+            )
+            return {"item": item["item_id"], "status": "verified" if changed else "pending",
+                    "reason": None if changed else "already_closed",
+                    "counts": {"selected": 1, "verified": int(changed)}}
+        return {"item": item["item_id"], "status": "unverified", "reason": "outbound_not_unique_same_text",
+                "counts": {"selected": 1, "unverified": 1}}
     if result.status == "superseded":
         mark_followup_superseded(ctx, item["followup_id"], reason="newer_inbound_requires_sync")
     elif result.status in {"verified", "missing", "ambiguous", "unverified"}:
+        if ("unknown_delete" in item.get("reason_codes", []) and result.status == "missing"
+                and result.scan_complete and item.get("evidence_ref")):
+            changed = resolve_unknown_followup(
+                ctx, item["followup_id"], evidence_ref=item["evidence_ref"],
+            )
+            return {"item": item["item_id"], "status": "verified" if changed else "pending",
+                    "reason": None if changed else "already_closed",
+                    "counts": {"selected": 1, "verified": int(changed)}}
+        if "unknown_send" in item.get("reason_codes", []):
+            return {"item": item["item_id"], "status": "unverified", "reason": "action_not_proven",
+                    "counts": {"selected": 1, "unverified": 1}}
         record_hr_followup_verification(ctx, item["followup_id"], verification={
             "status": result.status, "reason_code": result.reason_code,
             "observed_at": ctx.now_local(), "evidence_ref": result.evidence_ref,

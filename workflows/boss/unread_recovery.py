@@ -24,6 +24,8 @@ from config.settings import Settings
 from llm.client import JsonCallResult, Transport, request_json
 from llm.preflight import validate_prompt_file
 from llm.schemas import (
+    DeviceRecoveryPlan,
+    DeviceRecoveryRequest,
     UiRecoveryCandidate,
     UiRecoveryPlan,
     UiRecoveryRequest,
@@ -544,6 +546,44 @@ class UnreadRecovery:
             # “确定/确认删除”等未绑定关闭或知悉语义的控件即使唯一也不能点击。
             return None, "model", "recovery_semantics_unsupported"
         return plan, "model", None
+
+    def device_failure_plan(
+        self, evidence: RecoveryEvidence, *, stage: str, reason: str,
+    ) -> tuple[str | None, str | None]:
+        """为已确认无副作用的设备失败请求一次白名单恢复动作。"""
+
+        prompt_path = (
+            Path(self.prompt_dir) / "ui_recovery" / "system.md"
+            if self.prompt_dir else _PROMPT_DIRECTORY / "ui_recovery" / "system.md"
+        )
+        prompt = validate_prompt_file(prompt_path)
+        if not prompt.valid:
+            return None, "recovery_prompt_invalid"
+        request = DeviceRecoveryRequest(
+            contract_version="device_recovery.v1",
+            prompt_version=prompt.version,
+            stage=stage,
+            failure_reason=reason,
+            allowed_actions=["wait_reread", "retry_same", "stop"],
+            observed_page=_page_kind(evidence.page.kind),
+            visual_evidence_supplied=bool(evidence.screenshot),
+        )
+        call: JsonCallResult = request_json(
+            self.settings, prompt.text or "", request,
+            response_schema=DeviceRecoveryPlan,
+            transport=self.transport, image_png=evidence.screenshot,
+        )
+        if call.error_code:
+            return None, "recovery_model_failed"
+        try:
+            plan = DeviceRecoveryPlan.model_validate(call.value)
+        except (ValidationError, ValueError, TypeError):
+            return None, "recovery_plan_rejected"
+        if plan.action not in request.allowed_actions:
+            return None, "recovery_action_not_allowed"
+        if plan.action == "stop":
+            return None, "recovery_plan_no_action"
+        return plan.action, None
 
     def _pause(
         self,

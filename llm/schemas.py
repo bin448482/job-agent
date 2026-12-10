@@ -43,6 +43,7 @@ UiControlRole = Literal[
     "text_input", "other",
 ]
 UiCandidateId = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_]*$")]
+DeviceRecoveryAction = Literal["wait_reread", "retry_same", "scroll_refresh", "dismiss_dialog", "stop"]
 
 
 class StrictModel(BaseModel):
@@ -317,6 +318,32 @@ class UiRecoveryPlan(StrictModel):
     anomaly: UiAnomalyKind
     candidate_id: UiCandidateId | None
     recovery_intent: UiRecoveryIntent
+
+
+class DeviceRecoveryRequest(StrictModel):
+    """给设备异常恢复提供脱敏阶段、原因和程序允许动作白名单。"""
+
+    contract_version: Literal["device_recovery.v1"]
+    prompt_version: Annotated[str, Field(min_length=1, max_length=80)]
+    stage: Annotated[str, Field(min_length=1, max_length=80)]
+    failure_reason: Annotated[str, Field(min_length=1, max_length=80)]
+    allowed_actions: Annotated[list[DeviceRecoveryAction], Field(min_length=1, max_length=4)]
+    observed_page: UiPageKind
+    visual_evidence_supplied: bool
+
+    @model_validator(mode="after")
+    def unique_actions(self) -> "DeviceRecoveryRequest":
+        """拒绝重复动作，确保模型选择集合由程序唯一确定。"""
+
+        if len(self.allowed_actions) != len(set(self.allowed_actions)):
+            raise ValueError("duplicate_device_recovery_action")
+        return self
+
+
+class DeviceRecoveryPlan(StrictModel):
+    """从本次程序提供的有限动作中选择一次恢复或停止。"""
+
+    action: DeviceRecoveryAction
 
 
 def validate_ui_recovery_plan(

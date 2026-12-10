@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-11 `test_main.py` 新增 Inbox dismiss `--note` 参数解析及 `--reason` 兼容检查。
+
 本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出与业务装配合同。
 
 - `__init__.py`：声明测试包。

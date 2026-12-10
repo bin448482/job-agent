@@ -1893,6 +1893,79 @@ def save_hr_followup(ctx: RunContext, message_key: str, task: dict[str, Any]) ->
         return int(insert_model(ctx.connection, record)), True
 
 
+def save_unknown_action_followup(
+    ctx: RunContext, *, conversation_key: str, message_key: str,
+    action_type: str, reason_code: str, evidence_ref: str | None,
+) -> tuple[int, bool]:
+    """为 unknown 外部动作创建按会话和动作类型幂等的 Inbox 待办。"""
+
+    conversation_key = _validate_record_key(conversation_key, "hr_conversation_key_invalid")
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    action_type = _validate_record_key(action_type, "hr_unknown_action_type_invalid")
+    reason_codes = {"unknown_send", "unknown_action", "unknown_delete"}
+    if reason_code not in reason_codes:
+        raise RecordError("hr_unknown_action_reason_invalid")
+    if evidence_ref is not None and (
+        not isinstance(evidence_ref, str) or not evidence_ref or Path(evidence_ref).is_absolute()
+        or PureWindowsPath(evidence_ref).drive or ".." in PureWindowsPath(evidence_ref).parts
+    ):
+        raise RecordError("hr_unknown_action_evidence_invalid")
+    now = ctx.now_local()
+    conn = ctx.connection
+    with transaction(conn):
+        _hr_operation_platform(ctx)
+        message = _hr_evidence(conn, message_key)
+        if message["conversation_key"] != conversation_key:
+            raise RecordError("hr_evidence_conversation_mismatch")
+        completed = conn.execute(
+            """SELECT 1 FROM workflow_decisions WHERE workflow_id = ?
+               AND decision_type = 'graph_action' AND subject_type = 'conversation'
+               AND subject_key = ? AND action_result = 'performed'
+               AND decision_value LIKE ? LIMIT 1""",
+            (HR_WORKFLOW_ID, conversation_key, '%"action_type":"' + action_type + '"%'),
+        ).fetchone()
+        if action_type == "rejected_delete":
+            completed = completed or conn.execute(
+                """SELECT 1 FROM workflow_decisions WHERE workflow_id = ?
+                   AND decision_type = 'rejected_delete' AND subject_type = 'conversation'
+                   AND subject_key = ? AND action_result = 'performed' LIMIT 1""",
+                (HR_WORKFLOW_ID, conversation_key),
+            ).fetchone()
+        if completed is not None:
+            return 0, False
+        rows = conn.execute(
+            """SELECT id, decision_value FROM workflow_decisions WHERE workflow_id = ?
+               AND decision_type = 'hr_followup' AND subject_type = 'message'
+               AND action_result = 'pending' ORDER BY id DESC""",
+            (HR_WORKFLOW_ID,),
+        ).fetchall()
+        for row in rows:
+            prior = _decode_record_json(row["decision_value"])
+            if (prior.get("unknown_action_type") == action_type
+                    and prior.get("conversation_key") == conversation_key):
+                return int(row["id"]), False
+        conversation = _hr_conversation(conn, conversation_key, "boss")
+        payload = {
+            "version": _HR_RECORD_VERSION, "state": "pending",
+            "message_key": message_key, "conversation_key": conversation_key,
+            "original_question": message["content"],
+            "evidence": [{"message_key": message_key}],
+            "intent": "uncertain", "sub_intents": [], "reason_codes": [reason_code],
+            "missing_fact_keys": [], "suggested_reply": None,
+            "unknown_action_type": action_type, "evidence_ref": evidence_ref,
+            "contact_name": conversation["contact_name"], "company": conversation["company"],
+            "position": conversation["position"],
+        }
+        record = WorkflowDecision(
+            operation_id=ctx.operation_id, workflow_id=HR_WORKFLOW_ID,
+            decision_type="hr_followup", subject_type="message", subject_key=message_key,
+            decision_value=_record_json(payload), authorized=False,
+            authorization_note="unknown_action_requires_review", action_taken=False,
+            action_result="pending", created_at=now, updated_at=now,
+        )
+        return int(insert_model(conn, record)), True
+
+
 def _hr_followup_for_update(conn: sqlite3.Connection, decision_id: int) -> sqlite3.Row:
     """读取可变更的指定待办，并确认其状态镜像与数据库真源一致。"""
 
@@ -2061,6 +2134,48 @@ def resolve_hr_followup(
     except sqlite3.Error as error:
         conn.rollback()
         raise RecordError("hr_followup_record_failed") from error
+
+
+def resolve_unknown_followup(
+    ctx: RunContext, decision_id: int, *, evidence_ref: str,
+) -> bool:
+    """以只读核对证据把 unknown 动作待办升级为 performed 并关闭。"""
+
+    if not isinstance(evidence_ref, str) or not evidence_ref or Path(evidence_ref).is_absolute():
+        raise RecordError("hr_unknown_action_evidence_invalid")
+    now = ctx.now_local()
+    conn = ctx.connection
+    _begin_hr_followup_write(conn)
+    try:
+        _hr_operation_platform(ctx)
+        row = _hr_followup_for_update(conn, decision_id)
+        payload = _decode_record_json(row["decision_value"])
+        if payload.get("unknown_action_type") not in {
+            "unread_reply_send", "unread_resume", "unread_wechat_entry",
+            "unread_wechat_confirm", "unread_phone_entry", "unread_phone_confirm",
+            "rejected_delete",
+        }:
+            raise RecordError("hr_unknown_action_type_invalid")
+        changed = _followup_transition(
+            conn, row, result="answered", now=now,
+            audit={"note": "unknown_action_verified", "evidence_ref": evidence_ref},
+        )
+        if changed:
+            updated = _decode_record_json(conn.execute(
+                "SELECT decision_value FROM workflow_decisions WHERE id = ?", (decision_id,),
+            ).fetchone()[0])
+            updated["resolution"] = "performed"
+            updated["verification_evidence_ref"] = evidence_ref
+            conn.execute("UPDATE workflow_decisions SET decision_value = ? WHERE id = ?",
+                         (_record_json(updated), decision_id))
+        conn.commit()
+        return changed
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error:
+        conn.rollback()
+        raise RecordError("hr_followup_record_failed") from None
 
 
 def mark_followup_superseded(ctx: RunContext, decision_id: int, *, reason: str) -> bool:

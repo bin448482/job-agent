@@ -58,6 +58,7 @@ class InboxVerifyResult:
     target_message_key: str
     latest_inbound_message_key: str | None
     unmatched_outbound_message_keys: list[str]
+    unmatched_outbound_texts: list[str]
     read_scope: str | None
     scan_complete: bool
     budget_exhausted: bool
@@ -170,6 +171,7 @@ def _result(
     *,
     latest: str | None = None,
     outbound: list[str] | None = None,
+    outbound_texts: list[str] | None = None,
     scope: str | None = None,
     complete: bool = False,
     exhausted: bool = False,
@@ -181,7 +183,8 @@ def _result(
     return InboxVerifyResult(
         status=status, reason_code=reason, conversation_key=request.conversation_key,
         target_message_key=request.message_key, latest_inbound_message_key=latest,
-        unmatched_outbound_message_keys=list(outbound or ()), read_scope=scope,
+        unmatched_outbound_message_keys=list(outbound or ()),
+        unmatched_outbound_texts=list(outbound_texts or ()), read_scope=scope,
         scan_complete=complete, budget_exhausted=exhausted,
         filter_restore=cast(Literal["restored", "failed", "not_needed"], restore),
         evidence_ref=evidence,
@@ -246,6 +249,7 @@ def _verify_chat(
     )
     # The target is the latest inbound; only text messages after it can prove a reply.
     unmatched: list[str] = []
+    unmatched_texts: list[str] = []
     for message in view.messages[target_index + 1:]:
         if message.direction != MessageDirection.OUTBOUND or not message.content:
             continue
@@ -261,9 +265,11 @@ def _verify_chat(
             continue
         if message.type.value == "text":
             unmatched.append(key)
+            unmatched_texts.append(message.content.strip())
     if unmatched:
         return _result(
             request, "verified", "answered_external", latest=latest, outbound=unmatched,
+            outbound_texts=unmatched_texts,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
         )
     return _result(
@@ -422,6 +428,7 @@ def run_inbox_verify(
                     request, "blocked", "filter_restore_failed",
                     latest=result.latest_inbound_message_key,
                     outbound=result.unmatched_outbound_message_keys,
+                    outbound_texts=result.unmatched_outbound_texts,
                     scope=result.read_scope, complete=result.scan_complete or list_scan_complete,
                     exhausted=result.budget_exhausted, restore="failed",
                     evidence=result.evidence_ref,
@@ -430,6 +437,7 @@ def run_inbox_verify(
             request, result.status, result.reason_code,
             latest=result.latest_inbound_message_key,
             outbound=result.unmatched_outbound_message_keys,
+            outbound_texts=result.unmatched_outbound_texts,
             scope=result.read_scope, complete=result.scan_complete or list_scan_complete,
             exhausted=result.budget_exhausted, restore=restore_state,
             evidence=result.evidence_ref,
