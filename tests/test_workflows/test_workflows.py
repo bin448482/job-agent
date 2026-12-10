@@ -1845,14 +1845,15 @@ class UnreadReplyEntryTests(unittest.TestCase):
             ref=self._ref(), kind=ConversationKind.HR, unread=True,
         )
 
-    def _actions(self, *, items=None, open_error=None, send_behavior="performed"):
-        """构造假设备动作：只在内存中返回列表/会话并记录发送与滚动调用。"""
+    def _actions(self, *, items=None, open_error=None, send_behavior="performed",
+                 locate_result=None):
+        """构造假设备动作：只在内存中返回列表/会话并记录发送、兜底定位调用。"""
 
         from actions.boss.types import ListPage
 
         view = self._view()
         listing_items = tuple(items if items is not None else [self._summary()])
-        calls = {"send": [], "attempt": 0, "verify_identity": []}
+        calls = {"send": [], "attempt": 0, "verify_identity": [], "locate": 0}
 
         class _FakeActions:
             boss_package = "com.hpbr.bosszhipin"
@@ -1867,6 +1868,14 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 return ListPage(
                     items=listing_items,
                     page=PageState(kind=PageKind.MESSAGES, package=self.boss_package),
+                )
+
+            def locate_conversation(self, ref, *, timeout_s):
+                calls["locate"] += 1
+                if locate_result is not None:
+                    return locate_result
+                return SimpleNamespace(
+                    status="not_found", scans=0, budget_exhausted=False,
                 )
 
             def open_conversation(self, ref, *, timeout_s):
@@ -1899,7 +1908,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 )
 
             def scroll_conversations(self, *args, **kwargs):
-                raise AssertionError("single-session entry must not scroll list")
+                raise AssertionError("list paging must go through locate_conversation")
 
             def scroll_conversation(self, *args, **kwargs):
                 raise AssertionError("single-session entry must not backfill history")
@@ -1995,14 +2004,61 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertEqual(calls["attempt"], 0)
 
     def test_conversation_not_on_list_returns_not_found(self):
-        """目标会话不在当前列表视口时返回 not_found 且不翻页、不发送。"""
+        """当前视口无匹配且兜底未命中时返回 not_found，且不发送。"""
 
         ctx = self._ctx()
         actions, calls = self._actions(items=[])
         result = self._run(ctx, actions)
 
         self.assertEqual(result["status"], "not_found")
+        self.assertEqual(result["reason"], "conversation_not_visible")
+        self.assertEqual(result["locate_scans"], 0)
+        self.assertEqual(calls["locate"], 1)
         self.assertEqual(calls["attempt"], 0)
+
+    def test_direct_viewport_hit_skips_fallback(self):
+        """当前视口直接命中时 locate_scans=0，且不触发兜底翻页。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions()
+        result = self._run(ctx, actions)
+
+        self.assertEqual(result["status"], "sent")
+        self.assertEqual(result["locate_scans"], 0)
+        self.assertEqual(calls["locate"], 0)
+
+    def test_fallback_first_scan_found_continues(self):
+        """当前视口无匹配但兜底第一屏命中时继续打开并发送，locate_scans>=1。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions(
+            items=[],
+            locate_result=SimpleNamespace(status="found", scans=1, budget_exhausted=False),
+        )
+        result = self._run(ctx, actions)
+
+        self.assertEqual(result["status"], "sent")
+        self.assertGreaterEqual(result["locate_scans"], 1)
+        self.assertEqual(calls["locate"], 1)
+        self.assertEqual(len(calls["send"]), 1)
+
+    def test_fallback_budget_exhausted_returns_not_found(self):
+        """兜底到上限仍未命中时返回 not_found/budget_exhausted，零点击发送。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions(
+            items=[],
+            locate_result=SimpleNamespace(
+                status="not_found", scans=6, budget_exhausted=True,
+            ),
+        )
+        result = self._run(ctx, actions)
+
+        self.assertEqual(result["status"], "not_found")
+        self.assertEqual(result["reason"], "budget_exhausted")
+        self.assertGreaterEqual(result["locate_scans"], 1)
+        self.assertEqual(calls["attempt"], 0)
+        self.assertEqual(calls["send"], [])
 
     def test_identity_ambiguity_returns_blocked(self):
         """同身份多行时返回 blocked 且不打开、不发送。"""
@@ -2073,6 +2129,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
             set(result["phase_timings"]),
             {"locate", "open", "read", "decide", "review_send", "send"},
         )
+        self.assertIn("locate_scans", result)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """单会话 HR 回复入口：定位→打开→读取当前视口→语义决策→视觉审核→发送一次→审计。
 
-只处理用户显式给出的一个已保存会话：不扫描列表多屏、不补读 JD 历史、不执行
+只处理用户显式给出的一个已保存会话：定位以当前列表视口为主，无命中时才用
+``locate_conversation`` 做有时限与屏数上限的有界兜底；不补读 JD 历史、不执行
 简历/微信/电话/删除。复用未读批量工作流的会话键派生、语义决策、视觉审核点和
 九表 ``hr_decision``/``hr_reply`` 审计 helper，因此同一入站消息的发送幂等与批量
 工作流一致。默认不发送；只有 ``authorize_replies=True`` 且决策为 ``draft`` 时
@@ -39,13 +40,13 @@ from .unread_visual import VisualEvidenceStore, capture_frame, review_stage
 
 # 结果 JSON 报告的单次阶段耗时键；典型运行应在一分钟内完成。
 _PHASES = ("locate", "open", "read", "decide", "review_send", "send")
-# 这些原因码表示目标不在当前列表视口；本入口不翻页，直接报 not_found。
+# 当前视口无命中时，用既有 locate_conversation 做有界兜底：总时长与每方向屏数上限
+# 集中在此处，便于按实机表现调整。locate_conversation 自身按边界/无进展停止；这里
+# 用总时限作硬边界，并用屏数上限判定是否已“到上限”。
+LOCATE_FALLBACK_MAX_SECONDS = 20.0
+LOCATE_FALLBACK_MAX_SCANS_PER_DIRECTION = 3
+# 这些原因码表示目标不在当前列表视口（兜底仍可能找到，不直接判失败）。
 _NOT_FOUND_REASONS = frozenset({"target_unavailable", "not_found"})
-# 这些原因码表示身份歧义或错会话；本入口停止且不发送。
-_IDENTITY_BLOCK_REASONS = frozenset({
-    "target_ambiguous", "identity_mismatch", "identity_unavailable",
-    "identity_ambiguous", "conversation_identity_ambiguous",
-})
 
 
 class _Clock:
@@ -64,6 +65,12 @@ class _Clock:
         return elapsed
 
 
+def _locate_timeout(ctx: RunContext) -> float:
+    """有界兜底的设备超时：同时受本次剩余预算与总时限约束。"""
+
+    return max(0.001, min(ctx.remaining_seconds(), ctx.timeout_s, LOCATE_FALLBACK_MAX_SECONDS))
+
+
 def _result(
     *,
     status: str,
@@ -74,6 +81,7 @@ def _result(
     action_result: str | None,
     message_key: str | None,
     timings: dict[str, float],
+    locate_scans: int = 0,
 ) -> dict[str, Any]:
     """组装脱敏的单会话回复结果；正文与路径不进入输出。"""
 
@@ -85,6 +93,7 @@ def _result(
         "conversation_key": conversation_key,
         "action_result": action_result,
         "message_key": message_key,
+        "locate_scans": int(locate_scans),
         "phase_timings": {name: round(timings.get(name, 0.0), 3) for name in _PHASES},
     }
 
@@ -260,9 +269,9 @@ def run_unread_reply(
     - ``authorize_replies``：默认关闭；未开启时即使有草稿也返回 ``not_authorized``。
     - ``transport``/``prompt_dir``/``observer``：透传给语义与视觉审核，供离线合成。
 
-    已知限制：只在消息列表当前视口定位目标会话，不翻页、不补读历史；定位不到
-    直接返回 ``not_found``。发送结果 unknown 保留现场且不重试；同一入站消息已有
-    pending/unknown/performed 回复时不重复发送。
+    已知限制：先在消息列表当前视口定位；无命中时用有界兜底翻页再判定，仍不补读
+    历史；定位不到返回 ``not_found``。发送结果 unknown 保留现场且不重试；同一入站
+    消息已有 pending/unknown/performed 回复时不重复发送。
     """
 
     clock = _Clock()
@@ -270,6 +279,7 @@ def run_unread_reply(
     message_key: str | None = None
     response_mode: str | None = None
     intent: str | None = None
+    locate_scans = 0
     created = [False]
 
     def emit(
@@ -300,6 +310,7 @@ def run_unread_reply(
             action_result=action_result,
             message_key=message_key,
             timings=clock.timings,
+            locate_scans=locate_scans,
         )
 
     if conversation_key is None:
@@ -310,9 +321,7 @@ def run_unread_reply(
     if ref.identity_ambiguous:
         return emit("blocked", "conversation_identity_ambiguous")
 
-    # ---- locate：只在消息列表当前视口定位，不翻页 ----
-    # 这里刻意不用会翻页的 locate_conversation：本入口禁止扫描列表多屏，
-    # 目标不在当前屏直接返回 not_found，由调用方先把会话滚到可见位置。
+    # ---- locate：先看当前视口，无命中再用有界兜底翻页 ----
     start = time.monotonic()
     try:
         page = actions.inspect_page(timeout_s=_timeout(ctx))
@@ -330,11 +339,34 @@ def run_unread_reply(
         clock.add("locate", start)
         return emit("blocked", error.reason)
     matches = [item for item in listing.items if matches_conversation_ref(item, ref)]
-    clock.add("locate", start)
-    if not matches:
-        return emit("not_found", "conversation_not_visible")
-    if len(matches) > 1:
+    if len(matches) == 1:
+        clock.add("locate", start)
+    elif len(matches) > 1:
+        clock.add("locate", start)
         return emit("blocked", "conversation_identity_ambiguous")
+    else:
+        # 当前屏无匹配：在本次剩余预算与总时限内，用既有 locate_conversation
+        # 按身份向两端翻页做有界兜底；仍不补读聊天历史，也不打开其它会话。
+        if ctx.remaining_seconds() <= 0:
+            clock.add("locate", start)
+            return emit("not_found", "budget_exhausted")
+        try:
+            location = actions.locate_conversation(ref, timeout_s=_locate_timeout(ctx))
+        except BossActionError as error:
+            clock.add("locate", start)
+            reason = "budget_exhausted" if error.reason == "timeout" else "conversation_not_visible"
+            return emit("not_found", reason)
+        except records.RecordError:
+            clock.add("locate", start)
+            return emit("not_found", "conversation_not_visible")
+        locate_scans = max(0, int(getattr(location, "scans", 0) or 0))
+        clock.add("locate", start)
+        if location.status == "ambiguous":
+            return emit("blocked", "conversation_identity_ambiguous")
+        if location.status != "found":
+            threshold = LOCATE_FALLBACK_MAX_SCANS_PER_DIRECTION * 2
+            exhausted = bool(getattr(location, "budget_exhausted", False)) or locate_scans >= threshold
+            return emit("not_found", "budget_exhausted" if exhausted else "conversation_not_visible")
 
     # ---- open ----
     start = time.monotonic()

@@ -1143,3 +1143,23 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `UnreadReplyEntryTests`（草稿+授权发送一次并写审计、未授权零发送、`human_review`/`none` 零发送、定位不到 `not_found`、身份歧义 `blocked`、`performed` 不重复发送、`unknown` 阻断重放、视觉 hold 零点发送、`phase_timings` 固定键）10 方法；`tests/test_cli/test_workflow.py` 新增 `TestUnreadReplyCommand`（解析默认关闭授权、单行 JSON 与授权透传、`not_authorized` 退出码 1、缺 `--conversation`/`--serial` 退出码 2）5 方法。`python -m unittest discover -s tests -q` 480 项通过；`python -m unittest discover -s tests/test_workflows -q` 70 项通过；`git diff --check` 无错误。
 
 本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；单会话回复入口**未实机验证**，不宣称实机通过。
+
+## 2026-12-10 单会话回复有界兜底定位（离线完成，未实机）
+
+背景：上一版单会话入口只在消息列表当前视口匹配，目标不在当前屏直接返回 `not_found`。用户已同意增加有界兜底。
+
+改动（`workflows/boss/unread_reply.py` 的 locate 阶段）：
+
+1. 先按现状读一次当前列表并用 `matches_conversation_ref` 唯一匹配；当前屏唯一命中时不做任何翻页，`locate_scans=0`。
+2. 当前屏无匹配时，调用既有 `locate_conversation`（按身份向两端只读翻页）做有界兜底，超时同时受本次运行剩余预算与总时限约束。
+3. 常量集中定义、便于调整：`LOCATE_FALLBACK_MAX_SECONDS=20.0`、`LOCATE_FALLBACK_MAX_SCANS_PER_DIRECTION=3`；`locate_conversation` 自身按 `top_reached`/`bottom_reached`/无进展停止，屏数常量用于把“扫描次数已达上限仍未命中”判定为 `budget_exhausted`。
+4. 兜底命中 → 记录 `locate_scans`（`ConversationLocation.scans`）并继续 `open_conversation`→`read_conversation`；兜底返回 `ambiguous` → `blocked`；仍未命中 → `not_found`，`reason` 区分 `conversation_not_visible`（列表已到边界/无进展）与 `budget_exhausted`（触及时间或屏数上限）。不猜、不打开其它会话。
+5. 结果单行 JSON 新增顶层 `locate_scans`（可为 0）；`phase_timings.locate` 记录含兜底在内的总耗时。
+
+保持不变：不补读聊天历史、不点顶部动作、不删除、`unknown` 不重放、入站 `message_key` 幂等规则不变；仍复用九表 `hr_decision`/`hr_reply` 审计，未新增表。
+
+实现文件：`workflows/boss/unread_reply.py`（常量、`_locate_timeout`、locate 兜底、结果 `locate_scans`）、`cli/commands/unread_reply.py`（失败结果补 `locate_scans=0`）。未改 `unread_graph.py`、`actions/`（直接复用既有 `locate_conversation`）、`database/`、`llm/` 提示词。
+
+测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 的 `UnreadReplyEntryTests` 扩为 13 方法，新增/改写覆盖：当前视口无匹配但兜底第一屏命中继续发送且 `locate_scans>=1`；兜底到上限仍未命中返回 `not_found`/`budget_exhausted` 且零点击发送；当前视口直接命中 `locate_scans=0` 且不调用兜底；当前视口无匹配且兜底边界未命中返回 `conversation_not_visible`；其余原用例（发送一次并审计、未授权、`human_review`/`none`、身份歧义、`performed`、`unknown`、视觉 hold、`phase_timings`）不回归。`python -m unittest discover -s tests -q` 480 项通过；`python -m unittest discover -s tests/test_workflows -q` 73 项通过；`git diff --check` 无错误。
+
+本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；有界兜底与上限**未实机校准**，不宣称实机通过。
