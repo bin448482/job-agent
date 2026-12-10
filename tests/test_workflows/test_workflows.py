@@ -1395,7 +1395,11 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertFalse(result["skip_top_actions"])
         self.assertEqual(runtime.counts["skipped_below_floor"], 0)
 
-    def _reply(self, *, authorize_replies, visual_review_mode="fallback"):
+    def _reply(
+        self, *, authorize_replies, visual_review_mode="fallback",
+        action_confirmation_pending=False, action_states=None,
+        previous_reply_text="synthetic reply", previous_parameters=None,
+    ):
         """在假运行时与假设备动作上执行一次回复节点，并返回实际发起的审核阶段。"""
 
         runtime = _FakeUnreadRuntime(
@@ -1434,6 +1438,9 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
 
         runtime.actions = SimpleNamespace(
             read_conversation=read_conversation, send_text=send_text)
+        runtime.profile = SimpleNamespace(
+            identity=SimpleNamespace(disclosure="合成披露身份"),
+        )
         node = unread_graph._UnreadGraphNodes(runtime)
         frame = SimpleNamespace(reference="frame-synthetic")
         lease = SimpleNamespace(
@@ -1443,7 +1450,11 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
             "target_message_key": "synthetic-message",
             "conversation_key": "synthetic-conversation",
             "capture_key": "synthetic-capture",
+            "action_confirmation_pending": action_confirmation_pending,
+            **(action_states or {}),
         }
+        parameters = previous_parameters or {"response_mode": "draft"}
+        save_decision = MagicMock(return_value=None)
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
                 patch.object(
@@ -1455,10 +1466,13 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                 patch.object(unread_graph.records, "previous_hr_decision", return_value={
                     "id": 1,
                     "payload": {
-                        "reply_text": "synthetic reply",
-                        "parameters": {"response_mode": "draft"},
+                        "reply_text": previous_reply_text,
+                        "parameters": parameters,
                     },
                 }), \
+                patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
+                patch.object(unread_graph, "_disclosure_status", return_value="disclosed"), \
+                patch.object(unread_graph.records, "save_hr_decision", save_decision), \
                 patch.object(
                     unread_graph.records, "latest_root_graph_action", return_value=None), \
                 patch.object(unread_graph.records, "reserve_hr_reply", return_value=(1, True)), \
@@ -1475,6 +1489,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                 patch.object(
                     unread_graph.records, "record_hr_reply_result", return_value=None):
             result = node.reply(state)
+        runtime.saved_decision = save_decision
         return runtime, result, sent, review_stages
 
     def test_reply_still_sends_authorized_draft_when_skipping_top_actions(self):
@@ -1498,6 +1513,70 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertTrue(result["finish_leave_open"])
         self.assertEqual(sent, [])
         self.assertEqual(runtime.counts["replies_sent"], 0)
+
+    def test_attachment_confirmation_requires_performed_action_and_overrides_human_review(self):
+        """附件待办仅在动作确认为 performed 后转换为固定句草稿并发送一次。"""
+
+        runtime, result, sent, _ = self._reply(
+            authorize_replies=True,
+            action_confirmation_pending=True,
+            action_states={"resume_state": "performed"},
+            previous_reply_text=None,
+            previous_parameters={
+                "intent": "needs_human", "response_mode": "human_review",
+                "human_reason_codes": ["attachment_action_requires_todo"],
+                "missing_fact_keys": ["resume_status"], "used_fact_keys": [],
+            },
+        )
+
+        self.assertEqual(sent, [unread_graph.ATTACHMENT_CONTACT_CONFIRMATION])
+        self.assertEqual(result["reply_state"], "sent")
+        self.assertEqual(result["response_mode"], "draft")
+        self.assertEqual(result["intent"], "interested")
+        saved = runtime.saved_decision.call_args.args[2]
+        self.assertEqual(saved.parameters["response_mode"], "draft")
+        self.assertEqual(saved.parameters["intent"], "interested")
+        self.assertEqual(saved.parameters["human_reason_codes"], [])
+        self.assertEqual(saved.parameters["missing_fact_keys"], [])
+        self.assertEqual(saved.parameters["used_fact_keys"], [])
+
+    def test_attachment_confirmation_without_performed_action_keeps_human_review(self):
+        """附件动作未完成时不构造固定确认句，原人工决定保持且零发送。"""
+
+        runtime, result, sent, _ = self._reply(
+            authorize_replies=True,
+            action_confirmation_pending=True,
+            action_states={"resume_state": "not_performed"},
+            previous_reply_text=None,
+            previous_parameters={
+                "intent": "needs_human", "response_mode": "human_review",
+                "human_reason_codes": ["attachment_action_requires_todo"],
+            },
+        )
+
+        self.assertEqual(result["reply_state"], "no_reply")
+        self.assertEqual(sent, [])
+        runtime.saved_decision.assert_not_called()
+
+    def test_mixed_salary_review_is_not_overridden_by_attachment_action(self):
+        """附件与薪资混合原因不满足确认覆盖条件，即使简历已发也不发固定句。"""
+
+        runtime, result, sent, _ = self._reply(
+            authorize_replies=True,
+            action_confirmation_pending=False,
+            action_states={"resume_state": "performed"},
+            previous_reply_text=None,
+            previous_parameters={
+                "intent": "needs_human", "response_mode": "human_review",
+                "human_reason_codes": [
+                    "attachment_action_requires_todo", "salary_requires_human",
+                ],
+            },
+        )
+
+        self.assertEqual(result["reply_state"], "no_reply")
+        self.assertEqual(sent, [])
+        runtime.saved_decision.assert_not_called()
 
 
 class _FakeRejectedRuntime:
@@ -2115,6 +2194,71 @@ class UnreadReplyEntryTests(unittest.TestCase):
             "finalize",
         )
 
+    def test_run_target_graph_starts_with_saved_conversation_and_fake_actions(self):
+        """目标图以关键字 ctx 启动，加载已保存会话并抵达假设备打开步骤。"""
+
+        from database.models import HRConversation
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "business.sqlite3"
+            connection = open_db(db_path)
+            with transaction(connection):
+                insert_model(connection, HRConversation(
+                    conversation_key=self.CONVERSATION_KEY, platform="boss",
+                    contact_name=self.CONTACT, company=self.COMPANY, position="合成职位",
+                ))
+            opened_refs = []
+
+            class FakeDevice:
+                """仅返回合成前台信息，不连接 ADB。"""
+
+                def get_foreground_app(self, **kwargs):
+                    return SimpleNamespace(
+                        package="com.hpbr.bosszhipin", activity="SyntheticActivity",
+                    )
+
+            class FakeActions:
+                """让图完成识页和目标加载，并在打开边界安全暂停。"""
+
+                boss_package = "com.hpbr.bosszhipin"
+                device = FakeDevice()
+
+                def inspect_page(self, *, timeout_s):
+                    return PageState(kind=PageKind.MESSAGES, package=self.boss_package)
+
+                def open_conversation(self, ref, *, timeout_s):
+                    opened_refs.append(ref)
+                    raise BossActionError(
+                        reason="synthetic_open_boundary", page=None, trace_id=None,
+                        operation_id="op-target-startup", effect_may_have_occurred=False,
+                    )
+
+            try:
+                settings = replace(
+                    Settings(), db_path=str(db_path),
+                    trace_log_dir=str(Path(directory) / "logs"),
+                )
+                result = unread_graph.run_unread_graph(
+                    connection,
+                    ctx=RunContext(
+                        connection=connection, operation_id="op-target-startup",
+                        max_seconds=60,
+                    ),
+                    actions=FakeActions(), settings=settings, profile=self._profile(),
+                    business_db_path=db_path, target_conversation=self.CONVERSATION_KEY,
+                    keyboard_package="synthetic.ime", max_seconds=60,
+                    recovery_dir=Path(directory) / "recovery",
+                )
+            finally:
+                connection.close()
+
+        self.assertEqual(len(opened_refs), 1)
+        self.assertEqual(opened_refs[0], ConversationRef(
+            contact=self.CONTACT, company=self.COMPANY, job="合成职位",
+        ))
+        self.assertEqual(result["status"], "paused")
+        self.assertEqual(result["reason"], "synthetic_open_boundary")
+
     def test_action_confirmation_requires_only_attachment_or_contact_review(self):
         """固定确认语只延迟附件/联系方式单一人工原因，薪资混合原因不匹配。"""
 
@@ -2151,6 +2295,28 @@ class UnreadReplyEntryTests(unittest.TestCase):
             "简历已经发您了，方便的话我们可以进一步沟通。",
         )
         self.assertIsNone(re.search(r"\d", unread_graph.ATTACHMENT_CONTACT_CONFIRMATION))
+        profile = SimpleNamespace(identity=SimpleNamespace(disclosure="合成披露身份"))
+        with patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
+                patch.object(unread_graph, "_disclosure_status", return_value="unknown"):
+            reply = unread_graph._confirmation_reply_text(
+                unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+                None, "synthetic-capture", profile,
+            )
+            numeric_disclosure = unread_graph._confirmation_reply_text(
+                unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+                None, "synthetic-capture",
+                SimpleNamespace(identity=SimpleNamespace(disclosure="合成披露2")),
+            )
+            long_disclosure = unread_graph._confirmation_reply_text(
+                unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+                None, "synthetic-capture",
+                SimpleNamespace(identity=SimpleNamespace(disclosure="合成" * 1_000)),
+            )
+        self.assertEqual(
+            reply, unread_graph.ATTACHMENT_CONTACT_CONFIRMATION + "合成披露身份",
+        )
+        self.assertIsNone(numeric_disclosure)
+        self.assertIsNone(long_disclosure)
 
     def _view(self) -> ConversationView:
         """只含一条出站和一条入站的合成聊天视口。"""

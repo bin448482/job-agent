@@ -2035,7 +2035,7 @@ class TestUnreadReplyCommand(unittest.TestCase):
 
     CONVERSATION = "boss:contact:synthetic"
 
-    def _invoke(self, *, status="sent", extra=(), conversation=None):
+    def _invoke(self, *, status="sent", extra=(), conversation=None, graph_error=None):
         """用隔离的临时业务库与合成边界运行正式 CLI 路由。"""
 
         with tempfile.TemporaryDirectory() as directory:
@@ -2074,6 +2074,7 @@ class TestUnreadReplyCommand(unittest.TestCase):
                                "resume_performed": 1, "wechat_performed": 1,
                                "phone_performed": 1},
                 },
+                side_effect=graph_error,
             ) as runner, patch("sys.stdout", new_callable=StringIO) as stdout:
                 result = main([
                     "workflow", "unread-reply", "--serial", "synthetic",
@@ -2132,6 +2133,8 @@ class TestUnreadReplyCommand(unittest.TestCase):
         self.assertEqual(payload["status"], "sent")
         self.assertEqual(payload["conversation_key"], self.CONVERSATION)
         self.assertTrue(runner.call_args.kwargs["authorize_replies"])
+        self.assertEqual(len(runner.call_args.args), 1)
+        self.assertIn("ctx", runner.call_args.kwargs)
         self.assertEqual(runner.call_args.kwargs["target_conversation"], self.CONVERSATION)
         self.assertEqual(payload["actions"], {
             "resume": "performed", "wechat": "performed",
@@ -2160,6 +2163,19 @@ class TestUnreadReplyCommand(unittest.TestCase):
             "phone": "skipped", "reply": "skipped",
         })
         runner.assert_not_called()
+
+    def test_graph_exception_reports_only_exception_class(self):
+        """图调用失败时输出脱敏异常类名，不泄漏异常正文。"""
+
+        result, output, _ = self._invoke(
+            graph_error=ValueError("synthetic private exception detail"),
+        )
+
+        payload = json.loads(output)
+        self.assertEqual(result, 1)
+        self.assertEqual(payload["reason"], "workflow_setup_failed:ValueError")
+        self.assertNotIn("synthetic private exception detail", output)
+        self.assertEqual(set(payload["actions"].values()), {"skipped"})
 
     def test_missing_conversation_exits_two_before_device(self):
         """缺少 --conversation 时在任何设备/数据库工作前返回退出码 2。"""
