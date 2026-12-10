@@ -12,7 +12,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from actions.boss.messages import ConversationRef
@@ -36,6 +36,20 @@ WORKFLOW_ID = "boss_new_jobs"
 HR_WORKFLOW_ID = "unread_hr"
 _IDENTITY_FIELDS = ("title", "company", "recruiter", "salary", "location")
 _HR_RECORD_VERSION = 1
+
+
+@dataclass(frozen=True)
+class VerifiedOutbound:
+    """描述一条已经在同一聊天中核验的新人工文本出站。"""
+
+    message_key: str
+    conversation_key: str
+    platform: Literal["boss"]
+    direction: Literal["outbound"]
+    message_type: Literal["text"]
+    content: str
+    observed_at: str
+    classification: Literal["new_outbound_verified"]
 
 
 class RecordError(Exception):
@@ -1759,6 +1773,380 @@ def save_hr_followup(ctx: RunContext, message_key: str, task: dict[str, Any]) ->
             updated_at=now,
         )
         return int(insert_model(ctx.connection, record)), True
+
+
+def _hr_followup_for_update(conn: sqlite3.Connection, decision_id: int) -> sqlite3.Row:
+    """读取可变更的指定待办，并确认其状态镜像与数据库真源一致。"""
+
+    row = conn.execute(
+        """SELECT * FROM workflow_decisions WHERE id = ? AND workflow_id = ?
+             AND decision_type = 'hr_followup' AND subject_type = 'message'""",
+        (decision_id, HR_WORKFLOW_ID),
+    ).fetchone()
+    if row is None:
+        raise RecordError("hr_followup_not_found")
+    payload = _decode_record_json(row["decision_value"])
+    if payload.get("state") != row["action_result"]:
+        raise RecordError("hr_followup_record_failed")
+    return row
+
+
+def _followup_transition(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    result: str,
+    now: str,
+    audit: dict[str, Any],
+) -> bool:
+    """追加待办生命周期审计并同步 action_result 与 decision_value.state。"""
+
+    payload = _decode_record_json(row["decision_value"])
+    current = str(row["action_result"] or "")
+    if current == result and payload.get("state") == result:
+        return False
+    if current != "pending" or payload.get("state") != "pending":
+        raise RecordError("hr_followup_state_conflict")
+    payload["state"] = result
+    payload.setdefault("transitions", []).append({"from": "pending", "to": result, "at": now, **audit})
+    cursor = conn.execute(
+        """UPDATE workflow_decisions SET decision_value = ?, action_result = ?,
+             action_at = ?, updated_at = ? WHERE id = ? AND action_result = 'pending'""",
+        (_record_json(payload), result, now, now, row["id"]),
+    )
+    if cursor.rowcount != 1:
+        raise RecordError("hr_followup_record_failed")
+    return True
+
+
+def _begin_hr_followup_write(conn: sqlite3.Connection) -> None:
+    """以收件箱稳定原因码开启序列化写事务。"""
+
+    try:
+        _begin_immediate(conn)
+    except RecordError as error:
+        raise RecordError("hr_followup_record_failed") from error
+
+
+def resolve_hr_followup(
+    ctx: RunContext,
+    decision_id: int,
+    *,
+    result: Literal["answered", "dismissed"],
+    note: str,
+) -> bool:
+    """把一条 pending 待办按人工结论关闭，并保留原因审计。"""
+
+    if type(decision_id) is not int or decision_id <= 0:
+        raise RecordError("hr_followup_id_invalid")
+    if not isinstance(result, str) or result not in {"answered", "dismissed"}:
+        raise RecordError("hr_followup_result_invalid")
+    if not isinstance(note, str) or not note.strip():
+        raise RecordError("hr_followup_note_invalid")
+    now = ctx.now_local()
+    conn = ctx.connection
+    _begin_hr_followup_write(conn)
+    try:
+        _hr_operation_platform(ctx)
+        row = _hr_followup_for_update(conn, decision_id)
+        changed = _followup_transition(conn, row, result=result, now=now, audit={"note": note})
+        conn.commit()
+        return changed
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("hr_followup_record_failed") from error
+
+
+def mark_followup_superseded(ctx: RunContext, decision_id: int, *, reason: str) -> bool:
+    """以新入站或成功答复为由，将一条仍待处理的旧片段标记 superseded。"""
+
+    if type(decision_id) is not int or decision_id <= 0:
+        raise RecordError("hr_followup_id_invalid")
+    if not isinstance(reason, str) or not reason.strip():
+        raise RecordError("hr_followup_supersede_reason_invalid")
+    now = ctx.now_local()
+    conn = ctx.connection
+    _begin_hr_followup_write(conn)
+    try:
+        _hr_operation_platform(ctx)
+        row = _hr_followup_for_update(conn, decision_id)
+        changed = _followup_transition(conn, row, result="superseded", now=now, audit={"reason": reason})
+        conn.commit()
+        return changed
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("hr_followup_record_failed") from error
+
+
+def reserve_hr_followup_reply(
+    ctx: RunContext,
+    message_key: str,
+    followup_id: int,
+) -> tuple[int, bool]:
+    """为指定 pending 待办建立唯一的人工发送预留，未决结果不重放。"""
+
+    try:
+        message_key = _validate_record_key(message_key, "hr_followup_reply_message_invalid")
+    except RecordError as error:
+        raise RecordError("hr_followup_reply_message_invalid") from error
+    if type(followup_id) is not int or followup_id <= 0:
+        raise RecordError("hr_followup_id_invalid")
+    now = ctx.now_local()
+    conn = ctx.connection
+    _begin_hr_followup_write(conn)
+    try:
+        platform = _hr_operation_platform(ctx)
+        try:
+            evidence = _hr_evidence(conn, message_key)
+        except RecordError as error:
+            reason = ("hr_followup_reply_target_mismatch" if error.reason == "hr_evidence_platform_mismatch"
+                      else "hr_followup_reply_message_invalid")
+            raise RecordError(reason) from error
+        if evidence["conversation_platform"] != platform:
+            raise RecordError("hr_followup_reply_target_mismatch")
+        latest = conn.execute(
+            """SELECT message_key FROM hr_messages WHERE conversation_key = ? AND direction = 'inbound'
+                 ORDER BY observed_at DESC, id DESC LIMIT 1""",
+            (evidence["conversation_key"],),
+        ).fetchone()
+        if latest is None or latest["message_key"] != message_key:
+            raise RecordError("hr_followup_reply_target_mismatch")
+        followup = _hr_followup_for_update(conn, followup_id)
+        if followup["subject_key"] != message_key or followup["action_result"] != "pending":
+            raise RecordError("hr_followup_reply_target_mismatch")
+        rows = conn.execute(
+            """SELECT id, operation_id, action_result, decision_value FROM workflow_decisions
+               WHERE workflow_id = ? AND decision_type = 'hr_followup_reply'
+                 AND subject_type = 'message' AND subject_key = ? ORDER BY id DESC""",
+            (HR_WORKFLOW_ID, message_key),
+        ).fetchall()
+        for prior in rows:
+            payload = _decode_record_json(prior["decision_value"])
+            if payload.get("followup_id") != followup_id:
+                continue
+            if prior["action_result"] == "pending" and payload.get("state") == "reserved":
+                if prior["operation_id"] == ctx.operation_id:
+                    conn.commit()
+                    return int(prior["id"]), False
+                raise RecordError("hr_followup_reply_unresolved")
+            if prior["action_result"] == "unknown" or payload.get("state") == "unknown":
+                raise RecordError("hr_followup_reply_unresolved")
+            if prior["action_result"] == "performed" or payload.get("state") == "sent":
+                raise RecordError("hr_followup_reply_already_reserved")
+        payload = {
+            "version": _HR_RECORD_VERSION,
+            "state": "reserved",
+            "message_key": message_key,
+            "conversation_key": evidence["conversation_key"],
+            "followup_id": followup_id,
+            "transitions": [{"from": None, "to": "reserved", "at": now}],
+        }
+        decision_id = int(insert_model(conn, WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID,
+            decision_type="hr_followup_reply",
+            subject_type="message",
+            subject_key=message_key,
+            decision_value=_record_json(payload),
+            authorized=True,
+            authorization_note="user_requested_hr_followup_reply",
+            action_taken=False,
+            action_result="pending",
+            created_at=now,
+            updated_at=now,
+        )))
+        conn.commit()
+        return decision_id, True
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("hr_followup_record_failed") from error
+
+
+def record_hr_followup_reply_result(
+    ctx: RunContext,
+    decision_id: int,
+    result: Literal["sent", "unknown", "not_performed"],
+    *,
+    evidence: VerifiedOutbound | None = None,
+) -> bool:
+    """核记人工答复结果；sent 与核验出站、待办逐条关闭同事务提交。"""
+
+    if type(decision_id) is not int or decision_id <= 0:
+        raise RecordError("hr_followup_id_invalid")
+    if not isinstance(result, str) or result not in {"sent", "unknown", "not_performed"}:
+        raise RecordError("hr_followup_reply_result_invalid")
+    if result == "sent" and evidence is None:
+        raise RecordError("hr_followup_reply_evidence_required")
+    if result != "sent" and evidence is not None:
+        raise RecordError("hr_followup_reply_evidence_mismatch")
+    if evidence is not None and not isinstance(evidence, VerifiedOutbound):
+        raise RecordError("hr_followup_reply_evidence_mismatch")
+    now = ctx.now_local()
+    conn = ctx.connection
+    _begin_hr_followup_write(conn)
+    try:
+        platform = _hr_operation_platform(ctx)
+        row = conn.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND operation_id = ?
+                 AND workflow_id = ? AND decision_type = 'hr_followup_reply'
+                 AND subject_type = 'message'""",
+            (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
+        ).fetchone()
+        if row is None:
+            raise RecordError("hr_followup_reply_update_conflict")
+        payload = _decode_record_json(row["decision_value"])
+        message_key = str(row["subject_key"] or "")
+        if payload.get("state") != "reserved" or row["action_result"] != "pending":
+            db_result = {"sent": "performed", "unknown": "unknown", "not_performed": "not_performed"}[result]
+            if payload.get("state") != result or row["action_result"] != db_result:
+                raise RecordError("hr_followup_reply_update_conflict")
+            if result == "sent":
+                assert evidence is not None
+                _validate_followup_outbound(evidence, message_key, payload)
+                stored = conn.execute("SELECT * FROM hr_messages WHERE message_key = ?", (evidence.message_key,)).fetchone()
+                if stored is None or not _same_followup_outbound(stored, evidence):
+                    raise RecordError("hr_followup_reply_evidence_mismatch")
+            conn.commit()
+            return False
+        try:
+            target = _hr_evidence(conn, message_key)
+        except RecordError as error:
+            raise RecordError("hr_followup_reply_target_mismatch") from error
+        if target["conversation_platform"] != platform or target["conversation_key"] is None:
+            raise RecordError("hr_followup_reply_target_mismatch")
+        followup_id = payload.get("followup_id")
+        if type(followup_id) is not int:
+            raise RecordError("hr_followup_reply_target_mismatch")
+        followup = _hr_followup_for_update(conn, followup_id)
+        if followup["subject_key"] != message_key or followup["action_result"] != "pending":
+            raise RecordError("hr_followup_reply_target_mismatch")
+        action_result = {"sent": "performed", "unknown": "unknown", "not_performed": "not_performed"}[result]
+        action_taken = result != "not_performed"
+        transition: dict[str, Any] = {"from": "reserved", "to": result, "at": now}
+        if result == "sent":
+            assert evidence is not None
+            _validate_followup_outbound(evidence, message_key, payload)
+            outbound = HRMessage(
+                message_key=evidence.message_key,
+                conversation_key=evidence.conversation_key,
+                platform=evidence.platform,
+                direction=evidence.direction,
+                message_type=evidence.message_type,
+                content=evidence.content,
+                classification=evidence.classification,
+                observed_at=evidence.observed_at,
+            )
+            stored = conn.execute("SELECT * FROM hr_messages WHERE message_key = ?", (evidence.message_key,)).fetchone()
+            if stored is None:
+                insert_model(conn, outbound)
+            elif not _same_verified_outbound(stored, outbound):
+                raise RecordError("hr_followup_reply_evidence_mismatch")
+            conversation = conn.execute(
+                """UPDATE hr_conversations SET last_outgoing_text = ?, last_outgoing_at = ?, updated_at = ?
+                   WHERE conversation_key = ? AND platform = ?""",
+                (evidence.content, evidence.observed_at, now, evidence.conversation_key, evidence.platform),
+            )
+            if conversation.rowcount != 1:
+                raise RecordError("hr_followup_reply_target_mismatch")
+            transition["evidence"] = {"message_key": evidence.message_key, "content": evidence.content,
+                                      "observed_at": evidence.observed_at}
+            payload["outbound_message_key"] = evidence.message_key
+        payload["state"] = result
+        payload.setdefault("transitions", []).append(transition)
+        cursor = conn.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?, action_result = ?,
+                 action_at = ?, updated_at = ? WHERE id = ? AND action_result = 'pending'""",
+            (_record_json(payload), int(action_taken), action_result, now, now, decision_id),
+        )
+        if cursor.rowcount != 1:
+            raise RecordError("hr_followup_reply_update_conflict")
+        if result == "sent":
+            assert evidence is not None
+            _close_followups_after_reply(conn, evidence.conversation_key, evidence.observed_at,
+                                         evidence.message_key, decision_id, now)
+        conn.commit()
+        return True
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("hr_followup_record_failed") from error
+
+
+def _validate_followup_outbound(evidence: VerifiedOutbound, message_key: str, payload: dict[str, Any]) -> None:
+    """核对发送证据字段、目标会话和原样答复正文。"""
+
+    try:
+        _validate_record_key(evidence.message_key, "hr_followup_reply_evidence_mismatch")
+        _validate_record_key(evidence.conversation_key, "hr_followup_reply_evidence_mismatch")
+    except RecordError as error:
+        raise RecordError("hr_followup_reply_evidence_mismatch") from error
+    if (evidence.platform != "boss" or evidence.direction != "outbound" or evidence.message_type != "text"
+            or evidence.classification != "new_outbound_verified" or not isinstance(evidence.content, str)
+            or not evidence.content or not isinstance(evidence.observed_at, str) or not evidence.observed_at
+            or evidence.conversation_key != payload.get("conversation_key")
+            or payload.get("message_key") != message_key):
+        raise RecordError("hr_followup_reply_evidence_mismatch")
+
+
+def _same_followup_outbound(stored: sqlite3.Row, evidence: VerifiedOutbound) -> bool:
+    """比较已有人工出站与重放证据的不可变字段。"""
+
+    return all(stored[name] == getattr(evidence, name) for name in (
+        "message_key", "conversation_key", "platform", "direction", "message_type",
+        "content", "classification", "observed_at",
+    ))
+
+
+def _close_followups_after_reply(
+    conn: sqlite3.Connection,
+    conversation_key: str,
+    replied_at: str,
+    outbound_message_key: str,
+    reply_decision_id: int,
+    now: str,
+) -> None:
+    """按已核验出站前的最新入站逐条答复或 supersede 同会话待办。"""
+
+    latest = conn.execute(
+        """SELECT message_key, observed_at FROM hr_messages WHERE conversation_key = ?
+             AND direction = 'inbound' AND observed_at <= ? ORDER BY observed_at DESC, id DESC LIMIT 1""",
+        (conversation_key, replied_at),
+    ).fetchone()
+    if latest is None:
+        raise RecordError("hr_followup_reply_target_mismatch")
+    rows = conn.execute(
+        """SELECT * FROM workflow_decisions WHERE workflow_id = ? AND decision_type = 'hr_followup'
+             AND subject_type = 'message' AND action_result = 'pending'
+             AND subject_key IN (SELECT message_key FROM hr_messages WHERE conversation_key = ?
+                                  AND direction = 'inbound' AND observed_at <= ?) ORDER BY id""",
+        (HR_WORKFLOW_ID, conversation_key, latest["observed_at"]),
+    ).fetchall()
+    for row in rows:
+        unresolved = conn.execute(
+            """SELECT 1 FROM workflow_decisions WHERE workflow_id = ?
+                 AND decision_type = 'hr_followup_reply' AND subject_type = 'message'
+                 AND subject_key = ? AND action_result IN ('pending', 'unknown') LIMIT 1""",
+            (HR_WORKFLOW_ID, row["subject_key"]),
+        ).fetchone()
+        if unresolved is not None:
+            continue
+        terminal = "answered" if row["subject_key"] == latest["message_key"] else "superseded"
+        audit = ({"reply_decision_id": reply_decision_id, "outbound_message_key": outbound_message_key}
+                 if terminal == "answered" else {"reason": "newer_inbound_replied",
+                                                  "reply_decision_id": reply_decision_id,
+                                                  "outbound_message_key": outbound_message_key})
+        _followup_transition(conn, row, result=terminal, now=now, audit=audit)
 
 
 def pending_hr_followup_count(conn: sqlite3.Connection) -> int:
