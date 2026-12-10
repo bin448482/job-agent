@@ -23,6 +23,11 @@ if TYPE_CHECKING:
 
 # 顶部入口只接受精确可见标签；不做包含、模糊或坐标猜测。
 SHORTCUT_LABELS = {"resume": "发简历", "wechat": "换微信", "phone": "换电话"}
+_TOP_ENTRY_STATES = {
+    "resume": {"发简历": "executable", "已发送": "done", "已发简历": "done", "请求中": "requested"},
+    "wechat": {"换微信": "executable", "请求中": "requested", "已交换": "done", "已换微信": "done"},
+    "phone": {"换电话": "executable", "请求中": "requested", "已交换": "done", "已换电话": "done"},
+}
 # 取消预览只接受明确关闭语义，不点击确认/交换/发送等业务按钮。
 CANCEL_LABELS = ("取消", "关闭", "暂不", "以后再说", "不了")
 # 交换确认只接受程序绑定的确定语义；发送/提交等未绑定语义一律拒绝。
@@ -63,6 +68,42 @@ def _label_matches(node: ET.Element, expected: str) -> bool:
         node.attrib.get(name, "").strip() == expected
         for name in ("text", "content-desc", "content_description")
     )
+
+
+def classify_top_entry_labels(ui_xml: str) -> dict[str, str]:
+    """仅按 XML 中唯一、精确的顶部入口标签分类三个动作状态。
+
+    返回 ``executable``、``requested``、``done``；任一标签缺失、重复、未知或
+    XML 无法解析时统一返回 ``unknown``，由工作流回退视觉审核。
+    """
+
+    try:
+        root = ET.fromstring(ui_xml)
+    except (ET.ParseError, TypeError):
+        return {key: "unknown" for key in SHORTCUT_LABELS}
+    parents = {child: parent for parent in root.iter() for child in parent}
+    ordered: list[tuple[tuple[int, int, int, int] | None, str]] = []
+    for node in root.iter():
+        if navigation._resource_suffix(node) != _LABEL_RESOURCE_SUFFIX or _inside_message_flow(node, parents):
+            continue
+        if not _visible(node):
+            continue
+        text = (node.attrib.get("text") or node.attrib.get("content-desc") or "").strip()
+        if text in SHORTCUT_LABELS.values() or text in {"请求中", "已交换", "已发送", "已发简历", "已换微信", "已换电话"}:
+            ordered.append((messages._parse_bounds(node.attrib.get("bounds")), text))
+    if len(ordered) != len(SHORTCUT_LABELS):
+        return {key: "unknown" for key in SHORTCUT_LABELS}
+    if all(bounds is not None for bounds, _ in ordered):
+        ordered.sort(key=lambda item: (item[0][0], item[0][1]))
+    statuses: dict[str, str] = {}
+    for (key, active_label), (_, text) in zip(SHORTCUT_LABELS.items(), ordered):
+        if text == active_label:
+            statuses[key] = "executable"
+        elif text in _TOP_ENTRY_STATES[key]:
+            statuses[key] = _TOP_ENTRY_STATES[key][text]
+        else:
+            return {name: "unknown" for name in SHORTCUT_LABELS}
+    return statuses
 
 
 def _toolbar_bounds(

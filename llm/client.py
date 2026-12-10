@@ -163,6 +163,7 @@ def request_json(
     image_png: bytes | None = None,
     observer: Any = None,
     stage: str | None = None,
+    model: str | None = None,
 ) -> JsonCallResult:
     """发送 Pydantic 请求和可选 PNG，并返回严格解析的模型 JSON。
 
@@ -176,6 +177,7 @@ def request_json(
     config_error = validate_llm_settings(settings)
     if config_error:
         return JsonCallResult(error_code=config_error)
+    selected_model = model.strip() if isinstance(model, str) and model.strip() else settings.llm_model
     timeout_s = settings.llm_timeout_s
     if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
             or not math.isfinite(timeout_s) or timeout_s <= 0):
@@ -215,7 +217,7 @@ def request_json(
             else:
                 user_content = instruction + "\n" + user_content
         request_body = json.dumps({
-            "model": settings.llm_model,
+            "model": selected_model,
             "temperature": 0,
             "response_format": {"type": "json_object"},
             "messages": [
@@ -235,7 +237,7 @@ def request_json(
     image_bytes = len(image_png) if isinstance(image_png, bytes) else 0
     prompt_digest = _prompt_digest(schema_prompt)
     _notify(
-        observer, "llm.request", stage=stage, model=settings.llm_model,
+        observer, "llm.request", stage=stage, model=selected_model,
         prompt_sha256_12=prompt_digest, messages_count=2, image_bytes=image_bytes,
         status="inflight",
     )
@@ -250,7 +252,7 @@ def request_json(
         """发送 llm.error 事件并返回稳定错误结果。"""
 
         _notify(
-            observer, "llm.error", stage=stage, model=settings.llm_model,
+            observer, "llm.error", stage=stage, model=selected_model,
             prompt_sha256_12=prompt_digest, messages_count=2,
             image_bytes=image_bytes, error_code=code, status="error",
             duration_ms=_elapsed(),
@@ -301,7 +303,7 @@ def request_json(
     except (ValidationError, TypeError, ValueError, RecursionError):
         return _error("model_json_invalid")
     _notify(
-        observer, "llm.response", stage=stage, model=settings.llm_model,
+        observer, "llm.response", stage=stage, model=selected_model,
         prompt_sha256_12=prompt_digest, messages_count=2,
         image_bytes=image_bytes, status="ok", duration_ms=_elapsed(),
     )

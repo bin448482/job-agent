@@ -3146,8 +3146,8 @@ class VisualParallelWiringTests(unittest.TestCase):
         latest_start = max(start for _, _, start, _ in records)
         self.assertGreaterEqual(earliest_end, latest_start)
 
-    def test_parallel_top_entries_reuses_saved_frame_without_device_actions(self):
-        """并行分支只在本地复用已存帧，完全不触发设备动作；结果被串行节点复用。"""
+    def test_parallel_top_entries_defers_without_visual_review(self):
+        """顶部审核并行分支不再做点击前视觉审核，留给串行结构判定。"""
 
         actions, calls = _no_device_actions()
         frame = _reusable_saved_frame(reference="frame-top")
@@ -3167,32 +3167,19 @@ class VisualParallelWiringTests(unittest.TestCase):
         }
         review_calls = []
 
-        def fake_top_review(**_kwargs):
-            review_calls.append(1)
-            entries = (
-                SimpleNamespace(
-                    control_key="resume", status="ready", route="proceed",
-                    action="execute", control_state="enabled"),
-            )
-            return SimpleNamespace(result=_visual_result(route="proceed"), entries=entries)
-
-        with patch.object(unread_graph, "_recast", lambda f, r, c: f), \
-                patch.object(unread_graph, "run_top_entry_review", fake_top_review):
+        with patch.object(
+                unread_graph, "run_top_entry_review",
+                lambda **_kwargs: review_calls.append(1)):
             parallel = node.review_top_entries_parallel(state)
-            # 串行节点使用同一采集键：直接命中缓存，不再重复审核。
-            serial = node.review_top_entries(state)
 
         self.assertEqual(parallel["stage"], "top_entries")
-        self.assertIn("entries", parallel["top_entry_result"])
-        self.assertFalse(parallel.get("top_entry_parallel_deferred"))
-        self.assertEqual(len(review_calls), 1)
-        self.assertEqual(serial["stage"], "top_entries")
-        self.assertEqual(len(review_calls), 1)
-        self.assertIsNotNone(runtime.get_top_entries("conv-1"))
+        self.assertTrue(parallel["top_entry_parallel_deferred"])
+        self.assertEqual(review_calls, [])
+        self.assertIsNone(runtime.get_top_entries("conv-1"))
         self.assertEqual(sum(calls.values()), 0)
 
-    def test_parallel_top_entries_defers_to_serial_when_frame_unavailable(self):
-        """已存帧不可复用时并行分支零设备调用、不暂停，由串行节点重新采集并审核。"""
+    def test_parallel_top_entries_defers_without_device_or_model_calls(self):
+        """并行分支固定零设备/模型调用，最终复核由动作后的统一节点负责。"""
 
         actions, calls = _no_device_actions()
 
@@ -3237,11 +3224,8 @@ class VisualParallelWiringTests(unittest.TestCase):
             self.assertNotIn("pause_reason", parallel)
             self.assertEqual(captured["count"], 0)
             self.assertEqual(sum(calls.values()), 0)
-            serial = node.review_top_entries(state)
-
-        self.assertEqual(captured["count"], 1)
-        self.assertIn("entries", serial["top_entry_result"])
-        self.assertEqual(len(review_calls), 1)
+        self.assertEqual(captured["count"], 0)
+        self.assertEqual(review_calls, [])
 
     def test_parallel_top_entries_noop_without_authorization(self):
         """未授权或采集不可判定时并行分支零动作跳过，不发起模型请求。"""
@@ -3255,13 +3239,83 @@ class VisualParallelWiringTests(unittest.TestCase):
             self.assertEqual(
                 node.review_top_entries_parallel(
                     {"capture_result": "performed", "top_authorized": False}),
-                {"stage": "top_entries"},
+                {"stage": "top_entries", "top_entry_parallel_deferred": True},
             )
             self.assertEqual(
                 node.review_top_entries_parallel(
                     {"capture_result": "needs_review", "top_authorized": True}),
-                {"stage": "top_entries"},
+                {"stage": "top_entries", "top_entry_parallel_deferred": True},
             )
+
+    def test_final_top_entry_confirmation_retries_with_fallback_model(self):
+        """最终联合确认失败只重试一次，第二次用备用模型且不触发动作。"""
+
+        runtime = _visual_runtime()
+        runtime.settings = replace(runtime.settings, llm_fallback_model="backup-model")
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = SimpleNamespace(reference="final-frame", page=SimpleNamespace(kind=PageKind.CHAT))
+        models = []
+
+        def review(**kwargs):
+            models.append(kwargs["model"])
+            entries = () if len(models) == 1 else tuple(
+                SimpleNamespace(action="skip") for _ in range(3))
+            return SimpleNamespace(entries=entries)
+
+        with patch.object(unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
+                patch.object(unread_graph, "run_top_entry_review", review):
+            result = node.confirm_top_entries({"conversation_key": "conv-final"})
+
+        self.assertTrue(result["top_entry_confirmed"])
+        self.assertEqual(models, [None, "backup-model"])
+        self.assertEqual(unread_graph._route_after_top_confirm(result), "reply")
+
+    def test_top_action_uses_structural_state_before_visual_fallback(self):
+        """可执行直接进入动作、请求中沿用跳过语义、unknown 才回退视觉。"""
+
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {"conversation_key": "conv-1"}
+        frame = SimpleNamespace(reference="entry-frame")
+        ref = object()
+        for status, expected in (("executable", "start"), ("requested", "skip"),
+                                 ("unknown", "visual")):
+            with self.subTest(status=status):
+                with patch.object(unread_graph, "_ref_from_state", lambda _s: ref), \
+                        patch.object(node, "_read_structural_top_entry", return_value=status), \
+                        patch.object(unread_graph._UnreadGraphNodes, "_capture", return_value=frame), \
+                        patch.object(node, "_start_resume", return_value={"resume_state": "started"}) as start, \
+                        patch.object(node, "_record_resume_skip", return_value={"resume_state": "already_done"}) as skip, \
+                        patch.object(node, "_run_resume", return_value={"resume_state": "visual"}) as visual:
+                    result = node._top_action(state, "resume")
+                self.assertEqual(result["resume_state"], {
+                    "start": "started", "skip": "already_done", "visual": "visual",
+                }[expected])
+                self.assertEqual(start.call_count, int(expected == "start"))
+                self.assertEqual(skip.call_count, int(expected == "skip"))
+                self.assertEqual(visual.call_count, int(expected == "visual"))
+
+    def test_final_top_entry_confirmation_failure_pauses_without_replay(self):
+        """两次联合确认均失败时暂停，动作执行器不会被触发。"""
+
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = SimpleNamespace(reference="final-frame", page=SimpleNamespace(kind=PageKind.CHAT))
+        calls = []
+
+        def review(**kwargs):
+            calls.append(kwargs["model"])
+            return SimpleNamespace(entries=())
+
+        with patch.object(unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
+                patch.object(unread_graph, "run_top_entry_review", review), \
+                patch.object(node, "_top_action", side_effect=AssertionError("must not replay")):
+            result = node.confirm_top_entries({"conversation_key": "conv-final"})
+
+        self.assertEqual(result["pause_reason"], "top_entry_confirm_unavailable")
+        self.assertEqual(calls, [None, ""])
 
 
 class VisualReviewModeConfigTests(unittest.TestCase):
@@ -3275,16 +3329,19 @@ class VisualReviewModeConfigTests(unittest.TestCase):
         return path
 
     def test_default_is_fallback_and_override_is_always(self):
-        """缺省为 fallback；显式写 always 时覆盖生效。"""
+        """视觉模式缺省/覆盖保持有效，备用模型默认空且可由 .env 覆盖。"""
 
         with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(
-                load_settings(Path(directory) / "missing.env").visual_review_mode,
-                "fallback",
-            )
+            defaults = load_settings(Path(directory) / "missing.env")
+            self.assertEqual(defaults.visual_review_mode, "fallback")
+            self.assertEqual(defaults.llm_fallback_model, "")
         with tempfile.TemporaryDirectory() as directory:
             settings = load_settings(self._write(directory, "VISUAL_REVIEW_MODE=always\n"))
         self.assertEqual(settings.visual_review_mode, "always")
+        with tempfile.TemporaryDirectory() as directory:
+            settings = load_settings(self._write(
+                directory, "LLM_FALLBACK_MODEL=synthetic-backup\n"))
+        self.assertEqual(settings.llm_fallback_model, "synthetic-backup")
 
     def test_invalid_mode_raises_config_error(self):
         """非法取值在加载时明确报错，避免拼写错误静默回退。"""

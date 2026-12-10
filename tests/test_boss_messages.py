@@ -25,6 +25,7 @@ from actions.boss import (
     PageState,
     jobs,
     messages,
+    shortcuts,
 )
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
@@ -469,6 +470,29 @@ def _conversation_list_xml(
 
 class BossMessagesTests(unittest.TestCase):
     """覆盖 B2 沟通发送与 B3 会话读取的事实保留和动作边界。"""
+
+    def test_top_entry_xml_states_require_unique_known_labels(self) -> None:
+        """三入口标签明确且唯一时按 XML 分类，否则全体回退 unknown。"""
+
+        xml = (
+            '<hierarchy><node resource-id="toolbar">'
+            '<node resource-id="mTextView" text="发简历" />'
+            '<node resource-id="mTextView" text="换微信" />'
+            '<node resource-id="mTextView" text="换电话" />'
+            '</node></hierarchy>'
+        )
+        self.assertEqual(shortcuts.classify_top_entry_labels(xml), {
+            "resume": "executable", "wechat": "executable", "phone": "executable",
+        })
+        requested = xml.replace('text="发简历"', 'text="请求中"')
+        self.assertEqual(shortcuts.classify_top_entry_labels(requested)["resume"], "requested")
+        self.assertEqual(shortcuts.classify_top_entry_labels(xml.replace('text="换电话"', '')), {
+            "resume": "unknown", "wechat": "unknown", "phone": "unknown",
+        })
+        self.assertEqual(shortcuts.classify_top_entry_labels(
+            xml.replace('</node></hierarchy>',
+                        '<node resource-id="mTextView" text="换电话" /></node></hierarchy>')),
+            {"resume": "unknown", "wechat": "unknown", "phone": "unknown"})
 
     def test_start_conversation_verifies_job_and_distinguishes_existing_session(self) -> None:
         """核对详情和聊天身份，并把继续沟通与平台前置消息单独记录。"""
