@@ -54,6 +54,8 @@ SUMMARY_COUNTS: dict[str, tuple[str, ...]] = {
         "wechat_not_performed", "phone_performed", "phone_not_performed",
         "new_inbound_captured", "input_method_restore_failed", "skipped_below_floor",
         "skipped_pending_followup",
+        "rejected_deleted", "rejected_delete_not_performed", "rejected_delete_unknown",
+        "rejected_delete_not_authorized", "rejected_delete_skipped",
     ),
     "chat_shortcut": ("clicks",),
     "message_cleanup": (

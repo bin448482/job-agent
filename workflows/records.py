@@ -876,6 +876,85 @@ def graph_action_counts(conn: sqlite3.Connection, operation_id: str) -> dict[str
     return counts
 
 
+REJECTED_DELETE_DECISION = "rejected_delete"
+# 明确拒绝后的手机端删除只允许这五个稳定审计终态；其它取值一律视为调用错误。
+_REJECTED_DELETE_RESULTS = frozenset({
+    "performed", "not_performed", "unknown",
+    "not_authorized", "skipped_identity_unresolved",
+})
+
+
+def save_rejected_delete(
+    ctx: RunContext,
+    *,
+    conversation_key: str,
+    result: str,
+    authorized: bool,
+    attempt: int = 1,
+    device_operation_id: str | None = None,
+    evidence_ref: str | None = None,
+    reason: str | None = None,
+) -> int:
+    """记录一次明确拒绝后的手机端会话删除审计决定；不删除任何本地记录。
+
+    每次尝试恰写一行 ``rejected_delete`` 决定，``result`` 限定五个稳定终态，
+    ``authorized`` 反映本次是否带有独立删除授权。``device_operation_id`` 与
+    ``evidence_ref`` 仅在调用方实际取得时写入，缺省时不写该键，也从不写 null。
+    写入失败即抛 ``RecordError``，调用方必须停止后续删除派发。
+    """
+
+    conversation_key = _validate_record_key(
+        conversation_key, "rejected_delete_subject_invalid"
+    )
+    if result not in _REJECTED_DELETE_RESULTS:
+        raise RecordError("rejected_delete_result_invalid")
+    if type(authorized) is not bool:
+        raise RecordError("rejected_delete_authorization_invalid")
+    if type(attempt) is not int or attempt <= 0:
+        raise RecordError("rejected_delete_attempt_invalid")
+    if device_operation_id is not None and not isinstance(device_operation_id, str):
+        raise RecordError("rejected_delete_device_operation_invalid")
+    if evidence_ref is not None and not isinstance(evidence_ref, str):
+        raise RecordError("rejected_delete_evidence_invalid")
+    if reason is not None and not isinstance(reason, str):
+        raise RecordError("rejected_delete_reason_invalid")
+    value: dict[str, Any] = {
+        "version": _HR_RECORD_VERSION,
+        "state": result,
+        "attempt": attempt,
+        "authorized": authorized,
+    }
+    if device_operation_id is not None:
+        value["device_operation_id"] = device_operation_id
+    if evidence_ref is not None:
+        value["evidence_ref"] = evidence_ref
+    if reason is not None:
+        value["reason"] = reason
+    now = ctx.now_local()
+    try:
+        with transaction(ctx.connection):
+            _hr_operation_platform(ctx)
+            return int(insert_model(ctx.connection, WorkflowDecision(
+                operation_id=ctx.operation_id,
+                workflow_id=HR_WORKFLOW_ID,
+                decision_type=REJECTED_DELETE_DECISION,
+                subject_type="conversation",
+                subject_key=conversation_key,
+                decision_value=_record_json(value),
+                authorized=authorized,
+                authorization_note=(
+                    "rejected_delete_authorized" if authorized
+                    else "rejected_delete_not_authorized"
+                ),
+                action_taken=int(result == "performed"),
+                action_result=result,
+                created_at=now,
+                updated_at=now,
+            )))
+    except sqlite3.Error as error:
+        raise RecordError("rejected_delete_record_failed") from error
+
+
 MESSAGE_CLEANUP_WORKFLOW_ID = "message_cleanup"
 _MESSAGE_CLEANUP_DECISION = "message_cleanup"
 _MESSAGE_CLEANUP_RESULTS = frozenset({"performed", "unknown", "not_performed"})

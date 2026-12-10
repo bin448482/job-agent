@@ -56,7 +56,7 @@ python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]
 ### 2. 未读 HR 消息 `unread-messages`
 
 ```text
-python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone]
+python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--authorize-delete-rejected]
   -> cli/commands/unread_messages.py
   -> workflows/boss/unread_messages.py:run_unread_message_batch
   -> workflows/boss/unread_graph.py:run_unread_graph
@@ -67,14 +67,14 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 未读正式合同：扫描优先使用消息页右上角“筛选→未读”；仅当识别的会话列表没有筛选入口时才逐屏滚动兜底。筛选入口存在但选项不可核实时保留现场并暂停。
 
 - 每次采集先登记 observation，再审核打开页/身份与实际采集页，通过后才写正式消息和完整快照并做语义判断。
-- 拒绝分支跳过三个顶部动作；非拒绝按发简历、换微信、换电话顺序执行，最后重读入站，新入站先保存再判断。决定带 `skip_top_actions=true`（例如岗位薪资低于本机底线）时同样直接进入文本回复，不进入联合审核或任何顶部入口，即便三入口全部授权也零点击；文本回复仍只按 `--authorize-replies` 决定是否发送。
+- 拒绝分支（`intent=rejected`）跳过三个顶部动作并进入独立 `rejected_delete` 节点：默认只写 `rejected_delete/not_authorized` 审计并回落到原拒绝路径；`--authorize-delete-rejected` 授权时先返回消息列表按会话身份唯一定位，唯一命中才调用一次 B4 `delete_conversation`，身份歧义/缺失/页面或筛选不可确认时写 `skipped_identity_unresolved` 跳过并继续。成功写 `performed` 继续扫描；`not_performed`（确定无副作用）保存证据后复用 `UnreadRecovery` 做一次有界恢复、最多再删一次；`unknown` 或可能已生效一律停止且不重试。仅删手机端会话，本地 `hr_conversations`/`hr_messages` 保留；未实机验证。非拒绝按发简历、换微信、换电话顺序执行，最后重读入站，新入站先保存再判断。决定带 `skip_top_actions=true`（例如岗位薪资低于本机底线）时同样直接进入文本回复，不进入联合审核或任何顶部入口，即便三入口全部授权也零点击；文本回复仍只按 `--authorize-replies` 决定是否发送。
 - 顶部动作按目标会话和动作类型在 `graph_action` 去重；文本回复按入站消息键在 `hr_reply` 去重。
 - 所有外部动作在点击前预留，点击前写 `inflight`，未知结果只观察、不重放；证据不足或错会话暂停并保留现场。
 - `--authorize-replies` 与 `--authorize-resume/--authorize-wechat/--authorize-phone` 相互独立，缺省不执行对应副作用。
 - `--max-conversations` 必须为正整数，并计入 pending 恢复和新未读采集；每次运行都要求 Profile 与语义适配器，不提供跳过模型判断的仅采集模式。
 - 同一业务库的未结根 operation 作为 LangGraph thread 复用，不同业务库使用独立检查点文件；图状态不保存聊天正文、截图字节、设备句柄或凭据。
 
-图运行结束写入统一 `unread_messages` summary；计数来自最终图状态/payload，涵盖打开、发现、恢复、决定、证据、人工任务、跳过、低于底线跳过顶部动作（`skipped_below_floor`）、动作执行/未执行、新入站及输入法恢复失败，键白名单见 `SUMMARY_COUNTS`。
+图运行结束写入统一 `unread_messages` summary；计数来自最终图状态/payload，涵盖打开、发现、恢复、决定、证据、人工任务、跳过、低于底线跳过顶部动作（`skipped_below_floor`）、动作执行/未执行、新入站、输入法恢复失败，以及明确拒绝删除的 `rejected_deleted`/`rejected_delete_not_performed`/`rejected_delete_unknown`/`rejected_delete_not_authorized`/`rejected_delete_skipped`，键白名单见 `SUMMARY_COUNTS`。
 
 ### 3. 聊天顶部单次动作 `chat-shortcut`
 
