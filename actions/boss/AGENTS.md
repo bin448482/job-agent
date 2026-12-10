@@ -97,7 +97,7 @@ B2输入提示按显式hint或已实测的BOSS完整占位提示识别为空（�
 
 `start_conversation` 先核对职位详情，再进入新沟通或已有会话；若平台提示已沟通过，必须定位唯一明确确认项，然后核验聊天联系人、公司和职位。按钮定位按每个目标文本选最小明确可点击控件；“温馨提示/是否就新职位继续沟通/沟通新职位”确认记为 `new_job_contact`，单纯打开“继续沟通”聊天仍为 `existing_conversation`。`send_text` 保留已有草稿、核对目标和完整输入文本、在输入后记录消息序列基线、单击一次发送，并检查发送失败/发送中标记；核验输入已消耗、无失败/发送中状态，且基线尾部之后恰好新增一条我方同文消息；稳定消息 ID 是辅助证据，无 ID/新时间时可用完整有序基线、同文出现次数及最新尾部或其他消息锚点综合核验。纯同文序列缺少尾部证据时仍为 unknown。历史同文、序列位置不明、发送状态失败或仍在发送均不算本轮成功。发送操作在总截止时间内预留 5 秒恢复输入法；无剩余恢复预算时不派发恢复命令，并独立报告发送与恢复状态。结果未知不自动重发。可选 `before_send` 钩子在全文输入核验通过后、发送点击前调用；返回 False 时不记录发送基线、不点击发送，并以 `input_review_rejected` 返回 not_performed，供上层把输入审核与发送审核分开（2026-12-07 仓库单测与工作树外合成验证，未实机）。
 
-B4 会话删除合同（2026-12-08 离线实现，未实机删除验证）：`delete_conversation(ref: ConversationRef, *, timeout_s)` 只删除调用方明确指定的一个会话，返回 `types.DeleteConversationResult`。身份字段不足（既无 `stable_id`，又缺 `contact/company/job` 任一）时零点返回 `not_performed/identity_incomplete`。动作按以下顺序执行，每步后只重读一次、不等待轮询、不自动重试：
+B4 会话删除合同（2026-12-08 离线实现，未实机删除验证）：`delete_conversation(ref: ConversationRef, *, timeout_s)` 只删除调用方明确指定的一个会话，返回 `types.DeleteConversationResult`。身份字段不足（缺联系人，或公司与列表预览哈希均缺失）时零点返回 `not_performed/identity_incomplete`。动作按以下顺序执行，每步后只重读一次、不等待轮询、不自动重试：
 
 1. 读取当前页面，要求 `PageKind.MESSAGES`，否则 `not_performed/unsupported_page`；保存动作前证据（截图 + XML + 前台）。截图失败直接抛错，不采集残缺证据。
 2. 用 B3 同一 `conversation_identity` 与 `matches_conversation_ref` 在最新 XML 唯一重定位目标；无匹配 `target_unavailable`、多匹配或 `identity_ambiguous` `target_ambiguous`，均零点击。
@@ -299,3 +299,5 @@ python -m unittest discover -s tests -v
 # P2 会话采集接口补充
 
 `read_conversation` 与 `scroll_conversation` 可传 `expected_ref`，按该身份核对读取的聊天页。滚动还核对滚动前页面。`ConversationView.history_start_visible` 记录聊天 XML 中明确的起点标志。设备是否提供该标志仍待校准。
+
+2026-12-10 会话身份统一（代码已改，未实机）：删除 `ConversationRef.stable_id` 及其 XML 属性读取/优先匹配分支。列表只从 `tv_msg` 读取预览，`ref.message_id = sha256(预览原文 UTF-8).hexdigest()`（缺预览为 None）；有公司时 `conversation_identity` 为公司+联系人，缺公司时为联系人+预览哈希，职位/旧行号/坐标不参与身份。B3 定位、打开前重定位、重复行判定、跨屏重叠与 B4 删除/邻居核验共用该函数；同公司同联系人即使职位或预览不同也按同一身份处理。聊天页继续核对可见联系人/公司，发送不再核对职位文本；列表预览哈希不冒充聊天消息的平台 ID。旧快照读取仅忽略淘汰字段，不新增平台 ID 回退。相关既有测试定义已同步，未运行测试、未操作手机。

@@ -225,7 +225,7 @@ def _row(
     bounds: str = _ROW_A,
     extra: str = "",
 ) -> str:
-    """构造一条带稳定 ID、联系人、时间与预览的合成会话行。"""
+    """构造带公司、联系人、时间和预览的会话行；XML ID 不参与定位。"""
 
     return (
         f'<node class="android.view.ViewGroup" resource-id="conversation_row" '
@@ -240,13 +240,13 @@ def _row(
 
 
 def _incomplete_row(contact: str, *, bounds: str) -> str:
-    """构造缺稳定 ID、公司与职位的邻行：身份字段不足，不能作为删除锚点。"""
+    """构造缺公司、职位与预览的邻行：身份字段不足，不能作为删除锚点。"""
 
     return (
         f'<node class="android.view.ViewGroup" resource-id="conversation_row" '
         f'clickable="true" bounds="{bounds}">'
         f'<node resource-id="tv_name" text="{contact}" bounds="{bounds}"/>'
-        '<node resource-id="tv_msg" text="合成预览" bounds="[228,462][888,514]"/>'
+        '<node resource-id="tv_msg" text="" bounds="[228,462][888,514]"/>'
         '<node resource-id="tv_time_v2" text="10:20" bounds="[888,466][1025,511]"/>'
         '</node>'
     )
@@ -586,7 +586,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(), _list_xml(_three_rows(include_a=False))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertIsInstance(result, DeleteConversationResult)
         self.assertEqual(result.status, "deleted")
@@ -611,7 +611,7 @@ class BossCleanupTests(unittest.TestCase):
             [_list_xml(_three_rows()), _list_xml(_three_rows()),
              _menu_xml(delete="single"), _dialog_xml(),
              _list_xml(_three_rows(include_a=False))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
@@ -625,7 +625,7 @@ class BossCleanupTests(unittest.TestCase):
 
         device, result = _run(
             [_list_xml(_three_rows())],
-            ConversationRef(stable_id="c-9", contact="赵六"),
+            ConversationRef(company="示例公司", contact="赵六"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "target_unavailable")
@@ -635,11 +635,11 @@ class BossCleanupTests(unittest.TestCase):
         self.assertFalse(any(call[0] == "long_press" for call in device.calls))
 
     def test_duplicate_identity_is_ambiguous_without_click(self) -> None:
-        """两行暴露相同稳定 ID 时按歧义放弃，零点击零长按。"""
+        """同公司同联系人的两行按歧义放弃，零点击零长按。"""
 
         rows = _row("c-1", "张三", bounds=_ROW_A) + _row("c-1", "张三", bounds=_ROW_B)
         device, result = _run(
-            [_list_xml(rows)], ConversationRef(stable_id="c-1", contact="张三"),
+            [_list_xml(rows)], ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "target_ambiguous")
@@ -648,7 +648,7 @@ class BossCleanupTests(unittest.TestCase):
         self.assertFalse(any(call[0] == "long_press" for call in device.calls))
 
     def test_incomplete_identity_returns_before_any_device_action(self) -> None:
-        """缺少稳定 ID 且字段不完整时在读取设备前放弃。"""
+        """缺少公司和预览哈希时在读取设备前放弃。"""
 
         device, result = _run(
             [_list_xml(_three_rows())], ConversationRef(contact="张三"),
@@ -664,7 +664,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_only_xml(delete="single"),
              _dialog_xml(), _list_xml(_three_rows(include_a=False))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
@@ -686,7 +686,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_real_list_xml(), _real_menu_xml(),
              _dialog_xml(), _real_list_xml(include_target=False)],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
@@ -711,7 +711,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_real_list_xml(), _real_overlay_only_xml(),
              _dialog_xml(), _real_list_xml(include_target=False)],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
@@ -730,7 +730,7 @@ class BossCleanupTests(unittest.TestCase):
 
         device, result = _run(
             [_real_list_xml(), _real_overlay_only_xml(), _real_list_xml()],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
             foregrounds=[
                 ("com.hpbr.bosszhipin", ".MainActivity"),
                 ("com.hpbr.bosszhipin", ".OtherActivity"),
@@ -752,7 +752,7 @@ class BossCleanupTests(unittest.TestCase):
 
         device, result = _run(
             [_real_list_xml(), _real_overlay_only_xml(), _real_list_xml()],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
             foregrounds=[
                 ("com.hpbr.bosszhipin", ".MainActivity"),
                 ("com.example.other", ".MainActivity"),
@@ -778,7 +778,7 @@ class BossCleanupTests(unittest.TestCase):
             with self.subTest(geometry=name):
                 device, result = _run(
                     [_real_list_xml(), menu_xml, _real_list_xml()],
-                    ConversationRef(stable_id="c-1", contact="张三"),
+                    ConversationRef(company="示例公司", contact="张三"),
                 )
                 self.assertEqual(result.status, "not_performed")
                 self.assertEqual(result.reason, reason)
@@ -792,7 +792,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="none"),
              _list_xml(_three_rows())],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "menu_unavailable")
@@ -807,7 +807,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="double"),
              _list_xml(_three_rows())],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "menu_ambiguous")
@@ -820,7 +820,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="wrapped"),
              _dialog_xml(), _list_xml(_three_rows(include_a=False))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "deleted")
         self.assertEqual(result.confirm_clicks, 1)
@@ -858,7 +858,7 @@ class BossCleanupTests(unittest.TestCase):
                 device, result = _run(
                     [_list_xml(_three_rows()), menu_xml,
                      _list_xml(_three_rows())],
-                    ConversationRef(stable_id="c-1", contact="张三"),
+                    ConversationRef(company="示例公司", contact="张三"),
                 )
                 self.assertEqual(result.status, "not_performed")
                 self.assertEqual(result.reason, "menu_identity_mismatch")
@@ -871,7 +871,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _list_xml(_three_rows())],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
             dump_error_at=2,
             dump_error=DeviceError(operation="dump_ui", reason="disconnected", operation_id="dev-1"),
         )
@@ -888,7 +888,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="none"),
              _list_xml(_three_rows(include_a=False))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "menu_close_unconfirmed")
@@ -901,7 +901,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(title="提示")],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "title_missing")
@@ -914,7 +914,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(body="确定要删除吗")],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "body_missing")
@@ -926,7 +926,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(body="确认删除与 李四 的聊天吗？")],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "contact_mismatch")
@@ -938,7 +938,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(cancel=False)],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "buttons_mismatch")
@@ -950,7 +950,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(confirm=2)],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "buttons_mismatch")
@@ -968,7 +968,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_real_list_xml(), _real_overlay_only_xml(),
              confirm_xml, _real_list_xml(include_target=False)],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
@@ -989,7 +989,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_real_list_xml(), _real_overlay_only_xml(),
              confirm_xml, _real_list_xml(include_target=False)],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
@@ -1012,7 +1012,7 @@ class BossCleanupTests(unittest.TestCase):
                 device, result = _run(
                     [_real_list_xml(), _real_overlay_only_xml(),
                      _proprietary_confirm_xml(body=body)],
-                    ConversationRef(stable_id="c-1", contact="张三"),
+                    ConversationRef(company="示例公司", contact="张三"),
                 )
                 self.assertEqual(result.status, "not_performed")
                 self.assertIn(result.reason, {"contact_mismatch", "body_missing"})
@@ -1039,7 +1039,7 @@ class BossCleanupTests(unittest.TestCase):
             with self.subTest(structure=name):
                 device, result = _run(
                     [_real_list_xml(), _real_overlay_only_xml(), confirm_xml],
-                    ConversationRef(stable_id="c-1", contact="张三"),
+                    ConversationRef(company="示例公司", contact="张三"),
                 )
                 self.assertEqual(result.status, "not_performed")
                 self.assertEqual(result.reason, reason)
@@ -1075,7 +1075,7 @@ class BossCleanupTests(unittest.TestCase):
                              _proprietary_confirm_xml(), _real_list_xml()]
                 device, result = _run(
                     snapshots,
-                    ConversationRef(stable_id="c-1", contact="张三"),
+                    ConversationRef(company="示例公司", contact="张三"),
                     foregrounds=sequence,
                 )
                 self.assertEqual(result.status, "not_performed" if reason == "confirmation_unavailable" else "unknown")
@@ -1088,7 +1088,7 @@ class BossCleanupTests(unittest.TestCase):
 
         device, result = _run(
             [_real_list_xml(), _real_overlay_only_xml(), _unknown_non_proprietary_xml()],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "confirmation_unavailable")
@@ -1101,7 +1101,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(), _list_xml(_three_rows(include_a=False))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "deleted")
         self.assertEqual(result.confirm_clicks, 1)
@@ -1114,7 +1114,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(), _list_xml(_three_rows(include_a=True))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "unknown")
         self.assertEqual(result.reason, "target_still_present")
@@ -1128,7 +1128,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(), _chat_xml()],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "unknown")
         self.assertEqual(result.reason, "left_messages")
@@ -1142,7 +1142,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(), _list_xml(_three_rows(include_a=False))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
             dump_error_at=4,
             dump_error=DeviceError(operation="dump_ui", reason="disconnected", operation_id="dev-1"),
         )
@@ -1159,7 +1159,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(), only_c],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "unknown")
         self.assertEqual(result.reason, "anchor_missing")
@@ -1178,7 +1178,7 @@ class BossCleanupTests(unittest.TestCase):
                 _row("c-1", "张三", bounds=_ROW_A)
                 + _incomplete_row("李四", bounds=_ROW_B)
                 + _row("c-3", "王五", bounds=_ROW_C),
-                ConversationRef(stable_id="c-1", contact="张三"),
+                ConversationRef(company="示例公司", contact="张三"),
                 _dialog_xml(),
                 _incomplete_row("李四", bounds=_ROW_A)
                 + _row("c-3", "王五", bounds=_ROW_B),
@@ -1187,7 +1187,7 @@ class BossCleanupTests(unittest.TestCase):
                 _row("c-1", "张三", bounds=_ROW_A)
                 + _incomplete_row("李四", bounds=_ROW_B)
                 + _row("c-3", "王五", bounds=_ROW_C),
-                ConversationRef(stable_id="c-3", contact="王五"),
+                ConversationRef(company="示例公司", contact="王五"),
                 _dialog_xml(body="确认删除与 王五 的聊天吗？"),
                 _row("c-1", "张三", bounds=_ROW_A)
                 + _incomplete_row("李四", bounds=_ROW_B),
@@ -1221,7 +1221,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(rows), _menu_xml(delete="single"), _dialog_xml(),
              _list_xml(after_rows)],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "unknown")
         self.assertEqual(result.reason, "anchor_missing")
@@ -1239,7 +1239,7 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(before_rows), _menu_xml(delete="single"), _dialog_xml(),
              _list_xml(_incomplete_row("李四", bounds=_ROW_A))],
-            ConversationRef(stable_id="c-1", contact="张三"),
+            ConversationRef(company="示例公司", contact="张三"),
         )
         self.assertEqual(result.status, "unknown")
         self.assertEqual(result.reason, "anchor_missing")
@@ -1249,7 +1249,7 @@ class BossCleanupTests(unittest.TestCase):
     def test_before_snapshot_skips_one_page_read_and_screenshot(self) -> None:
         """传入刚消费的列表视口时，只少一次整页 dump 与截图，删除判定不变。"""
 
-        ref = ConversationRef(stable_id="c-1", contact="张三")
+        ref = ConversationRef(company="示例公司", contact="张三")
         snapshots = [
             _list_xml(_three_rows()), _menu_xml(delete="single"),
             _dialog_xml(), _list_xml(_three_rows(include_a=False)),
@@ -1282,7 +1282,7 @@ class BossCleanupTests(unittest.TestCase):
     def test_before_foreground_mismatch_returns_zero_click(self) -> None:
         """复用快照前的前台守卫要求同包同 Activity，不符时零点返回 unsupported_page。"""
 
-        ref = ConversationRef(stable_id="c-1", contact="张三")
+        ref = ConversationRef(company="示例公司", contact="张三")
         snapshots = [
             _list_xml(_three_rows()), _menu_xml(delete="single"),
             _dialog_xml(), _list_xml(_three_rows(include_a=False)),
@@ -1308,7 +1308,7 @@ class BossCleanupTests(unittest.TestCase):
     def test_without_usable_before_keeps_full_page_read(self) -> None:
         """未传或不满足复用条件的 before 保持原完整读取行为，不抛错也不跳过读取。"""
 
-        ref = ConversationRef(stable_id="c-1", contact="张三")
+        ref = ConversationRef(company="示例公司", contact="张三")
         snapshots = [
             _list_xml(_three_rows()), _menu_xml(delete="single"),
             _dialog_xml(), _list_xml(_three_rows(include_a=False)),

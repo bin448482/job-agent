@@ -1178,13 +1178,22 @@ def _contact_conversation_key(company: str, contact: str) -> str:
     return f"boss:contact:{digest}"
 
 
+def _preview_conversation_key(contact: str, message_id: str | None) -> str:
+    """缺公司时按联系人和列表预览哈希派生会话键；缺预览不伪造身份。"""
+
+    if not message_id:
+        raise RecordError("conversation_identity_unavailable")
+    digest = hashlib.sha256(f"{contact}\x1f{message_id}".encode("utf-8")).hexdigest()[:32]
+    return f"boss:message:{digest}"
+
+
 def _fill_conversation_blanks(
     conn: sqlite3.Connection, conversation_key: str, ref: ConversationRef,
 ) -> str:
     """只补会话行中仍为空的展示字段，不覆盖已有非空字段。"""
 
     row = conn.execute(
-        """SELECT contact_name, company, position, recruiter_id FROM hr_conversations
+        """SELECT contact_name, company, position FROM hr_conversations
            WHERE conversation_key = ? AND platform = 'boss'""",
         (conversation_key,),
     ).fetchone()
@@ -1194,7 +1203,6 @@ def _fill_conversation_blanks(
             ("contact_name", ref.contact),
             ("company", ref.company),
             ("position", ref.job),
-            ("recruiter_id", ref.stable_id),
         )
         if value and not row[column]
     }
@@ -1211,75 +1219,48 @@ def _fill_conversation_blanks(
 def register_boss_hr(
     ctx: RunContext, ref: ConversationRef, *, conversation_key: str | None = None,
 ) -> str:
-    """按稳定 ID、公司+联系人或已保存键复用会话；否则建立本次观察会话。"""
-    if ref.identity_ambiguous or (not ref.stable_id and not ref.contact):
+    """按公司+联系人或联系人+列表预览哈希复用会话，不生成随机会话身份。"""
+    if ref.identity_ambiguous:
         raise RecordError("conversation_identity_ambiguous")
     with transaction(ctx.connection):
         if _hr_operation_platform(ctx) != "boss":
             raise RecordError("hr_operation_platform_mismatch")
-        if ref.stable_id:
-            key = f"boss:id:{ref.stable_id}"
-            matches = ctx.connection.execute(
-                """SELECT * FROM hr_conversations
-                   WHERE platform = 'boss' AND (conversation_key = ? OR recruiter_id = ?)""",
-                (key, ref.stable_id),
-            ).fetchall()
-            if len(matches) > 1:
-                raise RecordError("conversation_identity_ambiguous")
-            if matches:
-                key = matches[0]["conversation_key"]
-                if ref.stable_id and not matches[0]["recruiter_id"]:
-                    ctx.connection.execute(
-                        "UPDATE hr_conversations SET recruiter_id=? WHERE conversation_key=?",
-                        (ref.stable_id, key),
-                    )
-                return key
-            if not ref.contact:
-                raise RecordError("conversation_identity_unavailable")
-            insert_model(ctx.connection, HRConversation(
-                conversation_key=key,
-                platform="boss",
-                contact_name=ref.contact,
-                company=ref.company,
-                position=ref.job,
-                recruiter_id=ref.stable_id,
-            ))
-            return key
         if not ref.contact:
             raise RecordError("conversation_identity_unavailable")
         contact = _conversation_key_text(ref.contact)
         company = _conversation_key_text(ref.company)
         if not contact:
             raise RecordError("conversation_identity_unavailable")
-        key = None
-        if company:
-            # 有公司+联系人：派生相对稳定的键，命中即复用，不覆盖非空字段。
-            key = _contact_conversation_key(company, contact)
-            existing = ctx.connection.execute(
-                """SELECT conversation_key FROM hr_conversations
-                   WHERE conversation_key = ? AND platform = 'boss'""",
-                (key,),
-            ).fetchone()
-            if existing is not None:
-                return _fill_conversation_blanks(ctx.connection, key, ref)
-        elif conversation_key:
+        if not company and conversation_key:
             # 缺公司时不靠姓名猜身份：仅在调用方给出且已存在时沿用已保存键。
             existing = ctx.connection.execute(
-                """SELECT conversation_key FROM hr_conversations
+                """SELECT conversation_key, contact_name, company FROM hr_conversations
                    WHERE conversation_key = ? AND platform = 'boss'""",
                 (conversation_key,),
             ).fetchone()
             if existing is not None:
+                if (
+                    _conversation_key_text(existing["contact_name"]) != contact
+                    or _conversation_key_text(existing["company"])
+                ):
+                    raise RecordError("conversation_identity_ambiguous")
                 return _fill_conversation_blanks(ctx.connection, conversation_key, ref)
-        if key is None:
-            key = f"boss:observed:{uuid.uuid4().hex}"
+        key = (
+            _contact_conversation_key(company, contact) if company
+            else _preview_conversation_key(contact, ref.message_id)
+        )
+        existing = ctx.connection.execute(
+            "SELECT conversation_key FROM hr_conversations WHERE conversation_key = ? AND platform = 'boss'",
+            (key,),
+        ).fetchone()
+        if existing is not None:
+            return _fill_conversation_blanks(ctx.connection, key, ref)
         insert_model(ctx.connection, HRConversation(
             conversation_key=key,
             platform="boss",
             contact_name=ref.contact,
             company=ref.company,
             position=ref.job,
-            recruiter_id=ref.stable_id,
         ))
         return key
 
@@ -2509,17 +2490,21 @@ def save_conversation_start(
     """保存已核验会话及方向明确的可见消息；未知方向和系统候选不入正式消息表。"""
 
     ref = start_result.ref
-    if not ref.contact:
+    if not _conversation_key_text(ref.contact):
         raise RecordError("conversation_contact_unavailable")
     now = ctx.now_local()
-    stable_key = f"boss:id:{ref.stable_id}" if ref.stable_id else None
-    conversation_key = stable_key or f"boss:observed:{uuid.uuid4().hex}"
+    contact = _conversation_key_text(ref.contact)
+    company = _conversation_key_text(ref.company)
+    conversation_key = (
+        _contact_conversation_key(company, contact) if company
+        else _preview_conversation_key(contact, ref.message_id)
+    )
     with transaction(ctx.connection):
         candidates = ctx.connection.execute(
             """SELECT * FROM hr_conversations
-               WHERE platform = 'boss' AND (conversation_key = ? OR recruiter_id = ?)""",
-            (stable_key, ref.stable_id),
-        ).fetchall() if stable_key else []
+               WHERE platform = 'boss' AND conversation_key = ?""",
+            (conversation_key,),
+        ).fetchall()
         if not candidates:
             observed = ctx.connection.execute(
                 "SELECT * FROM hr_conversations WHERE platform = 'boss'"
@@ -2529,9 +2514,7 @@ def save_conversation_start(
                 if _normalized(row["contact_name"]) == _normalized(ref.contact)
                 and (
                     ref.company and _normalized(row["company"]) == _normalized(ref.company)
-                    or not ref.company and row["job_id"] == job_id
                 )
-                and (not ref.stable_id or row["recruiter_id"] in {None, ref.stable_id})
             ]
         if len(candidates) > 1:
             raise RecordError("conversation_identity_ambiguous")
@@ -2540,9 +2523,8 @@ def save_conversation_start(
             conversation_key = str(existing["conversation_key"])
             ctx.connection.execute(
                 """UPDATE hr_conversations SET company = COALESCE(?, company), position = COALESCE(?, position),
-                   recruiter_id = COALESCE(?, recruiter_id),
                    last_intent = ?, updated_at = ? WHERE conversation_key = ?""",
-                (ref.company, ref.job, ref.stable_id, start_result.mode, now, conversation_key),
+                (ref.company, ref.job, start_result.mode, now, conversation_key),
             )
         else:
             insert_model(ctx.connection, HRConversation(
@@ -2551,7 +2533,6 @@ def save_conversation_start(
                 contact_name=ref.contact,
                 company=ref.company,
                 position=ref.job,
-                recruiter_id=ref.stable_id,
                 job_id=job_id,
                 last_intent=start_result.mode,
                 created_at=now,
@@ -2560,12 +2541,12 @@ def save_conversation_start(
         for message in start_result.initial_messages:
             if message.direction.value not in {"inbound", "outbound"}:
                 continue
-            stable_id = message.message_id
+            message_id = message.message_id
             message_key = (
-                f"boss:{conversation_key}:id:{stable_id}"
-                if stable_id else f"boss:{conversation_key}:observed:{uuid.uuid4().hex}"
+                f"boss:{conversation_key}:id:{message_id}"
+                if message_id else f"boss:{conversation_key}:observed:{uuid.uuid4().hex}"
             )
-            if stable_id and ctx.connection.execute(
+            if message_id and ctx.connection.execute(
                 "SELECT 1 FROM hr_messages WHERE message_key = ?", (message_key,)
             ).fetchone():
                 continue

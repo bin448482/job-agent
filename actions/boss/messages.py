@@ -64,14 +64,22 @@ class MessageType(str, Enum):
 
 @dataclass(frozen=True)
 class ConversationRef:
-    """保存可复核的会话身份，不把内容哈希当成平台稳定 ID。"""
+    """保存公司、联系人及列表预览哈希；缺公司时由联系人与预览哈希定位。"""
 
-    stable_id: str | None = None
+    message_id: str | None = None
     contact: str | None = None
     company: str | None = None
     job: str | None = None
     locator: str | None = None
     identity_ambiguous: bool = False
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> ConversationRef:
+        """读取已保存的会话引用，忽略历史记录中已淘汰的会话平台 ID。"""
+
+        values = dict(payload)
+        values.pop("stable_id", None)
+        return cls(**values)
 
 
 @dataclass(frozen=True)
@@ -217,7 +225,6 @@ _FILTER_CLOSE_BACK_TIMEOUT_S = 5.0
 # 真机 2026-12-05 观察到消息列表顶部为“全部/新招呼/仅沟通/有交换”，
 # 且节点不暴露 selected/checked，选中状态只能靠列表内容变化间接判断。
 _SYSTEM_MARKERS = ("发布了新职位", "新职位", "系统通知", "系统消息", "system", "new job")
-_ID_ATTRIBUTES = ("conversation-id", "conversation_id", "stable-id", "stable_id", "data-id", "data_id")
 
 
 def _remaining(actions: BossActions, deadline: float, operation_id: str, page: PageState | None) -> float:
@@ -314,22 +321,6 @@ def _all_labels(element: ET.Element) -> tuple[str, ...]:
             if (value := node.attrib.get(name, "").strip())
         )
     return tuple(labels)
-
-
-def _node_identity(element: ET.Element) -> str | None:
-    """只采用 XML 明确提供的对象 ID，不用哈希或文本拼接伪造稳定 ID。"""
-
-    for name in _ID_ATTRIBUTES:
-        value = element.attrib.get(name, "").strip()
-        if value:
-            return value
-    return None
-
-
-def _subtree_identity(element: ET.Element) -> str | None:
-    """在已确认的行或消息容器内查找显式身份属性。"""
-
-    return next((_node_identity(node) for node in element.iter() if _node_identity(node)), None)
 
 
 def _first_bounds(element: ET.Element) -> tuple[int, int, int, int] | None:
@@ -686,7 +677,6 @@ def _summary_from_row(
     """把一个 XML 行转换为会话事实，重复文本仍保留为不同顺序项。"""
 
     labels = _all_labels(row)
-    stable_id = _subtree_identity(row)
     explicit_contact = _field_by_marker(row, ("contact_name", "boss_name", "recruiter_name"))
     company = _field_by_marker(row, ("company", "公司"))
     job = _field_by_marker(row, ("job", "position", "职位", "岗位"))
@@ -702,10 +692,12 @@ def _summary_from_row(
     ).casefold()
     if explicit_contact is None and (company or job or row_kind in {"hr", "recruiter"}):
         explicit_contact = _field_by_marker(row, ("tv_name",))
-    contact = explicit_contact or (labels[0] if labels and (company or job or row_kind in {"hr", "recruiter"}) else None)
+    contact = explicit_contact or _field_by_marker(row, ("tv_name",)) or (
+        labels[0] if labels and (company or job or row_kind in {"hr", "recruiter"}) else None
+    )
     timestamp_text = _list_time(row)
-    preview_candidates = [label for label in labels if label != contact and label != timestamp_text]
-    preview = preview_candidates[-1] if preview_candidates else None
+    preview = _field_by_marker(row, ("tv_msg",))
+    message_id = sha256(preview.encode("utf-8")).hexdigest() if preview else None
     marker_text = " ".join(labels).casefold()
     kind_evidence: list[str] = []
     if row_kind in {"system", "notification"}:
@@ -761,8 +753,8 @@ def _summary_from_row(
     resource = row.attrib.get("resource-id", "").strip()
     if resource:
         row_evidence.append(f"container_resource_id:{resource}")
-    if stable_id:
-        row_evidence.append("explicit_stable_id")
+    if message_id:
+        row_evidence.append("preview_message_hash")
     if bounds:
         row_evidence.append("visible_bounds")
     if not bounds:
@@ -771,7 +763,7 @@ def _summary_from_row(
         row_evidence.append("row_incomplete_or_clipped")
     row_evidence.append("screenshot_xml_paired" if frame is not None else "screenshot_unavailable")
     ref = ConversationRef(
-        stable_id=stable_id,
+        message_id=message_id,
         contact=contact,
         company=company,
         job=job,
@@ -797,21 +789,14 @@ def _summary_from_row(
 def _mark_ambiguity(items: tuple[ConversationSummary, ...]) -> tuple[ConversationSummary, ...]:
     """标记相同可见身份的重复行，不折叠其出现次数和顺序。"""
 
-    identities: dict[tuple[Any, ...], list[str | None]] = {}
+    identities: dict[tuple[str, ...], int] = {}
     for item in items:
-        # 只有重复行都有不同的显式 ID 时，才用 ID 消解相同可见字段。
-        fields = (item.ref.contact, item.ref.company, item.ref.job)
-        if any(fields):
-            identities.setdefault(fields, []).append(item.ref.stable_id)
-    ambiguous = {
-        fields
-        for fields, stable_ids in identities.items()
-        if len(stable_ids) > 1
-        and (None in stable_ids or len(set(stable_ids)) != len(stable_ids))
-    }
+        identity = conversation_identity(item.ref)
+        if identity is not None:
+            identities[identity] = identities.get(identity, 0) + 1
     return tuple(
         replace(item, ref=replace(item.ref, identity_ambiguous=True))
-        if (item.ref.contact, item.ref.company, item.ref.job) in ambiguous
+        if identities.get(conversation_identity(item.ref), 0) > 1
         else item
         for item in items
     )
@@ -877,7 +862,7 @@ def _list_page(
     top_evidence, bottom_evidence = _boundary_evidence(root, rows)
     signature = repr(tuple(
         (
-            item.ref.stable_id,
+            item.ref.message_id,
             item.ref.contact,
             item.ref.company,
             item.ref.job,
@@ -1495,12 +1480,14 @@ def scroll_conversations(
 
 
 def conversation_identity(ref: ConversationRef) -> tuple[str, ...] | None:
-    """用平台 ID 或完整联系人、公司、职位标识跨视口的同一会话。"""
+    """按公司+联系人定位；缺公司时按联系人+列表预览 SHA-256 定位。"""
 
-    if ref.stable_id:
-        return ("id", ref.stable_id)
-    if ref.contact and ref.company and ref.job:
-        return ("fields", ref.contact, ref.company, ref.job)
+    contact = " ".join((ref.contact or "").split())
+    company = " ".join((ref.company or "").split())
+    if contact and company:
+        return ("fields", company, contact)
+    if contact and ref.message_id:
+        return ("message", contact, ref.message_id)
     return None
 
 
@@ -1528,16 +1515,14 @@ def _conversation_overlap(
 
 
 def matches_conversation_ref(summary: ConversationSummary, ref: ConversationRef | str) -> bool:
-    """按显式 ID 或可复核字段匹配会话，不用哈希或仅下标定位。"""
+    """复用统一会话身份匹配；仅联系人引用保留当前视口的兼容查找。"""
 
     if isinstance(ref, str):
-        return ref in {summary.ref.stable_id, summary.ref.contact}
-    if ref.stable_id is not None:
-        return summary.ref.stable_id == ref.stable_id
-    fields = (ref.contact, ref.company, ref.job)
-    available = (summary.ref.contact, summary.ref.company, summary.ref.job)
-    specified = [(value, actual) for value, actual in zip(fields, available) if value is not None]
-    return bool(specified) and all(value == actual for value, actual in specified)
+        return ref == summary.ref.contact
+    identity = conversation_identity(ref)
+    if identity is not None:
+        return conversation_identity(summary.ref) == identity
+    return False
 
 
 def _message_direction(node: ET.Element) -> MessageDirection:
@@ -1771,7 +1756,7 @@ def _verify_chat_identity(
     operation_id: str,
     *, require_all: bool = False,
 ) -> None:
-    """用聊天页明确的会话 ID 或联系人字段核对刚打开的目标。"""
+    """用聊天头的联系人与可见公司核对目标；列表预览哈希不冒充聊天页 ID。"""
 
     root, _, _ = _tree(xml)
     header_nodes = tuple(
@@ -1784,23 +1769,6 @@ def _verify_chat_identity(
     if not header_nodes:
         # 真机聊天页没有上述容器标记，改为在整页中按已知字段 ID 提取。
         header_nodes = (root,)
-    observed_id = next(
-        (_node_identity(node) for node in header_nodes if _node_identity(node)), None
-    )
-    if ref.stable_id is not None:
-        if observed_id is not None:
-            if observed_id != ref.stable_id:
-                raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
-            return
-        # 真机聊天页通常不暴露列表稳定 ID；只有在联系人和公司字段均由
-        # 当前聊天 XML 明确给出且全部匹配时，才允许作为可比对的身份证据。
-        if not (ref.contact and ref.company):
-            raise _error(actions, "identity_unavailable", operation_id, page, effect=True)
-        observed_job = _header_text(
-            root, ("tv_position_name", "tv_job_name", "job_title", "tv_position", "position_name")
-        )
-        if ref.job and observed_job is not None and observed_job != ref.job:
-            raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
     observed = {
         "contact": next((
             value for header in header_nodes
@@ -1833,21 +1801,6 @@ def _verify_chat_identity(
             raise _error(actions, "identity_mismatch", operation_id, page, effect=True)
     if compared == 0:
         raise _error(actions, "identity_unavailable", operation_id, page, effect=True)
-
-
-def _contains_identity(labels: tuple[str, ...], expected: str, *, company: bool = False) -> bool:
-    """按详情身份匹配聊天页可见标签，公司简称与全称允许互含。"""
-
-    def normalize(value: str) -> str:
-        """折叠身份文本中的大小写和空白差异。"""
-
-        return "".join(value.casefold().split())
-
-    target = normalize(expected)
-    return any(
-        target in normalize(label) or (company and normalize(label) in target)
-        for label in labels if label.strip()
-    )
 
 
 def _button_targets(
@@ -1992,11 +1945,7 @@ def start_conversation(
         _company_from_subtitle(value) for header in header_nodes
         if (value := _header_text(header, ("chat_header_company", "company_name", "tv_sub_title")))
     ), None)
-    stable_id = next((
-        _node_identity(header) for header in header_nodes if _node_identity(header)
-    ), None)
     conversation_ref = ConversationRef(
-        stable_id=stable_id,
         contact=resolved_contact,
         company=chat_company or company,
         job=job,
@@ -2163,7 +2112,7 @@ def send_text(
 
     ``verify_identity=False`` 供未读回复使用：职位只是列表展示元数据，不参与
     聊天身份核对；同一会话由调用方以发送前上下文一致（目标消息键与有序消息
-    序列未变化）保证，因此跳过全部 ``_verify_chat_identity`` 与职位文本核对，
+    序列未变化）保证，因此跳过 ``_verify_chat_identity``，
     只保留页面、输入框、草稿、全文与新增出站等机械核验。
     """
 
@@ -2177,8 +2126,6 @@ def send_text(
     if verify_identity:
         _verify_chat_identity(actions, xml, ref, page, operation_id)
     root = ET.fromstring(xml)
-    if verify_identity and ref.job and not _contains_identity(_all_labels(root), ref.job):
-        raise _error(actions, "identity_mismatch", operation_id, page)
     fields = _edit_fields(root)
     if len(fields) != 1:
         raise _error(actions, "message_input_unavailable", operation_id, page)
@@ -2449,10 +2396,6 @@ def open_conversation(
     item = matches[0]
     if item.kind != ConversationKind.HR:
         raise _error(actions, "unsupported_target_kind", operation_id, page)
-    if isinstance(ref, ConversationRef) and ref.stable_id is None and ref.locator is None and not (
-        ref.company or ref.job
-    ):
-        raise _error(actions, "target_ambiguous", operation_id, page)
     if item.bounds is None:
         raise _error(actions, "target_unavailable", operation_id, page)
     point = ((item.bounds[0] + item.bounds[2]) // 2, (item.bounds[1] + item.bounds[3]) // 2)

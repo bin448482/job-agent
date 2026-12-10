@@ -189,9 +189,7 @@ def _target_key(summary: ConversationSummary) -> str:
     """由会话显式身份派生不可逆短键，避免把联系人/公司写入 trace 或摘要。"""
 
     ref = summary.ref
-    payload = "|".join((
-        ref.stable_id or "", ref.contact or "", ref.company or "", ref.job or "",
-    ))
+    payload = "|".join(messages.conversation_identity(ref) or ())
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
@@ -202,7 +200,7 @@ def _neighbor_keys(
 
     从目标行向两侧逐行向外扫描，各取最近一个身份字段完整
     （`messages.conversation_identity` 非 None）的会话，最多得到上侧、下侧各一个
-    锚点。目标位于视口第一行或最后一行、紧邻行缺公司/职位等身份不完整时，仍能
+    锚点。目标位于视口第一行或最后一行、紧邻行缺公司及预览哈希等身份不完整时，仍能
     命中更远一行的完整身份；某一侧在当前视口内找不到完整身份行则不产生该侧锚点。
     两侧都没有时返回空元组，调用方继续按 `unknown/anchor_missing` 处理。
     """

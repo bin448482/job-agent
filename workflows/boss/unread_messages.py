@@ -551,7 +551,7 @@ def _pending_target(pending: dict[str, Any]) -> ConversationRef | None:
     if not isinstance(ref_data, dict):
         return None
     try:
-        return ConversationRef(**ref_data)
+        return ConversationRef.from_payload(ref_data)
     except TypeError:
         return None
 

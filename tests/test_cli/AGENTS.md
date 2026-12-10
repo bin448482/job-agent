@@ -1,0 +1,16 @@
+# CLI 测试目录索引
+
+本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出与业务装配合同。
+
+- `__init__.py`：声明测试包。
+- `_runner.py`：提供统一 CLI 调用辅助。
+- `test_main.py`：参数解析与主入口。
+- `test_doctor.py`：环境检查命令。
+- `test_query.py`：查询命令。
+- `test_workflow.py`：工作流命令、清理候选与删除批次合成场景。会话身份按公司+联系人，无公司时联系人+列表预览 SHA-256；审计与动作调用断言共用该身份。2026-12-10 更新既有 fixture 和断言，未新增测试方法，未运行测试。
+- `test_integration.py`：CLI 集成合同。
+- `test_new_jobs_evidence.py`：新职位批次证据输出。
+- `AGENTS.md`：目录索引。
+- `CLAUDE.md`：转引本文件。
+
+验证入口为仓库根目录 `python -m unittest discover -s tests/test_cli -v`。合成验证不代替实机验收；工作流新增可执行检查按根目录约定仅留在本机忽略目录。增删或移动文件时同步本索引和 `tests/AGENTS.md`。

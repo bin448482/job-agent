@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from hashlib import sha256
 from functools import lru_cache
 from pathlib import Path
 from unittest.mock import patch
@@ -958,7 +959,10 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.items[0].unread, True)
         self.assertEqual(result.items[0].unread_evidence, "visible_badge_count")
         self.assertIn("explicit_contact_field", result.items[0].kind_evidence)
-        self.assertIn("explicit_stable_id", result.items[0].row_evidence)
+        self.assertIn("preview_message_hash", result.items[0].row_evidence)
+        self.assertEqual(result.items[0].preview, "你好，最近怎么样")
+        self.assertEqual(result.items[0].ref.message_id, sha256("你好，最近怎么样".encode()).hexdigest())
+        self.assertFalse(hasattr(result.items[0].ref, "stable_id"))
         self.assertIn("visible_bounds", result.items[0].row_evidence)
         self.assertEqual(result.items[1].kind, messages.ConversationKind.SYSTEM)
         self.assertIsNone(result.items[1].unread)
@@ -1785,7 +1789,7 @@ class BossMessagesTests(unittest.TestCase):
             (messages, "set_conversation_filter", lambda actions: actions.set_conversation_filter("unread", timeout_s=2.0)),
             (messages, "read_conversation_list", lambda actions: actions.read_conversation_list(timeout_s=2.0)),
             (messages, "scroll_conversations", lambda actions: actions.scroll_conversations("down", timeout_s=2.0)),
-            (messages, "open_conversation", lambda actions: actions.open_conversation(ConversationRef(stable_id="id-1"), timeout_s=2.0)),
+            (messages, "open_conversation", lambda actions: actions.open_conversation(ConversationRef(contact="张三", company="示例公司"), timeout_s=2.0)),
             (messages, "read_conversation", lambda actions: actions.read_conversation(timeout_s=2.0)),
             (messages, "scroll_conversation", lambda actions: actions.scroll_conversation("down", timeout_s=2.0)),
         )
@@ -1873,9 +1877,22 @@ class BossMessagesTests(unittest.TestCase):
     def test_reference_identity_overrides_stale_locator_and_system_rows_are_not_opened(self) -> None:
         """会话重定位依赖身份字段，旧坐标不能改指他人，系统通知不按 HR 打开。"""
 
+        digest = sha256("合成预览".encode()).hexdigest()
+        target = ConversationRef(contact="张三", message_id=digest)
+        identity_cases = (
+            (ConversationRef(contact="张三", message_id=digest, job="不同职位"), True),
+            (ConversationRef(contact="张三", message_id=sha256("新预览".encode()).hexdigest()), False),
+            (ConversationRef(contact="李四", message_id=digest), False),
+            (ConversationRef(contact="张三"), False),
+        )
+        for ref, expected_match in identity_cases:
+            with self.subTest(identity=ref):
+                self.assertEqual(messages.matches_conversation_ref(
+                    messages.ConversationSummary(ref=ref), target), expected_match)
+
         cases = (
             (ConversationRef(contact="其他联系人", locator="bounds:0,100,1000,300"), "target_unavailable"),
-            (ConversationRef(stable_id="system-1", locator="row:1"), "unsupported_target_kind"),
+            (ConversationRef(contact="通知", message_id=sha256("发布了新职位".encode()).hexdigest()), "unsupported_target_kind"),
         )
         with tempfile.TemporaryDirectory() as log_dir:
             for index, (ref, expected_reason) in enumerate(cases):
@@ -1888,7 +1905,7 @@ class BossMessagesTests(unittest.TestCase):
                     self.assertNotIn("tap", [call[0] for call in device.calls])
 
     def test_unclassified_conversation_row_remains_unknown(self) -> None:
-        """只有通用可见文字、没有联系人或系统证据时不冒称 HR。"""
+        """通用姓名显示可以读取，但缺 HR 或系统类型证据时仍保持 unknown。"""
 
         xml = (
             '<hierarchy bounds="[0,0][1080,2400]"><node text="全部"/><node text="未读"/><node text="已读"/>'
@@ -1906,7 +1923,7 @@ class BossMessagesTests(unittest.TestCase):
 
         self.assertEqual(len(result.items), 1)
         self.assertEqual(result.items[0].kind, messages.ConversationKind.UNKNOWN)
-        self.assertIsNone(result.items[0].ref.contact)
+        self.assertEqual(result.items[0].ref.contact, "未知通知")
 
     def test_row_text_does_not_become_list_boundary_evidence(self) -> None:
         """会话预览里的“没有更多”不代表同时到达列表顶部或底部。"""
@@ -1920,10 +1937,10 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIsNone(result.bottom_evidence)
 
     def test_open_conversation_checks_chat_header_identity(self) -> None:
-        """页面切到聊天后仍核对显式会话 ID，缺失或不一致不伪称打开成功。"""
+        """聊天头联系人冲突或缺失时拒绝；XML 会话 ID 不参与身份判断。"""
 
         cases = (
-            (_chat_xml(conversation_id="another-id"), "identity_mismatch"),
+            (_chat_xml().replace('text="张三"', 'text="李四"'), "identity_mismatch"),
             (_chat_xml(include_header=False), "identity_unavailable"),
         )
         with tempfile.TemporaryDirectory() as log_dir:
@@ -1942,8 +1959,8 @@ class BossMessagesTests(unittest.TestCase):
                         {"op-1", "op-2"},
                     )
 
-    def test_open_conversation_falls_back_to_complete_fields_when_stable_id_absent(self) -> None:
-        """稳定 ID 不在聊天页时，仅当联系人、公司和职位均匹配才允许核验成功。"""
+    def test_open_conversation_uses_contact_company_and_ignores_job_and_xml_id(self) -> None:
+        """会话身份只用联系人与公司，职位或 XML ID 变化不影响打开。"""
 
         listing_xml = (
             '<hierarchy><node resource-id="recyclerView" scrollable="true">'
@@ -1955,14 +1972,14 @@ class BossMessagesTests(unittest.TestCase):
             '<node resource-id="tv_time_v2" text="10:20"/></node></node></hierarchy>'
         )
 
-        def chat_xml(position: str) -> str:
-            """构造没有会话 ID、但显式提供联系人和公司字段的聊天页。"""
+        def chat_xml(company: str) -> str:
+            """构造带无关 XML ID、联系人与公司字段且职位不同的聊天页。"""
 
             return (
                 '<hierarchy><node text="聊天"/>'
-                '<node resource-id="chat_header_contact" text="张三"/>'
-                '<node resource-id="chat_header_company" text="示例公司"/>'
-                f'<node resource-id="tv_position_name" text="{position}"/>'
+                '<node resource-id="chat_header_contact" conversation-id="ignored-id" text="张三"/>'
+                f'<node resource-id="chat_header_company" text="{company}"/>'
+                '<node resource-id="tv_position_name" text="另一个职位"/>'
                 '<node resource-id="chat_input" class="android.widget.EditText"/>'
                 '<node text="发送"/>'
                 '<node resource-id="message_item" direction="inbound"><node text="你好"/></node>'
@@ -1971,20 +1988,20 @@ class BossMessagesTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b3-stable-id-field-fallback", log_dir=log_dir)
-            actions = BossActions(_FakeDevice(trace, [listing_xml, chat_xml("后端工程师")]))
+            actions = BossActions(_FakeDevice(trace, [listing_xml, chat_xml("示例公司")]))
             ref = actions.read_conversation_list(timeout_s=2.0).items[0].ref
             view = actions.open_conversation(ref, timeout_s=2.0)
 
             mismatch_trace = TraceContext.create("b3-stable-id-field-mismatch", log_dir=log_dir)
             mismatch_actions = BossActions(
-                _FakeDevice(mismatch_trace, [listing_xml, chat_xml("另一个职位")])
+                _FakeDevice(mismatch_trace, [listing_xml, chat_xml("完全不同企业")])
             )
             mismatch_ref = mismatch_actions.read_conversation_list(timeout_s=2.0).items[0].ref
             with self.assertRaises(BossActionError) as raised:
                 mismatch_actions.open_conversation(mismatch_ref, timeout_s=2.0)
 
         self.assertEqual(view.ref, ref)
-        self.assertTrue(ref.stable_id)
+        self.assertEqual(ref.message_id, sha256("你好".encode()).hexdigest())
         self.assertEqual(raised.exception.reason, "identity_mismatch")
 
     def test_open_conversation_verifies_real_header_without_container_marker(self) -> None:

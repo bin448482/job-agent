@@ -87,7 +87,7 @@ def _ref_payload(ref: ConversationRef) -> dict:
     """保存列表行可复核字段，不把候选内容或坐标当作稳定身份。"""
 
     return {
-        "stable_id": ref.stable_id,
+        "message_id": ref.message_id,
         "contact": ref.contact,
         "company": ref.company,
         "job": ref.job,
@@ -108,18 +108,12 @@ def _signature(message: Message) -> tuple:
     )
 
 
-def _fold(value: str | None) -> str | None:
-    """折叠观察字段的空白和大小写，仅用于快照消息键命名空间。"""
-
-    return " ".join(value.casefold().split()) if isinstance(value, str) and value.strip() else None
-
-
 def _message_namespace(ref: ConversationRef, conversation_key: str | None) -> object:
-    """稳定会话优先用平台 ID；否则用本次观察字段隔离不同聊天。"""
+    """用统一会话键隔离消息，不再把职位或 XML 平台 ID 当作会话身份。"""
 
-    if conversation_key and conversation_key.startswith("boss:id:"):
+    if conversation_key:
         return conversation_key
-    return ("observed", _fold(ref.contact), _fold(ref.company), _fold(ref.job))
+    return conversation_identity(ref)
 
 
 def _message_key(namespace: object, identity: tuple) -> str:
@@ -595,7 +589,7 @@ def _register_conversation(
 ) -> str | None:
     """尽量建立消息证据所需的会话；跨次身份不明不阻止本次快照保存。
 
-    传入 ``conversation_key`` 时沿用已保存键，避免二次采集重新铸造一次性键。
+    传入 ``conversation_key`` 时沿用已保存键，保证当前采集与续接沿用同一会话。
     """
 
     try:
@@ -639,7 +633,7 @@ def capture_current_chat(
     """从当前已打开的聊天再次采集一份独立快照，不重新打开会话。
 
     传入 ``conversation_key``（通常取自图状态中已保存的键）时沿用该会话，
-    不按联系人姓名重新铸造一次性观察键。
+    不因发送后列表预览变化而改换当前会话。
     """
 
     conversation_key = _register_conversation(ctx, ref, conversation_key)
@@ -692,16 +686,15 @@ def begin_capture_unread(
         recovery=recovery,
         stage="capture_open",
     )
-    if not ref.stable_id:
-        view = _call_with_recovery(
-            lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx)),
-            ctx=ctx,
-            actions=actions,
-            ref=ref,
-            expected_page=PageKind.CHAT,
-            recovery=recovery,
-            stage="capture_read",
-        )
+    view = _call_with_recovery(
+        lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx)),
+        ctx=ctx,
+        actions=actions,
+        ref=ref,
+        expected_page=PageKind.CHAT,
+        recovery=recovery,
+        stage="capture_read",
+    )
     conversation_key = _register_conversation(ctx, ref)
     history = collect_conversation_history(
         ctx, actions, ref, view, conversation_key=conversation_key,
@@ -784,7 +777,7 @@ def begin_resume_unread(
     observation = json.loads(pending['decision_value']).get('observation')
     if not observation or not observation.get('ref'):
         raise records.RecordError("pending_identity_unavailable")
-    ref = ConversationRef(**observation['ref'])
+    ref = ConversationRef.from_payload(observation['ref'])
     observation_key = observation.get('observation_key') or pending['observation_key']
     capture_key = observation.get('capture_key') or _capture_key(observation_key)
     owner = replace(ctx, operation_id=pending['operation_id'])
@@ -821,16 +814,15 @@ def begin_resume_unread(
             recovery=recovery,
             stage="resume_open",
         )
-        if not ref.stable_id:
-            view = _call_with_recovery(
-                lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(owner)),
-                ctx=owner,
-                actions=actions,
-                ref=ref,
-                expected_page=PageKind.CHAT,
-                recovery=recovery,
-                stage="resume_read",
-            )
+        view = _call_with_recovery(
+            lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(owner)),
+            ctx=owner,
+            actions=actions,
+            ref=ref,
+            expected_page=PageKind.CHAT,
+            recovery=recovery,
+            stage="resume_read",
+        )
     else:
         raise records.RecordError("pending_target_unavailable")
     conversation_key = records.capture_conversation_key(owner.connection, capture_key)

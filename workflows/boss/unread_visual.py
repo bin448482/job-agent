@@ -73,10 +73,6 @@ def target_facts(ref: ConversationRef | None) -> TargetFacts | None:
         values["contact"] = ref.contact
     if ref.company:
         values["company"] = ref.company
-    if ref.job:
-        values["job"] = ref.job
-    if ref.stable_id:
-        values["conversation_ref"] = ref.stable_id
     if not values:
         return None
     return TargetFacts(**values)

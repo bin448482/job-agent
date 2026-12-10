@@ -266,31 +266,15 @@ def _normalized_field(value: str | None) -> str | None:
 
 
 def _reference_identity(ref: ConversationRef) -> tuple[str, ...] | None:
-    """从会话引用生成跨视口重叠键，不包含位置或预览文本。"""
+    """复用动作层的公司+联系人或联系人+预览哈希作为跨视口重叠键。"""
 
-    stable_id = _normalized_field(ref.stable_id)
-    if stable_id is not None:
-        return ("stable_id", stable_id)
-    contact = _normalized_field(ref.contact)
-    company = _normalized_field(ref.company)
-    job = _normalized_field(ref.job)
-    if contact is None or company is None or job is None:
-        return None
-    return ("fields", contact, company, job)
+    return messages.conversation_identity(ref)
 
 
 def cleanup_identity(summary: ConversationSummary) -> tuple[str, ...] | None:
-    """优先用平台稳定 ID，否则要求类型、联系人、公司和职位完整一致。"""
+    """清理候选与定位动作共用会话身份，类型仍由候选资格独立判断。"""
 
-    stable_id = _normalized_field(summary.ref.stable_id)
-    if stable_id is not None:
-        return ("stable_id", stable_id)
-    contact = _normalized_field(summary.ref.contact)
-    company = _normalized_field(summary.ref.company)
-    job = _normalized_field(summary.ref.job)
-    if contact is None or company is None or job is None:
-        return None
-    return ("fields", summary.kind.value, contact, company, job)
+    return messages.conversation_identity(summary.ref)
 
 
 def _scan_identity(summary: ConversationSummary) -> tuple[str, ...]:
@@ -312,7 +296,7 @@ def _freeze_identity(ref: ConversationRef) -> ConversationRef:
     """把会话引用裁剪为可跨视口重新定位的只读身份，不保留坐标或歧义状态。"""
 
     return ConversationRef(
-        stable_id=_normalized_field(ref.stable_id),
+        message_id=_normalized_field(ref.message_id),
         contact=_normalized_field(ref.contact),
         company=_normalized_field(ref.company),
         job=_normalized_field(ref.job),

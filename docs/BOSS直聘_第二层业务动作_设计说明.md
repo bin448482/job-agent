@@ -190,7 +190,7 @@ flowchart TD
 **目标**：在消息列表按调用方给定的一个 `ConversationRef` 删除手机端会话，删除不可逆，因此必须唯一目标、单击一次、可证明成功或返回 unknown。
 
 **允许**：
-- 只删除调用方明确指定的一个会话，身份来自 `ConversationRef`（优先 `stable_id`，否则 `contact/company/job` 完整组合）。
+- 只删除调用方明确指定的一个会话，身份来自 `ConversationRef`（公司+联系人；无公司时联系人+列表预览 SHA-256）。
 - 当前页必须是消息列表；目标必须能在最新 XML 中唯一重定位。长按后浮层独占使通用 `_classify_ui` 返回 `UNKNOWN` 时，只有先在同一份最新浮层 XML 内验证唯一可点击“置顶消息/删除消息”且 surface 几何绑定到长按前行、再满足同一非空 `package` 与同一非空 `activity` 均与长按前完全一致，才局部放行该 overlay-only 页；其他 kind 或前台不同一律 `menu_identity_mismatch` 零点放弃。此处不修改通用页面 classifier。
 - 确认阶段标准 `PageKind.DIALOG` 仍按原流程；BOSS 专有删除确认框不含 `dialog` 资源/class，通用判 `UNKNOWN`，B4 局部兼容解析仅在**同包同 Activity（均非空、与动作前完全一致）**、且严格命中“唯一 `cl_container` + 唯一 `tv_title=温馨提示` + 唯一 `tv_content` 全文严格匹配 `确认删除与 <目标联系人> 的聊天吗？` + 唯一 `ll_buttons` 内唯一可点击“取消/删除” + 共同落在有限尺寸 `cl_container` 外框内”时，才点击唯一删除按钮。这是 B4-local compatibility classifier，不把全局 `UNKNOWN` 改成 `DIALOG`；通用页面识别合同不变。
 
@@ -674,7 +674,7 @@ class MessageLocation:
 - 不新增独立“查询/搜索”命名或动作；不调用 LLM、不连库、不操作手机。
 
 **已知限制**：
-- 只覆盖可从 `ListPage.items` 判定的身份：`conversation_identity` 需要显式稳定 ID，或完整 `contact/company/job` 三元组；字段缺失的行不会被误合并。
+- 只覆盖可从 `ListPage.items` 判定的身份：`conversation_identity` 需要公司+联系人，或联系人+列表预览哈希；字段缺失的行不会被误合并。
 - 翻页边界依赖当前 XML 的明确行外标记（`top_reached`/`bottom_reached`）；标记缺失时靠 `viewport_id` 重复或 `changed` 为假判定无进展。
 - 列表底部 30 天历史边界尚未实机证明：`locate_conversation` 不会越过列表已暴露的末端，更早历史是否可找到取决于平台可见范围。
 - 本轮为离线合成验证，真实 BOSS 列表行身份字段、边界标记与翻页行为尚未实机校准。
@@ -752,3 +752,7 @@ def send_text(
 **验证方式**：`tests/test_boss_messages.py` 离线合成回归新增两个用例。占位符用例断言真机占位“回复消息”不再报 `draft_present`，完成一次发送并返回 `performed`、`new_outbound_messages=1`，同时断言“回复消息，您好”与普通草稿仍 `draft_present` 且零点击零输入。兜底用例构造无 message id 的全文一致出站并额外新增一行非出站行（使 `added_indexes == {index}` 不成立）、输入框为空，断言 `performed`、`new_outbound_messages=1`；负例为同样新增但输入框未清空，保持 `unknown` 且不计数。两个用例在移除对应修正后分别失败。
 
 **已知限制**：本修正仅离线验证；真实发送仍由协调端执行，未在本 Task 内操作手机或 ADB。兜底口径以“整段正文完全一致 + 输入框已清空 + 尾部可见”为凭据，不区分平台是否回显时间戳或投递回执；若输入框因输入法或页面刷新短暂保留同文文本，会按 `input_consumed` 不成立保持 `unknown`，不会误判成功。
+
+## 2026-12-10 会话身份合同更新
+
+`ConversationRef` 删除 `stable_id`，新增 `message_id` 保存消息列表 `tv_msg` 预览原文的 SHA-256。会话定位、匹配、重叠与删除均用公司+联系人；无公司时用联系人+预览哈希。职位仅作展示字段，不参与会话身份或发送核对。聊天消息的 `Message.message_id` 仍是独立的消息证据字段，与会话引用的预览哈希区分；历史平台会话 ID 优先及职位匹配描述由本节覆盖。当前仅完成代码变更，未运行测试，未实机验证。

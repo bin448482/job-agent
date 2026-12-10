@@ -3,6 +3,7 @@
 import json
 import re
 import unittest
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -653,55 +654,62 @@ class ConversationKeyTests(unittest.TestCase):
             ctx, ConversationRef(contact="  张 三  ", company="示例 公司", job="后端"),
         )
         second = records.register_boss_hr(
-            ctx, ConversationRef(contact="张 三", company="示例 公司", job="后端"),
+            ctx, ConversationRef(contact="张 三", company="示例 公司", job="不同职位"),
         )
 
         self.assertTrue(first.startswith("boss:contact:"))
         self.assertEqual(first, second)
         self.assertEqual(self._conversation_count(ctx), 1)
 
-    def test_missing_company_observations_get_distinct_observed_keys(self):
-        """缺公司时不靠姓名跨观察猜身份，两次观察各生成一次性键。"""
+    def test_missing_company_observations_reuse_preview_hash_key(self):
+        """缺公司时同联系人同预览复用，预览变化或联系人不同则区分会话。"""
 
         ctx = self._ctx()
-        ref = ConversationRef(contact="李四", company=None)
+        ref = ConversationRef(contact="李四", company=None, message_id=sha256("合成预览".encode()).hexdigest())
         first = records.register_boss_hr(ctx, ref)
         second = records.register_boss_hr(ctx, ref)
 
-        self.assertTrue(first.startswith("boss:observed:"))
-        self.assertTrue(second.startswith("boss:observed:"))
-        self.assertNotEqual(first, second)
-        self.assertEqual(self._conversation_count(ctx), 2)
+        self.assertTrue(first.startswith("boss:message:"))
+        self.assertTrue(second.startswith("boss:message:"))
+        self.assertEqual(first, second)
+        self.assertEqual(self._conversation_count(ctx), 1)
+        changed = records.register_boss_hr(ctx, ConversationRef(
+            contact="李四", message_id=sha256("新的预览".encode()).hexdigest()))
+        other = records.register_boss_hr(ctx, ConversationRef(
+            contact="另一联系人", message_id=ref.message_id))
+        self.assertNotEqual(first, changed)
+        self.assertNotEqual(first, other)
+        self.assertEqual(self._conversation_count(ctx), 3)
 
     def test_saved_key_with_missing_company_is_reused_without_new_row(self):
         """缺公司但传入已保存键时复用该会话，不新增会话行。"""
 
         ctx = self._ctx()
-        ref = ConversationRef(contact="王五", company=None)
+        ref = ConversationRef(contact="王五", company=None, message_id=sha256("合成预览".encode()).hexdigest())
         saved = records.register_boss_hr(ctx, ref)
         reused = records.register_boss_hr(ctx, ref, conversation_key=saved)
 
         self.assertEqual(reused, saved)
         self.assertEqual(self._conversation_count(ctx), 1)
 
-    def test_unknown_saved_key_with_missing_company_mints_observed_key(self):
-        """缺公司且传入的键不存在时维持现状生成一次性观察键。"""
+    def test_unknown_saved_key_with_missing_company_uses_preview_hash(self):
+        """传入的键不存在时仍按联系人与预览哈希生成可复用键。"""
 
         ctx = self._ctx()
-        ref = ConversationRef(contact="赵六", company=None)
+        ref = ConversationRef(contact="赵六", company=None, message_id=sha256("合成预览".encode()).hexdigest())
         key = records.register_boss_hr(
             ctx, ref, conversation_key="boss:observed:missing",
         )
 
         self.assertNotEqual(key, "boss:observed:missing")
-        self.assertTrue(key.startswith("boss:observed:"))
+        self.assertTrue(key.startswith("boss:message:"))
         self.assertEqual(self._conversation_count(ctx), 1)
 
     def test_saved_key_recapture_reuses_inbound_evidence(self):
         """二次采集沿用已保存键时，同一入站消息重复写入被幂等复用。"""
 
         ctx = self._ctx()
-        ref = ConversationRef(contact="孙七", company=None)
+        ref = ConversationRef(contact="孙七", company=None, message_id=sha256("合成预览".encode()).hexdigest())
         saved = records.register_boss_hr(ctx, ref)
         message_key = "boss:unread:synthetic-evidence"
         first_id = records.save_hr_evidence(ctx, saved, message_key, "请问岗位还在招吗")
@@ -1211,7 +1219,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         lease = SimpleNamespace(
             state="reserved", hold=object(), decision_id=7, inflight=False)
         state = {
-            "target": {"stable_id": "conv-synthetic"},
+            "target": {"contact": "合成联系人", "company": "合成公司"},
             "target_message_key": "synthetic-message",
             "conversation_key": "synthetic-conversation",
             "capture_key": "synthetic-capture",

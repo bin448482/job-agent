@@ -517,7 +517,7 @@ class BossActions:
                 self, ref=ref, deadline=deadline, operation_id=operation_id,
             ),
             parameters={
-                "has_stable_id": ref.stable_id is not None,
+                "has_message_id": ref.message_id is not None,
                 "has_contact": ref.contact is not None,
             },
         )

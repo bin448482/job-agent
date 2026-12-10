@@ -653,7 +653,7 @@ def open_jobs(
                 actions, page, ui_xml, deadline=deadline, operation_id=operation_id,
             )
 
-        signature = tuple((item.ref.stable_id, item.raw_labels) for item in listing.items)
+        signature = tuple((messages.conversation_identity(item.ref), item.raw_labels) for item in listing.items)
         if signature in seen:
             changed = False
         else:
@@ -669,7 +669,7 @@ def open_jobs(
                     effect_may_have_occurred=True,
                 )
             new_listing = messages._list_page(new_page, new_xml)
-            new_signature = tuple((item.ref.stable_id, item.raw_labels) for item in new_listing.items)
+            new_signature = tuple((messages.conversation_identity(item.ref), item.raw_labels) for item in new_listing.items)
             changed = new_signature != signature
             page, ui_xml = new_page, new_xml
         if changed:

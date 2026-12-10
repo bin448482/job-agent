@@ -144,7 +144,7 @@
 - `MESSAGE_CLEANUP_DAYS` 已加入 `.env.example`、`Settings` 和配置校验，默认 `7`，只接受正整数且只读取 `.env`。
 - B3 列表时间解析已识别 `星期X` 文本；`ConversationSummary.timestamp_text` 仍保留平台显示原文，由 `workflows/boss/message_cleanup.py` 的纯函数转换为保守上界，不把显示文本伪造成已确认的 `datetime`。
 - 已实现 `parse_conversation_time`、`cleanup_cutoff`、`is_cleanup_eligible`、`cleanup_identity`、`classify_cleanup_candidate` 和 `run_message_cleanup`。单次运行只采样一次上海时间 `now` 和 cutoff，保留期为严格 N 个 24 小时；日期精度使用当天 `23:59:59` 上界，裸 `HH:mm` 为 `timestamp_unknown`。
-- dry-run 分页只调用现有 `open_messages`、`read_conversation_list` 和 `scroll_conversations`；按稳定 ID 或完整类型/联系人/公司/职位身份跨屏去重，重复或无重叠证据的身份冲突保守归为 `identity_ambiguous`。不打开会话、不切换筛选、不执行筛选恢复。
+- dry-run 分页只调用现有 `open_messages`、`read_conversation_list` 和 `scroll_conversations`；按公司+联系人或联系人+列表预览哈希跨屏去重，重复或无重叠证据的身份冲突保守归为 `identity_ambiguous`。不打开会话、不切换筛选、不执行筛选恢复。
 - 候选状态区分 `unsupported_kind`、`timestamp_unknown`、`too_recent`、`identity_incomplete`、`identity_ambiguous`、`unread_unknown`、`pending_unread` 和 `eligible`；只有明确已读 HR 且其他证据完整时才为 `eligible`，dry-run 中仍不删除。
 - CLI `python -m cli workflow cleanup --serial SERIAL --dry-run` 输出单行脱敏 JSON；`--delete` 另行执行删除批次（见 2.4b），二者互斥、缺省 `mode_required`。
 - 当前 `scan_complete=True` 要求向下遍历得到明确底部证据且筛选保持未启用；预算耗尽、内容不再变化或筛选状态无法证明时为 `False`。重复视口和未观察到的底部 30 天边界仍使全量历史覆盖不可宣称。
@@ -210,13 +210,13 @@ cutoff = now - timedelta(days=MESSAGE_CLEANUP_DAYS)
 
 删除目标必须通过当前最新列表重新定位并满足：
 
-1. 平台提供稳定会话 ID 时，优先使用稳定 ID。
-2. 没有稳定 ID 时，至少使用会话类型、联系人、公司、职位的完整可用组合。
+1. 有公司时使用公司+联系人，裁剪并合并身份字段的连续空白。
+2. 没有公司时使用联系人+`message_id`；`message_id` 为列表 `tv_msg` 预览原文的 SHA-256（UTF-8），缺预览时不生成替代身份。
 3. 两个以上行匹配相同身份，或任一匹配行标记为身份歧义时，不删除。
 4. 只有联系人姓名、只有相同头像、只有旧行号或旧坐标，不足以作为删除身份。
 5. 删除前重新读取最新 XML，不复用扫描阶段的旧 bounds。
 
-候选审计键由稳定 ID 或完整身份组合生成，不把预览正文纳入身份键，也不把内容哈希伪称为平台稳定 ID。
+候选审计键由上述统一身份派生；职位不参与身份，预览仅以哈希参与无公司身份，不将正文写入审计或监控。
 
 ### 3.5 会话类型和未读状态
 
@@ -265,7 +265,7 @@ def cleanup_cutoff(now: datetime, days: int) -> datetime:
 
 
 def cleanup_identity(summary: ConversationSummary) -> tuple[str, ...] | None:
-    """优先返回平台稳定 ID；否则要求类型、联系人、公司、职位完整组合。"""
+    """按公司+联系人返回身份；无公司时使用联系人+列表预览哈希。"""
 
 
 def classify_cleanup_candidate(
@@ -553,7 +553,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 9. 证据写入忽略目录 `data/acceptance/<run-id>/<target-key>/`：对每个实际进入删除的候选保存 `before/menu/confirmation/after` 截图、XML 与前台，另写 `manifest.json`；stdout 只给脱敏计数与相对 `evidence_ref`。
 10. 预算：单屏读取、向下滚动和单条删除都只使用剩余预算；不再为每个候选单独做一次全列表扫描。单条删除预计约 10–20 秒，600 秒预算通常可删除约 20–40 条，超过时应分批运行。
 
-`subject_key` 为扫描身份键的 `|` 连接串（稳定 ID 或类型+联系人+公司+职位）；去重范围限定单次 operation。删除批次打开既有业务库（`create=False`）并登记 `operation_records`，结束后写 `final_status`/`final_reason`。
+`subject_key` 为扫描身份键的 `|` 连接串（公司+联系人或联系人+列表预览哈希）；去重范围限定单次 operation。删除批次打开既有业务库（`create=False`）并登记 `operation_records`，结束后写 `final_status`/`final_reason`。
 
 ## 九、持久化与审计
 
@@ -768,3 +768,7 @@ B4 入口已按 850ms 长按→“删除消息”→“温馨提示”确认框�
 - 剩余约 6 条超期会话未删除。
 
 结论：有界删除流程本轮通过；锚点修复的实机直证与列表底部 30 天历史边界仍未取得，不得据此宣称整体清理工作流或完整历史覆盖已验收。
+
+## 2026-12-10 会话身份规则覆盖
+
+当前删除、定位与扫描身份统一为：有公司用公司+联系人；无公司用联系人+列表预览 SHA-256。已删除 `ConversationRef.stable_id`，不再要求职位参与身份。本文此前实施记录中的“稳定 ID 优先/完整四字段”均为历史口径，由本节及 3.4 节覆盖。原始预览不进入 journal。既有合成测试定义已同步，尚未运行测试或实机验收。

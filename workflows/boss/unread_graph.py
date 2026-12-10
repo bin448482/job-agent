@@ -404,7 +404,7 @@ def _summary_from_payload(payload: dict[str, Any]) -> ConversationSummary:
     if not isinstance(data, dict):
         raise records.RecordError("candidate_identity_unavailable")
     try:
-        ref = ConversationRef(**data)
+        ref = ConversationRef.from_payload(data)
     except TypeError as error:
         raise records.RecordError("candidate_identity_unavailable") from error
     return ConversationSummary(
@@ -426,7 +426,7 @@ def _ref_from_state(state: UnreadGraphState) -> ConversationRef | None:
     if not isinstance(data, dict):
         return None
     try:
-        return ConversationRef(**data)
+        return ConversationRef.from_payload(data)
     except TypeError:
         return None
 
@@ -3087,10 +3087,8 @@ class _UnreadGraphNodes:
         if fresh.ref is None or fresh.ref.identity_ambiguous:
             return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
         for expected, actual in (
-            (ref.stable_id, fresh.ref.stable_id),
             (ref.contact, fresh.ref.contact),
             (ref.company, fresh.ref.company),
-            (ref.job, fresh.ref.job),
         ):
             if expected is not None and expected != actual:
                 return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}

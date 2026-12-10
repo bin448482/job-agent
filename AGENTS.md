@@ -173,6 +173,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-10 会话身份按用户设计收敛（未实机）：删除 `ConversationRef.stable_id`，列表预览 `tv_msg` 的 UTF-8 SHA-256 保存为 `ref.message_id`。统一规则为公司+联系人；无公司时联系人+预览哈希；职位不参与会话身份。B3 定位/打开/跨屏重叠、B4 删除、未读断点、清理去重和记录层已接线；新登记有公司会话仍为 `boss:contact:` 键，无公司改为 `boss:message:` 键，不生成随机会话身份。未迁移正式库；既有测试定义已更新，本轮未运行测试、未操作手机/真实模型。详情见 actions/boss、workflows 与 workflows/boss 的目录指南。
+
 2026-12-10 新职位沟通入口缺失时按截图判定轮空：第三次实机批次成功 12 个后停在一个已停止招聘的职位（详情首屏无沟通按钮，其余 12 个均在底部固定位置，截图显示停止招聘/该职位已关闭）。新增视觉审核点 `jobs_action_missing/check`（`identity_required=False`），`new_jobs` 仅在 `communication_action_unavailable` 且零点击副作用时取证当前详情页：视觉审核明确 `job_closed` 才跳过该职位、返回列表继续，其余情况保持原暂停合同；`run_new_job_batch` 新增可选 `settings/transport/prompt_dir/evidence_root`，监控新增 `skipped_closed` 计数。提示词升为 `visual_review_v6`。本机临时合成检查 6 例判定矩阵与 1 例端到端通过，全量 455 项 unittest 通过；未操作手机、未调用真实模型，实机验收待执行。
 
 2026-12-10 删除新职位列表与详情展示字段比对：实机批次（operation 5cc486b6a3cd4985838d4a78a488c996）成功 1 个后，因第二个职位招聘者展示后缀未剥离触发 `identity_mismatch` 整批暂停；脱敏复比确认标题/公司一致、招聘者仅角色后缀差异。用户决定完全删除点击前后一致性判定——B1 `_read_detail` 删除 `expected_ref` 比对、B2 改用 `_restore_detail_fields` 只回滚读取详情字段；复测又在聊天阶段因详情公司与聊天副标题公司互不包含触发同一误判（沟通已点击后 unknown 暂停），故同日一并删除 `start_conversation` 聊天展示比对且新职位发送改走 `verify_identity=False`，点击前唯一重定位、详情页确认与详情滚动冲突保留。合成回归更新 `tests.test_boss_jobs`/`tests.test_boss_messages` 对应用例，全量通过；本轮未操作手机、未实机复验，不宣称新职位批次通过。

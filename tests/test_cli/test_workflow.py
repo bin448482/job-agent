@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from actions.boss.messages import (
     ConversationKind,
     ConversationRef,
     ConversationSummary,
+    conversation_identity,
 )
 from cli.commands.workflow import _format_result, workflow_command
 from cli.main import main
@@ -273,7 +275,7 @@ class TestMessageCleanupWorkflow(unittest.TestCase):
 
     def _summary(
         self,
-        stable_id="stable-synthetic",
+        message_id=None,
         *,
         contact="Synthetic Contact",
         company="Synthetic Company",
@@ -287,7 +289,7 @@ class TestMessageCleanupWorkflow(unittest.TestCase):
 
         return ConversationSummary(
             ref=ConversationRef(
-                stable_id=stable_id,
+                message_id=message_id,
                 contact=contact,
                 company=company,
                 job=job,
@@ -384,34 +386,31 @@ class TestMessageCleanupWorkflow(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cleanup_cutoff(self.NOW, invalid)
 
-    def test_identity_prefers_stable_id_and_requires_complete_fallback(self):
-        """稳定会话 ID 优先；字段回退必须有类型、联系人、公司和职位。"""
-
-        stable = self._summary(stable_id="  stable-alpha  ")
-        self.assertEqual(cleanup_identity(stable), ("stable_id", "stable-alpha"))
+    def test_identity_uses_company_contact_or_contact_preview_hash(self):
+        """定位与清理共用公司+联系人；无公司时必须有联系人+预览哈希。"""
 
         fallback = self._summary(
-            stable_id=None,
             contact="  Synthetic   Contact ",
             company=" Synthetic Company ",
-            job=" Synthetic Job ",
+            job=None,
         )
         self.assertEqual(
             cleanup_identity(fallback),
-            ("fields", "hr", "Synthetic Contact", "Synthetic Company", "Synthetic Job"),
+            ("fields", "Synthetic Company", "Synthetic Contact"),
         )
+        digest = sha256(b"Synthetic preview").hexdigest()
+        without_company = self._summary(company=None, message_id=digest)
+        self.assertEqual(cleanup_identity(without_company), ("message", "Synthetic Contact", digest))
 
         missing_cases = (
             {"contact": None},
             {"contact": "   "},
             {"company": None},
             {"company": "   "},
-            {"job": None},
-            {"job": "   "},
         )
         for overrides in missing_cases:
             with self.subTest(missing=overrides):
-                summary = self._summary(stable_id=None, **overrides)
+                summary = self._summary(**overrides)
                 self.assertIsNone(cleanup_identity(summary))
 
     def test_candidate_status_precedence_covers_all_safe_outcomes(self):
@@ -427,7 +426,7 @@ class TestMessageCleanupWorkflow(unittest.TestCase):
             ("timestamp_unknown", self._summary(timestamp="10:30"), False,
              "timestamp_unknown"),
             ("too_recent", self._summary(timestamp="2026/12/07"), False, "too_recent"),
-            ("identity_incomplete", self._summary(stable_id=None, job=None), False,
+            ("identity_incomplete", self._summary(contact=None), False,
              "identity_incomplete"),
             ("identity_ambiguous_argument", self._summary(), True, "identity_ambiguous"),
             ("identity_ambiguous_reference", self._summary(identity_ambiguous=True), False,
@@ -788,9 +787,7 @@ class _FakeCleanupActions:
 def _ref_key(ref):
     """由引用生成比较用身份键。"""
 
-    if ref.stable_id:
-        return ("stable_id", ref.stable_id)
-    return ("fields", "hr", ref.contact, ref.company, ref.job)
+    return conversation_identity(ref)
 
 
 def _without_deleted(page, deleted_keys):
@@ -872,13 +869,13 @@ def _conversation_list_xml(*ids: str) -> str:
     rows = "".join(
         '<node class="android.view.ViewGroup" resource-id="conversation_row" '
         f'clickable="true" bounds="[0,{370 + index * 200}][1080,{555 + index * 200}]" '
-        f'conversation-id="{stable_id}">'
-        f'<node resource-id="tv_name" text="Synthetic Contact" bounds="[228,394][500,453]"/>'
+        '>'
+        f'<node resource-id="tv_name" text="{contact}" bounds="[228,394][500,453]"/>'
         '<node resource-id="company" text="Synthetic Company"/>'
         '<node resource-id="job" text="Synthetic Job"/>'
         '<node resource-id="tv_msg" text="Synthetic preview"/>'
         '<node resource-id="tv_time_v2" text="2026/11/01"/></node>'
-        for index, stable_id in enumerate(ids)
+        for index, contact in enumerate(ids)
     )
     return (
         '<hierarchy bounds="[0,0][1080,2400]">'
@@ -928,13 +925,13 @@ def _result_with_evidence(ref):
     )
 
 
-def _old_summary(stable_id, *, unread=False, timestamp="2026/11/01",
+def _old_summary(contact, *, unread=False, timestamp="2026/11/01",
                  kind=ConversationKind.HR):
     """构造一个合成会话（默认 HR、超期）。"""
 
     return ConversationSummary(
         ref=ConversationRef(
-            stable_id=stable_id, contact="Synthetic Contact",
+            contact=contact,
             company="Synthetic Company", job="Synthetic Job",
         ),
         preview="Synthetic preview must stay private",
@@ -1033,7 +1030,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(actions.scroll_calls, ["down", "down", "up"])
         self.assertEqual(actions.swipe_counts, [4, 4, 1])
         self.assertEqual(
-            [ref.stable_id for ref in actions.delete_calls],
+            [ref.contact for ref in actions.delete_calls],
             ["c-old-unread", "c-old-read", "c-mid"],
         )
         rows = self._cleanup_rows(ctx)
@@ -1062,7 +1059,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
 
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["deleted"], 2)
-        self.assertEqual([ref.stable_id for ref in actions.delete_calls], ["c-1", "c-2"])
+        self.assertEqual([ref.contact for ref in actions.delete_calls], ["c-1", "c-2"])
         self.assertEqual(actions.scroll_calls, [])
         self.assertEqual(actions.swipe_counts, [])
         rows = self._cleanup_rows(ctx)
@@ -1098,7 +1095,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["deleted"], 1)
         self.assertEqual(actions.scroll_calls, ["up"])
         self.assertEqual(actions.swipe_counts, [1])
-        self.assertEqual(actions.delete_calls[0].stable_id, "c-old")
+        self.assertEqual(actions.delete_calls[0].contact, "c-old")
 
     def test_no_candidate_reaches_newest_top_and_completes(self):
         """全部视口都没有候选时逐屏滚到显式顶部标记并报告 completed、deleted=0。"""
@@ -1182,7 +1179,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(actions.restore_calls, [False])
         self.assertEqual(actions.filter_calls, [])
         self.assertFalse(result["filter_applied"])
-        self.assertEqual([ref.stable_id for ref in actions.delete_calls], ["c-old"])
+        self.assertEqual([ref.contact for ref in actions.delete_calls], ["c-old"])
         self.assertEqual(result["deleted"], 1)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(actions.scroll_calls, ["down"])
@@ -1550,7 +1547,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
 
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["deleted"], 1)
-        self.assertEqual([ref.stable_id for ref in actions.delete_calls], ["c-old-unread"])
+        self.assertEqual([ref.contact for ref in actions.delete_calls], ["c-old-unread"])
         self.assertEqual(result["pending_unread"], 0)
         self.assertEqual(result["unread_unknown"], 0)
         self.assertEqual(result["skipped_recent"], 1)
@@ -1655,7 +1652,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(seek["status"], "bottom")
         self.assertEqual(seek["reason"], "swipes=4")
 
-        target = _target_hash(("stable_id", "c-old"))
+        target = _target_hash(("fields", "Synthetic Company", "c-old"))
         ordered = [
             event for event in events
             if event.get("action") == target
@@ -1697,7 +1694,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         ]
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["status"], "unknown")
-        self.assertEqual(results[0]["action"], _target_hash(("stable_id", "c-old")))
+        self.assertEqual(results[0]["action"], _target_hash(("fields", "Synthetic Company", "c-old")))
 
     def test_stop_sentinel_between_deletes_skips_second(self):
         """哨兵在两条删除之间命中时不再派发第二条，已删除的保留计数。"""
@@ -1728,13 +1725,13 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["status"], "stopped")
         self.assertEqual(result["reason"], "stop_requested")
         self.assertEqual(result["deleted"], 1)
-        self.assertEqual([ref.stable_id for ref in actions.delete_calls], ["c-1"])
+        self.assertEqual([ref.contact for ref in actions.delete_calls], ["c-1"])
         events = self._read_events()
         self.assertTrue(any(event["event"] == "guard.stop" for event in events))
         starts = [event for event in events if event["event"] == "delete.start"]
         self.assertEqual(len(starts), 1)
-        self.assertEqual(starts[0]["action"], _target_hash(("stable_id", "c-1")))
-        self.assertNotEqual(starts[0]["action"], _target_hash(("stable_id", "c-2")))
+        self.assertEqual(starts[0]["action"], _target_hash(("fields", "Synthetic Company", "c-1")))
+        self.assertNotEqual(starts[0]["action"], _target_hash(("fields", "Synthetic Company", "c-2")))
 
     def test_event_write_failure_does_not_change_deletion(self):
         """事件写入抛错时清理结果与删除计数不受影响。"""
@@ -1786,7 +1783,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["deleted"], 2)
         self.assertEqual(
-            [ref.stable_id for ref in actions.delete_calls],
+            [ref.contact for ref in actions.delete_calls],
             ["c-old-a", "c-old-b"],
         )
         # 两次删除后的视口都来自 after 证据：整页读取只发生在批次开始那一次。

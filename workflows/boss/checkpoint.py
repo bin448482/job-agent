@@ -17,7 +17,7 @@ def target_payload(ref: ConversationRef | None) -> dict[str, Any] | None:
     if ref is None:
         return None
     return {
-        "stable_id": ref.stable_id,
+        "message_id": ref.message_id,
         "contact": ref.contact,
         "company": ref.company,
         "job": ref.job,
