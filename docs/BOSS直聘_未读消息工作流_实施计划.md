@@ -953,7 +953,7 @@ python -m unittest discover -s tests -v
 
 - 新增本机 `.env` 可选正整数配置 `SALARY_FLOOR_K`，单位千；代码、测试与文档不写具体个人数值，未配置时禁用该筛选。
 - `decide_hr_intent` 从非我方消息（最新视口、补读历史、职位卡文本）保守解析薪资区间：只接受唯一的“数字-数字K”或“数字K以上/起”，多区间、歧义或解析不到一律视为未知。
-- 已配置底线且区间上限低于底线时：返回固定婉拒短句（不含数字），`response_mode=draft`（沿用同一套发送授权），`human_reason_codes` 含 `below_salary_floor`，`HrDecision.skip_top_actions=true`，并按既有合同生成人工待办。`skip_top_actions` 是本轮新增的 `HrDecision` 字段，用于标记本会话不执行发简历/换微信/换电话；目前尚未接入 `unread_graph` 顶部动作节点。
+- 已配置底线且区间上限低于底线时：返回固定婉拒短句（不含数字），`response_mode=draft`（沿用同一套发送授权），`human_reason_codes` 含 `below_salary_floor`，`HrDecision.skip_top_actions=true`，并按既有合同生成人工待办。`skip_top_actions` 是本轮新增的 `HrDecision` 字段，用于标记本会话不执行发简历/换微信/换电话；已接入 `unread_graph` 顶部动作路由，见下节。
 - 解析不到区间或未配置底线时保持原行为正常推进。
 
 失败原因码：`salary_insisted`（坚持追问转人工）、`salary_number_disclosure`（草稿含薪资数字转人工）、`below_salary_floor`（低于底线固定婉拒并跳过顶部动作）。`salary_requires_human` 仍保留在枚举中兼容历史黄金数据，但运行逻辑不再主动产生。
@@ -961,3 +961,14 @@ python -m unittest discover -s tests -v
 提示词同步：`llm/prompts/hr_decision/system.md` 版本升为 `hr_decision_v2_20261210_1`，写清三种薪资情形、禁止出现数字与禁止承诺，并明确只有坚持追问才用 `salary_insisted`、不得再输出 `salary_requires_human`。
 
 验证：`tests/test_workflows/test_workflows.py` 新增 `SalaryDecisionTests` 7 方法（合成数据、无真实聊天/画像/凭据），覆盖转述区间不转人工且草稿无数字、直接询问生成推迟草稿、追问问转人工 `salary_insisted`、草稿含数字拒绝为 `salary_number_disclosure`、区间上限低于配置底线得到 `below_salary_floor` + 固定婉拒句 + `skip_top_actions`、未配置底线正常推进、区间不可解析正常推进，并断言固定短句与草稿都不含数字；`python -m unittest discover -s tests -q` 461 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，实机验收未做。
+
+## 2026-12-10 接线：`skip_top_actions` 接入未读图（离线完成，未实机）
+
+上一节的 `HrDecision.skip_top_actions` 原先只存在于决定对象，未读图仍会依次请求简历/微信/电话。本次把标记接进正式图，让“低于底线就不推进”真正生效。
+
+- 图状态新增可选字段 `skip_top_actions`（缺省按假处理）：旧检查点没有该键时路由与现状完全一致。
+- 串行落库节点 `_persist_decision`（被 `persist_conversation_results`、`decide` 与 `resume_pending`→`decide` 共用）把决定的 `skip_top_actions` 写入状态。识别优先取决定的 `skip_top_actions` 字段；对尚未带该键的旧决定记录，用与之一并写入的 `below_salary_floor` 原因码保守识别，不误点顶部入口。`_decision_result` 另把该值固化进审计参数，供跨运行复用读取。
+- 路由：`_route_after_decide`/`_route_after_persist` 在 `skip_top_actions` 为真时直接进入 `reply`，不进入 `review_top_entries`，也不进入 `resume_action`/`wechat_action`/`phone_action`。该分支下即使 `--authorize-resume/--authorize-wechat/--authorize-phone` 全部打开，也零点击任何顶部入口。
+- 文本回复合同不变：仍按 `--authorize-replies` 决定是否发送草稿，未授权只记录不发送；回复由 `reply` 节点独立执行，不受跳过顶部动作影响。
+- 观测：新增计数 `skipped_below_floor`（本次运行因低于底线跳过顶部动作的会话数，按会话去重，同一会话因新入站重新判定不重复计数），并加入 `monitor.SUMMARY_COUNTS["unread_messages"]`；其他计数语义不变。
+- 验证：`tests/test_workflows/test_workflows.py` 新增 `UnreadSkipTopActionsTests` 9 方法，覆盖跳过分支路由绕开联合审核与三动作、`skip_top_actions` 为假或旧检查点缺字段仍走联合审核与原顺序、终态/恢复优先级、旧原因码识别、落库写入与按会话去重计数、正常决定不计数，以及用假设备动作断言授权回复发送一次、未授权只记录不发送；`python -m unittest discover -s tests/test_workflows -q` 36 方法、`python -m unittest discover -s tests -q` 461 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，实机验收未做。

@@ -147,6 +147,7 @@ class UnreadGraphState(TypedDict, total=False):
     inbound_keys: list[str]
     target_message_key: str | None
     decision_saved: bool
+    skip_top_actions: bool
     response_mode: str | None
     intent: str | None
     reply_text_present: bool
@@ -348,6 +349,19 @@ def _pause(state: UnreadGraphState, reason: str, page: str | None = None) -> dic
         "finished": False,
         **({"page_kind": page} if page else {}),
     }
+
+
+def _skip_top_actions(parameters: dict[str, Any]) -> bool:
+    """判断本次决定是否跳过顶部三动作；兼容尚未写入新字段的旧决定记录。
+
+    ``HrDecision.skip_top_actions`` 为真时 ``unread_messages._model_result`` 整理
+    出的审计参数不一定携带该键，因此同时承认与之一并写入的 ``below_salary_floor``
+    原因码，保证旧库与旧检查点不会因缺字段而误点顶部入口。
+    """
+
+    if parameters.get("skip_top_actions") is True:
+        return True
+    return "below_salary_floor" in (parameters.get("human_reason_codes") or [])
 
 
 class _CaptureReviewBlocked(Exception):
@@ -1604,6 +1618,9 @@ class _UnreadGraphNodes:
 
         if parameters.get("model_error_code"):
             return {"status": "error", "route": "pause", "reason": parameters["model_error_code"]}
+        # 把决定是否跳过顶部三动作固化为审计参数，供持久化节点与跨运行复用读取；
+        # 低于本机薪资底线时该值为真，路由必须绕开全部顶部入口。
+        parameters = {**parameters, "skip_top_actions": _skip_top_actions(parameters)}
         mode = parameters.get("response_mode")
         reason_codes = parameters.get("human_reason_codes") or ["other_review_required"]
         if (
@@ -1658,6 +1675,7 @@ class _UnreadGraphNodes:
             return {
                 "stage": "decided",
                 "decision_saved": False,
+                "skip_top_actions": False,
                 "reply_text_present": False,
                 "response_mode": "none",
                 "intent": None,
@@ -1686,6 +1704,10 @@ class _UnreadGraphNodes:
         except records.RecordError as error:
             return {"stage": "decide", **_pause(state, error.reason, "chat")}
         self.r.counts["decisions"] += 1
+        skip_top = _skip_top_actions(parameters)
+        if skip_top and not state.get("skip_top_actions"):
+            # 按会话去重：同一会话因新入站重新判定时不再重复计入本次运行。
+            self._bump("skipped_below_floor")
         self._update_checkpoint(
             "decision_saved",
             pending_decision_id=state.get("pending_decision_id"),
@@ -1711,6 +1733,7 @@ class _UnreadGraphNodes:
         return {
             "stage": "decided",
             "decision_saved": True,
+            "skip_top_actions": skip_top,
             "response_mode": mode,
             "intent": intent,
             "reply_text_present": bool(reply_text),
@@ -3567,13 +3590,19 @@ def _route_after_persist(state: UnreadGraphState) -> str:
 
 
 def _route_after_decide(state: UnreadGraphState) -> str:
-    """条件边路由：决定保存后先做一次顶部联合审核，再由三个串行动作消费。"""
+    """条件边路由：决定保存后先做一次顶部联合审核，再由三个串行动作消费。
+
+    ``skip_top_actions`` 为真时（例如岗位薪资区间上限低于本机底线）直接进入文本
+    回复，即便三入口全部授权也不进入联合审核或任何顶部动作节点。
+    """
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
     if not state.get("decision_saved"):
         return "finish_conversation"
+    if state.get("skip_top_actions"):
+        return "reply"
     if state.get("intent") == "rejected":
         return "reply"
     return "review_top_entries"
@@ -3819,6 +3848,7 @@ def _base_counts() -> dict[str, int]:
         "phone_confirm_performed", "phone_confirm_not_performed",
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
+        "skipped_below_floor",
     )
     return {key: 0 for key in keys}
 

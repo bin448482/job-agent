@@ -52,7 +52,7 @@ SUMMARY_COUNTS: dict[str, tuple[str, ...]] = {
         "human_tasks_created", "human_tasks_pending", "system_skipped", "unknown_skipped",
         "no_reply", "resume_performed", "resume_not_performed", "wechat_performed",
         "wechat_not_performed", "phone_performed", "phone_not_performed",
-        "new_inbound_captured", "input_method_restore_failed",
+        "new_inbound_captured", "input_method_restore_failed", "skipped_below_floor",
     ),
     "chat_shortcut": ("clicks",),
     "message_cleanup": (
