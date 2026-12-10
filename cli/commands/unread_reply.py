@@ -134,7 +134,7 @@ def unread_reply_command(args: Any) -> int:
             return emit_json(payload, 1)
         result = run_unread_graph(
             connection,
-            ctx,
+            ctx=ctx,
             actions=actions,
             settings=settings,
             profile=profile,
@@ -186,8 +186,9 @@ def unread_reply_command(args: Any) -> int:
             "actions": action_status,
         }
         return emit_json(payload, 0 if status in {"sent", "no_reply"} else 1)
-    except Exception:
-        return emit_json(_failed(operation_id, "workflow_setup_failed"), 1)
+    except Exception as error:
+        reason = f"workflow_setup_failed:{type(error).__name__}"
+        return emit_json(_failed(operation_id, reason), 1)
     finally:
         if connection is not None:
             connection.close()

@@ -455,7 +455,9 @@ def _confirmation_reply_text(
         _append_disclosure(text, profile.identity.disclosure)
         if disclosure_status in {"unknown", "not_disclosed"} else text
     )
-    return reply if reply and len(reply) <= 1_000 else None
+    if not reply or len(reply) > 1_000 or any(character.isdigit() for character in reply):
+        return None
+    return reply
 
 
 def _summary_payload(row: ConversationSummary) -> dict[str, Any]:

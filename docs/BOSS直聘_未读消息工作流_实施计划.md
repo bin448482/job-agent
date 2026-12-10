@@ -1289,3 +1289,9 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 披露状态 `unknown` 按 `not_disclosed` 处理：允许模型草稿，程序在正文末尾追加画像 `identity.disclosure`，并移除 `disclosure_history_unknown` 原因码。非拒绝目标会话按 resume→wechat→phone→reply 执行；附件/联系方式人工原因只有在原因集合仅包含附件/联系方式，且动作后至少一项本次状态为 `performed` 时，才由程序强制草稿为“简历已经发您了，方便的话我们可以进一步沟通。”，并保留披露追加、长度和数字校验。无 performed 不生成该确认句；薪资、面试、档期、上下文不完整和可疑请求不触发固定覆盖。
 
 CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_timings` 并新增 `actions` 摘要。合成测试覆盖目标路由/已读引用、unknown 披露草稿、固定确认原因白名单及 performed 门槛。未连接手机/ADB、真实模型或正式业务库；目标模式**未实机验证**。
+
+## 2026-12-11 单会话入口启动修复与确认语边界
+
+`unread_reply_command` 调用 `run_unread_graph` 时将仅限关键字的 `ctx` 作为关键字传递；修复前会在建图前抛出 `TypeError`，导致没有工作流节点 journal。CLI 合成回归确认目标图能够加载会话并到达假设备打开边界，启动异常结果只含异常类名，不包含异常正文。
+
+固定确认语的完整覆盖条件为：本次非明确拒绝；原语义决定是 `human_review`/`needs_human`；`human_reason_codes` 非空且仅含附件/联系方式原因；resume、wechat、phone 至少一个本次结果为真实 `performed`。满足时不做事实 grounding，强制 `intent=interested`、`response_mode=draft`、空人工原因、缺失事实键与已用事实键，并使用“简历已经发您了，方便的话我们可以进一步沟通。”；披露追加、长度和数字兜底继续生效。动作没有 performed 时不得声称已发简历；薪资、面试、档期、上下文不完整或可疑请求等任一混合原因都不覆盖原人工决定。合成回归覆盖动作完成/未完成、薪资混合原因、固定句无数字及披露数字/长度兜底。离线验证不代表实机通过；本轮未操作手机/ADB、未连接正式库或真实模型。
