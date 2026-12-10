@@ -22,6 +22,17 @@ from .schemas import (
     ProjectedFact,
 )
 from .resume_html import render_resume_html
+from .resume_data import (
+    ResumeData,
+    ResumeDataDiff,
+    ResumeEntry,
+    SupplementQuestion,
+    apply_resume_data,
+    diff_resume_data,
+    facts_from_resume_data,
+    resume_data_from_profile,
+    supplement_questions,
+)
 from .visual_review import (
     REVIEW_POINTS,
     TOP_ENTRY_KEYS,
@@ -56,6 +67,9 @@ __all__ = [
     "PromptValidation", "ProjectedFact",
     "check_llm_preflight", "load_profile", "project_profile", "validate_prompt_file",
     "render_resume_html",
+    "ResumeData", "ResumeDataDiff", "ResumeEntry", "SupplementQuestion",
+    "apply_resume_data", "diff_resume_data", "facts_from_resume_data",
+    "resume_data_from_profile", "supplement_questions",
     "REVIEW_POINTS", "ControlExpectation", "ControlObservation", "ControlRule",
     "ControlSpec", "ForegroundFacts", "FrameInput", "ReviewSpec", "StageSpec",
     "TargetFacts", "VisualFrame", "VisualObservationOutput", "VisualReviewRequest",

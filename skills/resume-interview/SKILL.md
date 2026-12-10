@@ -13,13 +13,13 @@ supports:
 
 # 简历访谈与资料沉淀
 
-用于从零梳理求职经历，或将用户提供的简历、外部资料整理为可确认的画像事实。三个入口全部汇入 `llm/profile/` 下同一份被忽略的本机画像（如 `candidate.local.json`），该画像是唯一事实数据源。本 skill 不是独立数据源，也不授予发送权；不得另建并行的 `resume-data` 或简历事实文件。模板是可替换的设计产物，事实与方法论不变。
+用于从零梳理求职经历，或将用户提供的简历、外部资料整理为可确认的画像事实。三个入口全部汇入 `llm/profile/` 下同一份被忽略的本机画像（如 `candidate.local.json`），该画像是唯一长期事实源。确认后可生成 `data/resume/<姓名>-resume.json` 作为可校验、可重建的 canonical ResumeData 交换副本；它不与 profile 分别维护事实。本 skill 不授予发送权；模板是可替换的设计产物，事实与方法论不变。
 
 ## 开始前
 
 以仓库根目录的 `llm/schemas.py` 中 `Profile` / `ProfileFact` 为校验依据，以 `llm/profile/profile.example.json` 为虚构结构示例。以下仓库路径均相对仓库根目录，不随运行时 skill 副本位置变化。需要判断外部方案能不能用时读 [外部 skill 可用性结论](references/sources.md)，不要把来源仓库的规则直接当成本项目规则。
 
-确定用户要创建或更新的那一份本机画像；沿用已有画像路径及配置，不擅自切换另一份主数据。只读取本次任务需要且用户提供或指定的资料，不扫描其他本机画像。候选整理可在当前访谈中展示，若需落盘仍写入这份画像并标为 `needs_human`，不得形成第二套事实维护路径。
+确定用户要创建或更新的那一份本机画像；沿用已有画像路径及配置，不擅自切换另一份主数据。只读取本次任务需要且用户提供或指定的资料，不扫描其他本机画像。候选整理可在当前访谈中展示，落盘前先生成结构化 ResumeData，经确认拆为 profile facts；未确认内容标为 `needs_human`。
 
 ## 三个入口
 
@@ -88,6 +88,7 @@ supports:
 5. 使用下表设置 `section` / `order`。`order` 是非负整数，只在同板块内排序；新增事实排在该板块尾部，已有事实重排须用户确认。旧事实缺少排序值时先展示排序方案，不擅自重排。字段兼容旧画像而可缺省，本次新增简历事实应明确归类。
 6. 保持 `schema_version=1`、`source.kind="fact_list_markdown"` 及现有画像配置。按现有修订方式推进 `source.revision`，变更事实记录对应的非负 `source_revision`，且不得大于画像 revision；不顺带修改身份披露、固定招呼或其他业务配置。事实总数不得超过 500，不能为满足上限静默删除旧事实。
 7. 写入前用 `Profile` 校验完整候选画像；通过后再替换原画像，避免校验失败或中途写入破坏已有文件。向用户说明确认后哪些事实可答、哪些仍待补，再进入渲染。这里是本机资料整理，不调用真实业务工作流。
+8. 统一确认并写入 profile 后，调用 `resume_data_from_profile(profile)` 生成 canonical ResumeData JSON，写入忽略目录 `data/resume/<姓名>-resume.json`。向用户同时回报相对路径和绝对路径，并说明 JSON 是供后续 LLM 对话引用的结构化副本，profile 仍是唯一长期事实源。
 
 | `section` | 内容与边界 |
 |---|---|
@@ -105,9 +106,21 @@ supports:
 
 ## 渲染与成品边界
 
-先完成结构化和确认，再调用本地渲染生成 HTML：规范接口是 `llm.resume_html.render_resume_html(profile, *, template="default") -> str`，输入经过校验的 `Profile`，输出单文件 HTML 文本。省略 `template` 与原调用完全兼容。选材可在内存中从同一画像取已确认事实构造展示用 `Profile`，不另存一份事实主数据，也不改写原画像。
+先完成结构化和确认，再调用本地渲染生成 HTML：规范接口是 `llm.resume_html.render_resume_html(profile, *, template="default") -> str`，输入经过校验的 `Profile`，输出单文件 HTML 文本。省略 `template` 与原调用完全兼容。HTML、canonical JSON 与模型 profile 投影必须同源于同一批已确认事实；若三者不一致，以 profile 为准并重新生成另外两者。
 
-只将用户已确认用于展示的事实用于成品，未确认或内部备注不应泄露。HTML 是派生展示：直接改 HTML 不改变画像事实，也不扩大模型可回答范围；若成品修改涉及事实，回到同一画像走补充确认。模型回复继续仅使用 `handling="answerable"` 的现有投影。按 JD 调整只能选择、突出或在用户确认后重排有依据的事实，不为匹配岗位编造经历、技能或数字。
+只将用户已确认用于展示的事实用于成品，未确认或内部备注不应泄露。HTML 与 ResumeData JSON 都是派生内容：直接改 HTML 或 JSON 不改变画像事实，也不扩大模型可回答范围；若内容修改涉及事实，回到同一画像走更新与确认。模型回复继续仅使用 `handling="answerable"` 的现有投影。按 JD 调整只能选择、突出或在用户确认后重排有依据的事实，不为匹配岗位编造经历、技能或数字。
+
+## 后续更新与追加
+
+1. 先读取用户指定的现有 profile 与 canonical JSON；JSON 缺失或与 profile 投影不一致时，以 profile 重新生成 JSON，再继续。调用 `diff_resume_data(old_data, new_data)`，逐项展示 `added`、`updated`、`removed` 差异并等待用户确认。
+2. 确认后调用 `apply_resume_data(profile, old_data, new_data, confirmed_ids=..., verified_at=...)`：追加使用新 ID；更新保留原 ID；从旧 JSON 移除的事实不物理删除，改为 `internal_only` 退役。只有明确确认可用于回答的 ID 标为 `answerable`/`human_confirmed`；未确认一律降为 `needs_human`，不得沿用旧确认标记。
+3. 应用后 profile revision 加一，再从 profile 导出 canonical JSON，并以同一 profile 重新渲染正式版 HTML。编辑版 HTML 只是草稿；改字必须经过本流程确认并回写 profile，禁止直接把编辑版内容当成事实。
+
+## HR 追问补充闭环
+
+入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。先用 `supplement_questions(missing_keys, profile=profile)` 生成清单，再逐个或成组追问；需要深挖依据时一次只问一个问题。用户回答后集中确认数字、口径、时间范围和事实归属，再走“后续更新与追加”；新事实键优先沿用稳定键，例如 `years_experience`。
+
+回写 profile 后重新导出 JSON 并重渲染 HTML。补充只让后续决策能够引用这些事实，不会处理或发送当前 inbox 待办；待办仍须通过既有 `inbox reply` 或 `dismiss` 显式处理。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`。
 
 ## 版式选择（default / timeline / modern + vendor 参考）
 

@@ -46,3 +46,13 @@
 - HTML 是派生展示，不反向写回或扩展画像事实、模型可答范围。
 
 离线合成回归不构成真实画像验证、浏览器/ATS 验证或实机通过结论。
+
+## T5 ResumeData 交换层与 HR 补充闭环
+
+`llm/resume_data.py` 新增严格版本化 `ResumeData`/`ResumeEntry` 合同，不包含姓名或联系方式字段。`resume_data_from_profile` 仅导出可答且非指针事实，依照 HTML 的 `_SECTIONS` 顺序和板块内 `order` 稳定排序；联系方式键及文本沿用 `Profile` 的拒绝规则。canonical JSON 写入忽略目录 `data/resume/<姓名>-resume.json`，是供后续 LLM 对话引用的可校验、可重建交换副本，profile 仍是唯一长期事实源。
+
+后续更新以 `old_data` 与 `new_data` 做 ID 差异：新增 ID 追加，同 ID 更新保留 ID，用户确认后才能将条目标为 `answerable`/`human_confirmed` 并要求 `verified_at`；未确认内容一律为 `needs_human`。只将旧 JSON 中存在、而新 JSON 已移除的 ID 退役为 `internal_only`，保留原 topic/text 并推进事实版本；不在旧快照中的其他 profile facts 不受影响。每次应用将 profile revision 加一，之后从 profile 重新导出 JSON 并渲染正式 HTML。
+
+HR 补充入口接收 inbox `missing_fact_keys` 或 HR 问题，经 `supplement_questions` 去重、跳过非法键及已有可答非指针键，产出已知键的具体问题或未知键的通用追问。回答经用户确认后按同一更新流程写回 facts，再重导出 JSON 和 HTML；补充不发送消息，待办仍由既有 inbox `reply`/`dismiss` 明确处理。薪资期望默认留在 `needs_human`，用户明确确认可用于回答后才能放开。
+
+本次扩展 `tests/test_llm_resume_html.py` 覆盖上述纯合成合同与三种既有 HTML 版式。`python -m unittest tests.test_llm_resume_html -v`：23 tests 通过；`python -m unittest discover -s tests/test_workflows -v`：111 tests 通过；`python -m unittest discover -s tests/test_database -v`：6 tests 通过。直接按 `python -m unittest tests.test_workflows -v` 与 `tests.test_database -v` 导入时均显示 `Ran 0 tests`，实际测试位于各自目录内，故改用 discover。未操作手机、正式业务库、真实画像或真实模型；离线结果不代表实机验收，也未做浏览器打印或 ATS 验证。
