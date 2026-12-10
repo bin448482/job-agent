@@ -153,3 +153,26 @@
 - 观测：`phase_timings` 增加 `top_entries`、`filter_review`、`scan_wait`，新增 `visual_review_skipped`/`visual_review_fallback` 计数（进 `unread_messages` summary 白名单）。
 
 预期收益：每会话少一次（上下文）视觉往返，并把顶部联合审核从串行移到与上下文/意图重叠；仅在 `always` 或结构未知时回退全量模型。实机分段耗时尚未复测；回退方式为 `VISUAL_REVIEW_MODE=always`。本轮未操作真实手机/ADB、未调用真实模型，收益数字待实机校准。
+
+## 九、2026-12-11 目标模式实机分段（单会话）
+
+数据来自 `unread-reply` 目标模式的真机 journal（会话：汪巧玲 / 上海鑫芯堂科技）。
+
+| 阶段 | 耗时 | 说明 |
+|---|---:|---|
+| capture | 50.8s | 打开会话（含一次丢点击重试）+ 读当前视口 |
+| context_review | **0.018s** | 结构确定，视觉兜底跳过（`VISUAL_REVIEW_MODE=fallback` 生效） |
+| hr_intent | 12.25s | HR 决策模型 |
+| merge | 0.018s（wait 8.5ms） | 汇合 |
+| persist | 48.7ms | 串行持久化 |
+| top_entries | **0.046s** | 复用并行联合审核结果，未重复调用 |
+| resume | 57.25s | 发简历入口+确认+点击后审核（确认视觉 11.8s、点击后视觉 10.7s） |
+| wechat | 64.9s（暂停） | `unread_wechat/entry_check` 视觉模型 60.7s 超时 → `wechat_undetermined` |
+
+对比优化前（`locate` 20–24s、`open` 15s、每会话 3–5 次视觉），本次可观察到：
+
+- 视觉兜底与并行缓存确实生效（context_review/top_entries 接近零耗时）；
+- 单会话瓶颈已从“读屏/补读”转为**动作确认的视觉模型延迟**（resume 两次审核约 22s，wechat 直接超时）；
+- 说明下一步优化应针对动作审核：模型超时的有界重试、或在 XML 可判定入口状态时进一步降级视觉。
+
+本次仍**未完成**换微信/换电话/文字回复，整体未通过实机验收。

@@ -1295,3 +1295,30 @@ CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_
 `unread_reply_command` 调用 `run_unread_graph` 时将仅限关键字的 `ctx` 作为关键字传递；修复前会在建图前抛出 `TypeError`，导致没有工作流节点 journal。CLI 合成回归确认目标图能够加载会话并到达假设备打开边界，启动异常结果只含异常类名，不包含异常正文。
 
 固定确认语的完整覆盖条件为：本次非明确拒绝；原语义决定是 `human_review`/`needs_human`；`human_reason_codes` 非空且仅含附件/联系方式原因；resume、wechat、phone 至少一个本次结果为真实 `performed`。满足时不做事实 grounding，强制 `intent=interested`、`response_mode=draft`、空人工原因、缺失事实键与已用事实键，并使用“简历已经发您了，方便的话我们可以进一步沟通。”；披露追加、长度和数字兜底继续生效。动作没有 performed 时不得声称已发简历；薪资、面试、档期、上下文不完整或可疑请求等任一混合原因都不覆盖原人工决定。合成回归覆盖动作完成/未完成、薪资混合原因、固定句无数字及披露数字/长度兜底。离线验证不代表实机通过；本轮未操作手机/ADB、未连接正式库或真实模型。
+
+## 2026-12-11 目标模式单会话实机记录（未通过）
+
+本轮用正式 `unread-reply` 目标模式在真机上验证“打开指定会话 → 采集 → 决策 → 非拒绝三动作 → 文字回复”。相关离线修复已在 main：目标模式路由、披露未知按未披露、动作默认执行、行点击区域推导、点击丢失一次重试、列表读取不截图、点击后两次有界读页。
+
+### 运行 1（修复前）
+
+- 28.2 秒返回 `blocked / navigation_not_confirmed`；`capture` 20.2 秒后暂停；`actions` 全 skipped；无发送、无删除。
+- 原因：点击会话行被系统偶发丢弃，旧实现只点一次。
+
+### 运行 2（点击重试修复后）
+
+- 总耗时 193.7 秒；`capture` 50.8 秒成功打开并采集。
+- `context_review` 0.018 秒（结构确定，视觉兜底跳过）；`hr_intent` 12.25 秒；`merge` 等待 8.5 ms；`persist` 48.7 ms；`top_entries` 0.046 秒（复用并行结果）。
+- `resume` 57.25 秒后 `performed`：其中确认框视觉 11.8 秒、点击后视觉 10.7 秒，其余为设备读取与点击；截图显示「发简历」为“请求中”。
+- `wechat` 64.9 秒后暂停：`visual:unread_wechat/entry_check` 模型请求 **60.7 秒超时**（`llm.error`），程序无法判定入口状态，按合同 `wechat_undetermined` 暂停。
+- 结果：`actions.resume=performed`，`wechat=skipped`、`phone=skipped`、`reply=not_performed`；无删除、无文字回复。
+
+### 运行 3（用户开始使用手机）
+
+- 10.5 秒返回 `blocked / unsupported_page`；`capture` 3.1 秒即停；无任何动作。
+
+### 结论与未测项
+
+- 会话定位、打开（含丢点击重试）、采集、决策、视觉兜底跳过、简历动作已在真机走通；
+- 换微信未完成的原因是**模型调用超时**，不是点击或坐标问题；换电话、文字回复、附件确认语、拒绝删除均未实测；
+- 目标模式整体**未通过实机验收**；本轮未重试已超时的微信审核，未重放任何已发生动作。
