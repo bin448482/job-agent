@@ -92,6 +92,8 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 该删除只作用于手机端会话（B4 `delete_conversation`），保留本地 `hr_conversations`/`hr_messages` 记录；每次尝试写一条 `rejected_delete` 审计决定。结果 `unknown` 或 `effect_may_have_occurred=true` 一律立即停止且不重试；只有“确定无副作用”的失败允许一次有界恢复后再试一次，仍失败即停止。该功能默认开启，可用 `--no-authorize-delete-rejected` 关闭；尚未实机验证。
 
+未读工作流的视觉审核改为“程序优先、模型兜底”，由 `.env` 的 `VISUAL_REVIEW_MODE` 控制：`fallback`（默认）下，程序能用结构证据给出确定结论时不调用视觉模型（未读筛选控件文本/列表状态、聊天页识别与控件、采集气泡方向、文本发送后 B2 的新增出站核验），只在结构未知/歧义时回退模型；`always` 恢复全量调用，用于回退。`fallback` 下顶部三入口联合审核与上下文审核、HR 意图推理在同一 superstep 并行执行，筛选审核（若仍需调用）与随后的列表读取也并行，减少串行等待。该策略尚未实机验证；如需完全回到旧行为，将 `VISUAL_REVIEW_MODE` 设为 `always`。
+
 ## 单会话回复入口
 
 批量未读工作流要扫描列表、采集并补读历史，单个会话耗时较长。若已有一个会话需要回复，可用单会话入口只处理它：

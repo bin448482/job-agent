@@ -33,6 +33,7 @@ from actions.boss.messages import (
     ConversationKind,
     ConversationRef,
     ConversationSummary,
+    _verify_chat_identity,
     conversation_identity,
 )
 from actions.device.trace import trace_unavailable_marker
@@ -144,6 +145,8 @@ class UnreadGraphState(TypedDict, total=False):
     hr_decision_result: dict[str, Any] | None
     top_authorized: bool
     top_entry_result: dict[str, Any] | None
+    # 并行分支因无法纯本地复用采集帧而把顶部联合审核推迟给串行节点。
+    top_entry_parallel_deferred: bool
     inbound_keys: list[str]
     target_message_key: str | None
     decision_saved: bool
@@ -207,6 +210,8 @@ class _UnreadRuntime:
     phase_timings: list[dict[str, Any]] = field(default_factory=list)
     # 顶部联合审核三入口状态按会话暂存，供三个串行动作节点分别消费，避免重复审核。
     top_entries: dict[str, Any] = field(default_factory=dict)
+    # 筛选审核期间并发读取的列表；仅供紧随其后的 scan_list 复用，避免二次设备读取。
+    prefetched_listing: Any = None
     # 只读监控事件日志；为 None 时所有 emit 调用均为空操作，不改变业务行为。
     journal: monitor.Journal | None = None
 
@@ -339,6 +344,20 @@ class _UnreadRuntime:
             return
         with self.scratch_lock:
             self.top_entries.pop(conversation_key, None)
+
+    def stash_prefetched_listing(self, listing: Any) -> None:
+        """暂存筛选审核期间并发读取的列表，供紧随其后的 scan_list 一次复用。"""
+
+        with self.scratch_lock:
+            self.prefetched_listing = listing
+
+    def take_prefetched_listing(self) -> Any:
+        """取出并清空暂存的列表；无暂存时返回 None，调用方回退到正常设备读取。"""
+
+        with self.scratch_lock:
+            listing = self.prefetched_listing
+            self.prefetched_listing = None
+            return listing
 
 
 def _pause(state: UnreadGraphState, reason: str, page: str | None = None) -> dict[str, Any]:
@@ -473,6 +492,7 @@ def _timed(phase: str) -> Callable[[Callable[..., dict[str, Any]]], Callable[...
 _PARALLEL_BRANCHES = {
     "review_context_frame": "context_review",
     "infer_hr_intent": "hr_intent",
+    "review_top_entries_parallel": "top_entries",
 }
 # 停止哨兵不阻断这些收尾节点：它们不启动新的设备业务动作，用于干净结束与保留现场。
 _STOP_EXEMPT_NODES = frozenset({"finalize", "restore_filter", "finish_conversation"})
@@ -601,6 +621,36 @@ class _UnreadGraphNodes:
         """累加一个可能不在初始计数键内的运行计数，避免 KeyError 中断图。"""
 
         self.r.counts[key] = self.r.counts.get(key, 0) + amount
+
+    def _bump_locked(self, key: str, amount: int = 1) -> None:
+        """线程安全地累加视觉计数；并行只读分支在工作线程中也会调用。"""
+
+        lock = getattr(self.r, "scratch_lock", None)
+        if lock is None:
+            self.r.counts[key] = self.r.counts.get(key, 0) + amount
+            return
+        with lock:
+            self.r.counts[key] = self.r.counts.get(key, 0) + amount
+
+    def _visual_mode(self) -> str:
+        """返回本次运行的视觉审核策略；缺省按 fallback 处理，兼容无该字段的旧替身。"""
+
+        return str(getattr(self.r.settings, "visual_review_mode", "fallback") or "fallback")
+
+    def _visual_skip(self, *, determinate: bool) -> bool:
+        """判断是否跳过本次视觉审核，并记录脱敏计数。
+
+        ``fallback`` 下结构证据已能给出确定结论时跳过模型（计入 ``visual_review_skipped``），
+        结构未知/歧义时回退到模型（计入 ``visual_review_fallback``）；``always`` 一律调用。
+        """
+
+        if self._visual_mode() == "always":
+            return False
+        if determinate:
+            self._bump_locked("visual_review_skipped")
+            return True
+        self._bump_locked("visual_review_fallback")
+        return False
 
     def _mark_partial(self, reason: str) -> None:
         """只要没有暂停，就把未覆盖/未授权等结束原因记为 partial。"""
@@ -837,7 +887,7 @@ class _UnreadGraphNodes:
         }
 
     def apply_filter(self, state: UnreadGraphState) -> dict[str, Any]:
-        """按原筛选基准应用未读筛选，并用截图审核放行；已有筛选保持受限。"""
+        """按原筛选基准应用未读筛选；fallback 下结构确定即跳过视觉，always 全量审核。"""
 
         original = state.get("original_filter_active")
         if state.get("filter_control_absent") and not state.get("filter_touched") and original is not True:
@@ -845,27 +895,55 @@ class _UnreadGraphNodes:
         if original is None:
             return {"stage": "apply_filter", **_pause(state, "filter_state_unavailable", "messages")}
         if original is True:
-            frame = self._capture(state, "filter", "current", "原筛选保持")
-            if frame is None:
-                return {"stage": "apply_filter", **_pause(state, "visual_frame_unavailable", "messages")}
-            review = self._review(
-                review_point="unread_filter", stage="entry", frames=[frame],
-                target=None, label="filter_entry",
-            )
-            if review.observation is None or review.observation.observed_page not in {"filter_applied", "filter_restored"}:
-                return {"stage": "apply_filter", **_pause(state, "filter_visual_not_confirmed", "messages")}
+            return self._preserve_existing_filter(state, state.get("filter_touched"))
+        if state.get("filter_touched"):
+            return {"stage": "filter_applied"}
+        return self._apply_unread_filter(state, original)
+
+    def _preserve_existing_filter(
+        self, state: UnreadGraphState, touched: Any,
+    ) -> dict[str, Any]:
+        """原筛选保持受限：fallback 下列表状态已是结构证据，直接跳过视觉。"""
+
+        if self._visual_skip(determinate=True):
             self.r.recovery["filter_restore"] = {"status": "preserved", "reason": None}
             self._mark_partial("preexisting_filter_scope_limited")
             return {
                 "stage": "filter_applied",
                 "current_filter_active": True,
-                "filter_touched": bool(state.get("filter_touched")),
+                "filter_touched": bool(touched),
             }
-        if state.get("filter_touched"):
-            return {"stage": "filter_applied"}
-        before = self._capture(state, "filter", "before", "应用未读筛选前")
-        if before is None:
+        frame = self._capture(state, "filter", "current", "原筛选保持")
+        if frame is None:
             return {"stage": "apply_filter", **_pause(state, "visual_frame_unavailable", "messages")}
+        review, listing = self._filter_review_with_scan(
+            frames=[frame], stage="entry", label="filter_entry",
+        )
+        if (review is None or getattr(review, "observation", None) is None
+                or review.observation.observed_page not in {"filter_applied", "filter_restored"}):
+            return {"stage": "apply_filter", **_pause(state, "filter_visual_not_confirmed", "messages")}
+        # 仅当紧随其后进入 scan_list（非 resume 续接）时才复用并发读到的列表，避免陈旧缓存。
+        if listing is not None and state.get("entry_mode") != "resume":
+            self.r.stash_prefetched_listing(listing)
+        self.r.recovery["filter_restore"] = {"status": "preserved", "reason": None}
+        self._mark_partial("preexisting_filter_scope_limited")
+        return {
+            "stage": "filter_applied",
+            "current_filter_active": True,
+            "filter_touched": bool(touched),
+        }
+
+    def _apply_unread_filter(
+        self, state: UnreadGraphState, original: bool,
+    ) -> dict[str, Any]:
+        """应用未读筛选：set_conversation_filter 确认即结构确定；always 另做审核与并发读列表。"""
+
+        need_visual = self._visual_mode() == "always"
+        before = None
+        if need_visual:
+            before = self._capture(state, "filter", "before", "应用未读筛选前")
+            if before is None:
+                return {"stage": "apply_filter", **_pause(state, "visual_frame_unavailable", "messages")}
         try:
             listing = self.r.actions.set_conversation_filter(
                 "unread", timeout_s=_timeout(self.r.ctx)
@@ -889,16 +967,22 @@ class _UnreadGraphNodes:
             return {"stage": "apply_filter", **_pause(state, error.reason, error.page.kind.value if error.page else "messages")}
         if listing.filter_active is not True or listing.filter_mode != "unread":
             return {"stage": "apply_filter", **_pause(state, "unread_filter_unconfirmed", "messages")}
-        after = self._capture(state, "filter", "after", "应用未读筛选后")
-        if after is None:
-            return {"stage": "apply_filter", **_pause(state, "visual_frame_unavailable", "messages")}
-        review = self._review(
-            review_point="unread_filter", stage="apply_check",
-            frames=[_recast(before, "before", "应用前"), after],
-            target=None, label="filter_apply",
-        )
-        if review.route != "proceed":
-            return {"stage": "apply_filter", **_pause(state, "filter_visual_not_confirmed", "messages")}
+        if not need_visual:
+            # 结构确定：控件文本与列表状态一致，跳过视觉模型。
+            self._visual_skip(determinate=True)
+        else:
+            after = self._capture(state, "filter", "after", "应用未读筛选后")
+            if after is None:
+                return {"stage": "apply_filter", **_pause(state, "visual_frame_unavailable", "messages")}
+            review, scan_listing = self._filter_review_with_scan(
+                frames=[_recast(before, "before", "应用前"), after],
+                stage="apply_check", label="filter_apply",
+            )
+            if review is None or review.route != "proceed":
+                return {"stage": "apply_filter", **_pause(state, "filter_visual_not_confirmed", "messages")}
+            # 仅当紧随其后进入 scan_list（非 resume 续接）时才复用并发读到的列表。
+            if scan_listing is not None and state.get("entry_mode") != "resume":
+                self.r.stash_prefetched_listing(scan_listing)
         self.r.counts["filter_applied"] += 1
         self._update_checkpoint(
             "filter_applied",
@@ -923,18 +1007,24 @@ class _UnreadGraphNodes:
         ):
             self._mark_partial("conversation_limit_reached")
             return {"stage": "conversation_limit", "candidate": None}
-        try:
-            listing = _read_message_list(
-                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
-            )
-        except _UnreadWorkflowPause as error:
-            return {"stage": "scan_list", **_pause(state, error.reason, error.page.value)}
-        except BossActionError as error:
-            if error.page is not None and error.page.kind == PageKind.DIALOG:
-                return self._request_recovery(state, "scan_list", "messages", error.reason)
-            return {"stage": "scan_list", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
-        except records.RecordError as error:
-            return {"stage": "scan_list", **_pause(state, error.reason)}
+        listing = None
+        if state.get("stage") == "filter_applied":
+            # 刚应用筛选：优先复用审核期间并发读到的列表，避免重复设备读取。
+            take = getattr(self.r, "take_prefetched_listing", None)
+            listing = take() if callable(take) else None
+        if listing is None:
+            try:
+                listing = _read_message_list(
+                    self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+                )
+            except _UnreadWorkflowPause as error:
+                return {"stage": "scan_list", **_pause(state, error.reason, error.page.value)}
+            except BossActionError as error:
+                if error.page is not None and error.page.kind == PageKind.DIALOG:
+                    return self._request_recovery(state, "scan_list", "messages", error.reason)
+                return {"stage": "scan_list", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+            except records.RecordError as error:
+                return {"stage": "scan_list", **_pause(state, error.reason)}
 
         manual_scan = state.get("filter_control_absent", False)
         if manual_scan and "filter_control_absent" not in listing.status_evidence:
@@ -1023,6 +1113,14 @@ class _UnreadGraphNodes:
         frame = self._capture(state, "chat_open", "current", "打开会话后")
         if frame is None:
             return {"stage": stage, **_pause(state, "visual_frame_unavailable", "chat")}
+        # 结构确定：前台已核验、页面识别为聊天页（分类本身已要求聊天控件），身份已由
+        # read_conversation(expected_ref) 核对；fallback 下跳过视觉，其余情况回退模型。
+        chat_determinate = (
+            frame.page.kind == PageKind.CHAT
+            and bool(getattr(frame.input.foreground, "capture_verified", False))
+        )
+        if self._visual_skip(determinate=chat_determinate):
+            return None
         opened = self._review(
             review_point="unread_chat_open", stage="open_check", frames=[frame],
             target=ref, label=f"chat_open:{conversation_key}",
@@ -1037,10 +1135,17 @@ class _UnreadGraphNodes:
 
     def _confirm_capture(
         self, state: UnreadGraphState, ref: ConversationRef,
-        conversation_key: str | None, stage: str,
+        conversation_key: str | None, stage: str, capture: Any = None,
     ) -> dict[str, Any]:
-        """采集完成后、写业务消息/完整快照前审核本次实际采集的页面上下文。"""
+        """采集完成后、写业务消息/完整快照前审核本次实际采集的页面上下文。
 
+        fallback 下当 ``_analyze_snapshot`` 已返回 ``performed``（气泡方向明确）时，
+        结构证据足以放行，跳过视觉；其余情况回退到模型确认页面上下文。
+        """
+
+        capture_result = capture.get("result") if isinstance(capture, dict) else None
+        if self._visual_skip(determinate=capture_result == "performed"):
+            return {"stage": stage}
         frame = self._capture(state, "capture", "current", "采集上下文")
         if frame is None:
             return {"stage": stage, **_pause(state, "visual_frame_unavailable", "chat")}
@@ -1058,11 +1163,11 @@ class _UnreadGraphNodes:
 
     def _confirm_capture_or_raise(
         self, state: UnreadGraphState, ref: ConversationRef,
-        conversation_key: str | None, stage: str,
+        conversation_key: str | None, stage: str, capture: Any = None,
     ) -> None:
         """供采集回调使用：审核未通过时携带节点结果退出，阻止正式写入。"""
 
-        result = self._confirm_capture(state, ref, conversation_key, stage)
+        result = self._confirm_capture(state, ref, conversation_key, stage, capture)
         if result.get("reason"):
             raise _CaptureReviewBlocked(result)
 
@@ -1126,7 +1231,7 @@ class _UnreadGraphNodes:
                 opened, self.r.actions,
                 defer_completion=True, recovery=self.r.ui_recovery,
                 confirm=lambda item: self._confirm_capture_or_raise(
-                    state, ref, opened.get("conversation_key"), "resume_pending",
+                    state, ref, opened.get("conversation_key"), "resume_pending", item,
                 ),
             )
         except _CaptureReviewBlocked as error:
@@ -1274,6 +1379,12 @@ class _UnreadGraphNodes:
 
         if state.get("terminal") or state.get("recover_stage"):
             return {}
+        # 结构确定：_analyze_snapshot 返回 performed 表示气泡方向与证据键均明确；
+        # fallback 下跳过视觉，needs_review/方向歧义时回退模型。跳过时不需要证据记录。
+        if self._visual_skip(determinate=state.get("capture_result") == "performed"):
+            return {"capture_review_result": {
+                "status": "ok", "route": "proceed", "reason": None, "skipped": True,
+            }}
         ref = _ref_from_state(state)
         frame_ref = state.get("capture_frame_ref")
         if ref is None or not isinstance(frame_ref, str):
@@ -1424,14 +1535,14 @@ class _UnreadGraphNodes:
         return {"hr_decision_result": self._decision_result(owner, capture, ref)}
 
     def merge_conversation_results(self, state: UnreadGraphState) -> dict[str, Any]:
-        """校验两个只读分支结果；任一失败只暂停，不进入写入节点。
+        """校验并行只读分支结果；任一失败只暂停，不进入写入节点。
 
-        汇合前计算真实的汇合等待：本节点开始时刻减去两个只读分支中最晚的结束时刻。
-        计时只写阶段名、耗时与等待毫秒，不含正文。
+        汇合前计算真实的汇合等待：本节点开始时刻减去上下文审核、HR 意图与顶部入口
+        联合审核中最晚的结束时刻。计时只写阶段名、耗时与等待毫秒，不含正文。
         """
 
         started = time.monotonic()
-        branch_end = self.r.latest_phase_end(("context_review", "hr_intent"))
+        branch_end = self.r.latest_phase_end(("context_review", "hr_intent", "top_entries"))
         wait_s = max(0.0, started - branch_end) if branch_end is not None else None
         result = self._merge_conversation_results(state)
         status = "pause" if result.get("terminal") == "paused" else (
@@ -1509,10 +1620,12 @@ class _UnreadGraphNodes:
         capture = prepared["capture"]
         performed = state.get("capture_result") == "performed"
         review = state.get("capture_review_result") or {}
-        record = self.r.pop_review(review.get("evidence_ref"))
-        if record is None or not self._save_review(record[0], record[1]):
-            return {"stage": "persist_conversation_results", **_pause(
-                state, "visual_review_record_failed", "chat")}
+        if not review.get("skipped"):
+            # 只有真实发生视觉审核时才要求写审核记录；fallback 跳过时无记录可写。
+            record = self.r.pop_review(review.get("evidence_ref"))
+            if record is None or not self._save_review(record[0], record[1]):
+                return {"stage": "persist_conversation_results", **_pause(
+                    state, "visual_review_record_failed", "chat")}
         decision = state.get("hr_decision_result") or {}
         try:
             commit_capture(
@@ -2068,15 +2181,97 @@ class _UnreadGraphNodes:
         except (BossActionError, records.RecordError):
             return None
 
+    def _filter_review_with_scan(
+        self, *, frames: list[Any], stage: str, label: str,
+    ) -> tuple[Any, Any]:
+        """并发执行未读筛选视觉审核与随后要用的列表读取，返回（审核结果, 列表）。
+
+        审核模型调用（网络）在后台线程发起，主线程同时读取列表（设备只读）；两者完成后
+        汇合。仅主线程写审核记录与计时。审核失败或异常时返回 (None, None)，调用方据此暂停
+        并丢弃已读到的列表；只有审核放行才返回列表供 scan_list 复用。全程只读、无副作用。
+        """
+
+        holder: dict[str, Any] = {}
+
+        def run_review() -> None:
+            """后台只读审核：不触库、不点设备、不写业务事实。"""
+
+            try:
+                holder["out"] = self._review_readonly(
+                    review_point="unread_filter", stage=stage, frames=frames,
+                    target=None, label=label,
+                )
+            except Exception:  # noqa: BLE001 - 工作线程异常必须收敛为可判定失败
+                holder["out"] = None
+
+        review_started = time.monotonic()
+        worker = threading.Thread(
+            target=run_review, name="visual-filter-review", daemon=True,
+        )
+        worker.start()
+        scan_started = time.monotonic()
+        listing: Any = None
+        scan_status = "ok"
+        try:
+            listing = _read_message_list(
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
+            )
+        except (_UnreadWorkflowPause, BossActionError, records.RecordError):
+            scan_status = "error"
+            listing = None
+        self.r.record_phase("scan_wait", scan_started, scan_status)
+        worker.join()
+        output = holder.get("out")
+        if output is None:
+            self.r.record_phase("filter_review", review_started, "error")
+            return None, None
+        capture_ref, result = output
+        status = "ok" if getattr(result, "route", None) == "proceed" else "pause"
+        self.r.record_phase("filter_review", review_started, status)
+        payload = self._review_payload(
+            review_point="unread_filter", stage=stage, label=label, result=result,
+        )
+        if not self._save_review(capture_ref, payload):
+            return type(result)("record_failed", reason="visual_review_record_failed"), None
+        return result, listing
+
     # ---- 顶部三入口联合审核 -------------------------------------------
+    def review_top_entries_parallel(self, state: UnreadGraphState) -> dict[str, Any]:
+        """并行扇出分支：只在纯本地复用已存采集帧时审核，否则把审核推迟给串行节点。
+
+        本节点在工作线程中运行，严格遵守“设备动作只在串行节点”的合同：只从
+        ``capture_frame_ref`` 读取已保存的截图/XML/前台事实，并用其中的页面类型、前台包、
+        截图尺寸、顶部控件与聊天身份做本地校验；绝不调用 ``actions.*`` 设备读取或截图。
+        采集非 ``performed``、未授权或本地复用不成立时返回 ``top_entry_parallel_deferred``
+        标记并零动作跳过（不暂停、不点击），由随后的串行 ``review_top_entries`` 重新采集并
+        审核。复用成立时发起一次只读模型审核并缓存结果，供串行节点按采集键复用。
+        """
+
+        if state.get("terminal") or state.get("recover_stage"):
+            return {}
+        if state.get("capture_result") != "performed" or not state.get("top_authorized"):
+            return {"stage": "top_entries"}
+        ref = _ref_from_state(state)
+        conversation_key = state.get("conversation_key")
+        if ref is None or not isinstance(conversation_key, str):
+            return {"stage": "top_entries", "top_entry_parallel_deferred": True}
+        cached = self.r.get_top_entries(conversation_key)
+        if isinstance(cached, dict) and cached.get("capture_key") == state.get("capture_key"):
+            # 同一采集已审核：不再重复请求。
+            return {"stage": "top_entries"}
+        frame = self._load_saved_frame_local(state, ref)
+        if frame is None:
+            return {"stage": "top_entries", "top_entry_parallel_deferred": True}
+        return self._run_top_entry_review(state, frame, ref, conversation_key)
+
     @_timed("top_entries")
     def review_top_entries(self, state: UnreadGraphState) -> dict[str, Any]:
-        """一次联合审核顶部三入口，复用采集聊天帧并缓存三入口状态。
+        """串行节点：一次联合审核顶部三入口，复用采集聊天帧并缓存三入口状态。
 
-        仅当三入口任一已授权时执行，避免无授权的多余模型调用。优先复用
-        ``capture_frame_ref`` 指向的同一聊天帧；页面或身份不一致时在串行节点重新
-        采集一帧。只发一次 ``unread_top_entries/entry_check`` 请求，不点击、不写库；
-        审核失败、schema 不符或身份不符时三入口全部未知并保持现场，不放行点击。
+        仅当三入口任一已授权时执行，避免无授权的多余模型调用。本节点在主线程运行，允许
+        设备动作：优先复用 ``capture_frame_ref`` 指向的同一聊天帧（并对当前设备复核），
+        页面或身份不一致时重新采集一帧。只发一次 ``unread_top_entries/entry_check`` 请求，
+        不点击、不写库；审核失败、schema 不符或身份不符时三入口全部未知并保持现场。
         """
 
         if state.get("terminal") or state.get("recover_stage"):
@@ -2099,6 +2294,14 @@ class _UnreadGraphNodes:
         if frame is None:
             return {"stage": "top_entries", **_pause(
                 state, "visual_frame_unavailable", "chat")}
+        return self._run_top_entry_review(state, frame, ref, conversation_key)
+
+    def _run_top_entry_review(
+        self, state: UnreadGraphState, frame: Any,
+        ref: ConversationRef, conversation_key: str,
+    ) -> dict[str, Any]:
+        """用给定帧发起一次顶部联合审核（只读模型，无设备动作）并缓存结果。"""
+
         capture_ref = self._review_capture_ref(
             "unread_top_entries", "entry_check", f"top_entries:{conversation_key}")
         try:
@@ -2148,6 +2351,59 @@ class _UnreadGraphNodes:
                 },
             },
         }
+
+    def _load_saved_frame_local(
+        self, state: UnreadGraphState, ref: ConversationRef,
+    ) -> Any:
+        """只从已存证据加载并本地校验采集聊天帧；不可用时返回 None。
+
+        全部判定源自磁盘上的截图、XML 与前台事实，不触发任何 ``actions.*`` 设备动作；
+        无法本地复用即由调用方退回串行节点重新采集。
+        """
+
+        frame_ref = state.get("capture_frame_ref")
+        if not isinstance(frame_ref, str):
+            return None
+        try:
+            frame = self.r.visual.load_frame(
+                frame_ref, role="current", caption="顶部入口联合审核",
+                expected_package=self.r.actions.boss_package,
+            )
+        except (OSError, ValueError, KeyError):
+            return None
+        if frame is None or not self._saved_frame_reusable(frame, ref):
+            return None
+        return _recast(frame, "current", "顶部入口联合审核")
+
+    def _saved_frame_reusable(self, frame: Any, ref: ConversationRef) -> bool:
+        """仅凭已存证据判定帧可复用：页面、前台包、尺寸、顶部控件与身份全部一致。
+
+        不读取当前设备，因此可在并行工作线程调用；任一证据缺失或聊天头身份与目标不符
+        即返回 False，交由串行节点按当前设备重新采集。
+        """
+
+        page = getattr(frame, "page", None)
+        if page is None or page.kind != PageKind.CHAT:
+            return False
+        facts = getattr(getattr(frame, "input", None), "foreground", None)
+        if facts is None or not getattr(facts, "capture_verified", False):
+            return False
+        if getattr(facts, "package", None) != self.r.actions.boss_package:
+            return False
+        if getattr(frame, "dimensions", None) is None:
+            return False
+        xml = getattr(frame, "ui_xml", None)
+        if not xml:
+            return False
+        try:
+            if not _toolbar_signature(xml):
+                return False
+            _verify_chat_identity(
+                self.r.actions, xml, ref, page, self.r.ctx.operation_id,
+            )
+        except (BossActionError, ET.ParseError):
+            return False
+        return True
 
     def _reuse_or_capture_chat_frame(self, state: UnreadGraphState) -> Any:
         """优先复用采集时保存的聊天帧；证据失效或页面变化时在串行节点重采一帧。
@@ -2706,7 +2962,7 @@ class _UnreadGraphNodes:
                     conversation_key=conversation_key,
                     recovery=self.r.ui_recovery,
                     confirm=lambda item: self._confirm_capture_or_raise(
-                        state, ref, conversation_key, "reply_recapture",
+                        state, ref, conversation_key, "reply_recapture", item,
                     ),
                 )
             except _CaptureReviewBlocked as error:
@@ -2951,6 +3207,16 @@ class _UnreadGraphNodes:
             }
 
         if send_result.status == "performed" and send_result.new_outbound_messages == 1:
+            # B2 已确认唯一新增出站且整段正文一致，属结构确定的 performed 证据：
+            # fallback 下跳过发送后视觉，直接记为已发送；always 仍做 send_check。
+            if self._visual_skip(determinate=True):
+                return self._record_reply_sent(
+                    state, owner, target_key, conversation_key, reply_text, mode,
+                    reply_decision_id, send_lease,
+                    frame_ref=(
+                        hook["before"].reference if hook.get("before") is not None else None
+                    ),
+                )
             after = self._capture(state, "reply", "after", "回复发送后")
             if after is None or hook.get("before") is None:
                 if send_lease is not None:
@@ -3141,6 +3407,9 @@ class _UnreadGraphNodes:
             )
         except (OSError, records.RecordError):
             return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+        if self._visual_mode() != "always":
+            # 兜底恢复分支失去 B2 的实时 performed 证据，即使 fallback 也保留视觉核对。
+            self._bump_locked("visual_review_fallback")
         review = self._review(
             review_point="unread_reply", stage="send_check",
             frames=[before, after], target=ref, label=f"reply_send_observe:{target_key}",
@@ -3815,7 +4084,11 @@ def _route_after_scroll(state: UnreadGraphState) -> str:
 
 
 def _route_after_capture(state: UnreadGraphState) -> str | list[str]:
-    """条件边路由：采集完成后同一 superstep 并行启动两个只读分支。"""
+    """条件边路由：采集完成后同一 superstep 并行启动只读分支。
+
+    上下文审核、HR 意图推理与顶部入口联合审核三条只读分支并行；顶部入口分支在
+    未授权或采集不可判定时为零动作跳过，故始终纳入扇出以保证静态汇合边可满足。
+    """
 
     if state.get("terminal"):
         return "finalize"
@@ -3823,9 +4096,9 @@ def _route_after_capture(state: UnreadGraphState) -> str | list[str]:
         return "recover"
     result = state.get("capture_result")
     if result in {"performed", "needs_review"}:
-        # 阶段 B：上下文视觉审核与 HR 意图推理同一 superstep 并行只读，
+        # 阶段 B：上下文视觉审核、HR 意图推理与顶部入口联合审核同一 superstep 并行只读，
         # 汇合后再由串行节点统一写业务事实；含仅需部分快照的 needs_review。
-        return ["review_context_frame", "infer_hr_intent"]
+        return ["review_context_frame", "infer_hr_intent", "review_top_entries_parallel"]
     if result == "reply_reconcile":
         return "reply"
     if result == "already_answered":
@@ -4005,6 +4278,10 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_node("open_capture", monitor_node("open_capture", nodes.open_capture))
     builder.add_node("review_context_frame", monitor_node("review_context_frame", nodes.review_context_frame))
     builder.add_node("infer_hr_intent", monitor_node("infer_hr_intent", nodes.infer_hr_intent))
+    builder.add_node(
+        "review_top_entries_parallel",
+        monitor_node("review_top_entries_parallel", nodes.review_top_entries_parallel),
+    )
     builder.add_node("infer_hr_intent_serial", monitor_node("infer_hr_intent_serial", nodes.infer_hr_intent_serial))
     builder.add_node("merge_conversation_results", monitor_node("merge_conversation_results", nodes.merge_conversation_results))
     builder.add_node("audit_capture_failure", monitor_node("audit_capture_failure", nodes.audit_capture_failure))
@@ -4066,13 +4343,15 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_conditional_edges("open_capture", _route_after_capture, {
         "review_context_frame": "review_context_frame",
         "infer_hr_intent": "infer_hr_intent",
+        "review_top_entries_parallel": "review_top_entries_parallel",
         "decide": "decide", "finish_conversation": "finish_conversation",
         "recover": "recover", "reply": "reply", "finalize": "finalize",
     })
-    # 两个只读分支由 open_capture 在同一 superstep 并行启动；列表汇合边
-    # 等待两者都结束再进入 merge_conversation_results。
+    # 三条只读分支（上下文审核、HR 意图、顶部入口联合审核）由 open_capture 在同一
+    # superstep 并行启动；列表汇合边等待三者都结束再进入 merge_conversation_results。
     builder.add_edge(
-        ["review_context_frame", "infer_hr_intent"], "merge_conversation_results",
+        ["review_context_frame", "infer_hr_intent", "review_top_entries_parallel"],
+        "merge_conversation_results",
     )
     builder.add_conditional_edges("merge_conversation_results", _route_after_merge, {
         "persist_conversation_results": "persist_conversation_results",
@@ -4168,6 +4447,7 @@ def _base_counts() -> dict[str, int]:
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
         "skipped_below_floor",
+        "visual_review_skipped", "visual_review_fallback",
         "rejected_deleted", "rejected_delete_not_performed",
         "rejected_delete_unknown", "rejected_delete_not_authorized",
         "rejected_delete_skipped",

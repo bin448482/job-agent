@@ -29,7 +29,11 @@ DEFAULTS: dict[str, str] = {
     "DAILY_JOB_LIMIT": "10",
     "JOB_COOLDOWN_MINUTES": "30",
     "MESSAGE_CLEANUP_DAYS": "7",
+    "VISUAL_REVIEW_MODE": "fallback",
 }
+
+# 未读工作流视觉审核策略：fallback 仅在结构结论不确定时调用模型，always 全量调用。
+VISUAL_REVIEW_MODES = ("fallback", "always")
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,7 @@ class Settings:
     daily_job_limit: int = int(DEFAULTS["DAILY_JOB_LIMIT"])
     job_cooldown_minutes: int = int(DEFAULTS["JOB_COOLDOWN_MINUTES"])
     message_cleanup_days: int = int(DEFAULTS["MESSAGE_CLEANUP_DAYS"])
+    visual_review_mode: str = DEFAULTS["VISUAL_REVIEW_MODE"]
     llm_grader_base_url: str = DEFAULTS["LLM_GRADER_BASE_URL"]
     llm_grader_model: str = DEFAULTS["LLM_GRADER_MODEL"]
     llm_grader_api_key: str = DEFAULTS["LLM_GRADER_API_KEY"]
@@ -97,6 +102,17 @@ def _positive_int(values: dict[str, str], key: str) -> int:
     return value
 
 
+def _choice(values: dict[str, str], key: str, allowed: tuple[str, ...]) -> str:
+    """读取枚举配置值；不在允许集合内时报出可选值，避免拼写错误静默生效。"""
+
+    raw = values[key].strip()
+    if raw not in allowed:
+        raise ConfigError(
+            f"配置项 {key} 必须是 {' / '.join(allowed)} 之一，实际为 {raw!r}"
+        )
+    return raw
+
+
 def load_settings(env_file: str | Path | None = None) -> Settings:
     """读取指定 .env（默认仓库根目录 .env）并返回校验后的配置。
 
@@ -128,4 +144,5 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
         daily_job_limit=_positive_int(values, "DAILY_JOB_LIMIT"),
         job_cooldown_minutes=_positive_int(values, "JOB_COOLDOWN_MINUTES"),
         message_cleanup_days=_positive_int(values, "MESSAGE_CLEANUP_DAYS"),
+        visual_review_mode=_choice(values, "VISUAL_REVIEW_MODE", VISUAL_REVIEW_MODES),
     )

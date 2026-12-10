@@ -4,6 +4,8 @@
 
 本目录定义未读 HR 决策与 UI 异常恢复使用的生产 JSON 协议、提示词、合成画像模板和共享只读预检；真实画像与设备执行不在本目录提交。
 
+视觉审核的“是否调用模型”由工作流按 `VISUAL_REVIEW_MODE` 决定（`workflows/boss/unread_graph.py`）：本模块只定义审核点、阶段判定与输出校验，不决定调用时机；`review_visual` 仍在被调用时执行完整的帧声明、前台包与身份一致性校验。
+
 unread_filter 的 unfiltered_badge_check 阶段审核全部列表中的会话行未读角标。只有 filter_unapplied 与 present 一致才能放行。
 
 - `schemas.py`：Pydantic v2 请求、输出、画像事实投影、独立等待话术及 UI 异常恢复合同。`ProfileFact` 新增可选 `section`（summary/education/experience/project/skill/award/other）与 `order`（≥0），仅用于本地 HTML 简历的分组与排序，不进入模型投影、不参与指针事实判定，投影上限与行为不变。画像事实带 `kind=fact|transfer`：`fact` 是直接事实，`transfer` 是本人确认的“相近经历可迁移”表述，二者都只在 `handling=answerable` 时投影。`Profile` 另有可选 `new_job_greeting`（≤500 字符、strip 后非空、不含换行），它是新职位批次固定招呼的覆盖值，不参与语义投影。`Profile` 还有可选 `salary_floor_k`（正整数或未设置，`<=0`、小数、字符串、布尔均被严格合同拒绝，`repr` 隐藏）：它是写在本机画像里的薪资底线约束，只在程序侧用于“岗位区间上限低于底线”的判断，不进入模型请求、事实投影、可答事实计数或任何日志；真实数值只留在忽略的本机画像。UI 恢复请求只承载有界页面证据和候选，恢复计划只含异常类型、已提供候选 ID 和枚举恢复意图；无安全候选时允许 `candidate_id=null` 且意图为 `stop`，程序必须零点击暂停。

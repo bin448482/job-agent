@@ -2,9 +2,14 @@
 
 import json
 import re
+import tempfile
+import threading
+import time
 import unittest
+from dataclasses import replace
 from hashlib import sha256
 from types import SimpleNamespace
+from typing import TypedDict
 from unittest.mock import patch
 
 from pathlib import Path
@@ -26,11 +31,13 @@ from actions.boss.messages import (
     MessageType,
 )
 from config.settings import Settings
+from config import ConfigError, load_settings
 from database.models import OperationRecord
 from database.queries import insert_model, open_db, transaction
 from llm.client import JsonCallResult
 from llm.preflight import project_profile
 from llm.schemas import Profile, ProfileIdentity, ProfileSource, UiRecoveryPlan
+from llm.visual_review import VisualReviewResult
 from workflows import (
     WorkflowDecision,
     handle_unread_hr,
@@ -1202,7 +1209,7 @@ class SalaryDecisionTests(unittest.TestCase):
 class _FakeUnreadRuntime:
     """未读图节点的最小假运行时，只提供决定持久化与回复节点需要的属性。"""
 
-    def __init__(self, *, authorize_replies=False):
+    def __init__(self, *, authorize_replies=False, visual_review_mode="fallback"):
         """建立独立计数、断点替身与本进程结果存储。"""
 
         self.ctx = RunContext(connection=None, operation_id="op-synthetic", max_seconds=120)
@@ -1211,6 +1218,7 @@ class _FakeUnreadRuntime:
         self.authorize_replies = authorize_replies
         self.authorize_actions = {"resume": True, "wechat": True, "phone": True}
         self.keyboard_package = "synthetic.ime"
+        self.settings = replace(Settings(), visual_review_mode=visual_review_mode)
         self.scratch = {}
         self.actions = None
 
@@ -1363,11 +1371,20 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertFalse(result["skip_top_actions"])
         self.assertEqual(runtime.counts["skipped_below_floor"], 0)
 
-    def _reply(self, *, authorize_replies):
-        """在假运行时与假设备动作上执行一次回复节点。"""
+    def _reply(self, *, authorize_replies, visual_review_mode="fallback"):
+        """在假运行时与假设备动作上执行一次回复节点，并返回实际发起的审核阶段。"""
 
-        runtime = _FakeUnreadRuntime(authorize_replies=authorize_replies)
+        runtime = _FakeUnreadRuntime(
+            authorize_replies=authorize_replies, visual_review_mode=visual_review_mode)
         sent = []
+        review_stages = []
+
+        def record_review(*args, **kwargs):
+            """记录被调用的视觉审核阶段，并统一放行。"""
+
+            review_stages.append(kwargs.get("stage"))
+            return SimpleNamespace(
+                route="proceed", status="passed", observation=None, reason=None)
 
         def read_conversation(*, expected_ref, timeout_s):
             """返回只含一条入站消息的合成会话，身份与目标一致。"""
@@ -1406,10 +1423,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
                 patch.object(
-                    unread_graph._UnreadGraphNodes, "_review",
-                    lambda *a, **k: SimpleNamespace(
-                        route="proceed", status="passed", observation=None,
-                        reason=None)), \
+                    unread_graph._UnreadGraphNodes, "_review", record_review), \
                 patch.object(unread_graph, "_recast", lambda frame, role, caption: frame), \
                 patch.object(unread_graph, "_same_context", lambda fresh, capture: True), \
                 patch.object(unread_graph, "_fresh_target", lambda *a, **k: True), \
@@ -1437,12 +1451,12 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                 patch.object(
                     unread_graph.records, "record_hr_reply_result", return_value=None):
             result = node.reply(state)
-        return runtime, result, sent
+        return runtime, result, sent, review_stages
 
     def test_reply_still_sends_authorized_draft_when_skipping_top_actions(self):
         """跳过顶部动作的会话仍按 --authorize-replies 发送草稿一次。"""
 
-        runtime, result, sent = self._reply(authorize_replies=True)
+        runtime, result, sent, _ = self._reply(authorize_replies=True)
 
         self.assertEqual(result["reply_state"], "sent")
         self.assertEqual(sent, ["synthetic reply"])
@@ -1451,7 +1465,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
     def test_reply_records_without_sending_when_replies_unauthorized(self):
         """未授权回复时只记录决定，不调用发送路径。"""
 
-        runtime, result, sent = self._reply(authorize_replies=False)
+        runtime, result, sent, _ = self._reply(authorize_replies=False)
 
         self.assertEqual(result["reply_state"], "not_authorized")
         self.assertTrue(result["finish_leave_open"])
@@ -2240,6 +2254,592 @@ class UnreadReplyEntryTests(unittest.TestCase):
             {"locate", "open", "read", "decide", "review_send", "send"},
         )
         self.assertIn("locate_scans", result)
+
+
+def _visual_result(route="proceed", observed_page="chat"):
+    """构造一个脱敏视觉审核结果，供兜底策略测试断言是否发起请求。"""
+
+    status = "passed" if route == "proceed" else route
+    observation = SimpleNamespace(observed_page=observed_page, identity="not_applicable")
+    return VisualReviewResult(
+        status=status, route=route, reason=None, observation=observation,
+        frames=(), image_bytes=0,
+    )
+
+
+def _fake_frame(kind=PageKind.CHAT, verified=True, reference="frame-1"):
+    """构造采集帧替身：页面类别、前台核验与证据引用足以驱动节点判定。"""
+
+    return SimpleNamespace(
+        page=PageState(kind=kind),
+        input=SimpleNamespace(foreground=SimpleNamespace(capture_verified=verified)),
+        reference=reference,
+        ui_xml="<hierarchy/>",
+        dimensions=(1080, 1920),
+    )
+
+
+def _reusable_saved_frame(
+    *, contact="合成联系人", company="合成公司", reference="frame-top",
+):
+    """构造可纯本地复用的已存帧：聊天页、前台包、尺寸、顶部控件与身份都齐全。"""
+
+    ui_xml = (
+        "<hierarchy>"
+        f'<node resource-id="com.example/tv_title" text="{contact}" />'
+        f'<node resource-id="com.example/tv_company_name" text="{company}" />'
+        '<node resource-id="com.example/mTextView" text="发简历" />'
+        '<node resource-id="com.example/mTextView" text="换微信" />'
+        '<node resource-id="com.example/mTextView" text="换电话" />'
+        "</hierarchy>"
+    )
+    return SimpleNamespace(
+        page=PageState(kind=PageKind.CHAT),
+        input=SimpleNamespace(foreground=SimpleNamespace(
+            capture_verified=True, package="com.hpbr.bosszhipin")),
+        reference=reference,
+        ui_xml=ui_xml,
+        dimensions=(1080, 1920),
+    )
+
+
+def _no_device_actions():
+    """构造一个任何设备动作都会报错的假 actions，并统计被调用次数。"""
+
+    calls = {
+        "inspect_page": 0, "read_conversation": 0, "get_screen_size": 0,
+        "dump_ui": 0, "screenshot": 0, "tap": 0, "swipe": 0,
+    }
+
+    def counter(name):
+        def run(*_a, **_k):
+            calls[name] += 1
+            raise AssertionError(f"unexpected device action: {name}")
+        return run
+
+    device = SimpleNamespace(
+        trace=SimpleNamespace(trace_id="synthetic-trace"),
+        get_screen_size=counter("get_screen_size"),
+        dump_ui=counter("dump_ui"),
+        screenshot=counter("screenshot"),
+        tap=counter("tap"),
+        swipe=counter("swipe"),
+    )
+    actions = SimpleNamespace(
+        boss_package="com.hpbr.bosszhipin",
+        device=device,
+        inspect_page=counter("inspect_page"),
+        read_conversation=counter("read_conversation"),
+    )
+    return actions, calls
+
+
+def _visual_runtime(*, mode="fallback", actions=None, visual=None, counts=None):
+    """用真实 ``_UnreadRuntime`` 装配测试运行时，复用其计数、计时与缓存方法。"""
+
+    def default_load_frame(*_args, **_kwargs):
+        raise AssertionError("load_frame should not be called in this scenario")
+
+    return unread_graph._UnreadRuntime(
+        ctx=RunContext(connection=None, operation_id="op-visual", max_seconds=120),
+        actions=actions or SimpleNamespace(boss_package="com.hpbr.bosszhipin"),
+        settings=replace(Settings(), visual_review_mode=mode),
+        profile=SimpleNamespace(),
+        authorize_replies=False,
+        authorize_delete_rejected=False,
+        authorize_actions={"resume": True, "wechat": True, "phone": True},
+        keyboard_package="synthetic.ime",
+        decision_adapter=None,
+        holding_adapter=None,
+        transport=None,
+        prompt_dir=None,
+        business_db_path="synthetic.sqlite3",
+        checkpoint=SimpleNamespace(update=lambda *a, **k: None, summary=lambda: {}),
+        ui_recovery=SimpleNamespace(
+            evidence_count=0, evidence_root=Path("synthetic"),
+            recover=lambda **k: None,
+        ),
+        visual=visual or SimpleNamespace(
+            sequence=0, load_frame=default_load_frame, save=lambda *a, **k: "ref",
+        ),
+        counts=counts if counts is not None else unread_graph._base_counts(),
+        recovery={"filter_restore": {"status": "not_required", "reason": None}},
+        max_conversations=None,
+        max_seconds=120,
+        journal=None,
+    )
+
+
+class VisualFallbackModeTests(unittest.TestCase):
+    """验证程序优先、模型兜底的视觉审核策略与各审核点结构确定性判定。"""
+
+    REF = ConversationRef(contact="合成联系人", company="合成公司")
+
+    def test_apply_filter_fallback_skips_visual_without_capture_or_scan(self):
+        """fallback 下 set_conversation_filter 确认即跳过视觉，且不做多余采集与读取。"""
+
+        listing = SimpleNamespace(
+            filter_active=True, filter_mode="unread", status_evidence=())
+        actions = SimpleNamespace(
+            boss_package="com.hpbr.bosszhipin",
+            set_conversation_filter=lambda *a, **k: listing,
+        )
+        runtime = _visual_runtime(mode="fallback", actions=actions)
+        node = unread_graph._UnreadGraphNodes(runtime)
+
+        def forbidden(*_a, **_k):
+            raise AssertionError("should not call visual/capture/scan in fallback")
+
+        with patch.object(unread_graph._UnreadGraphNodes, "_capture", forbidden), \
+                patch.object(unread_graph, "review_stage", forbidden), \
+                patch.object(unread_graph, "_read_message_list", forbidden):
+            result = node.apply_filter({"original_filter_active": False})
+
+        self.assertEqual(result["stage"], "filter_applied")
+        self.assertEqual(runtime.counts["visual_review_skipped"], 1)
+        self.assertEqual(runtime.counts["filter_applied"], 1)
+
+    def test_apply_filter_always_calls_visual_and_scans_concurrently(self):
+        """always 下审核与列表读取并发进行，放行后暂存列表供 scan_list 复用。"""
+
+        listing = SimpleNamespace(
+            filter_active=True, filter_mode="unread", status_evidence=())
+        scanned = SimpleNamespace(status_evidence=(), items=())
+        actions = SimpleNamespace(
+            boss_package="com.hpbr.bosszhipin",
+            set_conversation_filter=lambda *a, **k: listing,
+        )
+        runtime = _visual_runtime(mode="always", actions=actions)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = _fake_frame()
+        review_kwargs = []
+        scan_calls = []
+
+        def record_review(**kwargs):
+            review_kwargs.append(kwargs)
+            return _visual_result(route="proceed")
+
+        def record_scan(*_a, **_k):
+            scan_calls.append(1)
+            return scanned
+
+        with patch.object(
+                unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(unread_graph, "_recast", lambda frame, role, caption: frame), \
+                patch.object(unread_graph, "review_stage", record_review), \
+                patch.object(unread_graph, "_read_message_list", record_scan), \
+                patch.object(unread_graph.records, "save_visual_review", return_value=1):
+            result = node.apply_filter({"original_filter_active": False})
+
+        self.assertEqual(result["stage"], "filter_applied")
+        self.assertEqual(len(review_kwargs), 1)
+        self.assertEqual(len(scan_calls), 1)
+        self.assertIs(runtime.take_prefetched_listing(), scanned)
+        self.assertIn("filter_review", runtime.phase_timing_payload())
+        self.assertIn("scan_wait", runtime.phase_timing_payload())
+        self.assertEqual(runtime.counts["visual_review_skipped"], 0)
+
+    def test_apply_filter_visual_failure_discards_concurrent_scan(self):
+        """审核未放行时暂停，并发读到的列表被丢弃，不产生后续动作。"""
+
+        listing = SimpleNamespace(
+            filter_active=True, filter_mode="unread", status_evidence=())
+        scanned = SimpleNamespace(status_evidence=(), items=())
+        actions = SimpleNamespace(
+            boss_package="com.hpbr.bosszhipin",
+            set_conversation_filter=lambda *a, **k: listing,
+        )
+        runtime = _visual_runtime(mode="always", actions=actions)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = _fake_frame()
+        scan_calls = []
+
+        def record_scan(*_a, **_k):
+            scan_calls.append(1)
+            return scanned
+
+        with patch.object(
+                unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(unread_graph, "_recast", lambda frame, role, caption: frame), \
+                patch.object(unread_graph, "review_stage", lambda **k: _visual_result(route="hold")), \
+                patch.object(unread_graph, "_read_message_list", record_scan), \
+                patch.object(unread_graph.records, "save_visual_review", return_value=1):
+            result = node.apply_filter({"original_filter_active": False})
+
+        self.assertEqual(result["reason"], "filter_visual_not_confirmed")
+        self.assertEqual(len(scan_calls), 1)
+        self.assertIsNone(runtime.prefetched_listing)
+        self.assertEqual(runtime.counts["filter_applied"], 0)
+
+    def test_chat_open_fallback_skips_visual_when_chat_confirmed(self):
+        """fallback 下页面识别为聊天页且前台已核验时跳过视觉。"""
+
+        runtime = _visual_runtime(mode="fallback")
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = _fake_frame(kind=PageKind.CHAT, verified=True)
+
+        with patch.object(
+                unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(
+                    unread_graph, "review_stage",
+                    lambda **k: (_ for _ in ()).throw(AssertionError("review called"))):
+            result = node._review_open({}, self.REF, "conv", "open_capture")
+
+        self.assertIsNone(result)
+        self.assertEqual(runtime.counts["visual_review_skipped"], 1)
+
+    def test_chat_open_fallback_calls_visual_when_page_not_chat(self):
+        """fallback 下页面不是聊天页（如弹窗）时回退调用一次视觉。"""
+
+        runtime = _visual_runtime(mode="fallback")
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = _fake_frame(kind=PageKind.DIALOG, verified=True)
+        review_calls = []
+
+        def record_review(**kwargs):
+            review_calls.append(kwargs)
+            return _visual_result(route="proceed")
+
+        with patch.object(
+                unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(unread_graph, "review_stage", record_review), \
+                patch.object(unread_graph.records, "save_visual_review", return_value=1):
+            result = node._review_open({}, self.REF, "conv", "open_capture")
+
+        self.assertIsNone(result)
+        self.assertEqual(len(review_calls), 1)
+        self.assertEqual(runtime.counts["visual_review_fallback"], 1)
+
+    def test_chat_open_always_reviews_even_when_chat_confirmed(self):
+        """always 下即使页面已明确仍保持全量审核。"""
+
+        runtime = _visual_runtime(mode="always")
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = _fake_frame(kind=PageKind.CHAT, verified=True)
+        review_calls = []
+
+        with patch.object(
+                unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(
+                    unread_graph, "review_stage",
+                    lambda **k: review_calls.append(k) or _visual_result(route="proceed")), \
+                patch.object(unread_graph.records, "save_visual_review", return_value=1):
+            result = node._review_open({}, self.REF, "conv", "open_capture")
+
+        self.assertIsNone(result)
+        self.assertEqual(len(review_calls), 1)
+
+    def test_capture_review_fallback_skips_when_snapshot_performed(self):
+        """fallback 下采集结果 performed（气泡方向明确）时跳过视觉且不加载帧。"""
+
+        runtime = _visual_runtime(mode="fallback")
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {"capture_result": "performed", "capture_frame_ref": "ref-1"}
+
+        with patch.object(
+                unread_graph, "review_stage",
+                lambda **k: (_ for _ in ()).throw(AssertionError("review called"))):
+            result = node.review_context_frame(state)
+
+        self.assertTrue(result["capture_review_result"]["skipped"])
+        self.assertEqual(result["capture_review_result"]["status"], "ok")
+        self.assertEqual(runtime.counts["visual_review_skipped"], 1)
+
+    def test_capture_review_fallback_calls_when_snapshot_needs_review(self):
+        """fallback 下 needs_review 时回退调用一次视觉并暂存待写记录。"""
+
+        frame = _fake_frame()
+        visual = SimpleNamespace(
+            sequence=0, load_frame=lambda *a, **k: frame, save=lambda *a, **k: "ref",
+        )
+        runtime = _visual_runtime(mode="fallback", visual=visual)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {
+            "capture_result": "needs_review",
+            "capture_frame_ref": "ref-1",
+            "conversation_key": "conv",
+            "target": {"contact": "合成联系人", "company": "合成公司"},
+        }
+        review_calls = []
+
+        with patch.object(
+                unread_graph, "review_stage",
+                lambda **k: review_calls.append(k) or _visual_result(route="proceed")):
+            result = node.review_context_frame(state)
+
+        self.assertEqual(len(review_calls), 1)
+        self.assertFalse(result["capture_review_result"].get("skipped"))
+        self.assertEqual(result["capture_review_result"]["status"], "ok")
+        self.assertEqual(runtime.counts["visual_review_fallback"], 1)
+        self.assertIsNotNone(runtime.pop_review("ref-1"))
+
+    def test_confirm_capture_fallback_skips_serial_review_when_performed(self):
+        """串行采集确认在 fallback 且 performed 时同样跳过视觉。"""
+
+        runtime = _visual_runtime(mode="fallback")
+        node = unread_graph._UnreadGraphNodes(runtime)
+
+        with patch.object(
+                unread_graph._UnreadGraphNodes, "_capture",
+                lambda *a, **k: (_ for _ in ()).throw(AssertionError("capture called"))):
+            result = node._confirm_capture(
+                {}, self.REF, "conv", "resume_pending", {"result": "performed"})
+
+        self.assertEqual(result, {"stage": "resume_pending"})
+        self.assertEqual(runtime.counts["visual_review_skipped"], 1)
+
+    def test_reply_send_check_fallback_skips_after_precise_b2_evidence(self):
+        """fallback 下 B2 已给精确 performed 证据时跳过发送后视觉，仅保留输入审核。"""
+
+        runtime, result, sent, stages = self._reply(
+            authorize_replies=True, visual_review_mode="fallback")
+
+        self.assertEqual(result["reply_state"], "sent")
+        self.assertIn("input_check", stages)
+        self.assertNotIn("send_check", stages)
+        self.assertEqual(runtime.counts["visual_review_skipped"], 1)
+
+    def test_reply_send_check_always_keeps_visual_review(self):
+        """always 下保持发送后视觉审核。"""
+
+        runtime, result, sent, stages = self._reply(
+            authorize_replies=True, visual_review_mode="always")
+
+        self.assertEqual(result["reply_state"], "sent")
+        self.assertIn("input_check", stages)
+        self.assertIn("send_check", stages)
+
+    def _reply(self, **kwargs):
+        """转发到跳过顶部动作测试类里共享的回复节点执行器。"""
+
+        return UnreadSkipTopActionsTests._reply(self, **kwargs)
+
+
+class VisualParallelWiringTests(unittest.TestCase):
+    """验证三路只读扇出的路由、图形连边、并发重叠与结果复用。"""
+
+    def test_route_after_capture_fans_out_three_readonly_branches(self):
+        """采集完成后同一 superstep 并行启动上下文、HR 意图与顶部入口三条分支。"""
+
+        for result in ("performed", "needs_review"):
+            with self.subTest(capture_result=result):
+                self.assertEqual(
+                    unread_graph._route_after_capture({"capture_result": result}),
+                    ["review_context_frame", "infer_hr_intent", "review_top_entries_parallel"],
+                )
+
+    def test_real_graph_joins_three_branches_before_merge(self):
+        """真实图包含三路扇出节点，且三条分支均汇合到 merge。"""
+
+        runtime = _visual_runtime(mode="fallback")
+        graph = unread_graph.build_unread_graph(runtime, None)
+        drawing = graph.get_graph()
+        self.assertIn("review_top_entries_parallel", drawing.nodes)
+        edges = {(edge.source, edge.target) for edge in drawing.edges}
+        for source in (
+            "review_context_frame", "infer_hr_intent", "review_top_entries_parallel",
+        ):
+            with self.subTest(source=source):
+                self.assertIn((source, "merge_conversation_results"), edges)
+
+    def test_parallel_fanout_runs_branches_in_worker_threads_overlapping(self):
+        """LangGraph 对列出的扇出节点用工作线程并发执行，时间区间相互重叠。"""
+
+        class _State(TypedDict, total=False):
+            merged: bool
+            a: str
+            b: str
+            c: str
+
+        records = []
+        lock = threading.Lock()
+
+        def worker(name):
+            def run(_state):
+                start = time.monotonic()
+                time.sleep(0.12)
+                with lock:
+                    records.append(
+                        (name, threading.current_thread().name, start, time.monotonic()))
+                return {name: "done"}
+            return run
+
+        def route(_state):
+            return ["context_review", "hr_intent", "top_entries"]
+
+        builder = unread_graph.StateGraph(_State)
+        builder.add_node("entry", lambda _s: {"merged": False})
+        builder.add_node("context_review", worker("a"))
+        builder.add_node("hr_intent", worker("b"))
+        builder.add_node("top_entries", worker("c"))
+        builder.add_node("merge", lambda _s: {"merged": True})
+        builder.set_entry_point("entry")
+        builder.add_conditional_edges("entry", route, {
+            "context_review": "context_review",
+            "hr_intent": "hr_intent",
+            "top_entries": "top_entries",
+        })
+        builder.add_edge(
+            ["context_review", "hr_intent", "top_entries"], "merge")
+        builder.add_edge("merge", unread_graph.END)
+        output = builder.compile().invoke({"merged": False})
+
+        self.assertTrue(output["merged"])
+        self.assertEqual(len(records), 3)
+        self.assertTrue(all(name != "MainThread" for _, name, _, _ in records))
+        earliest_end = min(end for _, _, _, end in records)
+        latest_start = max(start for _, _, start, _ in records)
+        self.assertGreaterEqual(earliest_end, latest_start)
+
+    def test_parallel_top_entries_reuses_saved_frame_without_device_actions(self):
+        """并行分支只在本地复用已存帧，完全不触发设备动作；结果被串行节点复用。"""
+
+        actions, calls = _no_device_actions()
+        frame = _reusable_saved_frame(reference="frame-top")
+        visual = SimpleNamespace(
+            sequence=0, load_frame=lambda *a, **k: frame,
+            save=lambda *a, **k: "ref",
+        )
+        runtime = _visual_runtime(mode="fallback", actions=actions, visual=visual)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {
+            "capture_result": "performed",
+            "top_authorized": True,
+            "capture_frame_ref": "frame-top",
+            "capture_key": "cap-1",
+            "conversation_key": "conv-1",
+            "target": {"contact": "合成联系人", "company": "合成公司"},
+        }
+        review_calls = []
+
+        def fake_top_review(**_kwargs):
+            review_calls.append(1)
+            entries = (
+                SimpleNamespace(
+                    control_key="resume", status="ready", route="proceed",
+                    action="execute", control_state="enabled"),
+            )
+            return SimpleNamespace(result=_visual_result(route="proceed"), entries=entries)
+
+        with patch.object(unread_graph, "_recast", lambda f, r, c: f), \
+                patch.object(unread_graph, "run_top_entry_review", fake_top_review):
+            parallel = node.review_top_entries_parallel(state)
+            # 串行节点使用同一采集键：直接命中缓存，不再重复审核。
+            serial = node.review_top_entries(state)
+
+        self.assertEqual(parallel["stage"], "top_entries")
+        self.assertIn("entries", parallel["top_entry_result"])
+        self.assertFalse(parallel.get("top_entry_parallel_deferred"))
+        self.assertEqual(len(review_calls), 1)
+        self.assertEqual(serial["stage"], "top_entries")
+        self.assertEqual(len(review_calls), 1)
+        self.assertIsNotNone(runtime.get_top_entries("conv-1"))
+        self.assertEqual(sum(calls.values()), 0)
+
+    def test_parallel_top_entries_defers_to_serial_when_frame_unavailable(self):
+        """已存帧不可复用时并行分支零设备调用、不暂停，由串行节点重新采集并审核。"""
+
+        actions, calls = _no_device_actions()
+
+        def missing_frame(*_a, **_k):
+            raise OSError("saved frame missing")
+
+        visual = SimpleNamespace(
+            sequence=0, load_frame=missing_frame, save=lambda *a, **k: "ref")
+        runtime = _visual_runtime(mode="fallback", actions=actions, visual=visual)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {
+            "capture_result": "performed",
+            "top_authorized": True,
+            "capture_frame_ref": "frame-missing",
+            "capture_key": "cap-1",
+            "conversation_key": "conv-1",
+            "target": {"contact": "合成联系人", "company": "合成公司"},
+        }
+        captured = {"count": 0}
+        captured_frame = _reusable_saved_frame(reference="frame-serial")
+        review_calls = []
+
+        def fake_capture(_self, _state, _kind, _role, _caption):
+            captured["count"] += 1
+            return captured_frame
+
+        def fake_top_review(**_kwargs):
+            review_calls.append(1)
+            entries = (
+                SimpleNamespace(
+                    control_key="resume", status="ready", route="proceed",
+                    action="execute", control_state="enabled"),
+            )
+            return SimpleNamespace(result=_visual_result(route="proceed"), entries=entries)
+
+        with patch.object(unread_graph._UnreadGraphNodes, "_capture", fake_capture), \
+                patch.object(unread_graph, "_recast", lambda f, r, c: f), \
+                patch.object(unread_graph, "run_top_entry_review", fake_top_review):
+            parallel = node.review_top_entries_parallel(state)
+            self.assertTrue(parallel.get("top_entry_parallel_deferred"))
+            self.assertNotIn("terminal", parallel)
+            self.assertNotIn("pause_reason", parallel)
+            self.assertEqual(captured["count"], 0)
+            self.assertEqual(sum(calls.values()), 0)
+            serial = node.review_top_entries(state)
+
+        self.assertEqual(captured["count"], 1)
+        self.assertIn("entries", serial["top_entry_result"])
+        self.assertEqual(len(review_calls), 1)
+
+    def test_parallel_top_entries_noop_without_authorization(self):
+        """未授权或采集不可判定时并行分支零动作跳过，不发起模型请求。"""
+
+        runtime = _visual_runtime(mode="fallback")
+        node = unread_graph._UnreadGraphNodes(runtime)
+
+        with patch.object(
+                unread_graph, "run_top_entry_review",
+                lambda **k: (_ for _ in ()).throw(AssertionError("review called"))):
+            self.assertEqual(
+                node.review_top_entries_parallel(
+                    {"capture_result": "performed", "top_authorized": False}),
+                {"stage": "top_entries"},
+            )
+            self.assertEqual(
+                node.review_top_entries_parallel(
+                    {"capture_result": "needs_review", "top_authorized": True}),
+                {"stage": "top_entries"},
+            )
+
+
+class VisualReviewModeConfigTests(unittest.TestCase):
+    """验证 VISUAL_REVIEW_MODE 的默认值、覆盖值与非法值校验。"""
+
+    def _write(self, directory, text):
+        """在临时目录写入 .env 并返回路径。"""
+
+        path = Path(directory) / ".env"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_default_is_fallback_and_override_is_always(self):
+        """缺省为 fallback；显式写 always 时覆盖生效。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                load_settings(Path(directory) / "missing.env").visual_review_mode,
+                "fallback",
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            settings = load_settings(self._write(directory, "VISUAL_REVIEW_MODE=always\n"))
+        self.assertEqual(settings.visual_review_mode, "always")
+
+    def test_invalid_mode_raises_config_error(self):
+        """非法取值在加载时明确报错，避免拼写错误静默回退。"""
+
+        for text in ("VISUAL_REVIEW_MODE=bogus\n", "VISUAL_REVIEW_MODE=\n"):
+            with self.subTest(text=text):
+                with tempfile.TemporaryDirectory() as directory:
+                    with self.assertRaises(ConfigError) as caught:
+                        load_settings(self._write(directory, text))
+                self.assertIn("VISUAL_REVIEW_MODE", str(caught.exception))
 
 
 if __name__ == "__main__":
