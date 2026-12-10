@@ -80,6 +80,37 @@ def _emit(journal: Any, event: str, **fields: Any) -> None:
         return
 
 
+_CLEANUP_SUMMARY_KEYS = (
+    "scan_complete",
+    "dry_run",
+    "scanned_conversations",
+    "eligible_conversations",
+    "deleted",
+    "not_performed",
+    "unknown",
+    "audit_failed",
+    "skipped_recent",
+    "skipped_timestamp_unknown",
+    "skipped_identity_incomplete",
+    "skipped_identity_ambiguous",
+    "skipped_unsupported_kind",
+)
+
+
+def _emit_cleanup_summary(journal: Any, result: dict[str, Any]) -> None:
+    """从已核实结果字典取白名单计数写入单条 ``message_cleanup`` summary。
+
+    只读取结果里实际存在的键，`emit_summary` 会为缺失键补 0；`scan_complete`
+    与 `dry_run` 保持 bool。任何失败都不改变清理结果。
+    """
+
+    counts = {key: result[key] for key in _CLEANUP_SUMMARY_KEYS if key in result}
+    monitor.emit_summary(
+        journal, "message_cleanup",
+        status=result.get("status"), reason=result.get("reason"), counts=counts,
+    )
+
+
 def _is_budget_timeout(error: BaseException, deadline: float) -> bool:
     """区分总预算耗尽的 B3 timeout 与未到总期限的设备/动作异常。
 
@@ -645,28 +676,6 @@ def run_message_cleanup(
 ) -> dict[str, Any]:
     """扫描消息列表并返回脱敏候选计数；非 dry-run 在访问设备前明确拒绝。"""
 
-    if not dry_run:
-        return {
-            "workflow": "message_cleanup",
-            "operation_id": operation_id,
-            "status": "failed",
-            "reason": "deletion_not_calibrated",
-            "dry_run": False,
-        }
-    if type(deletion_days) is not int or deletion_days <= 0:
-        return _failure(operation_id, "cleanup_days_invalid")
-    if (
-        isinstance(timeout_s, bool)
-        or not isinstance(timeout_s, (int, float))
-        or not math.isfinite(timeout_s)
-        or timeout_s <= 0
-    ):
-        return _failure(operation_id, "timeout_invalid", cleanup_days=deletion_days)
-
-    sampled_now = _shanghai_time(now)
-    cutoff = cleanup_cutoff(sampled_now, deletion_days)
-    deadline = time.monotonic() + float(timeout_s)
-    state = _ScanState()
     try:
         journal = monitor.journal_for(operation_id)
         owns_journal = monitor.current_journal() is None
@@ -674,18 +683,12 @@ def run_message_cleanup(
         journal = None
         owns_journal = False
     device_trace = getattr(getattr(actions, "device", None), "trace", None)
-    monitor.note_device_trace(journal, device_trace)
-    if owns_journal:
-        _emit(journal, "run.start", status="running")
 
     def _finish(result: dict[str, Any]) -> dict[str, Any]:
         """写入 summary（以及独立运行时的 run.end）后返回扫描结果。"""
 
         monitor.note_device_trace(journal, device_trace)
-        _emit(
-            journal, "summary", status=result.get("status"), reason=result.get("reason"),
-            count=int(result.get("eligible_conversations") or 0),
-        )
+        _emit_cleanup_summary(journal, result)
         if owns_journal:
             _emit(
                 journal, "run.end", status=result.get("status"),
@@ -693,6 +696,41 @@ def run_message_cleanup(
                 count=int(result.get("eligible_conversations") or 0),
             )
         return result
+
+    def _finish_without_run(result: dict[str, Any]) -> dict[str, Any]:
+        """设备动作前的参数失败只写 summary，不产生 run.start/run.end。"""
+
+        monitor.note_device_trace(journal, device_trace)
+        _emit_cleanup_summary(journal, result)
+        return result
+
+    if not dry_run:
+        return _finish_without_run({
+            "workflow": "message_cleanup",
+            "operation_id": operation_id,
+            "status": "failed",
+            "reason": "deletion_not_calibrated",
+            "dry_run": False,
+        })
+    if type(deletion_days) is not int or deletion_days <= 0:
+        return _finish_without_run(_failure(operation_id, "cleanup_days_invalid"))
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        return _finish_without_run(
+            _failure(operation_id, "timeout_invalid", cleanup_days=deletion_days)
+        )
+
+    sampled_now = _shanghai_time(now)
+    cutoff = cleanup_cutoff(sampled_now, deletion_days)
+    deadline = time.monotonic() + float(timeout_s)
+    state = _ScanState()
+    monitor.note_device_trace(journal, device_trace)
+    if owns_journal:
+        _emit(journal, "run.start", status="running")
 
     def _budget_result() -> dict[str, Any]:
         """返回预算耗尽时保留已确认计数的不完整扫描结果。"""
@@ -1442,22 +1480,6 @@ def run_message_cleanup_delete(
     保持未筛选状态，不恢复运行前被清除的筛选。
     """
 
-    if type(cleanup_days) is not int or cleanup_days <= 0:
-        return _delete_failure(operation_id, "cleanup_days_invalid")
-    if (
-        isinstance(timeout_s, bool)
-        or not isinstance(timeout_s, (int, float))
-        or not math.isfinite(timeout_s)
-        or timeout_s <= 0
-    ):
-        return _delete_failure(operation_id, "timeout_invalid", cleanup_days=cleanup_days)
-
-    sampled_now = _shanghai_time(now)
-    cutoff = cleanup_cutoff(sampled_now, cleanup_days)
-    deadline = time.monotonic() + float(timeout_s)
-    state = _DeleteState(run_id=_evidence_run_id(operation_id, sampled_now))
-    run_dir = None if evidence_root is None else Path(evidence_root) / state.run_id
-    writer = _EvidenceWriter(run_dir, state.run_id)
     try:
         journal = monitor.journal_for(operation_id)
         owns_journal = monitor.current_journal() is None
@@ -1465,18 +1487,12 @@ def run_message_cleanup_delete(
         journal = None
         owns_journal = False
     device_trace = getattr(getattr(actions, "device", None), "trace", None)
-    monitor.note_device_trace(journal, device_trace)
-    if owns_journal:
-        _emit(journal, "run.start", status="running")
 
     def _finish(result: dict[str, Any]) -> dict[str, Any]:
         """写入 summary（以及独立运行时的 run.end）后返回删除结果。"""
 
         monitor.note_device_trace(journal, device_trace)
-        _emit(
-            journal, "summary", status=result.get("status"), reason=result.get("reason"),
-            count=int(result.get("scanned_conversations") or 0),
-        )
+        _emit_cleanup_summary(journal, result)
         if owns_journal:
             _emit(
                 journal, "run.end", status=result.get("status"),
@@ -1484,6 +1500,35 @@ def run_message_cleanup_delete(
                 count=int(result.get("deleted") or 0),
             )
         return result
+
+    def _finish_without_run(result: dict[str, Any]) -> dict[str, Any]:
+        """设备动作前的参数失败只写 summary，不产生 run.start/run.end。"""
+
+        monitor.note_device_trace(journal, device_trace)
+        _emit_cleanup_summary(journal, result)
+        return result
+
+    if type(cleanup_days) is not int or cleanup_days <= 0:
+        return _finish_without_run(_delete_failure(operation_id, "cleanup_days_invalid"))
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        return _finish_without_run(
+            _delete_failure(operation_id, "timeout_invalid", cleanup_days=cleanup_days)
+        )
+
+    sampled_now = _shanghai_time(now)
+    cutoff = cleanup_cutoff(sampled_now, cleanup_days)
+    deadline = time.monotonic() + float(timeout_s)
+    state = _DeleteState(run_id=_evidence_run_id(operation_id, sampled_now))
+    run_dir = None if evidence_root is None else Path(evidence_root) / state.run_id
+    writer = _EvidenceWriter(run_dir, state.run_id)
+    monitor.note_device_trace(journal, device_trace)
+    if owns_journal:
+        _emit(journal, "run.start", status="running")
 
     # 阶段 1：导航消息列表并读取/记录运行前筛选状态。
     try:
