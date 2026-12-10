@@ -44,7 +44,7 @@ from workflows.boss.hr_decision import (
     _SALARY_DEFER_REPLY,
     decide_hr_intent,
 )
-from workflows.boss import unread_graph, unread_recovery
+from workflows.boss import unread_capture, unread_graph, unread_recovery
 from workflows.boss.unread_capture import collect_conversation_history
 from workflows.boss.unread_recovery import RecoveryOutcome, UnreadRecovery
 from workflows.context import RunContext
@@ -356,6 +356,15 @@ def _view(
     )
 
 
+def _business_fillers(count: int, prefix: str = "f") -> list[Message]:
+    """生成指定数量的出站业务填充消息，用于把视口撑过短会话阈值。"""
+
+    return [
+        _message(f"{prefix}{index}", MessageDirection.OUTBOUND, f"填充{index}")
+        for index in range(count)
+    ]
+
+
 class _FakeHistoryContext:
     """提供可脚本化的剩余时间预算，驱动补读向上/向下循环。"""
 
@@ -440,8 +449,13 @@ class ConversationHistoryTests(unittest.TestCase):
         ctx=None,
         conversation_key=None,
         exhaust_after_down=None,
+        short_viewport_limit=0,
     ):
-        """用脚本视口运行补读，返回结果供各用例断言。"""
+        """用脚本视口运行补读，返回结果供各用例断言。
+
+        默认把短会话阈值置零，隔离“短视口跳过”以免影响滚动机制断言；
+        短会话跳过行为由专门用例显式传入阈值覆盖。
+        """
 
         actions = _FakeHistoryActions(
             up_views=up_views,
@@ -450,13 +464,18 @@ class ConversationHistoryTests(unittest.TestCase):
             ctx=ctx,
             exhaust_after_down=exhaust_after_down,
         )
-        return collect_conversation_history(
-            ctx or _FakeHistoryContext(),
-            actions,
-            None,
-            baseline,
-            conversation_key=conversation_key,
-        )
+        self.last_actions = actions
+        with patch(
+            "workflows.boss.unread_capture.HISTORY_SHORT_VIEWPORT_LIMIT",
+            short_viewport_limit,
+        ):
+            return collect_conversation_history(
+                ctx or _FakeHistoryContext(),
+                actions,
+                None,
+                baseline,
+                conversation_key=conversation_key,
+            )
 
     def test_extra_system_notice_does_not_pause_or_enter_history(self):
         """补读后多出系统提示行时仍视为回到底部，历史不含系统行。"""
@@ -530,15 +549,11 @@ class ConversationHistoryTests(unittest.TestCase):
         b1 = _message("b1", MessageDirection.OUTBOUND, "回答")
 
         with self.assertRaises(records.RecordError) as caught:
-            collect_conversation_history(
-                _FakeHistoryContext(),
-                _FakeHistoryActions(
-                    up_views=[_view([a1, b1], top=True)],
-                    down_views=[_view([a1, b1], tail=True)],
-                    fresh=_view([b1]),
-                ),
-                None,
-                _view([a1, b1]),
+            self._run(
+                up_views=[_view([a1, b1], top=True)],
+                down_views=[_view([a1, b1], tail=True)],
+                fresh=_view([b1]),
+                baseline=_view([a1, b1]),
                 conversation_key="boss:id:conversation-1",
             )
 
@@ -628,6 +643,101 @@ class ConversationHistoryTests(unittest.TestCase):
             [message.message_id for message in history["messages"]],
             ["a1", "b1"],
         )
+
+    def test_short_viewport_skips_backfill_without_scrolling(self):
+        """短视口业务消息不超过阈值时不滚动，标记为短会话跳过。"""
+
+        a1 = _message("a1", MessageDirection.INBOUND, "在吗")
+        b1 = _message("b1", MessageDirection.OUTBOUND, "在")
+
+        history = self._run(
+            up_views=[],
+            down_views=[],
+            fresh=_view([a1, b1]),
+            baseline=_view([a1, b1]),
+            short_viewport_limit=8,
+        )
+
+        self.assertTrue(history["skipped"])
+        self.assertEqual(history["skip_reason"], "history_skipped_short_viewport")
+        self.assertFalse(history["reached_top"])
+        self.assertFalse(history["partial"])
+        self.assertEqual(
+            [message.message_id for message in history["messages"]],
+            ["a1", "b1"],
+        )
+        self.assertEqual(self.last_actions.up_calls, 0)
+        self.assertEqual(self.last_actions.down_calls, 0)
+
+        capture = unread_capture._capture_payload(
+            SimpleNamespace(
+                operation_id="op-monitor",
+                now_local=lambda: "2026-12-10T00:00:00+08:00",
+            ),
+            ConversationRef(contact="合成联系人", company="合成公司"),
+            None, "obs", "cap", 1, [a1, b1],
+            tail=True, history_start=False, missing=set(), refs=[],
+            result="performed", reason=None, segment=[], keys={}, complete=False,
+            history=None, history_meta=history,
+        )
+        self.assertTrue(capture["history_skipped_short_viewport"])
+        self.assertFalse(capture["history_budget_skipped"])
+
+    def test_first_up_scroll_unchanged_stops_after_one(self):
+        """首次向上滚动即无变化时立即判定在顶部，只滚动一次。"""
+
+        base = _business_fillers(9)
+
+        history = self._run(
+            up_views=[_view(list(base))],
+            down_views=[_view(list(base), tail=True)],
+            fresh=_view(list(base)),
+            baseline=_view(list(base)),
+            short_viewport_limit=8,
+        )
+
+        self.assertEqual(self.last_actions.up_calls, 1)
+        self.assertEqual(self.last_actions.down_calls, 1)
+        self.assertFalse(history["partial"])
+
+    def test_up_scroll_change_then_unchanged_stops_after_two(self):
+        """首滚有变化、次滚无变化时即停止，共滚动两次。"""
+
+        base = _business_fillers(9)
+        changed = _view(_business_fillers(1, prefix="old") + list(base))
+
+        history = self._run(
+            up_views=[changed, changed],
+            down_views=[_view(list(base), tail=True)],
+            fresh=_view(list(base)),
+            baseline=_view(list(base)),
+            short_viewport_limit=8,
+        )
+
+        self.assertEqual(self.last_actions.up_calls, 2)
+        self.assertFalse(history["partial"])
+
+    def test_backfill_hits_scroll_cap_marks_partial_and_restores(self):
+        """持续变化触碰滚动次数上限时停止并标记 partial，仍完成回底核对。"""
+
+        base = _business_fillers(9)
+        up_views = [
+            _view(_business_fillers(1, prefix=f"old{index}") + list(base))
+            for index in range(8)
+        ]
+
+        history = self._run(
+            up_views=up_views,
+            down_views=[_view(list(base), tail=True)],
+            fresh=_view(list(base)),
+            baseline=_view(list(base)),
+            short_viewport_limit=8,
+        )
+
+        self.assertEqual(self.last_actions.up_calls, 6)
+        self.assertTrue(history["partial"])
+        self.assertFalse(history["reached_top"])
+        self.assertEqual(self.last_actions.down_calls, 1)
 
 
 class ConversationKeyTests(unittest.TestCase):

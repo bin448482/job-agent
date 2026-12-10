@@ -1171,3 +1171,30 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 的 `UnreadReplyEntryTests` 扩为 13 方法，新增/改写覆盖：当前视口无匹配但兜底第一屏命中继续发送且 `locate_scans>=1`；兜底到上限仍未命中返回 `not_found`/`budget_exhausted` 且零点击发送；当前视口直接命中 `locate_scans=0` 且不调用兜底；当前视口无匹配且兜底边界未命中返回 `conversation_not_visible`；其余原用例（发送一次并审计、未授权、`human_review`/`none`、身份歧义、`performed`、`unknown`、视觉 hold、`phase_timings`）不回归。`python -m unittest discover -s tests -q` 480 项通过；`python -m unittest discover -s tests/test_workflows -q` 73 项通过；`git diff --check` 无错误。
 
 本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；有界兜底与上限**未实机校准**，不宣称实机通过。
+## 二十三、补读滚动次数收敛（2026-12-10，离线实现）
+
+### 背景
+
+用户观察到一条只有 3 条可见消息、1 条历史的短会话仍做了约 5 次上下滚动、capture 约 80 秒。根因是原停止条件“连续两次业务视图签名不变才算到边界”，每个方向至少多试探一次，且没有短会话跳过，滚动每次约 7–8 秒。
+
+### 实现（`workflows/boss/unread_capture.collect_conversation_history`）
+
+- **短会话跳过**：最新视口业务消息（排除 `MessageDirection.SYSTEM` 系统行）不超过 `HISTORY_SHORT_VIEWPORT_LIMIT = 8` 时，视为无需补读——不向上滚动、不移动视口，历史按空处理；快照 `_capture_payload` 标 `history_skipped_short_viewport=true`，`history_budget_skipped` 仅保留“剩余预算不足”的语义。
+- **单次无变化即止**：停止条件由“连续两次视图签名不变”改为“某次滚动结果与上一屏业务视图签名相同即停”。首滚无变化立即判定到顶（向上）/回底（向下），不再多试探；首滚有变化、次滚无变化即停。仅当视图持续变化时才继续滚动。
+- **硬上限**：向上补读受 `HISTORY_SCROLL_LIMIT = 6` 次或 `HISTORY_SCROLL_BUDGET_SECONDS = 20` 秒约束（先到者为准）；超限即停止补读、仍向下回底并继续决策，快照标 `history_partial=true`。
+- **保留合同**：回到底部后仍要求“最新一条业务消息键未变 + 本次目标入站仍在”，不符照旧抛 `history_restore_unconfirmed` 暂停，不决策、不发送；向上滚动失败保留已收集历史继续回底核对；`HISTORY_RESERVE_SECONDS = 90` 预算预留不变。
+- 阈值均为模块顶部常量，集中可调。
+
+### 改动文件
+
+`workflows/boss/unread_capture.py`、`tests/test_workflows/test_workflows.py`、`workflows/boss/AGENTS.md`、`workflows/AGENTS.md`、本文件与《BOSS直聘_未读工作流真实耗时拆解与优化_设计说明.md》。未改 `actions/`、`llm/`、`cli/`、`unread_graph.py`。
+
+### 测试与结果
+
+`ConversationHistoryTests` 新增 4 方法：短视口（≤8）不发滚动且标 `history_skipped_short_viewport`、首滚无变化只滚 1 次、首滚变化次滚无变化滚 2 次、持续变化触 6 次上限标记 `history_partial` 且仍回底核对；既有滚动用例把短视口阈值置 0 以隔离滚动机制；原有“回不到底部/目标消失/预算耗尽暂停”等负例保持。
+
+`python -m unittest discover -s tests/test_workflows -q` 74 方法通过；`python -m unittest discover -s tests -q` 480 项通过；`git diff --check` 无错误。
+
+### 未验证
+
+本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像；短会话与长会话的实际滚动次数和耗时收益**未实机验证**，不宣称实机通过。

@@ -68,6 +68,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 
 - 每次采集先登记 observation，再审核打开页/身份与实际采集页，通过后才写正式消息和完整快照并做语义判断。
 - 拒绝分支（`intent=rejected`）跳过三个顶部动作并进入独立 `rejected_delete` 节点：默认开启删除，先返回消息列表按会话身份唯一定位，唯一命中才调用一次 B4 `delete_conversation`，身份歧义/缺失/页面或筛选不可确认时写 `skipped_identity_unresolved` 跳过并继续；`--no-authorize-delete-rejected` 关闭时只写 `rejected_delete/not_authorized` 审计并回落到原拒绝路径。成功写 `performed` 继续扫描；`not_performed`（确定无副作用）保存证据后复用 `UnreadRecovery` 做一次有界恢复、最多再删一次；`unknown` 或可能已生效一律停止且不重试。仅删手机端会话，本地 `hr_conversations`/`hr_messages` 保留；未实机验证。非拒绝按发简历、换微信、换电话顺序执行，最后重读入站，新入站先保存再判断。决定带 `skip_top_actions=true`（例如岗位薪资低于本机底线）时同样直接进入文本回复，不进入联合审核或任何顶部入口，即便三入口全部授权也零点击；文本回复仍只按 `--authorize-replies` 决定是否发送。
+- 回复前向上补读 JD 历史（`unread_capture.collect_conversation_history`）：最新视口业务消息（排除系统行）不超过 `HISTORY_SHORT_VIEWPORT_LIMIT`（8）视为短会话，不滚动、历史按空处理并标 `history_skipped_short_viewport`；否则向上滚到某次业务视图无变化或显式顶部即停，并受 `HISTORY_SCROLL_LIMIT`（6 次）与 `HISTORY_SCROLL_BUDGET_SECONDS`（20 秒）硬上限约束（超限 `history_partial=true`），再向下滚回底部（某次业务视图无变化或显式最新尾部即停）。回底后仍要求最新业务消息键未变且目标入站仍在，否则 `history_restore_unconfirmed` 暂停，不决策、不发送。
 - 顶部动作按目标会话和动作类型在 `graph_action` 去重；文本回复按入站消息键在 `hr_reply` 去重。
 - 所有外部动作在点击前预留，点击前写 `inflight`，未知结果只观察、不重放；证据不足或错会话暂停并保留现场。
 - `--authorize-replies` 与 `--authorize-resume/--authorize-wechat/--authorize-phone` 相互独立，缺省不执行对应副作用。

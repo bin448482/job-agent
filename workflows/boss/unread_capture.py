@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable
@@ -29,8 +30,11 @@ if TYPE_CHECKING:
 
 # 补读历史会持续向上滚动；至少为后续发送保留足够预算，低于该值不再补读。
 HISTORY_RESERVE_SECONDS = 90.0
-# 连续多少个视口签名不变视为到达边界或无法继续移动；不设固定屏数上限。
-HISTORY_STAGNANT_LIMIT = 2
+# 最新视口业务消息数不超过该值视为短会话，无需补读历史，直接保持当前视口。
+HISTORY_SHORT_VIEWPORT_LIMIT = 8
+# 补读向上的硬上限：滚动次数或墙钟耗时先到者为准，超限即停止并标记 partial。
+HISTORY_SCROLL_LIMIT = 6
+HISTORY_SCROLL_BUDGET_SECONDS = 20.0
 
 
 def _timeout(ctx: RunContext) -> float:
@@ -222,13 +226,17 @@ def collect_conversation_history(
 ) -> dict:
     """打开会话并保存当前视口后只读向上补读 JD 历史，再回到底部。
 
-    向上滚动按稳定消息键去重合并，保持从旧到新；连续两次业务视图不变或明确到
-    顶部即停。随后向下滚回底部，连续两次业务视图不变或明确看到最新尾部即停。
-    平台系统提示行不参与移动或一致性判断，也不进入合并历史。不设固定屏数，唯一
-    硬上限是本次运行总时间预算。重新读取最新视口后，只要求最新一条业务消息未变、
-    本次目标入站仍在，否则抛 ``history_restore_unconfirmed`` 暂停，不在错误页面
-    决策或发送；不比较整屏消息集合。向上滚动失败保留已收集历史继续回到底部；
-    剩余预算不足以完成后续发送时直接跳过补读，完全不移动当前视口。
+    最新视口业务消息数不超过 ``HISTORY_SHORT_VIEWPORT_LIMIT`` 时视为短会话，
+    直接按空历史处理、不滚动、不移动视口。否则向上滚动按稳定消息键去重合并，
+    保持从旧到新；某次滚动后的业务视图签名与上一次完全相同时立即判定已到顶部
+    并停止（不再多试探一次），明确看到会话顶部也停止。向上补读受
+    ``HISTORY_SCROLL_LIMIT`` 次或 ``HISTORY_SCROLL_BUDGET_SECONDS`` 秒硬上限约束，
+    先到者为准，超限即停止并标记 ``partial``。随后向下滚回底部，某次向下滚动后
+    视图不变或明确看到最新尾部即停。平台系统提示行不参与移动或一致性判断，也不
+    进入合并历史。重新读取最新视口后，只要求最新一条业务消息未变、本次目标入站
+    仍在，否则抛 ``history_restore_unconfirmed`` 暂停，不在错误页面决策或发送；
+    不比较整屏消息集合。向上滚动失败保留已收集历史继续回到底部；剩余预算不足以
+    完成后续发送时直接跳过补读，完全不移动当前视口。
     """
 
     baseline = list(view.messages)
@@ -240,49 +248,62 @@ def collect_conversation_history(
     reached_top = view.history_start_visible is True
     partial = False
     skipped = False
+    skip_reason: str | None = None
     scrolled = False
+    last_signature = baseline_business
 
-    if not reached_top and ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
-        # 预算不足以保证补读后仍能完成发送：保持原视口，不冒险滚动。
-        skipped = True
-    elif not reached_top:
-        last_signature = baseline_business
-        stagnant = 0
-        try:
-            while True:
-                if ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
-                    break
-                scrolled = True
-                viewport = actions.scroll_conversation(
-                    "up", timeout_s=_timeout(ctx), expected_ref=ref,
-                )
-                signature = _business_signature(viewport.messages)
-                if signature == last_signature:
-                    stagnant += 1
-                else:
-                    stagnant = 0
-                last_signature = signature
-                older: list[Message] = []
-                for message in viewport.messages:
-                    if message.direction == MessageDirection.SYSTEM:
-                        continue
-                    key = _stable_message_key(message)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    older.append(message)
-                merged = older + merged
-                if viewport.history_start_visible is True:
-                    reached_top = True
-                    break
-                if stagnant >= HISTORY_STAGNANT_LIMIT:
-                    break
-        except BossActionError:
-            # 向上滚动失败只损失补读范围；仍需尝试回到底部并核对最新视口。
-            partial = True
+    if not reached_top:
+        if len(baseline_business) <= HISTORY_SHORT_VIEWPORT_LIMIT:
+            # 短会话整屏即可覆盖，无需补读；保持当前视口不动。
+            skipped = True
+            skip_reason = "history_skipped_short_viewport"
+        elif ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
+            # 预算不足以保证补读后仍能完成发送：保持原视口，不冒险滚动。
+            skipped = True
+            skip_reason = "history_budget_skipped"
+        else:
+            backfill_deadline = time.monotonic() + HISTORY_SCROLL_BUDGET_SECONDS
+            up_scrolls = 0
+            try:
+                while True:
+                    if ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
+                        break
+                    if (
+                        up_scrolls >= HISTORY_SCROLL_LIMIT
+                        or time.monotonic() >= backfill_deadline
+                    ):
+                        # 持续变化触碰硬上限：放弃继续补读，但保留已收集历史。
+                        partial = True
+                        break
+                    scrolled = True
+                    up_scrolls += 1
+                    viewport = actions.scroll_conversation(
+                        "up", timeout_s=_timeout(ctx), expected_ref=ref,
+                    )
+                    signature = _business_signature(viewport.messages)
+                    unchanged = signature == last_signature
+                    last_signature = signature
+                    older: list[Message] = []
+                    for message in viewport.messages:
+                        if message.direction == MessageDirection.SYSTEM:
+                            continue
+                        key = _stable_message_key(message)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        older.append(message)
+                    merged = older + merged
+                    if viewport.history_start_visible is True:
+                        reached_top = True
+                        break
+                    if unchanged:
+                        # 与上一屏完全相同：已在顶部或无法继续上移，立即停止。
+                        break
+            except BossActionError:
+                # 向上滚动失败只损失补读范围；仍需尝试回到底部并核对最新视口。
+                partial = True
 
     if scrolled:
-        stagnant = 0
         try:
             while True:
                 if ctx.remaining_seconds() <= 0:
@@ -291,15 +312,13 @@ def collect_conversation_history(
                     "down", timeout_s=_timeout(ctx), expected_ref=ref,
                 )
                 signature = _business_signature(viewport.messages)
+                unchanged = signature == last_signature
+                last_signature = signature
                 if viewport.latest_tail_visible is True:
                     break
-                if signature == last_signature:
-                    stagnant += 1
-                    if stagnant >= HISTORY_STAGNANT_LIMIT:
-                        break
-                else:
-                    stagnant = 0
-                last_signature = signature
+                if unchanged:
+                    # 与上一屏完全相同（两屏连续相同）：已回到底部，立即停止。
+                    break
             fresh = actions.read_conversation(
                 expected_ref=ref, timeout_s=_timeout(ctx),
             )
@@ -324,6 +343,7 @@ def collect_conversation_history(
         "reached_top": reached_top,
         "partial": partial,
         "skipped": skipped,
+        "skip_reason": skip_reason,
     }
 
 
@@ -415,7 +435,10 @@ def _capture_payload(
         "history_start_visible": history_start,
         "history_reached_top": bool(meta.get("reached_top")),
         "history_partial": bool(meta.get("partial")),
-        "history_budget_skipped": bool(meta.get("skipped")),
+        "history_budget_skipped": meta.get("skip_reason") == "history_budget_skipped",
+        "history_skipped_short_viewport": (
+            meta.get("skip_reason") == "history_skipped_short_viewport"
+        ),
         "history_message_count": len(history_rows),
         "missing_or_truncated": sorted(missing),
         "context_refs": [item for item in refs if item],
