@@ -333,9 +333,9 @@ def _cleanup_summary(events: list[dict[str, Any]], summary: dict[str, Any] | Non
             if reason == "identity_incomplete" or not _valid_action(action):
                 unkeyed_rows += 1
                 continue
-            classification = reason if reason in {"eligible", "unsupported_kind"} else None
-            if classification:
-                candidates[action].add(classification)
+            classifications = candidates[action]
+            if isinstance(reason, str):
+                classifications.add(reason)
         elif isinstance(event, str) and event.startswith("delete."):
             action = record.get("action")
             if not _valid_action(action):
