@@ -746,3 +746,25 @@ B4 入口已按 850ms 长按→“删除消息”→“温馨提示”确认框�
 - 离线回归在 `tests/test_boss_cleanup.py` 内扩展：目标在视口第一行或最后一行、紧邻行身份不完整、更远一行身份完整且删除后仍在时返回 `deleted` 且 `confirm_clicks=1`；视口内其它行身份全部不完整时仍为 `unknown/anchor_missing`；更远锚点在删除后也消失时仍为 `unknown`。把 `_neighbor_keys` 临时还原为只看紧邻行时，视口首行与末行两个子场景均失败（`unknown != deleted`），恢复修正后全绿。
 
 验证：`python -m unittest tests.test_boss_cleanup -v` 39 方法通过；`git diff --check` 无输出。未重跑实机，实机复验由协调端执行。
+
+## 十九、2026-12-10 第二轮实机验收（dry-run + 有界删除）
+
+本轮是第十八节锚点扫描修正（commit `348ff32`）之后的实机复验，由协调端执行；仓库侧只追加本记录，未修改代码、未操作真实手机、未连接业务库、未调用 LLM。上一轮记录为 operation `message-cleanup-4e3b817584a944d08be5f1331621aa52`：9 次尝试、8 条可证明删除、1 条 `anchor_missing` 误判（实际已删除）。
+
+只读 dry-run（operation `message-cleanup-c6b4749c24334955bac37d6c03f7108d`）：`status=completed`，`scanned=8`、`eligible=0`、`unread_unknown=6`、`skipped_identity_incomplete=1`、`skipped_unsupported_kind=1`，`scan_complete=false`、`scan_reason=top_not_reached`。本次只读扫描保留“未读未知不放行”，故 `eligible=0`。
+
+正式有界删除（operation `message-cleanup-19387cb710d64a18bf5ba0679882bf5c`）：`status=stopped`、`reason=stop_requested`，`scanned=12`、`eligible=10`、`deleted=4`、`not_performed=0`、`unknown=0`、`audit_failed=0`，`scan_complete=false`、`filter_applied=false`、`final_page=messages`；证据目录 `data/acceptance/20261210-094036-9882bf5c/`。
+
+- 口径差异：dry-run 因“未读未知不放行”得 `eligible=0`；删除路径按 2026-12-09 既有决定忽略 unread 标志，故 `eligible=10`。两侧数字不同属于设计口径差异，不是 monitor 归约错误。
+- 停止边界：第 3 条 `delete.result` 之后写入 stop-request，第 4 条删除已在途并完成，第 5 条起未派发（`not_dispatched=6` = `eligible 10` − 已派发 4）；业务库 4 条 `performed`，operation 终态 `stopped/stop_requested`。这是“只在两条删除之间停止、已发生删除保留”的预期边界，不是缺陷。
+- 单条删除实测耗时：14.3 / 14.1 / 14.0 / 14.1 秒。
+- 审计与收尾：4 条删除均先审计、后记 `performed`，`audit_failed=0`、`unknown=0`；结束时 `final_page=messages`、`filter_applied=false`。
+- 只读旁观察交叉核对：另一条 Run（`doctor monitor`）与本轮读数一致（4 删除、0 unknown、0 unconfirmed、0 audit_failed、guard.stop、计数保留）；对方另用上一轮 journal `message-cleanup-4e3b817584a944d08be5f1331621aa52` 验证 unknown 归约，读数 dispatched=9、deleted=8、unknown=1、primary_issue=delete_result_unknown。
+
+仍未证明：
+
+- 锚点修复在本轮未触发“视口边缘 + 邻行身份不完整”场景，只有合成回归证据，尚无该场景的实机直接证据。
+- 列表底部约 30 天历史边界、大批量连续删除、跨屏断档判定均未验证。
+- 剩余约 6 条超期会话未删除。
+
+结论：有界删除流程本轮通过；锚点修复的实机直证与列表底部 30 天历史边界仍未取得，不得据此宣称整体清理工作流或完整历史覆盖已验收。
