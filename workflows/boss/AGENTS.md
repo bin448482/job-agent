@@ -69,6 +69,8 @@ Inbox 外部已答关闭向 records 显式传入 external_outbound_keys，结构
 - `transport(url, headers, body, timeout_s)` 保留供合成离线模拟的注入接口；默认请求使用标准库 urllib 到 `LLM_BASE_URL/chat/completions`，不自行读取 `.env`。缺 `message_id` 时以 `order:<order>` 兼容旧视口，但持久化工作流应传稳定消息键。结构和引用校验不能证明自然语言绝无幻觉；未读 CLI、待办持久化与设备编排已完成离线集成，本阶段未调用真实模型、操作真实设备或执行实机验收。
 - 本次临时离线回归放在项目外临时目录，覆盖 14 例合成黄金集表达性、v2 请求/响应、画像投影/预检、证据与事实边界、披露、待办和等待回退；运行结果随本次交付报告，不把临时脚本加入仓库。没有真实网络、设备、数据库写入、消息发送或真实画像读取。
 
+- 恢复旧 pending 发现时，若目标已无法唯一定位（`identity_mismatch`/`identity_unavailable`/`identity_ambiguous` 或 `pending_identity_unavailable`），把该 `unread_discovery` 记为 `not_performed` 终态并回到全新扫描入口继续本批，计数 `resume_abandoned`；审计写入失败才在 `resume_abandon_failed` 暂停。其它动作失败（如 `read_failed`）仍按原合同暂停。此规则用于避免一次中断永久阻塞后续批次；不重放任何已发生的动作。
+
 ## 同步维护
 
 2026-12-09 清理扫描提速（截图惰性解码与滚动复用当前屏）：`_scroll_to_top`、`_scroll_to_bottom` 与删除批次 `_delete_by_screen` 的每次 `scroll_conversations` 调用把刚消费的 `current` 页作为 `before` 传入，跳过滚动前重复读取；`before` 的 filter_source/filter_active 由当前页保证，changed/overlap/filter_source 语义与未传时一致。配合动作层截图惰性解码（无 badge overlay 行不再解整屏像素），dry-run/删除逐屏计数、筛选合同、删除审计与 unknown 停止合同均不变。离线 `tests/test_boss_messages.py` 66 方法、全量 392 项通过；未操作手机、未连接真实库、未实机验收。

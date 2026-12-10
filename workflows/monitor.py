@@ -48,7 +48,7 @@ SUMMARY_COUNTS: dict[str, tuple[str, ...]] = {
         "skipped_reconciliation", "skipped_closed", "contacts_started", "greetings_sent",
     ),
     "unread_messages": (
-        "opened", "discovered", "resumed_pending", "decisions", "evidence_saved",
+        "opened", "discovered", "resumed_pending", "resume_abandoned", "decisions", "evidence_saved",
         "human_tasks_created", "human_tasks_pending", "system_skipped", "unknown_skipped",
         "no_reply", "resume_performed", "resume_not_performed", "wechat_performed",
         "wechat_not_performed", "phone_performed", "phone_not_performed",

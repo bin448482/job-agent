@@ -1230,3 +1230,11 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 测试（合成假设备，未碰真机）：`VisualParallelWiringTests` 增至 6 方法——新增“并行分支只本地复用已存帧、断言零设备调用（inspect_page/read_conversation/get_screen_size/dump_ui/screenshot/tap/swipe 全 0）且串行命中缓存”与“已存帧不可用时并行零设备调用且不暂停（仅返回 `top_entry_parallel_deferred`），随后串行节点重新采集并审核”；三路重叠断言保留。`python -m unittest discover -s tests/test_workflows -q` 89 项通过；`python -m unittest discover -s tests -q` 480 项通过；`git diff --check` 无错误。
 
 本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；本修正**未实机验证**，不宣称实机通过。
+
+## 2026-12-10 中断恢复不再阻塞整批（实机暴露，离线修复，未实机复验）
+
+- 现象：T8 实机验收时，一次被中断的批次留下 `unread_discovery=pending`；此后每次运行都进入 `admission → read_foreground → identify_page → resume_pending`，因 `identity_mismatch` 整批暂停且计数全 0，既不扫描新会话也不放弃旧目标。必须手工把该发现标为 `not_performed` 并关闭开放检查点后才能继续。
+- 影响：用户只要中断一次（杀进程、断线、超时），后续所有批次都会被永久卡住。
+- 修复：`unread_pending` 恢复路径遇到 `identity_mismatch`、`identity_unavailable`、`identity_ambiguous` 或 `pending_identity_unavailable` 时，把该发现记为 `not_performed` 终态并路由回 `open_messages` 开始全新扫描，计数 `resume_abandoned`；审计写入失败才在 `resume_abandon_failed` 暂停；其它动作失败（如 `read_failed`）保持原暂停合同。不重放任何已发生的动作。
+- 测试：`tests/test_workflows/test_workflows.py` 新增 `UnreadResumeAbandonTests` 4 方法（身份不一致放弃并转新扫描、`RecordError` 同处理、非身份失败仍暂停、审计失败不继续）；`tests/test_workflows` 100 项、主 `discover` 482 项、`tests/test_database` 6 项通过。
+- 未验证：实机复验未做，需用户确认设备后再跑一次“中断 → 重跑”场景。

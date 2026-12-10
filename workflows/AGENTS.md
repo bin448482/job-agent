@@ -159,6 +159,8 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `AGENTS.md`：`boss/` 文件职责、接口合同和阶段状态。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引该层指南。
 
+2026-12-10 恢复失败不再阻塞整批（离线完成，未实机）：`resume_pending` 在旧发现目标身份不可判定（`identity_mismatch`/`identity_unavailable`/`identity_ambiguous`/`pending_identity_unavailable`）时，把该 `unread_discovery` 记为 `not_performed` 并回到 `open_messages` 全新扫描，计数 `resume_abandoned`；审计写入失败暂停 `resume_abandon_failed`，其它失败原因保持原暂停合同。`tests/test_workflows/test_workflows.py` 新增 `UnreadResumeAbandonTests` 4 方法覆盖放弃、RecordError 同处理、非身份失败仍暂停、审计失败不继续。
+
 ## 共享依赖与分层关系
 
 ```text

@@ -10,7 +10,7 @@ from dataclasses import replace
 from hashlib import sha256
 from types import SimpleNamespace
 from typing import TypedDict
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from pathlib import Path
 
@@ -1844,6 +1844,118 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
             result = recovery._model_plan(evidence, PageKind.MESSAGES)
 
         self.assertEqual(result, (None, "model", "recovery_semantics_unsupported"))
+
+
+class UnreadResumeAbandonTests(unittest.TestCase):
+    """旧 pending 发现无法定位时应放弃并继续新扫描，而不是整批永久暂停。"""
+
+    def _runtime(self):
+        """构造只需计数、断点与运行上下文的最小图运行时替身。"""
+
+        stages = []
+
+        class _Checkpoint:
+            def update(self, stage, **fields):
+                stages.append(stage)
+
+        runtime = SimpleNamespace(
+            ctx=RunContext(connection=object(), operation_id="unread-current", max_seconds=60),
+            counts={"resume_abandoned": 0},
+            checkpoint=_Checkpoint(),
+            actions=SimpleNamespace(),
+            ui_recovery=SimpleNamespace(begin_target=lambda ref: None),
+        )
+        return runtime, stages
+
+    def _pending(self):
+        """构造一条旧 operation 下的 pending 发现记录。"""
+
+        return {
+            "decision_id": 7,
+            "operation_id": "unread-old",
+            "action_result": "pending",
+            "subject_key": "obs-1",
+            "decision_value": "{}",
+        }
+
+    def _run(self, runtime, error, *, finish_error=False):
+        """执行一次 resume_pending，返回结果与收尾调用替身。"""
+
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {"pending_decision_id": 7, "entry_mode": "resume"}
+        finish = MagicMock(
+            side_effect=records.RecordError("synthetic") if finish_error else None)
+        with patch.object(
+            unread_graph.records, "unresolved_unread_discoveries",
+            return_value=[self._pending()],
+        ), patch.object(unread_graph, "_pending_target", return_value=None), \
+                patch.object(unread_graph, "begin_resume_unread", side_effect=error), \
+                patch.object(unread_graph.records, "finish_unread_discovery", finish):
+            result = node.resume_pending(state)
+        return result, finish
+
+    def test_identity_mismatch_abandons_pending_and_routes_to_fresh_scan(self):
+        """身份不一致时把旧发现标为 not_performed，并回到全新扫描入口。"""
+
+        runtime, stages = self._runtime()
+        error = BossActionError(
+            reason="identity_mismatch", page=None, trace_id=None,
+            operation_id=None, effect_may_have_occurred=True,
+        )
+        result, finish = self._run(runtime, error)
+
+        finish.assert_called_once()
+        self.assertEqual(finish.call_args.args[1], 7)
+        self.assertEqual(finish.call_args.args[2], "not_performed")
+        self.assertEqual(result["stage"], "resume_abandoned")
+        self.assertEqual(result["entry_mode"], "fresh")
+        self.assertIsNone(result["pending_decision_id"])
+        self.assertIsNone(result["target"])
+        self.assertEqual(runtime.counts["resume_abandoned"], 1)
+        self.assertIn("resume_abandoned", stages)
+        self.assertEqual(
+            unread_graph._route_after_resume_capture(result), "open_messages")
+
+    def test_pending_identity_unavailable_record_error_also_abandons(self):
+        """旧发现缺少完整身份时同样放弃，避免永久阻塞。"""
+
+        runtime, _stages = self._runtime()
+        result, finish = self._run(
+            runtime, records.RecordError("pending_identity_unavailable"))
+
+        finish.assert_called_once()
+        self.assertEqual(result["stage"], "resume_abandoned")
+        self.assertEqual(runtime.counts["resume_abandoned"], 1)
+        self.assertEqual(
+            unread_graph._route_after_resume_capture(result), "open_messages")
+
+    def test_other_action_failure_still_pauses_batch(self):
+        """非身份类失败仍按原合同暂停，不放弃旧发现。"""
+
+        runtime, _stages = self._runtime()
+        error = BossActionError(
+            reason="read_failed", page=None, trace_id=None, operation_id=None)
+        result, finish = self._run(runtime, error)
+
+        finish.assert_not_called()
+        self.assertEqual(result["terminal"], "paused")
+        self.assertEqual(result["pause_reason"], "read_failed")
+        self.assertEqual(runtime.counts["resume_abandoned"], 0)
+        self.assertEqual(
+            unread_graph._route_after_resume_capture(result), "finalize")
+
+    def test_abandon_audit_failure_pauses_without_continuing(self):
+        """放弃写入失败时保持暂停，不把未知状态当成已放弃。"""
+
+        runtime, _stages = self._runtime()
+        error = BossActionError(
+            reason="identity_mismatch", page=None, trace_id=None,
+            operation_id=None, effect_may_have_occurred=True)
+        result, _finish = self._run(runtime, error, finish_error=True)
+
+        self.assertEqual(result["terminal"], "paused")
+        self.assertEqual(result["pause_reason"], "resume_abandon_failed")
+        self.assertEqual(runtime.counts["resume_abandoned"], 0)
 
 
 class RejectedDeleteRecordTests(unittest.TestCase):

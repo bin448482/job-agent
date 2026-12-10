@@ -92,6 +92,14 @@ EXCHANGE_CONFIRM_TYPES = {
 }
 REPLY_INPUT_TYPE = "unread_reply_input"
 REPLY_SEND_TYPE = "unread_reply_send"
+# 恢复旧发现时这些错误表示目标已无法唯一定位，属不可恢复：放弃该发现并继续新扫描，
+# 否则一次中断会让后续每一批都停在 resume_pending。
+_RESUME_ABANDON_REASONS = frozenset({
+    "identity_mismatch",
+    "identity_unavailable",
+    "identity_ambiguous",
+    "pending_identity_unavailable",
+})
 _TOP_REVIEW_POINTS = {
     "resume": "unread_resume",
     "wechat": "unread_wechat",
@@ -1171,6 +1179,37 @@ class _UnreadGraphNodes:
         if result.get("reason"):
             raise _CaptureReviewBlocked(result)
 
+    def _abandon_pending(
+        self,
+        state: UnreadGraphState,
+        owner_ctx: RunContext,
+        decision_id: int,
+        reason: str,
+    ) -> dict[str, Any]:
+        """放弃已无法定位的旧发现并转回新扫描，避免一次中断永久阻塞后续批次。
+
+        仅用于恢复目标身份不可判定的情况：把该发现记为 ``not_performed`` 终态后
+        按全新入口继续，不重放任何已发生的动作；审计写入失败仍在原处暂停。
+        """
+
+        try:
+            records.finish_unread_discovery(owner_ctx, decision_id, "not_performed")
+        except records.RecordError:
+            self._set_pause("resume_abandon_failed")
+            return {"stage": "resume_pending", **_pause(state, "resume_abandon_failed")}
+        self._bump("resume_abandoned")
+        self._update_checkpoint("resume_abandoned")
+        return {
+            "stage": "resume_abandoned",
+            "entry_mode": "fresh",
+            "pending_decision_id": None,
+            "target": None,
+            "capture_key": None,
+            "conversation_key": None,
+            "capture_result": None,
+            "abandon_reason": reason,
+        }
+
     def resume_pending(self, state: UnreadGraphState) -> dict[str, Any]:
         """续接旧 pending 观察：从当前聊天或按原身份打开后重新采集。"""
 
@@ -1215,10 +1254,14 @@ class _UnreadGraphNodes:
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "resume_pending", "chat", error.reason)
+            if error.reason in _RESUME_ABANDON_REASONS:
+                return self._abandon_pending(state, owner_ctx, decision_id, error.reason)
             return {"stage": "resume_pending", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
         except _UnreadWorkflowPause as error:
             return {"stage": "resume_pending", **_pause(state, error.reason, error.page.value)}
         except records.RecordError as error:
+            if error.reason in _RESUME_ABANDON_REASONS:
+                return self._abandon_pending(state, owner_ctx, decision_id, error.reason)
             return {"stage": "resume_pending", **_pause(state, error.reason)}
         ref = opened["ref"]
         blocked = self._review_open(
@@ -4111,6 +4154,9 @@ def _route_after_resume_capture(state: UnreadGraphState) -> str:
 
     if state.get("terminal"):
         return "finalize"
+    if state.get("stage") == "resume_abandoned":
+        # 旧目标已无法唯一定位：放弃该发现后回到全新扫描入口。
+        return "open_messages"
     if state.get("recover_stage"):
         return "recover"
     result = state.get("capture_result")
@@ -4339,6 +4385,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_conditional_edges("resume_pending", _route_after_resume_capture, {
         "decide": "decide", "finish_conversation": "finish_conversation",
         "recover": "recover", "reply": "reply", "finalize": "finalize",
+        "open_messages": "open_messages",
     })
     builder.add_conditional_edges("open_capture", _route_after_capture, {
         "review_context_frame": "review_context_frame",
