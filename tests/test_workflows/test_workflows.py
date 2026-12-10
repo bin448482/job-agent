@@ -858,6 +858,29 @@ class ConversationKeyTests(unittest.TestCase):
         self.assertEqual(self._conversation_count(ctx), 1)
         self.assertEqual(self._message_count(ctx), 1)
 
+    def test_unknown_action_followup_is_idempotent_by_action_type(self):
+        """同一入站的同类 unknown 动作重复登记复用单条 Inbox 待办。"""
+
+        ctx = self._ctx()
+        ref = ConversationRef(contact="合成联系人", company="合成公司")
+        conversation_key = records.register_boss_hr(ctx, ref)
+        message_key = "boss:unread:unknown-followup-test"
+        records.save_hr_evidence(ctx, conversation_key, message_key, "合成入站问题")
+        first_id, first_created = records.save_unknown_action_followup(
+            ctx, conversation_key=conversation_key, message_key=message_key,
+            action_type="unread_resume", reason_code="unknown_action",
+            evidence_ref="synthetic-op/001-after",
+        )
+        second_id, second_created = records.save_unknown_action_followup(
+            ctx, conversation_key=conversation_key, message_key=message_key,
+            action_type="unread_resume", reason_code="unknown_action",
+            evidence_ref="synthetic-op/001-after",
+        )
+
+        self.assertTrue(first_created)
+        self.assertFalse(second_created)
+        self.assertEqual(first_id, second_id)
+
     def test_conflicting_evidence_identity_still_raises(self):
         """内容或会话键不一致时仍抛 hr_evidence_message_key_conflict，不静默合并。"""
 
@@ -1953,6 +1976,55 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
             result = recovery._model_plan(evidence, PageKind.MESSAGES)
 
         self.assertEqual(result, (None, "model", "recovery_semantics_unsupported"))
+
+
+class DeviceRecoveryPlanTests(unittest.TestCase):
+    """验证设备失败恢复模型只能选程序允许的无破坏动作。"""
+
+    def _recovery(self):
+        """构造不触碰设备、模型或持久化资源的恢复编排器。"""
+
+        return UnreadRecovery(
+            ctx=SimpleNamespace(remaining_seconds=lambda: 30.0, operation_id="synthetic-op"),
+            actions=SimpleNamespace(), settings=SimpleNamespace(),
+            checkpoint=SimpleNamespace(state={}, update=lambda *args, **kwargs: None),
+            evidence_root=Path("synthetic-evidence"),
+        )
+
+    def test_retry_action_is_accepted_from_allowlist(self):
+        """只有本次请求白名单中的重读动作会被接受。"""
+
+        recovery = self._recovery()
+        evidence = RecoveryEvidence(
+            page=PageState(kind=PageKind.MESSAGES), ui_xml="<hierarchy/>",
+            screenshot=b"", candidates=(),
+        )
+        with patch.object(unread_recovery, "request_json",
+                          return_value=JsonCallResult(value={"action": "retry_same"})), \
+                patch.object(unread_recovery, "validate_prompt_file",
+                             return_value=SimpleNamespace(valid=True, version="v1", text="p")):
+            self.assertEqual(
+                recovery.device_failure_plan(evidence, stage="scan_list", reason="timeout"),
+                ("retry_same", None),
+            )
+
+    def test_send_or_delete_plan_is_rejected(self):
+        """发送或删除类模型输出不能通过受限恢复合同。"""
+
+        recovery = self._recovery()
+        evidence = RecoveryEvidence(
+            page=PageState(kind=PageKind.MESSAGES), ui_xml="<hierarchy/>",
+            screenshot=b"", candidates=(),
+        )
+        with patch.object(unread_recovery, "request_json",
+                          return_value=JsonCallResult(value={"action": "delete"})), \
+                patch.object(unread_recovery, "validate_prompt_file",
+                             return_value=SimpleNamespace(valid=True, version="v1", text="p")):
+            action, reason = recovery.device_failure_plan(
+                evidence, stage="scan_list", reason="timeout",
+            )
+        self.assertIsNone(action)
+        self.assertEqual(reason, "recovery_plan_rejected")
 
 
 class UnreadResumeAbandonTests(unittest.TestCase):

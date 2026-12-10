@@ -509,6 +509,8 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
         "last_observed_at": last_observed,
         "intent": payload.get("intent") or (latest_parameters.get("intent") if latest_decision[0] else None),
         "reason_codes": [item for item in reasons if isinstance(item, str)],
+        "unknown_action_type": payload.get("unknown_action_type"),
+        "evidence_ref": payload.get("evidence_ref"),
         "missing_fact_keys": [item for item in missing if isinstance(item, str)],
         "waiting_message_sent": bool(waiting_sent),
         "status": status,
@@ -638,6 +640,8 @@ def get_inbox_item(conn: sqlite3.Connection, item_id: str) -> dict[str, Any] | N
             "original_question": payload.get("original_question"),
             "context": [dict(row) for row in projection["_messages"]],
             "suggested_reply": payload.get("suggested_reply"),
+            "unknown_action_type": payload.get("unknown_action_type"),
+            "evidence_ref": payload.get("evidence_ref"),
             "decision_evidence": evidence,
         })
         return result

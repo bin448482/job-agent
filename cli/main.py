@@ -121,7 +121,8 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     inbox_show.set_defaults(handler=inbox_command)
     inbox_dismiss = inbox_subparsers.add_parser("dismiss", help="关闭选定的具体待办，保留原因审计")
     inbox_dismiss.add_argument("item", help="精确 item_id 或 conversation_key，不接受展示组")
-    inbox_dismiss.add_argument("--reason", required=True, help="关闭原因，仅写本地审计")
+    inbox_dismiss.add_argument("--reason", "--note", dest="reason", required=True,
+                               help="关闭原因，仅写本地审计")
     inbox_dismiss.set_defaults(handler=inbox_command)
     for subcommand in ("verify", "reply"):
         command = inbox_subparsers.add_parser(subcommand, help="核对设备会话" if subcommand == "verify" else "发送一条原文人工答复")

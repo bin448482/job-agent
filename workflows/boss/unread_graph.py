@@ -179,6 +179,7 @@ class UnreadGraphState(TypedDict, total=False):
     recover_expected_page: str | None
     recover_reason: str | None
     recover_target_stage: str | None
+    recover_device_failure: dict[str, Any] | None
     counts: dict[str, int]
     action_counts: dict[str, int]
     final_page: str
@@ -861,7 +862,7 @@ class _UnreadGraphNodes:
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "identify_page", "messages", error.reason)
-            return {"stage": "identify_page", **_pause(state, error.reason)}
+            return self._request_device_recovery(state, "identify_page", "messages", error)
         except Exception:
             return {"stage": "identify_page", **_pause(state, "page_identify_unavailable")}
         updated = {"stage": "page_identified", "page_kind": page.kind.value}
@@ -941,7 +942,7 @@ class _UnreadGraphNodes:
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "open_messages", "messages", error.reason)
-            return {"stage": "open_messages", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+            return self._request_device_recovery(state, "open_messages", "messages", error)
         except records.RecordError as error:
             return {"stage": "open_messages", **_pause(state, error.reason)}
         original = state.get("original_filter_active")
@@ -1101,7 +1102,7 @@ class _UnreadGraphNodes:
             except BossActionError as error:
                 if error.page is not None and error.page.kind == PageKind.DIALOG:
                     return self._request_recovery(state, "scan_list", "messages", error.reason)
-                return {"stage": "scan_list", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+                return self._request_device_recovery(state, "scan_list", "messages", error)
             except records.RecordError as error:
                 return {"stage": "scan_list", **_pause(state, error.reason)}
 
@@ -1327,7 +1328,9 @@ class _UnreadGraphNodes:
                 return self._request_recovery(state, "resume_pending", "chat", error.reason)
             if error.reason in _RESUME_ABANDON_REASONS:
                 return self._abandon_pending(state, owner_ctx, decision_id, error.reason)
-            return {"stage": "resume_pending", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+            return self._request_device_recovery(
+                state, "resume_pending", error.page.kind.value if error.page else "messages", error,
+            )
         except _UnreadWorkflowPause as error:
             return {"stage": "resume_pending", **_pause(state, error.reason, error.page.value)}
         except records.RecordError as error:
@@ -1420,7 +1423,9 @@ class _UnreadGraphNodes:
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "open_capture", "chat", error.reason)
-            return {"stage": "open_capture", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+            return self._request_device_recovery(
+                state, "open_capture", error.page.kind.value if error.page else "messages", error,
+            )
         except _UnreadWorkflowPause as error:
             return {"stage": "open_capture", **_pause(state, error.reason, error.page.value)}
         except records.RecordError as error:
@@ -1436,7 +1441,9 @@ class _UnreadGraphNodes:
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "open_capture", "chat", error.reason)
-            return {"stage": "open_capture", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
+            return self._request_device_recovery(
+                state, "open_capture", error.page.kind.value if error.page else "messages", error,
+            )
         except _UnreadWorkflowPause as error:
             return {"stage": "open_capture", **_pause(state, error.reason, error.page.value)}
         except records.RecordError as error:
@@ -2233,7 +2240,36 @@ class _UnreadGraphNodes:
         except records.RecordError:
             self._set_pause("graph_action_record_failed")
             return False
+        if result == "unknown" and lease.action_type in {
+            "unread_resume", *EXCHANGE_ENTRY_TYPES.values(),
+            *EXCHANGE_CONFIRM_TYPES.values(), REPLY_SEND_TYPE,
+        }:
+            message_key = state.get("target_message_key")
+            target_conversation = state.get("conversation_key")
+            if isinstance(message_key, str) and isinstance(target_conversation, str):
+                self._ensure_unknown_followup(
+                    target_conversation, message_key, lease.action_type,
+                    "unknown_send" if lease.action_type == REPLY_SEND_TYPE else "unknown_action",
+                    evidence.get("frame_ref") if isinstance(evidence.get("frame_ref"), str)
+                    else self.r.ui_recovery.last_evidence_ref,
+                )
         return True
+
+    def _ensure_unknown_followup(
+        self, conversation_key: str, message_key: str, action_type: str,
+        reason_code: str, evidence_ref: str | None = None,
+    ) -> None:
+        """把 unknown 外部动作幂等登记为 Inbox 人工核对待办。"""
+
+        if self.r.ctx.connection is None:
+            return
+        try:
+            records.save_unknown_action_followup(
+                self.r.ctx, conversation_key=conversation_key, message_key=message_key,
+                action_type=action_type, reason_code=reason_code, evidence_ref=evidence_ref,
+            )
+        except records.RecordError:
+            self._set_pause("unknown_action_followup_record_failed")
 
     def _review_capture_ref(self, review_point: str, stage: str, label: str) -> str:
         """按操作、标签和当前证据序号构造稳定的审核引用。"""
@@ -2728,6 +2764,12 @@ class _UnreadGraphNodes:
             if not self._record_graph(lease, result, conversation_key, {"action": "resume", "stage": "tap"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
+                message_key = state.get("target_message_key")
+                if isinstance(message_key, str):
+                    self._ensure_unknown_followup(
+                        conversation_key, message_key, "unread_resume", "unknown_action",
+                        self.r.ui_recovery.last_evidence_ref,
+                    )
                 return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
             self._mark_partial("resume_not_performed")
             return {"stage": "resume_action", "resume_state": "not_performed"}
@@ -2885,6 +2927,12 @@ class _UnreadGraphNodes:
             if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
+                message_key = state.get("target_message_key")
+                if isinstance(message_key, str):
+                    self._ensure_unknown_followup(
+                        conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind], "unknown_action",
+                        self.r.ui_recovery.last_evidence_ref,
+                    )
                 return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
@@ -2966,6 +3014,12 @@ class _UnreadGraphNodes:
             if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "confirm"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
+                message_key = state.get("target_message_key")
+                if isinstance(message_key, str):
+                    self._ensure_unknown_followup(
+                        conversation_key, message_key, EXCHANGE_CONFIRM_TYPES[kind], "unknown_action",
+                        self.r.ui_recovery.last_evidence_ref,
+                    )
                 return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
@@ -3403,6 +3457,10 @@ class _UnreadGraphNodes:
                 side_effect_state=action_result,
             )
             if action_result == "unknown":
+                self._ensure_unknown_followup(
+                    conversation_key, target_key, REPLY_SEND_TYPE, "unknown_send",
+                    hook.get("before").reference if hook.get("before") is not None else None,
+                )
                 return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
             self._mark_partial("reply_not_performed")
             return {
@@ -3853,6 +3911,28 @@ class _UnreadGraphNodes:
         if ref is None or not isinstance(conversation_key, str) or not conversation_key:
             return {"stage": "rejected_delete", **_pause(
                 state, "conversation_identity_unavailable", "chat")}
+        connection = self.r.ctx.connection
+        pending_unknown_delete = None
+        if connection is not None:
+            for row in connection.execute(
+                """SELECT decision_value FROM workflow_decisions WHERE workflow_id = ?
+                   AND decision_type = 'hr_followup' AND action_result = 'pending'""",
+                (UNREAD_GRAPH_WORKFLOW_ID,),
+            ):
+                try:
+                    payload = json.loads(row["decision_value"])
+                except (TypeError, ValueError):
+                    continue
+                if (isinstance(payload, dict)
+                        and payload.get("unknown_action_type") == "rejected_delete"
+                        and payload.get("conversation_key") == conversation_key):
+                    pending_unknown_delete = True
+                    break
+        if pending_unknown_delete is not None:
+            self._bump("rejected_delete_skipped")
+            return self._rejected_delete_continue_after_finish(
+                state, stage="rejected_delete_unknown_pending_skipped",
+            )
         if not self.r.authorize_delete_rejected:
             if not self._record_rejected_delete(
                 owner, conversation_key, "not_authorized", authorized=False,
@@ -3929,6 +4009,12 @@ class _UnreadGraphNodes:
                 return {"stage": "rejected_delete", **_pause(
                     state, "rejected_delete_audit_failed", "chat")}
             self._bump("rejected_delete_unknown")
+            message_key = state.get("target_message_key")
+            if isinstance(message_key, str):
+                self._ensure_unknown_followup(
+                    conversation_key, message_key, "rejected_delete", "unknown_delete",
+                    evidence_ref,
+                )
             return {"stage": "rejected_delete", **_pause(
                 state, "rejected_delete_unknown", "messages")}
         # not_performed 且确定无副作用：先记一次审计，再做一次有界恢复。
@@ -4104,12 +4190,115 @@ class _UnreadGraphNodes:
             "terminal": None,
         }
 
+    def _request_device_recovery(
+        self, state: UnreadGraphState, target_stage: str, expected: str,
+        error: BossActionError,
+    ) -> dict[str, Any]:
+        """仅为允许的只读/开会话阶段登记无副作用设备恢复。"""
+
+        eligible = {
+            "identify_page", "open_messages", "scan_list", "open_capture",
+        }
+        if (target_stage not in eligible or error.effect_may_have_occurred
+                or error.reason == "device_busy"
+                or error.reason.startswith("identity_")
+                or self.r.ui_recovery.recovery_inflight
+                or self.r.ui_recovery.action_count >= self.r.ui_recovery.budget
+                or self.r.ctx.remaining_seconds() <= 0
+                or not callable(getattr(self.r.actions, "capture_recovery_evidence", None))):
+            return {"stage": target_stage, **_pause(
+                state, error.reason, error.page.kind.value if error.page else None,
+            )}
+        recovery_target = state.get("conversation_key") or state.get("target_conversation") or "batch"
+        recovery_key = f"device_retry:{target_stage}:{recovery_target}"
+        if self.r.recovery.get(recovery_key):
+            self.r.recovery["events"].append({
+                "stage": target_stage, "failure_reason": error.reason,
+                "action": None, "result": "retry_failed",
+                "effect_may_have_occurred": False,
+            })
+            return {"stage": target_stage, **_pause(
+                state, error.reason, error.page.kind.value if error.page else None,
+            )}
+        self.r.recovery["device_failure"] = {
+            "stage": target_stage, "expected": expected, "reason": error.reason,
+            "page_kind": error.page.kind.value if error.page else None,
+            "effect_may_have_occurred": False,
+        }
+        self.r.counts["recovery_events"] += 1
+        return {
+            "stage": "recovery_requested", "recover_stage": target_stage,
+            "recover_expected_page": expected, "recover_reason": error.reason,
+            "recover_device_failure": self.r.recovery["device_failure"],
+            "terminal": None,
+        }
+
     def recover(self, state: UnreadGraphState) -> dict[str, Any]:
         """执行一次有界单步恢复并把页面证据交回原步骤。"""
 
         expected = state.get("recover_expected_page") or "messages"
         target_stage = state.get("recover_stage") or "scan_list"
         reason = state.get("recover_reason") or "recovery_required"
+        device_failure = state.get("recover_device_failure")
+        if isinstance(device_failure, dict):
+            capture_evidence = getattr(self.r.actions, "capture_recovery_evidence", None)
+            if not callable(capture_evidence):
+                return {"stage": "recover", **_pause(state, "recovery_evidence_unavailable")}
+            try:
+                evidence = capture_evidence(timeout_s=_timeout(self.r.ctx))
+            except BossActionError as error:
+                self.r.recovery["events"].append({
+                    "stage": target_stage, "failure_reason": reason,
+                    "action": None, "result": "evidence_failed",
+                    "error_reason": error.reason,
+                })
+                return {"stage": "recover", **_pause(state, "recovery_evidence_failed")}
+            expected_kind = PageKind(expected)
+            prior_page = device_failure.get("page_kind")
+            if evidence.page.kind != expected_kind or (
+                prior_page is not None and evidence.page.kind.value != prior_page
+            ):
+                self.r.recovery["events"].append({
+                    "stage": target_stage, "failure_reason": reason,
+                    "action": None, "result": "stopped_page_changed",
+                })
+                return {"stage": "recover", **_pause(
+                    state, "recovery_page_changed", evidence.page.kind.value,
+                )}
+            ui_recovery: UnreadRecovery = self.r.ui_recovery
+            ui_recovery.evidence_count += 1
+            ui_recovery.attempts += 1
+            evidence_ref = save_evidence(
+                ui_recovery.evidence_root, evidence,
+                operation_id=self.r.ctx.operation_id,
+                sequence=ui_recovery.evidence_count,
+                stage=f"device_{target_stage}",
+            )
+            action, rejection = ui_recovery.device_failure_plan(
+                evidence, stage=target_stage, reason=reason,
+            )
+            event = {
+                "stage": target_stage, "failure_reason": reason,
+                "action": action, "evidence_ref": evidence_ref,
+                "result": "stopped" if action is None else "authorized",
+            }
+            self.r.recovery["events"].append(event)
+            if action is None:
+                return {"stage": "recover", **_pause(
+                    state, rejection or "recovery_plan_no_action", evidence.page.kind.value,
+                )}
+            if action == "wait_reread":
+                time.sleep(min(0.5, self.r.ctx.remaining_seconds()))
+            ui_recovery.action_count += 1
+            recovery_target = state.get("conversation_key") or state.get("target_conversation") or "batch"
+            self.r.recovery[f"device_retry:{target_stage}:{recovery_target}"] = True
+            self.r.recovery["device_failure"] = None
+            return {
+                "stage": "recovered", "recover_stage": None,
+                "recover_expected_page": None, "recover_reason": None,
+                "recover_device_failure": None,
+                "recover_target_stage": target_stage,
+            }
         try:
             expected_page = PageKind(expected)
         except ValueError:

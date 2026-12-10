@@ -70,6 +70,14 @@ class TestArgumentParser(unittest.TestCase):
         args = self.parser.parse_args(["query", "conversations"])
         self.assertEqual(args.subcommand, "conversations")
 
+    def test_inbox_dismiss_accepts_note_and_legacy_reason(self):
+        """dismiss 使用规格要求的 --note，同时兼容历史 --reason。"""
+
+        note = self.parser.parse_args(["inbox", "dismiss", "item-1", "--note", "核对后关闭"])
+        reason = self.parser.parse_args(["inbox", "dismiss", "item-1", "--reason", "历史参数"])
+        self.assertEqual(note.reason, "核对后关闭")
+        self.assertEqual(reason.reason, "历史参数")
+
     def test_workflow_command(self):
         """测试 workflow 命令。"""
         args = self.parser.parse_args(["workflow", "my-workflow-123"])

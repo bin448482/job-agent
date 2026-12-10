@@ -51,7 +51,7 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ```
 python -m cli inbox list [--status STATUS] [--needs-review] [--since ISO] [--limit N] [--run OPERATION_ID] [--format text|json]
 python -m cli inbox show ITEM [--format text|json]
-python -m cli inbox dismiss ITEM --reason TEXT
+python -m cli inbox dismiss ITEM --note TEXT [--reason TEXT]
 ```
 
 仅使用 `.env` 的既有数据库配置，不读取系统环境，不创建或迁移库，不创建设备、不调用模型或 LLM 预检。list 默认显示全部有消息记录的会话，按最后观察时间倒序；表格和单行 JSON 都显示 `data_asof` 和“数据来自上次同步，非手机实时未读”。list 只含身份、时间、状态、原因码等清单投影，不含正文。展示按公司+联系人归组（无公司按联系人），JSON 用 `display_groups.item_ids` 引用独立 `items`；展示组不能用于关闭。
@@ -73,6 +73,8 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N] [--mon
 每次工作流分派（new-jobs、unread-messages、unread-reply、chat-shortcut、cleanup）由 `dispatch_logged` 按工作流预生成 `operation_id` 并注入参数，各命令据此生成结果 JSON，因此该次 journal 文件名与结果里的 `operation_id` 一致。开始向 stderr 提示两行中文（“监控：请另开一个 CLI 终端运行：”与下一行 `  python -m cli doctor monitor --latest --follow`，始终指向最近一次运行；由 `_monitor_hint` 生成，无旧 `monitor: ` 前缀）；分派结束后再按结果 JSON 的 `operation_id` 输出两行中文精确提示 `  python -m cli doctor monitor --operation <id> --follow`，详见 README.md 的“运行监控”小节。stdout 仍为业务单行 JSON，提示不进入 stdout。`--quiet`（与 `--monitor` 互斥，同时给出在参数解析阶段报错）关闭开始与结束提示。`--monitor` 在 stderr 实时逐行打印 `[ts] event node/branch stage status duration` 结构化简文本，只含事件枚举、节点/分支/阶段、状态与耗时，后台线程按 0.75s 轮询该工作流自己的 journal（`operation_id` 由预生成提供，故分派开始即可跟随）、不阻塞或拖慢工作流；运行结束做一次收尾读取，监控读失败只静默降级，绝不改变工作流结果或退出码。二者都不含正文、提示词原文、模型输出、姓名、路径或凭据。
 
 `unread-messages` 先调用 `llm.preflight.check_llm_preflight()` 校验配置、画像、提示词和隐私状态，失败时在打开数据库或创建设备前输出单行 JSON。打开未读会话本身已消耗未读状态，缺省执行五类动作：先持久化完整采集、再基于该上下文决策并持久化待办，随后执行策略允许的批量文本回复（`--authorize-replies`）、发简历（`--authorize-resume`）、换微信（`--authorize-wechat`）、换电话（`--authorize-phone`）与拒绝后删除（`--authorize-delete-rejected`），均不逐条询问。每个开关都支持对应 `--no-*` 关闭；关闭后该动作只保留决策/审计，不产生设备副作用，仍可用 `--authorize-*` 显式开启。`--no-authorize-delete-rejected` 关闭后不删除；开启时允许在 `intent=rejected` 后调用一次 B4 `delete_conversation` 删除手机端会话；本地 `hr_conversations`/`hr_messages` 记录保留，每次尝试写一条 `rejected_delete` 审计决定，`unknown` 或可能已生效结果立即停止不重试，只有“确定无副作用”的失败允许一次有界恢复后再试一次。默认执行与全部 `--no-*` 关闭均未实机验证。命令装配后只调用 `workflows.boss.unread_graph.run_unread_graph` 并编码单行 JSON/退出码；业务顺序、前台读取、筛选、循环、采集、决策、三项动作、回复、恢复和收尾都在持久化状态图内。`--max-conversations N` 接受正整数并限制本次实际打开/采集会话数；省略保持原有不限量行为。未知导航、未读状态、身份或采集结果不会扩展目标范围；达到上限立即停止扫描并走既有筛选恢复路径。异常弹窗会在正式命令内自动取证并执行有界单步恢复，结果摘要包含 `runtime_recovery.ui_recovery` 和 `checkpoint`，原始证据只写本机忽略目录。输出不包含聊天正文、提示词、模型原始响应、控件标签或证据绝对路径。
+
+当未读工作流动作结果为 `unknown` 时，系统幂等创建 Inbox 待办，原因码为 `unknown_send`、`unknown_action` 或 `unknown_delete`；待办保存动作类型和相对证据引用，`inbox list --needs-review` 与 `inbox show` 可查看。`inbox verify <item> --serial SERIAL` 仅只读核对，证据不足保持 pending；成功或人工 `dismiss --note` 关闭之前，同会话同动作不重放，拒绝删除节点会跳过已有 unknown 删除待办。此行为离线实现，未实机验证。
 
 `unread-messages --db PATH` 仅覆盖本次进程内的 `Settings.db_path`，不读取额外配置文件；未指定时仍使用 `.env` 的 `DB_PATH`。指定路径必须是已存在且通过 `quick_check`、包含完整九表的 SQLite 库，校验失败以单行 JSON 返回且不创建设备。`new-jobs` 不支持 `--db`，传入时明确返回拒绝结果。
 
