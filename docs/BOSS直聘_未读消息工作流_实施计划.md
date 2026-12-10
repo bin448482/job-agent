@@ -903,3 +903,21 @@ python -m unittest discover -s tests -v
 同日另一次运行 `live-20261209d/run.json` 到达单会话上限时记录 `pause_reason=reply_authorization_missing`、筛选状态 `preserved`、`final_page=messages`。其 `manual_reply.json` 记录动作层结果 `status=unknown`、`reason=new_outbound_identity_unconfirmed`、`new_outbound=0`；随后只读复核 `manual_reply_verified.json` 显示最后一条出站与草稿全文一致、出现一次且输入框为空，结论为动作层未能自行证明，但回复已出现在聊天中。未重放发送。上述证据文件留在本机忽略目录，不提交内容。
 
 以上均为阶段 E 前置观察，阶段 E 完整验收仍未完成。
+
+## 2026-12-10 修正：补读回位只核对业务消息与目标入站（离线完成，未实机）
+
+阶段 E 真机暴露短会话在补读后以 `history_restore_unconfirmed` 暂停：BOSS 向上翻到底后渲染平台提示行「以下是30天内的聊天记录」，它被解析为 `direction=system` 的 `Message`，使补读前后「整屏消息逐条全等」的有序签名不再一致，capture 约 60.4s 后暂停。用户已明确否决该核对方式：需求只是合并上下屏幕信息，不是证明同屏一致；可以按稳定键去重、过滤系统信息，但不得用整屏比对当安全判据。
+
+旧核对属于过度设计：它把「补读往返后集合必须逐条相等」当成回位正确的证据，而真机上平台会插入或移除不参与业务的系统提示行，短会话下几乎必然破坏全等，导致无副作用、可安全继续的场景被暂停。
+
+新核对合同（本次落地）：
+1. 是否回到最新一屏：继续向下翻，连续两次业务视图不再变化即认为到底；出现 `latest_tail_visible is True` 亦可；预算耗尽或无法确认到底时仍以 `history_restore_unconfirmed` 暂停。
+2. 上下文是否变化：只比较最新一条业务消息的稳定键，baseline 与 fresh 各自取最后一条非 `SYSTEM` 消息，两侧都为空视为一致。
+3. 目标入站是否还在：`_target_message_key(fresh) == target_key`；`target_key` 为 `None` 时跳过该判断，其余规则不变。
+4. 系统提示/边界行：不参与任何移动或一致性判断，合并历史时过滤掉，`history_messages` 不含系统行，并按稳定键去重保持旧到新。
+5. 会话身份仍由 `read_conversation(expected_ref=...)` 的既有核对负责，未放宽。
+6. 暂停、不决策、不发送、unknown 不重放、预算预留合同不变。
+
+实现：`workflows/boss/unread_capture.py` 新增 `_business_signature`（按 `_stable_message_key` 生成，排除 `MessageDirection.SYSTEM`）与 `_latest_business_key`；向上/向下循环的移动判定改用业务签名，`HISTORY_STAGNANT_LIMIT`、`latest_tail_visible` 与预算判断保持现状；删除 `_viewport_signature(fresh.messages) != baseline_signature` 的整屏全等核对，改为上述第 2、3 两条判断。合并历史与 `seen` 都从非系统消息构造。最新视口 `messages`、`inbound_keys`、`target_message_key`、`commit_capture` 写入范围不变。
+
+验证：`tests/test_workflows/test_workflows.py` 新增 `ConversationHistoryTests` 9 方法，覆盖短会话多一条系统提示行不暂停且不进 `history_messages`、少一条系统行不暂停、补读期间新入站（最新业务消息键变化）暂停、目标入站消失暂停、向下翻始终变化直到预算耗尽暂停、回位读取失败与滚动失败暂停、预算预留跳过补读不移动视口；`python -m unittest discover -s tests -q` 449 项通过；`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，该修正仍未实机复验。
