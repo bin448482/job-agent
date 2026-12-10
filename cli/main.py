@@ -123,6 +123,13 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     inbox_dismiss.add_argument("item", help="精确 item_id 或 conversation_key，不接受展示组")
     inbox_dismiss.add_argument("--reason", required=True, help="关闭原因，仅写本地审计")
     inbox_dismiss.set_defaults(handler=inbox_command)
+    inbox_supplement = inbox_subparsers.add_parser("supplement", help="导出 HR 补充问题或回写已确认答案")
+    inbox_supplement.add_argument("--item", help="精确 item_id 或 conversation_key；省略时处理全部 pending")
+    inbox_supplement.add_argument("--format", choices=["text", "json"], default="text", help="问题清单格式")
+    inbox_supplement.add_argument("--profile", help="画像 JSON 路径（默认 llm/profile/profile.local.json）")
+    inbox_supplement.add_argument("--answers-file", help="用户确认后的补充答案 JSON 文件")
+    inbox_supplement.add_argument("--resume-json", help="canonical ResumeData JSON 输出路径")
+    inbox_supplement.set_defaults(handler=inbox_command)
     for subcommand in ("verify", "reply"):
         command = inbox_subparsers.add_parser(subcommand, help="核对设备会话" if subcommand == "verify" else "发送一条原文人工答复")
         command.add_argument("item", nargs="?", help="精确 item_id 或 conversation_key")

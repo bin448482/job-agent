@@ -70,6 +70,8 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 ```powershell
 python -m cli inbox list --needs-review --format json
 python -m cli inbox show ITEM --format json
+python -m cli inbox supplement [--item ITEM] [--format text|json]
+python -m cli inbox supplement --item ITEM --answers-file data/inbox/answers.json
 python -m cli inbox dismiss ITEM --reason "无需继续处理"
 python -m cli inbox verify ITEM --serial SERIAL
 python -m cli inbox verify --all --serial SERIAL
@@ -77,6 +79,8 @@ python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL
 ```
 
 `ITEM` 使用清单中的精确 `item_id` 或会话键；同联系人展示组不作为写入身份。`show` 是唯一向 stdout 输出聊天正文的 Inbox 命令。其余命令输出清单字段或单行脱敏 JSON；`verify/reply/dismiss` 的结果带 `operation_id`、状态和计数。退出码 0 表示动作完成，2 表示参数/配置错误，1 表示失败或未知；完整扫描得到 missing/ambiguous 属于核对完成，范围不足 unverified、blocked 与 unknown 返回 1。
+
+`supplement` 是纯本地命令：先导出 pending followup 对应的问题，再将用户确认后的答案 JSON 回写 profile 并生成 ResumeData JSON。答案格式为 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`；未确认答案保持 `needs_human`。补充不会发送消息或结清待办，followup 仍需显式 `reply` 或 `dismiss`。
 
 `reply` 命令即本条授权：UTF-8 文件中的原文及换行保持不变，不追加披露、不二次确认；拒绝空白文本。每次发送重新核对目标入站，只发送一次。成功后将同会话最新入站的 pending 记为 answered，更早片段记为 superseded；未知发送保留审计，不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；`dismiss` 仍可用于人工收尾。
 

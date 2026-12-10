@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
+import tempfile
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +52,206 @@ def _display_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         groups[key]["item_ids"].append(item["item_id"])
     return list(groups.values())
+
+
+def _supplement_questions(connection: sqlite3.Connection, item_id: str | None, profile: Any) -> list[dict[str, Any]]:
+    """按 Inbox 顺序为 pending followup 生成不含聊天正文的补充问题。"""
+
+    from database.queries import pending_followups_for_conversation
+    from llm.resume_data import supplement_questions
+
+    if item_id:
+        selected = get_inbox_item(connection, item_id)
+        if selected is None:
+            raise InboxQueryError("inbox_item_not_found")
+        items = [selected]
+    else:
+        items = []
+        for row in list_inbox_items(connection):
+            if row["followup_id"] is not None and pending_followups_for_conversation(connection, row["conversation_key"]):
+                item = get_inbox_item(connection, row["item_id"])
+                if item is not None:
+                    items.append(item)
+    results = []
+    for item in items:
+        if item["followup_id"] is None:
+            continue
+        for followup in pending_followups_for_conversation(connection, item["conversation_key"]):
+            value = followup.get("decision_value")
+            keys = value.get("missing_fact_keys") if isinstance(value, dict) else None
+            if not isinstance(keys, list):
+                keys = []
+            questions = supplement_questions(keys, profile=profile)
+            if questions:
+                results.append({
+                    "item": item["item_id"], "followup_id": followup["followup_id"],
+                    "missing_fact_keys": keys,
+                    "questions": [question.model_dump() for question in questions],
+                })
+    return results
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    """将一个文件写入同目录临时文件后原子替换目标。"""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
+            temp_path = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def _supplement_write(profile_path: Path, resume_path: Path, profile: Any, canonical: str) -> None:
+    """备份并原子写入画像与 canonical JSON，派生文件失败时恢复画像。"""
+
+    import shutil
+
+    profile_path = profile_path.resolve()
+    resume_path = resume_path.resolve()
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
+    backup = profile_path.with_name(f"{profile_path.stem}.{stamp}.local.json")
+    relative = os.path.relpath(backup, Path.cwd())
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--quiet", "--", relative], cwd=Path.cwd(),
+        capture_output=True, check=False,
+    )
+    if ignored.returncode != 0:
+        raise ValueError("profile_backup_not_ignored")
+    if backup.exists():
+        raise ValueError("profile_backup_collision")
+    shutil.copyfile(profile_path, backup)
+    try:
+        _atomic_write(profile_path, profile.model_dump_json(indent=2, exclude_none=False).encode("utf-8") + b"\n")
+        _atomic_write(resume_path, canonical.encode("utf-8"))
+    except Exception:
+        _atomic_write(profile_path, backup.read_bytes())
+        raise
+
+
+def _supplement(args: Any) -> int:
+    """只读导出 Inbox 补充问题，或将用户确认答案同步到本机画像。"""
+
+    subcommand = "supplement"
+    if getattr(args, "resume_json", None) and not getattr(args, "answers_file", None):
+        return emit_json(inbox_failure(subcommand, "supplement_arguments_invalid"), 2)
+    profile_path = Path(getattr(args, "profile", None) or Path.cwd() / "llm" / "profile" / "profile.local.json")
+    if not profile_path.is_absolute():
+        profile_path = Path.cwd() / profile_path
+    try:
+        from llm.preflight import load_profile
+        loaded = load_profile(profile_path)
+        if loaded.profile is None:
+            return emit_json(inbox_failure(subcommand, "profile_invalid"), 2)
+        profile = loaded.profile
+    except Exception:
+        return emit_json(inbox_failure(subcommand, "profile_invalid"), 2)
+    connection = None
+    try:
+        connection = open_db(args.settings.db_path, initialize=False, create=False)
+        connection.execute("PRAGMA query_only = ON")
+        results = _supplement_questions(connection, getattr(args, "item", None), profile)
+    except InboxQueryError as error:
+        code = 1 if error.reason == "inbox_item_not_found" or error.reason == "inbox_query_failed" else 2
+        return emit_json(inbox_failure(subcommand, error.reason), code)
+    except (OSError, sqlite3.Error, ValueError):
+        return emit_json(inbox_failure(subcommand, "database_unavailable"), 1)
+    finally:
+        if connection is not None:
+            connection.close()
+    allowed = {question["fact_id"]: question for row in results for question in row["questions"]}
+    if not getattr(args, "answers_file", None):
+        payload = {
+            "command": "inbox", "subcommand": subcommand, "status": "completed",
+            "notice": "补充不会发送消息或处理待办；followup 仍为 pending。",
+            "items": results, "counts": {"items": len(results), "questions": sum(len(r["questions"]) for r in results)},
+        }
+        if args.format == "json":
+            return emit_json(payload, 0)
+        print("逐条回答以下问题；补充不会发送消息或关闭待办。")
+        for row in results:
+            for question in row["questions"]:
+                print(f"\nitem: {row['item']} | followup: {row['followup_id']} | fact_id: {question['fact_id']}")
+                print(f"问题：{question['question']}\n板块：{question['section']}\n格式示例：{question['example_format']}")
+        if not results:
+            print("没有待补充问题。")
+        print(f"\n待办项：{payload['counts']['items']}；问题：{payload['counts']['questions']}")
+        return 0
+    try:
+        answer_path = Path(args.answers_file)
+        if not answer_path.is_absolute():
+            answer_path = Path.cwd() / answer_path
+        answer_doc = json.loads(answer_path.read_text(encoding="utf-8"))
+        answers = answer_doc.get("answers") if isinstance(answer_doc, dict) else None
+        if not isinstance(answers, list):
+            raise ValueError
+        from llm.resume_data import ResumeData, ResumeEntry, apply_resume_data, resume_data_from_profile
+        old_data = resume_data_from_profile(profile)
+        entries = {entry.id: entry for entry in old_data.entries}
+        profile_entries = {
+            fact.id: ResumeEntry(
+                id=fact.id, topic=fact.topic, text=fact.text,
+                section=fact.section or "other", order=fact.order, kind=fact.kind,
+            ) for fact in profile.facts
+        }
+        confirmed_ids = set()
+        answer_ids = []
+        for answer in answers:
+            if not isinstance(answer, dict) or not isinstance(answer.get("fact_id"), str):
+                raise ValueError
+            fact_id = answer["fact_id"]
+            if fact_id not in allowed:
+                return emit_json(inbox_failure(subcommand, "supplement_answer_unknown_fact"), 2)
+            if fact_id in answer_ids:
+                raise ValueError
+            answer_ids.append(fact_id)
+            confirmed = answer.get("confirmed", False)
+            if not isinstance(confirmed, bool):
+                raise ValueError
+            previous = entries.get(fact_id) or profile_entries.get(fact_id)
+            section = answer.get("section", allowed[fact_id]["section"])
+            topic = answer.get("topic", fact_id)
+            order = answer.get("order", previous.order if previous else None)
+            kind = answer.get("kind", "fact")
+            entry = ResumeEntry(
+                id=fact_id, topic=topic, text=answer.get("text"), section=section,
+                order=order, kind=kind,
+            )
+            entries[fact_id] = entry
+            if confirmed:
+                confirmed_ids.add(fact_id)
+        new_data = ResumeData(schema_version=1, revision=old_data.revision, entries=list(entries.values()))
+        verified_at = datetime.now().astimezone().isoformat()
+        updated = apply_resume_data(profile, old_data, new_data, confirmed_ids=confirmed_ids, verified_at=verified_at)
+        canonical = resume_data_from_profile(updated).model_dump_json(indent=2, exclude_none=False) + "\n"
+        resume_path = Path(getattr(args, "resume_json", None) or (
+            Path.cwd() / "data" / "resume" / f"{profile_path.stem.removesuffix('.local')}-resume.json"
+        ))
+        if not resume_path.is_absolute():
+            resume_path = Path.cwd() / resume_path
+        if resume_path.resolve() == profile_path.resolve():
+            return emit_json(inbox_failure(subcommand, "supplement_arguments_invalid"), 2)
+        try:
+            _supplement_write(profile_path, resume_path, updated, canonical)
+        except Exception:
+            return emit_json(inbox_failure(subcommand, "profile_write_failed"), 1)
+        handling = {fact_id: "answerable" if fact_id in confirmed_ids else "needs_human" for fact_id in answer_ids}
+        payload = {
+            "command": "inbox", "subcommand": subcommand, "status": "completed",
+            "notice": "补充不会发送消息或处理待办；followup 仍为 pending，需显式 inbox reply/dismiss。",
+            "handling": handling, "counts": {"applied": len(answer_ids), "confirmed": len(confirmed_ids)},
+        }
+        return emit_json(payload, 0)
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError):
+        return emit_json(inbox_failure(subcommand, "supplement_answers_invalid"), 2)
+    except Exception:
+        return emit_json(inbox_failure(subcommand, "profile_write_failed"), 1)
 
 
 def _disclosure_config() -> dict[str, Any]:
@@ -372,6 +576,8 @@ def inbox_command(args: Any) -> int:
     """分派本地查询、关闭或设备核对回复；所有分支不调用 LLM。"""
 
     subcommand = args.subcommand
+    if subcommand == "supplement":
+        return _supplement(args)
     if subcommand in {"verify", "reply"}:
         return _device_command(args)
     operation_id = None
