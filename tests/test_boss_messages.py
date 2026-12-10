@@ -149,6 +149,35 @@ def _real_structure_list_xml(
     )
 
 
+def _borderless_row_list_xml(
+    *,
+    row_bounds: str | None = None,
+    viewport_bounds: str = "[0,900][1080,2300]",
+) -> str:
+    """构造真机形态的会话行：行容器可缺 bounds，姓名等子控件只覆盖窄区域。
+
+    行内 ``tv_name`` 宽约 143px，单独作为“行”会点进窄文本区域；纵向范围由
+    ``tv_name``/``tv_msg``/``tv_time_v2`` 共同构成，用于验证整行点击区域推导。
+    """
+
+    row_bounds_attr = f' bounds="{row_bounds}"' if row_bounds is not None else ""
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node resource-id="tab_container"><node resource-id="tab_全部" text="全部"/></node>'
+        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        f'scrollable="true" bounds="{viewport_bounds}">'
+        '<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true"'
+        f'{row_bounds_attr} conversation-id="c-row">'
+        '<node resource-id="tv_name" text="张三" bounds="[228,955][371,1014]"/>'
+        '<node resource-id="company" text="示例公司"/>'
+        '<node resource-id="job" text="后端工程师"/>'
+        '<node resource-id="tv_msg" text="你好" bounds="[345,1014][888,1066]"/>'
+        '<node resource-id="tv_time_v2" text="11月24日" bounds="[888,960][1025,1010]"/>'
+        '</node></node></hierarchy>'
+    )
+
+
 def _filter_panel_xml(selected: str = "全部") -> str:
     """构造有显式 selected 状态及唯一确认控件的合成筛选面板。"""
 
@@ -1759,6 +1788,46 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.unread_effect, "may_have_been_consumed")
         self.assertEqual(result.messages[0].direction, messages.MessageDirection.INBOUND)
         self.assertEqual(result.messages[1].type, messages.MessageType.CARD)
+
+    def test_row_bounds_cover_full_row_for_open_click(self) -> None:
+        """行容器缺 bounds 或只覆盖窄姓名时，点击点落在整行水平中心。"""
+
+        cases = (
+            ("missing", None),
+            ("narrow", "[228,955][371,1014]"),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (name, row_bounds) in enumerate(cases):
+                with self.subTest(case=name):
+                    trace = TraceContext.create(f"b3-row-region-{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, [_borderless_row_list_xml(row_bounds=row_bounds), _chat_xml()])
+                    actions = BossActions(device)
+                    listing = actions.read_conversation_list(timeout_s=2.0)
+                    summary = listing.items[0]
+                    # 纵向范围取 tv_name/tv_msg/tv_time_v2 的最小顶到最大底。
+                    self.assertEqual(summary.bounds, (0, 955, 1080, 1066))
+                    # 高度 111px 且在视口内，完整性判断随推导 bounds 成立。
+                    self.assertEqual(summary.unread_evidence, "badge_container_ambiguous")
+                    self.assertNotIn("row_incomplete_or_clipped", summary.row_evidence)
+                    actions.open_conversation(summary.ref, timeout_s=2.0)
+
+                    tap = next(call for call in device.calls if call[0] == "tap")
+                    self.assertEqual((tap[1], tap[2]), (540, 1010))
+
+    def test_full_width_row_bounds_unchanged_and_clipped_row_incomplete(self) -> None:
+        """完整行 bounds 保持原值；纵向越出视口的推导行仍判为不完整。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-row-full", log_dir=log_dir)
+            full = _actions(_FakeDevice(trace, [_real_structure_list_xml()])).read_conversation_list(timeout_s=2.0)
+            clipped = _actions(_FakeDevice(trace, [
+                _borderless_row_list_xml(viewport_bounds="[0,900][1080,1050]"),
+            ])).read_conversation_list(timeout_s=2.0)
+
+        self.assertEqual(full.items[0].bounds, (0, 370, 1080, 555))
+        self.assertNotIn("row_incomplete_or_clipped", full.items[0].row_evidence)
+        self.assertEqual(clipped.items[0].bounds, (0, 955, 1080, 1066))
+        self.assertEqual(clipped.items[0].unread_evidence, "row_incomplete_or_clipped")
 
     def test_open_ambiguous_reference_does_not_tap(self) -> None:
         """身份歧义在派发点击前失败。"""

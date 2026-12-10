@@ -333,6 +333,42 @@ def _first_bounds(element: ET.Element) -> tuple[int, int, int, int] | None:
     return None
 
 
+def _row_bounds(
+    row: ET.Element,
+    viewport_bounds: tuple[int, int, int, int] | None,
+) -> tuple[int, int, int, int] | None:
+    """推导代表整行的可点击区域，供摘要、完整性与打开会话点击共用。
+
+    优先采用行容器自身 bounds。容器缺少 bounds，或自身 bounds 只覆盖行内
+    窄控件（如姓名文本 `[228,955][371,1014]`）时，改用子树纵向范围构造
+    整行区域：横向在已知列表视口时取视口左右边界，否则取子树最宽左右边界。
+    这样点击点落在 BOSS 视为“打开会话”的行中心，而不是窄文本区域。
+    """
+
+    direct = _parse_bounds(row.attrib.get("bounds"))
+    descendant_bounds = [
+        bounds
+        for node in row.iter()
+        if node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and (bounds := _parse_bounds(node.attrib.get("bounds"))) is not None
+    ]
+    if direct is not None and (
+        viewport_bounds is None
+        or direct[2] - direct[0] >= viewport_bounds[2] - viewport_bounds[0]
+    ):
+        return direct
+    if not descendant_bounds:
+        return direct
+    top = min(bounds[1] for bounds in descendant_bounds)
+    bottom = max(bounds[3] for bounds in descendant_bounds)
+    if viewport_bounds is not None:
+        left, right = viewport_bounds[0], viewport_bounds[2]
+    else:
+        left = min(bounds[0] for bounds in descendant_bounds)
+        right = max(bounds[2] for bounds in descendant_bounds)
+    return (left, top, right, bottom)
+
+
 def _decode_png(data: bytes) -> _PngFrame:
     """校验 PNG 头并解压 IDAT；像素行延迟到首次访问时才 unfilter。
 
@@ -499,8 +535,7 @@ def _row_candidates(root: ET.Element, parents: dict[ET.Element, ET.Element]) -> 
             )
             if (len(names) == 1 or system_row) and (
                 row_resource or child.attrib.get("clickable", "").casefold() == "true"
-                or _node_identity(child) is not None
-            ) and _parse_bounds(child.attrib.get("bounds")) is not None:
+            ):
                 candidates.append(child)
             else:
                 visit(child)
@@ -733,7 +768,7 @@ def _summary_from_row(
         unread, unread_evidence = xml_unread, xml_evidence
     else:
         unread, unread_evidence = visual_unread, visual_evidence
-    bounds = _parse_bounds(row.attrib.get("bounds")) or _first_bounds(row)
+    bounds = _row_bounds(row, viewport_bounds)
     row_fields = {_resource_suffix(node) for node in row.iter()}
     complete_row = (
         sum(_resource_suffix(node) == "tv_name" for node in row.iter()) == 1

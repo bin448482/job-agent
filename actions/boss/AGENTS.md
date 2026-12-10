@@ -115,6 +115,8 @@ B3 只读“定位消息”合同（2026-12-10 离线实现，未实机验证）
 
 B3 只读“列表定位会话”合同（2026-12-10 离线实现，未实机验证）：`BossActions.locate_conversation(ref, *, timeout_s) -> ConversationLocation` 只读消息列表，不点击、不打开、不发送、不写库、不猜坐标。先读一次当前列表，非 `PageKind.MESSAGES` 返回 `status="unsupported_page"` 且不开始翻页；当前视口唯一命中 `found`（`summary` 为该行 `ConversationSummary`、`matched_count=1`），同页多行命中 `ambiguous` 并给 `matched_count`，不挑一条；否则先 `scroll_conversations("up", before=当前视口)` 向较新逐页查找，命中/`top_reached`/无进展（`viewport_id` 重复或 `changed` 为假）/预算耗尽即止，再向较旧（`down`，`bottom_reached`）做同样查找；全程只读、未命中 `not_found`。预算不足返回 `not_found` 且 `budget_exhausted=True`，不越界派发动作；`scans` 记录实际滚动次数。结果只含状态、页面、命中行摘要与计数，不含聊天正文；trace 只记 `status`/`matched_count`/`scans`，不写联系人/公司。
 
+B3 会话行点击区域推导（2026-12-10 离线实现，未实机验证）：`parse_conversation_list` 的 `_row_bounds(row, viewport_bounds)` 统一推导“代表整行的可点击区域”，并同时用于 `ConversationSummary.bounds`、`complete_row` 高度/可见性判断和 `open_conversation` 点击点。优先采用行容器自身 `bounds`；当容器缺少 `bounds`，或自身 `bounds` 只覆盖行内窄控件（例如姓名文本 `[228,955][371,1014]`）时，以子树纵向范围（最小 `y` 到最大 `y`）构造整行区域，横向在已知 `RecyclerView` 视口时取视口左右边界、否则取子树最宽左右边界。`_row_candidates` 允许符合行结构（恰好一个 `tv_name`/系统行且带行资源或 `clickable`）但缺 `bounds` 的容器成为行，由该推导补齐几何；原先缺 `bounds` 的容器会被跳过并下沉到窄子控件。点击仍按最新 XML 重定位、唯一身份与页面校验不变，此时 `open_conversation` 点击推导后 bounds 中心。2026-12-10 实机 `unread-reply` 打开失败证据显示：行文本节点 `[228,955][371,1014]` 中心 `(299,984)` 点不开会话，同 y 水平中心 `(540,995)` 可进入，说明旧逻辑点进了窄文本区域。本轮仅离线合成回归，未操作手机、未实机复验。
+
 ## 真机校准（2026-12-05）
 
 - `open_messages` 从外部前台仅启动一次 BOSS、重读实际页面，再按当前 XML 中唯一的「消息」入口导航；主页入口歧义、登录、弹窗或 BOSS 内未知页均保留现场并停止，不猜坐标、不重复启动。离线覆盖外部启动、主页 tab、登录和歧义控件；真实桌面启动链仍待本轮实机复验。
