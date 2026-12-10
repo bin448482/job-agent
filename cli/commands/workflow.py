@@ -142,6 +142,10 @@ class _JournalFollower:
 def _new_operation_id(workflow_id: str) -> str | None:
     """按工作流生成其结果 JSON 使用的 operation_id，保持与各命令同一格式。"""
 
+    if workflow_id in {"inbox_verify", "inbox_reply"}:
+        import uuid
+
+        return f"{workflow_id.replace('_', '-')}-{uuid.uuid4().hex}"
     if workflow_id == "message_cleanup":
         from .cleanup import new_cleanup_operation_id
 
@@ -202,6 +206,48 @@ def _write_stdout(text: str) -> None:
         return
 
 
+def _call_with_device_hold(workflow_id: str, call: Any, args: Any) -> int:
+    """在公共设备分派外围持有 serial 锁，忙时立即返回脱敏结果。"""
+
+    from workflows.records import RecordError, acquire_device_hold
+    from .._output import emit_json
+
+    serial = getattr(args, "serial", None)
+    if workflow_id not in {
+        "inbox_verify", "inbox_reply", "unread_messages", "message_cleanup",
+        "new_jobs", "chat_shortcut",
+    } or not isinstance(serial, str) or not serial.strip():
+        return int(call())
+    args.serial = serial.strip()
+    try:
+        hold = acquire_device_hold(args.serial)
+    except RecordError as error:
+        reason = error.reason
+    else:
+        reason = "device_busy" if hold is None else None
+    if reason:
+        try:
+            from workflows import monitor
+
+            journal = monitor.current_journal()
+            if journal is not None:
+                journal.emit("guard.block", workflow=workflow_id, status="blocked", reason=reason)
+            monitor.emit_summary(journal, workflow_id, status="blocked", reason=reason, counts={})
+        except Exception:
+            pass
+        payload = {
+            "workflow": workflow_id, "operation_id": args.operation_id,
+            "status": "blocked", "reason": reason, "counts": {},
+        }
+        if workflow_id in {"inbox_verify", "inbox_reply"}:
+            payload.update(command="inbox", subcommand=workflow_id.removeprefix("inbox_"), item=None)
+        return emit_json(payload, 1)
+    try:
+        return int(call())
+    finally:
+        hold.release()
+
+
 def dispatch_logged(
     workflow_id: str,
     call: Any,
@@ -216,11 +262,6 @@ def dispatch_logged(
     日志、提示或跟随不可用时静默降级，绝不改变退出码。
     """
 
-    try:
-        from workflows import monitor
-    except Exception:
-        return int(call())
-
     quiet = bool(getattr(args, "quiet", False)) if args is not None else False
     follow = bool(getattr(args, "monitor", False)) if args is not None else False
 
@@ -232,6 +273,13 @@ def dispatch_logged(
             setattr(args, "operation_id", operation_id)
         except Exception:
             pass
+
+    original_call = call
+    call = lambda: _call_with_device_hold(workflow_id, original_call, args)
+    try:
+        from workflows import monitor
+    except Exception:
+        return int(call())
 
     with monitor.dispatch_run(workflow_id, operation_id=operation_id) as run:
         if not quiet:

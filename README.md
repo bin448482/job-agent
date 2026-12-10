@@ -14,7 +14,7 @@
 - HR LLM v2 语义协议、合成画像投影和独立等待话术适配；只返回建议，不执行设备操作、数据库写入或发送。
 - 未读 HR 正式工作流已迁移到持久化 LangGraph：CLI 只做预检/装配/单行输出，图内完成首次前台读取与切换复核、识页、筛选、列表循环、完整快照落九表、基于已存上下文的语义判断、发简历/换微信/换电话三项动作、文本回复、异常单步恢复、筛选恢复和收尾。业务键包含动作类型，同会话的简历、微信、电话各自独立，文本回复按入站键去重；设备动作前按稳定键原子预留并写 `inflight`，`unknown` 只观察不重放。顶部三项需 `--authorize-resume/--authorize-wechat/--authorize-phone` 显式授权，与 `--authorize-replies` 独立；内嵌卡与真实弹窗分别识别。工作树外合成验收已完成，实机单会话验收仍待执行。
 
-目前唯一实现的批次工作流是 BOSS 新职位批次；猎聘动作和跨平台批次尚未实现。职位读取范围受当前可见页面限制，不保证获得完整职位描述。工作流状态、实机记录和限制见[新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)。
+本地 Inbox 已离线实施，支持清单、正文详情、关闭待办、设备只读核对及单条人工原文回复；清理会跳过有 pending 待办的会话。Inbox 尚未实机验收。猎聘动作和跨平台批次尚未实现。职位读取范围受当前可见页面限制，不保证获得完整职位描述。工作流状态、实机记录和限制见[新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)。
 
 ## 环境要求
 
@@ -61,7 +61,26 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 新职位命令始终输出单行 JSON。默认批次大小为 5，每日完成上限为 10，批次冷却为 30 分钟；可在 `.env` 中通过 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。该工作流使用固定招呼，不调用 LLM：默认句为“您好，我是个人求职智能体，代为与您沟通”，画像配置 `new_job_greeting` 时以其覆盖。
 
-未读 HR LLM 协议与共享预检接口见 [`llm/AGENTS.md`](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。当前语义适配器仍需调用方集成；尚未读写真实画像、接入 doctor/CLI、持久化待办或发送等待话术。
+未读 HR LLM 协议与共享预检接口见 [`llm/AGENTS.md`](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。语义适配器、doctor/CLI、待办和等待话术已离线接线；实机验收范围仍以实施计划记录为准。
+
+## 消息 Inbox
+
+先通过 `workflow unread-messages` 同步采集。Inbox 显示上次同步结果，不能代表手机实时未读。`list/show/dismiss` 只使用 `.env` 的既有 SQLite 库，不操作设备或调用模型。
+
+```powershell
+python -m cli inbox list --needs-review --format json
+python -m cli inbox show ITEM --format json
+python -m cli inbox dismiss ITEM --reason "无需继续处理"
+python -m cli inbox verify ITEM --serial SERIAL
+python -m cli inbox verify --all --serial SERIAL
+python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL
+```
+
+`ITEM` 使用清单中的精确 `item_id` 或会话键；同联系人展示组不作为写入身份。`show` 是唯一向 stdout 输出聊天正文的 Inbox 命令。其余命令输出清单字段或单行脱敏 JSON；`verify/reply/dismiss` 的结果带 `operation_id`、状态和计数。退出码 0 表示动作完成，2 表示参数/配置错误，1 表示失败或未知；完整扫描得到 missing/ambiguous 属于核对完成，范围不足 unverified、blocked 与 unknown 返回 1。
+
+`reply` 命令即本条授权：UTF-8 文件中的原文及换行保持不变，不追加披露、不二次确认；拒绝空白文本。每次发送重新核对目标入站，只发送一次。成功后将同会话最新入站的 pending 记为 answered，更早片段记为 superseded；未知发送保留审计，不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；`dismiss` 仍可用于人工收尾。
+
+所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90）、`--monitor` 或 `--quiet`，沿用下述监控入口。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是九表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
 
 ## 运行监控
 

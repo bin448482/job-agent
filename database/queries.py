@@ -361,6 +361,21 @@ def _inbox_followups(conn: sqlite3.Connection, conversation_key: str) -> list[di
     return result
 
 
+def has_unresolved_inbox_send(conn: sqlite3.Connection, conversation_key: str) -> bool:
+    """统一核对同会话人工/自动回复和会话级图动作的未决状态。"""
+
+    return conn.execute(
+        """SELECT 1 FROM workflow_decisions AS wd WHERE
+             (wd.decision_type IN ('hr_followup_reply', 'hr_reply')
+              AND wd.subject_type = 'message' AND wd.action_result IN ('pending', 'unknown')
+              AND wd.subject_key IN (SELECT message_key FROM hr_messages WHERE conversation_key = ?))
+             OR (wd.decision_type = 'graph_action' AND wd.subject_type = 'conversation'
+                 AND wd.subject_key = ? AND wd.action_result IN ('reserved', 'pending', 'unknown'))
+             LIMIT 1""",
+        (conversation_key, conversation_key),
+    ).fetchone() is not None
+
+
 def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> dict[str, Any]:
     """Derive one conversation's safe inbox row from its messages and decisions."""
     key = str(conversation["conversation_key"])
@@ -413,18 +428,14 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
     if latest_followup and latest_followup["action_result"] == "superseded":
         status, resolution = "superseded", "superseded"
     elif latest_followup and latest_followup["action_result"] in {"answered", "dismissed"}:
-        status, resolution = "closed", latest_followup["action_result"]
+        status, resolution = "closed", payload.get("resolution") or latest_followup["action_result"]
     elif pending:
         newer_inbound = bool(target_time and last_inbound and last_inbound["observed_at"]
                              and last_inbound["observed_at"] > target_time)
         if newer_inbound:
             status = "superseded"
         else:
-            unresolved = any(
-                row["decision_type"] == "hr_followup_reply"
-                and row["action_result"] in {"pending", "unknown"}
-                for row, _ in parsed
-            )
+            unresolved = has_unresolved_inbox_send(conn, key)
             if unresolved:
                 status = "reconcile"
             else:
@@ -461,11 +472,7 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
                     else:
                         status = "holding_sent" if waiting_sent else "needs_review"
     else:
-        unresolved = any(
-            row["decision_type"] == "hr_followup_reply"
-            and row["action_result"] in {"pending", "unknown"}
-            for row, _ in parsed
-        )
+        unresolved = has_unresolved_inbox_send(conn, key)
         verification = payload.get("verification")
         verify_status = verification.get("status") if isinstance(verification, dict) else None
         if unresolved:
@@ -505,6 +512,7 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
         "missing_fact_keys": [item for item in missing if isinstance(item, str)],
         "waiting_message_sent": bool(waiting_sent),
         "status": status,
+        "resolution": resolution,
         "_latest_followup_id": latest_followup["followup_id"] if latest_followup else None,
         "_resolution": resolution,
         "_payload": payload,
@@ -665,19 +673,12 @@ def has_pending_followup_for_ref(
     if ref is None:
         raise InboxQueryError("inbox_ref_invalid")
     try:
-        contact = _inbox_clean(getattr(ref, "contact", None))
-        company = _inbox_clean(getattr(ref, "company", None))
-        message_id = getattr(ref, "message_id", None)
-        if not contact or getattr(ref, "identity_ambiguous", False):
+        if getattr(ref, "identity_ambiguous", False):
             raise InboxQueryError("inbox_ref_invalid")
-        if company:
-            digest = hashlib.sha256(f"{company}\x1f{contact}".encode("utf-8")).hexdigest()[:32]
-            conversation_key = f"boss:contact:{digest}"
-        else:
-            if not isinstance(message_id, str) or not message_id.strip():
-                raise InboxQueryError("inbox_ref_identity_incomplete")
-            digest = hashlib.sha256(f"{contact}\x1f{message_id}".encode("utf-8")).hexdigest()[:32]
-            conversation_key = f"boss:message:{digest}"
+        conversation_key = boss_conversation_key(
+            getattr(ref, "company", None), getattr(ref, "contact", None),
+            getattr(ref, "message_id", None),
+        )
         count = int(conn.execute(
             """SELECT COUNT(*) FROM workflow_decisions AS wd
                JOIN operation_records AS op ON op.operation_id = wd.operation_id
@@ -694,7 +695,57 @@ def has_pending_followup_for_ref(
         raise _inbox_error("inbox_query_failed", error) from None
 
 
+def boss_conversation_key(company: str | None, contact: str | None, preview_hash: str | None = None) -> str:
+    """统一派生 BOSS 会话键：合并空白、保留大小写，职位与聊天消息 ID 不参与。"""
+
+    company = " ".join(company.split()) if isinstance(company, str) else ""
+    contact = " ".join(contact.split()) if isinstance(contact, str) else ""
+    if not contact:
+        raise InboxQueryError("inbox_ref_invalid")
+    if company:
+        identity, prefix = f"{company}\x1f{contact}", "contact"
+    else:
+        if not isinstance(preview_hash, str) or not preview_hash.strip():
+            raise InboxQueryError("inbox_ref_identity_incomplete")
+        identity, prefix = f"{contact}\x1f{preview_hash}", "message"
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+    return f"boss:{prefix}:{digest}"
+
+
+def cleanup_pending_followup_for_ref(conn: sqlite3.Connection, ref: Any) -> str | None:
+    """返回清理保护原因；精确未命中仍按联系人保守保护历史键，查询失败也跳过。"""
+
+    contact = _inbox_clean(getattr(ref, "contact", None))
+    conservative = "pending_followup_contact" if contact else "pending_followup_exact"
+    try:
+        try:
+            if has_pending_followup_for_ref(conn, ref)["has_pending"]:
+                return "pending_followup_exact"
+        except InboxQueryError as error:
+            if error.reason != "inbox_ref_identity_incomplete":
+                return conservative
+        if contact:
+            rows = conn.execute(
+                """SELECT DISTINCT c.contact_name FROM workflow_decisions AS wd
+                   JOIN operation_records AS op ON op.operation_id = wd.operation_id
+                   JOIN hr_messages AS m ON m.message_key = wd.subject_key
+                   JOIN hr_conversations AS c ON c.conversation_key = m.conversation_key
+                   WHERE op.workflow_id = ? AND wd.workflow_id = ?
+                     AND wd.decision_type = 'hr_followup' AND wd.subject_type = 'message'
+                     AND wd.action_result = 'pending' AND c.platform = 'boss'""",
+                (_INBOX_DECISION_WORKFLOW, _INBOX_DECISION_WORKFLOW),
+            ).fetchall()
+            if any(_inbox_clean(row[0]) == contact for row in rows):
+                return "pending_followup_contact"
+        return None
+    except sqlite3.Error:
+        return conservative
+
+
 __all__ = [
+    "has_unresolved_inbox_send",
+    "boss_conversation_key",
+    "cleanup_pending_followup_for_ref",
     "SCHEMA_PATH",
     "open_db",
     "transaction",

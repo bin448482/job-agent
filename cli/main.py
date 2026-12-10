@@ -123,6 +123,19 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     inbox_dismiss.add_argument("item", help="精确 item_id 或 conversation_key，不接受展示组")
     inbox_dismiss.add_argument("--reason", required=True, help="关闭原因，仅写本地审计")
     inbox_dismiss.set_defaults(handler=inbox_command)
+    for subcommand in ("verify", "reply"):
+        command = inbox_subparsers.add_parser(subcommand, help="核对设备会话" if subcommand == "verify" else "发送一条原文人工答复")
+        command.add_argument("item", nargs="?", help="精确 item_id 或 conversation_key")
+        command.add_argument("--serial", help="绑定 Android 设备 serial")
+        command.add_argument("--max-seconds", default="90", help="本次总预算秒数（默认 90）")
+        group = command.add_mutually_exclusive_group()
+        group.add_argument("--monitor", action="store_true", help="在 stderr 跟随脱敏运行事件")
+        group.add_argument("--quiet", action="store_true", help="关闭监控提示")
+        if subcommand == "verify":
+            command.add_argument("--all", action="store_true", help="串行核对所有 pending 待办会话")
+        else:
+            command.add_argument("--text-file", help="UTF-8 原文回复文件，保留换行")
+        command.set_defaults(handler=inbox_command)
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
@@ -232,10 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             args.settings = settings
             args.operation_id = operation_id
-            try:
-                from .commands.workflow import dispatch_logged as _dispatch
-            except Exception:
-                return run_cleanup(args)
+            from .commands.workflow import dispatch_logged as _dispatch
             return _dispatch("message_cleanup", lambda: run_cleanup(args), args)
         if args.command == "workflow" and getattr(args, "dry_run", False) is True:
             return emit_json({
@@ -296,10 +306,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "inbox":
             from .commands.inbox import inbox_failure
 
+            device_command = args.subcommand in {"verify", "reply"}
+            if device_command:
+                from .commands.workflow import _new_operation_id, dispatch_logged
+
+                args.operation_id = _new_operation_id(f"inbox_{args.subcommand}")
             try:
                 args.settings = load_settings()
             except ConfigError:
-                return emit_json(inbox_failure(args.subcommand, "settings_invalid"), 2)
+                return emit_json(inbox_failure(
+                    args.subcommand, "settings_invalid", operation_id=getattr(args, "operation_id", None),
+                ), 2)
+            if device_command:
+                return dispatch_logged(f"inbox_{args.subcommand}", lambda: inbox_command(args), args)
             return inbox_command(args)
 
         try:

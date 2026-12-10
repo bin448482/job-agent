@@ -1,5 +1,9 @@
 # workflows 目录索引
 
+`resolve_hr_followup(..., external_outbound_keys: tuple[str, ...] | None = None)` 向后兼容旧调用；可选证据只用于 answered，在同事务将 resolution=answered_external 与 external_outbound_message_keys 写入原待办 payload，action_result 仍 answered。note 仅为可读审计，普通 answered/dismissed 不变。
+
+2026-12-10 T7：`records.py` 新增 `acquire_device_hold(serial)`，以去除首尾空白的设备 serial SHA-256 为同机 OS 锁键，不依赖业务库、decision 或工作树；忙时返回 None，进程退出自动释放。CLI 六种设备入口共用该锁，不承诺跨主机。`record_hr_followup_verification(ctx, decision_id, *, verification)` 通过 BEGIN IMMEDIATE 只更新 pending 待办的 verification/updated_at，保留其它 payload 与 action 字段，终态返回 False；仅接受已知状态/原因码、有效时间与相对证据引用。成功 verified 也保存以清除旧 missing 等展示依据。会话键统一引用 database.queries.boss_conversation_key；预留复用 has_unresolved_inbox_send，禁止同会话未决人工/自动回复和会话级图动作下的新人工发送。`monitor.py.SUMMARY_COUNTS` 的 unread/cleanup 增加 skipped_pending_followup，另增 inbox_verify/inbox_reply 的选中、状态与结清计数；journal 只记枚举和计数，不写正文/路径。仅离线已实施，未实机。
+
 本目录实现求职工作流的业务编排、持久化边界和 BOSS 专属支持能力。当前对外可见的工作流由 CLI 分为 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup`（只读 dry-run 与正式删除两种模式）四个入口；根目录保留通用决定管线与共享运行时，`boss/` 承载 BOSS 专属工作流、页面语义和恢复逻辑。
 
 ## 目录职责

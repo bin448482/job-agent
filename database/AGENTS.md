@@ -1,5 +1,9 @@
 # database/ 目录指南
 
+Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化 payload.resolution，旧记录回退 action_result；answered_external 与普通 answered/dismissed 可在 list/show 区分，终态不因后续入站回退，不解析审计 note。
+
+2026-12-10 T7：`queries.py` 提供统一 `boss_conversation_key(company, contact, preview_hash=None)`（合并空白、保留大小写），供 records 和精确 pending 查询共用；`cleanup_pending_followup_for_ref(conn, ref)` 返回清理保护原因，精确未命中时保留同联系人保护，覆盖旧 boss:observed: 键、缺预览和同名多会话，查询异常保守跳过。`has_unresolved_inbox_send(conn, conversation_key)` 统一识别人工/自动消息回复 pending/unknown 及会话级 graph_action reserved/pending/unknown，供投影、预留与 reply 使用；不新增表列或迁移。离线已实施，未实机。
+
 ## 目录职责
 
 提供 job-agent 的 SQLite 数据模型、表结构、事务和查询接口，供动作与工作流模块复用。
