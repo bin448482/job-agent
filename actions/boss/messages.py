@@ -2058,7 +2058,7 @@ def _send_resource_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
 def _input_value(field: ET.Element) -> str | None:
     """用显式hint或已校准BOSS完整提示识别空输入；提示特征歧义不覆盖。
 
-    “回复消息”是未读会话输入框的完整占位原文，按精确相等识别为空；
+    “回复消息”“和Ta聊一聊~”是未读会话输入框的完整占位原文，按精确相等识别为空；
     包含该字样但另外还有内容的真实草稿仍返回原文，由草稿保护拒绝。
     """
     text = field.attrib.get("text", "")
@@ -2070,7 +2070,7 @@ def _input_value(field: ET.Element) -> str | None:
     if hint and text == hint:
         return ""
     if field.attrib.get("resource-id", "").endswith("/editText_with_scrollbar"):
-        if text.strip() in {"回复消息", "介绍自己回复率更高哦~", "介绍自己回复率更高哦～", "请输入", "请输入消息", "请输入内容"}:
+        if text.strip() in {"回复消息", "和Ta聊一聊~", "和Ta聊一聊～", "介绍自己回复率更高哦~", "介绍自己回复率更高哦～", "请输入", "请输入消息", "请输入内容"}:
             return ""
         if any(token in text for token in ("介绍自己", "回复率更高", "请输入")):
             return None
