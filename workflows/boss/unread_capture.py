@@ -180,10 +180,23 @@ def _stable_message_key(message: Message) -> tuple:
     )
 
 
-def _viewport_signature(messages: list[Message] | tuple[Message, ...]) -> tuple[tuple, ...]:
-    """把一屏消息压缩为有序稳定键，用于判断视图是否仍在移动。"""
+def _business_signature(messages: list[Message] | tuple[Message, ...]) -> tuple[tuple, ...]:
+    """把一屏业务消息压缩为有序稳定键，忽略平台系统提示行；仅用于判断视图是否仍在移动。"""
 
-    return tuple(_stable_message_key(message) for message in messages)
+    return tuple(
+        _stable_message_key(message)
+        for message in messages
+        if message.direction != MessageDirection.SYSTEM
+    )
+
+
+def _latest_business_key(messages: list[Message] | tuple[Message, ...]) -> tuple | None:
+    """返回一屏中最后一条非系统消息的稳定键；全为系统行或空屏时返回 None。"""
+
+    for message in reversed(messages):
+        if message.direction != MessageDirection.SYSTEM:
+            return _stable_message_key(message)
+    return None
 
 
 def _target_message_key(
@@ -215,17 +228,20 @@ def collect_conversation_history(
 ) -> dict:
     """打开会话并保存当前视口后只读向上补读 JD 历史，再回到底部。
 
-    向上滚动按稳定消息键去重合并，保持从旧到新；连续两次视图签名不变或明确到
-    顶部即停。随后向下滚回底部，连续两次视图签名不变或明确看到最新尾部即停。
-    不设固定屏数，唯一硬上限是本次运行总时间预算。重新读取最新视口并要求签名
-    与补读前一致、目标入站仍在，否则抛 ``history_restore_unconfirmed`` 暂停，
-    不在错误页面决策或发送。向上滚动失败保留已收集历史继续回到底部；剩余预算
-    不足以完成后续发送时直接跳过补读，完全不移动当前视口。
+    向上滚动按稳定消息键去重合并，保持从旧到新；连续两次业务视图不变或明确到
+    顶部即停。随后向下滚回底部，连续两次业务视图不变或明确看到最新尾部即停。
+    平台系统提示行不参与移动或一致性判断，也不进入合并历史。不设固定屏数，唯一
+    硬上限是本次运行总时间预算。重新读取最新视口后，只要求最新一条业务消息未变、
+    本次目标入站仍在，否则抛 ``history_restore_unconfirmed`` 暂停，不在错误页面
+    决策或发送；不比较整屏消息集合。向上滚动失败保留已收集历史继续回到底部；
+    剩余预算不足以完成后续发送时直接跳过补读，完全不移动当前视口。
     """
 
     baseline = list(view.messages)
-    baseline_signature = _viewport_signature(baseline)
-    merged = list(baseline)
+    baseline_business = _business_signature(baseline)
+    merged = [
+        message for message in baseline if message.direction != MessageDirection.SYSTEM
+    ]
     seen = {_stable_message_key(message) for message in merged}
     reached_top = view.history_start_visible is True
     partial = False
@@ -236,7 +252,7 @@ def collect_conversation_history(
         # 预算不足以保证补读后仍能完成发送：保持原视口，不冒险滚动。
         skipped = True
     elif not reached_top:
-        last_signature = baseline_signature
+        last_signature = baseline_business
         stagnant = 0
         try:
             while True:
@@ -246,7 +262,7 @@ def collect_conversation_history(
                 viewport = actions.scroll_conversation(
                     "up", timeout_s=_timeout(ctx), expected_ref=ref,
                 )
-                signature = _viewport_signature(viewport.messages)
+                signature = _business_signature(viewport.messages)
                 if signature == last_signature:
                     stagnant += 1
                 else:
@@ -254,6 +270,8 @@ def collect_conversation_history(
                 last_signature = signature
                 older: list[Message] = []
                 for message in viewport.messages:
+                    if message.direction == MessageDirection.SYSTEM:
+                        continue
                     key = _stable_message_key(message)
                     if key in seen:
                         continue
@@ -278,7 +296,7 @@ def collect_conversation_history(
                 viewport = actions.scroll_conversation(
                     "down", timeout_s=_timeout(ctx), expected_ref=ref,
                 )
-                signature = _viewport_signature(viewport.messages)
+                signature = _business_signature(viewport.messages)
                 if viewport.latest_tail_visible is True:
                     break
                 if signature == last_signature:
@@ -293,7 +311,7 @@ def collect_conversation_history(
             )
         except BossActionError as error:
             raise records.RecordError("history_restore_unconfirmed") from error
-        if _viewport_signature(fresh.messages) != baseline_signature:
+        if _latest_business_key(fresh.messages) != _latest_business_key(baseline):
             raise records.RecordError("history_restore_unconfirmed")
         history_start = view.history_start_visible is True or reached_top
         target_key = _target_message_key(
