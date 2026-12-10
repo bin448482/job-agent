@@ -94,7 +94,7 @@ def _assertions(case: dict[str, Any]) -> list[dict[str, Any]]:
         ),
         _javascript_assertion(
             "evidence",
-            f"Array.isArray(x.evidence)&&(()=>{{const a=[...new Set(x.evidence.map(e=>e.message_key))].sort();const b=[...{evidence_keys}].sort();const texts={evidence_texts};return a.length===b.length&&a.every((k,i)=>k===b[i])&&x.evidence.every(e=>typeof e.quote===\"string\"&&e.quote.length>0&&typeof texts[e.message_key]===\"string\"&&texts[e.message_key].includes(e.quote));}})()",
+            f"Array.isArray(x.evidence)&&(()=>{{const texts={evidence_texts};const required=[...new Set({evidence_keys})];const actual=[...new Set(x.evidence.map(e=>e.message_key))];const coversRequired=required.every(k=>actual.includes(k));const noUnknownKeys=actual.every(k=>Object.prototype.hasOwnProperty.call(texts,k));const quotesOk=x.evidence.every(e=>typeof e.quote===\"string\"&&e.quote.length>0&&typeof texts[e.message_key]===\"string\"&&texts[e.message_key].includes(e.quote));return coversRequired&&noUnknownKeys&&quotesOk;}})()",
         ),
         _javascript_assertion(
             "missing_fact_keys",

@@ -1017,3 +1017,21 @@ python -m unittest discover -s tests -v
 - 其他失败与本次薪资改动无关：多条 JD / 单 JD 用例为 `hard_evidence` 集合差异；`interview_request_001`、`context_insufficient_001`、`attachment_contact_request_001` 为 rubric 或 response_mode 差异；`disclosure_unknown_001`、`multi_jd_dev_direction_001`、`unconfigured_profile_fact_question_001`、`same_text_new_message_ambiguous_001` 出现 provider 超时 / response_invalid 的瞬时失败。
 
 本评估仅使用合成黄金集与虚构画像，未读取或写入真实画像、真实聊天或正式业务库；不构成未读工作流实机验收。
+
+## 2026-12-10 证据硬断言改为“覆盖而非相等”并重跑正式评估（合成数据，非实机验收）
+
+上一轮正式评估中，多条用例只因 `hard_evidence` 要求证据键集合**精确相等**而失败：模型除期望证据外还引用了本案例其它合法消息（rubric 判定通过），例如 `salary_insisted_001` 稳定同时引用先前提问 `hr-1` 与目标追问 `hr-2`。用户确认新口径：期望键必须全部出现，且不得引用案例消息里不存在的键；允许同时引用其它合法证据。本次只改评估硬断言与说明，不改黄金集期望、生产代码、rubric 语义或其它断言。
+
+- `evals/promptfoo/run_formal.py`：`_assertions` 的 `evidence` 断言由“去重后集合长度相等且逐项相等”改为三项同时成立：期望证据键（去重后）必须全部出现在实际证据键中；实际证据键必须全部存在于本案例 `messages` 的键集合中（`Object.prototype.hasOwnProperty` 判定，禁止引用不存在的键）；每条证据 `quote` 仍须为非空字符串且是原消息文本的子串。缺键、编造键、空或不匹配的 `quote` 仍然失败。
+- `evals/promptfoo/AGENTS.md`、`evals/promptfoo/README.md`、`evals/AGENTS.md`：同步说明该口径。
+
+验证（均在合成数据上进行，未读取真实画像或聊天）：
+
+- `python evals/promptfoo/validate_offline.py` 通过（`case_count=22`，含本地 Promptfoo 冒烟、分母与投影检查）。
+- `python -m unittest discover -s tests -q` 462 项通过；`git diff --check` 无错误。
+- 真实模型三轮正式评估：`python evals/promptfoo/run_formal.py --rounds 3 --project-root <worktree> --env-file <main>/.env --output-root D:\Temp\opencode\evals\evidence-relax-20261210T085152Z`；结果持久化在工作树之外的 `D:\Temp\opencode\evals\evidence-relax-20261210T085152Z\formal-20261210T085153Z\`（被忽略目录同样保留）。模型配置取主 checkout `.env` 的 `LLM_*`，无 `LLM_GRADER_*`，评分回退同模型（not independent）。
+- 三轮总量：hard_case_passed 19/22、21/22、20/22；rubric 18/22、21/22、19/22；均值 0.900、0.968、0.960。`threshold_status` 三项仍为 false，稳定重复失败仅 `interview_request_001`（rubric，属面试待办语义，与本任务无关）。
+- 证据断言改动效果：三轮 `hard_evidence` 仅失败 1、0、1 条，且失败的两次都是 provider `response_invalid` 导致整行（含 `hard_json`/`hard_schema`）失败的瞬时错误（`malicious_instruction_in_message_001`、`unconfigured_profile_fact_question_001`），非证据集合问题。上轮稳定失败的多 JD / 单 JD / `salary_insisted_001` 等证据集合差异用例，本轮 `hard_evidence` 全部通过。
+- 仍需注意、但不属本任务范围：`interview_request_001` 的 rubric / 响应模式待办语义、偶发 provider `response_invalid` 瞬时失败，以及 `context_insufficient_001`、`salary_direct_expectation_001`、`attachment_contact_request_001` 等单轮 intent / response_mode / missing_fact_keys 差异。
+
+本次未修改黄金集期望、生产代码、rubric 语义或其它断言；未读取或写入真实画像、真实聊天或正式业务库，不构成未读工作流实机验收。
