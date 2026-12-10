@@ -110,15 +110,20 @@ def run_chat_shortcut(
         else:
             result = actions.tap_chat_shortcut(action, timeout_s=timeout_s)
     except BossActionError as error:
+        status = "unknown" if error.effect_may_have_occurred else "failed"
         journal.emit(
             "step.end", step=step, action=action,
-            status="unknown" if error.effect_may_have_occurred else "failed",
+            status=status,
             error_code=error.reason,
+        )
+        monitor.emit_summary(
+            journal, "chat_shortcut", status=status, reason=error.reason,
+            counts={"clicks": None},
         )
         return {
             "workflow": "chat_shortcut",
             "operation_id": operation_id,
-            "status": "unknown" if error.effect_may_have_occurred else "failed",
+            "status": status,
             "action": action,
             "reason": error.reason,
             "clicks": None,
@@ -140,6 +145,10 @@ def run_chat_shortcut(
     journal.emit(
         "step.end", step=step, action=action, status=result.status,
         count=result.clicks if isinstance(result.clicks, int) else None,
+    )
+    monitor.emit_summary(
+        journal, "chat_shortcut", status=result.status, reason=result.reason,
+        counts={"clicks": result.clicks},
     )
     return _payload(
         result, operation_id=operation_id,
