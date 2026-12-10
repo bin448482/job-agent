@@ -114,6 +114,7 @@ class Profile(StrictModel):
     identity: ProfileIdentity
     keeps_contact: bool
     new_job_greeting: Annotated[str | None, Field(max_length=500, repr=False)] = None
+    salary_floor_k: Annotated[int | None, Field(ge=1, repr=False)] = None
     facts: Annotated[list[ProfileFact], Field(max_length=500)]
 
     @model_validator(mode="after")
