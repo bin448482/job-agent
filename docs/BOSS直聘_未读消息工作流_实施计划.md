@@ -936,3 +936,28 @@ python -m unittest discover -s tests -v
 实现：`workflows/records.py` 的 `register_boss_hr` 增加可选 `conversation_key`，有稳定 ID 时路径不变；无稳定 ID 且有公司+联系人时生成 `boss:contact:<sha256(公司\x1f联系人)[:32]>`（规范化只裁剪首尾空白、合并内部连续空白，不做拼音/别名转换或大小写折叠），命中即复用并只补 `hr_conversations` 的空字段，未命中则插入该键；缺公司时仅在传入键已存在于 `hr_conversations(boss)` 时复用，否则维持一次性 `boss:observed:<uuid>`。`workflows/boss/unread_capture.py` 的 `_register_conversation` 与 `capture_current_chat` 增加同一可选参数并透传；`workflows/boss/unread_graph.py` 的回复重采集分支（`reply_recapture`）传入 `state.get("conversation_key")`，不再重新铸造键。`save_hr_evidence` 的冲突判定未放宽：同一消息键仍逐字段比较会话键、方向、类型、内容、分类、原因码、观察时间和序号，不一致即报冲突。
 
 验证：`tests/test_workflows/test_workflows.py` 新增 `ConversationKeyTests` 6 方法，覆盖同公司+联系人重复注册同键且只一行会话、缺公司两次观察得到不同一次性键、缺公司传入已保存键复用且不新增会话行、缺公司传入不存在键仍生成一次性键、二次采集沿用保存键时同一入站证据幂等复用、内容或会话键不一致仍抛 `hr_evidence_message_key_conflict`；该模块 20 方法通过，`python -m unittest discover -s tests -q` 452 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，该修正仍未实机复验。
+
+## 2026-12-10 修正：薪资规则重定义（离线完成，未实机）
+
+旧规则把任何薪资话题一律判 `human_review`（`salary_requires_human`），即使 HR 只是转述岗位区间也不生成草稿。用户已确认新口径：常见薪资话题应能自动草拟推迟回复，只有坚持追问才转人工，岗位薪资低于本机底线时直接婉拒不推进。
+
+三种情形（语义 + 程序边界）：
+
+1. HR 仅转述岗位薪资区间或泛泛提到薪资、但未询问候选人期望：程序不再追加 `salary_requires_human`，按正常意图推进，`response_mode` 可为 `draft`；草稿正文不得出现任何数字。
+2. HR 直接询问期望薪资、要求报价或要求接受某个薪资：不转人工，由 `hr_decision` 提示词产出一条推迟回复草稿（说明仍在了解阶段、薪资留到进入正式流程后再沟通）；草稿不得出现数字、不得承诺薪资、不得透露期望。
+3. 仅当同一会话中我方已回复过一次、HR 又再次追问薪资时：判 `needs_human` / `human_review`，原因码 `salary_insisted`，不生成草稿。判断依据是视口内存在“此前的入站薪资提问 + 其间我方出站回复”，避免首问即误判为坚持。
+
+数字披露兜底：程序在草稿最终校验前扫描薪资相关草稿正文，命中 `\d+[kK千万元]` 或 `\d+[-~到至]\d+` 等形式时丢弃草稿并转人工，稳定原因码 `salary_number_disclosure`。推迟回复因此天然不含数字；模型若强行写出数字会被拦下。
+
+低于底线（`SALARY_FLOOR_K`）：
+
+- 新增本机 `.env` 可选正整数配置 `SALARY_FLOOR_K`，单位千；代码、测试与文档不写具体个人数值，未配置时禁用该筛选。
+- `decide_hr_intent` 从非我方消息（最新视口、补读历史、职位卡文本）保守解析薪资区间：只接受唯一的“数字-数字K”或“数字K以上/起”，多区间、歧义或解析不到一律视为未知。
+- 已配置底线且区间上限低于底线时：返回固定婉拒短句（不含数字），`response_mode=draft`（沿用同一套发送授权），`human_reason_codes` 含 `below_salary_floor`，`HrDecision.skip_top_actions=true`，并按既有合同生成人工待办。`skip_top_actions` 是本轮新增的 `HrDecision` 字段，用于标记本会话不执行发简历/换微信/换电话；目前尚未接入 `unread_graph` 顶部动作节点。
+- 解析不到区间或未配置底线时保持原行为正常推进。
+
+失败原因码：`salary_insisted`（坚持追问转人工）、`salary_number_disclosure`（草稿含薪资数字转人工）、`below_salary_floor`（低于底线固定婉拒并跳过顶部动作）。`salary_requires_human` 仍保留在枚举中兼容历史黄金数据，但运行逻辑不再主动产生。
+
+提示词同步：`llm/prompts/hr_decision/system.md` 版本升为 `hr_decision_v2_20261210_1`，写清三种薪资情形、禁止出现数字与禁止承诺，并明确只有坚持追问才用 `salary_insisted`、不得再输出 `salary_requires_human`。
+
+验证：`tests/test_workflows/test_workflows.py` 新增 `SalaryDecisionTests` 7 方法（合成数据、无真实聊天/画像/凭据），覆盖转述区间不转人工且草稿无数字、直接询问生成推迟草稿、追问问转人工 `salary_insisted`、草稿含数字拒绝为 `salary_number_disclosure`、区间上限低于配置底线得到 `below_salary_floor` + 固定婉拒句 + `skip_top_actions`、未配置底线正常推进、区间不可解析正常推进，并断言固定短句与草稿都不含数字；`python -m unittest discover -s tests -q` 461 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，实机验收未做。

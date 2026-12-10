@@ -29,6 +29,7 @@ DEFAULTS: dict[str, str] = {
     "DAILY_JOB_LIMIT": "10",
     "JOB_COOLDOWN_MINUTES": "30",
     "MESSAGE_CLEANUP_DAYS": "7",
+    "SALARY_FLOOR_K": "",
 }
 
 
@@ -53,6 +54,7 @@ class Settings:
     llm_grader_base_url: str = DEFAULTS["LLM_GRADER_BASE_URL"]
     llm_grader_model: str = DEFAULTS["LLM_GRADER_MODEL"]
     llm_grader_api_key: str = DEFAULTS["LLM_GRADER_API_KEY"]
+    salary_floor_k: int | None = None
 
     def to_adb_config(self):
         """构造设备层使用的 ADB 配置，避免各处重复传路径。"""
@@ -97,6 +99,15 @@ def _positive_int(values: dict[str, str], key: str) -> int:
     return value
 
 
+def _optional_positive_int(values: dict[str, str], key: str) -> int | None:
+    """读取可选正整数；留空表示未配置并返回 None。"""
+
+    raw = values[key].strip()
+    if not raw:
+        return None
+    return _positive_int(values, key)
+
+
 def load_settings(env_file: str | Path | None = None) -> Settings:
     """读取指定 .env（默认仓库根目录 .env）并返回校验后的配置。
 
@@ -128,4 +139,5 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
         daily_job_limit=_positive_int(values, "DAILY_JOB_LIMIT"),
         job_cooldown_minutes=_positive_int(values, "JOB_COOLDOWN_MINUTES"),
         message_cleanup_days=_positive_int(values, "MESSAGE_CLEANUP_DAYS"),
+        salary_floor_k=_optional_positive_int(values, "SALARY_FLOOR_K"),
     )
