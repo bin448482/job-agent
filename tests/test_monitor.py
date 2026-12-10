@@ -347,18 +347,67 @@ class UnifiedDiagnosisTests(unittest.TestCase):
             ("phase.end", "unknown", "phase_error", "查看对应运行错误并保留现场。", "attention"),
             ("step.end", "failed", "step_error", "查看对应运行错误并保留现场。", "attention"),
             ("step.end", "error", "step_error", "查看对应运行错误并保留现场。", "attention"),
-            ("guard.stop", "stopped", "stopped", "按停止原因检查运行证据；不要自动继续。", "ok"),
-            ("run.end", "failed", "workflow_failed", "查看工作流失败原因并保留现场。", "ok"),
-            ("run.end", "timeout", "timeout", "按停止原因检查运行证据；不要自动继续。", "ok"),
+            ("guard.stop", "stopped", "stopped", "按停止原因检查运行证据；不要自动继续。", "incomplete"),
+            ("run.end", "failed", "workflow_failed", "查看工作流失败原因并保留现场。", "attention"),
+            ("run.end", "timeout", "timeout", "按停止原因检查运行证据；不要自动继续。", "attention"),
         ]
         for event, status, code, advice, health in cases:
             with self.subTest(event=event, status=status):
-                report = self._report([{"event": event, "status": status, "action": "a" * 16}], complete=True)
+                report = self._report(
+                    [{"event": event, "status": status, "action": "a" * 16}],
+                    complete=event != "run.end",
+                )
                 self.assertEqual(report["primary_issue"], {"code": code, "count": 1})
                 self.assertEqual(report["next_action"], advice)
                 self.assertEqual(report["health"], health)
                 if status == "timeout":
                     self.assertIn({"code": "workflow_failed", "count": 1}, report["issues"])
+
+    def test_summary_status_controls_workflow_issue_and_health(self):
+        """summary 状态优先于 run.end，暂停与失败映射到各自问题。"""
+
+        for summary_status, issue, health, advice in (
+            ("paused", "paused", "incomplete", "按停止原因检查运行证据；不要自动继续。"),
+            ("failed", "workflow_failed", "attention", "查看工作流失败原因并保留现场。"),
+        ):
+            with self.subTest(summary_status=summary_status):
+                report = self._report([
+                    {"event": "run.start", "workflow": "new_jobs"},
+                    {"event": "summary", "status": summary_status, "counts": {"jobs_seen": 1}},
+                    {"event": "run.end", "status": "failed"},
+                ])
+                self.assertEqual(report["primary_issue"]["code"], issue)
+                self.assertEqual(report["health"], health)
+                self.assertEqual(report["next_action"], advice)
+                if summary_status == "paused":
+                    self.assertNotIn("workflow_failed", {item["code"] for item in report["issues"]})
+
+    def test_run_end_failure_fallback_and_summary_stop_deduplicate(self):
+        """缺 summary 时保留 run.end 回退；guard.stop 与 stopped 摘要不重复计数。"""
+
+        failed = self._report([{"event": "run.end", "status": "failed"}])
+        self.assertEqual(failed["primary_issue"]["code"], "workflow_failed")
+        self.assertEqual(failed["health"], "attention")
+
+        stopped = self._report([
+            {"event": "run.start", "workflow": "new_jobs"},
+            {"event": "guard.stop", "status": "stopped"},
+            {"event": "summary", "status": "stopped", "counts": {"jobs_seen": 1}},
+            {"event": "run.end", "status": "stopped"},
+        ])
+        self.assertIn({"code": "stopped", "count": 1}, stopped["issues"])
+        self.assertEqual(stopped["health"], "incomplete")
+
+    def test_completed_run_without_issues_is_healthy(self):
+        """已结束且摘要完整的正常运行没有问题时 health 为 ok。"""
+
+        report = self._report([
+            {"event": "run.start", "workflow": "new_jobs"},
+            {"event": "summary", "status": "completed", "counts": {"jobs_seen": 1}},
+            {"event": "run.end", "status": "ok"},
+        ])
+        self.assertEqual(report["health"], "ok")
+        self.assertIsNone(report["primary_issue"])
 
     def test_issue_priority_frequency_and_alphabetical_tie(self):
         """首要问题先比优先级，再比次数和字母序。"""
