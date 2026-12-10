@@ -456,12 +456,13 @@ class WorkflowBusinessSummaryTests(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(report))
 
     def test_cleanup_sample_candidate_and_delete_reduction(self):
-        """重复视口合并，归约 52 deleted、1 unknown、5 eligible 未派发和 1 unsupported。"""
+        """重复视口合并并将 too_recent 纳入已识别数，不改变 eligible 和删除计数。"""
 
         events = []
-        for index in range(59):
+        for index in range(60):
             action = f"{index + 1:016x}"
-            reason = "unsupported_kind" if index == 58 else "eligible"
+            reason = ("unsupported_kind" if index == 58 else
+                      "too_recent" if index == 59 else "eligible")
             events.append({"event": "candidate", "action": action, "reason": reason})
             if index == 0:
                 events.append({"event": "candidate", "action": action, "reason": reason})
@@ -478,7 +479,7 @@ class WorkflowBusinessSummaryTests(unittest.TestCase):
         report = self._report("message_cleanup", events)
         summary = report["workflow_summary"]
         self.assertEqual(summary["candidate_summary"], {
-            "event_rows": 60, "unique_identified_candidates": 59, "unkeyed_candidate_rows": 0,
+            "event_rows": 61, "unique_identified_candidates": 60, "unkeyed_candidate_rows": 0,
             "eligible": 58, "unsupported_kind": 1, "classification_conflicts": 0,
         })
         self.assertEqual({key: summary[key] for key in (
