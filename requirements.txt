@@ -1,4 +1,4 @@
-# 运行时 schema 校验依赖；v2 是业务合同要求。
+# 运行时数据合同校验依赖；unittest 是 Python 标准库，不需要安装。
 pydantic>=2.7,<3
 
 # 同步 LangGraph 图运行时与 SQLite 检查点。以下版本已在本机
@@ -10,5 +10,5 @@ langgraph==0.2.76
 langgraph-checkpoint==2.1.2
 langgraph-checkpoint-sqlite==2.0.11
 
-# 视觉裁切、遮蔽和动作前后对照帧使用的图像库；阶段 2 视觉审核接入。
+# 运行时视觉审核图像处理依赖：截图裁切、遮蔽和对照帧拼制。
 Pillow>=10.4,<11
