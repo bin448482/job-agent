@@ -267,22 +267,49 @@ class TestUnreadDatabaseOverride(unittest.TestCase):
             self.assertEqual(corrupt_db.read_bytes(), corrupt_contents)
 
 
-class TestUnreadDeleteRejectedAuthorization(unittest.TestCase):
-    """--authorize-delete-rejected 默认开启，可显式用 --no- 关闭后透传给未读图。"""
+class TestUnreadActionAuthorizations(unittest.TestCase):
+    """未读动作默认全部执行；每个 ``--no-*`` 只关闭对应动作并透传 False。
 
-    def test_parser_defaults_on_and_accepts_no_flag(self):
-        """删除被拒会话默认开启，显式关闭后为假。"""
+    打开未读会话本身已消耗未读状态，因此默认执行文本回复、发简历、换微信、换电话
+    与拒绝后删除；``--no-*`` 保留给调试，关闭后走既有 ``*_not_authorized`` 路径。
+    """
+
+    ACTIONS = (
+        ("--no-authorize-replies", "authorize_replies"),
+        ("--no-authorize-resume", "authorize_resume"),
+        ("--no-authorize-wechat", "authorize_wechat"),
+        ("--no-authorize-phone", "authorize_phone"),
+        ("--no-authorize-delete-rejected", "authorize_delete_rejected"),
+    )
+    AUTHORIZATION_ATTRIBUTES = tuple(attribute for _, attribute in ACTIONS)
+
+    def test_parser_accepts_explicit_and_no_flags(self):
+        """五个开关都能显式开启或关闭；缺省值与兼容写法都可用。"""
 
         parser = _make_parser()
+        enabled = parser.parse_args([
+            "workflow", "unread-messages", "--serial", "synthetic",
+            "--authorize-replies", "--authorize-resume", "--authorize-wechat",
+            "--authorize-phone", "--authorize-delete-rejected",
+        ])
+        for attribute in self.AUTHORIZATION_ATTRIBUTES:
+            with self.subTest(attribute=attribute, state="enabled"):
+                self.assertTrue(getattr(enabled, attribute))
         default = parser.parse_args([
             "workflow", "unread-messages", "--serial", "synthetic",
         ])
+        # 前四项保留未设置，由 _resolve_authorization_defaults 按工作流补 True；
+        # 删除被拒会话在解析期即为默认开启。
+        for attribute in self.AUTHORIZATION_ATTRIBUTES[:-1]:
+            with self.subTest(attribute=attribute, state="unset"):
+                self.assertIsNone(getattr(default, attribute))
         self.assertTrue(default.authorize_delete_rejected)
-        disabled = parser.parse_args([
-            "workflow", "unread-messages", "--serial", "synthetic",
-            "--no-authorize-delete-rejected",
-        ])
-        self.assertFalse(disabled.authorize_delete_rejected)
+        for flag, attribute in self.ACTIONS:
+            disabled = parser.parse_args([
+                "workflow", "unread-messages", "--serial", "synthetic", flag,
+            ])
+            with self.subTest(attribute=attribute, state="disabled"):
+                self.assertFalse(getattr(disabled, attribute))
 
     def _invoke(self, extra):
         """按显式参数调用未读 CLI，返回退出码与批次调用替身。"""
@@ -316,29 +343,30 @@ class TestUnreadDeleteRejectedAuthorization(unittest.TestCase):
                 ])
             return result, run_batch
 
-    def test_explicit_flag_is_passed_to_graph(self):
-        """显式授权时把 authorize_delete_rejected=True 透传到批次入口。"""
-
-        result, run_batch = self._invoke(["--authorize-delete-rejected"])
-
-        self.assertEqual(result, 0)
-        self.assertTrue(run_batch.call_args.kwargs["authorize_delete_rejected"])
-
-    def test_omitted_flag_defaults_to_true(self):
-        """默认开启时透传 True，允许在明确拒绝后删除手机端会话。"""
+    def test_default_invocation_authorizes_all_actions(self):
+        """不带任何授权参数时，五个动作全部按默认开启透传给批次入口。"""
 
         result, run_batch = self._invoke([])
 
         self.assertEqual(result, 0)
-        self.assertTrue(run_batch.call_args.kwargs["authorize_delete_rejected"])
+        kwargs = run_batch.call_args.kwargs
+        for attribute in self.AUTHORIZATION_ATTRIBUTES:
+            with self.subTest(attribute=attribute):
+                self.assertTrue(kwargs[attribute])
 
-    def test_no_flag_is_passed_to_graph(self):
-        """显式 --no-authorize-delete-rejected 时透传 False，不删除任何会话。"""
+    def test_no_flag_disables_only_matching_action(self):
+        """每个 --no-* 只把对应动作置为 False，其余动作保持默认开启。"""
 
-        result, run_batch = self._invoke(["--no-authorize-delete-rejected"])
+        for flag, attribute in self.ACTIONS:
+            with self.subTest(flag=flag):
+                result, run_batch = self._invoke([flag])
 
-        self.assertEqual(result, 0)
-        self.assertFalse(run_batch.call_args.kwargs["authorize_delete_rejected"])
+                self.assertEqual(result, 0)
+                kwargs = run_batch.call_args.kwargs
+                self.assertFalse(kwargs[attribute])
+                for other in self.AUTHORIZATION_ATTRIBUTES:
+                    if other != attribute:
+                        self.assertTrue(kwargs[other])
 
 
 class TestMessageCleanupWorkflow(unittest.TestCase):
@@ -2070,6 +2098,16 @@ class TestUnreadReplyCommand(unittest.TestCase):
 
         self.assertEqual(result, 0)
         self.assertTrue(runner.call_args.kwargs["authorize_replies"])
+
+    def test_no_authorization_disables_single_conversation_reply(self):
+        """显式 --no-authorize-replies 时透传 False，编排走未发送路径。"""
+
+        result, output, runner = self._invoke(
+            status="not_authorized", extra=("--no-authorize-replies",))
+
+        self.assertEqual(result, 1)
+        self.assertFalse(runner.call_args.kwargs["authorize_replies"])
+        self.assertEqual(json.loads(output)["status"], "not_authorized")
 
     def test_sent_emits_single_json_line_and_passes_authorization(self):
         """已发送结果输出单行 JSON、退出码 0，并把授权透传给编排入口。"""

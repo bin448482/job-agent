@@ -156,21 +156,21 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     workflow_parser.add_argument(
         "--authorize-replies", action=argparse.BooleanOptionalAction, default=None,
         help=(
-            "授权发送经策略核验的文本回复；unread-reply 默认开启，"
-            "unread-messages 需显式给出"
+            "发送经策略核验的文本回复；未读工作流默认开启，"
+            "用 --no-authorize-replies 关闭"
         ),
     )
     workflow_parser.add_argument(
-        "--authorize-resume", action="store_true",
-        help="明确授权本次未读 HR 在非拒绝会话中发一次简历",
+        "--authorize-resume", action=argparse.BooleanOptionalAction, default=None,
+        help="在非拒绝会话中发一次简历；未读工作流默认开启，用 --no-authorize-resume 关闭",
     )
     workflow_parser.add_argument(
-        "--authorize-wechat", action="store_true",
-        help="明确授权本次未读 HR 在非拒绝会话中请求交换微信一次",
+        "--authorize-wechat", action=argparse.BooleanOptionalAction, default=None,
+        help="在非拒绝会话中请求交换微信一次；未读工作流默认开启，用 --no-authorize-wechat 关闭",
     )
     workflow_parser.add_argument(
-        "--authorize-phone", action="store_true",
-        help="明确授权本次未读 HR 在非拒绝会话中请求交换电话一次",
+        "--authorize-phone", action=argparse.BooleanOptionalAction, default=None,
+        help="在非拒绝会话中请求交换电话一次；未读工作流默认开启，用 --no-authorize-phone 关闭",
     )
     workflow_parser.add_argument(
         "--authorize-delete-rejected", action=argparse.BooleanOptionalAction, default=True,
@@ -226,13 +226,29 @@ def _positive_conversation_limit(value: object) -> int | None:
     return None
 
 
+_UNREAD_AUTHORIZATION_FLAGS = (
+    "authorize_replies",
+    "authorize_resume",
+    "authorize_wechat",
+    "authorize_phone",
+)
+
+
 def _resolve_authorization_defaults(args: argparse.Namespace) -> None:
-    """补齐文本回复授权缺省：单会话默认发送，批量工作流仍需显式开启。"""
+    """未读工作流默认执行全部动作；只有显式 ``--no-*`` 才关闭。
+
+    解析器把这四个开关的缺省留空，以便清理等工作流仍能识别“显式传入的授权选项”
+    并拒绝。这里只对 unread-messages 与 unread-reply 把缺省补成 True；用户显式
+    给出的 True/False 保持不变。
+    """
 
     if getattr(args, "command", None) != "workflow":
         return
-    if getattr(args, "authorize_replies", None) is None:
-        args.authorize_replies = getattr(args, "workflow_id", None) == "unread-reply"
+    if getattr(args, "workflow_id", None) not in {"unread-messages", "unread-reply"}:
+        return
+    for attribute in _UNREAD_AUTHORIZATION_FLAGS:
+        if getattr(args, attribute, None) is None:
+            setattr(args, attribute, True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
