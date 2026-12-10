@@ -578,7 +578,7 @@ def decide_hr_intent(
     salary_related = "salary" in sub_intents or bool(_SALARY_TERMS.search(target_text))
     salary_ask = bool(_SALARY_ASK.search(target_text))
     salary_insisted = salary_ask and _salary_insisted(messages, target)
-    salary_floor = getattr(settings, "salary_floor_k", None)
+    salary_floor = profile.salary_floor_k
     salary_ceiling = _parse_salary_ceiling(messages)
     below_salary_floor = (
         salary_floor is not None

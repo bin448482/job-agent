@@ -949,18 +949,18 @@ python -m unittest discover -s tests -v
 
 数字披露兜底：程序在草稿最终校验前扫描薪资相关草稿正文，命中 `\d+[kK千万元]` 或 `\d+[-~到至]\d+` 等形式时丢弃草稿并转人工，稳定原因码 `salary_number_disclosure`。推迟回复因此天然不含数字；模型若强行写出数字会被拦下。
 
-低于底线（`SALARY_FLOOR_K`）：
+低于底线（本机画像字段 `salary_floor_k`）：
 
-- 新增本机 `.env` 可选正整数配置 `SALARY_FLOOR_K`，单位千；代码、测试与文档不写具体个人数值，未配置时禁用该筛选。
+- 底线写在本机画像 `llm/profile/profile.local.json` 的可选正整数 `salary_floor_k` 字段（单位千）；代码、测试与文档不写具体个人数值，未设置时禁用该筛选。该字段 2026-12-10 由 `.env` 的 `SALARY_FLOOR_K` 迁入画像：`SALARY_FLOOR_K` 已从 `config/settings.py` 与 `.env.example` 删除、`Settings` 不再含该字段，`.env` 若保留该键会按未知键报错（需删除该行），真实数值只留在忽略的本机画像。
 - `decide_hr_intent` 从非我方消息（最新视口、补读历史、职位卡文本）保守解析薪资区间：只接受唯一的“数字-数字K”或“数字K以上/起”，多区间、歧义或解析不到一律视为未知。
-- 已配置底线且区间上限低于底线时：返回固定婉拒短句（不含数字），`response_mode=draft`（沿用同一套发送授权），`human_reason_codes` 含 `below_salary_floor`，`HrDecision.skip_top_actions=true`，并按既有合同生成人工待办。`skip_top_actions` 是本轮新增的 `HrDecision` 字段，用于标记本会话不执行发简历/换微信/换电话；已接入 `unread_graph` 顶部动作路由，见下节。
-- 解析不到区间或未配置底线时保持原行为正常推进。
+- 画像已设置底线且区间上限低于底线时：返回固定婉拒短句（不含数字），`response_mode=draft`（沿用同一套发送授权），`human_reason_codes` 含 `below_salary_floor`，`HrDecision.skip_top_actions=true`，并按既有合同生成人工待办。`skip_top_actions` 是本轮新增的 `HrDecision` 字段，用于标记本会话不执行发简历/换微信/换电话；已接入 `unread_graph` 顶部动作路由，见下节。
+- 解析不到区间或未设置底线时保持原行为正常推进。
 
 失败原因码：`salary_insisted`（坚持追问转人工）、`salary_number_disclosure`（草稿含薪资数字转人工）、`below_salary_floor`（低于底线固定婉拒并跳过顶部动作）。`salary_requires_human` 仍保留在枚举中兼容历史黄金数据，但运行逻辑不再主动产生。
 
 提示词同步：`llm/prompts/hr_decision/system.md` 版本升为 `hr_decision_v2_20261210_1`，写清三种薪资情形、禁止出现数字与禁止承诺，并明确只有坚持追问才用 `salary_insisted`、不得再输出 `salary_requires_human`。
 
-验证：`tests/test_workflows/test_workflows.py` 新增 `SalaryDecisionTests` 7 方法（合成数据、无真实聊天/画像/凭据），覆盖转述区间不转人工且草稿无数字、直接询问生成推迟草稿、追问问转人工 `salary_insisted`、草稿含数字拒绝为 `salary_number_disclosure`、区间上限低于配置底线得到 `below_salary_floor` + 固定婉拒句 + `skip_top_actions`、未配置底线正常推进、区间不可解析正常推进，并断言固定短句与草稿都不含数字；`python -m unittest discover -s tests -q` 461 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，实机验收未做。
+验证：`tests/test_workflows/test_workflows.py` 新增 `SalaryDecisionTests` 7 方法（合成数据、无真实聊天/画像/凭据），覆盖转述区间不转人工且草稿无数字、直接询问生成推迟草稿、追问问转人工 `salary_insisted`、草稿含数字拒绝为 `salary_number_disclosure`、区间上限低于画像底线得到 `below_salary_floor` + 固定婉拒句 + `skip_top_actions`、未设置底线正常推进、区间不可解析正常推进，并断言固定短句与草稿都不含数字；`python -m unittest discover -s tests -q` 461 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，实机验收未做。
 
 ## 2026-12-10 接线：`skip_top_actions` 接入未读图（离线完成，未实机）
 
@@ -972,3 +972,14 @@ python -m unittest discover -s tests -v
 - 文本回复合同不变：仍按 `--authorize-replies` 决定是否发送草稿，未授权只记录不发送；回复由 `reply` 节点独立执行，不受跳过顶部动作影响。
 - 观测：新增计数 `skipped_below_floor`（本次运行因低于底线跳过顶部动作的会话数，按会话去重，同一会话因新入站重新判定不重复计数），并加入 `monitor.SUMMARY_COUNTS["unread_messages"]`；其他计数语义不变。
 - 验证：`tests/test_workflows/test_workflows.py` 新增 `UnreadSkipTopActionsTests` 9 方法，覆盖跳过分支路由绕开联合审核与三动作、`skip_top_actions` 为假或旧检查点缺字段仍走联合审核与原顺序、终态/恢复优先级、旧原因码识别、落库写入与按会话去重计数、正常决定不计数，以及用假设备动作断言授权回复发送一次、未授权只记录不发送；`python -m unittest discover -s tests/test_workflows -q` 36 方法、`python -m unittest discover -s tests -q` 461 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，实机验收未做。
+
+## 2026-12-10 薪资底线迁入本机画像（离线完成，未实机）
+
+用户确认：薪资底线不写在 `.env`，而是写在本机画像 `llm/profile/profile.local.json`。此前 `SALARY_FLOOR_K` 由 `.env`/`Settings` 读取，现改为画像字段。
+
+- `llm/schemas.py`：`Profile` 新增可选 `salary_floor_k`（正整数或未设置，`<=0`、小数、字符串、布尔均被严格合同拒绝，`repr` 隐藏）。它是本机约束，不进入模型请求、事实投影、可答事实计数或任何日志。
+- `llm/preflight.py`：`load_profile` 经由画像严格合同对 `salary_floor_k` 做正整数校验，非法值统一返回 `profile_invalid`；该字段不参与可答事实数量统计。
+- `workflows/boss/hr_decision.py`：低于底线判断改读 `profile.salary_floor_k`，`profile_path` 加载与直接传 `Profile` 两种入口都生效，不再读 `Settings`。
+- `config/settings.py`、`.env.example`：删除 `SALARY_FLOOR_K` 的默认键、解析与文档说明；`.env` 即使保留该键也不再被读取（会按仓库既有“未知键报错”约定报错，需删除该行）。
+- 测试：`SalaryDecisionTests` 扩为 10 方法，新增“区间上限等于/高于画像底线正常推进”“假 transport 断言请求体不含 `salary_floor_k`”“非法画像底线拒绝”；`tests/test_config.py` 新增“`SALARY_FLOOR_K` 不再被读取（按未知键拒绝）”。
+- 验证：`python -m unittest discover -s tests/test_workflows -q` 39 方法、`python -m unittest discover -s tests -q` 462 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或真实画像，实机验收未做。

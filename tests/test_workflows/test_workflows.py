@@ -6,6 +6,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pydantic import ValidationError
+
 from actions.boss import BossActionError
 from actions.boss.messages import (
     ConversationRef,
@@ -644,8 +646,8 @@ class SalaryDecisionTests(unittest.TestCase):
     DISCLOSURE = "求职智能体代为与您沟通"
     DEFERRAL_REPLY = "目前还在了解阶段，薪资等进入正式流程后再沟通"
 
-    def _profile(self) -> Profile:
-        """构造不含个人事实的合成画像。"""
+    def _profile(self, floor: int | None = None) -> Profile:
+        """构造不含个人事实、可带可选本机薪资底线的合成画像。"""
 
         return Profile(
             schema_version=1,
@@ -655,17 +657,17 @@ class SalaryDecisionTests(unittest.TestCase):
                 first_reply_order="answer_then_disclose",
             ),
             keeps_contact=False,
+            salary_floor_k=floor,
             facts=[],
         )
 
-    def _settings(self, floor: int | None = None) -> Settings:
-        """构造带合成模型配置和可选薪资底线的设置。"""
+    def _settings(self) -> Settings:
+        """构造带合成模型配置的设置。"""
 
         return Settings(
             llm_base_url="http://synthetic.test/v1",
             llm_model="synthetic-model",
             llm_api_key="synthetic-key",
-            salary_floor_k=floor,
         )
 
     def _view(self, *rows: tuple[str, MessageDirection, str]) -> ConversationView:
@@ -713,7 +715,7 @@ class SalaryDecisionTests(unittest.TestCase):
         }
 
     def _decide(self, view: ConversationView, output: dict, floor: int | None = None):
-        """以合成传输驱动一次 HR 决策。"""
+        """以合成传输驱动一次 HR 决策，本机底线由画像提供。"""
 
         def transport(_url, _headers, _body, _timeout):
             """返回固定模型输出的 JSON 封套。"""
@@ -727,8 +729,8 @@ class SalaryDecisionTests(unittest.TestCase):
 
         return decide_hr_intent(
             view,
-            self._profile(),
-            self._settings(floor),
+            self._profile(floor),
+            self._settings(),
             disclosure_status="disclosed",
             transport=transport,
         )
@@ -842,6 +844,72 @@ class SalaryDecisionTests(unittest.TestCase):
         self.assertEqual(decision.response_mode, "draft")
         self.assertNotIn("below_salary_floor", decision.human_reason_codes)
         self.assertFalse(decision.skip_top_actions)
+
+    def test_ceiling_at_or_above_floor_keeps_normal_progression(self):
+        """区间上限等于或高于本机底线时不触发低于底线，正常推进。"""
+
+        target = "岗位薪资8-10K，有兴趣吗？"
+        output = self._model_output("hr-1", target, reply="好的，我想了解一下。")
+        for floor in (10, 8):
+            with self.subTest(floor=floor):
+                result = self._decide(
+                    self._view(("hr-1", MessageDirection.INBOUND, target)),
+                    output,
+                    floor=floor,
+                )
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.response_mode, "draft")
+                self.assertNotIn("below_salary_floor", decision.human_reason_codes)
+                self.assertFalse(decision.skip_top_actions)
+
+    def test_salary_floor_stays_out_of_model_request(self):
+        """本机底线只参与程序侧判断，不进入发送给模型的请求体。"""
+
+        bodies = []
+        target = "岗位薪资8-10K，有兴趣吗？"
+        output = self._model_output("hr-1", target, reply="好的，我想了解一下。")
+
+        def transport(_url, _headers, body, _timeout):
+            """捕获请求体并返回固定模型输出。"""
+
+            bodies.append(body)
+            content = json.dumps(output, ensure_ascii=False)
+            envelope = json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, envelope
+
+        result = decide_hr_intent(
+            self._view(("hr-1", MessageDirection.INBOUND, target)),
+            self._profile(12),
+            self._settings(),
+            disclosure_status="disclosed",
+            transport=transport,
+        )
+
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(len(bodies), 1)
+        self.assertNotIn(b"salary_floor_k", bodies[0])
+
+    def test_profile_rejects_invalid_salary_floor(self):
+        """画像底线必须是正整数或 None，非正、小数、字符串和布尔均非法。"""
+
+        for bad in (0, -1, 30.0, "30", True):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValidationError):
+                    Profile(
+                        schema_version=1,
+                        source=ProfileSource(kind="fact_list_markdown", revision=0),
+                        identity=ProfileIdentity(
+                            disclosure=self.DISCLOSURE,
+                            first_reply_order="answer_then_disclose",
+                        ),
+                        keeps_contact=False,
+                        salary_floor_k=bad,
+                        facts=[],
+                    )
 
 
 class _FakeUnreadRuntime:
