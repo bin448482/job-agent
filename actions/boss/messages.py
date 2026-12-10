@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from actions.device.interface import DeviceError, DeviceKey
 
 from . import navigation
-from .types import BossActionError, ListPage, PageKind, PageState
+from .types import BossActionError, ListPage, MessageLocation, PageKind, PageState
 
 if TYPE_CHECKING:
     from .actions import BossActions
@@ -2504,6 +2504,78 @@ def read_conversation(
     return _view_from_xml(page, xml, expected_ref)
 
 
+def _short_key(value: str) -> str:
+    """把查找目标折叠为不可逆短哈希，便于引用而不泄漏正文。"""
+
+    return sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+def locate_message(
+    actions: BossActions,
+    *,
+    ref: ConversationRef | None = None,
+    message_key: str | None = None,
+    content: str | None = None,
+    deadline: float,
+    operation_id: str,
+) -> MessageLocation:
+    """在当前聊天视口只读定位一条消息，不点击、不滚动、不发送、不写库。
+
+    先读取当前页面，必须识别为 ``PageKind.CHAT``，否则返回
+    ``status="unsupported_page"`` 且零点击；``ref`` 非空时按既有
+    ``_verify_chat_identity`` 核对会话身份，不符返回
+    ``status="identity_mismatch"``（或 ``identity_unavailable``）。查找优先级为
+    ``message_key`` 高于 ``content``：``message_key`` 按消息显式 ID 精确匹配，
+    ``content`` 按裁剪后完全相等匹配（不是子串）。唯一命中返回
+    ``status="found"``；多条命中返回 ``status="ambiguous"`` 并给出
+    ``matched_count``，不挑一条；未命中返回 ``status="not_found"``。两者都为空时
+    只按页面/身份返回 ``status="found"`` 且 ``message=None``。本函数不猜测坐标、
+    不滚动重试、不重复读取。
+    """
+
+    if ref is not None and not isinstance(ref, ConversationRef):
+        raise ValueError("ref must be a ConversationRef or None")
+    if message_key is not None and (
+        not isinstance(message_key, str) or not message_key.strip()
+    ):
+        raise ValueError("message_key must be a non-empty string or None")
+    if content is not None and (not isinstance(content, str) or not content.strip()):
+        raise ValueError("content must be a non-empty string or None")
+    page, xml = _read_page(actions, deadline, operation_id)
+    if page.kind != PageKind.CHAT or xml is None:
+        return MessageLocation("unsupported_page", page, None)
+    if ref is not None:
+        try:
+            _verify_chat_identity(actions, xml, ref, page, operation_id)
+        except BossActionError as error:
+            return MessageLocation(error.reason, page, None)
+    view = _view_from_xml(page, xml, ref)
+    if message_key is None and content is None:
+        # 只证明当前页面与（可选）身份，不声称定位到具体消息。
+        return MessageLocation("found", page, None)
+    if message_key is not None:
+        target = message_key.strip()
+        matches = tuple(
+            message for message in view.messages
+            if (message.message_id or "").strip() == target
+        )
+        query_key = message_key
+    else:
+        target = content.strip()
+        matches = tuple(
+            message for message in view.messages
+            if (message.content or "").strip() == target
+        )
+        query_key = content
+    if not matches:
+        return MessageLocation("not_found", page, None)
+    if len(matches) > 1:
+        return MessageLocation("ambiguous", page, None, matched_count=len(matches))
+    return MessageLocation(
+        "found", page, matches[0], matched_count=1, target_key=_short_key(query_key),
+    )
+
+
 def _message_overlap(messages: tuple[Message, ...]) -> tuple[str, ...]:
     """生成不含正文的消息视口重叠指纹，不宣称其为稳定消息 ID。"""
 
@@ -2568,6 +2640,7 @@ __all__ = [
     "ConversationView",
     "open_conversation",
     "read_conversation",
+    "locate_message",
     "read_conversation_list",
     "scroll_conversation",
     "scroll_conversations",

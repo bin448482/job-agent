@@ -2049,6 +2049,96 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(scrolled.ui_xml, changed)
         self.assertEqual(scrolled.screenshot, scroll_device.screen_png)
 
+    def test_locate_message_finds_by_key_and_exact_content(self) -> None:
+        """按消息显式 ID 或裁剪后完全相等的正文定位唯一消息，子串不命中，零点击。"""
+
+        chat = _send_chat_xml(outbound=("第一条", "第二条"), message_ids=("m1", "m2"))
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-found", log_dir=log_dir)
+            device = _FakeDevice(trace, [chat])
+            actions = BossActions(device)
+            by_key = actions.locate_message(timeout_s=2.0, message_key="m1")
+            by_content = actions.locate_message(timeout_s=2.0, content="第二条")
+            substring = actions.locate_message(timeout_s=2.0, content="第一")
+
+        self.assertEqual(by_key.status, "found")
+        self.assertEqual(by_key.page.kind, PageKind.CHAT)
+        self.assertEqual(by_key.message.message_id, "m1")
+        self.assertEqual(by_key.message.content, "第一条")
+        self.assertEqual(by_key.matched_count, 1)
+        self.assertEqual(by_key.target_key, messages._short_key("m1"))
+        self.assertEqual(by_content.status, "found")
+        self.assertEqual(by_content.message.message_id, "m2")
+        self.assertEqual(by_content.message.content, "第二条")
+        self.assertEqual(by_content.target_key, messages._short_key("第二条"))
+        self.assertEqual(substring.status, "not_found")
+        self.assertIsNone(substring.message)
+        self.assertFalse(any(
+            call[0] in {"tap", "swipe", "input_text", "prepare_text_input", "press_key", "long_press"}
+            for call in device.calls
+        ))
+
+    def test_locate_message_reports_ambiguous_and_not_found(self) -> None:
+        """相同正文的多条命中不挑一条，返回 ambiguous 与命中数；缺失返回 not_found。"""
+
+        chat = _send_chat_xml(outbound=("重复", "重复"), message_ids=("d1", "d2"))
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-ambiguous", log_dir=log_dir)
+            device = _FakeDevice(trace, [chat])
+            actions = BossActions(device)
+            ambiguous = actions.locate_message(timeout_s=2.0, content="重复")
+            missing = actions.locate_message(timeout_s=2.0, message_key="missing")
+
+        self.assertEqual(ambiguous.status, "ambiguous")
+        self.assertIsNone(ambiguous.message)
+        self.assertEqual(ambiguous.matched_count, 2)
+        self.assertIsNone(ambiguous.target_key)
+        self.assertEqual(missing.status, "not_found")
+        self.assertIsNone(missing.message)
+        self.assertEqual(missing.matched_count, 0)
+        self.assertFalse(any(
+            call[0] in {"tap", "swipe", "input_text", "prepare_text_input", "press_key", "long_press"}
+            for call in device.calls
+        ))
+
+    def test_locate_message_enforces_chat_page_identity_and_page_only(self) -> None:
+        """非聊天页与身份不符在点击前返回状态；空条件只证明页面/身份，零点击。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-non-chat", log_dir=log_dir)
+            device = _FakeDevice(trace, [_messages_xml()])
+            non_chat = BossActions(device).locate_message(timeout_s=2.0, message_key="m1")
+        self.assertEqual(non_chat.status, "unsupported_page")
+        self.assertIsNone(non_chat.message)
+        self.assertFalse(any(
+            call[0] in {"tap", "swipe", "input_text", "prepare_text_input", "press_key", "long_press"}
+            for call in device.calls
+        ))
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-identity", log_dir=log_dir)
+            device = _FakeDevice(trace, [_send_chat_xml(contact="另一位联系人")])
+            mismatch = BossActions(device).locate_message(
+                timeout_s=2.0, ref=ref, message_key="m1",
+            )
+        self.assertEqual(mismatch.status, "identity_mismatch")
+        self.assertIsNone(mismatch.message)
+        self.assertFalse(any(
+            call[0] in {"tap", "swipe", "input_text", "prepare_text_input", "press_key", "long_press"}
+            for call in device.calls
+        ))
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-locate-page-only", log_dir=log_dir)
+            device = _FakeDevice(trace, [_send_chat_xml()])
+            page_only = BossActions(device).locate_message(timeout_s=2.0, ref=ref)
+        self.assertEqual(page_only.status, "found")
+        self.assertEqual(page_only.page.kind, PageKind.CHAT)
+        self.assertIsNone(page_only.message)
+        self.assertEqual(page_only.matched_count, 0)
+        self.assertIsNone(page_only.target_key)
+
     def test_parse_conversation_list_matches_direct_read_without_device_access(self) -> None:
         """复用已取得证据的解析与直接读取一致，且不额外访问设备。"""
 
