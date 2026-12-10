@@ -1,0 +1,351 @@
+"""发送本地 Inbox 的单条人工回复并审计核验结果。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import time
+from typing import Literal
+
+from actions.boss import BossActions
+from actions.boss.messages import (
+    ConversationRef,
+    MessageDirection,
+    send_text,
+)
+from actions.boss.types import BossActionError
+from database.queries import get_inbox_item, pending_followups_for_conversation
+from workflows.boss.inbox_verify import InboxVerifyInput, run_inbox_verify
+from workflows.boss.unread_capture import _target_message_key, message_key_for
+from workflows.context import RunContext
+from workflows.records import (
+    RecordError,
+    VerifiedOutbound,
+    mark_followup_superseded,
+    record_hr_followup_reply_result,
+    reserve_hr_followup_reply,
+    resolve_hr_followup,
+)
+
+
+@dataclass(frozen=True)
+class InboxReplyInput:
+    """保存 CLI 选中的待办、设备和未经改写的回复文本。"""
+
+    item_id: str
+    conversation_key: str
+    message_key: str
+    followup_ids: tuple[int, ...]
+    contact_name: str
+    company: str | None
+    preview_hash: str | None
+    serial: str
+    operation_id: str
+    text: str
+
+    def __post_init__(self) -> None:
+        """拒绝不完整身份、待办 ID 或空白回复。"""
+
+        if any(not isinstance(value, str) or not value.strip() for value in (
+            self.item_id, self.conversation_key, self.message_key,
+            self.contact_name, self.serial, self.operation_id,
+        )):
+            raise ValueError("inbox_reply_input_invalid")
+        if self.company is not None and not isinstance(self.company, str):
+            raise ValueError("inbox_reply_company_invalid")
+        if self.preview_hash is not None and not isinstance(self.preview_hash, str):
+            raise ValueError("inbox_reply_preview_hash_invalid")
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise ValueError("inbox_reply_text_invalid")
+        if (not isinstance(self.followup_ids, tuple) or not self.followup_ids
+                or any(type(value) is not int or value < 1 for value in self.followup_ids)
+                or len(set(self.followup_ids)) != len(self.followup_ids)):
+            raise ValueError("inbox_reply_followup_ids_invalid")
+
+
+@dataclass(frozen=True)
+class InboxReplyResult:
+    """返回脱敏发送状态、审计键和本次待办关闭计数。"""
+
+    status: Literal["sent", "unknown", "not_performed", "blocked"]
+    reason_code: str | None
+    operation_id: str
+    reply_decision_id: int | None = None
+    outbound_message_key: str | None = None
+    answered_count: int = 0
+    superseded_count: int = 0
+
+
+def _result(
+    request: InboxReplyInput,
+    status: Literal["sent", "unknown", "not_performed", "blocked"],
+    reason: str | None,
+    *,
+    decision_id: int | None = None,
+    outbound_key: str | None = None,
+    answered: int = 0,
+    superseded: int = 0,
+) -> InboxReplyResult:
+    """集中组装不包含正文与路径的 CLI 结果。"""
+
+    return InboxReplyResult(
+        status, reason, request.operation_id, decision_id, outbound_key,
+        answered, superseded,
+    )
+
+
+def _close_external_reply(
+    ctx: RunContext,
+    pending: list[dict],
+    latest_key: str,
+    outbound_keys: list[str],
+) -> tuple[int, int]:
+    """将核验发现的手机手动答复审计为已答，并关闭更早片段。"""
+
+    answered = superseded = 0
+    for followup in pending:
+        if followup["message_key"] == latest_key:
+            answered += int(resolve_hr_followup(
+                ctx, followup["followup_id"], result="answered",
+                note="verified_external_outbound:" + ",".join(outbound_keys),
+            ))
+        else:
+            superseded += int(mark_followup_superseded(
+                ctx, followup["followup_id"], reason="newer_inbound_replied",
+            ))
+    return answered, superseded
+
+
+def _verified_outbound(
+    actions: BossActions,
+    request: InboxReplyInput,
+    *,
+    deadline: float,
+    ctx: RunContext,
+) -> VerifiedOutbound | None:
+    """重读发送后的聊天，只接受目标入站之后唯一的原文出站。"""
+
+    ref = ConversationRef(
+        message_id=request.preview_hash, contact=request.contact_name,
+        company=request.company,
+    )
+    view = actions.read_conversation(
+        timeout_s=max(0.0, deadline - time.monotonic()), expected_ref=ref,
+    )
+    if view.latest_tail_visible is not True:
+        return None
+    latest = _target_message_key(
+        list(view.messages), ref=ref, conversation_key=request.conversation_key,
+        history_start=view.history_start_visible,
+    )
+    if latest != request.message_key:
+        return None
+    inbound_index = max(
+        (index for index, message in enumerate(view.messages)
+         if message.direction == MessageDirection.INBOUND and message.content),
+        default=-1,
+    )
+    matches = [
+        message for message in view.messages[inbound_index + 1:]
+        if message.direction == MessageDirection.OUTBOUND
+        and message.type.value == "text"
+        and message.content == request.text
+    ]
+    if len(matches) != 1:
+        return None
+    message_key = message_key_for(ref, request.conversation_key, matches[0])
+    if message_key is None:
+        return None
+    return VerifiedOutbound(
+        message_key=message_key,
+        conversation_key=request.conversation_key,
+        platform="boss",
+        direction="outbound",
+        message_type="text",
+        content=request.text,
+        observed_at=ctx.now_local(),
+        classification="new_outbound_verified",
+    )
+
+
+def run_inbox_reply(
+    request: InboxReplyInput,
+    *,
+    ctx: RunContext,
+    actions: BossActions,
+    keyboard_package: str,
+    timeout_s: float = 90.0,
+) -> InboxReplyResult:
+    """重新核对待办后至多发送一次；设备 serial 锁由 CLI 公共 dispatch 持有。"""
+
+    if not isinstance(request, InboxReplyInput):
+        raise ValueError("inbox_reply_input_invalid")
+    if not isinstance(ctx, RunContext) or ctx.operation_id != request.operation_id:
+        raise ValueError("inbox_reply_context_invalid")
+    if getattr(actions.device, "serial", None) != request.serial:
+        raise ValueError("inbox_reply_serial_mismatch")
+    if not isinstance(keyboard_package, str) or not keyboard_package.strip():
+        raise ValueError("inbox_reply_keyboard_package_invalid")
+    if type(timeout_s) not in (int, float) or timeout_s <= 0:
+        raise ValueError("inbox_reply_timeout_invalid")
+
+    item = get_inbox_item(ctx.connection, request.item_id)
+    if (item is None or item["conversation_key"] != request.conversation_key
+            or item["message_key"] != request.message_key
+            or item["contact_name"] != request.contact_name
+            or item["company"] != request.company):
+        return _result(request, "not_performed", "inbox_item_changed")
+    pending = pending_followups_for_conversation(ctx.connection, request.conversation_key)
+    selected = [row for row in pending if row["followup_id"] in request.followup_ids]
+    target = next((row for row in selected if row["message_key"] == request.message_key), None)
+    if target is None or len(selected) != len(request.followup_ids):
+        return _result(request, "not_performed", "followup_changed")
+
+    known_outbound = frozenset(
+        row["message_key"] for row in item["context"]
+        if row.get("direction") == "outbound" and isinstance(row.get("message_key"), str)
+    )
+    verify_request = InboxVerifyInput(
+        item_id=request.item_id,
+        conversation_key=request.conversation_key,
+        message_key=request.message_key,
+        followup_id=target["followup_id"],
+        contact_name=request.contact_name,
+        company=request.company,
+        preview_hash=request.preview_hash,
+        serial=request.serial,
+        operation_id=request.operation_id,
+    )
+    deadline = time.monotonic() + float(timeout_s)
+    try:
+        verified = run_inbox_verify(
+            verify_request, actions=actions,
+            timeout_s=max(0.001, deadline - time.monotonic()),
+            known_outbound_keys=known_outbound,
+        )
+        if verified.status == "superseded":
+            mark_followup_superseded(
+                ctx, target["followup_id"], reason="newer_inbound_requires_sync",
+            )
+            return _result(request, "not_performed", "newer_inbound_requires_sync")
+        if verified.status != "verified":
+            status = "blocked" if verified.status == "blocked" else "not_performed"
+            return _result(request, status, verified.reason_code or verified.status)
+        if verified.unmatched_outbound_message_keys:
+            answered, superseded = _close_external_reply(
+                ctx, pending, verified.latest_inbound_message_key or "",
+                verified.unmatched_outbound_message_keys,
+            )
+            return _result(
+                request, "not_performed", "answered_external",
+                answered=answered, superseded=superseded,
+            )
+        if verified.latest_inbound_message_key != request.message_key:
+            return _result(request, "not_performed", "latest_inbound_changed")
+    except RecordError as error:
+        return _result(request, "not_performed", error.reason)
+
+    try:
+        decision_id, created = reserve_hr_followup_reply(
+            ctx, request.message_key, target["followup_id"],
+        )
+    except RecordError as error:
+        return _result(request, "not_performed", error.reason)
+    if not created:
+        return _result(request, "unknown", "reply_already_reserved", decision_id=decision_id)
+
+    ref = ConversationRef(
+        message_id=request.preview_hash, contact=request.contact_name,
+        company=request.company,
+    )
+    latest_review = None
+
+    def review_before_click() -> bool:
+        """Repeat the read-only freshness check after exact text entry, before send."""
+
+        nonlocal latest_review
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        latest_review = run_inbox_verify(
+            verify_request, actions=actions, timeout_s=remaining,
+            known_outbound_keys=known_outbound,
+        )
+        return (
+            latest_review.status == "verified"
+            and latest_review.latest_inbound_message_key == request.message_key
+            and not latest_review.unmatched_outbound_message_keys
+        )
+
+    try:
+        sent = send_text(
+            actions, ref, request.text, keyboard_package=keyboard_package,
+            before_send=review_before_click, verify_identity=False,
+            deadline=deadline, operation_id=request.operation_id,
+        )
+    except BossActionError as error:
+        state = "unknown" if error.effect_may_have_occurred else "not_performed"
+        try:
+            record_hr_followup_reply_result(ctx, decision_id, state)
+        except RecordError as record_error:
+            return _result(request, "unknown", record_error.reason, decision_id=decision_id)
+        if latest_review is not None and latest_review.status == "superseded":
+            mark_followup_superseded(
+                ctx, target["followup_id"], reason="newer_inbound_requires_sync",
+            )
+        elif latest_review is not None and latest_review.unmatched_outbound_message_keys:
+            answered, superseded = _close_external_reply(
+                ctx, pending, latest_review.latest_inbound_message_key or "",
+                latest_review.unmatched_outbound_message_keys,
+            )
+            return _result(
+                request, "not_performed", "answered_external",
+                decision_id=decision_id, answered=answered, superseded=superseded,
+            )
+        return _result(request, "unknown" if state == "unknown" else "not_performed",
+                       error.reason, decision_id=decision_id)
+
+    if sent.status != "performed":
+        state = "unknown" if sent.status == "unknown" else "not_performed"
+        try:
+            record_hr_followup_reply_result(ctx, decision_id, state)
+        except RecordError as error:
+            return _result(request, "unknown", error.reason, decision_id=decision_id)
+        if latest_review is not None and latest_review.status == "superseded":
+            mark_followup_superseded(
+                ctx, target["followup_id"], reason="newer_inbound_requires_sync",
+            )
+        elif latest_review is not None and latest_review.unmatched_outbound_message_keys:
+            answered, superseded = _close_external_reply(
+                ctx, pending, latest_review.latest_inbound_message_key or "",
+                latest_review.unmatched_outbound_message_keys,
+            )
+            return _result(
+                request, "not_performed", "answered_external",
+                decision_id=decision_id, answered=answered, superseded=superseded,
+            )
+        return _result(request, state, sent.reason or state, decision_id=decision_id)
+
+    try:
+        evidence = _verified_outbound(actions, request, deadline=deadline, ctx=ctx)
+    except BossActionError:
+        evidence = None
+    if evidence is None:
+        try:
+            record_hr_followup_reply_result(ctx, decision_id, "unknown")
+        except RecordError as error:
+            return _result(request, "unknown", error.reason, decision_id=decision_id)
+        return _result(request, "unknown", "outbound_evidence_unavailable", decision_id=decision_id)
+    try:
+        record_hr_followup_reply_result(ctx, decision_id, "sent", evidence=evidence)
+    except RecordError as error:
+        return _result(request, "unknown", error.reason, decision_id=decision_id)
+    answered_count = sum(row["message_key"] == request.message_key for row in pending)
+    superseded_count = sum(row["message_key"] != request.message_key for row in pending)
+    return _result(
+        request, "sent", None, decision_id=decision_id,
+        outbound_key=evidence.message_key, answered=answered_count,
+        superseded=superseded_count,
+    )
+
+
+__all__ = ["InboxReplyInput", "InboxReplyResult", "run_inbox_reply"]
