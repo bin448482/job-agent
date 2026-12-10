@@ -419,8 +419,8 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
         self.assertEqual(result.initial_messages[0].direction, messages.MessageDirection.SYSTEM)
 
-    def test_start_conversation_requires_dialog_confirmation_and_chat_identity(self) -> None:
-        """已沟通过职位经明确确认后仍须核对聊天联系人和职位公司。"""
+    def test_start_conversation_requires_dialog_confirmation(self) -> None:
+        """已沟通过职位须经明确确认；聊天联系人与详情不同不再拦截沟通。"""
 
         dialog = (
             '<hierarchy><node resource-id="dialog" text="已沟通过"/>'
@@ -437,12 +437,12 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
 
         with tempfile.TemporaryDirectory() as log_dir:
-            trace = TraceContext.create("b2-contact-mismatch", log_dir=log_dir)
+            trace = TraceContext.create("b2-contact-display", log_dir=log_dir)
             device = _FakeDevice(trace, [_job_detail_xml(), _send_chat_xml(contact="另一位联系人")])
-            with self.assertRaises(BossActionError) as raised:
-                BossActions(device).start_conversation(ref, timeout_s=2.0)
-        self.assertEqual(raised.exception.reason, "identity_mismatch")
-        self.assertTrue(raised.exception.effect_may_have_occurred)
+            result = BossActions(device).start_conversation(ref, timeout_s=2.0)
+        self.assertEqual(result.mode, "new_contact")
+        self.assertEqual(result.ref.contact, "另一位联系人")
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
 
     def test_start_conversation_shares_agency_role_and_client_company_semantics(self) -> None:
         """B2 沟通前与 B1 共用“人才经纪人”和“客户公司：”语义，代理机构不冒充公司。"""
@@ -532,8 +532,8 @@ class BossMessagesTests(unittest.TestCase):
         self.assertTrue(raised.exception.effect_may_have_occurred)
         self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
 
-    def test_start_conversation_rejects_chat_contact_different_from_verified_detail(self) -> None:
-        """聊天联系人必须与已核验详情招聘者一致，列表缺字段时不降低唯一性要求。"""
+    def test_start_conversation_accepts_chat_contact_different_from_detail(self) -> None:
+        """聊天联系人与详情招聘者不同时以聊天头实读联系人为准，不再拦截沟通。"""
 
         ref = JobRef(title="合成职位甲", company="星海客户公司")
         detail = _job_detail_xml(
@@ -543,13 +543,12 @@ class BossMessagesTests(unittest.TestCase):
             company="星海客户公司", job="合成职位甲", contact="周岚",
         )
         with tempfile.TemporaryDirectory() as log_dir:
-            trace = TraceContext.create("b2-contact-mismatch", log_dir=log_dir)
+            trace = TraceContext.create("b2-contact-display", log_dir=log_dir)
             device = _FakeDevice(trace, [detail, chat])
-            with self.assertRaises(BossActionError) as raised:
-                BossActions(device).start_conversation(ref, timeout_s=2.0)
+            result = BossActions(device).start_conversation(ref, timeout_s=2.0)
 
-        self.assertEqual(raised.exception.reason, "identity_mismatch")
-        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(result.mode, "new_contact")
+        self.assertEqual(result.ref.contact, "周岚")
         self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
 
     def test_send_text_verifies_exact_draft_and_new_outbound_delta_once(self) -> None:

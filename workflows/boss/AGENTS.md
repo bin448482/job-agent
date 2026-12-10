@@ -118,4 +118,4 @@
 
 2026-12-10 回复前上下文核对忽略平台提示行（离线完成，未实机）：`unread_messages._same_context` 比较快照与重读视口时，双方均过滤 `direction=system` 的消息；业务消息顺序、稳定 ID、方向、类型或正文变化仍触发重新采集/判断，空业务快照仍不视为匹配。用于避免平台时间范围提示行显隐导致无意义的二次采集；不修改 `conversation_key`/证据持久化语义。未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，实机复验未做。
 
-2026-12-10 新职位批次不再因列表与详情展示字段不一致暂停（动作层变更，未实机复验）：`actions/boss/jobs.py` 删除 `_read_detail` 的 `expected_ref` 比对，`messages.py::start_conversation` 改用 `_restore_detail_fields` 只回滚读取详情字段而不与列表比较，因此 `open_job` 不再因标题/公司/招聘者展示差异返回 `identity_mismatch`/`identity_unavailable`，工作流侧无需改动；详情滚动冲突、沟通后聊天身份核验与发送核验不变。合成回归更新 `test_boss_jobs`/`test_boss_messages` 对应用例，全量 452 项通过；本轮未操作手机，重新跑批仍须用户授权并以实机结果为准。
+2026-12-10 新职位批次不再因列表与详情展示字段不一致暂停（动作层变更，未实机复验）：`actions/boss/jobs.py` 删除 `_read_detail` 的 `expected_ref` 比对，`messages.py::start_conversation` 改用 `_restore_detail_fields` 只回滚读取详情字段而不与列表比较，因此 `open_job` 不再因标题/公司/招聘者展示差异返回 `identity_mismatch`/`identity_unavailable`，工作流侧 `new_jobs` 发送同步改传 `verify_identity=False`；详情滚动冲突不变。复测在聊天阶段又因详情公司与聊天副标题公司不一致触发 `identity_mismatch`（沟通已点击、留 unknown），故 `start_conversation` 的聊天展示比对同日一并删除，仅保留职位/公司/联系人可用性要求。合成回归更新 `test_boss_jobs`/`test_boss_messages` 对应用例，全量通过；本轮未操作手机，重新跑批仍须用户授权并以实机结果为准。

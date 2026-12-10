@@ -173,7 +173,7 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
-2026-12-10 删除新职位列表与详情展示字段比对：实机批次（operation 5cc486b6a3cd4985838d4a78a488c996）成功 1 个后，因第二个职位招聘者展示后缀未剥离触发 `identity_mismatch` 整批暂停；脱敏复比确认标题/公司一致、招聘者仅角色后缀差异。用户决定完全删除点击前后一致性判定——B1 `_read_detail` 删除 `expected_ref` 比对、B2 改用 `_restore_detail_fields` 只回滚读取详情字段；点击前唯一重定位、详情页确认、详情滚动冲突与聊天/发送身份核验保留。合成回归更新 `tests.test_boss_jobs`/`tests.test_boss_messages` 对应用例，全量 452 tests 通过；本轮未操作手机、未实机复验，不宣称新职位批次通过。
+2026-12-10 删除新职位列表与详情展示字段比对：实机批次（operation 5cc486b6a3cd4985838d4a78a488c996）成功 1 个后，因第二个职位招聘者展示后缀未剥离触发 `identity_mismatch` 整批暂停；脱敏复比确认标题/公司一致、招聘者仅角色后缀差异。用户决定完全删除点击前后一致性判定——B1 `_read_detail` 删除 `expected_ref` 比对、B2 改用 `_restore_detail_fields` 只回滚读取详情字段；复测又在聊天阶段因详情公司与聊天副标题公司互不包含触发同一误判（沟通已点击后 unknown 暂停），故同日一并删除 `start_conversation` 聊天展示比对且新职位发送改走 `verify_identity=False`，点击前唯一重定位、详情页确认与详情滚动冲突保留。合成回归更新 `tests.test_boss_jobs`/`tests.test_boss_messages` 对应用例，全量通过；本轮未操作手机、未实机复验，不宣称新职位批次通过。
 
 2026-12-07 B2 会话联系人缺失修正：`start_conversation` 使用已核验详情招聘者/职位/公司补齐列表可能缺失的字段；聊天页显示联系人时必须与详情招聘者一致，不同报 `identity_mismatch`（effect=true）；聊天和详情都没有联系人时在返回前报 `identity_unavailable`（effect=true），不得返回无联系人成功对象让 `save_conversation_start` 事后失败。`records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；沟通点击后的身份错误仍由工作流记为 unknown、暂停且不重放，历史 unknown 决定不清除。合成回归新增 3 方法覆盖详情兜底、无联系人拒绝和聊天联系人冲突；`tests.test_boss_messages` 40 方法、全量 220 tests 通过；本轮未操作手机、未连接真实库、未使用真实素材。
 

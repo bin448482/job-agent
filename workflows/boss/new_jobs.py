@@ -456,11 +456,14 @@ def run_new_job_batch(
                 json.dumps({"sha256": greeting_hash, "characters": len(greeting)}, sort_keys=True),
             )
             try:
+                # 不再按聊天展示字段核验身份：会话已由当前详情的沟通按钮打开，
+                # 聊天头与详情的公司/联系人展示并不等价（verify_identity=False）。
                 sent = actions.send_text(
                     started.ref,
                     greeting,
                     keyboard_package=keyboard_package,
                     timeout_s=_remaining_timeout(ctx),
+                    verify_identity=False,
                 )
                 _phase(journal, "send_text", status=sent.status if sent.status else "ok")
             except TimeoutError:

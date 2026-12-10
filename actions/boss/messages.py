@@ -1911,7 +1911,7 @@ def start_conversation(
     deadline: float,
     operation_id: str,
 ) -> ConversationStartResult:
-    """读取职位详情字段后进入新沟通或已有会话，并验证聊天身份。"""
+    """读取职位详情字段后进入新沟通或已有会话，不再与聊天展示字段比对。"""
 
     from . import jobs
     from .jobs import JobRef
@@ -1962,16 +1962,16 @@ def start_conversation(
 
     company = detail_fields.get("company") or ref.company
     job = detail_fields.get("title") or ref.title
-    # 列表卡片可能缺少招聘者字段；以详情实读招聘者作为聊天核对和会话联系人基准。
+    # 列表卡片可能缺少招聘者字段；以详情实读招聘者作为联系人基准。
     detail_recruiter = detail_fields.get("recruiter") or ref.recruiter
-    expected = ConversationRef(contact=detail_recruiter, company=company, job=job)
-    _verify_chat_identity(actions, chat_xml, expected, chat_page, operation_id)
-    chat_root = ET.fromstring(chat_xml)
-    labels = _all_labels(chat_root)
-    if not job or not _contains_identity(labels, job):
+    # 不再将聊天页展示字段与详情字段比对：沟通按钮来自当前详情页，客户端据此
+    # 打开会话；聊天头与详情的公司/联系人展示并不等价。仅要求职位与公司可由
+    # 详情或列表解析得到，缺失时仍按既有错误码保留现场。
+    if not job:
         raise _error(actions, "job_identity_unavailable", operation_id, chat_page, effect=True)
-    if not company or not _contains_identity(labels, company, company=True):
+    if not company:
         raise _error(actions, "company_identity_unavailable", operation_id, chat_page, effect=True)
+    chat_root = ET.fromstring(chat_xml)
 
     header_nodes = tuple(
         node for node in chat_root.iter()
