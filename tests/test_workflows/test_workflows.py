@@ -3,6 +3,8 @@
 import json
 import re
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from actions.boss import BossActionError
 from actions.boss.messages import (
@@ -24,6 +26,7 @@ from workflows import (
     records,
 )
 from workflows.boss.hr_decision import _BELOW_FLOOR_REFUSAL, decide_hr_intent
+from workflows.boss import unread_graph
 from workflows.boss.unread_capture import collect_conversation_history
 from workflows.context import RunContext
 from workflows.decision import run_workflow
@@ -839,6 +842,266 @@ class SalaryDecisionTests(unittest.TestCase):
         self.assertEqual(decision.response_mode, "draft")
         self.assertNotIn("below_salary_floor", decision.human_reason_codes)
         self.assertFalse(decision.skip_top_actions)
+
+
+class _FakeUnreadRuntime:
+    """未读图节点的最小假运行时，只提供决定持久化与回复节点需要的属性。"""
+
+    def __init__(self, *, authorize_replies=False):
+        """建立独立计数、断点替身与本进程结果存储。"""
+
+        self.ctx = RunContext(connection=None, operation_id="op-synthetic", max_seconds=120)
+        self.counts = unread_graph._base_counts()
+        self.checkpoint = SimpleNamespace(update=lambda *args, **kwargs: None)
+        self.authorize_replies = authorize_replies
+        self.authorize_actions = {"resume": True, "wechat": True, "phone": True}
+        self.keyboard_package = "synthetic.ime"
+        self.scratch = {}
+        self.actions = None
+
+    def owner_ctx(self, state):
+        """本次运行的根 operation 上下文即可，不再重定向。"""
+
+        return self.ctx
+
+    def get_scratch(self, handle):
+        """按句柄取回本进程暂存的私有结果。"""
+
+        return self.scratch.get(handle) if isinstance(handle, str) else None
+
+    def drop_scratch(self, handle):
+        """删除已消费的私有结果句柄。"""
+
+        if isinstance(handle, str):
+            self.scratch.pop(handle, None)
+
+    def record_phase(self, phase, started_at, status, *, wait_ms=None):
+        """`@_timed` 节点包装会记录阶段耗时；测试不关心计时。"""
+
+        return None
+
+
+class UnreadSkipTopActionsTests(unittest.TestCase):
+    """低于本机薪资底线时跳过顶部三动作的路由、计数与回复授权合同。"""
+
+    def test_route_bypasses_top_entries_and_actions_when_skip_true(self):
+        """skip_top_actions 为真时即使三入口全授权也直接进入文本回复。"""
+
+        state = {
+            "decision_saved": True, "skip_top_actions": True,
+            "intent": "declined", "top_authorized": True,
+        }
+        for route in (unread_graph._route_after_decide, unread_graph._route_after_persist):
+            with self.subTest(route=getattr(route, "__name__", str(route))):
+                self.assertEqual(route(state), "reply")
+        self.assertNotIn(
+            unread_graph._route_after_decide(state),
+            {"review_top_entries", "resume_action", "wechat_action", "phone_action"},
+        )
+
+    def test_route_keeps_joint_review_when_skip_false_or_missing(self):
+        """标记为假或旧检查点缺字段时仍走联合审核与原三动作顺序。"""
+
+        for state in (
+            {"decision_saved": True, "skip_top_actions": False},
+            {"decision_saved": True},
+        ):
+            with self.subTest(state=state):
+                self.assertEqual(
+                    unread_graph._route_after_decide(state), "review_top_entries")
+                self.assertEqual(
+                    unread_graph._route_after_persist(state), "review_top_entries")
+        self.assertEqual(
+            unread_graph._route_after_top_entries({"skip_top_actions": False}),
+            "resume_action",
+        )
+        self.assertEqual(
+            unread_graph._route_after_action({"skip_top_actions": False}, "resume"),
+            "wechat_action",
+        )
+
+    def test_route_precedence_preserves_existing_terminals(self):
+        """未保存决定、恢复请求与终态优先于跳过分支。"""
+
+        self.assertEqual(
+            unread_graph._route_after_decide(
+                {"decision_saved": False, "skip_top_actions": True}),
+            "finish_conversation",
+        )
+        self.assertEqual(
+            unread_graph._route_after_decide(
+                {"skip_top_actions": True, "recover_stage": "open_capture"}),
+            "recover",
+        )
+        self.assertEqual(
+            unread_graph._route_after_decide(
+                {"skip_top_actions": True, "terminal": "paused"}),
+            "finalize",
+        )
+
+    def test_skip_helper_honors_field_and_legacy_reason_code(self):
+        """决定字段优先；旧记录用与之一并写入的原因码保守识别。"""
+
+        self.assertTrue(unread_graph._skip_top_actions(
+            {"skip_top_actions": True, "human_reason_codes": []}))
+        self.assertTrue(unread_graph._skip_top_actions(
+            {"human_reason_codes": ["below_salary_floor"]}))
+        self.assertFalse(unread_graph._skip_top_actions(
+            {"human_reason_codes": ["salary_insisted"]}))
+
+    def _persist_decision(self, parameters, *, runtime=None, handle="handle-1",
+                          prior_skip=None):
+        """用假运行时执行一次串行决定落库，返回运行时与节点结果。"""
+
+        runtime = runtime or _FakeUnreadRuntime()
+        runtime.scratch[handle] = {
+            "message_key": "synthetic-message",
+            "parameters": parameters,
+            "reply_text": "synthetic reply",
+            "decision_text": "synthetic decision",
+            "mode": parameters.get("response_mode", "draft"),
+        }
+        state = {"hr_decision_result": {"result_handle": handle}}
+        if prior_skip is not None:
+            state["skip_top_actions"] = prior_skip
+        node = unread_graph._UnreadGraphNodes(runtime)
+        with patch.object(unread_graph.records, "save_hr_decision", return_value=None):
+            result = node._persist_decision(
+                state, runtime.ctx, {"result": "performed"})
+        return runtime, result
+
+    def test_persist_marks_skip_and_counts_legacy_reason_once(self):
+        """落库把低于底线决定写成 skip_top_actions 并计一次会话。"""
+
+        runtime, result = self._persist_decision({
+            "response_mode": "draft", "intent": "declined",
+            "human_reason_codes": ["below_salary_floor"],
+        })
+
+        self.assertTrue(result["skip_top_actions"])
+        self.assertTrue(result["decision_saved"])
+        self.assertEqual(runtime.counts["skipped_below_floor"], 1)
+
+    def test_persist_does_not_double_count_same_conversation(self):
+        """同一会话因新入站重新判定时不再重复计数。"""
+
+        runtime = _FakeUnreadRuntime()
+        self._persist_decision(
+            {"response_mode": "draft", "human_reason_codes": ["below_salary_floor"]},
+            runtime=runtime, handle="handle-1",
+        )
+        self._persist_decision(
+            {"response_mode": "draft", "human_reason_codes": ["below_salary_floor"]},
+            runtime=runtime, handle="handle-2", prior_skip=True,
+        )
+
+        self.assertEqual(runtime.counts["skipped_below_floor"], 1)
+
+    def test_persist_normal_decision_keeps_top_actions(self):
+        """未被标记的决定保持 skip_top_actions 为假且不计数。"""
+
+        runtime, result = self._persist_decision({
+            "response_mode": "draft", "human_reason_codes": [],
+            "skip_top_actions": False,
+        })
+
+        self.assertFalse(result["skip_top_actions"])
+        self.assertEqual(runtime.counts["skipped_below_floor"], 0)
+
+    def _reply(self, *, authorize_replies):
+        """在假运行时与假设备动作上执行一次回复节点。"""
+
+        runtime = _FakeUnreadRuntime(authorize_replies=authorize_replies)
+        sent = []
+
+        def read_conversation(*, expected_ref, timeout_s):
+            """返回只含一条入站消息的合成会话，身份与目标一致。"""
+
+            return SimpleNamespace(
+                ref=expected_ref,
+                messages=(
+                    SimpleNamespace(direction=SimpleNamespace(value="inbound")),
+                ),
+            )
+
+        def send_text(ref, text, **kwargs):
+            """记录一次发送，并在发送前触发既有的输入审核回调。"""
+
+            sent.append(text)
+            before = kwargs.get("before_send")
+            if before is not None and not before():
+                raise AssertionError("synthetic before_send rejected")
+            return SimpleNamespace(
+                status="performed", new_outbound_messages=1, reason=None,
+                input_method_restore="restored",
+            )
+
+        runtime.actions = SimpleNamespace(
+            read_conversation=read_conversation, send_text=send_text)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = SimpleNamespace(reference="frame-synthetic")
+        lease = SimpleNamespace(
+            state="reserved", hold=object(), decision_id=7, inflight=False)
+        state = {
+            "target": {"stable_id": "conv-synthetic"},
+            "target_message_key": "synthetic-message",
+            "conversation_key": "synthetic-conversation",
+            "capture_key": "synthetic-capture",
+        }
+        with patch.object(
+                unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(
+                    unread_graph._UnreadGraphNodes, "_review",
+                    lambda *a, **k: SimpleNamespace(
+                        route="proceed", status="passed", observation=None,
+                        reason=None)), \
+                patch.object(unread_graph, "_recast", lambda frame, role, caption: frame), \
+                patch.object(unread_graph, "_same_context", lambda fresh, capture: True), \
+                patch.object(unread_graph, "_fresh_target", lambda *a, **k: True), \
+                patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
+                patch.object(unread_graph.records, "previous_hr_decision", return_value={
+                    "id": 1,
+                    "payload": {
+                        "reply_text": "synthetic reply",
+                        "parameters": {"response_mode": "draft"},
+                    },
+                }), \
+                patch.object(
+                    unread_graph.records, "latest_root_graph_action", return_value=None), \
+                patch.object(unread_graph.records, "reserve_hr_reply", return_value=(1, True)), \
+                patch.object(
+                    unread_graph.records, "reserve_graph_action", return_value=lease), \
+                patch.object(
+                    unread_graph.records, "record_graph_action_result", return_value=None), \
+                patch.object(
+                    unread_graph.records, "mark_graph_action_inflight", return_value=None), \
+                patch.object(unread_graph.records, "latest_hr_reply", return_value={
+                    "id": 1, "action_result": "pending",
+                    "operation_id": "op-synthetic",
+                }), \
+                patch.object(
+                    unread_graph.records, "record_hr_reply_result", return_value=None):
+            result = node.reply(state)
+        return runtime, result, sent
+
+    def test_reply_still_sends_authorized_draft_when_skipping_top_actions(self):
+        """跳过顶部动作的会话仍按 --authorize-replies 发送草稿一次。"""
+
+        runtime, result, sent = self._reply(authorize_replies=True)
+
+        self.assertEqual(result["reply_state"], "sent")
+        self.assertEqual(sent, ["synthetic reply"])
+        self.assertEqual(runtime.counts["replies_sent"], 1)
+
+    def test_reply_records_without_sending_when_replies_unauthorized(self):
+        """未授权回复时只记录决定，不调用发送路径。"""
+
+        runtime, result, sent = self._reply(authorize_replies=False)
+
+        self.assertEqual(result["reply_state"], "not_authorized")
+        self.assertTrue(result["finish_leave_open"])
+        self.assertEqual(sent, [])
+        self.assertEqual(runtime.counts["replies_sent"], 0)
 
 
 if __name__ == "__main__":
