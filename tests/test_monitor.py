@@ -274,6 +274,65 @@ class UnifiedDiagnosisTests(unittest.TestCase):
             "kind": "action", "name": "action", "status": "performed",
         })
 
+    def test_cleanup_point_events_provide_latest_activity(self):
+        """清理点事件显示稳定活动名、保留状态，候选和屏序号不替换活动名。"""
+
+        events = []
+        sequence = [
+            ({"event": "open_messages", "status": "ok"}, "open_messages", "ok"),
+            ({"event": "scan.screen", "count": 3}, "scan.screen", None),
+            ({"event": "candidate", "status": "eligible"}, "scan.screen", None),
+            ({"event": "delete.start"}, "delete.start", "running"),
+            ({"event": "delete.result", "status": "deleted"}, "delete.result", "deleted"),
+        ]
+        for record, name, status in sequence:
+            with self.subTest(event=record["event"]):
+                events.append(record)
+                self.assertEqual(self._report(events)["activity"], {
+                    "kind": "step", "name": name, "status": status,
+                })
+        for event, status, expected in [
+            ("filter_apply", None, None), ("seek_oldest", None, None),
+            ("reserve", None, "running"), ("guard.stop", None, None),
+            ("reserve", "failed", "failed"), ("delete.start", "queued", "queued"),
+        ]:
+            with self.subTest(event=event, status=status):
+                record = {"event": event}
+                if status is not None:
+                    record["status"] = status
+                self.assertEqual(self._report([record])["activity"], {
+                    "kind": "step", "name": event, "status": expected,
+                })
+
+    def test_cleanup_point_events_preserve_open_node_activity(self):
+        """未闭合节点优先于后续清理点事件，节点结束后显示最近点事件。"""
+
+        events = [
+            {"event": "node.start", "node": "cleanup"},
+            {"event": "scan.screen", "count": 2},
+            {"event": "delete.start"},
+            {"event": "delete.result", "status": "deleted"},
+        ]
+        self.assertEqual(self._report(events)["activity"], {
+            "kind": "node", "name": "cleanup", "status": "running",
+        })
+        events.extend([
+            {"event": "node.end", "node": "cleanup", "status": "ok"},
+            {"event": "guard.stop", "status": "stopped"},
+        ])
+        self.assertEqual(self._report(events)["activity"], {
+            "kind": "step", "name": "guard.stop", "status": "stopped",
+        })
+
+    def test_run_boundaries_alone_have_no_activity(self):
+        """只有运行开始和结束时，活动三项保持空值。"""
+
+        report = self._report([
+            {"event": "run.start", "workflow": "message_cleanup"},
+            {"event": "run.end", "status": "ok"},
+        ])
+        self.assertEqual(report["activity"], {"kind": None, "name": None, "status": None})
+
     def test_generic_issue_sources_and_next_action(self):
         """所有通用问题来源有固定优先级文案，停止/失败不猜测业务健康。"""
 
