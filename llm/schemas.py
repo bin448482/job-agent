@@ -17,7 +17,7 @@ HumanReasonCode = Literal[
     "profile_unconfigured", "interview_requires_human", "salary_requires_human",
     "availability_requires_human",
     "attachment_action_requires_todo", "contact_exchange_requires_todo",
-    "disclosure_history_unknown", "same_text_message_identity_ambiguous",
+    "same_text_message_identity_ambiguous",
     "suspicious_information_request", "media_only_requires_review",
     "context_incomplete", "facts_missing", "other_review_required",
     "salary_insisted", "salary_number_disclosure", "below_salary_floor",

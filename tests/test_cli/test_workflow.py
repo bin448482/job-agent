@@ -2035,13 +2035,21 @@ class TestUnreadReplyCommand(unittest.TestCase):
 
     CONVERSATION = "boss:contact:synthetic"
 
-    def _invoke(self, *, status="sent", extra=()):
+    def _invoke(self, *, status="sent", extra=(), conversation=None):
         """用隔离的临时业务库与合成边界运行正式 CLI 路由。"""
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             db_path = root / "business.sqlite3"
-            open_db(db_path).close()
+            connection = open_db(db_path)
+            from database.models import HRConversation
+            from database.queries import insert_model, transaction
+            with transaction(connection):
+                insert_model(connection, HRConversation(
+                    conversation_key=self.CONVERSATION, platform="boss",
+                    contact_name="合成联系人", company="合成公司",
+                ))
+            connection.close()
             settings = Settings(
                 db_path=str(db_path), trace_log_dir=str(root / "logs"),
             )
@@ -2056,17 +2064,21 @@ class TestUnreadReplyCommand(unittest.TestCase):
             ), patch("cli.commands.unread_reply.BossActions"), patch(
                 "cli.commands.unread_reply.RunContext",
             ), patch(
-                "workflows.boss.unread_reply.run_unread_reply",
+                "workflows.boss.unread_graph.run_unread_graph",
                 return_value={
-                    "status": status, "reason": None, "response_mode": "draft",
-                    "intent": "interested", "conversation_key": self.CONVERSATION,
-                    "action_result": "performed", "message_key": "synthetic-key",
-                    "phase_timings": {},
+                    "status": "completed", "stage": "finalized", "reason": None,
+                    "response_mode": "draft", "intent": "interested",
+                    "conversation_key": self.CONVERSATION,
+                    "message_key": "synthetic-key", "phase_timings": {},
+                    "counts": {"replies_sent": int(status == "sent"),
+                               "resume_performed": 1, "wechat_performed": 1,
+                               "phone_performed": 1},
                 },
             ) as runner, patch("sys.stdout", new_callable=StringIO) as stdout:
                 result = main([
                     "workflow", "unread-reply", "--serial", "synthetic",
-                    "--conversation", self.CONVERSATION, "--db", str(db_path), *extra,
+                    "--conversation", conversation or self.CONVERSATION,
+                    "--db", str(db_path), *extra,
                 ])
             return result, stdout.getvalue(), runner
 
@@ -2100,14 +2112,14 @@ class TestUnreadReplyCommand(unittest.TestCase):
         self.assertTrue(runner.call_args.kwargs["authorize_replies"])
 
     def test_no_authorization_disables_single_conversation_reply(self):
-        """显式 --no-authorize-replies 时透传 False，编排走未发送路径。"""
+        """显式 --no-authorize-replies 时透传 False，并以 no_reply 结束。"""
 
         result, output, runner = self._invoke(
             status="not_authorized", extra=("--no-authorize-replies",))
 
-        self.assertEqual(result, 1)
+        self.assertEqual(result, 0)
         self.assertFalse(runner.call_args.kwargs["authorize_replies"])
-        self.assertEqual(json.loads(output)["status"], "not_authorized")
+        self.assertEqual(json.loads(output)["status"], "no_reply")
 
     def test_sent_emits_single_json_line_and_passes_authorization(self):
         """已发送结果输出单行 JSON、退出码 0，并把授权透传给编排入口。"""
@@ -2120,15 +2132,34 @@ class TestUnreadReplyCommand(unittest.TestCase):
         self.assertEqual(payload["status"], "sent")
         self.assertEqual(payload["conversation_key"], self.CONVERSATION)
         self.assertTrue(runner.call_args.kwargs["authorize_replies"])
-        self.assertEqual(runner.call_args.kwargs["conversation"], self.CONVERSATION)
+        self.assertEqual(runner.call_args.kwargs["target_conversation"], self.CONVERSATION)
+        self.assertEqual(payload["actions"], {
+            "resume": "performed", "wechat": "performed",
+            "phone": "performed", "reply": "performed",
+        })
 
     def test_not_authorized_maps_exit_one(self):
-        """not_authorized 结果仍输出单行 JSON，退出码 1。"""
+        """动作完成但没有回复时输出单行 no_reply JSON。"""
 
         result, output, _ = self._invoke(status="not_authorized")
 
+        self.assertEqual(result, 0)
+        self.assertEqual(json.loads(output)["status"], "no_reply")
+
+    def test_unknown_conversation_key_maps_to_not_found_without_running_graph(self):
+        """无法解析的会话键返回 not_found 与跳过动作摘要，不启动图。"""
+
+        result, output, runner = self._invoke(conversation="boss:contact:missing")
+
+        payload = json.loads(output)
         self.assertEqual(result, 1)
-        self.assertEqual(json.loads(output)["status"], "not_authorized")
+        self.assertEqual(payload["status"], "not_found")
+        self.assertEqual(payload["reason"], "conversation_not_found")
+        self.assertEqual(payload["actions"], {
+            "resume": "skipped", "wechat": "skipped",
+            "phone": "skipped", "reply": "skipped",
+        })
+        runner.assert_not_called()
 
     def test_missing_conversation_exits_two_before_device(self):
         """缺少 --conversation 时在任何设备/数据库工作前返回退出码 2。"""

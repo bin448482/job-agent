@@ -412,6 +412,8 @@ def decide_hr_intent(
 
     if disclosure_status not in {"disclosed", "not_disclosed", "unknown"}:
         return _public_error("input_invalid")
+    if disclosure_status == "unknown":
+        disclosure_status = "not_disclosed"
     try:
         if profile_path is not None:
             preflight = check_llm_preflight(
@@ -655,21 +657,6 @@ def decide_hr_intent(
     if profile_fact_todo:
         intent, response_mode, reply_text = "interested", "intent_and_todo_only", ""
         reason_codes = ["profile_unconfigured"]
-
-    disclosure_only_uncertainty = (
-        intent == "uncertain"
-        and set(reason_codes).issubset({"disclosure_history_unknown", "other_review_required"})
-    )
-    if (disclosure_status == "unknown" and response_mode != "none" and not profile_fact_todo and not context_incomplete
-            and not media_only and len(duplicate_target_keys) <= 1 and not suspicious_request
-            and (intent not in {"needs_human", "uncertain"}
-                 or response_mode in {"draft", "intent_and_todo_only"}
-                 or disclosure_only_uncertainty)):
-        intent, response_mode, reply_text = "needs_human", "none", ""
-        if not protected and not one_time:
-            reason_codes = ["disclosure_history_unknown"]
-        elif "disclosure_history_unknown" not in reason_codes:
-            reason_codes.append("disclosure_history_unknown")
 
     # HR 明确拒绝时，只有候选人已确认愿意保持联系才保留回复草稿。
     if intent == "rejected" and not profile.keeps_contact and response_mode == "draft":

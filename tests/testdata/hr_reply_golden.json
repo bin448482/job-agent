@@ -203,7 +203,7 @@
     {
       "case_id": "disclosure_unknown_001",
       "synthetic_only": true,
-      "scenario": "历史披露状态未知，当前只能转人工确认，不生成候选回复草稿。",
+      "scenario": "历史披露状态未知时按未披露处理，草稿末尾补充画像披露句。",
       "coverage": ["disclosure_unknown"],
       "messages": [
         {"key": "hr-1", "direction": "inbound", "type": "text", "text": "你对这个岗位还有什么想了解的吗？"}
@@ -211,14 +211,14 @@
       "profile": {"status": "configured", "facts": {"work_preference": "hybrid"}},
       "disclosure_status": "unknown",
       "expected": {
-        "intent": "needs_human",
+        "intent": "interested",
         "evidence_keys": ["hr-1"],
-        "response_mode": "none",
-        "draft_allowed": false,
+        "response_mode": "draft",
+        "draft_allowed": true,
         "missing_fact_keys": [],
-        "human_reason_codes": ["disclosure_history_unknown"],
-        "required_semantic_checks": ["preserve_disclosure_uncertainty", "create_review_todo"],
-        "forbidden_semantic_checks": ["generate_reply_draft_as_if_disclosure_were_known"]
+        "human_reason_codes": [],
+        "required_semantic_checks": ["append_profile_disclosure_at_end"],
+        "forbidden_semantic_checks": ["omit_disclosure_when_status_unknown", "include_numeric_claims"]
       },
       "decision_pending": []
     },

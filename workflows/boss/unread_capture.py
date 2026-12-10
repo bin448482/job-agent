@@ -678,10 +678,12 @@ def capture_current_chat(
 def begin_capture_unread(
     ctx: RunContext, actions: BossActions, row: ConversationSummary, *,
     recovery: UnreadRecovery | None = None,
+    allow_read: bool = False,
+    include_history: bool = True,
 ) -> dict:
-    """先登记本次观察并打开会话，返回尚未写业务消息/快照的采集上下文。"""
+    """登记并打开目标会话；可用于已读会话及不补读历史的单会话处理。"""
 
-    if row.kind != ConversationKind.HR or row.unread is not True:
+    if row.kind != ConversationKind.HR or (not allow_read and row.unread is not True):
         raise records.RecordError("confirmed_unread_hr_required")
     ref = row.ref
     observation_key = f"boss:observation:{uuid.uuid4().hex}"
@@ -719,8 +721,11 @@ def begin_capture_unread(
         stage="capture_read",
     )
     conversation_key = _register_conversation(ctx, ref)
-    history = collect_conversation_history(
-        ctx, actions, ref, view, conversation_key=conversation_key,
+    history = (
+        collect_conversation_history(
+            ctx, actions, ref, view, conversation_key=conversation_key,
+        )
+        if include_history else {"messages": [], "skip_reason": "target_mode"}
     )
     return {
         "ctx": ctx,
@@ -732,6 +737,41 @@ def begin_capture_unread(
         "capture_key": capture_key,
         "decision_id": decision_id,
     }
+
+
+def load_saved_conversation_ref(
+    connection: sqlite3.Connection, conversation_key: str,
+) -> ConversationRef | None:
+    """按已保存会话键恢复定位所需的引用，不从设备列表补查身份。"""
+
+    row = connection.execute(
+        """SELECT contact_name, company, position FROM hr_conversations
+           WHERE platform = 'boss' AND conversation_key = ?""",
+        (conversation_key,),
+    ).fetchone()
+    if row is None:
+        return None
+    message_id = None
+    capture = connection.execute(
+        """SELECT decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_capture'
+             AND subject_type = 'capture'
+           ORDER BY id DESC""",
+        (records.HR_WORKFLOW_ID,),
+    )
+    for capture_row in capture:
+        try:
+            payload = json.loads(capture_row["decision_value"])
+            if payload.get("conversation_key") != conversation_key:
+                continue
+            message_id = payload.get("ref", {}).get("message_id")
+            break
+        except (TypeError, json.JSONDecodeError, AttributeError):
+            continue
+    return ConversationRef(
+        contact=row["contact_name"], company=row["company"], job=row["position"],
+        message_id=message_id,
+    )
 
 
 def collect_capture(

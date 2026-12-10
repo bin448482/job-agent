@@ -49,6 +49,7 @@ from .unread_capture import (
     capture_current_chat,
     collect_capture,
     commit_capture,
+    load_saved_conversation_ref,
     message_key_for,
     new_capture_keys,
     prepare_capture,
@@ -92,6 +93,7 @@ EXCHANGE_CONFIRM_TYPES = {
 }
 REPLY_INPUT_TYPE = "unread_reply_input"
 REPLY_SEND_TYPE = "unread_reply_send"
+ATTACHMENT_CONTACT_CONFIRMATION = "简历已经发您了，方便的话我们可以进一步沟通。"
 # 恢复旧发现时这些错误表示目标已无法唯一定位，属不可恢复：放弃该发现并继续新扫描，
 # 否则一次中断会让后续每一批都停在 resume_pending。
 _RESUME_ABANDON_REASONS = frozenset({
@@ -127,6 +129,8 @@ class UnreadGraphState(TypedDict, total=False):
     page_kind: str
     surface_action: str | None
     entry_mode: str
+    target_conversation: str | None
+    action_confirmation_pending: bool
     pending_decision_id: int | None
     switch_attempts: int
     max_switch_attempts: int
@@ -413,6 +417,47 @@ def _identity_key(ref: ConversationRef | None) -> str | None:
     return "|".join(identity) if identity else None
 
 
+def _attachment_confirmation_performed(state: UnreadGraphState) -> bool:
+    """判断本次会话是否至少有一个顶部动作明确完成。"""
+
+    return any(state.get(f"{name}_state") == "performed" for name in (
+        "resume", "wechat", "phone",
+    ))
+
+
+def _action_confirmation_required(parameters: dict[str, Any]) -> bool:
+    """仅对附件/联系方式单一人工原因延迟最终回复决定。"""
+
+    reason_codes = parameters.get("human_reason_codes")
+    return (
+        parameters.get("response_mode") == "human_review"
+        and parameters.get("intent") == "needs_human"
+        and isinstance(reason_codes, list)
+        and bool(reason_codes)
+        and set(reason_codes).issubset({
+            "attachment_action_requires_todo", "contact_exchange_requires_todo",
+        })
+    )
+
+
+def _confirmation_reply_text(
+    text: str, connection: sqlite3.Connection, capture_key: Any, profile: Any,
+) -> str | None:
+    """为固定动作确认语按本次快照状态追加披露句并核对正文边界。"""
+
+    capture = records.load_hr_capture(connection, capture_key) if isinstance(capture_key, str) else None
+    if capture is None:
+        return None
+    from .hr_decision import _append_disclosure
+
+    disclosure_status = _disclosure_status(capture, profile)
+    reply = (
+        _append_disclosure(text, profile.identity.disclosure)
+        if disclosure_status in {"unknown", "not_disclosed"} else text
+    )
+    return reply if reply and len(reply) <= 1_000 else None
+
+
 def _summary_payload(row: ConversationSummary) -> dict[str, Any]:
     """把选中行压缩为可持久化的稳定字段，不含预览正文。"""
 
@@ -423,6 +468,7 @@ def _summary_payload(row: ConversationSummary) -> dict[str, Any]:
         "kind_evidence": list(row.kind_evidence),
         "row_evidence": list(row.row_evidence),
         "unread_count": row.unread_count,
+        "unread": row.unread,
         "filter_source": row.filter_source,
     }
 
@@ -439,7 +485,7 @@ def _summary_from_payload(payload: dict[str, Any]) -> ConversationSummary:
         raise records.RecordError("candidate_identity_unavailable") from error
     return ConversationSummary(
         ref=ref,
-        unread=True,
+        unread=payload.get("unread", True) is True,
         kind=ConversationKind.HR,
         unread_count=payload.get("unread_count"),
         unread_evidence=str(payload.get("unread_evidence") or "row_unread_marker"),
@@ -830,6 +876,28 @@ class _UnreadGraphNodes:
             foreground_activity=page.activity,
         )
         return updated
+
+    def load_target(self, state: UnreadGraphState) -> dict[str, Any]:
+        """从业务库加载显式目标并直接交给单会话采集，不读消息列表。"""
+
+        key = state.get("target_conversation")
+        if not isinstance(key, str) or not key.strip():
+            return {"stage": "load_target", **_pause(state, "conversation_required")}
+        try:
+            ref = load_saved_conversation_ref(self.r.ctx.connection, key)
+        except (records.RecordError, sqlite3.Error):
+            ref = None
+        if ref is None:
+            return {"stage": "load_target", **_pause(state, "conversation_ref_unavailable", "messages")}
+        if ref.identity_ambiguous or conversation_identity(ref) is None:
+            return {"stage": "load_target", **_pause(state, "conversation_identity_ambiguous", "messages")}
+        row = ConversationSummary(ref=ref, kind=ConversationKind.HR, unread=False)
+        return {
+            "stage": "target_ready",
+            "candidate": _summary_payload(row),
+            "target": target_payload(ref),
+            "conversation_key": key,
+        }
 
     def _pending_surface(self, state: UnreadGraphState) -> str | None:
         """识别当前弹窗是否属于已预留的顶部动作，供重启直接回到该步骤。"""
@@ -1343,6 +1411,8 @@ class _UnreadGraphNodes:
         try:
             opened = begin_capture_unread(
                 self.r.ctx, self.r.actions, row, recovery=self.r.ui_recovery,
+                allow_read=bool(state.get("target_conversation")),
+                include_history=not bool(state.get("target_conversation")),
             )
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
@@ -1789,6 +1859,10 @@ class _UnreadGraphNodes:
         ):
             return {"status": "error", "route": "pause", "reason": "hr_response_mode_invalid"}
 
+        confirmation_pending = _action_confirmation_required(parameters)
+        if confirmation_pending:
+            parameters = {**parameters, "action_confirmation_pending": True}
+
         reply_text = decision_text if mode == "draft" else None
         if (
             mode in {"human_review", "intent_and_todo_only"}
@@ -1873,9 +1947,12 @@ class _UnreadGraphNodes:
             target_message_key=message_key,
             last_confirmed_action="decision_saved",
         )
-        needs_task = parameters.get("todo_required") is True or mode in {
+        confirmation_pending = parameters.get("action_confirmation_pending") is True
+        needs_task = (not confirmation_pending) and (
+            parameters.get("todo_required") is True or mode in {
             "human_review", "intent_and_todo_only", "decision_pending",
-        }
+            }
+        )
         if needs_task:
             try:
                 task = _task_record(
@@ -1895,6 +1972,7 @@ class _UnreadGraphNodes:
             "skip_top_actions": skip_top,
             "response_mode": mode,
             "intent": intent,
+            "action_confirmation_pending": confirmation_pending,
             "reply_text_present": bool(reply_text),
             "target_message_key": message_key,
             "pending_finish_result": capture.get("result"),
@@ -3042,7 +3120,33 @@ class _UnreadGraphNodes:
             return {"stage": "reply", **_pause(state, "hr_decision_record_missing", "chat")}
         payload = previous.get("payload", {})
         reply_text = payload.get("reply_text")
-        mode = (payload.get("parameters") or {}).get("response_mode")
+        parameters = payload.get("parameters") or {}
+        mode = parameters.get("response_mode")
+        if state.get("action_confirmation_pending") and _attachment_confirmation_performed(state):
+            confirmation = _confirmation_reply_text(
+                ATTACHMENT_CONTACT_CONFIRMATION, owner.connection,
+                state.get("capture_key"), self.r.profile,
+            )
+            if confirmation is None:
+                return {"stage": "reply", **_pause(state, "reply_text_unavailable", "chat")}
+            parameters = {
+                **parameters, "intent": "interested", "response_mode": "draft",
+                "human_reason_codes": [], "missing_fact_keys": [],
+                "used_fact_keys": [], "todo_required": False,
+            }
+            try:
+                records.save_hr_decision(
+                    owner, target_key,
+                    _decision_record(
+                        message_key=target_key,
+                        authorized=bool(self.r.authorize_replies),
+                        parameters=parameters, reply_text=confirmation,
+                    ),
+                    confirmation,
+                )
+            except records.RecordError as error:
+                return {"stage": "reply", **_pause(state, error.reason, "chat")}
+            reply_text, mode = confirmation, "draft"
         if not isinstance(reply_text, str) or not reply_text or mode in {"none", "decision_pending"}:
             self.r.counts["no_reply"] += 1
             return {"stage": "reply", "reply_state": "no_reply", "pending_finish_result": "not_performed"}
@@ -3381,7 +3485,14 @@ class _UnreadGraphNodes:
             "reply_result", last_confirmed_action="reply_sent",
             side_effect_state="sent",
         )
-        return {"stage": "reply", "reply_state": "sent", "pending_finish_result": "performed"}
+        return {
+            "stage": "reply", "reply_state": "sent",
+            "pending_finish_result": "performed", "response_mode": mode,
+            "intent": (
+                "interested" if state.get("action_confirmation_pending") and mode == "draft"
+                else state.get("intent")
+            ),
+        }
 
     def _recover_reply_send(
         self, state: UnreadGraphState, owner: RunContext, ref: ConversationRef,
@@ -3468,6 +3579,21 @@ class _UnreadGraphNodes:
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
+        if state.get("action_confirmation_pending") and not _attachment_confirmation_performed(state):
+            owner = self.r.owner_ctx(state)
+            target_key = state.get("target_message_key")
+            if isinstance(target_key, str):
+                try:
+                    evidence = records.hr_evidence(owner.connection, target_key)
+                    previous = records.previous_hr_decision(owner.connection, target_key)
+                    parameters = (previous or {}).get("payload", {}).get("parameters", {})
+                    _, created = records.save_hr_followup(
+                        owner, target_key,
+                        _task_record(target_key, evidence["content"], parameters, None),
+                    )
+                    self.r.counts["human_tasks_created"] += int(created)
+                except records.RecordError as error:
+                    return {"stage": "finish_conversation", **_pause(state, error.reason, "chat")}
         result = state.get("pending_finish_result") or "not_performed"
         leave_open = bool(state.get("finish_leave_open"))
         return self._complete_conversation(state, result, leave_open)
@@ -4067,6 +4193,8 @@ def _route_after_identify(state: UnreadGraphState) -> str:
     """条件边路由：根据图状态返回下一节点名。"""
     if state.get("terminal"):
         return "finalize"
+    if state.get("target_conversation"):
+        return "load_target"
     if state.get("page_kind") == "dialog" and state.get("surface_action"):
         return {
             "resume": "resume_action",
@@ -4235,6 +4363,8 @@ def _route_after_rejected_delete(state: UnreadGraphState) -> str:
     if state.get("recover_stage"):
         return "recover"
     if state.get("rejected_delete_continue"):
+        if state.get("target_conversation"):
+            return "finalize"
         return "scan_list"
     return "reply"
 
@@ -4274,7 +4404,7 @@ def _route_after_reply(state: UnreadGraphState) -> str:
 
 def _route_after_finish(state: UnreadGraphState) -> str:
     """条件边路由：根据图状态返回下一节点名。"""
-    return "finalize" if state.get("terminal") else "return_list"
+    return "finalize" if state.get("terminal") or state.get("target_conversation") else "return_list"
 
 
 def _route_after_return(state: UnreadGraphState) -> str:
@@ -4315,6 +4445,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_node("read_foreground", monitor_node("read_foreground", nodes.read_foreground))
     builder.add_node("switch_app", monitor_node("switch_app", nodes.switch_app))
     builder.add_node("identify_page", monitor_node("identify_page", nodes.identify_page))
+    builder.add_node("load_target", monitor_node("load_target", nodes.load_target))
     builder.add_node("open_messages", monitor_node("open_messages", nodes.open_messages))
     builder.add_node("apply_filter", monitor_node("apply_filter", nodes.apply_filter))
     builder.add_node("scan_list", monitor_node("scan_list", nodes.scan_list))
@@ -4358,9 +4489,11 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     })
     builder.add_conditional_edges("identify_page", _route_after_identify, {
         "resume_pending": "resume_pending", "open_messages": "open_messages",
+        "load_target": "load_target",
         "resume_action": "resume_action", "wechat_action": "wechat_action",
         "phone_action": "phone_action", "finalize": "finalize",
     })
+    builder.add_edge("load_target", "open_capture")
     builder.add_conditional_edges("open_messages", _route_after_messages, {
         "apply_filter": "apply_filter", "finalize": "finalize",
         "resume_pending": "resume_pending", "restore_pending_filter": "restore_pending_filter",
@@ -4542,6 +4675,10 @@ def _result_payload(
         "resumed": resumed,
         "status": status,
         "reason": reason,
+        "response_mode": final_state.get("response_mode"),
+        "intent": final_state.get("intent"),
+        "conversation_key": final_state.get("conversation_key"),
+        "message_key": final_state.get("target_message_key"),
         "stage": final_state.get("stage"),
         "scan_scope": "complete" if status == "completed" else "observed_viewports",
         "counts": counts,
@@ -4588,6 +4725,7 @@ def run_unread_graph(
     decision_adapter: Callable[..., Any] | None = None,
     holding_adapter: Callable[..., Any] | None = None,
     max_conversations: int | None = None,
+    target_conversation: str | None = None,
     recovery_dir: str | Path | None = None,
     recovery_budget: int = 2,
     max_seconds: int = 600,
@@ -4605,6 +4743,10 @@ def run_unread_graph(
         type(max_conversations) is not int or max_conversations <= 0
     ):
         raise records.RecordError("max_conversations_invalid")
+    if target_conversation is not None and (
+        not isinstance(target_conversation, str) or not target_conversation.strip()
+    ):
+        raise records.RecordError("conversation_key_invalid")
     if profile is None:
         raise records.RecordError("profile_required")
     if decision_adapter is None or holding_adapter is None:
@@ -4716,6 +4858,7 @@ def run_unread_graph(
                     "max_switch_attempts": 2,
                     "conversation_attempts": 0,
                     "max_conversations": max_conversations,
+                    "target_conversation": target_conversation,
                     "handled": list(values.get("handled") or []),
                     "seen_viewports": list(values.get("seen_viewports") or []),
                     "observed_rows": list(values.get("observed_rows") or []),
@@ -4749,6 +4892,7 @@ def run_unread_graph(
                     "max_switch_attempts": 2,
                     "conversation_attempts": 0,
                     "max_conversations": max_conversations,
+                    "target_conversation": target_conversation,
                     "counts": _base_counts(),
                 }
                 final_state = dict(graph.invoke(initial, config))

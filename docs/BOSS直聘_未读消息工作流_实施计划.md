@@ -1281,3 +1281,11 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 测试：`tests/test_cli/test_workflow.py` 把原 `TestUnreadDeleteRejectedAuthorization` 扩展为 `TestUnreadActionAuthorizations`：显式/`--no-*` 解析、默认调用五个参数全部为 `True`、逐个 `--no-*` 只关闭对应动作；`unread-reply` 新增 `--no-authorize-replies` 透传 `False` 的用例。`tests/test_workflows/test_workflows.py` 两个“未授权”方法仅更新说明，明确现在只对应显式 `--no-*`。`python -m unittest discover -s tests/test_workflows -q` 100 项、`python -m unittest discover -s tests -q` 482 项通过；`git diff --check` 无错误。
 
 本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；默认执行与 `--no-*` 关闭均**未实机验证**，不宣称实机通过。
+
+## 2026-12-10 单会话目标模式与披露/附件回复规则
+
+`unread-reply` 已接入正式 `run_unread_graph(target_conversation=...)`。目标模式按已保存的 `conversation_key` 恢复 `ConversationRef`，跳过 `apply_filter`/`scan_list`，直接进入 `open_capture` 后的审核、语义决策、持久化、动作、回复和收尾；允许已读会话，不补读历史。无目标参数时批量节点路径保持原样。明确拒绝继续跳过顶部动作并执行既有 `rejected_delete` 默认授权分支；unknown 结果仍停止且不重放。
+
+披露状态 `unknown` 按 `not_disclosed` 处理：允许模型草稿，程序在正文末尾追加画像 `identity.disclosure`，并移除 `disclosure_history_unknown` 原因码。非拒绝目标会话按 resume→wechat→phone→reply 执行；附件/联系方式人工原因只有在原因集合仅包含附件/联系方式，且动作后至少一项本次状态为 `performed` 时，才由程序强制草稿为“简历已经发您了，方便的话我们可以进一步沟通。”，并保留披露追加、长度和数字校验。无 performed 不生成该确认句；薪资、面试、档期、上下文不完整和可疑请求不触发固定覆盖。
+
+CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_timings` 并新增 `actions` 摘要。合成测试覆盖目标路由/已读引用、unknown 披露草稿、固定确认原因白名单及 performed 门槛。未连接手机/ADB、真实模型或正式业务库；目标模式**未实机验证**。

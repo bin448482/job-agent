@@ -105,11 +105,13 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM
 ```
 
-`--conversation` 必填，接受精确 `conversation_key` 或 Inbox `item_id`，且该会话必须已在业务库保存；`--authorize-replies` 默认开启，可用 `--no-authorize-replies` 关闭；关闭时只做决策与审计、绝不发送。命令按“回到消息列表 → 在当前视口定位该会话（无命中时有界翻页兜底）→ 打开 → 读取当前视口 → 语义决策 → 视觉审核 → 发一次 → 审计”执行，并输出单行 JSON：`status`（`sent|no_reply|not_authorized|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key`、`locate_scans` 与 `phase_timings`。
+`--conversation` 必填，接受精确 `conversation_key` 或 Inbox `item_id`，且该会话必须已在业务库保存。目标模式不应用未读筛选、不扫描消息列表、不补读聊天历史；按已保存引用直接打开指定会话，允许会话已读。非明确拒绝沿正式图按顺序执行发简历、换微信、换电话，再按语义草稿回复；明确拒绝跳过顶部动作并进入默认开启的 `rejected_delete` 分支。四类动作默认开启，分别可用 `--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-replies` 关闭。
 
-定位规则：先读一次消息列表当前视口并匹配；无命中时用 `locate_conversation` 向两端做有界兜底，受本次剩余预算与总时限（默认 20 秒，常量见 `workflows/boss/unread_reply.py`）约束，并记录实际滚动次数 `locate_scans`。兜底命中则继续打开；仍未命中返回 `not_found`，`reason` 区分 `conversation_not_visible`（列表已到边界/无进展）与 `budget_exhausted`（触及时间或屏数上限）。不补读聊天历史、不打开其它会话。
+披露状态未知按未披露处理：允许模型生成草稿，并在末尾追加画像 `identity.disclosure`。附件/联系方式类请求若原决定仅因附件/联系方式需要人工处理，且三个顶部动作至少有一项本次确认为 `performed`，则程序以固定句 `简历已经发您了，方便的话我们可以进一步沟通。` 生成草稿并继续回复；混有薪资、面试、档期、上下文不完整或可疑请求等原因时仍保留人工处理。顶部动作没有任何一项确认为 `performed` 时不生成该确认句。
 
-限制：不补读聊天历史；决策非 `draft`（`human_review`/`none` 等）或没有草稿时返回 `no_reply`，不生成等待话术；只有 `draft` 且未被显式关闭授权时才发送。发送前复用批量回复同一视觉审核点（`unread_reply/input_check` 与 `send_check`），任一审核 hold 时不发送或记为 unknown。同一入站 `message_key` 已有 `performed` 回复时不重复发送（返回 `sent` 且 `reason=already_sent`），已有 `pending`/`unknown` 时返回 `blocked` 且不重放。不点顶部动作、不删除。典型单次耗时目标约一分钟内。该入口复用九表已有 `hr_decision`/`hr_reply` 审计类型，未新增表；**尚未实机验证**。
+输出单行 JSON：`status`（`sent|no_reply|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key`、`locate_scans`（目标模式为 0）、`phase_timings` 与 `actions`（resume/wechat/phone/reply 各为 `performed|not_performed|unknown|skipped`）。发送前仍核对同一聊天上下文，发送结果 unknown 不重放；点击次数、身份定位、数字兜底等合同保持不变。该目标模式尚未实机验证。
+
+约束：仍只读取当前可见聊天上下文，不打开其它会话；发送前复用正式图的同上下文核对和发送帧审核。同一入站 `message_key` 已有 `performed` 回复时不重复发送，已有 `pending`/`unknown` 时阻断且不重放。复用九表审计；默认授权及关闭开关均未实机验证。
 
 ## 运行监控
 

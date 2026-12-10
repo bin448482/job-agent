@@ -24,7 +24,9 @@ from actions.boss import (
     RecoveryEvidence,
 )
 from actions.boss.messages import (
+    ConversationKind,
     ConversationRef,
+    ConversationSummary,
     ConversationView,
     Message,
     MessageDirection,
@@ -954,7 +956,10 @@ class SalaryDecisionTests(unittest.TestCase):
             "missing_fact_keys": [],
         }
 
-    def _decide(self, view: ConversationView, output: dict, floor: int | None = None):
+    def _decide(
+        self, view: ConversationView, output: dict, floor: int | None = None,
+        disclosure_status: str = "disclosed",
+    ):
         """以合成传输驱动一次 HR 决策，本机底线由画像提供。"""
 
         def transport(_url, _headers, _body, _timeout):
@@ -971,9 +976,28 @@ class SalaryDecisionTests(unittest.TestCase):
             view,
             self._profile(floor),
             self._settings(),
-            disclosure_status="disclosed",
+            disclosure_status=disclosure_status,
             transport=transport,
         )
+
+    def test_unknown_disclosure_is_treated_as_not_disclosed(self):
+        """披露未知时仍生成草稿，并在末尾附加披露且不引入数字。"""
+
+        target = "你对这个岗位还有什么想了解的吗？"
+        output = self._model_output(
+            "hr-1", target, reply="我想进一步了解岗位职责。",
+            sub_intents=(), mode="draft", intent="interested",
+        )
+        result = self._decide(
+            self._view(("hr-1", MessageDirection.INBOUND, target)), output,
+            disclosure_status="unknown",
+        )
+
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.response_mode, "draft")
+        self.assertEqual(result.decision.human_reason_codes, ())
+        self.assertTrue(result.decision.reply_text.endswith(self.DISCLOSURE))
+        self.assertIsNone(re.search(r"\d", result.decision.reply_text))
 
     def test_reported_range_without_question_stays_draft(self):
         """HR 只转述岗位区间时不转人工，草稿不含任何数字。"""
@@ -2061,6 +2085,72 @@ class UnreadReplyEntryTests(unittest.TestCase):
         """目标会话列表引用：公司+联系人身份。"""
 
         return ConversationRef(contact=self.CONTACT, company=self.COMPANY)
+
+    def test_saved_target_ref_comes_from_business_conversation(self):
+        """目标模式通过已保存会话键取回定位引用，不依赖设备列表行。"""
+
+        ref = unread_capture.load_saved_conversation_ref(
+            self._ctx().connection, self.CONVERSATION_KEY,
+        )
+
+        self.assertEqual(ref, ConversationRef(
+            contact=self.CONTACT, company=self.COMPANY, job="合成职位",
+        ))
+
+    def test_target_summary_keeps_read_state_and_routes_around_list_scan(self):
+        """显式目标保留已读状态，并从识页直达目标装载与会话收尾。"""
+
+        summary = unread_graph._summary_payload(
+            ConversationSummary(ref=self._ref(), kind=ConversationKind.HR, unread=False)
+        )
+        restored = unread_graph._summary_from_payload(summary)
+
+        self.assertFalse(restored.unread)
+        self.assertEqual(
+            unread_graph._route_after_identify({"target_conversation": self.CONVERSATION_KEY}),
+            "load_target",
+        )
+        self.assertEqual(
+            unread_graph._route_after_finish({"target_conversation": self.CONVERSATION_KEY}),
+            "finalize",
+        )
+
+    def test_action_confirmation_requires_only_attachment_or_contact_review(self):
+        """固定确认语只延迟附件/联系方式单一人工原因，薪资混合原因不匹配。"""
+
+        base = {"intent": "needs_human", "response_mode": "human_review"}
+        self.assertTrue(unread_graph._action_confirmation_required({
+            **base, "human_reason_codes": ["attachment_action_requires_todo"],
+        }))
+        self.assertTrue(unread_graph._action_confirmation_required({
+            **base, "human_reason_codes": ["contact_exchange_requires_todo"],
+        }))
+        self.assertFalse(unread_graph._action_confirmation_required({
+            **base, "human_reason_codes": [
+                "attachment_action_requires_todo", "salary_requires_human",
+            ],
+        }))
+        self.assertFalse(unread_graph._action_confirmation_required({
+            **base, "human_reason_codes": ["suspicious_information_request"],
+        }))
+
+    def test_fixed_action_confirmation_needs_a_performed_action(self):
+        """只有简历、微信、电话之一明确 performed 才允许固定确认语。"""
+
+        self.assertFalse(unread_graph._attachment_confirmation_performed({
+            "resume_state": "unknown", "wechat_state": "not_performed",
+            "phone_state": "skipped",
+        }))
+        for action in ("resume", "wechat", "phone"):
+            with self.subTest(action=action):
+                self.assertTrue(unread_graph._attachment_confirmation_performed({
+                    f"{action}_state": "performed",
+                }))
+        self.assertEqual(
+            unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+            "简历已经发您了，方便的话我们可以进一步沟通。",
+        )
+        self.assertIsNone(re.search(r"\d", unread_graph.ATTACHMENT_CONTACT_CONFIRMATION))
 
     def _view(self) -> ConversationView:
         """只含一条出站和一条入站的合成聊天视口。"""
