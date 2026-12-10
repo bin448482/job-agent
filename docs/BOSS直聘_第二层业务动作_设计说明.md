@@ -756,3 +756,19 @@ def send_text(
 ## 2026-12-10 会话身份合同更新
 
 `ConversationRef` 删除 `stable_id`，新增 `message_id` 保存消息列表 `tv_msg` 预览原文的 SHA-256。会话定位、匹配、重叠与删除均用公司+联系人；无公司时用联系人+预览哈希。职位仅作展示字段，不参与会话身份或发送核对。聊天消息的 `Message.message_id` 仍是独立的消息证据字段，与会话引用的预览哈希区分；历史平台会话 ID 优先及职位匹配描述由本节覆盖。当前仅完成代码变更，未运行测试，未实机验证。
+
+## B3 会话行点击区域推导（2026-12-10，离线实现，未实机验证）
+
+**背景（实机失败）**：`unread-reply` 实机运行中 `open_conversation` 点击后 60 秒仍停在消息列表并超时。证据显示目标行文本节点 `tv_name` 的 `bounds=[228,955][371,1014]`，点击其中心 `(299,984)` 无效；同一行改点屏幕水平中心 `(540,995)`（同 y）立即进入聊天页。说明输入注入正常，问题在点击点落在 BOSS 不视为“打开会话”的窄文本区域。旧逻辑在行容器缺 `bounds` 时用 `_first_bounds(row)` 取子树第一个带 `bounds` 的节点（头像/姓名文本），窄区域中心即落在此。
+
+**推导规则**：`parse_conversation_list` 新增 `_row_bounds(row, viewport_bounds)`，用于 `ConversationSummary.bounds`、`complete_row` 高度/可见性判断和 `open_conversation` 点击点：
+
+1. 行容器自身有 `bounds` 且宽度覆盖列表视口（`RecyclerView` 宽度）时，直接采用；
+2. 行容器缺少 `bounds`，或自身 `bounds` 只覆盖行内窄控件时，横向取已知 `RecyclerView` 视口左右边界，纵向取行子树所有可见 `bounds` 的最小顶到最大底，构造整行区域；
+3. 无视口且无容器 `bounds` 时，横向退化为子树最宽左右边界。
+
+`_row_candidates` 同步允许“恰好一个 `tv_name`/系统行且带行资源 id 或 `clickable`”但缺 `bounds` 的容器成为行，由上述推导补齐几何，避免继续下沉到窄子控件；点击前仍按最新 XML 重定位、唯一身份和页面校验不变，`open_conversation` 取推导后 `bounds` 中心。
+
+**验证**：`python -m unittest discover -s tests -q` 与 `python -m unittest discover -s tests/test_workflows -q` 全绿。`tests/test_boss_messages.py` 新增 2 方法（含 2 个 subTest）：行容器缺 `bounds` 和窄 `bounds` 两种情况下推导 `bounds==(0,955,1080,1066)`、完整行判断成立、`open_conversation` 实际点击 `(540,1010)`；完整行 `bounds` 保持原值 `(0,370,1080,555)`，纵向越出视口的推导行 `unread_evidence="row_incomplete_or_clipped"`。既有列表解析、身份与滚动用例不回归。
+
+**已知限制**：本轮仅离线合成回归，未操作手机、ADB 或真实模型，未实机复验。真实列表行结构若视口节点缺失 `bounds` 或行内控件几何与合成样本差异较大，仍需以配对截图/XML 复核。
