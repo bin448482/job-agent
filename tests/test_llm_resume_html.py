@@ -2,6 +2,7 @@
 
 from html import escape
 from html.parser import HTMLParser
+from itertools import product
 import json
 from pathlib import Path
 import re
@@ -129,10 +130,12 @@ class ResumeHtmlTests(unittest.TestCase):
     def test_omits_empty_sections_and_other_profile_fields(self):
         """空画像仅保留通用标题；有事实时也不带入代聊披露或固定招呼。"""
 
-        for facts in ((), (_fact("visible", section="skill"),)):
-            with self.subTest(has_facts=bool(facts)):
+        for template, facts in product(
+            ("default", "timeline", "modern"), ((), (_fact("visible", section="skill"),)),
+        ):
+            with self.subTest(template=template, has_facts=bool(facts)):
                 profile = _profile(*facts)
-                result = render_resume_html(profile)
+                result = render_resume_html(profile, template=template)
                 self.assertIn("<title>个人简历</title>", result)
                 self.assertIn("<h1>个人简历</h1>", result)
                 self.assertNotIn(profile.identity.disclosure, result)
@@ -145,14 +148,18 @@ class ResumeHtmlTests(unittest.TestCase):
 
         topic = '<script>alert("虚构")</script> & \'主题\''
         value = '<img src="https://example.test/avatar.png" onerror="alert(1)">\nA & B'
-        result = render_resume_html(_profile(_fact("escaped", topic=topic, text=value)))
-        self.assertIn(f"<h3>{escape(topic)}</h3>", result)
-        self.assertIn(f"<p>{escape(value)}</p>", result)
-        parser = _DocumentParser()
-        parser.feed(result)
-        self.assertIn(topic, parser.text)
-        self.assertIn(value, parser.text)
-        self.assertFalse({"script", "img"} & {tag for tag, _ in parser.elements})
+        for template in ("default", "timeline", "modern"):
+            with self.subTest(template=template):
+                result = render_resume_html(
+                    _profile(_fact("escaped", topic=topic, text=value)), template=template,
+                )
+                self.assertIn(f"<h3>{escape(topic)}</h3>", result)
+                self.assertIn(f"<p>{escape(value)}</p>", result)
+                parser = _DocumentParser()
+                parser.feed(result)
+                self.assertIn(topic, parser.text)
+                self.assertIn(value, parser.text)
+                self.assertFalse({"script", "img"} & {tag for tag, _ in parser.elements})
 
     def test_document_is_self_contained_html(self):
         """语言、编码与内联样式齐全，文本中的 URL 不创建资源或活动链接。"""
@@ -201,14 +208,15 @@ class ResumeHtmlTests(unittest.TestCase):
 
         path = Path(__file__).parent / "testdata" / "resume_profile_golden.json"
         golden = json.loads(path.read_text(encoding="utf-8"))
-        for case in golden["cases"]:
-            with self.subTest(case=case["id"]):
+        for template, case in product(("default", "timeline", "modern"), golden["cases"]):
+            with self.subTest(template=template, case=case["id"]):
                 profile = Profile.model_validate({
                     **golden["profile"],
                     "facts": [fact for fact in golden["profile"]["facts"]
                               if fact["id"] not in case["omit_fact_ids"]],
                 })
-                result = render_resume_html(profile)
+                before = profile.model_dump()
+                result = render_resume_html(profile, template=template)
                 parser = _DocumentParser()
                 parser.feed(result)
                 self.assertEqual(
@@ -233,11 +241,50 @@ class ResumeHtmlTests(unittest.TestCase):
                         self.assertNotIn(escape(fact["topic"]), result)
                         self.assertNotIn(escape(fact["text"]), result)
                 self.assertIn("&lt;script&gt;", result)
-                self.assertEqual(result.encode("utf-8"), render_resume_html(profile).encode("utf-8"))
+                self.assertEqual(
+                    result.encode("utf-8"),
+                    render_resume_html(profile, template=template).encode("utf-8"),
+                )
+                self.assertEqual(profile.model_dump(), before)
+                self.assertEqual(sum(tag == "style" for tag, _ in parser.elements), 1)
                 self.assertNotRegex(result.lower(), r"https?://|<script\b|@import|url\(")
                 for tag, attrs in parser.elements:
                     self.assertNotIn(tag, {"script", "link", "img", "iframe", "object", "embed", "a"})
                     self.assertFalse({"src", "href", "srcset"} & attrs.keys())
+                if template != "default":
+                    self.assertIn("size: A4", result)
+                    self.assertIn('"Microsoft YaHei", "PingFang SC", "Source Han Sans SC"', result)
+                    self.assertIn("line-height: 1.7; text-align: left;", result)
+                    self.assertNotRegex(result, r"justify|uppercase|letter-spacing")
+                if template == "modern":
+                    self.assertIn("display: grid", result)
+                    self.assertIn("#education, #skill, #award { grid-column: 1;", result)
+                elif template == "timeline":
+                    self.assertIn("border-left: 2px solid", result)
+                    self.assertIn("article::before", result)
+
+    def test_default_template_preserves_existing_structure_and_styles(self):
+        """无参数与显式 default 一致，保留旧标题、单栏结构及原样样式片段。"""
+
+        profile = _profile(_fact("legacy", topic="虚构旧主题", text="虚构旧内容", section="project"))
+        result = render_resume_html(profile)
+        self.assertEqual(result.encode("utf-8"), render_resume_html(profile, template="default").encode("utf-8"))
+        self.assertIn("font-family: sans-serif; line-height: 1.6;", result)
+        self.assertIn("main { max-width: 800px; margin: 32px auto; padding: 40px; background: #fff; }", result)
+        self.assertIn("h2, h3 { break-after: avoid; }", result)
+        self.assertEqual(result.split("<body>\n")[1], (
+            '<main>\n<h1>个人简历</h1>\n<section id="project">\n<h2>项目经历</h2>\n'
+            '<article>\n<h3>虚构旧主题</h3>\n<p>虚构旧内容</p>\n</article>\n'
+            '</section>\n</main>\n</body>\n</html>\n'
+        ))
+
+    def test_unknown_template_has_stable_reason_code(self):
+        """未知版式不能静默降级为默认版式，调用方可按原因码处理。"""
+
+        for template in ("unknown", "Default", ""):
+            with self.subTest(template=template):
+                with self.assertRaisesRegex(ValueError, "^resume_template_unknown$"):
+                    render_resume_html(_profile(), template=template)
 
 
 class ResumeInterviewSkillTests(unittest.TestCase):
@@ -299,9 +346,11 @@ class ResumeSkillAssetTests(unittest.TestCase):
                 self.assertTrue((self.SKILL_DIR / relative).is_file(), relative)
 
     def test_documented_template_options_have_files(self):
-        """正文列出的版式与本目录 12 套模板一一对应。"""
+        """内置版式名称与正文一致，vendor 的 12 套参考模板仍存在。"""
 
         text = self._skill_text()
+        for template in ("default", "timeline", "modern"):
+            self.assertIn(f'`template="{template}"`', text)
         for label in ("Classic", "Ledger", "Modern", "Executive", "Timeline",
                       "Atelier", "Swiss", "Editorial", "Photo Corporate",
                       "Photo Minimal"):
