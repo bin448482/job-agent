@@ -18,7 +18,7 @@ from .messages import (
     ConversationStartResult, SendTextResult,
 )
 from .types import (
-    BossActionError, ChatShortcutResult, DeleteConversationResult,
+    BossActionError, ChatShortcutResult, ConversationLocation, DeleteConversationResult,
     DialogAcknowledgmentResult, JobsSource, ListPage, MessageLocation,
     NavigationTarget, PageState, RecoveryEvidence,
 )
@@ -143,6 +143,12 @@ class BossActions:
                            bottom_reached=result.bottom_reached, top_reached=result.top_reached)
         if name == "locate_message" and isinstance(result, MessageLocation):
             summary.update(status=result.status, matched_count=result.matched_count)
+        if name == "locate_conversation" and isinstance(result, ConversationLocation):
+            summary.update(
+                status=result.status,
+                matched_count=result.matched_count,
+                scans=result.scans,
+            )
         trace.record(
             operation_id=operation_id,
             operation=operation,
@@ -485,6 +491,34 @@ class BossActions:
                 "has_ref": ref is not None,
                 "has_message_key": message_key is not None,
                 "has_content": content is not None,
+            },
+        )
+
+    def locate_conversation(
+        self,
+        ref: ConversationRef,
+        *,
+        timeout_s: float,
+    ) -> ConversationLocation:
+        """在消息列表按会话身份只读定位唯一一行，不点击、不打开、不发送。
+
+        先读一次当前列表，非消息页返回 ``unsupported_page`` 且不翻页；当前页唯一
+        命中 ``found``、多行 ``ambiguous``；否则先向较新（``up``）再向较旧
+        （``down``）逐页查找至命中、边界、无进展或预算耗尽。trace 只记录结论、
+        命中行数与滚动次数，不写入联系人/公司/聊天正文。
+        """
+
+        if not isinstance(ref, ConversationRef):
+            raise ValueError("ref must be a ConversationRef")
+        return self._run_action(
+            "locate_conversation",
+            timeout_s,
+            lambda deadline, operation_id: messages.locate_conversation(
+                self, ref=ref, deadline=deadline, operation_id=operation_id,
+            ),
+            parameters={
+                "has_stable_id": ref.stable_id is not None,
+                "has_contact": ref.contact is not None,
             },
         )
 
