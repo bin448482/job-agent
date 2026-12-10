@@ -19,7 +19,7 @@ from actions.boss.messages import (
     conversation_identity,
 )
 from cli.commands.workflow import _format_result, workflow_command
-from cli.main import main
+from cli.main import _make_parser, main
 from config.settings import Settings
 from database.queries import open_db
 from workflows import monitor
@@ -265,6 +265,72 @@ class TestUnreadDatabaseOverride(unittest.TestCase):
             self.assertFalse(missing_db.exists())
             self.assertEqual(empty_db.stat().st_size, 0)
             self.assertEqual(corrupt_db.read_bytes(), corrupt_contents)
+
+
+class TestUnreadDeleteRejectedAuthorization(unittest.TestCase):
+    """--authorize-delete-rejected 默认关闭，且仅在显式给出时透传给未读图。"""
+
+    def test_parser_defaults_off_and_accepts_explicit_flag(self):
+        """删除被拒会话独立授权默认关闭，显式传入才为真。"""
+
+        parser = _make_parser()
+        default = parser.parse_args([
+            "workflow", "unread-messages", "--serial", "synthetic",
+        ])
+        self.assertFalse(default.authorize_delete_rejected)
+        enabled = parser.parse_args([
+            "workflow", "unread-messages", "--serial", "synthetic",
+            "--authorize-delete-rejected",
+        ])
+        self.assertTrue(enabled.authorize_delete_rejected)
+
+    def _invoke(self, extra):
+        """按显式参数调用未读 CLI，返回退出码与批次调用替身。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected_db = root / "acceptance.sqlite3"
+            default_db = root / "default.sqlite3"
+            connection = open_db(selected_db)
+            connection.close()
+            with patch(
+                "cli.main.load_settings", return_value=Settings(db_path=str(default_db)),
+            ), patch(
+                "llm.preflight.check_llm_preflight",
+                return_value=SimpleNamespace(ok=True, blocking_codes=[]),
+            ), patch(
+                "llm.preflight.load_profile",
+                return_value=SimpleNamespace(valid=True, profile=object(), error_code=None),
+            ), patch("cli.commands.unread_messages.AndroidAdbDevice"), \
+                    patch("cli.commands.unread_messages.TraceContext.create", return_value=object()), \
+                    patch("cli.commands.unread_messages.BossActions"), \
+                    patch("cli.commands.unread_messages.RunContext"), \
+                    patch(
+                        "workflows.boss.unread_messages.run_unread_message_batch",
+                        return_value={"status": "completed"},
+                    ) as run_batch, \
+                    patch("sys.stdout", new_callable=StringIO):
+                result = main([
+                    "workflow", "unread-messages", "--serial", "synthetic",
+                    "--max-seconds", "60", "--db", str(selected_db), *extra,
+                ])
+            return result, run_batch
+
+    def test_explicit_flag_is_passed_to_graph(self):
+        """显式授权时把 authorize_delete_rejected=True 透传到批次入口。"""
+
+        result, run_batch = self._invoke(["--authorize-delete-rejected"])
+
+        self.assertEqual(result, 0)
+        self.assertTrue(run_batch.call_args.kwargs["authorize_delete_rejected"])
+
+    def test_omitted_flag_defaults_to_false(self):
+        """未显式授权时透传默认 False，不删除任何会话。"""
+
+        result, run_batch = self._invoke([])
+
+        self.assertEqual(result, 0)
+        self.assertFalse(run_batch.call_args.kwargs["authorize_delete_rejected"])
 
 
 class TestMessageCleanupWorkflow(unittest.TestCase):

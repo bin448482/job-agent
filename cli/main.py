@@ -152,6 +152,13 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         "--authorize-phone", action="store_true",
         help="明确授权本次未读 HR 在非拒绝会话中请求交换电话一次",
     )
+    workflow_parser.add_argument(
+        "--authorize-delete-rejected", action="store_true",
+        help=(
+            "明确授权本次未读 HR 删除被模型判为明确拒绝的会话"
+            "（仅手机端；默认关闭）"
+        ),
+    )
     workflow_parser.add_argument("--max-seconds", type=int, default=600, help="本次工作流的总时间预算秒数（默认：600）")
     workflow_parser.add_argument(
         "--dry-run", action="store_true",

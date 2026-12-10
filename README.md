@@ -12,7 +12,7 @@
 - SQLite 本地记录、JSONL 操作 trace，以及 `doctor` 环境检查和 CLI。
 - 未读 HR 语义协议、合成画像投影、独立等待话术、未读筛选扫描、完整聊天快照、待办与授权回复；异常弹窗支持有界取证、受限恢复计划和单步确认，断点复用九表持久化。
 - HR LLM v2 语义协议、合成画像投影和独立等待话术适配；只返回建议，不执行设备操作、数据库写入或发送。
-- 未读 HR 正式工作流已迁移到持久化 LangGraph：CLI 只做预检/装配/单行输出，图内完成首次前台读取与切换复核、识页、筛选、列表循环、完整快照落九表、基于已存上下文的语义判断、发简历/换微信/换电话三项动作、文本回复、异常单步恢复、筛选恢复和收尾。业务键包含动作类型，同会话的简历、微信、电话各自独立，文本回复按入站键去重；设备动作前按稳定键原子预留并写 `inflight`，`unknown` 只观察不重放。顶部三项需 `--authorize-resume/--authorize-wechat/--authorize-phone` 显式授权，与 `--authorize-replies` 独立；内嵌卡与真实弹窗分别识别。工作树外合成验收已完成，实机单会话验收仍待执行。
+- 未读 HR 正式工作流已迁移到持久化 LangGraph：CLI 只做预检/装配/单行输出，图内完成首次前台读取与切换复核、识页、筛选、列表循环、完整快照落九表、基于已存上下文的语义判断、发简历/换微信/换电话三项动作、文本回复、异常单步恢复、筛选恢复和收尾。业务键包含动作类型，同会话的简历、微信、电话各自独立，文本回复按入站键去重；设备动作前按稳定键原子预留并写 `inflight`，`unknown` 只观察不重放。顶部三项需 `--authorize-resume/--authorize-wechat/--authorize-phone` 显式授权，与 `--authorize-replies` 独立；明确拒绝（`intent=rejected`）后的手机端会话删除需再单独 `--authorize-delete-rejected`（默认关闭，未实机验证）；内嵌卡与真实弹窗分别识别。工作树外合成验收已完成，实机单会话验收仍待执行。
 
 目前唯一实现的批次工作流是 BOSS 新职位批次；猎聘动作和跨平台批次尚未实现。职位读取范围受当前可见页面限制，不保证获得完整职位描述。工作流状态、实机记录和限制见[新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)。
 
@@ -62,6 +62,14 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 新职位命令始终输出单行 JSON。默认批次大小为 5，每日完成上限为 10，批次冷却为 30 分钟；可在 `.env` 中通过 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。该工作流使用固定招呼，不调用 LLM：默认句为“您好，我是个人求职智能体，代为与您沟通”，画像配置 `new_job_greeting` 时以其覆盖。
 
 未读 HR LLM 协议与共享预检接口见 [`llm/AGENTS.md`](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。当前语义适配器仍需调用方集成；尚未读写真实画像、接入 doctor/CLI、持久化待办或发送等待话术。
+
+未读 HR 批次入口为 `python -m cli workflow unread-messages --serial SERIAL`。其发送与顶部动作各自需要独立授权：`--authorize-replies`（文本回复）、`--authorize-resume`、`--authorize-wechat`、`--authorize-phone`。明确拒绝（`intent=rejected`）后的手机端会话删除默认关闭，需单独 `--authorize-delete-rejected`：
+
+```powershell
+python -m cli workflow unread-messages --serial SERIAL --authorize-delete-rejected
+```
+
+该删除只作用于手机端会话（B4 `delete_conversation`），保留本地 `hr_conversations`/`hr_messages` 记录；每次尝试写一条 `rejected_delete` 审计决定。结果 `unknown` 或 `effect_may_have_occurred=true` 一律立即停止且不重试；只有“确定无副作用”的失败允许一次有界恢复后再试一次，仍失败即停止。该功能默认关闭，且尚未实机验证。
 
 ## 运行监控
 

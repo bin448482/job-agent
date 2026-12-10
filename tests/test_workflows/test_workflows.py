@@ -7,9 +7,17 @@ from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pathlib import Path
+
 from pydantic import ValidationError
 
-from actions.boss import BossActionError
+from actions.boss import (
+    BossActionError,
+    ClickableCandidate,
+    PageKind,
+    PageState,
+    RecoveryEvidence,
+)
 from actions.boss.messages import (
     ConversationRef,
     ConversationView,
@@ -20,8 +28,9 @@ from actions.boss.messages import (
 from config.settings import Settings
 from database.models import OperationRecord
 from database.queries import insert_model, open_db, transaction
+from llm.client import JsonCallResult
 from llm.preflight import project_profile
-from llm.schemas import Profile, ProfileIdentity, ProfileSource
+from llm.schemas import Profile, ProfileIdentity, ProfileSource, UiRecoveryPlan
 from workflows import (
     WorkflowDecision,
     handle_unread_hr,
@@ -35,8 +44,9 @@ from workflows.boss.hr_decision import (
     _SALARY_DEFER_REPLY,
     decide_hr_intent,
 )
-from workflows.boss import unread_graph
+from workflows.boss import unread_graph, unread_recovery
 from workflows.boss.unread_capture import collect_conversation_history
+from workflows.boss.unread_recovery import RecoveryOutcome, UnreadRecovery
 from workflows.context import RunContext
 from workflows.decision import run_workflow
 
@@ -1337,6 +1347,437 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertTrue(result["finish_leave_open"])
         self.assertEqual(sent, [])
         self.assertEqual(runtime.counts["replies_sent"], 0)
+
+
+class _FakeRejectedRuntime:
+    """明确拒绝删除节点的最小假运行时：提供计数、动作、恢复与断点替身。"""
+
+    def __init__(self, *, authorize_delete_rejected: bool = True, recover=None):
+        """建立独立计数、动作占位、恢复替身与本进程结果存储。"""
+
+        self.ctx = RunContext(connection=None, operation_id="op-rejected", max_seconds=120)
+        self.counts = unread_graph._base_counts()
+        self.checkpoint = SimpleNamespace(update=lambda *args, **kwargs: None)
+        self.authorize_replies = False
+        self.authorize_delete_rejected = authorize_delete_rejected
+        self.authorize_actions = {"resume": False, "wechat": False, "phone": False}
+        self.keyboard_package = "synthetic.ime"
+        self.scratch = {}
+        self.recovery = {"attempts": 0, "events": []}
+        self.actions = SimpleNamespace()
+        self.ui_recovery = SimpleNamespace(
+            evidence_count=0,
+            evidence_root=Path("synthetic-evidence"),
+            recover=recover or (lambda **kwargs: RecoveryOutcome("paused", None, "no_recovery")),
+        )
+
+    def owner_ctx(self, state):
+        """本次运行的根 operation 上下文即可，不再重定向。"""
+
+        return self.ctx
+
+    def get_scratch(self, handle):
+        """按句柄取回本进程暂存的私有结果。"""
+
+        return self.scratch.get(handle) if isinstance(handle, str) else None
+
+    def drop_scratch(self, handle):
+        """删除已消费的私有结果句柄。"""
+
+        if isinstance(handle, str):
+            self.scratch.pop(handle, None)
+
+    def drop_top_entries(self, conversation_key):
+        """联合审核缓存在本测试替身中为空操作。"""
+
+        return None
+
+    def record_phase(self, *args, **kwargs):
+        """节点计时在本测试中无意义。"""
+
+        return None
+
+
+class UnreadRejectedDeleteTests(unittest.TestCase):
+    """明确拒绝后手机端删除的路由、审计、计数与有界恢复合同。"""
+
+    REF = ConversationRef(contact="合成联系人", company="合成公司")
+
+    def _runtime(self, *, authorize=True, recover=None):
+        """建立带删除授权与恢复替身的假运行时。"""
+
+        return _FakeRejectedRuntime(
+            authorize_delete_rejected=authorize, recover=recover)
+
+    def _state(self, ref=None):
+        """构造已保存拒绝决定的图状态。"""
+
+        ref = ref or self.REF
+        return {
+            "target": {"contact": ref.contact, "company": ref.company},
+            "conversation_key": "boss:contact:synthetic",
+            "target_message_key": "msg-1",
+            "pending_decision_id": 1,
+            "capture_key": "cap-1",
+        }
+
+    def _listing(self, *refs, filter_active=True):
+        """构造只含目标行、筛选状态已知的合成列表视口。"""
+
+        return SimpleNamespace(
+            items=tuple(SimpleNamespace(ref=ref) for ref in refs),
+            filter_active=filter_active,
+        )
+
+    def _execute(
+        self, runtime, state, *, list_returns=None, delete_results=(),
+        audit_error=False,
+    ):
+        """执行一次拒绝删除节点，返回结果、审计调用与删除调用。"""
+
+        audits = []
+
+        def fake_audit(
+            ctx, *, conversation_key, result, authorized, attempt=1,
+            device_operation_id=None, evidence_ref=None, reason=None,
+        ):
+            """记录一次审计调用并返回递增行号。"""
+
+            if audit_error:
+                raise records.RecordError("synthetic_audit_failure")
+            audits.append({
+                "conversation_key": conversation_key,
+                "result": result,
+                "authorized": authorized,
+                "attempt": attempt,
+                "device_operation_id": device_operation_id,
+                "evidence_ref": evidence_ref,
+                "reason": reason,
+            })
+            return len(audits)
+
+        delete_calls = []
+
+        def fake_delete(ref, *, timeout_s, before=None):
+            """按测试给定的结果序列返回一次删除结果。"""
+
+            delete_calls.append(before)
+            return delete_results[len(delete_calls) - 1]
+
+        runtime.actions = SimpleNamespace(
+            return_to=lambda target, *, timeout_s: PageState(kind=PageKind.MESSAGES),
+            delete_conversation=fake_delete,
+        )
+        listings = list(list_returns) if list_returns is not None else [
+            self._listing(self.REF)
+        ]
+
+        def fake_read(*args, **kwargs):
+            """按调用次序返回预先给定的列表视口，耗尽后复用最后一个。"""
+
+            if not listings:
+                raise AssertionError("unexpected read_conversation_list")
+            return listings.pop(0) if len(listings) > 1 else listings[0]
+
+        node = unread_graph._UnreadGraphNodes(runtime)
+        with patch.object(unread_graph, "_read_message_list", side_effect=fake_read), \
+                patch.object(unread_graph.records, "save_rejected_delete", side_effect=fake_audit), \
+                patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
+                patch.object(unread_graph.records, "finish_unread_discovery", return_value=None), \
+                patch.object(
+                    unread_graph._UnreadGraphNodes, "_save_rejected_delete_evidence",
+                    lambda self, stage: "ev-ref",
+                ):
+            result = node.rejected_delete(state)
+        return result, audits, delete_calls
+
+    def test_not_authorized_records_audit_without_delete(self):
+        """未授权时零删除，只记 not_authorized 审计并回落到原拒绝路径。"""
+
+        runtime = self._runtime(authorize=False)
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(), list_returns=[])
+
+        self.assertEqual(delete_calls, [])
+        self.assertEqual([item["result"] for item in audits], ["not_authorized"])
+        self.assertFalse(audits[0]["authorized"])
+        self.assertEqual(runtime.counts["rejected_delete_not_authorized"], 1)
+        self.assertFalse(result["rejected_delete_continue"])
+        self.assertEqual(unread_graph._route_after_rejected_delete(result), "reply")
+
+    def test_authorized_unique_hit_deletes_once_and_continues(self):
+        """唯一命中时删除一次、计 rejected_deleted 并继续后续会话。"""
+
+        runtime = self._runtime()
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(),
+            delete_results=[SimpleNamespace(
+                status="deleted", reason=None, effect_may_have_occurred=False)],
+        )
+
+        self.assertEqual(len(delete_calls), 1)
+        self.assertEqual([item["result"] for item in audits], ["performed"])
+        self.assertTrue(audits[0]["authorized"])
+        self.assertEqual(runtime.counts["rejected_deleted"], 1)
+        self.assertTrue(result["rejected_delete_continue"])
+        self.assertEqual(result["stage"], "rejected_deleted")
+        self.assertIn(unread_graph._identity_key(self.REF), result["handled"])
+        self.assertEqual(unread_graph._route_after_rejected_delete(result), "scan_list")
+
+    def test_identity_ambiguous_or_missing_skips_without_delete(self):
+        """身份歧义或缺失时零删除，记 skipped 审计并继续后续会话。"""
+
+        cases = (
+            ("ambiguous", self.REF, [self.REF, self.REF]),
+            ("missing", ConversationRef(contact=None, company=None), [self.REF]),
+        )
+        for name, ref, rows in cases:
+            with self.subTest(name=name):
+                runtime = self._runtime()
+                result, audits, delete_calls = self._execute(
+                    runtime, self._state(ref),
+                    list_returns=[self._listing(*rows)],
+                )
+
+                self.assertEqual(delete_calls, [])
+                self.assertEqual(
+                    [item["result"] for item in audits],
+                    ["skipped_identity_unresolved"],
+                )
+                self.assertEqual(runtime.counts["rejected_delete_skipped"], 1)
+                self.assertTrue(result["rejected_delete_continue"])
+
+    def test_not_performed_recovers_and_retries_once_then_deletes(self):
+        """无副作用失败保存证据、有界恢复后最多再删一次并成功继续。"""
+
+        recover_calls = []
+
+        def recover(**kwargs):
+            """记录恢复调用并返回已回到消息列表。"""
+
+            recover_calls.append(kwargs)
+            return RecoveryOutcome("recovered", PageState(kind=PageKind.MESSAGES), None)
+
+        runtime = self._runtime(recover=recover)
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(),
+            delete_results=[
+                SimpleNamespace(
+                    status="not_performed", reason="target_unavailable",
+                    effect_may_have_occurred=False),
+                SimpleNamespace(
+                    status="deleted", reason=None, effect_may_have_occurred=False),
+            ],
+        )
+
+        self.assertEqual(len(recover_calls), 1)
+        self.assertEqual(len(delete_calls), 2)
+        self.assertEqual(
+            [(item["result"], item["attempt"]) for item in audits],
+            [("not_performed", 1), ("performed", 2)],
+        )
+        self.assertEqual(runtime.counts["rejected_deleted"], 1)
+        self.assertEqual(runtime.counts["rejected_delete_not_performed"], 0)
+        self.assertTrue(result["rejected_delete_continue"])
+
+    def test_not_performed_recovery_failure_stops_without_second_delete(self):
+        """恢复未通过（如模型选到删除类候选被拒）时不再派发第二次删除。"""
+
+        def recover(**kwargs):
+            """模拟程序拒绝删除类恢复计划后暂停。"""
+
+            return RecoveryOutcome(
+                "paused", PageState(kind=PageKind.DIALOG),
+                "recovery_semantics_unsupported")
+
+        runtime = self._runtime(recover=recover)
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(),
+            delete_results=[SimpleNamespace(
+                status="not_performed", reason="blocking_dialog",
+                effect_may_have_occurred=False)],
+        )
+
+        self.assertEqual(len(delete_calls), 1)
+        self.assertEqual(
+            [(item["result"], item["attempt"]) for item in audits],
+            [("not_performed", 1)],
+        )
+        self.assertEqual(runtime.counts["rejected_delete_not_performed"], 1)
+        self.assertEqual(result["terminal"], "paused")
+        self.assertEqual(unread_graph._route_after_rejected_delete(result), "finalize")
+
+    def test_second_attempt_failure_stops_without_third(self):
+        """恢复后第二次仍失败即停止，不产生第三次删除。"""
+
+        def recover(**kwargs):
+            """返回已回到消息列表。"""
+
+            return RecoveryOutcome("recovered", PageState(kind=PageKind.MESSAGES), None)
+
+        runtime = self._runtime(recover=recover)
+        failed = SimpleNamespace(
+            status="not_performed", reason="target_unavailable",
+            effect_may_have_occurred=False)
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(), delete_results=[failed, failed])
+
+        self.assertEqual(len(delete_calls), 2)
+        self.assertEqual(
+            [(item["result"], item["attempt"]) for item in audits],
+            [("not_performed", 1), ("not_performed", 2)],
+        )
+        self.assertEqual(runtime.counts["rejected_delete_not_performed"], 1)
+        self.assertEqual(result["terminal"], "paused")
+
+    def test_unknown_stops_without_retry(self):
+        """unknown 结果一律停止整批且不重试。"""
+
+        runtime = self._runtime()
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(),
+            delete_results=[SimpleNamespace(
+                status="unknown", reason="delete_unknown",
+                effect_may_have_occurred=True)],
+        )
+
+        self.assertEqual(len(delete_calls), 1)
+        self.assertEqual([item["result"] for item in audits], ["unknown"])
+        self.assertEqual(runtime.counts["rejected_delete_unknown"], 1)
+        self.assertEqual(result["terminal"], "paused")
+        self.assertEqual(unread_graph._route_after_rejected_delete(result), "finalize")
+
+    def test_audit_failure_stops_before_retry(self):
+        """审计写入失败时不派发下一次删除并停止。"""
+
+        recover_calls = []
+
+        def recover(**kwargs):
+            """不应被调用的恢复替身。"""
+
+            recover_calls.append(kwargs)
+            return RecoveryOutcome("recovered", PageState(kind=PageKind.MESSAGES), None)
+
+        runtime = self._runtime(recover=recover)
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(), audit_error=True,
+            delete_results=[SimpleNamespace(
+                status="not_performed", reason="target_unavailable",
+                effect_may_have_occurred=False)],
+        )
+
+        self.assertEqual(len(delete_calls), 1)
+        self.assertEqual(audits, [])
+        self.assertEqual(recover_calls, [])
+        self.assertEqual(runtime.counts["rejected_delete_not_performed"], 0)
+        self.assertEqual(result["terminal"], "paused")
+
+    def test_non_rejected_intents_never_route_to_delete(self):
+        """非拒绝意图即使已保存决定也永不进入删除分支。"""
+
+        for intent in ("interested", "needs_human", "uncertain", "declined"):
+            with self.subTest(intent=intent):
+                route = unread_graph._route_after_decide({
+                    "decision_saved": True, "intent": intent,
+                })
+                self.assertNotEqual(route, "rejected_delete")
+        self.assertEqual(
+            unread_graph._route_after_decide(
+                {"decision_saved": True, "intent": "rejected"}),
+            "rejected_delete",
+        )
+
+    def test_recovery_planner_refuses_delete_candidate(self):
+        """恢复计划即使选中“删除”类候选，程序也按非关闭语义拒绝点击。"""
+
+        evidence = RecoveryEvidence(
+            page=PageState(kind=PageKind.DIALOG),
+            ui_xml="<hierarchy/>", screenshot=b"", candidates=(),
+        )
+        delete_candidate = ClickableCandidate(
+            candidate_id="cand_delete", label="删除", bounds=(0, 0, 10, 10),
+            ambiguous=False,
+        )
+        plan = UiRecoveryPlan(
+            anomaly="blocking_dialog", candidate_id="cand_delete",
+            recovery_intent="dismiss_dialog",
+        )
+        recovery = UnreadRecovery(
+            ctx=SimpleNamespace(remaining_seconds=lambda: 30.0, operation_id="op"),
+            actions=SimpleNamespace(),
+            settings=SimpleNamespace(),
+            checkpoint=SimpleNamespace(state={}, update=lambda *args, **kwargs: None),
+            evidence_root=Path("synthetic-evidence"),
+        )
+        with patch.object(
+                unread_recovery, "dialog_candidates", return_value=(delete_candidate,)), \
+                patch.object(
+                    unread_recovery, "request_json",
+                    return_value=JsonCallResult(value=plan)), \
+                patch.object(
+                    unread_recovery, "validate_prompt_file",
+                    return_value=SimpleNamespace(valid=True, version="v1", text="p")):
+            result = recovery._model_plan(evidence, PageKind.MESSAGES)
+
+        self.assertEqual(result, (None, "model", "recovery_semantics_unsupported"))
+
+
+class RejectedDeleteRecordTests(unittest.TestCase):
+    """rejected_delete 审计决定写入的数据库合同。"""
+
+    def _ctx(self) -> RunContext:
+        """建立内存业务库与 unread_hr operation 记录。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-rejected-record",
+                platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-10T00:00:00+08:00",
+            ))
+        return RunContext(
+            connection=connection, operation_id="op-rejected-record", max_seconds=60)
+
+    def test_writes_rejected_delete_audit_row(self):
+        """每次尝试写一行 rejected_delete，含会话键、结果与可选证据引用。"""
+
+        ctx = self._ctx()
+        decision_id = records.save_rejected_delete(
+            ctx,
+            conversation_key="boss:contact:synthetic",
+            result="not_performed",
+            authorized=True,
+            attempt=2,
+            evidence_ref="ev/000-rejected_delete",
+            reason="target_unavailable",
+        )
+        row = ctx.connection.execute(
+            "SELECT * FROM workflow_decisions WHERE id = ?", (decision_id,)
+        ).fetchone()
+
+        self.assertEqual(row["decision_type"], records.REJECTED_DELETE_DECISION)
+        self.assertEqual(row["subject_type"], "conversation")
+        self.assertEqual(row["subject_key"], "boss:contact:synthetic")
+        self.assertEqual(row["action_result"], "not_performed")
+        self.assertEqual(row["authorized"], 1)
+        self.assertEqual(row["action_taken"], 0)
+        payload = json.loads(row["decision_value"])
+        self.assertEqual(payload["attempt"], 2)
+        self.assertEqual(payload["evidence_ref"], "ev/000-rejected_delete")
+        self.assertEqual(payload["reason"], "target_unavailable")
+        self.assertNotIn("device_operation_id", payload)
+
+    def test_rejects_unknown_result_value(self):
+        """未知结果值属于调用错误，不得写入审计表。"""
+
+        ctx = self._ctx()
+        with self.assertRaises(records.RecordError):
+            records.save_rejected_delete(
+                ctx, conversation_key="boss:contact:synthetic",
+                result="bogus", authorized=True,
+            )
 
 
 if __name__ == "__main__":

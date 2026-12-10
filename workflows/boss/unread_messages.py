@@ -619,6 +619,7 @@ def run_unread_message_batch(
     authorize_resume: bool = False,
     authorize_wechat: bool = False,
     authorize_phone: bool = False,
+    authorize_delete_rejected: bool = False,
     max_seconds: int | None = None,
 ) -> dict[str, Any]:
     """进入未读 HR 正式 LangGraph；旧业务循环已由图节点和条件边替代。"""
@@ -636,6 +637,7 @@ def run_unread_message_batch(
         authorize_resume=authorize_resume,
         authorize_wechat=authorize_wechat,
         authorize_phone=authorize_phone,
+        authorize_delete_rejected=authorize_delete_rejected,
         keyboard_package=keyboard_package,
         transport=transport,
         prompt_dir=prompt_dir,

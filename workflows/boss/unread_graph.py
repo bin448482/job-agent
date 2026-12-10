@@ -52,7 +52,7 @@ from .unread_capture import (
     new_capture_keys,
     prepare_capture,
 )
-from .unread_recovery import UnreadRecovery
+from .unread_recovery import UnreadRecovery, save_evidence
 from .unread_visual import (
     VisualEvidenceStore,
     capture_frame,
@@ -150,6 +150,8 @@ class UnreadGraphState(TypedDict, total=False):
     skip_top_actions: bool
     response_mode: str | None
     intent: str | None
+    rejected_delete_continue: bool
+    rejected_delete_result: str | None
     reply_text_present: bool
     resume_state: str | None
     wechat_state: str | None
@@ -175,6 +177,7 @@ class _UnreadRuntime:
     settings: Settings
     profile: Any
     authorize_replies: bool
+    authorize_delete_rejected: bool
     authorize_actions: dict[str, bool]
     keyboard_package: str
     decision_adapter: Callable[..., Any] | None
@@ -3153,6 +3156,15 @@ class _UnreadGraphNodes:
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
+        result = state.get("pending_finish_result") or "not_performed"
+        leave_open = bool(state.get("finish_leave_open"))
+        return self._complete_conversation(state, result, leave_open)
+
+    def _complete_conversation(
+        self, state: UnreadGraphState, result: str, leave_open: bool,
+    ) -> dict[str, Any]:
+        """按给定结果收尾 discovery：成功追加 handled，失败暂停且不改写结果。"""
+
         self.r.drop_top_entries(state.get("conversation_key"))
         owner = self.r.owner_ctx(state)
         decision_id = state.get("pending_decision_id")
@@ -3162,8 +3174,6 @@ class _UnreadGraphNodes:
         handled = list(state.get("handled") or [])
         if handled_key and handled_key not in handled:
             handled.append(handled_key)
-        result = state.get("pending_finish_result") or "not_performed"
-        leave_open = bool(state.get("finish_leave_open"))
         if leave_open:
             self._update_checkpoint(
                 "conversation_left_open",
@@ -3203,6 +3213,298 @@ class _UnreadGraphNodes:
             "handled": handled,
             "finish_leave_open": False,
         }
+
+    # ---- 明确拒绝后的手机端删除 ---------------------------------------
+    def _record_rejected_delete(
+        self,
+        owner: RunContext,
+        conversation_key: str,
+        result: str,
+        *,
+        authorized: bool,
+        attempt: int = 1,
+        device_operation_id: str | None = None,
+        evidence_ref: str | None = None,
+        reason: str | None = None,
+    ) -> bool:
+        """写一条 rejected_delete 审计；失败时设置暂停并返回 False，停止后续删除。"""
+
+        try:
+            records.save_rejected_delete(
+                owner,
+                conversation_key=conversation_key,
+                result=result,
+                authorized=authorized,
+                attempt=attempt,
+                device_operation_id=device_operation_id,
+                evidence_ref=evidence_ref,
+                reason=reason,
+            )
+        except records.RecordError:
+            self._set_pause("rejected_delete_audit_failed")
+            return False
+        return True
+
+    def _save_rejected_delete_evidence(self, stage: str) -> str | None:
+        """尽力把当前截图/XML/前台证据写入忽略目录并返回相对引用；失败返回 None。"""
+
+        try:
+            evidence = self.r.actions.capture_recovery_evidence(
+                timeout_s=_timeout(self.r.ctx)
+            )
+        except Exception:
+            return None
+        self.r.ui_recovery.evidence_count += 1
+        try:
+            return save_evidence(
+                self.r.ui_recovery.evidence_root,
+                evidence,
+                operation_id=self.r.ctx.operation_id,
+                sequence=self.r.ui_recovery.evidence_count,
+                stage=stage,
+            )
+        except records.RecordError:
+            return None
+
+    def _call_rejected_delete(
+        self, ref: ConversationRef, listing: Any,
+    ) -> dict[str, Any]:
+        """调用一次 B4 删除并收敛为 performed/not_performed/unknown 三态。"""
+
+        try:
+            result = self.r.actions.delete_conversation(
+                ref, timeout_s=_timeout(self.r.ctx), before=listing,
+            )
+        except BossActionError as error:
+            return {
+                "status": "unknown" if error.effect_may_have_occurred else "not_performed",
+                "reason": error.reason,
+                "effect": bool(error.effect_may_have_occurred),
+                "device_operation_id": error.device_operation_id,
+            }
+        except Exception:
+            return {
+                "status": "unknown", "reason": "delete_unavailable",
+                "effect": True, "device_operation_id": None,
+            }
+        status = getattr(result, "status", None)
+        if status == "deleted":
+            normalized = "performed"
+        elif status == "not_performed":
+            normalized = "not_performed"
+        else:
+            normalized = "unknown"
+        return {
+            "status": normalized,
+            "reason": getattr(result, "reason", None),
+            "effect": bool(getattr(result, "effect_may_have_occurred", False)),
+            "device_operation_id": None,
+        }
+
+    def _unique_target_row(self, listing: Any, target_key: str | None) -> Any:
+        """在当前视口按会话身份唯一定位目标行；缺失或歧义返回 None。"""
+
+        if target_key is None or listing is None:
+            return None
+        matches = [
+            row for row in getattr(listing, "items", ())
+            if _identity_key(getattr(row, "ref", None)) == target_key
+        ]
+        if len(matches) != 1:
+            return None
+        row = matches[0]
+        if getattr(row.ref, "identity_ambiguous", False):
+            return None
+        return row
+
+    def _rejected_delete_continue_after_finish(
+        self, state: UnreadGraphState, *, stage: str,
+    ) -> dict[str, Any]:
+        """结束本会话 discovery 并让图继续扫描下一个未读会话。"""
+
+        finish = self._complete_conversation(state, "performed", False)
+        if finish.get("terminal") == "paused":
+            return finish
+        return {
+            **finish,
+            "stage": stage,
+            "rejected_delete_continue": True,
+            "page_kind": PageKind.MESSAGES.value,
+            "final_page": PageKind.MESSAGES.value,
+        }
+
+    def _rejected_delete_skipped(
+        self, state: UnreadGraphState, owner: RunContext, conversation_key: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        """身份/页面/筛选无法唯一定位：记审计、跳过该会话并继续后续未读。"""
+
+        if not self._record_rejected_delete(
+            owner, conversation_key, "skipped_identity_unresolved",
+            authorized=True, reason=reason,
+        ):
+            return {"stage": "rejected_delete", **_pause(
+                state, "rejected_delete_audit_failed", "chat")}
+        self._bump("rejected_delete_skipped")
+        return self._rejected_delete_continue_after_finish(
+            state, stage="rejected_delete_skipped")
+
+    def rejected_delete(self, state: UnreadGraphState) -> dict[str, Any]:
+        """拒绝后的收尾：未授权沿用原拒绝路径；授权则最多一次有界删除手机端会话。"""
+
+        owner = self.r.owner_ctx(state)
+        ref = _ref_from_state(state)
+        conversation_key = state.get("conversation_key")
+        if ref is None or not isinstance(conversation_key, str) or not conversation_key:
+            return {"stage": "rejected_delete", **_pause(
+                state, "conversation_identity_unavailable", "chat")}
+        if not self.r.authorize_delete_rejected:
+            if not self._record_rejected_delete(
+                owner, conversation_key, "not_authorized", authorized=False,
+            ):
+                return {"stage": "rejected_delete", **_pause(
+                    state, "rejected_delete_audit_failed", "chat")}
+            self._bump("rejected_delete_not_authorized")
+            # 未授权：沿用现有拒绝路径（不点顶部动作；是否回复仍由回复节点与授权决定）。
+            return {
+                "stage": "rejected_delete_not_authorized",
+                "rejected_delete_continue": False,
+                "rejected_delete_result": "not_authorized",
+            }
+        target_key = _identity_key(ref)
+        if target_key is None or ref.identity_ambiguous:
+            return self._rejected_delete_skipped(
+                state, owner, conversation_key, "identity_unresolved")
+        try:
+            page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
+            if page.kind != PageKind.MESSAGES:
+                return self._rejected_delete_skipped(
+                    state, owner, conversation_key, "page_not_messages")
+            listing = _read_message_list(
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+            )
+        except _UnreadWorkflowPause as error:
+            return {"stage": "rejected_delete", **_pause(
+                state, error.reason, error.page.value)}
+        except BossActionError as error:
+            if error.page is not None and error.page.kind == PageKind.DIALOG:
+                return self._request_recovery(
+                    state, "rejected_delete", "messages", error.reason)
+            return self._rejected_delete_skipped(
+                state, owner, conversation_key, "page_not_messages")
+        except records.RecordError as error:
+            return {"stage": "rejected_delete", **_pause(state, error.reason)}
+        except Exception:
+            return self._rejected_delete_skipped(
+                state, owner, conversation_key, "page_not_messages")
+        if getattr(listing, "filter_active", None) is None:
+            return self._rejected_delete_skipped(
+                state, owner, conversation_key, "filter_state_unknown")
+        if self._unique_target_row(listing, target_key) is None:
+            return self._rejected_delete_skipped(
+                state, owner, conversation_key, "identity_unresolved")
+        return self._run_rejected_delete_attempts(
+            state, owner, ref, conversation_key, listing, target_key)
+
+    def _run_rejected_delete_attempts(
+        self, state: UnreadGraphState, owner: RunContext, ref: ConversationRef,
+        conversation_key: str, listing: Any, target_key: str | None,
+    ) -> dict[str, Any]:
+        """有界删除：成功继续；unknown 立即停止；无副作用失败最多恢复并重试一次。"""
+
+        first = self._call_rejected_delete(ref, listing)
+        if first["status"] == "performed":
+            if not self._record_rejected_delete(
+                owner, conversation_key, "performed", authorized=True,
+                attempt=1, device_operation_id=first.get("device_operation_id"),
+            ):
+                return {"stage": "rejected_delete", **_pause(
+                    state, "rejected_delete_audit_failed", "chat")}
+            self._bump("rejected_deleted")
+            return self._rejected_delete_continue_after_finish(
+                state, stage="rejected_deleted")
+        if first["status"] == "unknown":
+            evidence_ref = self._save_rejected_delete_evidence(
+                "rejected_delete_unknown")
+            if not self._record_rejected_delete(
+                owner, conversation_key, "unknown", authorized=True,
+                attempt=1, device_operation_id=first.get("device_operation_id"),
+                evidence_ref=evidence_ref, reason=first.get("reason"),
+            ):
+                return {"stage": "rejected_delete", **_pause(
+                    state, "rejected_delete_audit_failed", "chat")}
+            self._bump("rejected_delete_unknown")
+            return {"stage": "rejected_delete", **_pause(
+                state, "rejected_delete_unknown", "messages")}
+        # not_performed 且确定无副作用：先记一次审计，再做一次有界恢复。
+        evidence_ref = self._save_rejected_delete_evidence(
+            "rejected_delete_not_performed")
+        if not self._record_rejected_delete(
+            owner, conversation_key, "not_performed", authorized=True,
+            attempt=1, device_operation_id=first.get("device_operation_id"),
+            evidence_ref=evidence_ref, reason=first.get("reason"),
+        ):
+            return {"stage": "rejected_delete", **_pause(
+                state, "rejected_delete_audit_failed", "chat")}
+        outcome = self.r.ui_recovery.recover(
+            expected_page=PageKind.MESSAGES,
+            accepted_pages=(PageKind.MESSAGES,),
+            target=ref,
+            stage="rejected_delete_recovery",
+            reason=first.get("reason") or "delete_not_performed",
+        )
+        if (
+            not outcome.recovered
+            or outcome.page is None
+            or outcome.page.kind != PageKind.MESSAGES
+        ):
+            self._bump("rejected_delete_not_performed")
+            return {"stage": "rejected_delete", **_pause(
+                state, outcome.reason or "rejected_delete_not_performed", "messages")}
+        try:
+            retry_listing = _read_message_list(
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+            )
+        except Exception:
+            retry_listing = None
+        if self._unique_target_row(retry_listing, target_key) is None:
+            if not self._record_rejected_delete(
+                owner, conversation_key, "not_performed", authorized=True,
+                attempt=2, evidence_ref=evidence_ref, reason="target_unavailable",
+            ):
+                return {"stage": "rejected_delete", **_pause(
+                    state, "rejected_delete_audit_failed", "chat")}
+            self._bump("rejected_delete_not_performed")
+            return {"stage": "rejected_delete", **_pause(
+                state, "rejected_delete_not_performed", "messages")}
+        second = self._call_rejected_delete(ref, retry_listing)
+        if second["status"] == "performed":
+            if not self._record_rejected_delete(
+                owner, conversation_key, "performed", authorized=True,
+                attempt=2, device_operation_id=second.get("device_operation_id"),
+            ):
+                return {"stage": "rejected_delete", **_pause(
+                    state, "rejected_delete_audit_failed", "chat")}
+            self._bump("rejected_deleted")
+            return self._rejected_delete_continue_after_finish(
+                state, stage="rejected_deleted")
+        evidence_ref2 = self._save_rejected_delete_evidence(
+            "rejected_delete_retry")
+        result = "unknown" if second["status"] == "unknown" else "not_performed"
+        if not self._record_rejected_delete(
+            owner, conversation_key, result, authorized=True,
+            attempt=2, device_operation_id=second.get("device_operation_id"),
+            evidence_ref=evidence_ref2 or evidence_ref, reason=second.get("reason"),
+        ):
+            return {"stage": "rejected_delete", **_pause(
+                state, "rejected_delete_audit_failed", "chat")}
+        self._bump(
+            "rejected_delete_unknown" if result == "unknown"
+            else "rejected_delete_not_performed"
+        )
+        return {"stage": "rejected_delete", **_pause(
+            state, "rejected_delete_unknown" if result == "unknown"
+            else "rejected_delete_not_performed", "messages")}
 
     def return_list(self, state: UnreadGraphState) -> dict[str, Any]:
         """返回消息列表并重新读取视口，不复用旧行坐标。"""
@@ -3599,11 +3901,23 @@ def _route_after_decide(state: UnreadGraphState) -> str:
         return "recover"
     if not state.get("decision_saved"):
         return "finish_conversation"
+    if state.get("intent") == "rejected":
+        # 明确拒绝：进入独立的手机端删除分支；未授权时该分支回落到原拒绝路径。
+        return "rejected_delete"
     if state.get("skip_top_actions"):
         return "reply"
-    if state.get("intent") == "rejected":
-        return "reply"
     return "review_top_entries"
+
+
+def _route_after_rejected_delete(state: UnreadGraphState) -> str:
+    """条件边路由：拒绝删除后按结果进入恢复、继续扫描或原拒绝回复路径。"""
+    if state.get("terminal"):
+        return "finalize"
+    if state.get("recover_stage"):
+        return "recover"
+    if state.get("rejected_delete_continue"):
+        return "scan_list"
+    return "reply"
 
 
 def _route_after_top_entries(state: UnreadGraphState) -> str:
@@ -3696,6 +4010,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_node("audit_capture_failure", monitor_node("audit_capture_failure", nodes.audit_capture_failure))
     builder.add_node("persist_conversation_results", monitor_node("persist_conversation_results", nodes.persist_conversation_results))
     builder.add_node("decide", monitor_node("decide", nodes.decide))
+    builder.add_node("rejected_delete", monitor_node("rejected_delete", nodes.rejected_delete))
     builder.add_node("review_top_entries", monitor_node("review_top_entries", nodes.review_top_entries))
     builder.add_node("resume_action", monitor_node("resume_action", nodes.resume_action))
     builder.add_node("wechat_action", monitor_node("wechat_action", nodes.wechat_action))
@@ -3780,12 +4095,18 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
         "persist_conversation_results", _route_after_persist, {
             "review_top_entries": "review_top_entries", "resume_action": "resume_action",
             "reply": "reply", "finish_conversation": "finish_conversation",
+            "rejected_delete": "rejected_delete",
             "finalize": "finalize", "recover": "recover",
         })
     builder.add_conditional_edges("decide", _route_after_decide, {
         "review_top_entries": "review_top_entries", "resume_action": "resume_action",
         "reply": "reply", "finish_conversation": "finish_conversation",
+        "rejected_delete": "rejected_delete",
         "finalize": "finalize",
+    })
+    builder.add_conditional_edges("rejected_delete", _route_after_rejected_delete, {
+        "scan_list": "scan_list", "reply": "reply",
+        "recover": "recover", "finalize": "finalize",
     })
     builder.add_conditional_edges("review_top_entries", _route_after_top_entries, {
         "resume_action": "resume_action", "recover": "recover", "finalize": "finalize",
@@ -3816,7 +4137,7 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
     builder.add_conditional_edges("recover", _route_after_recover, {
         "identify_page": "identify_page", "open_messages": "open_messages",
         "scan_list": "scan_list", "open_capture": "open_capture",
-        "review_top_entries": "review_top_entries",
+        "review_top_entries": "review_top_entries", "rejected_delete": "rejected_delete",
         "reply": "reply", "resume_pending": "resume_pending",
         "finalize": "finalize",
     })
@@ -3847,6 +4168,9 @@ def _base_counts() -> dict[str, int]:
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
         "skipped_below_floor",
+        "rejected_deleted", "rejected_delete_not_performed",
+        "rejected_delete_unknown", "rejected_delete_not_authorized",
+        "rejected_delete_skipped",
     )
     return {key: 0 for key in keys}
 
@@ -3930,6 +4254,7 @@ def run_unread_graph(
     authorize_resume: bool = False,
     authorize_wechat: bool = False,
     authorize_phone: bool = False,
+    authorize_delete_rejected: bool = False,
     keyboard_package: str,
     transport: Any = None,
     prompt_dir: str | None = None,
@@ -3947,6 +4272,8 @@ def run_unread_graph(
         raise records.RecordError("max_seconds_invalid")
     if type(authorize_replies) is not bool:
         raise records.RecordError("reply_authorization_invalid")
+    if type(authorize_delete_rejected) is not bool:
+        raise records.RecordError("rejected_delete_authorization_invalid")
     if max_conversations is not None and (
         type(max_conversations) is not int or max_conversations <= 0
     ):
@@ -3991,6 +4318,7 @@ def run_unread_graph(
         settings=settings,
         profile=profile,
         authorize_replies=authorize_replies,
+        authorize_delete_rejected=bool(authorize_delete_rejected),
         authorize_actions={
             "resume": bool(authorize_resume),
             "wechat": bool(authorize_wechat),

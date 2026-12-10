@@ -144,6 +144,9 @@ def unread_messages_command(args: Any) -> int:
             authorize_resume=bool(getattr(args, "authorize_resume", False)),
             authorize_wechat=bool(getattr(args, "authorize_wechat", False)),
             authorize_phone=bool(getattr(args, "authorize_phone", False)),
+            authorize_delete_rejected=bool(
+                getattr(args, "authorize_delete_rejected", False)
+            ),
             keyboard_package=settings.adb_keyboard_package,
             max_conversations=max_conversations,
             max_seconds=max_seconds,

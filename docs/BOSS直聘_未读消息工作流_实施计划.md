@@ -1092,3 +1092,26 @@ python -m unittest discover -s tests -v
 - 剩余失败（非薪资、非稳定复现）：`attachment_contact_request_001`（第 1、3 轮 `hard_response_mode` + rubric）、`context_insufficient_001`（第 1、2 轮 `hard_intent` + rubric）、`multi_jd_dev_direction_001`（第 2 轮 rubric）、`configured_profile_fact_question_001`（第 3 轮 rubric）、`disclosure_unknown_001`（第 3 轮 `hard_intent` + rubric）；三轮交集为空，`unconfigured_profile_fact_question_001` 本轮三轮通过。
 
 本轮未修改 `actions/`、`cli/`、`database/`、`monitor`、`unread_graph.py`，未放宽任何硬断言，未改其它用例期望，未写任何真实薪资数值或个人数据；未操作手机/ADB、未读取真实画像/聊天、未调用正式业务库，不构成未读工作流实机验收。
+
+## 2026-12-10 明确拒绝后删除手机端会话（默认关闭，独立授权，离线完成，未实机）
+
+用户确认：未读工作流遇到明确拒绝（`intent=rejected`）时可删除手机端会话，本地 `hr_conversations`/`hr_messages` 记录保留；删除默认关闭、需单独授权；只有“确定无副作用”的失败允许一次有界恢复后再试一次，`unknown` 一律停止、不重试。
+
+合同：
+
+1. 删除范围只限手机端会话（B4 `delete_conversation`），删后不删本地库记录；对模型判为 `rejected` 的全部拒绝生效。
+2. 新增独立开关 `--authorize-delete-rejected`，默认关闭，透传到 `run_unread_graph`/`_UnreadRuntime`；不改变其它授权语义。
+3. 决定落库且 `intent=rejected` 时进入独立 `rejected_delete` 节点：未授权只写一条审计 `rejected_delete`（result=`not_authorized`）并回落到原拒绝路径（不点顶部动作）；已授权先 `return_to("messages")` 并读取当前视口，按会话身份唯一定位目标行；身份缺失/歧义、页面不是消息列表、筛选状态 `None` 时写 `skipped_identity_unresolved`、零删除并继续后续会话。
+4. 唯一命中才调用一次 `BossActions.delete_conversation(ref, before=listing)`：
+   - `deleted` → 审计 `performed`，计 `rejected_deleted`，结束本会话 discovery 后继续扫描；
+   - `not_performed` 且 `effect_may_have_occurred=False` → 先保存截图/XML/前台到忽略目录并写一次 `not_performed` 审计，再复用 `UnreadRecovery.recover(expected=MESSAGES, target=会话身份)` 做一次有界恢复（只允许程序绑定的关闭/知悉候选，模型选择“删除”类候选会被 `recovery_semantics_unsupported` 拒绝），恢复成功后重读列表再定位，最多再调用一次 B4；仍失败即记 `not_performed` 并停止整批，无第三次；
+   - `unknown` 或 `effect_may_have_occurred=True` → 保存证据、写 `unknown` 审计，立即停止整批、不重试；
+   - 审计写入失败 → 不派发下一次删除并停止。
+5. 审计与计数：每次尝试写一行 `workflow_decisions`（`decision_type=rejected_delete`，`subject_type=conversation`，`subject_key=会话键`，`result` 取 performed/not_performed/unknown/not_authorized/skipped_identity_unresolved，`decision_value` 含 `attempt`、可选 `device_operation_id`、相对 `evidence_ref` 与 `reason`）；`SUMMARY_COUNTS["unread_messages"]` 新增 `rejected_deleted`、`rejected_delete_not_performed`、`rejected_delete_unknown`、`rejected_delete_not_authorized`、`rejected_delete_skipped`。未授权与跳过只写审计不计数删除成功；成功与未知按会话终态各计一次。
+6. 路由：`_route_after_decide` 对 `intent=rejected` 返回 `rejected_delete`（优先于 `skip_top_actions`），`_route_after_rejected_delete` 按结果进入 `recover`/`scan_list`/原 `reply`/`finalize`；`recover` 条件边新增 `rejected_delete` 回落。
+
+实现文件：`cli/main.py`（新增 `--authorize-delete-rejected`）、`cli/commands/unread_messages.py`、`workflows/boss/unread_messages.py`、`workflows/boss/unread_graph.py`（`rejected_delete` 节点、`_complete_conversation` 抽取、路由与计数）、`workflows/records.py`（`save_rejected_delete` 审计写入）、`workflows/monitor.py`（计数白名单）。未改 `actions/`、`database/schema.sql`、`llm/` 提示词；未删除本地 `hr_conversations`/`hr_messages`。
+
+测试（合成假设备/动作/恢复，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `UnreadRejectedDeleteTests`（未授权零删除+`not_authorized`、唯一命中删除一次+计数+继续、身份歧义/缺失零删除+`skipped`、`not_performed` 有界恢复后重试一次成功、恢复被拒/失败不再重试、第二次失败无第三次、`unknown` 零重试停止、审计失败不重试、非拒绝意图永不删除、恢复计划选“删除”候选被程序拒绝）与 `RejectedDeleteRecordTests`（审计行字段与非法结果拒绝）；`tests/test_cli/test_workflow.py` 新增 `TestUnreadDeleteRejectedAuthorization`（参数默认关闭、显式透传、缺省 False）。`python -m unittest discover -s tests -q` 475 项通过；`python -m unittest discover -s tests/test_workflows -q` 60 项通过；`git diff --check` 无错误。
+
+本轮未操作真实手机、ADB、真实模型或正式业务库，未实机验证删除；不宣称未读工作流或删除已实机通过。真实设备上“已读会话可能从“未读”筛选列表消失”的可见性边界未证明，此时按合同记为 `skipped_identity_unresolved` 且不删除。
