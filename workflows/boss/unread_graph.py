@@ -2677,6 +2677,7 @@ class _UnreadGraphNodes:
                     observation_key=observation_key,
                     observation_decision_id=observation_decision,
                     capture_key=capture_key,
+                    conversation_key=conversation_key,
                     recovery=self.r.ui_recovery,
                     confirm=lambda item: self._confirm_capture_or_raise(
                         state, ref, conversation_key, "reply_recapture",

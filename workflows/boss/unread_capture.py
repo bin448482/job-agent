@@ -590,11 +590,16 @@ def commit_capture(
     records.commit_hr_capture(ctx, decision_id, capture, entries, finalize=finalize)
 
 
-def _register_conversation(ctx: RunContext, ref: ConversationRef) -> str | None:
-    """尽量建立消息证据所需的会话；跨次身份不明不阻止本次快照保存。"""
+def _register_conversation(
+    ctx: RunContext, ref: ConversationRef, conversation_key: str | None = None,
+) -> str | None:
+    """尽量建立消息证据所需的会话；跨次身份不明不阻止本次快照保存。
+
+    传入 ``conversation_key`` 时沿用已保存键，避免二次采集重新铸造一次性键。
+    """
 
     try:
-        return records.register_boss_hr(ctx, ref)
+        return records.register_boss_hr(ctx, ref, conversation_key=conversation_key)
     except records.RecordError as error:
         if error.reason in {"conversation_identity_ambiguous", "conversation_identity_unavailable"}:
             return None
@@ -627,12 +632,17 @@ def capture_current_chat(
     observation_key: str,
     observation_decision_id: int,
     capture_key: str,
+    conversation_key: str | None = None,
     recovery: UnreadRecovery | None = None,
     confirm: Callable[[dict], None] | None = None,
 ) -> dict:
-    """从当前已打开的聊天再次采集一份独立快照，不重新打开会话。"""
+    """从当前已打开的聊天再次采集一份独立快照，不重新打开会话。
 
-    conversation_key = _register_conversation(ctx, ref)
+    传入 ``conversation_key``（通常取自图状态中已保存的键）时沿用该会话，
+    不按联系人姓名重新铸造一次性观察键。
+    """
+
+    conversation_key = _register_conversation(ctx, ref, conversation_key)
     return _collect(
         ctx,
         actions,
