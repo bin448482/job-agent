@@ -786,3 +786,11 @@ def send_text(
 **验证**：`python -m unittest discover -s tests -q`（488 项）与 `python -m unittest discover -s tests/test_workflows -q`（102 项）全绿，`git diff --check` 无错。`tests/test_boss_messages.py` 新增 4 个测试方法（含 3 个 subTest 场景），用合成假设备断言调用次数：`include_screenshot=False` 时零 `screenshot` 调用、列表仍解析、未读证据降级为 `screenshot_skipped` 而默认仍成对读取并判 `badge_subcontrol_unavailable`；传入新鲜 `listing` 时点击前无第二次整页读取（dump 仅多出点击后一次）、只点一次、不重复截图；前台 `Activity` 变化时回退完整读取（多一次 dump）；点击后首读即 CHAT 只读一次、MESSAGES→CHAT 读两次后成功、两次仍 MESSAGES 走 `navigation_not_confirmed` 且只读两次。原有用例不回归。
 
 **已知限制**：本轮仅离线合成回归，未操作手机、ADB 或真实模型，未连接真实库，未实机验收。真实页面跳转耗时若明显大于两次等待窗口，仍会走 `navigation_not_confirmed`（保留现场，不重放）；`listing` 复用的新鲜度核对只比较包名与 `Activity`，`Activity` 相同但列表内容已变时仍按传入行身份/`bounds` 点击，由点击后聊天身份核验兜底。
+
+## B3 `open_conversation` 丢失点击的一次有界重试（2026-12-11，离线实现，未实机验证）
+
+**规则**：第一次点击后，现有两次有界读页都必须确认仍是点击前的 `PageKind.MESSAGES` 且 Activity 完全一致，才重新读取一份最新列表。最新读取仍须是同 Activity 的消息列表；随后使用同一 `ConversationRef` 唯一定位目标行，目标缺失/歧义或行不可点击时按既有错误返回、不补点。通过这些检查后允许再点击一次，并再次执行现有两次有界读页核对；总点击最多两次，仍未进入 `CHAT` 返回 `navigation_not_confirmed` 且 `effect_may_have_occurred=True`。
+
+第一次点击后观察到 `CHAT`、`DIALOG` 或其他页面时不重试，保持既有页面/身份校验及错误行为。重试过程中遇到页面读取错误或非消息列表不点击；unknown 结果不重放。传入 `listing` 的既有新鲜度核对与复用行为不变；补点前仅额外读取一次最新列表以确认行位置，避免使用可能已移动的旧 bounds。
+
+**验证**：合成假设备覆盖第一次点击无效、重定位后第二次点击进入 `CHAT` 且身份核验通过；两次点击无效时只点击两次并返回 `navigation_not_confirmed`；首次确认读到 `DIALOG` 时只点击一次；最新列表目标歧义或缺失时只点击一次并分别返回 `target_ambiguous`/`target_unavailable`。断言设备读页、等待和点击次数。本轮未操作手机、ADB、真实模型或正式库，未实机验证。

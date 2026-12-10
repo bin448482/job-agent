@@ -300,6 +300,8 @@ python -m unittest discover -s tests -v
 ## 同步维护要求
 
 新增、删除、改名或修改本目录业务动作时，必须同时更新本文件（actions/boss/AGENTS.md）和 `docs/BOSS直聘_第二层业务动作_设计说明.md`，保持索引、接口签名、已知限制和真机校准的一致性。
+
+2026-12-11 `open_conversation` 丢失点击的一次有界重试（离线合成验证，未实机）：第一次点击后的两次读页都必须仍为原 `PageKind.MESSAGES` 且 Activity 相同；随后重读最新列表并按同一身份唯一定位，只有最新列表仍为同 Activity 消息列表才补点一次。总点击不超过两次；弹窗、CHAT、其他页面、最新行缺失/歧义、unknown 均不重放。补点后沿用两次读页核对，未进入 CHAT 返回 `navigation_not_confirmed` 并保留 `effect_may_have_occurred=True`。合成假设备覆盖补点后成功及身份核验、两次点击均无效、弹窗不补点、重定位歧义/缺失不补点；未操作手机或真实业务库，未实机验证。
 # P2 会话采集接口补充
 
 `read_conversation` 与 `scroll_conversation` 可传 `expected_ref`，按该身份核对读取的聊天页。滚动还核对滚动前页面。`ConversationView.history_start_visible` 记录聊天 XML 中明确的起点标志。设备是否提供该标志仍待校准。
