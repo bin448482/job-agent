@@ -139,11 +139,15 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
-    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs、unread-messages、chat-shortcut 和 cleanup")
+    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs、unread-messages、unread-reply、chat-shortcut 和 cleanup")
     workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（设备工作流必填）")
     workflow_parser.add_argument("--action", choices=["resume", "confirm-resume", "wechat", "phone", "cancel"], help="chat-shortcut 顶部入口；confirm-resume 确认当前附件简历预览，cancel 关闭预览")
     workflow_parser.add_argument("--expect-conversation", default=None, help="chat-shortcut cancel 关闭后核对的会话键")
     workflow_parser.add_argument("--db", default=None, help="未读工作流数据库路径（默认读取 .env 的 DB_PATH）")
+    workflow_parser.add_argument(
+        "--conversation",
+        help="unread-reply 目标：精确 conversation_key 或 Inbox item_id",
+    )
     workflow_parser.add_argument("--manual", action="store_true", help="人工已确认本次新职位批次，跳过冷却（日限仍生效）")
     workflow_parser.add_argument(
         "--max-conversations", nargs="?", const="", default=None,
@@ -274,7 +278,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 getattr(args, "db", None) is not None
                 or getattr(args, "max_conversations", None) is not None
             )
-            and getattr(args, "workflow_id", None) != "unread-messages"
+            and getattr(args, "workflow_id", None) not in {"unread-messages", "unread-reply"}
         ):
             return workflow_command(args)
         if args.command == "workflow" and getattr(args, "workflow_id", None) == "unread-messages":
@@ -352,6 +356,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "capture_count": 0,
                     })
                 return emit_json(payload, 2)
+            if args.command == "workflow" and getattr(args, "workflow_id", None) == "unread-reply":
+                from .commands.unread_reply import _failed, new_operation_id
+
+                return emit_json(_failed(new_operation_id(), "settings_invalid"), 2)
             raise
         parser = _make_parser(settings)
         args = parser.parse_args(arguments)

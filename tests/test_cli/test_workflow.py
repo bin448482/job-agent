@@ -1994,5 +1994,115 @@ class TestMessageCleanupDeleteCommand(unittest.TestCase):
         load_settings.assert_not_called()
 
 
+class TestUnreadReplyCommand(unittest.TestCase):
+    """单会话回复 CLI：解析、路由、--db 隔离、参数校验与退出码映射。"""
+
+    CONVERSATION = "boss:contact:synthetic"
+
+    def _invoke(self, *, status="sent", extra=()):
+        """用隔离的临时业务库与合成边界运行正式 CLI 路由。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            db_path = root / "business.sqlite3"
+            open_db(db_path).close()
+            settings = Settings(
+                db_path=str(db_path), trace_log_dir=str(root / "logs"),
+            )
+            with patch("cli.main.load_settings", return_value=settings), patch(
+                "llm.preflight.check_llm_preflight",
+                return_value=SimpleNamespace(ok=True, blocking_codes=[]),
+            ), patch(
+                "llm.preflight.load_profile",
+                return_value=SimpleNamespace(valid=True, profile=object(), error_code=None),
+            ), patch("cli.commands.unread_reply.AndroidAdbDevice"), patch(
+                "cli.commands.unread_reply.TraceContext.create", return_value=object(),
+            ), patch("cli.commands.unread_reply.BossActions"), patch(
+                "cli.commands.unread_reply.RunContext",
+            ), patch(
+                "workflows.boss.unread_reply.run_unread_reply",
+                return_value={
+                    "status": status, "reason": None, "response_mode": "draft",
+                    "intent": "interested", "conversation_key": self.CONVERSATION,
+                    "action_result": "performed", "message_key": "synthetic-key",
+                    "phase_timings": {},
+                },
+            ) as runner, patch("sys.stdout", new_callable=StringIO) as stdout:
+                result = main([
+                    "workflow", "unread-reply", "--serial", "synthetic",
+                    "--conversation", self.CONVERSATION, "--db", str(db_path), *extra,
+                ])
+            return result, stdout.getvalue(), runner
+
+    def test_parser_defaults_authorization_off_and_accepts_conversation(self):
+        """解析器接受 --conversation，--authorize-replies 默认关闭。"""
+
+        parser = _make_parser()
+        default = parser.parse_args([
+            "workflow", "unread-reply", "--serial", "synthetic",
+            "--conversation", self.CONVERSATION,
+        ])
+        self.assertEqual(default.conversation, self.CONVERSATION)
+        self.assertFalse(default.authorize_replies)
+        enabled = parser.parse_args([
+            "workflow", "unread-reply", "--serial", "synthetic",
+            "--conversation", self.CONVERSATION, "--authorize-replies",
+        ])
+        self.assertTrue(enabled.authorize_replies)
+
+    def test_sent_emits_single_json_line_and_passes_authorization(self):
+        """已发送结果输出单行 JSON、退出码 0，并把授权透传给编排入口。"""
+
+        result, output, runner = self._invoke(status="sent", extra=("--authorize-replies",))
+
+        self.assertEqual(result, 0)
+        self.assertEqual(len(output.strip().splitlines()), 1)
+        payload = json.loads(output)
+        self.assertEqual(payload["status"], "sent")
+        self.assertEqual(payload["conversation_key"], self.CONVERSATION)
+        self.assertTrue(runner.call_args.kwargs["authorize_replies"])
+        self.assertEqual(runner.call_args.kwargs["conversation"], self.CONVERSATION)
+
+    def test_not_authorized_maps_exit_one(self):
+        """not_authorized 结果仍输出单行 JSON，退出码 1。"""
+
+        result, output, _ = self._invoke(status="not_authorized")
+
+        self.assertEqual(result, 1)
+        self.assertEqual(json.loads(output)["status"], "not_authorized")
+
+    def test_missing_conversation_exits_two_before_device(self):
+        """缺少 --conversation 时在任何设备/数据库工作前返回退出码 2。"""
+
+        from cli.commands.unread_reply import unread_reply_command
+
+        args = argparse.Namespace(
+            operation_id="op-synthetic", settings=Settings(), db=None,
+            max_seconds=120, serial="synthetic", conversation=None,
+            authorize_replies=False,
+        )
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            result = unread_reply_command(args)
+
+        self.assertEqual(result, 2)
+        self.assertEqual(json.loads(stdout.getvalue())["reason"], "conversation_required")
+
+    def test_missing_serial_exits_two(self):
+        """缺少 --serial 时返回退出码 2 与稳定原因码。"""
+
+        from cli.commands.unread_reply import unread_reply_command
+
+        args = argparse.Namespace(
+            operation_id="op-synthetic", settings=Settings(), db=None,
+            max_seconds=120, serial=None, conversation=self.CONVERSATION,
+            authorize_replies=False,
+        )
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            result = unread_reply_command(args)
+
+        self.assertEqual(result, 2)
+        self.assertEqual(json.loads(stdout.getvalue())["reason"], "serial_required")
+
+
 if __name__ == "__main__":
     unittest.main()
