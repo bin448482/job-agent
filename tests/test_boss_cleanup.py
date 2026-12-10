@@ -239,6 +239,19 @@ def _row(
     )
 
 
+def _incomplete_row(contact: str, *, bounds: str) -> str:
+    """构造缺稳定 ID、公司与职位的邻行：身份字段不足，不能作为删除锚点。"""
+
+    return (
+        f'<node class="android.view.ViewGroup" resource-id="conversation_row" '
+        f'clickable="true" bounds="{bounds}">'
+        f'<node resource-id="tv_name" text="{contact}" bounds="{bounds}"/>'
+        '<node resource-id="tv_msg" text="合成预览" bounds="[228,462][888,514]"/>'
+        '<node resource-id="tv_time_v2" text="10:20" bounds="[888,466][1025,511]"/>'
+        '</node>'
+    )
+
+
 def _list_xml(rows: str) -> str:
     """把会话行包裹进唯一 RecyclerView 的合成消息列表页。"""
 
@@ -1146,6 +1159,86 @@ class BossCleanupTests(unittest.TestCase):
         device, result = _run(
             [_list_xml(_three_rows()), _menu_xml(delete="single"),
              _dialog_xml(), only_c],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "unknown")
+        self.assertEqual(result.reason, "anchor_missing")
+        self.assertEqual(result.confirm_clicks, 1)
+        self.assertTrue(result.effect_may_have_occurred)
+
+    def test_viewport_edge_target_uses_farther_complete_anchor(self) -> None:
+        """目标在视口首/末行、紧邻行身份不完整时，用更远一行的完整身份作锚点。
+
+        修复前只检查紧邻行，紧邻行 `conversation_identity` 为 None 时锚点为空，
+        删除后 `any(...)` 恒为 False，会把已成功的删除误判为 `anchor_missing`。
+        """
+
+        cases = {
+            "first_row": (
+                _row("c-1", "张三", bounds=_ROW_A)
+                + _incomplete_row("李四", bounds=_ROW_B)
+                + _row("c-3", "王五", bounds=_ROW_C),
+                ConversationRef(stable_id="c-1", contact="张三"),
+                _dialog_xml(),
+                _incomplete_row("李四", bounds=_ROW_A)
+                + _row("c-3", "王五", bounds=_ROW_B),
+            ),
+            "last_row": (
+                _row("c-1", "张三", bounds=_ROW_A)
+                + _incomplete_row("李四", bounds=_ROW_B)
+                + _row("c-3", "王五", bounds=_ROW_C),
+                ConversationRef(stable_id="c-3", contact="王五"),
+                _dialog_xml(body="确认删除与 王五 的聊天吗？"),
+                _row("c-1", "张三", bounds=_ROW_A)
+                + _incomplete_row("李四", bounds=_ROW_B),
+            ),
+        }
+        for name, (before_rows, ref, dialog_xml, after_rows) in cases.items():
+            with self.subTest(edge=name):
+                device, result = _run(
+                    [_list_xml(before_rows), _menu_xml(delete="single"),
+                     dialog_xml, _list_xml(after_rows)],
+                    ref,
+                )
+                self.assertEqual(result.status, "deleted")
+                self.assertIsNone(result.reason)
+                self.assertEqual(result.confirm_clicks, 1)
+                self.assertFalse(result.effect_may_have_occurred)
+                self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+
+    def test_all_other_rows_incomplete_identity_stays_anchor_missing(self) -> None:
+        """视口内其它行身份都不完整时没有可用锚点，仍按 unknown 而非删除成功。"""
+
+        rows = (
+            _row("c-1", "张三", bounds=_ROW_A)
+            + _incomplete_row("李四", bounds=_ROW_B)
+            + _incomplete_row("王五", bounds=_ROW_C)
+        )
+        after_rows = (
+            _incomplete_row("李四", bounds=_ROW_A)
+            + _incomplete_row("王五", bounds=_ROW_B)
+        )
+        device, result = _run(
+            [_list_xml(rows), _menu_xml(delete="single"), _dialog_xml(),
+             _list_xml(after_rows)],
+            ConversationRef(stable_id="c-1", contact="张三"),
+        )
+        self.assertEqual(result.status, "unknown")
+        self.assertEqual(result.reason, "anchor_missing")
+        self.assertEqual(result.confirm_clicks, 1)
+        self.assertTrue(result.effect_may_have_occurred)
+
+    def test_farther_anchor_missing_after_delete_stays_unknown(self) -> None:
+        """更远的完整身份锚点在删除后也消失时仍无法证明，保持 unknown。"""
+
+        before_rows = (
+            _row("c-1", "张三", bounds=_ROW_A)
+            + _incomplete_row("李四", bounds=_ROW_B)
+            + _row("c-3", "王五", bounds=_ROW_C)
+        )
+        device, result = _run(
+            [_list_xml(before_rows), _menu_xml(delete="single"), _dialog_xml(),
+             _list_xml(_incomplete_row("李四", bounds=_ROW_A))],
             ConversationRef(stable_id="c-1", contact="张三"),
         )
         self.assertEqual(result.status, "unknown")

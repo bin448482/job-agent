@@ -3,9 +3,9 @@
 本模块只实现 B4 删除动作：调用方给定一个 `ConversationRef`，动作在当前消息列表
 重新定位唯一目标，长按行弹出行内浮层，点击浮层“删除消息”，在“温馨提示”确认框
 核对目标联系人后只点击一次“删除”，再重读列表核验对话框消失、目标行消失且至少
-一个删除前邻近会话仍在。删除不可逆：任一步骤无法唯一确认或页面无法解释时返回
-unknown，绝不自动重试或二次点击。每次点击后只重读一次页面，不做等待轮询或自动
-重试，以保持“结果不确定即 unknown”的合同。候选资格（天数、拒绝例外、是否包含
+一个删除前邻近锚点（目标两侧最近的身份完整会话）仍在。删除不可逆：任一步骤无法
+唯一确认或页面无法解释时返回 unknown，绝不自动重试或二次点击。每次点击后只重读
+一次页面，不做等待轮询或自动重试，以保持“结果不确定即 unknown”的合同。候选资格（天数、拒绝例外、是否包含
 未读等）属于工作流策略，不在本动作内判定。
 """
 
@@ -198,14 +198,24 @@ def _target_key(summary: ConversationSummary) -> str:
 def _neighbor_keys(
     items: tuple[ConversationSummary, ...], target_index: int
 ) -> tuple[tuple[str, ...], ...]:
-    """返回删除前目标相邻会话的跨视口身份，供删除后核对列表未整体变化。"""
+    """返回删除前目标上下两侧最近的身份完整会话，供删除后核对列表未整体变化。
+
+    从目标行向两侧逐行向外扫描，各取最近一个身份字段完整
+    （`messages.conversation_identity` 非 None）的会话，最多得到上侧、下侧各一个
+    锚点。目标位于视口第一行或最后一行、紧邻行缺公司/职位等身份不完整时，仍能
+    命中更远一行的完整身份；某一侧在当前视口内找不到完整身份行则不产生该侧锚点。
+    两侧都没有时返回空元组，调用方继续按 `unknown/anchor_missing` 处理。
+    """
 
     keys: list[tuple[str, ...]] = []
-    for index in (target_index - 1, target_index + 1):
-        if 0 <= index < len(items) and index != target_index:
+    for step in (-1, 1):
+        index = target_index + step
+        while 0 <= index < len(items):
             key = messages.conversation_identity(items[index].ref)
             if key is not None:
                 keys.append(key)
+                break
+            index += step
     return tuple(keys)
 
 
