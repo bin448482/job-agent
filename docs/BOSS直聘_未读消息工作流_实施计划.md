@@ -894,7 +894,7 @@ python -m unittest discover -s tests -v
 
 ## 2026-12-09 凌晨实机运行（阶段 E 前置）
 
-2026-12-09 01:09–01:12 真机运行使用修复提交 `c4be148`（会话上限收尾，01:02）之后的代码，真实模型 `decision` 模式，`--max-conversations 1`，回复、简历、微信、电话授权开关均未开启。验收库 `data/acceptance/live-20261209e/business.sqlite3` 位于本机忽略目录，不提交。
+2026-12-09 01:09–01:12 真机运行晚于会话上限收尾修复提交 `c4be148`（01:02）且收尾行为与该修复一致（代码版本按提交时间与运行目录时间推断，`run.json` 不记录版本），真实模型 `decision` 模式，`--max-conversations 1`，回复、简历、微信、电话授权开关均未开启。验收库 `data/acceptance/live-20261209e/business.sqlite3` 位于本机忽略目录，不提交。
 
 `live-20261209e/run.json` 记录 `capture=33261.4ms`、`context_review=8014.0ms`（108788.2460–108796.2598）、`hr_intent=20320.1ms`（108788.2460–108808.5662）、`merge=0.037ms`（等待 8.211ms）、`persist=53.1ms`、`top_entries=0.005ms`、`resume=0.017ms`、`wechat=0.029ms`、`phone=0.014ms`、`reply=3025.2ms`。上下文审核窗口完全落在意图判断窗口内，重叠约 8014ms，证明这次真机运行中的两个分支实际重叠；`top_authorized=false`，顶部联合审核未执行。
 
