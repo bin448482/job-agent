@@ -1,0 +1,199 @@
+"""用虚构画像验证单文件简历的分组、事实披露、转义与确定性。"""
+
+from html import escape
+from html.parser import HTMLParser
+from pathlib import Path
+import unittest
+
+from llm import render_resume_html
+from llm.preflight import load_profile
+from llm.schemas import Profile, ProfileFact
+
+
+def _fact(fact_id: str, **overrides) -> ProfileFact:
+    """构造可答的虚构事实，允许测试覆盖板块、顺序和披露状态。"""
+
+    values = {
+        "id": fact_id,
+        "topic": f"虚构主题 {fact_id}",
+        "text": f"虚构事实 {fact_id}",
+        "handling": "answerable",
+        "source_revision": 1,
+    }
+    values.update(overrides)
+    return ProfileFact(**values)
+
+
+def _profile(*facts: ProfileFact) -> Profile:
+    """构造不含真实资料的完整画像，只将传入事实用于渲染。"""
+
+    return Profile(
+        schema_version=1,
+        source={"kind": "fact_list_markdown", "revision": 1},
+        identity={
+            "disclosure": "虚构示例智能体代聊",
+            "first_reply_order": "answer_then_disclose",
+        },
+        keeps_contact=False,
+        new_job_greeting="虚构招呼，不属于简历事实",
+        salary_floor_k=1,
+        facts=list(facts),
+    )
+
+
+class _DocumentParser(HTMLParser):
+    """记录成品的实际标签、属性与文本，区分转义文字和活动 HTML。"""
+
+    def __init__(self):
+        """初始化标准库解析器和待断言的文档记录。"""
+
+        super().__init__()
+        self.elements = []
+        self.text = []
+
+    def handle_starttag(self, tag, attrs):
+        """收集真实元素和属性，用于核对结构和资源引用。"""
+
+        self.elements.append((tag, dict(attrs)))
+
+    def handle_data(self, data):
+        """收集实体还原后的文字，用于核对用户输入原样保留。"""
+
+        self.text.append(data)
+
+
+class ResumeHtmlTests(unittest.TestCase):
+    """覆盖 HTML 简历独立于模型投影的展示合同。"""
+
+    def test_section_order_and_unassigned_facts(self):
+        """输入板块可乱序，未指定板块与显式 other 均进入最后一节。"""
+
+        profile = _profile(
+            _fact("unassigned"),
+            _fact("other", section="other"),
+            _fact("award", section="award"),
+            _fact("skill", section="skill"),
+            _fact("project", section="project"),
+            _fact("experience", section="experience"),
+            _fact("education", section="education"),
+            _fact("summary", section="summary"),
+        )
+        result = render_resume_html(profile)
+        parser = _DocumentParser()
+        parser.feed(result)
+        self.assertEqual(
+            [attrs["id"] for tag, attrs in parser.elements if tag == "section"],
+            ["summary", "education", "experience", "project", "skill", "award", "other"],
+        )
+        other = result.split('<section id="other">')[1]
+        self.assertIn("虚构事实 unassigned", other)
+        self.assertIn("虚构事实 other", other)
+
+    def test_fact_order_is_stable_and_none_follows_explicit_orders(self):
+        """零、大整数与重复顺序均正确处理，未设置顺序的事实保留原序。"""
+
+        profile = _profile(
+            _fact("none_first", section="skill"),
+            _fact("tie_first", section="skill", order=2),
+            _fact("large", section="skill", order=10**20),
+            _fact("zero", section="skill", order=0),
+            _fact("tie_second", section="skill", order=2),
+            _fact("none_second", section="skill"),
+        )
+        result = render_resume_html(profile)
+        expected = ["zero", "tie_first", "tie_second", "large", "none_first", "none_second"]
+        positions = [result.index(f"虚构事实 {key}</p>") for key in expected]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_excludes_restricted_and_pointer_facts(self):
+        """权限和共享指针规则排除整条事实，可答的可迁移事实仍展示。"""
+
+        excluded = [
+            _fact("internal", handling="internal_only", section="summary"),
+            _fact("unconfirmed", handling="needs_human", section="education"),
+            _fact("resume_pointer", text="以简历为准", section="experience"),
+            _fact("attachment_pointer", text="详见附件", section="project"),
+            _fact("casefold_pointer", text="  MY_RESUME  ", section="award"),
+        ]
+        profile = _profile(*excluded, _fact("transfer", kind="transfer", section="skill"))
+        result = render_resume_html(profile)
+        for fact in excluded:
+            with self.subTest(fact=fact.id):
+                self.assertNotIn(escape(fact.topic), result)
+                self.assertNotIn(escape(fact.text), result)
+        self.assertIn("虚构事实 transfer", result)
+        self.assertEqual(result.count("<section "), 1)
+
+    def test_omits_empty_sections_and_other_profile_fields(self):
+        """空画像仅保留通用标题；有事实时也不带入代聊披露或固定招呼。"""
+
+        for facts in ((), (_fact("visible", section="skill"),)):
+            with self.subTest(has_facts=bool(facts)):
+                profile = _profile(*facts)
+                result = render_resume_html(profile)
+                self.assertIn("<title>个人简历</title>", result)
+                self.assertIn("<h1>个人简历</h1>", result)
+                self.assertNotIn(profile.identity.disclosure, result)
+                self.assertNotIn(profile.new_job_greeting, result)
+                self.assertEqual(result.count("<h2>"), len(facts))
+                self.assertEqual(result.count("<section "), len(facts))
+
+    def test_escapes_topics_and_text_as_literal_content(self):
+        """脚本与伪造图片等输入只显示为文字，双引号和单引号同样转义。"""
+
+        topic = '<script>alert("虚构")</script> & \'主题\''
+        value = '<img src="https://example.test/avatar.png" onerror="alert(1)">\nA & B'
+        result = render_resume_html(_profile(_fact("escaped", topic=topic, text=value)))
+        self.assertIn(f"<h3>{escape(topic)}</h3>", result)
+        self.assertIn(f"<p>{escape(value)}</p>", result)
+        parser = _DocumentParser()
+        parser.feed(result)
+        self.assertIn(topic, parser.text)
+        self.assertIn(value, parser.text)
+        self.assertFalse({"script", "img"} & {tag for tag, _ in parser.elements})
+
+    def test_document_is_self_contained_html(self):
+        """语言、编码与内联样式齐全，文本中的 URL 不创建资源或活动链接。"""
+
+        result = render_resume_html(_profile(_fact(
+            "resource_text", text="虚构资料 https://example.test 与 http://example.test",
+        )))
+        self.assertTrue(result.startswith("<!DOCTYPE html>\n"))
+        self.assertTrue(result.endswith("</html>\n"))
+        parser = _DocumentParser()
+        parser.feed(result)
+        self.assertIn(("html", {"lang": "zh-CN"}), parser.elements)
+        self.assertIn(("meta", {"charset": "UTF-8"}), parser.elements)
+        self.assertEqual(sum(tag == "style" for tag, _ in parser.elements), 1)
+        for tag, attrs in parser.elements:
+            with self.subTest(tag=tag):
+                self.assertNotIn(tag, {"script", "link", "img", "iframe", "object", "embed", "a"})
+                self.assertFalse({"src", "href", "srcset"} & attrs.keys())
+        css = result.split("<style>\n")[1].split("</style>")[0].lower()
+        self.assertNotIn("@import", css)
+        self.assertNotIn("url(", css)
+
+    def test_render_is_deterministic_and_does_not_mutate_profile(self):
+        """同一画像两次渲染的 UTF-8 字节一致，输入事实和值不改变。"""
+
+        profile = _profile(_fact("later", order=3), _fact("earlier", order=0))
+        before = profile.model_dump()
+        first = render_resume_html(profile)
+        self.assertEqual(first.encode("utf-8"), render_resume_html(profile).encode("utf-8"))
+        self.assertEqual(profile.model_dump(), before)
+
+    def test_synthetic_example_loads_and_renders(self):
+        """仅加载受版本控制的虚构模板，确认可答事实展示且内部备注不泄露。"""
+
+        path = Path(__file__).resolve().parents[1] / "llm" / "profile" / "profile.example.json"
+        loaded = load_profile(path)
+        self.assertTrue(loaded.valid)
+        result = render_resume_html(loaded.profile)
+        self.assertIn("虚构示例：后端服务开发", result)
+        self.assertIn("<section ", result)
+        self.assertNotIn("虚构示例：只供人工判断", result)
+        self.assertNotIn("以简历为准", result)
+
+
+if __name__ == "__main__":
+    unittest.main()

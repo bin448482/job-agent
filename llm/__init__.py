@@ -1,4 +1,4 @@
-"""定义未读 HR 工作流共享的 LLM 协议、画像和预检接口。"""
+"""定义共享 LLM 协议、画像、预检接口及本地简历渲染入口。"""
 
 from .preflight import (
     LlmPreflightResult,
@@ -21,6 +21,7 @@ from .schemas import (
     ProfileSource,
     ProjectedFact,
 )
+from .resume_html import render_resume_html
 from .visual_review import (
     REVIEW_POINTS,
     TOP_ENTRY_KEYS,
@@ -54,6 +55,7 @@ __all__ = [
     "ProfileIdentity", "ProfileLoadResult", "ProfileProjection", "ProfileSource",
     "PromptValidation", "ProjectedFact",
     "check_llm_preflight", "load_profile", "project_profile", "validate_prompt_file",
+    "render_resume_html",
     "REVIEW_POINTS", "ControlExpectation", "ControlObservation", "ControlRule",
     "ControlSpec", "ForegroundFacts", "FrameInput", "ReviewSpec", "StageSpec",
     "TargetFacts", "VisualFrame", "VisualObservationOutput", "VisualReviewRequest",
