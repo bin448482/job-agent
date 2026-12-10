@@ -2,7 +2,7 @@
 
 本目录提供 HR 意图适配器的 Promptfoo 正式评估入口。所有案例来自合成黄金集，生产适配器只通过导入主树模块调用，不写数据库、不操作设备、不发送消息。
 
-- `run_formal.py`：生成逐轮配置，关闭缓存、telemetry 和 sharing，执行三轮独立评估并把脱敏摘要写入所选项目根目录 `data/evals/`；支持项目根目录和 `.env` 显式定位。除通用结构/意图/证据硬断言外，按黄金集可选字段追加 `reply_has_no_digits`（草稿无阿拉伯数字）与 `skip_top_actions`（低于薪资底线跳过顶部动作）硬断言。
+- `run_formal.py`：生成逐轮配置，关闭缓存、telemetry 和 sharing，执行三轮独立评估并把脱敏摘要写入所选项目根目录 `data/evals/`；支持项目根目录和 `.env` 显式定位。除通用结构/意图/证据硬断言外，按黄金集可选字段追加 `reply_has_no_digits`（草稿无阿拉伯数字）与 `skip_top_actions`（低于薪资底线跳过顶部动作）硬断言。证据硬断言采用“覆盖而非相等”口径：期望证据键（去重后）必须全部出现在实际证据中，实际证据键必须全部存在于本案例 `messages` 的键集合中（禁止引用不存在的键），且每条 `quote` 仍须为非空字符串并是其原消息文本的子串；允许模型额外引用本案例其它合法消息，多引用不再判失败。
 - `diagnose_local.py`：必须显式 `--include-real` 的非门槛诊断入口；读取本地预生成案例 JSON，不查询数据库或设备，可 `--dry-run`。
 - `export_reference_qa.py`：必须显式 `--include-real`；以 SQLite `mode=ro` 读取指定参考库和 `data/hr-work/*decision*.json`，按稳定消息键及会话键导出仅本机诊断案例到忽略目录；只输出状态码与聚合计数，不打印语料值。
 - `validate_offline.py`：只用黄金集及临时虚构 `.env` 验证请求投影、rubric/断言分母、诊断入口与配置加载，不请求模型；本地 Promptfoo 冒烟测试从决策请求中剥离合同说明后匹配合成响应，并为草稿期望提供非空、无数字的合成正文，同时断言合成 `salary_floor_k` 进入画像但不进入模型请求。
