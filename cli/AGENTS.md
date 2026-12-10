@@ -18,7 +18,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）与 `doctor monitor` 只读运行观察器转发
   - `query.py`: 数据查询工具
-  - `inbox.py`: 纯本地消息 Inbox 清单、正文详情与具体待办关闭；使用 T1 查询/T2 记录接口，不创建设备或校验 LLM
+  - `inbox.py`: 纯本地消息 Inbox 清单、正文详情、待办关闭、补充问题导出与已确认答案回写；补充复用 `llm.resume_data`，不创建设备、不调用模型
   - `workflow.py`: 保留通用工作流入口，并路由新职位批次、未读 HR、聊天顶部入口和消息清理命令；各工作流分派经 `workflows.monitor.dispatch_run` 统一发出 `run.start/run.end`（工作流名、退出码、耗时），且 journal 使用与该次结果 JSON 相同的 `operation_id`；`dispatch_logged` 开始时向 stderr 提示 `doctor monitor --latest --follow`、结束后按结果 `operation_id` 提示精确 `--operation <id> --follow`（`--quiet` 关闭），`--monitor` 时于 stderr 实时逐行打印 `[ts] event node/branch stage status duration` 脱敏事件
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句），不校验 LLM 配置；把 `Settings` 与 `--evidence-dir` 透传给工作流，用于“沟通入口缺失”时的截图审核（仅判定职位已关闭才跳过）
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
@@ -29,6 +29,8 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `CLAUDE.md`: 仅通过 `@AGENTS.md` 转引子命令指南
 
 ## 命令接口
+
+`python -m cli inbox supplement [--item ITEM] [--format text|json] [--profile PATH] [--answers-file PATH] [--resume-json PATH]` 只读打开既有库并设为 `query_only`，按 pending followup 导出 `supplement_questions` 问题；给定 item 精确定位单条会话，省略时遍历 Inbox 既有顺序。`--answers-file` 接受 `{"answers":[{"fact_id":"...","text":"...","confirmed":true}]}`，可选 `topic/section/order/kind`；只有本次导出允许的事实键可回写。回写复用 `apply_resume_data`，备份画像至 git 忽略的同目录文件并原子替换，随后生成 canonical ResumeData JSON；JSON 写入失败会恢复画像。结果不含答案文本，confirmed=false 保持 `needs_human`。补充不发送消息、不改变 pending 状态，仍须显式 `inbox reply` 或 `dismiss`。该命令不创建设备、取设备锁、登记 operation 或调用 LLM。
 
 ### doctor（诊断工具）
 ```

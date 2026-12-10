@@ -118,9 +118,9 @@ supports:
 
 ## HR 追问补充闭环
 
-入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。先用 `supplement_questions(missing_keys, profile=profile)` 生成清单，再逐个或成组追问；需要深挖依据时一次只问一个问题。用户回答后集中确认数字、口径、时间范围和事实归属，再走“后续更新与追加”；新事实键优先沿用稳定键，例如 `years_experience`。
+入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。用 `python -m cli inbox supplement [--item ITEM]` 导出问题；用户回答并明确确认后，把答案保存为 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`，运行 `python -m cli inbox supplement --item ITEM --answers-file ANSWERS.json` 回写 profile 并生成 canonical ResumeData JSON。需要深挖依据时一次只问一个问题；新事实键优先沿用稳定键，例如 `years_experience`。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`；未确认答案不得标为可答。
 
-回写 profile 后重新导出 JSON 并重渲染 HTML。补充只让后续决策能够引用这些事实，不会处理或发送当前 inbox 待办；待办仍须通过既有 `inbox reply` 或 `dismiss` 显式处理。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`。
+补充只让后续决策能够引用这些事实，不会处理或发送当前 inbox 待办；followup 仍为 pending，待办仍须通过既有 `inbox reply` 或 `dismiss` 显式处理。若事实需要用于正式简历，再按“后续更新与追加”重渲染 HTML。
 
 ## 版式选择（default / timeline / modern + vendor 参考）
 

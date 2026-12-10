@@ -15,6 +15,7 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 - `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令；`doctor adb`/`status` 的 ADB 诊断复用共享只读二进制、server 和唯一设备合同，不启动 server。
 - `query.py`：只读 SQLite 职位/会话查询命令。
 - `inbox.py`：本地 Inbox `list/show/dismiss` 和设备 `verify/reply`（接线见上文）；清单按公司和联系人生成展示组并保留具体 item，`show` 是 stdout 正文例外并显示当前画像披露配置，`dismiss` 经 T2 `resolve_hr_followup` 关闭选定 followup、保留原因和 operation 终态；本地三命令不创建设备，所有 Inbox 命令不调用 LLM。
+- `inbox.py` 的 `supplement` 是本地补充问题导出与答案回写：只读查询 pending followup，答案范围限制在本次生成的问题；画像和 canonical JSON 经过完整校验后写入，先备份并原子替换画像，派生 JSON 写入失败时恢复画像。补充不发送消息、不关闭 followup；followup 仍 pending，需 `reply/dismiss` 显式处理。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup` 路由到专用处理器；数据库路径覆盖仅用于未读，`--action` 仅用于顶部入口，`--dry-run`/`--delete` 仅用于清理。
 - `new_jobs.py`：读取本机画像的 `new_job_greeting`（缺失/非法时用通用默认句）、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出；不校验 LLM 配置。
 - `unread_messages.py`：入口先执行 LLM/profile/prompt 共享预检，成功后才打开并校验既有 SQLite 业务库，再构建设备资源运行 `unread-messages`；失败不隐式建库。工作流返回脱敏运行期恢复摘要；CLI 不自行调用 `doctor fix`。
@@ -29,6 +30,8 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 `python -m cli inbox list [--status STATUS] [--needs-review] [--since ISO] [--limit N] [--run OPERATION_ID] [--format text|json]` 默认全部有消息记录的会话，按最后观察时间倒序；透传 T1 查询过滤，无默认条数限制。文本按公司+联系人（无公司按联系人）展示组，JSON 保留 `items` 平铺行及 `display_groups.item_ids`；分组只展示，不作为写入目标。两种格式都有 `data_asof` 与“数据来自上次同步，非手机实时未读”，不含问题、上下文或建议草稿。`show ITEM [--format text|json]` 按精确 item/conversation key 读取正文、上下文、草稿及原因，`contains_chat_body=true` 明确 stdout 正文例外；只读取当前工作目录的 `llm/profile/profile.local.json` 披露文本与排列顺序，缺失/非法时展示稳定原因码，不阻断详情。
 
 `python -m cli inbox dismiss ITEM --reason TEXT` 只关闭所选 item 的具体 `followup_id`，不关闭展示组或其他 pending；原因只写本地生命周期审计，不回显 stdout。本次通过 `create_hr_operation`/`finalize_operation` 保存运行始末，结果为单行脱敏 JSON（item、followup_id、counts、operation_id）。所有本地命令只读 `.env` 配置，通过 `open_db(initialize=False, create=False)` 打开既有库，不创建或迁移库；list/show 连接另设 `query_only`，不写业务记录、不保存 journal、不进行设备或 LLM 预检。退出码 0 为完成，2 为参数/配置错误，1 为查无 item、库/查询/审计或待办状态失败；错误不回显输入原文、路径、正文或关闭原因。缺失子命令、必填参数或非法输出格式由 argparse 返回 2。verify/reply 已由 T7 接入设备命令和公共监控。
+
+`python -m cli inbox supplement [--item ITEM] [--format text|json] [--profile PATH] [--answers-file PATH] [--resume-json PATH]` 默认只读导出问题；`--answers-file` 格式为 `{"answers":[{"fact_id":"...","text":"...","confirmed":true}]}`，选填 `topic/section/order/kind`。confirmed 缺省按 false，答案只接受本次命令生成过的问题键。回写调用 `resume_data_from_profile`/`apply_resume_data`，输出每项 `answerable` 或 `needs_human`，不回显答案；先验证整个新画像和 canonical JSON，再检查备份被 Git 忽略，备份画像、原子写画像与 JSON，JSON 写入失败时恢复画像。导出数据库连接设置 `query_only`，不创建设备、不调用 LLM、不登记 operation 或获取 serial 锁。profile 与答案文件错误不回显路径或内容。回写不更新待办，followup 保持 pending，必须另行 `inbox reply/dismiss`。
 
 2026-12-10 离线装配检查：本机忽略的 `data/t4-cli-check/check.py` 在独立合成九表库中调用 `cli.main.main()` 与真实 T1/T2 接口，37 个场景通过，覆盖 10 个展示状态、过滤、分组、正文例外、关闭范围/审计、幂等、歧义/终态冲突与配置/参数错误；设备构造、LLM 预检和模型请求均设为调用即失败。既有 `python -m unittest tests.test_cli.test_main -v` 的 34 个测试方法通过。未新增或修改已提交测试，临时脚本不提交；未操作真实设备、模型、正式库或真实画像，结果不代表实机验收。
 

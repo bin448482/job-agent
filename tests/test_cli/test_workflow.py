@@ -2210,5 +2210,172 @@ class TestUnreadReplyCommand(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue())["reason"], "serial_required")
 
 
+class TestInboxSupplement(unittest.TestCase):
+    """Inbox supplement CLI remains local and persists only confirmed synthetic facts."""
+
+    def _profile(self) -> dict:
+        """Return a synthetic profile fixture with one already answerable fact."""
+        return {
+            "schema_version": 1,
+            "source": {"kind": "fact_list_markdown", "revision": 3},
+            "identity": {"disclosure": "合成测试", "first_reply_order": "answer_then_disclose"},
+            "keeps_contact": False,
+            "facts": [{
+                "id": "known_fact", "topic": "已有事实", "text": "合成可答事实",
+                "handling": "answerable", "source_revision": 3,
+                "section": "experience", "order": 0,
+            }],
+        }
+
+    def _database(self, path: Path, *, two: bool = False) -> None:
+        """Create a synthetic nine-table database with pending Inbox followups."""
+        connection = open_db(path)
+        for index, keys in enumerate((["years_experience", "known_fact", "custom_metric"], ["custom_metric"]) if two else (["years_experience", "known_fact", "custom_metric"],)):
+            key = f"conv-{index}"
+            operation = f"op-{index}"
+            message = f"message-{index}"
+            now = f"2026-12-10T10:0{index}:00+08:00"
+            connection.execute(
+                "INSERT INTO hr_conversations (conversation_key, platform, contact_name, created_at, updated_at) VALUES (?, 'boss', ?, ?, ?)",
+                (key, f"合成人员{index}", now, now),
+            )
+            connection.execute(
+                "INSERT INTO hr_messages (message_key, conversation_key, platform, direction, message_type, content, observed_at) VALUES (?, ?, 'boss', 'inbound', 'text', '合成聊天正文不可输出', ?)",
+                (message, key, now),
+            )
+            connection.execute(
+                "INSERT INTO operation_records (operation_id, platform, workflow_id, started_at) VALUES (?, 'boss', 'unread_hr', ?)",
+                (operation, now),
+            )
+            connection.execute(
+                "INSERT INTO workflow_decisions (operation_id, workflow_id, decision_type, subject_type, subject_key, decision_value, action_result, created_at, updated_at) VALUES (?, 'unread_hr', 'hr_followup', 'message', ?, ?, 'pending', ?, ?)",
+                (operation, message, json.dumps({"missing_fact_keys": keys}), now, now),
+            )
+        connection.commit()
+        connection.close()
+
+    def _run(self, arguments: list[str], db_path: Path) -> tuple[int, str]:
+        """Run the public CLI against a synthetic configured database."""
+        with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))):
+            with patch("sys.stdout", new_callable=StringIO) as stdout:
+                code = main(["inbox", "supplement", *arguments])
+                return code, stdout.getvalue()
+
+    def _write_profile(self, path: Path) -> None:
+        """Write the synthetic local profile fixture."""
+        path.write_text(json.dumps(self._profile(), ensure_ascii=False), encoding="utf-8")
+
+    def test_exports_all_and_exact_item_questions_without_device_or_llm(self):
+        """Bulk and targeted exports use the question helper without touching devices or models."""
+        (Path.cwd() / "data").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory)
+            db_path, profile_path = root / "synthetic.sqlite3", root / "profile.local.json"
+            self._database(db_path, two=True)
+            self._write_profile(profile_path)
+            original_mtime = db_path.stat().st_mtime_ns
+            connection = open_db(db_path, initialize=False, create=False)
+            original_counts = tuple(connection.execute(
+                f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in ("operation_records", "workflow_decisions", "hr_messages")
+            )
+            connection.close()
+            profile_path.write_text("{bad profile", encoding="utf-8")
+            code, invalid = self._run(["--profile", str(profile_path), "--format", "json"], db_path)
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(invalid)["reason"], "profile_invalid")
+            self._write_profile(profile_path)
+            with patch("actions.device.AndroidAdbDevice", side_effect=AssertionError("device constructed")), patch(
+                "llm.preflight.check_llm_preflight", side_effect=AssertionError("preflight called"),
+            ):
+                code, output = self._run(["--profile", str(profile_path), "--format", "json"], db_path)
+                self.assertEqual(code, 0)
+                payload = json.loads(output)
+                self.assertEqual(payload["counts"], {"items": 2, "questions": 3})
+                questions = [q for item in payload["items"] for q in item["questions"]]
+                by_fact = {question["fact_id"]: question for question in questions}
+                self.assertIn("起止时间", by_fact["years_experience"]["question"])
+                self.assertEqual(by_fact["custom_metric"]["section"], "other")
+                self.assertNotIn("known_fact", by_fact)
+                self.assertNotIn("合成聊天正文", output)
+                code, targeted = self._run(["--profile", str(profile_path), "--item", "conv-1", "--format", "json"], db_path)
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(targeted)["counts"], {"items": 1, "questions": 1})
+                code, missing = self._run(["--profile", str(profile_path), "--item", "missing", "--format", "json"], db_path)
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(missing)["reason"], "inbox_item_not_found")
+            self.assertEqual(db_path.stat().st_mtime_ns, original_mtime)
+            connection = open_db(db_path, initialize=False, create=False)
+            current_counts = tuple(connection.execute(
+                f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in ("operation_records", "workflow_decisions", "hr_messages")
+            )
+            connection.close()
+            self.assertEqual(current_counts, original_counts)
+
+    def test_empty_and_answer_write_handling_and_unknown_key(self):
+        """Empty exports complete; confirmed and unconfirmed answers preserve handling rules."""
+        (Path.cwd() / "data").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory)
+            db_path, profile_path = root / "synthetic.sqlite3", root / "profile.local.json"
+            self._database(db_path)
+            self._write_profile(profile_path)
+            connection = open_db(db_path, initialize=False, create=False)
+            connection.execute("UPDATE workflow_decisions SET action_result='dismissed'")
+            connection.commit()
+            connection.close()
+            code, empty = self._run(["--profile", str(profile_path), "--format", "json"], db_path)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(empty)["counts"], {"items": 0, "questions": 0})
+            connection = open_db(db_path, initialize=False, create=False)
+            connection.execute("UPDATE workflow_decisions SET action_result='pending'")
+            connection.commit()
+            connection.close()
+            original = profile_path.read_bytes()
+            answers_path = root / "answers.json"
+            answers_path.write_text(json.dumps({"answers": [
+                {"fact_id": "years_experience", "text": "合成经验五年", "confirmed": True},
+                {"fact_id": "custom_metric", "text": "合成指标", "confirmed": False},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            code, result = self._run([
+                "--profile", str(profile_path), "--answers-file", str(answers_path),
+                "--resume-json", str(root / "resume.json"),
+            ], db_path)
+            self.assertEqual(code, 0)
+            payload = json.loads(result)
+            self.assertEqual(payload["handling"], {"years_experience": "answerable", "custom_metric": "needs_human"})
+            updated = json.loads(profile_path.read_text(encoding="utf-8"))
+            facts = {fact["id"]: fact for fact in updated["facts"]}
+            self.assertEqual(facts["years_experience"]["source"], "human_confirmed")
+            self.assertEqual(facts["custom_metric"]["handling"], "needs_human")
+            self.assertEqual(updated["source"]["revision"], 4)
+            resume = root / "resume.json"
+            self.assertTrue(resume.exists())
+            self.assertEqual(json.loads(resume.read_text(encoding="utf-8"))["revision"], 4)
+            after = profile_path.read_bytes()
+            answers_path.write_text(json.dumps({"answers": [{"fact_id": "not_allowed", "text": "x", "confirmed": True}]}), encoding="utf-8")
+            code, unknown = self._run([
+                "--profile", str(profile_path), "--answers-file", str(answers_path),
+                "--resume-json", str(root / "resume.json"),
+            ], db_path)
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(unknown)["reason"], "supplement_answer_unknown_fact")
+            self.assertEqual(profile_path.read_bytes(), after)
+            self.assertNotEqual(original, after)
+            answers_path.write_text(json.dumps({"answers": [
+                {"fact_id": "custom_metric", "text": "回滚测试", "confirmed": True},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            bad_resume_path = root / "resume-target-directory"
+            bad_resume_path.mkdir()
+            code, failed_write = self._run([
+                "--profile", str(profile_path), "--answers-file", str(answers_path),
+                "--resume-json", str(bad_resume_path),
+            ], db_path)
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(failed_write)["reason"], "profile_write_failed")
+            self.assertEqual(profile_path.read_bytes(), after)
+
+
 if __name__ == "__main__":
     unittest.main()
