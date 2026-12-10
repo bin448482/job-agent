@@ -24,6 +24,7 @@ HumanReasonCode = Literal[
 ]
 FactHandling = Literal["answerable", "internal_only", "needs_human"]
 FactKind = Literal["fact", "transfer"]
+ResumeSection = Literal["summary", "education", "experience", "project", "skill", "award", "other"]
 DisclosureStatus = Literal["disclosed", "not_disclosed", "unknown"]
 Direction = Literal["inbound", "outbound", "system", "unknown"]
 MessageKind = Literal["text", "card", "image", "voice", "unknown"]
@@ -92,6 +93,8 @@ class ProfileFact(StrictModel):
     source_revision: Annotated[int, Field(ge=0)]
     source: Literal["fact_list_markdown", "human_confirmed"] | None = None
     verified_at: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    section: ResumeSection | None = None
+    order: Annotated[int, Field(ge=0)] | None = None
 
     @model_validator(mode="after")
     def verified_human_facts_have_timestamp(self) -> "ProfileFact":

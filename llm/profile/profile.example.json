@@ -16,7 +16,9 @@
       "topic": "示例技术方向",
       "text": "虚构示例：后端服务开发",
       "handling": "answerable",
-      "source_revision": 1
+      "source_revision": 1,
+      "section": "skill",
+      "order": 0
     },
     {
       "id": "sample_internal_note",
@@ -33,7 +35,9 @@
       "kind": "transfer",
       "source_revision": 1,
       "source": "human_confirmed",
-      "verified_at": "2026-12-08"
+      "verified_at": "2026-12-08",
+      "section": "skill",
+      "order": 1
     },
     {
       "id": "sample_resume_pointer",
