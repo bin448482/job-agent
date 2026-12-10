@@ -921,3 +921,18 @@ python -m unittest discover -s tests -v
 实现：`workflows/boss/unread_capture.py` 新增 `_business_signature`（按 `_stable_message_key` 生成，排除 `MessageDirection.SYSTEM`）与 `_latest_business_key`；向上/向下循环的移动判定改用业务签名，`HISTORY_STAGNANT_LIMIT`、`latest_tail_visible` 与预算判断保持现状；删除 `_viewport_signature(fresh.messages) != baseline_signature` 的整屏全等核对，改为上述第 2、3 两条判断。合并历史与 `seen` 都从非系统消息构造。最新视口 `messages`、`inbound_keys`、`target_message_key`、`commit_capture` 写入范围不变。
 
 验证：`tests/test_workflows/test_workflows.py` 新增 `ConversationHistoryTests` 9 方法，覆盖短会话多一条系统提示行不暂停且不进 `history_messages`、少一条系统行不暂停、补读期间新入站（最新业务消息键变化）暂停、目标入站消失暂停、向下翻始终变化直到预算耗尽暂停、回位读取失败与滚动失败暂停、预算预留跳过补读不移动视口；`python -m unittest discover -s tests -q` 449 项通过；`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，该修正仍未实机复验。
+
+## 2026-12-10 修正：稳定会话键与二次采集复用（离线完成，未实机）
+
+阶段 E 实机暴露 `hr_evidence_message_key_conflict`：BOSS 会话没有平台稳定 ID 时，`records.register_boss_hr` 每次采集都新造 `boss:observed:<uuid>` 会话键；首次采集写入入站消息证据后，回复前上下文变化触发第二次采集，同一消息键再次写入时因 `conversation_key` 不同被判定为证据身份冲突，工作流暂停。该暂停阻止了回复与后续会话，但没有放宽证据一致性判据。
+
+用户已确认的设计口径：
+
+1. 有公司+联系人时，用规范化后的「公司 + 联系人」派生相对稳定的会话键，用于定位常见情况下的同一聊天；承认同公司同名联系人可能碰撞，碰撞时直接复用，不做唯一性拒绝。
+2. 缺公司时不靠联系人姓名跨观察猜身份：新观察仍生成一次性键；续接/二次采集必须沿用已保存的 `conversation_key`。
+3. 历史 `boss:observed:*` 数据不迁移、不回填，只保证新运行与续接可用。
+4. 证据写入：同一 `(conversation_key, message_key)` 且身份字段一致时幂等复用；身份字段不一致仍报 `hr_evidence_message_key_conflict`，不猜合并。
+
+实现：`workflows/records.py` 的 `register_boss_hr` 增加可选 `conversation_key`，有稳定 ID 时路径不变；无稳定 ID 且有公司+联系人时生成 `boss:contact:<sha256(公司\x1f联系人)[:32]>`（规范化只裁剪首尾空白、合并内部连续空白，不做拼音/别名转换或大小写折叠），命中即复用并只补 `hr_conversations` 的空字段，未命中则插入该键；缺公司时仅在传入键已存在于 `hr_conversations(boss)` 时复用，否则维持一次性 `boss:observed:<uuid>`。`workflows/boss/unread_capture.py` 的 `_register_conversation` 与 `capture_current_chat` 增加同一可选参数并透传；`workflows/boss/unread_graph.py` 的回复重采集分支（`reply_recapture`）传入 `state.get("conversation_key")`，不再重新铸造键。`save_hr_evidence` 的冲突判定未放宽：同一消息键仍逐字段比较会话键、方向、类型、内容、分类、原因码、观察时间和序号，不一致即报冲突。
+
+验证：`tests/test_workflows/test_workflows.py` 新增 `ConversationKeyTests` 6 方法，覆盖同公司+联系人重复注册同键且只一行会话、缺公司两次观察得到不同一次性键、缺公司传入已保存键复用且不新增会话行、缺公司传入不存在键仍生成一次性键、二次采集沿用保存键时同一入站证据幂等复用、内容或会话键不一致仍抛 `hr_evidence_message_key_conflict`；该模块 20 方法通过，`python -m unittest discover -s tests -q` 452 项通过，`git diff --check` 无错误。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，该修正仍未实机复验。

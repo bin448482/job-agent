@@ -4,11 +4,14 @@ import unittest
 
 from actions.boss import BossActionError
 from actions.boss.messages import (
+    ConversationRef,
     ConversationView,
     Message,
     MessageDirection,
     MessageType,
 )
+from database.models import OperationRecord
+from database.queries import insert_model, open_db, transaction
 from workflows import (
     WorkflowDecision,
     handle_unread_hr,
@@ -17,6 +20,7 @@ from workflows import (
     records,
 )
 from workflows.boss.unread_capture import collect_conversation_history
+from workflows.context import RunContext
 from workflows.decision import run_workflow
 
 
@@ -498,6 +502,132 @@ class ConversationHistoryTests(unittest.TestCase):
             [message.message_id for message in history["messages"]],
             ["a1", "b1"],
         )
+
+
+class ConversationKeyTests(unittest.TestCase):
+    """覆盖无稳定 ID 时的会话键派生与二次采集证据幂等。"""
+
+    def _ctx(self) -> RunContext:
+        """建立内存业务库与 unread_hr operation 记录，返回运行上下文。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-unread-key",
+                platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-10T00:00:00+08:00",
+            ))
+        return RunContext(connection=connection, operation_id="op-unread-key", max_seconds=60)
+
+    def _conversation_count(self, ctx: RunContext) -> int:
+        """统计已登记的 BOSS 会话行数。"""
+
+        return int(ctx.connection.execute(
+            "SELECT COUNT(*) FROM hr_conversations WHERE platform = 'boss'"
+        ).fetchone()[0])
+
+    def _message_count(self, ctx: RunContext) -> int:
+        """统计已写入的 HR 消息行数。"""
+
+        return int(ctx.connection.execute(
+            "SELECT COUNT(*) FROM hr_messages"
+        ).fetchone()[0])
+
+    def test_company_contact_observation_reuses_single_key(self):
+        """同公司+联系人的重复观察得到同一个相对稳定键，且只建一行会话。"""
+
+        ctx = self._ctx()
+        first = records.register_boss_hr(
+            ctx, ConversationRef(contact="  张 三  ", company="示例 公司", job="后端"),
+        )
+        second = records.register_boss_hr(
+            ctx, ConversationRef(contact="张 三", company="示例 公司", job="后端"),
+        )
+
+        self.assertTrue(first.startswith("boss:contact:"))
+        self.assertEqual(first, second)
+        self.assertEqual(self._conversation_count(ctx), 1)
+
+    def test_missing_company_observations_get_distinct_observed_keys(self):
+        """缺公司时不靠姓名跨观察猜身份，两次观察各生成一次性键。"""
+
+        ctx = self._ctx()
+        ref = ConversationRef(contact="李四", company=None)
+        first = records.register_boss_hr(ctx, ref)
+        second = records.register_boss_hr(ctx, ref)
+
+        self.assertTrue(first.startswith("boss:observed:"))
+        self.assertTrue(second.startswith("boss:observed:"))
+        self.assertNotEqual(first, second)
+        self.assertEqual(self._conversation_count(ctx), 2)
+
+    def test_saved_key_with_missing_company_is_reused_without_new_row(self):
+        """缺公司但传入已保存键时复用该会话，不新增会话行。"""
+
+        ctx = self._ctx()
+        ref = ConversationRef(contact="王五", company=None)
+        saved = records.register_boss_hr(ctx, ref)
+        reused = records.register_boss_hr(ctx, ref, conversation_key=saved)
+
+        self.assertEqual(reused, saved)
+        self.assertEqual(self._conversation_count(ctx), 1)
+
+    def test_unknown_saved_key_with_missing_company_mints_observed_key(self):
+        """缺公司且传入的键不存在时维持现状生成一次性观察键。"""
+
+        ctx = self._ctx()
+        ref = ConversationRef(contact="赵六", company=None)
+        key = records.register_boss_hr(
+            ctx, ref, conversation_key="boss:observed:missing",
+        )
+
+        self.assertNotEqual(key, "boss:observed:missing")
+        self.assertTrue(key.startswith("boss:observed:"))
+        self.assertEqual(self._conversation_count(ctx), 1)
+
+    def test_saved_key_recapture_reuses_inbound_evidence(self):
+        """二次采集沿用已保存键时，同一入站消息重复写入被幂等复用。"""
+
+        ctx = self._ctx()
+        ref = ConversationRef(contact="孙七", company=None)
+        saved = records.register_boss_hr(ctx, ref)
+        message_key = "boss:unread:synthetic-evidence"
+        first_id = records.save_hr_evidence(ctx, saved, message_key, "请问岗位还在招吗")
+
+        recaptured = records.register_boss_hr(ctx, ref, conversation_key=saved)
+        second_id = records.save_hr_evidence(
+            ctx, recaptured, message_key, "请问岗位还在招吗",
+        )
+
+        self.assertEqual(recaptured, saved)
+        self.assertEqual(second_id, first_id)
+        self.assertEqual(self._conversation_count(ctx), 1)
+        self.assertEqual(self._message_count(ctx), 1)
+
+    def test_conflicting_evidence_identity_still_raises(self):
+        """内容或会话键不一致时仍抛 hr_evidence_message_key_conflict，不静默合并。"""
+
+        ctx = self._ctx()
+        message_key = "boss:unread:synthetic-conflict"
+        first = records.register_boss_hr(
+            ctx, ConversationRef(contact="周八", company="示例公司"),
+        )
+        second = records.register_boss_hr(
+            ctx, ConversationRef(contact="周八", company="另一公司"),
+        )
+        records.save_hr_evidence(ctx, first, message_key, "原始内容")
+
+        with self.subTest(field="content"):
+            with self.assertRaises(records.RecordError) as caught:
+                records.save_hr_evidence(ctx, first, message_key, "不同内容")
+            self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+
+        with self.subTest(field="conversation_key"):
+            with self.assertRaises(records.RecordError) as caught:
+                records.save_hr_evidence(ctx, second, message_key, "原始内容")
+            self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
 
 
 if __name__ == "__main__":

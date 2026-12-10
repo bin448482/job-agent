@@ -1165,15 +1165,60 @@ def resolve_unread_checkpoint(ctx: RunContext, *, reason: str | None = None) -> 
         raise RecordError("checkpoint_write_failed") from error
 
 
-def register_boss_hr(ctx: RunContext, ref: ConversationRef) -> str:
-    """按平台稳定 ID 复用会话；无稳定 ID 时为本次采集建立独立观察会话。"""
+def _conversation_key_text(value: str | None) -> str:
+    """裁剪首尾空白并合并内部连续空白，用于派生相对稳定的会话键。"""
+
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _contact_conversation_key(company: str, contact: str) -> str:
+    """按规范化公司与联系人派生会话键；同公司同名联系人碰撞时直接复用。"""
+
+    digest = hashlib.sha256(f"{company}\x1f{contact}".encode("utf-8")).hexdigest()[:32]
+    return f"boss:contact:{digest}"
+
+
+def _fill_conversation_blanks(
+    conn: sqlite3.Connection, conversation_key: str, ref: ConversationRef,
+) -> str:
+    """只补会话行中仍为空的展示字段，不覆盖已有非空字段。"""
+
+    row = conn.execute(
+        """SELECT contact_name, company, position, recruiter_id FROM hr_conversations
+           WHERE conversation_key = ? AND platform = 'boss'""",
+        (conversation_key,),
+    ).fetchone()
+    updates = {
+        column: value
+        for column, value in (
+            ("contact_name", ref.contact),
+            ("company", ref.company),
+            ("position", ref.job),
+            ("recruiter_id", ref.stable_id),
+        )
+        if value and not row[column]
+    }
+    if updates:
+        assignments = ", ".join(f"{column} = ?" for column in updates)
+        conn.execute(
+            f"""UPDATE hr_conversations SET {assignments}
+                WHERE conversation_key = ? AND platform = 'boss'""",
+            (*updates.values(), conversation_key),
+        )
+    return conversation_key
+
+
+def register_boss_hr(
+    ctx: RunContext, ref: ConversationRef, *, conversation_key: str | None = None,
+) -> str:
+    """按稳定 ID、公司+联系人或已保存键复用会话；否则建立本次观察会话。"""
     if ref.identity_ambiguous or (not ref.stable_id and not ref.contact):
         raise RecordError("conversation_identity_ambiguous")
     with transaction(ctx.connection):
         if _hr_operation_platform(ctx) != "boss":
             raise RecordError("hr_operation_platform_mismatch")
-        key = f"boss:id:{ref.stable_id}" if ref.stable_id else None
-        if key is not None:
+        if ref.stable_id:
+            key = f"boss:id:{ref.stable_id}"
             matches = ctx.connection.execute(
                 """SELECT * FROM hr_conversations
                    WHERE platform = 'boss' AND (conversation_key = ? OR recruiter_id = ?)""",
@@ -1191,9 +1236,42 @@ def register_boss_hr(ctx: RunContext, ref: ConversationRef) -> str:
                 return key
             if not ref.contact:
                 raise RecordError("conversation_identity_unavailable")
-        elif not ref.contact:
+            insert_model(ctx.connection, HRConversation(
+                conversation_key=key,
+                platform="boss",
+                contact_name=ref.contact,
+                company=ref.company,
+                position=ref.job,
+                recruiter_id=ref.stable_id,
+            ))
+            return key
+        if not ref.contact:
             raise RecordError("conversation_identity_unavailable")
-        else:
+        contact = _conversation_key_text(ref.contact)
+        company = _conversation_key_text(ref.company)
+        if not contact:
+            raise RecordError("conversation_identity_unavailable")
+        key = None
+        if company:
+            # 有公司+联系人：派生相对稳定的键，命中即复用，不覆盖非空字段。
+            key = _contact_conversation_key(company, contact)
+            existing = ctx.connection.execute(
+                """SELECT conversation_key FROM hr_conversations
+                   WHERE conversation_key = ? AND platform = 'boss'""",
+                (key,),
+            ).fetchone()
+            if existing is not None:
+                return _fill_conversation_blanks(ctx.connection, key, ref)
+        elif conversation_key:
+            # 缺公司时不靠姓名猜身份：仅在调用方给出且已存在时沿用已保存键。
+            existing = ctx.connection.execute(
+                """SELECT conversation_key FROM hr_conversations
+                   WHERE conversation_key = ? AND platform = 'boss'""",
+                (conversation_key,),
+            ).fetchone()
+            if existing is not None:
+                return _fill_conversation_blanks(ctx.connection, conversation_key, ref)
+        if key is None:
             key = f"boss:observed:{uuid.uuid4().hex}"
         insert_model(ctx.connection, HRConversation(
             conversation_key=key,
