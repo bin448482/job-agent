@@ -133,3 +133,14 @@
 4. 是否现在实施 P2–P5，还是先等单会话入口实机验证后再动批量路径。
 
 以上为基于现有证据的方案，未在真机验证收益数字。
+
+## 八、P2 实施记录（离线，未实机）
+
+2026-12-10：P2 的“短会话跳过 + 单次无变化即止 + 硬上限”已在 `workflows/boss/unread_capture.collect_conversation_history` 落地，回应“短会话也要 5 次滚动、约 80 秒”的问题：
+
+- 短会话阈值 `HISTORY_SHORT_VIEWPORT_LIMIT = 8`（最新视口业务消息数，排除 `MessageDirection.SYSTEM` 系统行）；命中即不滚动、不移动视口，历史按空处理，快照标 `history_skipped_short_viewport`（`history_budget_skipped` 只保留预算不足语义）。
+- 停止条件改为“某次滚动结果与上一屏业务视图签名相同即停”：首滚无变化即 1 次停；首滚有变化、次滚无变化即 2 次停；替换原“连续两次无变化”。
+- 硬上限 `HISTORY_SCROLL_LIMIT = 6` 次与 `HISTORY_SCROLL_BUDGET_SECONDS = 20` 秒（先到者为准，仅约束向上补读）；超限停止补读、回底部并标 `history_partial=true`。
+- 回底后“最新业务消息键未变 + 目标入站仍在”核对及 `history_restore_unconfirmed` 暂停合同不变；`HISTORY_RESERVE_SECONDS = 90` 预算预留不变；以上阈值为常量，调参集中在 `workflows/boss/unread_capture.py` 顶部。
+
+以上为离线实现与合成回归，未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，短文/长会话的收益数字仍以真机 journal 为准。
