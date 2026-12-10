@@ -1,8 +1,9 @@
 {
   "skills": [
-    "job-agent-quick-reference"
+    "job-agent-quick-reference",
+    "resume-interview"
   ],
-  "count": 1,
+  "count": 2,
   "metadata": {
     "project": "job-agent",
     "purpose": "BOSS action operations and database query reference"
