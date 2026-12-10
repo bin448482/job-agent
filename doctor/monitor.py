@@ -82,6 +82,11 @@ def _last(events: list[dict[str, Any]], names: tuple[str, ...]) -> dict[str, Any
 _DISTRIBUTION_EVENTS = frozenset({"candidate"})
 # 这些元事件只标识运行边界，不能作为无 node 事件时的当前阶段回退描述。
 _META_EVENTS = frozenset({"run.start", "run.end", "summary"})
+# 清理点事件只表示最近活动，不参与开始/结束配对；重复候选不作为活动。
+_POINT_ACTIVITY_EVENTS = frozenset({
+    "open_messages", "filter_apply", "seek_oldest", "scan.screen",
+    "reserve", "delete.start", "delete.result", "guard.stop",
+})
 
 
 def _as_number(value: Any) -> float | None:
@@ -463,6 +468,12 @@ def _activity(events: list[dict[str, Any]]) -> dict[str, Any]:
     ))
     for _, record in ordered:
         event = record.get("event", "")
+        if event in _POINT_ACTIVITY_EVENTS:
+            status = record.get("status")
+            if status is None and event in {"delete.start", "reserve"}:
+                status = "running"
+            latest = {"kind": "step", "name": event, "status": status}
+            continue
         if event == "action":
             kind, ending = "action", True
         elif event in {"node.start", "node.end", "phase.start", "phase.end",
