@@ -1916,7 +1916,8 @@ class UnreadReplyEntryTests(unittest.TestCase):
         return _FakeActions(), calls
 
     def _run(self, ctx, actions, *, reply_text="好的，简单介绍一下这个岗位吧",
-             mode="draft", intent="interested", authorize=True, review_route="proceed"):
+             mode="draft", intent="interested", authorize=True, review_route="proceed",
+             observe=None):
         """在补丁化的模型/视觉边界上运行一次单会话回复。"""
 
         parameters = {
@@ -1927,9 +1928,16 @@ class UnreadReplyEntryTests(unittest.TestCase):
             "profile_revision": 0, "prompt_version": "", "prompt_sha256": "",
         }
         frame = SimpleNamespace(reference="frame-synthetic")
+
+        def fake_model(view, profile, settings, message_key, disclosure_status, **kwargs):
+            """记录决策目标键并返回固定的草稿/人工结果。"""
+
+            if observe is not None:
+                observe(message_key, disclosure_status)
+            return parameters, reply_text if mode == "draft" else None
+
         with patch(
-            "workflows.boss.unread_reply._model_result",
-            return_value=(parameters, reply_text if mode == "draft" else None),
+            "workflows.boss.unread_reply._model_result", side_effect=fake_model,
         ), patch(
             "workflows.boss.unread_reply.capture_frame", return_value=frame,
         ), patch(
@@ -1971,6 +1979,79 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertFalse(calls["verify_identity"][0])
         self.assertEqual(self._reply_states(ctx), ["performed"])
         self.assertIsNotNone(result["message_key"])
+
+    def test_decision_uses_raw_message_id_but_audit_uses_evidence_key(self):
+        """决策目标传原始消息键 m2；审计与 reserve 仍用 boss:unread 证据键。"""
+
+        ctx = self._ctx()
+        actions, calls = self._actions()
+        seen = {}
+        result = self._run(
+            ctx, actions, authorize=True,
+            observe=lambda key, disclosure: seen.update(target=key),
+        )
+
+        self.assertEqual(seen["target"], "m2")
+        self.assertEqual(result["status"], "sent")
+        self.assertTrue(result["message_key"].startswith("boss:unread:"))
+        reply_row = ctx.connection.execute(
+            "SELECT subject_key FROM workflow_decisions WHERE decision_type = 'hr_reply'"
+        ).fetchone()
+        self.assertEqual(reply_row["subject_key"], result["message_key"])
+        evidence_row = ctx.connection.execute(
+            "SELECT message_key FROM hr_messages WHERE direction = 'inbound'"
+        ).fetchone()
+        self.assertEqual(evidence_row["message_key"], result["message_key"])
+
+    def test_hash_target_reproduces_input_invalid(self):
+        """把证据哈希键当决策目标会复现 input_invalid，证明修复点。"""
+
+        from workflows.boss.hr_decision import decide_hr_intent
+        from workflows.boss.unread_capture import _target_message_key
+        from workflows.boss.unread_reply import _model_result
+
+        view = self._view()
+        profile = self._profile()
+        settings = Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+        )
+        evidence_key = _target_message_key(
+            list(view.messages), ref=self._ref(),
+            conversation_key=self.CONVERSATION_KEY, history_start=False,
+        )
+        self.assertTrue(evidence_key and evidence_key.startswith("boss:unread:"))
+        output = {
+            "intent": "interested", "response_mode": "draft", "sub_intents": [],
+            "evidence": [{"message_key": "m2", "quote": "方便聊一下吗"}],
+            "reply_text": "好的，简单聊聊这个岗位",
+            "human_reason": "", "human_reason_codes": [],
+            "used_fact_keys": [], "missing_fact_keys": [],
+        }
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回固定合规模型输出的 JSON 封套。"""
+
+            content = json.dumps(output, ensure_ascii=False)
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": content}}]}, ensure_ascii=False,
+            ).encode("utf-8")
+
+        ok_params, ok_text = _model_result(
+            view, profile, settings, "m2", "disclosed", transport=transport,
+            prompt_dir=None, decision_adapter=decide_hr_intent,
+        )
+        self.assertIsNone(ok_params.get("model_error_code"))
+        self.assertEqual(ok_params.get("response_mode"), "draft")
+        self.assertTrue(ok_text)
+
+        bad_params, bad_text = _model_result(
+            view, profile, settings, evidence_key, "disclosed", transport=transport,
+            prompt_dir=None, decision_adapter=decide_hr_intent,
+        )
+        self.assertEqual(bad_params.get("model_error_code"), "input_invalid")
+        self.assertIsNone(bad_text)
 
     def test_missing_authorization_never_sends(self):
         """未授权时不发送，返回 not_authorized 且零点击。"""

@@ -403,6 +403,9 @@ def run_unread_reply(
     )
     if message_key is None:
         return emit("blocked", "conversation_identity_unavailable")
+    # 决策/审核目标用实时读取的原始消息键（message_id 或 order:<n>），与
+    # hr_decision._build_messages 一致；审计与去重仍用上面的证据键 message_key。
+    decision_target = target.message_id or f"order:{target.order}"
 
     # ---- 幂等：同一入站消息的既有回复状态 ----
     try:
@@ -418,7 +421,7 @@ def run_unread_reply(
     start = time.monotonic()
     try:
         parameters, reply_text = _model_result(
-            view, profile, settings, message_key,
+            view, profile, settings, decision_target,
             _disclosure_status(_disclosure_capture(view), profile),
             transport=transport, prompt_dir=prompt_dir,
             decision_adapter=decide_hr_intent, observer=observer,

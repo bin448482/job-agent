@@ -1163,3 +1163,21 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 的 `UnreadReplyEntryTests` 扩为 13 方法，新增/改写覆盖：当前视口无匹配但兜底第一屏命中继续发送且 `locate_scans>=1`；兜底到上限仍未命中返回 `not_found`/`budget_exhausted` 且零点击发送；当前视口直接命中 `locate_scans=0` 且不调用兜底；当前视口无匹配且兜底边界未命中返回 `conversation_not_visible`；其余原用例（发送一次并审计、未授权、`human_review`/`none`、身份歧义、`performed`、`unknown`、视觉 hold、`phase_timings`）不回归。`python -m unittest discover -s tests -q` 480 项通过；`python -m unittest discover -s tests/test_workflows -q` 73 项通过；`git diff --check` 无错误。
 
 本轮未操作真实手机/ADB、未调用真实模型、未连接正式业务库或画像；有界兜底与上限**未实机校准**，不宣称实机通过。
+
+## 2026-12-10 实机首跑修复：决策用原始消息键、审计用证据键
+
+实机首跑发现真缺陷：`unread-reply` 决策返回 `input_invalid`，`decide` 仅约 0.001 秒（未发模型请求），结果 `no_reply`。
+
+根因：`workflows/boss/unread_reply.py` 把工作流证据键（`boss:unread:<hash>`，由 `_target_message_key` 生成）直接作为 `target_message_key` 传给 `_model_result` → `decide_hr_intent`。但 `hr_decision._build_messages` 以消息原始 ID 或 `order:<n>` 建索引：批量工作流对得上，是因为 `_capture_view` 把每条消息的 `message_id` 改成了证据键；`unread-reply` 用实时 `read_conversation` 的原始 ID，于是目标不在 `inbound_keys`，返回 `input_invalid`。
+
+修复（`workflows/boss/unread_reply.py`）：
+
+1. 决策目标改用原始消息键：`target = _target_inbound(view)`，`decision_target = target.message_id or f"order:{target.order}"`，把 `decision_target` 传给 `_model_result`（进而给 `decide_hr_intent`）。
+2. 审计与去重仍用证据键 `message_key`（`boss:unread:<hash>`）：`save_hr_evidence`、`save_hr_decision`、`reserve_hr_reply`、`record_hr_reply_result`、`hr_reply_state` 全部保持原键。
+3. 幂等行为不变：`performed`→`sent`/`already_sent`，`pending`/`unknown`→`blocked`。
+
+契约：**决策/审核目标用原始消息键，审计与去重用工作流证据键**，两者不可混用；把哈希键当决策目标会复现 `input_invalid`。
+
+测试（合成假设备/假适配器，未碰真机）：`UnreadReplyEntryTests` 扩为 15 方法，新增：视图消息 ID 为原始 `m2`、证据键为哈希时，断言传给决策的目标是 `m2` 且决策成功进入发送、`hr_messages.message_key` 与 `hr_reply.subject_key` 仍为哈希键；直接调用 `_model_result`/`decide_hr_intent` 时 `m2` 返回合规草稿、哈希键复现 `model_error_code=input_invalid`。原有幂等、未授权、`human_review`、兜底定位等用例不回归。`python -m unittest discover -s tests -q` 480 项通过；`python -m unittest discover -s tests/test_workflows -q` 75 项通过；`git diff --check` 无错误。
+
+本轮仅按实机首跑证据做离线修复，未重新操作真实手机/ADB、未调用真实模型；该修复本身**未实机验证**，不宣称实机通过。
