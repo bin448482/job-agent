@@ -29,6 +29,10 @@ from actions.boss import (
 )
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
+from tests.replay.conversation_fixtures import CORPUS_ROOT, catalog_frames, frame_xml
+
+
+_REPLAY_MESSAGE_FRAME_ID = "3eaf8c63d3422913"
 
 
 def _png_chunk(kind: bytes, data: bytes) -> bytes:
@@ -1683,20 +1687,29 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.items[0].unread_evidence, "screenshot_invalid")
 
     def test_real_row_without_badge_subcontrol_stays_unknown_not_read(self) -> None:
-        """复现真机结构与清理问题：完整行仅有空 badge_view 且无显式未读属性时仍为 unknown。
+        """回放真实完整会话行：缺少角标子控件时未读与清理候选仍为 unknown。"""
 
-        真机 2026-12-08 观察：badge_view 是包住头像的空 FrameLayout，没有可校准的
-        右上角小角标子控件，行也不暴露 unread 属性。缺少可靠无未读证据时不得据此
-        判我方已读，清理候选保持 unread_unknown。
-        """
+        frames = [
+            frame for _, frame in catalog_frames(self)
+            if frame["frame_id"] == _REPLAY_MESSAGE_FRAME_ID
+            and frame["page_type"] == "messages"
+            and frame["pair_status"] == "paired"
+        ]
+        self.assertEqual(len(frames), 1, "fixture=3eaf8c63d3422913 category=messages reason=fixture_missing")
+        frame = frames[0]
 
         with tempfile.TemporaryDirectory() as log_dir:
-            trace = TraceContext.create("b3-real-row-unknown", log_dir=log_dir)
-            device = _FakeDevice(trace, [_real_structure_list_xml()])
+            trace = TraceContext.create("b3-replay-row-unknown", log_dir=log_dir)
+            device = _FakeDevice(trace, [frame_xml(frame)])
+            device.screen_png = (CORPUS_ROOT / frame["files"]["png"]).read_bytes()
             result = _actions(device).read_conversation_list(timeout_s=2.0)
 
-        self.assertEqual(len(result.items), 1)
-        summary = result.items[0]
+        complete_rows = [
+            item for item in result.items
+            if "row_incomplete_or_clipped" not in item.row_evidence
+        ]
+        self.assertTrue(complete_rows, "fixture=3eaf8c63d3422913 category=messages reason=no_complete_rows")
+        summary = complete_rows[0]
         self.assertEqual(summary.kind, messages.ConversationKind.HR)
         self.assertIsNone(summary.unread)
         self.assertEqual(summary.unread_evidence, "badge_subcontrol_unavailable")
@@ -1704,7 +1717,7 @@ class BossMessagesTests(unittest.TestCase):
         from workflows.boss.message_cleanup import classify_cleanup_candidate, cleanup_cutoff
         from datetime import datetime
 
-        now = datetime(2026, 12, 8, 23, 0, 0)
+        now = datetime(2030, 1, 1, 0, 0, 0)
         self.assertEqual(
             classify_cleanup_candidate(summary, now=now, cutoff=cleanup_cutoff(now, 7)),
             "unread_unknown",
@@ -1844,17 +1857,30 @@ class BossMessagesTests(unittest.TestCase):
                     self.assertEqual((tap[1], tap[2]), (540, 1010))
 
     def test_full_width_row_bounds_unchanged_and_clipped_row_incomplete(self) -> None:
-        """完整行 bounds 保持原值；纵向越出视口的推导行仍判为不完整。"""
+        """真实完整行保留原 bounds；合成裁切行仍验证视口边界状态。"""
 
+        frames = [
+            frame for _, frame in catalog_frames(self)
+            if frame["frame_id"] == _REPLAY_MESSAGE_FRAME_ID
+            and frame["page_type"] == "messages"
+            and frame["pair_status"] == "paired"
+        ]
+        self.assertEqual(len(frames), 1, "fixture=3eaf8c63d3422913 category=messages reason=fixture_missing")
+        frame = frames[0]
+        replayed = messages.parse_conversation_list(
+            PageState(PageKind.MESSAGES),
+            frame_xml(frame),
+            screenshot=(CORPUS_ROOT / frame["files"]["png"]).read_bytes(),
+        )
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b3-row-full", log_dir=log_dir)
-            full = _actions(_FakeDevice(trace, [_real_structure_list_xml()])).read_conversation_list(timeout_s=2.0)
             clipped = _actions(_FakeDevice(trace, [
                 _borderless_row_list_xml(viewport_bounds="[0,900][1080,1050]"),
             ])).read_conversation_list(timeout_s=2.0)
 
-        self.assertEqual(full.items[0].bounds, (0, 370, 1080, 555))
-        self.assertNotIn("row_incomplete_or_clipped", full.items[0].row_evidence)
+        self.assertEqual(replayed.items[0].bounds, (0, 423, 1080, 633))
+        self.assertIn("visible_bounds", replayed.items[0].row_evidence)
+        self.assertNotIn("row_incomplete_or_clipped", replayed.items[0].row_evidence)
         self.assertEqual(clipped.items[0].bounds, (0, 955, 1080, 1066))
         self.assertEqual(clipped.items[0].unread_evidence, "row_incomplete_or_clipped")
 
@@ -2642,11 +2668,23 @@ class BossMessagesTests(unittest.TestCase):
         self.assertFalse(any(call[0] == "swipe" for call in device.calls))
 
     def test_parse_conversation_list_matches_direct_read_without_device_access(self) -> None:
-        """复用已取得证据的解析与直接读取一致，且不额外访问设备。"""
+        """真实消息列表帧的纯解析与直接读取一致，且解析复用不访问设备。"""
 
-        xml = _messages_xml()
+        frames = [
+            frame for _, frame in catalog_frames(self)
+            if frame["frame_id"] == _REPLAY_MESSAGE_FRAME_ID
+            and frame["page_type"] == "messages"
+            and frame["pair_status"] == "paired"
+            and frame["foreground"] is not None
+        ]
+        self.assertTrue(frames, "fixture=none category=messages reason=no_paired_frame")
+        frame = frames[0]
+        xml = frame_xml(frame)
+        foreground = frame["foreground"]
         page = PageState(
-            kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin", activity=".MainActivity",
+            kind=PageKind.MESSAGES,
+            package=foreground["package"],
+            activity=foreground["activity"],
         )
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b3-parse-direct", log_dir=log_dir)
