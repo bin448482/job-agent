@@ -608,10 +608,27 @@ def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> Pa
     return new_page
 
 
-def open_messages(actions: BossActions, *, deadline: float, operation_id: str) -> PageState:
-    """从当前设备进入消息列表；外部前台先启动应用，再重读并按页面导航。"""
+def open_messages(
+    actions: BossActions, *, deadline: float, operation_id: str,
+    before: tuple[PageState, str | None] | None = None,
+) -> PageState:
+    """核对包及 Activity 后复用快照；失效时重读，外部前台仍先启动应用。"""
 
-    page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+    snapshot = None
+    if before is not None and before[0].package == actions.boss_package and before[1]:
+        try:
+            foreground = actions.device.get_foreground_app(
+                timeout_s=_remaining_timeout(actions, deadline, operation_id, before[0]),
+                parent_operation_id=operation_id,
+            )
+        except DeviceError:
+            foreground = None
+        if (foreground is not None and foreground.package == actions.boss_package
+                and foreground.activity == before[0].activity):
+            snapshot = before
+    page, ui_xml = snapshot if snapshot is not None else _read_page(
+        actions, deadline=deadline, operation_id=operation_id,
+    )
     if page.package != actions.boss_package:
         page = enter_app(actions, deadline=deadline, operation_id=operation_id)
         page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)

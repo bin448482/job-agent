@@ -2,6 +2,8 @@
 
 # workflows 目录索引
 
+2026-12-11 未读列表入口读取复用（离线完成，未实机）：`boss/unread_graph.identify_page` 使用只读 `read_page_snapshot`，快照只留 runtime scratch，图状态/检查点仅携带 `page_snapshot_handle`；`open_messages` 消费快照，经 `_open_messages_with_recovery(..., before=...)` 传给动作层，再把已读列表存为 `filter_listing_handle`。`apply_filter` 消费有效 ListPage 给 `set_conversation_filter(before=...)`，句柄缺失、进程重启、被淘汰或类型错误均传 None 回退；动作层核对 BOSS 前台及同 Activity。fallback 下已确认未读列表经现有 `stash_prefetched_listing` 供紧邻 `scan_list` 消费一次，仅非 resume 路径启用，后续扫描仍原读取。页面、筛选确认、身份、点击/扫描次数、暂停原因及 unknown 不重放不变。专项 156 方法全通过，全量 571 方法（525 执行通过、46 skip），`git diff --check` 无错；预计每批节省约 14–19 秒，未实机验证，详情见 `boss/AGENTS.md` 和未读实施计划。
+
 2026-12-11 未读批量收尾复用（离线完成，未实机）：`boss/unread_messages._read_message_list` 默认保持截图读取，可透传 `include_screenshot=False`（含恢复重读）；`boss/unread_graph.return_list` 只读结构，把列表存在 runtime scratch 并在正常/上限两条路径返回随机句柄，XML/行内容不入图状态。`restore_filter` 透传有效列表给动作 `before` 并消费句柄，fallback 对明确 MESSAGES + 未筛选的返回结构跳过视觉确认，always/不确定仍走既有审核与暂停；继续扫描时释放旧列表防止跨滚动复用。专项 153 方法、全量 559 方法通过（全量 29 项缺本机语料 skip），`git diff --check` 无错；预计节省 20–25 秒/批，未操作真机、真实模型、正式库或画像。接口与测试细节见 `boss/AGENTS.md` 和未读实施计划文末。
 
 2026-12-11 完整批量实机：`unread-messages --max-conversations 1` 消费一个新未读会话，简历按系统提示判定已完成、微信/电话执行、回复送达、筛选恢复；模型端点因默认 `Python-urllib` UA 被 Cloudflare 1010 拒绝的问题已在 `llm/client.py` 修复为 `job-agent/1.0`。

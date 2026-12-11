@@ -1,5 +1,19 @@
 # BOSS直聘 未读工作流真实耗时拆解与优化
 
+## 2026-12-11 列表开头三处读取复用（离线完成，未实机）
+
+完整批量记录的 `open_messages 18.4s`、`apply_filter 22.1s`、`scan_list 9.9s` 仍有重复证据读取，本轮已实施：
+
+| 相邻步骤 | 复用方式与回退 | 预计节省 |
+|---|---|---:|
+| identify_page → open_messages | `read_page_snapshot` 复用原 `_read_page` 的 page/XML；BOSS 包且一次前台包 + 同 Activity 核对通过才省略导航初读，否则完整重读 | 3–6s |
+| open_messages → apply_filter | 把已读 ListPage 给 `set_conversation_filter(before=...)`；MESSAGES、XML 非空且前台包/Activity 核对通过才用原 XML 定位入口，否则原初读；面板、选择/确定及应用后验证保留 | 约 3s |
+| apply_filter → scan_list | fallback 下已确认的未读列表经现有预取接口供首次扫描消费一次；仅非 resume 路径，缺失/后续扫描仍读取；always 审核与并发读列表不变 | 8–10s |
+
+page/XML 与 ListPage 大对象只留在本次运行的 runtime scratch，图状态和检查点只保存 `page_snapshot_handle`/`filter_listing_handle` 随机短句柄。入口句柄取出后释放，缺失、重启、淘汰及类型错误回退 None；预取列表只供紧邻首次扫描，避免跨聊天或滚动使用旧证据。`inspect_page` 保持原签名/行为；原页面/身份/筛选确认、点击和扫描次数、暂停原因、unknown 不重放合同均保持。
+
+既有三份测试文件新增 7 方法/35 参数场景，扩展 fallback 用例为 fresh/resume 两场景并验证只消费一次，真实图启动替身同步快照入口。全量 `python -m unittest discover -s tests -q` 571 方法（525 执行通过、46 项缺本机回放语料 skip），工作流专项 156 方法全通过，`git diff --check` 无错误；未增加 skip。预计整体节省约 14–19 秒/批，分项波动区间不能精确相加；未操作手机/ADB、真实模型、正式业务库或画像，未实机验证，实际收益待复测。
+
 ## 2026-12-11 顶部入口等待优化（动作阶段已实机验证）
 
 顶部入口状态改由当前聊天 XML 的唯一精确标签优先判定，可执行入口直接单次执行，明确请求中/完成态跳过；缺失、重复或未知时才视觉回退。取消每个入口点击前必须等待模型的路径。三动作完成后先按结构标签确认（微信/电话 requested/done；简历记录为 performed/already_done 时允许标签仍为「发简历」），结构不能确认才回退一次视觉联合确认，失败以 `top_entry_confirm_unavailable` 暂停，未知动作不重放。

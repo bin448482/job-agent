@@ -1268,6 +1268,79 @@ class BossMessagesTests(unittest.TestCase):
             "面板在首次点击后的窗口内出现时不得补点第二次筛选",
         )
 
+    def test_filter_before_reuses_xml_or_falls_back_without_changing_clicks(self) -> None:
+        """有效列表省去初始读页；缺失、前台改变或读取失败回退，仍三次点击并确认。"""
+
+        for case in ("fresh", "activity", "package", "xml", "page", "missing", "foreground_error"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as log_dir:
+                device = _FakeDevice(TraceContext.create("filter-before", log_dir=log_dir), [
+                    _messages_xml(), _filter_panel_xml(), _filter_panel_xml("未读"),
+                    _messages_xml(filter_active=True),
+                ])
+                actions = _actions(device)
+                before = messages.parse_conversation_list(
+                    PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity"),
+                    _messages_xml(),
+                )
+                if case == "activity":
+                    before = replace(before, page=replace(before.page, activity=".OldActivity"))
+                elif case == "xml":
+                    before = replace(before, ui_xml=None)
+                elif case == "page":
+                    before = replace(before, page=PageState(PageKind.CHAT))
+                elif case == "missing":
+                    before = None
+                fresh = ForegroundApp(actions.boss_package, ".MainActivity")
+                foregrounds = [fresh] * 8
+                if case == "package":
+                    foregrounds[0] = ForegroundApp("synthetic.other", ".MainActivity")
+                elif case == "foreground_error":
+                    foregrounds[0] = DeviceError(operation="get_foreground_app", reason="synthetic")
+                with patch.object(device, "get_foreground_app", side_effect=foregrounds) as foreground_read, \
+                        patch.object(messages, "_read_list_snapshot", wraps=messages._read_list_snapshot) as reads:
+                    result = actions.set_conversation_filter("unread", timeout_s=2.0, before=before)
+                calls = [c[0] for c in device.calls]
+                self.assertEqual(calls[:calls.index("tap")].count("dump_ui"), int(case != "fresh"))
+                self.assertEqual(device.dump_count, 3 + int(case != "fresh"))
+                self.assertEqual(foreground_read.call_count, 4 + int(case in {
+                    "activity", "package", "foreground_error"}))
+                self.assertEqual(reads.call_count, 1, "应用后的配对列表确认不能省略")
+                self.assertEqual(calls.count("screenshot"), 1)
+                self.assertEqual(calls.count("tap"), 3)
+                self.assertTrue(result.filter_active)
+                self.assertEqual(result.filter_mode, "unread")
+                self.assertEqual(result.filter_source, "unread")
+                self.assertIn("filter_confirm_clicked", result.status_evidence)
+
+    def test_filter_before_keeps_page_and_application_failure_contracts(self) -> None:
+        """复用不放宽筛选确认；失效证据不能掩盖当前登录、弹窗或未知页面。"""
+
+        for case in ("unconfirmed", "login", "dialog", "unknown"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as log_dir:
+                xml = {
+                    "unconfirmed": _messages_xml(),
+                    "login": '<hierarchy><node text="登录"/></hierarchy>',
+                    "dialog": '<hierarchy><node resource-id="dialog"/></hierarchy>',
+                    "unknown": '<hierarchy/>',
+                }[case]
+                device = _FakeDevice(TraceContext.create("filter-before-error", log_dir=log_dir), [
+                    xml, _filter_panel_xml("未读"), _messages_xml(),
+                ])
+                before = messages.parse_conversation_list(
+                    PageState(PageKind.MESSAGES, "com.hpbr.bosszhipin", ".MainActivity"),
+                    _messages_xml(),
+                )
+                if case != "unconfirmed":
+                    before = replace(before, page=replace(before.page, activity=".OldActivity"))
+                with self.assertRaises(BossActionError) as raised:
+                    _actions(device).set_conversation_filter("unread", timeout_s=2.0, before=before)
+                self.assertEqual(raised.exception.reason, "filter_application_unconfirmed"
+                                 if case == "unconfirmed" else "unsupported_page")
+                self.assertEqual(raised.exception.effect_may_have_occurred, case == "unconfirmed")
+                self.assertEqual([c[0] for c in device.calls].count("tap"),
+                                 2 if case == "unconfirmed" else 0)
+                self.assertNotIn("press_key", [c[0] for c in device.calls])
+
     def test_filter_waits_for_target_option_past_panel_shell(self) -> None:
         """容器展开但目标选项未渲染时继续轮询；选项出现后再选中、确认并核验结果。"""
 

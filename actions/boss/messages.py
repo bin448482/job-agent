@@ -1257,8 +1257,9 @@ def set_conversation_filter(
     *,
     deadline: float,
     operation_id: str,
+    before: ListPage[ConversationSummary] | None = None,
 ) -> ListPage[ConversationSummary]:
-    """打开筛选面板、选择消息状态并确认应用到结果列表。"""
+    """核对前台后可复用列表 XML；打开筛选、选择状态并确认结果。"""
 
     try:
         enum_mode: ConversationFilterMode | None = ConversationFilterMode(mode)
@@ -1266,7 +1267,22 @@ def set_conversation_filter(
         enum_mode = None
     if enum_mode is None:
         raise _error(actions, "filter_unavailable", operation_id, None)
-    page, xml = _read_page(actions, deadline, operation_id)
+    listing = None
+    if (before is not None and before.page is not None
+            and before.page.kind == PageKind.MESSAGES and before.ui_xml):
+        try:
+            foreground = actions.device.get_foreground_app(
+                timeout_s=_remaining(actions, deadline, operation_id, before.page),
+                parent_operation_id=operation_id,
+            )
+        except DeviceError:
+            foreground = None
+        if (foreground is not None and foreground.package == actions.boss_package
+                and foreground.activity == before.page.activity):
+            listing = before
+    page, xml = (listing.page, listing.ui_xml) if listing is not None else _read_page(
+        actions, deadline, operation_id,
+    )
     _require_messages(actions, page, operation_id)
     if xml is None:
         raise _error(actions, "invalid_page", operation_id, page)
