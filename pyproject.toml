@@ -1,0 +1,20 @@
+# job-agent 的 Python 静态检查配置；不定义构建或运行时依赖。
+[tool.ruff]
+target-version = "py313"
+required-version = "==0.17.7"
+# 两处为 skill 同步镜像，源目录 skills/ 仍参与检查。
+extend-exclude = [".agents", ".claude"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "D100", "D101", "D102", "D103", "D104", "D105", "D107"]
+
+[tool.ruff.lint.per-file-ignores]
+# 独立脚本必须先设置 sys.path，才能从任意工作目录导入项目模块。
+"scripts/cleanup_schema.py" = ["E402"]
+"scripts/init_database.py" = ["E402"]
+"scripts/migrate_database.py" = ["E402"]
+"scripts/prune_checkpoints.py" = ["E402"]
+# Promptfoo 按文件加载 provider；先设置支持模块及所选项目的导入路径。
+"evals/promptfoo/decision_provider.py" = ["E402"]
+"evals/promptfoo/judge_provider.py" = ["E402"]
+"evals/promptfoo/run_formal.py" = ["E402"]

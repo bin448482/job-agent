@@ -943,7 +943,21 @@ class _UnreadGraphNodes:
         elif original is None:
             updated = {"stage": "apply_filter", **_pause(state, "filter_state_unavailable", "messages")}
         elif original is True:
-            updated = self._preserve_existing_filter(state, state.get("filter_touched"))
+            if self._leftover_unread_filter():
+                # 上次运行由本工作流留下未读筛选：按“本次已应用”继续完整扫描，
+                # 结束时恢复为未筛选；用户自定义筛选仍走原保留路径。
+                self.r.recovery["filter_restore"] = {"status": "pending", "reason": None}
+                self._bump("cleared_preexisting_filter")
+                updated = {
+                    "stage": "filter_applied",
+                    "original_filter_active": False,
+                    "current_filter_active": True,
+                    "filter_touched": True,
+                }
+                if before is not None:
+                    self.r.stash_prefetched_listing(before)
+            else:
+                updated = self._preserve_existing_filter(state, state.get("filter_touched"))
         elif state.get("filter_touched"):
             updated = {"stage": "filter_applied"}
         else:
@@ -954,6 +968,19 @@ class _UnreadGraphNodes:
                      or (original is True and self._visual_mode() != "always"))):
             self.r.stash_prefetched_listing(before)
         return {**updated, "filter_listing_handle": None, "abandon_reason": None}
+
+    def _leftover_unread_filter(self) -> bool:
+        """仅当最近一次断点记录显示“本工作流把原未筛选留成了筛选”时返回 True。"""
+
+        try:
+            last = records.latest_unread_checkpoint_any(self.r.ctx.connection)
+        except Exception:  # noqa: BLE001 - 查询失败按用户自定义筛选处理
+            return False
+        return bool(
+            last is not None
+            and last.get("original_filter_active") is False
+            and last.get("current_filter_active") is True
+        )
 
     def _preserve_existing_filter(
         self, state: UnreadGraphState, touched: Any,
@@ -1370,6 +1397,22 @@ class _UnreadGraphNodes:
                 ),
             )
         except _CaptureReviewBlocked as error:
+            # 采集审核未通过时同样先查库：会话已答复就没有可推进的业务，
+            # 按终态放弃该断点，避免每轮重复打开并在同一处暂停。
+            conversation_key = opened.get("conversation_key")
+            try:
+                answered = (
+                    isinstance(conversation_key, str)
+                    and records.conversation_last_message_answered(
+                        owner_ctx.connection, conversation_key)
+                )
+            except records.RecordError:
+                answered = False
+            if answered:
+                return self._abandon_pending(
+                    state, owner_ctx, decision_id, "resume_stale_answered",
+                    counter="resume_stale_abandoned",
+                )
             return error.result
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
@@ -5109,7 +5152,7 @@ def _base_counts() -> dict[str, int]:
         "phone_confirm_performed", "phone_confirm_not_performed",
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
-        "skipped_below_floor", "already_answered_skipped",
+        "skipped_below_floor", "already_answered_skipped", "cleared_preexisting_filter",
         "resume_stale_abandoned",
         "visual_review_skipped", "visual_review_fallback",
         "rejected_deleted", "rejected_delete_not_performed",

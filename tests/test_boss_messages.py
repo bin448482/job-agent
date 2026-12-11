@@ -19,7 +19,6 @@ from actions.boss import (
     BossActionError,
     BossActions,
     ConversationRef,
-    ConversationStartResult,
     JobRef,
     ListPage,
     PageKind,
@@ -242,7 +241,7 @@ def _chat_xml(*, older: bool = False, conversation_id: str = "c-1", include_head
         if include_header else ""
     )
     return (
-        f'<hierarchy><node text="聊天"/>' + header +
+        '<hierarchy><node text="聊天"/>' + header +
         '<node resource-id="chat_input" class="android.widget.EditText"/>'
         '<node text="发送"/>' + body + "</hierarchy>"
     )

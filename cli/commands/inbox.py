@@ -12,7 +12,6 @@ from database.models import now_local_iso
 from database.queries import InboxQueryError, get_inbox_item, list_inbox_items, open_db
 
 from .._output import emit_json
-from ._profile_store import atomic_write as _atomic_write
 from ._profile_store import write_profile_and_resume as _supplement_write
 from .query import _format_table
 
@@ -462,8 +461,11 @@ def _device_command(args: Any) -> int:
 
     operation_id = args.operation_id
     subcommand = args.subcommand
-    workflow = f"inbox_{subcommand}"
-    failure = lambda reason, code: emit_json(inbox_failure(subcommand, reason, operation_id=operation_id), code)
+    def failure(reason: str, code: int) -> int:
+        """输出当前 Inbox 命令的稳定失败原因及操作 ID。"""
+
+        return emit_json(inbox_failure(subcommand, reason, operation_id=operation_id), code)
+
     if not isinstance(args.serial, str) or not args.serial.strip():
         return failure("serial_required", 2)
     try:

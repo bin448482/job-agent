@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import time
 import uuid
 from dataclasses import replace
@@ -17,7 +18,6 @@ from actions.boss.messages import (
     ConversationView,
     Message,
     MessageDirection,
-    MessageType,
     conversation_identity,
     matches_conversation_ref,
 )

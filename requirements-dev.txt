@@ -1,0 +1,3 @@
+# 开发及 CI 依赖；运行时安装仍只需 requirements.txt。
+-r requirements.txt
+ruff==0.17.7

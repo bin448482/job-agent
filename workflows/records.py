@@ -1286,6 +1286,26 @@ def latest_unread_checkpoint(conn: sqlite3.Connection) -> dict[str, Any] | None:
     return payload
 
 
+def latest_unread_checkpoint_any(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """读取最近一次未读 checkpoint（不论是否已结束），用于判断筛选归属。"""
+
+    row = conn.execute(
+        """SELECT wd.id, wd.action_result, wd.decision_value
+           FROM workflow_decisions AS wd JOIN operation_records AS op
+             ON op.operation_id = wd.operation_id
+           WHERE op.workflow_id = ? AND wd.workflow_id = ?
+             AND wd.decision_type = 'unread_checkpoint'
+             AND wd.subject_type = 'conversation'
+           ORDER BY wd.id DESC LIMIT 1""",
+        (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = _decode_record_json(row["decision_value"])
+    payload["checkpoint_id"] = int(row["id"])
+    return payload
+
+
 def resolve_unread_checkpoint(ctx: RunContext, *, reason: str | None = None) -> None:
     """把本次 operation 的 checkpoint 标记为已结束，不删除历史断点。"""
 

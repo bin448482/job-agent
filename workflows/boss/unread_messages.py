@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from actions.boss import BossActions, BossActionError, PageKind
+from actions.boss import BossActions, BossActionError, PageKind, PageState
 from actions.boss.messages import (
-    ConversationKind,
     ConversationRef,
-    ConversationSummary,
     ConversationView,
     Message,
     MessageDirection,
@@ -28,11 +25,11 @@ from workflows import records
 from doctor.runtime import diagnose_runtime_fault
 
 from .checkpoint import CheckpointStore, target_payload
-from .unread_capture import capture_unread, resume_unread
 from .unread_recovery import UnreadRecovery
 
 if TYPE_CHECKING:
     from llm.schemas import Profile
+    from .hr_decision import HrDecision
 
 DecisionAdapter = Callable[..., Any]
 HoldingAdapter = Callable[..., Any]

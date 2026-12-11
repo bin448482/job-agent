@@ -143,7 +143,7 @@ def _message_rows(database: Path) -> list[dict[str, Any]]:
             return output
     except ExportError:
         raise
-    except Exception as error:
+    except Exception:
         raise ExportError("SOURCE_DATABASE_READ_FAILED") from None
 
 

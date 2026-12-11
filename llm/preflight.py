@@ -16,7 +16,7 @@ from config.env import ConfigError, read_env_file
 from config.settings import Settings
 from .client import DuplicateJsonKey, Transport, parse_json, request_json
 from .client import validate_llm_settings
-from .schemas import Profile, ProfileFact, ProjectedFact
+from .schemas import Profile, ProjectedFact
 
 _PROMPT_VERSION = re.compile(r"^<!--\s*version:\s*([a-zA-Z0-9_.-]+)\s*-->$")
 _POINTER_MARKERS = (

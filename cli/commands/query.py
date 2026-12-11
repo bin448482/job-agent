@@ -69,7 +69,6 @@ def query_command(args: argparse.Namespace) -> int:
 
     try:
         if subcommand == "jobs":
-            pending = getattr(args, "pending", False)
             limit = getattr(args, "limit", 10)
             platform = getattr(args, "platform", None)
 

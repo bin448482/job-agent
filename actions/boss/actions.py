@@ -6,7 +6,7 @@ import math
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from actions.device.android_adb import AndroidAdbDevice
 from actions.device.interface import DeviceError, ScreenSize

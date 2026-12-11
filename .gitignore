@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.ruff_cache/
 
 # 本机数据与密钥（不进入 Git）
 data/

@@ -1,6 +1,6 @@
 # 数据库模型与只读查询参考
 
-数据库是仓库现有 SQLite 九表；schema 和公共查询以 database/schema.sql、database/models.py、database/queries.py 为准。此页不提供针对正式业务库的写入或验收脚本。
+数据库是仓库现有 SQLite 七表；schema 和公共查询以 database/schema.sql、database/models.py、database/queries.py 为准。此页不提供针对正式业务库的写入或验收脚本。
 
 ## 数据模型
 
@@ -13,10 +13,8 @@
 | hr_messages | 有方向和类型的会话消息 |
 | operation_records | 工作流运行记录 |
 | workflow_decisions | 工作流决定、授权和结果 |
-| trace_records | 设备与 UI 操作追踪 |
-| page_snapshots | 页面状态快照与可选截图路径 |
 
-两个只读汇总视图是 vw_pending_conversations 和 vw_operation_summary。
+两个只读汇总视图是 vw_pending_conversations 和 vw_operation_summary；后者为兼容旧输出保留固定为 0 的 trace_entries。
 
 ## 查询入口与源码边界
 

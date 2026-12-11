@@ -2812,6 +2812,46 @@ class UnreadResumeAbandonTests(unittest.TestCase):
         self.assertEqual(result["stage"], "pending_captured")
         self.assertEqual(runtime.counts["resume_stale_abandoned"], 0)
 
+    def test_review_blocked_answered_pending_abandons(self):
+        """采集审核未通过但会话已答复时放弃断点，不再每轮暂停在同一处。"""
+
+        paused = {"stage": "resume_pending", "terminal": "paused",
+                  "reason": "capture_visual_not_confirmed"}
+        for answered, expected_stage in ((True, "resume_abandoned"), (False, "resume_pending")):
+            with self.subTest(answered=answered):
+                runtime, _stages = self._runtime()
+                runtime.counts = {"resume_stale_abandoned": 0, "resume_abandoned": 0}
+                node = unread_graph._UnreadGraphNodes(runtime)
+                opened = {
+                    "ref": ConversationRef(contact="合成联系人", company="合成公司"),
+                    "conversation_key": "boss:contact:synthetic",
+                }
+                with patch.object(
+                    unread_graph.records, "unresolved_unread_discoveries",
+                    return_value=[self._pending()],
+                ), patch.object(unread_graph, "_pending_target", return_value=None), \
+                        patch.object(unread_graph, "begin_resume_unread", return_value=opened), \
+                        patch.object(node, "_review_open", return_value=None), \
+                        patch.object(
+                            unread_graph, "collect_capture",
+                            side_effect=unread_graph._CaptureReviewBlocked(paused)), \
+                        patch.object(
+                            unread_graph.records, "conversation_last_message_answered",
+                            return_value=answered), \
+                        patch.object(unread_graph.records, "finish_unread_discovery") as finish:
+                    result = node.resume_pending(
+                        {"pending_decision_id": 7, "entry_mode": "resume"})
+
+                self.assertEqual(result["stage"], expected_stage)
+                if answered:
+                    finish.assert_called_once()
+                    self.assertEqual(finish.call_args.args[2], "superseded")
+                    self.assertEqual(runtime.counts["resume_stale_abandoned"], 1)
+                else:
+                    finish.assert_not_called()
+                    self.assertEqual(result["terminal"], "paused")
+                    self.assertEqual(runtime.counts["resume_stale_abandoned"], 0)
+
     def test_resume_preview_shortcut_preserves_records_and_falls_back_on_uncertainty(self):
         """预览一致才提前 superseded；不一致、重行或读取失败仍完整采集。"""
 
@@ -3961,6 +4001,46 @@ class VisualFallbackModeTests(unittest.TestCase):
                 if case in expected:
                     self.assertEqual(result["reason"], expected[case])
                     self.assertEqual(runtime.counts["filter_applied"], 0)
+
+    def test_apply_filter_takes_over_leftover_unread_filter(self):
+        """上次运行留下的未读筛选按本次已应用处理，仍只在结束时清除。"""
+
+        listing = ListPage(items=(), page=PageState(PageKind.MESSAGES),
+                           filter_active=True, filter_mode="unread", ui_xml="<private/>")
+        runtime = _visual_runtime(actions=SimpleNamespace(
+            set_conversation_filter=MagicMock(return_value=listing)))
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {"original_filter_active": True,
+                 "filter_listing_handle": runtime.put_scratch(listing)}
+        with patch.object(node, "_leftover_unread_filter", return_value=True), \
+                patch.object(node, "_preserve_existing_filter",
+                             side_effect=AssertionError("must not preserve")):
+            result = node.apply_filter(state)
+
+        self.assertEqual(result["stage"], "filter_applied")
+        self.assertFalse(result["original_filter_active"])
+        self.assertTrue(result["filter_touched"])
+        self.assertEqual(runtime.counts["cleared_preexisting_filter"], 1)
+        self.assertIs(runtime.take_prefetched_listing(), listing)
+        self.assertEqual(runtime.recovery["filter_restore"]["status"], "pending")
+
+    def test_apply_filter_keeps_user_filter_when_record_is_not_ours(self):
+        """断点记录显示原筛选本就开启时仍按用户筛选保留，不改写状态。"""
+
+        listing = ListPage(items=(), page=PageState(PageKind.MESSAGES),
+                           filter_active=True, filter_mode=None, ui_xml="<private/>")
+        runtime = _visual_runtime(actions=SimpleNamespace(
+            set_conversation_filter=MagicMock(return_value=listing)))
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {"original_filter_active": True,
+                 "filter_listing_handle": runtime.put_scratch(listing)}
+        with patch.object(node, "_leftover_unread_filter", return_value=False):
+            result = node.apply_filter(state)
+
+        self.assertEqual(result["stage"], "filter_applied")
+        self.assertIsNone(result.get("original_filter_active"))
+        self.assertEqual(runtime.counts["cleared_preexisting_filter"], 0)
+        self.assertEqual(runtime.recovery["filter_restore"]["status"], "preserved")
 
     def test_message_list_screenshot_flag_survives_read_recovery(self):
         """普通读取、弹窗恢复与只读故障重读均透传截图选项，默认仍采集截图。"""

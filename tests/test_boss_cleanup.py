@@ -17,7 +17,7 @@ from actions.boss import (
     PageState,
 )
 from actions.boss.navigation import _classify_ui
-from actions.boss import cleanup, messages
+from actions.boss import cleanup
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
 from tests.replay.conversation_fixtures import catalog_frames, frame_xml
