@@ -25,7 +25,11 @@ from database import (
 )
 from database.models import now_local_iso
 from database.queries import _write_values, list_inbox_items
-from scripts.migrate_database import normalize_timestamp
+from scripts.migrate_database import (
+    apply_operation_counts,
+    normalize_timestamp,
+    plan_operation_counts,
+)
 
 
 class DatabaseTests(unittest.TestCase):
@@ -196,6 +200,32 @@ class DatabaseTests(unittest.TestCase):
             normalize_timestamp("2026-12-10T20:00:00+08:00"), "2026-12-10T20:00:00+08:00"
         )
         self.assertIsNone(normalize_timestamp("not-a-date"))
+
+    def test_operation_count_backfill_matches_decisions(self) -> None:
+        """迁移回填按本 operation 的决定行修正 action/decision 计数。"""
+
+        with transaction(self.conn):
+            insert_operation(self.conn, OperationRecord(
+                operation_id="op-count", platform="boss", workflow_id="message_cleanup",
+                started_at="2026-12-11T10:00:00+08:00",
+            ))
+            for index, taken in enumerate((True, False)):
+                insert_decision(self.conn, WorkflowDecision(
+                    operation_id="op-count",
+                    workflow_id="message_cleanup",
+                    decision_type="message_cleanup",
+                    subject_type="conversation",
+                    subject_key=f"k{index}",
+                    action_taken=taken,
+                    action_result="performed" if taken else "not_performed",
+                ))
+        self.assertEqual(plan_operation_counts(self.conn), {"mismatched": 1})
+        self.assertEqual(apply_operation_counts(self.conn), 1)
+        row = self.conn.execute(
+            "SELECT action_count, decisions_count FROM operation_records WHERE operation_id = 'op-count'"
+        ).fetchone()
+        self.assertEqual((row["action_count"], row["decisions_count"]), (1, 2))
+        self.assertEqual(plan_operation_counts(self.conn), {"mismatched": 0})
 
     def test_pending_followup_with_newer_inbound_stays_visible(self) -> None:
         """pending 待办遇到更新入站时仍进入 needs_review，不被投影成 superseded。"""

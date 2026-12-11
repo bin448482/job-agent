@@ -350,6 +350,37 @@ def apply_conversations(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def plan_operation_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """统计 operation_records 计数与 workflow_decisions 实际行数不一致的数量。"""
+
+    row = conn.execute(
+        """SELECT COUNT(*) FROM operation_records o
+           WHERE o.action_count <> (
+                 SELECT COUNT(*) FROM workflow_decisions w
+                 WHERE w.operation_id = o.operation_id AND w.action_taken = 1)
+              OR o.decisions_count <> (
+                 SELECT COUNT(*) FROM workflow_decisions w
+                 WHERE w.operation_id = o.operation_id)"""
+    ).fetchone()
+    return {"mismatched": int(row[0])}
+
+
+def apply_operation_counts(conn: sqlite3.Connection) -> int:
+    """按本 operation 的决定行回填 action_count/decisions_count。"""
+
+    mismatched = plan_operation_counts(conn)["mismatched"]
+    if mismatched:
+        conn.execute(
+            """UPDATE operation_records SET
+                 action_count = (SELECT COUNT(*) FROM workflow_decisions w
+                                 WHERE w.operation_id = operation_records.operation_id
+                                   AND w.action_taken = 1),
+                 decisions_count = (SELECT COUNT(*) FROM workflow_decisions w
+                                    WHERE w.operation_id = operation_records.operation_id)"""
+        )
+    return mismatched
+
+
 def _default_db_path() -> Path:
     """读取 .env 的 DB_PATH；失败时回退到本地默认路径。"""
 
@@ -389,6 +420,7 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
             "timestamps": plan_timestamps(conn),
             "message_keys": plan_message_keys(conn),
             "conversations": plan_conversations(conn),
+            "operation_counts": plan_operation_counts(conn),
         }
         if not apply:
             return summary
@@ -398,6 +430,7 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
             summary["timestamps_changed"] = apply_timestamps(conn)
             summary["message_keys_changed"] = apply_message_keys(conn)
             summary["conversations_applied"] = apply_conversations(conn)
+            summary["operation_counts_changed"] = apply_operation_counts(conn)
         summary["backup"] = str(backup.relative_to(REPO_ROOT)) if backup.is_relative_to(REPO_ROOT) else backup.name
         return summary
     finally:

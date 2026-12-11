@@ -7,7 +7,8 @@
 ## 当前结构
 
 - `init_database.py`：数据库初始化脚本，通过 `database.queries.SCHEMA_PATH` 读取运行时的 `database/schema.sql`，创建表、索引和视图。`validate_schema` 供 doctor 以只读连接核对所需表、列、显式索引、视图及未读工作流的 capture 主体约束。
-- `migrate_database.py`：一次性数据迁移工具，默认只读预演；`--apply` 前自动把整库备份到 `data/acceptance/`，先按 `schema.sql` 补建缺失索引/视图（不改写既有表定义），再按“时间统一 +08:00 → 去掉消息键 `boss:boss:` 重复前缀 → 按公司+联系人合并重复会话”顺序执行，并同步决定主体键与 JSON 证据内的旧引用。
+- `migrate_database.py`：一次性数据迁移工具，默认只读预演；`--apply` 前自动把整库备份到 `data/acceptance/`，先按 `schema.sql` 补建缺失索引/视图（不改写既有表定义），再按“时间统一 +08:00 → 去掉消息键 `boss:boss:` 重复前缀 → 按公司+联系人合并重复会话 → 回填 operation 计数”顺序执行，并同步决定主体键与 JSON 证据内的旧引用。
+- `prune_checkpoints.py`：回收已关闭 operation 的 LangGraph 检查点线程，默认只读预演；`--apply` 先备份检查点库，只删除 `final_status` 非空的线程，暂停/未结束线程保留；`--vacuum` 可选收缩文件。
 - `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。
 - `replay_gate.py`：运行回放测试子集或全量测试，并支持按暂存文件筛选提交前门禁。
 - `install_git_hooks.py`：安装或移除本地回放 pre-commit 钩子，支持指定 hooks 目录。
@@ -30,6 +31,14 @@ python scripts/migrate_database.py --apply          # 备份后写入
 python scripts/migrate_database.py --db <path> --apply
 ```
 `--apply` 前必须确认没有正在运行的工作流；备份文件位于库同目录的 `acceptance/`，失败时整事务回滚。迁移不会改写历史 `graph_action` 的 transitions/inflight。
+
+**检查点回收：**
+```bash
+python scripts/prune_checkpoints.py                    # 只读预演
+python scripts/prune_checkpoints.py --apply            # 备份后回收
+python scripts/prune_checkpoints.py --keep-days 7 --apply --vacuum
+```
+只删除 `operation_records.final_status` 非空的线程；暂停/未结束 operation 的断点保留。未读图在 operation 进入终态后也会自动回收本次线程。
 
 **Skill 同步：**
 ```bash

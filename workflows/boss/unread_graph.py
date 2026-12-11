@@ -46,7 +46,7 @@ from workflows import monitor, records
 from workflows.context import RunContext
 
 from .checkpoint import CheckpointStore, target_payload
-from .graph_runtime import checkpoint_path, checkpoint_session, graph_config
+from .graph_runtime import checkpoint_path, checkpoint_session, graph_config, prune_checkpoint_threads
 from .unread_capture import (
     begin_capture_unread,
     begin_resume_unread,
@@ -5500,6 +5500,16 @@ def run_unread_graph(
         runtime.counts["human_tasks_pending"] = records.pending_hr_followup_count(
             connection
         )
+    try:
+        finalized = connection.execute(
+            "SELECT final_status FROM operation_records WHERE operation_id = ?",
+            (root_operation,),
+        ).fetchone()
+        if finalized is not None and finalized[0] is not None:
+            # 终态 operation 不再续跑，回收对应检查点线程；失败不影响业务结果。
+            prune_checkpoint_threads(checkpoint_file, [root_operation])
+    except Exception:
+        pass
     payload = _result_payload(
         runtime, final_state, resumed=resumed, created=created,
         checkpoint_file=checkpoint_file,

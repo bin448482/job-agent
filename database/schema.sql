@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS workflow_decisions (
     subject_type TEXT NOT NULL CHECK (subject_type IN ('conversation', 'job', 'message', 'capture')),
     subject_key TEXT NOT NULL,
     decision_value TEXT,
+    -- authorized 仅表示该条决定被显式授权；CLI 默认执行不会回填该位，执行事实看 action_taken。
     authorized INTEGER NOT NULL DEFAULT 0 CHECK (authorized IN (0, 1)),
     authorization_note TEXT,
     action_taken INTEGER NOT NULL DEFAULT 0 CHECK (action_taken IN (0, 1)),

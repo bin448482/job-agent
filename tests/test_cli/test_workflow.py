@@ -21,7 +21,14 @@ from actions.boss.messages import (
 from cli.commands.workflow import _format_result, workflow_command
 from cli.main import _make_parser, main
 from config.settings import Settings
-from database.queries import open_db
+from database.models import OperationRecord, WorkflowDecision
+from database.queries import (
+    insert_decision,
+    insert_model,
+    insert_operation,
+    open_db,
+    transaction,
+)
 from workflows import monitor
 from workflows.boss.message_cleanup import (
     SHANGHAI,
@@ -2011,6 +2018,37 @@ class TestMessageCleanupDeleteCommand(unittest.TestCase):
         }
         values.update(overrides)
         return argparse.Namespace(**values)
+
+    def test_finalize_records_decision_and_action_counts(self):
+        """清理终态写回决定数与已执行动作数，不再保持 0/0。"""
+
+        from cli.commands import cleanup as cleanup_command
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_operation(connection, OperationRecord(
+                operation_id="op-clean", platform="boss", workflow_id="message_cleanup",
+                started_at="2026-12-11T10:00:00+08:00",
+            ))
+            for index, taken in enumerate((True, True, False)):
+                insert_decision(connection, WorkflowDecision(
+                    operation_id="op-clean",
+                    workflow_id="message_cleanup",
+                    decision_type="message_cleanup",
+                    subject_type="conversation",
+                    subject_key=f"subject-{index}",
+                    action_taken=taken,
+                    action_result="performed" if taken else "not_performed",
+                ))
+
+        cleanup_command._finalize(connection, "op-clean", {"status": "completed", "reason": None})
+
+        row = connection.execute(
+            "SELECT action_count, decisions_count, final_status FROM operation_records"
+            " WHERE operation_id = 'op-clean'"
+        ).fetchone()
+        self.assertEqual((row[0], row[1], row[2]), (2, 3, "completed"))
 
     def test_dry_run_and_delete_conflict_exits_two(self):
         """同时给出 --dry-run 与 --delete 时在设备前返回参数错误退出码 2。"""

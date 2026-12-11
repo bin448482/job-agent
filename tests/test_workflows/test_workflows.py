@@ -2,6 +2,7 @@
 
 import json
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -54,7 +55,7 @@ from workflows.boss.hr_decision import (
     _SALARY_DEFER_REPLY,
     decide_hr_intent,
 )
-from workflows.boss import unread_capture, unread_graph, unread_recovery
+from workflows.boss import graph_runtime, unread_capture, unread_graph, unread_recovery
 from workflows.boss.unread_capture import collect_conversation_history
 from workflows.boss.unread_recovery import RecoveryOutcome, UnreadRecovery
 from workflows.context import RunContext
@@ -959,6 +960,75 @@ class ConversationKeyTests(unittest.TestCase):
             with self.assertRaises(records.RecordError) as caught:
                 records.save_hr_evidence(ctx, second, message_key, "原始内容")
             self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+
+
+class CheckpointPruneTests(unittest.TestCase):
+    """已关闭 operation 的检查点线程回收，开放线程必须保留。"""
+
+    def test_closed_threads_are_pruned_and_open_threads_kept(self):
+        """预演只统计，apply 后只删除终态线程，重复执行幂等。"""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            business = Path(tmp) / "business.sqlite3"
+            connection = open_db(business)
+            with transaction(connection):
+                insert_model(connection, OperationRecord(
+                    operation_id="op-closed", platform="boss", workflow_id="unread_hr",
+                    started_at="2026-12-11T10:00:00+08:00",
+                    ended_at="2026-12-11T11:00:00+08:00", final_status="completed",
+                ))
+                insert_model(connection, OperationRecord(
+                    operation_id="op-open", platform="boss", workflow_id="unread_hr",
+                    started_at="2026-12-11T12:00:00+08:00",
+                ))
+            connection.close()
+            checkpoint_db = graph_runtime.checkpoint_path(business)
+            saver = sqlite3.connect(checkpoint_db)
+            saver.execute(
+                "CREATE TABLE checkpoints (thread_id TEXT, checkpoint_ns TEXT,"
+                " checkpoint_id TEXT, parent_checkpoint_id TEXT, type TEXT,"
+                " checkpoint BLOB, metadata BLOB)"
+            )
+            saver.execute(
+                "CREATE TABLE writes (thread_id TEXT, checkpoint_ns TEXT,"
+                " checkpoint_id TEXT, task_id TEXT, idx INTEGER, channel TEXT,"
+                " type TEXT, value BLOB)"
+            )
+            saver.executemany(
+                "INSERT INTO checkpoints (thread_id) VALUES (?)",
+                [("op-closed",), ("op-open",)],
+            )
+            saver.executemany(
+                "INSERT INTO writes (thread_id) VALUES (?)",
+                [("op-closed",), ("op-open",)],
+            )
+            saver.commit()
+            saver.close()
+
+            preview = graph_runtime.prune_closed_threads(business)
+            self.assertEqual(preview["threads"], 1)
+            self.assertEqual(preview["checkpoints_matched"], 1)
+            self.assertEqual(preview["checkpoints_removed"], 0)
+            self.assertEqual(
+                graph_runtime.closed_operation_threads(business, keep_days=7), []
+            )
+
+            applied = graph_runtime.prune_closed_threads(business, apply=True)
+            self.assertEqual(applied["checkpoints_removed"], 1)
+            saver = sqlite3.connect(checkpoint_db)
+            remaining = [row[0] for row in saver.execute(
+                "SELECT thread_id FROM checkpoints ORDER BY thread_id"
+            )]
+            writes = [row[0] for row in saver.execute(
+                "SELECT thread_id FROM writes ORDER BY thread_id"
+            )]
+            saver.close()
+            self.assertEqual(remaining, ["op-open"])
+            self.assertEqual(writes, ["op-open"])
+            self.assertEqual(
+                graph_runtime.prune_closed_threads(business, apply=True)["checkpoints_removed"],
+                0,
+            )
 
 
 class SalaryDecisionTests(unittest.TestCase):

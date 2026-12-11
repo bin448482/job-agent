@@ -8,6 +8,8 @@
 
 # workflows 目录索引
 
+2026-12-11 清理计数与检查点治理（离线实施，未实机）：`cli/commands/cleanup.py::_finalize` 现在按本 operation 的决定行回填 `action_count`/`decisions_count`，不再固定 0；`scripts/migrate_database.py --apply` 增加历史 operation 计数回填（本机 15 条）。`graph_runtime` 新增终态线程回收，`run_unread_graph` 在 operation 关闭后自动回收本次检查点线程；历史检查点由 `scripts/prune_checkpoints.py` 清理（本机 55 线程/236 checkpoint，VACUUM 后 20KB）。未实机。
+
 2026-12-11 记录层键与审计一致性（离线实施，未实机）：`save_conversation_start` 的消息键不再拼接会话键（旧数据曾产生 54 条 `boss:boss:observed:`）；`register_boss_hr` 在规范键不存在时按公司+联系人回退旧 `boss:observed:` 会话，避免未读路径与开聊路径各建一条；`record_graph_action_result`/`mark_graph_action_inflight` 的 transition `from` 取上一条 `to`，终态清除 `inflight`（历史记录不改写）。未读时间统一 +08:00 由 `RunContext.now_local` 和 `database.models` 提供。全量 623 方法通过（1 既有 skip），未操作真实库。
 
 2026-12-11 开头列表与拒绝跳过收尾读取优化（离线完成，未实机）：`boss/unread_graph.open_messages` 只读取 XML/筛选及行身份（`include_screenshot=False`），后续 `scan_list` 仍保留截图/角标分析。拒绝删除的无删除跳过路径把已有列表放 runtime scratch，以独立 `restore_filter_listing_handle` 带到收尾，扫描只释放普通列表句柄；删除已派发的 performed/not_performed 路径不复用旧列表。恢复优先独立句柄、其次普通句柄，随后释放并清空两者；未触碰/原筛选保留时只清理，缺失/类型错误或前台/Activity 不符仍回退完整读取。图状态/检查点没有新增 XML/列表正文，筛选/删除/扫描/暂停合同保持。专项 159 方法通过，全量 571 方法（525 执行通过、46 缺语料 skip），新增 3 方法/13 参数场景，`git diff --check` 无错；预计入口省 7–10 秒、拒绝跳过恢复省约 10 秒，未实机验证。细节见 `boss/AGENTS.md` 与未读实施计划。

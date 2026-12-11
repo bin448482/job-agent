@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-11 检查点回收（离线实施，未实机）：`graph_runtime.py` 新增 `closed_operation_threads`、`count_checkpoint_rows`、`prune_checkpoint_threads`、`prune_closed_threads`，只回收 `operation_records.final_status` 非空的线程，暂停/未结束 operation 的断点保留；`unread_graph.run_unread_graph` 在本次 operation 已落终态后回收本次线程，回收失败不影响业务结果。新增 `scripts/prune_checkpoints.py` 供一次性清理（默认预演、`--apply` 备份、`--vacuum` 可选）。本机检查点库已回收 55 个终态线程、236 条 checkpoint 并 VACUUM，未操作设备或模型。
+
 待实施（2026-12-11 用户确认，尚未动代码）：A 把“断点已答复放弃”的终态从 `not_performed` 改为更中性的 `superseded`（仅状态词与审计语义，不删任何记录）；B 续接前先用消息列表预览与 `hr_messages` 最后一条比对，命中“已答复且预览未变”则直接结案、不再打开会话，省去 `resume_pending` 里约 15–20 秒的打开与采集。两项均需新增回归并实机复验。
 
 待实施（2026-12-11 用户确认，尚未动代码）：

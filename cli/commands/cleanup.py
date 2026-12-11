@@ -189,13 +189,21 @@ def _finalize(connection: sqlite3.Connection, operation_id: str, result: dict[st
 
     try:
         with transaction(connection):
+            counts = connection.execute(
+                """SELECT COUNT(*) AS decisions,
+                          COALESCE(SUM(CASE WHEN action_taken = 1 THEN 1 ELSE 0 END), 0) AS actions
+                   FROM workflow_decisions WHERE operation_id = ?""",
+                (operation_id,),
+            ).fetchone()
             connection.execute(
-                """UPDATE operation_records SET ended_at = ?, final_status = ?, final_reason = ?
-                   WHERE operation_id = ?""",
+                """UPDATE operation_records SET ended_at = ?, final_status = ?, final_reason = ?,
+                   action_count = ?, decisions_count = ? WHERE operation_id = ?""",
                 (
                     now_local_iso(),
                     str(result.get("status")),
                     result.get("reason"),
+                    int(counts[1]),
+                    int(counts[0]),
                     operation_id,
                 ),
             )
