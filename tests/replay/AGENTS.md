@@ -13,7 +13,7 @@
 - `labels.py`：统一严格标签判据 `strict_label`——`confirmed`，或带 `llm_screened_audit_passed=True` 的 `llm_screened`。
 - `prescreen.py`：离线视觉预筛工具。分层抽样（messages/other 各 20，硬上限 60 次调用），提示词只要求页面类别枚举并禁止输出 OCR/身份/正文；响应严格校验为 `page_type`/`confidence`/`reason_code`；结构标签、模型标签与 `_classify_ui` 三方一致才写 `label_confidence=llm_screened` 与 `llm_screened_audit_passed=False`，并输出只含计数与 fixture ID 的报告。`--env-file` 可指向本机 `.env`。
 - `test_prescreen.py`：预筛的合成合同测试（三方一致、不一致、格式拒绝、绝不写 `audit_passed=True`），不联网。
-- `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。
+- `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。重建时对 `frame_id` 命中的旧帧保留标签白名单字段（`label_confidence`、`llm_screened_*`、`confirmed_audit_*`、`prescreen_attempted`），报告给出 `carried_over_labels` 与 `previous_catalog_ignored`。
 - `test_catalog.py`：loader 正负例与合成 producer 构建；语料缺失时类级 `skipUnless` 显式 skip。
 - `jobs_fixtures.py`：识页与职位回放共用的 catalog 帧加载与 XML 读取。
 - `test_page_replay.py`：识页断言——严格标签断言 `_classify_ui` 类别，`inferred`/`other` 只断言返回 `PageState`，`parse_failed` 加 BOSS 前台时断言 `ValueError`。
@@ -52,9 +52,14 @@
 
 预筛扩展到全部候选（2026-12-11）：新增"跳过已标注/已尝试帧"后分批跑完，候选从 403 清到 0；累计 214 帧三方一致升为 `llm_screened`（messages 213、other 1），抽检 19 帧（10% 且不少于 10）全部一致、0 错后标为审计通过；其余帧保持 inferred，其中 313 帧带 `prescreen_attempted` 标记（含不一致帧与模型失败帧，不再自动重测）。识页严格断言现在覆盖 214 帧真实页面，全部判为消息列表或未识别；根 discovery 567 tests、5 项 skip。仍无严格读动作帧。
 
+**数据丢失事故（2026-12-11，已修复机制）**：随后一次 `build_catalog` 重建把上述 214 帧标签与审计标记冲回 inferred；模型判定结果没有单独存档，无法回填。已改为重建时按 `frame_id` 保留标签白名单字段（`carried_over_labels`），此后重建不再丢标签。当前 catalog 因该事故只有补录帧带标签。
+
+P1 真机补录（2026-12-11，维护者授权）：真机 `47bc9173`（1080×2400）按阶段逐步点击取证，新增 run `p1-capture-20261211` 共 12 帧，全部配对并带现场 `wm size` 记录：消息列表 8（含筛选面板展开/选中/应用/恢复、长按菜单、确认框、取消后、聊天返回、职位列表返回）、聊天 1、其余 3（长按菜单、删除确认框、职位列表）。维护者逐帧确认 12/12 后标为 `confirmed`。分类器对覆盖层只能判 `messages`/`unknown`，故菜单与确认框标签为 `other`、筛选面板为 `messages`；结构断言按 XML 结构选帧，不依赖页面标签。**第五节阶段 2 完成判据达成**：五个读动作在严格帧上全部跑通——`inspect_page` 12/12、`read_job_list` 1/1、`read_conversation_list` 8/8、`read_conversation` 1/1、`capture_recovery_evidence` 12/12；结构断言覆盖筛选面板 2 帧、长按菜单 1 帧、删除确认框 1 帧。根 discovery 588 tests、1 项 skip（缺通用 `page_type=dialog` 严格帧）。
+
 ## 已知限制
 
-- 严格标签集现有 214 帧（messages 213、other 1，均已抽检升格），只支撑识页断言；严格**读动作**集仍为 0，因为"前台 + 尺寸 + 明确配对"三类齐全的帧为 0（cleanup/unread 缺 `screen_size`，b1 缺前台）。chat/detail/dialog/filter 无帧，相关域继续 skip。
+- 严格标签：当前仅 12 帧 P1 补录帧为 `confirmed`；预筛产出的 214 帧标签因一次重建事故丢失，需要重跑预筛才能恢复。严格读动作已在这 12 帧上覆盖五个动作。
+- 页面标签的固有局限：筛选面板、长按菜单、删除确认框是覆盖层，`_classify_ui` 只能给出 `messages`/`unknown`，`page_type` 不会出现 `filter`/`dialog`；相关严格断言按 XML 结构选帧。`chat` 只有 1 帧，`detail` 仍为 0。
 - 预筛续批：已标注（`confirmed`/`llm_screened`）与已尝试（`prescreen_attempted`）的帧都会被排除，模型失败或格式拒绝的帧不自动重试；需要重试时手工删除该帧的 `prescreen_attempted` 字段。
 - 169 份 XML 来自临时调试命名，不属于三类 producer 模板，只有计数不生成帧。
 - 语料与 catalog 为 gitignored 本机数据；新 worktree 或新克隆没有 `data/` 时相关测试只报 skip，skip 不算覆盖通过。

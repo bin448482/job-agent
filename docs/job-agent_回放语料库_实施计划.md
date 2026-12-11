@@ -231,7 +231,9 @@ flowchart TD
 
 阶段 4 迁移（M4）已合并：17 个既有 BOSS 测试方法改为读取 catalog 真实帧（消息列表行结构与未读三态、职位列表/详情字段、清理菜单与确认框四阶段、导航页面识别），仍承担时序、注错、预算、unknown 与像素角标的合成用例保留；根 discovery 555 tests、5 项 skip。
 
-阶段 2 代码已合并（`device.py`、`test_device_replay.py`），但**第五节阶段 2 的完成判据未满足**：严格读动作帧为 0。读动作成功帧为 `inspect_page` 1、`read_job_list` 0（b1 缺前台）、`read_conversation_list` 1、`read_conversation` 0（无 chat 帧）、`capture_recovery_evidence` 1；写拒绝合同与零派发断言通过。要达成判据仍需补录具备"前台 + 尺寸 + 明确配对"的帧，或由维护者决定是否允许从 XML 根 bounds 推导尺寸。
+**标签丢失事故（2026-12-11）**：一次 `python -m tests.replay.build_catalog` 重建把 214 帧 `llm_screened` 与审计标记全部冲回 `inferred`；构建器当时按设计把标签重置为 inferred，模型判定未单独存档，无法回填。已改为重建时按 `frame_id` 保留标签白名单字段，并新增 `carried_over_labels`/`previous_catalog_ignored` 报告字段与合成回归；此后重建不再丢标签。
+
+阶段 2 判据在 P1 真机补录后达成：维护者授权在真机（1080×2400）按阶段逐步点击取证，新增 run `p1-capture-20261211` 共 12 帧（消息列表 8、聊天 1、长按菜单/删除确认框/职位列表 3），全部配对并在采集时记录 `wm size`；维护者逐帧确认 12/12 后标为 `confirmed`。五个读动作在严格帧上全部跑通：`inspect_page` 12/12、`read_job_list` 1/1、`read_conversation_list` 8/8、`read_conversation` 1/1、`capture_recovery_evidence` 12/12；结构断言覆盖筛选面板 2 帧、长按菜单 1 帧、删除确认框 1 帧。根 discovery 588 tests、1 项 skip（缺通用 `page_type=dialog` 严格帧）。筛选面板与菜单/确认框是覆盖层，分类器只能给出 messages/unknown，严格断言按 XML 结构选帧。
 
 视觉预筛（维护者已批准数据流）首批实测：60 次调用，58 成功、2 失败、格式拒绝 0；三方一致 29 帧（全为 messages），模型与"结构标签 + 分类器"不一致 29 帧。维护者抽检 10 帧（占自动通过数 34%，0 错）后，这 29 帧升为 `llm_screened_audit_passed=True`；识页严格断言（`_classify_ui`）首次在真实帧上生效且全部判为消息列表。
 
