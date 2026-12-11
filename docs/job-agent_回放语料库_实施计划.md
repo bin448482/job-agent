@@ -229,5 +229,9 @@ flowchart TD
 
 阶段 1 四域随后合并：`test_page_replay.py`、`test_jobs_replay.py`、`jobs_fixtures.py`、`test_conversations_replay.py`、`test_candidates_replay.py`、`conversation_fixtures.py`；根 discovery 537 tests 通过，其中 5 项以 `zero_strict_fixture` skip（chat、filter、dialog 等域无严格帧）。列表解析覆盖 33 帧/122 卡片、详情非滚动 23 帧、cleanup 候选 215 帧、`parse_failed` 负例 2 帧。严格断言集仍为 0，等待第四节的人工确认或经批准并抽检通过的模型预筛。
 
-阶段 2 代码已合并（`device.py`、`test_device_replay.py`），但**第五节阶段 2 的完成判据未满足**：严格读动作帧为 0。已观察到的读动作成功帧为 `inspect_page` 1、`read_job_list` 0（b1 帧缺前台）、`read_conversation_list` 1、`read_conversation` 0（无 chat 帧）、`capture_recovery_evidence` 1；写方法拒绝合同与零派发断言通过。根 discovery 548 tests、6 项 skip。要达成判据，仍需本机补录具备"前台 + 尺寸 + 明确配对"的帧，或由维护者决定是否允许从 XML 根 bounds 推导尺寸。
+阶段 4 迁移（M4）已合并：17 个既有 BOSS 测试方法改为读取 catalog 真实帧（消息列表行结构与未读三态、职位列表/详情字段、清理菜单与确认框四阶段、导航页面识别），仍承担时序、注错、预算、unknown 与像素角标的合成用例保留；根 discovery 555 tests、5 项 skip。
+
+阶段 2 代码已合并（`device.py`、`test_device_replay.py`），但**第五节阶段 2 的完成判据未满足**：严格读动作帧为 0。读动作成功帧为 `inspect_page` 1、`read_job_list` 0（b1 缺前台）、`read_conversation_list` 1、`read_conversation` 0（无 chat 帧）、`capture_recovery_evidence` 1；写拒绝合同与零派发断言通过。要达成判据仍需补录具备"前台 + 尺寸 + 明确配对"的帧，或由维护者决定是否允许从 XML 根 bounds 推导尺寸。
+
+视觉预筛（维护者已批准数据流）首批实测：60 次调用，58 成功、2 失败、格式拒绝 0；三方一致 29 帧（全为 messages），模型与"结构标签 + 分类器"不一致 29 帧。维护者抽检 10 帧（占自动通过数 34%，0 错）后，这 29 帧升为 `llm_screened_audit_passed=True`；识页严格断言（`_classify_ui`）首次在真实帧上生效且全部判为消息列表。严格**读动作**帧仍为 0（缺 `screen_size`）。预筛抽样固定种子且不跳过已标帧，扩批能力未实现。
 

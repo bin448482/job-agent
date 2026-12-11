@@ -10,6 +10,9 @@
 - `CLAUDE.md`：仅转引本文件。
 - `__init__.py`：让根 discovery 递归发现本目录。
 - `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`。
+- `labels.py`：统一严格标签判据 `strict_label`——`confirmed`，或带 `llm_screened_audit_passed=True` 的 `llm_screened`。
+- `prescreen.py`：离线视觉预筛工具。分层抽样（messages/other 各 20，硬上限 60 次调用），提示词只要求页面类别枚举并禁止输出 OCR/身份/正文；响应严格校验为 `page_type`/`confidence`/`reason_code`；结构标签、模型标签与 `_classify_ui` 三方一致才写 `label_confidence=llm_screened` 与 `llm_screened_audit_passed=False`，并输出只含计数与 fixture ID 的报告。`--env-file` 可指向本机 `.env`。
+- `test_prescreen.py`：预筛的合成合同测试（三方一致、不一致、格式拒绝、绝不写 `audit_passed=True`），不联网。
 - `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。
 - `test_catalog.py`：loader 正负例与合成 producer 构建；语料缺失时类级 `skipUnless` 显式 skip。
 - `jobs_fixtures.py`：识页与职位回放共用的 catalog 帧加载与 XML 读取。
@@ -31,6 +34,7 @@
 ## 命令
 
 - `python -m tests.replay.build_catalog`
+- `python -m tests.replay.prescreen --limit 60`（离线预筛；先探测 1 帧，失败即停，不写标签）
 - `python -m unittest tests.replay.test_catalog -v`
 - `python -m unittest discover -s tests -v`（根 discovery）
 
@@ -42,9 +46,14 @@
 
 阶段 2 代码已实现但完成判据未满足：只读 `ReplayDevice` 通过写拒绝与零派发合同验证，读动作成功帧为 `inspect_page` 1、`read_job_list` 0（b1 缺前台）、`read_conversation_list` 1、`read_conversation` 0（无 chat 帧）、`capture_recovery_evidence` 1。根 discovery 548 tests 通过、6 项 skip。严格读动作帧仍为 0。
 
+阶段 4 迁移（M4）：17 个既有 BOSS 测试方法改为读取 catalog 真实帧（消息列表行结构与未读三态、职位列表/详情字段、清理菜单与确认框四阶段、导航页面识别），仍由合成 fixture 覆盖的部分保留；根 discovery 555 tests 通过、5 项 skip。
+
+视觉预筛（维护者已批准数据流）首批 60 次调用：58 成功、2 失败、格式拒绝 0；三方一致 29 帧（全为 messages），模型与"结构标签 + 分类器"不一致 29 帧。维护者抽检 10 帧（占自动通过数 34%，清单只含 fixture/类别/截图绝对路径）全部一致、0 错，按计划把这 29 帧升为 `llm_screened_audit_passed=True`。识页严格断言（`_classify_ui`）因此首次在真实帧上生效：29 帧全部判为消息列表。严格**读动作**帧仍为 0（这些帧缺 `screen_size`）。
+
 ## 已知限制
 
-- 严格断言集当前为空：无人工确认标签；cleanup/unread 缺 `screen_size`、b1 缺前台，因此"前台 + 尺寸 + 明确配对"三类齐全的帧为 0，阶段 2 的严格读动作集暂时无帧可用。
+- 严格标签集现有 29 帧（messages，已抽检升格），只支撑识页断言；严格**读动作**集仍为 0，因为"前台 + 尺寸 + 明确配对"三类齐全的帧为 0（cleanup/unread 缺 `screen_size`，b1 缺前台）。chat/detail/dialog/filter 无帧，相关域继续 skip。
+- 预筛抽样使用固定种子且不跳过已标帧，重复运行会重复选同一批帧；扩批需要支持换种子或跳过已标帧，当前未实现。
 - 169 份 XML 来自临时调试命名，不属于三类 producer 模板，只有计数不生成帧。
 - 语料与 catalog 为 gitignored 本机数据；新 worktree 或新克隆没有 `data/` 时相关测试只报 skip，skip 不算覆盖通过。
 - 只能证明解析与只读分支对历史页面的回归能力；时序、动画、输入法与发送/删除副作用仍以实机为准。
