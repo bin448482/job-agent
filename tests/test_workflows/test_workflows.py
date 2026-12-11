@@ -1546,6 +1546,33 @@ class ExchangeEntryTests(unittest.TestCase):
 
         self.assertEqual(result["resume_state"], "performed")
 
+    def test_persist_already_answered_reconciles_pending_followups(self):
+        """已答持久化按已存出站对账关闭待办，再走原收尾路径。"""
+
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        outbound = {
+            "conversation_key": "boss:contact:synthetic",
+            "message_key": "out-1", "observed_at": "2026-12-11T10:00:00+08:00",
+        }
+        state = {"hr_decision_result": {
+            "already_answered": True, "target_message_key": "in-1"}}
+        with patch.object(
+                unread_graph.records, "latest_outbound_for_message",
+                return_value=outbound) as latest, \
+                patch.object(
+                    unread_graph.records, "reconcile_pending_followups_after_outbound",
+                    return_value=1) as reconcile:
+            result = node._persist_decision(state, runtime.ctx, {})
+
+        latest.assert_called_once_with(None, "in-1")
+        reconcile.assert_called_once_with(
+            runtime.ctx, conversation_key="boss:contact:synthetic",
+            outbound_message_key="out-1",
+            outbound_observed_at="2026-12-11T10:00:00+08:00")
+        self.assertFalse(result["decision_saved"])
+        self.assertEqual(result["pending_finish_result"], "performed")
+
     def _run(self, frames, taps):
         """执行一次入口点击流程并返回结果、点击次数与审计调用。"""
 
@@ -2724,6 +2751,54 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertEqual(ref, ConversationRef(
             contact=self.CONTACT, company=self.COMPANY, job="合成职位",
         ))
+
+    def test_already_answered_reconcile_closes_followup_and_scan_predicate(self):
+        """已存出站对账关闭待办；预览仍是最后出站时去重命中，预览变化不命中。"""
+
+        from database.models import HRConversation, HRMessage
+        from database.queries import boss_conversation_key
+        from workflows.boss.unread_messages import _task_record
+
+        key = boss_conversation_key(self.COMPANY, self.CONTACT)
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        ctx = RunContext(connection=connection, operation_id="op-reconcile", max_seconds=120)
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=key, platform="boss", contact_name=self.CONTACT,
+                company=self.COMPANY, position="合成职位"))
+            insert_model(connection, OperationRecord(
+                operation_id=ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-11T10:00:00+08:00"))
+            insert_model(connection, HRMessage(
+                message_key="synthetic-in", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成入站问题",
+                classification="unread_hr_evidence_v1",
+                observed_at="2026-12-11T10:00:00+08:00"))
+            insert_model(connection, HRMessage(
+                message_key="synthetic-out", conversation_key=key, platform="boss",
+                direction="outbound", message_type="text", content="合成回复预览",
+                observed_at="2026-12-11T10:01:00+08:00"))
+        task = _task_record(
+            "synthetic-in", "合成入站问题",
+            {"intent": "interested", "human_reason_codes": ["other_review_required"]}, None)
+        records.save_hr_followup(ctx, "synthetic-in", task)
+
+        outbound = records.latest_outbound_for_message(connection, "synthetic-in")
+        self.assertEqual(outbound["message_key"], "synthetic-out")
+        closed = records.reconcile_pending_followups_after_outbound(
+            ctx, conversation_key=key, outbound_message_key="synthetic-out",
+            outbound_observed_at="2026-12-11T10:01:00+08:00")
+        self.assertEqual(closed, 1)
+        self.assertEqual(records.pending_hr_followup_count(connection), 0)
+        ref = ConversationRef(
+            contact=self.CONTACT, company=self.COMPANY,
+            message_id=sha256("合成回复预览".encode("utf-8")).hexdigest())
+        self.assertTrue(records.conversation_already_answered(connection, ref))
+        changed = ConversationRef(
+            contact=self.CONTACT, company=self.COMPANY,
+            message_id=sha256("合成新消息".encode("utf-8")).hexdigest())
+        self.assertFalse(records.conversation_already_answered(connection, changed))
 
     def _capture_fixture(self, kind):
         """建立内存库、已读目标和可追踪调用顺序的合成页面动作。"""
@@ -4168,6 +4243,25 @@ class VisualFallbackModeTests(unittest.TestCase):
                 self.assertEqual(result["stage"], "filter_applied")
                 self.assertEqual(runtime.counts["visual_review_skipped"], 1)
                 self.assertEqual(runtime.counts["filter_applied"], 1)
+
+    def test_scan_skips_already_answered_unread_row(self):
+        """库中已答且预览未变的未读行不再打开，计数后按列表边界收尾。"""
+
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        ref = ConversationRef(contact="合成联系人", company="合成公司")
+        listing = ListPage(
+            items=(ConversationSummary(
+                ref=ref, kind=ConversationKind.HR, unread=True),),
+            filter_active=True, filter_mode="unread",
+            page=PageState(PageKind.MESSAGES), bottom_reached=True)
+        with patch.object(unread_graph, "_read_message_list", return_value=listing), \
+                patch.object(node, "_already_answered", return_value=True):
+            result = node.scan_list({})
+
+        self.assertIsNone(result["candidate"])
+        self.assertEqual(result["stage"], "list_exhausted")
+        self.assertEqual(runtime.counts["already_answered_skipped"], 1)
 
     def test_apply_filter_always_calls_visual_and_scans_concurrently(self):
         """always 下审核与列表读取并发进行，放行后暂存列表供 scan_list 复用。"""

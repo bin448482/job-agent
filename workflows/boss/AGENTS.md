@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-11 已答会话不再反复打开（离线实施，未实机复验）：当日有界实机发现同一已答会话每轮被打开两次且 pending 从不归零。修复三处：扫描路径采集结果 `already_answered` 时在持久化节点先对账再 `finish_unread_discovery` 结案（原直接 `target_captured` 收尾、绕过结案）；`_persist_decision` 已答分支与扫描已答分支调用 `records.reconcile_pending_followups_after_outbound`，按库中已存出站关闭该会话出站前的 pending 待办（最新入站 answered、更早 superseded，审计 reason=`already_answered_reconciled`，无回复决定号）；`scan_list` 选行新增去重——`records.conversation_already_answered`（会话键派生 + 列表预览哈希仍等于库中最后一条消息内容 + 最后消息为出站或其入站已有 performed 回复）命中时不打开，计 `already_answered_skipped`（已加入监控摘要白名单），预览变化/查询失败/身份不完整一律不跳过。点击、预留、unknown 不重放与检查点语义不变。新增 3 个回归方法（记录层对账+去重谓词、持久化已答对账接线、扫描跳过已答行）；工作流专项 165 方法、监控 56、数据库 6、全量 606 方法（1 既有 skip）通过，`git diff --check` 无错。未操作手机/ADB、真实模型或正式库，实机复验待办：手机端手动读完目标会话后跑一轮确认不再循环。
+
 2026-12-11 顶部动作复用动作层点击后证据（离线实施，未实机复验）：依据当日有界实机 trace（每动作约 25 秒中两次 `capture_recovery_evidence` 各约 3.2 秒），`unread_visual` 提取 `frame_from_evidence`（`capture_frame` 改为调用它，行为不变）；简历/微信/电话的点击后与确认后取帧优先把 `tap_chat_shortcut`/`confirm_chat_shortcut` 已返回的 `RecoveryEvidence` 存入证据库构帧，证据不完整（缺截图/XML/页面或类型不符）才回退原 `_capture` 重新采集；动作完成帧按会话暂存在 runtime，`confirm_top_entries` 优先复用最后一帧，缺失才重新采集。点击次数、弹窗唯一确定语义、标签判定、预留/inflight 与 unknown 不重放合同不变；联合确认的 LLM 回退与返回列表并行化未实施（结构一次通过为常态、回退为例外，移动确认节点会改变回复前暂停语义与检查点兼容，后续仅当 journal 显示回退频发时单独排期）。新增 2 个回归方法断言复用命中时零额外采集，专项 162 方法、全量 606 方法（1 既有 skip）通过，`git diff --check` 无错；按本次 trace 粗估每会话省约 10–22 秒，未操作手机/ADB、真实模型或正式库，未实机复验。
 
 2026-12-11 拒绝删除跳过分支的列表读取改为不截图（只需行身份与筛选状态），删除动作复用该 listing 时 `before` 截图可为空，XML/身份/前台合同不变；预计省 7–10 秒，未实机验证。

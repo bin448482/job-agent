@@ -179,6 +179,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-11 已答会话结案与扫描去重（离线实施，未实机复验）：当日有界实机同一已答会话每轮被打开两次、pending 不归零。扫描路径 `already_answered` 在持久化节点先按已存出站对账待办（`records.reconcile_pending_followups_after_outbound`，最新入站 answered/更早 superseded）再结案发现；已答持久化分支同步对账；`scan_list` 按 `records.conversation_already_answered`（预览哈希仍等于库中最后消息且已答复）跳过打开，计 `already_answered_skipped` 并入监控摘要，预览变化/查询失败不跳过。新增 3 个回归方法，未新增 skip、未弱化断言；工作流专项 165、监控 56、数据库 6、全量 606 方法（1 既有 skip）通过，`git diff --check` 无错。未操作手机/真实模型/正式库；实机复验待办为手机端手动读完目标会话后跑一轮确认不再循环。
+
 2026-12-11 顶部动作证据复用（离线实施，未实机复验）：依据当日有界实机 trace，`unread_visual.frame_from_evidence` 提取共用构帧；顶部三动作点击后/确认后优先复用动作层已返回的配对证据存库构帧，最终联合确认复用最后一个动作完成帧，证据不完整回退重新采集。点击、弹窗唯一语义、预留与 unknown 不重放合同不变；联合确认 LLM 回退与返回列表并行化因属例外路径且会改变回复前暂停/检查点语义暂缓。新增 2 个回归方法（断言复用时零额外采集），未新增 skip、未弱化断言；工作流专项 162 方法通过，全量 606 方法（1 既有 skip，根 discovery 不含 `test_workflows` 子目录为既有问题）通过，`git diff --check` 无错。未操作手机/真实模型/正式库，未实机复验；粗估每会话省约 10–22 秒待实测。
 
 2026-12-11 移除备用模型配置：配置默认值、Settings 字段、加载赋值和模板入口已删除，旧键按未知配置拒绝；顶部三动作的联合确认失败仍最多重试一次，两次均使用主模型，仍失败以 `top_entry_confirm_unavailable` 暂停且不重放动作。启动合成探针、未读 CLI 的 `probe=True`、doctor 默认探测和 `--no-probe-llm` 保留。复用并更新 5 个既有测试方法，其中已移除配置键的拒绝检查由 1 个场景扩为 2 个；删除过期的备用模型接受期待，改为字段不存在/未知键拒绝，两次模型参数均断言为 `None`；未新增或删除测试方法、未新增 skip、未弱化断言。全量 `python -m unittest discover -s tests -q` 579 方法（533 通过、46 个既有缺语料 skip），工作流专项 `python -m unittest discover -s tests/test_workflows -q` 159 方法通过，`git diff --check` 无错。未操作手机/ADB、真实模型、正式库或画像，未修改本机 `.env`，未实机验证。

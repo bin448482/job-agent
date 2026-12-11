@@ -2435,8 +2435,10 @@ def _close_followups_after_reply(
     outbound_message_key: str,
     reply_decision_id: int,
     now: str,
-) -> None:
-    """按已核验出站前的最新入站逐条答复或 supersede 同会话待办。"""
+    *,
+    reconciled: bool = False,
+) -> int:
+    """按已核验出站前的最新入站逐条答复或 supersede 同会话待办，并返回关闭数。"""
 
     latest = conn.execute(
         """SELECT message_key, observed_at FROM hr_messages WHERE conversation_key = ?
@@ -2445,6 +2447,7 @@ def _close_followups_after_reply(
     ).fetchone()
     if latest is None:
         raise RecordError("hr_followup_reply_target_mismatch")
+    closed = 0
     rows = conn.execute(
         """SELECT * FROM workflow_decisions WHERE workflow_id = ? AND decision_type = 'hr_followup'
              AND subject_type = 'message' AND action_result = 'pending'
@@ -2466,7 +2469,87 @@ def _close_followups_after_reply(
                  if terminal == "answered" else {"reason": "newer_inbound_replied",
                                                   "reply_decision_id": reply_decision_id,
                                                   "outbound_message_key": outbound_message_key})
-        _followup_transition(conn, row, result=terminal, now=now, audit=audit)
+        if reconciled:
+            audit = {"reason": "already_answered_reconciled" if terminal == "answered"
+                     else "newer_inbound_replied",
+                     "outbound_message_key": outbound_message_key}
+        if _followup_transition(conn, row, result=terminal, now=now, audit=audit):
+            closed += 1
+    return closed
+
+
+def latest_outbound_for_message(conn: sqlite3.Connection, message_key: str) -> dict[str, Any] | None:
+    """返回目标入站之后最近一条已存出站消息，供已答对账定位出站证据。"""
+
+    target = _hr_evidence(conn, _validate_record_key(message_key, "hr_message_key_invalid"))
+    row = conn.execute(
+        """SELECT message_key, conversation_key, observed_at FROM hr_messages
+           WHERE conversation_key = ? AND direction = 'outbound' AND observed_at >= ?
+           ORDER BY observed_at DESC, id DESC LIMIT 1""",
+        (target["conversation_key"], target["observed_at"]),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def reconcile_pending_followups_after_outbound(
+    ctx: RunContext,
+    *,
+    conversation_key: str,
+    outbound_message_key: str,
+    outbound_observed_at: str,
+) -> int:
+    """已答对账：按已存出站关闭该会话在出站前未结待办，并返回关闭数。"""
+
+    conversation_key = _validate_record_key(conversation_key, "hr_followup_reply_evidence_mismatch")
+    outbound_message_key = _validate_record_key(
+        outbound_message_key, "hr_followup_reply_evidence_mismatch")
+    if not isinstance(outbound_observed_at, str) or not outbound_observed_at:
+        raise RecordError("hr_followup_reply_evidence_mismatch")
+    conn = ctx.connection
+    _begin_hr_followup_write(conn)
+    try:
+        _hr_operation_platform(ctx)
+        closed = _close_followups_after_reply(
+            conn, conversation_key, outbound_observed_at, outbound_message_key, 0,
+            ctx.now_local(), reconciled=True,
+        )
+        conn.commit()
+        return closed
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("hr_followup_record_failed") from error
+
+
+def conversation_already_answered(conn: sqlite3.Connection, ref: Any) -> bool:
+    """扫描去重：库中该会话已答复且列表预览仍是最后一条已存消息时返回 True。"""
+
+    try:
+        conversation_key = boss_conversation_key(
+            getattr(ref, "company", None), getattr(ref, "contact", None),
+            getattr(ref, "message_id", None),
+        )
+    except Exception:  # noqa: BLE001 - 身份不完整时保守不跳过，按原流程打开核对
+        return False
+    preview = getattr(ref, "message_id", None)
+    if not isinstance(preview, str) or not preview:
+        return False
+    row = conn.execute(
+        """SELECT message_key, direction, content FROM hr_messages WHERE conversation_key = ?
+           ORDER BY observed_at DESC, id DESC LIMIT 1""",
+        (conversation_key,),
+    ).fetchone()
+    if row is None or not isinstance(row["content"], str):
+        return False
+    if hashlib.sha256(row["content"].encode("utf-8")).hexdigest() != preview:
+        return False
+    if row["direction"] == "outbound":
+        return True
+    if row["direction"] == "inbound":
+        return hr_reply_state(conn, row["message_key"]) == "performed"
+    return False
 
 
 def pending_hr_followup_count(conn: sqlite3.Connection) -> int:

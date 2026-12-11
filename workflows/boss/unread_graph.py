@@ -1165,11 +1165,17 @@ class _UnreadGraphNodes:
                     self.r.counts["system_skipped"] += 1
                 elif row.kind == ConversationKind.UNKNOWN:
                     self.r.counts["unknown_skipped"] += 1
+                elif (
+                    row.kind == ConversationKind.HR and row.unread is True
+                    and self._already_answered(row.ref)
+                ):
+                    self.r.counts["already_answered_skipped"] += 1
         candidate = next(
             (
                 row for row in listing.items
                 if row.kind == ConversationKind.HR and row.unread is True
                 and _identity_key(row.ref) not in handled
+                and not self._already_answered(row.ref)
             ),
             None,
         )
@@ -1827,6 +1833,17 @@ class _UnreadGraphNodes:
             decided = self._persist_decision(state, owner, capture)
             self.r.drop_scratch(handle)
             return {**cleared, **decided}
+        if capture.get("result") == "already_answered" and isinstance(capture.get("decision_id"), int):
+            # 已答会话在扫描路径同样结案并对账待办，避免每轮重新打开同一会话。
+            try:
+                self._reconcile_already_answered(
+                    owner, capture.get("target_message_key")
+                    or (capture.get("inbound_keys") or [None])[-1])
+                records.finish_unread_discovery(
+                    owner, capture["decision_id"], "already_answered", capture=capture)
+            except records.RecordError as error:
+                return {"stage": "persist_conversation_results", **_pause(
+                    state, error.reason, "chat")}
         self.r.drop_scratch(handle)
         return {**cleared, "stage": "target_captured"}
 
@@ -1963,6 +1980,28 @@ class _UnreadGraphNodes:
             "target_message_key": message_key,
         }
 
+    def _reconcile_already_answered(self, owner: RunContext, message_key: Any) -> None:
+        """已答对账：有已存出站时关闭该会话在出站前的 pending 待办。"""
+
+        if not isinstance(message_key, str) or not message_key:
+            return
+        outbound = records.latest_outbound_for_message(owner.connection, message_key)
+        if outbound is None:
+            return
+        records.reconcile_pending_followups_after_outbound(
+            owner, conversation_key=outbound["conversation_key"],
+            outbound_message_key=outbound["message_key"],
+            outbound_observed_at=outbound["observed_at"],
+        )
+
+    def _already_answered(self, ref: Any) -> bool:
+        """扫描去重：库中已答复且预览未变时跳过打开；查询失败保守不跳过。"""
+
+        try:
+            return bool(records.conversation_already_answered(self.r.ctx.connection, ref))
+        except Exception:  # noqa: BLE001 - 去重查询失败时按原流程打开核对
+            return False
+
     def _persist_decision(
         self, state: UnreadGraphState, owner: RunContext, capture: dict[str, Any],
     ) -> dict[str, Any]:
@@ -1970,6 +2009,11 @@ class _UnreadGraphNodes:
 
         result = state.get("hr_decision_result") or {}
         if result.get("already_answered"):
+            try:
+                self._reconcile_already_answered(
+                    owner, result.get("target_message_key") or capture.get("target_message_key"))
+            except records.RecordError as error:
+                return {"stage": "decide", **_pause(state, error.reason, "chat")}
             return {
                 "stage": "decided",
                 "decision_saved": False,
@@ -5133,7 +5177,7 @@ def _base_counts() -> dict[str, int]:
         "phone_confirm_performed", "phone_confirm_not_performed",
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
-        "skipped_below_floor",
+        "skipped_below_floor", "already_answered_skipped",
         "visual_review_skipped", "visual_review_fallback",
         "rejected_deleted", "rejected_delete_not_performed",
         "rejected_delete_unknown", "rejected_delete_not_authorized",
