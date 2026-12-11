@@ -109,6 +109,39 @@ class CatalogLoaderTests(unittest.TestCase):
 class CatalogBuilderTests(unittest.TestCase):
     """Exercise producer-specific pairing using synthetic temporary evidence."""
 
+    def test_maps_page_kind_and_falls_back_only_when_absent(self) -> None:
+        """Map explicit device kinds before XML heuristics and validate catalog enums."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "catalog.json"
+            (root / "before-ui.xml").write_text(
+                '<hierarchy><node resource-id="synthetic:id/job_detail_title" />'
+                '<node resource-id="synthetic:id/job_detail_company" /></hierarchy>',
+                encoding="utf-8")
+            _write_png(root / "before-screen.png")
+            metadata = root / "before-foreground.json"
+            for label, expected in (
+                ("job_detail", "detail"), ("messages", "messages"), ("chat", "chat"),
+                ("dialog", "dialog"), ("jobs", "other"), ("home", "other"),
+                ("login", "other"), ("unknown", "other"), ("future_kind", "other"),
+                (None, "other"), ([], "other"),
+            ):
+                with self.subTest(page_kind=label):
+                    metadata.write_text(json.dumps({"page_kind": label}), encoding="utf-8")
+                    report = build_catalog(root, output)
+                    frame = load_catalog(output, root)["runs"][0]["frames"][0]
+                    self.assertEqual(frame["page_type"], expected)
+                    self.assertEqual(report["page_type"][expected], 1)
+            for has_metadata in (True, False):
+                with self.subTest(has_metadata=has_metadata):
+                    if has_metadata:
+                        metadata.write_text("{}", encoding="utf-8")
+                    else:
+                        metadata.unlink()
+                    build_catalog(root, output)
+                    frame = load_catalog(output, root)["runs"][0]["frames"][0]
+                    self.assertEqual(frame["page_type"], "detail")
+
     def test_rebuild_preserves_only_labels_for_existing_frame_ids(self) -> None:
         """Retain label/audit values, rescan structure, and infer newly found frames."""
         for confidence in ("inferred", "llm_screened", "confirmed"):
@@ -119,7 +152,7 @@ class CatalogBuilderTests(unittest.TestCase):
                 (root / "op-attempt1-before.xml").write_text("<hierarchy />", encoding="utf-8")
                 _write_png(root / "op-attempt1-before.png")
                 (root / "op-attempt1.json").write_text(
-                    json.dumps({"screen_size": [20, 30], "page_kind": "detail"}), encoding="utf-8")
+                    json.dumps({"screen_size": [20, 30], "page_kind": "job_detail"}), encoding="utf-8")
                 first_report = build_catalog(root, output)
                 original = load_catalog(output, root)
                 expected_frame = dict(original["runs"][0]["frames"][0])
@@ -218,7 +251,7 @@ class CatalogBuilderTests(unittest.TestCase):
             (b1 / "op-attempt1-before.xml").write_text("<hierarchy />", encoding="utf-8")
             _write_png(b1 / "op-attempt1-before.png")
             (b1 / "op-attempt1.json").write_text(
-                json.dumps({"screen_size": [20, 30], "page_kind": "detail"}), encoding="utf-8")
+                json.dumps({"screen_size": [20, 30], "page_kind": "job_detail"}), encoding="utf-8")
             (cleanup / "before-ui.xml").write_text("<hierarchy />", encoding="utf-8")
             _write_png(cleanup / "before-screen.png")
             (cleanup / "before-foreground.json").write_text(

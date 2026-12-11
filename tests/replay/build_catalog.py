@@ -111,9 +111,14 @@ def _page_type(xml_path: Path | None, metadata: Path | None, foreground: dict[st
     if metadata is not None and metadata.is_file():
         try:
             data = json.loads(metadata.read_text(encoding="utf-8"))
-            label = data.get("page_kind") if isinstance(data, dict) else None
-            if label in PAGE_TYPES:
-                return label
+            if isinstance(data, dict) and "page_kind" in data:
+                label = data["page_kind"]
+                page_types = {
+                    "job_detail": "detail", "messages": "messages", "chat": "chat",
+                    "dialog": "dialog", "jobs": "other", "home": "other",
+                    "login": "other", "unknown": "other",
+                }
+                return page_types.get(label, "other") if isinstance(label, str) else "other"
         except (OSError, json.JSONDecodeError):
             pass
     if xml_path is None:
