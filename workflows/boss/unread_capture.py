@@ -717,6 +717,7 @@ def begin_capture_unread(
         except BossActionError as error:
             if error.effect_may_have_occurred or error.reason not in {
                 "identity_mismatch", "identity_unavailable",
+                "unsupported_page", "invalid_page",
             }:
                 raise
             actions.return_to("messages", timeout_s=_timeout(ctx))

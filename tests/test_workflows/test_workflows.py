@@ -2285,9 +2285,12 @@ class UnreadReplyEntryTests(unittest.TestCase):
         actions.scroll_conversation.assert_not_called()
 
     def test_target_capture_reopens_from_messages_after_chat_identity_failure(self):
-        """身份不符或不可用时先返回列表一次，再打开并核验指定会话。"""
+        """允许回退的无副作用读取错误先返回列表，再打开并核验目标会话。"""
 
-        for reason in ("identity_mismatch", "identity_unavailable"):
+        for reason in (
+            "identity_mismatch", "identity_unavailable",
+            "unsupported_page", "invalid_page",
+        ):
             with self.subTest(reason=reason):
                 ctx, row, view, actions = self._capture_fixture(PageKind.CHAT)
                 actions.read_conversation.side_effect = [BossActionError(
@@ -2307,6 +2310,27 @@ class UnreadReplyEntryTests(unittest.TestCase):
                     call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
                     call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
                 ])
+
+    def test_target_capture_does_not_reopen_after_read_error_with_possible_effect(self):
+        """读取错误可能已产生副作用时原样上抛，不返回列表或重开。"""
+
+        ctx, row, _, actions = self._capture_fixture(PageKind.CHAT)
+        error = BossActionError(
+            reason="unsupported_page", page=PageState(kind=PageKind.MESSAGES),
+            trace_id=None, operation_id=ctx.operation_id,
+            effect_may_have_occurred=True,
+        )
+        actions.read_conversation.side_effect = error
+
+        with self.assertRaises(BossActionError) as raised:
+            unread_capture.begin_capture_unread(
+                ctx, actions, row, allow_read=True, include_history=False,
+            )
+
+        self.assertIs(raised.exception, error)
+        actions.read_conversation.assert_called_once()
+        actions.return_to.assert_not_called()
+        actions.open_conversation.assert_not_called()
 
     def _capture_node_fixture(self):
         """用内存业务库和合成设备装配正式采集节点，保留真实身份与快照处理。"""
@@ -2363,6 +2387,57 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 actions.capture_recovery_evidence.assert_not_called()
                 actions.open_conversation.assert_not_called()
                 actions.return_to.assert_not_called()
+
+    def test_target_open_capture_page_errors_skip_device_recovery(self):
+        """目标模式最终遇到页面状态错误时暂停，不请求设备恢复。"""
+
+        for reason in ("unsupported_page", "invalid_page"):
+            with self.subTest(reason=reason):
+                node, state, _ = self._capture_node_fixture()
+                error = BossActionError(
+                    reason=reason, page=PageState(kind=PageKind.MESSAGES),
+                    trace_id=None, operation_id=node.r.ctx.operation_id,
+                    effect_may_have_occurred=False,
+                )
+                with patch.object(unread_graph, "begin_capture_unread", side_effect=error):
+                    with patch.object(node, "_request_device_recovery") as device_recovery:
+                        result = node.open_capture(state)
+
+                self.assertEqual(result["reason"], reason)
+                self.assertEqual(result["stage"], "open_capture")
+                device_recovery.assert_not_called()
+
+    def test_target_open_capture_page_switch_reopens_and_continues(self):
+        """聊天读取遇到无副作用页面切换时重开目标并继续采集节点。"""
+
+        node, state, actions = self._capture_node_fixture()
+        ref = unread_graph._summary_from_payload(state["candidate"]).ref
+        view = actions.read_conversation.return_value
+        actions.read_conversation.side_effect = [BossActionError(
+            reason="unsupported_page", page=PageState(kind=PageKind.MESSAGES),
+            trace_id=None, operation_id=node.r.ctx.operation_id,
+            effect_may_have_occurred=False,
+        ), view]
+
+        with patch.object(unread_graph, "capture_frame", return_value=_fake_frame()):
+            result = node.open_capture(state)
+
+        self.assertEqual(result["stage"], "target_captured")
+        self.assertEqual(result["capture_result"], "performed")
+        device_calls = [
+            entry for entry in actions.mock_calls
+            if entry[0] in {
+                "inspect_page", "read_conversation", "return_to", "open_conversation",
+            }
+        ]
+        self.assertEqual(device_calls, [
+            call.inspect_page(timeout_s=unittest.mock.ANY),
+            call.read_conversation(expected_ref=ref, timeout_s=unittest.mock.ANY),
+            call.return_to("messages", timeout_s=unittest.mock.ANY),
+            call.open_conversation(ref, timeout_s=unittest.mock.ANY),
+            call.read_conversation(expected_ref=ref, timeout_s=unittest.mock.ANY),
+        ])
+        node.r.ui_recovery.device_failure_plan.assert_not_called()
 
     def test_capture_review_hold_pauses_without_device_recovery(self):
         """采集审核 hold 先记审核审计再暂停，既不恢复设备也不提交正式消息。"""
