@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -28,6 +29,10 @@ REASON_CODES = {
     "message_list_structure", "job_detail_structure", "chat_structure",
     "filter_structure", "dialog_structure", "no_recognizable_ui",
     "image_unreadable",
+}
+PAGE_TYPE_ZH = {
+    "messages": "消息列表", "detail": "职位详情", "chat": "聊天",
+    "filter": "筛选面板", "dialog": "弹窗", "other": "其他/未识别",
 }
 FORMAT_ERRORS = {"model_json_invalid", "model_json_duplicate_key"}
 SYSTEM_PROMPT = (
@@ -167,6 +172,68 @@ def _eligible_frames(catalog: dict[str, Any], corpus_root: Path) -> list[tuple[d
                 "classifier_input": classifier_input,
             }))
     return selected
+
+
+def _pending_audit_frames(catalog: dict[str, Any]) -> list[dict[str, Any]]:
+    """返回所有已由模型预筛但尚未通过人工抽检的帧。"""
+    return [
+        frame
+        for run in catalog["runs"]
+        for frame in run["frames"]
+        if frame.get("label_confidence") == "llm_screened"
+        and frame.get("llm_screened_audit_passed") is not True
+    ]
+
+
+def write_audit_sheet(
+    catalog_path: Path, corpus_root: Path, output_path: Path,
+) -> dict[str, Any]:
+    """导出待人工审核帧清单，仅包含序号、截图路径、页面类别和来源。"""
+    catalog = load_catalog(catalog_path, corpus_root)
+    pending = _pending_audit_frames(catalog)
+    rows = ["| 序号 | 截图绝对路径 | 中文页面类别 | 来源 |", "|---:|---|---|---|"]
+    for index, frame in enumerate(pending, start=1):
+        source = frame.get("llm_screened_classifier_input")
+        if source not in {"foreground", "package_only"}:
+            raise ValueError("audit_source_invalid")
+        image_path = (corpus_root.resolve() / frame["files"]["png"]).resolve()
+        if not image_path.is_relative_to(corpus_root.resolve()):
+            raise ValueError("audit_path_invalid")
+        rows.append(f"| {index} | {image_path} | {PAGE_TYPE_ZH[frame['page_type']]} | {source} |")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output_path.with_suffix(output_path.suffix + ".tmp")
+    temporary.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    temporary.replace(output_path)
+    return {
+        "pending_audit_count": len(pending), "audit_sheet_row_count": len(pending),
+        "status": "zero_pending_audit" if not pending else "written",
+    }
+
+
+def promote_audited(
+    catalog_path: Path, corpus_root: Path, sample_size: int, errors: int,
+) -> dict[str, Any]:
+    """按抽检数量与错误率门槛升格全部待审计帧并原子写回 catalog。"""
+    if (isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 0
+            or isinstance(errors, bool) or not isinstance(errors, int) or errors < 0):
+        raise ValueError("audit_numbers_invalid")
+    catalog = load_catalog(catalog_path, corpus_root)
+    pending = _pending_audit_frames(catalog)
+    count = len(pending)
+    if count == 0:
+        return {"pending_audit_count": 0, "status": "zero_pending_audit"}
+    minimum = max(10, math.ceil(count * 0.10))
+    if sample_size < minimum:
+        return {"error": "audit_sample_too_small", "pending_audit_count": count,
+                "required_sample_size": minimum}
+    if sample_size == 0 or errors / sample_size > 0.02:
+        return {"error": "audit_error_rate_too_high", "pending_audit_count": count}
+    for frame in pending:
+        frame["llm_screened_audit_passed"] = True
+        frame["llm_screened_audit_sample_size"] = sample_size
+        frame["llm_screened_audit_error_count"] = errors
+    _write_json(catalog_path, catalog)
+    return {"pending_audit_count": count, "promoted_count": count, "status": "promoted"}
 
 
 def select_sample(
@@ -343,16 +410,46 @@ def run_prescreen(
 def main() -> int:
     """运行脱敏预筛并只打印不含语料路径或正文的汇总 JSON。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--limit", type=int, default=40, help="最多调用模型次数，范围 1–60")
+    parser.add_argument("--limit", type=int, help="最多调用模型次数，范围 1–60")
+    parser.add_argument("--write-audit-sheet", type=Path, metavar="PATH")
+    parser.add_argument("--promote-audited", action="store_true")
+    parser.add_argument("--sample-size")
+    parser.add_argument("--errors")
     parser.add_argument("--env-file", type=Path, help="指定现有本机 .env 配置文件")
     args = parser.parse_args()
+    offline_mode = args.write_audit_sheet is not None or args.promote_audited
+    if ((args.write_audit_sheet is not None and args.promote_audited)
+            or (offline_mode and args.limit is not None)):
+        print(json.dumps({"error": "mode_conflict"}))
+        return 1
     try:
-        result = run_prescreen(limit=args.limit, settings=load_settings(args.env_file))
-    except (ValueError, OSError):
-        print(json.dumps({"error": "prescreen_failed"}))
+        if args.write_audit_sheet is not None:
+            result = write_audit_sheet(CATALOG_PATH, Path("data/acceptance"), args.write_audit_sheet)
+        elif args.promote_audited:
+            if args.sample_size is None or args.errors is None:
+                raise ValueError("audit_numbers_invalid")
+            try:
+                sample_size, errors = int(args.sample_size), int(args.errors)
+            except ValueError as exc:
+                raise ValueError("audit_numbers_invalid") from exc
+            result = promote_audited(
+                CATALOG_PATH, Path("data/acceptance"), sample_size, errors,
+            )
+        else:
+            result = run_prescreen(
+                limit=40 if args.limit is None else args.limit,
+                settings=load_settings(args.env_file),
+            )
+    except (ValueError, OSError) as exc:
+        stable_errors = {"audit_numbers_invalid", "audit_source_invalid", "audit_path_invalid"}
+        error = str(exc) if str(exc) in stable_errors else "prescreen_failed"
+        print(json.dumps({"error": error}))
+        return 1
+    if result.get("error"):
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 1
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-    return 0 if result.get("image_probe_supported") else 1
+    return 0 if offline_mode or result.get("image_probe_supported") else 1
 
 
 if __name__ == "__main__":
