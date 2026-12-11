@@ -12,7 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from actions.boss.navigation import _classify_ui
+from actions.boss.navigation import BOSS_PACKAGE, _classify_ui
 from actions.boss.types import PageKind
 from config import load_settings
 from llm.client import _urllib_transport, request_json
@@ -59,7 +59,7 @@ def parse_prediction(value: object) -> dict[str, str] | None:
     return {"page_type": page_type, "confidence": confidence, "reason_code": reason_code}
 
 
-def classifier_page_type(package: str, activity: str, xml: str) -> str:
+def classifier_page_type(package: str, activity: str | None, xml: str) -> str:
     """把 BOSS 代码分类器页面状态映射到 catalog 页面枚举。"""
     kind = _classify_ui(package, activity, xml).kind
     return {
@@ -113,7 +113,8 @@ def classify_frame(
 
 
 def apply_prediction(
-    frame: dict[str, Any], prediction: dict[str, str], classifier_type: str, model_id: str
+    frame: dict[str, Any], prediction: dict[str, str], classifier_type: str, model_id: str,
+    classifier_input: str,
 ) -> tuple[bool, tuple[str, ...]]:
     """按三方一致合同标记候选，或返回需要人工处理的固定原因码。"""
     reasons = []
@@ -131,20 +132,28 @@ def apply_prediction(
     frame["llm_screened_prompt_version"] = PROMPT_VERSION
     frame["llm_screened_confidence"] = prediction["confidence"]
     frame["llm_screened_reason_code"] = prediction["reason_code"]
+    frame["llm_screened_classifier_input"] = classifier_input
     return True, ()
 
 
 def _eligible_frames(catalog: dict[str, Any], corpus_root: Path) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """返回尚未尝试、配对文件和前台信息齐全的 inferred 目标分层帧。"""
+    """选择配对齐全的未尝试 inferred 帧，区分完整前台与 b1 详情仅包名输入。"""
     selected = []
     for run in catalog["runs"]:
         for frame in run["frames"]:
             foreground = frame.get("foreground")
             if (frame.get("label_confidence") != "inferred"
                     or frame.get("prescreen_attempted") is True
-                    or frame.get("pair_status") != "paired" or not isinstance(foreground, dict)
-                    or not foreground.get("package") or not foreground.get("activity")
-                    or frame.get("page_type") not in {"messages", "other"}):
+                    or frame.get("pair_status") != "paired"
+                    or frame.get("page_type") not in PAGE_TYPES):
+                continue
+            if isinstance(foreground, dict) and foreground.get("package") and foreground.get("activity"):
+                package, activity = foreground["package"], foreground["activity"]
+                classifier_input = "foreground"
+            elif foreground is None and run.get("producer") == "b1_open" and frame["page_type"] == "detail":
+                package, activity = BOSS_PACKAGE, None
+                classifier_input = "package_only"
+            else:
                 continue
             png_ref, xml_ref = frame["files"].get("png"), frame["files"].get("xml")
             if not png_ref or not xml_ref:
@@ -153,32 +162,35 @@ def _eligible_frames(catalog: dict[str, Any], corpus_root: Path) -> list[tuple[d
             xml_path = (corpus_root / xml_ref).resolve()
             if not png_path.is_file() or not xml_path.is_file():
                 continue
-            selected.append((frame, {"png": png_path, "xml": xml_path, "foreground": foreground}))
+            selected.append((frame, {
+                "png": png_path, "xml": xml_path, "package": package, "activity": activity,
+                "classifier_input": classifier_input,
+            }))
     return selected
 
 
 def select_sample(
     eligible: list[tuple[dict[str, Any], dict[str, Any]]], limit: int = 40, seed: int = 20261211
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """固定种子分层抽样，默认各取 20 帧，调用数不超过 60。"""
+    """按存在的页面类别固定种子分层抽样，总数不超过 limit 与 60。"""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 60:
         raise ValueError("limit_invalid")
     rng = random.Random(seed)
     groups = {
         label: sorted((item for item in eligible if item[0]["page_type"] == label),
                       key=lambda item: item[0]["frame_id"])
-        for label in ("messages", "other")
+        for label in sorted({item[0]["page_type"] for item in eligible})
     }
     for items in groups.values():
         rng.shuffle(items)
     chosen: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    base_quota = min(20, limit // 2)
-    for label in ("messages", "other"):
+    base_quota = min(20, limit // len(groups)) if groups else 0
+    for label in groups:
         chosen.extend(groups[label][:base_quota])
     remaining = limit - len(chosen)
     while remaining:
         progressed = False
-        for label in ("messages", "other"):
+        for label in groups:
             if len(chosen) >= limit or len(chosen) >= 60:
                 break
             already = {item[0]["frame_id"] for item in chosen}
@@ -230,6 +242,18 @@ def run_prescreen(
     selected_settings = settings or load_settings()
     report: dict[str, Any] = {
         "candidate_count": len(eligible), "model_call_count": 0, "success_count": 0,
+        "candidate_counts_by_page_type": {
+            label: sum(frame["page_type"] == label for frame, _ in eligible)
+            for label in sorted(PAGE_TYPES)
+        },
+        "candidate_counts_by_classifier_input": {
+            source: sum(files["classifier_input"] == source for _, files in eligible)
+            for source in ("foreground", "package_only")
+        },
+        "sampled_counts_by_page_type": {
+            label: sum(frame["page_type"] == label for frame, _ in sampled)
+            for label in sorted(PAGE_TYPES)
+        },
         "failure_count": 0, "rejected_format_count": 0, "three_way_match_count": 0,
         "disagreement_counts": {}, "automatic_pass_count": 0,
         "manual_review_sample_count": 0, "manual_review_fixture_ids": [],
@@ -285,13 +309,13 @@ def run_prescreen(
         try:
             xml = files["xml"].read_text(encoding="utf-8")
             classifier_type = classifier_page_type(
-                files["foreground"]["package"], files["foreground"]["activity"], xml
+                files["package"], files["activity"], xml
             )
         except (OSError, UnicodeDecodeError, ET.ParseError, ValueError):
             outcomes.append({"frame": frame, "reason": "classifier_unavailable"})
             continue
         matched, mismatch_reasons = apply_prediction(
-            frame, prediction, classifier_type, selected_settings.llm_model
+            frame, prediction, classifier_type, selected_settings.llm_model, files["classifier_input"]
         )
         if matched:
             report["three_way_match_count"] += 1

@@ -8,8 +8,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from tests.replay.prescreen import apply_prediction, parse_prediction, run_prescreen
+from actions.boss.navigation import BOSS_PACKAGE
+from tests.replay.prescreen import (
+    PAGE_TYPES, _eligible_frames, apply_prediction, classifier_page_type, parse_prediction,
+    run_prescreen, select_sample,
+)
 
 
 class PrescreenContractTests(unittest.TestCase):
@@ -21,11 +26,12 @@ class PrescreenContractTests(unittest.TestCase):
         prediction = parse_prediction({
             "page_type": "messages", "confidence": "high", "reason_code": "message_list_structure",
         })
-        matched, reasons = apply_prediction(frame, prediction, "messages", "synthetic-model")
+        matched, reasons = apply_prediction(frame, prediction, "messages", "synthetic-model", "foreground")
         self.assertTrue(matched)
         self.assertEqual(reasons, ())
         self.assertEqual(frame["label_confidence"], "llm_screened")
         self.assertIs(frame["llm_screened_audit_passed"], False)
+        self.assertEqual(frame["llm_screened_classifier_input"], "foreground")
 
     def test_disagreement_keeps_inferred_label(self) -> None:
         """任一分类器与结构标签冲突时保留原 inferred 标签。"""
@@ -33,10 +39,11 @@ class PrescreenContractTests(unittest.TestCase):
         prediction = parse_prediction({
             "page_type": "messages", "confidence": "medium", "reason_code": "message_list_structure",
         })
-        matched, reasons = apply_prediction(frame, prediction, "messages", "synthetic-model")
+        matched, reasons = apply_prediction(frame, prediction, "messages", "synthetic-model", "foreground")
         self.assertFalse(matched)
         self.assertIn("structure_model_mismatch", reasons)
         self.assertEqual(frame["label_confidence"], "inferred")
+        self.assertNotIn("llm_screened_classifier_input", frame)
 
     def test_extra_text_or_invalid_shape_is_rejected(self) -> None:
         """多余字段、缺字段和非对象结果一律返回格式拒绝。"""
@@ -64,8 +71,116 @@ class PrescreenContractTests(unittest.TestCase):
                     "llm_screened_audit_passed": False,
                 }
                 if prediction is not None:
-                    apply_prediction(frame, prediction, page_type, "synthetic-model")
+                    apply_prediction(frame, prediction, page_type, "synthetic-model", "foreground")
                 self.assertIs(frame["llm_screened_audit_passed"], False)
+
+    def test_candidates_and_sampling_cover_all_pages_with_controlled_package_only_input(self) -> None:
+        """六类页面都参与分层抽样，缺前台仅允许 b1 详情且仍要求未尝试配对文件。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "frame.png").write_bytes(b"synthetic")
+            (root / "frame.xml").write_text("<hierarchy />", encoding="utf-8")
+            base = {
+                "label_confidence": "inferred", "pair_status": "paired",
+                "files": {"png": "frame.png", "xml": "frame.xml"},
+                "foreground": {"package": BOSS_PACKAGE, "activity": "SyntheticActivity"},
+            }
+            frames = [
+                {**base, "frame_id": f"{page_type}-{index}", "page_type": page_type}
+                for page_type in sorted(PAGE_TYPES) for index in range(12)
+            ]
+            catalog = {"runs": [{"producer": "unread_visual", "frames": frames}]}
+            eligible = _eligible_frames(catalog, root)
+            self.assertEqual(len(eligible), 72)
+            self.assertTrue(all(files["classifier_input"] == "foreground" for _, files in eligible))
+            for limit in (1, 6, 40, 60):
+                with self.subTest(limit=limit):
+                    sampled = select_sample(eligible, limit)
+                    self.assertEqual(len(sampled), limit)
+                    self.assertEqual(len({frame["frame_id"] for frame, _ in sampled}), limit)
+                    self.assertEqual(sampled, select_sample(list(reversed(eligible)), limit))
+                    counts = [sum(frame["page_type"] == page for frame, _ in sampled) for page in PAGE_TYPES]
+                    self.assertLessEqual(max(counts) - min(counts), 1)
+                    if limit >= 6:
+                        self.assertEqual({frame["page_type"] for frame, _ in sampled}, PAGE_TYPES)
+            cases = [
+                (producer, {**base, "page_type": page, "foreground": None},
+                 producer == "b1_open" and page == "detail")
+                for producer in ("b1_open", "cleanup_delete", "unread_visual")
+                for page in sorted(PAGE_TYPES)
+            ] + [
+                ("b1_open", {**base, "page_type": "detail", **overrides}, False)
+                for overrides in (
+                    {"foreground": {"package": BOSS_PACKAGE}},
+                    {"foreground": {"activity": "SyntheticActivity"}},
+                    {"pair_status": "xml_only"},
+                    {"files": {"png": "missing.png", "xml": "frame.xml"}},
+                    {"files": {"png": "frame.png", "xml": "missing.xml"}},
+                    {"label_confidence": "confirmed"},
+                    {"prescreen_attempted": True},
+                )
+            ]
+            for producer, frame, expected in cases:
+                with self.subTest(producer=producer, page=frame["page_type"], expected=expected):
+                    selected = _eligible_frames({"runs": [{"producer": producer, "frames": [frame]}]}, root)
+                    self.assertEqual(bool(selected), expected)
+                    if expected:
+                        self.assertEqual(selected[0][1]["classifier_input"], "package_only")
+                        self.assertEqual(selected[0][1]["package"], BOSS_PACKAGE)
+                        self.assertIsNone(selected[0][1]["activity"])
+            self.assertEqual(select_sample([], 40), [])
+
+    def test_detail_prediction_records_actual_classifier_input_without_inventing_foreground(self) -> None:
+        """b1 无前台详情与完整前台详情均可预筛，标签来源与分类器实参一致。"""
+        for source in ("package_only", "foreground"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                (root / "frame.png").write_bytes(b"\x89PNG\r\n\x1a\nsynthetic")
+                (root / "frame.xml").write_text(
+                    '<hierarchy><node text="职位描述" /></hierarchy>', encoding="utf-8",
+                )
+                foreground = None if source == "package_only" else {
+                    "package": BOSS_PACKAGE, "activity": "SyntheticActivity",
+                }
+                frame = {
+                    "frame_id": "detail", "seq": 0, "page_type": "detail",
+                    "label_confidence": "inferred", "pair_status": "paired", "pair_id": "pair",
+                    "files": {"xml": "frame.xml", "png": "frame.png"}, "foreground": foreground,
+                    "boundary": {"step_id": "step", "phase": "after",
+                                 "is_step_start": False, "is_step_end": True},
+                }
+                catalog_path = root / "catalog.json"
+                catalog_path.write_text(json.dumps({
+                    "version": 1, "runs": [{"producer": "b1_open", "run_id": "run",
+                    "scenario": "synthetic", "source_dir": ".", "frames": [frame]}],
+                }), encoding="utf-8")
+
+                def fake_transport(_url, _headers, _body, _timeout):
+                    """仅返回合成详情分类，不访问网络。"""
+                    content = json.dumps({
+                        "page_type": "detail", "confidence": "high", "reason_code": "job_detail_structure",
+                    })
+                    return 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+
+                with patch("tests.replay.prescreen.classifier_page_type", wraps=classifier_page_type) as classifier:
+                    report = run_prescreen(
+                        catalog_path, root, root / "report.json", transport=fake_transport,
+                        settings=SimpleNamespace(llm_base_url="https://synthetic.invalid/v1",
+                            llm_api_key="synthetic", llm_model="synthetic-model", llm_timeout_s=1),
+                    )
+                self.assertEqual(classifier.call_args.args[:2], (
+                    BOSS_PACKAGE, None if source == "package_only" else foreground["activity"],
+                ))
+                saved = json.loads(catalog_path.read_text(encoding="utf-8"))["runs"][0]["frames"][0]
+                self.assertEqual(saved["label_confidence"], "llm_screened")
+                self.assertEqual(saved["llm_screened_classifier_input"], source)
+                self.assertIs(saved["llm_screened_audit_passed"], False)
+                self.assertEqual(saved["foreground"], foreground)
+                self.assertEqual(report["three_way_match_count"], 1)
+                self.assertEqual(report["candidate_counts_by_classifier_input"][source], 1)
+                self.assertEqual(report["candidate_counts_by_page_type"]["detail"], 1)
+                self.assertEqual(report["sampled_counts_by_page_type"]["detail"], 1)
+                self.assertNotIn(str(root), json.dumps(report))
 
     def test_run_prescreen_only_calls_model_for_inferred_frames(self) -> None:
         """仅调用未尝试的 inferred 帧，成功、拒绝或失败后续跑均不重复调用。"""
@@ -140,6 +255,9 @@ class PrescreenContractTests(unittest.TestCase):
         expected_calls = 0 if scenario == "preflight_error" else 1 if scenario.startswith("probe_") else 2
         self.assertEqual(first_calls, expected_calls)
         self.assertEqual(report["candidate_count"], 2)
+        self.assertEqual(report["candidate_counts_by_classifier_input"], {"foreground": 2, "package_only": 0})
+        self.assertEqual(report["candidate_counts_by_page_type"]["other"], 2)
+        self.assertEqual(report["sampled_counts_by_page_type"]["other"], 2)
         attempted_ids = {
             frame["frame_id"] for frame in json.loads(catalog_path.read_text(encoding="utf-8"))["runs"][0]["frames"]
             if frame.get("prescreen_attempted") is True
