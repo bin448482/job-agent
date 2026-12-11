@@ -1370,6 +1370,22 @@ class _UnreadGraphNodes:
                 ),
             )
         except _CaptureReviewBlocked as error:
+            # 采集审核未通过时同样先查库：会话已答复就没有可推进的业务，
+            # 按终态放弃该断点，避免每轮重复打开并在同一处暂停。
+            conversation_key = opened.get("conversation_key")
+            try:
+                answered = (
+                    isinstance(conversation_key, str)
+                    and records.conversation_last_message_answered(
+                        owner_ctx.connection, conversation_key)
+                )
+            except records.RecordError:
+                answered = False
+            if answered:
+                return self._abandon_pending(
+                    state, owner_ctx, decision_id, "resume_stale_answered",
+                    counter="resume_stale_abandoned",
+                )
             return error.result
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:

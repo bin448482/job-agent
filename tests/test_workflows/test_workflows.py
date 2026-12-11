@@ -2812,6 +2812,46 @@ class UnreadResumeAbandonTests(unittest.TestCase):
         self.assertEqual(result["stage"], "pending_captured")
         self.assertEqual(runtime.counts["resume_stale_abandoned"], 0)
 
+    def test_review_blocked_answered_pending_abandons(self):
+        """采集审核未通过但会话已答复时放弃断点，不再每轮暂停在同一处。"""
+
+        paused = {"stage": "resume_pending", "terminal": "paused",
+                  "reason": "capture_visual_not_confirmed"}
+        for answered, expected_stage in ((True, "resume_abandoned"), (False, "resume_pending")):
+            with self.subTest(answered=answered):
+                runtime, _stages = self._runtime()
+                runtime.counts = {"resume_stale_abandoned": 0, "resume_abandoned": 0}
+                node = unread_graph._UnreadGraphNodes(runtime)
+                opened = {
+                    "ref": ConversationRef(contact="合成联系人", company="合成公司"),
+                    "conversation_key": "boss:contact:synthetic",
+                }
+                with patch.object(
+                    unread_graph.records, "unresolved_unread_discoveries",
+                    return_value=[self._pending()],
+                ), patch.object(unread_graph, "_pending_target", return_value=None), \
+                        patch.object(unread_graph, "begin_resume_unread", return_value=opened), \
+                        patch.object(node, "_review_open", return_value=None), \
+                        patch.object(
+                            unread_graph, "collect_capture",
+                            side_effect=unread_graph._CaptureReviewBlocked(paused)), \
+                        patch.object(
+                            unread_graph.records, "conversation_last_message_answered",
+                            return_value=answered), \
+                        patch.object(unread_graph.records, "finish_unread_discovery") as finish:
+                    result = node.resume_pending(
+                        {"pending_decision_id": 7, "entry_mode": "resume"})
+
+                self.assertEqual(result["stage"], expected_stage)
+                if answered:
+                    finish.assert_called_once()
+                    self.assertEqual(finish.call_args.args[2], "superseded")
+                    self.assertEqual(runtime.counts["resume_stale_abandoned"], 1)
+                else:
+                    finish.assert_not_called()
+                    self.assertEqual(result["terminal"], "paused")
+                    self.assertEqual(runtime.counts["resume_stale_abandoned"], 0)
+
     def test_resume_preview_shortcut_preserves_records_and_falls_back_on_uncertainty(self):
         """预览一致才提前 superseded；不一致、重行或读取失败仍完整采集。"""
 

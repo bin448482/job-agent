@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-11 采集审核未通过时也按已答放弃断点（离线实施，实机触发后修复）：实机发现续接在 `capture_visual_not_confirmed` 处直接暂停，绕过了“已答复即放弃”判断，导致同一会话每轮重开并再暂停。现在 `resume_pending` 的 `_CaptureReviewBlocked` 分支先查 `records.conversation_last_message_answered`：成立则把发现记 `superseded`、计数 `resume_stale_abandoned` 并回全新扫描；未答复或查询失败保持原暂停。新增 1 个参数场景方法（已答/未答），工作流 175 方法通过。
+
 2026-12-11 检查点回收（离线实施，未实机）：`graph_runtime.py` 新增 `closed_operation_threads`、`count_checkpoint_rows`、`prune_checkpoint_threads`、`prune_closed_threads`，只回收 `operation_records.final_status` 非空的线程，暂停/未结束 operation 的断点保留；`unread_graph.run_unread_graph` 在本次 operation 已落终态后回收本次线程，回收失败不影响业务结果。新增 `scripts/prune_checkpoints.py` 供一次性清理（默认预演、`--apply` 备份、`--vacuum` 可选）。本机检查点库已回收 55 个终态线程、236 条 checkpoint 并 VACUUM，未操作设备或模型。
 
 2026-12-11 未读时延 A/B/C/D/E/G（离线已实施，未实机复验）：已答复断点终态改为 `superseded`，身份不可判定仍为 `not_performed`，不删除发现、消息或会话；续接前唯一列表行的预览 SHA-256 与库内最后消息一致且已答复时直接放弃并复用列表，其余情况完整续接。顶部只读并行分支用已存帧先判 XML，三入口明确则零模型缓存，unknown 才调用一次模型，失败 deferred 给串行节点。回复直接使用采集上下文与草稿，保留目标键及聊天身份核验、发送只点一次、出站增量确认和 unknown 不重放。固定确认句按顶部任一授权生成，不要求动作 performed；XML 输入全文明确时不做输入视觉审核，歧义才调用零参 `before_send` 救援。用户已接受忽略约 70 秒动作期间的新消息，以及“先声称、后补做；若动作失败则措辞与事实不符”的风险。正常输入仍在点击前写 input 终态与 send inflight，绑定已存采集帧；截图/XML 与检查点合同保留。工作流专项 173 方法通过；全量 624 方法（576 执行通过、48 既有缺语料 skip），未新增 skip；`git diff --check` 无错。约 180 秒只是目标，实际耗时与异常恢复待实机测量。
