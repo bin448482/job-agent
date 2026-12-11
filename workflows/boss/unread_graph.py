@@ -235,6 +235,8 @@ class _UnreadRuntime:
     prefetched_listing: Any = None
     # 只读监控事件日志；为 None 时所有 emit 调用均为空操作，不改变业务行为。
     journal: monitor.Journal | None = None
+    # 本批次决定中出现的唯一缺失事实键；只计数、不进图状态或检查点。
+    pending_fact_keys: set[str] = field(default_factory=set)
 
     def owner_ctx(self, state: UnreadGraphState) -> RunContext:
         """返回当前会话事实写入所属的 operation 上下文。"""
@@ -1995,6 +1997,18 @@ class _UnreadGraphNodes:
         except records.RecordError as error:
             return {"stage": "decide", **_pause(state, error.reason, "chat")}
         self.r.counts["decisions"] += 1
+        missing_keys = parameters.get("missing_fact_keys")
+        pending_keys = getattr(self.r, "pending_fact_keys", None)
+        if isinstance(missing_keys, list) and isinstance(pending_keys, set):
+            collected = {
+                key for key in missing_keys if isinstance(key, str) and key
+            }
+            lock = getattr(self.r, "scratch_lock", None)
+            if lock is None:
+                pending_keys.update(collected)
+            else:
+                with lock:
+                    pending_keys.update(collected)
         skip_top = _skip_top_actions(parameters)
         if skip_top and not state.get("skip_top_actions"):
             # 按会话去重：同一会话因新入站重新判定时不再重复计入本次运行。
@@ -5103,6 +5117,7 @@ def _result_payload(
         "recovery_reason": final_state.get("recover_reason"),
         "recovery_attempts": runtime.ui_recovery.attempts,
         "scan_scope": "complete" if status == "completed" else "observed_viewports",
+        "pending_fact_questions": len(runtime.pending_fact_keys),
         "counts": counts,
         "action_counts": action_counts,
         "unread_remaining": None,

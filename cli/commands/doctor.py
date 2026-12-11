@@ -104,6 +104,7 @@ def run_doctor(
     settings: DoctorSettings | None = None,
     workflow: str | None = None,
     probe_llm: bool = False,
+    profile_path: str | Path | None = None,
     output: TextIO | None = None,
 ) -> int:
     """执行 doctor check 或 fix，并将结果写入指定输出流。"""
@@ -114,6 +115,11 @@ def run_doctor(
         raise ValueError(f"unsupported doctor workflow: {workflow}")
     root = Path.cwd().resolve()
     options = settings or _environment_settings(root)
+    if profile_path is not None:
+        resolved_profile = Path(profile_path)
+        if not resolved_profile.is_absolute():
+            resolved_profile = root / resolved_profile
+        options = replace(options, workflow_profile_path=resolved_profile.resolve())
     if probe_llm:
         if command != "check":
             raise ValueError("--probe-llm is supported with doctor check only")

@@ -70,7 +70,9 @@ def unread_reply_command(args: Any) -> int:
         return emit_json(_failed(operation_id, "max_seconds_invalid"), 2)
 
     root = Path.cwd().resolve()
-    profile_path = root / "llm" / "profile" / "profile.local.json"
+    from ._profile_store import default_profile_path, resolve_path
+
+    profile_path = resolve_path(getattr(args, "profile", None), default_profile_path())
     try:
         from llm.preflight import check_llm_preflight, load_profile
 

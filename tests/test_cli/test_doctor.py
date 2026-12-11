@@ -244,4 +244,6 @@ class DoctorCliTests(unittest.TestCase):
         """顶层参数解析器应把 doctor fix 交给命令实现。"""
         with patch("cli.main.run_doctor", return_value=0) as runner:
             self.assertEqual(main(["doctor", "fix", "--json"]), 0)
-        runner.assert_called_once_with("fix", json_output=True, workflow=None, probe_llm=False)
+        runner.assert_called_once_with(
+            "fix", json_output=True, workflow=None, probe_llm=False, profile_path=None,
+        )

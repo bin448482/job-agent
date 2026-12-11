@@ -1360,6 +1360,8 @@ class _FakeUnreadRuntime:
         self.keyboard_package = "synthetic.ime"
         self.settings = replace(Settings(), visual_review_mode=visual_review_mode)
         self.scratch = {}
+        self.scratch_lock = threading.Lock()
+        self.pending_fact_keys = set()
         self.actions = None
 
     def owner_ctx(self, state):
@@ -1723,6 +1725,34 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
 
         self.assertFalse(result["skip_top_actions"])
         self.assertEqual(runtime.counts["skipped_below_floor"], 0)
+
+    def test_persist_collects_unique_missing_fact_keys(self):
+        """落库汇总本批次唯一缺失事实键，重复键与非列表值不破坏计数。"""
+
+        runtime = _FakeUnreadRuntime()
+        self._persist_decision(
+            {
+                "response_mode": "draft",
+                "missing_fact_keys": ["years_experience", "years_experience", "custom_metric"],
+            },
+            runtime=runtime, handle="handle-1",
+        )
+        self._persist_decision(
+            {
+                "response_mode": "draft",
+                "missing_fact_keys": ["custom_metric", "salary_expectation"],
+            },
+            runtime=runtime, handle="handle-2",
+        )
+        self._persist_decision(
+            {"response_mode": "draft", "missing_fact_keys": "not-a-list"},
+            runtime=runtime, handle="handle-3",
+        )
+
+        self.assertEqual(
+            runtime.pending_fact_keys,
+            {"years_experience", "custom_metric", "salary_expectation"},
+        )
 
     def _reply(
         self, *, authorize_replies, visual_review_mode="fallback",

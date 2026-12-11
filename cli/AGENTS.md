@@ -21,6 +21,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）与 `doctor monitor` 只读运行观察器转发
   - `query.py`: 数据查询工具
   - `inbox.py`: 纯本地消息 Inbox 清单、正文详情、待办关闭、补充问题导出与已确认答案回写；补充复用 `llm.resume_data`，不创建设备、不调用模型
+  - `profile.py`: 纯本地画像 `init/import/apply/render/pending`；复用模板、`apply_resume_data`、`render_resume_html` 与 inbox 问题生成，不复制第二份回写逻辑
   - `workflow.py`: 保留通用工作流入口，并路由新职位批次、未读 HR、聊天顶部入口和消息清理命令；各工作流分派经 `workflows.monitor.dispatch_run` 统一发出 `run.start/run.end`（工作流名、退出码、耗时），且 journal 使用与该次结果 JSON 相同的 `operation_id`；`dispatch_logged` 开始时向 stderr 提示 `doctor monitor --latest --follow`、结束后按结果 `operation_id` 提示精确 `--operation <id> --follow`（`--quiet` 关闭），`--monitor` 时于 stderr 实时逐行打印 `[ts] event node/branch stage status duration` 脱敏事件
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句），不校验 LLM 配置；把 `Settings` 与 `--evidence-dir` 透传给工作流，用于“沟通入口缺失”时的截图审核（仅判定职位已关闭才跳过）
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
@@ -34,9 +35,21 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
 
 `python -m cli inbox supplement [--item ITEM] [--format text|json] [--profile PATH] [--answers-file PATH] [--resume-json PATH]` 只读打开既有库并设为 `query_only`，按 pending followup 导出 `supplement_questions` 问题；给定 item 精确定位单条会话，省略时遍历 Inbox 既有顺序。`--answers-file` 接受 `{"answers":[{"fact_id":"...","text":"...","confirmed":true}]}`，可选 `topic/section/order/kind`；只有本次导出允许的事实键可回写。回写复用 `apply_resume_data`，备份画像至 git 忽略的同目录文件并原子替换，随后生成 canonical ResumeData JSON；JSON 写入失败会恢复画像。结果不含答案文本，confirmed=false 保持 `needs_human`。补充不发送消息、不改变 pending 状态，仍须显式 `inbox reply` 或 `dismiss`。该命令不创建设备、取设备锁、登记 operation 或调用 LLM。
 
+### profile（本地画像维护）
+
+```text
+python -m cli profile init [--profile PATH] [--disclosure TEXT] [--greeting TEXT] [--keeps-contact|--no-keeps-contact] [--salary-floor-k N]
+python -m cli profile import --from FILE [--format auto|markdown|resume-json] [--profile PATH] [--out PATH]
+python -m cli profile apply --candidates FILE [--confirm-ids IDS|--confirm-all] [--profile PATH] [--resume-json PATH]
+python -m cli profile render [--profile PATH] [--template default|timeline|modern] [--out DIR]
+python -m cli profile pending [--db PATH] [--item ITEM] [--profile PATH] [--out FILE]
+```
+
+纯本地、不调用模型/设备；`init` 与 `doctor fix` 同源模板且不覆盖已有文件，`apply` 只经显式确认转 `answerable`，`render` 只生成派生 HTML/JSON，`pending` 复用 inbox 问题生成并写模板（答案经既有 `inbox supplement --answers-file` 回写）。详见 `docs/job-agent_画像初始化与增量补充_设计说明.md`。
+
 ### doctor（诊断工具）
 ```
-python -m cli doctor [status|adb|database|workflow|check|fix|monitor] [--format text|json] [--workflow unread-messages] [--probe-llm]
+python -m cli doctor [status|adb|database|workflow|check|fix|monitor] [--format text|json] [--workflow unread-messages] [--profile PATH] [--probe-llm]
 python -m cli doctor monitor [--operation ID | --latest] [--follow] [--summary] [--stop-request] [--steps N]
 ```
 调用 `doctor` 模块的诊断函数，输出诊断报告。`check` 默认包含未读 HR 共享预检和 Node/promptfoo 可选状态；`--workflow unread-messages` 显示目标工作流；`fix --workflow unread-messages` 只初始化缺失的工作流模板和目录。check/fix 以当前工作目录为项目根读取 `.env`，不会依赖主仓库配置。ADB 命令、绝对路径或项目根相对路径读取 `.env` 的 `ADB_PATH`；默认 IME 按 `ADB_KEYBOARD_PACKAGE` 检查唯一注册组件，不要求改变设备默认输入法。`doctor check --probe-llm` 才发送一次不含画像事实的合成连通性探针，默认零请求。
@@ -65,9 +78,9 @@ show 是唯一允许向 stdout 输出聊天正文的命令，包含原问题、�
 ### workflow（工作流执行）
 ```
 python -m cli workflow WORKFLOW_ID [--format text|json] [--monitor | --quiet]
-python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR] [--monitor | --quiet]
-python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--no-authorize-replies] [--no-authorize-resume] [--no-authorize-wechat] [--no-authorize-phone] [--no-authorize-delete-rejected] [--db PATH] [--max-conversations N] [--monitor | --quiet]
-python -m cli workflow unread-reply --serial SERIAL --conversation KEY_OR_ITEM [--no-authorize-replies] [--max-seconds N] [--db PATH] [--monitor | --quiet]
+python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR] [--profile PATH] [--monitor | --quiet]
+python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--no-authorize-replies] [--no-authorize-resume] [--no-authorize-wechat] [--no-authorize-phone] [--no-authorize-delete-rejected] [--db PATH] [--profile PATH] [--max-conversations N] [--monitor | --quiet]
+python -m cli workflow unread-reply --serial SERIAL --conversation KEY_OR_ITEM [--no-authorize-replies] [--max-seconds N] [--db PATH] [--profile PATH] [--monitor | --quiet]
 python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N] [--monitor | --quiet]
 python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N] [--monitor | --quiet]
 python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N] [--monitor | --quiet]

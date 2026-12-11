@@ -18,10 +18,15 @@ from workflows.llm import compose_greeting
 from .._output import emit_json as _emit
 
 
-def _load_profile() -> Profile | None:
-    """读取本机画像用于招呼覆盖；文件缺失或非法时返回 None，不阻断批次。"""
+def _load_profile(profile_argument: object = None) -> Profile | None:
+    """读取指定本机画像用于招呼覆盖；文件缺失或非法时返回 None，不阻断批次。"""
 
-    profile_path = Path.cwd().resolve() / "llm" / "profile" / "profile.local.json"
+    from ._profile_store import default_profile_path, resolve_path
+
+    profile_path = resolve_path(
+        profile_argument if isinstance(profile_argument, str) and profile_argument else None,
+        default_profile_path(),
+    )
     return load_profile(profile_path).profile
 
 
@@ -47,7 +52,7 @@ def new_jobs_command(args: object) -> int:
             "max_seconds": max_seconds,
             "remaining_seconds": max_seconds,
         }, 2)
-    greeting = compose_greeting(_load_profile())
+    greeting = compose_greeting(_load_profile(getattr(args, "profile", None)))
 
     db_path = Path(settings.db_path)
     if str(db_path) != ":memory:":

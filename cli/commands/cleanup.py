@@ -39,6 +39,7 @@ _UNSUPPORTED_OPTIONS = (
     ("authorize_wechat", "authorize_wechat_unsupported"),
     ("authorize_phone", "authorize_phone_unsupported"),
     ("evidence_dir", "evidence_dir_unsupported"),
+    ("profile", "profile_unsupported"),
 )
 
 

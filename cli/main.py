@@ -37,6 +37,13 @@ def inbox_command(args: argparse.Namespace) -> int:
     return handler(args)
 
 
+def profile_command(args: argparse.Namespace) -> int:
+    """仅在请求画像命令时加载本地画像处理器。"""
+    from .commands.profile import profile_command as handler
+
+    return handler(args)
+
+
 def run_doctor(*args: object, **kwargs: object) -> int:
     """Load and execute the environment doctor without importing workflow handlers."""
     from .commands.doctor import run_doctor as handler
@@ -71,6 +78,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         help="输出格式（默认：text）",
     )
     doctor_parser.add_argument("--json", action="store_true", dest="json_output", help="check/fix 输出稳定 JSON 契约")
+    doctor_parser.add_argument("--profile", default=None, help="check/fix 共享预检的画像 JSON 路径（默认 llm/profile/profile.local.json）")
     doctor_parser.add_argument("--probe-llm", action="store_true", help="doctor check 显式发送一次合成 LLM 连通性探针")
     doctor_parser.add_argument(
         "--workflow",
@@ -117,6 +125,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     inbox_list.set_defaults(handler=inbox_command)
     inbox_show = inbox_subparsers.add_parser("show", help="显示正文详情及当前披露配置（stdout 正文例外）")
     inbox_show.add_argument("item", help="精确 item_id 或 conversation_key")
+    inbox_show.add_argument("--profile", help="画像 JSON 路径（默认 llm/profile/profile.local.json）")
     inbox_show.add_argument("--format", choices=["text", "json"], default="text", help="输出详情或单行 JSON（含正文）")
     inbox_show.set_defaults(handler=inbox_command)
     inbox_dismiss = inbox_subparsers.add_parser("dismiss", help="关闭选定的具体待办，保留原因审计")
@@ -145,6 +154,44 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
             command.add_argument("--text-file", help="UTF-8 原文回复文件，保留换行")
         command.set_defaults(handler=inbox_command)
 
+    # profile：纯本地画像初始化、导入、确认写回、渲染与待补汇总，不调用模型或设备。
+    profile_parser = subparsers.add_parser("profile", help="本地画像初始化与增量补充")
+    profile_subparsers = profile_parser.add_subparsers(dest="subcommand", required=True)
+    profile_init = profile_subparsers.add_parser("init", help="从模板创建空事实画像")
+    profile_init.add_argument("--profile", help="画像 JSON 路径（默认 llm/profile/profile.local.json）")
+    profile_init.add_argument("--disclosure", help="身份披露文本（默认用模板值）")
+    profile_init.add_argument("--greeting", help="新职位固定招呼覆盖句")
+    profile_init.add_argument("--keeps-contact", action=argparse.BooleanOptionalAction, default=None,
+                               help="招聘方拒绝后是否保留回复草稿（默认 false）")
+    profile_init.add_argument("--salary-floor-k", type=int, default=None, help="薪资底线（单位千，正整数）")
+    profile_init.set_defaults(handler=profile_command)
+    profile_import = profile_subparsers.add_parser("import", help="将简历文本或 ResumeData JSON 规范为候选")
+    profile_import.add_argument("--from", dest="from_file", required=True, help="Markdown/文本或 ResumeData JSON 文件")
+    profile_import.add_argument("--format", choices=["auto", "markdown", "resume-json"], default="auto", help="输入格式（默认按扩展名）")
+    profile_import.add_argument("--profile", help="现有画像路径（仅统计冲突，不自动合并）")
+    profile_import.add_argument("--out", help="候选 JSON 输出路径（默认 data/profile/import-<时间>.json）")
+    profile_import.set_defaults(handler=profile_command)
+    profile_apply = profile_subparsers.add_parser("apply", help="将已确认候选写回画像")
+    profile_apply.add_argument("--candidates", required=True, help="候选 ResumeData JSON 文件")
+    apply_group = profile_apply.add_mutually_exclusive_group()
+    apply_group.add_argument("--confirm-ids", help="逗号分隔的确认事实 ID")
+    apply_group.add_argument("--confirm-all", action="store_true", help="确认候选中的全部事实")
+    profile_apply.add_argument("--profile", help="画像 JSON 路径（默认 llm/profile/profile.local.json）")
+    profile_apply.add_argument("--resume-json", help="canonical ResumeData JSON 输出路径")
+    profile_apply.set_defaults(handler=profile_command)
+    profile_render = profile_subparsers.add_parser("render", help="生成派生简历 HTML 与 canonical JSON")
+    profile_render.add_argument("--profile", help="画像 JSON 路径（默认 llm/profile/profile.local.json）")
+    profile_render.add_argument("--template", default="default", help="版式 default/timeline/modern（默认 default）")
+    profile_render.add_argument("--out", help="输出目录（默认 data/resume）")
+    profile_render.set_defaults(handler=profile_command)
+    profile_pending = profile_subparsers.add_parser("pending", help="汇总待补事实并写出回写模板")
+    profile_pending.add_argument("--db", default=None, help="业务库路径（默认读取 .env 的 DB_PATH）")
+    profile_pending.add_argument("--item", help="精确 item_id 或 conversation_key；省略时汇总全部 pending")
+    profile_pending.add_argument("--profile", help="画像 JSON 路径（默认 llm/profile/profile.local.json）")
+    profile_pending.add_argument("--out", help="模板输出路径（默认 data/profile/pending-<时间>.json）")
+    profile_pending.add_argument("--format", choices=["text", "json"], default="json", help="输出格式（默认 json，始终单行 JSON）")
+    profile_pending.set_defaults(handler=profile_command)
+
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
     workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs、unread-messages、unread-reply、chat-shortcut 和 cleanup")
@@ -152,6 +199,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     workflow_parser.add_argument("--action", choices=["resume", "confirm-resume", "wechat", "phone", "cancel"], help="chat-shortcut 顶部入口；confirm-resume 确认当前附件简历预览，cancel 关闭预览")
     workflow_parser.add_argument("--expect-conversation", default=None, help="chat-shortcut cancel 关闭后核对的会话键")
     workflow_parser.add_argument("--db", default=None, help="未读工作流数据库路径（默认读取 .env 的 DB_PATH）")
+    workflow_parser.add_argument("--profile", default=None, help="画像 JSON 路径（默认 llm/profile/profile.local.json；仅 new-jobs/unread-messages/unread-reply）")
     workflow_parser.add_argument(
         "--conversation",
         help="unread-reply 目标：精确 conversation_key 或 Inbox item_id",
@@ -344,7 +392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             json_output = bool(getattr(args, "json_output", False)) or getattr(args, "format", "text") == "json"
             return run_doctor(
                 args.subcommand, json_output=json_output, workflow=args.workflow,
-                probe_llm=args.probe_llm,
+                probe_llm=args.probe_llm, profile_path=getattr(args, "profile", None),
             )
         if args.command == "doctor" and args.subcommand == "monitor":
             # 只读观察运行日志：不需要 .env/Settings，先于配置加载返回。

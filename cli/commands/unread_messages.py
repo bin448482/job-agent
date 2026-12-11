@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -67,7 +68,9 @@ def unread_messages_command(args: Any) -> int:
         ), 2)
 
     root = Path.cwd().resolve()
-    profile_path = root / "llm" / "profile" / "profile.local.json"
+    from ._profile_store import default_profile_path, resolve_path
+
+    profile_path = resolve_path(getattr(args, "profile", None), default_profile_path())
     try:
         from llm.preflight import check_llm_preflight, load_profile
 
@@ -151,6 +154,12 @@ def unread_messages_command(args: Any) -> int:
             max_conversations=max_conversations,
             max_seconds=max_seconds,
         )
+        pending_questions = result.get("pending_fact_questions", 0)
+        if isinstance(pending_questions, int) and pending_questions > 0:
+            print(
+                f"有 {pending_questions} 条待补事实，运行 python -m cli profile pending 查看",
+                file=sys.stderr,
+            )
         exit_code = 0 if result["status"] in {"completed", "partial"} else 1
         return _emit(result, exit_code)
     except Exception:

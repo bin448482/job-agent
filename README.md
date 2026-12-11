@@ -82,6 +82,18 @@ python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL
 
 `supplement` 是纯本地命令：先导出 pending followup 对应的问题，再将用户确认后的答案 JSON 回写 profile 并生成 ResumeData JSON。答案格式为 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`；未确认答案保持 `needs_human`。补充不会发送消息或结清待办，followup 仍需显式 `reply` 或 `dismiss`。
 
+换人时可用纯本地 `profile` 命令初始化画像（设计见 [画像初始化与增量补充设计说明](docs/job-agent_画像初始化与增量补充_设计说明.md)）：
+
+```powershell
+python -m cli profile init --profile llm/profile/alice.local.json --disclosure "个人求职智能体代为沟通" --salary-floor-k 20
+python -m cli profile import --from data/resume-input.md --profile llm/profile/alice.local.json --out data/profile/candidates.json
+python -m cli profile apply --candidates data/profile/candidates.json --confirm-ids imp_xxx --profile llm/profile/alice.local.json
+python -m cli profile render --profile llm/profile/alice.local.json --template modern
+python -m cli profile pending --db data/alice.sqlite3 --profile llm/profile/alice.local.json
+```
+
+`import` 只接受约定标题合同的 Markdown/文本或 `ResumeData` JSON 并产出全待确认候选；`apply` 只经显式 `--confirm-ids`/`--confirm-all` 转可答，未确认保持 `needs_human`。工作流可用 `--profile PATH` 指定画像（`new-jobs`/`unread-messages`/`unread-reply`/`inbox show`），建议每人使用独立画像与业务库。
+
 `reply` 命令即本条授权：UTF-8 文件中的原文及换行保持不变，不追加披露、不二次确认；拒绝空白文本。每次发送重新核对目标入站，只发送一次。成功后将同会话最新入站的 pending 记为 answered，更早片段记为 superseded；未知发送保留审计，不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；`dismiss` 仍可用于人工收尾。
 
 所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90）、`--monitor` 或 `--quiet`，沿用下述监控入口。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是九表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。

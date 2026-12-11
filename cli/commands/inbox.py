@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
-import subprocess
-import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +12,8 @@ from typing import Any
 from database.queries import InboxQueryError, get_inbox_item, list_inbox_items, open_db
 
 from .._output import emit_json
+from ._profile_store import atomic_write as _atomic_write
+from ._profile_store import write_profile_and_resume as _supplement_write
 from .query import _format_table
 
 
@@ -90,50 +89,6 @@ def _supplement_questions(connection: sqlite3.Connection, item_id: str | None, p
                     "questions": [question.model_dump() for question in questions],
                 })
     return results
-
-
-def _atomic_write(path: Path, data: bytes) -> None:
-    """将一个文件写入同目录临时文件后原子替换目标。"""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
-            temp_path = Path(stream.name)
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_path, path)
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-
-
-def _supplement_write(profile_path: Path, resume_path: Path, profile: Any, canonical: str) -> None:
-    """备份并原子写入画像与 canonical JSON，派生文件失败时恢复画像。"""
-
-    import shutil
-
-    profile_path = profile_path.resolve()
-    resume_path = resume_path.resolve()
-    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
-    backup = profile_path.with_name(f"{profile_path.stem}.{stamp}.local.json")
-    relative = os.path.relpath(backup, Path.cwd())
-    ignored = subprocess.run(
-        ["git", "check-ignore", "--quiet", "--", relative], cwd=Path.cwd(),
-        capture_output=True, check=False,
-    )
-    if ignored.returncode != 0:
-        raise ValueError("profile_backup_not_ignored")
-    if backup.exists():
-        raise ValueError("profile_backup_collision")
-    shutil.copyfile(profile_path, backup)
-    try:
-        _atomic_write(profile_path, profile.model_dump_json(indent=2, exclude_none=False).encode("utf-8") + b"\n")
-        _atomic_write(resume_path, canonical.encode("utf-8"))
-    except Exception:
-        _atomic_write(profile_path, backup.read_bytes())
-        raise
 
 
 def _supplement(args: Any) -> int:
@@ -255,14 +210,14 @@ def _supplement(args: Any) -> int:
         return emit_json(inbox_failure(subcommand, "profile_write_failed"), 1)
 
 
-def _disclosure_config() -> dict[str, Any]:
-    """仅为 show 读取当前画像的披露文本，缺失时说明原因而不阻断详情。"""
+def _disclosure_config(profile_path: Path | None = None) -> dict[str, Any]:
+    """仅为 show 读取指定画像的披露文本，缺失时说明原因而不阻断详情。"""
 
     try:
         from llm.preflight import load_profile
     except ImportError:
         return {"status": "unavailable", "reason": "profile_loader_unavailable"}
-    result = load_profile(Path.cwd() / "llm" / "profile" / "profile.local.json")
+    result = load_profile(profile_path or Path.cwd() / "llm" / "profile" / "profile.local.json")
     if result.profile is None:
         return {"status": "unavailable", "reason": result.error_code}
     identity = result.profile.identity
@@ -672,7 +627,12 @@ def inbox_command(args: Any) -> int:
             payload = {
                 "command": "inbox", "subcommand": "show", "status": "completed",
                 "data_asof": item["last_observed_at"], "notice": SYNC_NOTICE,
-                "contains_chat_body": True, "disclosure": _disclosure_config(), "item": item,
+                "contains_chat_body": True,
+                "disclosure": _disclosure_config(
+                    Path(getattr(args, "profile", None)).resolve()
+                    if getattr(args, "profile", None)
+                    else None
+                ), "item": item,
             }
             if args.format == "json":
                 return emit_json(payload, 0)

@@ -355,6 +355,15 @@ def workflow_command(args: argparse.Namespace) -> int:
 
         return _dispatch_logged("message_cleanup", lambda: cleanup_command(args), args)
 
+    if getattr(args, "profile", None) is not None and workflow_id not in {
+        "new-jobs", "unread-messages", "unread-reply",
+    }:
+        print(json.dumps({
+            "workflow": workflow_id or "unknown", "status": "failed",
+            "reason": "profile_unsupported", "errors": ["profile_unsupported"],
+        }, separators=(",", ":")))
+        return 2
+
     if getattr(args, "dry_run", False) is True and workflow_id != "cleanup":
         print(json.dumps({
             "workflow": workflow_id or "unknown",
