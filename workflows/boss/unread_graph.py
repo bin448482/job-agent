@@ -1306,11 +1306,14 @@ class _UnreadGraphNodes:
         owner_ctx: RunContext,
         decision_id: int,
         reason: str,
+        *,
+        counter: str = "resume_abandoned",
     ) -> dict[str, Any]:
         """放弃已无法定位的旧发现并转回新扫描，避免一次中断永久阻塞后续批次。
 
-        仅用于恢复目标身份不可判定的情况：把该发现记为 ``not_performed`` 终态后
-        按全新入口继续，不重放任何已发生的动作；审计写入失败仍在原处暂停。
+        仅用于恢复目标身份不可判定或目标已答复且无法完成采集的情况：把该发现记为
+        ``not_performed`` 终态后按全新入口继续，不重放任何已发生的动作；审计写入
+        失败仍在原处暂停。
         """
 
         try:
@@ -1318,7 +1321,7 @@ class _UnreadGraphNodes:
         except records.RecordError:
             self._set_pause("resume_abandon_failed")
             return {"stage": "resume_pending", **_pause(state, "resume_abandon_failed")}
-        self._bump("resume_abandoned")
+        self._bump(counter)
         self._update_checkpoint("resume_abandoned")
         return {
             "stage": "resume_abandoned",
@@ -1419,6 +1422,23 @@ class _UnreadGraphNodes:
             ):
                 # 重启看到我方新出站时，先核对未决发送，不把已点未记结果当成已完成。
                 capture_result = "reply_reconcile"
+        if capture_result == "needs_review":
+            # 目标会话已答复且没有可确认的新入站：该断点无业务可推进，按终态放弃，
+            # 避免每轮都重复打开采集；真正的新入站会在后续扫描中重新发现。
+            conversation_key = capture.get("conversation_key")
+            try:
+                answered = (
+                    isinstance(conversation_key, str)
+                    and records.conversation_last_message_answered(
+                        owner_ctx.connection, conversation_key)
+                )
+            except records.RecordError:
+                answered = False
+            if answered:
+                return self._abandon_pending(
+                    state, owner_ctx, decision_id, "resume_stale_answered",
+                    counter="resume_stale_abandoned",
+                )
         self.r.counts["opened"] += 1
         self.r.counts["resumed_pending"] += 1
         self.r.counts["evidence_saved"] += int(capture.get("evidence_saved_count", 0))
@@ -5178,6 +5198,7 @@ def _base_counts() -> dict[str, int]:
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
         "skipped_below_floor", "already_answered_skipped",
+        "resume_stale_abandoned",
         "visual_review_skipped", "visual_review_fallback",
         "rejected_deleted", "rejected_delete_not_performed",
         "rejected_delete_unknown", "rejected_delete_not_authorized",

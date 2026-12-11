@@ -2552,6 +2552,25 @@ def conversation_already_answered(conn: sqlite3.Connection, ref: Any) -> bool:
     return False
 
 
+def conversation_last_message_answered(conn: sqlite3.Connection, conversation_key: str) -> bool:
+    """判断会话最后一条消息是否已答复：最后是我方出站，或其入站已有完成回复。"""
+
+    if not isinstance(conversation_key, str) or not conversation_key:
+        return False
+    row = conn.execute(
+        """SELECT message_key, direction FROM hr_messages WHERE conversation_key = ?
+           ORDER BY observed_at DESC, id DESC LIMIT 1""",
+        (conversation_key,),
+    ).fetchone()
+    if row is None:
+        return False
+    if row["direction"] == "outbound":
+        return True
+    if row["direction"] == "inbound":
+        return hr_reply_state(conn, row["message_key"]) == "performed"
+    return False
+
+
 def pending_hr_followup_count(conn: sqlite3.Connection) -> int:
     """统计仍处于 pending 的 HR 人工待办，不读取或返回待办正文。"""
 

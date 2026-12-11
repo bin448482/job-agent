@@ -2614,6 +2614,77 @@ class UnreadResumeAbandonTests(unittest.TestCase):
         self.assertEqual(
             unread_graph._route_after_resume_capture(result), "open_messages")
 
+    def test_stale_pending_answered_needs_review_abandons(self):
+        """续接采集为 needs_review 且会话已答复时放弃断点，不每轮重复打开。"""
+
+        runtime, stages = self._runtime()
+        runtime.counts = {"resume_stale_abandoned": 0, "resume_abandoned": 0}
+        node = unread_graph._UnreadGraphNodes(runtime)
+        opened = {
+            "ref": ConversationRef(contact="合成联系人", company="合成公司"),
+            "conversation_key": "boss:contact:synthetic",
+        }
+        capture = {
+            "result": "needs_review", "conversation_key": "boss:contact:synthetic",
+        }
+        with patch.object(
+            unread_graph.records, "unresolved_unread_discoveries",
+            return_value=[self._pending()],
+        ), patch.object(unread_graph, "_pending_target", return_value=None), \
+                patch.object(unread_graph, "begin_resume_unread", return_value=opened), \
+                patch.object(node, "_review_open", return_value=None), \
+                patch.object(unread_graph, "collect_capture", return_value=capture), \
+                patch.object(
+                    unread_graph.records, "conversation_last_message_answered",
+                    return_value=True), \
+                patch.object(unread_graph.records, "finish_unread_discovery") as finish:
+            result = node.resume_pending(
+                {"pending_decision_id": 7, "entry_mode": "resume"})
+
+        finish.assert_called_once()
+        self.assertEqual(finish.call_args.args[2], "not_performed")
+        self.assertEqual(result["stage"], "resume_abandoned")
+        self.assertEqual(result["abandon_reason"], "resume_stale_answered")
+        self.assertEqual(runtime.counts["resume_stale_abandoned"], 1)
+        self.assertEqual(runtime.counts["resume_abandoned"], 0)
+        self.assertIn("resume_abandoned", stages)
+        self.assertEqual(
+            unread_graph._route_after_resume_capture(result), "open_messages")
+
+    def test_unanswered_needs_review_keeps_pending(self):
+        """会话尚未答复时保持原行为，不放弃断点。"""
+
+        runtime, _stages = self._runtime()
+        runtime.counts = {
+            "resume_stale_abandoned": 0, "opened": 0, "resumed_pending": 0,
+            "evidence_saved": 0,
+        }
+        node = unread_graph._UnreadGraphNodes(runtime)
+        opened = {
+            "ref": ConversationRef(contact="合成联系人", company="合成公司"),
+            "conversation_key": "boss:contact:synthetic",
+        }
+        capture = {
+            "result": "needs_review", "conversation_key": "boss:contact:synthetic",
+        }
+        with patch.object(
+            unread_graph.records, "unresolved_unread_discoveries",
+            return_value=[self._pending()],
+        ), patch.object(unread_graph, "_pending_target", return_value=None), \
+                patch.object(unread_graph, "begin_resume_unread", return_value=opened), \
+                patch.object(node, "_review_open", return_value=None), \
+                patch.object(unread_graph, "collect_capture", return_value=capture), \
+                patch.object(
+                    unread_graph.records, "conversation_last_message_answered",
+                    return_value=False), \
+                patch.object(unread_graph.records, "finish_unread_discovery") as finish:
+            result = node.resume_pending(
+                {"pending_decision_id": 7, "entry_mode": "resume"})
+
+        finish.assert_not_called()
+        self.assertEqual(result["stage"], "pending_captured")
+        self.assertEqual(runtime.counts["resume_stale_abandoned"], 0)
+
     def test_other_action_failure_still_pauses_batch(self):
         """非身份类失败仍按原合同暂停，不放弃旧发现。"""
 
@@ -2799,6 +2870,15 @@ class UnreadReplyEntryTests(unittest.TestCase):
             contact=self.CONTACT, company=self.COMPANY,
             message_id=sha256("合成新消息".encode("utf-8")).hexdigest())
         self.assertFalse(records.conversation_already_answered(connection, changed))
+
+        self.assertTrue(records.conversation_last_message_answered(connection, key))
+        with transaction(connection):
+            insert_model(connection, HRMessage(
+                message_key="synthetic-in-2", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成后续追问",
+                classification="unread_hr_evidence_v1",
+                observed_at="2026-12-11T10:05:00+08:00"))
+        self.assertFalse(records.conversation_last_message_answered(connection, key))
 
     def _capture_fixture(self, kind):
         """建立内存库、已读目标和可追踪调用顺序的合成页面动作。"""
