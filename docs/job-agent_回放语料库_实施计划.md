@@ -233,5 +233,7 @@ flowchart TD
 
 阶段 2 代码已合并（`device.py`、`test_device_replay.py`），但**第五节阶段 2 的完成判据未满足**：严格读动作帧为 0。读动作成功帧为 `inspect_page` 1、`read_job_list` 0（b1 缺前台）、`read_conversation_list` 1、`read_conversation` 0（无 chat 帧）、`capture_recovery_evidence` 1；写拒绝合同与零派发断言通过。要达成判据仍需补录具备"前台 + 尺寸 + 明确配对"的帧，或由维护者决定是否允许从 XML 根 bounds 推导尺寸。
 
-视觉预筛（维护者已批准数据流）首批实测：60 次调用，58 成功、2 失败、格式拒绝 0；三方一致 29 帧（全为 messages），模型与"结构标签 + 分类器"不一致 29 帧。维护者抽检 10 帧（占自动通过数 34%，0 错）后，这 29 帧升为 `llm_screened_audit_passed=True`；识页严格断言（`_classify_ui`）首次在真实帧上生效且全部判为消息列表。严格**读动作**帧仍为 0（缺 `screen_size`）。预筛抽样固定种子且不跳过已标帧，扩批能力未实现。
+视觉预筛（维护者已批准数据流）首批实测：60 次调用，58 成功、2 失败、格式拒绝 0；三方一致 29 帧（全为 messages），模型与"结构标签 + 分类器"不一致 29 帧。维护者抽检 10 帧（占自动通过数 34%，0 错）后，这 29 帧升为 `llm_screened_audit_passed=True`；识页严格断言（`_classify_ui`）首次在真实帧上生效且全部判为消息列表。
+
+预筛扩展到全部候选：先后补上"只处理 inferred 帧"与"记录已尝试帧"两次改造（原抽样固定种子会重复重测不一致帧），候选从 403 清到 0。累计 214 帧三方一致升为 `llm_screened`（messages 213、other 1），维护者抽检 19 帧（10% 且不少于 10 帧）全部一致、0 错后标为审计通过；其余 285 帧保持 inferred，其中 313 帧带 `prescreen_attempted` 标记（不一致与模型失败帧不再自动重测）。识页严格断言现覆盖 214 帧真实页面，根 discovery 567 tests、5 项 skip。严格**读动作**帧仍为 0（缺 `screen_size`）。
 
