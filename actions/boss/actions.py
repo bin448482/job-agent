@@ -359,9 +359,10 @@ class BossActions:
         )
 
     def restore_conversation_filter(
-        self, *, original_active: bool, timeout_s: float
+        self, *, original_active: bool, timeout_s: float,
+        before: ListPage[ConversationSummary] | None = None,
     ) -> ListPage[ConversationSummary]:
-        """恢复会话列表运行前的筛选状态，并返回核验后的配对视口。"""
+        """可复用 before 恢复原筛选状态；返回核验后的结构视口。"""
 
         return self._run_action(
             "restore_conversation_filter",
@@ -369,18 +370,22 @@ class BossActions:
             lambda deadline, operation_id: messages.restore_conversation_filter(
                 self, original_active=original_active,
                 deadline=deadline, operation_id=operation_id,
+                before=before,
             ),
             parameters={"original_active": original_active},
         )
 
-    def read_conversation_list(self, *, timeout_s: float) -> ListPage[ConversationSummary]:
-        """读取当前会话列表视口、未读证据和系统通知分类。"""
+    def read_conversation_list(
+        self, *, timeout_s: float, include_screenshot: bool = True,
+    ) -> ListPage[ConversationSummary]:
+        """读取列表结构与分类；include_screenshot 决定是否同时取得视觉未读证据。"""
 
         return self._run_action(
             "read_conversation_list",
             timeout_s,
             lambda deadline, operation_id: messages.read_conversation_list(
-                self, deadline=deadline, operation_id=operation_id
+                self, deadline=deadline, operation_id=operation_id,
+                include_screenshot=include_screenshot,
             ),
         )
 

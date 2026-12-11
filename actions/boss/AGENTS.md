@@ -1,5 +1,7 @@
 # actions/boss/ 目录指南
 
+2026-12-11 筛选恢复读取复用（离线完成，未实机）：`messages.restore_conversation_filter(..., before: ListPage[ConversationSummary] | None = None)` 在 before 为消息列表且 XML 非空时，用一次 `get_foreground_app` 核对 BOSS 包与同 Activity 后复用；证据缺失或前台不符回退完整列表读取。直接从 listing.ui_xml 定位唯一取消控件，仅 XML 缺失/损坏/控件不可用时回退读页与原 BACK 恢复。取消仍只点一次，点击后用 `include_screenshot=False` 新读列表确认 `filter_active is False`，保留 XML；原筛选保留、零点击已恢复和所有错误合同不变。`BossActions.restore_conversation_filter` 透传 `before=None`，`BossActions.read_conversation_list` 透传 `include_screenshot=True`，默认列表行为不变。动作回归新增 4 方法、14 参数场景，既有截图开关测试改经 facade 验证，两个遮挡恢复 fixture 同步读取时序；全量 559 方法通过（29 项本机语料缺失 skip）。验证命令 `python -m unittest discover -s tests -q`；收益待实机校准。
+
 附件简历预览按专有标题、独立按钮栏和外层容器识别，确认前核对动作种类及唯一按钮。
 
 ## 目录职责

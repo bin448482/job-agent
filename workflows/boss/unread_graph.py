@@ -26,7 +26,7 @@ from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from actions.boss import BossActionError, BossActions, PageKind
+from actions.boss import BossActionError, BossActions, ListPage, PageKind
 from actions.boss.shortcuts import (
     SHORTCUT_LABELS,
     classify_top_entry_labels,
@@ -143,6 +143,7 @@ class UnreadGraphState(TypedDict, total=False):
     filter_control_absent: bool
     scan_direction: str
     filter_touched: bool
+    filter_listing_handle: str | None
     coverage_unproven: bool
     seen_viewports: list[str]
     observed_rows: list[str]
@@ -1095,6 +1096,8 @@ class _UnreadGraphNodes:
         ):
             self._mark_partial("conversation_limit_reached")
             return {"stage": "conversation_limit", "candidate": None}
+        # 后续扫描可能滚动或改变筛选，不能把上次返回列表的旧证据用于收尾。
+        self.r.drop_scratch(state.get("filter_listing_handle"))
         listing = None
         if state.get("stage") == "filter_applied":
             # 刚应用筛选：优先复用审核期间并发读到的列表，避免重复设备读取。
@@ -4187,14 +4190,16 @@ class _UnreadGraphNodes:
             else "rejected_delete_not_performed", "messages")}
 
     def return_list(self, state: UnreadGraphState) -> dict[str, Any]:
-        """返回消息列表并重新读取视口，不复用旧行坐标。"""
+        """返回列表只读结构，把本次视口暂存供紧邻的筛选恢复复用。"""
 
+        self.r.drop_scratch(state.get("filter_listing_handle"))
         try:
             page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
             if page.kind != PageKind.MESSAGES:
                 return {"stage": "return_list", **_pause(state, "return_to_messages_unconfirmed", page.kind.value)}
             listing = _read_message_list(
-                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
+                include_screenshot=False,
             )
         except _UnreadWorkflowPause as error:
             return {"stage": "return_list", **_pause(state, error.reason, error.page.value)}
@@ -4208,6 +4213,7 @@ class _UnreadGraphNodes:
             current_filter_active=listing.filter_active,
             last_confirmed_action="read_message_list",
         )
+        handle = self.r.put_scratch(listing)
         if (
             self.r.max_conversations is not None
             and int(state.get("conversation_attempts") or 0) >= self.r.max_conversations
@@ -4220,6 +4226,7 @@ class _UnreadGraphNodes:
                 "current_filter_active": listing.filter_active,
                 "final_page": PageKind.MESSAGES.value,
                 "candidate": None,
+                "filter_listing_handle": handle,
             }
         return {
             "stage": "messages_ready",
@@ -4227,6 +4234,7 @@ class _UnreadGraphNodes:
             "current_filter_active": listing.filter_active,
             "final_page": PageKind.MESSAGES.value,
             "candidate": None,
+            "filter_listing_handle": handle,
         }
 
     def restore_filter(self, state: UnreadGraphState) -> dict[str, Any]:
@@ -4234,33 +4242,44 @@ class _UnreadGraphNodes:
 
         original = state.get("original_filter_active")
         touched = bool(state.get("filter_touched"))
+        handle = state.get("filter_listing_handle")
         if touched:
+            before = self.r.get_scratch(handle)
             self.r.recovery["filter_restore"] = {"status": "attempted", "reason": None}
             try:
-                self.r.actions.restore_conversation_filter(
-                    original_active=False, timeout_s=_timeout(self.r.ctx)
+                listing = self.r.actions.restore_conversation_filter(
+                    original_active=False, timeout_s=_timeout(self.r.ctx),
+                    before=before if isinstance(before, ListPage) else None,
                 )
             except BossActionError as error:
                 self.r.recovery["filter_restore"] = {
                     "status": "failed", "reason": error.reason,
                     "effect_may_have_occurred": error.effect_may_have_occurred,
                 }
-                return {"stage": "restore_filter", **_pause(state, "filter_restore_unconfirmed", error.page.kind.value if error.page else "messages")}
+                return {"stage": "restore_filter", "filter_listing_handle": None, **_pause(state, "filter_restore_unconfirmed", error.page.kind.value if error.page else "messages")}
             except Exception as error:
                 self.r.recovery["filter_restore"] = {
                     "status": "failed", "reason": type(error).__name__,
                 }
-                return {"stage": "restore_filter", **_pause(state, "filter_restore_unconfirmed", "messages")}
+                return {"stage": "restore_filter", "filter_listing_handle": None, **_pause(state, "filter_restore_unconfirmed", "messages")}
+            finally:
+                self.r.drop_scratch(handle)
             self.r.recovery["filter_restore"]["status"] = "restored"
-            frame = self._capture(state, "filter", "current", "筛选恢复后")
-            if frame is None:
-                return {"stage": "restore_filter", **_pause(state, "visual_frame_unavailable", "messages")}
-            review = self._review(
-                review_point="unread_filter", stage="entry", frames=[frame],
-                target=None, label="filter_restore",
+            determinate = (
+                isinstance(listing, ListPage) and listing.page is not None
+                and listing.page.kind == PageKind.MESSAGES
+                and listing.filter_active is False
             )
-            if review.observation is None or review.observation.observed_page != "filter_restored":
-                return {"stage": "restore_filter", **_pause(state, "filter_restore_visual_unconfirmed", "messages")}
+            if not self._visual_skip(determinate=determinate):
+                frame = self._capture(state, "filter", "current", "筛选恢复后")
+                if frame is None:
+                    return {"stage": "restore_filter", "filter_listing_handle": None, **_pause(state, "visual_frame_unavailable", "messages")}
+                review = self._review(
+                    review_point="unread_filter", stage="entry", frames=[frame],
+                    target=None, label="filter_restore",
+                )
+                if review.observation is None or review.observation.observed_page != "filter_restored":
+                    return {"stage": "restore_filter", "filter_listing_handle": None, **_pause(state, "filter_restore_visual_unconfirmed", "messages")}
             self.r.counts["filter_restored"] += 1
             self._update_checkpoint(
                 "filter_restored",
@@ -4269,10 +4288,12 @@ class _UnreadGraphNodes:
                 filter_touched=False,
                 last_confirmed_action="restore_conversation_filter",
             )
-            return {"stage": "filter_restored", "filter_touched": False, "current_filter_active": False}
+            return {"stage": "filter_restored", "filter_touched": False, "current_filter_active": False,
+                    "filter_listing_handle": None}
+        self.r.drop_scratch(handle)
         if original is True:
             self.r.recovery["filter_restore"] = {"status": "preserved", "reason": None}
-        return {"stage": "filter_restored"}
+        return {"stage": "filter_restored", "filter_listing_handle": None}
 
     # ---- 异常恢复 -----------------------------------------------------
     def _request_recovery(

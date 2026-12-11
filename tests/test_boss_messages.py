@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from dataclasses import replace
 from hashlib import sha256
 from functools import lru_cache
 from pathlib import Path
@@ -1465,6 +1466,130 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIn("filter_cancelled_once", result.status_evidence)
         self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
 
+    def test_filter_restore_reuses_before_with_one_foreground_check(self) -> None:
+        """新鲜 XML 直接定位取消；未筛选或原筛选保持时只核对前台、不读屏。"""
+
+        for active, original in ((True, False), (False, False), (True, True)):
+            with self.subTest(active=active, original=original), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create("b3-restore-reuse", log_dir=log_dir)
+                device = _FakeDevice(trace, [
+                    _messages_xml(filter_active=active), _messages_xml(),
+                ])
+                actions = _actions(device)
+                before = messages.parse_conversation_list(
+                    PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity"),
+                    _messages_xml(filter_active=active),
+                )
+                with patch.object(messages, "_read_list_snapshot", wraps=messages._read_list_snapshot) as reads, \
+                        patch.object(messages, "_read_page", wraps=messages._read_page) as pages:
+                    result = actions.restore_conversation_filter(
+                        original_active=original, timeout_s=2.0, before=before,
+                    )
+                clicked = int(active and not original)
+                self.assertEqual(reads.call_count, clicked)
+                self.assertEqual(pages.call_count, clicked)
+                if clicked:
+                    self.assertFalse(reads.call_args.kwargs["include_screenshot"])
+                self.assertEqual(device.dump_count, clicked)
+                self.assertEqual([c[0] for c in device.calls].count("foreground"), 1 + clicked)
+                self.assertEqual([c[0] for c in device.calls].count("tap"), clicked)
+                self.assertNotIn("screenshot", [c[0] for c in device.calls])
+                self.assertEqual(result.filter_active, original)
+                self.assertTrue(result.ui_xml)
+
+    def test_filter_restore_stale_or_missing_before_reads_full_snapshot(self) -> None:
+        """旧 Activity、非 BOSS 前台、无 XML 或非列表证据均回退完整列表读取。"""
+
+        for case in ("activity", "package", "xml", "page", "missing", "foreground_error"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create("b3-restore-fallback", log_dir=log_dir)
+                device = _FakeDevice(trace, [_messages_xml(filter_active=True), _messages_xml()])
+                actions = _actions(device)
+                before = ListPage(
+                    items=(), filter_active=True, ui_xml=_messages_xml(filter_active=True),
+                    page=PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity"),
+                )
+                fresh = ForegroundApp(actions.boss_package, ".MainActivity")
+                foregrounds = [fresh] * 3
+                if case == "activity":
+                    foregrounds[0] = ForegroundApp(actions.boss_package, ".OtherActivity")
+                elif case == "package":
+                    foregrounds[0] = ForegroundApp("synthetic.other", ".MainActivity")
+                elif case == "foreground_error":
+                    foregrounds[0] = DeviceError(
+                        operation="get_foreground_app", reason="synthetic_read_failure",
+                    )
+                elif case == "xml":
+                    before = replace(before, ui_xml=None)
+                elif case == "page":
+                    before = replace(before, page=PageState(PageKind.CHAT))
+                else:
+                    before = None
+                with patch.object(device, "get_foreground_app", side_effect=foregrounds), \
+                        patch.object(messages, "_read_list_snapshot", wraps=messages._read_list_snapshot) as reads:
+                    result = actions.restore_conversation_filter(
+                        original_active=False, timeout_s=2.0, before=before,
+                    )
+                self.assertEqual(reads.call_count, 2)
+                self.assertEqual(device.dump_count, 2)
+                self.assertEqual([c[0] for c in device.calls].count("screenshot"), 1)
+                self.assertEqual([c[0] for c in device.calls].count("tap"), 1)
+                self.assertFalse(result.filter_active)
+
+    def test_filter_restore_unusable_xml_falls_back_to_current_page(self) -> None:
+        """缺失、损坏或无取消控件的 XML 回退读页，仍只取消一次并重新验证。"""
+
+        for xml in (None, "<broken", "<hierarchy/>"):
+            with self.subTest(xml=xml), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create("b3-restore-xml", log_dir=log_dir)
+                device = _FakeDevice(trace, [_messages_xml(filter_active=True), _messages_xml()])
+                actions = _actions(device)
+                listing = ListPage(
+                    items=(), filter_active=True, ui_xml=xml,
+                    page=PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity"),
+                )
+                real_read = messages._read_list_snapshot
+                reads = [listing] if xml is None else []
+
+                def read_snapshot(*args, **kwargs):
+                    """仅为缺 XML 场景注入旧快照，点击后沿用真实合成设备验证。"""
+
+                    return reads.pop(0) if reads else real_read(*args, **kwargs)
+
+                with patch.object(messages, "_read_list_snapshot", side_effect=read_snapshot), \
+                        patch.object(messages, "_read_page", wraps=messages._read_page) as pages:
+                    result = actions.restore_conversation_filter(
+                        original_active=False, timeout_s=2.0, before=listing,
+                    )
+                self.assertEqual(pages.call_count, 2)
+                self.assertEqual(device.dump_count, 2)
+                self.assertEqual([c[0] for c in device.calls].count("tap"), 1)
+                self.assertNotIn("screenshot", [c[0] for c in device.calls])
+                self.assertFalse(result.filter_active)
+
+    def test_filter_restore_preserves_failure_contracts(self) -> None:
+        """原筛选已改变时零点击；取消后仍筛选时只点击一次并返回 unknown 证据。"""
+
+        for original, active, reason, clicks in (
+            (True, False, "filter_original_state_changed", 0),
+            (False, True, "filter_restore_unconfirmed", 1),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create("b3-restore-contract", log_dir=log_dir)
+                device = _FakeDevice(trace, [_messages_xml(filter_active=active)])
+                actions = _actions(device)
+                before = ListPage(
+                    items=(), filter_active=active, ui_xml=_messages_xml(filter_active=active),
+                    page=PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity"),
+                )
+                with self.assertRaises(BossActionError) as raised:
+                    actions.restore_conversation_filter(
+                        original_active=original, timeout_s=2.0, before=before,
+                    )
+                self.assertEqual(raised.exception.reason, reason)
+                self.assertEqual(raised.exception.effect_may_have_occurred, bool(clicks))
+                self.assertEqual([c[0] for c in device.calls].count("tap"), clicks)
+
     def test_existing_filter_is_preserved_without_a_cancel_tap(self) -> None:
         """运行前已存在的筛选保持不动，不把恢复动作误用于用户状态。"""
 
@@ -1530,7 +1655,7 @@ class BossMessagesTests(unittest.TestCase):
             trace = TraceContext.create("b3-restore-covered", log_dir=log_dir)
             device = _FakeDevice(trace, [_messages_xml(filter_active=True)])
             dumps = [
-                _messages_xml(filter_active=True),   # 初始快照：已应用筛选
+                _messages_with_panel_shell_xml().replace('text="筛选"', 'text=""'),  # 初始状态不明确
                 _messages_with_panel_shell_xml(),    # 取消控件被面板遮挡
                 _messages_xml(filter_active=True),   # BACK 后重新可见取消控件
                 _messages_xml(filter_active=False),  # 点击取消后的未筛选列表
@@ -1554,7 +1679,7 @@ class BossMessagesTests(unittest.TestCase):
             trace = TraceContext.create("b3-restore-covered-twice", log_dir=log_dir)
             device = _FakeDevice(trace, [_messages_xml(filter_active=True)])
             dumps = [
-                _messages_xml(filter_active=True),
+                _messages_with_panel_shell_xml().replace('text="筛选"', 'text=""'),
                 _messages_with_panel_shell_xml(),
                 _messages_with_panel_shell_xml(),
             ]
@@ -1924,12 +2049,13 @@ class BossMessagesTests(unittest.TestCase):
             called: list[tuple[str, str]] = []
             patches = []
             for module, name, _ in methods:
-                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, _name=name):
+                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, include_screenshot=True, _name=name):
                     """记录薄 facade 传递的绑定对象、总截止时间和操作 ID。"""
 
                     self.assertIs(owner, actions)
                     self.assertIsNone(expected_ref)
                     self.assertIsNone(before)
+                    self.assertTrue(include_screenshot)
                     if _name == "scroll_conversations":
                         self.assertEqual(swipe_count, 1)
                     self.assertGreater(deadline, 0)
@@ -2165,14 +2291,14 @@ class BossMessagesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as log_dir:
             skip_trace = TraceContext.create("b3-skip-screenshot", log_dir=log_dir)
             skip_device = _FakeDevice(skip_trace, [_real_structure_list_xml()])
-            skipped = messages.read_conversation_list(
-                _actions(skip_device), deadline=1e12, operation_id="op-skip",
+            skipped = _actions(skip_device).read_conversation_list(
+                timeout_s=2.0,
                 include_screenshot=False,
             )
             default_trace = TraceContext.create("b3-default-screenshot", log_dir=log_dir)
             default_device = _FakeDevice(default_trace, [_real_structure_list_xml()])
-            paired = messages.read_conversation_list(
-                _actions(default_device), deadline=1e12, operation_id="op-shot",
+            paired = _actions(default_device).read_conversation_list(
+                timeout_s=2.0,
             )
 
         self.assertNotIn("screenshot", [call[0] for call in skip_device.calls])

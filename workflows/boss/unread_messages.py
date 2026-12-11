@@ -73,11 +73,15 @@ def _read_message_list(
     actions: BossActions,
     recovery: dict[str, Any],
     ui_recovery: UnreadRecovery | None = None,
+    *,
+    include_screenshot: bool = True,
 ) -> Any:
-    """Read the current list, allowing one verified recovery for a safe read fault."""
+    """读取列表并透传截图选项；只读故障允许一次核验后的恢复重读。"""
 
     try:
-        return actions.read_conversation_list(timeout_s=_timeout(ctx))
+        return actions.read_conversation_list(
+            timeout_s=_timeout(ctx), include_screenshot=include_screenshot,
+        )
     except BossActionError as error:
         if (ui_recovery is not None and error.page is not None
                 and error.page.kind == PageKind.DIALOG):
@@ -93,7 +97,9 @@ def _read_message_list(
                     outcome.page.kind if outcome.page is not None else PageKind.UNKNOWN,
                 ) from error
             try:
-                return actions.read_conversation_list(timeout_s=_timeout(ctx))
+                return actions.read_conversation_list(
+                    timeout_s=_timeout(ctx), include_screenshot=include_screenshot,
+                )
             except BossActionError as reread_error:
                 raise _UnreadWorkflowPause(
                     "runtime_recovery_failed",
@@ -125,7 +131,9 @@ def _read_message_list(
             if page.kind != PageKind.MESSAGES:
                 event["final_status"] = "stopped_page_unconfirmed"
                 raise _UnreadWorkflowPause("runtime_recovery_failed", page.kind)
-            listing = actions.read_conversation_list(timeout_s=_timeout(ctx))
+            listing = actions.read_conversation_list(
+                timeout_s=_timeout(ctx), include_screenshot=include_screenshot,
+            )
             listing_page = getattr(listing, "page", None)
             listing_kind = getattr(listing_page, "kind", PageKind.UNKNOWN)
             event["reread_page"] = listing_kind.value
