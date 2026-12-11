@@ -2784,8 +2784,10 @@ class _UnreadGraphNodes:
             if review is not None and len(review.entries) == 3 and all(
                     entry.action == "skip" for entry in review.entries):
                 return {"stage": "top_entries_confirm", "top_entry_confirmed": True}
-        return {"stage": "top_entries_confirm", **_pause(
-            state, "top_entry_confirm_unavailable", "chat")}
+        # 用户已接受“措辞不依赖动作结果”：最终确认失败只记录，不阻断文本回复。
+        self._bump("top_entry_unconfirmed")
+        return {"stage": "top_entries_confirm", "top_entry_confirmed": False,
+                "top_entry_unconfirmed": True}
 
     def _structural_top_confirmed(self, state: UnreadGraphState, frame: Any) -> bool:
         """以 XML 标签和已执行记录确认三个入口，避免视觉模型被简历旧标签误导。
@@ -4908,13 +4910,13 @@ def _route_after_action(state: UnreadGraphState, kind: str) -> str:
 
 
 def _route_after_top_confirm(state: UnreadGraphState) -> str:
-    """最终顶部入口确认通过后才允许进入文本回复。"""
+    """最终确认失败只记录并继续回复；只有终止或恢复才改道。"""
 
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
-    return "reply" if state.get("top_entry_confirmed") else "finalize"
+    return "reply"
 
 
 def _route_after_reply(state: UnreadGraphState) -> str:
@@ -5153,6 +5155,7 @@ def _base_counts() -> dict[str, int]:
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
         "skipped_below_floor", "already_answered_skipped", "cleared_preexisting_filter",
+        "top_entry_unconfirmed",
         "resume_stale_abandoned",
         "visual_review_skipped", "visual_review_fallback",
         "rejected_deleted", "rejected_delete_not_performed",

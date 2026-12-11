@@ -5267,7 +5267,7 @@ class VisualParallelWiringTests(unittest.TestCase):
         self.assertTrue(result["top_entry_confirmed"])
 
     def test_final_top_entry_confirmation_falls_back_when_resume_not_recorded(self):
-        """简历未执行时即便标签是发简历也不结构放行，仍走视觉兜底并暂停。"""
+        """简历未执行时即便标签是发简历也不结构放行，走视觉兜底后按新合同继续回复。"""
 
         runtime = _visual_runtime()
         node = unread_graph._UnreadGraphNodes(runtime)
@@ -5292,7 +5292,9 @@ class VisualParallelWiringTests(unittest.TestCase):
                     return_value=SimpleNamespace(entries=())):
             result = node.confirm_top_entries({"conversation_key": "conv-final"})
 
-        self.assertEqual(result["pause_reason"], "top_entry_confirm_unavailable")
+        self.assertFalse(result["top_entry_confirmed"])
+        self.assertTrue(result["top_entry_unconfirmed"])
+        self.assertEqual(unread_graph._route_after_top_confirm(result), "reply")
 
     def test_top_action_uses_structural_state_before_visual_fallback(self):
         """可执行直接进入动作、请求中沿用跳过语义、unknown 才回退视觉。"""
@@ -5342,7 +5344,7 @@ class VisualParallelWiringTests(unittest.TestCase):
         capture.assert_not_called()
 
     def test_final_top_entry_confirmation_failure_pauses_without_replay(self):
-        """两次联合确认均失败时暂停，动作执行器不会被触发。"""
+        """两次联合确认均失败时只记录，不暂停也不重放动作。"""
 
         runtime = _visual_runtime()
         node = unread_graph._UnreadGraphNodes(runtime)
@@ -5359,8 +5361,12 @@ class VisualParallelWiringTests(unittest.TestCase):
                 patch.object(node, "_top_action", side_effect=AssertionError("must not replay")):
             result = node.confirm_top_entries({"conversation_key": "conv-final"})
 
-        self.assertEqual(result["pause_reason"], "top_entry_confirm_unavailable")
+        self.assertNotIn("pause_reason", result)
+        self.assertFalse(result["top_entry_confirmed"])
+        self.assertTrue(result["top_entry_unconfirmed"])
+        self.assertEqual(runtime.counts["top_entry_unconfirmed"], 1)
         self.assertEqual(calls, [None, None])
+        self.assertEqual(unread_graph._route_after_top_confirm(result), "reply")
 
 
 class VisualReviewModeConfigTests(unittest.TestCase):
