@@ -1,5 +1,7 @@
 # tests/ 目录指南
 
+2026-12-11 检查点与计数回归：`test_workflows.py` 新增 `CheckpointPruneTests` 1 方法，验证只回收终态 operation 线程、开放线程保留、预演不删除且重复执行幂等；`test_cli/test_workflow.py` 新增 1 方法验证 cleanup 终态回填 action/decision 计数；`test_database.py` 新增 operation 计数回填方法。
+
 2026-12-11 数据库时间/待办回归：`test_database.py` 新增 4 方法，验证模型与 schema 默认时间均为 `+08:00`、旧库默认值下 `insert_model` 仍显式写 `+08:00`、迁移时间函数把空格/UTC 格式统一为 `+08:00`、以及 pending 待办在出现更新入站后仍进入 `needs_review`。工作流侧另新增旧 observed 键复用与开聊消息键前缀回归。仅合成验证，未操作真实库或设备。
 
 2026-12-11 完整批量与模型 UA 回归：`test_llm_recovery.py` 新增请求头 User-Agent 测试，`test_boss_navigation.py` 新增简历系统提示完成判定测试，`test_workflows.py` 新增结构读取跳过重复简历点击、点击后系统提示计为 performed 测试。真实批量结果见实施计划；仓库全量含既有回放语料测试时有一项与本轮无关的 `test_catalog_reports_no_strict_frames` 失败。

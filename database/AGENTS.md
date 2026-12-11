@@ -31,7 +31,7 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 
 `workflow_decisions.subject_key` 按设计是动态关联，数据库不会对其执行跨表外键校验；JSON 字段也由调用方负责验证。`subject_type=capture` 是本轮新增的 CHECK 枚举值；用旧 schema 建立的既有业务库不会自动迁移，未读工作流到达设备动作前会停止（底层原因码 `hr_capture_schema_unsupported`），需先按新 schema 重建或迁移 `workflow_decisions` 约束。
 
-时间默认值改成 +08:00 后，旧库中由 `CURRENT_TIMESTAMP` 写入的空格格式记录不会自动改变；未执行 `scripts/migrate_database.py --apply` 前，同一列可能同时存在旧格式与 `+08:00`，跨格式字符串比较或 `ORDER BY` 仍可能错序。`hr_conversations` 的 `UNIQUE(platform, contact_name, job_id)` 在 `job_id` 为 NULL 时不生效，不能作为新身份键的唯一性保证。
+时间默认值改成 +08:00 后，旧库中由 `CURRENT_TIMESTAMP` 写入的空格格式记录不会自动改变；未执行 `scripts/migrate_database.py --apply` 前，同一列可能同时存在旧格式与 `+08:00`，跨格式字符串比较或 `ORDER BY` 仍可能错序。`hr_conversations` 的 `UNIQUE(platform, contact_name, job_id)` 在 `job_id` 为 NULL 时不生效，不能作为新身份键的唯一性保证。`workflow_decisions.authorized` 只表示该条决定被显式授权，CLI 默认执行不会回填；判断动作是否真的执行应看 `action_taken`/`action_result`。
 
 ## 同步维护要求
 

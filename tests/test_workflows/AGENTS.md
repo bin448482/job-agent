@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-11 检查点回收回归：新增 `CheckpointPruneTests` 1 方法，验证只删除终态 operation 的 `checkpoints`/`writes`、保留开放线程、预演不删除、`keep_days` 生效且重复执行幂等。仅合成 SQLite，未操作真实库/设备。
+
 2026-12-11 键一致性回归：`ConversationKeyTests` 新增 2 方法，验证旧 `boss:observed:` 会话被 `register_boss_hr` 按公司+联系人复用，以及 `save_conversation_start` 的消息键不再产生 `boss:boss:` 前缀。仅合成验证，未操作真实库/设备。
 
 2026-12-11 断点已答复放弃回归：`test_workflows.py` 新增 2 方法，验证续接 `needs_review` 且库内最后消息已答复时放弃（`not_performed`、`resume_stale_abandoned=1`、路由回 `open_messages`），未答复时保持 `pending_captured`；既有对账用例扩展 `conversation_last_message_answered` 正反例。167 方法通过。已实机验证放弃路径。
