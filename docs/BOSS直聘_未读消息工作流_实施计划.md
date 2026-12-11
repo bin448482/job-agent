@@ -1580,3 +1580,17 @@ flowchart TD
 合成回归新增 10 个方法、34 个场景：动作层 4 方法/14 个参数场景，验证前台复用、旧 Activity/非 BOSS/缺 XML/非列表/设备错误回退、内部 XML 回退、零点击/单次点击与恢复失败；工作流层 6 方法/20 个场景（19 个参数场景及 1 个独立场景），验证截图选项在两类恢复中透传、两条返回路径/句柄消费、重启/类型回退、fallback/always、原暂停原因及扫描前失效。现有截图开关方法改经 facade 调用验证默认及显式参数；两个面板遮挡方法改为初始快照已遮挡/状态未知，以适配删除重复读页后的时序；通用 facade 替身同步参数并保留默认断言。没有删除用例、增加 skip 或弱化断言。
 
 验证：`python -m unittest discover -s tests/test_workflows -q` 153 方法通过；`python -m unittest discover -s tests -q` 559 方法通过（530 执行、29 项因缺本机回放语料 skip，skip 不算覆盖通过）；`git diff --check` 无错误。预计每批节省初始读取约 8–11 秒、内部重复 XML/截图约 5–7 秒、筛选视觉约 7.7 秒，合计约 20–25 秒；各项受读屏与模型波动影响，不能视为精确相加的实测收益。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像；未实机验证，收益待真机 journal 复测。
+
+## 2026-12-11 聊天头返回优先与 BACK 读页复用（离线，未实机）
+
+本轮依据已有 trace 中 `return_to("messages")` 约 17.9 秒、5 次 `dump_ui` 约 16 秒的耗时记录优化动作层，不调整工作流图顺序、业务动作、身份识别或筛选恢复。
+
+- `return_to("messages")` 初读确认 CHAT 后，直接在这次 XML 查找资源后缀精确为 `iv_back` 的唯一可见、启用、可点击节点，要求有效非空 bounds，并排除消息流和内嵌卡片子树、隐藏祖先。按其中心最多点击一次；不使用固定坐标。
+- 点击后仍调用 `_read_after_effect(previous_page=page, wait_s=2.0)`；确认 MESSAGES 即返回，零 BACK。仍为 CHAT 则保留点击事实，复用这次读页回退原 BACK 导航，不再点击头返回。缺失、重复、不可点击、不可见或 XML 不可用时直接走 BACK；落到其它页面时沿用原列表入口/错误合同，不猜测目的页；读页失败仍保留 unknown 副作用标记及底层操作 ID。
+- `_back_until_changed` 接收可选 `current_page/ui_xml`，返回路径传入刚读到的快照以省去首个 BACK 前的预读。每次 BACK 后仍在两秒窗口内新读并比较页面；未变化时下一次 BACK 复用该新页，不再额外预读。总上限四次、共享预算、`navigation_not_confirmed`、`navigation_wrong_page` 和 unknown 不重放保持。`open_messages/open_jobs` 正常单次 BACK 路径仍先做首次前台核对，三次读页与原行为一致。
+
+在既有 `tests/test_boss_navigation.py` 新增 7 个方法、34 场景（33 个参数场景和 1 个独立场景），覆盖唯一头返回/消息流排除、缺失/歧义/隐藏/禁用/无效 bounds/XML 回退、吞点击只点一次、其它落地页、BACK 次数/读页次数/预算耗尽，以及两个 open 入口保持原读取次数。扩展 2 个既有方法：列表返回用例增加 CHAT→JOBS 及准确读页次数；点击后读取失败用例增加头返回并保留副作用、原页面和设备操作 ID 断言。没有删除用例、增加 skip 或弱化断言。
+
+预计头返回一次节省约 3–5 秒，去掉两次 BACK 预读约 5–6 秒，合计约 8–11 秒/次返回；实际节省取决于页面栈、是否吞点击和读屏耗时，并非优化后实测。本轮仅用合成假设备，未操作手机/ADB、真实模型、正式业务库或画像；未实机验证。
+
+验证结果：`python -m unittest tests.test_boss_navigation -q` 共 55 方法，50 执行通过、5 项因缺本机回放语料 skip；`python -m unittest discover -s tests -q` 共 567 方法，521 执行通过、46 项因缺本机回放语料 skip；`python -m unittest discover -s tests/test_workflows -q` 153 方法全部通过；`git diff --check` 无错误。skip 不计为覆盖通过，本轮未新增 skip。

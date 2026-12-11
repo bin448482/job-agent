@@ -368,6 +368,36 @@ def _tap_points(ui_xml: str, label: str) -> tuple[tuple[int, int], ...]:
     )
 
 
+def _chat_back_point(ui_xml: str | None) -> tuple[int, int] | None:
+    """从当前聊天 XML 定位唯一可见可点击的头返回，排除消息流和无效边界。"""
+
+    from . import messages, shortcuts
+
+    try:
+        root = ET.fromstring(ui_xml)
+    except (ET.ParseError, TypeError):
+        return None
+    parents = {child: parent for parent in root.iter() for child in parent}
+    candidates = []
+    for node in root.iter():
+        if (_resource_suffix(node) != "iv_back"
+                or shortcuts._inside_message_flow(node, parents)
+                or node.get("clickable", "").casefold() != "true"):
+            continue
+        current = node
+        while current is not None and shortcuts._visible(current):
+            current = parents.get(current)
+        if current is not None:
+            continue
+        bounds = messages._parse_bounds(node.get("bounds"))
+        if bounds is not None:
+            candidates.append(bounds)
+    if len(candidates) != 1:
+        return None
+    left, top, right, bottom = candidates[0]
+    return (left + right) // 2, (top + bottom) // 2
+
+
 def _navigate_tab(
     actions: BossActions,
     page: PageState,
@@ -461,32 +491,35 @@ def _back_until_changed(
     deadline: float,
     operation_id: str,
     max_attempts: int,
+    current_page: PageState | None = None,
+    ui_xml: str | None = None,
 ) -> tuple[PageState, str | None, int]:
-    """重读当前前台后有界尝试BACK，短等实际页面变化，返回已用次数。"""
+    """复用可选当前页有界尝试 BACK；每次只读按键后页面，返回已用次数。"""
 
+    if max_attempts > 0 and current_page is None:
+        current_page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+    if current_page is not None and current_page != page:
+        return current_page, ui_xml, 0
     for attempt in range(max_attempts):
-        try:
-            current, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
-        except (BossActionError, DeviceError) as error:
-            error.effect_may_have_occurred |= attempt > 0
-            raise
-        if current != page:
-            return current, ui_xml, attempt
         try:
             actions.device.press_key(
                 DeviceKey.BACK,
-                timeout_s=_remaining_timeout(actions, deadline, operation_id, current),
+                timeout_s=_remaining_timeout(actions, deadline, operation_id, current_page),
                 parent_operation_id=operation_id,
             )
+        except BossActionError as error:
+            error.effect_may_have_occurred |= attempt > 0
+            raise
         except DeviceError as error:
-            raise _action_error(actions, error.reason, operation_id, current,
+            raise _action_error(actions, error.reason, operation_id, current_page,
                                 effect_may_have_occurred=attempt > 0, device_error=error) from error
         new_page, ui_xml = _read_after_effect(
             actions, deadline=deadline, operation_id=operation_id,
-            previous_page=current, wait_s=2.0,
+            previous_page=current_page, wait_s=2.0,
         )
-        if new_page != current:
+        if new_page != current_page:
             return new_page, ui_xml, attempt + 1
+        current_page = new_page
     raise _action_error(actions, "navigation_not_confirmed", operation_id, page,
                         effect_may_have_occurred=True)
 
@@ -500,6 +533,7 @@ def _navigate_to_list(
     deadline: float,
     operation_id: str,
     earlier_effect: bool = False,
+    reuse_current_page: bool = False,
 ) -> PageState:
     """逐页核验返回目标，整个返回导航最多四次BACK，错误落地不再回退。"""
 
@@ -519,6 +553,7 @@ def _navigate_to_list(
             page, ui_xml, used = _back_until_changed(
                 actions, page, deadline=deadline, operation_id=operation_id,
                 max_attempts=4-back_attempts,
+                current_page=page if reuse_current_page else None, ui_xml=ui_xml,
             )
         except (BossActionError, DeviceError) as error:
             error.effect_may_have_occurred |= earlier_effect
@@ -885,18 +920,50 @@ def return_to(
     deadline: float,
     operation_id: str,
 ) -> PageState:
-    """返回调用方指定的职位或消息列表，并核验页面类别。"""
+    """返回指定列表；聊天到消息优先一次头返回，未离开时复用读页回退 BACK。"""
 
     if target not in (NavigationTarget.JOBS, NavigationTarget.MESSAGES,
                       NavigationTarget.JOBS.value, NavigationTarget.MESSAGES.value):
         raise ValueError("target must be jobs or messages")
     navigation_target = NavigationTarget(target)
     page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
-    return _navigate_to_list(
-        actions,
-        page,
-        ui_xml,
-        navigation_target,
-        deadline=deadline,
-        operation_id=operation_id,
-    )
+    earlier_effect = False
+    try:
+        if navigation_target == NavigationTarget.MESSAGES and page.kind == PageKind.CHAT:
+            point = _chat_back_point(ui_xml)
+            if point is not None:
+                size = actions._cached_screen_size(
+                    timeout_s=_remaining_timeout(actions, deadline, operation_id, page),
+                    parent_operation_id=operation_id,
+                )
+                if 0 <= point[0] < size.width and 0 <= point[1] < size.height:
+                    actions.device.tap(
+                        *point, timeout_s=_remaining_timeout(actions, deadline, operation_id, page),
+                        parent_operation_id=operation_id,
+                    )
+                    earlier_effect = True
+                    page, ui_xml = _read_after_effect(
+                        actions, deadline=deadline, operation_id=operation_id,
+                        previous_page=page, wait_s=2.0,
+                    )
+                    if page.kind == PageKind.MESSAGES:
+                        return page
+                    if page.package != actions.boss_package:
+                        raise _action_error(actions, "navigation_wrong_page", operation_id, page,
+                                            effect_may_have_occurred=True)
+        return _navigate_to_list(
+            actions,
+            page,
+            ui_xml,
+            navigation_target,
+            deadline=deadline,
+            operation_id=operation_id,
+            earlier_effect=earlier_effect,
+            reuse_current_page=True,
+        )
+    except BossActionError as error:
+        error.effect_may_have_occurred |= earlier_effect
+        raise
+    except DeviceError as error:
+        raise _action_error(actions, error.reason, operation_id, page,
+                            effect_may_have_occurred=earlier_effect, device_error=error) from error
