@@ -1566,3 +1566,17 @@ flowchart TD
 | 总耗时 | 209.7s |
 
 微信/电话阶段包含确认框等待与设备读屏；回复阶段仍以 `send_text` 的多次 `dump_ui` 为主，尚未优化。本轮未删除会话、未产生 unknown、未重放动作。
+
+## 2026-12-11 批量收尾列表复用与结构确认（离线完成，未实机）
+
+完整批量耗时 209.7 秒中，`return_list` 约 29.1 秒、`restore_filter` 约 37.3 秒，合计 66.4 秒（约 32%）。本轮减少紧邻收尾节点的重复读取：
+
+- `return_list` 用 `include_screenshot=False` 读取列表结构；列表对象留在 runtime scratch，图状态/图检查点只携带随机 `filter_listing_handle`，不保存 XML、行内容或截图。正常 `messages_ready` 与 `conversation_limit` 两条路径均带句柄；继续扫描或再次返回列表前释放旧对象，避免跨滚动复用。
+- `restore_filter` 通过句柄取回 `ListPage` 传给 `BossActions.restore_conversation_filter(before=...)`；句柄缺失、进程重启或类型不符时传 None，保持完整读取。动作完成（包括失败）后释放句柄。
+- 动作先做一次 BOSS 包 + 同 Activity 的前台核对；有效 `before` 必须是 MESSAGES 且 XML 非空，通过后复用筛选状态和 XML。前台不符/核对设备错误/证据缺失时回退原列表读取。取消定位优先使用列表 XML，仅 XML 缺失、损坏或控件不可用时回退一次读页及原面板 BACK 恢复。
+- 取消点击仍只有一次，之后必须新读列表且 `filter_active is False` 才成功；该验证读取省略截图，仍返回 XML。原筛选保留、已未筛选时零点击、`filter_original_state_changed`、`filter_cancel_control_unavailable`、`filter_restore_unconfirmed` 与 unknown 不重放合同不变。
+- `VISUAL_REVIEW_MODE=fallback` 下，动作返回的 `ListPage` 明确为 MESSAGES 且未筛选时，直接记录 `filter_restored`、写检查点，不再采集截图和调用模型；always 与结构不确定时保持原视觉审核及暂停原因。`_read_message_list(..., include_screenshot=True)` 默认不变，普通与恢复重读均透传；facade 同步增加可选参数。
+
+合成回归新增 10 个方法、34 个场景：动作层 4 方法/14 个参数场景，验证前台复用、旧 Activity/非 BOSS/缺 XML/非列表/设备错误回退、内部 XML 回退、零点击/单次点击与恢复失败；工作流层 6 方法/20 个场景（19 个参数场景及 1 个独立场景），验证截图选项在两类恢复中透传、两条返回路径/句柄消费、重启/类型回退、fallback/always、原暂停原因及扫描前失效。现有截图开关方法改经 facade 调用验证默认及显式参数；两个面板遮挡方法改为初始快照已遮挡/状态未知，以适配删除重复读页后的时序；通用 facade 替身同步参数并保留默认断言。没有删除用例、增加 skip 或弱化断言。
+
+验证：`python -m unittest discover -s tests/test_workflows -q` 153 方法通过；`python -m unittest discover -s tests -q` 559 方法通过（530 执行、29 项因缺本机回放语料 skip，skip 不算覆盖通过）；`git diff --check` 无错误。预计每批节省初始读取约 8–11 秒、内部重复 XML/截图约 5–7 秒、筛选视觉约 7.7 秒，合计约 20–25 秒；各项受读屏与模型波动影响，不能视为精确相加的实测收益。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像；未实机验证，收益待真机 journal 复测。

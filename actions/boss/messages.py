@@ -1381,10 +1381,25 @@ def restore_conversation_filter(
     original_active: bool,
     deadline: float,
     operation_id: str,
+    before: ListPage[ConversationSummary] | None = None,
 ) -> ListPage[ConversationSummary]:
-    """恢复运行前筛选状态；只在原列表未筛选时单击一次取消控件。"""
+    """恢复原筛选状态；核对前台后复用列表证据，取消后仍新读列表验证。"""
 
-    listing = _read_list_snapshot(actions, deadline, operation_id)
+    listing = None
+    if (before is not None and before.page is not None
+            and before.page.kind == PageKind.MESSAGES and before.ui_xml):
+        try:
+            foreground = actions.device.get_foreground_app(
+                timeout_s=_remaining(actions, deadline, operation_id, before.page),
+                parent_operation_id=operation_id,
+            )
+        except DeviceError:
+            foreground = None
+        if (foreground is not None and foreground.package == actions.boss_package
+                and foreground.activity == before.page.activity):
+            listing = before
+    if listing is None:
+        listing = _read_list_snapshot(actions, deadline, operation_id)
     if original_active:
         if listing.filter_active is not True:
             raise _error(actions, "filter_original_state_changed", operation_id, listing.page)
@@ -1396,11 +1411,17 @@ def restore_conversation_filter(
             listing, filter_mode="all", filter_source="unfiltered",
             status_evidence=listing.status_evidence + ("original_unfiltered_state_restored",),
         )
-    page, xml = _read_page(actions, deadline, operation_id)
-    _require_messages(actions, page, operation_id)
-    if xml is None:
-        raise _error(actions, "invalid_page", operation_id, page)
-    point = _unique_control_point(xml, "tv_filter", "取消筛选")
+    page, xml = listing.page, listing.ui_xml
+    try:
+        point = _unique_control_point(xml, "tv_filter", "取消筛选") if xml else None
+    except ET.ParseError:
+        point = None
+    if point is None:
+        page, xml = _read_page(actions, deadline, operation_id)
+        _require_messages(actions, page, operation_id)
+        if xml is None:
+            raise _error(actions, "invalid_page", operation_id, page)
+        point = _unique_control_point(xml, "tv_filter", "取消筛选")
     if point is None:
         # 取消控件可能被仍展开的筛选面板遮挡：下一层 BACK 后重读一次再定位。
         point, page, xml = _recover_cancel_control(
@@ -1412,6 +1433,7 @@ def restore_conversation_filter(
     try:
         restored = _read_list_snapshot(
             actions, deadline, operation_id, filter_source="unfiltered",
+            include_screenshot=False,
         )
     except BossActionError as error:
         error.effect_may_have_occurred = True

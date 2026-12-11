@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-11 批量收尾读取复用（离线完成，未实机）：`unread_messages._read_message_list(..., include_screenshot=True)` 在普通及恢复重读中均透传该选项。`unread_graph.return_list` 使用 False，把完整 `ListPage` 留在 runtime scratch，图状态仅存随机 `filter_listing_handle`，正常返回与 `conversation_limit` 均传递；继续扫描前释放旧证据。`restore_filter` 取出有效 ListPage 传给动作 before，缺失/类型错误回退 None，动作结束立即释放句柄；fallback 下返回结构明确为 MESSAGES 且未筛选时跳过截图与模型审核，always 和结构不确定仍保留原视觉确认与暂停原因，成功照旧计 filter_restored、写检查点。未改变扫描、身份、授权、点击或 unknown 合同。工作流新增 6 方法、20 场景（19 个参数场景及 1 个独立场景），专项 `python -m unittest discover -s tests/test_workflows -q` 153 方法通过；全量 559 方法通过（29 skip）。预计每批节省约 20–25 秒，未操作手机/真实模型/正式库/画像，未实机验证。
+
 2026-12-11 完整批量实机：`unread-messages --max-conversations 1` 在真机消费一个新未读会话，`resume_already_sent` 按明确系统行（对方已同意/已发送/已查看附件简历）判定简历已完成并跳过重复点击，换微信/换电话执行、文字回复送达、未读筛选恢复；`unresolved_pending` 归零。模型端点默认 `Python-urllib` UA 曾被 Cloudflare 1010 拒绝，`llm/client.py` 已显式使用 `job-agent/1.0`。
 
 2026-12-11 顶部入口结构判定提速：`unread_graph.py` 的 `_read_structural_top_entry` 复用 `read_conversation(expected_ref=ref)` 的聊天页/身份核验，只追加一次 XML 读取分类；结构明确可执行时不采集未使用的入口帧，点击证据、点击后采集、确认与记账合同保持。每个顶部动作减少一次 `inspect_page` 和一次 `_capture`；2026-12-11 真机实测 `resume/wechat/phone` 为 6.2/6.1/5.8 秒，三动作后结构确认 3.7 秒。回复阶段仍受慢模型与预算影响（一次 180 秒预算下 `send_text` 返回 `not_performed/timeout`），`send_text` 读屏未调整。

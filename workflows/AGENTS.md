@@ -2,6 +2,8 @@
 
 # workflows 目录索引
 
+2026-12-11 未读批量收尾复用（离线完成，未实机）：`boss/unread_messages._read_message_list` 默认保持截图读取，可透传 `include_screenshot=False`（含恢复重读）；`boss/unread_graph.return_list` 只读结构，把列表存在 runtime scratch 并在正常/上限两条路径返回随机句柄，XML/行内容不入图状态。`restore_filter` 透传有效列表给动作 `before` 并消费句柄，fallback 对明确 MESSAGES + 未筛选的返回结构跳过视觉确认，always/不确定仍走既有审核与暂停；继续扫描时释放旧列表防止跨滚动复用。专项 153 方法、全量 559 方法通过（全量 29 项缺本机语料 skip），`git diff --check` 无错；预计节省 20–25 秒/批，未操作真机、真实模型、正式库或画像。接口与测试细节见 `boss/AGENTS.md` 和未读实施计划文末。
+
 2026-12-11 完整批量实机：`unread-messages --max-conversations 1` 消费一个新未读会话，简历按系统提示判定已完成、微信/电话执行、回复送达、筛选恢复；模型端点因默认 `Python-urllib` UA 被 Cloudflare 1010 拒绝的问题已在 `llm/client.py` 修复为 `job-agent/1.0`。
 
 2026-12-11 `boss/unread_graph.py` 清除续跑及采集成功后的失效恢复控制状态，防止目标聊天采集成功后被旧检查点导向 recover；成功后继续三路只读审核，审核 hold 仍暂停，真实设备错误保留受限恢复。恢复请求 journal 新增 `recover.request`（stage、稳定 reason），图结果增加 `recover_stage/recovery_reason/recovery_attempts`；不改变身份、unknown 或发送/删除合同。合成验证，未实机。
