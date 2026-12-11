@@ -477,6 +477,57 @@ def _failure(operation_id: str, reason: str, *, cleanup_days: int = 0) -> dict[s
     }
 
 
+@dataclass(frozen=True)
+class _ScrollStep:
+    """保存一次滚动后的视口与移动、显式边界和重叠事实，不决定阶段停止策略。"""
+
+    page: ListPage[ConversationSummary]
+    changed_false: bool
+    unchanged: bool
+    boundary_reached: bool
+    gap: bool
+
+
+def _scroll_viewport(
+    actions: Any,
+    current: ListPage[ConversationSummary],
+    *,
+    direction: str,
+    deadline: float,
+    swipe_count: int = 1,
+) -> _ScrollStep | None:
+    """用剩余总预算滚动并读取结果；预算耗尽返回 None，其余动作异常继续抛出。
+
+    单次调用只使用剩余预算，批量归位透传既有手势上限。未移动与显式边界分别
+    记录，避免把手势未生效当成到顶/到底；筛选校验和断档处理仍由各阶段决定。
+    """
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    kwargs = {"swipe_count": swipe_count} if swipe_count != 1 else {}
+    try:
+        following = actions.scroll_conversations(
+            direction, timeout_s=remaining, before=current, **kwargs,
+        )
+    except BossActionError as error:
+        if not _is_budget_timeout(error, deadline):
+            raise
+        return None
+    return _ScrollStep(
+        page=following,
+        changed_false=following.changed is False,
+        unchanged=following.changed is False or (
+            current.viewport_id is not None
+            and following.viewport_id == current.viewport_id
+        ),
+        boundary_reached=(
+            following.top_reached if direction == "up" else following.bottom_reached
+        ) is True,
+        gap=not following.overlap_refs,
+    )
+
+
 def _scroll_to_top(
     actions: Any,
     state: _ScanState,
@@ -503,25 +554,15 @@ def _scroll_to_top(
     if current.viewport_id is not None:
         seen.add(current.viewport_id)
     while current.top_reached is not True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        step = _scroll_viewport(actions, current, direction="up", deadline=deadline)
+        if step is None:
             _consume_confirmed(
                 state, confirmed, now=now, cutoff=cutoff,
             )
             return current, False, True
-        try:
-            following = actions.scroll_conversations(
-                "up", timeout_s=remaining, before=current,
-            )
-        except BossActionError as error:
-            if not _is_budget_timeout(error, deadline):
-                raise
-            _consume_confirmed(
-                state, confirmed, now=now, cutoff=cutoff,
-            )
-            return current, False, True
+        following = step.page
         _observe_filter(state, following)
-        if following.changed is False:
+        if step.changed_false:
             return following, False, False
         if following.viewport_id is not None:
             if following.viewport_id in seen:
@@ -550,30 +591,16 @@ def _scroll_to_bottom(
 
     gap = False
     while current.bottom_reached is not True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        step = _scroll_viewport(actions, current, direction="down", deadline=deadline)
+        if step is None:
             return current, False, gap, False, True
-        previous = current
-        try:
-            following = actions.scroll_conversations(
-                "down", timeout_s=remaining, before=current,
-            )
-        except BossActionError as error:
-            if not _is_budget_timeout(error, deadline):
-                raise
-            return current, False, gap, False, True
+        following = step.page
         _consume_page(
             state, following, now=now, cutoff=cutoff,
         )
-        unchanged = following.changed is False or (
-            previous.viewport_id is not None
-            and following.viewport_id == previous.viewport_id
-        )
-        if unchanged:
-            return following, following.bottom_reached is True, gap, (
-                following.bottom_reached is not True
-            ), False
-        if not following.overlap_refs:
+        if step.unchanged:
+            return following, step.boundary_reached, gap, not step.boundary_reached, False
+        if step.gap:
             gap = True
         current = following
     return current, True, gap, False, False
@@ -895,30 +922,20 @@ def _seek_oldest(
         return current, False, "oldest_boundary_unverified"
     state.scan.page = current.page or state.scan.page
     while current.bottom_reached is not True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        step = _scroll_viewport(
+            actions, current, direction="down", deadline=deadline,
+            swipe_count=_SEEK_OLDEST_SWIPES_PER_BATCH,
+        )
+        if step is None:
             return current, False, "budget_exhausted"
-        try:
-            following = actions.scroll_conversations(
-                "down", timeout_s=remaining, before=current,
-                swipe_count=_SEEK_OLDEST_SWIPES_PER_BATCH,
-            )
-        except BossActionError as error:
-            if not _is_budget_timeout(error, deadline):
-                raise
-            return current, False, "budget_exhausted"
+        following = step.page
         state.scan.page = following.page or state.scan.page
         reason = _filter_state_reason(following)
         if reason is not None:
             return following, False, reason
         if not _is_messages_page(following):
             return following, False, "oldest_boundary_unverified"
-        unchanged = following.changed is False or (
-            current.viewport_id is not None
-            and following.viewport_id == current.viewport_id
-        )
-        bottom = following.bottom_reached is True
-        if unchanged and not bottom:
+        if step.unchanged and not step.boundary_reached:
             return following, False, "oldest_boundary_unverified"
         current = following
     return current, True, None
@@ -978,22 +995,6 @@ def _pending_followup_reason(
     if ref.identity_ambiguous:
         return None
     return cleanup_pending_followup_for_ref(ctx.connection, ref)
-
-
-def _settled_result(*, top_proven: bool, gap: bool) -> tuple[bool, str]:
-    """从最旧端向较新遍历到边界时判断能否声明完整扫描。
-
-    只有新方向边界视口显式带 B3 顶部标记（`top_reached=True`）才算到达最新端；
-    没有显式标记时保守返回 `top_not_verified`，不得宣称完整。出现断档时返回
-    `viewport_gap`。这里的“完整”仍只覆盖 BOSS 当前可加载范围（约 30 天可见
-    历史），不证明更早历史已扫描。
-    """
-
-    if gap:
-        return False, "viewport_gap"
-    if not top_proven:
-        return False, "top_not_verified"
-    return True, "complete"
 
 
 def _after_view(
@@ -1103,34 +1104,23 @@ def _delete_by_screen(
         if current.top_reached is True:
             # 本屏已处理且无候选、又显式到达最新端：单遍遍历完整（范围仍限于
             # BOSS 当前约 30 天可见历史）。
-            return _settled_result(top_proven=True, gap=False)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+            return True, "complete"
+        step = _scroll_viewport(actions, current, direction="up", deadline=deadline)
+        if step is None:
             return False, "budget_exhausted"
-        try:
-            following = actions.scroll_conversations(
-                "up", timeout_s=remaining, before=current,
-            )
-        except BossActionError as error:
-            if not _is_budget_timeout(error, deadline):
-                raise
-            return False, "budget_exhausted"
+        following = step.page
         filter_reason = _filter_state_reason(following)
         if filter_reason is not None:
             return False, filter_reason
         if not _is_messages_page(following):
             return False, "unsupported_page"
-        unchanged = following.changed is False or (
-            current.viewport_id is not None
-            and following.viewport_id == current.viewport_id
-        )
-        if unchanged:
-            if following.top_reached is True:
-                return _settled_result(top_proven=True, gap=False)
+        if step.unchanged:
+            if step.boundary_reached:
+                return True, "complete"
             # 向较新方向已滚不动但没有显式最新端标记：只能报告顶部未证，
             # 已删除的计数保留在 state 中，结果为 partial/stopped。
             return False, "top_not_verified"
-        if not following.overlap_refs:
+        if step.gap:
             # 相邻视口没有可核对重叠即存在断档：停止，不跳屏继续删除。
             return False, "viewport_gap"
         current = following
