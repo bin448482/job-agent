@@ -80,6 +80,7 @@ def classify_frame(
     """调用视觉模型并只返回经过严格格式校验的类别字段。"""
     def strict_transport(url: str, headers: Any, body: bytes, timeout: float) -> tuple[int, bytes]:
         """拒绝客户端兼容层会放宽接受的 fenced JSON 或额外说明文本。"""
+        frame["prescreen_attempted"] = True
         status, response_body = (transport or _urllib_transport)(url, headers, body, timeout)
         if not 200 <= status < 300:
             return status, response_body
@@ -134,12 +135,13 @@ def apply_prediction(
 
 
 def _eligible_frames(catalog: dict[str, Any], corpus_root: Path) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """返回配对 PNG、完整前台信息存在且可读取的目标分层帧。"""
+    """返回尚未尝试、配对文件和前台信息齐全的 inferred 目标分层帧。"""
     selected = []
     for run in catalog["runs"]:
         for frame in run["frames"]:
             foreground = frame.get("foreground")
             if (frame.get("label_confidence") != "inferred"
+                    or frame.get("prescreen_attempted") is True
                     or frame.get("pair_status") != "paired" or not isinstance(foreground, dict)
                     or not foreground.get("package") or not foreground.get("activity")
                     or frame.get("page_type") not in {"messages", "other"}):
@@ -239,11 +241,19 @@ def run_prescreen(
         _write_json(report_path, report)
         return report
 
+    def classify_and_save(frame: dict[str, Any], files: dict[str, Any]) -> tuple[str, dict[str, str] | None]:
+        """仅在实际进入传输后持久化尝试标记，包含失败和探测提前退出。"""
+        try:
+            return classify_frame(
+                frame, files["png"].read_bytes(), selected_settings, transport=transport
+            )
+        finally:
+            if frame.get("prescreen_attempted") is True:
+                _write_json(catalog_path, data)
+
     outcomes: list[dict[str, Any]] = []
     first_frame, first_files = sampled[0]
-    first_prediction_status, first_prediction = classify_frame(
-        first_frame, first_files["png"].read_bytes(), selected_settings, transport=transport
-    )
+    first_prediction_status, first_prediction = classify_and_save(first_frame, first_files)
     report["model_call_count"] = 1
     if first_prediction_status != "success" or first_prediction is None:
         report["failure_count"] = int(first_prediction_status != "rejected_format")
@@ -261,9 +271,7 @@ def run_prescreen(
         if index == 0:
             status, prediction = first_prediction_status, first_prediction
         else:
-            status, prediction = classify_frame(
-                frame, files["png"].read_bytes(), selected_settings, transport=transport
-            )
+            status, prediction = classify_and_save(frame, files)
             report["model_call_count"] += 1
         if status == "rejected_format":
             report["rejected_format_count"] += 1
