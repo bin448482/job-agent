@@ -296,6 +296,8 @@ def _template_step(target: Path, source: Path, *, empty_profile_facts: bool = Fa
             if not isinstance(document, dict) or not isinstance(document.get("facts"), list):
                 return _step(f"fix.template.{target.name}", "failed", "The tracked profile template is invalid; no profile was created.")
             document["facts"] = []
+            # 模板招呼含“虚构示例”字样，空画像不得继承(与 profile init 一致)。
+            document.pop("new_job_greeting", None)
             content = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         created = _create_file_if_missing(target, content)
     except FileNotFoundError:

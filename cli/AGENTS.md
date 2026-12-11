@@ -45,7 +45,7 @@ python -m cli profile render [--profile PATH] [--template default|timeline|moder
 python -m cli profile pending [--db PATH] [--item ITEM] [--profile PATH] [--out FILE]
 ```
 
-纯本地、不调用模型/设备；`init` 与 `doctor fix` 同源模板且不覆盖已有文件，`apply` 只经显式确认转 `answerable`，`render` 只生成派生 HTML/JSON，`pending` 复用 inbox 问题生成并写模板（答案经既有 `inbox supplement --answers-file` 回写）。详见 `docs/job-agent_画像初始化与增量补充_设计说明.md`。
+纯本地、不调用设备；`init` 与 `doctor fix` 同源模板且不覆盖已有文件，`apply` 只经显式确认转 `answerable`，`render` 只生成派生 HTML/JSON，`pending` 复用 inbox 问题生成并写模板（答案经既有 `inbox supplement --answers-file` 回写）。P2 `profile extract [--db PATH] [--profile PATH] [--limit N]` 为独立命令：仅从人工已核验答复调用受限 LLM 抽取待确认候选（数字溯源、台账只抽一次），输出完整候选快照，仍须经 `apply` 显式确认。详见 `docs/job-agent_画像初始化与增量补充_设计说明.md`。
 
 ### doctor（诊断工具）
 ```

@@ -90,9 +90,10 @@ python -m cli profile import --from data/resume-input.md --profile llm/profile/a
 python -m cli profile apply --candidates data/profile/candidates.json --confirm-ids imp_xxx --profile llm/profile/alice.local.json
 python -m cli profile render --profile llm/profile/alice.local.json --template modern
 python -m cli profile pending --db data/alice.sqlite3 --profile llm/profile/alice.local.json
+python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alice.local.json
 ```
 
-`import` 只接受约定标题合同的 Markdown/文本或 `ResumeData` JSON 并产出全待确认候选；`apply` 只经显式 `--confirm-ids`/`--confirm-all` 转可答，未确认保持 `needs_human`。工作流可用 `--profile PATH` 指定画像（`new-jobs`/`unread-messages`/`unread-reply`/`inbox show`），建议每人使用独立画像与业务库。
+`import` 只接受约定标题合同的 Markdown/文本或 `ResumeData` JSON 并产出全待确认候选；`apply` 只经显式 `--confirm-ids`/`--confirm-all` 转可答，未确认保持 `needs_human`。`extract` 只从人工已核验答复抽取待确认候选并输出完整快照（仍须经 `apply` 确认保留条目与选中条目）。工作流可用 `--profile PATH` 指定画像（`new-jobs`/`unread-messages`/`unread-reply`/`inbox show`），建议每人使用独立画像与业务库。
 
 `reply` 命令即本条授权：UTF-8 文件中的原文及换行保持不变，不追加披露、不二次确认；拒绝空白文本。每次发送重新核对目标入站，只发送一次。成功后将同会话最新入站的 pending 记为 answered，更早片段记为 superseded；未知发送保留审计，不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；`dismiss` 仍可用于人工收尾。
 

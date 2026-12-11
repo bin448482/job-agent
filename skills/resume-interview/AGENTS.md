@@ -2,7 +2,7 @@
 
 本目录保存简历三入口访谈与本机画像沉淀 skill，不包含运行代码或真实个人资料。
 
-- `SKILL.md`：三入口确认与画像沉淀、canonical ResumeData JSON 更新/追加、HR 追问补充闭环、中文写作方法论（亮点/自我介绍、四行 STAR、JD 选材、证据归属、BOSS 可选交付）、default/timeline/modern 版式合同与 vendor 只读参考；交付自检及 JSON/HTML 本机路径约定。
+- `SKILL.md`：新用户引导（画像路径与最小业务配置、`profile init`、doctor 预检收尾）、三入口确认与画像沉淀、canonical ResumeData JSON 更新/追加、HR 追问补充闭环（`profile pending` 汇总 + 既有 `inbox supplement` 回写）、中文写作方法论（亮点/自我介绍、四行 STAR、JD 选材、证据归属、BOSS 可选交付）、default/timeline/modern 版式合同与 vendor 只读参考；交付自检及 JSON/HTML 本机路径约定。落盘与渲染的 canonical 入口为 `profile import/apply/render` CLI，底层仍是 `apply_resume_data`/`render_resume_html`。
 - `references/sources.md`：外部 skill 的可用性、MIT 中文方法来源（OfferHunter / LLMInternSkill）、内置中文样式与 vendor 取舍、不采用 LaTeX 的原因及使用边界，不是执行授权。
 - `references/vendor/AGENTS.md`：第三方参考包索引与许可/脱敏说明。
 - `references/vendor/offer-toolkit/`：`yanliudesign/offer-toolkit-skill` 的 `resume-skill` 副本（MIT），含 12 套 HTML 模板、schema、prompts 与写作指南；只读参考，不写入画像。

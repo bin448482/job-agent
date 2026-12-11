@@ -23,6 +23,9 @@ from .schemas import (
 )
 from .resume_html import render_resume_html
 from .resume_import import parse_resume_markdown, section_for_heading
+from .profile_extract import (
+    ProfileExtractInput, ProfileExtractResult, extract_profile_candidates,
+)
 from .resume_data import (
     ResumeData,
     ResumeDataDiff,
@@ -68,6 +71,7 @@ __all__ = [
     "PromptValidation", "ProjectedFact",
     "check_llm_preflight", "load_profile", "project_profile", "validate_prompt_file",
     "render_resume_html", "parse_resume_markdown", "section_for_heading",
+    "ProfileExtractInput", "ProfileExtractResult", "extract_profile_candidates",
     "ResumeData", "ResumeDataDiff", "ResumeEntry", "SupplementQuestion",
     "apply_resume_data", "diff_resume_data", "facts_from_resume_data",
     "resume_data_from_profile", "supplement_questions",

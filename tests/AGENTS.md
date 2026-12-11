@@ -19,6 +19,7 @@
 - `test_llm_visual_review.py` 覆盖逐帧视觉审核、输入任务和业务数据、控件绑定、观察校验与动作路由。
 - `test_llm_resume_html.py`：纯合成画像的单文件 HTML 简历合同，覆盖固定板块顺序、order 稳定排序/None 兜底、未指定板块归 other、受限和指针事实排除、空板块省略、topic/text 转义、无外部引用、确定性/输入不变及虚构画像模板加载。目标命令：`python -m unittest tests.test_llm_resume_html -v`；不读取本机真实画像，不替代浏览器打印或 ATS 实测。
 - `test_llm_resume_import.py`：标题合同 Markdown 解析为全待确认候选的合成合同（板块映射优先级、稳定 ID、续行、联系方式拒绝、500 条上限）。目标命令：`python -m unittest tests.test_llm_resume_import -v`。
+- `test_llm_profile_extract.py`：人工答复候选抽取适配器合同（数字溯源过滤、文本去重、错误透传、无效输出稳定码）。目标命令：`python -m unittest tests.test_llm_profile_extract -v`。
 - `testdata/resume_profile_golden.json`：简历渲染的纯合成黄金画像与最小板块预期，覆盖七板块、显式/隐式 other、order 和 None 排序、三种 handling、指针、transfer、HTML 特殊字符及空奖项板块；其中人物、机构、项目、奖项、数字与时间均为虚构。
 - `test_llm_resume_html.py` 另检查 `skills/resume-interview/SKILL.md` 的 YAML 前言必需字段、三入口及唯一画像/确认后可答规则；仅使用标准库文本断言，不调用模型。
 

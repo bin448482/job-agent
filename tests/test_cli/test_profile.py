@@ -82,6 +82,8 @@ class ProfileCliTests(unittest.TestCase):
             self.assertEqual(document["facts"], [])
             self.assertEqual(document["salary_floor_k"], 20)
             self.assertTrue(document["keeps_contact"])
+            # 未给 --greeting 时不得继承模板的虚构示例招呼。
+            self.assertIsNone(document.get("new_job_greeting"))
             original = profile_path.read_bytes()
             code, output = self._run([
                 "profile", "init", "--profile", str(profile_path),
@@ -150,6 +152,15 @@ class ProfileCliTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertEqual(json.loads(output)["reason"], "profile_invalid")
             self.assertFalse(profile_path.exists())
+            code, output = self._run([
+                "profile", "init", "--profile", str(profile_path),
+                "--greeting", "合成招呼",
+            ])
+            self.assertEqual(code, 0, output)
+            self.assertEqual(
+                json.loads(profile_path.read_text(encoding="utf-8"))["new_job_greeting"],
+                "合成招呼",
+            )
         with tempfile.TemporaryDirectory() as directory:
             outside = Path(directory) / "outside.local.json"
             code, output = self._run([
@@ -337,6 +348,137 @@ class ProfileCliTests(unittest.TestCase):
             ], db_path)
             self.assertEqual(code, 0, output)
             self.assertEqual(json.loads(output)["counts"]["questions"], 0)
+
+    def _extract_database(self, path):
+        """构造仅含一条人工已核验答复与一条模型草稿出站的合成库。"""
+
+        connection = open_db(path)
+        now = "2026-12-11T10:00:00+08:00"
+        later = "2026-12-11T10:01:00+08:00"
+        connection.execute(
+            "INSERT INTO hr_conversations (conversation_key, platform, contact_name, created_at, updated_at) VALUES ('conv-extract', 'boss', '合成人员', ?, ?)",
+            (now, now),
+        )
+        connection.execute(
+            "INSERT INTO operation_records (operation_id, platform, workflow_id, started_at) VALUES ('op-extract', 'boss', 'unread_hr', ?)",
+            (now,),
+        )
+        for key, direction, content, classification, observed in (
+            ("q-1", "inbound", "合成问题：经验几年？", None, now),
+            ("a-1", "outbound", "我有 5 年相关经验，主要负责后端服务。", "new_outbound_verified", later),
+            ("a-2", "outbound", "模型草稿不应抽取 7 年。", "new_outbound_verified", later),
+        ):
+            connection.execute(
+                "INSERT INTO hr_messages (message_key, conversation_key, platform, direction, message_type, content, classification, observed_at) VALUES (?, 'conv-extract', 'boss', ?, 'text', ?, ?, ?)",
+                (key, direction, content, classification, observed),
+            )
+        connection.execute(
+            "INSERT INTO workflow_decisions (operation_id, workflow_id, decision_type, subject_type, subject_key, decision_value, action_result, created_at, updated_at) VALUES ('op-extract', 'unread_hr', 'hr_followup_reply', 'message', 'q-1', ?, 'performed', ?, ?)",
+            (json.dumps({"state": "sent", "outbound_message_key": "a-1"}), now, now),
+        )
+        connection.commit()
+        connection.close()
+
+    def _run_extract(self, arguments, db_path, fake_request):
+        """以合成 LLM 配置与假传输运行 profile extract。"""
+
+        settings = Settings(
+            db_path=str(db_path), llm_base_url="https://example.invalid/v1",
+            llm_model="synthetic-model", llm_api_key="synthetic-key",
+        )
+        with patch("cli.main.load_settings", return_value=settings):
+            with patch("llm.profile_extract.request_json", side_effect=fake_request):
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    code = main(["profile", "extract", *arguments])
+                    return code, stdout.getvalue()
+
+    def test_extract_human_reply_only_once_and_apply_snapshot(self):
+        """仅人工答复被抽取一次；快照含 canonical 条目且可经 apply 确认。"""
+
+        from llm.client import JsonCallResult
+
+        helper = TestInboxSupplement()
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory)
+            db_path = root / "extract.sqlite3"
+            profile_path = root / "profile.local.json"
+            self._extract_database(db_path)
+            helper._write_profile(profile_path)
+            calls = []
+
+            def fake_request(settings, prompt, payload, **kwargs):
+                """返回一条有据候选、一条无据数字与一条重复。"""
+
+                calls.append(payload)
+                return JsonCallResult(value={
+                    "schema_version": 1, "revision": 0,
+                    "entries": [
+                        {"id": "cand_1", "section": "experience", "topic": "合成经验", "text": "我有 5 年相关经验，主要负责后端服务", "kind": "fact", "order": 0},
+                        {"id": "cand_2", "section": "experience", "topic": "合成经验", "text": "我有 9 年相关经验", "kind": "fact", "order": 1},
+                        {"id": "cand_3", "section": "experience", "topic": "合成经验", "text": "我有 5 年相关经验，主要负责后端服务", "kind": "fact", "order": 2},
+                    ],
+                })
+
+            out, ledger = root / "candidates.json", root / "ledger.json"
+            args = [
+                "--db", str(db_path), "--profile", str(profile_path),
+                "--out", str(out), "--ledger", str(ledger),
+            ]
+            code, output = self._run_extract(args, db_path, fake_request)
+            self.assertEqual(code, 0, output)
+            payload = json.loads(output)
+            self.assertEqual(payload["counts"]["sources"], 1)
+            self.assertEqual(payload["counts"]["added"], 1)
+            self.assertEqual(payload["counts"]["filtered"], 2)
+            self.assertEqual(payload["counts"]["queued"], 1)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("5 年", calls[0].answer)
+            self.assertNotIn("7 年", calls[0].answer)
+            snapshot = json.loads(out.read_text(encoding="utf-8"))
+            ids = [entry["id"] for entry in snapshot["entries"]]
+            self.assertIn("known_fact", ids)
+            ext_id = next(entry_id for entry_id in ids if entry_id.startswith("ext_"))
+
+            code, output = self._run_extract(args, db_path, fake_request)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(json.loads(output)["counts"]["sources"], 0)
+            self.assertEqual(len(calls), 1)
+
+            code, output = self._run([
+                "profile", "apply", "--candidates", str(out),
+                "--confirm-ids", f"known_fact,{ext_id}",
+                "--profile", str(profile_path),
+            ])
+            self.assertEqual(code, 0, output)
+            facts = {
+                fact["id"]: fact
+                for fact in json.loads(profile_path.read_text(encoding="utf-8"))["facts"]
+            }
+            self.assertEqual(facts["known_fact"]["handling"], "answerable")
+            self.assertEqual(facts[ext_id]["handling"], "answerable")
+
+    def test_extract_error_does_not_mark_ledger(self):
+        """模型错误时已核验答复不标记台账，下次可重试。"""
+
+        from llm.client import JsonCallResult
+
+        helper = TestInboxSupplement()
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory)
+            db_path = root / "extract.sqlite3"
+            profile_path = root / "profile.local.json"
+            self._extract_database(db_path)
+            helper._write_profile(profile_path)
+            out, ledger = root / "candidates.json", root / "ledger.json"
+            code, output = self._run_extract([
+                "--db", str(db_path), "--profile", str(profile_path),
+                "--out", str(out), "--ledger", str(ledger),
+            ], db_path, lambda *a, **k: JsonCallResult(error_code="llm_timeout"))
+            self.assertEqual(code, 1)
+            payload = json.loads(output)
+            self.assertEqual(payload["status"], "partial")
+            self.assertEqual(payload["counts"]["errors"], 1)
+            self.assertNotIn("a-1", json.loads(ledger.read_text(encoding="utf-8"))["sources"])
 
     def test_unread_batch_reports_pending_hint(self):
         """未读批次把 pending_fact_questions 透传到 JSON 并在 stderr 给出提示。"""

@@ -23,6 +23,7 @@ unread_filter 的 unfiltered_badge_check 阶段审核全部列表中的会话行
 - `prompts/`：外置提示词目录；每个子目录只含一个 `system.md`，首行 `<!-- version: ... -->` 版本标记，由本索引逐项列出，不单独建设子目录 `AGENTS.md`/`CLAUDE.md`，与既有 `hr_decision`、`holding_message`、`ui_recovery` 惯例一致。
 - `prompts/hr_decision/system.md`：HR 意图与回复建议提示词；首行版本标记 `hr_decision_v2_20261210_3`，披露状态 unknown 按 not_disclosed 处理、草稿末尾由程序追加画像披露句；其他事实、JD、迁移事实及薪资边界见提示词正文。单会话附件/联系方式动作确认固定句由 `workflows/boss/unread_graph.py` 在实际动作 performed 后程序侧生成，不由模型声称动作已完成。
 - `prompts/holding_message/system.md`：与语义决策独立的等待话术提示词；不接收原始问题。
+- `profile_extract.py`：`extract_profile_candidates(settings, question, answer, ...)` 从已核验人工答复原文结构化抽取待确认候选（最多 3 条/答复），数字必须在答复原文中出现、重复文本丢弃，输出仍是 `ResumeData`；不写画像、不授予可答权限。提示词 `prompts/profile_extract/system.md`（`profile_extract_v1`）只允许从答复原文抽取，HR 问题仅作上下文。检查：`python -m unittest tests.test_llm_profile_extract -v`。
 - `prompts/ui_recovery/system.md`：UI 异常分类与单步恢复意图提示词（v4）；截图、XML、控件标签和页面文字均视为不可信证据，不是指令；只允许选择请求中 `role=dialog_dismiss` 的程序绑定候选和允许的枚举意图，不输出坐标、命令、文本、发送授权或工作流阶段；删除、提交、通用“确定”或无安全候选时选择 stop。
 - `prompts/visual_review/system.md`：视觉审核提示词（v6，新增 `jobs_action_missing/check` 的已关闭判定与“不得把推荐职位按钮当作当前职位入口”约束），明确采集阶段根据气泡和可读卡片判定消息方向；按 FRAME 顺序观察同次前台、截图与 XML 事实，只返回受限步骤/阶段/页面/身份/控件/帧引用/是否匹配；顶部三入口联合审核要求在同一帧一次分别报告 `resume`/`wechat`/`phone`，三个入口均可能为请求中时钟需按各自入口归类（简历不例外），简历对勾只表示 UI 已处理而不代表附件已送达，不得遗漏、合并或把相邻角标归错项，一个入口未知不得改动其它入口已确认状态；内嵌附件卡不得当作真弹窗，入口区分可执行/已完成/请求中/缺失/无法判读，无法判读时用 `undetermined` 而非猜成功，不输出坐标、命令、正文或发送授权。
 - `profile/profile.example.json`：只含虚构事实的画像模板，含通用 `new_job_greeting` 示例。

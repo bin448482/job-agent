@@ -22,7 +22,7 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 - `query.py`：只读 SQLite 职位/会话查询命令。
 - `inbox.py`：本地 Inbox `list/show/dismiss` 和设备 `verify/reply`（接线见上文）；清单按公司和联系人生成展示组并保留具体 item，`show` 是 stdout 正文例外并显示当前画像披露配置，`dismiss` 经 T2 `resolve_hr_followup` 关闭选定 followup、保留原因和 operation 终态；本地三命令不创建设备，所有 Inbox 命令不调用 LLM。
 - `inbox.py` 的 `supplement` 是本地补充问题导出与答案回写：只读查询 pending followup，答案范围限制在本次生成的问题；画像和 canonical JSON 经过完整校验后写入，先备份并原子替换画像，派生 JSON 写入失败时恢复画像。补充不发送消息、不关闭 followup；followup 仍 pending，需 `reply/dismiss` 显式处理。
-- `profile.py`：纯本地画像命令组 `init/import/apply/render/pending`；不创建设备、不调用 LLM、不写业务库（`pending` 只读）。`_profile_store.py`：共享画像路径解析、Git 忽略检查、备份与原子写，`inbox supplement` 与 `profile` 共用。
+- `profile.py`：画像命令组 `init/import/apply/render/pending/extract`；不创建设备、不写业务库（`pending/extract` 只读业务库），仅 `extract` 调用受限 LLM 从人工已核验答复抽取待确认候选。`_profile_store.py`：共享画像路径解析、Git 忽略检查、备份与原子写，`inbox supplement` 与 `profile` 共用。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup` 路由到专用处理器；数据库路径覆盖仅用于未读，`--profile` 仅用于 `new-jobs`/`unread-messages`/`unread-reply`，`--action` 仅用于顶部入口，`--dry-run`/`--delete` 仅用于清理。
 - `new_jobs.py`：读取本机画像的 `new_job_greeting`（缺失/非法时用通用默认句）、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出；不校验 LLM 配置。
 - `unread_messages.py`：入口先执行 LLM/profile/prompt 共享预检，成功后才打开并校验既有 SQLite 业务库，再构建设备资源运行 `unread-messages`；失败不隐式建库。工作流返回脱敏运行期恢复摘要；CLI 不自行调用 `doctor fix`。

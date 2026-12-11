@@ -13,13 +13,26 @@ supports:
 
 # 简历访谈与资料沉淀
 
-用于从零梳理求职经历，或将用户提供的简历、外部资料整理为可确认的画像事实。三个入口全部汇入 `llm/profile/` 下同一份被忽略的本机画像（如 `candidate.local.json`），该画像是唯一长期事实源。确认后可生成 `data/resume/<姓名>-resume.json` 作为可校验、可重建的 canonical ResumeData 交换副本；它不与 profile 分别维护事实。本 skill 不授予发送权；模板是可替换的设计产物，事实与方法论不变。
+用于从零梳理求职经历，或将用户提供的简历、外部资料整理为可确认的画像事实。三个入口全部汇入 `llm/profile/` 下同一份被忽略的本机画像（如 `candidate.local.json`），该画像是唯一长期事实源。确认后由 `profile apply/render` 生成 `data/resume/<stem>-resume.json`（`<stem>` 为画像文件名去掉 `.local`）作为可校验、可重建的 canonical ResumeData 交换副本；它不与 profile 分别维护事实。本 skill 不授予发送权；模板是可替换的设计产物，事实与方法论不变。
 
 ## 开始前
 
 以仓库根目录的 `llm/schemas.py` 中 `Profile` / `ProfileFact` 为校验依据，以 `llm/profile/profile.example.json` 为虚构结构示例。以下仓库路径均相对仓库根目录，不随运行时 skill 副本位置变化。需要判断外部方案能不能用时读 [外部 skill 可用性结论](references/sources.md)，不要把来源仓库的规则直接当成本项目规则。
 
 确定用户要创建或更新的那一份本机画像；沿用已有画像路径及配置，不擅自切换另一份主数据。只读取本次任务需要且用户提供或指定的资料，不扫描其他本机画像。候选整理可在当前访谈中展示，落盘前先生成结构化 ResumeData，经确认拆为 profile facts；未确认内容标为 `needs_human`。
+
+## 新用户引导（画像尚不存在时）
+
+1. 先确定画像路径：缺省 `llm/profile/profile.local.json`；多人共用一台机器时各用 `llm/profile/<name>.local.json`，并建议各自使用独立业务库，后续命令始终带同一个 `--profile`（及 `--db`）。已有画像不重复 `init`；要换人使用默认路径须先经用户同意移走旧文件，不得擅自删除或覆盖。
+2. 初始化前问清最小业务配置：身份披露句 `disclosure`（不含联系方式）、新职位招呼 `greeting`（可选，未提供则不生成，绝不使用模板的虚构示例句）、招聘方拒绝后是否保留回复的 `keeps_contact`（默认 false）、薪资底线 `salary_floor_k`（可选，正整数、单位千，未设置不启用；它与“期望薪资”事实不同，用户不愿提供可跳过）。然后运行：
+
+   ```text
+   python -m cli profile init --profile <path> --disclosure "<披露句>" [--greeting "<招呼>"] [--keeps-contact|--no-keeps-contact] [--salary-floor-k N]
+   ```
+
+3. 按下方三个入口采集；把材料整理成约定标题合同的 Markdown，或结构化 ResumeData JSON，写到本机忽略目录后运行 `python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>` 生成全待确认候选。`import` 的 stdout 只有计数，须读取候选文件向用户完整回显后再走统一确认。
+4. 统一确认后运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写回（`--confirm-all` 仅用户明确全选时使用，并提醒数字/日期已逐项核对）；不要手工改画像 JSON 或绕过 CLI 直接落盘。
+5. 运行 `python -m cli profile render --profile <path>` 生成 HTML 与 canonical JSON，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检：`answerable_fact_count` 为 0 时明确提醒用户首次运行的个人问题只会进入待办，并点名 `years_experience`、`salary_expectation`、`interview_availability` 中尚未确认的稳定键。交付时说明后续工作流命令需重复带同一个 `--profile`（自定义路径时）。
 
 ## 三个入口
 
@@ -86,9 +99,9 @@ supports:
 3. 新事实默认 `handling="needs_human"`。只有用户确认该事实可用于回答后才改为 `answerable`；用户要求仅供内部参考时使用 `internal_only`。经转人工确认的事实记录 `source="human_confirmed"` 与实际确认时刻的 `verified_at`（建议 ISO 8601 带时区时间戳），不得预填或虚构确认状态。未确认候选不得标成人工已核验。
 4. 每条事实维护稳定 `id`、非空 `topic` 和 `text`。`id` 遵循 `^[a-z][a-z0-9_]*$`，最长 80 字符；`topic` 最长 120 字符，`text` 最长 2000 字符。先检查现有 ID，不碰撞、不因措辞变化重新编号。重复或近似事实先披露差异并请用户决定是否合并，确认后沿用存留事实的 ID；冲突未决不静默覆盖，也不新增一条矛盾的可答事实。
 5. 使用下表设置 `section` / `order`。`order` 是非负整数，只在同板块内排序；新增事实排在该板块尾部，已有事实重排须用户确认。旧事实缺少排序值时先展示排序方案，不擅自重排。字段兼容旧画像而可缺省，本次新增简历事实应明确归类。
-6. 保持 `schema_version=1`、`source.kind="fact_list_markdown"` 及现有画像配置。按现有修订方式推进 `source.revision`，变更事实记录对应的非负 `source_revision`，且不得大于画像 revision；不顺带修改身份披露、固定招呼或其他业务配置。事实总数不得超过 500，不能为满足上限静默删除旧事实。
-7. 写入前用 `Profile` 校验完整候选画像；通过后再替换原画像，避免校验失败或中途写入破坏已有文件。向用户说明确认后哪些事实可答、哪些仍待补，再进入渲染。这里是本机资料整理，不调用真实业务工作流。
-8. 统一确认并写入 profile 后，调用 `resume_data_from_profile(profile)` 生成 canonical ResumeData JSON，写入忽略目录 `data/resume/<姓名>-resume.json`。向用户同时回报相对路径和绝对路径，并说明 JSON 是供后续 LLM 对话引用的结构化副本，profile 仍是唯一长期事实源。
+6. 保持 `schema_version=1`、`source.kind="fact_list_markdown"`。更新既有画像时不顺带修改身份披露、固定招呼、`keeps_contact` 或薪资底线；新建画像时这些业务配置只在“新用户引导”初始化阶段经用户确认设置，之后变更须单独确认。`source.revision`/`source_revision` 由 `profile apply` 的写回管线推进，不要手工改号。事实总数不得超过 500，不能为满足上限静默删除旧事实。
+7. 统一确认后走 canonical 写回：运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>`。它先校验完整新画像，再备份、原子替换画像并生成 canonical JSON，失败时恢复画像；不要手工编辑画像 JSON 或绕过 CLI 落盘。向用户说明确认后哪些事实可答、哪些仍待补，再进入渲染。这里是本机资料整理，不调用真实业务工作流。
+8. `profile apply` 已生成 canonical ResumeData JSON 到 `data/resume/<stem>-resume.json`；再用 `profile render` 生成 HTML。向用户同时回报相对路径和绝对路径，并说明 JSON 与 HTML 都是派生副本，profile 仍是唯一长期事实源。
 
 | `section` | 内容与边界 |
 |---|---|
@@ -106,21 +119,23 @@ supports:
 
 ## 渲染与成品边界
 
-先完成结构化和确认，再调用本地渲染生成 HTML：规范接口是 `llm.resume_html.render_resume_html(profile, *, template="default") -> str`，输入经过校验的 `Profile`，输出单文件 HTML 文本。省略 `template` 与原调用完全兼容。HTML、canonical JSON 与模型 profile 投影必须同源于同一批已确认事实；若三者不一致，以 profile 为准并重新生成另外两者。
+先完成结构化和确认，再运行 canonical 命令渲染：`python -m cli profile render [--profile <path>] [--template default] [--out <DIR>]`，生成 HTML 与 canonical JSON 并回报路径。其底层规范接口仍是 `llm.resume_html.render_resume_html(profile, *, template="default") -> str`（输入经过校验的 `Profile`，输出单文件 HTML 文本，省略 `template` 与原调用兼容）。HTML、canonical JSON 与模型 profile 投影必须同源于同一批已确认事实；若三者不一致，以 profile 为准并用 `profile render` 重新生成另外两者。
 
 只将用户已确认用于展示的事实用于成品，未确认或内部备注不应泄露。HTML 与 ResumeData JSON 都是派生内容：直接改 HTML 或 JSON 不改变画像事实，也不扩大模型可回答范围；若内容修改涉及事实，回到同一画像走更新与确认。模型回复继续仅使用 `handling="answerable"` 的现有投影。按 JD 调整只能选择、突出或在用户确认后重排有依据的事实，不为匹配岗位编造经历、技能或数字。
 
 ## 后续更新与追加
 
-1. 先读取用户指定的现有 profile 与 canonical JSON；JSON 缺失或与 profile 投影不一致时，以 profile 重新生成 JSON，再继续。调用 `diff_resume_data(old_data, new_data)`，逐项展示 `added`、`updated`、`removed` 差异并等待用户确认。
-2. 确认后调用 `apply_resume_data(profile, old_data, new_data, confirmed_ids=..., verified_at=...)`：追加使用新 ID；更新保留原 ID；从旧 JSON 移除的事实不物理删除，改为 `internal_only` 退役。只有明确确认可用于回答的 ID 标为 `answerable`/`human_confirmed`；未确认一律降为 `needs_human`，不得沿用旧确认标记。
-3. 应用后 profile revision 加一，再从 profile 导出 canonical JSON，并以同一 profile 重新渲染正式版 HTML。编辑版 HTML 只是草稿；改字必须经过本流程确认并回写 profile，禁止直接把编辑版内容当成事实。
+1. 先读取用户指定的现有 profile 与 canonical JSON（默认 `data/resume/<stem>-resume.json`）；JSON 缺失或与 profile 投影不一致时，先运行 `python -m cli profile render --profile <path>` 以 profile 重新生成，再继续。新材料先经 `profile import` 生成候选，完整回显候选与 canonical 条目之间的新增、更新、移除差异（必要时可用底层 `diff_resume_data(old_data, new_data)` 辅助比对）并等待用户确认。
+2. 确认后运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>`（底层仍是 `apply_resume_data` 语义，不要手工调用后自行落盘）：追加使用新 ID；更新保留原 ID；从旧 canonical 移除的事实不物理删除，改为 `internal_only` 退役。只有明确确认可用于回答的 ID 标为 `answerable`/`human_confirmed`；未确认一律降为 `needs_human`，不得沿用旧确认标记。
+3. `apply` 已推进 revision 并生成 canonical JSON；需要成品时再运行 `profile render` 以同一 profile 重新渲染正式版 HTML。编辑版 HTML 只是草稿；改字必须经过本流程确认并回写 profile，禁止直接把编辑版内容当成事实。
 
 ## HR 追问补充闭环
 
-入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。用 `python -m cli inbox supplement [--item ITEM]` 导出问题；用户回答并明确确认后，把答案保存为 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`，运行 `python -m cli inbox supplement --item ITEM --answers-file ANSWERS.json` 回写 profile 并生成 canonical ResumeData JSON。需要深挖依据时一次只问一个问题；新事实键优先沿用稳定键，例如 `years_experience`。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`；未确认答案不得标为可答。
+入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。跨会话汇总先运行 `python -m cli profile pending [--db <PATH>] [--profile <path>] --out data/profile/pending.json` 生成去重模板（单条会话也可用 `python -m cli inbox supplement [--item ITEM]` 导出问题）；用户回答并明确确认后，在模板中填入 `text` 与 `confirmed`（格式 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`），运行 `python -m cli inbox supplement --answers-file data/profile/pending.json --profile <path>` 回写 profile 并生成 canonical ResumeData JSON。需要深挖依据时一次只问一个问题；新事实键优先沿用稳定键，例如 `years_experience`。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`；未确认答案不得标为可答。
 
 补充只让后续决策能够引用这些事实，不会处理或发送当前 inbox 待办；followup 仍为 pending，待办仍须通过既有 `inbox reply` 或 `dismiss` 显式处理。若事实需要用于正式简历，再按“后续更新与追加”重渲染 HTML。
+
+人工答复可能带出新的可沉淀事实时，可定期运行 `python -m cli profile extract [--db <PATH>] [--profile <path>]`：它只从人工已核验答复（`inbox reply` 已发送记录）中抽取待确认候选，生成含 canonical 条目与新 `ext_` 条目的完整候选快照（台账保证同一答复只抽一次）。审阅快照后运行 `profile apply --candidates <快照> --confirm-ids <保留的 canonical ID…>,<选中的 ext ID…>`；未选中的条目保持 `needs_human`，不得把抽取结果当作已确认事实，也不要从未读模型草稿生成候选。
 
 ## 版式选择（default / timeline / modern + vendor 参考）
 
@@ -157,15 +172,17 @@ supports:
 - 页首亮点和一句话介绍有确认依据，动词与原型/离线/试点/上线状态一致。
 - 数字、基线、单位、范围、时间与归属和确认事实一致，团队结果未冒充个人贡献。
 - 空栏目整块剔除；示例值与占位内容全部替换或删除；联系方式只由用户在本机页首处理。
+- 新画像已运行 `doctor check --workflow unread-messages --profile <path> --json` 且预检通过；可答事实为 0 或关键稳定键缺失时已向用户明示影响。
+- 身份披露、招呼、`keeps_contact` 与薪资底线均已向用户确认；未提供招呼时画像中不存在模板虚构示例句；自定义画像路径已告知后续命令须重复带 `--profile`。
 - 成品保存在下方本机忽略路径，交付同时给出相对路径与绝对路径。
 
-所有版式的成品写到本机忽略目录：
+所有版式的成品写到本机忽略目录，文件名以 `profile render` 的输出为准（默认 `<stem>` 为画像文件名去掉 `.local`）：
 
 ```
-data/resume/<姓名>-resume-<版式>.html
+data/resume/<stem>-resume-<版式>.html
 ```
 
-> 已生成 `data/resume/<姓名>-resume-<版式>.html`（相对仓库根目录；完整路径是 <绝对路径>）。单文件，双击即可打开。
+> 已生成 `data/resume/<stem>-resume-<版式>.html`（相对仓库根目录；完整路径是 <绝对路径>）。单文件，双击即可打开。
 > 转 PDF：浏览器 Ctrl/Cmd+P → 目标选“另存为 PDF” → 边距 None 或 Default → 勾选“背景图形”。
 
 回复里必须同时给出**相对路径与绝对路径**，并说明该文件是派生展示、不是画像事实来源；后续要回复 HR 或改内容，仍回到画像走确认流程。

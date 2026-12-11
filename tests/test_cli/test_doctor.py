@@ -252,6 +252,7 @@ class DoctorCliTests(unittest.TestCase):
             first_bytes = profile_path.read_bytes()
             profile = json.loads(first_bytes)
             self.assertEqual(profile["facts"], [])
+            self.assertIsNone(profile.get("new_job_greeting"))
             self.assertEqual((root / ".env").read_text(encoding="utf-8"), (root / ".env.example").read_text(encoding="utf-8"))
             self.assertTrue((root / "data" / "evals").is_dir())
             self.assertIn("changed", {step.status for step in first_steps})

@@ -1,7 +1,7 @@
 # job-agent_画像初始化与增量补充_设计说明
 
 - 日期：2026-12-11
-- 状态：P0+P1 已离线实施（合成验证通过）；未实机验收，不构成真实画像/正式库操作结论
+- 状态：P0+P1 与 P2 独立命令版已离线实施（合成验证通过）；未实机验收，不构成真实画像/正式库操作结论
 - 适用：换人后从零建立画像；运行期自动发现缺失事实并交由人工确认
 
 ## 1. 背景
@@ -78,6 +78,7 @@
 | `cli/commands/profile.py` | 新增 `profile init/import/apply/render/pending` 子命令；只做参数校验、调用纯函数、输出单行 JSON |
 | `cli/commands/_profile_store.py`（建议） | 从 `inbox.py` 抽出共享的备份、原子写、Git 忽略检查；`inbox` 与 `profile` 共用，避免复制 |
 | `llm/resume_import.py`（建议） | 纯函数：Markdown / 文本 → 候选 `ResumeData`；不调用模型、不写文件 |
+| `llm/profile_extract.py` + `prompts/profile_extract/system.md` | P2 运行时抽取适配器：仅从人工已核验答复原文抽取待确认候选，数字溯源与去重后交 CLI 台账/快照管理 |
 | `llm/resume_data.py` | 现有确认、差异、写回语义保持不变 |
 | `llm/resume_html.py` | 现有渲染函数不变 |
 | `skills/resume-interview` | 复杂简历的语义提取入口；产出候选 ResumeData JSON 后交给 `profile apply` |
@@ -288,6 +289,20 @@ python -m cli doctor fix --workflow unread-messages --profile PATH
 - 每个使用者建议独立业务库：未读入口已支持 `--db`；`new-jobs` 目前不支持 `--db`，多人共用时需分别运行在不同工作目录或后续再评估，不在本设计内扩大范围。
 - 检查点文件按业务库派生；不同业务库天然隔离，不同画像共用同一业务库会导致会话事实混在一起，报告中明确提示。
 
+### 5.7 `profile extract`（P2，已确认边界）
+
+```text
+python -m cli profile extract [--db PATH] [--profile PATH] [--limit N]
+                              [--out data/profile/candidates-extract.json]
+                              [--ledger data/profile/extracted-ledger.json]
+```
+
+- 独立命令定期运行（手动/外部定时/agent），不耦合回复路径；处理失败不影响已完成的回复。
+- 来源仅限**人工**已核验答复：库中存在 `hr_followup_reply` 已发送决定（`performed`）且出站标记 `new_outbound_verified` 的文本出站；未读模型草稿、等待话术与固定句不作来源。问题上下文取同会话此前最新入站。
+- 运行时 LLM 受限提示词（`profile_extract_v1`）只从答复原文抽取，最多 3 条/答复；数字必须在答复原文出现，重复文本丢弃；模型错误不写台账（下次可重试），结果为 `partial`、退出码 1。
+- 台账（忽略目录 JSON，按出站键+内容哈希）保证同一答复只抽取一次；输出是**完整候选快照**（当前 canonical 条目 + 未应用队列 + 本次新条目，`ext_` 稳定 ID），因此可直接 `profile apply --candidates <快照> --confirm-ids <保留的 canonical ID…>,<选中的 ext ID…>`；未确认的 ext 条目保持 `needs_human`，绝不自动成为可答事实。
+- 只读业务库、不发送、不操作设备、不写画像；stdout 只给计数与相对路径。
+
 ## 6. 批次结束提示（P1）
 
 - 未读批次结果 JSON 新增脱敏计数：`pending_fact_questions`（本批次决定中出现的唯一 `missing_fact_keys` 数，不含问题文本）。
@@ -372,7 +387,7 @@ python -m cli doctor fix --workflow unread-messages --profile PATH
 |---|---|---|---|
 | P0 | `profile init/import/apply/render`；工作流 `--profile`；共享写盘 helper | 现有 `resume_data`、`resume_html`、`preflight` | 单测 + 合成端到端 |
 | P1 | `profile pending`；未读批次 `pending_fact_questions` 计数与 stderr 提示 | P0、现有 `hr_followup` | 单测 + 合成库 |
-| P2（本期不实施、未来项） | 从已核验的 `inbox reply` 或未读回复中抽取候选事实，进入确认队列 | P1、新的抽取与去重设计 | 需重新评估隐私与幻觉风险；本次完成范围仅 P0+P1 |
+| P2（已实施独立命令版） | `profile extract` 从人工已核验答复抽取待确认候选进入完整快照队列；不自动写可答、不耦合回复路径 | `llm/profile_extract.py`、台账、数字溯源过滤 | 合成测试通过（仅人工来源、只抽一次、错误不标记）；未实机/真实模型验证 |
 
 ## 12. 风险与替代方案
 
@@ -414,4 +429,5 @@ python -m cli doctor fix --workflow unread-messages --profile PATH
 - 复用既有机制而不复制：模板同源 `profile.example.json`、确认写回复用 `apply_resume_data` 与共享 `_profile_store`（由 `inbox supplement` 抽出）、渲染复用 `render_resume_html`、待补复用 `_supplement_questions`，答案仍经既有 `inbox supplement --answers-file`。
 - `new-jobs`/`unread-messages`/`unread-reply`/`inbox show` 支持 `--profile`；`unread-messages` 结果带 `pending_fact_questions` 并在批次结束时向 stderr 提示 `profile pending`。
 - 合成验证：`tests.test_llm_resume_import` 6 项、`tests.test_cli.test_profile` 9 项通过；CLI 相关（`test_main`/`test_workflow`/`test_profile`/`test_llm_resume_html`）138 项、`test_workflows` 159 项通过。未操作真实手机、真实画像、正式业务库或真实模型；未实机验收。
+- P2（2026-12-11）：新增 `profile extract` 独立命令与 `llm/profile_extract.py`/`prompts/profile_extract/system.md`（`profile_extract_v1`）——仅人工已核验答复为来源、LLM 结构化抽取、数字溯源与去重、台账只抽一次、输出完整候选快照（canonical+队列+`ext_` 新条目）；候选仍须经 `profile apply` 显式确认，错误不标记台账。`tests.test_llm_profile_extract` 3 项与 `test_profile` 抽取场景通过；未操作真实模型/设备/正式库，未实机验收。
 - 收尾补强（2026-12-11）：`doctor check/fix --profile` 已打通既有 `workflow_profile_path`；`apply --confirm-all` 与 `render` 结果带提示 `notice`（不新增数字门槛）；候选边界仅剥离已知权限字段并忽略取值、其余未知字段严格拒绝；补测非法薪资底线、仓库外路径、输出未忽略、退役、`--confirm-all` 提示与写盘回滚，以及图运行时待补事实集合。全量回归中既有回放语料 1 项失败与本次无关（见 `tests/AGENTS.md` 既有记录），`doctor` 既有调用断言已同步新参数。

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -120,6 +121,9 @@ def _init(args: Any) -> int:
     document["identity"] = identity
     if getattr(args, "greeting", None):
         document["new_job_greeting"] = args.greeting
+    else:
+        # 模板招呼含“虚构示例”字样，未显式提供时不得成为真实发送文案。
+        document.pop("new_job_greeting", None)
     if getattr(args, "keeps_contact", None) is not None:
         document["keeps_contact"] = bool(args.keeps_contact)
     if getattr(args, "salary_floor_k", None) is not None:
@@ -366,13 +370,225 @@ def _pending(args: Any) -> int:
     )
 
 
+def _extract(args: Any) -> int:
+    """从仅人工的已核验答复抽取待确认候选并生成完整候选快照；不写画像。"""
+
+    subcommand = "extract"
+    profile_path = _profile_path(args)
+    profile = _load_profile(profile_path)
+    if profile is None:
+        return _fail(subcommand, "profile_invalid")
+    limit = getattr(args, "limit", 10)
+    if type(limit) is not int or limit <= 0:
+        return _fail(subcommand, "profile_arguments_invalid")
+    settings = getattr(args, "settings", None)
+    if settings is None:
+        return _fail(subcommand, "llm_config_missing")
+    from llm.client import validate_llm_settings
+
+    config_error = validate_llm_settings(settings)
+    if config_error:
+        return _fail(subcommand, config_error)
+    out = resolve_path(
+        getattr(args, "out", None),
+        Path.cwd() / "data" / "profile" / "candidates-extract.json",
+    )
+    ledger_path = resolve_path(
+        getattr(args, "ledger", None),
+        Path.cwd() / "data" / "profile" / "extracted-ledger.json",
+    )
+    if not is_git_ignored(out) or not is_git_ignored(ledger_path):
+        return _fail(subcommand, "profile_out_not_ignored")
+    if out.resolve() == profile_path.resolve() or ledger_path.resolve() == profile_path.resolve():
+        return _fail(subcommand, "profile_arguments_invalid")
+
+    from llm.profile_extract import extract_profile_candidates
+    from llm.resume_data import ResumeData, resume_data_from_profile
+
+    # 先载入未应用队列与台账；损坏时不调用模型、不覆盖已有派生文件。
+    canonical = resume_data_from_profile(profile)
+    queued_existing: list[Any] = []
+    try:
+        if out.exists():
+            value, _ = _normalize_candidates(
+                json.loads(out.read_text(encoding="utf-8")),
+            )
+            previous = ResumeData.model_validate(value)
+            queued_existing = [
+                entry for entry in previous.entries
+                if entry.id not in {item.id for item in canonical.entries}
+            ]
+    except Exception:
+        return _fail(subcommand, "profile_write_failed", 1)
+    ledger: dict[str, Any] = {}
+    try:
+        if ledger_path.exists():
+            document = json.loads(ledger_path.read_text(encoding="utf-8"))
+            if isinstance(document, dict) and isinstance(document.get("sources"), dict):
+                ledger = dict(document["sources"])
+            else:
+                return _fail(subcommand, "profile_ledger_invalid", 1)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return _fail(subcommand, "profile_ledger_invalid", 1)
+
+    from database.queries import open_db
+
+    db_value = getattr(args, "db", None) or getattr(settings, "db_path", None)
+    if not db_value:
+        return _fail(subcommand, "database_unavailable", 1)
+    connection = None
+    sources: list[dict[str, Any]] = []
+    try:
+        connection = open_db(db_value, initialize=False, create=False)
+        connection.execute("PRAGMA query_only = ON")
+        human_keys: list[str] = []
+        for row in connection.execute(
+            """SELECT decision_value FROM workflow_decisions
+               WHERE workflow_id = 'unread_hr' AND decision_type = 'hr_followup_reply'
+               AND action_result = 'performed' ORDER BY id"""
+        ):
+            try:
+                payload = json.loads(row[0])
+            except (TypeError, ValueError):
+                continue
+            key = payload.get("outbound_message_key") if isinstance(payload, dict) else None
+            if isinstance(key, str) and key and key not in human_keys:
+                human_keys.append(key)
+        if human_keys:
+            placeholders = ",".join("?" * len(human_keys))
+            rows = connection.execute(
+                f"""SELECT message_key, conversation_key, content, observed_at
+                    FROM hr_messages WHERE message_key IN ({placeholders})
+                    AND direction = 'outbound' AND message_type = 'text'
+                    AND classification = 'new_outbound_verified'
+                    AND content IS NOT NULL AND TRIM(content) <> ''
+                    ORDER BY observed_at, id""",
+                human_keys,
+            ).fetchall()
+            for row in rows:
+                question_row = connection.execute(
+                    """SELECT content FROM hr_messages
+                       WHERE conversation_key = ? AND direction = 'inbound'
+                       AND observed_at <= ? ORDER BY observed_at DESC, id DESC LIMIT 1""",
+                    (row["conversation_key"], row["observed_at"]),
+                ).fetchone()
+                sources.append({
+                    "message_key": row["message_key"],
+                    "content": row["content"],
+                    "question": question_row["content"] if question_row else None,
+                })
+    except (OSError, sqlite3.Error, ValueError):
+        return _fail(subcommand, "database_unavailable", 1)
+    finally:
+        if connection is not None:
+            connection.close()
+
+    def digest(content: str) -> str:
+        """返回答复原文的台账哈希。"""
+
+        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    pending_sources = [
+        source for source in sources
+        if ledger.get(source["message_key"]) != digest(source["content"])
+    ][:limit]
+    disclosure = profile.identity.disclosure
+    known_texts = {
+        " ".join(entry.text.casefold().split())
+        for entry in (*canonical.entries, *queued_existing)
+    }
+    queued_new: list[Any] = []
+    used_ids = {entry.id for entry in (*canonical.entries, *queued_existing)}
+    counts = {"sources": len(pending_sources), "added": 0, "skipped": 0, "filtered": 0, "errors": 0}
+    error_codes: set[str] = set()
+    from llm.resume_data import ResumeEntry
+
+    for source in pending_sources:
+        answer = source["content"].replace(disclosure, "").strip()
+        normalized_answer = " ".join(answer.casefold().split())
+        if not answer or normalized_answer in known_texts:
+            ledger[source["message_key"]] = digest(source["content"])
+            counts["skipped"] += 1
+            continue
+        result = extract_profile_candidates(
+            settings, source["question"], answer,
+        )
+        counts["filtered"] += result.filtered_count
+        if result.error_code:
+            counts["errors"] += 1
+            error_codes.add(result.error_code)
+            continue
+        ledger[source["message_key"]] = digest(source["content"])
+        for entry in result.entries:
+            normalized = " ".join(entry.text.casefold().split())
+            if normalized in known_texts:
+                counts["filtered"] += 1
+                continue
+            suffix = hashlib.sha256(
+                f"{source['message_key']}\x1f{normalized}".encode("utf-8")
+            ).hexdigest()[:12]
+            candidate_id = f"ext_{suffix}"
+            serial = 2
+            while candidate_id in used_ids:
+                candidate_id = f"ext_{suffix}_{serial}"
+                serial += 1
+            used_ids.add(candidate_id)
+            known_texts.add(normalized)
+            queued_new.append(ResumeEntry(
+                id=candidate_id, section=entry.section, topic=entry.topic,
+                text=entry.text, kind=entry.kind, order=0,
+            ))
+            counts["added"] += 1
+
+    merged: list[Any] = list(canonical.entries)
+    next_order: dict[str, int] = {}
+    for entry in canonical.entries:
+        next_order[entry.section] = max(next_order.get(entry.section, -1), entry.order or 0)
+    for entry in (*queued_existing, *queued_new):
+        if entry.id in {item.id for item in merged}:
+            counts["filtered"] += 1
+            continue
+        next_order[entry.section] = next_order.get(entry.section, -1) + 1
+        merged.append(entry.model_copy(update={"order": next_order[entry.section]}))
+    snapshot = ResumeData(
+        schema_version=1, revision=profile.source.revision, entries=merged,
+    )
+    try:
+        # 先写候选快照再写台账：快照失败不标记已处理，台账失败可凭队列文本去重。
+        write_ignored_file(
+            out, snapshot.model_dump_json(indent=2, exclude_none=False).encode("utf-8") + b"\n",
+        )
+        write_ignored_file(
+            ledger_path,
+            (json.dumps({"sources": ledger}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        )
+    except ValueError:
+        return _fail(subcommand, "profile_out_not_ignored")
+    except OSError:
+        return _fail(subcommand, "profile_write_failed", 1)
+    payload = {
+        "command": "profile", "subcommand": subcommand,
+        "status": "partial" if counts["errors"] else "completed",
+        "reason": sorted(error_codes)[0] if error_codes else None,
+        "errors": sorted(error_codes),
+        "out": _relative(out), "ledger": _relative(ledger_path),
+        "notice": "候选均为待确认；apply 时须确认保留的 canonical 条目与选中的 ext 条目",
+        "counts": {
+            **counts,
+            "queued": len(merged) - len(canonical.entries),
+            "entries": len(merged),
+        },
+    }
+    return emit_json(payload, 1 if counts["errors"] else 0)
+
+
 def profile_command(args: Any) -> int:
-    """分派 profile 子命令；所有分支均为纯本地操作，不调用模型或设备。"""
+    """分派 profile 子命令；extract 调用受限模型，其余分支为纯本地操作。"""
 
     subcommand = getattr(args, "subcommand", None)
     handler = {
         "init": _init, "import": _import, "apply": _apply,
-        "render": _render, "pending": _pending,
+        "render": _render, "pending": _pending, "extract": _extract,
     }.get(subcommand)
     if handler is None:
         return _fail(str(subcommand), "profile_arguments_invalid")
