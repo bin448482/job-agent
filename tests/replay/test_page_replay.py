@@ -6,7 +6,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from collections import Counter
 
-from actions.boss.navigation import _classify_ui, dialog_roots
+from actions.boss.navigation import BOSS_PACKAGE, _classify_ui, dialog_roots
 from actions.boss.types import PageKind, PageState
 from tests.replay.jobs_fixtures import CATALOG_PATH, CORPUS_ROOT, load_frames, xml_for
 from tests.replay.labels import strict_label
@@ -44,16 +44,27 @@ class PageReplayTests(unittest.TestCase):
         cls.counts.update({"other": sum(frame["page_type"] == "other" for _, frame in cls.frames)})
 
     def test_strict_labels_match_page_type(self) -> None:
-        """仅对 confirmed 标签执行类别期望；本机没有升格 llm_screened 标签。"""
+        """对严格标签帧按可用的受控前台来源断言页面类别。"""
         strict = [
             (run, frame) for run, frame in self.frames
             if strict_label(frame)
         ]
+        package_only_count = 0
         for _, frame in strict:
             foreground = frame["foreground"]
-            self.assertIsNotNone(foreground, f"{frame['frame_id']} category=page reason=foreground_missing")
+            if (
+                foreground is not None
+                and foreground.get("package")
+                and foreground.get("activity")
+            ):
+                package, activity = foreground["package"], foreground["activity"]
+            elif frame.get("llm_screened_classifier_input") == "package_only":
+                package, activity = BOSS_PACKAGE, None
+                package_only_count += 1
+            else:
+                self.fail(f"{frame['frame_id']} category=page reason=foreground_missing")
             page = _classify_ui(
-                foreground["package"], foreground["activity"], xml_for(frame)
+                package, activity, xml_for(frame)
             )
             expected = {
                 "messages": PageKind.MESSAGES,
@@ -63,6 +74,17 @@ class PageReplayTests(unittest.TestCase):
             }.get(frame["page_type"])
             if expected is not None:
                 self.assertIs(page.kind, expected, f"{frame['frame_id']} category=page reason=label_mismatch")
+        catalog_package_only = sum(
+            1 for _, frame in self.frames
+            if strict_label(frame)
+            and frame.get("llm_screened_classifier_input") == "package_only"
+        )
+        if catalog_package_only:
+            self.assertGreaterEqual(
+                package_only_count,
+                1,
+                "category=page reason=package_only_coverage_missing",
+            )
 
     def test_inferred_and_other_only_require_page_state(self) -> None:
         """弱标签和 other 只验证返回结构，不把 catalog 猜测升级为期望。"""
