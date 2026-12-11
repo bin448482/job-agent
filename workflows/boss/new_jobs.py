@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -538,7 +537,7 @@ def run_new_job_batch(
                 records.finish_decision(
                     ctx, send_decision, result,
                     action_taken=sent.status in {"unknown", "failed"},
-                    device_trace=trace_unavailable_marker(device_trace),
+                    device_trace=trace_unavailable_marker(actions.device.trace),
                 )
                 reason = sent.reason or "send_not_verified"
                 return _finish(ctx, counts, status="paused", reason=reason, errors=[reason],

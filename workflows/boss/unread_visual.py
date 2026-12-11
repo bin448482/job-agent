@@ -222,7 +222,6 @@ def frame_from_evidence(
     reference = store.save(evidence, stage)
     page = evidence.page
     facts = foreground_facts(page, expected_package=expected_package)
-    order = {"current": 1, "before": 1, "action": 1, "after": 1}
     # 帧序号由阶段角色顺序决定；单帧阶段恒为 f1，双帧阶段由调用方按序提供。
     frame_id = "f1"
     if role == "after":

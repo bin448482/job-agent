@@ -16,7 +16,6 @@ from .types import (
     ClickableCandidate,
     DialogAcknowledgmentResult,
     PageKind,
-    PageState,
     RecoveryEvidence,
 )
 

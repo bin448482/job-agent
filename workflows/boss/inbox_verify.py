@@ -75,7 +75,11 @@ def _remaining(deadline: float) -> float:
 def _same_contact(summary: ConversationSummary, contact_name: str) -> bool:
     """比较联系人展示名，忽略首尾及重复空白。"""
 
-    normalize = lambda value: " ".join((value or "").split()).casefold()
+    def normalize(value: str | None) -> str:
+        """统一联系人名称中的空白与大小写。"""
+
+        return " ".join((value or "").split()).casefold()
+
     return normalize(summary.ref.contact) == normalize(contact_name)
 
 

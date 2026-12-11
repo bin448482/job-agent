@@ -4328,6 +4328,46 @@ class VisualFallbackModeTests(unittest.TestCase):
                     self.assertEqual(result["reason"], expected[case])
                     self.assertEqual(runtime.counts["filter_applied"], 0)
 
+    def test_apply_filter_takes_over_leftover_unread_filter(self):
+        """上次运行留下的未读筛选按本次已应用处理，仍只在结束时清除。"""
+
+        listing = ListPage(items=(), page=PageState(PageKind.MESSAGES),
+                           filter_active=True, filter_mode="unread", ui_xml="<private/>")
+        runtime = _visual_runtime(actions=SimpleNamespace(
+            set_conversation_filter=MagicMock(return_value=listing)))
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {"original_filter_active": True,
+                 "filter_listing_handle": runtime.put_scratch(listing)}
+        with patch.object(node, "_leftover_unread_filter", return_value=True), \
+                patch.object(node, "_preserve_existing_filter",
+                             side_effect=AssertionError("must not preserve")):
+            result = node.apply_filter(state)
+
+        self.assertEqual(result["stage"], "filter_applied")
+        self.assertFalse(result["original_filter_active"])
+        self.assertTrue(result["filter_touched"])
+        self.assertEqual(runtime.counts["cleared_preexisting_filter"], 1)
+        self.assertIs(runtime.take_prefetched_listing(), listing)
+        self.assertEqual(runtime.recovery["filter_restore"]["status"], "pending")
+
+    def test_apply_filter_keeps_user_filter_when_record_is_not_ours(self):
+        """断点记录显示原筛选本就开启时仍按用户筛选保留，不改写状态。"""
+
+        listing = ListPage(items=(), page=PageState(PageKind.MESSAGES),
+                           filter_active=True, filter_mode=None, ui_xml="<private/>")
+        runtime = _visual_runtime(actions=SimpleNamespace(
+            set_conversation_filter=MagicMock(return_value=listing)))
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {"original_filter_active": True,
+                 "filter_listing_handle": runtime.put_scratch(listing)}
+        with patch.object(node, "_leftover_unread_filter", return_value=False):
+            result = node.apply_filter(state)
+
+        self.assertEqual(result["stage"], "filter_applied")
+        self.assertIsNone(result.get("original_filter_active"))
+        self.assertEqual(runtime.counts["cleared_preexisting_filter"], 0)
+        self.assertEqual(runtime.recovery["filter_restore"]["status"], "preserved")
+
     def test_message_list_screenshot_flag_survives_read_recovery(self):
         """普通读取、弹窗恢复与只读故障重读均透传截图选项，默认仍采集截图。"""
 

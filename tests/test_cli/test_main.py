@@ -1,10 +1,9 @@
 """CLI 主函数和参数解析测试。"""
 
 import json
-import sys
 import unittest
 from io import StringIO
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from cli.main import _make_parser, main
 from config import ConfigError
@@ -14,6 +13,7 @@ class TestArgumentParser(unittest.TestCase):
     """命令行参数解析测试。"""
 
     def setUp(self):
+        """为每个参数场景创建独立的 CLI 解析器。"""
         self.parser = _make_parser()
 
     def test_doctor_command_default(self):

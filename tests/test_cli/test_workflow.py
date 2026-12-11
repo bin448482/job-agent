@@ -12,7 +12,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from actions.boss.messages import (
-    ConversationFilterMode,
     ConversationKind,
     ConversationRef,
     ConversationSummary,
@@ -1137,7 +1136,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         """建立内存业务库与 operation 记录，返回 RunContext。"""
 
         from database.models import OperationRecord
-        from database.queries import insert_model, transaction
+        from database.queries import transaction
         from workflows.context import RunContext
 
         connection = open_db(":memory:")

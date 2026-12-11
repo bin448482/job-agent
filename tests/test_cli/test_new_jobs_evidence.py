@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from actions.boss import BossActions
+from actions.boss.messages import ConversationRef, ConversationStartResult, SendTextResult
 from actions.boss.types import BossActionError, JobsSource, PageKind, PageState
 from cli.commands.new_jobs import new_jobs_command
 from config.settings import Settings
@@ -146,6 +149,66 @@ class _FakeDevice:
 
 class NewJobsEvidenceCliTests(unittest.TestCase):
     """验证 CLI 参数、批次入口和 B1 取证文件按同一操作链对应。"""
+
+    def test_unverified_send_pauses_and_records_trace_availability(self) -> None:
+        """发送未确认时记录实际 trace 状态并暂停，避免未定义变量掩盖结果或重发。"""
+
+        for status in ("not_performed", "unknown", "performed"):
+            for trace_available in (True, False):
+                with self.subTest(status=status, trace_available=trace_available), tempfile.TemporaryDirectory() as directory:
+                    db_path = Path(directory) / "synthetic.sqlite3"
+                    settings = Settings(db_path=str(db_path), trace_log_dir=directory)
+                    device = _FakeDevice(
+                        directory,
+                        [_list_xml(), _detail_xml(description="合成描述")],
+                        [".GeekInteractAllActivity", ".BossJobPagerActivity"],
+                    )
+                    if not trace_available:
+                        device.trace = TraceContext("synthetic_unavailable", None)
+                    page = PageState(PageKind.CHAT, package=_PACKAGE)
+                    started = ConversationStartResult(
+                        ConversationRef(contact="合成招聘者", company="合成公司"),
+                        "new_contact", (), page,
+                    )
+                    sent = SendTextResult(status, None, 0, "not_needed", "not_needed", page)
+
+                    def open_jobs(actions, source, *, timeout_s):
+                        """直接进入合成新职位列表，沿用真实列表和详情解析。"""
+
+                        actions._jobs_source = JobsSource.NEW_NOTICE
+                        return PageState(PageKind.JOBS, package=_PACKAGE, source=JobsSource.NEW_NOTICE)
+
+                    args = SimpleNamespace(
+                        settings=settings, serial="synthetic", max_seconds=30,
+                        manual=True, evidence_dir=None,
+                    )
+                    with (
+                        patch("cli.commands.new_jobs._load_profile", return_value=None),
+                        patch("cli.commands.new_jobs.AndroidAdbDevice", return_value=device),
+                        patch.object(BossActions, "open_jobs", open_jobs),
+                        patch.object(BossActions, "start_conversation", return_value=started),
+                        patch.object(BossActions, "send_text", return_value=sent) as send,
+                        patch("sys.stdout", new_callable=StringIO) as output,
+                    ):
+                        exit_code = new_jobs_command(args)
+                    result = json.loads(output.getvalue())
+                    self.assertEqual(exit_code, 1)
+                    self.assertEqual(result["status"], "paused")
+                    self.assertEqual(result["reason"], "send_not_verified")
+                    self.assertEqual(result["greetings_sent"], 0)
+                    send.assert_called_once()
+                    with closing(sqlite3.connect(db_path)) as connection:
+                        decision = connection.execute(
+                            "SELECT action_result, decision_value FROM workflow_decisions WHERE decision_type = 'send_text'"
+                        ).fetchone()
+                    self.assertEqual(decision[0], "unknown" if status == "unknown" else "failed")
+                    value = json.loads(decision[1])
+                    if trace_available:
+                        self.assertNotIn("device_trace", value)
+                    else:
+                        self.assertEqual(value["device_trace"], {
+                            "available": False, "error": "trace_create_failed",
+                        })
 
     def test_evidence_dir_reaches_open_job_and_writes_paired_attempt_files(self) -> None:
         """--evidence-dir 经正式 CLI 进入 open_job，并保存前后 XML/截图/矩形/点击点。"""

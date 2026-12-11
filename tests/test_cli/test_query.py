@@ -2,10 +2,9 @@
 
 import argparse
 import json
-import sqlite3
 import unittest
 from io import StringIO
-from unittest.mock import MagicMock, patch, mock_open
+from unittest.mock import MagicMock, patch
 
 from cli.commands.query import _format_table, query_command
 

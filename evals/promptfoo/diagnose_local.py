@@ -24,7 +24,6 @@ from _support import (  # noqa: E402
     env_file,
     grader_config,
     install_promptfoo,
-    load_cases,
     project_settings,
     sanitize_console,
 )
