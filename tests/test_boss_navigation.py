@@ -11,8 +11,11 @@ from unittest.mock import patch
 
 from actions.boss import BossActionError, BossActions, JobsSource, NavigationTarget, PageKind
 from actions.boss import dialog_candidates, navigation
-from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
+from actions.device.interface import DeviceError, DeviceKey, ForegroundApp
 from actions.device.trace import TraceContext
+from tests.support.fakes import SnapshotDevice
+from tests.support.factories import device_context, snapshot
+from tests.support.xml import dialog_page, hierarchy, node
 from tests.replay.conversation_fixtures import catalog_frames, frame_xml
 
 
@@ -40,115 +43,18 @@ def _replay_snapshot(
     return foreground["package"], foreground["activity"], xml
 
 
-class _FakeDevice:
-    """提供可控的纯内存页面变化、设备动作与 trace 关联。"""
+class _FakeDevice(SnapshotDevice):
+    """导航替身保留每次调用的超时与父 operation ID。"""
 
-    def __init__(
-        self,
-        trace: TraceContext,
-        snapshots: list[tuple[str, str | None, str]],
-    ) -> None:
-        """保存合成页面序列和测试用 trace。"""
-
-        self.trace = trace
-        self.device_alias = "device-test"
-        self.snapshots = snapshots
-        self.index = 0
-        self.parents: list[str | None] = []
-        self.calls: list[tuple[object, ...]] = []
-        self.advance_on_tap = True
+    def __init__(self, trace, snapshots):
+        """保存包含包名和 Activity 的快照，BACK 可推进页面。"""
+        super().__init__(trace, snapshots, device_alias="device-test",
+                         screenshot=b"\x89PNG\r\n\x1a\nsynthetic-evidence")
         self.advance_on_back = True
-        self.screen_size = ScreenSize(1080, 2400)
-        self.screenshot_bytes = b"\x89PNG\r\n\x1a\nsynthetic-evidence"
-        self.dump_error_after: int | None = None
-        self.dump_count = 0
-        self.dump_error: DeviceError | None = None
 
-    def _current(self) -> tuple[str, str | None, str]:
-        """返回当前合成前台和 UI 页面。"""
-
-        return self.snapshots[min(self.index, len(self.snapshots) - 1)]
-
-    def _advance(self) -> None:
-        """将模拟页面切换到下一次设备动作后的结果。"""
-
-        self.index = min(self.index + 1, len(self.snapshots) - 1)
-
-    def get_foreground_app(
-        self, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> ForegroundApp:
-        """返回合成前台并记录导航动作的父 ID。"""
-
-        self.calls.append(("foreground", timeout_s))
-        self.parents.append(parent_operation_id)
-        package, activity, _ = self._current()
-        return ForegroundApp(package, activity)
-
-    def dump_ui(self, *, timeout_s: float, parent_operation_id: str | None = None) -> str:
-        """返回合成 UI XML 并记录导航动作的父 ID。"""
-
-        self.calls.append(("dump_ui", timeout_s))
-        self.parents.append(parent_operation_id)
-        self.dump_count += 1
-        if self.dump_error is not None and self.dump_error_after == self.dump_count:
-            raise self.dump_error
-        return self._current()[2]
-
-    def get_screen_size(
-        self, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> ScreenSize:
-        """返回合成屏幕尺寸并记录导航动作的父 ID。"""
-
-        self.calls.append(("screen_size", timeout_s))
-        self.parents.append(parent_operation_id)
-        return self.screen_size
-
-    def screenshot(
-        self, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> bytes:
-        """返回合成 PNG 字节并记录取证截图调用的父 ID。"""
-
-        self.calls.append(("screenshot", timeout_s))
-        self.parents.append(parent_operation_id)
-        return self.screenshot_bytes
-
-    def launch_app(
-        self, package: str, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> None:
-        """记录应用启动并切到下一合成页面。"""
-
-        self.calls.append(("launch_app", package, timeout_s))
-        self.parents.append(parent_operation_id)
-        self._advance()
-
-    def tap(
-        self, x: int, y: int, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> None:
-        """记录坐标点击，并按测试开关改变合成页面。"""
-
-        self.calls.append(("tap", x, y, timeout_s))
-        self.parents.append(parent_operation_id)
-        self.tap_count = getattr(self, "tap_count", 0) + 1
-        if self.advance_on_tap and self.tap_count > getattr(self, "swallow_first_tap", 0):
-            self._advance()
-
-    def press_key(
-        self, key: DeviceKey, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> None:
-        """记录基础按键并按测试开关改变合成页面。"""
-
-        self.calls.append(("press_key", key, timeout_s))
-        self.parents.append(parent_operation_id)
-        if key == DeviceKey.BACK and self.advance_on_back:
-            self._advance()
-
-    def swipe(
-        self, x1: int, y1: int, x2: int, y2: int, duration_ms: int,
-        *, timeout_s: float, parent_operation_id: str | None = None,
-    ) -> None:
-        """记录通知列表只读探测所需的滚动，不模拟任何外部沟通。"""
-
-        self.calls.append(("swipe", x1, y1, x2, y2, duration_ms, timeout_s))
+    def _record(self, name, *args, timeout_s, parent_operation_id):
+        """使用导航断言依赖的扁平参数加超时格式。"""
+        self.calls.append((name, *args, timeout_s))
         self.parents.append(parent_operation_id)
 
 
@@ -205,42 +111,27 @@ def _detail_xml() -> str:
 
 
 def _chat_xml(*, include_send: bool = True) -> str:
-    """构造合成聊天页输入与可选发送控件；真机发送控件可能无文字。"""
-
-    send = '<node text="发送"/>' if include_send else ""
-    return (
-        '<hierarchy><node text="聊天"/><node class="android.widget.EditText" '
-        'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar"/>'
-        '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="示例消息"/>'
-        + send + '</hierarchy>'
+    """构造聊天输入与可选发送标签；发送控件在真实页面可无文字。"""
+    return hierarchy(
+        node(text="聊天")
+        + node(class_="android.widget.EditText", resource_id="com.hpbr.bosszhipin:id/editText_with_scrollbar")
+        + node(resource_id="com.hpbr.bosszhipin:id/tv_content_text", text="示例消息")
+        + (node(text="发送") if include_send else "")
     )
 
 
 def _dialog_xml(
-    *,
-    acknowledge: bool = True,
-    duplicate_acknowledge: bool = False,
-    acknowledge_label: str = "知道了",
-    extra_button: bool = True,
+    *, acknowledge: bool = True, duplicate_acknowledge: bool = False,
+    acknowledge_label: str = "知道了", extra_button: bool = True,
 ) -> str:
-    """构造带可点击确认按钮的合成 BOSS 弹窗。"""
-
-    buttons = ""
-    if acknowledge:
-        buttons += (
-            f'<node text="{acknowledge_label}" clickable="true" '
-            'bounds="[700,1300][900,1400]"/>'
-        )
+    """构造带可点击确认按钮及可选歧义按钮的合成 BOSS 弹窗。"""
+    buttons = node(text=acknowledge_label, clickable="true",
+                   bounds="[700,1300][900,1400]") if acknowledge else ""
     if duplicate_acknowledge:
-        buttons += '<node text="我知道了" clickable="true" bounds="[700,1450][900,1550]"/>'
+        buttons += node(text="我知道了", clickable="true", bounds="[700,1450][900,1550]")
     if extra_button:
-        buttons += '<node text="取消" clickable="true" bounds="[480,1300][680,1400]"/>'
-    return (
-        '<hierarchy><node resource-id="com.hpbr.bosszhipin:id/dialog_root">'
-        '<node text="温馨提示"/>'
-        + buttons
-        + "</node></hierarchy>"
-    )
+        buttons += node(text="取消", clickable="true", bounds="[480,1300][680,1400]")
+    return dialog_page(node(text="温馨提示") + buttons, resource_id="com.hpbr.bosszhipin:id/dialog_root")
 
 
 def _chat_with_fraud_dialog_xml() -> str:
@@ -384,9 +275,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
 
         snapshot = _replay_snapshot(self, "b1_open", "00753a73489757b6", "after")
         xml = snapshot[2]
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace = TraceContext.create("boss_baseline", log_dir=log_dir)
-            device = _FakeDevice(trace, [snapshot])
+        with device_context(_FakeDevice, [snapshot], name='boss_baseline') as (trace, device):
             page = BossActions(device).inspect_page(timeout_s=2.0)
             records = [
                 json.loads(line)
@@ -422,9 +311,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertFalse(any(
             node.get("text") == "发送" for node in ET.fromstring(snapshot[2]).iter()
         ))
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace = TraceContext.create("chat_activity", log_dir=log_dir)
-            device = _FakeDevice(trace, [snapshot])
+        with device_context(_FakeDevice, [snapshot], name='chat_activity') as (trace, device):
             page = BossActions(device).inspect_page(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.CHAT)
@@ -440,9 +327,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
         xml = snapshot[2]
         self.assertIn("ll_card_view", xml)
         self.assertIn("mPayCoverView", xml)
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace = TraceContext.create("chat_inline_card", log_dir=log_dir)
-            device = _FakeDevice(trace, [snapshot])
+        with device_context(_FakeDevice, [snapshot], name='chat_inline_card') as (trace, device):
             page = BossActions(device).inspect_page(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.CHAT)
@@ -461,12 +346,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
         """内嵌卡片与真实最外层提醒并存时仍按弹窗识别。"""
 
         xml = _inline_card_xml(with_dialog=True)
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace = TraceContext.create("chat_inline_card_dialog", log_dir=log_dir)
-            device = _FakeDevice(
-                trace,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", xml)],
-            )
+        with device_context(_FakeDevice, [snapshot(xml, '.chat.single.activity.ChatRoomActivity')], name='chat_inline_card_dialog') as (trace, device):
             page = BossActions(device).inspect_page(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.DIALOG)
@@ -488,17 +368,13 @@ class BossNavigationBaselineTests(unittest.TestCase):
             for index, (xml, expected) in enumerate(cases):
                 with self.subTest(expected=expected):
                     trace = TraceContext.create(f"boss_page_{index}", log_dir=log_dir)
-                    device = _FakeDevice(trace, [("com.hpbr.bosszhipin", ".MainActivity", xml)])
+                    device = _FakeDevice(trace, [snapshot(xml)])
                     self.assertEqual(BossActions(device).inspect_page(timeout_s=2.0).kind, expected)
 
     def test_inspect_page_returns_external_frontend_unknown_without_ui_read(self) -> None:
         """其他应用始终作为未知页返回，且不会读取或猜测其内容。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.android.settings", ".Settings", "<hierarchy />")],
-            )
+        with device_context(_FakeDevice, [("com.android.settings", ".Settings", "<hierarchy />")], name='boss_test') as (trace, device):
             page = BossActions(device).inspect_page(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.UNKNOWN)
@@ -508,11 +384,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
     def test_invalid_ui_returns_structured_error_and_failed_trace(self) -> None:
         """XML损坏时抛出可关联错误且业务 trace 结束为 failed。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", "<hierarchy>")],
-            )
+        with device_context(_FakeDevice, [snapshot("<hierarchy>")], name='boss_test') as (trace, device):
             with self.assertRaises(BossActionError) as raised:
                 BossActions(device).inspect_page(timeout_s=2.0)
             records = [
@@ -530,14 +402,14 @@ class BossNavigationBaselineTests(unittest.TestCase):
 
         cases = (
             (
-                [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
+                [snapshot(_jobs_xml())],
                 PageKind.JOBS,
                 0,
             ),
             (
                 [
                     ("com.android.settings", ".Settings", "<hierarchy />"),
-                    ("com.hpbr.bosszhipin", ".ChatActivity", _chat_xml()),
+                    snapshot(_chat_xml(), '.ChatActivity'),
                 ],
                 PageKind.CHAT,
                 1,
@@ -555,46 +427,41 @@ class BossNavigationBaselineTests(unittest.TestCase):
     def test_enter_app_reports_unconfirmed_launch_with_possible_effect(self) -> None:
         """启动命令完成但前台仍非 BOSS 时不伪装到达，并保留可能副作用。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
+        with device_context(_FakeDevice, [
                     ("com.android.settings", ".Settings", "<hierarchy />"),
                     ("com.android.settings", ".OtherActivity", "<hierarchy />"),
-                ],
-            )
+                ], name='boss_test') as (trace, device):
             with self.assertRaises(BossActionError) as raised:
                 BossActions(device).enter_app(timeout_s=2.0)
 
         self.assertEqual(raised.exception.reason, "launch_not_confirmed")
         self.assertTrue(raised.exception.effect_may_have_occurred)
 
-    def test_open_messages_taps_fresh_bottom_tab_and_confirms_messages_page(self) -> None:
-        """职位列表后按最新 XML 定位消息Tab，核验页面变化并关联同一父操作。"""
-
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ],
-            )
-            page = BossActions(device).open_messages(timeout_s=2.0)
-
-        self.assertEqual(page.kind, PageKind.MESSAGES)
-        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
-        tap = next(call for call in device.calls if call[0] == "tap")
-        self.assertEqual(tap[1:3], (450, 2300))
-        self.assertEqual(set(device.parents), {"op-1"})
+    def test_open_messages_uses_verified_bottom_tab_from_jobs_home_or_launcher(self) -> None:
+        """职位页/主页从唯一当前消息 Tab 导航；外部桌面先启动一次，统一核验父操作。"""
+        home = hierarchy(node(text="主页") + node(text="职位") + _navigation_labels())
+        cases = (
+            ("jobs", [snapshot(_jobs_xml()), snapshot(_messages_xml())], 0),
+            ("home", [snapshot(home), snapshot(_messages_xml())], 0),
+            ("launcher", [("com.miui.home", ".launcher.Launcher", "<hierarchy />"),
+                          snapshot(home), snapshot(_messages_xml())], 1),
+        )
+        for case, snapshots, launches in cases:
+            with self.subTest(case=case), device_context(_FakeDevice, snapshots) as (trace, device):
+                page = BossActions(device).open_messages(timeout_s=2.0)
+                self.assertEqual(page.kind, PageKind.MESSAGES)
+                self.assertEqual(sum(call[0] == "tap" for call in device.calls), 1)
+                self.assertEqual(sum(call[0] == "launch_app" for call in device.calls), launches)
+                tap = next(call for call in device.calls if call[0] == "tap")
+                self.assertEqual(tap[1:3], (450, 2300))
+                self.assertEqual(set(device.parents), {"op-1"})
 
     def test_read_page_snapshot_returns_same_read_xml_without_logging_body(self) -> None:
         """快照仅做原识页读取，外部前台不 dump，trace 不包含 XML 正文。"""
 
         for package, expected in (("com.hpbr.bosszhipin", PageKind.MESSAGES),
                                   ("synthetic.other", PageKind.UNKNOWN)):
-            with self.subTest(package=package), tempfile.TemporaryDirectory() as log_dir:
-                trace, device = _trace_device(log_dir, [(package, ".MainActivity", _messages_xml())])
+            with self.subTest(package=package), device_context(_FakeDevice, [(package, ".MainActivity", _messages_xml())], name='boss_test') as (trace, device):
                 page, xml = BossActions(device).read_page_snapshot(timeout_s=2.0)
                 self.assertEqual(page.kind, expected)
                 self.assertEqual(xml, _messages_xml() if expected == PageKind.MESSAGES else None)
@@ -610,11 +477,10 @@ class BossNavigationBaselineTests(unittest.TestCase):
 
         for case in ("fresh", "activity", "foreground_package", "snapshot_package",
                      "missing", "xml", "foreground_error"):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as log_dir:
-                trace, device = _trace_device(log_dir, [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ])
+            with self.subTest(case=case), device_context(_FakeDevice, [
+                    snapshot(_jobs_xml()),
+                    snapshot(_messages_xml()),
+                ], name='boss_test') as (trace, device):
                 actions = BossActions(device)
                 before = actions.read_page_snapshot(timeout_s=2.0)
                 if case == "activity":
@@ -644,41 +510,13 @@ class BossNavigationBaselineTests(unittest.TestCase):
                 self.assertEqual(foreground_read.call_count, 2 + int(case in {
                     "activity", "foreground_package", "foreground_error"}))
 
-    def test_open_messages_launches_from_external_home_then_taps_verified_messages_tab(self) -> None:
-        """从系统桌面只启动一次 BOSS，再从已识别主页定位并核验消息入口。"""
-
-        home_xml = (
-            '<hierarchy><node text="主页"/><node text="职位"/>'
-            + _navigation_labels()
-            + "</hierarchy>"
-        )
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.miui.home", ".launcher.Launcher", "<hierarchy />"),
-                    ("com.hpbr.bosszhipin", ".MainActivity", home_xml),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ],
-            )
-            page = BossActions(device).open_messages(timeout_s=2.0)
-
-        self.assertEqual(page.kind, PageKind.MESSAGES)
-        self.assertEqual(sum(call[0] == "launch_app" for call in device.calls), 1)
-        self.assertEqual(sum(call[0] == "tap" for call in device.calls), 1)
-        self.assertEqual(set(device.parents), {"op-1"})
 
     def test_open_messages_stops_on_login_page_after_launch(self) -> None:
         """启动后落到登录页时保留现场，不点击消息位置或其它入口。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
+        with device_context(_FakeDevice, [
                     ("com.miui.home", ".launcher.Launcher", "<hierarchy />"),
-                    ("com.hpbr.bosszhipin", ".MainActivity", '<hierarchy><node text="手机号登录"/></hierarchy>'),
-                ],
-            )
+                    snapshot('<hierarchy><node text="手机号登录"/></hierarchy>')                ], name='boss_test') as (trace, device):
             with self.assertRaises(BossActionError) as raised:
                 BossActions(device).open_messages(timeout_s=2.0)
 
@@ -687,28 +525,6 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual(sum(call[0] == "launch_app" for call in device.calls), 1)
         self.assertEqual(sum(call[0] == "tap" for call in device.calls), 0)
 
-    def test_open_messages_from_home_uses_only_unique_current_message_tab(self) -> None:
-        """BOSS 主页从唯一当前 XML 消息入口导航，不假定固定坐标。"""
-
-        home_xml = (
-            '<hierarchy><node text="主页"/><node text="职位"/>'
-            + _navigation_labels()
-            + "</hierarchy>"
-        )
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".MainActivity", home_xml),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ],
-            )
-            page = BossActions(device).open_messages(timeout_s=2.0)
-
-        self.assertEqual(page.kind, PageKind.MESSAGES)
-        self.assertEqual(sum(call[0] == "tap" for call in device.calls), 1)
-        tap = next(call for call in device.calls if call[0] == "tap")
-        self.assertEqual(tap[1:3], (450, 2300))
 
     def test_open_messages_stops_when_message_tab_is_ambiguous(self) -> None:
         """主页出现重复可点击消息入口时保留页面、不猜测点击目标。"""
@@ -719,11 +535,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
             '<node text="消息" clickable="true" bounds="[300,2200][600,2400]"/>'
             "</hierarchy>"
         )
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", ambiguous_home)],
-            )
+        with device_context(_FakeDevice, [snapshot(ambiguous_home)], name='boss_test') as (trace, device):
             with self.assertRaises(BossActionError) as raised:
                 BossActions(device).open_messages(timeout_s=2.0)
 
@@ -734,14 +546,10 @@ class BossNavigationBaselineTests(unittest.TestCase):
     def test_navigation_retries_tab_once_when_first_tap_is_swallowed(self) -> None:
         """真机偶发首次点击被过渡吞掉时，重新定位后只补一次导航点击。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_jobs_xml()),
+                    snapshot(_messages_xml()),
+                ], name='boss_test') as (trace, device):
             device.swallow_first_tap = 1
             page = BossActions(device).open_messages(timeout_s=20.0)
 
@@ -756,8 +564,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
             fallback_activity=".chat.single.activity.ChatRoomActivity",
         )
         listing = _replay_snapshot(self, "cleanup_delete", "d5c05195039c4760", "before")
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(log_dir, [chat, listing])
+        with device_context(_FakeDevice, [chat, listing], name='boss_test') as (trace, device):
             page = BossActions(device).open_messages(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.MESSAGES)
@@ -772,8 +579,8 @@ class BossNavigationBaselineTests(unittest.TestCase):
             device = _FakeDevice(
                 trace,
                 [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                    snapshot(_messages_xml()),
+                    snapshot(_jobs_xml()),
                 ],
             )
             page = BossActions(device).open_jobs(JobsSource.RECOMMENDED, timeout_s=2.0)
@@ -782,7 +589,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
 
             trace, no_notice = _trace_device(
                 log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())],
+                [snapshot(_messages_xml())],
             )
             page = BossActions(no_notice).open_jobs(JobsSource.NEW_NOTICE, timeout_s=2.0)
             self.assertEqual(page.kind, PageKind.MESSAGES)
@@ -792,7 +599,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
 
             trace, unsupported = _trace_device(
                 log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())],
+                [snapshot(_messages_xml())],
             )
             with self.assertRaises(BossActionError) as raised:
                 BossActions(unsupported).open_jobs(JobsSource.NEW_TAB, timeout_s=2.0)
@@ -821,14 +628,10 @@ class BossNavigationBaselineTests(unittest.TestCase):
             '<node resource-id="com.hpbr.bosszhipin:id/tv_salary_statue" text="20-30K"/>'
             '</node></node></hierarchy>'
         )
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".MainActivity", messages),
-                    ("com.hpbr.bosszhipin", ".MainActivity", jobs),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(messages),
+                    snapshot(jobs),
+                ], name='boss_test') as (trace, device):
             page = BossActions(device).open_jobs(JobsSource.NEW_NOTICE, timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.JOBS)
@@ -859,22 +662,22 @@ class BossNavigationBaselineTests(unittest.TestCase):
             '</node></node></hierarchy>'
         )
         cases = (
-            [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
-             ("com.hpbr.bosszhipin", ".MainActivity", notification),
-             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
-            [("com.hpbr.bosszhipin", ".MainActivity", "<hierarchy><node text=\"主页\"/>" + _navigation_labels() + "</hierarchy>"),
-             ("com.hpbr.bosszhipin", ".MainActivity", notification),
-             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
-            [("com.hpbr.bosszhipin", ".DetailActivity", _detail_xml()),
-             ("com.hpbr.bosszhipin", ".MainActivity", notification),
-             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
-            [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", _chat_xml()),
-             ("com.hpbr.bosszhipin", ".MainActivity", notification),
-             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
+            [snapshot(_jobs_xml()),
+             snapshot(notification),
+             snapshot(new_jobs)],
+            [snapshot("<hierarchy><node text=\"主页\"/>" + _navigation_labels() + "</hierarchy>"),
+             snapshot(notification),
+             snapshot(new_jobs)],
+            [snapshot(_detail_xml(), '.DetailActivity'),
+             snapshot(notification),
+             snapshot(new_jobs)],
+            [snapshot(_chat_xml(), '.chat.single.activity.ChatRoomActivity'),
+             snapshot(notification),
+             snapshot(new_jobs)],
             [("com.android.launcher", ".Launcher", "<hierarchy />"),
-             ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
-             ("com.hpbr.bosszhipin", ".MainActivity", notification),
-             ("com.hpbr.bosszhipin", ".MainActivity", new_jobs)],
+             snapshot(_jobs_xml()),
+             snapshot(notification),
+             snapshot(new_jobs)],
         )
         with tempfile.TemporaryDirectory() as log_dir:
             for index, snapshots in enumerate(cases):
@@ -896,9 +699,9 @@ class BossNavigationBaselineTests(unittest.TestCase):
                 (
                     NavigationTarget.MESSAGES,
                     [
-                        ("com.hpbr.bosszhipin", ".DetailActivity", _detail_xml()),
-                        ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
-                        ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                        snapshot(_detail_xml(), '.DetailActivity'),
+                        snapshot(_jobs_xml()),
+                        snapshot(_messages_xml()),
                     ],
                     PageKind.MESSAGES,
                     1,
@@ -908,8 +711,8 @@ class BossNavigationBaselineTests(unittest.TestCase):
                 (
                     NavigationTarget.JOBS,
                     [
-                        ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                        ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                        snapshot(_messages_xml()),
+                        snapshot(_jobs_xml()),
                     ],
                     PageKind.JOBS,
                     0,
@@ -919,8 +722,8 @@ class BossNavigationBaselineTests(unittest.TestCase):
                 (
                     NavigationTarget.JOBS,
                     [
-                        ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", _chat_xml()),
-                        ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                        snapshot(_chat_xml(), '.chat.single.activity.ChatRoomActivity'),
+                        snapshot(_jobs_xml()),
                     ],
                     PageKind.JOBS,
                     1,
@@ -950,8 +753,8 @@ class BossNavigationBaselineTests(unittest.TestCase):
                     if flow else ""
                 ) + "</hierarchy>")
                 trace, device = _trace_device(log_dir, [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", content),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                    snapshot(content, '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(_messages_xml()),
                 ])
                 page = BossActions(device).return_to("messages", timeout_s=5.0)
                 self.assertEqual(page.kind, PageKind.MESSAGES)
@@ -977,12 +780,10 @@ class BossNavigationBaselineTests(unittest.TestCase):
             '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView">' + button + '</node>',
         )
         for index, header in enumerate(cases):
-            with self.subTest(case=index), tempfile.TemporaryDirectory() as log_dir:
-                trace, device = _trace_device(log_dir, [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                     _chat_xml().replace("</hierarchy>", header + "</hierarchy>")),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ])
+            with self.subTest(case=index), device_context(_FakeDevice, [
+                    snapshot(_chat_xml().replace("</hierarchy>", header + "</hierarchy>"), '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(_messages_xml()),
+                ], name='boss_test') as (trace, device):
                 page = BossActions(device).return_to("messages", timeout_s=5.0)
                 self.assertEqual(page.kind, PageKind.MESSAGES)
                 self.assertEqual([call[1] for call in device.calls if call[0] == "press_key"], [DeviceKey.BACK])
@@ -992,7 +793,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
             with self.subTest(xml=xml), tempfile.TemporaryDirectory() as log_dir:
                 self.assertIsNone(navigation._chat_back_point(xml))
                 trace, device = _trace_device(log_dir, [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                    snapshot(_messages_xml()),
                 ])
                 chat = navigation._classify_ui("com.hpbr.bosszhipin", ".ChatRoomActivity", _chat_xml())
                 listing = navigation._classify_ui("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())
@@ -1010,11 +811,10 @@ class BossNavigationBaselineTests(unittest.TestCase):
         content = _chat_xml().replace("</hierarchy>",
             '<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
             'bounds="[33,125][132,235]"/></hierarchy>')
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(log_dir, [
-                ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", content),
-                ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-            ])
+        with device_context(_FakeDevice, [
+                snapshot(content, '.chat.single.activity.ChatRoomActivity'),
+                snapshot(_messages_xml()),
+            ], name='boss_test') as (trace, device):
             device.advance_on_tap = False
             clock = [0.0]
             original_dump = device.dump_ui
@@ -1049,12 +849,11 @@ class BossNavigationBaselineTests(unittest.TestCase):
             ("com.android.launcher", ".HomeActivity", "<hierarchy/>", "navigation_wrong_page"),
         )
         for package, activity, xml, reason in cases:
-            with self.subTest(reason=reason, activity=activity), tempfile.TemporaryDirectory() as log_dir:
-                trace, device = _trace_device(log_dir, [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", content),
+            with self.subTest(reason=reason, activity=activity), device_context(_FakeDevice, [
+                    snapshot(content, '.chat.single.activity.ChatRoomActivity'),
                     (package, activity, xml),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ])
+                    snapshot(_messages_xml()),
+                ], name='boss_test') as (trace, device):
                 if reason is None:
                     self.assertEqual(BossActions(device).return_to("messages", timeout_s=5.0).kind,
                                      PageKind.MESSAGES)
@@ -1071,13 +870,12 @@ class BossNavigationBaselineTests(unittest.TestCase):
     def test_back_loop_reuses_each_post_back_read_and_keeps_attempt_limit(self) -> None:
         """相同页面只复用按键后读取；成功、四次失败与零预算次数保持原合同。"""
 
-        chat = ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", _chat_xml())
-        listing = ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())
+        chat = snapshot(_chat_xml(), '.chat.single.activity.ChatRoomActivity')
+        listing = snapshot(_messages_xml())
         page = navigation._classify_ui(*chat)
         for reuse in (False, True):
             for limit, changed in ((4, True), (4, False), (0, False)):
-                with self.subTest(reuse=reuse, limit=limit, changed=changed), tempfile.TemporaryDirectory() as log_dir:
-                    trace, device = _trace_device(log_dir, [chat, chat, listing] if changed else [chat])
+                with self.subTest(reuse=reuse, limit=limit, changed=changed), device_context(_FakeDevice, [chat, chat, listing] if changed else [chat], name='boss_test') as (trace, device):
                     actions = BossActions(device)
 
                     def read_once(*args: object, **kwargs: object) -> tuple:
@@ -1108,11 +906,10 @@ class BossNavigationBaselineTests(unittest.TestCase):
     def test_back_loop_retains_effect_when_budget_expires_before_next_back(self) -> None:
         """首次 BACK 前耗尽预算零按键；前一次 BACK 后耗尽仍标记可能有副作用。"""
 
-        chat = ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", _chat_xml())
+        chat = snapshot(_chat_xml(), '.chat.single.activity.ChatRoomActivity')
         page = navigation._classify_ui(*chat)
         for expired in (False, True):
-            with self.subTest(expired=expired), tempfile.TemporaryDirectory() as log_dir:
-                trace, device = _trace_device(log_dir, [chat])
+            with self.subTest(expired=expired), device_context(_FakeDevice, [chat], name='boss_test') as (trace, device):
                 clock = [3.0 if expired else 0.0]
 
                 def after_back(*args: object, **kwargs: object) -> tuple:
@@ -1140,12 +937,10 @@ class BossNavigationBaselineTests(unittest.TestCase):
             '<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
             'bounds="[33,125][132,235]"/></hierarchy>')
         for target in (PageKind.MESSAGES, PageKind.JOBS):
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as log_dir:
-                trace, device = _trace_device(log_dir, [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", content),
-                    ("com.hpbr.bosszhipin", ".MainActivity",
-                     _messages_xml() if target == PageKind.MESSAGES else _jobs_xml()),
-                ])
+            with self.subTest(target=target), device_context(_FakeDevice, [
+                    snapshot(content, '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(_messages_xml() if target == PageKind.MESSAGES else _jobs_xml()),
+                ], name='boss_test') as (trace, device):
                 actions = BossActions(device)
                 page = (actions.open_messages(timeout_s=5.0) if target == PageKind.MESSAGES
                         else actions.open_jobs(JobsSource.RECOMMENDED, timeout_s=5.0))
@@ -1161,11 +956,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
             trace, ambiguous = _trace_device(
                 log_dir,
                 [
-                    (
-                        "com.hpbr.bosszhipin",
-                        ".MainActivity",
-                        _messages_xml(duplicate_jobs=True),
-                    )
+                    snapshot(_messages_xml(duplicate_jobs=True))
                 ],
             )
             with self.assertRaises(BossActionError) as raised:
@@ -1177,8 +968,8 @@ class BossNavigationBaselineTests(unittest.TestCase):
             trace, unchanged = _trace_device(
                 log_dir,
                 [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                    snapshot(_messages_xml()),
+                    snapshot(_messages_xml()),
                 ],
             )
             unchanged.advance_on_tap = False
@@ -1191,11 +982,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
     def test_navigation_budget_expires_before_device_read_is_dispatched(self) -> None:
         """耗尽共享预算后不继续读取UI或派发设备动作。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
-            )
+        with device_context(_FakeDevice, [snapshot(_jobs_xml())], name='boss_test') as (trace, device):
             with (
                 patch("actions.boss.actions.time.monotonic", side_effect=(1.0, 3.0, 3.0)),
                 self.assertRaises(BossActionError) as raised,
@@ -1212,13 +999,12 @@ class BossNavigationBaselineTests(unittest.TestCase):
             '<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
             'bounds="[33,125][132,235]"/></hierarchy>')
         for header in (False, True):
-            with self.subTest(header=header), tempfile.TemporaryDirectory() as log_dir:
-                trace, device = _trace_device(log_dir, [
+            with self.subTest(header=header), device_context(_FakeDevice, [
                     ("com.hpbr.bosszhipin", ".ChatRoomActivity" if header else ".MainActivity",
                      content if header else _jobs_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ])
-                device.dump_error_after = 2
+                    snapshot(_messages_xml()),
+                ], name='boss_test') as (trace, device):
+                device.dump_error_at = 2
                 device.dump_error = DeviceError(
                     operation="dump_ui", reason="command_failed", operation_id="device-op-9",
                 )
@@ -1238,11 +1024,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
     def test_invalid_source_or_target_is_rejected_before_device_reads(self) -> None:
         """无效来源和返回目标在读取页面前拒绝，避免产生设备副作用。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
-            )
+        with device_context(_FakeDevice, [snapshot(_jobs_xml())], name='boss_test') as (trace, device):
             actions = BossActions(device)
             for call in (
                 lambda: actions.open_jobs("invented", timeout_s=2.0),
@@ -1260,11 +1042,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
     def test_capture_pairs_fresh_page_xml_screenshot_and_stable_candidates(self) -> None:
         """一次取证同时返回页面、原始 XML、截图和可复现的唯一候选。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
-            )
+        with device_context(_FakeDevice, [snapshot(_dialog_xml())], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             repeated = actions.capture_recovery_evidence(timeout_s=2.0)
@@ -1299,14 +1077,10 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
     def test_acknowledge_dialog_taps_matching_candidate_once_and_rereads_page(self) -> None:
         """唯一匹配的“知道了”候选点击一次，并返回重读后的实际页面。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_dialog_xml()),
+                    snapshot(_jobs_xml()),
+                ], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             candidate = next(
@@ -1321,53 +1095,29 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(taps[0][1:3], (800, 1350))
 
     def test_acknowledge_dialog_rejects_stale_unsupported_and_non_dialog_before_tap(self) -> None:
-        """陈旧、非确认标签和非弹窗页面都在点击前返回结构化错误。"""
-
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, stale = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
-            )
-            with self.assertRaises(BossActionError) as raised:
-                BossActions(stale).acknowledge_dialog("cand_does_not_exist", timeout_s=2.0)
-            self.assertEqual(raised.exception.reason, "candidate_stale")
-            self.assertEqual([call[0] for call in stale.calls].count("tap"), 0)
-
-            trace, unsupported = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
-            )
-            actions = BossActions(unsupported)
-            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
-            other = next(item for item in evidence.candidates if item.label == "取消")
-            with self.assertRaises(BossActionError) as raised:
-                actions.acknowledge_dialog(other.candidate_id, timeout_s=2.0)
-            self.assertEqual(raised.exception.reason, "candidate_unsupported")
-            self.assertEqual([call[0] for call in unsupported.calls].count("tap"), 0)
-
-            trace, non_dialog = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml())],
-            )
-            with self.assertRaises(BossActionError) as raised:
-                BossActions(non_dialog).acknowledge_dialog("cand_anything", timeout_s=2.0)
-            self.assertEqual(raised.exception.reason, "not_dialog_page")
-            self.assertEqual([call[0] for call in non_dialog.calls].count("tap"), 0)
+        """陈旧候选、取消标签及非弹窗页面均返回结构化错误、零点击。"""
+        cases = (
+            ("stale", _dialog_xml(), "cand_does_not_exist", "candidate_stale"),
+            ("unsupported", _dialog_xml(), None, "candidate_unsupported"),
+            ("non_dialog", _jobs_xml(), "cand_anything", "not_dialog_page"),
+        )
+        for case, xml, candidate_id, reason in cases:
+            with self.subTest(case=case), device_context(_FakeDevice, [snapshot(xml)]) as (trace, device):
+                actions = BossActions(device)
+                if candidate_id is None:
+                    evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+                    candidate_id = next(item.candidate_id for item in evidence.candidates if item.label == "取消")
+                with self.assertRaises(BossActionError) as raised:
+                    actions.acknowledge_dialog(candidate_id, timeout_s=2.0)
+                self.assertEqual(raised.exception.reason, reason)
+                self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
 
     def test_acknowledge_dialog_rejects_ambiguous_confirmation_before_tap(self) -> None:
         """新鲜 UI 中存在两个确认候选时拒绝点击，避免误确认。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    (
-                        "com.hpbr.bosszhipin",
-                        ".MainActivity",
-                        _dialog_xml(duplicate_acknowledge=True),
-                    )
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_dialog_xml(duplicate_acknowledge=True))
+                ], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             acknowledgments = [
@@ -1388,7 +1138,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as log_dir:
             trace, reference = _trace_device(
                 log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
+                [snapshot(_dialog_xml())],
             )
             evidence = BossActions(reference).capture_recovery_evidence(timeout_s=2.0)
             candidate = next(
@@ -1398,11 +1148,11 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
             trace, device = _trace_device(
                 log_dir,
                 [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                    snapshot(_dialog_xml()),
+                    snapshot(_jobs_xml()),
                 ],
             )
-            device.dump_error_after = 2
+            device.dump_error_at = 2
             device.dump_error = DeviceError(
                 operation="dump_ui",
                 reason="command_failed",
@@ -1430,10 +1180,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
             'clickable="true" bounds="[700,1300][900,1400]"/>'
             '</node></hierarchy>'
         )
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir, [("com.hpbr.bosszhipin", ".MainActivity", xml)]
-            )
+        with device_context(_FakeDevice, [snapshot(xml)], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             overlapping = [item for item in evidence.candidates if item.ambiguous]
@@ -1458,10 +1205,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
             'clickable="true" bounds="[21,21][31,31]"/>'
             '</node></hierarchy>'
         )
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir, [("com.hpbr.bosszhipin", ".MainActivity", mixed)]
-            )
+        with device_context(_FakeDevice, [snapshot(mixed)], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             ambiguous = [item for item in evidence.candidates if item.ambiguous]
@@ -1480,22 +1224,10 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
     def test_acknowledge_dialog_uses_fraud_dialog_button_not_underlying_chat_button(self) -> None:
         """聊天 Activity 上的防骗弹窗被识别，且只点击弹窗内同名确认按钮。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    (
-                        "com.hpbr.bosszhipin",
-                        ".chat.single.activity.ChatRoomActivity",
-                        _chat_with_fraud_dialog_xml(),
-                    ),
-                    (
-                        "com.hpbr.bosszhipin",
-                        ".chat.single.activity.ChatRoomActivity",
-                        _chat_xml(),
-                    ),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_chat_with_fraud_dialog_xml(), '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(_chat_xml(), '.chat.single.activity.ChatRoomActivity'),
+                ], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             self.assertEqual(evidence.page.kind, PageKind.DIALOG)
@@ -1518,17 +1250,9 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(len(taps), 1)
         self.assertEqual(taps[0][1:3], (800, 1350))
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    (
-                        "com.hpbr.bosszhipin",
-                        ".chat.single.activity.ChatRoomActivity",
-                        _chat_with_fraud_dialog_xml(),
-                    )
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_chat_with_fraud_dialog_xml(), '.chat.single.activity.ChatRoomActivity')
+                ], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             chat_button = next(
@@ -1546,12 +1270,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
     def test_inline_chat_card_never_becomes_dialog_candidate_or_tap(self) -> None:
         """仅内嵌卡片的聊天页保持 CHAT，卡片按钮不是弹窗候选且无法被确认。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                  _inline_card_xml())],
-            )
+        with device_context(_FakeDevice, [snapshot(_inline_card_xml(), '.chat.single.activity.ChatRoomActivity')], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             card_button = next(
@@ -1569,16 +1288,10 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
     def test_inline_chat_card_with_real_dialog_only_taps_outer_dismiss(self) -> None:
         """卡片与真实提醒并存时只点外层关闭，卡片与输入框保持零点击。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                     _inline_card_xml(with_dialog=True)),
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                     _inline_card_xml()),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_inline_card_xml(with_dialog=True), '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(_inline_card_xml(), '.chat.single.activity.ChatRoomActivity'),
+                ], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             scoped = dialog_candidates(_inline_card_xml(with_dialog=True))
@@ -1605,22 +1318,10 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
     def test_acknowledge_dialog_requires_bound_dismiss_semantics(self) -> None:
         """未知确定文案即便唯一也不点击；关闭语义可执行，语义变化在点击前拒绝。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    (
-                        "com.hpbr.bosszhipin",
-                        ".chat.single.activity.ChatRoomActivity",
-                        _dialog_xml(acknowledge_label="关闭", extra_button=False),
-                    ),
-                    (
-                        "com.hpbr.bosszhipin",
-                        ".chat.single.activity.ChatRoomActivity",
-                        _chat_xml(),
-                    ),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_dialog_xml(acknowledge_label="关闭", extra_button=False), '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(_chat_xml(), '.chat.single.activity.ChatRoomActivity'),
+                ], name='boss_test') as (trace, device):
             actions = BossActions(device)
             evidence = actions.capture_recovery_evidence(timeout_s=2.0)
             candidate = evidence.candidates[0]
@@ -1633,11 +1334,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(result.page.kind, PageKind.CHAT)
         self.assertEqual(len(taps), 1)
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml(acknowledge_label="确定", extra_button=False))],
-            )
+        with device_context(_FakeDevice, [snapshot(_dialog_xml(acknowledge_label="确定", extra_button=False))], name='boss_test') as (trace, device):
             actions = BossActions(device)
             candidate = actions.capture_recovery_evidence(timeout_s=2.0).candidates[0]
             with self.assertRaises(BossActionError) as unsupported:
@@ -1648,14 +1345,10 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(unsupported.exception.reason, "candidate_unsupported")
         self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml(acknowledge_label="关闭", extra_button=False)),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml(acknowledge_label="确认删除", extra_button=False)),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_dialog_xml(acknowledge_label="关闭", extra_button=False)),
+                    snapshot(_dialog_xml(acknowledge_label="确认删除", extra_button=False)),
+                ], name='boss_test') as (trace, device):
             actions = BossActions(device)
             candidate = actions.capture_recovery_evidence(timeout_s=2.0).candidates[0]
             device.index = 1
@@ -1670,11 +1363,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
     def test_acknowledge_dialog_rejects_non_contract_candidate_id_before_trace(self) -> None:
         """不符合 UiCandidateId 的外部文本在写 trace 前拒绝，不触发设备动作。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _dialog_xml())],
-            )
+        with device_context(_FakeDevice, [snapshot(_dialog_xml())], name='boss_test') as (trace, device):
             actions = BossActions(device)
             for bad in (
                 "",
@@ -1891,14 +1580,10 @@ class BossChatShortcutTests(unittest.TestCase):
         after = _chat_shortcut_xml(
             top_label="换微信", card_label="换微信", with_dialog=True
         )
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", before),
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", after),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(before, '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(after, '.chat.single.activity.ChatRoomActivity'),
+                ], name='boss_test') as (trace, device):
             result = BossActions(device).tap_chat_shortcut("wechat", timeout_s=5.0)
             taps = [call for call in device.calls if call[0] == "tap"]
 
@@ -1912,75 +1597,40 @@ class BossChatShortcutTests(unittest.TestCase):
         self.assertIsNotNone(result.conversation_key)
 
     def test_tap_on_wrong_page_or_missing_label_clicks_nothing(self) -> None:
-        """非聊天页、标签缺失或重复时保持零点击。"""
+        """非聊天页、标签缺失或重复均保持零点击。"""
+        cases = (
+            (_messages_xml(), ".MainActivity", "not_chat_page"),
+            (_chat_shortcut_xml(top_label="发简历"), ".chat.single.activity.ChatRoomActivity", "shortcut_unavailable"),
+            (_chat_shortcut_xml(top_label="换微信", duplicate_top=True),
+             ".chat.single.activity.ChatRoomActivity", "shortcut_ambiguous"),
+        )
+        results = []
+        for xml, activity, status in cases:
+            with self.subTest(status=status), device_context(_FakeDevice, [("com.hpbr.bosszhipin", activity, xml)], name="shortcut-unavailable") as (trace, device):
+                result = BossActions(device).tap_chat_shortcut("wechat", timeout_s=2.0)
+                results.append(result)
+                self.assertEqual(result.status, status)
+                self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+        self.assertEqual(sum(result.clicks for result in results), 0)
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, wrong = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())],
-            )
-            wrong_result = BossActions(wrong).tap_chat_shortcut("wechat", timeout_s=2.0)
+    def test_top_entry_reports_observed_landing_without_replaying(self) -> None:
+        """入口无可见变化时未确认；跳出聊天时报告页面变化，两条路径均只点一次。"""
+        chat = _chat_shortcut_xml(top_label="发简历")
+        cases = (
+            ("unchanged", snapshot(chat, ".chat.single.activity.ChatRoomActivity"), "click_unconfirmed"),
+            ("changed", snapshot(_jobs_xml(), ".resume.SendResumeActivity"), "page_changed"),
+        )
+        for case, after, status in cases:
+            with self.subTest(case=case), device_context(_FakeDevice, [
+                snapshot(chat, ".chat.single.activity.ChatRoomActivity"), after,
+            ]) as (trace, device):
+                result = BossActions(device).tap_chat_shortcut("resume", timeout_s=5.0)
+                self.assertEqual(result.status, status)
+                self.assertEqual(result.clicks, 1)
+                self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+                if case == "unchanged":
+                    self.assertEqual(result.page_after.kind, PageKind.CHAT)
 
-            trace, missing = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                  _chat_shortcut_xml(top_label="发简历"))],
-            )
-            missing_result = BossActions(missing).tap_chat_shortcut("wechat", timeout_s=2.0)
-
-            trace, ambiguous = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                  _chat_shortcut_xml(top_label="换微信", duplicate_top=True))],
-            )
-            ambiguous_result = BossActions(ambiguous).tap_chat_shortcut("wechat", timeout_s=2.0)
-
-        self.assertEqual(wrong_result.status, "not_chat_page")
-        self.assertEqual(missing_result.status, "shortcut_unavailable")
-        self.assertEqual(ambiguous_result.status, "shortcut_ambiguous")
-        self.assertEqual(wrong_result.clicks + missing_result.clicks + ambiguous_result.clicks, 0)
-        self.assertEqual([call[0] for call in wrong.calls].count("tap"), 0)
-        self.assertEqual([call[0] for call in missing.calls].count("tap"), 0)
-        self.assertEqual([call[0] for call in ambiguous.calls].count("tap"), 0)
-
-    def test_tap_without_visible_change_reports_unconfirmed_and_never_replays(self) -> None:
-        """点击后仍在聊天页且无弹窗时只保留一次点击，不自动重试。"""
-
-        xml = _chat_shortcut_xml(top_label="发简历")
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", xml),
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", xml),
-                ],
-            )
-            result = BossActions(device).tap_chat_shortcut("resume", timeout_s=5.0)
-            taps = [call for call in device.calls if call[0] == "tap"]
-
-        self.assertEqual(result.status, "click_unconfirmed")
-        self.assertEqual(result.clicks, 1)
-        self.assertEqual(len(taps), 1)
-        self.assertEqual(result.page_after.kind, PageKind.CHAT)
-
-    def test_tap_reports_page_changed_when_entry_leaves_chat(self) -> None:
-        """入口直接切到其他 BOSS 页面时原样报告，不追加确认或回退。"""
-
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                     _chat_shortcut_xml(top_label="发简历")),
-                    ("com.hpbr.bosszhipin", ".resume.SendResumeActivity", _jobs_xml()),
-                ],
-            )
-            result = BossActions(device).tap_chat_shortcut("resume", timeout_s=5.0)
-            taps = [call for call in device.calls if call[0] == "tap"]
-
-        self.assertEqual(result.status, "page_changed")
-        self.assertEqual(result.clicks, 1)
-        self.assertEqual(len(taps), 1)
 
     def test_cancel_taps_only_explicit_cancel_and_verifies_original_chat(self) -> None:
         """关闭预览只点明确取消，不点确认，并在回到聊天后核对原会话。"""
@@ -1990,7 +1640,7 @@ class BossChatShortcutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as log_dir:
             trace, baseline = _trace_device(
                 log_dir,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", chat)],
+                [snapshot(chat, '.chat.single.activity.ChatRoomActivity')],
             )
             existing = BossActions(baseline).cancel_chat_shortcut(timeout_s=2.0)
             key = existing.conversation_key
@@ -1998,8 +1648,8 @@ class BossChatShortcutTests(unittest.TestCase):
             trace, device = _trace_device(
                 log_dir,
                 [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", dialog),
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", chat),
+                    snapshot(dialog, '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(chat, '.chat.single.activity.ChatRoomActivity'),
                 ],
             )
             result = BossActions(device).cancel_chat_shortcut(
@@ -2017,16 +1667,9 @@ class BossChatShortcutTests(unittest.TestCase):
     def test_cancel_reports_mismatched_identity_and_never_claims_closed(self) -> None:
         """关闭后会话键不符时保留点击事实但不宣称已回到原会话。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                     _chat_shortcut_xml(with_dialog=True)),
-                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                     _chat_shortcut_xml(contact="另一联系人")),
-                ],
-            )
+        with device_context(_FakeDevice, [
+                    snapshot(_chat_shortcut_xml(with_dialog=True), '.chat.single.activity.ChatRoomActivity'),
+                    snapshot(_chat_shortcut_xml(contact="另一联系人"), '.chat.single.activity.ChatRoomActivity')                ], name='boss_test') as (trace, device):
             result = BossActions(device).cancel_chat_shortcut(
                 timeout_s=5.0, expected_conversation="0000000000000000"
             )
@@ -2039,37 +1682,22 @@ class BossChatShortcutTests(unittest.TestCase):
         self.assertEqual(len(taps), 1)
 
     def test_cancel_on_chat_or_without_explicit_cancel_clicks_nothing(self) -> None:
-        """已回到聊天或预览没有明确取消控件时保持零点击。"""
-
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, already = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                  _chat_shortcut_xml())],
-            )
-            already_result = BossActions(already).cancel_chat_shortcut(timeout_s=2.0)
-
-            trace, unavailable = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                  _chat_shortcut_xml(with_dialog=True, dialog_cancel=False))],
-            )
-            unavailable_result = BossActions(unavailable).cancel_chat_shortcut(timeout_s=2.0)
-
-            trace, ambiguous = _trace_device(
-                log_dir,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                  _chat_shortcut_xml(with_dialog=True, dialog_labels=("取消", "取消")))],
-            )
-            ambiguous_result = BossActions(ambiguous).cancel_chat_shortcut(timeout_s=2.0)
-
-        self.assertEqual(already_result.status, "already_closed")
-        self.assertEqual(unavailable_result.status, "cancel_unavailable")
-        self.assertEqual(ambiguous_result.status, "cancel_ambiguous")
-        self.assertEqual(already_result.clicks + unavailable_result.clicks + ambiguous_result.clicks, 0)
-        self.assertEqual([call[0] for call in already.calls].count("tap"), 0)
-        self.assertEqual([call[0] for call in unavailable.calls].count("tap"), 0)
-        self.assertEqual([call[0] for call in ambiguous.calls].count("tap"), 0)
+        """已在聊天、缺取消或重复取消控件均保持零点击。"""
+        cases = (
+            ({}, "already_closed"),
+            (dict(with_dialog=True, dialog_cancel=False), "cancel_unavailable"),
+            (dict(with_dialog=True, dialog_labels=("取消", "取消")), "cancel_ambiguous"),
+        )
+        results = []
+        for kwargs, status in cases:
+            with self.subTest(status=status), device_context(_FakeDevice, [
+                    snapshot(_chat_shortcut_xml(**kwargs), '.chat.single.activity.ChatRoomActivity'),
+                ], name="cancel-unavailable") as (trace, device):
+                result = BossActions(device).cancel_chat_shortcut(timeout_s=2.0)
+                results.append(result)
+                self.assertEqual(result.status, status)
+                self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+        self.assertEqual(sum(result.clicks for result in results), 0)
 
 
 if __name__ == "__main__":

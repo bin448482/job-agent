@@ -18,8 +18,11 @@ from actions.boss import (
 )
 from actions.boss.navigation import _classify_ui
 from actions.boss import cleanup
-from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
+from actions.device.interface import DeviceError, DeviceKey
 from actions.device.trace import TraceContext
+from tests.support.fakes import SnapshotDevice
+from tests.support.factories import ctx, page_state
+from tests.support.xml import chat_page, dialog_page, list_page, node
 from tests.replay.conversation_fixtures import catalog_frames, frame_xml
 
 
@@ -180,8 +183,6 @@ def _real_list_xml(*, include_target: bool = True) -> str:
     return _list_xml(rows)
 
 
-
-
 def _overlay_only_xml(*, delete: str = "single", surface: str | None = None) -> str:
     """构造实机形状的浮层独占 hierarchy：只剩弹出层节点，通用识别判 UNKNOWN。"""
 
@@ -240,13 +241,8 @@ def _incomplete_row(contact: str, *, bounds: str) -> str:
 
 def _list_xml(rows: str) -> str:
     """把会话行包裹进唯一 RecyclerView 的合成消息列表页。"""
-
-    return (
-        '<hierarchy bounds="[0,0][1080,2400]">'
-        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
-        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
-        'scrollable="true" bounds="[0,370][1080,2218]">' + rows + '</node></hierarchy>'
-    )
+    return list_page(rows, header=node(resource_id="tv_filter", text="筛选", clickable="true",
+                                       bounds="[859,383][1025,457]"))
 
 
 def _three_rows(*, include_a: bool = True) -> str:
@@ -261,29 +257,20 @@ def _three_rows(*, include_a: bool = True) -> str:
 
 
 def _dialog_xml(
-    *,
-    title: str = "温馨提示",
-    body: str = "确认删除与 张三 的聊天吗？",
-    cancel: bool = True,
-    confirm: int = 1,
+    *, title: str = "温馨提示", body: str = "确认删除与 张三 的聊天吗？",
+    cancel: bool = True, confirm: int = 1,
 ) -> str:
-    """构造“温馨提示”删除确认框，支持标题/正文/按钮变体。"""
-
-    cancel_node = (
-        f'<node resource-id="btn_cancel" text="取消" clickable="true" bounds="{_CANCEL_BUTTON}"/>'
-        if cancel else ""
-    )
-    confirm_nodes = "".join(
-        f'<node resource-id="btn_confirm_{index}" text="删除" clickable="true" '
-        f'bounds="[600,{1500 + index * 120}][900,{1600 + index * 120}]"/>'
+    """构造删除确认框，保留标题、正文、取消及多确认按钮变体。"""
+    buttons = node(resource_id="btn_cancel", text="取消", clickable="true",
+                   bounds=_CANCEL_BUTTON) if cancel else ""
+    buttons += "".join(
+        node(resource_id=f"btn_confirm_{index}", text="删除", clickable="true",
+             bounds=f"[600,{1500 + index * 120}][900,{1600 + index * 120}]")
         for index in range(confirm)
     )
-    return (
-        '<hierarchy bounds="[0,0][1080,2400]"><node class="android.app.Dialog">'
-        f'<node resource-id="tv_dialog_title" text="{title}"/>'
-        f'<node resource-id="tv_dialog_msg" text="{body}"/>'
-        f'{cancel_node}{confirm_nodes}</node></hierarchy>'
-    )
+    return dialog_page(node(resource_id="tv_dialog_title", text=title)
+                       + node(resource_id="tv_dialog_msg", text=body) + buttons,
+                       class_name="android.app.Dialog", bounds="[0,0][1080,2400]")
 
 
 # BOSS 专有删除确认框几何：cl_container 有限尺寸弹层，标题/正文/按钮栏共同归属它。
@@ -360,8 +347,6 @@ def _proprietary_confirm_xml(
     )
 
 
-
-
 def _unknown_non_proprietary_xml() -> str:
     """构造无 cl_container/ll_buttons 的未知页，确认不可用时不得猜测点击。"""
     return (
@@ -373,102 +358,29 @@ def _unknown_non_proprietary_xml() -> str:
 
 
 def _chat_xml() -> str:
-    """构造一个已离开消息列表的合成聊天页，用于页面跳变断言。"""
-
-    return (
-        '<hierarchy bounds="[0,0][1080,2400]">'
-        '<node resource-id="tv_content_text" text="你好"/>'
-        '<node resource-id="mServedView" class="android.widget.EditText" bounds="[0,2100][900,2200]"/>'
-        '<node resource-id="send" text="发送" clickable="true" bounds="[900,2100][1080,2200]"/>'
-        '</hierarchy>'
+    """构造已离开消息列表的合成聊天页，用于页面跳变断言。"""
+    return chat_page(
+        node(resource_id="tv_content_text", text="你好"),
+        input_attributes=dict(resource_id="mServedView", class_="android.widget.EditText",
+                              bounds="[0,2100][900,2200]"),
+        send_attributes=dict(resource_id="send", text="发送", clickable="true",
+                             bounds="[900,2100][1080,2200]"),
+        bounds="[0,0][1080,2400]",
     )
 
 
-class _FakeDevice:
-    """按快照序列驱动页面读取，并记录点击、长按与截图调用。"""
+class _FakeDevice(SnapshotDevice):
+    """保留 B4 的 BACK 推进与禁止文本输入的替身合同。"""
 
     def __init__(self, trace: TraceContext, snapshots: list[str]) -> None:
-        """保存页面快照序列；动作会推进下标以模拟页面变化。"""
+        """使用删除用合成截图，BACK 关闭浮层并推进到下一帧。"""
+        super().__init__(trace, snapshots, device_alias="b4-test")
+        self.advance_on_back = True
 
-        self.trace = trace
-        self.device_alias = "b4-test"
-        self.snapshots = snapshots
-        self.index = 0
-        self.calls: list[tuple[object, ...]] = []
-        self.dump_count = 0
-        self.dump_error_at: int | None = None
-        self.dump_error: DeviceError | None = None
-        self.screenshot_error: DeviceError | None = None
-        self.activity = ".MainActivity"
-        # 可选的逐次前台序列（包名, Activity），用于覆盖长按前后前台不一致。
-        self.foregrounds: list[tuple[str, str]] | None = None
-
-    def _xml(self) -> str:
-        """返回当前快照 XML。"""
-
-        return self.snapshots[min(self.index, len(self.snapshots) - 1)]
-
-    def get_foreground_app(self, *, timeout_s: float, parent_operation_id: str | None = None) -> ForegroundApp:
-        """返回 BOSS 前台并记录父操作；有前台序列时按当前下标返回。"""
-
-        self.calls.append(("foreground", parent_operation_id))
-        if self.foregrounds is not None:
-            package, activity = self.foregrounds[min(self.index, len(self.foregrounds) - 1)]
-            return ForegroundApp(package, activity)
-        return ForegroundApp("com.hpbr.bosszhipin", self.activity)
-
-    def dump_ui(self, *, timeout_s: float, parent_operation_id: str | None = None) -> str:
-        """返回当前快照；可按调用次序注入读取失败。"""
-
-        self.calls.append(("dump_ui", parent_operation_id))
-        self.dump_count += 1
-        if self.dump_count == self.dump_error_at and self.dump_error is not None:
-            raise self.dump_error
-        return self._xml()
-
-    def get_screen_size(self, *, timeout_s: float, parent_operation_id: str | None = None) -> ScreenSize:
-        """返回合成屏幕尺寸并记录调用，供缓存回归计数。"""
-
-        self.calls.append(("get_screen_size", parent_operation_id))
-        return ScreenSize(1080, 2400)
-
-    def screenshot(self, *, timeout_s: float, parent_operation_id: str | None = None) -> bytes:
-        """返回合成截图字节；可注入读取失败。"""
-
-        self.calls.append(("screenshot", parent_operation_id))
-        if self.screenshot_error is not None:
-            raise self.screenshot_error
-        return b"PNG"
-
-    def tap(self, x: int, y: int, *, timeout_s: float, parent_operation_id: str | None = None) -> None:
-        """记录点击并推进快照。"""
-
-        self.calls.append(("tap", x, y, parent_operation_id))
-        self.index = min(self.index + 1, len(self.snapshots) - 1)
-
-    def long_press(
-        self, x: int, y: int, duration_ms: int, *, timeout_s: float,
-        parent_operation_id: str | None = None,
-    ) -> None:
-        """记录长按参数并推进快照到浮层页。"""
-
-        self.calls.append(("long_press", x, y, duration_ms, parent_operation_id))
-        self.index = min(self.index + 1, len(self.snapshots) - 1)
-
-    def swipe(
-        self, x1: int, y1: int, x2: int, y2: int, duration_ms: int, *,
-        timeout_s: float, parent_operation_id: str | None = None,
-    ) -> None:
-        """提供未使用的滑动接口。"""
-
-        self.calls.append(("swipe", x1, y1, x2, y2, duration_ms, parent_operation_id))
-
-    def press_key(self, key: DeviceKey, *, timeout_s: float, parent_operation_id: str | None = None) -> None:
-        """记录按键；BACK 视为关闭浮层并推进到下一页快照。"""
-
-        self.calls.append(("press_key", key, parent_operation_id))
-        if key == DeviceKey.BACK:
-            self.index = min(self.index + 1, len(self.snapshots) - 1)
+    def _record(self, name, *args, timeout_s, parent_operation_id):
+        """保留 B4 屏幕尺寸读取的原始事件名。"""
+        super()._record("get_screen_size" if name == "screen_size" else name, *args,
+                        timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 
     def prepare_text_input(self, keyboard_package: str, *, timeout_s: float, parent_operation_id: str | None = None) -> object:
         """提供未使用的输入法准备接口。"""
@@ -504,8 +416,7 @@ def _run(snapshots: list[str], ref: ConversationRef, *, dump_error_at: int | Non
          before: ListPage[ConversationSummary] | None = None):
     """在独立日志目录中构造假设备并执行一次删除动作。"""
 
-    with tempfile.TemporaryDirectory() as log_dir:
-        trace = TraceContext.create("b4-delete", log_dir=log_dir)
+    with ctx('b4-delete') as trace:
         device = _FakeDevice(trace, snapshots)
         device.dump_error_at = dump_error_at
         device.dump_error = dump_error
@@ -525,14 +436,8 @@ def _count(device: _FakeDevice, name: str) -> int:
 
 def _before_view(*, activity: str = ".MainActivity", xml: str | None = None):
     """构造调用方刚消费的列表视口，带页面、原始 XML 与截图证据。"""
-
-    page = PageState(
-        kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin", activity=activity,
-    )
-    return ListPage(
-        items=(), page=page, ui_xml=xml if xml is not None else _list_xml(_three_rows()),
-        screenshot=b"PNG",
-    )
+    return ListPage(items=(), page=page_state(activity=activity),
+                    ui_xml=xml if xml is not None else _list_xml(_three_rows()), screenshot=b"PNG")
 
 
 def _cleanup_replay(
@@ -713,45 +618,28 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(len(_tap_positions(device)), 2)
         self.assertEqual(_back_count(device), 0)
 
-    def test_overlay_only_unknown_activity_mismatch_backs_out(self) -> None:
-        """长按前后 Activity 不一致时即使几何一致也拒绝，零点并一次 BACK。"""
-
-        device, result = _run(
-            [_real_list_xml(), _real_overlay_only_xml(), _real_list_xml()],
-            ConversationRef(company="示例公司", contact="张三"),
-            foregrounds=[
-                ("com.hpbr.bosszhipin", ".MainActivity"),
-                ("com.hpbr.bosszhipin", ".OtherActivity"),
-                ("com.hpbr.bosszhipin", ".MainActivity"),
-            ],
+    def test_overlay_only_unknown_foreground_mismatch_backs_out(self) -> None:
+        """Activity 改变时 BACK 一次；外部包不可读时不 BACK、不点菜单。"""
+        cases = (
+            ("activity", "com.hpbr.bosszhipin", ".OtherActivity", "menu_identity_mismatch", 1),
+            ("package", "com.example.other", ".MainActivity", "menu_close_unconfirmed", 0),
         )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "menu_identity_mismatch")
-        self.assertEqual(result.confirm_clicks, 0)
-        self.assertEqual(_tap_positions(device), [])
-        self.assertEqual(_back_count(device), 1)
+        for case, package, activity, reason, backs in cases:
+            with self.subTest(foreground=case):
+                device, result = _run(
+                    [_real_list_xml(), _real_overlay_only_xml(), _real_list_xml()],
+                    ConversationRef(company="示例公司", contact="张三"),
+                    foregrounds=[
+                        ("com.hpbr.bosszhipin", ".MainActivity"), (package, activity),
+                        ("com.hpbr.bosszhipin", ".MainActivity"),
+                    ],
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.confirm_clicks, 0)
+                self.assertEqual(_tap_positions(device), [])
+                self.assertEqual(_back_count(device), backs)
 
-    def test_overlay_only_unknown_package_mismatch_backs_out(self) -> None:
-        """长按后前台包不同时拒绝继续，不点击菜单删除。
-
-        `_read_page` 对非 BOSS 前台不返回 XML，因此安全路径收敛为
-        page_unreadable→menu_close_unconfirmed：不按 BACK、不点击。
-        """
-
-        device, result = _run(
-            [_real_list_xml(), _real_overlay_only_xml(), _real_list_xml()],
-            ConversationRef(company="示例公司", contact="张三"),
-            foregrounds=[
-                ("com.hpbr.bosszhipin", ".MainActivity"),
-                ("com.example.other", ".MainActivity"),
-                ("com.hpbr.bosszhipin", ".MainActivity"),
-            ],
-        )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "menu_close_unconfirmed")
-        self.assertEqual(result.confirm_clicks, 0)
-        self.assertEqual(_tap_positions(device), [])
-        self.assertEqual(_back_count(device), 0)
 
     def test_overlay_only_unknown_geometry_variants_back_out(self) -> None:
         """UNKNOWN 页也要求唯一且几何绑定的菜单；不符时零点并一次 BACK。"""
@@ -774,33 +662,21 @@ class BossCleanupTests(unittest.TestCase):
                 self.assertEqual(_tap_positions(device), [])
                 self.assertEqual(_back_count(device), 1)
 
-    def test_menu_missing_delete_option_backs_out_and_keeps_target(self) -> None:
-        """浮层缺少“删除消息”时按一次 BACK 关闭并回到仍有目标的列表。"""
+    def test_unavailable_or_ambiguous_menu_backs_out_and_keeps_target(self) -> None:
+        """缺少或重复删除项都不点菜单，长按一次后 BACK 回到目标仍在的列表。"""
+        for variant, reason in (("none", "menu_unavailable"), ("double", "menu_ambiguous")):
+            with self.subTest(menu=variant):
+                device, result = _run(
+                    [_list_xml(_three_rows()), _menu_xml(delete=variant), _list_xml(_three_rows())],
+                    ConversationRef(company="示例公司", contact="张三"),
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.confirm_clicks, 0)
+                self.assertEqual(_tap_positions(device), [])
+                self.assertEqual([call[0] for call in device.calls].count("long_press"), 1)
+                self.assertEqual(_back_count(device), 1)
 
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="none"),
-             _list_xml(_three_rows())],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "menu_unavailable")
-        self.assertEqual(result.confirm_clicks, 0)
-        self.assertEqual(_tap_positions(device), [])
-        self.assertEqual([call[0] for call in device.calls].count("long_press"), 1)
-        self.assertEqual(_back_count(device), 1)
-
-    def test_menu_multiple_delete_options_backs_out(self) -> None:
-        """浮层出现多个“删除消息”项时放弃并关闭浮层，不点击任一项。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="double"),
-             _list_xml(_three_rows())],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "menu_ambiguous")
-        self.assertEqual(_tap_positions(device), [])
-        self.assertEqual(_back_count(device), 1)
 
     def test_wrapped_delete_option_resolves_to_clickable_container(self) -> None:
         """真实菜单的不可点击 tv_text 绑定外层 cl_item，只点一次容器中心。"""
@@ -891,66 +767,26 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(_tap_positions(device), [])
         self.assertEqual(_back_count(device), 1)
 
-    def test_dialog_title_mismatch_does_not_click_delete(self) -> None:
-        """确认框标题不是“温馨提示”时放弃，绝不点击删除。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(title="提示")],
-            ConversationRef(company="示例公司", contact="张三"),
+    def test_invalid_confirmation_dialog_never_clicks_delete(self) -> None:
+        """标题、正文、联系人、取消按钮或确认唯一性不符时均零确认点击。"""
+        cases = (
+            ("title", dict(title="提示"), "title_missing"),
+            ("body", dict(body="确定要删除吗"), "body_missing"),
+            ("contact", dict(body="确认删除与 李四 的聊天吗？"), "contact_mismatch"),
+            ("cancel", dict(cancel=False), "buttons_mismatch"),
+            ("duplicate_confirm", dict(confirm=2), "buttons_mismatch"),
         )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "title_missing")
-        self.assertEqual(result.confirm_clicks, 0)
-        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 0)
+        for case, kwargs, reason in cases:
+            with self.subTest(dialog=case):
+                device, result = _run(
+                    [_list_xml(_three_rows()), _menu_xml(delete="single"), _dialog_xml(**kwargs)],
+                    ConversationRef(company="示例公司", contact="张三"),
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.confirm_clicks, 0)
+                self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 0)
 
-    def test_dialog_body_missing_pattern_is_not_performed(self) -> None:
-        """正文缺少“确认删除与…的聊天吗？”句式时放弃。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(body="确定要删除吗")],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "body_missing")
-        self.assertEqual(result.confirm_clicks, 0)
-
-    def test_dialog_contact_mismatch_is_not_performed(self) -> None:
-        """正文点名的联系人与目标不一致时视为身份不符，不点击删除。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(body="确认删除与 李四 的聊天吗？")],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "contact_mismatch")
-        self.assertEqual(result.confirm_clicks, 0)
-
-    def test_dialog_without_cancel_button_is_not_performed(self) -> None:
-        """确认框缺少“取消”按钮时放弃，避免只剩删除项的误触。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(cancel=False)],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "buttons_mismatch")
-        self.assertEqual(result.confirm_clicks, 0)
-
-    def test_dialog_with_duplicate_confirm_buttons_is_not_performed(self) -> None:
-        """出现多个“删除”按钮时视为歧义，放弃且不点击。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(confirm=2)],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
-        self.assertEqual(result.status, "not_performed")
-        self.assertEqual(result.reason, "buttons_mismatch")
-        self.assertEqual(result.confirm_clicks, 0)
 
     def test_proprietary_confirmation_unknown_same_foreground_deletes(self) -> None:
         """真实专有确认框通用分类为 UNKNOWN，正文与目标一致时确认一次。"""
@@ -1104,63 +940,29 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(result.confirmation.page.kind, PageKind.DIALOG)
         self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
 
-    def test_target_still_present_after_delete_is_unknown_with_effect(self) -> None:
-        """点击删除后目标行仍在，返回可能已生效的 unknown 且不重试。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(), _list_xml(_three_rows(include_a=True))],
-            ConversationRef(company="示例公司", contact="张三"),
+    def test_unconfirmed_delete_effect_is_unknown_without_replay(self) -> None:
+        """目标仍在、离开列表、读失败或邻居锚点缺失均保留 unknown，确认只点一次。"""
+        cases = (
+            ("target", _list_xml(_three_rows(include_a=True)), "target_still_present", {}),
+            ("page", _chat_xml(), "left_messages", {}),
+            ("read", _list_xml(_three_rows(include_a=False)), "disconnected", dict(
+                dump_error_at=4,
+                dump_error=DeviceError(operation="dump_ui", reason="disconnected", operation_id="dev-1"),
+            )),
+            ("anchor", _list_xml(_row("c-3", "王五", bounds=_ROW_C)), "anchor_missing", {}),
         )
-        self.assertEqual(result.status, "unknown")
-        self.assertEqual(result.reason, "target_still_present")
-        self.assertEqual(result.confirm_clicks, 1)
-        self.assertTrue(result.effect_may_have_occurred)
-        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+        for case, after, reason, kwargs in cases:
+            with self.subTest(effect=case):
+                device, result = _run(
+                    [_list_xml(_three_rows()), _menu_xml(delete="single"), _dialog_xml(), after],
+                    ConversationRef(company="示例公司", contact="张三"), **kwargs,
+                )
+                self.assertEqual(result.status, "unknown")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.confirm_clicks, 1)
+                self.assertTrue(result.effect_may_have_occurred)
+                self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
 
-    def test_page_change_after_confirm_is_unknown_with_effect(self) -> None:
-        """点击删除后离开消息列表返回 unknown，确认只点击一次不重试。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(), _chat_xml()],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
-        self.assertEqual(result.status, "unknown")
-        self.assertEqual(result.reason, "left_messages")
-        self.assertEqual(result.confirm_clicks, 1)
-        self.assertTrue(result.effect_may_have_occurred)
-        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
-
-    def test_read_failure_after_confirm_preserves_unknown_effect(self) -> None:
-        """确认点击后重读失败返回 unknown，保留可能已生效标记且不重放。"""
-
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(), _list_xml(_three_rows(include_a=False))],
-            ConversationRef(company="示例公司", contact="张三"),
-            dump_error_at=4,
-            dump_error=DeviceError(operation="dump_ui", reason="disconnected", operation_id="dev-1"),
-        )
-        self.assertEqual(result.status, "unknown")
-        self.assertEqual(result.reason, "disconnected")
-        self.assertEqual(result.confirm_clicks, 1)
-        self.assertTrue(result.effect_may_have_occurred)
-        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
-
-    def test_reordered_list_without_anchor_is_unknown(self) -> None:
-        """目标消失但删除前邻近会话也一起消失时，无法证明是该次删除，返回 unknown。"""
-
-        only_c = _list_xml(_row("c-3", "王五", bounds=_ROW_C))
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(), only_c],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
-        self.assertEqual(result.status, "unknown")
-        self.assertEqual(result.reason, "anchor_missing")
-        self.assertEqual(result.confirm_clicks, 1)
-        self.assertTrue(result.effect_may_have_occurred)
 
     def test_viewport_edge_target_uses_farther_complete_anchor(self) -> None:
         """目标在视口首/末行、紧邻行身份不完整时，用更远一行的完整身份作锚点。

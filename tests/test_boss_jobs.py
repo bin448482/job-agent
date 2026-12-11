@@ -8,13 +8,14 @@ import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from xml.sax.saxutils import escape
 
 from actions.boss import BossActions, JobsSource
 from actions.boss.jobs import JobRef, open_job, read_job_detail, read_job_list, scroll_jobs
 from actions.boss.types import BossActionError
-from actions.device.interface import ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
+from tests.support.fakes import SnapshotDevice
+from tests.support.factories import snapshot
+from tests.support.xml import detail_page, list_page, node
 from tests.replay.conversation_fixtures import catalog_frames, frame_xml
 
 
@@ -43,12 +44,8 @@ def _replay_xml(test_case: unittest.TestCase, *frames: tuple[str, str]) -> list[
 
 def _text_node(resource_id: str, text: str, *, bounds: str | None = None) -> str:
     """创建带合成显示值的 UI 节点，不使用真实职位资料。"""
-
-    bounds_attr = f' bounds="{bounds}"' if bounds else ""
-    return (
-        f'<node class="android.widget.TextView" resource-id="{_RID}{resource_id}" '
-        f'text="{escape(text)}"{bounds_attr}/>'
-    )
+    return node(class_="android.widget.TextView", resource_id=_RID + resource_id,
+                text=text, bounds=bounds)
 
 
 def _card(
@@ -100,16 +97,12 @@ def _interact_card(
 
 def _list_xml(cards: tuple[str, ...], extra: str = "", selected: str = "推荐") -> str:
     """构造明确显示推荐 Tab 和 RecyclerView 的合成职位列表。"""
-
-    return (
-        '<hierarchy>'
-        f'<node resource-id="{_RID}tv_tab_label" selected="{str(selected == "推荐").lower()}" text="推荐"/>'
-        f'<node resource-id="{_RID}tv_tab_label" selected="{str(selected == "附近").lower()}" text="附近"/>'
-        f'<node class="androidx.recyclerview.widget.RecyclerView" resource-id="{_RID}rv_list" '
-        'scrollable="true" bounds="[0,100][1080,2218]">'
-        + "".join(cards)
-        + extra + "</node></hierarchy>"
+    tabs = "".join(
+        node(resource_id=_RID + "tv_tab_label", selected=str(selected == label).lower(), text=label)
+        for label in ("推荐", "附近")
     )
+    return list_page("".join(cards) + extra, header=tabs, resource_id=_RID + "rv_list",
+                     bounds="[0,100][1080,2218]", screen_bounds=None)
 
 
 def _detail_xml(
@@ -133,108 +126,39 @@ def _detail_xml(
         company_node = _text_node("tv_com_name", company) if include_company else ""
         if boss_title is not None:
             company_node += _text_node("tv_boss_title", boss_title)
-    return (
-        '<hierarchy>'
-        f'<node class="androidx.recyclerview.widget.RecyclerView" resource-id="{_RID}rv_list" '
-        'scrollable="true" bounds="[0,0][1080,2165]">'
-        + title_node
+    return detail_page(
+        title_node
         + _text_node("tv_job_salary", "20-30K")
         + company_node
         + _text_node("tv_required_location", location)
         + _text_node("tv_required_work_exp", "合成经验")
         + _text_node("tv_required_degree", "合成学历")
         + _text_node("tv_boss_name", recruiter)
-        + _text_node("tv_description", description)
-        + '</node><node resource-id="'
-        + _RID + 'btn_chat" text="立即沟通"/><node text="职位描述"/></hierarchy>'
+        + _text_node("tv_description", description),
+        viewport_attributes=dict(class_="androidx.recyclerview.widget.RecyclerView",
+                                 resource_id=_RID + "rv_list", scrollable="true",
+                                 bounds="[0,0][1080,2165]"),
+        after=node(resource_id=_RID + "btn_chat", text="立即沟通") + node(text="职位描述"),
     )
 
 
-class _FakeDevice:
-    """在内存中呈现合成页面并记录设备调用的父 operation ID。"""
+class _FakeDevice(SnapshotDevice):
+    """B1 替身保留嵌套参数记录及点击、滚动后的快照推进。"""
 
-    def __init__(self, log_dir: str, pages: list[str], activities: list[str] | None = None) -> None:
-        """保存 XML 页面序列和测试 trace，不连接设备。"""
+    def __init__(self, log_dir: str, pages: list[str], activities: list[str] | None = None):
+        """将职位 XML 和 Activity 配成共享设备快照，不连接设备。"""
+        trace = TraceContext.create("boss_jobs_test", log_dir=log_dir)
+        snapshots = [snapshot(xml, activity) for xml, activity in zip(
+            pages, activities or [".MainActivity"] * len(pages),
+        )]
+        super().__init__(trace, snapshots, device_alias="synthetic-device",
+                         screenshot=b"\x89PNG\r\n\x1a\nsynthetic")
+        self.advance_on_swipe = True
 
-        self.trace = TraceContext.create("boss_jobs_test", log_dir=log_dir)
-        self.device_alias = "synthetic-device"
-        self.pages = pages
-        self.activities = activities or [".MainActivity"] * len(pages)
-        self.index = 0
-        self.calls: list[tuple[str, tuple[object, ...]]] = []
-        self.parents: list[str | None] = []
-
-    def _advance(self) -> None:
-        """进入下一张合成页面；页面序列末尾保持不变。"""
-
-        self.index = min(self.index + 1, len(self.pages) - 1)
-
-    def get_foreground_app(
-        self, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> ForegroundApp:
-        """返回当前合成 BOSS Activity，并记录调用预算关联。"""
-
-        self.calls.append(("foreground", (timeout_s,)))
+    def _record(self, name, *args, timeout_s, parent_operation_id):
+        """使用 B1 断言依赖的 (动作, 参数元组) 格式。"""
+        self.calls.append((name, (*args, timeout_s)))
         self.parents.append(parent_operation_id)
-        return ForegroundApp(_PACKAGE, self.activities[self.index])
-
-    def dump_ui(
-        self, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> str:
-        """返回当前合成 XML 并记录调用预算关联。"""
-
-        self.calls.append(("dump_ui", (timeout_s,)))
-        self.parents.append(parent_operation_id)
-        return self.pages[self.index]
-
-    def get_screen_size(
-        self, *, timeout_s: float, parent_operation_id: str | None = None
-    ) -> ScreenSize:
-        """返回合成屏幕尺寸并记录调用预算关联。"""
-
-        self.calls.append(("screen_size", (timeout_s,)))
-        self.parents.append(parent_operation_id)
-        return ScreenSize(1080, 2400)
-
-    def swipe(
-        self,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        duration_ms: int,
-        *,
-        timeout_s: float = 5.0,
-        parent_operation_id: str | None = None,
-    ) -> None:
-        """记录滑动并切换到下一张合成视口。"""
-
-        self.calls.append(("swipe", (x1, y1, x2, y2, duration_ms, timeout_s)))
-        self.parents.append(parent_operation_id)
-        self._advance()
-
-    def tap(
-        self,
-        x: int,
-        y: int,
-        *,
-        timeout_s: float = 5.0,
-        parent_operation_id: str | None = None,
-    ) -> None:
-        """记录卡片点击并切换到合成详情页。"""
-
-        self.calls.append(("tap", (x, y, timeout_s)))
-        self.parents.append(parent_operation_id)
-        self._advance()
-
-    def screenshot(
-        self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
-    ) -> bytes:
-        """返回合成 PNG 字节并记录调用预算关联，不连接设备。"""
-
-        self.calls.append(("screenshot", (timeout_s,)))
-        self.parents.append(parent_operation_id)
-        return b"\x89PNG\r\n\x1a\nsynthetic"
 
 
 class BossJobsTests(unittest.TestCase):
@@ -649,64 +573,62 @@ class BossJobsTests(unittest.TestCase):
         self.assertFalse(raised.exception.effect_may_have_occurred)
         self.assertFalse(any(name == "tap" for name, _ in device.calls))
 
-    def test_open_job_accepts_detail_with_different_display_fields(self) -> None:
-        """详情标题、公司或招聘者与列表不同时以详情实读为准打开，不再逐项比对。"""
-
+    def test_open_job_accepts_different_list_and_detail_display_fields(self) -> None:
+        """详情字段以实读为准；普通和客户公司标签的不同展示都不拦截打开。"""
         cases = (
-            ("title", dict(title="其他职位", company="合成公司", recruiter="合成招聘者")),
-            ("company", dict(title="目标职位", company="另一公司", recruiter="合成招聘者")),
-            ("recruiter", dict(title="目标职位", company="合成公司", recruiter="其他招聘者")),
+            ("title", "其他职位", {}, dict(title="其他职位")),
+            ("company", "另一公司", {}, dict(company="另一公司")),
+            ("recruiter", "其他招聘者", {}, dict(recruiter="其他招聘者")),
+            ("company", "另一家客户公司",
+             dict(title="合成职位甲", company="星海客户公司", recruiter="林青 · 人才经纪人"),
+             dict(title="合成职位甲", company="客户公司：另一家客户公司",
+                  recruiter="林青", boss_title="代理机构 • 人才经纪人")),
+            ("recruiter", "周岚",
+             dict(title="合成职位甲", company="星海客户公司", recruiter="林青 · 人才经纪人"),
+             dict(title="合成职位甲", company="客户公司：星海客户公司",
+                  recruiter="周岚", boss_title="代理机构 • 人才经纪人")),
         )
-        for field, detail_kwargs in cases:
-            with self.subTest(field=field), tempfile.TemporaryDirectory() as log_dir:
+        for field, expected, list_kwargs, detail_kwargs in cases:
+            with self.subTest(field=field, expected=expected), tempfile.TemporaryDirectory() as log_dir:
+                list_fields = dict(title="目标职位") | list_kwargs
+                detail_fields = dict(title="目标职位", company="合成公司",
+                                     recruiter="合成招聘者", description="合成描述甲乙丙") | detail_kwargs
                 actions, device = self._actions(
-                    log_dir,
-                    [
-                        _list_xml((_interact_card("目标职位"),)),
-                        _detail_xml(**detail_kwargs),
-                    ],
+                    log_dir, [_list_xml((_interact_card(**list_fields),)), _detail_xml(**detail_fields)],
                     [".MainActivity", ".BossJobPagerActivity"],
                 )
-                ref = read_job_list(
-                    actions, deadline=time.monotonic() + 3, operation_id="op-ref"
-                ).items[0].ref
-                detail = open_job(
-                    actions, ref, deadline=time.monotonic() + 3,
-                    operation_id="op-open",
+                ref = read_job_list(actions, deadline=time.monotonic() + 3, operation_id="op-ref").items[0].ref
+                detail = open_job(actions, ref, deadline=time.monotonic() + 3, operation_id="op-open")
+                self.assertEqual(getattr(detail.ref, field), expected)
+                self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
+
+    def test_open_job_accepts_full_company_name_and_agency_display(self) -> None:
+        """公司简称/全称与客户公司标签均正常打开，人才经纪人角色不混入联系人。"""
+        cases = (
+            ("full_name", dict(title="目标职位", company="合成公司"),
+             dict(title="目标职位", company="合成公司科技有限公司"), None),
+            ("agency", dict(title="合成职位甲", company="星海客户公司", recruiter="林青 · 人才经纪人"),
+             dict(title="合成职位甲", company="客户公司：星海客户公司",
+                  recruiter="林青", boss_title="代理机构 • 人才经纪人"), "林青"),
+        )
+        for case, list_fields, detail_fields, expected_recruiter in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as log_dir:
+                actions, device = self._actions(
+                    log_dir, [
+                        _list_xml((_interact_card(**list_fields),)),
+                        _detail_xml(**detail_fields, description="合成描述甲乙丙"),
+                        _detail_xml(**detail_fields, description="丙丁戊", include_title=False),
+                    ], [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
                 )
-
-            self.assertEqual(getattr(detail.ref, field), detail_kwargs[field])
-            self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
-
-    def test_open_job_accepts_detail_company_full_name_for_list_abbreviation(self) -> None:
-        """列表公司简称被详情全称完整包含时仍视为同一职位。"""
-
-        with tempfile.TemporaryDirectory() as log_dir:
-            actions, device = self._actions(
-                log_dir,
-                [
-                    _list_xml((_interact_card("目标职位", company="合成公司"),)),
-                    _detail_xml(
-                        title="目标职位", company="合成公司科技有限公司",
-                        description="合成描述甲乙丙",
-                    ),
-                    _detail_xml(
-                        title="目标职位", company="合成公司科技有限公司",
-                        description="丙丁戊", include_title=False,
-                    ),
-                ],
-                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
-            )
-            ref = read_job_list(
-                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
-            ).items[0].ref
-            detail = open_job(
-                actions, ref, deadline=time.monotonic() + 3, operation_id="op-open"
-            )
-
-        self.assertEqual(detail.ref.title, "目标职位")
-        self.assertIn("合成公司", detail.ref.company or "")
-        self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
+                ref = read_job_list(actions, deadline=time.monotonic() + 3, operation_id="op-ref").items[0].ref
+                detail = open_job(actions, ref, deadline=time.monotonic() + 3, operation_id="op-open")
+                self.assertEqual(detail.ref.title, list_fields["title"])
+                self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
+                if case == "full_name":
+                    self.assertIn("合成公司", detail.ref.company or "")
+                else:
+                    self.assertEqual(detail.ref.company, "星海客户公司")
+                    self.assertEqual(detail.ref.recruiter, expected_recruiter)
 
     def test_open_job_writes_paired_click_evidence_when_requested(self) -> None:
         """真实点击前后层级写入同次取证；矩形对应被点击职位与公司区域。"""
@@ -746,40 +668,6 @@ class BossJobsTests(unittest.TestCase):
         self.assertTrue(saved_after == after, "fixture=00753a73489757b6 reason=after_evidence")
         self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
 
-    def test_open_job_accepts_client_company_label_and_agency_recruiter_role(self) -> None:
-        """列表“姓名 · 人才经纪人”与详情姓名同人；详情“客户公司：”标签不作为公司名。"""
-
-        with tempfile.TemporaryDirectory() as log_dir:
-            actions, device = self._actions(
-                log_dir,
-                [
-                    _list_xml((_interact_card(
-                        "合成职位甲", company="星海客户公司", recruiter="林青 · 人才经纪人",
-                    ),)),
-                    _detail_xml(
-                        title="合成职位甲", company="客户公司：星海客户公司",
-                        recruiter="林青", boss_title="代理机构 • 人才经纪人",
-                        description="合成描述甲乙丙",
-                    ),
-                    _detail_xml(
-                        title="合成职位甲", company="客户公司：星海客户公司",
-                        recruiter="林青", boss_title="代理机构 • 人才经纪人",
-                        description="丙丁戊", include_title=False,
-                    ),
-                ],
-                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
-            )
-            ref = read_job_list(
-                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
-            ).items[0].ref
-            detail = open_job(
-                actions, ref, deadline=time.monotonic() + 3, operation_id="op-open"
-            )
-
-        self.assertEqual(detail.ref.title, "合成职位甲")
-        self.assertEqual(detail.ref.company, "星海客户公司")
-        self.assertEqual(detail.ref.recruiter, "林青")
-        self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
 
     def test_read_job_detail_does_not_use_agency_header_as_company(self) -> None:
         """缺少 tv_com_name 时代理机构标题不得冒充客户公司，滚动后再读取客户公司。"""
@@ -808,42 +696,6 @@ class BossJobsTests(unittest.TestCase):
         self.assertEqual(detail.ref.company, "星海客户公司")
         self.assertNotIn("代理机构", detail.ref.company or "")
 
-    def test_open_job_accepts_different_client_company_and_contact_display(self) -> None:
-        """客户公司标签仍剥离，但详情公司或联系人与列表不同不再拦截打开。"""
-
-        cases = (
-            ("company", "另一家客户公司", dict(
-                title="合成职位甲", company="客户公司：另一家客户公司",
-                recruiter="林青", boss_title="代理机构 • 人才经纪人",
-            )),
-            ("recruiter", "周岚", dict(
-                title="合成职位甲", company="客户公司：星海客户公司",
-                recruiter="周岚", boss_title="代理机构 • 人才经纪人",
-            )),
-        )
-        for field, expected_value, detail_kwargs in cases:
-            with self.subTest(field=field), tempfile.TemporaryDirectory() as log_dir:
-                actions, device = self._actions(
-                    log_dir,
-                    [
-                        _list_xml((_interact_card(
-                            "合成职位甲", company="星海客户公司",
-                            recruiter="林青 · 人才经纪人",
-                        ),)),
-                        _detail_xml(description="合成描述甲乙丙", **detail_kwargs),
-                    ],
-                    [".MainActivity", ".BossJobPagerActivity"],
-                )
-                ref = read_job_list(
-                    actions, deadline=time.monotonic() + 3, operation_id="op-ref"
-                ).items[0].ref
-                detail = open_job(
-                    actions, ref, deadline=time.monotonic() + 3,
-                    operation_id="op-open",
-                )
-
-            self.assertEqual(getattr(detail.ref, field), expected_value)
-            self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
 
     def test_expired_deadline_stops_before_device_read(self) -> None:
         """共享截止时间已过时不派发任何 D1/D2 设备操作。"""
