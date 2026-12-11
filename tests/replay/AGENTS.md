@@ -18,7 +18,8 @@
 - `conversation_fixtures.py`：会话与候选回放共用的帧加载。
 - `test_conversations_replay.py`：会话列表行结构与未读三态、聊天 `_view_from_xml` 的方向/类型/顺序结构。
 - `test_candidates_replay.py`：筛选面板、弹窗候选、清理目标行与确认框结构；缺失域以 `zero_strict_fixture` skip 报告。
-- 阶段 2（`device.py` 与只读 ReplayDevice 测试）尚未实施。
+- `device.py`：只读固定帧 `ReplayDevice`，实现全部 13 个 `Device` 成员；8 个写方法抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）并记录调用，不继承 `AndroidAdbDevice`、不起子进程、不联网。
+- `test_device_replay.py`：读动作在真实帧上的覆盖、缺失帧的固定原因、写拒绝与零派发、不可回放帧原因。
 
 ## 接口与约定
 
@@ -38,6 +39,8 @@
 668 份 XML = 499 帧 + 169 未匹配（`no_producer_template` 112、`ambiguous_capture_stem` 53、`attempt_name_variant` 4）；解析失败 30（帧内 2、未匹配 28）；`paired` 497 / `parse_failed` 2；`page_type` messages 215 / other 284，chat/detail/dialog/filter 均为 0；前台覆盖 cleanup 431/431、unread 3/4、b1 0/64；尺寸可用仅 b1 64/64，其余 435 帧记 `metadata_missing`；`label_confidence` 全为 `inferred`，尚无 `confirmed` 或 `llm_screened`。
 
 阶段 1 四域已实现：识页、职位列表/详情、会话列表/聊天正文、筛选/恢复/清理候选。根 discovery 537 tests 通过，5 项 `zero_strict_fixture` skip；列表解析覆盖 33 帧/122 卡片、详情非滚动 23 帧、cleanup 候选 215 帧，`parse_failed` 负例 2 帧通过。严格断言集为 0。
+
+阶段 2 代码已实现但完成判据未满足：只读 `ReplayDevice` 通过写拒绝与零派发合同验证，读动作成功帧为 `inspect_page` 1、`read_job_list` 0（b1 缺前台）、`read_conversation_list` 1、`read_conversation` 0（无 chat 帧）、`capture_recovery_evidence` 1。根 discovery 548 tests 通过、6 项 skip。严格读动作帧仍为 0。
 
 ## 已知限制
 

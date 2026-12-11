@@ -229,3 +229,5 @@ flowchart TD
 
 阶段 1 四域随后合并：`test_page_replay.py`、`test_jobs_replay.py`、`jobs_fixtures.py`、`test_conversations_replay.py`、`test_candidates_replay.py`、`conversation_fixtures.py`；根 discovery 537 tests 通过，其中 5 项以 `zero_strict_fixture` skip（chat、filter、dialog 等域无严格帧）。列表解析覆盖 33 帧/122 卡片、详情非滚动 23 帧、cleanup 候选 215 帧、`parse_failed` 负例 2 帧。严格断言集仍为 0，等待第四节的人工确认或经批准并抽检通过的模型预筛。
 
+阶段 2 代码已合并（`device.py`、`test_device_replay.py`），但**第五节阶段 2 的完成判据未满足**：严格读动作帧为 0。已观察到的读动作成功帧为 `inspect_page` 1、`read_job_list` 0（b1 帧缺前台）、`read_conversation_list` 1、`read_conversation` 0（无 chat 帧）、`capture_recovery_evidence` 1；写方法拒绝合同与零派发断言通过。根 discovery 548 tests、6 项 skip。要达成判据，仍需本机补录具备"前台 + 尺寸 + 明确配对"的帧，或由维护者决定是否允许从 XML 根 bounds 推导尺寸。
+
