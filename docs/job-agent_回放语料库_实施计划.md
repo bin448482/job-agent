@@ -59,16 +59,17 @@ flowchart TD
 在 W2 第 6 节提案基础上增加帧完整性与标签置信度字段。catalog 文件放本机忽略目录 `data/analysis/replay/catalog.json`，由离线构建脚本扫描 `data/acceptance/` 生成，禁止手工把真实内容写进任何字段：
 
 - `run` 层：`run_id`（随机/合成标识）、`scenario`（业务场景枚举）、`source_dir`（相对路径）、`producer`（`b1_open | cleanup_delete | unread_visual`）、`device_profile`（屏幕尺寸数组）。
-- `frame` 层：`frame_id`、`seq`、`files.xml/png`（相对路径，缺失为 `null` 并填 `missing_reason`）、`foreground`（package/activity，来自同阶段 `foreground.json`，无则 `null`）、`pair_status`（`paired | xml_only | png_only | parse_failed`）、`page_type`（`messages | detail | chat | filter | dialog | other`）、`label_confidence`（`confirmed | inferred`，见下）、`boundary`（`step_id / phase / is_step_start / is_step_end`）、`next_transition`。
+- `frame` 层：`frame_id`、`seq`、`files.xml/png`（相对路径，缺失为 `null` 并填 `missing_reason`）、`foreground`（package/activity，来自同阶段 `foreground.json`，无则 `null`）、`pair_status`（`paired | xml_only | png_only | parse_failed`）、`page_type`（`messages | detail | chat | filter | dialog | other`）、`label_confidence`（`confirmed | llm_screened | inferred`，见下）、`boundary`（`step_id / phase / is_step_start / is_step_end`）、`next_transition`。
 - **配对规则按 producer 分别实现**（B1 的 before/after stem、cleanup 的 `-ui/-screen` 阶段名、unread 的序号子目录），无法确证同时刻的一律标 `xml_only`/`png_only` 单帧可用、不参与配对断言；29 份解析失败帧标 `parse_failed`，只作负例统计，不进入正例断言。
 - `tests/replay/catalog.py` 负责模型、加载与结构校验；`tests/replay/build_catalog.py` 负责只读扫描三类 producer 并生成本机 catalog。缺 foreground 的帧可用于不依赖前台的单帧解析，但不得进入要求前台的读动作严格集；截图尺寸与记录的 `ScreenSize` 不一致、或来源不明时标为不可回放并记录 `unusable_reason=dimension_mismatch|metadata_missing`，不得猜测尺寸或强行配对。尺寸/前台缺失计数须进入本机报告。
-- **标签置信度分级**：`inferred` 标签由结构标记自动生成（W2 第 3 节的 resource-id/class 规则），仅要求解析不崩、返回 `PageState`；`confirmed` 标签经人工看图确认后才做严格字段断言。禁止用自动标签当严格期望——"其它/未识别"235 份不得默认归类为某个页面。
-- 阶段 0 由项目维护者指定人工审核人，并在阶段 1 开始前冻结严格断言候选清单；报告候选总数、已确认数、待确认数。仅候选清单内全部完成 `confirmed` 或明确排除并记录原因，才算标签审核完成；不要求把整个语料库升为 `confirmed`。235 个 `other` 保持未知类别，除通用解析结果类型外不做页面语义断言，进入严格集前必须逐帧人工确认。
+- **标签置信度分级**：`inferred` 标签由结构标记自动生成（W2 第 3 节的 resource-id/class 规则），仅要求解析不崩、返回 `PageState`；`llm_screened` 标签经视觉模型预筛且通过抽检后可进入严格集（规则见下）；`confirmed` 标签经人工看图确认后做严格字段断言。禁止把 `inferred` 或未经抽检的模型标签直接当严格期望——"其它/未识别"235 份不得默认归类为某个页面。
+- **LLM 预筛分工（2026-12-11 确认）**：人工逐帧看图是主要成本项，视觉模型可代劳初标，但其标签不得自称为 `confirmed`，也不得单独充当严格期望。流程：结构标记先打 `inferred`；视觉模型仅对严格候选子集和 `other` 中有配对 PNG 的帧做离线初标，输出仅限页面类别枚举、置信度和固定原因码（不输出 OCR 文本、姓名、公司或聊天正文），且不用于未读角标细节、筛选选中态和身份标签（这三类分别由 XML/像素代码与相对关系判定，见第七节）。结构标签、模型标签与代码分类器 `_classify_ui` 三者一致的帧进入 `llm_screened` 候选；任意不一致的帧全部进人工队列逐帧确认。人工另对自动通过帧随机抽样（样本量不低于自动通过数的 10% 且不少于 10 帧），抽样错误率超过 2% 则整批不予升格、退回人工全量确认；抽检通过的 `llm_screened` 帧方可进入严格断言集，报告中须单独给出模型标签数、抽样数和错误数。批量把真实截图发给外部视觉模型是新的数据流（与运行时单张截图不同），须项目维护者在阶段 0 先确认所选模型配置与服务商数据留存方式；未批准时跳过本层，按原人工流程执行，不视为缺口。
+- 阶段 0 由项目维护者指定人工审核人，并在阶段 1 开始前冻结严格断言候选清单；报告候选总数、已确认数、经抽检升格的 `llm_screened` 数、待确认数。仅候选清单内全部完成 `confirmed`、经抽检升格的 `llm_screened` 或明确排除并记录原因，才算标签审核完成；不要求把整个语料库升 `confirmed`。235 个 `other` 保持未知类别，除通用解析结果类型外不做页面语义断言；进入严格集须逐帧人工确认，或完成上述模型初标且三方一致并通过该帧所属批次的抽检。
 - 同一会话的相对关系（两帧身份相等、角色后缀剥离后相等）用匿名 `session_group_id` 关联，不存身份原文。
 
 ## 五、分阶段实施
 
-每阶段给出交付文件、验收命令与完成判据。离线阶段不运行设备、ADB、LLM，不写正式业务库。
+每阶段给出交付文件、验收命令与完成判据。离线测试运行不运行设备、ADB、LLM，不写正式业务库；唯一的例外是第四节的标签预筛——它发生在测试运行之外、由维护者确认数据流后离线执行，结果只以枚举标签形式回落本机 catalog。
 
 ### 阶段 0：目录骨架与 catalog 构建器（前置）
 
@@ -80,12 +81,12 @@ flowchart TD
 
 按 W3 迁移顺序逐域新增回放断言，只调用纯解析/判定函数，不经设备：
 
-1. **识页**（`test_page_replay.py`）：对 `confirmed` 标签帧断言 `_classify_ui(foreground_package, foreground_activity, ui_xml).kind`；对 `inferred`/`other` 帧只断言返回 `PageState`，不对 `other` 强加页面期望。`parse_failed` 在提供 BOSS 前台包的负例中应断言 `_classify_ui` 抛 `ValueError("invalid UI hierarchy")`，不能期待其降级为 `PageState`。弹窗 vs 内嵌卡帧做正反例配对。
+1. **识页**（`test_page_replay.py`）：对 `confirmed` 或经抽检升格的 `llm_screened` 标签帧断言 `_classify_ui(foreground_package, foreground_activity, ui_xml).kind`；对 `inferred`/`other` 帧只断言返回 `PageState`，不对 `other` 强加页面期望。`parse_failed` 在提供 BOSS 前台包的负例中应断言 `_classify_ui` 抛 `ValueError("invalid UI hierarchy")`，不能期待其降级为 `PageState`。弹窗 vs 内嵌卡帧做正反例配对。
 2. **职位列表/详情**：对列表帧断言 `parse` 路径的结构（卡片计数、字段存在性、身份三态）；详情帧走非滚动帧解析路径（`_detail_values` / `_make_detail`），不覆盖滚动分支。
 3. **会话列表与聊天正文**：列表帧断言行结构、身份唯一/歧义、未读三态（XML 角标证据；像素角标只在真实配对 PNG 时断言，合成空白图路径继续由旧 fake 覆盖）；聊天帧断言 `_view_from_xml` 的方向/类型/节点顺序结构，不复述正文。
 4. **筛选/恢复/清理候选**：只做候选与状态解析断言（含筛选面板 6 帧、弹窗候选、清理目标行候选与确认框结构判定），**不执行删除、不点击**。
 
-完成判据：冻结严格候选集全部人工确认或逐项排除；每域已确认帧严格断言全绿；`inferred`、`other`、`parse_failed` 与不可回放帧计数分别和 catalog 报告一致，`parse_failed` 负例异常合同通过；阶段报告同时给出候选、confirmed、排除、pending、strict 通过及 skip 数。断言输出只含 fixture ID、类别与原因码。
+完成判据：冻结严格候选集全部人工确认、经抽检升格的 `llm_screened` 或逐项排除；每域已确认/已升格帧严格断言全绿；`inferred`、`other`、`parse_failed` 与不可回放帧计数分别和 catalog 报告一致，`parse_failed` 负例异常合同通过；阶段报告同时给出候选、confirmed、llm_screened（含抽样数与错误数）、排除、pending、strict 通过及 skip 数。断言输出只含 fixture ID、类别与原因码。
 
 ### 阶段 2：只读 `ReplayDevice`（档 2）
 
@@ -93,7 +94,7 @@ flowchart TD
 - 写方法（`launch_app/tap/swipe/long_press/input_text/prepare_text_input/restore_text_input/press_key`）抛 `DeviceOperationError(reason="replay_write_unsupported", effect_may_have_occurred=False)`，并记录调用供断言"零真实派发"。
 - 帧选择语义（W1 第 6 节）：第一版为**固定帧模式**——调用端显式选定帧，重复读取返回同一帧，避免 foreground 预读、重复 dump、尺寸缓存产生游标错位。帧绑定按"一次观测"的原子单位（XML+PNG+前台+尺寸同出自一帧），任何 getter 都不擅自推进。固定帧只适用于不要求页面变化的静态读取；任何内部轮询若持续读同一帧，必须以既有 deadline/错误返回结束，不得无界重复或把未变化帧伪装成成功。
 - 可离线覆盖的动作面：`inspect_page`、`read_job_list`、`read_conversation_list`、`read_conversation`、`capture_recovery_evidence` 及直接解析函数（facade 位置见 W1 第 5.1 节）。涉及条件写分支或页面变化等待的完整动作（如可滚动帧的 `read_job_detail`、`scroll_conversations`、`scroll_conversation`）不计入固定帧成功覆盖；只验证其明确拒绝写操作后的公开结果、`effect_may_have_occurred`、已记录调用及可能的收尾读取/恢复调用。不得断言拒绝后所有方法调用必然立即停止；例如输入法 session 已建立时仍会尝试恢复，部分菜单失败路径会尝试 BACK。
-- 完成判据：上述静态读动作在 `confirmed` 且元数据完整的配对帧上离线跑通；不可回放帧有明确原因且不会进入严格动作集；写调用全部以结构化错误拒绝且 `effect_may_have_occurred=False`；失败分支的状态、effect 和允许的收尾调用与现有合同一致；无 ADB 子进程、无网络。
+- 完成判据：上述静态读动作在 `confirmed` 或经抽检升格的 `llm_screened`、且元数据完整的配对帧上离线跑通；不可回放帧有明确原因且不会进入严格动作集；写调用全部以结构化错误拒绝且 `effect_may_have_occurred=False`；失败分支的状态、effect 和允许的收尾调用与现有合同一致；无 ADB 子进程、无网络。
 
 ### 阶段 3：虚拟状态转移（档 3，有门槛可选项）
 
@@ -130,7 +131,8 @@ flowchart TD
 - 失败输出限 fixture ID、类别、原因码；不打印 XML、截图路径正文、身份字段。
 - catalog 可在忽略的本机文件中保存相对路径供 loader 读取，但测试报告、异常和 CI 日志不得打印这些路径或原始目录名；对日志只用随机 fixture ID 和固定原因码。构建报告也只输出计数/固定类别，不把“相对路径类别”展开成可能包含原始目录名的值。
 - "只读"指不对设备执行业务写操作；`BossActions` 仍可能写本机 trace，真实 ADB 的 `dump_ui` 也会创建/删除设备临时 XML（W1 第 1、5.3 节）。回放测试的 trace 必须落入临时目录并在结束后清理；测试输出不得序列化 trace 事件正文或本机证据路径。
-- 每次授权真机校准结束时，问题帧按第三节模板补入语料并先标 `inferred`，人工确认后升 `confirmed`。
+- 每次授权真机校准结束时，问题帧按第三节模板补入语料并先标 `inferred`，人工确认后升 `confirmed`（或经第四节模型初标加抽检流程升 `llm_screened`）。
+- LLM 预筛的输入只有配对 PNG，输出仅限页面类别枚举、置信度和固定原因码，提示词与结果解析都禁止转录或回显姓名、公司、聊天正文等原文；预筛调用的模型、帧数、费用与失败数须记入阶段报告，调用失败或数据流未获批准时整层跳过并退回人工，不影响其余阶段推进。
 
 ## 八、补录清单（按 W2 第 5 节优先级）
 
@@ -150,7 +152,7 @@ flowchart TD
 ## 九、验证与验收标准
 
 - 阶段 0–2 的每一步：定向测试（`python -m unittest tests.replay.<module>`）+ 根 discovery 全量；以 W3 基线 449 tests / 36.5 秒为参照，新增用例耗时应保持同量级（单帧解析为毫秒级，全库扫描在秒级）。
-- 离线测试环境断言：无 ADB 子进程、无设备连接、无 LLM 网络调用、无正式业务库写入（临时库除外）。
+- 离线测试环境断言：无 ADB 子进程、无设备连接、测试运行期无 LLM 网络调用（第四节的离线标签预筛是测试外步骤，不在测试运行期发生）、无正式业务库写入（临时库除外）。
 - 阶段完成判据按第五节逐阶段定义；"语料缺失 skip 数"与"strict 全绿帧数"须在阶段报告中分别给出，不得用 skip 冒充通过。
 - 本计划全部完成也只证明解析/决策逻辑对历史真实页面的回归能力；任何工作流是否通过仍以实机验证为准。
 
@@ -161,19 +163,20 @@ flowchart TD
 | 项 | 估时 |
 |---|---|
 | 阶段 0：catalog 构建器、配对规则、跳过策略 | 0.5–1 天 |
-| 阶段 1：单帧语料四域断言（含标签确认） | 1–2 天 |
+| 阶段 1：单帧语料四域断言（不含人工看图确认，见下） | 1–2 天 |
 | 阶段 2：只读 ReplayDevice 与读动作覆盖 | 0.5–1 天 |
 | 迁移收尾、全量验证、索引同步 | 1–2 天 |
 | 阶段 3（可选，有门槛）：虚拟状态转移逐动作设计 | 每动作 0.5–1 天 |
 | 阶段 4（可选）：workflow 预演试点 | 1 天 |
 
-阶段 0–2 的实现估算约 3–6 个工作日，不含未定量的人工看图确认时间；严格候选集大小须在阶段 0 清点后再核准排期。标签审核量与结构变体整理是主要不确定项，不得在候选数尚未确定时将 3–6 天视为含不限量人工审核的承诺。阶段 3–4 不在首批承诺内，达成里程碑门槛后再排期。
+阶段 0–2 的实现估算约 3–6 个工作日，不含未定量的人工看图确认时间；严格候选集大小须在阶段 0 清点后再核准排期。启用第四节的 LLM 预筛且抽检通过时，人工工作量只剩三方不一致帧加自动通过帧抽样，不再是候选集全量；但预筛的模型调用耗时、费用和数据流确认不在这 3–6 天内。数据流未获批准或抽检不通过时退回人工全量确认，工期按候选数另计。标签审核量与结构变体整理是主要不确定项，不得在候选数尚未确定时将 3–6 天视为含不限量人工审核的承诺。阶段 3–4 不在首批承诺内，达成里程碑门槛后再排期。
 
 ### 三项最大风险（W3 第 6 节）与缓解
 
 1. **语料隐私外泄**：gitignore 不保护测试日志与失败输出。缓解：catalog 只存路径与结构标签，断言与日志格式按第七节，提交前暂存区检查。
 2. **语料缺失假绿**：新克隆/worktree 无语料时测试 skip。缓解：显式 skip 并单独报告覆盖计数；本机完整验证与缺语料的 CI 行为分别表述。
 3. **回放与真机漂移**：静态帧不含动画、时序与转场。缓解：档 1–2 只验解析与只读分支；时序/副作用继续由旧 fake 与真机覆盖；帧序列不完整时不强行进档 3。
+4. **模型标签被当金标准**：视觉模型判错会污染严格期望。缓解：模型标签只能进 `llm_screened` 层，须结构标签、模型标签与代码分类器三方一致并通过人工抽样（错误率阈值 2%）才可升格；不一致帧全部人工处理，模型不得转录原文，也不得给未读角标、筛选选中态和身份标签定案。
 
 另需注意的已知边界：`read_job_detail` 等读动作的条件写分支、筛选失败收尾路径中的 BACK、删除路径中再次读页等都包含写操作，只读回放会按真实错误路径失败，需在断言中如实按期望失败路径处理，不得为求绿放宽业务合同（W1 第 5.2 节全表）。
 
@@ -186,7 +189,7 @@ flowchart TD
 
 ## 十一、里程碑顺序
 
-1. M0 阶段 0：`tests/replay/` 骨架 + catalog 构建器 + 缺语料 skip 验证。
+1. M0 阶段 0：`tests/replay/` 骨架 + catalog 构建器 + 缺语料 skip 验证；同阶段确定人工审核人、冻结严格候选集清点口径，并确认是否批准视觉模型批量预筛的数据流（不批准则走全人工标签路径）。
 2. M1 阶段 1 前两域：识页 + 职位列表/详情单帧断言（含详情非滚动路径）。
 3. M2 阶段 1 后两域：会话列表/聊天正文 + 筛选/恢复/清理候选解析断言。
 4. M3 阶段 2：只读 `ReplayDevice` + 五个读动作面离线跑通，写拒绝合同验证。
