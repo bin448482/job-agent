@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import math
 import re
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from config.env import ConfigError, read_env_file
 from config.settings import Settings
-from .client import DuplicateJsonKey, parse_json
+from .client import DuplicateJsonKey, Transport, parse_json, request_json
 from .client import validate_llm_settings
 from .schemas import Profile, ProfileFact, ProjectedFact
 
@@ -25,6 +26,37 @@ _POINTER_MARKERS = (
 MAX_PROJECTED_FACTS = 40
 MAX_PROJECTED_CHARS = 3_000
 MAX_PROJECTED_FACT_CHARS = 2_000
+
+
+class _ConnectivityProbe(BaseModel):
+    """仅携带固定合成标记，不读取画像或会话数据。"""
+
+    probe: str = "job-agent synthetic probe"
+
+
+def probe_llm_connectivity(
+    settings: Settings, *, transport: Transport | None = None, timeout_s: float = 15.0,
+) -> str | None:
+    """以独立短超时发送一次固定合成请求，返回稳定错误码或连通成功的 None。"""
+
+    config_error = validate_llm_settings(settings)
+    if config_error:
+        return config_error
+    for value in (timeout_s, settings.llm_timeout_s):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            return "llm_config_invalid"
+    result = request_json(
+        replace(settings, llm_timeout_s=min(timeout_s, settings.llm_timeout_s)),
+        'Return exactly the JSON object {"probe":"job-agent synthetic probe"}.',
+        _ConnectivityProbe(),
+        transport=transport,
+    )
+    if result.error_code:
+        return result.error_code
+    if result.value != {"probe": "job-agent synthetic probe"}:
+        return "llm_probe_invalid"
+    return None
 
 
 @dataclass(frozen=True)
@@ -194,8 +226,9 @@ def check_llm_preflight(
     repo_root: str | Path | None = None,
     prompt_dir: str | Path | None = None,
     env_path: str | Path | None = None,
+    probe: bool = False,
 ) -> LlmPreflightResult:
-    """供 doctor 与工作流共用配置、pydantic、prompt、画像和隐私预检。"""
+    """共用配置、画像和隐私预检；无阻断时可追加一次固定合成连通探针。"""
 
     blocking: list[str] = []
     config_error = validate_llm_settings(settings)
@@ -245,6 +278,11 @@ def check_llm_preflight(
         prompt_versions.append((name, validation.version or ""))
         prompt_hashes.append((name, validation.sha256 or ""))
 
+    if probe and not blocking:
+        probe_error = probe_llm_connectivity(settings)
+        if probe_error:
+            blocking.append(probe_error)
+
     return LlmPreflightResult(
         blocking_codes=tuple(dict.fromkeys(blocking)),
         profile_revision=profile.source.revision if profile else None,
@@ -260,5 +298,5 @@ def check_llm_preflight(
 __all__ = [
     "LlmPreflightResult", "ProfileLoadResult", "ProfileProjection",
     "PromptValidation", "check_llm_preflight", "load_profile", "project_profile",
-    "validate_prompt_file",
+    "probe_llm_connectivity", "validate_prompt_file",
 ]

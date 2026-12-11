@@ -4537,11 +4537,10 @@ class VisualParallelWiringTests(unittest.TestCase):
                 {"stage": "top_entries", "top_entry_parallel_deferred": True},
             )
 
-    def test_final_top_entry_confirmation_retries_with_fallback_model(self):
-        """最终联合确认失败只重试一次，第二次用备用模型且不触发动作。"""
+    def test_final_top_entry_confirmation_retries_with_primary_model(self):
+        """最终联合确认失败只重试一次，两次均用主模型且不触发动作。"""
 
         runtime = _visual_runtime()
-        runtime.settings = replace(runtime.settings, llm_fallback_model="backup-model")
         node = unread_graph._UnreadGraphNodes(runtime)
         frame = SimpleNamespace(reference="final-frame", page=SimpleNamespace(kind=PageKind.CHAT))
         models = []
@@ -4558,7 +4557,7 @@ class VisualParallelWiringTests(unittest.TestCase):
             result = node.confirm_top_entries({"conversation_key": "conv-final"})
 
         self.assertTrue(result["top_entry_confirmed"])
-        self.assertEqual(models, [None, "backup-model"])
+        self.assertEqual(models, [None, None])
         self.assertEqual(unread_graph._route_after_top_confirm(result), "reply")
 
     def test_final_top_entry_confirmation_prefers_structural_states(self):
@@ -4686,7 +4685,7 @@ class VisualParallelWiringTests(unittest.TestCase):
             result = node.confirm_top_entries({"conversation_key": "conv-final"})
 
         self.assertEqual(result["pause_reason"], "top_entry_confirm_unavailable")
-        self.assertEqual(calls, [None, ""])
+        self.assertEqual(calls, [None, None])
 
 
 class VisualReviewModeConfigTests(unittest.TestCase):
@@ -4700,19 +4699,14 @@ class VisualReviewModeConfigTests(unittest.TestCase):
         return path
 
     def test_default_is_fallback_and_override_is_always(self):
-        """视觉模式缺省/覆盖保持有效，备用模型默认空且可由 .env 覆盖。"""
+        """视觉模式缺省与 .env 覆盖保持有效。"""
 
         with tempfile.TemporaryDirectory() as directory:
             defaults = load_settings(Path(directory) / "missing.env")
             self.assertEqual(defaults.visual_review_mode, "fallback")
-            self.assertEqual(defaults.llm_fallback_model, "")
         with tempfile.TemporaryDirectory() as directory:
             settings = load_settings(self._write(directory, "VISUAL_REVIEW_MODE=always\n"))
         self.assertEqual(settings.visual_review_mode, "always")
-        with tempfile.TemporaryDirectory() as directory:
-            settings = load_settings(self._write(
-                directory, "LLM_FALLBACK_MODEL=synthetic-backup\n"))
-        self.assertEqual(settings.llm_fallback_model, "synthetic-backup")
 
     def test_invalid_mode_raises_config_error(self):
         """非法取值在加载时明确报错，避免拼写错误静默回退。"""

@@ -82,6 +82,7 @@ def unread_reply_command(args: Any) -> int:
             repo_root=root,
             prompt_dir=root / "llm" / "prompts",
             env_path=root / ".env",
+            probe=True,
         )
     except Exception:
         return emit_json(_failed(operation_id, "preflight_unavailable"), 2)

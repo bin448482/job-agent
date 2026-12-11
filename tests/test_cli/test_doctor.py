@@ -177,7 +177,7 @@ class DoctorCliTests(unittest.TestCase):
             with patch("doctor.checks.shutil.which", return_value=None):
                 self.assertEqual(check_node().status, "SKIP")
                 self.assertEqual(check_promptfoo(directory).status, "SKIP")
-        with patch("llm.client.request_json") as request:
+        with patch("llm.preflight.probe_llm_connectivity") as request:
             result = check_llm_probe(self.settings)
         self.assertEqual(result.status, "SKIP")
         request.assert_not_called()
@@ -193,10 +193,9 @@ class DoctorCliTests(unittest.TestCase):
         self.assertEqual(result.status, "PASS")
 
     def test_explicit_llm_probe_uses_only_fixed_synthetic_payload(self) -> None:
-        """The opt-in probe calls the shared client with a fixed synthetic schema and checks its reply."""
+        """doctor 复用共享合成探针并保留通过/稳定错误码摘要。"""
         from config import Settings
         from doctor import DoctorSettings
-        from llm.client import JsonCallResult
 
         options = DoctorSettings(
             llm_settings=Settings(
@@ -205,11 +204,35 @@ class DoctorCliTests(unittest.TestCase):
             ),
             probe_llm=True,
         )
-        with patch("llm.client.request_json", return_value=JsonCallResult(value={"probe": "doctor synthetic probe"})) as request:
-            result = check_llm_probe(options)
-        self.assertEqual(result.status, "PASS")
-        self.assertEqual(request.call_args.args[1], 'Return exactly the JSON object {"probe":"doctor synthetic probe"}.')
-        self.assertEqual(request.call_args.args[2].model_dump(), {"probe": "doctor synthetic probe"})
+        for error, status in ((None, "PASS"), ("llm_timeout", "ERROR"), ("llm_probe_invalid", "ERROR")):
+            with self.subTest(error=error), patch("llm.preflight.probe_llm_connectivity", return_value=error) as request:
+                result = check_llm_probe(options)
+            self.assertEqual(result.status, status)
+            request.assert_called_once_with(options.llm_settings)
+            if error:
+                self.assertIn(error, result.summary)
+
+    def test_probe_default_and_explicit_switches(self) -> None:
+        """指定未读检查默认探测，显式开关覆盖；普通检查及修复不默认探测。"""
+        cases = (
+            ("check", "unread-messages", None, True),
+            ("check", "unread-messages", False, False),
+            ("check", None, None, False),
+            ("check", None, True, True),
+            ("fix", "unread-messages", None, False),
+            ("fix", None, None, False),
+        )
+        fix_report = FixReport((), self.checks, 0)
+        for command, workflow, flag, expected in cases:
+            with self.subTest(command=command, workflow=workflow, flag=flag), \
+                    patch("cli.commands.doctor.run_checks", return_value=self.checks) as check, \
+                    patch("cli.commands.doctor.run_fixes", return_value=fix_report) as fix:
+                run_doctor(command, settings=self.settings, workflow=workflow, probe_llm=flag, output=io.StringIO())
+                invoked = check if command == "check" else fix
+                self.assertIs(invoked.call_args.args[0].probe_llm, expected)
+        with patch("cli.commands.doctor.run_fixes") as fix, self.assertRaises(ValueError):
+            run_doctor("fix", settings=self.settings, probe_llm=True)
+        fix.assert_not_called()
 
     def test_unread_fix_creates_empty_profile_idempotently(self) -> None:
         """Unread onboarding creates an empty-facts profile once and preserves later edits."""
@@ -245,5 +268,5 @@ class DoctorCliTests(unittest.TestCase):
         with patch("cli.main.run_doctor", return_value=0) as runner:
             self.assertEqual(main(["doctor", "fix", "--json"]), 0)
         runner.assert_called_once_with(
-            "fix", json_output=True, workflow=None, probe_llm=False, profile_path=None,
+            "fix", json_output=True, workflow=None, probe_llm=None, profile_path=None,
         )

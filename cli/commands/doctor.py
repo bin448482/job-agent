@@ -103,11 +103,11 @@ def run_doctor(
     json_output: bool = False,
     settings: DoctorSettings | None = None,
     workflow: str | None = None,
-    probe_llm: bool = False,
+    probe_llm: bool | None = None,
     profile_path: str | Path | None = None,
     output: TextIO | None = None,
 ) -> int:
-    """执行 doctor check 或 fix，并将结果写入指定输出流。"""
+    """执行检查或修复；探针 None 按 workflow 默认，False/True 为显式关闭/开启。"""
     if command not in {"check", "fix"}:
         raise ValueError(f"unsupported doctor command: {command}")
     stream = output or sys.stdout
@@ -120,10 +120,13 @@ def run_doctor(
         if not resolved_profile.is_absolute():
             resolved_profile = root / resolved_profile
         options = replace(options, workflow_profile_path=resolved_profile.resolve())
-    if probe_llm:
-        if command != "check":
-            raise ValueError("--probe-llm is supported with doctor check only")
-        options = replace(options, probe_llm=True)
+    if command != "check" and (probe_llm or options.probe_llm):
+        raise ValueError("--probe-llm is supported with doctor check only")
+    enabled = (
+        command == "check" and (workflow == "unread-messages" or options.probe_llm)
+        if probe_llm is None else probe_llm
+    )
+    options = replace(options, probe_llm=enabled)
     if command == "fix":
         fix_report = run_fixes(options, workflow=workflow)
         checks = fix_report.checks

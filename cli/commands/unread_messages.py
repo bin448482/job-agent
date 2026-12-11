@@ -80,6 +80,7 @@ def unread_messages_command(args: Any) -> int:
             repo_root=root,
             prompt_dir=root / "llm" / "prompts",
             env_path=root / ".env",
+            probe=True,
         )
     except Exception:
         return _emit(_failed(

@@ -2,12 +2,17 @@
 
 import base64
 import json
+import tempfile
 import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 
 from config.settings import Settings
 from llm.client import MAX_IMAGE_BYTES, request_json
+from llm.preflight import check_llm_preflight, probe_llm_connectivity
 from llm.schemas import (
     UiRecoveryPlan,
     UiRecoveryRequest,
@@ -237,6 +242,87 @@ class MultimodalPayloadTests(unittest.TestCase):
         )
         self.assertEqual(result.error_code, "llm_image_too_large")
         self.assertEqual(calls, [])
+
+
+class LlmConnectivityTests(unittest.TestCase):
+    """验证固定合成探针、独立超时与启动预检的阻断顺序。"""
+
+    def test_probe_payload_and_timeout_do_not_change_settings(self):
+        """只发送固定合成标记，超时取调用上限和配置的较小值。"""
+        for configured, requested, expected in ((5, None, 5), (60, None, 15), (60, 2, 2)):
+            with self.subTest(configured=configured, requested=requested):
+                settings = replace(_settings(), llm_timeout_s=configured)
+                transport = Mock(return_value=(200, _response({"probe": "job-agent synthetic probe"})))
+                kwargs = {} if requested is None else {"timeout_s": requested}
+                self.assertIsNone(probe_llm_connectivity(settings, transport=transport, **kwargs))
+                transport.assert_called_once()
+                _, _, body, timeout = transport.call_args.args
+                request = json.loads(body)
+                self.assertEqual(request["model"], settings.llm_model)
+                self.assertEqual(request["messages"], [
+                    {"role": "system", "content": 'Return exactly the JSON object {"probe":"job-agent synthetic probe"}.'},
+                    {"role": "user", "content": '{"probe":"job-agent synthetic probe"}'},
+                ])
+                self.assertEqual(timeout, expected)
+                self.assertEqual(settings.llm_timeout_s, configured)
+
+    def test_probe_failures_return_stable_codes(self):
+        """HTTP、超时、传输和非精确合成响应均失败且不暴露响应或异常正文。"""
+        cases = (
+            ((503, b"private upstream body"), None, "llm_http_error"),
+            (None, TimeoutError("private endpoint"), "llm_timeout"),
+            (None, OSError("private transport"), "llm_transport_error"),
+            ((200, _response({"probe": "wrong"})), None, "llm_probe_invalid"),
+            ((200, _response({"probe": "job-agent synthetic probe", "extra": "private"})), None, "llm_probe_invalid"),
+            ((200, b"invalid envelope"), None, "model_json_invalid"),
+        )
+        for response, error, expected in cases:
+            with self.subTest(expected=expected, response=response):
+                transport = Mock(return_value=response, side_effect=error)
+                self.assertEqual(probe_llm_connectivity(_settings(), transport=transport), expected)
+                transport.assert_called_once()
+
+    def test_invalid_probe_configuration_never_calls_transport(self):
+        """缺失连接配置或非正有限超时不得发送请求。"""
+        cases = (
+            (Settings(), 15, "llm_config_missing"),
+            (replace(_settings(), llm_base_url="invalid"), 15, "llm_config_invalid"),
+            (replace(_settings(), llm_timeout_s=0), 15, "llm_config_invalid"),
+            (_settings(), float("nan"), "llm_config_invalid"),
+            (_settings(), -1, "llm_config_invalid"),
+            (_settings(), True, "llm_config_invalid"),
+        )
+        for settings, timeout, expected in cases:
+            with self.subTest(timeout=timeout, expected=expected):
+                transport = Mock()
+                self.assertEqual(probe_llm_connectivity(settings, transport=transport, timeout_s=timeout), expected)
+                transport.assert_not_called()
+
+    def test_preflight_only_probes_after_local_checks_pass(self):
+        """配置或画像阻断时不探测；连通失败阻断启动，成功保留原预检结果。"""
+        repository = Path(__file__).resolve().parents[1]
+        profile = repository / "llm" / "profile" / "profile.example.json"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".env").write_text("", encoding="utf-8")
+            cases = (
+                (Settings(), profile, True, None, "llm_config_missing", 0),
+                (_settings(), root / "missing.json", True, None, "profile_missing", 0),
+                (_settings(), profile, False, None, None, 0),
+                (_settings(), profile, True, None, None, 1),
+                (_settings(), profile, True, "llm_http_error", "llm_http_error", 1),
+            )
+            for settings, path, probe, error, expected, calls in cases:
+                with self.subTest(expected=expected, probe=probe, path=path.name), \
+                        patch("llm.preflight._profile_privacy_state", return_value=(False, True)), \
+                        patch("llm.preflight.probe_llm_connectivity", return_value=error) as request:
+                    result = check_llm_preflight(
+                        settings, path, repo_root=root,
+                        prompt_dir=repository / "llm" / "prompts", probe=probe,
+                    )
+                    self.assertEqual(result.ok, expected is None)
+                    self.assertEqual(result.blocking_codes, () if expected is None else (expected,))
+                    self.assertEqual(request.call_count, calls)
 
 
 if __name__ == "__main__":

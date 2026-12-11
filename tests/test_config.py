@@ -67,6 +67,7 @@ class LoadSettingsTests(unittest.TestCase):
         self.assertEqual(settings.default_timeout_s, 5.0)
         self.assertEqual(settings.llm_api_key, "")
         self.assertEqual(settings.llm_timeout_s, 60.0)
+        self.assertFalse(hasattr(settings, "llm_fallback_model"))
         self.assertEqual(settings.message_cleanup_days, 7)
 
     def test_file_overrides_values(self) -> None:
@@ -123,13 +124,16 @@ class LoadSettingsTests(unittest.TestCase):
         self.assertEqual(settings.adb_path, "adb")
         self.assertEqual(settings.message_cleanup_days, 7)
 
-    def test_salary_floor_key_is_no_longer_read(self) -> None:
-        """薪资底线已迁到本机画像，.env 中的 SALARY_FLOOR_K 不再被读取（按未知键拒绝）。"""
+    def test_removed_keys_are_rejected(self) -> None:
+        """迁入画像的薪资底线和已移除的备用模型键均按未知配置拒绝。"""
 
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaises(ConfigError) as caught:
-                load_settings(self._write(directory, "SALARY_FLOOR_K=30\n"))
-        self.assertIn("SALARY_FLOOR_K", str(caught.exception))
+        for key, value in (("SALARY_FLOOR_K", "30"),
+                           ("LLM_FALLBACK_MODEL", "synthetic-backup")):
+            with self.subTest(key=key):
+                with tempfile.TemporaryDirectory() as directory:
+                    with self.assertRaises(ConfigError) as caught:
+                        load_settings(self._write(directory, f"{key}={value}\n"))
+                self.assertEqual(str(caught.exception), f"未知配置项: {key}")
 
     def test_to_adb_config_uses_configured_path(self) -> None:
         """生成的设备配置携带 .env 中的 ADB 路径。"""

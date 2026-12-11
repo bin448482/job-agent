@@ -111,7 +111,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 风险提示：默认会向 HR 自动发送文本回复、请求交换简历/微信/电话，并删除被判为明确拒绝的会话，请确认在无人值守时仍可接受。删除只作用于手机端会话（B4 `delete_conversation`），保留本地 `hr_conversations`/`hr_messages` 记录；每次尝试写一条 `rejected_delete` 审计决定。结果 `unknown` 或 `effect_may_have_occurred=true` 一律立即停止且不重试；只有“确定无副作用”的失败允许一次有界恢复后再试一次，仍失败即停止。默认执行与 `--no-*` 关闭均尚未实机验证。
 
-顶部发简历/换微信/换电话先按当前聊天 XML 的唯一精确标签分类：可执行入口直接点击一次，请求中或已完成状态跳过；标签缺失、重复或未知时才用视觉审核。三个动作完成或跳过后统一采集一帧联合确认最终状态，失败最多重试一次；可选 `.env` 配置 `LLM_FALLBACK_MODEL` 后第二次使用该模型，留空则仍用 `LLM_MODEL`。确认仍失败以 `top_entry_confirm_unavailable` 暂停，不重放动作。其他未读视觉审核仍由 `VISUAL_REVIEW_MODE=fallback|always` 控制；模型配置只从本机 `.env` 读取。本流程尚未实机验证。
+顶部发简历/换微信/换电话先按当前聊天 XML 的唯一精确标签分类：可执行入口直接点击一次，请求中或已完成状态跳过；标签缺失、重复或未知时才用视觉审核。三个动作完成或跳过后统一采集一帧联合确认最终状态，失败最多重试一次，两次均使用主模型 `LLM_MODEL`；连通性由启动合成探针检查。确认仍失败以 `top_entry_confirm_unavailable` 暂停，不重放动作。其他未读视觉审核仍由 `VISUAL_REVIEW_MODE=fallback|always` 控制；模型配置只从本机 `.env` 读取。本流程尚未实机验证。
 
 ## 单会话回复入口
 

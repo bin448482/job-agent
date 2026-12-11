@@ -79,7 +79,10 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     )
     doctor_parser.add_argument("--json", action="store_true", dest="json_output", help="check/fix 输出稳定 JSON 契约")
     doctor_parser.add_argument("--profile", default=None, help="check/fix 共享预检的画像 JSON 路径（默认 llm/profile/profile.local.json）")
-    doctor_parser.add_argument("--probe-llm", action="store_true", help="doctor check 显式发送一次合成 LLM 连通性探针")
+    doctor_parser.add_argument(
+        "--probe-llm", action=argparse.BooleanOptionalAction, default=None,
+        help="doctor check 合成 LLM 连通性探针；指定 unread-messages 默认开启，--no-probe-llm 关闭",
+    )
     doctor_parser.add_argument(
         "--workflow",
         choices=["unread-messages"],
@@ -191,6 +194,13 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     profile_pending.add_argument("--out", help="模板输出路径（默认 data/profile/pending-<时间>.json）")
     profile_pending.add_argument("--format", choices=["text", "json"], default="json", help="输出格式（默认 json，始终单行 JSON）")
     profile_pending.set_defaults(handler=profile_command)
+    profile_extract = profile_subparsers.add_parser("extract", help="从人工已核验答复抽取待确认候选（不写画像）")
+    profile_extract.add_argument("--db", default=None, help="业务库路径（默认读取 .env 的 DB_PATH）")
+    profile_extract.add_argument("--profile", help="画像 JSON 路径（默认 llm/profile/profile.local.json）")
+    profile_extract.add_argument("--limit", type=int, default=10, help="本次最多处理的已核验答复数（默认 10）")
+    profile_extract.add_argument("--out", help="完整候选快照输出路径（默认 data/profile/candidates-extract.json）")
+    profile_extract.add_argument("--ledger", help="已处理台账路径（默认 data/profile/extracted-ledger.json）")
+    profile_extract.set_defaults(handler=profile_command)
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")

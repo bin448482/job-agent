@@ -47,9 +47,11 @@ class TestArgumentParser(unittest.TestCase):
         self.assertEqual(args.workflow, "unread-messages")
 
     def test_doctor_check_probe_option(self):
-        """The explicit synthetic LLM probe is opt-in at the CLI boundary."""
-        args = self.parser.parse_args(["doctor", "check", "--probe-llm"])
-        self.assertTrue(args.probe_llm)
+        """探针参数保留未指定、显式开启与显式关闭三态。"""
+        for flags, expected in (([], None), (["--probe-llm"], True), (["--no-probe-llm"], False)):
+            with self.subTest(flags=flags):
+                args = self.parser.parse_args(["doctor", "check", *flags])
+                self.assertIs(args.probe_llm, expected)
 
     def test_query_jobs_command(self):
         """测试 query jobs 子命令。"""

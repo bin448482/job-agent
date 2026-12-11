@@ -20,7 +20,6 @@ DEFAULTS: dict[str, str] = {
     "DEFAULT_TIMEOUT_S": "5",
     "LLM_BASE_URL": "",
     "LLM_MODEL": "",
-    "LLM_FALLBACK_MODEL": "",
     "LLM_API_KEY": "",
     "LLM_TIMEOUT_S": "60",
     "LLM_GRADER_BASE_URL": "",
@@ -49,7 +48,6 @@ class Settings:
     default_timeout_s: float = float(DEFAULTS["DEFAULT_TIMEOUT_S"])
     llm_base_url: str = DEFAULTS["LLM_BASE_URL"]
     llm_model: str = DEFAULTS["LLM_MODEL"]
-    llm_fallback_model: str = DEFAULTS["LLM_FALLBACK_MODEL"]
     llm_api_key: str = DEFAULTS["LLM_API_KEY"]
     llm_timeout_s: float = float(DEFAULTS["LLM_TIMEOUT_S"])
     batch_size: int = int(DEFAULTS["BATCH_SIZE"])
@@ -137,7 +135,6 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
         default_timeout_s=_positive_float(values, "DEFAULT_TIMEOUT_S"),
         llm_base_url=values["LLM_BASE_URL"].strip(),
         llm_model=values["LLM_MODEL"].strip(),
-        llm_fallback_model=values["LLM_FALLBACK_MODEL"].strip(),
         llm_api_key=values["LLM_API_KEY"].strip(),
         llm_timeout_s=_positive_float(values, "LLM_TIMEOUT_S"),
         llm_grader_base_url=values["LLM_GRADER_BASE_URL"].strip(),
