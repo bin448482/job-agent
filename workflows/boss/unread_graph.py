@@ -430,9 +430,13 @@ def _identity_key(ref: ConversationRef | None) -> str | None:
 
 
 def _attachment_confirmation_authorized(state: UnreadGraphState) -> bool:
-    """判断本次会话是否授权至少一个顶部动作，允许先生成固定确认语。"""
+    """判断本次会话是否授权至少一个顶部动作，允许先生成固定确认语。
 
-    return bool(state.get("top_authorized"))
+    ``skip_top_actions``（薪资低于本机底线）时不执行任何顶部动作，因此不得声称
+    简历已发送；该分支保持用户要求不变，仍跳过顶部入口。
+    """
+
+    return bool(state.get("top_authorized")) and not state.get("skip_top_actions")
 
 
 def _action_confirmation_required(parameters: dict[str, Any]) -> bool:
@@ -2581,7 +2585,6 @@ class _UnreadGraphNodes:
                 capture_ref=self._review_capture_ref(
                     "unread_top_entries", "entry_check", f"top_entries:{conversation_key}"),
                 target=ref, transport=self.r.transport, prompt_dir=self.r.prompt_dir,
-                observer=self.r.journal,
             )
             if review.result.status == "input_invalid" or review.result.route != "proceed" or not review.entries:
                 return deferred

@@ -3598,6 +3598,10 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 self.assertTrue(unread_graph._attachment_confirmation_authorized({
                     "top_authorized": True, f"{action}_state": "unknown",
                 }))
+        # 薪资低于底线时顶部动作整体跳过，不得声称简历已发送。
+        self.assertFalse(unread_graph._attachment_confirmation_authorized({
+            "top_authorized": True, "skip_top_actions": True,
+        }))
         self.assertEqual(
             unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
             "简历已经发您了，方便的话我们可以进一步沟通。",
