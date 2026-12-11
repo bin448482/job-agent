@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-11 顶部动作证据复用回归：`test_workflows.py` 新增 2 方法，验证交换入口点击后配对证据（含请求中标签）直接复用且零 `_capture` 调用、最终联合确认复用暂存的完成帧且不重新采集/不调模型；既有替身返回非 `RecoveryEvidence` 时仍回退原采集路径，160→162 方法通过。仅合成验证，未实机。
+
 2026-12-11 画像增量收尾：`test_workflows.py` 新增 `test_persist_collects_unique_missing_fact_keys`，验证决定落库汇总本批次唯一 `missing_fact_keys`（重复键去重、非列表忽略）；假运行时补齐待补集合与锁。仅合成验证，未实机。
 
 2026-12-11 完整批量与模型 UA 回归：`test_llm_recovery.py` 的请求头测试断言显式 `User-Agent` 且不含 urllib；`test_boss_navigation.py` 覆盖简历已发送系统行与「请求已发送」排除；`test_workflows.py` 覆盖结构读取按系统行跳过重复点击、点击后系统行计为 performed。实机批量结果见实施计划；全量 discovery 中既有回放测试有一项失败，与本轮无关。

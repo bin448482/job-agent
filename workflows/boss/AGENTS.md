@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-11 顶部动作复用动作层点击后证据（离线实施，未实机复验）：依据当日有界实机 trace（每动作约 25 秒中两次 `capture_recovery_evidence` 各约 3.2 秒），`unread_visual` 提取 `frame_from_evidence`（`capture_frame` 改为调用它，行为不变）；简历/微信/电话的点击后与确认后取帧优先把 `tap_chat_shortcut`/`confirm_chat_shortcut` 已返回的 `RecoveryEvidence` 存入证据库构帧，证据不完整（缺截图/XML/页面或类型不符）才回退原 `_capture` 重新采集；动作完成帧按会话暂存在 runtime，`confirm_top_entries` 优先复用最后一帧，缺失才重新采集。点击次数、弹窗唯一确定语义、标签判定、预留/inflight 与 unknown 不重放合同不变；联合确认的 LLM 回退与返回列表并行化未实施（结构一次通过为常态、回退为例外，移动确认节点会改变回复前暂停语义与检查点兼容，后续仅当 journal 显示回退频发时单独排期）。新增 2 个回归方法断言复用命中时零额外采集，专项 162 方法、全量 606 方法（1 既有 skip）通过，`git diff --check` 无错；按本次 trace 粗估每会话省约 10–22 秒，未操作手机/ADB、真实模型或正式库，未实机复验。
+
 2026-12-11 拒绝删除跳过分支的列表读取改为不截图（只需行身份与筛选状态），删除动作复用该 listing 时 `before` 截图可为空，XML/身份/前台合同不变；预计省 7–10 秒，未实机验证。
 
 2026-12-11 开头列表省略截图、拒绝跳过复用恢复列表（离线完成，未实机）：`unread_graph.open_messages` 以 `include_screenshot=False` 读取原筛选状态、筛选入口与会话行身份，交给 `apply_filter`；该入口不消费未读角标，筛选后 `scan_list` 仍保留原截图/角标读取。`_rejected_delete_skipped` / `_rejected_delete_continue_after_finish` 可接收已读 `ListPage`，仅未调用删除的筛选未知、目标缺失/重复等跳过路径保存到 runtime scratch，以独立 `restore_filter_listing_handle` 返回；身份在读列表前即不可用、页面未到消息列表等无证据路径不缓存，删除 performed/not_performed 不复用删除前列表。`scan_list` 仍只释放 `filter_listing_handle`，保留独立恢复句柄（包括会话上限退出）；下一次拒绝收尾覆盖它，`restore_filter` 优先取该句柄，其次普通列表句柄，随后释放两者并在所有返回中清空状态键。未触碰筛选或保留原筛选时只清理、不取用；缺失/淘汰/重启/类型不符回退，动作仍核对 BOSS 前台及同 Activity，不符则完整读取。筛选确认、删除次数、扫描次数、暂停原因及 unknown 不重放保持。工作流新增 3 方法/13 参数场景，扩展既有回归验证句柄/截图/暂停；专项 159 方法通过，全量 571 方法（525 执行通过、46 缺本机语料 skip），`git diff --check` 无错。预计入口节省 7–10 秒、拒绝跳过后的恢复约 10 秒；未实机验证，未操作手机/ADB、真实模型、正式库或画像。

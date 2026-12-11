@@ -1570,6 +1570,31 @@ class ExchangeEntryTests(unittest.TestCase):
         self.assertEqual(record.call_args.args[2], "performed")
         self.assertEqual(record.call_args.kwargs["evidence"]["status"], "requested")
 
+    def test_entry_after_evidence_reused_without_recapture(self):
+        """点击动作返回含请求中标签的配对证据时直接复用，不再调用 _capture。"""
+
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x04\x38\x00\x00\x09\x60"
+        evidence = RecoveryEvidence(
+            page=PageState(
+                kind=PageKind.CHAT, package="com.hpbr.bosszhipin",
+                activity="ChatRoomActivity"),
+            ui_xml=self._xml("请求中"), screenshot=png, candidates=(),
+        )
+        node, runtime = self._node(
+            ["换微信"], [SimpleNamespace(clicks=1, after=evidence)])
+        viewed = node._capture
+        with tempfile.TemporaryDirectory() as temp:
+            runtime.visual = unread_graph.VisualEvidenceStore(
+                root=Path(temp), operation_id="op-synthetic")
+            with patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                    patch.object(unread_graph.records, "record_graph_action_result"):
+                result = node._execute_exchange_entry(
+                    {}, self._lease(), self.CONVERSATION_KEY, "wechat",
+                )
+
+        self.assertEqual(result["wechat_state"], "performed")
+        viewed.assert_not_called()
+
     def test_lost_entry_click_retries_once_then_records_performed(self):
         """入口仍可操作时补点一次；第二次显示请求中后只记一次 performed。"""
 
@@ -4588,6 +4613,51 @@ class VisualParallelWiringTests(unittest.TestCase):
             result = node.confirm_top_entries({
                 "conversation_key": "conv-final", "resume_state": "performed",
             })
+
+        self.assertTrue(result["top_entry_confirmed"])
+
+    def test_final_top_entry_confirmation_reuses_stashed_action_frame(self):
+        """最后一个动作暂存的完成帧可供联合确认复用，不再重新采集当前页。"""
+
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        label = (
+            'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'enabled="true" visible-to-user="true"'
+        )
+        xml = (
+            "<hierarchy>"
+            f'<node {label} text="请求中" bounds="[86,354][185,399]"/>'
+            f'<node {label} text="查看微信" bounds="[356,354][455,399]"/>'
+            f'<node {label} text="发简历" bounds="[626,354][725,399]"/>'
+            "</hierarchy>"
+        )
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x04\x38\x00\x00\x09\x60"
+        with tempfile.TemporaryDirectory() as temp:
+            evidence = RecoveryEvidence(
+                page=PageState(
+                    kind=PageKind.CHAT, package="com.hpbr.bosszhipin",
+                    activity="ChatRoomActivity"),
+                ui_xml=xml, screenshot=png, candidates=(),
+            )
+            frame = unread_graph.frame_from_evidence(
+                store=unread_graph.VisualEvidenceStore(
+                    root=Path(temp), operation_id="op-synthetic"),
+                evidence=evidence, role="after", caption="确认后",
+                stage="phone_after", expected_package="com.hpbr.bosszhipin",
+            )
+            node._stash_top_confirm_frame("conv-final", frame)
+
+            with patch.object(
+                    unread_graph._UnreadGraphNodes, "_capture",
+                    side_effect=AssertionError("capture must not run")), \
+                    patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
+                    patch.object(
+                        unread_graph, "run_top_entry_review",
+                        side_effect=AssertionError("visual must not run")):
+                result = node.confirm_top_entries({
+                    "conversation_key": "conv-final", "resume_state": "performed",
+                })
 
         self.assertTrue(result["top_entry_confirmed"])
 

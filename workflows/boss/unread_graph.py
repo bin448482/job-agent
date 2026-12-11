@@ -26,7 +26,7 @@ from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from actions.boss import BossActionError, BossActions, ListPage, PageKind, PageState
+from actions.boss import BossActionError, BossActions, ListPage, PageKind, PageState, RecoveryEvidence
 from actions.boss.shortcuts import (
     SHORTCUT_LABELS,
     classify_top_entry_labels,
@@ -60,8 +60,10 @@ from .unread_capture import (
 )
 from .unread_recovery import UnreadRecovery, save_evidence
 from .unread_visual import (
+    CapturedFrame,
     VisualEvidenceStore,
     capture_frame,
+    frame_from_evidence,
     review_stage,
     review_top_entries as run_top_entry_review,
 )
@@ -237,6 +239,9 @@ class _UnreadRuntime:
     journal: monitor.Journal | None = None
     # 本批次决定中出现的唯一缺失事实键；只计数、不进图状态或检查点。
     pending_fact_keys: set[str] = field(default_factory=set)
+    # 最后一个顶部动作完成后的证据帧（按会话键），供最终联合确认复用，
+    # 避免在同一聊天页上再采集一次；只存本进程，不进图状态或检查点。
+    top_confirm_frame: Any = None
 
     def owner_ctx(self, state: UnreadGraphState) -> RunContext:
         """返回当前会话事实写入所属的 operation 上下文。"""
@@ -2420,6 +2425,46 @@ class _UnreadGraphNodes:
         except (BossActionError, records.RecordError):
             return None
 
+    def _frame_from_after_evidence(
+        self, evidence: Any, kind: str, role: str, caption: str,
+    ) -> CapturedFrame | None:
+        """把动作层已采集的点击后证据存入证据库并构帧；证据不完整时返回 None。
+
+        点击/确认动作返回的配对证据与工作流随后再采集的一帧等价，复用它可省去
+        一次设备采集；调用方在返回 None 时回退到原来的 ``_capture`` 路径。
+        """
+
+        if (
+            not isinstance(evidence, RecoveryEvidence)
+            or not evidence.screenshot
+            or not isinstance(evidence.ui_xml, str)
+            or evidence.page is None
+        ):
+            return None
+        try:
+            return frame_from_evidence(
+                store=self.r.visual, evidence=evidence, role=role,
+                caption=caption, stage=f"{kind}_{role}",
+                expected_package=self.r.actions.boss_package,
+            )
+        except Exception:  # noqa: BLE001 - 证据不可复用时由调用方回退重新采集
+            return None
+
+    def _stash_top_confirm_frame(self, conversation_key: str, frame: Any) -> None:
+        """暂存最后一个顶部动作的完成帧，供最终联合确认复用同一页面证据。"""
+
+        if isinstance(frame, CapturedFrame):
+            self.r.top_confirm_frame = (conversation_key, frame)
+
+    def _pop_top_confirm_frame(self, conversation_key: str) -> CapturedFrame | None:
+        """取出并清除暂存帧；会话不一致时保留原重新采集路径。"""
+
+        stashed = getattr(self.r, "top_confirm_frame", None)
+        if isinstance(stashed, tuple) and stashed[0] == conversation_key:
+            self.r.top_confirm_frame = None
+            return stashed[1]
+        return None
+
     def _filter_review_with_scan(
         self, *, frames: list[Any], stage: str, label: str,
     ) -> tuple[Any, Any]:
@@ -2606,7 +2651,9 @@ class _UnreadGraphNodes:
         if ref is None or not isinstance(conversation_key, str):
             return {"stage": "top_entries_confirm", **_pause(
                 state, "conversation_identity_unavailable", "chat")}
-        frame = self._capture(state, "top_entries_confirm", "current", "顶部入口最终状态")
+        frame = self._pop_top_confirm_frame(conversation_key) or self._capture(
+            state, "top_entries_confirm", "current", "顶部入口最终状态",
+        )
         if frame is None:
             return {"stage": "top_entries_confirm", **_pause(
                 state, "top_entry_confirm_unavailable", "chat")}
@@ -2844,7 +2891,12 @@ class _UnreadGraphNodes:
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
             self._mark_partial("resume_not_performed")
             return {"stage": "resume_action", "resume_state": "not_performed"}
-        after = self._capture(state, "resume", "after", "发简历点击后")
+        after = (
+            self._frame_from_after_evidence(
+                getattr(tapped, "after", None), "resume", "after", "发简历点击后",
+            )
+            or self._capture(state, "resume", "after", "发简历点击后")
+        )
         if after is not None and after.page.kind == PageKind.DIALOG:
             try:
                 confirmed = self.r.actions.confirm_chat_shortcut("resume", timeout_s=_timeout(self.r.ctx))
@@ -2852,7 +2904,12 @@ class _UnreadGraphNodes:
                 return {"stage": "resume_action", **_pause(state, error.reason, "dialog")}
             if confirmed.clicks != 1:
                 return {"stage": "resume_action", **_pause(state, confirmed.status, "dialog")}
-            after = self._capture(state, "resume", "after", "确认发送附件简历后")
+            after = (
+                self._frame_from_after_evidence(
+                    getattr(confirmed, "after", None), "resume", "after", "确认发送附件简历后",
+                )
+                or self._capture(state, "resume", "after", "确认发送附件简历后")
+            )
         if after is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": "resume", "stage": "after"}, observed=False):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -2884,6 +2941,7 @@ class _UnreadGraphNodes:
                     self.r.ui_recovery.last_evidence_ref,
                 )
             return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+        self._stash_top_confirm_frame(conversation_key, after)
         return {"stage": "resume_action", "resume_state": "performed"}
 
     def _observe_resume(
@@ -3023,7 +3081,12 @@ class _UnreadGraphNodes:
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
         taps = 1
-        action_frame = self._capture(state, kind, "action", f"{kind} 点击后")
+        action_frame = (
+            self._frame_from_after_evidence(
+                getattr(tapped, "after", None), kind, "action", f"{kind} 点击后",
+            )
+            or self._capture(state, kind, "action", f"{kind} 点击后")
+        )
         if action_frame is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -3059,7 +3122,12 @@ class _UnreadGraphNodes:
                 self._mark_partial(f"{kind}_not_performed")
                 return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
             taps += 1
-            action_frame = self._capture(state, kind, "action", f"{kind} 补点后")
+            action_frame = (
+                self._frame_from_after_evidence(
+                    getattr(tapped, "after", None), kind, "action", f"{kind} 补点后",
+                )
+                or self._capture(state, kind, "action", f"{kind} 补点后")
+            )
             if action_frame is None:
                 if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False):
                     return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -3152,7 +3220,12 @@ class _UnreadGraphNodes:
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
-        after = self._capture(state, kind, "after", f"{kind} 确认后")
+        after = (
+            self._frame_from_after_evidence(
+                getattr(confirmed, "after", None), kind, "after", f"{kind} 确认后",
+            )
+            or self._capture(state, kind, "after", f"{kind} 确认后")
+        )
         if after is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "confirm"}, observed=False):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -3232,6 +3305,7 @@ class _UnreadGraphNodes:
                     "unknown_action", self.r.ui_recovery.last_evidence_ref,
                 )
             return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+        self._stash_top_confirm_frame(conversation_key, after)
         return {"stage": f"{kind}_action", f"{kind}_state": "performed"}
 
     def _record_exchange_skip(

@@ -206,19 +206,17 @@ class CapturedFrame:
     dimensions: tuple[int, int] | None = None
 
 
-def capture_frame(
+def frame_from_evidence(
     *,
     store: VisualEvidenceStore,
-    actions: Any,
-    timeout_s: float,
+    evidence: RecoveryEvidence,
     role: str,
     caption: str,
     stage: str,
     expected_package: str,
 ) -> CapturedFrame:
-    """采集一帧当前页面、原始 XML 与截图，并构造视觉审核帧输入。"""
+    """把已采集的配对证据存入证据库并构帧，省去一次重复设备采集。"""
 
-    evidence: RecoveryEvidence = actions.capture_recovery_evidence(timeout_s=timeout_s)
     if not evidence.screenshot:
         raise records.RecordError("visual_frame_image_unavailable")
     reference = store.save(evidence, stage)
@@ -244,6 +242,25 @@ def capture_frame(
         reference=reference,
         ui_xml=evidence.ui_xml,
         dimensions=png_dimensions(evidence.screenshot),
+    )
+
+
+def capture_frame(
+    *,
+    store: VisualEvidenceStore,
+    actions: Any,
+    timeout_s: float,
+    role: str,
+    caption: str,
+    stage: str,
+    expected_package: str,
+) -> CapturedFrame:
+    """采集一帧当前页面、原始 XML 与截图，并构造视觉审核帧输入。"""
+
+    evidence: RecoveryEvidence = actions.capture_recovery_evidence(timeout_s=timeout_s)
+    return frame_from_evidence(
+        store=store, evidence=evidence, role=role, caption=caption,
+        stage=stage, expected_package=expected_package,
     )
 
 
@@ -366,6 +383,7 @@ __all__ = [
     "capture_frame",
     "foreground_facts",
     "foreground_page",
+    "frame_from_evidence",
     "review_stage",
     "review_top_entries",
     "target_facts",
