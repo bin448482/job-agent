@@ -10,7 +10,7 @@ from dataclasses import replace
 from hashlib import sha256
 from types import SimpleNamespace
 from typing import TypedDict
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from pathlib import Path
 
@@ -2247,6 +2247,154 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertEqual(ref, ConversationRef(
             contact=self.CONTACT, company=self.COMPANY, job="合成职位",
         ))
+
+    def _capture_fixture(self, kind):
+        """建立内存库、已读目标和可追踪调用顺序的合成页面动作。"""
+
+        ctx = self._ctx()
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id=ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-11T00:00:00+08:00",
+            ))
+        row = ConversationSummary(ref=self._ref(), kind=ConversationKind.HR, unread=False)
+        view = replace(_view([]), ref=row.ref)
+        actions = MagicMock()
+        actions.inspect_page.return_value = PageState(kind=kind)
+        actions.open_conversation.return_value = view
+        actions.read_conversation.return_value = view
+        return ctx, row, view, actions
+
+    def test_target_capture_reads_matching_open_chat_without_navigation(self):
+        """目标聊天已经打开时只读一次，身份核验仍传入目标引用。"""
+
+        ctx, row, view, actions = self._capture_fixture(PageKind.CHAT)
+
+        opened = unread_capture.begin_capture_unread(
+            ctx, actions, row, allow_read=True, include_history=False,
+        )
+
+        self.assertIs(opened["view"], view)
+        actions.inspect_page.assert_called_once()
+        actions.read_conversation.assert_called_once_with(
+            expected_ref=row.ref, timeout_s=unittest.mock.ANY,
+        )
+        actions.open_conversation.assert_not_called()
+        actions.return_to.assert_not_called()
+        actions.scroll_conversation.assert_not_called()
+
+    def test_target_capture_reopens_from_messages_after_chat_identity_failure(self):
+        """身份不符或不可用时先返回列表一次，再打开并核验指定会话。"""
+
+        for reason in ("identity_mismatch", "identity_unavailable"):
+            with self.subTest(reason=reason):
+                ctx, row, view, actions = self._capture_fixture(PageKind.CHAT)
+                actions.read_conversation.side_effect = [BossActionError(
+                    reason=reason, page=PageState(kind=PageKind.CHAT), trace_id=None,
+                    operation_id=ctx.operation_id, effect_may_have_occurred=False,
+                ), view]
+
+                opened = unread_capture.begin_capture_unread(
+                    ctx, actions, row, allow_read=True, include_history=False,
+                )
+
+                self.assertIs(opened["view"], view)
+                self.assertEqual(actions.mock_calls, [
+                    call.inspect_page(timeout_s=unittest.mock.ANY),
+                    call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
+                    call.return_to("messages", timeout_s=unittest.mock.ANY),
+                    call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
+                    call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
+                ])
+
+    def test_target_capture_opens_from_messages(self):
+        """目标模式位于消息列表时仍打开目标并读取校验后的会话。"""
+
+        ctx, row, view, actions = self._capture_fixture(PageKind.MESSAGES)
+
+        opened = unread_capture.begin_capture_unread(
+            ctx, actions, row, allow_read=True, include_history=False,
+        )
+
+        self.assertIs(opened["view"], view)
+        self.assertEqual(actions.mock_calls, [
+            call.inspect_page(timeout_s=unittest.mock.ANY),
+            call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
+            call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
+        ])
+
+    def test_target_capture_dialog_uses_existing_recovery(self):
+        """弹窗仍交给已有打开恢复步骤，恢复成功后只读目标聊天。"""
+
+        ctx, row, view, actions = self._capture_fixture(PageKind.DIALOG)
+        actions.open_conversation.side_effect = BossActionError(
+            reason="dialog_present", page=PageState(kind=PageKind.DIALOG), trace_id=None,
+            operation_id=ctx.operation_id, effect_may_have_occurred=False,
+        )
+        recovery = MagicMock()
+        recovery.recover.return_value = SimpleNamespace(
+            recovered=True, page=PageState(kind=PageKind.CHAT),
+        )
+
+        opened = unread_capture.begin_capture_unread(
+            ctx, actions, row, recovery=recovery, allow_read=True, include_history=False,
+        )
+
+        self.assertIs(opened["view"], view)
+        actions.open_conversation.assert_called_once_with(row.ref, timeout_s=unittest.mock.ANY)
+        recovery.recover.assert_called_once_with(
+            expected_page=PageKind.CHAT, target=row.ref,
+            stage="capture_open", reason="dialog_present",
+        )
+        self.assertEqual(actions.read_conversation.call_args_list, [
+            call(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
+            call(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
+        ])
+        actions.return_to.assert_not_called()
+
+    def test_batch_capture_always_opens_without_target_page_probe(self):
+        """批量模式在聊天或列表起点均保持先打开再读取，不采用直接读取分支。"""
+
+        for kind in (PageKind.CHAT, PageKind.MESSAGES):
+            with self.subTest(kind=kind):
+                ctx, row, view, actions = self._capture_fixture(kind)
+                row = replace(row, unread=True)
+
+                opened = unread_capture.begin_capture_unread(
+                    ctx, actions, row, allow_read=False, include_history=False,
+                )
+
+                self.assertIs(opened["view"], view)
+                self.assertEqual(actions.mock_calls, [
+                    call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
+                    call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
+                ])
+
+    def test_target_capture_does_not_retry_other_or_unknown_read_errors(self):
+        """非身份读取错误和未知结果原样抛出，不返回列表或重开会话。"""
+
+        for reason, effect in (
+            ("read_failed", False), ("timeout", True),
+            ("identity_mismatch", True), ("identity_unavailable", True),
+        ):
+            with self.subTest(reason=reason, effect=effect):
+                ctx, row, _, actions = self._capture_fixture(PageKind.CHAT)
+                error = BossActionError(
+                    reason=reason, page=PageState(kind=PageKind.CHAT), trace_id=None,
+                    operation_id=ctx.operation_id, effect_may_have_occurred=effect,
+                )
+                actions.read_conversation.side_effect = error
+
+                with self.assertRaises(BossActionError) as raised:
+                    unread_capture.begin_capture_unread(
+                        ctx, actions, row, allow_read=True, include_history=False,
+                    )
+
+                self.assertIs(raised.exception, error)
+                actions.read_conversation.assert_called_once()
+                actions.return_to.assert_not_called()
+                actions.open_conversation.assert_not_called()
 
     def test_target_summary_keeps_read_state_and_routes_around_list_scan(self):
         """显式目标保留已读状态，并从识页直达目标装载与会话收尾。"""

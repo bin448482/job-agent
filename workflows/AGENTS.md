@@ -1,5 +1,7 @@
 # workflows 目录索引
 
+2026-12-11 单会话目标采集先识别当前页面：`boss/unread_capture.py` 的 `allow_read=True` 路径在已打开 CHAT 时通过 `read_conversation(expected_ref=ref)` 核验后直接读取，仅身份不符或不可用时才返回消息列表重开；列表起点和弹窗恢复沿用原路径。批量 `allow_read=False` 仍先列表打开再读取，身份校验与 unknown 不重放合同保持。仅离线合成验证，未实机验证。
+
 顶部动作使用 XML 结构判定优先；三个精确标签均唯一时直接执行/跳过，只有结构 unknown 才视觉回退。三动作完成后统一进行一次联合视觉确认，最多重试一次，可用 `LLM_FALLBACK_MODEL` 覆盖第二次模型；仍失败暂停且不重放。未实机验证。
 
 `resolve_hr_followup(..., external_outbound_keys: tuple[str, ...] | None = None)` 向后兼容旧调用；可选证据只用于 answered，在同事务将 resolution=answered_external 与 external_outbound_message_keys 写入原待办 payload，action_result 仍 answered。note 仅为可读审计，普通 answered/dismissed 不变。

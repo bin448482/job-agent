@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-11 目标模式采集入口修正：`unread_capture.begin_capture_unread(allow_read=True)` 先 `inspect_page`；当前为 CHAT 时使用 `read_conversation(expected_ref=ref)` 核验并直接采集同一会话，零列表重开。仅确定无副作用的 `identity_mismatch`/`identity_unavailable` 时返回消息列表一次，再沿原打开与读取路径进入目标；MESSAGES 仍从列表打开，DIALOG 沿用既有恢复。批量 `allow_read=False` 保持先列表打开再读取，不走新增识页分支；其它读取错误原样抛出，unknown 不重放，身份校验未放宽。仅合成回归，未实机验证。
+
 顶部动作使用当前聊天 XML 精确分类发简历/换微信/换电话标签；结构明确时不做点击前视觉审核，请求中/已完成跳过，unknown 才视觉回退。三个动作结束后以一帧调用 `unread_top_entries` 联合确认，失败最多重试一次，第二次可用本机 `.env` 的 `LLM_FALLBACK_MODEL`；确认失败暂停且绝不重放。未实机验证。
 
 2026-12-11 单会话目标模式启动与附件/联系方式确认规则（离线实现，未实机）：正式 `unread-reply` 入口以关键字传入图运行所需 `ctx`，启动异常结果仅包含异常类名。目标键从业务库恢复 `ConversationRef`，经前台/页面检查后直接 `load_target -> open_capture`，不应用筛选、不运行 `scan_list`、不补读历史，已读会话允许打开。明确拒绝不触发确认语；否则仅在语义原判 `human_review` 且 `human_reason_codes` 非空并全部属于 `attachment_action_requires_todo`/`contact_exchange_requires_todo`，以及 resume/wechat/phone 中至少一项本次真实 `performed` 时，强制 `intent=interested`、`response_mode=draft`、清空人工原因/缺失与已用事实键，并使用固定句“简历已经发您了，方便的话我们可以进一步沟通。”作为回复草稿。继续执行事实 grounding 豁免、披露追加、长度及数字兜底；未执行动作不得声称已发简历，薪资/面试/档期/上下文不完整/可疑请求等混合原因仍人工。`disclosure_status=unknown` 在 HR 决策中归一为 `not_disclosed`，草稿末尾追加画像披露句并移除 `disclosure_history_unknown`。未实机验证。

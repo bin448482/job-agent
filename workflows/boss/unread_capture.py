@@ -681,7 +681,7 @@ def begin_capture_unread(
     allow_read: bool = False,
     include_history: bool = True,
 ) -> dict:
-    """登记并打开目标会话；可用于已读会话及不补读历史的单会话处理。"""
+    """登记并采集目标会话；目标模式先核对当前聊天，必要时从列表重开。"""
 
     if row.kind != ConversationKind.HR or (not allow_read and row.unread is not True):
         raise records.RecordError("confirmed_unread_hr_required")
@@ -702,24 +702,43 @@ def begin_capture_unread(
     )
     if not fresh:
         raise records.RecordError("unread_observation_already_exists")
-    view = _call_with_recovery(
-        lambda: actions.open_conversation(ref, timeout_s=_timeout(ctx)),
-        ctx=ctx,
-        actions=actions,
-        ref=ref,
-        expected_page=PageKind.CHAT,
-        recovery=recovery,
-        stage="capture_open",
-    )
-    view = _call_with_recovery(
-        lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx)),
-        ctx=ctx,
-        actions=actions,
-        ref=ref,
-        expected_page=PageKind.CHAT,
-        recovery=recovery,
-        stage="capture_read",
-    )
+    view = None
+    if allow_read and actions.inspect_page(timeout_s=_timeout(ctx)).kind == PageKind.CHAT:
+        try:
+            view = _call_with_recovery(
+                lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx)),
+                ctx=ctx,
+                actions=actions,
+                ref=ref,
+                expected_page=PageKind.CHAT,
+                recovery=recovery,
+                stage="capture_read",
+            )
+        except BossActionError as error:
+            if error.effect_may_have_occurred or error.reason not in {
+                "identity_mismatch", "identity_unavailable",
+            }:
+                raise
+            actions.return_to("messages", timeout_s=_timeout(ctx))
+    if view is None:
+        _call_with_recovery(
+            lambda: actions.open_conversation(ref, timeout_s=_timeout(ctx)),
+            ctx=ctx,
+            actions=actions,
+            ref=ref,
+            expected_page=PageKind.CHAT,
+            recovery=recovery,
+            stage="capture_open",
+        )
+        view = _call_with_recovery(
+            lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx)),
+            ctx=ctx,
+            actions=actions,
+            ref=ref,
+            expected_page=PageKind.CHAT,
+            recovery=recovery,
+            stage="capture_read",
+        )
     conversation_key = _register_conversation(ctx, ref)
     history = (
         collect_conversation_history(
