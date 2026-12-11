@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from tests.replay.catalog import CATALOG_VERSION, load_catalog
+from tests.replay.catalog import CATALOG_VERSION, CatalogError, load_catalog
 
 
 PRODUCER_PATTERNS = {
@@ -27,6 +27,14 @@ UNMATCHED_STEMS = re.compile(
 FOREGROUND_ACTIVITY = re.compile(
     r"topResumedActivity=ActivityRecord\{[^}]*\bu\d+\s+([^/\s]+)/([^\s}]+)"
 )
+LABEL_FIELDS = {
+    "label_confidence", "llm_screened_model_id", "llm_screened_prompt_version",
+    "llm_screened_confidence", "llm_screened_reason_code",
+    "llm_screened_audit_passed", "llm_screened_audit_sample_size",
+    "llm_screened_audit_error_count", "prescreen_attempted",
+}
+# These namespaces also retain future confirmation and audit metadata only.
+LABEL_FIELD_PREFIXES = ("confirmed_", "audit_", "llm_screened_audit_")
 
 
 def _id(value: str) -> str:
@@ -312,17 +320,40 @@ def _discover(root: Path, producer: str, xml_files: list[Path]) -> list[dict[str
 
 
 def build_catalog(corpus_root: Path, output_path: Path) -> dict[str, Any]:
-    """Scan all producers, save a local catalog, and return counts only."""
+    """Rescan evidence, retain validated labels by frame ID, and report counts."""
     root = corpus_root.resolve()
+    previous_labels: dict[str, dict[str, Any]] = {}
+    previous_catalog_ignored = None
+    if output_path.exists():
+        try:
+            previous = load_catalog(output_path, root)
+        except CatalogError as exc:
+            previous_catalog_ignored = str(exc)
+        except (OSError, ValueError, TypeError) as exc:
+            # Do not expose a decoder's input or an OS error's local path.
+            previous_catalog_ignored = type(exc).__name__
+        else:
+            previous_labels = {
+                frame["frame_id"]: {
+                    key: value for key, value in frame.items()
+                    if key in LABEL_FIELDS or key.startswith(LABEL_FIELD_PREFIXES)
+                }
+                for run in previous["runs"] for frame in run["frames"]
+            }
     xml_files = sorted(root.rglob("*.xml"))
     runs = [run for producer in PRODUCER_PATTERNS for run in _discover(root, producer, xml_files)]
+    frames = [frame for run in runs for frame in run["frames"]]
+    carried_over_labels = 0
+    for frame in frames:
+        if frame["frame_id"] in previous_labels:
+            frame.update(previous_labels[frame["frame_id"]])
+            carried_over_labels += 1
     catalog = {"version": CATALOG_VERSION, "runs": runs}
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_suffix(output_path.suffix + ".tmp")
     temporary.write_text(json.dumps(catalog, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(output_path)
     load_catalog(output_path, root)
-    frames = [frame for run in runs for frame in run["frames"]]
     pair_counts = Counter(frame["pair_status"] for frame in frames)
     page_counts = Counter(frame["page_type"] for frame in frames)
     producer_coverage: dict[str, dict[str, int]] = {}
@@ -363,6 +394,8 @@ def build_catalog(corpus_root: Path, output_path: Path) -> dict[str, Any]:
     unusable_counts = Counter(frame["unusable_reason"] for frame in frames if frame["unusable_reason"])
     return {
         "frames": len(frames),
+        "carried_over_labels": carried_over_labels,
+        "previous_catalog_ignored": previous_catalog_ignored,
         "total_xml_scanned": len(xml_files),
         "xml_in_frames": len(classified_xml),
         "unmatched_xml": len(unmatched),
