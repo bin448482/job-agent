@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-11 顶部入口结构判定提速：`unread_graph.py` 的 `_read_structural_top_entry` 复用 `read_conversation(expected_ref=ref)` 的聊天页/身份核验，只追加一次 XML 读取分类；结构明确可执行时不采集未使用的入口帧，点击证据、点击后采集、确认与记账合同保持。每个顶部动作减少一次 `inspect_page` 和一次 `_capture`（约 4–6 秒/动作估算）；reply/send_text 未调整。仅合成验证，未实机。
+
 2026-12-11 目标采集后的恢复状态修正：LangGraph 续跑会合并检查点字段，旧 `recover_stage`/`recover_device_failure` 曾在 `open_capture` 成功后残留，导致 `capture=ok` 随即误入 recover。续跑重新识页前及成功采集后显式清除五个恢复控制字段；当前聊天经身份核验、打开审核与采集帧保存成功后进入三路只读审核。审核 hold 仍审计后暂停，真正的无副作用设备错误与真实弹窗仍按原恢复合同处理，unknown/身份/发送删除权限不变。新恢复请求统一写 `recover.request(stage, reason)`；图结果新增 `recover_stage`、`recovery_reason`（待处理请求的稳定触发原因，成功解除后为空）及 `recovery_attempts`（复用当前目标恢复摘要的累计次数）。仅合成回归，未实机验证。
 
 2026-12-11 目标模式采集入口修正：`unread_capture.begin_capture_unread(allow_read=True)` 先 `inspect_page`；当前为 CHAT 时使用 `read_conversation(expected_ref=ref)` 核验并直接采集同一会话，零列表重开。仅确定无副作用的 `identity_mismatch`/`identity_unavailable`/`unsupported_page`/`invalid_page` 时返回消息列表一次，再沿原打开与读取路径进入目标；当前为首页/职位/职位详情等非列表页时先 `open_messages` 再打开，避免把页面状态送进设备恢复；MESSAGES 仍从列表打开，DIALOG 沿用既有恢复。批量 `allow_read=False` 保持先列表打开再读取，不走新增识页分支；其它读取错误原样抛出，unknown 不重放，身份校验未放宽。

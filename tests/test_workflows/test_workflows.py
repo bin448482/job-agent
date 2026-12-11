@@ -1423,6 +1423,66 @@ class ExchangeEntryTests(unittest.TestCase):
             action_type="unread_wechat_entry",
         )
 
+    def test_structural_top_entry_reads_conversation_and_xml_once(self):
+        """结构分类只读目标会话与一次 XML，不另行检查页面或截帧。"""
+
+        runtime = _visual_runtime()
+        runtime.actions = MagicMock()
+        ref = object()
+        runtime.actions.read_conversation.return_value = SimpleNamespace(ref=ref)
+        runtime.actions.device.dump_ui.return_value = self._xml("换微信")
+        node = unread_graph._UnreadGraphNodes(runtime)
+
+        result = node._read_structural_top_entry({}, ref, "wechat")
+
+        self.assertEqual(result, "executable")
+        runtime.actions.read_conversation.assert_called_once_with(
+            expected_ref=ref, timeout_s=unread_graph._timeout(runtime.ctx))
+        runtime.actions.device.dump_ui.assert_called_once_with(
+            timeout_s=unread_graph._timeout(runtime.ctx))
+        runtime.actions.inspect_page.assert_not_called()
+
+    def test_structural_top_entry_keeps_identity_page_and_read_errors_unknown(self):
+        """身份不符、非聊天页拒绝和读取异常均继续走 unknown 回退。"""
+
+        ref = object()
+        other_ref = object()
+        cases = (
+            (SimpleNamespace(ref=other_ref), None),
+            (None, BossActionError(
+                reason="unsupported_page", page=None, trace_id=None,
+                operation_id=None)),
+            (None, BossActionError(
+                reason="read_failed", page=None, trace_id=None,
+                operation_id=None)),
+        )
+        for current, error in cases:
+            with self.subTest(error=getattr(error, "reason", None), identity=current):
+                runtime = _visual_runtime()
+                runtime.actions = MagicMock()
+                runtime.actions.read_conversation.return_value = current
+                if error is not None:
+                    runtime.actions.read_conversation.side_effect = error
+                node = unread_graph._UnreadGraphNodes(runtime)
+
+                self.assertEqual(
+                    node._read_structural_top_entry({}, ref, "wechat"), "unknown")
+                runtime.actions.inspect_page.assert_not_called()
+                runtime.actions.device.dump_ui.assert_not_called()
+
+    def test_structural_top_entry_unknown_label_stays_unknown(self):
+        """三个入口任一标签无法分类时不把局部结构结论当成授权。"""
+
+        runtime = _visual_runtime()
+        runtime.actions = MagicMock()
+        ref = object()
+        runtime.actions.read_conversation.return_value = SimpleNamespace(ref=ref)
+        runtime.actions.device.dump_ui.return_value = "<hierarchy/>"
+        node = unread_graph._UnreadGraphNodes(runtime)
+
+        self.assertEqual(node._read_structural_top_entry({}, ref, "wechat"), "unknown")
+        runtime.actions.device.dump_ui.assert_called_once()
+
     def _run(self, frames, taps):
         """执行一次入口点击流程并返回结果、点击次数与审计调用。"""
 
@@ -1430,7 +1490,7 @@ class ExchangeEntryTests(unittest.TestCase):
         with patch.object(unread_graph.records, "mark_graph_action_inflight"), \
                 patch.object(unread_graph.records, "record_graph_action_result") as record:
             result = node._execute_exchange_entry(
-                {}, self._lease(), self.CONVERSATION_KEY, "wechat", None,
+                {}, self._lease(), self.CONVERSATION_KEY, "wechat",
             )
         return result, runtime.actions.tap_chat_shortcut.call_count, record
 
@@ -4034,14 +4094,14 @@ class VisualParallelWiringTests(unittest.TestCase):
         runtime = _visual_runtime()
         node = unread_graph._UnreadGraphNodes(runtime)
         state = {"conversation_key": "conv-1"}
-        frame = SimpleNamespace(reference="entry-frame")
         ref = object()
         for status, expected in (("executable", "start"), ("requested", "skip"),
+                                 ("done", "skip"),
                                  ("unknown", "visual")):
             with self.subTest(status=status):
                 with patch.object(unread_graph, "_ref_from_state", lambda _s: ref), \
                         patch.object(node, "_read_structural_top_entry", return_value=status), \
-                        patch.object(unread_graph._UnreadGraphNodes, "_capture", return_value=frame), \
+                        patch.object(unread_graph._UnreadGraphNodes, "_capture") as capture, \
                         patch.object(node, "_start_resume", return_value={"resume_state": "started"}) as start, \
                         patch.object(node, "_record_resume_skip", return_value={"resume_state": "already_done"}) as skip, \
                         patch.object(node, "_run_resume", return_value={"resume_state": "visual"}) as visual:
@@ -4050,8 +4110,30 @@ class VisualParallelWiringTests(unittest.TestCase):
                     "start": "started", "skip": "already_done", "visual": "visual",
                 }[expected])
                 self.assertEqual(start.call_count, int(expected == "start"))
+                if expected == "start":
+                    self.assertEqual(start.call_args.args, (state, ref, "conv-1"))
+                    capture.assert_not_called()
                 self.assertEqual(skip.call_count, int(expected == "skip"))
                 self.assertEqual(visual.call_count, int(expected == "visual"))
+
+    def test_top_action_exchange_executable_starts_without_entry_capture(self):
+        """结构可执行的交换入口直接开始，保留空入口帧参数。"""
+
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        ref = object()
+        state = {"conversation_key": "conv-1"}
+        with patch.object(unread_graph, "_ref_from_state", return_value=ref), \
+                patch.object(node, "_read_structural_top_entry", return_value="executable"), \
+                patch.object(unread_graph._UnreadGraphNodes, "_capture") as capture, \
+                patch.object(
+                    node, "_start_exchange_entry", return_value={"wechat_state": "performed"}
+                ) as start:
+            result = node._top_action(state, "wechat")
+
+        self.assertEqual(result["wechat_state"], "performed")
+        self.assertEqual(start.call_args.args, (state, ref, "conv-1", "wechat"))
+        capture.assert_not_called()
 
     def test_final_top_entry_confirmation_failure_pauses_without_replay(self):
         """两次联合确认均失败时暂停，动作执行器不会被触发。"""
