@@ -145,6 +145,7 @@ class UnreadGraphState(TypedDict, total=False):
     scan_direction: str
     filter_touched: bool
     filter_listing_handle: str | None
+    restore_filter_listing_handle: str | None
     coverage_unproven: bool
     seen_viewports: list[str]
     observed_rows: list[str]
@@ -940,7 +941,7 @@ class _UnreadGraphNodes:
 
     # ---- 新批次入口 ---------------------------------------------------
     def open_messages(self, state: UnreadGraphState) -> dict[str, Any]:
-        """导航到消息页并读取列表，固定本轮原筛选基准。"""
+        """导航到消息页，只读筛选入口和行身份结构，固定本轮原筛选基准。"""
 
         snapshot = self.r.get_scratch(state.get("page_snapshot_handle"))
         self.r.drop_scratch(state.get("page_snapshot_handle"))
@@ -956,7 +957,8 @@ class _UnreadGraphNodes:
             if page.kind != PageKind.MESSAGES:
                 return {"stage": "open_messages", **_pause(state, "messages_navigation_unconfirmed", page.kind.value)}
             listing = _read_message_list(
-                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
+                include_screenshot=False,
             )
         except _UnreadWorkflowPause as error:
             return {"stage": "open_messages", **_pause(state, error.reason, error.page.value)}
@@ -3996,26 +3998,30 @@ class _UnreadGraphNodes:
         return row
 
     def _rejected_delete_continue_after_finish(
-        self, state: UnreadGraphState, *, stage: str,
+        self, state: UnreadGraphState, *, stage: str, listing: ListPage | None = None,
     ) -> dict[str, Any]:
-        """结束本会话 discovery 并让图继续扫描下一个未读会话。"""
+        """结束 discovery；仅无删除路径传入列表，暂存供收尾恢复筛选。"""
 
         finish = self._complete_conversation(state, "performed", False)
         if finish.get("terminal") == "paused":
             return finish
+        self.r.drop_scratch(state.get("restore_filter_listing_handle"))
         return {
             **finish,
             "stage": stage,
             "rejected_delete_continue": True,
             "page_kind": PageKind.MESSAGES.value,
             "final_page": PageKind.MESSAGES.value,
+            "restore_filter_listing_handle": (
+                self.r.put_scratch(listing) if isinstance(listing, ListPage) else None
+            ),
         }
 
     def _rejected_delete_skipped(
         self, state: UnreadGraphState, owner: RunContext, conversation_key: str,
-        reason: str,
+        reason: str, listing: ListPage | None = None,
     ) -> dict[str, Any]:
-        """身份/页面/筛选无法唯一定位：记审计、跳过该会话并继续后续未读。"""
+        """无法唯一定位时审计并跳过；已有列表可供筛选恢复，不改变扫描。"""
 
         if not self._record_rejected_delete(
             owner, conversation_key, "skipped_identity_unresolved",
@@ -4025,7 +4031,7 @@ class _UnreadGraphNodes:
                 state, "rejected_delete_audit_failed", "chat")}
         self._bump("rejected_delete_skipped")
         return self._rejected_delete_continue_after_finish(
-            state, stage="rejected_delete_skipped")
+            state, stage="rejected_delete_skipped", listing=listing)
 
     def rejected_delete(self, state: UnreadGraphState) -> dict[str, Any]:
         """拒绝后的收尾：未授权沿用原拒绝路径；授权则最多一次有界删除手机端会话。"""
@@ -4099,10 +4105,10 @@ class _UnreadGraphNodes:
                 state, owner, conversation_key, "page_not_messages")
         if getattr(listing, "filter_active", None) is None:
             return self._rejected_delete_skipped(
-                state, owner, conversation_key, "filter_state_unknown")
+                state, owner, conversation_key, "filter_state_unknown", listing=listing)
         if self._unique_target_row(listing, target_key) is None:
             return self._rejected_delete_skipped(
-                state, owner, conversation_key, "identity_unresolved")
+                state, owner, conversation_key, "identity_unresolved", listing=listing)
         return self._run_rejected_delete_attempts(
             state, owner, ref, conversation_key, listing, target_key)
 
@@ -4261,13 +4267,22 @@ class _UnreadGraphNodes:
         }
 
     def restore_filter(self, state: UnreadGraphState) -> dict[str, Any]:
-        """扫描退出后按原状态恢复筛选；失败暂停并保留现场。"""
+        """优先复用拒绝跳过列表恢复筛选，清理两类句柄；失败仍暂停。"""
 
         original = state.get("original_filter_active")
         touched = bool(state.get("filter_touched"))
-        handle = state.get("filter_listing_handle")
-        if touched:
-            before = self.r.get_scratch(handle)
+        handles = (state.get("restore_filter_listing_handle"), state.get("filter_listing_handle"))
+        cleared = {"restore_filter_listing_handle": None, "filter_listing_handle": None}
+        before = None
+        if touched and original is not True:
+            for handle in handles:
+                candidate = self.r.get_scratch(handle)
+                if isinstance(candidate, ListPage):
+                    before = candidate
+                    break
+        for handle in handles:
+            self.r.drop_scratch(handle)
+        if touched and original is not True:
             self.r.recovery["filter_restore"] = {"status": "attempted", "reason": None}
             try:
                 listing = self.r.actions.restore_conversation_filter(
@@ -4279,14 +4294,12 @@ class _UnreadGraphNodes:
                     "status": "failed", "reason": error.reason,
                     "effect_may_have_occurred": error.effect_may_have_occurred,
                 }
-                return {"stage": "restore_filter", "filter_listing_handle": None, **_pause(state, "filter_restore_unconfirmed", error.page.kind.value if error.page else "messages")}
+                return {"stage": "restore_filter", **cleared, **_pause(state, "filter_restore_unconfirmed", error.page.kind.value if error.page else "messages")}
             except Exception as error:
                 self.r.recovery["filter_restore"] = {
                     "status": "failed", "reason": type(error).__name__,
                 }
-                return {"stage": "restore_filter", "filter_listing_handle": None, **_pause(state, "filter_restore_unconfirmed", "messages")}
-            finally:
-                self.r.drop_scratch(handle)
+                return {"stage": "restore_filter", **cleared, **_pause(state, "filter_restore_unconfirmed", "messages")}
             self.r.recovery["filter_restore"]["status"] = "restored"
             determinate = (
                 isinstance(listing, ListPage) and listing.page is not None
@@ -4296,13 +4309,13 @@ class _UnreadGraphNodes:
             if not self._visual_skip(determinate=determinate):
                 frame = self._capture(state, "filter", "current", "筛选恢复后")
                 if frame is None:
-                    return {"stage": "restore_filter", "filter_listing_handle": None, **_pause(state, "visual_frame_unavailable", "messages")}
+                    return {"stage": "restore_filter", **cleared, **_pause(state, "visual_frame_unavailable", "messages")}
                 review = self._review(
                     review_point="unread_filter", stage="entry", frames=[frame],
                     target=None, label="filter_restore",
                 )
                 if review.observation is None or review.observation.observed_page != "filter_restored":
-                    return {"stage": "restore_filter", "filter_listing_handle": None, **_pause(state, "filter_restore_visual_unconfirmed", "messages")}
+                    return {"stage": "restore_filter", **cleared, **_pause(state, "filter_restore_visual_unconfirmed", "messages")}
             self.r.counts["filter_restored"] += 1
             self._update_checkpoint(
                 "filter_restored",
@@ -4312,11 +4325,10 @@ class _UnreadGraphNodes:
                 last_confirmed_action="restore_conversation_filter",
             )
             return {"stage": "filter_restored", "filter_touched": False, "current_filter_active": False,
-                    "filter_listing_handle": None}
-        self.r.drop_scratch(handle)
+                    **cleared}
         if original is True:
             self.r.recovery["filter_restore"] = {"status": "preserved", "reason": None}
-        return {"stage": "filter_restored", "filter_listing_handle": None}
+        return {"stage": "filter_restored", **cleared}
 
     # ---- 异常恢复 -----------------------------------------------------
     def _request_recovery(
