@@ -204,3 +204,26 @@ flowchart TD
 4. M3 阶段 2：只读 `ReplayDevice` + 五个读动作面离线跑通，写拒绝合同验证。
 5. M4 迁移收尾：逐文件迁移纯解析断言、全量回归、索引同步；补录 P0 帧（需另行授权实机）。
 6. M5（门槛后）：阶段 3 虚拟状态转移（≤2 个动作）与阶段 4 workflow 预演试点，单独排期评审。
+
+## 十二、阶段 0 实测记录（2026-12-11）
+
+阶段 0 已合入 main：`tests/replay/__init__.py`、`catalog.py`、`build_catalog.py`、`test_catalog.py`；根 discovery 523 tests 通过，定向测试 8 项通过，语料存在时构建实际执行而非 skip。
+
+真实语料与本计划假设的三处差异（以实测为准）：
+
+- 前台文件名不是 `foreground.json`。cleanup producer 为 `<phase>-foreground.json`，含 `package`、`activity`、`page_kind`；unread producer 为 `foreground.txt`，是 dumpsys 文本（`topResumedActivity=ActivityRecord{...}`）；b1 producer 没有前台文件。全库 `foreground.json` 数量为 0。
+- 尺寸只有 b1 的 `op-*-attemptN.json` 提供（`screen_size`，形如 `[1080,2400]`）；cleanup 与 unread 没有尺寸记录，按第四节记 `metadata_missing`，不猜、不强配。
+- 目录内存在大量临时调试命名（如 `scroll-7.xml`、`02-panel.xml`），不属于三类 producer 模板。
+
+本机计数（可复跑 `python -m tests.replay.build_catalog`）：
+
+- 668 份 XML = 499 帧 + 169 未匹配（`no_producer_template` 112、`ambiguous_capture_stem` 53、`attempt_name_variant` 4）；未匹配只有计数，不生成帧。
+- 解析失败 30（帧内 2、未匹配 28），与 W2 的 29 份同量级。
+- `pair_status`：paired 497、parse_failed 2；`page_type`：messages 215、other 284，chat/detail/dialog/filter 均为 0；标签全部为 `inferred`。
+- 前台覆盖：cleanup 431/431、unread 3/4、b1 0/64；尺寸可用：b1 64/64，其余 435 帧 `metadata_missing`。
+
+由此得出两条排期事实：
+
+1. 阶段 1 的严格断言集仍为 0，需要第四节的人工确认（或经批准并抽检通过的模型预筛）才能升格；在此之前只能做 `inferred` 级断言与候选清单。
+2. 阶段 2 的严格读动作集当前也为 0："前台 + 尺寸 + 明确配对"三项齐全的帧不存在（cleanup/unread 缺尺寸，b1 缺前台）。可选路径只有补录（第八节 P1）或由维护者决定是否允许从 XML 根 bounds 推导尺寸；在决定前不降低门槛，也不把仅合成的帧当作严格证据。
+

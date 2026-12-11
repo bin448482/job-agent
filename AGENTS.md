@@ -29,7 +29,7 @@
 - docs/BOSS直聘_聊天顶部入口工作流_实施计划.md：当前聊天顶部“发简历/换微信/换电话”单次点击与明确取消预览的独立 CLI 工作流、脱敏实机观察、离线验证及待实机项；不并入日常未读批次。
 - docs/画像简历HTML与访谈沉淀_实施计划.md：画像字段合同、简历 HTML 渲染与访谈三入口的实施记录，以及纯合成黄金集覆盖、离线验证结果和未覆盖范围；不代表真实画像或实机验收。
 - docs/job-agent_开发效率_复盘.md：2026-12-04 至 2026-12-11 的提交规模、真机验收密度、耗时基线与热点文件统计，四条根因及七条按性价比排序的改进建议；只做过程诊断与建议，不含代码改动，不构成任何工作流验收结论。
-- docs/job-agent_回放语料库_实施计划.md：回放语料库详细实施计划，基于 W1–W4 调研（665 XML 含 29 解析失败、三种取证配对模板、5 个 FakeDevice、449 tests 基线），Device 一侧注入，阶段 0–2 为单帧语料与只读 ReplayDevice，阶段 3–4 为有门槛可选项；仅计划，未实施。
+- docs/job-agent_回放语料库_实施计划.md：回放语料库详细实施计划，基于 W1–W4 调研（665 XML 含 29 解析失败、三种取证配对模板、5 个 FakeDevice、449 tests 基线），Device 一侧注入，阶段 0–2 为单帧语料与只读 ReplayDevice，阶段 3–4 为有门槛可选项；阶段 0 已实施并合入（`tests/replay/` catalog 与构建器，根 discovery 523 tests），阶段 1–4 未实施；本机实测 668 XML = 499 帧 + 169 未匹配、30 份解析失败，严格帧当前为 0。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；设备原语（原第一层设备接口）已并入 `actions/device/`，不再作为独立顶层包；模块文档见 actions/AGENTS.md。
 - actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、聊天顶部发简历/换微信/换电话与确认、内嵌卡与真实弹窗区分、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
 - actions/device/：actions 内部的 Android ADB 设备原语（原第一层设备接口），含设备发现/绑定、读取、基础操作、文本输入与输入法恢复、结构化错误、JSONL trace 与只读 doctor；模块文档见 actions/device/AGENTS.md。
@@ -41,7 +41,7 @@
 - cli/：`python -m cli` 命令行接口，含 Inbox list/show/dismiss/verify/reply 与纯本地 supplement 问题导出和已确认答案回写（不发送消息、不结清待办），以及统一同机 serial 设备互斥；含 doctor check/fix（`--probe-llm` 仅显式请求合成探针）、query、BOSS 新职位批次和未读 HR workflow JSON 入口、单会话回复入口 `unread-reply --conversation <conversation_key|item_id>`（必填，`--authorize-replies` 默认开启，可用 `--no-authorize-replies` 关闭，只在当前视口定位、不补读历史、不点顶部动作、不删除）、`cleanup --dry-run` 只读清理与 `cleanup --delete` 正式删除入口；未读工作流支持 `--db PATH`、`--max-conversations N`；打开未读会话已消耗未读状态，故 `--authorize-replies/--authorize-resume/--authorize-wechat/--authorize-phone/--authorize-delete-rejected` 五类动作默认全部执行，仅对应 `--no-*` 关闭，关闭后只决策/审计不执行副作用（其中删除仅作用于手机端被明确拒绝的会话并保留本地记录）；默认执行与关闭均未实机验证；`--dry-run`/`--delete` 仅用于 `cleanup`（二者互斥），其他工作流传入时分别返回 `dry_run_unsupported`/`delete_unsupported`；每次工作流分派由 `dispatch_logged` 预生成并注入 `operation_id`，使 journal 与结果 JSON 同 ID；开始时在 stderr 提示两行中文，请另开一个 CLI 终端运行 `doctor monitor --latest --follow`，结束后按结果 `operation_id` 输出两行精确 `--operation <id> --follow` 提示（`--quiet` 关闭），用法见 README.md 的“运行监控”小节；`--monitor` 在 stderr 实时逐行打印该工作流 journal 的脱敏事件（与 `--quiet` 互斥），stdout 仍为单行 JSON；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），含 skill 同步与数据库初始化/schema 管理；模块文档见 scripts/AGENTS.md。
 - evals/：开发期模型评估；`evals/promptfoo/` 的正式评估使用合成黄金集，显式本地诊断读取预生成 JSON；结果写入所选项目根目录忽略的 `data/evals/`；目录索引见 evals/AGENTS.md。
-- tests/：BOSS 业务动作、CLI、配置、doctor 与 LLM 合同的标准库 unittest；独立设备原语测试已按项目决定移除；目录索引见 tests/AGENTS.md。
+- tests/：BOSS 业务动作、CLI、配置、doctor 与 LLM 合同的标准库 unittest，以及 `tests/replay/` 的本机回放语料测试（阶段 0 已实施：catalog 模型/loader、离线构建器与合成回归；语料与 catalog 只留本机忽略目录，缺语料显式 skip，回放全绿不等于实机验收）；独立设备原语测试已按项目决定移除；目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
 - skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`，详细资料在 `references/`、可执行脚本在 `scripts/`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。
