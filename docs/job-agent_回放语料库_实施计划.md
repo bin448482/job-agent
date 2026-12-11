@@ -233,7 +233,9 @@ flowchart TD
 
 **标签丢失事故（2026-12-11）**：一次 `python -m tests.replay.build_catalog` 重建把 214 帧 `llm_screened` 与审计标记全部冲回 `inferred`；构建器当时按设计把标签重置为 inferred，模型判定未单独存档，无法回填。已改为重建时按 `frame_id` 保留标签白名单字段，并新增 `carried_over_labels`/`previous_catalog_ignored` 报告字段与合成回归；此后重建不再丢标签。
 
-阶段 2 判据在 P1 真机补录后达成：维护者授权在真机（1080×2400）按阶段逐步点击取证，新增 run `p1-capture-20261211` 共 18 帧（消息列表 10、聊天 3、职位详情 1、覆盖层与列表返回 4），全部配对并在采集时记录 `wm size`；维护者分两批（12/12、6/6）逐帧确认后标为 `confirmed`。五个读动作在严格帧上全部跑通：`inspect_page` 18/18、`read_job_list` 1/1、`read_conversation_list` 10/10、`read_conversation` 3/3、`capture_recovery_evidence` 18/18；结构断言覆盖筛选面板 2 帧、长按菜单 1 帧、删除确认框 1 帧。根 discovery 593 tests、1 项 skip（缺通用 `page_type=dialog` 严格帧）。筛选面板与菜单/确认框是覆盖层，分类器只能给出 messages/unknown，严格断言按 XML 结构选帧。第二批补录同时修正 `page_kind` 映射：`job_detail→detail`、其余显式值→`other`，修复前职位详情帧被判成 `other`；修正后详情帧 65（1 帧已确认）。
+阶段 2 判据在 P1 真机补录后达成：维护者授权在真机（1080×2400）按阶段逐步点击取证，新增 run `p1-capture-20261211` 共 18 帧（消息列表 10、聊天 3、职位详情 1、覆盖层与列表返回 4），全部配对并在采集时记录 `wm size`；维护者分两批（12/12、6/6）逐帧确认后标为 `confirmed`。五个读动作在严格帧上全部跑通：`inspect_page` 18/18、`read_job_list` 1/1、`read_conversation_list` 10/10、`read_conversation` 3/3、`capture_recovery_evidence` 18/18；结构断言覆盖筛选面板 2 帧、长按菜单 1 帧、删除确认框 1 帧。根 discovery 593 tests、1 项 skip（缺通用 `page_type=dialog` 严格帧）。筛选面板与菜单/确认框是覆盖层，分类器只能给出 messages/unknown，严格断言按 XML 结构选帧。第二批补录同时修正 `page_kind` 映射：`job_detail→detail`、其余显式值→`other`，修复前职位详情帧被判成 `other`。
+
+预筛全量重跑（2026-12-11）：候选扩展到全部页面类别，抽样覆盖全部类别；无前台文件的 b1 详情帧按受控规则用 BOSS 包名 + `activity=None` 参与三方一致，来源记 `package_only`。候选 496 跑至 0，三方一致 233 帧（messages 210、detail 22、other 1），维护者抽检 24 帧（含 3 帧 detail 与唯一 other）全部一致、0 错后升为审计通过。当前严格帧 251（messages 220、detail 23、chat 3、other 5），其中 22 帧为 `package_only`；`inferred` 仍有 266 帧（三方不一致或模型失败）。根 discovery 606 tests、1 项 skip。
 
 视觉预筛（维护者已批准数据流）首批实测：60 次调用，58 成功、2 失败、格式拒绝 0；三方一致 29 帧（全为 messages），模型与"结构标签 + 分类器"不一致 29 帧。维护者抽检 10 帧（占自动通过数 34%，0 错）后，这 29 帧升为 `llm_screened_audit_passed=True`；识页严格断言（`_classify_ui`）首次在真实帧上生效且全部判为消息列表。
 

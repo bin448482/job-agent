@@ -56,11 +56,14 @@
 
 P1 真机补录（2026-12-11，维护者授权）：真机 `47bc9173`（1080×2400）按阶段逐步点击取证，新增 run `p1-capture-20261211` 共 18 帧，全部配对并带现场 `wm size` 记录：消息列表 10、聊天 3、职位详情 1、覆盖层与列表返回 4（长按菜单、删除确认框、职位列表返回）。维护者分两批逐帧确认（12/12、6/6）后标为 `confirmed`。分类器对覆盖层只能判 `messages`/`unknown`，故菜单与确认框标签为 `other`；结构断言按 XML 结构选帧。**第五节阶段 2 完成判据达成**：五个读动作在严格帧上全部跑通——`inspect_page` 18/18、`read_job_list` 1/1、`read_conversation_list` 10/10、`read_conversation` 3/3、`capture_recovery_evidence` 18/18；结构断言覆盖筛选面板 2 帧、长按菜单 1 帧、删除确认框 1 帧。根 discovery 593 tests、1 项 skip（缺通用 `page_type=dialog` 严格帧）。
 
-补录第二批同时暴露并修好一处分类缺陷：`page_kind` 的 `job_detail` 与 catalog 枚举 `detail` 不匹配，导致职位详情帧被判成 `other`；现已显式映射（`job_detail→detail`，其余显式值→`other`），重建后详情帧 65（其中 1 帧已确认，64 帧为 b1 取证元数据、仍为 inferred）。
+补录第二批同时暴露并修好一处分类缺陷：`page_kind` 的 `job_detail` 与 catalog 枚举 `detail` 不匹配，导致职位详情帧被判成 `other`；现已显式映射（`job_detail→detail`，其余显式值→`other`），重建后详情帧 65。重建也曾丢失 `llm_screened_classifier_input`，已加入标签保留白名单。
+
+预筛全量重跑（2026-12-11，第二次）：候选扩展到全部页面类别，并为无前台文件的 b1 详情帧增加受控规则——用 BOSS 包名 + `activity=None` 参与三方一致，来源记 `package_only`；分层抽样覆盖全部页面类别。候选 496 逐批跑完至 0，三方一致 233 帧（messages 210、detail 22、other 1），维护者抽检 24 帧（10% 且不少于 10，含 3 帧 detail 与唯一的 other）全部一致、0 错后升为审计通过。当前标签分布：`confirmed 18 / llm_screened 233 / inferred 266`；严格帧合计 251（detail 23、messages 220、chat 3、other 5），其中 22 帧为 `package_only` 来源。根 discovery 606 tests、1 项 skip（缺通用 `page_type=dialog` 严格帧）。严格识页断言已支持 package_only：完整前台优先，缺失时用 BOSS 包名与 `activity=None`，两者都没有才报 `foreground_missing`。
 
 ## 已知限制
 
-- 严格标签：当前 18 帧补录帧为 `confirmed`（messages 10、chat 3、detail 1、other 4：菜单/确认框/职位列表返回）。预筛产出的 214 帧标签因一次重建事故丢失，需要重跑预筛才能恢复。
+- 严格标签：当前 251 帧（`confirmed` 18 + 审计通过的 `llm_screened` 233），按页面类别为 messages 220、detail 23、chat 3、other 5；其中 22 帧为 `package_only`（b1 详情，无真实前台）。仍为 `inferred` 的 266 帧是预筛三方不一致或模型失败的帧。
+- 前台证据分级：严格读动作只认帧内完整 `foreground`；`package_only` 只用于识页与标签候选，不代表有前台。
 - 页面标签的固有局限：筛选面板、长按菜单、删除确认框是覆盖层，`_classify_ui` 只能给出 `messages`/`unknown`，`page_type` 不会出现 `filter`/`dialog`；相关严格断言按 XML 结构选帧。`page_kind` 与 catalog 枚举的映射为 `job_detail→detail`、`messages/chat/dialog` 直通、`jobs/home/login/unknown→other`，仅缺 `page_kind` 时才回退 XML 启发式。
 - 预筛续批：已标注（`confirmed`/`llm_screened`）与已尝试（`prescreen_attempted`）的帧都会被排除，模型失败或格式拒绝的帧不自动重试；需要重试时手工删除该帧的 `prescreen_attempted` 字段。
 - 169 份 XML 来自临时调试命名，不属于三类 producer 模板，只有计数不生成帧。
