@@ -169,10 +169,54 @@ python -m unittest discover -s tests -v
 
 这些检查不操作真实 BOSS 业务流程，也不替代实机验收。设备动作和工作流运行记录写入本机 `data/`，该目录已加入 `.gitignore`。
 
+## 回放语料库（离线回归）
+
+把 `data/acceptance/` 里的真实取证帧转成结构化 catalog，离线回归解析与只读动作，不连设备、不调模型、不写业务库。它证明的是"解析逻辑对历史真实页面仍然正确"，**不等于**工作流实机通过。
+
+日常用法：
+
+```powershell
+# 1. 改了解析代码后跑一遍（约 40 秒）
+python scripts/replay_gate.py
+
+# 2. 提交前自动跑：安装本地 pre-commit 钩子（只在本机生效，不提交）
+python scripts/install_git_hooks.py
+# 之后 git commit 时，若暂存内容涉及 actions/boss/ 或 tests/replay/，会自动跑门禁
+# 临时跳过用 git commit --no-verify
+
+# 3. 更严格：跑全量测试
+python scripts/replay_gate.py --full
+```
+
+加入新帧（例如真机补录取证后）：
+
+```powershell
+# 按 <phase>-ui.xml + <phase>-screen.png + <phase>-foreground.json + <phase>.json(screen_size) 落盘后：
+python -m tests.replay.build_catalog          # 重建 catalog，已有标签按 frame_id 保留
+```
+
+需要让新帧进入严格断言时（维护者已批准视觉预筛数据流）：
+
+```powershell
+# 4. 离线预筛：每批最多 60 次模型调用，三方一致才记为 llm_screened
+python -m tests.replay.prescreen --limit 60
+
+# 5. 导出人工抽检清单（中文类别 + 截图路径），逐帧看图确认
+python -m tests.replay.prescreen --write-audit-sheet data/analysis/replay/audit-sheet.md
+
+# 6. 抽检通过后升格：样本需 ≥10% 且不少于 10 帧、错误率 ≤2%，否则拒绝且不改 catalog
+python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
+```
+
+注意：
+
+- 语料与 catalog 都在被忽略的 `data/` 下；新克隆或新 worktree 没有语料时回放测试只会 skip，门禁会标明"覆盖不完整"，skip 不算通过。
+- 门禁与钩子只做离线回归，不替代实机验收；发送、删除、时序、输入法仍需真机验证。
+
 ## 项目文档
 
 - [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md)：BOSS 页面动作的设计与范围。
 - [BOSS 新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)：工作流合同、实现状态、实机证据和未完成项。
 - [配置说明](config/AGENTS.md)：`.env` 配置项及校验约束。
 - [开发效率复盘](docs/job-agent_开发效率_复盘.md)：七天提交规模、真机实验密度与耗时统计，根因分析与改进建议。
-- [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md)：把真机 XML 证据变成离线语料的详细方案，单帧为主、只读 ReplayDevice 为辅。
+- [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md)：把真机取证帧变成离线语料的方案与实测记录；阶段 0–2 已实施（catalog 构建器、四域单帧断言、只读 ReplayDevice、视觉预筛与人工抽检），阶段 3 门槛不满足不实施、阶段 4 暂缓。
