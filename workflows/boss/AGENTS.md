@@ -7,7 +7,7 @@
 - D 回复前不再重读核对上下文：用户明确接受忽略顶部动作期间（约 70 秒）HR 可能发来的新消息，按采集时上下文直接发送，省约 6.7 秒；需同步修改“回复前重读、变化即重采集重判”的既有合同与文档。
 - E 取消“草稿措辞必须与顶部动作真实结果一致”的约束：用户明确允许先声称“简历已经发您了”、之后再由顶部动作实际发送；实现时需同步调整 `resume_already_sent`/固定确认句与“不得声称动作已完成”的既有文档规则，并记录冒称风险由用户接受。
 - G（2026-12-11 用户选定“按需调用”）输入框视觉核对改为按需：正常路径 XML 全文核验明确通过时跳过 `unread_reply/input_check`（省 5.6 秒）；仅当 XML 核验存在歧义（占位符、读回不一致）时才调模型兜底，保留救援能力。需要把“XML 核验是否有歧义”的信号从 `send_text` 传入 `before_send` 钩子；替代方案“直接删除（F）”已否决。
-- H（2026-12-11 用户选定“完全删除，含行为变化”）删除 `skip_top_actions`：移除 `HrDecision.skip_top_actions` 字段、图状态键、`_route_after_decide`/`_route_after_persist` 的跳过分支、`skipped_below_floor` 计数（含监控摘要白名单）、`_skip_top_actions` 回退识别及全部相关测试与文档。保留“薪资低于底线”的固定婉拒话术与原因码；但低于底线的会话**不再跳过顶部动作**，会照常执行发简历/换微信/换电话。需回归 + 实机复验。
+- H（已取消，勿执行）曾拟删除 `skip_top_actions`，用户 2026-12-11 决定保持不变：保留字段、路由分支、`skipped_below_floor` 计数与全部现有测试，低于底线时仍跳过顶部动作。
 
 2026-12-11 断点已答复时放弃（离线实施，已实机验证）：当日实机暴露旧 pending 发现每轮重开同一会话约 70 秒且永不结案——目标会话早已被我方答复、没有可确认的新入站，采集结果只能是 `needs_review`。现在 `resume_pending` 在 `capture_result=needs_review` 时用库内事实判断 `records.conversation_last_message_answered`（最后一条为出站，或其入站已有 performed 回复）；成立则把该发现记 `not_performed`、计数 `resume_stale_abandoned`、`abandon_reason=resume_stale_answered`，回到全新扫描，不再重复打开。未答复、查询异常或无会话键时保持原行为。真正的新入站仍会被扫描重新发现。实机验证（run `unread-df6a1afc…`）：`resume_stale_abandoned=1`、`unresolved_pending` 0→0，随后正常处理 1 个新会话并送达回复；同轮 `confirm_top_entries` 仅 2.9ms（证据复用生效），设备采集取证 5 次（改前同路径 11 次）。新增 2 个回归方法，工作流 167 方法、全量 623 方法（1 既有 skip）通过，`git diff --check` 无错。
 
