@@ -703,24 +703,31 @@ def begin_capture_unread(
     if not fresh:
         raise records.RecordError("unread_observation_already_exists")
     view = None
-    if allow_read and actions.inspect_page(timeout_s=_timeout(ctx)).kind == PageKind.CHAT:
-        try:
-            view = _call_with_recovery(
-                lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx)),
-                ctx=ctx,
-                actions=actions,
-                ref=ref,
-                expected_page=PageKind.CHAT,
-                recovery=recovery,
-                stage="capture_read",
-            )
-        except BossActionError as error:
-            if error.effect_may_have_occurred or error.reason not in {
-                "identity_mismatch", "identity_unavailable",
-                "unsupported_page", "invalid_page",
-            }:
-                raise
-            actions.return_to("messages", timeout_s=_timeout(ctx))
+    if allow_read:
+        page = actions.inspect_page(timeout_s=_timeout(ctx))
+        if page.kind == PageKind.CHAT:
+            try:
+                view = _call_with_recovery(
+                    lambda: actions.read_conversation(expected_ref=ref, timeout_s=_timeout(ctx)),
+                    ctx=ctx,
+                    actions=actions,
+                    ref=ref,
+                    expected_page=PageKind.CHAT,
+                    recovery=recovery,
+                    stage="capture_read",
+                )
+            except BossActionError as error:
+                if error.effect_may_have_occurred or error.reason not in {
+                    "identity_mismatch", "identity_unavailable",
+                    "unsupported_page", "invalid_page",
+                }:
+                    raise
+                actions.return_to("messages", timeout_s=_timeout(ctx))
+        elif page.kind in {PageKind.HOME, PageKind.JOBS, PageKind.JOB_DETAIL}:
+            # BOSS 从后台恢复可能停在首页/职位等非列表页；先导航到消息列表再打开目标。
+            page = actions.open_messages(timeout_s=_timeout(ctx))
+            if page.kind != PageKind.MESSAGES:
+                raise records.RecordError("messages_navigation_unconfirmed")
     if view is None:
         _call_with_recovery(
             lambda: actions.open_conversation(ref, timeout_s=_timeout(ctx)),

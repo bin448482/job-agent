@@ -1414,6 +1414,49 @@ class ChatShortcutLocatorTests(unittest.TestCase):
         root = ET.fromstring(self._toolbar_xml(duplicate=True))
         self.assertEqual(shortcuts._toolbar_bounds(root, "发简历"), (None, "shortcut_ambiguous"))
 
+    def test_classify_top_entry_labels_follows_visual_toolbar_order(self) -> None:
+        """真实工具栏从左到右是电话、微信、简历；请求中按位置判定到对应动作。"""
+
+        from actions.boss import shortcuts
+
+        label = (
+            'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'enabled="true" visible-to-user="true"'
+        )
+
+        def xml(phone: str, wechat: str, resume: str) -> str:
+            """按视觉顺序拼接三个顶部标签。"""
+
+            return (
+                "<hierarchy>"
+                f'<node {label} text="{phone}" bounds="[86,354][185,399]"/>'
+                f'<node {label} text="{wechat}" bounds="[356,354][455,399]"/>'
+                f'<node {label} text="{resume}" bounds="[626,354][725,399]"/>'
+                "</hierarchy>"
+            )
+
+        cases = (
+            (
+                xml("换电话", "换微信", "发简历"),
+                {"phone": "executable", "wechat": "executable", "resume": "executable"},
+            ),
+            (
+                xml("换电话", "请求中", "发简历"),
+                {"phone": "executable", "wechat": "requested", "resume": "executable"},
+            ),
+            (
+                xml("已交换", "请求中", "已发简历"),
+                {"phone": "done", "wechat": "requested", "resume": "done"},
+            ),
+            (
+                xml("换电话", "换电话", "发简历"),
+                {"phone": "unknown", "wechat": "unknown", "resume": "unknown"},
+            ),
+        )
+        for content, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(shortcuts.classify_top_entry_labels(content), expected)
+
 
 class BossChatShortcutTests(unittest.TestCase):
     """覆盖当前聊天顶部入口单次点击、同名卡片排除和取消预览合同。"""

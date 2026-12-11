@@ -38,7 +38,7 @@ from database.models import OperationRecord
 from database.queries import insert_model, open_db, transaction
 from llm.client import JsonCallResult
 from llm.preflight import project_profile
-from llm.schemas import Profile, ProfileIdentity, ProfileSource, UiRecoveryPlan
+from llm.schemas import Profile, ProfileFact, ProfileIdentity, ProfileSource, UiRecoveryPlan
 from llm.visual_review import VisualReviewResult
 from workflows import (
     WorkflowDecision,
@@ -1253,6 +1253,98 @@ class SalaryDecisionTests(unittest.TestCase):
                     )
 
 
+class FactGroundingTests(unittest.TestCase):
+    """验证草稿里的数字只能来自事实，实体可来自事实或当前会话。"""
+
+    DISCLOSURE = "求职智能体代为与您沟通"
+    FACT_ID = "fact_availability"
+    FACT_TEXT = "目前离职，可随时到岗，接受外包或派遣岗位"
+
+    def _profile(self) -> Profile:
+        """构造只含一条可答事实的合成画像。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=0),
+            identity=ProfileIdentity(
+                disclosure=self.DISCLOSURE, first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            facts=[ProfileFact(
+                id=self.FACT_ID, topic="到岗与岗位形式", text=self.FACT_TEXT,
+                handling="answerable", source_revision=0,
+            )],
+        )
+
+    def _decide(self, target: str, reply: str):
+        """用固定模型输出驱动一次已披露状态的 HR 决策。"""
+
+        view = ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT, content=target, order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+        output = {
+            "intent": "interested",
+            "response_mode": "draft",
+            "sub_intents": [],
+            "evidence": [{"message_key": "hr-1", "quote": target}],
+            "reply_text": reply,
+            "human_reason": "",
+            "human_reason_codes": [],
+            "used_fact_keys": [self.FACT_ID],
+            "missing_fact_keys": [],
+        }
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回固定模型输出的 JSON 封套。"""
+
+            content = json.dumps(output, ensure_ascii=False)
+            envelope = json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, envelope
+
+        return decide_hr_intent(
+            view, self._profile(),
+            Settings(
+                llm_base_url="http://synthetic.test/v1",
+                llm_model="synthetic-model",
+                llm_api_key="synthetic-key",
+            ),
+            disclosure_status="disclosed",
+            transport=transport,
+        )
+
+    def test_draft_may_echo_project_name_from_conversation(self):
+        """草稿复述 HR 自己提到的项目名不算虚构候选人事实。"""
+
+        target = "您好，短期项目，大概年前会结束考虑吗？"
+        result = self._decide(target, "您好，短期项目我可以考虑，也接受外包岗位。")
+
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.response_mode, "draft")
+
+    def test_draft_rejects_entity_and_number_outside_fact_and_conversation(self):
+        """会话与事实都没有的实体、以及事实外的数字仍拒绝草稿。"""
+
+        target = "您好，短期项目，大概年前会结束考虑吗？"
+        for reply in (
+            "您好，我在示例公司做过短期项目。",
+            "您好，我有8年经验，短期项目可以考虑。",
+        ):
+            with self.subTest(reply=reply):
+                result = self._decide(target, reply)
+
+                self.assertFalse(result.valid)
+                self.assertEqual(result.error_code, "model_fact_reference_invalid")
+
+
 class _FakeUnreadRuntime:
     """未读图节点的最小假运行时，只提供决定持久化与回复节点需要的属性。"""
 
@@ -1289,6 +1381,99 @@ class _FakeUnreadRuntime:
         """`@_timed` 节点包装会记录阶段耗时；测试不关心计时。"""
 
         return None
+
+
+class ExchangeEntryTests(unittest.TestCase):
+    """验证顶部交换入口按实际标签记录结果，并在点击未生效时只补点一次。"""
+
+    CONVERSATION_KEY = "boss:contact:synthetic-exchange"
+
+    def _xml(self, wechat: str) -> str:
+        """构造三个唯一顶部标签的合成聊天 XML。"""
+
+        label = 'resource-id="com.hpbr.bosszhipin:id/mTextView" enabled="true" visible-to-user="true"'
+        return (
+            "<hierarchy>"
+            f'<node {label} text="换电话" bounds="[0,100][100,200]"/>'
+            f'<node {label} text="{wechat}" bounds="[100,100][200,200]"/>'
+            f'<node {label} text="发简历" bounds="[200,100][300,200]"/>'
+            "</hierarchy>"
+        )
+
+    def _node(self, frames, taps):
+        """装配只打桩设备点击、采集与审计写入的交换入口节点。"""
+
+        runtime = _FakeUnreadRuntime()
+        runtime.actions = MagicMock()
+        runtime.actions.tap_chat_shortcut.side_effect = taps
+        runtime.ui_recovery = SimpleNamespace(last_evidence_ref="frame-synthetic")
+        runtime.journal = MagicMock()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        node._capture = MagicMock(side_effect=[
+            SimpleNamespace(page=PageState(kind=PageKind.CHAT), ui_xml=self._xml(text))
+            for text in frames
+        ])
+        return node, runtime
+
+    def _lease(self):
+        """构造已预留、尚未点击的微信入口预留。"""
+
+        return SimpleNamespace(
+            decision_id=7, state="reserved", hold=object(), inflight=False,
+            action_type="unread_wechat_entry",
+        )
+
+    def _run(self, frames, taps):
+        """执行一次入口点击流程并返回结果、点击次数与审计调用。"""
+
+        node, runtime = self._node(frames, taps)
+        with patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                patch.object(unread_graph.records, "record_graph_action_result") as record:
+            result = node._execute_exchange_entry(
+                {}, self._lease(), self.CONVERSATION_KEY, "wechat", None,
+            )
+        return result, runtime.actions.tap_chat_shortcut.call_count, record
+
+    def test_effective_entry_click_records_performed_once(self):
+        """点击后入口显示请求中时只记一次 performed，不补点。"""
+
+        result, taps, record = self._run(
+            ["请求中"], [SimpleNamespace(clicks=1)],
+        )
+
+        self.assertEqual(taps, 1)
+        self.assertEqual(result["wechat_state"], "performed")
+        self.assertEqual(record.call_count, 1)
+        self.assertEqual(record.call_args.args[2], "performed")
+        self.assertEqual(record.call_args.kwargs["evidence"]["status"], "requested")
+
+    def test_lost_entry_click_retries_once_then_records_performed(self):
+        """入口仍可操作时补点一次；第二次显示请求中后只记一次 performed。"""
+
+        result, taps, record = self._run(
+            ["换微信", "请求中"],
+            [SimpleNamespace(clicks=1), SimpleNamespace(clicks=1)],
+        )
+
+        self.assertEqual(taps, 2)
+        self.assertEqual(result["wechat_state"], "performed")
+        self.assertEqual(record.call_count, 1)
+        self.assertEqual(record.call_args.args[2], "performed")
+        self.assertEqual(record.call_args.kwargs["evidence"]["taps"], 2)
+
+    def test_entry_click_keeps_unknown_when_still_executable(self):
+        """两次点击后仍未生效时记 unknown 一次并暂停，不出现状态冲突。"""
+
+        result, taps, record = self._run(
+            ["换微信", "换微信"],
+            [SimpleNamespace(clicks=1), SimpleNamespace(clicks=1)],
+        )
+
+        self.assertEqual(taps, 2)
+        self.assertEqual(result["wechat_state"], "unknown")
+        self.assertEqual(result["reason"], "wechat_unknown")
+        self.assertEqual(record.call_count, 1)
+        self.assertEqual(record.call_args.args[2], "unknown")
 
 
 class UnreadSkipTopActionsTests(unittest.TestCase):
@@ -2331,6 +2516,53 @@ class UnreadReplyEntryTests(unittest.TestCase):
         actions.read_conversation.assert_called_once()
         actions.return_to.assert_not_called()
         actions.open_conversation.assert_not_called()
+
+    def test_target_capture_navigates_from_non_list_page_before_open(self):
+        """BOSS 恢复到职位等非列表页时，先进入消息列表再打开目标会话。"""
+
+        ctx, row, view, actions = self._capture_fixture(PageKind.JOBS)
+        actions.open_messages.return_value = PageState(kind=PageKind.MESSAGES)
+
+        opened = unread_capture.begin_capture_unread(
+            ctx, actions, row, allow_read=True, include_history=False,
+        )
+
+        self.assertIs(opened["view"], view)
+        self.assertEqual(actions.mock_calls, [
+            call.inspect_page(timeout_s=unittest.mock.ANY),
+            call.open_messages(timeout_s=unittest.mock.ANY),
+            call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
+            call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
+        ])
+
+    def test_target_capture_pauses_when_messages_navigation_unconfirmed(self):
+        """导航后仍不在消息列表时以稳定原因暂停，不继续打开会话。"""
+
+        ctx, row, _, actions = self._capture_fixture(PageKind.JOBS)
+        actions.open_messages.return_value = PageState(kind=PageKind.CHAT)
+
+        with self.assertRaises(records.RecordError) as raised:
+            unread_capture.begin_capture_unread(
+                ctx, actions, row, allow_read=True, include_history=False,
+            )
+
+        self.assertEqual(raised.exception.reason, "messages_navigation_unconfirmed")
+        actions.open_conversation.assert_not_called()
+        actions.read_conversation.assert_not_called()
+
+    def test_target_capture_opens_from_messages_without_extra_navigation(self):
+        """当前已是消息列表时不重复导航，保持原打开路径。"""
+
+        ctx, row, view, actions = self._capture_fixture(PageKind.MESSAGES)
+
+        opened = unread_capture.begin_capture_unread(
+            ctx, actions, row, allow_read=True, include_history=False,
+        )
+
+        self.assertIs(opened["view"], view)
+        actions.open_messages.assert_not_called()
+        actions.return_to.assert_not_called()
+        actions.open_conversation.assert_called_once()
 
     def _capture_node_fixture(self):
         """用内存业务库和合成设备装配正式采集节点，保留真实身份与快照处理。"""

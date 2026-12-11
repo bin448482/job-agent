@@ -472,20 +472,20 @@ class BossMessagesTests(unittest.TestCase):
     """覆盖 B2 沟通发送与 B3 会话读取的事实保留和动作边界。"""
 
     def test_top_entry_xml_states_require_unique_known_labels(self) -> None:
-        """三入口标签明确且唯一时按 XML 分类，否则全体回退 unknown。"""
+        """三入口标签明确且唯一时按真实工具栏顺序分类，否则全体回退 unknown。"""
 
         xml = (
             '<hierarchy><node resource-id="toolbar">'
-            '<node resource-id="mTextView" text="发简历" />'
-            '<node resource-id="mTextView" text="换微信" />'
             '<node resource-id="mTextView" text="换电话" />'
+            '<node resource-id="mTextView" text="换微信" />'
+            '<node resource-id="mTextView" text="发简历" />'
             '</node></hierarchy>'
         )
         self.assertEqual(shortcuts.classify_top_entry_labels(xml), {
             "resume": "executable", "wechat": "executable", "phone": "executable",
         })
-        requested = xml.replace('text="发简历"', 'text="请求中"')
-        self.assertEqual(shortcuts.classify_top_entry_labels(requested)["resume"], "requested")
+        requested = xml.replace('text="换微信"', 'text="请求中"')
+        self.assertEqual(shortcuts.classify_top_entry_labels(requested)["wechat"], "requested")
         self.assertEqual(shortcuts.classify_top_entry_labels(xml.replace('text="换电话"', '')), {
             "resume": "unknown", "wechat": "unknown", "phone": "unknown",
         })

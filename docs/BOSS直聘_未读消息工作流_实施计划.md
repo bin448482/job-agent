@@ -1366,3 +1366,31 @@ CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_
 验证使用内存/临时 SQLite 与合成假设备：新增 4 个测试方法、8 个场景；扩展既有真实检查点续跑及 sent/not_found/异常投影方法。覆盖采集成功带旧恢复状态仍继续三路审核、审核 hold 审计后暂停且零正式消息、无副作用设备失败仍受限恢复、unknown/身份/busy 不恢复，以及 CLI 字段脱敏。没有删除测试或弱化断言。
 
 `python -m unittest discover -s tests/test_workflows -v`：126 个方法通过；`python -m unittest discover -s tests -q`：512 个方法通过；`git diff --check` 无错误。曾直接从 `tests/test_cli` discover，因既有测试的包内相对导入缺少顶层包信息而报两个导入错误；从仓库顶层 discover 后包括 CLI 在内全部通过。本轮仅只读核对既有脱敏 journal/trace 与检查点控制字段，未操作手机/ADB、未调用真实模型、未写正式业务库或画像；**未实机验证**。
+
+## 2026-12-11 目标模式实机复验（部分通过，顶部入口仍有未解问题）
+
+本轮继续用正式 `unread-reply` 目标模式在真机（serial `47bc9173`）复验；验收库与正式库分开操作，未删除会话，未重放任何已未知动作。
+
+### 已验证链路
+
+- `unread-reply` 目标模式从非消息页启动时，采集入口先识页；当前为职位/首页时先 `open_messages` 再打开目标，不再把 `unsupported_page` 送进设备恢复。
+- 目标会话已打开且身份匹配时直接读取，不再返回列表；上下文审核按结构确定跳过模型；HR 决策成功产出 `draft/interested`。
+- 简历动作点击后，分类改为按真实工具栏顺序（电话、微信、简历）配对；此前按“简历、微信、电话”顺序配对，真机帧恒返回三项 `unknown`，导致点击确实发生后仍被判未知。
+- 入口动作只在可见标签给出真实证据时记 `performed`（请求中/已交换/已有对勾）；无弹窗且标签仍是可操作时先复读一次，仍可操作才补点一次，仍无效记 `unknown` 并暂停，不再出现“先记 performed 再判 unknown”的状态冲突。
+- 事实校验允许草稿复述 HR 自己提到的“项目/公司”实体（例如 HR 提到的项目名），数字仍只能来自所选画像事实；实体既不在事实也不在当前会话时仍拒绝。
+
+### 未通过项
+
+- 两位会话的顶部入口点击（验收库目标的换微信、正式库目标的发简历）在真机上均未改变入口标签、也未出现确认弹窗；设备日志确认 `input tap` 的 ACTION_DOWN/UP 已到达 `ChatRoomActivity`，但界面无响应。补点一次仍无效。
+- 验收库历史运行已把 `unread_wechat_entry` 误记为 `performed`（旧逻辑在点击后立即记账）；该记录与当前“换微信仍可操作”的证据矛盾，本轮未重放、未改库。
+- 正式库目标 `unread_resume` 记为 `unknown` 并按合同暂停；本轮补上未知动作写入 Inbox 待办（此前 `_record_graph` 的集中写待办分支引用未定义 `state`，一旦遇到 unknown 会抛 `NameError`），但尚未在实机确认待办生成。
+- 换电话、文字回复、固定确认语与拒绝删除仍未在本轮实机走通。
+
+### 验证
+
+- `python -m unittest discover -s tests/test_workflows -q`：137 个方法通过；
+- `python -m unittest discover -s tests -q`：513 个方法通过；
+- `git diff --check` 无错误。
+- 新增回归：`ExchangeEntryTests` 3 方法（生效一次、丢点击补点一次、两次无效记 unknown）、顶部标签分类 1 方法（视觉顺序与请求中位置）、事实 grounding 2 方法、目标模式非列表页导航 3 方法。
+
+本轮未宣称未读工作流或目标模式通过实机验收；顶部入口无响应需继续核对应用侧状态或点击方式。

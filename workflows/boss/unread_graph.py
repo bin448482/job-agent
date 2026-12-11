@@ -2251,19 +2251,6 @@ class _UnreadGraphNodes:
         except records.RecordError:
             self._set_pause("graph_action_record_failed")
             return False
-        if result == "unknown" and lease.action_type in {
-            "unread_resume", *EXCHANGE_ENTRY_TYPES.values(),
-            *EXCHANGE_CONFIRM_TYPES.values(), REPLY_SEND_TYPE,
-        }:
-            message_key = state.get("target_message_key")
-            target_conversation = state.get("conversation_key")
-            if isinstance(message_key, str) and isinstance(target_conversation, str):
-                self._ensure_unknown_followup(
-                    target_conversation, message_key, lease.action_type,
-                    "unknown_send" if lease.action_type == REPLY_SEND_TYPE else "unknown_action",
-                    evidence.get("frame_ref") if isinstance(evidence.get("frame_ref"), str)
-                    else self.r.ui_recovery.last_evidence_ref,
-                )
         return True
 
     def _ensure_unknown_followup(
@@ -2801,6 +2788,12 @@ class _UnreadGraphNodes:
         if after is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": "resume", "stage": "after"}, observed=False):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
+            message_key = state.get("target_message_key")
+            if isinstance(message_key, str):
+                self._ensure_unknown_followup(
+                    conversation_key, message_key, "unread_resume", "unknown_action",
+                    self.r.ui_recovery.last_evidence_ref,
+                )
             return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
         status = classify_top_entry_labels(after.ui_xml or "").get("resume", "unknown")
         result = "performed" if status in {"requested", "done"} else "unknown"
@@ -2813,6 +2806,12 @@ class _UnreadGraphNodes:
             return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
         self.r.counts[f"resume_{result}"] += 1
         if result != "performed":
+            message_key = state.get("target_message_key")
+            if isinstance(message_key, str):
+                self._ensure_unknown_followup(
+                    conversation_key, message_key, "unread_resume", "unknown_action",
+                    self.r.ui_recovery.last_evidence_ref,
+                )
             return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
         return {"stage": "resume_action", "resume_state": "performed"}
 
@@ -2952,19 +2951,62 @@ class _UnreadGraphNodes:
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
-        if not self._record_graph(lease, "performed", conversation_key, {"action": kind, "step": "entry"}, observed=False):
-            return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
+        taps = 1
         action_frame = self._capture(state, kind, "action", f"{kind} 点击后")
         if action_frame is None:
-            if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "entry"}, observed=False):
+            if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
+            message_key = state.get("target_message_key")
+            if isinstance(message_key, str):
+                self._ensure_unknown_followup(
+                    conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind],
+                    "unknown_action", self.r.ui_recovery.last_evidence_ref,
+                )
             return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+        status = classify_top_entry_labels(action_frame.ui_xml or "").get(kind, "unknown")
+        if action_frame.page.kind != PageKind.DIALOG and status == "executable":
+            # 入口仍显示可操作表示这次点击没有生效；无副作用证据下最多补点一次。
+            try:
+                tapped = self.r.actions.tap_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
+            except BossActionError as error:
+                result = "unknown" if error.effect_may_have_occurred else "not_performed"
+                if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
+                    return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
+                if result == "unknown":
+                    message_key = state.get("target_message_key")
+                    if isinstance(message_key, str):
+                        self._ensure_unknown_followup(
+                            conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind], "unknown_action",
+                            self.r.ui_recovery.last_evidence_ref,
+                        )
+                    return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                self._mark_partial(f"{kind}_not_performed")
+                return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
+            if tapped.clicks != 1:
+                if not self._record_graph(lease, "not_performed", conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False):
+                    return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
+                self._mark_partial(f"{kind}_not_performed")
+                return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
+            taps += 1
+            action_frame = self._capture(state, kind, "action", f"{kind} 补点后")
+            if action_frame is None:
+                if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False):
+                    return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
+                message_key = state.get("target_message_key")
+                if isinstance(message_key, str):
+                    self._ensure_unknown_followup(
+                        conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind],
+                        "unknown_action", self.r.ui_recovery.last_evidence_ref,
+                    )
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
         if action_frame.page.kind == PageKind.DIALOG:
+            if not self._record_graph(lease, "performed", conversation_key, {"action": kind, "step": "entry", "taps": taps, "observed": "dialog"}, observed=True):
+                return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             return self._confirm_exchange(state, conversation_key, kind, lease, None, action_frame)
         # 没有真实弹窗：可能已直接请求；只接受请求中时钟。
         return self._judge_exchange_return(
             state, conversation_key, kind, action_frame,
-            confirm_lease=None, entry_lease=lease,
+            confirm_lease=None, entry_lease=lease, entry_taps=taps,
         )
 
     def _observe_exchange_dialog(
@@ -3043,6 +3085,12 @@ class _UnreadGraphNodes:
         if after is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "confirm"}, observed=False):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
+            message_key = state.get("target_message_key")
+            if isinstance(message_key, str):
+                self._ensure_unknown_followup(
+                    conversation_key, message_key, EXCHANGE_CONFIRM_TYPES[kind],
+                    "unknown_action", self.r.ui_recovery.last_evidence_ref,
+                )
             return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
         return self._judge_exchange_return(
             state, conversation_key, kind, after,
@@ -3088,6 +3136,7 @@ class _UnreadGraphNodes:
         self, state: UnreadGraphState, conversation_key: str, kind: str, after: Any,
         *, confirm_lease: records.GraphActionLease | None,
         entry_lease: records.GraphActionLease | None,
+        entry_taps: int = 1,
     ) -> dict[str, Any]:
         """只接受返回原聊天的请求中时钟；否则保留 unknown。"""
 
@@ -3099,10 +3148,18 @@ class _UnreadGraphNodes:
             self.r.counts[f"{kind}_{result}"] += 1
         elif entry_lease is not None:
             # 入口点击后无弹窗，只以请求中时钟判断；记录入口完成。
-            if not self._record_graph(entry_lease, result, conversation_key, {"action": kind, "step": "entry", "status": status}, observed=False):
+            if not self._record_graph(entry_lease, result, conversation_key, {"action": kind, "step": "entry", "status": status, "taps": entry_taps}, observed=False):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             self.r.counts[f"{kind}_{result}"] += 1
         if result != "performed":
+            message_key = state.get("target_message_key")
+            if isinstance(message_key, str):
+                self._ensure_unknown_followup(
+                    conversation_key, message_key,
+                    (EXCHANGE_CONFIRM_TYPES[kind] if confirm_lease is not None
+                     else EXCHANGE_ENTRY_TYPES[kind]),
+                    "unknown_action", self.r.ui_recovery.last_evidence_ref,
+                )
             return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
         return {"stage": f"{kind}_action", f"{kind}_state": "performed"}
 

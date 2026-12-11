@@ -33,6 +33,8 @@ CANCEL_LABELS = ("取消", "关闭", "暂不", "以后再说", "不了")
 # 交换确认只接受程序绑定的确定语义；发送/提交等未绑定语义一律拒绝。
 CONFIRM_LABELS = ("确定", "确认", "确认交换")
 _LABEL_RESOURCE_SUFFIX = "mtextview"
+# BOSS 聊天页顶部工具栏从左到右依次是电话、微信、简历；分类按该视觉顺序配对。
+_TOOLBAR_ORDER = ("phone", "wechat", "resume")
 # 消息流容器：其中的同名标签属于聊天内容卡片，不属于顶部工具栏。
 _MESSAGE_FLOW_SUFFIXES = frozenset(
     {"mrecycleview", "recyclerview", "ll_card_view", "ll_more_button_view", "ll_two_button_view"}
@@ -96,8 +98,8 @@ def classify_top_entry_labels(ui_xml: str) -> dict[str, str]:
     if all(bounds is not None for bounds, _ in ordered):
         ordered.sort(key=lambda item: (item[0][0], item[0][1]))
     statuses: dict[str, str] = {}
-    for (key, active_label), (_, text) in zip(SHORTCUT_LABELS.items(), ordered):
-        if text == active_label:
+    for key, (_, text) in zip(_TOOLBAR_ORDER, ordered):
+        if text == SHORTCUT_LABELS[key]:
             statuses[key] = "executable"
         elif text in _TOP_ENTRY_STATES[key]:
             statuses[key] = _TOP_ENTRY_STATES[key][text]

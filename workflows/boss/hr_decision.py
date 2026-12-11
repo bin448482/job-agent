@@ -308,14 +308,32 @@ def _classify_validation_error(error: ValidationError) -> str:
     return "model_schema_invalid"
 
 
-def _fact_is_grounded(reply_text: str, fact_text: str | None) -> bool:
-    """拒绝回复中无法在唯一已声明事实中找到的数字与实体 token。"""
+def _note_fact_check(check: str) -> None:
+    """只记录失败的事实校验类别，不写对话正文、事实键或草稿内容。"""
 
-    if fact_text is None:
-        return not any((_NUMBER_TOKEN.search(reply_text), _ENTITY_TOKEN.search(reply_text)))
-    normalized_fact = fact_text.casefold().replace(" ", "")
-    tokens = [*_NUMBER_TOKEN.findall(reply_text), *_ENTITY_TOKEN.findall(reply_text)]
-    return all(token.casefold().replace(" ", "") in normalized_fact for token in tokens)
+    logging.getLogger(__name__).warning("HR decision fact check failed: %s", check)
+
+
+def _fact_is_grounded(
+    reply_text: str, fact_text: str | None, context_text: str = "",
+) -> bool:
+    """拒绝回复中无法在已声明事实中找到的数字与实体 token。
+
+    数字只能来自所选事实；实体（公司/集团/项目名）允许来自所选事实或当前会话，
+    使回复可以复述 HR 自己提到的项目名，而不把虚构实体说成候选人经历。
+    """
+
+    numbers = _NUMBER_TOKEN.findall(reply_text)
+    entities = _ENTITY_TOKEN.findall(reply_text)
+    normalized_fact = (fact_text or "").casefold().replace(" ", "")
+    normalized_context = context_text.casefold().replace(" ", "")
+    if any(token.casefold().replace(" ", "") not in normalized_fact for token in numbers):
+        return False
+    return all(
+        token.casefold().replace(" ", "") in normalized_fact
+        or token.casefold().replace(" ", "") in normalized_context
+        for token in entities
+    )
 
 
 def _parse_salary_ceiling(messages: list[DecisionMessage]) -> float | None:
@@ -487,8 +505,10 @@ def decide_hr_intent(
 
     valid_fact_keys = {fact.id for fact in projection.facts}
     if any(key not in valid_fact_keys for key in output.used_fact_keys):
+        _note_fact_check("used_fact_key_unknown")
         return _public_error("model_fact_reference_invalid")
     if any(key in valid_fact_keys for key in output.missing_fact_keys):
+        _note_fact_check("missing_fact_key_conflict")
         return _public_error("model_fact_reference_invalid")
     target_message = next((message for message in messages if message.key == target), None)
     target_text = text_by_key.get(target, "")
@@ -689,11 +709,16 @@ def decide_hr_intent(
     if response_mode == "draft":
         if not evidence:
             return _public_error("evidence_invalid")
-        if not forced_reply and not _fact_is_grounded(reply_text, selected_fact_text):
+        context_text = "\n".join(message.text for message in messages if message.text)
+        if not forced_reply and not _fact_is_grounded(
+            reply_text, selected_fact_text, context_text,
+        ):
+            _note_fact_check("draft_fact_grounding")
             return _public_error("model_fact_reference_invalid")
         if (not forced_reply and selected_fact is not None
                 and selected_fact.kind == "transfer"):
             if not _TRANSFER_FRAMING.search(reply_text):
+                _note_fact_check("draft_transfer_framing")
                 return _public_error("model_fact_reference_invalid")
         if disclosure_status == "not_disclosed":
             reply_text = _append_disclosure(reply_text, profile.identity.disclosure)

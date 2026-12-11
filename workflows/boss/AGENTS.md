@@ -2,7 +2,9 @@
 
 2026-12-11 目标采集后的恢复状态修正：LangGraph 续跑会合并检查点字段，旧 `recover_stage`/`recover_device_failure` 曾在 `open_capture` 成功后残留，导致 `capture=ok` 随即误入 recover。续跑重新识页前及成功采集后显式清除五个恢复控制字段；当前聊天经身份核验、打开审核与采集帧保存成功后进入三路只读审核。审核 hold 仍审计后暂停，真正的无副作用设备错误与真实弹窗仍按原恢复合同处理，unknown/身份/发送删除权限不变。新恢复请求统一写 `recover.request(stage, reason)`；图结果新增 `recover_stage`、`recovery_reason`（待处理请求的稳定触发原因，成功解除后为空）及 `recovery_attempts`（复用当前目标恢复摘要的累计次数）。仅合成回归，未实机验证。
 
-2026-12-11 目标模式采集入口修正：`unread_capture.begin_capture_unread(allow_read=True)` 先 `inspect_page`；当前为 CHAT 时使用 `read_conversation(expected_ref=ref)` 核验并直接采集同一会话，零列表重开。仅确定无副作用的 `identity_mismatch`/`identity_unavailable` 时返回消息列表一次，再沿原打开与读取路径进入目标；MESSAGES 仍从列表打开，DIALOG 沿用既有恢复。批量 `allow_read=False` 保持先列表打开再读取，不走新增识页分支；其它读取错误原样抛出，unknown 不重放，身份校验未放宽。仅合成回归，未实机验证。
+2026-12-11 目标模式采集入口修正：`unread_capture.begin_capture_unread(allow_read=True)` 先 `inspect_page`；当前为 CHAT 时使用 `read_conversation(expected_ref=ref)` 核验并直接采集同一会话，零列表重开。仅确定无副作用的 `identity_mismatch`/`identity_unavailable`/`unsupported_page`/`invalid_page` 时返回消息列表一次，再沿原打开与读取路径进入目标；当前为首页/职位/职位详情等非列表页时先 `open_messages` 再打开，避免把页面状态送进设备恢复；MESSAGES 仍从列表打开，DIALOG 沿用既有恢复。批量 `allow_read=False` 保持先列表打开再读取，不走新增识页分支；其它读取错误原样抛出，unknown 不重放，身份校验未放宽。
+
+2026-12-11 顶部入口结果判定与补点：`_execute_exchange_entry` 不再在点击后立即记 `performed`，改为按点击后标签（请求中/已交换/已有对勾）记录一次；无弹窗且入口仍可操作时复读一次，仍可操作才补点一次（最多两次点击），仍无效记 `unknown` 并暂停，消除“先记 performed、再判 unknown”的状态冲突。`_judge_exchange_return`、交换入口/确认帧缺失和 resume 判定为未知时写入 Inbox unknown 待办；`_record_graph` 中引用未定义 `state` 的集中写待办分支已删除。事实校验允许草稿复述当前会话中的项目/公司实体，数字仍只来自所选事实。仅合成回归，实机顶部点击仍未生效。
 
 2026-12-11 目标模式读取期间页面切换回退：当前页初判 CHAT 后，`read_conversation(expected_ref=ref)` 若以 `effect=false` 报 `identity_mismatch`、`identity_unavailable`、`unsupported_page` 或 `invalid_page`，统一返回 `messages` 一次，再按正常流程打开并读取目标；`effect=true` 和其它错误原样上抛。目标模式最终遇到 `unsupported_page`/`invalid_page` 时按页面状态暂停，不进入设备恢复；批量 `allow_read=False` 不变。合成验证，未实机。
 
