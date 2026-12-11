@@ -68,64 +68,104 @@ class PrescreenContractTests(unittest.TestCase):
                 self.assertIs(frame["llm_screened_audit_passed"], False)
 
     def test_run_prescreen_only_calls_model_for_inferred_frames(self) -> None:
-        """候选只含 inferred 帧，模型传输也只收到该帧的合成图片。"""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            corpus_root = root / "corpus"
-            source_dir = corpus_root / "source"
-            source_dir.mkdir(parents=True)
-            frames = []
-            image_by_confidence = {}
-            for index, confidence in enumerate(("inferred", "llm_screened", "confirmed")):
-                image = b"\x89PNG\r\n\x1a\n" + confidence.encode("ascii")
-                image_name = f"{confidence}.png"
-                xml_name = f"{confidence}.xml"
-                (source_dir / image_name).write_bytes(image)
-                (source_dir / xml_name).write_text("<hierarchy />", encoding="utf-8")
-                image_by_confidence[confidence] = image
-                frames.append({
-                    "frame_id": f"fixture-{index}", "seq": index,
-                    "pair_status": "paired", "pair_id": f"pair-{index}",
-                    "page_type": "messages", "label_confidence": confidence,
-                    "files": {"png": f"source/{image_name}", "xml": f"source/{xml_name}"},
-                    "foreground": {"package": "synthetic.package", "activity": "SyntheticActivity"},
-                    "boundary": {"step_id": "step", "phase": "before", "is_step_start": True,
-                                 "is_step_end": False},
+        """仅调用未尝试的 inferred 帧，成功、拒绝或失败后续跑均不重复调用。"""
+        scenarios = (
+            "match", "disagreement", "probe_error", "later_error",
+            "probe_format", "later_format", "probe_unreadable", "preflight_error",
+        )
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temp_dir:
+                self._check_prescreen_retry_contract(Path(temp_dir), scenario)
+
+    def _check_prescreen_retry_contract(self, root: Path, scenario: str) -> None:
+        """用合成 catalog 与计数 transport 核对标记持久化和第二批选帧。"""
+        corpus_root = root / "corpus"
+        source_dir = corpus_root / "source"
+        source_dir.mkdir(parents=True)
+        frames = []
+        image_by_index = {}
+        for index, confidence in enumerate(("inferred", "inferred", "llm_screened", "confirmed", "inferred")):
+            image = b"\x89PNG\r\n\x1a\n" + str(index).encode("ascii")
+            image_name = f"{index}.png"
+            xml_name = f"{index}.xml"
+            (source_dir / image_name).write_bytes(image)
+            (source_dir / xml_name).write_text("<hierarchy />", encoding="utf-8")
+            image_by_index[index] = image
+            frames.append({
+                "frame_id": f"fixture-{index}", "seq": index,
+                "pair_status": "paired", "pair_id": f"pair-{index}",
+                "page_type": "other", "label_confidence": confidence,
+                "files": {"png": f"source/{image_name}", "xml": f"source/{xml_name}"},
+                "foreground": {"package": "synthetic.package", "activity": "SyntheticActivity"},
+                "boundary": {"step_id": "step", "phase": "before", "is_step_start": True,
+                             "is_step_end": False},
+            })
+        frames[-1]["prescreen_attempted"] = True
+        catalog_path = root / "catalog.json"
+        catalog_path.write_text(json.dumps({
+            "version": 1,
+            "runs": [{"run_id": "run", "scenario": "synthetic", "producer": "b1_open",
+                      "source_dir": "source", "frames": frames}],
+        }), encoding="utf-8")
+        calls = []
+
+        def fake_transport(_url, _headers, body, _timeout):
+            """记录合成图片调用，并模拟首帧探测或后续帧失败。"""
+            calls.append(body)
+            if scenario == "probe_error" or (scenario == "later_error" and len(calls) == 2):
+                raise TimeoutError("synthetic")
+            if scenario == "probe_format" or (scenario == "later_format" and len(calls) == 2):
+                content = "invalid JSON"
+            else:
+                content = json.dumps({
+                    "page_type": "messages" if scenario == "disagreement" else "other",
+                    "confidence": "high",
+                    "reason_code": "image_unreadable" if scenario == "probe_unreadable"
+                    else "no_recognizable_ui",
                 })
-            catalog_path = root / "catalog.json"
-            catalog_path.write_text(json.dumps({
-                "version": 1,
-                "runs": [{"run_id": "run", "scenario": "synthetic", "producer": "b1_open",
-                          "source_dir": "source", "frames": frames}],
-            }), encoding="utf-8")
-            calls = []
+            response = {"choices": [{"message": {"content": content}}]}
+            return 200, json.dumps(response).encode("utf-8")
 
-            def fake_transport(_url, _headers, body, _timeout):
-                """Record which synthetic PNG was sent and return a valid page prediction."""
-                calls.append(body)
-                response = {"choices": [{"message": {"content": json.dumps({
-                    "page_type": "messages", "confidence": "high",
-                    "reason_code": "message_list_structure",
-                })}}]}
-                return 200, json.dumps(response).encode("utf-8")
+        arguments = {
+            "catalog_path": catalog_path, "corpus_root": corpus_root,
+            "report_path": root / "report.json", "limit": 2,
+            "settings": SimpleNamespace(
+                llm_base_url="https://synthetic.invalid/v1", llm_api_key="synthetic",
+                llm_model="" if scenario == "preflight_error" else "synthetic-model", llm_timeout_s=1,
+            ),
+            "transport": fake_transport,
+        }
+        report = run_prescreen(**arguments)
+        first_calls = len(calls)
+        expected_calls = 0 if scenario == "preflight_error" else 1 if scenario.startswith("probe_") else 2
+        self.assertEqual(first_calls, expected_calls)
+        self.assertEqual(report["candidate_count"], 2)
+        attempted_ids = {
+            frame["frame_id"] for frame in json.loads(catalog_path.read_text(encoding="utf-8"))["runs"][0]["frames"]
+            if frame.get("prescreen_attempted") is True
+        }
+        expected_ids = {"fixture-4"} | {
+            f"fixture-{index}" for index in (0, 1)
+            if any(base64.b64encode(image_by_index[index]) in body for body in calls)
+        }
+        self.assertEqual(attempted_ids, expected_ids)
+        for body in calls:
+            for index in (2, 3, 4):
+                self.assertNotIn(base64.b64encode(image_by_index[index]), body)
 
-            report = run_prescreen(
-                catalog_path=catalog_path, corpus_root=corpus_root,
-                report_path=root / "report.json", limit=1,
-                settings=SimpleNamespace(
-                    llm_base_url="https://synthetic.invalid/v1", llm_api_key="synthetic",
-                    llm_model="synthetic-model", llm_timeout_s=1,
-                ),
-                transport=fake_transport,
-            )
-
-            self.assertEqual(report["candidate_count"], 1)
-            self.assertEqual(report["model_call_count"], 1)
-            self.assertEqual(len(calls), 1)
-            self.assertIn(base64.b64encode(image_by_confidence["inferred"]), calls[0])
-            self.assertNotIn(base64.b64encode(image_by_confidence["llm_screened"]), calls[0])
-            self.assertNotIn(base64.b64encode(image_by_confidence["confirmed"]), calls[0])
-
+        if scenario == "disagreement":
+            self.assertEqual(report["manual_review_fixture_ids"], ["fixture-0", "fixture-1"])
+            self.assertEqual(report["automatic_pass_count"], 0)
+        if scenario == "later_error":
+            self.assertEqual(report["failure_count"], 1)
+        if scenario == "later_format":
+            self.assertEqual(report["rejected_format_count"], 1)
+        second_report = run_prescreen(**arguments)
+        remaining = 2 - first_calls
+        self.assertEqual(second_report["candidate_count"], remaining)
+        self.assertEqual(len(calls) - first_calls, 0 if scenario == "preflight_error" else remaining)
+        for body in calls[first_calls:]:
+            self.assertNotIn(body, calls[:first_calls])
 
 if __name__ == "__main__":
     unittest.main()
