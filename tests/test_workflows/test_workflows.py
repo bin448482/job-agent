@@ -35,7 +35,7 @@ from actions.boss.messages import (
 )
 from config.settings import Settings
 from config import ConfigError, load_settings
-from database.models import OperationRecord
+from database.models import HRConversation, Job, OperationRecord
 from database.queries import insert_model, open_db, transaction
 from llm.client import JsonCallResult
 from llm.preflight import project_profile
@@ -795,6 +795,61 @@ class ConversationKeyTests(unittest.TestCase):
         self.assertTrue(first.startswith("boss:contact:"))
         self.assertEqual(first, second)
         self.assertEqual(self._conversation_count(ctx), 1)
+
+    def test_legacy_observed_key_is_reused_by_company_contact(self):
+        """旧版随机 observed 键已存在时按公司+联系人复用，不再新建第二条会话。"""
+
+        ctx = self._ctx()
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRConversation(
+                conversation_key="boss:observed:legacy",
+                platform="boss",
+                contact_name="周八",
+                company="示例 公司",
+                position="旧职位",
+                created_at="2026-12-01T00:00:00+08:00",
+                updated_at="2026-12-01T00:00:00+08:00",
+            ))
+        key = records.register_boss_hr(
+            ctx, ConversationRef(contact="周八", company="示例 公司", job="新职位"),
+        )
+
+        self.assertEqual(key, "boss:observed:legacy")
+        self.assertEqual(self._conversation_count(ctx), 1)
+
+    def test_conversation_start_message_key_has_no_double_prefix(self):
+        """开聊观察到的新消息键不再拼接会话键，避免出现 boss:boss: 前缀。"""
+
+        ctx = self._ctx()
+        with transaction(ctx.connection):
+            job_id = insert_model(ctx.connection, Job(
+                dedupe_key="boss:identity:test-start",
+                platform="boss",
+                title="后端",
+                company="示例 公司",
+            ))
+        start = SimpleNamespace(
+            ref=ConversationRef(contact="吴九", company="示例 公司", job="后端"),
+            mode="new_job_contact",
+            initial_messages=[
+                SimpleNamespace(
+                    message_id=None,
+                    direction=MessageDirection.INBOUND,
+                    type=MessageType.TEXT,
+                    content="您好",
+                    order=0,
+                ),
+            ],
+        )
+
+        records.save_conversation_start(ctx, job_id, start)
+
+        message_key = ctx.connection.execute(
+            "SELECT message_key FROM hr_messages"
+        ).fetchone()[0]
+        self.assertTrue(message_key.startswith("boss:observed:"))
+        self.assertNotIn("boss:boss:", message_key)
+        self.assertEqual(self._message_count(ctx), 1)
 
     def test_missing_company_observations_reuse_preview_hash_key(self):
         """缺公司时同联系人同预览复用，预览变化或联系人不同则区分会话。"""

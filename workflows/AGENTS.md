@@ -1,3 +1,5 @@
+2026-12-11 断点已答复时放弃（已实机验证）：`boss/unread_graph.py` 续接采集为 `needs_review` 且库内最后消息已答复时，把旧发现记 `not_performed`、计数 `resume_stale_abandoned`，回全新扫描；未答复保持原行为。实机 run `unread-df6a1afc…` 验证断点被放弃、随后正常处理新会话，同轮最终确认 2.9ms、设备取证 5 次（改前 11 次）。细节见 `boss/AGENTS.md`。
+
 2026-12-11 已答会话结案与扫描去重（离线实施，未实机复验）：`boss/unread_graph.py` 扫描路径已答时先对账待办再结案发现，已答持久化分支同步对账；`records.reconcile_pending_followups_after_outbound`/`conversation_already_answered` 新增，监控摘要新增 `already_answered_skipped`；预览变化或查询失败不跳过。细节见 `boss/AGENTS.md`。
 
 2026-12-11 `boss/unread_graph.py` 顶部动作复用点击/确认返回的配对证据构帧，最终联合确认复用最后一个动作的完成帧，证据不完整才回退重新采集；粗估每会话省约 10–22 秒，未实机复验，细节与暂缓项见 `boss/AGENTS.md`。

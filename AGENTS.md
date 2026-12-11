@@ -180,6 +180,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-11 断点已答复放弃（已实机验证）：旧 pending 每轮重开同一已答会话且永不结案。`resume_pending` 在采集为 `needs_review` 且 `records.conversation_last_message_answered` 成立时把发现记 `not_performed`、计 `resume_stale_abandoned` 并回全新扫描；未答复/查询异常保持原行为。实机 run `unread-df6a1afc…`：断点被放弃（`unresolved_pending` 0）、随后正常处理 1 个新会话并送达授权回复，同轮最终确认 2.9ms、设备取证 5 次（改前同路径 11 次）。新增 2 个回归方法；工作流 167、全量 623 方法（1 既有 skip）通过，`git diff --check` 无错。
+
 2026-12-11 Inbox 精确关闭（离线实施，未实机）：`inbox dismiss --followup-id N` 支持按待办主键关闭同会话中较早的一条（Inbox item 只投影最新 pending，无法用它关闭较早条）；`item` 与 `--followup-id` 二选一，否则 `inbox_dismiss_target_invalid`（2）。只读解析走新增 `database.queries.pending_followup_target`，关闭仍经 `resolve_hr_followup` 审计，不批量、不跨会话。新增 2 个 CLI 测试方法；CLI 112 方法、全量 609 方法（1 既有 skip）、数据库 6 方法通过，`git diff --check` 无错。未操作手机/真实模型，未改业务判定。实用结果：`followup 213`（附件待办）已按授权关闭，`followup 218`（unknown 微信入口）因 `inbox verify` 返回 `unverified/action_not_proven` 保持 pending，待人工确认后处置。
 
 2026-12-11 已答会话结案与扫描去重（离线实施，未实机复验）：当日有界实机同一已答会话每轮被打开两次、pending 不归零。扫描路径 `already_answered` 在持久化节点先按已存出站对账待办（`records.reconcile_pending_followups_after_outbound`，最新入站 answered/更早 superseded）再结案发现；已答持久化分支同步对账；`scan_list` 按 `records.conversation_already_answered`（预览哈希仍等于库中最后消息且已答复）跳过打开，计 `already_answered_skipped` 并入监控摘要，预览变化/查询失败不跳过。新增 3 个回归方法，未新增 skip、未弱化断言；工作流专项 165、监控 56、数据库 6、全量 606 方法（1 既有 skip）通过，`git diff --check` 无错。未操作手机/真实模型/正式库；实机复验待办为手机端手动读完目标会话后跑一轮确认不再循环。

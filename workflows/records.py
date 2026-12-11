@@ -23,8 +23,11 @@ from database.models import (
     Job,
     JobDiscovery,
     JobListingAlias,
+    LOCAL_TZ,
     OperationRecord,
     WorkflowDecision,
+    now_local,
+    now_local_iso,
 )
 from database.queries import (
     InboxQueryError, boss_conversation_key, has_unresolved_inbox_send, insert_model, transaction,
@@ -420,7 +423,7 @@ def ensure_root_operation(
     candidate = _validate_record_key(
         operation_id or f"{workflow_id}-{uuid.uuid4().hex}", "operation_id_invalid"
     )
-    now = started_at or datetime.now().astimezone().isoformat(timespec="seconds")
+    now = started_at or now_local_iso()
     _begin_immediate(conn)
     try:
         existing = latest_open_operation(conn, workflow_id)
@@ -717,8 +720,15 @@ def record_graph_action_result(
             value["device_trace"] = dict(device_trace)
         current_state = value.get("state")
         db_state = row["action_result"]
+        prior = value.get("transitions")
+        prior = prior if isinstance(prior, list) else []
+        last_state = (
+            prior[-1].get("to")
+            if prior and isinstance(prior[-1], dict) and isinstance(prior[-1].get("to"), str)
+            else current_state
+        )
         transition = {
-            "from": current_state,
+            "from": last_state,
             "to": result,
             "at": now,
             "observed": bool(observed),
@@ -751,6 +761,7 @@ def record_graph_action_result(
             raise RecordError("graph_action_state_conflict")
         if observed:
             value["reconcile_attempts"] = int(value.get("reconcile_attempts") or 0) + 1
+        value.pop("inflight", None)
         state_after = value.get("state") or result
         cursor = ctx.connection.execute(
             """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?,
@@ -812,8 +823,15 @@ def mark_graph_action_inflight(
             return
         value = _decode_record_json(row["decision_value"])
         value["inflight"] = True
+        prior = value.get("transitions")
+        prior = prior if isinstance(prior, list) else []
+        last_state = (
+            prior[-1].get("to")
+            if prior and isinstance(prior[-1], dict) and isinstance(prior[-1].get("to"), str)
+            else value.get("state")
+        )
         transition = {
-            "from": value.get("state"), "to": "inflight", "at": now, "stage": stage,
+            "from": last_state, "to": "inflight", "at": now, "stage": stage,
         }
         if evidence is not None:
             transition["evidence"] = dict(evidence)
@@ -1387,6 +1405,22 @@ def register_boss_hr(
         ).fetchone()
         if existing is not None:
             return _fill_conversation_blanks(ctx.connection, key, ref)
+        if company:
+            # 兼容旧版按随机 observed 键建立的会话：同公司+联系人只允许一条。
+            legacy = [
+                row for row in ctx.connection.execute(
+                    "SELECT conversation_key, contact_name, company FROM hr_conversations"
+                    " WHERE platform = 'boss'"
+                ).fetchall()
+                if _normalized(row["contact_name"]) == _normalized(ref.contact)
+                and _normalized(row["company"]) == _normalized(company)
+            ]
+            if len(legacy) > 1:
+                raise RecordError("conversation_identity_ambiguous")
+            if legacy:
+                return _fill_conversation_blanks(
+                    ctx.connection, str(legacy[0]["conversation_key"]), ref
+                )
         insert_model(ctx.connection, HRConversation(
             conversation_key=key,
             platform="boss",
@@ -2955,7 +2989,9 @@ def unresolved_job_decisions(conn: sqlite3.Connection) -> list[dict[str, str]]:
 def completed_at_local_day(conn: sqlite3.Connection, now: datetime | None = None) -> int:
     """统计本机当前自然日内已核实完成的职位沟通数。"""
 
-    moment = now or datetime.now().astimezone()
+    moment = now or now_local()
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=LOCAL_TZ)
     count = 0
     rows = conn.execute(
         """SELECT action_at FROM workflow_decisions
@@ -2966,7 +3002,7 @@ def completed_at_local_day(conn: sqlite3.Connection, now: datetime | None = None
     for (value,) in rows:
         try:
             recorded = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if recorded.astimezone().date() == moment.astimezone().date():
+            if recorded.astimezone(LOCAL_TZ).date() == moment.date():
                 count += 1
         except (AttributeError, ValueError):
             continue
@@ -2980,7 +3016,9 @@ def cooldown_remaining_seconds(
 ) -> int:
     """以已完成职位的批次完成/安全停止时刻计算剩余冷却。"""
 
-    moment = now or datetime.now().astimezone()
+    moment = now or now_local()
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=LOCAL_TZ)
     rows = conn.execute(
         """SELECT operation_id, ended_at, final_reason FROM operation_records
            WHERE workflow_id = ? AND (final_status = 'completed'
@@ -3000,10 +3038,10 @@ def cooldown_remaining_seconds(
         if not count:
             continue
         try:
-            end = datetime.fromisoformat(ended_at.replace("Z", "+00:00")).astimezone()
+            end = datetime.fromisoformat(ended_at.replace("Z", "+00:00")).astimezone(LOCAL_TZ)
         except (AttributeError, ValueError):
             continue
-        remaining = (end + timedelta(minutes=cooldown_minutes) - moment.astimezone()).total_seconds()
+        remaining = (end + timedelta(minutes=cooldown_minutes) - moment).total_seconds()
         return max(0, int(remaining + 0.999))
     return 0
 
@@ -3353,8 +3391,8 @@ def save_conversation_start(
                 continue
             message_id = message.message_id
             message_key = (
-                f"boss:{conversation_key}:id:{message_id}"
-                if message_id else f"boss:{conversation_key}:observed:{uuid.uuid4().hex}"
+                f"boss:msg:{message_id}"
+                if message_id else f"boss:observed:{uuid.uuid4().hex}"
             )
             if message_id and ctx.connection.execute(
                 "SELECT 1 FROM hr_messages WHERE message_key = ?", (message_key,)

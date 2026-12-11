@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-11 断点已答复放弃回归：`test_workflows.py` 新增 2 方法，验证续接 `needs_review` 且库内最后消息已答复时放弃（`not_performed`、`resume_stale_abandoned=1`、路由回 `open_messages`），未答复时保持 `pending_captured`；既有对账用例扩展 `conversation_last_message_answered` 正反例。167 方法通过。已实机验证放弃路径。
+
 2026-12-11 已答结案与扫描去重回归：`test_workflows.py` 新增 3 方法，验证已存出站对账关闭 pending 待办与扫描去重谓词（预览变化不命中）、已答持久化接线对账、扫描跳过已答未读行并计数，162→165 方法通过。仅合成验证，未实机。
 
 2026-12-11 顶部动作证据复用回归：`test_workflows.py` 新增 2 方法，验证交换入口点击后配对证据（含请求中标签）直接复用且零 `_capture` 调用、最终联合确认复用暂存的完成帧且不重新采集/不调模型；既有替身返回非 `RecoveryEvidence` 时仍回退原采集路径，160→162 方法通过。仅合成验证，未实机。
