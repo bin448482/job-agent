@@ -1423,6 +1423,11 @@ class _UnreadGraphNodes:
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "open_capture", "chat", error.reason)
+            if (state.get("target_conversation")
+                    and error.reason in {"unsupported_page", "invalid_page"}):
+                return {"stage": "open_capture", **_pause(
+                    state, error.reason, error.page.kind.value if error.page else None,
+                )}
             return self._request_device_recovery(
                 state, "open_capture", error.page.kind.value if error.page else "messages", error,
             )

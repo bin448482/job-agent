@@ -1339,6 +1339,12 @@ CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_
 
 本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或真实画像；本修正**未实机验证**，不宣称目标模式或未读整体通过实机验收。
 
+## 2026-12-11 目标模式读取瞬间页面切换回退（离线修正，未实机验证）
+
+目标模式先识别当前页为 CHAT 后，如果读取瞬间页面已经离开聊天页，`read_conversation(expected_ref=ref)` 的 `unsupported_page` 不再流入设备恢复模型。首次读取在 `effect_may_have_occurred=false` 且原因属于 `identity_mismatch`、`identity_unavailable`、`unsupported_page`、`invalid_page` 时，统一执行一次 `return_to("messages")`，再按原路径 `open_conversation(ref)` 并重新读取；其他原因或 `effect=true` 原样上抛，不重开、不重放。目标图 `open_capture` 对最终 `unsupported_page`/`invalid_page` 作为页面状态暂停，不调用设备恢复；恢复模型仍不决定发送或删除。批量 `allow_read=False` 路径不变，身份核验与 unknown 合同未放宽。
+
+合成假设备回归扩展 `UnreadReplyEntryTests`：现有目标读取失败回退方法增加 `unsupported_page`、`invalid_page` 两个场景；新增 3 个测试方法，分别验证 `effect=true` 时原样上抛且零返回/重开、目标节点页面状态错误不请求设备恢复、页面切换回退后 `open_capture` 继续成功采集。原有批量起点和普通/unknown 错误测试保留。未连接手机/ADB、未调用真实模型、未接触正式业务库；本修正**未实机验证**。
+
 ## 2026-12-11 目标采集成功后误入恢复（离线修正，未实机验证）
 
 运行 `unread-reply-7824af2a9b08493a8265bcd1e81c50ed` 的脱敏 journal 显示：`open_capture` 在 13.4 秒后以 `ok` 结束，随后直接进入 recover，没有执行上下文/HR 意图/顶部入口三路分支；恢复取证为 CHAT，最终暂停 `recovery_plan_no_action`。本次采集节点没有新设置 `recover_stage`：若走 `_request_recovery` 或 `_request_device_recovery`，节点返回值包含该字段，`_timed` 与 `_node_monitor` 都会记录 `recover`，不会记录 `ok`。`capture_check` 位于尚未执行的 `review_context_frame`，因此本次跳转也不是采集审核阻塞产生。
