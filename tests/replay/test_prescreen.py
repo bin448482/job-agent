@@ -13,7 +13,7 @@ from unittest.mock import patch
 from actions.boss.navigation import BOSS_PACKAGE
 from tests.replay.prescreen import (
     PAGE_TYPES, _eligible_frames, apply_prediction, classifier_page_type, parse_prediction,
-    run_prescreen, select_sample,
+    main, promote_audited, run_prescreen, select_sample, write_audit_sheet,
 )
 
 
@@ -191,6 +191,141 @@ class PrescreenContractTests(unittest.TestCase):
         for scenario in scenarios:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temp_dir:
                 self._check_prescreen_retry_contract(Path(temp_dir), scenario)
+
+    def test_audit_sheet_has_only_required_columns_chinese_types_sources_and_absolute_paths(self) -> None:
+        """抽检清单只输出规定字段，并正确映射页面类别与 package_only 来源。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            catalog_path = self._audit_catalog(root, ("messages", "detail"))
+            output = root / "audit.md"
+            report = write_audit_sheet(catalog_path, root, output)
+            content = output.read_text(encoding="utf-8")
+            self.assertEqual(report, {
+                "pending_audit_count": 2, "audit_sheet_row_count": 2, "status": "written",
+            })
+            self.assertEqual(content.splitlines()[0], "| 序号 | 截图绝对路径 | 中文页面类别 | 来源 |")
+            self.assertIn(f"| 1 | {(root / '0.png').resolve()} | 消息列表 | foreground |", content)
+            self.assertIn(f"| 2 | {(root / '1.png').resolve()} | 职位详情 | package_only |", content)
+            self.assertEqual(len(content.splitlines()), 4)
+            for forbidden in ("fixture-secret", "SyntheticActivity", "姓名", "公司"):
+                self.assertNotIn(forbidden, content)
+
+    def test_promotion_writes_audit_fields_without_changing_other_labels(self) -> None:
+        """符合门槛时仅升格待审计帧并记录本次人工抽检参数。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            catalog_path = self._audit_catalog(root, ("messages", "detail"))
+            report = promote_audited(catalog_path, root, 10, 0)
+            self.assertEqual(report["promoted_count"], 2)
+            saved = json.loads(catalog_path.read_text(encoding="utf-8"))["runs"][0]["frames"]
+            self.assertEqual([frame["label_confidence"] for frame in saved], [
+                "llm_screened", "llm_screened", "confirmed", "inferred",
+            ])
+            for frame in saved[:2]:
+                self.assertIs(frame["llm_screened_audit_passed"], True)
+                self.assertEqual(frame["llm_screened_audit_sample_size"], 10)
+                self.assertEqual(frame["llm_screened_audit_error_count"], 0)
+            self.assertEqual(saved[2]["label_confidence"], "confirmed")
+            self.assertEqual(saved[3]["label_confidence"], "inferred")
+
+    def test_promotion_rejections_leave_catalog_bytes_unchanged(self) -> None:
+        """样本量不足、错误率超限以及同时违反时均不写 catalog。"""
+        for sample_size, errors, expected in (
+            (9, 0, "audit_sample_too_small"),
+            (10, 1, "audit_error_rate_too_high"),
+            (9, 1, "audit_sample_too_small"),
+        ):
+            with self.subTest(sample_size=sample_size, errors=errors), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                catalog_path = self._audit_catalog(root, ("messages", "detail"))
+                before = catalog_path.read_bytes()
+                report = promote_audited(catalog_path, root, sample_size, errors)
+                self.assertEqual(report["error"], expected)
+                self.assertEqual(catalog_path.read_bytes(), before)
+
+    def test_promotion_rejects_non_integer_or_negative_counts(self) -> None:
+        """抽检数量和错误数量必须是非负整数，拒绝时 catalog 字节不变。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            catalog_path = self._audit_catalog(root, ("messages",))
+            before = catalog_path.read_bytes()
+            for sample_size, errors in ((-1, 0), (10, -1), (True, 0), (10, 0.5)):
+                with self.subTest(sample_size=sample_size, errors=errors):
+                    with self.assertRaisesRegex(ValueError, "audit_numbers_invalid"):
+                        promote_audited(catalog_path, root, sample_size, errors)
+                    self.assertEqual(catalog_path.read_bytes(), before)
+
+    def test_empty_audit_set_is_reported_without_catalog_change(self) -> None:
+        """没有待审计帧时清单仍有表头，升格也不改 catalog。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            catalog_path = self._audit_catalog(root, ())
+            before = catalog_path.read_bytes()
+            sheet = root / "empty.md"
+            self.assertEqual(write_audit_sheet(catalog_path, root, sheet)["status"], "zero_pending_audit")
+            self.assertEqual(len(sheet.read_text(encoding="utf-8").splitlines()), 2)
+            self.assertEqual(promote_audited(catalog_path, root, 0, 0), {
+                "pending_audit_count": 0, "status": "zero_pending_audit",
+            })
+            self.assertEqual(catalog_path.read_bytes(), before)
+
+    def test_offline_mode_with_limit_is_rejected_before_writing(self) -> None:
+        """任一离线模式与显式 limit 同用时返回 mode_conflict 且不写清单。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "sheet.md"
+            with patch("sys.argv", ["prescreen", "--write-audit-sheet", str(output), "--limit", "1"]):
+                with patch("builtins.print") as printer:
+                    self.assertEqual(main(), 1)
+            self.assertEqual(printer.call_args.args[0], '{"error": "mode_conflict"}')
+            self.assertFalse(output.exists())
+
+    def test_two_offline_modes_are_rejected_with_mode_conflict(self) -> None:
+        """清单与升格模式不能同时执行，且不创建清单。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "sheet.md"
+            with patch("sys.argv", ["prescreen", "--write-audit-sheet", str(output), "--promote-audited"]):
+                with patch("builtins.print") as printer:
+                    self.assertEqual(main(), 1)
+            self.assertEqual(printer.call_args.args[0], '{"error": "mode_conflict"}')
+            self.assertFalse(output.exists())
+
+    def _audit_catalog(self, root: Path, pending_types: tuple[str, ...]) -> Path:
+        """创建带最小合成配对文件的 catalog，供审计 CLI 合同测试复用。"""
+        frames = []
+        for index, page_type in enumerate(pending_types):
+            (root / f"{index}.png").write_bytes(b"synthetic png")
+            (root / f"{index}.xml").write_text("<hierarchy />", encoding="utf-8")
+            frames.append({
+                "frame_id": f"fixture-secret-{index}", "seq": index,
+                "pair_status": "paired", "pair_id": f"pair-{index}", "page_type": page_type,
+                "label_confidence": "llm_screened", "llm_screened_audit_passed": False,
+                "llm_screened_classifier_input": "package_only" if page_type == "detail" else "foreground",
+                "files": {"png": f"{index}.png", "xml": f"{index}.xml"},
+                "foreground": None if page_type == "detail" else {
+                    "package": "synthetic.package", "activity": "SyntheticActivity",
+                },
+                "boundary": {"step_id": "synthetic", "phase": "after",
+                             "is_step_start": False, "is_step_end": True},
+            })
+        for index, confidence in ((len(frames), "confirmed"), (len(frames) + 1, "inferred")):
+            (root / f"{index}.png").write_bytes(b"synthetic png")
+            (root / f"{index}.xml").write_text("<hierarchy />", encoding="utf-8")
+            frames.append({
+                "frame_id": f"other-{confidence}", "seq": index,
+                "pair_status": "paired", "pair_id": f"pair-{index}", "page_type": "other",
+                "label_confidence": confidence,
+                "files": {"png": f"{index}.png", "xml": f"{index}.xml"},
+                "foreground": {"package": "synthetic.package", "activity": "SyntheticActivity"},
+                "boundary": {"step_id": "synthetic", "phase": "after",
+                             "is_step_start": False, "is_step_end": True},
+            })
+        catalog_path = root / "catalog.json"
+        catalog_path.write_text(json.dumps({
+            "version": 1,
+            "runs": [{"run_id": "synthetic-run", "scenario": "synthetic",
+                      "producer": "unread_visual", "source_dir": ".", "frames": frames}],
+        }), encoding="utf-8")
+        return catalog_path
 
     def _check_prescreen_retry_contract(self, root: Path, scenario: str) -> None:
         """用合成 catalog 与计数 transport 核对标记持久化和第二批选帧。"""
