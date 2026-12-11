@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
-from tests.replay.prescreen import apply_prediction, parse_prediction
+from tests.replay.prescreen import apply_prediction, parse_prediction, run_prescreen
 
 
 class PrescreenContractTests(unittest.TestCase):
@@ -61,6 +66,65 @@ class PrescreenContractTests(unittest.TestCase):
                 if prediction is not None:
                     apply_prediction(frame, prediction, page_type, "synthetic-model")
                 self.assertIs(frame["llm_screened_audit_passed"], False)
+
+    def test_run_prescreen_only_calls_model_for_inferred_frames(self) -> None:
+        """候选只含 inferred 帧，模型传输也只收到该帧的合成图片。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            corpus_root = root / "corpus"
+            source_dir = corpus_root / "source"
+            source_dir.mkdir(parents=True)
+            frames = []
+            image_by_confidence = {}
+            for index, confidence in enumerate(("inferred", "llm_screened", "confirmed")):
+                image = b"\x89PNG\r\n\x1a\n" + confidence.encode("ascii")
+                image_name = f"{confidence}.png"
+                xml_name = f"{confidence}.xml"
+                (source_dir / image_name).write_bytes(image)
+                (source_dir / xml_name).write_text("<hierarchy />", encoding="utf-8")
+                image_by_confidence[confidence] = image
+                frames.append({
+                    "frame_id": f"fixture-{index}", "seq": index,
+                    "pair_status": "paired", "pair_id": f"pair-{index}",
+                    "page_type": "messages", "label_confidence": confidence,
+                    "files": {"png": f"source/{image_name}", "xml": f"source/{xml_name}"},
+                    "foreground": {"package": "synthetic.package", "activity": "SyntheticActivity"},
+                    "boundary": {"step_id": "step", "phase": "before", "is_step_start": True,
+                                 "is_step_end": False},
+                })
+            catalog_path = root / "catalog.json"
+            catalog_path.write_text(json.dumps({
+                "version": 1,
+                "runs": [{"run_id": "run", "scenario": "synthetic", "producer": "b1_open",
+                          "source_dir": "source", "frames": frames}],
+            }), encoding="utf-8")
+            calls = []
+
+            def fake_transport(_url, _headers, body, _timeout):
+                """Record which synthetic PNG was sent and return a valid page prediction."""
+                calls.append(body)
+                response = {"choices": [{"message": {"content": json.dumps({
+                    "page_type": "messages", "confidence": "high",
+                    "reason_code": "message_list_structure",
+                })}}]}
+                return 200, json.dumps(response).encode("utf-8")
+
+            report = run_prescreen(
+                catalog_path=catalog_path, corpus_root=corpus_root,
+                report_path=root / "report.json", limit=1,
+                settings=SimpleNamespace(
+                    llm_base_url="https://synthetic.invalid/v1", llm_api_key="synthetic",
+                    llm_model="synthetic-model", llm_timeout_s=1,
+                ),
+                transport=fake_transport,
+            )
+
+            self.assertEqual(report["candidate_count"], 1)
+            self.assertEqual(report["model_call_count"], 1)
+            self.assertEqual(len(calls), 1)
+            self.assertIn(base64.b64encode(image_by_confidence["inferred"]), calls[0])
+            self.assertNotIn(base64.b64encode(image_by_confidence["llm_screened"]), calls[0])
+            self.assertNotIn(base64.b64encode(image_by_confidence["confirmed"]), calls[0])
 
 
 if __name__ == "__main__":
