@@ -2035,7 +2035,8 @@ class TestUnreadReplyCommand(unittest.TestCase):
 
     CONVERSATION = "boss:contact:synthetic"
 
-    def _invoke(self, *, status="sent", extra=(), conversation=None, graph_error=None):
+    def _invoke(self, *, status="sent", extra=(), conversation=None, graph_error=None,
+                graph_result=None):
         """用隔离的临时业务库与合成边界运行正式 CLI 路由。"""
 
         with tempfile.TemporaryDirectory() as directory:
@@ -2073,6 +2074,7 @@ class TestUnreadReplyCommand(unittest.TestCase):
                     "counts": {"replies_sent": int(status == "sent"),
                                "resume_performed": 1, "wechat_performed": 1,
                                "phone_performed": 1},
+                    **(graph_result or {}),
                 },
                 side_effect=graph_error,
             ) as runner, patch("sys.stdout", new_callable=StringIO) as stdout:
@@ -2140,6 +2142,26 @@ class TestUnreadReplyCommand(unittest.TestCase):
             "resume": "performed", "wechat": "performed",
             "phone": "performed", "reply": "performed",
         })
+        self.assertIsNone(payload["recover_stage"])
+        self.assertIsNone(payload["recovery_reason"])
+        self.assertEqual(payload["recovery_attempts"], 0)
+
+    def test_recovery_fields_survive_graph_result_projection(self):
+        """CLI 保留恢复触发阶段/稳定原因/次数，拒绝投影正文与证据路径。"""
+
+        result, output, _ = self._invoke(graph_result={
+            "status": "paused", "reason": "recovery_plan_no_action", "counts": {},
+            "recover_stage": "open_capture", "recovery_reason": "timeout",
+            "recovery_attempts": 1, "checkpoint_path": "synthetic-private-path",
+            "runtime_recovery": {"private": "synthetic-private-body"},
+        })
+        payload = json.loads(output)
+        self.assertEqual(result, 1)
+        self.assertEqual(payload["status"], "blocked")
+        self.assertEqual(payload["recover_stage"], "open_capture")
+        self.assertEqual(payload["recovery_reason"], "timeout")
+        self.assertEqual(payload["recovery_attempts"], 1)
+        self.assertNotIn("synthetic-private", output)
 
     def test_not_authorized_maps_exit_one(self):
         """动作完成但没有回复时输出单行 no_reply JSON。"""
@@ -2158,6 +2180,9 @@ class TestUnreadReplyCommand(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(payload["status"], "not_found")
         self.assertEqual(payload["reason"], "conversation_not_found")
+        self.assertIsNone(payload["recover_stage"])
+        self.assertIsNone(payload["recovery_reason"])
+        self.assertEqual(payload["recovery_attempts"], 0)
         self.assertEqual(payload["actions"], {
             "resume": "skipped", "wechat": "skipped",
             "phone": "skipped", "reply": "skipped",
@@ -2174,6 +2199,9 @@ class TestUnreadReplyCommand(unittest.TestCase):
         payload = json.loads(output)
         self.assertEqual(result, 1)
         self.assertEqual(payload["reason"], "workflow_setup_failed:ValueError")
+        self.assertIsNone(payload["recover_stage"])
+        self.assertIsNone(payload["recovery_reason"])
+        self.assertEqual(payload["recovery_attempts"], 0)
         self.assertNotIn("synthetic private exception detail", output)
         self.assertEqual(set(payload["actions"].values()), {"skipped"})
 

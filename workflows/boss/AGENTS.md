@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-11 目标采集后的恢复状态修正：LangGraph 续跑会合并检查点字段，旧 `recover_stage`/`recover_device_failure` 曾在 `open_capture` 成功后残留，导致 `capture=ok` 随即误入 recover。续跑重新识页前及成功采集后显式清除五个恢复控制字段；当前聊天经身份核验、打开审核与采集帧保存成功后进入三路只读审核。审核 hold 仍审计后暂停，真正的无副作用设备错误与真实弹窗仍按原恢复合同处理，unknown/身份/发送删除权限不变。新恢复请求统一写 `recover.request(stage, reason)`；图结果新增 `recover_stage`、`recovery_reason`（待处理请求的稳定触发原因，成功解除后为空）及 `recovery_attempts`（复用当前目标恢复摘要的累计次数）。仅合成回归，未实机验证。
+
 2026-12-11 目标模式采集入口修正：`unread_capture.begin_capture_unread(allow_read=True)` 先 `inspect_page`；当前为 CHAT 时使用 `read_conversation(expected_ref=ref)` 核验并直接采集同一会话，零列表重开。仅确定无副作用的 `identity_mismatch`/`identity_unavailable` 时返回消息列表一次，再沿原打开与读取路径进入目标；MESSAGES 仍从列表打开，DIALOG 沿用既有恢复。批量 `allow_read=False` 保持先列表打开再读取，不走新增识页分支；其它读取错误原样抛出，unknown 不重放，身份校验未放宽。仅合成回归，未实机验证。
 
 顶部动作使用当前聊天 XML 精确分类发简历/换微信/换电话标签；结构明确时不做点击前视觉审核，请求中/已完成跳过，unknown 才视觉回退。三个动作结束后以一帧调用 `unread_top_entries` 联合确认，失败最多重试一次，第二次可用本机 `.env` 的 `LLM_FALLBACK_MODEL`；确认失败暂停且绝不重放。未实机验证。

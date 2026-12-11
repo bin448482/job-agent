@@ -1338,3 +1338,25 @@ CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_
 验证：`python -m unittest discover -s tests/test_workflows -q` 123 个方法通过；`python -m unittest discover -s tests -q` 511 个方法通过；`git diff --check` 无错误。
 
 本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或真实画像；本修正**未实机验证**，不宣称目标模式或未读整体通过实机验收。
+
+## 2026-12-11 目标采集成功后误入恢复（离线修正，未实机验证）
+
+运行 `unread-reply-7824af2a9b08493a8265bcd1e81c50ed` 的脱敏 journal 显示：`open_capture` 在 13.4 秒后以 `ok` 结束，随后直接进入 recover，没有执行上下文/HR 意图/顶部入口三路分支；恢复取证为 CHAT，最终暂停 `recovery_plan_no_action`。本次采集节点没有新设置 `recover_stage`：若走 `_request_recovery` 或 `_request_device_recovery`，节点返回值包含该字段，`_timed` 与 `_node_monitor` 都会记录 `recover`，不会记录 `ok`。`capture_check` 位于尚未执行的 `review_context_frame`，因此本次跳转也不是采集审核阻塞产生。
+
+根因路径为：`run_unread_graph` 续跑时 `graph.invoke(initial, config)` 按字段合并旧检查点；旧 `recover_stage`/`recover_device_failure` 未被 initial 覆盖；成功的 `open_capture` 返回 `target_captured`，也未清除旧字段；`_route_after_capture` 优先检查合并状态中的 `recover_stage`，因此仍进入 recover。合成用例在修复前复现“采集成功但路由为 recover”。journal 未含 LLM 事件本身不能证明所有恢复模型调用均未发生，本次根因判断依据节点返回状态与条件边，不据此推断模型调用数量。
+
+修复在两个确定边界清除 `recover_stage`、`recover_expected_page`、`recover_reason`、`recover_target_stage` 和 `recover_device_failure`：重新启动进入识页前，以及打开审核、上下文准备和当前帧保存均成功后。目标聊天已经打开、`read_conversation(expected_ref=ref)` 身份核验通过且采集成功时，进入 `review_context_frame`、`infer_hr_intent`、`review_top_entries_parallel` 三路只读分支。采集审核 hold 仍先审计后暂停，不能当作设备失败；真实弹窗或本次真实无副作用设备错误仍按原白名单与预算恢复。未清除任何动作 unknown/inflight 审计，未放宽身份合同，恢复模型仍不能决定发送/删除。
+
+图结果和 `unread-reply` CLI 结果增加以下脱敏字段，CLI 的启动失败与 not_found 也提供默认值：
+
+| 字段 | 含义 | 无恢复时 |
+| --- | --- | --- |
+| `recover_stage` | 尚未解除的恢复请求所指向的原业务节点，例如 `open_capture` | `null` |
+| `recovery_reason` | 触发该请求的稳定原因，例如 `timeout`；与最终暂停原因 `recovery_plan_no_action` 分开 | `null` |
+| `recovery_attempts` | 复用 `ui_recovery.attempts` 的当前目标累计尝试次数，保留其检查点/预算语义 | 无尝试为 `0` |
+
+恢复成功后阶段与触发原因清空，次数仍按既有摘要保留；字段不包含正文、模型原文或路径。图内弹窗和设备错误恢复请求统一在登记时写一条 `recover.request`，仅带 `stage` 与稳定 `reason`，先于 recover 节点执行；设备恢复复用同一请求入口，避免重复计数或事件。
+
+验证使用内存/临时 SQLite 与合成假设备：新增 4 个测试方法、8 个场景；扩展既有真实检查点续跑及 sent/not_found/异常投影方法。覆盖采集成功带旧恢复状态仍继续三路审核、审核 hold 审计后暂停且零正式消息、无副作用设备失败仍受限恢复、unknown/身份/busy 不恢复，以及 CLI 字段脱敏。没有删除测试或弱化断言。
+
+`python -m unittest discover -s tests/test_workflows -v`：126 个方法通过；`python -m unittest discover -s tests -q`：512 个方法通过；`git diff --check` 无错误。曾直接从 `tests/test_cli` discover，因既有测试的包内相对导入缺少顶层包信息而报两个导入错误；从仓库顶层 discover 后包括 CLI 在内全部通过。本轮仅只读核对既有脱敏 journal/trace 与检查点控制字段，未操作手机/ADB、未调用真实模型、未写正式业务库或画像；**未实机验证**。

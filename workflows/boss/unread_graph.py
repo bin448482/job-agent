@@ -1483,6 +1483,12 @@ class _UnreadGraphNodes:
             "wechat_state": None,
             "phone_state": None,
             "reply_state": None,
+            # 检查点按字段合并；本次已成功采集，旧失败的恢复请求不再有效。
+            "recover_stage": None,
+            "recover_expected_page": None,
+            "recover_reason": None,
+            "recover_target_stage": None,
+            "recover_device_failure": None,
         }
         self._update_checkpoint(
             "target_captured",
@@ -4182,11 +4188,14 @@ class _UnreadGraphNodes:
         """登记一次图内恢复请求；恢复成功后回到原业务节点。"""
 
         self.r.counts["recovery_events"] += 1
+        if self.r.journal is not None:
+            self.r.journal.emit("recover.request", stage=target_stage, reason=reason)
         return {
             "stage": "recovery_requested",
             "recover_stage": target_stage,
             "recover_expected_page": expected,
             "recover_reason": reason,
+            "recover_device_failure": None,
             "terminal": None,
         }
 
@@ -4225,12 +4234,9 @@ class _UnreadGraphNodes:
             "page_kind": error.page.kind.value if error.page else None,
             "effect_may_have_occurred": False,
         }
-        self.r.counts["recovery_events"] += 1
         return {
-            "stage": "recovery_requested", "recover_stage": target_stage,
-            "recover_expected_page": expected, "recover_reason": error.reason,
+            **self._request_recovery(state, target_stage, expected, error.reason),
             "recover_device_failure": self.r.recovery["device_failure"],
-            "terminal": None,
         }
 
     def recover(self, state: UnreadGraphState) -> dict[str, Any]:
@@ -4942,6 +4948,9 @@ def _result_payload(
         "conversation_key": final_state.get("conversation_key"),
         "message_key": final_state.get("target_message_key"),
         "stage": final_state.get("stage"),
+        "recover_stage": final_state.get("recover_stage"),
+        "recovery_reason": final_state.get("recover_reason"),
+        "recovery_attempts": runtime.ui_recovery.attempts,
         "scan_scope": "complete" if status == "completed" else "observed_viewports",
         "counts": counts,
         "action_counts": action_counts,
@@ -5121,6 +5130,12 @@ def run_unread_graph(
                     "conversation_attempts": 0,
                     "max_conversations": max_conversations,
                     "target_conversation": target_conversation,
+                    # 续跑重新识页/采集；恢复请求只由本次真实失败重新产生。
+                    "recover_stage": None,
+                    "recover_expected_page": None,
+                    "recover_reason": None,
+                    "recover_target_stage": None,
+                    "recover_device_failure": None,
                     "handled": list(values.get("handled") or []),
                     "seen_viewports": list(values.get("seen_viewports") or []),
                     "observed_rows": list(values.get("observed_rows") or []),
