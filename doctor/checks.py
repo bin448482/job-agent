@@ -671,25 +671,13 @@ def check_llm_probe(settings: DoctorSettings) -> CheckResult:
     if not settings.probe_llm:
         return _result("workflow.llm_probe", "SKIP", "LLM connectivity probe is disabled; no request was sent.", "Pass --probe-llm to send one synthetic probe.", "workflow")
     try:
-        from pydantic import BaseModel
-        from llm.client import request_json
+        from llm.preflight import probe_llm_connectivity
     except (ImportError, ModuleNotFoundError):
         return _result("workflow.llm_probe", "CONFIG_ERROR", "LLM connectivity probe requires Pydantic and the shared LLM client.", "Install the project runtime requirements, then rerun with --probe-llm.", "workflow")
 
-    class _SyntheticProbe(BaseModel):
-        """Stable synthetic payload used only for connectivity verification."""
-
-        probe: str = "doctor synthetic probe"
-
-    result = request_json(
-        settings.llm_settings,
-        'Return exactly the JSON object {"probe":"doctor synthetic probe"}.',
-        _SyntheticProbe(),
-    )
-    if result.error_code:
-        return _result("workflow.llm_probe", "ERROR", f"LLM connectivity probe failed ({result.error_code}).", "Check the configured endpoint and credentials without exposing them.", "workflow")
-    if not isinstance(result.value, dict) or result.value.get("probe") != "doctor synthetic probe":
-        return _result("workflow.llm_probe", "ERROR", "LLM connectivity probe returned an unexpected synthetic response.", "Verify that the configured model returns the requested JSON object.", "workflow")
+    error_code = probe_llm_connectivity(settings.llm_settings)
+    if error_code:
+        return _result("workflow.llm_probe", "ERROR", f"LLM connectivity probe failed ({error_code}).", "Check the configured endpoint and credentials without exposing them.", "workflow")
     return _result("workflow.llm_probe", "PASS", "LLM connectivity probe succeeded with a synthetic payload.", category="workflow")
 
 

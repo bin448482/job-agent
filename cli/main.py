@@ -71,7 +71,10 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         help="输出格式（默认：text）",
     )
     doctor_parser.add_argument("--json", action="store_true", dest="json_output", help="check/fix 输出稳定 JSON 契约")
-    doctor_parser.add_argument("--probe-llm", action="store_true", help="doctor check 显式发送一次合成 LLM 连通性探针")
+    doctor_parser.add_argument(
+        "--probe-llm", action=argparse.BooleanOptionalAction, default=None,
+        help="doctor check 合成 LLM 连通性探针；指定 unread-messages 默认开启，--no-probe-llm 关闭",
+    )
     doctor_parser.add_argument(
         "--workflow",
         choices=["unread-messages"],

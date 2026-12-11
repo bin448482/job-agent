@@ -181,6 +181,40 @@ class TestWorkflowCommand(unittest.TestCase):
 class TestUnreadDatabaseOverride(unittest.TestCase):
     """未读 CLI 数据库路径覆盖及设备创建边界测试。"""
 
+    def test_probe_failure_stops_both_unread_commands_before_resources(self):
+        """两个入口强制启用探针；失败仅输出 JSON，数据库、设备和状态图均不启动。"""
+        from cli.commands.unread_messages import unread_messages_command
+        from cli.commands.unread_reply import unread_reply_command
+
+        for module, handler in (
+            ("unread_messages", unread_messages_command),
+            ("unread_reply", unread_reply_command),
+        ):
+            for error in ("llm_http_error", "llm_timeout", "llm_probe_invalid"):
+                with self.subTest(module=module, error=error), \
+                        patch("llm.preflight.check_llm_preflight", return_value=SimpleNamespace(
+                            ok=False, blocking_codes=(error,),
+                        )) as preflight, \
+                        patch(f"cli.commands.{module}.open_db") as database, \
+                        patch(f"cli.commands.{module}.AndroidAdbDevice") as device, \
+                        patch("workflows.boss.unread_graph.run_unread_graph") as graph, \
+                        patch("llm.preflight.load_profile") as profile, \
+                        patch("sys.stdout", new_callable=StringIO) as output:
+                    code = handler(argparse.Namespace(
+                        settings=Settings(), serial="synthetic", conversation="synthetic-key",
+                    ))
+                    self.assertEqual(code, 2)
+                    self.assertEqual(len(output.getvalue().strip().splitlines()), 1)
+                    payload = json.loads(output.getvalue())
+                    self.assertEqual(payload["reason"], "preflight_failed")
+                    self.assertEqual(payload["preflight_errors"], [error])
+                    preflight.assert_called_once()
+                    self.assertIs(preflight.call_args.kwargs["probe"], True)
+                    database.assert_not_called()
+                    device.assert_not_called()
+                    graph.assert_not_called()
+                    profile.assert_not_called()
+
     def _invoke_cli(self, db_path: str, default_db: str) -> int:
         """Invoke the production CLI route with isolated settings and a synthetic path."""
         with patch("cli.main.load_settings", return_value=Settings(db_path=default_db)):

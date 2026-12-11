@@ -44,6 +44,7 @@ python -m cli doctor check --json
 python -m cli doctor fix
 python -m cli doctor adb --format json
 python -m cli doctor check --workflow unread-messages --json
+python -m cli doctor check --workflow unread-messages --no-probe-llm --json
 python -m cli doctor check --probe-llm --json
 python -m cli doctor fix --workflow unread-messages --json
 python -m cli doctor monitor [--operation ID | --latest] [--follow] [--format text|json] [--summary] [--stop-request] [--steps N]
@@ -51,7 +52,7 @@ python -m cli doctor monitor [--operation ID | --latest] [--follow] [--format te
 
 `doctor adb` 只复用共享只读检查并报告 `adb.binary`、`adb.server`、`adb.devices`；server 探测不启动服务，无设备/多设备/`unauthorized`/`offline` 均为失败。
 
-`doctor check` 默认包含未读 HR 共享预检及 Node/promptfoo 可选状态；后两项缺失只报 `SKIP`。`--workflow unread-messages` 在 JSON 中标出目标工作流。未读预检直接调用 `llm.preflight.check_llm_preflight()`，从当前项目根目录读取 `.env`、画像和提示词；Pydantic 缺失时仍输出完整 doctor 报告及阻断原因。默认 IME 检查按 `ADB_KEYBOARD_PACKAGE` 核验唯一注册组件，不要求它成为用户默认输入法；显式组件仍按默认输入法比对。`--probe-llm` 只允许用于 `doctor check`，显式发送一次不含画像事实的合成探针；默认不联网。工作流集成方传入其 `.env` 对应的 `Settings`、画像路径、项目根和提示词目录调用同一函数，勿复制预检规则。`doctor fix --workflow unread-messages` 只创建缺失的 `.env`/空事实画像模板及提示词/评估目录，保留已有文件；不会执行常规数据库或 ADB 修复。
+`doctor check` 默认包含未读 HR 共享预检及 Node/promptfoo 可选状态；后两项缺失只报 `SKIP`。`--workflow unread-messages` 在 JSON 中标出目标工作流。未读预检直接调用 `llm.preflight.check_llm_preflight()`，从当前项目根目录读取 `.env`、画像和提示词；Pydantic 缺失时仍输出完整 doctor 报告及阻断原因。默认 IME 检查按 `ADB_KEYBOARD_PACKAGE` 核验唯一注册组件，不要求它成为用户默认输入法；显式组件仍按默认输入法比对。`doctor check --workflow unread-messages` 默认执行共享 `llm.preflight.probe_llm_connectivity` 合成探针，`--no-probe-llm` 显式关闭，`--probe-llm` 显式开启；未指定 workflow 的检查默认不探测。`run_doctor(probe_llm=None)` 按 workflow 默认，False/True 表示显式关闭/开启。`doctor fix` 默认不探测且拒绝开启探针。探针只发固定合成 payload，请求正文不含画像事实、聊天正文、联系人或凭据；默认超时取 15 秒和 `LLM_TIMEOUT_S` 的较小值，不修改全局设置、不重试、不使用备用模型兜底。失败摘要只含稳定错误码（例如 `llm_http_error`、`llm_timeout`、`llm_transport_error`、`llm_probe_invalid`），不返回响应正文。工作流集成方传入其 `.env` 对应的 `Settings`、画像路径、项目根和提示词目录调用同一函数，勿复制预检规则。`doctor fix --workflow unread-messages` 只创建缺失的 `.env`/空事实画像模板及提示词/评估目录，保留已有文件；不会执行常规数据库或 ADB 修复。
 
 ## 约束
 
