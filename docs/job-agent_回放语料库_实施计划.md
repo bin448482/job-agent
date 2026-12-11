@@ -116,6 +116,15 @@ flowchart TD
 - 缺语料策略：类级 `@unittest.skipUnless` 检查仓库根下 `data/acceptance` 存在且含 XML；缺失时报告 skipped。catalog 为空、目标页面类别零帧、strict 候选零帧也须报告明确的 `zero_fixture`/`zero_strict_fixture`，不能作为该域通过；skip 或零测试不算覆盖通过（W3 第 5 节）。
 - 迁移顺序（W3 第 4 节）：先只留骨架跑通识页 → 职位解析 → 会话列表/未读筛选解析 → 页面/筛选/删除候选解析 → 逐文件把"真 XML 结构导致的解析结果"断言换成回放 fixture。旧 fake 保留时序与注错覆盖；CLI evidence 的合成设备、workflow 层 fake actions、doctor 的 ADB 子进程 stub 各自留在原层，不并入回放。
 - 每步验证：对应 replay 子集测试、原测试文件、根 discovery 全量；并更新 `tests/AGENTS.md` 索引一一对应。
+- **文档与索引同步（每阶段同批完成，不留到收尾）**：
+  - 阶段 0 创建 `tests/replay/` 时同批创建 `tests/replay/AGENTS.md`（目录用途、catalog 位置、目标测试命令、缺语料 skip 语义、已知限制），并在 `tests/AGENTS.md` 增加对应条目，根 `AGENTS.md` 的 `tests/：` 索引行同时补“回放语料回放”。
+  - 每个迁移步完成后更新 `tests/AGENTS.md` 对应条目；`docs/AGENTS.md` 的回放计划条目与本计划状态行只在对应阶段实际完成后才改，不得提前把“仅计划”写成已实施。
+  - 索引只写入口、命令与边界，不写语料内容、相对路径或原始目录名（见第七节）。
+- **三条必须写进索引的边界**：
+  1. 回放全绿不构成任何工作流实机验收结论（第九节），索引须显式声明，防止把回放通过当作实机通过。
+  2. `tests/replay/` 是**长期提交**的测试代码，不适用 `tests/AGENTS.md` 中“工作流开发期单元测试为临时本地文件、不提交”的约定；两者须在同一索引里区分清楚。
+  3. 语料缺失时按 skip 报告；`skip`、`zero_fixture`、`zero_strict_fixture` 均不算该域通过。
+- **worktree 与语料可达性（派发/执行前必须说明）**：`data/acceptance/` 与 `data/analysis/replay/` 均为 gitignored，新建 worktree 只含 Git 跟踪文件，不含语料；在独立 worktree 内直接运行会全部 skip。需要真实语料验证时，由执行方在本机以目录联接或复制把语料暴露到该 worktree（不提交、不写进索引），或在主工作区就地验证，并在报告中写明语料来源与 skip 数量。编排配置中的 `SNAPSHOT_DIR=tests/testdata/snapshots` 与本计划“不复制真实语料进 `tests/testdata/`”的约束不能直接对接，截图类参考仍传绝对路径。
 
 ## 七、断言与隐私规则
 
