@@ -2994,7 +2994,7 @@ class _UnreadGraphNodes:
                         conversation_key, message_key, "unread_resume", "unknown_action",
                         self.r.ui_recovery.last_evidence_ref,
                     )
-                return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+                return {"stage": "resume_action", "resume_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
             self._mark_partial("resume_not_performed")
             return {"stage": "resume_action", "resume_state": "not_performed"}
         if tapped.clicks != 1:
@@ -3030,7 +3030,7 @@ class _UnreadGraphNodes:
                     conversation_key, message_key, "unread_resume", "unknown_action",
                     self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+            return {"stage": "resume_action", "resume_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         status = classify_top_entry_labels(after.ui_xml or "").get("resume", "unknown")
         result = "performed" if (
             status in {"requested", "done"}
@@ -3051,7 +3051,7 @@ class _UnreadGraphNodes:
                     conversation_key, message_key, "unread_resume", "unknown_action",
                     self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+            return {"stage": "resume_action", "resume_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         self._stash_top_confirm_frame(conversation_key, after)
         return {"stage": "resume_action", "resume_state": "performed"}
 
@@ -3078,7 +3078,7 @@ class _UnreadGraphNodes:
             if fresh.hold is None and fresh.state == "reserved":
                 return {"stage": "resume_action", **_pause(state, "reservation_active", "chat")}
             return self._execute_resume(state, fresh, conversation_key)
-        return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+        return {"stage": "resume_action", "resume_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
 
     def _record_resume_skip(
         self, state: UnreadGraphState, ref: ConversationRef, conversation_key: str,
@@ -3134,7 +3134,7 @@ class _UnreadGraphNodes:
             return self._observe_exchange(state, ref, conversation_key, kind, entry, review)
         if entry is not None and entry.state == "performed":
             # 入口已点过，但当前聊天仍可操作：可能确认被打断或入口无效果，不重放。
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         if review.action != "execute":
             return {"stage": f"{kind}_action", **_pause(state, f"{kind}_undetermined", "chat")}
         return self._start_exchange_entry(state, ref, conversation_key, kind)
@@ -3183,7 +3183,7 @@ class _UnreadGraphNodes:
                         conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind], "unknown_action",
                         self.r.ui_recovery.last_evidence_ref,
                     )
-                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
         if tapped.clicks != 1:
@@ -3207,7 +3207,7 @@ class _UnreadGraphNodes:
                     conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind],
                     "unknown_action", self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         status = classify_top_entry_labels(action_frame.ui_xml or "").get(kind, "unknown")
         if action_frame.page.kind != PageKind.DIALOG and status == "executable":
             # 入口仍显示可操作表示这次点击没有生效；无副作用证据下最多补点一次。
@@ -3224,7 +3224,7 @@ class _UnreadGraphNodes:
                             conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind], "unknown_action",
                             self.r.ui_recovery.last_evidence_ref,
                         )
-                    return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                    return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
                 self._mark_partial(f"{kind}_not_performed")
                 return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
             if tapped.clicks != 1:
@@ -3248,7 +3248,7 @@ class _UnreadGraphNodes:
                         conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind],
                         "unknown_action", self.r.ui_recovery.last_evidence_ref,
                     )
-                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         if action_frame.page.kind == PageKind.DIALOG:
             if not self._record_graph(lease, "performed", conversation_key, {"action": kind, "step": "entry", "taps": taps, "observed": "dialog"}, observed=True):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -3323,7 +3323,7 @@ class _UnreadGraphNodes:
                         conversation_key, message_key, EXCHANGE_CONFIRM_TYPES[kind], "unknown_action",
                         self.r.ui_recovery.last_evidence_ref,
                     )
-                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
         if confirmed.clicks != 1:
@@ -3346,7 +3346,7 @@ class _UnreadGraphNodes:
                     conversation_key, message_key, EXCHANGE_CONFIRM_TYPES[kind],
                     "unknown_action", self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         return self._judge_exchange_return(
             state, conversation_key, kind, after,
             confirm_lease=lease, entry_lease=entry_lease,
@@ -3360,7 +3360,7 @@ class _UnreadGraphNodes:
 
         after = self._capture(state, kind, "after", f"{kind} 确认结果核对")
         if after is None:
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         return self._judge_exchange_return(
             state, conversation_key, kind, after,
             confirm_lease=lease, entry_lease=None,
@@ -3385,7 +3385,7 @@ class _UnreadGraphNodes:
             if fresh.hold is None and fresh.state == "reserved":
                 return {"stage": f"{kind}_action", **_pause(state, "reservation_active", "chat")}
             return self._execute_exchange_entry(state, fresh, conversation_key, kind)
-        return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+        return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
 
     def _judge_exchange_return(
         self, state: UnreadGraphState, conversation_key: str, kind: str, after: Any,
@@ -3415,7 +3415,7 @@ class _UnreadGraphNodes:
                      else EXCHANGE_ENTRY_TYPES[kind]),
                     "unknown_action", self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         self._stash_top_confirm_frame(conversation_key, after)
         return {"stage": f"{kind}_action", f"{kind}_state": "performed"}
 
@@ -3723,7 +3723,7 @@ class _UnreadGraphNodes:
                     conversation_key, target_key, REPLY_SEND_TYPE, "unknown_send",
                     hook.get("before").reference if hook.get("before") is not None else None,
                 )
-                return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+                return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
             self._mark_partial("reply_not_performed")
             return {
                 "stage": "reply", "reply_state": "not_performed",
@@ -3826,7 +3826,7 @@ class _UnreadGraphNodes:
             "reply_result", last_confirmed_action="reply_action",
             side_effect_state="unknown",
         )
-        return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+        return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
 
     def _record_reply_sent(
         self, state: UnreadGraphState, owner: RunContext, target_key: str,
@@ -3883,20 +3883,20 @@ class _UnreadGraphNodes:
                 expected_ref=ref, timeout_s=_timeout(self.r.ctx)
             )
         except BossActionError:
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         if fresh.ref is None or fresh.ref.identity_ambiguous:
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         for expected, actual in (
             (ref.contact, fresh.ref.contact),
             (ref.company, fresh.ref.company),
         ):
             if expected is not None and expected != actual:
-                return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+                return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         visible = [m for m in fresh.messages if m.direction.value != "system"]
         if not visible or visible[-1].direction.value != "outbound":
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         if (visible[-1].content or "").strip() != reply_text.strip():
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         # 目标入站必须仍在本次可见上下文中，且不能把旧同文出站当作新增证据。
         visible_keys = {
             key for key in (
@@ -3904,10 +3904,10 @@ class _UnreadGraphNodes:
             ) if key
         }
         if target_key not in visible_keys:
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         capture = records.load_hr_capture(owner.connection, state.get("capture_key") or "")
         if capture is None:
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         captured_same_text = sum(
             1 for row in capture.get("messages") or []
             if isinstance(row, dict)
@@ -3921,7 +3921,7 @@ class _UnreadGraphNodes:
             and (message.content or "").strip() == reply_text.strip()
         )
         if current_same_text != captured_same_text + 1:
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         try:
             before_ref = records.graph_action_frame_reference(
                 owner.connection, send_lease.decision_id
@@ -3930,14 +3930,14 @@ class _UnreadGraphNodes:
             before_ref = None
         after = self._capture(state, "reply", "after", "回复发送结果核对")
         if not isinstance(before_ref, str) or after is None:
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         try:
             before = self.r.visual.load_frame(
                 before_ref, role="before", caption="回复输入后",
                 expected_package=self.r.actions.boss_package,
             )
         except (OSError, records.RecordError):
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         if self._visual_mode() != "always":
             # 兜底恢复分支失去 B2 的实时 performed 证据，即使 fallback 也保留视觉核对。
             self._bump_locked("visual_review_fallback")
@@ -3946,7 +3946,7 @@ class _UnreadGraphNodes:
             frames=[before, after], target=ref, label=f"reply_send_observe:{target_key}",
         )
         if review.route != "proceed":
-            return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_unknown", "chat")}
+            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         self.r.counts["reply_send_reconciled"] += 1
         return self._record_reply_sent(
             state, owner, target_key, conversation_key, reply_text, mode,
@@ -3956,6 +3956,9 @@ class _UnreadGraphNodes:
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
+        if state.get("skip_conversation"):
+            # 动作结果未知：只记录并继续扫描，不重放、不停批。
+            self._bump("action_unknown_continued")
         if state.get("action_confirmation_pending") and not _attachment_confirmation_authorized(state):
             owner = self.r.owner_ctx(state)
             target_key = state.get("target_message_key")
@@ -4900,6 +4903,8 @@ def _route_after_action(state: UnreadGraphState, kind: str) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("skip_conversation"):
+        return "finish_conversation"
     if kind == "phone" and state.get("top_authorized"):
         return "confirm_top_entries"
     return {
@@ -4925,6 +4930,8 @@ def _route_after_reply(state: UnreadGraphState) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("skip_conversation"):
+        return "finish_conversation"
     if state.get("reply_state") == "new_inbound_captured":
         return "decide"
     return "finish_conversation"
@@ -5155,7 +5162,7 @@ def _base_counts() -> dict[str, int]:
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
         "skipped_below_floor", "already_answered_skipped", "cleared_preexisting_filter",
-        "top_entry_unconfirmed",
+        "top_entry_unconfirmed", "action_unknown_continued",
         "resume_stale_abandoned",
         "visual_review_skipped", "visual_review_fallback",
         "rejected_deleted", "rejected_delete_not_performed",

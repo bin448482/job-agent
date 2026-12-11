@@ -1760,7 +1760,7 @@ class ExchangeEntryTests(unittest.TestCase):
         self.assertEqual(record.call_args.kwargs["evidence"]["taps"], 2)
 
     def test_entry_click_keeps_unknown_when_still_executable(self):
-        """两次点击后仍未生效时记 unknown 一次并暂停，不出现状态冲突。"""
+        """两次点击后仍未生效时记 unknown 一次并结束该会话，不重放也不停批。"""
 
         result, taps, record = self._run(
             ["换微信", "换微信"],
@@ -1769,7 +1769,11 @@ class ExchangeEntryTests(unittest.TestCase):
 
         self.assertEqual(taps, 2)
         self.assertEqual(result["wechat_state"], "unknown")
-        self.assertEqual(result["reason"], "wechat_unknown")
+        self.assertTrue(result["skip_conversation"])
+        self.assertEqual(result["pending_finish_result"], "unknown")
+        self.assertNotIn("pause_reason", result)
+        self.assertEqual(
+            unread_graph._route_after_action(result, "wechat"), "finish_conversation")
         self.assertEqual(record.call_count, 1)
         self.assertEqual(record.call_args.args[2], "unknown")
 
