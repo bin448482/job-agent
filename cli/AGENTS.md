@@ -8,6 +8,8 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
 
 ## 目录职责
 
+2026-12-11 `inbox dismiss` 新增 `--followup-id N`，按待办主键精确关闭同会话中较早的一条；`item` 与 `--followup-id` 二选一，缺省或同给返回 `inbox_dismiss_target_invalid`（2）。解析走 `database.queries.pending_followup_target`（只读，要求 `hr_followup`/`message`/`pending`），关闭仍经 `resolve_hr_followup` 审计与 operation 终态，不批量、不跨会话。已离线验证，未实机。
+
 `cli/` 是 job-agent 的命令行接口模块，提供本地开发和测试的 CLI 工具。
 
 ## 文件结构

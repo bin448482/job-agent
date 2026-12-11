@@ -80,6 +80,15 @@ class TestArgumentParser(unittest.TestCase):
         self.assertEqual(note.reason, "核对后关闭")
         self.assertEqual(reason.reason, "历史参数")
 
+    def test_inbox_dismiss_accepts_followup_id_without_item(self):
+        """dismiss 可按待办主键精确关闭，此时 item 可省略。"""
+
+        args = self.parser.parse_args(
+            ["inbox", "dismiss", "--followup-id", "213", "--note", "附件待办核对关闭"])
+        self.assertIsNone(args.item)
+        self.assertEqual(args.followup_id, 213)
+        self.assertEqual(args.reason, "附件待办核对关闭")
+
     def test_workflow_command(self):
         """测试 workflow 命令。"""
         args = self.parser.parse_args(["workflow", "my-workflow-123"])

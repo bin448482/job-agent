@@ -606,6 +606,14 @@ def inbox_command(args: Any) -> int:
         operation_id = getattr(args, "operation_id", None) or f"inbox-dismiss-{uuid.uuid4().hex}"
         if not args.reason.strip():
             return emit_json(inbox_failure(subcommand, "hr_followup_note_invalid", operation_id=operation_id), 2)
+        has_item = bool(getattr(args, "item", None))
+        has_followup = getattr(args, "followup_id", None) is not None
+        if has_item == has_followup:
+            # 必须且只能给出 item 或 followup_id，避免歧义关闭。
+            return emit_json(inbox_failure(
+                subcommand, "inbox_dismiss_target_invalid", operation_id=operation_id), 2)
+    if subcommand == "show" and not getattr(args, "item", None):
+        return emit_json(inbox_failure(subcommand, "inbox_item_required", operation_id=operation_id), 2)
     connection = None
     try:
         try:
@@ -620,6 +628,15 @@ def inbox_command(args: Any) -> int:
                 return emit_json(payload, 0)
             _print_list(payload)
             return 0
+        if subcommand == "dismiss" and getattr(args, "followup_id", None) is not None:
+            from database.queries import pending_followup_target
+
+            target = pending_followup_target(connection, args.followup_id)
+            if target is None:
+                return emit_json(inbox_failure(
+                    subcommand, "inbox_followup_unavailable", operation_id=operation_id), 1)
+            payload = _dismiss(connection, target, args.reason, operation_id)
+            return emit_json(payload, 0 if payload["status"] == "completed" else 1)
         item = get_inbox_item(connection, args.item)
         if item is None:
             return emit_json(inbox_failure(subcommand, "inbox_item_not_found", operation_id=operation_id), 1)

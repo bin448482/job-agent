@@ -14,6 +14,8 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 
 ## 目录职责
 
+2026-12-11 `inbox dismiss` 支持 `--followup-id N` 按待办主键精确关闭：同会话多条 pending 待办共享同一入站消息时，Inbox item 只投影最新一条，因此新增 `pending_followup_target`（只读，要求 `hr_followup`/`message`/`pending`）解析目标；`item` 与 `--followup-id` 必须且只能给一个，否则 `inbox_dismiss_target_invalid`（2），目标非 pending 返回 `inbox_followup_unavailable`（1）。`show` 显式要求 item（`inbox_item_required`）。关闭仍经 `resolve_hr_followup` 审计，不批量、不跨会话。新增 2 个 CLI 测试方法，CLI 112 方法、全量 609 方法（1 既有 skip）通过；未实机。
+
 提供 `python -m cli` 的命令处理器。新职位和未读 HR 命令负责加载已解析配置、检查各自启动合同、绑定调用方给出的设备 serial 和格式化状态 JSON；业务顺序分别由工作流模块实现。
 
 ## 文件索引

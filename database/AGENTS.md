@@ -6,6 +6,8 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 
 ## 目录职责
 
+2026-12-11 新增只读 `pending_followup_target(conn, followup_id)`：按待办主键返回 `message_key`/`conversation_key`/`item_id`，仅命中 `hr_followup` + `subject_type=message` + `action_result=pending`，非法主键返回 `inbox_followup_id_invalid`，查询失败转 `inbox_query_failed`。供 `inbox dismiss --followup-id` 精确关闭同会话较早待办；不新增表列或迁移。离线验证，未实机。
+
 提供 job-agent 的 SQLite 数据模型、表结构、事务和查询接口，供动作与工作流模块复用。
 
 ## 当前结构

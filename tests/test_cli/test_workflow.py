@@ -2439,5 +2439,85 @@ class TestInboxSupplement(unittest.TestCase):
             self.assertEqual(profile_path.read_bytes(), after)
 
 
+class TestInboxDismissByFollowupId(unittest.TestCase):
+    """Inbox dismiss 可按待办主键精确关闭同会话中的单条待办。"""
+
+    def _database(self, path: Path) -> tuple[int, int]:
+        """建立同一入站消息上的两条 pending 待办，返回两条待办主键。"""
+        connection = open_db(path)
+        now = "2026-12-11T10:00:00+08:00"
+        connection.execute(
+            "INSERT INTO hr_conversations (conversation_key, platform, contact_name, created_at, updated_at) VALUES ('conv-1', 'boss', '合成人员', ?, ?)",
+            (now, now))
+        connection.execute(
+            "INSERT INTO hr_messages (message_key, conversation_key, platform, direction, message_type, content, observed_at) VALUES ('message-1', 'conv-1', 'boss', 'inbound', 'text', '合成聊天正文不可输出', ?)",
+            (now,))
+        connection.execute(
+            "INSERT INTO operation_records (operation_id, platform, workflow_id, started_at) VALUES ('op-1', 'boss', 'unread_hr', ?)",
+            (now,))
+        first = connection.execute(
+            "INSERT INTO workflow_decisions (operation_id, workflow_id, decision_type, subject_type, subject_key, decision_value, action_result, created_at, updated_at) VALUES ('op-1', 'unread_hr', 'hr_followup', 'message', 'message-1', ?, 'pending', ?, ?)",
+            (json.dumps({"version": 1, "state": "pending", "reason_codes": ["attachment_action_requires_todo"]}), now, now)).lastrowid
+        second = connection.execute(
+            "INSERT INTO workflow_decisions (operation_id, workflow_id, decision_type, subject_type, subject_key, decision_value, action_result, created_at, updated_at) VALUES ('op-1', 'unread_hr', 'hr_followup', 'message', 'message-1', ?, 'pending', ?, ?)",
+            (json.dumps({"version": 1, "state": "pending", "reason_codes": ["unknown_action"], "unknown_action_type": "unread_wechat_entry"}), now, now)).lastrowid
+        connection.commit()
+        connection.close()
+        return int(first), int(second)
+
+    def _state(self, path: Path) -> dict[int, str]:
+        """读取两条待办当前状态，不含正文。"""
+        connection = open_db(path, initialize=False, create=False)
+        rows = {int(row[0]): str(row[1]) for row in connection.execute(
+            "SELECT id, action_result FROM workflow_decisions WHERE decision_type='hr_followup'")}
+        connection.close()
+        return rows
+
+    def test_dismiss_followup_id_closes_only_that_followup(self):
+        """指定 followup_id 只关闭目标待办，同会话另一条仍保持 pending。"""
+
+        (Path.cwd() / "data").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            db_path = Path(directory) / "synthetic.sqlite3"
+            first, second = self._database(db_path)
+            with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))):
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    code = main([
+                        "inbox", "dismiss", "--followup-id", str(first),
+                        "--reason", "附件待办核对关闭",
+                    ])
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["followup_id"], first)
+            self.assertEqual(payload["counts"], {"selected": 1, "dismissed": 1})
+            self.assertEqual(self._state(db_path), {first: "dismissed", second: "pending"})
+
+            with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))):
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    code = main(["inbox", "dismiss", "--followup-id", str(first), "--note", "重复关闭"])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(stdout.getvalue())["reason"], "inbox_followup_unavailable")
+            self.assertEqual(self._state(db_path), {first: "dismissed", second: "pending"})
+
+    def test_dismiss_requires_exactly_one_target(self):
+        """item 与 followup_id 同时给出或都不给出时按参数错误拒绝。"""
+
+        (Path.cwd() / "data").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            db_path = Path(directory) / "synthetic.sqlite3"
+            first, _second = self._database(db_path)
+            for arguments in (
+                ["inbox", "dismiss", "conv-1", "--followup-id", str(first), "--note", "歧义"],
+                ["inbox", "dismiss", "--note", "缺少目标"],
+            ):
+                with self.subTest(arguments=arguments), patch(
+                    "cli.main.load_settings", return_value=Settings(db_path=str(db_path))), patch(
+                    "sys.stdout", new_callable=StringIO) as stdout:
+                    code = main(arguments)
+                self.assertEqual(code, 2)
+                self.assertEqual(
+                    json.loads(stdout.getvalue())["reason"], "inbox_dismiss_target_invalid")
+
+
 if __name__ == "__main__":
     unittest.main()

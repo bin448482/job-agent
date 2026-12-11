@@ -670,6 +670,33 @@ def pending_followups_for_conversation(
         raise _inbox_error("inbox_query_failed", error) from None
 
 
+def pending_followup_target(
+    conn: sqlite3.Connection, followup_id: int,
+) -> dict[str, Any] | None:
+    """按 followup 主键返回可关闭目标的会话与 item 键；非 pending 返回 None。"""
+    if type(followup_id) is not int or followup_id <= 0:
+        raise InboxQueryError("inbox_followup_id_invalid")
+    try:
+        row = conn.execute(
+            """SELECT wd.subject_key, m.conversation_key
+               FROM workflow_decisions AS wd
+               JOIN hr_messages AS m ON m.message_key = wd.subject_key
+               WHERE wd.id = ? AND wd.decision_type = 'hr_followup'
+                 AND wd.subject_type = 'message' AND wd.action_result = 'pending'""",
+            (followup_id,),
+        ).fetchone()
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
+    if row is None:
+        return None
+    return {
+        "followup_id": followup_id,
+        "message_key": str(row["subject_key"]),
+        "conversation_key": str(row["conversation_key"]),
+        "item_id": str(row["conversation_key"]),
+    }
+
+
 def has_pending_followup_for_ref(
     conn: sqlite3.Connection, ref: Any,
 ) -> dict[str, bool | int]:

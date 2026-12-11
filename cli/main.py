@@ -132,7 +132,9 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     inbox_show.add_argument("--format", choices=["text", "json"], default="text", help="输出详情或单行 JSON（含正文）")
     inbox_show.set_defaults(handler=inbox_command)
     inbox_dismiss = inbox_subparsers.add_parser("dismiss", help="关闭选定的具体待办，保留原因审计")
-    inbox_dismiss.add_argument("item", help="精确 item_id 或 conversation_key，不接受展示组")
+    inbox_dismiss.add_argument("item", nargs="?", help="精确 item_id 或 conversation_key，不接受展示组")
+    inbox_dismiss.add_argument("--followup-id", type=int,
+                               help="按待办主键精确关闭；省略 item 时使用")
     inbox_dismiss.add_argument("--reason", "--note", dest="reason", required=True,
                                help="关闭原因，仅写本地审计")
     inbox_dismiss.set_defaults(handler=inbox_command)
