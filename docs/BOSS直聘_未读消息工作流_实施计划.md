@@ -1326,3 +1326,15 @@ CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_
 - 会话定位、打开（含丢点击重试）、采集、决策、视觉兜底跳过、简历动作已在真机走通；
 - 换微信未完成的原因是**模型调用超时**，不是点击或坐标问题；换电话、文字回复、附件确认语、拒绝删除均未实测；
 - 目标模式整体**未通过实机验收**；本轮未重试已超时的微信审核，未重放任何已发生动作。
+
+## 2026-12-11 目标模式已打开会话直接采集（离线修正，未实机验证）
+
+实机失败原因：BOSS 从后台恢复时已处于目标聊天页，但 `begin_capture_unread` 无条件调用要求消息列表起点的 `open_conversation`，触发 `unsupported_page`，之后因无匹配恢复动作而暂停。
+
+`begin_capture_unread(allow_read=True)` 现在先 `inspect_page`：当前为 CHAT 时用 `read_conversation(expected_ref=ref)` 完整核验身份，匹配后直接作为采集视图，不打开会话、不返回列表；仅当读取报 `identity_mismatch` 或 `identity_unavailable` 且确定无副作用时，先执行一次 `return_to("messages")`，再按原路径打开并读取目标。MESSAGES 仍走原列表打开路径；DIALOG 保留原有 `_call_with_recovery` 弹窗恢复。没有扩充恢复动作白名单。批量 `allow_read=False` 不走新增识页分支，仍先从列表打开再读取；其它错误原样传播，unknown 不重放，身份核验不放宽。
+
+在现有 `UnreadReplyEntryTests` 内新增 6 个测试方法、11 个参数场景，覆盖同一聊天直接读取、两种身份失败依序返回/打开/校验、消息列表打开、弹窗恢复、批量两种起点先打开，以及普通/unknown（含身份原因但可能已发生副作用）错误不重试。使用内存 SQLite 和合成假设备，无新增测试文件、无改写或删除旧测试。
+
+验证：`python -m unittest discover -s tests/test_workflows -q` 123 个方法通过；`python -m unittest discover -s tests -q` 511 个方法通过；`git diff --check` 无错误。
+
+本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或真实画像；本修正**未实机验证**，不宣称目标模式或未读整体通过实机验收。
