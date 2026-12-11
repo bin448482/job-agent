@@ -1,0 +1,190 @@
+# job-agent 回放语料库实施计划
+
+- 日期：2026-12-11
+- 来源：`docs/job-agent_开发效率_复盘.md` 第 1 条建议（2026-12-11 讨论确认三档拆分），及四份只读调研（本机忽略目录 `data/analysis/replay/`）：
+  - `w1-device-surface.md`：Device 接口面与注入链
+  - `w2-corpus.md`：真机语料盘点与 catalog 格式
+  - `w3-test-harness.md`：测试替身清算与迁移方案
+  - `w4-pure-functions.md`：可离线回放逻辑与覆盖边界
+- 性质：实施计划。本文不改任何生产代码、不新增运行逻辑或安全门槛；回放通过不构成任何工作流实机验收结论。
+
+## 一、决策摘要
+
+1. **注入点在 `Device` 一侧，不在 workflow→业务动作一侧。** workflow 抽象动作、`BossActions(device)` 抽象设备、测试 `_FakeDevice` 快照序列均已存在，缺的是真实数据保真。注入到动作层输出会绕过 `actions/boss/` 内的解析/身份代码（历史上 `identity_mismatch` 等问题所在层），没有价值。
+2. **三档分工，按序实施**：档 1 单帧静态语料（主价值，先做）→ 档 2 只读 `ReplayDevice`（次价值）→ 档 3 虚拟状态转移的完整动作回放（有门槛的可选项）。真机兜底不可替代：tap 到达、动画时序、输入法、发送/删除真实副作用只能真机验证（W4 第 6 节清单）。
+3. **第一版 `ReplayDevice` 只读**：实现全部 13 个 `Device` Protocol 成员，5 个读方法正常返回配对帧数据，8 个写方法明确抛结构化错误 `replay_write_unsupported`（`effect_may_have_occurred=False`），不静默成功、不抛 `NotImplementedError`、不继承真实 ADB 类（W1 第 5.1 节）。
+4. **不新增正式 CLI 入口**：CLI 五处构造点均直接使用 `AndroidAdbDevice`，无 device 注入参数（W1 第 2 节）。第一版由离线调用端自构 `BossActions(replay_device)`；正式 `cli --replay` 另行设计，不在本计划 scope。
+5. **语料与期望只留本机**：真实 XML/截图留在已被忽略的 `data/acceptance/`，catalog 只存相对路径与结构化标签，仓库只提交测试代码（断言结构与相对关系，不写真实姓名、公司、聊天正文）。
+
+## 二、基线与口径更正
+
+复盘统计与本次四份调研的实测存在三处出入，本计划以调研实测为准，复盘文档同步更正替身计数：
+
+| 项 | 复盘原记 | 调研实测（2026-12-11） | 本计划采用 |
+|---|---|---|---|
+| `_FakeDevice` 类数 | 6 | **5**（jobs、navigation、messages、cleanup、evidence）；`tests/test_workflows/test_workflows.py` 只有 fake actions/context，非设备类 | 5 |
+| 验收目录 / XML | 90 个 / 658 份 | **91 个目录、2,219 文件、665 XML / 690 PNG**（W2；W3 文件元数据计数一致）。差额为统计时点新增运行 | 665，注明时点 |
+| XML 可用性 | 未拆分 | 665 中 **29 份解析失败**，636 份可按结构分类：列表 269、聊天 71、详情 32、弹窗 23、筛选面板 6、其它/未识别 235（W2 第 3 节，互斥优先级近似分类） | 按此拆分使用 |
+| 全量测试基线 | 未记录耗时 | 根目录 discovery 实测 **449 tests、36.512 秒通过**；`tests/test_workflows`（14）与 `tests/test_database`（6）因所在子目录无 `__init__.py` 未被根 discovery 递归发现，文件内合计 469（W3 第 2 节） | 449 为基线；发现规则缺口不在本计划 scope，单列观察项 |
+
+另两项结构性实测决定方案形态：
+
+- **配对命名不唯一**，三种取证生产者模板不同（W2 第 2、4 节）：B1 为 `<operation_id>-attempt<N>-before/after.xml/.png`；清理删除为 `<phase>-ui.xml` + `<phase>-screen.png` + `foreground.json`；未读为序号-阶段子目录内的 `ui.xml` / `screen.png` / `foreground.json`。精确同 stem 配对仅 182 对，按 `-ui/-screen` 尾缀归一后同一目录可配对 613 份；至少 52 份 XML 无配对 PNG、PNG 多 77 份。目录内 61 个双格式目录中 39 个 XML/PNG 数量相等且可一对一匹配，其余不得由"同目录"推断同时刻配对。
+- **读动作存在条件写分支**：`read_job_detail` 在可滚动容器时会调用滑动手势（`actions/boss/jobs.py:708` 的 `_gesture`），不是保证只读（W1 第 5.1 节）。第一版详情字段验证走非滚动帧的 `_detail_values` / `_make_detail` 解析路径，不改 XML 掩盖滚动分支。
+
+## 三、目标架构
+
+```mermaid
+flowchart TD
+    A["data/acceptance 真实证据帧<br/>三生产者模板，配对状态显式标注"] --> B["catalog.json 本地清单<br/>相对路径 + 结构化标签 + 配对状态"]
+    B --> C["tests/replay loader 校验<br/>帧完整性 / 配对 / 标签置信度"]
+    C --> D1["档1 单帧静态解析<br/>_classify_ui / parse_conversation_list<br/>_view_from_xml / 身份与候选判定"]
+    C --> D2["档2 只读 ReplayDevice<br/>BossActions 读动作<br/>inspect_page / read_job_list<br/>read_conversation_list / read_conversation"]
+    D1 --> E["离线断言：页面类 / 字段存在性<br/>身份三态 / unread 三态 / 筛选来源"]
+    D2 --> E
+    E --> F{"全绿?"}
+    F -- "否" --> G["离线改解析或判定<br/>重跑全库"]
+    G --> D1
+    F -- "是" --> H["可选档3：虚拟状态转移<br/>仅对已有完整帧序列的 1-2 个动作"]
+    H --> I["真机<br/>仅验证时序与真实副作用"]
+```
+
+要点：
+
+- 新增代码全部位于测试侧 `tests/replay/`，不进入 `actions/device/` 生产包，避免把替身 shipped 进运行时，也避免触发设备层扩展的四步流程。将来若要正式 CLI 回放，按设备层扩展规范另行申请，不预留参数。
+- `ReplayDevice` 与现有 5 个 `_FakeDevice` 并存：旧替身继续覆盖动作时序、错误注入与编排分支；回放只替换"真实 XML 结构导致的解析结果"这一类断言（W3 第 4 节迁移原则）。
+
+## 四、Catalog 设计
+
+在 W2 第 6 节提案基础上增加帧完整性与标签置信度字段。catalog 文件放本机忽略目录 `data/analysis/replay/catalog.json`，由离线构建脚本扫描 `data/acceptance/` 生成，禁止手工把真实内容写进任何字段：
+
+- `run` 层：`run_id`（随机/合成标识）、`scenario`（业务场景枚举）、`source_dir`（相对路径）、`producer`（`b1_open | cleanup_delete | unread_visual`）、`device_profile`（屏幕尺寸数组）。
+- `frame` 层：`frame_id`、`seq`、`files.xml/png`（相对路径，缺失为 `null` 并填 `missing_reason`）、`foreground`（package/activity，来自同阶段 `foreground.json`，无则 `null`）、`pair_status`（`paired | xml_only | png_only | parse_failed`）、`page_type`（`messages | detail | chat | filter | dialog | other`）、`label_confidence`（`confirmed | inferred`，见下）、`boundary`（`step_id / phase / is_step_start / is_step_end`）、`next_transition`。
+- **配对规则按 producer 分别实现**（B1 的 before/after stem、cleanup 的 `-ui/-screen` 阶段名、unread 的序号子目录），无法确证同时刻的一律标 `xml_only`/`png_only` 单帧可用、不参与配对断言；29 份解析失败帧标 `parse_failed`，只作负例统计，不进入正例断言。
+- **标签置信度分级**：`inferred` 标签由结构标记自动生成（W2 第 3 节的 resource-id/class 规则），仅要求解析不崩、返回 `PageState`；`confirmed` 标签经人工看图确认后才做严格字段断言。禁止用自动标签当严格期望——"其它/未识别"235 份不得默认归类为某个页面。
+- 同一会话的相对关系（两帧身份相等、角色后缀剥离后相等）用匿名 `session_group_id` 关联，不存身份原文。
+
+## 五、分阶段实施
+
+每阶段给出交付文件、验收命令与完成判据。离线阶段不运行设备、ADB、LLM，不写正式业务库。
+
+### 阶段 0：目录骨架与 catalog 构建器（前置）
+
+- 新增 `tests/replay/__init__.py`（根 discovery 递归发现子目录的必要条件，W3 第 4 节实测）、`tests/replay/catalog.py`（catalog 数据结构、加载校验、按标准跳过逻辑）。
+- 离线构建脚本扫描语料生成 `catalog.json`，输出计数报告：总帧数、各 `pair_status` 计数、各 `page_type` 计数、`parse_failed` 数；报告只含计数与相对路径类别，不含正文。
+- 验收：`python -m unittest tests.replay.test_catalog` 通过；语料存在时构建成功，语料缺失时测试显式 `skip` 并报告 skipped（不静默零测试算绿）。
+
+### 阶段 1：单帧静态语料（档 1，主价值）
+
+按 W3 迁移顺序逐域新增回放断言，只调用纯解析/判定函数，不经设备：
+
+1. **识页**（`test_page_replay.py`）：对 `confirmed` 标签帧断言 `_classify_ui(package, activity, xml).kind`；对 `inferred`/`other` 帧只断言不崩且返回 `PageState`。弹窗 vs 内嵌卡帧做正反例配对。
+2. **职位列表/详情**：对列表帧断言 `parse` 路径的结构（卡片计数、字段存在性、身份三态）；详情帧走非滚动帧解析路径（`_detail_values` / `_make_detail`），不覆盖滚动分支。
+3. **会话列表与聊天正文**：列表帧断言行结构、身份唯一/歧义、未读三态（XML 角标证据；像素角标只在真实配对 PNG 时断言，合成空白图路径继续由旧 fake 覆盖）；聊天帧断言 `_view_from_xml` 的方向/类型/节点顺序结构，不复述正文。
+4. **筛选/恢复/清理候选**：只做候选与状态解析断言（含筛选面板 6 帧、弹窗候选、清理目标行候选与确认框结构判定），**不执行删除、不点击**。
+
+完成判据：每域的 `confirmed` 帧严格断言全绿；`inferred` 帧与 `parse_failed` 帧计数与报告一致；断言输出只含 fixture ID、类别与原因码。
+
+### 阶段 2：只读 `ReplayDevice`（档 2）
+
+- 新增 `tests/replay/device.py`：实现 13 个协议成员。读方法从当前帧返回 XML、配对 PNG、 `ForegroundApp`、`ScreenSize`、`get_state`；实例携带 `trace` 与 `device_alias` 等 `BossActions` 所需属性（基线见现有 fake 的构造约定）。**不继承 `AndroidAdbDevice`**（W1 第 5.1 节：继承后遗漏写方法可能穿透到真实 transport）。
+- 写方法（`launch_app/tap/swipe/long_press/input_text/prepare_text_input/restore_text_input/press_key`）抛 `DeviceOperationError(reason="replay_write_unsupported", effect_may_have_occurred=False)`，并记录调用供断言"零真实派发"。
+- 帧选择语义（W1 第 6 节）：第一版为**固定帧模式**——调用端显式选定帧，重复读取返回同一帧，避免 foreground 预读、重复 dump、尺寸缓存产生游标错位。帧绑定按"一次观测"的原子单位（XML+PNG+前台+尺寸同出自一帧），任何 getter 都不擅自推进。
+- 可离线覆盖的动作面：`inspect_page`、`read_job_list`、`read_conversation_list`、`read_conversation`、`capture_recovery_evidence` 及直接解析函数（facade 位置见 W1 第 5.1 节）。涉及条件写分支的动作（如可滚动帧的 `read_job_detail`）在固定帧下按真实错误路径失败，禁止改帧掩盖。
+- 完成判据：上述读动作在 `confirmed` 配对帧上离线跑通；写调用全部以结构化错误拒绝且 `effect_may_have_occurred=False`；无 ADB 子进程、无网络。
+
+### 阶段 3：虚拟状态转移（档 3，有门槛可选项）
+
+仅当某动作已有完整帧序列（含中间的未变化帧）且确需验证其内部轮询/重试分支时才做，逐动作单独设计，第一批候选不超过两个（筛选面板轮询、`open_conversation` 有界重试）：
+
+- 在离线包装层维护 `(当前帧, 写操作归一化签名) → 下一帧` 转移表，签名只用操作类别与目标区域类别，不含真实输入正文；转移不匹配报回放序列错误。
+- 虚拟写成功只允许在显式开关 `allow_virtual_transitions=True` 的测试实例上开启，默认关闭；所有虚拟调用仍记日志。
+- 不改 `Device` Protocol（不加 begin/end action 成员），不改 workflow 与业务合同。
+
+### 阶段 4：workflow 离线预演（试点）
+
+- 选一条路径最短的链路试点（建议 `unread-reply` 单条只读段，或清理的只读扫描段）：`ReplayDevice` + 临时 SQLite 库 + 假 LLM transport，离线检查路由、授权门、审计顺序与点击上限计数。
+- 阶段 2–3 未完成前不做此阶段；不使用正式 CLI（无注入点），由测试调用端构造依赖。
+- 完成判据：预演只断言编排与计数结论；发送/删除等副作用步骤只核对"应派发参数"，不宣称真实效果。W4 的 6/8 是建成 harness 后的可离线执行潜力，不是当前覆盖率，试点报告须按此口径表述。
+
+## 六、测试接入与迁移顺序
+
+- 发现规则：`tests/replay/` 必须含 `__init__.py`，否则根 discovery 不递归。已知 `tests/test_workflows/`、`tests/test_database/` 缺 `__init__.py` 因此 20 个方法未被根 discovery 发现——这是既有问题，本计划只记录、不顺带修复，避免扩大变更面。
+- 缺语料策略：类级 `@unittest.skipUnless` 检查仓库根下 `data/acceptance` 存在且含 XML；缺失时报告 skipped。skip 或零测试不算覆盖通过（W3 第 5 节）。
+- 迁移顺序（W3 第 4 节）：先只留骨架跑通识页 → 职位解析 → 会话列表/未读筛选解析 → 页面/筛选/删除候选解析 → 逐文件把"真 XML 结构导致的解析结果"断言换成回放 fixture。旧 fake 保留时序与注错覆盖；CLI evidence 的合成设备、workflow 层 fake actions、doctor 的 ADB 子进程 stub 各自留在原层，不并入回放。
+- 每步验证：对应 replay 子集测试、原测试文件、根 discovery 全量；并更新 `tests/AGENTS.md` 索引一一对应。
+
+## 七、断言与隐私规则
+
+| 类别 | 应断言 | 不应断言 |
+|---|---|---|
+| 解析（识页/字段） | manifest 页面类、字段存在性、结构归属、保守缺项/重复状态 | 真实姓名、公司、职位、预览、号码、时间原文 |
+| 身份（会话/职位） | same/mismatch/ambiguous/unavailable、唯一性、稳定键优先、证据来源 | 把姓名/公司字符串写进期望、黄金数据或失败消息 |
+| 决策（未读/筛选/路由） | unread 三态、filter active/source、route/hold/skip 类别与原因码、写调用数为 0 | 真实 HR 意图、由头像颜色或外发回执推断已读、对真实语料执行点击/输入/发送/删除 |
+
+流程约束：
+
+- 真实帧与 catalog 只留本机忽略目录；提交进仓库的只有测试代码与结构化期望逻辑，提交前按项目第六节做暂存区隐私检查。
+- 失败输出限 fixture ID、类别、原因码；不打印 XML、截图路径正文、身份字段。
+- 每次授权真机校准结束时，问题帧按第三节模板补入语料并先标 `inferred`，人工确认后升 `confirmed`。
+
+## 八、补录清单（按 W2 第 5 节优先级）
+
+| 优先级 | 补录内容 | 说明 |
+|---|---|---|
+| P0 | 输入框聚焦、IME 切换前后、输入后核验、IME 恢复 | 缺稳定阶段边界，影响"只输入一次"验证 |
+| P0 | 发送点击前后、发送结果核验、unknown 现场 | 须区分未点击/已点击未核验/已核验 |
+| P0 | 返回列表、筛选应用/扫描/恢复前后 | 明确页面转换与筛选恢复边界 |
+| P1 | 清理删除 before/menu/confirmation/after 四阶段全套（含 unknown） | 现有多个 run 只有截图/JSON 无成套 XML |
+| P1 | 顶部三入口完整序列（入口/弹窗/取消或确认/动作后） | 现有仅少量人工样本 |
+| P1 | 筛选展开/选项/应用/关闭/恢复视口 | 筛选结构帧仅 6 份，场景稀少 |
+| P2 | 新职位从列表到沟通的完整业务边界 | B1 点击帧多但未串成一个 run |
+| P2 | loading、未知弹窗、导航 timeout、权限阻断等失败态 | 避免只回放理想路径 |
+
+补录在用户授权的实机运行时按现有取证模板同阶段保存 XML+PNG+前台信息，离线入库，不改生产取证代码。
+
+## 九、验证与验收标准
+
+- 阶段 0–2 的每一步：定向测试（`python -m unittest tests.replay.<module>`）+ 根 discovery 全量；以 W3 基线 449 tests / 36.5 秒为参照，新增用例耗时应保持同量级（单帧解析为毫秒级，全库扫描在秒级）。
+- 离线测试环境断言：无 ADB 子进程、无设备连接、无 LLM 网络调用、无正式业务库写入（临时库除外）。
+- 阶段完成判据按第五节逐阶段定义；"语料缺失 skip 数"与"strict 全绿帧数"须在阶段报告中分别给出，不得用 skip 冒充通过。
+- 本计划全部完成也只证明解析/决策逻辑对历史真实页面的回归能力；任何工作流是否通过仍以实机验证为准。
+
+## 十、工作量、风险与非目标
+
+### 工作量估算（W3 第 6 节口径，含本计划补充项）
+
+| 项 | 估时 |
+|---|---|
+| 阶段 0：catalog 构建器、配对规则、跳过策略 | 0.5–1 天 |
+| 阶段 1：单帧语料四域断言（含标签确认） | 1–2 天 |
+| 阶段 2：只读 ReplayDevice 与读动作覆盖 | 0.5–1 天 |
+| 迁移收尾、全量验证、索引同步 | 1–2 天 |
+| 阶段 3（可选，有门槛）：虚拟状态转移逐动作设计 | 每动作 0.5–1 天 |
+| 阶段 4（可选）：workflow 预演试点 | 1 天 |
+
+阶段 0–2 合计约 3–6 个工作日；标签人工确认与结构变体整理是主要不确定项。阶段 3–4 不在首批承诺内，达成里程碑门槛后再排期。
+
+### 三项最大风险（W3 第 6 节）与缓解
+
+1. **语料隐私外泄**：gitignore 不保护测试日志与失败输出。缓解：catalog 只存路径与结构标签，断言与日志格式按第七节，提交前暂存区检查。
+2. **语料缺失假绿**：新克隆/worktree 无语料时测试 skip。缓解：显式 skip 并单独报告覆盖计数；本机完整验证与缺语料的 CI 行为分别表述。
+3. **回放与真机漂移**：静态帧不含动画、时序与转场。缓解：档 1–2 只验解析与只读分支；时序/副作用继续由旧 fake 与真机覆盖；帧序列不完整时不强行进档 3。
+
+另需注意的已知边界：`read_job_detail` 等读动作的条件写分支、筛选失败收尾路径中的 BACK、删除路径中再次读页等都包含写操作，只读回放会按真实错误路径失败，需在断言中如实按期望失败路径处理，不得为求绿放宽业务合同（W1 第 5.2 节全表）。
+
+### 非目标（本计划明确不做）
+
+- 不改生产代码（`actions/`、`workflows/`、`cli/`、`doctor/`、`llm/`）与业务合同、授权与 unknown 语义。
+- 不新增正式 CLI 的 `--replay` 或任何设备注入参数；不给 `Device` Protocol 加动作级成员。
+- 不做动作层录制结果替换（绕过解析）、不追求以 fake 数量减少为目标、不顺带修复 discovery 缺口。
+- 不复制真实语料进 `tests/testdata/`（该目录只允许纯合成黄金数据），不设置"语料缺失即 CI 失败"的门槛。
+
+## 十一、里程碑顺序
+
+1. M0 阶段 0：`tests/replay/` 骨架 + catalog 构建器 + 缺语料 skip 验证。
+2. M1 阶段 1 前两域：识页 + 职位列表/详情单帧断言（含详情非滚动路径）。
+3. M2 阶段 1 后两域：会话列表/聊天正文 + 筛选/恢复/清理候选解析断言。
+4. M3 阶段 2：只读 `ReplayDevice` + 五个读动作面离线跑通，写拒绝合同验证。
+5. M4 迁移收尾：逐文件迁移纯解析断言、全量回归、索引同步；补录 P0 帧（需另行授权实机）。
+6. M5（门槛后）：阶段 3 虚拟状态转移（≤2 个动作）与阶段 4 workflow 预演试点，单独排期评审。

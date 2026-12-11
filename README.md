@@ -162,3 +162,4 @@ python -m unittest discover -s tests -v
 - [BOSS 新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)：工作流合同、实现状态、实机证据和未完成项。
 - [配置说明](config/AGENTS.md)：`.env` 配置项及校验约束。
 - [开发效率复盘](docs/job-agent_开发效率_复盘.md)：七天提交规模、真机实验密度与耗时统计，根因分析与改进建议。
+- [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md)：把真机 XML 证据变成离线语料的详细方案，单帧为主、只读 ReplayDevice 为辅。

@@ -86,7 +86,7 @@
 
 - 注入点已存在：`actions/device/interface.py` 的 `Device` Protocol（第 68 行）。
 - 语料已存在：`data/acceptance/` 下 658 份真实 XML、687 张截图。
-- 但现状是：`tests/` 中存在 **6 份各自手写的 `_FakeDevice`**（`test_boss_jobs.py`、`test_boss_messages.py`、`test_boss_navigation.py`、`test_boss_cleanup.py`、`test_new_jobs_evidence.py`、`test_workflows.py`），XML 全部为手工合成串。
+- 但现状是：`tests/` 中存在 **5 个各自手写的 `_FakeDevice` 类**（`test_boss_jobs.py`、`test_boss_messages.py`、`test_boss_navigation.py`、`test_boss_cleanup.py`、`tests/test_cli/test_new_jobs_evidence.py`；2026-12-11 W3 调研更正：`test_workflows` 只有 fake actions/context，非设备类），XML 全部为手工合成串。
 - 检索 `tests/` 中的 `fixture` / `replay` / `recorded` / 真实 XML 路径：**零命中**。
 
 结论：任何身份匹配、识页、未读判定、筛选状态判定的改动，都只能上真机验证。**问题已经被真机暴露过一次，却在下一次改动时重新付一次实验成本。**
@@ -134,7 +134,7 @@
 
 配套动作：
 
-- 将 6 份各自手写的 `_FakeDevice` 收敛为 1 份共享实现加少量场景覆盖（序列骨架已有，换数据源即可）。
+- 将 5 个各自手写的 `_FakeDevice` 的纯解析断言逐步迁到回放语料（动作时序与注错用例保留原替身），完整设计见 `docs/job-agent_回放语料库_实施计划.md`。
 - 此后解析、身份、识页、未读判定、筛选判定的改动先离线跑真实语料，只有涉及副作用与时序的结论才上真机。
 
 预期效果（修正后的口径）：纯解析/判定类问题不再消耗设备实验，反馈回路回到秒级；但这只覆盖确定性逻辑层，时序与副作用类问题（历史上同样占相当比例）仍需真机，且单帧语料已过期的问题不会被发现，语料需随 App 页面变化持续补录。不宣称"解决所有迭代提速"，只宣称解决其中解析与判定这一类。
