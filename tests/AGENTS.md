@@ -34,6 +34,7 @@
 
 - `test_doctor/`：doctor 数据类、独立 ADB 诊断复用只读合同及运行期故障分类；目录索引见 tests/test_doctor/AGENTS.md。
 - `replay/`：回放语料测试目录，阶段 0 已实施（catalog 模型与 loader、三类 producer 的离线构建器、合成回归）；语料与 catalog 只留本机忽略目录，缺语料显式 skip，回放全绿不等于实机验收。目录索引见 tests/replay/AGENTS.md。
+- `test_replay_gate.py`：回放门禁的纯逻辑测试——暂存文件相关性判定、unittest 输出摘要解析、钩子内容与卸载保护；不跑子进程、不碰真实 hooks。
 - `testdata/hr_reply_golden.json`：长期维护的纯合成 HR 意图黄金数据；不含真实聊天、个人资料、凭据或 `data/` 内容。四例曾写入的 `decision_pending` 从 `expected.response_mode` 移除，保留为案例策略注记，不属于生产模式枚举；候选人拒绝需同时锚定目标入站和拒绝出站消息，未配置档期事实不得作为可答画像输入；2026-12-06 组合面试/薪资案例按各自事实边界核对并列出两个缺失事实键，此数据是工作流临时检查规则的精确例外，不是通过结论。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。

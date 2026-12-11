@@ -35,6 +35,10 @@
 
 - `python -m tests.replay.build_catalog`
 - `python -m tests.replay.prescreen --limit 60`（离线预筛；先探测 1 帧，失败即停，不写标签）
+- `python -m tests.replay.prescreen --write-audit-sheet <path>`（导出待审计清单，不调用模型）
+- `python -m tests.replay.prescreen --promote-audited --sample-size N --errors M`（按 10% 且不少于 10 帧、错误率 ≤2% 的规则升格）
+- `python scripts/replay_gate.py [--staged|--full]`（回放门禁；`--staged` 供 pre-commit 使用）
+- `python scripts/install_git_hooks.py [--hooks-dir PATH|--uninstall]`（安装/移除本地 pre-commit 钩子）
 - `python -m unittest tests.replay.test_catalog -v`
 - `python -m unittest discover -s tests -v`（根 discovery）
 
