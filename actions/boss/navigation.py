@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from actions.device.interface import DeviceError, DeviceKey
 
+from ._xml import _parse_bounds
 from .types import BossActionError, JobsSource, NavigationTarget, PageKind, PageState
 
 if TYPE_CHECKING:
@@ -371,7 +372,7 @@ def _tap_points(ui_xml: str, label: str) -> tuple[tuple[int, int], ...]:
 def _chat_back_point(ui_xml: str | None) -> tuple[int, int] | None:
     """从当前聊天 XML 定位唯一可见可点击的头返回，排除消息流和无效边界。"""
 
-    from . import messages, shortcuts
+    from . import shortcuts
 
     try:
         root = ET.fromstring(ui_xml)
@@ -389,7 +390,7 @@ def _chat_back_point(ui_xml: str | None) -> tuple[int, int] | None:
             current = parents.get(current)
         if current is not None:
             continue
-        bounds = messages._parse_bounds(node.get("bounds"))
+        bounds = _parse_bounds(node.get("bounds"))
         if bounds is not None:
             candidates.append(bounds)
     if len(candidates) != 1:
@@ -861,8 +862,6 @@ def _select_notification_jobs_tab(
 ) -> None:
     """仅在通知已打开的综合列表中选择唯一新职位标签，不猜测未暴露的selected。"""
 
-    from .messages import _parse_bounds
-
     root = ET.fromstring(ui_xml)
     parents = {child: node for node in root.iter() for child in node}
     labels = [node for node in root.iter() if node.get("text", "").strip() == "新职位"
@@ -884,8 +883,6 @@ def _select_notification_jobs_tab(
 
 def _notification_title_points(ui_xml: str) -> tuple[tuple[int, int], ...]:
     """定位消息列表内通知标题文本，避开头像等行内死区。"""
-
-    from .messages import _parse_bounds
 
     try:
         root = ET.fromstring(ui_xml)
