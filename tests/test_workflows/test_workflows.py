@@ -2308,6 +2308,128 @@ class UnreadReplyEntryTests(unittest.TestCase):
                     call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
                 ])
 
+    def _capture_node_fixture(self):
+        """用内存业务库和合成设备装配正式采集节点，保留真实身份与快照处理。"""
+
+        ctx, row, _, actions = self._capture_fixture(PageKind.CHAT)
+        actions.boss_package = "com.hpbr.bosszhipin"
+        actions.read_conversation.return_value = replace(_view([
+            _message("synthetic-inbound", MessageDirection.INBOUND, "合成问题"),
+        ], tail=True, top=True), ref=row.ref)
+        runtime = _visual_runtime(actions=actions)
+        runtime.ctx = ctx
+        runtime.recovery.update(attempts=0, events=[])
+        runtime.ui_recovery = SimpleNamespace(
+            begin_target=MagicMock(), recovery_inflight=False, action_count=0,
+            budget=2, attempts=0, evidence_count=0, evidence_root=Path("synthetic"),
+            device_failure_plan=MagicMock(return_value=(None, "recovery_plan_no_action")),
+        )
+        runtime.journal = MagicMock()
+        state = {
+            "target_conversation": self.CONVERSATION_KEY,
+            "candidate": unread_graph._summary_payload(row),
+        }
+        return unread_graph._UnreadGraphNodes(runtime), state, actions
+
+    def test_open_capture_success_clears_stale_recovery_and_runs_readonly_branches(self):
+        """成功采集清除旧恢复请求；新运行与带旧恢复的状态均进入三路审核。"""
+
+        for stale in (False, True):
+            with self.subTest(stale=stale):
+                node, state, actions = self._capture_node_fixture()
+                if stale:
+                    state.update(
+                        recover_stage="open_capture", recover_reason="timeout",
+                        recover_expected_page="chat", recover_target_stage="open_capture",
+                        recover_device_failure={"stage": "open_capture", "reason": "timeout"},
+                    )
+                with patch.object(unread_graph, "capture_frame", return_value=_fake_frame()):
+                    state.update(node.open_capture(state))
+
+                self.assertEqual(state["capture_result"], "performed")
+                self.assertEqual(unread_graph._route_after_capture(state), [
+                    "review_context_frame", "infer_hr_intent", "review_top_entries_parallel",
+                ])
+                for field in ("recover_stage", "recover_reason", "recover_expected_page",
+                              "recover_target_stage", "recover_device_failure"):
+                    self.assertIsNone(state.get(field))
+                self.assertEqual(node.review_context_frame(state)["capture_review_result"]["status"], "ok")
+                with patch.object(node, "_decision_result", return_value={"status": "ok"}) as decide:
+                    self.assertEqual(node.infer_hr_intent(state)["hr_decision_result"]["status"], "ok")
+                decide.assert_called_once()
+                self.assertIn("top_entry_parallel_deferred", node.review_top_entries_parallel(state))
+                self.assertEqual(node.r.ui_recovery.attempts, 0)
+                node.r.journal.emit.assert_not_called()
+                actions.capture_recovery_evidence.assert_not_called()
+                actions.open_conversation.assert_not_called()
+                actions.return_to.assert_not_called()
+
+    def test_capture_review_hold_pauses_without_device_recovery(self):
+        """采集审核 hold 先记审核审计再暂停，既不恢复设备也不提交正式消息。"""
+
+        node, state, actions = self._capture_node_fixture()
+        with patch.object(unread_graph, "capture_frame", return_value=_fake_frame()):
+            state.update(node.open_capture(state))
+        node.r.settings = replace(node.r.settings, visual_review_mode="always")
+        node.r.visual.load_frame = MagicMock(return_value=_fake_frame())
+        with patch.object(node, "_review_readonly", return_value=("review-ref", _visual_result("hold"))), \
+                patch.object(node, "_review_payload", return_value={"route": "hold"}):
+            state.update(node.review_context_frame(state))
+        state.update(node.merge_conversation_results(state))
+        self.assertEqual(unread_graph._route_after_merge(state), "audit_capture_failure")
+        with patch.object(node, "_save_review", return_value=True) as save:
+            state.update(node.audit_capture_failure(state))
+        save.assert_called_once()
+        self.assertEqual(state["reason"], "capture_visual_not_confirmed")
+        self.assertEqual(state["terminal"], "paused")
+        self.assertEqual(unread_graph._route_after_serial_intent(state), "finalize")
+        self.assertIsNone(state.get("recover_stage"))
+        actions.capture_recovery_evidence.assert_not_called()
+        self.assertEqual(node.r.ctx.connection.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 0)
+
+    def test_capture_device_failure_still_requests_bounded_recovery(self):
+        """确定无副作用的读取错误仍请求受限恢复，unknown/身份错误保持暂停。"""
+
+        for reason, effect, eligible in (
+            ("timeout", False, True), ("timeout", True, False),
+            ("identity_mismatch", True, False), ("device_busy", False, False),
+        ):
+            with self.subTest(reason=reason, effect=effect):
+                node, state, actions = self._capture_node_fixture()
+                actions.read_conversation.side_effect = BossActionError(
+                    reason=reason, page=PageState(kind=PageKind.CHAT), trace_id=None,
+                    operation_id=node.r.ctx.operation_id, effect_may_have_occurred=effect,
+                )
+                state.update(node.open_capture(state))
+                if eligible:
+                    self.assertEqual(unread_graph._route_after_capture(state), "recover")
+                    node.r.journal.emit.assert_called_once_with(
+                        "recover.request", stage="open_capture", reason="timeout",
+                    )
+                    actions.capture_recovery_evidence.return_value = SimpleNamespace(
+                        page=PageState(kind=PageKind.CHAT),
+                    )
+                    with patch.object(unread_graph, "save_evidence", return_value="synthetic-ref"):
+                        state.update(node.recover(state))
+                    self.assertEqual(state["reason"], "recovery_plan_no_action")
+                    self.assertEqual(node.r.ui_recovery.attempts, 1)
+                    node.r.ui_recovery.device_failure_plan.assert_called_once()
+                    result = unread_graph._result_payload(
+                        node.r, state, resumed=False, created=True,
+                        checkpoint_file=Path("synthetic.sqlite3"),
+                    )
+                    self.assertEqual(
+                        (result["recover_stage"], result["recovery_reason"], result["recovery_attempts"]),
+                        ("open_capture", "timeout", 1),
+                    )
+                else:
+                    self.assertEqual(unread_graph._route_after_capture(state), "finalize")
+                    self.assertIsNone(state.get("recover_stage"))
+                    actions.capture_recovery_evidence.assert_not_called()
+                    node.r.journal.emit.assert_not_called()
+                actions.send_text.assert_not_called()
+                actions.delete_conversation.assert_not_called()
+
     def test_target_capture_opens_from_messages(self):
         """目标模式位于消息列表时仍打开目标并读取校验后的会话。"""
 
@@ -2415,7 +2537,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
         )
 
     def test_run_target_graph_starts_with_saved_conversation_and_fake_actions(self):
-        """目标图以关键字 ctx 启动，加载已保存会话并抵达假设备打开步骤。"""
+        """目标图续跑清除旧恢复控制，加载已保存会话并抵达假设备打开步骤。"""
 
         from database.models import HRConversation
 
@@ -2458,6 +2580,15 @@ class UnreadReplyEntryTests(unittest.TestCase):
                     Settings(), db_path=str(db_path),
                     trace_log_dir=str(Path(directory) / "logs"),
                 )
+                with unread_graph.checkpoint_session(db_path) as saver:
+                    graph = unread_graph.build_unread_graph(_visual_runtime(), saver)
+                    graph.update_state(unread_graph.graph_config("op-target-startup"), {
+                        "stage": "recover", "status": "paused", "finished": True,
+                        "terminal": "paused", "recover_stage": "open_capture",
+                        "recover_expected_page": "chat", "recover_reason": "timeout",
+                        "recover_target_stage": "open_capture",
+                        "recover_device_failure": {"reason": "timeout", "page_kind": "chat"},
+                    }, as_node="open_capture")
                 result = unread_graph.run_unread_graph(
                     connection,
                     ctx=RunContext(
@@ -2478,6 +2609,10 @@ class UnreadReplyEntryTests(unittest.TestCase):
         ))
         self.assertEqual(result["status"], "paused")
         self.assertEqual(result["reason"], "synthetic_open_boundary")
+        self.assertTrue(result["resumed"])
+        self.assertIsNone(result["recover_stage"])
+        self.assertIsNone(result["recovery_reason"])
+        self.assertEqual(result["recovery_attempts"], 0)
 
     def test_action_confirmation_requires_only_attachment_or_contact_review(self):
         """固定确认语只延迟附件/联系方式单一人工原因，薪资混合原因不匹配。"""

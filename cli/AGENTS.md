@@ -1,5 +1,7 @@
 # cli 模块索引
 
+2026-12-11 `unread-reply` 结果增加 `recover_stage/recovery_reason/recovery_attempts`：分别为待处理恢复的原业务节点、稳定触发原因、当前目标累计恢复次数；无请求时阶段/原因为 null，无尝试为 0，启动失败和 not_found 也输出默认值。已打开目标聊天经核验并采集成功后继续并行审核，清除旧检查点的失效恢复控制；新请求在 journal 写 `recover.request(stage, reason)`。审核 hold 仍暂停，真实错误保留受限恢复；未实机验证。
+
 2026-12-10 T7：`main.py` 已接入 `inbox verify ITEM|--all --serial SERIAL` 与 `inbox reply ITEM --text-file PATH --serial SERIAL`；`commands/inbox.py` 装配 T3/T6，读取 UTF-8 原文且保留换行，核对结果经 records 保存展示依据，终态走既有生命周期入口。`commands/workflow.py.dispatch_logged` 在同一 operation journal 内持有 serial 级 OS 锁，覆盖全部六类 CLI 设备入口，跨工作树/库/进程共享，忙时 device_busy 立即返回 1；不承诺跨主机。设备命令始终单行脱敏 JSON，带 operation_id；正文只由 show 输出。verify 的 verified/missing/ambiguous/superseded 返回 0，unverified/blocked/unknown 返回 1；参数配置错误 2。`--max-seconds` 默认 90，支持 `--monitor/--quiet`。仅离线已实施，未实机；临时合成检查见忽略的 `data/t7-check/`。
 
 chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点击一次。

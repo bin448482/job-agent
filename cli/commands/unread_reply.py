@@ -44,6 +44,9 @@ def _failed(operation_id: str, reason: str) -> dict[str, Any]:
         "message_key": None,
         "locate_scans": 0,
         "phase_timings": {},
+        "recover_stage": None,
+        "recovery_reason": None,
+        "recovery_attempts": 0,
         "actions": {name: "skipped" for name in ("resume", "wechat", "phone", "reply")},
     }
 
@@ -127,6 +130,7 @@ def unread_reply_command(args: Any) -> int:
                 "response_mode": None, "intent": None,
                 "conversation_key": conversation.strip(), "action_result": "skipped",
                 "message_key": None, "locate_scans": 0, "phase_timings": {},
+                "recover_stage": None, "recovery_reason": None, "recovery_attempts": 0,
                 "actions": {
                     name: "skipped" for name in ("resume", "wechat", "phone", "reply")
                 },
@@ -183,6 +187,9 @@ def unread_reply_command(args: Any) -> int:
             "action_result": action_status["reply"],
             "message_key": result.get("message_key"), "locate_scans": 0,
             "phase_timings": result.get("phase_timings") or {},
+            "recover_stage": result.get("recover_stage"),
+            "recovery_reason": result.get("recovery_reason"),
+            "recovery_attempts": result.get("recovery_attempts", 0),
             "actions": action_status,
         }
         return emit_json(payload, 0 if status in {"sent", "no_reply"} else 1)

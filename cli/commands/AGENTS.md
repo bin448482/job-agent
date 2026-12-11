@@ -1,5 +1,7 @@
 # cli/commands 目录指南
 
+2026-12-11 `unread_reply.py` 的正常、not_found 与启动失败结果均包含脱敏 `recover_stage`、`recovery_reason`、`recovery_attempts`。前两项表示尚未解除的恢复请求及稳定触发原因（无请求为 null）；次数来自图内当前目标累计恢复摘要，无尝试为 0。不投影检查点、正文或证据路径；未实机验证。
+
 清单白名单包含脱敏 `resolution`，可区分 answered_external/answered/dismissed；verify --all 在相邻核对之间返回消息列表，使用同一 operation 和总预算，不把显示组当作写入目标。
 
 2026-12-11：unknown 动作待办沿用 `hr_followup`，list/show 投影 `reason_codes`、动作类型与相对证据引用；verify 仅在对应只读证据成立时关闭 performed，否则保持 pending。dismiss 支持 `--note`（兼容 `--reason`）。离线实现，未实机。

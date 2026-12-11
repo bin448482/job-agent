@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-11 `test_workflow.py` 新增 1 个恢复字段投影方法（1 场景），验证 blocked 结果保留恢复阶段/稳定触发原因/次数且不泄露图内正文/路径；扩展既有 sent、not_found 与异常结果方法，验证恢复字段默认 null/null/0。仅合成 CLI，不操作实机或真实模型。
+
 2026-12-11 `test_main.py` 新增 Inbox dismiss `--note` 参数解析及 `--reason` 兼容检查。
 
 本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出与业务装配合同。
