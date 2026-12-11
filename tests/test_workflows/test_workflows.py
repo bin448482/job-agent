@@ -3011,6 +3011,66 @@ class RejectedDeleteRecordTests(unittest.TestCase):
             )
 
 
+class JobListingAliasTests(unittest.TestCase):
+    """列表别名键收敛：招聘者由空变有不为同一职位新增第二行别名。"""
+
+    def _ctx(self) -> RunContext:
+        """建立内存业务库并登记 new_jobs operation 记录。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-job-alias",
+                platform="boss",
+                workflow_id=records.WORKFLOW_ID,
+                started_at="2026-12-11T00:00:00+08:00",
+            ))
+        return RunContext(
+            connection=connection, operation_id="op-job-alias", max_seconds=60)
+
+    def _summary(self, recruiter):
+        """构造一个列表摘要替身，身份字段除招聘者外固定。"""
+
+        return SimpleNamespace(
+            ref=SimpleNamespace(
+                title="合成职位", company="合成公司",
+                recruiter=recruiter, stable_id=None),
+            salary="10-15K", location="深圳",
+        )
+
+    def test_recruiter_filled_after_detail_reuses_single_alias_row(self):
+        """首次招聘者缺失、详情回填后再保存，只保留一行且键迁移为有值版本。"""
+
+        ctx = self._ctx()
+        job_id, inserted = records.save_job_discovery(ctx, self._summary(None), {})
+        self.assertTrue(inserted)
+        # 详情保存会把招聘者写回职位行（save_job_detail 的合同），此处等价回填。
+        with transaction(ctx.connection):
+            ctx.connection.execute(
+                "UPDATE jobs SET recruiter = '合成招聘者' WHERE id = ?", (job_id,))
+
+        again, inserted_again = records.save_job_discovery(
+            ctx, self._summary("合成招聘者"), {})
+        self.assertEqual(again, job_id)
+        self.assertFalse(inserted_again)
+
+        aliases = ctx.connection.execute(
+            "SELECT alias_key FROM job_listing_aliases WHERE job_id = ?", (job_id,)
+        ).fetchall()
+        self.assertEqual(len(aliases), 1)
+        expected_key = records._listing_alias_key(
+            records._identity_payload(self._summary("合成招聘者")), None)
+        none_key = records._listing_alias_key(
+            records._identity_payload(self._summary(None)), None)
+        self.assertEqual(aliases[0]["alias_key"], expected_key)
+        self.assertNotEqual(aliases[0]["alias_key"], none_key)
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM job_discoveries").fetchone()[0], 1)
+
+
 class UnreadReplyEntryTests(unittest.TestCase):
     """单会话回复入口：定位/打开/读取、决策、视觉审核、发送一次与幂等审计。"""
 
@@ -3156,11 +3216,10 @@ class UnreadReplyEntryTests(unittest.TestCase):
         actions.scroll_conversation.assert_not_called()
 
     def test_target_capture_reopens_from_messages_after_chat_identity_failure(self):
-        """允许回退的无副作用读取错误先返回列表，再打开并核验目标会话。"""
+        """身份不可读时退回普通读取；其余可回退错误仍先返回列表再打开。"""
 
         for reason in (
-            "identity_mismatch", "identity_unavailable",
-            "unsupported_page", "invalid_page",
+            "identity_mismatch", "unsupported_page", "invalid_page",
         ):
             with self.subTest(reason=reason):
                 ctx, row, view, actions = self._capture_fixture(PageKind.CHAT)
@@ -3181,6 +3240,24 @@ class UnreadReplyEntryTests(unittest.TestCase):
                     call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
                     call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
                 ])
+
+    def test_target_capture_continues_without_identity_when_header_unreadable(self):
+        """聊天头身份不可读时不拦截该会话，直接按普通读取继续处理。"""
+
+        ctx, row, view, actions = self._capture_fixture(PageKind.CHAT)
+        actions.read_conversation.side_effect = [BossActionError(
+            reason="identity_unavailable", page=PageState(kind=PageKind.CHAT), trace_id=None,
+            operation_id=ctx.operation_id, effect_may_have_occurred=False,
+        ), view]
+
+        opened = unread_capture.begin_capture_unread(
+            ctx, actions, row, allow_read=True, include_history=False,
+        )
+
+        self.assertIs(opened["view"], view)
+        actions.return_to.assert_not_called()
+        actions.open_conversation.assert_not_called()
+        self.assertEqual(actions.read_conversation.call_count, 2)
 
     def test_target_capture_does_not_reopen_after_read_error_with_possible_effect(self):
         """读取错误可能已产生副作用时原样上抛，不返回列表或重开。"""
