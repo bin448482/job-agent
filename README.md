@@ -161,3 +161,4 @@ python -m unittest discover -s tests -v
 - [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md)：BOSS 页面动作的设计与范围。
 - [BOSS 新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)：工作流合同、实现状态、实机证据和未完成项。
 - [配置说明](config/AGENTS.md)：`.env` 配置项及校验约束。
+- [开发效率复盘](docs/job-agent_开发效率_复盘.md)：七天提交规模、真机实验密度与耗时统计，根因分析与改进建议。
