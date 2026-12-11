@@ -1,5 +1,9 @@
 # database/ 目录指南
 
+2026-12-11 时间统一 +08:00：`models.py` 新增 `LOCAL_TZ`、`now_local()`、`now_local_iso()`，模型默认时间与 `RunContext.now_local()` 均固定 +08:00；`insert_model` 对 `created_at`/`updated_at` 显式补值，兼容仍保留旧 `CURRENT_TIMESTAMP` 默认值的既有表；`schema.sql` 的全部 `CURRENT_TIMESTAMP` 默认值改为 `strftime('%Y-%m-%dT%H:%M:%S+08:00','now','+8 hours')`；新增 `(decision_type,subject_key)`、`(decision_type,action_result)`、`(conversation_key,observed_at)` 索引。本机业务库已用 `scripts/migrate_database.py --apply` 完成规范化与合并；其它既有副本仍需单独执行。离线实施，未操作设备或模型。
+
+2026-12-11 Inbox 投影：pending 待办不再因“目标入站之后出现更新入站”被直接投影为 `superseded`；显式 superseded 仍优先，pending 继续按未决发送、verify 状态和等待话术判定，保证 `--needs-review` 能看到未结待办。离线验证，未实机。
+
 Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化 payload.resolution，旧记录回退 action_result；answered_external 与普通 answered/dismissed 可在 list/show 区分，终态不因后续入站回退，不解析审计 note。
 
 2026-12-10 T7：`queries.py` 提供统一 `boss_conversation_key(company, contact, preview_hash=None)`（合并空白、保留大小写），供 records 和精确 pending 查询共用；`cleanup_pending_followup_for_ref(conn, ref)` 返回清理保护原因，精确未命中时保留同联系人保护，覆盖旧 boss:observed: 键、缺预览和同名多会话，查询异常保守跳过。`has_unresolved_inbox_send(conn, conversation_key)` 统一识别人工/自动消息回复 pending/unknown 及会话级 graph_action reserved/pending/unknown，供投影、预留与 reply 使用；不新增表列或迁移。离线已实施，未实机。
@@ -12,9 +16,9 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 
 ## 当前结构
 
-- `models.py`：9 个核心实体的 dataclass 与序列化方法。
+- `models.py`：9 个核心实体的 dataclass 与序列化方法；`LOCAL_TZ`/`now_local()`/`now_local_iso()` 提供全库统一的 +08:00 时钟。
 - `queries.py`：连接、事务、模型 CRUD、职位与视图查询；新增只读 Inbox 查询 `list_inbox_items`、`get_inbox_item`、`pending_followups_for_conversation`、`has_pending_followup_for_ref`，以九表现有记录推导状态并分离列表/详情正文投影；`open_db(create=False)` 通过 SQLite `mode=rw` 只打开已存在文件。
-- `schema.sql`：9 张表和 2 个视图的 SQLite DDL；`workflow_decisions.subject_type` 允许 `capture`，供独立聊天快照记录使用。
+- `schema.sql`：9 张表和 2 个视图的 SQLite DDL；时间列默认 `+08:00` ISO-8601；`workflow_decisions.subject_type` 允许 `capture`，供独立聊天快照记录使用。
 - `__init__.py`：公共模型与函数导出。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：转引本文件。
@@ -26,6 +30,8 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 ## 已知限制
 
 `workflow_decisions.subject_key` 按设计是动态关联，数据库不会对其执行跨表外键校验；JSON 字段也由调用方负责验证。`subject_type=capture` 是本轮新增的 CHECK 枚举值；用旧 schema 建立的既有业务库不会自动迁移，未读工作流到达设备动作前会停止（底层原因码 `hr_capture_schema_unsupported`），需先按新 schema 重建或迁移 `workflow_decisions` 约束。
+
+时间默认值改成 +08:00 后，旧库中由 `CURRENT_TIMESTAMP` 写入的空格格式记录不会自动改变；未执行 `scripts/migrate_database.py --apply` 前，同一列可能同时存在旧格式与 `+08:00`，跨格式字符串比较或 `ORDER BY` 仍可能错序。`hr_conversations` 的 `UNIQUE(platform, contact_name, job_id)` 在 `job_id` 为 NULL 时不生效，不能作为新身份键的唯一性保证。
 
 ## 同步维护要求
 

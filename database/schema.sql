@@ -21,8 +21,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     last_opened_at TEXT,
     continue_clicked_at TEXT,
     communication_note TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_platform ON jobs(platform);
 CREATE INDEX IF NOT EXISTS idx_jobs_company ON jobs(company);
@@ -34,8 +34,8 @@ CREATE TABLE IF NOT EXISTS job_listing_aliases (
     listing_company TEXT NOT NULL,
     platform TEXT NOT NULL CHECK (platform IN ('boss', 'liepin')),
     job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))
 );
 CREATE INDEX IF NOT EXISTS idx_job_listing_aliases_job_id ON job_listing_aliases(job_id);
 
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS job_discoveries (
     operation_id TEXT,
     discovered_at TEXT NOT NULL,
     source TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))
 );
 CREATE INDEX IF NOT EXISTS idx_job_discoveries_job_id ON job_discoveries(job_id);
 CREATE INDEX IF NOT EXISTS idx_job_discoveries_discovered_at ON job_discoveries(discovered_at);
@@ -85,10 +85,11 @@ CREATE TABLE IF NOT EXISTS hr_messages (
     reason_code TEXT,
     observed_at TEXT NOT NULL,
     message_index INTEGER,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))
 );
 CREATE INDEX IF NOT EXISTS idx_hr_messages_conversation_key ON hr_messages(conversation_key);
+CREATE INDEX IF NOT EXISTS idx_hr_messages_conversation_observed ON hr_messages(conversation_key, observed_at);
 CREATE INDEX IF NOT EXISTS idx_hr_messages_observed_at ON hr_messages(observed_at);
 CREATE INDEX IF NOT EXISTS idx_hr_messages_direction ON hr_messages(direction);
 
@@ -104,7 +105,7 @@ CREATE TABLE IF NOT EXISTS operation_records (
     final_status TEXT,
     final_reason TEXT,
     error_detail TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))
 );
 CREATE INDEX IF NOT EXISTS idx_operation_records_started_at ON operation_records(started_at);
 
@@ -127,6 +128,8 @@ CREATE TABLE IF NOT EXISTS workflow_decisions (
 CREATE INDEX IF NOT EXISTS idx_workflow_decisions_operation_id ON workflow_decisions(operation_id);
 CREATE INDEX IF NOT EXISTS idx_workflow_decisions_subject ON workflow_decisions(subject_type, subject_key);
 CREATE INDEX IF NOT EXISTS idx_workflow_decisions_decision_type ON workflow_decisions(decision_type);
+CREATE INDEX IF NOT EXISTS idx_workflow_decisions_type_subject ON workflow_decisions(decision_type, subject_key);
+CREATE INDEX IF NOT EXISTS idx_workflow_decisions_type_result ON workflow_decisions(decision_type, action_result);
 
 CREATE TABLE IF NOT EXISTS trace_records (
     id INTEGER PRIMARY KEY,
@@ -144,7 +147,7 @@ CREATE TABLE IF NOT EXISTS trace_records (
     page_snapshot TEXT,
     executed_at TEXT NOT NULL,
     duration_ms INTEGER,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))
 );
 CREATE INDEX IF NOT EXISTS idx_trace_records_trace_id ON trace_records(trace_id);
 CREATE INDEX IF NOT EXISTS idx_trace_records_operation_id ON trace_records(operation_id);
@@ -160,7 +163,7 @@ CREATE TABLE IF NOT EXISTS page_snapshots (
     page_state_json TEXT,
     screenshot_path TEXT,
     captured_at TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))
 );
 CREATE INDEX IF NOT EXISTS idx_page_snapshots_trace_id ON page_snapshots(trace_id);
 CREATE INDEX IF NOT EXISTS idx_page_snapshots_operation_id ON page_snapshots(operation_id);

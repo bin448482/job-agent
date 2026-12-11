@@ -20,6 +20,7 @@ from .models import (
     PageSnapshot,
     TraceRecord,
     WorkflowDecision,
+    now_local_iso,
 )
 
 
@@ -96,15 +97,20 @@ def _rows(conn: sqlite3.Connection, sql: str, params: Sequence[Any] = ()) -> lis
 
 
 def _write_values(model: ModelMixin) -> tuple[list[str], list[Any]]:
-    """Extract insertable model columns, omitting unset values and auto IDs."""
+    """Extract insertable model columns, filling standard timestamps and omitting unset values."""
     data = model.as_dict()
+    now = now_local_iso()
     columns: list[str] = []
     values: list[Any] = []
     for column, value in data.items():
         if column == model.PRIMARY_KEY and value is None:
             continue
         if value is None:
-            continue
+            # 旧库仍可能保留 CURRENT_TIMESTAMP 默认值，标准时间戳由应用显式写入。
+            if column in {"created_at", "updated_at"}:
+                value = now
+            else:
+                continue
         if column in model.BOOL_FIELDS:
             value = int(bool(value))
         columns.append(column)
@@ -430,47 +436,42 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
     elif latest_followup and latest_followup["action_result"] in {"answered", "dismissed"}:
         status, resolution = "closed", payload.get("resolution") or latest_followup["action_result"]
     elif pending:
-        newer_inbound = bool(target_time and last_inbound and last_inbound["observed_at"]
-                             and last_inbound["observed_at"] > target_time)
-        if newer_inbound:
-            status = "superseded"
+        unresolved = has_unresolved_inbox_send(conn, key)
+        if unresolved:
+            status = "reconcile"
         else:
-            unresolved = has_unresolved_inbox_send(conn, key)
-            if unresolved:
-                status = "reconcile"
+            verification = payload.get("verification")
+            verify_status = verification.get("status") if isinstance(verification, dict) else None
+            if verify_status in {"missing", "ambiguous", "unverified"}:
+                status = verify_status
             else:
-                verification = payload.get("verification")
-                verify_status = verification.get("status") if isinstance(verification, dict) else None
-                if verify_status in {"missing", "ambiguous", "unverified"}:
-                    status = verify_status
-                else:
-                    sent_reply = False
-                    if target_time:
-                        sent_reply = any(
-                            row["direction"] == "outbound" and row["observed_at"]
-                            and row["observed_at"] > target_time
-                            and not any(
-                                drow["decision_type"] in {"hr_reply", "hr_followup_reply"}
-                                and drow["action_result"] == "performed"
-                                and (ddata.get("outbound_message_key") == row["message_key"]
-                                     or drow["subject_key"] == row["message_key"])
-                                for drow, ddata in parsed
-                            )
-                            for row in messages
+                sent_reply = False
+                if target_time:
+                    sent_reply = any(
+                        row["direction"] == "outbound" and row["observed_at"]
+                        and row["observed_at"] > target_time
+                        and not any(
+                            drow["decision_type"] in {"hr_reply", "hr_followup_reply"}
+                            and drow["action_result"] == "performed"
+                            and (ddata.get("outbound_message_key") == row["message_key"]
+                                 or drow["subject_key"] == row["message_key"])
+                            for drow, ddata in parsed
                         )
-                    if sent_reply:
-                        status, resolution = "closed", "answered_external"
-                    elif (latest_decision[0] is not None
-                          and latest_parameters.get("response_mode") == "draft"
-                          and any(
-                              row["decision_type"] == "hr_reply"
-                              and row["subject_key"] == latest_decision[0]["subject_key"]
-                              and row["action_result"] == "performed"
-                              for row, _ in parsed
-                          )):
-                        status = "auto_replied"
-                    else:
-                        status = "holding_sent" if waiting_sent else "needs_review"
+                        for row in messages
+                    )
+                if sent_reply:
+                    status, resolution = "closed", "answered_external"
+                elif (latest_decision[0] is not None
+                      and latest_parameters.get("response_mode") == "draft"
+                      and any(
+                          row["decision_type"] == "hr_reply"
+                          and row["subject_key"] == latest_decision[0]["subject_key"]
+                          and row["action_result"] == "performed"
+                          for row, _ in parsed
+                      )):
+                    status = "auto_replied"
+                else:
+                    status = "holding_sent" if waiting_sent else "needs_review"
     else:
         unresolved = has_unresolved_inbox_send(conn, key)
         verification = payload.get("verification")

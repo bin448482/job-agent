@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
 import sqlite3
+
+from database.models import now_local_iso
 
 
 @dataclass
@@ -24,6 +25,6 @@ class RunContext:
         return max(0.0, self.max_seconds - (time.monotonic() - self.started_monotonic))
 
     def now_local(self) -> str:
-        """生成带本机时区的 ISO 时间，用于自然日额度和冷却核算。"""
+        """生成统一 +08:00 的 ISO 时间，用于自然日额度和冷却核算。"""
 
-        return datetime.now().astimezone().isoformat(timespec="seconds")
+        return now_local_iso()

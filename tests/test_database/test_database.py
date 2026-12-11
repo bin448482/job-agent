@@ -23,6 +23,9 @@ from database import (
     open_db,
     transaction,
 )
+from database.models import now_local_iso
+from database.queries import _write_values, list_inbox_items
+from scripts.migrate_database import normalize_timestamp
 
 
 class DatabaseTests(unittest.TestCase):
@@ -154,6 +157,98 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(summary["decisions_made"], 1)
         self.assertEqual(summary["actions_executed"], 1)
         self.assertEqual(summary["trace_entries"], 1)
+
+    def test_timestamp_defaults_use_plus_eight(self) -> None:
+        """Schema 默认值与模型时钟都写入统一的 +08:00 ISO 时间。"""
+
+        self.assertTrue(now_local_iso().endswith("+08:00"))
+        with transaction(self.conn):
+            job_id = insert_job(
+                self.conn,
+                Job(dedupe_key="boss:ts", platform="boss", title="Backend", company="Acme"),
+            )
+        row = self.conn.execute(
+            "SELECT first_seen_at, created_at FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        self.assertRegex(row["first_seen_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
+        self.assertRegex(row["created_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
+
+    def test_insert_model_fills_standard_timestamps(self) -> None:
+        """旧库仍保留 CURRENT_TIMESTAMP 默认值时，插入也显式写入 +08:00 时间。"""
+
+        columns, values = _write_values(
+            Job(dedupe_key="boss:ts2", platform="boss", title="Backend", company="Acme")
+        )
+        row = dict(zip(columns, values))
+        self.assertTrue(row["created_at"].endswith("+08:00"))
+        self.assertTrue(row["updated_at"].endswith("+08:00"))
+
+    def test_migration_timestamp_normalizer_uses_plus_eight(self) -> None:
+        """迁移函数把空格格式与其它偏移统一为 +08:00，非法值返回 None。"""
+
+        self.assertEqual(
+            normalize_timestamp("2026-12-10 12:00:00"), "2026-12-10T20:00:00+08:00"
+        )
+        self.assertEqual(
+            normalize_timestamp("2026-12-10T12:00:00+00:00"), "2026-12-10T20:00:00+08:00"
+        )
+        self.assertEqual(
+            normalize_timestamp("2026-12-10T20:00:00+08:00"), "2026-12-10T20:00:00+08:00"
+        )
+        self.assertIsNone(normalize_timestamp("not-a-date"))
+
+    def test_pending_followup_with_newer_inbound_stays_visible(self) -> None:
+        """pending 待办遇到更新入站时仍进入 needs_review，不被投影成 superseded。"""
+
+        with transaction(self.conn):
+            insert_operation(self.conn, OperationRecord(
+                operation_id="op-unread", platform="boss", workflow_id="unread_hr",
+                started_at="2026-12-10T22:49:19+08:00",
+            ))
+            insert_conversation(self.conn, HRConversation(
+                conversation_key="boss:contact:synthetic",
+                platform="boss",
+                contact_name="Recruiter",
+                company="Example",
+                created_at="2026-12-10T22:49:19+08:00",
+                updated_at="2026-12-11T10:31:18+08:00",
+            ))
+            for key, observed in (
+                ("m1", "2026-12-10T22:49:19+08:00"),
+                ("m2", "2026-12-11T10:31:18+08:00"),
+            ):
+                insert_message(self.conn, HRMessage(
+                    message_key=key,
+                    conversation_key="boss:contact:synthetic",
+                    platform="boss",
+                    direction="inbound",
+                    message_type="text",
+                    content=key,
+                    observed_at=observed,
+                ))
+            insert_decision(self.conn, WorkflowDecision(
+                operation_id="op-unread",
+                workflow_id="unread_hr",
+                decision_type="hr_followup",
+                subject_type="message",
+                subject_key="m1",
+                decision_value=json.dumps({
+                    "intent": "uncertain",
+                    "message_key": "m1",
+                    "reason_codes": ["unknown_action"],
+                    "missing_fact_keys": [],
+                    "original_question": "question",
+                    "version": 1,
+                }),
+                action_result="pending",
+                created_at="2026-12-10T22:49:19+08:00",
+                updated_at="2026-12-10T22:49:19+08:00",
+            ))
+        items = list_inbox_items(self.conn, needs_review=True)
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["status"], "needs_review")
+        self.assertEqual(items[0]["item_id"], "m1")
 
     def test_transaction_rolls_back(self) -> None:
         """A failed transaction does not leave a partially inserted operation."""

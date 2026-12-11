@@ -7,6 +7,7 @@
 ## 当前结构
 
 - `init_database.py`：数据库初始化脚本，通过 `database.queries.SCHEMA_PATH` 读取运行时的 `database/schema.sql`，创建表、索引和视图。`validate_schema` 供 doctor 以只读连接核对所需表、列、显式索引、视图及未读工作流的 capture 主体约束。
+- `migrate_database.py`：一次性数据迁移工具，默认只读预演；`--apply` 前自动把整库备份到 `data/acceptance/`，先按 `schema.sql` 补建缺失索引/视图（不改写既有表定义），再按“时间统一 +08:00 → 去掉消息键 `boss:boss:` 重复前缀 → 按公司+联系人合并重复会话”顺序执行，并同步决定主体键与 JSON 证据内的旧引用。
 - `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。
 - `replay_gate.py`：运行回放测试子集或全量测试，并支持按暂存文件筛选提交前门禁。
 - `install_git_hooks.py`：安装或移除本地回放 pre-commit 钩子，支持指定 hooks 目录。
@@ -22,6 +23,14 @@ python scripts/init_database.py --help
 ```
 省略 `--db` 时使用 `.env` 的 `DB_PATH`（未配置则为 `data/job_agent.sqlite3`）。
 
+**数据库一次性迁移：**
+```bash
+python scripts/migrate_database.py                  # 只读预演，输出待改数量
+python scripts/migrate_database.py --apply          # 备份后写入
+python scripts/migrate_database.py --db <path> --apply
+```
+`--apply` 前必须确认没有正在运行的工作流；备份文件位于库同目录的 `acceptance/`，失败时整事务回滚。迁移不会改写历史 `graph_action` 的 transitions/inflight。
+
 **Skill 同步：**
 ```bash
 python scripts/sync_skills.py sync              # 同步所有 skill 到 .claude 和 .agents
@@ -34,7 +43,7 @@ Skill 源文件位于 `skills/` 目录；同步后自动在 `.claude/skills/` �
 
 ## 已知限制
 
-脚本仅支持 SQLite；暂不支持数据库迁移工具，表结构变化由人工审核和脚本更新。初始化是幂等的，重复执行不改变已有数据。
+脚本仅支持 SQLite；表结构变化仍由人工审核和脚本更新，`migrate_database.py` 只处理已登记的时间、消息键与会话身份三类数据迁移，不替代通用迁移框架。初始化是幂等的，重复执行不改变已有数据。
 
 Skill 同步脚本在执行后自动生成 `index.json`，但不追踪文件删除（若删除 skill，需手动删除副本）。
 

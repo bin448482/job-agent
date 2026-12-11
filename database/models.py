@@ -3,13 +3,28 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, ClassVar, Mapping, TypeVar
+
+# 全库时间列统一使用 +08:00；固定偏移避免依赖运行主机的本地时区。
+LOCAL_TZ = timezone(timedelta(hours=8))
+
+
+def now_local() -> datetime:
+    """Return the shared timezone-aware clock used for persisted timestamps."""
+
+    return datetime.now(LOCAL_TZ)
+
+
+def now_local_iso() -> str:
+    """Return the shared sortable ISO-8601 timestamp with a +08:00 offset."""
+
+    return now_local().isoformat(timespec="seconds")
 
 
 def _now() -> str:
-    """Return a sortable UTC timestamp suitable for SQLite TEXT columns."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    """Return the shared +08:00 timestamp suitable for SQLite TEXT columns."""
+    return now_local_iso()
 
 
 ModelT = TypeVar("ModelT", bound="ModelMixin")

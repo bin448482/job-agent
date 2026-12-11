@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from database.models import now_local_iso
 from database.queries import InboxQueryError, get_inbox_item, list_inbox_items, open_db
 
 from .._output import emit_json
@@ -183,7 +183,7 @@ def _supplement(args: Any) -> int:
             if confirmed:
                 confirmed_ids.add(fact_id)
         new_data = ResumeData(schema_version=1, revision=old_data.revision, entries=list(entries.values()))
-        verified_at = datetime.now().astimezone().isoformat()
+        verified_at = now_local_iso()
         updated = apply_resume_data(profile, old_data, new_data, confirmed_ids=confirmed_ids, verified_at=verified_at)
         canonical = resume_data_from_profile(updated).model_dump_json(indent=2, exclude_none=False) + "\n"
         resume_path = Path(getattr(args, "resume_json", None) or (

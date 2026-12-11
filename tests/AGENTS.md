@@ -1,5 +1,7 @@
 # tests/ 目录指南
 
+2026-12-11 数据库时间/待办回归：`test_database.py` 新增 4 方法，验证模型与 schema 默认时间均为 `+08:00`、旧库默认值下 `insert_model` 仍显式写 `+08:00`、迁移时间函数把空格/UTC 格式统一为 `+08:00`、以及 pending 待办在出现更新入站后仍进入 `needs_review`。工作流侧另新增旧 observed 键复用与开聊消息键前缀回归。仅合成验证，未操作真实库或设备。
+
 2026-12-11 完整批量与模型 UA 回归：`test_llm_recovery.py` 新增请求头 User-Agent 测试，`test_boss_navigation.py` 新增简历系统提示完成判定测试，`test_workflows.py` 新增结构读取跳过重复简历点击、点击后系统提示计为 performed 测试。真实批量结果见实施计划；仓库全量含既有回放语料测试时有一项与本轮无关的 `test_catalog_reports_no_strict_frames` 失败。
 
 2026-12-11 顶部入口与事实校验回归：`test_workflows.py` 新增 `ExchangeEntryTests` 3 方法（点击生效只记一次 performed、点击丢失补点一次、两次仍可操作记 unknown 一次）和 `FactGroundingTests` 2 方法（允许复述会话内项目名、事实与会话外的实体及事实外数字仍拒绝），`UnreadReplyEntryTests` 新增 3 方法覆盖目标模式非列表页导航，`VisualParallelWiringTests` 新增 2 方法覆盖最终联合确认的结构优先与未记录简历回退视觉；`test_boss_navigation.py` 新增顶部标签视觉顺序分类与交换确认框识别各 1 方法（含「查看微信」「查看电话」done），`test_boss_messages.py` 既有分类用例改用真实“电话、微信、简历”顺序。未实机验证。

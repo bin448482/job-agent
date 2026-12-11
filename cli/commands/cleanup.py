@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from actions.boss import BossActions
 from actions.device import AndroidAdbDevice, TraceContext
 from config.settings import Settings
-from database.models import OperationRecord
+from database.models import OperationRecord, now_local_iso
 from database.queries import insert_model, open_db, transaction
 from workflows.boss.message_cleanup import (
     run_message_cleanup,
@@ -194,7 +193,7 @@ def _finalize(connection: sqlite3.Connection, operation_id: str, result: dict[st
                 """UPDATE operation_records SET ended_at = ?, final_status = ?, final_reason = ?
                    WHERE operation_id = ?""",
                 (
-                    datetime.now().astimezone().isoformat(timespec="seconds"),
+                    now_local_iso(),
                     str(result.get("status")),
                     result.get("reason"),
                     operation_id,
