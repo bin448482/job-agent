@@ -109,6 +109,102 @@ class CatalogLoaderTests(unittest.TestCase):
 class CatalogBuilderTests(unittest.TestCase):
     """Exercise producer-specific pairing using synthetic temporary evidence."""
 
+    def test_rebuild_preserves_only_labels_for_existing_frame_ids(self) -> None:
+        """Retain label/audit values, rescan structure, and infer newly found frames."""
+        for confidence in ("inferred", "llm_screened", "confirmed"):
+            with self.subTest(confidence=confidence), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / "acceptance"
+                root.mkdir()
+                output = Path(temp) / "catalog.json"
+                (root / "op-attempt1-before.xml").write_text("<hierarchy />", encoding="utf-8")
+                _write_png(root / "op-attempt1-before.png")
+                (root / "op-attempt1.json").write_text(
+                    json.dumps({"screen_size": [20, 30], "page_kind": "detail"}), encoding="utf-8")
+                first_report = build_catalog(root, output)
+                original = load_catalog(output, root)
+                expected_frame = dict(original["runs"][0]["frames"][0])
+                frame_id = expected_frame["frame_id"]
+                labels = {
+                    "label_confidence": confidence,
+                    "llm_screened_model_id": "synthetic-model",
+                    "llm_screened_prompt_version": "synthetic-v1",
+                    "llm_screened_confidence": 0.98,
+                    "llm_screened_reason_code": "synthetic_match",
+                    "llm_screened_audit_passed": True,
+                    "llm_screened_audit_sample_size": 10,
+                    "llm_screened_audit_error_count": 0,
+                    "prescreen_attempted": False,
+                    "confirmed_by": "synthetic-reviewer",
+                    "audit_record": {"passed": True, "error_count": 0},
+                    "llm_screened_audit_version": None,
+                }
+                old_frame = original["runs"][0]["frames"][0]
+                old_frame.update(labels)
+                old_frame.update({
+                    "seq": 99, "page_type": "chat", "pair_id": "stale-pair",
+                    "foreground": {"package": "stale", "activity": "stale"},
+                    "boundary": {"step_id": "stale", "phase": "after",
+                                 "is_step_start": False, "is_step_end": True},
+                    "next_transition": "stale", "unusable_reason": "stale",
+                    "unrelated_metadata": "discard",
+                })
+                original["runs"][0]["device_profile"] = {"width": 1, "height": 1}
+                output.write_text(json.dumps(original), encoding="utf-8")
+
+                report = build_catalog(root, output)
+                rebuilt = load_catalog(output, root)
+                self.assertEqual(rebuilt["runs"][0]["frames"][0], expected_frame | labels)
+                self.assertEqual(rebuilt["runs"][0]["device_profile"], {"width": 20, "height": 30})
+                self.assertEqual(report["carried_over_labels"], 1)
+                self.assertIsNone(report["previous_catalog_ignored"])
+                self.assertEqual(first_report["carried_over_labels"], 0)
+                self.assertIsNone(first_report["previous_catalog_ignored"])
+
+                (root / "op-attempt2-before.xml").write_text("<hierarchy />", encoding="utf-8")
+                _write_png(root / "op-attempt2-before.png")
+                report = build_catalog(root, output)
+                frames = load_catalog(output, root)["runs"][0]["frames"]
+                self.assertEqual(len(frames), 2)
+                self.assertEqual(report["carried_over_labels"], 1)
+                existing = next(frame for frame in frames if frame["frame_id"] == frame_id)
+                added = next(frame for frame in frames if frame["frame_id"] != frame_id)
+                self.assertEqual({key: existing[key] for key in labels}, labels)
+                self.assertEqual(added["label_confidence"], "inferred")
+                self.assertTrue(set(labels).isdisjoint(set(added) - {"label_confidence"}))
+
+    def test_rebuild_ignores_unreadable_or_invalid_previous_catalog(self) -> None:
+        """Discard all old labels on failed loader validation and report a safe reason."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "catalog.json"
+            (root / "op-attempt1-before.xml").write_text("<hierarchy />", encoding="utf-8")
+            _write_png(root / "op-attempt1-before.png")
+            build_catalog(root, output)
+            previous = load_catalog(output, root)
+            frame = previous["runs"][0]["frames"][0]
+            frame.update({"label_confidence": "confirmed", "prescreen_attempted": True})
+            invalid_label = json.loads(json.dumps(previous))
+            invalid_label["runs"][0]["frames"][0]["label_confidence"] = "invalid"
+            invalid_path = json.loads(json.dumps(previous))
+            invalid_path["runs"][0]["frames"][0]["files"]["xml"] = "../outside.xml"
+            invalid_type = json.loads(json.dumps(previous))
+            invalid_type["runs"][0]["frames"][0]["pair_status"] = []
+            for content, reason in (
+                (b"{broken", "catalog_unreadable"),
+                (b"\xff", "UnicodeDecodeError"),
+                (json.dumps(invalid_label).encode(), "label_confidence_invalid"),
+                (json.dumps(invalid_path).encode(), "path_outside_root"),
+                (json.dumps(invalid_type).encode(), "TypeError"),
+            ):
+                with self.subTest(reason=reason):
+                    output.write_bytes(content)
+                    report = build_catalog(root, output)
+                    rebuilt = load_catalog(output, root)["runs"][0]["frames"][0]
+                    self.assertEqual(rebuilt["label_confidence"], "inferred")
+                    self.assertNotIn("prescreen_attempted", rebuilt)
+                    self.assertEqual(report["carried_over_labels"], 0)
+                    self.assertEqual(report["previous_catalog_ignored"], reason)
+
     def test_builds_synthetic_producer_samples(self) -> None:
         """Build explicit B1, cleanup, and unread pairs without real evidence."""
         with tempfile.TemporaryDirectory() as temp:
