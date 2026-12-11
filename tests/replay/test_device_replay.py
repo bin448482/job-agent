@@ -13,10 +13,12 @@ from unittest.mock import patch
 
 from actions.boss import BossActionError, BossActions
 from actions.boss.navigation import BOSS_PACKAGE
+from actions.boss.types import PageKind
 from actions.device.interface import DeviceKey, DeviceOperationError, DeviceState, ForegroundApp
 from actions.device.trace import TraceContext
 from tests.replay.catalog import load_catalog
 from tests.replay.device import ReplayDevice
+from tests.replay.labels import strict_label
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -50,14 +52,25 @@ def _constructible_frames() -> list[tuple[dict[str, object], dict[str, object]]]
     return result
 
 
+def _usable_size(value: object) -> bool:
+    """只接受来自 catalog 的正整数屏幕宽高，不推导缺失尺寸。"""
+
+    return isinstance(value, dict) and all(
+        isinstance(value.get(key), int) and not isinstance(value[key], bool)
+        and value[key] > 0 for key in ("width", "height")
+    )
+
+
 def _strict_frames() -> list[tuple[dict[str, object], dict[str, object]]]:
     """只接受已审核标签、明确配对、前台與尺寸齐全的严格帧。"""
 
     return [
         (run, frame) for run, frame in _constructible_frames()
-        if frame.get("label_confidence") in {"confirmed", "llm_screened"}
+        if strict_label(frame)
         and frame.get("foreground") is not None
-        and run.get("device_profile") is not None
+        and any(_usable_size(value) for value in (
+            run.get("device_profile"), frame.get("screen_size"),
+        ))
         and frame.get("unusable_reason") is None
     ]
 
@@ -84,33 +97,39 @@ class ReplayDeviceTests(unittest.TestCase):
             frame, CORPUS_ROOT, trace=self.trace, screen_size=run.get("device_profile"),
         )
 
-    def _first_success(
+    def _strict_reads(
         self,
         action_name: str,
         *,
-        producers: set[str] | None = None,
         page_types: set[str] | None = None,
-    ) -> tuple[object, ReplayDevice] | None:
-        """在构造性真实帧中找首个公开动作成功结果，只累计固定原因码。"""
+        required_resources: set[str] | None = None,
+    ) -> list[tuple[object, ReplayDevice]]:
+        """逐帧断言严格候选的读动作成功，零候选按动作单独 skip 并报告计数。"""
 
-        attempted = 0
-        reasons: Counter[str] = Counter()
-        for run, frame in _constructible_frames():
-            if producers and run["producer"] not in producers:
-                continue
+        frames = []
+        for run, frame in _strict_frames():
             if page_types and frame["page_type"] not in page_types:
                 continue
-            attempted += 1
-            device = self._device(run, frame)
-            actions = BossActions(device)
-            try:
-                result = getattr(actions, action_name)(timeout_s=2.0)
-            except BossActionError as error:
-                reasons[error.reason] += 1
-                continue
-            return result, device
-        self.assertGreaterEqual(attempted, 0)
-        return None
+            if required_resources:
+                root = ET.parse(CORPUS_ROOT / frame["files"]["xml"]).getroot()
+                resources = {node.attrib.get("resource-id", "").rsplit("/", 1)[-1]
+                             for node in root.iter()}
+                if not required_resources.issubset(resources):
+                    continue
+            frames.append((run, frame))
+        if not frames:
+            print(f"replay_strict_read={action_name} strict_frames=0 successes=0 "
+                  f"skip=zero_strict_fixture:{action_name}")
+            self.skipTest(f"zero_strict_fixture:{action_name}")
+        results = []
+        for run, frame in frames:
+            with self.subTest(action=action_name, frame_id=frame["frame_id"]):
+                device = self._device(run, frame)
+                result = getattr(BossActions(device), action_name)(timeout_s=2.0)
+                self.assertFalse(set(device.calls) & set(WRITERS))
+                results.append((result, device))
+        print(f"replay_strict_read={action_name} strict_frames={len(frames)} successes={len(results)}")
+        return results
 
     def test_protocol_members_and_fixed_frame_reads(self) -> None:
         """实现 13 个协议成员，且 B1 无前台帧仍可原样读其配对数据。"""
@@ -142,23 +161,13 @@ class ReplayDeviceTests(unittest.TestCase):
     def test_strict_frames_require_complete_metadata(self) -> None:
         """严格读帧由审核标签和完整设备元数据共同决定，不固定标签分布或帧数。"""
 
-        from tests.replay.labels import strict_label
-
-        def usable_size(value: object) -> bool:
-            """只接受含正整数宽高的 catalog 尺寸来源。"""
-
-            return isinstance(value, dict) and all(
-                isinstance(value.get(key), int) and not isinstance(value[key], bool)
-                and value[key] > 0 for key in ("width", "height")
-            )
-
         frames = [(run, frame) for run in _runs() for frame in run["frames"]]
         self.assertGreater(len(frames), 0)
         reviewed = [(run, frame) for run, frame in frames if strict_label(frame)]
         expected = {
             (run["run_id"], frame["frame_id"]) for run, frame in reviewed
             if frame["pair_status"] == "paired" and frame.get("foreground") is not None
-            and any(usable_size(value) for value in (
+            and any(_usable_size(value) for value in (
                 run.get("device_profile"), frame.get("screen_size"),
             ))
             and frame.get("unusable_reason") is None
@@ -172,7 +181,7 @@ class ReplayDeviceTests(unittest.TestCase):
                 self.assertTrue(strict_label(frame))
                 self.assertEqual(frame["pair_status"], "paired")
                 self.assertIsNotNone(frame.get("foreground"))
-                self.assertTrue(any(usable_size(value) for value in (
+                self.assertTrue(any(_usable_size(value) for value in (
                     run.get("device_profile"), frame.get("screen_size"),
                 )))
         unreplayable = {
@@ -195,16 +204,26 @@ class ReplayDeviceTests(unittest.TestCase):
         self.assertEqual(raised.exception.reason, "replay_metadata_unavailable")
         self.assertFalse(raised.exception.effect_may_have_occurred)
 
-    def test_inspect_page_reads_a_foreground_frame(self) -> None:
-        """用配对且有前台元数据的帧运行页面识别动作。"""
+    def test_inspect_page_reads_strict_foreground_frames(self) -> None:
+        """在所有严格帧上运行页面识别并核对只读调用。"""
 
-        result = self._first_success("inspect_page", producers={"cleanup_delete", "unread_visual"})
-        if result is None:
-            self.skipTest("zero_fixture:inspect_page_success")
-        self.assertIsNotNone(result[0].kind)
-        self.assertIn("get_foreground_app", result[1].calls)
-        self.assertIn("dump_ui", result[1].calls)
-        self.assertFalse(set(result[1].calls) & set(WRITERS))
+        for result, device in self._strict_reads("inspect_page"):
+            self.assertIsInstance(result.kind, PageKind)
+            self.assertEqual(result.package, BOSS_PACKAGE)
+            self.assertIn("get_foreground_app", device.calls)
+            self.assertIn("dump_ui", device.calls)
+
+    def test_read_job_list_reads_strict_structural_frames(self) -> None:
+        """按职位列表结构选严格帧，包括 page_type=other 的真实职位列表。"""
+
+        for result, device in self._strict_reads(
+            "read_job_list", required_resources={"rv_list", "tv_tab_label", "tv_position_name"},
+        ):
+            self.assertTrue(result.items)
+            self.assertIn(result.status, {"ready", "unclassified", "loading", "empty"})
+            self.assertEqual(result.scope, "current_viewport")
+            self.assertIn("get_foreground_app", device.calls)
+            self.assertIn("dump_ui", device.calls)
 
     def test_read_job_list_reports_missing_foreground_without_fabrication(self) -> None:
         """职位业务动作依赖前台识别时保守失败，不补造 B1 前台元数据。"""
@@ -259,45 +278,35 @@ class ReplayDeviceTests(unittest.TestCase):
                     return
         self.skipTest("zero_fixture:scrollable_detail_write_path")
 
-    def test_read_conversation_list_reads_message_frames(self) -> None:
-        """用带前台元数据的消息列表帧运行列表读取。"""
+    def test_read_conversation_list_reads_strict_message_frames(self) -> None:
+        """在所有严格消息列表帧上成对读取 XML 与截图。"""
 
-        result = self._first_success(
-            "read_conversation_list", producers={"cleanup_delete", "unread_visual"},
+        for result, device in self._strict_reads(
+            "read_conversation_list",
             page_types={"messages"},
-        )
-        if result is None:
-            self.skipTest("zero_fixture:conversation_list_success")
-        self.assertIsNotNone(result[0])
-        self.assertIn("dump_ui", result[1].calls)
-        self.assertIn("screenshot", result[1].calls)
-        self.assertFalse(set(result[1].calls) & set(WRITERS))
+        ):
+            self.assertEqual(result.page.kind, PageKind.MESSAGES)
+            self.assertEqual(result.scope, "current_viewport")
+            self.assertIn("dump_ui", device.calls)
+            self.assertIn("screenshot", device.calls)
 
-    def test_read_conversation_has_no_chat_fixture(self) -> None:
-        """当前 catalog 没有 chat 页标签时显式记录该读动作覆盖缺口。"""
+    def test_read_conversation_reads_strict_chat_frames(self) -> None:
+        """严格聊天帧必须成功读取当前视口，无严格帧时单独记录缺口。"""
 
-        candidates = [
-            (run, frame) for run, frame in _constructible_frames()
-            if frame["page_type"] == "chat" and frame.get("foreground") is not None
-        ]
-        if not candidates:
-            self.skipTest("zero_fixture:chat_page_label")
-        succeeded = self._first_success("read_conversation", page_types={"chat"})
-        self.assertIsNotNone(succeeded)
+        for result, device in self._strict_reads("read_conversation", page_types={"chat"}):
+            self.assertEqual(result.page.kind, PageKind.CHAT)
+            self.assertEqual(result.read_scope, "current_viewport")
+            self.assertTrue(result.messages)
+            self.assertIn("dump_ui", device.calls)
 
-    def test_capture_recovery_evidence_reads_paired_frame(self) -> None:
-        """恢复取证从同一前台帧读取 XML 和配对 PNG。"""
+    def test_capture_recovery_evidence_reads_strict_paired_frames(self) -> None:
+        """在所有严格帧上读取恢复取证，核对 XML 与配对 PNG 均非空。"""
 
-        result = self._first_success(
-            "capture_recovery_evidence", producers={"cleanup_delete", "unread_visual"},
-        )
-        if result is None:
-            self.skipTest("zero_fixture:recovery_evidence_success")
-        self.assertTrue(result[0].ui_xml)
-        self.assertTrue(result[0].screenshot.startswith(b"\x89PNG\r\n\x1a\n"))
-        self.assertIn("dump_ui", result[1].calls)
-        self.assertIn("screenshot", result[1].calls)
-        self.assertFalse(set(result[1].calls) & set(WRITERS))
+        for result, device in self._strict_reads("capture_recovery_evidence"):
+            self.assertTrue(result.ui_xml)
+            self.assertTrue(result.screenshot.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertIn("dump_ui", device.calls)
+            self.assertIn("screenshot", device.calls)
 
     def test_all_writes_are_structurally_rejected_without_dispatch(self) -> None:
         """八种写入口均记录调用并拒绝，且没有子进程或网络派发。"""
@@ -362,7 +371,12 @@ class ReplayDeviceTests(unittest.TestCase):
             device.dump_ui()
         self.assertEqual(raised.exception.reason, "replay_parse_failed")
         self.assertFalse(raised.exception.effect_may_have_occurred)
-        self.assertEqual(len(_strict_frames()), 0)
+        strict_keys = {(run["run_id"], frame["frame_id"]) for run, frame in _strict_frames()}
+        unreplayable_keys = {
+            (run["run_id"], frame["frame_id"]) for run in runs for frame in run["frames"]
+            if frame["pair_status"] != "paired" or frame["unusable_reason"]
+        }
+        self.assertTrue(strict_keys.isdisjoint(unreplayable_keys))
         self.assertGreater(reasons["metadata_missing"], 0)
 
 
