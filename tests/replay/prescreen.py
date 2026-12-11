@@ -139,7 +139,8 @@ def _eligible_frames(catalog: dict[str, Any], corpus_root: Path) -> list[tuple[d
     for run in catalog["runs"]:
         for frame in run["frames"]:
             foreground = frame.get("foreground")
-            if (frame.get("pair_status") != "paired" or not isinstance(foreground, dict)
+            if (frame.get("label_confidence") != "inferred"
+                    or frame.get("pair_status") != "paired" or not isinstance(foreground, dict)
                     or not foreground.get("package") or not foreground.get("activity")
                     or frame.get("page_type") not in {"messages", "other"}):
                 continue
