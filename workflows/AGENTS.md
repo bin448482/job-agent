@@ -42,10 +42,10 @@ unknown 外部动作（文本发送、顶部入口、拒绝删除）通过 `reco
 
 ## 目录职责
 
-- 根目录：通用工作流合同、共享运行上下文、SQLite 九表记录、兼容入口及 BOSS 子包导出。
+- 根目录：通用工作流合同、共享运行上下文、SQLite 七表记录、兼容入口及 BOSS 子包导出。
 - `boss/`：BOSS 新职位批次、未读 HR 持久化图、聊天顶部单次动作、HR 语义判断、采集、视觉审核、异常恢复、检查点、消息清理只读扫描与正式删除批次。
 - 本目录不实现设备原语或页面动作；设备与 BOSS 页面能力由 `actions/device/`、`actions/boss/` 提供。
-- 工作流使用现有 SQLite 九表；除 LangGraph 检查点文件外，不新增业务表或调度引擎。
+- 工作流使用现有 SQLite 七表；除 LangGraph 检查点文件外，不新增业务表或调度引擎。
 
 ## 记录持久化
 
@@ -64,7 +64,7 @@ unknown 外部动作（文本发送、顶部入口、拒绝删除）通过 `reco
 | 采集、语义与视觉 | `boss/unread_capture.py`、`boss/hr_decision.py`、`boss/unread_visual.py` | 分别负责会话采集、HR 语义判定和受限截图审核；不直接发送或删除。 |
 | 异常恢复 | `boss/unread_recovery.py` | 识别弹窗、保存现场、生成恢复候选并执行单步复核。 |
 | 只读清理扫描 | `boss/message_cleanup.py` | 保守时间/身份/候选纯函数、只读分页 dry-run，以及先审计后删除的正式删除批次。 |
-| 共享运行与持久化 | `context.py`、`records.py`、`decision.py`、`handlers.py`、`llm.py` | 运行上下文、九表事务、通用决定合同、兼容入口和模型适配边界；供多个工作流复用。 |
+| 共享运行与持久化 | `context.py`、`records.py`、`decision.py`、`handlers.py`、`llm.py` | 运行上下文、七表事务、通用决定合同、兼容入口和模型适配边界；供多个工作流复用。 |
 | 包导出与文档 | `__init__.py`、`AGENTS.md`、`CLAUDE.md` | 惰性导出、目录索引和运行时规则转引，不承载业务顺序。 |
 
 `workflows/boss/` 中辅助文件的存在不等于新增对外工作流；只有 CLI 合同和实机验收都定义后，才能登记为新的工作流入口。消息清理登记只读 dry-run 与正式删除两种模式；删除批次继续复用 `records.py` 的派发预留/审计与 `actions/boss/cleanup.py` 的删除动作，不得在本目录复制设备原语或另建第二套持久化层。
@@ -165,7 +165,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 
 - `__init__.py`：按请求惰性导出通用与 BOSS 工作流主要类型和入口，避免导入一个工作流时加载无关依赖。
 - `context.py`：保存一次批次运行共享的 SQLite 连接、唯一 operation ID、单调时钟和总时间预算。
-- `records.py`：使用现有 SQLite 九表读写职位、别名、发现、会话、消息、决定、operation、`graph_action`、`hr_reply`、`hr_followup`、采集快照、视觉审核、未读检查点和消息清理派发预留；负责事务、幂等、预留/核销和审计边界，是各工作流的共享持久化层。HR 待办由 `resolve_hr_followup` 记录 `answered/dismissed`、`mark_followup_superseded` 记录 `superseded`，数据库 `action_result` 为状态真源且 `decision_value.state` 同步镜像，每次变化追加 transition 保留原始证据。`reserve_hr_followup_reply` 通过 `BEGIN IMMEDIATE` 为 message/followup 建立独立 `hr_followup_reply` reserved 记录并识别重复/未决请求；`record_hr_followup_reply_result` 将已核验 `VerifiedOutbound` 与发送结果同事务保存，成功时逐条关闭截至最新入站的 pending 待办（该入站 answered、更早片段 superseded），unknown 保持 pending 待办且发送决定不重放。不得增加业务表/列或把回复正文放进错误消息。
+- `records.py`：使用现有 SQLite 七表读写职位、别名、发现、会话、消息、决定、operation、`graph_action`、`hr_reply`、`hr_followup`、采集快照、视觉审核、未读检查点和消息清理派发预留；负责事务、幂等、预留/核销和审计边界，是各工作流的共享持久化层。HR 待办由 `resolve_hr_followup` 记录 `answered/dismissed`、`mark_followup_superseded` 记录 `superseded`，数据库 `action_result` 为状态真源且 `decision_value.state` 同步镜像，每次变化追加 transition 保留原始证据。`reserve_hr_followup_reply` 通过 `BEGIN IMMEDIATE` 为 message/followup 建立独立 `hr_followup_reply` reserved 记录并识别重复/未决请求；`record_hr_followup_reply_result` 将已核验 `VerifiedOutbound` 与发送结果同事务保存，成功时逐条关闭截至最新入站的 pending 待办（该入站 answered、更早片段 superseded），unknown 保持 pending 待办且发送决定不重放。不得增加业务表/列或把回复正文放进错误消息。
 - `decision.py`：通用工作流决定/结果类型、同步/异步执行管线及 `WorkflowDatabase` Protocol。
 - `handlers.py`：通用决定管线的未读 HR/新职位同步与异步入口；当前 BOSS 正式 CLI 不经过该兼容层。
 - `llm.py`：固定招呼文案入口，按画像 `new_job_greeting` 覆盖或通用默认句返回，不发起真实模型请求；HR 语义判断位于 `boss/hr_decision.py`。
@@ -209,7 +209,7 @@ CLI
 └── cleanup       -> boss/message_cleanup.py -> actions/boss（dry-run：只读 B3；--delete：B3 筛选/列表 + B4 删除 + records）
 ```
 
-- `records.py` 是共享业务持久化边界；工作流不得在节点内另拼一套九表写入逻辑。
+- `records.py` 是共享业务持久化边界；工作流不得在节点内另拼一套七表写入逻辑。
 - `graph_runtime.py` 只装配检查点运行时，业务状态机由 `unread_graph.py` 定义。
 - `unread_capture.py`、`unread_visual.py`、`unread_recovery.py` 分别负责采集、截图审核和异常恢复；模型与程序的责任不得互相替代。
 - `actions/boss/` 负责页面可执行动作，`workflows/` 负责业务顺序、授权、去重、持久化和停止条件。

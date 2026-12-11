@@ -2,7 +2,7 @@
 
 用 Android ADB 辅助个人求职者处理 BOSS 直聘新职位批次的工具，使用 Python 标准库、Pydantic v2 和 SQLite。
 
-**当前状态（2026-12-07）：** BOSS 新职位批次已在真实设备上进行有限验证；最近一次续跑在后续职位详情导航返回 `timeout/unknown` 后停止。整体批次尚未通过实机验收。未读 HR 工作流已接入正式 CLI、SQLite 九表、共享预检、语义决策、待办和授权发送，并新增异常弹窗取证、单步恢复与断点续接的离线实现；合成 CLI 端到端已覆盖第 21 节六类异常、人工关闭弹窗、预算耗尽和进程重启，但未读工作流与恢复仍未实机验收。自动化测试通过不代表真实设备工作流通过。
+**当前状态（2026-12-07）：** BOSS 新职位批次已在真实设备上进行有限验证；最近一次续跑在后续职位详情导航返回 `timeout/unknown` 后停止。整体批次尚未通过实机验收。未读 HR 工作流已接入正式 CLI、SQLite 七表、共享预检、语义决策、待办和授权发送，并新增异常弹窗取证、单步恢复与断点续接的离线实现；合成 CLI 端到端已覆盖第 21 节六类异常、人工关闭弹窗、预算耗尽和进程重启，但未读工作流与恢复仍未实机验收。自动化测试通过不代表真实设备工作流通过。
 
 ## 当前能力
 
@@ -10,9 +10,9 @@
 - BOSS 业务动作：B0 导航、B1 当前可见职位读取、B2 沟通与消息发送、B3 会话读取。
 - BOSS 新职位批次：发现并记录职位，按既有状态跳过已完成职位，使用固定招呼并核验发送结果；遇到未知结果时停止并保留现场。
 - SQLite 本地记录、JSONL 操作 trace，以及 `doctor` 环境检查和 CLI。
-- 未读 HR 语义协议、合成画像投影、独立等待话术、未读筛选扫描、完整聊天快照、待办与授权回复；异常弹窗支持有界取证、受限恢复计划和单步确认，断点复用九表持久化。
+- 未读 HR 语义协议、合成画像投影、独立等待话术、未读筛选扫描、完整聊天快照、待办与授权回复；异常弹窗支持有界取证、受限恢复计划和单步确认，断点复用七表持久化。
 - HR LLM v2 语义协议、合成画像投影和独立等待话术适配；只返回建议，不执行设备操作、数据库写入或发送。
-- 未读 HR 正式工作流已迁移到持久化 LangGraph：CLI 只做预检/装配/单行输出，图内完成首次前台读取与切换复核、识页、筛选、列表循环、完整快照落九表、基于已存上下文的语义判断、发简历/换微信/换电话三项动作、文本回复、异常单步恢复、筛选恢复和收尾。业务键包含动作类型，同会话的简历、微信、电话各自独立，文本回复按入站键去重；设备动作前按稳定键原子预留并写 `inflight`，`unknown` 只观察不重放。顶部三项需 `--authorize-resume/--authorize-wechat/--authorize-phone` 显式授权，与 `--authorize-replies` 独立；明确拒绝（`intent=rejected`）后的手机端会话删除默认执行，可用 `--no-authorize-delete-rejected` 关闭（未实机验证）；内嵌卡与真实弹窗分别识别。工作树外合成验收已完成，实机单会话验收仍待执行。
+- 未读 HR 正式工作流已迁移到持久化 LangGraph：CLI 只做预检/装配/单行输出，图内完成首次前台读取与切换复核、识页、筛选、列表循环、完整快照落七表、基于已存上下文的语义判断、发简历/换微信/换电话三项动作、文本回复、异常单步恢复、筛选恢复和收尾。业务键包含动作类型，同会话的简历、微信、电话各自独立，文本回复按入站键去重；设备动作前按稳定键原子预留并写 `inflight`，`unknown` 只观察不重放。顶部三项需 `--authorize-resume/--authorize-wechat/--authorize-phone` 显式授权，与 `--authorize-replies` 独立；明确拒绝（`intent=rejected`）后的手机端会话删除默认执行，可用 `--no-authorize-delete-rejected` 关闭（未实机验证）；内嵌卡与真实弹窗分别识别。工作树外合成验收已完成，实机单会话验收仍待执行。
 
 本地 Inbox 已离线实施，支持清单、正文详情、关闭待办、设备只读核对及单条人工原文回复；清理会跳过有 pending 待办的会话。Inbox 尚未实机验收。猎聘动作和跨平台批次尚未实现。职位读取范围受当前可见页面限制，不保证获得完整职位描述。工作流状态、实机记录和限制见[新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)。
 
@@ -24,7 +24,7 @@
 
 项目依赖 Python 标准库、Pydantic v2、同步 LangGraph（含 SQLite checkpointer）和 Pillow。`requirements.txt` 固定了在本机 Python 3.13 验证过的图运行时版本；ADB 独立于 Python 环境安装。
 
-图运行时会为每个业务库写一个同名检查点文件（`<业务库>.lg-checkpoints.sqlite3`），不同验收库相互隔离；同一未结根 operation 作为 `thread_id` 跨进程复用。检查点只保存稳定键、阶段和状态，不保存连接对象、设备句柄、聊天正文或图片字节。业务数据仍只写现有 SQLite 九表。
+图运行时会为每个业务库写一个同名检查点文件（`<业务库>.lg-checkpoints.sqlite3`），不同验收库相互隔离；同一未结根 operation 作为 `thread_id` 跨进程复用。检查点只保存稳定键、阶段和状态，不保存连接对象、设备句柄、聊天正文或图片字节。业务数据仍只写现有 SQLite 七表。
 
 ## 快速开始
 
@@ -97,7 +97,7 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 
 `reply` 命令即本条授权：UTF-8 文件中的原文及换行保持不变，不追加披露、不二次确认；拒绝空白文本。每次发送重新核对目标入站，只发送一次。成功后将同会话最新入站的 pending 记为 answered，更早片段记为 superseded；未知发送保留审计，不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；`dismiss` 仍可用于人工收尾。
 
-所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是九表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
+所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是七表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
 
 未读 HR 批次入口为 `python -m cli workflow unread-messages --serial SERIAL`。打开未读会话本身已消耗未读状态，因此五类动作默认全部执行：文本回复（`--authorize-replies`）、发简历（`--authorize-resume`）、换微信（`--authorize-wechat`）、换电话（`--authorize-phone`）与明确拒绝（`intent=rejected`）后的手机端会话删除（`--authorize-delete-rejected`）。每个开关都可用对应的 `--no-*` 关闭；关闭后该动作只走既有的决策/审计路径，不产生设备副作用。
 
@@ -128,7 +128,7 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 
 输出单行 JSON：`status`（`sent|no_reply|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key`、`locate_scans`（目标模式为 0）、`phase_timings` 与 `actions`（resume/wechat/phone/reply 各为 `performed|not_performed|unknown|skipped`）。发送前仍核对同一聊天上下文，发送结果 unknown 不重放；点击次数、身份定位、数字兜底等合同保持不变。该目标模式尚未实机验证。
 
-约束：仍只读取当前可见聊天上下文，不打开其它会话；发送前复用正式图的同上下文核对和发送帧审核。同一入站 `message_key` 已有 `performed` 回复时不重复发送，已有 `pending`/`unknown` 时阻断且不重放。复用九表审计；默认授权及关闭开关均未实机验证。
+约束：仍只读取当前可见聊天上下文，不打开其它会话；发送前复用正式图的同上下文核对和发送帧审核。同一入站 `message_key` 已有 `performed` 回复时不重复发送，已有 `pending`/`unknown` 时阻断且不重放。复用七表审计；默认授权及关闭开关均未实机验证。
 
 ## 环境检查与测试
 
