@@ -1414,6 +1414,23 @@ class ChatShortcutLocatorTests(unittest.TestCase):
         root = ET.fromstring(self._toolbar_xml(duplicate=True))
         self.assertEqual(shortcuts._toolbar_bounds(root, "发简历"), (None, "shortcut_ambiguous"))
 
+    def test_resume_sent_system_message_marks_done(self) -> None:
+        """平台明确发送/查看附件的系统行可替代顶部「发简历」旧标签。"""
+
+        from actions.boss import shortcuts
+
+        for text in (
+            "对方已同意，您的附件简历已发送给对方",
+            "附件简历已发送",
+            "对方已查看了您的附件简历",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(shortcuts.resume_already_sent(
+                    f'<hierarchy><node text="{text}"/></hierarchy>'))
+        self.assertFalse(shortcuts.resume_already_sent(
+            '<hierarchy><node text="附件简历请求已发送"/></hierarchy>'))
+        self.assertFalse(shortcuts.resume_already_sent("<hierarchy>"))
+
     def test_classify_top_entry_labels_follows_visual_toolbar_order(self) -> None:
         """真实工具栏从左到右是电话、微信、简历；请求中按位置判定到对应动作。"""
 

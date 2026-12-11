@@ -1514,3 +1514,55 @@ flowchart TD
 - 回复阶段 `send_text` 约 31 秒（5 次 `dump_ui` + 输入/发送核验）仍未优化，需另立任务。
 - 实机运行建议保持 `--max-seconds 300` 以上，避免慢模型挤掉发送预算。
 - reply/send_text 的终态 `not_performed` 目前不可自动重试；是否允许新一次目标运行重试需要单独设计。
+
+## 2026-12-11 完整批量实机通过（单会话，验收库）
+
+用干净验收库 `data/acceptance/unread-batch-fresh/business.sqlite3` 和 `unread-messages --max-conversations 1 --max-seconds 600` 消费一个真实未读会话，完整链路走通。
+
+### 结果
+
+- 状态 `partial`、原因 `conversation_limit_reached`（`--max-conversations 1` 的预期结果）；
+- `opened=1`、`decisions=1`、`replies_sent=1`、`wechat_performed=1`、`phone_performed=1`；
+- `action_counts` 共 7 条全部 `performed`（简历、微信入口/确认、电话入口/确认、回复输入/发送）；
+- `unresolved_pending=0`，未读筛选已恢复，最终页面为消息列表；
+- 回复已送达，内容为对 HR 现场办公问题的确认，并自动追加画像披露句。
+
+### 简历旧标签问题
+
+该会话的简历在本次运行前已经发送，但顶部入口仍显示「发简历」，没有对勾；点击一次后标签仍不变。新增 `actions/boss/shortcuts.resume_already_sent`：按聊天内明确系统行「对方已同意，您的附件简历已发送给对方」「附件简历已发送」「对方已查看了您的附件简历」判定简历已完成；「附件简历请求已发送」不算。结构判定在点击前命中时记录 done 并跳过点击，点击后命中时也计为 performed。
+
+```mermaid
+flowchart TD
+    A[读取聊天 XML 标签] --> B{resume 标签}
+    B -- requested / done --> C[记录 skip，不点击]
+    B -- executable --> D{存在明确发送系统行?}
+    D -- 是 --> E[记录 done，跳过点击]
+    D -- 否 --> F[预留 + 点击一次]
+    F --> G{点击后 requested / done<br/>或出现发送系统行?}
+    G -- 是 --> H[performed]
+    G -- 否 --> I[unknown + Inbox 待办 + 暂停]
+```
+
+### 模型接口 403 诊断
+
+首次批量尝试与连续重试均返回 `llm_http_error`；doctor 的合成探针同样失败。直接请求同一端点得到：
+
+- 默认 `Python-urllib/3.13`：HTTP 403，Cloudflare `Error 1010: browser_signature_banned`；
+- 自定义 `User-Agent: job-agent/1.0`：HTTP 200，模型正常返回。
+
+根因是兼容服务的 Cloudflare 拒绝默认 Python UA，不是端点、模型或凭据错误；Codex 等客户端自带正常 UA 因此不受影响。`llm/client.py` 已统一携带 `User-Agent: job-agent/1.0`，并新增请求头回归测试；修复后 doctor 探针和真实决策均通过。
+
+### 耗时
+
+| 阶段 | 耗时 |
+|---|---:|
+| `capture`（续接 pending） | 约 27s |
+| `top_entries` | 9.7s |
+| `resume` | 5.9s |
+| `wechat` | 42.2s |
+| `phone` | 29.0s |
+| `top_entries_confirm` | 4.6s |
+| `reply` | 34.8s |
+| 总耗时 | 209.7s |
+
+微信/电话阶段包含确认框等待与设备读屏；回复阶段仍以 `send_text` 的多次 `dump_ui` 为主，尚未优化。本轮未删除会话、未产生 unknown、未重放动作。

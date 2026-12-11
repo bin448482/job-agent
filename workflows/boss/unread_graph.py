@@ -27,7 +27,11 @@ from typing import Any, Callable, TypedDict
 from langgraph.graph import END, StateGraph
 
 from actions.boss import BossActionError, BossActions, PageKind
-from actions.boss.shortcuts import SHORTCUT_LABELS, classify_top_entry_labels
+from actions.boss.shortcuts import (
+    SHORTCUT_LABELS,
+    classify_top_entry_labels,
+    resume_already_sent,
+)
 from actions.device.interface import DeviceError
 from actions.boss.messages import (
     ConversationKind,
@@ -2103,8 +2107,12 @@ class _UnreadGraphNodes:
                 return "unknown"
             xml = self.r.actions.device.dump_ui(timeout_s=_timeout(self.r.ctx))
             labels = classify_top_entry_labels(xml)
-            return labels.get(kind, "unknown") if all(
-                value != "unknown" for value in labels.values()) else "unknown"
+            if not all(value != "unknown" for value in labels.values()):
+                return "unknown"
+            status = labels.get(kind, "unknown")
+            if kind == "resume" and status == "executable" and resume_already_sent(xml):
+                return "done"
+            return status
         except (BossActionError, DeviceError, ET.ParseError, records.RecordError):
             return "unknown"
 
@@ -2814,7 +2822,10 @@ class _UnreadGraphNodes:
                 )
             return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
         status = classify_top_entry_labels(after.ui_xml or "").get("resume", "unknown")
-        result = "performed" if status in {"requested", "done"} else "unknown"
+        result = "performed" if (
+            status in {"requested", "done"}
+            or resume_already_sent(after.ui_xml or "")
+        ) else "unknown"
         if not self._record_graph(
             lease, result, conversation_key,
             {"action": "resume", "stage": "after", "status": status,

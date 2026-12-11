@@ -2,6 +2,8 @@
 
 # workflows 目录索引
 
+2026-12-11 完整批量实机：`unread-messages --max-conversations 1` 消费一个新未读会话，简历按系统提示判定已完成、微信/电话执行、回复送达、筛选恢复；模型端点因默认 `Python-urllib` UA 被 Cloudflare 1010 拒绝的问题已在 `llm/client.py` 修复为 `job-agent/1.0`。
+
 2026-12-11 `boss/unread_graph.py` 清除续跑及采集成功后的失效恢复控制状态，防止目标聊天采集成功后被旧检查点导向 recover；成功后继续三路只读审核，审核 hold 仍暂停，真实设备错误保留受限恢复。恢复请求 journal 新增 `recover.request`（stage、稳定 reason），图结果增加 `recover_stage/recovery_reason/recovery_attempts`；不改变身份、unknown 或发送/删除合同。合成验证，未实机。
 
 2026-12-11 单会话目标采集先识别当前页面：`boss/unread_capture.py` 的 `allow_read=True` 路径在已打开 CHAT 时通过 `read_conversation(expected_ref=ref)` 核验后直接读取，仅身份不符或不可用时才返回消息列表重开；列表起点和弹窗恢复沿用原路径。批量 `allow_read=False` 仍先列表打开再读取，身份校验与 unknown 不重放合同保持。仅离线合成验证，未实机验证。

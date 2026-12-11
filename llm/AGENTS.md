@@ -1,5 +1,7 @@
 # llm/ 目录索引
 
+2026-12-11 LLM 请求显式携带 `User-Agent: job-agent/1.0`：兼容服务的 Cloudflare 会以 `Error 1010: browser_signature_banned` 拒绝默认 `Python-urllib` UA；doctor 探针、HR 决策与视觉审核因此统一走同样的应用 UA，避免把客户端指纹误判为被封禁浏览器。诊断结论来自真实 HTTP 403 与自定义 UA 的 200 对照，不改变端点、模型或凭据。
+
 `client.request_json` 支持按单次调用覆盖模型；未读顶部入口的事后联合确认在第一次失败后最多重试一次，并仅在配置 `LLM_FALLBACK_MODEL` 时于第二次切换模型。此前置结构判定、点击后确认框与动作核验合同不变。
 
 视觉提示词 v6 支持简历确认框前后帧审核、简历入口请求中状态、顶部三入口联合审核（简历/微信/电话均可能为请求中时钟，对勾只表示 UI 已处理），以及新职位详情页“沟通入口缺失”时判定职位是否已关闭（`jobs_action_missing/check`，不核对身份，`job_closed` 表示应跳过该职位）。

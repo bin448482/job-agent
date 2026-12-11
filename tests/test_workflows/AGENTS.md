@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-11 完整批量与模型 UA 回归：`test_llm_recovery.py` 的请求头测试断言显式 `User-Agent` 且不含 urllib；`test_boss_navigation.py` 覆盖简历已发送系统行与「请求已发送」排除；`test_workflows.py` 覆盖结构读取按系统行跳过重复点击、点击后系统行计为 performed。实机批量结果见实施计划；全量 discovery 中既有回放测试有一项失败，与本轮无关。
+
 2026-12-11 顶部入口实机走通回归：`test_boss_navigation.py` 新增交换确认框识别 1 方法（唯一标题/交换号/取消确认识别为 DIALOG，重复按钮或未知标题保持 CHAT），分类用例补「查看微信」「查看电话」done；`test_workflows.py` 的 `ExchangeEntryTests` 3 方法、`FactGroundingTests` 2 方法、目标模式非列表页导航 3 方法、最终联合确认结构优先/未记录简历回退 2 方法。无删除或弱化既有断言；实机结果见实施计划。
 
 2026-12-11 在 `UnreadReplyEntryTests` 新增 3 个方法、7 个场景（成功采集的新/旧恢复状态两种、审核 hold 一种、设备错误/unknown/身份/busy 四种）；复用真实采集与内存库，验证成功后进入三路审核、hold 审计后暂停且零正式消息、受限恢复及 journal/结果字段。既有目标图启动方法增加真实 SQLite 检查点残留恢复状态的续跑回归，覆盖重新识页前清除控制状态；无删除测试或弱化断言。新增用例补足此前只测采集入口、未测图状态合并路由的缺口；未实机。

@@ -165,6 +165,25 @@ class MultimodalPayloadTests(unittest.TestCase):
                          payload.model_dump_json(exclude_none=False))
         self.assertNotIn("image_url", captured["body"].decode("utf-8"))
 
+    def test_request_sets_application_user_agent(self):
+        """请求显式带应用 User-Agent，避免兼容服务按默认 Python-urllib 拦截。"""
+
+        captured = {}
+
+        def transport(url, headers, body, timeout_s):
+            captured["headers"] = dict(headers)
+            return 200, _response(_plan())
+
+        result = request_json(
+            _settings(), "只输出 JSON。", _request(),
+            response_schema=UiRecoveryPlan, transport=transport,
+        )
+
+        self.assertIsNone(result.error_code)
+        agent = captured["headers"].get("User-Agent")
+        self.assertTrue(agent)
+        self.assertNotIn("urllib", agent.casefold())
+
     def test_png_request_forms_openai_image_url_payload(self):
         """提供 PNG 时文本和 image_url 共同组成同一条 user 消息。"""
 

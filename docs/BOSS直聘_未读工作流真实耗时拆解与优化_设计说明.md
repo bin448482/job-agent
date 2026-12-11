@@ -210,3 +210,7 @@ flowchart TD
 - 说明下一步优化应针对动作审核：模型超时的有界重试、或在 XML 可判定入口状态时进一步降级视觉。
 
 本次仍**未完成**换微信/换电话/文字回复，整体未通过实机验收。
+
+### 2026-12-11 完整批量实测（单会话）
+
+干净验收库、`--max-conversations 1 --max-seconds 600`：`top_entries 9.7s`、`resume 5.9s`、`wechat 42.2s`、`phone 29.0s`、`top_entries_confirm 4.6s`、`reply 34.8s`，总 209.7s；7 条动作全部 `performed`，回复送达，筛选恢复。微信/电话包含确认框与设备读屏，回复仍主要耗在 `send_text` 的多次 `dump_ui`。同轮模型端点因默认 `Python-urllib` UA 被 Cloudflare 1010 拒绝，改用 `job-agent/1.0` 后恢复；该问题与工作流耗时无关，但会表现为 `llm_http_error`。

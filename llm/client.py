@@ -26,6 +26,9 @@ MAX_RESPONSE_BYTES = 16_384
 MAX_ENVELOPE_BYTES = 256 * 1024
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# 兼容服务的 Cloudflare/WAF 会拒绝默认 Python-urllib User-Agent（Error 1010）；
+# 显式声明应用身份，避免把客户端指纹误判为被封禁的浏览器签名。
+_USER_AGENT = "job-agent/1.0"
 
 Transport = Callable[[str, Mapping[str, str], bytes, float], tuple[int, bytes]]
 
@@ -232,6 +235,7 @@ def request_json(
         "Authorization": f"Bearer {settings.llm_api_key}",
         "Content-Type": "application/json",
         "Accept": "application/json",
+        "User-Agent": _USER_AGENT,
     }
     endpoint = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
     image_bytes = len(image_png) if isinstance(image_png, bytes) else 0

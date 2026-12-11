@@ -157,6 +157,27 @@ def _toolbar_bounds(
     return None, "shortcut_not_clickable"
 
 
+def resume_already_sent(ui_xml: str) -> bool:
+    """按聊天内系统提示判断附件简历已发送，弥补顶部标签仍显示「发简历」。
+
+    只接受平台明确发送/查看附件的系统行；「附件简历请求已发送」等请求行不算。
+    """
+
+    try:
+        root = ET.fromstring(ui_xml)
+    except (ET.ParseError, TypeError):
+        return False
+    sent_labels = {
+        "对方已同意，您的附件简历已发送给对方",
+        "附件简历已发送",
+        "对方已查看了您的附件简历",
+    }
+    return any(
+        (node.get("text") or "").strip() in sent_labels
+        for node in root.iter()
+    )
+
+
 def _conversation_key(xml: str) -> str | None:
     """从聊天 XML 的明确字段派生不可逆会话键，用于关闭后核对原会话。"""
 

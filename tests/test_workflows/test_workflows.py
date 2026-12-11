@@ -1483,6 +1483,66 @@ class ExchangeEntryTests(unittest.TestCase):
         self.assertEqual(node._read_structural_top_entry({}, ref, "wechat"), "unknown")
         runtime.actions.device.dump_ui.assert_called_once()
 
+    def test_structural_resume_done_from_sent_system_message(self):
+        """简历已发送的系统提示可替代仍显示「发简历」的顶部标签。"""
+
+        runtime = _visual_runtime()
+        runtime.actions = MagicMock()
+        ref = object()
+        runtime.actions.read_conversation.return_value = SimpleNamespace(ref=ref)
+        label = (
+            'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'enabled="true" visible-to-user="true"'
+        )
+        runtime.actions.device.dump_ui.return_value = (
+            "<hierarchy>"
+            f'<node {label} text="换电话" bounds="[0,100][100,200]"/>'
+            f'<node {label} text="换微信" bounds="[100,100][200,200]"/>'
+            f'<node {label} text="发简历" bounds="[200,100][300,200]"/>'
+            '<node class="android.widget.TextView" '
+            'text="对方已同意，您的附件简历已发送给对方"/>'
+            "</hierarchy>"
+        )
+        node = unread_graph._UnreadGraphNodes(runtime)
+
+        self.assertEqual(node._read_structural_top_entry({}, ref, "resume"), "done")
+
+    def test_resume_click_confirmed_by_sent_system_message(self):
+        """点击后标签未变但出现附件已发送系统行时记为 performed。"""
+
+        runtime = _visual_runtime()
+        runtime.actions = MagicMock()
+        runtime.actions.tap_chat_shortcut.return_value = SimpleNamespace(clicks=1)
+        runtime.ui_recovery = SimpleNamespace(last_evidence_ref="frame-synthetic")
+        runtime.journal = MagicMock()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        label = (
+            'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'enabled="true" visible-to-user="true"'
+        )
+        frame = SimpleNamespace(
+            page=PageState(kind=PageKind.CHAT), ui_xml=(
+                "<hierarchy>"
+                f'<node {label} text="换电话" bounds="[0,100][100,200]"/>'
+                f'<node {label} text="换微信" bounds="[100,100][200,200]"/>'
+                f'<node {label} text="发简历" bounds="[200,100][300,200]"/>'
+                '<node class="android.widget.TextView" '
+                'text="对方已同意，您的附件简历已发送给对方"/>'
+                "</hierarchy>"
+            ),
+        )
+        lease = SimpleNamespace(
+            decision_id=7, state="reserved", hold=object(), inflight=False,
+            action_type="unread_resume",
+        )
+        with patch.object(node, "_capture", return_value=frame), \
+                patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                patch.object(unread_graph.records, "record_graph_action_result"):
+            result = node._execute_resume(
+                {}, lease, "boss:contact:synthetic-exchange")
+
+        self.assertEqual(result["resume_state"], "performed")
+
     def _run(self, frames, taps):
         """执行一次入口点击流程并返回结果、点击次数与审计调用。"""
 
