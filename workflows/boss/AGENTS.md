@@ -1,6 +1,6 @@
 # workflows/boss 目录指南
 
-2026-12-11 顶部入口结构判定提速：`unread_graph.py` 的 `_read_structural_top_entry` 复用 `read_conversation(expected_ref=ref)` 的聊天页/身份核验，只追加一次 XML 读取分类；结构明确可执行时不采集未使用的入口帧，点击证据、点击后采集、确认与记账合同保持。每个顶部动作减少一次 `inspect_page` 和一次 `_capture`（约 4–6 秒/动作估算）；reply/send_text 未调整。仅合成验证，未实机。
+2026-12-11 顶部入口结构判定提速：`unread_graph.py` 的 `_read_structural_top_entry` 复用 `read_conversation(expected_ref=ref)` 的聊天页/身份核验，只追加一次 XML 读取分类；结构明确可执行时不采集未使用的入口帧，点击证据、点击后采集、确认与记账合同保持。每个顶部动作减少一次 `inspect_page` 和一次 `_capture`；2026-12-11 真机实测 `resume/wechat/phone` 为 6.2/6.1/5.8 秒，三动作后结构确认 3.7 秒。回复阶段仍受慢模型与预算影响（一次 180 秒预算下 `send_text` 返回 `not_performed/timeout`），`send_text` 读屏未调整。
 
 2026-12-11 目标采集后的恢复状态修正：LangGraph 续跑会合并检查点字段，旧 `recover_stage`/`recover_device_failure` 曾在 `open_capture` 成功后残留，导致 `capture=ok` 随即误入 recover。续跑重新识页前及成功采集后显式清除五个恢复控制字段；当前聊天经身份核验、打开审核与采集帧保存成功后进入三路只读审核。审核 hold 仍审计后暂停，真正的无副作用设备错误与真实弹窗仍按原恢复合同处理，unknown/身份/发送删除权限不变。新恢复请求统一写 `recover.request(stage, reason)`；图结果新增 `recover_stage`、`recovery_reason`（待处理请求的稳定触发原因，成功解除后为空）及 `recovery_attempts`（复用当前目标恢复摘要的累计次数）。仅合成回归，未实机验证。
 

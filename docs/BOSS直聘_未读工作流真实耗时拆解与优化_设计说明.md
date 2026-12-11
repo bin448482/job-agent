@@ -1,11 +1,41 @@
 # BOSS直聘 未读工作流真实耗时拆解与优化
 
-## 2026-12-11 顶部入口等待优化
+## 2026-12-11 顶部入口等待优化（动作阶段已实机验证）
 
-顶部入口状态改由当前聊天 XML 的唯一精确标签优先判定，可执行入口直接单次执行，明确请求中/完成态跳过；缺失、重复或未知时才视觉回退。取消每个入口点击前必须等待模型的路径。三动作完成后仍保留一次联合视觉事后确认；该确认最多重试一次，第二次可使用本机 `.env` 的 `LLM_FALLBACK_MODEL`。两次失败均以 `top_entry_confirm_unavailable` 暂停，未知动作不重放。此优化只做离线实现与合成验证，未实机校准耗时，也未验收真实流程。
+顶部入口状态改由当前聊天 XML 的唯一精确标签优先判定，可执行入口直接单次执行，明确请求中/完成态跳过；缺失、重复或未知时才视觉回退。取消每个入口点击前必须等待模型的路径。三动作完成后先按结构标签确认（微信/电话 requested/done；简历记录为 performed/already_done 时允许标签仍为「发简历」），结构不能确认才回退一次视觉联合确认，失败以 `top_entry_confirm_unavailable` 暂停，未知动作不重放。
 
-> 状态：基于 2026-12-10 真机运行 journal 的耗时拆解与优化方案；**未实机验收**，所有收益为估算。
-> 数据来源：`data/logs/monitor/` 下三次真实运行的 `node.start/node.end`、`llm.request/response/error` 事件，以及对应 `run.json`；不含聊天正文。
+```mermaid
+flowchart TD
+    A[_top_action kind] --> B[read_conversation expected_ref<br/>页面 + 身份 1 次]
+    B --> C[dump_ui + classify_top_entry_labels<br/>1 次]
+    C --> D{入口标签}
+    D -- executable --> E[reserve + inflight]
+    E --> F[tap_chat_shortcut 1 次]
+    F --> G{点击后页面 = DIALOG?}
+    G -- 是 --> H[confirm_chat_shortcut 1 次]
+    G -- 否 --> I[exchange: 复读 1 次<br/>仍 executable 才补点 1 次]
+    H --> J[点击后 capture 1 次 + 分类]
+    I --> J
+    J --> K{requested / done?}
+    K -- 是 --> L[记 performed + 计数]
+    K -- 否 --> M[记 unknown + Inbox 待办 + 暂停]
+    D -- requested / done --> N[记录 skip，不点击]
+    D -- unknown --> O[联合缓存 / 单入口视觉回退]
+```
+
+优化前单动作结构路径为 `inspect_page + read_conversation + dump_ui + 入口 _capture` 四次读屏；优化后为 `read_conversation + dump_ui` 两次，点击后证据与确认框识别不变。2026-12-11 真机实测（serial 47bc9173）：
+
+| 阶段 | 优化前 | 实测 |
+|---|---:|---:|
+| `resume` | 12.8–14.1s | **6.2s** |
+| `wechat` | 9.1–9.5s | **6.1s** |
+| `phone` | 9.2–9.3s | **5.8s** |
+| `top_entries_confirm` | 3.7–61.8s | **3.7s** |
+
+同一次运行还暴露了独立问题：`hr_decision` 52.9s + `holding_message` 16.8s 使 `--max-seconds 180` 预算在回复阶段耗尽，`before_send` 采集超时，`send_text` 返回 `not_performed/timeout`，未发出消息。该入站的发送记录为终态 `not_performed`，普通重跑不会重试；实机运行应保持 300–420 秒预算。`send_text` 自身的约 31 秒（5 次 `dump_ui` + 输入/发送核验）仍未优化，需要另立任务。
+
+> 状态：2026-12-10 真机运行的耗时拆解与优化方案；2026-12-11 顶部入口读屏优化已完成动作阶段实机验证，整体工作流仍以对应实施计划的实机结果为准。
+> 数据来源：`data/logs/monitor/` 下真实运行的 `node.start/node.end`、`llm.request/response/error` 事件及 `phase_timings`；不含聊天正文。
 > 相关文档：`docs/BOSS直聘_未读消息工作流_实施计划.md`、`docs/BOSS直聘_未读工作流性能并行优化实施方案.md`。
 
 ## 一、目标与范围

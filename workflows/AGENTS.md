@@ -1,4 +1,4 @@
-2026-12-11 `boss/unread_graph.py` 顶部入口结构分类复用 `read_conversation(expected_ref=ref)` 的页面/身份核验，再读取一次 XML；结构可执行时不再采集未使用的入口帧。每个顶部动作减少一次 `inspect_page` 与一次 `_capture`（估算约 4–6 秒），点击后证据、确认与记账保持；reply/send_text 读屏节奏未调整。仅合成验证，未实机。
+2026-12-11 `boss/unread_graph.py` 顶部入口结构分类复用 `read_conversation(expected_ref=ref)` 的页面/身份核验，再读取一次 XML；结构可执行时不再采集未使用的入口帧。每个顶部动作减少一次 `inspect_page` 与一次 `_capture`；真机实测 `resume/wechat/phone` 为 6.2/6.1/5.8 秒，三动作后结构确认 3.7 秒。回复仍受慢模型与预算影响，`send_text` 读屏节奏未调整。
 
 # workflows 目录索引
 

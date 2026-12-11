@@ -1429,10 +1429,88 @@ CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_
 
 验证：`python -m unittest discover -s tests -q` 515 个方法通过，`tests/test_workflows` 141 个方法通过，`git diff --check` 无错误。本轮实机操作均在用户确认下通过正式 CLI 执行；截图、XML 与 decision 记录保存在忽略目录。
 
-## 2026-12-11 顶部入口结构判定减少重复读屏（离线优化，未实机）
+## 2026-12-11 顶部入口结构判定减少重复读屏（已实机验证动作阶段）
 
 实机 journal/trace 的目标模式运行总计约 104 秒，其中约 97 秒停留在聊天页。此前每个顶部动作的结构路径包含 `inspect_page`、`read_conversation`、`dump_ui` 各一次，动作前还会采集一帧未被执行链使用的入口截图。按本机单次读屏约 3 秒估算，本轮每个顶部动作减少一次 `inspect_page` 和一次 `_capture`，约节省 4–6 秒；三个动作合计约 12–18 秒估算。
 
 `_read_structural_top_entry` 现在复用 `read_conversation(expected_ref=ref)` 完成页面和目标身份校验，再执行一次 `dump_ui` 供标签分类。结构明确可执行时直接预留并点击，跳过未被执行链使用的入口帧；动作 tap 证据、点击后采集、确认框识别和结果记账不变。结构读取失败、页面/身份不符或任何入口标签 unknown 仍进入既有 unknown/视觉回退；联合授权、动作次数及 unknown 不重放合同不变。视觉回退仍自行采集新帧。
 
-本轮仅合成测试，未操作手机/ADB，未调用真实模型、正式业务库或画像，未实机验证。reply/send_text 的读屏节奏未调整，其观测到的约 31 秒耗时仍未处理，需另立任务。
+### 目标模式主流程（当前）
+
+```mermaid
+flowchart TD
+    A[admission] --> B[read_foreground]
+    B --> C{前台是 BOSS?}
+    C -- 否 --> D[switch_app] --> E[identify_page]
+    C -- 是 --> E
+    E --> F{有 target_conversation?}
+    F -- 否 --> G[open_messages → 筛选/扫描/列表循环]
+    F -- 是 --> H[load_target]
+    H --> I{当前页面}
+    I -- CHAT 且身份匹配 --> J[read_conversation 直接采集]
+    I -- MESSAGES --> K[open_conversation → read_conversation]
+    I -- 首页/职位/职位详情 --> L[open_messages → open_conversation → read_conversation]
+    I -- DIALOG 或无副作用页面错误 --> M[return_to messages → open_conversation → read_conversation]
+    J --> N[prepare capture + 保存采集帧]
+    K --> N
+    L --> N
+    M --> N
+    N --> O1[review_context_frame]
+    N --> O2[infer_hr_intent]
+    N --> O3[review_top_entries_parallel]
+    O1 --> P[merge_conversation_results]
+    O2 --> P
+    O3 --> P
+    P --> Q[persist_conversation_results]
+    Q --> R[review_top_entries 联合审核]
+    R --> S1[resume_action]
+    S1 --> S2[wechat_action]
+    S2 --> S3[phone_action]
+    S3 --> T{结构确认三入口?}
+    T -- 是 --> U[reply]
+    T -- 否 --> V[视觉联合确认，最多重试一次]
+    V -- 通过 --> U
+    V -- 失败 --> W[pause top_entry_confirm_unavailable]
+    U --> X[finish_conversation → finalize]
+```
+
+### 单个顶部动作的读取路径（优化后）
+
+```mermaid
+flowchart TD
+    A[_top_action kind] --> B[read_conversation expected_ref<br/>页面 + 身份 1 次]
+    B --> C[dump_ui + classify_top_entry_labels<br/>1 次]
+    C --> D{入口标签}
+    D -- executable --> E[reserve + inflight]
+    E --> F[tap_chat_shortcut 1 次]
+    F --> G{点击后页面 = DIALOG?}
+    G -- 是 --> H[confirm_chat_shortcut 1 次]
+    G -- 否 --> I[exchange: 复读 1 次<br/>仍 executable 才补点 1 次]
+    H --> J[点击后 capture 1 次 + 分类]
+    I --> J
+    J --> K{requested / done?}
+    K -- 是 --> L[记 performed + 计数]
+    K -- 否 --> M[记 unknown + Inbox 待办 + 暂停]
+    D -- requested / done --> N[记录 skip，不点击]
+    D -- unknown --> O[联合缓存 / 单入口视觉回退]
+```
+
+优化前单动作结构路径为 `inspect_page + read_conversation + dump_ui + 入口 _capture` 四次读屏；优化后为 `read_conversation + dump_ui` 两次，点击后证据保持不变。
+
+### 实机测量（2026-12-11，serial 47bc9173）
+
+| 阶段 | 优化前 | 本次实测 |
+|---|---:|---:|
+| `resume` | 12.8–14.1s | **6.2s** |
+| `wechat` | 9.1–9.5s | **6.1s** |
+| `phone` | 9.2–9.3s | **5.8s** |
+| `top_entries_confirm` | 3.7–61.8s | **3.7s** |
+
+同一次运行总耗时 179.4s，其中 `capture` 43.7s（从桌面启动并打开会话）、`hr_decision` 52.9s、`holding_message` 16.8s。回复阶段在 `--max-seconds 180` 预算内耗尽：`before_send` 采集超时，`send_text` 返回 `not_performed/timeout`，发送按钮未点击、消息未发出。该入站的 `unread_reply_send` 为终态 `not_performed`，普通重跑不会自动重试；本轮按用户决定保留现场、不做库更正。
+
+### 结论与剩余项
+
+- 顶部动作读屏优化已实机验证，单动作约 6 秒；结构确认稳定在 3.7 秒。
+- 回复阶段 `send_text` 约 31 秒（5 次 `dump_ui` + 输入/发送核验）仍未优化，需另立任务。
+- 实机运行建议保持 `--max-seconds 300` 以上，避免慢模型挤掉发送预算。
+- reply/send_text 的终态 `not_performed` 目前不可自动重试；是否允许新一次目标运行重试需要单独设计。
