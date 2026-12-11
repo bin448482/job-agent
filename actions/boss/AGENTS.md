@@ -1,5 +1,7 @@
 # actions/boss/ 目录指南
 
+2026-12-11 列表入口读取复用（离线完成，未实机）：`BossActions.read_page_snapshot(*, timeout_s)` 复用 `navigation._read_page`，返回 `(PageState, XML | None)`，只做原有前台/XML 读取；`inspect_page` 签名与行为不变。`open_messages(..., before=None)` 仅在快照包为 BOSS、XML 非空且一次 `get_foreground_app` 核对当前为 BOSS 同 Activity 时省略初始读页；证据缺失、前台不符或核对设备错误时回退原读取、启动及导航。`set_conversation_filter(..., before: ListPage | None = None)` 接收消息页且 XML 非空的列表，同样核对前台包和 Activity 后直接用 XML 定位筛选入口，否则回退原初读。面板轮询、选中/确定、应用后配对列表核验、页面/身份/错误原因及点击次数不变。新增动作层 4 个方法、20 个参数场景，覆盖只读快照、正文不进 trace、复用/回退及未确认筛选；全量 `python -m unittest discover -s tests -q` 571 方法（525 执行通过、46 项缺本机回放语料 skip），工作流专项 156 方法通过，`git diff --check` 无错。skip 不计覆盖通过，未新增 skip；未操作手机/ADB、真实模型、正式库或画像。
+
 2026-12-11 聊天返回列表提速（离线，未实机）：`return_to("messages")` 在当前 CHAT 的同一次已读 XML 中定位唯一可见、启用、可点击且 bounds 有效的 `iv_back`，排除消息流/内嵌卡片子树及隐藏祖先；命中后只点中心一次，按原 `_read_after_effect(..., wait_s=2.0)` 新读页面，MESSAGES 立即返回。控件缺失/歧义/不可用或点击后仍为 CHAT 时回退 BACK，不二次头点击；其它页面沿用原列表导航/错误规则，读取失败保留可能副作用与设备操作 ID。`_back_until_changed` 可接收 `current_page/ui_xml`，`return_to` 传入当前快照，BACK 后仍按两秒窗口读取核验，未变时直接复用该新页继续，不再按键前重复读取；最多四次 BACK、预算、`navigation_not_confirmed`、`navigation_wrong_page` 与 unknown 不重放不变。`open_messages/open_jobs` 的正常单次 BACK 路径保留首次前台核对及三次读页。合成回归在既有导航测试文件新增 7 方法/34 场景，扩展 2 个既有方法；验证命令为 `python -m unittest discover -s tests -q` 与 `python -m unittest discover -s tests/test_workflows -q`。预计每次返回节省约 8–11 秒，待真机测量。
 
 本轮返回导航验证：导航专项 55 方法（50 执行通过、5 项因缺本机回放语料 skip）；全量 567 方法（521 执行通过、46 项因缺本机回放语料 skip）；工作流专项 153 方法全部通过，`git diff --check` 无错误。skip 不算覆盖通过，未增加 skip。

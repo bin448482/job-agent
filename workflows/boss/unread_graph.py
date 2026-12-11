@@ -26,7 +26,7 @@ from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from actions.boss import BossActionError, BossActions, ListPage, PageKind
+from actions.boss import BossActionError, BossActions, ListPage, PageKind, PageState
 from actions.boss.shortcuts import (
     SHORTCUT_LABELS,
     classify_top_entry_labels,
@@ -131,6 +131,7 @@ class UnreadGraphState(TypedDict, total=False):
     foreground_package: str | None
     foreground_activity: str | None
     page_kind: str
+    page_snapshot_handle: str | None
     surface_action: str | None
     entry_mode: str
     target_conversation: str | None
@@ -365,7 +366,7 @@ class _UnreadRuntime:
             self.top_entries.pop(conversation_key, None)
 
     def stash_prefetched_listing(self, listing: Any) -> None:
-        """暂存筛选审核期间并发读取的列表，供紧随其后的 scan_list 一次复用。"""
+        """暂存筛选动作或审核期间已读的列表，供紧随其后的 scan_list 一次复用。"""
 
         with self.scratch_lock:
             self.prefetched_listing = listing
@@ -866,15 +867,19 @@ class _UnreadGraphNodes:
     def identify_page(self, state: UnreadGraphState) -> dict[str, Any]:
         """确认 BOSS 前台后只读识页，按断点选择续接或新批次入口。"""
 
+        self.r.drop_scratch(state.get("page_snapshot_handle"))
         try:
-            page = self.r.actions.inspect_page(timeout_s=_timeout(self.r.ctx))
+            page, ui_xml = self.r.actions.read_page_snapshot(timeout_s=_timeout(self.r.ctx))
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "identify_page", "messages", error.reason)
             return self._request_device_recovery(state, "identify_page", "messages", error)
         except Exception:
             return {"stage": "identify_page", **_pause(state, "page_identify_unavailable")}
-        updated = {"stage": "page_identified", "page_kind": page.kind.value}
+        updated = {
+            "stage": "page_identified", "page_kind": page.kind.value,
+            "page_snapshot_handle": self.r.put_scratch((page, ui_xml)),
+        }
         if page.kind in {PageKind.UNKNOWN, PageKind.LOGIN}:
             # 续跑时仍先尝试进入消息页；新批次也先导航。
             updated["page_kind"] = page.kind.value
@@ -937,9 +942,16 @@ class _UnreadGraphNodes:
     def open_messages(self, state: UnreadGraphState) -> dict[str, Any]:
         """导航到消息页并读取列表，固定本轮原筛选基准。"""
 
+        snapshot = self.r.get_scratch(state.get("page_snapshot_handle"))
+        self.r.drop_scratch(state.get("page_snapshot_handle"))
+        if not (isinstance(snapshot, tuple) and len(snapshot) == 2
+                and isinstance(snapshot[0], PageState)
+                and (snapshot[1] is None or isinstance(snapshot[1], str))):
+            snapshot = None
+        self.r.drop_scratch(state.get("filter_listing_handle"))
         try:
             page = _open_messages_with_recovery(
-                self.r.ctx, self.r.actions, self.r.ui_recovery, None
+                self.r.ctx, self.r.actions, self.r.ui_recovery, None, before=snapshot,
             )
             if page.kind != PageKind.MESSAGES:
                 return {"stage": "open_messages", **_pause(state, "messages_navigation_unconfirmed", page.kind.value)}
@@ -967,6 +979,8 @@ class _UnreadGraphNodes:
         )
         return {
             "stage": "messages_ready",
+            "page_snapshot_handle": None,
+            "filter_listing_handle": self.r.put_scratch(listing),
             "filter_control_absent": "filter_control_absent" in listing.status_evidence,
             "scan_direction": "down",
             "page_kind": PageKind.MESSAGES.value,
@@ -978,16 +992,22 @@ class _UnreadGraphNodes:
     def apply_filter(self, state: UnreadGraphState) -> dict[str, Any]:
         """按原筛选基准应用未读筛选；fallback 下结构确定即跳过视觉，always 全量审核。"""
 
+        before = self.r.get_scratch(state.get("filter_listing_handle"))
+        self.r.drop_scratch(state.get("filter_listing_handle"))
+        if not isinstance(before, ListPage):
+            before = None
         original = state.get("original_filter_active")
         if state.get("filter_control_absent") and not state.get("filter_touched") and original is not True:
-            return {"stage": "list_ready"}
-        if original is None:
-            return {"stage": "apply_filter", **_pause(state, "filter_state_unavailable", "messages")}
-        if original is True:
-            return self._preserve_existing_filter(state, state.get("filter_touched"))
-        if state.get("filter_touched"):
-            return {"stage": "filter_applied"}
-        return self._apply_unread_filter(state, original)
+            updated = {"stage": "list_ready"}
+        elif original is None:
+            updated = {"stage": "apply_filter", **_pause(state, "filter_state_unavailable", "messages")}
+        elif original is True:
+            updated = self._preserve_existing_filter(state, state.get("filter_touched"))
+        elif state.get("filter_touched"):
+            updated = {"stage": "filter_applied"}
+        else:
+            updated = self._apply_unread_filter(state, original, listing_before=before)
+        return {**updated, "filter_listing_handle": None}
 
     def _preserve_existing_filter(
         self, state: UnreadGraphState, touched: Any,
@@ -1024,6 +1044,7 @@ class _UnreadGraphNodes:
 
     def _apply_unread_filter(
         self, state: UnreadGraphState, original: bool,
+        *, listing_before: ListPage | None = None,
     ) -> dict[str, Any]:
         """应用未读筛选：set_conversation_filter 确认即结构确定；always 另做审核与并发读列表。"""
 
@@ -1035,7 +1056,7 @@ class _UnreadGraphNodes:
                 return {"stage": "apply_filter", **_pause(state, "visual_frame_unavailable", "messages")}
         try:
             listing = self.r.actions.set_conversation_filter(
-                "unread", timeout_s=_timeout(self.r.ctx)
+                "unread", timeout_s=_timeout(self.r.ctx), before=listing_before,
             )
         except BossActionError as error:
             if error.reason == "filter_option_unavailable":
@@ -1059,6 +1080,8 @@ class _UnreadGraphNodes:
         if not need_visual:
             # 结构确定：控件文本与列表状态一致，跳过视觉模型。
             self._visual_skip(determinate=True)
+            if state.get("entry_mode") != "resume":
+                self.r.stash_prefetched_listing(listing)
         else:
             after = self._capture(state, "filter", "after", "应用未读筛选后")
             if after is None:
@@ -1100,7 +1123,7 @@ class _UnreadGraphNodes:
         self.r.drop_scratch(state.get("filter_listing_handle"))
         listing = None
         if state.get("stage") == "filter_applied":
-            # 刚应用筛选：优先复用审核期间并发读到的列表，避免重复设备读取。
+            # 刚应用筛选：消费动作已确认或审核期间读到的列表，避免重复读取。
             take = getattr(self.r, "take_prefetched_listing", None)
             listing = take() if callable(take) else None
         if listing is None:

@@ -569,6 +569,8 @@ def _open_messages_with_recovery(
     actions: BossActions,
     ui_recovery: UnreadRecovery,
     target: ConversationRef | None,
+    *,
+    before: tuple[PageState, str | None] | None = None,
 ) -> PageState:
     """进入消息页；DIALOG 异常按当前是否有待续接目标做一次有界恢复。"""
 
@@ -593,7 +595,7 @@ def _open_messages_with_recovery(
         return outcome.page
 
     try:
-        page = actions.open_messages(timeout_s=_timeout(ctx))
+        page = actions.open_messages(timeout_s=_timeout(ctx), before=before)
     except BossActionError as error:
         if error.page is not None and error.page.kind == PageKind.DIALOG:
             return recover(error.page, error.reason)

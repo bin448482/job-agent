@@ -588,6 +588,62 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual(tap[1:3], (450, 2300))
         self.assertEqual(set(device.parents), {"op-1"})
 
+    def test_read_page_snapshot_returns_same_read_xml_without_logging_body(self) -> None:
+        """快照仅做原识页读取，外部前台不 dump，trace 不包含 XML 正文。"""
+
+        for package, expected in (("com.hpbr.bosszhipin", PageKind.MESSAGES),
+                                  ("synthetic.other", PageKind.UNKNOWN)):
+            with self.subTest(package=package), tempfile.TemporaryDirectory() as log_dir:
+                trace, device = _trace_device(log_dir, [(package, ".MainActivity", _messages_xml())])
+                page, xml = BossActions(device).read_page_snapshot(timeout_s=2.0)
+                self.assertEqual(page.kind, expected)
+                self.assertEqual(xml, _messages_xml() if expected == PageKind.MESSAGES else None)
+                self.assertEqual(device.dump_count, int(expected == PageKind.MESSAGES))
+                self.assertEqual([c[0] for c in device.calls].count("foreground"), 1)
+                self.assertNotIn("tap", [c[0] for c in device.calls])
+                logged = Path(trace.log_path).read_text(encoding="utf-8")
+                self.assertIn("boss.read_page_snapshot", logged)
+                self.assertNotIn("发布了新职位", logged)
+
+    def test_open_messages_reuses_snapshot_or_falls_back_before_single_navigation(self) -> None:
+        """前台和 Activity 一致才省略初读；缺失或失效时按新页面只导航一次。"""
+
+        for case in ("fresh", "activity", "foreground_package", "snapshot_package",
+                     "missing", "xml", "foreground_error"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as log_dir:
+                trace, device = _trace_device(log_dir, [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ])
+                actions = BossActions(device)
+                before = actions.read_page_snapshot(timeout_s=2.0)
+                if case == "activity":
+                    before = (navigation.replace(before[0], activity=".OldActivity"), before[1])
+                elif case == "snapshot_package":
+                    before = (navigation.replace(before[0], package="synthetic.other"), before[1])
+                elif case == "xml":
+                    before = (before[0], None)
+                elif case == "missing":
+                    before = None
+                device.calls.clear()
+                device.dump_count = 0
+                fresh = ForegroundApp(actions.boss_package, ".MainActivity")
+                foregrounds = [fresh] * 8
+                if case == "foreground_package":
+                    foregrounds[0] = ForegroundApp("synthetic.other", ".MainActivity")
+                elif case == "foreground_error":
+                    foregrounds[0] = DeviceError(operation="get_foreground_app", reason="synthetic")
+                with patch.object(device, "get_foreground_app", side_effect=foregrounds) as foreground_read, \
+                        patch.object(navigation, "_read_page", wraps=navigation._read_page) as reads:
+                    page = actions.open_messages(timeout_s=2.0, before=before)
+                self.assertEqual(page.kind, PageKind.MESSAGES)
+                calls = [c[0] for c in device.calls]
+                self.assertEqual(calls.count("tap"), 1)
+                self.assertEqual(calls[:calls.index("tap")].count("dump_ui"), int(case != "fresh"))
+                self.assertEqual(reads.call_count, 1 + int(case != "fresh"))
+                self.assertEqual(foreground_read.call_count, 2 + int(case in {
+                    "activity", "foreground_package", "foreground_error"}))
+
     def test_open_messages_launches_from_external_home_then_taps_verified_messages_tab(self) -> None:
         """从系统桌面只启动一次 BOSS，再从已识别主页定位并核验消息入口。"""
 

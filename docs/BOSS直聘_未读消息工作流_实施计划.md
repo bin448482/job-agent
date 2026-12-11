@@ -1,5 +1,19 @@
 # BOSS直聘_未读消息工作流_实施计划
 
+## 2026-12-11 列表开头识页、筛选与扫描证据复用（离线完成，未实机）
+
+已知完整批量记录中 `open_messages` 18.4 秒、`apply_filter` 22.1 秒、`scan_list` 9.9 秒包含相邻步骤重复读取。本轮仅复用已经读取的设备证据：
+
+- 新增 `BossActions.read_page_snapshot(*, timeout_s) -> tuple[PageState, str | None]`，内部复用 `navigation._read_page`；不新增设备动作，`inspect_page` 保持原接口和行为。`identify_page` 保存同次 `(page, ui_xml)` 到 runtime scratch，只把随机 `page_snapshot_handle` 放入图状态；识页、登录/弹窗路由及原业务检查点字段不变。
+- `open_messages` 节点消费并释放快照句柄，经 `_open_messages_with_recovery(..., before=...)` 传到动作。快照包为 BOSS、XML 非空，且一次 `get_foreground_app` 核对当前 BOSS 包及同 Activity 时省略初始整页读；缺失、核对失败或前台改变均回退原 `_read_page`。启动应用、页面导航、弹窗恢复及错误原因保持。
+- `open_messages` 读取的列表存在 scratch，以 `filter_listing_handle` 交给 `apply_filter`。后者消费有效 ListPage 并透传 `set_conversation_filter(..., before=listing)`；仅 MESSAGES、XML 非空且前台 BOSS 包/Activity 核对通过时复用 XML 定位筛选入口，其他情况回退原初读。面板轮询、选项选择、确定、应用后的配对列表读取及筛选生效确认均保留。
+- fallback（非 always）中，把筛选动作返回且已经确认 `filter_active=True`、`filter_mode=unread` 的列表交给既有 `stash_prefetched_listing`。仅非 resume 路径的紧邻 `scan_list` 消费一次，后续扫描或预取缺失仍按原读取；always 保留原视觉审核及并发列表读取，resume 不预取筛选结果。
+- scratch 中的 XML、列表正文及截图不进入图状态或检查点。句柄缺失、进程重启、淘汰或对象类型错误均退化为无缓存读取；已消费对象立即释放。页面识别、身份、筛选确认、unknown 不重放、点击次数、扫描次数和暂停原因不变。
+
+合成回归在既有文件新增 7 个测试方法、35 个参数场景（导航 2 方法/9 场景，消息动作 2 方法/11 场景，工作流 3 方法/15 场景），覆盖读取次数、前台/Activity 变化、缺失/失效句柄、正文不进 trace/状态/检查点、单次导航及筛选未确认。扩展既有 fallback 方法为 fresh/resume 两场景，验证预取仅消费一次；真实图启动方法的假 actions 同步 `read_page_snapshot` 入口，保留抵达目标打开边界的断言。没有新增文件、删除测试、增加 skip 或弱化断言。
+
+验证：`python -m unittest discover -s tests -q` 共 571 方法，525 执行通过、46 项因缺本机回放语料 skip；`python -m unittest discover -s tests/test_workflows -q` 156 方法全部通过；`git diff --check` 无错误。skip 不计覆盖通过。预计 `open_messages` 节省约 3–6 秒、`apply_filter` 初读约 3 秒、`scan_list` 约 8–10 秒，批量整体约 14–19 秒；分项区间有波动，不是精确相加的实测收益。本轮未操作手机/ADB、未调用真实模型、未连接正式业务库或画像，未实机验证，收益待真机 journal 复测。
+
 ## 2026-12-11 顶部动作结构判定与事后确认
 
 顶部三个入口先读取当前聊天页 XML：`发简历`、`换微信`、`换电话` 的唯一精确标签为可执行；`请求中`、`已交换`及各动作已完成标签为跳过；标签缺失、重复、未知或 XML 无法解析时回退受限视觉审核。对话框/确认框仍先按结构识别，入口与确认点击各只执行一次；动作未知不重放。三个动作完成或全部跳过后采集一帧，联合调用 `unread_top_entries` 确认最终状态；确认失败最多重试一次，配置 `.env` 的 `LLM_FALLBACK_MODEL` 时第二次改用该模型，否则仍用 `LLM_MODEL`。两次均未确认以 `top_entry_confirm_unavailable` 暂停，不重放动作。此变更仅经合成测试，未操作手机、ADB、真实模型或正式库，未实机验收。

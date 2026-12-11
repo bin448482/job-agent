@@ -187,6 +187,17 @@ class BossActions:
             ),
         )
 
+    def read_page_snapshot(self, *, timeout_s: float) -> tuple[PageState, str | None]:
+        """只读当前页面及同次 XML，供紧邻导航核对前台后复用。"""
+
+        return self._run_action(
+            "read_page_snapshot",
+            timeout_s,
+            lambda deadline, operation_id: navigation._read_page(
+                self, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
     def enter_app(self, *, timeout_s: float) -> PageState:
         """必要时启动 BOSS 并返回重新读取的实际页面。"""
 
@@ -198,14 +209,16 @@ class BossActions:
             ),
         )
 
-    def open_messages(self, *, timeout_s: float) -> PageState:
-        """从已识别页面导航到消息列表并核验到达结果。"""
+    def open_messages(
+        self, *, timeout_s: float, before: tuple[PageState, str | None] | None = None,
+    ) -> PageState:
+        """核对前台后可复用 before，从已识别页面导航到消息列表并核验。"""
 
         return self._run_action(
             "open_messages",
             timeout_s,
             lambda deadline, operation_id: navigation.open_messages(
-                self, deadline=deadline, operation_id=operation_id
+                self, deadline=deadline, operation_id=operation_id, before=before
             ),
         )
 
@@ -345,7 +358,8 @@ class BossActions:
         )
 
     def set_conversation_filter(
-        self, mode: ConversationFilterMode | str, *, timeout_s: float
+        self, mode: ConversationFilterMode | str, *, timeout_s: float,
+        before: ListPage[ConversationSummary] | None = None,
     ) -> ListPage[ConversationSummary]:
         """选择会话列表筛选并读取界面实际选中的模式。"""
 
@@ -353,7 +367,7 @@ class BossActions:
             "set_conversation_filter",
             timeout_s,
             lambda deadline, operation_id: messages.set_conversation_filter(
-                self, mode, deadline=deadline, operation_id=operation_id
+                self, mode, deadline=deadline, operation_id=operation_id, before=before
             ),
             parameters={"mode": str(mode.value if isinstance(mode, ConversationFilterMode) else mode)},
         )

@@ -3029,6 +3029,10 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 boss_package = "com.hpbr.bosszhipin"
                 device = FakeDevice()
 
+                def read_page_snapshot(self, *, timeout_s):
+                    """返回合成识页及 XML，支持图入口的快照合同。"""
+                    return self.inspect_page(timeout_s=timeout_s), "<hierarchy/>"
+
                 def inspect_page(self, *, timeout_s):
                     return PageState(kind=PageKind.MESSAGES, package=self.boss_package)
 
@@ -3649,6 +3653,121 @@ class VisualFallbackModeTests(unittest.TestCase):
 
     REF = ConversationRef(contact="合成联系人", company="合成公司")
 
+    def test_identify_page_stores_snapshot_only_in_runtime_scratch(self):
+        """识页及检查点语义保持，图状态只含句柄，不含 XML 或列表正文。"""
+
+        for kind in (PageKind.MESSAGES, PageKind.LOGIN, PageKind.UNKNOWN, PageKind.DIALOG):
+            with self.subTest(kind=kind):
+                snapshot = (PageState(kind, "com.hpbr.bosszhipin", ".MainActivity"),
+                            "<synthetic-private-page/>")
+                actions = SimpleNamespace(read_page_snapshot=MagicMock(return_value=snapshot))
+                runtime = _visual_runtime(actions=actions)
+                runtime.checkpoint.update = MagicMock()
+                old_handle = runtime.put_scratch("expired page")
+                node = unread_graph._UnreadGraphNodes(runtime)
+                with patch.object(node, "_pending_surface", return_value="resume"):
+                    result = node.identify_page({"page_snapshot_handle": old_handle})
+                self.assertEqual(result["page_kind"], kind.value)
+                self.assertEqual(result["surface_action"], "resume" if kind == PageKind.DIALOG else None)
+                handle = result["page_snapshot_handle"]
+                self.assertEqual(runtime.get_scratch(handle), snapshot)
+                self.assertIsNone(runtime.get_scratch(old_handle))
+                self.assertNotIn(snapshot[1], json.dumps(result))
+                self.assertNotIn(snapshot[1], str(runtime.checkpoint.update.call_args))
+                self.assertEqual(runtime.checkpoint.update.call_args.args[0], "page_identified")
+                actions.read_page_snapshot.assert_called_once()
+
+    def test_open_messages_passes_snapshot_and_list_handles_to_next_actions(self):
+        """顺序消费识页和列表证据；重启、淘汰或错误类型句柄传 None 回退。"""
+
+        for case in ("fresh", "missing", "evicted", "wrong_type"):
+            with self.subTest(case=case):
+                page = PageState(PageKind.MESSAGES, "com.hpbr.bosszhipin", ".MainActivity")
+                snapshot = (page, "<synthetic-private-page/>")
+                listing = ListPage(items=(), page=page, filter_active=False,
+                                   ui_xml="<synthetic-private-list/>")
+                filtered = replace(listing, filter_active=True, filter_mode="unread")
+                actions = SimpleNamespace(
+                    open_messages=MagicMock(return_value=page),
+                    set_conversation_filter=MagicMock(return_value=filtered),
+                )
+                runtime = _visual_runtime(actions=actions)
+                runtime.checkpoint.update = MagicMock()
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {}
+                if case != "missing":
+                    state["page_snapshot_handle"] = runtime.put_scratch(
+                        "invalid snapshot" if case == "wrong_type" else snapshot)
+                    if case == "evicted":
+                        runtime.drop_scratch(state["page_snapshot_handle"])
+                with patch.object(unread_graph, "_read_message_list", return_value=listing) as read_list:
+                    opened = node.open_messages(state)
+                self.assertEqual(opened["stage"], "messages_ready")
+                self.assertEqual(actions.open_messages.call_args.kwargs["before"],
+                                 snapshot if case == "fresh" else None)
+                read_list.assert_called_once()
+                self.assertIsNone(runtime.get_scratch(state.get("page_snapshot_handle")))
+                self.assertIsNone(opened["page_snapshot_handle"])
+                handle = opened["filter_listing_handle"]
+                self.assertIs(runtime.get_scratch(handle), listing)
+                self.assertNotIn(listing.ui_xml, json.dumps(opened))
+                self.assertNotIn(listing.ui_xml, str(runtime.checkpoint.update.call_args))
+                if case == "evicted":
+                    runtime.drop_scratch(handle)
+                elif case == "wrong_type":
+                    runtime.drop_scratch(handle)
+                    opened["filter_listing_handle"] = runtime.put_scratch("invalid listing")
+                elif case == "missing":
+                    runtime.drop_scratch(handle)
+                    opened.pop("filter_listing_handle")
+                applied = node.apply_filter(opened)
+                self.assertIs(actions.set_conversation_filter.call_args.kwargs["before"],
+                              listing if case == "fresh" else None)
+                self.assertEqual(applied["stage"], "filter_applied")
+                actions.set_conversation_filter.assert_called_once()
+                self.assertIsNone(applied["filter_listing_handle"])
+                self.assertEqual(runtime.scratch, {})
+
+    def test_filter_list_handle_is_released_on_bypass_and_unconfirmed_result(self):
+        """筛选保持、已应用、缺控件及未确认错误都释放入口证据，不缓存失败结果。"""
+
+        for case in ("absent", "preserved", "touched", "unknown", "mode", "active", "error"):
+            with self.subTest(case=case):
+                listing = ListPage(items=(), page=PageState(PageKind.MESSAGES),
+                                   filter_active=True, filter_mode="unread", ui_xml="<private/>")
+                action = MagicMock(return_value=listing)
+                runtime = _visual_runtime(actions=SimpleNamespace(set_conversation_filter=action))
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {"original_filter_active": False,
+                         "filter_listing_handle": runtime.put_scratch(listing)}
+                if case == "absent":
+                    state["filter_control_absent"] = True
+                elif case == "preserved":
+                    state["original_filter_active"] = True
+                elif case == "touched":
+                    state["filter_touched"] = True
+                elif case == "unknown":
+                    state["original_filter_active"] = None
+                elif case == "mode":
+                    action.return_value = replace(listing, filter_mode="all")
+                elif case == "active":
+                    action.return_value = replace(listing, filter_active=False)
+                else:
+                    action.side_effect = BossActionError(
+                        reason="filter_application_unconfirmed", page=listing.page,
+                        trace_id="synthetic", operation_id="synthetic", effect_may_have_occurred=True,
+                    )
+                result = node.apply_filter(state)
+                self.assertEqual(runtime.scratch, {})
+                self.assertIsNone(result["filter_listing_handle"])
+                self.assertIsNone(runtime.take_prefetched_listing())
+                self.assertEqual(action.call_count, int(case in {"mode", "active", "error"}))
+                expected = {"unknown": "filter_state_unavailable", "mode": "unread_filter_unconfirmed",
+                            "active": "unread_filter_unconfirmed", "error": "filter_application_unconfirmed"}
+                if case in expected:
+                    self.assertEqual(result["reason"], expected[case])
+                    self.assertEqual(runtime.counts["filter_applied"], 0)
+
     def test_message_list_screenshot_flag_survives_read_recovery(self):
         """普通读取、弹窗恢复与只读故障重读均透传截图选项，默认仍采集截图。"""
 
@@ -3816,28 +3935,34 @@ class VisualFallbackModeTests(unittest.TestCase):
         self.assertEqual(result["reason"], "device_busy")
 
     def test_apply_filter_fallback_skips_visual_without_capture_or_scan(self):
-        """fallback 下 set_conversation_filter 确认即跳过视觉，且不做多余采集与读取。"""
+        """fallback 首次扫描消费已确认列表且只消费一次；resume 仍重新读列表。"""
 
-        listing = SimpleNamespace(
-            filter_active=True, filter_mode="unread", status_evidence=())
-        actions = SimpleNamespace(
-            boss_package="com.hpbr.bosszhipin",
-            set_conversation_filter=lambda *a, **k: listing,
-        )
-        runtime = _visual_runtime(mode="fallback", actions=actions)
-        node = unread_graph._UnreadGraphNodes(runtime)
-
-        def forbidden(*_a, **_k):
-            raise AssertionError("should not call visual/capture/scan in fallback")
-
-        with patch.object(unread_graph._UnreadGraphNodes, "_capture", forbidden), \
-                patch.object(unread_graph, "review_stage", forbidden), \
-                patch.object(unread_graph, "_read_message_list", forbidden):
-            result = node.apply_filter({"original_filter_active": False})
-
-        self.assertEqual(result["stage"], "filter_applied")
-        self.assertEqual(runtime.counts["visual_review_skipped"], 1)
-        self.assertEqual(runtime.counts["filter_applied"], 1)
+        for entry_mode in ("fresh", "resume"):
+            with self.subTest(entry_mode=entry_mode):
+                listing = ListPage(items=(), filter_active=True, filter_mode="unread",
+                                   page=PageState(PageKind.MESSAGES), bottom_reached=True)
+                actions = SimpleNamespace(set_conversation_filter=MagicMock(return_value=listing))
+                runtime = _visual_runtime(mode="fallback", actions=actions)
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {"original_filter_active": False, "entry_mode": entry_mode}
+                with patch.object(node, "_capture") as capture, \
+                        patch.object(unread_graph, "review_stage") as review, \
+                        patch.object(unread_graph, "_read_message_list", return_value=listing) as scan:
+                    result = node.apply_filter(state)
+                    scan.assert_not_called()
+                    self.assertIs(runtime.prefetched_listing, listing if entry_mode == "fresh" else None)
+                    state.update(result)
+                    scanned = node.scan_list(state)
+                    self.assertEqual(scanned["stage"], "list_exhausted")
+                    self.assertEqual(scan.call_count, int(entry_mode == "resume"))
+                    self.assertIsNone(runtime.prefetched_listing)
+                    node.scan_list(state)
+                    self.assertEqual(scan.call_count, 1 + int(entry_mode == "resume"))
+                    capture.assert_not_called()
+                    review.assert_not_called()
+                self.assertEqual(result["stage"], "filter_applied")
+                self.assertEqual(runtime.counts["visual_review_skipped"], 1)
+                self.assertEqual(runtime.counts["filter_applied"], 1)
 
     def test_apply_filter_always_calls_visual_and_scans_concurrently(self):
         """always 下审核与列表读取并发进行，放行后暂存列表供 scan_list 复用。"""
