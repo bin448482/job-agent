@@ -428,11 +428,15 @@ def _attachment_confirmation_performed(state: UnreadGraphState) -> bool:
 
 
 def _action_confirmation_required(parameters: dict[str, Any]) -> bool:
-    """仅对附件/联系方式单一人工原因延迟最终回复决定。"""
+    """仅对附件/联系方式单一人工原因延迟最终回复决定。
+
+    模型可能把附件/联系方式请求判为 human_review，也可能直接判为 none；两种模式
+    都在动作完成后使用固定确认句，其他人工原因或混合原因不覆盖。
+    """
 
     reason_codes = parameters.get("human_reason_codes")
     return (
-        parameters.get("response_mode") == "human_review"
+        parameters.get("response_mode") in {"human_review", "none"}
         and parameters.get("intent") == "needs_human"
         and isinstance(reason_codes, list)
         and bool(reason_codes)
@@ -2564,6 +2568,8 @@ class _UnreadGraphNodes:
         if frame is None:
             return {"stage": "top_entries_confirm", **_pause(
                 state, "top_entry_confirm_unavailable", "chat")}
+        if self._structural_top_confirmed(state, frame):
+            return {"stage": "top_entries_confirm", "top_entry_confirmed": True}
         review = None
         for attempt in range(2):
             try:
@@ -2584,6 +2590,26 @@ class _UnreadGraphNodes:
                 return {"stage": "top_entries_confirm", "top_entry_confirmed": True}
         return {"stage": "top_entries_confirm", **_pause(
             state, "top_entry_confirm_unavailable", "chat")}
+
+    def _structural_top_confirmed(self, state: UnreadGraphState, frame: Any) -> bool:
+        """以 XML 标签和已执行记录确认三个入口，避免视觉模型被简历旧标签误导。
+
+        微信/电话必须是请求中或已完成；简历标签在已发送后仍显示「发简历」，因此
+        只要本次简历记录为 performed/already_done，就允许其保持可操作标签。
+        """
+
+        xml = getattr(frame, "ui_xml", None)
+        if not isinstance(xml, str) or not xml:
+            return False
+        labels = classify_top_entry_labels(xml)
+        for kind, status in labels.items():
+            if status in {"requested", "done"}:
+                continue
+            if (kind == "resume" and status == "executable"
+                    and state.get("resume_state") in {"performed", "already_done"}):
+                continue
+            return False
+        return True
 
     def _load_saved_frame_local(
         self, state: UnreadGraphState, ref: ConversationRef,
@@ -3314,7 +3340,7 @@ class _UnreadGraphNodes:
                 "used_fact_keys": [], "todo_required": False,
             }
             try:
-                records.save_hr_decision(
+                saved_decision_id = records.save_hr_decision(
                     owner, target_key,
                     _decision_record(
                         message_key=target_key,
@@ -3326,6 +3352,8 @@ class _UnreadGraphNodes:
             except records.RecordError as error:
                 return {"stage": "reply", **_pause(state, error.reason, "chat")}
             reply_text, mode = confirmation, "draft"
+            # 发送预留必须绑定刚保存的确认决定，不能沿用原人工决定（未授权、无正文）。
+            previous = {**previous, "id": saved_decision_id}
         if not isinstance(reply_text, str) or not reply_text or mode in {"none", "decision_pending"}:
             self.r.counts["no_reply"] += 1
             return {"stage": "reply", "reply_state": "no_reply", "pending_finish_result": "not_performed"}

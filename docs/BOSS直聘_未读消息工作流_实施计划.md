@@ -1394,3 +1394,37 @@ CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_
 - 新增回归：`ExchangeEntryTests` 3 方法（生效一次、丢点击补点一次、两次无效记 unknown）、顶部标签分类 1 方法（视觉顺序与请求中位置）、事实 grounding 2 方法、目标模式非列表页导航 3 方法。
 
 本轮未宣称未读工作流或目标模式通过实机验收；顶部入口无响应需继续核对应用侧状态或点击方式。
+
+## 2026-12-11 顶部入口实机走通与弹窗识别修正
+
+### 根因
+
+- 交换微信/电话的确认框没有 `dialog` 资源或类名，`navigation.dialog_roots` 无法识别，页面被判为 CHAT；点击实际已打开确认框，但工作流把它记成 unknown 并暂停，确认框留在屏幕上。
+- 顶部标签分类按错误的视觉顺序（简历、微信、电话）配对真机 XML，导致三项恒为 unknown。
+- 交互确认完成后的入口标签会变成「查看微信」/「查看电话」，分类未收录，进一步把整组标签判为 unknown。
+- 附件/联系方式请求的模型决定可能是 `response_mode=none`（而非 human_review），固定确认句条件过窄，动作完成后仍不回复。
+- 固定确认句保存新决定后，发送预留仍绑定旧的人工决定（未授权、无正文），返回 `hr_reply_not_authorized`。
+
+### 修正
+
+- `navigation.is_exchange_confirmation`：按唯一交换标题（确定与对方交换微信/电话吗）、唯一 `mExchangeText` 和唯一可点击「取消/确认」识别确认框，加入 `dialog_roots`；不依赖 dialog 资源命名。
+- `classify_top_entry_labels`：按真机视觉顺序「电话、微信、简历」配对；新增「查看微信」「查看电话」为 done。
+- 顶部入口只按点击后的真实标签/弹窗记录结果；无弹窗且入口仍可操作时复读一次，仍可操作才补点一次。
+- 三动作完成后的联合确认先做结构判定：微信/电话必须是 requested/done，简历标签在记录为 performed/already_done 时允许保持「发简历」；结构不能确认时才回退视觉，最多重试一次。
+- 附件/联系方式固定确认句接受 `none` 与 `human_review`；保存确认决定后使用新决定 id 预留发送。
+- unknown 动作写入 Inbox 待办；删除 `_record_graph` 中引用未定义 `state` 的集中写待办分支。
+
+### 实机结果（2026-12-11，serial 47bc9173）
+
+- 正式库目标：`unread-reply` 返回 `sent`；简历已在 10:32 发送，微信/电话 11:16 显示请求已发送，11:31 发送固定确认句「简历已经发您了，方便的话我们可以进一步沟通。」（截图显示送达）。
+- 验收库目标：`unread-reply` 返回 `sent`；微信与电话交换完成（HR 回复电话号码并称稍后致电），11:51 发送模型草稿（说明可考虑短期与异地安排并询问岗位方向）并自动追加画像披露句。
+- 两次运行均无删除、无 unknown 发送；`inbox list --needs-review` 为空。
+
+### 已知限制与未测项
+
+- 简历标签在已发送后仍显示「发简历」，只能依赖记录或图标对勾；本轮按用户人工确认把一条旧 unknown 升级为 performed，并对验收库一条旧逻辑误记的 wechat entry performed 做了带审计的更正。
+- Inbox verify 目前只关闭待办，不会同步升级 `graph_action` 的 unknown；unknown 后若要再次执行同一动作，仍需人工处理记录。
+- 最终联合确认的视觉兜底仍未在真机复现成功路径；本次均由结构判定放行。
+- 交换确认框识别基于本次真机结构；其他 BOSS 版本或换电话确认框未单独验证（换电话本轮已实际走通，结构与微信相同）。
+
+验证：`python -m unittest discover -s tests -q` 515 个方法通过，`tests/test_workflows` 141 个方法通过，`git diff --check` 无错误。本轮实机操作均在用户确认下通过正式 CLI 执行；截图、XML 与 decision 记录保存在忽略目录。

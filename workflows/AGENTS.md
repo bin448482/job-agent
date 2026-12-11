@@ -8,7 +8,7 @@
 
 顶部动作使用 XML 结构判定优先；三个精确标签均唯一时直接执行/跳过，只有结构 unknown 才视觉回退。三动作完成后统一进行一次联合视觉确认，最多重试一次，可用 `LLM_FALLBACK_MODEL` 覆盖第二次模型；仍失败暂停且不重放。未实机验证。
 
-2026-12-11 目标模式采集入口与顶部入口判定：`begin_capture_unread(allow_read=True)` 在已打开匹配 CHAT 时直接读取，页面已切换到非列表页（首页/职位）时先 `open_messages` 再打开，读取瞬间 `effect=false` 的页面/身份错误返回列表重开；批量路径不变。交换入口按点击后标签只记一次结果，无弹窗且仍可操作时复读并在仍可操作下补点一次，仍无效记 unknown；unknown 写 Inbox 待办。事实校验允许复述当前会话中的项目/公司实体，数字仍只来自所选事实。顶部标签分类按真实视觉顺序“电话、微信、简历”配对。2026-12-11 实机：采集、决策、简历动作已走通；两位会话的顶部入口点击未产生界面变化，未通过。
+2026-12-11 目标模式采集入口与顶部入口判定：`begin_capture_unread(allow_read=True)` 在已打开匹配 CHAT 时直接读取，页面已切换到非列表页（首页/职位）时先 `open_messages` 再打开，读取瞬间 `effect=false` 的页面/身份错误返回列表重开；批量路径不变。交换入口按点击后标签只记一次结果，无弹窗且仍可操作时复读并在仍可操作下补点一次，仍无效记 unknown；unknown 写 Inbox 待办。事实校验允许复述当前会话中的项目/公司实体，数字仍只来自所选事实。顶部标签分类按真实视觉顺序“电话、微信、简历”配对，并把「查看微信」「查看电话」记为 done；无 dialog 资源的交换确认框按唯一标题/交换号/取消确认识别为 DIALOG。三动作完成后的联合确认先结构判定（简历标签保持「发简历」时要求记录为 performed/already_done），失败才视觉重试一次。附件/联系方式固定确认句接受 none 与 human_review，确认决定保存后使用新决定 id 预留发送。2026-12-11 实机：正式库与验收库目标均返回 `sent`。
 
 `resolve_hr_followup(..., external_outbound_keys: tuple[str, ...] | None = None)` 向后兼容旧调用；可选证据只用于 answered，在同事务将 resolution=answered_external 与 external_outbound_message_keys 写入原待办 payload，action_result 仍 answered。note 仅为可读审计，普通 answered/dismissed 不变。
 

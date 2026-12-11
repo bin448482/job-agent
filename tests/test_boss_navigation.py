@@ -1449,6 +1449,10 @@ class ChatShortcutLocatorTests(unittest.TestCase):
                 {"phone": "done", "wechat": "requested", "resume": "done"},
             ),
             (
+                xml("查看电话", "查看微信", "发简历"),
+                {"phone": "done", "wechat": "done", "resume": "executable"},
+            ),
+            (
                 xml("换电话", "换电话", "发简历"),
                 {"phone": "unknown", "wechat": "unknown", "resume": "unknown"},
             ),
@@ -1456,6 +1460,66 @@ class ChatShortcutLocatorTests(unittest.TestCase):
         for content, expected in cases:
             with self.subTest(expected=expected):
                 self.assertEqual(shortcuts.classify_top_entry_labels(content), expected)
+
+
+class ExchangeConfirmationTests(unittest.TestCase):
+    """交换微信/电话确认框无 dialog 资源时仍按结构识别为弹窗并唯一确认。"""
+
+    def _xml(self, *, duplicate_confirm: bool = False, title: str = "确定与对方交换微信吗？") -> str:
+        """构造含唯一交换标题、交换号和取消/确认按钮的合成弹窗。"""
+
+        confirm = (
+            '<node class="android.widget.TextView" text="确认" clickable="true" '
+            'bounds="[562,1479][940,1600]"/>'
+            '<node class="android.widget.TextView" text="确认" clickable="true" '
+            'bounds="[562,1640][940,1760]"/>'
+            if duplicate_confirm else
+            '<node class="android.widget.TextView" text="确认" clickable="true" '
+            'bounds="[562,1479][940,1600]"/>'
+        )
+        return (
+            '<hierarchy package="com.hpbr.bosszhipin">'
+            '<node class="android.widget.FrameLayout" bounds="[96,0][984,2356]">'
+            '<node class="android.widget.LinearLayout" bounds="[96,712][984,1644]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/cl_container" bounds="[96,712][984,1413]">'
+            f'<node resource-id="com.hpbr.bosszhipin:id/mTitleView" text="{title}" bounds="[151,1211][929,1279]"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/mExchangeText" text="synthetic-exchange-id" bounds="[420,969][694,1035]"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/mDescView" text="交换成功后，双方可以查看彼此的微信号" bounds="[151,1301][929,1413]"/>'
+            '</node>'
+            '<node class="android.widget.TextView" text="取消" clickable="true" bounds="[140,1479][518,1600]"/>'
+            f'{confirm}'
+            '</node></node></hierarchy>'
+        )
+
+    def test_exchange_confirmation_is_dialog_with_unique_confirm(self) -> None:
+        """识别为 DIALOG，并提供唯一的确认候选，不依赖 dialog 资源命名。"""
+
+        from actions.boss import navigation, recovery
+
+        page = navigation._classify_ui(
+            "com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", self._xml(),
+        )
+        self.assertEqual(page.kind, PageKind.DIALOG)
+        candidates = recovery.dialog_candidates(self._xml())
+        self.assertEqual([item.label for item in candidates], ["取消", "确认"])
+        self.assertFalse(any(item.ambiguous for item in candidates))
+
+    def test_exchange_without_unique_buttons_stays_chat(self) -> None:
+        """确认按钮重复或标题不符时保持 CHAT，不把普通聊天页升级为弹窗。"""
+
+        from actions.boss import navigation
+
+        for content in (
+            self._xml(duplicate_confirm=True),
+            self._xml(title="确定与对方交换手机号吗？"),
+        ):
+            with self.subTest(content=content[-80:]):
+                page = navigation._classify_ui(
+                    "com.hpbr.bosszhipin",
+                    ".chat.single.activity.ChatRoomActivity",
+                    content,
+                )
+                self.assertEqual(page.kind, PageKind.CHAT)
 
 
 class BossChatShortcutTests(unittest.TestCase):

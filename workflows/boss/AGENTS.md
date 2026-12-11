@@ -6,6 +6,8 @@
 
 2026-12-11 顶部入口结果判定与补点：`_execute_exchange_entry` 不再在点击后立即记 `performed`，改为按点击后标签（请求中/已交换/已有对勾）记录一次；无弹窗且入口仍可操作时复读一次，仍可操作才补点一次（最多两次点击），仍无效记 `unknown` 并暂停，消除“先记 performed、再判 unknown”的状态冲突。`_judge_exchange_return`、交换入口/确认帧缺失和 resume 判定为未知时写入 Inbox unknown 待办；`_record_graph` 中引用未定义 `state` 的集中写待办分支已删除。事实校验允许草稿复述当前会话中的项目/公司实体，数字仍只来自所选事实。仅合成回归，实机顶部点击仍未生效。
 
+2026-12-11 实机走通后的顶部入口修正：交换微信/电话确认框（唯一交换标题、`mExchangeText`、唯一取消/确认）纳入 `dialog_roots`，点击后按真实 DIALOG 处理并确认一次；标签分类按“电话、微信、简历”顺序，并将「查看微信」「查看电话」记为 done。三动作完成后的联合确认先按结构判定（微信/电话 requested/done，简历标签保持「发简历」时要求本次记录为 performed/already_done），结构不能确认才回退视觉并重试一次。附件/联系方式固定确认句同时接受 `none` 与 `human_review`；保存确认决定后使用新决定 id 预留发送，避免绑定旧的人工决定。正式库与验收库目标均返回 `sent`，实机见实施计划。
+
 2026-12-11 目标模式读取期间页面切换回退：当前页初判 CHAT 后，`read_conversation(expected_ref=ref)` 若以 `effect=false` 报 `identity_mismatch`、`identity_unavailable`、`unsupported_page` 或 `invalid_page`，统一返回 `messages` 一次，再按正常流程打开并读取目标；`effect=true` 和其它错误原样上抛。目标模式最终遇到 `unsupported_page`/`invalid_page` 时按页面状态暂停，不进入设备恢复；批量 `allow_read=False` 不变。合成验证，未实机。
 
 顶部动作使用当前聊天 XML 精确分类发简历/换微信/换电话标签；结构明确时不做点击前视觉审核，请求中/已完成跳过，unknown 才视觉回退。三个动作结束后以一帧调用 `unread_top_entries` 联合确认，失败最多重试一次，第二次可用本机 `.env` 的 `LLM_FALLBACK_MODEL`；确认失败暂停且绝不重放。未实机验证。

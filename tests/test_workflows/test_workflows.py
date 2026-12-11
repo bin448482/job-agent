@@ -1662,7 +1662,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
             **(action_states or {}),
         }
         parameters = previous_parameters or {"response_mode": "draft"}
-        save_decision = MagicMock(return_value=None)
+        save_decision = MagicMock(return_value=99)
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
                 patch.object(
@@ -1765,6 +1765,42 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertEqual(result["reply_state"], "no_reply")
         self.assertEqual(sent, [])
         runtime.saved_decision.assert_not_called()
+
+    def test_attachment_confirmation_sends_when_decision_mode_is_none(self):
+        """模型把附件请求判为 none 时，动作完成后仍只发一次固定确认句。"""
+
+        runtime, result, sent, _ = self._reply(
+            authorize_replies=True,
+            action_confirmation_pending=True,
+            action_states={"phone_state": "performed"},
+            previous_reply_text=None,
+            previous_parameters={
+                "intent": "needs_human", "response_mode": "none",
+                "human_reason_codes": ["attachment_action_requires_todo"],
+            },
+        )
+
+        self.assertEqual(sent, [unread_graph.ATTACHMENT_CONTACT_CONFIRMATION])
+        self.assertEqual(result["reply_state"], "sent")
+
+    def test_action_confirmation_requirement_accepts_none_but_not_mixed(self):
+        """附件/联系方式单一原因在 none 或 human_review 下成立，混合原因不成立。"""
+
+        base = {
+            "intent": "needs_human",
+            "human_reason_codes": ["attachment_action_requires_todo"],
+        }
+        for mode in ("none", "human_review"):
+            with self.subTest(mode=mode):
+                self.assertTrue(unread_graph._action_confirmation_required(
+                    {**base, "response_mode": mode},
+                ))
+        self.assertFalse(unread_graph._action_confirmation_required({
+            "intent": "needs_human", "response_mode": "none",
+            "human_reason_codes": [
+                "attachment_action_requires_todo", "salary_requires_human",
+            ],
+        }))
 
     def test_mixed_salary_review_is_not_overridden_by_attachment_action(self):
         """附件与薪资混合原因不满足确认覆盖条件，即使简历已发也不发固定句。"""
@@ -3932,6 +3968,65 @@ class VisualParallelWiringTests(unittest.TestCase):
         self.assertTrue(result["top_entry_confirmed"])
         self.assertEqual(models, [None, "backup-model"])
         self.assertEqual(unread_graph._route_after_top_confirm(result), "reply")
+
+    def test_final_top_entry_confirmation_prefers_structural_states(self):
+        """标签已请求中/查看微信且简历已执行时结构确认，不调用视觉模型。"""
+
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        label = (
+            'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'enabled="true" visible-to-user="true"'
+        )
+        xml = (
+            "<hierarchy>"
+            f'<node {label} text="请求中" bounds="[86,354][185,399]"/>'
+            f'<node {label} text="查看微信" bounds="[356,354][455,399]"/>'
+            f'<node {label} text="发简历" bounds="[626,354][725,399]"/>'
+            "</hierarchy>"
+        )
+        frame = SimpleNamespace(
+            reference="final-frame", page=SimpleNamespace(kind=PageKind.CHAT), ui_xml=xml,
+        )
+
+        with patch.object(unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
+                patch.object(
+                    unread_graph, "run_top_entry_review",
+                    side_effect=AssertionError("visual must not run")):
+            result = node.confirm_top_entries({
+                "conversation_key": "conv-final", "resume_state": "performed",
+            })
+
+        self.assertTrue(result["top_entry_confirmed"])
+
+    def test_final_top_entry_confirmation_falls_back_when_resume_not_recorded(self):
+        """简历未执行时即便标签是发简历也不结构放行，仍走视觉兜底并暂停。"""
+
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        label = (
+            'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'enabled="true" visible-to-user="true"'
+        )
+        xml = (
+            "<hierarchy>"
+            f'<node {label} text="请求中" bounds="[86,354][185,399]"/>'
+            f'<node {label} text="查看微信" bounds="[356,354][455,399]"/>'
+            f'<node {label} text="发简历" bounds="[626,354][725,399]"/>'
+            "</hierarchy>"
+        )
+        frame = SimpleNamespace(
+            reference="final-frame", page=SimpleNamespace(kind=PageKind.CHAT), ui_xml=xml,
+        )
+        with patch.object(unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
+                patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
+                patch.object(
+                    unread_graph, "run_top_entry_review",
+                    return_value=SimpleNamespace(entries=())):
+            result = node.confirm_top_entries({"conversation_key": "conv-final"})
+
+        self.assertEqual(result["pause_reason"], "top_entry_confirm_unavailable")
 
     def test_top_action_uses_structural_state_before_visual_fallback(self):
         """可执行直接进入动作、请求中沿用跳过语义、unknown 才回退视觉。"""

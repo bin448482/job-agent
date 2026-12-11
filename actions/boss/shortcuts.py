@@ -25,8 +25,8 @@ if TYPE_CHECKING:
 SHORTCUT_LABELS = {"resume": "发简历", "wechat": "换微信", "phone": "换电话"}
 _TOP_ENTRY_STATES = {
     "resume": {"发简历": "executable", "已发送": "done", "已发简历": "done", "请求中": "requested"},
-    "wechat": {"换微信": "executable", "请求中": "requested", "已交换": "done", "已换微信": "done"},
-    "phone": {"换电话": "executable", "请求中": "requested", "已交换": "done", "已换电话": "done"},
+    "wechat": {"换微信": "executable", "请求中": "requested", "已交换": "done", "已换微信": "done", "查看微信": "done"},
+    "phone": {"换电话": "executable", "请求中": "requested", "已交换": "done", "已换电话": "done", "查看电话": "done"},
 }
 # 取消预览只接受明确关闭语义，不点击确认/交换/发送等业务按钮。
 CANCEL_LABELS = ("取消", "关闭", "暂不", "以后再说", "不了")
@@ -91,7 +91,10 @@ def classify_top_entry_labels(ui_xml: str) -> dict[str, str]:
         if not _visible(node):
             continue
         text = (node.attrib.get("text") or node.attrib.get("content-desc") or "").strip()
-        if text in SHORTCUT_LABELS.values() or text in {"请求中", "已交换", "已发送", "已发简历", "已换微信", "已换电话"}:
+        if text in SHORTCUT_LABELS.values() or text in {
+            "请求中", "已交换", "已发送", "已发简历", "已换微信", "已换电话",
+            "查看微信", "查看电话",
+        }:
             ordered.append((messages._parse_bounds(node.attrib.get("bounds")), text))
     if len(ordered) != len(SHORTCUT_LABELS):
         return {key: "unknown" for key in SHORTCUT_LABELS}

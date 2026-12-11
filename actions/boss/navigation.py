@@ -23,6 +23,8 @@ _LOGIN_LABELS = {"登录", "登录/注册", "手机号登录", "验证码登录"
 _INLINE_CARD_SUFFIXES = frozenset(
     {"ll_card_view", "ll_more_button_view", "ll_two_button_view"}
 )
+# 交换微信/电话确认框没有 dialog 资源，按唯一标题、交换号和唯一取消/确认识别。
+_EXCHANGE_TITLES = frozenset({"确定与对方交换微信吗", "确定与对方交换电话吗"})
 
 
 def _resource_suffix(node: ET.Element) -> str:
@@ -58,6 +60,21 @@ def is_resume_confirmation(root: ET.Element) -> bool:
     return len(titles) == 1 and any(_resource_suffix(node) == "ll_buttons" for node in root.iter())
 
 
+def is_exchange_confirmation(root: ET.Element) -> bool:
+    """识别交换微信/电话确认框：唯一交换标题、交换号文本和唯一取消/确认按钮。"""
+
+    titles = [node for node in root.iter()
+              if _resource_suffix(node) == "mtitleview"
+              and node.get("text", "").strip().rstrip("？?") in _EXCHANGE_TITLES]
+    if len(titles) != 1:
+        return False
+    if sum(1 for node in root.iter() if _resource_suffix(node) == "mexchangetext") != 1:
+        return False
+    labels = [node.get("text", "").strip() for node in root.iter()
+              if node.attrib.get("clickable", "").casefold() == "true"]
+    return labels.count("取消") == 1 and labels.count("确认") == 1
+
+
 def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
     """返回最外层真实弹窗子树，排除聊天消息流内嵌卡片里的同名按钮。"""
 
@@ -72,7 +89,9 @@ def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
         if node in inline or _resource_suffix(node) != "cl_container":
             continue
         panel = parents.get(node)
-        if panel is not None and panel not in inline and is_resume_confirmation(panel):
+        if panel is not None and panel not in inline and (
+            is_resume_confirmation(panel) or is_exchange_confirmation(panel)
+        ):
             matches.append(panel)
     match_set = set(matches)
     roots: list[ET.Element] = []

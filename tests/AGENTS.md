@@ -1,6 +1,6 @@
 # tests/ 目录指南
 
-2026-12-11 顶部入口与事实校验回归：`test_workflows.py` 新增 `ExchangeEntryTests` 3 方法（点击生效只记一次 performed、点击丢失补点一次、两次仍可操作记 unknown 一次）和 `FactGroundingTests` 2 方法（允许复述会话内项目名、事实与会话外的实体及事实外数字仍拒绝）；`test_boss_navigation.py` 新增顶部标签视觉顺序分类 1 方法，`test_boss_messages.py` 既有分类用例改用真实“电话、微信、简历”顺序。另在 `UnreadReplyEntryTests` 新增目标模式非列表页先导航 3 方法。未实机验证。
+2026-12-11 顶部入口与事实校验回归：`test_workflows.py` 新增 `ExchangeEntryTests` 3 方法（点击生效只记一次 performed、点击丢失补点一次、两次仍可操作记 unknown 一次）和 `FactGroundingTests` 2 方法（允许复述会话内项目名、事实与会话外的实体及事实外数字仍拒绝），`UnreadReplyEntryTests` 新增 3 方法覆盖目标模式非列表页导航，`VisualParallelWiringTests` 新增 2 方法覆盖最终联合确认的结构优先与未记录简历回退视觉；`test_boss_navigation.py` 新增顶部标签视觉顺序分类与交换确认框识别各 1 方法（含「查看微信」「查看电话」done），`test_boss_messages.py` 既有分类用例改用真实“电话、微信、简历”顺序。未实机验证。
 
 2026-12-11 目标模式恢复回归新增 4 个测试方法、8 个场景：工作流覆盖采集成功后清除旧恢复状态并继续三路审核、审核 hold 暂停、无副作用设备恢复与 unknown/身份/busy 拒绝，CLI 覆盖恢复字段投影脱敏。既有方法扩展真实检查点续跑及 sent/not_found/异常的字段默认值；复用现有测试类和内存/临时库，无新增文件或删除断言。未实机验证。
 
