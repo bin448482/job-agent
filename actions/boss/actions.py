@@ -333,12 +333,13 @@ class BossActions:
         timeout_s: float,
         resume_verified_draft: bool = False,
         before_send: Any = None,
+        on_input_verified: Any = None,
         verify_identity: bool = True,
     ) -> SendTextResult:
         """在目标会话核验输入全文，点击一次发送并核验新增我方消息。
 
-        verify_identity=False 时跳过聊天身份与职位文本核对，供未读回复按
-        发送前上下文一致保证同一会话；机械安全核验保持不变。
+        before_send 仅救援 XML 输入歧义；on_input_verified 在点击前记录预留。
+        verify_identity=False 时跳过聊天身份核对；机械核验保持不变。
         """
 
         return self._run_action(
@@ -348,6 +349,7 @@ class BossActions:
                 self, ref, text, keyboard_package=keyboard_package,
                 resume_verified_draft=resume_verified_draft,
                 before_send=before_send,
+                on_input_verified=on_input_verified,
                 verify_identity=verify_identity,
                 deadline=deadline, operation_id=operation_id,
             ),

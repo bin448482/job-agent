@@ -22,6 +22,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -50,12 +51,10 @@ from .graph_runtime import checkpoint_path, checkpoint_session, graph_config
 from .unread_capture import (
     begin_capture_unread,
     begin_resume_unread,
-    capture_current_chat,
     collect_capture,
     commit_capture,
     load_saved_conversation_ref,
     message_key_for,
-    new_capture_keys,
     prepare_capture,
 )
 from .unread_recovery import UnreadRecovery, save_evidence
@@ -74,8 +73,6 @@ if True:  # 延迟导入业务 helper，避免与 unread_messages 入口形成�
         _capture_view,
         _decision_record,
         _disclosure_status,
-        _fresh_target,
-        _same_context,
         _model_result,
         _open_messages_with_recovery,
         _outbound_record,
@@ -136,6 +133,7 @@ class UnreadGraphState(TypedDict, total=False):
     page_snapshot_handle: str | None
     surface_action: str | None
     entry_mode: str
+    abandon_reason: str | None
     target_conversation: str | None
     action_confirmation_pending: bool
     pending_decision_id: int | None
@@ -433,19 +431,17 @@ def _identity_key(ref: ConversationRef | None) -> str | None:
     return "|".join(identity) if identity else None
 
 
-def _attachment_confirmation_performed(state: UnreadGraphState) -> bool:
-    """判断本次会话是否至少有一个顶部动作明确完成。"""
+def _attachment_confirmation_authorized(state: UnreadGraphState) -> bool:
+    """判断本次会话是否授权至少一个顶部动作，允许先生成固定确认语。"""
 
-    return any(state.get(f"{name}_state") == "performed" for name in (
-        "resume", "wechat", "phone",
-    ))
+    return bool(state.get("top_authorized"))
 
 
 def _action_confirmation_required(parameters: dict[str, Any]) -> bool:
     """仅对附件/联系方式单一人工原因延迟最终回复决定。
 
     模型可能把附件/联系方式请求判为 human_review，也可能直接判为 none；两种模式
-    都在动作完成后使用固定确认句，其他人工原因或混合原因不覆盖。
+    都在顶部动作授权后允许使用固定确认句，其他人工原因或混合原因不覆盖。
     """
 
     reason_codes = parameters.get("human_reason_codes")
@@ -958,15 +954,17 @@ class _UnreadGraphNodes:
             snapshot = None
         self.r.drop_scratch(state.get("filter_listing_handle"))
         try:
-            page = _open_messages_with_recovery(
-                self.r.ctx, self.r.actions, self.r.ui_recovery, None, before=snapshot,
-            )
-            if page.kind != PageKind.MESSAGES:
-                return {"stage": "open_messages", **_pause(state, "messages_navigation_unconfirmed", page.kind.value)}
-            listing = _read_message_list(
-                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
-                include_screenshot=False,
-            )
+            listing = self.r.take_prefetched_listing() if state.get("abandon_reason") == "resume_stale_answered" else None
+            if listing is None:
+                page = _open_messages_with_recovery(
+                    self.r.ctx, self.r.actions, self.r.ui_recovery, None, before=snapshot,
+                )
+                if page.kind != PageKind.MESSAGES:
+                    return {"stage": "open_messages", **_pause(state, "messages_navigation_unconfirmed", page.kind.value)}
+                listing = _read_message_list(
+                    self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
+                    include_screenshot=False,
+                )
         except _UnreadWorkflowPause as error:
             return {"stage": "open_messages", **_pause(state, error.reason, error.page.value)}
         except BossActionError as error:
@@ -1016,7 +1014,12 @@ class _UnreadGraphNodes:
             updated = {"stage": "filter_applied"}
         else:
             updated = self._apply_unread_filter(state, original, listing_before=before)
-        return {**updated, "filter_listing_handle": None}
+        if (state.get("abandon_reason") == "resume_stale_answered" and before is not None
+                and updated.get("stage") in {"list_ready", "filter_applied"}
+                and (state.get("filter_control_absent") or state.get("filter_touched")
+                     or (original is True and self._visual_mode() != "always"))):
+            self.r.stash_prefetched_listing(before)
+        return {**updated, "filter_listing_handle": None, "abandon_reason": None}
 
     def _preserve_existing_filter(
         self, state: UnreadGraphState, touched: Any,
@@ -1131,7 +1134,7 @@ class _UnreadGraphNodes:
         # 后续扫描可能滚动或改变筛选，不能把上次返回列表的旧证据用于收尾。
         self.r.drop_scratch(state.get("filter_listing_handle"))
         listing = None
-        if state.get("stage") == "filter_applied":
+        if state.get("stage") in {"filter_applied", "list_ready"}:
             # 刚应用筛选：消费动作已确认或审核期间读到的列表，避免重复读取。
             take = getattr(self.r, "take_prefetched_listing", None)
             listing = take() if callable(take) else None
@@ -1312,12 +1315,13 @@ class _UnreadGraphNodes:
         """放弃已无法定位的旧发现并转回新扫描，避免一次中断永久阻塞后续批次。
 
         仅用于恢复目标身份不可判定或目标已答复且无法完成采集的情况：把该发现记为
-        ``not_performed`` 终态后按全新入口继续，不重放任何已发生的动作；审计写入
+        已答复记 ``superseded``，身份不可判定记 ``not_performed``，不重放已发生动作；审计写入
         失败仍在原处暂停。
         """
 
         try:
-            records.finish_unread_discovery(owner_ctx, decision_id, "not_performed")
+            result = "superseded" if reason == "resume_stale_answered" else "not_performed"
+            records.finish_unread_discovery(owner_ctx, decision_id, result)
         except records.RecordError:
             self._set_pause("resume_abandon_failed")
             return {"stage": "resume_pending", **_pause(state, "resume_abandon_failed")}
@@ -1371,6 +1375,34 @@ class _UnreadGraphNodes:
         if pending_ref is not None:
             self.r.ui_recovery.begin_target(pending_ref)
         owner_ctx = replace(self.r.ctx, operation_id=owner)
+        if pending_ref is not None and not pending_ref.identity_ambiguous and conversation_identity(pending_ref):
+            try:
+                # 保留列表自身配对截图供紧邻 scan_list 判断未读，不另行采集审核帧。
+                listing = _read_message_list(
+                    self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
+                )
+                matches = [row for row in listing.items
+                           if not row.ref.identity_ambiguous
+                           and conversation_identity(row.ref) == conversation_identity(pending_ref)]
+                conversation_key = state.get("conversation_key") or records.boss_conversation_key(
+                    pending_ref.company, pending_ref.contact, pending_ref.message_id,
+                )
+                stale = (
+                    len(matches) == 1
+                    and records.conversation_last_message_answered(owner_ctx.connection, conversation_key)
+                    and records.conversation_already_answered(
+                        owner_ctx.connection, matches[0].ref, conversation_key=conversation_key)
+                )
+            except Exception:  # 预判失败不改变续接合同，仍完整打开、采集和核验。
+                stale = False
+            if stale:
+                update = self._abandon_pending(
+                    state, owner_ctx, decision_id, "resume_stale_answered",
+                    counter="resume_stale_abandoned",
+                )
+                if update.get("stage") == "resume_abandoned":
+                    self.r.stash_prefetched_listing(listing)
+                return update
         try:
             opened = begin_resume_unread(
                 owner_ctx, self.r.actions, decision_id, recovery=self.r.ui_recovery,
@@ -2597,7 +2629,52 @@ class _UnreadGraphNodes:
 
         if state.get("terminal") or state.get("recover_stage"):
             return {}
-        return {"stage": "top_entries", "top_entry_parallel_deferred": True}
+        deferred = {"stage": "top_entries", "top_entry_parallel_deferred": True}
+        if not state.get("top_authorized") or state.get("capture_result") != "performed":
+            return deferred
+        ref = _ref_from_state(state)
+        conversation_key = state.get("conversation_key")
+        if ref is None or not isinstance(conversation_key, str):
+            return deferred
+        frame = self._load_saved_frame_local(state, ref)
+        if frame is None:
+            return deferred
+        labels = classify_top_entry_labels(frame.ui_xml or "")
+        if all(value != "unknown" for value in labels.values()):
+            states = {
+                key: {"status": value, "route": "proceed" if value == "executable" else "skip",
+                      "action": "execute" if value == "executable" else "skip",
+                      "control_state": "enabled" if value == "executable" else value}
+                for key, value in labels.items()
+            }
+            self.r.put_top_entries(
+                conversation_key, states, capture_key=state.get("capture_key"),
+                evidence_ref=frame.reference, overall_route="proceed",
+            )
+            return {"stage": "top_entries"}
+        # 只读模型调用，不复用会写审计或请求设备恢复的串行包装。
+        try:
+            review = run_top_entry_review(
+                settings=self.r.settings, frames=[frame],
+                expected_package=self.r.actions.boss_package,
+                capture_ref=self._review_capture_ref(
+                    "unread_top_entries", "entry_check", f"top_entries:{conversation_key}"),
+                target=ref, transport=self.r.transport, prompt_dir=self.r.prompt_dir,
+                observer=self.r.journal,
+            )
+            if review.result.status == "input_invalid" or review.result.route != "proceed" or not review.entries:
+                return deferred
+            states = {entry.control_key: {
+                "status": entry.status, "route": entry.route, "action": entry.action,
+                "control_state": entry.control_state,
+            } for entry in review.entries}
+            self.r.put_top_entries(
+                conversation_key, states, capture_key=state.get("capture_key"),
+                evidence_ref=frame.reference, overall_route=review.result.route,
+            )
+        except Exception:
+            return deferred
+        return {"stage": "top_entries"}
 
     @_timed("top_entries")
     def review_top_entries(self, state: UnreadGraphState) -> dict[str, Any]:
@@ -2810,8 +2887,10 @@ class _UnreadGraphNodes:
         try:
             if not _toolbar_signature(xml):
                 return False
+            # 校验器只解析 XML；失败构造错误时仅提供本地 trace 占位，隔离真实设备。
             _verify_chat_identity(
-                self.r.actions, xml, ref, page, self.r.ctx.operation_id,
+                SimpleNamespace(device=SimpleNamespace(trace=SimpleNamespace(trace_id=None))),
+                xml, ref, page, self.r.ctx.operation_id,
             )
         except (BossActionError, ET.ParseError):
             return False
@@ -3395,7 +3474,7 @@ class _UnreadGraphNodes:
     # ---- 回复与收尾 ---------------------------------------------------
     @_timed("reply")
     def reply(self, state: UnreadGraphState) -> dict[str, Any]:
-        """重读当前会话；上下文变化时重新保存和判断，有授权和草稿时才发送。"""
+        """按本次采集与草稿发送；用户接受忽略顶部动作期间的新消息。"""
 
         owner = self.r.owner_ctx(state)
         ref = _ref_from_state(state)
@@ -3403,21 +3482,6 @@ class _UnreadGraphNodes:
         conversation_key = state.get("conversation_key")
         if ref is None or not target_key or not conversation_key:
             return {"stage": "reply", **_pause(state, "conversation_identity_unavailable", "chat")}
-        try:
-            fresh = self.r.actions.read_conversation(
-                expected_ref=ref, timeout_s=_timeout(self.r.ctx)
-            )
-        except BossActionError as error:
-            if error.page is not None and error.page.kind == PageKind.DIALOG:
-                return self._request_recovery(state, "reply", "chat", error.reason)
-            return {"stage": "reply", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
-        except Exception:
-            return {"stage": "reply", **_pause(state, "reply_read_unavailable", "chat")}
-        if fresh.ref is None or fresh.ref.identity_ambiguous:
-            return {"stage": "reply", **_pause(state, "identity_unavailable", "chat")}
-        visible = [m for m in fresh.messages if m.direction.value != "system"]
-        if not visible:
-            return {"stage": "reply", **_pause(state, "reply_context_unavailable", "chat")}
         early_send = self._latest(REPLY_SEND_TYPE, target_key)
         needs_reconcile = False
         if early_send is not None and early_send.state == "performed":
@@ -3453,56 +3517,6 @@ class _UnreadGraphNodes:
         capture = records.load_hr_capture(owner.connection, state.get("capture_key") or "")
         if capture is None:
             return {"stage": "reply", **_pause(state, "captured_context_unavailable", "chat")}
-        if not _same_context(fresh, capture):
-            # 上下文变化，先审核并保存最新视口，再重新判断。
-            blocked = self._review_open(state, ref, conversation_key, "reply_recapture")
-            if blocked is not None:
-                return blocked
-            observation_key, capture_key = new_capture_keys()
-            observation_decision = state.get("pending_decision_id")
-            if not isinstance(observation_decision, int):
-                return {"stage": "reply", **_pause(state, "pending_identity_unavailable", "chat")}
-            try:
-                capture = capture_current_chat(
-                    owner, self.r.actions, ref, fresh,
-                    observation_key=observation_key,
-                    observation_decision_id=observation_decision,
-                    capture_key=capture_key,
-                    conversation_key=conversation_key,
-                    recovery=self.r.ui_recovery,
-                    confirm=lambda item: self._confirm_capture_or_raise(
-                        state, ref, conversation_key, "reply_recapture", item,
-                    ),
-                )
-            except _CaptureReviewBlocked as error:
-                return {"stage": "reply", **error.result}
-            except (BossActionError, records.RecordError) as error:
-                reason = getattr(error, "reason", "reply_capture_unavailable")
-                return {"stage": "reply", **_pause(state, reason, "chat")}
-            if capture.get("target_message_key") != target_key:
-                self.r.counts["new_inbound_captured"] += 1
-            self._update_checkpoint(
-                "new_inbound_captured",
-                observation_key=observation_key,
-                capture_key=capture_key,
-                conversation_key=capture.get("conversation_key"),
-                target_message_key=capture.get("target_message_key"),
-                last_confirmed_action="new_inbound_captured",
-            )
-            return {
-                "stage": "reply",
-                "reply_state": "new_inbound_captured",
-                "observation_key": observation_key,
-                "capture_key": capture_key,
-                "conversation_key": capture.get("conversation_key"),
-                "capture_result": capture.get("result"),
-                "inbound_keys": list(capture.get("inbound_keys") or []),
-                "target_message_key": capture.get("target_message_key"),
-                "decision_saved": False,
-                "reply_text_present": False,
-                "pending_finish_result": capture.get("result"),
-            }
-
         previous = records.previous_hr_decision(owner.connection, target_key)
         if previous is None:
             return {"stage": "reply", **_pause(state, "hr_decision_record_missing", "chat")}
@@ -3510,7 +3524,7 @@ class _UnreadGraphNodes:
         reply_text = payload.get("reply_text")
         parameters = payload.get("parameters") or {}
         mode = parameters.get("response_mode")
-        if state.get("action_confirmation_pending") and _attachment_confirmation_performed(state):
+        if state.get("action_confirmation_pending") and _attachment_confirmation_authorized(state):
             confirmation = _confirmation_reply_text(
                 ATTACHMENT_CONTACT_CONFIRMATION, owner.connection,
                 state.get("capture_key"), self.r.profile,
@@ -3547,19 +3561,10 @@ class _UnreadGraphNodes:
                 "reply_state": "not_authorized",
                 "finish_leave_open": True,
             }
-        try:
-            still_fresh = _fresh_target(
-                self.r.actions, ref, capture, target_key, self.r.ctx
-            )
-        except records.RecordError:
-            still_fresh = False
-        if not still_fresh:
-            self._update_checkpoint(
-                "freshness_changed", last_confirmed_action="freshness_changed",
-                side_effect_state="not_performed",
-            )
-            self._mark_partial("reply_freshness_changed")
-            return {"stage": "reply", "reply_state": "freshness_changed", "pending_finish_result": "not_performed"}
+        if (ref.identity_ambiguous or conversation_identity(ref) is None
+                or capture.get("target_message_key") != target_key
+                or capture.get("conversation_key") != conversation_key):
+            return {"stage": "reply", **_pause(state, "reply_target_mismatch", "chat")}
         try:
             reply_decision_id, reserved = records.reserve_hr_reply(
                 owner, target_key, int(previous["id"])
@@ -3661,7 +3666,7 @@ class _UnreadGraphNodes:
         hook: dict[str, Any] = {"before": None, "review": None, "proceed": False}
 
         def before_send() -> bool:
-            """输入全文核验后、发送点击前做输入审核并写各自预留结果。"""
+            """仅在 XML 输入核验歧义时取证并做视觉兜底。"""
 
             frame = self._capture(state, "reply", "current", "回复输入后")
             if frame is None:
@@ -3687,10 +3692,20 @@ class _UnreadGraphNodes:
                     )
                 return False
             hook["before"] = frame
+            return True
+
+        def input_verified() -> bool:
+            """输入已核验：只记预留与 inflight，正常路径不取证、不调用模型。"""
+
+            frame = hook.get("before")
+            if frame is None and self._visual_mode() == "always":
+                frame = self._load_saved_frame_local(state, ref)
+                hook["before"] = frame
+            frame_ref = frame.reference if frame is not None else state.get("capture_frame_ref")
             hook["proceed"] = True
             if input_lease is not None and not self._record_graph(
                 input_lease, "performed", target_key,
-                {"action": "reply", "step": "input", "frame_ref": frame.reference},
+                {"action": "reply", "step": "input", "frame_ref": frame_ref},
                 observed=False,
             ):
                 return False
@@ -3701,7 +3716,7 @@ class _UnreadGraphNodes:
                     subject_key=target_key, stage="reply_send",
                     evidence={
                         "action": "reply", "step": "send",
-                        "frame_ref": frame.reference,
+                        "frame_ref": frame_ref,
                     },
                 )
             except records.RecordError:
@@ -3716,9 +3731,9 @@ class _UnreadGraphNodes:
                 timeout_s=_timeout(self.r.ctx),
                 resume_verified_draft=resume_existing,
                 before_send=before_send,
-                # 未读回复不按列表身份拦截：同一会话已由 _fresh_target 的
-                # 发送前上下文一致（目标消息键 + 有序消息序列）证明。
-                verify_identity=False,
+                # 不再重读上下文，发送动作仍核验目标聊天身份。
+                verify_identity=True,
+                on_input_verified=input_verified,
             )
         except BossActionError as error:
             action_result = "unknown" if error.effect_may_have_occurred else "not_performed"
@@ -3800,7 +3815,7 @@ class _UnreadGraphNodes:
                     "stage": "reply", "reply_state": "input_hold",
                     **_pause(state, "reply_input_review_hold", "chat"),
                 }
-            if input_lease is not None and hook.get("review") is None:
+            if input_lease is not None and not hook["proceed"] and hook.get("review") is None:
                 self._record_graph(
                     input_lease, "unknown", target_key,
                     {"action": "reply", "step": "input", "reason": send_result.reason},
@@ -3973,7 +3988,7 @@ class _UnreadGraphNodes:
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
-        if state.get("action_confirmation_pending") and not _attachment_confirmation_performed(state):
+        if state.get("action_confirmation_pending") and not _attachment_confirmation_authorized(state):
             owner = self.r.owner_ctx(state)
             target_key = state.get("target_message_key")
             if isinstance(target_key, str):

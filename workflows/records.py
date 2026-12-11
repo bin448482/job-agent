@@ -1510,7 +1510,7 @@ def finish_unread_discovery(
 ) -> None:
     """核对本 operation 的打开结果；不把 pending/unknown 自动重置为可重试。"""
 
-    if result not in {"performed", "unknown", "not_performed", "needs_review", "already_answered"}:
+    if result not in {"performed", "unknown", "not_performed", "needs_review", "already_answered", "superseded"}:
         raise RecordError("unread_discovery_result_invalid")
     if result in {"needs_review", "already_answered"} and not capture:
         raise RecordError("hr_capture_missing")
@@ -1550,7 +1550,7 @@ def finish_unread_discovery(
         cursor = ctx.connection.execute(
             """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, action_taken = ?,
                  action_at = ?, updated_at = ? WHERE id = ? AND operation_id = ? AND action_result = 'pending'""",
-            (_record_json(payload), result, int(result != "not_performed"), now, now, decision_id, ctx.operation_id),
+            (_record_json(payload), result, int(result not in {"not_performed", "superseded"}), now, now, decision_id, ctx.operation_id),
         )
         if cursor.rowcount != 1:
             raise RecordError("unread_discovery_update_conflict")
@@ -2557,11 +2557,13 @@ def reconcile_pending_followups_after_outbound(
         raise RecordError("hr_followup_record_failed") from error
 
 
-def conversation_already_answered(conn: sqlite3.Connection, ref: Any) -> bool:
-    """扫描去重：库中该会话已答复且列表预览仍是最后一条已存消息时返回 True。"""
+def conversation_already_answered(
+    conn: sqlite3.Connection, ref: Any, *, conversation_key: str | None = None,
+) -> bool:
+    """库中会话已答复且预览等于最后消息时返回 True；续接可传已存会话键。"""
 
     try:
-        conversation_key = boss_conversation_key(
+        conversation_key = conversation_key or boss_conversation_key(
             getattr(ref, "company", None), getattr(ref, "contact", None),
             getattr(ref, "message_id", None),
         )

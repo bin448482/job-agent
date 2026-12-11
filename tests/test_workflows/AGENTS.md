@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-11 时延 A/B/C/D/E/G 回归：既有类内新增 4 方法、14 个参数场景，覆盖真实内存库 superseded 终态及不删数据、预览命中列表只消费一次/变化重行读取失败未答复完整续接、纯 XML 缓存零设备零模型/unknown 模型一次/失败 deferred、回复零重读与目标键反例、正常输入无视觉/歧义救援/已核验输入不降级。扩展既有 A/E 与缓存/视觉审核期待，移除被新需求取代的“必须 performed 才固定确认”“并行永远 deferred”“正常输入必调视觉”期待，保留其余业务断言；skip_top_actions 相关测试方法及断言未修改。专项 173 方法全部通过，无删除方法或新增 skip。动作层另新增 1 方法及更新 2 方法，见 tests/AGENTS.md；全量 624 方法（576 执行通过、48 既有缺语料 skip）。仅合成/内存库，未实机，约 180 秒目标待测。
+
 2026-12-11 键一致性回归：`ConversationKeyTests` 新增 2 方法，验证旧 `boss:observed:` 会话被 `register_boss_hr` 按公司+联系人复用，以及 `save_conversation_start` 的消息键不再产生 `boss:boss:` 前缀。仅合成验证，未操作真实库/设备。
 
 2026-12-11 断点已答复放弃回归：`test_workflows.py` 新增 2 方法，验证续接 `needs_review` 且库内最后消息已答复时放弃（`not_performed`、`resume_stale_abandoned=1`、路由回 `open_messages`），未答复时保持 `pending_captured`；既有对账用例扩展 `conversation_last_message_answered` 正反例。167 方法通过。已实机验证放弃路径。

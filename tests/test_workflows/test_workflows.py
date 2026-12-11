@@ -1863,7 +1863,9 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
 
     def _reply(
         self, *, authorize_replies, visual_review_mode="fallback",
-        action_confirmation_pending=False, action_states=None,
+        action_confirmation_pending=False, action_states=None, top_authorized=False,
+        input_ambiguous=False, capture_target="synthetic-message",
+        send_status="performed",
         previous_reply_text="synthetic reply", previous_parameters=None,
     ):
         """在假运行时与假设备动作上执行一次回复节点，并返回实际发起的审核阶段。"""
@@ -1881,24 +1883,22 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                 route="proceed", status="passed", observation=None, reason=None)
 
         def read_conversation(*, expected_ref, timeout_s):
-            """返回只含一条入站消息的合成会话，身份与目标一致。"""
+            """新合同禁止回复前重读；发送后回读由动作层独立验证。"""
 
-            return SimpleNamespace(
-                ref=expected_ref,
-                messages=(
-                    SimpleNamespace(direction=SimpleNamespace(value="inbound")),
-                ),
-            )
+            raise AssertionError("reply must not reread conversation")
 
         def send_text(ref, text, **kwargs):
             """记录一次发送，并在发送前触发既有的输入审核回调。"""
 
             sent.append(text)
-            before = kwargs.get("before_send")
+            if input_ambiguous and not kwargs["before_send"]():
+                raise AssertionError("synthetic input rescue rejected")
+            before = kwargs.get("on_input_verified")
             if before is not None and not before():
                 raise AssertionError("synthetic before_send rejected")
             return SimpleNamespace(
-                status="performed", new_outbound_messages=1, reason=None,
+                status=send_status, new_outbound_messages=int(send_status == "performed"),
+                reason=None if send_status == "performed" else "send_control_unavailable",
                 input_method_restore="restored",
             )
 
@@ -1917,18 +1917,22 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
             "conversation_key": "synthetic-conversation",
             "capture_key": "synthetic-capture",
             "action_confirmation_pending": action_confirmation_pending,
+            "top_authorized": top_authorized,
             **(action_states or {}),
         }
         parameters = previous_parameters or {"response_mode": "draft"}
         save_decision = MagicMock(return_value=99)
+        graph_records = MagicMock(return_value=None)
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
                 patch.object(
                     unread_graph._UnreadGraphNodes, "_review", record_review), \
                 patch.object(unread_graph, "_recast", lambda frame, role, caption: frame), \
-                patch.object(unread_graph, "_same_context", lambda fresh, capture: True), \
-                patch.object(unread_graph, "_fresh_target", lambda *a, **k: True), \
-                patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
+                patch.object(node, "_load_saved_frame_local", return_value=frame), \
+                patch.object(unread_graph.records, "load_hr_capture", return_value={
+                    "target_message_key": capture_target,
+                    "conversation_key": "synthetic-conversation",
+                }), \
                 patch.object(unread_graph.records, "previous_hr_decision", return_value={
                     "id": 1,
                     "payload": {
@@ -1936,7 +1940,6 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                         "parameters": parameters,
                     },
                 }), \
-                patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
                 patch.object(unread_graph, "_disclosure_status", return_value="disclosed"), \
                 patch.object(unread_graph.records, "save_hr_decision", save_decision), \
                 patch.object(
@@ -1945,7 +1948,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                 patch.object(
                     unread_graph.records, "reserve_graph_action", return_value=lease), \
                 patch.object(
-                    unread_graph.records, "record_graph_action_result", return_value=None), \
+                    unread_graph.records, "record_graph_action_result", graph_records), \
                 patch.object(
                     unread_graph.records, "mark_graph_action_inflight", return_value=None), \
                 patch.object(unread_graph.records, "latest_hr_reply", return_value={
@@ -1956,6 +1959,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                     unread_graph.records, "record_hr_reply_result", return_value=None):
             result = node.reply(state)
         runtime.saved_decision = save_decision
+        runtime.graph_records = graph_records
         return runtime, result, sent, review_stages
 
     def test_reply_still_sends_authorized_draft_when_skipping_top_actions(self):
@@ -1980,13 +1984,13 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertEqual(runtime.counts["replies_sent"], 0)
 
-    def test_attachment_confirmation_requires_performed_action_and_overrides_human_review(self):
-        """附件待办仅在动作确认为 performed 后转换为固定句草稿并发送一次。"""
+    def test_attachment_confirmation_authorization_overrides_human_review(self):
+        """附件待办按授权转换固定句，动作 unknown 仍可发送一次。"""
 
         runtime, result, sent, _ = self._reply(
             authorize_replies=True,
             action_confirmation_pending=True,
-            action_states={"resume_state": "performed"},
+            action_states={"resume_state": "unknown"}, top_authorized=True,
             previous_reply_text=None,
             previous_parameters={
                 "intent": "needs_human", "response_mode": "human_review",
@@ -2006,8 +2010,8 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertEqual(saved.parameters["missing_fact_keys"], [])
         self.assertEqual(saved.parameters["used_fact_keys"], [])
 
-    def test_attachment_confirmation_without_performed_action_keeps_human_review(self):
-        """附件动作未完成时不构造固定确认句，原人工决定保持且零发送。"""
+    def test_attachment_confirmation_without_authorization_keeps_human_review(self):
+        """附件动作未授权时不构造固定确认句，原人工决定保持且零发送。"""
 
         runtime, result, sent, _ = self._reply(
             authorize_replies=True,
@@ -2030,7 +2034,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         runtime, result, sent, _ = self._reply(
             authorize_replies=True,
             action_confirmation_pending=True,
-            action_states={"phone_state": "performed"},
+            action_states={"phone_state": "not_performed"}, top_authorized=True,
             previous_reply_text=None,
             previous_parameters={
                 "intent": "needs_human", "response_mode": "none",
@@ -2697,7 +2701,7 @@ class UnreadResumeAbandonTests(unittest.TestCase):
                 {"pending_decision_id": 7, "entry_mode": "resume"})
 
         finish.assert_called_once()
-        self.assertEqual(finish.call_args.args[2], "not_performed")
+        self.assertEqual(finish.call_args.args[2], "superseded")
         self.assertEqual(result["stage"], "resume_abandoned")
         self.assertEqual(result["abandon_reason"], "resume_stale_answered")
         self.assertEqual(runtime.counts["resume_stale_abandoned"], 1)
@@ -2739,6 +2743,78 @@ class UnreadResumeAbandonTests(unittest.TestCase):
         finish.assert_not_called()
         self.assertEqual(result["stage"], "pending_captured")
         self.assertEqual(runtime.counts["resume_stale_abandoned"], 0)
+
+    def test_resume_preview_shortcut_preserves_records_and_falls_back_on_uncertainty(self):
+        """预览一致才提前 superseded；不一致、重行或读取失败仍完整采集。"""
+
+        from database.models import HRMessage
+
+        for case in ("match", "changed", "duplicate", "read_error", "unanswered"):
+            with self.subTest(case=case):
+                ctx = ConversationKeyTests._ctx(self)
+                ref = ConversationRef(contact="合成联系人", company="合成公司")
+                key = records.register_boss_hr(ctx, ref)
+                with transaction(ctx.connection):
+                    insert_model(ctx.connection, HRMessage(
+                        message_key="synthetic-last", conversation_key=key, platform="boss",
+                        direction="inbound" if case == "unanswered" else "outbound",
+                        message_type="text", content="合成回复预览",
+                        observed_at="2026-12-11T10:00:00+08:00"))
+                decision_id, _, _ = records.save_unread_observation(ctx, {
+                    "ref": unread_graph.target_payload(ref),
+                })
+                preview = "合成新消息" if case == "changed" else "合成回复预览"
+                row = ConversationSummary(
+                    ref=replace(ref, message_id=sha256(preview.encode()).hexdigest()),
+                    kind=ConversationKind.HR, unread=True,
+                )
+                listing = ListPage(
+                    items=(row, row) if case == "duplicate" else (row,),
+                    page=PageState(kind=PageKind.MESSAGES), filter_active=True,
+                )
+                runtime = _visual_runtime()
+                runtime.ctx = ctx
+                runtime.ui_recovery.begin_target = lambda ref: None
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {"pending_decision_id": decision_id, "entry_mode": "resume",
+                         "conversation_key": key, "filter_touched": True,
+                         "original_filter_active": False}
+                with patch.object(unread_graph, "_read_message_list", return_value=listing,
+                                  side_effect=OSError("synthetic") if case == "read_error" else None) as read, \
+                        patch.object(unread_graph, "begin_resume_unread", return_value={
+                            "ref": ref, "conversation_key": key}) as begin, \
+                        patch.object(node, "_review_open", return_value=None), \
+                        patch.object(unread_graph, "collect_capture", return_value={
+                            "result": "performed", "conversation_key": key}) as collect:
+                    result = node.resume_pending(state)
+                    if case == "match":
+                        begin.assert_not_called()
+                        collect.assert_not_called()
+                        self.assertEqual(runtime.counts["resume_stale_abandoned"], 1)
+                        self.assertEqual(unread_graph._route_after_resume_capture(result), "open_messages")
+                        state.update(result)
+                        state.update(node.open_messages(state))
+                        state.update(node.apply_filter(state))
+                        with patch.object(node, "_already_answered", return_value=False):
+                            self.assertIsNotNone(node.scan_list(state)["candidate"])
+                        read.assert_called_once()
+                        self.assertIsNone(runtime.take_prefetched_listing())
+                    else:
+                        begin.assert_called_once()
+                        collect.assert_called_once()
+                        self.assertEqual(result["stage"], "pending_captured")
+                        self.assertEqual(runtime.counts["resume_stale_abandoned"], 0)
+                saved = ctx.connection.execute(
+                    "SELECT action_result, action_taken, decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()
+                self.assertEqual(saved["action_result"], "superseded" if case == "match" else "pending")
+                self.assertFalse(saved["action_taken"])
+                if case == "match":
+                    self.assertEqual(json.loads(saved["decision_value"])["state"], "superseded")
+                    self.assertEqual(records.unresolved_unread_discoveries(ctx.connection), [])
+                self.assertEqual(ctx.connection.execute("SELECT count(*) FROM hr_messages").fetchone()[0], 1)
+                self.assertEqual(ctx.connection.execute("SELECT count(*) FROM hr_conversations").fetchone()[0], 1)
 
     def test_other_action_failure_still_pauses_batch(self):
         """非身份类失败仍按原合同暂停，不放弃旧发现。"""
@@ -3446,17 +3522,17 @@ class UnreadReplyEntryTests(unittest.TestCase):
             **base, "human_reason_codes": ["suspicious_information_request"],
         }))
 
-    def test_fixed_action_confirmation_needs_a_performed_action(self):
-        """只有简历、微信、电话之一明确 performed 才允许固定确认语。"""
+    def test_fixed_action_confirmation_needs_authorization(self):
+        """至少一个顶部动作授权才允许固定确认语，结果不影响该措辞。"""
 
-        self.assertFalse(unread_graph._attachment_confirmation_performed({
+        self.assertFalse(unread_graph._attachment_confirmation_authorized({
             "resume_state": "unknown", "wechat_state": "not_performed",
             "phone_state": "skipped",
         }))
         for action in ("resume", "wechat", "phone"):
             with self.subTest(action=action):
-                self.assertTrue(unread_graph._attachment_confirmation_performed({
-                    f"{action}_state": "performed",
+                self.assertTrue(unread_graph._attachment_confirmation_authorized({
+                    "top_authorized": True, f"{action}_state": "unknown",
                 }))
         self.assertEqual(
             unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
@@ -3553,10 +3629,10 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 return view
 
             def send_text(self, ref, text, *, keyboard_package, timeout_s,
-                          verify_identity=True, before_send=None):
+                          verify_identity=True, before_send=None, on_input_verified=None):
                 calls["verify_identity"].append(verify_identity)
                 calls["attempt"] += 1
-                if before_send is not None and not before_send():
+                if on_input_verified is not None and not on_input_verified():
                     raise BossActionError(
                         reason="input_review_rejected", page=None, trace_id=None,
                         operation_id="op", effect_may_have_occurred=False,
@@ -4588,15 +4664,44 @@ class VisualFallbackModeTests(unittest.TestCase):
         self.assertEqual(runtime.counts["visual_review_skipped"], 1)
 
     def test_reply_send_check_fallback_skips_after_precise_b2_evidence(self):
-        """fallback 下 B2 已给精确 performed 证据时跳过发送后视觉，仅保留输入审核。"""
+        """fallback 下 XML 输入明确且 B2 确认新增出站时无需视觉审核。"""
 
         runtime, result, sent, stages = self._reply(
             authorize_replies=True, visual_review_mode="fallback")
 
         self.assertEqual(result["reply_state"], "sent")
-        self.assertIn("input_check", stages)
+        self.assertNotIn("input_check", stages)
         self.assertNotIn("send_check", stages)
         self.assertEqual(runtime.counts["visual_review_skipped"], 1)
+
+    def test_reply_uses_captured_target_without_rereading_and_rejects_mismatched_target(self):
+        """不重读聊天即可发送；采集目标键不一致时在预留发送前拦截。"""
+
+        for target in ("synthetic-message", "different-message"):
+            with self.subTest(target=target):
+                _, result, sent, stages = self._reply(
+                    authorize_replies=True, capture_target=target)
+                if target == "synthetic-message":
+                    self.assertEqual(result["reply_state"], "sent")
+                    self.assertEqual(sent, ["synthetic reply"])
+                else:
+                    self.assertEqual(result["reason"], "reply_target_mismatch")
+                    self.assertEqual(sent, [])
+                self.assertEqual(stages, [])
+
+    def test_reply_input_visual_review_only_rescues_xml_ambiguity(self):
+        """XML 明确时无输入视觉调用，歧义时审核一次后发送一次。"""
+
+        for ambiguous, send_status in ((False, "performed"), (True, "performed"), (False, "not_performed")):
+            with self.subTest(ambiguous=ambiguous, send_status=send_status):
+                runtime, result, sent, stages = self._reply(
+                    authorize_replies=True, input_ambiguous=ambiguous, send_status=send_status)
+                self.assertEqual(result["reply_state"], "sent" if send_status == "performed" else "not_performed")
+                self.assertEqual(sent, ["synthetic reply"])
+                self.assertEqual(stages, ["input_check"] if ambiguous else [])
+                input_results = [entry.args[2] for entry in runtime.graph_records.call_args_list
+                                 if entry.kwargs["evidence"].get("step") == "input"]
+                self.assertEqual(input_results, ["performed"])
 
     def test_reply_send_check_always_keeps_visual_review(self):
         """always 下保持发送后视觉审核。"""
@@ -4605,7 +4710,7 @@ class VisualFallbackModeTests(unittest.TestCase):
             authorize_replies=True, visual_review_mode="always")
 
         self.assertEqual(result["reply_state"], "sent")
-        self.assertIn("input_check", stages)
+        self.assertNotIn("input_check", stages)
         self.assertIn("send_check", stages)
 
     def _reply(self, **kwargs):
@@ -4690,11 +4795,14 @@ class VisualParallelWiringTests(unittest.TestCase):
         latest_start = max(start for _, _, start, _ in records)
         self.assertGreaterEqual(earliest_end, latest_start)
 
-    def test_parallel_top_entries_defers_without_visual_review(self):
-        """顶部审核并行分支不再做点击前视觉审核，留给串行结构判定。"""
+    def test_parallel_top_entries_caches_structural_labels_without_model(self):
+        """并行分支纯 XML 三入口可判时缓存，串行命中不再读设备或模型。"""
 
         actions, calls = _no_device_actions()
         frame = _reusable_saved_frame(reference="frame-top")
+        frame.ui_xml = frame.ui_xml.replace('text="发简历"', 'text="发简历" bounds="[600,100][900,200]"').replace(
+            'text="换电话"', 'text="换电话" bounds="[0,100][300,200]"').replace(
+            'text="换微信"', 'text="换微信" bounds="[300,100][600,200]"')
         visual = SimpleNamespace(
             sequence=0, load_frame=lambda *a, **k: frame,
             save=lambda *a, **k: "ref",
@@ -4711,16 +4819,60 @@ class VisualParallelWiringTests(unittest.TestCase):
         }
         review_calls = []
 
-        with patch.object(
+        with patch.object(unread_graph, "_recast", lambda f, r, c: f), patch.object(
                 unread_graph, "run_top_entry_review",
                 lambda **_kwargs: review_calls.append(1)):
             parallel = node.review_top_entries_parallel(state)
+            self.assertEqual(node.review_top_entries(state), {"stage": "top_entries"})
 
         self.assertEqual(parallel["stage"], "top_entries")
-        self.assertTrue(parallel["top_entry_parallel_deferred"])
+        self.assertNotIn("top_entry_parallel_deferred", parallel)
         self.assertEqual(review_calls, [])
-        self.assertIsNone(runtime.get_top_entries("conv-1"))
+        cached = runtime.get_top_entries("conv-1")
+        self.assertEqual(cached["capture_key"], "cap-1")
+        self.assertEqual(cached["evidence_ref"], "frame-top")
+        self.assertEqual(set(cached["states"]), {"resume", "wechat", "phone"})
         self.assertEqual(sum(calls.values()), 0)
+
+    def test_parallel_top_entries_unknown_uses_one_model_and_defers_failures(self):
+        """结构未知时同线程只读模型一次；失败不缓存，由串行节点兜底。"""
+
+        for outcome in ("success", "error", "hold", "invalid"):
+            with self.subTest(outcome=outcome):
+                actions, calls = _no_device_actions()
+                frame = _reusable_saved_frame()
+                runtime = _visual_runtime(actions=actions, visual=SimpleNamespace(
+                    sequence=0, load_frame=lambda *a, **k: frame,
+                    save=lambda *a, **k: self.fail("parallel must not save"),
+                ))
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {"capture_result": "performed", "top_authorized": True,
+                         "capture_frame_ref": "frame-top", "capture_key": "cap-1",
+                         "conversation_key": "conv-1",
+                         "target": {"contact": "合成联系人", "company": "合成公司"}}
+                review = SimpleNamespace(
+                    result=SimpleNamespace(status="input_invalid" if outcome == "invalid" else "passed",
+                                           route="hold" if outcome == "hold" else "proceed"),
+                    entries=[SimpleNamespace(control_key="resume", status="executable",
+                                             route="proceed", action="execute", control_state="enabled")],
+                )
+                with patch.object(unread_graph, "_recast", lambda f, r, c: f), \
+                        patch.object(unread_graph, "classify_top_entry_labels", return_value={
+                            "resume": "unknown", "wechat": "done", "phone": "done"}), \
+                        patch.object(unread_graph, "run_top_entry_review", return_value=review,
+                                     side_effect=OSError("synthetic") if outcome == "error" else None) as model:
+                    result = node.review_top_entries_parallel(state)
+                    model.assert_called_once()
+                    if outcome == "success":
+                        cached = runtime.get_top_entries("conv-1")
+                        self.assertEqual(cached["capture_key"], "cap-1")
+                        self.assertEqual(cached["evidence_ref"], "frame-top")
+                        self.assertEqual(node.review_top_entries(state), {"stage": "top_entries"})
+                        model.assert_called_once()
+                    else:
+                        self.assertTrue(result["top_entry_parallel_deferred"])
+                        self.assertIsNone(runtime.get_top_entries("conv-1"))
+                self.assertEqual(sum(calls.values()), 0)
 
     def test_parallel_top_entries_defers_without_device_or_model_calls(self):
         """并行分支固定零设备/模型调用，最终复核由动作后的统一节点负责。"""

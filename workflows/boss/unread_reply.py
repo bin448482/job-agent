@@ -504,6 +504,11 @@ def run_unread_reply(
         hook["proceed"] = True
         return True
 
+    def input_verified() -> bool:
+        """兼容独立单会话入口既有的强制视觉审核，歧义已审核时不重复调用。"""
+
+        return hook["proceed"] or before_send()
+
     send_error: BossActionError | None = None
     sent = None
     start = time.monotonic()
@@ -514,6 +519,7 @@ def run_unread_reply(
             timeout_s=_timeout(ctx),
             verify_identity=False,
             before_send=before_send,
+            on_input_verified=input_verified,
         )
     except BossActionError as error:
         send_error = error

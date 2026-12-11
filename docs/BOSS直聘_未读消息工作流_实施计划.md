@@ -869,7 +869,7 @@ python -m unittest discover -s tests -v
 
 ## 当前视口的语义决策与恢复验收
 
-正式流程在开聊和采集截图审核后保存当前可读上下文，再调用 HR 意图模型。请求携带按可见顺序排列的双方消息、可读卡片和平台提示，以及读取范围和已知缺失。能读取到的历史边界仅作为范围说明。模型判断请求是否已被回应、还有没有待答事项，并选择文字回复策略。非拒绝会话继续核对简历与两项联系请求的现有状态。回复前重新读取会话，若消息变化则保存新快照并重新判断，已发送或结果未知的动作沿用去重与核对记录。
+正式流程在开聊和采集截图审核后保存当前可读上下文，再调用 HR 意图模型。请求携带按可见顺序排列的双方消息、可读卡片和平台提示，以及读取范围和已知缺失。能读取到的历史边界仅作为范围说明。模型判断请求是否已被回应、还有没有待答事项，并选择文字回复策略。非拒绝会话继续核对简历与两项联系请求的现有状态。回复直接采用本次采集上下文与草稿，不再重读或因上下文变化重采集重判；用户已接受忽略约 70 秒顶部动作期间的新消息。目标引用、采集目标键/会话键、发送动作身份/输入全文核验和唯一新增出站确认仍保留，unknown 不重放。
 
 2026-12-07 使用用户已打开的同一 HR 会话，从既有待办和验收数据库续接。程序保存并读取当前屏幕的 9 条记录（3 条 HR 入站证据），读取范围为 `current_viewport`，聊天末尾为未知。开聊和采集截图审核通过，真实语义模型给出 `interested / none`。简历入口已打勾，微信和电话均显示请求中，三个视觉节点均选择跳过。设备 trace 无点击和输入，新增文字回复、等待话术和人工任务均为 0，原待办已关闭。CLI 在单会话上限结束，返回 `partial / conversation_limit_reached`，剩余待办 0。证据见本机忽略目录 `data/acceptance/unread-context-20261207-215858/` 的 `live.json` 和 `verified.json`。
 
@@ -1621,3 +1621,27 @@ flowchart TD
 预计头返回一次节省约 3–5 秒，去掉两次 BACK 预读约 5–6 秒，合计约 8–11 秒/次返回；实际节省取决于页面栈、是否吞点击和读屏耗时，并非优化后实测。本轮仅用合成假设备，未操作手机/ADB、真实模型、正式业务库或画像；未实机验证。
 
 验证结果：`python -m unittest tests.test_boss_navigation -q` 共 55 方法，50 执行通过、5 项因缺本机回放语料 skip；`python -m unittest discover -s tests -q` 共 567 方法，521 执行通过、46 项因缺本机回放语料 skip；`python -m unittest discover -s tests/test_workflows -q` 153 方法全部通过；`git diff --check` 无错误。skip 不计为覆盖通过，本轮未新增 skip。
+
+
+## 2026-12-11 未读时延 A/B/C/D/E/G（离线已实施，未实机）
+
+本节为上述历史实施记录的现行合同修订。基线为 run `unread-df6a1afc…` 单会话 224.3 秒，目标约 180 秒；本轮只做离线实施和合成回归，不把预估节省视为实测。
+
+| 项目 | 实现及回退边界 |
+|---|---|
+| A | `records.finish_unread_discovery` 接受 superseded；仅 resume_stale_answered 用该终态且 action_taken=false，身份不可判定仍 not_performed。发现、消息和会话保留。 |
+| B | 未决发送优先核对；打开前读一次配对列表，按 ConversationRef 唯一匹配行，复用记录层 SHA-256 比较及最后消息已答复判定。命中直接 superseded、计 resume_stale_abandoned、路由 open_messages；列表暂存在 runtime，经筛选节点供 scan_list 一次复用，不额外采集预览审核帧。预览变化、重行、身份不完整、查询或读取异常均完整打开采集，不跳过。筛选改变使用新列表。 |
+| C | top_authorized + capture performed + 本地 capture_frame_ref 可用才继续。页面/前台包/尺寸/XML/身份全从已存证据验证；错误构造仅使用本地 trace 占位，不接触设备。XML 三入口均明确直接缓存；unknown 在当前只读工作线程调用一次联合审核，与 HR 意图同 superstep 并行。失败不缓存、不暂停，返回 deferred 由串行节点兜底；缓存绑定 capture_key/evidence_ref，命中串行零重审。零设备动作、零业务库访问，不写证据序号。 |
+| D | 删除 reply 的 read_conversation、_same_context 和 _fresh_target 重读，不再因上下文变化重采集重判。保留目标引用/采集目标键与会话键一致、send_text 自身聊天身份与输入全文核验、一次发送点击、发送后唯一新增出站检查。unknown/inflight 恢复仍只读对账，不输入或发送。 |
+| E | 固定句“简历已经发您了，方便的话我们可以进一步沟通。”按本次 resume/wechat/phone 至少一项授权生成，不要求 performed，unknown/not_performed 不阻止该措辞。只覆盖原 none/human_review、needs_human 且原因纯附件/联系方式的既有范围；混合人工原因不覆盖，无数字、披露追加、长度及 grounding 豁免范围不变。动作结果仍按证据记账，resume_already_sent 不作宽松成功判定。 |
+| G | send_text 正常 XML 全文明确时不调用 before_send，不取输入审核帧、不跑 input_check；歧义才调用零参钩子拍图/模型救援，拒绝零点发送。可选 on_input_verified 在核验成功后、点击前写 input performed/send inflight，绑定歧义输入帧或已存采集帧，记录失败不点击；已核验输入不会因后续未发送降为 unknown。always 发送后审核仍以已存采集帧为 before，歧义时用实际输入帧；fallback 仅在动作层严格确认唯一新增出站时跳过发送后视觉。独立兼容 unread_reply.py 经新回调保留原强制审核，零参旧钩子签名不变。 |
+
+用户已接受两项风险：忽略约 70 秒动作期间的新消息；固定确认句允许“先声称、后补做”，动作失败时措辞可能与事实不符。这只改变回复时机与固定句条件，不把未知外部动作改记成功。结构 unknown 且最终不需顶部动作时，接受多一次模型费用。
+
+截图/XML 采集与证据引用、预留/inflight、unknown 不重放、一次发送、发送后严格确认和检查点恢复保持。图状态只增加可空 abandon_reason 枚举字段以跨节点传递列表复用条件，不保存列表或聊天正文；列表仅在 runtime scratch，重启丢失则恢复原读取。F 未实施；skip_top_actions 字段、分支、计数及相关测试方法保持不变。
+
+回归在既有 tests/test_workflows/test_workflows.py 类内新增 4 方法、14 参数场景：B 5（预览命中、变化、重行、读取失败、未答复），C 4（模型成功、异常、hold、invalid），D 2（目标一致/不一致，读动作替身一律报错），G 3（明确、歧义救回、输入确认后无发送）。真实内存库验证 superseded 不删除会话或消息且不再出现在 unresolved；既有 A/E/结构缓存与审核用例按新合同更新。动作层新增 1 方法证明零参救援→预留回调→一次发送→唯一出站增量；正常不调钩子和歧义拒绝复用既有 2 方法。未删除方法、未新增 skip、未弱化仍有效的断言；被新需求取代的 performed/永久 deferred/正常必视觉期待已更新。
+
+验证：`python -m unittest discover -s tests -q` 共 624 方法，576 执行通过、48 既有缺语料 skip；`python -m unittest discover -s tests/test_workflows -q` 173 方法全部通过；`git diff --check` 无错。未操作手机/ADB、真实模型、正式库、.env 或真实画像，也未改 database/*、cli/commands/cleanup.py、scripts/migrate_database.py。
+
+实测待办：同基线限量单会话运行并按 journal 对比列表预判、并行审核等待、回复及输入视觉节省；检查预览变化完整续接、模型失败串行兜底、输入歧义救援、always 发送后视觉、unknown 重启只读核对。约 180 秒目标与上述改动的真实收益均未验证。

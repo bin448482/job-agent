@@ -2186,13 +2186,16 @@ def send_text(
     keyboard_package: str,
     resume_verified_draft: bool = False,
     before_send: Callable[[], bool] | None = None,
+    on_input_verified: Callable[[], bool] | None = None,
     verify_identity: bool = True,
     deadline: float,
     operation_id: str,
 ) -> SendTextResult:
     """核对目标和输入全文后单击一次发送，并独立报告输入法恢复。
 
-    ``before_send`` 在全文输入核验通过、发送点击之前调用。返回 False 时
+    ``before_send`` 仅在 XML 全文核验歧义时调用，保留零参兼容；明确通过时跳过。
+    ``on_input_verified`` 在全文核验或视觉兜底通过后、点击前记录调用方预留。
+    任一回调返回 False 时
     不记录发送基线、不点击发送，并以 ``input_review_rejected`` 返回
     not_performed；调用方据此把输入与发送的审核/预留分开。
 
@@ -2309,8 +2312,11 @@ def send_text(
                         input_root = ET.fromstring(input_xml)
                         input_fields = _edit_fields(input_root)
                 if len(input_fields) != 1 or input_fields[0].attrib.get("text", "") != text:
-                    raise _error(actions, "input_text_unconfirmed", operation_id, input_page, effect=True)
-                if before_send is not None and not before_send():
+                    if before_send is None:
+                        raise _error(actions, "input_text_unconfirmed", operation_id, input_page, effect=True)
+                    if not before_send():
+                        raise _error(actions, "input_review_rejected", operation_id, input_page)
+                if on_input_verified is not None and not on_input_verified():
                     raise _error(actions, "input_review_rejected", operation_id, input_page)
                 send_targets = _button_targets(input_root, {"发送"})
                 send_bounds = send_targets[0][1] if len(send_targets) == 1 else _send_resource_bounds(input_root)

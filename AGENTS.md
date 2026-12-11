@@ -180,6 +180,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-11 未读时延 A/B/C/D/E/G（离线已实施，未实机复验）：已答复断点终态改为 `superseded`，身份不可判定仍为 `not_performed`，不删除发现、消息或会话；续接前唯一列表行的预览 SHA-256 与库内最后消息一致且已答复时直接放弃并复用列表，其余情况完整续接。顶部只读并行分支用已存帧先判 XML，三入口明确则零模型缓存，unknown 才调用一次模型，失败 deferred 给串行节点。回复直接使用采集上下文与草稿，保留目标键及聊天身份核验、发送只点一次、出站增量确认和 unknown 不重放。固定确认句按顶部任一授权生成，不要求动作 performed；XML 输入全文明确时不做输入视觉审核，歧义才调用零参 `before_send` 救援。用户已接受忽略约 70 秒动作期间的新消息，以及“先声称、后补做；若动作失败则措辞与事实不符”的风险。正常输入仍在点击前写 input 终态与 send inflight，绑定已存采集帧；截图/XML 与检查点合同保留。工作流专项 173 方法通过；全量 624 方法（576 执行通过、48 既有缺语料 skip），未新增 skip；`git diff --check` 无错。约 180 秒只是目标，实际耗时与异常恢复待实机测量。
+
 2026-12-11 断点已答复放弃（已实机验证）：旧 pending 每轮重开同一已答会话且永不结案。`resume_pending` 在采集为 `needs_review` 且 `records.conversation_last_message_answered` 成立时把发现记 `not_performed`、计 `resume_stale_abandoned` 并回全新扫描；未答复/查询异常保持原行为。实机 run `unread-df6a1afc…`：断点被放弃（`unresolved_pending` 0）、随后正常处理 1 个新会话并送达授权回复，同轮最终确认 2.9ms、设备取证 5 次（改前同路径 11 次）。新增 2 个回归方法；工作流 167、全量 623 方法（1 既有 skip）通过，`git diff --check` 无错。
 
 2026-12-11 Inbox 精确关闭（离线实施，未实机）：`inbox dismiss --followup-id N` 支持按待办主键关闭同会话中较早的一条（Inbox item 只投影最新 pending，无法用它关闭较早条）；`item` 与 `--followup-id` 二选一，否则 `inbox_dismiss_target_invalid`（2）。只读解析走新增 `database.queries.pending_followup_target`，关闭仍经 `resolve_hr_followup` 审计，不批量、不跨会话。新增 2 个 CLI 测试方法；CLI 112 方法、全量 609 方法（1 既有 skip）、数据库 6 方法通过，`git diff --check` 无错。未操作手机/真实模型，未改业务判定。实用结果：`followup 213`（附件待办）已按授权关闭，`followup 218`（unknown 微信入口）因 `inbox verify` 返回 `unverified/action_not_proven` 保持 pending，待人工确认后处置。
