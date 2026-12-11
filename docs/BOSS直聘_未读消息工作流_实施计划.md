@@ -1,5 +1,18 @@
 # BOSS直聘_未读消息工作流_实施计划
 
+## 2026-12-11 开头列表不截图与拒绝跳过收尾复用（离线完成，未实机）
+
+本轮根据分派任务提供的真机复测耗时定位两个剩余重复开销：`open_messages` 的列表读取约 10.9 秒，仍采集截图和分析未读角标；拒绝删除跳过后的 `restore_filter` 约 15.4 秒，未取得返回列表时已读取的 listing，而普通收尾恢复约 4.6 秒。本轮未重新操作真机，以下是离线实现与合成验证。
+
+- `open_messages` 的 `_read_message_list` 显式传 `include_screenshot=False`。该 listing 只用于固定 `original_filter_active`、判断 `filter_control_absent`、定位筛选入口和传给 `apply_filter`，不依据角标挑选未读；XML、筛选状态和会话行身份仍完整解析。筛选后及后续 `scan_list` 保持原截图/角标分析。
+- `_rejected_delete_skipped` 和 `_rejected_delete_continue_after_finish` 增加可选 listing。已返回消息列表并成功读取、且尚未调用删除动作时，筛选未知、目标身份缺失或不唯一等跳过可把 `ListPage` 存到 runtime scratch，图状态仅携带随机 `restore_filter_listing_handle`。在返回列表之前即身份不可用、页面未到消息列表、读取失败等没有已有 listing 的路径不制造证据。删除 performed/not_performed 及其恢复重试路径不传入删除前列表，保留原读取行为。
+- 独立恢复句柄与 `filter_listing_handle` 分开：`scan_list` 只清理后者，达到会话上限时不会误释放跳过分支的证据；下一次拒绝收尾覆盖旧恢复对象。`restore_filter` 优先读取有效的独立恢复句柄，其次普通列表句柄，取出后释放两份 scratch 对象，并在成功、动作失败、视觉失败和旁路返回中清空两个状态键。未触碰筛选或保留原筛选时只释放、不取用。
+- 句柄缺失、进程重启、scratch 淘汰或对象类型不符时退回普通句柄或完整读取。列表交给既有 `restore_conversation_filter(before=...)` 后仍核对 BOSS 前台及同 Activity，失效回退完整列表读取；仍只点击一次取消，并新读结果确认未筛选。页面/身份/筛选确认、删除及扫描次数、暂停原因和 unknown 不重放合同保持，XML/行正文不进入图状态或检查点。
+
+合成验证在既有测试文件新增 3 个方法、13 个参数场景：入口有/无筛选时零截图仍有筛选状态和联系人/公司/预览哈希、后续扫描仍截图（2）；拒绝跳过与删除已派发、前台包/Activity 改变时的真实动作读取次数及单次取消（6）；句柄优先级、淘汰/错误类型回落与未触碰/原筛选保留的清理（5）。新增方法分别补齐跨节点的真实解析/读取次数与双句柄优先级缺口；原测试只验证单节点传参或单个普通句柄，无法承接这些独立行为。修改 9 个既有测试方法，扩展筛选未知/目标缺失、两类句柄缺失/类型错误、动作和视觉失败的双句柄清理、扫描不误删恢复句柄，以及 performed/not_performed 不缓存旧列表；入口读取调用断言按真实截图变化更新，既有删除/暂停断言均保留。没有删除测试、增加 skip 或弱化断言。
+
+验证：`python -m unittest discover -s tests/test_workflows -q` 159 方法通过；`python -m unittest discover -s tests -q` 571 方法（525 执行通过、46 项因缺本机回放语料 skip，skip 不计覆盖通过）；`git diff --check` 无错误。预计 `open_messages` 节省约 7–10 秒，拒绝跳过后的恢复约省 10 秒；这是基于既有复测耗时的估算，受读屏波动与回退路径影响，未实机验证。本轮未操作手机/ADB、真实模型、正式业务库或画像。
+
 ## 2026-12-11 列表开头识页、筛选与扫描证据复用（离线完成，未实机）
 
 已知完整批量记录中 `open_messages` 18.4 秒、`apply_filter` 22.1 秒、`scan_list` 9.9 秒包含相邻步骤重复读取。本轮仅复用已经读取的设备证据：

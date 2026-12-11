@@ -1976,6 +1976,13 @@ class _FakeRejectedRuntime:
 
         return self.scratch.get(handle) if isinstance(handle, str) else None
 
+    def put_scratch(self, value):
+        """沿用真实运行时的随机句柄格式保存本次列表。"""
+
+        handle = unread_graph.secrets.token_hex(16)
+        self.scratch[handle] = value
+        return handle
+
     def drop_scratch(self, handle):
         """删除已消费的私有结果句柄。"""
 
@@ -2019,9 +2026,10 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
     def _listing(self, *refs, filter_active=True):
         """构造只含目标行、筛选状态已知的合成列表视口。"""
 
-        return SimpleNamespace(
-            items=tuple(SimpleNamespace(ref=ref) for ref in refs),
+        return ListPage(
+            items=tuple(ConversationSummary(ref=ref) for ref in refs),
             filter_active=filter_active,
+            page=PageState(PageKind.MESSAGES), ui_xml="<synthetic-private-list/>",
         )
 
     def _execute(
@@ -2121,20 +2129,25 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         self.assertEqual(result["stage"], "rejected_deleted")
         self.assertIn(unread_graph._identity_key(self.REF), result["handled"])
         self.assertEqual(unread_graph._route_after_rejected_delete(result), "scan_list")
+        self.assertIsNone(result.get("restore_filter_listing_handle"))
+        self.assertEqual(runtime.scratch, {})
 
     def test_identity_ambiguous_or_missing_skips_without_delete(self):
         """身份歧义或缺失时零删除，记 skipped 审计并继续后续会话。"""
 
         cases = (
-            ("ambiguous", self.REF, [self.REF, self.REF]),
-            ("missing", ConversationRef(contact=None, company=None), [self.REF]),
+            ("ambiguous", self.REF, [self.REF, self.REF], True),
+            ("absent", self.REF, [], True),
+            ("filter_unknown", self.REF, [self.REF], None),
+            ("missing", ConversationRef(contact=None, company=None), [self.REF], True),
         )
-        for name, ref, rows in cases:
+        for name, ref, rows, active in cases:
             with self.subTest(name=name):
                 runtime = self._runtime()
+                listing = self._listing(*rows, filter_active=active)
                 result, audits, delete_calls = self._execute(
                     runtime, self._state(ref),
-                    list_returns=[self._listing(*rows)],
+                    list_returns=[listing],
                 )
 
                 self.assertEqual(delete_calls, [])
@@ -2144,6 +2157,14 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
                 )
                 self.assertEqual(runtime.counts["rejected_delete_skipped"], 1)
                 self.assertTrue(result["rejected_delete_continue"])
+                handle = result.get("restore_filter_listing_handle")
+                if name == "missing":
+                    self.assertIsNone(handle)
+                else:
+                    self.assertIs(runtime.get_scratch(handle), listing)
+                self.assertNotIn(listing.ui_xml, json.dumps(result))
+                self.assertEqual(audits[0]["reason"],
+                                 "filter_state_unknown" if name == "filter_unknown" else "identity_unresolved")
 
     def test_not_performed_recovers_and_retries_once_then_deletes(self):
         """无副作用失败保存证据、有界恢复后最多再删一次并成功继续。"""
@@ -2177,6 +2198,61 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         self.assertEqual(runtime.counts["rejected_deleted"], 1)
         self.assertEqual(runtime.counts["rejected_delete_not_performed"], 0)
         self.assertTrue(result["rejected_delete_continue"])
+        self.assertIsNone(result.get("restore_filter_listing_handle"))
+        self.assertEqual(runtime.scratch, {})
+
+    def test_rejected_listing_restore_reuses_only_without_delete(self):
+        """跳过后恢复仅新读取消结果；删除已派发或前台变化仍完整重读，点击一次。"""
+
+        from actions.boss import messages
+        from actions.device import ForegroundApp
+        from actions.device.trace import TraceContext
+        from tests.test_boss_messages import _FakeDevice, _actions, _messages_xml
+
+        for case in ("filter_unknown", "ambiguous", "performed", "not_performed", "activity", "package"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as log_dir:
+                trace = TraceContext.create("rejected-restore", log_dir=log_dir)
+                device = _FakeDevice(trace, [_messages_xml(filter_active=True), _messages_xml()])
+                actions = _actions(device)
+                listing = messages.parse_conversation_list(
+                    PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity"),
+                    _messages_xml(filter_active=True),
+                )
+                ref = listing.items[0].ref
+                if case == "filter_unknown":
+                    listing = replace(listing, filter_active=None)
+                elif case != "performed" and case != "not_performed":
+                    listing = replace(listing, items=listing.items + (listing.items[0],))
+                runtime = self._runtime()
+                runtime.settings = replace(Settings(), visual_review_mode="fallback")
+                state = {**self._state(ref), "filter_touched": True, "original_filter_active": False}
+                deletes = [SimpleNamespace(
+                    status="deleted" if case == "performed" else "not_performed",
+                    reason=None, effect_may_have_occurred=False,
+                )] if case in {"performed", "not_performed"} else []
+                result, audits, delete_calls = self._execute(
+                    runtime, state, list_returns=[listing], delete_results=deletes,
+                )
+                state.update(result)
+                self.assertEqual(len(delete_calls), int(case in {"performed", "not_performed"}))
+                self.assertEqual(runtime.get_scratch(state.get("restore_filter_listing_handle")) is listing,
+                                 case not in {"performed", "not_performed"})
+                runtime.actions = actions
+                fresh = ForegroundApp(actions.boss_package, ".MainActivity")
+                first = ForegroundApp("synthetic.other" if case == "package" else actions.boss_package,
+                                      ".OtherActivity" if case == "activity" else ".MainActivity")
+                with patch.object(device, "get_foreground_app", side_effect=[first, fresh, fresh]), \
+                        patch.object(messages, "_read_list_snapshot", wraps=messages._read_list_snapshot) as reads:
+                    restored = unread_graph._UnreadGraphNodes(runtime).restore_filter(state)
+                expected_reads = 1 if case in {"filter_unknown", "ambiguous"} else 2
+                self.assertEqual(reads.call_count, expected_reads)
+                self.assertEqual(device.dump_count, expected_reads)
+                self.assertEqual([c[0] for c in device.calls].count("screenshot"), expected_reads - 1)
+                self.assertEqual([c[0] for c in device.calls].count("tap"), 1)
+                self.assertEqual(restored["stage"], "filter_restored")
+                self.assertFalse(restored["current_filter_active"])
+                self.assertIsNone(restored["restore_filter_listing_handle"])
+                self.assertEqual(runtime.scratch, {})
 
     def test_not_performed_recovery_failure_stops_without_second_delete(self):
         """恢复未通过（如模型选到删除类候选被拒）时不再派发第二次删除。"""
@@ -2204,6 +2280,8 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         self.assertEqual(runtime.counts["rejected_delete_not_performed"], 1)
         self.assertEqual(result["terminal"], "paused")
         self.assertEqual(unread_graph._route_after_rejected_delete(result), "finalize")
+        self.assertIsNone(result.get("restore_filter_listing_handle"))
+        self.assertEqual(runtime.scratch, {})
 
     def test_second_attempt_failure_stops_without_third(self):
         """恢复后第二次仍失败即停止，不产生第三次删除。"""
@@ -2227,6 +2305,8 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         )
         self.assertEqual(runtime.counts["rejected_delete_not_performed"], 1)
         self.assertEqual(result["terminal"], "paused")
+        self.assertIsNone(result.get("restore_filter_listing_handle"))
+        self.assertEqual(runtime.scratch, {})
 
     def test_unknown_stops_without_retry(self):
         """unknown 结果一律停止整批且不重试。"""
@@ -3653,6 +3733,35 @@ class VisualFallbackModeTests(unittest.TestCase):
 
     REF = ConversationRef(contact="合成联系人", company="合成公司")
 
+    def test_open_messages_reads_structure_without_screenshot_and_keeps_identity(self):
+        """入口不截图仍解析筛选状态及会话身份；后续扫描保留默认截图读取。"""
+
+        from actions.device.trace import TraceContext
+        from tests.test_boss_messages import _FakeDevice, _actions, _messages_xml
+
+        for active in (False, True):
+            with self.subTest(active=active), tempfile.TemporaryDirectory() as log_dir:
+                device = _FakeDevice(TraceContext.create("entry-list", log_dir=log_dir),
+                                     [_messages_xml(filter_active=active)])
+                actions = _actions(device)
+                runtime = _visual_runtime(actions=actions)
+                node = unread_graph._UnreadGraphNodes(runtime)
+                page = PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity")
+                with patch.object(actions, "open_messages", return_value=page):
+                    opened = node.open_messages({})
+                listing = runtime.get_scratch(opened["filter_listing_handle"])
+                self.assertEqual(opened["original_filter_active"], active)
+                self.assertEqual(opened["current_filter_active"], active)
+                self.assertFalse(opened["filter_control_absent"])
+                self.assertEqual(listing.items[0].ref.contact, "张三")
+                self.assertEqual(listing.items[0].ref.company, "示例公司")
+                self.assertEqual(listing.items[0].ref.message_id, sha256("你好，最近怎么样".encode()).hexdigest())
+                self.assertTrue(listing.ui_xml)
+                self.assertEqual(device.dump_count, 1)
+                self.assertNotIn("screenshot", [c[0] for c in device.calls])
+                node.scan_list(opened)
+                self.assertIn("screenshot", [c[0] for c in device.calls])
+
     def test_identify_page_stores_snapshot_only_in_runtime_scratch(self):
         """识页及检查点语义保持，图状态只含句柄，不含 XML 或列表正文。"""
 
@@ -3705,7 +3814,10 @@ class VisualFallbackModeTests(unittest.TestCase):
                 self.assertEqual(opened["stage"], "messages_ready")
                 self.assertEqual(actions.open_messages.call_args.kwargs["before"],
                                  snapshot if case == "fresh" else None)
-                read_list.assert_called_once()
+                read_list.assert_called_once_with(
+                    runtime.ctx, actions, runtime.recovery, runtime.ui_recovery,
+                    include_screenshot=False,
+                )
                 self.assertIsNone(runtime.get_scratch(state.get("page_snapshot_handle")))
                 self.assertIsNone(opened["page_snapshot_handle"])
                 handle = opened["filter_listing_handle"]
@@ -3851,20 +3963,51 @@ class VisualFallbackModeTests(unittest.TestCase):
     def test_restore_filter_missing_or_invalid_handle_uses_fallback(self):
         """旧检查点、进程重启或 scratch 类型不符时传 None，让动作完整读取。"""
 
-        for case in ("missing", "evicted", "wrong_type"):
+        for key in ("filter_listing_handle", "restore_filter_listing_handle"):
+            for case in ("missing", "evicted", "wrong_type"):
+                with self.subTest(key=key, case=case):
+                    restored = ListPage(items=(), filter_active=False, page=PageState(PageKind.MESSAGES))
+                    action = MagicMock(return_value=restored)
+                    runtime = _visual_runtime(actions=SimpleNamespace(restore_conversation_filter=action))
+                    state = {"filter_touched": True, "original_filter_active": False}
+                    if case != "missing":
+                        state[key] = runtime.put_scratch("synthetic wrong value")
+                        if case == "evicted":
+                            runtime.drop_scratch(state[key])
+                    result = unread_graph._UnreadGraphNodes(runtime).restore_filter(state)
+                    self.assertIsNone(action.call_args.kwargs["before"])
+                    self.assertEqual(result["stage"], "filter_restored")
+                    self.assertEqual(runtime.scratch, {})
+                    self.assertIsNone(result["restore_filter_listing_handle"])
+                    self.assertIsNone(result["filter_listing_handle"])
+
+    def test_restore_filter_prioritizes_skip_handle_and_releases_both(self):
+        """拒绝跳过证据优先；缺失或类型不符时使用普通返回证据，旁路不消费。"""
+
+        for case in ("fresh", "evicted", "wrong_type", "untouched", "preserved"):
             with self.subTest(case=case):
-                restored = ListPage(items=(), filter_active=False, page=PageState(PageKind.MESSAGES))
-                action = MagicMock(return_value=restored)
+                listing = ListPage(items=(), filter_active=True, page=PageState(PageKind.MESSAGES))
+                action = MagicMock(return_value=replace(listing, filter_active=False))
                 runtime = _visual_runtime(actions=SimpleNamespace(restore_conversation_filter=action))
-                state = {"filter_touched": True, "original_filter_active": False}
-                if case != "missing":
-                    state["filter_listing_handle"] = runtime.put_scratch("synthetic wrong value")
-                    if case == "evicted":
-                        runtime.drop_scratch(state["filter_listing_handle"])
-                result = unread_graph._UnreadGraphNodes(runtime).restore_filter(state)
-                self.assertIsNone(action.call_args.kwargs["before"])
+                ordinary = replace(listing, ui_xml="<ordinary/>")
+                state = {"filter_touched": case != "untouched", "original_filter_active": case == "preserved",
+                         "filter_listing_handle": runtime.put_scratch(ordinary),
+                         "restore_filter_listing_handle": runtime.put_scratch(
+                             "invalid" if case == "wrong_type" else listing)}
+                if case == "evicted":
+                    runtime.drop_scratch(state["restore_filter_listing_handle"])
+                with patch.object(runtime, "get_scratch", wraps=runtime.get_scratch) as get:
+                    result = unread_graph._UnreadGraphNodes(runtime).restore_filter(state)
+                if case in {"untouched", "preserved"}:
+                    action.assert_not_called()
+                    get.assert_not_called()
+                else:
+                    self.assertIs(action.call_args.kwargs["before"],
+                                  listing if case == "fresh" else ordinary)
                 self.assertEqual(result["stage"], "filter_restored")
                 self.assertEqual(runtime.scratch, {})
+                self.assertIsNone(result["restore_filter_listing_handle"])
+                self.assertIsNone(result["filter_listing_handle"])
 
     def test_restore_filter_always_and_indeterminate_structure_call_visual(self):
         """always 保持视觉审核；fallback 对非列表、未知或仍筛选的结构继续审核。"""
@@ -3910,14 +4053,18 @@ class VisualFallbackModeTests(unittest.TestCase):
                     action.side_effect = RuntimeError("synthetic")
                 runtime = _visual_runtime(mode="always", actions=SimpleNamespace(restore_conversation_filter=action))
                 handle = runtime.put_scratch(listing)
+                restore_handle = runtime.put_scratch(listing)
                 node = unread_graph._UnreadGraphNodes(runtime)
                 with patch.object(node, "_capture", return_value=None if case == "frame" else _fake_frame()), \
                         patch.object(node, "_review", return_value=_visual_result(observed_page="unknown")):
-                    result = node.restore_filter({"filter_touched": True, "filter_listing_handle": handle})
+                    result = node.restore_filter({"filter_touched": True, "filter_listing_handle": handle,
+                                                  "restore_filter_listing_handle": restore_handle})
                 self.assertEqual(result["reason"], reason)
                 self.assertEqual(runtime.counts["filter_restored"], 0)
                 self.assertIsNone(runtime.get_scratch(handle))
                 self.assertIsNone(result["filter_listing_handle"])
+                self.assertIsNone(result["restore_filter_listing_handle"])
+                self.assertIsNone(runtime.get_scratch(restore_handle))
                 action.assert_called_once()
 
     def test_scan_invalidates_returned_list_before_further_device_reads(self):
@@ -3925,13 +4072,16 @@ class VisualFallbackModeTests(unittest.TestCase):
 
         runtime = _visual_runtime()
         handle = runtime.put_scratch(ListPage(items=(), filter_active=False))
+        restore_handle = runtime.put_scratch(ListPage(items=(), filter_active=True))
         node = unread_graph._UnreadGraphNodes(runtime)
         error = BossActionError(
             reason="device_busy", page=None, trace_id="synthetic", operation_id="synthetic",
         )
         with patch.object(unread_graph, "_read_message_list", side_effect=error):
-            result = node.scan_list({"filter_listing_handle": handle})
+            result = node.scan_list({"filter_listing_handle": handle,
+                                     "restore_filter_listing_handle": restore_handle})
         self.assertIsNone(runtime.get_scratch(handle))
+        self.assertIsInstance(runtime.get_scratch(restore_handle), ListPage)
         self.assertEqual(result["reason"], "device_busy")
 
     def test_apply_filter_fallback_skips_visual_without_capture_or_scan(self):
