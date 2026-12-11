@@ -2609,7 +2609,7 @@ class _UnreadGraphNodes:
                         f"top_entries_final:{conversation_key}:{attempt}"),
                     target=ref, transport=self.r.transport,
                     prompt_dir=self.r.prompt_dir, observer=self.r.journal,
-                    model=(getattr(self.r.settings, "llm_fallback_model", "") if attempt else None),
+                    model=None,
                 )
             except Exception:
                 review = None

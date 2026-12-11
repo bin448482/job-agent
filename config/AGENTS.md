@@ -1,6 +1,6 @@
 # config/ 目录指南
 
-`LLM_FALLBACK_MODEL` 默认为空，只用于未读工作流顶部三入口最终视觉确认失败后的那一次模型重试；不配置时仍使用 `LLM_MODEL`。配置只从本机 `.env` 加载。
+未读工作流顶部三入口最终视觉确认失败后最多重试一次，两次均使用 `LLM_MODEL`；连通性由启动合成探针检查。配置只从本机 `.env` 加载，不提供备用模型配置，已移除的配置键按未知键拒绝。
 
 ## 目录职责
 
@@ -37,7 +37,7 @@ device_config = settings.to_adb_config()
 | `JOB_COOLDOWN_MINUTES` | `30` | 完成批次或有完成的时间预算停止后的冷却 |
 | `MESSAGE_CLEANUP_DAYS` | `7` | 消息清理保留天数；正整数天，严格按 N 个 24 小时计算截止时间 |
 | `VISUAL_REVIEW_MODE` | `fallback` | 未读工作流视觉审核策略：`fallback` 仅当结构结论未知/歧义时才调用模型，`always` 全量调用（回退用）；其他值在加载时报错 |
-| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_FALLBACK_MODEL` / `LLM_API_KEY` / `LLM_TIMEOUT_S` | 空 / 空 / 空 / 空 / `60` | 未读 HR 语义判断和视觉审核使用的 OpenAI 兼容接口；备用模型仅用于顶部入口最终确认的单次重试。新职位固定招呼不调用 LLM |
+| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_TIMEOUT_S` | 空 / 空 / 空 / `60` | 未读 HR 语义判断和视觉审核使用的 OpenAI 兼容接口；顶部入口最终确认的单次重试仍使用主模型。新职位固定招呼不调用 LLM |
 | `LLM_GRADER_BASE_URL` / `LLM_GRADER_MODEL` / `LLM_GRADER_API_KEY` | 空 | promptfoo 可选独立评分接口；未配置时由评估端回退到 `LLM_*` |
 
 ## 约束

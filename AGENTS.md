@@ -178,6 +178,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 <!-- RULES:END -->
 ## 四、命令与验证
 
+2026-12-11 移除备用模型配置：配置默认值、Settings 字段、加载赋值和模板入口已删除，旧键按未知配置拒绝；顶部三动作的联合确认失败仍最多重试一次，两次均使用主模型，仍失败以 `top_entry_confirm_unavailable` 暂停且不重放动作。启动合成探针、未读 CLI 的 `probe=True`、doctor 默认探测和 `--no-probe-llm` 保留。复用并更新 5 个既有测试方法，其中已移除配置键的拒绝检查由 1 个场景扩为 2 个；删除过期的备用模型接受期待，改为字段不存在/未知键拒绝，两次模型参数均断言为 `None`；未新增或删除测试方法、未新增 skip、未弱化断言。全量 `python -m unittest discover -s tests -q` 579 方法（533 通过、46 个既有缺语料 skip），工作流专项 `python -m unittest discover -s tests/test_workflows -q` 159 方法通过，`git diff --check` 无错。未操作手机/ADB、真实模型、正式库或画像，未修改本机 `.env`，未实机验证。
+
 2026-12-11 未读启动连通性预检：`unread-messages`/`unread-reply` 在打开数据库、创建设备或消耗未读前强制执行一次共享固定合成探针；本地配置/画像/prompt/隐私检查失败时不发送，探针失败以 `preflight_failed` 和稳定错误码返回，不开始工作流。探针正文不含业务数据或凭据，默认超时为 `min(15s, LLM_TIMEOUT_S)`，不修改全局设置、不重试、不使用备用模型兜底。doctor 未读检查默认探测，`--no-probe-llm` 显式关闭；其他检查仅显式 `--probe-llm` 开启，fix 不允许开启。新增 6 个测试方法（33 个场景），更新 4 个既有方法的共享探针/三态参数期待；主测试集 579 方法（46 个既有 skip）、工作流集 159 方法通过，未新增 skip、未弱化或删除断言。仅合成传输验证，未操作手机、真实模型、正式库或画像，未实机验收。
 
 2026-12-10 会话身份按用户设计收敛（未实机）：删除 `ConversationRef.stable_id`，列表预览 `tv_msg` 的 UTF-8 SHA-256 保存为 `ref.message_id`。统一规则为公司+联系人；无公司时联系人+预览哈希；职位不参与会话身份。B3 定位/打开/跨屏重叠、B4 删除、未读断点、清理去重和记录层已接线；新登记有公司会话仍为 `boss:contact:` 键，无公司改为 `boss:message:` 键，不生成随机会话身份。未迁移正式库；既有测试定义已更新，本轮未运行测试、未操作手机/真实模型。详情见 actions/boss、workflows 与 workflows/boss 的目录指南。
