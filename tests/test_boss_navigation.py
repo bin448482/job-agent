@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from actions.boss import BossActionError, BossActions, JobsSource, NavigationTarget, PageKind
-from actions.boss import dialog_candidates
+from actions.boss import dialog_candidates, navigation
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
 from tests.replay.conversation_fixtures import catalog_frames, frame_xml
@@ -846,6 +846,8 @@ class BossNavigationBaselineTests(unittest.TestCase):
                     ],
                     PageKind.MESSAGES,
                     1,
+                    3,
+                    1,
                 ),
                 (
                     NavigationTarget.JOBS,
@@ -855,16 +857,246 @@ class BossNavigationBaselineTests(unittest.TestCase):
                     ],
                     PageKind.JOBS,
                     0,
+                    2,
+                    1,
+                ),
+                (
+                    NavigationTarget.JOBS,
+                    [
+                        ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", _chat_xml()),
+                        ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+                    ],
+                    PageKind.JOBS,
+                    1,
+                    2,
+                    0,
                 ),
             )
-            for target, snapshots, expected, expected_backs in cases:
+            for target, snapshots, expected, expected_backs, expected_reads, expected_taps in cases:
                 with self.subTest(target=target):
                     trace, device = _trace_device(log_dir, snapshots)
                     page = BossActions(device).return_to(target, timeout_s=2.0)
                     self.assertEqual(page.kind, expected)
                     self.assertEqual([call[0] for call in device.calls].count("press_key"), expected_backs)
-                    self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+                    self.assertEqual([call[0] for call in device.calls].count("tap"), expected_taps)
+                    self.assertEqual(device.dump_count, expected_reads)
                     self.assertEqual(set(device.parents), {"op-1"})
+
+    def test_return_to_messages_uses_unique_header_back_and_excludes_message_flow(self) -> None:
+        """同屏消息流内的 iv_back 不参与定位；头返回一次后到列表即停止。"""
+
+        button = ('<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
+                  'bounds="[33,125][132,235]"/>')
+        for flow in ("", "mRecycleView", "recyclerView", "ll_card_view"):
+            with self.subTest(flow=flow), tempfile.TemporaryDirectory() as log_dir:
+                content = _chat_xml().replace("</hierarchy>", button + (
+                    f'<node resource-id="com.hpbr.bosszhipin:id/{flow}">{button}</node>'
+                    if flow else ""
+                ) + "</hierarchy>")
+                trace, device = _trace_device(log_dir, [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", content),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ])
+                page = BossActions(device).return_to("messages", timeout_s=5.0)
+                self.assertEqual(page.kind, PageKind.MESSAGES)
+                self.assertEqual([call[1:3] for call in device.calls if call[0] == "tap"], [(82, 180)])
+                self.assertFalse(any(call[0] == "press_key" for call in device.calls))
+                self.assertEqual(device.dump_count, 2)
+                self.assertEqual(set(device.parents), {"op-1"})
+
+    def test_return_to_messages_falls_back_when_header_back_is_unusable(self) -> None:
+        """缺失、重复、隐藏、禁用、非可点击或无效边界均回退一次 BACK。"""
+
+        button = ('<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
+                  'bounds="[33,125][132,235]"/>')
+        cases = (
+            "", button * 2, button.replace('clickable="true"', 'clickable="false"'),
+            button.replace('/>', ' visible-to-user="false"/>'),
+            button.replace('/>', ' enabled="false"/>'),
+            '<node visible-to-user="false">' + button + '</node>',
+            button.replace("[33,125][132,235]", "[33,125][33,235]"),
+            button.replace("[33,125][132,235]", "[-33,125][132,235]"),
+            button.replace("[33,125][132,235]", "bad-bounds"),
+            button.replace("[33,125][132,235]", "[2000,125][2100,235]"),
+            '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView">' + button + '</node>',
+        )
+        for index, header in enumerate(cases):
+            with self.subTest(case=index), tempfile.TemporaryDirectory() as log_dir:
+                trace, device = _trace_device(log_dir, [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
+                     _chat_xml().replace("</hierarchy>", header + "</hierarchy>")),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ])
+                page = BossActions(device).return_to("messages", timeout_s=5.0)
+                self.assertEqual(page.kind, PageKind.MESSAGES)
+                self.assertEqual([call[1] for call in device.calls if call[0] == "press_key"], [DeviceKey.BACK])
+                self.assertFalse(any(call[0] == "tap" for call in device.calls))
+                self.assertEqual(device.dump_count, 2)
+        for xml in (None, "", "<hierarchy>"):
+            with self.subTest(xml=xml), tempfile.TemporaryDirectory() as log_dir:
+                self.assertIsNone(navigation._chat_back_point(xml))
+                trace, device = _trace_device(log_dir, [
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ])
+                chat = navigation._classify_ui("com.hpbr.bosszhipin", ".ChatRoomActivity", _chat_xml())
+                listing = navigation._classify_ui("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())
+                with patch.object(navigation, "_read_page", side_effect=[
+                    (chat, xml), (listing, _messages_xml()),
+                ]) as read:
+                    page = BossActions(device).return_to("messages", timeout_s=5.0)
+                self.assertEqual(page.kind, PageKind.MESSAGES)
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual([call[0] for call in device.calls], ["press_key"])
+
+    def test_return_to_messages_never_replays_lost_header_tap(self) -> None:
+        """慢读屏后仍为聊天时头返回只点一次，复用该读页直接 BACK。"""
+
+        content = _chat_xml().replace("</hierarchy>",
+            '<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
+            'bounds="[33,125][132,235]"/></hierarchy>')
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(log_dir, [
+                ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", content),
+                ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+            ])
+            device.advance_on_tap = False
+            clock = [0.0]
+            original_dump = device.dump_ui
+
+            def slow_dump(**kwargs: object) -> str:
+                """模拟每次 dump 超过两秒，使点击后等待窗口只需一次读页。"""
+
+                clock[0] += 2.1
+                return original_dump(**kwargs)
+
+            with (patch.object(device, "dump_ui", side_effect=slow_dump),
+                  patch("actions.boss.navigation.time.monotonic", side_effect=lambda: clock[0]),
+                  patch.object(navigation, "_read_after_effect", wraps=navigation._read_after_effect) as after):
+                page = BossActions(device).return_to("messages", timeout_s=30.0)
+            self.assertEqual(page.kind, PageKind.MESSAGES)
+            self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+            self.assertEqual([call[0] for call in device.calls].count("press_key"), 1)
+            self.assertEqual(device.dump_count, 3)
+            self.assertEqual([call.kwargs["wait_s"] for call in after.call_args_list], [2.0, 2.0])
+
+    def test_header_back_landing_uses_existing_page_navigation_contract(self) -> None:
+        """头返回落到其它页面时沿用列表入口或结构错误，保留点击事实。"""
+
+        content = _chat_xml().replace("</hierarchy>",
+            '<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
+            'bounds="[33,125][132,235]"/></hierarchy>')
+        cases = (
+            ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml(), None),
+            ("com.hpbr.bosszhipin", ".OtherActivity", "<hierarchy/>", "unsupported_page"),
+            ("com.hpbr.bosszhipin", ".LoginActivity", '<hierarchy><node text="手机号登录"/></hierarchy>', "unsupported_page"),
+            ("com.hpbr.bosszhipin", ".OtherActivity", _dialog_xml(), "unsupported_page"),
+            ("com.android.launcher", ".HomeActivity", "<hierarchy/>", "navigation_wrong_page"),
+        )
+        for package, activity, xml, reason in cases:
+            with self.subTest(reason=reason, activity=activity), tempfile.TemporaryDirectory() as log_dir:
+                trace, device = _trace_device(log_dir, [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", content),
+                    (package, activity, xml),
+                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
+                ])
+                if reason is None:
+                    self.assertEqual(BossActions(device).return_to("messages", timeout_s=5.0).kind,
+                                     PageKind.MESSAGES)
+                else:
+                    with self.assertRaises(BossActionError) as raised:
+                        BossActions(device).return_to("messages", timeout_s=5.0)
+                    self.assertEqual(raised.exception.reason, reason)
+                    self.assertTrue(raised.exception.effect_may_have_occurred)
+                    self.assertEqual(raised.exception.page.package, package)
+                self.assertEqual([call[0] for call in device.calls].count("tap"), 2 if reason is None else 1)
+                self.assertFalse(any(call[0] == "press_key" for call in device.calls))
+                self.assertEqual(device.dump_count, (3 if reason is None else 2) - int(package != "com.hpbr.bosszhipin"))
+
+    def test_back_loop_reuses_each_post_back_read_and_keeps_attempt_limit(self) -> None:
+        """相同页面只复用按键后读取；成功、四次失败与零预算次数保持原合同。"""
+
+        chat = ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", _chat_xml())
+        listing = ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml())
+        page = navigation._classify_ui(*chat)
+        for reuse in (False, True):
+            for limit, changed in ((4, True), (4, False), (0, False)):
+                with self.subTest(reuse=reuse, limit=limit, changed=changed), tempfile.TemporaryDirectory() as log_dir:
+                    trace, device = _trace_device(log_dir, [chat, chat, listing] if changed else [chat])
+                    actions = BossActions(device)
+
+                    def read_once(*args: object, **kwargs: object) -> tuple:
+                        """固定每个两秒窗口只读一次，独立验证 BACK 循环的设备调用。"""
+
+                        self.assertEqual(kwargs.pop("wait_s"), 2.0)
+                        self.assertEqual(kwargs.pop("previous_page"), page)
+                        return navigation._read_page(*args, **kwargs)
+
+                    with patch.object(navigation, "_read_after_effect", side_effect=read_once) as after:
+                        kwargs = dict(deadline=navigation.time.monotonic() + 30.0,
+                                      operation_id="back-test", max_attempts=limit,
+                                      current_page=page if reuse else None, ui_xml=chat[2])
+                        if changed:
+                            result, xml, used = navigation._back_until_changed(actions, page, **kwargs)
+                            self.assertEqual((result.kind, xml, used), (PageKind.MESSAGES, listing[2], 2))
+                        else:
+                            with self.assertRaises(BossActionError) as raised:
+                                navigation._back_until_changed(actions, page, **kwargs)
+                            self.assertEqual(raised.exception.reason, "navigation_not_confirmed")
+                            self.assertTrue(raised.exception.effect_may_have_occurred)
+                            self.assertEqual(raised.exception.page, page)
+                    presses = 2 if changed else limit
+                    self.assertEqual([call[0] for call in device.calls].count("press_key"), presses)
+                    self.assertEqual(after.call_count, presses)
+                    self.assertEqual(device.dump_count, presses + int(not reuse and limit > 0))
+
+    def test_back_loop_retains_effect_when_budget_expires_before_next_back(self) -> None:
+        """首次 BACK 前耗尽预算零按键；前一次 BACK 后耗尽仍标记可能有副作用。"""
+
+        chat = ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", _chat_xml())
+        page = navigation._classify_ui(*chat)
+        for expired in (False, True):
+            with self.subTest(expired=expired), tempfile.TemporaryDirectory() as log_dir:
+                trace, device = _trace_device(log_dir, [chat])
+                clock = [3.0 if expired else 0.0]
+
+                def after_back(*args: object, **kwargs: object) -> tuple:
+                    """模拟一次未变页面的读页耗尽总预算。"""
+
+                    clock[0] = 3.0
+                    return page, chat[2]
+
+                with (patch("actions.boss.navigation.time.monotonic", side_effect=lambda: clock[0]),
+                      patch.object(navigation, "_read_after_effect", side_effect=after_back),
+                      self.assertRaises(BossActionError) as raised):
+                    navigation._back_until_changed(
+                        BossActions(device), page, deadline=2.0, operation_id="back-budget",
+                        max_attempts=4, current_page=page, ui_xml=chat[2],
+                    )
+                self.assertEqual(raised.exception.reason, "timeout")
+                self.assertEqual(raised.exception.effect_may_have_occurred, not expired)
+                self.assertEqual([call[0] for call in device.calls].count("press_key"), int(not expired))
+                self.assertEqual(device.dump_count, 0)
+
+    def test_open_list_entries_keep_initial_back_check_without_header_tap(self) -> None:
+        """open_messages/open_jobs 的正常单次 BACK 路径仍有三次读页，不点击头返回。"""
+
+        content = _chat_xml().replace("</hierarchy>",
+            '<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
+            'bounds="[33,125][132,235]"/></hierarchy>')
+        for target in (PageKind.MESSAGES, PageKind.JOBS):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as log_dir:
+                trace, device = _trace_device(log_dir, [
+                    ("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", content),
+                    ("com.hpbr.bosszhipin", ".MainActivity",
+                     _messages_xml() if target == PageKind.MESSAGES else _jobs_xml()),
+                ])
+                actions = BossActions(device)
+                page = (actions.open_messages(timeout_s=5.0) if target == PageKind.MESSAGES
+                        else actions.open_jobs(JobsSource.RECOMMENDED, timeout_s=5.0))
+                self.assertEqual(page.kind, target)
+                self.assertEqual(device.dump_count, 3)
+                self.assertEqual([call[0] for call in device.calls].count("press_key"), 1)
+                self.assertFalse(any(call[0] == "tap" for call in device.calls))
 
     def test_navigation_stops_before_ambiguous_target_or_after_one_failed_transition(self) -> None:
         """入口坐标不唯一时不点击；已点击但页面未变时标未知且不盲重试。"""
@@ -918,27 +1150,34 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual(device.calls, [])
 
     def test_failure_after_tap_retains_effect_and_device_operation_id(self) -> None:
-        """点击后页面读取失败时保留未知效果和底层设备 operation ID。"""
+        """Tab 与头返回点击后读取失败均保留未知效果、原页面和底层操作 ID。"""
 
-        with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".MainActivity", _jobs_xml()),
+        content = _chat_xml().replace("</hierarchy>",
+            '<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
+            'bounds="[33,125][132,235]"/></hierarchy>')
+        for header in (False, True):
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as log_dir:
+                trace, device = _trace_device(log_dir, [
+                    ("com.hpbr.bosszhipin", ".ChatRoomActivity" if header else ".MainActivity",
+                     content if header else _jobs_xml()),
                     ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ],
-            )
-            device.dump_error_after = 2
-            device.dump_error = DeviceError(
-                operation="dump_ui",
-                reason="command_failed",
-                operation_id="device-op-9",
-            )
-            with self.assertRaises(BossActionError) as raised:
-                BossActions(device).open_messages(timeout_s=2.0)
-
-        self.assertTrue(raised.exception.effect_may_have_occurred)
-        self.assertEqual(raised.exception.device_operation_id, "device-op-9")
+                ])
+                device.dump_error_after = 2
+                device.dump_error = DeviceError(
+                    operation="dump_ui", reason="command_failed", operation_id="device-op-9",
+                )
+                with self.assertRaises(BossActionError) as raised:
+                    actions = BossActions(device)
+                    if header:
+                        actions.return_to("messages", timeout_s=2.0)
+                    else:
+                        actions.open_messages(timeout_s=2.0)
+                self.assertTrue(raised.exception.effect_may_have_occurred)
+                self.assertEqual(raised.exception.device_operation_id, "device-op-9")
+                self.assertEqual(raised.exception.page.kind, PageKind.CHAT if header else PageKind.JOBS)
+                self.assertEqual(device.dump_count, 2)
+                self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+                self.assertFalse(any(call[0] == "press_key" for call in device.calls))
 
     def test_invalid_source_or_target_is_rejected_before_device_reads(self) -> None:
         """无效来源和返回目标在读取页面前拒绝，避免产生设备副作用。"""

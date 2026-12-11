@@ -1,5 +1,9 @@
 # actions/boss/ 目录指南
 
+2026-12-11 聊天返回列表提速（离线，未实机）：`return_to("messages")` 在当前 CHAT 的同一次已读 XML 中定位唯一可见、启用、可点击且 bounds 有效的 `iv_back`，排除消息流/内嵌卡片子树及隐藏祖先；命中后只点中心一次，按原 `_read_after_effect(..., wait_s=2.0)` 新读页面，MESSAGES 立即返回。控件缺失/歧义/不可用或点击后仍为 CHAT 时回退 BACK，不二次头点击；其它页面沿用原列表导航/错误规则，读取失败保留可能副作用与设备操作 ID。`_back_until_changed` 可接收 `current_page/ui_xml`，`return_to` 传入当前快照，BACK 后仍按两秒窗口读取核验，未变时直接复用该新页继续，不再按键前重复读取；最多四次 BACK、预算、`navigation_not_confirmed`、`navigation_wrong_page` 与 unknown 不重放不变。`open_messages/open_jobs` 的正常单次 BACK 路径保留首次前台核对及三次读页。合成回归在既有导航测试文件新增 7 方法/34 场景，扩展 2 个既有方法；验证命令为 `python -m unittest discover -s tests -q` 与 `python -m unittest discover -s tests/test_workflows -q`。预计每次返回节省约 8–11 秒，待真机测量。
+
+本轮返回导航验证：导航专项 55 方法（50 执行通过、5 项因缺本机回放语料 skip）；全量 567 方法（521 执行通过、46 项因缺本机回放语料 skip）；工作流专项 153 方法全部通过，`git diff --check` 无错误。skip 不算覆盖通过，未增加 skip。
+
 2026-12-11 筛选恢复读取复用（离线完成，未实机）：`messages.restore_conversation_filter(..., before: ListPage[ConversationSummary] | None = None)` 在 before 为消息列表且 XML 非空时，用一次 `get_foreground_app` 核对 BOSS 包与同 Activity 后复用；证据缺失或前台不符回退完整列表读取。直接从 listing.ui_xml 定位唯一取消控件，仅 XML 缺失/损坏/控件不可用时回退读页与原 BACK 恢复。取消仍只点一次，点击后用 `include_screenshot=False` 新读列表确认 `filter_active is False`，保留 XML；原筛选保留、零点击已恢复和所有错误合同不变。`BossActions.restore_conversation_filter` 透传 `before=None`，`BossActions.read_conversation_list` 透传 `include_screenshot=True`，默认列表行为不变。动作回归新增 4 方法、14 参数场景，既有截图开关测试改经 facade 验证，两个遮挡恢复 fixture 同步读取时序；全量 559 方法通过（29 项本机语料缺失 skip）。验证命令 `python -m unittest discover -s tests -q`；收益待实机校准。
 
 附件简历预览按专有标题、独立按钮栏和外层容器识别，确认前核对动作种类及唯一按钮。
