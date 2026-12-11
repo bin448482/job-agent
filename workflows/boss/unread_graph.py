@@ -4087,7 +4087,8 @@ class _UnreadGraphNodes:
                 return self._rejected_delete_skipped(
                     state, owner, conversation_key, "page_not_messages")
             listing = _read_message_list(
-                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
+                include_screenshot=False,
             )
         except _UnreadWorkflowPause as error:
             return {"stage": "rejected_delete", **_pause(
@@ -4175,7 +4176,8 @@ class _UnreadGraphNodes:
                 state, outcome.reason or "rejected_delete_not_performed", "messages")}
         try:
             retry_listing = _read_message_list(
-                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
+                include_screenshot=False,
             )
         except Exception:
             retry_listing = None
