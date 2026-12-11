@@ -1,3 +1,5 @@
+2026-12-11 未读时延 A/B/C/D/E/G：工作流专项新增 4 方法、14 参数场景并更新既有行为期待，见 test_workflows/AGENTS.md。`test_boss_messages.py` 新增 1 方法验证零参钩子救回 XML 歧义、预留回调先于唯一发送点击且出站增量为 1；更新 2 个既有方法：正常精确输入不调视觉，歧义审核拒绝仍零发送。未删除方法或新增 skip，未修改 skip_top_actions 相关测试方法及断言。全量 624 方法（576 执行通过、48 既有缺语料 skip），工作流专项 173 方法通过；skip 不计覆盖通过，未实机。
+
 # tests/ 目录指南
 
 2026-12-11 检查点与计数回归：`test_workflows.py` 新增 `CheckpointPruneTests` 1 方法，验证只回收终态 operation 线程、开放线程保留、预演不删除且重复执行幂等；`test_cli/test_workflow.py` 新增 1 方法验证 cleanup 终态回填 action/decision 计数；`test_database.py` 新增 operation 计数回填方法。

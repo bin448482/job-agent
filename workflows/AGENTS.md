@@ -1,3 +1,5 @@
+2026-12-11 未读时延 A/B/C/D/E/G（离线已实施，未实机复验）：已答复断点终态改为 `superseded`，身份不可判定仍为 `not_performed`，不删除发现、消息或会话；续接前唯一列表行的预览 SHA-256 与库内最后消息一致且已答复时直接放弃并复用列表，其余情况完整续接。顶部只读并行分支用已存帧先判 XML，三入口明确则零模型缓存，unknown 才调用一次模型，失败 deferred 给串行节点。回复直接使用采集上下文与草稿，保留目标键及聊天身份核验、发送只点一次、出站增量确认和 unknown 不重放。固定确认句按顶部任一授权生成，不要求动作 performed；XML 输入全文明确时不做输入视觉审核，歧义才调用零参 `before_send` 救援。用户已接受忽略约 70 秒动作期间的新消息，以及“先声称、后补做；若动作失败则措辞与事实不符”的风险。正常输入仍在点击前写 input 终态与 send inflight，绑定已存采集帧；截图/XML 与检查点合同保留。工作流专项 173 方法通过；全量 624 方法（576 执行通过、48 既有缺语料 skip），未新增 skip；`git diff --check` 无错。约 180 秒只是目标，实际耗时与异常恢复待实机测量。
+
 2026-12-11 断点已答复时放弃（已实机验证）：`boss/unread_graph.py` 续接采集为 `needs_review` 且库内最后消息已答复时，把旧发现记 `not_performed`、计数 `resume_stale_abandoned`，回全新扫描；未答复保持原行为。实机 run `unread-df6a1afc…` 验证断点被放弃、随后正常处理新会话，同轮最终确认 2.9ms、设备取证 5 次（改前 11 次）。细节见 `boss/AGENTS.md`。
 
 2026-12-11 已答会话结案与扫描去重（离线实施，未实机复验）：`boss/unread_graph.py` 扫描路径已答时先对账待办再结案发现，已答持久化分支同步对账；`records.reconcile_pending_followups_after_outbound`/`conversation_already_answered` 新增，业务计数新增 `already_answered_skipped`；预览变化或查询失败不跳过。细节见 `boss/AGENTS.md`。
@@ -83,7 +85,7 @@ python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]
 
 `boss/new_jobs.py` 负责通知导航、职位发现与保存、职位级去重、固定招呼沟通与发送核验、日限/冷却判断及批次收尾。固定招呼由 CLI 从本机画像 `new_job_greeting` 取得（未配置时用通用默认句），不调用 LLM。职位级 `completed` 或 `needs_reconciliation` 会跳过并继续后续未沟通职位；`job_not_visible` 仅在确认无副作用时重读列表继续，其他未知结果暂停且不重放。写入失败必须停止后续外部动作。批次是否通过只以对应实机验收为准。
 
-2026-12-11 `boss/unread_graph.py` 的单会话回复规则：只有非明确拒绝、原语义决定为 `human_review` 且原因码纯属附件/联系方式，并且顶部 resume/wechat/phone 本次至少一项为 `performed`，才改为固定无数字确认句草稿；动作未执行或同时含薪资等受保护原因时不生成，继续人工审核。披露追加、长度与数字兜底仍生效。`cli/commands/unread_reply.py` 以关键字传递 `ctx`，图启动异常摘要只输出异常类型。仅合成/离线验证，未实机。
+2026-12-11 `boss/unread_graph.py` 的单会话回复规则：只有非明确拒绝、原语义决定为 `human_review` 或 `none` 且原因码纯属附件/联系方式，并且顶部 resume/wechat/phone 本次至少一项被授权，才改为固定无数字确认句草稿；无顶部授权或同时含薪资等受保护原因时不生成，继续人工审核；用户接受先声称后补做及失败时措辞不符的风险。披露追加、长度与数字兜底仍生效。`cli/commands/unread_reply.py` 以关键字传递 `ctx`，图启动异常摘要只输出异常类型。仅合成/离线验证，未实机。
 
 批次结束写入统一 `new_jobs` summary（计数白名单见 `SUMMARY_COUNTS`）；每个阶段记录成对的 `phase.start`/`phase.end`。
 
@@ -101,7 +103,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 未读正式合同：扫描优先使用消息页右上角“筛选→未读”；仅当识别的会话列表没有筛选入口时才逐屏滚动兜底。筛选入口存在但选项不可核实时保留现场并暂停。
 
 - 每次采集先登记 observation，再审核打开页/身份与实际采集页，通过后才写正式消息和完整快照并做语义判断。
-- 拒绝分支（`intent=rejected`）跳过三个顶部动作并进入独立 `rejected_delete` 节点：默认开启删除，先返回消息列表按会话身份唯一定位，唯一命中才调用一次 B4 `delete_conversation`，身份歧义/缺失/页面或筛选不可确认时写 `skipped_identity_unresolved` 跳过并继续；`--no-authorize-delete-rejected` 关闭时只写 `rejected_delete/not_authorized` 审计并回落到原拒绝路径。成功写 `performed` 继续扫描；`not_performed`（确定无副作用）保存证据后复用 `UnreadRecovery` 做一次有界恢复、最多再删一次；`unknown` 或可能已生效一律停止且不重试。仅删手机端会话，本地 `hr_conversations`/`hr_messages` 保留；未实机验证。非拒绝按发简历、换微信、换电话顺序执行，最后重读入站，新入站先保存再判断。决定带 `skip_top_actions=true`（例如岗位薪资低于本机底线）时同样直接进入文本回复，不进入联合审核或任何顶部入口，即便三入口全部授权也零点击；文本回复仍只按 `--authorize-replies` 决定是否发送。
+- 拒绝分支（`intent=rejected`）跳过三个顶部动作并进入独立 `rejected_delete` 节点：默认开启删除，先返回消息列表按会话身份唯一定位，唯一命中才调用一次 B4 `delete_conversation`，身份歧义/缺失/页面或筛选不可确认时写 `skipped_identity_unresolved` 跳过并继续；`--no-authorize-delete-rejected` 关闭时只写 `rejected_delete/not_authorized` 审计并回落到原拒绝路径。成功写 `performed` 继续扫描；`not_performed`（确定无副作用）保存证据后复用 `UnreadRecovery` 做一次有界恢复、最多再删一次；`unknown` 或可能已生效一律停止且不重试。仅删手机端会话，本地 `hr_conversations`/`hr_messages` 保留；未实机验证。非拒绝按发简历、换微信、换电话顺序执行，最后按已采集上下文与草稿回复；用户接受忽略约 70 秒动作期间的新消息。决定带 `skip_top_actions=true`（例如岗位薪资低于本机底线）时同样直接进入文本回复，不进入联合审核或任何顶部入口，即便三入口全部授权也零点击；文本回复仍只按 `--authorize-replies` 决定是否发送。
 - 回复前向上补读 JD 历史（`unread_capture.collect_conversation_history`）：最新视口业务消息（排除系统行）不超过 `HISTORY_SHORT_VIEWPORT_LIMIT`（8）视为短会话，不滚动、历史按空处理并标 `history_skipped_short_viewport`；否则向上滚到某次业务视图无变化或显式顶部即停，并受 `HISTORY_SCROLL_LIMIT`（6 次）与 `HISTORY_SCROLL_BUDGET_SECONDS`（20 秒）硬上限约束（超限 `history_partial=true`），再向下滚回底部（某次业务视图无变化或显式最新尾部即停）。回底后仍要求最新业务消息键未变且目标入站仍在，否则 `history_restore_unconfirmed` 暂停，不决策、不发送。
 - 顶部动作按目标会话和动作类型在 `graph_action` 去重；文本回复按入站消息键在 `hr_reply` 去重。
 - 所有外部动作在点击前预留，点击前写 `inflight`，未知结果只观察、不重放；证据不足或错会话暂停并保留现场。

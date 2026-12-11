@@ -662,6 +662,7 @@ class BossMessagesTests(unittest.TestCase):
                 greeting,
                 keyboard_package="com.android.adbkeyboard",
                 timeout_s=10.0,
+                before_send=lambda: self.fail("明确全文不应调用视觉钩子"),
             )
 
         self.assertEqual(result.status, "performed")
@@ -676,11 +677,11 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(taps[-1][1:3], (990, 2075))
 
     def test_send_text_before_send_review_blocks_send_click(self) -> None:
-        """输入核验通过但发送前审核拒绝时不点击发送，并返回明确原因。"""
+        """输入读回不一致且视觉兜底拒绝时不点击发送，并返回明确原因。"""
 
         greeting = "您好，我关注这个岗位。"
         chat_before = _send_chat_xml()
-        chat_draft = _send_chat_xml(input_text=greeting)
+        chat_draft = _send_chat_xml(input_text="合成读回歧义")
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("b2-send-review", log_dir=log_dir)
             device = _FakeDevice(trace, [chat_before, chat_draft, chat_draft])
@@ -698,6 +699,41 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.new_outbound_messages, 0)
         self.assertEqual([call[1] for call in device.calls if call[0] == "input_text"], [greeting])
         self.assertEqual([call[1:3] for call in taps], [(450, 2075)])
+
+    def test_send_text_ambiguous_input_can_be_rescued_before_single_send(self) -> None:
+        """读回不一致经零参视觉钩子放行，先写预留再只点一次发送并核验出站。"""
+
+        greeting = "您好，我关注这个岗位。"
+        events = []
+
+        def rescue() -> bool:
+            """模拟截图模型明确确认输入全文。"""
+
+            events.append("rescue")
+            return True
+
+        def verified() -> bool:
+            """模拟发送前预留写入成功。"""
+
+            events.append("verified")
+            return True
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b2-input-rescue", log_dir=log_dir)
+            device = _FakeDevice(trace, [
+                _send_chat_xml(), _send_chat_xml(input_text="合成读回歧义"),
+                _send_chat_xml(outbound=(greeting,)),
+            ])
+            result = BossActions(device).send_text(
+                ConversationRef(contact="张三", company="示例公司", job="后端工程师"),
+                greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+                before_send=rescue, on_input_verified=verified,
+            )
+        self.assertEqual(events, ["rescue", "verified"])
+        self.assertEqual(result.status, "performed")
+        self.assertEqual(result.new_outbound_messages, 1)
+        self.assertEqual([call[1:3] for call in device.calls if call[0] == "tap"],
+                         [(450, 2075), (990, 2075)])
 
     def test_send_text_preserves_draft_and_does_not_send_on_identity_mismatch(self) -> None:
         """已有草稿原样保留，身份不符时不准备输入法、不点击或发送。"""
