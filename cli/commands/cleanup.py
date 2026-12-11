@@ -23,8 +23,7 @@ from .._output import emit_json as _emit
 
 _REQUIRED_TABLES = frozenset({
     "jobs", "job_listing_aliases", "job_discoveries", "hr_conversations",
-    "hr_messages", "operation_records", "workflow_decisions", "trace_records",
-    "page_snapshots",
+    "hr_messages", "operation_records", "workflow_decisions",
 })
 
 _UNSUPPORTED_OPTIONS = (

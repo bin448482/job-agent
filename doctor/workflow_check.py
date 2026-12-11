@@ -25,7 +25,7 @@ def diagnose_workflow(
 ) -> WorkflowReport:
     """根据 operation_id 追踪工作流完整链路。
 
-    检查 trace_records、workflow_decisions、operation_records 的关联关系。
+    检查 hr_messages、workflow_decisions、operation_records 的关联关系。
     """
 
     diag_operation_id = f"workflow-diag-{int(time.time() * 1000)}"

@@ -28,13 +28,10 @@ TIMESTAMP_COLUMNS: dict[str, tuple[str, ...]] = {
              "created_at", "updated_at"),
     "job_listing_aliases": ("created_at", "updated_at"),
     "job_discoveries": ("discovered_at", "created_at"),
-    "hr_conversations": ("created_at", "updated_at", "last_outgoing_at",
-                         "pending_outgoing_at", "last_read_at"),
+    "hr_conversations": ("created_at", "updated_at"),
     "hr_messages": ("observed_at", "created_at", "updated_at"),
     "operation_records": ("started_at", "ended_at", "created_at"),
     "workflow_decisions": ("created_at", "updated_at", "action_at"),
-    "trace_records": ("executed_at", "created_at"),
-    "page_snapshots": ("captured_at", "created_at"),
 }
 
 LEGACY_MESSAGE_PREFIX = "boss:boss:observed:"
@@ -255,21 +252,8 @@ def _merged_values(target: sqlite3.Row | None, rows: list[sqlite3.Row]) -> dict[
         "position": pick("position"),
         "recruiter_id": pick("recruiter_id"),
         "job_id": pick("job_id"),
-        "last_intent": pick("last_intent"),
-        "last_inbound_text": pick("last_inbound_text"),
-        "last_outgoing_text": pick("last_outgoing_text"),
-        "last_outgoing_at": max(
-            (str(row["last_outgoing_at"]) for row in ordered if row["last_outgoing_at"]), default=None
-        ),
-        "pending_outgoing_text": pick("pending_outgoing_text"),
-        "pending_outgoing_at": max(
-            (str(row["pending_outgoing_at"]) for row in ordered if row["pending_outgoing_at"]), default=None
-        ),
         "created_at": min(str(row["created_at"]) for row in ordered),
         "updated_at": max(str(row["updated_at"]) for row in ordered),
-        "last_read_at": max(
-            (str(row["last_read_at"]) for row in ordered if row["last_read_at"]), default=None
-        ),
     }
 
 
@@ -315,31 +299,22 @@ def apply_conversations(conn: sqlite3.Connection) -> dict[str, Any]:
             conn.execute(
                 """INSERT INTO hr_conversations
                    (conversation_key, platform, contact_name, company, position, recruiter_id,
-                    job_id, last_intent, last_inbound_text, last_outgoing_text, last_outgoing_at,
-                    pending_outgoing_text, pending_outgoing_at, created_at, updated_at, last_read_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    job_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     canonical, values["platform"], values["contact_name"], values["company"],
                     values["position"], values["recruiter_id"], values["job_id"],
-                    values["last_intent"], values["last_inbound_text"], values["last_outgoing_text"],
-                    values["last_outgoing_at"], values["pending_outgoing_text"],
-                    values["pending_outgoing_at"], values["created_at"], values["updated_at"],
-                    values["last_read_at"],
+                    values["created_at"], values["updated_at"],
                 ),
             )
         else:
             conn.execute(
                 """UPDATE hr_conversations SET company = ?, position = ?, recruiter_id = ?,
-                   job_id = ?, last_intent = ?, last_inbound_text = ?, last_outgoing_text = ?,
-                   last_outgoing_at = ?, pending_outgoing_text = ?, pending_outgoing_at = ?,
-                   created_at = ?, updated_at = ?, last_read_at = ?
+                   job_id = ?, created_at = ?, updated_at = ?
                    WHERE conversation_key = ?""",
                 (
                     values["company"], values["position"], values["recruiter_id"], values["job_id"],
-                    values["last_intent"], values["last_inbound_text"], values["last_outgoing_text"],
-                    values["last_outgoing_at"], values["pending_outgoing_text"],
-                    values["pending_outgoing_at"], values["created_at"], values["updated_at"],
-                    values["last_read_at"], canonical,
+                    values["created_at"], values["updated_at"], canonical,
                 ),
             )
         merged_groups += 1

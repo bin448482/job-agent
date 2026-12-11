@@ -1563,7 +1563,6 @@ def save_hr_evidence(
     content: str,
     *,
     observed_at: str | None = None,
-    message_index: int | None = None,
     _in_transaction: bool = False,
 ) -> int:
     """追加不可变入站消息证据；同键重放仅在所有身份字段一致时复用。"""
@@ -1572,8 +1571,6 @@ def save_hr_evidence(
     message_key = _validate_record_key(message_key, "hr_message_key_invalid")
     if not isinstance(content, str) or not content:
         raise RecordError("hr_evidence_content_invalid")
-    if message_index is not None and (type(message_index) is not int or message_index < 0):
-        raise RecordError("hr_evidence_index_invalid")
     now = ctx.now_local()
     observed = now if observed_at is None else observed_at
     if not isinstance(observed, str) or not observed:
@@ -1585,13 +1582,13 @@ def save_hr_evidence(
             "SELECT * FROM hr_messages WHERE message_key = ?", (message_key,)
         ).fetchone()
         values = (conversation_key, platform, "inbound", "text", content,
-                  "unread_hr_evidence_v1", "unread_inbound_message_evidence", observed, message_index)
+                  "unread_hr_evidence_v1", "unread_inbound_message_evidence", observed)
         if existing is not None:
             if observed_at is None:
-                values = (*values[:7], existing["observed_at"], message_index)
+                values = (*values[:7], existing["observed_at"])
             actual = tuple(existing[name] for name in (
                 "conversation_key", "platform", "direction", "message_type", "content",
-                "classification", "reason_code", "observed_at", "message_index",
+                "classification", "reason_code", "observed_at",
             ))
             if actual != values:
                 raise RecordError("hr_evidence_message_key_conflict")
@@ -1606,7 +1603,6 @@ def save_hr_evidence(
             classification="unread_hr_evidence_v1",
             reason_code="unread_inbound_message_evidence",
             observed_at=observed,
-            message_index=message_index,
         )))
 
 
@@ -2405,9 +2401,9 @@ def record_hr_followup_reply_result(
             elif not _same_verified_outbound(stored, outbound):
                 raise RecordError("hr_followup_reply_evidence_mismatch")
             conversation = conn.execute(
-                """UPDATE hr_conversations SET last_outgoing_text = ?, last_outgoing_at = ?, updated_at = ?
+                """UPDATE hr_conversations SET updated_at = ?
                    WHERE conversation_key = ? AND platform = ?""",
-                (evidence.content, evidence.observed_at, now, evidence.conversation_key, evidence.platform),
+                (now, evidence.conversation_key, evidence.platform),
             )
             if conversation.rowcount != 1:
                 raise RecordError("hr_followup_reply_target_mismatch")
@@ -2835,10 +2831,9 @@ def record_hr_reply_result(
             elif not _same_verified_outbound(stored, outbound_message):
                 raise RecordError("hr_reply_outbound_message_key_conflict")
             conversation = ctx.connection.execute(
-                """UPDATE hr_conversations SET last_outgoing_text = ?, last_outgoing_at = ?, updated_at = ?
+                """UPDATE hr_conversations SET updated_at = ?
                    WHERE conversation_key = ? AND platform = ?""",
-                (payload["reply_text"], outbound_message.observed_at, now,
-                 evidence["conversation_key"], platform),
+                (now, evidence["conversation_key"], platform),
             )
             if conversation.rowcount != 1:
                 raise RecordError("hr_reply_conversation_update_failed")
@@ -2899,10 +2894,9 @@ def reconcile_hr_reply_unknown(
         elif not _same_verified_outbound(stored, outbound_message):
             raise RecordError("hr_reply_outbound_message_key_conflict")
         conversation = ctx.connection.execute(
-            """UPDATE hr_conversations SET last_outgoing_text = ?, last_outgoing_at = ?, updated_at = ?
+            """UPDATE hr_conversations SET updated_at = ?
                WHERE conversation_key = ? AND platform = ?""",
-            (payload["reply_text"], outbound_message.observed_at, now,
-             evidence["conversation_key"], platform),
+            (now, evidence["conversation_key"], platform),
         )
         if conversation.rowcount != 1:
             raise RecordError("hr_reply_conversation_update_failed")
@@ -3371,8 +3365,8 @@ def save_conversation_start(
             conversation_key = str(existing["conversation_key"])
             ctx.connection.execute(
                 """UPDATE hr_conversations SET company = COALESCE(?, company), position = COALESCE(?, position),
-                   last_intent = ?, updated_at = ? WHERE conversation_key = ?""",
-                (ref.company, ref.job, start_result.mode, now, conversation_key),
+                   updated_at = ? WHERE conversation_key = ?""",
+                (ref.company, ref.job, now, conversation_key),
             )
         else:
             insert_model(ctx.connection, HRConversation(
@@ -3382,7 +3376,6 @@ def save_conversation_start(
                 company=ref.company,
                 position=ref.job,
                 job_id=job_id,
-                last_intent=start_result.mode,
                 created_at=now,
                 updated_at=now,
             ))
@@ -3408,7 +3401,6 @@ def save_conversation_start(
                 classification="visible_at_conversation_start",
                 reason_code="conversation_start_message_observation",
                 observed_at=now,
-                message_index=message.order,
             ))
     return conversation_key
 
@@ -3570,10 +3562,9 @@ def save_sent_greeting(
         if updated.rowcount != 1:
             raise RecordError("job_completion_update_failed")
         conversation = ctx.connection.execute(
-            """UPDATE hr_conversations SET last_outgoing_text = ?, last_outgoing_at = ?,
-               pending_outgoing_text = NULL, pending_outgoing_at = NULL, updated_at = ?
+            """UPDATE hr_conversations SET updated_at = ?
                WHERE conversation_key = ? AND platform = 'boss'""",
-            (greeting, now, now, conversation_key),
+            (now, conversation_key),
         )
         if conversation.rowcount != 1:
             raise RecordError("conversation_completion_update_failed")

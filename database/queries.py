@@ -17,8 +17,6 @@ from .models import (
     Job,
     ModelMixin,
     OperationRecord,
-    PageSnapshot,
-    TraceRecord,
     WorkflowDecision,
     now_local_iso,
 )
@@ -191,16 +189,6 @@ def insert_operation(conn: sqlite3.Connection, operation: OperationRecord) -> st
 def insert_decision(conn: sqlite3.Connection, decision: WorkflowDecision) -> int:
     """Insert a workflow decision and return its generated integer ID."""
     return int(insert_model(conn, decision))
-
-
-def insert_trace(conn: sqlite3.Connection, trace: TraceRecord) -> int:
-    """Insert a trace record and return its generated integer ID."""
-    return int(insert_model(conn, trace))
-
-
-def insert_snapshot(conn: sqlite3.Connection, snapshot: PageSnapshot) -> int:
-    """Insert a page snapshot and return its generated integer ID."""
-    return int(insert_model(conn, snapshot))
 
 
 _JOB_FILTER_COLUMNS = {
@@ -790,8 +778,6 @@ __all__ = [
     "insert_message",
     "insert_operation",
     "insert_decision",
-    "insert_trace",
-    "insert_snapshot",
     "list_jobs",
     "get_pending_conversations",
     "query_pending_conversations",

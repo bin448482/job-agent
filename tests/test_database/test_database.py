@@ -9,7 +9,6 @@ from database import (
     HRMessage,
     Job,
     OperationRecord,
-    TraceRecord,
     WorkflowDecision,
     get_operation_summary,
     get_pending_conversations,
@@ -18,7 +17,6 @@ from database import (
     insert_job,
     insert_message,
     insert_operation,
-    insert_trace,
     list_jobs,
     open_db,
     transaction,
@@ -43,7 +41,7 @@ class DatabaseTests(unittest.TestCase):
         """Release the in-memory connection."""
         self.conn.close()
 
-    def test_schema_has_nine_tables_and_two_views(self) -> None:
+    def test_schema_has_seven_tables_and_two_views(self) -> None:
         """The schema creates all documented tables and views."""
         tables = {
             row[0]
@@ -67,8 +65,6 @@ class DatabaseTests(unittest.TestCase):
                 "hr_messages",
                 "workflow_decisions",
                 "operation_records",
-                "trace_records",
-                "page_snapshots",
             },
         )
         self.assertEqual(views, {"vw_pending_conversations", "vw_operation_summary"})
@@ -152,15 +148,11 @@ class DatabaseTests(unittest.TestCase):
                     action_taken=True,
                 ),
             )
-            insert_trace(
-                self.conn,
-                TraceRecord(trace_id="trace-1", operation_id="op-1", status="success"),
-            )
         summary = get_operation_summary(self.conn, "op-1")
         self.assertIsNotNone(summary)
         self.assertEqual(summary["decisions_made"], 1)
         self.assertEqual(summary["actions_executed"], 1)
-        self.assertEqual(summary["trace_entries"], 1)
+        self.assertEqual(summary["trace_entries"], 0)
 
     def test_timestamp_defaults_use_plus_eight(self) -> None:
         """Schema 默认值与模型时钟都写入统一的 +08:00 ISO 时间。"""

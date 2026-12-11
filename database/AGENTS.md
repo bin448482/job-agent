@@ -1,5 +1,7 @@
 # database/ 目录指南
 
+2026-12-11 冗余表列清理：业务库由九表精简为七表，移除从未写入的 `trace_records`/`page_snapshots`，以及 `hr_conversations` 的 `last_intent`/`last_inbound_text`/`last_outgoing_text`/`last_outgoing_at`/`pending_outgoing_text`/`pending_outgoing_at`/`last_read_at`、`hr_messages.message_index`、`operation_records.worker_id`；`vw_pending_conversations` 改为按入站消息计数并保留 `pending_outgoing_text`/`last_read_at` 空列，`vw_operation_summary` 的 `trace_entries` 固定为 0，查询输出键不变。新增 `scripts/cleanup_schema.py`（默认预演、`--apply` 备份、`--vacuum`）；本机库已执行并保留备份。`TraceRecord`/`PageSnapshot` 模型与 `insert_trace`/`insert_snapshot` 导出同时移除。未操作设备或模型。
+
 2026-12-11 时间统一 +08:00：`models.py` 新增 `LOCAL_TZ`、`now_local()`、`now_local_iso()`，模型默认时间与 `RunContext.now_local()` 均固定 +08:00；`insert_model` 对 `created_at`/`updated_at` 显式补值，兼容仍保留旧 `CURRENT_TIMESTAMP` 默认值的既有表；`schema.sql` 的全部 `CURRENT_TIMESTAMP` 默认值改为 `strftime('%Y-%m-%dT%H:%M:%S+08:00','now','+8 hours')`；新增 `(decision_type,subject_key)`、`(decision_type,action_result)`、`(conversation_key,observed_at)` 索引。本机业务库已用 `scripts/migrate_database.py --apply` 完成规范化与合并；其它既有副本仍需单独执行。离线实施，未操作设备或模型。
 
 2026-12-11 Inbox 投影：pending 待办不再因“目标入站之后出现更新入站”被直接投影为 `superseded`；显式 superseded 仍优先，pending 继续按未决发送、verify 状态和等待话术判定，保证 `--needs-review` 能看到未结待办。离线验证，未实机。
@@ -16,9 +18,9 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 
 ## 当前结构
 
-- `models.py`：9 个核心实体的 dataclass 与序列化方法；`LOCAL_TZ`/`now_local()`/`now_local_iso()` 提供全库统一的 +08:00 时钟。
-- `queries.py`：连接、事务、模型 CRUD、职位与视图查询；新增只读 Inbox 查询 `list_inbox_items`、`get_inbox_item`、`pending_followups_for_conversation`、`has_pending_followup_for_ref`，以九表现有记录推导状态并分离列表/详情正文投影；`open_db(create=False)` 通过 SQLite `mode=rw` 只打开已存在文件。
-- `schema.sql`：9 张表和 2 个视图的 SQLite DDL；时间列默认 `+08:00` ISO-8601；`workflow_decisions.subject_type` 允许 `capture`，供独立聊天快照记录使用。
+- `models.py`：7 个核心实体的 dataclass 与序列化方法；`LOCAL_TZ`/`now_local()`/`now_local_iso()` 提供全库统一的 +08:00 时钟。
+- `queries.py`：连接、事务、模型 CRUD、职位与视图查询；新增只读 Inbox 查询 `list_inbox_items`、`get_inbox_item`、`pending_followups_for_conversation`、`has_pending_followup_for_ref`，以七表现有记录推导状态并分离列表/详情正文投影；`open_db(create=False)` 通过 SQLite `mode=rw` 只打开已存在文件。
+- `schema.sql`：7 张表和 2 个视图的 SQLite DDL；时间列默认 `+08:00` ISO-8601；`workflow_decisions.subject_type` 允许 `capture`，供独立聊天快照记录使用。
 - `__init__.py`：公共模型与函数导出。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：转引本文件。

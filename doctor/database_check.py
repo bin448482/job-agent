@@ -60,7 +60,7 @@ def diagnose_database(
         })
 
     # 检查关键表
-    for table_name in ["conversations", "operations", "trace_records"]:
+    for table_name in ["hr_conversations", "operation_records", "hr_messages"]:
         checks.append({
             "name": f"table_{table_name}",
             "status": "skipped",

@@ -143,15 +143,8 @@ class HRConversation(ModelMixin):
     position: str | None = None
     recruiter_id: str | None = None
     job_id: int | None = None
-    last_intent: str | None = None
-    last_inbound_text: str | None = None
-    last_outgoing_text: str | None = None
-    last_outgoing_at: str | None = None
-    pending_outgoing_text: str | None = None
-    pending_outgoing_at: str | None = None
     created_at: str = ""
     updated_at: str = ""
-    last_read_at: str | None = None
 
     def __post_init__(self) -> None:
         """Fill conversation creation and update timestamps when omitted."""
@@ -179,7 +172,6 @@ class HRMessage(ModelMixin):
     classification: str | None = None
     reason_code: str | None = None
     observed_at: str = ""
-    message_index: int | None = None
     created_at: str | None = None
     updated_at: str | None = None
 
@@ -231,7 +223,6 @@ class OperationRecord(ModelMixin):
     operation_id: str | None = None
     platform: str | None = None
     workflow_id: str | None = None
-    worker_id: str | None = None
     started_at: str = ""
     ended_at: str | None = None
     action_count: int = 0
@@ -247,59 +238,6 @@ class OperationRecord(ModelMixin):
             self.started_at = _now()
 
 
-@dataclass
-class TraceRecord(ModelMixin):
-    """One device, UI, screenshot, or OCR call captured for an operation."""
-
-    TABLE_NAME: ClassVar[str] = "trace_records"
-    PRIMARY_KEY: ClassVar[str] = "id"
-
-    id: int | None = None
-    trace_id: str | None = None
-    operation_id: str | None = None
-    action_name: str | None = None
-    device_call_type: str | None = None
-    device_call_command: str | None = None
-    device_response: str | None = None
-    status: str = "unknown"
-    error_code: str | None = None
-    error_msg: str | None = None
-    result_data: str | None = None
-    page_kind: str | None = None
-    page_snapshot: str | None = None
-    executed_at: str = ""
-    duration_ms: int | None = None
-    created_at: str | None = None
-
-    def __post_init__(self) -> None:
-        """Use the current UTC time when a trace execution time is omitted."""
-        if not self.executed_at:
-            self.executed_at = _now()
-
-
-@dataclass
-class PageSnapshot(ModelMixin):
-    """A serialized page state and optional screenshot path for offline review."""
-
-    TABLE_NAME: ClassVar[str] = "page_snapshots"
-    PRIMARY_KEY: ClassVar[str] = "id"
-
-    id: int | None = None
-    trace_id: str | None = None
-    operation_id: str | None = None
-    platform: str | None = None
-    page_kind: str | None = None
-    page_state_json: str | None = None
-    screenshot_path: str | None = None
-    captured_at: str = ""
-    created_at: str | None = None
-
-    def __post_init__(self) -> None:
-        """Use the current UTC time when capture time is omitted."""
-        if not self.captured_at:
-            self.captured_at = _now()
-
-
 # A stable export for callers that want to register all models at once.
 MODEL_TYPES = (
     Job,
@@ -309,7 +247,5 @@ MODEL_TYPES = (
     HRMessage,
     WorkflowDecision,
     OperationRecord,
-    TraceRecord,
-    PageSnapshot,
 )
 
