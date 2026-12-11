@@ -1,16 +1,8 @@
 # cli 模块索引
 
-2026-12-11 已移除运行监控命令、提示与事件跟随；dispatch_logged（及旧名 _dispatch_logged）继续预生成 operation_id、持有设备锁、输出业务 JSON 并保留退出码，设备忙仍返回 blocked/device_busy。
-
-2026-12-11 `unread-reply` 结果增加 `recover_stage/recovery_reason/recovery_attempts`：分别为待处理恢复的原业务节点、稳定触发原因、当前目标累计恢复次数；无请求时阶段/原因为 null，无尝试为 0，启动失败和 not_found 也输出默认值。已打开目标聊天经核验并采集成功后继续并行审核，清除旧检查点的失效恢复控制。审核 hold 仍暂停，真实错误保留受限恢复；未实机验证。
-
-2026-12-10 T7：`main.py` 已接入 `inbox verify ITEM|--all --serial SERIAL` 与 `inbox reply ITEM --text-file PATH --serial SERIAL`；`commands/inbox.py` 装配 T3/T6，读取 UTF-8 原文且保留换行，核对结果经 records 保存展示依据，终态走既有生命周期入口。`commands/workflow.py.dispatch_logged` 按 operation 持有 serial 级 OS 锁，覆盖全部六类 CLI 设备入口，跨工作树/库/进程共享，忙时 device_busy 立即返回 1；不承诺跨主机。设备命令始终单行脱敏 JSON，带 operation_id；正文只由 show 输出。verify 的 verified/missing/ambiguous/superseded 返回 0，unverified/blocked/unknown 返回 1；参数配置错误 2。`--max-seconds` 默认 90。仅离线已实施，未实机；临时合成检查见忽略的 `data/t7-check/`。
-
 chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点击一次。
 
 ## 目录职责
-
-2026-12-11 `inbox dismiss` 新增 `--followup-id N`，按待办主键精确关闭同会话中较早的一条；`item` 与 `--followup-id` 二选一，缺省或同给返回 `inbox_dismiss_target_invalid`（2）。解析走 `database.queries.pending_followup_target`（只读，要求 `hr_followup`/`message`/`pending`），关闭仍经 `resolve_hr_followup` 审计与 operation 终态，不批量、不跨会话。已离线验证，未实机。
 
 `cli/` 是 job-agent 的命令行接口模块，提供本地开发和测试的 CLI 工具。
 
@@ -20,6 +12,8 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
 - `__main__.py`: 支持 `python -m cli` 的入口点
 - `main.py`: 命令路由和参数解析（argparse）
 - `_output.py`: 共享的单行 JSON 输出 helper，统一 doctor/query 之外工作流命令的序列化与退出码
+- `AGENTS.md`：本模块职责、文件索引与当前命令合同。
+- `CLAUDE.md`：仅通过 @AGENTS.md 转引本指南。
 - `commands/`: 子命令实现模块
   - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）
@@ -70,12 +64,16 @@ python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ```
 python -m cli inbox list [--status STATUS] [--needs-review] [--since ISO] [--limit N] [--run OPERATION_ID] [--format text|json]
 python -m cli inbox show ITEM [--format text|json]
-python -m cli inbox dismiss ITEM --note TEXT [--reason TEXT]
+python -m cli inbox dismiss [ITEM | --followup-id N] --note TEXT [--reason TEXT]
+python -m cli inbox verify ITEM|--all --serial SERIAL [--max-seconds N]
+python -m cli inbox reply ITEM --text-file PATH --serial SERIAL [--max-seconds N]
 ```
 
 仅使用 `.env` 的既有数据库配置，不读取系统环境，不创建或迁移库，不创建设备、不调用模型或 LLM 预检。list 默认显示全部有消息记录的会话，按最后观察时间倒序；表格和单行 JSON 都显示 `data_asof` 和“数据来自上次同步，非手机实时未读”。list 只含身份、时间、状态、原因码等清单投影，不含正文。展示按公司+联系人归组（无公司按联系人），JSON 用 `display_groups.item_ids` 引用独立 `items`；展示组不能用于关闭。
 
-show 是唯一允许向 stdout 输出聊天正文的命令，包含原问题、库内上下文、原因、草稿及当前画像披露配置；`contains_chat_body=true` 标记该例外，画像缺失/非法时仍显示详情及稳定原因码。dismiss 只调用 T2 接口关闭所选具体 followup，不影响同组或同会话其他待办，原因保留在本地审计、不回显；单行 JSON 包含 item、followup_id、计数、operation_id。退出码 0 完成，2 参数/配置错误，1 查无目标、数据库/查询/记录或状态冲突。list/show 不写记录；T7 已接入 verify/reply 设备命令。2026-12-10 使用本机忽略目录的独立合成 SQLite 库/临时脚本完成 37 个装配与脱敏场景，既有 CLI 主入口 34 个测试方法通过；不提交临时脚本，未操作真实设备/模型/正式库/画像，不代表实机通过。
+dismiss 的 item 与 --followup-id N 必须二选一，缺省/同给 inbox_dismiss_target_invalid（2）；主键只读解析要求 hr_followup/message/pending，关闭仍经 resolve_hr_followup 审计，不批量、不跨会话。verify/reply 复用 T3/T6，UTF-8 文本原样保留换行；核对结果经 records 保存展示依据，终态走现有生命周期，verify --all 相邻会话返回列表且共用总预算/同一设备锁。设备命令 --max-seconds 默认90，参数/配置错误2，verify 的 verified/missing/ambiguous/superseded 为0、unverified/blocked/unknown 为1。
+
+show 是唯一允许向 stdout 输出聊天正文的命令，包含原问题、库内上下文、原因、草稿及当前画像披露配置；`contains_chat_body=true` 标记该例外，画像缺失/非法时仍显示详情及稳定原因码。dismiss 只调用 T2 接口关闭所选具体 followup，不影响同组或同会话其他待办，原因保留在本地审计、不回显；单行 JSON 包含 item、followup_id、计数、operation_id。退出码 0 完成，2 参数/配置错误，1 查无目标、数据库/查询/记录或状态冲突。list/show 不写记录；T7 已接入 verify/reply 设备命令。
 
 ### workflow（工作流执行）
 ```
@@ -89,7 +87,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 ```
 通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。新职位批次不要求 LLM 配置，不会因缺少 `LLM_*` 提前结束。`--help` 不读取 `.env`。
 
-每次工作流分派由 `dispatch_logged` 按工作流预生成并注入 `operation_id`，在 serial 设备锁内直接调用命令并保留业务退出码。stdout 为业务单行 JSON。
+每次工作流分派由 `dispatch_logged`（旧名 `_dispatch_logged`）预生成并注入 operation_id，在 serial 级 OS 设备锁内执行并保留业务退出码。锁覆盖六类设备入口，跨工作树/库/进程共享，不承诺跨主机；忙时 blocked/device_busy 立即返回1。stdout 为脱敏单行业务 JSON，保留 operation_id，不提供运行监控命令/提示/事件跟随。
 
 `unread-messages` 与 `unread-reply` 先调用 `llm.preflight.check_llm_preflight(..., probe=True)` 校验配置、画像、提示词和隐私状态，全部通过后发送一次固定合成模型探针。探针默认至多 15 秒且不超过配置超时，请求正文不含画像事实、聊天正文、联系人或凭据；失败返回 `preflight_failed` 单行 JSON 与稳定错误码，不打开数据库、不创建设备、不消耗未读、不使用备用模型兜底。打开未读会话本身已消耗未读状态，缺省执行五类动作：先持久化完整采集、再基于该上下文决策并持久化待办，随后执行策略允许的批量文本回复（`--authorize-replies`）、发简历（`--authorize-resume`）、换微信（`--authorize-wechat`）、换电话（`--authorize-phone`）与拒绝后删除（`--authorize-delete-rejected`），均不逐条询问。每个开关都支持对应 `--no-*` 关闭；关闭后该动作只保留决策/审计，不产生设备副作用，仍可用 `--authorize-*` 显式开启。`--no-authorize-delete-rejected` 关闭后不删除；开启时允许在 `intent=rejected` 后调用一次 B4 `delete_conversation` 删除手机端会话；本地 `hr_conversations`/`hr_messages` 记录保留，每次尝试写一条 `rejected_delete` 审计决定，`unknown` 或可能已生效结果立即停止不重试，只有“确定无副作用”的失败允许一次有界恢复后再试一次。默认执行与全部 `--no-*` 关闭均未实机验证。命令装配后只调用 `workflows.boss.unread_graph.run_unread_graph` 并编码单行 JSON/退出码；业务顺序、前台读取、筛选、循环、采集、决策、三项动作、回复、恢复和收尾都在持久化状态图内。`--max-conversations N` 接受正整数并限制本次实际打开/采集会话数；省略保持原有不限量行为。未知导航、未读状态、身份或采集结果不会扩展目标范围；达到上限立即停止扫描并走既有筛选恢复路径。异常弹窗会在正式命令内自动取证并执行有界单步恢复，结果摘要包含 `runtime_recovery.ui_recovery` 和 `checkpoint`，原始证据只写本机忽略目录。输出不包含聊天正文、提示词、模型原始响应、控件标签或证据绝对路径。
 
@@ -97,11 +95,11 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 
 `unread-messages --db PATH` 仅覆盖本次进程内的 `Settings.db_path`，不读取额外配置文件；未指定时仍使用 `.env` 的 `DB_PATH`。指定路径必须是已存在且通过 `quick_check`、包含完整七表的 SQLite 库，校验失败以单行 JSON 返回且不创建设备。`new-jobs` 不支持 `--db`，传入时明确返回拒绝结果。
 
-`unread-reply` 是正式未读图的显式目标模式：`--conversation` 必填（保存的 `conversation_key` 或 Inbox `item_id`）。同一预检与数据库检查后解析会话键，传给 `run_unread_graph(target_conversation=...)`；不调用 `apply_filter`/`scan_list`，从已保存 `ConversationRef` 直接打开，已读会话可处理且不补读历史。非拒绝按 resume→wechat→phone→reply 执行；拒绝跳过顶部动作并走 `rejected_delete`。各动作默认开启，分别可由 `--no-authorize-resume/wechat/phone/replies/delete-rejected` 关闭。输出 `status`（`sent|no_reply|not_found|blocked|unknown`）、reason、会话/消息键、`locate_scans=0`、阶段计时及四动作 `actions` 摘要。披露未知按未披露处理并追加画像披露。仅当非明确拒绝、语义决定原为 `human_review` 且原因码全部属于附件/联系方式（`attachment_action_requires_todo`、`contact_exchange_requires_todo`），并且本次 resume/wechat/phone 至少一项真实 `performed` 时，程序将决定改为 `interested`/`draft` 并使用固定句“简历已经发您了，方便的话我们可以进一步沟通。”；清空人工原因与事实键，仍应用披露追加及长度/数字校验。未执行动作不生成该句；薪资等混合或其他受保护原因仍保持人工审核。未实机验证。
+`unread-reply` 是正式未读图目标模式：--conversation 必填（已存 conversation_key 或 Inbox item_id），共享预检/既有库检查后恢复 ConversationRef，以关键字 ctx 调用 run_unread_graph(target_conversation=...)。不 apply_filter/scan_list、不补读历史，已读可处理；当前已开正确 CHAT 则核验后直接采集，确定无副作用的身份/页面不匹配才一次返回 messages 正常打开。非拒绝按 resume→wechat→phone→reply，拒绝跳顶部并走 rejected_delete，各授权默认开启、对应 --no-* 关闭。输出 sent/no_reply/not_found/blocked/unknown、稳定 reason、会话/消息键、locate_scans=0、phase_timings 与 actions 摘要；recover_stage/recovery_reason 是待处理节点/稳定触发原因（无请求null），recovery_attempts 为当前目标累计次数（无尝试0），not_found/启动失败也给默认值。启动异常只暴露异常类名；成功采集清旧恢复状态，审核 hold 暂停，真错误走受限恢复。披露未知按未披露追加声明。仅非明确拒绝、intent=needs_human、原 none/human_review 且原因非空并全部属 attachment_action_requires_todo/contact_exchange_requires_todo、任一顶部授权且非 skip_top_actions 时，用新决定预留固定确认句“简历已经发您了，方便的话我们可以进一步沟通。”，不要求动作 performed；清空人工原因/事实键，固定话术 grounding 豁免仍限此分支，保留披露/长度/数字边界，薪资等混合保护原因仍人工。已接受忽略动作期间新消息及先声称后补做失败时措辞不符的风险；整体尚未实机验收。
 
 `chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action confirm-resume` 在当前附件简历确认框内点击一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
 
-`cleanup` 是消息清理入口，有 `--dry-run` 与 `--delete` 两种互斥模式，二者必须显式给出：都不给返回 `mode_required`，同时给返回 `dry_run_delete_conflict`，都在加载 `Settings`、创建设备或调用动作前完成校验。`--dry-run`：从 `.env` 读取 `MESSAGE_CLEANUP_DAYS`，导航空消息列表并按 B3 读取/滚动做跨屏去重和候选分类，输出单行脱敏计数；不删除、不写库、不保存证据、不切换筛选。`--delete`：打开既有业务库（`create=False`、`quick_check`+七表校验，否则 `database_unavailable`）、登记 `operation_records`、构建设备运行 `run_message_cleanup_delete`（已读筛选、直接以应用筛选后的视口为起点逐屏向下、删除后重读当前视口继续、先审计后删除、unknown 停止、恢复筛选、证据写忽略目录；不再上滑到顶，顶部只在起始页带显式标记时才算证明，否则 `scan_reason=top_not_verified`），结束后写终态；失败返回 `audit_failed`/`workflow_setup_failed`/`workflow_failed`。单条删除预计约 10–20 秒，600 秒预算通常可删除约 20–40 条。`--delete` 只属于 `cleanup`，其他工作流传入返回 `delete_unsupported`。`serial` 必须非空，`--max-seconds` 必须为正整数；`--db`、`--manual`、`--action`、其他工作流授权参数和 `--evidence-dir` 明确拒绝（`*_unsupported`）。`--dry-run` 用于其他工作流返回 `dry_run_unsupported`。结果为单行脱敏 JSON，不含联系人、公司、职位、预览、证据或本机绝对路径；`--delete` 只给相对 `evidence_ref`。真实删除未实机验收。
+`cleanup` 的 --dry-run/--delete 必须显式二选一：缺省 mode_required、同给 dry_run_delete_conflict，均在 Settings/设备/动作前校验。--dry-run 读取 MESSAGE_CLEANUP_DAYS，按 B3 导航/读取/滚动、跨屏去重与原始 unread 事实分类，单行脱敏计数，不删/不写库/不存证/不切换筛选。--delete 打开既有库（create=False、quick_check+当前完整 schema 校验，否则 database_unavailable）、登记 operation、运行 run_message_cleanup_delete 后写终态：先取消已有筛选并核验未筛选（inactive零点击，unknown/失败零删除），不应用已读/未读筛选、不恢复原筛选；每批≤4 down 手势到显式最旧端，再逐屏 up 向新，超期HR无论未读三态均按完整唯一身份删除，系统/时间或身份未知跳过，pending待办保护保留。每条先审计后删除，deleted后复用动作after继续本屏、缺失才重读，跨屏要求重叠；not_performed/unknown停止，unknown不重试，预算耗尽保留已删计数。必须明确底/顶及无断档才完整，否则 partial/top_not_verified等，不能把 changed=False 当顶部。证据写忽略目录。失败返回 audit_failed/workflow_setup_failed/workflow_failed；不得以历史10–20秒估算宣称实测吞吐。serial非空、max-seconds正整数，--db/--manual/--action/其它授权/evidence-dir 返回对应 *_unsupported。delete/dry-run用于其它工作流分别 delete_unsupported/dry_run_unsupported。stdout不含身份/职位/预览/原始证据/绝对路径，delete仅相对evidence_ref；真实删除及30天边界未完成实机验收。
 
 `--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求 LLM，也不校验 LLM 配置；画像 `new_job_greeting` 可覆盖默认句。`--evidence-dir` 可选，按 open_job 操作 ID 与点击次数保存点击前列表截图/XML、目标矩形与点击点、点击后详情截图/XML 和标注 HTML；目录建议放在忽略的 `data/acceptance` 下，传入后会增加本机诊断设备读取，默认不启用。
 
@@ -112,7 +110,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 - `workflows.handlers` 模块（保留的通用工作流执行）
 - `workflows.boss.new_jobs` 模块（BOSS 新职位批次）
 - `workflows.boss.unread_messages` 模块（BOSS 未读 HR 多会话工作流）
-- `workflows.boss.unread_reply` 模块（单会话回复入口编排）
+- `workflows.boss.unread_graph` 模块（正式批量与单会话目标图）；`unread_reply` 仅旧兼容入口
 - `workflows.boss.message_cleanup` 模块（BOSS 消息清理只读 dry-run 与正式删除批次）
 
 当依赖模块不可用时，CLI 会优雅地返回错误信息。
@@ -135,3 +133,7 @@ python -m unittest discover -s tests/test_cli -v
 - 新职位 CLI 有意只接受 JSON 格式；设备及输入法结果以状态码报告
 - 表格格式输出有列宽限制（query 默认 100 字符，inbox 清单 200 字符），超长内容会被截断；完整 item 可从 JSON 读取
 - 工作流执行结果格式取决于 workflows.handlers 模块返回的类型
+
+## 同步维护要求
+
+新增、删除、改名、移动入口或子目录，或调整参数、默认授权、输出/退出码、停止与设备锁合同，必须同步本索引、commands/AGENTS.md 及对应工作流指南；--help 不读取配置，未知结果不重放、审计失败不派发、设备证据不泄露的边界不可因文档精简移除。日期记录及已替换旧接口段落逐字见 `../docs/_archive/agents/cli-history.md`。
