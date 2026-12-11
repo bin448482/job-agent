@@ -143,7 +143,7 @@ class CatalogBuilderTests(unittest.TestCase):
                     self.assertEqual(frame["page_type"], "detail")
 
     def test_rebuild_preserves_only_labels_for_existing_frame_ids(self) -> None:
-        """Retain label/audit values, rescan structure, and infer newly found frames."""
+        """Retain labels, classifier provenance and audits without labeling newly found frames."""
         for confidence in ("inferred", "llm_screened", "confirmed"):
             with self.subTest(confidence=confidence), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp) / "acceptance"
@@ -163,6 +163,7 @@ class CatalogBuilderTests(unittest.TestCase):
                     "llm_screened_prompt_version": "synthetic-v1",
                     "llm_screened_confidence": 0.98,
                     "llm_screened_reason_code": "synthetic_match",
+                    "llm_screened_classifier_input": "package_only",
                     "llm_screened_audit_passed": True,
                     "llm_screened_audit_sample_size": 10,
                     "llm_screened_audit_error_count": 0,

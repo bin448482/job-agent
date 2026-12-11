@@ -29,7 +29,7 @@ FOREGROUND_ACTIVITY = re.compile(
 )
 LABEL_FIELDS = {
     "label_confidence", "llm_screened_model_id", "llm_screened_prompt_version",
-    "llm_screened_confidence", "llm_screened_reason_code",
+    "llm_screened_confidence", "llm_screened_reason_code", "llm_screened_classifier_input",
     "llm_screened_audit_passed", "llm_screened_audit_sample_size",
     "llm_screened_audit_error_count", "prescreen_attempted",
 }
