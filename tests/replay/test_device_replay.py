@@ -273,7 +273,7 @@ class ReplayDeviceTests(unittest.TestCase):
                         continue
                     self.assertFalse(error.effect_may_have_occurred)
                     self.assertIn("swipe", device.calls)
-                    self.assertEqual(frame["label_confidence"], "inferred")
+                    self.assertIsNone(frame["foreground"])
                     self.assertNotIn((run, frame), _strict_frames())
                     return
         self.skipTest("zero_fixture:scrollable_detail_write_path")
