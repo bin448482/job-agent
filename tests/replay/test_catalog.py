@@ -1,0 +1,185 @@
+"""Validate replay catalog loading and synthetic producer scans."""
+
+from __future__ import annotations
+
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.replay.build_catalog import build_catalog
+from tests.replay.catalog import CATALOG_VERSION, CatalogError, load_catalog
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+LOCAL_CORPUS = REPOSITORY_ROOT / "data" / "acceptance"
+HAS_LOCAL_CORPUS = LOCAL_CORPUS.is_dir() and any(LOCAL_CORPUS.rglob("*.xml"))
+
+
+def _write_png(path: Path, width: int = 20, height: int = 30) -> None:
+    """Write a minimal PNG header for dimension-only builder tests."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + struct.pack(">II", width, height))
+
+
+def _valid_catalog(root: Path) -> dict[str, object]:
+    """Create one complete synthetic catalog entry below the temporary root."""
+    (root / "frame.xml").write_text("<hierarchy />", encoding="utf-8")
+    _write_png(root / "frame.png")
+    return {
+        "version": CATALOG_VERSION,
+        "runs": [{
+            "run_id": "run-a", "scenario": "new_jobs", "source_dir": ".",
+            "producer": "b1_open", "device_profile": {"width": 20, "height": 30},
+            "frames": [{
+                "frame_id": "frame-a", "seq": 1,
+                "files": {"xml": "frame.xml", "xml_missing_reason": None,
+                          "png": "frame.png", "png_missing_reason": None},
+                "foreground": {"package": "synthetic", "activity": "synthetic"},
+                "pair_status": "paired", "pair_id": "pair-a", "page_type": "other",
+                "label_confidence": "inferred",
+                "boundary": {"step_id": "step-a", "phase": "before",
+                             "is_step_start": True, "is_step_end": False},
+                "next_transition": None,
+            }],
+        }],
+    }
+
+
+class CatalogLoaderTests(unittest.TestCase):
+    """Cover successful loading and required catalog rejection cases."""
+
+    def setUp(self) -> None:
+        """Create an isolated synthetic corpus for each loader case."""
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.catalog = _valid_catalog(self.root)
+
+    def tearDown(self) -> None:
+        """Remove the synthetic corpus after each case."""
+        self.temp.cleanup()
+
+    def _load(self, catalog: dict[str, object] | None = None) -> dict[str, object]:
+        """Serialize a synthetic catalog and load it through public validation."""
+        path = self.root / "catalog.json"
+        path.write_text(json.dumps(catalog or self.catalog), encoding="utf-8")
+        return load_catalog(path, self.root)
+
+    def test_loads_valid_catalog(self) -> None:
+        """Accept a complete paired frame with local files and metadata."""
+        self.assertEqual(self._load()["version"], CATALOG_VERSION)
+
+    def test_rejects_version_mismatch(self) -> None:
+        """Reject catalogs from an unsupported schema version."""
+        catalog = {**self.catalog, "version": CATALOG_VERSION + 1}
+        with self.assertRaisesRegex(CatalogError, "version_mismatch"):
+            self._load(catalog)
+
+    def test_rejects_path_escape(self) -> None:
+        """Reject an evidence path that escapes the corpus root."""
+        catalog = json.loads(json.dumps(self.catalog))
+        catalog["runs"][0]["frames"][0]["files"]["xml"] = "../outside.xml"
+        with self.assertRaisesRegex(CatalogError, "path_outside_root"):
+            self._load(catalog)
+
+    def test_rejects_missing_file(self) -> None:
+        """Reject a referenced evidence file that is absent locally."""
+        catalog = json.loads(json.dumps(self.catalog))
+        catalog["runs"][0]["frames"][0]["files"]["xml"] = "absent.xml"
+        with self.assertRaisesRegex(CatalogError, "file_missing"):
+            self._load(catalog)
+
+    def test_rejects_missing_pair_metadata(self) -> None:
+        """Reject paired files without an explicit pair identifier."""
+        catalog = json.loads(json.dumps(self.catalog))
+        del catalog["runs"][0]["frames"][0]["pair_id"]
+        with self.assertRaisesRegex(CatalogError, "pair_metadata_missing"):
+            self._load(catalog)
+
+    def test_rejects_missing_file_reason(self) -> None:
+        """Require a reason whenever a frame explicitly lacks a modality."""
+        catalog = json.loads(json.dumps(self.catalog))
+        catalog["runs"][0]["frames"][0]["files"]["png_missing_reason"] = None
+        catalog["runs"][0]["frames"][0]["files"]["png"] = None
+        with self.assertRaisesRegex(CatalogError, "missing_reason_required"):
+            self._load(catalog)
+
+
+class CatalogBuilderTests(unittest.TestCase):
+    """Exercise producer-specific pairing using synthetic temporary evidence."""
+
+    def test_builds_synthetic_producer_samples(self) -> None:
+        """Build explicit B1, cleanup, and unread pairs without real evidence."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "acceptance"
+            output = Path(temp) / "analysis" / "catalog.json"
+            b1 = root / "jobs"
+            cleanup = root / "cleanup"
+            unread = root / "unread" / "01-stage"
+            for directory in (b1, cleanup, unread):
+                directory.mkdir(parents=True)
+            (b1 / "op-attempt1-before.xml").write_text("<hierarchy />", encoding="utf-8")
+            _write_png(b1 / "op-attempt1-before.png")
+            (b1 / "op-attempt1.json").write_text(
+                json.dumps({"screen_size": [20, 30], "page_kind": "detail"}), encoding="utf-8")
+            (cleanup / "before-ui.xml").write_text("<hierarchy />", encoding="utf-8")
+            _write_png(cleanup / "before-screen.png")
+            (cleanup / "before-foreground.json").write_text(
+                json.dumps({"package": "synthetic", "activity": "synthetic", "page_kind": "messages"}),
+                encoding="utf-8")
+            (unread / "ui.xml").write_text(
+                '<hierarchy><node resource-id="synthetic:id/filter_button" /></hierarchy>',
+                encoding="utf-8")
+            _write_png(unread / "screen.png")
+            (unread / "foreground.txt").write_text(
+                "topResumedActivity=ActivityRecord{synthetic u0 synthetic.package/.SyntheticActivity t1}",
+                encoding="utf-8")
+            (b1 / "broken-attempt2-before.xml").write_text("<hierarchy", encoding="utf-8")
+            _write_png(b1 / "broken-attempt2-before.png")
+            (b1 / "broken-attempt2.json").write_text(
+                json.dumps({"screen_size": [20, 30]}), encoding="utf-8")
+            (root / "unclassified.xml").write_text("<hierarchy />", encoding="utf-8")
+            (root / "unclassified-broken.xml").write_text("<hierarchy", encoding="utf-8")
+
+            report = build_catalog(root, output)
+            result = load_catalog(output, root)
+            self.assertEqual(len(result["runs"]), 3)
+            self.assertEqual(report["frames"], 4)
+            self.assertEqual(report["pair_status"], {
+                "paired": 3, "xml_only": 0, "png_only": 0, "parse_failed": 1,
+            })
+            self.assertEqual(report["dimension_missing_or_conflict"], 2)
+            self.assertEqual(report["total_xml_scanned"], 6)
+            self.assertEqual(report["xml_in_frames"] + report["unmatched_xml"], 6)
+            self.assertEqual(report["unmatched_reasons"]["no_producer_template"], 2)
+            self.assertEqual(report["parse_failed"], 2)
+            self.assertEqual(report["parse_failed_in_frames"], 1)
+            self.assertEqual(report["parse_failed_unmatched"], 1)
+            self.assertEqual(report["page_type"]["messages"], 1)
+            self.assertEqual(report["page_type"]["detail"], 1)
+            self.assertEqual(report["page_type"]["filter"], 0)
+            self.assertEqual(report["page_type"]["other"], 2)
+            self.assertEqual(report["producer_coverage"]["cleanup_delete"]["foreground_present"], 1)
+            self.assertEqual(report["producer_coverage"]["unread_visual"]["foreground_present"], 1)
+            self.assertEqual(report["producer_coverage"]["b1_open"]["foreground_missing"], 2)
+            self.assertEqual(report["producer_coverage"]["b1_open"]["screen_size_present"], 2)
+            unread_run = next(run for run in result["runs"] if run["producer"] == "unread_visual")
+            self.assertEqual(unread_run["frames"][0]["foreground"], {
+                "package": "synthetic.package", "activity": ".SyntheticActivity",
+            })
+
+
+@unittest.skipUnless(HAS_LOCAL_CORPUS, "local corpus unavailable: no XML evidence")
+class LocalCorpusBuildTests(unittest.TestCase):
+    """Verify that the local corpus can be cataloged without printing paths."""
+
+    def test_local_corpus_builds(self) -> None:
+        """Build from available local corpus into a temporary output file."""
+        with tempfile.TemporaryDirectory() as temp:
+            report = build_catalog(LOCAL_CORPUS, Path(temp) / "catalog.json")
+            self.assertGreater(report["frames"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
