@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from actions.boss import (
     BossActions,
@@ -16,8 +17,10 @@ from actions.boss import (
     PageState,
 )
 from actions.boss.navigation import _classify_ui
+from actions.boss import cleanup, messages
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
+from tests.replay.conversation_fixtures import catalog_frames, frame_xml
 
 
 # 合成屏幕与控件矩形，仅用于离线定位断言，不来自任何真实截图或 XML。
@@ -177,23 +180,6 @@ def _real_list_xml(*, include_target: bool = True) -> str:
     return _list_xml(rows)
 
 
-def _real_menu_xml() -> str:
-    """构造实机层级浮层：hierarchy 无 bounds，外框在首个 FrameLayout，选项内缩留 padding。"""
-
-    options = (
-        _option_item("置顶消息", _REAL_PIN)
-        + _option_item("删除消息", _REAL_DELETE)
-    )
-    return (
-        '<hierarchy rotation="0">'
-        '<node resource-id="tv_filter" text="筛选" clickable="true" bounds="[859,383][1025,457]"/>'
-        '<node text="全部" bounds="[0,470][120,520]"/>'
-        '<node text="未读" bounds="[130,470][250,520]"/>'
-        '<node text="已读" bounds="[260,470][380,520]"/>'
-        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
-        'bounds="[0,370][1080,2218]"/>'
-        + _popup_wrapper(_REAL_SURFACE, options) + '</hierarchy>'
-    )
 
 
 def _overlay_only_xml(*, delete: str = "single", surface: str | None = None) -> str:
@@ -374,34 +360,6 @@ def _proprietary_confirm_xml(
     )
 
 
-# 2026-12-09 实机布局：cl_container 只包标题+正文，按钮在下方独立 btn_container_view/ll_buttons。
-_PROP_BELOW_CONTAINER = "[96,964][984,1161]"
-_PROP_BELOW_BAR = "[96,1227][984,1392]"
-_PROP_BELOW_CANCEL = "[140,1227][518,1348]"
-_PROP_BELOW_CONFIRM = "[562,1227][940,1348]"
-_PROP_BELOW_CONFIRM_CENTER = (751, 1287)
-
-
-def _proprietary_confirm_below_xml() -> str:
-    """构造按钮栏位于 cl_container 下方独立容器（2026-12-09 实机布局）的专有确认框。"""
-
-    return (
-        '<hierarchy bounds="[0,0][1080,2400]">'
-        '<node class="android.widget.FrameLayout">'
-        '<node class="android.widget.LinearLayout" bounds="[96,964][984,1392]">'
-        f'<node resource-id="{_PROP_PKG}cl_container" bounds="{_PROP_BELOW_CONTAINER}">'
-        f'<node resource-id="{_PROP_PKG}tv_title" text="温馨提示" bounds="[151,1019][351,1087]"/>'
-        '<node class="androidx.recyclerview.widget.RecyclerView" bounds="[151,1109][929,1161]">'
-        f'<node resource-id="{_PROP_PKG}tv_content" text="确认删除与 张三 的聊天吗？" '
-        'bounds="[151,1109][929,1161]"/></node></node>'
-        f'<node resource-id="{_PROP_PKG}btn_container_view" bounds="{_PROP_BELOW_BAR}">'
-        f'<node resource-id="{_PROP_PKG}ll_buttons" bounds="{_PROP_BELOW_BAR}">'
-        f'<node resource-id="{_PROP_PKG}btn_cancel" text="取消" clickable="true" '
-        f'bounds="{_PROP_BELOW_CANCEL}"/>'
-        f'<node resource-id="{_PROP_PKG}btn_confirm" text="删除" clickable="true" '
-        f'bounds="{_PROP_BELOW_CONFIRM}"/>'
-        '</node></node></node></node></hierarchy>'
-    )
 
 
 def _unknown_non_proprietary_xml() -> str:
@@ -577,17 +535,55 @@ def _before_view(*, activity: str = ".MainActivity", xml: str | None = None):
     )
 
 
+def _cleanup_replay(
+    test_case: unittest.TestCase,
+) -> tuple[list[str], list[tuple[str, str]], ConversationRef]:
+    """读取同次删除的四阶段真实 XML/前台，按确认正文核对第一行目标归属。"""
+
+    indexed = {
+        frame["frame_id"]: (run, frame) for run, frame in catalog_frames(test_case)
+    }
+    snapshots = []
+    foregrounds = []
+    for frame_id, phase in (
+        ("d5c05195039c4760", "before"),
+        ("f197290ea622dbad", "capture"),  # 长按浮层
+        ("5f9f48b9bf3314ec", "capture"),  # 删除确认框
+        ("9c08bf0c581ce78f", "after"),
+    ):
+        test_case.assertIn(frame_id, indexed, f"fixture={frame_id} reason=fixture_missing")
+        run, frame = indexed[frame_id]
+        test_case.assertEqual(run["producer"], "cleanup_delete")
+        test_case.assertEqual(run["run_id"], "426e239c92876d9c")
+        test_case.assertEqual(frame["boundary"]["phase"], phase)
+        test_case.assertIsNotNone(frame["foreground"])
+        foreground = frame["foreground"]
+        foregrounds.append((foreground["package"], foreground["activity"]))
+        xml = frame_xml(frame)
+        ET.fromstring(xml)
+        snapshots.append(xml)
+    before = cleanup._snapshot(snapshots[0])
+    test_case.assertGreater(len(before.items), 1)
+    ref = before.items[0].ref
+    body = next(
+        node.get("text") for node in ET.fromstring(snapshots[2]).iter()
+        if node.get("resource-id", "").endswith("/tv_content")
+    )
+    test_case.assertTrue(
+        body == f"确认删除与 {ref.contact} 的聊天吗？",
+        "fixture=5f9f48b9bf3314ec reason=confirmation_not_bound_to_first_row",
+    )
+    return snapshots, foregrounds, ref
+
+
 class BossCleanupTests(unittest.TestCase):
     """覆盖删除动作的成功路径、零点击放弃和可能已生效的 unknown 结果。"""
 
     def test_unique_target_deletes_once_and_verifies_anchor(self) -> None:
-        """唯一目标经长按→删除消息→确认删除一次后，目标消失且邻近会话仍在。"""
+        """真实四阶段回放绑定目标与确认正文，删除一次后目标消失且原邻居保留。"""
 
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="single"),
-             _dialog_xml(), _list_xml(_three_rows(include_a=False))],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
+        snapshots, foregrounds, ref = _cleanup_replay(self)
+        device, result = _run(snapshots, ref, foregrounds=foregrounds)
         self.assertIsInstance(result, DeleteConversationResult)
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
@@ -600,9 +596,15 @@ class BossCleanupTests(unittest.TestCase):
         self.assertIsNotNone(result.confirmation)
         self.assertIsNotNone(result.after)
         self.assertIsNotNone(result.target_key)
-        # 长按一次、点击删除消息一次、点击确认删除一次，恰好两个 tap。
-        self.assertEqual([call[0] for call in device.calls].count("long_press"), 1)
-        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+        self.assertEqual(_count(device, "long_press"), 1)
+        self.assertEqual(len(_tap_positions(device)), 2)
+        self.assertEqual(_back_count(device), 0)
+        before = cleanup._snapshot(result.before.ui_xml)
+        after = cleanup._snapshot(result.after.ui_xml)
+        self.assertEqual(len(cleanup._matches(before, ref)), 1)
+        self.assertEqual(cleanup._matches(after, ref), [])
+        neighbor = before.items[1].ref
+        self.assertEqual(len(cleanup._matches(after, neighbor)), 1)
 
     def test_long_press_dropped_retries_once_then_deletes(self) -> None:
         """首次长按被丢弃（页面仍是原列表）时同点重按一次并成功删除，删除点击仍仅一次。"""
@@ -621,12 +623,10 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
 
     def test_missing_target_returns_zero_click_not_performed(self) -> None:
-        """列表中没有目标身份时不长按、不点击。"""
+        """将已删目标在真实 after 列表重定位，身份不在当前视口时零长按零点击。"""
 
-        device, result = _run(
-            [_list_xml(_three_rows())],
-            ConversationRef(company="示例公司", contact="赵六"),
-        )
+        snapshots, foregrounds, ref = _cleanup_replay(self)
+        device, result = _run([snapshots[3]], ref, foregrounds=[foregrounds[3]])
         self.assertEqual(result.status, "not_performed")
         self.assertEqual(result.reason, "target_unavailable")
         self.assertEqual(result.confirm_clicks, 0)
@@ -677,52 +677,40 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(_back_count(device), 0)
 
     def test_real_device_geometry_deletes_via_popup_surface(self) -> None:
-        """实机层级：hierarchy 无 bounds、外框在首个 FrameLayout，press_x 仍落在外框内。
+        """真实菜单以外框绑定目标行，而非把内缩选项并集误作外框。"""
 
-        目标行 [0,615][1080,825]、外框 [540,825][955,1101]、内缩 cl_item 左边界 557；
-        旧逻辑读 root bounds 得到 None 或拿选项并集当外框，都会误判 menu_identity_mismatch。
-        """
-
-        device, result = _run(
-            [_real_list_xml(), _real_menu_xml(),
-             _dialog_xml(), _real_list_xml(include_target=False)],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
+        snapshots, foregrounds, ref = _cleanup_replay(self)
+        device, result = _run(snapshots, ref, foregrounds=foregrounds)
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
         self.assertEqual(result.confirm_clicks, 1)
         self.assertFalse(result.effect_may_have_occurred)
         self.assertEqual(result.page_before.kind, PageKind.MESSAGES)
         self.assertIsNotNone(result.confirmation)
-        # 长按一次目标行中心，删除项按内缩 cl_item 中心点击一次，确认一次。
-        self.assertIn(("long_press", 540, 720, 850), [call[:4] for call in device.calls])
-        self.assertEqual(_tap_positions(device)[0], _REAL_DELETE_CENTER)
-        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+        # d5c05195039c4760 首行 [0,402][1080,612]：长按中心 (540,507)。
+        # f197290ea622dbad 外框 x=540，cl_item 从 x=557 内缩，删除项中心 (747,810)。
+        self.assertIn(("long_press", 540, 507, 850), [call[:4] for call in device.calls])
+        self.assertIsNone(ET.fromstring(snapshots[1]).get("bounds"))
+        self.assertEqual(_tap_positions(device)[0], (747, 810))
+        self.assertEqual(len(_tap_positions(device)), 2)
         self.assertEqual(_back_count(device), 0)
 
     def test_overlay_only_unknown_same_activity_deletes(self) -> None:
-        """浮层独占使页面被判 UNKNOWN，但同包同 Activity 且几何通过时仍可删除。
+        """真实浮层无列表节点且被识别为 UNKNOWN，同一前台仍完成绑定与删除。"""
 
-        真实形状：长按后 hierarchy 只剩弹出层节点，通用 classifier 返回 UNKNOWN；
-        长按前为 MESSAGES、前后 Activity 均为 .MainActivity，surface 与长按前行几何
-        一致，因此只放行本次 overlay-only 菜单，后续仍走确认框与删除后核验。
-        """
-
-        device, result = _run(
-            [_real_list_xml(), _real_overlay_only_xml(),
-             _dialog_xml(), _real_list_xml(include_target=False)],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
+        snapshots, foregrounds, ref = _cleanup_replay(self)
+        self.assertEqual(len(set(foregrounds)), 1)
+        self.assertEqual(cleanup._snapshot(snapshots[1]).items, ())
+        device, result = _run(snapshots, ref, foregrounds=foregrounds)
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
         self.assertEqual(result.confirm_clicks, 1)
         self.assertFalse(result.effect_may_have_occurred)
         self.assertEqual(result.page_before.kind, PageKind.MESSAGES)
-        # 长按后页面自身被判 UNKNOWN，但被 B4 overlay-only 规则局部接受。
         self.assertIsNotNone(result.menu)
         self.assertEqual(result.menu.page.kind, PageKind.UNKNOWN)
-        self.assertEqual(_tap_positions(device)[0], _REAL_DELETE_CENTER)
-        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+        self.assertEqual(_count(device, "long_press"), 1)
+        self.assertEqual(len(_tap_positions(device)), 2)
         self.assertEqual(_back_count(device), 0)
 
     def test_overlay_only_unknown_activity_mismatch_backs_out(self) -> None:
@@ -815,17 +803,25 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(_back_count(device), 1)
 
     def test_wrapped_delete_option_resolves_to_clickable_container(self) -> None:
-        """删除项文本不可点击、外层容器可点击时，按最近可点击祖先点击容器中心。"""
+        """真实菜单的不可点击 tv_text 绑定外层 cl_item，只点一次容器中心。"""
 
-        device, result = _run(
-            [_list_xml(_three_rows()), _menu_xml(delete="wrapped"),
-             _dialog_xml(), _list_xml(_three_rows(include_a=False))],
-            ConversationRef(company="示例公司", contact="张三"),
+        snapshots, foregrounds, ref = _cleanup_replay(self)
+        menu = ET.fromstring(snapshots[1])
+        item = next(
+            node for node in menu.iter()
+            if node.get("resource-id", "").endswith("/cl_item")
+            and any(child.get("text") == "删除消息" for child in node.iter())
         )
+        label = next(node for node in item.iter() if node.get("text") == "删除消息")
+        self.assertEqual(item.get("clickable"), "true")
+        self.assertEqual(label.get("clickable"), "false")
+        self.assertNotEqual(item.get("bounds"), label.get("bounds"))
+        device, result = _run(snapshots, ref, foregrounds=foregrounds)
         self.assertEqual(result.status, "deleted")
         self.assertEqual(result.confirm_clicks, 1)
-        # 第一次 tap 落在容器中心，不是不可点击文本本身。
-        self.assertEqual(_tap_positions(device)[0], _MENU_DELETE_CENTER)
+        # f197290ea622dbad 删除项 cl_item [557,750][938,871] 的中心。
+        self.assertEqual(_tap_positions(device)[0], (747, 810))
+        self.assertEqual(len(_tap_positions(device)), 2)
 
     def test_menu_geometry_mismatch_backs_out_without_click(self) -> None:
         """浮层外框与目标行几何不符或缺失时放弃并关闭浮层，绝不点击删除。
@@ -957,46 +953,46 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(result.confirm_clicks, 0)
 
     def test_proprietary_confirmation_unknown_same_foreground_deletes(self) -> None:
-        """专有确认框经通用 classifier 判 UNKNOWN，同包同 Activity 且严格命中时点唯一删除。"""
+        """真实专有确认框通用分类为 UNKNOWN，正文与目标一致时确认一次。"""
 
-        confirm_xml = _proprietary_confirm_xml()
-        # 前提：通用页面识别把该确认框判为 UNKNOWN（无 dialog 资源/class）。
-        classified = _classify_ui(
-            "com.hpbr.bosszhipin", ".MainActivity", confirm_xml
-        )
+        snapshots, foregrounds, ref = _cleanup_replay(self)
+        package, activity = foregrounds[2]
+        classified = _classify_ui(package, activity, snapshots[2])
         self.assertEqual(classified.kind, PageKind.UNKNOWN)
-        device, result = _run(
-            [_real_list_xml(), _real_overlay_only_xml(),
-             confirm_xml, _real_list_xml(include_target=False)],
-            ConversationRef(company="示例公司", contact="张三"),
-        )
+        device, result = _run(snapshots, ref, foregrounds=foregrounds)
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
         self.assertEqual(result.confirm_clicks, 1)
         self.assertFalse(result.effect_may_have_occurred)
         self.assertEqual(result.confirmation.page.kind, PageKind.UNKNOWN)
-        self.assertEqual(_tap_positions(device).count(_PROP_CONFIRM_CENTER), 1)
+        self.assertEqual(len(_tap_positions(device)), 2)
+        self.assertEqual(_count(device, "long_press"), 1)
         self.assertEqual(_back_count(device), 0)
 
     def test_proprietary_confirmation_buttons_below_container_deletes(self) -> None:
-        """实机布局：按钮栏在 cl_container 下方独立容器，仍唯一识别并点击删除一次。"""
+        """真实确认按钮栏位于正文容器外且在其下方，仍绑定该确认框并删除一次。"""
 
-        confirm_xml = _proprietary_confirm_below_xml()
-        classified = _classify_ui(
-            "com.hpbr.bosszhipin", ".MainActivity", confirm_xml
+        snapshots, foregrounds, ref = _cleanup_replay(self)
+        root = ET.fromstring(snapshots[2])
+        container = next(
+            node for node in root.iter()
+            if node.get("resource-id", "").endswith("/cl_container")
         )
-        self.assertEqual(classified.kind, PageKind.UNKNOWN)
-        device, result = _run(
-            [_real_list_xml(), _real_overlay_only_xml(),
-             confirm_xml, _real_list_xml(include_target=False)],
-            ConversationRef(company="示例公司", contact="张三"),
+        buttons = next(
+            node for node in root.iter()
+            if node.get("resource-id", "").endswith("/ll_buttons")
         )
+        self.assertNotIn(buttons, tuple(container.iter()))
+        self.assertGreater(
+            _bounds_tuple(buttons.get("bounds"))[1],
+            _bounds_tuple(container.get("bounds"))[3],
+        )
+        device, result = _run(snapshots, ref, foregrounds=foregrounds)
         self.assertEqual(result.status, "deleted")
         self.assertIsNone(result.reason)
         self.assertEqual(result.confirm_clicks, 1)
-        self.assertEqual(
-            _tap_positions(device).count(_PROP_BELOW_CONFIRM_CENTER), 1
-        )
+        self.assertEqual(result.confirmation.page.kind, PageKind.UNKNOWN)
+        self.assertEqual(len(_tap_positions(device)), 2)
         self.assertEqual(_back_count(device), 0)
 
     def test_proprietary_confirmation_contact_mismatch_zero_click(self) -> None:

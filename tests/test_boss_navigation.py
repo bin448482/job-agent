@@ -13,6 +13,31 @@ from actions.boss import BossActionError, BossActions, JobsSource, NavigationTar
 from actions.boss import dialog_candidates
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
+from tests.replay.conversation_fixtures import catalog_frames, frame_xml
+
+
+def _replay_snapshot(
+    test_case: unittest.TestCase, producer: str, frame_id: str, phase: str,
+    *, fallback_activity: str = ".MainActivity",
+) -> tuple[str, str, str]:
+    """按 producer/阶段读取可解析帧；缺前台时明确沿用 fake 的 Activity。"""
+
+    frames = [
+        (run, frame) for run, frame in catalog_frames(test_case)
+        if frame["frame_id"] == frame_id
+    ]
+    test_case.assertEqual(len(frames), 1, f"fixture={frame_id} reason=fixture_missing")
+    run, frame = frames[0]
+    test_case.assertEqual(run["producer"], producer)
+    test_case.assertEqual(frame["boundary"]["phase"], phase)
+    xml = frame_xml(frame)
+    import xml.etree.ElementTree as ET
+
+    ET.fromstring(xml)
+    foreground = frame["foreground"]
+    if foreground is None:
+        return "com.hpbr.bosszhipin", fallback_activity, xml
+    return foreground["package"], foreground["activity"], xml
 
 
 class _FakeDevice:
@@ -355,16 +380,13 @@ class BossNavigationBaselineTests(unittest.TestCase):
     """覆盖 B0 公共合同的离线页面识别和日志关联。"""
 
     def test_inspect_page_classifies_detail_without_retaining_page_text(self) -> None:
-        """职位详情识别返回稳定标记而不保留职位正文，并关联 D1 子操作。"""
+        """真实详情 XML 返回稳定页面标记，正文不进入结果或 trace。"""
 
-        xml = (
-            '<hierarchy><node text="职位描述"/><node text="任职要求"/>'
-            '<node text="薪资 20-30K"/><node text="公司与职位测试原文"/>'
-            "</hierarchy>"
-        )
+        snapshot = _replay_snapshot(self, "b1_open", "00753a73489757b6", "after")
+        xml = snapshot[2]
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("boss_baseline", log_dir=log_dir)
-            device = _FakeDevice(trace, [("com.hpbr.bosszhipin", ".MainActivity", xml)])
+            device = _FakeDevice(trace, [snapshot])
             page = BossActions(device).inspect_page(timeout_s=2.0)
             records = [
                 json.loads(line)
@@ -374,42 +396,66 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual(page.kind, PageKind.JOB_DETAIL)
         self.assertEqual(page.markers, ("job_detail_marker",))
         self.assertEqual(device.parents, ["op-1", "op-1"])
-        self.assertNotIn("公司与职位测试原文", repr(page))
-        self.assertNotIn("公司与职位测试原文", repr(records))
+        import xml.etree.ElementTree as ET
+
+        description = next(
+            node.get("text") for node in ET.fromstring(xml).iter()
+            if node.get("resource-id", "").endswith("/tv_description")
+        )
+        self.assertTrue(description)
+        self.assertTrue(description not in repr(page), "fixture=00753a73489757b6 reason=page_text_leak")
+        self.assertTrue(description not in repr(records), "fixture=00753a73489757b6 reason=trace_text_leak")
         self.assertEqual(
             [record["operation"] for record in records if record["event"] == "start"],
             ["boss.inspect_page"],
         )
 
     def test_inspect_page_uses_chat_activity_and_bubbles_without_send_label(self) -> None:
-        """真机聊天页没有“发送”文字，以 ChatRoomActivity 与消息气泡识别。"""
+        """真实聊天 XML 没有发送标签，仍通过 fake 前台与真实消息层级识别 CHAT。"""
 
+        snapshot = _replay_snapshot(
+            self, "unread_visual", "515b3de569226208", "capture",
+            fallback_activity=".chat.single.activity.ChatRoomActivity",
+        )
+        import xml.etree.ElementTree as ET
+
+        self.assertFalse(any(
+            node.get("text") == "发送" for node in ET.fromstring(snapshot[2]).iter()
+        ))
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("chat_activity", log_dir=log_dir)
-            device = _FakeDevice(
-                trace,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity",
-                  _chat_xml(include_send=False))],
-            )
+            device = _FakeDevice(trace, [snapshot])
             page = BossActions(device).inspect_page(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.CHAT)
+        self.assertEqual(page.markers, ("chat_activity",))
 
     def test_inline_dialog_card_stays_chat_and_hides_dialog_candidates(self) -> None:
-        """聊天内嵌卡片的 dialog 按钮不把页面升级为弹窗，也不产生弹窗候选。"""
+        """真实聊天内嵌 ll_card_view/mPayCoverView 不产生弹窗候选。"""
 
-        xml = _inline_card_xml()
+        snapshot = _replay_snapshot(
+            self, "unread_visual", "515b3de569226208", "capture",
+            fallback_activity=".chat.single.activity.ChatRoomActivity",
+        )
+        xml = snapshot[2]
+        self.assertIn("ll_card_view", xml)
+        self.assertIn("mPayCoverView", xml)
         with tempfile.TemporaryDirectory() as log_dir:
             trace = TraceContext.create("chat_inline_card", log_dir=log_dir)
-            device = _FakeDevice(
-                trace,
-                [("com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", xml)],
-            )
+            device = _FakeDevice(trace, [snapshot])
             page = BossActions(device).inspect_page(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.CHAT)
         self.assertEqual(page.markers, ("chat_activity",))
         self.assertEqual(dialog_candidates(xml), ())
+        # 语料中的卡片不含 dialog_*；原 fake 继续覆盖同名资源和真实外层弹窗的区别。
+        synthetic = _inline_card_xml()
+        from actions.boss.navigation import _classify_ui
+
+        self.assertEqual(
+            _classify_ui("com.hpbr.bosszhipin", snapshot[1], synthetic).kind, PageKind.CHAT,
+        )
+        self.assertEqual(dialog_candidates(synthetic), ())
 
     def test_inline_card_with_real_outer_dialog_stays_dialog(self) -> None:
         """内嵌卡片与真实最外层提醒并存时仍按弹窗识别。"""
@@ -647,16 +693,15 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual([call[0] for call in device.calls].count("tap"), 2)
 
     def test_open_messages_returns_from_chat_with_one_back_and_no_tab_tap(self) -> None:
-        """聊天页回退一次并读取消息列表后停止，不再次按BACK。"""
+        """真实聊天/消息列表层级由原 fake 驱动回退一次，确认列表后不再点击或回退。"""
 
+        chat = _replay_snapshot(
+            self, "unread_visual", "515b3de569226208", "capture",
+            fallback_activity=".chat.single.activity.ChatRoomActivity",
+        )
+        listing = _replay_snapshot(self, "cleanup_delete", "d5c05195039c4760", "before")
         with tempfile.TemporaryDirectory() as log_dir:
-            trace, device = _trace_device(
-                log_dir,
-                [
-                    ("com.hpbr.bosszhipin", ".ChatActivity", _chat_xml()),
-                    ("com.hpbr.bosszhipin", ".MainActivity", _messages_xml()),
-                ],
-            )
+            trace, device = _trace_device(log_dir, [chat, listing])
             page = BossActions(device).open_messages(timeout_s=2.0)
 
         self.assertEqual(page.kind, PageKind.MESSAGES)
@@ -1452,9 +1497,11 @@ class ChatShortcutLocatorTests(unittest.TestCase):
                 "</hierarchy>"
             )
 
+        snapshot = _replay_snapshot(self, "unread_visual", "515b3de569226208", "capture")
+        # 真实帧覆盖三入口可执行；请求中、已交换/已发送与重复标签仍由原 fake 覆盖。
         cases = (
             (
-                xml("换电话", "换微信", "发简历"),
+                snapshot[2],
                 {"phone": "executable", "wechat": "executable", "resume": "executable"},
             ),
             (

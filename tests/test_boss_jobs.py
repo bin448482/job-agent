@@ -6,6 +6,7 @@ import json
 import tempfile
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -14,10 +15,30 @@ from actions.boss.jobs import JobRef, open_job, read_job_detail, read_job_list, 
 from actions.boss.types import BossActionError
 from actions.device.interface import ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
+from tests.replay.conversation_fixtures import catalog_frames, frame_xml
 
 
 _PACKAGE = "com.hpbr.bosszhipin"
 _RID = f"{_PACKAGE}:id/"
+
+
+def _replay_xml(test_case: unittest.TestCase, *frames: tuple[str, str]) -> list[str]:
+    """按 B1 producer/阶段读取本机 XML；缺前台由原 fake 提供，不冒充严格回放。"""
+
+    indexed = {
+        frame["frame_id"]: (run, frame) for run, frame in catalog_frames(test_case)
+    }
+    result = []
+    for frame_id, phase in frames:
+        test_case.assertIn(frame_id, indexed, f"fixture={frame_id} reason=fixture_missing")
+        run, frame = indexed[frame_id]
+        test_case.assertEqual(run["producer"], "b1_open")
+        test_case.assertEqual(frame["boundary"]["phase"], phase)
+        test_case.assertEqual(run["device_profile"], {"width": 1080, "height": 2400})
+        xml = frame_xml(frame)
+        ET.fromstring(xml)
+        result.append(xml)
+    return result
 
 
 def _text_node(resource_id: str, text: str, *, bounds: str | None = None) -> str:
@@ -228,6 +249,24 @@ class BossJobsTests(unittest.TestCase):
     def test_read_job_list_returns_visible_fields_and_unknown_missing_values(self) -> None:
         """只返回视口卡片，保留未知来源字段而不把 bounds 当职位身份。"""
 
+        (xml,) = _replay_xml(self, ("e435190da0614144", "before"))
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, replay_device = self._actions(log_dir, [xml])
+            replay = read_job_list(actions, deadline=time.monotonic() + 3, operation_id="op-replay")
+        self.assertEqual(replay.status, "ready")
+        self.assertEqual(replay.scope, "current_viewport")
+        self.assertEqual(replay.source, JobsSource.RECOMMENDED)
+        self.assertEqual(len(replay.items), 4)
+        # 第四张真实卡片只露出公司/职位，没有 recruiter；不推断隐藏字段或稳定 ID。
+        clipped = replay.items[-1]
+        self.assertIsNone(clipped.ref.recruiter)
+        self.assertIn("recruiter", clipped.missing_fields)
+        self.assertIsNone(clipped.ref.stable_id)
+        self.assertFalse(hasattr(clipped.ref, "bounds"))
+        self.assertEqual(clipped.unresolved_fields, ("location", "experience", "education"))
+        self.assertEqual(set(replay_device.parents), {"op-replay"})
+
+        # 语料的职位卡都有薪资，且只含推荐来源；缺薪资/附近来源仍用原合成形态。
         with tempfile.TemporaryDirectory() as log_dir:
             actions, device = self._actions(
                 log_dir, [_list_xml((_card("合成工程师", salary=""),))]
@@ -258,6 +297,21 @@ class BossJobsTests(unittest.TestCase):
     def test_read_job_list_normalizes_card_badge_recruiter_role_and_company_label(self) -> None:
         """列表徽标、招聘者角色与“客户公司：”标签不应造成身份与详情不一致。"""
 
+        (xml,) = _replay_xml(self, ("e435190da0614144", "before"))
+        raw_recruiter = next(
+            node.get("text", "") for node in ET.fromstring(xml).iter()
+            if node.get("resource-id", "").endswith("/tv_employer")
+            and "人才经纪人" in node.get("text", "")
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, _ = self._actions(log_dir, [xml])
+            replay = read_job_list(actions, deadline=time.monotonic() + 3, operation_id="op-replay")
+        expected_contact = raw_recruiter.split("·", 1)[0].strip()
+        self.assertTrue(any(
+            item.ref.recruiter == expected_contact for item in replay.items
+        ), "fixture=e435190da0614144 reason=recruiter_role_not_normalized")
+
+        # 语料无“客户公司：”前缀及 &@ 徽标组合，原合成输入继续验证这两项归一。
         with tempfile.TemporaryDirectory() as log_dir:
             actions, _ = self._actions(
                 log_dir,
@@ -323,35 +377,36 @@ class BossJobsTests(unittest.TestCase):
             self.assertFalse(any(name == "swipe" for name, _ in device.calls))
 
     def test_open_job_relocates_by_identity_then_verifies_partial_detail(self) -> None:
-        """按身份唯一定位而非卡片序号点击，并在详情中关联同一操作。"""
+        """真实 before/after 回放唯一重定位；同帧复读不宣称滚动进展或详情完整。"""
 
+        before, after = _replay_xml(
+            self, ("e435190da0614144", "before"), ("00753a73489757b6", "after"),
+        )
         with tempfile.TemporaryDirectory() as log_dir:
-            actions, device = self._actions(
-                log_dir,
-                [
-                    _list_xml((_card("目标职位"), _card("其他职位", bounds="[0,600][1080,1000]"))),
-                    _detail_xml(title="目标职位", description="合成描述甲乙丙"),
-                    _detail_xml(title="目标职位", description="丙丁戊", include_title=False),
-                ],
-                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
-            )
+            # b1_open 缺前台记录，沿用 fake 的 BOSS 前台；只迁移 XML，不补造实机元数据。
+            actions, device = self._actions(log_dir, [before, after])
             reference = read_job_list(
-                actions, deadline=time.monotonic() + 3, operation_id="op-read"
+                actions, deadline=time.monotonic() + 3, operation_id="op-read",
             ).items[0].ref
             detail = open_job(
-                actions, reference, deadline=time.monotonic() + 3, operation_id="op-open"
+                actions, reference, deadline=time.monotonic() + 3, operation_id="op-open",
             )
 
         taps = [args for name, args in device.calls if name == "tap"]
         self.assertEqual(len(taps), 1)
-        self.assertEqual(taps[0][:2], (540, 400))
+        # e435190da0614144 第一行公司控件 [55,544][413,596] 的中心；保留既有几何断言。
+        self.assertEqual(taps[0][:2], (234, 570))
         self.assertTrue(detail.scroll_attempted)
-        self.assertTrue(detail.scroll_changed)
+        self.assertFalse(detail.scroll_changed)
         self.assertEqual(detail.completeness, "partial")
         self.assertIn("no_end_of_content_evidence", detail.completeness_evidence)
         self.assertIsNone(detail.expanded)
-        self.assertEqual(detail.ref.title, "目标职位")
-        self.assertEqual(detail.description, "合成描述甲乙丙丁戊")
+        self.assertTrue(detail.ref == reference, "fixture=00753a73489757b6 reason=detail_identity")
+        description = next(
+            node.get("text") for node in ET.fromstring(after).iter()
+            if node.get("resource-id", "").endswith("/tv_description")
+        )
+        self.assertTrue(detail.description == description, "fixture=00753a73489757b6 reason=description")
         self.assertEqual(set(device.parents), {"op-read", "op-open"})
 
     def test_open_job_scrolls_clipped_bottom_card_into_view_before_tap(self) -> None:
@@ -404,19 +459,28 @@ class BossJobsTests(unittest.TestCase):
         self.assertEqual(detail.missing_fields, ("location",))
 
     def test_read_job_detail_derives_company_from_header_when_missing(self) -> None:
-        """真机详情页缺少 tv_com_name 时，从 tv_boss_title 前段取公司名。"""
+        """真实详情缺少 tv_com_name 时，采用招聘者标题中公司段，保持 partial。"""
 
+        (xml,) = _replay_xml(self, ("ea9c848de334684d", "after"))
+        root = ET.fromstring(xml)
+        self.assertFalse(any(
+            node.get("resource-id", "").endswith("/tv_com_name") for node in root.iter()
+        ))
+        header = next(
+            node.get("text", "") for node in root.iter()
+            if node.get("resource-id", "").endswith("/tv_boss_title")
+        )
+        self.assertIn("•", header)
+        expected_company = header.split("•", 1)[0].strip()
+        self.assertTrue(expected_company)
         with tempfile.TemporaryDirectory() as log_dir:
-            actions, _ = self._actions(
-                log_dir,
-                [_detail_xml(company_from_header=True)],
-                [".BossJobPagerActivity"],
-            )
+            actions, _ = self._actions(log_dir, [xml], [".BossJobPagerActivity"])
             detail = read_job_detail(
-                actions, deadline=time.monotonic() + 3, operation_id="op-detail"
+                actions, deadline=time.monotonic() + 3, operation_id="op-detail",
             )
 
-        self.assertEqual(detail.ref.company, "合成公司")
+        self.assertTrue(detail.ref.company == expected_company, "fixture=ea9c848de334684d reason=header_company")
+        self.assertEqual(detail.completeness, "partial")
 
     def test_open_job_rejects_duplicate_or_unavailable_identity_without_tapping(self) -> None:
         """重复身份及缺少身份线索均停止在列表，不用旧 bounds 或序号猜测。"""
@@ -645,55 +709,42 @@ class BossJobsTests(unittest.TestCase):
         self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
 
     def test_open_job_writes_paired_click_evidence_when_requested(self) -> None:
-        """可选取证按操作 ID 和点击次数保存点击前后 XML、截图、矩形与点击点。"""
+        """真实点击前后层级写入同次取证；矩形对应被点击职位与公司区域。"""
 
+        before, after = _replay_xml(
+            self, ("e435190da0614144", "before"), ("00753a73489757b6", "after"),
+        )
         with tempfile.TemporaryDirectory() as log_dir:
-            actions, device = self._actions(
-                log_dir,
-                [
-                    _list_xml((
-                        _interact_card(
-                            "取证职位",
-                            row_bounds="[0,2000][1080,2350]",
-                            company_bounds="[40,2050][500,2110]",
-                        ),
-                    )),
-                    _detail_xml(title="取证职位", description="合成描述甲乙丙"),
-                    _detail_xml(title="取证职位", description="丙丁戊", include_title=False),
-                ],
-                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
-            )
+            actions, device = self._actions(log_dir, [before, after])
             ref = read_job_list(
-                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref",
             ).items[0].ref
             open_job(
                 actions, ref, deadline=time.monotonic() + 3,
                 operation_id="op-open", evidence_dir=log_dir,
             )
             evidence_dir = Path(log_dir)
-
             payload = json.loads(
                 (evidence_dir / "op-open-attempt1.json").read_text(encoding="utf-8")
             )
-            annotation = (evidence_dir / "op-open-attempt1-before.html").read_text(
-                encoding="utf-8"
-            )
-            before_xml = (evidence_dir / "op-open-attempt1-before.xml").read_text(
-                encoding="utf-8"
-            )
+            annotation = (evidence_dir / "op-open-attempt1-before.html").read_text(encoding="utf-8")
+            saved_before = (evidence_dir / "op-open-attempt1-before.xml").read_text(encoding="utf-8")
+            saved_after = (evidence_dir / "op-open-attempt1-after.xml").read_text(encoding="utf-8")
             self.assertTrue((evidence_dir / "op-open-attempt1-before.png").is_file())
-            self.assertTrue((evidence_dir / "op-open-attempt1-after.xml").is_file())
             self.assertTrue((evidence_dir / "op-open-attempt1-after.png").is_file())
 
         self.assertEqual(payload["operation_id"], "op-open")
         self.assertEqual(payload["attempt"], 1)
         self.assertEqual(payload["outcome"], "opened")
-        self.assertEqual(payload["card_bounds"], [0, 2000, 1080, 2350])
-        self.assertEqual(payload["target_bounds"], [40, 2050, 500, 2110])
-        self.assertEqual(payload["container_bounds"], [0, 100, 1080, 2218])
-        self.assertEqual(payload["tap"], [270, 2080])
-        self.assertIn("left:270px", annotation)
-        self.assertIn("取证职位", before_xml)
+        # 几何来自 e435190da0614144：第一行、其公司控件、职位列表容器与公司中心。
+        self.assertEqual(payload["card_bounds"], [0, 388, 1080, 896])
+        self.assertEqual(payload["target_bounds"], [55, 544, 413, 596])
+        self.assertEqual(payload["container_bounds"], [0, 388, 1080, 2356])
+        self.assertEqual(payload["tap"], [234, 570])
+        self.assertIn("left:234px", annotation)
+        self.assertTrue(saved_before == before, "fixture=e435190da0614144 reason=before_evidence")
+        self.assertTrue(saved_after == after, "fixture=00753a73489757b6 reason=after_evidence")
+        self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
 
     def test_open_job_accepts_client_company_label_and_agency_recruiter_role(self) -> None:
         """列表“姓名 · 人才经纪人”与详情姓名同人；详情“客户公司：”标签不作为公司名。"""
