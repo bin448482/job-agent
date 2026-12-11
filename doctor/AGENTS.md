@@ -1,5 +1,7 @@
 # doctor/ 模块指南
 
+2026-12-11 已删除运行观察器；本模块继续提供环境检查、修复及 ADB/数据库/工作流诊断。
+
 ## 职责
 
 只读环境检查与安全的本地初始化修复：Python、仓库根、`.env`、ADB、设备、数据库文件/schema/权限、trace 目录、核心模块导入，以及默认包含的未读 HR 共享预检。doctor 不安装 Python/ADB、不修改 PATH、不安装手机应用、不切换输入法、不覆盖已有配置或数据库。
@@ -13,9 +15,7 @@
 - `workflow_check.py`：工作流追踪诊断占位报告；真实工作流状态以业务表查询和运行记录为准。
 - `fixer.py`：幂等常规修复，以及未读工作流缺失模板初始化（空事实画像、不覆盖已有文件）。
 - `runtime.py`：按阶段、稳定错误码、副作用可能性和本轮次数对白名单运行期读取故障分类；不执行检查、ADB/UI 命令或修复。
-- `monitor.py`：`doctor monitor` 只读观察器；读取 `workflows.monitor.Journal` 写入的 `data/logs/monitor/<operation_id>.jsonl`，按 operation ID 或 `--latest`（不区分 workflow）选择一次运行，汇总阶段、活跃节点/分支、在途 LLM、最近步骤、耗时分布、并行时间线与错误。统一归约输出八类字段：`health`、`activity`、`progress`、`workflow_summary`、`primary_issue`、`issues`、`basis`、`next_action`；四个工作流按 `SUMMARY_COUNTS` 白名单归约。`activity` 由 node/phase/step/action/llm 的成对事件归一，未闭合活动优先；清理的 `open_messages`、`filter_apply`、`seek_oldest`、`scan.screen`、`reserve`、`delete.start`、`delete.result`、`guard.stop` 作为单次点事件映射为 `step` 活动，重复出现的 `candidate` 不计入活动。清理诊断按有效 action 短哈希去重 `candidate`，并将候选分类、`delete.start`/`delete.result` 终态与 summary 中的 eligible/deleted/not_performed/unknown/scan_complete/audit_failed 计数交叉核对；身份不完整候选逐行计数，审计汇总不等于逐目标审计独立核验。文本按五段输出：健康、活动、进度、工作流摘要、首要问题/依据/下一步。保留最近步骤 `reason`/`count`、无 node 时阶段回退、耗时与原因分布；`--follow` 实时刷新、运行结束退出，`--stop-request` 只写停止哨兵。只读，不写业务库、不操作设备、不调用模型，输出不含正文/姓名/身份哈希/证据路径/本机路径/凭据。
 
-跨工作流运行摘要与各工作流业务归约的统一方案见 `docs/工作流运行监控诊断实施方案.md`；阶段 A 通用合同、四工作流归约与 summaries 已实现并经离线合成回归，未做实机验收。观察器只读取脱敏 journal，不将归约结论当作设备事实或业务验收结果。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 
@@ -47,7 +47,6 @@ python -m cli doctor check --workflow unread-messages [--profile PATH] --json
 python -m cli doctor check --workflow unread-messages --no-probe-llm --json
 python -m cli doctor check --probe-llm --json
 python -m cli doctor fix --workflow unread-messages --json
-python -m cli doctor monitor [--operation ID | --latest] [--follow] [--format text|json] [--summary] [--stop-request] [--steps N]
 ```
 
 `doctor adb` 只复用共享只读检查并报告 `adb.binary`、`adb.server`、`adb.devices`；server 探测不启动服务，无设备/多设备/`unauthorized`/`offline` 均为失败。
@@ -76,7 +75,6 @@ python -m cli doctor check --json
 
 ## 已知限制
 
-2026-12-09 monitor 显示补齐：`build_report` 的 `recent_steps` 增加 `reason`/`count`，`current_stage` 在无 node 事件时回退到最近有意义事件（`scan.screen count=N`/`candidate`/`delete.start` 等），头部新增 `elapsed_ms`/`last_event_age_ms`，并新增 `reason_distribution`（按 `(event,status,reason)` 汇总候选事件，文本最多 6 行）。只读消费现有 `workflows.monitor` 字段，不改事件格式、`--follow` 间隔或退出条件（仍以 `run.end` 退出）；输出仍不含正文/姓名/路径。
 
 2026-12-09 无窗口 adb：`checks.py` 的 `_execute` 统一为 adb 子进程增加 `creationflags=CREATE_NO_WINDOW`（仅 Windows，`_adb_subprocess_kwargs()` 提供），`doctor check`/`doctor adb` 的 adb 调用不再闪出控制台窗口；命令参数、超时、返回结果与退出码不变。`fixer.py` 的 `start-server` 自动修复仍直接调用 `_effective_runner`，未在本次允许范围内修改。
 

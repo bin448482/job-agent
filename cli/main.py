@@ -68,8 +68,8 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         "subcommand",
         nargs="?",
         default="status",
-        choices=["status", "adb", "database", "workflow", "check", "fix", "monitor"],
-        help="check/fix 检查修复；status/adb/database/workflow 诊断；monitor 观察运行日志（默认：status）",
+        choices=["status", "adb", "database", "workflow", "check", "fix"],
+        help="check/fix 检查修复；status/adb/database/workflow 诊断（默认：status）",
     )
     doctor_parser.add_argument(
         "--format",
@@ -88,13 +88,6 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         choices=["unread-messages"],
         help="附加指定工作流的共享启动预检；fix 仅初始化该工作流缺失的模板",
     )
-    # doctor monitor：只读观察运行事件日志；不写业务库、不操作设备、不调用模型。
-    doctor_parser.add_argument("--operation", help="doctor monitor：按 operation ID 选择一次运行")
-    doctor_parser.add_argument("--latest", action="store_true", help="doctor monitor：选择最近一次运行")
-    doctor_parser.add_argument("--follow", action="store_true", help="doctor monitor：边运行边刷新，进程结束自动退出")
-    doctor_parser.add_argument("--summary", action="store_true", help="doctor monitor：显示各阶段与并行分支耗时分布")
-    doctor_parser.add_argument("--stop-request", action="store_true", help="doctor monitor：写入停止哨兵，请求后续动作停止")
-    doctor_parser.add_argument("--steps", type=int, default=8, help="doctor monitor：文本视图显示的最近步骤数（默认：8）")
 
     # query
     query_parser = subparsers.add_parser("query", help="数据查询工具")
@@ -150,9 +143,6 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         command.add_argument("item", nargs="?", help="精确 item_id 或 conversation_key")
         command.add_argument("--serial", help="绑定 Android 设备 serial")
         command.add_argument("--max-seconds", default="90", help="本次总预算秒数（默认 90）")
-        group = command.add_mutually_exclusive_group()
-        group.add_argument("--monitor", action="store_true", help="在 stderr 跟随脱敏运行事件")
-        group.add_argument("--quiet", action="store_true", help="关闭监控提示")
         if subcommand == "verify":
             command.add_argument("--all", action="store_true", help="串行核对所有 pending 待办会话")
         else:
@@ -259,15 +249,6 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     workflow_parser.add_argument(
         "--evidence-dir",
         help="可选：保存 open_job 同一次点击前后截图/XML、目标矩形和点击点；建议放在忽略的 data/acceptance 下",
-    )
-    monitor_group = workflow_parser.add_mutually_exclusive_group()
-    monitor_group.add_argument(
-        "--monitor", action="store_true",
-        help="在 stderr 实时逐行打印本次运行的阶段/步骤/动作/LLM 事件（stdout 仍为单行 JSON）",
-    )
-    monitor_group.add_argument(
-        "--quiet", action="store_true",
-        help="关闭每次运行默认写入 stderr 的 doctor monitor 观察命令提示",
     )
     workflow_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式（默认：text）")
     workflow_parser.set_defaults(handler=workflow_command)
@@ -406,9 +387,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.subcommand, json_output=json_output, workflow=args.workflow,
                 probe_llm=args.probe_llm, profile_path=getattr(args, "profile", None),
             )
-        if args.command == "doctor" and args.subcommand == "monitor":
-            # 只读观察运行日志：不需要 .env/Settings，先于配置加载返回。
-            return doctor_command(args)
 
         if args.command == "inbox":
             from .commands.inbox import inbox_failure

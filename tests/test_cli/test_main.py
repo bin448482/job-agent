@@ -110,26 +110,6 @@ class TestArgumentParser(unittest.TestCase):
         self.assertEqual(args.serial, "serial-1")
         self.assertEqual(args.evidence_dir, "data/acceptance/demo")
 
-    def test_workflow_monitor_and_quiet_default_off_and_parse(self):
-        """--monitor 与 --quiet 默认关闭，可分别显式开启。"""
-        default = self.parser.parse_args(["workflow", "new-jobs", "--serial", "synthetic"])
-        self.assertFalse(default.monitor)
-        self.assertFalse(default.quiet)
-        self.assertTrue(self.parser.parse_args(
-            ["workflow", "new-jobs", "--serial", "synthetic", "--monitor"],
-        ).monitor)
-        self.assertTrue(self.parser.parse_args(
-            ["workflow", "new-jobs", "--serial", "synthetic", "--quiet"],
-        ).quiet)
-
-    def test_workflow_monitor_and_quiet_are_mutually_exclusive(self):
-        """--monitor 与 --quiet 同时给出时解析阶段报参数错误。"""
-        with patch("sys.stderr", new_callable=StringIO):
-            with self.assertRaises(SystemExit):
-                self.parser.parse_args([
-                    "workflow", "new-jobs", "--serial", "synthetic",
-                    "--monitor", "--quiet",
-                ])
 
     def test_cleanup_dry_run_option_is_explicit_and_defaults_false(self):
         """cleanup 接受显式 dry-run，未传入时不能默认开启只读模式。"""

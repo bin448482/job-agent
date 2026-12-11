@@ -1,5 +1,7 @@
 # llm/ 目录索引
 
+2026-12-11 已移除 JSON 客户端和视觉审核的 observer 参数及事件回调；请求体、响应校验、模型选择与稳定错误码保留。画像抽取及工作流语义/视觉适配器同步移除透传。
+
 2026-12-11 LLM 请求显式携带 `User-Agent: job-agent/1.0`：兼容服务的 Cloudflare 会以 `Error 1010: browser_signature_banned` 拒绝默认 `Python-urllib` UA；doctor 探针、HR 决策与视觉审核因此统一走同样的应用 UA，避免把客户端指纹误判为被封禁浏览器。诊断结论来自真实 HTTP 403 与自定义 UA 的 200 对照，不改变端点、模型或凭据。
 
 `client.request_json` 支持按单次调用覆盖模型；未读顶部入口的事后联合确认在第一次失败后最多重试一次，两次均使用主模型，不覆盖模型；连通性由启动合成探针检查。此前置结构判定、点击后确认框与动作核验合同不变。
@@ -13,7 +15,7 @@
 unread_filter 的 unfiltered_badge_check 阶段审核全部列表中的会话行未读角标。只有 filter_unapplied 与 present 一致才能放行。
 
 - `schemas.py`：Pydantic v2 请求、输出、画像事实投影、独立等待话术及 UI 异常恢复合同。`ProfileFact` 新增可选 `section`（summary/education/experience/project/skill/award/other）与 `order`（≥0），仅用于本地 HTML 简历的分组与排序，不进入模型投影、不参与指针事实判定，投影上限与行为不变。画像事实带 `kind=fact|transfer`：`fact` 是直接事实，`transfer` 是本人确认的“相近经历可迁移”表述，二者都只在 `handling=answerable` 时投影。`Profile` 另有可选 `new_job_greeting`（≤500 字符、strip 后非空、不含换行），它是新职位批次固定招呼的覆盖值，不参与语义投影。`Profile` 还有可选 `salary_floor_k`（正整数或未设置，`<=0`、小数、字符串、布尔均被严格合同拒绝，`repr` 隐藏）：它是写在本机画像里的薪资底线约束，只在程序侧用于“岗位区间上限低于底线”的判断，不进入模型请求、事实投影、可答事实计数或任何日志；真实数值只留在忽略的本机画像。UI 恢复请求只承载有界页面证据和候选，恢复计划只含异常类型、已提供候选 ID 和枚举恢复意图；无安全候选时允许 `candidate_id=null` 且意图为 `stop`，程序必须零点击暂停。
-- `client.py`：OpenAI-compatible JSON 请求；按调用方 Pydantic 响应模型生成 JSON Schema 并随系统消息传递，保留 `json_object` 兼容模式；可选 PNG 以标准 `image_url` data URL 与 JSON 文本一起放入同一条 user 消息，仅接受带标准 PNG 签名且不超过 4 MiB 的输入；另负责重复键拒绝、外层响应 256 KiB 和模型正文 16 KiB 的独立限制、单个完整 JSON 围栏处理和稳定错误码。`request_json` 另有可选 `observer=None, stage=None`：`observer` 提供 `emit(event, **fields)`（`workflows.monitor.Journal` 即满足），围绕真实传输发出 `llm.request`/`llm.response`/`llm.error`（模型名、耗时、HTTP/稳定错误码、系统提示词 sha256 前缀、消息数与图片字节），任何 emit 异常都被吞掉；默认 `None` 保持既有签名与行为不变。`hr_decision.py`/`visual_review.py` 已把 `observer`/`stage` 透传到调用点。
+- `client.py`：OpenAI-compatible JSON 请求；按调用方 Pydantic 响应模型生成 JSON Schema 并随系统消息传递，保留 `json_object` 兼容模式；可选 PNG 以标准 `image_url` data URL 与 JSON 文本一起放入同一条 user 消息，仅接受带标准 PNG 签名且不超过 4 MiB 的输入；另负责重复键拒绝、外层响应 256 KiB 和模型正文 16 KiB 的独立限制、单个完整 JSON 围栏处理和稳定错误码。
 - `preflight.py`：画像加载与脱敏校验、事实权限/指针/大小投影、提示词版本/哈希检查，以及共享配置/画像隐私预检和固定合成模型连通性探针。
 - `resume_html.py`：`render_resume_html(profile: Profile, *, template="default") -> str` 纯函数，用标准库转义和集中内联样式表 `_TEMPLATE_STYLES` 生成确定性的单文件中文 HTML，不执行文件/网络/LLM/DB 操作。default 保留旧输出字节；timeline 为时间轴单栏，modern 以 CSS 双栏将 education/skill/award（含认证）放侧栏，新样式采用 A4、雅黑/苹方/思源黑字体栈、约 1.7 行高和左对齐。新增版式只需增加样式项，共用 HTML 头和正文合同；未知参数抛 `ValueError("resume_template_unknown")`。文档顺序固定为 summary、education、experience、project、skill、award、other，未指定 section 归 other；板块内按 order 稳定排序，None 排最后。只展示 answerable 且非指针事实，不套用模型投影去重或条数/字符上限；空板块省略、topic/text 转义，无脚本、外链或外部字体，不虚构姓名/联系方式。检查：`python -m unittest tests.test_llm_resume_html -v`；合成画像验证不承诺浏览器打印或 ATS 实测效果。
 - `resume_data.py`：严格 `ResumeEntry`/`ResumeData` JSON 合同、profile 到交换层投影、事实转换、稳定 ID 差异、补充问题及 profile 更新。只投影 answerable 非指针事实；更新接口接收 `old_data` 和 `new_data`，新增追加、同 ID 更新、仅旧快照移除项退役为 `internal_only`，其余 profile facts 保留；所有应用 bump revision，未确认项降为 `needs_human`。重复 ID、超过 500 条、缺少确认时间有稳定错误；JSON 是可重建交换副本，profile 仍是唯一长期事实源。联系方式校验复用 Profile 合同；不执行文件写入、消息发送或设备操作。

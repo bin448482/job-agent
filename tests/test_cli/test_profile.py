@@ -504,7 +504,7 @@ class ProfileCliTests(unittest.TestCase):
                     patch("sys.stderr", new_callable=StringIO) as stderr:
                 code = main([
                     "workflow", "unread-messages", "--serial", "synthetic",
-                    "--max-seconds", "60", "--db", str(db_path), "--quiet",
+                    "--max-seconds", "60", "--db", str(db_path),
                 ])
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(stdout.getvalue())["pending_fact_questions"], 2)

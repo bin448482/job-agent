@@ -226,7 +226,6 @@ def _review(
     ref: ConversationRef,
     transport: Any,
     prompt_dir: str | Path | None,
-    observer: Any,
 ) -> Any:
     """执行 unread_reply 审核点的一帧审核，并把耗时计入 review_send。"""
 
@@ -242,7 +241,6 @@ def _review(
             target=ref,
             transport=transport,
             prompt_dir=prompt_dir,
-            observer=observer,
         )
     finally:
         clock.add("review_send", start)
@@ -260,14 +258,13 @@ def run_unread_reply(
     transport: Any = None,
     prompt_dir: str | Path | None = None,
     evidence_root: Path | None = None,
-    observer: Any = None,
 ) -> dict[str, Any]:
     """对单个已保存会话完成一次可授权文本回复，返回脱敏状态与阶段耗时。
 
     参数：
     - ``conversation``：会话键或 Inbox item_id，必须在业务库已存在。
     - ``authorize_replies``：默认关闭；未开启时即使有草稿也返回 ``not_authorized``。
-    - ``transport``/``prompt_dir``/``observer``：透传给语义与视觉审核，供离线合成。
+    - ``transport``/``prompt_dir``：透传给语义与视觉审核，供离线合成。
 
     已知限制：先在消息列表当前视口定位；无命中时用有界兜底翻页再判定，仍不补读
     历史；定位不到返回 ``not_found``。发送结果 unknown 保留现场且不重试；同一入站
@@ -424,7 +421,7 @@ def run_unread_reply(
             view, profile, settings, decision_target,
             _disclosure_status(_disclosure_capture(view), profile),
             transport=transport, prompt_dir=prompt_dir,
-            decision_adapter=decide_hr_intent, observer=observer,
+            decision_adapter=decide_hr_intent,
         )
     finally:
         clock.add("decide", start)
@@ -494,7 +491,7 @@ def run_unread_reply(
             review = _review(
                 settings=settings, clock=clock, stage="input_check", frames=[frame],
                 expected_package=expected_package, capture_ref=frame.reference, ref=ref,
-                transport=transport, prompt_dir=prompt_dir, observer=observer,
+                transport=transport, prompt_dir=prompt_dir,
             )
         except Exception:
             return False
@@ -571,7 +568,7 @@ def run_unread_reply(
             settings=settings, clock=clock, stage="send_check",
             frames=[_recast_frame(before, "before", "回复输入后"), after],
             expected_package=expected_package, capture_ref=after.reference, ref=ref,
-            transport=transport, prompt_dir=prompt_dir, observer=observer,
+            transport=transport, prompt_dir=prompt_dir,
         )
     except Exception:
         review = None

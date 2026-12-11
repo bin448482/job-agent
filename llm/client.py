@@ -7,15 +7,13 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import math
 import socket
-import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping
+from typing import Callable, Mapping
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -105,29 +103,6 @@ def parse_json(text: str) -> object:
     )
 
 
-def _notify(observer: Any, event: str, **fields: Any) -> None:
-    """向可选观察者转发一条 llm 事件；缺失或异常时静默忽略。
-
-    观察者只需提供 ``emit(event, **fields)`` 方法（``workflows.monitor.Journal``
-    即满足）。任何异常都必须吞掉，绝不改变业务返回值。
-    """
-
-    if observer is None:
-        return
-    try:
-        emit = getattr(observer, "emit", None)
-        if callable(emit):
-            emit(event, **fields)
-    except Exception:
-        return
-
-
-def _prompt_digest(system_prompt: str) -> str:
-    """返回系统提示词的稳定哈希前缀，用于关联同类请求而不泄露原文。"""
-
-    return hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()[:12]
-
-
 def _encode_png_data_url(image_png: bytes | None) -> tuple[str | None, str | None]:
     """校验 PNG 类型、签名和大小，并编码为 OpenAI-compatible data URL。"""
     if image_png is None:
@@ -164,16 +139,10 @@ def request_json(
     include_task_in_input: bool = False,
     transport: Transport | None = None,
     image_png: bytes | None = None,
-    observer: Any = None,
     stage: str | None = None,
     model: str | None = None,
 ) -> JsonCallResult:
-    """发送 Pydantic 请求和可选 PNG，并返回严格解析的模型 JSON。
-
-    ``observer`` 可选，提供 ``emit(event, **fields)``；收到
-    ``llm.request``/``llm.response``/``llm.error`` 事件（模型名、耗时、HTTP/错误码、
-    提示词哈希前缀、消息/图片大小）。``observer=None`` 时与既有行为完全一致。
-    """
+    """发送 Pydantic 请求和可选 PNG，并返回严格解析的模型 JSON。"""
 
     if not isinstance(system_prompt, str) or not system_prompt.strip():
         return JsonCallResult(error_code="llm_prompt_invalid")
@@ -238,79 +207,51 @@ def request_json(
         "User-Agent": _USER_AGENT,
     }
     endpoint = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
-    image_bytes = len(image_png) if isinstance(image_png, bytes) else 0
-    prompt_digest = _prompt_digest(schema_prompt)
-    _notify(
-        observer, "llm.request", stage=stage, model=selected_model,
-        prompt_sha256_12=prompt_digest, messages_count=2, image_bytes=image_bytes,
-        status="inflight",
-    )
-    call_started = time.monotonic()
 
-    def _elapsed() -> float:
-        """返回本次传输已用时（毫秒），供成功/失败事件共用。"""
-
-        return round((time.monotonic() - call_started) * 1000.0, 3)
-
-    def _error(code: str) -> JsonCallResult:
-        """发送 llm.error 事件并返回稳定错误结果。"""
-
-        _notify(
-            observer, "llm.error", stage=stage, model=selected_model,
-            prompt_sha256_12=prompt_digest, messages_count=2,
-            image_bytes=image_bytes, error_code=code, status="error",
-            duration_ms=_elapsed(),
-        )
-        return JsonCallResult(error_code=code)
 
     try:
         status, response_body = (transport or _urllib_transport)(
             endpoint, headers, request_body, float(timeout_s)
         )
     except (TimeoutError, socket.timeout):
-        return _error("llm_timeout")
+        return JsonCallResult(error_code="llm_timeout")
     except urllib.error.HTTPError:
-        return _error("llm_http_error")
+        return JsonCallResult(error_code="llm_http_error")
     except urllib.error.URLError as error:
         if isinstance(error.reason, (TimeoutError, socket.timeout)):
-            return _error("llm_timeout")
-        return _error("llm_transport_error")
+            return JsonCallResult(error_code="llm_timeout")
+        return JsonCallResult(error_code="llm_transport_error")
     except Exception:
-        return _error("llm_transport_error")
+        return JsonCallResult(error_code="llm_transport_error")
     if isinstance(status, bool) or not isinstance(status, int) or not isinstance(response_body, bytes):
-        return _error("llm_transport_error")
+        return JsonCallResult(error_code="llm_transport_error")
     if status < 200 or status >= 300:
-        return _error("llm_http_error")
+        return JsonCallResult(error_code="llm_http_error")
     if len(response_body) > MAX_ENVELOPE_BYTES:
-        return _error("llm_response_too_large")
+        return JsonCallResult(error_code="llm_response_too_large")
 
     try:
         envelope_data = parse_json(response_body.decode("utf-8"))
     except DuplicateJsonKey:
-        return _error("model_json_duplicate_key")
+        return JsonCallResult(error_code="model_json_duplicate_key")
     except (UnicodeDecodeError, ValueError, RecursionError):
-        return _error("model_json_invalid")
+        return JsonCallResult(error_code="model_json_invalid")
     try:
         envelope = _Envelope.model_validate(envelope_data)
         if not envelope.choices or not envelope.choices[0].message.content:
-            return _error("model_json_invalid")
+            return JsonCallResult(error_code="model_json_invalid")
         content = envelope.choices[0].message.content
         if len(content.encode("utf-8")) > MAX_RESPONSE_BYTES:
-            return _error("llm_response_too_large")
+            return JsonCallResult(error_code="llm_response_too_large")
         # 部分兼容服务会给整个 JSON 加一层 Markdown 围栏。只接受完整单块。
         lines = content.strip().splitlines()
         if len(lines) >= 3 and lines[0] in {"```json", "```"} and lines[-1] == "```":
             content = "\n".join(lines[1:-1])
         decision_value = parse_json(content)
     except DuplicateJsonKey:
-        return _error("model_json_duplicate_key")
+        return JsonCallResult(error_code="model_json_duplicate_key")
     except (ValidationError, TypeError, ValueError, RecursionError):
-        return _error("model_json_invalid")
-    _notify(
-        observer, "llm.response", stage=stage, model=selected_model,
-        prompt_sha256_12=prompt_digest, messages_count=2,
-        image_bytes=image_bytes, status="ok", duration_ms=_elapsed(),
-    )
+        return JsonCallResult(error_code="model_json_invalid")
     return JsonCallResult(value=decision_value)
 
 

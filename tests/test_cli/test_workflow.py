@@ -29,11 +29,9 @@ from database.queries import (
     open_db,
     transaction,
 )
-from workflows import monitor
 from workflows.boss.message_cleanup import (
     SHANGHAI,
     ConversationTime,
-    _target_hash,
     classify_cleanup_candidate,
     cleanup_cutoff,
     cleanup_identity,
@@ -175,14 +173,57 @@ class TestWorkflowCommand(unittest.TestCase):
 
     @patch("cli.commands.workflow.new_jobs_command")
     def test_new_jobs_without_override_preserves_existing_route(self, mock_new_jobs):
-        """new-jobs still reaches its existing handler when no override is supplied."""
-        mock_new_jobs.return_value = 0
-        result = workflow_command(argparse.Namespace(
-            workflow_id="new-jobs", serial="synthetic", db=None,
-        ))
+        """分派保留操作 ID、单行 JSON、业务退出码和设备锁失败返回。"""
 
-        self.assertEqual(result, 0)
-        mock_new_jobs.assert_called_once()
+        from workflows.records import RecordError
+
+        def invoke(args):
+            """用单行合成结果模拟实际命令，验证分派的输入和输出。"""
+
+            print(json.dumps({"operation_id": args.operation_id, "status": "completed"}))
+            return 7
+
+        for case in ("new", "existing", "busy", "lock_error"):
+            with self.subTest(case=case):
+                args = argparse.Namespace(
+                    workflow_id="new-jobs", serial=" synthetic ", db=None,
+                    operation_id="op-existing" if case == "existing" else None,
+                )
+                hold = MagicMock()
+                mock_new_jobs.reset_mock()
+                mock_new_jobs.side_effect = invoke
+                with (
+                    patch("cli.commands.workflow._new_operation_id", return_value="op-generated") as generate,
+                    patch("workflows.records.acquire_device_hold", return_value=None if case == "busy" else hold,
+                          side_effect=RecordError("device_lock_unavailable") if case == "lock_error" else None) as acquire,
+                    patch("sys.stdout", new_callable=StringIO) as stdout,
+                    patch("sys.stderr", new_callable=StringIO) as stderr,
+                ):
+                    result = workflow_command(args)
+
+                expected_id = "op-existing" if case == "existing" else "op-generated"
+                self.assertEqual(args.operation_id, expected_id)
+                self.assertEqual(len(stdout.getvalue().splitlines()), 1)
+                payload = json.loads(stdout.getvalue())
+                self.assertEqual(payload["operation_id"], expected_id)
+                self.assertEqual(stderr.getvalue(), "")
+                acquire.assert_called_once_with("synthetic")
+                if case == "existing":
+                    generate.assert_not_called()
+                else:
+                    generate.assert_called_once_with("new_jobs")
+                if case in {"busy", "lock_error"}:
+                    self.assertEqual(result, 1)
+                    self.assertEqual(payload["status"], "blocked")
+                    self.assertEqual(payload["reason"], "device_busy" if case == "busy" else "device_lock_unavailable")
+                    self.assertEqual(payload["counts"], {})
+                    mock_new_jobs.assert_not_called()
+                    hold.release.assert_not_called()
+                else:
+                    self.assertEqual(result, 7)
+                    self.assertEqual(payload["status"], "completed")
+                    mock_new_jobs.assert_called_once_with(args)
+                    hold.release.assert_called_once_with()
 
 
 class TestUnreadDatabaseOverride(unittest.TestCase):
@@ -1091,17 +1132,6 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
 
     NOW = datetime(2026, 12, 8, 12, 0, tzinfo=SHANGHAI)
 
-    def setUp(self):
-        """把监控事件与停止哨兵隔离到临时目录，避免污染本机忽略目录。"""
-
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.monitor_dir = Path(temporary.name)
-        patcher = patch(
-            "workflows.monitor.default_monitor_root", return_value=self.monitor_dir,
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def _ctx(self, operation_id="op-cleanup-delete"):
         """建立内存业务库与 operation 记录，返回 RunContext。"""
@@ -1753,13 +1783,9 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         # 相对引用不含绝对路径前缀。
         self.assertNotIn(directory, json.dumps(result, ensure_ascii=False))
 
-    def _read_events(self, operation_id="op-cleanup-delete"):
-        """读取本次运行写入临时监控目录的事件。"""
 
-        return monitor.read_events(self.monitor_dir / f"{operation_id}.jsonl")
-
-    def test_candidate_events_are_ordered_and_sanitized(self):
-        """候选级事件候选→预留→删除开始→删除结果有序，且不含身份/正文/路径。"""
+    def test_candidate_deletion_persists_audit(self):
+        """超期候选只删除一次并落库审计，保持未筛选且不恢复筛选。"""
 
         expired = _old_summary("c-old")
         items = [expired]
@@ -1780,41 +1806,18 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         )
 
         self.assertEqual(result["status"], "completed")
-        events = self._read_events()
-        names = [event["event"] for event in events]
-        for required in ("open_messages", "filter_apply", "seek_oldest", "scan.screen",
-                         "candidate", "reserve", "delete.start", "delete.result",
-                         "run.end"):
-            self.assertIn(required, names)
-        self.assertNotIn("restore_filter", names)
-        filter_apply = next(event for event in events if event["event"] == "filter_apply")
-        self.assertEqual(filter_apply["status"], "not_required")
-        self.assertEqual(filter_apply["reason"], "clear_existing_only")
-        seek = next(event for event in events if event["event"] == "seek_oldest")
-        self.assertEqual(seek["count"], 1)
-        self.assertEqual(seek["status"], "bottom")
-        self.assertEqual(seek["reason"], "swipes=4")
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual([ref.contact for ref in actions.delete_calls], ["c-old"])
+        self.assertEqual(actions.filter_calls, [])
+        self.assertEqual(actions.restore_calls, [])
+        rows = self._cleanup_rows(ctx)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["action_result"], "performed")
+        self.assertTrue(rows[0]["action_taken"])
 
-        target = _target_hash(("fields", "Synthetic Company", "c-old"))
-        ordered = [
-            event for event in events
-            if event.get("action") == target
-            and event["event"] in {"candidate", "reserve", "delete.start", "delete.result"}
-        ]
-        self.assertEqual(
-            [event["event"] for event in ordered],
-            ["candidate", "reserve", "delete.start", "delete.result"],
-        )
-        self.assertEqual(ordered[0]["status"], "expired")
-        self.assertEqual(ordered[3]["status"], "deleted")
 
-        raw = (self.monitor_dir / "op-cleanup-delete.jsonl").read_text(encoding="utf-8")
-        for forbidden in ("Synthetic Contact", "Synthetic Company", "Synthetic Job",
-                          "Synthetic preview", str(self.monitor_dir)):
-            self.assertNotIn(forbidden, raw)
-
-    def test_unknown_stop_still_emits_delete_result(self):
-        """删除返回 unknown 时停止整批，但已派发的 delete.result 仍被记录。"""
+    def test_unknown_stop_persists_delete_audit(self):
+        """删除返回 unknown 时停止整批，保留未决审计且不重放。"""
 
         expired = _old_summary("c-old")
         items = [expired]
@@ -1831,73 +1834,14 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
 
         self.assertEqual(result["status"], "stopped")
         self.assertEqual(result["unknown"], 1)
-        results = [
-            event for event in self._read_events()
-            if event["event"] == "delete.result"
-        ]
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["status"], "unknown")
-        self.assertEqual(results[0]["action"], _target_hash(("fields", "Synthetic Company", "c-old")))
+        self.assertEqual(result["deleted"], 0)
+        self.assertEqual(result["reason"], "target_still_present")
+        self.assertEqual([ref.contact for ref in actions.delete_calls], ["c-old"])
+        rows = self._cleanup_rows(ctx)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["action_result"], "unknown")
+        self.assertTrue(rows[0]["action_taken"])
 
-    def test_stop_sentinel_between_deletes_skips_second(self):
-        """哨兵在两条删除之间命中时不再派发第二条，已删除的保留计数。"""
-
-        first = _old_summary("c-1")
-        second = _old_summary("c-2")
-        items = [first, second]
-
-        def stop_after_first(ref):
-            """第一条删除完成后写入停止哨兵，模拟外部停止请求。"""
-
-            monitor.request_stop("op-cleanup-delete", root=self.monitor_dir)
-
-        actions = _FakeCleanupActions(
-            reads=[
-                _list(items, active=False, source="unfiltered", top=True, bottom=True),
-                _list(items, active=False, source="unfiltered", top=True, bottom=True),
-            ],
-            on_delete=stop_after_first,
-        )
-        ctx = self._ctx()
-
-        result = run_message_cleanup_delete(
-            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
-            timeout_s=60, now=self.NOW,
-        )
-
-        self.assertEqual(result["status"], "stopped")
-        self.assertEqual(result["reason"], "stop_requested")
-        self.assertEqual(result["deleted"], 1)
-        self.assertEqual([ref.contact for ref in actions.delete_calls], ["c-1"])
-        events = self._read_events()
-        self.assertTrue(any(event["event"] == "guard.stop" for event in events))
-        starts = [event for event in events if event["event"] == "delete.start"]
-        self.assertEqual(len(starts), 1)
-        self.assertEqual(starts[0]["action"], _target_hash(("fields", "Synthetic Company", "c-1")))
-        self.assertNotEqual(starts[0]["action"], _target_hash(("fields", "Synthetic Company", "c-2")))
-
-    def test_event_write_failure_does_not_change_deletion(self):
-        """事件写入抛错时清理结果与删除计数不受影响。"""
-
-        expired = _old_summary("c-old")
-        items = [expired]
-        actions = _FakeCleanupActions(
-            reads=[
-                _list(items, active=False, source="unfiltered", top=True, bottom=True),
-                _list([], active=False, source="unfiltered", top=True, bottom=True),
-            ],
-        )
-        ctx = self._ctx()
-
-        with patch.object(monitor.Journal, "emit", side_effect=RuntimeError("boom")):
-            result = run_message_cleanup_delete(
-                ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
-                timeout_s=60, now=self.NOW,
-            )
-
-        self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["deleted"], 1)
-        self.assertEqual(len(actions.delete_calls), 1)
 
     def test_delete_reuses_after_snapshot_and_continues_without_rereading(self):
         """删除成功后用动作返回的 after 证据重建视口，不再重读列表并继续下一条。"""

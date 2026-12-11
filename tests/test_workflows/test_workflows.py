@@ -1535,7 +1535,6 @@ class ExchangeEntryTests(unittest.TestCase):
         runtime.actions = MagicMock()
         runtime.actions.tap_chat_shortcut.side_effect = taps
         runtime.ui_recovery = SimpleNamespace(last_evidence_ref="frame-synthetic")
-        runtime.journal = MagicMock()
         node = unread_graph._UnreadGraphNodes(runtime)
         node._capture = MagicMock(side_effect=[
             SimpleNamespace(page=PageState(kind=PageKind.CHAT), ui_xml=self._xml(text))
@@ -1642,7 +1641,6 @@ class ExchangeEntryTests(unittest.TestCase):
         runtime.actions = MagicMock()
         runtime.actions.tap_chat_shortcut.return_value = SimpleNamespace(clicks=1)
         runtime.ui_recovery = SimpleNamespace(last_evidence_ref="frame-synthetic")
-        runtime.journal = MagicMock()
         node = unread_graph._UnreadGraphNodes(runtime)
         label = (
             'resource-id="com.hpbr.bosszhipin:id/mTextView" '
@@ -3152,7 +3150,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
             budget=2, attempts=0, evidence_count=0, evidence_root=Path("synthetic"),
             device_failure_plan=MagicMock(return_value=(None, "recovery_plan_no_action")),
         )
-        runtime.journal = MagicMock()
         state = {
             "target_conversation": self.CONVERSATION_KEY,
             "candidate": unread_graph._summary_payload(row),
@@ -3187,7 +3184,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 decide.assert_called_once()
                 self.assertIn("top_entry_parallel_deferred", node.review_top_entries_parallel(state))
                 self.assertEqual(node.r.ui_recovery.attempts, 0)
-                node.r.journal.emit.assert_not_called()
                 actions.capture_recovery_evidence.assert_not_called()
                 actions.open_conversation.assert_not_called()
                 actions.return_to.assert_not_called()
@@ -3282,9 +3278,8 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 state.update(node.open_capture(state))
                 if eligible:
                     self.assertEqual(unread_graph._route_after_capture(state), "recover")
-                    node.r.journal.emit.assert_called_once_with(
-                        "recover.request", stage="open_capture", reason="timeout",
-                    )
+                    self.assertEqual(state["recover_stage"], "open_capture")
+                    self.assertEqual(state["recover_reason"], "timeout")
                     actions.capture_recovery_evidence.return_value = SimpleNamespace(
                         page=PageState(kind=PageKind.CHAT),
                     )
@@ -3305,7 +3300,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
                     self.assertEqual(unread_graph._route_after_capture(state), "finalize")
                     self.assertIsNone(state.get("recover_stage"))
                     actions.capture_recovery_evidence.assert_not_called()
-                    node.r.journal.emit.assert_not_called()
                 actions.send_text.assert_not_called()
                 actions.delete_conversation.assert_not_called()
 
@@ -4059,7 +4053,6 @@ def _visual_runtime(*, mode="fallback", actions=None, visual=None, counts=None):
         recovery={"filter_restore": {"status": "not_required", "reason": None}},
         max_conversations=None,
         max_seconds=120,
-        journal=None,
     )
 
 

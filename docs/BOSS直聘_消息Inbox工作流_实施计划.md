@@ -68,7 +68,7 @@ unread-messages（设备只读采集）
 - inbox 是数据库读模型，不是手机未读的实时镜像。
 - 设备动作只发生在 `verify` 和 `reply`；`list/show/dismiss` 不碰设备。
 - 发送复用现有未读回复的机械安全合同：全文核验、单击一次、unknown 即停、不重放。
-- `workflows.monitor` 和日志只写计数、状态、不可逆短哈希，不写聊天正文。
+- 2026-12-11 已移除运行监控；设备 trace 与业务审计继续遵循脱敏约束。
 
 ### 3.1 总体流程图
 
@@ -452,7 +452,7 @@ flowchart TD
 
 - 有公司、无公司、同名联系人、预览变化前后、多 pending 同会话。
 - `needs_review / holding_sent / auto_replied / no_reply / reconcile / missing / ambiguous / superseded` 各自推导。
-- `list` 不含正文；`show` 含正文；monitor/journal 不含正文。
+- `list` 不含正文；`show` 含正文。
 - 清理：有 pending 跳过、无 pending 正常、身份不完整保守跳过。
 - 回复：预留一次、重复请求拒绝、unknown 不重放、关闭范围正确。
 
@@ -500,7 +500,7 @@ flowchart TD
 - 未读采集与语义合同见 `BOSS直聘_未读消息工作流_实施计划.md`。
 - B3 定位/打开/发送动作合同见 `BOSS直聘_第二层业务动作_设计说明.md` 和 `actions/boss/AGENTS.md`。
 - 清理联动见 `BOSS直聘_消息清理工作流_实施计划.md`；本方案只增加“跳过 pending 待办”，不改变其他清理规则。
-- 运行监控见 `工作流运行监控诊断实施方案.md`；inbox 只复用其 journal 与脱敏字段。
+- 2026-12-11 已移除运行监控与停止哨兵。
 
 ## 十六、实施接口清单
 
@@ -640,7 +640,7 @@ T9 不实施，不创建 export/apply 接口；`inbox list` 首版默认遵循�
 ## 十七、T7 离线汇合记录（2026-12-10）
 
 - 基线先确认 T1–T6 均已整合至 ced78ae，收尾快进至 main 的 5d516bc；保留已删除旧文档的结果与引用清理。
-- CLI 接入 `inbox verify ITEM|--all --serial SERIAL`、`inbox reply ITEM --text-file PATH --serial SERIAL`，默认总预算 90 秒，支持 `--max-seconds/--monitor/--quiet`；verify 复用 T3，reply 原样复用 T6 入口签名。正文和绝对路径不进入运行 JSON 或 journal，operation_id 与日志一致；`show` 保留唯一 stdout 正文例外。
+- CLI 接入 `inbox verify ITEM|--all --serial SERIAL`、`inbox reply ITEM --text-file PATH --serial SERIAL`，默认总预算 90 秒，支持 `--max-seconds`；verify 复用 T3，reply 原样复用 T6 入口签名。正文和绝对路径不进入运行 JSON，结果保留 operation_id；`show` 保留唯一 stdout 正文例外。
 - 公共 dispatch 使用 `records.acquire_device_hold(serial)`。锁跨同机 CLI 进程、工作树和业务库，覆盖 Inbox 核对/回复、未读、清理、新职位和聊天顶部入口；忙时记录 guard/summary 并立即 device_busy，不等待、不抢占。文件锁不是单 decision 锁，不改变九表；不同主机间排他未承诺。
 - 协调端批准增加 `record_hr_followup_verification`，只更新 pending 的 verification 和 updated_at；其它键、subject/action 字段不变，终态不覆盖。成功 verified 替换旧展示依据；superseded 和外部已答使用既有生命周期入口。未知原因码、无效时间、绝对证据路径或父目录引用拒绝。
 - 身份公式统一为 `database.queries.boss_conversation_key`；精确查询合同不变，清理另经 `cleanup_pending_followup_for_ref` 保留历史同联系人保护。删除 `_legacy_pending_followup_contacts` 后，合成旧 observed 键、无公司无预览、同名多个会话仍被保护；重复视口跳过计数只增一次。

@@ -1,5 +1,7 @@
 # cli/commands 目录指南
 
+2026-12-11 已移除运行监控包装与提示；workflow.py 保留 operation_id 注入和 serial 设备锁，inbox.py 保留业务结果、审计与单行 JSON。
+
 2026-12-11 纯本地 `profile init/import/apply/render/pending` 已离线实施：`init` 从虚构模板建空事实画像（参数式，不覆盖已有）、`import` 将标题合同 Markdown 或 ResumeData JSON 规范为全待确认候选、`apply` 仅经 `--confirm-ids`/`--confirm-all` 写回、`render` 复用 `render_resume_html` 生成派生 HTML、`pending` 复用 `inbox._supplement_questions` 跨会话去重并写回写模板（答案仍经既有 `inbox supplement --answers-file`）。`new-jobs`/`unread-messages`/`unread-reply`/`inbox show` 支持 `--profile`；未读批次结果带 `pending_fact_questions` 并在 stderr 提示。设计见 `docs/job-agent_画像初始化与增量补充_设计说明.md`；合成验证通过，未实机。
 
 2026-12-11 `unread_reply.py` 的正常、not_found 与启动失败结果均包含脱敏 `recover_stage`、`recovery_reason`、`recovery_attempts`。前两项表示尚未解除的恢复请求及稳定触发原因（无请求为 null）；次数来自图内当前目标累计恢复摘要，无尝试为 0。不投影检查点、正文或证据路径；未实机验证。
@@ -8,7 +10,7 @@
 
 2026-12-11：unknown 动作待办沿用 `hr_followup`，list/show 投影 `reason_codes`、动作类型与相对证据引用；verify 仅在对应只读证据成立时关闭 performed，否则保持 pending。dismiss 支持 `--note`（兼容 `--reason`）。离线实现，未实机。
 
-2026-12-10 T7：`inbox.py` 已装配设备核对与单条原文回复，公开 CLI 为 `inbox verify ITEM|--all --serial SERIAL`、`inbox reply ITEM --text-file PATH --serial SERIAL`。verify 复用 T3，记录 verification 展示依据或通过既有生命周期结清；reply 复用 T6，每次重新核对、预留并核验原文出站。正文只出 show，设备结果只有 item/状态/计数/operation_id；失败不回显文件路径或原文。`workflow.py.dispatch_logged` 为 inbox 与四种既有设备工作流共用 serial 文件锁，设备占用立即 device_busy（退出码 1），不等待、不抢占。默认预算 90 秒；支持 monitor/quiet，journal 同 ID 且只记枚举与计数。list/show/dismiss 仍不操作设备，全部 Inbox 命令不调用 LLM。离线已实施，未实机。
+2026-12-10 T7：`inbox.py` 已装配设备核对与单条原文回复，公开 CLI 为 `inbox verify ITEM|--all --serial SERIAL`、`inbox reply ITEM --text-file PATH --serial SERIAL`。verify 复用 T3，记录 verification 展示依据或通过既有生命周期结清；reply 复用 T6，每次重新核对、预留并核验原文出站。正文只出 show，设备结果只有 item/状态/计数/operation_id；失败不回显文件路径或原文。`workflow.py.dispatch_logged` 为 inbox 与四种既有设备工作流共用 serial 文件锁，设备占用立即 device_busy（退出码 1），不等待、不抢占。默认预算 90 秒。list/show/dismiss 仍不操作设备，全部 Inbox 命令不调用 LLM。离线已实施，未实机。
 
 chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与唯一确认控件核实动作。
 
@@ -38,7 +40,7 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 
 `python -m cli inbox list [--status STATUS] [--needs-review] [--since ISO] [--limit N] [--run OPERATION_ID] [--format text|json]` 默认全部有消息记录的会话，按最后观察时间倒序；透传 T1 查询过滤，无默认条数限制。文本按公司+联系人（无公司按联系人）展示组，JSON 保留 `items` 平铺行及 `display_groups.item_ids`；分组只展示，不作为写入目标。两种格式都有 `data_asof` 与“数据来自上次同步，非手机实时未读”，不含问题、上下文或建议草稿。`show ITEM [--format text|json] [--profile PATH]` 按精确 item/conversation key 读取正文、上下文、草稿及原因，`contains_chat_body=true` 明确 stdout 正文例外；披露文本按 `--profile`（缺省当前工作目录的 `llm/profile/profile.local.json`）读取，缺失/非法时展示稳定原因码，不阻断详情。
 
-`python -m cli inbox dismiss ITEM --reason TEXT` 只关闭所选 item 的具体 `followup_id`，不关闭展示组或其他 pending；原因只写本地生命周期审计，不回显 stdout。本次通过 `create_hr_operation`/`finalize_operation` 保存运行始末，结果为单行脱敏 JSON（item、followup_id、counts、operation_id）。所有本地命令只读 `.env` 配置，通过 `open_db(initialize=False, create=False)` 打开既有库，不创建或迁移库；list/show 连接另设 `query_only`，不写业务记录、不保存 journal、不进行设备或 LLM 预检。退出码 0 为完成，2 为参数/配置错误，1 为查无 item、库/查询/审计或待办状态失败；错误不回显输入原文、路径、正文或关闭原因。缺失子命令、必填参数或非法输出格式由 argparse 返回 2。verify/reply 已由 T7 接入设备命令和公共监控。
+`python -m cli inbox dismiss ITEM --reason TEXT` 只关闭所选 item 的具体 `followup_id`，不关闭展示组或其他 pending；原因只写本地生命周期审计，不回显 stdout。本次通过 `create_hr_operation`/`finalize_operation` 保存运行始末，结果为单行脱敏 JSON（item、followup_id、counts、operation_id）。所有本地命令只读 `.env` 配置，通过 `open_db(initialize=False, create=False)` 打开既有库，不创建或迁移库；list/show 连接另设 `query_only`，不写业务记录、不进行设备或 LLM 预检。退出码 0 为完成，2 为参数/配置错误，1 为查无 item、库/查询/审计或待办状态失败；错误不回显输入原文、路径、正文或关闭原因。缺失子命令、必填参数或非法输出格式由 argparse 返回 2。verify/reply 已由 T7 接入设备命令。
 
 `python -m cli inbox supplement [--item ITEM] [--format text|json] [--profile PATH] [--answers-file PATH] [--resume-json PATH]` 默认只读导出问题；`--answers-file` 格式为 `{"answers":[{"fact_id":"...","text":"...","confirmed":true}]}`，选填 `topic/section/order/kind`。confirmed 缺省按 false，答案只接受本次命令生成过的问题键。回写调用 `resume_data_from_profile`/`apply_resume_data`，输出每项 `answerable` 或 `needs_human`，不回显答案；先验证整个新画像和 canonical JSON，再检查备份被 Git 忽略，备份画像、原子写画像与 JSON，JSON 写入失败时恢复画像。导出数据库连接设置 `query_only`，不创建设备、不调用 LLM、不登记 operation 或获取 serial 锁。profile 与答案文件错误不回显路径或内容。回写不更新待办，followup 保持 pending，必须另行 `inbox reply/dismiss`。
 

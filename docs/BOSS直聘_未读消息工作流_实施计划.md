@@ -1,5 +1,7 @@
 # BOSS直聘_未读消息工作流_实施计划
 
+2026-12-11 运行监控、事件日志与停止哨兵已移除；本文 journal 仅指当时既有的历史观测，当前分段耗时继续由结果 JSON 的 phase_timings 提供。
+
 ## 2026-12-11 开头列表不截图与拒绝跳过收尾复用（离线完成，未实机）
 
 本轮根据分派任务提供的真机复测耗时定位两个剩余重复开销：`open_messages` 的列表读取约 10.9 秒，仍采集截图和分析未读角标；拒绝删除跳过后的 `restore_filter` 约 15.4 秒，未取得返回列表时已读取的 listing，而普通收尾恢复约 4.6 秒。本轮未重新操作真机，以下是离线实现与合成验证。
@@ -1141,7 +1143,7 @@ python -m unittest discover -s tests -v
 5. 审计与计数：每次尝试写一行 `workflow_decisions`（`decision_type=rejected_delete`，`subject_type=conversation`，`subject_key=会话键`，`result` 取 performed/not_performed/unknown/not_authorized/skipped_identity_unresolved，`decision_value` 含 `attempt`、可选 `device_operation_id`、相对 `evidence_ref` 与 `reason`）；`SUMMARY_COUNTS["unread_messages"]` 新增 `rejected_deleted`、`rejected_delete_not_performed`、`rejected_delete_unknown`、`rejected_delete_not_authorized`、`rejected_delete_skipped`。未授权与跳过只写审计不计数删除成功；成功与未知按会话终态各计一次。
 6. 路由：`_route_after_decide` 对 `intent=rejected` 返回 `rejected_delete`（优先于 `skip_top_actions`），`_route_after_rejected_delete` 按结果进入 `recover`/`scan_list`/原 `reply`/`finalize`；`recover` 条件边新增 `rejected_delete` 回落。
 
-实现文件：`cli/main.py`（新增 `--authorize-delete-rejected`）、`cli/commands/unread_messages.py`、`workflows/boss/unread_messages.py`、`workflows/boss/unread_graph.py`（`rejected_delete` 节点、`_complete_conversation` 抽取、路由与计数）、`workflows/records.py`（`save_rejected_delete` 审计写入）、`workflows/monitor.py`（计数白名单）。未改 `actions/`、`database/schema.sql`、`llm/` 提示词；未删除本地 `hr_conversations`/`hr_messages`。
+实现文件：`cli/main.py`（新增 `--authorize-delete-rejected`）、`cli/commands/unread_messages.py`、`workflows/boss/unread_messages.py`、`workflows/boss/unread_graph.py`（`rejected_delete` 节点、`_complete_conversation` 抽取、路由与计数）、`workflows/records.py`（`save_rejected_delete` 审计写入）、当时的计数日志层（现已删除）。未改 `actions/`、`database/schema.sql`、`llm/` 提示词；未删除本地 `hr_conversations`/`hr_messages`。
 
 测试（合成假设备/动作/恢复，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `UnreadRejectedDeleteTests`（未授权零删除+`not_authorized`、唯一命中删除一次+计数+继续、身份歧义/缺失零删除+`skipped`、`not_performed` 有界恢复后重试一次成功、恢复被拒/失败不再重试、第二次失败无第三次、`unknown` 零重试停止、审计失败不重试、非拒绝意图永不删除、恢复计划选“删除”候选被程序拒绝）与 `RejectedDeleteRecordTests`（审计行字段与非法结果拒绝）；`tests/test_cli/test_workflow.py` 新增 `TestUnreadDeleteRejectedAuthorization`（参数默认关闭、显式透传、缺省 False）。`python -m unittest discover -s tests -q` 475 项通过；`python -m unittest discover -s tests/test_workflows -q` 60 项通过；`git diff --check` 无错误。
 
@@ -1151,7 +1153,7 @@ python -m unittest discover -s tests -v
 
 背景：自动生成回复只存在于批量未读工作流（扫描列表、采集、补读历史，单会话数分钟）；`locate_message`/`locate_conversation` 只读，`inbox reply` 只能发人工原文。新增单会话入口，复用现有构件完成“按会话键定位→打开→读取当前视口→语义决策→视觉审核→发一次文字→审计”，不扫描列表多屏、不补读历史、不点顶部动作、不删除。
 
-CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conversation_key|item_id> [--db PATH] [--authorize-replies] [--max-seconds N] [--monitor|--quiet]`。`--conversation` 必填；`--authorize-replies` 默认关闭。输出单行 JSON：`status`（`sent|no_reply|not_authorized|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key` 与 `phase_timings`（locate/open/read/decide/review_send/send）。退出码：`sent`/`no_reply`=0，其余业务终态=1，参数/预检/配置错误=2。
+CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conversation_key|item_id> [--db PATH] [--authorize-replies] [--max-seconds N]`。`--conversation` 必填；`--authorize-replies` 默认关闭。输出单行 JSON：`status`（`sent|no_reply|not_authorized|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key` 与 `phase_timings`（locate/open/read/decide/review_send/send）。退出码：`sent`/`no_reply`=0，其余业务终态=1，参数/预检/配置错误=2。
 
 编排（`workflows/boss/unread_reply.py`）：
 
@@ -1246,7 +1248,7 @@ CLI：`python -m cli workflow unread-reply --serial SERIAL --conversation <conve
 
 计时与计数：新增线程安全计数 `visual_review_skipped`（结构确定跳过）与 `visual_review_fallback`（结构未知回退），并进 `SUMMARY_COUNTS["unread_messages"]`；`phase_timings` 增加 `top_entries`（由既有 `@_timed` 记录）、`filter_review`、`scan_wait`。
 
-实现文件：`config/settings.py`、`.env.example`、`workflows/boss/unread_graph.py`、`workflows/monitor.py`。未改 `actions/`、`database/`、`llm/prompts/*`；未删除 `unread_top_entries`、`unread_resume/wechat/phone`、`jobs_action_missing` 视觉点；未放宽 unknown 不重放、只点一次、发送后核验合同。
+实现文件：`config/settings.py`、`.env.example`、`workflows/boss/unread_graph.py`。未改 `actions/`、`database/`、`llm/prompts/*`；未删除 `unread_top_entries`、`unread_resume/wechat/phone`、`jobs_action_missing` 视觉点；未放宽 unknown 不重放、只点一次、发送后核验合同。
 
 测试（合成假设备/模型/视觉，未碰真机）：`tests/test_workflows/test_workflows.py` 新增 `VisualFallbackModeTests`（11 方法：筛选 fallback 跳过 / always 并发审核+暂存列表 / 审核失败丢弃并发列表、聊天页兜底跳过与回退、采集 performed 跳过与 needs_review 回退、串行采集确认跳过、回复 fallback 跳过 send_check 与 always 保留）、`VisualParallelWiringTests`（5 方法：路由三路扇出、真实图连边汇合、LangGraph 工作线程重叠、并行三入口结果被串行节点复用、未授权零动作）与 `VisualReviewModeConfigTests`（2 方法：默认 fallback/覆盖 always、非法值报错）。`python -m unittest discover -s tests/test_workflows -q` 88 项通过；`python -m unittest discover -s tests -q` 480 项通过（该命令因 `tests/test_workflows` 无 `__init__.py` 不收录本包，工作流用例以 `-s tests/test_workflows` 单跑）；`git diff --check` 无错误。
 

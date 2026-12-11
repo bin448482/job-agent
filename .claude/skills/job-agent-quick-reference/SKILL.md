@@ -22,16 +22,13 @@ metadata:
 ~~~text
 python -m cli doctor check
 python -m cli doctor check --workflow unread-messages --json
-python -m cli doctor monitor [--operation ID | --latest] [--follow] [--summary] [--stop-request] [--steps N]
-python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR] [--monitor | --quiet]
-python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--db PATH] [--max-conversations N] [--monitor | --quiet]
-python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N] [--monitor | --quiet]
-python -m cli workflow cleanup --serial SERIAL (--dry-run | --delete) [--max-seconds N] [--monitor | --quiet]
+python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR]
+python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--db PATH] [--max-conversations N]
+python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N]
+python -m cli workflow cleanup --serial SERIAL (--dry-run | --delete) [--max-seconds N]
 ~~~
 
-doctor 是环境检查与运行观察入口。普通 check 默认执行未读工作流共享预检；例行检查不调用模型，只有显式传入 --probe-llm 才发送合成连通性请求。`doctor monitor` 读取 `data/logs/monitor/*.jsonl`，只读观察运行事件；`--operation ID` 或 `--latest` 选择运行，`--follow` 持续刷新，`--summary` 汇总耗时，`--stop-request` 写入停止哨兵（工作流在节点边界响应）。
-
-所有 workflow 都接受 `--max-seconds`；`--monitor` 在 stderr 实时显示脱敏运行事件，`--quiet` 关闭默认输出到 stderr 的 monitor 命令提示，两者互斥。分派日志与该次结果 JSON 使用相同的 `operation_id`，运行前提示 `doctor monitor --latest --follow`，结束后提示按本次 ID 精确跟随；stdout 仍为单行 JSON。
+doctor 是环境检查入口。普通 check 默认执行未读工作流共享预检；未指定工作流的例行检查不调用模型；未读工作流检查默认发送固定合成探针，可通过 --no-probe-llm 关闭。
 
 `new-jobs` 的 `--manual` 表示本次已人工确认，只绕过冷却，日限仍生效。可选 `--evidence-dir DIR` 保存 `open_job` 同次点击前后的截图/XML、目标矩形和点击点，建议放在忽略的 `data/acceptance` 下；默认不启用。
 

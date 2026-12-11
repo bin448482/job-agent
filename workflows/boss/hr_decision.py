@@ -420,13 +420,8 @@ def decide_hr_intent(
     target_message_key: str | None = None,
     prompt_dir: str | Path | None = None,
     profile_path: str | Path | None = None,
-    observer: Any = None,
 ) -> HrDecisionResult:
-    """用 v2 协议生成 HR 语义建议；旧 mapping 签名仍兼容且绝不发送。
-
-    ``observer`` 可选，透传给 ``request_json`` 以记录 ``llm.*`` 监控事件；默认为
-    None，保持既有签名与行为不变。
-    """
+    """用 v2 协议生成 HR 语义建议；旧 mapping 签名仍兼容且绝不发送。"""
 
     if disclosure_status not in {"disclosed", "not_disclosed", "unknown"}:
         return _public_error("input_invalid")
@@ -483,9 +478,10 @@ def decide_hr_intent(
 
     instructions = prompt.text or ""
     for attempt in range(2):
-        call = request_json(settings, instructions, request, response_schema=HrDecisionOutput,
-                            transport=transport, include_task_in_input=True,
-                            observer=observer, stage="hr_decision")
+        call = request_json(
+            settings, instructions, request, response_schema=HrDecisionOutput,
+            transport=transport, include_task_in_input=True, stage="hr_decision",
+        )
         if call.error_code:
             return _public_error(call.error_code)
         try:
@@ -802,7 +798,6 @@ def generate_holding_message(
     *,
     transport: Transport | None = None,
     prompt_dir: str | Path | None = None,
-    observer: Any = None,
 ) -> HoldingMessageResult:
     """单独生成等待话术；输出不合格或调用失败时使用固定模板回退。"""
 
@@ -838,7 +833,6 @@ def generate_holding_message(
         request,
         response_schema=HoldingMessageOutput,
         transport=transport,
-        observer=observer,
         stage="holding_message",
     )
     if call.error_code:

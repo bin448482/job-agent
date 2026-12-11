@@ -1249,7 +1249,6 @@ def review_visual(
     transport: Transport | None = None,
     prompt_dir: str | Path | None = None,
     max_width: int = 720,
-    observer: Any = None,
 ) -> VisualReviewResult:
     """拼制审核图、调用视觉模型并返回校验后的脱敏观察。
 
@@ -1308,7 +1307,6 @@ def review_visual(
         include_task_in_input=True,
         transport=transport,
         image_png=image,
-        observer=observer,
         stage=f"visual:{request.review_point}/{request.stage}",
     )
     if call.error_code:

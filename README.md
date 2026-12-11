@@ -97,7 +97,7 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 
 `reply` 命令即本条授权：UTF-8 文件中的原文及换行保持不变，不追加披露、不二次确认；拒绝空白文本。每次发送重新核对目标入站，只发送一次。成功后将同会话最新入站的 pending 记为 answered，更早片段记为 superseded；未知发送保留审计，不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；`dismiss` 仍可用于人工收尾。
 
-所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90）、`--monitor` 或 `--quiet`，沿用下述监控入口。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是九表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
+所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是九表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
 
 未读 HR 批次入口为 `python -m cli workflow unread-messages --serial SERIAL`。打开未读会话本身已消耗未读状态，因此五类动作默认全部执行：文本回复（`--authorize-replies`）、发简历（`--authorize-resume`）、换微信（`--authorize-wechat`）、换电话（`--authorize-phone`）与明确拒绝（`intent=rejected`）后的手机端会话删除（`--authorize-delete-rejected`）。每个开关都可用对应的 `--no-*` 关闭；关闭后该动作只走既有的决策/审计路径，不产生设备副作用。
 
@@ -129,28 +129,6 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 输出单行 JSON：`status`（`sent|no_reply|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key`、`locate_scans`（目标模式为 0）、`phase_timings` 与 `actions`（resume/wechat/phone/reply 各为 `performed|not_performed|unknown|skipped`）。发送前仍核对同一聊天上下文，发送结果 unknown 不重放；点击次数、身份定位、数字兜底等合同保持不变。该目标模式尚未实机验证。
 
 约束：仍只读取当前可见聊天上下文，不打开其它会话；发送前复用正式图的同上下文核对和发送帧审核。同一入站 `message_key` 已有 `performed` 回复时不重复发送，已有 `pending`/`unknown` 时阻断且不重放。复用九表审计；默认授权及关闭开关均未实机验证。
-
-## 运行监控
-
-每次通过 CLI 运行工作流时，默认会在 stderr 提示两行中文，建议另开一个 CLI 终端运行监控命令跟随本次运行；stdout 仍是工作流自己的单行 JSON，提示不会混入其中。用 `--quiet` 可关闭这两条提示。
-
-```powershell
-# 跟随最近一次运行（启动提示给出的命令）
-python -m cli doctor monitor --latest --follow
-
-# 运行结束后按结果 JSON 里的 operation_id 精确查看（结束提示给出的命令）
-python -m cli doctor monitor --operation OPERATION_ID --follow
-```
-
-常用参数：
-
-- `--latest`：选择最近一次写入的运行，不区分工作流。
-- `--operation ID`：按 `operation_id` 选择本次运行，精确且可复现。
-- `--follow`：持续跟随，进程运行中实时刷新；省略时只打印当前已有事件。
-- `--summary`：输出阶段与耗时汇总，适合运行结束后查看。
-- `--stop-request`：向选中运行写入停止哨兵，工作流在安全断点（例如清理批次两条删除之间）停止并返回 `stop_requested`，已发生的动作保留、不重试。
-
-监控可看到每次运行的阶段、活跃节点/分支、在途与并行 LLM 调用、耗时分布和错误；消息清理批次还会显示候选身份短哈希、是否超期、审计与删除结果。监控是只读的：只记录事件枚举与耗时，不含聊天正文、姓名、联系人或本机路径，也不会改变工作流结果或退出码。
 
 ## 环境检查与测试
 

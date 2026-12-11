@@ -455,7 +455,6 @@ def _device_command(args: Any) -> int:
     from actions.boss import BossActions
     from actions.device import AndroidAdbDevice, TraceContext
     from database.queries import pending_followups_for_conversation
-    from workflows import monitor
     from workflows.boss.inbox_reply import InboxReplyInput, run_inbox_reply
     from workflows.context import RunContext
     from workflows.records import RecordError, create_hr_operation, finalize_operation
@@ -492,7 +491,6 @@ def _device_command(args: Any) -> int:
     created = False
     payload = inbox_failure(subcommand, "workflow_setup_failed", operation_id=operation_id)
     code = 1
-    journal = monitor.current_journal()
     try:
         try:
             connection = open_db(args.settings.db_path, initialize=False, create=False)
@@ -525,15 +523,12 @@ def _device_command(args: Any) -> int:
             trace = TraceContext.create(log_dir=args.settings.trace_log_dir)
             device = AndroidAdbDevice(args.serial.strip(), config=args.settings.to_adb_config(), trace=trace)
             actions = BossActions(device, boss_package=args.settings.boss_package)
-            monitor.note_device_trace(journal, trace)
         for index, item in enumerate(items):
             if ctx.remaining_seconds() <= 0:
                 results.append({"item": item["item_id"], "status": "unverified", "reason": "budget_exhausted", "counts": {}})
                 break
             if index:
                 actions.return_to("messages", timeout_s=ctx.remaining_seconds())
-            if journal is not None:
-                journal.emit("step.start", workflow=workflow, step=subcommand)
             if subcommand == "verify":
                 result = _verify_item(ctx, actions, item)
             else:
@@ -558,8 +553,6 @@ def _device_command(args: Any) -> int:
             results.append(result)
             for key, value in result["counts"].items():
                 counts[key] = counts.get(key, 0) + value
-            if journal is not None:
-                journal.emit("step.end", workflow=workflow, step=subcommand, status=result["status"])
             if result["status"] in {"blocked", "unknown"}:
                 break
         successful = {"verified", "missing", "ambiguous", "superseded"} if subcommand == "verify" else {"sent"}
@@ -589,7 +582,6 @@ def _device_command(args: Any) -> int:
                 code = 1
         if connection is not None:
             connection.close()
-    monitor.emit_summary(journal, workflow, status=payload["status"], reason=payload.get("reason"), counts=payload["counts"])
     return emit_json(payload, code)
 
 

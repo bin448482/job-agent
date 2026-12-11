@@ -2,6 +2,8 @@
 
 2026-12-11 cleanup 计数回归：`test_workflow.py` 新增 1 方法，直接调用 `cleanup._finalize` 验证终态按本 operation 的决定行回填 `action_count`/`decisions_count`，不再保持 0/0。
 
+2026-12-11 删除运行监控专属参数解析用例、监控夹具和停止哨兵/日志失败用例；候选删除及 unknown 停止改为直接断言动作次数、计数和审计，既有 new-jobs 路由方法扩展为 4 个参数场景，覆盖操作 ID 生成/保留、锁释放、设备忙/锁错误的 blocked 返回、单行 JSON、静默 stderr 和业务退出码；profile 合成调用使用现有业务参数。
+
 2026-12-11 `test_workflow.py` 新增 1 个恢复字段投影方法（1 场景），验证 blocked 结果保留恢复阶段/稳定触发原因/次数且不泄露图内正文/路径；扩展既有 sent、not_found 与异常结果方法，验证恢复字段默认 null/null/0。仅合成 CLI，不操作实机或真实模型。
 
 2026-12-11 `inbox dismiss` 新增 `--followup-id N` 精确关闭（离线实施，未实机）：同会话多条 pending 待办绑同一入站时，Inbox item 只投影最新一条，无法用 item 关闭较早的一条。现在 `--followup-id` 走新增只读查询 `database.queries.pending_followup_target`（要求 `hr_followup`/`message`/`pending`），item 与 followup_id 必须且只能给出一个，否则返回 `inbox_dismiss_target_invalid`（退出码 2）；目标非 pending 返回 `inbox_followup_unavailable`（1）。`show` 改为显式要求 item（`inbox_item_required`）。关闭仍走 `resolve_hr_followup` 审计与 operation 终态，不批量、不跨会话。新增 2 个 CLI 测试方法（参数解析、只带 followup_id 关闭且同会话另一条保持 pending）；CLI 112 方法、全量 609 方法（1 既有 skip）、数据库 6 方法通过，`git diff --check` 无错。未实机操作设备，未改业务判定。

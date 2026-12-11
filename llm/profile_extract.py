@@ -53,7 +53,6 @@ def extract_profile_candidates(
     *,
     transport: Any = None,
     prompt_dir: str | Path | None = None,
-    observer: Any = None,
 ) -> ProfileExtractResult:
     """调用受限模型抽取候选，并丢弃数字无原文依据或重复的条目。"""
 
@@ -83,7 +82,6 @@ def extract_profile_candidates(
         response_schema=ResumeData,
         transport=transport,
         include_task_in_input=True,
-        observer=observer,
         stage="profile_extract",
     )
     if call.error_code:
