@@ -12,7 +12,13 @@
 - `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`。
 - `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。
 - `test_catalog.py`：loader 正负例与合成 producer 构建；语料缺失时类级 `skipUnless` 显式 skip。
-- 阶段 1/2 文件（`test_page_replay.py`、`test_jobs_replay.py`、`test_conversations_replay.py`、`test_candidates_replay.py`、`device.py` 等）尚未实施。
+- `jobs_fixtures.py`：识页与职位回放共用的 catalog 帧加载与 XML 读取。
+- `test_page_replay.py`：识页断言——严格标签断言 `_classify_ui` 类别，`inferred`/`other` 只断言返回 `PageState`，`parse_failed` 加 BOSS 前台时断言 `ValueError`。
+- `test_jobs_replay.py`：职位列表结构（卡片数、字段存在性、身份三态）与详情非滚动解析路径。
+- `conversation_fixtures.py`：会话与候选回放共用的帧加载。
+- `test_conversations_replay.py`：会话列表行结构与未读三态、聊天 `_view_from_xml` 的方向/类型/顺序结构。
+- `test_candidates_replay.py`：筛选面板、弹窗候选、清理目标行与确认框结构；缺失域以 `zero_strict_fixture` skip 报告。
+- 阶段 2（`device.py` 与只读 ReplayDevice 测试）尚未实施。
 
 ## 接口与约定
 
@@ -27,9 +33,11 @@
 - `python -m unittest tests.replay.test_catalog -v`
 - `python -m unittest discover -s tests -v`（根 discovery）
 
-## 2026-12-11 阶段 0 实测（本机）
+## 2026-12-11 阶段 0–1 实测（本机）
 
-668 份 XML = 499 帧 + 169 未匹配（`no_producer_template` 112、`ambiguous_capture_stem` 53、`attempt_name_variant` 4）；解析失败 30（帧内 2、未匹配 28）；`paired` 497 / `parse_failed` 2；`page_type` messages 215 / other 284，chat/detail/dialog/filter 均为 0；前台覆盖 cleanup 431/431、unread 3/4、b1 0/64；尺寸可用仅 b1 64/64，其余 435 帧记 `metadata_missing`；`label_confidence` 全为 `inferred`，尚无 `confirmed` 或 `llm_screened`。全量 523 tests 通过。
+668 份 XML = 499 帧 + 169 未匹配（`no_producer_template` 112、`ambiguous_capture_stem` 53、`attempt_name_variant` 4）；解析失败 30（帧内 2、未匹配 28）；`paired` 497 / `parse_failed` 2；`page_type` messages 215 / other 284，chat/detail/dialog/filter 均为 0；前台覆盖 cleanup 431/431、unread 3/4、b1 0/64；尺寸可用仅 b1 64/64，其余 435 帧记 `metadata_missing`；`label_confidence` 全为 `inferred`，尚无 `confirmed` 或 `llm_screened`。
+
+阶段 1 四域已实现：识页、职位列表/详情、会话列表/聊天正文、筛选/恢复/清理候选。根 discovery 537 tests 通过，5 项 `zero_strict_fixture` skip；列表解析覆盖 33 帧/122 卡片、详情非滚动 23 帧、cleanup 候选 215 帧，`parse_failed` 负例 2 帧通过。严格断言集为 0。
 
 ## 已知限制
 

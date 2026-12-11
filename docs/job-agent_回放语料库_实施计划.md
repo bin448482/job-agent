@@ -227,3 +227,5 @@ flowchart TD
 1. 阶段 1 的严格断言集仍为 0，需要第四节的人工确认（或经批准并抽检通过的模型预筛）才能升格；在此之前只能做 `inferred` 级断言与候选清单。
 2. 阶段 2 的严格读动作集当前也为 0："前台 + 尺寸 + 明确配对"三项齐全的帧不存在（cleanup/unread 缺尺寸，b1 缺前台）。可选路径只有补录（第八节 P1）或由维护者决定是否允许从 XML 根 bounds 推导尺寸；在决定前不降低门槛，也不把仅合成的帧当作严格证据。
 
+阶段 1 四域随后合并：`test_page_replay.py`、`test_jobs_replay.py`、`jobs_fixtures.py`、`test_conversations_replay.py`、`test_candidates_replay.py`、`conversation_fixtures.py`；根 discovery 537 tests 通过，其中 5 项以 `zero_strict_fixture` skip（chat、filter、dialog 等域无严格帧）。列表解析覆盖 33 帧/122 卡片、详情非滚动 23 帧、cleanup 候选 215 帧、`parse_failed` 负例 2 帧。严格断言集仍为 0，等待第四节的人工确认或经批准并抽检通过的模型预筛。
+
