@@ -1428,3 +1428,11 @@ CLI 结果保留 `status/reason/conversation_key/message_key/locate_scans/phase_
 - 交换确认框识别基于本次真机结构；其他 BOSS 版本或换电话确认框未单独验证（换电话本轮已实际走通，结构与微信相同）。
 
 验证：`python -m unittest discover -s tests -q` 515 个方法通过，`tests/test_workflows` 141 个方法通过，`git diff --check` 无错误。本轮实机操作均在用户确认下通过正式 CLI 执行；截图、XML 与 decision 记录保存在忽略目录。
+
+## 2026-12-11 顶部入口结构判定减少重复读屏（离线优化，未实机）
+
+实机 journal/trace 的目标模式运行总计约 104 秒，其中约 97 秒停留在聊天页。此前每个顶部动作的结构路径包含 `inspect_page`、`read_conversation`、`dump_ui` 各一次，动作前还会采集一帧未被执行链使用的入口截图。按本机单次读屏约 3 秒估算，本轮每个顶部动作减少一次 `inspect_page` 和一次 `_capture`，约节省 4–6 秒；三个动作合计约 12–18 秒估算。
+
+`_read_structural_top_entry` 现在复用 `read_conversation(expected_ref=ref)` 完成页面和目标身份校验，再执行一次 `dump_ui` 供标签分类。结构明确可执行时直接预留并点击，跳过未被执行链使用的入口帧；动作 tap 证据、点击后采集、确认框识别和结果记账不变。结构读取失败、页面/身份不符或任何入口标签 unknown 仍进入既有 unknown/视觉回退；联合授权、动作次数及 unknown 不重放合同不变。视觉回退仍自行采集新帧。
+
+本轮仅合成测试，未操作手机/ADB，未调用真实模型、正式业务库或画像，未实机验证。reply/send_text 的读屏节奏未调整，其观测到的约 31 秒耗时仍未处理，需另立任务。

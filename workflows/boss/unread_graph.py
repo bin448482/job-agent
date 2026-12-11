@@ -2069,13 +2069,9 @@ class _UnreadGraphNodes:
                 return self._record_resume_skip(state, ref, conversation_key)
             return self._record_exchange_skip(state, ref, conversation_key, kind, None, None)
         if structural == "executable":
-            entry_frame = self._capture(state, kind, "current", f"{kind} 结构判定入口")
-            if entry_frame is None:
-                return {"stage": f"{kind}_action", **_pause(
-                    state, "visual_frame_unavailable", "chat")}
             if kind == "resume":
-                return self._start_resume(state, ref, conversation_key, entry_frame)
-            return self._start_exchange_entry(state, ref, conversation_key, kind, entry_frame)
+                return self._start_resume(state, ref, conversation_key)
+            return self._start_exchange_entry(state, ref, conversation_key, kind)
         cache = self.r.get_top_entries(conversation_key)
         if isinstance(cache, dict) and cache.get("overall_route") != "proceed":
             # 整体联合结论非 proceed：三入口全部保持现场，不得改走单入口审核绕开。
@@ -2101,10 +2097,6 @@ class _UnreadGraphNodes:
         """从当前聊天页最新 XML 唯一分类入口；结构不完整时交回视觉审核。"""
 
         try:
-            page = self.r.actions.inspect_page(timeout_s=_timeout(self.r.ctx))
-            if (page.kind != PageKind.CHAT or page.package != self.r.actions.boss_package
-                    or not (page.activity or "").endswith("ChatRoomActivity")):
-                return "unknown"
             current = self.r.actions.read_conversation(
                 expected_ref=ref, timeout_s=_timeout(self.r.ctx))
             if current.ref != ref:
@@ -2178,8 +2170,8 @@ class _UnreadGraphNodes:
         # 点击可能改变页面：先标记联合授权失效，后续入口须重新采集与审核。
         self.r.mark_top_touched(conversation_key)
         if kind == "resume":
-            return self._start_resume(state, ref, conversation_key, frame)
-        return self._start_exchange_entry(state, ref, conversation_key, kind, frame)
+            return self._start_resume(state, ref, conversation_key)
+        return self._start_exchange_entry(state, ref, conversation_key, kind)
 
     def _load_bound_entry_frame(
         self, evidence_ref: str, ref: ConversationRef,
@@ -2749,10 +2741,10 @@ class _UnreadGraphNodes:
             return self._record_resume_skip(state, ref, conversation_key)
         if review.action != "execute":
             return {"stage": "resume_action", **_pause(state, "resume_undetermined", "chat")}
-        return self._start_resume(state, ref, conversation_key, entry)
+        return self._start_resume(state, ref, conversation_key)
 
     def _start_resume(
-        self, state: UnreadGraphState, ref: ConversationRef, conversation_key: str, entry: Any,
+        self, state: UnreadGraphState, ref: ConversationRef, conversation_key: str,
     ) -> dict[str, Any]:
         """入口可操作时预留并发起点一次；点击前写 inflight。"""
 
@@ -2765,11 +2757,11 @@ class _UnreadGraphNodes:
             return {"stage": "resume_action", "resume_state": lease.state}
         if lease.hold is None and lease.state == "reserved":
             return {"stage": "resume_action", **_pause(state, "reservation_active", "chat")}
-        return self._execute_resume(state, lease, conversation_key, entry)
+        return self._execute_resume(state, lease, conversation_key)
 
     def _execute_resume(
         self, state: UnreadGraphState, lease: records.GraphActionLease,
-        conversation_key: str, entry: Any,
+        conversation_key: str,
     ) -> dict[str, Any]:
         """点击发简历一次并审核对勾；只有实际完成证据才记录 performed。"""
 
@@ -2863,7 +2855,7 @@ class _UnreadGraphNodes:
                 return {"stage": "resume_action", **_pause(state, error.reason, "chat")}
             if fresh.hold is None and fresh.state == "reserved":
                 return {"stage": "resume_action", **_pause(state, "reservation_active", "chat")}
-            return self._execute_resume(state, fresh, conversation_key, entry)
+            return self._execute_resume(state, fresh, conversation_key)
         return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
 
     def _record_resume_skip(
@@ -2923,11 +2915,11 @@ class _UnreadGraphNodes:
             return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
         if review.action != "execute":
             return {"stage": f"{kind}_action", **_pause(state, f"{kind}_undetermined", "chat")}
-        return self._start_exchange_entry(state, ref, conversation_key, kind, frame)
+        return self._start_exchange_entry(state, ref, conversation_key, kind)
 
     def _start_exchange_entry(
         self, state: UnreadGraphState, ref: ConversationRef,
-        conversation_key: str, kind: str, entry: Any,
+        conversation_key: str, kind: str,
     ) -> dict[str, Any]:
         """预留入口并点击一次；点击前写 inflight。"""
 
@@ -2940,11 +2932,11 @@ class _UnreadGraphNodes:
             return {"stage": f"{kind}_action", f"{kind}_state": lease.state}
         if lease.hold is None and lease.state == "reserved":
             return {"stage": f"{kind}_action", **_pause(state, "reservation_active", "chat")}
-        return self._execute_exchange_entry(state, lease, conversation_key, kind, entry)
+        return self._execute_exchange_entry(state, lease, conversation_key, kind)
 
     def _execute_exchange_entry(
         self, state: UnreadGraphState, lease: records.GraphActionLease,
-        conversation_key: str, kind: str, entry: Any,
+        conversation_key: str, kind: str,
     ) -> dict[str, Any]:
         """点击交换入口一次并读取点击后的页面。"""
 
@@ -3155,7 +3147,7 @@ class _UnreadGraphNodes:
                 return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
             if fresh.hold is None and fresh.state == "reserved":
                 return {"stage": f"{kind}_action", **_pause(state, "reservation_active", "chat")}
-            return self._execute_exchange_entry(state, fresh, conversation_key, kind, entry_frame)
+            return self._execute_exchange_entry(state, fresh, conversation_key, kind)
         return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
 
     def _judge_exchange_return(

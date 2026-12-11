@@ -1,3 +1,5 @@
+2026-12-11 `boss/unread_graph.py` 顶部入口结构分类复用 `read_conversation(expected_ref=ref)` 的页面/身份核验，再读取一次 XML；结构可执行时不再采集未使用的入口帧。每个顶部动作减少一次 `inspect_page` 与一次 `_capture`（估算约 4–6 秒），点击后证据、确认与记账保持；reply/send_text 读屏节奏未调整。仅合成验证，未实机。
+
 # workflows 目录索引
 
 2026-12-11 `boss/unread_graph.py` 清除续跑及采集成功后的失效恢复控制状态，防止目标聊天采集成功后被旧检查点导向 recover；成功后继续三路只读审核，审核 hold 仍暂停，真实设备错误保留受限恢复。恢复请求 journal 新增 `recover.request`（stage、稳定 reason），图结果增加 `recover_stage/recovery_reason/recovery_attempts`；不改变身份、unknown 或发送/删除合同。合成验证，未实机。
