@@ -11,6 +11,7 @@ from actions.boss import cleanup as boss_cleanup
 from actions.boss.messages import _is_selected, _option_node, parse_conversation_list
 from actions.boss.types import PageKind, PageState
 from tests.replay.conversation_fixtures import catalog_frames, frame_xml
+from tests.replay.labels import strict_label
 from workflows.boss.message_cleanup import classify_cleanup_candidate, cleanup_cutoff
 
 
@@ -31,7 +32,7 @@ class CandidateReplayTests(unittest.TestCase):
         """Return only confirmed or screened frames eligible for strict expectations."""
         return [
             (run, frame) for run, frame in self._by_page(page_type)
-            if frame["label_confidence"] in {"confirmed", "llm_screened"}
+            if strict_label(frame)
         ]
 
     def test_filter_panel_structure_when_reviewed_frames_exist(self) -> None:

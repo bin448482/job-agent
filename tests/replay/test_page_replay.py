@@ -9,19 +9,27 @@ from collections import Counter
 from actions.boss.navigation import _classify_ui, dialog_roots
 from actions.boss.types import PageKind, PageState
 from tests.replay.jobs_fixtures import CATALOG_PATH, CORPUS_ROOT, load_frames, xml_for
+from tests.replay.labels import strict_label
 
 
 HAS_CATALOG = CATALOG_PATH.is_file() and CORPUS_ROOT.is_dir()
 
 
-def _strict_label(frame: dict[str, object]) -> bool:
-    """只接纳人工确认或明确记录抽检通过的模型预筛标签。"""
-    if frame["label_confidence"] == "confirmed":
-        return True
-    return (
-        frame["label_confidence"] == "llm_screened"
-        and frame.get("llm_screened_audit_passed") is True
-    )
+class ReplayLabelContractTests(unittest.TestCase):
+    """用纯合成元数据验证严格标签准入规则。"""
+
+    def test_strict_label_requires_review_for_screened_frames(self) -> None:
+        """只接受 confirmed 与带抽检通过标记的 llm_screened。"""
+        cases = (
+            ({"label_confidence": "confirmed"}, True),
+            ({"label_confidence": "llm_screened", "llm_screened_audit_passed": True}, True),
+            ({"label_confidence": "llm_screened"}, False),
+            ({"label_confidence": "inferred"}, False),
+            ({"label_confidence": "future_value"}, False),
+        )
+        for frame, expected in cases:
+            with self.subTest(frame=frame):
+                self.assertIs(strict_label(frame), expected)
 
 
 @unittest.skipUnless(HAS_CATALOG, "local replay catalog unavailable")
@@ -39,7 +47,7 @@ class PageReplayTests(unittest.TestCase):
         """仅对 confirmed 标签执行类别期望；本机没有升格 llm_screened 标签。"""
         strict = [
             (run, frame) for run, frame in self.frames
-            if _strict_label(frame)
+            if strict_label(frame)
         ]
         for _, frame in strict:
             foreground = frame["foreground"]
