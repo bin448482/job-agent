@@ -139,13 +139,48 @@ class ReplayDeviceTests(unittest.TestCase):
         self.assertEqual(device.calls.count("dump_ui"), 2)
         self.assertEqual(device.calls.count("screenshot"), 2)
 
-    def test_catalog_reports_no_strict_frames(self) -> None:
-        """严格集合只含审核标签且元数据齐全的真实配对帧。"""
+    def test_strict_frames_require_complete_metadata(self) -> None:
+        """严格读帧由审核标签和完整设备元数据共同决定，不固定标签分布或帧数。"""
 
-        constructible = _constructible_frames()
-        self.assertGreater(len(constructible), 0)
-        self.assertEqual(len(_strict_frames()), 0, "zero_strict_fixture:unreviewed_or_metadata_missing")
-        self.assertTrue(all(frame["label_confidence"] == "inferred" for _, frame in constructible))
+        from tests.replay.labels import strict_label
+
+        def usable_size(value: object) -> bool:
+            """只接受含正整数宽高的 catalog 尺寸来源。"""
+
+            return isinstance(value, dict) and all(
+                isinstance(value.get(key), int) and not isinstance(value[key], bool)
+                and value[key] > 0 for key in ("width", "height")
+            )
+
+        frames = [(run, frame) for run in _runs() for frame in run["frames"]]
+        self.assertGreater(len(frames), 0)
+        reviewed = [(run, frame) for run, frame in frames if strict_label(frame)]
+        expected = {
+            (run["run_id"], frame["frame_id"]) for run, frame in reviewed
+            if frame["pair_status"] == "paired" and frame.get("foreground") is not None
+            and any(usable_size(value) for value in (
+                run.get("device_profile"), frame.get("screen_size"),
+            ))
+            and frame.get("unusable_reason") is None
+        }
+        strict_frames = _strict_frames()
+        actual = {(run["run_id"], frame["frame_id"]) for run, frame in strict_frames}
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(strict_frames), len(actual))
+        for run, frame in strict_frames:
+            with self.subTest(frame_id=frame["frame_id"]):
+                self.assertTrue(strict_label(frame))
+                self.assertEqual(frame["pair_status"], "paired")
+                self.assertIsNotNone(frame.get("foreground"))
+                self.assertTrue(any(usable_size(value) for value in (
+                    run.get("device_profile"), frame.get("screen_size"),
+                )))
+        unreplayable = {
+            (run["run_id"], frame["frame_id"]) for run, frame in frames
+            if frame["pair_status"] != "paired"
+        }
+        self.assertTrue(actual.isdisjoint(unreplayable))
+        print(f"replay_strict_frames={len(strict_frames)} reviewed_label_frames={len(reviewed)}")
 
     def test_missing_screen_metadata_has_a_fixed_error(self) -> None:
         """cleanup 帧缺屏幕尺寸时返回稳定错误码，不推导或猜测尺寸。"""
