@@ -124,7 +124,7 @@ class JobDiscovery(ModelMixin):
     created_at: str | None = None
 
     def __post_init__(self) -> None:
-        """Use the current UTC time when discovery time is omitted."""
+        """Use the current +08:00 local time when discovery time is omitted."""
         if not self.discovered_at:
             self.discovered_at = _now()
 
@@ -176,7 +176,7 @@ class HRMessage(ModelMixin):
     updated_at: str | None = None
 
     def __post_init__(self) -> None:
-        """Use the current UTC time when the observed timestamp is omitted."""
+        """Use the current +08:00 local time when the observed timestamp is omitted."""
         if not self.observed_at:
             self.observed_at = _now()
 
@@ -233,7 +233,7 @@ class OperationRecord(ModelMixin):
     created_at: str | None = None
 
     def __post_init__(self) -> None:
-        """Use the current UTC time when an operation start is omitted."""
+        """Use the current +08:00 local time when an operation start is omitted."""
         if not self.started_at:
             self.started_at = _now()
 
