@@ -1,0 +1,30 @@
+{
+  "description": "v0 通用技术标签种子词表；需用户确认后再冻结版本。",
+  "version": "v0",
+  "tags": [
+    {"tag": "backend_api", "category": "backend", "aliases": ["backend api", "service api"]},
+    {"tag": "cache", "category": "backend", "aliases": ["caching", "cache layer"]},
+    {"tag": "database", "category": "data", "aliases": ["db", "data store"]},
+    {"tag": "message_queue", "category": "backend", "aliases": ["message queue", "queue system"]},
+    {"tag": "testing", "category": "quality", "aliases": ["test automation", "automated tests"]},
+    {"tag": "deployment", "category": "operations", "aliases": ["deploy", "release rollout"]},
+    {"tag": "linux", "category": "systems", "aliases": ["linux systems", "gnu linux"]},
+    {"tag": "git", "category": "tooling", "aliases": ["git workflow", "source control"]},
+    {"tag": "python", "category": "language", "aliases": ["python language", "py"]},
+    {"tag": "java", "category": "language", "aliases": ["java language", "jvm language"]},
+    {"tag": "go", "category": "language", "aliases": ["golang", "go language"]},
+    {"tag": "sql", "category": "data", "aliases": ["sql queries", "relational queries"]},
+    {"tag": "redis", "category": "data", "aliases": ["redis cache", "redis store"]},
+    {"tag": "docker", "category": "operations", "aliases": ["container image", "docker containers"]},
+    {"tag": "kubernetes", "category": "operations", "aliases": ["k8s", "kubernetes cluster"]},
+    {"tag": "microservices", "category": "architecture", "aliases": ["microservice design", "service decomposition"]},
+    {"tag": "performance", "category": "engineering", "aliases": ["performance tuning", "latency optimization"]},
+    {"tag": "security", "category": "engineering", "aliases": ["application security", "secure coding"]},
+    {"tag": "monitoring", "category": "operations", "aliases": ["observability monitoring", "service monitoring"]},
+    {"tag": "data_pipeline", "category": "data", "aliases": ["data pipeline", "pipeline processing"]},
+    {"tag": "distributed_systems", "category": "architecture", "aliases": ["distributed system", "distributed computing"]},
+    {"tag": "cloud", "category": "operations", "aliases": ["cloud platform", "cloud services"]},
+    {"tag": "frontend", "category": "web", "aliases": ["front end", "web client"]},
+    {"tag": "communication", "category": "collaboration", "aliases": ["team communication", "technical communication"]}
+  ]
+}
