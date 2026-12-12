@@ -6,7 +6,7 @@
 
 2026-12-12 数据库结构第一批：下线 `vw_pending_conversations` 和对应查询/CLI；`operation_records.error_detail` 改名为 `run_detail`；新 schema 移除 `hr_conversations` 内联 `UNIQUE(platform, contact_name, job_id)`，保留部分唯一索引 `ux_hr_conversations_identity`。`migrate_database.py --apply` 对既有库执行列改名、会话表重建、索引/视图恢复与校验；仅在临时库验证，未访问真实库。
 
-2026-12-12 会话身份唯一索引：schema 新增 `ux_hr_conversations_identity`（platform + 联系人 + company，仅非空公司行），与身份规则一致；旧 `UNIQUE(platform, contact_name, job_id)` 已由本轮迁移清理。
+2026-12-12 会话身份唯一索引：`ux_hr_conversations_identity` 仅约束有公司行，按平台、折叠空白后的联系人和公司比较并保留大小写；索引表达式覆盖首尾空格、连续空格与制表符，迁移使用与 `boss_conversation_key` 相同的 Python 空白折叠规则规范旧 BOSS 身份。旧 `UNIQUE(platform, contact_name, job_id)` 已从 schema 删除，迁移在事务内重建会话表移除此约束并于重复会话合并后恢复索引。旧库必须先迁移。
 
 2026-12-11 冗余表列清理：业务库由九表精简为七表，移除从未写入的 `trace_records`/`page_snapshots`，以及 `hr_conversations` 的 `last_intent`/`last_inbound_text`/`last_outgoing_text`/`last_outgoing_at`/`pending_outgoing_text`/`pending_outgoing_at`/`last_read_at`、`hr_messages.message_index`、`operation_records.worker_id`；`vw_pending_conversations` 改为按入站消息计数并保留 `pending_outgoing_text`/`last_read_at` 空列，`vw_operation_summary` 的 `trace_entries` 固定为 0，查询输出键不变。新增 `scripts/cleanup_schema.py`（默认预演、`--apply` 备份、`--vacuum`）；本机库已执行并保留备份。`TraceRecord`/`PageSnapshot` 模型与 `insert_trace`/`insert_snapshot` 导出同时移除。未操作设备或模型。
 
@@ -43,7 +43,7 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 
 `workflow_decisions.subject_key` 按设计是动态关联，数据库不会对其执行跨表外键校验；JSON 字段也由调用方负责验证。旧主体键、授权来源和职位死列需通过 `scripts/migrate_database.py --apply` 迁移；第二批只在临时库验证，未访问真实业务库。
 
-时间默认值改成 +08:00 后，旧库中由 `CURRENT_TIMESTAMP` 写入的空格格式记录不会自动改变；未迁移前同一列可能混存格式。`ux_hr_conversations_identity` 只约束有公司行，无公司身份仍由确定性键和应用层存在性检查保证。历史授权来源按 `authorized`/`action_taken` 启发式回填，不能证明真实命令行输入来源；新 CLI 工作流已将显式开启、策略默认和关闭来源透传至对应记录点。
+时间默认值改成 +08:00 后，旧库中由 `CURRENT_TIMESTAMP` 写入的空格格式记录不会自动改变；执行 `scripts/migrate_database.py --apply` 前，同一列可能混存格式并导致字符串排序错误。历史 `authorization_source` 只能按 `authorized`/`action_taken` 启发式回填，不能证明真实命令行来源；新 CLI 会记录显式开启、策略默认或关闭来源。判断动作是否执行应看 `action_taken`/`action_result`。
 
 ## 同步维护要求
 

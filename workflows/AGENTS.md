@@ -59,7 +59,7 @@ unknown 外部动作（文本发送、顶部入口、拒绝删除）通过 `reco
 
 ## 记录持久化
 
-未读采集审核通过后，`records.commit_hr_capture` 按最新视口可见顺序结构化保存双方消息（含手机上人工发出的回复）；入站仍使用 `unread_hr_evidence_v1` / `unread_inbound_message_evidence`，采集可见出站使用 `unread_capture_outbound_v1` / `unread_visible_outbound_message`，保留解析类型，不冒充 `new_outbound_verified`。system/unknown 方向及空正文不写入；向上补读历史仅保存在快照。出站键优先平台 ID，否则由会话、方向、类型、正文、时间与同字段出现次数派生；同键校验一致性，不同键按同会话、类型、正文的第 k 次对齐库内出站（含已核验回复），只补缺少条数。一次提交的新行共用采集时间并按视口顺序插入，重放保留首次时间和行序；`evidence_saved_count` 继续只计新增入站。最新视口双方消息与快照保持同事务，入站目标键、待办锚定、快照 payload 和图状态正文限制不变。仅合成验证，未实机。
+未读采集审核通过后，`records.commit_hr_capture` 按最新视口可见顺序结构化保存双方消息（含手机上人工发出的回复）；入站仍使用 `unread_hr_evidence_v1` / `unread_inbound_message_evidence`，采集可见出站使用 `unread_capture_outbound_v1` / `unread_visible_outbound_message`，保留解析类型，不冒充 `new_outbound_verified`。system/unknown 方向及空正文不写入；向上补读历史仅保存在快照。出站键优先平台 ID，否则由会话、方向、类型、正文、时间与视口内同字段出现次数派生；同键仍校验全部业务字段，一致时重放复用，不一致时报冲突。不同键仅与同会话、类型、正文的已核验出站按视口出现次数对齐，避免同一条已核验发送重复入账；旧采集出站不参与跨键计数，故视口外的历史同文消息不会抑制当前视口的新键消息。一次提交的新行共用采集时间并按视口顺序插入，重放保留首次时间和行序；`evidence_saved_count` 继续只计新增入站。最新视口双方消息与快照保持同事务，入站目标键、待办锚定、快照 payload 和图状态正文限制不变。仅合成验证，未实机。
 
 `records.py` 的结果写入函数支持可选顶层字段 `device_operation_id` 与 `device_trace`：
 `record_graph_action_result()`、`record_message_cleanup_result()` 和 `finish_decision()` 均接受关键字参数 `device_operation_id: str | None = None` 和 `device_trace: dict[str, Any] | None = None`。仅当调用方提供非 `None` 值时，对应键才写入 `workflow_decisions.decision_value` JSON；缺省时不写该键，也从不写 null。`device_operation_id` 来自 `BossActionError.device_operation_id`（op-N 格式），来源包括 `unread_graph` 的顶部动作/发送失败、`new_jobs` 的 conversation_start/send_text 失败、`message_cleanup` 的 delete_conversation 结果。`device_trace` 在设备 trace 不可用时由 `actions.device.trace.trace_unavailable_marker()` 生成，形如 `{"available": false, "error": "trace_create_failed"}`，只在记录失败/unknown 时写入。不改 database/schema.sql、database/models.py、database/queries.py；不新增表/列/迁移；对旧记录无影响。
@@ -117,6 +117,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 - 回复前向上补读 JD 历史（`unread_capture.collect_conversation_history`）：最新视口业务消息（排除系统行）不超过 `HISTORY_SHORT_VIEWPORT_LIMIT`（8）视为短会话，不滚动、历史按空处理并标 `history_skipped_short_viewport`；否则向上滚到某次业务视图无变化或显式顶部即停，并受 `HISTORY_SCROLL_LIMIT`（6 次）与 `HISTORY_SCROLL_BUDGET_SECONDS`（20 秒）硬上限约束（超限 `history_partial=true`），再向下滚回底部（某次业务视图无变化或显式最新尾部即停）。回底后仍要求最新业务消息键未变且目标入站仍在，否则 `history_restore_unconfirmed` 暂停，不决策、不发送。
 - 顶部动作按目标会话和动作类型在 `graph_action` 去重；文本回复按入站消息键在 `hr_reply` 去重。
 - 所有外部动作在点击前预留，点击前写 `inflight`，未知结果只观察、不重放；证据不足或错会话暂停并保留现场。
+- 顶部动作返回 `unknown` 时，经对应动作节点路由到 `finish_conversation`，记录待核对项并继续列表扫描；resume/wechat/phone 三个条件边都必须映射该目标，避免 LangGraph 抛 `KeyError` 并跳过收尾与筛选恢复。
 - `--authorize-replies` 与 `--authorize-resume/--authorize-wechat/--authorize-phone` 相互独立；打开未读会话已消耗未读状态，故 CLI 侧五项动作（含删除）默认全部执行，只有对应 `--no-*` 显式关闭时才不执行该副作用并走既有 `*_not_authorized` 审计。仍可用 `--authorize-*` 显式开启；未实机验证。
 - `--max-conversations` 必须为正整数，并计入 pending 恢复和新未读采集；每次运行都要求 Profile 与语义适配器，不提供跳过模型判断的仅采集模式。
 - 同一业务库的未结根 operation 作为 LangGraph thread 复用，不同业务库使用独立检查点文件；图状态不保存聊天正文、截图字节、设备句柄或凭据。

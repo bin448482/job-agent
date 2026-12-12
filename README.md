@@ -141,11 +141,15 @@ python -m cli doctor check --json
 python -m cli doctor fix
 ```
 
-运行仓库自动检查：
+运行仓库自动检查（ruff 版本由 `pyproject.toml` 锁定，需使用已安装 `requirements-dev.txt` 的 `.venv` 解释器）：
 
 ```powershell
+python -m ruff check .
 python -m unittest discover -s tests -v
+python -m unittest discover -s tests/test_workflows -v
 ```
+
+推送与 PR 时的 CI 另行运行密钥扫描（gitleaks，配置见根目录 `.gitleaks.toml`：仅窄放行测试/文档中虚构值的合成业务键赋值）。开源贡献的检查清单与公开仓库脱敏要求见[贡献指南](CONTRIBUTING.md)。
 
 这些检查不操作真实 BOSS 业务流程，也不替代实机验收。设备动作和工作流运行记录写入本机 `data/`，该目录已加入 `.gitignore`。
 
@@ -199,4 +203,5 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 - [BOSS 新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)：工作流合同、实现状态、实机证据和未完成项。
 - [配置说明](config/AGENTS.md)：`.env` 配置项及校验约束。
 - [开发效率复盘](docs/job-agent_开发效率_复盘.md)：七天提交规模、真机实验密度与耗时统计，根因分析与改进建议。
+- [贡献指南](CONTRIBUTING.md)：本地开发与检查命令、公开仓库脱敏规范（禁止项、虚构示例、截图/日志打码与泄漏处理）。
 - [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md)：把真机取证帧变成离线语料的方案与实测记录；阶段 0–2 已实施（catalog 构建器、四域单帧断言、只读 ReplayDevice、视觉预筛与人工抽检），阶段 3 门槛不满足不实施、阶段 4 暂缓。

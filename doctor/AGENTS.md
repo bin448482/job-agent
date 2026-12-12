@@ -9,7 +9,7 @@
 - `__init__.py`：导出 `CheckResult`、`DoctorSettings`、`run_checks`、`run_fixes`、`exit_code_for` 和运行期诊断接口。
 - `checks.py`：只读环境检查、未读 HR 共享预检及结果/退出码模型。核心模块导入检查使用 `actions.device`，业务库结构由初始化脚本的只读校验函数核对。
 - `adb_check.py`：把 `doctor adb`/`doctor status` 的 ADB 报告适配到 `checks.py` 的只读二进制、server endpoint 和唯一设备合同；不启动 server，不回显序列号。
-- `database_check.py`：数据库诊断占位报告；真实文件/schema/权限检查以 `doctor check` 为准。
+- `database_check.py`：按显式 SQLite 路径只读核验七张业务表、两视图、schema 列、索引（含会话身份索引唯一/部分属性）及时间戳格式；不读取配置或业务正文。
 - `workflow_check.py`：工作流追踪诊断占位报告；真实工作流状态以业务表查询和运行记录为准。
 - `fixer.py`：幂等常规修复，以及未读工作流缺失模板初始化（空事实画像、不覆盖已有文件）。
 - `runtime.py`：按阶段、稳定错误码、副作用可能性和本轮次数对白名单运行期读取故障分类；不执行检查、ADB/UI 命令或修复。

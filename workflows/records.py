@@ -1824,6 +1824,7 @@ def commit_hr_capture(
             for row in ctx.connection.execute(
                 """SELECT message_type, content, COUNT(*) AS count FROM hr_messages
                    WHERE conversation_key = ? AND direction = 'outbound'
+                     AND classification = 'new_outbound_verified'
                    GROUP BY message_type, content""",
                 (capture.get("conversation_key"),),
             )
@@ -1840,7 +1841,7 @@ def commit_hr_capture(
                 signature = (message_type, content)
                 occurrence = outbound_occurrences.get(signature, 0) + 1
                 outbound_occurrences[signature] = occurrence
-                # 同键仍走完整一致性校验；不同键按视口内同文的第 k 次对齐已有出站。
+                # 同键仍走完整一致性校验；跨键只与已核验发送对齐，旧采集不能吞掉新消息。
                 if existing is None and occurrence <= existing_outbound_counts.get(signature, 0):
                     continue
             _save_hr_message(
@@ -3136,7 +3137,7 @@ def _same_verified_outbound(stored: sqlite3.Row, message: HRMessage) -> bool:
 
     return all(stored[name] == getattr(message, name) for name in (
         "message_key", "conversation_key", "platform", "direction", "message_type",
-        "content", "classification", "reason_code", "observed_at", "message_index",
+        "content", "classification", "reason_code", "observed_at",
     ))
 
 
