@@ -1587,12 +1587,41 @@ def save_hr_evidence(
 ) -> int:
     """追加不可变入站消息证据；同键重放仅在所有身份字段一致时复用。"""
 
+    return _save_hr_message(
+        ctx, conversation_key, message_key, content,
+        direction="inbound", message_type="text", observed_at=observed_at,
+        match_observed_at=observed_at is not None, _in_transaction=_in_transaction,
+    )
+
+
+def _save_hr_message(
+    ctx: RunContext,
+    conversation_key: str,
+    message_key: str,
+    content: str,
+    *,
+    direction: str,
+    message_type: str,
+    observed_at: str | None = None,
+    match_observed_at: bool = False,
+    _in_transaction: bool = False,
+) -> int:
+    """追加不可变入站证据或采集可见出站，同键复用且保留首次观察时间。"""
+
     conversation_key = _validate_record_key(conversation_key, "hr_conversation_key_invalid")
     message_key = _validate_record_key(message_key, "hr_message_key_invalid")
     if not isinstance(content, str) or not content:
         raise RecordError("hr_evidence_content_invalid")
-    now = ctx.now_local()
-    observed = now if observed_at is None else observed_at
+    if direction not in {"inbound", "outbound"} or message_type not in {
+        "text", "card", "image", "voice", "unknown",
+    } or (direction == "inbound" and message_type != "text"):
+        raise RecordError("hr_evidence_message_invalid")
+    classification, reason_code = (
+        ("unread_hr_evidence_v1", "unread_inbound_message_evidence")
+        if direction == "inbound" else
+        ("unread_capture_outbound_v1", "unread_visible_outbound_message")
+    )
+    observed = ctx.now_local() if observed_at is None else observed_at
     if not isinstance(observed, str) or not observed:
         raise RecordError("hr_evidence_time_invalid")
     with nullcontext() if _in_transaction else transaction(ctx.connection):
@@ -1601,10 +1630,10 @@ def save_hr_evidence(
         existing = ctx.connection.execute(
             "SELECT * FROM hr_messages WHERE message_key = ?", (message_key,)
         ).fetchone()
-        values = (conversation_key, platform, "inbound", "text", content,
-                  "unread_hr_evidence_v1", "unread_inbound_message_evidence", observed)
+        values = (conversation_key, platform, direction, message_type, content,
+                  classification, reason_code, observed)
         if existing is not None:
-            if observed_at is None:
+            if not match_observed_at:
                 values = (*values[:7], existing["observed_at"])
             actual = tuple(existing[name] for name in (
                 "conversation_key", "platform", "direction", "message_type", "content",
@@ -1617,11 +1646,11 @@ def save_hr_evidence(
             message_key=message_key,
             conversation_key=conversation_key,
             platform=platform,
-            direction="inbound",
-            message_type="text",
+            direction=direction,
+            message_type=message_type,
             content=content,
-            classification="unread_hr_evidence_v1",
-            reason_code="unread_inbound_message_evidence",
+            classification=classification,
+            reason_code=reason_code,
             observed_at=observed,
         )))
 
@@ -1701,11 +1730,11 @@ def commit_hr_capture(
     ctx: RunContext,
     decision_id: int,
     capture: dict,
-    entries: list[tuple[str, str]],
+    entries: list[dict[str, str]],
     *,
     finalize: bool = True,
 ) -> None:
-    """同事务保存入站锚点与独立快照；闭环调用方可先保留 pending 以恢复语义处理。"""
+    """按视口顺序同事务保存双方消息与快照，保留入站锚点和 finalize 语义。"""
 
     if not isinstance(capture, dict):
         raise RecordError("hr_capture_invalid")
@@ -1716,13 +1745,37 @@ def commit_hr_capture(
     if entries and not capture.get("conversation_key"):
         raise RecordError("hr_conversation_key_invalid")
     with transaction(ctx.connection):
+        observed_at = ctx.now_local()
+        existing_outbound_counts = {
+            (row["message_type"], row["content"]): row["count"]
+            for row in ctx.connection.execute(
+                """SELECT message_type, content, COUNT(*) AS count FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'
+                   GROUP BY message_type, content""",
+                (capture.get("conversation_key"),),
+            )
+        }
+        outbound_occurrences: dict[tuple[str, str], int] = {}
         new_evidence_count = 0
-        for key, content in entries:
+        for entry in entries:
+            key, content = entry["message_key"], entry["content"]
+            direction, message_type = entry["direction"], entry["message_type"]
             existing = ctx.connection.execute(
                 "SELECT 1 FROM hr_messages WHERE message_key = ?", (key,)
             ).fetchone()
-            save_hr_evidence(ctx, capture["conversation_key"], key, content, _in_transaction=True)
-            new_evidence_count += int(existing is None)
+            if direction == "outbound":
+                signature = (message_type, content)
+                occurrence = outbound_occurrences.get(signature, 0) + 1
+                outbound_occurrences[signature] = occurrence
+                # 同键仍走完整一致性校验；不同键按视口内同文的第 k 次对齐已有出站。
+                if existing is None and occurrence <= existing_outbound_counts.get(signature, 0):
+                    continue
+            _save_hr_message(
+                ctx, capture["conversation_key"], key, content,
+                direction=direction, message_type=message_type,
+                observed_at=observed_at, _in_transaction=True,
+            )
+            new_evidence_count += int(existing is None and direction == "inbound")
         capture["evidence_saved_count"] = new_evidence_count
         save_hr_capture(
             ctx,

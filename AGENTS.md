@@ -189,7 +189,7 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 - 会话身份为公司+联系人；无公司为联系人+列表预览原文 UTF-8 SHA-256（`ref.message_id`），职位不参与、不生成随机身份；新键分别为 `boss:contact:`/`boss:message:`，旧快照忽略淘汰的 `stable_id`，不据姓名恢复无预览旧快照，不自动迁移正式库。
 - B1 点击前用最新 XML 唯一重定位；有独立公司点击区时要求该区完整可见，否则要求整卡可见。无副作用 `job_not_visible` 仅本批跳过并重读；详情页确认及滚动字段冲突保留。列表与详情、详情与聊天展示字段不再比对，新职位发送用 `verify_identity=False`，直接 `send_text` 默认仍核对身份。详情/列表补齐职位和公司、聊天头/详情补齐联系人；仍不可用则失败，沟通后的 unknown 保留审计并暂停不重放。角色归一包含人才经纪人，只剥离明确客户公司标签，中介标题不冒充客户公司。
 - 沟通入口缺失且零点击副作用时，只有截图审核 `jobs_action_missing/check` 明确 `matched + job_closed` 才记 `not_performed`、计 `skipped_closed`、回列表继续；其余情况暂停。未传审核 settings 的旧调用保持原行为。
-- B2 按最新 XML 唯一编辑框聚焦，等待 800ms 后广播并核验全文；明确为空/完整占位时最多等 400ms 再输入一次，陌生草稿不覆盖，不等待 mServedView，发送最多一次并报告输入法恢复。新职位开始沟通只登记/更新会话，不将初始可见消息或已核验招呼写入 `hr_messages`；核验成功仍记录 send_text/job_completed 并更新职位完成字段，批次计数语义不变。未读采集仍按审核后的正式快照写入 `hr_messages`；unknown/system 候选不入表。
+- B2 按最新 XML 唯一编辑框聚焦，等待 800ms 后广播并核验全文；明确为空/完整占位时最多等 400ms 再输入一次，陌生草稿不覆盖，不等待 mServedView，发送最多一次并报告输入法恢复。新职位开始沟通只登记/更新会话，不将初始可见消息或已核验招呼写入 `hr_messages`；核验成功仍记录 send_text/job_completed 并更新职位完成字段，批次计数语义不变。未读采集审核通过后仅将最新视口双方非空消息按序结构化存入 `hr_messages`：入站证据保持原分类，采集可见出站（含手机人工回复）分类为 `unread_capture_outbound_v1`，按同文出现次数与已有出站对齐去重；unknown/system 方向不入表，向上补读历史仍只在快照，不改变入站目标键与发送核验合同。
 - `--manual` 仅跳过冷却，默认自动模式遵守配置冷却，所有模式保留自然日日限。历史有限实机结果不能替代新职位/未读/清理整体实机验收，耗时目标不能当作实测。
 
 用户追加去重决定已离线实现：职位completed与needs_reconciliation均跳过并继续后续not_contacted职位，禁止对被跳过职位open/沟通/发送；skipped_completed与skipped_reconciliation按唯一职位统计，原未知记录保持。此次无新增设备操作，实机继续后续职位未测。
