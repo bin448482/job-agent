@@ -1,8 +1,12 @@
 """Unit tests for schema creation, model serialization, CRUD, and reporting views."""
 
+import hashlib
 import json
 import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from database import (
     HRConversation,
@@ -23,10 +27,13 @@ from database import (
 )
 from database.models import now_local_iso
 from database.queries import _write_values, get_inbox_item, list_inbox_items
+from database.queries import SCHEMA_PATH
+from scripts.cleanup_schema import apply as apply_schema_cleanup
 from scripts.migrate_database import (
     apply_operation_counts,
     normalize_timestamp,
     plan_operation_counts,
+    run as run_database_migration,
 )
 
 
@@ -192,6 +199,249 @@ class DatabaseTests(unittest.TestCase):
             normalize_timestamp("2026-12-10T20:00:00+08:00"), "2026-12-10T20:00:00+08:00"
         )
         self.assertIsNone(normalize_timestamp("not-a-date"))
+
+    def test_migration_timestamp_normalizer_preserves_fractional_seconds(self) -> None:
+        """迁移时间格式转换保留已有的小数秒精度。"""
+
+        self.assertEqual(
+            normalize_timestamp("2026-12-10 12:00:00.123456"),
+            "2026-12-10T20:00:00.123456+08:00",
+        )
+        self.assertEqual(
+            normalize_timestamp("2026-12-10 12:00:00.000000"),
+            "2026-12-10T20:00:00.000000+08:00",
+        )
+
+    def test_company_identity_index_normalizes_whitespace_and_keeps_case(self) -> None:
+        """公司身份索引按折叠空白比较，保留大小写且不约束无公司会话。"""
+
+        insert = "INSERT INTO hr_conversations " \
+            "(conversation_key, platform, contact_name, company, created_at, updated_at) " \
+            "VALUES (?, 'boss', ?, ?, '2026-12-12T00:00:00+08:00', '2026-12-12T00:00:00+08:00')"
+        for index, (name, company) in enumerate((
+            ("Sample Recruiter", "Synthetic Labs"),
+            (" Sample Recruiter ", "Synthetic Labs"),
+            ("Sample  Recruiter", "Synthetic Labs"),
+            ("Sample\tRecruiter", "Synthetic Labs"),
+            ("sample Recruiter", "Synthetic Labs"),
+            ("Sample Recruiter", None),
+            (" Sample Recruiter ", None),
+        )):
+            key = f"identity-{index}"
+            if index in (1, 2, 3):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.conn.execute(insert, (key, name, company))
+            else:
+                self.conn.execute(insert, (key, name, company))
+                self.conn.commit()
+
+    def test_migration_merges_before_creating_identity_index_and_is_idempotent(self) -> None:
+        """旧库重复身份先合并再建索引，合法不同公司会话保留且可重复迁移。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic-old.sqlite3"
+            conn = sqlite3.connect(path)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            legacy_schema = SCHEMA_PATH.read_text(encoding="utf-8").replace(
+                "    updated_at TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_hr_conversations_platform",
+                "    updated_at TEXT NOT NULL,\n    UNIQUE (platform, contact_name, job_id)\n);\nCREATE INDEX IF NOT EXISTS idx_hr_conversations_platform",
+            )
+            conn.executescript(legacy_schema)
+            conn.execute("ALTER TABLE hr_conversations ADD COLUMN legacy_marker TEXT")
+            conn.execute("DROP INDEX ux_hr_conversations_identity")
+            base = "2026-12-12 00:00:00.123456"
+            for key, name, company, job_id in (
+                ("old-a", "Sample Recruiter", "Synthetic Labs", None),
+                ("old-a-duplicate", "Sample Recruiter", "Synthetic Labs", None),
+                ("old-b", " Sample\tRecruiter ", " Synthetic   Labs ", None),
+                ("old-case", "sample Recruiter", "Synthetic Labs", None),
+                ("old-other-company", "Sample Recruiter", "Other Synthetic Labs", None),
+            ):
+                conn.execute(
+                    "INSERT INTO hr_conversations "
+                    "(conversation_key, platform, contact_name, company, job_id, created_at, updated_at) "
+                    "VALUES (?, 'boss', ?, ?, ?, ?, ?)",
+                    (key, name, company, job_id, base, base),
+                )
+            conn.execute(
+                "INSERT INTO hr_messages "
+                "(message_key, conversation_key, platform, direction, message_type, observed_at) "
+                "VALUES ('legacy', 'old-b', 'boss', 'inbound', 'text', ?)", (base,)
+            )
+            conn.execute(
+                "UPDATE hr_conversations SET legacy_marker = 'preserve-me' WHERE conversation_key = 'old-b'"
+            )
+            conn.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+            conn.close()
+
+            first = run_database_migration(path, apply=True)
+            second = run_database_migration(path, apply=True)
+            migrated = sqlite3.connect(path)
+            self.assertEqual(first["status"], "applied")
+            self.assertEqual(second["status"], "applied")
+            self.assertEqual(
+                migrated.execute("SELECT COUNT(*) FROM hr_conversations").fetchone()[0], 3
+            )
+            self.assertEqual(
+                migrated.execute("SELECT conversation_key FROM hr_messages").fetchone()[0],
+                "boss:contact:" + hashlib.sha256(
+                    "Synthetic Labs\x1fSample Recruiter".encode("utf-8")
+                ).hexdigest()[:32],
+            )
+            self.assertTrue(
+                migrated.execute("PRAGMA foreign_key_check").fetchall() == []
+            )
+            self.assertEqual(
+                migrated.execute("SELECT created_at FROM hr_conversations LIMIT 1").fetchone()[0],
+                "2026-12-12T08:00:00.123456+08:00",
+            )
+            self.assertEqual(
+                migrated.execute(
+                    "SELECT legacy_marker FROM hr_conversations WHERE conversation_key LIKE 'boss:contact:%'"
+                ).fetchone()[0],
+                "preserve-me",
+            )
+            self.assertTrue(
+                {row[1] for row in migrated.execute("PRAGMA index_list(hr_conversations)")}
+                >= {"idx_hr_conversations_platform", "idx_hr_conversations_job_id", "idx_hr_conversations_updated_at", "ux_hr_conversations_identity"}
+            )
+            migrated.close()
+
+    def test_old_unique_constraint_is_removed_for_same_contact_job(self) -> None:
+        """迁移会去除旧表约束，允许同联系人职位关联不同公司的合法会话。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic-old.sqlite3"
+            conn = sqlite3.connect(path)
+            conn.row_factory = sqlite3.Row
+            legacy_schema = SCHEMA_PATH.read_text(encoding="utf-8").replace(
+                "    updated_at TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_hr_conversations_platform",
+                "    updated_at TEXT NOT NULL,\n    UNIQUE (platform, contact_name, job_id)\n);\nCREATE INDEX IF NOT EXISTS idx_hr_conversations_platform",
+            )
+            conn.executescript(legacy_schema)
+            conn.execute(
+                "INSERT INTO jobs (dedupe_key, platform, title, company, first_seen_at, last_seen_at) "
+                "VALUES ('job-1', 'boss', 'Engineer', 'Example', '2026-12-12T00:00:00+08:00', '2026-12-12T00:00:00+08:00')"
+            )
+            job_id = conn.execute("SELECT id FROM jobs").fetchone()[0]
+            conn.execute(
+                "INSERT INTO hr_conversations "
+                "(conversation_key, platform, contact_name, company, job_id, created_at, updated_at) "
+                "VALUES ('one', 'boss', 'Sample Recruiter', 'Synthetic Labs', ?, '2026-12-12T00:00:00+08:00', '2026-12-12T00:00:00+08:00')",
+                (job_id,),
+            )
+            conn.commit()
+            conn.close()
+
+            run_database_migration(path, apply=True)
+            migrated = sqlite3.connect(path)
+            migrated.execute(
+                "INSERT INTO hr_conversations "
+                "(conversation_key, platform, contact_name, company, job_id, created_at, updated_at) "
+                "VALUES ('two', 'boss', 'Sample Recruiter', 'Other Synthetic Labs', ?, '2026-12-12T00:00:00+08:00', '2026-12-12T00:00:00+08:00')",
+                (job_id,),
+            )
+            self.assertEqual(
+                migrated.execute("SELECT COUNT(*) FROM hr_conversations WHERE job_id = ?", (job_id,)).fetchone()[0], 2
+            )
+            self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
+            migrated.close()
+
+    def test_failed_migration_rolls_back_schema_rebuild_ddl(self) -> None:
+        """外键终检失败时会回滚会话表重建、视图删除和迁移临时表。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic-invalid-old.sqlite3"
+            conn = sqlite3.connect(path)
+            legacy_schema = SCHEMA_PATH.read_text(encoding="utf-8").replace(
+                "    updated_at TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_hr_conversations_platform",
+                "    updated_at TEXT NOT NULL,\n    UNIQUE (platform, contact_name, job_id)\n);\nCREATE INDEX IF NOT EXISTS idx_hr_conversations_platform",
+            )
+            conn.executescript(legacy_schema)
+            conn.execute(
+                "INSERT INTO hr_conversations "
+                "(conversation_key, platform, contact_name, company, created_at, updated_at) "
+                "VALUES ('valid-conversation', 'boss', 'Sample Recruiter', 'Synthetic Labs', 'old', 'old')"
+            )
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute(
+                "INSERT INTO hr_messages "
+                "(message_key, conversation_key, platform, direction, message_type, observed_at) "
+                "VALUES ('orphan-message', 'missing-conversation', 'boss', 'inbound', 'text', 'old')"
+            )
+            conn.commit()
+            conn.close()
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                run_database_migration(path, apply=True)
+
+            restored = sqlite3.connect(path)
+            objects = {
+                (row[0], row[1])
+                for row in restored.execute(
+                    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view')"
+                )
+            }
+            try:
+                self.assertIn(("view", "vw_pending_conversations"), objects)
+                self.assertIn(("view", "vw_operation_summary"), objects)
+                self.assertNotIn(("table", "hr_conversations__migration"), objects)
+                self.assertEqual(
+                    restored.execute("SELECT conversation_key FROM hr_conversations").fetchone()[0],
+                    "valid-conversation",
+                )
+                sql = restored.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='hr_conversations'"
+                ).fetchone()[0]
+                self.assertIn("UNIQUE (platform, contact_name, job_id)", sql)
+                self.assertEqual(
+                    restored.execute("SELECT conversation_key FROM hr_messages").fetchone()[0],
+                    "missing-conversation",
+                )
+            finally:
+                restored.close()
+
+    def test_schema_cleanup_rolls_back_when_view_rebuild_fails(self) -> None:
+        """视图重建失败时，清理的列、表与视图变更全部回滚。"""
+
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        conn.execute("ALTER TABLE hr_conversations ADD COLUMN last_intent TEXT")
+        conn.execute("CREATE TABLE trace_records (id INTEGER)")
+        conn.commit()
+        schema = SCHEMA_PATH.read_text(encoding="utf-8").replace(
+            "CREATE VIEW IF NOT EXISTS vw_pending_conversations",
+            "CREATE INDEX forced_failure ON missing_table(id);\nCREATE VIEW vw_pending_conversations",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            broken_schema = Path(directory) / "schema.sql"
+            broken_schema.write_text(schema, encoding="utf-8")
+            with patch("scripts.cleanup_schema.SCHEMA_PATH", broken_schema):
+                with self.assertRaises(sqlite3.OperationalError):
+                    apply_schema_cleanup(conn)
+        self.assertIn("last_intent", {row[1] for row in conn.execute("PRAGMA table_info(hr_conversations)")})
+        self.assertIsNotNone(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'trace_records'").fetchone())
+        self.assertIsNotNone(conn.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='vw_pending_conversations'").fetchone())
+        conn.close()
+
+    def test_schema_cleanup_rebuilds_views_after_removing_redundant_objects(self) -> None:
+        """清理成功后冗余对象消失且两个当前视图均存在。"""
+
+        self.conn.execute("ALTER TABLE hr_conversations ADD COLUMN last_intent TEXT")
+        self.conn.execute("CREATE TABLE trace_records (id INTEGER)")
+        result = apply_schema_cleanup(self.conn)
+        self.assertIn("hr_conversations.last_intent", result["columns"])
+        self.assertNotIn("last_intent", {row[1] for row in self.conn.execute("PRAGMA table_info(hr_conversations)")})
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='trace_records'").fetchone())
+        self.assertEqual(
+            {row[0] for row in self.conn.execute("SELECT name FROM sqlite_master WHERE type='view'")},
+            {"vw_pending_conversations", "vw_operation_summary"},
+        )
 
     def test_operation_count_backfill_matches_decisions(self) -> None:
         """迁移回填按本 operation 的决定行修正 action/decision 计数。"""

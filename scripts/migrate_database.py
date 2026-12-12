@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sqlite3
 import sys
@@ -62,7 +63,8 @@ def normalize_timestamp(value: str) -> str | None:
     if parsed.tzinfo is None:
         # 旧 schema 的 CURRENT_TIMESTAMP 是 UTC，无时区值按 UTC 解释。
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(LOCAL_TZ).isoformat(timespec="seconds")
+    timespec = "microseconds" if "." in text else "seconds"
+    return parsed.astimezone(LOCAL_TZ).isoformat(timespec=timespec)
 
 
 def _replace_strings(value: Any, old: str, new: str) -> Any:
@@ -269,6 +271,7 @@ def apply_conversations(conn: sqlite3.Connection) -> dict[str, Any]:
         by_key = {str(row["conversation_key"]): row for row in rows}
         target = by_key.get(canonical)
         sources = [row for row in rows if str(row["conversation_key"]) != canonical]
+        promoted = str(sources[-1]["conversation_key"]) if target is None else None
         values = _merged_values(target, rows)
         for source in sources:
             old_key = str(source["conversation_key"])
@@ -294,26 +297,21 @@ def apply_conversations(conn: sqlite3.Connection) -> dict[str, Any]:
                         "UPDATE workflow_decisions SET decision_value = ? WHERE rowid = ?",
                         (json.dumps(updated, ensure_ascii=False, separators=(",", ":")), decision_rowid),
                     )
-            conn.execute("DELETE FROM hr_conversations WHERE conversation_key = ?", (old_key,))
-        if target is None:
-            conn.execute(
-                """INSERT INTO hr_conversations
-                   (conversation_key, platform, contact_name, company, position, recruiter_id,
-                    job_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    canonical, values["platform"], values["contact_name"], values["company"],
-                    values["position"], values["recruiter_id"], values["job_id"],
-                    values["created_at"], values["updated_at"],
-                ),
-            )
-        else:
+            if old_key == promoted:
+                conn.execute(
+                    "UPDATE hr_conversations SET conversation_key = ? WHERE conversation_key = ?",
+                    (canonical, old_key),
+                )
+            else:
+                conn.execute("DELETE FROM hr_conversations WHERE conversation_key = ?", (old_key,))
+        if target is not None or promoted is not None:
             conn.execute(
                 """UPDATE hr_conversations SET company = ?, position = ?, recruiter_id = ?,
-                   job_id = ?, created_at = ?, updated_at = ?
+                   contact_name = ?, job_id = ?, created_at = ?, updated_at = ?
                    WHERE conversation_key = ?""",
                 (
-                    values["company"], values["position"], values["recruiter_id"], values["job_id"],
+                    values["company"], values["position"], values["recruiter_id"],
+                    values["contact_name"], values["job_id"],
                     values["created_at"], values["updated_at"], canonical,
                 ),
             )
@@ -378,9 +376,58 @@ def _backup(path: Path) -> Path:
 
 
 def ensure_schema_objects(conn: sqlite3.Connection) -> None:
-    """在既有库上补建 schema.sql 中新增的索引和视图；不改写已有表定义。"""
+    """在当前事务中逐条补建 schema.sql 对象，避免 executescript 隐式提交。"""
 
-    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    statement = ""
+    for line in SCHEMA_PATH.read_text(encoding="utf-8").splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            if statement.strip():
+                conn.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise ValueError("incomplete_schema_statement")
+
+
+def remove_legacy_conversation_constraint(conn: sqlite3.Connection) -> bool:
+    """在事务内重建旧会话表以移除阻挡合法身份的三列 UNIQUE 约束。"""
+
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'hr_conversations'"
+    ).fetchone()
+    if row is None or not row[0]:
+        return False
+    sql = str(row[0])
+    updated, count = re.subn(
+        r",\s*UNIQUE\s*\(\s*platform\s*,\s*contact_name\s*,\s*job_id\s*\)",
+        "",
+        sql,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    if count == 0:
+        return False
+    updated, table_count = re.subn(
+        r"^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\"hr_conversations\"|`hr_conversations`|\[hr_conversations\]|hr_conversations)",
+        "CREATE TABLE hr_conversations__migration",
+        updated,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    if table_count == 0:
+        raise RuntimeError("conversation_table_definition_unsupported")
+    conn.execute("DROP VIEW IF EXISTS vw_pending_conversations")
+    conn.execute("DROP VIEW IF EXISTS vw_operation_summary")
+    conn.execute("DROP TABLE IF EXISTS hr_conversations__migration")
+    conn.execute(updated)
+    columns = [str(item[1]) for item in conn.execute("PRAGMA table_info(hr_conversations)")]
+    quoted = ", ".join('"' + column.replace('"', '""') + '"' for column in columns)
+    conn.execute(
+        f"INSERT INTO hr_conversations__migration ({quoted}) SELECT {quoted} FROM hr_conversations"
+    )
+    conn.execute("DROP TABLE hr_conversations")
+    conn.execute("ALTER TABLE hr_conversations__migration RENAME TO hr_conversations")
+    return True
 
 
 def run(path: Path, *, apply: bool) -> dict[str, Any]:
@@ -400,12 +447,32 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
         if not apply:
             return summary
         backup = _backup(path)
-        ensure_schema_objects(conn)
-        with transaction(conn):
-            summary["timestamps_changed"] = apply_timestamps(conn)
-            summary["message_keys_changed"] = apply_message_keys(conn)
-            summary["conversations_applied"] = apply_conversations(conn)
-            summary["operation_counts_changed"] = apply_operation_counts(conn)
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.execute("BEGIN")
+            with transaction(conn):
+                remove_legacy_conversation_constraint(conn)
+                conn.execute("DROP INDEX IF EXISTS ux_hr_conversations_identity")
+                summary["timestamps_changed"] = apply_timestamps(conn)
+                summary["message_keys_changed"] = apply_message_keys(conn)
+                # Normalize row values individually so the stored identity matches the key function.
+                for row in conn.execute(
+                    "SELECT conversation_key, company, contact_name FROM hr_conversations WHERE platform = 'boss'"
+                ).fetchall():
+                    company = _normalize_text(row["company"])
+                    contact = _normalize_text(row["contact_name"])
+                    conn.execute(
+                        "UPDATE hr_conversations SET company = ?, contact_name = ? WHERE conversation_key = ?",
+                        (company or None, contact, row["conversation_key"]),
+                    )
+                summary["conversations_applied"] = apply_conversations(conn)
+                summary["operation_counts_changed"] = apply_operation_counts(conn)
+                ensure_schema_objects(conn)
+                violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise sqlite3.IntegrityError("foreign_key_check_failed")
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
         summary["backup"] = str(backup.relative_to(REPO_ROOT)) if backup.is_relative_to(REPO_ROOT) else backup.name
         return summary
     finally:

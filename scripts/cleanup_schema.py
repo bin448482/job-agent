@@ -71,6 +71,7 @@ def apply(conn: sqlite3.Connection, *, vacuum: bool = False) -> dict[str, Any]:
     """删除冗余视图、列和表，并按 schema.sql 重建视图。"""
 
     removed = {"tables": [], "columns": [], "views": 0}
+    conn.execute("BEGIN")
     with transaction(conn):
         for view in _DEPENDENT_VIEWS:
             if conn.execute(
@@ -93,8 +94,16 @@ def apply(conn: sqlite3.Connection, *, vacuum: bool = False) -> dict[str, Any]:
                 continue
             conn.execute(f"DROP TABLE {table}")
             removed["tables"].append(table)
-    # 重建视图（以及缺失的表/索引），不改变已有表定义。
-    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        # 逐条执行 schema，保留视图重建与删除操作的同一事务。
+        statement = ""
+        for line in SCHEMA_PATH.read_text(encoding="utf-8").splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                if statement.strip():
+                    conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise ValueError("incomplete_schema_statement")
     if vacuum:
         conn.execute("VACUUM")
     return removed
