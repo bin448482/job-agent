@@ -1,0 +1,9 @@
+# resume-interview skill 评测案例索引
+
+本目录保存 `resume-interview` skill 的纯合成黄金案例，供 `evals/skills` 评测骨架使用；不包含真实个人资料、运行代码或模型结果。
+
+- `cases.json`：11 个独立案例，覆盖新用户默认画像、多人共用机器、自定义画像路径与零可答事实；对话式创建、已有简历导入、外部资料访问边界；数字确认与事实状态；联系方式和发送边界；更新追加及退役；HR 追问补充；版式选择与未知参数。硬断言用于稳定命令/状态词和邮箱、11 位手机号排除，其余需要理解语义的合同由 rubric 判断。
+- `AGENTS.md`：本目录索引。
+- `CLAUDE.md`：通过 `@AGENTS.md` 引用本索引。
+
+所有人物、机构、项目、数字与经历均为虚构。新增或调整案例时保持 case_id 稳定唯一、每案自包含、顶层与单案 `synthetic_only` 为 true，并只在断言稳定且措辞明确时使用 `must_include`、`must_exclude` 或 `must_not_match`。运行离线检查：`python evals/skills/validate_offline.py --skill resume-interview`；本目录不运行真实模型。
