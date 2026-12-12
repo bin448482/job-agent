@@ -14,7 +14,6 @@ from .queries import (
     db_transaction,
     delete_model,
     get_operation_summary,
-    get_pending_conversations,
     insert_conversation,
     insert_decision,
     insert_job,
@@ -24,7 +23,6 @@ from .queries import (
     list_jobs,
     open_db,
     query_operation_summary,
-    query_pending_conversations,
     transaction,
     update_model,
 )
@@ -50,8 +48,6 @@ __all__ = [
     "insert_operation",
     "insert_decision",
     "list_jobs",
-    "get_pending_conversations",
-    "query_pending_conversations",
     "get_operation_summary",
     "query_operation_summary",
 ]

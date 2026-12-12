@@ -3752,7 +3752,7 @@ def finalize_operation(
         ).fetchone()[0]
         cursor = ctx.connection.execute(
             """UPDATE operation_records SET ended_at = ?, action_count = ?, decisions_count = ?,
-               final_status = ?, final_reason = ?, error_detail = ? WHERE operation_id = ?""",
+               final_status = ?, final_reason = ?, run_detail = ? WHERE operation_id = ?""",
             (now, action_count, decision_count, status, reason,
              json.dumps(detail if detail is not None else {"jobs_completed": completed}),
              ctx.operation_id),

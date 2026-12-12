@@ -55,9 +55,8 @@ python -m cli doctor [status|adb|database|workflow|check|fix] [--format text|jso
 ### query（数据查询）
 ```
 python -m cli query jobs [--limit N] [--platform PLATFORM] [--format text|json]
-python -m cli query conversations [--platform PLATFORM] [--format text|json]
 ```
-调用 `database.queries` 中的查询函数，格式化输出表格或 JSON。`--db` 省略时使用 `.env` 的 `DB_PATH`。
+调用 `database.queries.list_jobs` 格式化输出职位表格或 JSON。历史 pending 会话视图查询已下线；`--db` 省略时使用 `.env` 的 `DB_PATH`。
 
 ### inbox（本地消息收件箱）
 

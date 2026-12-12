@@ -59,8 +59,7 @@ CREATE TABLE IF NOT EXISTS hr_conversations (
     recruiter_id TEXT,
     job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (platform, contact_name, job_id)
+    updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hr_conversations_platform ON hr_conversations(platform);
 CREATE INDEX IF NOT EXISTS idx_hr_conversations_job_id ON hr_conversations(job_id);
@@ -99,7 +98,7 @@ CREATE TABLE IF NOT EXISTS operation_records (
     decisions_count INTEGER NOT NULL DEFAULT 0,
     final_status TEXT,
     final_reason TEXT,
-    error_detail TEXT,
+    run_detail TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))
 );
 CREATE INDEX IF NOT EXISTS idx_operation_records_started_at ON operation_records(started_at);
@@ -127,24 +126,6 @@ CREATE INDEX IF NOT EXISTS idx_workflow_decisions_decision_type ON workflow_deci
 CREATE INDEX IF NOT EXISTS idx_workflow_decisions_type_subject ON workflow_decisions(decision_type, subject_key);
 CREATE INDEX IF NOT EXISTS idx_workflow_decisions_type_result ON workflow_decisions(decision_type, action_result);
 
--- 会话“待处理”视图：本地库没有可靠的已读时间，历史入站消息按未读计数；
--- last_read_at/pending_outgoing_text 仅为兼容旧查询输出的空列。
-CREATE VIEW IF NOT EXISTS vw_pending_conversations AS
-SELECT
-    c.conversation_key,
-    c.platform,
-    c.contact_name,
-    c.company,
-    c.position,
-    SUM(CASE WHEN m.direction = 'inbound' THEN 1 ELSE 0 END) AS unread_inbound_count,
-    NULL AS pending_outgoing_text,
-    NULL AS last_read_at,
-    c.updated_at
-FROM hr_conversations AS c
-LEFT JOIN hr_messages AS m ON m.conversation_key = c.conversation_key
-GROUP BY c.conversation_key
-HAVING unread_inbound_count > 0;
-
 CREATE VIEW IF NOT EXISTS vw_operation_summary AS
 SELECT
     o.operation_id,
@@ -155,7 +136,7 @@ SELECT
     COUNT(DISTINCT CASE WHEN wd.action_taken = 1 THEN wd.id END) AS actions_executed,
     0 AS trace_entries,
     o.final_status,
-    o.error_detail
+    o.run_detail
 FROM operation_records AS o
 LEFT JOIN workflow_decisions AS wd ON wd.operation_id = o.operation_id
 GROUP BY o.operation_id;

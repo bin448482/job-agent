@@ -67,13 +67,6 @@ def diagnose_database(
             "reason": "table structure check requires live connection",
         })
 
-    # 检查关键视图
-    checks.append({
-        "name": "view_vw_pending_conversations",
-        "status": "skipped",
-        "reason": "view verification requires live connection",
-    })
-
     overall_status = "ok" if all(c.get("status") != "failed" for c in checks) else "failed"
 
     return DatabaseReport(

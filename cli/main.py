@@ -101,11 +101,6 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     jobs_parser.add_argument("--db", default=settings.db_path, help="数据库路径（默认读取 .env 的 DB_PATH）")
     jobs_parser.set_defaults(subcommand="jobs", handler=query_command)
 
-    conv_parser = query_subparsers.add_parser("conversations", help="查询会话")
-    conv_parser.add_argument("--platform", help="按平台过滤")
-    conv_parser.add_argument("--format", choices=["text", "json"], default="text", help="输出格式")
-    conv_parser.add_argument("--db", default=settings.db_path, help="数据库路径（默认读取 .env 的 DB_PATH）")
-    conv_parser.set_defaults(subcommand="conversations", handler=query_command)
     query_parser.set_defaults(handler=query_command)
 
     # inbox：本地查询与关闭不依赖设备、模型配置或发送授权。

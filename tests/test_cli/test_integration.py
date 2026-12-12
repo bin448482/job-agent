@@ -39,7 +39,7 @@ class TestCLIIntegration(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0)
         self.assertIn("jobs", result.stdout)
-        self.assertIn("conversations", result.stdout)
+        self.assertNotIn("conversations", result.stdout)
 
     def test_cli_workflow_help(self):
         """测试 workflow 命令帮助。"""

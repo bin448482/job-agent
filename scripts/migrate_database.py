@@ -1,13 +1,14 @@
-"""一次性迁移 job-agent 业务库：统一时间戳、合并重复会话、修正旧消息键。
+"""一次性迁移 job-agent 业务库结构与数据，并提供默认只读预演。
 
 默认只读预演；显式传入 ``--apply`` 才会写入，并在写入前把整库备份到
-``data/acceptance``。脚本只处理现有九表，不新增表或列。
+``data/acceptance``。脚本只处理现有七表，不新增表或列。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sqlite3
 import sys
@@ -36,6 +37,10 @@ TIMESTAMP_COLUMNS: dict[str, tuple[str, ...]] = {
 
 LEGACY_MESSAGE_PREFIX = "boss:boss:observed:"
 MESSAGE_PREFIX = "boss:observed:"
+_SCHEMA_OBJECT_RE = re.compile(
+    r"CREATE\s+(?:TABLE|(?:UNIQUE\s+)?INDEX|VIEW)\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
 
 
 def _normalize_text(value: Any) -> str:
@@ -340,6 +345,131 @@ def plan_operation_counts(conn: sqlite3.Connection) -> dict[str, int]:
     return {"mismatched": int(row[0])}
 
 
+def plan_schema_structure(conn: sqlite3.Connection) -> dict[str, bool]:
+    """检查待下线视图、旧运行明细列和会话表内联唯一约束。"""
+
+    views = {
+        str(row[0]) for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'view'"
+        )
+    }
+    operation_columns = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(operation_records)")
+    }
+    if "error_detail" in operation_columns and "run_detail" in operation_columns:
+        raise RuntimeError("operation_detail_columns_conflict")
+    conversation_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'hr_conversations'"
+    ).fetchone()
+    conversation_sql = str(conversation_sql_row[0] or "") if conversation_sql_row else ""
+    has_legacy_unique = bool(re.search(
+        r"UNIQUE\s*\(\s*platform\s*,\s*contact_name\s*,\s*job_id\s*\)",
+        conversation_sql,
+        re.IGNORECASE,
+    ))
+    return {
+        "pending_view": "vw_pending_conversations" in views,
+        "error_detail_column": "error_detail" in operation_columns,
+        "conversation_unique_constraint": has_legacy_unique,
+    }
+
+
+def _table_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """读取现有业务表行数，迁移前后用于证明结构调整保留数据。"""
+
+    names = [str(row[0]) for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    )]
+    return {name: int(conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]) for name in names}
+
+
+def _execute_schema(conn: sqlite3.Connection) -> None:
+    """在当前事务中执行共享 schema，重建所需索引与视图。"""
+
+    pending = ""
+    for line in SCHEMA_PATH.read_text(encoding="utf-8").splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            statement = pending.strip()
+            pending = ""
+            if statement:
+                conn.execute(statement)
+    if pending.strip():
+        raise RuntimeError("schema_statement_incomplete")
+
+
+def apply_schema_structure(conn: sqlite3.Connection) -> dict[str, Any]:
+    """按 12 步表迁移顺序清理视图/列/约束并重建索引和视图。"""
+
+    plan = plan_schema_structure(conn)
+    before = _table_counts(conn)
+    if not any(plan.values()):
+        return {"changed": False, "before": before, "after": before}
+
+    conversation_ddl = re.search(
+        r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+hr_conversations\s*\(.*?\);",
+        SCHEMA_PATH.read_text(encoding="utf-8"),
+        re.IGNORECASE | re.DOTALL,
+    )
+    if plan["conversation_unique_constraint"] and conversation_ddl is None:
+        raise RuntimeError("conversation_schema_missing")
+
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        with transaction(conn):
+            conn.execute("DROP VIEW IF EXISTS vw_pending_conversations")
+            conn.execute("DROP VIEW IF EXISTS vw_operation_summary")
+            if plan["error_detail_column"]:
+                conn.execute(
+                    "ALTER TABLE operation_records RENAME COLUMN error_detail TO run_detail"
+                )
+            if plan["conversation_unique_constraint"]:
+                ddl = conversation_ddl.group(0).replace(
+                    "CREATE TABLE IF NOT EXISTS hr_conversations",
+                    "CREATE TABLE hr_conversations_new",
+                    1,
+                )
+                conn.execute(ddl)
+                columns = [str(row[1]) for row in conn.execute("PRAGMA table_info(hr_conversations)")]
+                column_list = ", ".join(f'"{column}"' for column in columns)
+                conn.execute(
+                    f"INSERT INTO hr_conversations_new ({column_list}) "
+                    f"SELECT {column_list} FROM hr_conversations"
+                )
+                conn.execute("DROP TABLE hr_conversations")
+                conn.execute(
+                    "ALTER TABLE hr_conversations_new RENAME TO hr_conversations"
+                )
+            _execute_schema(conn)
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+    after = _table_counts(conn)
+    return {"changed": True, "before": before, "after": after}
+
+
+def _schema_objects_missing(conn: sqlite3.Connection) -> list[str]:
+    """返回共享 schema 中尚未创建的命名表、索引和视图。"""
+
+    expected = set(_SCHEMA_OBJECT_RE.findall(SCHEMA_PATH.read_text(encoding="utf-8")))
+    actual = {
+        str(row[0]) for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+        )
+    }
+    return sorted(expected - actual)
+
+
+def _integrity(conn: sqlite3.Connection) -> str:
+    """执行 SQLite 完整性检查，并拒绝任何非 ok 结果。"""
+
+    results = [str(row[0]) for row in conn.execute("PRAGMA integrity_check")]
+    if results != ["ok"]:
+        raise RuntimeError("integrity_check_failed")
+    return "ok"
+
+
 def apply_operation_counts(conn: sqlite3.Connection) -> int:
     """按本 operation 的决定行回填 action_count/decisions_count。"""
 
@@ -377,12 +507,6 @@ def _backup(path: Path) -> Path:
     return target
 
 
-def ensure_schema_objects(conn: sqlite3.Connection) -> None:
-    """在既有库上补建 schema.sql 中新增的索引和视图；不改写已有表定义。"""
-
-    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-
-
 def run(path: Path, *, apply: bool) -> dict[str, Any]:
     """执行预演或正式迁移，返回脱敏摘要。"""
 
@@ -396,16 +520,51 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
             "message_keys": plan_message_keys(conn),
             "conversations": plan_conversations(conn),
             "operation_counts": plan_operation_counts(conn),
+            "schema_structure": plan_schema_structure(conn),
+            "schema_objects_missing": _schema_objects_missing(conn),
         }
         if not apply:
             return summary
+
+        data_changes = (
+            sum(summary["timestamps"].values())
+            + summary["message_keys"]["messages"]
+            + summary["conversations"]["groups"]
+            + summary["operation_counts"]["mismatched"]
+        )
+        structure_changes = any(summary["schema_structure"].values())
+        missing_objects = bool(summary["schema_objects_missing"])
+        if not data_changes and not structure_changes and not missing_objects:
+            summary["status"] = "no_op"
+            return summary
+
         backup = _backup(path)
-        ensure_schema_objects(conn)
+        summary["integrity_baseline"] = _integrity(conn)
+        baseline_foreign_keys = [tuple(row) for row in conn.execute("PRAGMA foreign_key_check")]
+        if baseline_foreign_keys:
+            raise RuntimeError("foreign_key_baseline_failed")
+        summary["foreign_key_baseline_violations"] = 0
+        schema_counts = apply_schema_structure(conn)
+        if not schema_counts["changed"] and missing_objects:
+            conn.execute("BEGIN IMMEDIATE")
+            with transaction(conn):
+                _execute_schema(conn)
         with transaction(conn):
             summary["timestamps_changed"] = apply_timestamps(conn)
             summary["message_keys_changed"] = apply_message_keys(conn)
             summary["conversations_applied"] = apply_conversations(conn)
             summary["operation_counts_changed"] = apply_operation_counts(conn)
+        summary["schema_counts"] = schema_counts
+        summary["integrity_check"] = _integrity(conn)
+        foreign_key_rows = [tuple(row) for row in conn.execute("PRAGMA foreign_key_check")]
+        if foreign_key_rows:
+            raise RuntimeError("foreign_key_check_failed")
+        summary["foreign_key_violations"] = 0
+        from scripts.init_database import validate_schema
+
+        if not validate_schema(path):
+            raise RuntimeError("schema_validation_failed")
+        summary["validate_schema"] = True
         summary["backup"] = str(backup.relative_to(REPO_ROOT)) if backup.is_relative_to(REPO_ROOT) else backup.name
         return summary
     finally:

@@ -2,7 +2,9 @@
 
 import json
 import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 
 from database import (
     HRConversation,
@@ -11,7 +13,6 @@ from database import (
     OperationRecord,
     WorkflowDecision,
     get_operation_summary,
-    get_pending_conversations,
     insert_conversation,
     insert_decision,
     insert_job,
@@ -27,7 +28,10 @@ from scripts.migrate_database import (
     apply_operation_counts,
     normalize_timestamp,
     plan_operation_counts,
+    run as run_migration,
 )
+from scripts.init_database import validate_schema
+from database.queries import SCHEMA_PATH
 
 
 class DatabaseTests(unittest.TestCase):
@@ -41,8 +45,8 @@ class DatabaseTests(unittest.TestCase):
         """Release the in-memory connection."""
         self.conn.close()
 
-    def test_schema_has_seven_tables_and_two_views(self) -> None:
-        """The schema creates all documented tables and views."""
+    def test_schema_has_seven_tables_and_one_view(self) -> None:
+        """The schema creates seven tables and only the operation summary view."""
         tables = {
             row[0]
             for row in self.conn.execute(
@@ -67,7 +71,7 @@ class DatabaseTests(unittest.TestCase):
                 "operation_records",
             },
         )
-        self.assertEqual(views, {"vw_pending_conversations", "vw_operation_summary"})
+        self.assertEqual(views, {"vw_operation_summary"})
 
     def test_model_round_trip_and_crud(self) -> None:
         """A job can be serialized, inserted, updated, and read back."""
@@ -107,29 +111,116 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["company"], "Acme")
 
-    def test_pending_conversations_view_and_platform_filter(self) -> None:
-        """Unread messages and drafts appear in the pending-conversations view."""
-        conversation = HRConversation(
-            conversation_key="boss:conversation-1",
-            platform="boss",
-            contact_name="Recruiter",
-        )
+    def test_operation_record_uses_run_detail(self) -> None:
+        """运行明细通过语义正确的 run_detail 列写入并投影。"""
         with transaction(self.conn):
-            insert_conversation(self.conn, conversation)
-            insert_message(
-                self.conn,
-                HRMessage(
-                    message_key="message-1",
-                    conversation_key=conversation.conversation_key,
-                    platform="boss",
-                    direction="inbound",
-                    message_type="text",
-                    content="Hello",
-                ),
-            )
-        rows = get_pending_conversations(self.conn, "boss")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["unread_inbound_count"], 1)
+            insert_operation(self.conn, OperationRecord(
+                operation_id="op-detail", workflow_id="test", run_detail='{"done":true}'
+            ))
+        row = self.conn.execute(
+            "SELECT run_detail FROM operation_records WHERE operation_id = 'op-detail'"
+        ).fetchone()
+        self.assertEqual(row["run_detail"], '{"done":true}')
+        summary = get_operation_summary(self.conn, "op-detail")
+        self.assertEqual(summary["run_detail"], '{"done":true}')
+
+    def test_migrate_pending_view_column_and_conversation_constraint(self) -> None:
+        """一次性迁移清理旧结构、保留消息关系，且重复 apply 不写入。"""
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "legacy.sqlite3"
+            legacy = open_db(db_path)
+            legacy.execute("DROP VIEW vw_operation_summary")
+            legacy.execute("ALTER TABLE operation_records RENAME COLUMN run_detail TO error_detail")
+            legacy.execute("""CREATE VIEW vw_operation_summary AS
+                SELECT o.operation_id, o.workflow_id, o.started_at, o.ended_at,
+                       0 AS decisions_made, 0 AS actions_executed, 0 AS trace_entries,
+                       o.final_status, o.error_detail
+                FROM operation_records AS o""")
+            legacy.executescript("""
+                PRAGMA foreign_keys = OFF;
+                CREATE TABLE hr_conversations_legacy (
+                    conversation_key TEXT PRIMARY KEY,
+                    platform TEXT NOT NULL CHECK (platform IN ('boss', 'liepin')),
+                    contact_name TEXT NOT NULL,
+                    company TEXT,
+                    position TEXT,
+                    recruiter_id TEXT,
+                    job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE (platform, contact_name, job_id)
+                );
+                DROP TABLE hr_conversations;
+                ALTER TABLE hr_conversations_legacy RENAME TO hr_conversations;
+                PRAGMA foreign_keys = ON;
+            """)
+            legacy.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+            legacy.execute("""CREATE VIEW vw_pending_conversations AS
+                SELECT conversation_key FROM hr_conversations""")
+            with transaction(legacy):
+                insert_conversation(legacy, HRConversation(
+                    conversation_key="boss:legacy", platform="boss", contact_name="HR",
+                    company="Synthetic Co", created_at="2026-12-12T10:00:00+08:00",
+                    updated_at="2026-12-12T10:00:00+08:00",
+                ))
+                insert_message(legacy, HRMessage(
+                    message_key="legacy-message", conversation_key="boss:legacy", platform="boss",
+                    direction="inbound", message_type="text", content="synthetic",
+                    observed_at="2026-12-12T10:00:00+08:00",
+                ))
+                legacy.execute("""INSERT INTO operation_records
+                    (operation_id, workflow_id, started_at, error_detail)
+                    VALUES ('legacy-op', 'test', '2026-12-12T10:00:00+08:00', '{"run":1}')""")
+            legacy.close()
+
+            dry_run = run_migration(db_path, apply=False)
+            self.assertEqual(dry_run["status"], "dry_run")
+            self.assertTrue(dry_run["schema_structure"]["pending_view"])
+            self.assertFalse((Path(directory) / "acceptance").exists())
+            check = sqlite3.connect(db_path)
+            self.assertIsNotNone(check.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='view' AND name='vw_pending_conversations'"
+            ).fetchone())
+            self.assertIn("error_detail", {row[1] for row in check.execute("PRAGMA table_info(operation_records)")})
+            self.assertEqual(check.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 1)
+            check.close()
+
+            applied = run_migration(db_path, apply=True)
+            self.assertEqual(applied["status"], "applied")
+            self.assertEqual(applied["integrity_baseline"], "ok")
+            self.assertEqual(applied["integrity_check"], "ok")
+            self.assertEqual(applied["foreign_key_violations"], 0)
+            self.assertTrue(applied["validate_schema"])
+            self.assertEqual(applied["schema_counts"]["before"], applied["schema_counts"]["after"])
+            self.assertEqual(applied["schema_counts"]["before"]["hr_messages"], 1)
+            self.assertTrue(validate_schema(db_path))
+
+            migrated = sqlite3.connect(db_path)
+            self.assertIsNone(migrated.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='view' AND name='vw_pending_conversations'"
+            ).fetchone())
+            operation_columns = {row[1] for row in migrated.execute("PRAGMA table_info(operation_records)")}
+            self.assertIn("run_detail", operation_columns)
+            self.assertNotIn("error_detail", operation_columns)
+            self.assertEqual(migrated.execute(
+                "SELECT run_detail FROM operation_records WHERE operation_id='legacy-op'"
+            ).fetchone()[0], '{"run":1}')
+            conversation_sql = migrated.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='hr_conversations'"
+            ).fetchone()[0]
+            self.assertNotIn("UNIQUE (platform, contact_name, job_id)", conversation_sql)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 1)
+            indexes = {row[1] for row in migrated.execute("PRAGMA index_list(hr_conversations)")}
+            self.assertIn("ux_hr_conversations_identity", indexes)
+            foreign_tables = {row[2] for row in migrated.execute("PRAGMA foreign_key_list(hr_messages)")}
+            self.assertIn("hr_conversations", foreign_tables)
+            self.assertEqual(migrated.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
+            migrated.close()
+
+            repeated = run_migration(db_path, apply=True)
+            self.assertEqual(repeated["status"], "no_op")
+            self.assertNotIn("backup", repeated)
 
     def test_operation_summary_view(self) -> None:
         """Operation summaries count decisions, actions, and trace rows."""
