@@ -1831,6 +1831,45 @@ def load_hr_capture(conn: sqlite3.Connection, capture_key: str) -> dict[str, Any
     return _decode_record_json(row["decision_value"])
 
 
+def load_hr_decision_material(conn: sqlite3.Connection, conversation_key: str) -> dict[str, Any]:
+    """读取会话已有消息、最近快照回填行及关联职位，不写业务库。"""
+
+    stored = [dict(row) for row in conn.execute(
+        """SELECT message_key, direction, message_type, content, observed_at, classification, id
+           FROM hr_messages WHERE conversation_key = ? ORDER BY observed_at, id""",
+        (conversation_key,),
+    ).fetchall()]
+    job = conn.execute(
+        """SELECT j.title, j.company, j.detail_text FROM hr_conversations AS c
+           LEFT JOIN jobs AS j ON j.id = c.job_id WHERE c.conversation_key = ?""",
+        (conversation_key,),
+    ).fetchone()
+    job_context = None
+    if job is not None and (job["title"] is not None or job["company"] is not None or job["detail_text"] is not None):
+        job_context = {"title": job["title"], "company": job["company"],
+                       "description": (job["detail_text"] or "")[:2_000]}
+    snapshots: list[dict[str, Any]] = []
+    candidates = conn.execute(
+        """SELECT id, decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_capture' AND subject_type = 'capture'
+             AND CASE WHEN json_valid(decision_value)
+                      THEN json_extract(decision_value, '$.conversation_key') = ? ELSE 0 END
+           ORDER BY id DESC LIMIT 5""", (HR_WORKFLOW_ID, conversation_key),
+    ).fetchall()
+    matching: list[tuple[int, dict[str, Any]]] = []
+    for row in candidates:
+        try:
+            payload = _decode_record_json(row["decision_value"])
+        except RecordError:
+            continue
+        matching.append((int(row["id"]), payload))
+    for capture_id, payload in reversed(matching):
+        snapshots.append({"id": capture_id, "capture_key": payload.get("capture_key"),
+                          "messages": payload.get("messages"),
+                          "history_messages": payload.get("history_messages")})
+    return {"messages": stored, "snapshots": snapshots, "job_context": job_context}
+
+
 def save_visual_review(
     ctx: RunContext,
     capture_ref: str,

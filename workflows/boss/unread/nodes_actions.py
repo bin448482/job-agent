@@ -23,6 +23,8 @@ class _UnreadActionNodes(_UnreadNodeBase):
                 "message_key": message_key,
                 "reply_state": records.hr_reply_state(owner.connection, message_key),
                 "previous": records.previous_hr_decision(owner.connection, message_key),
+                "material": records.load_hr_decision_material(
+                    owner.connection, capture["conversation_key"]),
             }
         except records.RecordError as error:
             return {"error": error.reason}
@@ -64,15 +66,20 @@ class _UnreadActionNodes(_UnreadNodeBase):
                 "history_messages", "messages", "scope", "latest_tail_visible",
                 "history_start_visible", "missing_or_truncated",
             )]
+            if prefetch is not None and isinstance(prefetch.get("material"), dict):
+                model_context.append(prefetch["material"])
             context_digest = hashlib.sha256(json.dumps(model_context, sort_keys=True).encode()).hexdigest()
             prior_params = (previous or {}).get("payload", {}).get("parameters", {})
             if prior_params.get("context_digest") != context_digest:
-                view = _capture_view(capture, ref)
+                loaded = _capture_view(capture, ref, prefetch.get("material") if prefetch else None)
+                view, origins = loaded if isinstance(loaded, tuple) else (loaded, {})
                 parameters, decision_text = _model_result(
                     view, self.r.profile, self.r.settings, message_key,
                     _disclosure_status(capture, self.r.profile),
                     transport=self.r.transport, prompt_dir=self.r.prompt_dir,
                     decision_adapter=self.r.decision_adapter,
+                    message_origins=origins,
+                    job_context=(prefetch.get("material") or {}).get("job_context") if prefetch else None,
                 )
                 parameters["context_digest"] = context_digest
             else:

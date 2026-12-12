@@ -553,7 +553,8 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
                 "status": "error", "route": "pause",
                 "reason": "captured_context_unavailable",
             }}
-        return {"hr_decision_result": self._decision_result(owner, capture, ref)}
+        prefetch = self._decision_prefetch(owner, capture)
+        return {"hr_decision_result": self._decision_result(owner, capture, ref, prefetch=prefetch)}
 
     def merge_conversation_results(self, state: UnreadGraphState) -> dict[str, Any]:
         """校验并行只读分支结果；任一失败只暂停，不进入写入节点。

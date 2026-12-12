@@ -325,7 +325,7 @@ def _inbox_followups(conn: sqlite3.Connection, conversation_key: str) -> list[di
         """SELECT wd.id, wd.subject_key, wd.decision_value, wd.authorized,
                   wd.authorization_note, wd.action_taken, wd.action_result,
                   wd.action_at, wd.created_at, wd.updated_at,
-                  m.observed_at AS target_observed_at
+                  m.observed_at AS target_observed_at, m.id AS target_message_id
            FROM workflow_decisions AS wd
            JOIN operation_records AS op ON op.operation_id = wd.operation_id
            LEFT JOIN hr_messages AS m
@@ -349,6 +349,7 @@ def _inbox_followups(conn: sqlite3.Connection, conversation_key: str) -> list[di
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "target_observed_at": row["target_observed_at"],
+            "target_message_id": row["target_message_id"],
             "authorized": bool(row["authorized"]),
             "authorization_note": row["authorization_note"],
         })
@@ -374,7 +375,7 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
     """Derive one conversation's safe inbox row from its messages and decisions."""
     key = str(conversation["conversation_key"])
     messages = conn.execute(
-        """SELECT message_key, direction, message_type, content, observed_at
+        """SELECT id, message_key, direction, message_type, content, observed_at
            FROM hr_messages WHERE conversation_key = ? ORDER BY observed_at, id""",
         (key,),
     ).fetchall()
@@ -388,6 +389,7 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
     latest_followup = pending[-1] if pending else (followups[-1] if followups else None)
     target_key = latest_followup["message_key"] if latest_followup else None
     target_time = latest_followup["target_observed_at"] if latest_followup else None
+    target_message_id = latest_followup.get("target_message_id") if latest_followup else None
     payload = latest_followup["decision_value"] if latest_followup else {}
 
     decisions = conn.execute(
@@ -437,7 +439,9 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
                 if target_time:
                     sent_reply = any(
                         row["direction"] == "outbound" and row["observed_at"]
-                        and row["observed_at"] > target_time
+                        and ((row["observed_at"], row["id"]) > (target_time, target_message_id)
+                             if target_message_id is not None
+                             else row["observed_at"] > target_time)
                         and not any(
                             drow["decision_type"] in {"hr_reply", "hr_followup_reply"}
                             and drow["action_result"] == "performed"

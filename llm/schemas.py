@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 Intent = Literal["rejected", "declined", "interested", "needs_human", "uncertain"]
 ResponseMode = Literal["draft", "none", "human_review", "intent_and_todo_only"]
@@ -167,7 +167,31 @@ class DecisionMessage(StrictModel):
     key: Annotated[str, Field(min_length=1, max_length=160)]
     direction: Direction
     type: MessageKind
-    text: Annotated[str | None, Field(max_length=8_000, repr=False)]
+    text: Annotated[str | None, Field(max_length=20_000, repr=False)]
+    origin: Literal["hr", "visible_outbound", "verified_outbound", "system", "unknown"] | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_missing_origin(self, handler):
+        """旧请求继续省略尚未提供的来源标记。"""
+
+        value = handler(self)
+        if self.origin is None:
+            value.pop("origin", None)
+        return value
+
+
+class JobContext(StrictModel):
+    """把关联职位作为与聊天消息分离的背景资料。"""
+
+    title: Annotated[str | None, Field(max_length=500, repr=False)] = None
+    company: Annotated[str | None, Field(max_length=500, repr=False)] = None
+    description: Annotated[str | None, Field(max_length=2_000, repr=False)] = None
+
+    @model_serializer(mode="wrap")
+    def omit_empty_fields(self, handler):
+        """职位上下文只序列化本次实际提供的字段。"""
+
+        return {key: value for key, value in handler(self).items() if value is not None}
 
 
 class ProcessingPointer(StrictModel):
@@ -191,6 +215,16 @@ class HrDecisionRequest(StrictModel):
     facts: Annotated[list[ProjectedFact], Field(max_length=40)]
     disclosure_status: DisclosureStatus
     processing_pointer: ProcessingPointer
+    job_context: JobContext | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_missing_job_context(self, handler):
+        """未关联职位时保持旧请求 JSON 的字段集合。"""
+
+        value = handler(self)
+        if self.job_context is None:
+            value.pop("job_context", None)
+        return value
 
     @model_validator(mode="after")
     def projection_size_is_bounded(self) -> "HrDecisionRequest":
