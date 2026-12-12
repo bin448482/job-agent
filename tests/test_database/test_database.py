@@ -36,7 +36,6 @@ from scripts.migrate_database import (
     run as run_database_migration,
 )
 from scripts.init_database import validate_schema
-from database.queries import SCHEMA_PATH
 
 
 class DatabaseTests(unittest.TestCase):

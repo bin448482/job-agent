@@ -21,7 +21,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from database.models import LOCAL_TZ, now_local
-from database.queries import SCHEMA_PATH, boss_conversation_key, open_db, transaction
+from database.queries import SCHEMA_PATH, boss_conversation_key, open_db
 
 
 TIMESTAMP_COLUMNS: dict[str, tuple[str, ...]] = {
