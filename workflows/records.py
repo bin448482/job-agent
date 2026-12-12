@@ -3369,7 +3369,7 @@ def save_conversation_start(
     job_id: int,
     start_result: object,
 ) -> str:
-    """保存已核验会话及方向明确的可见消息；未知方向和系统候选不入正式消息表。"""
+    """登记或更新新职位沟通会话，并返回其稳定会话键。"""
 
     ref = start_result.ref
     if not _conversation_key_text(ref.contact):
@@ -3418,29 +3418,6 @@ def save_conversation_start(
                 job_id=job_id,
                 created_at=now,
                 updated_at=now,
-            ))
-        for message in start_result.initial_messages:
-            if message.direction.value not in {"inbound", "outbound"}:
-                continue
-            message_id = message.message_id
-            message_key = (
-                f"boss:msg:{message_id}"
-                if message_id else f"boss:observed:{uuid.uuid4().hex}"
-            )
-            if message_id and ctx.connection.execute(
-                "SELECT 1 FROM hr_messages WHERE message_key = ?", (message_key,)
-            ).fetchone():
-                continue
-            insert_model(ctx.connection, HRMessage(
-                message_key=message_key,
-                conversation_key=conversation_key,
-                platform="boss",
-                direction=message.direction.value,
-                message_type=message.type.value,
-                content=message.content,
-                classification="visible_at_conversation_start",
-                reason_code="conversation_start_message_observation",
-                observed_at=now,
             ))
     return conversation_key
 
@@ -3556,21 +3533,10 @@ def save_sent_greeting(
     greeting: str,
     send_decision_id: int,
 ) -> None:
-    """原子记录已核验新增招呼、发送结果和职位批次完成事实。"""
+    """原子记录已核验发送结果和职位批次完成事实，不保存招呼消息行。"""
 
     now = ctx.now_local()
     with transaction(ctx.connection):
-        insert_model(ctx.connection, HRMessage(
-            message_key=f"boss:{conversation_key}:sent:{uuid.uuid4().hex}",
-            conversation_key=conversation_key,
-            platform="boss",
-            direction="outbound",
-            message_type="text",
-            content=greeting,
-            classification="new_outbound_verified",
-            reason_code="new_message_after_single_send",
-            observed_at=now,
-        ))
         cursor = ctx.connection.execute(
             """UPDATE workflow_decisions SET action_taken = 1, action_result = 'performed',
                action_at = ?, updated_at = ? WHERE id = ? AND operation_id = ?

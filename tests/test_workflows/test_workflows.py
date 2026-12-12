@@ -36,7 +36,7 @@ from actions.boss.messages import (
 )
 from config.settings import Settings
 from config import ConfigError, load_settings
-from database.models import HRConversation, Job, OperationRecord
+from database.models import HRConversation, Job, OperationRecord, WorkflowDecision as WorkflowDecisionRecord
 from database.queries import insert_model, open_db, transaction
 from llm.client import JsonCallResult
 from llm.preflight import project_profile
@@ -818,8 +818,8 @@ class ConversationKeyTests(unittest.TestCase):
         self.assertEqual(key, "boss:observed:legacy")
         self.assertEqual(self._conversation_count(ctx), 1)
 
-    def test_conversation_start_message_key_has_no_double_prefix(self):
-        """开聊观察到的新消息键不再拼接会话键，避免出现 boss:boss: 前缀。"""
+    def test_new_job_start_and_verified_greeting_do_not_save_hr_messages(self):
+        """新职位开聊只登记会话，核验招呼仍完成审计但不写 HR 消息。"""
 
         ctx = self._ctx()
         with transaction(ctx.connection):
@@ -845,12 +845,48 @@ class ConversationKeyTests(unittest.TestCase):
 
         records.save_conversation_start(ctx, job_id, start)
 
-        message_key = ctx.connection.execute(
-            "SELECT message_key FROM hr_messages"
-        ).fetchone()[0]
-        self.assertTrue(message_key.startswith("boss:observed:"))
-        self.assertNotIn("boss:boss:", message_key)
-        self.assertEqual(self._message_count(ctx), 1)
+        conversation = ctx.connection.execute(
+            "SELECT conversation_key, job_id, company, position FROM hr_conversations"
+        ).fetchone()
+        self.assertIsNotNone(conversation)
+        conversation_key = conversation["conversation_key"]
+        self.assertEqual(conversation["job_id"], job_id)
+        self.assertEqual(conversation["company"], "示例 公司")
+        self.assertEqual(conversation["position"], "后端")
+        self.assertEqual(self._message_count(ctx), 0)
+
+        send_decision_id = insert_model(ctx.connection, WorkflowDecisionRecord(
+            operation_id=ctx.operation_id,
+            workflow_id=records.WORKFLOW_ID,
+            decision_type="send_text",
+            subject_type="job",
+            subject_key=str(job_id),
+            decision_value="synthetic greeting",
+            authorized=True,
+            action_result="pending",
+        ))
+        records.save_sent_greeting(
+            ctx, job_id, conversation_key, "合成招呼", int(send_decision_id),
+        )
+
+        self.assertEqual(self._message_count(ctx), 0)
+        send_decision = ctx.connection.execute(
+            "SELECT action_taken, action_result FROM workflow_decisions WHERE id = ?",
+            (send_decision_id,),
+        ).fetchone()
+        self.assertEqual((send_decision["action_taken"], send_decision["action_result"]), (1, "performed"))
+        job = ctx.connection.execute(
+            "SELECT continue_clicked_at, communication_note FROM jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        self.assertIsNotNone(job["continue_clicked_at"])
+        self.assertEqual(job["communication_note"], "conversation_and_greeting_verified")
+        completed = ctx.connection.execute(
+            """SELECT action_taken, action_result FROM workflow_decisions
+               WHERE operation_id = ? AND decision_type = 'job_completed' AND subject_key = ?""",
+            (ctx.operation_id, str(job_id)),
+        ).fetchone()
+        self.assertEqual((completed["action_taken"], completed["action_result"]), (1, "performed"))
 
     def test_missing_company_observations_reuse_preview_hash_key(self):
         """缺公司时同联系人同预览复用，预览变化或联系人不同则区分会话。"""
