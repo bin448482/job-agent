@@ -6,10 +6,10 @@
 
 ## 当前结构
 
-- `cleanup_schema.py`：冗余表/列及依赖视图清理；默认只读预演，`--apply` 先备份，只处理既定冗余对象，按 schema 重建视图，不触碰仍在使用的业务键/身份/消息/决定列。
+- `cleanup_schema.py`：冗余表/列及依赖视图清理；默认只读预演，`--apply` 先备份，在单一显式事务中删除既定冗余对象并逐条执行 schema 重建视图，失败会回滚清理与视图变更。
 - `skills/`、`.claude/`、`.agents/`：已有 skill 索引及同步输出目录，当前仅含 index.json；真正 skill 源在根 `skills/`。
 - `init_database.py`：数据库初始化脚本，通过 `database.queries.SCHEMA_PATH` 读取运行时的 `database/schema.sql`，创建表、索引和视图。`validate_schema` 供 doctor 以只读连接核对所需表、列、显式索引、视图及未读工作流的 capture 主体约束。
-- `migrate_database.py`：一次性数据迁移工具，默认只读预演；`--apply` 前自动把整库备份到 `data/acceptance/`，先按 `schema.sql` 补建缺失索引/视图（不改写既有表定义），再按“时间统一 +08:00 → 去掉消息键 `boss:boss:` 重复前缀 → 按公司+联系人合并重复会话 → 回填 operation 计数”顺序执行，并同步决定主体键与 JSON 证据内的旧引用。
+- `migrate_database.py`：一次性数据迁移工具，默认只读预演；`--apply` 前自动把整库备份到 `data/acceptance/`，在单一事务中先重建旧会话表以移除遗留三列唯一约束，再规范时间/消息键/公司与联系人并合并重复 BOSS 会话、回填 operation 计数，最后补建索引和视图；迁移前关闭 FK 执行期间检查并在提交前核对外键，所有步骤失败整体回滚，并同步决定主体键与 JSON 证据内的旧引用。
 - `prune_checkpoints.py`：回收已关闭 operation 的 LangGraph 检查点线程，默认只读预演；`--apply` 先备份检查点库，只删除 `final_status` 非空的线程，暂停/未结束线程保留；`--vacuum` 可选收缩文件。
 - `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。
 - `replay_gate.py`：运行回放测试子集或全量测试，并支持按暂存文件筛选提交前门禁。
