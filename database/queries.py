@@ -195,12 +195,9 @@ _JOB_FILTER_COLUMNS = {
     "id",
     "dedupe_key",
     "platform",
-    "platform_job_id",
     "title",
     "company",
     "location",
-    "source_item",
-    "detail_complete",
 }
 
 
@@ -233,7 +230,7 @@ def list_jobs(
         if key not in _JOB_FILTER_COLUMNS:
             raise ValueError(f"unsupported job filter: {key}")
         clauses.append(f"{key} = ?")
-        params.append(int(bool(value)) if key == "detail_complete" else value)
+        params.append(value)
 
     allowed_order = {
         "id",

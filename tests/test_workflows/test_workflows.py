@@ -776,6 +776,47 @@ class ConversationKeyTests(unittest.TestCase):
             ))
         return RunContext(connection=connection, operation_id="op-unread-key", max_seconds=60)
 
+    def test_checkpoint_and_visual_review_use_business_subject_keys(self) -> None:
+        """断点随身份信息更新主体键，视觉审核以首帧证据引用关联。"""
+
+        ctx = self._ctx()
+        checkpoint_id = records.save_unread_checkpoint(ctx, {"stage": "start"})
+        row = ctx.connection.execute(
+            "SELECT subject_type, subject_key FROM workflow_decisions WHERE id = ?",
+            (checkpoint_id,),
+        ).fetchone()
+        self.assertEqual(tuple(row), ("operation", ctx.operation_id))
+
+        observation_key = "boss:observation:synthetic"
+        self.assertEqual(records.save_unread_checkpoint(
+            ctx, {"stage": "scan", "observation_key": observation_key},
+        ), checkpoint_id)
+        conversation_key = "boss:contact:synthetic"
+        self.assertEqual(records.save_unread_checkpoint(
+            ctx, {"stage": "capture", "observation_key": observation_key,
+                  "conversation_key": conversation_key},
+        ), checkpoint_id)
+        row = ctx.connection.execute(
+            "SELECT subject_type, subject_key FROM workflow_decisions WHERE id = ?",
+            (checkpoint_id,),
+        ).fetchone()
+        self.assertEqual(tuple(row), ("conversation", conversation_key))
+        records.resolve_unread_checkpoint(ctx)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?", (checkpoint_id,),
+        ).fetchone()[0], "resolved")
+
+        review_id = records.save_visual_review(ctx, "logical-review-ref", {
+            "route": "proceed", "frames": [["frame-id", "evidence/frame-1.png"]],
+        })
+        row = ctx.connection.execute(
+            "SELECT subject_type, subject_key FROM workflow_decisions WHERE id = ?",
+            (review_id,),
+        ).fetchone()
+        self.assertEqual(tuple(row), ("capture", "evidence/frame-1.png"))
+        self.assertEqual(records.visual_review_records(ctx.connection, ctx.operation_id)[0]["capture_ref"],
+                         "logical-review-ref")
+
     def _conversation_count(self, ctx: RunContext) -> int:
         """统计已登记的 BOSS 会话行数。"""
 
@@ -3227,7 +3268,7 @@ class UnreadResumeAbandonTests(unittest.TestCase):
 class RejectedDeleteRecordTests(unittest.TestCase):
     """rejected_delete 审计决定写入的数据库合同。"""
 
-    def _ctx(self) -> RunContext:
+    def _ctx(self, authorization_sources=None) -> RunContext:
         """建立内存业务库与 unread_hr operation 记录。"""
 
         connection = open_db(":memory:")
@@ -3240,7 +3281,8 @@ class RejectedDeleteRecordTests(unittest.TestCase):
                 started_at="2026-12-10T00:00:00+08:00",
             ))
         return RunContext(
-            connection=connection, operation_id="op-rejected-record", max_seconds=60)
+            connection=connection, operation_id="op-rejected-record", max_seconds=60,
+            authorization_sources=authorization_sources or {})
 
     def test_writes_rejected_delete_audit_row(self):
         """每次尝试写一行 rejected_delete，含会话键、结果与可选证据引用。"""
@@ -3270,6 +3312,20 @@ class RejectedDeleteRecordTests(unittest.TestCase):
         self.assertEqual(payload["evidence_ref"], "ev/000-rejected_delete")
         self.assertEqual(payload["reason"], "target_unavailable")
         self.assertNotIn("device_operation_id", payload)
+
+    def test_rejected_delete_uses_transmitted_authorization_source(self):
+        """拒绝删除记录保存 CLI 透传来源，未授权记录仍使用 none。"""
+
+        ctx = self._ctx({"delete_rejected": "user_explicit"})
+        decision_id = records.save_rejected_delete(
+            ctx, conversation_key="boss:contact:synthetic", result="not_performed",
+            authorized=True,
+        )
+        row = ctx.connection.execute(
+            "SELECT authorized, authorization_source FROM workflow_decisions WHERE id = ?",
+            (decision_id,),
+        ).fetchone()
+        self.assertEqual((row["authorized"], row["authorization_source"]), (1, "user_explicit"))
 
     def test_rejects_unknown_result_value(self):
         """未知结果值属于调用错误，不得写入审计表。"""
@@ -3340,6 +3396,27 @@ class JobListingAliasTests(unittest.TestCase):
             ctx.connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
         self.assertEqual(
             ctx.connection.execute("SELECT COUNT(*) FROM job_discoveries").fetchone()[0], 1)
+
+    def test_stable_job_id_reuses_dedupe_key_without_dead_column(self):
+        """平台稳定 ID 继续通过既有 dedupe_key 定位，不依赖已删除列。"""
+
+        ctx = self._ctx()
+        first_summary = self._summary("合成招聘者")
+        first_summary.ref.stable_id = "platform-id-1"
+        job_id, inserted = records.save_job_discovery(ctx, first_summary, {})
+        self.assertTrue(inserted)
+
+        changed_summary = self._summary("合成招聘者")
+        changed_summary.ref.stable_id = "platform-id-1"
+        changed_summary.ref.title = "更新后的展示职位"
+        resolved_id, inserted_again = records.save_job_discovery(ctx, changed_summary, {})
+
+        self.assertEqual(resolved_id, job_id)
+        self.assertFalse(inserted_again)
+        self.assertEqual(ctx.connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT dedupe_key FROM jobs WHERE id = ?", (job_id,),
+        ).fetchone()[0], "boss:platform:platform-id-1")
 
 
 class UnreadReplyEntryTests(unittest.TestCase):

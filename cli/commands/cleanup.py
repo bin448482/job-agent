@@ -145,6 +145,7 @@ def _run_delete(args: Any, settings: Settings, operation_id: str) -> dict[str, A
             connection=connection,
             operation_id=operation_id,
             max_seconds=int(getattr(args, "max_seconds", 600)),
+            authorization_sources=getattr(args, "authorization_sources", {}),
         )
         try:
             with transaction(connection):

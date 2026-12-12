@@ -346,7 +346,7 @@ def plan_operation_counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def plan_schema_structure(conn: sqlite3.Connection) -> dict[str, bool]:
-    """检查待下线视图、旧运行明细列和会话表内联唯一约束。"""
+    """检查所有已登记的表结构迁移项目。"""
 
     views = {
         str(row[0]) for row in conn.execute(
@@ -367,11 +367,54 @@ def plan_schema_structure(conn: sqlite3.Connection) -> dict[str, bool]:
         conversation_sql,
         re.IGNORECASE,
     ))
+    workflow_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(workflow_decisions)")}
+    workflow_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workflow_decisions'"
+    ).fetchone()
+    workflow_sql = str(workflow_sql_row[0] or "") if workflow_sql_row else ""
+    job_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(jobs)")}
     return {
         "pending_view": "vw_pending_conversations" in views,
         "error_detail_column": "error_detail" in operation_columns,
         "conversation_unique_constraint": has_legacy_unique,
+        "workflow_decisions_rebuild": (
+            "authorization_source" not in workflow_columns or "'operation'" not in workflow_sql
+        ),
+        "jobs_rebuild": bool({"platform_job_id", "detail_complete", "source_item"} & job_columns),
     }
+
+
+def plan_decision_backfill(conn: sqlite3.Connection) -> dict[str, int]:
+    """统计历史主体键可回填量与授权来源的启发式分类量。"""
+
+    counts = {"checkpoint_subjects": 0, "visual_subjects": 0, "unresolved_subjects": 0,
+              "policy_default": 0, "user_explicit": 0, "none": 0}
+    for row in conn.execute("SELECT decision_type, subject_key, decision_value, authorized, action_taken FROM workflow_decisions"):
+        payload = _decode(row["decision_value"])
+        target = None
+        if row["decision_type"] == "unread_checkpoint" and isinstance(payload, dict):
+            target = payload.get("conversation_key") or payload.get("observation_key")
+            if isinstance(row["subject_key"], str) and row["subject_key"].startswith("unread-"):
+                counts["checkpoint_subjects" if target else "unresolved_subjects"] += 1
+        elif row["decision_type"] == "visual_review" and isinstance(payload, dict):
+            target = payload.get("frame_ref") or payload.get("evidence_ref")
+            evidence = payload.get("evidence")
+            if not target and isinstance(evidence, dict):
+                target = evidence.get("frame_ref")
+            frames = payload.get("frames")
+            if not target and isinstance(frames, list) and frames:
+                first = frames[0]
+                if isinstance(first, (list, tuple)) and len(first) > 1:
+                    target = first[1]
+            if isinstance(row["subject_key"], str) and row["subject_key"].startswith("unread-"):
+                counts["visual_subjects" if target else "unresolved_subjects"] += 1
+        if row["authorized"]:
+            counts["user_explicit"] += 1
+        elif row["action_taken"]:
+            counts["policy_default"] += 1
+        else:
+            counts["none"] += 1
+    return counts
 
 
 def _table_counts(conn: sqlite3.Connection) -> dict[str, int]:
@@ -399,20 +442,21 @@ def _execute_schema(conn: sqlite3.Connection) -> None:
 
 
 def apply_schema_structure(conn: sqlite3.Connection) -> dict[str, Any]:
-    """按 12 步表迁移顺序清理视图/列/约束并重建索引和视图。"""
+    """按 12 步表迁移顺序重建变更表并恢复索引、视图与外键。"""
 
     plan = plan_schema_structure(conn)
     before = _table_counts(conn)
     if not any(plan.values()):
         return {"changed": False, "before": before, "after": before}
 
-    conversation_ddl = re.search(
-        r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+hr_conversations\s*\(.*?\);",
-        SCHEMA_PATH.read_text(encoding="utf-8"),
-        re.IGNORECASE | re.DOTALL,
-    )
-    if plan["conversation_unique_constraint"] and conversation_ddl is None:
-        raise RuntimeError("conversation_schema_missing")
+    schema_text = SCHEMA_PATH.read_text(encoding="utf-8")
+    table_ddls = {}
+    for table in ("hr_conversations", "workflow_decisions", "jobs"):
+        match = re.search(rf"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+{table}\s*\(.*?\);", schema_text,
+                          re.IGNORECASE | re.DOTALL)
+        if match is None:
+            raise RuntimeError(f"{table}_schema_missing")
+        table_ddls[table] = match.group(0)
 
     conn.execute("PRAGMA foreign_keys = OFF")
     try:
@@ -425,7 +469,7 @@ def apply_schema_structure(conn: sqlite3.Connection) -> dict[str, Any]:
                     "ALTER TABLE operation_records RENAME COLUMN error_detail TO run_detail"
                 )
             if plan["conversation_unique_constraint"]:
-                ddl = conversation_ddl.group(0).replace(
+                ddl = table_ddls["hr_conversations"].replace(
                     "CREATE TABLE IF NOT EXISTS hr_conversations",
                     "CREATE TABLE hr_conversations_new",
                     1,
@@ -441,6 +485,53 @@ def apply_schema_structure(conn: sqlite3.Connection) -> dict[str, Any]:
                 conn.execute(
                     "ALTER TABLE hr_conversations_new RENAME TO hr_conversations"
                 )
+            if plan["workflow_decisions_rebuild"]:
+                conn.execute(table_ddls["workflow_decisions"].replace(
+                    "CREATE TABLE IF NOT EXISTS workflow_decisions", "CREATE TABLE workflow_decisions_new", 1))
+                old_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(workflow_decisions)")}
+                new_columns = [str(row[1]) for row in conn.execute("PRAGMA table_info(workflow_decisions_new)")]
+                for row in conn.execute("SELECT * FROM workflow_decisions").fetchall():
+                    values = dict(row)
+                    value = _decode(values.get("decision_value"))
+                    if values.get("decision_type") == "unread_checkpoint" and isinstance(value, dict):
+                        new_key = value.get("conversation_key") or value.get("observation_key")
+                        if new_key:
+                            values["subject_key"] = str(new_key)
+                            values["subject_type"] = "conversation"
+                    elif values.get("decision_type") == "visual_review" and isinstance(value, dict):
+                        new_key = value.get("frame_ref") or value.get("evidence_ref")
+                        evidence = value.get("evidence")
+                        if not new_key and isinstance(evidence, dict):
+                            new_key = evidence.get("frame_ref")
+                        frames = value.get("frames")
+                        if not new_key and isinstance(frames, list) and frames:
+                            first = frames[0]
+                            if isinstance(first, (list, tuple)) and len(first) > 1:
+                                new_key = first[1]
+                        if new_key:
+                            values["subject_key"] = str(new_key)
+                            values["subject_type"] = "capture"
+                    if "authorization_source" not in old_columns:
+                        values["authorization_source"] = (
+                            "user_explicit" if values.get("authorized") else
+                            "policy_default" if values.get("action_taken") else "none"
+                        )
+                    columns = [name for name in new_columns if name in values]
+                    conn.execute(
+                        f"INSERT INTO workflow_decisions_new ({', '.join(chr(34)+c+chr(34) for c in columns)}) "
+                        f"VALUES ({', '.join('?' for _ in columns)})", [values[name] for name in columns])
+                conn.execute("DROP TABLE workflow_decisions")
+                conn.execute("ALTER TABLE workflow_decisions_new RENAME TO workflow_decisions")
+            if plan["jobs_rebuild"]:
+                conn.execute(table_ddls["jobs"].replace(
+                    "CREATE TABLE IF NOT EXISTS jobs", "CREATE TABLE jobs_new", 1))
+                old_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(jobs)")}
+                new_columns = [str(row[1]) for row in conn.execute("PRAGMA table_info(jobs_new)")]
+                common = [name for name in new_columns if name in old_columns]
+                quoted = ", ".join(f'"{name}"' for name in common)
+                conn.execute(f"INSERT INTO jobs_new ({quoted}) SELECT {quoted} FROM jobs")
+                conn.execute("DROP TABLE jobs")
+                conn.execute("ALTER TABLE jobs_new RENAME TO jobs")
             _execute_schema(conn)
     finally:
         conn.execute("PRAGMA foreign_keys = ON")
@@ -520,6 +611,7 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
             "message_keys": plan_message_keys(conn),
             "conversations": plan_conversations(conn),
             "operation_counts": plan_operation_counts(conn),
+            "decision_backfill": plan_decision_backfill(conn),
             "schema_structure": plan_schema_structure(conn),
             "schema_objects_missing": _schema_objects_missing(conn),
         }
@@ -555,6 +647,7 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
             summary["conversations_applied"] = apply_conversations(conn)
             summary["operation_counts_changed"] = apply_operation_counts(conn)
         summary["schema_counts"] = schema_counts
+        summary["decision_backfill_applied"] = summary["decision_backfill"]
         summary["integrity_check"] = _integrity(conn)
         foreign_key_rows = [tuple(row) for row in conn.execute("PRAGMA foreign_key_check")]
         if foreign_key_rows:

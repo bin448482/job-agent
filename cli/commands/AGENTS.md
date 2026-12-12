@@ -2,6 +2,8 @@
 
 2026-12-11 已移除运行监控包装与提示；workflow.py 保留 operation_id 注入和 serial 设备锁，inbox.py 保留业务结果、审计与单行 JSON。
 
+2026-12-12 授权来源由 `main.py` 按原始 CLI 开关记录并透传至 `RunContext`：显式开启为 `user_explicit`，默认开启为 `policy_default`，关闭或无法判断为 `none`；不改变未读动作默认值或执行行为。Inbox reply/dismiss 标记为显式用户操作，新职位批次保持原有默认发送并记为 `policy_default`。
+
 2026-12-11 纯本地 `profile init/import/apply/render/pending` 已离线实施：`init` 从虚构模板建空事实画像（参数式，不覆盖已有）、`import` 将标题合同 Markdown 或 ResumeData JSON 规范为全待确认候选、`apply` 仅经 `--confirm-ids`/`--confirm-all` 写回、`render` 复用 `render_resume_html` 生成派生 HTML、`pending` 复用 `inbox._supplement_questions` 跨会话去重并写回写模板（答案仍经既有 `inbox supplement --answers-file`）。`new-jobs`/`unread-messages`/`unread-reply`/`inbox show` 支持 `--profile`；未读批次结果带 `pending_fact_questions` 并在 stderr 提示。设计见 `docs/job-agent_画像初始化与增量补充_设计说明.md`；合成验证通过，未实机。
 
 2026-12-11 `unread_reply.py` 的正常、not_found 与启动失败结果均包含脱敏 `recover_stage`、`recovery_reason`、`recovery_attempts`。前两项表示尚未解除的恢复请求及稳定触发原因（无请求为 null）；次数来自图内当前目标累计恢复摘要，无尝试为 0。不投影检查点、正文或证据路径；未实机验证。

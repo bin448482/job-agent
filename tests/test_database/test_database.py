@@ -80,10 +80,10 @@ class DatabaseTests(unittest.TestCase):
             platform="boss",
             title="Python engineer",
             company="Example",
-            detail_complete=True,
         )
-        self.assertTrue(job.as_dict()["detail_complete"])
-        self.assertTrue(Job.from_dict(job.as_dict()).detail_complete)
+        self.assertNotIn("platform_job_id", job.as_dict())
+        self.assertNotIn("detail_complete", job.as_dict())
+        self.assertNotIn("source_item", job.as_dict())
         with transaction(self.conn):
             job_id = insert_job(self.conn, job)
         self.assertIsInstance(job_id, int)
@@ -155,6 +155,23 @@ class DatabaseTests(unittest.TestCase):
                 PRAGMA foreign_keys = ON;
             """)
             legacy.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+            legacy.executescript("""
+                ALTER TABLE jobs ADD COLUMN platform_job_id TEXT;
+                ALTER TABLE jobs ADD COLUMN detail_complete INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE jobs ADD COLUMN source_item TEXT;
+                DROP TABLE workflow_decisions;
+                CREATE TABLE workflow_decisions (
+                    id INTEGER PRIMARY KEY,
+                    operation_id TEXT NOT NULL REFERENCES operation_records(operation_id) ON DELETE CASCADE,
+                    workflow_id TEXT, decision_type TEXT NOT NULL,
+                    subject_type TEXT NOT NULL CHECK (subject_type IN ('conversation','job','message','capture')),
+                    subject_key TEXT NOT NULL, decision_value TEXT,
+                    authorized INTEGER NOT NULL DEFAULT 0 CHECK (authorized IN (0,1)),
+                    authorization_note TEXT,
+                    action_taken INTEGER NOT NULL DEFAULT 0 CHECK (action_taken IN (0,1)),
+                    action_result TEXT, action_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+            """)
             legacy.execute("""CREATE VIEW vw_pending_conversations AS
                 SELECT conversation_key FROM hr_conversations""")
             with transaction(legacy):
@@ -171,17 +188,42 @@ class DatabaseTests(unittest.TestCase):
                 legacy.execute("""INSERT INTO operation_records
                     (operation_id, workflow_id, started_at, error_detail)
                     VALUES ('legacy-op', 'test', '2026-12-12T10:00:00+08:00', '{"run":1}')""")
+                legacy.execute("""INSERT INTO jobs
+                    (dedupe_key, platform, title, company, first_seen_at, last_seen_at,
+                     platform_job_id, detail_complete, source_item)
+                    VALUES ('legacy-job', 'boss', 'Title', 'Company', '2026-12-12T10:00:00+08:00',
+                     '2026-12-12T10:00:00+08:00', NULL, 0, 'new_notice')""")
+                legacy.execute("""INSERT INTO job_listing_aliases
+                    (alias_key, listing_title, listing_company, platform, job_id)
+                    VALUES ('alias', 'Title', 'Company', 'boss', 1)""")
+                legacy.execute("""INSERT INTO job_discoveries(job_id, discovered_at, source)
+                    VALUES (1, '2026-12-12T10:00:00+08:00', 'new_notice')""")
+                legacy.execute("""INSERT INTO workflow_decisions
+                    (operation_id, workflow_id, decision_type, subject_type, subject_key, decision_value,
+                     authorized, action_taken, created_at, updated_at)
+                    VALUES ('legacy-op','test','unread_checkpoint','conversation','unread-legacy-op',
+                     '{"conversation_key":"boss:conversation-1"}',0,1,'2026-12-12T10:00:00+08:00','2026-12-12T10:00:00+08:00')""")
+                legacy.execute("""INSERT INTO workflow_decisions
+                    (operation_id, workflow_id, decision_type, subject_type, subject_key, decision_value,
+                     authorized, action_taken, created_at, updated_at)
+                    VALUES ('legacy-op','test','visual_review','capture','unread-legacy-op',
+                     '{"evidence_ref":"captures/frame-1.png"}',1,0,'2026-12-12T10:00:00+08:00','2026-12-12T10:00:00+08:00')""")
             legacy.close()
 
             dry_run = run_migration(db_path, apply=False)
             self.assertEqual(dry_run["status"], "dry_run")
             self.assertTrue(dry_run["schema_structure"]["pending_view"])
+            self.assertEqual(dry_run["decision_backfill"]["checkpoint_subjects"], 1)
+            self.assertEqual(dry_run["decision_backfill"]["visual_subjects"], 1)
             self.assertFalse((Path(directory) / "acceptance").exists())
             check = sqlite3.connect(db_path)
             self.assertIsNotNone(check.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='view' AND name='vw_pending_conversations'"
             ).fetchone())
             self.assertIn("error_detail", {row[1] for row in check.execute("PRAGMA table_info(operation_records)")})
+            self.assertIn("platform_job_id", {row[1] for row in check.execute("PRAGMA table_info(jobs)")})
+            self.assertNotIn("authorization_source", {row[1] for row in check.execute("PRAGMA table_info(workflow_decisions)")})
+            self.assertEqual(check.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
             self.assertEqual(check.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 1)
             check.close()
 
@@ -210,6 +252,17 @@ class DatabaseTests(unittest.TestCase):
             ).fetchone()[0]
             self.assertNotIn("UNIQUE (platform, contact_name, job_id)", conversation_sql)
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 1)
+            job_columns = {row[1] for row in migrated.execute("PRAGMA table_info(jobs)")}
+            self.assertFalse({"platform_job_id", "detail_complete", "source_item"} & job_columns)
+            decision_rows = migrated.execute(
+                "SELECT decision_type, subject_type, subject_key, authorization_source FROM workflow_decisions ORDER BY id"
+            ).fetchall()
+            self.assertEqual((decision_rows[0][1], decision_rows[0][2], decision_rows[0][3]),
+                             ("conversation", "boss:conversation-1", "policy_default"))
+            self.assertEqual((decision_rows[1][1], decision_rows[1][2], decision_rows[1][3]),
+                             ("capture", "captures/frame-1.png", "user_explicit"))
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM job_listing_aliases").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM job_discoveries").fetchone()[0], 1)
             indexes = {row[1] for row in migrated.execute("PRAGMA index_list(hr_conversations)")}
             self.assertIn("ux_hr_conversations_identity", indexes)
             foreign_tables = {row[2] for row in migrated.execute("PRAGMA foreign_key_list(hr_messages)")}

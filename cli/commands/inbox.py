@@ -249,7 +249,8 @@ def _list(connection: sqlite3.Connection, args: Any) -> dict[str, Any]:
     }
 
 
-def _dismiss(connection: sqlite3.Connection, item: dict[str, Any], note: str, operation_id: str) -> dict[str, Any]:
+def _dismiss(connection: sqlite3.Connection, item: dict[str, Any], note: str, operation_id: str,
+             authorization_sources: dict[str, str] | None = None) -> dict[str, Any]:
     """用 T2 接口关闭所选具体 followup；保留生命周期原因和本次运行终态。"""
 
     from workflows.context import RunContext
@@ -259,7 +260,8 @@ def _dismiss(connection: sqlite3.Connection, item: dict[str, Any], note: str, op
 
     if item["followup_id"] is None:
         return inbox_failure("dismiss", "inbox_followup_unavailable", operation_id=operation_id)
-    ctx = RunContext(connection=connection, operation_id=operation_id, max_seconds=0)
+    ctx = RunContext(connection=connection, operation_id=operation_id, max_seconds=0,
+                     authorization_sources=authorization_sources or {})
     changed = False
     reason = None
     created = False
@@ -516,7 +518,8 @@ def _device_command(args: Any) -> int:
                 return failure("inbox_followup_unavailable", 1)
             if item["status"] == "reconcile":
                 return failure("hr_followup_reply_unresolved", 1)
-        ctx = RunContext(connection=connection, operation_id=operation_id, max_seconds=max_seconds)
+        ctx = RunContext(connection=connection, operation_id=operation_id, max_seconds=max_seconds,
+                         authorization_sources=getattr(args, "authorization_sources", {}))
         create_hr_operation(ctx, "boss")
         created = True
         results = []
@@ -629,7 +632,8 @@ def inbox_command(args: Any) -> int:
             if target is None:
                 return emit_json(inbox_failure(
                     subcommand, "inbox_followup_unavailable", operation_id=operation_id), 1)
-            payload = _dismiss(connection, target, args.reason, operation_id)
+            payload = _dismiss(connection, target, args.reason, operation_id,
+                               getattr(args, "authorization_sources", {}))
             return emit_json(payload, 0 if payload["status"] == "completed" else 1)
         item = get_inbox_item(connection, args.item)
         if item is None:
@@ -649,7 +653,8 @@ def inbox_command(args: Any) -> int:
                 return emit_json(payload, 0)
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
-        payload = _dismiss(connection, item, args.reason, operation_id)
+        payload = _dismiss(connection, item, args.reason, operation_id,
+                           getattr(args, "authorization_sources", {}))
         return emit_json(payload, 0 if payload["status"] == "completed" else 1)
     except InboxQueryError as error:
         exit_code = 1 if error.reason == "inbox_query_failed" else 2

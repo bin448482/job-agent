@@ -11,6 +11,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
 - `__init__.py`: 导出主函数 `main()`
 - `__main__.py`: 支持 `python -m cli` 的入口点
 - `main.py`: 命令路由和参数解析（argparse）
+- `main.py` 在应用工作流默认值前后保留授权开关来源快照，透传 `user_explicit`、`policy_default` 或 `none`；不改变开关默认值与动作执行语义。
 - `_output.py`: 共享的单行 JSON 输出 helper，统一 doctor/query 之外工作流命令的序列化与退出码
 - `AGENTS.md`：本模块职责、文件索引与当前命令合同。
 - `CLAUDE.md`：仅通过 @AGENTS.md 转引本指南。

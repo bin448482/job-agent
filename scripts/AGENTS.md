@@ -9,7 +9,7 @@
 - `cleanup_schema.py`：冗余表/列及依赖视图清理；默认只读预演，`--apply` 先备份，只处理既定冗余对象，按 schema 重建视图，不触碰仍在使用的业务键/身份/消息/决定列。
 - `skills/`、`.claude/`、`.agents/`：已有 skill 索引及同步输出目录，当前仅含 index.json；真正 skill 源在根 `skills/`。
 - `init_database.py`：数据库初始化脚本，通过 `database.queries.SCHEMA_PATH` 读取运行时的 `database/schema.sql`，创建表、索引和视图。`validate_schema` 供 doctor 以只读连接核对所需表、列、显式索引、视图及未读工作流的 capture 主体约束。
-- `migrate_database.py`：一次性迁移工具，默认只读预演；`--apply` 先备份并检查完整性基线，再下线旧 pending 视图、重命名 `operation_records.error_detail` 为 `run_detail`、按 12 步重建 `hr_conversations` 删除旧内联唯一约束、恢复索引/视图并校验 schema/完整性/外键和行数；随后执行既有时间统一、消息键修正、会话合并与计数回填。已迁移且无其它迁移项时返回 `no_op`，不重复备份。
+- `migrate_database.py`：一次性迁移工具，默认只读预演；`--apply` 先备份并检查完整性基线，再迁移旧视图、列名、会话约束，重建 `workflow_decisions`（主体键/授权来源）与 `jobs`（删去三列死列），恢复索引/视图并校验 schema/完整性/外键及计数；随后执行既有时间统一、消息键修正、会话合并与计数回填。已迁移且无其它迁移项时返回 `no_op`，不重复备份。
 - `prune_checkpoints.py`：回收已关闭 operation 的 LangGraph 检查点线程，默认只读预演；`--apply` 先备份检查点库，只删除 `final_status` 非空的线程，暂停/未结束线程保留；`--vacuum` 可选收缩文件。
 - `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。
 - `replay_gate.py`：运行回放测试子集或全量测试，并支持按暂存文件筛选提交前门禁。
@@ -54,7 +54,7 @@ Skill 源文件位于 `skills/` 目录；同步后自动在 `.claude/skills/` �
 
 ## 已知限制
 
-脚本仅支持 SQLite；表结构变化仍由人工审核和脚本更新，`migrate_database.py` 只处理已登记的时间、消息键与会话身份三类数据迁移，不替代通用迁移框架。初始化是幂等的，重复执行不改变已有数据。
+脚本仅支持 SQLite；表结构变化仍由人工审核和脚本更新，`migrate_database.py` 只处理已登记的结构与数据迁移，不替代通用迁移框架。初始化是幂等的，重复执行不改变已有数据。第二批迁移只在临时库验证，未操作 `data/` 真实库。
 
 Skill 同步脚本在执行后自动生成 `index.json`，但不追踪文件删除（若删除 skill，需手动删除副本）。
 

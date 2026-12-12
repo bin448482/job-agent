@@ -14,6 +14,10 @@
 
 # workflows 目录索引
 
+2026-12-12 `RunContext.authorization_sources` 保存 CLI 授权来源快照；授权决定写库时以明确来源记录 `user_explicit`/`policy_default`，缺失或关闭记录 `none`，授权布尔值和工作流执行判定不变。
+
+2026-12-12 数据库结构第二批：`records.save_unread_checkpoint` 将主体键写为 `conversation_key`/`observation_key`，无主体时写 `operation`+`operation_id`；结案按 `operation_id` 定位。视觉审核将 `frame_ref` 存为主体键，逻辑审核引用仍保存在记录 JSON。授权来源由 CLI 透传到业务记录。未改发送、删除、身份匹配或待办生命周期语义。
+
 2026-12-12 HR 决策材料：`records.load_hr_decision_material` 只读读取会话 `hr_messages`、最近最多 5 份可解码 `hr_capture` 回填和关联职位上下文；决策输入按当前采集为顺序骨架合并，匹配来源绑定当前消息解析键，补入消息同时间戳保持存量/快照插入顺序。限制 30 条/6000 正文字符，丢弃时标记 `material_truncated`。正文只经串行预取进入 runtime scratch/本次请求，不进图状态或检查点。
 
 2026-12-11 清理计数与检查点治理（离线实施，未实机）：`cli/commands/cleanup.py::_finalize` 现在按本 operation 的决定行回填 `action_count`/`decisions_count`，不再固定 0；`scripts/migrate_database.py --apply` 增加历史 operation 计数回填（本机 15 条）。`graph_runtime` 新增终态线程回收，`run_unread_graph` 在 operation 关闭后自动回收本次检查点线程；历史检查点由 `scripts/prune_checkpoints.py` 清理（本机 55 线程/236 checkpoint，VACUUM 后 20KB）。未实机。
