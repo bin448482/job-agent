@@ -370,6 +370,32 @@ def plan_schema_structure(conn: sqlite3.Connection) -> dict[str, bool]:
     ).fetchone()
     workflow_sql = str(workflow_sql_row[0] or "") if workflow_sql_row else ""
     job_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(jobs)")}
+    identity_index = conn.execute(
+        """SELECT sql FROM sqlite_master
+           WHERE type = 'index' AND name = 'ux_hr_conversations_identity'"""
+    ).fetchone()
+    identity_index_sql = str(identity_index[0] or "") if identity_index else ""
+    identity_index_compact = re.sub(r"\s+", "", identity_index_sql.lower())
+    identity_index_metadata = next(
+        (row for row in conn.execute("PRAGMA index_list(hr_conversations)")
+         if str(row[1]) == "ux_hr_conversations_identity"),
+        None,
+    )
+    identity_index_terms = (
+        [row for row in conn.execute("PRAGMA index_xinfo(ux_hr_conversations_identity)") if row[5] == 1]
+        if identity_index_metadata else []
+    )
+    identity_index_is_final = bool(
+        identity_index_metadata
+        and identity_index_metadata[2] == 1
+        and identity_index_metadata[4] == 1
+        and [row[1] for row in identity_index_terms] == [1, -2, -2]
+        and identity_index_compact.count("replace(") >= 2
+        and "trim(" in identity_index_compact
+        and "char(9)" in identity_index_compact
+        and "wherecompanyisnotnulland" in identity_index_compact
+        and "<>''" in identity_index_compact
+    )
     return {
         "pending_view": "vw_pending_conversations" in views,
         "error_detail_column": "error_detail" in operation_columns,
@@ -378,6 +404,7 @@ def plan_schema_structure(conn: sqlite3.Connection) -> dict[str, bool]:
             "authorization_source" not in workflow_columns or "'operation'" not in workflow_sql
         ),
         "jobs_rebuild": bool({"platform_job_id", "detail_complete", "source_item"} & job_columns),
+        "identity_index_form": not identity_index_is_final,
     }
 
 
@@ -418,6 +445,44 @@ def plan_decision_backfill(conn: sqlite3.Connection) -> dict[str, int]:
     return counts
 
 
+def apply_decision_subject_backfill(conn: sqlite3.Connection) -> int:
+    """回填旧 unread 主体键；无法解析业务主体时归属到当前 operation。"""
+
+    changed = 0
+    rows = conn.execute(
+        """SELECT id, operation_id, decision_type, subject_key, decision_value
+           FROM workflow_decisions
+           WHERE decision_type IN ('unread_checkpoint', 'visual_review')
+             AND subject_key LIKE 'unread-%'"""
+    ).fetchall()
+    for row in rows:
+        payload = _decode(row["decision_value"])
+        target = None
+        subject_type = None
+        if row["decision_type"] == "unread_checkpoint" and isinstance(payload, dict):
+            target = payload.get("conversation_key") or payload.get("observation_key")
+            subject_type = "conversation"
+        elif row["decision_type"] == "visual_review" and isinstance(payload, dict):
+            target = payload.get("frame_ref") or payload.get("evidence_ref")
+            evidence = payload.get("evidence")
+            if not target and isinstance(evidence, dict):
+                target = evidence.get("frame_ref")
+            frames = payload.get("frames")
+            if not target and isinstance(frames, list) and frames:
+                first = frames[0]
+                if isinstance(first, (list, tuple)) and len(first) > 1:
+                    target = first[1]
+            subject_type = "capture"
+        if not isinstance(target, str) or not target:
+            target, subject_type = str(row["operation_id"]), "operation"
+        conn.execute(
+            "UPDATE workflow_decisions SET subject_type = ?, subject_key = ? WHERE id = ?",
+            (subject_type, target, row["id"]),
+        )
+        changed += 1
+    return changed
+
+
 def _table_counts(conn: sqlite3.Connection) -> dict[str, int]:
     """读取现有业务表行数，迁移前后用于证明结构调整保留数据。"""
 
@@ -447,7 +512,7 @@ def apply_schema_structure(conn: sqlite3.Connection) -> dict[str, Any]:
 
     plan = plan_schema_structure(conn)
     before = _table_counts(conn)
-    if not any(plan.values()):
+    if not any(value for key, value in plan.items() if key != "identity_index_form"):
         return {"changed": False, "before": before, "after": before}
 
     schema_text = SCHEMA_PATH.read_text(encoding="utf-8")
@@ -649,6 +714,9 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
             + summary["message_keys"]["messages"]
             + summary["conversations"]["groups"]
             + summary["operation_counts"]["mismatched"]
+            + summary["decision_backfill"]["checkpoint_subjects"]
+            + summary["decision_backfill"]["visual_subjects"]
+            + summary["decision_backfill"]["unresolved_subjects"]
         )
         structure_changes = any(summary["schema_structure"].values())
         missing_objects = bool(summary["schema_objects_missing"])
@@ -664,6 +732,7 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
             remove_legacy_conversation_constraint(conn)
             conn.execute("DROP INDEX IF EXISTS ux_hr_conversations_identity")
             schema_counts = apply_schema_structure(conn)
+            summary["decision_subjects_changed"] = apply_decision_subject_backfill(conn)
             summary["timestamps_changed"] = apply_timestamps(conn)
             summary["message_keys_changed"] = apply_message_keys(conn)
             # Normalize stored BOSS identity values before merging duplicate sessions.

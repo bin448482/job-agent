@@ -280,6 +280,126 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(repeated["status"], "no_op")
             self.assertNotIn("backup", repeated)
 
+    def test_migration_detects_subject_backfill_and_legacy_identity_index(self) -> None:
+        """已迁移库仍有主体键与身份索引残留时应迁移一次并保持幂等。"""
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "final-with-residue.sqlite3"
+            conn = open_db(db_path)
+            timestamp = "2026-12-12T10:00:00+08:00"
+            conn.execute(
+                """INSERT INTO operation_records
+                   (operation_id, workflow_id, started_at, action_count, decisions_count)
+                   VALUES ('residue-op', 'unread', ?, 0, 18)""",
+                (timestamp,),
+            )
+            for index in range(15):
+                conn.execute(
+                    """INSERT INTO workflow_decisions
+                       (operation_id, workflow_id, decision_type, subject_type, subject_key,
+                        decision_value, authorization_source, created_at, updated_at)
+                       VALUES ('residue-op', 'unread', 'visual_review', 'capture', ?, ?,
+                               'none', ?, ?)""",
+                    (
+                        f"unread-residue-{index}",
+                        json.dumps({"frame_ref": f"captures/frame-{index}.png", "keep": index}),
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            for index in range(3):
+                conn.execute(
+                    """INSERT INTO workflow_decisions
+                       (operation_id, workflow_id, decision_type, subject_type, subject_key,
+                        decision_value, authorization_source, created_at, updated_at)
+                       VALUES ('residue-op', 'unread', 'visual_review', 'capture', ?, ?,
+                               'user_explicit', ?, ?)""",
+                    (
+                        f"unread-unresolved-{index}",
+                        json.dumps({"review": index, "payload": ["preserve", index]}),
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            conn.execute("DROP INDEX ux_hr_conversations_identity")
+            conn.execute(
+                """CREATE UNIQUE INDEX ux_hr_conversations_identity
+                   ON hr_conversations(platform, contact_name, company)
+                   WHERE company IS NOT NULL AND trim(company) <> ''"""
+            )
+            conn.commit()
+            conn.close()
+
+            dry_run = run_migration(db_path, apply=False)
+            self.assertEqual(dry_run["status"], "dry_run")
+            self.assertEqual(dry_run["decision_backfill"]["visual_subjects"], 15)
+            self.assertEqual(dry_run["decision_backfill"]["unresolved_subjects"], 3)
+            self.assertTrue(dry_run["schema_structure"]["identity_index_form"])
+
+            before = sqlite3.connect(db_path)
+            before_tables = [
+                row[0] for row in before.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )
+            ]
+            before_counts = {
+                table: before.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                for table in before_tables
+            }
+            before.close()
+            applied = run_migration(db_path, apply=True)
+            self.assertEqual(applied["status"], "applied")
+            self.assertEqual(applied["decision_backfill_applied"]["visual_subjects"], 15)
+            self.assertEqual(applied["decision_backfill_applied"]["unresolved_subjects"], 3)
+            self.assertEqual(applied["decision_subjects_changed"], 18)
+            self.assertEqual(applied["integrity_check"], "ok")
+            self.assertEqual(applied["foreign_key_violations"], 0)
+
+            migrated = sqlite3.connect(db_path)
+            after_counts = {
+                table: migrated.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                for table in before_tables
+            }
+            self.assertEqual(after_counts, before_counts)
+            self.assertEqual(
+                migrated.execute(
+                    "SELECT COUNT(*) FROM workflow_decisions WHERE subject_key LIKE 'captures/frame-%'"
+                ).fetchone()[0],
+                15,
+            )
+            self.assertEqual(
+                migrated.execute(
+                    "SELECT subject_type, subject_key, decision_value FROM workflow_decisions "
+                    "WHERE decision_type = 'visual_review' ORDER BY id LIMIT 1"
+                ).fetchone(),
+                ("capture", "captures/frame-0.png", '{"frame_ref": "captures/frame-0.png", "keep": 0}'),
+            )
+            unresolved = migrated.execute(
+                "SELECT subject_type, subject_key, decision_value FROM workflow_decisions "
+                "WHERE id IN (16, 17, 18) ORDER BY id"
+            ).fetchall()
+            self.assertEqual(
+                unresolved,
+                [("operation", "residue-op", json.dumps({"review": i, "payload": ["preserve", i]}))
+                 for i in range(3)],
+            )
+            self.assertEqual(migrated.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
+            index_rows = migrated.execute(
+                "PRAGMA index_xinfo(ux_hr_conversations_identity)"
+            ).fetchall()
+            key_columns = [row for row in index_rows if row[5] == 1]
+            self.assertEqual([row[1] for row in key_columns], [1, -2, -2])
+            index_sql = migrated.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='ux_hr_conversations_identity'"
+            ).fetchone()[0].lower()
+            self.assertIn("trim(", index_sql)
+            self.assertIn("replace(", index_sql)
+            migrated.close()
+
+            repeated = run_migration(db_path, apply=True)
+            self.assertEqual(repeated["status"], "no_op")
+            self.assertNotIn("backup", repeated)
+
     def test_operation_summary_view(self) -> None:
         """Operation summaries count decisions, actions, and trace rows."""
         operation = OperationRecord(operation_id="op-1", workflow_id="test")
