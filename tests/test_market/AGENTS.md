@@ -1,9 +1,11 @@
 # tests/test_market/ 目录指南
 
-覆盖 `market.corpus` 与 `market.taxonomy` 的确定性数据层合同。语料测试使用临时 SQLite 库和完全虚构的岗位；taxonomy 测试使用虚构内存对象或临时 JSON。测试不读取 `data/`、画像、真实 JD 或聊天，也不调用模型。
+覆盖市场语料、词表、LLM 受限抽取适配器与确定性聚合合同。测试仅使用临时 SQLite、虚构岗位/画像事实和 fake transport，不读取 `data/`、真实画像、JD 或聊天，也不发起真实模型请求。
 
 - `test_corpus.py`：筛选并集、平台/地域/日期范围、去重、短文本计数、样本预检、只读库、缺库不创建及 JSONL 顺序。
 - `test_taxonomy.py`：版本加载、别名归一、大小写/空白处理、未知标签和重复/非法输入拒绝。
+- `test_extract.py`：受限 JD 抽取的标签/引用/去重校验、稳定哈希/缓存键及画像事实映射 ID、别名和强度合并；模型请求只走内存 fake transport。
+- `test_aggregate.py`：职位去重计数、share、must/nice、共现、20/100 样本级别阈值、自然月样本门槛和缺口矩阵排序。
 - `../testdata/market_corpus_golden.json`：长期保留的纯虚构语料样本。
 
 验证命令：`python -m unittest discover -s tests/test_market -v`。这里只覆盖离线确定性逻辑，不代表真实数据库、模型或工作流验收。
