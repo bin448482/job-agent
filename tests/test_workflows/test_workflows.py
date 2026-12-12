@@ -1103,6 +1103,77 @@ class ConversationKeyTests(unittest.TestCase):
                 self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
                 self.assertEqual(self._message_count(capture_ctx), len(rows))
 
+    def test_verified_outbound_comparison_uses_only_live_message_fields(self):
+        """已删列不阻断同键已核验出站比较，其他字段冲突仍可识别。"""
+
+        ctx = self._ctx()
+        conversation_key = records.register_boss_hr(
+            ctx, ConversationRef(contact="合成联系人", company="合成公司"),
+        )
+        message = HRMessage(
+            message_key="boss:unread:outbound:synthetic-verified",
+            conversation_key=conversation_key, platform="boss",
+            direction="outbound", message_type="text", content="合成回复",
+            classification="new_outbound_verified",
+            reason_code="verified_reply_send", observed_at="2026-12-12T12:00:00+08:00",
+        )
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, message)
+        stored = ctx.connection.execute(
+            "SELECT * FROM hr_messages WHERE message_key = ?", (message.message_key,),
+        ).fetchone()
+
+        self.assertTrue(records._same_verified_outbound(stored, message))
+        self.assertFalse(records._same_verified_outbound(stored, replace(message, content="别的回复")))
+
+    def test_old_visible_outbound_does_not_suppress_new_same_text_capture(self):
+        """视口外旧采集出站不再吞掉当前视口出现的新同文出站。"""
+
+        ctx = self._ctx()
+        ref = ConversationRef(contact="合成联系人", company="合成公司")
+        conversation_key = records.register_boss_hr(ctx, ref)
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRMessage(
+                message_key="boss:unread:outbound:synthetic-old",
+                conversation_key=conversation_key, platform="boss",
+                direction="outbound", message_type="text", content="合成相同回复",
+                classification="unread_capture_outbound_v1",
+                reason_code="unread_visible_outbound_message",
+                observed_at="2026-12-01T00:00:00+08:00",
+            ))
+        decision_id, observation_key, _ = records.save_unread_observation(
+            ctx, {"ref": {}}, observation_key="boss:observation:synthetic-new-outbound",
+        )
+        messages = [
+            _message("synthetic-in", MessageDirection.INBOUND, "合成问题"),
+            _message("synthetic-new-out", MessageDirection.OUTBOUND, "合成相同回复"),
+        ]
+        prepared = unread_capture.prepare_capture({
+            "ctx": ctx, "ref": ref, "conversation_key": conversation_key,
+            "observation_key": observation_key,
+            "capture_key": unread_capture._capture_key(observation_key),
+            "decision_id": decision_id,
+            "view": _view(messages, top=True, tail=True),
+            "history": {"messages": [], "reached_top": True},
+        })
+        capture, entries = prepared["capture"], prepared["entries"]
+
+        unread_capture.commit_capture(ctx, decision_id, capture, entries)
+        outbound = ctx.connection.execute(
+            """SELECT message_key, classification FROM hr_messages
+               WHERE conversation_key = ? AND direction = 'outbound'
+               ORDER BY id""", (conversation_key,),
+        ).fetchall()
+        self.assertEqual(len(outbound), 2)
+        self.assertEqual(outbound[-1]["message_key"], entries[-1]["message_key"])
+        self.assertEqual(outbound[-1]["classification"], "unread_capture_outbound_v1")
+
+        unread_capture.commit_capture(ctx, decision_id, capture, entries)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE conversation_key = ? AND direction = 'outbound'",
+            (conversation_key,),
+        ).fetchone()[0], 2)
+
     def test_unknown_action_followup_is_idempotent_by_action_type(self):
         """同一入站的同类 unknown 动作重复登记复用单条 Inbox 待办。"""
 
