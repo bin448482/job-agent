@@ -83,6 +83,7 @@
 - job_not_visible 且 effect=false 仅本批跳该 ID、重读列表；可能已点击/身份冲突/导航unknown/其它错误暂停。communication_action_unavailable 且零点击可取当前详情帧，只有 jobs_action_missing/check 明确 matched+job_closed 才记 conversation_start=not_performed、计 skipped_closed、回列表继续；审核失败/不可用/still_detail/unknown 均原暂停。settings 未传不审核，transport/prompt_dir/evidence_root 可注入，evidence_dir 只透传 B1 本机取证。
 - 列表/详情/聊天展示字段不再比对，新职位 send_text 用 verify_identity=False，详情滚动冲突/必需字段可用性保留。沟通后身份/联系人缺失仍 unknown 暂停不重放，不改历史决定；同 HR 无平台 ID 可公司+联系人唯一复用，已知会话不能消歧 unknown。
 - 外部动作前先存决定。contacts_started 只计 new_contact/new_job_contact，已有聊天不计；greetings_sent 只计核验本轮新增出站，平台默认招呼不冒称本轮发送。发送/输入法恢复独立报告，额度已满但发送成功且无 unknown 仍回并核验新职位列表。
+- 新职位开始沟通只登记/更新 `hr_conversations`，不把初始可见消息写入 `hr_messages`；已核验招呼仍将 `send_text` 置为 performed、写入 `job_completed` 并更新职位完成字段，不写 `HRMessage`。`contacts_started`、`greetings_sent`、`completed` 计数语义不变；未读采集合同不变。
 
 ## HR 语义与薪资边界
 
