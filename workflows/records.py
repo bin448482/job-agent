@@ -222,6 +222,62 @@ def _decode_record_json(value: str | None) -> dict[str, Any]:
     return payload
 
 
+def _decision_for_update(
+    conn: sqlite3.Connection,
+    *,
+    decision_id: int,
+    workflow_id: str,
+    decision_type: str,
+    missing_reason: str,
+    operation_id: str | None = None,
+    subject_type: str | None = None,
+    subject_key: str | None = None,
+) -> sqlite3.Row:
+    """按提供的决定身份字段读取待更新行，并保留调用方的领域错误码。"""
+
+    clauses = ["id = ?", "workflow_id = ?", "decision_type = ?"]
+    values: list[Any] = [decision_id, workflow_id, decision_type]
+    if operation_id is not None:
+        clauses.append("operation_id = ?")
+        values.append(operation_id)
+    if subject_type is not None:
+        clauses.append("subject_type = ?")
+        values.append(subject_type)
+    if subject_key is not None:
+        clauses.append("subject_key = ?")
+        values.append(subject_key)
+    row = conn.execute(
+        f"SELECT * FROM workflow_decisions WHERE {' AND '.join(clauses)}",
+        values,
+    ).fetchone()
+    if row is None:
+        raise RecordError(missing_reason)
+    return row
+
+
+def _inject_device_evidence(
+    payload: dict[str, Any],
+    device_operation_id: str | None,
+    device_trace: dict[str, Any] | None,
+) -> None:
+    """仅在调用方提供时将设备操作和 trace 注入决定 JSON 顶层。"""
+
+    if device_operation_id is not None:
+        payload["device_operation_id"] = device_operation_id
+    if device_trace is not None:
+        payload["device_trace"] = dict(device_trace)
+
+
+def _append_decision_transition(
+    payload: dict[str, Any], transition: dict[str, Any], *, state: str | None = None,
+) -> None:
+    """按既有顺序更新可选状态并追加一条审计 transition。"""
+
+    if state is not None:
+        payload["state"] = state
+    payload.setdefault("transitions", []).append(transition)
+
+
 GRAPH_ACTION_DECISION = "graph_action"
 _GRAPH_ACTION_SUBJECT_TYPES = frozenset({"conversation", "job", "message", "capture"})
 _GRAPH_ACTION_STATES = frozenset({"reserved", "performed", "unknown", "not_performed"})
@@ -705,19 +761,13 @@ def record_graph_action_result(
     now = ctx.now_local()
     _begin_immediate(ctx.connection)
     try:
-        row = ctx.connection.execute(
-            """SELECT * FROM workflow_decisions
-               WHERE id = ? AND decision_type = ? AND workflow_id = ?
-                 AND subject_key = ?""",
-            (decision_id, GRAPH_ACTION_DECISION, workflow_id, subject_key),
-        ).fetchone()
-        if row is None:
-            raise RecordError("graph_action_update_target_invalid")
+        row = _decision_for_update(
+            ctx.connection, decision_id=decision_id, workflow_id=workflow_id,
+            decision_type=GRAPH_ACTION_DECISION,
+            missing_reason="graph_action_update_target_invalid", subject_key=subject_key,
+        )
         value = _decode_record_json(row["decision_value"])
-        if device_operation_id is not None:
-            value["device_operation_id"] = device_operation_id
-        if device_trace is not None:
-            value["device_trace"] = dict(device_trace)
+        _inject_device_evidence(value, device_operation_id, device_trace)
         current_state = value.get("state")
         db_state = row["action_result"]
         prior = value.get("transitions")
@@ -737,8 +787,7 @@ def record_graph_action_result(
             transition["evidence"] = dict(evidence)
         changed = False
         if db_state == "pending":
-            value["state"] = result
-            value.setdefault("transitions", []).append(transition)
+            _append_decision_transition(value, transition, state=result)
             changed = True
         elif db_state == current_state:
             if current_state != result:
@@ -1133,22 +1182,16 @@ def record_message_cleanup_result(
     now = ctx.now_local()
     _begin_immediate(ctx.connection)
     try:
-        row = ctx.connection.execute(
-            """SELECT decision_value, action_result FROM workflow_decisions
-               WHERE id = ? AND operation_id = ? AND workflow_id = ?
-                 AND decision_type = ? AND subject_type = 'conversation'
-                 AND subject_key = ?""",
-            (decision_id, ctx.operation_id, MESSAGE_CLEANUP_WORKFLOW_ID,
-             _MESSAGE_CLEANUP_DECISION, subject_key),
-        ).fetchone()
-        if row is None:
-            raise RecordError("message_cleanup_update_target_invalid")
+        row = _decision_for_update(
+            ctx.connection, decision_id=decision_id, operation_id=ctx.operation_id,
+            workflow_id=MESSAGE_CLEANUP_WORKFLOW_ID,
+            decision_type=_MESSAGE_CLEANUP_DECISION,
+            missing_reason="message_cleanup_update_target_invalid",
+            subject_type="conversation", subject_key=subject_key,
+        )
         current = _message_cleanup_state(row["action_result"], row["decision_value"])
         value = _decode_record_json(row["decision_value"])
-        if device_operation_id is not None:
-            value["device_operation_id"] = device_operation_id
-        if device_trace is not None:
-            value["device_trace"] = dict(device_trace)
+        _inject_device_evidence(value, device_operation_id, device_trace)
         provided = None if evidence is None else dict(evidence)
         transition: dict[str, Any] = {"from": current, "to": result, "at": now}
         if provided is not None:
@@ -1166,7 +1209,7 @@ def record_message_cleanup_result(
             ):
                 ctx.connection.commit()
                 return False
-            value.setdefault("transitions", []).append(transition)
+            _append_decision_transition(value, transition)
             cursor = ctx.connection.execute(
                 """UPDATE workflow_decisions SET decision_value = ?, updated_at = ?
                    WHERE id = ? AND operation_id = ? AND workflow_id = ?
@@ -1181,8 +1224,7 @@ def record_message_cleanup_result(
             return False
         if current != "reserved":
             raise RecordError("message_cleanup_state_conflict")
-        value["state"] = result
-        value.setdefault("transitions", []).append(transition)
+        _append_decision_transition(value, transition, state=result)
         cursor = ctx.connection.execute(
             """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?,
                  action_result = ?, action_at = ?, updated_at = ?
@@ -2164,13 +2206,11 @@ def record_hr_followup_verification(
     _begin_hr_followup_write(conn)
     try:
         _hr_operation_platform(ctx)
-        row = conn.execute(
-            """SELECT * FROM workflow_decisions WHERE id = ? AND workflow_id = ?
-                 AND decision_type = 'hr_followup' AND subject_type = 'message'""",
-            (decision_id, HR_WORKFLOW_ID),
-        ).fetchone()
-        if row is None:
-            raise RecordError("hr_followup_not_found")
+        row = _decision_for_update(
+            conn, decision_id=decision_id, workflow_id=HR_WORKFLOW_ID,
+            decision_type="hr_followup", missing_reason="hr_followup_not_found",
+            subject_type="message",
+        )
         if row["action_result"] != "pending":
             conn.commit()
             return False
@@ -2418,14 +2458,11 @@ def record_hr_followup_reply_result(
     _begin_hr_followup_write(conn)
     try:
         platform = _hr_operation_platform(ctx)
-        row = conn.execute(
-            """SELECT * FROM workflow_decisions WHERE id = ? AND operation_id = ?
-                 AND workflow_id = ? AND decision_type = 'hr_followup_reply'
-                 AND subject_type = 'message'""",
-            (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
-        ).fetchone()
-        if row is None:
-            raise RecordError("hr_followup_reply_update_conflict")
+        row = _decision_for_update(
+            conn, decision_id=decision_id, operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID, decision_type="hr_followup_reply",
+            missing_reason="hr_followup_reply_update_conflict", subject_type="message",
+        )
         payload = _decode_record_json(row["decision_value"])
         message_key = str(row["subject_key"] or "")
         if payload.get("state") != "reserved" or row["action_result"] != "pending":
@@ -2483,8 +2520,7 @@ def record_hr_followup_reply_result(
             transition["evidence"] = {"message_key": evidence.message_key, "content": evidence.content,
                                       "observed_at": evidence.observed_at}
             payload["outbound_message_key"] = evidence.message_key
-        payload["state"] = result
-        payload.setdefault("transitions", []).append(transition)
+        _append_decision_transition(payload, transition, state=result)
         cursor = conn.execute(
             """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?, action_result = ?,
                  action_at = ?, updated_at = ? WHERE id = ? AND action_result = 'pending'""",
@@ -2864,14 +2900,11 @@ def record_hr_reply_result(
     now = ctx.now_local()
     with transaction(ctx.connection):
         platform = _hr_operation_platform(ctx)
-        row = ctx.connection.execute(
-            """SELECT * FROM workflow_decisions WHERE id = ? AND operation_id = ?
-                 AND workflow_id = ? AND decision_type = 'hr_reply'
-                 AND subject_type = 'message'""",
-            (decision_id, ctx.operation_id, HR_WORKFLOW_ID),
-        ).fetchone()
-        if row is None:
-            raise RecordError("hr_reply_update_target_invalid")
+        row = _decision_for_update(
+            ctx.connection, decision_id=decision_id, operation_id=ctx.operation_id,
+            workflow_id=HR_WORKFLOW_ID, decision_type="hr_reply",
+            missing_reason="hr_reply_update_target_invalid", subject_type="message",
+        )
         evidence = _hr_evidence(ctx.connection, row["subject_key"])
         if evidence["conversation_platform"] != platform:
             raise RecordError("hr_evidence_platform_mismatch")
