@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-12 无公司职位层身份回归：扩展既有 `ConversationKeyTests.test_missing_company_observations_reuse_job_key_then_preview_fallback`（原预览哈希用例改名），覆盖无公司有职位时预览变化仍复用 `boss:jobcontact:`、不同职位区分、无职位时预览哈希兜底及旧 `boss:observed:` 按联系人+职位唯一复用；动作层 `test_boss_messages` 身份用例补职位层匹配与跨层预览回退、公司/职位冲突不回退。未新增测试方法或文件；仅合成内存库，未操作正式库/设备/模型。
+
 2026-12-12 最新视口双方消息回归：扩展既有 `ConversationKeyTests.test_saved_key_recapture_reuses_inbound_evidence`，保留原入站复用断言并增加 9 个参数场景，覆盖入站/人工出站顺序、system/unknown 方向和空正文排除、五种出站类型、平台 ID/无 ID 稳定键、重放时间与行序不变、已核验出站复用、重复同文只补缺少次数、历史仅快照、目标入站键不变、末条新出站已答与 Inbox context 投影、finalize 及同键冲突回滚。未新增/删除测试方法或文件；仅合成内存 SQLite，未操作正式库/设备/模型。
 
 2026-12-11 列表别名收敛回归：`JobListingAliasTests` 新增 1 方法，验证招聘者首次缺失、详情回填后第二次保存仍复用同一职位、别名只保留一行且键迁移为有值版本，职位与发现各 1 条。仅合成内存库，未操作真实库/设备。

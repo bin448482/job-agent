@@ -162,7 +162,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 
 合同：
 
-- 以 `workflow_decisions` 记录 `workflow_id='message_cleanup'`、`decision_type='message_cleanup'`、`subject_type='conversation'`，`subject_key` 为会话指纹（公司+联系人，缺公司时联系人+列表预览哈希）；不写 `hr_conversations`/`hr_messages`，不新增表。
+- 以 `workflow_decisions` 记录 `workflow_id='message_cleanup'`、`decision_type='message_cleanup'`、`subject_type='conversation'`，`subject_key` 为会话指纹（公司+联系人，缺公司时依次联系人+职位、联系人+列表预览哈希）；不写 `hr_conversations`/`hr_messages`，不新增表。
 - 去重范围限定在 `ctx.operation_id`：同次运行同一 `subject_key` 最多派发一次（重复请求返回 `authority=False`、`reason='duplicate_subject'`）；本次运行已有 `reserved`（前次 pending 未落结果）或 `unknown` 时拒绝派发下一条（`authority=False`、`reason='unresolved_predecessor'`），即 unknown 后停止后续预留。
 - 跨运行可重新评估：新的显式 operation 以独立去重域重新读取手机现状再派发，历史决定不直接授权删除。
 - 事务用 `BEGIN IMMEDIATE`（`_begin_immediate`）串行化，使独立连接的并发派发只有一方取得执行权；`reserve` 写入失败抛 `message_cleanup_reserve_failed` 并回滚，不留下可被误认的 `reserved`。
@@ -188,7 +188,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `unread_messages.py`：未读工作流正式入口的薄包装，并保留列表读取、决策视图、发送预留等图节点 helper。
 - `unread_reply.py`：保留单会话旧编排 helper；正式 CLI `unread-reply` 现调用 `unread_graph.run_unread_graph(target_conversation=...)`，按保存会话键进入目标模式，不应用筛选/扫描列表/补读历史，复用正式图的采集、语义决定、三顶部动作、回复、拒绝删除与审计。
 - `unread_graph.py`：未读 HR 正式 `StateGraph`，串联页面/筛选/列表/采集/判断/动作/回复/恢复/收尾节点；阶段 A 把上下文视觉审核（`review_context_frame`）与 HR 意图推理（`infer_hr_intent`）拆为只读节点，由 `merge_conversation_results` 校验、`persist_conversation_results` 串行写审核/快照/决定/计数/断点；阶段 B 让 `open_capture` 在同一 superstep 并行启动上述两个只读分支，用列表汇合边等待两者后再进入 `merge_conversation_results`，设备动作、SQLite、证据序号、计数与动作预留仍只在串行节点；分支代码可能运行在工作线程，不得访问业务库连接（`hr_reply_state`/`previous_hr_decision` 已在 `open_capture` 串行预取），句柄缺失时 `infer_hr_intent` 返回 `recompute` 由串行节点 `infer_hr_intent_serial` 按已存快照补算，不重放设备动作；含聊天正文的采集与草稿只存 `_UnreadRuntime` 本进程句柄，图状态仅存枚举、原因码、相对证据引用与短句柄。阶段 C/D 在 `decide`/`persist` 之后、`resume_action` 之前增加 `review_top_entries`：仅当任一顶部动作被授权时，用 `capture_frame_ref` 同一聊天帧发一次 `unread_top_entries/entry_check` 联合审核，三入口状态按会话暂存并由三个串行动作首次消费（可操作即同帧点击一次并标记失效，请求中/已完成跳过，缺失/不可判读回退单入口重采审核），避免用陈旧授权；采集新会话与收尾时释放缓存。新增 `_timed` 装饰器与 `phase_timings` 输出按真实单调时钟记录 capture/context_review/hr_intent/merge/persist/top_entries/resume/wechat/phone/reply 阶段耗时（merge 另记 `wait_ms`），仅含阶段名、起止、耗时/等待与状态词，不含正文或证据路径。
-- `unread_capture.py`：登记 observation、打开或恢复待办会话、采集双方消息/附件请求/平台提示、保存读取范围和完整或部分快照；打开后只读向上补读 JD 历史并按稳定键去重合并，回位后只核对最新一条业务消息与目标入站（忽略系统提示行、不整屏全等），失败以 `history_restore_unconfirmed` 暂停；`prepare_capture`/`commit_capture` 把构造采集上下文档与提交正式消息/完整快照拆开，供只读审核与串行持久化节点衔接。会话键由 `records.register_boss_hr` 统一派生：公司+联系人 → 仅裁剪/合并空白规范化的 `boss:contact:<sha256(公司\x1f联系人)[:32]>`，同公司同名碰撞直接复用；缺公司 → `boss:message:<sha256(联系人\x1f预览哈希)[:32]>`，其中预览哈希为消息列表 `tv_msg` 原文的 SHA-256；二次采集/续接可传入已保存键（`capture_current_chat`/`_register_conversation` 支持透传）。同一 `(conversation_key, message_key)` 且身份字段一致时证据幂等复用，不一致仍报 `hr_evidence_message_key_conflict`。
+- `unread_capture.py`：登记 observation、打开或恢复待办会话、采集双方消息/附件请求/平台提示、保存读取范围和完整或部分快照；打开后只读向上补读 JD 历史并按稳定键去重合并，回位后只核对最新一条业务消息与目标入站（忽略系统提示行、不整屏全等），失败以 `history_restore_unconfirmed` 暂停；`prepare_capture`/`commit_capture` 把构造采集上下文档与提交正式消息/完整快照拆开，供只读审核与串行持久化节点衔接。会话键由 `records.register_boss_hr` 统一派生：公司+联系人 → 仅裁剪/合并空白规范化的 `boss:contact:<sha256(公司\x1f联系人)[:32]>`，同公司同名碰撞直接复用；缺公司有职位 → `boss:jobcontact:<sha256(联系人\x1f职位)[:32]>`，预览变化仍复用；再缺职位 → `boss:message:<sha256(联系人\x1f预览哈希)[:32]>`，其中预览哈希为消息列表 `tv_msg` 原文的 SHA-256；旧 `boss:observed:` 行在有公司时按公司+联系人、无公司有职位时按联系人+职位唯一复用。二次采集/续接可传入已保存键（`capture_current_chat`/`_register_conversation` 支持透传）。同一 `(conversation_key, message_key)` 且身份字段一致时证据幂等复用，不一致仍报 `hr_evidence_message_key_conflict`。
 - `hr_decision.py`：HR v2 语义决策、证据/事实/业务边界校验及独立等待话术适配；不写库、不操作设备、不发送。
 - `unread_visual.py`：按真实动作阶段采集截图/XML/前台帧并调用受限视觉审核，收敛 execute/skip/hold；`review_top_entries` 对同一聊天帧发一次顶部三入口联合审核并拆出三个 `TopEntryState`，失败/schema 不符时不放行；不点击、不写业务库、不授权。
 - `unread_recovery.py`：异常弹窗取证、确定性关闭/知悉候选识别、受限 `ui_recovery` 计划、单步执行和动作后复核。
@@ -227,7 +227,7 @@ CLI
 
 既有通用管线继续通过 `WorkflowDatabase` Protocol 与动作工厂运行；BOSS 新职位和未读工作流直接接收 `BossActions` 与 SQLite 连接，不改写旧合同。旧通用管线的审计写入失败会进入 `WorkflowResult.errors` 且已授权动作仍继续；新职位批次必须先保存事实/意图，写入失败即停止后续外部动作。调用方必须检查整体 `status`，不能只看单次动作成功。
 
-职位身份关联不得被薪资、地点或展示变化破坏：`job_listing_aliases` 以列表职位名、公司和已知招聘者复用规范职位。会话统一按公司+联系人复用；缺公司时按联系人+列表预览 SHA-256 哈希复用，职位不参与身份。多匹配记录 unknown 并保留现场。
+职位身份关联不得被薪资、地点或展示变化破坏：`job_listing_aliases` 以列表职位名、公司和已知招聘者复用规范职位。会话统一按公司+联系人复用；缺公司时依次按联系人+职位、联系人+列表预览 SHA-256 哈希复用，有公司时职位不参与身份。多匹配记录 unknown 并保留现场。
 
 ## 开发与验收
 

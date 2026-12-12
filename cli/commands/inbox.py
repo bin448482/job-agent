@@ -373,7 +373,7 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
             message_key=item["message_key"], followup_id=item["followup_id"],
             contact_name=item["contact_name"], company=item["company"] or None,
             preview_hash=_preview_hash(ctx.connection, item), serial=actions.device.serial,
-            operation_id=ctx.operation_id,
+            operation_id=ctx.operation_id, job=item.get("position") or None,
         ), actions=actions, timeout_s=max(0.001, ctx.remaining_seconds()),
         known_outbound_keys=frozenset(
             row["message_key"] for row in item["context"]
@@ -541,7 +541,7 @@ def _device_command(args: Any) -> int:
                             pending_followups_for_conversation(connection, item["conversation_key"])),
                         contact_name=item["contact_name"], company=item["company"] or None,
                         preview_hash=_preview_hash(connection, item), serial=args.serial.strip(),
-                        operation_id=operation_id, text=text,
+                        operation_id=operation_id, text=text, job=item.get("position") or None,
                     ), ctx=ctx, actions=actions, keyboard_package=args.settings.adb_keyboard_package,
                     timeout_s=max(0.001, ctx.remaining_seconds()),
                 )

@@ -693,7 +693,7 @@ def pending_followup_target(
 def has_pending_followup_for_ref(
     conn: sqlite3.Connection, ref: Any,
 ) -> dict[str, bool | int]:
-    """Count pending followups for one complete company/contact or contact/preview identity."""
+    """Count pending followups for one complete company/contact, contact/job or contact/preview identity."""
     if ref is None:
         raise InboxQueryError("inbox_ref_invalid")
     try:
@@ -701,7 +701,7 @@ def has_pending_followup_for_ref(
             raise InboxQueryError("inbox_ref_invalid")
         conversation_key = boss_conversation_key(
             getattr(ref, "company", None), getattr(ref, "contact", None),
-            getattr(ref, "message_id", None),
+            getattr(ref, "message_id", None), job=getattr(ref, "job", None),
         )
         count = int(conn.execute(
             """SELECT COUNT(*) FROM workflow_decisions AS wd
@@ -719,15 +719,21 @@ def has_pending_followup_for_ref(
         raise _inbox_error("inbox_query_failed", error) from None
 
 
-def boss_conversation_key(company: str | None, contact: str | None, preview_hash: str | None = None) -> str:
-    """统一派生 BOSS 会话键：合并空白、保留大小写，职位与聊天消息 ID 不参与。"""
+def boss_conversation_key(
+    company: str | None, contact: str | None, preview_hash: str | None = None,
+    job: str | None = None,
+) -> str:
+    """统一派生 BOSS 会话键：合并空白、保留大小写；有公司用公司+联系人，缺公司依次用联系人+职位、联系人+预览哈希。"""
 
     company = " ".join(company.split()) if isinstance(company, str) else ""
     contact = " ".join(contact.split()) if isinstance(contact, str) else ""
+    job_text = " ".join(job.split()) if isinstance(job, str) else ""
     if not contact:
         raise InboxQueryError("inbox_ref_invalid")
     if company:
         identity, prefix = f"{company}\x1f{contact}", "contact"
+    elif job_text:
+        identity, prefix = f"{contact}\x1f{job_text}", "jobcontact"
     else:
         if not isinstance(preview_hash, str) or not preview_hash.strip():
             raise InboxQueryError("inbox_ref_identity_incomplete")

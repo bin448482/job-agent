@@ -31,6 +31,7 @@ class InboxVerifyInput:
     preview_hash: str | None
     serial: str
     operation_id: str
+    job: str | None = None
 
     def __post_init__(self) -> None:
         """拒绝不完整的会话、待办或设备标识。"""
@@ -46,6 +47,8 @@ class InboxVerifyInput:
             raise ValueError("inbox_verify_company_invalid")
         if self.preview_hash is not None and not isinstance(self.preview_hash, str):
             raise ValueError("inbox_verify_preview_hash_invalid")
+        if self.job is not None and not isinstance(self.job, str):
+            raise ValueError("inbox_verify_job_invalid")
 
 
 @dataclass(frozen=True)
@@ -307,7 +310,7 @@ def run_inbox_verify(
     deadline = time.monotonic() + float(timeout_s)
     ref = ConversationRef(
         message_id=request.preview_hash, contact=request.contact_name,
-        company=request.company,
+        company=request.company, job=request.job,
     )
     original_filter: bool | None = None
     changed_filter = False
@@ -345,7 +348,7 @@ def run_inbox_verify(
                 return _result(
                     request, "blocked", "filter_clear_unconfirmed", restore="restored",
                 )
-        if request.company is None and request.preview_hash is None:
+        if request.company is None and request.preview_hash is None and request.job is None:
             # Old records without a preview key must be checked across the full list.
             location = ConversationLocation("not_found", listing.page)
         else:

@@ -156,6 +156,7 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
                            and conversation_identity(row.ref) == conversation_identity(pending_ref)]
                 conversation_key = state.get("conversation_key") or records.boss_conversation_key(
                     pending_ref.company, pending_ref.contact, pending_ref.message_id,
+                    job=pending_ref.job,
                 )
                 stale = (
                     len(matches) == 1

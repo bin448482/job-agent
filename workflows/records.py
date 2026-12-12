@@ -1390,8 +1390,17 @@ def _contact_conversation_key(company: str, contact: str) -> str:
     return boss_conversation_key(company, contact)
 
 
+def _job_conversation_key(contact: str, job: str) -> str:
+    """缺公司时按联系人和职位派生会话键；职位不随新消息变化，可跨预览复用。"""
+
+    try:
+        return boss_conversation_key(None, contact, job=job)
+    except InboxQueryError:
+        raise RecordError("conversation_identity_unavailable")
+
+
 def _preview_conversation_key(contact: str, message_id: str | None) -> str:
-    """缺公司时按联系人和列表预览哈希派生会话键；缺预览不伪造身份。"""
+    """缺公司且无职位时按联系人和列表预览哈希派生会话键；缺预览不伪造身份。"""
 
     try:
         return boss_conversation_key(None, contact, message_id)
@@ -1431,7 +1440,7 @@ def _fill_conversation_blanks(
 def register_boss_hr(
     ctx: RunContext, ref: ConversationRef, *, conversation_key: str | None = None,
 ) -> str:
-    """按公司+联系人或联系人+列表预览哈希复用会话，不生成随机会话身份。"""
+    """依次按公司+联系人、联系人+职位、联系人+列表预览哈希复用会话，不生成随机会话身份。"""
     if ref.identity_ambiguous:
         raise RecordError("conversation_identity_ambiguous")
     with transaction(ctx.connection):
@@ -1457,8 +1466,10 @@ def register_boss_hr(
                 ):
                     raise RecordError("conversation_identity_ambiguous")
                 return _fill_conversation_blanks(ctx.connection, conversation_key, ref)
+        job_text = _conversation_key_text(ref.job)
         key = (
             _contact_conversation_key(company, contact) if company
+            else _job_conversation_key(contact, job_text) if job_text
             else _preview_conversation_key(contact, ref.message_id)
         )
         existing = ctx.connection.execute(
@@ -1467,22 +1478,33 @@ def register_boss_hr(
         ).fetchone()
         if existing is not None:
             return _fill_conversation_blanks(ctx.connection, key, ref)
+        # 兼容旧版按随机 observed 键建立的会话：有公司按公司+联系人、无公司按联系人+职位，只允许一条。
+        legacy: list = []
         if company:
-            # 兼容旧版按随机 observed 键建立的会话：同公司+联系人只允许一条。
             legacy = [
                 row for row in ctx.connection.execute(
-                    "SELECT conversation_key, contact_name, company FROM hr_conversations"
+                    "SELECT conversation_key, contact_name, company, position FROM hr_conversations"
                     " WHERE platform = 'boss'"
                 ).fetchall()
                 if _normalized(row["contact_name"]) == _normalized(ref.contact)
                 and _normalized(row["company"]) == _normalized(company)
             ]
-            if len(legacy) > 1:
-                raise RecordError("conversation_identity_ambiguous")
-            if legacy:
-                return _fill_conversation_blanks(
-                    ctx.connection, str(legacy[0]["conversation_key"]), ref
-                )
+        elif job_text:
+            legacy = [
+                row for row in ctx.connection.execute(
+                    "SELECT conversation_key, contact_name, company, position FROM hr_conversations"
+                    " WHERE platform = 'boss'"
+                ).fetchall()
+                if _normalized(row["contact_name"]) == _normalized(ref.contact)
+                and not _normalized(row["company"])
+                and _normalized(row["position"]) == _normalized(job_text)
+            ]
+        if len(legacy) > 1:
+            raise RecordError("conversation_identity_ambiguous")
+        if legacy:
+            return _fill_conversation_blanks(
+                ctx.connection, str(legacy[0]["conversation_key"]), ref
+            )
         insert_model(ctx.connection, HRConversation(
             conversation_key=key,
             platform="boss",
@@ -2709,7 +2731,7 @@ def conversation_already_answered(
     try:
         conversation_key = conversation_key or boss_conversation_key(
             getattr(ref, "company", None), getattr(ref, "contact", None),
-            getattr(ref, "message_id", None),
+            getattr(ref, "message_id", None), job=getattr(ref, "job", None),
         )
     except Exception:  # noqa: BLE001 - 身份不完整时保守不跳过，按原流程打开核对
         return False
@@ -3502,8 +3524,10 @@ def save_conversation_start(
     now = ctx.now_local()
     contact = _conversation_key_text(ref.contact)
     company = _conversation_key_text(ref.company)
+    job_text = _conversation_key_text(ref.job)
     conversation_key = (
         _contact_conversation_key(company, contact) if company
+        else _job_conversation_key(contact, job_text) if job_text
         else _preview_conversation_key(contact, ref.message_id)
     )
     with transaction(ctx.connection):
@@ -3520,7 +3544,12 @@ def save_conversation_start(
                 row for row in observed
                 if _normalized(row["contact_name"]) == _normalized(ref.contact)
                 and (
-                    ref.company and _normalized(row["company"]) == _normalized(ref.company)
+                    (company and _normalized(row["company"]) == _normalized(company))
+                    or (
+                        not company and job_text
+                        and not _normalized(row["company"])
+                        and _normalized(row["position"]) == _normalized(job_text)
+                    )
                 )
             ]
         if len(candidates) > 1:

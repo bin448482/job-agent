@@ -217,7 +217,7 @@ def _normalized_field(value: str | None) -> str | None:
 
 
 def _reference_identity(ref: ConversationRef) -> tuple[str, ...] | None:
-    """复用动作层的公司+联系人或联系人+预览哈希作为跨视口重叠键。"""
+    """复用动作层的公司+联系人、联系人+职位或联系人+预览哈希作为跨视口重叠键。"""
 
     return messages.conversation_identity(ref)
 

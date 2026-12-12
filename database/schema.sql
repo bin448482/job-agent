@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS hr_conversations (
 CREATE INDEX IF NOT EXISTS idx_hr_conversations_platform ON hr_conversations(platform);
 CREATE INDEX IF NOT EXISTS idx_hr_conversations_job_id ON hr_conversations(job_id);
 CREATE INDEX IF NOT EXISTS idx_hr_conversations_updated_at ON hr_conversations(updated_at);
--- 会话身份：有公司时公司+联系人唯一；无公司时按联系人+列表预览哈希区分，故唯一约束只作用于有公司会话。
+-- 会话身份：有公司时公司+联系人唯一；无公司时依次按联系人+职位、联系人+列表预览哈希派生确定性键，故唯一约束只作用于有公司会话。
 CREATE UNIQUE INDEX IF NOT EXISTS ux_hr_conversations_identity
     ON hr_conversations(platform, contact_name, company)
     WHERE company IS NOT NULL AND company <> '';

@@ -68,7 +68,7 @@ class MessageType(str, Enum):
 
 @dataclass(frozen=True)
 class ConversationRef:
-    """保存公司、联系人及列表预览哈希；缺公司时由联系人与预览哈希定位。"""
+    """保存公司、联系人、职位及列表预览哈希；缺公司时依次由联系人+职位、联系人+预览哈希定位。"""
 
     message_id: str | None = None
     contact: str | None = None
@@ -1403,12 +1403,15 @@ def scroll_conversations(
 
 
 def conversation_identity(ref: ConversationRef) -> tuple[str, ...] | None:
-    """按公司+联系人定位；缺公司时按联系人+列表预览 SHA-256 定位。"""
+    """按公司+联系人定位；缺公司但有职位时按联系人+职位定位；再缺职位时按联系人+列表预览 SHA-256 定位。"""
 
     contact = " ".join((ref.contact or "").split())
     company = " ".join((ref.company or "").split())
+    job = " ".join((ref.job or "").split())
     if contact and company:
         return ("fields", company, contact)
+    if contact and job:
+        return ("job", contact, job)
     if contact and ref.message_id:
         return ("message", contact, ref.message_id)
     return None
@@ -1438,14 +1441,30 @@ def _conversation_overlap(
 
 
 def matches_conversation_ref(summary: ConversationSummary, ref: ConversationRef | str) -> bool:
-    """复用统一会话身份匹配；仅联系人引用保留当前视口的兼容查找。"""
+    """复用统一会话身份匹配；字段完整度不同的新旧引用可按联系人+预览精确回退匹配，仅联系人字符串保留兼容查找。"""
 
     if isinstance(ref, str):
         return ref == summary.ref.contact
     identity = conversation_identity(ref)
-    if identity is not None:
-        return conversation_identity(summary.ref) == identity
-    return False
+    if identity is not None and conversation_identity(summary.ref) == identity:
+        return True
+    # 跨层级回退：旧引用只有预览哈希、当前行已有职位（或反之）时身份层级不同，
+    # 仍可用联系人+预览精确匹配；但任一已给出的公司/职位与当前行冲突时不匹配。
+    def _norm(value: str | None) -> str:
+        """归一联系人、公司与职位字段后比较。"""
+
+        return " ".join((value or "").split())
+
+    target, current = ref, summary.ref
+    if not _norm(target.contact) or _norm(target.contact) != _norm(current.contact):
+        return False
+    if not target.message_id or target.message_id != current.message_id:
+        return False
+    if _norm(target.company) and _norm(current.company) and _norm(target.company) != _norm(current.company):
+        return False
+    if _norm(target.job) and _norm(current.job) and _norm(target.job) != _norm(current.job):
+        return False
+    return True
 
 
 def _message_direction(node: ET.Element) -> MessageDirection:

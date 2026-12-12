@@ -570,7 +570,7 @@ class TestMessageCleanupWorkflow(unittest.TestCase):
                     cleanup_cutoff(self.NOW, invalid)
 
     def test_identity_uses_company_contact_or_contact_preview_hash(self):
-        """定位与清理共用公司+联系人；无公司时必须有联系人+预览哈希。"""
+        """定位与清理共用公司+联系人；无公司时依次用联系人+职位、联系人+预览哈希。"""
 
         fallback = self._summary(
             contact="  Synthetic   Contact ",
@@ -583,13 +583,18 @@ class TestMessageCleanupWorkflow(unittest.TestCase):
         )
         digest = sha256(b"Synthetic preview").hexdigest()
         without_company = self._summary(company=None, message_id=digest)
-        self.assertEqual(cleanup_identity(without_company), ("message", "Synthetic Contact", digest))
+        self.assertEqual(
+            cleanup_identity(without_company),
+            ("job", "Synthetic Contact", "Synthetic Job"),
+        )
+        without_job = self._summary(company=None, job=None, message_id=digest)
+        self.assertEqual(cleanup_identity(without_job), ("message", "Synthetic Contact", digest))
 
         missing_cases = (
             {"contact": None},
             {"contact": "   "},
-            {"company": None},
-            {"company": "   "},
+            {"company": None, "job": None},
+            {"company": "   ", "job": None},
         )
         for overrides in missing_cases:
             with self.subTest(missing=overrides):
@@ -1701,7 +1706,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         unknown_time = _old_summary("c-unknown-time", timestamp="10:20")
         system = _old_summary("c-system", kind=ConversationKind.SYSTEM)
         incomplete = ConversationSummary(
-            ref=ConversationRef(contact="Synthetic Contact", job="Synthetic Job"),
+            ref=ConversationRef(contact="Synthetic Contact"),
             timestamp_text="2026/11/01", timestamp="2026/11/01",
             unread=False, kind=ConversationKind.HR,
         )

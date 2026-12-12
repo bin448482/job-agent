@@ -896,8 +896,8 @@ class ConversationKeyTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual((completed["action_taken"], completed["action_result"]), (1, "performed"))
 
-    def test_missing_company_observations_reuse_preview_hash_key(self):
-        """缺公司时同联系人同预览复用，预览变化或联系人不同则区分会话。"""
+    def test_missing_company_observations_reuse_job_key_then_preview_fallback(self):
+        """缺公司有职位时按联系人+职位复用（预览变化不分裂），无职位时才按预览哈希区分。"""
 
         ctx = self._ctx()
         ref = ConversationRef(contact="李四", company=None, message_id=sha256("合成预览".encode()).hexdigest())
@@ -915,6 +915,37 @@ class ConversationKeyTests(unittest.TestCase):
         self.assertNotEqual(first, changed)
         self.assertNotEqual(first, other)
         self.assertEqual(self._conversation_count(ctx), 3)
+
+        job_first = records.register_boss_hr(ctx, ConversationRef(
+            contact="李四", job="后端工程师",
+            message_id=sha256("合成预览".encode()).hexdigest()))
+        job_second = records.register_boss_hr(ctx, ConversationRef(
+            contact="李四", job="后端工程师",
+            message_id=sha256("对方的新消息".encode()).hexdigest()))
+        job_other = records.register_boss_hr(ctx, ConversationRef(
+            contact="李四", job="前端工程师",
+            message_id=sha256("合成预览".encode()).hexdigest()))
+        self.assertTrue(job_first.startswith("boss:jobcontact:"))
+        self.assertEqual(job_first, job_second)
+        self.assertNotEqual(job_first, job_other)
+        self.assertNotEqual(job_first, first)
+        self.assertEqual(self._conversation_count(ctx), 5)
+
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRConversation(
+                conversation_key="boss:observed:legacy-job",
+                platform="boss",
+                contact_name="钱七",
+                company=None,
+                position="运营专员",
+                created_at="2026-12-01T00:00:00+08:00",
+                updated_at="2026-12-01T00:00:00+08:00",
+            ))
+        legacy = records.register_boss_hr(ctx, ConversationRef(
+            contact="钱七", job="运营专员",
+            message_id=sha256("运营预览".encode()).hexdigest()))
+        self.assertEqual(legacy, "boss:observed:legacy-job")
+        self.assertEqual(self._conversation_count(ctx), 6)
 
     def test_saved_key_with_missing_company_is_reused_without_new_row(self):
         """缺公司但传入已保存键时复用该会话，不新增会话行。"""

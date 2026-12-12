@@ -41,6 +41,7 @@ class InboxReplyInput:
     serial: str
     operation_id: str
     text: str
+    job: str | None = None
 
     def __post_init__(self) -> None:
         """拒绝不完整身份、待办 ID 或空白回复。"""
@@ -54,6 +55,8 @@ class InboxReplyInput:
             raise ValueError("inbox_reply_company_invalid")
         if self.preview_hash is not None and not isinstance(self.preview_hash, str):
             raise ValueError("inbox_reply_preview_hash_invalid")
+        if self.job is not None and not isinstance(self.job, str):
+            raise ValueError("inbox_reply_job_invalid")
         if not isinstance(self.text, str) or not self.text.strip():
             raise ValueError("inbox_reply_text_invalid")
         if (not isinstance(self.followup_ids, tuple) or not self.followup_ids
@@ -217,6 +220,7 @@ def run_inbox_reply(
         preview_hash=request.preview_hash,
         serial=request.serial,
         operation_id=request.operation_id,
+        job=request.job,
     )
     deadline = time.monotonic() + float(timeout_s)
     try:

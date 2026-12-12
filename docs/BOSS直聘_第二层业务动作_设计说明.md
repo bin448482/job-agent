@@ -1,5 +1,7 @@
 # BOSS直聘第二层业务动作设计说明
 
+2026-12-12 无公司会话职位层身份：部分 HR 在消息列表与聊天页均无公司信息（副标题纯角色、无公司职位卡），预览哈希随新消息变化不能做稳定身份。`conversation_identity` 新增第二层“联系人+职位”（仅公司缺失时启用，有公司仍为公司+联系人且职位不参与），再缺职位才用联系人+预览哈希；会话键新增 `boss:jobcontact:`。`matches_conversation_ref` 对字段完整度不同的新旧引用保留联系人+预览精确回退，公司/职位任一冲突时不回退。合成回归更新 `ConversationKeyTests`、动作层身份匹配与清理身份用例；未操作手机、未迁移正式库，历史 `boss:message:`/`boss:observed:` 无公司行不在本次自动合并。
+
 2026-12-07 B2 会话联系人缺失修正：`start_conversation` 不再只依赖列表 `ref.recruiter`，而是使用 `_restore_detail_identity` 返回的已核验详情字段补齐联系人/职位/公司；聊天页显示联系人时须与详情招聘者一致，不同报 `identity_mismatch`（effect=true）；聊天页和详情都没有联系人时，在返回前报 `identity_unavailable`（effect=true），不得返回无联系人成功对象让 `save_conversation_start` 事后失败。`records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；沟通点击后的身份错误仍由工作流记为 unknown、暂停且不重放，历史 unknown 决定不清除。合成回归新增 3 方法覆盖详情兜底、无联系人拒绝和聊天联系人冲突；`tests.test_boss_messages` 40 方法、全量 220 tests 通过；本轮未操作手机、未连接真实库。
 
 2026-12-07 人才经纪人角色与客户公司标签身份修正：列表 `tv_employer=姓名 · 人才经纪人` 与详情 `tv_boss_name=姓名` 视为同一招聘者，角色词表增加“人才经纪人”；列表 `tv_company_name` 与详情 `tv_com_name` 共用客户公司规范化，只剥离明确的 `客户公司：`/`客户公司:` 标签。详情缺少 `tv_com_name` 时，`tv_boss_title` 前段仅在角色不是代理机构/人才经纪人/猎头时作为公司回退，中介方不冒充客户公司；滚动后保留已核验品牌的分支要求初始公司非空，避免覆盖滚动后读到的客户公司。B2 `start_conversation` 继续复用 B1 的 `_restore_detail_identity`、`_detail_values` 与 `_identity_match`，聊天副标题解析同样排除代理机构/人才经纪人，因此沟通前与 B1 共用身份语义。真不同客户公司/不同联系人仍分别返回 `identity_mismatch`，不按实例姓名或代理机构放宽。合成回归 `tests.test_boss_jobs` 20 方法、`tests.test_boss_messages` 37 方法及全量 217 tests 通过；本轮未操作手机或读取真实文件。
@@ -190,7 +192,7 @@ flowchart TD
 **目标**：在消息列表按调用方给定的一个 `ConversationRef` 删除手机端会话，删除不可逆，因此必须唯一目标、单击一次、可证明成功或返回 unknown。
 
 **允许**：
-- 只删除调用方明确指定的一个会话，身份来自 `ConversationRef`（公司+联系人；无公司时联系人+列表预览 SHA-256）。
+- 只删除调用方明确指定的一个会话，身份来自 `ConversationRef`（公司+联系人；无公司时依次联系人+职位、联系人+列表预览 SHA-256）。
 - 当前页必须是消息列表；目标必须能在最新 XML 中唯一重定位。长按后浮层独占使通用 `_classify_ui` 返回 `UNKNOWN` 时，只有先在同一份最新浮层 XML 内验证唯一可点击“置顶消息/删除消息”且 surface 几何绑定到长按前行、再满足同一非空 `package` 与同一非空 `activity` 均与长按前完全一致，才局部放行该 overlay-only 页；其他 kind 或前台不同一律 `menu_identity_mismatch` 零点放弃。此处不修改通用页面 classifier。
 - 确认阶段标准 `PageKind.DIALOG` 仍按原流程；BOSS 专有删除确认框不含 `dialog` 资源/class，通用判 `UNKNOWN`，B4 局部兼容解析仅在**同包同 Activity（均非空、与动作前完全一致）**、且严格命中“唯一 `cl_container` + 唯一 `tv_title=温馨提示` + 唯一 `tv_content` 全文严格匹配 `确认删除与 <目标联系人> 的聊天吗？` + 唯一 `ll_buttons` 内唯一可点击“取消/删除” + 共同落在有限尺寸 `cl_container` 外框内”时，才点击唯一删除按钮。这是 B4-local compatibility classifier，不把全局 `UNKNOWN` 改成 `DIALOG`；通用页面识别合同不变。
 
@@ -674,7 +676,7 @@ class MessageLocation:
 - 不新增独立“查询/搜索”命名或动作；不调用 LLM、不连库、不操作手机。
 
 **已知限制**：
-- 只覆盖可从 `ListPage.items` 判定的身份：`conversation_identity` 需要公司+联系人，或联系人+列表预览哈希；字段缺失的行不会被误合并。
+- 只覆盖可从 `ListPage.items` 判定的身份：`conversation_identity` 需要公司+联系人，或无公司时联系人+职位，或联系人+列表预览哈希；字段缺失的行不会被误合并。
 - 翻页边界依赖当前 XML 的明确行外标记（`top_reached`/`bottom_reached`）；标记缺失时靠 `viewport_id` 重复或 `changed` 为假判定无进展。
 - 列表底部 30 天历史边界尚未实机证明：`locate_conversation` 不会越过列表已暴露的末端，更早历史是否可找到取决于平台可见范围。
 - 本轮为离线合成验证，真实 BOSS 列表行身份字段、边界标记与翻页行为尚未实机校准。

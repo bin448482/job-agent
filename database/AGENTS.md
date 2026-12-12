@@ -1,5 +1,7 @@
 # database/ 目录指南
 
+2026-12-12 无公司会话职位层身份：`boss_conversation_key` 新增可选 `job` 参数，身份层级为有公司 `boss:contact:`（公司+联系人）、无公司有职位 `boss:jobcontact:`（联系人+职位）、再缺职位 `boss:message:`（联系人+预览哈希）；`has_pending_followup_for_ref` 精确匹配同步传职位。`ux_hr_conversations_identity` 部分唯一索引仍只约束有公司行，职位层靠确定性键派生与登记时存在性检查防重。离线合成回归通过，未迁移正式库、未实机。
+
 2026-12-12 会话身份唯一索引：schema 新增 `ux_hr_conversations_identity`（platform + 联系人 + `IFNULL(公司,'')`），与身份规则一致；旧 `UNIQUE(platform, contact_name, job_id)` 因 job_id 恒为 NULL 不生效，保留不动。已用 `scripts/cleanup_schema.py --apply` 应用到本机库（备份 `backup-schema-20261212-090951`），迁移前重复组 0、integrity ok、schema 校验 True。
 
 2026-12-11 冗余表列清理：业务库由九表精简为七表，移除从未写入的 `trace_records`/`page_snapshots`，以及 `hr_conversations` 的 `last_intent`/`last_inbound_text`/`last_outgoing_text`/`last_outgoing_at`/`pending_outgoing_text`/`pending_outgoing_at`/`last_read_at`、`hr_messages.message_index`、`operation_records.worker_id`；`vw_pending_conversations` 改为按入站消息计数并保留 `pending_outgoing_text`/`last_read_at` 空列，`vw_operation_summary` 的 `trace_entries` 固定为 0，查询输出键不变。新增 `scripts/cleanup_schema.py`（默认预演、`--apply` 备份、`--vacuum`）；本机库已执行并保留备份。`TraceRecord`/`PageSnapshot` 模型与 `insert_trace`/`insert_snapshot` 导出同时移除。未操作设备或模型。

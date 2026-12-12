@@ -2028,6 +2028,19 @@ class BossMessagesTests(unittest.TestCase):
                 self.assertEqual(messages.matches_conversation_ref(
                     messages.ConversationSummary(ref=ref), target), expected_match)
 
+        job_target = ConversationRef(contact="张三", job="合成职位", message_id=digest)
+        job_cases = (
+            # 无公司时联系人+职位为身份：预览变化仍匹配，职位不同则不匹配。
+            (ConversationRef(contact="张三", job="合成职位",
+                             message_id=sha256("新预览".encode()).hexdigest()), True),
+            (ConversationRef(contact="张三", job="其他职位", message_id=digest), False),
+            (ConversationRef(contact="张三", job="合成职位"), True),
+        )
+        for ref, expected_match in job_cases:
+            with self.subTest(job_identity=ref):
+                self.assertEqual(messages.matches_conversation_ref(
+                    messages.ConversationSummary(ref=ref), job_target), expected_match)
+
         cases = (
             (ConversationRef(contact="其他联系人", locator="bounds:0,100,1000,300"), "target_unavailable"),
             (ConversationRef(contact="通知", message_id=sha256("发布了新职位".encode()).hexdigest()), "unsupported_target_kind"),
