@@ -6,12 +6,11 @@ import sys
 from typing import Any
 
 try:
-    from database import open_db, list_jobs, query_pending_conversations
+    from database import open_db, list_jobs
 except ImportError:
     # 如果 database 模块不可用，使用本地占位符
     open_db = None
     list_jobs = None
-    query_pending_conversations = None
 
 
 def _format_table(rows: list[dict[str, Any]], max_width: int = 100) -> str:
@@ -51,9 +50,8 @@ def query_command(args: argparse.Namespace) -> int:
 
     支持的子命令：
       - jobs [--pending] [--limit N] [--platform PLATFORM]
-      - conversations [--pending] [--platform PLATFORM]
     """
-    if open_db is None or list_jobs is None or query_pending_conversations is None:
+    if open_db is None or list_jobs is None:
         print("Error: database module not available", file=sys.stderr)
         return 1
 
@@ -77,17 +75,6 @@ def query_command(args: argparse.Namespace) -> int:
                 filters["platform"] = platform
 
             rows = list_jobs(conn, filters=filters, limit=limit)
-
-            if output_format == "json":
-                print(json.dumps(rows, indent=2, ensure_ascii=False, default=str))
-            else:
-                print(_format_table(rows))
-
-            return 0
-
-        elif subcommand == "conversations":
-            platform = getattr(args, "platform", None)
-            rows = query_pending_conversations(conn, platform=platform)
 
             if output_format == "json":
                 print(json.dumps(rows, indent=2, ensure_ascii=False, default=str))

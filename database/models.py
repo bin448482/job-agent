@@ -229,7 +229,7 @@ class OperationRecord(ModelMixin):
     decisions_count: int = 0
     final_status: str | None = None
     final_reason: str | None = None
-    error_detail: str | None = None
+    run_detail: str | None = None
     created_at: str | None = None
 
     def __post_init__(self) -> None:

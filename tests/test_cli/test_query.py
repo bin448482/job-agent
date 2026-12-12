@@ -48,10 +48,9 @@ class TestTableFormatting(unittest.TestCase):
 class TestQueryCommand(unittest.TestCase):
     """查询命令测试。"""
 
-    @patch("cli.commands.query.query_pending_conversations")
     @patch("cli.commands.query.list_jobs")
     @patch("cli.commands.query.open_db")
-    def test_query_jobs(self, mock_open_db, mock_list_jobs, mock_query_conversations):
+    def test_query_jobs(self, mock_open_db, mock_list_jobs):
         """测试查询职位。"""
         mock_conn = MagicMock()
         mock_open_db.return_value = mock_conn
@@ -72,10 +71,9 @@ class TestQueryCommand(unittest.TestCase):
         mock_list_jobs.assert_called_once()
         mock_conn.close.assert_called_once()
 
-    @patch("cli.commands.query.query_pending_conversations")
     @patch("cli.commands.query.list_jobs")
     @patch("cli.commands.query.open_db")
-    def test_query_jobs_with_platform_filter(self, mock_open_db, mock_list_jobs, mock_query_conversations):
+    def test_query_jobs_with_platform_filter(self, mock_open_db, mock_list_jobs):
         """测试带平台过滤的职位查询。"""
         mock_conn = MagicMock()
         mock_open_db.return_value = mock_conn
@@ -97,32 +95,9 @@ class TestQueryCommand(unittest.TestCase):
         call_args = mock_list_jobs.call_args
         self.assertIn("filters", call_args.kwargs)
 
-    @patch("cli.commands.query.query_pending_conversations")
     @patch("cli.commands.query.list_jobs")
     @patch("cli.commands.query.open_db")
-    def test_query_conversations(self, mock_open_db, mock_list_jobs, mock_query_conversations):
-        """测试查询会话。"""
-        mock_conn = MagicMock()
-        mock_open_db.return_value = mock_conn
-        mock_query_conversations.return_value = [{"id": 1, "status": "pending"}]
-
-        with patch("sys.stdout", new_callable=StringIO):
-            args = argparse.Namespace(
-                subcommand="conversations",
-                platform=None,
-                format="text",
-                db=":memory:",
-            )
-            result = query_command(args)
-
-        self.assertEqual(result, 0)
-        mock_query_conversations.assert_called_once()
-        mock_conn.close.assert_called_once()
-
-    @patch("cli.commands.query.query_pending_conversations")
-    @patch("cli.commands.query.list_jobs")
-    @patch("cli.commands.query.open_db")
-    def test_query_jobs_json_format(self, mock_open_db, mock_list_jobs, mock_query_conversations):
+    def test_query_jobs_json_format(self, mock_open_db, mock_list_jobs):
         """测试 JSON 格式输出。"""
         mock_conn = MagicMock()
         mock_open_db.return_value = mock_conn

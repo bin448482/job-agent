@@ -30,12 +30,13 @@
 - docs/job-agent_画像初始化与增量补充_设计说明.md：换人后的画像初始化（纯文本/Markdown 或 ResumeData 候选）、人工确认写回、运行期缺失事实汇总与多画像路径；P0+P1 已离线实施并合成验证，未实机验收。
 - docs/job-agent_开发效率_复盘.md：2026-12-04 至 2026-12-11 的提交规模、真机验收密度、耗时基线与热点文件统计，四条根因及七条按性价比排序的改进建议；只做过程诊断与建议，不含代码改动，不构成任何工作流验收结论。
 - docs/数据库_表结构与数据审核_复盘.md：2026-12-11 对 `data/job_agent.sqlite3` 与 LangGraph 检查点库的只读审核记录；Schema 与 `database/schema.sql` 一致、完整性与外键正常，列出时间格式混用、同 HR 会话重复、消息键双前缀、pending 待办不可见、审计/计数不一致、死列死表与检查点双真源等问题，并给出分阶段修复计划；状态为已审核、方案待决策，不含代码改动或实机验收结论。
+- docs/数据库_剩余结构问题_修复方案.md：第一批 A1 + D1a + E1 已离线实施；pending 会话视图下线、`error_detail` 改为 `run_detail`、旧会话唯一约束移除；迁移只在临时库验证，未访问真实业务库。
 - docs/job-agent_回放语料库_实施计划.md：回放语料库详细实施计划，基于 W1–W4 调研（665 XML 含 29 解析失败、三种取证配对模板、5 个 FakeDevice、449 tests 基线），Device 一侧注入，阶段 0–2 为单帧语料与只读 ReplayDevice，阶段 3–4 为有门槛可选项；阶段 0–2、M4 迁移、视觉预筛与 P1 真机补录已实施（`tests/replay/` catalog、构建器、四域断言、只读 `ReplayDevice`、`prescreen.py`；606 tests、1 skip）。18 帧补录帧经维护者分两批确认，五个读动作在严格帧上全部跑通，阶段 2 完成判据达成；预筛全量重跑后另有 233 帧经 24 帧抽检升为审计通过，严格帧合计 251（含 22 帧 b1 详情 `package_only` 来源）；一次重建事故曾丢失 214 帧标签，已修构建器按 `frame_id` 保留标签白名单字段；阶段 3 门槛不满足不实施、阶段 4 暂缓；本机实测 686 XML = 517 帧 + 169 未匹配、30 份解析失败。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；设备原语（原第一层设备接口）已并入 `actions/device/`，不再作为独立顶层包；模块文档见 actions/AGENTS.md。
 - actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、聊天顶部发简历/换微信/换电话与确认、内嵌卡与真实弹窗区分、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
 - actions/device/：actions 内部的 Android ADB 设备原语（原第一层设备接口），含设备发现/绑定、读取、基础操作、文本输入与输入法恢复、结构化错误、JSONL trace 与只读 doctor；模块文档见 actions/device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
-- database/：数据模型、ORM 定义、查询接口和表结构；支持 BOSS 和猎聘双平台数据存储；模块文档见 database/AGENTS.md。
+- database/：数据模型、查询接口和 SQLite 表结构；当前七表、一视图，pending 会话视图/查询已下线，运行明细列为 `operation_records.run_detail`；旧库结构迁移见 `scripts/migrate_database.py`；模块文档见 database/AGENTS.md。
 - workflows/：保留通用决定管线，并实现 BOSS 新职位批次与未读 HR 正式持久化 LangGraph（前台判定、筛选、循环采集、语义判断、顶部三动作、文本回复、异常恢复与收尾）、每次采集独立保存当前可读聊天快照与读取范围、七表记录、HR 语义适配及异常弹窗取证/断点续接；`workflows/boss/message_cleanup.py` 提供消息清理只读 dry-run 扫描与有删除副作用的正式清理批次；模块文档见 workflows/AGENTS.md。
 - llm/：Pydantic v2 决策/画像合同、外置提示词、合成模板、JSON 客户端、PNG 图像输入及共享预检；模块文档见 llm/AGENTS.md，真实画像只留本机。
 - doctor/：只读环境检查（含可选 Node/promptfoo 状态与显式合成 LLM 探针）、默认未读 HR 共享预检、退出码/结果模型、安全本地修复、复用同一只读 ADB 合同的独立诊断、未读列表故障的有限运行期分类；模块文档见 doctor/AGENTS.md。

@@ -66,10 +66,10 @@ class TestArgumentParser(unittest.TestCase):
         self.assertTrue(args.pending)
         self.assertEqual(args.platform, "boss")
 
-    def test_query_conversations_command(self):
-        """测试 query conversations 子命令。"""
-        args = self.parser.parse_args(["query", "conversations"])
-        self.assertEqual(args.subcommand, "conversations")
+    def test_query_conversations_command_removed(self):
+        """历史会话待处理查询命令已下线。"""
+        with self.assertRaises(SystemExit):
+            self.parser.parse_args(["query", "conversations"])
 
     def test_inbox_dismiss_accepts_note_and_legacy_reason(self):
         """dismiss 使用规格要求的 --note，同时兼容历史 --reason。"""

@@ -17,9 +17,9 @@
 - `test_llm_resume_import.py`：Markdown 候选板块映射、稳定 ID/续行、联系方式拒绝和条数边界，候选全部待确认。
 - `test_llm_profile_extract.py`：人工已核验答复的候选抽取、数字溯源、去重、错误透传和无效输出稳定码。
 - `test_replay_gate.py`：暂存文件相关性、unittest 摘要、钩子内容/卸载保护的纯逻辑，不跑子进程或碰真实 hooks。
-- `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成；清理覆盖模式互斥、清除筛选、显式最旧端、相邻页重叠、先审计后删除、not_performed/unknown 停止、已删计数保全、显式顶部才完整。详细索引见其 AGENTS.md。
+- `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成；query help 明确确认历史 `conversations` 命令已下线。清理覆盖模式互斥、清除筛选、显式最旧端、相邻页重叠、先审计后删除、not_performed/unknown 停止、已删计数保全、显式顶部才完整。详细索引见其 AGENTS.md。
 - `test_doctor/`：doctor 数据类、只读 ADB 合同、Windows 子进程和运行期故障分类；见其 AGENTS.md。
-- `test_database/`：当前数据库回归入口 test_database.py，覆盖 +08:00 时间/旧库写入/迁移、更新入站后的 pending 投影及 operation 计数回填；不对真实库运行。
+- `test_database/`：当前数据库回归入口 test_database.py，覆盖 +08:00 时间/旧库写入/迁移、Inbox pending 投影、operation 计数回填，以及 pending 视图下线、run_detail 改名、会话唯一约束重建与迁移幂等；不对真实库运行。
 - `test_workflows/`：既有工作流合成检查，当前根 discovery 不递归该无 __init__.py 的目录，必须另行运行专项；本任务不改该目录。覆盖检查点终态回收/开放保留、预演/幂等、恢复/并行/薪资/发送等合同。
 - `support/`：共享假设备、XML 与工厂（__init__.py/fakes.py/xml.py/factories.py），只组织合成输入。
 - `replay/`：catalog/构建器/ReplayDevice/预筛与四域回放；代码长期提交，语料/catalog 留本机忽略目录。严格帧标签须保留，缺语料显式 skip，skip 不计覆盖通过；详见其 AGENTS.md。

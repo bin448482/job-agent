@@ -258,26 +258,6 @@ def list_jobs(
     return _rows(conn, sql, params)
 
 
-def get_pending_conversations(
-    conn: sqlite3.Connection, platform: str | None = None
-) -> list[dict[str, Any]]:
-    """Return conversations with unread inbound messages or a pending draft."""
-    sql = "SELECT * FROM vw_pending_conversations"
-    params: list[Any] = []
-    if platform is not None:
-        sql += " WHERE platform = ?"
-        params.append(platform)
-    sql += " ORDER BY updated_at DESC"
-    return _rows(conn, sql, params)
-
-
-def query_pending_conversations(
-    conn: sqlite3.Connection, platform: str | None = None
-) -> list[dict[str, Any]]:
-    """Query the pending-conversations view through an explicit view API."""
-    return get_pending_conversations(conn, platform)
-
-
 def get_operation_summary(
     conn: sqlite3.Connection, operation_id: str
 ) -> dict[str, Any] | None:
@@ -789,8 +769,6 @@ __all__ = [
     "insert_operation",
     "insert_decision",
     "list_jobs",
-    "get_pending_conversations",
-    "query_pending_conversations",
     "get_operation_summary",
     "query_operation_summary",
 ]
