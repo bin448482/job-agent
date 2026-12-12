@@ -140,6 +140,120 @@ class ProfileCliTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertEqual(json.loads(output)["reason"], "resume_template_unknown")
 
+    def test_confirmed_profile_fact_reaches_hr_decision_request(self):
+        """CLI 确认的画像事实进入 HR 请求，待确认事实不进入。"""
+
+        from actions.boss.messages import (
+            ConversationView, Message, MessageDirection, MessageType,
+        )
+        from llm.preflight import load_profile, project_profile
+        from workflows.boss.hr_decision import decide_hr_intent
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory)
+            profile_path = root / "new-user.local.json"
+            code, output = self._run([
+                "profile", "init", "--profile", str(profile_path),
+                "--disclosure", "由合成求职助手代为沟通。",
+            ])
+            self.assertEqual(code, 0, output)
+
+            markdown = root / "synthetic-resume.md"
+            markdown.write_text(
+                "# 合成求职资料\n\n"
+                "## 工作经历\n- 示例公司岚桥：维护虚构的星砂订单服务。\n\n"
+                "## 项目\n- 示例项目雾灯：将合成任务处理时间缩短到 17 秒。\n",
+                encoding="utf-8",
+            )
+            candidates = root / "synthetic-candidates.json"
+            code, output = self._run([
+                "profile", "import", "--from", str(markdown),
+                "--profile", str(profile_path), "--out", str(candidates),
+            ])
+            self.assertEqual(code, 0, output)
+            entries = json.loads(candidates.read_text(encoding="utf-8"))["entries"]
+            self.assertGreaterEqual(len(entries), 2)
+            confirmed_id = entries[0]["id"]
+            code, output = self._run([
+                "profile", "apply", "--candidates", str(candidates),
+                "--confirm-ids", confirmed_id, "--profile", str(profile_path),
+            ])
+            self.assertEqual(code, 0, output)
+
+            loaded = load_profile(profile_path)
+            self.assertIsNotNone(loaded.profile, loaded.error_code)
+            profile = loaded.profile
+            facts_by_id = {fact.id: fact for fact in profile.facts}
+            self.assertEqual(facts_by_id[confirmed_id].handling, "answerable")
+            pending_ids = {fact.id for fact in profile.facts if fact.id != confirmed_id}
+            self.assertTrue(pending_ids)
+            self.assertTrue(all(
+                facts_by_id[fact_id].handling == "needs_human"
+                for fact_id in pending_ids
+            ))
+
+            projection = project_profile(profile)
+            self.assertEqual([fact.id for fact in projection.facts], [confirmed_id])
+            self.assertEqual(projection.facts[0].text, facts_by_id[confirmed_id].text)
+
+            target_key = "synthetic-hr-question"
+            target_text = "请简单介绍一下你做过的项目。"
+            view = ConversationView(
+                ref=None,
+                messages=(Message(
+                    message_id=target_key,
+                    direction=MessageDirection.INBOUND,
+                    type=MessageType.TEXT,
+                    content=target_text,
+                    order=0,
+                ),),
+                read_scope="current_viewport",
+                latest_tail_visible=True,
+            )
+            captured = {}
+
+            def fake_transport(_url, _headers, body, _timeout):
+                """捕获请求 JSON 并返回确定的合成决策结果。"""
+
+                captured["body"] = json.loads(body)
+                output = {
+                    "intent": "interested",
+                    "response_mode": "none",
+                    "sub_intents": [],
+                    "evidence": [{"message_key": target_key, "quote": target_text}],
+                    "reply_text": "",
+                    "human_reason": "",
+                    "human_reason_codes": [],
+                    "used_fact_keys": [],
+                    "missing_fact_keys": [],
+                }
+                envelope = {"choices": [{"message": {"content": json.dumps(output)}}]}
+                return 200, json.dumps(envelope).encode("utf-8")
+
+            result = decide_hr_intent(
+                view,
+                profile,
+                Settings(
+                    llm_base_url="https://synthetic.invalid/v1",
+                    llm_model="synthetic-model",
+                    llm_api_key="synthetic-key",
+                ),
+                disclosure_status="disclosed",
+                transport=fake_transport,
+            )
+            self.assertTrue(result.valid, result.error_code)
+            self.assertIn("body", captured)
+            request_text = captured["body"]["messages"][1]["content"]
+            request_json = request_text.rsplit("\n", 1)[-1]
+            request = json.loads(request_json)
+            self.assertEqual(request["profile_revision"], profile.source.revision)
+            requested_facts = {fact["id"]: fact for fact in request["facts"]}
+            self.assertIn(confirmed_id, requested_facts)
+            self.assertEqual(requested_facts[confirmed_id]["text"], facts_by_id[confirmed_id].text)
+            for fact_id in pending_ids:
+                self.assertNotIn(fact_id, requested_facts)
+                self.assertNotIn(facts_by_id[fact_id].text, request_text)
+
     def test_init_rejects_illegal_salary_and_outside_repo(self):
         """非法薪资底线在写文件前被拒绝；仓库外画像路径按隐私规则拒绝。"""
 
