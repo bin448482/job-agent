@@ -191,7 +191,8 @@ def _capture_rows(rows: Any, *, prefix: str, order_start: int = 0) -> list[Messa
     return messages
 
 
-def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> ConversationView:
+def _capture_view(capture: dict[str, Any], ref: ConversationRef,
+                  material: dict[str, Any] | None = None) -> ConversationView | tuple[ConversationView, dict[str, str]]:
     """恢复采集契约为 LLM 可读视口，并把消息证据键绑定到对应行。
 
     语义判断使用「补读历史 + 最新视口」的合并上下文；最新视口仍保持在后半段，
@@ -203,7 +204,7 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> Conversation
         raise RecordError("captured_context_unavailable")
     history = _capture_rows(capture.get("history_messages") or [], prefix="history")
     messages = _capture_rows(rows, prefix="context", order_start=len(history))
-    return ConversationView(
+    view = ConversationView(
         ref=ref,
         messages=tuple([*history, *messages]),
         read_scope=str(capture.get("scope") or "observed_viewports"),
@@ -212,6 +213,86 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef) -> Conversation
         context_ref=(capture.get("context_refs") or [None])[-1],
         history_start_visible=bool(capture.get("history_start_visible")),
     )
+    if not material:
+        return view
+    stored = material.get("messages") or []
+    snapshots = material.get("snapshots") or []
+    def sig(direction: str, kind: str, content: str) -> tuple[str, str, str]:
+        return direction, kind, content
+    current_msgs = list(view.messages)
+    seen: dict[tuple[str, str, str], int] = {}
+    for message in current_msgs:
+        key = sig(message.direction.value, message.type.value, message.content or "")
+        seen[key] = seen.get(key, 0) + 1
+    origins: dict[str, str] = {}
+    stored_by_sig: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in stored:
+        if isinstance(row.get("content"), str):
+            key = sig(row["direction"], row["message_type"], row["content"])
+            stored_by_sig.setdefault(key, []).append(row)
+    for message in current_msgs:
+        key = sig(message.direction.value, message.type.value, message.content or "")
+        matches = stored_by_sig.get(key, [])
+        if matches:
+            row = matches.pop(0)
+            origins[str(message.message_id)] = (
+                "verified_outbound" if row["classification"] == "new_outbound_verified"
+                else "visible_outbound" if row["classification"] == "unread_capture_outbound_v1"
+                else "hr" if row["direction"] == "inbound"
+                else "system" if row["direction"] == "system" else "unknown"
+            )
+    extras: list[Message] = []
+    unmatched_keys = {row["message_key"] for rows in stored_by_sig.values() for row in rows}
+    for row in stored:
+        if row["message_key"] in unmatched_keys:
+            direction = MessageDirection(row["direction"])
+            kind = MessageType(row["message_type"])
+            key = str(row["message_key"])
+            origins[key] = ("verified_outbound" if row["classification"] == "new_outbound_verified"
+                            else "visible_outbound" if row["classification"] == "unread_capture_outbound_v1"
+                            else "hr" if direction == MessageDirection.INBOUND else "unknown")
+            extras.append(Message(message_id=key, direction=direction, type=kind,
+                                  content=row["content"], timestamp_text=row.get("observed_at"), order=len(extras)))
+    snapshot_max: dict[tuple[str, str, str], int] = {}
+    snapshot_rows: dict[tuple[str, str, str], list[tuple[int, int, dict[str, Any]]]] = {}
+    for snap in snapshots:
+        counts: dict[tuple[str, str, str], int] = {}
+        for group in ("history_messages", "messages"):
+            rows = snap.get(group)
+            if not isinstance(rows, list):
+                continue
+            for index, row in enumerate(rows):
+                if not isinstance(row, dict) or not isinstance(row.get("content"), str):
+                    continue
+                key_sig = sig(str(row.get("direction") or "unknown"), str(row.get("type") or "unknown"), row["content"])
+                counts[key_sig] = counts.get(key_sig, 0) + 1
+                snapshot_rows.setdefault(key_sig, []).append((int(snap.get("id") or 0), index, row))
+        for key_sig, count in counts.items():
+            snapshot_max[key_sig] = max(snapshot_max.get(key_sig, 0), count)
+    for key_sig, count in snapshot_max.items():
+        existing = max(seen.get(key_sig, 0), sum(
+            1 for item in stored if item["content"] is not None and
+            sig(item["direction"], item["message_type"], item["content"]) == key_sig
+        ))
+        for ordinal, (snap_id, index, row) in enumerate(snapshot_rows[key_sig][:count], 1):
+            if ordinal <= existing:
+                continue
+            import hashlib
+            digest = hashlib.sha256(repr(key_sig).encode("utf-8")).hexdigest()[:12]
+            snapshot_key = row.get("key")
+            synthetic = snapshot_key if isinstance(snapshot_key, str) and snapshot_key else (
+                f"ctx:snapshot:{snap_id}:{digest}:{ordinal}")
+            extras.append(Message(message_id=synthetic,
+                direction=MessageDirection(row.get("direction", "unknown")),
+                type=MessageType(row.get("type", "unknown")), content=row["content"],
+                timestamp_text=row.get("timestamp"), order=len(extras)))
+    if extras:
+        current_msgs = sorted(extras, key=lambda m: (m.timestamp_text or "", m.order)) + current_msgs
+    return ConversationView(
+        ref=view.ref, messages=tuple(current_msgs), read_scope=view.read_scope,
+        latest_tail_visible=view.latest_tail_visible, missing_or_truncated=view.missing_or_truncated,
+        context_ref=view.context_ref, history_start_visible=view.history_start_visible,
+    ), origins
 
 
 def _disclosure_status(capture: dict[str, Any], profile: Profile) -> str:
@@ -314,12 +395,15 @@ def _model_result(
     transport: Callable[..., Any] | None,
     prompt_dir: str | None,
     decision_adapter: DecisionAdapter,
+    message_origins: dict[str, str] | None = None,
+    job_context: dict[str, str | None] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """调用 HR 决策适配器并将公开合同整理为可审计字段。"""
 
     result = decision_adapter(
         view, profile, settings, disclosure_status=disclosure_status,
         target_message_key=message_key, transport=transport, prompt_dir=prompt_dir,
+        message_origins=message_origins, job_context=job_context,
     )
     if not result.valid:
         return ({

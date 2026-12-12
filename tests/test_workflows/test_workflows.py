@@ -1286,6 +1286,85 @@ class SalaryDecisionTests(unittest.TestCase):
             transport=transport,
         )
 
+    def test_decision_material_truncation_keeps_target_and_origin(self):
+        """长材料按头尾上限裁剪并保留当前目标入站与来源标记。"""
+
+        from workflows.boss.hr_decision import _build_messages
+
+        rows = [(f"in-{index}", MessageDirection.INBOUND, "x" * 250) for index in range(34)]
+        rows[-1] = ("target", MessageDirection.INBOUND, "目标问题")
+        view = self._view(*rows)
+        messages, _, inbound, target = _build_messages(view, {"in-0": "hr"})
+        self.assertLessEqual(len(messages), 30)
+        self.assertLessEqual(sum(len(row.text or "") for row in messages), 6_000)
+        self.assertEqual(target, "target")
+        self.assertIn(target, inbound)
+        self.assertEqual(messages[0].origin, "hr")
+
+    def test_material_merge_uses_database_keys_and_deduplicates_snapshot_rows(self):
+        """合并保留目标、生产形状出站来源及同时间戳存量顺序。"""
+
+        from workflows.boss.unread_messages import _capture_view
+        from workflows.boss.hr_decision import _build_messages
+
+        capture = {"messages": [
+            {"key": "target-key", "direction": "inbound", "type": "text", "content": "当前问题"},
+            {"key": "verified-key", "direction": "outbound", "type": "text", "content": "已核验回复"},
+        ], "history_messages": [], "scope": "current_viewport"}
+        stored = [
+            {"message_key": "old-in", "direction": "inbound", "message_type": "text", "content": "旧问题", "observed_at": "2026-01-01", "classification": "unread_hr_evidence_v1"},
+            {"message_key": "old-out", "direction": "outbound", "message_type": "text", "content": "人工回复", "observed_at": "2026-01-01", "classification": "unread_capture_outbound_v1"},
+            {"message_key": "boss:unread:outbound:deadbeef", "direction": "outbound", "message_type": "text", "content": "已核验回复", "observed_at": "2026-01-03", "classification": "new_outbound_verified"},
+        ]
+        material = {"messages": stored, "job_context": None, "snapshots": [{"id": 21,
+            "history_messages": [
+                {"direction": "inbound", "type": "text", "content": "旧问题"},
+                {"direction": "inbound", "type": "text", "content": "快照独有"},
+            ], "messages": []}]}
+        for outbound_identity, resolved_key in (
+            ({"key": "verified-key"}, "verified-key"),
+            ({"id": "platform-out-1"}, "platform-out-1"),
+            ({"id": None}, "context:1"),
+        ):
+            with self.subTest(outbound_identity=outbound_identity):
+                capture["messages"][1] = {
+                    **outbound_identity, "direction": "outbound", "type": "text", "content": "已核验回复",
+                }
+                view, origins = _capture_view(capture, ConversationRef(contact="synthetic"), material)
+                messages, _, _, target = _build_messages(view, origins)
+                self.assertEqual(target, "target-key")
+                self.assertEqual(sum(row.text == "已核验回复" for row in messages), 1)
+                self.assertEqual(next(row.origin for row in messages if row.key == resolved_key), "verified_outbound")
+                self.assertEqual(next(row.origin for row in messages if row.key == "old-out"), "visible_outbound")
+                self.assertEqual(sum(row.text == "快照独有" for row in messages), 1)
+                self.assertEqual(sum(row.text == "旧问题" for row in messages), 1)
+                self.assertEqual([row.message_id for row in view.messages
+                                  if row.message_id in {"old-in", "old-out"}], ["old-in", "old-out"])
+
+    def test_request_keeps_job_context_separate_and_marks_truncation(self):
+        """职位资料单独序列化，截断原因进入请求且旧无职位字段可省略。"""
+
+        target = "目标问题"
+        rows = [(f"in-{index}", MessageDirection.INBOUND, "x" * 220) for index in range(32)]
+        rows[-1] = ("target", MessageDirection.INBOUND, target)
+        view = self._view(*rows)
+        output = self._model_output("target", target, reply="", sub_intents=(), mode="none")
+        captured = {}
+
+        def transport(_url, _headers, body, _timeout):
+            captured["body"] = json.loads(body)
+            return 200, json.dumps({"choices": [{"message": {"content": json.dumps(output)}}]}).encode()
+
+        result = decide_hr_intent(view, self._profile(), self._settings(),
+            disclosure_status="disclosed", transport=transport,
+            job_context={"title": "合成岗位", "company": "合成公司", "description": "职位描述"})
+        self.assertTrue(result.valid)
+        user_text = captured["body"]["messages"][1]["content"]
+        self.assertIn('"material_truncated"', user_text)
+        self.assertIn('"job_context":{"title":"合成岗位","company":"合成公司","description":"职位描述"}', user_text)
+        self.assertNotIn('"job_description":"职位描述"', user_text)
+        self.assertNotIn('"job_context":null', user_text)
+
     def test_unknown_disclosure_is_treated_as_not_disclosed(self):
         """披露未知时仍生成草稿，并在末尾附加披露且不引入数字。"""
 

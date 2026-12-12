@@ -14,6 +14,8 @@
 
 # workflows 目录索引
 
+2026-12-12 HR 决策材料：`records.load_hr_decision_material` 只读读取会话 `hr_messages`、最近最多 5 份可解码 `hr_capture` 回填和关联职位上下文；决策输入按当前采集为顺序骨架合并，匹配来源绑定当前消息解析键，补入消息同时间戳保持存量/快照插入顺序。限制 30 条/6000 正文字符，丢弃时标记 `material_truncated`。正文只经串行预取进入 runtime scratch/本次请求，不进图状态或检查点。
+
 2026-12-11 清理计数与检查点治理（离线实施，未实机）：`cli/commands/cleanup.py::_finalize` 现在按本 operation 的决定行回填 `action_count`/`decisions_count`，不再固定 0；`scripts/migrate_database.py --apply` 增加历史 operation 计数回填（本机 15 条）。`graph_runtime` 新增终态线程回收，`run_unread_graph` 在 operation 关闭后自动回收本次检查点线程；历史检查点由 `scripts/prune_checkpoints.py` 清理（本机 55 线程/236 checkpoint，VACUUM 后 20KB）。未实机。
 
 2026-12-11 记录层键与审计一致性（离线实施，未实机）：`save_conversation_start` 的消息键不再拼接会话键（旧数据曾产生 54 条 `boss:boss:observed:`）；`register_boss_hr` 在规范键不存在时按公司+联系人回退旧 `boss:observed:` 会话，避免未读路径与开聊路径各建一条；`record_graph_action_result`/`mark_graph_action_inflight` 的 transition `from` 取上一条 `to`，终态清除 `inflight`（历史记录不改写）。未读时间统一 +08:00 由 `RunContext.now_local` 和 `database.models` 提供。全量 623 方法通过（1 既有 skip），未操作真实库。

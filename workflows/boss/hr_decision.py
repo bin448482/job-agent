@@ -266,6 +266,7 @@ def _coerce_profile(confirmed_facts: Profile | Mapping[str, str]) -> Profile:
 
 def _build_messages(
     view: ConversationView,
+    origins: Mapping[str, str] | None = None,
 ) -> tuple[list[DecisionMessage], dict[str, str], set[str], str | None]:
     """压缩会话视口并为当前入站目标生成稳定处理指针。"""
 
@@ -285,12 +286,33 @@ def _build_messages(
             direction=direction,
             type=kind,
             text=content,
+            origin=(origins or {}).get(key) or (
+                "hr" if direction == "inbound" else
+                "system" if direction == "system" else
+                "unknown" if direction == "unknown" else "visible_outbound"
+            ),
         ))
-        if content:
+        if content and not key.startswith("ctx:snapshot:"):
             text_by_key[key] = content
         if direction == "inbound":
             inbound_keys.add(key)
     target = next((row.key for row in reversed(messages) if row.key in inbound_keys), None)
+    if len(messages) > 30 or sum(len(row.text or "") for row in messages) > 6_000:
+        target_row = next((row for row in messages if row.key == target), None)
+        selected = messages[:5] + messages[-25:]
+        if target_row is not None and all(row.key != target for row in selected):
+            selected[-1] = target_row
+        selected = list({row.key: row for row in selected}.values())
+        selected.sort(key=lambda row: next(i for i, original in enumerate(messages) if original.key == row.key))
+        while sum(len(row.text or "") for row in selected) > 6_000:
+            removable = next((i for i, row in enumerate(selected) if row.key != target), None)
+            if removable is None:
+                break
+            selected.pop(removable)
+        messages = selected
+        selected_keys = {row.key for row in messages}
+        text_by_key = {key: value for key, value in text_by_key.items() if key in selected_keys}
+        inbound_keys.intersection_update(selected_keys)
     return messages, text_by_key, inbound_keys, target
 
 
@@ -420,6 +442,8 @@ def decide_hr_intent(
     target_message_key: str | None = None,
     prompt_dir: str | Path | None = None,
     profile_path: str | Path | None = None,
+    message_origins: Mapping[str, str] | None = None,
+    job_context: Mapping[str, str | None] | None = None,
 ) -> HrDecisionResult:
     """用 v2 协议生成 HR 语义建议；旧 mapping 签名仍兼容且绝不发送。"""
 
@@ -443,7 +467,7 @@ def decide_hr_intent(
         else:
             profile = _coerce_profile(confirmed_facts)
         projection: ProfileProjection = project_profile(profile)
-        messages, text_by_key, inbound_keys, latest_target = _build_messages(view)
+        messages, text_by_key, inbound_keys, latest_target = _build_messages(view, message_origins)
     except (AttributeError, TypeError, ValueError, ValidationError):
         return _public_error("input_invalid")
     target = target_message_key if target_message_key is not None else latest_target
@@ -465,13 +489,17 @@ def decide_hr_intent(
             messages=messages,
             read_scope=view.read_scope,
             latest_tail_visible=view.latest_tail_visible,
-            missing_or_truncated=list(view.missing_or_truncated),
+            missing_or_truncated=list(dict.fromkeys([
+                *view.missing_or_truncated,
+                *( ["material_truncated"] if len(messages) < len(view.messages) else [] ),
+            ])),
             profile_revision=profile.source.revision,
             identity=profile.identity,
             keeps_contact=profile.keeps_contact,
             facts=list(projection.facts),
             disclosure_status=disclosure_status,
             processing_pointer={"message_key": target},
+            job_context=job_context,
         )
     except (ValidationError, AttributeError, TypeError):
         return _public_error("input_invalid")

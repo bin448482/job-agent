@@ -22,7 +22,7 @@ from database import (
     transaction,
 )
 from database.models import now_local_iso
-from database.queries import _write_values, list_inbox_items
+from database.queries import _write_values, get_inbox_item, list_inbox_items
 from scripts.migrate_database import (
     apply_operation_counts,
     normalize_timestamp,
@@ -271,6 +271,29 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["status"], "needs_review")
         self.assertEqual(items[0]["item_id"], "m1")
+
+    def test_external_outbound_uses_message_id_for_equal_timestamps(self) -> None:
+        """同一时间的人工出站仅在消息 id 晚于目标入站时关闭待办。"""
+
+        for suffix, outbound_first, expected in (("after", False, "closed"), ("before", True, "needs_review")):
+            key = f"boss:contact:equal-{suffix}"
+            with transaction(self.conn):
+                insert_operation(self.conn, OperationRecord(
+                    operation_id=f"op-equal-{suffix}", platform="boss", workflow_id="unread_hr",
+                    started_at="2026-12-12T10:00:00+08:00"))
+                insert_conversation(self.conn, HRConversation(
+                    conversation_key=key, platform="boss", contact_name=f"HR-{suffix}", company="Example"))
+                pair = (("out", "outbound"), ("in", "inbound")) if outbound_first else (("in", "inbound"), ("out", "outbound"))
+                for message_key, direction in pair:
+                    insert_message(self.conn, HRMessage(
+                        message_key=f"{message_key}-{suffix}", conversation_key=key, platform="boss",
+                        direction=direction, message_type="text", content=message_key,
+                        observed_at="2026-12-12T10:00:00+08:00"))
+                insert_decision(self.conn, WorkflowDecision(
+                    operation_id=f"op-equal-{suffix}", workflow_id="unread_hr", decision_type="hr_followup",
+                    subject_type="message", subject_key=f"in-{suffix}", decision_value=json.dumps({"version": 1}),
+                    action_result="pending", created_at="2026-12-12T10:00:00+08:00"))
+            self.assertEqual(get_inbox_item(self.conn, key)["status"], expected)
 
     def test_transaction_rolls_back(self) -> None:
         """A failed transaction does not leave a partially inserted operation."""

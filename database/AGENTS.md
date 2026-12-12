@@ -6,6 +6,8 @@
 
 2026-12-11 时间统一 +08:00：`models.py` 新增 `LOCAL_TZ`、`now_local()`、`now_local_iso()`，模型默认时间与 `RunContext.now_local()` 均固定 +08:00；`insert_model` 对 `created_at`/`updated_at` 显式补值，兼容仍保留旧 `CURRENT_TIMESTAMP` 默认值的既有表；`schema.sql` 的全部 `CURRENT_TIMESTAMP` 默认值改为 `strftime('%Y-%m-%dT%H:%M:%S+08:00','now','+8 hours')`；新增 `(decision_type,subject_key)`、`(decision_type,action_result)`、`(conversation_key,observed_at)` 索引。本机业务库已用 `scripts/migrate_database.py --apply` 完成规范化与合并；其它既有副本仍需单独执行。离线实施，未操作设备或模型。
 
+2026-12-12 Inbox 外部答复顺序：`_inbox_projection` 以 `(observed_at, id)` 比较目标入站与出站；pending followup 同时间戳时，较大出站 id 判为 `answered_external`，较小 id 不算答复。目标消息 id 缺失时沿用严格时间比较。公开投影字段与状态枚举不变。
+
 2026-12-11 Inbox 投影：pending 待办不再因“目标入站之后出现更新入站”被直接投影为 `superseded`；显式 superseded 仍优先，pending 继续按未决发送、verify 状态和等待话术判定，保证 `--needs-review` 能看到未结待办。离线验证，未实机。
 
 Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化 payload.resolution，旧记录回退 action_result；answered_external 与普通 answered/dismissed 可在 list/show 区分，终态不因后续入站回退，不解析审计 note。
