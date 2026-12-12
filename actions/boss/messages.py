@@ -1705,7 +1705,7 @@ def _verify_chat_identity(
         node for node in root.iter()
         if any(
             marker in node.attrib.get("resource-id", "").casefold()
-            for marker in ("chat_header", "conversation_header", "conversation_title")
+            for marker in ("chat_header", "conversation_header", "conversation_title", "cl_title")
         )
     )
     if not header_nodes:

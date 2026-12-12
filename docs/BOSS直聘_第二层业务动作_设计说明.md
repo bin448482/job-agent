@@ -2,6 +2,8 @@
 
 2026-12-12 无公司会话职位层身份：部分 HR 在消息列表与聊天页均无公司信息（副标题纯角色、无公司职位卡），预览哈希随新消息变化不能做稳定身份。`conversation_identity` 新增第二层“联系人+职位”（仅公司缺失时启用，有公司仍为公司+联系人且职位不参与），再缺职位才用联系人+预览哈希；会话键新增 `boss:jobcontact:`。`matches_conversation_ref` 对字段完整度不同的新旧引用保留联系人+预览精确回退，公司/职位任一冲突时不回退。合成回归更新 `ConversationKeyTests`、动作层身份匹配与清理身份用例；未操作手机、未迁移正式库，历史 `boss:message:`/`boss:observed:` 无公司行不在本次自动合并。
 
+2026-12-12 聊天头身份容器限定：实机聊天页头部链路为 `tv_title→cl_title→title_view`，消息流职位卡也含同名 `tv_title`/`tv_sub_title`/`tv_company_name`；`_verify_chat_identity` 在缺少 `chat_header_*` 标记时回退整页，会受文档顺序影响。现将 `cl_title` 纳入头部容器标记，联系人/公司优先限定在标题容器；补合成回归覆盖“职位卡排在头部之前”和“用职位卡字段冒充身份被拒”。实机抽样会话联系人/公司均匹配；本次修改的实机复验见取证记录。
+
 2026-12-07 B2 会话联系人缺失修正：`start_conversation` 不再只依赖列表 `ref.recruiter`，而是使用 `_restore_detail_identity` 返回的已核验详情字段补齐联系人/职位/公司；聊天页显示联系人时须与详情招聘者一致，不同报 `identity_mismatch`（effect=true）；聊天页和详情都没有联系人时，在返回前报 `identity_unavailable`（effect=true），不得返回无联系人成功对象让 `save_conversation_start` 事后失败。`records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；沟通点击后的身份错误仍由工作流记为 unknown、暂停且不重放，历史 unknown 决定不清除。合成回归新增 3 方法覆盖详情兜底、无联系人拒绝和聊天联系人冲突；`tests.test_boss_messages` 40 方法、全量 220 tests 通过；本轮未操作手机、未连接真实库。
 
 2026-12-07 人才经纪人角色与客户公司标签身份修正：列表 `tv_employer=姓名 · 人才经纪人` 与详情 `tv_boss_name=姓名` 视为同一招聘者，角色词表增加“人才经纪人”；列表 `tv_company_name` 与详情 `tv_com_name` 共用客户公司规范化，只剥离明确的 `客户公司：`/`客户公司:` 标签。详情缺少 `tv_com_name` 时，`tv_boss_title` 前段仅在角色不是代理机构/人才经纪人/猎头时作为公司回退，中介方不冒充客户公司；滚动后保留已核验品牌的分支要求初始公司非空，避免覆盖滚动后读到的客户公司。B2 `start_conversation` 继续复用 B1 的 `_restore_detail_identity`、`_detail_values` 与 `_identity_match`，聊天副标题解析同样排除代理机构/人才经纪人，因此沟通前与 B1 共用身份语义。真不同客户公司/不同联系人仍分别返回 `identity_mismatch`，不按实例姓名或代理机构放宽。合成回归 `tests.test_boss_jobs` 20 方法、`tests.test_boss_messages` 37 方法及全量 217 tests 通过；本轮未操作手机或读取真实文件。

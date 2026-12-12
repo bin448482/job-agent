@@ -2108,6 +2108,34 @@ class BossMessagesTests(unittest.TestCase):
                         {"op-1", "op-2"},
                     )
 
+    def test_chat_header_prefers_title_container_over_embedded_job_card(self) -> None:
+        """聊天头身份限定在 cl_title；职位卡同名字段不参与。"""
+
+        xml = (
+            '<hierarchy>'
+            '<node resource-id="ll_card_view">'
+            '<node resource-id="tv_title" text="职位卡标题"/>'
+            '<node resource-id="tv_sub_title" text="职位卡公司"/></node>'
+            '<node resource-id="cl_title">'
+            '<node resource-id="tv_title" text="张三"/>'
+            '<node resource-id="tv_sub_title" text="示例公司"/></node>'
+            '</hierarchy>'
+        )
+        page = page_state(PageKind.CHAT)
+        with ctx('b3-chat-header-container') as trace:
+            actions = BossActions(_FakeDevice(trace, [xml]))
+            messages._verify_chat_identity(
+                actions, xml, ConversationRef(contact="张三", company="示例公司"),
+                page, "op-1",
+            )
+            with self.assertRaises(BossActionError) as raised:
+                messages._verify_chat_identity(
+                    actions, xml,
+                    ConversationRef(contact="职位卡标题", company="职位卡公司"),
+                    page, "op-2",
+                )
+        self.assertEqual(raised.exception.reason, "identity_mismatch")
+
     def test_open_conversation_uses_contact_company_and_ignores_job_and_xml_id(self) -> None:
         """会话身份只用联系人与公司，职位或 XML ID 变化不影响打开。"""
 
