@@ -24,6 +24,20 @@ jobs:
       - name: Check Python code
         run: python -m ruff check . --output-format=github
 
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      # 根目录 .gitleaks.toml 在默认规则之上只放行测试/文档中虚构值的
+      # 合成业务键赋值；个人账户无需 GITLEAKS_LICENSE（组织账户需另配密钥）。
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
   tests:
     name: Tests (${{ matrix.os }}, Python 3.13)
     runs-on: ${{ matrix.os }}
