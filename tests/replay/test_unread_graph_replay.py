@@ -1,4 +1,4 @@
-"""用纯合成帧预演未读图的 target 单会话回复路径。"""
+"""用纯合成帧预演未读图的 target 回复与批量筛选、扫描和回复路径。"""
 
 from __future__ import annotations
 
@@ -59,6 +59,41 @@ def _chat_xml(*, include_reply: bool = False, draft: bool = False) -> str:
     )
 
 
+def _list_xml(*, active: bool = False, panel: bool = False, selected: bool = False) -> str:
+    """生成已读、目标未读、后续未读三行及可确认的消息筛选覆盖层。"""
+    rows = ""
+    for index, (contact, unread) in enumerate((
+        ("合成已读招聘者", False), (CONTACT, True), ("合成后续招聘者", True),
+    )):
+        top = 50 + index * 110
+        rows += (
+            f'<node resource-id="synthetic:id/conversation_row" kind="hr" '
+            f'unread="{str(unread).lower()}" clickable="true" '
+            f'bounds="[10,{top}][290,{top + 100}]">'
+            f'<node resource-id="synthetic:id/tv_name" text="{contact}" />'
+            f'<node resource-id="synthetic:id/company" text="{COMPANY}" />'
+            f'<node resource-id="synthetic:id/tv_msg" text="{INBOUND}" />'
+            '<node resource-id="synthetic:id/tv_time_v2" text="12:00" />'
+            '</node>'
+        )
+    overlay = (
+        '<node resource-id="synthetic:id/ll_filter_container">'
+        f'<node resource-id="synthetic:id/ll_options" selected="{str(selected).lower()}" '
+        'bounds="[10,160][90,210]">'
+        '<node resource-id="synthetic:id/tv_option_name" text="未读" /></node>'
+        '<node resource-id="synthetic:id/btn_confirm" text="确定" '
+        'bounds="[210,220][290,270]" /></node>'
+    ) if panel else ""
+    return (
+        '<hierarchy bounds="[0,0][300,450]">'
+        f'<node resource-id="synthetic:id/tv_filter" text="{"取消筛选" if active else "筛选"}" '
+        'bounds="[210,10][290,40]" />'
+        '<node resource-id="synthetic:id/recyclerview" '
+        'class="androidx.recyclerview.widget.RecyclerView" bounds="[0,45][300,400]">'
+        f'{rows}</node>{overlay}</hierarchy>'
+    )
+
+
 class _AuditReplayDevice(ReplayDevice):
     """在虚拟发送点击前验证持久化授权与 inflight 顺序。"""
 
@@ -75,7 +110,9 @@ class _AuditReplayDevice(ReplayDevice):
 
     def tap(self, x: int, y: int, **kwargs) -> None:
         """在 bottom_right 发送点击前核实决定、输入与发送 inflight 已落库。"""
-        if x >= 200 and y >= 200:
+        is_send = self.frame["foreground"]["activity"].endswith("ChatRoomActivity") \
+            and x >= 200 and y >= 200
+        if is_send:
             rows = self.connection.execute(
                 """SELECT id, decision_type, action_result, decision_value
                    FROM workflow_decisions WHERE operation_id = ? ORDER BY id""",
@@ -88,7 +125,7 @@ class _AuditReplayDevice(ReplayDevice):
             self.send_click_audit.append((len(decisions), len(actions)))
             self._send_click_rows = rows
         super().tap(x, y, **kwargs)
-        if x >= 200 and y >= 200 and self.report_send_unknown:
+        if is_send and self.report_send_unknown:
             raise DeviceOperationError(
                 operation="tap", reason="synthetic_result_unknown",
                 effect_may_have_occurred=True,
@@ -96,25 +133,40 @@ class _AuditReplayDevice(ReplayDevice):
 
 
 class UnreadGraphReplayTests(unittest.TestCase):
-    """覆盖 target 模式的授权门、审计顺序与有限虚拟回复动作。"""
+    """覆盖单会话与批量模式的授权门、筛选恢复及有限虚拟回复动作。"""
 
     def _run(
         self, *, authorize_replies: bool, report_send_unknown: bool = False,
+        batch: bool = False, initial_filter: bool = False,
     ) -> tuple[dict, object, list[int], object]:
         """在隔离临时目录执行一轮未读图，并返回结果与离线证据。"""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        frame_rows, sequence_data = synthetic_sequence(root)
-        frame_rows = frame_rows[:6]
+        steps = []
+        if batch and not initial_filter:
+            steps.extend([
+                ("tap", "top_right", None, _list_xml(panel=True)),
+                ("tap", "middle_left", None, _list_xml(panel=True, selected=True)),
+                ("tap", "middle_right", None, _list_xml(active=True)),
+            ])
+        if batch:
+            steps.append(("tap", "middle_center", None, _chat_xml()))
+        if authorize_replies or not batch:
+            steps.extend([
+                ("prepare_text_input", "keyboard", None, _chat_xml()),
+                ("tap", "bottom_left", None, _chat_xml()),
+                ("input_text", "keyboard", "append", _chat_xml(draft=True)),
+                ("tap", "bottom_right", None, _chat_xml(include_reply=True)),
+                ("restore_text_input", "keyboard", None, _chat_xml(include_reply=True)),
+            ])
+        if batch:
+            steps.append(("press_key", "system", "BACK", _list_xml(active=True)))
+            if not initial_filter:
+                steps.append(("tap", "top_right", None, _list_xml()))
+        frame_rows, sequence_data = synthetic_sequence(root, frame_count=max(9, len(steps) + 1))
+        frame_rows = frame_rows[:len(steps) + 1]
         frame_ids = [row["frame_id"] for row in frame_rows]
-        transition_specs = (
-            (0, "prepare_text_input", "keyboard", None),
-            (1, "tap", "bottom_left", None),
-            (2, "input_text", "keyboard", "append"),
-            (3, "tap", "bottom_right", None),
-            (4, "restore_text_input", "keyboard", None),
-        )
         sequence_data = {
             "version": sequence_data["version"],
             "frame_ids": frame_ids,
@@ -128,20 +180,20 @@ class UnreadGraphReplayTests(unittest.TestCase):
                         "parameter": parameter,
                     },
                 }
-                for index, operation, target, parameter in transition_specs
+                for index, (operation, target, parameter, _xml) in enumerate(steps)
             ],
         }
-        xml_by_frame = (
-            _chat_xml(), _chat_xml(), _chat_xml(), _chat_xml(draft=True),
-            _chat_xml(include_reply=True), _chat_xml(include_reply=True),
-        )
+        xml_by_frame = [
+            _list_xml(active=initial_filter) if batch else _chat_xml(),
+            *(step[3] for step in steps),
+        ]
         for row, xml in zip(frame_rows, xml_by_frame):
             (root / row["files"]["xml"]).write_text(xml, encoding="utf-8")
             row["foreground"] = {
                 "package": PACKAGE,
-                "activity": "synthetic.ChatRoomActivity",
+                "activity": "synthetic.ChatRoomActivity" if "EditText" in xml else "synthetic.MessageActivity",
             }
-            row["screen_size"] = {"width": 300, "height": 300}
+            row["screen_size"] = {"width": 300, "height": 300 if "EditText" in xml else 450}
         sequence_path = root / "sequence.json"
         sequence_path.write_text(json.dumps(sequence_data), encoding="utf-8")
         sequence = load_sequence(sequence_path, frame_rows)
@@ -176,6 +228,22 @@ class UnreadGraphReplayTests(unittest.TestCase):
             return send_text(*args, **kwargs)
 
         actions.send_text = counted_send_text
+        action_results = {"filter": [], "restore": [], "open": [], "read": []}
+        for name, key in (
+            ("set_conversation_filter", "filter"),
+            ("restore_conversation_filter", "restore"), ("open_conversation", "open"),
+            ("read_conversation_list", "read"),
+        ):
+            original = getattr(actions, name)
+
+            def observed_action(*args, _original=original, _key=key, **kwargs):
+                """保留真实动作执行，记录输入对象与解析结果供批量断言。"""
+                value = _original(*args, **kwargs)
+                action_results[_key].append((args, value))
+                return value
+
+            setattr(actions, name, observed_action)
+        device.action_results = action_results
         settings = unread_graph.Settings(
             db_path=str(database_path),
             trace_log_dir=str(root / "logs"),
@@ -223,9 +291,9 @@ class UnreadGraphReplayTests(unittest.TestCase):
             """若合成路径意外走到外部网络，立即让测试失败。"""
             raise AssertionError("synthetic replay attempted network transport")
 
-        with patch.object(subprocess, "Popen", side_effect=AssertionError("subprocess forbidden")), \
-                patch.object(subprocess, "run", side_effect=AssertionError("subprocess forbidden")), \
-                patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("subprocess forbidden")) as popen, \
+                patch.object(subprocess, "run", side_effect=AssertionError("subprocess forbidden")) as run, \
+                patch.object(socket, "socket", side_effect=AssertionError("network forbidden")) as network:
             result = unread_graph.run_unread_graph(
                 connection,
                 ctx=run_context,
@@ -238,10 +306,13 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 transport=deny_network,
                 decision_adapter=decision_adapter,
                 holding_adapter=lambda *_args, **_kwargs: None,
-                target_conversation=CONVERSATION_KEY,
+                **({"max_conversations": 1} if batch else {"target_conversation": CONVERSATION_KEY}),
                 recovery_dir=root / "recovery",
                 max_seconds=120,
             )
+        popen.assert_not_called()
+        run.assert_not_called()
+        network.assert_not_called()
         return result, device, adapter_calls, (connection, send_text_calls)
 
     def _assert_temp_storage(self, result: dict, device: ReplayDevice, connection) -> None:
@@ -360,6 +431,98 @@ class UnreadGraphReplayTests(unittest.TestCase):
             "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'",
         ).fetchone()[0]
         self.assertEqual(outbound, 0)
+
+
+    def test_batch_filters_scans_one_conversation_and_restores_entry_state(self) -> None:
+        """批量按真实解析扫描，跳过已读且到一条上限后返回并恢复或保留筛选。"""
+        for initial_filter in (False, True):
+            for authorize_replies in (False, True):
+                with self.subTest(initial_filter=initial_filter, authorize_replies=authorize_replies):
+                    result, device, adapter_calls, evidence = self._run(
+                        batch=True, initial_filter=initial_filter,
+                        authorize_replies=authorize_replies,
+                    )
+                    connection, send_text_calls = evidence
+                    self._assert_temp_storage(result, device, connection)
+                    self.assertEqual(result["status"], "partial", result)
+                    self.assertEqual(result["reason"], "conversation_limit_reached")
+                    self.assertEqual(result["final_page"], "messages")
+                    self.assertEqual(result["conversation_limit"], 1)
+                    self.assertEqual(result["capture_count"], 1)
+                    self.assertEqual(adapter_calls, [1])
+                    counts = result["counts"]
+                    self.assertEqual(counts["opened"], 1)
+                    self.assertEqual(counts["decisions"], 1)
+                    self.assertEqual(counts["discovered"], 1)
+                    self.assertEqual(counts["replies_sent"], int(authorize_replies))
+                    self.assertEqual(counts["filter_applied"], int(not initial_filter))
+                    self.assertEqual(counts["filter_restored"], int(not initial_filter))
+                    opened = device.action_results["open"]
+                    self.assertEqual(len(opened), 1)
+                    self.assertEqual(opened[0][0][0].contact, CONTACT)
+                    self.assertEqual(opened[0][0][0].company, COMPANY)
+                    entry_list = device.action_results["read"][0][1]
+                    self.assertEqual(entry_list.filter_active, initial_filter)
+                    self.assertEqual([row.unread for row in entry_list.items], [False, True, True])
+                    self.assertEqual(
+                        [row.ref.contact for row in entry_list.items],
+                        ["合成已读招聘者", CONTACT, "合成后续招聘者"],
+                    )
+                    self.assertEqual(connection.execute(
+                        "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'",
+                    ).fetchone()[0], int(authorize_replies))
+                    self.assertEqual(connection.execute(
+                        "SELECT COUNT(*) FROM hr_messages WHERE direction = 'inbound'",
+                    ).fetchone()[0], 1)
+                    hr_rows = connection.execute(
+                        "SELECT authorized FROM workflow_decisions WHERE decision_type = 'hr_decision'",
+                    ).fetchall()
+                    self.assertEqual([bool(row["authorized"]) for row in hr_rows], [authorize_replies])
+                    filters = device.action_results["filter"]
+                    restores = device.action_results["restore"]
+                    self.assertEqual(len(filters), int(not initial_filter))
+                    self.assertEqual(len(restores), int(not initial_filter))
+                    if not initial_filter:
+                        applied = filters[0][1]
+                        self.assertTrue(applied.filter_active)
+                        self.assertEqual(applied.filter_mode, "unread")
+                        self.assertIn("filter_confirm_clicked", applied.status_evidence)
+                        self.assertFalse(restores[0][1].filter_active)
+                    self.assertEqual(
+                        result["runtime_recovery"]["filter_restore"]["status"],
+                        "preserved" if initial_filter else "restored",
+                    )
+                    expected = []
+                    if not initial_filter:
+                        expected += [("tap", "top_right", None), ("tap", "middle_left", None),
+                                     ("tap", "middle_right", None)]
+                    expected.append(("tap", "middle_center", None))
+                    if authorize_replies:
+                        expected += [
+                            ("prepare_text_input", "keyboard", None),
+                            ("tap", "bottom_left", None), ("input_text", "keyboard", "append"),
+                            ("tap", "bottom_right", None), ("restore_text_input", "keyboard", None),
+                        ]
+                    expected.append(("press_key", "system", "BACK"))
+                    if not initial_filter:
+                        expected.append(("tap", "top_right", None))
+                    self.assertEqual([
+                        (call["signature"]["operation"], call["signature"]["target"],
+                         call["signature"]["parameter"]) for call in device.virtual_calls
+                    ], expected)
+                    # 比较所有写尝试，防止未命中转移被工作流捕获后漏报。
+                    self.assertEqual([
+                        call for call in device.calls
+                        if call in {"tap", "swipe", "long_press", "launch_app", "input_text",
+                                    "prepare_text_input", "restore_text_input", "press_key"}
+                    ], [operation for operation, _target, _parameter in expected])
+                    self.assertEqual(device.calls.count("input_text"), int(authorize_replies))
+                    self.assertEqual(len(send_text_calls), int(authorize_replies))
+                    self.assertEqual(device.send_click_audit, [(1, 2)] if authorize_replies else [])
+                    self.assertEqual(device.frame["frame_id"], device.sequence.frame_ids[-1])
+                    self.assertIn(
+                        'text="取消筛选"' if initial_filter else 'text="筛选"', device.dump_ui(),
+                    )
 
 
 if __name__ == "__main__":

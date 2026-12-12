@@ -1,4 +1,4 @@
-"""在临时目录生成不依赖本机语料的九帧合成序列。"""
+"""在临时目录生成不依赖本机语料的可定长合成帧与默认操作序列。"""
 
 from __future__ import annotations
 
@@ -18,11 +18,13 @@ def _chunk(kind: bytes, payload: bytes) -> bytes:
     )
 
 
-def synthetic_sequence(root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """生成每次写入前后一帧及八种协议写操作的分类转移表。"""
+def synthetic_sequence(
+    root: Path, *, frame_count: int = 9,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """默认生成九帧与八种写转移；图预演可扩充帧数后自定义转移表。"""
 
     frames = []
-    for number in range(9):
+    for number in range(frame_count):
         stem = f"synthetic-{number}"
         (root / f"{stem}.xml").write_text(
             f'<hierarchy><node resource-id="synthetic:id/frame_{number}" /></hierarchy>',

@@ -11,7 +11,7 @@
 - `__init__.py`：让根 discovery 递归发现本目录。
 - `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`。
 - `sequence.py`：独立版本 `SEQUENCE_VERSION=1` 的序列 JSON 加载/校验、`ReplaySequence` 与 `WriteSignature`；引用已加载 catalog 帧，不改变 catalog v1，不要求旧 catalog 迁移。
-- `sequence_fixtures.py`：在临时目录生成九份纯合成 XML/最小有效 PNG 和八种操作转移，供序列与虚拟设备检查共用，不依赖 `data/`。
+- `sequence_fixtures.py`：在临时目录默认生成九份纯合成 XML/最小有效 PNG 和八种操作转移；`frame_count` 供图预演扩充帧数并另设转移。供序列与虚拟设备检查共用，不依赖 `data/`。
 - `labels.py`：统一严格标签判据 `strict_label`——`confirmed`，或带 `llm_screened_audit_passed=True` 的 `llm_screened`。
 - `prescreen.py`：离线视觉预筛工具。分层抽样（messages/other 各 20，硬上限 60 次调用），提示词只要求页面类别枚举并禁止输出 OCR/身份/正文；响应严格校验为 `page_type`/`confidence`/`reason_code`；结构标签、模型标签与 `_classify_ui` 三方一致才写 `label_confidence=llm_screened` 与 `llm_screened_audit_passed=False`，并输出只含计数与 fixture ID 的报告。`--env-file` 可指向本机 `.env`。
 - `test_prescreen.py`：预筛的合成合同测试（三方一致、不一致、格式拒绝、绝不写 `audit_passed=True`），不联网。
@@ -25,7 +25,7 @@
 - `test_candidates_replay.py`：筛选面板、弹窗候选、清理目标行与确认框结构；缺失域以 `zero_strict_fixture` skip 报告。
 - `device.py`：实现全部 13 个 `Device` 成员的默认只读替身；8 个写方法默认抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）。仅显式 `allow_virtual_transitions=True` 配合已校验序列时推进内存帧；未命中报 `replay_transition_missing`，不推进。不继承 `AndroidAdbDevice`、不起子进程、不联网。
 - `test_device_replay.py`：既有真实帧读动作/写拒绝覆盖；新增 `VirtualReplayDeviceTests` 的自包含合成回归覆盖八种默认拒绝/虚拟转移、新帧读取、失败不推进、分类签名、调用记录与子进程/网络零派发。
-- `test_unread_graph_replay.py`：用临时 SQLite、显式合成 Profile/Settings、固定决策适配器及六帧虚拟序列直接运行 `target_conversation` 单会话图；覆盖未授权零写入、授权回复审计顺序/单次输入发送、unknown 不重放、无筛选/扫描设备调用和子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
+- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。保留 target 三场景；批量不传 target，新增一个参数化方法（四场景：原筛选状态 × 回复授权），覆盖筛选面板/选中/确认、跳过已读行、单会话上限返回列表、恢复或保留筛选、授权单次输入发送/未授权零发送及计数。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
 
 ## 接口与约定
 
@@ -37,7 +37,7 @@
 - `signature` 只含 `operation`、`target` 和可选 `parameter`，三者都受固定类别校验。点击/长按目标为屏幕九宫格（`top|middle|bottom` 与 `left|center|right` 拼接）；滑动以起点区域与主轴方向 `up|down|left|right|stationary` 匹配，斜向等距时取纵轴；无有效尺寸/坐标时返回 `replay_target_unavailable`。九宫格无法区分同区域内不同控件，这是机制骨架的明确限制。
 - 启动为 `application`，准备/恢复/输入为 `keyboard`，输入参数只区分 `append|replace`，按键为 `system` + `BACK|HOME|ENTER`。不保存包名、输入正文、原始坐标、时长或输入法会话内容；不区分输入法实现或同一类别下的具体正文。`prepare_text_input` 返回纯合成 `InputMethodSession`，不表示真实输入法已切换。
 - 使用方式：`sequence = load_sequence(path, run["frames"])` 后，`ReplayDevice(sequence.frames[sequence.frame_ids[0]], corpus_root, trace=trace, sequence=sequence, allow_virtual_transitions=True)`。`calls` 记录全部读取/写尝试名称，`virtual_calls` 只记录成功虚拟写的来源帧、分类签名和目标帧；未命中不产生成功记录。
-- 阶段 4 首个未读图 target 单会话回复预演已实现，覆盖授权门、决策与发送审计顺序、虚拟输入/点击上限及 unknown 不重放；仍无批量筛选/扫描、顶部三动作或拒绝删除覆盖。该纯合成结果不构成实机或真实发送/删除验收。
+- 阶段 4 未读图已覆盖 target 单会话与批量筛选/扫描/回复预演；批量上限固定为 1，列表中保留另一条未读以验证不会继续打开。未覆盖同批实际处理多个会话、已答去重、顶部三动作或拒绝删除。九宫格签名不能区分同一区域的不同控件，列表和筛选帧为显式合成状态；该结果不构成实机或真实发送/删除验收。
 
 ## 命令
 
@@ -49,8 +49,8 @@
 - `python scripts/install_git_hooks.py [--hooks-dir PATH|--uninstall]`（安装/移除本地 pre-commit 钩子）
 - `python -m unittest tests.replay.test_catalog -v`
 - `python -m unittest tests.replay.test_catalog.SequenceLoaderTests tests.replay.test_device_replay.VirtualReplayDeviceTests -v`（序列机制自包含合成检查；不因缺语料 skip，门禁也包含这两个类）
-- `python -m unittest tests.replay.test_unread_graph_replay -v`（未读图 target 单会话合成预演；使用临时数据库与 checkpoint，不读取 `data/`）
-- `python scripts/replay_gate.py`（包含未读图 target 单会话预演）
+- `python -m unittest tests.replay.test_unread_graph_replay -v`（未读图 target 与批量合成预演；使用临时数据库与 checkpoint，不读取 `data/`）
+- `python scripts/replay_gate.py`（包含未读图 target 与批量预演；无本机 catalog 时既有真实帧检查仍会 skip，新增场景不 skip）
 - `python -m unittest discover -s tests -v`（根 discovery）
 
 ## 2026-12-11 阶段 0–1 实测（本机）

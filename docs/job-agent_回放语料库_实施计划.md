@@ -257,3 +257,11 @@ flowchart TD
 
 未读图 target 单会话预演（2026-12-12）：新增 `tests.replay.test_unread_graph_replay`，用临时 SQLite（按 `database/schema.sql` 初始化）、临时 checkpoint、显式 Settings/Profile、合法固定 draft 决策适配器和合成聊天帧直接运行 `run_unread_graph(target_conversation=...)`。3 个测试场景覆盖未授权决定审计且零发送、授权时决定→回复预留→输入/发送 inflight→点击的持久化顺序与一次输入/一次发送、以及发送点击结果 unknown 后不重放；同时检查没有 filter/scan 调用，子进程/网络被拦截。定向测试为 3 passed / 0 skipped / 0 failed；日志出现图动作文件锁句柄 `ResourceWarning`，不影响断言结果。已将模块加入 `scripts/replay_gate.py` 回放子集。未覆盖真实连续序列、真实发送/删除、顶部三动作真实效果和批量筛选扫描；离线通过不构成实机验收。
 
+未读图批量预演扩展（2026-12-12）：复用上述模块、`sequence.py` 与显式虚拟 `ReplayDevice`，扩展既有合成帧构建器的帧数；不传 `target_conversation`，直接运行真实 `run_unread_graph(max_conversations=1)`。新增一个参数化测试方法、四个批量场景（入口未筛选/已有筛选 × 回复授权开/关），原有三个 target 方法及其断言保留，无新增文件或生产代码改动，无新增 skip。
+
+- 合成列表含已读 HR、目标未读 HR、另一条未读 HR；既有 BOSS 解析器读取原始 resource-id/class/XML，真实筛选动作依次打开面板、选择未读、核实 selected 并点击确定，明确断言返回 `filter_active=True`、`filter_mode=unread` 和确认点击证据。扫描跳过已读行，只打开目标一次，另一条未读保留在列表中；采集、决定、发送和筛选计数按原合同断言。
+- 授权路径单次输入/发送且发送前决定和两条 graph_action 已持久化；未授权路径零输入/发送并记录未授权决定。到一条上限后先 BACK 返回消息列表，再取消筛选或保留原筛选；明确断言 `partial + conversation_limit_reached`、`final_page=messages`、恢复动作结果及最终帧。所有设备写尝试与成功转移逐项比较，未定义的调用即使被生产逻辑捕获仍会导致断言失败。
+- 运行时拦截 `subprocess.Popen`/`subprocess.run`/`socket.socket` 并断言零调用，固定决策与拒绝网络 transport 不调用真实模型。业务库和 checkpoint 路径都断言在用例临时目录；未读取或复制 `data/` 真实语料、画像或 `.env`，未启动 ADB 或写正式库。
+- 实际命令：`python -m unittest tests.replay.test_unread_graph_replay -v` 为 **4 个方法通过（3 个 target 场景 + 4 个批量参数场景），0 skipped / 0 failed**；`python scripts/replay_gate.py` 为 **66 executed / 38 passed / 28 skipped / 0 failed**，退出码 0；`git diff --check` 无输出。既有图动作文件锁句柄 `ResourceWarning` 仍出现，不在本任务允许修改的生产代码范围。
+- 当前新工作树缺 catalog，28 项为既有缺语料检查的 skip，新增方法及四个参数场景无 skip；因此本次门禁覆盖仍不完整，**未满足“仅既有 1 项 dialog skip”的完整语料验收条件**。不为减少 skip 复制真实语料或修改既有跳过合同。仍未覆盖同批连续处理多个会话、已答去重、真实连续取证序列、实机、顶部三动作与拒绝删除；九宫格签名无法验证同区域内不同控件，合成筛选帧不代表真实应用筛选结果，离线通过不构成真实发送/删除或工作流实机通过。
+
