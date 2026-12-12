@@ -1,0 +1,165 @@
+"""验证正式 market analyze 编排只使用临时库和合成模型响应。"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+from config import Settings
+from database import open_db
+from cli.commands.market import market_analyze
+
+
+class MarketCliTests(unittest.TestCase):
+    """以临时业务库、画像和 fake transport 覆盖 CLI 成功与阻断路径。"""
+
+    def setUp(self) -> None:
+        """创建隔离的 SQLite、数据输出和虚构画像。"""
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.db = self.root / "synthetic.sqlite3"
+        self.conn = open_db(self.db)
+        self.profile = self.root / "profile.json"
+        self.profile.write_text(json.dumps({
+            "schema_version": 1,
+            "source": {"kind": "fact_list_markdown", "revision": 1},
+            "identity": {"disclosure": "虚构示例身份", "first_reply_order": "answer_then_disclose"},
+            "keeps_contact": False,
+            "facts": [{"id": "fake_fact", "topic": "虚构技能", "text": "虚构经历描述",
+                       "handling": "answerable", "source_revision": 1, "section": "skill"}],
+        }), encoding="utf-8")
+        for index in range(20):
+            stamp = f"2026-01-{(index % 28) + 1:02d}T12:00:00+08:00"
+            self.conn.execute(
+                """INSERT INTO jobs (dedupe_key, platform, title, company, location, salary,
+                   detail_text, first_seen_at, last_seen_at) VALUES (?, 'boss', ?, ?, ?, NULL, ?, ?, ?)""",
+                (f"fake-{index}", "虚构后端岗位", "虚构机构", "虚构地区", "虚构要求" * 20, stamp, stamp),
+            )
+        self.conn.commit()
+        self.settings = Settings(db_path=str(self.db), llm_base_url="https://example.invalid/v1",
+                                 llm_model="synthetic", llm_api_key="synthetic-key")
+        self.args = type("Args", (), {"db": str(self.db), "profile": str(self.profile), "title_contains": [],
+                                      "platform": None, "since": None, "until": None,
+                                      "location_contains": None, "max_jobs": None, "out": str(self.root / "reports"),
+                                      "refresh_extractions": False, "probe_llm": False})()
+
+    def tearDown(self) -> None:
+        """关闭合成 SQLite 并清理临时文件。"""
+        self.conn.close()
+        self.temp.cleanup()
+
+    @staticmethod
+    def transport_for(*, failures: int = 0, extraction_count: int = 20):
+        """返回固定抽取与画像映射的 OpenAI-compatible 合成响应。"""
+        calls = {"count": 0}
+
+        def transport(_url, _headers, _body, _timeout):
+            """按调用序号返回合成抽取结果，最后一次返回空画像映射。"""
+            calls["count"] += 1
+            if calls["count"] <= failures:
+                return 503, b"{}"
+            value = ({"requirements": [{"tag": "backend_api", "type": "must", "evidence_quote": "虚构要求"}]}
+                     if calls["count"] <= extraction_count else {"tags": []})
+            content = json.dumps(value, ensure_ascii=False).encode("utf-8")
+            return 200, json.dumps({"choices": [{"message": {"content": content.decode("utf-8")}}]}).encode("utf-8")
+        return transport
+
+    def invoke(self, *, transport=None, data_root=None, enforce_ignored=False) -> tuple[int, dict[str, object], str]:
+        """执行命令并捕获仅用于断言的标准输出。"""
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = market_analyze(self.args, settings=self.settings,
+                                  transport=transport or self.transport_for(), now=datetime(2026, 2, 1, 12),
+                                  enforce_ignored=enforce_ignored,
+                                  data_root=data_root or self.root / "data")
+        line = output.getvalue().strip()
+        return code, json.loads(line), line
+
+    def test_success_writes_report_artifacts_and_redacts_stdout(self) -> None:
+        """批量分析可写报告与运行产物，stdout 不包含职位和画像正文。"""
+        code, payload, line = self.invoke(transport=self.transport_for(), data_root=self.root / "data")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "ok")
+        self.assertTrue((Path(self.args.out) / Path(str(payload["report"])).name).is_file())
+        run_dir = self.root / "data" / "market" / str(payload["run_id"])
+        self.assertTrue(all((run_dir / name).is_file() for name in (
+            "corpus.jsonl", "extractions.jsonl", "stats.json", "profile_tags.json", "gaps.json")))
+        self.assertNotIn("虚构要求", line)
+        self.assertNotIn("虚构经历描述", line)
+
+    def test_subthreshold_extraction_failure_is_disclosed_and_excluded_from_counts(self) -> None:
+        """低于失败门槛的抽取失败会进入披露，但不参与成功标签数或趋势。"""
+        code, payload, line = self.invoke(transport=self.transport_for(failures=1), data_root=self.root / "data")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["failed_jobs"], 1)
+        self.assertEqual(payload["error_codes"], ["llm_http_error"])
+        self.assertEqual(len(payload["error_codes"]), len(set(payload["error_codes"])))
+        self.assertEqual(json.loads(line)["failed_jobs"], 1)
+        report = (Path(self.args.out) / Path(str(payload["report"])).name).read_text(encoding="utf-8")
+        self.assertIn("抽取成功 19，抽取失败 1", report)
+        self.assertIn("llm_http_error", report)
+        self.assertIn("时间桶只统计抽取成功的岗位", report)
+        run_dir = self.root / "data" / "market" / str(payload["run_id"])
+        stats = json.loads((run_dir / "stats.json").read_text(encoding="utf-8"))
+        self.assertEqual(stats["extraction"]["succeeded"], 19)
+        self.assertEqual(stats["extraction"]["failed_jobs"], 1)
+        demand = next(item for item in stats["tags"] if item["tag"] == "backend_api")
+        self.assertEqual(demand["job_count"], 19)
+        self.assertEqual(demand["share"], 0.95)
+        extractions = [json.loads(row) for row in (run_dir / "extractions.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(extractions), 19)
+
+    def test_insufficient_sample_and_missing_database(self) -> None:
+        """不足样本和缺失数据库分别返回稳定错误且不生成报告。"""
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        code, payload, _ = self.invoke()
+        self.assertEqual((code, payload["error_codes"]), (1, ["insufficient_sample"]))
+        self.args.db = str(self.root / "missing.sqlite3")
+        code, payload, _ = self.invoke()
+        self.assertEqual((code, payload["error_codes"]), (1, ["database_unavailable"]))
+        self.assertFalse((self.root / "missing.sqlite3").exists())
+
+    def test_invalid_filter_is_a_parameter_error(self) -> None:
+        """非法 ISO 筛选值返回参数错误退出码，不访问模型。"""
+        self.args.since = "not-an-iso-date"
+        code, payload, _ = self.invoke()
+        self.assertEqual((code, payload["error_codes"]), (2, ["invalid_time_filter"]))
+
+    def test_single_job_uses_single_report_and_never_market_tables(self) -> None:
+        """单条有效样本使用单 JD 模板而不产生统计 JSON。"""
+        self.conn.execute("DELETE FROM jobs WHERE id > 1")
+        self.conn.commit()
+        transport = self.transport_for(extraction_count=1)
+        code, payload, _ = self.invoke(transport=transport)
+        self.assertEqual(code, 0)
+        report = (Path(self.args.out) / Path(str(payload["report"])).name).read_text(encoding="utf-8")
+        self.assertIn("JD 要求清单", report)
+        self.assertNotIn("需求分布", report)
+        run_dir = self.root / "data" / "market" / str(payload["run_id"])
+        self.assertTrue((run_dir / "stats.json").is_file())
+        self.assertTrue((run_dir / "profile_tags.json").is_file())
+        self.assertTrue((run_dir / "gaps.json").is_file())
+
+    def test_extraction_failure_threshold_and_profile_missing(self) -> None:
+        """达到百分之十抽取失败阈值阻断报告，画像缺失返回稳定码。"""
+        code, payload, _ = self.invoke(transport=self.transport_for(failures=2))
+        self.assertEqual((code, payload["error_codes"]), (1, ["extraction_failed", "llm_http_error"]))
+        self.args.profile = str(self.root / "absent-profile.json")
+        code, payload, _ = self.invoke()
+        self.assertEqual((code, payload["error_codes"]), (2, ["profile_missing"]))
+
+    def test_report_ignore_guard_blocks_output(self) -> None:
+        """生产忽略检查失败时不写报告或运行目录。"""
+        code, payload, _ = self.invoke(transport=self.transport_for(), enforce_ignored=True)
+        self.assertEqual((code, payload["error_codes"]), (1, ["report_path_not_ignored"]))
+        self.assertFalse((self.root / "reports").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

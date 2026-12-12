@@ -44,6 +44,13 @@ def profile_command(args: argparse.Namespace) -> int:
     return handler(args)
 
 
+def market_command(args: argparse.Namespace) -> int:
+    """Load and execute the deterministic Job Supervisor market analyzer."""
+    from .commands.market import market_command as handler
+
+    return handler(args)
+
+
 def run_doctor(*args: object, **kwargs: object) -> int:
     """Load and execute the environment doctor without importing workflow handlers."""
     from .commands.doctor import run_doctor as handler
@@ -188,6 +195,23 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     profile_extract.add_argument("--out", help="完整候选快照输出路径（默认 data/profile/candidates-extract.json）")
     profile_extract.add_argument("--ledger", help="已处理台账路径（默认 data/profile/extracted-ledger.json）")
     profile_extract.set_defaults(handler=profile_command)
+
+    # market：只读选择岗位语料，输出本机忽略目录下的确定性分析报告。
+    market_parser = subparsers.add_parser("market", help="样本池市场分析")
+    market_subparsers = market_parser.add_subparsers(dest="subcommand", required=True)
+    market_analyze = market_subparsers.add_parser("analyze", help="分析已采集岗位样本与画像差距")
+    market_analyze.add_argument("--db", default=None, help="既有岗位数据库路径（默认 .env 的 DB_PATH）")
+    market_analyze.add_argument("--profile", default=None, help="本机画像 JSON 路径（默认 llm/profile/profile.local.json）")
+    market_analyze.add_argument("--title-contains", action="append", default=[], metavar="TEXT", help="标题关键词，可重复")
+    market_analyze.add_argument("--platform", choices=["boss", "liepin"], help="按采集平台筛选")
+    market_analyze.add_argument("--since", help="first_seen_at 起始 ISO 日期/时间")
+    market_analyze.add_argument("--until", help="first_seen_at 结束 ISO 日期/时间")
+    market_analyze.add_argument("--location-contains", help="按地域文本筛选")
+    market_analyze.add_argument("--max-jobs", type=int, help="最多使用的职位数")
+    market_analyze.add_argument("--out", help="报告输出目录（默认 data/reports）")
+    market_analyze.add_argument("--refresh-extractions", action="store_true", help="忽略持久抽取缓存并重新抽取")
+    market_analyze.add_argument("--probe-llm", action="store_true", help="先发送一次固定合成 LLM 连通性探针")
+    market_analyze.set_defaults(handler=market_command)
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")

@@ -8,6 +8,7 @@
 - `job-agent-quick-reference/references/`：doctor、BOSS action、数据库和开发验证约定的按需参考。
 - `job-agent-quick-reference/scripts/doctor.py`：只委派正式 CLI 的 doctor 兼容包装器；不得扩展为工作流或设备 API 入口。
 - `resume-interview/`：简历三入口访谈、canonical ResumeData JSON 交换层、更新/追加、HR 追问补充闭环、事实确认与本机画像沉淀 skill；`SKILL.md` 为入口，`references/sources.md` 为外部 skill 可用性结论，`references/vendor/offer-toolkit/` 为 MIT 许可的第三方模板参考包（只读、不写画像），`AGENTS.md` / `CLAUDE.md` 为目录索引与转引。
+- `job-supervisor/`：岗位样本需求频率、画像差距和简历调整方向分析；通过正式 `python -m cli market analyze` 使用，细则见 `references/market-rubric.md`，不操作设备、不发送、不写画像。
 - `index.json`：skill 索引（自动生成）。
 - `AGENTS.md`：本目录管理指南。
 
@@ -72,6 +73,7 @@ supports:
 |----|------|------|
 | `job-agent-quick-reference` | Job-Agent 快速参考 | 正式 CLI 工作流边界及 BOSS action / 数据库源码参考 |
 | `resume-interview` | 简历访谈与资料沉淀 | 三入口汇入唯一本机画像，确认后派生 ResumeData JSON 与 HTML；支持更新/追加和 HR 追问补充，发送仍遵循已有独立授权 |
+| `job-supervisor` | Job Supervisor 岗位需求与差距分析 | 基于已采集岗位样本和 answerable 画像事实生成确定性市场/单 JD 报告；补充事实路由 resume-interview 确认 |
 
 ## 同步脚本说明
 

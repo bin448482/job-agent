@@ -1,0 +1,254 @@
+"""执行 Job Supervisor 市场分析并输出脱敏的单行结果。"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+from collections import Counter
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+from uuid import uuid4
+
+from config import ConfigError, Settings, load_settings
+from .._output import emit_json
+
+
+def _slug(value: str, *, limit: int = 48) -> str:
+    """将报告文件名片段压缩为允许的中英文、数字和连字符。"""
+
+    value = re.sub(r"[^\w\u3400-\u9fff-]", "-", value, flags=re.UNICODE)
+    value = re.sub(r"[-_]{2,}", "-", value).strip("-_")
+    return (value or "market")[:limit].rstrip("-_") or "market"
+
+
+def _jsonable(value: Any) -> Any:
+    """将 dataclass、Pydantic 和容器值转换成稳定 JSON 数据。"""
+
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if hasattr(value, "__dataclass_fields__"):
+        return asdict(value)
+    if isinstance(value, dict):
+        return {key: _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    return value
+
+
+def _write_text(path: Path, text: str) -> None:
+    """创建父目录并以 UTF-8 写入本次市场分析产物。"""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _read_cache(path: Path) -> dict[str, dict[str, Any]]:
+    """加载按稳定缓存键保存的抽取 JSONL；坏行作为缓存未命中。"""
+
+    cache: dict[str, dict[str, Any]] = {}
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                value = json.loads(line)
+                if isinstance(value, dict) and isinstance(value.get("cache_key"), str) and isinstance(value.get("extraction"), dict):
+                    cache[value["cache_key"]] = value["extraction"]
+            except (json.JSONDecodeError, TypeError):
+                continue
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return cache
+
+
+def _ignored(path: Path, repo_root: Path) -> bool:
+    """要求报告目标位于仓库且被 Git 忽略后才允许写出。"""
+
+    try:
+        relative = path.resolve().relative_to(repo_root.resolve()).as_posix()
+        result = subprocess.run(["git", "-C", str(repo_root), "check-ignore", "-q", "--", relative],
+                                capture_output=True, check=False)
+    except (OSError, ValueError):
+        return False
+    return result.returncode == 0
+
+
+def _failure(code: str, *, status: str = "failed", corpus: dict[str, int] | None = None,
+             reasons: tuple[str, ...] = (), run_id: str | None = None,
+             failed_jobs: int = 0, causes: tuple[str, ...] = ()) -> dict[str, Any]:
+    """构造不含文件路径、JD 正文或画像内容的稳定结果。"""
+
+    return {"status": status, "report": None, "corpus": corpus or {}, "top_tags": [],
+            "top_gaps": [], "insufficient_reasons": list(reasons),
+            "error_codes": sorted({code, *causes}), "failed_jobs": failed_jobs, "run_id": run_id}
+
+
+def market_analyze(
+    args: Any,
+    *,
+    settings: Settings | None = None,
+    transport: Any = None,
+    now: datetime | None = None,
+    enforce_ignored: bool = True,
+    data_root: str | Path | None = None,
+    probe: Callable[..., str | None] | None = None,
+) -> int:
+    """读取语料与画像、抽取并聚合岗位要求，生成忽略目录下的报告。"""
+
+    from llm.client import validate_llm_settings
+    from llm.market_extract import (
+        JobExtraction, extract_job_requirements, extraction_cache_key, jd_hash,
+        map_profile_tags,
+    )
+    from llm.preflight import load_profile
+    from llm.resume_data import resume_data_from_profile
+    from market.aggregate import aggregate_tags, cooccurrence, gap_matrix, time_bucket_stats
+    from market.corpus import CorpusFilter, preflight as corpus_preflight, select_corpus, to_jsonl
+    from market.report import render_market_report, render_single_job_report
+    from market.taxonomy import Taxonomy
+
+    root = Path.cwd()
+    try:
+        settings = settings or getattr(args, "settings", None) or load_settings(root / ".env")
+    except ConfigError:
+        return emit_json(_failure("settings_invalid"), 2)
+    config_error = validate_llm_settings(settings)
+    if config_error:
+        return emit_json(_failure(config_error), 2)
+    profile_path = Path(getattr(args, "profile", None) or root / "llm" / "profile" / "profile.local.json")
+    loaded = load_profile(profile_path)
+    if loaded.profile is None:
+        return emit_json(_failure(loaded.error_code or "profile_invalid"), 2)
+    profile = loaded.profile
+    resume_data = resume_data_from_profile(profile)
+    if getattr(args, "probe_llm", False):
+        if probe is None:
+            from llm.preflight import probe_llm_connectivity
+            probe = probe_llm_connectivity
+        try:
+            error = probe(settings, transport=transport)
+        except Exception:
+            error = "llm_transport_error"
+        if error:
+            return emit_json(_failure("preflight_failed", reasons=(error,)), 1)
+    try:
+        taxonomy = Taxonomy.load(root / "llm" / "skill_taxonomy.json")
+    except Exception as exc:
+        return emit_json(_failure(getattr(exc, "code", "taxonomy_unavailable")), 1)
+    filters = CorpusFilter(
+        title_contains=tuple(getattr(args, "title_contains", None) or ()),
+        platform=getattr(args, "platform", None), since=getattr(args, "since", None),
+        until=getattr(args, "until", None), location_contains=getattr(args, "location_contains", None),
+        max_jobs=getattr(args, "max_jobs", None),
+    )
+    db_path = getattr(args, "db", None) or settings.db_path
+    corpus = select_corpus(db_path, filters)
+    corpus_counts = {"jobs_total": corpus.jobs_total, "jobs_used": corpus.jobs_used,
+                     "jobs_empty_text": corpus.jobs_empty_text, "duplicates_removed": corpus.duplicates_removed}
+    if corpus.error:
+        return emit_json(_failure(corpus.error, corpus=corpus_counts),
+                         2 if corpus.error.startswith("invalid_") else 1)
+    readiness = corpus_preflight(corpus)
+    if readiness.status == "insufficient":
+        return emit_json(_failure("insufficient_sample", status="insufficient", corpus=corpus_counts,
+                                  reasons=readiness.reasons), 1)
+
+    stamp = now or datetime.now().astimezone()
+    run_id = stamp.strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8]
+    market_root = Path(data_root) if data_root is not None else root / "data"
+    run_dir = market_root / "market" / run_id
+    cache_path = market_root / "market" / "cache" / "extractions.jsonl"
+    cache = {} if getattr(args, "refresh_extractions", False) else _read_cache(cache_path)
+    extractions: list[JobExtraction] = []
+    cache_updates: list[dict[str, Any]] = []
+    errors: Counter[str] = Counter()
+    failures = 0
+    for job in corpus.records:
+        digest = jd_hash(job.detail_text)
+        key = extraction_cache_key(job.job_id, digest, taxonomy.version)
+        extraction = None
+        if key in cache:
+            try:
+                extraction = JobExtraction.model_validate(cache[key])
+            except Exception:
+                extraction = None
+        if extraction is None:
+            result = extract_job_requirements(settings, job.job_id, job.detail_text, taxonomy, transport=transport)
+            extraction = result.extraction
+            if extraction is None:
+                failures += 1
+                errors[result.error_code or "market_extract_failed"] += 1
+                continue
+            cache_updates.append({"cache_key": key, "extraction": extraction.model_dump(mode="json")})
+        extractions.append(extraction)
+    failure_limit = max(1, math.ceil(0.1 * len(corpus.records)))
+    if failures >= failure_limit:
+        return emit_json(_failure("extraction_failed", corpus=corpus_counts,
+                                  reasons=tuple(sorted(errors)), run_id=run_id,
+                                  failed_jobs=failures, causes=tuple(errors)), 1)
+
+    mapped = map_profile_tags(settings, resume_data.revision, resume_data.entries, taxonomy, transport=transport)
+    if mapped.mapping is None:
+        return emit_json(_failure("profile_tag_map_failed", corpus=corpus_counts,
+                                  reasons=(mapped.error_code or "profile_tag_map_failed",), run_id=run_id), 1)
+    if readiness.status == "single":
+        if not extractions:
+            return emit_json(_failure("extraction_failed", corpus=corpus_counts,
+                                      reasons=tuple(sorted(errors)), run_id=run_id), 1)
+        report_text = render_single_job_report(extractions[0], mapped.mapping, corpus.records[0])
+        direction = _slug((corpus.records[0].company or "company") + "-" + (corpus.records[0].title or "job"))
+        filename = f"{stamp:%Y-%m-%d}-{direction}-supervisor.md"
+    else:
+        demands = aggregate_tags(extractions, len(corpus.records))
+        pairs = cooccurrence(extractions)
+        times = {job.job_id: job.first_seen_at for job in corpus.records}
+        trends = time_bucket_stats(extractions, times)
+        gaps = gap_matrix(demands, mapped.mapping)
+        seniority = Counter(item.seniority for item in extractions if item.seniority)
+        domain = Counter(item.domain for item in extractions if item.domain)
+        stats = {"tags": demands, "cooccurrence": pairs, "time_buckets": trends,
+                 "salary": {"status": "not_enabled", "sample": 0},
+                 "extraction": {"succeeded": len(extractions), "failed_jobs": failures,
+                                "error_codes": sorted(errors)},
+                 "seniority": sorted(seniority.items(), key=lambda item: (-item[1], item[0])),
+                 "domain": sorted(domain.items(), key=lambda item: (-item[1], item[0]))}
+        report_text = render_market_report(corpus, stats, gaps, mapped.mapping)
+        direction = _slug("-".join(filters.title_contains) or "all-directions")
+        filename = f"{stamp:%Y-%m-%d}-market-{direction}-supervisor.md"
+    out_dir = Path(getattr(args, "out", None) or (market_root / "reports"))
+    report_path = out_dir / filename
+    if enforce_ignored and not _ignored(report_path, root):
+        return emit_json(_failure("report_path_not_ignored", corpus=corpus_counts, run_id=run_id), 1)
+    try:
+        _write_text(report_path, report_text)
+        _write_text(run_dir / "corpus.jsonl", to_jsonl(corpus))
+        _write_text(run_dir / "extractions.jsonl", "".join(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n" for item in extractions))
+        artifact_stats = stats if readiness.status != "single" else {"mode": "single", "market_statistics": "not_applicable"}
+        artifact_gaps = gaps if readiness.status != "single" else []
+        _write_text(run_dir / "stats.json", json.dumps(_jsonable(artifact_stats), ensure_ascii=False, indent=2) + "\n")
+        _write_text(run_dir / "profile_tags.json", json.dumps(mapped.mapping.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n")
+        _write_text(run_dir / "gaps.json", json.dumps(_jsonable(artifact_gaps), ensure_ascii=False, indent=2) + "\n")
+        merged_cache = {**cache, **{item["cache_key"]: item["extraction"] for item in cache_updates}}
+        _write_text(cache_path, "".join(json.dumps({"cache_key": key, "extraction": value}, ensure_ascii=False) + "\n" for key, value in sorted(merged_cache.items())))
+    except OSError:
+        return emit_json(_failure("report_write_failed", corpus=corpus_counts, run_id=run_id), 1)
+    report_value = report_path.resolve().relative_to(root.resolve()).as_posix() if report_path.resolve().is_relative_to(root.resolve()) else report_path.name
+    top_tags = [] if readiness.status == "single" else [{"tag": item.tag, "count": item.job_count} for item in demands[:10]]
+    top_gaps = [] if readiness.status == "single" else [{"tag": item.tag, "priority": item.priority} for item in gaps[:10]]
+    return emit_json({"status": "ok", "report": report_value, "corpus": corpus_counts,
+                      "top_tags": top_tags, "top_gaps": top_gaps,
+                      "insufficient_reasons": list(trends.reasons) if readiness.status != "single" and trends.status != "ok" else [],
+                      "error_codes": sorted(errors), "failed_jobs": failures, "run_id": run_id}, 0)
+
+
+def market_command(args: Any) -> int:
+    """将已解析的 market analyze 参数交给分析编排器。"""
+
+    return market_analyze(args)
+
+
+__all__ = ["market_analyze", "market_command"]

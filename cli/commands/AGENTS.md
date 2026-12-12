@@ -1,5 +1,7 @@
 # cli/commands 目录指南
 
+`market.py` 实现 `python -m cli market analyze`：重复 `--title-contains` 与平台、时间、地域、规模筛选只读既有岗位语料；读取 `.env` LLM 配置和本机画像，模型调用负责结构化标签抽取/画像映射，程序负责聚合和 Markdown 渲染。抽取失败未达阈值时继续分析成功项，并通过报告样本说明和 stdout 的 `failed_jobs`/唯一 `error_codes` 披露；趋势仅使用成功抽取项，需求占比分母保持筛选后的语料使用数。`--probe-llm` 才发送固定合成探针，抽取缓存位于忽略目录 `data/market/cache/`，报告与运行快照写入忽略目录。stdout 单行 JSON 不回显正文或画像事实；退出码 0/2/1 分别表示成功、参数或配置错误、分析/写入失败。缺库不创建，功能不写业务库、不登记 operation、不创建设备、不改画像。定向测试：`python -m unittest discover -s tests/test_market -v`；help 不读取 `.env`。
+
 2026-12-11 已移除运行监控包装与提示；workflow.py 保留 operation_id 注入和 serial 设备锁，inbox.py 保留业务结果、审计与单行 JSON。
 
 2026-12-12 授权来源由 `main.py` 按原始 CLI 开关记录并透传至 `RunContext`：显式开启为 `user_explicit`，默认开启为 `policy_default`，关闭或无法判断为 `none`；不改变未读动作默认值或执行行为。Inbox reply/dismiss 标记为显式用户操作，新职位批次保持原有默认发送并记为 `policy_default`。
