@@ -53,6 +53,8 @@ unknown 外部动作（文本发送、顶部入口、拒绝删除）通过 `reco
 
 ## 记录持久化
 
+未读采集审核通过后，`records.commit_hr_capture` 按最新视口可见顺序结构化保存双方消息（含手机上人工发出的回复）；入站仍使用 `unread_hr_evidence_v1` / `unread_inbound_message_evidence`，采集可见出站使用 `unread_capture_outbound_v1` / `unread_visible_outbound_message`，保留解析类型，不冒充 `new_outbound_verified`。system/unknown 方向及空正文不写入；向上补读历史仅保存在快照。出站键优先平台 ID，否则由会话、方向、类型、正文、时间与同字段出现次数派生；同键校验一致性，不同键按同会话、类型、正文的第 k 次对齐库内出站（含已核验回复），只补缺少条数。一次提交的新行共用采集时间并按视口顺序插入，重放保留首次时间和行序；`evidence_saved_count` 继续只计新增入站。最新视口双方消息与快照保持同事务，入站目标键、待办锚定、快照 payload 和图状态正文限制不变。仅合成验证，未实机。
+
 `records.py` 的结果写入函数支持可选顶层字段 `device_operation_id` 与 `device_trace`：
 `record_graph_action_result()`、`record_message_cleanup_result()` 和 `finish_decision()` 均接受关键字参数 `device_operation_id: str | None = None` 和 `device_trace: dict[str, Any] | None = None`。仅当调用方提供非 `None` 值时，对应键才写入 `workflow_decisions.decision_value` JSON；缺省时不写该键，也从不写 null。`device_operation_id` 来自 `BossActionError.device_operation_id`（op-N 格式），来源包括 `unread_graph` 的顶部动作/发送失败、`new_jobs` 的 conversation_start/send_text 失败、`message_cleanup` 的 delete_conversation 结果。`device_trace` 在设备 trace 不可用时由 `actions.device.trace.trace_unavailable_marker()` 生成，形如 `{"available": false, "error": "trace_create_failed"}`，只在记录失败/unknown 时写入。不改 database/schema.sql、database/models.py、database/queries.py；不新增表/列/迁移；对旧记录无影响。
 

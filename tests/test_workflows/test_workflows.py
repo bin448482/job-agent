@@ -36,8 +36,8 @@ from actions.boss.messages import (
 )
 from config.settings import Settings
 from config import ConfigError, load_settings
-from database.models import HRConversation, Job, OperationRecord, WorkflowDecision as WorkflowDecisionRecord
-from database.queries import insert_model, open_db, transaction
+from database.models import HRConversation, HRMessage, Job, OperationRecord, WorkflowDecision as WorkflowDecisionRecord
+from database.queries import get_inbox_item, insert_model, open_db, transaction
 from llm.client import JsonCallResult
 from llm.preflight import project_profile
 from llm.schemas import Profile, ProfileFact, ProfileIdentity, ProfileSource, UiRecoveryPlan
@@ -933,7 +933,7 @@ class ConversationKeyTests(unittest.TestCase):
         self.assertEqual(self._conversation_count(ctx), 1)
 
     def test_saved_key_recapture_reuses_inbound_evidence(self):
-        """二次采集沿用已保存键时，同一入站消息重复写入被幂等复用。"""
+        """重采集保留入站身份，并按视口顺序幂等保存人工出站及对齐已核验出站。"""
 
         ctx = self._ctx()
         ref = ConversationRef(contact="孙七", company=None, message_id=sha256("合成预览".encode()).hexdigest())
@@ -950,6 +950,119 @@ class ConversationKeyTests(unittest.TestCase):
         self.assertEqual(second_id, first_id)
         self.assertEqual(self._conversation_count(ctx), 1)
         self.assertEqual(self._message_count(ctx), 1)
+
+        scenarios = [
+            (0, 1, MessageType.TEXT, True),
+            (1, 1, MessageType.TEXT, True),
+            (1, 2, MessageType.TEXT, False),
+            (1, 2, MessageType.TEXT, True),
+            (0, 2, MessageType.TEXT, False),
+            *[(0, 1, kind, False) for kind in (
+                MessageType.CARD, MessageType.IMAGE, MessageType.VOICE, MessageType.UNKNOWN,
+            )],
+        ]
+        for verified_count, visible_count, kind, has_id in scenarios:
+            with self.subTest(verified=verified_count, visible=visible_count,
+                              kind=kind.value, has_id=has_id):
+                capture_ctx = self._ctx()
+                capture_ref = ConversationRef(contact="合成联系人", company="合成公司")
+                conversation_key = records.register_boss_hr(capture_ctx, capture_ref)
+                inbound = _message("incoming", MessageDirection.INBOUND, "合成问题")
+                outgoing = [
+                    replace(_message(f"out-{index}" if has_id else None,
+                                     MessageDirection.OUTBOUND, "合成人工回复"), type=kind)
+                    for index in range(visible_count)
+                ]
+                messages = [inbound, _system_notice("合成系统提示"), *outgoing,
+                            _message(None, MessageDirection.UNKNOWN, "未知方向"),
+                            _message(None, MessageDirection.OUTBOUND, ""),
+                            _message(None, MessageDirection.OUTBOUND, None),
+                            _message(None, MessageDirection.INBOUND, "")]
+                history = [_message("old-in", MessageDirection.INBOUND, "旧问题"),
+                           _message("old-out", MessageDirection.OUTBOUND, "旧回答")]
+                if verified_count:
+                    with transaction(capture_ctx.connection):
+                        insert_model(capture_ctx.connection, HRMessage(
+                            message_key="boss:unread:outbound:synthetic-verified",
+                            conversation_key=conversation_key, platform="boss",
+                            direction="outbound", message_type=kind.value,
+                            content="合成人工回复", classification="new_outbound_verified",
+                            observed_at="2026-12-01T00:00:00+08:00",
+                        ))
+                decision_id, observation_key, _ = records.save_unread_observation(
+                    capture_ctx, {"ref": {}}, observation_key="boss:observation:synthetic",
+                )
+                prepared = unread_capture.prepare_capture({
+                    "ctx": capture_ctx, "ref": capture_ref,
+                    "conversation_key": conversation_key,
+                    "observation_key": observation_key,
+                    "capture_key": unread_capture._capture_key(observation_key),
+                    "decision_id": decision_id,
+                    "view": _view(messages, top=True, tail=True),
+                    "history": {"messages": history, "reached_top": True},
+                })
+                capture, entries = prepared["capture"], prepared["entries"]
+                _, _, segment, identities = unread_capture._analyze_snapshot(
+                    messages, history_start=True, conversation_key=conversation_key,
+                )
+                expected_keys = [unread_capture._message_key(conversation_key, identity)
+                                 for identity in identities]
+                self.assertEqual(segment, [0])
+                self.assertEqual(capture["inbound_keys"], expected_keys)
+                self.assertEqual(capture["target_message_key"], expected_keys[-1])
+                self.assertEqual([entry["direction"] for entry in entries],
+                                 ["inbound"] + ["outbound"] * visible_count)
+                self.assertEqual(capture["history_message_count"], 2)
+                self.assertEqual(self._message_count(capture_ctx), verified_count)
+
+                with patch.object(RunContext, "now_local", return_value="2026-12-12T12:00:00+08:00"):
+                    unread_capture.commit_capture(capture_ctx, decision_id, capture, entries)
+                rows = capture_ctx.connection.execute(
+                    "SELECT * FROM hr_messages ORDER BY observed_at, id"
+                ).fetchall()
+                self.assertEqual(len(rows), 1 + visible_count)
+                new_rows = [row for row in rows if row["classification"] != "new_outbound_verified"]
+                self.assertEqual([row["direction"] for row in new_rows],
+                                 ["inbound"] + ["outbound"] * (visible_count - verified_count))
+                self.assertEqual({row["observed_at"] for row in new_rows},
+                                 {"2026-12-12T12:00:00+08:00"})
+                self.assertEqual((new_rows[0]["message_type"], new_rows[0]["classification"],
+                                  new_rows[0]["reason_code"]),
+                                 ("text", "unread_hr_evidence_v1", "unread_inbound_message_evidence"))
+                for row in new_rows[1:]:
+                    self.assertEqual((row["platform"], row["message_type"], row["content"],
+                                      row["classification"], row["reason_code"]),
+                                     ("boss", kind.value, "合成人工回复", "unread_capture_outbound_v1",
+                                      "unread_visible_outbound_message"))
+                self.assertEqual(capture["evidence_saved_count"], 1)
+                if visible_count > verified_count:
+                    self.assertTrue(records.conversation_last_message_answered(
+                        capture_ctx.connection, conversation_key,
+                    ))
+                    inbox = get_inbox_item(capture_ctx.connection, conversation_key)
+                    self.assertEqual(inbox["context"][-1]["direction"], "outbound")
+                    self.assertEqual(inbox["context"][-1]["content"], "合成人工回复")
+
+                with patch.object(RunContext, "now_local", return_value="2026-12-13T12:00:00+08:00"):
+                    unread_capture.commit_capture(capture_ctx, decision_id, capture, entries)
+                replay_rows = capture_ctx.connection.execute(
+                    "SELECT * FROM hr_messages ORDER BY observed_at, id"
+                ).fetchall()
+                self.assertEqual([tuple(row) for row in replay_rows], [tuple(row) for row in rows])
+                self.assertEqual(capture["evidence_saved_count"], 0)
+                unread_capture.commit_capture(capture_ctx, decision_id, capture, entries, finalize=True)
+                result = capture_ctx.connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?", (decision_id,),
+                ).fetchone()[0]
+                self.assertEqual(result, "performed")
+
+                # 已存采集键的正文变化仍须报冲突，不能被同文次数对齐吞掉。
+                conflicting = [dict(entry) for entry in entries]
+                conflicting[-1 if visible_count > verified_count else 0]["content"] = "变化后的正文"
+                with self.assertRaises(records.RecordError) as caught:
+                    unread_capture.commit_capture(capture_ctx, decision_id, capture, conflicting)
+                self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+                self.assertEqual(self._message_count(capture_ctx), len(rows))
 
     def test_unknown_action_followup_is_idempotent_by_action_type(self):
         """同一入站的同类 unknown 动作重复登记复用单条 Inbox 待办。"""

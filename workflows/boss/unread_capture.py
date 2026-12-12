@@ -604,15 +604,30 @@ def prepare_capture(opened: dict) -> dict:
         index: _message_key(namespace, identity)
         for index, identity in zip(segment, identities)
     }
-    entries: list[tuple[str, str]] = []
+    entries: list[dict[str, str]] = []
     if conversation_key and identities and all(
         index in keys and isinstance(messages[index].content, str) and messages[index].content
         for index in segment
     ):
-        entries = [
-            (keys[index], messages[index].content)
-            for index in segment
-        ]
+        outbound_occurrences: dict[tuple, int] = {}
+        for index, message in enumerate(messages):
+            if index in keys:
+                key, direction, message_type = keys[index], "inbound", "text"
+            elif (message.direction == MessageDirection.OUTBOUND
+                  and isinstance(message.content, str) and message.content):
+                identity = _stable_message_key(message)
+                occurrence = outbound_occurrences.get(identity, 0)
+                outbound_occurrences[identity] = occurrence + 1
+                # 无平台 ID 的同字段出站须区分视口内出现次数，重放时仍得到同一键。
+                identity = identity if message.message_id else (*identity, occurrence)
+                key = _message_key(namespace, ("outbound", *identity))
+                direction, message_type = "outbound", message.type.value
+            else:
+                continue
+            entries.append({
+                "message_key": key, "content": message.content,
+                "direction": direction, "message_type": message_type,
+            })
     if result == "performed" and not entries:
         result, reason = "needs_review", "conversation_identity_unavailable"
     complete = bool(result != "needs_review" and reason is None and tail and history_start)
@@ -626,10 +641,10 @@ def prepare_capture(opened: dict) -> dict:
 
 
 def commit_capture(
-    ctx: RunContext, decision_id: int, capture: dict, entries: list[tuple[str, str]],
+    ctx: RunContext, decision_id: int, capture: dict, entries: list[dict[str, str]],
     *, finalize: bool = False,
 ) -> None:
-    """串行提交正式入站消息与完整快照；validated 审核后的唯一写入入口。"""
+    """串行提交最新视口双方消息与完整快照；validated 审核后的唯一写入入口。"""
 
     records.commit_hr_capture(ctx, decision_id, capture, entries, finalize=finalize)
 
