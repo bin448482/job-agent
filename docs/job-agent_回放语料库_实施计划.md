@@ -253,3 +253,5 @@ flowchart TD
 - `tests/replay/prescreen.py` 增加两个离线子命令：`--write-audit-sheet`（中文抽检清单）与 `--promote-audited --sample-size N --errors M`（按 10% 且不少于 10 帧、错误率 ≤2% 的规则升格，不满足则拒绝且不改 catalog）。
 - 规模实测（本机 515 帧）：识页 p50 0.74ms、列表解析 p50 2.64ms、详情 0.57ms，全量解析约 1 秒；解析不是真实耗时瓶颈，性能优化应针对读屏与模型调用，回放只做行为回归。
 
+序列回放机制骨架（2026-12-12）：已离线实现独立 `SEQUENCE_VERSION=1` 的有序帧引用与分类写签名转移表，旧 catalog v1 无需迁移；`ReplayDevice` 默认仍拒绝全部八种写操作，仅显式 `allow_virtual_transitions=True` 时按表推进内存帧并记录虚拟调用，未命中明确报错且不推进。新增 3 个序列加载测试方法、6 个虚拟设备测试方法全部使用临时目录中的纯合成 XML/最小 PNG，覆盖默认拒绝、转移后读取、未命中不推进、调用分类记录、零子进程/网络。当前新工作树无本机语料：`python -m unittest tests.replay.test_catalog -v` 为 13 passed / 1 skipped / 0 failed，虚拟设备专项为 6 passed / 0 skipped / 0 failed；`python scripts/replay_gate.py` 为 34 passed / 28 skipped / 0 failed（62 项，既有缺语料 skip，新增检查无 skip），不能视作满足“仅通用 dialog 缺帧 skip”的完整语料验收。未读取或复制真实语料，未操作设备、真实 LLM 或正式业务库；阶段 3 门槛仍未满足（缺连续真机序列），阶段 4 未读图/工作流离线预演未实施。
+

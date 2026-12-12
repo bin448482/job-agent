@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,9 +17,12 @@ from actions.boss.navigation import BOSS_PACKAGE
 from actions.boss.types import PageKind
 from actions.device.interface import DeviceKey, DeviceOperationError, DeviceState, ForegroundApp
 from actions.device.trace import TraceContext
+from actions.device.text_input import InputMethodSession
 from tests.replay.catalog import load_catalog
 from tests.replay.device import ReplayDevice
 from tests.replay.labels import strict_label
+from tests.replay.sequence import SequenceError, validate_sequence
+from tests.replay.sequence_fixtures import synthetic_sequence
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -378,6 +382,153 @@ class ReplayDeviceTests(unittest.TestCase):
         }
         self.assertTrue(strict_keys.isdisjoint(unreplayable_keys))
         self.assertGreater(reasons["metadata_missing"], 0)
+
+
+class VirtualReplayDeviceTests(unittest.TestCase):
+    """独立合成回归覆盖默认拒绝、虚拟转移、分类匹配和零外部派发。"""
+
+    def setUp(self) -> None:
+        """创建九帧配对 XML/PNG 和八种操作，无需本机 catalog。"""
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.frames, self.description = synthetic_sequence(self.root)
+        self.sequence = validate_sequence(self.description, self.frames)
+        self.invocations = (
+            ("launch_app", ("synthetic.package",), {}),
+            ("tap", (1, 1), {}),
+            ("swipe", (1, 2, 1, 0, 50), {}),
+            ("long_press", (0, 0, 50), {}),
+            ("prepare_text_input", ("synthetic.keyboard",), {}),
+            ("input_text", ("synthetic-input-body",), {"replace_existing": True}),
+            ("restore_text_input", (InputMethodSession("old", "new", True, True),), {}),
+            ("press_key", (DeviceKey.BACK,), {}),
+        )
+
+    def _device(self, **kwargs: object) -> ReplayDevice:
+        """把首帧绑定到已校验序列，供各测试选择是否启用虚拟写。"""
+        return ReplayDevice(self.frames[0], self.root, trace=None, sequence=self.sequence, **kwargs)
+
+    def test_default_rejects_all_eight_writes(self) -> None:
+        """未提供及提供转移表两种构造默认均拒绝全部八种写，当前帧不变。"""
+        for sequence in (None, self.sequence):
+            device = ReplayDevice(self.frames[0], self.root, trace=None, sequence=sequence)
+            for operation, args, kwargs in self.invocations:
+                with self.subTest(operation=operation, sequence_present=sequence is not None):
+                    with self.assertRaises(DeviceOperationError) as raised:
+                        getattr(device, operation)(*args, **kwargs)
+                    self.assertEqual(raised.exception.reason, "replay_write_unsupported")
+                    self.assertEqual(raised.exception.operation, operation)
+                    self.assertFalse(raised.exception.effect_may_have_occurred)
+                    self.assertIs(device.frame, self.frames[0])
+            self.assertEqual(device.calls, [item[0] for item in self.invocations])
+            self.assertEqual(device.virtual_calls, [])
+
+    def test_all_writes_advance_reads_and_record_without_external_io(self) -> None:
+        """八次虚拟写各推进一帧，读取新 XML/PNG/前台/尺寸且不启动进程或联网。"""
+        with ExitStack() as stack:
+            guards = [stack.enter_context(patch(target, side_effect=AssertionError("external_io")))
+                      for target in ("subprocess.Popen", "socket.socket", "socket.create_connection",
+                                     "socket.getaddrinfo")]
+            device = self._device(allow_virtual_transitions=True)
+            session = None
+            for number, (operation, args, kwargs) in enumerate(self.invocations, start=1):
+                with self.subTest(operation=operation):
+                    before_xml, before_png = device.dump_ui(), device.screenshot()
+                    if operation == "restore_text_input":
+                        args = (session,)
+                    result = getattr(device, operation)(*args, **kwargs)
+                    if operation == "prepare_text_input":
+                        self.assertIsInstance(result, InputMethodSession)
+                        session = result
+                    self.assertEqual(device.frame["frame_id"], self.frames[number]["frame_id"])
+                    self.assertNotEqual(device.dump_ui(), before_xml)
+                    self.assertNotEqual(device.screenshot(), before_png)
+                    self.assertEqual(device.dump_ui(), device.dump_ui())
+                    self.assertEqual(device.get_foreground_app().activity, f"Frame{number}")
+                    self.assertEqual(device.get_screen_size().width, 3)
+                    self.assertIs(device.get_state(), DeviceState.READY)
+                    self.assertEqual(len(device.virtual_calls), number)
+                    self.assertEqual(device.virtual_calls[-1], self.description["transitions"][number - 1])
+            self.assertEqual([name for name in device.calls if name in WRITERS],
+                             [item[0] for item in self.invocations])
+            for guard in guards:
+                guard.assert_not_called()
+        for sensitive in ("synthetic-input-body", "synthetic.package", "synthetic.keyboard"):
+            self.assertNotIn(sensitive, repr(device.virtual_calls))
+
+    def test_missing_transition_does_not_advance_or_record_success(self) -> None:
+        """来源帧不匹配或目标类别不匹配均明确失败，不消费帧或记录成功。"""
+        device = self._device(allow_virtual_transitions=True)
+        for after_launch in (False, True):
+            with self.subTest(after_launch=after_launch):
+                if after_launch:
+                    device.launch_app("synthetic.package")
+                before = device.frame
+                calls = list(device.virtual_calls)
+                before_xml, before_png = device.dump_ui(), device.screenshot()
+                with self.assertRaises(DeviceOperationError) as raised:
+                    device.tap(0, 0)
+                self.assertEqual(raised.exception.reason, "replay_transition_missing")
+                self.assertFalse(raised.exception.effect_may_have_occurred)
+                self.assertIs(device.frame, before)
+                self.assertEqual(device.virtual_calls, calls)
+                self.assertEqual(device.dump_ui(), before_xml)
+                self.assertEqual(device.screenshot(), before_png)
+        self.assertEqual(device.calls.count("tap"), 2)
+
+    def test_normalizes_regions_directions_and_parameter_categories(self) -> None:
+        """九宫格、滑动主方向、按键和输入类别匹配，原始正文不参与签名。"""
+        cases = [
+            ("tap", (x, y), {}, f"{row}_{column}", None)
+            for y, row in enumerate(("top", "middle", "bottom"))
+            for x, column in enumerate(("left", "center", "right"))
+        ]
+        cases += [
+            ("swipe", (1, 1, x, y, 75), {}, "middle_center", direction)
+            for x, y, direction in ((1, 0, "up"), (1, 2, "down"), (0, 1, "left"),
+                                    (2, 1, "right"), (1, 1, "stationary"), (2, 0, "up"))
+        ]
+        cases += [
+            ("input_text", (body,), {"replace_existing": replace}, "keyboard", parameter)
+            for body, replace, parameter in (("synthetic-a", False, "append"),
+                                              ("synthetic-b", False, "append"),
+                                              ("synthetic-c", True, "replace"))
+        ]
+        cases += [("press_key", (key,), {}, "system", key.value) for key in DeviceKey]
+        for operation, args, kwargs, target, parameter in cases:
+            with self.subTest(operation=operation, target=target, parameter=parameter):
+                signature = {"operation": operation, "target": target, "parameter": parameter}
+                row = {"from_frame": "synthetic-0", "to_frame": "synthetic-8", "signature": signature}
+                sequence = validate_sequence({**self.description, "transitions": [row]}, self.frames)
+                device = ReplayDevice(self.frames[0], self.root, trace=None, sequence=sequence,
+                                      allow_virtual_transitions=True)
+                getattr(device, operation)(*args, **kwargs)
+                self.assertIs(device.frame, self.frames[-1])
+                self.assertEqual(device.virtual_calls, [row])
+
+    def test_missing_metadata_or_invalid_coordinates_do_not_advance(self) -> None:
+        """无屏幕尺寸或坐标越界时不猜区域、不推进、不产生成功记录。"""
+        for point in ((-1, 0), (3, 0), (0, True), (0, 0)):
+            with self.subTest(point=point):
+                device = self._device(allow_virtual_transitions=True)
+                if point == (0, 0):
+                    device.frame = {**device.frame, "screen_size": None}
+                before = device.frame
+                with self.assertRaises(DeviceOperationError) as raised:
+                    device.tap(*point)
+                self.assertEqual(raised.exception.reason, "replay_target_unavailable")
+                self.assertFalse(raised.exception.effect_may_have_occurred)
+                self.assertIs(device.frame, before)
+                self.assertEqual(device.virtual_calls, [])
+
+    def test_virtual_mode_requires_sequence_containing_initial_frame(self) -> None:
+        """虚拟模式没有序列或初始帧不在序列内时明确拒绝构造。"""
+        for sequence, frame in ((None, self.frames[0]), (self.sequence, {"frame_id": "absent"})):
+            with self.subTest(sequence_present=sequence is not None):
+                with self.assertRaisesRegex(SequenceError, "^sequence_start_frame_missing$"):
+                    ReplayDevice(frame, self.root, trace=None, sequence=sequence,
+                                 allow_virtual_transitions=True)
 
 
 if __name__ == "__main__":
