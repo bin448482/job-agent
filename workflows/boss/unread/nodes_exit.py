@@ -7,6 +7,9 @@ class _UnreadExitNodes(_UnreadNodeBase):
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
+        if state.get("skip_conversation"):
+            # 动作结果未知：只记录并继续扫描，不重放、不停批。
+            self._bump("action_unknown_continued")
         if state.get("action_confirmation_pending") and not _attachment_confirmation_authorized(state):
             owner = self.r.owner_ctx(state)
             target_key = state.get("target_message_key")

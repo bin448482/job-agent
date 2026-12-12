@@ -915,8 +915,10 @@ class _UnreadActionNodes(_UnreadNodeBase):
             if review is not None and len(review.entries) == 3 and all(
                     entry.action == "skip" for entry in review.entries):
                 return {"stage": "top_entries_confirm", "top_entry_confirmed": True}
-        return {"stage": "top_entries_confirm", **_pause(
-            state, "top_entry_confirm_unavailable", "chat")}
+        # 用户已接受“措辞不依赖动作结果”：最终确认失败只记录，不阻断文本回复。
+        self._bump("top_entry_unconfirmed")
+        return {"stage": "top_entries_confirm", "top_entry_confirmed": False,
+                "top_entry_unconfirmed": True}
 
     def _structural_top_confirmed(self, state: UnreadGraphState, frame: Any) -> bool:
         """以 XML 标签和已执行记录确认三个入口，避免视觉模型被简历旧标签误导。
@@ -1122,7 +1124,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                         conversation_key, message_key, "unread_resume", "unknown_action",
                         self.r.ui_recovery.last_evidence_ref,
                     )
-                return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+                return {"stage": "resume_action", "resume_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
             self._mark_partial("resume_not_performed")
             return {"stage": "resume_action", "resume_state": "not_performed"}
         if tapped.clicks != 1:
@@ -1158,7 +1160,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                     conversation_key, message_key, "unread_resume", "unknown_action",
                     self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+            return {"stage": "resume_action", "resume_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         status = classify_top_entry_labels(after.ui_xml or "").get("resume", "unknown")
         result = "performed" if (
             status in {"requested", "done"}
@@ -1179,7 +1181,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                     conversation_key, message_key, "unread_resume", "unknown_action",
                     self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+            return {"stage": "resume_action", "resume_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         self._stash_top_confirm_frame(conversation_key, after)
         return {"stage": "resume_action", "resume_state": "performed"}
 
@@ -1206,7 +1208,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
             if fresh.hold is None and fresh.state == "reserved":
                 return {"stage": "resume_action", **_pause(state, "reservation_active", "chat")}
             return self._execute_resume(state, fresh, conversation_key)
-        return {"stage": "resume_action", "resume_state": "unknown", **_pause(state, "resume_unknown", "chat")}
+        return {"stage": "resume_action", "resume_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
 
     def _record_resume_skip(
         self, state: UnreadGraphState, ref: ConversationRef, conversation_key: str,
@@ -1261,7 +1263,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
             return self._observe_exchange(state, ref, conversation_key, kind, entry, review)
         if entry is not None and entry.state == "performed":
             # 入口已点过，但当前聊天仍可操作：可能确认被打断或入口无效果，不重放。
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         if review.action != "execute":
             return {"stage": f"{kind}_action", **_pause(state, f"{kind}_undetermined", "chat")}
         return self._start_exchange_entry(state, ref, conversation_key, kind)
@@ -1310,7 +1312,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                         conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind], "unknown_action",
                         self.r.ui_recovery.last_evidence_ref,
                     )
-                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
         if tapped.clicks != 1:
@@ -1334,7 +1336,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                     conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind],
                     "unknown_action", self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         status = classify_top_entry_labels(action_frame.ui_xml or "").get(kind, "unknown")
         if action_frame.page.kind != PageKind.DIALOG and status == "executable":
             # 入口仍显示可操作表示这次点击没有生效；无副作用证据下最多补点一次。
@@ -1351,7 +1353,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                             conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind], "unknown_action",
                             self.r.ui_recovery.last_evidence_ref,
                         )
-                    return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                    return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
                 self._mark_partial(f"{kind}_not_performed")
                 return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
             if tapped.clicks != 1:
@@ -1375,7 +1377,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                         conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind],
                         "unknown_action", self.r.ui_recovery.last_evidence_ref,
                     )
-                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         if action_frame.page.kind == PageKind.DIALOG:
             if not self._record_graph(lease, "performed", conversation_key, {"action": kind, "step": "entry", "taps": taps, "observed": "dialog"}, observed=True):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -1450,7 +1452,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                         conversation_key, message_key, EXCHANGE_CONFIRM_TYPES[kind], "unknown_action",
                         self.r.ui_recovery.last_evidence_ref,
                     )
-                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+                return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
             self._mark_partial(f"{kind}_not_performed")
             return {"stage": f"{kind}_action", f"{kind}_state": "not_performed"}
         if confirmed.clicks != 1:
@@ -1473,7 +1475,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                     conversation_key, message_key, EXCHANGE_CONFIRM_TYPES[kind],
                     "unknown_action", self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         return self._judge_exchange_return(
             state, conversation_key, kind, after,
             confirm_lease=lease, entry_lease=entry_lease,
@@ -1487,7 +1489,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
 
         after = self._capture(state, kind, "after", f"{kind} 确认结果核对")
         if after is None:
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         return self._judge_exchange_return(
             state, conversation_key, kind, after,
             confirm_lease=lease, entry_lease=None,
@@ -1512,7 +1514,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
             if fresh.hold is None and fresh.state == "reserved":
                 return {"stage": f"{kind}_action", **_pause(state, "reservation_active", "chat")}
             return self._execute_exchange_entry(state, fresh, conversation_key, kind)
-        return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+        return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
 
     def _judge_exchange_return(
         self, state: UnreadGraphState, conversation_key: str, kind: str, after: Any,
@@ -1542,7 +1544,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
                      else EXCHANGE_ENTRY_TYPES[kind]),
                     "unknown_action", self.r.ui_recovery.last_evidence_ref,
                 )
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(state, f"{kind}_unknown", "chat")}
+            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
         self._stash_top_confirm_frame(conversation_key, after)
         return {"stage": f"{kind}_action", f"{kind}_state": "performed"}
 

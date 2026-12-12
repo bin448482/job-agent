@@ -202,6 +202,8 @@ def _route_after_action(state: UnreadGraphState, kind: str) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("skip_conversation"):
+        return "finish_conversation"
     if kind == "phone" and state.get("top_authorized"):
         return "confirm_top_entries"
     return {
@@ -211,13 +213,13 @@ def _route_after_action(state: UnreadGraphState, kind: str) -> str:
     }[kind]
 
 def _route_after_top_confirm(state: UnreadGraphState) -> str:
-    """最终顶部入口确认通过后才允许进入文本回复。"""
+    """最终确认失败只记录并继续回复；只有终止或恢复才改道。"""
 
     if state.get("terminal"):
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
-    return "reply" if state.get("top_entry_confirmed") else "finalize"
+    return "reply"
 
 def _route_after_reply(state: UnreadGraphState) -> str:
     """条件边路由：根据图状态返回下一节点名。"""
@@ -225,6 +227,8 @@ def _route_after_reply(state: UnreadGraphState) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("skip_conversation"):
+        return "finish_conversation"
     if state.get("reply_state") == "new_inbound_captured":
         return "decide"
     return "finish_conversation"

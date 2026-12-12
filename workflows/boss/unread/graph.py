@@ -202,6 +202,7 @@ def _base_counts() -> dict[str, int]:
         "reply_send_reconciled", "top_entry_evidence_stale",
         "resume_joint_hold", "wechat_joint_hold", "phone_joint_hold",
         "skipped_below_floor", "already_answered_skipped", "cleared_preexisting_filter",
+        "top_entry_unconfirmed", "action_unknown_continued",
         "resume_stale_abandoned",
         "visual_review_skipped", "visual_review_fallback",
         "rejected_deleted", "rejected_delete_not_performed",
