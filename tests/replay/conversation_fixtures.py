@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from tests.replay.catalog import CatalogError, load_catalog
+from tests.replay.catalog import load_catalog
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +20,7 @@ def catalog_frames(test_case: unittest.TestCase) -> list[tuple[dict[str, Any], d
         test_case.skipTest("corpus_unavailable")
     try:
         catalog = load_catalog(CATALOG_PATH, CORPUS_ROOT)
-    except CatalogError:
+    except (OSError, ValueError, TypeError):
         test_case.skipTest("catalog_unavailable")
     return [
         (run, frame)

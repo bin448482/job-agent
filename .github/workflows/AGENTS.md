@@ -4,7 +4,7 @@
 - `AGENTS.md`：本目录职责、运行合同及维护要求。
 - `CLAUDE.md`：仅引用本目录 AGENTS.md。
 
-CI 从 requirements-dev.txt 安装依赖，Ruff 版本与根目录 pyproject.toml 一致；不加载本机 .env、真实画像、业务库或回放语料。测试使用既有合成夹具及临时库，缺语料沿用既有 skip，详细 unittest 输出显示原因和数量；skip 不算覆盖通过。
+CI 从 requirements-dev.txt 安装依赖，Ruff 版本与根目录 pyproject.toml 一致；不加载本机 .env、真实画像、业务库或回放语料。测试使用既有合成夹具及临时库，缺语料或 catalog 不可用时沿用既有 skip，详细 unittest 输出显示原因和数量；skip 不算覆盖通过。
 
 本地验证命令：`python -m ruff check .`、`python -m unittest discover -s tests -v`、`python -m unittest discover -s tests/test_workflows -v`；密钥扫描本机复验（需自备 gitleaks 二进制）为 `gitleaks detect --source . --config .gitleaks.toml --redact`。本机回放仍运行 `python scripts/replay_gate.py`。
 

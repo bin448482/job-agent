@@ -126,3 +126,14 @@ def load_catalog(path: Path, corpus_root: Path | None = None) -> dict[str, Any]:
         raise CatalogError("catalog_invalid")
     root = corpus_root or path.parent.parent.parent / "acceptance"
     return validate_catalog(data, root)
+
+
+def catalog_usable(path: Path, corpus_root: Path) -> bool:
+    """判断本机 catalog 是否完整可用，供测试在语料缺失或损坏时统一跳过。"""
+    if not path.is_file() or not corpus_root.is_dir():
+        return False
+    try:
+        load_catalog(path, corpus_root)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True

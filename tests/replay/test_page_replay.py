@@ -8,11 +8,8 @@ from collections import Counter
 
 from actions.boss.navigation import BOSS_PACKAGE, _classify_ui, dialog_roots
 from actions.boss.types import PageKind, PageState
-from tests.replay.jobs_fixtures import CATALOG_PATH, CORPUS_ROOT, load_frames, xml_for
+from tests.replay.jobs_fixtures import HAS_CATALOG, load_frames, xml_for
 from tests.replay.labels import strict_label
-
-
-HAS_CATALOG = CATALOG_PATH.is_file() and CORPUS_ROOT.is_dir()
 
 
 class ReplayLabelContractTests(unittest.TestCase):

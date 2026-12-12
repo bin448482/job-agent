@@ -19,15 +19,11 @@ from actions.boss.navigation import _classify_ui
 from actions.boss.types import PageKind
 from actions.boss.types import BossActionError
 from tests.replay.jobs_fixtures import (
-    CATALOG_PATH,
-    CORPUS_ROOT,
+    HAS_CATALOG,
     load_frames,
     memory_actions,
     xml_for,
 )
-
-
-HAS_CATALOG = CATALOG_PATH.is_file() and CORPUS_ROOT.is_dir()
 
 
 @unittest.skipUnless(HAS_CATALOG, "local replay catalog unavailable")

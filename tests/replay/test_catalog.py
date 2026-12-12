@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from tests.replay.build_catalog import build_catalog
-from tests.replay.catalog import CATALOG_VERSION, CatalogError, load_catalog
+from tests.replay.catalog import CATALOG_VERSION, CatalogError, catalog_usable, load_catalog
 from tests.replay.sequence import SequenceError, load_sequence, validate_sequence
 from tests.replay.sequence_fixtures import synthetic_sequence
 
@@ -106,6 +106,23 @@ class CatalogLoaderTests(unittest.TestCase):
         catalog["runs"][0]["frames"][0]["files"]["png"] = None
         with self.assertRaisesRegex(CatalogError, "missing_reason_required"):
             self._load(catalog)
+
+    def test_catalog_usable_marks_incomplete_corpus_unavailable(self) -> None:
+        """完整 catalog 可用；缺文件、缺目录、结构损坏或不可读时返回 False。"""
+        path = self.root / "catalog.json"
+        path.write_text(json.dumps(self.catalog), encoding="utf-8")
+        self.assertTrue(catalog_usable(path, self.root))
+        self.assertFalse(catalog_usable(self.root / "absent.json", self.root))
+        self.assertFalse(catalog_usable(path, self.root / "absent"))
+        (self.root / "frame.xml").unlink()
+        self.assertFalse(catalog_usable(path, self.root))
+        (self.root / "frame.xml").write_text("<hierarchy />", encoding="utf-8")
+        invalid = json.loads(json.dumps(self.catalog))
+        invalid["runs"][0]["frames"][0]["pair_status"] = []
+        path.write_text(json.dumps(invalid), encoding="utf-8")
+        self.assertFalse(catalog_usable(path, self.root))
+        path.write_text("{broken", encoding="utf-8")
+        self.assertFalse(catalog_usable(path, self.root))
 
 
 class CatalogBuilderTests(unittest.TestCase):
@@ -389,9 +406,11 @@ class LocalCorpusBuildTests(unittest.TestCase):
     """Verify that the local corpus can be cataloged without printing paths."""
 
     def test_local_corpus_builds(self) -> None:
-        """Build from available local corpus into a temporary output file."""
+        """Build from available local corpus; stray XML without producer frames skips."""
         with tempfile.TemporaryDirectory() as temp:
             report = build_catalog(LOCAL_CORPUS, Path(temp) / "catalog.json")
+            if report["frames"] == 0:
+                self.skipTest("local_corpus_empty")
             self.assertGreater(report["frames"], 0)
 
 

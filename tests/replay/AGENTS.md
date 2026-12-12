@@ -9,14 +9,14 @@
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 - `__init__.py`：让根 discovery 递归发现本目录。
-- `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`。
+- `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`；`catalog_usable` 在 catalog 缺失、引用文件缺失、结构损坏或不可读时返回 False，供语料用例统一 skip。
 - `sequence.py`：独立版本 `SEQUENCE_VERSION=1` 的序列 JSON 加载/校验、`ReplaySequence` 与 `WriteSignature`；引用已加载 catalog 帧，不改变 catalog v1，不要求旧 catalog 迁移。
 - `sequence_fixtures.py`：在临时目录默认生成九份纯合成 XML/最小有效 PNG 和八种操作转移；`frame_count` 供图预演扩充帧数并另设转移。供序列与虚拟设备检查共用，不依赖 `data/`。
 - `labels.py`：统一严格标签判据 `strict_label`——`confirmed`，或带 `llm_screened_audit_passed=True` 的 `llm_screened`。
 - `prescreen.py`：离线视觉预筛工具。分层抽样（messages/other 各 20，硬上限 60 次调用），提示词只要求页面类别枚举并禁止输出 OCR/身份/正文；响应严格校验为 `page_type`/`confidence`/`reason_code`；结构标签、模型标签与 `_classify_ui` 三方一致才写 `label_confidence=llm_screened` 与 `llm_screened_audit_passed=False`，并输出只含计数与 fixture ID 的报告。`--env-file` 可指向本机 `.env`。
 - `test_prescreen.py`：预筛的合成合同测试（三方一致、不一致、格式拒绝、绝不写 `audit_passed=True`），不联网。
 - `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。重建时对 `frame_id` 命中的旧帧保留标签白名单字段（`label_confidence`、`llm_screened_*`、`confirmed_audit_*`、`prescreen_attempted`），报告给出 `carried_over_labels` 与 `previous_catalog_ignored`。
-- `test_catalog.py`：loader 正负例与合成 producer 构建；`SequenceLoaderTests` 覆盖序列加载、顺序/帧引用/目标越界/签名类别/重复转移及不可读 JSON。只有既有本机语料类使用缺语料 skip，新增序列检查自包含且不 skip。
+- `test_catalog.py`：loader 正负例、`catalog_usable` 可用性判定与合成 producer 构建；`SequenceLoaderTests` 覆盖序列加载、顺序/帧引用/目标越界/签名类别/重复转移及不可读 JSON。只有既有本机语料类使用缺语料或 catalog 不可用 skip（构建出 0 帧也 skip），新增序列检查自包含且不 skip。
 - `jobs_fixtures.py`：识页与职位回放共用的 catalog 帧加载与 XML 读取。
 - `test_page_replay.py`：识页断言——严格标签断言 `_classify_ui` 类别，`inferred`/`other` 只断言返回 `PageState`，`parse_failed` 加 BOSS 前台时断言 `ValueError`。
 - `test_jobs_replay.py`：职位列表结构（卡片数、字段存在性、身份三态）与详情非滚动解析路径。
@@ -82,7 +82,7 @@ P1 真机补录（2026-12-11，维护者授权）：真机 `47bc9173`（1080×24
 - 页面标签的固有局限：筛选面板、长按菜单、删除确认框是覆盖层，`_classify_ui` 只能给出 `messages`/`unknown`，`page_type` 不会出现 `filter`/`dialog`；相关严格断言按 XML 结构选帧。`page_kind` 与 catalog 枚举的映射为 `job_detail→detail`、`messages/chat/dialog` 直通、`jobs/home/login/unknown→other`，仅缺 `page_kind` 时才回退 XML 启发式。
 - 预筛续批：已标注（`confirmed`/`llm_screened`）与已尝试（`prescreen_attempted`）的帧都会被排除，模型失败或格式拒绝的帧不自动重试；需要重试时手工删除该帧的 `prescreen_attempted` 字段。
 - 169 份 XML 来自临时调试命名，不属于三类 producer 模板，只有计数不生成帧。
-- 语料与 catalog 为 gitignored 本机数据；新 worktree 或新克隆没有 `data/` 时相关测试只报 skip，skip 不算覆盖通过。
+- 语料与 catalog 为 gitignored 本机数据；新 worktree 或新克隆没有 `data/` 时相关测试只报 skip；catalog 引用文件缺失、结构损坏或 `data/acceptance` 只有无法配对的散落 XML 时同样 skip，不报错；skip 不算覆盖通过。
 - 只能证明解析与只读分支对历史页面的回归能力；时序、动画、输入法与发送/删除副作用仍以实机为准。
 
 ## 同步维护要求

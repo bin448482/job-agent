@@ -194,7 +194,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 
 注意：
 
-- 语料与 catalog 都在被忽略的 `data/` 下；新克隆或新 worktree 没有语料时回放测试只会 skip，门禁会标明"覆盖不完整"，skip 不算通过。
+- 语料与 catalog 都在被忽略的 `data/` 下；新克隆或新 worktree 没有语料时回放测试只会 skip；语料不完整（catalog 引用文件缺失、结构损坏）或只有无法配对的散落 XML 时同样 skip 而不报错；门禁会标明"覆盖不完整"，skip 不算通过。
 - 门禁与钩子只做离线回归，不替代实机验收；发送、删除、时序、输入法仍需真机验证。
 
 ## 项目文档

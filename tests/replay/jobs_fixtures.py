@@ -6,12 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from tests.replay.catalog import load_catalog
+from tests.replay.catalog import catalog_usable, load_catalog
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CORPUS_ROOT = REPOSITORY_ROOT / "data" / "acceptance"
 CATALOG_PATH = REPOSITORY_ROOT / "data" / "analysis" / "replay" / "catalog.json"
+HAS_CATALOG = catalog_usable(CATALOG_PATH, CORPUS_ROOT)
 
 
 def load_frames() -> list[tuple[dict[str, Any], dict[str, Any]]]:
