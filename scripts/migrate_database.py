@@ -391,7 +391,9 @@ def plan_decision_backfill(conn: sqlite3.Connection) -> dict[str, int]:
         target = None
         if row["decision_type"] == "unread_checkpoint" and isinstance(payload, dict):
             target = payload.get("conversation_key") or payload.get("observation_key")
-            if isinstance(row["subject_key"], str) and row["subject_key"].startswith("unread-"):
+            if (isinstance(row["subject_key"], str)
+                    and row["subject_key"].startswith("unread-")
+                    and row["subject_key"] != target):
                 counts["checkpoint_subjects" if target else "unresolved_subjects"] += 1
         elif row["decision_type"] == "visual_review" and isinstance(payload, dict):
             target = payload.get("frame_ref") or payload.get("evidence_ref")
@@ -403,7 +405,9 @@ def plan_decision_backfill(conn: sqlite3.Connection) -> dict[str, int]:
                 first = frames[0]
                 if isinstance(first, (list, tuple)) and len(first) > 1:
                     target = first[1]
-            if isinstance(row["subject_key"], str) and row["subject_key"].startswith("unread-"):
+            if (isinstance(row["subject_key"], str)
+                    and row["subject_key"].startswith("unread-")
+                    and row["subject_key"] != target):
                 counts["visual_subjects" if target else "unresolved_subjects"] += 1
         if row["authorized"]:
             counts["user_explicit"] += 1
