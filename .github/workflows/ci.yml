@@ -31,8 +31,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      # 根目录 .gitleaks.toml 在默认规则之上只放行测试/文档中虚构值的
-      # 合成业务键赋值；个人账户无需 GITLEAKS_LICENSE（组织账户需另配密钥）。
+      # 根目录 .gitleaks.toml 在默认规则之上只放行 tests/、skills/ 及镜像
+      # 目录中虚构值的合成业务键赋值（路径与行内容须同时命中）；
+      # 个人账户无需 GITLEAKS_LICENSE（组织账户需另配密钥）。
       - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

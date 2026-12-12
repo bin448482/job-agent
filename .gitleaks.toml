@@ -1,6 +1,8 @@
 # job-agent 的 gitleaks 配置：在官方默认规则之上，仅放行
-# 测试与技能文档示例中有完全虚构值的合成业务键赋值
-# （conversation_key/target_key/dedupe_key/subject_key）。
+# tests/、skills/ 及两个镜像目录（.agents/skills/、.claude/skills/）
+# 中有完全虚构值的合成业务键赋值
+# （conversation_key/target_key/dedupe_key/subject_key）；
+# 放行要求路径与行内容同时命中（condition = "AND"）。
 # 这些字段是会话标识哈希或固定示例值，不是凭据；真实 API key、
 # token、password、私钥等赋值仍按默认规则拦截。规范见 CONTRIBUTING.md。
 title = "job-agent gitleaks config"
@@ -9,7 +11,11 @@ title = "job-agent gitleaks config"
 useDefault = true
 
 [allowlist]
-description = "synthetic business keys with fictional values in tests and skill docs"
+description = "synthetic business keys with fictional values under tests/ and skills/ (incl. mirrors)"
+condition = "AND"
+paths = [
+    '''(^|/)(tests|skills|\.agents/skills|\.claude/skills)/''',
+]
 regexTarget = "line"
 regexes = [
     '''["']?(conversation_key|target_key|dedupe_key|subject_key)["']?\s*[:=]\s*["'][A-Za-z0-9:_-]{1,64}["']''',
