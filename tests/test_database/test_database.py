@@ -423,6 +423,91 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(summary["actions_executed"], 1)
         self.assertEqual(summary["trace_entries"], 0)
 
+    def test_subject_backfill_is_idempotent_with_unread_targets(self) -> None:
+        """已回填目标自身带 unread- 前缀时，重复预演与应用均识别为无变化。"""
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "unread-targets.sqlite3"
+            conn = open_db(db_path)
+            timestamp = "2026-12-12T10:00:00+08:00"
+            operation_ids = [
+                *(f"unread-20261212-visual-{index}" for index in range(15)),
+                *(f"unread-20261212-unresolved-{index}" for index in range(3)),
+            ]
+            conn.executemany(
+                "INSERT INTO operation_records (operation_id, workflow_id, started_at) VALUES (?, 'unread', ?)",
+                [(operation_id, timestamp) for operation_id in operation_ids],
+            )
+            for index in range(15):
+                conn.execute(
+                    """INSERT INTO workflow_decisions
+                       (operation_id, workflow_id, decision_type, subject_type, subject_key,
+                        decision_value, authorization_source, created_at, updated_at)
+                       VALUES (?, 'unread', 'visual_review', 'capture', ?, ?,
+                               'none', ?, ?)""",
+                    (
+                        f"unread-20261212-visual-{index}",
+                        f"unread-legacy-visual-{index}",
+                        json.dumps({"frame_ref": f"unread-frame-{index}", "keep": index}),
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            for index in range(3):
+                conn.execute(
+                    """INSERT INTO workflow_decisions
+                       (operation_id, workflow_id, decision_type, subject_type, subject_key,
+                        decision_value, authorization_source, created_at, updated_at)
+                       VALUES (?, 'unread', 'visual_review', 'capture', ?, ?,
+                               'none', ?, ?)""",
+                    (
+                        f"unread-20261212-unresolved-{index}",
+                        f"unread-legacy-unresolved-{index}",
+                        json.dumps({"review": index}),
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            conn.execute("DROP INDEX ux_hr_conversations_identity")
+            conn.execute(
+                """CREATE UNIQUE INDEX ux_hr_conversations_identity
+                   ON hr_conversations(platform, contact_name, company)
+                   WHERE company IS NOT NULL AND trim(company) <> ''"""
+            )
+            conn.commit()
+            conn.close()
+
+            first = run_migration(db_path, apply=True)
+            self.assertEqual(first["status"], "applied")
+            self.assertEqual(first["decision_backfill_applied"]["visual_subjects"], 15)
+            self.assertEqual(first["decision_backfill_applied"]["unresolved_subjects"], 3)
+            self.assertEqual(first["decision_subjects_changed"], 18)
+
+            migrated = sqlite3.connect(db_path)
+            first_values = migrated.execute(
+                "SELECT subject_type, subject_key, decision_value FROM workflow_decisions ORDER BY id"
+            ).fetchall()
+            self.assertEqual(first_values[0][:2], ("capture", "unread-frame-0"))
+            self.assertEqual(first_values[15][:2], ("operation", "unread-20261212-unresolved-0"))
+            migrated.close()
+
+            dry_run = run_migration(db_path, apply=False)
+            self.assertEqual(dry_run["status"], "dry_run")
+            self.assertEqual(dry_run["decision_backfill"]["checkpoint_subjects"], 0)
+            self.assertEqual(dry_run["decision_backfill"]["visual_subjects"], 0)
+            self.assertEqual(dry_run["decision_backfill"]["unresolved_subjects"], 0)
+            second = run_migration(db_path, apply=True)
+            self.assertEqual(second["status"], "no_op")
+            self.assertNotIn("backup", second)
+
+            migrated = sqlite3.connect(db_path)
+            self.assertEqual(
+                migrated.execute(
+                    "SELECT subject_type, subject_key, decision_value FROM workflow_decisions ORDER BY id"
+                ).fetchall(),
+                first_values,
+            )
+            migrated.close()
+
     def test_timestamp_defaults_use_plus_eight(self) -> None:
         """Schema 默认值与模型时钟都写入统一的 +08:00 ISO 时间。"""
 

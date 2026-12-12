@@ -413,15 +413,13 @@ def plan_decision_backfill(conn: sqlite3.Connection) -> dict[str, int]:
 
     counts = {"checkpoint_subjects": 0, "visual_subjects": 0, "unresolved_subjects": 0,
               "policy_default": 0, "user_explicit": 0, "none": 0}
-    for row in conn.execute("SELECT decision_type, subject_key, decision_value, authorized, action_taken FROM workflow_decisions"):
+    for row in conn.execute("SELECT operation_id, decision_type, subject_type, subject_key, decision_value, authorized, action_taken FROM workflow_decisions"):
         payload = _decode(row["decision_value"])
         target = None
+        target_type = None
         if row["decision_type"] == "unread_checkpoint" and isinstance(payload, dict):
             target = payload.get("conversation_key") or payload.get("observation_key")
-            if (isinstance(row["subject_key"], str)
-                    and row["subject_key"].startswith("unread-")
-                    and row["subject_key"] != target):
-                counts["checkpoint_subjects" if target else "unresolved_subjects"] += 1
+            target_type = "conversation"
         elif row["decision_type"] == "visual_review" and isinstance(payload, dict):
             target = payload.get("frame_ref") or payload.get("evidence_ref")
             evidence = payload.get("evidence")
@@ -432,10 +430,17 @@ def plan_decision_backfill(conn: sqlite3.Connection) -> dict[str, int]:
                 first = frames[0]
                 if isinstance(first, (list, tuple)) and len(first) > 1:
                     target = first[1]
-            if (isinstance(row["subject_key"], str)
-                    and row["subject_key"].startswith("unread-")
-                    and row["subject_key"] != target):
-                counts["visual_subjects" if target else "unresolved_subjects"] += 1
+            target_type = "capture"
+        if (row["decision_type"] in {"unread_checkpoint", "visual_review"}
+                and isinstance(row["subject_key"], str)
+                and row["subject_key"].startswith("unread-")):
+            if not isinstance(target, str) or not target:
+                target, target_type = str(row["operation_id"]), "operation"
+                category = "unresolved_subjects"
+            else:
+                category = "checkpoint_subjects" if target_type == "conversation" else "visual_subjects"
+            if (row["subject_type"], row["subject_key"]) != (target_type, target):
+                counts[category] += 1
         if row["authorized"]:
             counts["user_explicit"] += 1
         elif row["action_taken"]:
@@ -450,7 +455,7 @@ def apply_decision_subject_backfill(conn: sqlite3.Connection) -> int:
 
     changed = 0
     rows = conn.execute(
-        """SELECT id, operation_id, decision_type, subject_key, decision_value
+        """SELECT id, operation_id, decision_type, subject_type, subject_key, decision_value
            FROM workflow_decisions
            WHERE decision_type IN ('unread_checkpoint', 'visual_review')
              AND subject_key LIKE 'unread-%'"""
@@ -475,6 +480,8 @@ def apply_decision_subject_backfill(conn: sqlite3.Connection) -> int:
             subject_type = "capture"
         if not isinstance(target, str) or not target:
             target, subject_type = str(row["operation_id"]), "operation"
+        if (row["subject_type"], row["subject_key"]) == (subject_type, target):
+            continue
         conn.execute(
             "UPDATE workflow_decisions SET subject_type = ?, subject_key = ? WHERE id = ?",
             (subject_type, target, row["id"]),
