@@ -3197,15 +3197,33 @@ def save_job_discovery(
         if alias is not None and int(alias[0]) != job_id:
             raise RecordError("job_alias_conflict")
         if alias is None:
-            insert_model(ctx.connection, JobListingAlias(
-                alias_key=alias_key,
-                listing_title=values["title"],
-                listing_company=values["company"],
-                platform="boss",
-                job_id=job_id,
-                created_at=now,
-                updated_at=now,
-            ))
+            # 招聘者或稳定 ID 由空变有时键随之变化，但仍是同一职位同一列表身份：
+            # 迁移既有别名行的键，不为其新增第二行。
+            reusable = next(
+                (row for row in ctx.connection.execute(
+                    "SELECT alias_key, listing_title, listing_company "
+                    "FROM job_listing_aliases WHERE job_id = ? AND platform = 'boss' "
+                    "ORDER BY created_at, alias_key",
+                    (job_id,),
+                ) if _normalized(row["listing_title"]) == _normalized(values["title"])
+                and _normalized(row["listing_company"]) == _normalized(values["company"])),
+                None,
+            )
+            if reusable is None:
+                insert_model(ctx.connection, JobListingAlias(
+                    alias_key=alias_key,
+                    listing_title=values["title"],
+                    listing_company=values["company"],
+                    platform="boss",
+                    job_id=job_id,
+                    created_at=now,
+                    updated_at=now,
+                ))
+            else:
+                ctx.connection.execute(
+                    "UPDATE job_listing_aliases SET alias_key = ?, updated_at = ? WHERE alias_key = ?",
+                    (alias_key, now, reusable["alias_key"]),
+                )
         else:
             ctx.connection.execute(
                 "UPDATE job_listing_aliases SET updated_at = ? WHERE alias_key = ?",
