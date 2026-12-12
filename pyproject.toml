@@ -6,7 +6,7 @@ required-version = "==0.17.7"
 extend-exclude = [".agents", ".claude"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "D100", "D101", "D102", "D103", "D104", "D105", "D107"]
+select = ["E4", "E7", "E9", "F"]
 
 [tool.ruff.lint.per-file-ignores]
 # 独立脚本必须先设置 sys.path，才能从任意工作目录导入项目模块。

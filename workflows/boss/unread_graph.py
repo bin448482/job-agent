@@ -5436,6 +5436,8 @@ def run_unread_graph(
                 }
                 final_state = dict(graph.invoke(initial, config))
     except Exception:
+        import traceback, sys
+        traceback.print_exc(file=sys.stderr)
         payload = _result_payload(
             runtime,
             {"status": "paused", "reason": "graph_execution_failed", "stage": "graph_execution"},
