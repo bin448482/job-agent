@@ -350,6 +350,61 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
             migrated.close()
 
+    def test_failed_migration_rolls_back_schema_rebuild_ddl(self) -> None:
+        """外键终检失败时会回滚会话表重建、视图删除和迁移临时表。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic-invalid-old.sqlite3"
+            conn = sqlite3.connect(path)
+            legacy_schema = SCHEMA_PATH.read_text(encoding="utf-8").replace(
+                "    updated_at TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_hr_conversations_platform",
+                "    updated_at TEXT NOT NULL,\n    UNIQUE (platform, contact_name, job_id)\n);\nCREATE INDEX IF NOT EXISTS idx_hr_conversations_platform",
+            )
+            conn.executescript(legacy_schema)
+            conn.execute(
+                "INSERT INTO hr_conversations "
+                "(conversation_key, platform, contact_name, company, created_at, updated_at) "
+                "VALUES ('valid-conversation', 'boss', 'Sample Recruiter', 'Synthetic Labs', 'old', 'old')"
+            )
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute(
+                "INSERT INTO hr_messages "
+                "(message_key, conversation_key, platform, direction, message_type, observed_at) "
+                "VALUES ('orphan-message', 'missing-conversation', 'boss', 'inbound', 'text', 'old')"
+            )
+            conn.commit()
+            conn.close()
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                run_database_migration(path, apply=True)
+
+            restored = sqlite3.connect(path)
+            objects = {
+                (row[0], row[1])
+                for row in restored.execute(
+                    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view')"
+                )
+            }
+            try:
+                self.assertIn(("view", "vw_pending_conversations"), objects)
+                self.assertIn(("view", "vw_operation_summary"), objects)
+                self.assertNotIn(("table", "hr_conversations__migration"), objects)
+                self.assertEqual(
+                    restored.execute("SELECT conversation_key FROM hr_conversations").fetchone()[0],
+                    "valid-conversation",
+                )
+                sql = restored.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='hr_conversations'"
+                ).fetchone()[0]
+                self.assertIn("UNIQUE (platform, contact_name, job_id)", sql)
+                self.assertEqual(
+                    restored.execute("SELECT conversation_key FROM hr_messages").fetchone()[0],
+                    "missing-conversation",
+                )
+            finally:
+                restored.close()
+
     def test_schema_cleanup_rolls_back_when_view_rebuild_fails(self) -> None:
         """视图重建失败时，清理的列、表与视图变更全部回滚。"""
 

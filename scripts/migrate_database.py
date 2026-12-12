@@ -449,6 +449,7 @@ def run(path: Path, *, apply: bool) -> dict[str, Any]:
         backup = _backup(path)
         conn.execute("PRAGMA foreign_keys = OFF")
         try:
+            conn.execute("BEGIN")
             with transaction(conn):
                 remove_legacy_conversation_constraint(conn)
                 conn.execute("DROP INDEX IF EXISTS ux_hr_conversations_identity")
