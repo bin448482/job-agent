@@ -59,17 +59,89 @@ def _chat_xml(*, include_reply: bool = False, draft: bool = False) -> str:
     )
 
 
-def _list_xml(*, active: bool = False, panel: bool = False, selected: bool = False) -> str:
+def _top_chat_xml(*, requested: tuple[str, ...] = ()) -> str:
+    """生成带三项唯一、精确顶部入口标签的合成聊天页。"""
+    labels = {"phone": "换电话", "wechat": "换微信", "resume": "发简历"}
+    labels.update({key: "请求中" for key in requested})
+    positions = {
+        "phone": (20, 40, 80, 70), "wechat": (110, 40, 180, 70),
+        "resume": (210, 40, 280, 70),
+    }
+    toolbar = "<node resource-id=\"synthetic:id/mTempExchangeLayout\">"
+    for key in ("phone", "wechat", "resume"):
+        left, top, right, bottom = positions[key]
+        toolbar += (
+            f'<node clickable="true" bounds="[{left},{top}][{right},{bottom}]">'
+            f'<node resource-id="synthetic:id/mTextView" text="{labels[key]}" '
+            f'bounds="[{left},{top}][{right},{bottom}]" /></node>'
+        )
+    return _chat_xml().replace("</hierarchy>", f"{toolbar}</node></hierarchy>")
+
+
+def _top_dialog_xml(kind: str) -> str:
+    """生成对应简历或交换动作的可确认合成弹窗。"""
+    if kind == "resume":
+        heading = '<node resource-id="synthetic:id/mTitleView" text="确定发送附件简历吗" />'
+        controls = '<node resource-id="synthetic:id/ll_buttons" />'
+        confirm = "确定"
+    else:
+        title = "确认交换微信吗" if kind == "wechat" else "确认交换电话吗"
+        heading = (
+            f'<node resource-id="synthetic:id/mTitleView" text="{title}" />'
+            '<node resource-id="synthetic:id/mExchangeText" text="合成交换信息" />'
+        )
+        controls = '<node clickable="true" text="取消" bounds="[20,210][100,250]" />'
+        confirm = "确认"
+    return (
+        '<hierarchy><node class="android.app.Dialog" resource-id="synthetic:id/dialog">'
+        f'{heading}{controls}'
+        f'<node clickable="true" text="{confirm}" bounds="[110,210][190,250]" />'
+        '</node></hierarchy>'
+    )
+
+
+def _delete_menu_xml() -> str:
+    """生成锚定目标行的合成长按菜单，供真实 B4 解析器定位。"""
+    base = _list_xml()
+    menu = (
+        '<node resource-id="synthetic:id/popup_surface" bounds="[90,160][210,260]">'
+        '<node clickable="true" text="置顶消息" bounds="[100,170][200,205]" />'
+        '<node clickable="true" text="删除消息" bounds="[100,210][200,245]" />'
+        '</node>'
+    )
+    return base.replace("</hierarchy>", f"{menu}</hierarchy>")
+
+
+def _delete_confirmation_xml() -> str:
+    """生成包含目标联系人和唯一删除按钮的标准确认弹窗。"""
+    return (
+        '<hierarchy><node class="android.app.Dialog" resource-id="synthetic:id/dialog">'
+        '<node text="温馨提示" /><node text="确认删除与合成招聘者的聊天吗？" />'
+        '<node clickable="true" text="取消" bounds="[20,250][100,290]" />'
+        '<node clickable="true" text="删除" bounds="[180,250][280,290]" />'
+        '</node></hierarchy>'
+    )
+
+
+def _list_xml(
+    *, active: bool = False, panel: bool = False, selected: bool = False,
+    with_target: bool = True, duplicate_target: bool = False,
+    no_target_bounds: bool = False,
+) -> str:
     """生成已读、目标未读、后续未读三行及可确认的消息筛选覆盖层。"""
     rows = ""
-    for index, (contact, unread) in enumerate((
-        ("合成已读招聘者", False), (CONTACT, True), ("合成后续招聘者", True),
-    )):
+    items = (("合成已读招聘者", False), (CONTACT, True), ("合成后续招聘者", True))
+    if duplicate_target:
+        items = (items[0], (CONTACT, True), (CONTACT, True), items[2])
+    if not with_target:
+        items = (items[0], items[2])
+    for index, (contact, unread) in enumerate(items):
         top = 50 + index * 110
+        bounds = "" if no_target_bounds and contact == CONTACT else f' bounds="[10,{top}][290,{top + 100}]"'
         rows += (
             f'<node resource-id="synthetic:id/conversation_row" kind="hr" '
             f'unread="{str(unread).lower()}" clickable="true" '
-            f'bounds="[10,{top}][290,{top + 100}]">'
+            f'{bounds}>'
             f'<node resource-id="synthetic:id/tv_name" text="{contact}" />'
             f'<node resource-id="synthetic:id/company" text="{COMPANY}" />'
             f'<node resource-id="synthetic:id/tv_msg" text="{INBOUND}" />'
@@ -99,19 +171,25 @@ class _AuditReplayDevice(ReplayDevice):
 
     def __init__(
         self, *args, connection, operation_id: str,
-        report_send_unknown: bool = False, **kwargs,
+        report_send_unknown: bool = False, report_top_unknown: bool = False, **kwargs,
     ) -> None:
         """绑定临时数据库，供发送点击边界检查审计状态。"""
         super().__init__(*args, **kwargs)
         self.connection = connection
         self.operation_id = operation_id
         self.report_send_unknown = report_send_unknown
+        self.report_top_unknown = report_top_unknown
         self.send_click_audit: list[tuple[int, int]] = []
+        self.write_attempts: list[tuple[str, str, str | None]] = []
 
     def tap(self, x: int, y: int, **kwargs) -> None:
         """在 bottom_right 发送点击前核实决定、输入与发送 inflight 已落库。"""
         is_send = self.frame["foreground"]["activity"].endswith("ChatRoomActivity") \
             and x >= 200 and y >= 200
+        size = self.frame.get("screen_size", {"width": 300, "height": 300})
+        row = ("top", "middle", "bottom")[y * 3 // size["height"]]
+        column = ("left", "center", "right")[x * 3 // size["width"]]
+        self.write_attempts.append(("tap", f"{row}_{column}", None))
         if is_send:
             rows = self.connection.execute(
                 """SELECT id, decision_type, action_result, decision_value
@@ -125,6 +203,13 @@ class _AuditReplayDevice(ReplayDevice):
             self.send_click_audit.append((len(decisions), len(actions)))
             self._send_click_rows = rows
         super().tap(x, y, **kwargs)
+        if self.report_top_unknown and self.frame["foreground"]["activity"].endswith("ChatRoomActivity") \
+                and y < 100 and x >= 200:
+            self.report_top_unknown = False
+            raise DeviceOperationError(
+                operation="tap", reason="synthetic_top_result_unknown",
+                effect_may_have_occurred=True,
+            )
         if is_send and self.report_send_unknown:
             raise DeviceOperationError(
                 operation="tap", reason="synthetic_result_unknown",
@@ -138,6 +223,11 @@ class UnreadGraphReplayTests(unittest.TestCase):
     def _run(
         self, *, authorize_replies: bool, report_send_unknown: bool = False,
         batch: bool = False, initial_filter: bool = False,
+        top_actions: bool = False, authorize_top_actions: bool = False,
+        decision_intent: str = "interested", authorize_delete_rejected: bool = False,
+        duplicate_target: bool = False, delete_keeps_target: bool = False,
+        delete_not_performed: bool = False, rerun: bool = False,
+        report_top_unknown: bool = False,
     ) -> tuple[dict, object, list[int], object]:
         """在隔离临时目录执行一轮未读图，并返回结果与离线证据。"""
         directory = tempfile.TemporaryDirectory()
@@ -152,6 +242,31 @@ class UnreadGraphReplayTests(unittest.TestCase):
             ])
         if batch:
             steps.append(("tap", "middle_center", None, _chat_xml()))
+        if top_actions:
+            steps.append(("tap", "top_right", None, _top_dialog_xml("resume")))
+            if not report_top_unknown:
+                steps.extend([
+                    ("tap", "bottom_center", None, _top_chat_xml(requested=("resume",))),
+                    ("tap", "top_center", None, _top_dialog_xml("wechat")),
+                    ("tap", "bottom_center", None, _top_chat_xml(requested=("resume", "wechat"))),
+                    ("tap", "top_left", None, _top_dialog_xml("phone")),
+                    ("tap", "bottom_center", None, _top_chat_xml(requested=("resume", "wechat", "phone"))),
+                ])
+        if decision_intent == "rejected":
+            steps.append(("press_key", "system", "BACK", _list_xml(
+                duplicate_target=duplicate_target, no_target_bounds=delete_not_performed,
+            )))
+            if not delete_not_performed:
+                steps.extend([
+                    ("long_press", "middle_center", None, _delete_menu_xml()),
+                    ("tap", "middle_center", None, _delete_confirmation_xml()),
+                    ("tap", "bottom_right", None, _list_xml(
+                        with_target=delete_keeps_target, duplicate_target=duplicate_target,
+                    )),
+                ])
+            if rerun and delete_keeps_target:
+                # 未知删除后的恢复只允许按当前列表定位目标会话；不再次长按或确认删除。
+                steps.append(("tap", "middle_center", None, _chat_xml()))
         if authorize_replies or not batch:
             steps.extend([
                 ("prepare_text_input", "keyboard", None, _chat_xml()),
@@ -184,16 +299,24 @@ class UnreadGraphReplayTests(unittest.TestCase):
             ],
         }
         xml_by_frame = [
-            _list_xml(active=initial_filter) if batch else _chat_xml(),
+            _list_xml(active=initial_filter) if batch else (
+                _top_chat_xml() if top_actions else _chat_xml()
+            ),
             *(step[3] for step in steps),
         ]
         for row, xml in zip(frame_rows, xml_by_frame):
             (root / row["files"]["xml"]).write_text(xml, encoding="utf-8")
             row["foreground"] = {
                 "package": PACKAGE,
-                "activity": "synthetic.ChatRoomActivity" if "EditText" in xml else "synthetic.MessageActivity",
+                "activity": "synthetic.ChatRoomActivity" if (
+                    "EditText" in xml or "android.app.Dialog" in xml
+                    or "mTempExchangeLayout" in xml
+                ) else "synthetic.MessageActivity",
             }
-            row["screen_size"] = {"width": 300, "height": 300 if "EditText" in xml else 450}
+            row["screen_size"] = {
+                "width": 300,
+                "height": 300 if ("EditText" in xml or "android.app.Dialog" in xml) else 450,
+            }
         sequence_path = root / "sequence.json"
         sequence_path.write_text(json.dumps(sequence_data), encoding="utf-8")
         sequence = load_sequence(sequence_path, frame_rows)
@@ -217,8 +340,19 @@ class UnreadGraphReplayTests(unittest.TestCase):
             allow_virtual_transitions=True, sequence=sequence,
             connection=connection, operation_id=operation_id,
             report_send_unknown=report_send_unknown,
+            report_top_unknown=report_top_unknown,
         )
         actions = BossActions(device, boss_package=PACKAGE)
+        delete_calls: list[int] = []
+        delete_conversation = actions.delete_conversation
+
+        def counted_delete(*args, **kwargs):
+            """记录图向 B4 facade 的派发次数，同时保留真实删除动作。"""
+            delete_calls.append(1)
+            return delete_conversation(*args, **kwargs)
+
+        actions.delete_conversation = counted_delete
+        device.delete_calls = delete_calls
         send_text_calls: list[int] = []
         send_text = actions.send_text
 
@@ -272,7 +406,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
             """返回带真实入站引用的固定合成草稿决定。"""
             adapter_calls.append(len(view.messages))
             return HrDecisionResult(decision=HrDecision(
-                intent="interested",
+                intent=decision_intent,
                 response_mode="draft",
                 evidence=(Evidence(target_message_key, INBOUND),),
                 sub_intents=(),
@@ -302,6 +436,10 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 profile=profile,
                 business_db_path=database_path,
                 authorize_replies=authorize_replies,
+                authorize_resume=authorize_top_actions,
+                authorize_wechat=authorize_top_actions,
+                authorize_phone=authorize_top_actions,
+                authorize_delete_rejected=authorize_delete_rejected,
                 keyboard_package="synthetic.keyboard",
                 transport=deny_network,
                 decision_adapter=decision_adapter,
@@ -310,6 +448,33 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 recovery_dir=root / "recovery",
                 max_seconds=120,
             )
+            if rerun:
+                rerun_context = RunContext(
+                    connection=connection,
+                    operation_id=f"{operation_id}-rerun",
+                    max_seconds=120,
+                    authorization_sources={"replies": "user_explicit"},
+                )
+                result = unread_graph.run_unread_graph(
+                    connection,
+                    ctx=rerun_context,
+                    actions=actions,
+                    settings=settings,
+                    profile=profile,
+                    business_db_path=database_path,
+                    authorize_replies=authorize_replies,
+                    authorize_resume=authorize_top_actions,
+                    authorize_wechat=authorize_top_actions,
+                    authorize_phone=authorize_top_actions,
+                    authorize_delete_rejected=authorize_delete_rejected,
+                    keyboard_package="synthetic.keyboard",
+                    transport=deny_network,
+                    decision_adapter=decision_adapter,
+                    holding_adapter=lambda *_args, **_kwargs: None,
+                    **({"max_conversations": 1} if batch else {"target_conversation": CONVERSATION_KEY}),
+                    recovery_dir=root / "recovery",
+                    max_seconds=120,
+                )
         popen.assert_not_called()
         run.assert_not_called()
         network.assert_not_called()
@@ -373,7 +538,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
         )
         self.assertEqual(device.calls.count("input_text"), 1)
         self.assertEqual(len(send_text_calls), 1)
-        self.assertEqual(device.calls.count("tap"), 2)
+        self.assertEqual(device.calls.count("tap"), 2, device.virtual_calls)
         self.assertFalse(any("filter" in call or "scan" in call for call in device.calls))
         self.assertEqual(device.send_click_audit, [(1, 2)])
         click_rows = device._send_click_rows
@@ -414,7 +579,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertEqual(device.calls.count("input_text"), 1)
         self.assertEqual(len(send_text_calls), 1)
-        self.assertEqual(device.calls.count("tap"), 2)
+        self.assertEqual(device.calls.count("tap"), 2, device.virtual_calls)
         send_clicks = [
             call for call in device.virtual_calls
             if call["signature"]["operation"] == "tap"
@@ -431,6 +596,231 @@ class UnreadGraphReplayTests(unittest.TestCase):
             "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'",
         ).fetchone()[0]
         self.assertEqual(outbound, 0)
+
+    def test_top_actions_follow_resume_wechat_phone_order_once(self) -> None:
+        """三入口按简历、微信、电话次序各点击确认一次，再进入回复步骤。"""
+        result, device, _adapter_calls, evidence = self._run(
+            authorize_replies=True, top_actions=True, authorize_top_actions=True,
+        )
+        connection, send_text_calls = evidence
+        self._assert_temp_storage(result, device, connection)
+        self.assertEqual(
+            [(call["signature"]["operation"], call["signature"]["target"])
+             for call in device.virtual_calls],
+            [
+                ("tap", "top_right"), ("tap", "bottom_center"),
+                ("tap", "top_center"), ("tap", "bottom_center"),
+                ("tap", "top_left"), ("tap", "bottom_center"),
+                ("prepare_text_input", "keyboard"), ("tap", "bottom_left"),
+                ("input_text", "keyboard"), ("tap", "bottom_right"),
+                ("restore_text_input", "keyboard"),
+            ],
+        )
+        self.assertEqual(len(send_text_calls), 1)
+        self.assertEqual(
+            [call for call in device.calls if call in {
+                "tap", "swipe", "long_press", "launch_app", "input_text",
+                "prepare_text_input", "restore_text_input", "press_key",
+            }],
+            [
+                "tap", "tap", "tap", "tap", "tap", "tap",
+                "prepare_text_input", "tap", "input_text", "tap", "restore_text_input",
+            ],
+        )
+        actions = connection.execute(
+            """SELECT id, action_result, decision_value FROM workflow_decisions
+               WHERE operation_id = ? AND decision_type = 'graph_action' ORDER BY id""",
+            ("synthetic-unread-graph",),
+        ).fetchall()
+        payloads = [json.loads(row["decision_value"]) for row in actions]
+        self.assertEqual(
+            [(payload["action_type"], row["action_result"]) for payload, row in zip(payloads, actions)],
+            [
+                ("unread_resume", "performed"),
+                ("unread_wechat_entry", "performed"),
+                ("unread_wechat_confirm", "performed"),
+                ("unread_phone_entry", "performed"),
+                ("unread_phone_confirm", "performed"),
+                ("unread_reply_input", "performed"),
+                ("unread_reply_send", "performed"),
+            ],
+        )
+        self.assertEqual(result["counts"]["resume_performed"], 1)
+        self.assertEqual(result["counts"]["wechat_performed"], 1)
+        self.assertEqual(result["counts"]["phone_performed"], 1)
+        for index in (0, 2, 4):
+            self.assertEqual(
+                payloads[index]["transitions"][-1]["evidence"]["status"],
+                "requested",
+            )
+        reply_id = connection.execute(
+            """SELECT id FROM workflow_decisions WHERE decision_type = 'hr_reply'
+               AND operation_id = ? ORDER BY id LIMIT 1""",
+            ("synthetic-unread-graph",),
+        ).fetchone()["id"]
+        self.assertLess(actions[4]["id"], reply_id)
+
+        denied, denied_device, _calls, denied_evidence = self._run(
+            authorize_replies=False, top_actions=True, authorize_top_actions=False,
+        )
+        denied_connection, _ = denied_evidence
+        self._assert_temp_storage(denied, denied_device, denied_connection)
+        self.assertEqual(denied_device.virtual_calls, [])
+        self.assertFalse(any(call in {"tap", "input_text", "long_press"}
+                             for call in denied_device.calls))
+        self.assertEqual(
+            denied_connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'graph_action'",
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_unknown_top_entry_is_not_clicked_again_on_rerun(self) -> None:
+        """顶部入口点击回报 unknown 后续跑只观察，不重复派发该入口点击。"""
+        result, device, _calls, evidence = self._run(
+            authorize_replies=False, top_actions=True, authorize_top_actions=True,
+            report_top_unknown=True, rerun=True,
+        )
+        connection, _ = evidence
+        self._assert_temp_storage(result, device, connection)
+        self.assertEqual(device.calls.count("tap"), 1)
+        self.assertEqual(device.write_attempts, [("tap", "top_right", None)])
+        row = connection.execute(
+            """SELECT action_result, decision_value FROM workflow_decisions
+               WHERE decision_type = 'graph_action' AND operation_id = ? ORDER BY id LIMIT 1""",
+            ("synthetic-unread-graph",),
+        ).fetchone()
+        self.assertEqual(row["action_result"], "unknown")
+
+    def test_rejected_delete_requires_authorization_and_retains_local_records(self) -> None:
+        """拒绝删除只在授权后运行完整 B4 序列，成功后仍保留本地会话与消息。"""
+        denied, denied_device, _calls, denied_evidence = self._run(
+            authorize_replies=False, decision_intent="rejected",
+        )
+        denied_connection, _ = denied_evidence
+        self._assert_temp_storage(denied, denied_device, denied_connection)
+        self.assertFalse(any(call in {"long_press", "tap"} for call in denied_device.calls))
+        denied_row = denied_connection.execute(
+            """SELECT action_result, authorized FROM workflow_decisions
+               WHERE decision_type = 'rejected_delete'""",
+        ).fetchone()
+        self.assertEqual((denied_row["action_result"], bool(denied_row["authorized"])),
+                         ("not_authorized", False))
+        self.assertEqual(len(denied_device.delete_calls), 0)
+
+        result, device, _calls, evidence = self._run(
+            authorize_replies=False, decision_intent="rejected",
+            authorize_delete_rejected=True,
+        )
+        connection, _ = evidence
+        self._assert_temp_storage(result, device, connection)
+        self.assertEqual(
+            [(call["signature"]["operation"], call["signature"]["target"])
+             for call in device.virtual_calls],
+            [
+                ("press_key", "system"), ("long_press", "middle_center"),
+                ("tap", "middle_center"), ("tap", "bottom_right"),
+            ],
+            (result, device.calls, device.dump_ui()),
+        )
+        self.assertEqual(
+            [call for call in device.calls if call in {
+                "tap", "swipe", "long_press", "launch_app", "input_text",
+                "prepare_text_input", "restore_text_input", "press_key",
+            }],
+            ["press_key", "long_press", "tap", "tap"],
+        )
+        delete_row = connection.execute(
+            """SELECT action_result, authorized FROM workflow_decisions
+               WHERE decision_type = 'rejected_delete'""",
+        ).fetchone()
+        self.assertEqual((delete_row["action_result"], bool(delete_row["authorized"])),
+                         ("performed", True))
+        self.assertEqual(result["counts"]["rejected_deleted"], 1)
+        self.assertEqual(connection.execute(
+            "SELECT COUNT(*) FROM hr_conversations WHERE conversation_key = ?",
+            (CONVERSATION_KEY,),
+        ).fetchone()[0], 1)
+        self.assertGreater(connection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE conversation_key = ?",
+            (CONVERSATION_KEY,),
+        ).fetchone()[0], 0)
+
+    def test_rejected_delete_unknown_is_not_replayed_and_ambiguous_identity_skips(self) -> None:
+        """删除结果 unknown 不二次确认；重复身份行只记 unresolved 并不长按。"""
+        result, device, _calls, evidence = self._run(
+            authorize_replies=False, decision_intent="rejected",
+            authorize_delete_rejected=True, delete_keeps_target=True, rerun=True,
+        )
+        connection, _ = evidence
+        self._assert_temp_storage(result, device, connection)
+        self.assertEqual(device.calls.count("long_press"), 1)
+        self.assertEqual(device.calls.count("tap"), 3)
+        self.assertEqual(device.write_attempts, [
+            ("tap", "middle_center", None),
+            ("tap", "bottom_right", None),
+            ("tap", "middle_center", None),
+        ])
+        self.assertEqual(
+            [(call["signature"]["operation"], call["signature"]["target"])
+             for call in device.virtual_calls],
+            [
+                ("press_key", "system"), ("long_press", "middle_center"),
+                ("tap", "middle_center"), ("tap", "bottom_right"),
+                ("tap", "middle_center"),
+            ],
+        )
+        self.assertEqual(len([
+            call for call in device.virtual_calls
+            if call["signature"]["operation"] == "tap"
+            and call["signature"]["target"] == "bottom_right"
+        ]), 1)
+        unknown_rows = connection.execute(
+            """SELECT action_result FROM workflow_decisions
+               WHERE decision_type = 'rejected_delete'""",
+        ).fetchall()
+        self.assertEqual([row["action_result"] for row in unknown_rows], ["unknown"])
+
+        skipped, skipped_device, _calls, skipped_evidence = self._run(
+            authorize_replies=False, decision_intent="rejected",
+            authorize_delete_rejected=True, duplicate_target=True,
+        )
+        skipped_connection, _ = skipped_evidence
+        self._assert_temp_storage(skipped, skipped_device, skipped_connection)
+        self.assertEqual(skipped_device.calls.count("press_key"), 1)
+        self.assertEqual(skipped_device.calls.count("long_press"), 0)
+        self.assertEqual(skipped_device.calls.count("tap"), 0)
+        skipped_row = skipped_connection.execute(
+            """SELECT action_result, authorized FROM workflow_decisions
+               WHERE decision_type = 'rejected_delete'""",
+        ).fetchone()
+        self.assertEqual((skipped_row["action_result"], bool(skipped_row["authorized"])),
+                         ("skipped_identity_unresolved", True))
+
+    def test_rejected_delete_not_performed_does_not_long_press_or_confirm(self) -> None:
+        """目标身份可读但行坐标缺失时，B4 返回 not_performed 且不点击删除。"""
+        result, device, _calls, evidence = self._run(
+            authorize_replies=False, decision_intent="rejected",
+            authorize_delete_rejected=True, delete_not_performed=True,
+        )
+        connection, _ = evidence
+        self._assert_temp_storage(result, device, connection)
+        self.assertEqual(device.virtual_calls, [
+            {
+                "from_frame": "synthetic-0", "to_frame": "synthetic-1",
+                "signature": {"operation": "press_key", "target": "system", "parameter": "BACK"},
+            },
+        ])
+        self.assertEqual(device.calls.count("long_press"), 0)
+        self.assertEqual(device.calls.count("tap"), 0)
+        self.assertEqual(len(device.delete_calls), 2)
+        rows = connection.execute(
+            """SELECT action_result FROM workflow_decisions
+               WHERE decision_type = 'rejected_delete' ORDER BY id""",
+        ).fetchall()
+        self.assertEqual([row["action_result"] for row in rows],
+                         ["not_performed", "not_performed"])
+        self.assertEqual(result["counts"]["rejected_delete_not_performed"], 1)
 
 
     def test_batch_filters_scans_one_conversation_and_restores_entry_state(self) -> None:
