@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import re
+import hashlib
+import json
+import time
 import unittest
 import xml.etree.ElementTree as ET
+from datetime import datetime
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from actions.boss import (
     BossActions,
@@ -23,6 +29,8 @@ from tests.support.fakes import SnapshotDevice
 from tests.support.factories import ctx, page_state
 from tests.support.xml import chat_page, dialog_page, list_page, node
 from tests.replay.conversation_fixtures import catalog_frames, frame_xml
+from database import OperationRecord, insert_operation, open_db
+from workflows.context import RunContext
 
 
 # 合成屏幕与控件矩形，仅用于离线定位断言，不来自任何真实截图或 XML。
@@ -1126,6 +1134,91 @@ class BossCleanupTests(unittest.TestCase):
                 self.assertEqual(result.confirm_clicks, 1)
                 self.assertEqual(_count(device, "dump_ui"), 4)
                 self.assertEqual(_count(device, "screenshot"), 4)
+
+    def test_cleanup_delete_audit_hash_is_stable_and_contains_no_identity_text(self) -> None:
+        """清理删除记录仅持久化稳定身份摘要，扫描 JSON 不含明文身份字段。"""
+
+        class Actions:
+            """返回零副作用删除结论，供清理审计记录层使用。"""
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def delete_conversation(self, ref, *, timeout_s, before=None):
+                """记录实际取得 lease 的派发次数并返回合成放弃结果。"""
+                self.calls += 1
+                return DeleteConversationResult(
+                    status="not_performed", reason="synthetic", target_key=None,
+                    page_before=None, page_after=None, before=None, menu=None,
+                    confirmation=None, after=None, confirm_clicks=0,
+                    effect_may_have_occurred=False,
+                )
+
+        class Writer:
+            """模拟证据写入器；该路径不生成设备证据文件。"""
+
+            def capture(self, action):
+                """无证据引用地返回合成删除结果。"""
+                return None
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        operation_id = "op-cleanup-audit-hash"
+        insert_operation(connection, OperationRecord(
+            operation_id=operation_id, platform="boss", workflow_id="message_cleanup",
+            started_at="2026-12-12T10:00:00+08:00",
+        ))
+        connection.commit()
+        run_context = RunContext(connection=connection, operation_id=operation_id, max_seconds=30)
+        actions = Actions()
+        deadline = time.monotonic() + 20
+        cutoff = datetime(2026, 12, 5, 10, tzinfo=ZoneInfo("Asia/Shanghai"))
+        identity_keys = (
+            ("fields", "合成星河公司", "虚构联系人甲"),
+            ("fields", "合成晨光公司", "虚构联系人甲"),
+            ("job", "虚构联系人甲", "合成算法职位"),
+            ("job", "虚构联系人甲", "合成数据职位"),
+        )
+
+        outcomes = []
+        from workflows import records
+        from workflows.boss import message_cleanup as message_cleanup_workflow
+
+        with patch("workflows.records.reserve_message_cleanup", wraps=records.reserve_message_cleanup) as reserve:
+            for key in (identity_keys[0], identity_keys[0], identity_keys[1], identity_keys[2], identity_keys[3]):
+                outcomes.append(message_cleanup_workflow._reserve_and_delete(
+                    run_context, actions, ConversationRef(contact=key[-1]), key=key,
+                    deadline=deadline, cleanup_days=7, cutoff=cutoff, writer=Writer(),
+                )[0])
+
+        rows = connection.execute(
+            "SELECT subject_key, decision_value FROM workflow_decisions "
+            "WHERE workflow_id = 'message_cleanup' ORDER BY id"
+        ).fetchall()
+        self.assertEqual(len(rows), 4)
+        expected_keys = [
+            f"{key[0]}:{hashlib.sha256('|'.join(key).encode('utf-8')).hexdigest()[:32]}"
+            for key in identity_keys
+        ]
+        self.assertEqual([row["subject_key"] for row in rows], expected_keys)
+        self.assertEqual(outcomes, ["not_performed"] * 5)
+        self.assertEqual(
+            [call.kwargs["subject_key"] for call in reserve.call_args_list[:2]],
+            [expected_keys[0], expected_keys[0]],
+        )
+        self.assertNotEqual(expected_keys[0], expected_keys[1])
+        self.assertNotEqual(expected_keys[2], expected_keys[3])
+        self.assertEqual(actions.calls, 4)
+        identity_text = (
+            "合成星河公司", "合成晨光公司", "虚构联系人甲", "合成算法职位", "合成数据职位",
+        )
+        for row, key in zip(rows, identity_keys):
+            payload = json.loads(row["decision_value"])
+            scan = payload["payload"]
+            digest = hashlib.sha256("|".join(key).encode("utf-8")).hexdigest()[:32]
+            self.assertEqual(scan["scan_subject_digest"], digest)
+            self.assertEqual(scan["identity_kind"], key[0])
+            self.assertFalse(any(value in row["decision_value"] for value in identity_text))
 
 
 if __name__ == "__main__":

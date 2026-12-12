@@ -545,6 +545,43 @@ class DatabaseTests(unittest.TestCase):
                     action_result="pending", created_at="2026-12-12T10:00:00+08:00"))
             self.assertEqual(get_inbox_item(self.conn, key)["status"], expected)
 
+    def test_external_outbound_without_target_id_requires_strictly_later_time(self) -> None:
+        """目标消息 id 缺失时，同时间戳出站无论 id 顺序都不能关闭待办。"""
+
+        observed_at = "2026-12-12T10:00:00+08:00"
+        for suffix, outbound_first in (("id-smaller", True), ("id-larger", False)):
+            key = f"boss:contact:missing-target-id-{suffix}"
+            message_pair = (("out", "outbound"), ("in", "inbound")) if outbound_first else (
+                ("in", "inbound"), ("out", "outbound")
+            )
+            with transaction(self.conn):
+                insert_operation(self.conn, OperationRecord(
+                    operation_id=f"op-missing-id-{suffix}", platform="boss", workflow_id="unread_hr",
+                    started_at=observed_at,
+                ))
+                insert_conversation(self.conn, HRConversation(
+                    conversation_key=key, platform="boss", contact_name=f"Synthetic HR {suffix}", company="Example",
+                ))
+                for message_key, direction in message_pair:
+                    insert_message(self.conn, HRMessage(
+                        message_key=f"{message_key}-{suffix}", conversation_key=key, platform="boss",
+                        direction=direction, message_type="text", content=message_key,
+                        observed_at=observed_at,
+                    ))
+
+            followup = {
+                "followup_id": 1,
+                "message_key": f"in-{suffix}",
+                "action_result": "pending",
+                "decision_value": {},
+                "target_observed_at": observed_at,
+                "target_message_id": None,
+            }
+            with patch("database.queries._inbox_followups", return_value=[followup]):
+                item = get_inbox_item(self.conn, key)
+            self.assertEqual(item["status"], "needs_review")
+            self.assertEqual(item["message_key"], f"in-{suffix}")
+
     def test_transaction_rolls_back(self) -> None:
         """A failed transaction does not leave a partially inserted operation."""
         with self.assertRaises(sqlite3.IntegrityError):
