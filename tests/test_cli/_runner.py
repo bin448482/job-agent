@@ -21,6 +21,7 @@ def run_cli_isolated(*arguments: str, no_site: bool = False) -> subprocess.Compl
     for key in ("ANDROID_SDK_ROOT", "ANDROID_HOME", "LOCALAPPDATA", "ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_PORT"):
         environment.pop(key, None)
     environment.pop("PYTHONHOME", None)
+    environment["PYTHONUTF8"] = "1"
     adb_path = shutil.which("adb")
     if adb_path:
         adb_directory = os.path.normcase(str(Path(adb_path).parent.resolve()))
@@ -37,6 +38,7 @@ def run_cli_isolated(*arguments: str, no_site: bool = False) -> subprocess.Compl
             env=environment,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
 

@@ -325,6 +325,12 @@ def _capture_authorization_sources(args: argparse.Namespace, argv: Sequence[str]
 def main(argv: Sequence[str] | None = None) -> int:
     """解析命令行参数，执行选定命令并返回其退出码。"""
 
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, OSError, ValueError):
+            pass
+
     try:
         arguments = list(sys.argv[1:] if argv is None else argv)
         parser = _make_parser()
