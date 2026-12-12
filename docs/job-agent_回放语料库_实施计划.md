@@ -255,3 +255,5 @@ flowchart TD
 
 序列回放机制骨架（2026-12-12）：已离线实现独立 `SEQUENCE_VERSION=1` 的有序帧引用与分类写签名转移表，旧 catalog v1 无需迁移；`ReplayDevice` 默认仍拒绝全部八种写操作，仅显式 `allow_virtual_transitions=True` 时按表推进内存帧并记录虚拟调用，未命中明确报错且不推进。新增 3 个序列加载测试方法、6 个虚拟设备测试方法全部使用临时目录中的纯合成 XML/最小 PNG，覆盖默认拒绝、转移后读取、未命中不推进、调用分类记录、零子进程/网络。当前新工作树无本机语料：`python -m unittest tests.replay.test_catalog -v` 为 13 passed / 1 skipped / 0 failed，虚拟设备专项为 6 passed / 0 skipped / 0 failed；`python scripts/replay_gate.py` 为 34 passed / 28 skipped / 0 failed（62 项，既有缺语料 skip，新增检查无 skip），不能视作满足“仅通用 dialog 缺帧 skip”的完整语料验收。未读取或复制真实语料，未操作设备、真实 LLM 或正式业务库；阶段 3 门槛仍未满足（缺连续真机序列），阶段 4 未读图/工作流离线预演未实施。
 
+未读图 target 单会话预演（2026-12-12）：新增 `tests.replay.test_unread_graph_replay`，用临时 SQLite（按 `database/schema.sql` 初始化）、临时 checkpoint、显式 Settings/Profile、合法固定 draft 决策适配器和合成聊天帧直接运行 `run_unread_graph(target_conversation=...)`。3 个测试场景覆盖未授权决定审计且零发送、授权时决定→回复预留→输入/发送 inflight→点击的持久化顺序与一次输入/一次发送、以及发送点击结果 unknown 后不重放；同时检查没有 filter/scan 调用，子进程/网络被拦截。定向测试为 3 passed / 0 skipped / 0 failed；日志出现图动作文件锁句柄 `ResourceWarning`，不影响断言结果。已将模块加入 `scripts/replay_gate.py` 回放子集。未覆盖真实连续序列、真实发送/删除、顶部三动作真实效果和批量筛选扫描；离线通过不构成实机验收。
+

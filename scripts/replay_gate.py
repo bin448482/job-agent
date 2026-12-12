@@ -19,6 +19,7 @@ REPLAY_MODULES = (
     "tests.replay.test_candidates_replay",
     "tests.replay.test_device_replay",
     "tests.replay.test_prescreen",
+    "tests.replay.test_unread_graph_replay",
 )
 
 
