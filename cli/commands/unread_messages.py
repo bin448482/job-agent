@@ -137,6 +137,7 @@ def unread_messages_command(args: Any) -> int:
             operation_id=operation_id,
             max_seconds=max_seconds,
             timeout_s=max(60.0, settings.default_timeout_s),
+            authorization_sources=getattr(args, "authorization_sources", {}),
         )
         result = run_unread_message_batch(
             ctx,

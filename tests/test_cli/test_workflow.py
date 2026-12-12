@@ -18,7 +18,7 @@ from actions.boss.messages import (
     conversation_identity,
 )
 from cli.commands.workflow import _format_result, workflow_command
-from cli.main import _make_parser, main
+from cli.main import _capture_authorization_sources, _make_parser, _resolve_authorization_defaults, main
 from config.settings import Settings
 from database.models import OperationRecord, WorkflowDecision
 from database.queries import (
@@ -2125,6 +2125,23 @@ class TestUnreadReplyCommand(unittest.TestCase):
             "--conversation", self.CONVERSATION, "--no-authorize-replies",
         ])
         self.assertFalse(disabled.authorize_replies)
+
+    def test_authorization_source_distinguishes_explicit_default_and_disabled(self):
+        """授权来源按原始开关区分用户显式开启、策略默认与关闭。"""
+
+        cases = (
+            ([], "policy_default"),
+            (["--authorize-replies"], "user_explicit"),
+            (["--no-authorize-replies"], "none"),
+        )
+        for flags, expected in cases:
+            with self.subTest(flags=flags):
+                argv = ["workflow", "unread-reply", "--serial", "synthetic",
+                        "--conversation", self.CONVERSATION, *flags]
+                args = _make_parser().parse_args(argv)
+                _resolve_authorization_defaults(args)
+                _capture_authorization_sources(args, argv)
+                self.assertEqual(args.authorization_sources["replies"], expected)
 
     def test_omitted_authorization_allows_single_conversation_reply(self):
         """单会话入口未显式给出授权时按默认开启把 True 透传给编排入口。"""

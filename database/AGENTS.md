@@ -2,6 +2,8 @@
 
 2026-12-12 无公司会话职位层身份：`boss_conversation_key` 新增可选 `job` 参数，身份层级为有公司 `boss:contact:`（公司+联系人）、无公司有职位 `boss:jobcontact:`（联系人+职位）、再缺职位 `boss:message:`（联系人+预览哈希）；`has_pending_followup_for_ref` 精确匹配同步传职位。`ux_hr_conversations_identity` 部分唯一索引仍只约束有公司行，职位层靠确定性键派生与登记时存在性检查防重。离线合成回归通过，未迁移正式库、未实机。
 
+2026-12-12 数据库结构第二批：断点主体键改存会话/观察键，无业务主体时使用 `operation`；视觉审核主体键使用帧证据引用；新增 `authorization_source`；`jobs` 删除三个死列，职位复用改依赖列表别名/可见身份。迁移重建两表并保留别名/发现外键，只在临时库验证，未访问真实库。
+
 2026-12-12 数据库结构第一批：下线 `vw_pending_conversations` 和对应查询/CLI；`operation_records.error_detail` 改名为 `run_detail`；新 schema 移除 `hr_conversations` 内联 `UNIQUE(platform, contact_name, job_id)`，保留部分唯一索引 `ux_hr_conversations_identity`。`migrate_database.py --apply` 对既有库执行列改名、会话表重建、索引/视图恢复与校验；仅在临时库验证，未访问真实库。
 
 2026-12-12 会话身份唯一索引：schema 新增 `ux_hr_conversations_identity`（platform + 联系人 + company，仅非空公司行），与身份规则一致；旧 `UNIQUE(platform, contact_name, job_id)` 已由本轮迁移清理。
@@ -26,9 +28,9 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 
 ## 当前结构
 
-- `models.py`：7 个核心实体的 dataclass 与序列化方法；`LOCAL_TZ`/`now_local()`/`now_local_iso()` 提供全库统一的 +08:00 时钟。
+- `models.py`：7 个核心实体的 dataclass 与序列化方法；职位模型不含死列，工作流决定包含 `authorization_source`；`LOCAL_TZ`/`now_local()`/`now_local_iso()` 提供全库统一的 +08:00 时钟。
 - `queries.py`：连接、事务、模型 CRUD、职位与 `vw_operation_summary` 查询；不再提供历史 pending 会话视图查询。另含只读 Inbox 查询 `list_inbox_items`、`get_inbox_item`、`pending_followups_for_conversation`、`has_pending_followup_for_ref`，以七表现有记录推导状态并分离列表/详情正文投影；`open_db(create=False)` 通过 SQLite `mode=rw` 只打开已存在文件。
-- `schema.sql`：7 张表和 1 个视图的 SQLite DDL；时间列默认 `+08:00` ISO-8601；`operation_records.run_detail` 保存运行明细；`workflow_decisions.subject_type` 允许 `capture`，供独立聊天快照记录使用。
+- `schema.sql`：7 张表和 1 个视图的 SQLite DDL；时间列默认 `+08:00` ISO-8601；`operation_records.run_detail` 保存运行明细；`workflow_decisions` 支持 conversation/job/message/capture/operation 主体和授权来源枚举。
 - `__init__.py`：公共模型与函数导出。
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：转引本文件。
@@ -39,9 +41,9 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 
 ## 已知限制
 
-`workflow_decisions.subject_key` 按设计是动态关联，数据库不会对其执行跨表外键校验；JSON 字段也由调用方负责验证。`subject_type=capture` 是本轮新增的 CHECK 枚举值；用旧 schema 建立的既有业务库不会自动迁移，未读工作流到达设备动作前会停止（底层原因码 `hr_capture_schema_unsupported`），需先按新 schema 重建或迁移 `workflow_decisions` 约束。
+`workflow_decisions.subject_key` 按设计是动态关联，数据库不会对其执行跨表外键校验；JSON 字段也由调用方负责验证。旧主体键、授权来源和职位死列需通过 `scripts/migrate_database.py --apply` 迁移；第二批只在临时库验证，未访问真实业务库。
 
-时间默认值改成 +08:00 后，旧库中由 `CURRENT_TIMESTAMP` 写入的空格格式记录不会自动改变；未执行 `scripts/migrate_database.py --apply` 前，同一列可能同时存在旧格式与 `+08:00`，跨格式字符串比较或 `ORDER BY` 仍可能错序。`ux_hr_conversations_identity` 只约束有公司行，无公司身份仍由确定性键和应用层存在性检查保证。旧 `error_detail` 与旧会话唯一约束需通过 `scripts/migrate_database.py --apply` 迁移；历史 `vw_pending_conversations` 查询已下线。`workflow_decisions.authorized` 只表示该条决定被显式授权，CLI 默认执行不会回填；判断动作是否真的执行应看 `action_taken`/`action_result`。
+时间默认值改成 +08:00 后，旧库中由 `CURRENT_TIMESTAMP` 写入的空格格式记录不会自动改变；未迁移前同一列可能混存格式。`ux_hr_conversations_identity` 只约束有公司行，无公司身份仍由确定性键和应用层存在性检查保证。历史授权来源按 `authorized`/`action_taken` 启发式回填，不能证明真实命令行输入来源；新 CLI 工作流已将显式开启、策略默认和关闭来源透传至对应记录点。
 
 ## 同步维护要求
 

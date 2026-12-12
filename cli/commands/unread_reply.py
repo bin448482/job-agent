@@ -124,6 +124,7 @@ def unread_reply_command(args: Any) -> int:
             operation_id=operation_id,
             max_seconds=max_seconds,
             timeout_s=max(60.0, settings.default_timeout_s),
+            authorization_sources=getattr(args, "authorization_sources", {}),
         )
         conversation_key = _resolve_conversation_key(connection, conversation.strip())
         if conversation_key is None:

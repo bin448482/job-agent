@@ -295,6 +295,33 @@ def _resolve_authorization_defaults(args: argparse.Namespace) -> None:
             setattr(args, attribute, True)
 
 
+def _capture_authorization_sources(args: argparse.Namespace, argv: Sequence[str]) -> None:
+    """记录授权开关的显式来源；默认值和显式关闭都不伪装成用户授权。"""
+
+    flags = {
+        "authorize_replies": "replies",
+        "authorize_resume": "resume",
+        "authorize_wechat": "wechat",
+        "authorize_phone": "phone",
+        "authorize_delete_rejected": "delete_rejected",
+    }
+    sources = {}
+    for flag, key in flags.items():
+        enabled_flag = f"--{flag.replace('_', '-')}"
+        disabled_flag = f"--no-{flag.replace('_', '-')}"
+        explicit = enabled_flag in argv or disabled_flag in argv
+        enabled = getattr(args, flag, None)
+        if explicit:
+            sources[key] = "user_explicit" if enabled is True else "none"
+        else:
+            sources[key] = "policy_default" if enabled is True else "none"
+    if getattr(args, "workflow_id", None) == "new-jobs":
+        sources["job_send"] = "policy_default"
+    if getattr(args, "command", None) == "inbox" and getattr(args, "subcommand", None) in {"reply", "dismiss"}:
+        sources["inbox_reply"] = "user_explicit"
+    args.authorization_sources = sources
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """解析命令行参数，执行选定命令并返回其退出码。"""
 
@@ -307,6 +334,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if any(argument in {"-h", "--help"} for argument in arguments):
             parser.parse_args(arguments)
         args = parser.parse_args(arguments)
+        _capture_authorization_sources(args, arguments)
         if args.command == "workflow" and getattr(args, "workflow_id", None) == "cleanup":
             from .commands.cleanup import (
                 cleanup_argument_error,
@@ -434,6 +462,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parser.parse_args(arguments)
         args.settings = settings
         _resolve_authorization_defaults(args)
+        _capture_authorization_sources(args, arguments)
 
         if args.command == "doctor":
             return doctor_command(args)

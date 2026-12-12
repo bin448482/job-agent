@@ -62,20 +62,17 @@ class Job(ModelMixin):
 
     TABLE_NAME: ClassVar[str] = "jobs"
     PRIMARY_KEY: ClassVar[str] = "id"
-    BOOL_FIELDS: ClassVar[frozenset[str]] = frozenset({"detail_complete"})
+    BOOL_FIELDS: ClassVar[frozenset[str]] = frozenset()
 
     id: int | None = None
     dedupe_key: str | None = None
     platform: str | None = None
-    platform_job_id: str | None = None
     title: str | None = None
     salary: str | None = None
     company: str | None = None
     location: str | None = None
     recruiter: str | None = None
     detail_text: str | None = None
-    detail_complete: bool = False
-    source_item: str | None = None
     first_seen_at: str = ""
     last_seen_at: str = ""
     last_opened_at: str | None = None
@@ -197,6 +194,7 @@ class WorkflowDecision(ModelMixin):
     subject_key: str | None = None
     decision_value: str | None = None
     authorized: bool = False
+    authorization_source: str = "none"
     authorization_note: str | None = None
     action_taken: bool = False
     action_result: str | None = None

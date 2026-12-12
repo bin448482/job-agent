@@ -590,6 +590,7 @@ def reserve_graph_action(
             subject_key=subject_key,
             decision_value=encoded,
             authorized=False,
+            authorization_source="none",
             authorization_note="graph_action_reserved",
             action_taken=False,
             action_result="pending",
@@ -1009,6 +1010,7 @@ def save_rejected_delete(
                 subject_key=conversation_key,
                 decision_value=_record_json(value),
                 authorized=authorized,
+                authorization_source=ctx.authorization_source("delete_rejected", authorized),
                 authorization_note=(
                     "rejected_delete_authorized" if authorized
                     else "rejected_delete_not_authorized"
@@ -1126,6 +1128,7 @@ def reserve_message_cleanup(
             subject_key=subject_key,
             decision_value=encoded,
             authorized=False,
+            authorization_source="none",
             authorization_note="message_cleanup_reserved",
             action_taken=False,
             action_result="pending",
@@ -1258,7 +1261,11 @@ def save_unread_checkpoint(
         raise RecordError("hr_checkpoint_state_invalid")
     if not isinstance(checkpoint, dict):
         raise RecordError("hr_checkpoint_invalid")
-    operation_key = _validate_record_key(ctx.operation_id, "hr_checkpoint_operation_invalid")
+    subject_type = "conversation" if checkpoint.get("conversation_key") or checkpoint.get("observation_key") else "operation"
+    subject_key = _validate_record_key(
+        checkpoint.get("conversation_key") or checkpoint.get("observation_key") or ctx.operation_id,
+        "hr_checkpoint_subject_invalid",
+    )
     payload = dict(checkpoint)
     payload["version"] = _HR_RECORD_VERSION
     payload["state"] = state
@@ -1271,32 +1278,33 @@ def save_unread_checkpoint(
             ctx.connection.execute(
                 """UPDATE workflow_decisions SET action_result = 'superseded', updated_at = ?
                    WHERE workflow_id = ? AND decision_type = 'unread_checkpoint'
-                     AND subject_type = 'conversation' AND action_result = 'open'
+                     AND subject_type IN ('conversation', 'operation') AND action_result = 'open'
                      AND operation_id <> ?""",
                 (now, HR_WORKFLOW_ID, ctx.operation_id),
             )
             existing = ctx.connection.execute(
                 """SELECT id FROM workflow_decisions
                    WHERE operation_id = ? AND workflow_id = ?
-                     AND decision_type = 'unread_checkpoint' AND subject_type = 'conversation'
-                     AND subject_key = ?""",
-                (ctx.operation_id, HR_WORKFLOW_ID, operation_key),
+                     AND decision_type = 'unread_checkpoint'""",
+                (ctx.operation_id, HR_WORKFLOW_ID),
             ).fetchone()
             if existing is not None:
                 ctx.connection.execute(
-                    """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, updated_at = ?
+                    """UPDATE workflow_decisions SET subject_type = ?, subject_key = ?,
+                         decision_value = ?, action_result = ?, updated_at = ?
                        WHERE id = ? AND operation_id = ?""",
-                    (encoded, state, now, existing["id"], ctx.operation_id),
+                    (subject_type, subject_key, encoded, state, now, existing["id"], ctx.operation_id),
                 )
                 return int(existing["id"])
             record = WorkflowDecision(
                 operation_id=ctx.operation_id,
                 workflow_id=HR_WORKFLOW_ID,
                 decision_type="unread_checkpoint",
-                subject_type="conversation",
-                subject_key=operation_key,
+                subject_type=subject_type,
+                subject_key=subject_key,
                 decision_value=encoded,
                 authorized=False,
+                authorization_source="none",
                 authorization_note="unread_workflow_checkpoint",
                 action_taken=False,
                 action_result=state,
@@ -1358,9 +1366,8 @@ def resolve_unread_checkpoint(ctx: RunContext, *, reason: str | None = None) -> 
             row = ctx.connection.execute(
                 """SELECT id, decision_value FROM workflow_decisions
                    WHERE operation_id = ? AND workflow_id = ?
-                     AND decision_type = 'unread_checkpoint' AND subject_type = 'conversation'
-                     AND subject_key = ?""",
-                (ctx.operation_id, HR_WORKFLOW_ID, ctx.operation_id),
+                     AND decision_type = 'unread_checkpoint'""",
+                (ctx.operation_id, HR_WORKFLOW_ID),
             ).fetchone()
             if row is None:
                 return
@@ -1557,6 +1564,7 @@ def save_unread_observation(
                 "observation": observation,
             }),
             authorized=True,
+            authorization_source="none",
             authorization_note="unread_conversation_discovered",
             action_taken=False,
             action_result="pending",
@@ -1781,6 +1789,7 @@ def save_hr_capture(
             subject_key=capture_key,
             decision_value=encoded,
             authorized=False,
+            authorization_source="none",
             authorization_note="unread_chat_snapshot",
             action_taken=False,
             action_result=result,
@@ -1944,20 +1953,33 @@ def save_visual_review(
     capture_ref = _validate_record_key(capture_ref, "visual_review_ref_invalid")
     if not isinstance(payload, dict):
         raise RecordError("visual_review_payload_invalid")
+    frames = payload.get("frames")
+    frame_ref = None
+    if isinstance(frames, list) and frames:
+        first = frames[0]
+        if isinstance(first, (list, tuple)) and len(first) > 1 and isinstance(first[1], str):
+            frame_ref = first[1]
+    frame_ref = _validate_record_key(frame_ref, "visual_review_frame_ref_invalid")
+    stored_payload = {**payload, "capture_ref": capture_ref}
     now = ctx.now_local()
     value = _record_json({
         "version": _HR_RECORD_VERSION,
         "state": "reviewed",
-        **payload,
+        **stored_payload,
     })
     with transaction(ctx.connection):
         _hr_operation_platform(ctx)
-        existing = ctx.connection.execute(
-            """SELECT id FROM workflow_decisions
+        existing = None
+        for row in ctx.connection.execute(
+            """SELECT id, decision_value FROM workflow_decisions
                WHERE operation_id = ? AND workflow_id = ? AND decision_type = 'visual_review'
-                 AND subject_type = 'capture' AND subject_key = ?""",
-            (ctx.operation_id, HR_WORKFLOW_ID, capture_ref),
-        ).fetchone()
+                 ORDER BY id""",
+            (ctx.operation_id, HR_WORKFLOW_ID),
+        ):
+            prior = _decode_record_json(row["decision_value"])
+            if prior.get("capture_ref") == capture_ref:
+                existing = row
+                break
         if existing is not None:
             ctx.connection.execute(
                 """UPDATE workflow_decisions SET decision_value = ?, action_result = ?, updated_at = ?
@@ -1970,9 +1992,10 @@ def save_visual_review(
             workflow_id=HR_WORKFLOW_ID,
             decision_type="visual_review",
             subject_type="capture",
-            subject_key=capture_ref,
+            subject_key=frame_ref,
             decision_value=value,
             authorized=False,
+            authorization_source="none",
             authorization_note="visual_review_observation",
             action_taken=False,
             action_result="reviewed",
@@ -1998,7 +2021,7 @@ def visual_review_records(
     records: list[dict[str, Any]] = []
     for row in rows:
         payload = _decode_record_json(row["decision_value"])
-        payload["capture_ref"] = row["subject_key"]
+        payload.setdefault("capture_ref", row["subject_key"])
         records.append(payload)
     return records
 
@@ -2090,6 +2113,7 @@ def save_hr_followup(ctx: RunContext, message_key: str, task: dict[str, Any]) ->
             subject_key=message_key,
             decision_value=encoded,
             authorized=False,
+            authorization_source="none",
             authorization_note="human_task_requires_review",
             action_taken=False,
             action_result="pending",
@@ -2165,7 +2189,7 @@ def save_unknown_action_followup(
         record = WorkflowDecision(
             operation_id=ctx.operation_id, workflow_id=HR_WORKFLOW_ID,
             decision_type="hr_followup", subject_type="message", subject_key=message_key,
-            decision_value=_record_json(payload), authorized=False,
+            decision_value=_record_json(payload), authorized=False, authorization_source="none",
             authorization_note="unknown_action_requires_review", action_taken=False,
             action_result="pending", created_at=now, updated_at=now,
         )
@@ -2322,6 +2346,12 @@ def resolve_hr_followup(
         _hr_operation_platform(ctx)
         row = _hr_followup_for_update(conn, decision_id)
         changed = _followup_transition(conn, row, result=result, now=now, audit={"note": note})
+        if changed:
+            conn.execute(
+                """UPDATE workflow_decisions SET authorized = 1, authorization_source = ?, updated_at = ?
+                   WHERE id = ?""",
+                (ctx.authorization_source("inbox_reply", True), now, decision_id),
+            )
         if changed and external_outbound_keys is not None:
             payload = _decode_record_json(conn.execute(
                 "SELECT decision_value FROM workflow_decisions WHERE id = ?", (decision_id,),
@@ -2479,6 +2509,7 @@ def reserve_hr_followup_reply(
             subject_key=message_key,
             decision_value=_record_json(payload),
             authorized=True,
+            authorization_source=ctx.authorization_source("inbox_reply", True),
             authorization_note="user_requested_hr_followup_reply",
             action_taken=False,
             action_result="pending",
@@ -2842,6 +2873,7 @@ def save_hr_decision(
             subject_key=message_key,
             decision_value=encoded,
             authorized=decision.authorized,
+            authorization_source=ctx.authorization_source("replies", decision.authorized),
             authorization_note="user_confirmed_hr_intent_and_reply" if decision.authorized else "hr_decision_not_authorized",
             action_taken=False,
             action_result="not_performed",
@@ -2918,6 +2950,7 @@ def reserve_hr_reply(
             subject_key=message_key,
             decision_value=_record_json(payload),
             authorized=True,
+            authorization_source=ctx.authorization_source("replies", True),
             authorization_note="user_confirmed_hr_reply_reserved",
             action_taken=False,
             action_result="pending",
@@ -3225,8 +3258,8 @@ def _resolve_job_id(
     candidates: list[sqlite3.Row] = []
     if stable_id:
         candidates = conn.execute(
-            "SELECT * FROM jobs WHERE platform = 'boss' AND platform_job_id = ?",
-            (stable_id,),
+            "SELECT * FROM jobs WHERE platform = 'boss' AND dedupe_key = ?",
+            (f"boss:platform:{stable_id}",),
         ).fetchall()
         if len(candidates) > 1:
             raise RecordError("job_identity_ambiguous")
@@ -3242,9 +3275,11 @@ def _resolve_job_id(
             and _normalized(row["listing_company"]) == _normalized(values["company"])
         ]
         if stable_id:
+            stable_key = f"boss:platform:{stable_id}"
             matching_aliases = [
                 row for row in matching_aliases
-                if row["platform_job_id"] in {None, stable_id}
+                if not str(row["dedupe_key"]).startswith("boss:platform:")
+                or row["dedupe_key"] == stable_key
             ]
         if matching_aliases:
             recruiter = _normalized(values["recruiter"])
@@ -3286,27 +3321,22 @@ def _resolve_job_id(
         job_id = int(candidates[0]["id"])
         conn.execute(
             """UPDATE jobs SET last_seen_at = ?,
-               platform_job_id = COALESCE(platform_job_id, ?), source_item = 'new_notice',
                salary = COALESCE(?, salary), location = COALESCE(?, location),
                recruiter = COALESCE(?, recruiter), updated_at = ? WHERE id = ?""",
-            (now, stable_id, values["salary"], values["location"], values["recruiter"], now, job_id),
+            (now, values["salary"], values["location"], values["recruiter"], now, job_id),
         )
         return job_id, False
 
     identity_key = _identity_key(values)
     dedupe_key = f"boss:platform:{stable_id}" if stable_id else f"boss:identity:{identity_key}"
-    source_item = "new_notice"
     job = Job(
         dedupe_key=dedupe_key,
         platform="boss",
-        platform_job_id=stable_id,
         title=values["title"],
         company=values["company"],
         salary=values["salary"],
         location=values["location"],
         recruiter=values["recruiter"],
-        detail_complete=False,
-        source_item=source_item,
         first_seen_at=now,
         last_seen_at=now,
     )
@@ -3403,7 +3433,7 @@ def save_job_detail(
     with transaction(ctx.connection):
         result = ctx.connection.execute(
             """UPDATE jobs SET title = ?, company = ?, salary = ?, location = ?, recruiter = ?,
-               detail_text = ?, detail_complete = 0, last_opened_at = ?, last_seen_at = ?, updated_at = ?
+               detail_text = ?, last_opened_at = ?, last_seen_at = ?, updated_at = ?
                WHERE id = ? AND platform = 'boss'""",
             (
                 ref.title, ref.company, detail.salary, detail.location, ref.recruiter,
@@ -3449,6 +3479,7 @@ def create_decision(
             subject_key=str(job_id),
             decision_value=decision_value,
             authorized=True,
+            authorization_source=ctx.authorization_source("job_send", True),
             authorization_note="user_requested_new_job_batch",
             action_taken=False,
             action_result="pending",
@@ -3617,7 +3648,7 @@ def cleanup_unconfirmed_observations(
         insert_model(conn, WorkflowDecision(
             operation_id=ctx.operation_id, workflow_id=WORKFLOW_ID,
             decision_type='unconfirmed_observation_cleanup', subject_type='conversation', subject_key=conversation_key,
-            decision_value=json.dumps(audit), authorized=True,
+            decision_value=json.dumps(audit), authorized=True, authorization_source="user_explicit",
             authorization_note='user_requested_official_database_cleanup_after_backup',
             action_taken=bool(candidate_ids or duplicate_ids), action_result='performed',
             action_at=now, created_at=now, updated_at=now,
@@ -3648,7 +3679,8 @@ def reconcile_unsent_conversation(ctx: RunContext, previous_operation_id: str, j
         insert_model(conn, WorkflowDecision(
             operation_id=previous_operation_id, workflow_id=WORKFLOW_ID,
             decision_type='conversation_resume_no_send', subject_type='job', subject_key=str(job_id),
-            decision_value=json.dumps(audit), authorized=True, authorization_note='user_authorized_current_chat_resume_and_audit',
+            decision_value=json.dumps(audit), authorized=True, authorization_source="user_explicit",
+            authorization_note='user_authorized_current_chat_resume_and_audit',
             action_taken=False, action_result='performed', action_at=now, created_at=now, updated_at=now))
     return {'unconfirmed_candidates': candidates, 'duplicate_observations': max(0, len(discoveries)-1)}
 
@@ -3671,7 +3703,8 @@ def reconcile_input_only_attempt(ctx: RunContext, previous_operation_id: str, jo
             decision_value=json.dumps({'original_decision_id':row['id'], 'original_action_result':row['action_result'],
                                        'original_action_taken':row['action_taken'], 'evidence':evidence_path,
                                        'send_dispatched':False, 'resumed_in':ctx.operation_id}),
-            authorized=True, authorization_note='user_verified_no_send_and_authorized_current_chat_input_retry',
+            authorized=True, authorization_source="user_explicit",
+            authorization_note='user_verified_no_send_and_authorized_current_chat_input_retry',
             action_taken=False, action_result='performed', action_at=now, created_at=now, updated_at=now))
         conn.execute("UPDATE workflow_decisions SET action_result='failed',action_taken=0,updated_at=? WHERE id=?",(now,row['id']))
         conn.execute("""UPDATE operation_records SET final_status='completed',final_reason='audited_input_only_no_send',ended_at=?,
@@ -3707,6 +3740,7 @@ def save_sent_greeting(
             subject_key=str(job_id),
             decision_value="verified_outbound_message",
             authorized=True,
+            authorization_source=ctx.authorization_source("job_send", True),
             authorization_note="user_requested_new_job_batch",
             action_taken=True,
             action_result="performed",

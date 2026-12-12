@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 import sqlite3
+from typing import Mapping
 
 from database.models import now_local_iso
 
@@ -18,6 +19,15 @@ class RunContext:
     max_seconds: int
     timeout_s: float = 45.0
     started_monotonic: float = field(default_factory=time.monotonic)
+    authorization_sources: Mapping[str, str] = field(default_factory=dict)
+
+    def authorization_source(self, name: str, authorized: bool) -> str:
+        """按 CLI 授权快照返回审计来源；未知来源不推断为用户授权。"""
+
+        if not authorized:
+            return "none"
+        source = self.authorization_sources.get(name, "none")
+        return source if source in {"user_explicit", "policy_default"} else "none"
 
     def remaining_seconds(self) -> float:
         """返回本次操作剩余总预算，预算耗尽时返回零。"""
