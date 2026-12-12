@@ -84,10 +84,10 @@ def _read_chat_without_identity_block(
     ctx: RunContext, actions: BossActions, ref: ConversationRef, *,
     recovery: UnreadRecovery | None, stage: str,
 ) -> Any:
-    """读取目标聊天；仅身份不可读时退回普通读取，其它错误保持原样。
+    """读取目标聊天；仅身份不可读/不一致时退回普通读取，其它错误保持原样。
 
-    用户已确认：聊天页头部读不出联系人/公司时仍按正常流程处理该会话，
-    不再追加身份拦截；错会话（identity_mismatch）与可能有副作用的失败仍上抛。
+    用户已确认：聊天页头部读不出或读到的联系人与公司同列表不一致时，仍按正常
+    流程处理该会话，不再追加身份拦截；可能有副作用的失败仍上抛。
     """
 
     try:
@@ -97,7 +97,8 @@ def _read_chat_without_identity_block(
             expected_page=PageKind.CHAT, recovery=recovery, stage=stage,
         )
     except BossActionError as error:
-        if error.reason != "identity_unavailable" or error.effect_may_have_occurred:
+        if (error.reason not in {"identity_unavailable", "identity_mismatch"}
+                or error.effect_may_have_occurred):
             raise
         return _call_with_recovery(
             lambda: actions.read_conversation(timeout_s=_timeout(ctx)),

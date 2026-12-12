@@ -3220,10 +3220,10 @@ class UnreadReplyEntryTests(unittest.TestCase):
         actions.scroll_conversation.assert_not_called()
 
     def test_target_capture_reopens_from_messages_after_chat_identity_failure(self):
-        """身份不可读时退回普通读取；其余可回退错误仍先返回列表再打开。"""
+        """身份不可读/不一致时退回普通读取；页面类可回退错误仍先返回列表再打开。"""
 
         for reason in (
-            "identity_mismatch", "unsupported_page", "invalid_page",
+            "unsupported_page", "invalid_page",
         ):
             with self.subTest(reason=reason):
                 ctx, row, view, actions = self._capture_fixture(PageKind.CHAT)
@@ -3246,22 +3246,24 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 ])
 
     def test_target_capture_continues_without_identity_when_header_unreadable(self):
-        """聊天头身份不可读时不拦截该会话，直接按普通读取继续处理。"""
+        """聊天头身份不可读或与列表不一致时不拦截该会话，直接按普通读取继续处理。"""
 
-        ctx, row, view, actions = self._capture_fixture(PageKind.CHAT)
-        actions.read_conversation.side_effect = [BossActionError(
-            reason="identity_unavailable", page=PageState(kind=PageKind.CHAT), trace_id=None,
-            operation_id=ctx.operation_id, effect_may_have_occurred=False,
-        ), view]
+        for reason in ("identity_unavailable", "identity_mismatch"):
+            with self.subTest(reason=reason):
+                ctx, row, view, actions = self._capture_fixture(PageKind.CHAT)
+                actions.read_conversation.side_effect = [BossActionError(
+                    reason=reason, page=PageState(kind=PageKind.CHAT), trace_id=None,
+                    operation_id=ctx.operation_id, effect_may_have_occurred=False,
+                ), view]
 
-        opened = unread_capture.begin_capture_unread(
-            ctx, actions, row, allow_read=True, include_history=False,
-        )
+                opened = unread_capture.begin_capture_unread(
+                    ctx, actions, row, allow_read=True, include_history=False,
+                )
 
-        self.assertIs(opened["view"], view)
-        actions.return_to.assert_not_called()
-        actions.open_conversation.assert_not_called()
-        self.assertEqual(actions.read_conversation.call_count, 2)
+                self.assertIs(opened["view"], view)
+                actions.return_to.assert_not_called()
+                actions.open_conversation.assert_not_called()
+                self.assertEqual(actions.read_conversation.call_count, 2)
 
     def test_target_capture_does_not_reopen_after_read_error_with_possible_effect(self):
         """读取错误可能已产生副作用时原样上抛，不返回列表或重开。"""

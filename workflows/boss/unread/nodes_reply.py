@@ -263,8 +263,8 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                 timeout_s=_timeout(self.r.ctx),
                 resume_verified_draft=resume_existing,
                 before_send=before_send,
-                # 不再重读上下文，发送动作仍核验目标聊天身份。
-                verify_identity=True,
+                # 不再重读上下文，也不按列表/聊天页身份拦截发送（用户已接受风险）。
+                verify_identity=False,
                 on_input_verified=input_verified,
             )
         except BossActionError as error:
