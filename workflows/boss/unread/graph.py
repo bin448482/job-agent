@@ -144,13 +144,20 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
         "resume_action": "resume_action", "recover": "recover", "finalize": "finalize",
     })
     builder.add_conditional_edges("resume_action", lambda s: _route_after_action(s, "resume"), {
-        "wechat_action": "wechat_action", "finalize": "finalize",
+        "wechat_action": "wechat_action",
+        "finish_conversation": "finish_conversation",
+        "finalize": "finalize",
     })
     builder.add_conditional_edges("wechat_action", lambda s: _route_after_action(s, "wechat"), {
-        "phone_action": "phone_action", "finalize": "finalize",
+        "phone_action": "phone_action",
+        "finish_conversation": "finish_conversation",
+        "finalize": "finalize",
     })
     builder.add_conditional_edges("phone_action", lambda s: _route_after_action(s, "phone"), {
-        "confirm_top_entries": "confirm_top_entries", "reply": "reply", "finalize": "finalize",
+        "confirm_top_entries": "confirm_top_entries",
+        "reply": "reply",
+        "finish_conversation": "finish_conversation",
+        "finalize": "finalize",
     })
     builder.add_conditional_edges("confirm_top_entries", _route_after_top_confirm, {
         "reply": "reply", "recover": "recover", "finalize": "finalize",
