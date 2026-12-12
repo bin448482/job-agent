@@ -25,7 +25,7 @@
 - `test_candidates_replay.py`：筛选面板、弹窗候选、清理目标行与确认框结构；缺失域以 `zero_strict_fixture` skip 报告。
 - `device.py`：实现全部 13 个 `Device` 成员的默认只读替身；8 个写方法默认抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）。仅显式 `allow_virtual_transitions=True` 配合已校验序列时推进内存帧；未命中报 `replay_transition_missing`，不推进。不继承 `AndroidAdbDevice`、不起子进程、不联网。
 - `test_device_replay.py`：既有真实帧读动作/写拒绝覆盖；新增 `VirtualReplayDeviceTests` 的自包含合成回归覆盖八种默认拒绝/虚拟转移、新帧读取、失败不推进、分类签名、调用记录与子进程/网络零派发。
-- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。保留 target 三场景；批量不传 target，新增一个参数化方法（四场景：原筛选状态 × 回复授权），覆盖筛选面板/选中/确认、跳过已读行、单会话上限返回列表、恢复或保留筛选、授权单次输入发送/未授权零发送及计数。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
+- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。覆盖 target 与批量筛选/扫描/回复、三入口简历→微信→电话→回复的点击/确认和授权、顶部 unknown 续跑不重放、拒绝删除授权门、B4 performed/not_performed/unknown、身份歧义跳过及本地记录保留。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
 
 ## 接口与约定
 

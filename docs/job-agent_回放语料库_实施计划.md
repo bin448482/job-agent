@@ -265,3 +265,8 @@ flowchart TD
 - 实际命令：`python -m unittest tests.replay.test_unread_graph_replay -v` 为 **4 个方法通过（3 个 target 场景 + 4 个批量参数场景），0 skipped / 0 failed**；`python scripts/replay_gate.py` 为 **66 executed / 38 passed / 28 skipped / 0 failed**，退出码 0；`git diff --check` 无输出。既有图动作文件锁句柄 `ResourceWarning` 仍出现，不在本任务允许修改的生产代码范围。
 - 当前新工作树缺 catalog，28 项为既有缺语料检查的 skip，新增方法及四个参数场景无 skip；因此本次门禁覆盖仍不完整，**未满足“仅既有 1 项 dialog skip”的完整语料验收条件**。不为减少 skip 复制真实语料或修改既有跳过合同。仍未覆盖同批连续处理多个会话、已答去重、真实连续取证序列、实机、顶部三动作与拒绝删除；九宫格签名无法验证同区域内不同控件，合成筛选帧不代表真实应用筛选结果，离线通过不构成真实发送/删除或工作流实机通过。
 
+未读图顶部动作与拒绝删除预演（2026-12-12）：在同一测试模块新增 5 个方法，使用合成 XML 与虚拟序列运行正式未读图及 B4 动作 facade。覆盖简历→微信→电话→回复顺序、每项点击/确认一次与授权关闭零动作、顶部点击 unknown 后换 operation 续跑不重放；拒绝删除覆盖未授权仅审计、唯一行 performed（长按/菜单/确认各一次且本地会话和消息仍在）、行坐标缺失的 not_performed、unknown 后续跑不再次长按/确认，以及重复身份行 `skipped_identity_unresolved` 零删除。虚拟设备逐项记录全部写尝试并断言完整写签名序列；子进程、网络被拦截，数据库和 checkpoint 均位于临时目录。
+
+- 实际命令：`python -m unittest tests.replay.test_unread_graph_replay -v` 为 **9 passed / 0 skipped / 0 failed**；`python scripts/replay_gate.py` 为 **71 executed / 28 skipped / 0 failed**，退出码 0；`git diff --check` 无输出。门禁的 28 项是缺少本机 catalog/真实语料导致的既有 skip，因此仍不满足“仅 1 项 dialog skip”的完整数据验收口径；未读取、复制或增加真实语料。
+- 新增预演不构成真实发送、真实删除或实机验收。未覆盖真实语料、真实模型或设备；图动作文件锁句柄 `ResourceWarning` 仍由既有生产代码发出，本任务未改生产目录。
+
