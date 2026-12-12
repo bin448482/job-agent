@@ -22,7 +22,7 @@
 - `test_database/`：当前数据库回归入口 test_database.py，覆盖 +08:00 时间/旧库写入/迁移、Inbox pending 投影、operation 计数回填，以及 pending 视图下线、run_detail 改名、会话唯一约束重建与迁移幂等；不对真实库运行。
 - `test_workflows/`：既有工作流合成检查，当前根 discovery 不递归该无 __init__.py 的目录，必须另行运行专项；本任务不改该目录。覆盖检查点终态回收/开放保留、预演/幂等、恢复/并行/薪资/发送等合同。
 - `support/`：共享假设备、XML 与工厂（__init__.py/fakes.py/xml.py/factories.py），只组织合成输入。
-- `replay/`：catalog/构建器/ReplayDevice/预筛与四域回放；代码长期提交，语料/catalog 留本机忽略目录。严格帧标签须保留，缺语料显式 skip，skip 不计覆盖通过；详见其 AGENTS.md。
+- `replay/`：catalog/构建器/默认只读 ReplayDevice/预筛与四域回放；`sequence.py` 提供独立版本的帧序列加载与分类写签名转移，`sequence_fixtures.py` 提供纯合成九帧。显式启用虚拟模式才推进内存帧，`test_catalog.py` 与 `test_device_replay.py` 含不依赖 data 的序列合成回归；代码长期提交，真实语料/catalog 留本机忽略目录。严格帧标签须保留，既有缺语料 skip 不计覆盖通过；详见其 AGENTS.md。
 - `testdata/`：长期纯合成黄金数据及 AGENTS.md/CLAUDE.md；hr_reply_golden.json 覆盖意图/待办/披露/证据，resume_profile_golden.json 覆盖简历板块/排序/handling/transfer/转义。人物、机构、项目、奖项、数值和时间均须虚构。
 - `AGENTS.md`：本目录职责、文件索引、约束与验证入口。
 - `CLAUDE.md`：仅通过 @AGENTS.md 转引本指南。
@@ -40,6 +40,8 @@
 在仓库根运行 `python -m unittest discover -s tests -q`；工作流专项另运行 `python -m unittest discover -s tests/test_workflows -q`。独立模块可用 `python -m unittest tests.test_llm_resume_html -v` 等定向入口。历史方法数、参数场景数、实机观察和回放帧规模见 `../docs/_archive/agents/tests-history.md`，均不是当前测试计数或整体验收结论。
 
 合成 ADB/XML/mock 和回放全绿不能替代手机实机验收。新职位/未读/清理整体实机验收仍未完成；真实删除和底部 30 天以外历史未证明。只读回放、缺失语料 skip 和业务实机范围须分别报告，不把历史失败/通过数当当前结论。
+
+序列机制定向命令：`python -m unittest tests.replay.test_catalog.SequenceLoaderTests tests.replay.test_device_replay.VirtualReplayDeviceTests -v`；回放子集门禁：`python scripts/replay_gate.py`。新增序列检查不因缺语料 skip；所有写入只改变替身的当前帧，不调用 ADB、网络或正式数据库。只实现机制骨架，阶段 3 仍缺连续真机序列，阶段 4 未读图/工作流离线预演未实施。
 
 ## 工作流测试约定与同步维护
 

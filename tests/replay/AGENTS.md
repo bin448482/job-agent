@@ -2,7 +2,7 @@
 
 ## 目录职责
 
-本机回放语料测试：把 `data/acceptance/` 下的真实取证帧转成结构化 catalog，再用单帧解析与只读 `ReplayDevice` 做离线回归。属于**长期提交**的测试代码（不适用 `tests/AGENTS.md` 的临时测试约定）；真实语料与 catalog 只留本机忽略目录。回放通过不构成任何工作流实机验收结论。
+本机回放语料测试：把 `data/acceptance/` 下的真实取证帧转成结构化 catalog，再用单帧解析与默认只读 `ReplayDevice` 做离线回归；另有纯合成序列机制检查。属于**长期提交**的测试代码（不适用 `tests/AGENTS.md` 的临时测试约定）；真实语料与 catalog 只留本机忽略目录。回放通过不构成任何工作流实机验收结论。
 
 ## 当前结构
 
@@ -10,19 +10,21 @@
 - `CLAUDE.md`：仅转引本文件。
 - `__init__.py`：让根 discovery 递归发现本目录。
 - `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`。
+- `sequence.py`：独立版本 `SEQUENCE_VERSION=1` 的序列 JSON 加载/校验、`ReplaySequence` 与 `WriteSignature`；引用已加载 catalog 帧，不改变 catalog v1，不要求旧 catalog 迁移。
+- `sequence_fixtures.py`：在临时目录生成九份纯合成 XML/最小有效 PNG 和八种操作转移，供序列与虚拟设备检查共用，不依赖 `data/`。
 - `labels.py`：统一严格标签判据 `strict_label`——`confirmed`，或带 `llm_screened_audit_passed=True` 的 `llm_screened`。
 - `prescreen.py`：离线视觉预筛工具。分层抽样（messages/other 各 20，硬上限 60 次调用），提示词只要求页面类别枚举并禁止输出 OCR/身份/正文；响应严格校验为 `page_type`/`confidence`/`reason_code`；结构标签、模型标签与 `_classify_ui` 三方一致才写 `label_confidence=llm_screened` 与 `llm_screened_audit_passed=False`，并输出只含计数与 fixture ID 的报告。`--env-file` 可指向本机 `.env`。
 - `test_prescreen.py`：预筛的合成合同测试（三方一致、不一致、格式拒绝、绝不写 `audit_passed=True`），不联网。
 - `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。重建时对 `frame_id` 命中的旧帧保留标签白名单字段（`label_confidence`、`llm_screened_*`、`confirmed_audit_*`、`prescreen_attempted`），报告给出 `carried_over_labels` 与 `previous_catalog_ignored`。
-- `test_catalog.py`：loader 正负例与合成 producer 构建；语料缺失时类级 `skipUnless` 显式 skip。
+- `test_catalog.py`：loader 正负例与合成 producer 构建；`SequenceLoaderTests` 覆盖序列加载、顺序/帧引用/目标越界/签名类别/重复转移及不可读 JSON。只有既有本机语料类使用缺语料 skip，新增序列检查自包含且不 skip。
 - `jobs_fixtures.py`：识页与职位回放共用的 catalog 帧加载与 XML 读取。
 - `test_page_replay.py`：识页断言——严格标签断言 `_classify_ui` 类别，`inferred`/`other` 只断言返回 `PageState`，`parse_failed` 加 BOSS 前台时断言 `ValueError`。
 - `test_jobs_replay.py`：职位列表结构（卡片数、字段存在性、身份三态）与详情非滚动解析路径。
 - `conversation_fixtures.py`：会话与候选回放共用的帧加载。
 - `test_conversations_replay.py`：会话列表行结构与未读三态、聊天 `_view_from_xml` 的方向/类型/顺序结构。
 - `test_candidates_replay.py`：筛选面板、弹窗候选、清理目标行与确认框结构；缺失域以 `zero_strict_fixture` skip 报告。
-- `device.py`：只读固定帧 `ReplayDevice`，实现全部 13 个 `Device` 成员；8 个写方法抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）并记录调用，不继承 `AndroidAdbDevice`、不起子进程、不联网。
-- `test_device_replay.py`：读动作在真实帧上的覆盖、缺失帧的固定原因、写拒绝与零派发、不可回放帧原因。
+- `device.py`：实现全部 13 个 `Device` 成员的默认只读替身；8 个写方法默认抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）。仅显式 `allow_virtual_transitions=True` 配合已校验序列时推进内存帧；未命中报 `replay_transition_missing`，不推进。不继承 `AndroidAdbDevice`、不起子进程、不联网。
+- `test_device_replay.py`：既有真实帧读动作/写拒绝覆盖；新增 `VirtualReplayDeviceTests` 的自包含合成回归覆盖八种默认拒绝/虚拟转移、新帧读取、失败不推进、分类签名、调用记录与子进程/网络零派发。
 
 ## 接口与约定
 
@@ -30,6 +32,11 @@
 - 前台来源：cleanup 为 `<phase>-foreground.json`（含 `package/activity/page_kind`）；unread 为 `foreground.txt`（dumpsys 文本）；b1 无前台文件。
 - 尺寸：仅 b1 的 `op-*-attemptN.json` 含 `screen_size`；cleanup/unread 无记录时按 `metadata_missing` 标不可回放。
 - 不从不明确文件名推断配对，不猜尺寸，不把 `inferred` 当严格期望。
+- 序列 JSON 只含 `version`、非空且不重复的有序 `frame_ids`、`transitions`；每条转移为 `from_frame`、`signature`、`to_frame`，来源与目标必须在序列内，同一来源及签名不可重复。序列顺序显式给定，不从文件名或 catalog `seq` 猜测；转移可返回任意已列帧，读取本身不推进，也不模拟等待/动画。
+- `signature` 只含 `operation`、`target` 和可选 `parameter`，三者都受固定类别校验。点击/长按目标为屏幕九宫格（`top|middle|bottom` 与 `left|center|right` 拼接）；滑动以起点区域与主轴方向 `up|down|left|right|stationary` 匹配，斜向等距时取纵轴；无有效尺寸/坐标时返回 `replay_target_unavailable`。九宫格无法区分同区域内不同控件，这是机制骨架的明确限制。
+- 启动为 `application`，准备/恢复/输入为 `keyboard`，输入参数只区分 `append|replace`，按键为 `system` + `BACK|HOME|ENTER`。不保存包名、输入正文、原始坐标、时长或输入法会话内容；不区分输入法实现或同一类别下的具体正文。`prepare_text_input` 返回纯合成 `InputMethodSession`，不表示真实输入法已切换。
+- 使用方式：`sequence = load_sequence(path, run["frames"])` 后，`ReplayDevice(sequence.frames[sequence.frame_ids[0]], corpus_root, trace=trace, sequence=sequence, allow_virtual_transitions=True)`。`calls` 记录全部读取/写尝试名称，`virtual_calls` 只记录成功虚拟写的来源帧、分类签名和目标帧；未命中不产生成功记录。
+- 本次仅有序列机制的纯合成检查，缺连续真机序列，阶段 3 门槛仍未满足；阶段 4 未读图/工作流预演未实施，无正式 CLI 注入入口。
 
 ## 命令
 
@@ -40,6 +47,7 @@
 - `python scripts/replay_gate.py [--staged|--full]`（回放门禁；`--staged` 供 pre-commit 使用）
 - `python scripts/install_git_hooks.py [--hooks-dir PATH|--uninstall]`（安装/移除本地 pre-commit 钩子）
 - `python -m unittest tests.replay.test_catalog -v`
+- `python -m unittest tests.replay.test_catalog.SequenceLoaderTests tests.replay.test_device_replay.VirtualReplayDeviceTests -v`（序列机制自包含合成检查；不因缺语料 skip，门禁也包含这两个类）
 - `python -m unittest discover -s tests -v`（根 discovery）
 
 ## 2026-12-11 阶段 0–1 实测（本机）

@@ -1,4 +1,4 @@
-"""提供绑定单帧语料的只读 Device Protocol 实现。"""
+"""提供默认只读、可显式启用离线帧转移的 Device 替身。"""
 
 from __future__ import annotations
 
@@ -13,10 +13,11 @@ from actions.device.interface import (
     ScreenSize,
 )
 from actions.device.text_input import InputMethodSession
+from tests.replay.sequence import ReplaySequence, SequenceError, WriteSignature
 
 
 class ReplayDevice:
-    """将一个 catalog 帧作为固定观测提供给业务动作并拒绝全部写操作。"""
+    """读取当前 catalog 帧，虚拟模式仅按显式转移表改变内存中的当前帧。"""
 
     def __init__(
         self,
@@ -26,15 +27,24 @@ class ReplayDevice:
         trace: Any,
         screen_size: dict[str, int] | None = None,
         device_alias: str = "replay-device",
+        allow_virtual_transitions: bool = False,
+        sequence: ReplaySequence | None = None,
     ) -> None:
-        """绑定单帧文件、trace 与业务动作需要的设备别名。"""
+        """绑定帧与 trace；启用虚拟转移时要求已校验序列包含初始帧。"""
 
+        if allow_virtual_transitions and (
+            sequence is None or frame.get("frame_id") not in sequence.frames
+        ):
+            raise SequenceError("sequence_start_frame_missing")
         self.frame = frame
         self.corpus_root = corpus_root.resolve()
         self.trace = trace
         self.screen_size = screen_size
         self.device_alias = device_alias
         self.calls: list[str] = []
+        self.allow_virtual_transitions = allow_virtual_transitions
+        self.sequence = sequence
+        self.virtual_calls: list[dict[str, Any]] = []
 
     def _read_path(self, kind: str) -> Path:
         """返回帧内已由 catalog 校验的本地 XML 或 PNG 路径。"""
@@ -68,19 +78,60 @@ class ReplayDevice:
         return path
 
     def _read(self, operation: str) -> None:
-        """记录固定帧读取，不推进当前帧。"""
+        """记录当前帧读取，读取本身不推进序列。"""
 
         self.calls.append(operation)
 
-    def _reject_write(self, operation: str) -> None:
-        """记录并以无副作用结构化错误拒绝写操作。"""
+    def _write(
+        self, operation: str, target: str, parameter: str | None = None,
+        *, point: tuple[int, int] | None = None, end: tuple[int, int] | None = None,
+    ) -> None:
+        """拒绝真实写入，或将分类签名匹配到虚拟转移并记录一次成功调用。"""
 
         self.calls.append(operation)
-        raise DeviceOperationError(
-            operation=operation,
-            reason="replay_write_unsupported",
-            effect_may_have_occurred=False,
-        )
+        if not self.allow_virtual_transitions:
+            raise DeviceOperationError(
+                operation=operation, reason="replay_write_unsupported",
+                effect_may_have_occurred=False,
+            )
+        if point is not None:
+            size = self.screen_size or self.frame.get("screen_size") or self.frame.get("device_profile")
+            if not isinstance(size, dict) or any(
+                type(size.get(key)) is not int or size[key] <= 0 for key in ("width", "height")
+            ) or any(
+                type(x) is not int or type(y) is not int
+                or not 0 <= x < size["width"] or not 0 <= y < size["height"]
+                for x, y in ((point, end) if end is not None else (point,))
+            ):
+                raise DeviceOperationError(
+                    operation=operation, reason="replay_target_unavailable",
+                    effect_may_have_occurred=False,
+                )
+            x, y = point
+            row = ("top", "middle", "bottom")[y * 3 // size["height"]]
+            column = ("left", "center", "right")[x * 3 // size["width"]]
+            target = f"{row}_{column}"
+            if end is not None:
+                dx, dy = end[0] - x, end[1] - y
+                if dx == dy == 0:
+                    parameter = "stationary"
+                elif abs(dx) > abs(dy):
+                    parameter = "right" if dx > 0 else "left"
+                else:
+                    parameter = "down" if dy > 0 else "up"
+        signature = WriteSignature(operation, target, parameter)
+        source = self.frame.get("frame_id")
+        destination = self.sequence.transitions.get((source, signature))
+        if destination is None:
+            raise DeviceOperationError(
+                operation=operation, reason="replay_transition_missing",
+                effect_may_have_occurred=False,
+            )
+        self.frame = self.sequence.frames[destination]
+        self.virtual_calls.append({
+            "from_frame": source, "to_frame": destination,
+            "signature": {"operation": operation, "target": target, "parameter": parameter},
+        })
 
     def get_state(self, *, timeout_s: float = 5.0) -> DeviceState:
         """报告离线回放设备可读取，且不接触 Android 连接状态。"""
@@ -113,7 +164,7 @@ class ReplayDevice:
         return ScreenSize(value["width"], value["height"])
 
     def dump_ui(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> str:
-        """每次返回绑定帧的同一份 UI XML。"""
+        """返回当前帧的 UI XML，重复读取不自动推进。"""
 
         self._read("dump_ui")
         try:
@@ -126,7 +177,7 @@ class ReplayDevice:
             ) from error
 
     def screenshot(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> bytes:
-        """每次返回绑定帧配对的原始 PNG 字节。"""
+        """返回当前帧配对的 PNG 字节，重复读取不自动推进。"""
 
         self._read("screenshot")
         try:
@@ -141,16 +192,16 @@ class ReplayDevice:
     def launch_app(
         self, package: str, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
     ) -> None:
-        """拒绝启动应用，回放不允许改变设备状态。"""
+        """按应用类别匹配虚拟启动转移；默认拒绝。"""
 
-        self._reject_write("launch_app")
+        self._write("launch_app", "application")
 
     def tap(
         self, x: int, y: int, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
     ) -> None:
-        """拒绝点击，回放不允许改变设备状态。"""
+        """按当前屏幕九宫格区域匹配虚拟点击转移；默认拒绝。"""
 
-        self._reject_write("tap")
+        self._write("tap", "", point=(x, y))
 
     def swipe(
         self,
@@ -163,9 +214,9 @@ class ReplayDevice:
         timeout_s: float = 5.0,
         parent_operation_id: str | None = None,
     ) -> None:
-        """拒绝滑动，回放不允许改变设备状态。"""
+        """按起点区域和主方向匹配虚拟滑动转移，忽略时长；默认拒绝。"""
 
-        self._reject_write("swipe")
+        self._write("swipe", "", point=(x1, y1), end=(x2, y2))
 
     def long_press(
         self,
@@ -176,9 +227,9 @@ class ReplayDevice:
         timeout_s: float = 5.0,
         parent_operation_id: str | None = None,
     ) -> None:
-        """拒绝长按，回放不允许改变设备状态。"""
+        """按九宫格区域匹配虚拟长按转移，忽略时长；默认拒绝。"""
 
-        self._reject_write("long_press")
+        self._write("long_press", "", point=(x, y))
 
     def input_text(
         self,
@@ -190,9 +241,9 @@ class ReplayDevice:
         timeout_s: float = 5.0,
         parent_operation_id: str | None = None,
     ) -> None:
-        """拒绝文本输入，回放不允许改变设备状态。"""
+        """按追加或替换类别匹配虚拟输入，不保留正文或输入法包名；默认拒绝。"""
 
-        self._reject_write("input_text")
+        self._write("input_text", "keyboard", "replace" if replace_existing else "append")
 
     def prepare_text_input(
         self,
@@ -201,9 +252,10 @@ class ReplayDevice:
         timeout_s: float = 5.0,
         parent_operation_id: str | None = None,
     ) -> InputMethodSession:
-        """拒绝切换输入法，回放不允许改变设备状态。"""
+        """匹配虚拟输入法准备转移，返回纯合成恢复会话；默认拒绝。"""
 
-        self._reject_write("prepare_text_input")
+        self._write("prepare_text_input", "keyboard")
+        return InputMethodSession("replay.previous", "replay.selected", False, False)
 
     def restore_text_input(
         self,
@@ -212,13 +264,13 @@ class ReplayDevice:
         timeout_s: float = 5.0,
         parent_operation_id: str | None = None,
     ) -> None:
-        """拒绝恢复输入法，回放不允许改变设备状态。"""
+        """匹配虚拟输入法恢复转移，不保存会话中的原始值；默认拒绝。"""
 
-        self._reject_write("restore_text_input")
+        self._write("restore_text_input", "keyboard")
 
     def press_key(
         self, key: DeviceKey, *, timeout_s: float = 5.0, parent_operation_id: str | None = None
     ) -> None:
-        """拒绝按键输入，回放不允许改变设备状态。"""
+        """按协议按键类别匹配虚拟转移；默认拒绝。"""
 
-        self._reject_write("press_key")
+        self._write("press_key", "system", key.value if isinstance(key, DeviceKey) else None)

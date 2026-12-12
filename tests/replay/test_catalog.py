@@ -10,6 +10,8 @@ from pathlib import Path
 
 from tests.replay.build_catalog import build_catalog
 from tests.replay.catalog import CATALOG_VERSION, CatalogError, load_catalog
+from tests.replay.sequence import SequenceError, load_sequence, validate_sequence
+from tests.replay.sequence_fixtures import synthetic_sequence
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -298,6 +300,88 @@ class CatalogBuilderTests(unittest.TestCase):
             self.assertEqual(unread_run["frames"][0]["foreground"], {
                 "package": "synthetic.package", "activity": ".SyntheticActivity",
             })
+
+
+class SequenceLoaderTests(unittest.TestCase):
+    """用独立合成帧验证序列引用、顺序及不含正文的转移签名。"""
+
+    def setUp(self) -> None:
+        """建立纯合成九帧及序列描述，不访问 data。"""
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.frames, self.sequence = synthetic_sequence(self.root)
+
+    def test_load_sequence_preserves_catalog_v1(self) -> None:
+        """序列独立版本加载成功，现有 catalog v1 无需迁移且接受合成帧。"""
+        catalog = _valid_catalog(self.root)
+        catalog["runs"][0]["frames"] = self.frames
+        catalog_path = self.root / "catalog.json"
+        catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+        loaded_frames = load_catalog(catalog_path, self.root)["runs"][0]["frames"]
+        path = self.root / "sequence.json"
+        path.write_text(json.dumps(self.sequence), encoding="utf-8")
+        result = load_sequence(path, loaded_frames)
+        self.assertEqual(CATALOG_VERSION, 1)
+        self.assertEqual(result.frame_ids, tuple(frame["frame_id"] for frame in self.frames))
+        self.assertEqual(len(result.transitions), 8)
+        self.assertEqual(result.frames[result.frame_ids[-1]], self.frames[-1])
+
+    def test_invalid_sequence_has_explicit_errors(self) -> None:
+        """拒绝缺失顺序、无效帧引用、越界目标和含正文或歧义的签名。"""
+        cases = (
+            ("version", 2, "sequence_version_mismatch"),
+            ("version", True, "sequence_version_mismatch"),
+            ("version", 1.0, "sequence_version_mismatch"),
+            ("frame_ids", None, "sequence_order_missing"),
+            ("frame_ids", [], "sequence_order_missing"),
+            ("frame_ids", ["synthetic-0", "synthetic-0"], "sequence_order_duplicate"),
+            ("frame_ids", ["absent"], "sequence_frame_missing"),
+            ("transitions", None, "sequence_transitions_invalid"),
+            ("text", "synthetic-body", "sequence_fields_invalid"),
+        )
+        for field, value, reason in cases:
+            with self.subTest(reason=reason, value=value):
+                data = {**self.sequence, field: value}
+                with self.assertRaisesRegex(SequenceError, f"^{reason}$"):
+                    validate_sequence(data, self.frames)
+        row = self.sequence["transitions"][0]
+        bad_rows = (
+            ({**row, "from_frame": "absent"}, "sequence_transition_source_outside"),
+            ({**row, "to_frame": "absent"}, "sequence_transition_target_outside"),
+            ({**row, "to_frame": []}, "sequence_transition_target_outside"),
+            ({**row, "signature": {"operation": "tap", "target": "synthetic-body"}},
+             "sequence_signature_invalid"),
+            ({**row, "signature": {**row["signature"], "text": "synthetic-body"}},
+             "sequence_signature_invalid"),
+            ({**row, "signature": {**row["signature"], "parameter": []}},
+             "sequence_signature_invalid"),
+            ({**row, "signature": {**row["signature"], "operation": []}},
+             "sequence_signature_invalid"),
+        )
+        for bad_row, reason in bad_rows:
+            with self.subTest(reason=reason, row=bad_row):
+                with self.assertRaisesRegex(SequenceError, f"^{reason}$"):
+                    validate_sequence({**self.sequence, "transitions": [bad_row]}, self.frames)
+        with self.assertRaisesRegex(SequenceError, "^sequence_transition_duplicate$"):
+            validate_sequence({**self.sequence, "transitions": [row, row]}, self.frames)
+        with self.assertRaisesRegex(SequenceError, "^sequence_transition_target_outside$"):
+            validate_sequence({**self.sequence, "frame_ids": ["synthetic-0"]}, self.frames)
+        with self.assertRaisesRegex(SequenceError, "^sequence_frame_id_invalid$"):
+            validate_sequence(self.sequence, [*self.frames, self.frames[0]])
+        with self.assertRaisesRegex(SequenceError, "^sequence_frames_invalid$"):
+            validate_sequence(self.sequence, None)
+
+    def test_unreadable_sequence_has_fixed_error(self) -> None:
+        """丢失文件、损坏 JSON 与无效 UTF-8 均返回不含原文的加载错误。"""
+        path = self.root / "sequence.json"
+        with self.assertRaisesRegex(SequenceError, "^sequence_unreadable$"):
+            load_sequence(path, self.frames)
+        for content in (b"{broken", b"\xff"):
+            with self.subTest(content=content):
+                path.write_bytes(content)
+                with self.assertRaisesRegex(SequenceError, "^sequence_unreadable$"):
+                    load_sequence(path, self.frames)
 
 
 @unittest.skipUnless(HAS_LOCAL_CORPUS, "local corpus unavailable: no XML evidence")
