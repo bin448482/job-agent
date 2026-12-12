@@ -1,6 +1,6 @@
 # GitHub Actions 工作流索引
 
-- `ci.yml`：每次 push、pull_request 及手动触发时运行 Ruff 基础检查、密钥扫描和 Python 3.13 的 Windows/Ubuntu unittest。Lint 只在 Ubuntu 执行一次；测试分别执行根 discovery 和工作流专项，避免漏发现 `tests/test_workflows/`。密钥扫描 job 在 Ubuntu 上以官方 gitleaks-action 全历史扫描（`fetch-depth: 0`），配置为根目录 `.gitleaks.toml`（扩展默认规则，仅窄放行测试/文档中虚构值的合成业务键赋值 `conversation_key`/`target_key`/`dedupe_key`/`subject_key`）；个人账户无需 `GITLEAKS_LICENSE`，配置路径在 job 的 `GITLEAKS_CONFIG` 中显式指向该文件。脱敏规范见根目录 `CONTRIBUTING.md` 以及本目录上层 PR/Issue 模板。
+- `ci.yml`：每次 push、pull_request 及手动触发时运行 Ruff 基础检查、密钥扫描和 Python 3.13 的 Windows/Ubuntu unittest。Lint 只在 Ubuntu 执行一次；测试分别执行根 discovery 和工作流专项，避免漏发现 `tests/test_workflows/`。密钥扫描 job 在 Ubuntu 上以官方 gitleaks-action 全历史扫描（`fetch-depth: 0`），配置为根目录 `.gitleaks.toml`（扩展默认规则，仅窄放行 `tests/`、`skills/` 及镜像目录中虚构值的合成业务键赋值 `conversation_key`/`target_key`/`dedupe_key`/`subject_key`，路径与行内容须同时命中）；个人账户无需 `GITLEAKS_LICENSE`，配置路径在 job 的 `GITLEAKS_CONFIG` 中显式指向该文件。脱敏规范见根目录 `CONTRIBUTING.md` 以及本目录上层 PR/Issue 模板。
 - `AGENTS.md`：本目录职责、运行合同及维护要求。
 - `CLAUDE.md`：仅引用本目录 AGENTS.md。
 
