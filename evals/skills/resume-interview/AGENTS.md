@@ -6,4 +6,4 @@
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：通过 `@AGENTS.md` 引用本索引。
 
-所有人物、机构、项目、数字与经历均为虚构。新增或调整案例时保持 case_id 稳定唯一、每案自包含、顶层与单案 `synthetic_only` 为 true，并只在断言稳定且措辞明确时使用 `must_include`、`must_exclude` 或 `must_not_match`。运行离线检查：`python evals/skills/validate_offline.py --skill resume-interview`；本目录不运行真实模型。
+所有人物、机构、项目、数字与经历均为虚构。新增或调整案例时保持 case_id 稳定唯一、每案自包含、顶层与单案 `synthetic_only` 为 true，并只在断言稳定且措辞明确时使用 `must_include`、`must_exclude` 或 `must_not_match`。运行离线检查：`python evals/skills/validate_offline.py --skill resume-interview`；正式模型评测由 `evals/skills/run_skill_eval.py` 执行，结果仅保存至忽略的项目根目录 `data/evals/skills/`，本目录不保存运行输出。

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -14,7 +12,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 PROMPTFOO_DIR = HERE.parent / "promptfoo"
 sys.path.insert(0, str(PROMPTFOO_DIR))
-from _support import ENV_FILE_ENV, PROJECT_ROOT_ENV, project_settings, record_call  # noqa: E402
+from _support import ENV_FILE_ENV, PROJECT_ROOT_ENV, ProviderRequestError, post_json_with_retry, project_settings, record_call  # noqa: E402
 
 from common import project_root_from, skill_text  # noqa: E402
 
@@ -44,6 +42,7 @@ def _input(prompt: Any, context: Any) -> tuple[str, list[str], str]:
 def call_api(prompt, options, context):
     """发送不含案例元数据的 skill 请求，失败时仅返回稳定错误码。"""
 
+    case_id = "unknown"
     try:
         skill_id, user_messages, case_id = _input(prompt, context)
         project_root = Path(os.environ.get(PROJECT_ROOT_ENV, project_root_from())).resolve()
@@ -61,28 +60,23 @@ def call_api(prompt, options, context):
         request = urllib.request.Request(
             settings.llm_base_url.rstrip("/") + "/chat/completions",
             data=body,
-            headers={"Authorization": "Bearer " + settings.llm_api_key, "Content-Type": "application/json", "Accept": "application/json"},
+            headers={"Authorization": "Bearer " + settings.llm_api_key, "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "job-agent/1.0"},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(request, timeout=settings.llm_timeout_s) as response:
-                status, response_body = response.status, response.read(16_385)
-        except urllib.error.HTTPError as error:
-            record_call("skill_provider", case_id, "http_" + str(error.code))
-            return {"output": "__ERROR__:skill_http_error"}
+        status, response_body = post_json_with_retry(request, settings.llm_timeout_s)
         if status < 200 or status >= 300 or len(response_body) > 16_384:
             record_call("skill_provider", case_id, "response_invalid")
-            return {"output": "__ERROR__:skill_response_invalid"}
+            return {"output": "__ERROR__:response_invalid"}
         envelope = json.loads(response_body.decode("utf-8"))
         content = envelope["choices"][0]["message"]["content"]
         if not isinstance(content, str):
             raise ValueError("content_invalid")
         record_call("skill_provider", case_id, "ok")
         return {"output": content}
-    except (TimeoutError, socket.timeout):
-        record_call("skill_provider", "unknown", "timeout")
-        return {"output": "__ERROR__:skill_timeout"}
+    except ProviderRequestError as error:
+        record_call("skill_provider", case_id, str(error))
+        return {"output": "__ERROR__:" + str(error)}
     except Exception as error:
-        code = str(error) if str(error).startswith("skill_") else "skill_provider_failed"
-        record_call("skill_provider", "unknown", code)
+        code = str(error) if str(error).startswith("skill_") else "provider_error"
+        record_call("skill_provider", case_id, code)
         return {"output": "__ERROR__:" + code}

@@ -53,6 +53,12 @@ def load_skill_cases(path: Path) -> dict[str, Any]:
             value = case.get(field, [])
             if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
                 raise RuntimeError(f"skill_{field}_invalid")
+        alternatives = case.get("must_include_any", [])
+        if not isinstance(alternatives, list) or any(
+            not isinstance(group, list) or not group or any(not isinstance(item, str) or not item for item in group)
+            for group in alternatives
+        ):
+            raise RuntimeError("skill_must_include_any_invalid")
         for pattern in case.get("must_not_match", []):
             try:
                 re.compile(pattern)

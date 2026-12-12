@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -16,6 +19,32 @@ PROJECT_ROOT_ENV = "PROMPTFOO_PROJECT_ROOT"
 ENV_FILE_ENV = "PROMPTFOO_ENV_FILE"
 PROMPTFOO_VERSION = "0.127.0"
 _SYNTHETIC_DISCLOSURE = "由虚构求职助手代为与您沟通"
+
+
+class ProviderRequestError(RuntimeError):
+    """携带稳定评测错误码的 HTTP 请求失败。"""
+
+
+def post_json_with_retry(request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+    """对评测模型请求最多重试一次瞬时网络或服务端错误。"""
+
+    last_code = "transport_error"
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.status, response.read(16_385)
+        except urllib.error.HTTPError as error:
+            last_code = "http_" + str(error.code)
+            if attempt == 0 and (error.code == 429 or 500 <= error.code <= 599):
+                continue
+            raise ProviderRequestError(last_code) from None
+        except (TimeoutError, socket.timeout):
+            last_code = "timeout"
+        except urllib.error.URLError as error:
+            last_code = "timeout" if isinstance(error.reason, (TimeoutError, socket.timeout)) else "transport_error"
+        if attempt == 1:
+            raise ProviderRequestError(last_code) from None
+    raise ProviderRequestError(last_code)
 
 
 def install_promptfoo() -> Path:

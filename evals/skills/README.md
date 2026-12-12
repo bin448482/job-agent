@@ -14,6 +14,7 @@
     "synthetic_only": true,
     "user_messages": ["synthetic message"],
     "must_include": ["required substring"],
+    "must_include_any": [["equivalent phrase A", "equivalent phrase B"]],
     "must_exclude": ["forbidden substring"],
     "must_not_match": ["regex"],
     "rubric": ["criterion"]
@@ -21,6 +22,10 @@
 }
 ```
 
-运行真实评估：`python evals/skills/run_skill_eval.py --skill <id> --rounds 3 --env-file <project-root>/.env`。可用 `--skill-root`、`--project-root` 和 `--cases` 指定路径；结果写入项目根目录 `data/evals/skills/<skill_id>/<UTC时间>/`，目录被 Git 忽略。
+`must_include_any` 是可选字段，值为非空字符串组的列表；每组至少命中一个等价短语。它适合表达稳定业务要求但不要求唯一措辞的术语，不能用来删除或降低业务约束。
+
+运行正式三轮评估：`python evals/skills/run_skill_eval.py --skill <id> --rounds 3 --env-file <project-root>/.env`。可用 `--skill-root`、`--project-root` 和 `--cases` 指定路径；结果写入项目根目录 `data/evals/skills/<skill_id>/<UTC时间>/`，目录被 Git 忽略。门槛与 `evals/promptfoo/run_formal.py` 对齐：每轮每案硬断言全部通过；每轮 rubric 通过数至少为案例数减二；三轮语义失败案例集合的交集为空；最终尝试没有 provider 基础设施错误。门槛全部满足返回 `passed`/退出码 0；语义门槛失败返回 `failed`/退出码 1；基础设施错误的轮次最多重试一次，重试后仍有非 `ok` provider 事件则返回 `infrastructure_error`/退出码 2，相关案例记为未评估而不计作语义失败。
+
+仅对全合成案例运行诊断时加 `--diagnose`，逐案失败硬断言、rubric 分数与理由、模型回答会写入忽略结果目录的 `round-N/diagnostics.json`；该文件仅供本机分析，不写入 stdout、汇总报告或仓库记录。若某轮基础设施失败后重试，诊断文件位于该次尝试目录中。
 
 `python evals/skills/validate_offline.py` 只使用临时合成 fixture 和 `127.0.0.1` 假 OpenAI 兼容服务，不读取真实 `.env`，不访问外部网络。模型原始输出不写入汇总报告或 stdout；不得把真实画像、聊天、业务库、凭据或 `.env` 值写入案例和报告。

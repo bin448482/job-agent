@@ -3,7 +3,7 @@
 本目录保存开发期模型评估工具；正式评估仅用合成数据，结果和运行状态写入所选项目根目录下被忽略的 `data/evals/`，不进入运行时工作流。
 
 - `promptfoo/`：基于 `tests/testdata/hr_reply_golden.json` 的 HR 决策正式评估（案例数从黄金集动态读取，当前 22 例），调用生产 `decide_hr_intent`，并使用独立 rubric provider；证据硬断言要求期望键全部覆盖、实际键均为本案例合法键且 `quote` 是原消息子串，允许多引用合法证据；面试确认类 rubric 按真实输出合同判定为“标记需人工决定”，不要求输出中不存在的待办结构；上下文缺失与资料未配置类检查同样按字段级可判定改写（`preserve_context_gap_and_mark_review_needed`、`mark_profile_setup_for_human_todo`），不要求输出中不存在的待办结构；另含显式启用的本机历史语料导出器和非门槛诊断 runner。
-- `skills/`：skill 指令的合成 Promptfoo 评估骨架；按 `SKILL.md` 全文构造 system prompt，按案例 `user_messages` 构造 user messages，使用独立 rubric judge 和 `must_include` / `must_exclude` / `must_not_match` 硬断言；当前不包含具体 skill 案例，离线验证只使用临时 fixture 与 `127.0.0.1` 假服务。
+- `skills/`：skill 指令的合成 Promptfoo 评估骨架；按 `SKILL.md` 全文构造 system prompt，按案例 `user_messages` 构造 user messages，使用独立 rubric judge 和 `must_include` / `must_include_any` / `must_exclude` / `must_not_match` 硬断言；三轮门槛与 Promptfoo 正式评估对齐，瞬时 provider 错误最多重试一次；可显式启用 `--diagnose` 将合成回答和 rubric 理由存入忽略结果目录；两个 skill 各有 11 个合成案例，离线验证只使用临时 fixture 与 `127.0.0.1` 假服务。
 - `AGENTS.md`：目录职责、隐私边界和结果路径说明。
 - `CLAUDE.md`：只转引本目录指南。
 
