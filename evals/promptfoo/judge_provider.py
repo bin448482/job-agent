@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import json
-import socket
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from _support import get_case_id, grader_config, project_settings, record_call
+from _support import ProviderRequestError, get_case_id, grader_config, post_json_with_retry, project_settings, record_call
 
 
 def call_api(prompt, options, context):
@@ -32,21 +30,18 @@ def call_api(prompt, options, context):
         request = urllib.request.Request(
             base_url.rstrip("/") + "/chat/completions",
             data=body,
-            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json", "Accept": "application/json"},
+            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "job-agent/1.0"},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(request, timeout=settings.llm_timeout_s) as response:
-                status, response_body = response.status, response.read(16_385)
-        except urllib.error.HTTPError as error:
-            record_call("judge_provider", case_id, "http_" + str(error.code))
-            raise RuntimeError("judge_http_error") from None
+        status, response_body = post_json_with_retry(request, settings.llm_timeout_s)
         if status < 200 or status >= 300 or len(response_body) > 16_384:
-            record_call("judge_provider", case_id, "response_invalid")
-            raise RuntimeError("judge_response_invalid")
-        envelope = json.loads(response_body.decode("utf-8"))
-        content = envelope["choices"][0]["message"]["content"]
-        parsed = json.loads(content)
+            raise ValueError("response_invalid")
+        try:
+            envelope = json.loads(response_body.decode("utf-8"))
+            content = envelope["choices"][0]["message"]["content"]
+            parsed = json.loads(content)
+        except (KeyError, IndexError, TypeError, UnicodeDecodeError, ValueError):
+            raise ValueError("response_invalid") from None
         if (
             not isinstance(parsed, dict)
             or type(parsed.get("pass")) is not bool
@@ -54,13 +49,13 @@ def call_api(prompt, options, context):
             or not isinstance(parsed.get("reason"), str)
             or not 0 <= parsed["score"] <= 1
         ):
-            raise ValueError("judge_json_invalid")
+            raise ValueError("response_invalid")
         record_call("judge_provider", case_id, "ok")
         return {"output": json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))}
-    except (TimeoutError, socket.timeout):
-        record_call("judge_provider", case_id, "timeout")
-        raise RuntimeError("judge_timeout") from None
+    except ProviderRequestError as error:
+        record_call("judge_provider", case_id, str(error))
+        raise RuntimeError(str(error)) from None
     except Exception as error:
-        if str(error) not in {"judge_http_error", "judge_response_invalid", "judge_timeout"}:
-            record_call("judge_provider", case_id, "exception_" + type(error).__name__)
-        raise RuntimeError("judge_provider_failed:" + type(error).__name__) from None
+        code = str(error) if str(error) == "response_invalid" else "provider_error"
+        record_call("judge_provider", case_id, code)
+        raise RuntimeError(code) from None

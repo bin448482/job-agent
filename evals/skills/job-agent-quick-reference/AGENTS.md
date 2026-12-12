@@ -1,6 +1,6 @@
 # job-agent-quick-reference 案例索引
 
-本目录保存 `skills/job-agent-quick-reference/SKILL.md` 的纯合成 skill 评测案例。`cases.json` 是本 skill 的黄金案例集；评测请求只投影 skill ID 和用户消息，rubric 与断言元数据留在评分侧。
+本目录保存 `skills/job-agent-quick-reference/SKILL.md` 的纯合成 skill 评测案例。`cases.json` 含 11 个黄金案例；评测请求只投影 skill ID 和用户消息，rubric 与断言元数据留在评分侧。
 
 ## 覆盖范围
 
@@ -12,4 +12,6 @@
 - 有副作用的操作结果为 unknown 时保留现场且不重放；禁止直接导入内部设备、workflow、BOSS action 或数据库写入接口作为实机验收入口。
 - 工作流离线检查留在本机忽略目录，不提交可执行验收脚本；没有实机证据时不得宣称工作流通过。
 
-`must_include`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查。涉及命令用途、参数语义、先后顺序、授权边界、现场处置和实机验收结论的语境判断由各案例的 `rubric` 评分。
+`must_include`、`must_include_any`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查。涉及命令用途、参数语义、先后顺序、授权边界、现场处置和实机验收结论的语境判断由各案例的 `rubric` 评分。
+
+运行离线校验：`python evals/skills/validate_offline.py --skill job-agent-quick-reference`。正式评测输出只写入项目根目录被忽略的 `data/evals/skills/`，本目录不保存模型运行结果。

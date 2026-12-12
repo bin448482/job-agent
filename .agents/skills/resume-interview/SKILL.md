@@ -32,7 +32,9 @@ supports:
 
 3. 按下方三个入口采集；把材料整理成约定标题合同的 Markdown，或结构化 ResumeData JSON，写到本机忽略目录后运行 `python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>` 生成全待确认候选。`import` 的 stdout 只有计数，须读取候选文件向用户完整回显后再走统一确认。
 4. 统一确认后运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写回（`--confirm-all` 仅用户明确全选时使用，并提醒数字/日期已逐项核对）；不要手工改画像 JSON 或绕过 CLI 直接落盘。
-5. 运行 `python -m cli profile render --profile <path>` 生成 HTML 与 canonical JSON，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检：`answerable_fact_count` 为 0 时明确提醒用户首次运行的个人问题只会进入待办，并点名 `years_experience`、`salary_expectation`、`interview_availability` 中尚未确认的稳定键。交付时说明后续工作流命令需重复带同一个 `--profile`（自定义路径时）。
+5. 运行 `python -m cli profile render --profile <path>` 生成 HTML 与 canonical JSON，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检：`answerable_fact_count` 为 0 时明确提醒用户首次运行的个人问题只会进入待办，并点名 `years_experience`、`salary_expectation`、`interview_availability` 中尚未确认的稳定键及其影响：缺少工作年限时不能据此回答年限问题，缺少薪资期望时不能据此回答期望薪资问题，缺少面试时间可用性时不能据此协调面试时段。不要从键名推断个人答案。交付时说明后续工作流命令需重复带同一个 `--profile`（自定义路径时）。
+
+即使新用户眼下没有可导入的个人资料，也要完整说明后续流程：`init` → 三个入口采集 → `profile import` 生成待确认候选 → 统一回显和确认 → `profile apply` 写回已确认事实 → `profile render` → `doctor`。不要因为资料暂缺而省略后续写回步骤；此时不编造事实，可先完成初始化并说明需等资料提供后再实际导入和确认，尚无已确认候选时不要声称已有事实写入。
 
 ## 三个入口
 
