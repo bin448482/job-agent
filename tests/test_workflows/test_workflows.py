@@ -56,6 +56,14 @@ from workflows.boss.hr_decision import (
     decide_hr_intent,
 )
 from workflows.boss import graph_runtime, unread_capture, unread_graph, unread_recovery
+from workflows.boss.unread import (
+    helpers as unread_helpers,
+    nodes_actions as unread_nodes_actions,
+    nodes_capture as unread_nodes_capture,
+    nodes_entry as unread_nodes_entry,
+    nodes_exit as unread_nodes_exit,
+    nodes_reply as unread_nodes_reply,
+)
 from workflows.boss.unread_capture import collect_conversation_history
 from workflows.boss.unread_recovery import RecoveryOutcome, UnreadRecovery
 from workflows.context import RunContext
@@ -2148,7 +2156,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
                 patch.object(
                     unread_graph._UnreadGraphNodes, "_review", record_review), \
-                patch.object(unread_graph, "_recast", lambda frame, role, caption: frame), \
+                patch.object(unread_nodes_reply, "_recast", lambda frame, role, caption: frame), \
                 patch.object(node, "_load_saved_frame_local", return_value=frame), \
                 patch.object(unread_graph.records, "load_hr_capture", return_value={
                     "target_message_key": capture_target,
@@ -2161,7 +2169,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                         "parameters": parameters,
                     },
                 }), \
-                patch.object(unread_graph, "_disclosure_status", return_value="disclosed"), \
+                patch.object(unread_helpers, "_disclosure_status", return_value="disclosed"), \
                 patch.object(unread_graph.records, "save_hr_decision", save_decision), \
                 patch.object(
                     unread_graph.records, "latest_root_graph_action", return_value=None), \
@@ -2445,7 +2453,7 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
             return listings.pop(0) if len(listings) > 1 else listings[0]
 
         node = unread_graph._UnreadGraphNodes(runtime)
-        with patch.object(unread_graph, "_read_message_list", side_effect=fake_read), \
+        with patch.object(unread_nodes_exit, "_read_message_list", side_effect=fake_read), \
                 patch.object(unread_graph.records, "save_rejected_delete", side_effect=fake_audit), \
                 patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
                 patch.object(unread_graph.records, "finish_unread_discovery", return_value=None), \
@@ -2853,8 +2861,8 @@ class UnreadResumeAbandonTests(unittest.TestCase):
         with patch.object(
             unread_graph.records, "unresolved_unread_discoveries",
             return_value=[self._pending()],
-        ), patch.object(unread_graph, "_pending_target", return_value=None), \
-                patch.object(unread_graph, "begin_resume_unread", side_effect=error), \
+        ), patch.object(unread_nodes_capture, "_pending_target", return_value=None), \
+                patch.object(unread_nodes_capture, "begin_resume_unread", side_effect=error), \
                 patch.object(unread_graph.records, "finish_unread_discovery", finish):
             result = node.resume_pending(state)
         return result, finish
@@ -2910,10 +2918,10 @@ class UnreadResumeAbandonTests(unittest.TestCase):
         with patch.object(
             unread_graph.records, "unresolved_unread_discoveries",
             return_value=[self._pending()],
-        ), patch.object(unread_graph, "_pending_target", return_value=None), \
-                patch.object(unread_graph, "begin_resume_unread", return_value=opened), \
+        ), patch.object(unread_nodes_capture, "_pending_target", return_value=None), \
+                patch.object(unread_nodes_capture, "begin_resume_unread", return_value=opened), \
                 patch.object(node, "_review_open", return_value=None), \
-                patch.object(unread_graph, "collect_capture", return_value=capture), \
+                patch.object(unread_nodes_capture, "collect_capture", return_value=capture), \
                 patch.object(
                     unread_graph.records, "conversation_last_message_answered",
                     return_value=True), \
@@ -2950,10 +2958,10 @@ class UnreadResumeAbandonTests(unittest.TestCase):
         with patch.object(
             unread_graph.records, "unresolved_unread_discoveries",
             return_value=[self._pending()],
-        ), patch.object(unread_graph, "_pending_target", return_value=None), \
-                patch.object(unread_graph, "begin_resume_unread", return_value=opened), \
+        ), patch.object(unread_nodes_capture, "_pending_target", return_value=None), \
+                patch.object(unread_nodes_capture, "begin_resume_unread", return_value=opened), \
                 patch.object(node, "_review_open", return_value=None), \
-                patch.object(unread_graph, "collect_capture", return_value=capture), \
+                patch.object(unread_nodes_capture, "collect_capture", return_value=capture), \
                 patch.object(
                     unread_graph.records, "conversation_last_message_answered",
                     return_value=False), \
@@ -2982,11 +2990,11 @@ class UnreadResumeAbandonTests(unittest.TestCase):
                 with patch.object(
                     unread_graph.records, "unresolved_unread_discoveries",
                     return_value=[self._pending()],
-                ), patch.object(unread_graph, "_pending_target", return_value=None), \
-                        patch.object(unread_graph, "begin_resume_unread", return_value=opened), \
+                ), patch.object(unread_nodes_capture, "_pending_target", return_value=None), \
+                        patch.object(unread_nodes_capture, "begin_resume_unread", return_value=opened), \
                         patch.object(node, "_review_open", return_value=None), \
                         patch.object(
-                            unread_graph, "collect_capture",
+                            unread_nodes_capture, "collect_capture",
                             side_effect=unread_graph._CaptureReviewBlocked(paused)), \
                         patch.object(
                             unread_graph.records, "conversation_last_message_answered",
@@ -3040,12 +3048,12 @@ class UnreadResumeAbandonTests(unittest.TestCase):
                 state = {"pending_decision_id": decision_id, "entry_mode": "resume",
                          "conversation_key": key, "filter_touched": True,
                          "original_filter_active": False}
-                with patch.object(unread_graph, "_read_message_list", return_value=listing,
+                with patch.object(unread_nodes_capture, "_read_message_list", return_value=listing,
                                   side_effect=OSError("synthetic") if case == "read_error" else None) as read, \
-                        patch.object(unread_graph, "begin_resume_unread", return_value={
+                        patch.object(unread_nodes_capture, "begin_resume_unread", return_value={
                             "ref": ref, "conversation_key": key}) as begin, \
                         patch.object(node, "_review_open", return_value=None), \
-                        patch.object(unread_graph, "collect_capture", return_value={
+                        patch.object(unread_nodes_capture, "collect_capture", return_value={
                             "result": "performed", "conversation_key": key}) as collect:
                     result = node.resume_pending(state)
                     if case == "match":
@@ -3516,7 +3524,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
                         recover_expected_page="chat", recover_target_stage="open_capture",
                         recover_device_failure={"stage": "open_capture", "reason": "timeout"},
                     )
-                with patch.object(unread_graph, "capture_frame", return_value=_fake_frame()):
+                with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
                     state.update(node.open_capture(state))
 
                 self.assertEqual(state["capture_result"], "performed")
@@ -3547,7 +3555,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
                     trace_id=None, operation_id=node.r.ctx.operation_id,
                     effect_may_have_occurred=False,
                 )
-                with patch.object(unread_graph, "begin_capture_unread", side_effect=error):
+                with patch.object(unread_nodes_capture, "begin_capture_unread", side_effect=error):
                     with patch.object(node, "_request_device_recovery") as device_recovery:
                         result = node.open_capture(state)
 
@@ -3567,7 +3575,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
             effect_may_have_occurred=False,
         ), view]
 
-        with patch.object(unread_graph, "capture_frame", return_value=_fake_frame()):
+        with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
             result = node.open_capture(state)
 
         self.assertEqual(result["stage"], "target_captured")
@@ -3591,7 +3599,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
         """采集审核 hold 先记审核审计再暂停，既不恢复设备也不提交正式消息。"""
 
         node, state, actions = self._capture_node_fixture()
-        with patch.object(unread_graph, "capture_frame", return_value=_fake_frame()):
+        with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
             state.update(node.open_capture(state))
         node.r.settings = replace(node.r.settings, visual_review_mode="always")
         node.r.visual.load_frame = MagicMock(return_value=_fake_frame())
@@ -3631,7 +3639,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
                     actions.capture_recovery_evidence.return_value = SimpleNamespace(
                         page=PageState(kind=PageKind.CHAT),
                     )
-                    with patch.object(unread_graph, "save_evidence", return_value="synthetic-ref"):
+                    with patch.object(unread_nodes_exit, "save_evidence", return_value="synthetic-ref"):
                         state.update(node.recover(state))
                     self.assertEqual(state["reason"], "recovery_plan_no_action")
                     self.assertEqual(node.r.ui_recovery.attempts, 1)
@@ -3881,7 +3889,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertIsNone(re.search(r"\d", unread_graph.ATTACHMENT_CONTACT_CONFIRMATION))
         profile = SimpleNamespace(identity=SimpleNamespace(disclosure="合成披露身份"))
         with patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
-                patch.object(unread_graph, "_disclosure_status", return_value="unknown"):
+                patch.object(unread_helpers, "_disclosure_status", return_value="unknown"):
             reply = unread_graph._confirmation_reply_text(
                 unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
                 None, "synthetic-capture", profile,
@@ -4163,7 +4171,7 @@ class VisualFallbackModeTests(unittest.TestCase):
                         "invalid snapshot" if case == "wrong_type" else snapshot)
                     if case == "evicted":
                         runtime.drop_scratch(state["page_snapshot_handle"])
-                with patch.object(unread_graph, "_read_message_list", return_value=listing) as read_list:
+                with patch.object(unread_nodes_entry, "_read_message_list", return_value=listing) as read_list:
                     opened = node.open_messages(state)
                 self.assertEqual(opened["stage"], "messages_ready")
                 self.assertEqual(actions.open_messages.call_args.kwargs["before"],
@@ -4471,7 +4479,7 @@ class VisualFallbackModeTests(unittest.TestCase):
         error = BossActionError(
             reason="device_busy", page=None, trace_id="synthetic", operation_id="synthetic",
         )
-        with patch.object(unread_graph, "_read_message_list", side_effect=error):
+        with patch.object(unread_nodes_entry, "_read_message_list", side_effect=error):
             result = node.scan_list({"filter_listing_handle": handle,
                                      "restore_filter_listing_handle": restore_handle})
         self.assertIsNone(runtime.get_scratch(handle))
@@ -4490,8 +4498,8 @@ class VisualFallbackModeTests(unittest.TestCase):
                 node = unread_graph._UnreadGraphNodes(runtime)
                 state = {"original_filter_active": False, "entry_mode": entry_mode}
                 with patch.object(node, "_capture") as capture, \
-                        patch.object(unread_graph, "review_stage") as review, \
-                        patch.object(unread_graph, "_read_message_list", return_value=listing) as scan:
+                        patch.object(unread_nodes_actions, "review_stage") as review, \
+                        patch.object(unread_nodes_entry, "_read_message_list", return_value=listing) as scan:
                     result = node.apply_filter(state)
                     scan.assert_not_called()
                     self.assertIs(runtime.prefetched_listing, listing if entry_mode == "fresh" else None)
@@ -4519,7 +4527,7 @@ class VisualFallbackModeTests(unittest.TestCase):
                 ref=ref, kind=ConversationKind.HR, unread=True),),
             filter_active=True, filter_mode="unread",
             page=PageState(PageKind.MESSAGES), bottom_reached=True)
-        with patch.object(unread_graph, "_read_message_list", return_value=listing), \
+        with patch.object(unread_nodes_entry, "_read_message_list", return_value=listing), \
                 patch.object(node, "_already_answered", return_value=True):
             result = node.scan_list({})
 
@@ -4553,9 +4561,9 @@ class VisualFallbackModeTests(unittest.TestCase):
 
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
-                patch.object(unread_graph, "_recast", lambda frame, role, caption: frame), \
-                patch.object(unread_graph, "review_stage", record_review), \
-                patch.object(unread_graph, "_read_message_list", record_scan), \
+                patch.object(unread_nodes_entry, "_recast", lambda frame, role, caption: frame), \
+                patch.object(unread_nodes_actions, "review_stage", record_review), \
+                patch.object(unread_nodes_actions, "_read_message_list", record_scan), \
                 patch.object(unread_graph.records, "save_visual_review", return_value=1):
             result = node.apply_filter({"original_filter_active": False})
 
@@ -4588,9 +4596,9 @@ class VisualFallbackModeTests(unittest.TestCase):
 
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
-                patch.object(unread_graph, "_recast", lambda frame, role, caption: frame), \
-                patch.object(unread_graph, "review_stage", lambda **k: _visual_result(route="hold")), \
-                patch.object(unread_graph, "_read_message_list", record_scan), \
+                patch.object(unread_nodes_entry, "_recast", lambda frame, role, caption: frame), \
+                patch.object(unread_nodes_actions, "review_stage", lambda **k: _visual_result(route="hold")), \
+                patch.object(unread_nodes_actions, "_read_message_list", record_scan), \
                 patch.object(unread_graph.records, "save_visual_review", return_value=1):
             result = node.apply_filter({"original_filter_active": False})
 
@@ -4609,7 +4617,7 @@ class VisualFallbackModeTests(unittest.TestCase):
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
                 patch.object(
-                    unread_graph, "review_stage",
+                    unread_nodes_actions, "review_stage",
                     lambda **k: (_ for _ in ()).throw(AssertionError("review called"))):
             result = node._review_open({}, self.REF, "conv", "open_capture")
 
@@ -4630,7 +4638,7 @@ class VisualFallbackModeTests(unittest.TestCase):
 
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
-                patch.object(unread_graph, "review_stage", record_review), \
+                patch.object(unread_nodes_actions, "review_stage", record_review), \
                 patch.object(unread_graph.records, "save_visual_review", return_value=1):
             result = node._review_open({}, self.REF, "conv", "open_capture")
 
@@ -4649,7 +4657,7 @@ class VisualFallbackModeTests(unittest.TestCase):
         with patch.object(
                 unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
                 patch.object(
-                    unread_graph, "review_stage",
+                    unread_nodes_actions, "review_stage",
                     lambda **k: review_calls.append(k) or _visual_result(route="proceed")), \
                 patch.object(unread_graph.records, "save_visual_review", return_value=1):
             result = node._review_open({}, self.REF, "conv", "open_capture")
@@ -4665,7 +4673,7 @@ class VisualFallbackModeTests(unittest.TestCase):
         state = {"capture_result": "performed", "capture_frame_ref": "ref-1"}
 
         with patch.object(
-                unread_graph, "review_stage",
+                unread_nodes_actions, "review_stage",
                 lambda **k: (_ for _ in ()).throw(AssertionError("review called"))):
             result = node.review_context_frame(state)
 
@@ -4691,7 +4699,7 @@ class VisualFallbackModeTests(unittest.TestCase):
         review_calls = []
 
         with patch.object(
-                unread_graph, "review_stage",
+                unread_nodes_actions, "review_stage",
                 lambda **k: review_calls.append(k) or _visual_result(route="proceed")):
             result = node.review_context_frame(state)
 
@@ -4872,8 +4880,8 @@ class VisualParallelWiringTests(unittest.TestCase):
         }
         review_calls = []
 
-        with patch.object(unread_graph, "_recast", lambda f, r, c: f), patch.object(
-                unread_graph, "run_top_entry_review",
+        with patch.object(unread_nodes_actions, "_recast", lambda f, r, c: f), patch.object(
+                unread_nodes_actions, "run_top_entry_review",
                 lambda **_kwargs: review_calls.append(1)):
             parallel = node.review_top_entries_parallel(state)
             self.assertEqual(node.review_top_entries(state), {"stage": "top_entries"})
@@ -4909,10 +4917,10 @@ class VisualParallelWiringTests(unittest.TestCase):
                     entries=[SimpleNamespace(control_key="resume", status="executable",
                                              route="proceed", action="execute", control_state="enabled")],
                 )
-                with patch.object(unread_graph, "_recast", lambda f, r, c: f), \
-                        patch.object(unread_graph, "classify_top_entry_labels", return_value={
+                with patch.object(unread_nodes_actions, "_recast", lambda f, r, c: f), \
+                        patch.object(unread_nodes_actions, "classify_top_entry_labels", return_value={
                             "resume": "unknown", "wechat": "done", "phone": "done"}), \
-                        patch.object(unread_graph, "run_top_entry_review", return_value=review,
+                        patch.object(unread_nodes_actions, "run_top_entry_review", return_value=review,
                                      side_effect=OSError("synthetic") if outcome == "error" else None) as model:
                     result = node.review_top_entries_parallel(state)
                     model.assert_called_once()
@@ -4965,8 +4973,8 @@ class VisualParallelWiringTests(unittest.TestCase):
             return SimpleNamespace(result=_visual_result(route="proceed"), entries=entries)
 
         with patch.object(unread_graph._UnreadGraphNodes, "_capture", fake_capture), \
-                patch.object(unread_graph, "_recast", lambda f, r, c: f), \
-                patch.object(unread_graph, "run_top_entry_review", fake_top_review):
+                patch.object(unread_nodes_actions, "_recast", lambda f, r, c: f), \
+                patch.object(unread_nodes_actions, "run_top_entry_review", fake_top_review):
             parallel = node.review_top_entries_parallel(state)
             self.assertTrue(parallel.get("top_entry_parallel_deferred"))
             self.assertNotIn("terminal", parallel)
@@ -4983,7 +4991,7 @@ class VisualParallelWiringTests(unittest.TestCase):
         node = unread_graph._UnreadGraphNodes(runtime)
 
         with patch.object(
-                unread_graph, "run_top_entry_review",
+                unread_nodes_actions, "run_top_entry_review",
                 lambda **k: (_ for _ in ()).throw(AssertionError("review called"))):
             self.assertEqual(
                 node.review_top_entries_parallel(
@@ -5011,8 +5019,8 @@ class VisualParallelWiringTests(unittest.TestCase):
             return SimpleNamespace(entries=entries)
 
         with patch.object(unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
-                patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
-                patch.object(unread_graph, "run_top_entry_review", review):
+                patch.object(unread_nodes_actions, "_ref_from_state", lambda _s: object()), \
+                patch.object(unread_nodes_actions, "run_top_entry_review", review):
             result = node.confirm_top_entries({"conversation_key": "conv-final"})
 
         self.assertTrue(result["top_entry_confirmed"])
@@ -5040,9 +5048,9 @@ class VisualParallelWiringTests(unittest.TestCase):
         )
 
         with patch.object(unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
-                patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
+                patch.object(unread_nodes_actions, "_ref_from_state", lambda _s: object()), \
                 patch.object(
-                    unread_graph, "run_top_entry_review",
+                    unread_nodes_actions, "run_top_entry_review",
                     side_effect=AssertionError("visual must not run")):
             result = node.confirm_top_entries({
                 "conversation_key": "conv-final", "resume_state": "performed",
@@ -5085,9 +5093,9 @@ class VisualParallelWiringTests(unittest.TestCase):
             with patch.object(
                     unread_graph._UnreadGraphNodes, "_capture",
                     side_effect=AssertionError("capture must not run")), \
-                    patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
+                    patch.object(unread_nodes_actions, "_ref_from_state", lambda _s: object()), \
                     patch.object(
-                        unread_graph, "run_top_entry_review",
+                        unread_nodes_actions, "run_top_entry_review",
                         side_effect=AssertionError("visual must not run")):
                 result = node.confirm_top_entries({
                     "conversation_key": "conv-final", "resume_state": "performed",
@@ -5115,9 +5123,9 @@ class VisualParallelWiringTests(unittest.TestCase):
             reference="final-frame", page=SimpleNamespace(kind=PageKind.CHAT), ui_xml=xml,
         )
         with patch.object(unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
-                patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
+                patch.object(unread_nodes_actions, "_ref_from_state", lambda _s: object()), \
                 patch.object(
-                    unread_graph, "run_top_entry_review",
+                    unread_nodes_actions, "run_top_entry_review",
                     return_value=SimpleNamespace(entries=())):
             result = node.confirm_top_entries({"conversation_key": "conv-final"})
 
@@ -5136,7 +5144,7 @@ class VisualParallelWiringTests(unittest.TestCase):
                                  ("done", "skip"),
                                  ("unknown", "visual")):
             with self.subTest(status=status):
-                with patch.object(unread_graph, "_ref_from_state", lambda _s: ref), \
+                with patch.object(unread_nodes_actions, "_ref_from_state", lambda _s: ref), \
                         patch.object(node, "_read_structural_top_entry", return_value=status), \
                         patch.object(unread_graph._UnreadGraphNodes, "_capture") as capture, \
                         patch.object(node, "_start_resume", return_value={"resume_state": "started"}) as start, \
@@ -5160,7 +5168,7 @@ class VisualParallelWiringTests(unittest.TestCase):
         node = unread_graph._UnreadGraphNodes(runtime)
         ref = object()
         state = {"conversation_key": "conv-1"}
-        with patch.object(unread_graph, "_ref_from_state", return_value=ref), \
+        with patch.object(unread_nodes_actions, "_ref_from_state", return_value=ref), \
                 patch.object(node, "_read_structural_top_entry", return_value="executable"), \
                 patch.object(unread_graph._UnreadGraphNodes, "_capture") as capture, \
                 patch.object(
@@ -5185,8 +5193,8 @@ class VisualParallelWiringTests(unittest.TestCase):
             return SimpleNamespace(entries=())
 
         with patch.object(unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
-                patch.object(unread_graph, "_ref_from_state", lambda _s: object()), \
-                patch.object(unread_graph, "run_top_entry_review", review), \
+                patch.object(unread_nodes_actions, "_ref_from_state", lambda _s: object()), \
+                patch.object(unread_nodes_actions, "run_top_entry_review", review), \
                 patch.object(node, "_top_action", side_effect=AssertionError("must not replay")):
             result = node.confirm_top_entries({"conversation_key": "conv-final"})
 

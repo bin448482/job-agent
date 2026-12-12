@@ -1,37 +1,139 @@
-"""兼容入口：转出未读 HR 图拆分后的实现符号。"""
+"""通过稳定入口显式导出拆分后的未读 HR 图实现。"""
 
-from .unread.helpers import *
-from .unread.state import *
+from .unread.helpers import (
+    _CaptureReviewBlocked,
+    END,
+    _action_confirmation_required,
+    _attachment_confirmation_authorized,
+    _confirmation_reply_text,
+    _identity_key,
+    _ref_from_state,
+    _recast,
+    _skip_top_actions,
+    _summary_from_payload,
+    _summary_payload,
+    _timeout,
+    records,
+    secrets,
+    target_payload,
+    checkpoint_session,
+    graph_config,
+    StateGraph,
+    VisualEvidenceStore,
+    frame_from_evidence,
+    classify_top_entry_labels,
+    capture_frame,
+    review_stage,
+    run_top_entry_review,
+    begin_capture_unread,
+    begin_resume_unread,
+    collect_capture,
+    _disclosure_status,
+    _pending_target,
+    _read_message_list,
+    save_evidence,
+)
+from .unread.state import (
+    ATTACHMENT_CONTACT_CONFIRMATION,
+    UNREAD_GRAPH_WORKFLOW_ID,
+    UnreadGraphState,
+)
 from .unread.runtime import _UnreadRuntime
 from .unread.nodes import _UnreadGraphNodes
-from .unread.routes import *
-from .unread.graph import *
-
-# Keep module-level monkeypatches used by existing workflow tests visible to moved code.
-import sys as _sys
-from types import ModuleType as _ModuleType
-
-class _UnreadGraphShimModule(_ModuleType):
-    """Forward compatibility patches to the implementation module globals."""
-
-    def __setattr__(self, name, value):
-        super().__setattr__(name, value)
-        for module_name in (
-            "workflows.boss.unread.helpers", "workflows.boss.unread.runtime",
-            "workflows.boss.unread.nodes_base", "workflows.boss.unread.nodes_entry",
-            "workflows.boss.unread.nodes_capture", "workflows.boss.unread.nodes_actions", "workflows.boss.unread.nodes_reply",
-            "workflows.boss.unread.nodes_exit", "workflows.boss.unread.routes",
-            "workflows.boss.unread.graph",
-        ):
-            module = _sys.modules.get(module_name)
-            if module is not None and hasattr(module, name):
-                setattr(module, name, value)
-
-_sys.modules[__name__].__class__ = _UnreadGraphShimModule
+from .unread.routes import (
+    _route_after_action,
+    _route_after_admission,
+    _route_after_capture,
+    _route_after_decide,
+    _route_after_finish,
+    _route_after_foreground,
+    _route_after_filter,
+    _route_after_identify,
+    _route_after_merge,
+    _route_after_messages,
+    _route_after_persist,
+    _route_after_recover,
+    _route_after_rejected_delete,
+    _route_after_reply,
+    _route_after_restore,
+    _route_after_return,
+    _route_after_resume_capture,
+    _route_after_scan,
+    _route_after_scroll,
+    _route_after_serial_intent,
+    _route_after_switch,
+    _route_after_top_confirm,
+    _route_after_top_entries,
+)
+from .unread.graph import (
+    _base_counts,
+    _result_payload,
+    _status_from_runtime,
+    build_unread_graph,
+    run_unread_graph,
+)
 
 __all__ = [
+    "ATTACHMENT_CONTACT_CONFIRMATION",
+    "END",
+    "StateGraph",
     "UNREAD_GRAPH_WORKFLOW_ID",
     "UnreadGraphState",
+    "VisualEvidenceStore",
+    "_CaptureReviewBlocked",
+    "_UnreadGraphNodes",
+    "_UnreadRuntime",
+    "_action_confirmation_required",
+    "_attachment_confirmation_authorized",
+    "_base_counts",
+    "_confirmation_reply_text",
+    "_identity_key",
+    "_read_message_list",
+    "_ref_from_state",
+    "_recast",
+    "_result_payload",
+    "_route_after_action",
+    "_route_after_admission",
+    "_route_after_capture",
+    "_route_after_decide",
+    "_route_after_finish",
+    "_route_after_filter",
+    "_route_after_foreground",
+    "_route_after_identify",
+    "_route_after_merge",
+    "_route_after_messages",
+    "_route_after_persist",
+    "_route_after_recover",
+    "_route_after_rejected_delete",
+    "_route_after_reply",
+    "_route_after_restore",
+    "_route_after_return",
+    "_route_after_resume_capture",
+    "_route_after_scan",
+    "_route_after_scroll",
+    "_route_after_serial_intent",
+    "_route_after_switch",
+    "_route_after_top_confirm",
+    "_route_after_top_entries",
+    "_skip_top_actions",
+    "_status_from_runtime",
+    "_summary_from_payload",
+    "_summary_payload",
+    "_timeout",
+    "begin_capture_unread",
+    "begin_resume_unread",
     "build_unread_graph",
+    "capture_frame",
+    "checkpoint_session",
+    "classify_top_entry_labels",
+    "collect_capture",
+    "frame_from_evidence",
+    "graph_config",
+    "records",
+    "review_stage",
+    "run_top_entry_review",
     "run_unread_graph",
+    "save_evidence",
+    "secrets",
+    "target_payload",
 ]
