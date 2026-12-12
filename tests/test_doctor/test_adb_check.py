@@ -4,11 +4,13 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from actions.device.android_adb import _run_adb
 from actions.device.interface import AdbConfig
 from actions.device.trace import TraceContext
+from doctor import checks
 from doctor.adb_check import DiagnosisCheck, DiagnosisReport, diagnose_adb
 from doctor.checks import CheckResult, check_adb_binary
 
@@ -255,7 +257,7 @@ class TestAdbNoWindowLaunch(unittest.TestCase):
         self.assertFalse(run.call_args.kwargs["shell"])
 
     def test_doctor_execute_sets_no_window_flag_on_windows(self) -> None:
-        """doctor 的 adb 命令执行在 Windows 上同样传 CREATE_NO_WINDOW。"""
+        """doctor helper 的 Windows 参数可在任意宿主验证并透传给 runner。"""
 
         calls = []
 
@@ -263,14 +265,24 @@ class TestAdbNoWindowLaunch(unittest.TestCase):
             calls.append(kwargs)
             return _completed(command, 0, "Android Debug Bridge version 1.0.41")
 
+        with mock.patch("doctor.checks.os", SimpleNamespace(name="nt")):
+            windows_kwargs = checks._adb_subprocess_kwargs()
+        self.assertEqual(
+            windows_kwargs,
+            {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)},
+        )
+
+        with mock.patch("doctor.checks.os", SimpleNamespace(name="posix")):
+            self.assertEqual(checks._adb_subprocess_kwargs(), {})
+
         with tempfile.TemporaryDirectory() as directory:
             adb_path = Path(directory) / "adb"
             adb_path.touch()
-            with mock.patch("doctor.checks.os.name", "nt"):
+            with mock.patch("doctor.checks._adb_subprocess_kwargs", return_value=windows_kwargs):
                 result = check_adb_binary(adb_path, environ={}, runner=runner)
 
         self.assertEqual(result.status, "PASS")
-        self.assertEqual(calls[0]["creationflags"], 0x08000000)
+        self.assertEqual(calls[0]["creationflags"], windows_kwargs["creationflags"])
 
     def test_doctor_execute_omits_no_window_flag_elsewhere(self) -> None:
         """doctor 命令执行在非 Windows 分支不带 creationflags。"""

@@ -185,9 +185,10 @@ class DoctorCliTests(unittest.TestCase):
     def test_local_promptfoo_install_is_detected_without_running_it(self) -> None:
         """The optional promptfoo dependency may be installed under the planned eval project."""
         with tempfile.TemporaryDirectory() as directory:
-            executable = Path(directory) / "evals" / "promptfoo" / "node_modules" / ".bin" / "promptfoo.cmd"
-            executable.parent.mkdir(parents=True)
-            executable.touch()
+            bin_directory = Path(directory) / "evals" / "promptfoo" / "node_modules" / ".bin"
+            bin_directory.mkdir(parents=True)
+            (bin_directory / "promptfoo").touch()
+            (bin_directory / "promptfoo.cmd").touch()
             with patch("doctor.checks.shutil.which", return_value=None):
                 result = check_promptfoo(directory)
         self.assertEqual(result.status, "PASS")

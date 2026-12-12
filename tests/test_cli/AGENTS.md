@@ -15,7 +15,7 @@
 - `__init__.py`：声明测试包。
 - `_runner.py`：提供统一 CLI 调用辅助。
 - `test_main.py`：参数解析与主入口。
-- `test_doctor.py`：环境检查命令。
+- `test_doctor.py`：环境检查命令；本地 promptfoo 安装夹具同时提供 POSIX/Windows 命令名，不调用可执行文件。
 - `test_query.py`：查询命令。
 - `test_workflow.py`：工作流命令、清理候选与删除批次合成场景。会话身份按公司+联系人，无公司时依次联系人+职位、联系人+列表预览 SHA-256；审计与动作调用断言共用该身份。`unread-reply` 覆盖目标模式图调用、授权透传、actions 输出摘要及未知会话键映射 `not_found`。
 - `test_integration.py`：CLI 集成合同。
