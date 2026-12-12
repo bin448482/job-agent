@@ -18,3 +18,8 @@ select = ["E4", "E7", "E9", "F"]
 "evals/promptfoo/decision_provider.py" = ["E402"]
 "evals/promptfoo/judge_provider.py" = ["E402"]
 "evals/promptfoo/run_formal.py" = ["E402"]
+# 未读包以 helpers 为枢纽：节点/graph/routes/runtime 从 helpers 星号导入其动态 __all__ 导出，
+# helpers 亦从 state 星号导入；来源无法静态追踪，故只对该包豁免 F403/F405，
+# helpers 的集中再导出导入（动态 __all__ 不被 ruff 识别为已用）另在该文件豁免 F401。
+"workflows/boss/unread/**" = ["F403", "F405"]
+"workflows/boss/unread/helpers.py" = ["F401"]

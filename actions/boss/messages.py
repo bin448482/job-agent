@@ -16,7 +16,7 @@ from actions.device.interface import DeviceError, DeviceKey
 
 from . import navigation
 from ._xml import (
-    _Node, _SYSTEM_MARKERS, _all_labels, _field_by_marker, _parse_bounds,
+    _SYSTEM_MARKERS, _all_labels, _field_by_marker, _parse_bounds,
     _resource_suffix, _row_bounds, _row_candidates, _tree,
 )
 from .types import (

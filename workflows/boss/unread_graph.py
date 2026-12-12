@@ -28,8 +28,6 @@ from .unread.helpers import (
     begin_capture_unread,
     begin_resume_unread,
     collect_capture,
-    _disclosure_status,
-    _pending_target,
     _read_message_list,
     save_evidence,
 )
