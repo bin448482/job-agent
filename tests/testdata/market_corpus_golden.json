@@ -1,0 +1,29 @@
+{
+  "description": "纯虚构岗位语料黄金样本，仅用于 market 数据层合同测试。",
+  "records": [
+    {
+      "job_id": 101,
+      "dedupe_key": "fictional-job-alpha",
+      "platform": "mock",
+      "title": "虚构服务工程师甲",
+      "company": "虚构机构甲",
+      "location": "虚构地区甲",
+      "salary": "虚构区间甲",
+      "first_seen_at": "2026-01-10T09:00:00+08:00",
+      "last_seen_at": "2026-01-11T09:00:00+08:00",
+      "detail_text": "完全虚构的岗位说明，用于验证样本字段、文本长度和稳定序列化，不描述真实机构或职位。"
+    },
+    {
+      "job_id": 102,
+      "dedupe_key": "fictional-job-beta",
+      "platform": "mock",
+      "title": "虚构数据工程师乙",
+      "company": "虚构机构乙",
+      "location": "虚构地区乙",
+      "salary": "虚构区间乙",
+      "first_seen_at": "2026-01-12T09:00:00+08:00",
+      "last_seen_at": "2026-01-13T09:00:00+08:00",
+      "detail_text": "这是另一条完全虚构的岗位说明，内容仅用于离线合同验证，不含真实岗位信息或个人资料。"
+    }
+  ]
+}
