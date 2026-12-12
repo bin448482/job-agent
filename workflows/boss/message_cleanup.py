@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -1164,12 +1165,14 @@ def _reserve_and_delete(
 
     from workflows import records
 
-    subject_key = "|".join(key)
+    # 审计键只存身份摘要，不落明文姓名/公司/职位；kind 前缀便于人工判读。
+    digest = hashlib.sha256("|".join(key).encode("utf-8")).hexdigest()[:32]
+    subject_key = f"{key[0]}:{digest}"
     scan = {
         "cleanup_days": cleanup_days,
         "cutoff": _shanghai_time(cutoff).isoformat(),
         "timezone": str(SHANGHAI),
-        "scan_subject": list(key),
+        "scan_subject_digest": digest,
         "identity_kind": key[0],
     }
     try:

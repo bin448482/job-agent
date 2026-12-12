@@ -1,5 +1,7 @@
 # database/ 目录指南
 
+2026-12-12 会话身份唯一索引：schema 新增 `ux_hr_conversations_identity`（platform + 联系人 + `IFNULL(公司,'')`），与身份规则一致；旧 `UNIQUE(platform, contact_name, job_id)` 因 job_id 恒为 NULL 不生效，保留不动。已用 `scripts/cleanup_schema.py --apply` 应用到本机库（备份 `backup-schema-20261212-090951`），迁移前重复组 0、integrity ok、schema 校验 True。
+
 2026-12-11 冗余表列清理：业务库由九表精简为七表，移除从未写入的 `trace_records`/`page_snapshots`，以及 `hr_conversations` 的 `last_intent`/`last_inbound_text`/`last_outgoing_text`/`last_outgoing_at`/`pending_outgoing_text`/`pending_outgoing_at`/`last_read_at`、`hr_messages.message_index`、`operation_records.worker_id`；`vw_pending_conversations` 改为按入站消息计数并保留 `pending_outgoing_text`/`last_read_at` 空列，`vw_operation_summary` 的 `trace_entries` 固定为 0，查询输出键不变。新增 `scripts/cleanup_schema.py`（默认预演、`--apply` 备份、`--vacuum`）；本机库已执行并保留备份。`TraceRecord`/`PageSnapshot` 模型与 `insert_trace`/`insert_snapshot` 导出同时移除。未操作设备或模型。
 
 2026-12-11 时间统一 +08:00：`models.py` 新增 `LOCAL_TZ`、`now_local()`、`now_local_iso()`，模型默认时间与 `RunContext.now_local()` 均固定 +08:00；`insert_model` 对 `created_at`/`updated_at` 显式补值，兼容仍保留旧 `CURRENT_TIMESTAMP` 默认值的既有表；`schema.sql` 的全部 `CURRENT_TIMESTAMP` 默认值改为 `strftime('%Y-%m-%dT%H:%M:%S+08:00','now','+8 hours')`；新增 `(decision_type,subject_key)`、`(decision_type,action_result)`、`(conversation_key,observed_at)` 索引。本机业务库已用 `scripts/migrate_database.py --apply` 完成规范化与合并；其它既有副本仍需单独执行。离线实施，未操作设备或模型。

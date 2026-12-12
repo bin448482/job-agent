@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-12 清理审计脱敏：`message_cleanup` 预留的 `subject_key` 由明文 `fields|hr|姓名|公司|职位` 改为 `fields:<sha256[:32]>`，`scan` 不再保存明文身份列表，只保留 `scan_subject_digest` 与 `identity_kind`；同次运行去重语义不变（哈希确定）。历史 112 条已迁移（备份 `backup-job_agent-pre-cleanup-key-hash-20261212-091019`），明文键剩余 0、integrity ok。
+
 ## 目录职责
 
 实现 BOSS 新职位批次、持久化未读 HR 图、单会话目标模式、HR 语义适配、独立顶部入口、消息清理及 Inbox 核对/回复；不承载通用 YAML 引擎，不自行拼 ADB，不新增批次表。使用 actions.boss、workflows.records 及现有 schema，不用旧文档的表数判断库结构。

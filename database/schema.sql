@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS hr_conversations (
 CREATE INDEX IF NOT EXISTS idx_hr_conversations_platform ON hr_conversations(platform);
 CREATE INDEX IF NOT EXISTS idx_hr_conversations_job_id ON hr_conversations(job_id);
 CREATE INDEX IF NOT EXISTS idx_hr_conversations_updated_at ON hr_conversations(updated_at);
+-- 会话身份统一为公司+联系人；缺少公司时按联系人。旧 UNIQUE 含 job_id，NULL 不生效。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_hr_conversations_identity
+    ON hr_conversations(platform, contact_name, IFNULL(company, ''));
 
 CREATE TABLE IF NOT EXISTS hr_messages (
     id INTEGER PRIMARY KEY,
