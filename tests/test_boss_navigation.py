@@ -1433,6 +1433,25 @@ class ChatShortcutLocatorTests(unittest.TestCase):
         button.append(toolbar[0][1][0])
         self.assertEqual(shortcuts._toolbar_bounds(toolbar, "发简历"), (None, "shortcut_not_clickable"))
 
+    def test_toolbar_label_bounds_prefers_text_area_inside_container(self) -> None:
+        """真实工具栏容器含图标和文字时，点击目标优先取文字自身 bounds。"""
+
+        import xml.etree.ElementTree as ET
+
+        from actions.boss import shortcuts
+
+        root = ET.fromstring(
+            '<hierarchy><node resource-id="mTempExchangeLayout">'
+            '<node clickable="true" bounds="[540,249][810,427]">'
+            '<node resource-id="mTextView" text="发简历" clickable="false" '
+            'bounds="[626,354][725,399]"/>'
+            '</node></node></hierarchy>'
+        )
+        self.assertEqual(shortcuts._toolbar_bounds(root, "发简历"), ((540, 249, 810, 427), "ok"))
+        self.assertEqual(
+            shortcuts._toolbar_label_bounds(root, "发简历"), (626, 354, 725, 399)
+        )
+
     def test_toolbar_bounds_rejects_duplicate_exact_label(self) -> None:
         """同屏出现两个顶部同名标签时返回歧义，不猜一个坐标。"""
 

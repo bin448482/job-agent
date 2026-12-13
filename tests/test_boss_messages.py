@@ -2136,6 +2136,42 @@ class BossMessagesTests(unittest.TestCase):
                 )
         self.assertEqual(raised.exception.reason, "identity_mismatch")
 
+    def test_chat_identity_allows_missing_company_with_matching_contact(self) -> None:
+        """真实聊天头只显示联系人时，require_all 不因公司缺失拒绝。"""
+
+        xml = (
+            '<hierarchy><node resource-id="cl_title">'
+            '<node resource-id="tv_title" text="张三"/>'
+            '</node></hierarchy>'
+        )
+        page = page_state(PageKind.CHAT)
+        with ctx('b3-chat-company-absent') as trace:
+            actions = BossActions(_FakeDevice(trace, [xml]))
+            messages._verify_chat_identity(
+                actions, xml,
+                ConversationRef(contact="张三", company="示例公司"),
+                page, "op-1", require_all=True,
+            )
+
+    def test_chat_identity_still_requires_contact_when_company_present(self) -> None:
+        """公司可见但联系人缺失时仍按 require_all 拒绝。"""
+
+        xml = (
+            '<hierarchy><node resource-id="cl_title">'
+            '<node resource-id="tv_sub_title" text="示例公司"/>'
+            '</node></hierarchy>'
+        )
+        page = page_state(PageKind.CHAT)
+        with ctx('b3-chat-contact-absent') as trace:
+            actions = BossActions(_FakeDevice(trace, [xml]))
+            with self.assertRaises(BossActionError) as raised:
+                messages._verify_chat_identity(
+                    actions, xml,
+                    ConversationRef(contact="张三", company="示例公司"),
+                    page, "op-1", require_all=True,
+                )
+        self.assertEqual(raised.exception.reason, "identity_unavailable")
+
     def test_open_conversation_uses_contact_company_and_ignores_job_and_xml_id(self) -> None:
         """会话身份只用联系人与公司，职位或 XML ID 变化不影响打开。"""
 

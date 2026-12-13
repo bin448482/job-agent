@@ -1730,9 +1730,13 @@ def _verify_chat_identity(
     compared = 0
     for name, value in expected.items():
         actual = observed[name]
-        if require_all and value is not None and value != actual:
-            raise _error(actions, "identity_mismatch" if actual else "identity_unavailable", operation_id, page)
-        if value is None or actual is None:
+        if value is None:
+            continue
+        if actual is None:
+            # 真实聊天头可能只显示联系人而不显示公司；联系人缺失仍按严格
+            # require_all 拒绝，公司缺失允许用已核验联系人生效。
+            if require_all and name == "contact":
+                raise _error(actions, "identity_unavailable", operation_id, page)
             continue
         compared += 1
         if name == "company":

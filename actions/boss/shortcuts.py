@@ -254,6 +254,29 @@ def _after_capture(
         return RecoveryEvidence(page=page, ui_xml=ui_xml, screenshot=b"", candidates=())
 
 
+def _toolbar_label_bounds(root: ET.Element, expected: str) -> tuple[int, int, int, int] | None:
+    """返回唯一可见顶部标签自身的 bounds，供点击优先落在文字上。"""
+
+    parents = {child: parent for parent in root.iter() for child in parent}
+    labels = [
+        node for node in root.iter()
+        if navigation._resource_suffix(node) == _LABEL_RESOURCE_SUFFIX
+        and _visible(node)
+        and _label_matches(node, expected)
+        and not _inside_message_flow(node, parents)
+    ]
+    if len(labels) != 1:
+        return None
+    return messages._parse_bounds(labels[0].attrib.get("bounds"))
+
+
+def _contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]) -> bool:
+    """判断 inner 的四边是否完全落在 outer 内。"""
+
+    return (outer[0] <= inner[0] < inner[2] <= outer[2]
+            and outer[1] <= inner[1] < inner[3] <= outer[3])
+
+
 def tap_chat_shortcut(
     actions: BossActions,
     action: str,
@@ -289,7 +312,14 @@ def tap_chat_shortcut(
         )
 
     key = _conversation_key(ui_xml)
-    messages._tap_node(actions, bounds, page, deadline, operation_id)
+    root = ET.fromstring(ui_xml)
+    label_bounds = _toolbar_label_bounds(root, SHORTCUT_LABELS[action])
+    tap_bounds = (
+        label_bounds
+        if label_bounds is not None and _contains(bounds, label_bounds)
+        else bounds
+    )
+    messages._tap_node(actions, tap_bounds, page, deadline, operation_id)
     after_page, after_xml = navigation._read_after_effect(
         actions,
         deadline=deadline,
