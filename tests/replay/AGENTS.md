@@ -1,5 +1,7 @@
 # tests/replay/ 目录指南
 
+2026-12-14 顶部动作已全部完成短路回放：`test_unread_graph_replay.py` 新增 1 方法，预置同一会话五种顶部动作均为 `performed` 的跨 operation 记录（seed operation 已关闭），用虚拟序列验证串行联合审核零帧、零模型、不点顶部入口，直接进入回复发送；断言回复输入/发送序列、无新 conversation 级 graph_action、`resume/wechat/phone` 本轮计数为 0。回放门禁 executed=73、skipped=1、failed=0 通过；仅合成帧与临时库，不读取真实语料，不构成实机验收。
+
 ## 目录职责
 
 本机回放语料测试：把 `data/acceptance/` 下的真实取证帧转成结构化 catalog，再用单帧解析与默认只读 `ReplayDevice` 做离线回归；另有纯合成序列机制检查。属于**长期提交**的测试代码（不适用 `tests/AGENTS.md` 的临时测试约定）；真实语料与 catalog 只留本机忽略目录。回放通过不构成任何工作流实机验收结论。
@@ -25,7 +27,7 @@
 - `test_candidates_replay.py`：筛选面板、弹窗候选、清理目标行与确认框结构；缺失域以 `zero_strict_fixture` skip 报告。
 - `device.py`：实现全部 13 个 `Device` 成员的默认只读替身；8 个写方法默认抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）。仅显式 `allow_virtual_transitions=True` 配合已校验序列时推进内存帧；未命中报 `replay_transition_missing`，不推进。不继承 `AndroidAdbDevice`、不起子进程、不联网。
 - `test_device_replay.py`：既有真实帧读动作/写拒绝覆盖；新增 `VirtualReplayDeviceTests` 的自包含合成回归覆盖八种默认拒绝/虚拟转移、新帧读取、失败不推进、分类签名、调用记录与子进程/网络零派发。
-- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。覆盖 target 与批量筛选/扫描/回复、三入口简历→微信→电话→回复的点击/确认和授权、顶部 unknown 续跑不重放、拒绝删除授权门、B4 performed/not_performed/unknown、身份歧义跳过及本地记录保留。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
+- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。覆盖 target 与批量筛选/扫描/回复、三入口简历→微信→电话→回复的点击/确认和授权、五种顶部动作记录全 performed 时零帧零模型直达回复、顶部 unknown 续跑不重放、拒绝删除授权门、B4 performed/not_performed/unknown、身份歧义跳过及本地记录保留。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
 
 ## 接口与约定
 

@@ -7,19 +7,24 @@ import socket
 import subprocess
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
 from actions.boss.actions import BossActions
 from actions.device.trace import TraceContext
 from actions.device.interface import DeviceOperationError
-from database import HRConversation, insert_model, open_db, transaction
+from database import (
+    HRConversation, OperationRecord, WorkflowDecision, insert_model, open_db,
+    transaction,
+)
 from llm.schemas import Profile, ProfileIdentity, ProfileSource
 from tests.replay.device import ReplayDevice
 from tests.replay.sequence import load_sequence
 from tests.replay.sequence_fixtures import synthetic_sequence
 from workflows.boss.hr_decision import Evidence, HrDecision, HrDecisionResult
 from workflows.boss.unread import graph as unread_graph
+from workflows.boss.unread import nodes_actions as unread_nodes_actions
 from workflows.context import RunContext
 
 
@@ -227,7 +232,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
         decision_intent: str = "interested", authorize_delete_rejected: bool = False,
         duplicate_target: bool = False, delete_keeps_target: bool = False,
         delete_not_performed: bool = False, rerun: bool = False,
-        report_top_unknown: bool = False,
+        report_top_unknown: bool = False, settled_top_actions: bool = False,
     ) -> tuple[dict, object, list[int], object]:
         """在隔离临时目录执行一轮未读图，并返回结果与离线证据。"""
         directory = tempfile.TemporaryDirectory()
@@ -332,6 +337,43 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 company=COMPANY,
                 position="合成职位",
             ))
+            if settled_top_actions:
+                # 预置同一会话五种顶部动作均为 performed 的业务记录，跨 operation 可读；
+                # 该 seed operation 已关闭，不会抢占本轮图的根 operation。
+                insert_model(connection, OperationRecord(
+                    operation_id="synthetic-unread-graph-seed",
+                    platform="boss",
+                    workflow_id=unread_graph.UNREAD_GRAPH_WORKFLOW_ID,
+                    started_at="2026-12-14T00:00:00+08:00",
+                    ended_at="2026-12-14T00:00:01+08:00",
+                    final_status="completed",
+                    final_reason="synthetic_settled_seed",
+                ))
+                for action_type in (
+                    "unread_resume", "unread_wechat_entry", "unread_wechat_confirm",
+                    "unread_phone_entry", "unread_phone_confirm",
+                ):
+                    insert_model(connection, WorkflowDecision(
+                        operation_id="synthetic-unread-graph-seed",
+                        workflow_id=unread_graph.UNREAD_GRAPH_WORKFLOW_ID,
+                        decision_type="graph_action",
+                        subject_type="conversation",
+                        subject_key=CONVERSATION_KEY,
+                        decision_value=json.dumps({
+                            "version": 1, "state": "performed",
+                            "action_type": action_type,
+                            "subject_type": "conversation",
+                            "subject_key": CONVERSATION_KEY,
+                            "transitions": [],
+                        }),
+                        authorized=False,
+                        authorization_source="none",
+                        authorization_note="synthetic-settled",
+                        action_taken=True,
+                        action_result="performed",
+                        created_at="2026-12-14T00:00:00+08:00",
+                        updated_at="2026-12-14T00:00:00+08:00",
+                    ))
 
         operation_id = "synthetic-unread-graph"
         trace = TraceContext.create(operation_id, log_dir=root / "logs")
@@ -425,7 +467,15 @@ class UnreadGraphReplayTests(unittest.TestCase):
             """若合成路径意外走到外部网络，立即让测试失败。"""
             raise AssertionError("synthetic replay attempted network transport")
 
-        with patch.object(subprocess, "Popen", side_effect=AssertionError("subprocess forbidden")) as popen, \
+        review_guard = (
+            patch.object(
+                unread_nodes_actions, "run_top_entry_review",
+                side_effect=AssertionError("settled must not call top review"),
+            )
+            if settled_top_actions else nullcontext()
+        )
+        with review_guard, \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("subprocess forbidden")) as popen, \
                 patch.object(subprocess, "run", side_effect=AssertionError("subprocess forbidden")) as run, \
                 patch.object(socket, "socket", side_effect=AssertionError("network forbidden")) as network:
             result = unread_graph.run_unread_graph(
@@ -673,6 +723,65 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'graph_action'",
             ).fetchone()[0],
             0,
+        )
+
+    def test_settled_top_actions_skip_review_and_send_reply_directly(self) -> None:
+        """五种顶部动作记录已完成时，回放不读顶部帧、不点入口，直接回复。"""
+
+        result, device, adapter_calls, evidence = self._run(
+            authorize_replies=True, top_actions=False, authorize_top_actions=True,
+            settled_top_actions=True,
+        )
+        connection, send_text_calls = evidence
+        self._assert_temp_storage(result, device, connection)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(adapter_calls), 1)
+        self.assertEqual(len(send_text_calls), 1)
+        # 只出现回复输入/发送序列；顶部入口和确认框一次都不点击。
+        self.assertEqual(
+            [(call["signature"]["operation"], call["signature"]["target"])
+             for call in device.virtual_calls],
+            [
+                ("prepare_text_input", "keyboard"), ("tap", "bottom_left"),
+                ("input_text", "keyboard"), ("tap", "bottom_right"),
+                ("restore_text_input", "keyboard"),
+            ],
+        )
+        self.assertEqual(result["counts"]["resume_performed"], 0)
+        self.assertEqual(result["counts"]["wechat_performed"], 0)
+        self.assertEqual(result["counts"]["phone_performed"], 0)
+        seeded = connection.execute(
+            "SELECT operation_id, action_result, decision_value FROM workflow_decisions"
+            " WHERE workflow_id = ? AND decision_type = 'graph_action'"
+            " AND subject_type = 'conversation' AND subject_key = ? ORDER BY id",
+            (unread_graph.UNREAD_GRAPH_WORKFLOW_ID, CONVERSATION_KEY),
+        ).fetchall()
+        self.assertEqual(
+            [json.loads(row["decision_value"]).get("action_type") for row in seeded],
+            [
+                "unread_resume", "unread_wechat_entry", "unread_wechat_confirm",
+                "unread_phone_entry", "unread_phone_confirm",
+            ],
+        )
+        self.assertTrue(all(row["action_result"] == "performed" for row in seeded))
+        self.assertTrue(all(row["operation_id"] == "synthetic-unread-graph-seed" for row in seeded))
+        self.assertEqual(
+            connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE workflow_id = ?"
+                " AND decision_type = 'graph_action' AND subject_type = 'conversation'"
+                " AND operation_id = 'synthetic-unread-graph'",
+                (unread_graph.UNREAD_GRAPH_WORKFLOW_ID,),
+            ).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE workflow_id = ?"
+                " AND decision_type = 'graph_action' AND subject_type = 'message'"
+                " AND operation_id = 'synthetic-unread-graph'",
+                (unread_graph.UNREAD_GRAPH_WORKFLOW_ID,),
+            ).fetchone()[0],
+            2,
         )
 
     def test_unknown_top_entry_is_not_clicked_again_on_rerun(self) -> None:
