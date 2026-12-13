@@ -189,7 +189,8 @@ function normalizeQuote(raw: QuoteRecord): NormalizedQuote {
 当前合同（日期实施与验证记录见 `docs/_archive/agents/root-history.md`）：
 
 - 已答断点使用 `superseded`，身份不可判定使用 `not_performed`，不删除发现、消息或会话。唯一列表行预览 SHA-256 与库内最后消息一致且已答复时直接放弃断点并复用列表；预览变化、重行、身份缺失或查询失败时完整续接。采集/采集审核失败也先检查已答事实；其余错误按原合同暂停。已答持久化分支先以库内出站对账 pending（最新入站 answered、更早 superseded）再结案。
-- 顶部只读并行分支只用已存帧与本地 XML/前台/尺寸/身份校验，不碰设备或业务库；结构三入口明确时零模型调用，unknown 才调用一次模型，失败 deferred 给串行节点。点击后/确认后优先复用动作配对证据，证据不完整才重采；联合确认最多用主模型重试一次，仍失败以 `top_entry_confirm_unavailable` 暂停，unknown 不重放。备用模型配置键按未知键拒绝。
+- 顶部只读并行分支只用已存帧与本地 XML/前台/尺寸/身份校验，不碰设备或业务库；结构三入口明确时零模型调用，unknown 才调用一次模型，失败 deferred 给串行节点。点击后/确认后优先复用动作配对证据，证据不完整才重采；联合审核整体 hold 三项均不可绕过且不降级、不点击，保留 pending discovery 并返回列表继续，设备/页面不可用或返回失败仍暂停。联合确认最多用主模型重试一次，仍失败记录待核对并返回列表继续，不重放；备用模型配置键按未知键拒绝。
+- 采集本身完成且页面/身份可读时，采集审核 hold/不确认保留 pending discovery 与部分快照，不写正式消息/complete、不发送，先落审计再返回列表继续；证据帧、身份或页面不可用仍暂停。拒绝删除结果 unknown 写 `unknown_delete` 待办，仅只读返回消息列表且筛选状态可确认时继续，否则暂停，绝不二次删除。
 - 回复使用本次采集上下文及草稿，保留目标键、会话身份、输入全文、一次发送点击、输入消费与唯一新增出站核验；unknown/inflight 仅只读核对。用户已接受忽略约 70 秒动作期间新消息的风险。仅附件/联系方式单一人工原因、原模式 none/human_review 且任一顶部动作获授权时可生成固定确认句，不要求动作 performed；仍保留数字、披露、长度与 grounding 豁免边界。用户已接受先声称后补做、失败时措辞与事实不符的风险。XML 全文明确时跳过输入视觉审核，歧义才调用零参 `before_send`；正常路径仍在点击前写 input 终态及 send inflight，绑定已存采集帧。截图/XML 不入检查点。
 - `inbox dismiss` 的 item 与 `--followup-id N` 二选一；后者只读解析指定 pending 主键，经 `resolve_hr_followup` 审计关闭，不批量、不跨会话。verify 证据不足的待办保持 pending。
 - 未读两入口在打开数据库、创建设备或消耗未读前执行共享配置/画像/提示词/隐私预检和固定合成连通性探针；失败返回 `preflight_failed` 与稳定原因码，不开始工作流。探针不含业务数据/凭据，超时 `min(15s, LLM_TIMEOUT_S)`，不改设置、不重试、不用备用模型。doctor 未读检查默认探测，`--no-probe-llm` 关闭，其他检查仅显式 `--probe-llm` 开启，fix 拒绝开启。

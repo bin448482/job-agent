@@ -2626,7 +2626,7 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
 
     def _execute(
         self, runtime, state, *, list_returns=None, delete_results=(),
-        audit_error=False,
+        audit_error=False, return_pages=None, list_errors=None,
     ):
         """执行一次拒绝删除节点，返回结果、审计调用与删除调用。"""
 
@@ -2659,17 +2659,30 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
             delete_calls.append(before)
             return delete_results[len(delete_calls) - 1]
 
+        pages = list(return_pages) if return_pages is not None else [
+            PageState(kind=PageKind.MESSAGES), PageState(kind=PageKind.MESSAGES),
+        ]
+
+        def fake_return_to(target, *, timeout_s):
+            """按调用顺序模拟删除前导航与 unknown 后只读返回。"""
+
+            return pages.pop(0) if len(pages) > 1 else pages[0]
+
         runtime.actions = SimpleNamespace(
-            return_to=lambda target, *, timeout_s: PageState(kind=PageKind.MESSAGES),
-            delete_conversation=fake_delete,
+            return_to=fake_return_to, delete_conversation=fake_delete,
         )
         listings = list(list_returns) if list_returns is not None else [
             self._listing(self.REF)
         ]
+        errors = list(list_errors or [])
 
         def fake_read(*args, **kwargs):
             """按调用次序返回预先给定的列表视口，耗尽后复用最后一个。"""
 
+            if errors:
+                error = errors.pop(0)
+                if error is not None:
+                    raise error
             if not listings:
                 raise AssertionError("unexpected read_conversation_list")
             return listings.pop(0) if len(listings) > 1 else listings[0]
@@ -2900,8 +2913,8 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         self.assertIsNone(result.get("restore_filter_listing_handle"))
         self.assertEqual(runtime.scratch, {})
 
-    def test_unknown_stops_without_retry(self):
-        """unknown 结果一律停止整批且不重试。"""
+    def test_unknown_returns_to_readable_list_without_retry(self):
+        """unknown 保留待核对现场，列表可读时继续且不重试。"""
 
         runtime = self._runtime()
         result, audits, delete_calls = self._execute(
@@ -2914,8 +2927,35 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         self.assertEqual(len(delete_calls), 1)
         self.assertEqual([item["result"] for item in audits], ["unknown"])
         self.assertEqual(runtime.counts["rejected_delete_unknown"], 1)
-        self.assertEqual(result["terminal"], "paused")
-        self.assertEqual(unread_graph._route_after_rejected_delete(result), "finalize")
+        self.assertTrue(result["rejected_delete_continue"])
+        self.assertTrue(result["preserve_pending"])
+        self.assertEqual(unread_graph._route_after_rejected_delete(result), "scan_list")
+
+    def test_unknown_pauses_when_returned_page_or_list_is_unreadable(self):
+        """unknown 后页面、列表或筛选无法核实时暂停，且绝不派发第二次删除。"""
+
+        unknown = SimpleNamespace(
+            status="unknown", reason="delete_unknown", effect_may_have_occurred=True)
+        cases = (
+            ("page", [PageState(kind=PageKind.MESSAGES), PageState(kind=PageKind.CHAT)],
+             None, [self._listing(self.REF)], "rejected_delete_unknown_page_unconfirmed"),
+            ("list_error", None, [None, RuntimeError("synthetic read failure")],
+             [self._listing(self.REF)], "rejected_delete_unknown_list_unavailable"),
+            ("filter_unknown", None, None,
+             [self._listing(self.REF), self._listing(self.REF, filter_active=None)],
+             "rejected_delete_unknown_filter_unconfirmed"),
+        )
+        for name, pages, errors, listings, expected_reason in cases:
+            with self.subTest(case=name):
+                runtime = self._runtime()
+                result, audits, delete_calls = self._execute(
+                    runtime, self._state(), delete_results=[unknown],
+                    return_pages=pages, list_errors=errors, list_returns=listings,
+                )
+                self.assertEqual(result["terminal"], "paused")
+                self.assertEqual(result["pause_reason"], expected_reason)
+                self.assertEqual(len(delete_calls), 1)
+                self.assertEqual([item["result"] for item in audits], ["unknown"])
 
     def test_audit_failure_stops_before_retry(self):
         """审计写入失败时不派发下一次删除并停止。"""
@@ -3853,8 +3893,8 @@ class UnreadReplyEntryTests(unittest.TestCase):
         ])
         node.r.ui_recovery.device_failure_plan.assert_not_called()
 
-    def test_capture_review_hold_pauses_without_device_recovery(self):
-        """采集审核 hold 先记审核审计再暂停，既不恢复设备也不提交正式消息。"""
+    def test_capture_review_hold_continues_without_committing_messages(self):
+        """采集审核 hold 先记审核审计再保留 pending，既不恢复也不提交正式消息。"""
 
         node, state, actions = self._capture_node_fixture()
         with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
@@ -3870,8 +3910,8 @@ class UnreadReplyEntryTests(unittest.TestCase):
             state.update(node.audit_capture_failure(state))
         save.assert_called_once()
         self.assertEqual(state["reason"], "capture_visual_not_confirmed")
-        self.assertEqual(state["terminal"], "paused")
-        self.assertEqual(unread_graph._route_after_serial_intent(state), "finalize")
+        self.assertTrue(state["preserve_pending"])
+        self.assertEqual(unread_graph._route_after_serial_intent(state), "finish_conversation")
         self.assertIsNone(state.get("recover_stage"))
         actions.capture_recovery_evidence.assert_not_called()
         self.assertEqual(node.r.ctx.connection.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 0)
@@ -5041,6 +5081,46 @@ class VisualFallbackModeTests(unittest.TestCase):
 class VisualParallelWiringTests(unittest.TestCase):
     """验证三路只读扇出的路由、图形连边、并发重叠与结果复用。"""
 
+    def test_joint_top_entry_hold_preserves_discovery_and_returns_to_scan(self):
+        """联合审核整体 hold 时零点击/预留，收尾保留 pending 并释放缓存。"""
+
+        ref = ConversationRef(contact="合成联系人", company="合成公司")
+        conversation_key = "boss:contact:joint-hold"
+        for kind in ("resume", "wechat", "phone"):
+            with self.subTest(kind=kind):
+                actions = MagicMock()
+                actions.boss_package = "com.hpbr.bosszhipin"
+                actions.read_conversation.return_value = SimpleNamespace(ref=ref)
+                actions.device.dump_ui.return_value = "<hierarchy/>"
+                runtime = _visual_runtime(actions=actions)
+                runtime.put_top_entries(
+                    conversation_key, {}, capture_key="cap-1",
+                    evidence_ref="synthetic-frame", overall_route="hold",
+                )
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {
+                    "target": {"contact": ref.contact, "company": ref.company},
+                    "conversation_key": conversation_key,
+                    "capture_key": "cap-1", "handled": [],
+                }
+                with patch.object(unread_graph.records, "reserve_graph_action") as reserve, \
+                        patch.object(unread_graph.records, "finish_unread_discovery") as finish, \
+                        patch.object(unread_nodes_actions, "_ref_from_state", return_value=ref), \
+                        patch.object(unread_nodes_exit, "_ref_from_state", return_value=ref):
+                    result = getattr(node, f"{kind}_action")(state)
+                    self.assertEqual(unread_graph._route_after_action(result, kind),
+                                     "finish_conversation")
+                    finished = node.finish_conversation({**state, **result})
+
+                self.assertTrue(result["skip_conversation"])
+                self.assertTrue(result["preserve_pending"])
+                self.assertNotEqual(unread_graph._route_after_finish(finished), "finalize")
+                self.assertIn(unread_graph._identity_key(ref), finished["handled"])
+                self.assertIsNone(runtime.get_top_entries(conversation_key))
+                self.assertEqual(actions.tap_chat_shortcut.call_count, 0)
+                reserve.assert_not_called()
+                finish.assert_not_called()
+
     def test_route_after_capture_fans_out_three_readonly_branches(self):
         """采集完成后同一 superstep 并行启动上下文、HR 意图与顶部入口三条分支。"""
 
@@ -5389,7 +5469,7 @@ class VisualParallelWiringTests(unittest.TestCase):
 
         self.assertFalse(result["top_entry_confirmed"])
         self.assertTrue(result["top_entry_unconfirmed"])
-        self.assertEqual(unread_graph._route_after_top_confirm(result), "reply")
+        self.assertEqual(unread_graph._route_after_top_confirm(result), "finish_conversation")
 
     def test_top_action_uses_structural_state_before_visual_fallback(self):
         """可执行直接进入动作、请求中沿用跳过语义、unknown 才回退视觉。"""
@@ -5438,8 +5518,8 @@ class VisualParallelWiringTests(unittest.TestCase):
         self.assertEqual(start.call_args.args, (state, ref, "conv-1", "wechat"))
         capture.assert_not_called()
 
-    def test_final_top_entry_confirmation_failure_pauses_without_replay(self):
-        """两次联合确认均失败时只记录，不暂停也不重放动作。"""
+    def test_final_top_entry_confirmation_failure_continues_without_replay(self):
+        """两次联合确认均失败时保留待核对并继续，不重放动作。"""
 
         runtime = _visual_runtime()
         node = unread_graph._UnreadGraphNodes(runtime)
@@ -5461,7 +5541,7 @@ class VisualParallelWiringTests(unittest.TestCase):
         self.assertTrue(result["top_entry_unconfirmed"])
         self.assertEqual(runtime.counts["top_entry_unconfirmed"], 1)
         self.assertEqual(calls, [None, None])
-        self.assertEqual(unread_graph._route_after_top_confirm(result), "reply")
+        self.assertEqual(unread_graph._route_after_top_confirm(result), "finish_conversation")
 
 
 class VisualReviewModeConfigTests(unittest.TestCase):

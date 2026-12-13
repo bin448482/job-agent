@@ -589,6 +589,20 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
         if review.get("route") == "recover":
             return self._request_recovery(
                 state, "open_capture", "chat", "visual_blocking_dialog")
+        if (
+            state.get("capture_result") == "performed"
+            and _ref_from_state(state) is not None
+            and isinstance(state.get("capture_key"), str)
+            and review.get("status") != "ok"
+            and reason not in {
+                "visual_frame_unavailable", "conversation_identity_unavailable",
+                "chat_open_not_confirmed", "capture_visual_invalid",
+                "captured_context_unavailable",
+            }
+        ):
+            return {"stage": "audit_capture_failure", "preserve_pending": True,
+                    "skip_conversation": True, "pending_finish_result": "needs_review",
+                    "reason": reason}
         return {"stage": "audit_capture_failure", **_pause(state, reason, "chat")}
 
     def _merge_conversation_results(self, state: UnreadGraphState) -> dict[str, Any]:
