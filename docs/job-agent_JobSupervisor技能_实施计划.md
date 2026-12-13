@@ -7,7 +7,7 @@
 - 审核重点：**程序（确定性）与 LLM（语义）的处理边界**。
 - 本文不读取真实画像、真实业务库或真实聊天；不调用真实模型；不操作设备。
 - 本文中的岗位、候选人、技能和数字示例均为虚构。
-- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；市场报告同时输出同源的自包含 HTML（内联 SVG 图表，无外部引用），单 JD 模式仍只输出 Markdown；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
+- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；市场报告同时输出同源 HTML，默认由模型按统计摘要设计整页（`--html-style model`，经程序校验，失败回退程序内联 SVG 模板；`--html-style default` 直接用程序模板），单 JD 模式仍只输出 Markdown；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
 - JD 抽取缓存与画像映射缓存分别由 `--refresh-extractions`、`--refresh-profile-map` 控制；映射成功后立即原子写入 `data/market/cache/profile_tags.jsonl`，失败不覆盖旧缓存。画像映射对无效结果和可恢复 LLM 请求错误最多重试一次；薪资统计仍未启用，趋势仍受自然月与样本门槛限制。
 - 市场评测入口为 `evals/market/run_eval.py`，摘要写入忽略的 `data/evals/market/<UTC>/`；离线验证 `python evals/market/validate_offline.py` 使用 fake transport，不读 `.env`、网络或真实数据。硬门槛为 schema、引用、fact_id 与 forbidden 标签，软门槛为抽取/画像 precision-recall、类型/强度、unmapped 和 P0/P1 F1，默认三轮至少两轮通过。真实 LLM runner 未在本任务执行。
 - Job Supervisor skill 指令案例位于 `evals/skills/job-supervisor/cases.json`，共 11 例；验证命令 `python evals/skills/validate_offline.py --skill job-supervisor`。案例仅包含合成输入及可稳定判断的行为约束。
@@ -228,7 +228,7 @@ sequenceDiagram
 
 ### 5.4 边界一句话
 
-**LLM 只做语义抽取和解释；所有计数、占比、排名、优先级由程序计算。** 报告文件由程序渲染，LLM 不写报告、不决定路径、不写画像。
+**LLM 只做语义抽取、解释和页面视觉设计；所有计数、占比、排名、优先级由程序计算。** 数字与结论始终来自 `stats.json`/`gaps.json`，模型不决定数据、不决定路径、不写画像。2026-12-13 起 HTML 页面允许模型按统计摘要自行设计版式（用户明确选择），但输出必须通过程序校验（文档形状、禁用标签、无外链、标签闭合、九个章节、摘要数字与标签原样保留），任一不满足即回退程序模板并披露原因码；Markdown 报告仍完全由程序渲染。
 
 ## 六、程序 / LLM 边界合同
 
@@ -244,8 +244,8 @@ sequenceDiagram
 | C6 画像事实映射 | LLM | canonical facts + 词表 | `profile_tags.json` | 否，语义 | 未知 `fact_id` 即拒绝 |
 | C7 映射校验 | 程序 | 映射 + facts | 已校验映射 | 是 | 失败即停止 |
 | C8 缺口矩阵 | 程序 | stats + 映射 | `gaps.json` | 是 | 无 |
-| C9 报告渲染 | 程序 | stats + gaps | Markdown | 是 | 渲染失败即停止 |
-| C10 落盘与路径检查 | 程序 | 报告文本 | `data/reports/*.md` | 是 | 非忽略路径即拒绝 |
+| C9 报告渲染 | 程序 + 模型（仅 HTML 视觉） | stats + gaps | Markdown（程序）；HTML（模型设计，程序校验） | 是 | 校验失败回退程序模板 |
+| C10 落盘与路径检查 | 程序 | 报告文本 | `data/reports/*.md`、`*.html` | 是 | 非忽略路径即拒绝 |
 | C11 聊天解读 | Agent | 报告与统计 | 对话摘要 | 否，语义 | 只能引用报告数字 |
 | C12 改简历 / 补事实 | 程序 + 人工 | 用户确认 | profile / 简历 | 是，走既有 CLI | 未确认不写 |
 | C13 发送 / 设备 | 禁止 | — | — | — | 不提供入口 |
@@ -737,3 +737,15 @@ python scripts/sync_skills.py list
 - `cli/commands/market.py`：市场模式固定同时写 `.md` 与同名 `.html`，两个路径都需通过 `git check-ignore`；stdout 新增 `report_html` 字段，失败结果固定为 `null`。单 JD（N=1）模式仍只输出 Markdown，未新增第二套模板。
 - 验证：`tests/test_market/test_report.py` 新增“HTML 自包含 + 内联 SVG 图表 + 无外部引用”与“标签文本转义”两个方法，`tests/test_market/test_cli_market.py` 的成功用例扩展断言 HTML 落盘与 stdout 字段、单 JD 用例断言 `report_html` 为 null；`python -m unittest discover -s tests -q` 全量 657 个测试通过（1 个既有 skip）。用本机真实岗位库重跑 `market analyze`（抽取与画像映射均命中缓存，未新增模型调用），生成本机忽略目录下的 md + html 并用浏览器逐段核对三张图与矩阵卡片。
 - 边界：HTML 与 Markdown 消费同一份聚合结果，只含标签与计数，不含 JD、公司或画像原文；浏览器核对属本机目视检查，不构成工作流或实机验收，也未新增任何设备、发送或删除行为。
+
+## 十八、模型设计页面（2026-12-13）
+
+用户认为程序模板的视觉表现不足，明确要求“让模型自己设计，不同模型不同样式”，并在四个方案中选择“模型直接写整份 HTML”。据此把 HTML 呈现层交给模型，但保留数据与结构边界：
+
+- **数据仍由程序决定**：`market/report.py: build_report_brief()` 输出统计摘要（样本计数、标签与占比、组合、趋势状态、级别/领域、缺口与优先级、简历方向的事实主题与 `fact_id`、硬性局限文案），不含 JD 正文、公司名或聊天内容。摘要同时是校验基准，模型不能新增数据来源。
+- **模型只做视觉**：`llm/market_html.py: generate_market_html()` 通过 `client.request_text(stream=True)` 调用，提示词 `prompts/market_html/system.md`（`market_html_v1_20261213_1`）要求只输出单文件 HTML、禁止脚本/外链/外部字体、九个二级标题逐字一致、数字与标签原样使用。
+- **流式原因**：实测非流式整页生成（约 22.8 KB）需要约 146 秒，首字节约 2.7 秒；普通请求在约 100 秒内没有响应字节会被中转代理以 HTTP 524 终止（实测两次 524）。改为 SSE 增量返回后同一请求稳定成功，因此 `request_text` 增加流式模式：4 MiB 原始上限、160 KiB 正文上限、只拼接 `delta.content`。
+- **程序校验后才采用**：`market/report.py: verify_model_html()` 检查 `<!DOCTYPE html>` 形状、禁用标签、外链/`@import`/远程 `url()`、标签闭合、九个必需标题，以及摘要中的计数、标签名、组合、优先级是否原样出现；返回 `html_empty`/`html_not_document`/`html_forbidden_tag`/`html_external_resource`/`html_unbalanced`/`html_missing_section`/`html_missing_fact`/`html_too_large` 等稳定原因码。
+- **回退与开关**：默认 `--html-style model`；调用失败或校验不通过时写入程序内联 SVG 模板，stdout 用 `html_style=fallback`、`html_style_error=<原因码>` 披露，报告本身仍成功。`--html-style default` 完全不调用模型。单 JD 模式仍只输出 Markdown。
+- **残余风险（未解决）**：校验只能证明“必需数字与标签存在”，不能阻止模型额外添加一个自造数字、改写措辞或做出不准确的视觉暗示；也没有缓存与重试，每次分析新增一次约 2–2.5 分钟的模型调用。若发现页面出现摘要之外的数据，应按错误处理并改回 `--html-style default`。
+- **验证**：`tests/test_market/test_report.py` 新增摘要结构、完整页面通过、缺节/缺数字/脚本/外链/未闭合拒绝共 3 个方法；`tests/test_market/test_cli_market.py` 新增 `--html-style default` 与模型输出不合格回退 2 个方法，并扩展成功用例断言 `html_style`/`html_style_error`。全量 `python -m unittest discover -s tests -q` 663 个测试通过（1 个既有 skip）。真实岗位库重跑得到 `html_style=model`，并用浏览器逐节核对页面；未读取额外真实数据、未调用设备。
