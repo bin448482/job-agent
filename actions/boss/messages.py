@@ -27,6 +27,10 @@ if TYPE_CHECKING:
     from .actions import BossActions
 
 
+# 点击“继续沟通”后客户端可能先切到旧会话，再异步弹出新职位确认框；只复查一次。
+_CONVERSATION_DIALOG_SETTLE_S = 0.8
+
+
 class ConversationFilterMode(str, Enum):
     """表示会话列表实际选择的筛选项。"""
 
@@ -1805,6 +1809,46 @@ def _tap_node(
         raise _error(actions, error.reason, operation_id, page, device_error=error) from error
 
 
+def _confirm_conversation_dialog(
+    actions: BossActions,
+    page: PageState,
+    xml: str | None,
+    mode: str,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> tuple[PageState, str | None, str]:
+    """识别并确认“已沟通/新职位继续沟通”提示，返回确认后的页面与沟通模式。
+
+    非此类弹窗原样返回；提示文案不认识或确认按钮不唯一时按已点击后的
+    可能副作用失败，保留现场不猜坐标。
+    """
+
+    if page.kind != PageKind.DIALOG or xml is None:
+        return page, xml, mode
+    dialog = ET.fromstring(xml)
+    dialog_text = " ".join(_all_labels(dialog))
+    normalized_dialog = "".join(dialog_text.casefold().split())
+    new_job_confirmation = (
+        "新职位" in normalized_dialog
+        and "继续沟通" in normalized_dialog
+        and "温馨提示" in normalized_dialog
+    )
+    legacy_confirmation = "已沟通过" in dialog_text and "继续沟通" in dialog_text
+    if not (new_job_confirmation or legacy_confirmation):
+        raise _error(actions, "confirmation_unrecognized", operation_id, page, effect=True)
+    confirm = _button_targets(
+        dialog, {"继续沟通", "确认", "继续", "沟通新职位"}
+    )
+    if len(confirm) != 1:
+        raise _error(actions, "confirmation_target_ambiguous", operation_id, page, effect=True)
+    _tap_node(actions, confirm[0][1], page, deadline, operation_id)
+    page, xml = navigation._read_after_effect(
+        actions, deadline=deadline, operation_id=operation_id, previous_page=page,
+    )
+    return page, xml, "new_job_contact" if new_job_confirmation else mode
+
+
 def start_conversation(
     actions: BossActions,
     ref: object,
@@ -1835,28 +1879,19 @@ def start_conversation(
     chat_page, chat_xml = navigation._read_after_effect(
         actions, deadline=deadline, operation_id=operation_id, previous_page=page,
     )
-    if chat_page.kind == PageKind.DIALOG and chat_xml is not None:
-        dialog = ET.fromstring(chat_xml)
-        dialog_text = " ".join(_all_labels(dialog))
-        normalized_dialog = "".join(dialog_text.casefold().split())
-        new_job_confirmation = (
-            "新职位" in normalized_dialog
-            and "继续沟通" in normalized_dialog
-            and "温馨提示" in normalized_dialog
-        )
-        legacy_confirmation = "已沟通过" in dialog_text and "继续沟通" in dialog_text
-        if not (new_job_confirmation or legacy_confirmation):
-            raise _error(actions, "confirmation_unrecognized", operation_id, chat_page, effect=True)
-        confirm = _button_targets(
-            dialog, {"继续沟通", "确认", "继续", "沟通新职位"}
-        )
-        if len(confirm) != 1:
-            raise _error(actions, "confirmation_target_ambiguous", operation_id, chat_page, effect=True)
-        _tap_node(actions, confirm[0][1], chat_page, deadline, operation_id)
-        if new_job_confirmation:
-            mode = "new_job_contact"
-        chat_page, chat_xml = navigation._read_after_effect(
-            actions, deadline=deadline, operation_id=operation_id, previous_page=chat_page,
+    chat_page, chat_xml, mode = _confirm_conversation_dialog(
+        actions, chat_page, chat_xml, mode,
+        deadline=deadline, operation_id=operation_id,
+    )
+    if chat_page.kind == PageKind.CHAT and mode == "existing_conversation":
+        # 客户端可能先显示旧会话、再异步弹出“是否继续沟通”确认框；有界复查一次。
+        settle = min(_CONVERSATION_DIALOG_SETTLE_S, max(0.0, deadline - time.monotonic()))
+        if settle > 0:
+            time.sleep(settle)
+        late_page, late_xml = _read_page(actions, deadline, operation_id)
+        chat_page, chat_xml, mode = _confirm_conversation_dialog(
+            actions, late_page, late_xml, mode,
+            deadline=deadline, operation_id=operation_id,
         )
     if chat_page.kind != PageKind.CHAT or chat_xml is None:
         raise _error(actions, "contact_not_confirmed", operation_id, chat_page, effect=True)

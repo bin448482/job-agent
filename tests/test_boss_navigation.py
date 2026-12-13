@@ -1594,6 +1594,83 @@ class ExchangeConfirmationTests(unittest.TestCase):
                 self.assertEqual(page.kind, PageKind.CHAT)
 
 
+class ContinueJobConfirmationTests(unittest.TestCase):
+    """聊天内“已沟通过/新职位继续沟通”无 dialog 资源时仍按结构识别为弹窗。"""
+
+    def _xml(self, *, duplicate_confirm: bool = False, inline_card: bool = False) -> str:
+        """构造真实 cl_container 结构的继续沟通确认框。"""
+
+        confirm = (
+            '<node text="沟通新职位" class="android.widget.TextView" clickable="true" '
+            'bounds="[562,1298][940,1419]"/>'
+        )
+        if duplicate_confirm:
+            confirm += (
+                '<node text="沟通新职位" class="android.widget.TextView" clickable="true" '
+                'bounds="[562,1440][940,1560]"/>'
+            )
+        panel = (
+            '<node class="android.widget.LinearLayout" bounds="[96,893][984,1463]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/cl_container" '
+            'class="android.view.ViewGroup" bounds="[96,893][984,1232]">'
+            '<node text="温馨提示" resource-id="com.hpbr.bosszhipin:id/tv_title" '
+            'class="android.widget.TextView" bounds="[151,948][929,1016]"/>'
+            '<node text="您与该Boss已沟通过，是否就新职位继续沟通？" '
+            'resource-id="com.hpbr.bosszhipin:id/tv_content" class="android.widget.TextView" '
+            'bounds="[151,1038][929,1150]"/>'
+            '</node>'
+            '<node resource-id="com.hpbr.bosszhipin:id/btn_container_view" '
+            'class="android.widget.FrameLayout" bounds="[96,1298][984,1463]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/ll_buttons" '
+            'class="android.widget.LinearLayout" bounds="[96,1298][984,1463]">'
+            '<node text="取消" class="android.widget.TextView" clickable="true" '
+            'bounds="[140,1298][518,1419]"/>'
+            f'{confirm}'
+            '</node></node></node>'
+        )
+        if inline_card:
+            panel = (
+                '<node resource-id="com.hpbr.bosszhipin:id/ll_card_view">'
+                f'{panel}</node>'
+            )
+        return (
+            '<hierarchy rotation="0" package="com.hpbr.bosszhipin">'
+            '<node class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">'
+            f'{panel}'
+            '</node></hierarchy>'
+        )
+
+    def test_continue_job_confirmation_is_dialog_with_unique_buttons(self) -> None:
+        """真实结构识别为 DIALOG，取消与沟通新职位各自唯一。"""
+
+        from actions.boss import navigation, recovery
+
+        page = navigation._classify_ui(
+            "com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", self._xml(),
+        )
+        self.assertEqual(page.kind, PageKind.DIALOG)
+        candidates = recovery.dialog_candidates(self._xml())
+        self.assertEqual([item.label for item in candidates], ["取消", "沟通新职位"])
+        self.assertFalse(any(item.ambiguous for item in candidates))
+
+    def test_continue_job_prompt_inside_inline_card_or_duplicate_stays_chat(self) -> None:
+        """内嵌卡片中的同名结构或按钮重复时保持 CHAT。"""
+
+        from actions.boss import navigation
+
+        for content in (
+            self._xml(inline_card=True),
+            self._xml(duplicate_confirm=True),
+        ):
+            with self.subTest(content=content[-80:]):
+                page = navigation._classify_ui(
+                    "com.hpbr.bosszhipin",
+                    ".chat.single.activity.ChatRoomActivity",
+                    content,
+                )
+                self.assertEqual(page.kind, PageKind.CHAT)
+
+
 class BossChatShortcutTests(unittest.TestCase):
     """覆盖当前聊天顶部入口单次点击、同名卡片排除和取消预览合同。"""
 

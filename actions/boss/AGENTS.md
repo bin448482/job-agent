@@ -40,7 +40,7 @@
 
 ## B2 沟通与发送合同
 
-- start_conversation 先读详情字段再进入新沟通/已有聊天；“是否就新职位继续沟通/沟通新职位”唯一明确项记 new_job_contact，纯继续沟通 existing_conversation。不再比对聊天展示字段，但必需字段可用性保留；已点击后身份错误属于可能副作用，工作流记 unknown 暂停，历史 unknown 不清除。
+- start_conversation 先读详情字段再进入新沟通/已有聊天；“是否就新职位继续沟通/沟通新职位”唯一明确项记 new_job_contact，纯继续沟通 existing_conversation。该提示真实结构没有 dialog 资源，由 `cl_container`+`tv_title`+`tv_content`+`ll_buttons` 且唯一取消/沟通按钮识别为 DIALOG；点击继续沟通后客户端可能先显示旧会话再异步弹框，收尾前有界复查一次并唯一确认。不再比对聊天展示字段，但必需字段可用性保留；已点击后身份错误属于可能副作用，工作流记 unknown 暂停，历史 unknown 不清除。
 - send_text 默认 verify_identity=True，显式 False 只跳过展示身份核对；两种口径都要求 CHAT、唯一输入框、保留陌生草稿、输入全文正确、发送只点一次、输入消费和唯一新增我方同文消息核验。发送控件可为 chat_functions 内输入同排、表情右侧唯一无 ID 纸飞机，空/占位不能作为发送条件。resume_verified_draft=True 仅供明确续接自己已核验未发送的同文草稿，默认 False；全文不同仍拒绝，不重新输入/清空，不省略发送前后核验。
 - 按最新 XML 编辑框中心聚焦，等 800ms 后广播，不查询 mServedView/不以 DecorView 认失败。若读回明确为空/完整占位，按最新 bounds 重聚焦、等 400ms，仅清空本轮待重试输入再输入一次；最多两次输入，陌生非空草稿不覆盖。占位仅按 hint 或完整已知提示精确相等判空（介绍自己回复率更高哦~、回复消息、和Ta聊一聊~ 及全角～），含这些字样的真实草稿不能子串判空；歧义保持 unknown。
 - XML 全文明确时跳过零参 before_send；不一致/占位/输入字段不唯一才调用，True 可救援，False 为 input_review_rejected 且零发送，无钩子则 input_text_unconfirmed。on_input_verified() 在全文或救援通过后、点击前供上层预留，False 同样阻止发送；拒绝不记录发送基线/不点击。无新增重试，旧零参签名兼容。
@@ -62,7 +62,7 @@
 
 ## 顶部入口、真实弹窗与恢复
 
-- 消息流 ll_card_view/llm_card_view/ll_more_button_view/ll_two_button_view 等整棵子树排除于 dialog_roots/候选；其中 dialog 按钮仍 CHAT。真实外层提醒仍 DIALOG，仅其内部可点。交换确认框须唯一交换标题、唯一 mExchangeText、唯一可点击取消/确认才纳入真实弹窗；附件预览按专有标题/独立按钮栏/外容器识别，确认前核对动作种类与唯一按钮。
+- 消息流 ll_card_view/llm_card_view/ll_more_button_view/ll_two_button_view 等整棵子树排除于 dialog_roots/候选；其中 dialog 按钮仍 CHAT。真实外层提醒仍 DIALOG，仅其内部可点。交换确认框须唯一交换标题、唯一 mExchangeText、唯一可点击取消/确认才纳入真实弹窗；继续沟通确认框须唯一 tv_title=温馨提示、tv_content 含“继续沟通”、ll_buttons 内唯一取消与“沟通新职位/继续沟通”，且不在内嵌卡片子树；附件预览按专有标题/独立按钮栏/外容器识别，确认前核对动作种类与唯一按钮。
 - tap_chat_shortcut 只接受 resume/wechat/phone，要求 ChatRoomActivity CHAT；只认消息流外可见 mTextView 精确“发简历/换微信/换电话”，同 bounds 最近 clickable 祖先或 mTempExchangeLayout 内仅该标签独立 clickable 按钮；点击优先用入口图标中心，图标不可用才用精确标签 bounds 中心，再退回按钮整块中心，一次点击。点击前后配对页面/XML/截图；DIALOG 为 preview_opened，仍 CHAT 为 click_unconfirmed（可能已请求）、离页 page_changed，不重放。确认仅允许真实弹窗内程序绑定唯一确定语义。
 - classify_top_entry_labels 只据唯一精确 XML，按电话/微信/简历视觉顺序返回 executable/requested/done；查看微信/查看电话为 done，缺失/重复/未知/XML 错误三项都 unknown。resume_already_sent 只认明确附件已发送/对方已同意已发送/已查看系统行，“附件简历请求已发送”不算。
 - cancel_chat_shortcut 仅真实 DIALOG 内“取消/关闭/暂不/以后再说/不了”；多项 cancel_ambiguous、缺失 cancel_unavailable、CHAT already_closed，不点确认。点后需 CHAT，再以 expected_conversation 不可逆键或前后明确字段核对；缺失/不同 closed_unverified，不冒称回原会话。摘要仅页面类型/点击次数/身份状态/会话键/相对证据，不泄露标签/身份/正文。

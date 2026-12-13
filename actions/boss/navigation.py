@@ -76,6 +76,40 @@ def is_exchange_confirmation(root: ET.Element) -> bool:
     return labels.count("取消") == 1 and labels.count("确认") == 1
 
 
+def is_continue_job_confirmation(root: ET.Element) -> bool:
+    """识别聊天内“已沟通过/新职位继续沟通”专有确认框。
+
+    该提示没有 dialog 资源，但与附件预览/交换确认一样使用 ``cl_container`` 容器；
+    仅当标题、正文、按钮栏和唯一取消/沟通按钮同时成立时认定为真实弹窗。
+    聊天消息流内的同名字段（``tv_content_text``）出现时保持不是弹窗。
+    """
+
+    if any(_resource_suffix(node) == "tv_content_text" for node in root.iter()):
+        return False
+    titles = [
+        node for node in root.iter()
+        if _resource_suffix(node) == "tv_title"
+        and node.get("text", "").strip() == "温馨提示"
+    ]
+    contents = [
+        node for node in root.iter()
+        if _resource_suffix(node) == "tv_content"
+        and "继续沟通" in node.get("text", "")
+    ]
+    if len(titles) != 1 or len(contents) != 1:
+        return False
+    if not any(_resource_suffix(node) == "ll_buttons" for node in root.iter()):
+        return False
+    labels = [
+        node.get("text", "").strip() for node in root.iter()
+        if node.attrib.get("clickable", "").casefold() == "true"
+    ]
+    return (
+        labels.count("取消") == 1
+        and labels.count("沟通新职位") + labels.count("继续沟通") == 1
+    )
+
+
 def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
     """返回最外层真实弹窗子树，排除聊天消息流内嵌卡片里的同名按钮。"""
 
@@ -92,6 +126,7 @@ def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
         panel = parents.get(node)
         if panel is not None and panel not in inline and (
             is_resume_confirmation(panel) or is_exchange_confirmation(panel)
+            or is_continue_job_confirmation(panel)
         ):
             matches.append(panel)
     match_set = set(matches)

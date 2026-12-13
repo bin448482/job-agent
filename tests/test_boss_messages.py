@@ -293,6 +293,42 @@ def _job_detail_xml(
                        viewport_attributes=dict(resource_id="rv_list", bounds="[0,100][1080,2200]"))
 
 
+def _continue_job_dialog_xml(*, duplicate_confirm: bool = False) -> str:
+    """构造真实结构的“已沟通过/新职位继续沟通”专有确认框。"""
+
+    confirm = (
+        '<node text="沟通新职位" class="android.widget.TextView" clickable="true" '
+        'bounds="[562,1298][940,1419]"/>'
+    )
+    if duplicate_confirm:
+        confirm += (
+            '<node text="沟通新职位" class="android.widget.TextView" clickable="true" '
+            'bounds="[562,1440][940,1560]"/>'
+        )
+    return (
+        '<hierarchy rotation="0" package="com.hpbr.bosszhipin">'
+        '<node index="0" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">'
+        '<node index="0" class="android.widget.FrameLayout" bounds="[96,0][984,2356]">'
+        '<node index="0" class="android.widget.LinearLayout" bounds="[96,893][984,1463]">'
+        '<node index="0" resource-id="com.hpbr.bosszhipin:id/cl_container" '
+        'class="android.view.ViewGroup" bounds="[96,893][984,1232]">'
+        '<node index="0" text="温馨提示" resource-id="com.hpbr.bosszhipin:id/tv_title" '
+        'class="android.widget.TextView" bounds="[151,948][929,1016]"/>'
+        '<node index="1" text="您与该Boss已沟通过，是否就新职位示例岗位（示例城市）继续沟通？" '
+        'resource-id="com.hpbr.bosszhipin:id/tv_content" class="android.widget.TextView" '
+        'bounds="[151,1038][929,1150]"/>'
+        '</node>'
+        '<node index="1" resource-id="com.hpbr.bosszhipin:id/btn_container_view" '
+        'class="android.widget.FrameLayout" bounds="[96,1298][984,1463]">'
+        '<node index="0" resource-id="com.hpbr.bosszhipin:id/ll_buttons" '
+        'class="android.widget.LinearLayout" bounds="[96,1298][984,1463]">'
+        '<node index="0" text="取消" class="android.widget.TextView" clickable="true" '
+        'bounds="[140,1298][518,1419]"/>'
+        f'{confirm}'
+        '</node></node></node></node></node></hierarchy>'
+    )
+
+
 class _FakeDevice(SnapshotDevice):
     """保留 B2/B3 调用格式、输入法替身和不自动 BACK 的页面语义。"""
 
@@ -856,16 +892,29 @@ class BossMessagesTests(unittest.TestCase):
     def test_start_conversation_accepts_real_new_job_confirmation_phrase(self) -> None:
         """按真实新职位提示文案选择唯一“沟通新职位”控件并区分新沟通。"""
 
-        dialog = (
-            '<hierarchy><node resource-id="dialog" text="温馨提示：是否就新职位继续沟通？"/>'
-            '<node resource-id="dialog_actions" clickable="true" bounds="[100,900][980,1400]">'
-            '<node resource-id="confirm_new_job" clickable="true" text="沟通新职位" '
-            'bounds="[450,1100][850,1300]"/></node></hierarchy>'
-        )
         ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
         with device_context(_FakeDevice, [
-                _job_detail_xml(action="继续沟通"), dialog, _send_chat_xml(),
+                _job_detail_xml(action="继续沟通"), _continue_job_dialog_xml(),
+                _send_chat_xml(),
             ], name='b2-new-job-confirm') as (trace, device):
+            result = BossActions(device).start_conversation(ref, timeout_s=10.0)
+
+        self.assertEqual(result.mode, "new_job_contact")
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+    def test_start_conversation_confirms_late_continue_job_dialog(self) -> None:
+        """点击继续沟通后异步出现的确认框仍被唯一确认，不把聊天页误当可输入。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        with device_context(_FakeDevice, [
+                _job_detail_xml(action="继续沟通"), _send_chat_xml(),
+            ], name='b2-late-new-job-confirm') as (trace, device):
+            device.dump_snapshots = [
+                _job_detail_xml(action="继续沟通"),
+                _send_chat_xml(),
+                _continue_job_dialog_xml(),
+                _send_chat_xml(),
+            ]
             result = BossActions(device).start_conversation(ref, timeout_s=10.0)
 
         self.assertEqual(result.mode, "new_job_contact")
