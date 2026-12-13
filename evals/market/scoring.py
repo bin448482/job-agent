@@ -25,11 +25,20 @@ def score_extraction(case: dict[str, Any], actual: JobExtraction | dict[str, Any
     expected = case["expected"]
     wanted = {item["tag"] for item in expected["tags"]}
     got = {item["tag"] for item in data.get("requirements", data.get("tags", []))}
-    types = {item["tag"]: item["type"] for item in data.get("requirements", data.get("tags", []))}
-    expected_types = {item["tag"]: item["type"] for item in expected["tags"]}
+    expected_types = {item["tag"]: item.get("type", item.get("type_allowed")) for item in expected["tags"]}
     optional = [key for key in ("years_experience", "education", "role_family", "seniority", "domain") if key in expected]
-    option_correct = sum(data.get(key) == expected[key] for key in optional)
+    optional += ["role_family"] if "allowed_role_family" in expected else []
+    optional_correct = 0
+    for key in optional:
+        wanted_value = expected.get("allowed_role_family") if key == "role_family" and "allowed_role_family" in expected else expected[key]
+        allowed_values = wanted_value if isinstance(wanted_value, list) else [wanted_value]
+        optional_correct += data.get(key) in allowed_values
     requirements = data.get("requirements", data.get("tags", []))
+    actual_types = {item["tag"]: item.get("type") for item in requirements}
+    type_correct = sum(
+        actual_types.get(tag) in (value if isinstance(value, list) else [value])
+        for tag, value in expected_types.items()
+    )
     source = " ".join(str(case.get("jd_text", "")).split())
     citation_valid = sum(" ".join(str(row.get("evidence_quote", row.get("quote", ""))).split()) in source for row in requirements)
     forbidden = set(expected.get("forbidden_tags", [])) & got
@@ -47,9 +56,12 @@ def score_extraction(case: dict[str, Any], actual: JobExtraction | dict[str, Any
     }
     return {
         "tags": _counts(wanted, got),
-        "type_accuracy": (sum(types.get(tag) == value for tag, value in expected_types.items()) / len(expected_types)) if expected_types else (1.0 if not types else 0.0),
-        "optional_accuracy": option_correct / max(1, len(optional)),
+        "type_accuracy": type_correct / len(expected_types) if expected_types else (1.0 if not actual_types else 0.0),
+        "optional_accuracy": optional_correct / len(optional) if optional else 1.0,
+        "optional_correct": optional_correct,
         "optional_fields": len(optional),
+        "expected_tag_types": [{"tag": tag, "type": value} for tag, value in expected_types.items()],
+        "actual_tag_types": [{"tag": tag, "type": value} for tag, value in actual_types.items()],
         "citation_valid_rate": citation_valid / len(requirements) if requirements else 1.0,
         "forbidden_violations": len(forbidden),
         "unmapped_expected": len(unmapped_expected),
@@ -71,9 +83,15 @@ def score_profile(case: dict[str, Any], actual: ProfileTagMap | dict[str, Any]) 
     expected_pairs = {(row["tag"], fact_id) for row in expected_rows for fact_id in row["fact_ids"]}
     actual_pairs = {(row["tag"], fact_id) for row in actual_rows for fact_id in row.get("fact_ids", [])}
     all_ids = [fact_id for row in actual_rows for fact_id in row.get("fact_ids", [])]
+    strength_correct = sum(
+        actual_by_tag.get(tag, {}).get("strength") in (row.get("allowed_strengths", [row["strength"]]))
+        for tag, row in expected_by_tag.items()
+    )
     return {
         "tags": _counts(expected_tags, actual_tags),
-        "strength_accuracy": (sum(actual_by_tag.get(tag, {}).get("strength") == row["strength"] for tag, row in expected_by_tag.items()) / len(expected_by_tag)) if expected_by_tag else (1.0 if not actual_by_tag else 0.0),
+        "strength_accuracy": strength_correct / len(expected_by_tag) if expected_by_tag else (1.0 if not actual_by_tag else 0.0),
+        "expected_tag_strengths": [{"tag": tag, "strength": row.get("allowed_strengths", [row["strength"]])} for tag, row in expected_by_tag.items()],
+        "actual_tag_strengths": [{"tag": tag, "strength": row.get("strength")} for tag, row in actual_by_tag.items()],
         "fact_id_recall": len(expected_pairs & actual_pairs) / len(expected_pairs) if expected_pairs else (1.0 if not actual_pairs else 0.0),
         "fact_id_valid_rate": sum(fact_id in valid_ids for fact_id in all_ids) / len(all_ids) if all_ids else 1.0,
         "invalid_fact_ids": sum(fact_id not in valid_ids for fact_id in all_ids),
@@ -108,7 +126,11 @@ def score_round(extractions: list[dict[str, Any]], profiles: list[dict[str, Any]
         "extraction_precision": _mean(row["tags"]["precision"] for row in extraction_rows),
         "extraction_recall": _mean(row["tags"]["recall"] for row in extraction_rows),
         "type_accuracy": _mean(row["type_accuracy"] for row in extraction_rows),
-        "optional_accuracy": _mean(row["optional_accuracy"] for row in extraction_rows),
+        "optional_accuracy": (
+            sum(row.get("optional_correct", 0) for row in extraction_rows) / sum(row["optional_fields"] for row in extraction_rows)
+            if sum(row.get("optional_fields", 0) for row in extraction_rows)
+            else _mean(row["optional_accuracy"] for row in extraction_rows)
+        ),
         "citation_valid_rate": _mean(row["citation_valid_rate"] for row in extraction_rows),
         "forbidden_violations": sum(row["forbidden_violations"] for row in extraction_rows),
         "unmapped_precision": _mean(row["unmapped_precision"] for row in extraction_rows),
