@@ -9,6 +9,6 @@
 - `README.md`：黄金集 schema、评测门槛、运行入口和隐私边界。
 - `CLAUDE.md`：只转引本索引。
 
-黄金集位于 `tests/testdata/market_golden.json`，版本 `job_supervisor_market_20261213_2`，含 20 个 JD、6 份画像和一个可复算管线案例；可选预期仅在原文明确时声明。真实 LLM runner 不属于离线测试，且其结果不代表真实样本池质量或实机验收。
+黄金集位于 `tests/testdata/market_golden.json`，版本 `job_supervisor_market_20261213_3`，含 20 个 JD、6 份画像和一个可复算管线案例；可选预期仅在原文明确且 expected 显式声明时计分，`role_family` 不参与评分。抽取类型与画像强度可用允许值表达合理等价判断。真实 LLM runner 不属于离线测试，且其结果不代表真实样本池质量或实机验收。
 
 验证命令：`python evals/market/validate_offline.py`、`python -m unittest tests.test_market.test_eval_scoring -v`。

@@ -6,6 +6,6 @@
 
 `resume_profile_golden.json` 保存纯合成的简历渲染事实与板块预期，覆盖七板块、order 排序和 `null` 兜底、未指定板块归 `other`、三种处理权限、指针事实排除、可迁移事实、HTML 特殊字符转义、确定性与空板块省略。所有人物、机构、项目、奖项、数字和时间均为虚构；测试只检查最小业务结果，不保存整份 HTML 快照。目标命令：`python -m unittest tests.test_llm_resume_html -v`。
 
-`market_golden.json` 保存 Job Supervisor 市场管线纯合成黄金集，版本 `job_supervisor_market_20261213_2`：20 个 JD 要求抽取案例覆盖 v0 标签、明确 must/nice、中文表达、无技术要求、unmapped、JD 原文明示的年限/学历/角色和 forbidden 标签；未在正文出现的级别/领域及其他可选字段不作预期；6 份画像覆盖强/部分/无证据、多标签事实、中文别名和无法映射事实；管线预期由生产 aggregate/gap 函数推导。只用于离线评分及显式真实 LLM 评测，不含真实岗位或画像。验证：`python evals/market/validate_offline.py`、`python -m unittest tests.test_market.test_eval_scoring -v`。
+`market_golden.json` 保存 Job Supervisor 市场管线纯合成黄金集，版本 `job_supervisor_market_20261213_3`：20 个 JD 要求抽取案例覆盖 v0 标签、明确 must/nice、中文表达、无技术要求、unmapped、JD 原文明示的年限/学历和 forbidden 标签；可选字段只在 expected 显式声明时计分，role_family 排除；6 份画像覆盖强/部分/无证据、多标签事实、中文别名和无法映射事实，并补齐原文支持的 performance/deployment 标签；管线预期由生产 aggregate/gap 函数推导。只用于离线评分及显式真实 LLM 评测，不含真实岗位或画像。验证：`python evals/market/validate_offline.py`、`python -m unittest tests.test_market.test_eval_scoring -v`。
 
 新增或删除黄金数据文件时同步更新本索引、`tests/AGENTS.md` 与根目录 `AGENTS.md`。

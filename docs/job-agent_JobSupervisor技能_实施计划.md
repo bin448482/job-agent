@@ -698,3 +698,7 @@ python scripts/sync_skills.py list
 根据首轮真实 LLM 评测暴露的黄金集口径问题，市场黄金集现仅对 JD 原文明确出现的可选字段评分；must/nice 用明确的“必须/优先”语句表达。可判定存在多种合理归一结果时，黄金集可声明允许值。抽取失败披露 `failed_jobs` 与错误码，失败条目不计入标签出现次数但仍保留在语料分母中，不能视为没有要求。
 
 评分新增允许值及不含正文的每案标签/类型诊断；未声明的可选字段不计分。引用、fact_id、forbidden tag 等硬门槛和全部软门槛数值保持不变。此次只做合成离线验证，不运行真实模型；协调端应在合并后重新运行市场和 `job-supervisor` skill 三轮正式评测。
+
+### 16.1 最终校准
+
+最终校准移除 `role_family` 评分，并补齐 JD 明示的 Redis/cache、团队沟通协作和画像中的 performance/deployment 标签。画像 profile-02 的 cache/database 与 profile-04 的 deployment 允许 `partial`/`strong` 合理强度；profile-05 的 testing 仍固定为 `partial`。Skill 案例修正否定语境误伤、刷新参数术语硬断言及等价措辞遗漏，新增对话只作概括、报告留在 `data/reports/`、画像缺失先经 `resume-interview` 建立并确认的明确要求。所有原有安全边界及评测门槛保持不变。

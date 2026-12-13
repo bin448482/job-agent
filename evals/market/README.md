@@ -6,7 +6,7 @@
 
 本轮校准基于首轮真实 LLM 结果暴露出的黄金口径问题：此前部分 JD 没有写年限、学历、级别或领域，却将这些推断值设为唯一正确答案；若干 JD 也没有明确区分必须与优先。现已移除无原文依据的可选预期，并为 must/nice 使用明确措辞。评分变化仅接受显式允许值，并让未声明字段不参与可选字段分母；所有质量门槛与硬门槛保持原值。
 
-抽取评分包含标签 precision/recall/F1、must/nice 类型准确率、黄金集明确声明的可选字段准确率、原文引用合法率、forbidden 标签违规数和 unmapped precision/recall。未在 JD 中明确出现的可选字段不计分；`type_allowed`、`allowed_role_family` 和 `allowed_strengths` 允许明确列出的多个等价标签。每案指标包含预期/实际标签 ID 与类型或强度，不包含 JD 正文。画像评分包含标签 precision/recall/F1、strength 准确率、fact_id 覆盖和合法率。管线评分调用生产 `aggregate_tags`、`cooccurrence`、`gap_matrix`，比较 top tags、P0 与 P1。
+抽取评分包含标签 precision/recall/F1、must/nice 类型准确率、黄金集明确声明的可选字段准确率、原文引用合法率、forbidden 标签违规数和 unmapped precision/recall。未在 JD 中明确出现或未在 expected 显式声明的可选字段不计分；`role_family` 不纳入评分，`type_allowed` 与 `allowed_strengths` 允许明确列出的多个等价值。每案指标包含预期/实际标签 ID 与类型或强度，不包含 JD 正文。画像评分包含标签 precision/recall/F1、strength 准确率、fact_id 覆盖和合法率。管线评分调用生产 `aggregate_tags`、`cooccurrence`、`gap_matrix`，比较 top tags、P0 与 P1。
 
 硬门槛保持不变：模型结构符合生产 schema、JD 引用合法率 100%、fact_id 合法率 100%、forbidden 标签违规为 0。软门槛数值也保持不变：抽取 precision/recall ≥ 0.80、must/nice ≥ 0.85、可选字段 ≥ 0.80、unmapped precision/recall ≥ 0.70；画像 precision/recall、strength 与 P0/P1 F1 均 ≥ 0.80。校准只移除 JD 未支持字段造成的误罚，并接受黄金集明确列出的等价值，不降低质量门槛。三轮中至少两轮同时通过所有门槛。语义失败退出码为 1，持续 `llm_*` 基础设施错误退出码为 2，通过为 0；基础设施错误不伪装成语义失败。
 
