@@ -24,6 +24,8 @@
 
 `must_include_any` 是可选字段，值为非空字符串组的列表；每组至少命中一个等价短语。它适合表达稳定业务要求但不要求唯一措辞的术语，不能用来删除或降低业务约束。
 
+当前已提交三个 skill 案例集：`resume-interview`、`job-agent-quick-reference` 和 `job-supervisor`，每个 11 例。Job Supervisor 案例覆盖正式 CLI、样本边界、报告解读、画像事实核实、映射缓存刷新、单 JD、设备/发送边界、隐私、缺失画像、抽取失败披露和筛选参数。
+
 运行正式三轮评估：`python evals/skills/run_skill_eval.py --skill <id> --rounds 3 --env-file <project-root>/.env`。可用 `--skill-root`、`--project-root` 和 `--cases` 指定路径；结果写入项目根目录 `data/evals/skills/<skill_id>/<UTC时间>/`，目录被 Git 忽略。门槛与 `evals/promptfoo/run_formal.py` 对齐：每轮每案硬断言全部通过；每轮 rubric 通过数至少为案例数减二；三轮语义失败案例集合的交集为空；最终尝试没有 provider 基础设施错误。门槛全部满足返回 `passed`/退出码 0；语义门槛失败返回 `failed`/退出码 1；基础设施错误的轮次最多重试一次，重试后仍有非 `ok` provider 事件则返回 `infrastructure_error`/退出码 2，相关案例记为未评估而不计作语义失败。
 
 仅对全合成案例运行诊断时加 `--diagnose`，逐案失败硬断言、rubric 分数与理由、模型回答会写入忽略结果目录的 `round-N/diagnostics.json`；该文件仅供本机分析，不写入 stdout、汇总报告或仓库记录。若某轮基础设施失败后重试，诊断文件位于该次尝试目录中。

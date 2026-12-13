@@ -8,6 +8,8 @@
 - `test_aggregate.py`：职位去重计数、share、must/nice、共现、20/100 样本级别阈值、自然月样本门槛和缺口矩阵排序。
 - `test_report.py`：市场 0–8 节、绝对计数/占比、固定 2×2、P0/P1/P2 原样、趋势不足、单 JD 模板、表格转义与字节确定性；验证级别/领域表格分段、事实主题与 ID 展示及映射来源标记。
 - `test_cli_market.py`：临时 SQLite 与 fake transport 的成功、单 JD/样本不足、缺库、抽取失败阈值及低于阈值时的失败披露/成功项计数、画像缺失、忽略路径门槛、产物布局与 stdout 脱敏；验证抽取缓存及画像映射缓存命中、显式刷新、画像内容失效、映射失败不覆盖旧缓存和一次映射重试。
+- `test_eval_scoring.py`：市场评测评分纯函数、20 条 JD/6 份画像黄金集 schema、taxonomy 标签、生产管线预期推导、正负例与硬/软门槛。
 - `../testdata/market_corpus_golden.json`：长期保留的纯虚构语料样本。
+- `../testdata/market_golden.json`：市场管线评测黄金集，含 20 条纯合成职位要求、6 份纯合成画像和 1 个可由生产聚合函数推导的管线案例。
 
 验证命令：`python -m unittest discover -s tests/test_market -v`。这里只覆盖合成离线逻辑，不代表真实数据库、模型或工作流验收。
