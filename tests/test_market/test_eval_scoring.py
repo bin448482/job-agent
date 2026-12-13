@@ -43,10 +43,34 @@ class MarketEvalScoringTests(unittest.TestCase):
         self.assertEqual(score["tags"]["f1"], 1)
         self.assertEqual(score["type_accuracy"], 1)
         self.assertEqual(score["citation_valid_rate"], 1)
+        self.assertEqual(score["expected_tag_types"], [{"tag": row["tag"], "type": row["type"]} for row in expected])
+        self.assertEqual(score["actual_tag_types"], [{"tag": row["tag"], "type": row["type"]} for row in expected])
         wrong = {"requirements": [{**expected[0], "type": "nice" if expected[0]["type"] == "must" else "must", "evidence_quote": "不是原文"}], "unmapped": []}
         wrong_score = score_extraction(case, wrong)
         self.assertEqual(wrong_score["type_accuracy"], 0)
         self.assertEqual(wrong_score["citation_valid_rate"], 0)
+
+    def test_allowed_expectations_and_omitted_optional_fields(self) -> None:
+        """允许值列表按任一命中计分，未声明的可选字段不进入分母。"""
+
+        case = {"jd_text": "必须熟悉 API", "expected": {
+            "tags": [{"tag": "backend_api", "type_allowed": ["must", "nice"], "evidence_quote": "必须熟悉 API"}],
+            "allowed_role_family": ["后端开发", "平台工程"],
+        }}
+        scored = score_extraction(case, {"requirements": [{"tag": "backend_api", "type": "nice", "evidence_quote": "必须熟悉 API"}], "role_family": "平台工程"})
+        self.assertEqual(scored["type_accuracy"], 1)
+        self.assertEqual(scored["optional_accuracy"], 1)
+        self.assertEqual(scored["optional_fields"], 1)
+        self.assertEqual(scored["expected_tag_types"][0]["type"], ["must", "nice"])
+        omitted = score_extraction({"jd_text": "无可选字段", "expected": {"tags": []}}, {"requirements": [], "unmapped": []})
+        self.assertEqual(omitted["optional_accuracy"], 1)
+        self.assertEqual(omitted["optional_fields"], 0)
+
+        profile_case = {"entries": [{"id": "f1"}], "expected": {"tags": [{
+            "tag": "python", "strength": "partial", "allowed_strengths": ["partial", "strong"], "fact_ids": ["f1"],
+        }]}}
+        profile_score = score_profile(profile_case, {"tags": [{"tag": "python", "strength": "strong", "fact_ids": ["f1"]}]})
+        self.assertEqual(profile_score["strength_accuracy"], 1)
 
     def test_profile_fact_id_legality_is_hard_scored(self) -> None:
         """画像映射评分识别标签缺失与不属于输入的 fact_id。"""
@@ -79,11 +103,14 @@ class MarketEvalScoringTests(unittest.TestCase):
         for index, case_id in enumerate(pipeline["extraction_case_ids"], 1):
             case = by_id[case_id]
             exp = case["expected"]
+            optional_fields = {key: exp[key] for key in ("years_experience", "education", "role_family", "seniority", "domain") if key in exp}
+            optional_fields.setdefault("role_family", (exp.get("allowed_role_family") or [None])[0])
             extractions.append(JobExtraction(job_id=index, jd_hash=f"synthetic:{index}", taxonomy_version="v0",
-                requirements=[MarketRequirementOutput(tag=row["tag"], type=row["type"], evidence_quote=row["evidence_quote"]) for row in exp["tags"]],
-                **{key: exp.get(key) for key in ("years_experience", "education", "role_family", "seniority", "domain")}))
+                requirements=[MarketRequirementOutput(tag=row["tag"], type=row.get("type", row.get("type_allowed", ["must"])[0]), evidence_quote=row["evidence_quote"]) for row in exp["tags"]],
+                **optional_fields))
         profile_case = next(case for case in self.golden["profile_cases"] if case["case_id"] == pipeline["profile_case_id"])
-        profile = ProfileTagMap.model_validate({"profile_revision": 1, "taxonomy_version": "v0", "tags": profile_case["expected"]["tags"]})
+        profile_rows = [{"tag": row["tag"], "strength": row.get("strength", row.get("allowed_strengths", ["partial"])[0]), "fact_ids": row["fact_ids"]} for row in profile_case["expected"]["tags"]]
+        profile = ProfileTagMap.model_validate({"profile_revision": 1, "taxonomy_version": "v0", "tags": profile_rows})
         demands = aggregate_tags(extractions, len(extractions))
         gaps = gap_matrix(demands, profile)
         expected = {"top_tags": [row.tag for row in demands[:10]], "p0": [row.tag for row in gaps if row.priority == "P0"], "p1": [row.tag for row in gaps if row.priority == "P1"]}

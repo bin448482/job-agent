@@ -21,11 +21,13 @@ supports:
 
 确认用户关注的岗位方向；可选确认时间窗口、平台和地域。画像默认读取 `llm/profile/profile.local.json`，多人或多份画像时通过 `--profile` 指定。CLI 默认读取 `.env` 的数据库路径，不创建数据库。
 
+JD 抽取结果和画像标签映射分别缓存。相同画像内容与词表版本会复用画像映射缓存；画像更新后或需要重新判断映射时，添加 `--refresh-profile-map`。`--refresh-extractions` 只刷新 JD 抽取，不刷新画像映射。
+
 ```text
 python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profile llm/profile/profile.local.json
 ```
 
-按用户给出的条件添加 `--until`、`--platform boss|liepin`、`--location-contains` 或 `--max-jobs`。只有用户要求检查模型连通性时才添加 `--probe-llm`；岗位抽取本身需要有效的 LLM 配置。
+按用户给出的条件添加 `--until`、`--platform boss|liepin`、`--location-contains` 或 `--max-jobs`。这些参数与 `--title-contains`、`--since` 一起筛选已经采集的岗位。只有用户要求检查模型连通性时才添加 `--probe-llm`；岗位抽取本身需要有效的 LLM 配置。
 
 ## 如何读报告
 
@@ -33,8 +35,10 @@ python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profil
 
 报告中的画像引用使用 `fact_id`。只能建议用户通过 `resume-interview` 核实或补充事实，并由用户确认后更新画像；不要把标签建议写成个人经历。
 
+抽取失败时报告和结果会披露 `failed_jobs` 与错误码。失败条目不计入标签出现次数，但仍保留在语料分母中；不要把失败样本解释为“没有要求”。时间桶只统计抽取成功的岗位。
+
 ## 边界与隐私
 
-本 skill 只读本机画像和既有岗位数据库，通过正式 CLI 生成忽略目录内的本地报告。它不发送消息、不操作设备、不修改画像，也不推断录用概率。样本仅代表已采集岗位，且不含投递或面试结果；不得将结论描述为全市场规律。不要在对话、提交或共享材料中复述 JD 正文、真实公司/联系人、画像事实或报告全文。
+本 skill 只读本机画像和既有岗位数据库，通过正式 CLI 生成忽略目录内的本地报告。它不发送消息、不操作设备、不修改画像，也不推断录用概率。样本仅代表已采集岗位，且不含投递或面试结果；不得将结论描述为全市场规律。不要复述或复制 JD 正文、真实公司/联系人、画像事实或报告全文到对话、提交或共享材料中。
 
 详细阈值、矩阵解释与示例见 [market-rubric.md](references/market-rubric.md)。

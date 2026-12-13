@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "dataset_version": "job_supervisor_market_20261213_1",
+  "dataset_version": "job_supervisor_market_20261213_2",
   "synthetic_only": true,
   "description": "仅含虚构岗位与画像事实的 Job Supervisor 市场评测黄金集。",
   "taxonomy_version": "v0",
@@ -9,76 +9,70 @@
       "case_id": "jd-01",
       "synthetic_only": true,
       "title": "虚构后端开发岗位01",
-      "jd_text": "虚构机构01招聘后端开发工程师：负责后端接口设计与维护。 熟悉后端接口。 经验5年，本科及以上。 数据库设计。",
+      "jd_text": "虚构机构01招聘后端开发工程师：必须负责后端接口设计与维护；缓存优化经验优先；必须负责数据库设计；经验5年，本科及以上。",
       "expected": {
         "tags": [
           {
             "tag": "backend_api",
             "type": "must",
-            "evidence_quote": "负责后端接口设计与维护。"
+            "evidence_quote": "必须负责后端接口设计与维护"
           },
           {
             "tag": "cache",
             "type": "nice",
-            "evidence_quote": "后端接口设计"
+            "evidence_quote": "缓存优化经验优先"
           },
           {
             "tag": "database",
             "type": "must",
-            "evidence_quote": "数据库设计"
+            "evidence_quote": "必须负责数据库设计"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 5,
-        "education": "本科",
         "role_family": "后端开发",
-        "seniority": "中级",
-        "domain": "金融科技"
+        "years_experience": 5,
+        "education": "本科"
       }
     },
     {
       "case_id": "jd-02",
       "synthetic_only": true,
       "title": "虚构后端开发岗位02",
-      "jd_text": "虚构机构02招聘后端开发工程师：缓存优化经验优先。 有缓存经验优先。",
+      "jd_text": "虚构机构02招聘后端开发工程师：缓存优化经验优先。",
       "expected": {
         "tags": [
           {
             "tag": "cache",
             "type": "nice",
-            "evidence_quote": "缓存优化经验优先。"
+            "evidence_quote": "缓存优化经验优先"
           }
         ],
         "forbidden_tags": [
           "frontend"
         ],
         "allowed_unmapped": [],
-        "years_experience": null,
-        "education": null,
-        "role_family": "后端开发",
-        "seniority": "高级",
-        "domain": "电商"
+        "role_family": "后端开发"
       }
     },
     {
       "case_id": "jd-03",
       "synthetic_only": true,
       "title": "虚构数据工程岗位03",
-      "jd_text": "虚构机构03招聘数据工程工程师：熟悉数据库设计与 SQL 查询。 熟悉星环引擎。 缓存服务。",
+      "jd_text": "虚构机构03招聘数据工程工程师：必须熟悉数据库设计与 SQL 查询；优先熟悉星环引擎；必须使用缓存服务。",
       "expected": {
         "tags": [
           {
             "tag": "database",
             "type": "must",
-            "evidence_quote": "熟悉数据库设计与 SQL 查询。"
+            "evidence_quote": "必须熟悉数据库设计与 SQL 查询"
           },
           {
             "tag": "cache",
             "type": "must",
-            "evidence_quote": "缓存服务"
+            "evidence_quote": "必须使用缓存服务"
           }
         ],
         "forbidden_tags": [
@@ -87,199 +81,167 @@
         "allowed_unmapped": [
           "熟悉星环引擎"
         ],
-        "years_experience": 3,
-        "education": "本科",
-        "role_family": "数据工程",
-        "seniority": "中级",
-        "domain": "教育科技"
+        "role_family": "数据工程"
       }
     },
     {
       "case_id": "jd-04",
       "synthetic_only": true,
       "title": "虚构后端开发岗位04",
-      "jd_text": "虚构机构04招聘后端开发工程师：使用消息队列处理异步任务。 缓存组件。",
+      "jd_text": "虚构机构04招聘后端开发工程师：必须使用消息队列处理异步任务；缓存组件经验优先。",
       "expected": {
         "tags": [
           {
             "tag": "message_queue",
             "type": "must",
-            "evidence_quote": "使用消息队列处理异步任务。"
+            "evidence_quote": "必须使用消息队列处理异步任务"
           },
           {
             "tag": "cache",
             "type": "nice",
-            "evidence_quote": "缓存组件"
+            "evidence_quote": "缓存组件经验优先"
           }
         ],
         "forbidden_tags": [
           "distributed_systems"
         ],
         "allowed_unmapped": [],
-        "years_experience": 7,
-        "education": "本科",
-        "role_family": "后端开发",
-        "seniority": "高级",
-        "domain": "物流"
+        "role_family": "后端开发"
       }
     },
     {
       "case_id": "jd-05",
       "synthetic_only": true,
       "title": "虚构质量平台岗位05",
-      "jd_text": "虚构机构05招聘质量平台工程师：具备自动化测试经验优先。 缓存实践。",
+      "jd_text": "虚构机构05招聘质量平台工程师：自动化测试经验优先；缓存实践经验优先。",
       "expected": {
         "tags": [
           {
             "tag": "testing",
             "type": "nice",
-            "evidence_quote": "具备自动化测试经验优先。"
+            "evidence_quote": "自动化测试经验优先"
           },
           {
             "tag": "cache",
             "type": "nice",
-            "evidence_quote": "缓存实践"
+            "evidence_quote": "缓存实践经验优先"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": null,
-        "education": null,
-        "role_family": "质量平台",
-        "seniority": "初级",
-        "domain": "企业软件"
+        "role_family": "质量平台"
       }
     },
     {
       "case_id": "jd-06",
       "synthetic_only": true,
       "title": "虚构平台工程岗位06",
-      "jd_text": "虚构机构06招聘平台工程工程师：负责服务部署与发布回滚。 关系数据库。",
+      "jd_text": "虚构机构06招聘平台工程工程师：必须负责服务部署与发布回滚；必须熟悉关系数据库。",
       "expected": {
         "tags": [
           {
             "tag": "deployment",
             "type": "must",
-            "evidence_quote": "负责服务部署与发布回滚。"
+            "evidence_quote": "必须负责服务部署与发布回滚"
           },
           {
             "tag": "database",
             "type": "must",
-            "evidence_quote": "关系数据库"
+            "evidence_quote": "必须熟悉关系数据库"
           }
         ],
         "forbidden_tags": [
           "frontend"
         ],
         "allowed_unmapped": [],
-        "years_experience": 5,
-        "education": "本科",
-        "role_family": "平台工程",
-        "seniority": "高级",
-        "domain": "云服务"
+        "role_family": "平台工程"
       }
     },
     {
       "case_id": "jd-07",
       "synthetic_only": true,
       "title": "虚构平台工程岗位07",
-      "jd_text": "虚构机构07招聘平台工程工程师：熟悉 Linux 系统者优先。 数据库系统。",
+      "jd_text": "虚构机构07招聘平台工程工程师：熟悉 Linux 系统者优先；必须熟悉数据库系统。",
       "expected": {
         "tags": [
           {
             "tag": "linux",
             "type": "nice",
-            "evidence_quote": "熟悉 Linux 系统者优先。"
+            "evidence_quote": "熟悉 Linux 系统者优先"
           },
           {
             "tag": "database",
             "type": "must",
-            "evidence_quote": "数据库系统"
+            "evidence_quote": "必须熟悉数据库系统"
           }
         ],
         "forbidden_tags": [
           "communication"
         ],
         "allowed_unmapped": [],
-        "years_experience": 2,
-        "education": null,
-        "role_family": "平台工程",
-        "seniority": "中级",
-        "domain": "通信"
+        "role_family": "平台工程"
       }
     },
     {
       "case_id": "jd-08",
       "synthetic_only": true,
       "title": "虚构后端开发岗位08",
-      "jd_text": "虚构机构08招聘后端开发工程师：熟练使用 Git 版本控制。",
+      "jd_text": "虚构机构08招聘后端开发工程师：必须熟练使用 Git 版本控制。",
       "expected": {
         "tags": [
           {
             "tag": "git",
             "type": "must",
-            "evidence_quote": "熟练使用 Git 版本控制。"
+            "evidence_quote": "必须熟练使用 Git 版本控制"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 4,
-        "education": "本科",
-        "role_family": "后端开发",
-        "seniority": "中级",
-        "domain": "地图服务"
+        "role_family": "后端开发"
       }
     },
     {
       "case_id": "jd-09",
       "synthetic_only": true,
       "title": "虚构数据工程岗位09",
-      "jd_text": "虚构机构09招聘数据工程工程师：使用 Python 编程开发数据服务。",
+      "jd_text": "虚构机构09招聘数据工程工程师：必须使用 Python 编程开发数据服务。",
       "expected": {
         "tags": [
           {
             "tag": "python",
             "type": "must",
-            "evidence_quote": "使用 Python 编程开发数据服务。"
+            "evidence_quote": "必须使用 Python 编程开发数据服务"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 3,
-        "education": "本科",
-        "role_family": "数据工程",
-        "seniority": "中级",
-        "domain": "气象"
+        "role_family": "数据工程"
       }
     },
     {
       "case_id": "jd-10",
       "synthetic_only": true,
       "title": "虚构后端开发岗位10",
-      "jd_text": "虚构机构10招聘后端开发工程师：熟悉 Java 编程与 JVM。",
+      "jd_text": "虚构机构10招聘后端开发工程师：必须熟悉 Java 编程与 JVM。",
       "expected": {
         "tags": [
           {
             "tag": "java",
             "type": "must",
-            "evidence_quote": "熟悉 Java 编程与 JVM。"
+            "evidence_quote": "必须熟悉 Java 编程与 JVM"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 6,
-        "education": "本科",
-        "role_family": "后端开发",
-        "seniority": "高级",
-        "domain": "支付"
+        "role_family": "后端开发"
       }
     },
     {
@@ -292,222 +254,186 @@
           {
             "tag": "go",
             "type": "nice",
-            "evidence_quote": "有 Go 编程经验优先。"
+            "evidence_quote": "有 Go 编程经验优先"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": null,
-        "education": null,
-        "role_family": "后端开发",
-        "seniority": "中级",
-        "domain": "物联网"
+        "role_family": "后端开发"
       }
     },
     {
       "case_id": "jd-12",
       "synthetic_only": true,
       "title": "虚构数据工程岗位12",
-      "jd_text": "虚构机构12招聘数据工程工程师：熟练编写 SQL 查询。",
+      "jd_text": "虚构机构12招聘数据工程工程师：必须熟练编写 SQL 查询。",
       "expected": {
         "tags": [
           {
             "tag": "sql",
             "type": "must",
-            "evidence_quote": "熟练编写 SQL 查询。"
+            "evidence_quote": "必须熟练编写 SQL 查询"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 1,
-        "education": "大专",
-        "role_family": "数据工程",
-        "seniority": "初级",
-        "domain": "零售"
+        "role_family": "数据工程"
       }
     },
     {
       "case_id": "jd-13",
       "synthetic_only": true,
       "title": "虚构后端开发岗位13",
-      "jd_text": "虚构机构13招聘后端开发工程师：使用 Redis 缓存并了解缓存策略。",
+      "jd_text": "虚构机构13招聘后端开发工程师：必须使用 Redis 缓存并了解缓存策略。",
       "expected": {
         "tags": [
           {
             "tag": "redis",
             "type": "must",
-            "evidence_quote": "使用 Redis 缓存并了解缓存策略。"
+            "evidence_quote": "必须使用 Redis 缓存并了解缓存策略"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 5,
-        "education": "本科",
-        "role_family": "后端开发",
-        "seniority": "高级",
-        "domain": "内容平台"
+        "role_family": "后端开发"
       }
     },
     {
       "case_id": "jd-14",
       "synthetic_only": true,
       "title": "虚构平台工程岗位14",
-      "jd_text": "虚构机构14招聘平台工程工程师：掌握容器化与 Docker 镜像。",
+      "jd_text": "虚构机构14招聘平台工程工程师：优先掌握容器化与 Docker 镜像。",
       "expected": {
         "tags": [
           {
             "tag": "docker",
             "type": "nice",
-            "evidence_quote": "掌握容器化与 Docker 镜像。"
+            "evidence_quote": "优先掌握容器化与 Docker 镜像"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 3,
-        "education": "本科",
-        "role_family": "平台工程",
-        "seniority": "中级",
-        "domain": "云服务"
+        "role_family": "平台工程"
       }
     },
     {
       "case_id": "jd-15",
       "synthetic_only": true,
       "title": "虚构平台工程岗位15",
-      "jd_text": "虚构机构15招聘平台工程工程师：负责 Kubernetes 集群编排。",
+      "jd_text": "虚构机构15招聘平台工程工程师：必须负责 Kubernetes 集群编排。",
       "expected": {
         "tags": [
           {
             "tag": "kubernetes",
             "type": "must",
-            "evidence_quote": "负责 Kubernetes 集群编排。"
+            "evidence_quote": "必须负责 Kubernetes 集群编排"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 8,
-        "education": "本科",
-        "role_family": "平台工程",
-        "seniority": "高级",
-        "domain": "企业软件"
+        "role_family": "平台工程"
       }
     },
     {
       "case_id": "jd-16",
       "synthetic_only": true,
       "title": "虚构架构研发岗位16",
-      "jd_text": "虚构机构16招聘架构研发工程师：具备微服务拆分和服务治理经验。",
+      "jd_text": "虚构机构16招聘架构研发工程师：必须具备微服务拆分和服务治理经验。",
       "expected": {
         "tags": [
           {
             "tag": "microservices",
             "type": "must",
-            "evidence_quote": "具备微服务拆分和服务治理经验。"
+            "evidence_quote": "必须具备微服务拆分和服务治理经验"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 8,
-        "education": "本科",
-        "role_family": "架构研发",
-        "seniority": "高级",
-        "domain": "物流"
+        "role_family": "架构研发"
       }
     },
     {
       "case_id": "jd-17",
       "synthetic_only": true,
       "title": "虚构后端开发岗位17",
-      "jd_text": "虚构机构17招聘后端开发工程师：负责性能优化和延迟治理。",
+      "jd_text": "虚构机构17招聘后端开发工程师：必须负责性能优化和延迟治理。",
       "expected": {
         "tags": [
           {
             "tag": "performance",
             "type": "must",
-            "evidence_quote": "负责性能优化和延迟治理。"
+            "evidence_quote": "必须负责性能优化和延迟治理"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 5,
-        "education": "本科",
-        "role_family": "后端开发",
-        "seniority": "高级",
-        "domain": "游戏服务"
+        "role_family": "后端开发"
       }
     },
     {
       "case_id": "jd-18",
       "synthetic_only": true,
       "title": "虚构安全研发岗位18",
-      "jd_text": "虚构机构18招聘安全研发工程师：了解安全开发和应用安全。",
+      "jd_text": "虚构机构18招聘安全研发工程师：了解安全开发和应用安全者优先。",
       "expected": {
         "tags": [
           {
             "tag": "security",
             "type": "nice",
-            "evidence_quote": "了解安全开发和应用安全。"
+            "evidence_quote": "了解安全开发和应用安全者优先"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 4,
-        "education": "本科",
-        "role_family": "安全研发",
-        "seniority": "中级",
-        "domain": "金融科技"
+        "role_family": "安全研发"
       }
     },
     {
       "case_id": "jd-19",
       "synthetic_only": true,
       "title": "虚构平台工程岗位19",
-      "jd_text": "虚构机构19招聘平台工程工程师：建设服务监控与可观测性。 同时建设数据管道。",
+      "jd_text": "虚构机构19招聘平台工程工程师：必须建设服务监控与可观测性；同时必须建设数据管道。",
       "expected": {
         "tags": [
           {
             "tag": "monitoring",
             "type": "must",
-            "evidence_quote": "建设服务监控与可观测性。"
+            "evidence_quote": "必须建设服务监控与可观测性"
           },
           {
             "tag": "data_pipeline",
             "type": "must",
-            "evidence_quote": "数据管道"
+            "evidence_quote": "必须建设数据管道"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
         "allowed_unmapped": [],
-        "years_experience": 4,
-        "education": "本科",
-        "role_family": "平台工程",
-        "seniority": "中级",
-        "domain": "工业软件"
+        "role_family": "平台工程"
       }
     },
     {
       "case_id": "jd-20",
       "synthetic_only": true,
       "title": "虚构跨部门协调岗位",
-      "jd_text": "虚构机构20招聘跨部门协调岗位：负责团队沟通协作与项目进度协调，经验3年，本科。",
+      "jd_text": "虚构机构20招聘跨部门协调岗位：负责团队沟通协作与项目进度协调；经验3年，本科。",
       "expected": {
         "tags": [],
         "forbidden_tags": [
@@ -518,9 +444,10 @@
         "allowed_unmapped": [],
         "years_experience": 3,
         "education": "本科",
-        "role_family": "数据工程",
-        "seniority": "中级",
-        "domain": "气候科技"
+        "allowed_role_family": [
+          "项目协调",
+          "跨部门协调"
+        ]
       }
     }
   ],
