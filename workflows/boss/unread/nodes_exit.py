@@ -7,6 +7,19 @@ class _UnreadExitNodes(_UnreadNodeBase):
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
+        if state.get("preserve_pending"):
+            self.r.drop_top_entries(state.get("conversation_key"))
+            self._update_checkpoint(
+                "conversation_review_pending",
+                pause_reason=state.get("reason") or "conversation_review_required",
+            )
+            ref = _ref_from_state(state)
+            handled = list(state.get("handled") or [])
+            handled_key = _identity_key(ref)
+            if handled_key and handled_key not in handled:
+                handled.append(handled_key)
+            return {"stage": "conversation_review_pending", "handled": handled,
+                    "preserve_pending": False, "final_page": "chat"}
         if state.get("skip_conversation"):
             # 动作结果未知：只记录并继续扫描，不重放、不停批。
             self._bump("action_unknown_continued")
@@ -205,6 +218,33 @@ class _UnreadExitNodes(_UnreadNodeBase):
             ),
         }
 
+    def _continue_after_unknown_delete(
+        self, state: UnreadGraphState, reason: str,
+    ) -> dict[str, Any]:
+        """删除结果未知后只读核验消息列表和筛选状态，再继续扫描。"""
+
+        try:
+            page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
+            if page.kind != PageKind.MESSAGES:
+                return {"stage": "rejected_delete", **_pause(
+                    state, "rejected_delete_unknown_page_unconfirmed", page.kind.value)}
+            listing = _read_message_list(
+                self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
+                include_screenshot=False,
+            )
+        except Exception as error:
+            failure = getattr(error, "reason", "rejected_delete_unknown_list_unavailable")
+            return {"stage": "rejected_delete", **_pause(state, failure, "messages")}
+        if getattr(listing, "filter_active", None) is None:
+            return {"stage": "rejected_delete", **_pause(
+                state, "rejected_delete_unknown_filter_unconfirmed", "messages")}
+        return {
+            "stage": "rejected_delete_unknown", "rejected_delete_continue": True,
+            "preserve_pending": True, "skip_conversation": True,
+            "pending_finish_result": "needs_review", "reason": reason,
+            "page_kind": PageKind.MESSAGES.value, "final_page": PageKind.MESSAGES.value,
+        }
+
     def _rejected_delete_skipped(
         self, state: UnreadGraphState, owner: RunContext, conversation_key: str,
         reason: str, listing: ListPage | None = None,
@@ -335,8 +375,7 @@ class _UnreadExitNodes(_UnreadNodeBase):
                     conversation_key, message_key, "rejected_delete", "unknown_delete",
                     evidence_ref,
                 )
-            return {"stage": "rejected_delete", **_pause(
-                state, "rejected_delete_unknown", "messages")}
+            return self._continue_after_unknown_delete(state, "rejected_delete_unknown")
         # not_performed 且确定无副作用：先记一次审计，再做一次有界恢复。
         evidence_ref = self._save_rejected_delete_evidence(
             "rejected_delete_not_performed")
@@ -404,9 +443,10 @@ class _UnreadExitNodes(_UnreadNodeBase):
             "rejected_delete_unknown" if result == "unknown"
             else "rejected_delete_not_performed"
         )
+        if result == "unknown":
+            return self._continue_after_unknown_delete(state, "rejected_delete_unknown")
         return {"stage": "rejected_delete", **_pause(
-            state, "rejected_delete_unknown" if result == "unknown"
-            else "rejected_delete_not_performed", "messages")}
+            state, "rejected_delete_not_performed", "messages")}
 
     def return_list(self, state: UnreadGraphState) -> dict[str, Any]:
         """返回列表只读结构，把本次视口暂存供紧邻的筛选恢复复用。"""

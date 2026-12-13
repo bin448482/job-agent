@@ -331,8 +331,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
         if isinstance(cache, dict) and cache.get("overall_route") != "proceed":
             # 整体联合结论非 proceed：三入口全部保持现场，不得改走单入口审核绕开。
             self._bump(f"{kind}_joint_hold")
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(
-                state, "top_entries_not_confirmed", "chat")}
+            return self._continue_unconfirmed_top_entries(state, kind)
         joint = self._fresh_joint_entry(state, kind, conversation_key)
         if joint is not None:
             applied = self._apply_joint_entry(state, ref, conversation_key, kind, joint)
@@ -340,11 +339,21 @@ class _UnreadActionNodes(_UnreadNodeBase):
                 return applied
             # 联合审核已有结论但该入口证据失效：保持现场，不降级为单入口审核。
             self._bump(f"{kind}_joint_hold")
-            return {"stage": f"{kind}_action", f"{kind}_state": "unknown", **_pause(
-                state, "top_entries_not_confirmed", "chat")}
+            return self._continue_unconfirmed_top_entries(state, kind)
         if kind == "resume":
             return self._run_resume(state, ref, conversation_key)
         return self._run_exchange(state, ref, conversation_key, kind)
+
+    def _continue_unconfirmed_top_entries(
+        self, state: UnreadGraphState, kind: str,
+    ) -> dict[str, Any]:
+        """保留联合审核现场并跳过本会话剩余动作，后续从列表继续。"""
+
+        return {
+            "stage": f"{kind}_action", f"{kind}_state": "unknown",
+            "skip_conversation": True, "preserve_pending": True,
+            "pending_finish_result": "needs_review",
+        }
 
     def _read_structural_top_entry(
         self, state: UnreadGraphState, ref: ConversationRef, kind: str,
@@ -900,8 +909,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
             state, "top_entries_confirm", "current", "顶部入口最终状态",
         )
         if frame is None:
-            return {"stage": "top_entries_confirm", **_pause(
-                state, "top_entry_confirm_unavailable", "chat")}
+            return {"stage": "top_entries_confirm", "skip_conversation": True,
+                    "preserve_pending": True, "pending_finish_result": "needs_review",
+                    "reason": "top_entry_confirm_unavailable"}
         if self._structural_top_confirmed(state, frame):
             return {"stage": "top_entries_confirm", "top_entry_confirmed": True}
         review = None
@@ -922,10 +932,11 @@ class _UnreadActionNodes(_UnreadNodeBase):
             if review is not None and len(review.entries) == 3 and all(
                     entry.action == "skip" for entry in review.entries):
                 return {"stage": "top_entries_confirm", "top_entry_confirmed": True}
-        # 用户已接受“措辞不依赖动作结果”：最终确认失败只记录，不阻断文本回复。
+        # 最终确认失败保留待核对状态并结束本会话动作，返回列表继续扫描；不重放入口。
         self._bump("top_entry_unconfirmed")
         return {"stage": "top_entries_confirm", "top_entry_confirmed": False,
-                "top_entry_unconfirmed": True}
+                "top_entry_unconfirmed": True, "skip_conversation": True,
+                "preserve_pending": True, "pending_finish_result": "needs_review"}
 
     def _structural_top_confirmed(self, state: UnreadGraphState, frame: Any) -> bool:
         """以 XML 标签和已执行记录确认三个入口，避免视觉模型被简历旧标签误导。

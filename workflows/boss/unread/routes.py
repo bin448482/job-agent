@@ -143,6 +143,8 @@ def _route_after_serial_intent(state: UnreadGraphState) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("preserve_pending"):
+        return "finish_conversation"
     return "merge_conversation_results"
 
 def _route_after_persist(state: UnreadGraphState) -> str:
@@ -194,6 +196,8 @@ def _route_after_top_entries(state: UnreadGraphState) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("skip_conversation"):
+        return "finish_conversation"
     return "resume_action"
 
 def _route_after_action(state: UnreadGraphState, kind: str) -> str:
@@ -219,6 +223,8 @@ def _route_after_top_confirm(state: UnreadGraphState) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("skip_conversation"):
+        return "finish_conversation"
     return "reply"
 
 def _route_after_reply(state: UnreadGraphState) -> str:
