@@ -1,3 +1,5 @@
+2026-12-13 目标回复上滑定位与收尾收敛（实机已发送 2 条回复）：目标模式在当前视口没有 HR 文本入站时，向上有界滚动到最近入站视口并以该视口重算目标键（`latest_inbound_unavailable` 暂停）；决策视口按消息键去重已存/快照补入行，避免同键不同解析类型触发 `input_invalid`；operation 非暂停收尾把本 operation 残留 pending 观察记为 `superseded`，unknown 保留。未读批次实机发送 2 条文本回复；目标会话本身因附件请求已处理被模型判 `none`，未发送。
+
 2026-12-12 自动调度只读原型：新增 `auto_scheduler.py` 纯策略（未读 > 新职位 > 清理，unknown 停机）与 `cli auto plan`；只读现有七表额度/冷却/清理时间和设备清单，不执行工作流、不新增表或运行时引擎。另新增 `auto_supervisor.py` 离线循环骨架：unknown 隔离动作并切只读（仅 cleanup dry-run），设备断开停止；真实执行器尚未实施。未实机。
 
 2026-12-11 列表别名收敛（离线实施）：`records.save_job_discovery` 在招聘者由空变有（或稳定 ID 由空变有）导致 `alias_key` 变化时，复用同职位同列表身份的既有别名行并迁移其键，不再新增第二行；本机正式库已删除 5 行空招聘者版本别名（删除前备份保留在本地忽略目录），别名总数 42→37、重复分组归零。列表摘要首次保存时招聘者偶发为空的解析原因未定位，未实机复验。
@@ -195,7 +197,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `__init__.py`：按请求惰性导出 BOSS 工作流入口、结果类型、HR 语义接口和未读图接口。
 - `new_jobs.py`：新职位批次工作流。
 - `unread_messages.py`：未读工作流正式入口的薄包装，并保留列表读取、决策视图、发送预留等图节点 helper。
-- `unread_reply.py`：保留单会话旧编排 helper；正式 CLI `unread-reply` 现调用 `unread_graph.run_unread_graph(target_conversation=...)`，按保存会话键进入目标模式，不应用筛选/扫描列表/补读历史，复用正式图的采集、语义决定、三顶部动作、回复、拒绝删除与审计。
+- `unread_reply.py`：保留单会话旧编排 helper；正式 CLI `unread-reply` 现调用 `unread_graph.run_unread_graph(target_conversation=...)`，按保存会话键进入目标模式，不应用筛选/扫描列表/不补读完整历史（当前视口无 HR 文本入站时向上有界滚动到最近入站视口），复用正式图的采集、语义决定、三顶部动作、回复、拒绝删除与审计。
 - `unread_graph.py`：未读 HR 正式 `StateGraph`，串联页面/筛选/列表/采集/判断/动作/回复/恢复/收尾节点；阶段 A 把上下文视觉审核（`review_context_frame`）与 HR 意图推理（`infer_hr_intent`）拆为只读节点，由 `merge_conversation_results` 校验、`persist_conversation_results` 串行写审核/快照/决定/计数/断点；阶段 B 让 `open_capture` 在同一 superstep 并行启动上述两个只读分支，用列表汇合边等待两者后再进入 `merge_conversation_results`，设备动作、SQLite、证据序号、计数与动作预留仍只在串行节点；分支代码可能运行在工作线程，不得访问业务库连接（`hr_reply_state`/`previous_hr_decision` 已在 `open_capture` 串行预取），句柄缺失时 `infer_hr_intent` 返回 `recompute` 由串行节点 `infer_hr_intent_serial` 按已存快照补算，不重放设备动作；含聊天正文的采集与草稿只存 `_UnreadRuntime` 本进程句柄，图状态仅存枚举、原因码、相对证据引用与短句柄。阶段 C/D 在 `decide`/`persist` 之后、`resume_action` 之前增加 `review_top_entries`：仅当任一顶部动作被授权时，用 `capture_frame_ref` 同一聊天帧发一次 `unread_top_entries/entry_check` 联合审核，三入口状态按会话暂存并由三个串行动作首次消费（可操作即同帧点击一次并标记失效，请求中/已完成跳过，缺失/不可判读回退单入口重采审核），避免用陈旧授权；采集新会话与收尾时释放缓存。新增 `_timed` 装饰器与 `phase_timings` 输出按真实单调时钟记录 capture/context_review/hr_intent/merge/persist/top_entries/resume/wechat/phone/reply 阶段耗时（merge 另记 `wait_ms`），仅含阶段名、起止、耗时/等待与状态词，不含正文或证据路径。
 - `unread_capture.py`：登记 observation、打开或恢复待办会话、采集双方消息/附件请求/平台提示、保存读取范围和完整或部分快照；打开后只读向上补读 JD 历史并按稳定键去重合并，回位后只核对最新一条业务消息与目标入站（忽略系统提示行、不整屏全等），失败以 `history_restore_unconfirmed` 暂停；`prepare_capture`/`commit_capture` 把构造采集上下文档与提交正式消息/完整快照拆开，供只读审核与串行持久化节点衔接。会话键由 `records.register_boss_hr` 统一派生：公司+联系人 → 仅裁剪/合并空白规范化的 `boss:contact:<sha256(公司\x1f联系人)[:32]>`，同公司同名碰撞直接复用；缺公司有职位 → `boss:jobcontact:<sha256(联系人\x1f职位)[:32]>`，预览变化仍复用；再缺职位 → `boss:message:<sha256(联系人\x1f预览哈希)[:32]>`，其中预览哈希为消息列表 `tv_msg` 原文的 SHA-256；旧 `boss:observed:` 行在有公司时按公司+联系人、无公司有职位时按联系人+职位唯一复用。二次采集/续接可传入已保存键（`capture_current_chat`/`_register_conversation` 支持透传）。同一 `(conversation_key, message_key)` 且身份字段一致时证据幂等复用，不一致仍报 `hr_evidence_message_key_conflict`。
 - `hr_decision.py`：HR v2 语义决策、证据/事实/业务边界校验及独立等待话术适配；不写库、不操作设备、不发送。
@@ -221,7 +223,7 @@ CLI
 │                     -> unread_capture.py / hr_decision.py / unread_visual.py
 │                     -> unread_recovery.py / checkpoint.py / graph_runtime.py
 │                     -> actions/boss + records.py
-├── unread-reply  -> boss/unread_graph.py(target_conversation) -> open_capture -> 正式图语义/动作/回复/拒绝删除节点（不筛选、不扫描、不补读历史）
+├── unread-reply  -> boss/unread_graph.py(target_conversation) -> open_capture -> 正式图语义/动作/回复/拒绝删除节点（不筛选、不扫描、无入站时上滑到最近入站视口、不补读完整历史）
 ├── chat-shortcut -> boss/chat_shortcut.py -> actions/boss
 └── cleanup       -> boss/message_cleanup.py -> actions/boss（dry-run：只读 B3；--delete：B3 筛选/列表 + B4 删除 + records）
 ```

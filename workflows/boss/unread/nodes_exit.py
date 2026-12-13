@@ -710,13 +710,34 @@ class _UnreadExitNodes(_UnreadNodeBase):
         }
 
     def finalize(self, state: UnreadGraphState) -> dict[str, Any]:
-        """由图生成批次终态并只在 completed/partial/failed 时关闭 operation。"""
+        """由图生成批次终态并只在 completed/partial/failed 时关闭 operation。
+
+        非暂停收尾先把本 operation 残留的 pending 观察收敛为 superseded；该 operation
+        关闭后不会再用旧检查点续接，遗留 pending 只会让后续每批都报 unread_items_pending。
+        unknown 观察仍保留待人工核对。
+        """
 
         status = state.get("status") or "completed"
         reason = state.get("reason")
         if status != "paused" and self.r.counts.get("_status") == "partial":
             status = "partial"
             reason = reason or self.r.counts.get("_reason_text")
+        if status != "paused":
+            # 本 operation 已不可能再续接：把它残留的 pending 观察按 superseded 收敛，
+            # 避免关闭后仍被 unresolved_unread_discoveries 计入 unread_items_pending。
+            try:
+                for row in records.unresolved_unread_discoveries(self.r.ctx.connection):
+                    if row.get("operation_id") != self.r.ctx.operation_id:
+                        continue
+                    if row.get("action_result") != "pending":
+                        # unknown 观察仍需保留待人工核对，不能随 operation 关闭改写。
+                        continue
+                    records.finish_unread_discovery(
+                        self.r.ctx, int(row["decision_id"]), "superseded",
+                    )
+            except records.RecordError:
+                return {"stage": "finalize", **_pause(
+                    state, "unread_discovery_update_failed", state.get("page_kind"))}
         if status == "completed":
             try:
                 unresolved = len(

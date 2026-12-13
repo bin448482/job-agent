@@ -307,6 +307,7 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
                 self.r.ctx, self.r.actions, row, recovery=self.r.ui_recovery,
                 allow_read=bool(state.get("target_conversation")),
                 include_history=not bool(state.get("target_conversation")),
+                target_latest_inbound=bool(state.get("target_conversation")),
             )
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:

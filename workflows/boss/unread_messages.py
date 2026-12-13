@@ -242,15 +242,19 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef,
                 else "system" if row["direction"] == "system" else "unknown"
             )
     extras: list[Message] = []
+    # 已存行的键可能与当前采集行相同但类型解析不同（例如同一卡片曾按 text 入库），
+    # 此时按内容签名无法匹配；必须按键去重，否则同一键出现两行会让决策视口键冲突。
+    used_keys = {str(message.message_id) for message in current_msgs if message.message_id}
     unmatched_keys = {row["message_key"] for rows in stored_by_sig.values() for row in rows}
     for row in stored:
-        if row["message_key"] in unmatched_keys:
+        key = str(row["message_key"])
+        if row["message_key"] in unmatched_keys and key not in used_keys:
             direction = MessageDirection(row["direction"])
             kind = MessageType(row["message_type"])
-            key = str(row["message_key"])
             origins[key] = ("verified_outbound" if row["classification"] == "new_outbound_verified"
                             else "visible_outbound" if row["classification"] == "unread_capture_outbound_v1"
                             else "hr" if direction == MessageDirection.INBOUND else "unknown")
+            used_keys.add(key)
             extras.append(Message(message_id=key, direction=direction, type=kind,
                                   content=row["content"], timestamp_text=row.get("observed_at"), order=len(extras)))
     snapshot_max: dict[tuple[str, str, str], int] = {}
@@ -282,6 +286,9 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef,
             snapshot_key = row.get("key")
             synthetic = snapshot_key if isinstance(snapshot_key, str) and snapshot_key else (
                 f"ctx:snapshot:{snap_id}:{digest}:{ordinal}")
+            if synthetic in used_keys:
+                continue
+            used_keys.add(synthetic)
             extras.append(Message(message_id=synthetic,
                 direction=MessageDirection(row.get("direction", "unknown")),
                 type=MessageType(row.get("type", "unknown")), content=row["content"],

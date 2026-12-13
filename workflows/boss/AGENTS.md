@@ -25,7 +25,7 @@
 - `inbox_verify.py`：不可变 InboxVerifyInput/Result 与 run_inbox_verify，复用 T0 快照及 B3 导航/定位/打开/读取/恢复；不查询业务库、不写待办/消息、不发送。
 - `inbox_reconcile.py`：`inbox reconcile` 的只读顶部入口核对与记录收敛；仅处理 `reconcile` + `unread_resume` unknown，按 `executable/requested/done` 和简历系统行映射 performed/not_performed/superseded，单事务更新 graph_action、followup、discovery；不发送、不删除。
 - `inbox_reply.py`：InboxReplyInput/Result/run_inbox_reply，重做 verify、T2 预留、一次 send_text、VerifiedOutbound 与同事务消息/待办收尾；不嵌套设备锁。
-- HR 决策材料由 `records.load_hr_decision_material` 在串行节点预取：合并当前采集、`hr_messages` 与最多 5 份快照回填，标注 `hr`/`visible_outbound`/`verified_outbound`/`system`/`unknown` 来源；匹配存量的当前消息以当前解析键绑定来源（含仅平台 ID 或无 ID 的出站），补入消息同时间戳时按原存量/快照插入顺序排列。最多 30 条/6000 字符，保留头尾和处理目标，截断标记 `material_truncated`。职位上下文单独传递，描述最多 2000 字符；材料正文仅存 runtime scratch 与当前请求，并行线程不访问数据库。
+- HR 决策材料由 `records.load_hr_decision_material` 在串行节点预取：合并当前采集、`hr_messages` 与最多 5 份快照回填，标注 `hr`/`visible_outbound`/`verified_outbound`/`system`/`unknown` 来源；匹配存量的当前消息以当前解析键绑定来源（含仅平台 ID 或无 ID 的出站），补入消息同时间戳时按原存量/快照插入顺序排列。补入行按消息键去重：同一键已出现在当前视口时不再追加，避免平台解析类型变化（如 card 与 text）导致决策视口键冲突并返回 `input_invalid`。最多 30 条/6000 字符，保留头尾和处理目标，截断标记 `material_truncated`。职位上下文单独传递，描述最多 2000 字符；材料正文仅存 runtime scratch 与当前请求，并行线程不访问数据库。
 - `AGENTS.md`：目录职责、索引、现行合同与同步维护。
 - `CLAUDE.md`：仅通过 @AGENTS.md 转引本指南。
 
@@ -33,7 +33,7 @@
 
 - run_unread_graph 使用同步 StateGraph+SqliteSaver，未结根 operation_id 作 thread_id，不同业务库隔离。workflow_id=unread_hr；ensure_root_operation 用 BEGIN IMMEDIATE 原子复用/创建。重启统一从入口前台识页，再依业务库 pending/未决动作恢复，不以新 UI 计划或空/滞后 snapshot 冒充原目标。
 - latest_root_graph_action 优先按根 operation 绑定原预留/实际步骤；业务键为 workflow+subject_type/subject_key+action_type，同会话简历/微信/电话独立、同动作跨批跳过，文本按入站键独立。reserve_graph_action 在同一 BEGIN IMMEDIATE 写事务内取得本机 OS 执行锁再提交；锁无 TTL，死亡由 OS 释放，活跃持有者期间仅 reservation_active 暂停，不得抢写 not_performed/unknown。
-- 有 unresolved_root_graph_action 不开始新步骤，有 has_unresolved_graph_action 不结束根 operation；暂停不结束，完成/部分/失败且无未决动作才收尾。必做业务 not_performed/unknown 不得报完成；graph_action_counts 只计本根 operation。
+- 有 unresolved_root_graph_action 不开始新步骤，有 has_unresolved_graph_action 不结束根 operation；暂停不结束，完成/部分/失败且无未决动作才收尾。必做业务 not_performed/unknown 不得报完成；graph_action_counts 只计本根 operation。非暂停收尾先把本 operation 残留的 pending `unread_discovery` 记为 `superseded`（unknown 保留待人工核对），避免关闭后仍被全局未收敛观察计入 `unread_items_pending`。
 - record_graph_action_result 幂等；unknown 每次运行单次只读观察预算内可凭新证据升级 performed/not_performed，不设永久累计上限挡新证据，执行永不重放。每个真实点击前写 inflight；重启见 inflight/unknown 只读核对，证据不足暂停，不输入/不发送/不删除。
 - 恢复时要求两次计划/识页一致；计划缺失、同键异步骤、登录/空身份、异会话/异包、原预留异键/异步骤均零执行暂停。原动作要求重读前台/页面/身份；明确复用已存证据的优化仍守 BOSS 包、Activity 与绑定目标，不能用新授权核销旧预留。
 - 图状态/检查点仅稳定键、枚举、计数、稳定原因、相对证据和随机短句柄；不含聊天正文/模型原文/草稿/等待话术/PNG/XML/设备对象/凭据/证据绝对路径。正文只存进程 runtime scratch，锁保护；证据 operation+递增序号，重启从最大序号续接、不覆盖，序号只由串行节点分配。
@@ -50,12 +50,12 @@
 - `prepare_capture` 的 entries 仅在进程缓存中按最新视口顺序携带 message_key/content/direction/message_type；审核后同事务保存入站证据和采集可见出站（含手机人工回复），不保存 system/unknown 方向或空正文。入站分类/原因仍为 `unread_hr_evidence_v1` / `unread_inbound_message_evidence`；出站为 `unread_capture_outbound_v1` / `unread_visible_outbound_message`，保留实际类型，未经本轮发送核验。出站键优先平台 ID，否则用可见字段及视口内同字段出现次数；同键校验全部业务字段，一致时重放幂等，不一致时报冲突。跨键去重只将同会话、类型、正文的视口出站与 `new_outbound_verified` 已核验出站按出现次数对齐，避免已核验发送重复入账；早先采集出站不参与该计数，视口外同文历史不会抑制当前新键消息。新行共用本次时间且按视口顺序插入；重放不改首次时间/行序，evidence_saved_count 只计入站。入站身份、inbound_keys、target_message_key、待办与发送核验合同不变，快照结构不变。仅合成验证，未实机。
 - resume_pending 的旧目标无法唯一定位（identity_mismatch/unavailable/ambiguous、pending_identity_unavailable）时发现记 not_performed、计 resume_abandoned、回新扫描；审计失败 resume_abandon_failed 暂停，其它 read_failed 等保留原暂停，不重放。capture needs_review 或采集审核阻断时，若 records.conversation_last_message_answered（末条出站或入站已有 performed 回复）成立，则 superseded、计 resume_stale_abandoned、abandon_reason=resume_stale_answered、回新扫描；未答/查询失败/无键不放弃，不删除记录。
 - 续接前仅唯一列表行预览 SHA-256 等于库末条内容且已答时直接放弃并复用列表；预览变化/读取失败/重行/身份不全完整打开采集，未决发送优先只读核对。scan_list 用同已答谓词跳过打开并计 already_answered_skipped；已答持久化分支先 reconcile_pending_followups_after_outbound（最新入站 answered、更早 superseded，reason=already_answered_reconciled，无回复决定号）再结案，不能留下永远 pending。
-- 目标模式 target_conversation 由已存键/item 恢复引用，load_target→open_capture，不 apply_filter/scan_list、不补读历史，已读可打开。当前 CHAT 先 read_conversation(expected_ref)，正确目标直接采集，零列表重开；仅 effect=false 的身份/unsupported_page/invalid_page 返回 messages 一次后正常打开，其它错误原样抛出。非列表/非弹窗先 open_messages；DIALOG 走既有恢复，最终 unsupported/invalid 按页面暂停不进入设备恢复。批量 allow_read=False 仍列表打开后读。
+- 目标模式 target_conversation 由已存键/item 恢复引用，load_target→open_capture，不 apply_filter/scan_list、不补读完整历史，已读可打开。当前视口没有 HR 文本入站时向上有界滚动（沿用补读的预算/次数/停留判定）到最近入站视口并以该视口重算目标键，预算/次数耗尽或明确顶部仍无入站报 `latest_inbound_unavailable` 暂停不发送；已有入站时不滚动。当前 CHAT 先 read_conversation(expected_ref)，正确目标直接采集，零列表重开；仅 effect=false 的身份/unsupported_page/invalid_page 返回 messages 一次后正常打开，其它错误原样抛出。非列表/非弹窗先 open_messages；DIALOG 走既有恢复，最终 unsupported/invalid 按页面暂停不进入设备恢复。批量 allow_read=False 仍列表打开后读。
 - 成功采集及续跑重新识页前清除旧 recover_stage/recover_device_failure 等五个失效恢复字段；新恢复请求统一 request(stage, reason)。结果 recover_stage/recovery_reason 为待处理稳定触发信息、无请求 null，recovery_attempts 为当前目标累计次数、无尝试0；审核 hold 仍暂停，真实错误受限恢复。
 
 ## 有限历史与并行/证据复用
 
-- collect_conversation_history 只为批量补读上下文；最新非 system 业务消息≤8 条不滚动、空历史并标 history_skipped_short_viewport。剩余预算<90秒跳过（history_budget_skipped）；向上最多6次/20秒先到即止、超限 history_partial=True，并仍回底。每次业务签名与前屏相同即停，明确起点也停，向上失败保留已收集后回底。
+- collect_conversation_history 只为批量补读上下文；最新非 system 业务消息≤8 条不滚动、空历史并标 history_skipped_short_viewport。剩余预算<90秒跳过（history_budget_skipped）；向上最多6次/20秒先到即止、超限 history_partial=True，并仍回底。每次业务签名与前屏相同即停，明确起点也停，向上失败保留已收集后回底。目标模式不调用本函数；无入站视口时 `find_latest_inbound_view` 按同一预算/次数常量有界上滑到第一个含 HR 文本入站的视口即停（不回底），失败报 `latest_inbound_unavailable` 暂停。
 - 历史按稳定消息键（显式 ID 优先、否则方向/类型/正文/时间）去重旧到新且排除 system；scope=current_viewport_plus_history，记录 count/reached_top/partial/budget_skipped。回底必须最后非 system 键不变且目标入站仍是原键；任一不符、回位读取/滚动失败 history_restore_unconfirmed 暂停不决策不发送。history_messages 进入语义/披露/context_digest，messages/entries/inbound_keys/target 及 hr_messages 写入仍只限最新视口，身份仍由 expected_ref 核对。
 - open_capture 同一 superstep 扇出 context_review/hr_intent/top_entries 三个只读分支，列表汇合边等待全部后校验，再串行持久化。分支只写私有结果，不改顶层 stage/status/pause_reason/counts/target，不写库/计数/设备/证据序号；异常收敛私有 error/invalid/pause。数据库 check_same_thread=True，hr_reply_state/previous_hr_decision 由 open_capture 串行预取；工作线程不得读库。句柄缺失重启时 status=recompute，主线程按 capture_key 补算再汇合，不重放设备。失败视觉结论与证据由串行审计节点保存再暂停。
 - 顶部并行仅 load_frame 加本地 XML/页面/前台/尺寸/头身份；失败构造也不读真实设备。不授权或采集非 performed 零动作跳过；证据不足 top_entry_parallel_deferred=True 给串行重采，不因并行缺证据直接暂停。结构三入口明确零模型缓存，unknown 才一次模型；缓存绑定 capture_key/evidence_ref/route，串行成功命中不重复审核。

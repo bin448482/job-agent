@@ -243,6 +243,50 @@ def _target_message_key(
     return _message_key(_message_namespace(ref, conversation_key), identities[-1])
 
 
+def _has_inbound_text(view: ConversationView) -> bool:
+    """判断当前视口是否包含至少一条带正文的 HR 入站。"""
+
+    return any(
+        message.direction == MessageDirection.INBOUND and message.content
+        for message in view.messages
+    )
+
+
+def find_latest_inbound_view(
+    ctx: RunContext,
+    actions: BossActions,
+    ref: ConversationRef,
+    view: ConversationView,
+) -> ConversationView:
+    """从当前视口向上有界滚动，返回第一个包含 HR 文本入站的视口。
+
+    目标模式只关心“最新可回复的 HR 入站”；当前视口没有入站时向上滚动，
+    遇到第一个含入站的视口即停止，不继续到顶部，也不回到底部，避免无 ID
+    入站的视口锚点键在回滚后漂移。预算/滚动上限或明确顶部仍无入站时
+    抛 ``latest_inbound_unavailable``，由上层暂停且不发送。
+    """
+
+    if _has_inbound_text(view):
+        return view
+    deadline = time.monotonic() + HISTORY_SCROLL_BUDGET_SECONDS
+    last_signature = _business_signature(view.messages)
+    for _ in range(HISTORY_SCROLL_LIMIT):
+        if ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
+            break
+        if time.monotonic() >= deadline:
+            break
+        viewport = actions.scroll_conversation(
+            "up", timeout_s=_timeout(ctx), expected_ref=ref,
+        )
+        if _has_inbound_text(viewport):
+            return viewport
+        signature = _business_signature(viewport.messages)
+        if viewport.history_start_visible is True or signature == last_signature:
+            break
+        last_signature = signature
+    raise records.RecordError("latest_inbound_unavailable")
+
+
 def collect_conversation_history(
     ctx: RunContext,
     actions: BossActions,
@@ -722,6 +766,7 @@ def begin_capture_unread(
     recovery: UnreadRecovery | None = None,
     allow_read: bool = False,
     include_history: bool = True,
+    target_latest_inbound: bool = False,
 ) -> dict:
     """登记并采集目标会话；目标模式先核对当前聊天，必要时从列表重开。"""
 
@@ -777,6 +822,8 @@ def begin_capture_unread(
         view = _read_chat_without_identity_block(
             ctx, actions, ref, recovery=recovery, stage="capture_read",
         )
+    if target_latest_inbound:
+        view = find_latest_inbound_view(ctx, actions, ref, view)
     conversation_key = _register_conversation(ctx, ref)
     history = (
         collect_conversation_history(

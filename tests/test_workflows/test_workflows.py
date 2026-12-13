@@ -1458,6 +1458,8 @@ class SalaryDecisionTests(unittest.TestCase):
             {"message_key": "old-in", "direction": "inbound", "message_type": "text", "content": "旧问题", "observed_at": "2026-01-01", "classification": "unread_hr_evidence_v1"},
             {"message_key": "old-out", "direction": "outbound", "message_type": "text", "content": "人工回复", "observed_at": "2026-01-01", "classification": "unread_capture_outbound_v1"},
             {"message_key": "boss:unread:outbound:deadbeef", "direction": "outbound", "message_type": "text", "content": "已核验回复", "observed_at": "2026-01-03", "classification": "new_outbound_verified"},
+            # 同一目标消息早期曾按 card 入库；类型变化导致签名不匹配，但键必须去重。
+            {"message_key": "target-key", "direction": "inbound", "message_type": "card", "content": "当前问题", "observed_at": "2026-01-04", "classification": "unread_hr_evidence_v1"},
         ]
         material = {"messages": stored, "job_context": None, "snapshots": [{"id": 21,
             "history_messages": [
@@ -1476,6 +1478,7 @@ class SalaryDecisionTests(unittest.TestCase):
                 view, origins = _capture_view(capture, ConversationRef(contact="synthetic"), material)
                 messages, _, _, target = _build_messages(view, origins)
                 self.assertEqual(target, "target-key")
+                self.assertEqual(sum(row.key == "target-key" for row in messages), 1)
                 self.assertEqual(sum(row.text == "已核验回复" for row in messages), 1)
                 self.assertEqual(next(row.origin for row in messages if row.key == resolved_key), "verified_outbound")
                 self.assertEqual(next(row.origin for row in messages if row.key == "old-out"), "visible_outbound")
@@ -3346,6 +3349,59 @@ class UnreadResumeAbandonTests(unittest.TestCase):
                     self.assertEqual(records.unresolved_unread_discoveries(ctx.connection), [])
                 self.assertEqual(ctx.connection.execute("SELECT count(*) FROM hr_messages").fetchone()[0], 1)
                 self.assertEqual(ctx.connection.execute("SELECT count(*) FROM hr_conversations").fetchone()[0], 1)
+
+    def test_finalize_supersedes_only_this_operation_pending_discoveries(self):
+        """终态收尾收敛本 operation 的 pending 发现，保留其他 operation 与 unknown。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            for operation_id in ("unread-current", "unread-other"):
+                insert_model(connection, OperationRecord(
+                    operation_id=operation_id,
+                    platform="boss",
+                    workflow_id=records.HR_WORKFLOW_ID,
+                    started_at="2026-12-13T00:00:00+08:00",
+                ))
+        current = RunContext(
+            connection=connection, operation_id="unread-current", max_seconds=60)
+        other = RunContext(
+            connection=connection, operation_id="unread-other", max_seconds=60)
+        observation = {"ref": {"contact": "synthetic"}}
+        pending_id, _, _ = records.save_unread_observation(
+            current, observation, observation_key="boss:observation:current")
+        unknown_id, _, _ = records.save_unread_observation(
+            current, observation, observation_key="boss:observation:unknown")
+        records.finish_unread_discovery(current, unknown_id, "unknown")
+        other_id, _, _ = records.save_unread_observation(
+            other, observation, observation_key="boss:observation:other")
+        runtime = SimpleNamespace(
+            ctx=current,
+            counts=dict(unread_graph._base_counts()),
+            checkpoint=SimpleNamespace(resolve=lambda reason: None),
+            recovery={},
+        )
+
+        result = unread_graph._UnreadGraphNodes(runtime).finalize(
+            {"status": "completed", "page_kind": "chat"})
+
+        rows = {
+            int(row["id"]): row for row in connection.execute(
+                "SELECT id, action_result, decision_value FROM workflow_decisions"
+                " WHERE decision_type = 'unread_discovery'")
+        }
+        self.assertEqual(rows[pending_id]["action_result"], "superseded")
+        self.assertEqual(
+            json.loads(rows[pending_id]["decision_value"])["state"], "superseded")
+        self.assertEqual(rows[unknown_id]["action_result"], "unknown")
+        self.assertEqual(rows[other_id]["action_result"], "pending")
+        # 保留的 unknown/其他 operation pending 仍让本次结果保守报 partial。
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["reason"], "unread_items_pending")
+        final = connection.execute(
+            "SELECT final_status FROM operation_records WHERE operation_id = 'unread-current'"
+        ).fetchone()
+        self.assertEqual(final["final_status"], "partial")
 
     def test_other_action_failure_still_pauses_batch(self):
         """非身份类失败仍按原合同暂停，不放弃旧发现。"""

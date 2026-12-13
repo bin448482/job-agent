@@ -8,7 +8,7 @@
 
 ## 现行合同
 
-- 入口：`python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]`，stdout 为单行 JSON；未读启动前执行固定合成 LLM 预检。`unread-reply --conversation <conversation_key|item_id>` 是单会话回复入口，当前视口定位，不补读历史、不点顶部动作、不删除。
+- 入口：`python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]`，stdout 为单行 JSON；未读启动前执行固定合成 LLM 预检。`unread-reply --conversation <conversation_key|item_id>` 是单会话回复入口，当前视口没有 HR 文本入站时向上有界滚动到最近入站视口并以重算键为目标，不补读完整历史、不删除；顶部三动作按授权执行（默认开启）。
 - 会话身份：公司与联系人；无公司时依次使用联系人与职位、联系人与列表预览 SHA-256；有公司时职位不参与身份。打开前以最新配对证据唯一定位，打开后核验目标身份。
 - 每次采集保存独立聊天快照、可读消息及读取范围。尾部不完整、身份不确定或历史预算耗尽时保留已读证据并标记边界，不把不确定消息当成发送锚点。
 - 回复以最新可确认 HR 入站为目标，发送前核对目标仍唯一且未被我方出站覆盖。发送全文核验后只点击一次；`unknown` 不重放。
@@ -22,6 +22,14 @@
 - A/B/C/D/E/G 时延改动未实机复验，约 180 秒目标、忽略动作期间新消息的约 70 秒窗口，以及先记录固定确认句再补做动作可能造成事实措辞不符的风险，均未通过实机验证。
 - 启动预检为合成探针；实际设备、真实模型和真实库路径仍需分别验收。
 - 性能优化阶段 E 的完整实机验收未执行。
+
+## 2026-12-13 目标视口上滑定位、决策视口去重与收尾收敛
+
+- 目标模式（`unread-reply`）当前视口没有 HR 文本入站时，向上有界滚动到第一个含文本入站的视口即停（复用补读的 6 次/20 秒/90 秒预留常量），采集、`inbound_keys` 与 `target_message_key` 都以该视口重算，避免无平台 ID 的相对锚点键在回滚后漂移；预算/次数耗尽或明确顶部仍无入站报 `latest_inbound_unavailable` 暂停，不发送。
+- 决策视口合并已存 `hr_messages` 与快照补入行时按消息键去重：同一键已出现在当前采集视口时不再追加，修复同一卡片曾按 `text` 入库、当前解析为 `card` 时同键两行导致 `decide_hr_intent` 返回 `input_invalid`。
+- operation 非暂停收尾时把本 operation 残留的 pending `unread_discovery` 记为 `superseded`；unknown 观察保留待人工核对。已关闭 operation 无法再按旧检查点续接，遗留 pending 只会让后续每批都报 `unread_items_pending`。
+- 离线：工作流专项 176 方法通过（新增/扩展目标键去重与收尾收敛断言）；全量检查见提交说明。
+- 实机：目标会话（主体已脱敏）最新入站为附件简历请求，模型判定 `intent=interested`、`response_mode=none`（附件请求已由顶部动作处理），因此该会话没有发送文本；目标模式已完成上滑定位、目标键重算与模型决策。随后 `unread-messages --max-conversations 2` 实机处理 2 个新未读会话，`replies_sent=2`、顶部三动作各 2 次 performed、筛选恢复成功，结果 `partial` 仅因会话数上限。工作流整体仍未完成完整实机验收。
 
 ## 决策记录
 
