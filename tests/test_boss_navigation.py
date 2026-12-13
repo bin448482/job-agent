@@ -1443,11 +1443,16 @@ class ChatShortcutLocatorTests(unittest.TestCase):
         root = ET.fromstring(
             '<hierarchy><node resource-id="mTempExchangeLayout">'
             '<node clickable="true" bounds="[540,249][810,427]">'
+            '<node class="android.widget.ImageView" resource-id="mIconView" '
+            'bounds="[642,277][708,343]"/>'
             '<node resource-id="mTextView" text="发简历" clickable="false" '
             'bounds="[626,354][725,399]"/>'
             '</node></node></hierarchy>'
         )
         self.assertEqual(shortcuts._toolbar_bounds(root, "发简历"), ((540, 249, 810, 427), "ok"))
+        self.assertEqual(
+            shortcuts._toolbar_icon_bounds(root, "发简历"), (642, 277, 708, 343)
+        )
         self.assertEqual(
             shortcuts._toolbar_label_bounds(root, "发简历"), (626, 354, 725, 399)
         )

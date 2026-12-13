@@ -99,8 +99,11 @@ def run_chat_shortcut(
             result = actions.cancel_chat_shortcut(
                 timeout_s=timeout_s, expected_conversation=expected_conversation
             )
-        elif action == "confirm-resume":
-            result = actions.confirm_chat_shortcut("resume", timeout_s=timeout_s)
+        elif action.startswith("confirm-"):
+            kind = action.removeprefix("confirm-")
+            if kind not in {"resume", "wechat", "phone"}:
+                raise ValueError("chat shortcut confirm action is invalid")
+            result = actions.confirm_chat_shortcut(kind, timeout_s=timeout_s)
         else:
             result = actions.tap_chat_shortcut(action, timeout_s=timeout_s)
     except BossActionError as error:

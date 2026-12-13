@@ -108,7 +108,7 @@
 - Inbox verify 输入 serial 须等设备 serial，默认90秒总预算；只用快照/B3 只读动作，按既有消息键核对最新入站，无公司时优先按联系人+职位定位（`InboxVerifyInput.job`），预览失效再按联系人全列表唯一扫描；missing 只有边界完整证明，预算/范围不足 unverified。调用方传 known_outbound_keys/pending_outgoing_text，后者必须核实自动/等待决定且完全匹配才排除，未给事实不冒称出站已记。
 - Inbox reply 每次重新 verify，检查 pending/最新入站/未记录出站；复用 has_unresolved_inbox_send，人工/自动 pending/unknown 或会话 graph_action reserved/pending/unknown 不发送、不外部已答关闭。文本原样仅拒空白，命令本身授权；T2 预留后一次 send_text，unknown 审计不重放。成功重读唯一原文出站构造 VerifiedOutbound，同事务存消息并关闭同会话待办；人工已答明确传 external_outbound_keys、结构化 answered_external，更新入站 supersede 旧待办，不靠 note 前缀。
 - 同机 serial 互斥由 CLI dispatch 持有（跨工作树/库/进程、不承诺跨主机），graph_action hold 只锁单决定不能冒充设备锁，Inbox 服务不嵌套取锁。verify --all 相邻会话回消息列表，共总预算/同一设备锁；未知证据保持 pending。
-- 独立 run_chat_shortcut 仅当前顶部单次/取消，证据写忽略目录，摘要无标签/身份/正文，unknown 不重放；历史人工确认仅当次授权，不给未来默认授权，requested 不等交换完成。
+- 独立 run_chat_shortcut 仅当前顶部单次/取消，支持 confirm-resume/confirm-wechat/confirm-phone 确认对应预览；证据写忽略目录，摘要无标签/身份/正文，unknown 不重放；历史人工确认仅当次授权，不给未来默认授权，requested 不等交换完成。
 
 ## 验证与同步维护
 

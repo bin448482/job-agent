@@ -1,6 +1,6 @@
 # cli 模块索引
 
-chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点击一次。
+chat-shortcut 的 --action confirm-resume/confirm-wechat/confirm-phone 在当前预览确认框内点击一次。
 
 ## 目录职责
 
@@ -103,7 +103,7 @@ python -m cli workflow WORKFLOW_ID [--format text|json]
 python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR] [--profile PATH]
 python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--no-authorize-replies] [--no-authorize-resume] [--no-authorize-wechat] [--no-authorize-phone] [--no-authorize-delete-rejected] [--db PATH] [--profile PATH] [--max-conversations N]
 python -m cli workflow unread-reply --serial SERIAL --conversation KEY_OR_ITEM [--no-authorize-replies] [--max-seconds N] [--db PATH] [--profile PATH]
-python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N]
+python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-resume|wechat|confirm-wechat|phone|confirm-phone|cancel [--expect-conversation KEY] [--max-seconds N]
 python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
 python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 ```
@@ -119,7 +119,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 
 `unread-reply` 是正式未读图目标模式：--conversation 必填（已存 conversation_key 或 Inbox item_id），共享预检/既有库检查后恢复 ConversationRef，以关键字 ctx 调用 run_unread_graph(target_conversation=...)。不 apply_filter/scan_list、不补读历史，已读可处理；当前已开正确 CHAT 则核验后直接采集，确定无副作用的身份/页面不匹配才一次返回 messages 正常打开。非拒绝按 resume→wechat→phone→reply，拒绝跳顶部并走 rejected_delete，各授权默认开启、对应 --no-* 关闭。输出 sent/no_reply/not_found/blocked/unknown、稳定 reason、会话/消息键、locate_scans=0、phase_timings 与 actions 摘要；recover_stage/recovery_reason 是待处理节点/稳定触发原因（无请求null），recovery_attempts 为当前目标累计次数（无尝试0），not_found/启动失败也给默认值。启动异常只暴露异常类名；成功采集清旧恢复状态，审核 hold 暂停，真错误走受限恢复。披露未知按未披露追加声明。仅非明确拒绝、intent=needs_human、原 none/human_review 且原因非空并全部属 attachment_action_requires_todo/contact_exchange_requires_todo、任一顶部授权且非 skip_top_actions 时，用新决定预留固定确认句“简历已经发您了，方便的话我们可以进一步沟通。”，不要求动作 performed；清空人工原因/事实键，固定话术 grounding 豁免仍限此分支，保留披露/长度/数字边界，薪资等混合保护原因仍人工。已接受忽略动作期间新消息及先声称后补做失败时措辞不符的风险；整体尚未实机验收。
 
-`chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action confirm-resume` 在当前附件简历确认框内点击一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
+`chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读自动批次。`--action resume|wechat|phone` 只按顶部 `mTextView` 精确标签点击对应入口一次；`--action confirm-resume|confirm-wechat|confirm-phone` 在当前对应预览确认框内点击一次；`--action cancel` 只按明确取消关闭当前预览，`--expect-conversation KEY` 用于关闭后核对原会话键。点击前后页面/XML/截图写入本机忽略目录，stdout 始终为单行 JSON，不输出聊天正文、控件标签、联系人或凭据。作用不明、仍在聊天页或读取失败保留一次点击事实，不自动重放。
 
 `cleanup` 的 --dry-run/--delete 必须显式二选一：缺省 mode_required、同给 dry_run_delete_conflict，均在 Settings/设备/动作前校验。--dry-run 读取 MESSAGE_CLEANUP_DAYS，按 B3 导航/读取/滚动、跨屏去重与原始 unread 事实分类，单行脱敏计数，不删/不写库/不存证/不切换筛选。--delete 打开既有库（create=False、quick_check+当前完整 schema 校验，否则 database_unavailable）、登记 operation、运行 run_message_cleanup_delete 后写终态：先取消已有筛选并核验未筛选（inactive零点击，unknown/失败零删除），不应用已读/未读筛选、不恢复原筛选；每批≤4 down 手势到显式最旧端，再逐屏 up 向新，超期HR无论未读三态均按完整唯一身份删除，系统/时间或身份未知跳过，pending待办保护保留。每条先审计后删除，deleted后复用动作after继续本屏、缺失才重读，跨屏要求重叠；not_performed/unknown停止，unknown不重试，预算耗尽保留已删计数。必须明确底/顶及无断档才完整，否则 partial/top_not_verified等，不能把 changed=False 当顶部。证据写忽略目录。失败返回 audit_failed/workflow_setup_failed/workflow_failed；不得以历史10–20秒估算宣称实测吞吐。serial非空、max-seconds正整数，--db/--manual/--action/其它授权/evidence-dir 返回对应 *_unsupported。delete/dry-run用于其它工作流分别 delete_unsupported/dry_run_unsupported。stdout不含身份/职位/预览/原始证据/绝对路径，delete仅相对evidence_ref；真实删除及30天边界未完成实机验收。
 

@@ -16,7 +16,7 @@
 
 2026-12-10 T7：`inbox.py` 已装配设备核对与单条原文回复，公开 CLI 为 `inbox verify ITEM|--all --serial SERIAL`、`inbox reply ITEM --text-file PATH --serial SERIAL`。verify 复用 T3，记录 verification 展示依据或通过既有生命周期结清；reply 复用 T6，每次重新核对、预留并核验原文出站。正文只出 show，设备结果只有 item/状态/计数/operation_id；失败不回显文件路径或原文。`workflow.py.dispatch_logged` 为 inbox 与四种既有设备工作流共用 serial 文件锁，设备占用立即 device_busy（退出码 1），不等待、不抢占。默认预算 90 秒。list/show/dismiss 仍不操作设备，全部 Inbox 命令不调用 LLM。离线已实施，未实机。
 
-chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与唯一确认控件核实动作。
+chat_shortcut 分派 confirm-resume/confirm-wechat/confirm-phone，通过当前对应弹窗的标题与唯一确认控件核实动作。
 
 ## 目录职责
 

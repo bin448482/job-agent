@@ -270,6 +270,37 @@ def _toolbar_label_bounds(root: ET.Element, expected: str) -> tuple[int, int, in
     return messages._parse_bounds(labels[0].attrib.get("bounds"))
 
 
+def _toolbar_icon_bounds(root: ET.Element, expected: str) -> tuple[int, int, int, int] | None:
+    """返回唯一顶部入口 clickable 容器内图标的 bounds，供点击优先落在图标上。"""
+
+    parents = {child: parent for parent in root.iter() for child in parent}
+    labels = [
+        node for node in root.iter()
+        if navigation._resource_suffix(node) == _LABEL_RESOURCE_SUFFIX
+        and _visible(node)
+        and _label_matches(node, expected)
+        and not _inside_message_flow(node, parents)
+    ]
+    if len(labels) != 1:
+        return None
+    current = parents.get(labels[0])
+    container = None
+    while current is not None:
+        if current.attrib.get("clickable", "").casefold() == "true":
+            container = current
+            break
+        current = parents.get(current)
+    if container is None:
+        return None
+    icons = [
+        node for node in container.iter()
+        if navigation._resource_suffix(node) == "miconview" and _visible(node)
+    ]
+    if len(icons) != 1:
+        return None
+    return messages._parse_bounds(icons[0].attrib.get("bounds"))
+
+
 def _contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]) -> bool:
     """判断 inner 的四边是否完全落在 outer 内。"""
 
@@ -313,12 +344,14 @@ def tap_chat_shortcut(
 
     key = _conversation_key(ui_xml)
     root = ET.fromstring(ui_xml)
+    icon_bounds = _toolbar_icon_bounds(root, SHORTCUT_LABELS[action])
     label_bounds = _toolbar_label_bounds(root, SHORTCUT_LABELS[action])
-    tap_bounds = (
-        label_bounds
-        if label_bounds is not None and _contains(bounds, label_bounds)
-        else bounds
-    )
+    if icon_bounds is not None and _contains(bounds, icon_bounds):
+        tap_bounds = icon_bounds
+    elif label_bounds is not None and _contains(bounds, label_bounds):
+        tap_bounds = label_bounds
+    else:
+        tap_bounds = bounds
     messages._tap_node(actions, tap_bounds, page, deadline, operation_id)
     after_page, after_xml = navigation._read_after_effect(
         actions,

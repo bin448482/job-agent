@@ -4,7 +4,7 @@
 
 2026-12-12 聊天头身份容器限定：实机聊天页头部链路为 `tv_title→cl_title→title_view`，消息流职位卡也含同名 `tv_title`/`tv_sub_title`/`tv_company_name`；`_verify_chat_identity` 在缺少 `chat_header_*` 标记时回退整页，会受文档顺序影响。现将 `cl_title` 纳入头部容器标记，联系人/公司优先限定在标题容器；补合成回归覆盖“职位卡排在头部之前”和“用职位卡字段冒充身份被拒”。实机抽样会话联系人/公司均匹配；本次修改的实机复验见取证记录。
 
-2026-12-13 实机顶部入口与身份补正：聊天头只显示联系人、无公司时 `require_all` 不再报 `identity_unavailable`；真实工具栏容器含图标和文字时 `tap_chat_shortcut` 优先点精确标签自身 bounds 中心。实机复跑已进入 resume 动作，旧整块中心点击后标签仍为 `executable`（未生效），按 unknown 保留并回列表；标签中心点击修正待手机重连后复验，微信/电话未执行。
+2026-12-13 实机顶部入口与身份补正：聊天头只显示联系人、无公司时 `require_all` 不再报 `identity_unavailable`；真实工具栏容器含图标和文字，标签中心/容器中心点击均未生效，入口图标中心可打开确认框。已用图标中心完成简历、微信、电话三项请求，顶部三项均为 `requested/请求中`；未发送文本回复。`tap_chat_shortcut` 现优先点图标中心，图标不可用才用标签/容器中心；合成回归覆盖图标/标签/容器三级选择。
 
 2026-12-07 B2 会话联系人缺失修正：`start_conversation` 不再只依赖列表 `ref.recruiter`，而是使用 `_restore_detail_identity` 返回的已核验详情字段补齐联系人/职位/公司；聊天页显示联系人时须与详情招聘者一致，不同报 `identity_mismatch`（effect=true）；聊天页和详情都没有联系人时，在返回前报 `identity_unavailable`（effect=true），不得返回无联系人成功对象让 `save_conversation_start` 事后失败。`records.save_conversation_start` 的 `conversation_contact_unavailable` 保留为持久化安全网；沟通点击后的身份错误仍由工作流记为 unknown、暂停且不重放，历史 unknown 决定不清除。合成回归新增 3 方法覆盖详情兜底、无联系人拒绝和聊天联系人冲突；`tests.test_boss_messages` 40 方法、全量 220 tests 通过；本轮未操作手机、未连接真实库。
 

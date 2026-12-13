@@ -269,7 +269,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
     workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs、unread-messages、unread-reply、chat-shortcut 和 cleanup")
     workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（设备工作流必填）")
-    workflow_parser.add_argument("--action", choices=["resume", "confirm-resume", "wechat", "phone", "cancel"], help="chat-shortcut 顶部入口；confirm-resume 确认当前附件简历预览，cancel 关闭预览")
+    workflow_parser.add_argument("--action", choices=["resume", "confirm-resume", "wechat", "confirm-wechat", "phone", "confirm-phone", "cancel"], help="chat-shortcut 顶部入口；confirm-* 确认对应入口预览，cancel 关闭预览")
     workflow_parser.add_argument("--expect-conversation", default=None, help="chat-shortcut cancel 关闭后核对的会话键")
     workflow_parser.add_argument("--db", default=None, help="未读工作流数据库路径（默认读取 .env 的 DB_PATH）")
     workflow_parser.add_argument("--profile", default=None, help="画像 JSON 路径（默认 llm/profile/profile.local.json；仅 new-jobs/unread-messages/unread-reply）")

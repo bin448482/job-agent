@@ -63,7 +63,7 @@
 ## 顶部入口、真实弹窗与恢复
 
 - 消息流 ll_card_view/llm_card_view/ll_more_button_view/ll_two_button_view 等整棵子树排除于 dialog_roots/候选；其中 dialog 按钮仍 CHAT。真实外层提醒仍 DIALOG，仅其内部可点。交换确认框须唯一交换标题、唯一 mExchangeText、唯一可点击取消/确认才纳入真实弹窗；附件预览按专有标题/独立按钮栏/外容器识别，确认前核对动作种类与唯一按钮。
-- tap_chat_shortcut 只接受 resume/wechat/phone，要求 ChatRoomActivity CHAT；只认消息流外可见 mTextView 精确“发简历/换微信/换电话”，同 bounds 最近 clickable 祖先或 mTempExchangeLayout 内仅该标签独立 clickable 按钮；点击优先用精确标签自身 bounds 中心，标签不可用时才用按钮整块中心，一次点击。点击前后配对页面/XML/截图；DIALOG 为 preview_opened，仍 CHAT 为 click_unconfirmed（可能已请求）、离页 page_changed，不重放。确认仅允许真实弹窗内程序绑定唯一确定语义。
+- tap_chat_shortcut 只接受 resume/wechat/phone，要求 ChatRoomActivity CHAT；只认消息流外可见 mTextView 精确“发简历/换微信/换电话”，同 bounds 最近 clickable 祖先或 mTempExchangeLayout 内仅该标签独立 clickable 按钮；点击优先用入口图标中心，图标不可用才用精确标签 bounds 中心，再退回按钮整块中心，一次点击。点击前后配对页面/XML/截图；DIALOG 为 preview_opened，仍 CHAT 为 click_unconfirmed（可能已请求）、离页 page_changed，不重放。确认仅允许真实弹窗内程序绑定唯一确定语义。
 - classify_top_entry_labels 只据唯一精确 XML，按电话/微信/简历视觉顺序返回 executable/requested/done；查看微信/查看电话为 done，缺失/重复/未知/XML 错误三项都 unknown。resume_already_sent 只认明确附件已发送/对方已同意已发送/已查看系统行，“附件简历请求已发送”不算。
 - cancel_chat_shortcut 仅真实 DIALOG 内“取消/关闭/暂不/以后再说/不了”；多项 cancel_ambiguous、缺失 cancel_unavailable、CHAT already_closed，不点确认。点后需 CHAT，再以 expected_conversation 不可逆键或前后明确字段核对；缺失/不同 closed_unverified，不冒称回原会话。摘要仅页面类型/点击次数/身份状态/会话键/相对证据，不泄露标签/身份/正文。
 - capture_recovery_evidence 返回新鲜 page/ui_xml/PNG/candidates，证据只随结果返回、不写 trace、不缓存旧证据。候选仅可见/启用/clickable/有效 bounds，ID 确定性来自 XML 身份（缺 ID 用 class）+bounds，可重读复现。同身份同边界合并为 ambiguous=True，不猜标签；dialog_candidates 仅最外层真实弹窗。
