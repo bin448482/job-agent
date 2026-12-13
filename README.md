@@ -1,36 +1,45 @@
-# job-agent
+<p align="center">
+  <strong>job-agent</strong>
+</p>
+<h3 align="center">用 Android ADB 辅助个人求职者处理 BOSS 直聘职位与 HR 会话。</h3>
 
-用 Android ADB 辅助个人求职者处理 BOSS 直聘新职位批次的工具，使用 Python 标准库、Pydantic v2 和 SQLite。
+job-agent 将设备操作、业务动作和工作流组合成可审计的命令行工具，面向需要在本机辅助求职投递的个人求职者。
+运行时使用 Python 标准库、Pydantic v2、SQLite、LangGraph 和 Android SDK Platform-Tools。
+新职位批次有有限实机尝试；未读、Inbox、清理等流程仍按各自范围验收，不能把离线检查当作整体实机通过。
 
-**当前状态（2026-12-07）：** BOSS 新职位批次已在真实设备上进行有限验证；最近一次续跑在后续职位详情导航返回 `timeout/unknown` 后停止。整体批次尚未通过实机验收。未读 HR 工作流已接入正式 CLI、SQLite 七表、共享预检、语义决策、待办和授权发送，并新增异常弹窗取证、单步恢复与断点续接的离线实现；合成 CLI 端到端已覆盖第 21 节六类异常、人工关闭弹窗、预算耗尽和进程重启，但未读工作流与恢复仍未实机验收。自动化测试通过不代表真实设备工作流通过。
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#当前能力">当前能力</a> ·
+  <a href="#消息-inbox">消息 Inbox</a> ·
+  <a href="#环境检查与测试">环境检查与测试</a> ·
+  <a href="#回放语料库离线回归">回放语料库</a> ·
+  <a href="#项目文档">项目文档</a> ·
+  <a href="#边界与限制">边界与限制</a>
+</p>
 
-数据库结构第一、二批（2026-12-12）已在代码和临时库验证：当前 schema 为七表、一视图；pending 会话视图及查询已下线，`operation_records.run_detail` 取代 `error_detail`，断点/视觉审核使用业务主体键并记录授权来源，`jobs` 移除了三个死列，旧会话唯一约束由迁移重建移除。历史授权来源按可解释字段启发式回填，无法证明命令行显式开关来源。**本轮未访问或迁移 `data/` 下真实业务库。**
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.13-3776AB" alt="Python 3.13" />
+  <img src="https://img.shields.io/badge/Android-ADB-3DDC84" alt="Android ADB" />
+  <img src="https://img.shields.io/badge/SQLite-7%20tables-003B57" alt="SQLite 七表" />
+  <img src="https://img.shields.io/badge/tests-unittest-555555" alt="Python unittest" />
+  <img src="https://img.shields.io/badge/status-not%20fully%20accepted-red" alt="整体工作流未通过实机验收" />
+</p>
 
-## 当前能力
-
-- 设备原语（`actions/device/`，原 D0–D3 Android 设备接口）：设备发现与绑定、界面读取、点击/滑动、文本输入和输入法恢复。
-- BOSS 业务动作：B0 导航、B1 当前可见职位读取、B2 沟通与消息发送、B3 会话读取。
-- BOSS 新职位批次：发现并记录职位，按既有状态跳过已完成职位，使用固定招呼并核验发送结果；遇到未知结果时停止并保留现场。
-- SQLite 本地记录、JSONL 操作 trace，以及 `doctor` 环境检查和 CLI。
-- 未读 HR 语义协议、合成画像投影、独立等待话术、未读筛选扫描、完整聊天快照、待办与授权回复；异常弹窗支持有界取证、受限恢复计划和单步确认，断点复用七表持久化。
-- HR LLM v2 语义协议、合成画像投影和独立等待话术适配；只返回建议，不执行设备操作、数据库写入或发送。
-- 未读 HR 正式工作流已迁移到持久化 LangGraph：CLI 只做预检/装配/单行输出，图内完成首次前台读取与切换复核、识页、筛选、列表循环、完整快照落七表、基于已存上下文的语义判断、发简历/换微信/换电话三项动作、文本回复、异常单步恢复、筛选恢复和收尾。业务键包含动作类型，同会话的简历、微信、电话各自独立，文本回复按入站键去重；设备动作前按稳定键原子预留并写 `inflight`，`unknown` 只观察不重放。顶部三项需 `--authorize-resume/--authorize-wechat/--authorize-phone` 显式授权，与 `--authorize-replies` 独立；明确拒绝（`intent=rejected`）后的手机端会话删除默认执行，可用 `--no-authorize-delete-rejected` 关闭（未实机验证）；内嵌卡与真实弹窗分别识别。工作树外合成验收已完成，实机单会话验收仍待执行。
-
-本地 Inbox 已离线实施，支持清单、正文详情、关闭待办、设备只读核对及单条人工原文回复；清理会跳过有 pending 待办的会话。Inbox 尚未实机验收。猎聘动作和跨平台批次尚未实现。职位读取范围受当前可见页面限制，不保证获得完整职位描述。工作流状态、实机记录和限制见[新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)。
-
-## 环境要求
-
-- Python 3.13
-- Android SDK Platform-Tools（提供 `adb`）
-- Android 设备及已启用并授权的 ADB 调试
-
-项目依赖 Python 标准库、Pydantic v2、同步 LangGraph（含 SQLite checkpointer）和 Pillow。`requirements.txt` 固定了在本机 Python 3.13 验证过的图运行时版本；ADB 独立于 Python 环境安装。
-
-图运行时会为每个业务库写一个同名检查点文件（`<业务库>.lg-checkpoints.sqlite3`），不同验收库相互隔离；同一未结根 operation 作为 `thread_id` 跨进程复用。检查点只保存稳定键、阶段和状态，不保存连接对象、设备句柄、聊天正文或图片字节。业务数据仍只写现有 SQLite 七表。
+> **当前状态**
+>
+> 2026-12-07 的新职位批次实机尝试范围有限；最近一次续跑在后续职位详情导航返回 `timeout/unknown` 后停止，整体批次尚未通过实机验收。
+> 未读 HR 已接入正式 CLI、七表 SQLite、共享预检、语义决策、待办、授权发送及持久化 LangGraph；合成 CLI 端到端覆盖异常恢复场景，但未读工作流和恢复仍未实机验收。
+> 自动化、mock 或离线回放通过都不代表真实设备工作流通过。
+> 数据库第一、二批改动于 2026-12-12 在代码和临时库验证：pending 会话视图及查询下线，`operation_records.run_detail` 取代 `error_detail`，断点/视觉审核改用业务主体键并记录授权来源，`jobs` 移除三个死列，迁移重建移除了旧会话唯一约束。
+> 历史授权来源由可解释字段启发式回填，不能证明命令行显式开关来源；本轮没有访问或迁移 `data/` 下的真实业务库。当前 schema 为七表、一视图。
 
 ## 快速开始
 
-在 Windows PowerShell 中，从仓库根目录运行：
+这节说明如何准备 Python 环境、连接 Android 设备并运行首个工作流。
+
+### 1. 安装运行依赖
+
+在 Windows PowerShell 的仓库根目录运行：
 
 ```powershell
 py -3.13 -m venv .venv
@@ -41,50 +50,166 @@ python -m cli doctor check
 adb devices -l
 ```
 
-按需编辑 `.env`。配置文件只从仓库根目录的 `.env` 读取，不读取系统环境变量；数据库和 trace 默认分别写入 `data/job_agent.sqlite3` 与 `data/logs/`。新职位批次的固定招呼不调用 LLM 服务，因此不需要 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`；招呼文案默认使用通用句，可在本机 `llm/profile/profile.local.json` 的 `new_job_greeting` 字段覆盖。
-
-确认 `adb devices -l` 中目标设备为 `device` 状态后，可先查看命令帮助：
+确认目标设备在 `adb devices -l` 中显示为 `device`。查看工作流命令帮助：
 
 ```powershell
 python -m cli workflow --help
 ```
 
-执行一个 BOSS 新职位批次：
+### 2. 执行新职位批次
 
 ```powershell
 python -m cli workflow new-jobs --serial SERIAL
 ```
 
-将 `SERIAL` 替换为 `adb devices -l` 显示的设备序列号。命令会操作真实 BOSS 应用，可能发起沟通并发送固定招呼。默认模式遵守批次冷却；如果你已确认要立即运行本次批次，可使用 `--manual` 跳过冷却。每日职位上限在两种模式下都生效。
+将 `SERIAL` 替换为设备序列号。此命令会操作真实 BOSS 应用，可能发起沟通并发送固定招呼。加 `--manual` 仅跳过冷却，每种模式仍遵守自然日日限：
 
 ```powershell
 python -m cli workflow new-jobs --serial SERIAL --manual
 ```
 
-新职位命令始终输出单行 JSON。默认批次大小为 5，每日完成上限为 10，批次冷却为 30 分钟；可在 `.env` 中通过 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。该工作流使用固定招呼，不调用 LLM：默认句为“您好，我是个人求职智能体，代为与您沟通”，画像配置 `new_job_greeting` 时以其覆盖。
+<details>
+<summary>配置、默认批次参数与固定招呼</summary>
 
-未读 HR LLM 协议与共享预检接口见 [`llm/AGENTS.md`](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。语义适配器、doctor/CLI、待办和等待话术已离线接线；实机验收范围仍以实施计划记录为准。
+程序只读取仓库根目录的 `.env`，不读取系统环境变量。数据库和 trace 默认分别写入 `data/job_agent.sqlite3` 与 `data/logs/`。
+
+运行环境需要 Python 3.13、Android SDK Platform-Tools（提供 `adb`）及已启用并授权 ADB 调试的 Android 设备。项目依赖 Python 标准库、Pydantic v2、同步 LangGraph（含 SQLite checkpointer）和 Pillow；`requirements.txt` 固定了在本机 Python 3.13 验证过的图运行时版本，ADB 单独安装。
+
+图运行时为每个业务库写入同名检查点文件（`<业务库>.lg-checkpoints.sqlite3`），不同验收库相互隔离；同一未结根 operation 作为 `thread_id` 跨进程复用。检查点只保存稳定键、阶段和状态，不保存连接对象、设备句柄、聊天正文或图片字节；业务数据仍写入现有 SQLite 七表。
+
+默认批次大小为 5，每日职位完成上限为 10，批次冷却为 30 分钟；可用 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。`--manual` 只跳过冷却，不跳过每日上限。
+
+新职位批次使用固定招呼，不调用 LLM，因此不需要 `LLM_BASE_URL`、`LLM_MODEL` 或 `LLM_API_KEY`。默认招呼是“您好，我是个人求职智能体，代为与您沟通”；本机画像中的 `new_job_greeting` 可覆盖默认句。命令输出单行 JSON。
+
+未读 HR 语义判断则需要完整配置 LLM 接口；相关协议与共享预检见 [LLM 模块说明](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。
+
+可选视觉审核策略由 `VISUAL_REVIEW_MODE=fallback|always` 控制：默认 fallback 仅在结构证据未知或有歧义时调用视觉模型；always 保持全量调用。可选 promptfoo grader 未配置时回退到 `LLM_*` 配置。
+
+</details>
+
+## 当前能力
+
+这节概括各模块能做什么，以及离线实现和真实设备验收的边界。
+
+| 能力 | 说明 |
+|---|---|
+| Android 设备原语 | `actions/device/` 提供设备发现与绑定、界面读取、点击/滑动、文本输入和输入法恢复。属于离线实现的设备接口；具体工作流仍按实机范围验收。 |
+| BOSS B0–B4 业务动作 | B0 导航、B1 当前可见职位读取、B2 沟通与消息发送、B3 会话读取、B4 会话删除均有离线实现。B4 删除有合成回归，真实删除尚未实机验收。 |
+| 新职位批次 | 发现并记录职位，跳过已完成或需对账的职位，使用固定招呼并核验发送；unknown 保留审计并停止、不重放。只有有限实机尝试，整体批次尚未通过实机验收。 |
+| 未读 HR 持久化 LangGraph | 正式 CLI 和图内流程已离线接入：预检、识页、筛选、采集与七表持久化、语义判断、顶部三动作、文本回复、异常恢复和收尾。合成 CLI 端到端已覆盖指定异常场景；未读工作流与恢复仍未实机验收。 |
+| HR LLM v2 语义适配 | 语义协议、合成画像投影和独立等待话术适配已接入；适配器只返回建议，不执行设备操作、数据库写入或消息发送。 |
+| 消息 Inbox | T1–T7 离线已实施；T8 实机部分执行，含 doctor、未读采集、list/show、保守 verify、reply 拦截和 dismiss。正向 verify 与真实发送未达成；T9 export/apply 未实施。Inbox 整体尚未实机验收。 |
+| 画像与简历 | 画像初始化、候选导入和人工确认、增量补充及 HTML 简历渲染已有离线实现和合成验证；未实机验收，不读取真实画像作为公开样例。 |
+| Job Supervisor | 岗位样本池分析 skill 的 T1–T3 已离线实施；词表 v0 待用户确认，未实机验收，不读取真实画像或业务数据。 |
+| 回放语料库 | 阶段 0–2、M4 迁移、视觉预筛和 P1 真机补录已实施；阶段 2 完成判据达成。阶段 3 门槛不满足、不实施；阶段 4 暂缓。离线回放不代表实机验收。 |
+
+### 命令一览
+
+这张表列出常用入口及其主要副作用和限制；命令按 CLI 合同原样书写。
+
+| 命令 | 作用 | 关键限制 |
+|---|---|---|
+| `python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]` | 执行新职位批次。 | 会操作真实 BOSS 应用并可能发送招呼；`--manual` 只跳过冷却；`--evidence-dir` 保存 B1 同次点击前后证据到忽略的本机目录。 |
+| `python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]` | 采集并处理未读 HR 会话。 | 打开会话会消耗未读状态；五类动作默认执行，可用对应 `--no-*` 关闭；unknown 不重放；整体尚未实机验收。 |
+| `python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM` | 按已保存目标处理单个会话。 | `--conversation` 必填；只定位当前目标，不扫列表、不补读历史；发送 unknown 不重放；未实机验收。 |
+| `python -m cli inbox list --needs-review --format json` / `python -m cli inbox show ITEM --format json` | 查看本地 Inbox 清单或正文。 | 显示上次同步结果，不代表手机实时未读；只有 show 向 stdout 输出聊天正文。 |
+| `python -m cli inbox supplement [--item ITEM] [--format text|json]` / `python -m cli inbox supplement --item ITEM --answers-file data/inbox/answers.json` | 导出待补充问题，或回写已确认答案。 | 纯本地操作；不发送消息、不结清待办；答案未确认时保持 `needs_human`。 |
+| `python -m cli inbox dismiss ITEM --reason "无需继续处理"` | 关闭指定待办。 | 只处理指定 item；也支持 `--followup-id N` 指定单个 pending 主键。 |
+| `python -m cli inbox verify ITEM --serial SERIAL` / `python -m cli inbox verify --all --serial SERIAL` | 在设备上核对 Inbox 待办。 | 证据不足时保持 pending；受同机设备锁约束。 |
+| `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL` | 发送单条人工原文回复。 | 文件原文及换行保持不变；每次重新核对目标，只发送一次；unknown 不重放。 |
+| `python -m cli profile init`, `python -m cli profile import`, `python -m cli profile apply`, `python -m cli profile render`, `python -m cli profile pending`, `python -m cli profile extract` | 初始化、导入、确认、渲染或补充画像。 | 纯本地；导入/抽取候选须经显式确认，未确认内容不转为可答事实。 |
+| `python -m cli workflow cleanup --serial SERIAL --dry-run` / `python -m cli workflow cleanup --serial SERIAL --delete` | 扫描或正式清理超期手机端会话。 | 必须明确二选一；dry-run 只读，delete 有删除副作用；删除前筛选并审计，unknown 停止，保留本地记录。 |
+| `python -m cli doctor check` / `python -m cli doctor fix` | 只读检查环境，或执行支持的本地初始化。 | 未读检查默认共享预检和合成 LLM 探针，可用 `--no-probe-llm` 关闭；其他检查仅在显式 `--probe-llm` 时启用，fix 不接受该选项。检查不等于实机工作流验收。 |
+| `python -m cli auto plan` / `python -m cli auto run` | 生成只读调度建议，或启动 supervisor。 | plan 不执行任务；run 会执行真实副作用，尚未实机验收。 |
+| `python -m cli market analyze` | 对岗位样本池执行只读分析并生成确定性报告。 | 结果写入本机忽略目录；画像映射缓存按画像/词表版本和事实内容寻址，可用 `--refresh-profile-map` 刷新。 |
+
+## 未读 HR 工作流
+
+这节说明未读批次的动作授权、持久化和异常处理边界。
+
+<details>
+<summary>入口、授权与风险</summary>
+
+运行入口：
+
+```powershell
+python -m cli workflow unread-messages --serial SERIAL
+python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies
+python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rejected
+```
+
+打开未读会话会消耗未读状态，因此五类动作默认全部执行：文本回复（`--authorize-replies`）、发简历（`--authorize-resume`）、换微信（`--authorize-wechat`）、换电话（`--authorize-phone`），以及对明确拒绝（`intent=rejected`）会话执行手机端删除（`--authorize-delete-rejected`）。五类动作各自可用对应的 `--no-*` 开关关闭；关闭后仍进行决策和审计，但不执行该动作副作用。默认执行和关闭开关两种模式均未实机验证。
+
+正式工作流由持久化 LangGraph 执行：首次前台读取与切换复核、识页、未读筛选、列表循环、完整快照落七表、基于已存上下文的语义判断、顶部发简历/换微信/换电话、文本回复、异常单步恢复、筛选恢复和收尾。动作前按稳定键原子预留并写入 `inflight`；动作结果为 `unknown` 或 `effect_may_have_occurred=true` 时立即停止且不重试。只有确定无副作用的失败允许一次有界恢复后重试一次，仍失败即停止。
+
+删除仅作用于手机端被明确拒绝的会话，保留本地 `hr_conversations` 与 `hr_messages` 记录；每次尝试写入一条 `rejected_delete` 审计决定。内嵌卡和真实弹窗分别识别。顶部入口按当前聊天 XML 的唯一精确标签分类，可执行入口最多点击一次，请求中或已完成状态跳过；标签缺失、重复或未知时才使用视觉审核。三项动作之后用一帧联合确认，失败最多重试一次；仍失败以 `top_entry_confirm_unavailable` 暂停，不重放动作。
+
+LLM 配置只从本机 `.env` 读取。未读两种入口在打开数据库、创建设备或消耗未读前执行共享配置/画像/提示词/隐私预检和固定合成连通性探针；失败返回 `preflight_failed` 与稳定原因码，不启动工作流。
+
+</details>
+
+## 单会话回复
+
+这节说明如何只处理一个已保存的 HR 会话，以及它返回哪些结果。
+
+<details>
+<summary>定位、发送与输出字段</summary>
+
+`--conversation` 必填，接受精确 `conversation_key` 或 Inbox `item_id`，且目标会话必须已保存到业务库。目标模式不应用未读筛选、不扫描消息列表、不补读聊天历史；按已保存引用打开指定会话，允许会话已读。非明确拒绝时依次处理发简历、换微信、换电话，再按语义草稿回复；明确拒绝时跳过顶部动作并进入默认开启的拒绝删除分支。
+
+单会话模式的回复、简历、微信、电话动作默认开启，可分别用 `--no-authorize-replies`、`--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone` 关闭；拒绝删除也有 `--no-authorize-delete-rejected` 开关。默认授权和关闭开关均未实机验证。
+
+披露状态未知按未披露处理：允许生成草稿，并在末尾追加画像 `identity.disclosure`。如果请求仅因附件/联系方式需要人工处理，且顶部动作至少有一项本次确认为 `performed`，程序可生成固定确认句“简历已经发您了，方便的话我们可以进一步沟通。”；若还涉及薪资、面试、档期、上下文不完整或可疑请求，仍转人工处理。顶部动作没有任何一项确认为 `performed` 时不生成该确认句。
+
+stdout 输出单行 JSON，字段为 `status`（`sent|no_reply|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key`、`locate_scans`（目标模式为 0）、`phase_timings` 和 `actions`（resume/wechat/phone/reply 各为 `performed|not_performed|unknown|skipped`）。发送前核对同一聊天上下文，unknown 不重放；同一入站 `message_key` 已有 performed 回复时不重复发送，已有 pending/unknown 时阻断且不重放。
+
+</details>
 
 ## 消息 Inbox
 
-先通过 `workflow unread-messages` 同步采集。Inbox 显示上次同步结果，不能代表手机实时未读。`list/show/dismiss` 只使用 `.env` 的既有 SQLite 库，不操作设备或调用模型。
+这节说明本地待办如何同步、核对、补充和回复。
+
+<details>
+<summary>清单、正文、补充与设备操作</summary>
+
+先通过 `workflow unread-messages` 同步采集。Inbox 只显示上次同步结果，不代表手机实时未读。`list/show/dismiss` 只使用 `.env` 指定的 SQLite 库，不操作设备或调用模型；同联系人展示组不作为写入身份。只有 `show` 向 stdout 输出聊天正文，其他命令输出清单字段或单行脱敏 JSON。设备命令结果带 `operation_id`、状态和计数；退出码 0 表示动作完成，2 表示参数/配置错误，1 表示失败或未知。完整扫描得到 missing/ambiguous 属于核对完成；范围不足的 unverified、blocked 和 unknown 返回 1。
+
+`supplement` 先导出 pending followup 对应的问题，再将用户确认后的答案 JSON 回写 profile 并生成 ResumeData JSON。答案格式示例：`{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`。未确认答案保持 `needs_human`；补充不会发送消息或结清待办，followup 仍需显式 reply 或 dismiss。
+
+`reply` 命令本身即授权：UTF-8 文件中的原文和换行保持不变，不追加披露、不二次确认，并拒绝空白文本。发送前重新核对目标入站，只发送一次；成功后同会话最新入站 pending 记为 answered，更早片段记为 superseded；unknown 保留审计、不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；dismiss 仍可用于人工收尾。
+
+所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut。锁被占用时立即返回 `device_busy`，不等待、不抢占；进程退出自动释放。该锁不保证跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理会跳过有 pending 待办的会话，并保留精确 pending 匹配和历史同联系人保守保护；Inbox 实现仍使用现有七表，不做数据库迁移。
+
+T8 实机部分执行结果不代表 Inbox 整体通过：正向 verify 和真实发送未达成，T9 export/apply 尚未实施。
+
+</details>
+
+## 消息清理
+
+这节说明 dry-run 扫描与正式删除批次的差别和停止条件。
+
+<details>
+<summary>清理模式与保留范围</summary>
+
+必须显式选择且只选择一个模式：
 
 ```powershell
-python -m cli inbox list --needs-review --format json
-python -m cli inbox show ITEM --format json
-python -m cli inbox supplement [--item ITEM] [--format text|json]
-python -m cli inbox supplement --item ITEM --answers-file data/inbox/answers.json
-python -m cli inbox dismiss ITEM --reason "无需继续处理"
-python -m cli inbox verify ITEM --serial SERIAL
-python -m cli inbox verify --all --serial SERIAL
-python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL
+python -m cli workflow cleanup --serial SERIAL --dry-run
+python -m cli workflow cleanup --serial SERIAL --delete
 ```
 
-`ITEM` 使用清单中的精确 `item_id` 或会话键；同联系人展示组不作为写入身份。`show` 是唯一向 stdout 输出聊天正文的 Inbox 命令。其余命令输出清单字段或单行脱敏 JSON；`verify/reply/dismiss` 的结果带 `operation_id`、状态和计数。退出码 0 表示动作完成，2 表示参数/配置错误，1 表示失败或未知；完整扫描得到 missing/ambiguous 属于核对完成，范围不足 unverified、blocked 与 unknown 返回 1。
+`--dry-run` 只读扫描；`--delete` 执行正式删除，先筛选已读会话并写审计，再逐项删除；遇到 unknown 即停止，完成后恢复筛选。删除动作只作用于手机端会话，本地数据库记录保留。保留期默认 `MESSAGE_CLEANUP_DAYS=7`，按严格的 N 个 24 小时计算。B4 删除有合成回归，但真实删除尚未实机验收；列表底部 30 天边界尚未证明。
 
-`supplement` 是纯本地命令：先导出 pending followup 对应的问题，再将用户确认后的答案 JSON 回写 profile 并生成 ResumeData JSON。答案格式为 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`；未确认答案保持 `needs_human`。补充不会发送消息或结清待办，followup 仍需显式 `reply` 或 `dismiss`。
+</details>
 
-换人时可用纯本地 `profile` 命令初始化画像（设计见 [画像初始化与增量补充设计说明](docs/job-agent_画像初始化与增量补充_设计说明.md)）：
+## 画像初始化与简历
+
+这节说明如何在本机建立画像候选、人工确认事实并生成简历。
+
+<details>
+<summary>纯本地画像命令与确认规则</summary>
+
+换人时可用纯本地 `profile` 命令初始化画像：
 
 ```powershell
 python -m cli profile init --profile llm/profile/alice.local.json --disclosure "个人求职智能体代为沟通" --salary-floor-k 20
@@ -95,53 +220,24 @@ python -m cli profile pending --db data/alice.sqlite3 --profile llm/profile/alic
 python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alice.local.json
 ```
 
-`import` 只接受约定标题合同的 Markdown/文本或 `ResumeData` JSON 并产出全待确认候选；`apply` 只经显式 `--confirm-ids`/`--confirm-all` 转可答，未确认保持 `needs_human`。`extract` 只从人工已核验答复抽取待确认候选并输出完整快照（仍须经 `apply` 确认保留条目与选中条目）。工作流可用 `--profile PATH` 指定画像（`new-jobs`/`unread-messages`/`unread-reply`/`inbox show`），建议每人使用独立画像与业务库。
+`import` 只接受约定标题合同的 Markdown/文本或 ResumeData JSON，并产出全部待确认候选；`apply` 仅经 `--confirm-ids` 或 `--confirm-all` 将候选转为可答事实，未确认内容保持 `needs_human`。`extract` 只从人工已核验答复抽取待确认候选并输出完整快照；仍须经 `apply` 确认保留和选中条目。工作流可用 `--profile PATH` 指定画像，支持 new-jobs、unread-messages、unread-reply 与 inbox show。建议每人使用独立画像和业务库。
 
-`reply` 命令即本条授权：UTF-8 文件中的原文及换行保持不变，不追加披露、不二次确认；拒绝空白文本。每次发送重新核对目标入站，只发送一次。成功后将同会话最新入站的 pending 记为 answered，更早片段记为 superseded；未知发送保留审计，不重放。已有人工/自动回复或会话级图动作未决时显示 reconcile 并阻止发送；`dismiss` 仍可用于人工收尾。
+设计与实现记录见[画像初始化与增量补充设计说明](docs/job-agent_画像初始化与增量补充_设计说明.md)。
 
-所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 `verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut`；占用时立即返回 `device_busy`，不等待、不抢占，进程退出自动释放。锁不承诺跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理保留精确 pending 匹配和历史同联系人保守保护；数据库仍是七表，无迁移。实现及未测范围见[Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md)，当前为“离线已实施，未实机”。
-
-未读 HR 批次入口为 `python -m cli workflow unread-messages --serial SERIAL`。打开未读会话本身已消耗未读状态，因此五类动作默认全部执行：文本回复（`--authorize-replies`）、发简历（`--authorize-resume`）、换微信（`--authorize-wechat`）、换电话（`--authorize-phone`）与明确拒绝（`intent=rejected`）后的手机端会话删除（`--authorize-delete-rejected`）。每个开关都可用对应的 `--no-*` 关闭；关闭后该动作只走既有的决策/审计路径，不产生设备副作用。
-
-```powershell
-# 默认执行全部动作
-python -m cli workflow unread-messages --serial SERIAL
-# 只关闭文本回复，其余动作仍执行
-python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies
-# 关闭默认删除
-python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rejected
-```
-
-风险提示：默认会向 HR 自动发送文本回复、请求交换简历/微信/电话，并删除被判为明确拒绝的会话，请确认在无人值守时仍可接受。删除只作用于手机端会话（B4 `delete_conversation`），保留本地 `hr_conversations`/`hr_messages` 记录；每次尝试写一条 `rejected_delete` 审计决定。结果 `unknown` 或 `effect_may_have_occurred=true` 一律立即停止且不重试；只有“确定无副作用”的失败允许一次有界恢复后再试一次，仍失败即停止。默认执行与 `--no-*` 关闭均尚未实机验证。
-
-顶部发简历/换微信/换电话先按当前聊天 XML 的唯一精确标签分类：可执行入口直接点击一次，请求中或已完成状态跳过；标签缺失、重复或未知时才用视觉审核。三个动作完成或跳过后统一采集一帧联合确认最终状态，失败最多重试一次，两次均使用主模型 `LLM_MODEL`；连通性由启动合成探针检查。确认仍失败以 `top_entry_confirm_unavailable` 暂停，不重放动作。其他未读视觉审核仍由 `VISUAL_REVIEW_MODE=fallback|always` 控制；模型配置只从本机 `.env` 读取。本流程尚未实机验证。
-
-## 单会话回复入口
-
-批量未读工作流要扫描列表、采集并补读历史，单个会话耗时较长。若已有一个会话需要回复，可用单会话入口只处理它：
-
-```powershell
-python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM
-```
-
-`--conversation` 必填，接受精确 `conversation_key` 或 Inbox `item_id`，且该会话必须已在业务库保存。目标模式不应用未读筛选、不扫描消息列表、不补读聊天历史；按已保存引用直接打开指定会话，允许会话已读。非明确拒绝沿正式图按顺序执行发简历、换微信、换电话，再按语义草稿回复；明确拒绝跳过顶部动作并进入默认开启的 `rejected_delete` 分支。四类动作默认开启，分别可用 `--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-replies` 关闭。
-
-披露状态未知按未披露处理：允许模型生成草稿，并在末尾追加画像 `identity.disclosure`。附件/联系方式类请求若原决定仅因附件/联系方式需要人工处理，且三个顶部动作至少有一项本次确认为 `performed`，则程序以固定句 `简历已经发您了，方便的话我们可以进一步沟通。` 生成草稿并继续回复；混有薪资、面试、档期、上下文不完整或可疑请求等原因时仍保留人工处理。顶部动作没有任何一项确认为 `performed` 时不生成该确认句。
-
-输出单行 JSON：`status`（`sent|no_reply|not_found|blocked|unknown`）、`reason`、`response_mode`、`intent`、`conversation_key`、`action_result`、`message_key`、`locate_scans`（目标模式为 0）、`phase_timings` 与 `actions`（resume/wechat/phone/reply 各为 `performed|not_performed|unknown|skipped`）。发送前仍核对同一聊天上下文，发送结果 unknown 不重放；点击次数、身份定位、数字兜底等合同保持不变。该目标模式尚未实机验证。
-
-约束：仍只读取当前可见聊天上下文，不打开其它会话；发送前复用正式图的同上下文核对和发送帧审核。同一入站 `message_key` 已有 `performed` 回复时不重复发送，已有 `pending`/`unknown` 时阻断且不重放。复用七表审计；默认授权及关闭开关均未实机验证。
+</details>
 
 ## 环境检查与测试
 
-`doctor check` 用于只读检查本机配置、ADB、设备和项目环境；`doctor fix` 可执行项目支持的本地初始化：
+这节列出本机诊断、静态检查和自动化测试命令，以及它们不能证明什么。
+
+只读检查本机配置、ADB、设备和项目环境：
 
 ```powershell
 python -m cli doctor check --json
 python -m cli doctor fix
 ```
 
-运行仓库自动检查（ruff 版本由 `pyproject.toml` 锁定，需使用已安装 `requirements-dev.txt` 的 `.venv` 解释器）：
+在安装了 `requirements-dev.txt` 的项目 `.venv` 后运行静态检查和测试：
 
 ```powershell
 python -m ruff check .
@@ -149,59 +245,78 @@ python -m unittest discover -s tests -v
 python -m unittest discover -s tests/test_workflows -v
 ```
 
-推送与 PR 时的 CI 另行运行密钥扫描（gitleaks，配置见根目录 `.gitleaks.toml`：仅窄放行测试/文档中虚构值的合成业务键赋值）。开源贡献的检查清单与公开仓库脱敏要求见[贡献指南](CONTRIBUTING.md)。
+Ruff 版本由 `pyproject.toml` 锁定为 `0.17.7`，需使用项目 `.venv` 的解释器。CI 在 push 和 pull request 时运行 Ruff、gitleaks 密钥扫描及 unit tests（Ubuntu 与 Windows）；CI 不读取 `.env`、真实画像、业务库或回放语料，缺语料用例会 skip，skip 不算覆盖通过。gitleaks 配置见根目录 `.gitleaks.toml`，仅窄放行测试/文档中的虚构合成业务键赋值。
 
-这些检查不操作真实 BOSS 业务流程，也不替代实机验收。设备动作和工作流运行记录写入本机 `data/`，该目录已加入 `.gitignore`。
+doctor 检查、自动测试和 CI 都不操作真实 BOSS 业务流程，也不能替代实机验收。实机只读设备检查可用 `adb version`、`adb devices -l`；工作流是否通过仍以实际设备验收为准。设备动作和工作流 trace 写入本机忽略的 `data/`。
 
 ## 回放语料库（离线回归）
 
-把 `data/acceptance/` 里的真实取证帧转成结构化 catalog，离线回归解析与只读动作，不连设备、不调模型、不写业务库。它证明的是"解析逻辑对历史真实页面仍然正确"，**不等于**工作流实机通过。
+这节说明历史页面回放能验证什么、需要哪些本机语料，以及当前实施阶段。
 
-日常用法：
+`data/acceptance/` 中的取证帧可构建成结构化 catalog，用于离线回归解析和只读动作；不连接设备、不调用模型、不写业务库。它检验解析逻辑对历史真实页面是否仍正确，不代表工作流通过实机验收。
+
+日常回放、提交门禁和全量测试：
 
 ```powershell
-# 1. 改了解析代码后跑一遍（约 40 秒）
 python scripts/replay_gate.py
-
-# 2. 提交前自动跑：安装本地 pre-commit 钩子（只在本机生效，不提交）
 python scripts/install_git_hooks.py
-# 之后 git commit 时，若暂存内容涉及 actions/boss/ 或 tests/replay/，会自动跑门禁
-# 临时跳过用 git commit --no-verify
-
-# 3. 更严格：跑全量测试
 python scripts/replay_gate.py --full
 ```
 
-加入新帧（例如真机补录取证后）：
+本地 pre-commit 钩子只在本机生效、不提交；暂存内容涉及 `actions/boss/` 或 `tests/replay/` 时运行门禁，可用 `git commit --no-verify` 临时跳过。加入新帧后重建 catalog：
 
 ```powershell
-# 按 <phase>-ui.xml + <phase>-screen.png + <phase>-foreground.json + <phase>.json(screen_size) 落盘后：
-python -m tests.replay.build_catalog          # 重建 catalog，已有标签按 frame_id 保留
+python -m tests.replay.build_catalog
 ```
 
-需要让新帧进入严格断言时（维护者已批准视觉预筛数据流）：
+让新帧进入严格断言前，按维护者已批准的视觉预筛数据流审核：
 
 ```powershell
-# 4. 离线预筛：每批最多 60 次模型调用，三方一致才记为 llm_screened
 python -m tests.replay.prescreen --limit 60
-
-# 5. 导出人工抽检清单（中文类别 + 截图路径），逐帧看图确认
 python -m tests.replay.prescreen --write-audit-sheet data/analysis/replay/audit-sheet.md
-
-# 6. 抽检通过后升格：样本需 ≥10% 且不少于 10 帧、错误率 ≤2%，否则拒绝且不改 catalog
 python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 ```
 
-注意：
+<details>
+<summary>语料状态、门槛和已知限制</summary>
 
-- 语料与 catalog 都在被忽略的 `data/` 下；新克隆或新 worktree 没有语料时回放测试只会 skip；语料不完整（catalog 引用文件缺失、结构损坏）或只有无法配对的散落 XML 时同样 skip 而不报错；门禁会标明"覆盖不完整"，skip 不算通过。
-- 门禁与钩子只做离线回归，不替代实机验收；发送、删除、时序、输入法仍需真机验证。
+阶段 0–2、M4 迁移、视觉预筛与 P1 真机补录已实施；阶段 2 完成判据达成。阶段 3 门槛不满足，不实施；阶段 4 暂缓。新增语料预筛每批最多 60 次模型调用；三方一致才标为 `llm_screened`。人工抽检通过后，升格样本须至少占 10% 且不少于 10 帧，错误率不高于 2%，否则拒绝且不改 catalog。
+
+语料与 catalog 都在被忽略的 `data/` 下。新克隆或新 worktree 没有语料时，回放测试会 skip；语料不完整、catalog 引用缺失文件、结构损坏或只有无法配对的散落 XML 时也会 skip。门禁会标明“覆盖不完整”，skip 不算通过。回放与钩子只做离线回归；发送、删除、时序和输入法仍需真机验证。
+
+新帧的输入文件合同为 `<phase>-ui.xml`、`<phase>-screen.png`、`<phase>-foreground.json` 和含 `screen_size` 的 `<phase>.json`。catalog 重建会按 `frame_id` 保留已有标签。
+
+</details>
 
 ## 项目文档
 
-- [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md)：BOSS 页面动作的设计与范围。
-- [BOSS 新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)：工作流合同、实现状态、实机证据和未完成项。
-- [配置说明](config/AGENTS.md)：`.env` 配置项及校验约束。
-- [开发效率复盘](docs/job-agent_开发效率_复盘.md)：七天提交规模、真机实验密度与耗时统计，根因分析与改进建议。
-- [贡献指南](CONTRIBUTING.md)：本地开发与检查命令、公开仓库脱敏规范（禁止项、虚构示例、截图/日志打码与泄漏处理）。
-- [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md)：把真机取证帧变成离线语料的方案与实测记录；阶段 0–2 已实施（catalog 构建器、四域单帧断言、只读 ReplayDevice、视觉预筛与人工抽检），阶段 3 门槛不满足不实施、阶段 4 暂缓。
+这节按主题列出项目合同、实施状态和贡献要求的进一步说明。
+
+| 文档 | 内容 |
+|---|---|
+| [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md) | BOSS 导航、职位读取、沟通发送、未读会话和清理动作的设计与接口范围。 |
+| [新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md) | 新职位合同、实现状态、实机证据和未完成项。 |
+| [未读消息工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md) | 未读 HR 语义决策、持久化工作流合同、合成评估和阶段状态。 |
+| [消息 Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md) | 本地待办、设备核对、人工回复、清理保护与实机验收状态。 |
+| [消息清理工作流实施计划](docs/BOSS直聘_消息清理工作流_实施计划.md) | dry-run 与正式删除的合同、审计、恢复及待确认边界。 |
+| [画像初始化与增量补充设计说明](docs/job-agent_画像初始化与增量补充_设计说明.md) | 画像初始化、候选事实确认和运行期缺失事实补充。 |
+| [Job Supervisor 技能实施计划](docs/job-agent_JobSupervisor技能_实施计划.md) | 样本池岗位需求分析、个人差距分析及当前阶段状态。 |
+| [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md) | 离线语料构建、回放门禁、阶段状态和未覆盖范围。 |
+| [数据库剩余结构问题修复方案](docs/数据库_剩余结构问题_修复方案.md) | 数据库首、二批改动、临时库验证和保留问题。 |
+| [配置说明](config/AGENTS.md) | `.env` 配置项及校验约束。 |
+| [开发效率复盘](docs/job-agent_开发效率_复盘.md) | 2026-12-04 至 2026-12-11 的提交规模、实机验收密度、耗时基线与改进建议。 |
+| [贡献指南](CONTRIBUTING.md) | 本地开发检查、CI 口径和公开仓库脱敏规范。 |
+
+## 边界与限制
+
+这节汇总设备读取范围、未验收流程和公开仓库的数据边界。
+
+- 职位读取受当前可见页面限制，不保证取得完整职位描述。
+- 猎聘业务动作和跨平台批次尚未实现。
+- 新职位批次只有有限实机尝试，整体尚未通过实机验收；未读 HR、Inbox、清理、单会话回复和自动 supervisor 均有各自未验收范围，详情见对应实施计划。
+- Inbox 反映上次同步，不是手机实时未读；单会话回复只处理已保存目标，不打开其他会话、不补读历史。
+- 回放、合成数据、mock、CI 或自动化测试通过都不等于工作流实机通过。发送、删除、时序、输入法及恢复行为仍须按范围实机验证。
+- 正式数据库迁移没有在 `data/` 下真实业务库执行；数据库第一、二批只在代码和临时库验证。
+- `.env`、真实画像、真实聊天、凭据、数据库和 trace 仅留在本机忽略目录，禁止提交。
+
+贡献前请阅读[贡献指南](CONTRIBUTING.md)，了解本地检查与公开仓库脱敏要求。
