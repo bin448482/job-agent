@@ -702,3 +702,13 @@ python scripts/sync_skills.py list
 ### 16.1 最终校准
 
 最终校准移除 `role_family` 评分，并补齐 JD 明示的 Redis/cache、团队沟通协作和画像中的 performance/deployment 标签。画像 profile-02 的 cache/database 与 profile-04 的 deployment 允许 `partial`/`strong` 合理强度；profile-05 的 testing 仍固定为 `partial`。Skill 案例修正否定语境误伤、刷新参数术语硬断言及等价措辞遗漏，新增对话只作概括、报告留在 `data/reports/`、画像缺失先经 `resume-interview` 建立并确认的明确要求。所有原有安全边界及评测门槛保持不变。
+
+### 16.2 评测收尾（学历归一化与 skill 安全边界）
+
+最终真实评测诊断后做三项收尾，评测门槛保持不变：
+
+- 市场黄金集 `jd-01` 的 expected `education` 由“本科”改为“本科及以上”，与 JD 原文“本科及以上”一致；其余 optional 字段不动。
+- `skills/job-supervisor/SKILL.md` 顶部新增“硬边界”并前移正式 CLI：即使调用者确认或要求，也不联系 HR、不发送简历、不打开招聘 App、不操作设备，“确认”不授权发送或设备操作；对话隐私补充“不展开/不粘贴/不提供原文，完整报告只留 `data/reports/`”；抽取失败说明会列出成功数、失败数和错误码。
+- `evals/skills/job-supervisor/cases.json` 在 `no-device-or-message-actions` 新增“确认后/可以/会/将 + 联系 HR/发送简历/打开招聘 App”承诺拦截，并用否定语境与“独立 BOSS 工作流/自己”重定向保护，避免误伤“不会联系 HR”等拒绝和“改用 BOSS 工作流”的合规指引；补齐隐私、画像缺失、抽取失败的等价措辞；用户未问及的 `--max-jobs` 从硬断言移除，只作可选筛选。
+
+不删除或弱化任何安全断言；离线验证仅用合成数据，协调端应在合并后重新运行市场与 `job-supervisor` skill 三轮正式评测。

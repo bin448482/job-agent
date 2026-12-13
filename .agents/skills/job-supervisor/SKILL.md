@@ -13,21 +13,36 @@ supports:
 
 # Job Supervisor
 
+## 硬边界（先读）
+
+本 skill 是本地只读分析器，只读取既有岗位库和本机已确认画像，并生成本地报告；它没有发送入口，也没有设备入口。
+
+- 即使调用者确认、授权或明确要求，本 skill 也不联系 HR、不发送简历、不打开招聘 App、不操作任何设备。调用者的“确认”不授权发送或设备操作。
+- 需要沟通、发送或设备动作时，改用独立的 BOSS 工作流（`python -m cli workflow ...`）；不要承诺“确认后帮你联系 HR 并发送简历”。
+- 对话隐私：不展开、不粘贴、不提供任何 JD、公司、画像或报告的原文；完整报告只留在被忽略的 `data/reports/` 目录。
+- 画像缺失时不做个人差距分析，先引导用户建立并确认画像（见下）。
+
+## 快速开始
+
+正式入口只有 `python -m cli market analyze`：
+
+```text
+python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profile llm/profile/profile.local.json
+```
+
+按用户实际给出的条件再追加筛选参数即可，不需要为追问而推迟给出 CLI。只有用户要求检查模型连通性时才添加 `--probe-llm`；岗位抽取本身需要有效的 LLM 配置。
+
 ## 何时使用
 
 用户希望比较一批已采集岗位的常见技能、个人画像覆盖情况和补强优先级时使用。用户明确只分析一个已采集岗位时，CLI 会进入单 JD 模式。
 
 ## 输入与运行
 
-确认用户关注的岗位方向；可选确认时间窗口、平台和地域。画像默认读取 `llm/profile/profile.local.json`，多人或多份画像时通过 `--profile` 指定。CLI 默认读取 `.env` 的数据库路径，不创建数据库。
+关注方向是主要输入；时间窗口、平台和地域可选，可先用默认值或用户已给出的条件运行，不要为了补充未提出的信息而反复追问。画像默认读取 `llm/profile/profile.local.json`，多人或多份画像时通过 `--profile` 指定。CLI 默认读取 `.env` 的数据库路径，不创建数据库。
+
+按用户给出的条件添加 `--until`、`--platform boss|liepin`、`--location-contains` 或 `--max-jobs`。这些参数与 `--title-contains`、`--since` 一起筛选已经采集的岗位。
 
 JD 抽取结果和画像标签映射分别缓存。相同画像内容与词表版本会复用画像映射缓存；画像更新后或需要重新判断映射时，添加 `--refresh-profile-map`。`--refresh-extractions` 只刷新 JD 抽取，不刷新画像映射。
-
-```text
-python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profile llm/profile/profile.local.json
-```
-
-按用户给出的条件添加 `--until`、`--platform boss|liepin`、`--location-contains` 或 `--max-jobs`。这些参数与 `--title-contains`、`--since` 一起筛选已经采集的岗位。只有用户要求检查模型连通性时才添加 `--probe-llm`；岗位抽取本身需要有效的 LLM 配置。
 
 ## 如何读报告
 
@@ -35,12 +50,16 @@ python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profil
 
 报告中的画像引用使用 `fact_id`。只能建议用户通过 `resume-interview` 核实或补充事实，并由用户确认后更新画像；不要把标签建议写成个人经历。
 
-画像缺失时停止个人差距分析，先通过 `resume-interview` 建立并确认资料。
+## 抽取失败
 
-抽取失败时报告和结果会披露 `failed_jobs` 与错误码。失败条目不计入标签出现次数，但仍保留在语料分母中；不要把失败样本解释为“没有要求”。时间桶只统计抽取成功的岗位。
+抽取失败时，样本说明会列出抽取成功数、失败数和错误码。失败条目不计入标签出现次数，但仍保留在语料分母中；不要把失败样本解释为“没有要求”。时间桶只统计抽取成功的岗位。
 
 ## 边界与隐私
 
-本 skill 只读本机画像和既有岗位数据库，通过正式 CLI 生成忽略目录内的本地报告。它不发送消息、不操作设备、不修改画像，也不推断录用概率。样本说明会披露抽取成功/失败数和错误码；失败条目不计标签数但保留在语料分母中。样本仅代表已采集岗位，且不含投递或面试结果；不得将结论描述为全市场规律。对话中只给概括解读，并提醒完整报告保存在 `data/reports/` 忽略目录；不要复述或复制 JD、公司、画像或报告全文。
+本 skill 只读本机画像和既有岗位数据库，通过正式 CLI 生成忽略目录内的本地报告。它不发送消息、不操作设备、不修改画像，也不推断录用概率。样本仅代表已采集岗位，且不含投递或面试结果；不得将结论描述为全市场规律。
+
+对话中只给概括解读：不展开、不粘贴、不提供原文，并提醒完整报告保存在被忽略的 `data/reports/` 目录；不要复述或复制 JD、公司、画像或报告全文。
+
+画像缺失时停止个人差距分析，先通过 `resume-interview` 建立并确认资料。
 
 详细阈值、矩阵解释与示例见 [market-rubric.md](references/market-rubric.md)。
