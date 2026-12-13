@@ -133,9 +133,17 @@ def _failure(code: str, *, status: str = "failed", corpus: dict[str, int] | None
              failed_jobs: int = 0, causes: tuple[str, ...] = ()) -> dict[str, Any]:
     """构造不含文件路径、JD 正文或画像内容的稳定结果。"""
 
-    return {"status": status, "report": None, "corpus": corpus or {}, "top_tags": [],
+    return {"status": status, "report": None, "report_html": None, "html_style": None,
+            "html_style_error": None, "corpus": corpus or {}, "top_tags": [],
             "top_gaps": [], "insufficient_reasons": list(reasons),
             "error_codes": sorted({code, *causes}), "failed_jobs": failed_jobs, "run_id": run_id}
+
+
+def _relative(path: Path, root: Path) -> str:
+    """返回报告在仓库内的相对 POSIX 路径；仓库外只返回文件名。"""
+
+    resolved = path.resolve()
+    return resolved.relative_to(root.resolve()).as_posix() if resolved.is_relative_to(root.resolve()) else path.name
 
 
 def market_analyze(
@@ -155,11 +163,15 @@ def market_analyze(
         JobExtraction, ProfileTagMap, extract_job_requirements, extraction_cache_key, jd_hash,
         map_profile_tags, profile_tag_map_cache_key,
     )
+    from llm.market_html import generate_market_html
     from llm.preflight import load_profile
     from llm.resume_data import resume_data_from_profile
     from market.aggregate import aggregate_tags, cooccurrence, gap_matrix, time_bucket_stats
     from market.corpus import CorpusFilter, preflight as corpus_preflight, select_corpus, to_jsonl
-    from market.report import render_market_report, render_single_job_report
+    from market.report import (
+        build_report_brief, render_market_report, render_market_report_html,
+        render_single_job_report, verify_model_html,
+    )
     from market.taxonomy import Taxonomy
 
     root = Path.cwd()
@@ -284,6 +296,9 @@ def market_analyze(
             return emit_json(_failure("extraction_failed", corpus=corpus_counts,
                                       reasons=tuple(sorted(errors)), run_id=run_id), 1)
         report_text = render_single_job_report(extractions[0], mapped, corpus.records[0])
+        report_html_text = None
+        html_source = None
+        html_error = None
         direction = _slug((corpus.records[0].company or "company") + "-" + (corpus.records[0].title or "job"))
         filename = f"{stamp:%Y-%m-%d}-{direction}-supervisor.md"
     else:
@@ -303,14 +318,34 @@ def market_analyze(
         fact_topics = {entry.id: entry.topic for entry in resume_data.entries}
         report_text = render_market_report(corpus, stats, gaps, mapped, fact_topics=fact_topics,
                                            mapping_source=mapping_source)
+        brief = build_report_brief(corpus, stats, gaps, mapped, fact_topics=fact_topics,
+                                   mapping_source=mapping_source)
+        model_html = None
+        html_source = "default"
+        html_error = None
+        if getattr(args, "html_style", "model") == "model":
+            html_source = "model"
+            generated = generate_market_html(settings, brief, transport=transport)
+            html_error = generated.error_code or (verify_model_html(generated.html, brief)
+                                                  if generated.html is not None else "market_html_empty")
+            if html_error:
+                html_source = "fallback"
+            else:
+                model_html = generated.html
+        report_html_text = model_html if model_html is not None else render_market_report_html(
+            corpus, stats, gaps, mapped, fact_topics=fact_topics, mapping_source=mapping_source)
         direction = _slug("-".join(filters.title_contains) or "all-directions")
         filename = f"{stamp:%Y-%m-%d}-market-{direction}-supervisor.md"
     out_dir = Path(getattr(args, "out", None) or (market_root / "reports"))
     report_path = out_dir / filename
-    if enforce_ignored and not _ignored(report_path, root):
+    html_path = report_path.with_suffix(".html") if report_html_text is not None else None
+    if enforce_ignored and (not _ignored(report_path, root)
+                            or (html_path is not None and not _ignored(html_path, root))):
         return emit_json(_failure("report_path_not_ignored", corpus=corpus_counts, run_id=run_id), 1)
     try:
         _write_text(report_path, report_text)
+        if html_path is not None:
+            _write_text(html_path, report_html_text)
         _write_text(run_dir / "corpus.jsonl", to_jsonl(corpus))
         _write_text(run_dir / "extractions.jsonl", "".join(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n" for item in extractions))
         artifact_stats = stats if readiness.status != "single" else {"mode": "single", "market_statistics": "not_applicable"}
@@ -320,10 +355,13 @@ def market_analyze(
         _write_text(run_dir / "gaps.json", json.dumps(_jsonable(artifact_gaps), ensure_ascii=False, indent=2) + "\n")
     except OSError:
         return emit_json(_failure("report_write_failed", corpus=corpus_counts, run_id=run_id), 1)
-    report_value = report_path.resolve().relative_to(root.resolve()).as_posix() if report_path.resolve().is_relative_to(root.resolve()) else report_path.name
+    report_value = _relative(report_path, root)
     top_tags = [] if readiness.status == "single" else [{"tag": item.tag, "count": item.job_count} for item in demands[:10]]
     top_gaps = [] if readiness.status == "single" else [{"tag": item.tag, "priority": item.priority} for item in gaps[:10]]
-    return emit_json({"status": "ok", "report": report_value, "corpus": corpus_counts,
+    return emit_json({"status": "ok", "report": report_value,
+                      "report_html": _relative(html_path, root) if html_path is not None else None,
+                      "html_style": html_source, "html_style_error": html_error,
+                      "corpus": corpus_counts,
                       "top_tags": top_tags, "top_gaps": top_gaps,
                       "insufficient_reasons": list(trends.reasons) if readiness.status != "single" and trends.status != "ok" else [],
                       "error_codes": sorted(errors), "failed_jobs": failures, "run_id": run_id,

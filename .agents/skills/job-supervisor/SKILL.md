@@ -30,7 +30,7 @@ supports:
 python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profile llm/profile/profile.local.json
 ```
 
-按用户实际给出的条件再追加筛选参数即可，不需要为追问而推迟给出 CLI。岗位抽取需要 `.env` 中有效的 LLM 配置和数据库路径，二者缺失时分析无法运行。只有用户要求检查模型连通性时才添加 `--probe-llm`。
+按用户实际给出的条件再追加筛选参数即可，不需要为追问而推迟给出 CLI。岗位抽取需要 `.env` 中有效的 LLM 配置和数据库路径，二者缺失时分析无法运行。只有用户要求检查模型连通性时才添加 `--probe-llm`。批量分析会同时写出 Markdown 与同名单文件 HTML 报告（HTML 含内联图表），两者都只落在被忽略的 `data/reports/`；用户要“看图”时可直接指向 HTML 路径，但对话中仍只给概括解读。
 
 ## 何时使用
 

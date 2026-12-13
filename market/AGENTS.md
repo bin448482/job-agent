@@ -2,7 +2,7 @@
 
 ## 目录职责
 
-提供 Job Supervisor 样本池市场分析的数据与报告层，包含只读语料、版本化词表、纯函数聚合和确定性 Markdown 渲染；正式 CLI 编排位于 `cli/commands/market.py`，LLM 语义抽取由 `llm/market_extract.py` 负责。
+提供 Job Supervisor 样本池市场分析的数据与报告层，包含只读语料、版本化词表、纯函数聚合和确定性 Markdown / 自包含 HTML 渲染；正式 CLI 编排位于 `cli/commands/market.py`，LLM 语义抽取由 `llm/market_extract.py` 负责。
 
 ## 文件职责
 
@@ -10,9 +10,9 @@
 - `corpus.py`：只读访问既有 SQLite `jobs` 表，按条件筛选、去重、排除短文本，返回统计与 JSONL 文本。
 - `taxonomy.py`：读取版本化 taxonomy JSON，验证标签/别名唯一性，并执行大小写与空白归一。
 - `aggregate.py`：纯函数计算岗位标签频率、must/nice、占比、共现、自然月门槛与画像缺口矩阵；不执行 I/O。
-- `report.py`：纯函数渲染市场及单 JD Markdown 报告，不访问文件、模型或数据库。
+- `report.py`：纯函数渲染市场报告（Markdown 与单文件自包含 HTML）及单 JD Markdown 报告，不访问文件、模型或数据库。`_derive()` 提供渲染器共用的排序、2×2 分组与简历方向视图，保证数字同源；`build_report_brief()` 生成交给模型设计页面的统计摘要（不含 JD、公司或聊天正文），`verify_model_html()` 校验模型页面：文档形状、禁用标签、外链、标签闭合、九个必需章节与摘要数字/标签原样保留，失败返回稳定原因码。程序模板的图表是 Python 拼出的内联 SVG（需求分布堆叠条形、常见组合条形、需求岗位数 × 画像证据级别散点矩阵并标注高频门槛），不引入图表库、脚本或外部资源。
 - CLI JD 抽取缓存由 `cli/commands/market.py` 在抽取循环结束后原子写入；画像映射按 profile revision、taxonomy 版本和六个事实字段内容寻址，缓存为 `data/market/cache/profile_tags.jsonl`，读取时坏行/非法映射视为未命中，成功后立即原子写入。`--refresh-extractions` 与 `--refresh-profile-map` 相互独立；映射对无效映射和可恢复 LLM 请求错误最多重试一次，失败不覆盖旧映射缓存。
-- 市场报告将级别与领域分为独立 Markdown 表；简历调整方向可显示程序已有的事实主题和 `fact_id`，缺主题时只显示 ID。
+- 市场报告将级别与领域分为独立 Markdown 表；简历调整方向可显示程序已有的事实主题和 `fact_id`，缺主题时只显示 ID。CLI 市场模式固定同时写 `.md` 与同名 `.html`，HTML 节次与 Markdown 同为 0–8；HTML 默认由模型按摘要设计整页（`--html-style model`），模型输出经 `verify_model_html` 校验不合格或调用失败时回退程序模板并披露原因码，`--html-style default` 直接使用程序模板。单 JD（N=1）模式仍只写 Markdown。
 
 ## 边界与限制
 
@@ -21,8 +21,8 @@
 - 单样本 `N=1` 使用 `single` 预检状态；空样本及 `2..19` 为 `insufficient`，`N>=20` 为 `ok`。
 - taxonomy v0 是通用种子词表，尚待用户确认；别名只按字面归一，不做语义合并。
 - 聚合只消费程序已校验的抽取对象；需求级别使用 `max(5, ceil(0.15N))` / `max(3, ceil(0.08N))`，趋势默认至少 3 个自然月、每月 20 个职位、每标签每月 5 次。
-- 报告仅使用传入的语料、聚合统计和事实 ID；第 0 节披露抽取成功/失败数、唯一错误码及占比分母，趋势只计抽取成功岗位；薪资统计未启用时明确标记，不估算。T1–T3 已离线实施，taxonomy v0 待用户确认；不构成真实样本池或实机验收。
+- 报告仅使用传入的语料、聚合统计和事实 ID；第 0 节披露抽取成功/失败数、唯一错误码及占比分母，趋势只计抽取成功岗位；薪资统计未启用时明确标记，不估算。模型设计页面的输入同样是这份摘要，只含标签、计数与事实 ID，不含 JD、公司或聊天正文；页面校验失败即回退程序模板，不把模型输出当作数据来源。其可读性核对属本机目视检查，不构成验收。T1–T3 已离线实施，taxonomy v0 待用户确认；不构成真实样本池或实机验收。
 
 ## 验证
 
-在仓库根目录运行 `python -m unittest discover -s tests/test_market -v`、`python -c "import market.report, cli.commands.market"` 和 `python -m cli market analyze --help`。CLI 合成端到端使用临时库、画像和 fake transport。
+在仓库根目录运行 `python -m unittest discover -s tests/test_market -v`、`python -c "import market.report, cli.commands.market"` 和 `python -m cli market analyze --help`。CLI 合成端到端使用临时库、画像和 fake transport；`test_report.py` 额外断言 HTML 自包含、内联 SVG 图表、无外部引用及标签转义。

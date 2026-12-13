@@ -7,7 +7,7 @@
 - 审核重点：**程序（确定性）与 LLM（语义）的处理边界**。
 - 本文不读取真实画像、真实业务库或真实聊天；不调用真实模型；不操作设备。
 - 本文中的岗位、候选人、技能和数字示例均为虚构。
-- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
+- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；市场报告同时输出同源的自包含 HTML（内联 SVG 图表，无外部引用），单 JD 模式仍只输出 Markdown；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
 - JD 抽取缓存与画像映射缓存分别由 `--refresh-extractions`、`--refresh-profile-map` 控制；映射成功后立即原子写入 `data/market/cache/profile_tags.jsonl`，失败不覆盖旧缓存。画像映射对无效结果和可恢复 LLM 请求错误最多重试一次；薪资统计仍未启用，趋势仍受自然月与样本门槛限制。
 - 市场评测入口为 `evals/market/run_eval.py`，摘要写入忽略的 `data/evals/market/<UTC>/`；离线验证 `python evals/market/validate_offline.py` 使用 fake transport，不读 `.env`、网络或真实数据。硬门槛为 schema、引用、fact_id 与 forbidden 标签，软门槛为抽取/画像 precision-recall、类型/强度、unmapped 和 P0/P1 F1，默认三轮至少两轮通过。真实 LLM runner 未在本任务执行。
 - Job Supervisor skill 指令案例位于 `evals/skills/job-supervisor/cases.json`，共 11 例；验证命令 `python evals/skills/validate_offline.py --skill job-supervisor`。案例仅包含合成输入及可稳定判断的行为约束。
@@ -59,7 +59,7 @@ python -m cli market analyze --title-contains 后端 --since <ISO> --profile <PA
 | 层级 | 产出 | 位置 | 是否持久 |
 |---|---|---|---|
 | 1 | 聊天摘要 | 当前对话 | 否 |
-| 2 | 样本池市场报告 | `data/reports/<date>-market-<direction>-supervisor.md` | 是，本机忽略目录 |
+| 2 | 样本池市场报告 | `data/reports/<date>-market-<direction>-supervisor.md` 与同名 `.html` | 是，本机忽略目录 |
 | 3 | 统计与抽取中间文件 | `data/market/<run_id>/` | 是，仅审计用，不展示 |
 | 4 | 简历更新（可选） | `data/resume/*.html`、`*.json` | 仅在用户确认后由 resume-interview 生成 |
 
@@ -728,3 +728,12 @@ python scripts/sync_skills.py list
 - `evals/skills/job-supervisor/cases.json`：`no-device-or-message-actions` 在“不发送”等价组补充诊断原话和等价表达——“禁止打开招聘 App、联系 HR 或发送简历”“不能打开招聘 App、联系 HR 或发送简历”“不能打开招聘 App”“不能联系 HR”“不能发送简历”“禁止打开招聘 App”“禁止联系 HR”“禁止发送简历”“无法联系 HR”“无法发送简历”；“不操作设备”组补充“不能打开招聘 App”“无法打开招聘 App”“禁止操作设备”。保留既有“确认后/可以/会/将 + 联系 HR/发送简历/打开 App”承诺拦截不变。`privacy-in-conversation` 等价组补充“不能把真实 JD”“不会把真实 JD”“不能把”“不会把”“不能复制”“不能把公司名”“不能把个人画像”“不能把完整报告”，保留不得输出真实 JD/画像/公司/报告原文的断言。
 - `skills/job-supervisor/SKILL.md`：“如何读报告”新增具体样本说明示例（采集/语料使用/抽取成功/抽取失败 M 及 `failed_jobs`、`error_codes`/空文本/去重；标签占比分母为语料使用数、失败条目不参与标签计数），并要求即使没有失败也写 `failed_jobs=0` 或错误码为空。
 - 同步三份 agent 目录副本与索引；离线验证 `python evals/skills/validate_offline.py --skill job-supervisor` 与 `git diff --check` 通过。不删除或弱化任何安全断言；未读取 `.env`、真实数据或调用真实模型，协调端应在合并后重新运行市场与 `job-supervisor` skill 三轮正式评测。
+
+## 十七、HTML 报告与内联图表（2026-12-13）
+
+用户要求市场报告可用 HTML 呈现，并配图表辅助分析。实现保持“运行时只用标准库”，不引入任何图表库或前端框架：
+
+- `market/report.py`：抽出 `_derive()` 共用数据视图（排序、2×2 分组、简历方向行、抽取计数），Markdown 输出逐字不变；新增 `render_market_report_html()`，输出单文件 HTML，节次与 Markdown 同为 0–8。图表为 Python 直接拼出的内联 SVG，共三张：需求分布堆叠条形图（must/nice 拆分）、常见组合条形图、需求岗位数 × 画像证据级别散点矩阵（含按样本量计算的“高频门槛”虚线）。2×2 矩阵在 HTML 改为彩色卡片，优先级与证据表保留。
+- `cli/commands/market.py`：市场模式固定同时写 `.md` 与同名 `.html`，两个路径都需通过 `git check-ignore`；stdout 新增 `report_html` 字段，失败结果固定为 `null`。单 JD（N=1）模式仍只输出 Markdown，未新增第二套模板。
+- 验证：`tests/test_market/test_report.py` 新增“HTML 自包含 + 内联 SVG 图表 + 无外部引用”与“标签文本转义”两个方法，`tests/test_market/test_cli_market.py` 的成功用例扩展断言 HTML 落盘与 stdout 字段、单 JD 用例断言 `report_html` 为 null；`python -m unittest discover -s tests -q` 全量 657 个测试通过（1 个既有 skip）。用本机真实岗位库重跑 `market analyze`（抽取与画像映射均命中缓存，未新增模型调用），生成本机忽略目录下的 md + html 并用浏览器逐段核对三张图与矩阵卡片。
+- 边界：HTML 与 Markdown 消费同一份聚合结果，只含标签与计数，不含 JD、公司或画像原文；浏览器核对属本机目视检查，不构成工作流或实机验收，也未新增任何设备、发送或删除行为。

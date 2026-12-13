@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 
 from llm.market_extract import JobExtraction, MarketRequirementOutput, ProfileTag, ProfileTagMap
 from market.aggregate import GapItem, TagCooccurrence, TagDemand, TimeBucketResult
 from market.corpus import CorpusFilter, CorpusRecord, CorpusResult
-from market.report import render_market_report, render_single_job_report
+from market.report import (
+    build_report_brief, render_market_report, render_market_report_html,
+    render_single_job_report, verify_model_html,
+)
 
 
 def corpus(count: int = 20) -> CorpusResult:
@@ -84,6 +88,101 @@ class MarketReportTests(unittest.TestCase):
         without_topics = render_market_report(corpus(), stats, gaps, profile)
         self.assertIn("fake_fact", without_topics)
         self.assertNotIn("虚构技能主题（fake_fact）", without_topics)
+
+    def test_html_report_is_self_contained_with_inline_svg_charts(self) -> None:
+        """HTML 报告包含 0–8 节、内联 SVG 图表，且不引用任何外部资源。"""
+        demands = (TagDemand("backend|api", 12, 8, 4, .6), TagDemand("cache", 3, 2, 1, .15))
+        gaps = (GapItem("backend|api", 12, "high", "none", "P0", "优先补强"),
+                GapItem("cache", 3, "medium", "partial", "P1", "补强或简历突出"))
+        profile = ProfileTagMap(profile_revision=3, taxonomy_version="v0", tags=[
+            ProfileTag(tag="cache", fact_ids=["fake_fact"], strength="partial")])
+        stats = {"tags": demands, "cooccurrence": (TagCooccurrence(("backend|api", "cache"), 3),),
+                 "time_buckets": TimeBucketResult("insufficient", ("insufficient_buckets",), (), ())}
+        result = render_market_report_html(corpus(), stats, gaps, profile)
+        for section in range(9):
+            self.assertIn(f'id="s{section}"', result)
+        self.assertEqual(result.count("<svg"), 3)
+        self.assertIn("aria-label=", result)
+        self.assertIn("高频门槛", result)
+        for forbidden in ("<script", "<iframe", "http://", "https://", "<link"):
+            self.assertNotIn(forbidden, result)
+        self.assertIn("backend|api", result)
+        self.assertIn("60.0%", result)
+        self.assertIn("样本不足", result)
+        self.assertEqual(result.encode(), render_market_report_html(corpus(), stats, gaps, profile).encode())
+
+    def test_html_report_escapes_tag_text(self) -> None:
+        """HTML 报告转义标签与建议文本中的尖括号，不把它们当标记解析。"""
+        gaps = (GapItem("<script>tag", 6, "high", "none", "P0", "a & b"),)
+        profile = ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[])
+        stats = {"tags": (TagDemand("<script>tag", 6, 6, 0, .3),)}
+        result = render_market_report_html(corpus(), stats, gaps, profile)
+        self.assertIn("&lt;script&gt;tag", result)
+        self.assertIn("a &amp; b", result)
+        self.assertNotIn("<script>", result)
+
+
+class ModelHtmlBriefTests(unittest.TestCase):
+    """验证交给模型的统计摘要与模型页面的确定性校验。"""
+
+    sections = ("0. 样本说明", "1. 需求分布", "2. 常见组合", "3. 时间变化",
+                "4. 薪资 / 级别 / 领域", "5. 你的位置", "6. 优先补强",
+                "7. 简历调整方向", "8. 局限与下一步")
+
+    def payload(self):
+        """构造包含标签、缺口和强证据事实的合成输入。"""
+
+        demands = (TagDemand("backend|api", 12, 8, 4, .6), TagDemand("cache", 3, 2, 1, .15))
+        gaps = (GapItem("backend|api", 12, "high", "none", "P0", "优先补强"),
+                GapItem("cache", 3, "medium", "strong", "P2", "结合事实突出"))
+        profile = ProfileTagMap(profile_revision=3, taxonomy_version="v0", tags=[
+            ProfileTag(tag="cache", fact_ids=["fake_fact"], strength="strong")])
+        stats = {"tags": demands, "cooccurrence": (TagCooccurrence(("backend|api", "cache"), 3),),
+                 "time_buckets": TimeBucketResult("insufficient", ("insufficient_buckets",), (), ()),
+                 "extraction": {"succeeded": 20, "failed_jobs": 0, "error_codes": []}}
+        return corpus(), stats, gaps, profile
+
+    def page(self, brief: dict) -> str:
+        """按摘要生成一个通过校验的最小页面。"""
+
+        return ("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"></head><body>"
+                + "".join(f"<h2>{name}</h2>" for name in self.sections)
+                + f"<pre>{json.dumps(brief, ensure_ascii=False)}</pre></body></html>")
+
+    def test_brief_carries_counts_and_omits_position_text(self) -> None:
+        """摘要提供渲染所需数字并明确不含职位、公司或岗位正文。"""
+        brief = build_report_brief(*self.payload())
+        self.assertEqual(brief["meta"]["jobs_used"], 20)
+        self.assertEqual(brief["meta"]["high_demand_threshold"], 5)
+        self.assertEqual(brief["tags"][0], {"tag": "backend|api", "jobs": 12, "share": "60.0%",
+                                            "must": 8, "nice": 4})
+        self.assertEqual([item["priority"] for item in brief["gaps"]], ["P0", "P2"])
+        self.assertEqual(brief["resume"][0]["facts"], [{"topic": "", "fact_id": "fake_fact"}])
+        self.assertEqual(brief["trend"]["status"], "insufficient")
+        serialized = json.dumps(brief, ensure_ascii=False)
+        self.assertNotIn("虚构职位说明", serialized)
+        self.assertNotIn("虚构机构", serialized)
+
+    def test_verification_accepts_complete_page(self) -> None:
+        """完整页面通过校验并保持确定性。"""
+        brief = build_report_brief(*self.payload())
+        self.assertIsNone(verify_model_html(self.page(brief), brief))
+
+    def test_verification_rejects_incomplete_or_unsafe_pages(self) -> None:
+        """缺节、缺数字、带脚本、外链或未闭合的页面分别返回稳定原因。"""
+        brief = build_report_brief(*self.payload())
+        page = self.page(brief)
+        cases = {
+            "html_empty": "",
+            "html_not_document": "<html><body>缺少必需内容</body></html>",
+            "html_forbidden_tag": page.replace("<pre>", "<script></script><pre>"),
+            "html_external_resource": page.replace("<pre>", "<img src=\"https://example.invalid/x.png\"><pre>"),
+            "html_unbalanced": page.replace("</body></html>", ""),
+            "html_missing_section": page.replace("8. 局限与下一步", "下一步"),
+            "html_missing_fact": page.replace("backend|api", "其他"),
+        }
+        for expected, candidate in cases.items():
+            self.assertEqual(expected, verify_model_html(candidate, brief))
 
 
 if __name__ == "__main__":
