@@ -51,6 +51,13 @@ def market_command(args: argparse.Namespace) -> int:
     return handler(args)
 
 
+def auto_command(args: argparse.Namespace) -> int:
+    """Load and execute the read-only auto scheduler plan handler."""
+    from .commands.auto import auto_command as handler
+
+    return handler(args)
+
+
 def run_doctor(*args: object, **kwargs: object) -> int:
     """Load and execute the environment doctor without importing workflow handlers."""
     from .commands.doctor import run_doctor as handler
@@ -212,6 +219,28 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     market_analyze.add_argument("--refresh-extractions", action="store_true", help="忽略持久抽取缓存并重新抽取")
     market_analyze.add_argument("--probe-llm", action="store_true", help="先发送一次固定合成 LLM 连通性探针")
     market_analyze.set_defaults(handler=market_command)
+
+    # auto：只读计算下一步动作，不执行设备或业务副作用。
+    auto_parser = subparsers.add_parser("auto", help="自动工作调度（只读 dry-run）")
+    auto_subparsers = auto_parser.add_subparsers(dest="subcommand", required=True)
+    auto_plan = auto_subparsers.add_parser("plan", help="计算下一步建议，不执行任务")
+    auto_plan.add_argument("--serial", help="绑定的 Android 设备 serial；--device-available=auto 时必填")
+    auto_plan.add_argument("--db", default=None, help="既有业务库路径（默认 .env 的 DB_PATH）")
+    auto_plan.add_argument(
+        "--unread-pending", type=int, default=0,
+        help="最近一次扫描发现的未读会话数（默认 0）",
+    )
+    auto_plan.add_argument(
+        "--device-available", choices=["auto", "yes", "no"], default="auto",
+        help="设备可用性；auto 只读查询 adb devices",
+    )
+    auto_plan.add_argument(
+        "--cleanup-due", choices=["auto", "yes", "no"], default="auto",
+        help="清理是否到期；auto 按最近一次 message_cleanup 结束时间计算",
+    )
+    auto_plan.add_argument("--format", choices=["json", "text"], default="json", help="输出格式（默认 json）")
+    auto_plan.set_defaults(subcommand="plan", handler=auto_command)
+    auto_parser.set_defaults(handler=auto_command)
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")

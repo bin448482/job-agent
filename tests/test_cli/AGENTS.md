@@ -17,6 +17,7 @@
 - `test_main.py`：参数解析与主入口。
 - `test_doctor.py`：环境检查命令；本地 promptfoo 安装夹具同时提供 POSIX/Windows 命令名，不调用可执行文件。
 - `test_query.py`：查询命令。
+- `test_auto.py`：只读 `auto plan` 的参数、优先级、unknown 停机与纯策略合同；使用临时七表库和显式设备状态，不访问设备。
 - `test_workflow.py`：工作流命令、清理候选与删除批次合成场景。会话身份按公司+联系人，无公司时依次联系人+职位、联系人+列表预览 SHA-256；审计与动作调用断言共用该身份。`unread-reply` 覆盖目标模式图调用、授权透传、actions 输出摘要及未知会话键映射 `not_found`。
 - `test_integration.py`：CLI 集成合同。
 - `test_profile.py`：`profile init/import/apply/render/pending` 合成全链路、CLI 确认事实到 HR LLM 请求的端到端投影、`--profile` 路由与未读批次 `pending_fact_questions` 提示；夹具只用合成画像/库和假传输（临时目录在忽略的 `data/` 下）。

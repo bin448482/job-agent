@@ -28,6 +28,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON
   - `cleanup.py`: 消息清理入口，`--dry-run` 构建设备执行只读扫描，`--delete` 打开既有业务库执行正式删除批次；二者互斥、缺省 `mode_required`
   - `market.py`: `market analyze` 只读选取已存在岗位库，读取画像 answerable 事实，调用受限抽取与纯函数聚合，并将 Markdown 和 JSONL/JSON 运行产物写入本机忽略目录；不写业务库、不创建设备
+  - `auto.py`: `auto plan` 只读计算下一步动作；读取既有库额度/冷却/清理到期与可选设备清单，不执行设备或业务动作
   - `AGENTS.md`: 子命令目录索引与公共约束
   - `CLAUDE.md`: 仅通过 `@AGENTS.md` 转引子命令指南
 
@@ -36,6 +37,16 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
 `python -m cli market analyze [--db PATH] [--profile PATH] [--title-contains TEXT ...] [--platform boss|liepin] [--since ISO] [--until ISO] [--location-contains TEXT] [--max-jobs N] [--out DIR] [--refresh-extractions] [--probe-llm]` 分析已采集职位池，标题参数可重复。命令读取 `.env` Settings 并校验 LLM 配置，默认不探针；画像仅投影 answerable 事实。数据库以只读方式打开，缺库不创建。0 条或 2–19 条返回 `insufficient_sample`，1 条输出单 JD 报告，20 条及以上生成市场报告。报告第 0 节披露抽取成功/失败数、唯一错误码和占比分母；失败 JD 不计入需求计数，趋势仅统计成功抽取。stdout 为单行 JSON，包含 `failed_jobs` 与去重后的 `error_codes`，不含 JD 正文、联系人或画像事实。报告写入 Git 忽略路径，抽取缓存和本次运行 JSONL/JSON 位于 `data/market/`。退出码 0 表示报告成功，2 表示参数/配置错误，1 表示语料、模型或写入失败。此命令不登记 operation、不操作设备、不写业务库或画像。
 
 `python -m cli inbox supplement [--item ITEM] [--format text|json] [--profile PATH] [--answers-file PATH] [--resume-json PATH]` 只读打开既有库并设为 `query_only`，按 pending followup 导出 `supplement_questions` 问题；给定 item 精确定位单条会话，省略时遍历 Inbox 既有顺序。`--answers-file` 接受 `{"answers":[{"fact_id":"...","text":"...","confirmed":true}]}`，可选 `topic/section/order/kind`；只有本次导出允许的事实键可回写。回写复用 `apply_resume_data`，备份画像至 git 忽略的同目录文件并原子替换，随后生成 canonical ResumeData JSON；JSON 写入失败会恢复画像。结果不含答案文本，confirmed=false 保持 `needs_human`。补充不发送消息、不改变 pending 状态，仍须显式 `inbox reply` 或 `dismiss`。该命令不创建设备、取设备锁、登记 operation 或调用 LLM。
+
+### auto（只读调度计划）
+
+```text
+python -m cli auto plan [--serial SERIAL] [--db PATH] [--unread-pending N]
+                        [--device-available auto|yes|no]
+                        [--cleanup-due auto|yes|no] [--format json|text]
+```
+
+只读计算下一步建议：`unread_messages` > `new_jobs` > `cleanup` > `idle`。未读计数由调用方提供；新职位额度/冷却从既有 `workflow_decisions`/`operation_records` 计算；清理到期按最近一次 `message_cleanup` 结束时间约 24 小时判断。`--device-available=auto` 只读查询 `adb devices`，缺 `--serial` 返回 `serial_required`；`yes/no` 用于显式注入状态。数据库以只读 URI 打开，缺库返回 `db_unavailable`。stdout 为单行 JSON（含 `action`、`reason`、`next_wait_s`、`device_state` 和脱敏 `state`），不登记 operation、不取设备锁、不执行任务、不写业务库或画像。退出码 0 成功，2 参数/配置/库/设备查询错误。
 
 ### profile（本地画像维护）
 
@@ -129,6 +140,7 @@ python -m unittest discover -s tests/test_cli -v
 - 医生命令功能（test_doctor.py）
 - 查询命令功能（test_query.py）
 - 工作流命令功能（test_workflow.py）
+- 只读调度计划（test_auto.py）
 - 完整 CLI 集成（test_integration.py）
 
 ## 已知限制
