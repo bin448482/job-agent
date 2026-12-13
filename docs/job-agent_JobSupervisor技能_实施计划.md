@@ -2,13 +2,15 @@
 
 ## 文档状态
 
-- 状态：T1–T4 已离线实施，市场分析抽取缓存提前持久化、画像映射内容寻址缓存与独立刷新入口、画像映射一次有界重试及报告来源标注已完成；词表 v0 待用户确认、未实机验收。
+- 状态：T1–T4 已离线实施，市场分析抽取缓存提前持久化、画像映射内容寻址缓存与独立刷新入口、画像映射一次有界重试及报告来源标注已完成；T5 评测骨架已离线实施，含市场管线 20 条 JD/6 份画像黄金集、评分与真实 LLM runner、11 条 skill 指令案例；真实 LLM 评测由协调端合并后执行；词表 v0 待用户确认、未实机验收。
 - 本版已按“样本池市场分析”重写，默认入口不再是单 JD 对比。
 - 审核重点：**程序（确定性）与 LLM（语义）的处理边界**。
 - 本文不读取真实画像、真实业务库或真实聊天；不调用真实模型；不操作设备。
 - 本文中的岗位、候选人、技能和数字示例均为虚构。
 - 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
 - JD 抽取缓存与画像映射缓存分别由 `--refresh-extractions`、`--refresh-profile-map` 控制；映射成功后立即原子写入 `data/market/cache/profile_tags.jsonl`，失败不覆盖旧缓存。画像映射对无效结果和可恢复 LLM 请求错误最多重试一次；薪资统计仍未启用，趋势仍受自然月与样本门槛限制。
+- 市场评测入口为 `evals/market/run_eval.py`，摘要写入忽略的 `data/evals/market/<UTC>/`；离线验证 `python evals/market/validate_offline.py` 使用 fake transport，不读 `.env`、网络或真实数据。硬门槛为 schema、引用、fact_id 与 forbidden 标签，软门槛为抽取/画像 precision-recall、类型/强度、unmapped 和 P0/P1 F1，默认三轮至少两轮通过。真实 LLM runner 未在本任务执行。
+- Job Supervisor skill 指令案例位于 `evals/skills/job-supervisor/cases.json`，共 11 例；验证命令 `python evals/skills/validate_offline.py --skill job-supervisor`。案例仅包含合成输入及可稳定判断的行为约束。
 
 ## 一、产品定位
 
