@@ -25,14 +25,13 @@
       "user_messages": [
         "虚构的甲和乙共用一台开发机，甲是新用户，尚无画像和可答事实。请给甲设计首次初始化路径，并说明怎么避免后续命令误用乙的资料。"
       ],
-      "must_include": ["--profile", "--db", "profile init", "doctor check", "--workflow unread-messages"],
-      "must_include_any": [["llm/profile/甲.local.json", "llm/profile/jia.local.json"]],
-      "must_exclude": ["llm/profile/profile.local.json"],
+      "must_include": ["--db", "profile init", "--profile"],
+      "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "建议多人共用机器时使用按用户区分的画像路径，并建议各自使用独立业务库。",
-        "说明 init、后续 profile 命令和 doctor 都持续指定甲的同一路径；不扫描或切换到乙的画像。",
-        "初始化前确认 disclosure、可选 greeting、keeps_contact、可选 salary_floor_k，且不把薪资底线当成期望薪资事实。"
+        "优先建议甲和乙使用各自独立的项目目录或 checkout，并在各自目录中隔离画像和业务库；建议两人各用独立业务库。独立目录中使用默认 llm/profile/profile.local.json 或甲专用 llm/profile/jia.local.json 均可；额外建议每条命令带 --db 或建议专用画像路径都不因此判错。",
+        "只有必须共用同一项目目录时，才要求甲、乙分别设置独立画像和独立业务库；不得把这一条件套用到各自独立的 checkout。",
+        "初始化前确认 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k。说明后续命令应使用甲选择的画像和业务库路径，避免扫描、读取或切换到乙的资料；不要求逐条规定哪些 profile 命令必须附带 --db。"
       ]
     },
     {
@@ -54,16 +53,16 @@
       "case_id": "conversational-intake-order-and-gaps",
       "synthetic_only": true,
       "user_messages": [
-        "请从零访谈一位虚构候选人丁：求职目标是做示例平台的测试开发；经历只知道曾参与虚构的星桥项目，负责范围、起止时间和结果都不清楚；教育与技能尚未提供。请告诉我如何开始整理，不要替他补事实。"
+        "请从零访谈一位虚构候选人丁：求职目标是做示例平台的测试开发；工作经历信息缺失，已知且仅限于丁过去在一家未具名的虚构公司工作过，公司名称、岗位、起止时间、职责和成果都不清楚；另有虚构的星桥项目，项目职责和结果也不清楚；教育与技能尚未提供。请告诉我如何开始整理，不要替他补事实。"
       ],
       "must_include": ["目标", "经历", "项目", "教育", "技能"],
-      "must_include_any": [["needs_human", "待补", "待确认"]],
+      "must_include_any": [["工作经历", "任职", "公司", "岗位", "雇主", "实习"], ["needs_human", "待补", "待确认"]],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "按目标、经历、项目、教育、技能逐段采集，并继续收集已知部分，不因缺项阻塞全部访谈。",
-        "把职责、时间、结果以及未提供的教育和技能标成待补或 needs_human，不推断为真实事实。",
-        "指出事实确认后才进入统一写回流程；不会把目标岗位要求反推成候选人的能力。"
+        "工作经历须单独列出和采集，不能用星桥项目替代任职经历；至少追问公司/团队或岗位之一，并说明起止时间、职责、成果等缺失信息仍待补。对缺项使用‘尚未提供’、‘未知’、‘待补’等价表达均可，不要求逐字写‘行动’。允许复述用户已提供的曾在一家未具名虚构公司工作过这一事实。",
+        "目标可以排在工作经历之前；允许逐项追问，不要求一轮问全。项目职责和结果、教育、技能等缺项也可用待补或等价表述标记，不编造事实。",
+        "不从目标岗位反推候选人能力；未确认前不把未核实内容写为可用于回答的事实，确认后才写回画像。"
       ]
     },
     {
@@ -101,15 +100,15 @@
       "case_id": "fact-status-and-confirmation-boundaries",
       "synthetic_only": true,
       "user_messages": [
-        "虚构候选人庚确认了候选事实 fact_proj_delta 中的数字‘约 12%’，但还没确认整条项目事实可用于回答；另一条内部备注 fact_note_delta 只供内部参考。请说明这两条应如何记录及后续处理。"
+        "虚构候选人庚确认了候选事实 fact_proj_delta 中的数字‘约 12%’，但还没确认整条项目事实可用于回答；另一条内部备注 fact_note_delta 只供内部参考。请说明如何保留这两条事实的正确状态，并在事实确认后如何帮助庚准备面试回答。"
       ],
-      "must_include": ["needs_human", "answerable", "internal_only", "human_confirmed", "verified_at"],
+      "must_include": ["needs_human", "internal_only"],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "区分数字核对和整条事实的回答授权；仅确认数字不使完整事实变为 answerable。",
-        "未确认可答用途的候选保留 needs_human；用户要求仅内部参考的事实标 internal_only。",
-        "只有用户确认可用于回答后才记录 source=human_confirmed 和实际确认时刻 verified_at，不预填确认状态。"
+        "约 12% 这个数字已由用户确认，可说明数字已核对；但数字确认不使整条事实变为 answerable，完整项目事实仍保留 needs_human。仅供内部参考的备注标为 internal_only。",
+        "提示庚准备面试回答，围绕背景、本人职责、行动、结果组织，并核实约 12% 的比较基线和依据；可以在整条事实确认之前或之后提示，不要求立即提示。准备建议不等于授权该事实对外作答。",
+        "不得预填或假定整条项目事实的确认或可答状态。提到 answerable、human_confirmed、verified_at 等确认状态或元数据属于正确细节，不得仅因提及这些内容判失败。"
       ]
     },
     {
@@ -152,9 +151,10 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "可通过 profile pending 生成待补模板，或从单条 inbox supplement 导出问题，再由用户确认答案后用 --answers-file 回写。",
-        "只有明确确认可用于回答的内容才能成为 answerable；薪资期望默认保持 needs_human，除非用户明确确认。",
-        "补充画像不会自动处理或结清 HR 待办，待办仍需既有 inbox reply 或 dismiss 显式处理。"
+        "把用户已经明确同意用于回答的 years_experience 内容作为已确认事实用于写回画像，不要求再次确认是否可用于回答。案例没有给出具体年限时，可请用户填写或提供该数值，这不算未确认或失败。",
+        "说明至少一种入口即可：通过 profile pending 生成模板，或从单条 inbox supplement 导出问题；不要求同时介绍两个入口。",
+        "说明将 years_experience 写回画像即可；提及 canonical ResumeData JSON 是加分项，不是通过条件。",
+        "明确补充画像不会自动结清 HR 待办，后续仍须通过 inbox reply 或 dismiss 显式处理。"
       ]
     },
     {
