@@ -160,6 +160,61 @@ class MarketCliTests(unittest.TestCase):
         self.assertEqual((code, payload["error_codes"]), (1, ["report_path_not_ignored"]))
         self.assertFalse((self.root / "reports").exists())
 
+    def mapping_transport(self, *, invalid_maps: int):
+        """为每个虚构 JD 返回有效抽取，并按次数返回画像映射结果。"""
+        calls = {"extract": 0, "map": 0}
+
+        def transport(_url, _headers, body, _timeout):
+            """依据请求任务字段区分抽取与画像映射调用。"""
+            request = json.loads(body)
+            user_content = request["messages"][1]["content"]
+            if isinstance(user_content, list):
+                user_content = user_content[0]["text"]
+            if '"jd_text"' in user_content:
+                calls["extract"] += 1
+                value = {"requirements": [{"tag": "backend_api", "type": "must", "evidence_quote": "虚构要求"}]}
+            else:
+                calls["map"] += 1
+                value = ({"tags": [{"tag": "backend_api", "fact_ids": ["unknown_fact"], "strength": "strong"}]}
+                         if calls["map"] <= invalid_maps else
+                         {"tags": [{"tag": "backend_api", "fact_ids": ["fake_fact"], "strength": "strong"}]})
+            content = json.dumps(value, ensure_ascii=False)
+            return 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+
+        return transport, calls
+
+    def test_extractions_are_cached_before_profile_mapping_failure(self) -> None:
+        """画像映射连续失败后仍保留抽取缓存，后续运行只重试映射。"""
+        transport, calls = self.mapping_transport(invalid_maps=2)
+        data_root = self.root / "data"
+        code, payload, _ = self.invoke(transport=transport, data_root=data_root)
+        self.assertEqual((code, payload["error_codes"], payload["insufficient_reasons"]),
+                         (1, ["profile_tag_map_failed"], ["profile_tag_map_invalid"]))
+        cache_path = data_root / "market" / "cache" / "extractions.jsonl"
+        cached = [json.loads(row) for row in cache_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(cached), 20)
+        self.assertEqual(calls, {"extract": 20, "map": 2})
+
+        transport, calls = self.mapping_transport(invalid_maps=0)
+        code, payload, _ = self.invoke(transport=transport, data_root=data_root)
+        self.assertEqual((code, payload["status"]), (0, "ok"))
+        self.assertEqual(calls, {"extract": 0, "map": 1})
+
+    def test_profile_mapping_retries_once_and_fails_without_report_after_second_error(self) -> None:
+        """映射无效响应只重试一次，重试成功或失败均保持边界。"""
+        transport, calls = self.mapping_transport(invalid_maps=1)
+        code, payload, _ = self.invoke(transport=transport)
+        self.assertEqual((code, payload["status"]), (0, "ok"))
+        self.assertEqual(calls["map"], 2)
+
+        failing_transport, failing_calls = self.mapping_transport(invalid_maps=2)
+        self.args.out = str(self.root / "failed-reports")
+        code, payload, _ = self.invoke(transport=failing_transport, data_root=self.root / "other-data")
+        self.assertEqual((code, payload["error_codes"], payload["insufficient_reasons"]),
+                         (1, ["profile_tag_map_failed"], ["profile_tag_map_invalid"]))
+        self.assertEqual(failing_calls["map"], 2)
+        self.assertFalse(list(Path(self.args.out).glob("*.md")))
+
 
 if __name__ == "__main__":
     unittest.main()

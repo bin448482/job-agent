@@ -58,6 +58,26 @@ class MarketReportTests(unittest.TestCase):
         self.assertNotIn("时间变化", output)
         self.assertNotIn("薪资", output)
 
+    def test_market_report_separates_level_and_domain_tables_and_shows_fact_topics(self) -> None:
+        """级别与领域表独立分段，调整方向仅显示已有事实主题和 ID。"""
+        profile = ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[
+            ProfileTag(tag="backend_api", fact_ids=["fake_fact", "topic_missing"], strength="strong")])
+        gaps = (GapItem("backend_api", 8, "high", "strong", "P2", "结合事实突出"),)
+        stats = {"seniority": [("高级", 8)], "domain": [("支付", 6)]}
+        output = render_market_report(corpus(), stats, gaps, profile,
+                                     fact_topics={"fake_fact": "虚构技能主题"})
+        level_header = "| 级别 | 职位数 |"
+        domain_header = "| 领域 | 职位数 |"
+        self.assertIn(level_header + "\n| --- | --- |\n| 高级 | 8 |\n\n" + domain_header,
+                      output)
+        self.assertNotIn("| 高级 | 8 |\n| 领域 |", output)
+        self.assertIn("虚构技能主题（fake_fact）", output)
+        self.assertIn("topic_missing", output)
+
+        without_topics = render_market_report(corpus(), stats, gaps, profile)
+        self.assertIn("fake_fact", without_topics)
+        self.assertNotIn("虚构技能主题（fake_fact）", without_topics)
+
 
 if __name__ == "__main__":
     unittest.main()

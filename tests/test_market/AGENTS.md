@@ -6,8 +6,8 @@
 - `test_taxonomy.py`：版本加载、别名归一、大小写/空白处理、未知标签和重复/非法输入拒绝。
 - `test_extract.py`：受限 JD 抽取的标签/引用/去重校验、稳定哈希/缓存键及画像事实映射 ID、别名和强度合并；模型请求只走内存 fake transport。
 - `test_aggregate.py`：职位去重计数、share、must/nice、共现、20/100 样本级别阈值、自然月样本门槛和缺口矩阵排序。
-- `test_report.py`：市场 0–8 节、绝对计数/占比、固定 2×2、P0/P1/P2 原样、趋势不足、单 JD 模板、表格转义与字节确定性。
-- `test_cli_market.py`：临时 SQLite 与 fake transport 的成功、单 JD/样本不足、缺库、抽取失败阈值及低于阈值时的失败披露/成功项计数、画像缺失、忽略路径门槛、产物布局与 stdout 脱敏。
+- `test_report.py`：市场 0–8 节、绝对计数/占比、固定 2×2、P0/P1/P2 原样、趋势不足、单 JD 模板、表格转义与字节确定性；验证级别/领域表格分段及事实主题与 ID 展示。
+- `test_cli_market.py`：临时 SQLite 与 fake transport 的成功、单 JD/样本不足、缺库、抽取失败阈值及低于阈值时的失败披露/成功项计数、画像缺失、忽略路径门槛、产物布局与 stdout 脱敏；验证画像映射失败前缓存落盘、缓存复用和一次映射重试。
 - `../testdata/market_corpus_golden.json`：长期保留的纯虚构语料样本。
 
 验证命令：`python -m unittest discover -s tests/test_market -v`。这里只覆盖合成离线逻辑，不代表真实数据库、模型或工作流验收。

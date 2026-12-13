@@ -52,6 +52,7 @@ def render_market_report(
     profile_tags: ProfileTagMap,
     *,
     top_n: int = 15,
+    fact_topics: Mapping[str, str] | None = None,
 ) -> str:
     """将语料、聚合结果及缺口矩阵渲染为稳定的 0–8 节市场报告。"""
 
@@ -60,6 +61,7 @@ def render_market_report(
     pairs: Sequence[TagCooccurrence] = tuple(sorted(stats.get("cooccurrence", ()), key=lambda item: (-item.job_count, item.tags)))
     trends: TimeBucketResult | None = stats.get("time_buckets")
     profile_by_tag = {item.tag: item for item in profile_tags.tags}
+    fact_topics = fact_topics or {}
     extraction = stats.get("extraction", {})
     succeeded = extraction.get("succeeded", corpus.jobs_used - extraction.get("failed_jobs", 0))
     failed_jobs = extraction.get("failed_jobs", 0)
@@ -96,8 +98,10 @@ def render_market_report(
     for key, title in (("seniority", "级别"), ("domain", "领域")):
         values = stats.get(key)
         if isinstance(values, Sequence) and values:
+            lines.append("")
             lines.extend(_table((title, "职位数"), [(name, count) for name, count in values[:top_n]]))
         else:
+            lines.append("")
             lines.append(f"{title}：样本不足或未启用。")
     lines.extend(("", "## 5. 你的位置", "| | 需求高频 | 需求低频 |", "|---|---|---|"))
     buckets: dict[tuple[str, str], list[str]] = {(e, d): [] for e in ("画像缺失/薄弱", "画像已有") for d in ("需求高频", "需求低频")}
@@ -121,9 +125,11 @@ def render_market_report(
     for item in gaps:
         mapped = profile_by_tag.get(item.tag)
         if item.evidence == "strong" and item.demand in {"high", "medium"} and mapped:
-            resume_rows.append((item.tag, "、".join(mapped.fact_ids)))
+            references = [f"{fact_topics[fact_id]}（{fact_id}）" if fact_topics.get(fact_id) else fact_id
+                          for fact_id in mapped.fact_ids]
+            resume_rows.append((item.tag, "、".join(references)))
     if resume_rows:
-        lines.extend(_table(("可突出标签", "引用事实 ID"), resume_rows))
+        lines.extend(_table(("可突出标签", "事实主题与 ID"), resume_rows))
     else:
         lines.append("没有可基于现有高需求强证据标签生成的简历调整方向。")
     lines.extend(("", "## 8. 局限与下一步",
