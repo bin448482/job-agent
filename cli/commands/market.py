@@ -65,6 +65,22 @@ def _read_cache(path: Path) -> dict[str, dict[str, Any]]:
     return cache
 
 
+def _write_cache(path: Path, mapping: dict[str, dict[str, Any]]) -> None:
+    """以原子替换方式保存合并后的抽取缓存。"""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(
+            "".join(json.dumps({"cache_key": key, "extraction": value}, ensure_ascii=False) + "\n"
+                    for key, value in sorted(mapping.items())),
+            encoding="utf-8", newline="\n",
+        )
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _ignored(path: Path, repo_root: Path) -> bool:
     """要求报告目标位于仓库且被 Git 忽略后才允许写出。"""
 
@@ -186,12 +202,20 @@ def market_analyze(
             cache_updates.append({"cache_key": key, "extraction": extraction.model_dump(mode="json")})
         extractions.append(extraction)
     failure_limit = max(1, math.ceil(0.1 * len(corpus.records)))
+    merged_cache = {**cache, **{item["cache_key"]: item["extraction"] for item in cache_updates}}
+    try:
+        _write_cache(cache_path, merged_cache)
+    except OSError:
+        return emit_json(_failure("report_write_failed", corpus=corpus_counts, run_id=run_id), 1)
     if failures >= failure_limit:
         return emit_json(_failure("extraction_failed", corpus=corpus_counts,
                                   reasons=tuple(sorted(errors)), run_id=run_id,
                                   failed_jobs=failures, causes=tuple(errors)), 1)
 
     mapped = map_profile_tags(settings, resume_data.revision, resume_data.entries, taxonomy, transport=transport)
+    retryable_map_errors = {"profile_tag_map_invalid", "llm_http_error", "llm_timeout", "llm_transport_error"}
+    if mapped.mapping is None and mapped.error_code in retryable_map_errors:
+        mapped = map_profile_tags(settings, resume_data.revision, resume_data.entries, taxonomy, transport=transport)
     if mapped.mapping is None:
         return emit_json(_failure("profile_tag_map_failed", corpus=corpus_counts,
                                   reasons=(mapped.error_code or "profile_tag_map_failed",), run_id=run_id), 1)
@@ -216,7 +240,8 @@ def market_analyze(
                                 "error_codes": sorted(errors)},
                  "seniority": sorted(seniority.items(), key=lambda item: (-item[1], item[0])),
                  "domain": sorted(domain.items(), key=lambda item: (-item[1], item[0]))}
-        report_text = render_market_report(corpus, stats, gaps, mapped.mapping)
+        fact_topics = {entry.id: entry.topic for entry in resume_data.entries}
+        report_text = render_market_report(corpus, stats, gaps, mapped.mapping, fact_topics=fact_topics)
         direction = _slug("-".join(filters.title_contains) or "all-directions")
         filename = f"{stamp:%Y-%m-%d}-market-{direction}-supervisor.md"
     out_dir = Path(getattr(args, "out", None) or (market_root / "reports"))
@@ -232,8 +257,6 @@ def market_analyze(
         _write_text(run_dir / "stats.json", json.dumps(_jsonable(artifact_stats), ensure_ascii=False, indent=2) + "\n")
         _write_text(run_dir / "profile_tags.json", json.dumps(mapped.mapping.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n")
         _write_text(run_dir / "gaps.json", json.dumps(_jsonable(artifact_gaps), ensure_ascii=False, indent=2) + "\n")
-        merged_cache = {**cache, **{item["cache_key"]: item["extraction"] for item in cache_updates}}
-        _write_text(cache_path, "".join(json.dumps({"cache_key": key, "extraction": value}, ensure_ascii=False) + "\n" for key, value in sorted(merged_cache.items())))
     except OSError:
         return emit_json(_failure("report_write_failed", corpus=corpus_counts, run_id=run_id), 1)
     report_value = report_path.resolve().relative_to(root.resolve()).as_posix() if report_path.resolve().is_relative_to(root.resolve()) else report_path.name
