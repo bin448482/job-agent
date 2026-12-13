@@ -158,6 +158,15 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
             command.add_argument("--text-file", help="UTF-8 原文回复文件，保留换行")
         command.set_defaults(handler=inbox_command)
 
+    inbox_reconcile = inbox_subparsers.add_parser(
+        "reconcile", help="只读核对 reconcile 的 unknown 恢复并收敛记录",
+    )
+    inbox_reconcile.add_argument("item", nargs="?", help="精确 item_id 或 conversation_key")
+    inbox_reconcile.add_argument("--all", action="store_true", help="串行核对所有 reconcile 待办")
+    inbox_reconcile.add_argument("--serial", help="绑定 Android 设备 serial")
+    inbox_reconcile.add_argument("--max-seconds", default="90", help="本次总预算秒数（默认 90）")
+    inbox_reconcile.set_defaults(handler=inbox_command)
+
     # profile：纯本地画像初始化、导入、确认写回、渲染与待补汇总，不调用模型或设备。
     profile_parser = subparsers.add_parser("profile", help="本地画像初始化与增量补充")
     profile_subparsers = profile_parser.add_subparsers(dest="subcommand", required=True)
@@ -487,7 +496,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "inbox":
             from .commands.inbox import inbox_failure
 
-            device_command = args.subcommand in {"verify", "reply"}
+            device_command = args.subcommand in {"verify", "reply", "reconcile"}
             if device_command:
                 from .commands.workflow import _new_operation_id, dispatch_logged
 

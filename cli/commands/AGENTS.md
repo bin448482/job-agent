@@ -28,7 +28,7 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 
 - `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令；`doctor adb`/`status` 的 ADB 诊断复用共享只读二进制、server 和唯一设备合同，不启动 server。
 - `query.py`：SQLite 职位查询命令；旧 pending 会话视图及其查询入口已下线。
-- `inbox.py`：本地 Inbox `list/show/dismiss` 和设备 `verify/reply`（接线见上文）；清单按公司和联系人生成展示组并保留具体 item，`show` 是 stdout 正文例外并显示当前画像披露配置，`dismiss` 经 T2 `resolve_hr_followup` 关闭选定 followup、保留原因和 operation 终态；本地三命令不创建设备，所有 Inbox 命令不调用 LLM。
+- `inbox.py`：本地 Inbox `list/show/dismiss` 和设备 `verify/reply/reconcile`（接线见上文）；清单按公司和联系人生成展示组并保留具体 item，`show` 是 stdout 正文例外并显示当前画像披露配置，`dismiss` 经 T2 `resolve_hr_followup` 关闭选定 followup、保留原因和 operation 终态；reconcile 只读核对 `unread_resume` unknown 并原子收敛 graph_action/followup/discovery；本地三命令不创建设备，所有 Inbox 命令不调用 LLM。
 - `inbox.py` 的 `supplement` 是本地补充问题导出与答案回写：只读查询 pending followup，答案范围限制在本次生成的问题；画像和 canonical JSON 经过完整校验后写入，先备份并原子替换画像，派生 JSON 写入失败时恢复画像。补充不发送消息、不关闭 followup；followup 仍 pending，需 `reply/dismiss` 显式处理。
 - `profile.py`：画像命令组 `init/import/apply/render/pending/extract`；不创建设备、不写业务库（`pending/extract` 只读业务库），仅 `extract` 调用受限 LLM 从人工已核验答复抽取待确认候选。`_profile_store.py`：共享画像路径解析、Git 忽略检查、备份与原子写，`inbox supplement` 与 `profile` 共用。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup` 路由到专用处理器；数据库路径覆盖仅用于未读，`--profile` 仅用于 `new-jobs`/`unread-messages`/`unread-reply`，`--action` 仅用于顶部入口，`--dry-run`/`--delete` 仅用于清理。

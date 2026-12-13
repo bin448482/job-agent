@@ -13,10 +13,13 @@ Inbox 是未读 HR 采集结果的本地待办读模型，支持只读清单与�
 - 人工已答复只有在目标入站之后、唯一关联到同一聊天的完整可读 outbound 证据才可核验；内容相同本身不足以证明已答复。
 - 身份为公司与联系人；无公司时依次为联系人与职位、联系人与列表预览 SHA-256；有公司时职位不参与身份。清理工作流跳过存在 pending 待办的会话。
 - CLI 对设备工作流使用同机 serial 级互斥；busy 即 `device_busy`，锁只覆盖同一主机。
+- `inbox reconcile` 只处理 `reconcile` 且 `unknown_action_type=unread_resume` 的待办：按保存身份只读打开会话，读取顶部 `发简历/请求中/已发送/已查看` 标签与简历系统行；`executable` 收敛为 `not_performed`，`requested/done/系统已发送` 收敛为 `performed`，完整扫描后不存在收敛为 `superseded`；歧义、预算耗尽或标签未知保持 `blocked/unknown`。记录层以单事务更新 graph_action、pending followup 和 unread_discovery，保留原记录与审计，不发送、不删除。
 
 ## 限制与未完成事项
 
 - T8 实机：doctor、采集、list/show、保守 verify、reply 拦截和 dismiss 已执行；正向 verify 与真实发送未达成。曾发现 `resume_pending` 的 identity mismatch 会阻塞整批；相关修复仍需实机复验。
+- 2026-12-13 `inbox reconcile` 离线实施并实机核对两条 12-12 的 `unread_resume` unknown，均收敛为 `not_performed`，清空 unknown discovery、pending followup 和 unknown graph_action；随后 `auto run` 进入未读处理，在聊天页暂停于 `top_entries_not_confirmed`（顶部入口未确认），零发送、零删除，现场保留。
+- `reconcile` 仅覆盖 `unread_resume`；其它 unknown 动作类型仍按原 pending 合同处理。
 - T9 export/apply 未实施。不同主机之间不提供设备排他。
 - 未读状态不是可靠数据库标志；Inbox 是已采集数据的本地投影，不是手机实时镜像。
 

@@ -1,0 +1,194 @@
+"""验证 Inbox unknown-resume 核对的状态分类与原子记录收敛。"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from database.models import now_local
+from database.queries import open_db
+from workflows.boss.inbox_reconcile import (
+    InboxReconcileTarget,
+    find_reconcile_target,
+    resume_state_from_xml,
+)
+from workflows.context import RunContext
+from workflows import records
+
+
+_CONVERSATION = "boss:contact:reconcile-test"
+_MESSAGE = "boss:unread:reconcile-test"
+
+
+def _toolbar_xml(resume: str = "发简历", *, system_line: str = "") -> str:
+    """构造只含顶部三入口和可选系统行的合成聊天 XML。"""
+
+    return (
+        "<hierarchy><node resource-id=\"toolbar\">"
+        "<node resource-id=\"mTextView\" text=\"换电话\" />"
+        "<node resource-id=\"mTextView\" text=\"换微信\" />"
+        f"<node resource-id=\"mTextView\" text=\"{resume}\" />"
+        "</node>"
+        + (f"<node text=\"{system_line}\" />" if system_line else "")
+        + "</hierarchy>"
+    )
+
+
+class ResumeStateTests(unittest.TestCase):
+    """只读顶部标签到 reconcile 状态的映射。"""
+
+    def test_executable_means_not_performed(self) -> None:
+        self.assertEqual(resume_state_from_xml(_toolbar_xml("发简历")), "not_performed")
+
+    def test_sent_or_requested_means_performed(self) -> None:
+        self.assertEqual(resume_state_from_xml(_toolbar_xml("已发送")), "performed")
+        self.assertEqual(resume_state_from_xml(_toolbar_xml("请求中")), "performed")
+
+    def test_system_line_overrides_executable(self) -> None:
+        self.assertEqual(
+            resume_state_from_xml(_toolbar_xml("发简历", system_line="附件简历已发送")),
+            "performed",
+        )
+
+    def test_missing_label_is_unknown(self) -> None:
+        xml = _toolbar_xml().replace('text="换电话"', "")
+        self.assertEqual(resume_state_from_xml(xml), "unknown")
+
+
+class ReconcileRecordTests(unittest.TestCase):
+    """一条 unread_resume unknown 的 discovery/graph/followup 原子收敛。"""
+
+    def _seed(self, conn) -> tuple[int, int, int]:
+        now = now_local().isoformat()
+        conn.execute(
+            "INSERT INTO operation_records(operation_id, workflow_id, started_at)"
+            " VALUES (?,?,?)",
+            ("op-reconcile-test", "unread_hr", now),
+        )
+        discovery_value = {
+            "version": 1,
+            "state": "unknown",
+            "conversation_key": _CONVERSATION,
+            "observation": {
+                "ref": {
+                    "company": "示例公司", "contact": "张三",
+                    "job": "后端工程师", "identity_ambiguous": False,
+                },
+            },
+        }
+        discovery = conn.execute(
+            "INSERT INTO workflow_decisions(operation_id, workflow_id, decision_type,"
+            " subject_type, subject_key, decision_value, authorized, authorization_source,"
+            " action_taken, action_result, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("op-reconcile-test", "unread_hr", "unread_discovery", "capture",
+             "boss:capture:reconcile-test", json.dumps(discovery_value), 1, "none",
+             0, "unknown", now, now),
+        ).lastrowid
+        graph_value = {
+            "version": 1,
+            "state": "unknown", "action_type": "unread_resume", "transitions": [],
+            "reconcile_attempts": 0,
+        }
+        graph = conn.execute(
+            "INSERT INTO workflow_decisions(operation_id, workflow_id, decision_type,"
+            " subject_type, subject_key, decision_value, authorized, authorization_source,"
+            " action_taken, action_result, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("op-reconcile-test", "unread_hr", "graph_action", "conversation",
+             _CONVERSATION, json.dumps(graph_value), 1, "none", 1, "unknown", now, now),
+        ).lastrowid
+        followup_value = {
+            "version": 1,
+            "state": "pending", "conversation_key": _CONVERSATION,
+            "message_key": _MESSAGE, "unknown_action_type": "unread_resume",
+        }
+        followup = conn.execute(
+            "INSERT INTO workflow_decisions(operation_id, workflow_id, decision_type,"
+            " subject_type, subject_key, decision_value, authorized, authorization_source,"
+            " action_taken, action_result, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("op-reconcile-test", "unread_hr", "hr_followup", "message",
+             _MESSAGE, json.dumps(followup_value), 0, "none", 0, "pending", now, now),
+        ).lastrowid
+        conn.commit()
+        return int(discovery), int(graph), int(followup)
+
+    def test_find_target_and_reconcile_performed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            conn = open_db(Path(directory) / "reconcile.sqlite3")
+            try:
+                discovery_id, graph_id, followup_id = self._seed(conn)
+                target = find_reconcile_target(
+                    conn,
+                    {"item_id": "item", "conversation_key": _CONVERSATION,
+                     "followup_id": followup_id},
+                )
+                self.assertIsInstance(target, InboxReconcileTarget)
+                self.assertEqual(target.discovery_id, discovery_id)
+                self.assertEqual(target.graph_action_id, graph_id)
+                self.assertEqual(target.ref.contact, "张三")
+
+                ctx = RunContext(connection=conn, operation_id="op-reconcile-run", max_seconds=90)
+                changed = records.reconcile_unknown_unread_resume(
+                    ctx,
+                    discovery_id=discovery_id,
+                    graph_action_id=graph_id,
+                    followup_id=followup_id,
+                    subject_key=_CONVERSATION,
+                    result="performed",
+                    evidence={"source": "inbox_reconcile", "resume_state": "performed"},
+                    note="reconciled_resume_performed",
+                )
+                self.assertTrue(changed)
+                discovery = conn.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (discovery_id,),
+                ).fetchone()
+                self.assertEqual(discovery[0], "performed")
+                self.assertEqual(json.loads(discovery[1])["reconciled_from"], "unknown")
+                graph = conn.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (graph_id,),
+                ).fetchone()
+                self.assertEqual(graph[0], "performed")
+                self.assertEqual(json.loads(graph[1])["state"], "performed")
+                followup = conn.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()
+                self.assertEqual(followup[0], "dismissed")
+                self.assertEqual(records.unresolved_unread_discoveries(conn), [])
+            finally:
+                conn.close()
+
+    def test_not_performed_is_terminal(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            conn = open_db(Path(directory) / "reconcile.sqlite3")
+            try:
+                discovery_id, graph_id, followup_id = self._seed(conn)
+                ctx = RunContext(connection=conn, operation_id="op-reconcile-run", max_seconds=90)
+                records.reconcile_unknown_unread_resume(
+                    ctx,
+                    discovery_id=discovery_id,
+                    graph_action_id=graph_id,
+                    followup_id=followup_id,
+                    subject_key=_CONVERSATION,
+                    result="not_performed",
+                    evidence={"source": "inbox_reconcile", "resume_state": "not_performed"},
+                    note="reconciled_resume_not_performed",
+                )
+                discovery = conn.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (discovery_id,),
+                ).fetchone()
+                self.assertEqual(discovery[0], "not_performed")
+                self.assertEqual(records.unresolved_unread_discoveries(conn), [])
+            finally:
+                conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

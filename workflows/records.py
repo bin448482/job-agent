@@ -1648,6 +1648,195 @@ def finish_unread_discovery(
             raise RecordError("unread_discovery_update_conflict")
 
 
+def reconcile_unread_discovery(
+    ctx: RunContext,
+    decision_id: int,
+    result: str,
+    *,
+    reason: str,
+    evidence: dict[str, Any] | None = None,
+) -> bool:
+    """凭只读核对把 pending/unknown discovery 收敛为终态，不重放设备动作。
+
+    这是跨 operation 的人工核对入口：只允许 ``performed``/``not_performed``/
+    ``superseded``，保留原记录并写入 reconciled_from、原因、当前 operation 和
+    可选脱敏证据。已终态记录不反转，重复调用保持幂等冲突语义。
+    """
+
+    if type(decision_id) is not int or decision_id <= 0:
+        raise RecordError("unread_discovery_id_invalid")
+    if result not in {"performed", "not_performed", "superseded"}:
+        raise RecordError("unread_discovery_result_invalid")
+    if not isinstance(reason, str) or not reason.strip():
+        raise RecordError("unread_discovery_reconcile_reason_invalid")
+    if evidence is not None and not isinstance(evidence, dict):
+        raise RecordError("unread_discovery_reconcile_evidence_invalid")
+    now = ctx.now_local()
+    conn = ctx.connection
+    _begin_immediate(conn)
+    try:
+        row = conn.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND workflow_id = ?
+                 AND decision_type = 'unread_discovery'
+                 AND subject_type IN ('capture', 'conversation')""",
+            (decision_id, HR_WORKFLOW_ID),
+        ).fetchone()
+        if row is None:
+            raise RecordError("unread_discovery_update_target_invalid")
+        if row["action_result"] not in {"pending", "unknown"}:
+            raise RecordError("unread_discovery_state_conflict")
+        payload = _decode_record_json(row["decision_value"])
+        if payload.get("state") not in {"pending", "unknown"}:
+            raise RecordError("unread_discovery_state_conflict")
+        previous = row["action_result"]
+        payload["state"] = result
+        payload["reconciled_from"] = previous
+        payload["reconcile_reason"] = reason
+        payload["reconciling_operation_id"] = ctx.operation_id
+        if evidence is not None:
+            payload["reconcile_evidence"] = dict(evidence)
+        cursor = conn.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, action_result = ?,
+                 action_taken = ?, action_at = ?, updated_at = ?
+               WHERE id = ? AND action_result = ?""",
+            (_record_json(payload), result, int(result != "not_performed"),
+             now, now, decision_id, previous),
+        )
+        if cursor.rowcount != 1:
+            raise RecordError("unread_discovery_update_conflict")
+        conn.commit()
+        return True
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("unread_discovery_update_failed") from error
+
+
+def reconcile_unknown_unread_resume(
+    ctx: RunContext,
+    *,
+    discovery_id: int,
+    graph_action_id: int,
+    followup_id: int,
+    subject_key: str,
+    result: str,
+    evidence: dict[str, Any],
+    note: str,
+) -> bool:
+    """原子收敛一条 unread_resume unknown：graph_action、followup、discovery。
+
+    只接受 ``performed``/``not_performed``/``superseded``；三项必须属于同一
+    conversation_key。superseded 把 graph_action 记为 not_performed，discovery
+    记为 superseded；任一项已终态且与结果一致时跳过，其余冲突回滚。
+    """
+
+    if result not in {"performed", "not_performed", "superseded"}:
+        raise RecordError("unread_reconcile_result_invalid")
+    if any(type(value) is not int or value <= 0
+           for value in (discovery_id, graph_action_id, followup_id)):
+        raise RecordError("unread_reconcile_target_invalid")
+    if not isinstance(subject_key, str) or not subject_key.strip():
+        raise RecordError("unread_reconcile_subject_invalid")
+    if not isinstance(evidence, dict):
+        raise RecordError("unread_reconcile_evidence_invalid")
+    if not isinstance(note, str) or not note.strip():
+        raise RecordError("unread_reconcile_note_invalid")
+    now = ctx.now_local()
+    conn = ctx.connection
+    graph_result = "not_performed" if result == "superseded" else result
+    _begin_immediate(conn)
+    try:
+        graph = conn.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND decision_type = ?
+                 AND workflow_id = ? AND subject_key = ?""",
+            (graph_action_id, GRAPH_ACTION_DECISION, HR_WORKFLOW_ID, subject_key),
+        ).fetchone()
+        if graph is None:
+            raise RecordError("unread_reconcile_graph_invalid")
+        if graph["action_result"] != graph_result:
+            if graph["action_result"] != "unknown":
+                raise RecordError("unread_reconcile_graph_conflict")
+            value = _decode_record_json(graph["decision_value"])
+            if value.get("action_type") != "unread_resume" or value.get("state") != "unknown":
+                raise RecordError("unread_reconcile_graph_conflict")
+            _append_decision_transition(
+                value,
+                {
+                    "from": "unknown", "to": graph_result, "at": now,
+                    "observed": True, "evidence": dict(evidence),
+                },
+                state=graph_result,
+            )
+            value["reconcile_attempts"] = int(value.get("reconcile_attempts") or 0) + 1
+            value.pop("inflight", None)
+            cursor = conn.execute(
+                """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?,
+                     action_result = ?, action_at = ?, updated_at = ?
+                   WHERE id = ? AND action_result = 'unknown'""",
+                (_record_json(value), int(graph_result != "not_performed"),
+                 graph_result, now, now, graph_action_id),
+            )
+            if cursor.rowcount != 1:
+                raise RecordError("unread_reconcile_graph_conflict")
+
+        followup = _hr_followup_for_update(conn, followup_id)
+        followup_payload = _decode_record_json(followup["decision_value"])
+        if followup_payload.get("conversation_key") != subject_key:
+            raise RecordError("unread_reconcile_followup_conflict")
+        if followup["action_result"] == "pending":
+            _followup_transition(
+                conn, followup, result="dismissed", now=now, audit={"note": note},
+            )
+            conn.execute(
+                """UPDATE workflow_decisions SET authorized = 1, authorization_source = ?,
+                     updated_at = ? WHERE id = ?""",
+                (ctx.authorization_source("inbox_reply", True), now, followup_id),
+            )
+        elif followup["action_result"] not in {"dismissed", "answered"}:
+            raise RecordError("unread_reconcile_followup_conflict")
+
+        discovery = conn.execute(
+            """SELECT * FROM workflow_decisions WHERE id = ? AND workflow_id = ?
+                 AND decision_type = 'unread_discovery'
+                 AND subject_type IN ('capture', 'conversation')""",
+            (discovery_id, HR_WORKFLOW_ID),
+        ).fetchone()
+        if discovery is None:
+            raise RecordError("unread_reconcile_discovery_invalid")
+        discovery_payload = _decode_record_json(discovery["decision_value"])
+        if discovery_payload.get("conversation_key") != subject_key:
+            raise RecordError("unread_reconcile_discovery_conflict")
+        if discovery["action_result"] != result:
+            if discovery["action_result"] not in {"pending", "unknown"}:
+                raise RecordError("unread_reconcile_discovery_conflict")
+            previous = discovery["action_result"]
+            discovery_payload["state"] = result
+            discovery_payload["reconciled_from"] = previous
+            discovery_payload["reconcile_reason"] = note
+            discovery_payload["reconciling_operation_id"] = ctx.operation_id
+            discovery_payload["reconcile_evidence"] = dict(evidence)
+            cursor = conn.execute(
+                """UPDATE workflow_decisions SET decision_value = ?, action_result = ?,
+                     action_taken = ?, action_at = ?, updated_at = ?
+                   WHERE id = ? AND action_result = ?""",
+                (_record_json(discovery_payload), result,
+                 int(result != "not_performed"), now, now, discovery_id, previous),
+            )
+            if cursor.rowcount != 1:
+                raise RecordError("unread_reconcile_discovery_conflict")
+
+        conn.commit()
+        return True
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("unread_reconcile_record_failed") from error
+
+
 def save_hr_evidence(
     ctx: RunContext,
     conversation_key: str,

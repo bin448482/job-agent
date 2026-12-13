@@ -44,7 +44,7 @@ def _format_result(result: Any, format_type: str = "text") -> str:
 def _new_operation_id(workflow_id: str) -> str | None:
     """按工作流生成其结果 JSON 使用的 operation_id，保持与各命令同一格式。"""
 
-    if workflow_id in {"inbox_verify", "inbox_reply"}:
+    if workflow_id in {"inbox_verify", "inbox_reply", "inbox_reconcile"}:
         import uuid
 
         return f"{workflow_id.replace('_', '-')}-{uuid.uuid4().hex}"
@@ -79,7 +79,7 @@ def _call_with_device_hold(workflow_id: str, call: Any, args: Any) -> int:
 
     serial = getattr(args, "serial", None)
     if workflow_id not in {
-        "inbox_verify", "inbox_reply", "unread_messages", "unread_reply",
+        "inbox_verify", "inbox_reply", "inbox_reconcile", "unread_messages", "unread_reply",
         "message_cleanup", "new_jobs", "chat_shortcut",
     } or not isinstance(serial, str) or not serial.strip():
         return int(call())
@@ -95,7 +95,7 @@ def _call_with_device_hold(workflow_id: str, call: Any, args: Any) -> int:
             "workflow": workflow_id, "operation_id": args.operation_id,
             "status": "blocked", "reason": reason, "counts": {},
         }
-        if workflow_id in {"inbox_verify", "inbox_reply"}:
+        if workflow_id in {"inbox_verify", "inbox_reply", "inbox_reconcile"}:
             payload.update(command="inbox", subcommand=workflow_id.removeprefix("inbox_"), item=None)
         return emit_json(payload, 1)
     try:

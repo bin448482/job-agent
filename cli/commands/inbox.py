@@ -457,6 +457,11 @@ def _device_command(args: Any) -> int:
     from actions.device import AndroidAdbDevice, TraceContext
     from database.queries import pending_followups_for_conversation
     from workflows.boss.inbox_reply import InboxReplyInput, run_inbox_reply
+    from workflows.boss.inbox_reconcile import (
+        apply_inbox_reconcile,
+        find_reconcile_target,
+        run_inbox_reconcile,
+    )
     from workflows.context import RunContext
     from workflows.records import RecordError, create_hr_operation, finalize_operation
     from .unread_messages import _REQUIRED_TABLES
@@ -516,8 +521,16 @@ def _device_command(args: Any) -> int:
             if (item is None or item["followup_id"] is None or not item["message_key"]
                     or not item["contact_name"] or not pending_followups_for_conversation(connection, item["conversation_key"])):
                 return failure("inbox_followup_unavailable", 1)
-            if item["status"] == "reconcile":
+            if subcommand != "reconcile" and item["status"] == "reconcile":
                 return failure("hr_followup_reply_unresolved", 1)
+        if subcommand == "reconcile":
+            items = [
+                item for item in items
+                if item and item.get("status") == "reconcile"
+                and item.get("unknown_action_type") == "unread_resume"
+            ]
+            if not items:
+                return failure("inbox_reconcile_target_unavailable", 1)
         ctx = RunContext(connection=connection, operation_id=operation_id, max_seconds=max_seconds,
                          authorization_sources=getattr(args, "authorization_sources", {}))
         create_hr_operation(ctx, "boss")
@@ -534,7 +547,34 @@ def _device_command(args: Any) -> int:
                 break
             if index:
                 actions.return_to("messages", timeout_s=ctx.remaining_seconds())
-            if subcommand == "verify":
+            if subcommand == "reconcile":
+                target = find_reconcile_target(connection, item)
+                if target is None:
+                    result = {
+                        "item": item["item_id"], "status": "blocked",
+                        "reason": "inbox_reconcile_target_unavailable",
+                        "counts": {"selected": 1},
+                    }
+                else:
+                    outcome = run_inbox_reconcile(
+                        target, actions=actions,
+                        timeout_s=max(0.001, ctx.remaining_seconds()),
+                    )
+                    if outcome.status in {"performed", "not_performed"}:
+                        try:
+                            apply_inbox_reconcile(ctx, target, outcome)
+                            status = f"reconciled_{outcome.status}"
+                            reason = outcome.reason
+                        except RecordError as error:
+                            status, reason = "blocked", error.reason
+                    else:
+                        status, reason = outcome.status, outcome.reason
+                    result = {
+                        "item": item["item_id"], "status": status,
+                        "reason": reason, "resume_state": outcome.resume_state,
+                        "counts": {"selected": 1},
+                    }
+            elif subcommand == "verify":
                 result = _verify_item(ctx, actions, item)
             else:
                 outcome = run_inbox_reply(
@@ -560,7 +600,11 @@ def _device_command(args: Any) -> int:
                 counts[key] = counts.get(key, 0) + value
             if result["status"] in {"blocked", "unknown"}:
                 break
-        successful = {"verified", "missing", "ambiguous", "superseded"} if subcommand == "verify" else {"sent"}
+        successful = (
+            {"verified", "missing", "ambiguous", "superseded"} if subcommand == "verify"
+            else {"reconciled_performed", "reconciled_not_performed", "reconciled_superseded"} if subcommand == "reconcile"
+            else {"sent"}
+        )
         code = 0 if all(result["status"] in successful for result in results) else 1
         payload = {
             "command": "inbox", "subcommand": subcommand, "operation_id": operation_id,
@@ -596,7 +640,7 @@ def inbox_command(args: Any) -> int:
     subcommand = args.subcommand
     if subcommand == "supplement":
         return _supplement(args)
-    if subcommand in {"verify", "reply"}:
+    if subcommand in {"verify", "reply", "reconcile"}:
         return _device_command(args)
     operation_id = None
     if subcommand == "dismiss":

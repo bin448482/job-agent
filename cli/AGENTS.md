@@ -19,7 +19,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `__init__.py`: 导出 doctor、query 和通用 workflow 处理器
   - `doctor.py`: 诊断工具（ADB、数据库、工作流）
   - `query.py`: 数据查询工具
-  - `inbox.py`: 纯本地消息 Inbox 清单、正文详情、待办关闭、补充问题导出与已确认答案回写；补充复用 `llm.resume_data`，不创建设备、不调用模型
+  - `inbox.py`: 纯本地消息 Inbox 清单、正文详情、待办关闭、补充问题导出与已确认答案回写，以及设备 `verify/reply/reconcile`；补充复用 `llm.resume_data`，reconcile 只读核对 unknown 恢复并原子收敛记录；不调用模型
   - `profile.py`: 纯本地画像 `init/import/apply/render/pending`；复用模板、`apply_resume_data`、`render_resume_html` 与 inbox 问题生成，不复制第二份回写逻辑
   - `workflow.py`: 路由工作流，预生成并注入 operation_id，在 serial 设备锁内执行业务调用，保留单行 JSON 和退出码
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句），不校验 LLM 配置；把 `Settings` 与 `--evidence-dir` 透传给工作流，用于“沟通入口缺失”时的截图审核（仅判定职位已关闭才跳过）
@@ -86,11 +86,14 @@ python -m cli inbox show ITEM [--format text|json]
 python -m cli inbox dismiss [ITEM | --followup-id N] --note TEXT [--reason TEXT]
 python -m cli inbox verify ITEM|--all --serial SERIAL [--max-seconds N]
 python -m cli inbox reply ITEM --text-file PATH --serial SERIAL [--max-seconds N]
+python -m cli inbox reconcile ITEM|--all --serial SERIAL [--max-seconds N]
 ```
 
 仅使用 `.env` 的既有数据库配置，不读取系统环境，不创建或迁移库，不创建设备、不调用模型或 LLM 预检。list 默认显示全部有消息记录的会话，按最后观察时间倒序；表格和单行 JSON 都显示 `data_asof` 和“数据来自上次同步，非手机实时未读”。list 只含身份、时间、状态、原因码等清单投影，不含正文。展示按公司+联系人归组（无公司按联系人），JSON 用 `display_groups.item_ids` 引用独立 `items`；展示组不能用于关闭。
 
 dismiss 的 item 与 --followup-id N 必须二选一，缺省/同给 inbox_dismiss_target_invalid（2）；主键只读解析要求 hr_followup/message/pending，关闭仍经 resolve_hr_followup 审计，不批量、不跨会话。verify/reply 复用 T3/T6，UTF-8 文本原样保留换行；核对结果经 records 保存展示依据，终态走现有生命周期，verify --all 相邻会话返回列表且共用总预算/同一设备锁。设备命令 --max-seconds 默认90，参数/配置错误2，verify 的 verified/missing/ambiguous/superseded 为0、unverified/blocked/unknown 为1。
+
+`inbox reconcile` 只处理 `reconcile` 且 `unknown_action_type=unread_resume` 的待办：按保存身份只读打开会话，读取顶部 `发简历/请求中/已发送/已查看` 标签与简历系统行；`executable` → `not_performed`，`requested/done/系统已发送` → `performed`，完整扫描后不存在 → `superseded`；歧义、预算耗尽或标签未知保持 blocked/unknown。记录层以单事务更新 graph_action、pending followup 和 unread_discovery，保留原记录/审计，不发送、不删除。`reconcile` 的 `reconciled_performed/not_performed/superseded` 退出 0，blocked/unknown 退出 1。
 
 show 是唯一允许向 stdout 输出聊天正文的命令，包含原问题、库内上下文、原因、草稿及当前画像披露配置；`contains_chat_body=true` 标记该例外，画像缺失/非法时仍显示详情及稳定原因码。dismiss 只调用 T2 接口关闭所选具体 followup，不影响同组或同会话其他待办，原因保留在本地审计、不回显；单行 JSON 包含 item、followup_id、计数、operation_id。退出码 0 完成，2 参数/配置错误，1 查无目标、数据库/查询/记录或状态冲突。list/show 不写记录；T7 已接入 verify/reply 设备命令。
 

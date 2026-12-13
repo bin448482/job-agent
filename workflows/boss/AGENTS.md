@@ -23,6 +23,7 @@
 - `chat_shortcut.py`：当前聊天顶部入口单次点击/显式取消预览，证据写忽略目录，summary 类型 chat_shortcut、计数 clicks，unknown 不重放；独立于日常未读批次。
 - `message_cleanup.py`：时间/严格 N×24h cutoff/身份/候选纯函数、只读 run_message_cleanup(dry_run=True) 与 run_message_cleanup_delete；资格、分页、先审计后删除与停止合同见下。
 - `inbox_verify.py`：不可变 InboxVerifyInput/Result 与 run_inbox_verify，复用 T0 快照及 B3 导航/定位/打开/读取/恢复；不查询业务库、不写待办/消息、不发送。
+- `inbox_reconcile.py`：`inbox reconcile` 的只读顶部入口核对与记录收敛；仅处理 `reconcile` + `unread_resume` unknown，按 `executable/requested/done` 和简历系统行映射 performed/not_performed/superseded，单事务更新 graph_action、followup、discovery；不发送、不删除。
 - `inbox_reply.py`：InboxReplyInput/Result/run_inbox_reply，重做 verify、T2 预留、一次 send_text、VerifiedOutbound 与同事务消息/待办收尾；不嵌套设备锁。
 - HR 决策材料由 `records.load_hr_decision_material` 在串行节点预取：合并当前采集、`hr_messages` 与最多 5 份快照回填，标注 `hr`/`visible_outbound`/`verified_outbound`/`system`/`unknown` 来源；匹配存量的当前消息以当前解析键绑定来源（含仅平台 ID 或无 ID 的出站），补入消息同时间戳时按原存量/快照插入顺序排列。最多 30 条/6000 字符，保留头尾和处理目标，截断标记 `material_truncated`。职位上下文单独传递，描述最多 2000 字符；材料正文仅存 runtime scratch 与当前请求，并行线程不访问数据库。
 - `AGENTS.md`：目录职责、索引、现行合同与同步维护。
