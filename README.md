@@ -3,6 +3,10 @@
 </p>
 <h3 align="center">用 Android ADB 辅助个人求职者处理 BOSS 直聘职位与 HR 会话。</h3>
 
+<p align="center">
+  <img src="docs/assets/readme/hero.webp" alt="job-agent：Android 设备、HR 会话与自动化流程示意" width="880" />
+</p>
+
 job-agent 将设备操作、业务动作和工作流组合成可审计的命令行工具，面向需要在本机辅助求职投递的个人求职者。
 运行时使用 Python 标准库、Pydantic v2、SQLite、LangGraph 和 Android SDK Platform-Tools。
 新职位批次有有限实机尝试；未读、Inbox、清理等流程仍按各自范围验收，不能把离线检查当作整体实机通过。
@@ -103,6 +107,11 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | Job Supervisor | 岗位样本池分析 skill 的 T1–T3 已离线实施；词表 v0 待用户确认，未实机验收，不读取真实画像或业务数据。 |
 | 回放语料库 | 阶段 0–2、M4 迁移、视觉预筛和 P1 真机补录已实施；阶段 2 完成判据达成。阶段 3 门槛不满足、不实施；阶段 4 暂缓。离线回放不代表实机验收。 |
 
+<p align="center">
+  <img src="docs/assets/readme/architecture.png" alt="job-agent 系统架构图" width="900" />
+</p>
+<p align="center"><sub>命令行入口连接工作流、BOSS 业务动作、ADB 设备原语和本地数据组件。</sub></p>
+
 ### 命令一览
 
 这张表列出常用入口及其主要副作用和限制；命令按 CLI 合同原样书写。
@@ -140,9 +149,20 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 打开未读会话会消耗未读状态，因此五类动作默认全部执行：文本回复（`--authorize-replies`）、发简历（`--authorize-resume`）、换微信（`--authorize-wechat`）、换电话（`--authorize-phone`），以及对明确拒绝（`intent=rejected`）会话执行手机端删除（`--authorize-delete-rejected`）。五类动作各自可用对应的 `--no-*` 开关关闭；关闭后仍进行决策和审计，但不执行该动作副作用。默认执行和关闭开关两种模式均未实机验证。
 
-正式工作流由持久化 LangGraph 执行：首次前台读取与切换复核、识页、未读筛选、列表循环、完整快照落七表、基于已存上下文的语义判断、顶部发简历/换微信/换电话、文本回复、异常单步恢复、筛选恢复和收尾。动作前按稳定键原子预留并写入 `inflight`；动作结果为 `unknown` 或 `effect_may_have_occurred=true` 时立即停止且不重试。只有确定无副作用的失败允许一次有界恢复后重试一次，仍失败即停止。
+正式工作流由持久化 LangGraph 执行：首次前台读取与切换复核、识页、未读筛选、列表循环、采集与七表快照、基于已存上下文的语义判断、顶部发简历/换微信/换电话、文本回复、异常单步恢复、筛选恢复和收尾。
 
-删除仅作用于手机端被明确拒绝的会话，保留本地 `hr_conversations` 与 `hr_messages` 记录；每次尝试写入一条 `rejected_delete` 审计决定。内嵌卡和真实弹窗分别识别。顶部入口按当前聊天 XML 的唯一精确标签分类，可执行入口最多点击一次，请求中或已完成状态跳过；标签缺失、重复或未知时才使用视觉审核。三项动作之后用一帧联合确认，失败最多重试一次；仍失败以 `top_entry_confirm_unavailable` 暂停，不重放动作。
+<p align="center">
+  <img src="docs/assets/readme/unread-workflow.png" alt="未读 HR 持久化工作流图" width="900" />
+</p>
+<p align="center"><sub>可恢复的审核 hold 与 unknown 保留证据并回到列表继续；不确定副作用不重放。</sub></p>
+
+动作前按稳定键原子预留并写入 `inflight`；发送或顶部动作的 unknown 不重放，写入待办供后续只读核对。只有确定无副作用的失败允许一次有界恢复后重试一次。
+
+删除仅作用于手机端被明确拒绝的会话，保留本地 `hr_conversations` 与 `hr_messages` 记录；每次尝试写入一条 `rejected_delete` 审计决定。内嵌卡和真实弹窗分别识别。顶部入口按当前聊天 XML 的唯一精确标签分类，可执行入口最多点击一次，请求中或已完成状态跳过；标签缺失、重复或未知时才使用视觉审核。联合审核整体 hold 时三项均不可绕过、不降级、不点击，保留 pending discovery 并返回列表继续；设备或页面不可用、返回失败仍暂停。三项动作之后用一帧联合确认，最多用主模型重试一次；仍失败则记录待核对并返回列表继续，不重放。
+
+采集页面与身份可读时，采集审核 hold 或不确认会保留 pending discovery 与部分快照，不写正式消息或 complete、不发送；先落审计，再返回列表继续。证据帧、身份或页面不可用仍暂停。
+
+拒绝删除结果为 unknown 时写入 `unknown_delete` 待办，只读返回消息列表；筛选状态可确认时继续，否则暂停，绝不二次删除。恢复断点因身份无法唯一定位时，记 `not_performed` 并回到新扫描，不阻塞后续会话；审计失败仍暂停。
 
 LLM 配置只从本机 `.env` 读取。未读两种入口在打开数据库、创建设备或消耗未读前执行共享配置/画像/提示词/隐私预检和固定合成连通性探针；失败返回 `preflight_failed` 与稳定原因码，不启动工作流。
 
@@ -245,7 +265,7 @@ python -m unittest discover -s tests -v
 python -m unittest discover -s tests/test_workflows -v
 ```
 
-Ruff 版本由 `pyproject.toml` 锁定为 `0.17.7`，需使用项目 `.venv` 的解释器。CI 在 push 和 pull request 时运行 Ruff、gitleaks 密钥扫描及 unit tests（Ubuntu 与 Windows）；CI 不读取 `.env`、真实画像、业务库或回放语料，缺语料用例会 skip，skip 不算覆盖通过。gitleaks 配置见根目录 `.gitleaks.toml`，仅窄放行测试/文档中的虚构合成业务键赋值。
+Ruff 版本由 `requirements-dev.txt` 固定为 `ruff==0.17.7`；`pyproject.toml` 提供 Ruff 配置，需使用安装了开发依赖的项目 `.venv` 解释器。CI 在 push 和 pull request 时运行 Ruff、gitleaks 密钥扫描及 unit tests（Ubuntu 与 Windows）；CI 不读取 `.env`、真实画像、业务库或回放语料，缺语料用例会 skip，skip 不算覆盖通过。gitleaks 配置见根目录 `.gitleaks.toml`，仅窄放行测试/文档中的虚构合成业务键赋值。
 
 doctor 检查、自动测试和 CI 都不操作真实 BOSS 业务流程，也不能替代实机验收。实机只读设备检查可用 `adb version`、`adb devices -l`；工作流是否通过仍以实际设备验收为准。设备动作和工作流 trace 写入本机忽略的 `data/`。
 
