@@ -200,6 +200,65 @@ class MarketCliTests(unittest.TestCase):
         self.assertEqual((code, payload["status"]), (0, "ok"))
         self.assertEqual(calls, {"extract": 0, "map": 1})
 
+    def test_profile_map_cache_hit_refresh_and_independent_extraction_refresh(self) -> None:
+        """画像映射复用、显式刷新及抽取刷新各自只影响对应缓存。"""
+        data_root = self.root / "data"
+        transport, calls = self.mapping_transport(invalid_maps=0)
+        code, payload, _ = self.invoke(transport=transport, data_root=data_root)
+        self.assertEqual((code, payload["profile_map_source"]), (0, "fresh"))
+        cache_path = data_root / "market" / "cache" / "profile_tags.jsonl"
+        record = json.loads(cache_path.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(record["generated_at"], "2026-02-01T12:00:00")
+        self.assertEqual(record["profile_revision"], payload["profile_revision"])
+        self.assertEqual(record["taxonomy_version"], payload["taxonomy_version"])
+        self.assertEqual(record["entries_hash"], "sha256:" + record["cache_key"].rsplit(":", 1)[-1])
+        self.assertEqual(calls, {"extract": 20, "map": 1})
+
+        transport, calls = self.mapping_transport(invalid_maps=0)
+        code, payload, _ = self.invoke(transport=transport, data_root=data_root)
+        report = (Path(self.args.out) / Path(str(payload["report"])).name).read_text(encoding="utf-8")
+        self.assertEqual((code, payload["profile_map_source"], calls), (0, "cache", {"extract": 0, "map": 0}))
+        self.assertIn("画像映射：缓存命中", report)
+
+        self.args.refresh_extractions = True
+        transport, calls = self.mapping_transport(invalid_maps=0)
+        code, payload, _ = self.invoke(transport=transport, data_root=data_root)
+        self.assertEqual((code, payload["profile_map_source"], calls), (0, "cache", {"extract": 20, "map": 0}))
+        self.args.refresh_extractions = False
+
+        self.args.refresh_profile_map = True
+        transport, calls = self.mapping_transport(invalid_maps=0)
+        code, payload, _ = self.invoke(transport=transport, data_root=data_root)
+        self.assertEqual((code, payload["profile_map_source"], calls), (0, "fresh", {"extract": 0, "map": 1}))
+        self.assertEqual(payload["profile_revision"], 1)
+        self.assertEqual(payload["taxonomy_version"], "v0")
+
+    def test_profile_content_change_invalidates_map_and_failure_preserves_cache(self) -> None:
+        """画像事实变化触发重映射，刷新失败保留原缓存且不写新报告。"""
+        data_root = self.root / "data"
+        transport, _ = self.mapping_transport(invalid_maps=0)
+        code, _, _ = self.invoke(transport=transport, data_root=data_root)
+        self.assertEqual(code, 0)
+        cache_path = data_root / "market" / "cache" / "profile_tags.jsonl"
+        previous_cache = cache_path.read_bytes()
+        profile_data = json.loads(self.profile.read_text(encoding="utf-8"))
+        profile_data["facts"][0]["text"] = "更新后的虚构经历描述"
+        self.profile.write_text(json.dumps(profile_data), encoding="utf-8")
+        transport, calls = self.mapping_transport(invalid_maps=0)
+        code, payload, _ = self.invoke(transport=transport, data_root=data_root)
+        self.assertEqual((code, payload["profile_map_source"], calls["map"]), (0, "fresh", 1))
+        refreshed_cache = cache_path.read_bytes()
+        self.assertNotEqual(previous_cache, refreshed_cache)
+
+        self.args.refresh_profile_map = True
+        self.args.out = str(self.root / "failed-reports")
+        transport, calls = self.mapping_transport(invalid_maps=2)
+        code, payload, _ = self.invoke(transport=transport, data_root=data_root)
+        self.assertEqual((code, payload["error_codes"], calls["map"]),
+                         (1, ["profile_tag_map_failed"], 2))
+        self.assertEqual(cache_path.read_bytes(), refreshed_cache)
+        self.assertFalse(list(Path(self.args.out).glob("*.md")))
+
     def test_profile_mapping_retries_once_and_fails_without_report_after_second_error(self) -> None:
         """映射无效响应只重试一次，重试成功或失败均保持边界。"""
         transport, calls = self.mapping_transport(invalid_maps=1)

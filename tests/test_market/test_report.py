@@ -41,7 +41,14 @@ class MarketReportTests(unittest.TestCase):
         self.assertIn("| P0 | backend\\|api |", result)
         self.assertIn("样本不足", result)
         self.assertIn("仅代表已采集样本", result)
+        self.assertIn("画像映射：本次生成；profile revision 3；词表 v0", result)
         self.assertEqual(result.encode(), render_market_report(corpus(), stats, gaps, profile).encode())
+
+    def test_report_marks_cached_mapping_source_without_mapping_contents(self) -> None:
+        """报告标注缓存来源和版本，不展开映射正文。"""
+        profile = ProfileTagMap(profile_revision=8, taxonomy_version="v2", tags=[])
+        output = render_market_report(corpus(), {}, (), profile, mapping_source="cache")
+        self.assertIn("画像映射：缓存命中；profile revision 8；词表 v2", output)
 
     def test_single_job_report_has_no_market_statistics(self) -> None:
         """单 JD 模板只列要求、证据 ID、调整方向和技能建议。"""

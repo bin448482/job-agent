@@ -217,6 +217,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     market_analyze.add_argument("--max-jobs", type=int, help="最多使用的职位数")
     market_analyze.add_argument("--out", help="报告输出目录（默认 data/reports）")
     market_analyze.add_argument("--refresh-extractions", action="store_true", help="忽略持久抽取缓存并重新抽取")
+    market_analyze.add_argument("--refresh-profile-map", action="store_true", help="忽略画像映射缓存并重新生成")
     market_analyze.add_argument("--probe-llm", action="store_true", help="先发送一次固定合成 LLM 连通性探针")
     market_analyze.set_defaults(handler=market_command)
 

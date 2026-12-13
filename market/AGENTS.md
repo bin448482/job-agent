@@ -11,7 +11,7 @@
 - `taxonomy.py`：读取版本化 taxonomy JSON，验证标签/别名唯一性，并执行大小写与空白归一。
 - `aggregate.py`：纯函数计算岗位标签频率、must/nice、占比、共现、自然月门槛与画像缺口矩阵；不执行 I/O。
 - `report.py`：纯函数渲染市场及单 JD Markdown 报告，不访问文件、模型或数据库。
-- CLI 抽取缓存由 `cli/commands/market.py` 在抽取循环结束后、画像映射前原子写入；画像映射对无效映射和可恢复 LLM 请求错误最多重试一次。
+- CLI JD 抽取缓存由 `cli/commands/market.py` 在抽取循环结束后原子写入；画像映射按 profile revision、taxonomy 版本和六个事实字段内容寻址，缓存为 `data/market/cache/profile_tags.jsonl`，读取时坏行/非法映射视为未命中，成功后立即原子写入。`--refresh-extractions` 与 `--refresh-profile-map` 相互独立；映射对无效映射和可恢复 LLM 请求错误最多重试一次，失败不覆盖旧映射缓存。
 - 市场报告将级别与领域分为独立 Markdown 表；简历调整方向可显示程序已有的事实主题和 `fact_id`，缺主题时只显示 ID。
 
 ## 边界与限制

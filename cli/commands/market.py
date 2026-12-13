@@ -81,6 +81,41 @@ def _write_cache(path: Path, mapping: dict[str, dict[str, Any]]) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _read_profile_map_cache(path: Path) -> dict[str, dict[str, Any]]:
+    """读取画像映射 JSONL；格式损坏的行按缓存未命中处理。"""
+
+    records: dict[str, dict[str, Any]] = {}
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+                if isinstance(record, dict) and isinstance(record.get("cache_key"), str):
+                    records[record["cache_key"]] = record
+            except (json.JSONDecodeError, TypeError):
+                continue
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return records
+
+
+def _write_profile_map_cache(path: Path, records: dict[str, dict[str, Any]]) -> None:
+    """原子替换画像映射缓存，保留其他内容键对应的历史项。"""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(
+            "".join(json.dumps(records[key], ensure_ascii=False, sort_keys=True) + "\n"
+                    for key in sorted(records)),
+            encoding="utf-8", newline="\n",
+        )
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _ignored(path: Path, repo_root: Path) -> bool:
     """要求报告目标位于仓库且被 Git 忽略后才允许写出。"""
 
@@ -117,8 +152,8 @@ def market_analyze(
 
     from llm.client import validate_llm_settings
     from llm.market_extract import (
-        JobExtraction, extract_job_requirements, extraction_cache_key, jd_hash,
-        map_profile_tags,
+        JobExtraction, ProfileTagMap, extract_job_requirements, extraction_cache_key, jd_hash,
+        map_profile_tags, profile_tag_map_cache_key,
     )
     from llm.preflight import load_profile
     from llm.resume_data import resume_data_from_profile
@@ -178,6 +213,7 @@ def market_analyze(
     market_root = Path(data_root) if data_root is not None else root / "data"
     run_dir = market_root / "market" / run_id
     cache_path = market_root / "market" / "cache" / "extractions.jsonl"
+    profile_map_cache_path = market_root / "market" / "cache" / "profile_tags.jsonl"
     cache = {} if getattr(args, "refresh_extractions", False) else _read_cache(cache_path)
     extractions: list[JobExtraction] = []
     cache_updates: list[dict[str, Any]] = []
@@ -212,18 +248,42 @@ def market_analyze(
                                   reasons=tuple(sorted(errors)), run_id=run_id,
                                   failed_jobs=failures, causes=tuple(errors)), 1)
 
-    mapped = map_profile_tags(settings, resume_data.revision, resume_data.entries, taxonomy, transport=transport)
-    retryable_map_errors = {"profile_tag_map_invalid", "llm_http_error", "llm_timeout", "llm_transport_error"}
-    if mapped.mapping is None and mapped.error_code in retryable_map_errors:
-        mapped = map_profile_tags(settings, resume_data.revision, resume_data.entries, taxonomy, transport=transport)
-    if mapped.mapping is None:
-        return emit_json(_failure("profile_tag_map_failed", corpus=corpus_counts,
-                                  reasons=(mapped.error_code or "profile_tag_map_failed",), run_id=run_id), 1)
+    map_key = profile_tag_map_cache_key(resume_data.revision, taxonomy.version, resume_data.entries)
+    profile_cache = _read_profile_map_cache(profile_map_cache_path)
+    mapped = None
+    mapping_source = "fresh"
+    cached_record = profile_cache.get(map_key)
+    if cached_record is not None and not getattr(args, "refresh_profile_map", False):
+        try:
+            candidate = ProfileTagMap.model_validate(cached_record.get("mapping"))
+            if candidate.profile_revision == resume_data.revision and candidate.taxonomy_version == taxonomy.version:
+                mapped = candidate
+                mapping_source = "cache"
+        except Exception:
+            pass
+    if mapped is None:
+        result = map_profile_tags(settings, resume_data.revision, resume_data.entries, taxonomy, transport=transport)
+        retryable_map_errors = {"profile_tag_map_invalid", "llm_http_error", "llm_timeout", "llm_transport_error"}
+        if result.mapping is None and result.error_code in retryable_map_errors:
+            result = map_profile_tags(settings, resume_data.revision, resume_data.entries, taxonomy, transport=transport)
+        if result.mapping is None:
+            return emit_json(_failure("profile_tag_map_failed", corpus=corpus_counts,
+                                      reasons=(result.error_code or "profile_tag_map_failed",), run_id=run_id), 1)
+        mapped = result.mapping
+        profile_cache[map_key] = {
+            "cache_key": map_key, "profile_revision": resume_data.revision,
+            "taxonomy_version": taxonomy.version, "entries_hash": "sha256:" + map_key.rsplit(":", 1)[-1],
+            "generated_at": stamp.isoformat(), "mapping": mapped.model_dump(mode="json"),
+        }
+        try:
+            _write_profile_map_cache(profile_map_cache_path, profile_cache)
+        except OSError:
+            return emit_json(_failure("report_write_failed", corpus=corpus_counts, run_id=run_id), 1)
     if readiness.status == "single":
         if not extractions:
             return emit_json(_failure("extraction_failed", corpus=corpus_counts,
                                       reasons=tuple(sorted(errors)), run_id=run_id), 1)
-        report_text = render_single_job_report(extractions[0], mapped.mapping, corpus.records[0])
+        report_text = render_single_job_report(extractions[0], mapped, corpus.records[0])
         direction = _slug((corpus.records[0].company or "company") + "-" + (corpus.records[0].title or "job"))
         filename = f"{stamp:%Y-%m-%d}-{direction}-supervisor.md"
     else:
@@ -231,7 +291,7 @@ def market_analyze(
         pairs = cooccurrence(extractions)
         times = {job.job_id: job.first_seen_at for job in corpus.records}
         trends = time_bucket_stats(extractions, times)
-        gaps = gap_matrix(demands, mapped.mapping)
+        gaps = gap_matrix(demands, mapped)
         seniority = Counter(item.seniority for item in extractions if item.seniority)
         domain = Counter(item.domain for item in extractions if item.domain)
         stats = {"tags": demands, "cooccurrence": pairs, "time_buckets": trends,
@@ -241,7 +301,8 @@ def market_analyze(
                  "seniority": sorted(seniority.items(), key=lambda item: (-item[1], item[0])),
                  "domain": sorted(domain.items(), key=lambda item: (-item[1], item[0]))}
         fact_topics = {entry.id: entry.topic for entry in resume_data.entries}
-        report_text = render_market_report(corpus, stats, gaps, mapped.mapping, fact_topics=fact_topics)
+        report_text = render_market_report(corpus, stats, gaps, mapped, fact_topics=fact_topics,
+                                           mapping_source=mapping_source)
         direction = _slug("-".join(filters.title_contains) or "all-directions")
         filename = f"{stamp:%Y-%m-%d}-market-{direction}-supervisor.md"
     out_dir = Path(getattr(args, "out", None) or (market_root / "reports"))
@@ -255,7 +316,7 @@ def market_analyze(
         artifact_stats = stats if readiness.status != "single" else {"mode": "single", "market_statistics": "not_applicable"}
         artifact_gaps = gaps if readiness.status != "single" else []
         _write_text(run_dir / "stats.json", json.dumps(_jsonable(artifact_stats), ensure_ascii=False, indent=2) + "\n")
-        _write_text(run_dir / "profile_tags.json", json.dumps(mapped.mapping.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n")
+        _write_text(run_dir / "profile_tags.json", json.dumps(mapped.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n")
         _write_text(run_dir / "gaps.json", json.dumps(_jsonable(artifact_gaps), ensure_ascii=False, indent=2) + "\n")
     except OSError:
         return emit_json(_failure("report_write_failed", corpus=corpus_counts, run_id=run_id), 1)
@@ -265,7 +326,9 @@ def market_analyze(
     return emit_json({"status": "ok", "report": report_value, "corpus": corpus_counts,
                       "top_tags": top_tags, "top_gaps": top_gaps,
                       "insufficient_reasons": list(trends.reasons) if readiness.status != "single" and trends.status != "ok" else [],
-                      "error_codes": sorted(errors), "failed_jobs": failures, "run_id": run_id}, 0)
+                      "error_codes": sorted(errors), "failed_jobs": failures, "run_id": run_id,
+                      "profile_map_source": mapping_source, "profile_revision": resume_data.revision,
+                      "taxonomy_version": taxonomy.version}, 0)
 
 
 def market_command(args: Any) -> int:
