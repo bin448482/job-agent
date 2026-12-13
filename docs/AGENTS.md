@@ -6,6 +6,7 @@
 
 ## 当前结构
 
+- `assets/`：README 配图与 archify typed JSON 源；内容均为合成信息，不含真实数据。
 - `AGENTS.md`：本目录索引与同步维护要求。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本目录指南。
 - [BOSS直聘第二层业务动作设计](BOSS直聘_第二层业务动作_设计说明.md)：BOSS 导航、职位、消息、未读和清理动作接口与限制。

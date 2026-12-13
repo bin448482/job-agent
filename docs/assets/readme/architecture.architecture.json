@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "job-agent 系统架构",
+    "subtitle": "CLI 编排、BOSS 动作、设备原语与本地状态",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": "architecture.html"
+  },
+  "layout": {
+    "mode": "grid",
+    "cols": 5,
+    "origin": [48, 70],
+    "cellW": 220,
+    "cellH": 112,
+    "gapX": 34,
+    "gapY": 34
+  },
+  "components": [
+    { "id": "cli", "type": "frontend", "label": "命令行入口", "sublabel": "workflow / inbox / profile", "tag": "doctor · auto · market", "row": 0, "col": 0 },
+    { "id": "workflows", "type": "backend", "label": "工作流编排", "sublabel": "new_jobs · unread_messages", "tag": "message_cleanup", "row": 0, "col": 1 },
+    { "id": "boss", "type": "backend", "label": "BOSS 业务动作", "sublabel": "B0 导航 · B1 职位 · B2 沟通", "tag": "B3 会话 · B4 删除", "row": 0, "col": 2 },
+    { "id": "android", "type": "external", "label": "Android 设备", "sublabel": "ADB Platform-Tools", "row": 0, "col": 4 },
+    { "id": "device", "type": "backend", "label": "设备原语", "sublabel": "发现 · 读取 · 点击 · 输入", "tag": "actions/device", "row": 1, "col": 2 },
+    { "id": "bossapp", "type": "external", "label": "BOSS 直聘 App", "sublabel": "手机端职位与 HR 会话", "row": 1, "col": 4 },
+    { "id": "config", "type": "database", "label": "本机配置", "sublabel": ".env · 配置校验", "tag": "config", "row": 1, "col": 0 },
+    { "id": "llm", "type": "cloud", "label": "可选 LLM API", "sublabel": "未读 HR 语义与审核", "tag": "llm", "row": 1, "col": 1 },
+    { "id": "database", "type": "database", "label": "SQLite 七表", "sublabel": "业务记录与审计", "tag": "database", "row": 2, "col": 1 },
+    { "id": "checkpoint", "type": "database", "label": "LangGraph 检查点", "sublabel": "与业务库隔离的检查点文件", "row": 2, "col": 2 },
+    { "id": "doctor", "type": "backend", "label": "环境诊断", "sublabel": "只读 doctor", "tag": "doctor", "row": 2, "col": 0 },
+    { "id": "market", "type": "backend", "label": "岗位样本分析", "sublabel": "确定性报告 · 本机产物", "tag": "market", "row": 2, "col": 3 }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "job-agent 本机进程", "wraps": ["cli", "workflows", "boss", "device", "config", "llm", "database", "checkpoint", "doctor", "market"] }
+  ],
+  "connections": [
+    { "from": "cli", "to": "workflows", "label": "调用工作流", "variant": "emphasis" },
+    { "from": "workflows", "to": "boss", "label": "业务动作", "variant": "emphasis" },
+    { "from": "boss", "to": "device", "label": "设备接口" },
+    { "from": "device", "to": "android", "label": "ADB", "variant": "emphasis" },
+    { "from": "android", "to": "bossapp", "label": "读取与操作", "variant": "emphasis" },
+    { "from": "config", "to": "workflows", "label": "配置" },
+    { "from": "workflows", "to": "llm", "label": "语义判断与审核", "variant": "dashed" },
+    { "from": "workflows", "to": "database", "label": "七表记录" },
+    { "from": "workflows", "to": "checkpoint", "label": "图状态" },
+    { "from": "cli", "to": "doctor", "label": "诊断入口" },
+    { "from": "cli", "to": "market", "label": "分析入口" }
+  ]
+}

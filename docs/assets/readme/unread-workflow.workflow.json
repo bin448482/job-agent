@@ -1,0 +1,46 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "未读 HR 持久化工作流",
+    "subtitle": "hold 与 unknown 保留证据；可恢复时返回列表继续，不重放动作",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "visual_preset": "blueprint",
+    "output": "unread-workflow.html"
+  },
+  "lanes": [
+    { "id": "scan", "label": "启动与会话扫描" },
+    { "id": "process", "label": "采集与消息处理" },
+    { "id": "recovery", "label": "审核、待办与恢复", "variant": "exception" }
+  ],
+  "nodes": [
+    { "id": "preflight", "lane": "scan", "col": 0, "type": "security", "label": "共享预检", "sublabel": "配置 / 画像 / 提示词 / 合成探针" },
+    { "id": "foreground", "lane": "scan", "col": 1, "type": "backend", "label": "前台读取与切换复核", "sublabel": "确认设备与页面" },
+    { "id": "identify", "lane": "scan", "col": 2, "type": "backend", "label": "识别页面", "sublabel": "页面类型与会话身份" },
+    { "id": "filter", "lane": "scan", "col": 3, "type": "backend", "label": "未读筛选", "sublabel": "保存并核对筛选状态" },
+    { "id": "list_loop", "lane": "scan", "col": 4, "type": "backend", "label": "列表循环", "sublabel": "逐个发现目标会话" },
+    { "id": "capture", "lane": "scan", "col": 5, "type": "database", "label": "采集与七表快照", "sublabel": "独立快照与读取范围" },
+    { "id": "semantic", "lane": "process", "col": 0, "type": "cloud", "label": "语义判断", "sublabel": "基于本次已保存上下文" },
+    { "id": "top_actions", "lane": "process", "col": 1, "type": "backend", "label": "顶部三动作", "sublabel": "发简历 · 换微信 · 换电话" },
+    { "id": "text_reply", "lane": "process", "col": 2, "type": "backend", "label": "文本回复", "sublabel": "核验目标后最多发送一次" },
+    { "id": "finish", "lane": "process", "col": 3, "type": "backend", "label": "恢复与收尾", "sublabel": "恢复筛选 · 记录结果" },
+    { "id": "top_hold", "lane": "recovery", "col": 0, "type": "security", "label": "顶部审核 hold", "sublabel": "保留 discovery；确认失败记待核对，回列表不重放" },
+    { "id": "capture_hold", "lane": "recovery", "col": 2, "type": "security", "label": "采集审核 hold", "sublabel": "留部分快照与审计；返回列表" },
+    { "id": "unknown_delete", "lane": "recovery", "col": 3, "type": "database", "label": "删除结果 unknown", "sublabel": "unknown_delete；只读返回，不二次删除" }
+  ],
+  "edges": [
+    { "from": "preflight", "to": "foreground", "role": "main" },
+    { "from": "foreground", "to": "identify", "role": "main" },
+    { "from": "identify", "to": "filter", "role": "main" },
+    { "from": "filter", "to": "list_loop", "role": "main" },
+    { "from": "list_loop", "to": "capture", "role": "main" },
+    { "from": "capture", "to": "semantic", "role": "main" },
+    { "from": "semantic", "to": "top_actions", "role": "main" },
+    { "from": "top_actions", "to": "text_reply", "role": "main" },
+    { "from": "text_reply", "to": "finish", "role": "main" },
+    { "from": "top_actions", "to": "top_hold", "label": "联合审核 hold", "role": "branch", "variant": "security" },
+    { "from": "capture", "to": "capture_hold", "label": "审核未通过", "role": "branch", "variant": "security" },
+    { "from": "finish", "to": "unknown_delete", "label": "拒绝删除 unknown", "role": "branch", "variant": "security" }
+  ]
+}
