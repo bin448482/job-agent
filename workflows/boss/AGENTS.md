@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-13 顶部动作全部完成时直接回复：同一会话 `unread_resume`、`unread_wechat_entry`、`unread_wechat_confirm`、`unread_phone_entry`、`unread_phone_confirm` 五种记录的最新状态均为 `performed` 时，串行 `review_top_entries` 只读业务库记录即返回 `top_actions_settled=true` 并路由到 `reply`，零帧读取、零模型调用、不写 top_entries 缓存；并行的 `review_top_entries_parallel` 只消费串行预取的同一标记。`not_performed`/`unknown`/`reserved`/缺失记录、未授权以及 terminal/recover 仍走原联合审核与三动作路径；去重、授权、unknown、拒绝删除、薪资底线和回复合同不变。纯优化未实机。
+
 2026-12-12 清理审计脱敏：`message_cleanup` 预留的 `subject_key` 由明文 `fields|hr|姓名|公司|职位` 改为 `fields:<sha256[:32]>`，`scan` 不再保存明文身份列表，只保留 `scan_subject_digest` 与 `identity_kind`；同次运行去重语义不变（哈希确定）。历史 112 条已迁移（备份 `backup-job_agent-pre-cleanup-key-hash-20261212-091019`），明文键剩余 0、integrity ok。
 
 ## 目录职责
@@ -65,6 +67,7 @@
 
 ## 顶部动作、回复及拒绝删除
 
+- 同一会话五种顶部动作记录（简历一次，微信/电话各入口与确认）最新状态均为 `performed` 时，串行联合审核节点只读记录即返回 settled 并跳过全部顶部节点直接回复，零帧零模型且不写审核缓存；`not_performed`、`unknown`、`reserved`、缺失记录、未授权或非当前采集时仍走原联合审核与动作去重路径。
 - 明确拒绝跳过顶部三动作；非拒绝且非 skip_top_actions 按简历→微信→电话→回复。结构 XML 精确 executable/requested/done，明确可执行零点击前视觉，requested/done 只记完成不点，unknown 才视觉。顶部缓存消费前须当前 BOSS CHAT/目标身份/XML 顶部/截图尺寸一致；失败不消费陈旧授权，整体联合审核 hold 三项不可绕过且不降级、不点击，记录待核对并返回列表继续；页面/设备不可用或返回失败仍暂停。只有单项缺失/无法判读可独立复核。首次动作 mark_top_touched 使缓存失效，换会话/收尾释放。
 - 顶部入口与确认分步预留，inflight 在点击前写。真实附件简历/微信/电话确认框，同次会话和帧审核通过才唯一确认一次；内嵌卡不是真实弹窗。简历系统行已同意已发送/已发送/已查看可 already_done，“请求已发送”不算；查看微信/电话为 done，不将通用 mStatusView 当三项对勾。交换点击后按 requested/done/勾记录 performed 一次，无弹窗仍 executable 时复读一次、仍 executable 才补点一次，总≤2；仍无效 unknown 暂停，不先记 performed 再记 unknown。返回/缺帧/状态未知创建 Inbox unknown 待办。
 - 三动作后联合确认先结构：微信/电话 requested/done，简历标签仍发简历须本次 performed/already_done；结构不明才同一帧模型联合确认，最多重试一次，两次主模型。最终确认不可用或失败时保留 pending discovery 并返回消息列表继续扫描，不重放；页面/设备不可用或返回列表失败仍暂停，无备用模型。

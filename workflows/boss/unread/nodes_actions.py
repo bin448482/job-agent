@@ -15,8 +15,18 @@ class _UnreadActionNodes(_UnreadNodeBase):
         """
 
         keys = capture.get("inbound_keys") or []
-        if capture.get("result") != "performed" or not keys or not capture.get("conversation_key"):
-            return {"message_key": None, "reply_state": None, "previous": None}
+        conversation_key = capture.get("conversation_key")
+        # 顶部动作是否已全部完成只依赖业务库既有记录，串行计算一次供并行分支使用；
+        # 缺失/非法句柄一律按未完成处理，保留原有联合审核路径。
+        settled = (
+            self._top_actions_settled(conversation_key)
+            if isinstance(conversation_key, str) else False
+        )
+        if capture.get("result") != "performed" or not keys or not conversation_key:
+            return {
+                "message_key": None, "reply_state": None, "previous": None,
+                "top_actions_settled": settled,
+            }
         message_key = keys[-1]
         try:
             return {
@@ -25,9 +35,10 @@ class _UnreadActionNodes(_UnreadNodeBase):
                 "previous": records.previous_hr_decision(owner.connection, message_key),
                 "material": records.load_hr_decision_material(
                     owner.connection, capture["conversation_key"]),
+                "top_actions_settled": settled,
             }
         except records.RecordError as error:
-            return {"error": error.reason}
+            return {"error": error.reason, "top_actions_settled": settled}
 
     def _decision_result(
         self, owner: RunContext, capture: dict[str, Any], ref: ConversationRef,
@@ -470,6 +481,29 @@ class _UnreadActionNodes(_UnreadNodeBase):
             subject_key=conversation_key,
         )
 
+    def _top_actions_settled(self, conversation_key: str) -> bool:
+        """只读判断该会话五种顶部动作记录是否都已 performed。
+
+        只按业务库记录判定，不读设备或模型；连接缺失或记录读取失败时返回 False，
+        由调用方回退到原有联合审核/动作去重路径。
+        """
+
+        connection = getattr(self.r.ctx, "connection", None)
+        if connection is None:
+            return False
+        try:
+            states = records.latest_graph_action_states(
+                connection,
+                workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
+                subject_type="conversation",
+                subject_key=conversation_key,
+            )
+        except records.RecordError:
+            return False
+        return all(
+            states.get(action_type) == "performed" for action_type in TOP_ACTION_TYPES
+        )
+
     def _reserve(
         self, action_type: str, conversation_key: str, ref: ConversationRef,
         *, subject_type: str = "conversation", subject_key: str | None = None,
@@ -745,7 +779,15 @@ class _UnreadActionNodes(_UnreadNodeBase):
         if state.get("terminal") or state.get("recover_stage"):
             return {}
         deferred = {"stage": "top_entries", "top_entry_parallel_deferred": True}
-        if not state.get("top_authorized") or state.get("capture_result") != "performed":
+        if not state.get("top_authorized"):
+            return deferred
+        # 五种顶部动作记录已是终态时无需任何设备或模型动作：串行预取已把该纯记录
+        # 事实放入采集 scratch，这里只读取本进程句柄，不访问业务库。
+        prepared = self.r.get_scratch(state.get("capture_handle"))
+        prefetch = prepared.get("decision_prefetch") if isinstance(prepared, dict) else None
+        if isinstance(prefetch, dict) and prefetch.get("top_actions_settled") is True:
+            return {"stage": "top_entries", "top_actions_settled": True}
+        if state.get("capture_result") != "performed":
             return deferred
         ref = _ref_from_state(state)
         conversation_key = state.get("conversation_key")
@@ -809,6 +851,20 @@ class _UnreadActionNodes(_UnreadNodeBase):
         if ref is None or not isinstance(conversation_key, str):
             return {"stage": "top_entries", **_pause(
                 state, "conversation_identity_unavailable", "chat")}
+        if self._top_actions_settled(conversation_key):
+            # 五种顶部动作记录都已完成：不读帧、不调模型、不写缓存，直接进入回复。
+            # 记录事实来自业务库；后续回复节点没有 top_entry_result 消费者。
+            return {
+                "stage": "top_entries", "top_actions_settled": True,
+                "top_entry_result": {
+                    "evidence_ref": None, "page": state.get("page_kind"),
+                    "entries": {
+                        "resume": "requested", "wechat": "requested",
+                        "phone": "requested",
+                    },
+                    "source": "records",
+                },
+            }
         cached = self.r.get_top_entries(conversation_key)
         if isinstance(cached, dict):
             if cached.get("capture_key") == state.get("capture_key"):

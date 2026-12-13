@@ -277,6 +277,8 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
             "final_page": PageKind.CHAT.value,
             "candidate": None,
             "entry_mode": "fresh",
+            # 续接的是本会话断点；上一会话的顶部动作完成标记不得沿用。
+            "top_actions_settled": False,
         }
         self._update_checkpoint(
             "resume_captured",
@@ -367,6 +369,8 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
             "hr_decision_result": None,
             "top_entry_result": None,
             "top_entry_confirmed": False,
+            # 新会话：上一会话的顶部动作完成标记不得沿用。
+            "top_actions_settled": False,
             "inbound_keys": list(capture.get("inbound_keys") or []),
             "target_message_key": capture.get("target_message_key"),
             "conversation_attempts": int(state.get("conversation_attempts") or 0) + 1,

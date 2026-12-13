@@ -141,7 +141,8 @@ def build_unread_graph(runtime: _UnreadRuntime, checkpointer: Any) -> Any:
         "recover": "recover", "finalize": "finalize",
     })
     builder.add_conditional_edges("review_top_entries", _route_after_top_entries, {
-        "resume_action": "resume_action", "recover": "recover", "finalize": "finalize",
+        "resume_action": "resume_action", "reply": "reply",
+        "recover": "recover", "finalize": "finalize",
     })
     builder.add_conditional_edges("resume_action", lambda s: _route_after_action(s, "resume"), {
         "wechat_action": "wechat_action",

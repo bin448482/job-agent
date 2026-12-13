@@ -15,6 +15,15 @@ EXCHANGE_CONFIRM_TYPES = {
 }
 REPLY_INPUT_TYPE = "unread_reply_input"
 REPLY_SEND_TYPE = "unread_reply_send"
+# 同一会话的顶部动作记录：简历一次，微信/电话各一次入口与一次确认。
+# 只有这五种记录的最新状态全部为 performed 才算该会话的顶部动作已完成。
+TOP_ACTION_TYPES = (
+    "unread_resume",
+    "unread_wechat_entry",
+    "unread_wechat_confirm",
+    "unread_phone_entry",
+    "unread_phone_confirm",
+)
 ATTACHMENT_CONTACT_CONFIRMATION = "简历已经发您了，方便的话我们可以进一步沟通。"
 # 恢复旧发现时这些错误表示目标已无法唯一定位，属不可恢复：放弃该发现并继续新扫描，
 # 否则一次中断会让后续每一批都停在 resume_pending。
@@ -85,6 +94,8 @@ class UnreadGraphState(TypedDict, total=False):
     top_authorized: bool
     top_entry_result: dict[str, Any] | None
     top_entry_confirmed: bool
+    # 同一会话五种顶部动作记录已全部 performed 时直接进入文本回复，零帧零模型。
+    top_actions_settled: bool
     # 并行分支因无法纯本地复用采集帧而把顶部联合审核推迟给串行节点。
     top_entry_parallel_deferred: bool
     inbound_keys: list[str]

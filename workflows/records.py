@@ -667,6 +667,45 @@ def latest_root_graph_action(
     return None
 
 
+def latest_graph_action_states(
+    conn: sqlite3.Connection,
+    *,
+    workflow_id: str,
+    subject_type: str,
+    subject_key: str,
+) -> dict[str, str]:
+    """只读返回同一主体各图动作类型的最新可观察状态。
+
+    查询范围与 ``reserve_graph_action`` 的去重条件一致：同一 workflow、主体类型和
+    主体键，按写入顺序倒序读取；每个动作类型只取最新一行。坏 JSON、缺动作类型或
+    非字符串动作类型的行直接跳过，不猜测状态，也不写库或开事务。
+    """
+
+    workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
+    subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
+    if subject_type not in _GRAPH_ACTION_SUBJECT_TYPES:
+        raise RecordError("graph_action_subject_type_invalid")
+    rows = conn.execute(
+        """SELECT decision_value, action_result
+           FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = ? AND subject_type = ?
+             AND subject_key = ?
+           ORDER BY id DESC""",
+        (workflow_id, GRAPH_ACTION_DECISION, subject_type, subject_key),
+    ).fetchall()
+    states: dict[str, str] = {}
+    for row in rows:
+        try:
+            value = _decode_record_json(row["decision_value"])
+        except RecordError:
+            continue
+        action_type = value.get("action_type")
+        if not isinstance(action_type, str) or not action_type or action_type in states:
+            continue
+        states[action_type] = _graph_action_state(row["action_result"], row["decision_value"])
+    return states
+
+
 def unresolved_root_graph_action(
     conn: sqlite3.Connection,
     *,

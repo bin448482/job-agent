@@ -196,6 +196,9 @@ def _route_after_top_entries(state: UnreadGraphState) -> str:
         return "finalize"
     if state.get("recover_stage"):
         return "recover"
+    if state.get("top_actions_settled") is True:
+        # 五种顶部动作记录都已完成：跳过全部顶部节点，直接进入文本回复。
+        return "reply"
     if state.get("skip_conversation"):
         return "finish_conversation"
     return "resume_action"

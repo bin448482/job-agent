@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-13 顶部动作全部完成短路回归：新增 `UnreadTopActionsSettledTests` 5 方法，覆盖 `latest_graph_action_states` 跨 operation 取每个动作类型最新状态、旧 performed 被新 not_performed 取代及坏 JSON/缺字段/异主体行跳过；串行 `review_top_entries` 在五种记录全 performed 时零帧、零模型、不写缓存并返回 settled，`_route_after_top_entries` 路由 `reply`；并行分支只读采集 scratch 预取的 settled 标记且缺标记/False/未授权保持 deferred；`not_performed`、缺 `unread_wechat_confirm`、`unknown` 三种情况均不短路并回 `resume_action`；终态/恢复优先于 settled，真实图含 `review_top_entries→reply` 连边。既有 skip_top_actions、拒绝、回复授权测试未改并继续覆盖原分支。专项 180 方法、全量 652 方法（604 执行通过、48 既有缺语料 skip），仅合成内存库，未实机。
+
 2026-12-13 目标回复与收尾收敛回归：扩展 `test_material_merge_uses_database_keys_and_deduplicates_snapshot_rows`，新增同一目标键但已存类型为 card 的场景，要求补入行按键去重、目标键唯一；`UnreadResumeAbandonTests` 新增 1 方法，验证非暂停收尾只把本 operation 的 pending 发现记为 superseded，保留 unknown 与其他 operation 的 pending，并保守报 partial。未新增文件；仅合成内存 SQLite，未操作正式库/设备。
 
 2026-12-12 无公司职位层身份回归：扩展既有 `ConversationKeyTests.test_missing_company_observations_reuse_job_key_then_preview_fallback`（原预览哈希用例改名），覆盖无公司有职位时预览变化仍复用 `boss:jobcontact:`、不同职位区分、无职位时预览哈希兜底及旧 `boss:observed:` 按联系人+职位唯一复用；动作层 `test_boss_messages` 身份用例补职位层匹配与跨层预览回退、公司/职位冲突不回退。未新增测试方法或文件；仅合成内存库，未操作正式库/设备/模型。

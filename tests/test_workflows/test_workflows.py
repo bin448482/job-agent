@@ -2539,6 +2539,255 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         runtime.saved_decision.assert_not_called()
 
 
+class UnreadTopActionsSettledTests(unittest.TestCase):
+    """验证同一会话五种顶部动作全 performed 时跳过顶部分支，直接进入回复。"""
+
+    CONVERSATION_KEY = "boss:contact:synthetic-settled"
+    TOP_TYPES = (
+        "unread_resume", "unread_wechat_entry", "unread_wechat_confirm",
+        "unread_phone_entry", "unread_phone_confirm",
+    )
+
+    def _ctx(self, *operation_ids):
+        """建立内存业务库与对应的 unread_hr operation 记录。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            for operation_id in operation_ids:
+                insert_model(connection, OperationRecord(
+                    operation_id=operation_id,
+                    platform="boss",
+                    workflow_id=records.HR_WORKFLOW_ID,
+                    started_at="2026-12-13T00:00:00+08:00",
+                ))
+        return RunContext(
+            connection=connection, operation_id=operation_ids[0], max_seconds=60)
+
+    def _insert_action(
+        self, ctx, action_type, state, *, operation_id=None,
+        subject_type="conversation", subject_key=None, decision_value=None,
+    ):
+        """直接写入一行合成 graph_action 记录，避免预留动作的 OS 文件锁。"""
+
+        now = "2026-12-13T00:00:00+08:00"
+        key = subject_key or self.CONVERSATION_KEY
+        if decision_value is None:
+            decision_value = json.dumps({
+                "version": 1, "state": state, "action_type": action_type,
+                "subject_type": subject_type, "subject_key": key, "transitions": [],
+            })
+        insert_model(ctx.connection, WorkflowDecisionRecord(
+            operation_id=operation_id or ctx.operation_id,
+            workflow_id=records.HR_WORKFLOW_ID,
+            decision_type=records.GRAPH_ACTION_DECISION,
+            subject_type=subject_type,
+            subject_key=key,
+            decision_value=decision_value,
+            authorized=False,
+            authorization_source="none",
+            authorization_note="synthetic",
+            action_taken=state == "performed",
+            action_result=state,
+            created_at=now,
+            updated_at=now,
+        ))
+
+    def _settled_ctx(self, operation_id="op-settled", **overrides):
+        """按覆盖表写入五种顶部动作记录；值为 None 表示该类型缺失。"""
+
+        ctx = self._ctx(operation_id)
+        with transaction(ctx.connection):
+            for action_type in self.TOP_TYPES:
+                state = overrides.get(action_type, "performed")
+                if state is None:
+                    continue
+                self._insert_action(ctx, action_type, state, operation_id=operation_id)
+        return ctx
+
+    def _runtime(self, ctx, *, actions=None, visual=None):
+        """装配真实运行时并指向给定业务库连接。"""
+
+        runtime = _visual_runtime(actions=actions, visual=visual)
+        runtime.ctx = ctx
+        return runtime
+
+    def _state(self, **overrides):
+        """构造已采集且已授权顶部动作的合成图状态。"""
+
+        state = {
+            "capture_result": "performed",
+            "top_authorized": True,
+            "page_kind": "chat",
+            "capture_key": "cap-1",
+            "conversation_key": self.CONVERSATION_KEY,
+            "target": {"contact": "合成联系人", "company": "合成公司"},
+        }
+        state.update(overrides)
+        return state
+
+    def test_latest_graph_action_states_keeps_newest_per_action_type(self):
+        """跨 operation 只取每个动作类型的最新状态；坏 JSON/缺字段行跳过。"""
+
+        ctx = self._ctx("op-old", "op-new")
+        with transaction(ctx.connection):
+            self._insert_action(ctx, "unread_resume", "performed", operation_id="op-old")
+            self._insert_action(ctx, "unread_resume", "not_performed", operation_id="op-new")
+            self._insert_action(ctx, "unread_wechat_entry", "performed")
+            self._insert_action(
+                ctx, "unread_wechat_entry", "performed", decision_value="{not-json")
+            self._insert_action(
+                ctx, "unread_phone_entry", "performed",
+                decision_value=json.dumps({"version": 1, "state": "performed"}))
+            self._insert_action(ctx, "unread_resume", "performed", subject_type="message")
+            self._insert_action(ctx, "unread_resume", "performed", subject_key="other")
+
+        states = records.latest_graph_action_states(
+            ctx.connection,
+            workflow_id=records.HR_WORKFLOW_ID,
+            subject_type="conversation",
+            subject_key=self.CONVERSATION_KEY,
+        )
+
+        self.assertEqual(states, {
+            "unread_resume": "not_performed",
+            "unread_wechat_entry": "performed",
+        })
+        with self.assertRaises(records.RecordError):
+            records.latest_graph_action_states(
+                ctx.connection, workflow_id=records.HR_WORKFLOW_ID,
+                subject_type="operation", subject_key=self.CONVERSATION_KEY,
+            )
+
+    def test_settled_serial_review_returns_without_frame_or_model(self):
+        """五种记录全 performed：串行节点零帧零模型返回 settled 并路由到回复。"""
+
+        ctx = self._settled_ctx()
+        actions, calls = _no_device_actions()
+        visual = SimpleNamespace(
+            sequence=0,
+            load_frame=lambda *a, **k: self.fail("settled must not load frames"),
+            save=lambda *a, **k: self.fail("settled must not save evidence"),
+        )
+        node = unread_graph._UnreadGraphNodes(self._runtime(ctx, actions=actions, visual=visual))
+        state = self._state()
+
+        with patch.object(
+            unread_nodes_actions, "run_top_entry_review",
+            side_effect=AssertionError("settled must not call the model"),
+        ):
+            result = node.review_top_entries(state)
+            prefetch = node._decision_prefetch(
+                ctx, {"result": "needs_review",
+                      "conversation_key": self.CONVERSATION_KEY})
+            unauthorized = node.review_top_entries({**state, "top_authorized": False})
+
+        self.assertEqual(result, {
+            "stage": "top_entries",
+            "top_actions_settled": True,
+            "top_entry_result": {
+                "evidence_ref": None, "page": "chat",
+                "entries": {
+                    "resume": "requested", "wechat": "requested", "phone": "requested",
+                },
+                "source": "records",
+            },
+        })
+        self.assertEqual(unread_graph._route_after_top_entries({**state, **result}), "reply")
+        self.assertEqual(unread_graph._route_after_reply(result), "finish_conversation")
+        self.assertIs(prefetch["top_actions_settled"], True)
+        self.assertEqual(unauthorized, {"stage": "top_entries", "top_entry_result": None})
+        self.assertEqual(sum(calls.values()), 0)
+
+    def test_parallel_settled_prefetch_skips_frame_and_model(self):
+        """并行分支只读 scratch 标记；缺标记/False 或未授权保持原 deferred 行为。"""
+
+        actions, calls = _no_device_actions()
+
+        def missing_frame(*_a, **_k):
+            raise OSError("synthetic saved frame missing")
+
+        visual = SimpleNamespace(
+            sequence=0, load_frame=missing_frame, save=lambda *a, **k: "ref")
+        runtime = _visual_runtime(actions=actions, visual=visual)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = self._state(capture_frame_ref="frame-missing")
+
+        with patch.object(
+            unread_nodes_actions, "run_top_entry_review",
+            side_effect=AssertionError("settled must not call the model"),
+        ):
+            handle = runtime.put_scratch(
+                {"capture": {}, "decision_prefetch": {"top_actions_settled": True}})
+            settled = node.review_top_entries_parallel({**state, "capture_handle": handle})
+            unauthorized = node.review_top_entries_parallel(
+                {**state, "capture_handle": handle, "top_authorized": False})
+            deferred_results = []
+            for prefetch in (None, {"top_actions_settled": False}):
+                handle = runtime.put_scratch(
+                    {"capture": {}, "decision_prefetch": prefetch})
+                deferred_results.append(node.review_top_entries_parallel(
+                    {**state, "capture_handle": handle}))
+
+        self.assertEqual(settled, {"stage": "top_entries", "top_actions_settled": True})
+        self.assertTrue(unauthorized["top_entry_parallel_deferred"])
+        for deferred in deferred_results:
+            self.assertTrue(deferred["top_entry_parallel_deferred"])
+        self.assertEqual(sum(calls.values()), 0)
+
+    def test_non_terminal_action_records_keep_joint_review(self):
+        """not_performed、缺失确认记录与 unknown 都不算 settled，仍走联合审核。"""
+
+        scenarios = {
+            "not_performed": {"unread_resume": "not_performed"},
+            "missing_confirm": {"unread_wechat_confirm": None},
+            "unknown": {"unread_phone_entry": "unknown"},
+        }
+        for label, overrides in scenarios.items():
+            with self.subTest(label=label):
+                ctx = self._settled_ctx(f"op-{label}", **overrides)
+                actions, calls = _no_device_actions()
+                node = unread_graph._UnreadGraphNodes(
+                    self._runtime(ctx, actions=actions))
+                state = self._state()
+                with patch.object(
+                        node, "_reuse_or_capture_chat_frame", return_value=_fake_frame()), \
+                        patch.object(
+                            node, "_run_top_entry_review",
+                            return_value={"stage": "top_entries"}):
+                    result = node.review_top_entries(state)
+
+                self.assertNotIn("top_actions_settled", result)
+                self.assertEqual(
+                    unread_graph._route_after_top_entries({**state, **result}),
+                    "resume_action",
+                )
+                self.assertEqual(sum(calls.values()), 0)
+
+    def test_settled_route_keeps_terminal_recover_precedence_and_graph_edge(self):
+        """终态/恢复优先于 settled；显式 False 或旧检查点缺字段仍走首个动作。"""
+
+        settled = {"top_actions_settled": True}
+        self.assertEqual(
+            unread_graph._route_after_top_entries({**settled, "terminal": "paused"}),
+            "finalize",
+        )
+        self.assertEqual(
+            unread_graph._route_after_top_entries(
+                {**settled, "recover_stage": "review_top_entries"}),
+            "recover",
+        )
+        self.assertEqual(unread_graph._route_after_top_entries(settled), "reply")
+        for state in ({"top_actions_settled": False}, {}):
+            with self.subTest(state=state):
+                self.assertEqual(
+                    unread_graph._route_after_top_entries(state), "resume_action")
+
+        graph = unread_graph.build_unread_graph(_visual_runtime(), None)
+        edges = {(edge.source, edge.target) for edge in graph.get_graph().edges}
+        self.assertIn(("review_top_entries", "reply"), edges)
+
+
 class _FakeRejectedRuntime:
     """明确拒绝删除节点的最小假运行时：提供计数、动作、恢复与断点替身。"""
 
@@ -3877,11 +4126,13 @@ class UnreadReplyEntryTests(unittest.TestCase):
                         recover_stage="open_capture", recover_reason="timeout",
                         recover_expected_page="chat", recover_target_stage="open_capture",
                         recover_device_failure={"stage": "open_capture", "reason": "timeout"},
+                        top_actions_settled=True,
                     )
                 with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
                     state.update(node.open_capture(state))
 
                 self.assertEqual(state["capture_result"], "performed")
+                self.assertIs(state["top_actions_settled"], False)
                 self.assertEqual(unread_graph._route_after_capture(state), [
                     "review_context_frame", "infer_hr_intent", "review_top_entries_parallel",
                 ])
