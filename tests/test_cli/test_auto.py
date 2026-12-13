@@ -11,7 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-from cli.commands.auto import _classify_result, _is_night, _CliExecutor
+from cli.commands.auto import _classify_result, _is_night, _night_state, _CliExecutor
 from database.models import now_local
 from database.queries import open_db
 from tests.test_cli._runner import run_cli_isolated
@@ -416,6 +416,21 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertTrue(_is_night(dt_time(23, 0), dt_time(22, 0), dt_time(8, 0)))
         self.assertTrue(_is_night(dt_time(7, 0), dt_time(22, 0), dt_time(8, 0)))
         self.assertFalse(_is_night(dt_time(12, 0), dt_time(22, 0), dt_time(8, 0)))
+
+    def test_night_only_disables_new_jobs(self) -> None:
+        """夜间只停新职位额度，未读与清理保持可用。"""
+
+        state = SchedulerState(
+            device_available=True, unread_pending=3,
+            new_jobs_quota_remaining=5, cleanup_due=True,
+        )
+        night = _night_state(state, dt_time(23, 0), dt_time(22, 0), dt_time(8, 0))
+        self.assertEqual(night.unread_pending, 3)
+        self.assertEqual(night.new_jobs_quota_remaining, 0)
+        self.assertTrue(night.cleanup_due)
+        day = _night_state(state, dt_time(12, 0), dt_time(22, 0), dt_time(8, 0))
+        self.assertEqual(day.unread_pending, 3)
+        self.assertEqual(day.new_jobs_quota_remaining, 5)
 
     def test_cli_executor_builds_explicit_commands(self) -> None:
         """执行器显式传授权开关，清理区分 dry-run/delete。"""

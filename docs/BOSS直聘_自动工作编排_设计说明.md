@@ -23,7 +23,7 @@
 
 - `workflows/auto_scheduler.py`：纯策略 `plan_next(state)`，输入设备可用性、未读积压、职位额度/冷却、清理到期和停机原因，输出 `unread_messages | new_jobs | cleanup | idle`。
 - `workflows/auto_supervisor.py`：离线循环骨架 `run_supervisor(...)`，注入执行器和状态提供器；unknown 隔离动作并切换只读，设备断开停止，冷却/idle 等待；不访问设备或数据库。
-- `cli/commands/auto.py` 的 `auto run`：手动启动一次，串行调用现有 `unread-messages` / `new-jobs` / `cleanup` CLI，解析单行 JSON；显式传未读授权，夜间只清理/只读，unknown 后只继续 cleanup dry-run。代码已实现，未实机。
+- `cli/commands/auto.py` 的 `auto run`：手动启动一次，串行调用现有 `unread-messages` / `new-jobs` / `cleanup` CLI，解析单行 JSON；显式传未读授权，夜间只停新职位打招呼（未读回复与清理继续），unknown 后只继续 cleanup dry-run。代码已实现，未实机。
 - `cli/commands/auto.py`：`python -m cli auto plan` 只读读取现有七表额度和最近清理时间，可选只读 `adb devices`，输出单行 JSON。不执行任务、不登记 operation、不取设备锁。
 - 调度状态中的 `unread_pending` 由调用方提供；`auto plan` 不做设备扫描，因此不会自行发现未读。
 
@@ -126,6 +126,6 @@ loop:
 
 1. 自动模式允许全部动作，包括清理删除；真实执行仍需单独实机验收。
 2. `unknown` 或可能副作用：隔离该动作，切换只读，只继续 cleanup dry-run；失败动作不重试。用户已接受离开 unknown 现场的风险，工作流仍保存证据/检查点。
-3. 夜间只清理/只读，不打招呼、不回复。
+3. 夜间只停新职位打招呼；未读回复与清理照常执行。
 4. supervisor 手动启动一次，跑完、掉线或达到上限即退出；不常驻等待重连。
 5. 未读积压按空闲每 15 分钟刷新；启动和每次 unread 完成后也刷新。刷新会占用设备时间。

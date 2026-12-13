@@ -19,7 +19,9 @@ from pathlib import Path
 
 from actions.device import DeviceError, DeviceState, list_devices
 from config import ConfigError, load_settings
-from workflows.auto_scheduler import plan_next, state_dict, state_from_records
+from workflows.auto_scheduler import (
+    SchedulerState, plan_next, state_dict, state_from_records,
+)
 from workflows.auto_supervisor import (
     ExecutionRequest,
     ExecutionResult,
@@ -286,6 +288,16 @@ def _is_night(now: dt_time, start: dt_time, end: dt_time) -> bool:
     return now >= start or now < end
 
 
+def _night_state(
+    state: SchedulerState, now: dt_time, start: dt_time, end: dt_time,
+) -> SchedulerState:
+    """夜间只停新职位打招呼；未读回复与清理保持原状态。"""
+
+    if _is_night(now, start, end):
+        return replace(state, new_jobs_quota_remaining=0)
+    return state
+
+
 def _write_journal(settings, payload: dict) -> bool:
     """把脱敏步骤写入本机忽略目录；失败不影响业务结果。"""
 
@@ -361,9 +373,7 @@ def _run_command(args: argparse.Namespace) -> int:
         finally:
             conn.close()
         now = datetime.now().astimezone().time()
-        if _is_night(now, night_start, night_end):
-            state = replace(state, unread_pending=0, new_jobs_quota_remaining=0)
-        return state
+        return _night_state(state, now, night_start, night_end)
 
     try:
         summary = run_supervisor(
