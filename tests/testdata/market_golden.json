@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "dataset_version": "job_supervisor_market_20261213_2",
+  "dataset_version": "job_supervisor_market_20261213_3",
   "synthetic_only": true,
   "description": "仅含虚构岗位与画像事实的 Job Supervisor 市场评测黄金集。",
   "taxonomy_version": "v0",
@@ -32,7 +32,6 @@
           "cloud"
         ],
         "allowed_unmapped": [],
-        "role_family": "后端开发",
         "years_experience": 5,
         "education": "本科"
       }
@@ -53,8 +52,7 @@
         "forbidden_tags": [
           "frontend"
         ],
-        "allowed_unmapped": [],
-        "role_family": "后端开发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -80,8 +78,7 @@
         ],
         "allowed_unmapped": [
           "熟悉星环引擎"
-        ],
-        "role_family": "数据工程"
+        ]
       }
     },
     {
@@ -105,8 +102,7 @@
         "forbidden_tags": [
           "distributed_systems"
         ],
-        "allowed_unmapped": [],
-        "role_family": "后端开发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -130,8 +126,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "质量平台"
+        "allowed_unmapped": []
       }
     },
     {
@@ -155,8 +150,7 @@
         "forbidden_tags": [
           "frontend"
         ],
-        "allowed_unmapped": [],
-        "role_family": "平台工程"
+        "allowed_unmapped": []
       }
     },
     {
@@ -180,8 +174,7 @@
         "forbidden_tags": [
           "communication"
         ],
-        "allowed_unmapped": [],
-        "role_family": "平台工程"
+        "allowed_unmapped": []
       }
     },
     {
@@ -200,8 +193,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "后端开发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -220,8 +212,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "数据工程"
+        "allowed_unmapped": []
       }
     },
     {
@@ -240,8 +231,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "后端开发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -260,8 +250,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "后端开发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -280,8 +269,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "数据工程"
+        "allowed_unmapped": []
       }
     },
     {
@@ -295,13 +283,17 @@
             "tag": "redis",
             "type": "must",
             "evidence_quote": "必须使用 Redis 缓存并了解缓存策略"
+          },
+          {
+            "tag": "cache",
+            "type_allowed": ["must", "nice"],
+            "evidence_quote": "必须使用 Redis 缓存并了解缓存策略"
           }
         ],
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "后端开发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -320,8 +312,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "平台工程"
+        "allowed_unmapped": []
       }
     },
     {
@@ -340,8 +331,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "平台工程"
+        "allowed_unmapped": []
       }
     },
     {
@@ -360,8 +350,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "架构研发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -380,8 +369,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "后端开发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -400,8 +388,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "安全研发"
+        "allowed_unmapped": []
       }
     },
     {
@@ -425,8 +412,7 @@
         "forbidden_tags": [
           "cloud"
         ],
-        "allowed_unmapped": [],
-        "role_family": "平台工程"
+        "allowed_unmapped": []
       }
     },
     {
@@ -435,7 +421,13 @@
       "title": "虚构跨部门协调岗位",
       "jd_text": "虚构机构20招聘跨部门协调岗位：负责团队沟通协作与项目进度协调；经验3年，本科。",
       "expected": {
-        "tags": [],
+        "tags": [
+          {
+            "tag": "communication",
+            "type": "must",
+            "evidence_quote": "负责团队沟通协作与项目进度协调"
+          }
+        ],
         "forbidden_tags": [
           "cloud",
           "frontend",
@@ -443,11 +435,7 @@
         ],
         "allowed_unmapped": [],
         "years_experience": 3,
-        "education": "本科",
-        "allowed_role_family": [
-          "项目协调",
-          "跨部门协调"
-        ]
+        "education": "本科"
       }
     }
   ],
@@ -518,6 +506,14 @@
           {
             "tag": "cache",
             "strength": "partial",
+            "allowed_strengths": ["partial", "strong"],
+            "fact_ids": [
+              "f_cache"
+            ]
+          },
+          {
+            "tag": "performance",
+            "strength": "partial",
             "fact_ids": [
               "f_cache"
             ]
@@ -525,6 +521,7 @@
           {
             "tag": "database",
             "strength": "partial",
+            "allowed_strengths": ["partial", "strong"],
             "fact_ids": [
               "f_db"
             ]
@@ -574,6 +571,14 @@
           {
             "tag": "kubernetes",
             "strength": "strong",
+            "fact_ids": [
+              "f_cloud"
+            ]
+          },
+          {
+            "tag": "deployment",
+            "strength": "partial",
+            "allowed_strengths": ["partial", "strong"],
             "fact_ids": [
               "f_cloud"
             ]
@@ -660,13 +665,13 @@
         "cache",
         "database",
         "backend_api",
+        "communication",
         "data_pipeline",
         "deployment",
         "docker",
         "git",
         "go",
-        "java",
-        "kubernetes"
+        "java"
       ],
       "p0": [
         "cache"

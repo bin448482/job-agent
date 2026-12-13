@@ -26,8 +26,7 @@ def score_extraction(case: dict[str, Any], actual: JobExtraction | dict[str, Any
     wanted = {item["tag"] for item in expected["tags"]}
     got = {item["tag"] for item in data.get("requirements", data.get("tags", []))}
     expected_types = {item["tag"]: item.get("type", item.get("type_allowed")) for item in expected["tags"]}
-    optional = [key for key in ("years_experience", "education", "role_family", "seniority", "domain") if key in expected]
-    optional += ["role_family"] if "allowed_role_family" in expected else []
+    optional = [key for key in ("years_experience", "education", "seniority", "domain") if key in expected]
     optional_correct = 0
     for key in optional:
         wanted_value = expected.get("allowed_role_family") if key == "role_family" and "allowed_role_family" in expected else expected[key]

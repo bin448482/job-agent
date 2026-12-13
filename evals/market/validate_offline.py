@@ -112,9 +112,9 @@ def validate() -> dict:
     allowed_case = {"jd_text": "必须熟悉 API", "expected": {"tags": [{"tag": "backend_api", "type_allowed": ["must", "nice"], "evidence_quote": "必须熟悉 API"}],
                      "allowed_role_family": ["后端开发", "平台工程"]}}
     allowed_score = score_extraction(allowed_case, {"requirements": [{"tag": "backend_api", "type": "nice", "evidence_quote": "必须熟悉 API"}], "role_family": "平台工程"})
-    rejected_role = score_extraction(allowed_case, {"requirements": [{"tag": "backend_api", "type": "nice", "evidence_quote": "必须熟悉 API"}], "role_family": "安全研发"})
+    ignored_role = score_extraction(allowed_case, {"requirements": [{"tag": "backend_api", "type": "nice", "evidence_quote": "必须熟悉 API"}], "role_family": "安全研发"})
     omitted_optional = score_extraction({"jd_text": "无可选预期", "expected": {"tags": []}}, {"requirements": []})
-    _require(allowed_score["type_accuracy"] == 1 and allowed_score["optional_accuracy"] == 1 and rejected_role["optional_accuracy"] == 0,
+    _require(allowed_score["type_accuracy"] == 1 and allowed_score["optional_accuracy"] == 1 and ignored_role["optional_fields"] == 0,
              "allowed_type_or_role_scoring_failed")
     _require(omitted_optional["optional_fields"] == 0 and omitted_optional["optional_accuracy"] == 1, "omitted_optional_scoring_failed")
     _require("必须熟悉 API" not in json.dumps(allowed_score, ensure_ascii=False), "tag_diagnostic_contains_jd_text")

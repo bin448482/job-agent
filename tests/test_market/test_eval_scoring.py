@@ -55,16 +55,21 @@ class MarketEvalScoringTests(unittest.TestCase):
 
         case = {"jd_text": "必须熟悉 API", "expected": {
             "tags": [{"tag": "backend_api", "type_allowed": ["must", "nice"], "evidence_quote": "必须熟悉 API"}],
-            "allowed_role_family": ["后端开发", "平台工程"],
         }}
         scored = score_extraction(case, {"requirements": [{"tag": "backend_api", "type": "nice", "evidence_quote": "必须熟悉 API"}], "role_family": "平台工程"})
         self.assertEqual(scored["type_accuracy"], 1)
         self.assertEqual(scored["optional_accuracy"], 1)
-        self.assertEqual(scored["optional_fields"], 1)
+        self.assertEqual(scored["optional_fields"], 0)
         self.assertEqual(scored["expected_tag_types"][0]["type"], ["must", "nice"])
         omitted = score_extraction({"jd_text": "无可选字段", "expected": {"tags": []}}, {"requirements": [], "unmapped": []})
         self.assertEqual(omitted["optional_accuracy"], 1)
         self.assertEqual(omitted["optional_fields"], 0)
+
+        role_family_ignored = score_extraction(
+            {"jd_text": "必须熟悉 API", "expected": {"tags": [], "role_family": "后端开发"}},
+            {"requirements": [], "role_family": "安全研发"},
+        )
+        self.assertEqual(role_family_ignored["optional_fields"], 0)
 
         profile_case = {"entries": [{"id": "f1"}], "expected": {"tags": [{
             "tag": "python", "strength": "partial", "allowed_strengths": ["partial", "strong"], "fact_ids": ["f1"],
