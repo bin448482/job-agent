@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -148,6 +149,22 @@ def extraction_cache_key(job_id: int, digest: str, taxonomy_version: str) -> str
     """组合职位、JD 内容哈希和词表版本生成可复现缓存键。"""
 
     return f"job:{job_id}:{digest}:{taxonomy_version}"
+
+
+def profile_tag_map_cache_key(profile_revision: int, taxonomy_version: str, entries: Any) -> str:
+    """按画像版本、词表版本及事实内容生成确定性的映射缓存键。"""
+
+    normalized = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            value = entry
+        else:
+            value = {name: getattr(entry, name) for name in ("id", "section", "topic", "text", "kind", "order")}
+        normalized.append({name: value.get(name) for name in ("id", "section", "topic", "text", "kind", "order")})
+    normalized.sort(key=lambda item: item["id"])
+    encoded = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    digest = hashlib.sha256(encoded).hexdigest()
+    return f"profile:{profile_revision}:{taxonomy_version}:sha256:{digest}"
 
 
 def _normalize_whitespace(text: str) -> str:
@@ -317,5 +334,6 @@ def map_profile_tags(
 __all__ = [
     "JobExtraction", "JobExtractionOutput", "JobExtractionResult", "MarketRequirementOutput",
     "ProfileTag", "ProfileTagMap", "ProfileTagMapOutput", "ProfileTagMapResult",
-    "ProfileTagOutput", "extract_job_requirements", "extraction_cache_key", "jd_hash", "map_profile_tags",
+    "ProfileTagOutput", "extract_job_requirements", "extraction_cache_key", "jd_hash",
+    "map_profile_tags", "profile_tag_map_cache_key",
 ]

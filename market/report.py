@@ -53,6 +53,7 @@ def render_market_report(
     *,
     top_n: int = 15,
     fact_topics: Mapping[str, str] | None = None,
+    mapping_source: str = "fresh",
 ) -> str:
     """将语料、聚合结果及缺口矩阵渲染为稳定的 0–8 节市场报告。"""
 
@@ -68,6 +69,7 @@ def render_market_report(
     error_codes = extraction.get("error_codes", ())
     lines = ["# 样本池岗位需求与个人差距报告", "", "## 0. 样本说明",
              f"- 样本池：{_escape(_filters(corpus))}",
+             f"- 画像映射：{'缓存命中' if mapping_source == 'cache' else '本次生成'}；profile revision {profile_tags.profile_revision}；词表 {profile_tags.taxonomy_version}",
              f"- 条数：采集 {corpus.jobs_total}，语料使用 {corpus.jobs_used}，抽取成功 {succeeded}，抽取失败 {failed_jobs}，空文本 {corpus.jobs_empty_text}，去重 {corpus.duplicates_removed}",
              f"- 占比口径：标签占比分母为语料使用数 {corpus.jobs_used}；抽取失败条目不计入标签出现次数，但仍保留在语料分母中。",
              "- 抽取失败错误码：" + (_escape("、".join(error_codes)) if error_codes else "无"),

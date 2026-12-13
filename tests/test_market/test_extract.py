@@ -8,6 +8,7 @@ import unittest
 from config.settings import Settings
 from llm.market_extract import (
     extract_job_requirements, extraction_cache_key, jd_hash, map_profile_tags,
+    profile_tag_map_cache_key,
 )
 from llm.resume_data import ResumeEntry
 from market.taxonomy import Taxonomy
@@ -67,6 +68,20 @@ class MarketExtractTests(unittest.TestCase):
         self.assertEqual(jd_hash("虚构 JD"), jd_hash("虚构 JD"))
         self.assertNotEqual(jd_hash("虚构 JD"), jd_hash("虚构 JD "))
         self.assertEqual(extraction_cache_key(3, jd_hash("x"), "v0"), extraction_cache_key(3, jd_hash("x"), "v0"))
+
+    def test_profile_map_cache_key_tracks_versions_and_entry_content(self) -> None:
+        """画像映射键不受输入顺序影响，但画像内容和版本变化会失效。"""
+        entries = [
+            {"id": "b", "section": "project", "topic": "虚构 B", "text": "文本 B", "kind": "fact", "order": 1},
+            {"id": "a", "section": "skill", "topic": "虚构 A", "text": "文本 A", "kind": "fact", "order": 0},
+        ]
+        key = profile_tag_map_cache_key(5, "v0", entries)
+        self.assertEqual(key, profile_tag_map_cache_key(5, "v0", list(reversed(entries))))
+        changed_text = [dict(item) for item in entries]
+        changed_text[0]["text"] = "改动文本"
+        self.assertNotEqual(key, profile_tag_map_cache_key(5, "v0", changed_text))
+        self.assertNotEqual(key, profile_tag_map_cache_key(6, "v0", entries))
+        self.assertNotEqual(key, profile_tag_map_cache_key(5, "v1", entries))
 
     def test_empty_jd_and_invalid_model_shape_return_stable_codes(self) -> None:
         """空 JD 不请求模型，结构无效返回稳定抽取错误码。"""

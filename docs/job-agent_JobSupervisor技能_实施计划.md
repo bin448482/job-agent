@@ -2,13 +2,13 @@
 
 ## 文档状态
 
-- 状态：T1–T4 已离线实施，市场分析缓存提前持久化、画像映射一次有界重试及报告可读性修复已完成；词表 v0 待用户确认、未实机验收。
+- 状态：T1–T4 已离线实施，市场分析抽取缓存提前持久化、画像映射内容寻址缓存与独立刷新入口、画像映射一次有界重试及报告来源标注已完成；词表 v0 待用户确认、未实机验收。
 - 本版已按“样本池市场分析”重写，默认入口不再是单 JD 对比。
 - 审核重点：**程序（确定性）与 LLM（语义）的处理边界**。
 - 本文不读取真实画像、真实业务库或真实聊天；不调用真实模型；不操作设备。
 - 本文中的岗位、候选人、技能和数字示例均为虚构。
-- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；离线合成验证不代表真实样本池或模型实机验收。
-- 抽取缓存现在在画像映射前原子写入，画像映射对无效结果和可恢复 LLM 请求错误最多重试一次；薪资统计仍未启用，趋势仍受自然月与样本门槛限制。
+- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
+- JD 抽取缓存与画像映射缓存分别由 `--refresh-extractions`、`--refresh-profile-map` 控制；映射成功后立即原子写入 `data/market/cache/profile_tags.jsonl`，失败不覆盖旧缓存。画像映射对无效结果和可恢复 LLM 请求错误最多重试一次；薪资统计仍未启用，趋势仍受自然月与样本门槛限制。
 
 ## 一、产品定位
 
@@ -478,6 +478,7 @@ python -m cli market analyze \
   [--max-jobs N] \
   [--out DIR] \
   [--refresh-extractions] \
+  [--refresh-profile-map] \
   [--probe-llm]
 ```
 
@@ -486,7 +487,7 @@ python -m cli market analyze \
 - `--title-contains` 可重复，多个关键词取并集。
 - `--since` 默认近 90 天；`--until` 默认当前时间。
 - `--probe-llm` 可选，发送固定合成探针；默认不发送。
-- 输出单行 JSON：`status`、`report`、`corpus`、`stats`、`error_codes`。
+- stdout 单行 JSON 增加 `profile_map_source`、`profile_revision`、`taxonomy_version`，不回显画像内容或映射正文；市场报告样本说明列出映射来源和版本。
 - 退出码：0 成功；2 参数/配置错误；1 语料、LLM、校验或写入失败。
 
 ### 9.2 正常路径

@@ -15,6 +15,11 @@ class TestArgumentParser(unittest.TestCase):
     def setUp(self):
         self.parser = _make_parser()
 
+    def test_market_analyze_accepts_profile_map_refresh(self):
+        """market analyze 暴露画像映射缓存刷新选项。"""
+        args = self.parser.parse_args(["market", "analyze", "--refresh-profile-map"])
+        self.assertTrue(args.refresh_profile_map)
+
     def test_doctor_command_default(self):
         """测试 doctor 命令默认参数。"""
         args = self.parser.parse_args(["doctor"])
