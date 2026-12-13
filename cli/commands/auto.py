@@ -1,17 +1,35 @@
-"""自动工作调度只读入口：计算下一步动作，不执行设备或业务副作用。"""
+"""自动工作调度入口：只读计划与手动启动一次的 supervisor 执行。
+
+`auto plan` 只读计算下一步；`auto run` 串行调用现有 CLI 工作流，unknown/可能
+副作用隔离该动作并切换只读（仅 cleanup dry-run）。两者都不复制工作流业务逻辑。
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
-from dataclasses import replace
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import asdict, replace
+from datetime import datetime, time as dt_time
 from pathlib import Path
 
 from actions.device import DeviceError, DeviceState, list_devices
 from config import ConfigError, load_settings
 from workflows.auto_scheduler import plan_next, state_dict, state_from_records
+from workflows.auto_supervisor import (
+    ExecutionRequest,
+    ExecutionResult,
+    SupervisorMemory,
+    run_supervisor,
+)
 
 from .._output import emit_json
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _readonly_conn(path: Path) -> sqlite3.Connection:
@@ -60,8 +78,8 @@ def _print_text(payload: dict) -> int:
     return 0
 
 
-def auto_command(args: argparse.Namespace) -> int:
-    """执行 `auto plan`：读取状态并输出下一步建议，不执行任何任务。"""
+def _plan_command(args: argparse.Namespace) -> int:
+    """执行 `auto plan`：读取状态并输出下一步建议，不执行任务。"""
 
     try:
         settings = load_settings()
@@ -125,6 +143,265 @@ def auto_command(args: argparse.Namespace) -> int:
     if getattr(args, "format", "json") == "text":
         return _print_text(payload)
     return emit_json(payload, 0)
+
+
+def _parse_payload(stdout: str) -> dict | None:
+    """从 CLI 输出中取最后一条可解析 JSON；失败返回 None。"""
+
+    for line in reversed([line for line in stdout.splitlines() if line.strip()]):
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        return value if isinstance(value, dict) else None
+    return None
+
+
+def _classify_result(action: str, returncode: int, payload: dict) -> ExecutionResult:
+    """把 CLI 单行 JSON 归为成功、blocked、掉线或 unknown。
+
+    unknown/paused/failed 保守视为可能副作用，交由 supervisor 隔离并切只读；
+    设备忙/掉线不隔离，避免把可恢复的设备状态误当成业务 unknown。
+    """
+
+    status = str(payload.get("status") or "unknown")
+    reason = str(payload.get("reason") or "")
+    counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
+    if status == "blocked" or reason == "device_busy":
+        return ExecutionResult(action, "blocked", reason or "device_busy")
+    if reason.startswith("device_") or reason in {
+        "device_disconnected", "device_offline", "device_unauthorized",
+    }:
+        return ExecutionResult(action, "device_disconnected", reason or "device_disconnected")
+    if action == "unread_messages":
+        unknown = status == "unknown" or any(
+            isinstance(value, (int, float)) and value > 0 and key.endswith("_unknown")
+            for key, value in counts.items()
+        )
+        if unknown or status in {"paused", "failed"}:
+            return ExecutionResult(action, "unknown", reason or status, True)
+    elif action == "new_jobs":
+        if status in {"unknown", "paused", "failed"}:
+            return ExecutionResult(action, "unknown", reason or status, True)
+    elif action == "cleanup":
+        unknown_count = payload.get("unknown")
+        if (
+            status in {"unknown", "failed", "stopped"}
+            or (isinstance(unknown_count, (int, float)) and unknown_count > 0)
+            or payload.get("audit_failed")
+        ):
+            return ExecutionResult(action, "unknown", reason or status, True)
+    if returncode not in (0, 1) and status not in {"completed", "partial", "skipped"}:
+        return ExecutionResult(action, "unknown", reason or f"exit_{returncode}", True)
+    return ExecutionResult(action, status, reason or None)
+
+
+def _run_subprocess(command: list[str], timeout_s: float) -> subprocess.CompletedProcess:
+    """从仓库根目录运行 CLI，保留单行 JSON 合同。"""
+
+    return subprocess.run(
+        command,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=timeout_s,
+        check=False,
+    )
+
+
+class _CliExecutor:
+    """把 supervisor 动作转成现有 CLI 调用；不复制业务顺序。"""
+
+    def __init__(
+        self,
+        *,
+        serial: str,
+        db_path: Path,
+        timeout_s: int,
+        runner=_run_subprocess,
+    ) -> None:
+        self.serial = serial
+        self.db_path = db_path
+        self.timeout_s = timeout_s
+        self.runner = runner
+
+    def _command(self, request: ExecutionRequest) -> list[str]:
+        """构造对应工作流的单行 JSON 命令；授权开关显式传入。"""
+
+        base = [sys.executable, "-m", "cli", "workflow"]
+        if request.action == "unread_messages":
+            return base + [
+                "unread-messages", "--serial", self.serial,
+                "--max-seconds", str(self.timeout_s),
+                "--authorize-replies", "--authorize-resume",
+                "--authorize-wechat", "--authorize-phone",
+                "--authorize-delete-rejected",
+            ]
+        if request.action == "new_jobs":
+            return base + [
+                "new-jobs", "--serial", self.serial,
+                "--max-seconds", str(self.timeout_s),
+            ]
+        if request.action == "cleanup":
+            mode = "--dry-run" if request.dry_run else "--delete"
+            return base + [
+                "cleanup", "--serial", self.serial, mode,
+                "--max-seconds", str(self.timeout_s),
+            ]
+        raise ValueError("unsupported action")
+
+    def run(self, request: ExecutionRequest) -> ExecutionResult:
+        """执行一个动作并归类结果；超时按 unknown 处理。"""
+
+        command = self._command(request)
+        try:
+            completed = self.runner(command, self.timeout_s + 60)
+        except subprocess.TimeoutExpired:
+            return ExecutionResult(request.action, "unknown", "timeout", True)
+        except OSError as error:
+            return ExecutionResult(request.action, "failed", type(error).__name__)
+        payload = _parse_payload(completed.stdout)
+        if payload is None:
+            return ExecutionResult(
+                request.action, "unknown", "unparsable_output", True,
+            )
+        return _classify_result(request.action, completed.returncode, payload)
+
+
+def _parse_hhmm(value: str) -> dt_time:
+    """解析 HH:MM；非法值抛 ValueError。"""
+
+    hour, minute = value.split(":", 1)
+    return dt_time(int(hour), int(minute))
+
+
+def _is_night(now: dt_time, start: dt_time, end: dt_time) -> bool:
+    """判断当前时刻是否在夜间窗口内；支持跨午夜。"""
+
+    if start == end:
+        return False
+    if start < end:
+        return start <= now < end
+    return now >= start or now < end
+
+
+def _write_journal(settings, payload: dict) -> bool:
+    """把脱敏步骤写入本机忽略目录；失败不影响业务结果。"""
+
+    try:
+        directory = Path(settings.trace_log_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"auto-supervisor-{uuid.uuid4().hex}.jsonl"
+        with path.open("w", encoding="utf-8") as handle:
+            for step in payload.get("steps", []):
+                handle.write(json.dumps(step, ensure_ascii=False) + "\n")
+            handle.write(json.dumps(
+                {key: payload[key] for key in ("status", "stopped_reason", "quarantined", "done_actions", "read_only", "dry_run", "night")},
+                ensure_ascii=False,
+            ) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def _run_command(args: argparse.Namespace) -> int:
+    """执行 `auto run`：手动启动一次，按优先级串行调用现有工作流。"""
+
+    max_actions = getattr(args, "max_actions", 20)
+    max_idle_waits = getattr(args, "max_idle_waits", 4)
+    workflow_timeout_s = getattr(args, "workflow_timeout_s", 600)
+    unread_refresh_s = getattr(args, "unread_refresh_s", 900)
+    if max_actions <= 0 or max_idle_waits < 0 or workflow_timeout_s <= 0 or unread_refresh_s < 0:
+        return _error("run_parameters_invalid")
+    try:
+        night_start = _parse_hhmm(getattr(args, "night_start", "22:00"))
+        night_end = _parse_hhmm(getattr(args, "night_end", "08:00"))
+    except (TypeError, ValueError):
+        return _error("night_window_invalid")
+
+    serial = (getattr(args, "serial", None) or "").strip()
+    if not serial:
+        return _error("serial_required")
+    try:
+        settings = load_settings()
+    except ConfigError as error:
+        return _error("config_error", str(error))
+    db_path = Path(settings.db_path)
+    if not db_path.exists():
+        return _error("db_unavailable")
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    executor = _CliExecutor(
+        serial=serial, db_path=db_path, timeout_s=workflow_timeout_s,
+    )
+    memory = SupervisorMemory(
+        unread_pending=0 if dry_run else 1,
+        unread_refresh_s=unread_refresh_s,
+        read_only=dry_run,
+    )
+
+    def state_provider(mem: SupervisorMemory):
+        """读取设备状态和现有七表额度/冷却/清理到期，不写库。"""
+
+        try:
+            device_state = _device_state(serial, settings)
+            available = device_state == DeviceState.READY
+        except DeviceError:
+            available = False
+        conn = _readonly_conn(db_path)
+        try:
+            state = state_from_records(
+                conn,
+                device_available=available,
+                unread_pending=mem.unread_pending,
+                daily_limit=settings.daily_job_limit,
+                cooldown_minutes=settings.job_cooldown_minutes,
+            )
+        finally:
+            conn.close()
+        now = datetime.now().astimezone().time()
+        if _is_night(now, night_start, night_end):
+            state = replace(state, unread_pending=0, new_jobs_quota_remaining=0)
+        return state
+
+    try:
+        summary = run_supervisor(
+            state_provider=state_provider,
+            executor=executor,
+            memory=memory,
+            max_actions=max_actions,
+            max_idle_waits=max_idle_waits,
+            clock=time.time,
+            sleep=time.sleep,
+        )
+    except (sqlite3.Error, OSError):
+        return _error("db_query_failed")
+
+    payload = {
+        "workflow": "auto_run",
+        "status": "halted" if summary.quarantined else "completed",
+        "stopped_reason": summary.stopped_reason,
+        "steps": [asdict(step) for step in summary.steps],
+        "quarantined": sorted(summary.quarantined),
+        "done_actions": sorted(summary.done_actions),
+        "read_only": summary.read_only,
+        "dry_run": dry_run,
+        "night": _is_night(datetime.now().astimezone().time(), night_start, night_end),
+    }
+    payload["journal_written"] = _write_journal(settings, payload)
+    return emit_json(payload, 1 if summary.quarantined else 0)
+
+
+def auto_command(args: argparse.Namespace) -> int:
+    """分派 `auto plan` 与 `auto run`。"""
+
+    subcommand = getattr(args, "subcommand", "plan")
+    if subcommand == "plan":
+        return _plan_command(args)
+    if subcommand == "run":
+        return _run_command(args)
+    return _error("unsupported_subcommand")
 
 
 __all__ = ["auto_command"]

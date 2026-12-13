@@ -67,24 +67,38 @@ class SchedulerDecision:
     halted_reason: str | None = None
 
 
-def plan_next(state: SchedulerState) -> SchedulerDecision:
+def plan_next(
+    state: SchedulerState,
+    *,
+    skip: frozenset[str] = frozenset(),
+    read_only: bool = False,
+) -> SchedulerDecision:
     """按严格优先级和 work-conserving 规则选择下一类任务。
 
     unknown 停机状态优先；设备不可用时不选择任务。设备可用且未读积压时总是先
     处理未读；未读为空后才考虑新职位，新职位不可用（额度或冷却）时用清理填空。
+    ``skip`` 用于隔离已失败动作；``read_only`` 只允许 cleanup（由调用方以 dry-run
+    执行），不重新打开会话或发送。
     """
 
     if state.halted_reason:
         return SchedulerDecision("idle", "halted", 0, state.halted_reason)
     if not state.device_available:
         return SchedulerDecision("idle", "device_unavailable", 30)
-    if state.unread_pending > 0:
+    unread_pending = 0 if "unread_messages" in skip else state.unread_pending
+    quota_remaining = 0 if "new_jobs" in skip else state.new_jobs_quota_remaining
+    cleanup_due = state.cleanup_due and "cleanup" not in skip
+    if read_only:
+        if cleanup_due:
+            return SchedulerDecision("cleanup", "cleanup_due_read_only", 0)
+        return SchedulerDecision("idle", "read_only_idle", DEFAULT_IDLE_WAIT_SECONDS)
+    if unread_pending > 0:
         return SchedulerDecision("unread_messages", "unread_pending", 0)
-    if state.new_jobs_quota_remaining > 0 and state.new_jobs_cooldown_remaining_s <= 0:
+    if quota_remaining > 0 and state.new_jobs_cooldown_remaining_s <= 0:
         return SchedulerDecision("new_jobs", "new_jobs_eligible", 0)
-    if state.cleanup_due:
+    if cleanup_due:
         return SchedulerDecision("cleanup", "cleanup_due", 0)
-    if state.new_jobs_quota_remaining > 0:
+    if quota_remaining > 0:
         wait = min(state.new_jobs_cooldown_remaining_s, MAX_IDLE_WAIT_SECONDS)
         return SchedulerDecision("idle", "new_jobs_cooldown", max(1, wait))
     return SchedulerDecision("idle", "no_eligible_work", DEFAULT_IDLE_WAIT_SECONDS)

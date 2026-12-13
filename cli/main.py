@@ -241,6 +241,19 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     )
     auto_plan.add_argument("--format", choices=["json", "text"], default="json", help="输出格式（默认 json）")
     auto_plan.set_defaults(subcommand="plan", handler=auto_command)
+    auto_run = auto_subparsers.add_parser("run", help="手动启动一次 supervisor；会执行真实设备副作用")
+    auto_run.add_argument("--serial", required=True, help="绑定的 Android 设备 serial")
+    auto_run.add_argument("--max-actions", type=int, default=20, help="本次最多执行的 workflow 数（默认 20）")
+    auto_run.add_argument("--max-idle-waits", type=int, default=4, help="连续空闲等待次数上限（默认 4）")
+    auto_run.add_argument("--workflow-timeout-s", type=int, default=600, help="单个工作流总时间预算秒数（默认 600）")
+    auto_run.add_argument("--unread-refresh-s", type=int, default=900, help="空闲未读刷新间隔秒数（默认 900）")
+    auto_run.add_argument("--night-start", default="22:00", help="夜间开始 HH:MM（默认 22:00）")
+    auto_run.add_argument("--night-end", default="08:00", help="夜间结束 HH:MM（默认 08:00）")
+    auto_run.add_argument(
+        "--dry-run", action="store_true",
+        help="只读模式：只执行 cleanup --dry-run，不处理未读/新职位",
+    )
+    auto_run.set_defaults(subcommand="run", handler=auto_command)
     auto_parser.set_defaults(handler=auto_command)
 
     # workflow

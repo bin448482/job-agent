@@ -32,7 +32,7 @@ chat_shortcut 分派 confirm-resume，通过当前弹窗的附件简历标题与
 - `inbox.py` 的 `supplement` 是本地补充问题导出与答案回写：只读查询 pending followup，答案范围限制在本次生成的问题；画像和 canonical JSON 经过完整校验后写入，先备份并原子替换画像，派生 JSON 写入失败时恢复画像。补充不发送消息、不关闭 followup；followup 仍 pending，需 `reply/dismiss` 显式处理。
 - `profile.py`：画像命令组 `init/import/apply/render/pending/extract`；不创建设备、不写业务库（`pending/extract` 只读业务库），仅 `extract` 调用受限 LLM 从人工已核验答复抽取待确认候选。`_profile_store.py`：共享画像路径解析、Git 忽略检查、备份与原子写，`inbox supplement` 与 `profile` 共用。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup` 路由到专用处理器；数据库路径覆盖仅用于未读，`--profile` 仅用于 `new-jobs`/`unread-messages`/`unread-reply`，`--action` 仅用于顶部入口，`--dry-run`/`--delete` 仅用于清理。
-- `auto.py`：`auto plan` 只读计算下一步调度建议；读取既有库额度/冷却/清理到期与可选 `adb devices` 清单，不登记 operation、不取设备锁、不执行设备或业务动作。
+- `auto.py`：`auto plan` 只读计算下一步调度建议；`auto run` 手动启动一次 supervisor，串行调用现有工作流并在 unknown 后隔离/切只读。读取既有库额度/冷却/清理到期与可选 `adb devices` 清单；plan 不登记 operation、不取设备锁、不执行任务；run 的副作用由各工作流 CLI 自己登记和持锁。
 - `new_jobs.py`：读取本机画像的 `new_job_greeting`（缺失/非法时用通用默认句）、临时连接/trace 资源及 `new-jobs` 单行 JSON 输出；不校验 LLM 配置。
 - `unread_messages.py`：入口先执行 LLM/profile/prompt 共享预检，成功后才打开并校验既有 SQLite 业务库，再构建设备资源运行 `unread-messages`；失败不隐式建库。工作流返回脱敏运行期恢复摘要；CLI 不自行调用 `doctor fix`。
 - `chat_shortcut.py`：校验 `serial/action/cancel 会话键` 后构建设备运行当前聊天顶部入口单次点击或取消预览；不打开数据库、不调用模型，输出单行脱敏 JSON。

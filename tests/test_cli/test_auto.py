@@ -6,9 +6,12 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import time as dt_time
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
+from cli.commands.auto import _classify_result, _is_night, _CliExecutor
 from database.models import now_local
 from database.queries import open_db
 from tests.test_cli._runner import run_cli_isolated
@@ -17,6 +20,12 @@ from workflows.auto_scheduler import (
     halt_reason_for,
     plan_next,
     state_from_records,
+)
+from workflows.auto_supervisor import (
+    ExecutionRequest,
+    ExecutionResult,
+    SupervisorMemory,
+    run_supervisor,
 )
 
 
@@ -191,6 +200,276 @@ class AutoSchedulerPolicyTests(unittest.TestCase):
         self.assertEqual(decision.action, "idle")
         self.assertEqual(decision.reason, "halted")
         self.assertEqual(decision.halted_reason, "open_conversation_unknown")
+
+
+class AutoSupervisorLoopTests(unittest.TestCase):
+    """离线循环骨架：优先级、unknown 隔离、掉线和只读切换。"""
+
+    def _state(
+        self,
+        memory: SupervisorMemory,
+        *,
+        device: bool = True,
+        quota: int = 10,
+        cooldown: int = 0,
+        cleanup: bool = False,
+    ) -> SchedulerState:
+        """用内存状态构造一次调度状态。"""
+
+        return SchedulerState(
+            device_available=device,
+            unread_pending=memory.unread_pending,
+            new_jobs_quota_remaining=quota,
+            new_jobs_cooldown_remaining_s=cooldown,
+            cleanup_due=cleanup,
+        )
+
+    def test_unknown_quarantines_and_continues_read_only(self) -> None:
+        """未读 unknown 后隔离未读，只继续 cleanup dry-run。"""
+
+        memory = SupervisorMemory(unread_pending=1)
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "unknown"),
+            ExecutionResult("cleanup", "completed"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, cleanup=True),
+            executor=executor,
+            memory=memory,
+            max_actions=2,
+            max_idle_waits=1,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual([request.action for request in executor.requests],
+                         ["unread_messages", "cleanup"])
+        self.assertTrue(executor.requests[1].dry_run)
+        self.assertEqual(summary.quarantined, frozenset({"unread_messages"}))
+        self.assertTrue(summary.read_only)
+        self.assertEqual(summary.steps[0].halted_reason, "unread_messages_unknown")
+
+    def test_device_unavailable_stops_without_execution(self) -> None:
+        """设备不可用时直接停机，不调用执行器。"""
+
+        executor = _FakeExecutor([])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, device=False),
+            executor=executor,
+            max_actions=5,
+            max_idle_waits=2,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual(summary.stopped_reason, "device_unavailable")
+        self.assertEqual(executor.requests, [])
+
+    def test_cooldown_waits_and_then_idle_limit(self) -> None:
+        """额度未满但冷却中且无清理时，等待后按空闲上限停止。"""
+
+        sleep_calls: list[float] = []
+        executor = _FakeExecutor([])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, quota=3, cooldown=900),
+            executor=executor,
+            memory=SupervisorMemory(unread_pending=0, next_unread_check_at=1e9),
+            max_actions=5,
+            max_idle_waits=1,
+            clock=lambda: 0.0,
+            sleep=sleep_calls.append,
+        )
+
+        self.assertEqual(sleep_calls, [300])
+        self.assertEqual(summary.stopped_reason, "idle_limit")
+        self.assertEqual(executor.requests, [])
+
+    def test_unread_success_then_new_jobs(self) -> None:
+        """未读完成后释放优先级，下一步选择新职位。"""
+
+        memory = SupervisorMemory(unread_pending=1)
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "completed"),
+            ExecutionResult("new_jobs", "completed"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, quota=3),
+            executor=executor,
+            memory=memory,
+            max_actions=2,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual([request.action for request in executor.requests],
+                         ["unread_messages", "new_jobs"])
+        self.assertEqual(summary.stopped_reason, "max_actions")
+        self.assertEqual(memory.unread_pending, 0)
+
+    def test_device_disconnected_result_stops(self) -> None:
+        """执行器报告设备断开时停止循环，不隔离为 unknown。"""
+
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "device_disconnected"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem),
+            executor=executor,
+            memory=SupervisorMemory(unread_pending=1),
+            max_actions=5,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual(summary.stopped_reason, "device_disconnected")
+        self.assertEqual(summary.quarantined, frozenset())
+
+    def test_plan_next_read_only_only_selects_cleanup(self) -> None:
+        """只读模式只选 cleanup，不重新打开未读或新职位。"""
+
+        state = SchedulerState(
+            device_available=True, unread_pending=4,
+            new_jobs_quota_remaining=10, cleanup_due=True,
+        )
+        self.assertEqual(plan_next(state, read_only=True).action, "cleanup")
+        idle = plan_next(
+            SchedulerState(
+                device_available=True, unread_pending=4,
+                new_jobs_quota_remaining=10, cleanup_due=False,
+            ),
+            read_only=True,
+        )
+        self.assertEqual(idle.action, "idle")
+        self.assertEqual(idle.reason, "read_only_idle")
+
+    def test_plan_next_skip_quarantined_actions(self) -> None:
+        """被隔离的动作不再参与选择。"""
+
+        state = SchedulerState(
+            device_available=True, unread_pending=2,
+            new_jobs_quota_remaining=10, cleanup_due=True,
+        )
+        self.assertEqual(
+            plan_next(state, skip=frozenset({"unread_messages"})).action, "new_jobs"
+        )
+        self.assertEqual(
+            plan_next(
+                state,
+                skip=frozenset({"unread_messages", "new_jobs", "cleanup"}),
+            ).reason,
+            "no_eligible_work",
+        )
+
+
+class AutoRunContractTests(unittest.TestCase):
+    """auto run 的结果归类、夜间窗口和 CLI 命令构造合同。"""
+
+    def test_unread_unknown_count_halts(self) -> None:
+        """未读 counts 中任一 *_unknown 大于 0 视为可能副作用。"""
+
+        result = _classify_result(
+            "unread_messages", 0,
+            {"status": "partial", "counts": {"wechat_unknown": 1}},
+        )
+        self.assertEqual(result.status, "unknown")
+        self.assertTrue(result.effect_may_have_occurred)
+
+    def test_new_jobs_daily_limit_is_success(self) -> None:
+        """新职位日限跳过不是 unknown。"""
+
+        result = _classify_result(
+            "new_jobs", 0, {"status": "skipped", "reason": "daily_limit_reached"}
+        )
+        self.assertEqual(result.status, "skipped")
+        self.assertFalse(result.effect_may_have_occurred)
+
+    def test_device_busy_is_blocked_not_unknown(self) -> None:
+        """设备忙是可恢复状态，不隔离为业务 unknown。"""
+
+        result = _classify_result(
+            "cleanup", 1, {"status": "blocked", "reason": "device_busy"}
+        )
+        self.assertEqual(result.status, "blocked")
+        self.assertFalse(result.effect_may_have_occurred)
+
+    def test_device_disconnected_reason_stops(self) -> None:
+        """设备掉线原因映射为 device_disconnected。"""
+
+        result = _classify_result(
+            "new_jobs", 1, {"status": "skipped", "reason": "device_disconnected"}
+        )
+        self.assertEqual(result.status, "device_disconnected")
+        self.assertFalse(result.effect_may_have_occurred)
+
+    def test_cleanup_unknown_count_halts(self) -> None:
+        """清理删除 unknown 大于 0 立即隔离。"""
+
+        result = _classify_result(
+            "cleanup", 1, {"status": "failed", "unknown": 1}
+        )
+        self.assertEqual(result.status, "unknown")
+        self.assertTrue(result.effect_may_have_occurred)
+
+    def test_night_window_crosses_midnight(self) -> None:
+        """22:00-08:00 跨午夜判断。"""
+
+        self.assertTrue(_is_night(dt_time(23, 0), dt_time(22, 0), dt_time(8, 0)))
+        self.assertTrue(_is_night(dt_time(7, 0), dt_time(22, 0), dt_time(8, 0)))
+        self.assertFalse(_is_night(dt_time(12, 0), dt_time(22, 0), dt_time(8, 0)))
+
+    def test_cli_executor_builds_explicit_commands(self) -> None:
+        """执行器显式传授权开关，清理区分 dry-run/delete。"""
+
+        executor = _CliExecutor(
+            serial="SERIAL", db_path=Path("data/job_agent.sqlite3"),
+            timeout_s=60,
+        )
+        unread = executor._command(ExecutionRequest("unread_messages"))
+        self.assertIn("unread-messages", unread)
+        self.assertIn("--authorize-replies", unread)
+        self.assertIn("--authorize-delete-rejected", unread)
+        self.assertNotIn("--db", unread)
+        self.assertIn("--dry-run", executor._command(
+            ExecutionRequest("cleanup", dry_run=True)
+        ))
+        self.assertIn("--delete", executor._command(
+            ExecutionRequest("cleanup", dry_run=False)
+        ))
+
+    def test_cli_executor_parses_last_json_line(self) -> None:
+        """执行器取最后一条 JSON 并归类结果。"""
+
+        calls: list[list[str]] = []
+
+        def runner(command, timeout_s):
+            calls.append(command)
+            return SimpleNamespace(
+                returncode=0,
+                stdout='noise\n{"status":"completed","reason":null}\n',
+                stderr="",
+            )
+
+        executor = _CliExecutor(
+            serial="SERIAL", db_path=Path("data/job_agent.sqlite3"),
+            timeout_s=60, runner=runner,
+        )
+        result = executor.run(ExecutionRequest("new_jobs"))
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(calls), 1)
+
+
+class _FakeExecutor:
+    """按顺序返回预设结果的假执行器。"""
+
+    def __init__(self, results: list[ExecutionResult]) -> None:
+        self.results = list(results)
+        self.requests: list[ExecutionRequest] = []
+
+    def run(self, request: ExecutionRequest) -> ExecutionResult:
+        """记录请求并返回下一条预设结果。"""
+
+        self.requests.append(request)
+        return self.results.pop(0)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
   - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON
   - `cleanup.py`: 消息清理入口，`--dry-run` 构建设备执行只读扫描，`--delete` 打开既有业务库执行正式删除批次；二者互斥、缺省 `mode_required`
   - `market.py`: `market analyze` 只读选取已存在岗位库，读取画像 answerable 事实，调用受限抽取与纯函数聚合，并将 Markdown 和 JSONL/JSON 运行产物写入本机忽略目录；不写业务库、不创建设备
-  - `auto.py`: `auto plan` 只读计算下一步动作；读取既有库额度/冷却/清理到期与可选设备清单，不执行设备或业务动作
+  - `auto.py`: `auto plan` 只读计算下一步动作；`auto run` 手动启动一次 supervisor，串行调用现有工作流并在 unknown 后隔离/切只读；不复制工作流业务逻辑
   - `AGENTS.md`: 子命令目录索引与公共约束
   - `CLAUDE.md`: 仅通过 `@AGENTS.md` 转引子命令指南
 
@@ -44,9 +44,14 @@ chat-shortcut 的 --action confirm-resume 在当前附件简历确认框内点�
 python -m cli auto plan [--serial SERIAL] [--db PATH] [--unread-pending N]
                         [--device-available auto|yes|no]
                         [--cleanup-due auto|yes|no] [--format json|text]
+python -m cli auto run --serial SERIAL [--max-actions N] [--max-idle-waits N]
+                       [--workflow-timeout-s N] [--unread-refresh-s N]
+                       [--night-start HH:MM] [--night-end HH:MM] [--dry-run]
 ```
 
-只读计算下一步建议：`unread_messages` > `new_jobs` > `cleanup` > `idle`。未读计数由调用方提供；新职位额度/冷却从既有 `workflow_decisions`/`operation_records` 计算；清理到期按最近一次 `message_cleanup` 结束时间约 24 小时判断。`--device-available=auto` 只读查询 `adb devices`，缺 `--serial` 返回 `serial_required`；`yes/no` 用于显式注入状态。数据库以只读 URI 打开，缺库返回 `db_unavailable`。stdout 为单行 JSON（含 `action`、`reason`、`next_wait_s`、`device_state` 和脱敏 `state`），不登记 operation、不取设备锁、不执行任务、不写业务库或画像。退出码 0 成功，2 参数/配置/库/设备查询错误。
+只读 `auto plan` 计算下一步建议：`unread_messages` > `new_jobs` > `cleanup` > `idle`。未读计数由调用方提供；新职位额度/冷却从既有 `workflow_decisions`/`operation_records` 计算；清理到期按最近一次 `message_cleanup` 结束时间约 24 小时判断。`--device-available=auto` 只读查询 `adb devices`，缺 `--serial` 返回 `serial_required`；`yes/no` 用于显式注入状态。数据库以只读 URI 打开，缺库返回 `db_unavailable`。stdout 为单行 JSON（含 `action`、`reason`、`next_wait_s`、`device_state` 和脱敏 `state`），不登记 operation、不取设备锁、不执行任务、不写业务库或画像。退出码 0 成功，2 参数/配置/库/设备查询错误。
+
+`auto run` 是手动启动一次的 supervisor：按优先级串行调用现有 `unread-messages`、`new-jobs`、`cleanup` CLI；每次读取单行 JSON，unknown/可能副作用隔离该动作并切只读（只继续 `cleanup --dry-run`），设备忙/掉线停止或等待。显式传未读五类授权开关；夜间（默认 22:00–08:00）清零未读/职位额度，只做清理/只读；`--dry-run` 强制只读。额度/冷却/清理到期从配置库只读读取；不新增表、不持有设备锁（工作流 CLI 各自持锁）。stdout 单行 JSON 含步骤、停止原因、隔离动作和是否写日志；隔离时退出码 1，正常结束 0，参数/配置/库错误 2。真实执行器代码已实现，未实机验收。
 
 ### profile（本地画像维护）
 

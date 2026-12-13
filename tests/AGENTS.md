@@ -17,7 +17,7 @@
 - `test_llm_resume_import.py`：Markdown 候选板块映射、稳定 ID/续行、联系方式拒绝和条数边界，候选全部待确认。
 - `test_llm_profile_extract.py`：人工已核验答复的候选抽取、数字溯源、去重、错误透传和无效输出稳定码。
 - `test_replay_gate.py`：暂存文件相关性、unittest 摘要、钩子内容/卸载保护的纯逻辑，不跑子进程或碰真实 hooks。
-- `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成；profile 覆盖 CLI 新建/导入/确认画像后，只有已确认事实进入 HR LLM 请求。query help 明确确认历史 `conversations` 命令已下线。清理覆盖模式互斥、清除筛选、显式最旧端、相邻页重叠、先审计后删除、not_performed/unknown 停止、已删计数保全、显式顶部才完整。auto plan 覆盖设备不可用、未读优先、新职位、额度耗尽 cleanup、unknown 停机与参数错误。详细索引见其 AGENTS.md。
+- `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成；profile 覆盖 CLI 新建/导入/确认画像后，只有已确认事实进入 HR LLM 请求。query help 明确确认历史 `conversations` 命令已下线。清理覆盖模式互斥、清除筛选、显式最旧端、相邻页重叠、先审计后删除、not_performed/unknown 停止、已删计数保全、显式顶部才完整。auto plan 覆盖设备不可用、未读优先、新职位、额度耗尽 cleanup、unknown 停机与参数错误；supervisor 离线循环覆盖 unknown 隔离/只读、设备断开和冷却等待，auto run 覆盖结果归类、夜间窗口与 CLI 命令构造。详细索引见其 AGENTS.md。
 - `test_doctor/`：doctor 数据类、只读 ADB 合同、Windows 子进程和运行期故障分类；见其 AGENTS.md。
 - `test_database/`：当前数据库回归入口 test_database.py，覆盖 +08:00 时间/旧库写入/迁移、Inbox pending 投影、operation 计数回填，以及 pending 视图下线、run_detail 改名、会话唯一约束重建与迁移幂等；不对真实库运行。
 - `test_workflows/`：既有工作流合成检查，当前根 discovery 不递归该无 __init__.py 的目录，必须另行运行专项；本任务不改该目录。覆盖检查点终态回收/开放保留、预演/幂等、恢复/并行/薪资/发送等合同。
