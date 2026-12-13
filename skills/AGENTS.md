@@ -8,7 +8,7 @@
 - `job-agent-quick-reference/references/`：doctor、BOSS action、数据库和开发验证约定的按需参考。
 - `job-agent-quick-reference/scripts/doctor.py`：只委派正式 CLI 的 doctor 兼容包装器；不得扩展为工作流或设备 API 入口。
 - `resume-interview/`：简历三入口访谈、canonical ResumeData JSON 交换层、更新/追加、HR 追问补充闭环、事实确认与本机画像沉淀 skill；`SKILL.md` 为入口，`references/sources.md` 为外部 skill 可用性结论，`references/vendor/offer-toolkit/` 为 MIT 许可的第三方模板参考包（只读、不写画像），`AGENTS.md` / `CLAUDE.md` 为目录索引与转引。
-- `job-supervisor/`：岗位样本需求频率、画像差距和简历调整方向分析；通过正式 `python -m cli market analyze` 使用，细则见 `references/market-rubric.md`，说明抽取成功/失败数与错误码、失败保留语料分母、画像缺失先经 resume-interview 建立确认、画像映射独立刷新和对话隐私边界；不操作设备、不发送、不写画像。
+- `job-supervisor/`：岗位样本需求频率、画像差距和简历调整方向分析；通过正式 `python -m cli market analyze` 使用，细则见 `references/market-rubric.md`。`SKILL.md` 顶部有硬边界：即使调用者确认或要求，也不联系 HR、不发送简历、不打开招聘 App、不操作设备，“确认”不授权发送或设备操作，需要发送时改用独立 BOSS 工作流；说明抽取成功/失败数与错误码、失败保留语料分母、画像缺失先经 resume-interview 建立确认、画像映射独立刷新和对话隐私（不展开/不粘贴/不提供原文，完整报告只留 `data/reports/`）边界；不操作设备、不发送、不写画像。
 - `index.json`：skill 索引（自动生成）。
 - `AGENTS.md`：本目录管理指南。
 
