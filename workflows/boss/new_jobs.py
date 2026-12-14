@@ -89,6 +89,17 @@ def _remaining_timeout(ctx: RunContext) -> float:
     return min(ctx.timeout_s, remaining)
 
 
+_JOB_CLOSED_TEXT_MARKERS = ("该职位已关闭", "停止招聘")
+
+
+def _job_closed_by_xml(ui_xml: str | None) -> bool:
+    """在沟通入口缺失的详情页按明确关闭文案判定职位已关闭。"""
+
+    if not isinstance(ui_xml, str) or not ui_xml:
+        return False
+    return any(marker in ui_xml for marker in _JOB_CLOSED_TEXT_MARKERS)
+
+
 def _job_closed_by_vision(
     ctx: RunContext,
     actions: BossActions,
@@ -98,11 +109,12 @@ def _job_closed_by_vision(
     transport: Any,
     prompt_dir: Any,
 ) -> bool:
-    """在详情页找不到沟通入口时，用当前截图判定该职位是否已关闭。
+    """在详情页找不到沟通入口时，用当前页面判定该职位是否已关闭。
 
-    只有视觉审核明确给出 ``job_closed``（页面已停止招聘/已关闭且无沟通入口）
-    才返回 True；未配置模型、审核失败、页面不明或结论非匹配一律返回 False，
-    由调用方按原合同暂停，不把无法判读当成已关闭。
+    详情页 XML 同时具备明确关闭文案（``该职位已关闭``/``停止招聘``）时直接
+    按结构证据返回 True，不再调用视觉模型；否则只有视觉审核明确给出
+    ``job_closed`` 才返回 True。未配置模型、审核失败、页面不明或结论非匹配
+    一律返回 False，由调用方按原合同暂停，不把无法判读当成已关闭。
     """
 
     if settings is None or store is None:
@@ -117,6 +129,8 @@ def _job_closed_by_vision(
             stage="action_missing_check",
             expected_package=settings.boss_package,
         )
+        if _job_closed_by_xml(frame.ui_xml):
+            return True
         result = review_stage(
             settings=settings,
             review_point="jobs_action_missing",

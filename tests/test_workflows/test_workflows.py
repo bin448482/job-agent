@@ -453,6 +453,78 @@ class _FakeHistoryActions:
         return self.fresh
 
 
+class NewJobClosedPageTests(unittest.TestCase):
+    """详情页明确关闭时按结构文本跳过，视觉审核保留为回退。"""
+
+    def _settings(self):
+        """构造只需 BOSS 包名的合成设置。"""
+
+        return SimpleNamespace(boss_package="com.hpbr.bosszhipin")
+
+    def _ctx(self):
+        """构造带剩余预算的最小运行上下文替身。"""
+
+        return SimpleNamespace(remaining_seconds=lambda: 60, timeout_s=60)
+
+    def test_closed_markers_in_xml_are_detected_without_communication_button(self) -> None:
+        """关闭文案（该职位已关闭/停止招聘）才命中；可沟通页与空 XML 不命中。"""
+
+        from workflows.boss import new_jobs as new_jobs_module
+
+        cases = (
+            ('<hierarchy><node text="该职位已关闭"/></hierarchy>', True),
+            ('<hierarchy><node text="停止招聘"/></hierarchy>', True),
+            ('<hierarchy><node text="立即沟通"/></hierarchy>', False),
+            ("", False),
+        )
+        for xml, expected in cases:
+            with self.subTest(xml=xml):
+                self.assertIs(new_jobs_module._job_closed_by_xml(xml), expected)
+
+    def test_structural_closed_skips_visual_model(self) -> None:
+        """结构关闭文案命中时直接返回，不调用视觉审核。"""
+
+        from workflows.boss import new_jobs as new_jobs_module
+
+        frame = SimpleNamespace(
+            ui_xml='<hierarchy><node text="该职位已关闭"/></hierarchy>',
+            reference="frame-1",
+        )
+        with patch.object(new_jobs_module, "capture_frame", return_value=frame), \
+                patch.object(
+                    new_jobs_module, "review_stage",
+                    side_effect=AssertionError("structural closed must not call model"),
+                ):
+            closed = new_jobs_module._job_closed_by_vision(
+                self._ctx(), SimpleNamespace(), settings=self._settings(),
+                store=SimpleNamespace(), transport=None, prompt_dir=None,
+            )
+        self.assertTrue(closed)
+
+    def test_non_closed_page_falls_back_to_visual_review(self) -> None:
+        """无关闭文案时仍只看视觉审核的 matched + job_closed 结论。"""
+
+        from workflows.boss import new_jobs as new_jobs_module
+
+        frame = SimpleNamespace(
+            ui_xml='<hierarchy><node text="职位详情"/></hierarchy>', reference="frame-2",
+        )
+        for observation, expected in (
+            (SimpleNamespace(decision="matched", observed_page="job_closed"), True),
+            (SimpleNamespace(decision="open", observed_page="job_open"), False),
+        ):
+            with self.subTest(observation=observation):
+                result = SimpleNamespace(status="passed", observation=observation)
+                with patch.object(
+                    new_jobs_module, "capture_frame", return_value=frame,
+                ), patch.object(new_jobs_module, "review_stage", return_value=result):
+                    closed = new_jobs_module._job_closed_by_vision(
+                        self._ctx(), SimpleNamespace(), settings=self._settings(),
+                        store=SimpleNamespace(), transport=None, prompt_dir=None,
+                    )
+                self.assertIs(closed, expected)
+
+
 class ConversationHistoryTests(unittest.TestCase):
     """覆盖补读回位核对：只比较最新业务消息与目标入站，不整屏全等。"""
 
