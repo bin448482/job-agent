@@ -35,7 +35,7 @@
 - return_to(messages) 在 CHAT 同次已读 XML 定位唯一可见/启用/clickable/有效 bounds 的 iv_back，排除消息流及隐藏祖先；命中点中心一次，新读最多两秒，MESSAGES 即返回。缺失/歧义/不可用或仍 CHAT 才回退 BACK，不二次点头部。BACK 共用最多四次预算，以当前已读快照为 before，每次按后两秒读页核验，未变复用新页；目标 jobs 却落 messages、异 APP/错误页报 navigation_wrong_page/unknown，耗尽 navigation_not_confirmed/unknown，不继续乱按或跳推荐。
 - B1 从 recycler_view 行后代识别卡片，点击前按最新 XML 唯一身份重定位；有独立公司点击矩形时要求该区完整可见，整卡截断但公司区可见可点；无独立点击区才按整卡。越过视口边缘（含 4px 余量）最多三次有界滚动并重读，仍不可见 target_not_fully_visible/零点击；首次点击三秒未进入详情，仅仍列表时重读重定位后补一次，仍失败 detail_not_confirmed。目标丢失/不唯一明确失败并保留可能副作用。
 - 不再比对列表/详情及详情/聊天展示字段；B1 只保留详情页类型确认与详情滚动 identity_conflict。B2 _restore_detail_fields 向上最多五次或视口不变恢复详情字段，不与列表比较；新职位发送 verify_identity=False，直接 send_text 默认 True 仍保留。职位/公司可由详情或列表补齐、联系人可由聊天头或详情补齐；仍缺失则 identity_unavailable，不返回无联系人成功对象，持久化另保留 conversation_contact_unavailable。
-- 标题徽标与招聘者角色后缀归一（包含人才经纪人）；客户公司只剥离明确“客户公司：/客户公司:”标签。详情缺公司时仅非代理机构/人才经纪人/猎头的标题前段可作回退；聊天副标题纯角色不作公司，可用职位卡公司。滚动前公司非空、非空 JD 完全相同且明确不同来源时可保留雇主品牌，不建立品牌/法人别名；JD 不同或显式公司冲突仍 identity_conflict。
+- 标题徽标与招聘者角色后缀归一（包含人才经纪人）；客户公司只剥离明确“客户公司：/客户公司:”标签。详情缺公司时仅非代理机构/人才经纪人/猎头的标题前段可作回退；聊天副标题纯角色不作公司，直接雇主角色可用职位卡 `tv_company_name` 补齐，猎头/人才经纪人/代理机构等代理角色的职位卡公司属于客户、不参与会话身份，仅按联系人核对。滚动前公司非空、非空 JD 完全相同且明确不同来源时可保留雇主品牌，不建立品牌/法人别名；JD 不同或显式公司冲突仍 identity_conflict。
 - open_job(evidence_dir=...) 按操作 ID/点击次数写点击前列表 PNG/XML、卡/公司矩形、点击点、点击后详情 PNG/XML 与标注 HTML，仅本机诊断；未传不增加设备读取/文件。
 
 ## B2 沟通与发送合同

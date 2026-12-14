@@ -2185,6 +2185,46 @@ class BossMessagesTests(unittest.TestCase):
                 )
         self.assertEqual(raised.exception.reason, "identity_mismatch")
 
+    def test_agency_chat_subtitle_ignores_client_company_from_job_card(self) -> None:
+        """副标题为代理/猎头角色时，职位卡客户公司不参与会话身份；直接雇员仍回退。"""
+
+        def chat(subtitle: str) -> str:
+            """构造带代理角色副标题和职位卡客户公司的聊天头。"""
+
+            return (
+                '<hierarchy>'
+                '<node resource-id="cl_title">'
+                '<node resource-id="tv_title" text="张三"/>'
+                f'<node resource-id="tv_sub_title" text="{subtitle}"/></node>'
+                '<node resource-id="ll_card_view">'
+                '<node resource-id="tv_company_name" text="客户公司"/></node>'
+                '</hierarchy>'
+            )
+
+        page = page_state(PageKind.CHAT)
+        with ctx('b3-agency-identity') as trace:
+            actions = BossActions(_FakeDevice(trace, [chat("猎头顾问")]))
+            # 列表公司是代理方；聊天头只有角色，职位卡是客户公司：按联系人通过。
+            messages._verify_chat_identity(
+                actions, chat("猎头顾问"),
+                ConversationRef(contact="张三", company="代理公司"),
+                page, "op-1", require_all=True,
+            )
+            with self.assertRaises(BossActionError) as direct:
+                messages._verify_chat_identity(
+                    actions, chat("HR"),
+                    ConversationRef(contact="张三", company="代理公司"),
+                    page, "op-2", require_all=True,
+                )
+            with self.assertRaises(BossActionError) as contact:
+                messages._verify_chat_identity(
+                    actions, chat("猎头顾问"),
+                    ConversationRef(contact="李四", company="代理公司"),
+                    page, "op-3", require_all=True,
+                )
+        self.assertEqual(direct.exception.reason, "identity_mismatch")
+        self.assertEqual(contact.exception.reason, "identity_mismatch")
+
     def test_chat_identity_allows_missing_company_with_matching_contact(self) -> None:
         """真实聊天头只显示联系人时，require_all 不因公司缺失拒绝。"""
 

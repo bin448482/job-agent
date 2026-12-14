@@ -1694,6 +1694,15 @@ def _company_from_subtitle(value: str | None) -> str | None:
     return companies[0] if companies else None
 
 
+_AGENCY_ROLE_MARKERS = ("猎头", "人才经纪人", "代理机构")
+
+
+def _is_agency_subtitle(value: str | None) -> bool:
+    """判断聊天副标题是否为代理/猎头角色；此时职位卡公司是客户而非会话公司。"""
+
+    return bool(value) and any(marker in value for marker in _AGENCY_ROLE_MARKERS)
+
+
 def _verify_chat_identity(
     actions: BossActions,
     xml: str,
@@ -1715,20 +1724,22 @@ def _verify_chat_identity(
     if not header_nodes:
         # 真机聊天页没有上述容器标记，改为在整页中按已知字段 ID 提取。
         header_nodes = (root,)
+    subtitle = next((
+        value for header in header_nodes
+        if (value := _header_text(header, ("chat_header_company", "company_name",
+                                           "tv_sub_title")))
+    ), None)
     observed = {
         "contact": next((
             value for header in header_nodes
             if (value := _header_text(header, ("chat_header_contact", "contact_name",
                                                "boss_name", "tv_title")))
         ), None),
-        "company": next((
-            _company_from_subtitle(value) for header in header_nodes
-            if (value := _header_text(header, ("chat_header_company", "company_name",
-                                               "tv_sub_title")))
-        ), None),
+        "company": _company_from_subtitle(subtitle),
     }
-    if observed["company"] is None:
-        # 纯角色副标题没有公司信息；只用明确的职位卡公司字段补齐核验。
+    if observed["company"] is None and not _is_agency_subtitle(subtitle):
+        # 纯角色副标题没有公司信息；直接雇主才用明确的职位卡公司字段补齐核验。
+        # 猎头/人才经纪人/代理机构的职位卡公司是客户，不能当成会话公司比对。
         observed["company"] = _header_text(root, ("tv_company_name",))
     expected = {"contact": ref.contact, "company": ref.company}
     compared = 0
