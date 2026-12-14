@@ -749,3 +749,26 @@ python scripts/sync_skills.py list
 - **回退与开关**：默认 `--html-style model`；调用失败或校验不通过时写入程序内联 SVG 模板，stdout 用 `html_style=fallback`、`html_style_error=<原因码>` 披露，报告本身仍成功。`--html-style default` 完全不调用模型。单 JD 模式仍只输出 Markdown。
 - **残余风险（未解决）**：校验只能证明“必需数字与标签存在”，不能阻止模型额外添加一个自造数字、改写措辞或做出不准确的视觉暗示；也没有缓存与重试，每次分析新增一次约 2–2.5 分钟的模型调用。若发现页面出现摘要之外的数据，应按错误处理并改回 `--html-style default`。
 - **验证**：`tests/test_market/test_report.py` 新增摘要结构、完整页面通过、缺节/缺数字/脚本/外链/未闭合拒绝共 3 个方法；`tests/test_market/test_cli_market.py` 新增 `--html-style default` 与模型输出不合格回退 2 个方法，并扩展成功用例断言 `html_style`/`html_style_error`。全量 `python -m unittest discover -s tests -q` 663 个测试通过（1 个既有 skip）。真实岗位库重跑得到 `html_style=model`，并用浏览器逐节核对页面；未读取额外真实数据、未调用设备。
+
+### 18.1 报表化改版（2026-12-14）
+
+用户反馈本机生成的 HTML 页面“可读性太差”，并说明这是给求职者的**引导性建议**：数据本身只是片面样本，不需要精确，重点是美观与可扫读。据此重写提示词（`market_html_v2_20261214_1`），程序与校验合同不变：
+
+- **结论先行**：页面骨架改为“报头（样本量/KPI）→ 结论卡（P0 缺口 + 怎么用这份报告）→ 目录 → 九节 → 页脚”，让 P0 在第一屏可见，不再让 20 多行 P2 明细淹没重点。
+- **承认样本片面性**：强制在报头显著给出样本量、时间跨度与平台，措辞限定为“本批样本”，页脚原样保留 `limitations`；不允许写成市场普遍规律。
+- **版式交给模型**：提示词不再规定具体栅格与配色，只给可读性下限（正文 ≥13px、表格 ≥12.5px、行高 1.6+、饱和色 ≤3 种、只保留两处强视觉、一屏 ≤2 个视觉重心）、表格与图表的基本规则（去竖线、数字右对齐等宽、条形图 0 基线且条端直接标注、图表注注明分母）、`<details>` 折叠长明细与打印样式；栅格、标题处理与色彩系统由模型按内容自行决定。
+- **密度控制**：允许用 `<details>` 折叠超过 12 行的次要清单（P2、全量标签表、只出现 1 次的领域），`<summary>` 必须写明条数；所有条目与数字仍保留在页面源码中，`verify_model_html()` 的摘要事实校验不变。
+- **反模式清单**：emoji、图标字体、渐变、卡片套卡片、超大字替代层级、横向滚动、正文小于 12px、出现摘要外数字或翻译后的标签名。
+- **术语中文化**：枚举值按中文呈现（high/medium/low → 需求高/中/低，none/partial/strong → 证据缺失/部分/强），正文不出现 JSON 键名；标签名与 P0/P1/P2 仍按原样保留。2×2 视图要求用 3×3 网格实现（左上角留空、行列标题与四象限各就各位、四格等宽等高），空值统一写“无”而不是 `[]`，警示色只用于“需求高 × 证据缺失”格与 P0 条目；这两条分别修复首版象限错列、次版整行染警示色的问题。
+- **未改动**：`build_report_brief()` 摘要字段、`verify_model_html()` 校验规则、`--html-style model|default` 开关、回退路径与错误码；程序内联 SVG 模板（回退基线）本次未重设计。
+- **验证**：`python -m unittest discover -s tests -q` 663 个测试通过（1 个既有 skip）；提示词版本由 `validate_prompt_file` 校验通过。改版后的真实页面尚未重新生成与目视核对，未调用设备。
+
+### 18.2 页面交给外部 agent（2026-12-14）
+
+用户要求默认使用**当前 agent 自己的模型**生成页面：CLI 不再固定调用配置里的 `LLM_MODEL`，而是把统计摘要交回 agent，由 agent 写 HTML，CLI 只校验。
+
+- **新默认 `--html-style agent`**：`market analyze` 只写 Markdown 与 `<同名>.brief.json`（`build_report_brief()` 的摘要，不含 JD、公司或画像正文），stdout 返回 `html_style=agent`、`report_html=null`、`html_target`（待写页面路径）和 `html_brief`（摘要路径）。此模式下不调用页面模型，页面路径与摘要路径同样要过 `git check-ignore`。
+- **新命令 `market html-verify --brief PATH --html PATH`**：只读校验 agent 写出的页面，复用 `verify_model_html()`（文档形状、禁用标签、外链、标签闭合、九个章节、摘要数字与标签）。通过返回 `status=ok`、退出 0；不合格返回 `status=invalid`、稳定 `reason`、退出 1；文件不可读返回 `input_unreadable`、退出 2。
+- **保留两条旧路径**：`--html-style model` 仍由 CLI 流式调用模型并在失败时回退程序模板（`html_style=fallback`、`html_style_error`）；`--html-style default` 直接用程序内联 SVG 模板。单 JD 模式仍只写 Markdown。
+- **skill 流程**：`skills/job-supervisor/SKILL.md` 增加“生成 HTML 页面”步骤——读 `html_brief` → 按 `llm/prompts/market_html/system.md` 写入 `html_target` → 运行 `html-verify`，`invalid` 时按原因码修一次，仍失败改跑 `--html-style default` 并说明原因。设计规则仍只有提示词这一份来源。
+- **验证**：`tests/test_market` 新增 agent 模式（断言零页面调用、`report_html` 为 null、摘要与目标路径、页面未落盘）与 `html-verify` 通过/缺章节拒绝两个方法，52 个测试通过；`--help` 不读取 `.env`。真实页面尚未用该流程重跑，未调用设备。

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from config import Settings
 from database import open_db
-from cli.commands.market import market_analyze
+from cli.commands.market import market_analyze, market_verify_html
 
 
 class MarketCliTests(unittest.TestCase):
@@ -154,6 +154,64 @@ class MarketCliTests(unittest.TestCase):
                          ("fallback", "html_not_document"))
         html = (Path(self.args.out) / Path(str(payload["report_html"])).name).read_text(encoding="utf-8")
         self.assertIn("<svg", html)
+
+    def test_agent_style_returns_brief_and_defers_html(self) -> None:
+        """agent 模式写摘要与目标路径，不调用页面模型也不落 HTML。"""
+        self.args.html_style = "agent"
+        base = self.transport_for()
+
+        def transport(url, headers, body, timeout):
+            """页面设计请求在 agent 模式下不应出现。"""
+            if "统计摘要如下" in body.decode("utf-8", "ignore"):
+                raise AssertionError("agent 模式不得调用页面设计模型")
+            return base(url, headers, body, timeout)
+
+        code, payload, _ = self.invoke(transport=transport)
+        self.assertEqual(code, 0)
+        self.assertEqual((payload["html_style"], payload["html_style_error"]), ("agent", None))
+        self.assertIsNone(payload["report_html"])
+        target = Path(self.args.out) / Path(str(payload["html_target"])).name
+        self.assertEqual(target.suffix, ".html")
+        self.assertFalse(target.exists())
+        brief = json.loads(
+            (Path(self.args.out) / Path(str(payload["html_brief"])).name).read_text(encoding="utf-8"))
+        self.assertIn("tags", brief)
+        self.assertIn("gaps", brief)
+
+    def test_html_verify_accepts_valid_page_and_rejects_incomplete_page(self) -> None:
+        """外部页面按摘要校验：完整页面通过，缺章节返回稳定原因。"""
+        self.args.html_style = "agent"
+        code, payload, _ = self.invoke()
+        self.assertEqual(code, 0)
+        brief_path = Path(self.args.out) / Path(str(payload["html_brief"])).name
+        target = Path(self.args.out) / Path(str(payload["html_target"])).name
+        brief = json.loads(brief_path.read_text(encoding="utf-8"))
+        sections = ("0. 样本说明", "1. 需求分布", "2. 常见组合", "3. 时间变化",
+                    "4. 薪资 / 级别 / 领域", "5. 你的位置", "6. 优先补强",
+                    "7. 简历调整方向", "8. 局限与下一步")
+        facts = [str(brief["meta"][name]) for name in (
+            "jobs_total", "jobs_used", "extraction_succeeded", "extraction_failed",
+            "empty_text", "duplicates_removed", "high_demand_threshold")]
+        facts += [item["tag"] for item in brief["tags"]]
+        facts += [item["pair"] for item in brief["pairs"]]
+        facts += [item["tag"] for item in brief["gaps"]] + [item["priority"] for item in brief["gaps"]]
+        page = ("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"></head><body>"
+                + "".join(f"<h2>{name}</h2>" for name in sections)
+                + "<p>" + " ".join(facts) + "</p></body></html>")
+        target.write_text(page, encoding="utf-8")
+        args = type("Args", (), {"brief": str(brief_path), "html": str(target)})()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            verified = market_verify_html(args)
+        result = json.loads(output.getvalue().strip())
+        self.assertEqual((verified, result["status"], result["reason"]), (0, "ok", None))
+        target.write_text(page.replace("<h2>1. 需求分布</h2>", ""), encoding="utf-8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            rejected = market_verify_html(args)
+        result = json.loads(output.getvalue().strip())
+        self.assertEqual((rejected, result["status"], result["reason"]),
+                         (1, "invalid", "html_missing_section"))
 
     def test_subthreshold_extraction_failure_is_disclosed_and_excluded_from_counts(self) -> None:
         """低于失败门槛的抽取失败会进入披露，但不参与成功标签数或趋势。"""

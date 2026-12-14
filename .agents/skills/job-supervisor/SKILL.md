@@ -30,7 +30,19 @@ supports:
 python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profile llm/profile/profile.local.json
 ```
 
-按用户实际给出的条件再追加筛选参数即可，不需要为追问而推迟给出 CLI。岗位抽取需要 `.env` 中有效的 LLM 配置和数据库路径，二者缺失时分析无法运行。只有用户要求检查模型连通性时才添加 `--probe-llm`。批量分析会同时写出 Markdown 与同名单文件 HTML 报告，两者都只落在被忽略的 `data/reports/`；HTML 默认由模型按统计摘要设计整页（多一次约 2 分钟的模型调用），经程序校验不通过会自动回退程序模板并在结果里给出 `html_style=fallback` 与原因码，`--html-style default` 可完全关闭模型设计。用户要“看图”时直接指向 HTML 路径，但对话中仍只给概括解读；不要声称页面内容比报告更权威。
+按用户实际给出的条件再追加筛选参数即可，不需要为追问而推迟给出 CLI。岗位抽取需要 `.env` 中有效的 LLM 配置和数据库路径，二者缺失时分析无法运行。只有用户要求检查模型连通性时才添加 `--probe-llm`。批量分析会写出 Markdown 与一份统计摘要，两者都只落在被忽略的 `data/reports/`。
+
+## 生成 HTML 页面
+
+页面默认不由 CLI 调模型，而是交给当前 agent 生成（`--html-style agent`）：
+
+1. 运行 `python -m cli market analyze ...`，读取 stdout 的 `html_brief`（统计摘要路径）与 `html_target`（待写页面路径）。
+2. 按 `llm/prompts/market_html/system.md` 的设计规则生成页面并写入 `html_target`：只做呈现，数字与标签原样使用，九个二级标题逐字一致，不引入脚本、外链或外部字体。
+3. 运行 `python -m cli market html-verify --brief <html_brief> --html <html_target>`；`status=ok` 才算完成。
+4. 返回 `invalid` 时按 `reason` 修一次（如 `html_missing_section` 补标题、`html_missing_fact` 补数字）；仍不通过就改跑 `market analyze --html-style default` 用程序模板，并在对话中说明原因。
+5. 用户明确要求由 CLI 调模型时用 `--html-style model`；`--html-style default` 直接用程序模板、不产生摘要。
+
+单 JD 模式（1 条职位）仍只写 Markdown，没有页面。用户要“看图”时直接指向 `html_target`，但对话中仍只给概括解读；不要声称页面内容比报告更权威。
 
 ## 何时使用
 

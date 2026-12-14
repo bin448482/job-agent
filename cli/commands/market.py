@@ -134,7 +134,8 @@ def _failure(code: str, *, status: str = "failed", corpus: dict[str, int] | None
     """构造不含文件路径、JD 正文或画像内容的稳定结果。"""
 
     return {"status": status, "report": None, "report_html": None, "html_style": None,
-            "html_style_error": None, "corpus": corpus or {}, "top_tags": [],
+            "html_style_error": None, "html_target": None, "html_brief": None,
+            "corpus": corpus or {}, "top_tags": [],
             "top_gaps": [], "insufficient_reasons": list(reasons),
             "error_codes": sorted({code, *causes}), "failed_jobs": failed_jobs, "run_id": run_id}
 
@@ -320,10 +321,11 @@ def market_analyze(
                                            mapping_source=mapping_source)
         brief = build_report_brief(corpus, stats, gaps, mapped, fact_topics=fact_topics,
                                    mapping_source=mapping_source)
+        style = getattr(args, "html_style", "agent")
         model_html = None
         html_source = "default"
         html_error = None
-        if getattr(args, "html_style", "model") == "model":
+        if style == "model":
             html_source = "model"
             generated = generate_market_html(settings, brief, transport=transport)
             html_error = generated.error_code or (verify_model_html(generated.html, brief)
@@ -332,20 +334,31 @@ def market_analyze(
                 html_source = "fallback"
             else:
                 model_html = generated.html
-        report_html_text = model_html if model_html is not None else render_market_report_html(
-            corpus, stats, gaps, mapped, fact_topics=fact_topics, mapping_source=mapping_source)
+            report_html_text = model_html if model_html is not None else render_market_report_html(
+                corpus, stats, gaps, mapped, fact_topics=fact_topics, mapping_source=mapping_source)
+        elif style == "agent":
+            html_source = "agent"
+            report_html_text = None
+        else:
+            report_html_text = render_market_report_html(
+                corpus, stats, gaps, mapped, fact_topics=fact_topics, mapping_source=mapping_source)
         direction = _slug("-".join(filters.title_contains) or "all-directions")
         filename = f"{stamp:%Y-%m-%d}-market-{direction}-supervisor.md"
     out_dir = Path(getattr(args, "out", None) or (market_root / "reports"))
     report_path = out_dir / filename
-    html_path = report_path.with_suffix(".html") if report_html_text is not None else None
+    html_target_path = report_path.with_suffix(".html") if (
+        report_html_text is not None or html_source == "agent") else None
+    brief_path = report_path.with_suffix(".brief.json") if html_source == "agent" else None
     if enforce_ignored and (not _ignored(report_path, root)
-                            or (html_path is not None and not _ignored(html_path, root))):
+                            or (html_target_path is not None and not _ignored(html_target_path, root))
+                            or (brief_path is not None and not _ignored(brief_path, root))):
         return emit_json(_failure("report_path_not_ignored", corpus=corpus_counts, run_id=run_id), 1)
     try:
         _write_text(report_path, report_text)
-        if html_path is not None:
-            _write_text(html_path, report_html_text)
+        if report_html_text is not None and html_target_path is not None:
+            _write_text(html_target_path, report_html_text)
+        if brief_path is not None:
+            _write_text(brief_path, json.dumps(brief, ensure_ascii=False, indent=2) + "\n")
         _write_text(run_dir / "corpus.jsonl", to_jsonl(corpus))
         _write_text(run_dir / "extractions.jsonl", "".join(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n" for item in extractions))
         artifact_stats = stats if readiness.status != "single" else {"mode": "single", "market_statistics": "not_applicable"}
@@ -359,8 +372,10 @@ def market_analyze(
     top_tags = [] if readiness.status == "single" else [{"tag": item.tag, "count": item.job_count} for item in demands[:10]]
     top_gaps = [] if readiness.status == "single" else [{"tag": item.tag, "priority": item.priority} for item in gaps[:10]]
     return emit_json({"status": "ok", "report": report_value,
-                      "report_html": _relative(html_path, root) if html_path is not None else None,
+                      "report_html": _relative(html_target_path, root) if report_html_text is not None and html_target_path is not None else None,
                       "html_style": html_source, "html_style_error": html_error,
+                      "html_target": _relative(html_target_path, root) if html_source == "agent" and html_target_path is not None else None,
+                      "html_brief": _relative(brief_path, root) if brief_path is not None else None,
                       "corpus": corpus_counts,
                       "top_tags": top_tags, "top_gaps": top_gaps,
                       "insufficient_reasons": list(trends.reasons) if readiness.status != "single" and trends.status != "ok" else [],
@@ -369,10 +384,32 @@ def market_analyze(
                       "taxonomy_version": taxonomy.version}, 0)
 
 
-def market_command(args: Any) -> int:
-    """将已解析的 market analyze 参数交给分析编排器。"""
+def market_verify_html(args: Any) -> int:
+    """校验外部 agent 写入的 HTML 页面，只读不写文件。"""
 
+    from market.report import verify_model_html
+
+    html_file = Path(getattr(args, "html", "") or "")
+    try:
+        brief = json.loads(Path(args.brief).read_text(encoding="utf-8"))
+        html = html_file.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return emit_json({"status": "failed", "reason": "input_unreadable", "report_html": None,
+                          "html_style_error": "input_unreadable"}, 2)
+    reason = verify_model_html(html, brief) if isinstance(brief, dict) else "input_invalid"
+    if reason is None:
+        return emit_json({"status": "ok", "reason": None,
+                          "report_html": _relative(html_file, Path.cwd()), "html_style_error": None}, 0)
+    return emit_json({"status": "invalid", "reason": reason, "report_html": None,
+                      "html_style_error": reason}, 1)
+
+
+def market_command(args: Any) -> int:
+    """按 market 子命令分派分析或外部页面校验。"""
+
+    if getattr(args, "subcommand", "analyze") == "html-verify":
+        return market_verify_html(args)
     return market_analyze(args)
 
 
-__all__ = ["market_analyze", "market_command"]
+__all__ = ["market_analyze", "market_command", "market_verify_html"]
