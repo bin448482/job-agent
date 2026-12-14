@@ -1476,12 +1476,16 @@ class ChatShortcutLocatorTests(unittest.TestCase):
             "对方已同意，您的附件简历已发送给对方",
             "附件简历已发送",
             "对方已查看了您的附件简历",
+            "您的附件简历 resume.zh 已发送给Boss",
+            "您的附件简历 resume.zh 已发送给Boss点击查看附件",
         ):
             with self.subTest(text=text):
                 self.assertTrue(shortcuts.resume_already_sent(
                     f'<hierarchy><node text="{text}"/></hierarchy>'))
-        self.assertFalse(shortcuts.resume_already_sent(
-            '<hierarchy><node text="附件简历请求已发送"/></hierarchy>'))
+        for text in ("附件简历请求已发送", "您的附件简历请求已发送"):
+            with self.subTest(negative=text):
+                self.assertFalse(shortcuts.resume_already_sent(
+                    f'<hierarchy><node text="{text}"/></hierarchy>'))
         self.assertFalse(shortcuts.resume_already_sent("<hierarchy>"))
 
     def test_classify_top_entry_labels_follows_visual_toolbar_order(self) -> None:

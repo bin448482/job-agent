@@ -161,6 +161,8 @@ def resume_already_sent(ui_xml: str) -> bool:
     """按聊天内系统提示判断附件简历已发送，弥补顶部标签仍显示「发简历」。
 
     只接受平台明确发送/查看附件的系统行；「附件简历请求已发送」等请求行不算。
+    BOSS 真机发送成功后会出现「您的附件简历 <文件名> 已发送给Boss」，该行也
+    视为已发送，避免据此误报 unknown。
     """
 
     try:
@@ -172,10 +174,19 @@ def resume_already_sent(ui_xml: str) -> bool:
         "附件简历已发送",
         "对方已查看了您的附件简历",
     }
-    return any(
-        (node.get("text") or "").strip() in sent_labels
-        for node in root.iter()
-    )
+    for node in root.iter():
+        text = (node.get("text") or "").strip()
+        if not text:
+            continue
+        if text in sent_labels:
+            return True
+        if (
+            text.startswith("您的附件简历")
+            and "请求" not in text
+            and ("已发送给Boss" in text or "已发送给对方" in text)
+        ):
+            return True
+    return False
 
 
 def _conversation_key(xml: str) -> str | None:
