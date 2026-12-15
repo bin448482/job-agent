@@ -1701,6 +1701,60 @@ class BossChatShortcutTests(unittest.TestCase):
         self.assertIsNotNone(result.after)
         self.assertIsNotNone(result.conversation_key)
 
+    def test_cross_border_resume_confirmation_is_dialog_and_confirms_once(self) -> None:
+        """海外 HR 的「确定与对方交换简历吗？」确认框识别为 DIALOG 并唯一确认一次。"""
+
+        import xml.etree.ElementTree as ET
+
+        from actions.boss import navigation, recovery
+
+        dialog = (
+            '<hierarchy rotation="0" package="com.hpbr.bosszhipin">'
+            '<node resource-id="android:id/content" class="android.widget.FrameLayout" '
+            'bounds="[0,0][1080,2400]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/cl_container" bounds="[96,609][984,1515]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/mTitleView" text="确定与对方交换简历吗？" '
+            'bounds="[151,1108][929,1176]"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/mDescView" '
+            'text="与您沟通的BOSS正在中国大陆以外地区使用本平台。" bounds="[151,1217][929,1515]"/>'
+            '</node>'
+            '<node resource-id="com.hpbr.bosszhipin:id/ll_buttons" bounds="[96,1581][984,1746]">'
+            '<node class="android.widget.TextView" text="取消" clickable="true" '
+            'bounds="[140,1581][518,1702]"/>'
+            '<node class="android.widget.TextView" text="确认" clickable="true" '
+            'bounds="[562,1581][940,1702]"/>'
+            '</node></node></hierarchy>'
+        )
+        after = (
+            '<hierarchy>'
+            '<node resource-id="com.hpbr.bosszhipin:id/chat_header_contact" text="张三"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/chat_header_company" text="示例公司"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="示例消息"/>'
+            '</hierarchy>'
+        )
+        page = navigation._classify_ui(
+            "com.hpbr.bosszhipin", ".chat.single.activity.ChatRoomActivity", dialog,
+        )
+        self.assertEqual(page.kind, PageKind.DIALOG)
+        self.assertTrue(any(
+            navigation.is_resume_confirmation(root)
+            for root in navigation.dialog_roots(ET.fromstring(dialog))
+        ))
+        self.assertEqual(
+            [item.label for item in recovery.dialog_candidates(dialog)],
+            ["取消", "确认"],
+        )
+        with device_context(_FakeDevice, [
+            snapshot(dialog, ".chat.single.activity.ChatRoomActivity"),
+            snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+        ], name="cross-border-resume") as (trace, device):
+            result = BossActions(device).confirm_chat_shortcut("resume", timeout_s=5.0)
+            taps = [call for call in device.calls if call[0] == "tap"]
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][1:3], (751, 1641))
+        self.assertEqual(result.status, "closed")
+
     def test_tap_on_wrong_page_or_missing_label_clicks_nothing(self) -> None:
         """非聊天页、标签缺失或重复均保持零点击。"""
         cases = (

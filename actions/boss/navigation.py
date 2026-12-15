@@ -26,6 +26,8 @@ _INLINE_CARD_SUFFIXES = frozenset(
 )
 # 交换微信/电话确认框没有 dialog 资源，按唯一标题、交换号和唯一取消/确认识别。
 _EXCHANGE_TITLES = frozenset({"确定与对方交换微信吗", "确定与对方交换电话吗"})
+# 附件简历确认框：普通发送与海外 HR 跨境隐私同意两种标题。
+_RESUME_CONFIRM_TITLES = frozenset({"确定发送附件简历吗", "确定与对方交换简历吗"})
 
 
 def _resource_suffix(node: ET.Element) -> str:
@@ -55,9 +57,9 @@ def _inline_card_nodes(root: ET.Element) -> set[ET.Element]:
 
 
 def is_resume_confirmation(root: ET.Element) -> bool:
-    """识别附件简历预览专有标题和独立按钮栏，排除聊天消息内容。"""
+    """识别附件简历预览/跨境同意专有标题和独立按钮栏，排除聊天消息内容。"""
     titles = [node for node in root.iter() if _resource_suffix(node) == "mtitleview"
-              and node.get("text", "").strip().rstrip("？?") == "确定发送附件简历吗"]
+              and node.get("text", "").strip().rstrip("？?") in _RESUME_CONFIRM_TITLES]
     return len(titles) == 1 and any(_resource_suffix(node) == "ll_buttons" for node in root.iter())
 
 
