@@ -525,6 +525,35 @@ class NewJobClosedPageTests(unittest.TestCase):
                 self.assertIs(closed, expected)
 
 
+class ResumeAfterVisualTests(unittest.TestCase):
+    """简历点击后的视觉结论只在通过且出现对勾/请求中时确认已发送。"""
+
+    def _review(self, passed: bool, page: str | None):
+        """构造只需 passed/observed_page 的视觉结果替身。"""
+
+        return SimpleNamespace(
+            passed=passed, observation=SimpleNamespace(observed_page=page))
+
+    def test_confirmed_only_for_green_check_or_requesting(self) -> None:
+        """对勾和请求中可确认；可操作、无变化、失败或缺失均不确认。"""
+
+        self.assertTrue(unread_helpers._resume_after_confirmed(
+            self._review(True, "resume_check_appeared")))
+        self.assertTrue(unread_helpers._resume_after_confirmed(
+            self._review(True, "resume_requesting")))
+        for passed, page in (
+            (False, "resume_check_appeared"),
+            (True, "resume_no_change"),
+            (True, "resume_actionable"),
+            (True, "page_loading"),
+            (True, None),
+        ):
+            with self.subTest(page=page):
+                self.assertFalse(unread_helpers._resume_after_confirmed(
+                    self._review(passed, page)))
+        self.assertFalse(unread_helpers._resume_after_confirmed(None))
+
+
 class ConversationHistoryTests(unittest.TestCase):
     """覆盖补读回位核对：只比较最新业务消息与目标入站，不整屏全等。"""
 

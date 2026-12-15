@@ -155,6 +155,18 @@ def _action_confirmation_required(parameters: dict[str, Any]) -> bool:
         })
     )
 
+
+_RESUME_AFTER_OBSERVATIONS = frozenset({"resume_check_appeared", "resume_requesting"})
+
+
+def _resume_after_confirmed(review: Any) -> bool:
+    """判断简历点击后的视觉审核是否明确出现对勾/请求中。"""
+
+    if review is None or not getattr(review, "passed", False):
+        return False
+    observation = getattr(review, "observation", None)
+    return getattr(observation, "observed_page", None) in _RESUME_AFTER_OBSERVATIONS
+
 def _confirmation_reply_text(
     text: str, connection: sqlite3.Connection, capture_key: Any, profile: Any,
 ) -> str | None:

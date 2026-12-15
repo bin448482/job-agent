@@ -1240,11 +1240,34 @@ class _UnreadActionNodes(_UnreadNodeBase):
             status in {"requested", "done"}
             or resume_already_sent(after.ui_xml or "")
         ) else "unknown"
+        visual_after = None
+        if result != "performed" and after.page.kind == PageKind.CHAT:
+            # 部分版本发送成功后文字仍是“发简历”，只有入口图标出现青绿对勾；
+            # XML 不暴露角标，此时用一次只读视觉审核（after_click）确认。
+            ref = _ref_from_state(state)
+            before_frame = self._frame_from_after_evidence(
+                getattr(tapped, "before", None), "resume", "before", "发简历点击前",
+            )
+            if ref is not None and before_frame is not None:
+                try:
+                    review = self._review(
+                        review_point="unread_resume", stage="after_click",
+                        frames=[before_frame, after], target=ref,
+                        label=f"resume_after:{conversation_key}",
+                    )
+                except Exception:  # noqa: BLE001 - 视觉不可用时保留原 unknown 结论
+                    review = None
+                if _resume_after_confirmed(review):
+                    result = "performed"
+                    visual_after = review.observation.observed_page
+        evidence = {
+            "action": "resume", "stage": "after", "status": status,
+            "observed_page": after.page.kind.value,
+        }
+        if visual_after is not None:
+            evidence["visual_after"] = visual_after
         if not self._record_graph(
-            lease, result, conversation_key,
-            {"action": "resume", "stage": "after", "status": status,
-             "observed_page": after.page.kind.value},
-            observed=False,
+            lease, result, conversation_key, evidence, observed=False,
         ):
             return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
         self.r.counts[f"resume_{result}"] += 1

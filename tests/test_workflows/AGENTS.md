@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-15 简历点击后视觉确认回归：新增 `ResumeAfterVisualTests` 1 方法，验证只有视觉审核通过且观察到 `resume_check_appeared`/`resume_requesting` 才确认简历已发送；可操作、无变化、加载、失败或缺失均不确认。仅替身对象，不调用模型/设备。
+
 2026-12-14 新职位关闭页结构跳过回归：新增 `NewJobClosedPageTests` 3 方法，覆盖详情页 XML 明确「该职位已关闭/停止招聘」时结构命中、命中后零视觉模型调用，以及无关闭文案时仍回退到视觉审核 `matched + job_closed`。仅合成帧/替身，未操作设备。
 
 2026-12-13 顶部动作全部完成短路回归：新增 `UnreadTopActionsSettledTests` 5 方法，覆盖 `latest_graph_action_states` 跨 operation 取每个动作类型最新状态、旧 performed 被新 not_performed 取代及坏 JSON/缺字段/异主体行跳过；串行 `review_top_entries` 在五种记录全 performed 时零帧、零模型、不写缓存并返回 settled，`_route_after_top_entries` 路由 `reply`；并行分支只读采集 scratch 预取的 settled 标记且缺标记/False/未授权保持 deferred；`not_performed`、缺 `unread_wechat_confirm`、`unknown` 三种情况均不短路并回 `resume_action`；终态/恢复优先于 settled，真实图含 `review_top_entries→reply` 连边。既有 skip_top_actions、拒绝、回复授权测试未改并继续覆盖原分支。合并后专项 181 方法、全量 664 方法（1 既有 skip）通过，仅合成内存库，未实机。
