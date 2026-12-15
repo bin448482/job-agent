@@ -2,7 +2,7 @@
 
 2026-12-13 目标回复上滑定位与收尾收敛（实机已发送 2 条回复）：目标模式在当前视口没有 HR 文本入站时，向上有界滚动到最近入站视口并以该视口重算目标键（`latest_inbound_unavailable` 暂停）；决策视口按消息键去重已存/快照补入行，避免同键不同解析类型触发 `input_invalid`；operation 非暂停收尾把本 operation 残留 pending 观察记为 `superseded`，unknown 保留。未读批次实机发送 2 条文本回复；目标会话本身因附件请求已处理被模型判 `none`，未发送。
 
-2026-12-15 自动编排现状与 unknown 并行确认设计：`docs/BOSS直聘_自动工作编排_设计说明.md` 更新为记录 `auto run` 实际执行步骤、600 秒工作流预算与未读刷新机制、未读一轮未清空原因（跨批 unknown 准入阻塞、预算、采集 needs_review 修复、页面/筛选边界、人工待办）、unknown 事后收敛的纯规则无 LLM 现状，以及“串行取证 + 并行只读判定 + 串行写回”的建议设计；并行确认与自动收敛尚未实施，仅文档设计，需用户选择后再改代码。
+2026-12-15 自动编排改进实施：`auto run` 正常模式进入未读前检测 `reconcile/unread_resume` 待办并执行有界只读 `inbox reconcile --all`（180 秒上限，摘要 `unknown_preflight`+journal，失败仍按保守 admission 阻塞）；`inbox reconcile --all` 拆为串行取证 `capture_inbox_reconcile`、有界并行 XML 判定 `ThreadPoolExecutor` 与按顺序串行写回，`superseded` 同步写回，未新增 LLM 调用；未读 `paused/unread_budget_exhausted` 且无 `*_unknown` 计数分类为 `partial`，supervisor 保留 `unread_pending` 在同一轮续跑直至完成或 `max_actions`。`docs/BOSS直聘_自动工作编排_设计说明.md` 已同步；视觉审核并发、放宽 admission 未实施；本机未实机复验。
 
 2026-12-12 自动调度只读原型：新增 `auto_scheduler.py` 纯策略（未读 > 新职位 > 清理，unknown 停机）与 `cli auto plan`；只读现有七表额度/冷却/清理时间和设备清单，不执行工作流、不新增表或运行时引擎。另新增 `auto_supervisor.py` 循环骨架：unknown 隔离动作并切只读（仅 cleanup dry-run），设备断开停止；`cli auto run` 真实执行器已接入现有 CLI，已有本机运行尝试，整体未完成实机验收。
 

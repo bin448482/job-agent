@@ -19,6 +19,7 @@ from pathlib import Path
 
 from actions.device import DeviceError, DeviceState, list_devices
 from config import ConfigError, load_settings
+from database.queries import list_inbox_items
 from workflows.auto_scheduler import (
     SchedulerState, plan_next, state_dict, state_from_records,
 )
@@ -32,6 +33,7 @@ from workflows.auto_supervisor import (
 from .._output import emit_json
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+UNKNOWN_RECONCILE_MAX_SECONDS = 180
 
 
 def _readonly_conn(path: Path) -> sqlite3.Connection:
@@ -176,10 +178,23 @@ def _classify_result(action: str, returncode: int, payload: dict) -> ExecutionRe
     }:
         return ExecutionResult(action, "device_disconnected", reason or "device_disconnected")
     if action == "unread_messages":
-        unknown = status == "unknown" or any(
+        unknown_counts = any(
             isinstance(value, (int, float)) and value > 0 and key.endswith("_unknown")
             for key, value in counts.items()
         )
+        action_counts = payload.get("action_counts")
+        if not isinstance(action_counts, dict):
+            action_counts = {}
+        uncertain_actions = any(
+            isinstance(action_counts.get(key), (int, float))
+            and action_counts[key] > 0
+            for key in ("pending", "unknown")
+        )
+        if (status == "paused" and reason == "unread_budget_exhausted"
+                and not unknown_counts and not uncertain_actions):
+            # 未读时间预算耗尽且无未决/未知动作：允许 supervisor 续跑未读。
+            return ExecutionResult(action, "partial", reason)
+        unknown = status == "unknown" or unknown_counts
         if unknown or status in {"paused", "failed"}:
             return ExecutionResult(action, "unknown", reason or status, True)
     elif action == "new_jobs":
@@ -270,6 +285,51 @@ class _CliExecutor:
             )
         return _classify_result(request.action, completed.returncode, payload)
 
+    def reconcile_command(self, max_seconds: int) -> list[str]:
+        """构造进入未读前的只读 unknown-resume 收敛命令。"""
+
+        return [
+            sys.executable, "-m", "cli", "inbox", "reconcile", "--all",
+            "--serial", self.serial, "--max-seconds", str(max_seconds),
+        ]
+
+    def reconcile_unknowns(self) -> dict:
+        """有界执行一次只读 reconcile --all，并返回脱敏摘要。
+
+        该步骤只读核对并收敛已保存的 unread_resume unknown，不重放动作；
+        失败或仍未收敛的项留给 supervisor 按保守策略报告。
+        """
+
+        budget = min(self.timeout_s, UNKNOWN_RECONCILE_MAX_SECONDS)
+        try:
+            completed = self.runner(self.reconcile_command(budget), budget + 60)
+        except subprocess.TimeoutExpired:
+            return {"status": "unknown", "reason": "timeout", "counts": {}, "remaining": None}
+        except OSError as error:
+            return {
+                "status": "failed", "reason": type(error).__name__,
+                "counts": {}, "remaining": None,
+            }
+        payload = _parse_payload(completed.stdout)
+        if payload is None:
+            return {
+                "status": "unknown", "reason": "unparsable_output",
+                "counts": {}, "remaining": None,
+            }
+        counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
+        results = payload.get("results") if isinstance(payload.get("results"), list) else []
+        remaining = sum(
+            1 for row in results
+            if isinstance(row, dict)
+            and row.get("status") in {"blocked", "unknown", "unverified"}
+        )
+        return {
+            "status": str(payload.get("status") or "unknown"),
+            "reason": payload.get("reason"),
+            "counts": counts,
+            "remaining": remaining,
+        }
+
 
 def _parse_hhmm(value: str) -> dt_time:
     """解析 HH:MM；非法值抛 ValueError。"""
@@ -309,12 +369,30 @@ def _write_journal(settings, payload: dict) -> bool:
             for step in payload.get("steps", []):
                 handle.write(json.dumps(step, ensure_ascii=False) + "\n")
             handle.write(json.dumps(
-                {key: payload[key] for key in ("status", "stopped_reason", "quarantined", "done_actions", "read_only", "dry_run", "night")},
+                {key: payload[key] for key in (
+                    "status", "stopped_reason", "quarantined", "done_actions",
+                    "read_only", "dry_run", "night", "unknown_preflight",
+                )},
                 ensure_ascii=False,
             ) + "\n")
         return True
     except OSError:
         return False
+
+
+def _has_unread_resume_reconcile(db_path: Path) -> bool:
+    """只读判断是否存在可自动核对的 unread_resume unknown 待办。"""
+
+    conn = _readonly_conn(db_path)
+    try:
+        conn.row_factory = sqlite3.Row
+        return any(
+            row.get("status") == "reconcile"
+            and row.get("unknown_action_type") == "unread_resume"
+            for row in list_inbox_items(conn)
+        )
+    finally:
+        conn.close()
 
 
 def _run_command(args: argparse.Namespace) -> int:
@@ -375,7 +453,17 @@ def _run_command(args: argparse.Namespace) -> int:
         now = datetime.now().astimezone().time()
         return _night_state(state, now, night_start, night_end)
 
+    unknown_preflight = None
     try:
+        if not dry_run:
+            if _has_unread_resume_reconcile(db_path):
+                unknown_preflight = executor.reconcile_unknowns()
+                unknown_preflight["ran"] = True
+            else:
+                unknown_preflight = {
+                    "status": "skipped", "reason": "no_reconcile_targets",
+                    "counts": {}, "remaining": 0, "ran": False,
+                }
         summary = run_supervisor(
             state_provider=state_provider,
             executor=executor,
@@ -398,6 +486,7 @@ def _run_command(args: argparse.Namespace) -> int:
         "read_only": summary.read_only,
         "dry_run": dry_run,
         "night": _is_night(datetime.now().astimezone().time(), night_start, night_end),
+        "unknown_preflight": unknown_preflight,
     }
     payload["journal_written"] = _write_journal(settings, payload)
     return emit_json(payload, 1 if summary.quarantined else 0)

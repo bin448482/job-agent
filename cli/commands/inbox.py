@@ -460,7 +460,7 @@ def _device_command(args: Any) -> int:
     from workflows.boss.inbox_reconcile import (
         apply_inbox_reconcile,
         find_reconcile_target,
-        run_inbox_reconcile,
+        run_inbox_reconcile_batch,
     )
     from workflows.context import RunContext
     from workflows.records import RecordError, create_hr_operation, finalize_operation
@@ -541,14 +541,25 @@ def _device_command(args: Any) -> int:
             trace = TraceContext.create(log_dir=args.settings.trace_log_dir)
             device = AndroidAdbDevice(args.serial.strip(), config=args.settings.to_adb_config(), trace=trace)
             actions = BossActions(device, boss_package=args.settings.boss_package)
-        for index, item in enumerate(items):
-            if ctx.remaining_seconds() <= 0:
-                results.append({"item": item["item_id"], "status": "unverified", "reason": "budget_exhausted", "counts": {}})
-                break
-            if index:
-                actions.return_to("messages", timeout_s=ctx.remaining_seconds())
-            if subcommand == "reconcile":
-                target = find_reconcile_target(connection, item)
+        def record_result(result: dict[str, Any]) -> None:
+            """追加单条结果并累加脱敏计数。"""
+
+            results.append(result)
+            for key, value in result["counts"].items():
+                counts[key] = counts.get(key, 0) + value
+
+        if subcommand == "reconcile":
+            # reconcile --all：设备取证串行，XML 判定有界并行，结果按输入顺序串行写回。
+            resolved: list[tuple[dict[str, Any], Any]] = [
+                (item, find_reconcile_target(connection, item)) for item in items
+            ]
+            targets = [target for _item, target in resolved if target is not None]
+            outcomes = run_inbox_reconcile_batch(
+                targets, actions=actions,
+                timeout_s=max(0.001, ctx.remaining_seconds()),
+            ) if targets else []
+            outcome_iter = iter(outcomes)
+            for item, target in resolved:
                 if target is None:
                     result = {
                         "item": item["item_id"], "status": "blocked",
@@ -556,17 +567,16 @@ def _device_command(args: Any) -> int:
                         "counts": {"selected": 1},
                     }
                 else:
-                    outcome = run_inbox_reconcile(
-                        target, actions=actions,
-                        timeout_s=max(0.001, ctx.remaining_seconds()),
-                    )
-                    if outcome.status in {"performed", "not_performed"}:
+                    outcome = next(outcome_iter)
+                    if outcome.status in {"performed", "not_performed", "superseded"}:
                         try:
                             apply_inbox_reconcile(ctx, target, outcome)
                             status = f"reconciled_{outcome.status}"
                             reason = outcome.reason
                         except RecordError as error:
                             status, reason = "blocked", error.reason
+                    elif outcome.status == "blocked" and outcome.reason == "budget_exhausted":
+                        status, reason = "unverified", "budget_exhausted"
                     else:
                         status, reason = outcome.status, outcome.reason
                     result = {
@@ -574,32 +584,41 @@ def _device_command(args: Any) -> int:
                         "reason": reason, "resume_state": outcome.resume_state,
                         "counts": {"selected": 1},
                     }
-            elif subcommand == "verify":
-                result = _verify_item(ctx, actions, item)
-            else:
-                outcome = run_inbox_reply(
-                    InboxReplyInput(
-                        item_id=item["item_id"], conversation_key=item["conversation_key"],
-                        message_key=item["message_key"], followup_ids=tuple(row["followup_id"] for row in
-                            pending_followups_for_conversation(connection, item["conversation_key"])),
-                        contact_name=item["contact_name"], company=item["company"] or None,
-                        preview_hash=_preview_hash(connection, item), serial=args.serial.strip(),
-                        operation_id=operation_id, text=text, job=item.get("position") or None,
-                    ), ctx=ctx, actions=actions, keyboard_package=args.settings.adb_keyboard_package,
-                    timeout_s=max(0.001, ctx.remaining_seconds()),
-                )
-                result = {
-                    "item": item["item_id"], "status": outcome.status, "reason": outcome.reason_code,
-                    "reply_decision_id": outcome.reply_decision_id, "outbound_message_key": outcome.outbound_message_key,
-                    "counts": {"selected": 1, "sent": int(outcome.status == "sent"),
-                               "unknown": int(outcome.status == "unknown"), "answered": outcome.answered_count,
-                               "superseded": outcome.superseded_count},
-                }
-            results.append(result)
-            for key, value in result["counts"].items():
-                counts[key] = counts.get(key, 0) + value
-            if result["status"] in {"blocked", "unknown"}:
-                break
+                record_result(result)
+                if (result["status"] in {"blocked", "unknown"}
+                        or result["reason"] == "budget_exhausted"):
+                    break
+        else:
+            for index, item in enumerate(items):
+                if ctx.remaining_seconds() <= 0:
+                    results.append({"item": item["item_id"], "status": "unverified", "reason": "budget_exhausted", "counts": {}})
+                    break
+                if index:
+                    actions.return_to("messages", timeout_s=ctx.remaining_seconds())
+                if subcommand == "verify":
+                    result = _verify_item(ctx, actions, item)
+                else:
+                    outcome = run_inbox_reply(
+                        InboxReplyInput(
+                            item_id=item["item_id"], conversation_key=item["conversation_key"],
+                            message_key=item["message_key"], followup_ids=tuple(row["followup_id"] for row in
+                                pending_followups_for_conversation(connection, item["conversation_key"])),
+                            contact_name=item["contact_name"], company=item["company"] or None,
+                            preview_hash=_preview_hash(connection, item), serial=args.serial.strip(),
+                            operation_id=operation_id, text=text, job=item.get("position") or None,
+                        ), ctx=ctx, actions=actions, keyboard_package=args.settings.adb_keyboard_package,
+                        timeout_s=max(0.001, ctx.remaining_seconds()),
+                    )
+                    result = {
+                        "item": item["item_id"], "status": outcome.status, "reason": outcome.reason_code,
+                        "reply_decision_id": outcome.reply_decision_id, "outbound_message_key": outcome.outbound_message_key,
+                        "counts": {"selected": 1, "sent": int(outcome.status == "sent"),
+                                   "unknown": int(outcome.status == "unknown"), "answered": outcome.answered_count,
+                                   "superseded": outcome.superseded_count},
+                    }
+                record_result(result)
+                if result["status"] in {"blocked", "unknown"}:
+                    break
         successful = (
             {"verified", "missing", "ambiguous", "superseded"} if subcommand == "verify"
             else {"reconciled_performed", "reconciled_not_performed", "reconciled_superseded"} if subcommand == "reconcile"

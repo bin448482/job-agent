@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Literal
+from typing import Callable, Literal
 
 from actions.boss import BossActions
 from actions.boss import shortcuts
@@ -40,6 +41,15 @@ class InboxReconcileResult:
     reason: str | None
     resume_state: str
     evidence: dict
+
+
+@dataclass(frozen=True)
+class InboxReconcileCapture:
+    """一条 reconcile 目标的只读设备取证结果；判定可在设备阶段之后并行执行。"""
+
+    target: InboxReconcileTarget
+    xml: str | None = None
+    result: InboxReconcileResult | None = None
 
 
 def resume_state_from_xml(xml: str) -> str:
@@ -81,13 +91,17 @@ def _read_chat_xml(
     return xml if page.kind == PageKind.CHAT else None
 
 
-def run_inbox_reconcile(
+def capture_inbox_reconcile(
     target: InboxReconcileTarget,
     *,
     actions: BossActions,
     timeout_s: float = 90.0,
-) -> InboxReconcileResult:
-    """只读打开目标会话并判断 resume 状态；不写库、不发送、不删除。"""
+) -> InboxReconcileCapture:
+    """只读打开目标会话并保存 XML 证据；不做状态判定、不写库、不发送。
+
+    同一手机上的设备交互必须串行调用本函数；返回的 XML 是不可变证据，
+    可由 ``judge_inbox_reconcile_capture`` 在设备阶段之后并行判定。
+    """
 
     if not isinstance(target, InboxReconcileTarget):
         raise ValueError("inbox_reconcile_target_invalid")
@@ -101,53 +115,39 @@ def run_inbox_reconcile(
         if page.kind == PageKind.CHAT:
             xml = _read_chat_xml(actions, target.ref, deadline=deadline)
             if xml is None:
-                return _blocked("chat_identity_unconfirmed")
-            state = resume_state_from_xml(xml)
-            return InboxReconcileResult(
-                "performed" if state == "performed"
-                else "not_performed" if state == "not_performed" else "unknown",
-                None if state != "unknown" else "resume_state_unknown",
-                state,
-                {"source": "inbox_reconcile", "resume_state": state},
-            )
+                return InboxReconcileCapture(target, result=_blocked("chat_identity_unconfirmed"))
+            return InboxReconcileCapture(target, xml=xml)
         if page.kind != PageKind.MESSAGES:
             page = actions.open_messages(timeout_s=_remaining(deadline))
             if page.kind != PageKind.MESSAGES:
-                return _blocked("unsupported_page")
+                return InboxReconcileCapture(target, result=_blocked("unsupported_page"))
         listing = actions.read_conversation_list(timeout_s=_remaining(deadline))
         original_filter = listing.filter_active
         if original_filter is None:
-            return _blocked("filter_state_unknown")
+            return InboxReconcileCapture(target, result=_blocked("filter_state_unknown"))
         if original_filter:
             cleared = actions.set_conversation_filter("all", timeout_s=_remaining(deadline))
             if cleared.filter_active is not False:
-                return _blocked("filter_clear_unconfirmed")
+                return InboxReconcileCapture(target, result=_blocked("filter_clear_unconfirmed"))
             filter_changed = True
         location = actions.locate_conversation(target.ref, timeout_s=_remaining(deadline))
         if location.status == "ambiguous":
-            return _blocked("conversation_ambiguous")
+            return InboxReconcileCapture(target, result=_blocked("conversation_ambiguous"))
         if location.status != "found":
             if location.budget_exhausted:
-                return _blocked("conversation_scan_incomplete")
-            return InboxReconcileResult(
+                return InboxReconcileCapture(target, result=_blocked("conversation_scan_incomplete"))
+            return InboxReconcileCapture(target, result=InboxReconcileResult(
                 "superseded", "conversation_not_found", "not_found",
                 {"source": "inbox_reconcile", "resume_state": "not_found",
                  "scans": location.scans},
-            )
+            ))
         actions.open_conversation(target.ref, timeout_s=_remaining(deadline))
         page, xml = actions.read_page_snapshot(timeout_s=_remaining(deadline))
         if page.kind != PageKind.CHAT or not xml:
-            return _blocked("chat_unconfirmed")
-        state = resume_state_from_xml(xml)
-        return InboxReconcileResult(
-            "performed" if state == "performed"
-            else "not_performed" if state == "not_performed" else "unknown",
-            None if state != "unknown" else "resume_state_unknown",
-            state,
-            {"source": "inbox_reconcile", "resume_state": state},
-        )
+            return InboxReconcileCapture(target, result=_blocked("chat_unconfirmed"))
+        return InboxReconcileCapture(target, xml=xml)
     except BossActionError as error:
-        return _blocked(error.reason or "action_failed")
+        return InboxReconcileCapture(target, result=_blocked(error.reason or "action_failed"))
     finally:
         try:
             actions.return_to("messages", timeout_s=_remaining(deadline))
@@ -160,6 +160,87 @@ def run_inbox_reconcile(
                 )
             except BossActionError:
                 pass
+
+
+def judge_inbox_reconcile_capture(capture: InboxReconcileCapture) -> InboxReconcileResult:
+    """基于已保存 XML 证据判定 resume 状态；不访问设备、不写库。"""
+
+    if not isinstance(capture, InboxReconcileCapture):
+        raise ValueError("inbox_reconcile_capture_invalid")
+    if capture.result is not None:
+        return capture.result
+    if not isinstance(capture.xml, str):
+        return _blocked("chat_unconfirmed")
+    state = resume_state_from_xml(capture.xml)
+    return InboxReconcileResult(
+        "performed" if state == "performed"
+        else "not_performed" if state == "not_performed" else "unknown",
+        None if state != "unknown" else "resume_state_unknown",
+        state,
+        {"source": "inbox_reconcile", "resume_state": state},
+    )
+
+
+def run_inbox_reconcile(
+    target: InboxReconcileTarget,
+    *,
+    actions: BossActions,
+    timeout_s: float = 90.0,
+) -> InboxReconcileResult:
+    """只读打开目标会话并判断 resume 状态；不写库、不发送、不删除。"""
+
+    return judge_inbox_reconcile_capture(
+        capture_inbox_reconcile(target, actions=actions, timeout_s=timeout_s)
+    )
+
+
+def run_inbox_reconcile_batch(
+    targets: list[InboxReconcileTarget] | tuple[InboxReconcileTarget, ...],
+    *,
+    actions: BossActions,
+    timeout_s: float = 90.0,
+    max_workers: int = 4,
+    judge: Callable[[InboxReconcileCapture], InboxReconcileResult] = judge_inbox_reconcile_capture,
+) -> list[InboxReconcileResult]:
+    """批量只读核对：设备取证串行，XML 判定有界并行，返回顺序与输入一致。
+
+    设备取证仍在同一 serial 上逐条打开会话；判定只读取保存的 XML，
+    不访问设备或数据库。调用方必须按返回顺序串行写回记录。
+    """
+
+    if type(timeout_s) not in (int, float) or timeout_s <= 0:
+        raise ValueError("inbox_reconcile_timeout_invalid")
+    if type(max_workers) is not int or max_workers <= 0:
+        raise ValueError("inbox_reconcile_workers_invalid")
+    ordered = list(targets)
+    if not ordered:
+        return []
+    deadline = time.monotonic() + float(timeout_s)
+    captures: list[InboxReconcileCapture] = []
+    for target in ordered:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            captures.append(InboxReconcileCapture(
+                target=target, result=_blocked("budget_exhausted"),
+            ))
+            continue
+        captures.append(capture_inbox_reconcile(
+            target, actions=actions, timeout_s=remaining,
+        ))
+
+    def safe_judge(capture: InboxReconcileCapture) -> InboxReconcileResult:
+        """把并行判定中的意外异常收敛为 blocked，保持原因稳定。"""
+
+        try:
+            return judge(capture)
+        except Exception:  # noqa: BLE001 - 判定失败不能影响其它证据
+            return _blocked("reconcile_judge_failed")
+
+    with ThreadPoolExecutor(
+        max_workers=min(max_workers, len(captures)),
+        thread_name_prefix="inbox-reconcile",
+    ) as pool:
+        return list(pool.map(safe_judge, captures))
 
 
 def find_reconcile_target(
@@ -244,8 +325,12 @@ def apply_inbox_reconcile(
 __all__ = [
     "InboxReconcileTarget",
     "InboxReconcileResult",
+    "InboxReconcileCapture",
     "resume_state_from_xml",
+    "capture_inbox_reconcile",
+    "judge_inbox_reconcile_capture",
     "run_inbox_reconcile",
+    "run_inbox_reconcile_batch",
     "find_reconcile_target",
     "apply_inbox_reconcile",
 ]

@@ -194,8 +194,12 @@ def run_supervisor(
         if decision.action == "cleanup":
             memory.done_actions.add("cleanup")
         if decision.action == "unread_messages":
-            memory.unread_pending = 0
-            memory.next_unread_check_at = clock() + memory.unread_refresh_s
+            if result.status == "partial" and result.reason == "unread_budget_exhausted":
+                # 仅时间预算耗尽且无 unknown 计数/未决动作时，保留未读触发以在同一轮续跑。
+                memory.unread_pending = 1
+            else:
+                memory.unread_pending = 0
+                memory.next_unread_check_at = clock() + memory.unread_refresh_s
         idle_waits = 0
 
     return SupervisorSummary(

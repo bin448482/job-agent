@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import tempfile
 import unittest
 from datetime import time as dt_time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
-from cli.commands.auto import _classify_result, _is_night, _night_state, _CliExecutor
+from cli.commands import auto as auto_module
+from cli.commands.auto import (
+    _classify_result, _has_unread_resume_reconcile, _is_night,
+    _night_state, _CliExecutor, _run_command,
+)
 from database.models import now_local
 from database.queries import open_db
 from tests.test_cli._runner import run_cli_isolated
@@ -25,6 +31,7 @@ from workflows.auto_supervisor import (
     ExecutionRequest,
     ExecutionResult,
     SupervisorMemory,
+    SupervisorSummary,
     run_supervisor,
 )
 
@@ -306,6 +313,28 @@ class AutoSupervisorLoopTests(unittest.TestCase):
         self.assertEqual(summary.stopped_reason, "max_actions")
         self.assertEqual(memory.unread_pending, 0)
 
+    def test_unread_budget_exhausted_continues_in_same_run(self) -> None:
+        """未读时间预算耗尽且无 unknown 计数时，不隔离并在同一轮续跑未读。"""
+
+        memory = SupervisorMemory(unread_pending=1)
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "partial", "unread_budget_exhausted"),
+            ExecutionResult("unread_messages", "completed"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem),
+            executor=executor,
+            memory=memory,
+            max_actions=2,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual([request.action for request in executor.requests],
+                         ["unread_messages", "unread_messages"])
+        self.assertEqual(summary.quarantined, frozenset())
+        self.assertEqual(memory.unread_pending, 0)
+
     def test_device_disconnected_result_stops(self) -> None:
         """执行器报告设备断开时停止循环，不隔离为 unknown。"""
 
@@ -373,6 +402,31 @@ class AutoRunContractTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "unknown")
         self.assertTrue(result.effect_may_have_occurred)
+
+    def test_unread_budget_pause_is_resumable_partial(self) -> None:
+        """仅时间预算耗尽的暂停归为可续跑 partial；带 unknown 计数仍隔离。"""
+
+        result = _classify_result(
+            "unread_messages", 1,
+            {"status": "paused", "reason": "unread_budget_exhausted", "counts": {}},
+        )
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.reason, "unread_budget_exhausted")
+        self.assertFalse(result.effect_may_have_occurred)
+        unknown = _classify_result(
+            "unread_messages", 1,
+            {"status": "paused", "reason": "unread_budget_exhausted",
+             "counts": {"resume_unknown": 1}},
+        )
+        self.assertEqual(unknown.status, "unknown")
+        self.assertTrue(unknown.effect_may_have_occurred)
+        pending_action = _classify_result(
+            "unread_messages", 1,
+            {"status": "paused", "reason": "unread_budget_exhausted",
+             "counts": {}, "action_counts": {"pending": 1}},
+        )
+        self.assertEqual(pending_action.status, "unknown")
+        self.assertTrue(pending_action.effect_may_have_occurred)
 
     def test_new_jobs_daily_limit_is_success(self) -> None:
         """新职位日限跳过不是 unknown。"""
@@ -471,6 +525,117 @@ class AutoRunContractTests(unittest.TestCase):
         result = executor.run(ExecutionRequest("new_jobs"))
         self.assertEqual(result.status, "completed")
         self.assertEqual(len(calls), 1)
+
+    def test_cli_executor_reconciles_unknowns_with_bounded_budget(self) -> None:
+        """未读前收敛命令有界在 180 秒，并只返回脱敏摘要。"""
+
+        calls: list[tuple[list[str], float]] = []
+
+        def runner(command, timeout_s):
+            calls.append((command, timeout_s))
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({
+                    "status": "completed", "reason": None,
+                    "counts": {"selected": 2, "reconciled_performed": 1,
+                               "reconciled_not_performed": 1},
+                    "results": [
+                        {"status": "reconciled_performed"},
+                        {"status": "reconciled_not_performed"},
+                    ],
+                }) + "\n",
+                stderr="",
+            )
+
+        executor = _CliExecutor(
+            serial="SERIAL", db_path=Path("data/job_agent.sqlite3"),
+            timeout_s=600, runner=runner,
+        )
+        result = executor.reconcile_unknowns()
+        command, timeout_s = calls[0]
+
+        self.assertEqual(command[:5], [
+            sys.executable, "-m", "cli", "inbox", "reconcile",
+        ])
+        self.assertIn("--all", command)
+        self.assertIn("--serial", command)
+        self.assertIn("SERIAL", command)
+        self.assertIn("--max-seconds", command)
+        self.assertIn("180", command)
+        self.assertEqual(timeout_s, 240)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["remaining"], 0)
+        self.assertEqual(result["counts"]["selected"], 2)
+
+    def test_unknown_preflight_only_runs_for_unread_resume_reconcile(self) -> None:
+        """只有存在 unread_resume reconcile 待办时才触发自动只读收敛。"""
+
+        conn = MagicMock()
+        with patch("cli.commands.auto._readonly_conn", return_value=conn):
+            with patch("cli.commands.auto.list_inbox_items", return_value=[
+                {"status": "needs_review", "unknown_action_type": "unread_resume"},
+            ]):
+                self.assertFalse(_has_unread_resume_reconcile(Path("synthetic.sqlite3")))
+            with patch("cli.commands.auto.list_inbox_items", return_value=[
+                {"status": "reconcile", "unknown_action_type": "unread_resume"},
+            ]):
+                self.assertTrue(_has_unread_resume_reconcile(Path("synthetic.sqlite3")))
+        self.assertEqual(conn.close.call_count, 2)
+
+    def test_auto_run_reconciles_unknowns_before_starting_supervisor(self) -> None:
+        """auto run 先只读收敛 unknown，再启动 supervisor，并把摘要写入结果。"""
+
+        calls: list[str] = []
+        emitted: dict = {}
+
+        class _FakeExecutor:
+            def __init__(self, **kwargs):
+                """接受与真实执行器相同的构造参数。"""
+
+            def reconcile_unknowns(self):
+                """记录预收敛被调用，返回脱敏摘要。"""
+
+                calls.append("reconcile")
+                return {
+                    "status": "completed", "reason": None,
+                    "counts": {"selected": 1, "reconciled_performed": 1},
+                    "remaining": 0,
+                }
+
+        summary = SupervisorSummary((), "max_actions", frozenset(), frozenset(), False)
+        args = SimpleNamespace(
+            serial="SERIAL", max_actions=1, max_idle_waits=0,
+            workflow_timeout_s=60, unread_refresh_s=900,
+            night_start="22:00", night_end="08:00", dry_run=False,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "auto.sqlite3"
+            db_path.write_bytes(b"")
+            settings = SimpleNamespace(
+                db_path=str(db_path), trace_log_dir=str(Path(directory) / "logs"),
+                daily_job_limit=10, job_cooldown_minutes=30,
+            )
+
+            def supervisor(**kwargs):
+                """记录 supervisor 在预收敛之后启动。"""
+
+                calls.append("supervisor")
+                return summary
+
+            with patch.object(auto_module, "_CliExecutor", _FakeExecutor), \
+                    patch.object(auto_module, "load_settings", return_value=settings), \
+                    patch.object(auto_module, "_has_unread_resume_reconcile", return_value=True), \
+                    patch.object(auto_module, "run_supervisor", side_effect=supervisor), \
+                    patch.object(auto_module, "emit_json",
+                                 side_effect=lambda payload, code:
+                                 emitted.update(payload=payload, code=code) or code):
+                code = _run_command(args)
+
+        self.assertEqual(calls, ["reconcile", "supervisor"])
+        self.assertEqual(code, 0)
+        self.assertEqual(emitted["payload"]["unknown_preflight"]["ran"], True)
+        self.assertEqual(emitted["payload"]["unknown_preflight"]["remaining"], 0)
+        self.assertEqual(emitted["payload"]["status"], "completed")
 
 
 class _FakeExecutor:

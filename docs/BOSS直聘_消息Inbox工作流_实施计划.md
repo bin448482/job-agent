@@ -13,7 +13,7 @@ Inbox 是未读 HR 采集结果的本地待办读模型，支持只读清单与�
 - 人工已答复只有在目标入站之后、唯一关联到同一聊天的完整可读 outbound 证据才可核验；内容相同本身不足以证明已答复。
 - 身份为公司与联系人；无公司时依次为联系人与职位、联系人与列表预览 SHA-256；有公司时职位不参与身份。清理工作流跳过存在 pending 待办的会话。
 - CLI 对设备工作流使用同机 serial 级互斥；busy 即 `device_busy`，锁只覆盖同一主机。
-- `inbox reconcile` 只处理 `reconcile` 且 `unknown_action_type=unread_resume` 的待办：按保存身份只读打开会话，读取顶部 `发简历/请求中/已发送/已查看` 标签与简历系统行；`executable` 收敛为 `not_performed`，`requested/done/系统已发送` 收敛为 `performed`，完整扫描后不存在收敛为 `superseded`；歧义、预算耗尽或标签未知保持 `blocked/unknown`。记录层以单事务更新 graph_action、pending followup 和 unread_discovery，保留原记录与审计，不发送、不删除。
+- `inbox reconcile` 只处理 `reconcile` 且 `unknown_action_type=unread_resume` 的待办：按保存身份只读打开会话，读取顶部 `发简历/请求中/已发送/已查看` 标签与简历系统行；`executable` 收敛为 `not_performed`，`requested/done/系统已发送` 收敛为 `performed`，完整扫描后不存在收敛为 `superseded`；歧义、预算耗尽或标签未知保持 `blocked/unknown`。记录层以单事务更新 graph_action、pending followup 和 unread_discovery，保留原记录与审计，不发送、不删除。`--all` 采用串行设备取证保存 XML、`ThreadPoolExecutor` 有界并行纯 XML 判定、按输入顺序串行写回，`superseded` 同步写回；`auto run` 正常模式进入未读前发现此类待办时会自动执行一次 180 秒上限的只读 `inbox reconcile --all`。仍不调用 LLM；纯截图型 unknown 的可视核对仍未覆盖。
 
 ## 限制与未完成事项
 

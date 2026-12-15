@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from actions.boss import ConversationRef
 from database.models import now_local
 from database.queries import open_db
+from workflows.boss import inbox_reconcile
 from workflows.boss.inbox_reconcile import (
+    InboxReconcileCapture,
     InboxReconcileTarget,
     find_reconcile_target,
     resume_state_from_xml,
+    run_inbox_reconcile_batch,
 )
 from workflows.context import RunContext
 from workflows import records
@@ -55,6 +61,63 @@ class ResumeStateTests(unittest.TestCase):
     def test_missing_label_is_unknown(self) -> None:
         xml = _toolbar_xml().replace('text="换电话"', "")
         self.assertEqual(resume_state_from_xml(xml), "unknown")
+
+
+class ReconcileBatchTests(unittest.TestCase):
+    """批量恢复：取证顺序串行，XML 判定有界并行，结果顺序保持不变。"""
+
+    def _target(self, item_id: str) -> InboxReconcileTarget:
+        """构造不访问数据库的合成 reconcile 目标。"""
+
+        return InboxReconcileTarget(
+            item_id=item_id,
+            conversation_key=f"boss:contact:{item_id}",
+            followup_id=1,
+            discovery_id=2,
+            graph_action_id=3,
+            ref=ConversationRef(contact="合成联系人", company="合成公司"),
+        )
+
+    def test_batch_runs_serial_capture_then_parallel_judgment(self) -> None:
+        """两条证据先按顺序取证，再在两个线程中并行判定并保持输入顺序。"""
+
+        first = self._target("item-1")
+        second = self._target("item-2")
+        xmls = {
+            "item-1": _toolbar_xml("已发送"),
+            "item-2": _toolbar_xml("发简历"),
+        }
+        captured: list[str] = []
+        barrier = threading.Barrier(2, timeout=3)
+        judge_threads: set[int] = set()
+
+        def capture(target, *, actions, timeout_s):
+            """模拟串行设备取证，记录顺序并返回保存的 XML 证据。"""
+
+            captured.append(target.item_id)
+            return InboxReconcileCapture(target=target, xml=xmls[target.item_id])
+
+        def judge(capture_item):
+            """用屏障证明两个判定确实并发执行。"""
+
+            barrier.wait()
+            judge_threads.add(threading.get_ident())
+            return inbox_reconcile.judge_inbox_reconcile_capture(capture_item)
+
+        with patch.object(
+            inbox_reconcile, "capture_inbox_reconcile", side_effect=capture,
+        ):
+            results = run_inbox_reconcile_batch(
+                [first, second], actions=object(), timeout_s=5,
+                max_workers=2, judge=judge,
+            )
+
+        self.assertEqual(captured, ["item-1", "item-2"])
+        self.assertEqual(len(judge_threads), 2)
+        self.assertEqual([result.status for result in results],
+                         ["performed", "not_performed"])
+        self.assertEqual([result.resume_state for result in results],
+                         ["performed", "not_performed"])
 
 
 class ReconcileRecordTests(unittest.TestCase):
