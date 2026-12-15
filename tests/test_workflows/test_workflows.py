@@ -4324,6 +4324,44 @@ class UnreadReplyEntryTests(unittest.TestCase):
         actions.capture_recovery_evidence.assert_not_called()
         self.assertEqual(node.r.ctx.connection.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 0)
 
+    def test_capture_needs_review_records_discovery_and_returns_to_scan(self):
+        """无文本入站的 needs_review 采集记 needs_review 并回列表继续扫描，不整批收尾。"""
+
+        node, state, actions = self._capture_node_fixture()
+        state.pop("target_conversation")
+        state["candidate"]["unread"] = True
+        ref = unread_graph._summary_from_payload(state["candidate"]).ref
+        view = replace(_view([
+            _message("synthetic-out", MessageDirection.OUTBOUND, "合成出站"),
+            _system_notice("合成系统提示"),
+        ], tail=True, top=True), ref=ref)
+        actions.open_conversation.return_value = view
+        actions.read_conversation.return_value = view
+        with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
+            state.update(node.open_capture(state))
+        self.assertEqual(state["capture_result"], "needs_review")
+        self.assertEqual(node.r.ctx.connection.execute(
+            "SELECT COUNT(*) FROM hr_messages").fetchone()[0], 0)
+        state["capture_review_result"] = {
+            "status": "ok", "route": "proceed", "reason": None, "skipped": True,
+        }
+        state.update(node.persist_conversation_results(state))
+        self.assertEqual(state["pending_finish_result"], "needs_review")
+        self.assertEqual(unread_graph._route_after_persist(state), "finish_conversation")
+        state.update(node.finish_conversation(state))
+        self.assertEqual(state["stage"], "conversation_finished")
+        self.assertIn(unread_graph._identity_key(ref), state["handled"])
+        self.assertEqual(unread_graph._route_after_finish(state), "return_list")
+        row = node.r.ctx.connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions"
+            " WHERE decision_type = 'unread_discovery'"
+        ).fetchone()
+        self.assertEqual(row["action_result"], "needs_review")
+        payload = json.loads(row["decision_value"])
+        self.assertEqual(payload["state"], "needs_review")
+        self.assertEqual(payload["conversation_key"], self.CONVERSATION_KEY)
+        self.assertIn("capture_key", payload)
+
     def test_capture_device_failure_still_requests_bounded_recovery(self):
         """确定无副作用的读取错误仍请求受限恢复，unknown/身份错误保持暂停。"""
 

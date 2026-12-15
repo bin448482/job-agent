@@ -120,7 +120,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 
 未读正式合同：扫描优先使用消息页右上角“筛选→未读”；仅当识别的会话列表没有筛选入口时才逐屏滚动兜底。筛选入口存在但选项不可核实时保留现场并暂停。
 
-- 每次采集先登记 observation，再审核打开页/身份与实际采集页，通过后才写正式消息和完整快照并做语义判断；采集完成且页面/身份可读时审核 hold/不确认先落审计，保留 pending discovery 与部分快照，不写正式消息/complete、不发送，返回列表继续，证据帧/身份/页面不可用仍暂停。
+- 每次采集先登记 observation，再审核打开页/身份与实际采集页，通过后才写正式消息和完整快照并做语义判断；采集完成且页面/身份可读时审核 hold/不确认先落审计，保留 pending discovery 与部分快照，不写正式消息/complete、不发送，返回列表继续，证据帧/身份/页面不可用仍暂停。采集结果本身不可判断（如 `no_inbound_evidence`）时保留观察与部分快照，`unread_discovery` 记 `needs_review` 后回列表继续扫描后续未读，不整批收尾（2026-12-15 用户确认）。
 - 拒绝分支（`intent=rejected`）跳过三个顶部动作并进入独立 `rejected_delete` 节点：默认开启删除，先返回消息列表按会话身份唯一定位，唯一命中才调用一次 B4 `delete_conversation`，身份歧义/缺失/页面或筛选不可确认时写 `skipped_identity_unresolved` 跳过并继续；`--no-authorize-delete-rejected` 关闭时只写 `rejected_delete/not_authorized` 审计并回落到原拒绝路径。成功写 `performed` 继续扫描；`not_performed`（确定无副作用）保存证据后复用 `UnreadRecovery` 做一次有界恢复、最多再删一次；`unknown` 或可能已生效保留现场并写 `unknown_delete` 待办，仅只读返回消息列表且筛选状态可确认时继续扫描，否则暂停，绝不二次删除。仅删手机端会话，本地 `hr_conversations`/`hr_messages` 保留；未实机验证。非拒绝按发简历、换微信、换电话顺序执行，最后按已采集上下文与草稿回复；用户接受忽略约 70 秒动作期间的新消息。决定带 `skip_top_actions=true`（例如岗位薪资低于本机底线）时同样直接进入文本回复，不进入联合审核或任何顶部入口，即便三入口全部授权也零点击；文本回复仍只按 `--authorize-replies` 决定是否发送。
 - 回复前向上补读 JD 历史（`unread_capture.collect_conversation_history`）：最新视口业务消息（排除系统行）不超过 `HISTORY_SHORT_VIEWPORT_LIMIT`（8）视为短会话，不滚动、历史按空处理并标 `history_skipped_short_viewport`；否则向上滚到某次业务视图无变化或显式顶部即停，并受 `HISTORY_SCROLL_LIMIT`（6 次）与 `HISTORY_SCROLL_BUDGET_SECONDS`（20 秒）硬上限约束（超限 `history_partial=true`），再向下滚回底部（某次业务视图无变化或显式最新尾部即停）。回底后仍要求最新业务消息键未变且目标入站仍在，否则 `history_restore_unconfirmed` 暂停，不决策、不发送。
 - 顶部动作按目标会话和动作类型在 `graph_action` 去重；文本回复按入站消息键在 `hr_reply` 去重。

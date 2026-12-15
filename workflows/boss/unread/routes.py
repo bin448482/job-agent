@@ -155,8 +155,8 @@ def _route_after_persist(state: UnreadGraphState) -> str:
     if state.get("recover_stage"):
         return "recover"
     if state.get("stage") == "target_captured":
-        # 采集结果本身不可判断：与现状一致，保留 pending 发现并收尾。
-        return "finalize"
+        # 采集结果本身不可判断：保留观察与部分快照并记 needs_review，回列表继续扫描。
+        return "finish_conversation"
     return _route_after_decide(state)
 
 def _route_after_decide(state: UnreadGraphState) -> str:

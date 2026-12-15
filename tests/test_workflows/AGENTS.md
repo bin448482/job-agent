@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-15 采集 needs_review 继续扫描回归：新增 `test_capture_needs_review_records_discovery_and_returns_to_scan` 1 方法，验证仅含出站/系统行的批量采集得到 `needs_review` 后，持久化仍写部分快照/观察，`pending_finish_result=needs_review`，发现记 `needs_review` 并保留 `capture_key`，路由经 `finish_conversation` 回 `return_list` 继续扫描而非整批 finalize。仅内存库/替身设备，未调用模型或实机。
+
 2026-12-15 简历点击后视觉确认回归：新增 `ResumeAfterVisualTests` 1 方法，验证只有视觉审核通过且观察到 `resume_check_appeared`/`resume_requesting` 才确认简历已发送；可操作、无变化、加载、失败或缺失均不确认。仅替身对象，不调用模型/设备。
 
 2026-12-14 新职位关闭页结构跳过回归：新增 `NewJobClosedPageTests` 3 方法，覆盖详情页 XML 明确「该职位已关闭/停止招聘」时结构命中、命中后零视觉模型调用，以及无关闭文案时仍回退到视觉审核 `matched + job_closed`。仅合成帧/替身，未操作设备。

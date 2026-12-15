@@ -629,7 +629,7 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
             reason = review.get("reason") or "capture_visual_not_confirmed"
             return {"stage": "merge_conversation_results", **_pause(state, reason, "chat")}
         if state.get("capture_result") != "performed":
-            # 采集结果本身不可判断：不启动模型，持久化后按现状以 needs_review 收尾。
+            # 采集结果本身不可判断：不启动模型，持久化后按 needs_review 结案并回列表继续扫描。
             return {"stage": "results_merged"}
         decision = state.get("hr_decision_result")
         if not isinstance(decision, dict):
@@ -697,5 +697,10 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
                 return {"stage": "persist_conversation_results", **_pause(
                     state, error.reason, "chat")}
         self.r.drop_scratch(handle)
+        if not performed:
+            # 采集结果不可判断（如无 HR 文本入站）：保留观察与部分快照，把发现记为
+            # needs_review 后回列表继续扫描后续未读，不再让整批在首个此类会话收尾。
+            return {**cleared, "stage": "target_captured",
+                    "pending_finish_result": "needs_review"}
         return {**cleared, "stage": "target_captured"}
 
