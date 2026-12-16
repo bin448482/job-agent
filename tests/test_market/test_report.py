@@ -90,7 +90,7 @@ class MarketReportTests(unittest.TestCase):
         self.assertNotIn("虚构技能主题（fake_fact）", without_topics)
 
     def test_html_report_is_self_contained_with_inline_svg_charts(self) -> None:
-        """HTML 报告包含 0–8 节、内联 SVG 图表，且不引用任何外部资源。"""
+        """HTML 报告包含 0–8 节、暖米色编辑部视觉、内联 SVG 且不引用外部资源。"""
         demands = (TagDemand("backend|api", 12, 8, 4, .6), TagDemand("cache", 3, 2, 1, .15))
         gaps = (GapItem("backend|api", 12, "high", "none", "P0", "优先补强"),
                 GapItem("cache", 3, "medium", "partial", "P1", "补强或简历突出"))
@@ -99,17 +99,57 @@ class MarketReportTests(unittest.TestCase):
         stats = {"tags": demands, "cooccurrence": (TagCooccurrence(("backend|api", "cache"), 3),),
                  "time_buckets": TimeBucketResult("insufficient", ("insufficient_buckets",), (), ())}
         result = render_market_report_html(corpus(), stats, gaps, profile)
-        for section in range(9):
-            self.assertIn(f'id="s{section}"', result)
+        titles = ("0. 样本说明", "1. 需求分布", "2. 常见组合", "3. 时间变化",
+                  "4. 薪资 / 级别 / 领域", "5. 你的位置", "6. 优先补强",
+                  "7. 简历调整方向", "8. 局限与下一步")
+        for section, title in enumerate(titles):
+            self.assertIn(f'<h2 id="s{section}">{title}</h2>', result)
+            self.assertIn(f'href="#s{section}"', result)
+        self.assertIn("#f6f3ec", result)
+        self.assertIn("#0d5c52", result)
+        self.assertIn('class="site-header"', result)
+        self.assertIn('<footer class="report-footer"', result)
         self.assertEqual(result.count("<svg"), 2)
         self.assertIn("aria-label=", result)
         self.assertIn("高频门槛", result)
-        for forbidden in ("<script", "<iframe", "http://", "https://", "<link"):
+        for forbidden in ("<script", "<iframe", "<img", "<link", "http://", "https://",
+                          "@import", "url("):
             self.assertNotIn(forbidden, result)
         self.assertIn("backend|api", result)
         self.assertIn("60.0%", result)
         self.assertIn("样本不足", result)
+        self.assertIsNone(verify_model_html(result, build_report_brief(corpus(), stats, gaps, profile)))
         self.assertEqual(result.encode(), render_market_report_html(corpus(), stats, gaps, profile).encode())
+
+    def test_html_section_four_omits_empty_salary_level_and_domain_blocks(self) -> None:
+        """第 4 节只为已有统计生成子块，无数据时不写薪资或空条目占位。"""
+        profile = ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[])
+        empty = render_market_report_html(corpus(), {}, (), profile)
+        section = empty.split('<h2 id="s4">', 1)[1].split("</h2>", 1)[1]
+        section = section.split('<section class="block" aria-labelledby="s5"', 1)[0]
+        for placeholder in ("薪资", "级别", "领域", "未启用", "样本不足", "占位"):
+            self.assertNotIn(placeholder, section)
+
+        level_only = render_market_report_html(
+            corpus(), {"seniority": [("高级", 8)], "salary": {"status": "not_enabled"}}, (), profile)
+        section = level_only.split('<h2 id="s4">', 1)[1].split("</h2>", 1)[1]
+        section = section.split('<section class="block" aria-labelledby="s5"', 1)[0]
+        self.assertIn("高级", section)
+        self.assertIn("级别", section)
+        self.assertNotIn("薪资", section)
+        self.assertNotIn("领域", section)
+
+        singleton_domain = render_market_report_html(
+            corpus(), {"domain": [("支付", 1)]}, (), profile)
+        self.assertIn("查看仅出现 1 次的领域", singleton_domain)
+        self.assertIn("支付", singleton_domain)
+        self.assertNotIn("其余领域", singleton_domain)
+        self.assertNotIn("查看仅出现 1 次的级别", singleton_domain)
+
+        salary_ok = render_market_report_html(
+            corpus(), {"salary": {"status": "ok", "sample": 10, "range": "20-30k"}}, (), profile)
+        self.assertIn('<h3 class="panel-title">薪资</h3>', salary_ok)
+        self.assertIn("20-30k", salary_ok)
 
     def test_html_pair_insights_glossary_and_matrix_are_readable_and_verifiable(self) -> None:
         """程序 HTML 用释义卡片解释组合、折叠长明细且仍满足页面校验合同。"""
@@ -135,6 +175,10 @@ class MarketReportTests(unittest.TestCase):
         self.assertIn("同一岗位描述中同时出现了这些技能标签", result)
         self.assertIn("查看其余组合明细", result)
         self.assertIn("backend|api（后端接口）", result)
+        self.assertIn('<div class="quad hot">', result)
+        self.assertIn("#fef3f2", result)
+        self.assertIn("#f5c2bd", result)
+        self.assertIn('<article class="action-card p0">', result)
         self.assertEqual(result.count("<h2 id=\"s"), 9)
         self.assertNotIn("<script", result)
         self.assertNotIn("https://", result)

@@ -13,11 +13,11 @@ from llm.market_extract import JobExtraction, ProfileTagMap
 from .aggregate import GapItem, TagCooccurrence, TagDemand, TimeBucketResult
 from .corpus import CorpusResult
 
-_PRIMARY_COLOR = "#2f6feb"
-_SECONDARY_COLOR = "#9db8f7"
-_EVIDENCE_ROWS = (("strong", "画像强证据", "#1f7a4d"),
-                  ("partial", "部分证据", "#9a6700"),
-                  ("none", "无证据", "#667085"))
+_PRIMARY_COLOR = "#0d5c52"
+_SECONDARY_COLOR = "#d0ab79"
+_EVIDENCE_ROWS = (("strong", "画像强证据", "#0d5c52"),
+                  ("partial", "部分证据", "#8f4f10"),
+                  ("none", "无证据", "#58625d"))
 
 
 def _escape(value: object) -> str:
@@ -88,7 +88,8 @@ def _html_table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> str
 
     head = "".join(f"<th>{_html(item)}</th>" for item in headers)
     body = "".join("<tr>" + "".join(f"<td>{_html(cell)}</td>" for cell in row) + "</tr>" for row in rows)
-    return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+    return (f'<div class="table-wrap"><table class="data-table">'
+            f"<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>")
 
 
 def _top_values(values: object, top_n: int) -> list[Any]:
@@ -193,16 +194,11 @@ def render_market_report(
     salary = view["salary"]
     if isinstance(salary, Mapping) and salary.get("status") == "ok":
         lines.extend(_table(("统计项", "可解析样本", "区间"), [("薪资", salary.get("sample", 0), salary.get("range", ""))]))
-    else:
-        lines.append("薪资统计未启用；级别与领域仅在程序聚合结果提供且样本达到门槛时展示。")
     for key, title in (("seniority", "级别"), ("domain", "领域")):
         values = view[key]
         if values:
             lines.append("")
             lines.extend(_table((title, "职位数"), values))
-        else:
-            lines.append("")
-            lines.append(f"{title}：样本不足或未启用。")
     lines.extend(("", "## 5. 你的位置", "| | 需求高频 | 需求低频 |", "|---|---|---|"))
     for evidence in ("画像缺失/薄弱", "画像已有"):
         lines.append(f"| {evidence} | {_escape('、'.join(view['buckets'][(evidence, '需求高频')]) or '—')} | {_escape('、'.join(view['buckets'][(evidence, '需求低频')]) or '—')} |")
@@ -250,25 +246,25 @@ def _svg_bar_chart(
 
     parts = [f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="{_html(aria)}">']
     parts.append(f'<rect x="{plot_left}" y="8" width="10" height="10" fill="{_PRIMARY_COLOR}" />')
-    parts.append(f'<text x="{plot_left + 16}" y="17" font-size="11" fill="#475467">{_html(primary_label)}</text>')
+    parts.append(f'<text x="{plot_left + 16}" y="17" font-size="11" fill="#58625d">{_html(primary_label)}</text>')
     if secondary_label:
         parts.append(f'<rect x="{plot_left + 76}" y="8" width="10" height="10" fill="{_SECONDARY_COLOR}" />')
-        parts.append(f'<text x="{plot_left + 92}" y="17" font-size="11" fill="#475467">{_html(secondary_label)}</text>')
+        parts.append(f'<text x="{plot_left + 92}" y="17" font-size="11" fill="#58625d">{_html(secondary_label)}</text>')
     for index in range(5):
         value = max_total * index / 4
         position = scale(value)
-        parts.append(f'<line x1="{position:.1f}" y1="{top - 6}" x2="{position:.1f}" y2="{height - bottom + 4}" stroke="#eef0f3" stroke-width="1" />')
-        parts.append(f'<text x="{position:.1f}" y="{height - 8}" font-size="10" text-anchor="middle" fill="#98a2b3">{value:.0f}</text>')
+        parts.append(f'<line x1="{position:.1f}" y1="{top - 6}" x2="{position:.1f}" y2="{height - bottom + 4}" stroke="#e7dfd0" stroke-width="1" />')
+        parts.append(f'<text x="{position:.1f}" y="{height - 8}" font-size="10" text-anchor="middle" fill="#8a8377">{value:.0f}</text>')
     for index, (label, primary, secondary, note) in enumerate(rows):
         center = top + row_height * index + row_height / 2
         bar_top = center - 8
-        parts.append(f'<text x="{label_width - 8}" y="{center + 4:.1f}" font-size="12" text-anchor="end" fill="#344054">{_html(label)}</text>')
+        parts.append(f'<text x="{label_width - 8}" y="{center + 4:.1f}" font-size="12" text-anchor="end" fill="#434c47">{_html(label)}</text>')
         if primary > 0:
             parts.append(f'<rect x="{plot_left:.1f}" y="{bar_top:.1f}" width="{max(1.0, scale(primary) - plot_left):.1f}" height="16" fill="{_PRIMARY_COLOR}" rx="2" />')
         if secondary > 0:
             start = scale(primary)
             parts.append(f'<rect x="{start:.1f}" y="{bar_top:.1f}" width="{max(1.0, scale(primary + secondary) - start):.1f}" height="16" fill="{_SECONDARY_COLOR}" rx="2" />')
-        parts.append(f'<text x="{width - 8}" y="{center + 4:.1f}" font-size="11" text-anchor="end" fill="#475467">{_html(note)}</text>')
+        parts.append(f'<text x="{width - 8}" y="{center + 4:.1f}" font-size="11" text-anchor="end" fill="#58625d">{_html(note)}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
@@ -290,7 +286,7 @@ def _svg_evidence_matrix(gaps: Sequence[GapItem], *, jobs_used: int, width: int 
     parts = [f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="需求岗位数与画像证据级别矩阵">']
     for index, (level, label, color) in enumerate(_EVIDENCE_ROWS):
         center = top + row_height * index + row_height / 2
-        parts.append(f'<line x1="{left}" y1="{center + row_height / 2:.1f}" x2="{width - right}" y2="{center + row_height / 2:.1f}" stroke="#f1f3f5" stroke-width="1" />')
+        parts.append(f'<line x1="{left}" y1="{center + row_height / 2:.1f}" x2="{width - right}" y2="{center + row_height / 2:.1f}" stroke="#e7dfd0" stroke-width="1" />')
         parts.append(f'<text x="{left - 10}" y="{center + 4:.1f}" font-size="12" text-anchor="end" fill="{color}">{_html(label)}</text>')
         row_items = sorted((item for item in gaps if item.evidence == level), key=lambda item: -item.job_count)
         for position, item in enumerate(row_items):
@@ -299,62 +295,231 @@ def _svg_evidence_matrix(gaps: Sequence[GapItem], *, jobs_used: int, width: int 
             parts.append(f'<circle cx="{center_x:.1f}" cy="{center_y:.1f}" r="4" fill="{color}" />')
             anchor = "end" if center_x > width - right - 96 else "start"
             text_x = center_x - 8 if anchor == "end" else center_x + 8
-            parts.append(f'<text x="{text_x:.1f}" y="{center_y + 4:.1f}" font-size="10" text-anchor="{anchor}" fill="#475467">{_html(item.tag)}</text>')
+            parts.append(f'<text x="{text_x:.1f}" y="{center_y + 4:.1f}" font-size="10" text-anchor="{anchor}" fill="#58625d">{_html(item.tag)}</text>')
     position = scale(threshold)
-    parts.append(f'<line x1="{position:.1f}" y1="{top - 6}" x2="{position:.1f}" y2="{height - 26:.1f}" stroke="#98a2b3" stroke-width="1" stroke-dasharray="4 3" />')
-    parts.append(f'<text x="{position + 4:.1f}" y="{top - 12}" font-size="10" fill="#667085">高频门槛 {threshold}</text>')
+    parts.append(f'<line x1="{position:.1f}" y1="{top - 6}" x2="{position:.1f}" y2="{height - 26:.1f}" stroke="#8a8377" stroke-width="1" stroke-dasharray="4 3" />')
+    parts.append(f'<text x="{position + 4:.1f}" y="{top - 12}" font-size="10" fill="#58625d">高频门槛 {threshold}</text>')
     for value in sorted({0, max_count // 2, max_count}):
-        parts.append(f'<text x="{scale(value):.1f}" y="{height - 8}" font-size="10" text-anchor="middle" fill="#98a2b3">{value}</text>')
+        parts.append(f'<text x="{scale(value):.1f}" y="{height - 8}" font-size="10" text-anchor="middle" fill="#8a8377">{value}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
 
 def _html_style() -> str:
-    """返回报告内联样式，保证单文件离线可读。"""
+    """返回报告内联样式，保证单文件离线可读并呈现暖米色编辑部视觉。"""
 
     return """
-    :root{color-scheme:light;--ink:#172b4d;--muted:#667085;--line:#dfe4ea;--paper:#fff;
-          --wash:#f3f6f9;--must:#315c9b;--nice:#a9bddb;--p0:#b42318;--p1:#9a6700;--p2:#667085}
+    :root{color-scheme:light;--paper:#f6f3ec;--paper-raised:#fffdf8;--ink:#1b2320;
+          --ink-soft:#434c47;--muted:#58625d;--hairline:rgba(27,35,32,.14);
+          --hairline-strong:rgba(27,35,32,.28);--accent:#0d5c52;--accent-soft:#d9ebe6;
+          --amber:#8f4f10;--amber-soft:#f3e4cf;--rust:#8a3a25;--p0:#8a3a25;--p1:#8f4f10;
+          --p2:#58625d;--serif:Georgia,"Source Han Serif SC","Songti SC","SimSun",serif;
+          --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",
+          "Noto Sans CJK SC",sans-serif;--radius:4px}
     *{box-sizing:border-box}
-    body{margin:0;padding:28px 16px;background:var(--wash);color:var(--ink);
-         font:14px/1.65 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-    main{max-width:1000px;margin:0 auto;background:var(--paper);border:1px solid var(--line);padding:32px 38px}
-    .eyebrow{color:var(--must);font-size:11px;font-weight:700;letter-spacing:.12em;margin:0 0 6px}
-    h1{font-size:30px;line-height:1.25;margin:0 0 8px;color:var(--ink)}
-    h2{font-size:19px;margin:30px 0 8px;padding-bottom:7px;border-bottom:1px solid var(--line)}
-    p{margin:7px 0}.sub{color:var(--muted);font-size:14px;margin:0 0 18px}
-    .conclusion{font-size:15px;font-weight:600;margin:10px 0 14px}
-    table{border-collapse:collapse;width:100%;font-size:13px;margin:9px 0 4px}
-    th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
-    th{background:var(--wash);font-weight:650}tbody tr:nth-child(even){background:#fafbfd}
-    .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin:12px 0}
-    .kpi{border:1px solid var(--line);padding:10px 12px;background:#fbfcfd}
-    .kpi b{display:block;font-size:20px;line-height:1.3}
-    .kpi span{color:var(--muted);font-size:12px}
-    figure{margin:0 0 14px}
-    figcaption{color:var(--muted);font-size:12px;margin-top:4px}
-    .matrix{display:grid;grid-template-columns:132px minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(92px,1fr) minmax(92px,1fr);gap:8px;margin:12px 0}
+    html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+    body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);
+         font-size:16px;line-height:1.7;overflow-x:clip}
+    img,svg{max-width:100%}svg{display:block}
+    a{color:var(--accent);text-underline-offset:3px}
+    a:hover{color:var(--ink)}
+    :focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:2px}
+    .skip-link{position:absolute;left:16px;top:-60px;z-index:20;padding:8px 14px;
+               background:var(--ink);color:#fff;text-decoration:none;border-radius:var(--radius)}
+    .skip-link:focus{top:12px}
+    .site-header{position:sticky;top:0;z-index:10;background:rgba(246,243,236,.94);
+                 border-bottom:1px solid var(--hairline);backdrop-filter:blur(8px)}
+    .header-inner{max-width:1180px;margin:0 auto;padding:12px clamp(20px,5vw,48px);
+                  display:flex;align-items:center;justify-content:space-between;gap:20px}
+    .brand{display:flex;align-items:baseline;gap:10px;font-family:var(--serif);font-size:17px;
+           letter-spacing:.02em;white-space:nowrap}
+    .brand-mark{display:inline-block;width:10px;height:10px;background:var(--accent);
+                border-radius:50%;align-self:center}
+    .brand small{font-family:var(--sans);font-size:11px;color:var(--muted);
+                 letter-spacing:.12em;text-transform:uppercase}
+    .site-nav{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:flex-end}
+    .site-nav a{color:var(--ink-soft);text-decoration:none;font-size:13px;padding:4px 2px;
+                border-bottom:2px solid transparent}
+    .site-nav a:hover{color:var(--accent);border-bottom-color:var(--accent)}
+    main{display:block}
+    .wrap{max-width:1180px;margin:0 auto;padding-left:clamp(20px,5vw,48px);
+          padding-right:clamp(20px,5vw,48px)}
+    .cover{padding:clamp(56px,9vw,104px) 0 clamp(48px,7vw,80px);
+           border-bottom:1px solid var(--hairline-strong)}
+    .cover-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(260px,.85fr);
+                gap:clamp(32px,5vw,72px);align-items:end}
+    .eyebrow{margin:0 0 18px;font-size:12px;letter-spacing:.16em;color:var(--accent);font-weight:600}
+    .cover h1{margin:0;font-family:var(--serif);font-weight:600;font-size:clamp(38px,6.2vw,76px);
+              line-height:1.08;letter-spacing:-.015em}
+    .cover h1 span{display:block;margin-top:10px;font-family:var(--sans);
+                   font-size:clamp(17px,2.1vw,24px);font-weight:400;line-height:1.5;
+                   color:var(--ink-soft);letter-spacing:0}
+    .deck{margin:26px 0 0;max-width:60ch;font-size:16px;color:var(--ink-soft)}
+    .cover-meta{display:flex;flex-wrap:wrap;gap:8px 28px;margin:32px 0 0;padding:18px 0 0;
+                border-top:1px solid var(--hairline);font-size:13px;color:var(--muted);list-style:none}
+    .cover-meta strong{display:block;font-size:11px;letter-spacing:.1em;color:var(--muted);font-weight:600}
+    .cover-plate{position:relative;padding:24px;background:var(--paper-raised);
+                 border:1px solid var(--hairline-strong);border-top:4px solid var(--ink);
+                 box-shadow:8px 8px 0 rgba(27,35,32,.06)}
+    .cover-plate::after{content:"";position:absolute;inset:12px;border:1px solid var(--hairline);
+                        pointer-events:none}
+    .plate-kicker{margin:0 0 20px;font-size:11px;letter-spacing:.16em;color:var(--muted)}
+    .plate-number{margin:0;font-family:var(--serif);font-size:clamp(44px,5vw,64px);line-height:1}
+    .plate-number small{font-family:var(--sans);font-size:13px;color:var(--muted);
+                        display:block;margin-bottom:10px}
+    .plate-note{margin:18px 0 0;padding-top:16px;border-top:1px solid var(--hairline);
+                font-size:13px;color:var(--ink-soft)}
+    .plate-bars{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;align-items:end;
+                height:84px;margin-top:22px}
+    .plate-bars span{display:block;background:var(--accent)}
+    section.block{padding:clamp(48px,7vw,84px) 0;border-bottom:1px solid var(--hairline);
+                  scroll-margin-top:72px}
+    .section-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);
+                  gap:12px 56px;align-items:end;margin-bottom:clamp(26px,4vw,42px)}
+    .section-index{margin:0 0 8px;font-size:11px;letter-spacing:.16em;color:var(--accent);font-weight:600}
+    .section-head h2{margin:0;font-family:var(--serif);font-size:clamp(26px,3.4vw,40px);
+                     line-height:1.2;font-weight:600;letter-spacing:-.01em}
+    .section-head .lede{margin:0;color:var(--ink-soft);font-size:15px}
+    .summary-lead{margin:0 0 20px;font-family:var(--serif);font-size:clamp(19px,2.1vw,25px);line-height:1.55}
+    .summary-lead strong{color:var(--accent);font-weight:600}
+    .kicker-note{margin:0;font-size:12px;color:var(--muted)}
+    .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:16px;margin:0 0 20px}
+    .kpi-card{padding:18px 18px 14px;background:var(--paper-raised);border:1px solid var(--hairline);
+              border-top:3px solid var(--accent);min-width:0}
+    .kpi-label{margin:0;font-size:12px;letter-spacing:.06em;color:var(--muted)}
+    .kpi-value{margin:10px 0 0;font-family:var(--serif);font-size:clamp(24px,2.8vw,34px);
+               line-height:1.1;word-break:break-word;font-variant-numeric:tabular-nums}
+    .panel{background:var(--paper-raised);border:1px solid var(--hairline);
+           padding:clamp(20px,3vw,30px);min-width:0}
+    .panel + .panel{margin-top:20px}
+    .two-col{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);
+             gap:clamp(28px,4vw,52px);align-items:start}
+    .panel-title{margin:0 0 4px;font-size:15px;font-weight:600}
+    .panel-sub{margin:0 0 22px;font-size:12px;color:var(--muted)}
+    figure{margin:0}
+    figcaption{color:var(--muted);font-size:12px;margin-top:10px}
+    .meta-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    .meta-item{border:1px solid var(--hairline);background:var(--paper-raised);
+               padding:12px 14px;overflow-wrap:anywhere;font-size:13px;color:var(--ink-soft)}
+    .meta-item b{display:block;font-size:11px;letter-spacing:.08em;color:var(--muted);
+                 margin-bottom:4px;font-weight:600}
+    .table-wrap{overflow-x:auto;margin:10px 0 4px}
+    .data-table{width:100%;border-collapse:collapse;font-size:13px}
+    .data-table th,.data-table td{padding:10px 10px;text-align:left;vertical-align:top;
+                                  border-bottom:1px solid var(--hairline);overflow-wrap:anywhere}
+    .data-table th{font-size:11px;letter-spacing:.08em;text-transform:uppercase;
+                   color:var(--muted);font-weight:600;border-bottom:1px solid var(--hairline-strong)}
+    .data-table tbody tr:last-child td{border-bottom:0}
+    details{margin:18px 0 0;border-top:1px solid var(--hairline);padding-top:12px}
+    details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:13px}
+    details[open] summary{margin-bottom:8px}
+    .notice{margin:0;padding:12px 14px;border-left:3px solid var(--amber);background:var(--amber-soft);
+            color:var(--amber);font-size:13px}
+    .muted{color:var(--muted)}
+    .insight-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:20px 0}
+    .insight-card{padding:18px;border:1px solid var(--hairline);border-left:3px solid var(--accent);
+                  background:var(--paper-raised);font-size:13px;color:var(--ink-soft);min-width:0}
+    .insight-card h3{margin:0 0 6px;font-family:var(--serif);font-size:18px;color:var(--ink);
+                     overflow-wrap:anywhere}
+    .pair-jobs{margin:0 0 4px;font-family:var(--serif);font-size:24px;color:var(--accent);
+               font-variant-numeric:tabular-nums}
+    .pair-name{font-weight:600;overflow-wrap:anywhere}
+    .pair-label{color:var(--muted);font-size:12px}
+    .insight-card p{margin:8px 0}
+    .chip{display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;background:var(--accent-soft);
+          color:var(--ink);font-size:12px;border-radius:var(--radius)}
+    .tag-en{font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+    .tag-hint{color:var(--muted);font-size:11px}
+    .tag-notes{font-size:12px;margin:8px 0;padding-left:18px}
+    .priority-links{border-left:3px solid var(--accent);padding:14px 16px;background:var(--paper-raised);
+                    border-top:1px solid var(--hairline);border-right:1px solid var(--hairline);
+                    border-bottom:1px solid var(--hairline);margin:20px 0}
+    .priority-links ul{margin:8px 0 0}
+    .priority{font-weight:700}
+    .priority.p0{color:var(--p0)}
+    .priority.p1{color:var(--p1)}
+    .priority.p2{color:var(--p2)}
+    .matrix{display:grid;grid-template-columns:132px minmax(0,1fr) minmax(0,1fr);
+            grid-template-rows:auto minmax(96px,1fr) minmax(96px,1fr);gap:8px;margin:14px 0}
     .qhead{color:var(--muted);font-size:12px;display:flex;align-items:center;padding:4px}
-    .quad{border:1px solid var(--line);padding:10px 12px;font-size:12px;min-height:92px;background:#fbfcfd}
+    .quad{border:1px solid var(--hairline);padding:12px;font-size:12px;min-height:96px;
+          background:var(--paper-raised);min-width:0}
     .quad.hot{background:#fef3f2;border-color:#f5c2bd}
-    .chip{display:inline-block;margin:2px 4px 2px 0;padding:2px 7px;background:#edf2f7;color:var(--ink);font-size:12px}
-    ul{margin:8px 0;padding-left:20px}li{margin:2px 0}.muted{color:var(--muted)}
-    .meta-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 0}
-    .meta-item{border:1px solid var(--line);padding:8px 10px;overflow-wrap:anywhere}
-    .meta-item b{display:block;font-size:11px;color:var(--muted);margin-bottom:2px}
-    details{margin:8px 0;border-top:1px solid var(--line);padding-top:7px}
-    summary{cursor:pointer;color:var(--must);font-weight:600}
-    .pair-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin:12px 0}
-    .pair-card{border:1px solid var(--line);padding:13px;background:#fbfcfd}
-    .pair-jobs{font-size:22px;font-weight:700;color:var(--ink)}
-    .pair-name{font-weight:700;overflow-wrap:anywhere}.pair-label{color:var(--muted);font-size:12px}
-    .priority-links{border-left:3px solid var(--must);padding:8px 12px;background:var(--wash)}
-    .priority-links ul{margin-bottom:0}.priority{font-weight:700}.priority.p0{color:var(--p0)}
-    .priority.p1{color:var(--p1)}.priority.p2{color:var(--p2)}
-    .tag-hint{color:var(--muted);font-size:11px}.tag-en{font-weight:600}.tag-notes{font-size:12px;margin:4px 0;padding-left:18px}
-    @media(max-width:620px){body{padding:0}main{padding:22px 16px;border:0}h1{font-size:24px}.meta-grid{grid-template-columns:1fr}.matrix{grid-template-columns:92px minmax(0,1fr) minmax(0,1fr);gap:5px}.quad{padding:8px;min-height:80px}}
-    @media print{body{padding:0;background:#fff}main{max-width:none;border:0;padding:0}.pair-card,.meta-item{break-inside:avoid}details{break-inside:avoid}}
+    .quad.hot .chip{background:#fffdf8;border:1px solid #f5c2bd}
+    .actions-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px;margin:16px 0}
+    .action-card{background:var(--paper-raised);border:1px solid var(--hairline);padding:20px;
+                 display:flex;flex-direction:column;min-width:0}
+    .action-card.p0{border-left:3px solid var(--p0)}
+    .action-card.p1{border-left:3px solid var(--p1)}
+    .action-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+    .action-step{display:inline-flex;width:30px;height:30px;align-items:center;justify-content:center;
+                 font-family:var(--serif);font-size:14px;color:var(--paper);background:var(--accent);
+                 border-radius:50%}
+    .action-card h3{margin:0 0 8px;font-size:16px;font-weight:600;overflow-wrap:anywhere}
+    .action-meta{margin:0 0 8px;font-size:12px;color:var(--muted)}
+    .action-card p{margin:0 0 8px;font-size:13px;color:var(--ink-soft)}
+    .resume-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:16px 0}
+    .resume-card{background:var(--paper-raised);border:1px solid var(--hairline);
+                 border-top:3px solid var(--accent);padding:18px;min-width:0}
+    .resume-card h3{margin:0 0 10px;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+    .fact-list{margin:0;padding-left:18px;font-size:13px;color:var(--ink-soft)}
+    .fact-list li{margin:4px 0;overflow-wrap:anywhere}
+    footer.report-footer{background:var(--ink);color:#dfe5e1;padding:clamp(40px,6vw,64px) 0;
+                         font-size:13px;line-height:1.75}
+    .footer-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);
+                 gap:32px 56px}
+    footer.report-footer h2{margin:0 0 10px;font-family:var(--serif);color:#fff;font-size:20px;font-weight:600}
+    footer.report-footer h3{margin:0 0 8px;font-size:12px;letter-spacing:.1em;color:#a9b7b0}
+    footer.report-footer p{margin:0 0 10px;color:#c5d0ca}
+    footer.report-footer ul{margin:0;padding-left:18px;color:#c5d0ca}
+    footer.report-footer .section-index{color:#a9b7b0}
+    .footer-disclaimer{margin-top:20px;padding-top:16px;border-top:1px solid rgba(255,255,255,.16);
+                       font-size:12px;color:#9fada6}
+    @media (max-width:980px){
+      .cover-grid,.two-col,.footer-grid{grid-template-columns:minmax(0,1fr)}
+      .section-head{grid-template-columns:minmax(0,1fr)}
+      .cover-plate{max-width:520px}
+      .insight-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
+    @media (max-width:720px){
+      .header-inner{flex-direction:column;align-items:flex-start;gap:8px}
+      .site-nav{justify-content:flex-start;gap:2px 12px}
+      .site-nav a{font-size:12px}
+    }
+    @media (max-width:640px){
+      .insight-grid{grid-template-columns:minmax(0,1fr)}
+      .meta-grid{grid-template-columns:minmax(0,1fr)}
+      .matrix{grid-template-columns:92px minmax(0,1fr) minmax(0,1fr);gap:5px}
+      .quad{padding:8px;min-height:80px}
+    }
+    @media (max-width:480px){
+      .cover h1{font-size:34px}
+      .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+      .kpi-card{padding:14px}
+      .action-step{width:26px;height:26px;font-size:12px}
+    }
+    @media print{
+      :root{--paper:#fff;--paper-raised:#fff}
+      html{scroll-behavior:auto}
+      body{font-size:11pt}
+      .site-header,.skip-link{display:none!important}
+      .cover{padding-top:0}
+      section.block{break-inside:avoid-page;padding:24px 0}
+      .panel,.kpi-card,.action-card,.insight-card,.resume-card,.meta-item{break-inside:avoid}
+      .table-wrap{overflow:visible}
+      footer.report-footer{background:#fff;color:#1b2320;border-top:1px solid #1b2320}
+      footer.report-footer h2,footer.report-footer h3,footer.report-footer .section-index{color:#1b2320}
+      footer.report-footer p,footer.report-footer ul,.footer-disclaimer{color:#1b2320}
+    }
     """
+
+
+def _html_section_head(index_label: str, sid: str, title: str, lede: str = "") -> str:
+    """渲染统一章节头：小字序号、衬线标题与可选的结论句。"""
+
+    lede_html = f'<p class="lede">{_html(lede)}</p>' if lede else ""
+    return (f'<div class="section-head"><div><p class="section-index">{_html(index_label)}</p>'
+            f'<h2 id="{_html(sid)}">{_html(title)}</h2></div>{lede_html}</div>')
 
 
 def render_market_report_html(
@@ -368,7 +533,7 @@ def render_market_report_html(
     mapping_source: str = "fresh",
     glossary: Mapping[str, Any] | None = None,
 ) -> str:
-    """把同源市场统计渲染为带固定视觉系统的单文件 HTML。"""
+    """把同源市场统计渲染为带固定编辑部视觉系统的单文件 HTML。"""
 
     view = _derive(corpus, stats, gaps, profile_tags, top_n=top_n, fact_topics=fact_topics or {})
     tags: Sequence[TagDemand] = view["tags"]
@@ -380,6 +545,11 @@ def render_market_report_html(
     display = brief["display"]
     pair_insights = brief["pair_insights"]
 
+    nav_items = (
+        ("s0", "样本说明"), ("s1", "需求分布"), ("s2", "常见组合"), ("s3", "时间变化"),
+        ("s4", "薪资 / 级别 / 领域"), ("s5", "你的位置"), ("s6", "优先补强"),
+        ("s7", "简历调整方向"), ("s8", "局限与下一步"),
+    )
     parts: list[str] = [
         "<!DOCTYPE html>",
         '<html lang="zh-CN">',
@@ -389,57 +559,110 @@ def render_market_report_html(
         "<title>样本池岗位需求与个人差距报告</title>",
         f"<style>{_html_style()}</style>",
         "</head>",
-        "<body><main>",
-        '<p class="eyebrow">JOB SUPERVISOR · MARKET REPORT</p>',
-        "<h1>样本池岗位需求与个人差距报告</h1>",
-        f'<p class="sub">覆盖 {display["tag_count"]} 个标签、{display["pair_count"]} 组共同出现组合；语料使用 {brief["meta"]["jobs_used"]} 个岗位。</p>',
+        "<body>",
+        '<a class="skip-link" href="#main-content">跳到主要内容</a>',
+        '<header class="site-header"><div class="header-inner">',
+        '<div class="brand"><span class="brand-mark" aria-hidden="true"></span>'
+        '<span>岗位市场观察</span><small>Job Supervisor</small></div>',
+        '<nav class="site-nav" aria-label="报告章节">',
     ]
+    parts.extend(f'<a href="#{sid}">{_html(label)}</a>' for sid, label in nav_items)
+    parts.append("</nav></div></header>")
+    parts.append('<main id="main-content">')
 
+    parts.append('<section class="cover" aria-labelledby="report-title"><div class="wrap cover-grid"><div>')
+    parts.append('<p class="eyebrow">JOB SUPERVISOR · MARKET REPORT</p>')
+    parts.append('<h1 id="report-title">样本池岗位需求与个人差距报告'
+                 '<span>岗位标签需求、共现组合与画像证据分布</span></h1>')
+    parts.append(f'<p class="deck">覆盖 {_html(display["tag_count"])} 个标签、'
+                 f'{_html(display["pair_count"])} 组共同出现组合；语料使用 {_html(brief["meta"]["jobs_used"])} 个岗位。</p>')
+    parts.append('<ul class="cover-meta">')
+    cover_meta = (
+        ("语料使用", brief["meta"]["jobs_used"]),
+        ("抽取成功 / 失败", f'{brief["meta"]["extraction_succeeded"]} / {brief["meta"]["extraction_failed"]}'),
+        ("时间跨度", display["time_span"]),
+        ("画像映射", display["mapping_source"]),
+    )
+    for name, value in cover_meta:
+        parts.append(f'<li><strong>{_html(name)}</strong>{_html(value)}</li>')
+    parts.append("</ul></div>")
+
+    parts.append('<aside class="cover-plate" aria-label="封面摘要数据">')
+    parts.append('<p class="plate-kicker">SAMPLE OVERVIEW</p>')
+    parts.append(f'<p class="plate-number"><small>语料使用岗位数</small>{_html(brief["meta"]["jobs_used"])}</p>')
+    if tags:
+        max_jobs = max(item.job_count for item in tags) or 1
+        bars = []
+        for item in tags[:6]:
+            pct = max(4, min(100, round(item.job_count / max_jobs * 100)))
+            opacity = round(0.35 + 0.65 * pct / 100, 2)
+            bars.append(f'<span style="height:{pct}%;opacity:{opacity}" '
+                        f'title="{_html(_tag_display(item.tag, glossary))}"></span>')
+        parts.append('<div class="plate-bars" aria-hidden="true">' + "".join(bars) + "</div>")
+        top = tags[0]
+        parts.append(f'<p class="plate-note">出现最多的标签：{_html(_tag_display(top.tag, glossary))}'
+                     f'（{_html(top.job_count)} 个岗位，占比 {_html(f"{top.share:.1%}")}）。</p>')
+    else:
+        parts.append('<p class="plate-note">当前筛选没有可展示的标签统计。</p>')
+    parts.append("</aside></div></section>")
+
+    parts.append('<section class="block" aria-labelledby="s0"><div class="wrap">')
+    parts.append(_html_section_head("00 / SAMPLE", "s0", "0. 样本说明",
+                                    "按当前筛选口径披露样本、抽取与占比口径。"))
+    parts.append('<p class="summary-lead">本报告按当前筛选口径汇总岗位标签需求、共现组合与画像证据分布。</p>')
     kpis = [("采集", corpus.jobs_total), ("语料使用", corpus.jobs_used), ("抽取成功", view["succeeded"]),
             ("抽取失败", failed_jobs), ("空文本", corpus.jobs_empty_text), ("去重", corpus.duplicates_removed),
             ("P0", display["p0_count"]), ("P1", display["p1_count"]), ("P2", display["p2_count"]),
             ("简历方向", display["resume_count"])]
-    parts.append('<p class="conclusion">本报告按当前筛选口径汇总岗位标签需求、共现组合与画像证据分布。</p>')
-    parts.append('<h2 id="s0">0. 样本说明</h2><div class="kpis">')
-    parts.extend(f'<div class="kpi"><b>{_html(value)}</b><span>{_html(name)}</span></div>' for name, value in kpis)
+    parts.append('<div class="kpi-grid">')
+    parts.extend(f'<article class="kpi-card"><p class="kpi-label">{_html(name)}</p>'
+                 f'<p class="kpi-value">{_html(value)}</p></article>' for name, value in kpis)
+    parts.append('</div>')
     meta = [("样本池", _filters(corpus)),
             ("画像映射", f'{display["mapping_source"]}；profile revision {profile_tags.profile_revision}；词表 {profile_tags.taxonomy_version}'),
             ("占比口径", f"标签占比分母为语料使用数 {corpus.jobs_used}；抽取失败条目不计入标签出现次数，但仍保留在语料分母中。"),
             ("抽取失败错误码", "、".join(error_codes) or "无"), ("时间跨度", display["time_span"]),
             ("平台", display["platforms"]), ("筛选条件", _filters(corpus)),
             ("局限", "仅代表已采集样本，不代表全市场；没有投递或面试结果数据。")]
-    parts.append('</div><div class="meta-grid">')
+    parts.append('<div class="meta-grid">')
     parts.extend(f'<div class="meta-item"><b>{_html(name)}</b>{_html(value)}</div>' for name, value in meta)
-    parts.append("</div>")
+    parts.append("</div></div></section>")
 
-    parts.append('<h2 id="s1">1. 需求分布</h2>')
-    parts.append('<p class="conclusion">标签按出现岗位数排序，must 与 nice 保持原聚合口径。</p>')
+    parts.append('<section class="block" aria-labelledby="s1"><div class="wrap">')
+    parts.append(_html_section_head("01 / DEMAND", "s1", "1. 需求分布",
+                                    "标签按出现岗位数排序，must 与 nice 保持原聚合口径。"))
+    parts.append('<div class="panel"><h3 class="panel-title">标签需求分布</h3>'
+                 f'<p class="panel-sub">按出现岗位数排序的前 {_html(len(tags))} 个标签；'
+                 f'条形按 must/nice 拆分，右列为岗位数与占比（分母为语料使用数 {_html(corpus.jobs_used)}）。</p>')
     if tags:
         parts.append("<figure>" + _svg_bar_chart(
             [(_tag_display(item.tag, glossary), item.must_count, item.nice_count,
               f"{item.job_count} · {item.share:.1%}") for item in tags],
             aria="标签需求分布：各标签出现岗位数与 must/nice 构成", primary_label="must", secondary_label="nice")
-            + f"<figcaption>按出现岗位数排序的前 {len(tags)} 个标签；条形按 must/nice 拆分，右列为岗位数与占比（分母为语料使用数 {corpus.jobs_used}）。</figcaption></figure>")
+            + f"<figcaption>按出现岗位数排序的前 {len(tags)} 个标签；条形按 must/nice 拆分，"
+              f"右列为岗位数与占比（分母为语料使用数 {corpus.jobs_used}）。</figcaption></figure>")
     parts.append("<details><summary>查看需求分布完整明细</summary>" + _html_table(
         ("标签", "出现岗位数", "占比", "must", "nice"), [
             (_tag_display(item.tag, glossary), item.job_count, f"{item.share:.1%}", item.must_count, item.nice_count)
             for item in tags]) + "</details>")
+    parts.append("</div></div></section>")
 
-    parts.append('<h2 id="s2">2. 常见组合</h2>')
+    parts.append('<section class="block" aria-labelledby="s2"><div class="wrap">')
     if pair_insights:
         first = pair_insights[0]
-        parts.append(f'<p class="conclusion">最常见组合为 <span class="pair-name">{_html(first["pair"])}</span>，'
-                     f'同一组合出现在 {first["jobs"]} 个岗位。</p>')
-        parts.append('<div class="pair-cards">')
+        parts.append(_html_section_head(
+            "02 / CO-OCCURRENCE", "s2", "2. 常见组合",
+            f'最常见组合为 {first["pair"]}，同一组合出现在 {first["jobs"]} 个岗位。'))
+        parts.append('<div class="insight-grid">')
         for item in pair_insights[:3]:
             labels = " + ".join(_glossary_entry(glossary, tag)["label_zh"] for tag in item["tags"])
             chips = "".join(f'<span class="chip">{_tag_html(tag, glossary)}</span>' for tag in item["tags"])
             notes = "".join(
                 f'<li>{_tag_html(tag, glossary)}：<span class="tag-hint">{_html(_glossary_entry(glossary, tag)["hint_zh"])}</span></li>'
                 for tag in item["tags"] if _glossary_entry(glossary, tag)["hint_zh"])
-            parts.append(f'<article class="pair-card"><div class="pair-jobs">{item["jobs"]} 个岗位</div>'
-                         f'<div class="pair-name">{_html(item["pair"])}</div>'
-                         f'<div class="pair-label">{_html(labels)}</div><p>{chips}</p>'
+            parts.append(f'<article class="insight-card"><p class="pair-jobs">{_html(item["jobs"])} 个岗位</p>'
+                         f'<h3 class="pair-name">{_html(item["pair"])}</h3>'
+                         f'<p class="pair-label">{_html(labels)}</p><p>{chips}</p>'
                          + (f'<ul class="tag-notes">{notes}</ul>' if notes else "")
                          + '<p>这表示同一岗位描述中同时出现了这些技能标签。</p>'
                          + '<p class="muted">准备建议：逐项核对相关技能，整理可验证的项目或工作事实，并说明各项之间的配合方式。</p></article>')
@@ -456,45 +679,66 @@ def render_market_report_html(
             parts.append('<details><summary>查看其余组合明细</summary>' + _html_table(
                 ("组合", "共同出现岗位数"), [(item["pair"], item["jobs"]) for item in remaining]) + "</details>")
     else:
+        parts.append(_html_section_head("02 / CO-OCCURRENCE", "s2", "2. 常见组合"))
         parts.append('<p class="muted">当前统计没有可展示的共同出现组合。</p>')
+    parts.append("</div></section>")
 
-    parts.append('<h2 id="s3">3. 时间变化</h2>')
-    parts.append('<p class="conclusion">时间桶只统计抽取成功的岗位；失败记录不参与趋势计算。</p>')
-    parts.append(f'<p>时间桶只统计抽取成功的岗位；本次有 {_html(failed_jobs)} 条抽取失败记录未参与趋势计算。</p>')
+    parts.append('<section class="block" aria-labelledby="s3"><div class="wrap">')
+    parts.append(_html_section_head("03 / TREND", "s3", "3. 时间变化",
+                                    "时间桶只统计抽取成功的岗位；失败记录不参与趋势计算。"))
+    parts.append('<div class="panel"><p class="kicker-note">'
+                 f'时间桶只统计抽取成功的岗位；本次有 {_html(failed_jobs)} 条抽取失败记录未参与趋势计算。</p>')
     if trends is not None and trends.status == "ok":
         parts.append(_html_table(("月份", "职位数", *trends.tags), [
             (bucket.bucket, bucket.jobs, *(dict(bucket.tags).get(tag, 0) for tag in trends.tags))
             for bucket in trends.buckets]))
     else:
-        reasons = trends.reasons if trends is not None else ("time_statistics_not_available",)
-        parts.append('<p class="muted">样本不足；原因：'
+        parts.append('<p class="notice">样本不足；原因：'
                      + _html(display["trend_reason_text"] or "未达到趋势门槛。") + "</p>")
+    parts.append("</div></div></section>")
 
-    parts.append('<h2 id="s4">4. 薪资 / 级别 / 领域</h2>')
-    parts.append('<p class="conclusion">薪资、级别与领域仅展示程序已有的统计结果。</p>')
+    parts.append('<section class="block" aria-labelledby="s4"><div class="wrap">')
     salary = view["salary"]
-    if isinstance(salary, Mapping) and salary.get("status") == "ok":
-        parts.append(_html_table(("统计项", "可解析样本", "区间"),
-                                 [("薪资", salary.get("sample", 0), salary.get("range", ""))]))
-    else:
-        parts.append("<p>薪资统计未启用；级别与领域仅在程序聚合结果提供且样本达到门槛时展示。</p>")
-    for key, title in (("seniority", "级别"), ("domain", "领域")):
-        values = view[key]
-        if values:
-            compact = [(name, count) for name, count in values if count != 1]
-            singleton = [(name, count) for name, count in values if count == 1]
+    salary_ok = isinstance(salary, Mapping) and salary.get("status") == "ok"
+    seniority_values = view["seniority"]
+    domain_values = view["domain"]
+    lede_parts = []
+    if salary_ok:
+        lede_parts.append("薪资")
+    if seniority_values:
+        lede_parts.append("级别")
+    if domain_values:
+        lede_parts.append("领域")
+    s4_lede = ("、".join(lede_parts) + "仅展示程序已有的统计结果。") if lede_parts else ""
+    parts.append(_html_section_head("04 / COMPENSATION", "s4", "4. 薪资 / 级别 / 领域", s4_lede))
+    if salary_ok:
+        parts.append('<div class="panel"><h3 class="panel-title">薪资</h3>'
+                     '<p class="panel-sub">可解析样本与区间</p>'
+                     + _html_table(("统计项", "可解析样本", "区间"),
+                                   [("薪资", salary.get("sample", 0), salary.get("range", ""))])
+                     + "</div>")
+    for values, title in ((seniority_values, "级别"), (domain_values, "领域")):
+        if not values:
+            continue
+        compact = [(name, count) for name, count in values if count != 1]
+        singleton = [(name, count) for name, count in values if count == 1]
+        parts.append(f'<div class="panel"><h3 class="panel-title">{_html(title)}</h3>')
+        if compact:
             parts.append(_html_table((title, "职位数"), compact))
-            if singleton:
-                parts.append("<details><summary>查看仅出现 1 次的" + _html(title) + "领域</summary>"
-                             + _html_table((title, "职位数"), singleton) + "</details>")
-        else:
-            parts.append(f'<p class="muted">{_html(title)}：样本不足或未启用。</p>')
+        if singleton:
+            parts.append(f'<details><summary>查看仅出现 1 次的{_html(title)}</summary>'
+                         + _html_table((title, "职位数"), singleton) + "</details>")
+        parts.append("</div>")
+    parts.append("</div></section>")
 
-    parts.append('<h2 id="s5">5. 你的位置</h2>')
-    parts.append('<p class="conclusion">横轴按需求频率分组，纵轴按现有画像证据强度分组。</p>')
+    parts.append('<section class="block" aria-labelledby="s5"><div class="wrap">')
+    parts.append(_html_section_head("05 / POSITION", "s5", "5. 你的位置",
+                                    "横轴按需求频率分组，纵轴按现有画像证据强度分组。"))
+    parts.append('<div class="panel">')
     if gaps:
         parts.append("<figure>" + _svg_evidence_matrix(gaps, jobs_used=corpus.jobs_used)
-                     + "<figcaption>横轴为需求岗位数，纵轴为画像证据级别；虚线为按样本量计算的“需求高频”门槛。</figcaption></figure>")
+                     + "<figcaption>横轴为需求岗位数，纵轴为画像证据级别；"
+                       "虚线为按样本量计算的“需求高频”门槛。</figcaption></figure>")
     parts.append('<div class="matrix"><div></div><div class="qhead">证据缺失/薄弱</div><div class="qhead">证据已有</div>')
     for demand in ("需求高频", "需求低频"):
         parts.append(f'<div class="qhead">{_html(demand)}</div>')
@@ -508,43 +752,80 @@ def render_market_report_html(
         ("标签", "需求级别", "你的证据", "说明"), [
             (_tag_display(item.tag, glossary), item.demand, item.evidence, f"{item.job_count} 个职位")
             for item in gaps]) + "</details>")
+    parts.append("</div></div></section>")
 
-    parts.append('<h2 id="s6">6. 优先补强</h2>')
-    parts.append('<p class="conclusion">优先级沿用缺口矩阵的既有判定结果。</p>')
-    priority_rows = [(item.priority, _tag_display(item.tag, glossary), item.demand, item.evidence, item.action)
-                     for item in gaps if item.priority in {"P0", "P1"}]
-    p2_rows = [(item.priority, _tag_display(item.tag, glossary), item.demand, item.evidence, item.action)
-               for item in gaps if item.priority == "P2"]
-    parts.append(_html_table(("优先级", "标签", "需求", "你的证据", "建议动作"), priority_rows))
-    if p2_rows:
-        parts.append("<details><summary>查看 P2 事项</summary>" + _html_table(
-            ("优先级", "标签", "需求", "你的证据", "建议动作"), p2_rows) + "</details>")
-    other_rows = [(item.priority, _tag_display(item.tag, glossary), item.demand, item.evidence, item.action)
-                  for item in gaps if item.priority not in {"P0", "P1", "P2"}]
-    if other_rows:
-        parts.append("<details><summary>查看其他优先级</summary>" + _html_table(
-            ("优先级", "标签", "需求", "你的证据", "建议动作"), other_rows) + "</details>")
+    parts.append('<section class="block" aria-labelledby="s6"><div class="wrap">')
+    parts.append(_html_section_head("06 / PRIORITIES", "s6", "6. 优先补强",
+                                    "优先级沿用缺口矩阵的既有判定结果。"))
+    priority_items = [item for item in gaps if item.priority in {"P0", "P1"}]
+    p2_items = [item for item in gaps if item.priority == "P2"]
+    other_items = [item for item in gaps if item.priority not in {"P0", "P1", "P2"}]
+    if priority_items:
+        parts.append('<div class="actions-grid">')
+        for index, item in enumerate(priority_items, start=1):
+            parts.append(
+                f'<article class="action-card {_html(item.priority.lower())}">'
+                f'<div class="action-head"><span class="action-step" aria-hidden="true">{index:02d}</span>'
+                f'<span class="priority {_html(item.priority.lower())}">{_html(item.priority)}</span></div>'
+                f'<h3>{_tag_html(item.tag, glossary)}</h3>'
+                f'<p class="action-meta">需求 {_html(item.demand)} · 你的证据 {_html(item.evidence)} · '
+                f'{_html(item.job_count)} 个职位</p>'
+                f'<p>{_html(item.action)}</p></article>')
+        parts.append("</div>")
+    if p2_items:
+        parts.append('<details><summary>查看 P2 事项</summary>' + _html_table(
+            ("优先级", "标签", "需求", "你的证据", "建议动作"), [
+                (item.priority, _tag_display(item.tag, glossary), item.demand, item.evidence, item.action)
+                for item in p2_items]) + "</details>")
+    if other_items:
+        parts.append('<details><summary>查看其他优先级</summary>' + _html_table(
+            ("优先级", "标签", "需求", "你的证据", "建议动作"), [
+                (item.priority, _tag_display(item.tag, glossary), item.demand, item.evidence, item.action)
+                for item in other_items]) + "</details>")
+    if not priority_items and not p2_items and not other_items:
+        parts.append('<p class="muted">当前没有需要列出的优先补强事项。</p>')
+    parts.append("</div></section>")
 
-    parts.append('<h2 id="s7">7. 简历调整方向</h2>')
+    parts.append('<section class="block" aria-labelledby="s7"><div class="wrap">')
+    resume_lede = "以下方向只引用现有强证据事实，需由本人确认其表达方式。" if view["resume_rows"] else ""
+    parts.append(_html_section_head("07 / RESUME", "s7", "7. 简历调整方向", resume_lede))
     if view["resume_rows"]:
-        parts.append('<p class="conclusion">以下方向只引用现有强证据事实，需由本人确认其表达方式。</p>')
-        rows = []
+        parts.append('<div class="resume-grid">')
         for tag, facts in view["resume_items"]:
-            fact_text = "、".join(
-                f"{topic}（fact_id 已折叠）" if len(fact_id) > 24 else f"{topic or '事实'}（{fact_id}）"
-                for topic, fact_id in facts)
-            rows.append((_tag_display(tag, glossary), fact_text))
-        parts.append(_html_table(("可突出标签", "事实主题"), rows))
-        long_ids = [(tag, fact_id) for tag, facts in view["resume_items"] for _, fact_id in facts if len(fact_id) > 24]
+            fact_items = []
+            for topic, fact_id in facts:
+                label = topic or "事实"
+                if len(fact_id) > 24:
+                    fact_items.append(f'<li>{_html(label)}（fact_id 已折叠）</li>')
+                else:
+                    fact_items.append(f'<li>{_html(label)}（<span class="tag-en">{_html(fact_id)}</span>）</li>')
+            parts.append(f'<article class="resume-card"><h3>{_tag_html(tag, glossary)}</h3>'
+                         f'<ul class="fact-list">{"".join(fact_items)}</ul></article>')
+        parts.append("</div>")
+        long_ids = [(tag, fact_id) for tag, facts in view["resume_items"]
+                    for _, fact_id in facts if len(fact_id) > 24]
         if long_ids:
-            parts.append("<details><summary>查看长事实 ID</summary>" + _html_table(("标签", "fact_id"), long_ids) + "</details>")
+            parts.append("<details><summary>查看长事实 ID</summary>"
+                         + _html_table(("标签", "fact_id"), [
+                             (_tag_display(tag, glossary), fact_id) for tag, fact_id in long_ids])
+                         + "</details>")
     else:
         parts.append("<p>没有可基于现有高需求强证据标签生成的简历调整方向。</p>")
+    parts.append("</div></section>")
 
+    parts.append("</main>")
+    parts.append('<footer class="report-footer" aria-labelledby="s8"><div class="wrap footer-grid"><div>')
+    parts.append('<p class="section-index">08 / LIMITATIONS</p>')
     parts.append('<h2 id="s8">8. 局限与下一步</h2>')
-    parts.append("<p>本报告只描述当前筛选到的已采集岗位样本；标签质量受词表与抽取覆盖影响。"
-                 "可补充更多目标岗位样本，并通过 resume-interview 确认事实后再调整简历。</p>")
-    parts.append("</main></body></html>")
+    parts.append('<p>本报告只描述当前筛选到的已采集岗位样本；标签质量受词表与抽取覆盖影响。'
+                 '可补充更多目标岗位样本，并通过 resume-interview 确认事实后再调整简历。</p>')
+    parts.append('</div><div><h3>口径说明</h3><ul>')
+    parts.append('<li>仅代表已采集样本，不代表全市场；没有投递或面试结果数据。</li>')
+    parts.append(f'<li>标签占比分母为语料使用数 {_html(corpus.jobs_used)}；'
+                 '抽取失败条目不计入标签出现次数，但仍保留在语料分母中。</li>')
+    parts.append('</ul><p class="footer-disclaimer">本报告由程序按当前统计确定性生成，引用事实前请与本人确认。</p>')
+    parts.append("</div></div></footer>")
+    parts.append("</body></html>")
     return "\n".join(parts) + "\n"
 
 
