@@ -782,3 +782,13 @@ python scripts/sync_skills.py list
 - 第 5 节明确要求完整 3×3 四象限矩阵，左上留空、列行标题与四格齐全等尺寸，P0 红色用途受限。自检清单覆盖九节、glossary/display、组合叙事、禁用结构与窄屏/打印。
 - `SKILL.md` 保持默认 `--html-style agent`，明确从 brief 读取新字段、按提示词生成、运行 `market html-verify`；invalid 按 reason 修一次，仍失败转程序模板并说明。三处 skill 与自动索引通过 `python scripts/sync_skills.py sync` 同步。
 - 本轮未读取 `.env`、`data/` 下真实资料，未调用 LLM、设备或业务网络请求；验证与全量 unittest 结果记录在本次任务交付中。
+
+### 18.4 编辑部风格视觉统一与第 4 节无数据省略（2026-12-16）
+
+用户要求市场报告 HTML 具备编辑部风格版式的稳定品质，并明确第 4 节没有数据的子块不应出现占位说明。本轮以一份只读本地视觉样板为参考（不把样板路径、示例数字或任何真实内容写入仓库），重写 HTML 提示词并同步 skill 与文档；不调整 CLI、摘要生成器或校验器。
+
+- **固定视觉系统**：提示词升级为 `market_html_v4_20261216_1`，固定暖米色纸底 `#f6f3ec`、raised 纸面 `#fffdf8`、墨色/次级文字/弱化文字、细线、深绿强调 `#0d5c52`、浅绿、琥珀/浅琥珀与锈红；衬线标题字体栈 + 系统无衬线正文 16px/1.7；内容区最大宽度约 1180px。要求顶部 sticky 导航（品牌圆点/名 + 九节目录锚点，不用脚本）、封面两栏（eyebrow、衬线大标题、deck、元信息条 + 右侧 cover-plate 数据卡，只使用摘要已有数字与真实 tags，无可用数字可省略）、每节“章节序号/英文索引 + 衬线 h2 + lede”结构，以及纸面 panel、两列网格、水平条/内联 SVG 图表、水平线表格、`<details>`、编号行动卡与深色页脚等组件。禁止 emoji、渐变、动画、外部字体/图标库/图片/CSS/脚本，以及 `http://`、`https://`、`@import`、`url(`、`iframe`、`link`、`img` 等；不照搬任何外部页面脚本；窄屏单列无横向滚动，打印友好。
+- **既有内容合同保留并细化**：九个固定 h2 与 id、事实边界、glossary/display 使用、禁止原始 dict/枚举、不得自行计数、第 2 节文字洞察卡与其余组合折叠、第 5 节完整 3×3 矩阵及浅红热格（`#fef3f2` 底 + `#f5c2bd` 边框，不用饱和 P0 红整格填充）、第 6/7 节折叠与 fact_id 展示、自检清单全部保留并更新为新版规则；第 2 节合成示例同步为新版组件示意，仍只用合成占位数据。
+- **第 4 节无数据省略**：薪资未启用或没有有效薪资数据时不生成任何“薪资未启用/薪资：未启用/不估算”等占位文字或薪资子块；`seniority` 为空不生成级别块；`domain` 为空不生成领域块；没有只出现 1 次的领域条目不生成“其余领域”折叠区；三者都没有数据时保留必需 h2 但不写占位说明。
+- **skill 与文档**：`skills/job-supervisor/SKILL.md`“生成 HTML 页面”步骤说明按新版视觉系统与第 4 节省略规则生成，保持默认 `--html-style agent`、`market html-verify` 校验及 invalid 修复一次后回退程序模板的流程；`skills/AGENTS.md` 同步该变化。三处 skill 与索引由 `python scripts/sync_skills.py sync` 同步。
+- **验证与边界**：仅做提示词与文档修改，未读取 `.env` 或 `data/` 下真实资料，未调用真实 LLM、设备或网络请求；`python scripts/sync_skills.py sync` 与 `python -m unittest discover -s tests -q` 结果记录在本次任务交付中。真实报告页面未在本机重新生成目视核对，不构成实机验收。
