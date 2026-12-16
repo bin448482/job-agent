@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 
 from llm.market_extract import JobExtraction, MarketRequirementOutput, ProfileTag, ProfileTagMap
 from market.aggregate import GapItem, TagCooccurrence, TagDemand, TimeBucketResult
 from market.corpus import CorpusFilter, CorpusRecord, CorpusResult
 from market.report import (
-    build_report_brief, render_market_report, render_market_report_html,
-    render_single_job_report, verify_model_html,
+    _boxes_overlap, _svg_text_width, build_report_brief, render_market_report,
+    render_market_report_html, render_single_job_report, verify_model_html,
 )
 
 
@@ -179,6 +180,65 @@ class MarketReportTests(unittest.TestCase):
         salary_ok = section({"salary": {"status": "ok", "sample": 10, "range": "20-30k"}})
         self.assertIn('<h3 class="panel-title">薪资</h3>', salary_ok)
         self.assertIn("20-30k", salary_ok)
+
+    def test_html_count_cards_keep_long_level_names_readable(self) -> None:
+        """第 4 节计数卡最小列宽容纳 7 字级别名，数字不折行，超长名仍可安全换行。"""
+        profile = ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[])
+        result = render_market_report_html(
+            corpus(), {"seniority": [("核心技术负责人", 12), ("高级后端工程师", 9)]}, (), profile)
+        self.assertIn('<span class="count-name">核心技术负责人</span>', result)
+        grid = re.search(r"\.count-grid\{([^}]*)\}", result)
+        self.assertIsNotNone(grid)
+        min_column = re.search(r"minmax\((\d+)px", grid.group(1))
+        self.assertIsNotNone(min_column)
+        self.assertGreaterEqual(int(min_column.group(1)), 150)
+        self.assertIn("white-space:nowrap", re.search(r"\.count-value\{([^}]*)\}", result).group(1))
+        self.assertIn("overflow-wrap:anywhere", re.search(r"\.count-name\{([^}]*)\}", result).group(1))
+
+    def test_html_evidence_matrix_labels_avoid_overlap_without_dropping_tags(self) -> None:
+        """第 5 节散点图在相同需求岗位数下错开标签且保留全部数据标签与横坐标。"""
+        tags = ("message_queue", "distributed_systems", "backend_api", "kubernetes",
+                "database", "cache")
+        gaps = tuple(GapItem(tag, 10, "high", "none", "P1", "补强") for tag in tags)
+        profile = ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[])
+        result = render_market_report_html(corpus(), {}, gaps, profile)
+        marker = result.index("需求岗位数与画像证据级别矩阵")
+        start = result.rindex("<svg", 0, marker)
+        svg = result[start:result.index("</svg>", start)]
+        labels = re.findall(
+            r'<text x="([\d.]+)" y="([\d.]+)" font-size="10" text-anchor="(\w+)" '
+            r'fill="#58625d">([^<]+)</text>', svg)
+        self.assertEqual(sorted(text for *_, text in labels), sorted(tags))
+        boxes = []
+        for x, y, anchor, text in labels:
+            x, y = float(x), float(y)
+            width = _svg_text_width(text, font_size=10)
+            boxes.append((text, (x - width, y - 14, x, y - 2) if anchor == "end"
+                          else (x, y - 14, x + width, y - 2)))
+        for index, (first, first_box) in enumerate(boxes):
+            for second, second_box in boxes[index + 1:]:
+                self.assertFalse(_boxes_overlap(first_box, second_box),
+                                 msg=f"标签重叠：{first} / {second}")
+        circles = re.findall(r'<circle cx="([\d.]+)" cy="[\d.]+" r="4"', svg)
+        self.assertEqual(len(circles), len(tags))
+        self.assertEqual(len(set(circles)), 1)
+
+    def test_html_print_accessibility_and_motion_contract(self) -> None:
+        """打印去除阴影、打印保留章节整体，页面提供跳转/聚焦/无障碍语义且无动画或渐变。"""
+        result = render_market_report_html(
+            corpus(), {"tags": (TagDemand("backend|api", 12, 8, 4, .6),)}, (),
+            ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[]))
+        self.assertIn("@media print", result)
+        self.assertIn("box-shadow:none", result)
+        self.assertIn(":focus-visible", result)
+        self.assertIn('class="skip-link"', result)
+        self.assertIn('aria-labelledby="report-title"', result)
+        self.assertIn("overflow-x:clip", result)
+        self.assertIn("@media (max-width:980px)", result)
+        self.assertIn("@media (max-width:640px)", result)
+        self.assertIn(".table-wrap{overflow-x:auto", result)
+        self.assertNotIn("gradient", result.lower())
+        self.assertNotIn("animation", result.lower())
 
     def test_html_pair_insights_glossary_and_matrix_are_readable_and_verifiable(self) -> None:
         """程序 HTML 用释义卡片解释组合、折叠长明细且仍满足页面校验合同。"""

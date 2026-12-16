@@ -19,6 +19,58 @@ _EVIDENCE_ROWS = (("strong", "画像强证据", "#0d5c52"),
                   ("partial", "部分证据", "#8f4f10"),
                   ("none", "无证据", "#58625d"))
 _SINGLETON_FOLD_THRESHOLD = 4
+_SVG_LABEL_MAX_WIDTH = 260
+_SVG_LABEL_SCATTER_FONT = 10
+_SVG_LABEL_SCATTER_OFFSETS = (0, -13, 13, -26, 26)
+
+
+def _svg_text_width(text: str, *, font_size: float) -> float:
+    """按字符类型估算 SVG 文本宽度：CJK 全宽，ASCII 按 0.6 宽度，用于确定性标签避让。"""
+
+    return sum(font_size * (1.0 if ord(char) > 0x2E7F else 0.6) for char in text)
+
+
+def _boxes_overlap(first: tuple[float, float, float, float],
+                   second: tuple[float, float, float, float], *, pad: float = 1.0) -> bool:
+    """判断两个文本框是否重叠（含 1px 间距），用于散点标签布局。"""
+
+    return not (first[2] + pad <= second[0] or second[2] + pad <= first[0]
+                or first[3] + pad <= second[1] or second[3] + pad <= first[1])
+
+
+def _place_scatter_label(
+    center_x: float,
+    center_y: float,
+    text: str,
+    placed: list[tuple[float, float, float, float]],
+    *,
+    plot_left: float,
+    plot_right: float,
+) -> tuple[float, float, str]:
+    """为散点标签选择不与已放置标签重叠的确定性位置，返回 (x, y, text-anchor)。"""
+
+    width = _svg_text_width(text, font_size=_SVG_LABEL_SCATTER_FONT)
+    top = _SVG_LABEL_SCATTER_FONT
+    for offset in _SVG_LABEL_SCATTER_OFFSETS:
+        y = center_y + offset
+        for side in ("start", "end"):
+            if side == "start":
+                x = center_x + 8
+                box = (x, y - top, x + width, y + 2)
+                if box[2] > plot_right:
+                    continue
+            else:
+                x = center_x - 8
+                box = (x - width, y - top, x, y + 2)
+                if box[0] < plot_left:
+                    continue
+            if any(_boxes_overlap(box, other) for other in placed):
+                continue
+            placed.append(box)
+            return x, y, side
+    if center_x + 8 + width <= plot_right:
+        return center_x + 8, center_y, "start"
+    return center_x - 8, center_y, "end"
 
 
 def _escape(value: object) -> str:
@@ -247,6 +299,8 @@ def _svg_bar_chart(
     top = 34
     bottom = 30
     value_width = 96
+    max_label_width = max((_svg_text_width(label, font_size=12) for label, *_ in rows), default=0)
+    label_width = max(label_width, min(math.ceil(max_label_width) + 16, _SVG_LABEL_MAX_WIDTH))
     plot_left = label_width + 8
     plot_width = width - plot_left - value_width - 8
     height = top + row_height * max(1, len(rows)) + bottom
@@ -286,7 +340,10 @@ def _svg_evidence_matrix(gaps: Sequence[GapItem], *, jobs_used: int, width: int 
     row_height = 64
     top = 30
     left = 132
-    right = 44
+    max_tag_width = max((_svg_text_width(item.tag, font_size=_SVG_LABEL_SCATTER_FONT)
+                         for item in gaps), default=0)
+    right = max(44, min(math.ceil(max_tag_width) + 20, 180))
+    label_right = width - 8
     height = top + row_height * len(_EVIDENCE_ROWS) + 30
     max_count = max((item.job_count for item in gaps), default=0) or 1
     threshold = max(5, math.ceil(0.15 * jobs_used)) if jobs_used > 0 else 5
@@ -300,13 +357,16 @@ def _svg_evidence_matrix(gaps: Sequence[GapItem], *, jobs_used: int, width: int 
         parts.append(f'<line x1="{left}" y1="{center + row_height / 2:.1f}" x2="{width - right}" y2="{center + row_height / 2:.1f}" stroke="#e7dfd0" stroke-width="1" />')
         parts.append(f'<text x="{left - 10}" y="{center + 4:.1f}" font-size="12" text-anchor="end" fill="{color}">{_html(label)}</text>')
         row_items = sorted((item for item in gaps if item.evidence == level), key=lambda item: -item.job_count)
+        placed: list[tuple[float, float, float, float]] = []
         for position, item in enumerate(row_items):
             center_x = scale(item.job_count)
             center_y = center + (0, -15, 15, -28, 28)[position % 5]
             parts.append(f'<circle cx="{center_x:.1f}" cy="{center_y:.1f}" r="4" fill="{color}" />')
-            anchor = "end" if center_x > width - right - 96 else "start"
-            text_x = center_x - 8 if anchor == "end" else center_x + 8
-            parts.append(f'<text x="{text_x:.1f}" y="{center_y + 4:.1f}" font-size="10" text-anchor="{anchor}" fill="#58625d">{_html(item.tag)}</text>')
+            text_x, text_y, anchor = _place_scatter_label(
+                center_x, center, item.tag, placed,
+                plot_left=left, plot_right=label_right)
+            parts.append(f'<text x="{text_x:.1f}" y="{text_y + 4:.1f}" font-size="10" '
+                         f'text-anchor="{anchor}" fill="#58625d">{_html(item.tag)}</text>')
     position = scale(threshold)
     parts.append(f'<line x1="{position:.1f}" y1="{top - 6}" x2="{position:.1f}" y2="{height - 26:.1f}" stroke="#8a8377" stroke-width="1" stroke-dasharray="4 3" />')
     parts.append(f'<text x="{position + 4:.1f}" y="{top - 12}" font-size="10" fill="#58625d">高频门槛 {threshold}</text>')
@@ -355,67 +415,67 @@ def _html_style() -> str:
     main{display:block}
     .wrap{max-width:1180px;margin:0 auto;padding-left:clamp(20px,5vw,48px);
           padding-right:clamp(20px,5vw,48px)}
-    .cover{padding:clamp(48px,7vw,88px) 0 clamp(44px,6vw,72px);
+    .cover{padding:clamp(56px,9vw,104px) 0 clamp(48px,7vw,80px);
            border-bottom:1px solid var(--hairline-strong)}
     .cover-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(260px,.85fr);
-                gap:clamp(32px,5vw,68px);align-items:end}
-    .eyebrow{margin:0 0 16px;font-size:12px;letter-spacing:.16em;color:var(--accent);font-weight:600}
-    .cover h1{margin:0;font-family:var(--serif);font-weight:600;font-size:clamp(32px,4.8vw,58px);
-              line-height:1.14;letter-spacing:-.01em;text-wrap:balance}
+                gap:clamp(32px,5vw,72px);align-items:end}
+    .eyebrow{margin:0 0 18px;font-size:12px;letter-spacing:.16em;color:var(--accent);font-weight:600}
+    .cover h1{margin:0;font-family:var(--serif);font-weight:600;font-size:clamp(34px,5.6vw,68px);
+              line-height:1.1;letter-spacing:-.015em;text-wrap:balance}
     .cover h1 .title-line{display:block}
     .cover h1 .subtitle{display:block;margin-top:12px;font-family:var(--sans);
-                   font-size:clamp(16px,1.8vw,21px);font-weight:400;line-height:1.5;
+                   font-size:clamp(16px,1.9vw,22px);font-weight:400;line-height:1.5;
                    color:var(--ink-soft);letter-spacing:0}
-    .deck{margin:22px 0 0;max-width:56ch;font-size:15.5px;color:var(--ink-soft)}
-    .cover-meta{display:flex;flex-wrap:wrap;gap:8px 26px;margin:26px 0 0;padding:16px 0 0;
+    .deck{margin:26px 0 0;max-width:60ch;font-size:16px;color:var(--ink-soft)}
+    .cover-meta{display:flex;flex-wrap:wrap;gap:8px 28px;margin:32px 0 0;padding:18px 0 0;
                 border-top:1px solid var(--hairline);font-size:13px;color:var(--muted);list-style:none}
     .cover-meta strong{display:block;font-size:11px;letter-spacing:.1em;color:var(--muted);font-weight:600}
-    .cover-plate{position:relative;padding:28px 24px;background:var(--paper-raised);
+    .cover-plate{position:relative;padding:24px;background:var(--paper-raised);
                  border:1px solid var(--hairline-strong);border-top:4px solid var(--ink);
-                 box-shadow:6px 6px 0 rgba(27,35,32,.05)}
+                 box-shadow:8px 8px 0 rgba(27,35,32,.06)}
     .cover-plate::after{content:"";position:absolute;inset:12px;border:1px solid var(--hairline);
                         pointer-events:none}
-    .plate-kicker{margin:0 0 16px;font-size:11px;letter-spacing:.16em;color:var(--muted)}
-    .plate-number{margin:0;font-family:var(--serif);font-size:clamp(40px,4.6vw,56px);line-height:1.05}
-    .plate-number small{font-family:var(--sans);font-size:12px;letter-spacing:.04em;color:var(--muted);
-                        display:block;margin-bottom:8px}
-    .plate-note{margin:16px 0 0;padding-top:14px;border-top:1px solid var(--hairline);
-                font-size:12.5px;line-height:1.6;color:var(--ink-soft)}
-    .plate-bars{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;align-items:end;
-                height:72px;margin-top:18px}
+    .plate-kicker{margin:0 0 20px;font-size:11px;letter-spacing:.16em;color:var(--muted)}
+    .plate-number{margin:0;font-family:var(--serif);font-size:clamp(44px,5vw,64px);line-height:1}
+    .plate-number small{font-family:var(--sans);font-size:13px;letter-spacing:.04em;color:var(--muted);
+                        display:block;margin-bottom:10px}
+    .plate-note{margin:18px 0 0;padding-top:16px;border-top:1px solid var(--hairline);
+                font-size:13px;line-height:1.65;color:var(--ink-soft)}
+    .plate-bars{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;align-items:end;
+                height:84px;margin-top:22px}
     .plate-bars span{display:block;background:var(--accent)}
-    section.block{padding:clamp(44px,6vw,76px) 0;border-bottom:1px solid var(--hairline);
+    section.block{padding:clamp(48px,7vw,84px) 0;border-bottom:1px solid var(--hairline);
                   scroll-margin-top:72px}
     .section-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);
-                  gap:12px 48px;align-items:end;margin-bottom:clamp(24px,3.4vw,34px)}
+                  gap:12px 56px;align-items:end;margin-bottom:clamp(26px,4vw,42px)}
     .section-index{margin:0 0 8px;font-size:11px;letter-spacing:.16em;color:var(--accent);font-weight:600}
-    .section-head h2{margin:0;font-family:var(--serif);font-size:clamp(24px,3vw,36px);
-                     line-height:1.22;font-weight:600;letter-spacing:-.01em}
-    .section-head .lede{margin:0;color:var(--ink-soft);font-size:14.5px;line-height:1.65}
-    .summary-lead{margin:0 0 18px;font-family:var(--serif);font-size:clamp(18px,1.9vw,22px);line-height:1.55}
+    .section-head h2{margin:0;font-family:var(--serif);font-size:clamp(26px,3.4vw,40px);
+                     line-height:1.2;font-weight:600;letter-spacing:-.01em}
+    .section-head .lede{margin:0;color:var(--ink-soft);font-size:15px;line-height:1.7}
+    .summary-lead{margin:0 0 18px;font-family:var(--serif);font-size:clamp(19px,2.1vw,25px);line-height:1.55}
     .summary-lead strong{color:var(--accent);font-weight:600}
     .kicker-note{margin:0;font-size:12px;color:var(--muted)}
-    .kpi-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:0 0 18px}
-    .kpi-card{padding:16px 16px 12px;background:var(--paper-raised);border:1px solid var(--hairline);
+    .kpi-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;margin:0 0 20px}
+    .kpi-card{padding:18px 18px 14px;background:var(--paper-raised);border:1px solid var(--hairline);
               border-top:1px solid var(--hairline-strong);min-width:0}
-    .kpi-label{margin:0;font-size:12px;letter-spacing:.04em;color:var(--muted)}
-    .kpi-value{margin:8px 0 0;font-family:var(--serif);font-size:clamp(22px,2.4vw,30px);
+    .kpi-label{margin:0;font-size:12px;letter-spacing:.06em;color:var(--muted)}
+    .kpi-value{margin:10px 0 0;font-family:var(--serif);font-size:clamp(24px,2.4vw,32px);
                line-height:1.1;word-break:break-word;font-variant-numeric:tabular-nums}
     .panel{background:var(--paper-raised);border:1px solid var(--hairline);
-           padding:clamp(20px,2.6vw,28px);min-width:0}
+           padding:clamp(20px,2.8vw,30px);min-width:0}
     .panel + .panel{margin-top:20px}
     .two-col{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);
              gap:clamp(24px,3.4vw,44px);align-items:start}
     .panel-title{margin:0 0 4px;font-size:15px;font-weight:600}
-    .panel-sub{margin:0 0 18px;font-size:12px;color:var(--muted)}
-    .count-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;
+    .panel-sub{margin:0 0 22px;font-size:12px;color:var(--muted)}
+    .count-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;
                 margin:12px 0 0;padding:0;list-style:none}
     .count-item{display:flex;align-items:baseline;justify-content:space-between;gap:10px;
-                padding:8px 10px;border:1px solid var(--hairline);background:var(--paper);
-                font-size:13px;color:var(--ink-soft);min-width:0}
-    .count-name{overflow-wrap:anywhere}
-    .count-value{font-family:var(--serif);font-size:16px;color:var(--accent);
-                 font-variant-numeric:tabular-nums}
+                padding:8px 12px;border:1px solid var(--hairline);background:var(--paper);
+                font-size:13px;line-height:1.45;color:var(--ink-soft);min-width:0}
+    .count-name{overflow-wrap:anywhere;min-width:0}
+    .count-value{flex:0 0 auto;white-space:nowrap;font-family:var(--serif);font-size:16px;
+                 color:var(--accent);font-variant-numeric:tabular-nums}
     figure{margin:0}
     figcaption{color:var(--muted);font-size:12px;margin-top:10px}
     .meta-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -446,15 +506,16 @@ def _html_style() -> str:
     .pair-name{font-weight:600;overflow-wrap:anywhere}
     .pair-label{color:var(--muted);font-size:12px}
     .insight-card p{margin:8px 0}
-    .chip{display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;background:var(--accent-soft);
-          color:var(--ink);font-size:12px;border-radius:var(--radius)}
+    .chip{display:inline-block;max-width:100%;margin:2px 4px 2px 0;padding:2px 8px;
+          background:var(--accent-soft);color:var(--ink);font-size:12px;border-radius:var(--radius);
+          overflow-wrap:anywhere}
     .tag-en{font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
     .tag-hint{color:var(--muted);font-size:11px}
     .tag-notes{font-size:12px;margin:8px 0;padding-left:18px}
     .priority-links{border-left:3px solid var(--accent);padding:12px 14px;background:var(--paper-raised);
                     border-top:1px solid var(--hairline);border-right:1px solid var(--hairline);
                     border-bottom:1px solid var(--hairline);margin:18px 0}
-    .priority-links ul{margin:8px 0 0}
+    .priority-links ul{margin:8px 0 0;overflow-wrap:anywhere}
     .priority{font-weight:700}
     .priority.p0{color:var(--p0)}
     .priority.p1{color:var(--p1)}
@@ -526,7 +587,8 @@ def _html_style() -> str:
       .site-header,.skip-link{display:none!important}
       .cover{padding-top:0}
       section.block{break-inside:avoid-page;padding:24px 0}
-      .panel,.kpi-card,.action-card,.insight-card,.resume-card,.meta-item{break-inside:avoid}
+      .cover-plate,.panel,.kpi-card,.action-card,.insight-card,.resume-card,.meta-item{
+        break-inside:avoid;box-shadow:none}
       .table-wrap{overflow:visible}
       footer.report-footer{background:#fff;color:#1b2320;border-top:1px solid #1b2320}
       footer.report-footer h2,footer.report-footer h3,footer.report-footer .section-index{color:#1b2320}
