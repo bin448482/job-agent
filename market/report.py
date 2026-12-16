@@ -560,10 +560,10 @@ def render_market_report_html(
         f"<style>{_html_style()}</style>",
         "</head>",
         "<body>",
-        '<a class="skip-link" href="#main-content">跳到主要内容</a>',
+        '<a class="skip-link" href="#main-content">跳到报告正文</a>',
         '<header class="site-header"><div class="header-inner">',
         '<div class="brand"><span class="brand-mark" aria-hidden="true"></span>'
-        '<span>岗位市场观察</span><small>Job Supervisor</small></div>',
+        '<span>岗位需求报告</span><small>JOB SUPERVISOR</small></div>',
         '<nav class="site-nav" aria-label="报告章节">',
     ]
     parts.extend(f'<a href="#{sid}">{_html(label)}</a>' for sid, label in nav_items)
@@ -587,8 +587,8 @@ def render_market_report_html(
         parts.append(f'<li><strong>{_html(name)}</strong>{_html(value)}</li>')
     parts.append("</ul></div>")
 
-    parts.append('<aside class="cover-plate" aria-label="封面摘要数据">')
-    parts.append('<p class="plate-kicker">SAMPLE OVERVIEW</p>')
+    parts.append('<aside class="cover-plate" aria-label="报告摘要数据">')
+    parts.append('<p class="plate-kicker">REPORT OVERVIEW</p>')
     parts.append(f'<p class="plate-number"><small>语料使用岗位数</small>{_html(brief["meta"]["jobs_used"])}</p>')
     if tags:
         max_jobs = max(item.job_count for item in tags) or 1
@@ -819,7 +819,7 @@ def render_market_report_html(
     parts.append('<h2 id="s8">8. 局限与下一步</h2>')
     parts.append('<p>本报告只描述当前筛选到的已采集岗位样本；标签质量受词表与抽取覆盖影响。'
                  '可补充更多目标岗位样本，并通过 resume-interview 确认事实后再调整简历。</p>')
-    parts.append('</div><div><h3>口径说明</h3><ul>')
+    parts.append('</div><div><h3>统计口径</h3><ul>')
     parts.append('<li>仅代表已采集样本，不代表全市场；没有投递或面试结果数据。</li>')
     parts.append(f'<li>标签占比分母为语料使用数 {_html(corpus.jobs_used)}；'
                  '抽取失败条目不计入标签出现次数，但仍保留在语料分母中。</li>')
