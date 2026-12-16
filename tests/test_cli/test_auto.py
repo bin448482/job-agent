@@ -34,6 +34,7 @@ from workflows.auto_supervisor import (
     SupervisorSummary,
     run_supervisor,
 )
+from workflows.context import RunContext
 
 
 def _make_db(path: Path, *, completed_jobs: int = 0, last_ended_hours_ago: float = 2.0) -> None:
@@ -497,6 +498,7 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertIn("unread-messages", unread)
         self.assertIn("--authorize-replies", unread)
         self.assertIn("--authorize-delete-rejected", unread)
+        self.assertEqual(unread[unread.index("--max-seconds") + 1], "0")
         self.assertNotIn("--db", unread)
         self.assertIn("--dry-run", executor._command(
             ExecutionRequest("cleanup", dry_run=True)
@@ -504,6 +506,37 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertIn("--delete", executor._command(
             ExecutionRequest("cleanup", dry_run=False)
         ))
+
+    def test_cli_executor_unread_has_no_hard_timeout(self) -> None:
+        """未读最高优先级：命令显式不限时且子进程不设硬超时。"""
+
+        calls: list[tuple[list[str], float | None]] = []
+
+        def runner(command, timeout_s):
+            calls.append((command, timeout_s))
+            return SimpleNamespace(
+                returncode=0, stdout='{"status":"completed","reason":null}\n',
+                stderr="",
+            )
+
+        executor = _CliExecutor(
+            serial="SERIAL", db_path=Path("data/job_agent.sqlite3"),
+            timeout_s=600, runner=runner,
+        )
+        result = executor.run(ExecutionRequest("unread_messages"))
+
+        self.assertEqual(result.status, "completed")
+        command, timeout_s = calls[0]
+        self.assertEqual(command[command.index("--max-seconds") + 1], "0")
+        self.assertIsNone(timeout_s)
+
+    def test_unlimited_run_context_never_exhausts(self) -> None:
+        """未读无总时效时剩余预算返回无限；有限预算保持原计算。"""
+
+        unlimited = RunContext(connection=None, operation_id="op", max_seconds=None)
+        finite = RunContext(connection=None, operation_id="op", max_seconds=30)
+        self.assertEqual(unlimited.remaining_seconds(), float("inf"))
+        self.assertGreater(finite.remaining_seconds(), 0.0)
 
     def test_cli_executor_parses_last_json_line(self) -> None:
         """执行器取最后一条 JSON 并归类结果。"""

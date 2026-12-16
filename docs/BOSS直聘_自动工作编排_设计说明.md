@@ -93,13 +93,14 @@
 
 | 动作 | 命令（示意） |
 |---|---|
-| `unread_messages` | `python -m cli workflow unread-messages --serial S --max-seconds T --authorize-replies --authorize-resume --authorize-wechat --authorize-phone --authorize-delete-rejected` |
+| `unread_messages` | `python -m cli workflow unread-messages --serial S --max-seconds 0 --authorize-replies --authorize-resume --authorize-wechat --authorize-phone --authorize-delete-rejected` |
 | `new_jobs` | `python -m cli workflow new-jobs --serial S --max-seconds T` |
 | `cleanup` | `python -m cli workflow cleanup --serial S --delete|--dry-run --max-seconds T`（只读模式强制 `--dry-run`） |
 
 补充：
 
-- 子进程 `subprocess.run` 的硬超时为 `workflow_timeout_s + 60` 秒；超时按 `unknown/timeout/effect_may_have_occurred=True` 处理。
+- 未读工作流是最高优先级：`auto run` 传 `--max-seconds 0`（未读 CLI 将 0 归一为 `RunContext.max_seconds=None`，无限总时效），并且未读子进程不设置硬超时。图递归上限仍固定有限（50,000），单次设备调用仍受 `timeout_s`/动作超时约束，历史滚动/恢复/扫描边界与 unknown 隔离规则不变。
+- `new_jobs`、`cleanup` 子进程仍使用 `subprocess.run` 硬超时 `workflow_timeout_s + 60` 秒，超时按 `unknown/timeout/effect_may_have_occurred=True` 处理。
 - 子进程 stdout 最后一条可解析 JSON 是唯一业务结果；无法解析按 `unknown/unparsable_output` 处理。
 - `auto run` 调用 `new-jobs` 不带 `--manual`，因此自动模式遵守配置冷却，所有模式保留自然日日限；`--manual` 仅用于人工显式跳过冷却。
 - 工作流 CLI 通过 `dispatch_logged` 持有 serial 级 OS 设备锁；锁忙时返回 `blocked/device_busy`，supervisor 不抢占。
@@ -135,7 +136,7 @@
 
 1. **跨批 unknown 准入阻塞**：工作流存在未收敛的 `unread_discovery=unknown` 时，`admission` 直接暂停为 `unresolved_discovery_requires_reconciliation`，不会扫描列表。2026-12-15 起 `auto run` 在未读前自动执行一次有界只读 `inbox reconcile --all`（仅 `unread_resume`）；其它未核对 unknown 仍保持保守阻塞，需要对应只读核对或人工处理。
 2. **单次未读触发与刷新间隔**：正常 `auto run` 在启动后先触发未读；未读 `completed/partial`（非预算续跑）或 `blocked` 后把 `unread_pending=0`，只有空闲经过 `--unread-refresh-s`（默认 900 秒）才再次触发。`blocked/device_busy` 不属于 unknown，仍不会立即重试。
-3. **单工作流时间预算**：默认 600 秒总预算由未读工作流内部共享，模型调用、设备读取、动作与恢复都消耗预算。本机 2026-12-15 09:11 的 completed 未读批次处理 5 个会话耗时约 8 分 38 秒（518 秒）；更多会话或慢响应会使列表尚未扫描完就以 `unread_budget_exhausted` 暂停。2026-12-15 起该暂停在无 `*_unknown` 计数且无 `action_counts.pending/unknown` 未决动作时分类为可续跑 `partial`，supervisor 保留 `unread_pending=1` 在同一轮继续执行，直到完成或达到 `max_actions`。
+3. **单工作流时间预算**：默认 600 秒总预算只适用于 `new_jobs`/`cleanup` 等调用（`--workflow-timeout-s`）和只读 unknown preflight（180 秒上限）。2026-12-16 起未读作为最高优先级任务，`auto run` 对 `unread-messages` 传 `--max-seconds 0` 且不设子进程硬超时，不再因 600 秒在列表中途截断未读；直接运行 `unread-messages --max-seconds 0` 同样表示无总时效。`RunContext.max_seconds=None` 时 `remaining_seconds()` 返回无限，单次设备动作仍受 `ctx.timeout_s` 约束。若其它执行器仍返回 `partial/unread_budget_exhausted` 且无 `*_unknown` 计数、无 `action_counts.pending/unknown` 未决动作，保留同轮续跑兼容逻辑。
 4. **采集本身不可判断**：`no_inbound_evidence`（聊天中只有卡片/系统行/我方出站）等采集结果为 `needs_review`。旧逻辑在 `target_captured` 后直接 `finalize`，会提前结束整批并把残留 pending 观察记为 `superseded`；2026-12-15 修复为持久化部分快照、把发现记 `needs_review` 后返回列表继续扫描（用户已确认）。
 5. **按合同暂停的页面/设备边界**：未读筛选无法应用或确认、筛选恢复失败、弹窗恢复预算耗尽、列表覆盖无法证明（`list_coverage_unproven`）、滚动无进展、设备断开、前台不可识别、身份歧义等都会暂停或部分返回，不会硬继续。BOSS 筛选 UI 偶发不生效时需人工重启 BOSS 后重试。
 6. **未读状态与消息处理是两件事**：打开会话会消耗手机上未读角标，但没有 HR 文本入站、明确人工原因（附件/面试、可疑索取等）、拒绝删除未授权/失败、低于薪资底线跳过顶部动作等场景按合同不自动回复，会保留 `needs_review` 发现或 pending Inbox 待办；这些不会在本地自动“消失”。运行期间新到达的消息也需下一轮扫描处理。
@@ -185,7 +186,7 @@ XML 和截图可保存，因此不能把“同一个手机上的页面交互”�
 
 1. **已实施**：`auto run` 进入未读前读取 pending `reconcile/unread_resume` 待办，有则执行一次有界只读 `inbox reconcile --all`（180 秒上限），按“串行取证 → 并行 XML 判定 → 串行写回”处理；只读核对不重放动作。结果脱敏写入 `unknown_preflight` 和 journal。
 2. **已实施（保守策略）**：仍无法收敛的 unknown 保持全局 `admission` 阻塞，不继续未读；`unknown_preflight.remaining` 报告仍 blocked/unknown/unverified 的数量，等人工处理。“只跳过对应会话继续扫描其它未读”的隔离继续策略未实施，需另行确认。
-3. **已实施（预算续跑）**：未读因 `unread_budget_exhausted` 暂停且无 `*_unknown` 计数、无 `action_counts.pending/unknown` 未决动作时，分类为可续跑 `partial`，supervisor 保留 `unread_pending=1` 在同一轮继续未读，直到完成或达到 `max_actions`；仍保留子进程硬超时和未知隔离边界。未读 `blocked/device_busy` 的立即重试和单独未读预算参数未改。
+3. **已实施（未读无总时效）**：2026-12-16 用户确认未读最高优先级、不设总时效。`auto run` 对未读传 `--max-seconds 0` 且子进程不设硬超时；`RunContext.max_seconds=None` 返回无限剩余，未读图 `max_seconds=None` 时递归上限固定 50,000，局部设备调用/恢复/滚动边界保留。预算续跑分类与 supervisor 同轮续跑保留为兼容路径。未读 `blocked/device_busy` 的立即重试和 unknown 隔离边界未改。
 4. **未实施（视觉并发/已存证据）**：`inbox reconcile` 仍是纯 XML 判定、不调用 LLM；截图型 unknown（例如仅图标绿色对勾）的视觉核对及并行视觉调用、历史已存帧复用仍需后续扩展。
 
 ### 3. 并行确认的边界
@@ -229,6 +230,7 @@ XML 和截图可保存，因此不能把“同一个手机上的页面交互”�
 - **阶段 4**：新职位固定招呼执行器（已接入；遵守日限/冷却）。
 - **阶段 5**：清理 `--delete` 执行器（已接入；真实删除未完成实机验收）。
 - **2026-12-15 自动收敛与预算续跑**：`auto run` 未读前自动执行只读 `inbox reconcile --all`；`inbox reconcile --all` 批量串行取证 + 并行 XML 判定 + 串行写回；未读 `unread_budget_exhausted` 无 unknown 计数时同一轮续跑。离线合成测试已覆盖，需实机复验；视觉审核并发的 unknown 核对仍未实施。
+- **2026-12-16 未读无总时效**：用户确认未读最高优先级且不设时效；`auto run` 未读传 `--max-seconds 0`、无子进程硬超时；CLI 允许未读 `--max-seconds 0` 归一为无总预算；`RunContext`/未读图支持 `max_seconds=None`，保留局部设备超时、恢复/滚动边界与图递归有限上限。离线合成验证通过，未实机复验。
 
 每个阶段只以对应实机验收为通过标准；离线、mock、只读规划、回放全绿都不算。supervisor 自身也需要一次端到端实机验收。
 
@@ -241,3 +243,4 @@ XML 和截图可保存，因此不能把“同一个手机上的页面交互”�
 5. 未读积压按空闲每 15 分钟刷新；启动时强制初始未读触发，每次未读完成后只在达到刷新间隔后再次触发。
 6. 2026-12-15 用户确认：采集结果本身不可判断（如无 HR 文本入站的 `no_inbound_evidence`）时，保留观察与部分快照，把发现记为 `needs_review` 后返回列表继续扫描后续未读，不再整批收尾。
 7. 2026-12-15 用户确认按本文编排实施：自动只读收敛 `unread_resume` 旧 unknown、批量 reconcile 串行取证/并行 XML 判定/串行写回、未读预算耗尽同一轮续跑已实施；仍未知保持保守 admission 阻塞、不自动重试副作用；视觉审核并发与放宽全局 admission 仍未实施。
+8. 2026-12-16 用户确认：未读是最高优先级任务，不设总时效。`auto run` 调用未读不传有限预算、不设硬超时；直接调用未读 CLI 时 `--max-seconds 0` 也表示无总时效。局部设备超时、恢复/滚动边界和图递归上限仍保留。

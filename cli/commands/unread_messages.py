@@ -55,11 +55,13 @@ def unread_messages_command(args: Any) -> int:
                 operation_id, "max_conversations_invalid",
                 max_conversations=None,
             ), 2)
-    if type(max_seconds) is not int or max_seconds <= 0:
+    if type(max_seconds) is not int or max_seconds < 0:
         return _emit(_failed(
             operation_id, "max_seconds_invalid",
             max_conversations=max_conversations,
         ), 2)
+    unlimited_seconds = max_seconds == 0
+    effective_max_seconds = None if unlimited_seconds else max_seconds
     if not isinstance(serial, str) or not serial.strip():
         return _emit(_failed(
             operation_id, "serial_required",
@@ -135,7 +137,7 @@ def unread_messages_command(args: Any) -> int:
         ctx = RunContext(
             connection=connection,
             operation_id=operation_id,
-            max_seconds=max_seconds,
+            max_seconds=effective_max_seconds,
             timeout_s=max(60.0, settings.default_timeout_s),
             authorization_sources=getattr(args, "authorization_sources", {}),
         )
@@ -153,7 +155,7 @@ def unread_messages_command(args: Any) -> int:
             ),
             keyboard_package=settings.adb_keyboard_package,
             max_conversations=max_conversations,
-            max_seconds=max_seconds,
+            max_seconds=effective_max_seconds,
         )
         pending_questions = result.get("pending_fact_questions", 0)
         if isinstance(pending_questions, int) and pending_questions > 0:

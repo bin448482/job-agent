@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-16 未读无总时效回归（离线合成）：`test_auto.py` 扩展 2 方法（命令断言 `--max-seconds 0`、新增未读子进程硬超时 None 与 `RunContext(max_seconds=None)` 无限预算）；`test_workflow.py` 扩展 `TestUnreadActionAuthorizations._invoke` 并新增 1 方法，验证未读 CLI `--max-seconds 0` 将批次预算转为 None、负数仍返回 2；`test_inbox_reconcile.py` 回放门禁另行执行。仅临时库/替身，不访问设备或模型；未实机复验。
+
 2026-12-15 自动收敛与预算续跑回归（离线合成）：`test_auto.py` 新增 5 方法，覆盖 `auto run` 只读 reconcile 命令有界 180 秒与摘要、preflight 仅对 `reconcile/unread_resume` 触发、`_run_command` 先预收敛再启动 supervisor、未读 `unread_budget_exhausted` 无 unknown 计数/未决图动作时分类为可续跑 `partial` 且 supervisor 同轮续跑、带 `*_unknown` 计数或 `action_counts.pending` 仍隔离；`test_inbox_reconcile.py` 新增 `ReconcileBatchTests` 1 方法，用屏障证明批量 reconcile 先串行取证再有界并行 XML 判定并保持输入顺序。共新增 6 方法，仅临时库/替身/线程屏障，不访问设备或模型；全量结果见提交说明。
 
 2026-12-13 夜间模式范围修正：`auto run` 夜间（默认 22:00–08:00）只清零新职位额度，未读回复与清理仍按原优先级执行；新增 `_night_state` 纯函数与 1 个测试方法，验证夜间未读、清理状态不变且仅新职位额度为 0，白天额度保持。未新增文件，临时七表库合成验证，不访问设备。
@@ -23,7 +25,7 @@
 - `test_query.py`：查询命令。
 - `test_auto.py`：只读 `auto plan` 的参数、优先级与纯策略合同；并覆盖 supervisor 离线循环的 unknown 隔离/只读、设备断开、冷却等待、隔离动作跳过、预算续跑同轮再触发，以及 `auto run` 的结果归类（含 `unread_budget_exhausted`）、夜间窗口、CLI 命令构造、180 秒只读 reconcile 命令与 preflight 触发条件。使用临时七表库、替身和显式设备状态，不访问设备。
 - `test_inbox_reconcile.py`：`inbox reconcile` 的顶部 resume 状态分类（executable/requested/done/系统行）、discovery/graph_action/followup 单事务收敛，以及批量串行取证/并行 XML 判定/顺序保持；使用临时七表库、替身与线程屏障，不访问设备。
-- `test_workflow.py`：工作流命令、清理候选与删除批次合成场景。会话身份按公司+联系人，无公司时依次联系人+职位、联系人+列表预览 SHA-256；审计与动作调用断言共用该身份。`unread-reply` 覆盖目标模式图调用、授权透传、actions 输出摘要及未知会话键映射 `not_found`。
+- `test_workflow.py`：工作流命令、清理候选与删除批次合成场景。会话身份按公司+联系人，无公司时依次联系人+职位、联系人+列表预览 SHA-256；审计与动作调用断言共用该身份。`unread-reply` 覆盖目标模式图调用、授权透传、actions 输出摘要及未知会话键映射 `not_found`；未读授权用例覆盖 `--max-seconds 0` 无总时效与负数拒绝。
 - `test_integration.py`：CLI 集成合同。
 - `test_profile.py`：`profile init/import/apply/render/pending` 合成全链路、CLI 确认事实到 HR LLM 请求的端到端投影、`--profile` 路由与未读批次 `pending_fact_questions` 提示；夹具只用合成画像/库和假传输（临时目录在忽略的 `data/` 下）。
 - `test_new_jobs_evidence.py`：新职位批次证据输出。

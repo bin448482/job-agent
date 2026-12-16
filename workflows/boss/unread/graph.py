@@ -314,12 +314,16 @@ def run_unread_graph(
     target_conversation: str | None = None,
     recovery_dir: str | Path | None = None,
     recovery_budget: int = 2,
-    max_seconds: int = 600,
+    max_seconds: int | None = 600,
     recursion_limit: int | None = None,
 ) -> dict[str, Any]:
-    """同步执行未读正式图：复用根 operation 线程，检查点按业务库隔离。"""
+    """同步执行未读正式图：复用根 operation 线程，检查点按业务库隔离。
 
-    if type(max_seconds) is not int or max_seconds <= 0:
+    ``max_seconds=None`` 表示本次未读不设总时效；图递归上限仍保持有限，
+    单次设备调用和恢复/历史滚动等局部边界不变。
+    """
+
+    if max_seconds is not None and (type(max_seconds) is not int or max_seconds <= 0):
         raise records.RecordError("max_seconds_invalid")
     if type(authorize_replies) is not bool:
         raise records.RecordError("reply_authorization_invalid")
@@ -403,6 +407,7 @@ def run_unread_graph(
         recursion_limit=(
             recursion_limit
             if recursion_limit is not None
+            else 50_000 if max_seconds is None
             else max(1000, min(50_000, max_seconds * 20))
         ),
     )

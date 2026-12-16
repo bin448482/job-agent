@@ -25,7 +25,7 @@ class _UnreadRuntime:
     counts: dict[str, int]
     recovery: dict[str, Any]
     max_conversations: int | None
-    max_seconds: int
+    max_seconds: int | None
     scratch: dict[str, Any] = field(default_factory=dict)
     scratch_order: list[str] = field(default_factory=list)
     # 两个只读分支在不同工作线程中会同时读写本进程 scratch/reviews；

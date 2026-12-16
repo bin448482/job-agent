@@ -8,7 +8,7 @@
 
 ## 现行合同
 
-- 入口：`python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]`，stdout 为单行 JSON；未读启动前执行固定合成 LLM 预检。`unread-reply --conversation <conversation_key|item_id>` 是单会话回复入口，当前视口没有 HR 文本入站时向上有界滚动到最近入站视口并以重算键为目标，不补读完整历史、不删除；顶部三动作按授权执行（默认开启）。
+- 入口：`python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]`，stdout 为单行 JSON；未读启动前执行固定合成 LLM 预检。`--max-seconds 0` 表示无总时效（2026-12-16 用户确认未读最高优先级、不设时效；转为 `RunContext.max_seconds=None`，单次设备超时和恢复/滚动边界保留；负数仍 `max_seconds_invalid`）；`auto run` 调用未读固定传 0 且无子进程硬超时。`unread-reply --conversation <conversation_key|item_id>` 是单会话回复入口，当前视口没有 HR 文本入站时向上有界滚动到最近入站视口并以重算键为目标，不补读完整历史、不删除；顶部三动作按授权执行（默认开启）。
 - 会话身份：公司与联系人；无公司时依次使用联系人与职位、联系人与列表预览 SHA-256；有公司时职位不参与身份。打开前以最新配对证据唯一定位，打开后核验目标身份。
 - 每次采集保存独立聊天快照、可读消息及读取范围。尾部不完整、身份不确定或历史预算耗尽时保留已读证据并标记边界，不把不确定消息当成发送锚点。
 - 回复以最新可确认 HR 入站为目标，发送前核对目标仍唯一且未被我方出站覆盖。发送全文核验后只点击一次；`unknown` 不重放。

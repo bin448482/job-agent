@@ -16,7 +16,7 @@ class RunContext:
 
     connection: sqlite3.Connection
     operation_id: str
-    max_seconds: int
+    max_seconds: int | None
     timeout_s: float = 45.0
     started_monotonic: float = field(default_factory=time.monotonic)
     authorization_sources: Mapping[str, str] = field(default_factory=dict)
@@ -30,8 +30,10 @@ class RunContext:
         return source if source in {"user_explicit", "policy_default"} else "none"
 
     def remaining_seconds(self) -> float:
-        """返回本次操作剩余总预算，预算耗尽时返回零。"""
+        """返回本次操作剩余总预算；无总时效（None）时返回无限，耗尽返回零。"""
 
+        if self.max_seconds is None:
+            return float("inf")
         return max(0.0, self.max_seconds - (time.monotonic() - self.started_monotonic))
 
     def now_local(self) -> str:

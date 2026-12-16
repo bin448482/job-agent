@@ -392,7 +392,7 @@ class TestUnreadActionAuthorizations(unittest.TestCase):
             with self.subTest(attribute=attribute, state="disabled"):
                 self.assertFalse(getattr(disabled, attribute))
 
-    def _invoke(self, extra):
+    def _invoke(self, extra, *, max_seconds="60"):
         """按显式参数调用未读 CLI，返回退出码与批次调用替身。"""
 
         with tempfile.TemporaryDirectory() as directory:
@@ -420,7 +420,7 @@ class TestUnreadActionAuthorizations(unittest.TestCase):
                     patch("sys.stdout", new_callable=StringIO):
                 result = main([
                     "workflow", "unread-messages", "--serial", "synthetic",
-                    "--max-seconds", "60", "--db", str(selected_db), *extra,
+                    "--max-seconds", max_seconds, "--db", str(selected_db), *extra,
                 ])
             return result, run_batch
 
@@ -448,6 +448,17 @@ class TestUnreadActionAuthorizations(unittest.TestCase):
                 for other in self.AUTHORIZATION_ATTRIBUTES:
                     if other != attribute:
                         self.assertTrue(kwargs[other])
+
+    def test_zero_max_seconds_means_unlimited_and_negative_is_rejected(self):
+        """未读 CLI 的 --max-seconds 0 表示无总时效，负数仍是参数错误。"""
+
+        result, run_batch = self._invoke([], max_seconds="0")
+        self.assertEqual(result, 0)
+        self.assertIsNone(run_batch.call_args.kwargs["max_seconds"])
+
+        result, run_batch = self._invoke([], max_seconds="-1")
+        self.assertEqual(result, 2)
+        run_batch.assert_not_called()
 
 
 class TestMessageCleanupWorkflow(unittest.TestCase):

@@ -248,9 +248,10 @@ class _CliExecutor:
 
         base = [sys.executable, "-m", "cli", "workflow"]
         if request.action == "unread_messages":
+            # 未读最高优先级且无总时效：显式 0 关闭未读工作流总时间预算。
             return base + [
                 "unread-messages", "--serial", self.serial,
-                "--max-seconds", str(self.timeout_s),
+                "--max-seconds", "0",
                 "--authorize-replies", "--authorize-resume",
                 "--authorize-wechat", "--authorize-phone",
                 "--authorize-delete-rejected",
@@ -272,8 +273,9 @@ class _CliExecutor:
         """执行一个动作并归类结果；超时按 unknown 处理。"""
 
         command = self._command(request)
+        hard_timeout = None if request.action == "unread_messages" else self.timeout_s + 60
         try:
-            completed = self.runner(command, self.timeout_s + 60)
+            completed = self.runner(command, hard_timeout)
         except subprocess.TimeoutExpired:
             return ExecutionResult(request.action, "unknown", "timeout", True)
         except OSError as error:

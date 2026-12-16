@@ -14,7 +14,7 @@
 - `new_jobs.py`：通知导航、职位发现/保存、固定招呼、沟通/发送、额度/冷却及收尾。
 - `hr_decision.py`：Pydantic v2/外置提示词的意图、事实/证据/披露/薪资校验与等待话术；不操作设备、不写业务库、不发送。
 - `unread_messages.py`：run_unread_message_batch 校验后委托正式图，保留列表读取/决策视图/发送预留 helper；所有路径需要 Profile/语义适配，不设跳过模型的仅采集分支。
-- `unread_graph.py`：正式图公共兼容导出（run_unread_graph/build_unread_graph/状态/常量）及既有测试 monkeypatch 转发；实现已拆入 unread/，CLI 单会话目标也用该入口。
+- `unread_graph.py`：正式图公共兼容导出（run_unread_graph/build_unread_graph/状态/常量）及既有测试 monkeypatch 转发；实现已拆入 unread/，CLI 单会话目标也用该入口。`run_unread_graph(max_seconds=None)` 表示无总时效（`auto run` 未读使用）；递归上限固定 50,000，局部设备调用与恢复/滚动边界不变。
 - `unread/`：持久化图实现，graph.py 装配/执行、state.py 状态、runtime.py 进程缓存、helpers.py 共用计算、routes.py 路由、nodes.py 聚合节点、nodes_base.py 共享操作、nodes_entry.py 入口/筛选、nodes_capture.py 采集/断点、nodes_actions.py 顶部/删除、nodes_reply.py 回复、nodes_exit.py 收尾、__init__.py 包入口；不把聊天正文放图状态。
 - `unread_capture.py`：发现/打开、prepare/commit、独立快照、消息键、读取范围、有限历史补读/回底及恢复同一 capture_key。
 - `unread_reply.py`：保留的旧独立回复兼容实现/测试；正式 CLI 已用 unread_graph 目标模式，兼容入口的强制输入审核仍保留。
