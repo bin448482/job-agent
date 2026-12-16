@@ -101,7 +101,7 @@ class MarketReportTests(unittest.TestCase):
         result = render_market_report_html(corpus(), stats, gaps, profile)
         for section in range(9):
             self.assertIn(f'id="s{section}"', result)
-        self.assertEqual(result.count("<svg"), 3)
+        self.assertEqual(result.count("<svg"), 2)
         self.assertIn("aria-label=", result)
         self.assertIn("高频门槛", result)
         for forbidden in ("<script", "<iframe", "http://", "https://", "<link"):
@@ -110,6 +110,35 @@ class MarketReportTests(unittest.TestCase):
         self.assertIn("60.0%", result)
         self.assertIn("样本不足", result)
         self.assertEqual(result.encode(), render_market_report_html(corpus(), stats, gaps, profile).encode())
+
+    def test_html_pair_insights_glossary_and_matrix_are_readable_and_verifiable(self) -> None:
+        """程序 HTML 用释义卡片解释组合、折叠长明细且仍满足页面校验合同。"""
+        corpus_data, stats, gaps, profile = ModelHtmlBriefTests().payload()
+        stats = dict(stats)
+        stats["cooccurrence"] = (
+            TagCooccurrence(("backend|api", "cache"), 8),
+            TagCooccurrence(("backend|api", "database"), 6),
+            TagCooccurrence(("cache", "database"), 4),
+            TagCooccurrence(("backend|api", "testing"), 2),
+        )
+        glossary = {
+            "backend|api": {"label_zh": "后端接口", "hint_zh": "涉及服务端接口。"},
+            "cache": {"label_zh": "缓存", "hint_zh": "涉及缓存管理。"},
+            "database": {"label_zh": "数据库", "hint_zh": "涉及数据存取。"},
+            "testing": {"label_zh": "测试", "hint_zh": "涉及软件验证。"},
+        }
+        result = render_market_report_html(corpus_data, stats, gaps, profile, glossary=glossary)
+        brief = build_report_brief(corpus_data, stats, gaps, profile, glossary=glossary)
+        self.assertIn("最常见组合为", result)
+        self.assertIn("backend|api + cache", result)
+        self.assertIn("后端接口 + 缓存", result)
+        self.assertIn("同一岗位描述中同时出现了这些技能标签", result)
+        self.assertIn("查看其余组合明细", result)
+        self.assertIn("backend|api（后端接口）", result)
+        self.assertEqual(result.count("<h2 id=\"s"), 9)
+        self.assertNotIn("<script", result)
+        self.assertNotIn("https://", result)
+        self.assertIsNone(verify_model_html(result, brief))
 
     def test_html_report_escapes_tag_text(self) -> None:
         """HTML 报告转义标签与建议文本中的尖括号，不把它们当标记解析。"""
@@ -159,6 +188,17 @@ class ModelHtmlBriefTests(unittest.TestCase):
         self.assertEqual([item["priority"] for item in brief["gaps"]], ["P0", "P2"])
         self.assertEqual(brief["resume"][0]["facts"], [{"topic": "", "fact_id": "fake_fact"}])
         self.assertEqual(brief["trend"]["status"], "insufficient")
+        self.assertEqual(brief["glossary"]["backend|api"], {"label_zh": "backend|api", "hint_zh": ""})
+        self.assertEqual(brief["display"]["tag_count"], 2)
+        self.assertEqual(brief["display"]["pair_count"], 1)
+        self.assertEqual(brief["display"]["p0_count"], 1)
+        self.assertEqual(brief["display"]["p2_count"], 1)
+        self.assertEqual(brief["display"]["resume_count"], 1)
+        self.assertEqual(brief["display"]["trend_reason_text"], "可用时间桶不足")
+        self.assertEqual(brief["pair_insights"][0]["priority_tags"], ["backend|api"])
+        self.assertEqual(brief["priority_pair_links"], [{
+            "tag": "backend|api", "priority": "P0", "pairs": [{"pair": "backend|api + cache", "jobs": 3}]
+        }])
         serialized = json.dumps(brief, ensure_ascii=False)
         self.assertNotIn("虚构职位说明", serialized)
         self.assertNotIn("虚构机构", serialized)

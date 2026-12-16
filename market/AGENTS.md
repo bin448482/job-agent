@@ -8,11 +8,11 @@
 
 - `__init__.py`：包用途说明。
 - `corpus.py`：只读访问既有 SQLite `jobs` 表，按条件筛选、去重、排除短文本，返回统计与 JSONL 文本。
-- `taxonomy.py`：读取版本化 taxonomy JSON，验证标签/别名唯一性，并执行大小写与空白归一。
+- `taxonomy.py`：读取版本化 taxonomy JSON，验证标签/别名唯一性与可选中文展示释义，并执行大小写与空白归一；`display_glossary` 提供报告消费的标签显示名和通用说明。
 - `aggregate.py`：纯函数计算岗位标签频率、must/nice、占比、共现、自然月门槛与画像缺口矩阵；不执行 I/O。
-- `report.py`：纯函数渲染市场报告（Markdown 与单文件自包含 HTML）及单 JD Markdown 报告，不访问文件、模型或数据库。`_derive()` 提供渲染器共用的排序、2×2 分组与简历方向视图，保证数字同源；`build_report_brief()` 生成交给模型设计页面的统计摘要（不含 JD、公司或聊天正文），`verify_model_html()` 校验模型页面：文档形状、禁用标签、外链、标签闭合、九个必需章节与摘要数字/标签原样保留，失败返回稳定原因码。程序模板的图表是 Python 拼出的内联 SVG（需求分布堆叠条形、常见组合条形、需求岗位数 × 画像证据级别散点矩阵并标注高频门槛），不引入图表库、脚本或外部资源。
+- `report.py`：纯函数渲染市场报告（Markdown 与单文件自包含 HTML）及单 JD Markdown 报告，不访问文件、模型或数据库。`_derive()` 提供渲染器共用的排序、2×2 分组与简历方向视图，保证数字同源；`build_report_brief()` 保留既有字段并新增可选中文词表释义、可读展示字段、组合洞察及优先级关联（均由既有统计推导，不含 JD、公司或聊天正文）；`verify_model_html()` 校验模型页面的既有合同：文档形状、禁用标签、外链、标签闭合、九个必需章节与摘要数字/标签原样保留，错误码不依赖新增展示字段。程序 HTML 使用内联 CSS、响应式/打印样式、内联 SVG 需求分布与 3×3 四象限矩阵；第 2 节以通用文字卡片解释组合，长明细折叠，不引入脚本或外部资源。
 - CLI JD 抽取缓存由 `cli/commands/market.py` 在抽取循环结束后原子写入；画像映射按 profile revision、taxonomy 版本和六个事实字段内容寻址，缓存为 `data/market/cache/profile_tags.jsonl`，读取时坏行/非法映射视为未命中，成功后立即原子写入。`--refresh-extractions` 与 `--refresh-profile-map` 相互独立；映射对无效映射和可恢复 LLM 请求错误最多重试一次，失败不覆盖旧映射缓存。
-- 市场报告将级别与领域分为独立 Markdown 表；简历调整方向可显示程序已有的事实主题和 `fact_id`，缺主题时只显示 ID。CLI 市场模式固定同时写 `.md` 与同名 `.html`，HTML 节次与 Markdown 同为 0–8；HTML 默认交给外部 agent 按摘要生成（`--html-style agent`）：CLI 只写出 `*.brief.json` 与 `html_target`，由 `market html-verify` 调用 `verify_model_html` 校验后才采用；`--html-style model` 仍由 CLI 调模型、失败或不合格时回退程序模板并披露原因码，`--html-style default` 直接使用程序模板。单 JD（N=1）模式仍只写 Markdown。
+- 市场报告将级别与领域分为独立 Markdown 表；简历调整方向可显示程序已有的事实主题和 `fact_id`，缺主题时只显示 ID。CLI 市场模式固定同时写 `.md` 与同名 `.html`，HTML 节次与 Markdown 同为 0–8；CLI 将 taxonomy 中文释义传给 brief 和程序 HTML，缺省直接调用仍以规范 tag 作显示名。HTML 默认交给外部 agent 按摘要生成（`--html-style agent`）：CLI 只写出 `*.brief.json` 与 `html_target`，由 `market html-verify` 调用 `verify_model_html` 校验后才采用；`--html-style model` 仍由 CLI 调模型、失败或不合格时回退程序模板并披露原因码，`--html-style default` 直接使用程序模板。程序 HTML 用统一纸张式视觉、可读标签中文名、组合洞察卡片、折叠明细及缺口矩阵；不调用模型、不改变统计和校验合同。单 JD（N=1）模式仍只写 Markdown。
 
 ## 边界与限制
 

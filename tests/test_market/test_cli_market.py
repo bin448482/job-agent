@@ -133,10 +133,21 @@ class MarketCliTests(unittest.TestCase):
     def test_html_style_default_uses_program_template(self) -> None:
         """显式选择 default 时不调用模型，直接输出程序模板页面。"""
         self.args.html_style = "default"
-        code, payload, _ = self.invoke()
+        base = self.transport_for()
+
+        def transport(url, headers, body, timeout):
+            """拒绝页面设计调用，其余合成抽取和映射请求正常返回。"""
+            if "统计摘要如下" in body.decode("utf-8", "ignore"):
+                raise AssertionError("default 模式不得调用页面设计模型")
+            return base(url, headers, body, timeout)
+
+        code, payload, _ = self.invoke(transport=transport)
         self.assertEqual((code, payload["html_style"], payload["html_style_error"]), (0, "default", None))
         html = (Path(self.args.out) / Path(str(payload["report_html"])).name).read_text(encoding="utf-8")
         self.assertIn("<svg", html)
+        self.assertIn("后端接口", html)
+        self.assertIn('<h2 id="s2">2. 常见组合</h2>', html)
+        self.assertNotIn("<script", html)
 
     def test_model_html_falls_back_when_output_invalid(self) -> None:
         """模型页面不合格时回退程序模板并披露稳定原因。"""
@@ -177,6 +188,9 @@ class MarketCliTests(unittest.TestCase):
             (Path(self.args.out) / Path(str(payload["html_brief"])).name).read_text(encoding="utf-8"))
         self.assertIn("tags", brief)
         self.assertIn("gaps", brief)
+        self.assertIn("glossary", brief)
+        self.assertIn("display", brief)
+        self.assertIn("pair_insights", brief)
 
     def test_html_verify_accepts_valid_page_and_rejects_incomplete_page(self) -> None:
         """外部页面按摘要校验：完整页面通过，缺章节返回稳定原因。"""

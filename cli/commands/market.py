@@ -317,10 +317,11 @@ def market_analyze(
                  "seniority": sorted(seniority.items(), key=lambda item: (-item[1], item[0])),
                  "domain": sorted(domain.items(), key=lambda item: (-item[1], item[0]))}
         fact_topics = {entry.id: entry.topic for entry in resume_data.entries}
+        glossary = taxonomy.display_glossary
         report_text = render_market_report(corpus, stats, gaps, mapped, fact_topics=fact_topics,
                                            mapping_source=mapping_source)
         brief = build_report_brief(corpus, stats, gaps, mapped, fact_topics=fact_topics,
-                                   mapping_source=mapping_source)
+                                   mapping_source=mapping_source, glossary=glossary)
         style = getattr(args, "html_style", "agent")
         model_html = None
         html_source = "default"
@@ -335,13 +336,15 @@ def market_analyze(
             else:
                 model_html = generated.html
             report_html_text = model_html if model_html is not None else render_market_report_html(
-                corpus, stats, gaps, mapped, fact_topics=fact_topics, mapping_source=mapping_source)
+                corpus, stats, gaps, mapped, fact_topics=fact_topics, mapping_source=mapping_source,
+                glossary=glossary)
         elif style == "agent":
             html_source = "agent"
             report_html_text = None
         else:
             report_html_text = render_market_report_html(
-                corpus, stats, gaps, mapped, fact_topics=fact_topics, mapping_source=mapping_source)
+                corpus, stats, gaps, mapped, fact_topics=fact_topics, mapping_source=mapping_source,
+                glossary=glossary)
         direction = _slug("-".join(filters.title_contains) or "all-directions")
         filename = f"{stamp:%Y-%m-%d}-market-{direction}-supervisor.md"
     out_dir = Path(getattr(args, "out", None) or (market_root / "reports"))

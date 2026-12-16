@@ -56,6 +56,28 @@ class TaxonomyTests(unittest.TestCase):
         with self.assertRaisesRegex(TaxonomyError, "version_invalid"):
             Taxonomy.from_data(empty_version)
 
+    def test_optional_display_glossary_is_validated_and_readable(self) -> None:
+        """可选中文展示释义保持旧词表兼容，并拒绝空的显式释义。"""
+        old_taxonomy = Taxonomy.from_data(self.data)
+        self.assertEqual(old_taxonomy.display_glossary["python"], {"label_zh": "", "hint_zh": ""})
+        self.data["tags"][0]["label_zh"] = "后端接口"
+        self.data["tags"][0]["hint_zh"] = "涉及服务端接口的设计与维护。"
+        taxonomy = Taxonomy.from_data(self.data)
+        self.assertEqual(taxonomy.display_glossary["backend_api"], {
+            "label_zh": "后端接口", "hint_zh": "涉及服务端接口的设计与维护。"})
+        for field, code in (("label_zh", "label_zh_invalid"), ("hint_zh", "hint_zh_invalid")):
+            invalid = {"version": "v0", "tags": [dict(self.data["tags"][0], **{field: "  "})]}
+            with self.subTest(field=field), self.assertRaisesRegex(TaxonomyError, code):
+                Taxonomy.from_data(invalid)
+
+    def test_repository_taxonomy_has_v0_display_text_for_every_tag(self) -> None:
+        """项目 v0 词表的每个既有标签都有非空中文显示名和通用说明。"""
+        path = Path(__file__).resolve().parents[2] / "llm" / "skill_taxonomy.json"
+        taxonomy = Taxonomy.load(path)
+        self.assertEqual(taxonomy.version, "v0")
+        self.assertTrue(taxonomy.tags)
+        self.assertTrue(all(entry.label_zh and entry.hint_zh for entry in taxonomy.tags))
+
 
 if __name__ == "__main__":
     unittest.main()

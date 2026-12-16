@@ -23,11 +23,13 @@ class TaxonomyError(ValueError):
 
 @dataclass(frozen=True)
 class TaxonomyTag:
-    """保存一个规范标签、类别及其通用别名。"""
+    """保存一个规范标签、类别、通用别名和可选展示释义。"""
 
     tag: str
     category: str
     aliases: tuple[str, ...]
+    label_zh: str = ""
+    hint_zh: str = ""
 
 
 class Taxonomy:
@@ -42,6 +44,12 @@ class Taxonomy:
             for entry in tags
             for name in (entry.tag, *entry.aliases)
         }
+
+    @property
+    def display_glossary(self) -> dict[str, dict[str, str]]:
+        """返回供报告展示使用的中文标签名与通用说明。"""
+        return {entry.tag: {"label_zh": entry.label_zh, "hint_zh": entry.hint_zh}
+                for entry in self.tags}
 
     @staticmethod
     def _normalize_key(raw: str) -> str:
@@ -65,6 +73,8 @@ class Taxonomy:
             tag = raw.get("tag")
             category = raw.get("category")
             aliases = raw.get("aliases")
+            label_zh = raw.get("label_zh", "")
+            hint_zh = raw.get("hint_zh", "")
             if not isinstance(tag, str) or not _TAG_PATTERN.fullmatch(tag):
                 raise TaxonomyError("tag_invalid")
             if tag in seen_tags:
@@ -73,13 +83,17 @@ class Taxonomy:
                 raise TaxonomyError("category_invalid")
             if not isinstance(aliases, list) or any(not isinstance(alias, str) or not alias.strip() for alias in aliases):
                 raise TaxonomyError("aliases_invalid")
+            if not isinstance(label_zh, str) or ("label_zh" in raw and not label_zh.strip()):
+                raise TaxonomyError("label_zh_invalid")
+            if not isinstance(hint_zh, str) or ("hint_zh" in raw and not hint_zh.strip()):
+                raise TaxonomyError("hint_zh_invalid")
             names = [tag, *aliases]
             normalized = [cls._normalize_key(name) for name in names]
             if len(set(normalized)) != len(normalized) or any(name in seen_names for name in normalized):
                 raise TaxonomyError("duplicate_alias")
             seen_tags.add(tag)
             seen_names.update(normalized)
-            tags.append(TaxonomyTag(tag, category.strip(), tuple(aliases)))
+            tags.append(TaxonomyTag(tag, category.strip(), tuple(aliases), label_zh.strip(), hint_zh.strip()))
         return cls(data["version"].strip(), tuple(tags))
 
     @classmethod
