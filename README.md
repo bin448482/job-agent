@@ -130,7 +130,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | `python -m cli workflow cleanup --serial SERIAL --dry-run` / `python -m cli workflow cleanup --serial SERIAL --delete` | 扫描或正式清理超期手机端会话。 | 必须明确二选一；dry-run 只读，delete 有删除副作用；删除前筛选并审计，unknown 停止，保留本地记录。 |
 | `python -m cli doctor check` / `python -m cli doctor fix` | 只读检查环境，或执行支持的本地初始化。 | 未读检查默认共享预检和合成 LLM 探针，可用 `--no-probe-llm` 关闭；其他检查仅在显式 `--probe-llm` 时启用，fix 不接受该选项。检查不等于实机工作流验收。 |
 | `python -m cli auto plan` / `python -m cli auto run` | 生成只读调度建议，或启动 supervisor。 | plan 不执行任务；run 会执行真实副作用，尚未实机验收。 |
-| `python -m cli market analyze` | 对岗位样本池执行只读分析并生成确定性报告。 | 结果写入本机忽略目录；画像映射缓存按画像/词表版本和事实内容寻址，可用 `--refresh-profile-map` 刷新。 |
+| `python -m cli market analyze` | 对岗位样本池执行只读分析并生成确定性报告。 | 结果写入本机忽略目录；HTML 默认由程序模板确定性生成（`--html-style default`），显式 `agent`/`model` 才改用外部 agent 或 CLI 模型；画像映射缓存按画像/词表版本和事实内容寻址，可用 `--refresh-profile-map` 刷新。 |
 
 ## 未读 HR 工作流
 

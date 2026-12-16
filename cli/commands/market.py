@@ -322,7 +322,7 @@ def market_analyze(
                                            mapping_source=mapping_source)
         brief = build_report_brief(corpus, stats, gaps, mapped, fact_topics=fact_topics,
                                    mapping_source=mapping_source, glossary=glossary)
-        style = getattr(args, "html_style", "agent")
+        style = getattr(args, "html_style", "default")
         model_html = None
         html_source = "default"
         html_error = None

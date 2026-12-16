@@ -228,8 +228,8 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     market_analyze.add_argument("--refresh-extractions", action="store_true", help="忽略持久抽取缓存并重新抽取")
     market_analyze.add_argument("--refresh-profile-map", action="store_true", help="忽略画像映射缓存并重新生成")
     market_analyze.add_argument("--probe-llm", action="store_true", help="先发送一次固定合成 LLM 连通性探针")
-    market_analyze.add_argument("--html-style", choices=["agent", "model", "default"], default="agent",
-                                help="HTML 页面来源：agent 交外部 agent 生成（默认）、model 由 CLI 调模型、default 用程序模板")
+    market_analyze.add_argument("--html-style", choices=["agent", "model", "default"], default="default",
+                                help="HTML 页面来源：default 用程序模板（默认）、agent 交外部 agent 生成、model 由 CLI 调模型")
     market_analyze.set_defaults(handler=market_command)
     market_verify = market_subparsers.add_parser("html-verify", help="校验外部 agent 生成的市场报告页面")
     market_verify.add_argument("--brief", required=True, help="analyze 写出的 *.brief.json 路径")

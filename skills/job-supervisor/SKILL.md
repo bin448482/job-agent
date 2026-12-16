@@ -30,19 +30,26 @@ supports:
 python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profile llm/profile/profile.local.json
 ```
 
-按用户实际给出的条件再追加筛选参数即可，不需要为追问而推迟给出 CLI。岗位抽取需要 `.env` 中有效的 LLM 配置和数据库路径，二者缺失时分析无法运行。只有用户要求检查模型连通性时才添加 `--probe-llm`。批量分析会写出 Markdown 与一份统计摘要，两者都只落在被忽略的 `data/reports/`。
+按用户实际给出的条件再追加筛选参数即可，不需要为追问而推迟给出 CLI。岗位抽取需要 `.env` 中有效的 LLM 配置和数据库路径，二者缺失时分析无法运行。只有用户要求检查模型连通性时才添加 `--probe-llm`。批量分析默认写出 Markdown 与程序模板 HTML，两者都只落在被忽略的 `data/reports/`。
 
 ## 生成 HTML 页面
 
-页面默认不由 CLI 调模型，而是交给当前 agent 生成（`--html-style agent`）：
+批量分析默认使用程序模板确定性生成页面（`--html-style default`，不传该参数即此模式）：
 
-1. 运行 `python -m cli market analyze ...`，读取 stdout 的 `html_brief`（统计摘要路径）与 `html_target`（待写页面路径）。
-2. 读取 `html_brief` 中的原字段及 `glossary`、`display`、`pair_insights`、`priority_pair_links`，按 `llm/prompts/market_html/system.md` 的新版固定视觉系统生成页面并写入 `html_target`：暖米色纸底、衬线标题、sticky 导航与封面两栏、章节序号 + h2 + lede、paper 面板/网格/条形或内联 SVG/折叠/编号行动卡/深色页脚，窄屏单列且打印友好。数字、标签标识、优先级、action 和 limitations 遵守提示词事实边界；标签中文名称与解释只取 glossary。第 2 节必须先总述最常见组合，再用最多三张文字洞察卡解释岗位数、原始组合、中文释义、同一岗位共同出现关系和通用准备建议；有优先级关联时加入精确组合提示，其余组合折叠，不得以原始组合表格作为首屏或唯一内容。第 4 节无数据时整块省略：薪资未启用或没有有效薪资数据不写任何占位文字或薪资子块，`seniority`/`domain` 为空不生成对应块，无单次领域条目不生成“其余领域”折叠；三者皆空只保留必需 h2 且不写占位说明。第 5 节保留完整 3×3 四象限矩阵，“需求高 × 证据缺失”格用浅红底加淡红边框而非饱和 P0 红整格填充。页面保留九个二级标题，不引入脚本、图片、外链或外部字体。
+1. 运行 `python -m cli market analyze ...`，stdout 的 `report_html` 直接指向已写好的 HTML；`html_brief` 与 `html_target` 为 `null`，不需要再调用模型或写文件。
+2. 程序模板使用暖米色编辑部纸张视觉：暖米色纸底、衬线标题、sticky 导航与封面两栏、章节序号 + h2 + lede、paper 面板/网格/条形或内联 SVG/折叠/编号行动卡/深色页脚，窄屏单列且打印友好。数字、标签标识、优先级、`action` 和 `limitations` 都来自同一份统计；页面不引入脚本、图片、外链或外部字体。
+3. 页面已是最终版本，不需要 `market html-verify`；直接向用户指出 `report_html` 路径即可。
+
+仅当用户明确要求由外部 agent 生成页面时才使用 `--html-style agent`：
+
+1. 运行 `python -m cli market analyze --html-style agent ...`，读取 stdout 的 `html_brief`（统计摘要路径）与 `html_target`（待写页面路径）。
+2. 读取 `html_brief` 中的原字段及 `glossary`、`display`、`pair_insights`、`priority_pair_links`，按 `llm/prompts/market_html/system.md` 的固定视觉系统生成页面并写入 `html_target`：暖米色纸底、衬线标题、sticky 导航与封面两栏、章节序号 + h2 + lede、paper 面板/网格/条形或内联 SVG/折叠/编号行动卡/深色页脚，窄屏单列且打印友好。数字、标签标识、优先级、action 和 limitations 遵守提示词事实边界；标签中文名称与解释只取 glossary。第 2 节必须先总述最常见组合，再用最多三张文字洞察卡解释岗位数、原始组合、中文释义、同一岗位共同出现关系和通用准备建议；有优先级关联时加入精确组合提示，其余组合折叠，不得以原始组合表格作为首屏或唯一内容。第 4 节无数据时整块省略：薪资未启用或没有有效薪资数据不写任何占位文字或薪资子块，`seniority`/`domain` 为空不生成对应块，无单次领域条目不生成“其余领域”折叠；三者皆空只保留必需 h2 且不写占位说明。第 5 节保留完整 3×3 四象限矩阵，“需求高 × 证据缺失”格用浅红底加淡红边框而非饱和 P0 红整格填充。页面保留九个二级标题，不引入脚本、图片、外链或外部字体。
 3. 运行 `python -m cli market html-verify --brief <html_brief> --html <html_target>`；`status=ok` 才算完成。
-4. 返回 `invalid` 时按 `reason` 修一次（如 `html_missing_section` 补标题、`html_missing_fact` 补数字）；仍不通过就改跑 `market analyze --html-style default` 用程序模板，并在对话中说明原因。
-5. 用户明确要求由 CLI 调模型时用 `--html-style model`；`--html-style default` 直接用程序模板、不产生摘要。
+4. 返回 `invalid` 时按 `reason` 修一次（如 `html_missing_section` 补标题、`html_missing_fact` 补数字）；仍不通过就改用默认程序模板（去掉 `--html-style agent` 重跑）并在对话中说明原因。
 
-单 JD 模式（1 条职位）仍只写 Markdown，没有页面。用户要“看图”时直接指向 `html_target`，但对话中仍只给概括解读；不要声称页面内容比报告更权威。
+用户明确要求由 CLI 调模型时用 `--html-style model`；失败或校验不过时回退程序模板并披露原因。
+
+单 JD 模式（1 条职位）仍只写 Markdown，没有页面。用户要“看图”时指向 `report_html`（默认）或 `html_target`（agent 模式），但对话中仍只给概括解读；不要声称页面内容比报告更权威。
 
 ## 何时使用
 

@@ -47,7 +47,7 @@ class MarketCliTests(unittest.TestCase):
                                       "platform": None, "since": None, "until": None,
                                       "location_contains": None, "max_jobs": None, "out": str(self.root / "reports"),
                                       "refresh_extractions": False, "probe_llm": False,
-                                      "html_style": "model"})()
+                                      "html_style": "default"})()
 
     def tearDown(self) -> None:
         """关闭合成 SQLite 并清理临时文件。"""
@@ -117,7 +117,7 @@ class MarketCliTests(unittest.TestCase):
         self.assertTrue((Path(self.args.out) / Path(str(payload["report"])).name).is_file())
         html_path = Path(self.args.out) / Path(str(payload["report_html"])).name
         self.assertEqual(html_path.suffix, ".html")
-        self.assertEqual(payload["html_style"], "model")
+        self.assertEqual(payload["html_style"], "default")
         self.assertIsNone(payload["html_style_error"])
         html = html_path.read_text(encoding="utf-8")
         self.assertTrue(html.startswith("<!DOCTYPE html>"))
@@ -130,9 +130,11 @@ class MarketCliTests(unittest.TestCase):
         self.assertNotIn("虚构要求", line)
         self.assertNotIn("虚构经历描述", line)
 
-    def test_html_style_default_uses_program_template(self) -> None:
-        """显式选择 default 时不调用模型，直接输出程序模板页面。"""
-        self.args.html_style = "default"
+    def test_html_style_omitted_uses_program_template(self) -> None:
+        """未传 --html-style 时走程序模板，不调用页面模型、不写摘要或目标路径。"""
+        fields = ("db", "profile", "title_contains", "platform", "since", "until",
+                  "location_contains", "max_jobs", "out", "refresh_extractions", "probe_llm")
+        self.args = type("Args", (), {name: getattr(self.args, name) for name in fields})()
         base = self.transport_for()
 
         def transport(url, headers, body, timeout):
@@ -143,7 +145,11 @@ class MarketCliTests(unittest.TestCase):
 
         code, payload, _ = self.invoke(transport=transport)
         self.assertEqual((code, payload["html_style"], payload["html_style_error"]), (0, "default", None))
+        self.assertIsNone(payload["html_brief"])
+        self.assertIsNone(payload["html_target"])
+        self.assertFalse(list(Path(self.args.out).glob("*.brief.json")))
         html = (Path(self.args.out) / Path(str(payload["report_html"])).name).read_text(encoding="utf-8")
+        self.assertTrue(html.startswith("<!DOCTYPE html>"))
         self.assertIn("<svg", html)
         self.assertIn("后端接口", html)
         self.assertIn('<h2 id="s2">2. 常见组合</h2>', html)
@@ -151,6 +157,7 @@ class MarketCliTests(unittest.TestCase):
 
     def test_model_html_falls_back_when_output_invalid(self) -> None:
         """模型页面不合格时回退程序模板并披露稳定原因。"""
+        self.args.html_style = "model"
         base = self.transport_for()
 
         def transport(url, headers, body, timeout):
@@ -323,6 +330,7 @@ class MarketCliTests(unittest.TestCase):
 
     def test_extractions_are_cached_before_profile_mapping_failure(self) -> None:
         """画像映射连续失败后仍保留抽取缓存，后续运行只重试映射。"""
+        self.args.html_style = "model"
         transport, calls = self.mapping_transport(invalid_maps=2)
         data_root = self.root / "data"
         code, payload, _ = self.invoke(transport=transport, data_root=data_root)
@@ -340,6 +348,7 @@ class MarketCliTests(unittest.TestCase):
 
     def test_profile_map_cache_hit_refresh_and_independent_extraction_refresh(self) -> None:
         """画像映射复用、显式刷新及抽取刷新各自只影响对应缓存。"""
+        self.args.html_style = "model"
         data_root = self.root / "data"
         transport, calls = self.mapping_transport(invalid_maps=0)
         code, payload, _ = self.invoke(transport=transport, data_root=data_root)

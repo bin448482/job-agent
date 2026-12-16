@@ -20,6 +20,13 @@ class TestArgumentParser(unittest.TestCase):
         args = self.parser.parse_args(["market", "analyze", "--refresh-profile-map"])
         self.assertTrue(args.refresh_profile_map)
 
+    def test_market_analyze_defaults_to_program_html_template(self):
+        """未传 --html-style 时默认使用程序模板，agent/model 仍可显式选择。"""
+        args = self.parser.parse_args(["market", "analyze"])
+        self.assertEqual(args.html_style, "default")
+        explicit = self.parser.parse_args(["market", "analyze", "--html-style", "agent"])
+        self.assertEqual(explicit.html_style, "agent")
+
     def test_doctor_command_default(self):
         """测试 doctor 命令默认参数。"""
         args = self.parser.parse_args(["doctor"])
