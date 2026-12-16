@@ -119,6 +119,32 @@ class ReconcileBatchTests(unittest.TestCase):
         self.assertEqual([result.resume_state for result in results],
                          ["performed", "not_performed"])
 
+    def test_batch_without_total_timeout_captures_all_targets(self) -> None:
+        """timeout_s=None 时整批不因总预算丢弃后续目标，单目标仍传有限超时。"""
+
+        targets = [self._target("item-1"), self._target("item-2")]
+        observed: list[tuple[str, float]] = []
+
+        def capture(target, *, actions, timeout_s):
+            """记录单目标取证仍收到有限的设备超时。"""
+
+            observed.append((target.item_id, timeout_s))
+            return InboxReconcileCapture(target=target, xml=_toolbar_xml("已发送"))
+
+        with patch.object(
+            inbox_reconcile, "capture_inbox_reconcile", side_effect=capture,
+        ):
+            results = run_inbox_reconcile_batch(
+                targets, actions=object(), timeout_s=None,
+                max_workers=2,
+            )
+
+        self.assertEqual([item for item, _timeout in observed],
+                         ["item-1", "item-2"])
+        self.assertTrue(all(timeout_s == 90.0 for _item, timeout_s in observed))
+        self.assertEqual([result.status for result in results],
+                         ["performed", "performed"])
+
 
 class ReconcileRecordTests(unittest.TestCase):
     """一条 unread_resume unknown 的 discovery/graph/followup 原子收敛。"""

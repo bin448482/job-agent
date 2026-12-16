@@ -198,7 +198,7 @@ def run_inbox_reconcile_batch(
     targets: list[InboxReconcileTarget] | tuple[InboxReconcileTarget, ...],
     *,
     actions: BossActions,
-    timeout_s: float = 90.0,
+    timeout_s: float | None = 90.0,
     max_workers: int = 4,
     judge: Callable[[InboxReconcileCapture], InboxReconcileResult] = judge_inbox_reconcile_capture,
 ) -> list[InboxReconcileResult]:
@@ -206,26 +206,34 @@ def run_inbox_reconcile_batch(
 
     设备取证仍在同一 serial 上逐条打开会话；判定只读取保存的 XML，
     不访问设备或数据库。调用方必须按返回顺序串行写回记录。
+    ``timeout_s=None`` 表示整批无总时效，但每条取证仍受单目标 90 秒
+    设备调用耗时上限约束。
     """
 
-    if type(timeout_s) not in (int, float) or timeout_s <= 0:
+    if timeout_s is not None and (
+        type(timeout_s) not in (int, float) or timeout_s <= 0
+    ):
         raise ValueError("inbox_reconcile_timeout_invalid")
     if type(max_workers) is not int or max_workers <= 0:
         raise ValueError("inbox_reconcile_workers_invalid")
     ordered = list(targets)
     if not ordered:
         return []
-    deadline = time.monotonic() + float(timeout_s)
+    deadline = None if timeout_s is None else time.monotonic() + float(timeout_s)
     captures: list[InboxReconcileCapture] = []
     for target in ordered:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            captures.append(InboxReconcileCapture(
-                target=target, result=_blocked("budget_exhausted"),
-            ))
-            continue
+        if deadline is None:
+            capture_timeout = 90.0
+        else:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                captures.append(InboxReconcileCapture(
+                    target=target, result=_blocked("budget_exhausted"),
+                ))
+                continue
+            capture_timeout = remaining
         captures.append(capture_inbox_reconcile(
-            target, actions=actions, timeout_s=remaining,
+            target, actions=actions, timeout_s=capture_timeout,
         ))
 
     def safe_judge(capture: InboxReconcileCapture) -> InboxReconcileResult:

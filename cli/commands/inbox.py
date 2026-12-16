@@ -479,8 +479,9 @@ def _device_command(args: Any) -> int:
         max_seconds = int(args.max_seconds)
     except (TypeError, ValueError):
         return failure("max_seconds_invalid", 2)
-    if max_seconds <= 0:
+    if max_seconds < 0 or (max_seconds == 0 and subcommand != "reconcile"):
         return failure("max_seconds_invalid", 2)
+    unlimited_seconds = subcommand == "reconcile" and max_seconds == 0
     all_items = bool(getattr(args, "all", False))
     if bool(args.item) == all_items:
         return failure("inbox_item_selection_invalid", 2)
@@ -531,8 +532,11 @@ def _device_command(args: Any) -> int:
             ]
             if not items:
                 return failure("inbox_reconcile_target_unavailable", 1)
-        ctx = RunContext(connection=connection, operation_id=operation_id, max_seconds=max_seconds,
-                         authorization_sources=getattr(args, "authorization_sources", {}))
+        ctx = RunContext(
+            connection=connection, operation_id=operation_id,
+            max_seconds=None if unlimited_seconds else max_seconds,
+            authorization_sources=getattr(args, "authorization_sources", {}),
+        )
         create_hr_operation(ctx, "boss")
         created = True
         results = []
@@ -556,7 +560,10 @@ def _device_command(args: Any) -> int:
             targets = [target for _item, target in resolved if target is not None]
             outcomes = run_inbox_reconcile_batch(
                 targets, actions=actions,
-                timeout_s=max(0.001, ctx.remaining_seconds()),
+                timeout_s=(
+                    None if unlimited_seconds
+                    else max(0.001, ctx.remaining_seconds())
+                ),
             ) if targets else []
             outcome_iter = iter(outcomes)
             for item, target in resolved:

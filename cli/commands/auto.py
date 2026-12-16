@@ -33,7 +33,6 @@ from workflows.auto_supervisor import (
 from .._output import emit_json
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-UNKNOWN_RECONCILE_MAX_SECONDS = 180
 
 
 def _readonly_conn(path: Path) -> sqlite3.Connection:
@@ -296,15 +295,15 @@ class _CliExecutor:
         ]
 
     def reconcile_unknowns(self) -> dict:
-        """有界执行一次只读 reconcile --all，并返回脱敏摘要。
+        """执行一次只读 reconcile --all，并返回脱敏摘要。
 
-        该步骤只读核对并收敛已保存的 unread_resume unknown，不重放动作；
-        失败或仍未收敛的项留给 supervisor 按保守策略报告。
+        未读最高优先级无总时效：整批收敛不设总超时，只读核对并收敛已保存的
+        unread_resume unknown，不重放动作；失败或仍未收敛的项留给 supervisor
+        按保守策略报告。
         """
 
-        budget = min(self.timeout_s, UNKNOWN_RECONCILE_MAX_SECONDS)
         try:
-            completed = self.runner(self.reconcile_command(budget), budget + 60)
+            completed = self.runner(self.reconcile_command(0), None)
         except subprocess.TimeoutExpired:
             return {"status": "unknown", "reason": "timeout", "counts": {}, "remaining": None}
         except OSError as error:

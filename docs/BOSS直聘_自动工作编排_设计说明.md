@@ -2,7 +2,7 @@
 
 ## 定位与状态
 
-本文定义“手机连上后自动工作”的 supervisor 循环设计：按未读 > 新职位 > 清理的优先级，在设备可用窗口内选择并执行下一类任务，unknown 或可能副作用隔离并切换只读。只读策略 `workflows/auto_scheduler.py`、`python -m cli auto plan`、supervisor 循环 `workflows/auto_supervisor.py` 和真实 CLI 执行器 `python -m cli auto run` 均已实现；`auto run` 已有本机运行尝试，但整体仍未完成完整实机验收。2026-12-15 已按本文编排实施三项改进：`auto run` 进入未读前自动执行有界只读 `inbox reconcile --all`、`inbox reconcile --all` 采用“串行取证 + 并行 XML 判定 + 串行写回”、未读因 `unread_budget_exhausted` 暂停时在同一轮续跑（无 unknown 计数时）。仍 unknown 的策略保持保守阻塞；视觉审核并发的 unknown 核对为后续扩展。
+本文定义“手机连上后自动工作”的 supervisor 循环设计：按未读 > 新职位 > 清理的优先级，在设备可用窗口内选择并执行下一类任务，unknown 或可能副作用隔离并切换只读。只读策略 `workflows/auto_scheduler.py`、`python -m cli auto plan`、supervisor 循环 `workflows/auto_supervisor.py` 和真实 CLI 执行器 `python -m cli auto run` 均已实现；`auto run` 已有本机运行尝试，但整体仍未完成完整实机验收。2026-12-15 已按本文编排实施三项改进：`auto run` 进入未读前自动执行只读 `inbox reconcile --all`、`inbox reconcile --all` 采用“串行取证 + 并行 XML 判定 + 串行写回”、未读因 `unread_budget_exhausted` 暂停时在同一轮续跑（无 unknown 计数时）；2026-12-16 起未读前置收敛与未读主流程均无总时效，仅保留单目标/单次设备调用超时。仍 unknown 的策略保持保守阻塞；视觉审核并发的 unknown 核对为后续扩展。
 
 ## 目标与非目标
 
@@ -31,12 +31,12 @@
 
 ## `auto run` 执行步骤（现行实现）
 
-### 0. 未读前只读 unknown 收敛（2026-12-15 实施）
+### 0. 未读前只读 unknown 收敛（2026-12-15 实施，2026-12-16 无总时效）
 
 正常模式（非 `--dry-run`）按以下顺序执行：
 
 1. 以只读 URI 查询 Inbox 投影，仅当存在 `status=reconcile` 且 `unknown_action_type=unread_resume` 的待办时触发；
-2. 通过子进程执行 `python -m cli inbox reconcile --all --serial S --max-seconds N`，其中 `N = min(workflow_timeout_s, 180)`，子进程硬超时为 `N + 60` 秒；
+2. 通过子进程执行 `python -m cli inbox reconcile --all --serial S --max-seconds 0`，子进程不设硬超时；`inbox reconcile` 将 0 归一为 `RunContext.max_seconds=None` 并让批量整批无总时效（每条会话取证仍受单目标 90 秒设备调用上限约束）；
 3. 该步骤只读打开会话读取 XML 并收敛 `unread_resume` unknown，不发送、不删除、不重放；子进程输出只投影脱敏摘要 `{status, reason, counts, remaining, ran}` 写入 `auto run` JSON 的 `unknown_preflight` 和 journal；
 4. 若仍有 blocked/unknown/unverified 项或收敛失败，不阻止 supervisor 启动：未读工作流仍按原 `admission` 保守阻塞并报告 `unresolved_discovery_requires_reconciliation`；
 5. `--dry-run` 跳过此步骤，保持只读清理语义。
@@ -134,9 +134,9 @@
 
 ## 未读一轮清不干净的原因（现行行为）
 
-1. **跨批 unknown 准入阻塞**：工作流存在未收敛的 `unread_discovery=unknown` 时，`admission` 直接暂停为 `unresolved_discovery_requires_reconciliation`，不会扫描列表。2026-12-15 起 `auto run` 在未读前自动执行一次有界只读 `inbox reconcile --all`（仅 `unread_resume`）；其它未核对 unknown 仍保持保守阻塞，需要对应只读核对或人工处理。
+1. **跨批 unknown 准入阻塞**：工作流存在未收敛的 `unread_discovery=unknown` 时，`admission` 直接暂停为 `unresolved_discovery_requires_reconciliation`，不会扫描列表。2026-12-15 起 `auto run` 在未读前自动执行一次只读 `inbox reconcile --all`（仅 `unread_resume`；2026-12-16 起无总时效）；其它未核对 unknown 仍保持保守阻塞，需要对应只读核对或人工处理。
 2. **单次未读触发与刷新间隔**：正常 `auto run` 在启动后先触发未读；未读 `completed/partial`（非预算续跑）或 `blocked` 后把 `unread_pending=0`，只有空闲经过 `--unread-refresh-s`（默认 900 秒）才再次触发。`blocked/device_busy` 不属于 unknown，仍不会立即重试。
-3. **单工作流时间预算**：默认 600 秒总预算只适用于 `new_jobs`/`cleanup` 等调用（`--workflow-timeout-s`）和只读 unknown preflight（180 秒上限）。2026-12-16 起未读作为最高优先级任务，`auto run` 对 `unread-messages` 传 `--max-seconds 0` 且不设子进程硬超时，不再因 600 秒在列表中途截断未读；直接运行 `unread-messages --max-seconds 0` 同样表示无总时效。`RunContext.max_seconds=None` 时 `remaining_seconds()` 返回无限，单次设备动作仍受 `ctx.timeout_s` 约束。若其它执行器仍返回 `partial/unread_budget_exhausted` 且无 `*_unknown` 计数、无 `action_counts.pending/unknown` 未决动作，保留同轮续跑兼容逻辑。
+3. **单工作流时间预算**：默认 600 秒总预算只适用于 `new_jobs`/`cleanup` 等调用（`--workflow-timeout-s`），不再限制未读或未读前置 unknown 收敛。2026-12-16 起未读作为最高优先级任务，`auto run` 对 `unread-messages` 传 `--max-seconds 0` 且不设子进程硬超时，不再因 600 秒在列表中途截断未读；直接运行 `unread-messages --max-seconds 0` 同样表示无总时效。`RunContext.max_seconds=None` 时 `remaining_seconds()` 返回无限，单次设备动作仍受 `ctx.timeout_s` 约束。若其它执行器仍返回 `partial/unread_budget_exhausted` 且无 `*_unknown` 计数、无 `action_counts.pending/unknown` 未决动作，保留同轮续跑兼容逻辑。
 4. **采集本身不可判断**：`no_inbound_evidence`（聊天中只有卡片/系统行/我方出站）等采集结果为 `needs_review`。旧逻辑在 `target_captured` 后直接 `finalize`，会提前结束整批并把残留 pending 观察记为 `superseded`；2026-12-15 修复为持久化部分快照、把发现记 `needs_review` 后返回列表继续扫描（用户已确认）。
 5. **按合同暂停的页面/设备边界**：未读筛选无法应用或确认、筛选恢复失败、弹窗恢复预算耗尽、列表覆盖无法证明（`list_coverage_unproven`）、滚动无进展、设备断开、前台不可识别、身份歧义等都会暂停或部分返回，不会硬继续。BOSS 筛选 UI 偶发不生效时需人工重启 BOSS 后重试。
 6. **未读状态与消息处理是两件事**：打开会话会消耗手机上未读角标，但没有 HR 文本入站、明确人工原因（附件/面试、可疑索取等）、拒绝删除未授权/失败、低于薪资底线跳过顶部动作等场景按合同不自动回复，会保留 `needs_review` 发现或 pending Inbox 待办；这些不会在本地自动“消失”。运行期间新到达的消息也需下一轮扫描处理。
@@ -184,7 +184,7 @@ XML 和截图可保存，因此不能把“同一个手机上的页面交互”�
 
 ### 2. 与 `auto run` 集成的实施结果
 
-1. **已实施**：`auto run` 进入未读前读取 pending `reconcile/unread_resume` 待办，有则执行一次有界只读 `inbox reconcile --all`（180 秒上限），按“串行取证 → 并行 XML 判定 → 串行写回”处理；只读核对不重放动作。结果脱敏写入 `unknown_preflight` 和 journal。
+1. **已实施**：`auto run` 进入未读前读取 pending `reconcile/unread_resume` 待办，有则执行一次只读 `inbox reconcile --all`（`--max-seconds 0`、无子进程硬超时；单目标取证 90 秒上限），按“串行取证 → 并行 XML 判定 → 串行写回”处理；只读核对不重放动作。结果脱敏写入 `unknown_preflight` 和 journal。
 2. **已实施（保守策略）**：仍无法收敛的 unknown 保持全局 `admission` 阻塞，不继续未读；`unknown_preflight.remaining` 报告仍 blocked/unknown/unverified 的数量，等人工处理。“只跳过对应会话继续扫描其它未读”的隔离继续策略未实施，需另行确认。
 3. **已实施（未读无总时效）**：2026-12-16 用户确认未读最高优先级、不设总时效。`auto run` 对未读传 `--max-seconds 0` 且子进程不设硬超时；`RunContext.max_seconds=None` 返回无限剩余，未读图 `max_seconds=None` 时递归上限固定 50,000，局部设备调用/恢复/滚动边界保留。预算续跑分类与 supervisor 同轮续跑保留为兼容路径。未读 `blocked/device_busy` 的立即重试和 unknown 隔离边界未改。
 4. **未实施（视觉并发/已存证据）**：`inbox reconcile` 仍是纯 XML 判定、不调用 LLM；截图型 unknown（例如仅图标绿色对勾）的视觉核对及并行视觉调用、历史已存帧复用仍需后续扩展。
@@ -230,7 +230,7 @@ XML 和截图可保存，因此不能把“同一个手机上的页面交互”�
 - **阶段 4**：新职位固定招呼执行器（已接入；遵守日限/冷却）。
 - **阶段 5**：清理 `--delete` 执行器（已接入；真实删除未完成实机验收）。
 - **2026-12-15 自动收敛与预算续跑**：`auto run` 未读前自动执行只读 `inbox reconcile --all`；`inbox reconcile --all` 批量串行取证 + 并行 XML 判定 + 串行写回；未读 `unread_budget_exhausted` 无 unknown 计数时同一轮续跑。离线合成测试已覆盖，需实机复验；视觉审核并发的 unknown 核对仍未实施。
-- **2026-12-16 未读无总时效**：用户确认未读最高优先级且不设时效；`auto run` 未读传 `--max-seconds 0`、无子进程硬超时；CLI 允许未读 `--max-seconds 0` 归一为无总预算；`RunContext`/未读图支持 `max_seconds=None`，保留局部设备超时、恢复/滚动边界与图递归有限上限。离线合成验证通过，未实机复验。
+- **2026-12-16 未读无总时效**：用户确认未读最高优先级且不设时效；`auto run` 未读及未读前只读 unknown 收敛均传 `--max-seconds 0`、无子进程硬超时；CLI 允许未读与 `inbox reconcile` 的 `--max-seconds 0` 归一为无总预算；`RunContext`/未读图支持 `max_seconds=None`，保留单次设备调用超时（批量 reconcile 单目标取证 90 秒）、恢复/滚动边界与图递归有限上限。离线合成验证通过，未实机复验。
 
 每个阶段只以对应实机验收为通过标准；离线、mock、只读规划、回放全绿都不算。supervisor 自身也需要一次端到端实机验收。
 

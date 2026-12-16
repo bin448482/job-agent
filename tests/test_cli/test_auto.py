@@ -559,10 +559,10 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(len(calls), 1)
 
-    def test_cli_executor_reconciles_unknowns_with_bounded_budget(self) -> None:
-        """未读前收敛命令有界在 180 秒，并只返回脱敏摘要。"""
+    def test_cli_executor_reconciles_unknowns_without_total_timeout(self) -> None:
+        """未读前收敛同样无总时效：传 0 且子进程无硬超时，并只返回脱敏摘要。"""
 
-        calls: list[tuple[list[str], float]] = []
+        calls: list[tuple[list[str], float | None]] = []
 
         def runner(command, timeout_s):
             calls.append((command, timeout_s))
@@ -593,9 +593,8 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertIn("--all", command)
         self.assertIn("--serial", command)
         self.assertIn("SERIAL", command)
-        self.assertIn("--max-seconds", command)
-        self.assertIn("180", command)
-        self.assertEqual(timeout_s, 240)
+        self.assertEqual(command[command.index("--max-seconds") + 1], "0")
+        self.assertIsNone(timeout_s)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["remaining"], 0)
         self.assertEqual(result["counts"]["selected"], 2)
