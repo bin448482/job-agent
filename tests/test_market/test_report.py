@@ -109,6 +109,14 @@ class MarketReportTests(unittest.TestCase):
         self.assertIn("#0d5c52", result)
         self.assertIn('class="site-header"', result)
         self.assertIn('<footer class="report-footer"', result)
+        self.assertIn(
+            '<h1 id="report-title"><span class="title-line">样本池岗位需求与</span>'
+            '<span class="title-line">个人差距报告</span>'
+            '<span class="subtitle">岗位标签需求、共现组合与画像证据分布</span></h1>',
+            result)
+        self.assertIn(".cover h1 .title-line{display:block}", result)
+        self.assertIn("text-wrap:balance", result)
+        self.assertNotIn(".cover h1 span{", result)
         self.assertEqual(result.count("<svg"), 2)
         self.assertIn("aria-label=", result)
         self.assertIn("高频门槛", result)
@@ -122,32 +130,53 @@ class MarketReportTests(unittest.TestCase):
         self.assertEqual(result.encode(), render_market_report_html(corpus(), stats, gaps, profile).encode())
 
     def test_html_section_four_omits_empty_salary_level_and_domain_blocks(self) -> None:
-        """第 4 节只为已有统计生成子块，无数据时不写薪资或空条目占位。"""
+        """第 4 节直接展示紧凑计数，单次项仅在混合计数且较多时折叠，无数据不写占位。"""
         profile = ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[])
-        empty = render_market_report_html(corpus(), {}, (), profile)
-        section = empty.split('<h2 id="s4">', 1)[1].split("</h2>", 1)[1]
-        section = section.split('<section class="block" aria-labelledby="s5"', 1)[0]
+
+        def section(stats: dict) -> str:
+            output = render_market_report_html(corpus(), stats, (), profile)
+            self.assertIsNone(verify_model_html(output, build_report_brief(corpus(), stats, (), profile)))
+            area = output.split('<h2 id="s4">', 1)[1].split("</h2>", 1)[1]
+            return area.split('<section class="block" aria-labelledby="s5"', 1)[0]
+
+        empty = section({})
         for placeholder in ("薪资", "级别", "领域", "未启用", "样本不足", "占位"):
-            self.assertNotIn(placeholder, section)
+            self.assertNotIn(placeholder, empty)
 
-        level_only = render_market_report_html(
-            corpus(), {"seniority": [("高级", 8)], "salary": {"status": "not_enabled"}}, (), profile)
-        section = level_only.split('<h2 id="s4">', 1)[1].split("</h2>", 1)[1]
-        section = section.split('<section class="block" aria-labelledby="s5"', 1)[0]
-        self.assertIn("高级", section)
-        self.assertIn("级别", section)
-        self.assertNotIn("薪资", section)
-        self.assertNotIn("领域", section)
+        level_only = section({"seniority": [("高级", 8)], "salary": {"status": "not_enabled"}})
+        self.assertIn("高级", level_only)
+        self.assertIn("级别", level_only)
+        self.assertIn('class="count-grid"', level_only)
+        self.assertNotIn("薪资", level_only)
+        self.assertNotIn("领域", level_only)
+        self.assertNotIn("<details>", level_only)
 
-        singleton_domain = render_market_report_html(
-            corpus(), {"domain": [("支付", 1)]}, (), profile)
-        self.assertIn("查看仅出现 1 次的领域", singleton_domain)
-        self.assertIn("支付", singleton_domain)
-        self.assertNotIn("其余领域", singleton_domain)
+        singleton_domain = section({
+            "domain": [("支付", 1), ("电商", 1), ("金融", 1), ("物流", 1), ("医疗", 1)]
+        })
+        for name in ("支付", "电商", "金融", "物流", "医疗"):
+            self.assertIn(name, singleton_domain)
+        self.assertIn('class="count-grid"', singleton_domain)
+        self.assertNotIn("查看仅出现 1 次的领域", singleton_domain)
+        self.assertNotIn("<details>", singleton_domain)
         self.assertNotIn("查看仅出现 1 次的级别", singleton_domain)
 
-        salary_ok = render_market_report_html(
-            corpus(), {"salary": {"status": "ok", "sample": 10, "range": "20-30k"}}, (), profile)
+        mixed = section({
+            "seniority": [("高级", 5), ("初级", 1), ("实习", 1), ("顾问", 1), ("总监", 1)],
+            "domain": [("支付", 6), ("电商", 1)],
+        })
+        self.assertIn("高级", mixed)
+        self.assertIn(
+            '<details><summary>查看仅出现 1 次的级别</summary><ul class="count-grid">', mixed)
+        self.assertLess(mixed.index("高级"), mixed.index("查看仅出现 1 次的级别"))
+        self.assertLess(mixed.index("查看仅出现 1 次的级别"), mixed.index("初级"))
+        self.assertNotIn("查看仅出现 1 次的领域", mixed)
+        domain_panel = mixed.split('<h3 class="panel-title">领域</h3>', 1)[1]
+        self.assertIn("支付", domain_panel)
+        self.assertIn("电商", domain_panel)
+        self.assertNotIn("<details>", domain_panel)
+
+        salary_ok = section({"salary": {"status": "ok", "sample": 10, "range": "20-30k"}})
         self.assertIn('<h3 class="panel-title">薪资</h3>', salary_ok)
         self.assertIn("20-30k", salary_ok)
 

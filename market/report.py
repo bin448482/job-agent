@@ -18,6 +18,7 @@ _SECONDARY_COLOR = "#d0ab79"
 _EVIDENCE_ROWS = (("strong", "画像强证据", "#0d5c52"),
                   ("partial", "部分证据", "#8f4f10"),
                   ("none", "无证据", "#58625d"))
+_SINGLETON_FOLD_THRESHOLD = 4
 
 
 def _escape(value: object) -> str:
@@ -90,6 +91,16 @@ def _html_table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> str
     body = "".join("<tr>" + "".join(f"<td>{_html(cell)}</td>" for cell in row) + "</tr>" for row in rows)
     return (f'<div class="table-wrap"><table class="data-table">'
             f"<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>")
+
+
+def _count_list(rows: Sequence[Sequence[object]]) -> str:
+    """把级别或领域计数渲染为响应式紧凑标签卡列表。"""
+
+    items = "".join(
+        f'<li class="count-item"><span class="count-name">{_html(name)}</span>'
+        f'<span class="count-value">{_html(count)}</span></li>'
+        for name, count in rows)
+    return f'<ul class="count-grid">{items}</ul>'
 
 
 def _top_values(values: object, top_n: int) -> list[Any]:
@@ -350,8 +361,9 @@ def _html_style() -> str:
                 gap:clamp(32px,5vw,68px);align-items:end}
     .eyebrow{margin:0 0 16px;font-size:12px;letter-spacing:.16em;color:var(--accent);font-weight:600}
     .cover h1{margin:0;font-family:var(--serif);font-weight:600;font-size:clamp(32px,4.8vw,58px);
-              line-height:1.14;letter-spacing:-.01em}
-    .cover h1 span{display:block;margin-top:12px;font-family:var(--sans);
+              line-height:1.14;letter-spacing:-.01em;text-wrap:balance}
+    .cover h1 .title-line{display:block}
+    .cover h1 .subtitle{display:block;margin-top:12px;font-family:var(--sans);
                    font-size:clamp(16px,1.8vw,21px);font-weight:400;line-height:1.5;
                    color:var(--ink-soft);letter-spacing:0}
     .deck{margin:22px 0 0;max-width:56ch;font-size:15.5px;color:var(--ink-soft)}
@@ -396,6 +408,14 @@ def _html_style() -> str:
              gap:clamp(24px,3.4vw,44px);align-items:start}
     .panel-title{margin:0 0 4px;font-size:15px;font-weight:600}
     .panel-sub{margin:0 0 18px;font-size:12px;color:var(--muted)}
+    .count-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;
+                margin:12px 0 0;padding:0;list-style:none}
+    .count-item{display:flex;align-items:baseline;justify-content:space-between;gap:10px;
+                padding:8px 10px;border:1px solid var(--hairline);background:var(--paper);
+                font-size:13px;color:var(--ink-soft);min-width:0}
+    .count-name{overflow-wrap:anywhere}
+    .count-value{font-family:var(--serif);font-size:16px;color:var(--accent);
+                 font-variant-numeric:tabular-nums}
     figure{margin:0}
     figcaption{color:var(--muted);font-size:12px;margin-top:10px}
     .meta-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -573,8 +593,10 @@ def render_market_report_html(
 
     parts.append('<section class="cover" aria-labelledby="report-title"><div class="wrap cover-grid"><div>')
     parts.append('<p class="eyebrow">JOB SUPERVISOR · MARKET REPORT</p>')
-    parts.append('<h1 id="report-title">样本池岗位需求与个人差距报告'
-                 '<span>岗位标签需求、共现组合与画像证据分布</span></h1>')
+    parts.append('<h1 id="report-title">'
+                 '<span class="title-line">样本池岗位需求与</span>'
+                 '<span class="title-line">个人差距报告</span>'
+                 '<span class="subtitle">岗位标签需求、共现组合与画像证据分布</span></h1>')
     parts.append(f'<p class="deck">覆盖 {_html(display["tag_count"])} 个标签、'
                  f'{_html(display["pair_count"])} 组共同出现组合；语料使用 {_html(brief["meta"]["jobs_used"])} 个岗位。</p>')
     parts.append('<ul class="cover-meta">')
@@ -721,14 +743,16 @@ def render_market_report_html(
     for values, title in ((seniority_values, "级别"), (domain_values, "领域")):
         if not values:
             continue
-        compact = [(name, count) for name, count in values if count != 1]
+        compact = [(name, count) for name, count in values if count > 1]
         singleton = [(name, count) for name, count in values if count == 1]
+        fold_singletons = bool(compact) and len(singleton) >= _SINGLETON_FOLD_THRESHOLD
         parts.append(f'<div class="panel"><h3 class="panel-title">{_html(title)}</h3>')
-        if compact:
-            parts.append(_html_table((title, "职位数"), compact))
-        if singleton:
+        if fold_singletons:
+            parts.append(_count_list(compact))
             parts.append(f'<details><summary>查看仅出现 1 次的{_html(title)}</summary>'
-                         + _html_table((title, "职位数"), singleton) + "</details>")
+                         + _count_list(singleton) + "</details>")
+        else:
+            parts.append(_count_list(values))
         parts.append("</div>")
     parts.append("</div></section>")
 
