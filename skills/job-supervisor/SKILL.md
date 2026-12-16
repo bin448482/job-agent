@@ -37,7 +37,7 @@ python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profil
 页面默认不由 CLI 调模型，而是交给当前 agent 生成（`--html-style agent`）：
 
 1. 运行 `python -m cli market analyze ...`，读取 stdout 的 `html_brief`（统计摘要路径）与 `html_target`（待写页面路径）。
-2. 按 `llm/prompts/market_html/system.md` 的设计规则生成页面并写入 `html_target`：只做呈现，数字与标签原样使用，九个二级标题逐字一致，不引入脚本、外链或外部字体。
+2. 读取 `html_brief` 中的原字段及 `glossary`、`display`、`pair_insights`、`priority_pair_links`，按 `llm/prompts/market_html/system.md` 的固定设计系统生成页面并写入 `html_target`。数字、标签标识、优先级、action 和 limitations 遵守提示词事实边界；标签中文名称与解释只取 glossary。第 2 节必须先总述最常见组合，再用最多三张文字洞察卡解释岗位数、原始组合、中文释义、同一岗位共同出现关系和通用准备建议；有优先级关联时加入精确组合提示，其余组合折叠。不得以原始组合表格作为首屏或唯一内容。页面保留九个二级标题，不引入脚本、外链或外部字体。
 3. 运行 `python -m cli market html-verify --brief <html_brief> --html <html_target>`；`status=ok` 才算完成。
 4. 返回 `invalid` 时按 `reason` 修一次（如 `html_missing_section` 补标题、`html_missing_fact` 补数字）；仍不通过就改跑 `market analyze --html-style default` 用程序模板，并在对话中说明原因。
 5. 用户明确要求由 CLI 调模型时用 `--html-style model`；`--html-style default` 直接用程序模板、不产生摘要。

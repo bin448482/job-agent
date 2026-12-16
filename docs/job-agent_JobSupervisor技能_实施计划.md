@@ -7,7 +7,7 @@
 - 审核重点：**程序（确定性）与 LLM（语义）的处理边界**。
 - 本文不读取真实画像、真实业务库或真实聊天；不调用真实模型；不操作设备。
 - 本文中的岗位、候选人、技能和数字示例均为虚构。
-- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；市场报告同时输出同源 HTML，默认由模型按统计摘要设计整页（`--html-style model`，经程序校验，失败回退程序内联 SVG 模板；`--html-style default` 直接用程序模板），单 JD 模式仍只输出 Markdown；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
+- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；市场报告同时输出同源 HTML，默认 `--html-style agent` 由当前 agent 按统计摘要生成并经 CLI 校验，仍失败时 skill 可转用程序内联 SVG 模板；显式 `--html-style model` 由 CLI 调模型，`--html-style default` 直接用程序模板。单 JD 模式仍只输出 Markdown；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
 - JD 抽取缓存与画像映射缓存分别由 `--refresh-extractions`、`--refresh-profile-map` 控制；映射成功后立即原子写入 `data/market/cache/profile_tags.jsonl`，失败不覆盖旧缓存。画像映射对无效结果和可恢复 LLM 请求错误最多重试一次；薪资统计仍未启用，趋势仍受自然月与样本门槛限制。
 - 市场评测入口为 `evals/market/run_eval.py`，摘要写入忽略的 `data/evals/market/<UTC>/`；离线验证 `python evals/market/validate_offline.py` 使用 fake transport，不读 `.env`、网络或真实数据。硬门槛为 schema、引用、fact_id 与 forbidden 标签，软门槛为抽取/画像 precision-recall、类型/强度、unmapped 和 P0/P1 F1，默认三轮至少两轮通过。真实 LLM runner 未在本任务执行。
 - Job Supervisor skill 指令案例位于 `evals/skills/job-supervisor/cases.json`，共 11 例；验证命令 `python evals/skills/validate_offline.py --skill job-supervisor`。案例仅包含合成输入及可稳定判断的行为约束。
@@ -746,7 +746,7 @@ python scripts/sync_skills.py list
 - **模型只做视觉**：`llm/market_html.py: generate_market_html()` 通过 `client.request_text(stream=True)` 调用，提示词 `prompts/market_html/system.md`（`market_html_v1_20261213_1`）要求只输出单文件 HTML、禁止脚本/外链/外部字体、九个二级标题逐字一致、数字与标签原样使用。
 - **流式原因**：实测非流式整页生成（约 22.8 KB）需要约 146 秒，首字节约 2.7 秒；普通请求在约 100 秒内没有响应字节会被中转代理以 HTTP 524 终止（实测两次 524）。改为 SSE 增量返回后同一请求稳定成功，因此 `request_text` 增加流式模式：4 MiB 原始上限、160 KiB 正文上限、只拼接 `delta.content`。
 - **程序校验后才采用**：`market/report.py: verify_model_html()` 检查 `<!DOCTYPE html>` 形状、禁用标签、外链/`@import`/远程 `url()`、标签闭合、九个必需标题，以及摘要中的计数、标签名、组合、优先级是否原样出现；返回 `html_empty`/`html_not_document`/`html_forbidden_tag`/`html_external_resource`/`html_unbalanced`/`html_missing_section`/`html_missing_fact`/`html_too_large` 等稳定原因码。
-- **回退与开关**：默认 `--html-style model`；调用失败或校验不通过时写入程序内联 SVG 模板，stdout 用 `html_style=fallback`、`html_style_error=<原因码>` 披露，报告本身仍成功。`--html-style default` 完全不调用模型。单 JD 模式仍只输出 Markdown。
+- **当时的回退与开关（历史配置，已由 18.2 替代）**：该阶段使用 `--html-style model`；调用失败或校验不通过时写入程序内联 SVG 模板，stdout 用 `html_style=fallback`、`html_style_error=<原因码>` 披露，报告本身仍成功。`--html-style default` 完全不调用模型。单 JD 模式仍只输出 Markdown。
 - **残余风险（未解决）**：校验只能证明“必需数字与标签存在”，不能阻止模型额外添加一个自造数字、改写措辞或做出不准确的视觉暗示；也没有缓存与重试，每次分析新增一次约 2–2.5 分钟的模型调用。若发现页面出现摘要之外的数据，应按错误处理并改回 `--html-style default`。
 - **验证**：`tests/test_market/test_report.py` 新增摘要结构、完整页面通过、缺节/缺数字/脚本/外链/未闭合拒绝共 3 个方法；`tests/test_market/test_cli_market.py` 新增 `--html-style default` 与模型输出不合格回退 2 个方法，并扩展成功用例断言 `html_style`/`html_style_error`。全量 `python -m unittest discover -s tests -q` 663 个测试通过（1 个既有 skip）。真实岗位库重跑得到 `html_style=model`，并用浏览器逐节核对页面；未读取额外真实数据、未调用设备。
 
@@ -756,7 +756,7 @@ python scripts/sync_skills.py list
 
 - **结论先行**：页面骨架改为“报头（样本量/KPI）→ 结论卡（P0 缺口 + 怎么用这份报告）→ 目录 → 九节 → 页脚”，让 P0 在第一屏可见，不再让 20 多行 P2 明细淹没重点。
 - **承认样本片面性**：强制在报头显著给出样本量、时间跨度与平台，措辞限定为“本批样本”，页脚原样保留 `limitations`；不允许写成市场普遍规律。
-- **版式交给模型**：提示词不再规定具体栅格与配色，只给可读性下限（正文 ≥13px、表格 ≥12.5px、行高 1.6+、饱和色 ≤3 种、只保留两处强视觉、一屏 ≤2 个视觉重心）、表格与图表的基本规则（去竖线、数字右对齐等宽、条形图 0 基线且条端直接标注、图表注注明分母）、`<details>` 折叠长明细与打印样式；栅格、标题处理与色彩系统由模型按内容自行决定。
+- **当时的版式策略（已由 2026-12-16 记录取代）**：提示词不再规定具体栅格与配色，只给可读性下限（正文 ≥13px、表格 ≥12.5px、行高 1.6+、饱和色 ≤3 种、只保留两处强视觉、一屏 ≤2 个视觉重心）、表格与图表的基本规则（去竖线、数字右对齐等宽、条形图 0 基线且条端直接标注、图表注注明分母）、`<details>` 折叠长明细与打印样式；栅格、标题处理与色彩系统由模型按内容自行决定。
 - **密度控制**：允许用 `<details>` 折叠超过 12 行的次要清单（P2、全量标签表、只出现 1 次的领域），`<summary>` 必须写明条数；所有条目与数字仍保留在页面源码中，`verify_model_html()` 的摘要事实校验不变。
 - **反模式清单**：emoji、图标字体、渐变、卡片套卡片、超大字替代层级、横向滚动、正文小于 12px、出现摘要外数字或翻译后的标签名。
 - **术语中文化**：枚举值按中文呈现（high/medium/low → 需求高/中/低，none/partial/strong → 证据缺失/部分/强），正文不出现 JSON 键名；标签名与 P0/P1/P2 仍按原样保留。2×2 视图要求用 3×3 网格实现（左上角留空、行列标题与四象限各就各位、四格等宽等高），空值统一写“无”而不是 `[]`，警示色只用于“需求高 × 证据缺失”格与 P0 条目；这两条分别修复首版象限错列、次版整行染警示色的问题。
@@ -772,3 +772,13 @@ python scripts/sync_skills.py list
 - **保留两条旧路径**：`--html-style model` 仍由 CLI 流式调用模型并在失败时回退程序模板（`html_style=fallback`、`html_style_error`）；`--html-style default` 直接用程序内联 SVG 模板。单 JD 模式仍只写 Markdown。
 - **skill 流程**：`skills/job-supervisor/SKILL.md` 增加“生成 HTML 页面”步骤——读 `html_brief` → 按 `llm/prompts/market_html/system.md` 写入 `html_target` → 运行 `html-verify`，`invalid` 时按原因码修一次，仍失败改跑 `--html-style default` 并说明原因。设计规则仍只有提示词这一份来源。
 - **验证**：`tests/test_market` 新增 agent 模式（断言零页面调用、`report_html` 为 null、摘要与目标路径、页面未落盘）与 `html-verify` 通过/缺章节拒绝两个方法，52 个测试通过；`--help` 不读取 `.env`。真实页面尚未用该流程重跑，未调用设备。
+
+### 18.3 摘要展示契约与固定叙事（2026-12-16）
+
+本轮针对页面出现原始结构与枚举、组合缺少可读解释的问题，更新 HTML 提示词和 `job-supervisor` skill 流程。默认模式依据 `cli/commands/market.py` 的 `agent` 默认值及 skill 当前合同；不调整 CLI、摘要生成器或校验器。
+
+- 摘要原字段保持不变，并约定消费 `glossary`（标签中文名称与提示）、`display`（展示文本与计数）、`pair_insights`（组合洞察）及 `priority_pair_links`（优先级与组合关联）。提示词限定标签解释只使用 glossary，时间、平台、映射来源和趋势原因使用 display；禁止原始 Python dict/list、JSON 键名、未解释英文枚举和自造统计。
+- HTML 提示词采用固定内联设计系统、中文排版 tokens、响应式与打印规则；保留九节和校验器需要的原始事实文本。第 2 节改为“总述最常见组合 → 最多三组文字洞察卡 → 有关联时的优先补强提示 → 其余组合折叠”，明确禁止首屏原始组合表或只有组合/岗位数列表，并限制建议为通用准备建议。
+- 第 5 节明确要求完整 3×3 四象限矩阵，左上留空、列行标题与四格齐全等尺寸，P0 红色用途受限。自检清单覆盖九节、glossary/display、组合叙事、禁用结构与窄屏/打印。
+- `SKILL.md` 保持默认 `--html-style agent`，明确从 brief 读取新字段、按提示词生成、运行 `market html-verify`；invalid 按 reason 修一次，仍失败转程序模板并说明。三处 skill 与自动索引通过 `python scripts/sync_skills.py sync` 同步。
+- 本轮未读取 `.env`、`data/` 下真实资料，未调用 LLM、设备或业务网络请求；验证与全量 unittest 结果记录在本次任务交付中。
