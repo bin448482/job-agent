@@ -27,6 +27,7 @@
 - docs/BOSS直聘_自动工作编排_设计说明.md：`auto plan` 调度建议与 `auto run` 执行边界。
 - docs/BOSS直聘_聊天顶部入口工作流_实施计划.md：当前会话的发简历、交换联系方式和取消预览操作。
 - docs/job-agent_画像初始化与增量补充_设计说明.md：资料导入、事实确认、增量补充和简历 HTML。
+- docs/job-agent_黄金测试集与话术定制_使用说明.md：新用户画像话术定制、HR 回复修正闭环、黄金集入口与复验边界。
 - docs/job-agent_JobSupervisor技能_实施计划.md：岗位样本池分析、个人差距报告及输入输出边界。
 - docs/job-agent_回放语料库_实施计划.md：本机语料、离线回放门禁及验证边界。
 - docs/Skill管理与Agent配置指南.md：skill 入口、同步副本和维护流程。
