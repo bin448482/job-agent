@@ -113,7 +113,7 @@ def _plan_command(args: argparse.Namespace) -> int:
     db_path = Path(getattr(args, "db", None) or settings.db_path)
     try:
         conn = _readonly_conn(db_path)
-    except (FileNotFoundError, OSError):
+    except (FileNotFoundError, OSError, sqlite3.Error):
         return _error("db_unavailable")
     try:
         state = state_from_records(
