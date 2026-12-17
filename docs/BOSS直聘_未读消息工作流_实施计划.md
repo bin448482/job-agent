@@ -37,6 +37,37 @@ flowchart TD
     RESTORE --> END[输出审计结果]
 ```
 
+## 并行设计说明（新增图，原流程图保留）
+
+```mermaid
+flowchart TD
+    F_START[进入筛选] --> F_MODE{视觉模式}
+    F_MODE -->|always| F_ALWAYS[准备筛选审核]
+    F_MODE -->|非 always| F_SERIAL[串行应用筛选并读取列表]
+    F_ALWAYS -->|并行| F_REVIEW[后台只读筛选审核]
+    F_ALWAYS -->|并行| F_LIST[主线程读取列表]
+    F_REVIEW --> F_JOIN{筛选汇合 等待两支}
+    F_LIST --> F_JOIN
+    F_SERIAL --> F_JOIN
+    F_JOIN --> F_SCAN[扫描列表]
+    F_SCAN --> CAP[采集完成]
+    CAP -->|并行| C_CTX[上下文审核]
+    CAP -->|并行| C_INTENT[HR 意图推理]
+    CAP -->|并行| C_TOP[顶部入口联合审核]
+    C_CTX --> C_JOIN{采集合流 等待三支}
+    C_INTENT --> C_JOIN
+    C_TOP --> C_JOIN
+    C_JOIN --> PERSIST[串行持久化与统一处置]
+    PERSIST --> NEXT[继续后续流程]
+```
+
+- 筛选为 `always` 时，后台筛选审核与主线程列表读取并行，二者汇合后才进入扫描；其他模式沿原串行路径汇入同一汇合点。
+- 采集完成后，上下文审核、HR 意图推理和顶部入口联合审核三条只读分支并行扇出，汇合节点等待三支全部结束，再进入串行持久化。
+- 采集后的三条只读分支不碰设备、业务库、计数或证据序号，只写各自的私有结果。
+- 分支异常收敛为私有 `error`、`invalid` 或 `pause`；汇合后的串行节点统一审计和处置，顶部审核证据不足则 `deferred` 给串行重采，不因并行缺证据直接暂停。
+- 汇合是硬同步，必须等全部分支结束；并行只发生在 `always` 筛选审核路径和采集后的三条只读分支，fallback 等路径仍串行。
+- 本图是原流程图的放大说明，补充执行关系，不改变原流程合同。
+
 跨会话可复用刚读列表和打开视口以减少重复读取；副作用 unknown 不重放，页面、身份或证据不可用时暂停。
 
 ```powershell
