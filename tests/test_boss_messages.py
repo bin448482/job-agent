@@ -1235,6 +1235,40 @@ class BossMessagesTests(unittest.TestCase):
 
         self.assertEqual([call for call in device.calls if call[0] == "swipe"], [])
 
+    def test_scroll_small_swipe_fraction_centers_and_shortens_gesture(self) -> None:
+        """swipe_fraction 以屏幕中心对称缩短手势跨度；默认仍保留既有 25%–75%。"""
+
+        first = _messages_xml()
+        second = first.replace('text="张三"', 'text="李四"', 1)
+        before = messages._list_page(PageState(PageKind.MESSAGES), first)
+        with device_context(_FakeDevice, [second], name='b3-scroll-fraction') as (trace, device):
+            result = _actions(device).scroll_conversations(
+                "up", timeout_s=2.0, before=before, swipe_fraction=0.25,
+            )
+        swipe = next(call for call in device.calls if call[0] == "swipe")
+        self.assertEqual(swipe[1], 540)
+        self.assertEqual(swipe[2], 900)
+        self.assertEqual(swipe[3], 540)
+        self.assertEqual(swipe[4], 1500)
+        self.assertTrue(result.changed)
+
+        with device_context(_FakeDevice, [second], name='b3-scroll-default-fraction') as (trace, device):
+            _actions(device).scroll_conversations("up", timeout_s=2.0, before=before)
+        default_swipe = next(call for call in device.calls if call[0] == "swipe")
+        self.assertEqual((default_swipe[2], default_swipe[4]), (600, 1800))
+
+    def test_scroll_rejects_invalid_swipe_fraction_before_any_gesture(self) -> None:
+        """swipe_fraction 只接受 0.1 到 0.5 的数值，非法值在任何手势前被拒绝。"""
+
+        with device_context(_FakeDevice, [_messages_xml()], name='b3-scroll-fraction-invalid') as (trace, device):
+            actions = _actions(device)
+            for value in (0.05, 0.6, True, 0.25j, "0.25", float("nan")):
+                with self.subTest(swipe_fraction=value):
+                    with self.assertRaises(ValueError):
+                        actions.scroll_conversations("up", timeout_s=2.0, swipe_fraction=value)
+
+        self.assertEqual([call for call in device.calls if call[0] == "swipe"], [])
+
     def test_duplicate_identity_is_ambiguous_without_collapsing_rows(self) -> None:
         """重复可见联系人保留两行并标记歧义，不能只按文本点击。"""
 
@@ -2099,7 +2133,7 @@ class BossMessagesTests(unittest.TestCase):
             called: list[tuple[str, str]] = []
             patches = []
             for module, name, _ in methods:
-                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, include_screenshot=True, listing=None, _name=name):
+                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, swipe_fraction=None, include_screenshot=True, listing=None, _name=name):
                     """记录薄 facade 传递的绑定对象、总截止时间和操作 ID。"""
 
                     self.assertIs(owner, actions)
@@ -2109,6 +2143,7 @@ class BossMessagesTests(unittest.TestCase):
                     self.assertTrue(include_screenshot)
                     if _name == "scroll_conversations":
                         self.assertEqual(swipe_count, 1)
+                        self.assertIsNone(swipe_fraction)
                     self.assertGreater(deadline, 0)
                     called.append((_name, operation_id))
                     return result

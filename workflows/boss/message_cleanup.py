@@ -38,6 +38,9 @@ _BUDGET_TIMEOUT_TOLERANCE_S = 0.05
 
 # 快速归位最旧端时每批连续手势次数（B3 允许上限），批次之间只读一次最终视口。
 _SEEK_OLDEST_SWIPES_PER_BATCH = 4
+# 跨屏连续性遍历的小步手势跨度（占屏幕高度比例）；相较默认整屏跨度保留
+# 相邻视口重叠，避免正常滚动被误判为 viewport_gap，实际滚动量需实机校准。
+_CONTINUITY_SWIPE_FRACTION = 0.25
 
 _EXACT_TIME_RE = re.compile(r"(?P<hour>\d{1,2}):(?P<minute>\d{2})")
 _RELATIVE_TIME_RE = re.compile(
@@ -496,17 +499,23 @@ def _scroll_viewport(
     direction: str,
     deadline: float,
     swipe_count: int = 1,
+    swipe_fraction: float | None = None,
 ) -> _ScrollStep | None:
     """用剩余总预算滚动并读取结果；预算耗尽返回 None，其余动作异常继续抛出。
 
-    单次调用只使用剩余预算，批量归位透传既有手势上限。未移动与显式边界分别
+    单次调用只使用剩余预算，批量归位透传既有手势上限；跨屏连续性遍历传
+    ``swipe_fraction`` 使用较小步长保留相邻视口重叠。未移动与显式边界分别
     记录，避免把手势未生效当成到顶/到底；筛选校验和断档处理仍由各阶段决定。
     """
 
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None
-    kwargs = {"swipe_count": swipe_count} if swipe_count != 1 else {}
+    kwargs: dict[str, Any] = {}
+    if swipe_count != 1:
+        kwargs["swipe_count"] = swipe_count
+    if swipe_fraction is not None:
+        kwargs["swipe_fraction"] = swipe_fraction
     try:
         following = actions.scroll_conversations(
             direction, timeout_s=remaining, before=current, **kwargs,
@@ -592,7 +601,10 @@ def _scroll_to_bottom(
 
     gap = False
     while current.bottom_reached is not True:
-        step = _scroll_viewport(actions, current, direction="down", deadline=deadline)
+        step = _scroll_viewport(
+            actions, current, direction="down", deadline=deadline,
+            swipe_fraction=_CONTINUITY_SWIPE_FRACTION,
+        )
         if step is None:
             return current, False, gap, False, True
         following = step.page
@@ -1106,7 +1118,10 @@ def _delete_by_screen(
             # 本屏已处理且无候选、又显式到达最新端：单遍遍历完整（范围仍限于
             # BOSS 当前约 30 天可见历史）。
             return True, "complete"
-        step = _scroll_viewport(actions, current, direction="up", deadline=deadline)
+        step = _scroll_viewport(
+            actions, current, direction="up", deadline=deadline,
+            swipe_fraction=_CONTINUITY_SWIPE_FRACTION,
+        )
         if step is None:
             return False, "budget_exhausted"
         following = step.page

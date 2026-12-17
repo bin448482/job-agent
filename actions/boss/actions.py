@@ -416,24 +416,36 @@ class BossActions:
         timeout_s: float,
         before: ListPage[ConversationSummary] | None = None,
         swipe_count: int = 1,
+        swipe_fraction: float | None = None,
     ) -> ListPage[ConversationSummary]:
         """按内容方向滚动会话列表并读取最终视口。
 
         ``before`` 可选传入刚消费的当前视口，跳过滚动前的重复读取；不传时行为不变。
         ``swipe_count`` 为 1 到 4 的有界批量手势次数（默认 1）：手势连续执行后
-        只读取一个最终视口，供快速归位列表最旧端。
+        只读取一个最终视口，供快速归位列表最旧端。``swipe_fraction`` 为 0.1–0.5
+        的可选手势跨度比例，供清理跨屏连续性遍历保留相邻视口重叠；不传保持既有
+        25%–75% 手势跨度。
         """
 
         if type(swipe_count) is not int or not 1 <= swipe_count <= 4:
             raise ValueError("swipe_count must be an integer between 1 and 4")
+        if swipe_fraction is not None and (
+            isinstance(swipe_fraction, bool)
+            or not isinstance(swipe_fraction, (int, float))
+            or not 0.1 <= swipe_fraction <= 0.5
+        ):
+            raise ValueError("swipe_fraction must be between 0.1 and 0.5")
+        parameters: dict[str, Any] = {"direction": direction, "swipe_count": swipe_count}
+        if swipe_fraction is not None:
+            parameters["swipe_fraction"] = swipe_fraction
         return self._run_action(
             "scroll_conversations",
             timeout_s,
             lambda deadline, operation_id: messages.scroll_conversations(
                 self, direction, deadline=deadline, operation_id=operation_id,
-                before=before, swipe_count=swipe_count,
+                before=before, swipe_count=swipe_count, swipe_fraction=swipe_fraction,
             ),
-            parameters={"direction": direction, "swipe_count": swipe_count},
+            parameters=parameters,
         )
 
     def open_conversation(

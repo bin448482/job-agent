@@ -36,6 +36,7 @@ from workflows.boss.message_cleanup import (
     cleanup_identity,
     is_cleanup_eligible,
     parse_conversation_time,
+    run_message_cleanup,
     run_message_cleanup_delete,
 )
 
@@ -647,6 +648,29 @@ class TestMessageCleanupWorkflow(unittest.TestCase):
                     expected,
                 )
 
+    def test_dry_run_down_scan_uses_small_step_while_top_seek_keeps_default(self):
+        """dry-run 顶部归位保持默认手势，向下连续性扫描使用小步比例。"""
+
+        recent = self._summary(timestamp="2026/11/30", unread=False)
+        actions = _FakeCleanupActions(
+            reads=[_list([recent], active=False, source="unfiltered", top=False, bottom=False)],
+            scrolls=[
+                _list([recent], active=False, source="unfiltered", top=True, bottom=False),
+                _list([recent], active=False, source="unfiltered", top=True, bottom=True, overlap=True),
+            ],
+        )
+
+        result = run_message_cleanup(
+            actions, deletion_days=7, dry_run=True,
+            operation_id="op-cleanup-dry", timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["scan_complete"])
+        self.assertEqual(result["scan_reason"], "complete")
+        self.assertEqual(actions.scroll_calls, ["up", "down"])
+        self.assertEqual(actions.swipe_fractions, [None, 0.25])
+
 
 class TestMessageCleanupCommand(unittest.TestCase):
     """消息清理 dry-run、参数隔离和未校准删除边界测试。"""
@@ -905,6 +929,7 @@ class _FakeCleanupActions:
         self.restore_calls = []
         self.scroll_calls = []
         self.swipe_counts = []
+        self.swipe_fractions = []
         self.call_order = []
         self.device = SimpleNamespace(trace=SimpleNamespace(trace_id="synthetic-trace"))
 
@@ -936,11 +961,13 @@ class _FakeCleanupActions:
             [], active=True, source="read",
         )
 
-    def scroll_conversations(self, direction, *, timeout_s, before=None, swipe_count=1):
+    def scroll_conversations(self, direction, *, timeout_s, before=None, swipe_count=1,
+                             swipe_fraction=None):
         """按滚动队列返回新视口；队列耗尽后重复最后一页并剔除已删除会话。"""
 
         self.scroll_calls.append(direction)
         self.swipe_counts.append(swipe_count)
+        self.swipe_fractions.append(swipe_fraction)
         self.call_order.append(f"scroll_{direction}")
         if self._on_scroll is not None:
             self._on_scroll(direction)
@@ -1217,6 +1244,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertNotIn("restore_conversation_filter", actions.call_order)
         self.assertEqual(actions.scroll_calls, ["down", "down", "up"])
         self.assertEqual(actions.swipe_counts, [4, 4, 1])
+        self.assertEqual(actions.swipe_fractions, [None, None, 0.25])
         self.assertEqual(
             [ref.contact for ref in actions.delete_calls],
             ["c-old-unread", "c-old-read", "c-mid"],
@@ -1283,6 +1311,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["deleted"], 1)
         self.assertEqual(actions.scroll_calls, ["up"])
         self.assertEqual(actions.swipe_counts, [1])
+        self.assertEqual(actions.swipe_fractions, [0.25])
         self.assertEqual(actions.delete_calls[0].contact, "c-old")
 
     def test_no_candidate_reaches_newest_top_and_completes(self):
@@ -1311,6 +1340,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(result["deleted"], 0)
         self.assertEqual(result["scan_reason"], "complete")
         self.assertEqual(actions.scroll_calls, ["up"])
+        self.assertEqual(actions.swipe_fractions, [0.25])
 
     def test_up_no_progress_without_top_marker_reports_top_not_verified(self):
         """向较新方向（up）滚不动又无显式顶部标记时报 top_not_verified，已删计数保留。"""
@@ -1334,6 +1364,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
 
         self.assertNotIn("down", actions.scroll_calls)
         self.assertEqual(actions.scroll_calls, ["up"])
+        self.assertEqual(actions.swipe_fractions, [0.25])
         self.assertEqual(result["deleted"], 1)
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["reason"], "top_not_verified")
@@ -1684,6 +1715,7 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertFalse(result["scan_complete"])
         self.assertEqual(result["deleted"], 0)
         self.assertEqual(actions.delete_calls, [])
+        self.assertEqual(actions.swipe_fractions, [0.25])
 
     def test_audit_failure_before_delete_stops_without_authority(self):
         """审计预留失败时不派发删除并停止整批。"""

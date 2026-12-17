@@ -1296,19 +1296,36 @@ def _swipe(
     direction: str,
     deadline: float,
     operation_id: str,
+    swipe_fraction: float | None = None,
 ) -> None:
-    """按内容方向滚动：down 浏览下方内容（手势上滑），up 浏览上方内容。"""
+    """按内容方向滚动：down 浏览下方内容（手势上滑），up 浏览上方内容。
+
+    ``swipe_fraction`` 为可选手势纵向跨度占屏幕高度比例（0.1–0.5），以屏幕
+    中心对称缩放；未指定时保持既有 25%–75% 跨度。清理跨屏连续性遍历用更小
+    跨度以保留相邻视口重叠，既有调用默认行为不变。
+    """
 
     if direction not in {"up", "down"}:
         raise ValueError("direction must be up or down")
+    if swipe_fraction is not None and (
+        isinstance(swipe_fraction, bool)
+        or not isinstance(swipe_fraction, (int, float))
+        or not 0.1 <= swipe_fraction <= 0.5
+    ):
+        raise ValueError("swipe_fraction must be between 0.1 and 0.5")
     try:
         size = actions.device.get_screen_size(
             timeout_s=_remaining(actions, deadline, operation_id, page),
             parent_operation_id=operation_id,
         )
         x = size.width // 2
-        top = max(1, int(size.height * 0.25))
-        bottom = max(top + 1, int(size.height * 0.75))
+        if swipe_fraction is None:
+            top = max(1, int(size.height * 0.25))
+            bottom = max(top + 1, int(size.height * 0.75))
+        else:
+            span = max(1, int(size.height * swipe_fraction))
+            top = max(1, (size.height - span) // 2)
+            bottom = min(size.height - 1, max(top + 1, top + span))
         # 内容向下/后续：手指上滑；内容向上/较早：手指下滑。
         y1, y2 = (bottom, top) if direction == "down" else (top, bottom)
         actions.device.swipe(
@@ -1328,21 +1345,29 @@ def scroll_conversations(
     operation_id: str,
     before: ListPage[ConversationSummary] | None = None,
     swipe_count: int = 1,
+    swipe_fraction: float | None = None,
 ) -> ListPage[ConversationSummary]:
     """按内容方向滚动会话列表并读取最终视口；down 表示浏览下方（较新）内容。
 
     ``swipe_count`` 必须为 1 到 4 的整数（默认 1，保持既有单次滚动行为）：
     连续执行该次数的手势后只读取一个最终视口，不逐次读取中间视口，供清理
-    批次快速归位最旧端时有界批量上滑。传入 ``before``（刚消费的当前视口）时
-    跳过滚动前的重新读取，直接用其计算 changed/overlap/filter_source；调用方
-    须保证 ``before`` 的 filter_source 与 filter_active 仍与当前屏幕一致。
-    未传时行为与现行完全一致（先重新读取）。
+    批次快速归位最旧端时有界批量上滑。``swipe_fraction`` 为 0.1–0.5 的手势
+    跨度比例，用于清理跨屏连续性遍历的小步滚动；未传保持既有 25%–75% 手势。
+    传入 ``before``（刚消费的当前视口）时跳过滚动前的重新读取，直接用其计算
+    changed/overlap/filter_source；调用方须保证 ``before`` 的 filter_source 与
+    filter_active 仍与当前屏幕一致。未传时行为与现行完全一致（先重新读取）。
     """
 
     if direction not in {"up", "down"}:
         raise ValueError("direction must be up or down")
     if type(swipe_count) is not int or not 1 <= swipe_count <= 4:
         raise ValueError("swipe_count must be an integer between 1 and 4")
+    if swipe_fraction is not None and (
+        isinstance(swipe_fraction, bool)
+        or not isinstance(swipe_fraction, (int, float))
+        or not 0.1 <= swipe_fraction <= 0.5
+    ):
+        raise ValueError("swipe_fraction must be between 0.1 and 0.5")
     if before is None:
         before = _read_list_snapshot(
             actions, deadline, operation_id,
@@ -1351,7 +1376,10 @@ def scroll_conversations(
     page = before.page
     assert page is not None
     for _ in range(swipe_count):
-        _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
+        _swipe(
+            actions, page, direction=direction, deadline=deadline,
+            operation_id=operation_id, swipe_fraction=swipe_fraction,
+        )
     try:
         new_page, xml = _read_page(actions, deadline, operation_id)
     except BossActionError as error:
