@@ -15,6 +15,7 @@ job-agent 将设备操作、业务动作和工作流组合成可审计的命令�
   <a href="#快速开始">快速开始</a> ·
   <a href="#当前能力">当前能力</a> ·
   <a href="#消息-inbox">消息 Inbox</a> ·
+  <a href="#岗位市场分析">岗位市场分析</a> ·
   <a href="#环境检查与测试">环境检查与测试</a> ·
   <a href="#回放语料库离线回归">回放语料库</a> ·
   <a href="#项目文档">项目文档</a> ·
@@ -253,6 +254,23 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 设计与实现记录见[画像初始化与增量补充设计说明](docs/job-agent_画像初始化与增量补充_设计说明.md)。
 
 </details>
+
+## 岗位市场分析
+
+Job Supervisor 只读分析已采集的岗位样本池与本机已确认画像：统计标签需求分布、共同出现组合和时间变化，再按画像证据强度生成差距矩阵、优先补强项与简历调整方向。统计、缺口矩阵、优先级和报告数字由程序确定性计算；模型只处理受限的 JD 标签抽取、画像标签映射或显式选择的页面生成。抽取失败的岗位不计入标签出现次数，但仍保留在样本分母并披露失败数与错误码；报告只反映已采集样本，不代表全市场。
+
+<p align="center">
+  <img src="docs/assets/readme/market-report.png" alt="Job Supervisor 岗位市场报告页首屏（虚构样本演示）" width="900" />
+</p>
+<p align="center"><sub>市场报告页首屏（虚构样本演示）：封面显示样本规模、抽取成功/失败与出现最多的标签；默认 HTML 由程序模板确定性生成（`--html-style default`），不调用模型生成页面，同时输出 Markdown 报告。</sub></p>
+
+运行入口（默认数据库与画像路径来自本机配置，结果写入被忽略的 `data/reports/`）：
+
+```powershell
+python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profile llm/profile/profile.local.json
+```
+
+可选 `--db`、`--platform boss|liepin`、`--until`、`--location-contains`、`--max-jobs`、`--out`；JD 标签抽取和画像映射使用独立缓存，`--refresh-extractions` 与 `--refresh-profile-map` 可分别刷新。详细合同见[Job Supervisor 技能实施计划](docs/job-agent_JobSupervisor技能_实施计划.md)。
 
 ## 环境检查与测试
 
