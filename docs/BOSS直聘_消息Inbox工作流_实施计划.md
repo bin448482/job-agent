@@ -2,6 +2,25 @@
 
 Inbox 将最近一次未读同步得到的会话和待办保存在本机 SQLite 中。它是本地快照，不代表手机当前未读状态。
 
+```mermaid
+flowchart TD
+    SYNC[未读工作流产生本地会话与待办] --> STORE[(SQLite 本地快照)]
+    STORE --> LIST[list 查看清单]
+    STORE --> SHOW[show 查看正文]
+    STORE --> VERIFY[verify 只读设备核对]
+    VERIFY -->|证据不足| PENDING[待办保持 pending]
+    VERIFY -->|证据充分| CHECKED[记录核对结果]
+    STORE --> REPLY[reply 重新核对目标并单次发送]
+    REPLY -->|unknown| UNKNOWN[保留审计，不重发]
+    REPLY -->|成功| ANSWERED[更新对应待办状态]
+    STORE --> DISMISS[dismiss 关闭指定待办]
+    STORE --> SUPPLEMENT[supplement 导出待补充问题]
+    SUPPLEMENT --> PROFILE[仅回写已确认的本地画像事实]
+    STORE -. pending 待办保护 .-> CLEANUP[清理跳过受保护会话]
+```
+
+`supplement` 只补充本地画像事实；它不会发送消息或自动关闭待办。
+
 ```powershell
 python -m cli inbox list --needs-review --format json
 python -m cli inbox show ITEM --format json

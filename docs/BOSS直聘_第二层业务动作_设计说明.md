@@ -2,6 +2,30 @@
 
 本文说明 `actions/boss/` 提供的设备业务动作及其边界。动作层读取和操作当前 BOSS 页面；工作流负责业务顺序、授权、持久化与恢复。命令行用户通常从 [工作流入口](BOSS直聘_新职位批次工作流_实施计划.md)、[未读消息](BOSS直聘_未读消息工作流_实施计划.md)、[聊天顶部入口](BOSS直聘_聊天顶部入口工作流_实施计划.md) 或[消息清理](BOSS直聘_消息清理工作流_实施计划.md)调用这些能力。
 
+```mermaid
+flowchart LR
+    CLI[命令行] --> WF[业务工作流]
+    WF --> BOSS[BossActions]
+    BOSS --> B0[B0 导航]
+    BOSS --> B1[B1 职位]
+    BOSS --> B2[B2 沟通发送]
+    BOSS --> B3[B3 会话读取]
+    BOSS --> B4[B4 会话删除]
+    BOSS --> TOP[聊天顶部入口]
+    B0 --> DEVICE[Android 设备原语]
+    B1 --> DEVICE
+    B2 --> DEVICE
+    B3 --> DEVICE
+    B4 --> DEVICE
+    TOP --> DEVICE
+    DEVICE --> APP[BOSS 应用]
+    WF --> DB[(本地业务库与审计)]
+    BOSS -. 配对证据与 trace 留在本机 .-> LOCAL[忽略目录]
+    BOSS -. unknown 交调用方处理 .-> WF
+```
+
+动作层负责按当前页面证据执行单项操作；业务顺序、授权、持久化和恢复由工作流负责。
+
 ## 动作范围
 
 - **B0 导航**：识别页面并进入职位或消息区域；页面来源、目标或弹窗无法确认时返回明确失败，不猜坐标。
