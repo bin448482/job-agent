@@ -19,6 +19,39 @@ flowchart TD
     STORE -. pending 待办保护 .-> CLEANUP[清理跳过受保护会话]
 ```
 
+## reconcile 并行说明（新增图，原流程图保留）
+
+`inbox reconcile --all` 只读核对并收敛 `unread_resume` 的 unknown；自动编排进入未读工作流前会先执行 `reconcile --all`。
+
+```mermaid
+flowchart TD
+    TARGETS[目标列表] --> CAPTURE_START[串行取证：逐条处理目标]
+    CAPTURE_START --> OPEN[打开当前会话]
+    OPEN --> SAVE[保存该会话 XML]
+    SAVE --> RETURN[返回会话列表]
+    RETURN --> NEXT{还有目标？}
+    NEXT -->|是：处理下一条| OPEN
+    NEXT -->|否：取证完成| CAPTURES[已保存的 XML 证据]
+    CAPTURES --> FANOUT[扇出分发：ThreadPoolExecutor 上限 4；每条证据进入一个判定任务]
+    FANOUT --> JUDGE_A[并行判定 A：只读已存 XML，不访问设备或数据库]
+    FANOUT --> JUDGE_B[并行判定 B：只读已存 XML，不访问设备或数据库]
+    FANOUT --> JUDGE_MORE[并行判定其余条目：只读已存 XML，不访问设备或数据库]
+    JUDGE_A --> JOIN[汇合保序：pool.map 保持输入顺序]
+    JUDGE_B --> JOIN
+    JUDGE_MORE --> JOIN
+    JOIN --> WRITE_START[串行写回：按输入顺序逐条处理]
+    WRITE_START --> WRITE[写回当前目标结果]
+    WRITE --> WRITE_NEXT{还有结果？}
+    WRITE_NEXT -->|是：处理下一条| WRITE
+    WRITE_NEXT -->|否：完成| DONE[批次完成]
+```
+
+- 设备取证在同一 serial 上逐条打开会话、保存 XML 并返回列表，之后才开始并行判定。
+- 并行阶段只按已保存 XML 做规则判断，不访问设备、数据库或 LLM。
+- 判定结果按输入顺序汇合，调用方再按该顺序逐条串行写回。
+- 单条判定异常会收敛为 `blocked`，不会阻止其它条目的判定。
+- `inbox verify --all` 是同一 serial 上逐会话串行核对；它不属于并行处理，与 reconcile 的 XML 并行判定阶段不同。
+
 `supplement` 只补充本地画像事实；它不会发送消息或自动关闭待办。
 
 ```powershell
