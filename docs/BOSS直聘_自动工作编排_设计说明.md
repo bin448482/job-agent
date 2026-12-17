@@ -26,7 +26,7 @@
 - `workflows/auto_scheduler.py`：纯策略 `plan_next(state)`，输入设备可用性、未读积压、职位额度/冷却、清理到期和停机原因，输出 `unread_messages | new_jobs | cleanup | idle`；`state_from_records` 只读七表计算当日额度、冷却剩余和清理到期。
 - `workflows/auto_supervisor.py`：循环 `run_supervisor(...)`，注入状态提供器和执行器；unknown/可能副作用隔离动作并切换只读，设备断开停止，支持 idle 等待、动作去重和未读刷新计时；模块本身不访问设备或数据库。
 - `cli/commands/auto.py` 的 `auto plan`：只读读取现有七表额度、最近清理时间和可选只读 `adb devices`，输出单行 JSON；不执行任务、不登记 operation、不取设备锁。
-- `cli/commands/auto.py` 的 `auto run`：手动启动一次 supervisor，串行调用现有 `unread-messages`、`new-jobs`、`cleanup` CLI，解析单行 JSON；显式传未读五类授权，夜间只停新职位打招呼（未读回复与清理继续），unknown 后只继续 cleanup dry-run。副作用由各工作流 CLI 自己登记并持有 serial 设备锁，supervisor 本身不持有整轮设备锁。
+- `cli/commands/auto.py` 的 `auto run`：手动启动一次 supervisor，串行调用现有 `unread-messages`、`new-jobs`、`cleanup` CLI，解析单行 JSON；显式传未读五类授权，夜间只停新职位打招呼（未读回复与清理继续），unknown 后只继续 cleanup dry-run。副作用由各工作流 CLI 自己登记并持有 serial 设备锁，supervisor 本身不持有整轮设备锁。2026-12-17 起新职位、未读回复和 Inbox 回复会把已核实失败且未发送的自动草稿哈希传给 `send_text`，仅精确命中时安全替换遗留草稿；用户草稿和未知哈希仍保持 `draft_present`。
 - 调度状态中的 `unread_pending` 由调用方/内存提供；`auto plan` 不做设备扫描，因此不会自行发现未读，`auto run` 也不实时统计手机未读条数。
 
 ## `auto run` 执行步骤（现行实现）
