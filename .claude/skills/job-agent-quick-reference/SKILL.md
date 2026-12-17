@@ -31,9 +31,9 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 
 ### Doctor 与新职位
 
-`doctor check` 是只读环境检查，普通 check 包含未读共享预检项但默认不发送模型探针。指定 `--workflow unread-messages` 时默认发送一次固定合成探针；`--no-probe-llm` 关闭。未指定 workflow 时只有显式 `--probe-llm` 才探测。`doctor fix` 只做支持的本地修复；`fix --workflow unread-messages` 仅补缺失模板和目录，不覆盖已有文件。
+`doctor check` 是只读环境检查，普通 check 包含未读共享预检项（仅报告，不等于发送探针）但默认不发送模型探针。指定 `--workflow unread-messages` 时默认发送一次固定合成探针；`--no-probe-llm` 关闭。未指定 workflow 时只有显式 `--probe-llm` 才探测。`doctor fix` 只做支持的本地修复且拒绝开启探针（不支持 `--probe-llm`）；`fix --workflow unread-messages` 仅补缺失模板和目录，不覆盖已有文件。
 
-`new-jobs` 不要求 LLM 配置；本机画像的 `new_job_greeting` 可覆盖固定招呼。`--manual` 只跳过冷却，自然日日限仍生效。`--evidence-dir` 默认关闭，只保存 B1 `open_job` 同次点击前后的本机证据，放在 Git 忽略目录。
+`new-jobs` 不要求 LLM 配置（无需 LLM，也不校验 LLM 配置）；本机画像的 `new_job_greeting` 可覆盖默认招呼句，画像缺失或非法时用通用默认句。`--manual` 只跳过冷却，自然日日限仍生效。`--evidence-dir` 默认关闭，只保存 B1 `open_job` 同一次点击前后的本机证据，应放在 Git 忽略目录（如 `data/acceptance`）。
 
 ### 未读工作流
 
@@ -57,9 +57,9 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 
 ## 实机验证边界
 
-任何真实设备工作流都从仓库根目录的正式 CLI 启动。实机操作前第一步是通知协调端；用户确认设备可用不能替代通知。先运行正式 `doctor` 检查，再运行对应正式 workflow CLI。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
+任何真实设备工作流都从仓库根目录的正式 CLI 启动。实机步骤：①第一步先通知协调端（实机操作前第一步是通知协调端；用户确认设备可用不能替代这项通知）；②运行正式 `doctor` 检查；③再运行对应的正式 workflow CLI（如 `python -m cli workflow unread-messages`）。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
 
-首次使用无画像时，先运行 `doctor check`，再由 `resume-interview` skill 指导初始化和确认资料；已有画像也不能跳过首次环境检查。不要根据示例编造个人资料。
+首次使用无画像时：①先在仓库根目录运行 `doctor check`；②转 `resume-interview` skill 初始化画像并确认资料（不要根据示例编造个人资料）；③再回到正式 workflow CLI。已有画像也不能跳过首次环境检查。
 
 ## 按需源码参考
 
