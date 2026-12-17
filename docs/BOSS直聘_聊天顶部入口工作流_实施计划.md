@@ -9,14 +9,17 @@
 - `phone`：`换电话`
 - `cancel`：仅按当前页面明确取消关闭入口预览
 
-不属于日常未读 HR 自动批次，不打开数据库，不调用 LLM，不确认交换/发送/删除，不点消息卡片，不二次发送。协调端在实机串行操作时使用本命令，每次只执行一个动作。
+不属于日常未读 HR 自动批次；本独立入口不打开数据库、不调用 LLM、不点消息卡片、不二次发送。`confirm-*` 只在当前页面已是与目标动作绑定的真实确认弹窗时点击一次，用于完成该次交换/简历确认。协调端在实机串行操作时使用本命令，每次只执行一个动作。
 
 ## 二、正式命令
 
 ```powershell
 python -m cli workflow chat-shortcut --serial SERIAL --action resume
+python -m cli workflow chat-shortcut --serial SERIAL --action confirm-resume
 python -m cli workflow chat-shortcut --serial SERIAL --action wechat
+python -m cli workflow chat-shortcut --serial SERIAL --action confirm-wechat
 python -m cli workflow chat-shortcut --serial SERIAL --action phone
+python -m cli workflow chat-shortcut --serial SERIAL --action confirm-phone
 python -m cli workflow chat-shortcut --serial SERIAL --action cancel --expect-conversation KEY
 ```
 
@@ -46,8 +49,14 @@ python -m cli workflow chat-shortcut --serial SERIAL --action cancel --expect-co
 4. 唯一取消：点击一次，重新读取页面并要求回到 `CHAT`。
 5. 身份：
    - 提供 `--expect-conversation KEY` 时，关闭后会话键必须相等。
-   - 未提供时，比较关闭前可用的聊天字段与关闭后字段。
-   - 缺失或不等：`closed_unverified`，不宣称已回到原会话。
+   - 未提供时，比较关闭前可用的聊天字段与关闭后字段；关闭前字段缺失但关闭后字段可用时报告 `closed` 且身份为 `unchecked`。
+   - 关闭后字段缺失或与期望不等：`closed_unverified`，不宣称已回到原会话。
+
+### 3.3 确认弹窗
+
+1. `confirm-resume`、`confirm-wechat`、`confirm-phone` 只接受当前页为真实 `DIALOG` 的最外层弹窗；消息流内嵌卡片的同名按钮不算确认目标。
+2. 只接受程序绑定的明确确认标签（`确定/确认/确认交换`）；`confirm-resume` 还要求弹窗语义被识别为简历确认。候选必须唯一且可点击；缺失、重复或歧义时零点击并分别返回 `confirm_unavailable` 或 `confirm_ambiguous`。
+3. 唯一确认按钮只点击一次，点击后重新读取页面并采集配对证据。返回聊天且关闭后身份字段可用时报告 `closed`；关闭后身份缺失或与关闭前不等时报告 `closed_unverified`（关闭前缺失但关闭后可用为 `unchecked`）；离开聊天报告 `page_changed`。点击已发生后不自动重放。
 
 ## 四、实机脱敏观察（2026-12-07，协调端提供）
 
@@ -61,12 +70,12 @@ python -m cli workflow chat-shortcut --serial SERIAL --action cancel --expect-co
 6. 用户明确要求截图验收三个图标。协调端重新截取原始 1080x2400 PNG 并按原像素裁剪顶部；自左至右真实视觉状态为：电话=灰色时钟+请求中，微信=灰色时钟+请求中，发简历=青绿色圆底白色对勾。XML 仅作补证，不能把通用 `mStatusView` 存在判定为三项打勾。
 7. 证据由协调端保存在本机忽略目录；本任务未读取真实证据、未操作手机、未保存真实 XML/聊天。
 
-## 五、离线实现与验证（2026-12-07）
+## 五、离线实现与验证（基础实现 2026-12-07；截至 2026-12-17）
 
 已实现：
 
-- `actions/boss/shortcuts.py`：顶部 `mTextView` 精确标签、消息流同名排除、同 bounds 可点击祖先、单次点击、明确取消、会话键核对和前后证据配对。
-- `actions/boss/actions.py`：`tap_chat_shortcut` / `cancel_chat_shortcut` facade。
+- `actions/boss/shortcuts.py`：顶部 `mTextView` 精确标签、消息流同名排除、同 bounds 可点击祖先、单次点击、确认/取消候选绑定、会话键核对和前后证据配对。
+- `actions/boss/actions.py`：`tap_chat_shortcut` / `confirm_chat_shortcut` / `cancel_chat_shortcut` facade。
 - `workflows/boss/chat_shortcut.py`：保存前后页面/XML/截图到忽略目录并生成脱敏摘要，不依赖数据库或 LLM。
 - `cli/commands/chat_shortcut.py` 与 `cli/main.py`：`chat-shortcut` 正式命令、`--action`、`--expect-conversation`、单行 JSON。
 
@@ -76,7 +85,7 @@ python -m cli workflow chat-shortcut --serial SERIAL --action cancel --expect-co
 python -m unittest discover -s tests -v
 ```
 
-`tests/test_boss_navigation.py` 的 `BossChatShortcutTests` 覆盖顶部与下方卡片同名、同 bounds 可点击祖先、错误页面/缺失/重复标签零点击、点击后无变化只保留一次点击、离开聊天页原样报告、明确取消单次点击并核对原会话、会话键不符不宣称关闭、已回到聊天或没有明确取消时零点击。`tests/test_cli/test_workflow.py` 覆盖命令参数、路由和单行脱敏 JSON。
+`tests/test_boss_navigation.py` 的 `BossChatShortcutTests` 覆盖顶部与下方卡片同名、同 bounds 可点击祖先、错误页面/缺失/重复标签零点击、点击后无变化只保留一次点击、离开聊天页原样报告、真实确认弹窗唯一点击（含跨境简历确认）、明确取消单次点击并核对原会话、会话键不符不宣称关闭、已回到聊天或没有明确取消时零点击。`tests/test_cli/test_workflow.py` 覆盖 `confirm-*`/取消参数、路由和单行脱敏 JSON。
 
 ## 六、待实机与未测项
 
