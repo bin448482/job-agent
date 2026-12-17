@@ -726,6 +726,29 @@ def message_key_for(ref: ConversationRef, conversation_key: str | None, message:
     )
 
 
+def outbound_message_key_for_view(
+    ref: ConversationRef, conversation_key: str | None, messages, index: int,
+) -> str | None:
+    """按采集同一算法为视口内指定出站派生稳定键；无平台 ID 时用稳定签名加出现次数。
+
+    采集落库键以 ("outbound", 稳定身份[, 出现次数]) 派生（见 _collect 出站分支），
+    Inbox 核验/回复证据须用同一键才能与库内出站对齐；非出站索引返回 None。
+    """
+
+    message = messages[index]
+    if message.direction != MessageDirection.OUTBOUND:
+        return None
+    identity = _stable_message_key(message)
+    if not message.message_id:
+        occurrence = sum(
+            1 for prior in messages[:index]
+            if prior.direction == MessageDirection.OUTBOUND
+            and _stable_message_key(prior) == identity
+        )
+        identity = (*identity, occurrence)
+    return _message_key(_message_namespace(ref, conversation_key), ("outbound", *identity))
+
+
 def capture_current_chat(
     ctx: RunContext,
     actions: BossActions,
@@ -1050,6 +1073,7 @@ __all__ = [
     "commit_capture",
     "message_key_for",
     "new_capture_keys",
+    "outbound_message_key_for_view",
     "prepare_capture",
     "resume_unread",
 ]

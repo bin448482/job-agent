@@ -363,6 +363,27 @@ class AutoSupervisorLoopTests(unittest.TestCase):
         self.assertEqual(summary.quarantined, frozenset())
         self.assertEqual(memory.unread_pending, 0)
 
+    def test_new_jobs_partial_not_retried_same_run(self) -> None:
+        """新职位干净暂停归 partial 后本轮不再重复派发，也不隔离。"""
+
+        executor = _FakeExecutor([
+            ExecutionResult("new_jobs", "partial", "timeout"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, quota=3),
+            executor=executor,
+            memory=SupervisorMemory(unread_pending=0, next_unread_check_at=1e9),
+            max_actions=5,
+            max_idle_waits=1,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual([request.action for request in executor.requests], ["new_jobs"])
+        self.assertEqual(summary.quarantined, frozenset())
+        self.assertEqual(summary.done_actions, frozenset({"new_jobs"}))
+        self.assertEqual(summary.steps[0].result_reason, "timeout")
+
     def test_device_disconnected_result_stops(self) -> None:
         """执行器报告设备断开时停止循环，不隔离为 unknown。"""
 
@@ -491,6 +512,48 @@ class AutoRunContractTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "unknown")
         self.assertTrue(result.effect_may_have_occurred)
+
+    def test_clean_paused_results_are_partial_not_unknown(self) -> None:
+        """无未知计数的 paused/stopped 安全停手归 partial，不隔离。"""
+
+        unread = _classify_result(
+            "unread_messages", 1,
+            {"status": "paused", "reason": "identity_mismatch", "counts": {}},
+        )
+        self.assertEqual(unread.status, "partial")
+        self.assertFalse(unread.effect_may_have_occurred)
+        new_jobs = _classify_result(
+            "new_jobs", 1,
+            {"status": "paused", "reason": "timeout", "effect_may_have_occurred": False},
+        )
+        self.assertEqual(new_jobs.status, "partial")
+        self.assertFalse(new_jobs.effect_may_have_occurred)
+        cleanup = _classify_result(
+            "cleanup", 1,
+            {"status": "stopped", "reason": "stop_requested", "unknown": 0, "audit_failed": 0},
+        )
+        self.assertEqual(cleanup.status, "partial")
+        self.assertFalse(cleanup.effect_may_have_occurred)
+
+    def test_paused_with_unknown_effect_still_halts(self) -> None:
+        """新职位 paused 带副作用标记或缺标记时保守隔离；清理 stopped 带 unknown 亦然。"""
+
+        effect = _classify_result(
+            "new_jobs", 1,
+            {"status": "paused", "reason": "timeout", "effect_may_have_occurred": True},
+        )
+        self.assertEqual(effect.status, "unknown")
+        self.assertTrue(effect.effect_may_have_occurred)
+        unmarked = _classify_result(
+            "new_jobs", 1, {"status": "paused", "reason": "timeout"}
+        )
+        self.assertEqual(unmarked.status, "unknown")
+        cleanup = _classify_result(
+            "cleanup", 1,
+            {"status": "stopped", "reason": "timeout", "unknown": 1, "audit_failed": 0},
+        )
+        self.assertEqual(cleanup.status, "unknown")
+        self.assertTrue(cleanup.effect_may_have_occurred)
 
     def test_night_window_crosses_midnight(self) -> None:
         """22:00-08:00 跨午夜判断。"""

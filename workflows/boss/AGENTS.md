@@ -20,7 +20,7 @@
 - `unread_messages.py`：run_unread_message_batch 校验后委托正式图，保留列表读取/决策视图/发送预留 helper；所有路径需要 Profile/语义适配，不设跳过模型的仅采集分支。
 - `unread_graph.py`：正式图公共兼容导出（run_unread_graph/build_unread_graph/状态/常量）及既有测试 monkeypatch 转发；实现已拆入 unread/，CLI 单会话目标也用该入口。`run_unread_graph(max_seconds=None)` 表示无总时效（`auto run` 未读使用）；递归上限固定 50,000，局部设备调用与恢复/滚动边界不变。
 - `unread/`：持久化图实现，graph.py 装配/执行、state.py 状态、runtime.py 进程缓存、helpers.py 共用计算、routes.py 路由、nodes.py 聚合节点、nodes_base.py 共享操作、nodes_entry.py 入口/筛选、nodes_capture.py 采集/断点、nodes_actions.py 顶部/删除、nodes_reply.py 回复、nodes_exit.py 收尾、__init__.py 包入口；不把聊天正文放图状态。
-- `unread_capture.py`：发现/打开、prepare/commit、独立快照、消息键、读取范围、有限历史补读/回底及恢复同一 capture_key。
+- `unread_capture.py`：发现/打开、prepare/commit、独立快照、消息键、读取范围、有限历史补读/回底及恢复同一 capture_key。`outbound_message_key_for_view` 按采集落库同一算法（稳定签名加出现次数）为视口出站派生键，供 Inbox 核验/回复证据对齐。
 - `unread_reply.py`：保留的旧独立回复兼容实现/测试；正式 CLI 已用 unread_graph 目标模式，兼容入口的强制输入审核仍保留。
 - `unread_recovery.py`：取证、确定性弹窗关闭、受限 ui_recovery 及有界无副作用设备恢复；事件仅阶段/稳定码/枚举/相对证据。
 - `unread_visual.py`：配对帧/前台事实、受限视觉请求、execute/skip/hold、VisualEvidenceStore 和相对引用；无点击/业务写库/发送授权，review_top_entries 返回 TopEntryReview/三项状态，失败 entries 为空不放行。
@@ -28,9 +28,9 @@
 - `graph_runtime.py`：同步 LangGraph/SqliteSaver 会话配置、按业务库派生 <业务库>.lg-checkpoints.sqlite3、终态线程回收；不持有设备/模型/业务顺序。
 - `chat_shortcut.py`：当前聊天顶部入口单次点击/显式取消预览，证据写忽略目录，summary 类型 chat_shortcut、计数 clicks，unknown 不重放；独立于日常未读批次。
 - `message_cleanup.py`：时间/严格 N×24h cutoff/身份/候选纯函数、只读 run_message_cleanup(dry_run=True) 与 run_message_cleanup_delete；资格、分页、先审计后删除与停止合同见下。
-- `inbox_verify.py`：不可变 InboxVerifyInput/Result 与 run_inbox_verify，复用 T0 快照及 B3 导航/定位/打开/读取/恢复；不查询业务库、不写待办/消息、不发送。
+- `inbox_verify.py`：不可变 InboxVerifyInput/Result 与 run_inbox_verify，复用 T0 快照及 B3 导航/定位/打开/读取/恢复；不查询业务库、不写待办/消息、不发送。真机 XML 无 at_bottom 类尾部标记时，目标仍为最新入站须以有界下滚（最多 6 次）业务签名不变证明位于最新尾部（`_prove_latest_tail`），无证明保持 `unverified/latest_tail_not_visible`，不冒称 verified。入口在其他会话的聊天页时先探身份，不符回列表重新定位目标，不直接 blocked；无平台 ID 的未记录出站以采集同一算法的稳定签名加出现次数派生键判 answered_external。
 - `inbox_reconcile.py`：`inbox reconcile` 的只读顶部入口核对与记录收敛；仅处理 `reconcile` + `unread_resume` unknown。`capture_inbox_reconcile` 在单手机串行取证并保存 XML，`judge_inbox_reconcile_capture` 纯规则判定（不调用 LLM），`run_inbox_reconcile_batch` 将多条 XML 用 `ThreadPoolExecutor` 有界并行判定并保持输入顺序，CLI 再按顺序串行 `apply_inbox_reconcile` 单事务更新 graph_action、followup、discovery；不发送、不删除。`auto run` 进入未读前会调用一次有界 `inbox reconcile --all` 收敛可核对旧 unknown。
-- `inbox_reply.py`：InboxReplyInput/Result/run_inbox_reply，重做 verify、T2 预留、一次 send_text、VerifiedOutbound 与同事务消息/待办收尾；不嵌套设备锁。
+- `inbox_reply.py`：InboxReplyInput/Result/run_inbox_reply，重做 verify、T2 预留、一次 send_text、VerifiedOutbound 与同事务消息/待办收尾；不嵌套设备锁。发送后出站核验与 verify 共用 `_prove_latest_tail` 下滚签名证明，出站键以 `outbound_message_key_for_view` 按采集同一算法派生（无平台 ID 用稳定签名加出现次数）；草稿哈希查询在预留之前完成，unknown 预留仅允许凭该核验出站证据收敛为 sent。
 - HR 决策材料由 `records.load_hr_decision_material` 在串行节点预取：合并当前采集、`hr_messages` 与最多 5 份快照回填，标注 `hr`/`visible_outbound`/`verified_outbound`/`system`/`unknown` 来源；匹配存量的当前消息以当前解析键绑定来源（含仅平台 ID 或无 ID 的出站），补入消息同时间戳时按原存量/快照插入顺序排列。补入行按消息键去重：同一键已出现在当前视口时不再追加，避免平台解析类型变化（如 card 与 text）导致决策视口键冲突并返回 `input_invalid`。最多 30 条/6000 字符，保留头尾和处理目标，截断标记 `material_truncated`。职位上下文单独传递，描述最多 2000 字符；材料正文仅存 runtime scratch 与当前请求，并行线程不访问数据库。
 - `AGENTS.md`：目录职责、索引、现行合同与同步维护。
 - `CLAUDE.md`：仅通过 @AGENTS.md 转引本指南。
@@ -89,7 +89,7 @@
 
 ## 新职位批次
 
-- run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes, manual_authorized=False, ...) 由画像 new_job_greeting 或通用默认固定句提供招呼，不调 LLM、不校验 LLM 配置、不逐职位评分。manual 只跳冷却，默认自动遵守配置，所有模式保留自然日日限与 unknown 立即停。
+- run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes, manual_authorized=False, ...) 由画像 new_job_greeting 或通用默认固定句提供招呼，不调 LLM、不校验 LLM 配置、不逐职位评分。manual 只跳冷却，默认自动遵守配置，所有模式保留自然日日限与 unknown 立即停。批次结果带 `effect_may_have_occurred`：仅可能已生效但未核实的动作路径（动作错误 effect、开始沟通保存失败、发送 unknown）置真，干净 paused 为假，供 auto 分类区分。
 - completed 和 needs_reconciliation（沟通/发送 pending/unknown 或 performed 未完成）在列表阶段跳过，禁止 open_job/沟通/发送，继续 not_contacted；计 skipped_completed/skipped_reconciliation 按本轮唯一 job_id、duplicates_skipped 为两者总和，原待核对记录不改/不视为完成。本轮完成后再次遇到也仅计一次跳过；全局未结 operation、非沟通发送未决、设备错误/来源丢失仍暂停。
 - job_not_visible 且 effect=false 仅本批跳该 ID、重读列表；可能已点击/身份冲突/导航unknown/其它错误暂停。communication_action_unavailable 且零点击可取当前详情帧：页面 XML 明确含「该职位已关闭」或「停止招聘」时按结构证据记 conversation_start=not_performed、计 skipped_closed、回列表继续（2026-12-14 用户确认，不再等待视觉模型）；否则只有 jobs_action_missing/check 明确 matched+job_closed 才跳过；审核失败/不可用/still_detail/unknown 均原暂停。settings 未传不审核，transport/prompt_dir/evidence_root 可注入，evidence_dir 只透传 B1 本机取证。
 - 列表/详情/聊天展示字段不再比对，新职位 send_text 用 verify_identity=False，详情滚动冲突/必需字段可用性保留。沟通后身份/联系人缺失仍 unknown 暂停不重放，不改历史决定；同 HR 无平台 ID 可公司+联系人唯一复用，已知会话不能消歧 unknown。

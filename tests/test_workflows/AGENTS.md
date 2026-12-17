@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-17 Inbox 尾部证明回归（离线合成）：新增 `InboxVerifyTailProofTests` 4 方法，验证真机无 XML 尾部标记时下滚签名不变可正向 verified、明确标记跳过下滚、下滚揭示更新入站判 superseded、持续变化保持 unverified；此前 Inbox verify/reply 无直接测试。仅替身动作，未实机复验。
+
 2026-12-17 失败自动输入草稿哈希回归：新增 `KnownAutoDraftTests` 2 方法，验证只列出关联职位 `send_text failed/action_taken=0` 与未尝试发送的未读回复输入草稿，排除 unknown 与已成功回复；`UnreadSkipTopActionsTests` 新增 1 方法验证回复节点把哈希透传 `send_text(..., replace_verified_draft_sha256=...)`（缺省为空）；`test_boss_messages.py` 新增 1 方法验证动作层仅对核实哈希替换旧自动草稿、错误哈希仍 `draft_present`。仅合成/内存库，未实机。
 
 2026-12-15 未读清空/unknown 收敛设计文档更新：仅在 `docs/BOSS直聘_自动工作编排_设计说明.md` 补充 `auto run` 实际步骤、未读未清空原因与 unknown 并行确认建议；本次不改运行代码或测试，不改既有测试合同。

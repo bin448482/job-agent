@@ -51,7 +51,7 @@ python -m cli auto run --serial SERIAL [--max-actions N] [--max-idle-waits N]
 
 只读 `auto plan` 计算下一步建议：`unread_messages` > `new_jobs` > `cleanup` > `idle`。未读计数由调用方提供；新职位额度/冷却从既有 `workflow_decisions`/`operation_records` 计算；清理到期按最近一次 `message_cleanup` 结束时间约 24 小时判断。`--device-available=auto` 只读查询 `adb devices`，缺 `--serial` 返回 `serial_required`；`yes/no` 用于显式注入状态。数据库以只读 URI 打开，缺库返回 `db_unavailable`。stdout 为单行 JSON（含 `action`、`reason`、`next_wait_s`、`device_state` 和脱敏 `state`），不登记 operation、不取设备锁、不执行任务、不写业务库或画像。退出码 0 成功，2 参数/配置/库/设备查询错误。
 
-`auto run` 是手动启动一次的 supervisor：按优先级串行调用现有 `unread-messages`、`new-jobs`、`cleanup` CLI；每次读取单行 JSON，unknown/可能副作用隔离该动作并切只读（只继续 `cleanup --dry-run`），设备忙/掉线停止或等待。显式传未读五类授权开关；夜间（默认 22:00–08:00）只清零新职位额度，未读回复与清理保持可用；`--dry-run` 强制只读。额度/冷却/清理到期从配置库只读读取；不新增表、不持有设备锁（工作流 CLI 各自持锁）。stdout 单行 JSON 含步骤、停止原因、隔离动作和是否写日志；隔离时退出码 1，正常结束 0，参数/配置/库错误 2。真实执行器代码已实现，未实机验收。
+`auto run` 是手动启动一次的 supervisor：按优先级串行调用现有 `unread-messages`、`new-jobs`、`cleanup` CLI；每次读取单行 JSON，未知副作用（unknown 状态、`_unknown` 计数、未决图动作、新职位 `effect_may_have_occurred` 标记、清理 unknown/审计失败）隔离该动作并切只读（只继续 `cleanup --dry-run`），设备忙/掉线停止或等待。无未知计数的干净 paused/stopped 归 partial 继续调度：未读仅 `unread_budget_exhausted` 同轮续跑，其余等待下轮刷新；新职位 partial 本轮不再重复派发；清理 partial 标记本轮已处理。显式传未读五类授权开关；夜间（默认 22:00–08:00）只清零新职位额度，未读回复与清理保持可用；`--dry-run` 强制只读。额度/冷却/清理到期从配置库只读读取；不新增表、不持有设备锁（工作流 CLI 各自持锁）。stdout 单行 JSON 含步骤、停止原因、隔离动作和是否写日志；隔离时退出码 1，正常结束 0，参数/配置/库错误 2。真实执行器代码已实现，未实机验收。
 
 ### profile（本地画像维护）
 

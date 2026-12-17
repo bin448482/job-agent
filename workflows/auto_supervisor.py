@@ -75,6 +75,8 @@ class StepRecord:
     status: str
     dry_run: bool
     halted_reason: str | None
+    # 执行器返回的子工作流原因码（如 paused 的具体 reason），与调度决策原因分开记录。
+    result_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -178,21 +180,27 @@ def run_supervisor(
             memory.quarantined.add(decision.action)
             memory.read_only = True
             steps.append(
-                StepRecord(decision.action, decision.reason, result.status, dry_run, halt)
+                StepRecord(decision.action, decision.reason, result.status, dry_run, halt,
+                           result_reason=result.reason)
             )
             # 用户选择“隔离该任务继续只读”：不重试失败动作，继续 cleanup dry-run。
             continue
         if result.status == "device_disconnected":
             steps.append(
-                StepRecord(decision.action, decision.reason, result.status, dry_run, "device_disconnected")
+                StepRecord(decision.action, decision.reason, result.status, dry_run, "device_disconnected",
+                           result_reason=result.reason)
             )
             return SupervisorSummary(
                 tuple(steps), "device_disconnected", frozenset(memory.quarantined),
                 frozenset(memory.done_actions), memory.read_only,
             )
-        steps.append(StepRecord(decision.action, decision.reason, result.status, dry_run, None))
+        steps.append(StepRecord(decision.action, decision.reason, result.status, dry_run, None,
+                                result_reason=result.reason))
         if decision.action == "cleanup":
             memory.done_actions.add("cleanup")
+        if decision.action == "new_jobs" and result.status == "partial":
+            # 干净暂停（如时间预算/冷却）本轮不再重复派发，下轮按额度与冷却重新评估。
+            memory.done_actions.add("new_jobs")
         if decision.action == "unread_messages":
             if result.status == "partial" and result.reason == "unread_budget_exhausted":
                 # 仅时间预算耗尽且无 unknown 计数/未决动作时，保留未读触发以在同一轮续跑。

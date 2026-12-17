@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-17 auto 干净暂停分类回归（离线合成）：`test_auto.py` 新增 3 方法，验证无未知计数的未读 paused、新职位 paused（`effect_may_have_occurred=False`）、清理 stopped 归 partial 不隔离，带副作用标记/缺标记/unknown 计数仍隔离；新职位 partial 本轮不重复派发且步骤记录 `result_reason`。既有预算续跑与 unknown 隔离用例保持。仅替身/临时库，未实机复验。
+
 2026-12-16 未读无总时效回归（离线合成）：`test_auto.py` 扩展/新增覆盖未读与未读前置 reconcile 命令 `--max-seconds 0`、无子进程硬超时、`RunContext(max_seconds=None)` 无限预算；`test_workflow.py` 扩展 `TestUnreadActionAuthorizations._invoke` 并新增 1 方法，验证未读 CLI `--max-seconds 0` 将批次预算转为 None、负数仍返回 2；`test_inbox_reconcile.py` 新增 1 方法验证 `timeout_s=None` 批量无总时效且单目标取证仍 90 秒；回放门禁另行执行。仅临时库/替身，不访问设备或模型；未实机复验。
 
 2026-12-15 自动收敛与预算续跑回归（离线合成）：`test_auto.py` 新增 5 方法，覆盖 `auto run` 只读 reconcile 命令有界 180 秒与摘要、preflight 仅对 `reconcile/unread_resume` 触发、`_run_command` 先预收敛再启动 supervisor、未读 `unread_budget_exhausted` 无 unknown 计数/未决图动作时分类为可续跑 `partial` 且 supervisor 同轮续跑、带 `*_unknown` 计数或 `action_counts.pending` 仍隔离；`test_inbox_reconcile.py` 新增 `ReconcileBatchTests` 1 方法，用屏障证明批量 reconcile 先串行取证再有界并行 XML 判定并保持输入顺序。共新增 6 方法，仅临时库/替身/线程屏障，不访问设备或模型；全量结果见提交说明。

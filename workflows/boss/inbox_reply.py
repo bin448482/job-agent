@@ -14,12 +14,13 @@ from actions.boss.messages import (
 )
 from actions.boss.types import BossActionError
 from database.queries import get_inbox_item, has_unresolved_inbox_send, pending_followups_for_conversation
-from workflows.boss.inbox_verify import InboxVerifyInput, run_inbox_verify
-from workflows.boss.unread_capture import _target_message_key, message_key_for
+from workflows.boss.inbox_verify import InboxVerifyInput, _prove_latest_tail, run_inbox_verify
+from workflows.boss.unread_capture import _target_message_key, outbound_message_key_for_view
 from workflows.context import RunContext
 from workflows.records import (
     RecordError,
     VerifiedOutbound,
+    known_auto_draft_hashes,
     mark_followup_superseded,
     record_hr_followup_reply_result,
     reserve_hr_followup_reply,
@@ -136,7 +137,10 @@ def _verified_outbound(
         timeout_s=max(0.0, deadline - time.monotonic()), expected_ref=ref,
     )
     if view.latest_tail_visible is not True:
-        return None
+        # 与核对同一尾部证明：真机无 XML 尾部标记时以下滚签名不变补足。
+        view, proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
+        if not proved:
+            return None
     latest = _target_message_key(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         history_start=view.history_start_visible,
@@ -149,14 +153,16 @@ def _verified_outbound(
         default=-1,
     )
     matches = [
-        message for message in view.messages[inbound_index + 1:]
-        if message.direction == MessageDirection.OUTBOUND
-        and message.type.value == "text"
-        and message.content == request.text
+        index for index in range(inbound_index + 1, len(view.messages))
+        if view.messages[index].direction == MessageDirection.OUTBOUND
+        and view.messages[index].type.value == "text"
+        and view.messages[index].content == request.text
     ]
     if len(matches) != 1:
         return None
-    message_key = message_key_for(ref, request.conversation_key, matches[0])
+    message_key = outbound_message_key_for_view(
+        ref, request.conversation_key, view.messages, matches[0],
+    )
     if message_key is None:
         return None
     return VerifiedOutbound(
@@ -254,6 +260,13 @@ def run_inbox_reply(
         return _result(request, "not_performed", error.reason)
 
     try:
+        replace_draft_sha256 = known_auto_draft_hashes(
+            ctx.connection, request.conversation_key,
+        )
+    except RecordError:
+        replace_draft_sha256 = ()
+
+    try:
         decision_id, created = reserve_hr_followup_reply(
             ctx, request.message_key, target["followup_id"],
         )
@@ -286,12 +299,6 @@ def run_inbox_reply(
         )
 
     try:
-        try:
-            replace_draft_sha256 = records.known_auto_draft_hashes(
-                ctx.connection, request.conversation_key,
-            )
-        except records.RecordError:
-            replace_draft_sha256 = ()
         sent = send_text(
             actions, ref, request.text, keyboard_package=keyboard_package,
             before_send=review_before_click, verify_identity=False,

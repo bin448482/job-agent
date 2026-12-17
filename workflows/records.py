@@ -2867,7 +2867,11 @@ def record_hr_followup_reply_result(
     *,
     evidence: VerifiedOutbound | None = None,
 ) -> bool:
-    """核记人工答复结果；sent 与核验出站、待办逐条关闭同事务提交。"""
+    """核记人工答复结果；sent 与核验出站、待办逐条关闭同事务提交。
+
+    unknown 预留仅允许凭同一核验出站证据收敛为 sent（补存出站并关闭待办），
+    不允许降级为 not_performed 或改写其他终态。
+    """
 
     if type(decision_id) is not int or decision_id <= 0:
         raise RecordError("hr_followup_id_invalid")
@@ -2892,17 +2896,25 @@ def record_hr_followup_reply_result(
         payload = _decode_record_json(row["decision_value"])
         message_key = str(row["subject_key"] or "")
         if payload.get("state") != "reserved" or row["action_result"] != "pending":
-            db_result = {"sent": "performed", "unknown": "unknown", "not_performed": "not_performed"}[result]
-            if payload.get("state") != result or row["action_result"] != db_result:
-                raise RecordError("hr_followup_reply_update_conflict")
-            if result == "sent":
-                assert evidence is not None
-                _validate_followup_outbound(evidence, message_key, payload)
-                stored = conn.execute("SELECT * FROM hr_messages WHERE message_key = ?", (evidence.message_key,)).fetchone()
-                if stored is None or not _same_followup_outbound(stored, evidence):
-                    raise RecordError("hr_followup_reply_evidence_mismatch")
-            conn.commit()
-            return False
+            # unknown 预留仅允许凭已核验的发送证据收敛为 sent，不允许降级或改写其他终态。
+            reconciling_unknown = (
+                payload.get("state") == "unknown"
+                and row["action_result"] == "unknown"
+                and result == "sent"
+                and evidence is not None
+            )
+            if not reconciling_unknown:
+                db_result = {"sent": "performed", "unknown": "unknown", "not_performed": "not_performed"}[result]
+                if payload.get("state") != result or row["action_result"] != db_result:
+                    raise RecordError("hr_followup_reply_update_conflict")
+                if result == "sent":
+                    assert evidence is not None
+                    _validate_followup_outbound(evidence, message_key, payload)
+                    stored = conn.execute("SELECT * FROM hr_messages WHERE message_key = ?", (evidence.message_key,)).fetchone()
+                    if stored is None or not _same_followup_outbound(stored, evidence):
+                        raise RecordError("hr_followup_reply_evidence_mismatch")
+                conn.commit()
+                return False
         try:
             target = _hr_evidence(conn, message_key)
         except RecordError as error:
@@ -2917,7 +2929,7 @@ def record_hr_followup_reply_result(
             raise RecordError("hr_followup_reply_target_mismatch")
         action_result = {"sent": "performed", "unknown": "unknown", "not_performed": "not_performed"}[result]
         action_taken = result != "not_performed"
-        transition: dict[str, Any] = {"from": "reserved", "to": result, "at": now}
+        transition: dict[str, Any] = {"from": payload.get("state") or "reserved", "to": result, "at": now}
         if result == "sent":
             assert evidence is not None
             _validate_followup_outbound(evidence, message_key, payload)
@@ -2947,10 +2959,11 @@ def record_hr_followup_reply_result(
                                       "observed_at": evidence.observed_at}
             payload["outbound_message_key"] = evidence.message_key
         _append_decision_transition(payload, transition, state=result)
+        expected_current = "pending" if transition["from"] == "reserved" else "unknown"
         cursor = conn.execute(
             """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?, action_result = ?,
-                 action_at = ?, updated_at = ? WHERE id = ? AND action_result = 'pending'""",
-            (_record_json(payload), int(action_taken), action_result, now, now, decision_id),
+                 action_at = ?, updated_at = ? WHERE id = ? AND action_result = ?""",
+            (_record_json(payload), int(action_taken), action_result, now, now, decision_id, expected_current),
         )
         if cursor.rowcount != 1:
             raise RecordError("hr_followup_reply_update_conflict")

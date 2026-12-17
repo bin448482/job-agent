@@ -163,7 +163,9 @@ def _parse_payload(stdout: str) -> dict | None:
 def _classify_result(action: str, returncode: int, payload: dict) -> ExecutionResult:
     """把 CLI 单行 JSON 归为成功、blocked、掉线或 unknown。
 
-    unknown/paused/failed 保守视为可能副作用，交由 supervisor 隔离并切只读；
+    隔离只针对可证明的未知副作用：状态为 unknown/failed、任一 *_unknown
+    计数大于 0、未决图动作或显式副作用标记。新职位与清理的干净 paused/
+    stopped（已核实无未知副作用）归为 partial 继续调度，不再一概隔离；
     设备忙/掉线不隔离，避免把可恢复的设备状态误当成业务 unknown。
     """
 
@@ -189,24 +191,35 @@ def _classify_result(action: str, returncode: int, payload: dict) -> ExecutionRe
             and action_counts[key] > 0
             for key in ("pending", "unknown")
         )
-        if (status == "paused" and reason == "unread_budget_exhausted"
-                and not unknown_counts and not uncertain_actions):
-            # 未读时间预算耗尽且无未决/未知动作：允许 supervisor 续跑未读。
-            return ExecutionResult(action, "partial", reason)
-        unknown = status == "unknown" or unknown_counts
-        if unknown or status in {"paused", "failed"}:
+        if unknown_counts or uncertain_actions or status == "unknown":
             return ExecutionResult(action, "unknown", reason or status, True)
+        if status == "failed":
+            return ExecutionResult(action, "unknown", reason or status, True)
+        if status == "paused":
+            # 干净暂停（如预算耗尽、无未知计数与未决动作）：归 partial 不隔离；
+            # supervisor 仅对 unread_budget_exhausted 在同轮续跑，其余等待下轮刷新。
+            return ExecutionResult(action, "partial", reason or status)
     elif action == "new_jobs":
-        if status in {"unknown", "paused", "failed"}:
+        effect = payload.get("effect_may_have_occurred")
+        if status == "unknown" or effect is True or status == "failed":
+            return ExecutionResult(action, "unknown", reason or status, True)
+        if status == "paused":
+            # 只有结果显式携带 effect=False 才证明无未知副作用；旧 payload 无标记保守隔离。
+            if effect is False:
+                return ExecutionResult(action, "partial", reason or status)
             return ExecutionResult(action, "unknown", reason or status, True)
     elif action == "cleanup":
         unknown_count = payload.get("unknown")
-        if (
-            status in {"unknown", "failed", "stopped"}
-            or (isinstance(unknown_count, (int, float)) and unknown_count > 0)
-            or payload.get("audit_failed")
-        ):
+        audit_failed = payload.get("audit_failed")
+        has_unknown_effect = (
+            (isinstance(unknown_count, (int, float)) and unknown_count > 0)
+            or (isinstance(audit_failed, (int, float)) and audit_failed > 0)
+        )
+        if status in {"unknown", "failed"} or has_unknown_effect:
             return ExecutionResult(action, "unknown", reason or status, True)
+        if status == "stopped":
+            # 已核实无未知删除（如停止请求、视口断档）的安全停手：归 partial 不隔离。
+            return ExecutionResult(action, "partial", reason or status)
     if returncode not in (0, 1) and status not in {"completed", "partial", "skipped"}:
         return ExecutionResult(action, "unknown", reason or f"exit_{returncode}", True)
     return ExecutionResult(action, status, reason or None)

@@ -72,7 +72,10 @@ from workflows.boss.unread import (
     nodes_exit as unread_nodes_exit,
     nodes_reply as unread_nodes_reply,
 )
-from workflows.boss.unread_capture import collect_conversation_history
+from workflows.boss.inbox_verify import InboxVerifyInput, run_inbox_verify
+from workflows.boss.unread_capture import (
+    _target_message_key, collect_conversation_history, outbound_message_key_for_view,
+)
 from workflows.boss.unread_recovery import RecoveryOutcome, UnreadRecovery
 from workflows.context import RunContext
 from workflows.decision import run_workflow
@@ -6567,6 +6570,196 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         self.assertEqual(operation["final_status"], "closed")
         self.assertEqual(operation["final_reason"], "time_budget_reached")
         self.assertEqual(json.loads(operation["run_detail"]), {"jobs_completed": 1})
+
+
+class InboxVerifyTailProofTests(unittest.TestCase):
+    """验证真机无 XML 尾部标记时，下滚签名不变可证明尾部并完成正向核对。"""
+
+    CONVERSATION_KEY = "boss:contact:synthetic-tail"
+    REF = ConversationRef(contact="合成联系人", company="合成公司")
+
+    def _target_key(self, messages):
+        """按采集同一规则计算合成视口的最新入站键。"""
+        return _target_message_key(
+            list(messages), ref=self.REF,
+            conversation_key=self.CONVERSATION_KEY, history_start=False,
+        )
+
+    def _request(self, message_key):
+        """构造合成 Inbox 核对输入。"""
+        return InboxVerifyInput(
+            item_id="item-1", conversation_key=self.CONVERSATION_KEY,
+            message_key=message_key, followup_id=1,
+            contact_name="合成联系人", company="合成公司", preview_hash=None,
+            serial="synthetic-serial", operation_id="op-inbox-test",
+        )
+
+    def _actions(self, view, scroll_side_effect):
+        """构造已打开目标聊天的假动作，定位与读取按脚本返回。"""
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        actions.inspect_page.return_value = PageState(kind=PageKind.CHAT)
+        actions.locate_message.return_value = SimpleNamespace(status="found")
+        actions.read_conversation.return_value = view
+        actions.scroll_conversation.side_effect = scroll_side_effect
+        return actions
+
+    def _base_messages(self):
+        """构造一屏合成消息：出站后跟随目标入站为最新入站。"""
+        return [
+            _message("out-1", MessageDirection.OUTBOUND, "合成出站"),
+            _message("in-1", MessageDirection.INBOUND, "合成入站问题"),
+        ]
+
+    def test_verified_when_scroll_down_signature_unchanged_without_marker(self):
+        """无尾部标记时下滚一次签名不变即证明在底部，正向核对通过。"""
+        messages = self._base_messages()
+        view = _view(messages, tail=None)
+        actions = self._actions(view, lambda *a, **k: view)
+        result = run_inbox_verify(self._request(self._target_key(messages)), actions=actions)
+        self.assertEqual(result.status, "verified")
+        self.assertIsNone(result.reason_code)
+        self.assertEqual(actions.scroll_conversation.call_count, 1)
+
+    def test_marker_true_skips_tail_proof_scroll(self):
+        """尾部标记明确为真时直接核对，不发起证明下滚。"""
+        messages = self._base_messages()
+        view = _view(messages, tail=True)
+        def _forbidden(*_a, **_k):
+            raise AssertionError("scroll must not run when marker proves tail")
+        actions = self._actions(view, _forbidden)
+        result = run_inbox_verify(self._request(self._target_key(messages)), actions=actions)
+        self.assertEqual(result.status, "verified")
+
+    def test_superseded_when_settled_tail_reveals_newer_inbound(self):
+        """下滚后出现更新入站且再次下滚不变时，按更新入站判 superseded。"""
+        base = self._base_messages()
+        newer = base + [_message("in-2", MessageDirection.INBOUND, "合成更新入站")]
+        first = _view(base, tail=None)
+        settled = _view(newer, tail=None)
+        actions = self._actions(first, [settled, settled])
+        result = run_inbox_verify(self._request(self._target_key(base)), actions=actions)
+        self.assertEqual(result.status, "superseded")
+        self.assertEqual(result.reason_code, "newer_inbound")
+        self.assertEqual(actions.scroll_conversation.call_count, 2)
+
+    def test_verified_answered_external_for_no_id_outbound(self):
+        """目标后有无平台 ID 的人工出站时判 answered_external 并派生稳定键。"""
+        messages = self._base_messages() + [
+            _message(None, MessageDirection.OUTBOUND, "合成人工回复"),
+        ]
+        view = _view(messages, tail=None)
+        actions = self._actions(view, lambda *a, **k: view)
+        target_messages = self._base_messages()
+        result = run_inbox_verify(self._request(self._target_key(target_messages)), actions=actions)
+        self.assertEqual(result.status, "verified")
+        self.assertEqual(result.reason_code, "answered_external")
+        self.assertEqual(len(result.unmatched_outbound_message_keys), 1)
+        self.assertTrue(result.unmatched_outbound_message_keys[0].startswith("boss:unread:"))
+
+    def test_outbound_key_helper_distinguishes_duplicate_no_id_texts(self):
+        """同文无 ID 出站按出现次数派生不同键，非出站返回 None。"""
+        messages = self._base_messages() + [
+            _message(None, MessageDirection.OUTBOUND, "合成相同回复"),
+            _message(None, MessageDirection.OUTBOUND, "合成相同回复"),
+        ]
+        first = outbound_message_key_for_view(self.REF, self.CONVERSATION_KEY, messages, 2)
+        second = outbound_message_key_for_view(self.REF, self.CONVERSATION_KEY, messages, 3)
+        self.assertIsNotNone(first)
+        self.assertNotEqual(first, second)
+        self.assertIsNone(outbound_message_key_for_view(self.REF, self.CONVERSATION_KEY, messages, 1))
+
+    def test_wrong_chat_falls_back_to_list_locating(self):
+        """当前停在其他会话时退出回列表重新定位目标，定位成功后完成核对。"""
+        messages = self._base_messages()
+        view = _view(messages, tail=None)
+        actions = self._actions(view, lambda *a, **k: view)
+        summary = SimpleNamespace(ref=self.REF)
+        found = SimpleNamespace(status="found", summary=summary)
+        actions.locate_message.side_effect = [
+            SimpleNamespace(status="identity_mismatch"),
+            SimpleNamespace(status="found"),
+        ]
+        actions.open_messages.return_value = PageState(kind=PageKind.MESSAGES)
+        actions.read_conversation_list.return_value = SimpleNamespace(
+            page=PageState(kind=PageKind.MESSAGES), filter_active=False,
+        )
+        actions.locate_conversation.side_effect = [found, found]
+        actions.open_conversation.return_value = SimpleNamespace(
+            page=PageState(kind=PageKind.CHAT),
+        )
+        result = run_inbox_verify(self._request(self._target_key(messages)), actions=actions)
+        self.assertEqual(result.status, "verified")
+        actions.open_messages.assert_called_once()
+        self.assertEqual(actions.locate_conversation.call_count, 2)
+
+    def test_unverified_when_tail_never_settles(self):
+        """下滚视图持续变化（始终未证明在底部）时保持 unverified，不冒称核对成功。"""
+        base = self._base_messages()
+        counter = {"n": 0}
+        def _changing(*_a, **_k):
+            counter["n"] += 1
+            return _view(
+                base + [_message(f"out-x{counter['n']}", MessageDirection.OUTBOUND, f"合成填充{counter['n']}")],
+                tail=None,
+            )
+        actions = self._actions(_view(base, tail=None), _changing)
+        result = run_inbox_verify(self._request(self._target_key(base)), actions=actions)
+        self.assertEqual(result.status, "unverified")
+        self.assertEqual(result.reason_code, "latest_tail_not_visible")
+        self.assertEqual(actions.scroll_conversation.call_count, 6)
+
+
+class InboxReplyRecordTests(unittest.TestCase):
+    """验证人工回复预留 unknown 后可凭已核验出站收敛为 sent。"""
+
+    def test_unknown_reservation_reconciles_to_sent_with_evidence(self):
+        """unknown 不可降级；带证据转 sent 后待办关闭且重放幂等。"""
+        from database.models import HRConversation, HRMessage
+        from database.queries import boss_conversation_key
+        from workflows.boss.unread_messages import _task_record
+
+        key = boss_conversation_key("合成公司", "合成联系人")
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        ctx = RunContext(connection=connection, operation_id="op-inbox-reply-record", max_seconds=600)
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=key, platform="boss", contact_name="合成联系人",
+                company="合成公司", position="合成职位"))
+            insert_model(connection, OperationRecord(
+                operation_id=ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-17T09:00:00+08:00"))
+            insert_model(connection, HRMessage(
+                message_key="synthetic-in", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成入站问题",
+                classification="unread_hr_evidence_v1",
+                observed_at="2026-12-17T09:00:00+08:00"))
+        task = _task_record(
+            "synthetic-in", "合成入站问题",
+            {"intent": "interested", "human_reason_codes": ["other_review_required"]}, None)
+        followup_id, _created = records.save_hr_followup(ctx, "synthetic-in", task)
+        decision_id, reserved = records.reserve_hr_followup_reply(ctx, "synthetic-in", followup_id)
+        self.assertTrue(reserved)
+        self.assertTrue(records.record_hr_followup_reply_result(ctx, decision_id, "unknown"))
+        with self.assertRaises(records.RecordError):
+            records.record_hr_followup_reply_result(ctx, decision_id, "not_performed")
+        evidence = records.VerifiedOutbound(
+            message_key="boss:unread:synthetic-outbound", conversation_key=key,
+            platform="boss", direction="outbound", message_type="text",
+            content="合成人工回复", observed_at="2026-12-17T09:05:00+08:00",
+            classification="new_outbound_verified",
+        )
+        self.assertTrue(records.record_hr_followup_reply_result(
+            ctx, decision_id, "sent", evidence=evidence))
+        self.assertFalse(records.record_hr_followup_reply_result(
+            ctx, decision_id, "sent", evidence=evidence))
+        self.assertEqual(records.pending_hr_followup_count(connection), 0)
+        stored = connection.execute(
+            "SELECT message_key FROM hr_messages WHERE message_key = ?",
+            ("boss:unread:synthetic-outbound",),
+        ).fetchone()
+        self.assertIsNotNone(stored)
 
 
 if __name__ == "__main__":

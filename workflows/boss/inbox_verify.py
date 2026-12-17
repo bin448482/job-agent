@@ -9,12 +9,13 @@ from typing import Literal, cast
 
 from actions.boss import BossActions
 from actions.boss.messages import (
-    ConversationRef, ConversationSummary, MessageDirection, matches_conversation_ref,
+    ConversationRef, ConversationSummary, ConversationView, MessageDirection,
+    matches_conversation_ref,
 )
 from actions.boss.types import BossActionError, ConversationLocation, ListPage, PageKind
 from workflows.boss.unread_capture import (
-    _analyze_snapshot, _message_key, _message_namespace, _target_message_key,
-    message_key_for,
+    _analyze_snapshot, _business_signature, _message_key, _message_namespace,
+    _target_message_key, outbound_message_key_for_view,
 )
 
 
@@ -69,10 +70,48 @@ class InboxVerifyResult:
     evidence_ref: str | None
 
 
+# 真机 XML 从不携带 at_bottom 类尾部标记，故尾部可见须用下滚签名不变的行为证据补足。
+_TAIL_PROOF_SCROLL_LIMIT = 6
+
+
 def _remaining(deadline: float) -> float:
     """返回动作共享预算的剩余秒数，耗尽时给动作层零预算边界。"""
 
     return max(0.0, deadline - time.monotonic())
+
+
+def _prove_latest_tail(
+    actions: BossActions,
+    view: ConversationView,
+    *,
+    deadline: float,
+    ref: ConversationRef,
+) -> tuple[ConversationView, bool]:
+    """以有界下滚后业务签名不变证明位于最新尾部；标记本身缺失时返回未证明。
+
+    BOSS 聊天打开时通常已停在底部，首次下滚视图不变即证明；若在历史中段
+    打开则继续下滚（最多 6 次，与历史补读上限一致），签名变化说明已移动，
+    以沉降后的视图重新判定。设备错误或预算耗尽均不证明，不中断原结果归类。
+    """
+
+    if view.latest_tail_visible is True:
+        return view, True
+    current = view
+    for _ in range(_TAIL_PROOF_SCROLL_LIMIT):
+        if _remaining(deadline) <= 0:
+            break
+        try:
+            nxt = actions.scroll_conversation(
+                "down", timeout_s=_remaining(deadline), expected_ref=ref,
+            )
+        except BossActionError:
+            break
+        if nxt.latest_tail_visible is True:
+            return nxt, True
+        if _business_signature(nxt.messages) == _business_signature(current.messages):
+            return nxt, True
+        current = nxt
+    return current, False
 
 
 def _same_contact(summary: ConversationSummary, contact_name: str) -> bool:
@@ -220,6 +259,20 @@ def _verify_chat(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         history_start=view.history_start_visible,
     )
+    tail_proved = view.latest_tail_visible is True
+    if latest is not None and latest == request.message_key and not tail_proved:
+        # 真机 XML 无尾部标记：以下滚签名不变补足尾部证据，再以沉降视图复核目标。
+        settled, tail_proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
+        if not tail_proved:
+            return _result(
+                request, "unverified", "latest_tail_not_visible", latest=latest,
+                scope=view.read_scope, restore=restore, evidence=view.context_ref,
+            )
+        view = settled
+        latest = _target_message_key(
+            list(view.messages), ref=ref, conversation_key=request.conversation_key,
+            history_start=view.history_start_visible,
+        )
     if latest is None:
         return _result(
             request, "unverified", "target_message_unavailable", latest=None,
@@ -244,7 +297,7 @@ def _verify_chat(
             request, "superseded", "newer_inbound", latest=latest,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
         )
-    if view.latest_tail_visible is not True:
+    if not tail_proved:
         return _result(
             request, "unverified", "latest_tail_not_visible", latest=latest,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
@@ -257,10 +310,13 @@ def _verify_chat(
     # The target is the latest inbound; only text messages after it can prove a reply.
     unmatched: list[str] = []
     unmatched_texts: list[str] = []
-    for message in view.messages[target_index + 1:]:
+    for index in range(target_index + 1, len(view.messages)):
+        message = view.messages[index]
         if message.direction != MessageDirection.OUTBOUND or not message.content:
             continue
-        key = message_key_for(ref, request.conversation_key, message)
+        key = outbound_message_key_for_view(
+            ref, request.conversation_key, view.messages, index,
+        )
         if key in known_outbound_keys:
             continue
         if key is None:
@@ -320,11 +376,15 @@ def run_inbox_verify(
     try:
         page = actions.inspect_page(timeout_s=_remaining(deadline))
         if page.kind == PageKind.CHAT:
-            return _verify_chat(
-                actions, request, deadline=deadline, ref=ref,
-                known_outbound_keys=known_outbound_keys,
-                pending_outgoing_text=pending_outgoing_text, restore="not_needed",
-            )
+            # 当前聊天不一定是目标会话（上次核对/人工操作可能留在其他会话）：
+            # 先只读探身份，不符时回落下方列表定位路径，不直接 blocked。
+            probe = actions.locate_message(timeout_s=_remaining(deadline), ref=ref)
+            if probe.status not in {"identity_mismatch", "identity_unavailable"}:
+                return _verify_chat(
+                    actions, request, deadline=deadline, ref=ref,
+                    known_outbound_keys=known_outbound_keys,
+                    pending_outgoing_text=pending_outgoing_text, restore="not_needed",
+                )
         if page.kind != PageKind.MESSAGES:
             page = actions.open_messages(timeout_s=_remaining(deadline))
             if page.kind != PageKind.MESSAGES:

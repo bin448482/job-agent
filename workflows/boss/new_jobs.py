@@ -48,6 +48,8 @@ class NewJobBatchResult:
     errors: tuple[str, ...]
     max_seconds: int
     remaining_seconds: float
+    # True 表示存在可能已生效但未核实的副作用（如发送未知），供 auto 分类区分干净暂停。
+    effect_may_have_occurred: bool = False
 
     def as_dict(self) -> dict[str, object]:
         """返回只含状态、计数和原因码的 JSON 安全结果。"""
@@ -70,6 +72,8 @@ class _Counts:
     contacts_started: int = 0
     greetings_sent: int = 0
     input_method_results: list[dict[str, object]] = field(default_factory=list)
+    # 任一动作可能已生效但未核实时置真，最终写入结果供上层分类，不以 paused 一概而论。
+    effect_may_have_occurred: bool = False
 
 
 def _summary_key(summary: JobSummary) -> str:
@@ -188,6 +192,7 @@ def _result(
         errors=tuple(errors),
         max_seconds=ctx.max_seconds,
         remaining_seconds=round(ctx.remaining_seconds(), 3),
+        effect_may_have_occurred=counts.effect_may_have_occurred,
     )
 
 
@@ -223,6 +228,8 @@ def _stop_for_action_error(
 
     reason = error.reason
     errors.append(reason)
+    if getattr(error, "effect_may_have_occurred", False):
+        counts.effect_may_have_occurred = True
     if decision_id is not None:
         device_operation_id = getattr(error, "device_operation_id", None)
         records.finish_decision(
@@ -480,6 +487,7 @@ def run_new_job_batch(
                 records.finish_decision(ctx, conversation_decision, "performed", action_taken=True)
             except records.RecordError as error:
                 records.finish_decision(ctx, conversation_decision, "unknown", action_taken=True)
+                counts.effect_may_have_occurred = True
                 return _finish(ctx, counts, status="paused", reason=error.reason,
                                errors=[error.reason], operation_status="paused")
             except TimeoutError:
@@ -575,6 +583,8 @@ def run_new_job_batch(
             })
             if sent.status != "performed" or sent.new_outbound_messages != 1:
                 result = "unknown" if sent.status == "unknown" else "failed"
+                if result == "unknown":
+                    counts.effect_may_have_occurred = True
                 records.finish_decision(
                     ctx, send_decision, result,
                     action_taken=sent.status in {"unknown", "failed"},
