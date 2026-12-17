@@ -107,9 +107,7 @@ def _choice(values: dict[str, str], key: str, allowed: tuple[str, ...]) -> str:
 
     raw = values[key].strip()
     if raw not in allowed:
-        raise ConfigError(
-            f"配置项 {key} 必须是 {' / '.join(allowed)} 之一，实际为 {raw!r}"
-        )
+        raise ConfigError(f"配置项 {key} 必须是 {' / '.join(allowed)} 之一")
     return raw
 
 
