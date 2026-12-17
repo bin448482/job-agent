@@ -15,6 +15,7 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
   <a href="#快速开始">快速开始</a> ·
   <a href="#当前能力">当前能力</a> ·
   <a href="#消息-inbox">消息 Inbox</a> ·
+  <a href="#黄金测试集提示词与回复话术">黄金测试集与话术</a> ·
   <a href="#岗位市场分析">岗位市场分析</a> ·
   <a href="#环境检查与测试">环境检查与测试</a> ·
   <a href="#回放语料库离线回归">回放语料库</a> ·
@@ -288,6 +289,21 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 
 </details>
 
+## 黄金测试集、提示词与回复话术
+
+新用户按“配置 `.env` 与模型 → 建立并确认本机画像/简历 → 定制画像话术字段 → 离线自测 → 小范围真机观察”推进。未读工作流启动前会检查配置、画像和提示词，并发送不含业务数据的合成探针；`doctor check --workflow unread-messages` 默认执行探针，可用 `--no-probe-llm` 只做本地预检。只有已确认的 `answerable` 事实会用于个人事实回复。
+
+| 你要了解的事 | 入口与边界 |
+|---|---|
+| 三层黄金集 | HR 决策：`tests/testdata/hr_reply_golden.json` / `evals/promptfoo`；市场管线：`tests/testdata/market_golden.json` / `evals/market`；skill 指令：`evals/skills/<skill_id>/cases.json`。离线校验不调模型；正式评估按各自 README 运行并可能调用模型。 |
+| 普通用户可改项 | 优先改本机画像的 `new_job_greeting`、`identity.disclosure`、已确认 facts、`keeps_contact` 和简历展示顺序/模板。运行模式 `VISUAL_REVIEW_MODE` 与五类 `--no-authorize-*` 只控制审核策略或副作用，不是话术。 |
+| 话术来源 | 新职位招呼来自 `new_job_greeting`；未读回复由模型按已确认事实起草，程序追加披露句；等待话术走独立 `holding_message`；仅在 `needs_human` 且原因单一为附件/联系方式、模式为 `none`/`human_review`、至少一个顶部动作获授权且非 `skip_top_actions` 时可生成固定确认句（无须动作已执行，仍追加披露）。 |
+| 复验顺序 | 对应 `validate_offline.py` → `python -m unittest discover -s tests -q` → doctor 探针 → 需要时正式三轮评估 → 小范围真机观察。离线通过不等于真机通过，整体仍未通过实机验收。 |
+
+日常事实修正走[人工回复与画像事实闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-a人工回复并修正事实)：用 Inbox 核对、补充或人工原文回复，再把已核实答案抽取为候选，经 `profile apply --confirm-ids` 确认后才影响后续草稿。重复出现的系统性话术错误走[维护者黄金集与提示词闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-b维护者修正黄金集与提示词)，用纯合成案例复现、递增提示词版本并复跑离线校验和三轮评估。
+
+完整步骤、约束和命令见[黄金测试集与话术定制使用说明](docs/job-agent_黄金测试集与话术定制_使用说明.md)。黄金集/离线全绿都不等于真机通过，也没有自动学习或自动改写提示词机制。
+
 ## 岗位市场分析
 
 Job Supervisor 只读分析你已采集的岗位样本和本机已确认画像，回答三个问题：市场上要什么技能、你已经能证明什么、还缺什么。举个例子（示意数字）：样本里 100 个岗位有 40 个提到"后端接口"，但你的画像里没有对应的已确认证据，报告就会把它列入"优先补强"，并提示你去核对经历或补材料。
@@ -383,6 +399,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 | [自动工作编排设计说明](docs/BOSS直聘_自动工作编排_设计说明.md) | `auto plan` 调度建议与 `auto run` 执行边界。 |
 | [聊天顶部入口工作流](docs/BOSS直聘_聊天顶部入口工作流_实施计划.md) | 当前会话中的发简历、交换联系方式和取消预览操作。 |
 | [画像初始化与增量补充设计说明](docs/job-agent_画像初始化与增量补充_设计说明.md) | 画像初始化、候选事实确认和运行期缺失事实补充。 |
+| [黄金测试集与话术定制使用说明](docs/job-agent_黄金测试集与话术定制_使用说明.md) | 新用户画像定制、HR 回复闭环、合成黄金集入口与复验边界。 |
 | [Job Supervisor 技能实施计划](docs/job-agent_JobSupervisor技能_实施计划.md) | 样本池岗位需求分析、个人差距分析及当前阶段状态。 |
 | [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md) | 离线语料构建、回放门禁、阶段状态和未覆盖范围。 |
 | [Skill 管理与 Agent 配置指南](docs/Skill管理与Agent配置指南.md) | skill 入口、同步副本和维护流程。 |

@@ -1,6 +1,6 @@
 # HR 回复 Promptfoo 评估
 
-该开发期 runner 从 `tests/testdata/hr_reply_golden.json` 读取全部纯合成案例（当前 17 个，数量由数据动态决定），通过 Python provider 调用所选 checkout 的生产 `workflows.boss.hr_decision.decide_hr_intent`。独立 judge provider 依据逐案 rubric 评分；正式报告分别统计每项硬断言、全部案例结果和按案例数计算的 rubric 分母。评估不接触设备、真实画像、聊天或业务数据库。
+该开发期 runner 从 `tests/testdata/hr_reply_golden.json` 读取全部纯合成案例（数量以该数据文件为准），通过 Python provider 调用所选 checkout 的生产 `workflows.boss.hr_decision.decide_hr_intent`。独立 judge provider 依据逐案 rubric 评分；正式报告分别统计每项硬断言、全部案例结果和按案例数计算的 rubric 分母。评估不接触设备、真实画像、聊天或业务数据库。
 
 从 checkout 根目录安装固定依赖并执行三轮正式评估：
 
@@ -48,6 +48,6 @@ python evals/promptfoo/diagnose_local.py --include-real --input data/evals/refer
 python evals/promptfoo/diagnose_local.py --include-real --input data/evals/reference-qa/cases.json
 ```
 
-诊断结果保存在 `data/evals/reference-qa/diagnostic-<UTC 时间>/`，仅本机使用；配置包含真实输入，非 dry-run 结果还可能包含模型原始输出，不得提交或上传。真实语料只作本地探索，不进入黄金集、评分门槛或正式评估；合成门槛仍使用 `tests/testdata/hr_reply_golden.json` 的全部案例（当前 17 例，数量随数据动态变化）。
+诊断结果保存在 `data/evals/reference-qa/diagnostic-<UTC 时间>/`，仅本机使用；配置包含真实输入，非 dry-run 结果还可能包含模型原始输出，不得提交或上传。真实语料只作本地探索，不进入黄金集、评分门槛或正式评估；合成门槛使用 `tests/testdata/hr_reply_golden.json` 的全部案例，数量以该数据文件为准。
 
 此前三轮失败证据保存在主树忽略的 `data/evals/`。生产合同修复汇总前不要重跑三轮，以免产生无效模型调用；需要复跑时使用上述命令，它会创建新目录而不覆盖历史记录。
