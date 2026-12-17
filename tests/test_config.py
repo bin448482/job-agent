@@ -80,7 +80,8 @@ class LoadSettingsTests(unittest.TestCase):
                 "DB_PATH=data/custom.db\n"
                 "DEFAULT_TIMEOUT_S=2.5\n"
                 "LLM_MODEL=test-model\n"
-                "MESSAGE_CLEANUP_DAYS=3\n",
+                "MESSAGE_CLEANUP_DAYS=3\n"
+                "VISUAL_REVIEW_MODE=always\n",
             )
             settings = load_settings(path)
         self.assertEqual(settings.adb_path, "C:/tools/adb.exe")
@@ -88,6 +89,7 @@ class LoadSettingsTests(unittest.TestCase):
         self.assertEqual(settings.default_timeout_s, 2.5)
         self.assertEqual(settings.llm_model, "test-model")
         self.assertEqual(settings.message_cleanup_days, 3)
+        self.assertEqual(settings.visual_review_mode, "always")
         self.assertEqual(settings.boss_package, "com.hpbr.bosszhipin")
 
     def test_invalid_values_and_unknown_keys_fail(self) -> None:
@@ -111,6 +113,21 @@ class LoadSettingsTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as directory:
                     with self.assertRaises(ConfigError):
                         load_settings(self._write(directory, text))
+
+    def test_invalid_enum_does_not_echo_value(self) -> None:
+        """枚举错误保留键名和允许值，但不回显用户填写的值。"""
+
+        raw_value = "PRIVATE-SYNTHETIC-VALUE"
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ConfigError) as caught:
+                load_settings(self._write(
+                    directory,
+                    f"VISUAL_REVIEW_MODE={raw_value}\n",
+                ))
+        message = str(caught.exception)
+        self.assertIn("VISUAL_REVIEW_MODE", message)
+        self.assertIn("fallback / always", message)
+        self.assertNotIn(raw_value, message)
 
     def test_system_environment_is_ignored(self) -> None:
         """按用户要求，同名系统环境变量不得影响配置结果。"""
