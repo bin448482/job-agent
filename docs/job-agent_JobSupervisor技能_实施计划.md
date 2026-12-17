@@ -2,13 +2,13 @@
 
 ## 文档状态
 
-- 状态：T1–T4 已离线实施，市场分析抽取缓存提前持久化、画像映射内容寻址缓存与独立刷新入口、画像映射一次有界重试及报告来源标注已完成；T5 评测骨架已离线实施，含市场管线 20 条 JD/6 份画像黄金集、评分与真实 LLM runner、11 条 skill 指令案例；真实 LLM 评测由协调端合并后执行；词表 v0 待用户确认、未实机验收。
+- 状态：T1–T4 已离线实施，市场分析抽取缓存提前持久化、画像映射内容寻址缓存与独立刷新入口、画像映射一次有界重试及报告来源标注已完成；T5 评测骨架已离线实施，含市场管线 20 条 JD/6 份画像黄金集、评分与真实 LLM runner、11 条 skill 指令案例。`docs/Skill真实LLM评测记录_2026-12-12.md` 记录的是 `resume-interview` 与 `job-agent-quick-reference` 的 2026-12-13 三轮真实 LLM 诊断，均未达到总门槛；本文件不把 `job-supervisor` 的离线案例校验当作真实 LLM 通过结论。词表 v0 待用户确认、未实机验收。
 - 本版已按“样本池市场分析”重写，默认入口不再是单 JD 对比。
 - 审核重点：**程序（确定性）与 LLM（语义）的处理边界**。
 - 本文不读取真实画像、真实业务库或真实聊天；不调用真实模型；不操作设备。
 - 本文中的岗位、候选人、技能和数字示例均为虚构。
-- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；市场报告同时输出同源 HTML，默认 `--html-style default` 用程序模板确定性生成；显式 `--html-style agent` 才由当前 agent 按统计摘要生成并经 CLI 校验，仍失败时可转用程序模板；显式 `--html-style model` 由 CLI 调模型。单 JD 模式仍只输出 Markdown；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
-- JD 抽取缓存与画像映射缓存分别由 `--refresh-extractions`、`--refresh-profile-map` 控制；映射成功后立即原子写入 `data/market/cache/profile_tags.jsonl`，失败不覆盖旧缓存。画像映射对无效结果和可恢复 LLM 请求错误最多重试一次；薪资统计仍未启用，趋势仍受自然月与样本门槛限制。
+- 已实现只读语料选择、受限抽取与确定性聚合、Markdown 报告、正式 `market analyze` CLI 和 `job-supervisor` skill；市场报告同时输出同源 HTML，默认 `--html-style default` 用程序模板确定性生成；显式 `--html-style agent` 才由当前 agent 按统计摘要生成并经 `market html-verify` 校验，显式 `--html-style model` 才由 CLI 的流式文本客户端调模型，失败或校验不通过时回退程序模板并披露原因码。单 JD 模式仍只输出 Markdown；画像映射缓存按 profile revision、taxonomy 版本和画像事实内容寻址，支持 `--refresh-profile-map`，并在报告与 stdout 标注映射来源和版本；离线合成验证不代表真实样本池或模型实机验收。
+- JD 抽取缓存与画像映射缓存分别位于 `data/market/cache/extractions.jsonl`、`data/market/cache/profile_tags.jsonl`，并由 `--refresh-extractions`、`--refresh-profile-map` 独立控制；JD 键由 `job_id`、JD 内容 SHA-256 与 taxonomy 版本组成，画像映射键由 profile revision、taxonomy 版本与事实内容组成。画像映射成功后立即原子写入，失败不覆盖旧缓存；对无效结果和可恢复 LLM 请求错误最多重试一次。薪资统计仍未启用，趋势仍受自然月与样本门槛限制。
 - 市场评测入口为 `evals/market/run_eval.py`，摘要写入忽略的 `data/evals/market/<UTC>/`；离线验证 `python evals/market/validate_offline.py` 使用 fake transport，不读 `.env`、网络或真实数据。硬门槛为 schema、引用、fact_id 与 forbidden 标签，软门槛为抽取/画像 precision-recall、类型/强度、unmapped 和 P0/P1 F1，默认三轮至少两轮通过。真实 LLM runner 未在本任务执行。
 - Job Supervisor skill 指令案例位于 `evals/skills/job-supervisor/cases.json`，共 11 例；验证命令 `python evals/skills/validate_offline.py --skill job-supervisor`。案例仅包含合成输入及可稳定判断的行为约束。
 
@@ -547,7 +547,7 @@ python scripts/sync_skills.py sync
 | `market/corpus.py` | 只读选语料、去重、预检 |
 | `market/taxonomy.py` | 词表加载、别名归一、版本 |
 | `market/aggregate.py` | 频率、must/nice、共现、时间桶、薪资、缺口矩阵 |
-| `market/report.py` | 确定性 Markdown 渲染 |
+| `market/report.py` | 确定性 Markdown/HTML 渲染、HTML 摘要与模型页面校验 |
 | `llm/market_extract.py` | 受限 LLM 抽取合同与适配器 |
 | `llm/prompts/market_extract/system.md` | JD 要求抽取提示词 |
 | `llm/prompts/profile_tag_map/system.md` | 画像事实映射提示词 |
@@ -564,6 +564,8 @@ data/market/<run_id>/stats.json
 data/market/<run_id>/profile_tags.json
 data/market/<run_id>/gaps.json
 data/reports/<date>-market-<direction>-supervisor.md
+data/reports/<date>-market-<direction>-supervisor.html（默认样式或 model 回退/成功时）
+data/reports/<date>-market-<direction>-supervisor.brief.json（仅 `--html-style agent`）
 ```
 
 全部位于本机忽略目录，不提交。
@@ -594,7 +596,8 @@ data/reports/<date>-market-<direction>-supervisor.md
 | 报告数字 | 全部能在 stats/gaps 中找到 |
 | 隐私扫描 | 手机号/邮箱被拒绝 |
 | 路径检查 | 非 `data/reports` 或未忽略时拒绝 |
-| 确定性渲染 | 同一输入两次输出字节一致 |
+| 确定性渲染 | 同一输入两次输出字节一致；默认 HTML 自包含且无外部资源 |
+| HTML 样式与校验 | `default`、显式 `agent`/`model`、`market html-verify` 与模型页面回退原因码符合 CLI 合同 |
 
 ### 11.2 合成端到端
 
@@ -659,7 +662,7 @@ python scripts/sync_skills.py list
 | 标签口径 | 受控词表；未匹配单列 |
 | 数据规模 | 约 30–100 条；趋势保守 |
 | 入口 | 正式 CLI `python -m cli market analyze`，skill 负责交互与解读 |
-| 报告 | 程序确定性渲染；LLM 只在聊天中解读 |
+| 报告 | Markdown 始终由程序确定性渲染；HTML 默认由程序模板生成，显式 `agent` 由外部 agent 生成并校验，显式 `model` 由 CLI 调模型并在失败时回退 |
 
 ### 14.2 仍需确认
 
@@ -763,7 +766,7 @@ python scripts/sync_skills.py list
 - **未改动**：`build_report_brief()` 摘要字段、`verify_model_html()` 校验规则、`--html-style model|default` 开关、回退路径与错误码；程序内联 SVG 模板（回退基线）本次未重设计。
 - **验证**：`python -m unittest discover -s tests -q` 663 个测试通过（1 个既有 skip）；提示词版本由 `validate_prompt_file` 校验通过。改版后的真实页面尚未重新生成与目视核对，未调用设备。
 
-### 18.2 页面交给外部 agent（2026-12-14）
+### 18.2 页面交给外部 agent（2026-12-14，历史状态，已由 18.5 取代）
 
 用户要求默认使用**当前 agent 自己的模型**生成页面：CLI 不再固定调用配置里的 `LLM_MODEL`，而是把统计摘要交回 agent，由 agent 写 HTML，CLI 只校验。
 
@@ -773,9 +776,9 @@ python scripts/sync_skills.py list
 - **skill 流程**：`skills/job-supervisor/SKILL.md` 增加“生成 HTML 页面”步骤——读 `html_brief` → 按 `llm/prompts/market_html/system.md` 写入 `html_target` → 运行 `html-verify`，`invalid` 时按原因码修一次，仍失败改跑 `--html-style default` 并说明原因。设计规则仍只有提示词这一份来源。
 - **验证**：`tests/test_market` 新增 agent 模式（断言零页面调用、`report_html` 为 null、摘要与目标路径、页面未落盘）与 `html-verify` 通过/缺章节拒绝两个方法，52 个测试通过；`--help` 不读取 `.env`。真实页面尚未用该流程重跑，未调用设备。
 
-### 18.3 摘要展示契约与固定叙事（2026-12-16）
+### 18.3 摘要展示契约与固定叙事（2026-12-16，历史状态，默认值随后由 18.5 修订）
 
-本轮针对页面出现原始结构与枚举、组合缺少可读解释的问题，更新 HTML 提示词和 `job-supervisor` skill 流程。默认模式依据 `cli/commands/market.py` 的 `agent` 默认值及 skill 当前合同；不调整 CLI、摘要生成器或校验器。
+本轮针对页面出现原始结构与枚举、组合缺少可读解释的问题，更新 HTML 提示词和 `job-supervisor` skill 流程。当时默认模式依据 `cli/commands/market.py` 的 `agent` 默认值及 skill 合同；不调整 CLI、摘要生成器或校验器。该默认值随后在 18.5 改为 `default`。
 
 - 摘要原字段保持不变，并约定消费 `glossary`（标签中文名称与提示）、`display`（展示文本与计数）、`pair_insights`（组合洞察）及 `priority_pair_links`（优先级与组合关联）。提示词限定标签解释只使用 glossary，时间、平台、映射来源和趋势原因使用 display；禁止原始 Python dict/list、JSON 键名、未解释英文枚举和自造统计。
 - HTML 提示词采用固定内联设计系统、中文排版 tokens、响应式与打印规则；保留九节和校验器需要的原始事实文本。第 2 节改为“总述最常见组合 → 最多三组文字洞察卡 → 有关联时的优先补强提示 → 其余组合折叠”，明确禁止首屏原始组合表或只有组合/岗位数列表，并限制建议为通用准备建议。
@@ -783,14 +786,14 @@ python scripts/sync_skills.py list
 - `SKILL.md` 保持默认 `--html-style agent`，明确从 brief 读取新字段、按提示词生成、运行 `market html-verify`；invalid 按 reason 修一次，仍失败转程序模板并说明。三处 skill 与自动索引通过 `python scripts/sync_skills.py sync` 同步。
 - 本轮未读取 `.env`、`data/` 下真实资料，未调用 LLM、设备或业务网络请求；验证与全量 unittest 结果记录在本次任务交付中。
 
-### 18.4 编辑部风格视觉统一与第 4 节无数据省略（2026-12-16）
+### 18.4 编辑部风格视觉统一与第 4 节无数据省略（2026-12-16，历史状态，默认值随后由 18.5 修订）
 
 用户要求市场报告 HTML 具备编辑部风格版式的稳定品质，并明确第 4 节没有数据的子块不应出现占位说明。本轮以一份只读本地视觉样板为参考（不把样板路径、示例数字或任何真实内容写入仓库），重写 HTML 提示词并同步 skill 与文档；不调整 CLI、摘要生成器或校验器。
 
 - **固定视觉系统**：提示词升级为 `market_html_v4_20261216_1`，固定暖米色纸底 `#f6f3ec`、raised 纸面 `#fffdf8`、墨色/次级文字/弱化文字、细线、深绿强调 `#0d5c52`、浅绿、琥珀/浅琥珀与锈红；衬线标题字体栈 + 系统无衬线正文 16px/1.7；内容区最大宽度约 1180px。要求顶部 sticky 导航（品牌圆点/名 + 九节目录锚点，不用脚本）、封面两栏（eyebrow、衬线大标题、deck、元信息条 + 右侧 cover-plate 数据卡，只使用摘要已有数字与真实 tags，无可用数字可省略）、每节“章节序号/英文索引 + 衬线 h2 + lede”结构，以及纸面 panel、两列网格、水平条/内联 SVG 图表、水平线表格、`<details>`、编号行动卡与深色页脚等组件。禁止 emoji、渐变、动画、外部字体/图标库/图片/CSS/脚本，以及 `http://`、`https://`、`@import`、`url(`、`iframe`、`link`、`img` 等；不照搬任何外部页面脚本；窄屏单列无横向滚动，打印友好。
 - **既有内容合同保留并细化**：九个固定 h2 与 id、事实边界、glossary/display 使用、禁止原始 dict/枚举、不得自行计数、第 2 节文字洞察卡与其余组合折叠、第 5 节完整 3×3 矩阵及浅红热格（`#fef3f2` 底 + `#f5c2bd` 边框，不用饱和 P0 红整格填充）、第 6/7 节折叠与 fact_id 展示、自检清单全部保留并更新为新版规则；第 2 节合成示例同步为新版组件示意，仍只用合成占位数据。
 - **第 4 节无数据省略**：薪资未启用或没有有效薪资数据时不生成任何“薪资未启用/薪资：未启用/不估算”等占位文字或薪资子块；`seniority` 为空不生成级别块；`domain` 为空不生成领域块；没有只出现 1 次的领域条目不生成“其余领域”折叠区；三者都没有数据时保留必需 h2 但不写占位说明。
-- **skill 与文档**：`skills/job-supervisor/SKILL.md`“生成 HTML 页面”步骤说明按新版视觉系统与第 4 节省略规则生成，保持默认 `--html-style agent`、`market html-verify` 校验及 invalid 修复一次后回退程序模板的流程；`skills/AGENTS.md` 同步该变化。三处 skill 与索引由 `python scripts/sync_skills.py sync` 同步。
+- **skill 与文档**：`skills/job-supervisor/SKILL.md`“生成 HTML 页面”步骤说明按新版视觉系统与第 4 节省略规则生成，保持当时默认 `--html-style agent`、`market html-verify` 校验及 invalid 修复一次后回退程序模板的流程；默认值随后由 18.5 改为 `default`。`skills/AGENTS.md` 同步该变化。三处 skill 与索引由 `python scripts/sync_skills.py sync` 同步。
 - **验证与边界**：仅做提示词与文档修改，未读取 `.env` 或 `data/` 下真实资料，未调用真实 LLM、设备或网络请求；`python scripts/sync_skills.py sync` 与 `python -m unittest discover -s tests -q` 结果记录在本次任务交付中。真实报告页面未在本机重新生成目视核对，不构成实机验收。
 
 ### 18.5 程序模板视觉精调与默认切换（2026-12-16）
@@ -802,3 +805,9 @@ python scripts/sync_skills.py list
 - **测试**：`tests/test_market/test_cli_market.py` 的成功用例改断言默认 `html_style=default`，新增“未传 `--html-style` 时走程序模板、不调用页面模型、`html_brief`/`html_target` 为 null”用例，模型回退与缓存计数相关用例显式指定 `--html-style model`；`tests/test_cli/test_main.py` 新增解析器默认值断言。`--html-style agent`/`model` 路径测试保留。
 - **文档与 skill**：`AGENTS.md`、`README.md`、`market/AGENTS.md`、`cli/AGENTS.md`、`cli/commands/AGENTS.md`、`skills/AGENTS.md`、`docs/AGENTS.md` 同步默认值与模板描述；`skills/job-supervisor/SKILL.md` 的“生成 HTML 页面”改为默认程序模板、仅显式要求时走 agent/model，三处 skill 与索引通过 `python scripts/sync_skills.py sync` 同步。
 - **验证与边界**：只读参考一份本地样板页样式，不把样板页本机路径、栏目、示例数字或文案写入仓库；未读取 `.env`、真实画像、数据库或报告，未调用真实 LLM、设备或网络。`python -m unittest discover -s tests/test_market -q` 与 `python -m unittest discover -s tests -q` 结果见本次任务交付，不构成实机验收。
+
+## 十九、截至 2026-12-17 的当前复核
+
+- 当前 CLI 合同以 `--html-style default` 为默认：程序模板直接写出 Markdown 与自包含 HTML；`--html-style agent` 只写 brief 与目标路径，交由外部 agent 写入后运行 `market html-verify`；`--html-style model` 才调用页面模型，失败或校验不通过回退程序模板。
+- 合成市场评测 `python evals/market/validate_offline.py` 通过（20 条抽取案例、6 份画像案例）；`python -m unittest tests.test_market.test_eval_scoring -v` 的 7 个方法通过。三套 skill 离线校验均通过（每套 11 例），这些结果不替代真实 LLM 评测或实机验收。
+- 本次复核未读取 `.env`、`data/` 下真实资料、真实画像或真实数据库，未调用真实 LLM、设备或网络。

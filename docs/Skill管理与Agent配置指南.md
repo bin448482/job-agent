@@ -2,22 +2,30 @@
 
 ## 架构概览
 
-job-agent 使用统一的 skill 管理：`skills/` 是唯一源目录，`.claude/skills/` 和 `.agents/skills/` 是同步副本。
+job-agent 使用统一的 skill 管理：`skills/` 是唯一源目录，`.claude/skills/` 和 `.agents/skills/` 是同步副本。当前索引包含 3 个运行时 skill：`job-agent-quick-reference`、`job-supervisor`、`resume-interview`；三处 `index.json` 应保持一致。
 
 ```text
 项目根目录
 ├── skills/                              ← 主 skill 源库
+│   ├── AGENTS.md
+│   ├── index.json
 │   ├── job-agent-quick-reference/
 │   │   └── SKILL.md
-│   ├── AGENTS.md
-│   └── index.json
+│   ├── job-supervisor/
+│   │   └── SKILL.md
+│   └── resume-interview/
+│       └── SKILL.md
 │
 ├── .claude/                             ← Claude agent 配置
 │   ├── CLAUDE.md                        @/AGENTS.md
 │   └── skills/
 │       ├── AGENTS.md
 │       ├── index.json
-│       └── job-agent-quick-reference/
+│       ├── job-agent-quick-reference/
+│       │   └── SKILL.md
+│       ├── job-supervisor/
+│       │   └── SKILL.md
+│       └── resume-interview/
 │           └── SKILL.md
 │
 ├── .agents/                             ← Codex agent 配置
@@ -26,7 +34,11 @@ job-agent 使用统一的 skill 管理：`skills/` 是唯一源目录，`.claude
 │   └── skills/
 │       ├── AGENTS.md
 │       ├── index.json
-│       └── job-agent-quick-reference/
+│       ├── job-agent-quick-reference/
+│       │   └── SKILL.md
+│       ├── job-supervisor/
+│       │   └── SKILL.md
+│       └── resume-interview/
 │           └── SKILL.md
 │
 ├── scripts/
@@ -61,7 +73,7 @@ job-agent 使用统一的 skill 管理：`skills/` 是唯一源目录，`.claude
 我需要查询 HRConversation 的字段说明
 ```
 
-Claude 从 `.claude/skills/job-agent-quick-reference/SKILL.md` 读取快速参考。
+Claude 从 `.claude/skills/<skill-id>/SKILL.md` 读取运行时 skill；例如快速参考位于 `.claude/skills/job-agent-quick-reference/SKILL.md`，Job Supervisor 与简历访谈分别位于同名目录。
 
 ### Codex
 
@@ -69,7 +81,7 @@ Claude 从 `.claude/skills/job-agent-quick-reference/SKILL.md` 读取快速参�
 使用 job-agent-quick-reference skill 查询 B2 发送消息的依赖
 ```
 
-Codex 从 `.agents/skills/job-agent-quick-reference/SKILL.md` 读取同一份内容。
+Codex 从 `.agents/skills/<skill-id>/SKILL.md` 读取与 Claude 同源的内容；例如快速参考、Job Supervisor、简历访谈分别使用三个同名入口。
 
 ## Skill 同步工作流
 
@@ -150,10 +162,10 @@ python scripts/sync_skills.py sync
 python scripts/sync_skills.py list
 
 # 仅同步到 Claude
-python scripts/sync_skills.py sync-claude job-agent-quick-reference
+python scripts/sync_skills.py sync-claude <skill-id>
 
 # 仅同步到 Codex
-python scripts/sync_skills.py sync-codex job-agent-quick-reference
+python scripts/sync_skills.py sync-codex <skill-id>
 ```
 
 ## 目录说明
@@ -184,7 +196,7 @@ python scripts/sync_skills.py sync-codex job-agent-quick-reference
 
 ### Q: Codex 怎样访问 skill？
 
-A: Codex 从 `.agents/skills/` 读取；该目录由 `python scripts/sync_skills.py sync` 从 `skills/` 同步。
+A: Codex 从 `.agents/skills/<skill-id>/SKILL.md` 读取；该目录由 `python scripts/sync_skills.py sync` 从 `skills/` 整目录同步。
 
 ### Q: 修改 skill 后需要重新同步吗？
 
@@ -221,4 +233,4 @@ A: 同步脚本仍兼容，但当前标准是目录形式 `<name>/SKILL.md`；�
 | `.claude/CLAUDE.md` | Claude 配置入口 | 转引全局规则 |
 | `.agents/CLAUDE.md` | Codex 配置入口 | 转引全局规则 |
 
-**核心原则**：编辑源 → 同步 → 提交三处副本和索引。
+**核心原则**：编辑 `skills/<skill-id>/` 源目录 → 运行同步 → 核对 `.claude/skills/`、`.agents/skills/` 两份运行时副本和三处索引。脚本会复制整个 skill 目录（含 `SKILL.md`、`AGENTS.md`、`CLAUDE.md` 与 references），不是只复制正文。
