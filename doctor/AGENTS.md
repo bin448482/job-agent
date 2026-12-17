@@ -85,4 +85,4 @@ Windows 下 checks.py 的 _execute 为 ADB 子进程增加 CREATE_NO_WINDOW，�
 
 新增、删除、改名或移动本目录文件时，同步更新本文件、根目录 `AGENTS.md` 和 `tests/AGENTS.md`；修改检查项或退出码规则时同步更新本文件与 skill 的 `references/doctor.md`。
 
-历史实施记录见 `../docs/_archive/agents/doctor-history.md`。
+历史实施记录仅留本机忽略归档。

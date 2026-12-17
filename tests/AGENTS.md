@@ -38,7 +38,7 @@
 
 ## 验证方式与限制
 
-在仓库根运行 `python -m unittest discover -s tests -q`；工作流专项另运行 `python -m unittest discover -s tests/test_workflows -q`。独立模块可用 `python -m unittest tests.test_llm_resume_html -v` 等定向入口。历史方法数、参数场景数、实机观察和回放帧规模见 `../docs/_archive/agents/tests-history.md`，均不是当前测试计数或整体验收结论。
+在仓库根运行 `python -m unittest discover -s tests -q`；工作流专项另运行 `python -m unittest discover -s tests/test_workflows -q`。独立模块可用 `python -m unittest tests.test_llm_resume_html -v` 等定向入口。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
 
 合成 ADB/XML/mock 和回放全绿不能替代手机实机验收。新职位/未读/清理整体实机验收仍未完成；真实删除和底部 30 天以外历史未证明。只读回放、缺失语料 skip 和业务实机范围须分别报告，不把历史失败/通过数当当前结论。
 

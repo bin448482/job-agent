@@ -67,4 +67,4 @@ Skill 同步脚本在执行后自动生成 `index.json`，但不追踪文件删�
 2. 运行 `python scripts/sync_skills.py sync` 自动同步
 3. Git 提交 skill 源文件、index.json 和两个 agent 目录下的副本
 
-文件新增、删除、改名、移动或脚本接口/约束变化时同步本索引。原目录说明的替换行见 `../docs/_archive/agents/scripts-history.md`；本文件没有按日期的实施流水可移出。
+文件新增、删除、改名、移动或脚本接口/约束变化时同步本索引。原目录说明的替换行仅留本机忽略归档；本文件没有按日期的实施流水可移出。

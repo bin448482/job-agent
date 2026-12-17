@@ -16,3 +16,6 @@ data/
 # 真实用户画像与真实问答语料（个人隐私，禁止提交）
 llm/profile/*.local.json
 llm/profile/private/**
+
+# 本机历史归档（不进入 Git）
+docs/_archive/
