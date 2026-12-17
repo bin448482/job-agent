@@ -373,6 +373,7 @@ class _FakeDevice(SnapshotDevice):
         super().__init__(trace, snapshots, device_alias="b3-test", screenshot=_blank_screen_png())
         self.advance_on_swipe = True
         self.restore_error = None
+        self.input_replace_flags: list[bool] = []
 
     def _record(self, name, *args, timeout_s, parent_operation_id):
         """保持 B3 无屏幕尺寸记录、滚动参数不含时长的既有合同。"""
@@ -405,6 +406,7 @@ class _FakeDevice(SnapshotDevice):
         """记录提交给假设备的精确文本，不将其转成按键或发送动作。"""
 
         self.calls.append(("input_text", text, method, keyboard_package, parent_operation_id))
+        self.input_replace_flags.append(replace_existing)
 
 
 class _FakeClock:
@@ -729,6 +731,43 @@ class BossMessagesTests(unittest.TestCase):
                 self.assertFalse(any(
                     call[0] in {"tap", "input_text", "prepare_text_input"} for call in device.calls
                 ))
+
+    def test_send_text_replaces_only_verified_failed_auto_draft(self) -> None:
+        """只替换调用方已核实哈希的旧自动草稿；未知草稿仍保持 draft_present。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        old_draft = "旧自动招呼，先前未发送"
+        new_text = "新自动回复内容"
+        allowed = (sha256(old_draft.strip().encode("utf-8")).hexdigest(),)
+        old_chat = _send_chat_xml(input_text=old_draft)
+        new_chat = _send_chat_xml(input_text=new_text)
+        sent_chat = _send_chat_xml(outbound=(new_text,))
+        with device_context(
+            _FakeDevice, [old_chat, new_chat, sent_chat],
+            name="b2-replace-known-draft",
+        ) as (trace, device):
+            result = BossActions(device).send_text(
+                ref, new_text, keyboard_package="com.android.adbkeyboard",
+                timeout_s=10.0, replace_verified_draft_sha256=allowed,
+            )
+        self.assertEqual(result.status, "performed")
+        self.assertEqual(result.new_outbound_messages, 1)
+        inputs = [call for call in device.calls if call[0] == "input_text"]
+        self.assertEqual([call[1] for call in inputs], [new_text])
+        self.assertEqual(device.input_replace_flags, [True])
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+        with device_context(_FakeDevice, [old_chat], name="b2-replace-unknown-draft") as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).send_text(
+                    ref, new_text, keyboard_package="com.android.adbkeyboard",
+                    timeout_s=10.0,
+                    replace_verified_draft_sha256=(sha256("别的草稿".encode("utf-8")).hexdigest(),),
+                )
+        self.assertEqual(raised.exception.reason, "draft_present")
+        self.assertFalse(any(
+            call[0] in {"tap", "input_text", "prepare_text_input"} for call in device.calls
+        ))
 
     def test_send_text_verify_identity_false_sends_by_context_only(self) -> None:
         """未读回复不按列表身份拦截：联系人/公司/职位全不同仍发送成功。"""

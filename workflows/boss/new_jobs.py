@@ -531,9 +531,19 @@ def run_new_job_batch(
                 ctx,
                 job_id,
                 "send_text",
-                json.dumps({"sha256": greeting_hash, "characters": len(greeting)}, sort_keys=True),
+                json.dumps({
+                    "sha256": greeting_hash,
+                    "characters": len(greeting),
+                    "conversation_key": conversation_key,
+                }, sort_keys=True),
             )
             try:
+                try:
+                    replace_draft_sha256 = records.known_auto_draft_hashes(
+                        ctx.connection, conversation_key,
+                    )
+                except records.RecordError:
+                    replace_draft_sha256 = ()
                 # 不再按聊天展示字段核验身份：会话已由当前详情的沟通按钮打开，
                 # 聊天头与详情的公司/联系人展示并不等价（verify_identity=False）。
                 sent = actions.send_text(
@@ -542,6 +552,7 @@ def run_new_job_batch(
                     keyboard_package=keyboard_package,
                     timeout_s=_remaining_timeout(ctx),
                     verify_identity=False,
+                    replace_verified_draft_sha256=replace_draft_sha256,
                 )
             except TimeoutError:
                 records.finish_decision(ctx, send_decision, "failed", action_taken=False)

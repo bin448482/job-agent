@@ -335,11 +335,14 @@ class BossActions:
         before_send: Any = None,
         on_input_verified: Any = None,
         verify_identity: bool = True,
+        replace_verified_draft_sha256: tuple[str, ...] = (),
     ) -> SendTextResult:
         """在目标会话核验输入全文，点击一次发送并核验新增我方消息。
 
         before_send 仅救援 XML 输入歧义；on_input_verified 在点击前记录预留。
         verify_identity=False 时跳过聊天身份核对；机械核验保持不变。
+        replace_verified_draft_sha256 仅允许替换调用方已核实的本系统旧自动
+        输入草稿哈希；其它已有草稿仍报告 draft_present 并保留。
         """
 
         return self._run_action(
@@ -351,6 +354,7 @@ class BossActions:
                 before_send=before_send,
                 on_input_verified=on_input_verified,
                 verify_identity=verify_identity,
+                replace_verified_draft_sha256=replace_verified_draft_sha256,
                 deadline=deadline, operation_id=operation_id,
             ),
             parameters={

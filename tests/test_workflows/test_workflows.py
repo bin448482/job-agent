@@ -2430,12 +2430,14 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         input_ambiguous=False, capture_target="synthetic-message",
         send_status="performed",
         previous_reply_text="synthetic reply", previous_parameters=None,
+        known_draft_hashes=(),
     ):
         """在假运行时与假设备动作上执行一次回复节点，并返回实际发起的审核阶段。"""
 
         runtime = _FakeUnreadRuntime(
             authorize_replies=authorize_replies, visual_review_mode=visual_review_mode)
         sent = []
+        send_kwargs = []
         review_stages = []
 
         def record_review(*args, **kwargs):
@@ -2454,6 +2456,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
             """记录一次发送，并在发送前触发既有的输入审核回调。"""
 
             sent.append(text)
+            send_kwargs.append(kwargs)
             if input_ambiguous and not kwargs["before_send"]():
                 raise AssertionError("synthetic input rescue rejected")
             before = kwargs.get("on_input_verified")
@@ -2519,11 +2522,27 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
                     "operation_id": "op-synthetic",
                 }), \
                 patch.object(
+                    unread_graph.records, "known_auto_draft_hashes",
+                    return_value=tuple(known_draft_hashes)), \
+                patch.object(
                     unread_graph.records, "record_hr_reply_result", return_value=None):
             result = node.reply(state)
         runtime.saved_decision = save_decision
         runtime.graph_records = graph_records
+        runtime.send_kwargs = send_kwargs
         return runtime, result, sent, review_stages
+
+    def test_reply_passes_known_auto_draft_hashes_to_send_text(self):
+        """回复节点把业务库中已核实的旧自动草稿哈希交给动作层安全替换。"""
+
+        known = (sha256("旧自动草稿".encode("utf-8")).hexdigest(),)
+        runtime, result, sent, _ = self._reply(
+            authorize_replies=True, known_draft_hashes=known)
+        self.assertEqual(result["reply_state"], "sent")
+        self.assertEqual(runtime.send_kwargs[0]["replace_verified_draft_sha256"], known)
+
+        runtime_default, _, _, _ = self._reply(authorize_replies=True)
+        self.assertEqual(runtime_default.send_kwargs[0]["replace_verified_draft_sha256"], ())
 
     def test_reply_still_sends_authorized_draft_when_skipping_top_actions(self):
         """跳过顶部动作的会话仍按 --authorize-replies 发送草稿一次。"""
@@ -6118,6 +6137,120 @@ class VisualReviewModeConfigTests(unittest.TestCase):
                 self.assertIn("VISUAL_REVIEW_MODE", str(caught.exception))
 
 
+class KnownAutoDraftTests(unittest.TestCase):
+    """验证仅列出本系统明确失败/未发送的自动输入草稿哈希。"""
+
+    CONVERSATION_KEY = "boss:contact:synthetic-draft"
+    NOW = "2026-12-17T10:00:00+08:00"
+
+    def _db(self):
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-jobs", platform="boss", workflow_id="boss_new_jobs",
+                started_at=self.NOW))
+            insert_model(connection, OperationRecord(
+                operation_id="op-unread", platform="boss", workflow_id="unread_hr",
+                started_at=self.NOW))
+        return connection
+
+    def test_lists_only_failed_job_drafts_for_linked_conversation(self):
+        """按旧 job_id 或显式 conversation_key 关联 failed 决定，排除 unknown/未执行。"""
+
+        connection = self._db()
+        failed = sha256("旧固定招呼".encode("utf-8")).hexdigest()
+        explicit = sha256("另一旧招呼".encode("utf-8")).hexdigest()
+        unknown = sha256("可能已发送".encode("utf-8")).hexdigest()
+        other = sha256("别的会话草稿".encode("utf-8")).hexdigest()
+        with transaction(connection):
+            job_id = insert_model(connection, Job(
+                dedupe_key="boss:synthetic-draft", platform="boss",
+                title="合成职位", company="合成公司"))
+            insert_model(connection, HRConversation(
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                contact_name="合成联系人", company="合成公司", job_id=job_id))
+            for subject_key, digest, result, action_taken, conversation in (
+                (str(job_id), failed, "failed", False, None),
+                ("117", explicit, "failed", False, self.CONVERSATION_KEY),
+                ("118", unknown, "unknown", True, self.CONVERSATION_KEY),
+                ("119", other, "failed", False, "boss:contact:other"),
+            ):
+                payload = {"sha256": digest, "characters": 5}
+                if conversation is not None:
+                    payload["conversation_key"] = conversation
+                insert_model(connection, WorkflowDecisionRecord(
+                    operation_id="op-jobs", workflow_id="boss_new_jobs",
+                    decision_type="send_text", subject_type="job", subject_key=subject_key,
+                    decision_value=json.dumps(payload, sort_keys=True),
+                    authorized=True, authorization_source="policy_default",
+                    action_taken=action_taken, action_result=result,
+                    created_at=self.NOW, updated_at=self.NOW))
+        self.assertEqual(
+            records.known_auto_draft_hashes(connection, self.CONVERSATION_KEY),
+            tuple(sorted({failed, explicit})),
+        )
+
+    def test_lists_unread_failed_reply_draft_but_excludes_performed_reply(self):
+        """未读输入已尝试且回复非 performed 的草稿可替换；已成功回复的旧草稿不列入。"""
+
+        connection = self._db()
+        failed_reply = sha256("未读失败草稿".encode("utf-8")).hexdigest()
+        sent_reply = sha256("未读已发草稿".encode("utf-8")).hexdigest()
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                contact_name="合成联系人", company="合成公司"))
+            for message_key, direction in (
+                ("m-failed", "inbound"), ("m-sent", "inbound"),
+            ):
+                insert_model(connection, HRMessage(
+                    message_key=message_key, conversation_key=self.CONVERSATION_KEY,
+                    platform="boss", direction=direction, message_type="text",
+                    content="合成入站", classification="unread_hr_evidence_v1",
+                    observed_at=self.NOW))
+            for message_key, reply_text, reply_result in (
+                ("m-failed", "未读失败草稿", "unknown"),
+                ("m-sent", "未读已发草稿", "performed"),
+            ):
+                insert_model(connection, WorkflowDecisionRecord(
+                    operation_id="op-unread", workflow_id="unread_hr",
+                    decision_type="graph_action", subject_type="message",
+                    subject_key=message_key,
+                    decision_value=json.dumps({
+                        "version": 1, "state": "performed",
+                        "action_type": "unread_reply_input",
+                    }, sort_keys=True),
+                    authorized=True, authorization_source="user_explicit",
+                    action_taken=True, action_result="performed",
+                    created_at=self.NOW, updated_at=self.NOW))
+                insert_model(connection, WorkflowDecisionRecord(
+                    operation_id="op-unread", workflow_id="unread_hr",
+                    decision_type="hr_decision", subject_type="message",
+                    subject_key=message_key,
+                    decision_value=json.dumps({
+                        "version": 1, "state": "recorded",
+                        "reply_text": reply_text,
+                    }, ensure_ascii=False, sort_keys=True),
+                    authorized=True, authorization_source="user_explicit",
+                    action_taken=False, action_result="not_performed",
+                    created_at=self.NOW, updated_at=self.NOW))
+                insert_model(connection, WorkflowDecisionRecord(
+                    operation_id="op-unread", workflow_id="unread_hr",
+                    decision_type="hr_reply", subject_type="message",
+                    subject_key=message_key,
+                    decision_value=json.dumps({"version": 1, "state": reply_result}),
+                    authorized=True, authorization_source="user_explicit",
+                    action_taken=reply_result == "performed", action_result=reply_result,
+                    created_at=self.NOW, updated_at=self.NOW))
+        self.assertEqual(
+            records.known_auto_draft_hashes(connection, self.CONVERSATION_KEY),
+            (failed_reply,),
+        )
+        self.assertNotIn(sent_reply, records.known_auto_draft_hashes(
+            connection, self.CONVERSATION_KEY))
+
+
 class NewJobBudgetReserveTests(unittest.TestCase):
     """验证新职位批次在剩余预算不足以完成完整链路时，于外部副作用前干净收尾。"""
 
@@ -6217,7 +6350,10 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 self.calls.append("start_conversation")
                 return started_map[ref.stable_id]
 
-            def send_text(self, ref, text, *, keyboard_package, timeout_s, verify_identity):
+            def send_text(
+                self, ref, text, *, keyboard_package, timeout_s, verify_identity,
+                replace_verified_draft_sha256=(),
+            ):
                 self.calls.append("send_text")
                 return self._sent_result()
 

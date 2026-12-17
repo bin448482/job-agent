@@ -2278,6 +2278,111 @@ def latest_hr_reply(
     return record
 
 
+def _valid_sha256_digest(value: Any) -> str | None:
+    """校验 64 位小写十六进制 SHA-256；格式不符返回 None。"""
+
+    if not isinstance(value, str) or len(value) != 64:
+        return None
+    if any(character not in "0123456789abcdef" for character in value):
+        return None
+    return value
+
+
+def known_auto_draft_hashes(conn: sqlite3.Connection, conversation_key: str) -> tuple[str, ...]:
+    """列出该会话由本系统自动输入且未发送、可安全替换的草稿 SHA-256。
+
+    只读取业务库并返回哈希，不读取或返回草稿/聊天正文。来源限两种：
+    1. 关联职位的 ``send_text`` 已明确失败且 ``action_taken=0``（含事后人工
+       审计收敛）时保存在决定里的固定招呼哈希；优先按决定中的
+       ``conversation_key`` 关联，兼容旧记录按 ``hr_conversations.job_id``。
+    2. 未读回复已尝试输入（``unread_reply_input`` performed/unknown）且该入站
+       最新回复不是 performed 时，对应最近 ``hr_decision`` 的回复草稿哈希。
+    其它未知或可能已发送的草稿不由本函数授权替换。
+    """
+
+    if conn is None or not isinstance(conversation_key, str) or not conversation_key.strip():
+        return ()
+    hashes: set[str] = set()
+    try:
+        job_ids = {
+            str(row[0]) for row in conn.execute(
+                """SELECT job_id FROM hr_conversations
+                   WHERE platform = 'boss' AND conversation_key = ? AND job_id IS NOT NULL""",
+                (conversation_key,),
+            ).fetchall()
+        }
+        for row in conn.execute(
+            """SELECT subject_key, decision_value FROM workflow_decisions
+               WHERE workflow_id = ? AND decision_type = 'send_text'
+                 AND subject_type = 'job' AND action_result = 'failed'
+                 AND action_taken = 0""",
+            (WORKFLOW_ID,),
+        ).fetchall():
+            try:
+                payload = json.loads(row["decision_value"] or "")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            digest = _valid_sha256_digest(payload.get("sha256"))
+            if digest is None:
+                continue
+            if (
+                payload.get("conversation_key") == conversation_key
+                or str(row["subject_key"]) in job_ids
+            ):
+                hashes.add(digest)
+        inputs = conn.execute(
+            """SELECT DISTINCT wd.subject_key, wd.decision_value
+               FROM workflow_decisions AS wd
+               JOIN hr_messages AS m ON m.message_key = wd.subject_key
+               WHERE wd.workflow_id = ? AND wd.decision_type = 'graph_action'
+                 AND wd.subject_type = 'message' AND m.conversation_key = ?""",
+            (HR_WORKFLOW_ID, conversation_key),
+        ).fetchall()
+    except sqlite3.Error as error:
+        raise RecordError("auto_draft_history_unavailable") from error
+    for row in inputs:
+        try:
+            value = json.loads(row["decision_value"] or "")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(value, dict) or value.get("action_type") != "unread_reply_input":
+            continue
+        if value.get("state") not in {"performed", "unknown"}:
+            continue
+        message_key = row["subject_key"]
+        try:
+            latest_reply = conn.execute(
+                """SELECT action_result FROM workflow_decisions
+                   WHERE workflow_id = ? AND decision_type = 'hr_reply'
+                     AND subject_type = 'message' AND subject_key = ?
+                   ORDER BY id DESC LIMIT 1""",
+                (HR_WORKFLOW_ID, message_key),
+            ).fetchone()
+            decision = conn.execute(
+                """SELECT decision_value FROM workflow_decisions
+                   WHERE workflow_id = ? AND decision_type = 'hr_decision'
+                     AND subject_type = 'message' AND subject_key = ?
+                   ORDER BY id DESC LIMIT 1""",
+                (HR_WORKFLOW_ID, message_key),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise RecordError("auto_draft_history_unavailable") from error
+        if latest_reply is not None and latest_reply["action_result"] == "performed":
+            continue
+        if decision is None:
+            continue
+        try:
+            payload = json.loads(decision["decision_value"] or "")
+        except (TypeError, ValueError):
+            continue
+        reply_text = payload.get("reply_text") if isinstance(payload, dict) else None
+        if isinstance(reply_text, str) and reply_text.strip():
+            hashes.add(hashlib.sha256(reply_text.strip().encode("utf-8")).hexdigest())
+    return tuple(sorted(hashes))
+
+
 def previous_hr_decision(conn: sqlite3.Connection, message_key: str) -> dict[str, Any] | None:
     """返回同一入站键最近保存的决定，以便崩溃恢复时复用而不重新求值。"""
 

@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-17 失败自动输入草稿哈希回归：新增 `KnownAutoDraftTests` 2 方法，验证只列出关联职位 `send_text failed/action_taken=0` 与未尝试发送的未读回复输入草稿，排除 unknown 与已成功回复；`UnreadSkipTopActionsTests` 新增 1 方法验证回复节点把哈希透传 `send_text(..., replace_verified_draft_sha256=...)`（缺省为空）；`test_boss_messages.py` 新增 1 方法验证动作层仅对核实哈希替换旧自动草稿、错误哈希仍 `draft_present`。仅合成/内存库，未实机。
+
 2026-12-15 未读清空/unknown 收敛设计文档更新：仅在 `docs/BOSS直聘_自动工作编排_设计说明.md` 补充 `auto run` 实际步骤、未读未清空原因与 unknown 并行确认建议；本次不改运行代码或测试，不改既有测试合同。
 
 2026-12-15 采集 needs_review 继续扫描回归：新增 `test_capture_needs_review_records_discovery_and_returns_to_scan` 1 方法，验证仅含出站/系统行的批量采集得到 `needs_review` 后，持久化仍写部分快照/观察，`pending_finish_result=needs_review`，发现记 `needs_review` 并保留 `capture_key`，路由经 `finish_conversation` 回 `return_list` 继续扫描而非整批 finalize。仅内存库/替身设备，未调用模型或实机。

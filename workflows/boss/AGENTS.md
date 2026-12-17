@@ -1,5 +1,7 @@
 # workflows/boss 目录指南
 
+2026-12-17 失败自动输入草稿安全替换（离线实施，未实机复验）：`records.known_auto_draft_hashes` 只读列出本会话可替换的旧自动输入草稿哈希：关联职位 `send_text` 明确 `failed/action_taken=0`（兼容旧记录按 `hr_conversations.job_id`，新决定携带 `conversation_key`），或未读 `unread_reply_input` performed/unknown 且该入站最新 `hr_reply` 非 performed 的 `hr_decision.reply_text` 哈希；`unknown`/已成功回复不列入。`new_jobs` 发送前透传该集合且 send_text 决定保存 `conversation_key`；未读回复节点、兼容 `unread_messages` 回复路径和 Inbox 回复也透传 `send_text(..., replace_verified_draft_sha256=...)`。动作层只对哈希精确匹配的旧自动草稿清空重输/同文续发，其它已有草稿仍 `draft_present` 零触碰；业务库不返回正文，状态/检查点、全文核验、单次发送、unknown 不重放合同不变。仅合成验证，未实机复验。
+
 2026-12-17 会话间列表/聊天读取复用（离线实施，未实机复验）：`return_list` 继续扫描时读取一次带截图列表并由紧邻 `scan_list` 直接复用，不再返回后连续读两次；`scan_list` 将选中候选的本屏列表经本进程句柄交给 `open_capture`，再透传 `open_conversation(..., listing=)`，动作层保留前台包/Activity 新鲜度核对与失效回退完整读取，跳过动作内部整页列表读取；`begin_capture_unread` 直接复用 `open_conversation` 返回的已核验聊天视口，跳过立即二次 `read_conversation`（非有效视口/旧替身仍回退原读取）。句柄缺失、类型不符、重启、目标模式与未知/失败恢复均安全回退原路径，列表/XML/正文仍不入图状态或检查点；`conversation_limit`、`restore_filter`、`apply_filter`、筛选/身份/授权/unknown 不重放合同不变。仅离线合成与回放验证，未实机复验。
 
 2026-12-13 顶部动作全部完成时直接回复：同一会话 `unread_resume`、`unread_wechat_entry`、`unread_wechat_confirm`、`unread_phone_entry`、`unread_phone_confirm` 五种记录的最新状态均为 `performed` 时，串行 `review_top_entries` 只读业务库记录即返回 `top_actions_settled=true` 并路由到 `reply`，零帧读取、零模型调用、不写 top_entries 缓存；并行的 `review_top_entries_parallel` 只消费串行预取的同一标记。`not_performed`/`unknown`/`reserved`/缺失记录、未授权以及 terminal/recover 仍走原联合审核与三动作路径；去重、授权、unknown、拒绝删除、薪资底线和回复合同不变。纯优化未实机。

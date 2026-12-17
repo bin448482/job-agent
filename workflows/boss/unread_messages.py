@@ -595,6 +595,15 @@ def _process_capture(
     mark("reply_reserved", last_confirmed_action="reply_reserved",
          side_effect_state="reserved")
     try:
+        replace_draft_sha256 = ()
+        conversation_key = capture.get("conversation_key") if isinstance(capture, dict) else None
+        if isinstance(conversation_key, str) and ctx.connection is not None:
+            try:
+                replace_draft_sha256 = records.known_auto_draft_hashes(
+                    ctx.connection, conversation_key,
+                )
+            except records.RecordError:
+                replace_draft_sha256 = ()
         send_result: SendTextResult = actions.send_text(
             ref,
             reply_text,
@@ -603,6 +612,7 @@ def _process_capture(
             # 未读回复不按列表身份拦截：同一会话已由 _fresh_target 的
             # 发送前上下文一致（目标消息键 + 有序消息序列）证明。
             verify_identity=False,
+            replace_verified_draft_sha256=replace_draft_sha256,
         )
     except BossActionError as error:
         action_result = "unknown" if error.effect_may_have_occurred else "not_performed"

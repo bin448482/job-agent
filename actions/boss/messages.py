@@ -2067,6 +2067,34 @@ def _target_delivery_state(root: ET.Element, text: str, new_indexes: set[int]) -
     return "clear"
 
 
+def _validated_draft_hashes(values: Any) -> frozenset[str]:
+    """校验调用方提供的已核实自动草稿 SHA-256 集合。"""
+
+    if not isinstance(values, (tuple, list, set, frozenset)):
+        raise ValueError("replace_verified_draft_sha256 must be a collection of sha256 strings")
+    result = frozenset(values)
+    if any(
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(character not in "0123456789abcdef" for character in value)
+        for value in result
+    ):
+        raise ValueError("replace_verified_draft_sha256 must contain lowercase sha256 strings")
+    return result
+
+
+def _matches_known_draft(field: ET.Element, allowed: frozenset[str]) -> bool:
+    """判断输入框非空草稿是否精确等同调用方已核实的自动输入草稿哈希。"""
+
+    if not allowed:
+        return False
+    raw = field.attrib.get("text", "")
+    candidates = tuple(dict.fromkeys(candidate for candidate in (raw, raw.strip()) if candidate))
+    return any(
+        sha256(candidate.encode("utf-8")).hexdigest() in allowed for candidate in candidates
+    )
+
+
 def send_text(
     actions: BossActions,
     ref: ConversationRef,
@@ -2077,6 +2105,7 @@ def send_text(
     before_send: Callable[[], bool] | None = None,
     on_input_verified: Callable[[], bool] | None = None,
     verify_identity: bool = True,
+    replace_verified_draft_sha256: tuple[str, ...] = (),
     deadline: float,
     operation_id: str,
 ) -> SendTextResult:
@@ -2086,18 +2115,24 @@ def send_text(
     ``on_input_verified`` 在全文核验或视觉兜底通过后、点击前记录调用方预留。
     任一回调返回 False 时
     不记录发送基线、不点击发送，并以 ``input_review_rejected`` 返回
-    not_performed；调用方据此把输入与发送的审核/预留分开。
+    not_performed；调用方据此把输入与发送的审核预留分开。
 
     ``verify_identity=False`` 供未读回复使用：职位只是列表展示元数据，不参与
     聊天身份核对；同一会话由调用方以发送前上下文一致（目标消息键与有序消息
     序列未变化）保证，因此跳过 ``_verify_chat_identity``，
     只保留页面、输入框、草稿、全文与新增出站等机械核验。
+
+    ``replace_verified_draft_sha256`` 只允许替换调用方已通过业务库证据确认属于
+    本系统先前自动输入且明确未发送的草稿；哈希匹配时才清空重输（若草稿正文
+    与本次 ``text`` 完全相同则按 ``resume_verified_draft`` 直接发送）；其它已有
+    草稿仍按 ``draft_present`` 拒绝且不触碰。
     """
 
     if not isinstance(ref, ConversationRef):
         raise ValueError("ref must be a ConversationRef")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must be a non-empty string")
+    allowed_drafts = _validated_draft_hashes(replace_verified_draft_sha256)
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.CHAT or xml is None:
         raise _error(actions, "unsupported_page", operation_id, page)
@@ -2110,8 +2145,15 @@ def send_text(
     if _input_value(fields[0]) is None:
         return SendTextResult("unknown", "input_placeholder_ambiguous", 0, "not_started", "not_needed", page)
     resume_existing = resume_verified_draft and fields[0].attrib.get('text', '') == text
+    replace_existing = False
     if _input_value(fields[0]) and not resume_existing:
-        raise _error(actions, "draft_present", operation_id, page)
+        if _matches_known_draft(fields[0], allowed_drafts):
+            if fields[0].attrib.get('text', '') == text:
+                resume_existing = True
+            else:
+                replace_existing = True
+        else:
+            raise _error(actions, "draft_present", operation_id, page)
     if _parse_bounds(fields[0].attrib.get("bounds")) is None:
         raise _error(actions, "message_input_unavailable", operation_id, page)
 
@@ -2155,11 +2197,26 @@ def send_text(
                 refreshed_fields = _edit_fields(refreshed_root)
                 if len(refreshed_fields) != 1:
                     raise _error(actions, "message_input_unavailable", operation_id, refreshed_page)
-                if _input_value(refreshed_fields[0]) is None:
+                refreshed_value = _input_value(refreshed_fields[0])
+                if refreshed_value is None:
                     send_status = "unknown"
                     raise _error(actions, "input_placeholder_ambiguous", operation_id, refreshed_page)
-                if _input_value(refreshed_fields[0]) and not (resume_existing and refreshed_fields[0].attrib.get('text', '') == text):
-                    raise _error(actions, "draft_present", operation_id, refreshed_page)
+                refreshed_text = refreshed_fields[0].attrib.get("text", "")
+                if refreshed_value:
+                    if (resume_verified_draft and refreshed_text == text) or (
+                        refreshed_text == text
+                        and _matches_known_draft(refreshed_fields[0], allowed_drafts)
+                    ):
+                        resume_existing = True
+                        replace_existing = False
+                    elif _matches_known_draft(refreshed_fields[0], allowed_drafts):
+                        resume_existing = False
+                        replace_existing = True
+                    else:
+                        raise _error(actions, "draft_present", operation_id, refreshed_page)
+                else:
+                    resume_existing = False
+                    replace_existing = False
                 field_bounds = _parse_bounds(refreshed_fields[0].attrib.get("bounds"))
                 if field_bounds is None:
                     raise _error(actions, "message_input_unavailable", operation_id, refreshed_page)
@@ -2168,6 +2225,7 @@ def send_text(
                     time.sleep(min(0.8, _remaining(actions, send_deadline, operation_id, refreshed_page)))
                     actions.device.input_text(
                         text, method="adb_keyboard", keyboard_package=keyboard_package,
+                        replace_existing=replace_existing,
                         timeout_s=_remaining(actions, send_deadline, operation_id, refreshed_page),
                         parent_operation_id=operation_id,
                     )

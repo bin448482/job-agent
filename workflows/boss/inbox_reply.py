@@ -286,9 +286,16 @@ def run_inbox_reply(
         )
 
     try:
+        try:
+            replace_draft_sha256 = records.known_auto_draft_hashes(
+                ctx.connection, request.conversation_key,
+            )
+        except records.RecordError:
+            replace_draft_sha256 = ()
         sent = send_text(
             actions, ref, request.text, keyboard_package=keyboard_package,
             before_send=review_before_click, verify_identity=False,
+            replace_verified_draft_sha256=replace_draft_sha256,
             deadline=deadline, operation_id=request.operation_id,
         )
     except BossActionError as error:
