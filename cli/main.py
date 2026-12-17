@@ -273,7 +273,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
     # workflow
     workflow_parser = subparsers.add_parser("workflow", help="工作流执行工具")
-    workflow_parser.add_argument("workflow_id", nargs="?", help="工作流 ID；支持 new-jobs、unread-messages、unread-reply、chat-shortcut 和 cleanup")
+    workflow_parser.add_argument("workflow_id", help="工作流 ID；支持 new-jobs、unread-messages、unread-reply、chat-shortcut 和 cleanup")
     workflow_parser.add_argument("--serial", help="绑定的 Android 设备 serial（设备工作流必填）")
     workflow_parser.add_argument("--action", choices=["resume", "confirm-resume", "wechat", "confirm-wechat", "phone", "confirm-phone", "cancel"], help="chat-shortcut 顶部入口；confirm-* 确认对应入口预览，cancel 关闭预览")
     workflow_parser.add_argument("--expect-conversation", default=None, help="chat-shortcut cancel 关闭后核对的会话键")

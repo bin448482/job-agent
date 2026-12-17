@@ -107,6 +107,25 @@ class TestArgumentParser(unittest.TestCase):
         self.assertEqual(args.workflow_id, "my-workflow-123")
         self.assertEqual(args.format, "text")
 
+    def test_workflow_id_is_required_and_shown_in_usage(self):
+        """缺少 workflow ID 时由 argparse 返回标准参数错误。"""
+        with patch("sys.stderr", new_callable=StringIO) as stderr:
+            with self.assertRaises(SystemExit) as raised:
+                self.parser.parse_args(["workflow"])
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("usage:", stderr.getvalue())
+        self.assertIn("the following arguments are required: workflow_id", stderr.getvalue())
+
+    def test_workflow_help_shows_required_workflow_id(self):
+        """workflow 帮助将 workflow ID 显示为必填位置参数。"""
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            with self.assertRaises(SystemExit) as raised:
+                self.parser.parse_args(["workflow", "--help"])
+
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("workflow_id\n\npositional arguments:", stdout.getvalue())
+
     def test_workflow_command_json_format(self):
         """测试 workflow 命令 JSON 格式。"""
         args = self.parser.parse_args(["workflow", "test-wf", "--format", "json"])
