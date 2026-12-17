@@ -32,6 +32,17 @@
 - 离线：工作流专项 176 方法通过（新增/扩展目标键去重与收尾收敛断言）；全量检查见提交说明。
 - 实机：目标会话（主体已脱敏）最新入站为附件简历请求，模型判定 `intent=interested`、`response_mode=none`（附件请求已由顶部动作处理），因此该会话没有发送文本；目标模式已完成上滑定位、目标键重算与模型决策。随后 `unread-messages --max-conversations 2` 实机处理 2 个新未读会话，`replies_sent=2`、顶部三动作各 2 次 performed、筛选恢复成功，结果 `partial` 仅因会话数上限。工作流整体仍未完成完整实机验收。
 
+## 2026-12-17 会话间列表与聊天读取复用
+
+真机日志显示每次会话收尾到下一次打开之间重复读取：返回列表后连续两次 `read_conversation_list`（一次无截图、一次带截图），`open_conversation` 内部再整页读列表，打开后立即再次 `read_conversation`。本次只减少“当前会话收尾 → 返回列表 → 选下一候选 → 打开下一会话”的重复设备读取，不改变授权、身份、页面/筛选、证据、恢复、unknown 不重放与检查点隐私合同。
+
+- `return_list` 继续扫描时只读取一次带截图列表：以 `messages_listing_handle` 交给紧邻 `scan_list` 直接判定未读与候选，不再返回后连读两次；同时保留 `filter_listing_handle` 供筛选被清除时的 `apply_filter`/收尾 `restore_filter` 复用。达到 `max_conversations` 上限或路由将转向 `apply_filter` 时只读结构列表，不额外截图。
+- `scan_list` 选中候选时把本屏已核对列表经 `candidate_listing_handle`（本进程随机短句柄，不写列表/XML/正文）交给 `open_capture`；`open_capture` 一次消费后经 `begin_capture_unread(..., listing=)` 透传 `BossActions.open_conversation(..., listing=)`。动作层仍先做前台包/Activity 新鲜度核对，通过才复用行位置跳过整页列表读取，失效则回退完整读取；无扫描能力改动动作层既有 `open_conversation` 实现（仅在 `actions/boss/actions.py` 薄 facade 透传 `listing` 参数）。
+- `begin_capture_unread` 直接复用 `open_conversation` 返回且已核验聊天头身份的 `ConversationView`，跳过随即再读一次 `read_conversation`；非有效视口（旧替身/异常返回）仍回退既有 `_read_chat_without_identity_block`。身份不可读仍按原用户确认不追加拦截、身份不一致时 `open_conversation` 已先拒绝；DIALOG 恢复与读取失败处理保持原路径。
+- 句柄缺失、类型不符、进程重启、目标模式（`target_conversation`）、`resume_pending`、未知或失败恢复均安全回退完整读取；打开后/暂停/切屏/收尾释放句柄，避免跨会话或跨滚动误用旧列表。列表/XML/聊天正文仍不入图状态或检查点。
+- 离线验证：工作流专项 188 方法通过、`tests/replay/test_unread_graph_replay` 10 方法通过、全量 686 方法通过（48 既有缺语料 skip）；`git diff --check` 无输出。新增/更新断言覆盖返回后只读一次带截图列表、`open_conversation` 收到合法列表并跳过整页读取、句柄缺失/类型不符回退、打开视口复用与旧替身回退，以及 `conversation_limit`、`restore_filter`、`apply_filter` 行为不变。
+- 实测预期与限制：按日志分段，预计每次会话间过渡减少约 10 秒级重复列表/聊天读取（非实测值，不宣称达成 180 秒目标）。本次未操作真实手机/ADB、正式业务库、真实 LLM 或网络，未实机复验；整批端到端与耗时待实机验收。
+
 ## 决策记录
 
 - 未读仅是发现入口；回复资格由当前聊天的已保存历史和最新入站决定。

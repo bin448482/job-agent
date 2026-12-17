@@ -10,7 +10,7 @@ import uuid
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable
 
-from actions.boss import BossActions, BossActionError, PageKind
+from actions.boss import BossActions, BossActionError, ListPage, PageKind
 from actions.boss.messages import (
     ConversationKind,
     ConversationRef,
@@ -767,8 +767,14 @@ def begin_capture_unread(
     allow_read: bool = False,
     include_history: bool = True,
     target_latest_inbound: bool = False,
+    listing: ListPage | None = None,
 ) -> dict:
-    """登记并采集目标会话；目标模式先核对当前聊天，必要时从列表重开。"""
+    """登记并采集目标会话；目标模式先核对当前聊天，必要时从列表重开。
+
+    ``listing`` 为扫描阶段已核对并带截图的列表视口；从列表打开会话时透传给
+    ``open_conversation``，让动作层复用行位置、跳过整页重读。缺失或失效时动作层
+    自行完整读取。打开会话返回的已解析视口同样被复用，避免随即再次读取聊天页。
+    """
 
     if row.kind != ConversationKind.HR or (not allow_read and row.unread is not True):
         raise records.RecordError("confirmed_unread_hr_required")
@@ -810,8 +816,11 @@ def begin_capture_unread(
             if page.kind != PageKind.MESSAGES:
                 raise records.RecordError("messages_navigation_unconfirmed")
     if view is None:
-        _call_with_recovery(
-            lambda: actions.open_conversation(ref, timeout_s=_timeout(ctx)),
+        opened_view = _call_with_recovery(
+            lambda: actions.open_conversation(
+                ref, timeout_s=_timeout(ctx),
+                **({"listing": listing} if isinstance(listing, ListPage) else {}),
+            ),
             ctx=ctx,
             actions=actions,
             ref=ref,
@@ -819,9 +828,14 @@ def begin_capture_unread(
             recovery=recovery,
             stage="capture_open",
         )
-        view = _read_chat_without_identity_block(
-            ctx, actions, ref, recovery=recovery, stage="capture_read",
-        )
+        # 打开会话时动作已解析并核验当前聊天视口；直接复用它，避免紧接着再读一次。
+        # 拿到的不是有效视口（旧替身/异常返回）时才回退既有二次读取。
+        if isinstance(opened_view, ConversationView):
+            view = opened_view
+        else:
+            view = _read_chat_without_identity_block(
+                ctx, actions, ref, recovery=recovery, stage="capture_read",
+            )
     if target_latest_inbound:
         view = find_latest_inbound_view(ctx, actions, ref, view)
     conversation_key = _register_conversation(ctx, ref)
