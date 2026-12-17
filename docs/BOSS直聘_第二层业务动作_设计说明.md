@@ -808,3 +808,11 @@ def send_text(
 第一次点击后观察到 `CHAT`、`DIALOG` 或其他页面时不重试，保持既有页面/身份校验及错误行为。重试过程中遇到页面读取错误或非消息列表不点击；unknown 结果不重放。传入 `listing` 的既有新鲜度核对与复用行为不变；补点前仅额外读取一次最新列表以确认行位置，避免使用可能已移动的旧 bounds。
 
 **验证**：合成假设备覆盖第一次点击无效、重定位后第二次点击进入 `CHAT` 且身份核验通过；两次点击无效时只点击两次并返回 `navigation_not_confirmed`；首次确认读到 `DIALOG` 时只点击一次；最新列表目标歧义或缺失时只点击一次并分别返回 `target_ambiguous`/`target_unavailable`。断言设备读页、等待和点击次数。本轮未操作手机、ADB、真实模型或正式库，未实机验证。
+
+## B3 未读列表截图角标像素读取性能优化（2026-12-17，离线实现，未实机验证）
+
+**背景（真机日志）**：2026-12-16 真机未读日志中 `boss.read_conversation_list` 含截图一次约 9.25 秒；`screenshot` 子操作结束后约 5.73 秒无设备操作，耗时集中在本地纯 Python 像素解析：`_red_pixels` 只统计一个面积不超过 4096 的角标区域，却通过 `_PngFrame.rows` 触发整张 1080x2400 RGBA 帧的逐字节 unfilter。
+
+**实现**：`actions/boss/messages.py` 保留 PNG 头/chunk 校验与 IDAT zlib 解压长度校验，仍只接受 8 位 RGB/RGBA、非交错 PNG；不再手写逐字节 unfilter，改为 `_PngFrame` 持有原始 PNG 字节，首次访问 `rows` 时经 `_decode_png_rows` 调用既有运行时依赖 Pillow 一次性解码并缓存逐行字节。Pillow 解析异常、像素格式/尺寸不符或非法行过滤器统一转换为 `ValueError`，由既有路径收敛为 `screenshot_invalid`；损坏、截断、不支持格式仍在列表解析阶段收敛，不向外泄漏解析异常。无唯一 badge overlay 或 XML 明确标记的路径不访问 `rows`，因此不触发 Pillow 像素解码。红像素阈值、区域越界/面积判定、行身份/筛选/未读三态判定、证据字符串、配对尺寸校验与日志隐私合同不变；`_PngFrame` 的 width/height/channels 与 `rows` 行访问行为保持不变。
+
+**验证**：`python -m unittest tests.test_boss_messages -v` 与 `python -m unittest discover -s tests -q`。`tests/test_boss_messages.py` 更新懒解码 monkeypatch 边界为 `_decode_png_rows`，新增合成 PNG 行过滤器 0–4 逐行字节与红像素计数等价用例，并扩展损坏/截断/不支持 PNG 的 `screenshot_invalid` 场景。本机忽略目录外合成 1080x2400 混合行过滤器 PNG 对比（同一角标区域 `(149,522,193,566)`，角标红像素 1936/1936 一致）：旧纯 Python unfilter 加红像素统计约 1.51s，新 Pillow 惰性解码加红像素统计约 0.022s。该对比为合成样例与单次本机耗时，不代表真机整体耗时；未操作真实手机、ADB、正式库、真实 LLM 或发送真实消息，未实机验收。

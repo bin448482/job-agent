@@ -58,6 +58,42 @@ def _blank_screen_png() -> bytes:
     ) + _png_chunk(b"IEND", b"")
 
 
+def _filtered_png(
+    width: int, height: int, channels: int, rows: list[bytes], filters: list[int]
+) -> bytes:
+    """按指定行过滤器 0–4 编码合成 PNG 扫描线，用于独立核对解码正确性。"""
+
+    encoded = bytearray()
+    previous = bytes(width * channels)
+    for row, filter_type in zip(rows, filters):
+        encoded.append(filter_type)
+        for index, value in enumerate(row):
+            left = row[index - channels] if index >= channels else 0
+            up = previous[index]
+            upper_left = previous[index - channels] if index >= channels else 0
+            if filter_type == 0:
+                predicted = 0
+            elif filter_type == 1:
+                predicted = left
+            elif filter_type == 2:
+                predicted = up
+            elif filter_type == 3:
+                predicted = (left + up) // 2
+            elif filter_type == 4:
+                base = left + up - upper_left
+                pa, pb, pc = abs(base - left), abs(base - up), abs(base - upper_left)
+                predicted = left if pa <= pb and pa <= pc else up if pb <= pc else upper_left
+            else:
+                raise ValueError("filter")
+            encoded.append((value - predicted) & 255)
+        previous = row
+    color_type = 6 if channels == 4 else 2
+    header = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(
+        b"IDAT", zlib.compress(bytes(encoded))
+    ) + _png_chunk(b"IEND", b"")
+
+
 def _badge_screen_png(bounds: tuple[int, int, int, int]) -> bytes:
     """创建仅在指定合成角标区域显示红色的全屏 PNG。"""
 
@@ -1717,19 +1753,43 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIsNone(result.items[1].unread)
 
     def test_lazy_png_decode_skips_pixels_without_overlay(self) -> None:
-        """无唯一 overlay 时不触发逐行 unfilter，仍稳定产出 badge_subcontrol_unavailable。"""
+        """无唯一 overlay 时不触发惰性像素解码，仍稳定产出 badge_subcontrol_unavailable。"""
 
         with device_context(_FakeDevice, [_real_structure_list_xml()], name='b3-lazy-skip') as (trace, device):
             with patch.object(
-                messages, "_unfilter_png", side_effect=AssertionError("pixels decoded"),
+                messages, "_decode_png_rows", side_effect=AssertionError("pixels decoded"),
             ):
                 result = _actions(device).read_conversation_list(timeout_s=2.0)
 
         self.assertIsNone(result.items[0].unread)
         self.assertEqual(result.items[0].unread_evidence, "badge_subcontrol_unavailable")
 
+    def test_lazy_png_decode_matches_all_row_filters(self) -> None:
+        """惰性解码覆盖 PNG 行过滤器 0–4，像素行与红像素统计和原始值一致。"""
+
+        width, height = 24, 10
+        rows: list[bytes] = []
+        for y in range(height):
+            row = bytearray()
+            for x in range(width):
+                if 6 <= x < 16 and 3 <= y < 8:
+                    row.extend((220, 20, 20, 255))
+                elif x == 0 and y == 0:
+                    row.extend((220, 20, 20, 120))
+                else:
+                    row.extend((250, 250, 250, 255))
+            rows.append(bytes(row))
+        png = _filtered_png(width, height, 4, rows, [y % 5 for y in range(height)])
+
+        frame = messages._decode_png(png)
+
+        self.assertEqual((frame.width, frame.height, frame.channels), (width, height, 4))
+        self.assertEqual(frame.rows, tuple(bytearray(row) for row in rows))
+        self.assertEqual(messages._red_pixels(frame, (6, 3, 16, 8)), (50, 50))
+        self.assertEqual(messages._red_pixels(frame, (0, 0, 1, 1)), (0, 1))
+
     def test_corrupt_png_still_reports_screenshot_invalid(self) -> None:
-        """头/IDAT 解压失败仍在列表解析阶段收敛为 screenshot_invalid，不抛出。"""
+        """损坏、截断或不支持 PNG 仍在列表解析阶段收敛为 screenshot_invalid，不抛出。"""
 
         no_badge = _messages_xml().replace(
             '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
@@ -1737,15 +1797,28 @@ class BossMessagesTests(unittest.TestCase):
             '',
             1,
         )
-        with device_context(_FakeDevice, [no_badge], name='b3-corrupt-png') as (trace, device):
-            device.screenshot_bytes = b"\x89PNG\r\n\x1a\nnot-a-real-png"
-            result = _actions(device).read_conversation_list(timeout_s=2.0)
+        small_valid = _filtered_png(2, 2, 3, [b"\xff" * 6] * 2, [0, 0])
+        grayscale_header = struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0)
+        unsupported = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", grayscale_header) + _png_chunk(
+            b"IDAT", zlib.compress(b"\x00\x00\x00" * 2)
+        ) + _png_chunk(b"IEND", b"")
+        bad_inputs = (
+            b"\x89PNG\r\n\x1a\nnot-a-real-png",
+            small_valid[:-20],
+            unsupported,
+        )
+        for index, bad_png in enumerate(bad_inputs):
+            with self.subTest(index=index), device_context(
+                _FakeDevice, [no_badge], name=f'b3-corrupt-png-{index}'
+            ) as (trace, device):
+                device.screenshot_bytes = bad_png
+                result = _actions(device).read_conversation_list(timeout_s=2.0)
 
-        self.assertIsNone(result.items[0].unread)
-        self.assertEqual(result.items[0].unread_evidence, "screenshot_invalid")
+            self.assertIsNone(result.items[0].unread)
+            self.assertEqual(result.items[0].unread_evidence, "screenshot_invalid")
 
     def test_invalid_png_filter_converges_without_raising(self) -> None:
-        """逐行 unfilter 时才发现的非法过滤器收敛为 screenshot_invalid，不冒出解析。"""
+        """惰性像素解码时才发现的非法过滤器收敛为 screenshot_invalid，不冒出解析。"""
 
         width, height = 1080, 2400
         scanlines = bytearray()
