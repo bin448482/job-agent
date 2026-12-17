@@ -6,45 +6,48 @@
     "subtitle": "CLI 编排、BOSS 动作、设备原语与本地状态",
     "locale": "zh-CN",
     "quality_profile": "showcase",
-    "output": "architecture.html"
+    "output": "architecture.png"
   },
   "layout": {
     "mode": "grid",
     "cols": 5,
-    "origin": [48, 70],
-    "cellW": 220,
-    "cellH": 112,
-    "gapX": 34,
-    "gapY": 34
+    "origin": [100, 250],
+    "cellW": 260,
+    "cellH": 120,
+    "gapX": 80,
+    "gapY": 120,
+    "canvas": [1740, 1000],
+    "region": { "x": 55, "y": 155, "width": 1323, "height": 731 },
+    "legendY": 910
   },
   "components": [
     { "id": "cli", "type": "frontend", "label": "命令行入口", "sublabel": "workflow / inbox / profile", "tag": "doctor · auto · market", "row": 0, "col": 0 },
     { "id": "workflows", "type": "backend", "label": "工作流编排", "sublabel": "new_jobs · unread_messages", "tag": "message_cleanup", "row": 0, "col": 1 },
     { "id": "boss", "type": "backend", "label": "BOSS 业务动作", "sublabel": "B0 导航 · B1 职位 · B2 沟通", "tag": "B3 会话 · B4 删除", "row": 0, "col": 2 },
     { "id": "android", "type": "external", "label": "Android 设备", "sublabel": "ADB Platform-Tools", "row": 0, "col": 4 },
-    { "id": "device", "type": "backend", "label": "设备原语", "sublabel": "发现 · 读取 · 点击 · 输入", "tag": "actions/device", "row": 1, "col": 2 },
+    { "id": "device", "type": "backend", "label": "设备原语", "sublabel": "发现 · 读取 · 点击 · 输入", "tag": "actions/device", "row": 0, "col": 3 },
     { "id": "bossapp", "type": "external", "label": "BOSS 直聘 App", "sublabel": "手机端职位与 HR 会话", "row": 1, "col": 4 },
     { "id": "config", "type": "database", "label": "本机配置", "sublabel": ".env · 配置校验", "tag": "config", "row": 1, "col": 0 },
     { "id": "llm", "type": "cloud", "label": "可选 LLM API", "sublabel": "未读 HR 语义与审核", "tag": "llm", "row": 1, "col": 1 },
-    { "id": "database", "type": "database", "label": "SQLite 七表", "sublabel": "业务记录与审计", "tag": "database", "row": 2, "col": 1 },
-    { "id": "checkpoint", "type": "database", "label": "LangGraph 检查点", "sublabel": "与业务库隔离的检查点文件", "row": 2, "col": 2 },
+    { "id": "database", "type": "database", "label": "SQLite 七表", "sublabel": "业务记录与审计", "tag": "database", "row": 1, "col": 2 },
+    { "id": "checkpoint", "type": "database", "label": "LangGraph 检查点", "sublabel": "与业务库隔离的检查点文件", "row": 1, "col": 3 },
     { "id": "doctor", "type": "backend", "label": "环境诊断", "sublabel": "只读 doctor", "tag": "doctor", "row": 2, "col": 0 },
-    { "id": "market", "type": "backend", "label": "岗位样本分析", "sublabel": "确定性报告 · 本机产物", "tag": "market", "row": 2, "col": 3 }
+    { "id": "market", "type": "backend", "label": "岗位样本分析", "sublabel": "确定性报告 · 本机产物", "tag": "market", "row": 2, "col": 1 }
   ],
   "boundaries": [
-    { "kind": "region", "label": "job-agent 本机进程", "wraps": ["cli", "workflows", "boss", "device", "config", "llm", "database", "checkpoint", "doctor", "market"] }
+    { "kind": "region", "label": "job-agent 本机进程", "wraps": ["cli", "workflows", "boss", "device", "config", "llm", "database", "checkpoint", "doctor", "market"], "bounds": { "x": 55, "y": 155, "width": 1323, "height": 731 } }
   ],
   "connections": [
-    { "from": "cli", "to": "workflows", "label": "调用工作流", "variant": "emphasis" },
-    { "from": "workflows", "to": "boss", "label": "业务动作", "variant": "emphasis" },
-    { "from": "boss", "to": "device", "label": "设备接口" },
-    { "from": "device", "to": "android", "label": "ADB", "variant": "emphasis" },
-    { "from": "android", "to": "bossapp", "label": "读取与操作", "variant": "emphasis" },
-    { "from": "config", "to": "workflows", "label": "配置" },
-    { "from": "workflows", "to": "llm", "label": "语义判断与审核", "variant": "dashed" },
-    { "from": "workflows", "to": "database", "label": "七表记录" },
-    { "from": "workflows", "to": "checkpoint", "label": "图状态" },
-    { "from": "cli", "to": "doctor", "label": "诊断入口" },
-    { "from": "cli", "to": "market", "label": "分析入口" }
+    { "from": "cli", "to": "workflows", "label": "调用工作流", "variant": "emphasis", "route": [[360, 310], [440, 310]], "label_position": [400, 220] },
+    { "from": "workflows", "to": "boss", "label": "业务动作", "variant": "emphasis", "route": [[700, 310], [780, 310]], "label_position": [740, 220] },
+    { "from": "boss", "to": "device", "label": "设备接口", "route": [[910, 370], [910, 430], [1250, 430], [1250, 370]], "label_position": [1080, 405] },
+    { "from": "device", "to": "android", "label": "ADB", "variant": "emphasis", "route": [[1380, 310], [1460, 310]], "label_position": [1420, 283] },
+    { "from": "android", "to": "bossapp", "label": "读取与操作", "variant": "emphasis", "route": [[1590, 370], [1590, 490]], "label_position": [1650, 430] },
+    { "from": "config", "to": "workflows", "label": "配置", "route": [[360, 550], [382, 550], [382, 410], [470, 410], [470, 370]], "label_position": [382, 625] },
+    { "from": "workflows", "to": "llm", "label": "语义判断与审核", "variant": "dashed", "route": [[570, 370], [570, 490]], "label_position": [625, 430] },
+    { "from": "workflows", "to": "database", "label": "七表记录", "route": [[700, 335], [740, 390], [740, 445], [910, 445], [910, 490]], "label_position": [827, 427] },
+    { "from": "workflows", "to": "checkpoint", "label": "图状态", "route": [[665, 370], [710, 400], [710, 680], [1250, 680], [1250, 610]], "label_position": [1040, 660] },
+    { "from": "cli", "to": "doctor", "label": "诊断入口", "route": [[100, 300], [78, 300], [78, 800], [100, 790]], "label_position": [155, 645] },
+    { "from": "cli", "to": "market", "label": "分析入口", "route": [[360, 350], [420, 400], [420, 710], [570, 710], [570, 730]], "label_position": [475, 680] }
   ]
 }
