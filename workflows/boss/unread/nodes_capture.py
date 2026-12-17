@@ -296,13 +296,19 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
     def open_capture(self, state: UnreadGraphState) -> dict[str, Any]:
         """打开选中会话并保存采集上下文档；正式入库延后到串行持久化节点。"""
 
+        # 扫描选中的列表视口只在本进程缓存一次：取用即释放，缺失/类型不符回退完整读取。
+        listing = self.r.get_scratch(state.get("candidate_listing_handle"))
+        self.r.drop_scratch(state.get("candidate_listing_handle"))
+        if not isinstance(listing, ListPage):
+            listing = None
+        clear = {"candidate_listing_handle": None}
         payload = state.get("candidate")
         if not isinstance(payload, dict):
-            return {"stage": "open_capture", **_pause(state, "candidate_identity_unavailable", "messages")}
+            return {"stage": "open_capture", **clear, **_pause(state, "candidate_identity_unavailable", "messages")}
         try:
             row = _summary_from_payload(payload)
         except records.RecordError as error:
-            return {"stage": "open_capture", **_pause(state, error.reason, "messages")}
+            return {"stage": "open_capture", **clear, **_pause(state, error.reason, "messages")}
         self.r.ui_recovery.begin_target(row.ref)
         try:
             opened = begin_capture_unread(
@@ -310,6 +316,7 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
                 allow_read=bool(state.get("target_conversation")),
                 include_history=not bool(state.get("target_conversation")),
                 target_latest_inbound=bool(state.get("target_conversation")),
+                listing=listing,
             )
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
@@ -364,6 +371,7 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
             "capture_key": capture.get("capture_key"),
             "capture_result": capture.get("result"),
             "capture_handle": handle,
+            "candidate_listing_handle": None,
             "capture_frame_ref": frame.reference,
             "capture_review_result": None,
             "hr_decision_result": None,

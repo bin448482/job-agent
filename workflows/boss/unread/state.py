@@ -75,6 +75,10 @@ class UnreadGraphState(TypedDict, total=False):
     filter_touched: bool
     filter_listing_handle: str | None
     restore_filter_listing_handle: str | None
+    # 返回列表后带截图的扫描视口，供紧邻的 scan_list 一次复用打开下一会话。
+    messages_listing_handle: str | None
+    # 扫描选中的候选列表视口，供 open_capture 复用打开、跳过动作层整页重读。
+    candidate_listing_handle: str | None
     coverage_unproven: bool
     seen_viewports: list[str]
     observed_rows: list[str]

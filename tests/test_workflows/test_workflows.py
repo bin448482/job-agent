@@ -4103,7 +4103,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
                     call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
                     call.return_to("messages", timeout_s=unittest.mock.ANY),
                     call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
-                    call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
                 ])
 
     def test_target_capture_continues_without_identity_when_header_unreadable(self):
@@ -4162,7 +4161,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
             call.inspect_page(timeout_s=unittest.mock.ANY),
             call.open_messages(timeout_s=unittest.mock.ANY),
             call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
-            call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
         ])
 
     def test_target_capture_pauses_when_messages_navigation_unconfirmed(self):
@@ -4275,11 +4273,13 @@ class UnreadReplyEntryTests(unittest.TestCase):
         node, state, actions = self._capture_node_fixture()
         ref = unread_graph._summary_from_payload(state["candidate"]).ref
         view = actions.read_conversation.return_value
+        # 打开动作返回已核验视口，节点直接复用它，不再二次读取聊天页。
+        actions.open_conversation.return_value = view
         actions.read_conversation.side_effect = [BossActionError(
             reason="unsupported_page", page=PageState(kind=PageKind.MESSAGES),
             trace_id=None, operation_id=node.r.ctx.operation_id,
             effect_may_have_occurred=False,
-        ), view]
+        )]
 
         with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
             result = node.open_capture(state)
@@ -4297,9 +4297,42 @@ class UnreadReplyEntryTests(unittest.TestCase):
             call.read_conversation(expected_ref=ref, timeout_s=unittest.mock.ANY),
             call.return_to("messages", timeout_s=unittest.mock.ANY),
             call.open_conversation(ref, timeout_s=unittest.mock.ANY),
-            call.read_conversation(expected_ref=ref, timeout_s=unittest.mock.ANY),
         ])
         node.r.ui_recovery.device_failure_plan.assert_not_called()
+
+    def test_open_capture_passes_scan_listing_and_falls_back_when_missing(self):
+        """扫描句柄有效时透传列表打开；缺失或类型不符时回退完整读取。"""
+
+        for case in ("present", "absent", "wrong_type"):
+            with self.subTest(case=case):
+                node, state, actions = self._capture_node_fixture()
+                state.pop("target_conversation")
+                state["candidate"]["unread"] = True
+                ref = unread_graph._summary_from_payload(state["candidate"]).ref
+                listing = ListPage(
+                    items=(), page=PageState(PageKind.MESSAGES),
+                    filter_active=True, ui_xml="<synthetic-private-list/>",
+                )
+                if case == "present":
+                    state["candidate_listing_handle"] = node.r.put_scratch(listing)
+                elif case == "wrong_type":
+                    state["candidate_listing_handle"] = node.r.put_scratch("not a listing")
+                view = replace(_view([
+                    _message("synthetic-inbound", MessageDirection.INBOUND, "合成问题"),
+                ], tail=True, top=True), ref=ref)
+                actions.open_conversation.return_value = view
+                with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
+                    result = node.open_capture(state)
+
+                self.assertEqual(result["stage"], "target_captured")
+                self.assertEqual(result["capture_result"], "performed")
+                self.assertIsNone(result.get("candidate_listing_handle"))
+                if case == "present":
+                    self.assertIs(actions.open_conversation.call_args.kwargs["listing"], listing)
+                else:
+                    self.assertNotIn("listing", actions.open_conversation.call_args.kwargs)
+                # 打开返回视口被复用，未再追加一次聊天读取。
+                actions.read_conversation.assert_not_called()
 
     def test_capture_review_hold_continues_without_committing_messages(self):
         """采集审核 hold 先记审核审计再保留 pending，既不恢复也不提交正式消息。"""
@@ -4404,7 +4437,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 actions.delete_conversation.assert_not_called()
 
     def test_target_capture_opens_from_messages(self):
-        """目标模式位于消息列表时仍打开目标并读取校验后的会话。"""
+        """目标模式位于消息列表时打开目标并复用已核验的会话视口。"""
 
         ctx, row, view, actions = self._capture_fixture(PageKind.MESSAGES)
 
@@ -4416,7 +4449,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertEqual(actions.mock_calls, [
             call.inspect_page(timeout_s=unittest.mock.ANY),
             call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
-            call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
         ])
 
     def test_target_capture_dialog_uses_existing_recovery(self):
@@ -4442,14 +4474,14 @@ class UnreadReplyEntryTests(unittest.TestCase):
             expected_page=PageKind.CHAT, target=row.ref,
             stage="capture_open", reason="dialog_present",
         )
+        # 恢复后动作层只读一次目标聊天，返回视口即被采集复用，不再二次读取。
         self.assertEqual(actions.read_conversation.call_args_list, [
-            call(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
             call(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
         ])
         actions.return_to.assert_not_called()
 
     def test_batch_capture_always_opens_without_target_page_probe(self):
-        """批量模式在聊天或列表起点均保持先打开再读取，不采用直接读取分支。"""
+        """批量模式在聊天或列表起点均先打开并复用返回视口，不再二次读取。"""
 
         for kind in (PageKind.CHAT, PageKind.MESSAGES):
             with self.subTest(kind=kind):
@@ -4463,8 +4495,8 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 self.assertIs(opened["view"], view)
                 self.assertEqual(actions.mock_calls, [
                     call.open_conversation(row.ref, timeout_s=unittest.mock.ANY),
-                    call.read_conversation(expected_ref=row.ref, timeout_s=unittest.mock.ANY),
                 ])
+                actions.read_conversation.assert_not_called()
 
     def test_target_capture_does_not_retry_other_or_unknown_read_errors(self):
         """非身份读取错误和未知结果原样抛出，不返回列表或重开会话。"""
@@ -5064,7 +5096,7 @@ class VisualFallbackModeTests(unittest.TestCase):
                     )
 
     def test_return_list_saves_structure_handle_and_restores_at_limit(self):
-        """正常返回和会话上限均省略截图、只保存随机句柄，并可用该句柄恢复筛选。"""
+        """继续扫描读带截图列表供复用；会话上限只读结构，均保存随机句柄供恢复。"""
 
         for limit in (None, 1):
             with self.subTest(limit=limit):
@@ -5086,7 +5118,11 @@ class VisualFallbackModeTests(unittest.TestCase):
                          "filter_touched": True}
                 result = node.return_list(state)
                 self.assertEqual(result["stage"], "messages_ready" if limit is None else "conversation_limit")
-                self.assertFalse(actions.read_conversation_list.call_args.kwargs["include_screenshot"])
+                # 继续扫描需要截图证据判定未读；会话上限只读结构并把视口留给筛选恢复。
+                self.assertEqual(
+                    actions.read_conversation_list.call_args.kwargs["include_screenshot"],
+                    limit is None,
+                )
                 handle = result["filter_listing_handle"]
                 self.assertIs(runtime.get_scratch(handle), listing)
                 self.assertNotIn(listing.ui_xml, json.dumps(result))
@@ -5105,6 +5141,59 @@ class VisualFallbackModeTests(unittest.TestCase):
                 capture.assert_not_called()
                 review.assert_not_called()
                 self.assertEqual(runtime.checkpoint.update.call_args.args[0], "filter_restored")
+
+    def test_return_list_scan_reuses_listing_and_hands_it_to_open(self):
+        """返回列表后只读一次带截图列表；扫描复用该视口并把句柄交给打开动作。"""
+
+        page = PageState(PageKind.MESSAGES, "com.hpbr.bosszhipin", ".MainActivity")
+        unread_row = ConversationSummary(
+            ref=ConversationRef(contact="合成联系人", company="合成公司"),
+            kind=ConversationKind.HR, unread=True, bounds=(0, 0, 100, 100),
+        )
+        read_row = ConversationSummary(
+            ref=ConversationRef(contact="合成已读", company="合成已读公司"),
+            kind=ConversationKind.HR, unread=False, bounds=(0, 100, 100, 200),
+        )
+        listing = ListPage(
+            items=(read_row, unread_row), page=page, filter_active=True,
+            ui_xml="<synthetic-private-list/>", viewport_id="v1",
+        )
+        actions = SimpleNamespace(
+            boss_package="com.hpbr.bosszhipin",
+            return_to=MagicMock(return_value=page),
+            read_conversation_list=MagicMock(return_value=listing),
+            open_conversation=MagicMock(return_value=None),
+        )
+        runtime = _visual_runtime(actions=actions)
+        runtime.checkpoint.update = MagicMock()
+        runtime.ui_recovery.begin_target = MagicMock()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {"conversation_attempts": 1, "original_filter_active": False,
+                 "filter_touched": True, "handled": []}
+
+        returned = node.return_list(state)
+        self.assertEqual(returned["stage"], "messages_ready")
+        actions.read_conversation_list.assert_called_once()
+        self.assertTrue(
+            actions.read_conversation_list.call_args.kwargs["include_screenshot"]
+        )
+        state.update(returned)
+        scanned = node.scan_list(state)
+        self.assertIsNotNone(scanned["candidate"])
+        # 扫描直接复用返回视口，没有第二次读取列表。
+        self.assertEqual(actions.read_conversation_list.call_count, 1)
+        handle = scanned["candidate_listing_handle"]
+        self.assertIs(runtime.get_scratch(handle), listing)
+        self.assertIsNone(runtime.get_scratch(returned["messages_listing_handle"]))
+
+        state.update(scanned)
+        with patch.object(
+            unread_nodes_capture, "begin_capture_unread",
+            side_effect=records.RecordError("synthetic_stop"),
+        ) as begin:
+            node.open_capture(state)
+        self.assertIs(begin.call_args.kwargs["listing"], listing)
+        self.assertIsNone(runtime.get_scratch(handle))
 
     def test_restore_filter_missing_or_invalid_handle_uses_fallback(self):
         """旧检查点、进程重启或 scratch 类型不符时传 None，让动作完整读取。"""

@@ -432,14 +432,24 @@ class BossActions:
             parameters={"direction": direction, "swipe_count": swipe_count},
         )
 
-    def open_conversation(self, ref: ConversationRef | str, *, timeout_s: float) -> ConversationView:
-        """按当前会话列表中的可复核身份打开 HR 会话。"""
+    def open_conversation(
+        self,
+        ref: ConversationRef | str,
+        *,
+        timeout_s: float,
+        listing: ListPage[ConversationSummary] | None = None,
+    ) -> ConversationView:
+        """按当前会话列表中的可复核身份打开 HR 会话。
+
+        ``listing`` 为调用方刚读取并核对的列表视口；动作层先做一次前台新鲜度
+        核对，通过后直接复用行位置打开，跳过整页重读；失效时回退完整读取。
+        """
 
         return self._run_action(
             "open_conversation",
             timeout_s,
             lambda deadline, operation_id: messages.open_conversation(
-                self, ref, deadline=deadline, operation_id=operation_id
+                self, ref, deadline=deadline, operation_id=operation_id, listing=listing,
             ),
         )
 

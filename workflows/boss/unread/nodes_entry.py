@@ -264,6 +264,9 @@ class _UnreadEntryNodes(_UnreadNodeBase):
 
         before = self.r.get_scratch(state.get("filter_listing_handle"))
         self.r.drop_scratch(state.get("filter_listing_handle"))
+        # 返回列表交接的扫描句柄由 apply_filter 接手重新应用筛选，不再用于扫描。
+        self.r.drop_scratch(state.get("messages_listing_handle"))
+        self.r.drop_scratch(state.get("candidate_listing_handle"))
         if not isinstance(before, ListPage):
             before = None
         original = state.get("original_filter_active")
@@ -296,7 +299,10 @@ class _UnreadEntryNodes(_UnreadNodeBase):
                 and (state.get("filter_control_absent") or state.get("filter_touched")
                      or (original is True and self._visual_mode() != "always"))):
             self.r.stash_prefetched_listing(before)
-        return {**updated, "filter_listing_handle": None, "abandon_reason": None}
+        return {
+            **updated, "filter_listing_handle": None, "abandon_reason": None,
+            "messages_listing_handle": None, "candidate_listing_handle": None,
+        }
 
     def _leftover_unread_filter(self) -> bool:
         """仅当最近一次断点记录显示“本工作流把原未筛选留成了筛选”时返回 True。"""
@@ -420,13 +426,22 @@ class _UnreadEntryNodes(_UnreadNodeBase):
         ):
             self._mark_partial("conversation_limit_reached")
             return {"stage": "conversation_limit", "candidate": None}
-        # 后续扫描可能滚动或改变筛选，不能把上次返回列表的旧证据用于收尾。
-        self.r.drop_scratch(state.get("filter_listing_handle"))
+        self.r.drop_scratch(state.get("candidate_listing_handle"))
+        filter_handle = state.get("filter_listing_handle")
+        messages_handle = state.get("messages_listing_handle")
         listing = None
         if state.get("stage") in {"filter_applied", "list_ready"}:
             # 刚应用筛选：消费动作已确认或审核期间读到的列表，避免重复读取。
             take = getattr(self.r, "take_prefetched_listing", None)
             listing = take() if callable(take) else None
+        elif state.get("stage") == "messages_ready" and isinstance(messages_handle, str):
+            # 返回列表时已读取带截图视口：直接复用判定未读，避免返回后再读一次。
+            candidate = self.r.get_scratch(messages_handle)
+            if isinstance(candidate, ListPage):
+                listing = candidate
+        # 后续扫描可能滚动或改变筛选，释放返回/筛选阶段的旧句柄，不复用于收尾。
+        self.r.drop_scratch(filter_handle)
+        self.r.drop_scratch(messages_handle)
         if listing is None:
             try:
                 listing = _read_message_list(
@@ -475,6 +490,9 @@ class _UnreadEntryNodes(_UnreadNodeBase):
             "stage": "list_scanned",
             "observed_rows": sorted(observed),
             "page_kind": PageKind.MESSAGES.value,
+            "filter_listing_handle": None,
+            "messages_listing_handle": None,
+            "candidate_listing_handle": None,
         }
         if candidate is not None:
             if candidate.ref.identity_ambiguous or _identity_key(candidate.ref) is None:
@@ -486,6 +504,8 @@ class _UnreadEntryNodes(_UnreadNodeBase):
                 last_confirmed_action="select_unread_target",
             )
             update["candidate"] = _summary_payload(candidate)
+            # 把本屏已核对的列表交给 open_capture 复用打开下一会话；只存本进程句柄。
+            update["candidate_listing_handle"] = self.r.put_scratch(listing)
             return update
         update["candidate"] = None
         direction = state.get("scan_direction", "down")

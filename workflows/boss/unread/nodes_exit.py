@@ -449,16 +449,28 @@ class _UnreadExitNodes(_UnreadNodeBase):
             state, "rejected_delete_not_performed", "messages")}
 
     def return_list(self, state: UnreadGraphState) -> dict[str, Any]:
-        """返回列表只读结构，把本次视口暂存供紧邻的筛选恢复复用。"""
+        """返回列表并读取一次视口，供紧邻的扫描或筛选恢复复用。
+
+        继续扫描时读取带截图的列表（稍后由 ``scan_list`` 直接复用判定未读，
+        避免返回后再读一次）；达到会话上限或筛选需重新应用时只读结构，把视口
+        留给 ``restore_filter``/``apply_filter`` 复用。两类句柄都只是本进程随机
+        短引用，列表/XML 不进入图状态或检查点。
+        """
 
         self.r.drop_scratch(state.get("filter_listing_handle"))
+        self.r.drop_scratch(state.get("messages_listing_handle"))
+        self.r.drop_scratch(state.get("candidate_listing_handle"))
+        limit_reached = (
+            self.r.max_conversations is not None
+            and int(state.get("conversation_attempts") or 0) >= self.r.max_conversations
+        )
         try:
             page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
             if page.kind != PageKind.MESSAGES:
                 return {"stage": "return_list", **_pause(state, "return_to_messages_unconfirmed", page.kind.value)}
             listing = _read_message_list(
                 self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
-                include_screenshot=False,
+                include_screenshot=not limit_reached,
             )
         except _UnreadWorkflowPause as error:
             return {"stage": "return_list", **_pause(state, error.reason, error.page.value)}
@@ -473,10 +485,7 @@ class _UnreadExitNodes(_UnreadNodeBase):
             last_confirmed_action="read_message_list",
         )
         handle = self.r.put_scratch(listing)
-        if (
-            self.r.max_conversations is not None
-            and int(state.get("conversation_attempts") or 0) >= self.r.max_conversations
-        ):
+        if limit_reached:
             # 达到会话上限也必须先回到列表再恢复筛选。
             self._mark_partial("conversation_limit_reached")
             return {
@@ -486,7 +495,14 @@ class _UnreadExitNodes(_UnreadNodeBase):
                 "final_page": PageKind.MESSAGES.value,
                 "candidate": None,
                 "filter_listing_handle": handle,
+                "messages_listing_handle": None,
+                "candidate_listing_handle": None,
             }
+        # 路由将在筛选被清除时转向 apply_filter：此时由 apply_filter 消费结构列表
+        # 作为 before，不再把同一视口交给 scan_list，避免重复使用旧证据。
+        will_apply_filter = (
+            state.get("original_filter_active") is False and listing.filter_active is False
+        )
         return {
             "stage": "messages_ready",
             "page_kind": PageKind.MESSAGES.value,
@@ -494,6 +510,8 @@ class _UnreadExitNodes(_UnreadNodeBase):
             "final_page": PageKind.MESSAGES.value,
             "candidate": None,
             "filter_listing_handle": handle,
+            "messages_listing_handle": None if will_apply_filter else handle,
+            "candidate_listing_handle": None,
         }
 
     def restore_filter(self, state: UnreadGraphState) -> dict[str, Any]:

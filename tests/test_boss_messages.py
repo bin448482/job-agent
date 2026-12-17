@@ -1987,12 +1987,13 @@ class BossMessagesTests(unittest.TestCase):
             called: list[tuple[str, str]] = []
             patches = []
             for module, name, _ in methods:
-                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, include_screenshot=True, _name=name):
+                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, include_screenshot=True, listing=None, _name=name):
                     """记录薄 facade 传递的绑定对象、总截止时间和操作 ID。"""
 
                     self.assertIs(owner, actions)
                     self.assertIsNone(expected_ref)
                     self.assertIsNone(before)
+                    self.assertIsNone(listing)
                     self.assertTrue(include_screenshot)
                     if _name == "scroll_conversations":
                         self.assertEqual(swipe_count, 1)
