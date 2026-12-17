@@ -5,6 +5,37 @@
 本流程在本机建立和维护求职画像，并由已确认事实生成派生的 ResumeData JSON 和单文件 HTML 简历。画像 JSON 是唯一长期事实源；HTML 和 ResumeData 都可重建，直接修改它们不会更新画像，也不会扩大模型可回答范围。
 
 默认画像路径为 `llm/profile/profile.local.json`。多人或多份画像请使用独立的 profile 路径，并在后续命令中始终带同一个 `--profile`；建议同时使用独立项目目录和业务库。真实画像、导入资料、候选文件和成品只放在被忽略的 `llm/profile/*.local.json`、`llm/profile/private/` 或 `data/` 下，不提交到公开仓库。
+访谈与资料整理的操作边界见 [简历访谈与资料沉淀 skill](../skills/resume-interview/SKILL.md)。
+
+## 画像事实流
+
+```mermaid
+flowchart TD
+    A["profile init 建立本机画像"] --> C["profile import 读取资料并生成候选"]
+    B["对话整理或用户提供资料"] --> C
+    C --> D["候选默认 needs_human"]
+    D --> E["用户审阅并明确选择"]
+    E --> F["profile apply 写回画像"]
+    F --> G["确认的事实标为 answerable"]
+    F --> H["未确认条目保持 needs_human"]
+    F --> R["旧快照移除的事实退役为 internal_only"]
+    I["profile pending 汇总缺失事实"] --> T["生成待补问题模板"]
+    T --> J["用户填写答案并标记确认"]
+    J --> K["inbox supplement 按确认状态回写画像"]
+    K -->|"已确认"| G
+    K -->|"未确认"| H
+    L["profile extract 从人工已核验回复生成候选"] --> D
+    G --> M["profile render"]
+    M --> N["派生 ResumeData JSON 与单文件 HTML"]
+    G --> O["画像作为唯一长期事实源"]
+    H --> O
+    R --> O
+    N --> O
+    P["真实资料只留本机忽略目录"] -.-> O
+    K -.-> Q["不发送消息、不关闭原待办"]
+```
+
+`profile pending` 只汇总待补问题；`profile extract` 只从人工已核验回复生成待确认候选。`inbox supplement` 的回写要求答案经过用户确认，但不会发送消息或结清原待办。`profile apply` 将确认项写为 `answerable`、未确认项保留为 `needs_human`，并将旧快照中移除的事实退役为 `internal_only`；渲染只把可展示的已确认事实生成可重建成品。
 
 ## 新用户流程
 
@@ -15,8 +46,9 @@ python -m cli profile init --profile <path> --disclosure "<披露句>" [--greeti
 python -m cli profile import --from <FILE> --profile <path> --out data/profile/candidates.json
 python -m cli profile apply --candidates data/profile/candidates.json --confirm-ids <id1,id2> --profile <path>
 python -m cli profile render --profile <path> --template default
-python -m cli doctor check --workflow unread-messages --profile <path> --json
 ```
+
+需要检查未读工作流配置时，可另行运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json`；它是本地预检，不是画像写入或渲染的必经步骤。
 
 `profile init` 不应覆盖已有画像。`profile import` 接受 Markdown/文本或 ResumeData JSON（可用 `--format` 指定），只生成候选并统计冲突，不自动合并。候选必须完整回显并经用户确认；`profile apply` 只写入 `--confirm-ids` 或用户明确选择的 `--confirm-all`，未确认内容保持 `needs_human`。
 

@@ -4,9 +4,27 @@
 
 - `skills/` 是唯一的 skill 源库，每个 skill 使用 `<name>/SKILL.md`（也兼容旧的平面 `<name>.md`）。
 - `.claude/skills/` 和 `.agents/skills/` 是运行时副本，分别供 Claude 和 Codex 使用。
-- `scripts/sync_skills.py` 负责复制源文件并更新三个位置的 `index.json`；运行时不要直接编辑副本。
+- [`scripts/sync_skills.py`](../scripts/sync_skills.py) 负责复制源文件并更新三个位置的 `index.json`；运行时不要直接编辑副本。
 
 skill 文档是行为说明，不是设备或发送授权。真实画像、岗位样本、聊天内容和凭据必须留在被忽略的本机路径。
+
+## 来源、同步与加载
+
+```mermaid
+flowchart TD
+    A["skills/ 唯一源目录"] --> B["编辑 skill 源文件"]
+    B --> C["运行 sync_skills.py sync"]
+    C --> D["复制到 .claude/skills/"]
+    C --> E["复制到 .agents/skills/"]
+    C --> F["更新三处 index.json"]
+    D --> G["Claude 从运行时副本加载"]
+    E --> H["Codex 从运行时副本加载"]
+    G --> I["按 skill 说明使用正式入口"]
+    H --> I
+    I --> J["skill 不授予设备、发送或画像确认权限"]
+```
+
+源目录是唯一编辑入口；运行时副本由同步脚本覆盖生成。修改 skill 的内容时先改源文件，再同步并核对两个副本与三处索引。运行时加载 skill 只提供行为说明，不改变 CLI 的确认、隐私或副作用边界。
 
 ## 使用 skill
 
