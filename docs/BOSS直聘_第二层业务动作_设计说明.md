@@ -152,6 +152,8 @@ flowchart TD
 
 开启沟通可能自动发送平台招呼，属于外部副作用。没有用户文本参数，不偷偷附加固定话术或简历。`performed` 需明确表示“打开既有会话”还是“新建沟通/关联新职位”，不能统一当投递成功；同HR第二职位的自动招呼行为必须单独实测。
 
+职位详情出现「该职位已关闭」或「停止招聘」时，B1 仍只读取并返回详情证据，不单独产出 `job_closed` 动作状态。新职位工作流在详情沟通入口缺失时先查当前 XML 的这两种明确文案，命中则记为跳过且不开始沟通；未命中才保留视觉审核回退，审核不明确仍按原合同暂停（`7c505bc`，工作流合成回归，批次未重跑）。这条规则属于工作流判定，不表示 `open_job` 或 `read_job_detail` 自身已分类职位状态。
+
 “采集”的公开动作返回数据，不强制创建数据库。工作流使用最小本机记录保存JD原文及采集来源/时间、历史身份，决定何为“新”；本机保留内容与日志摘要分开，不将真实JD/聊天混入公共测试夹具。
 
 ## 7 未读、聊天和文本发送
@@ -159,14 +161,16 @@ flowchart TD
 | 接口 | 操作内容 | 输出与依据 |
 |---|---|---|
 | `set_conversation_filter(mode)` | mode=all/unread/read；打开筛选面板，核对状态项 selected，点击确定后用结果页 `tv_filter=取消筛选` 核验实际应用 | 返回带实际筛选状态与来源的 `ListPage`；人工录像离线回放完成，当前设备实机验收仍待执行 |
-| `read_conversation_list(*, include_screenshot=True)` | 同步读取列表 XML 与截图；`include_screenshot=False` 时跳过截图、未读视觉证据降级为 `screenshot_skipped`；仅从 RecyclerView 内结构化会话行提取联系人、角标、预览、时间，不从筛选条件推导逐行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence`、`row_evidence` 与筛选来源，系统“新职位”通知不混成HR消息；`ui_xml` 保留原始 XML，截图仅在与 XML 根尺寸配对成功时附带；`parse_conversation_list(page, xml, *, screenshot=None, screenshot_issue=None, filter_source=None)` 可从已取得证据重建同一视口，不访问设备 |
+| `read_conversation_list(*, include_screenshot=True)` | 默认配对读取列表 XML 与截图；`include_screenshot=False` 时跳过截图、未读视觉证据降级为 `screenshot_skipped`；仅从 RecyclerView 内结构化会话行提取联系人、角标、预览、时间，不从筛选条件推导逐行未读或 HR 意图 | ListPage；会话行返回 `unread_evidence`、`kind_evidence`、`row_evidence` 与筛选来源，系统“新职位”通知不混成HR消息；`ui_xml` 保留原始 XML，截图仅在与 XML 根尺寸配对成功时附带；PNG 头/chunk 与解压长度先校验，像素由 Pillow 在首次需要角标像素时惰性解码；检测到的损坏/截断/不支持格式或惰性解码的过滤器、像素格式/尺寸异常归并为 `screenshot_invalid`，该行未读保持 unknown；无唯一 badge overlay 时不触发像素解码；`parse_conversation_list(page, xml, *, screenshot=None, screenshot_issue=None, filter_source=None)` 可从已取得证据重建同一视口，不访问设备 |
 | `scroll_conversations(direction, *, swipe_count=1)` | 列表滚动并重读，按行内容签名核验变化；`swipe_count` 为 1–4 有界批量手势，连续执行后只读一个最终视口，非法次数零手势拒绝 | 新ListPage；返回 `changed`、可唯一核对的 `overlap_refs`/`overlap_complete` 和明确 XML 边界。无变化不自动等于列表到底，当前视口不声称全量；批量手势供快速归位最旧端，不得无界逐屏滚动 |
-| `open_conversation(ref, *, listing=None)` | 重定位列表行→打开→核对联系人/关联职位等；传入新鲜 `listing` 时只做一次前台新鲜度核对后复用行身份/bounds，点击后最多读两次页面核验跳转 | ConversationView；打开可能消耗未读角标，此副作用必须记录 |
+| `open_conversation(ref, *, listing=None)` | 重定位列表行→打开→核对聊天身份；传入 `listing` 时仅当前台仍为 BOSS 包、Activity 与列表相同且列表页为 MESSAGES 才复用行身份/bounds，否则回退完整列表读取；点击后有界读取，若两次均仍为原 Activity 的 MESSAGES，才重读列表、唯一重定位并最多补点一次，补点后按同样规则复读 | ConversationView；点击总数最多 2，若最终未确认 CHAT 返回 `navigation_not_confirmed` 且可能已有副作用，不重放未知/已变化页面；打开可能消耗未读角标，此副作用必须记录 |
 | `read_conversation()` | 只读当前消息视口，区分方向/文本/卡片 | ConversationView，不伪称全历史或最新尾部 |
 | `scroll_conversation(direction)` | 滚动聊天历史并重读，保留消息重叠依据 | 新ConversationView；拼接及取多少历史由工作流选择 |
-| `send_text(ref, text, *, keyboard_package)` | 重核目标与职位→保留已有草稿→准备输入法→输入并核对全文→点击一次→只读核验新增我方消息→恢复输入法 | `SendTextResult` 分别报告发送、准备和恢复状态；同文历史不作为本轮发送证据 |
+| `send_text(ref, text, *, keyboard_package, verify_identity=True, replace_verified_draft_sha256=())` | 默认核对可见聊天联系人/公司；调用方显式传 `verify_identity=False` 时跳过展示身份核对；保留陌生草稿→准备输入法→输入并核对全文→点击一次→只读核验新增我方消息→恢复输入法；已核实未发送草稿 SHA-256 仅由调用方传入 | `SendTextResult` 分别报告发送、准备和恢复状态；同文历史不作为本轮发送证据；仅当现有草稿原文或去首尾空白后的 SHA-256 命中传入集合时，允许清空后重输，若与本次正文完全相同则按已核验草稿直接发送；其它初始现有草稿保持 `draft_present` 并在准备输入法之前零触碰。哈希需为小写 64 位十六进制，否则抛出 `ValueError`；动作不读业务库、不输出哈希或正文到 trace/stdout |
 
 消息动作不替用户决定回复内容。发送前已有非本轮输入草稿时报告 `draft_present` 并保留，不自动清空用户草稿；工作流可明确决定处理方式，初版不另增草稿管理平台。
+
+`replace_verified_draft_sha256` 是上述草稿保护的有证据例外：调用方负责依据业务库确认该哈希对应本系统此前自动输入且未发送的文本，动作层只校验哈希格式并与当前编辑框文本（原文及去首尾空白版本）比对。只有精确命中才使用 `replace_existing=True` 清空重输；哈希不匹配或来源未核实的草稿仍走 `draft_present`，不触碰输入框。业务库查证和哈希来源不属于 B2 动作。
 
 输入法准备/恢复经第一层 `prepare_text_input/restore_text_input` 公共接口完成；会话保存原默认输入法和本次临时启用状态。BOSS动作不拼接ADB命令。发送结果、输入法准备与恢复结果分别报告。
 
@@ -332,8 +336,10 @@ B4 删除动作（第 8.1 节，`delete_conversation` + 第一层 `long_press`�
 
 ## 11 待用户审核的决策
 
+本节保留 2026-12-05 初始方案的决策问题；后续已有动作实现、工作流策略或验收状态以文档前部当前合同及各自实施计划为准。本节不构成手机执行授权或完整工作流验收结论。
+
 1. **新JD含义**：平台“新职位”、本机首次发现，还是两者都采？入口是否允许工作流明确选择推荐/搜索等其他来源？
-2. **发送范围**：首期仅文本招呼与回复？本文不包含附件简历、微信/电话交换，它们可后续单独定义动作。
+2. **顶部入口**：B2/B3 已有独立的发简历、换微信、换电话单次点击及真实确认/取消动作；它们不等同于文本发送、对方接受或联系方式交换完成，调用范围与是否执行仍由相应工作流和用户授权决定。
 3. **自动回复方式**：由当前Codex/OpenCode在运行中决策，还是普通Python工作流调用选定模型？动作接口不绑定两者之一。
 4. **清理含义和策略**：是否删除手机会话？根据哪些条件选择，可否清理未读，以及天数与拒绝例外均由用户决定，不继承旧默认。
 5. **优先级**：建议先B0/B1验证采集，再B2文本发送，然后B3回复、B4清理；若未读回复更紧急可调整，接口不固定顺序。
@@ -570,19 +576,21 @@ def cancel_chat_shortcut(
 
 **功能**：
 
-- `tap_chat_shortcut(action, *, timeout_s)`：`action` 取 `resume`/`wechat`/`phone`，只在 `ChatRoomActivity` 顶部按 `mTextView` 精确标签 `发简历/换微信/换电话` 找同边界可点击祖先并点击一次。
-- `confirm_chat_shortcut(action, *, timeout_s)`：只在 `PageKind.DIALOG` 且最外层真实弹窗内存在唯一 `确定/确认/确认交换` 候选时点击一次。
+- `tap_chat_shortcut(action, *, timeout_s)`：`action` 取 `resume`/`wechat`/`phone`，只在 `ChatRoomActivity` 顶部按消息流以外唯一可见 `mTextView` 精确标签 `发简历/换微信/换电话` 定位；点击优先落在同一入口按钮内唯一 `mIconView` 图标中心，其次标签中心，最后按钮容器中心，只点击一次。
+- `confirm_chat_shortcut(action, *, timeout_s)`：只在 `PageKind.DIALOG` 且最外层真实弹窗内存在唯一、程序已绑定的确认语义时点击一次。resume 确认识别「确定发送附件简历吗」和跨境同意文案「确定与对方交换简历吗？」；动作仍只点唯一「确认」并核验返回聊天，重复/缺失目标不猜测点击。
 - `cancel_chat_shortcut(*, timeout_s, expected_conversation=None)`：只按 `取消/关闭/暂不/以后再说/不了` 取消预览。
 
 **允许**：精确可见标签、同边界 clickable 祖先；真实弹窗内唯一确定语义。**禁止**：坐标猜测、包含/模糊匹配、点击消息流内嵌卡片里的同名按钮、把内嵌卡当弹窗、把“确定/发送/提交”等未绑定语义用于弹窗恢复级关闭。
 
-**已知限制**：确认按钮文案因版本可能不同；只绑定上述确定语义，找不到时零点并保留 `confirm_unavailable`。入口点击后无弹窗、预览或页面未变化时只记录 `click_unconfirmed`/`preview_opened`，不重放。真实聊天顶部资源 ID、确认框文案与时钟/对勾像素尚未实机校准；本轮为离线合成验证。
+**已知限制**：未绑定或缺少确认候选时零点并保留 `confirm_unavailable`，多个确认候选或候选歧义时零点并保留 `confirm_ambiguous`；点击入口后无弹窗或页面未变化时只记录 `click_unconfirmed`/`preview_opened`，不重放。`resume_already_sent` 还识别「您的附件简历…已发送给Boss/已发送给对方」的明确成功系统行；包含「请求」的请求行（如「附件简历请求已发送」）不算已发送。跨境弹窗及成功系统行有实机观察依据并有合成回归，但对应动作尚待正式流程实机复验；顶部工具栏像素状态不由通用 `mStatusView` 单独证明。
 
 **验证方式**：
 
 - 合成单元测试：内嵌卡保持 CHAT、卡片按钮非弹窗候选、真实外层弹窗仍 DIALOG、顶部标签定位与歧义拒绝（`tests/test_boss_navigation.py`）。
 - 未读图合成端到端（工作树外）：`tap → confirm` 各一次、已有对勾/请求中零点、未知不重放。
 - 实机：未执行；由协调端后续通过正式 CLI 在真实会话中验收。
+
+继续沟通确认是 `start_conversation` 的独立分支：提示可能没有 dialog 资源，需同时满足 `cl_container`、唯一 `tv_title=温馨提示`、正文含「继续沟通」、`ll_buttons` 及唯一取消/沟通按钮才分类为真实 DIALOG；点击沟通后若先到旧会话，动作最多等待 0.8 秒再复查一次迟到弹窗，只在唯一明确时确认一次。其余页面或未知文案保留现场，不重复沟通点击。此规则有合成 XML 与迟到弹窗序列回归，实机批次曾因原缺口暂停且未重放，不表示完整批次通过。
 
 **facade 签名**：
 
@@ -728,8 +736,9 @@ class ConversationLocation:
 **功能与规则**：
 
 - `send_text` 新增 `verify_identity: bool = True` 关键字参数。
-- 默认 `verify_identity=True`（`new_jobs` 固定招呼路径）：行为与既有版本完全一致——先 `_verify_chat_identity` 核对聊天身份（稳定会话 ID 或联系人+公司），再要求列表行职位文本出现在页面标签中，缺失或不同按 `identity_mismatch` 拒绝。
+- 默认 `verify_identity=True`（`new_jobs` 固定招呼路径）：行为与既有版本完全一致——先 `_verify_chat_identity` 核对聊天身份（稳定会话 ID 或联系人+公司），再要求列表行职位文本出现在页面标签中，缺失或不同按 `identity_mismatch` 拒绝。此为 2026-12-09 当时合同，后续当前规则见下项。
 - 未读回复路径 `verify_identity=False`：职位只是列表/展示元数据，不参与聊天身份核对；联系人、公司、职位与列表行不同不拦截发送。同一会话由工作流以发送前上下文一致保证：目标消息键相同且有序消息序列（`_same_context`）未变化，否则返回 False 不发送。
+- 后续合同更新：直接调用 `send_text` 默认 `verify_identity=True`，以联系人+公司核对可见聊天身份，不依赖稳定会话 ID，也不要求职位文本出现在聊天页；职位是展示元数据。聊天页只显示联系人、公司不可见时可按已核验联系人通过，公司字段明确冲突仍拒绝。聊天副标题为「猎头/人才经纪人/代理机构」等代理角色时，职位卡中的公司是客户公司，不作为会话公司回退核对；联系人仍须一致。`new_jobs` 和未读回复工作流当前都显式传 `verify_identity=False`，由各自已核验的打开/目标上下文负责身份关联，跳过该展示身份比对。
 - 两种口径下均保留的机械安全条件：当前页必须是 CHAT（`unsupported_page`/`chat_changed`）、输入框唯一（`message_input_unavailable`）、占位无法判读（`input_placeholder_ambiguous`）、已有陌生草稿（`draft_present`）、输入后全文不一致（`input_text_unconfirmed`）、发送控件不可定位（`send_control_unavailable`）、发送预算不足（`send_restore_budget_unavailable`）、发送前审核拒绝（`input_review_rejected`）、发送失败/发送中状态与新增出站消息核验不变。
 
 **facade 签名**：
@@ -738,13 +747,14 @@ class ConversationLocation:
 def send_text(
     self, ref: ConversationRef, text: str, *, keyboard_package: str, timeout_s: float,
     resume_verified_draft: bool = False, before_send: Callable[[], bool] | None = None,
-    verify_identity: bool = True,
+    on_input_verified: Callable[[], bool] | None = None, verify_identity: bool = True,
+    replace_verified_draft_sha256: tuple[str, ...] = (),
 ) -> SendTextResult
 ```
 
 **验证方式**：`tests/test_boss_messages.py` 离线合成回归——新增 `verify_identity=False` 用例覆盖联系人/公司/职位全不同仍 `performed` 且新增 1 条出站；默认口径联系人不同仍 `identity_mismatch` 且零点击零输入。实机复验以未读工作流实施计划为准。
 
-**已知限制**：本修正仅离线验证；真实发送尚未由本 Task 执行。默认口径下“聊天页必须显示职位文本”的既有限制仍在，仅供 `new_jobs` 固定招呼继续使用。
+**已知限制**：代理角色及聊天头部身份规则为离线合成回归，猎头会话实机 XML 已离线复核；发送与完整工作流仍按相应工作流实施计划实机验收，不因身份字段单项核对而视为通过。
 
 ## 回复占位符识别与兜底发送核验（2026-12-09）
 
@@ -772,6 +782,8 @@ def send_text(
 ## 2026-12-10 会话身份合同更新
 
 `ConversationRef` 删除 `stable_id`，新增 `message_id` 保存消息列表 `tv_msg` 预览原文的 SHA-256。会话定位、匹配、重叠与删除均用公司+联系人；无公司时用联系人+预览哈希。职位仅作展示字段，不参与会话身份或发送核对。聊天消息的 `Message.message_id` 仍是独立的消息证据字段，与会话引用的预览哈希区分；历史平台会话 ID 优先及职位匹配描述由本节覆盖。当前仅完成代码变更，未运行测试，未实机验证。
+
+2026-12-12 补充并取代上述无公司回退：`conversation_identity` 在公司缺失时先使用联系人+职位，再使用联系人+预览哈希；公司存在时仍使用公司+联系人，职位不参与该组合。职位在这一特定无公司分支属于身份回退字段。
 
 ## B3 会话行点击区域推导（2026-12-10，离线实现，未实机验证）
 
