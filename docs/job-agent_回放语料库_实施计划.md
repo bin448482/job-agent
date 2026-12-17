@@ -8,6 +8,13 @@
   - `w4-pure-functions.md`：可离线回放逻辑与覆盖边界
 - 性质：实施计划。本文不改任何生产代码、不新增运行逻辑或安全门槛；回放通过不构成任何工作流实机验收结论。
 
+## 当前状态摘要（截至 2026-12-17）
+
+- 阶段 0–2 已按本计划所述离线实施；阶段 3 因缺少连续真机帧序列仍未实施。阶段 4 已有部分合成 workflow 预演，不再是“尚未开始”：target 单会话、批量筛选/扫描/回复、顶部动作与拒绝删除场景均有覆盖，但多会话连续处理、已答去重等范围仍未覆盖，不能据此宣称阶段 4 全面完成。
+- 2026-12-14 的 `25076de` 实现顶部三动作均已 `performed` 时跳过顶部动作分支，`62be4ce` 增加对应纯合成回放：五种动作记录预置在已关闭 seed operation，断言零顶部审核帧、零顶部点击、无新增会话级 `graph_action`，并继续正常回复输入/发送序列。该次回放门禁记录为 executed=73、skipped=1、failed=0；用例仅用合成帧和临时库，不读取真实语料或设备。
+- 下文记录的 catalog 帧数、标签分布及真实帧覆盖是 2026-12-11 本机测量快照，不是当前工作树可验证数据。本次按任务限制未访问 `data/`、真实语料或 catalog，也未重跑依赖本机语料的门禁；语料缺失时的 skip 不等于覆盖通过。
+- 2026-12-12 的阶段 4 暂缓决策是当时状态记录；之后的合成 workflow 预演已按上文逐步补入。阶段 3 的门槛及“回放不构成实机验收”边界仍有效。
+
 ## 一、决策摘要
 
 1. **注入点在 `Device` 一侧，不在 workflow→业务动作一侧。** workflow 抽象动作、`BossActions(device)` 抽象设备、测试 `_FakeDevice` 快照序列均已存在，缺的是真实数据保真。注入到动作层输出会绕过 `actions/boss/` 内的解析/身份代码（历史上 `identity_mismatch` 等问题所在层），没有价值。
@@ -241,7 +248,7 @@ flowchart TD
 
 预筛扩展到全部候选：先后补上"只处理 inferred 帧"与"记录已尝试帧"两次改造（原抽样固定种子会重复重测不一致帧），候选从 403 清到 0。累计 214 帧三方一致升为 `llm_screened`（messages 213、other 1），维护者抽检 19 帧（10% 且不少于 10 帧）全部一致、0 错后标为审计通过；其余 285 帧保持 inferred，其中 313 帧带 `prescreen_attempted` 标记（不一致与模型失败帧不再自动重测）。识页严格断言现覆盖 214 帧真实页面，根 discovery 567 tests、5 项 skip。严格**读动作**帧仍为 0（缺 `screen_size`）。
 
-阶段 3/4 决策记录（2026-12-11，维护者确认）：
+阶段 3/4 决策记录（2026-12-11，维护者确认；阶段 4 暂缓结论已由后续合成预演部分取代）：
 
 - **阶段 3 记为门槛不满足、不实施**：现有语料是每阶段单帧，没有"含中间未变化帧"的连续序列；计划锁定的两个候选动作（筛选面板轮询、`open_conversation` 有界重试）都没有可用转移序列。不为此强行补采，也不放宽门槛。
 - **阶段 4 保持暂缓**：计划规定"阶段 2–3 未完成前不做此阶段"，阶段 3 未实施，故本轮不做 workflow 预演试点。若维护者以后同意"阶段 3 按不适用跳过"，阶段 4 可用现有回放帧 + 临时 SQLite + 假模型离线试点，不需要实机。
@@ -269,4 +276,6 @@ flowchart TD
 
 - 实际命令：`python -m unittest tests.replay.test_unread_graph_replay -v` 为 **9 passed / 0 skipped / 0 failed**；`python scripts/replay_gate.py` 为 **71 executed / 28 skipped / 0 failed**，退出码 0；`git diff --check` 无输出。门禁的 28 项是缺少本机 catalog/真实语料导致的既有 skip，因此仍不满足“仅 1 项 dialog skip”的完整数据验收口径；未读取、复制或增加真实语料。
 - 新增预演不构成真实发送、真实删除或实机验收。未覆盖真实语料、真实模型或设备；图动作文件锁句柄 `ResourceWarning` 仍由既有生产代码发出，本任务未改生产目录。
+
+顶部动作稳定跳过分支回放（2026-12-14，提交 `62be4ce`）：在上述合成预演中增加一场景，预置同一会话的 `unread_resume`、`unread_wechat_entry`、`unread_wechat_confirm`、`unread_phone_entry`、`unread_phone_confirm` 五项记录均为 `performed`，且 seed operation 已关闭。用例验证新 operation 不再运行顶部联合审核或点击、不新建 conversation 级 `graph_action`，本轮 resume/wechat/phone 计数为 0，并继续正常回复输入与发送；回放门禁 recorded executed=73 / skipped=1 / failed=0。仅合成帧与临时库；不读取真实 catalog，不构成实机或真实发送验收。
 
