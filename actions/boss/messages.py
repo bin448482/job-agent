@@ -10,6 +10,7 @@ import zlib
 from dataclasses import dataclass, replace
 from enum import Enum
 from hashlib import sha256
+from io import BytesIO
 from typing import TYPE_CHECKING, Any, Callable
 
 from actions.device.interface import DeviceError, DeviceKey
@@ -180,23 +181,23 @@ class SendTextResult:
 
 
 class _PngFrame:
-    """保存截图头信息与压缩原始行，首次访问像素时才 unfilter 并缓存。"""
+    """保存截图头信息与 PNG 字节，首次访问像素时才解码并缓存。"""
 
-    def __init__(self, width: int, height: int, channels: int, raw: bytes) -> None:
-        """记录尺寸、通道与已解压的 PNG 原始扫描线，暂不逐行还原像素。"""
+    def __init__(self, width: int, height: int, channels: int, png: bytes) -> None:
+        """记录尺寸、通道与已校验的 PNG 字节，暂不还原像素行。"""
 
         self.width = width
         self.height = height
         self.channels = channels
-        self._raw = raw
+        self._png = png
         self._rows: tuple[bytearray, ...] | None = None
 
     @property
     def rows(self) -> tuple[bytearray, ...]:
-        """首次访问像素时按行过滤器还原并缓存；无像素需求时永不触发。"""
+        """首次访问像素时用 Pillow 解码并缓存；无像素需求时永不触发。"""
 
         if self._rows is None:
-            self._rows = _unfilter_png(self._raw, self.width, self.height, self.channels)
+            self._rows = _decode_png_rows(self._png, self.width, self.height, self.channels)
         return self._rows
 
 
@@ -280,10 +281,10 @@ def _first_bounds(element: ET.Element) -> tuple[int, int, int, int] | None:
 
 
 def _decode_png(data: bytes) -> _PngFrame:
-    """校验 PNG 头并解压 IDAT；像素行延迟到首次访问时才 unfilter。
+    """校验 PNG 头并解压 IDAT；像素行延迟到首次访问时才解码。
 
     头/长度或 zlib 解压失败仍在此立即抛错，由 `_list_page` 收敛为
-    `screenshot_invalid`；逐行 unfilter（含非法过滤器）延后到真正访问像素时。
+    `screenshot_invalid`；逐像素解码（含非法过滤器）延后到真正访问像素时。
     """
 
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -316,48 +317,30 @@ def _decode_png(data: bytes) -> _PngFrame:
     raw = zlib.decompress(compressed)
     if len(raw) != height * (stride + 1):
         raise ValueError("invalid_png_size")
-    return _PngFrame(width, height, channels, raw)
+    return _PngFrame(width, height, channels, data)
 
 
-def _unfilter_png(
-    raw: bytes, width: int, height: int, channels: int
+def _decode_png_rows(
+    png: bytes, width: int, height: int, channels: int
 ) -> tuple[bytearray, ...]:
-    """按 PNG 行过滤器还原全部扫描线；非法过滤器类型抛原生错误交调用方收敛。"""
+    """用 Pillow 惰性解码已校验 PNG，并切成逐行字节；失败统一抛 ValueError。"""
 
+    expected_mode = "RGBA" if channels == 4 else "RGB"
+    try:
+        from PIL import Image
+        with Image.open(BytesIO(png)) as image:
+            image.load()
+            if image.size != (width, height) or image.mode != expected_mode:
+                raise ValueError("png_pixel_format_mismatch")
+            pixels = image.tobytes()
+    except ValueError:
+        raise
+    except Exception as error:  # noqa: BLE001 - Pillow 解析异常归一化为截图无效
+        raise ValueError("invalid_png_pixels") from error
     stride = width * channels
-    rows: list[bytearray] = []
-    previous = bytearray(stride)
-    offset = 0
-    for _ in range(height):
-        filter_type = raw[offset]
-        source = raw[offset + 1 : offset + stride + 1]
-        offset += stride + 1
-        if filter_type == 0:
-            row = bytearray(source)
-            rows.append(row)
-            previous = row
-            continue
-        row = bytearray(stride)
-        for index, value in enumerate(source):
-            left = row[index - channels] if index >= channels else 0
-            up = previous[index]
-            upper_left = previous[index - channels] if index >= channels else 0
-            if filter_type == 1:
-                value += left
-            elif filter_type == 2:
-                value += up
-            elif filter_type == 3:
-                value += (left + up) // 2
-            elif filter_type == 4:
-                base = left + up - upper_left
-                pa, pb, pc = abs(base - left), abs(base - up), abs(base - upper_left)
-                value += left if pa <= pb and pa <= pc else up if pb <= pc else upper_left
-            else:
-                raise ValueError("invalid_png_filter")
-            row[index] = value & 255
-        rows.append(row)
-        previous = row
-    return tuple(rows)
+    if len(pixels) != height * stride:
+        raise ValueError("invalid_png_pixels_size")
+    return tuple(bytearray(pixels[offset : offset + stride]) for offset in range(0, len(pixels), stride))
 
 
 def _red_pixels(frame: _PngFrame, bounds: tuple[int, int, int, int]) -> tuple[int, int] | None:
