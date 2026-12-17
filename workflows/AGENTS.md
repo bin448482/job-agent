@@ -105,7 +105,7 @@ python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]
   -> workflows/records.py
 ```
 
-`boss/new_jobs.py` 负责通知导航、职位发现与保存、职位级去重、固定招呼沟通与发送核验、日限/冷却判断及批次收尾。固定招呼由 CLI 从本机画像 `new_job_greeting` 取得（未配置时用通用默认句），不调用 LLM。新职位开始沟通只登记/更新 `hr_conversations`，不将初始可见消息写入 `hr_messages`；发送核验成功仍更新 `send_text`、`job_completed`、职位完成字段和批次计数，但不写招呼消息行。未读采集的 `hr_messages` 合同不变。职位级 `completed` 或 `needs_reconciliation` 会跳过并继续后续未沟通职位；`job_not_visible` 仅在确认无副作用时重读列表继续，其他未知结果暂停且不重放。写入失败必须停止后续外部动作。批次是否通过只以对应实机验收为准。
+`boss/new_jobs.py` 负责通知导航、职位发现与保存、职位级去重、固定招呼沟通与发送核验、日限/冷却判断及批次收尾。固定招呼由 CLI 从本机画像 `new_job_greeting` 取得（未配置时用通用默认句），不调用 LLM。新职位开始沟通只登记/更新 `hr_conversations`，不将初始可见消息写入 `hr_messages`；发送核验成功仍更新 `send_text`、`job_completed`、职位完成字段和批次计数，但不写招呼消息行。未读采集的 `hr_messages` 合同不变。职位级 `completed` 或 `needs_reconciliation` 会跳过并继续后续未沟通职位；`job_not_visible` 仅在确认无副作用时重读列表继续，其他未知结果暂停且不重放。写入失败必须停止后续外部动作。批次是否通过只以对应实机验收为准。选定 candidate 后、`open_job` 点击前还有预算余量保护：剩余预算不高于 `NEW_JOB_CHAIN_RESERVE_SECONDS`（60，依据真机单职位完整链路约 55–60s，未实机校准）时按既有 `time_budget_reached` 干净收尾，不派发打开/沟通/输入/发送副作用，也不产生新的未决沟通/发送决定，已保存 discovery 与已完成计数保留。
 
 2026-12-11 `boss/unread_graph.py` 的单会话回复规则：只有非明确拒绝、原语义决定为 `human_review` 或 `none` 且原因码纯属附件/联系方式，并且顶部 resume/wechat/phone 本次至少一项被授权，才改为固定无数字确认句草稿；无顶部授权或同时含薪资等受保护原因时不生成，继续人工审核；用户接受先声称后补做及失败时措辞不符的风险。披露追加、长度与数字兜底仍生效。`cli/commands/unread_reply.py` 以关键字传递 `ctx`，图启动异常摘要只输出异常类型。仅合成/离线验证，未实机。
 

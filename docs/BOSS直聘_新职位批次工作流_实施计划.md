@@ -14,6 +14,14 @@
 - 已完成或需对账职位跳过并继续，计数分开；重复发现不产生重复发送。发送全文核验后只点击一次，结果未知不重放并停止。
 - 开始沟通时登记/更新 `hr_conversations`，不把当时可见消息写入 `hr_messages`；已核验招呼仍完成发送决定、职位完成审计及职位完成字段更新，但不写招呼消息行。`contacts_started`、`greetings_sent`、`completed` 计数合同不变。此调整仅适用于新职位批次，未读采集仍按审核后的正式快照写入 `hr_messages`。
 - 缺少沟通入口且无点击副作用时：页面 XML 明确含「该职位已关闭」或「停止招聘」按结构证据跳过已关闭职位（2026-12-14 用户确认）；否则仅在视觉审核明确 `job_closed` 才跳过；其他情况暂停。
+- 选定待沟通 candidate 后、`open_job` 点击前执行预算余量保护：`NEW_JOB_CHAIN_RESERVE_SECONDS=60`，剩余预算不高于该值时按既有 `time_budget_reached` 收尾（status 为已发招呼则 `completed` 否则 `paused`、operation_status=`closed`），不派发打开/沟通/输入/发送副作用，不产生新的 conversation_start/send_text 未决决定，已保存的 discovery 与已完成职位计数保留。阈值尚未实机校准、不新增配置项。
+
+## 本次离线优化记录（2026-12-17）
+
+- 背景（脱敏）：2026-12-16 一次真机新职位批次，operation 总耗时约 595.5s，接近 600s 预算；前 9 个职位完成，第 10 个职位在约 556s 才开始，`open_job`/`start_conversation` 各约 12.5s，开始 `send_text` 时仅剩约 11s，`input_text` 已派发但发送前 `dump_ui` 超时，批次以 `timeout` 暂停、`send_text=unknown`，后经人工 trace 核对为输入后未点发送、无新增出站，收敛为 `failed/action_taken=0` 并留作 `needs_reconciliation` 跳过，未重发。根因：旧逻辑只在 `remaining_seconds() <= 0` 时停止，剩余预算不足以完成一次完整链路时仍会开始新的职位/外部副作用动作。
+- 修复：在 `workflows/boss/new_jobs.py` 选定 candidate 后、`open_job` 前增加 `NEW_JOB_CHAIN_RESERVE_SECONDS`（60）余量检查。依据为真机单职位完整链路（open_job + start_conversation + send_text 含输入/发送核验 + return_to）约 55–60s；阈值取 60 以便在约 44s 余量时跳过下一职位。检查只新增一条早退分支，沿用既有 `time_budget_reached` 的 status/reason/operation 收尾与计数语义；不改变授权、日限、冷却、批次大小、`--manual`、completed/needs_reconciliation 跳过、去重、身份/发送核验、unknown 不重放与输入法恢复合同。
+- 权衡：采用「打开前单一余量」而非在发送前逐动作检查，避免在已开始沟通后中断而把职位留成 `needs_reconciliation`；代价是若实际单链路耗时显著超过 60s，仍可能在链尾超时（阈值待实机耗时数据校准）。`--max-seconds` 低于 60 时不联系任何职位，属调用方显式选择。
+- 验证：新增合成测试覆盖「预算低于/等于余量时在 open_job 前干净收尾且无副作用/无未决决定」「预算充足时完整链路不变」「完成一个职位后预算跌入余量时停在下一职位前且保留已完成计数」。离线检查通过，未实机，阈值与真实单链路耗时未校准。
 
 ## 限制与未完成事项
 

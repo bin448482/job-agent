@@ -179,7 +179,7 @@ class NewJobsEvidenceCliTests(unittest.TestCase):
                         return PageState(PageKind.JOBS, package=_PACKAGE, source=JobsSource.NEW_NOTICE)
 
                     args = SimpleNamespace(
-                        settings=settings, serial="synthetic", max_seconds=30,
+                        settings=settings, serial="synthetic", max_seconds=600,
                         manual=True, evidence_dir=None,
                     )
                     with (
@@ -225,7 +225,7 @@ class NewJobsEvidenceCliTests(unittest.TestCase):
             args = SimpleNamespace(
                 settings=settings,
                 serial="synthetic",
-                max_seconds=30,
+                max_seconds=600,
                 manual=True,
                 evidence_dir=log_dir,
             )

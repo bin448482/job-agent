@@ -20,10 +20,16 @@ from pydantic import ValidationError
 from actions.boss import (
     BossActionError,
     ClickableCandidate,
+    ConversationStartResult,
+    JobDetail,
+    JobRef,
+    JobSummary,
+    JobsSource,
     ListPage,
     PageKind,
     PageState,
     RecoveryEvidence,
+    SendTextResult,
 )
 from actions.boss.messages import (
     ConversationKind,
@@ -34,6 +40,7 @@ from actions.boss.messages import (
     MessageDirection,
     MessageType,
 )
+from actions.device.interface import DeviceState
 from config.settings import Settings
 from config import ConfigError, load_settings
 from database.models import HRConversation, HRMessage, Job, OperationRecord, WorkflowDecision as WorkflowDecisionRecord
@@ -49,6 +56,7 @@ from workflows import (
     process_new_jobs,
     records,
 )
+from workflows.boss.new_jobs import NEW_JOB_CHAIN_RESERVE_SECONDS, run_new_job_batch
 from workflows.boss.hr_decision import (
     _BELOW_FLOOR_REFUSAL,
     _SALARY_ACK_REPLY,
@@ -6019,6 +6027,252 @@ class VisualReviewModeConfigTests(unittest.TestCase):
                     with self.assertRaises(ConfigError) as caught:
                         load_settings(self._write(directory, text))
                 self.assertIn("VISUAL_REVIEW_MODE", str(caught.exception))
+
+
+class NewJobBudgetReserveTests(unittest.TestCase):
+    """验证新职位批次在剩余预算不足以完成完整链路时，于外部副作用前干净收尾。"""
+
+    def _summary(self, stable_id: str, title: str = "合成职位") -> JobSummary:
+        """构造带平台稳定 ID 的合成职位摘要，身份可确定性复用。"""
+
+        return JobSummary(
+            ref=JobRef(
+                stable_id=stable_id, title=title, company="合成公司",
+                recruiter="合成招聘者", source=JobsSource.NEW_NOTICE,
+            ),
+            salary="20-30K", location="深圳", experience=None, education=None,
+            visible_attributes=(), missing_fields=(), unresolved_fields=(),
+        )
+
+    def _detail(self, summary: JobSummary) -> JobDetail:
+        """构造与摘要身份一致的合成详情，供保存与沟通前置使用。"""
+
+        return JobDetail(
+            ref=summary.ref, salary="20-30K", location="深圳", experience=None,
+            education=None, description="合成职位描述", communication_action="立即沟通",
+            visible_text=(), missing_fields=(), field_conflicts=(),
+            completeness="partial", completeness_evidence=(),
+            scroll_attempted=False, scroll_changed=None, expanded=None,
+        )
+
+    def _started(self, summary: JobSummary) -> ConversationStartResult:
+        """构造新沟通成功结果，仅用于驱动后续发送。"""
+
+        return ConversationStartResult(
+            ref=ConversationRef(
+                contact="合成招聘者", company="合成公司", job=summary.ref.title,
+            ),
+            mode="new_job_contact", initial_messages=(),
+            page=PageState(PageKind.CHAT, package="com.hpbr.bosszhipin"),
+        )
+
+    def _ctx(self, *, max_seconds: int, remaining: float,
+             operation_id: str = "op-budget-reserve") -> RunContext:
+        """建立内存业务库，返回可脚本化剩余预算的运行上下文。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+
+        class _ScriptedContext(RunContext):
+            """用固定/可变动余量替代单调时钟，避免依赖真实耗时。"""
+
+            def remaining_seconds(self) -> float:
+                return self.budget
+
+        ctx = _ScriptedContext(
+            connection=connection, operation_id=operation_id, max_seconds=max_seconds,
+        )
+        ctx.budget = remaining
+        return ctx
+
+    def _actions(self, *, summaries, details, ctx=None, budget_after_first=None):
+        """构造新职位 fake actions，记录动作调用并按脚本更新剩余预算。"""
+
+        started_map = {summary.ref.stable_id: self._started(summary) for summary in summaries}
+
+        class _FakeActions:
+            """按脚本返回列表/详情/沟通/发送，不接触设备或 ADB。"""
+
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+                self.device = SimpleNamespace(
+                    trace=SimpleNamespace(available=True),
+                    get_state=lambda *, timeout_s: DeviceState.READY,
+                )
+
+            def open_jobs(self, source, *, timeout_s):
+                self.calls.append("open_jobs")
+                return PageState(
+                    PageKind.JOBS, package="com.hpbr.bosszhipin",
+                    source=JobsSource.NEW_NOTICE,
+                )
+
+            def read_job_list(self, *, timeout_s):
+                self.calls.append("read_job_list")
+                return ListPage(
+                    items=tuple(summaries), status="ready",
+                    source=JobsSource.NEW_NOTICE, changed=True,
+                )
+
+            def scroll_jobs(self, direction, *, timeout_s):
+                self.calls.append("scroll_jobs")
+                return ListPage(
+                    items=(), status="ready", source=JobsSource.NEW_NOTICE, changed=False,
+                )
+
+            def open_job(self, ref, *, timeout_s, **kwargs):
+                self.calls.append("open_job")
+                return details[ref.stable_id]
+
+            def start_conversation(self, ref, *, timeout_s):
+                self.calls.append("start_conversation")
+                return started_map[ref.stable_id]
+
+            def send_text(self, ref, text, *, keyboard_package, timeout_s, verify_identity):
+                self.calls.append("send_text")
+                return self._sent_result()
+
+            def _sent_result(self):
+                """返回已核验发送结果，避免在 fake 内部重复构造。"""
+
+                return SendTextResult(
+                    "performed", None, 1, "not_needed", "not_needed",
+                    PageState(PageKind.CHAT, package="com.hpbr.bosszhipin"),
+                )
+
+            def return_to(self, target, *, timeout_s):
+                self.calls.append("return_to")
+                if ctx is not None and budget_after_first is not None \
+                        and self.calls.count("return_to") == 1:
+                    ctx.budget = budget_after_first
+                return PageState(
+                    PageKind.JOBS, package="com.hpbr.bosszhipin",
+                    source=JobsSource.NEW_NOTICE,
+                )
+
+        return _FakeActions()
+
+    def _run(self, ctx, actions, *, batch_size: int = 1) -> object:
+        """以固定合成招呼运行一次批次，冷却由 manual 跳过。"""
+
+        return run_new_job_batch(
+            ctx, actions,
+            compose_greeting=lambda detail: "您好，这是合成招呼。",
+            keyboard_package="synthetic.ime",
+            batch_size=batch_size,
+            daily_job_limit=10,
+            cooldown_minutes=30,
+            manual_authorized=True,
+        )
+
+    def _operation(self, ctx: RunContext):
+        """读取本次运行的终态、原因与计数明细。"""
+
+        return ctx.connection.execute(
+            "SELECT final_status, final_reason, run_detail FROM operation_records "
+            "WHERE operation_id = ?", (ctx.operation_id,),
+        ).fetchone()
+
+    def _decision_counts(self, ctx: RunContext) -> dict[str, int]:
+        """按决定类型统计本次运行的审计行数。"""
+
+        return {
+            row[0]: row[1]
+            for row in ctx.connection.execute(
+                "SELECT decision_type, COUNT(*) FROM workflow_decisions "
+                "WHERE operation_id = ? GROUP BY decision_type", (ctx.operation_id,),
+            ).fetchall()
+        }
+
+    def test_insufficient_budget_stops_before_any_job_side_effect(self):
+        """预算低于余量时在 open_job 前干净收尾，不产生沟通/发送动作或未决决定。"""
+
+        for remaining in (30.0, float(NEW_JOB_CHAIN_RESERVE_SECONDS)):
+            with self.subTest(remaining=remaining):
+                summary = self._summary("platform-budget-insufficient")
+                ctx = self._ctx(max_seconds=600, remaining=remaining)
+                actions = self._actions(
+                    summaries=[summary],
+                    details={summary.ref.stable_id: self._detail(summary)},
+                )
+                result = self._run(ctx, actions)
+
+                self.assertEqual(result.status, "paused")
+                self.assertEqual(result.reason, "time_budget_reached")
+                self.assertEqual(result.greetings_sent, 0)
+                self.assertEqual(result.contacts_started, 0)
+                self.assertEqual(result.jobs_saved, 1)
+                self.assertEqual(result.errors, ())
+                # 没有派发任何职位外部副作用动作。
+                for forbidden in ("open_job", "start_conversation", "send_text", "return_to"):
+                    self.assertNotIn(forbidden, actions.calls)
+                # 已发现但不打开：不产生沟通/发送决定。
+                decision_counts = self._decision_counts(ctx)
+                self.assertEqual(decision_counts.get("conversation_start", 0), 0)
+                self.assertEqual(decision_counts.get("send_text", 0), 0)
+                operation = self._operation(ctx)
+                self.assertEqual(operation["final_status"], "closed")
+                self.assertEqual(operation["final_reason"], "time_budget_reached")
+                self.assertEqual(json.loads(operation["run_detail"]), {"jobs_completed": 0})
+
+    def test_sufficient_budget_runs_full_job_chain(self):
+        """预算高于余量时完整执行发现、打开、沟通、发送与返回流程。"""
+
+        summary = self._summary("platform-budget-enough")
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        actions = self._actions(
+            summaries=[summary],
+            details={summary.ref.stable_id: self._detail(summary)},
+        )
+        result = self._run(ctx, actions, batch_size=1)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(result.contacts_started, 1)
+        self.assertEqual(actions.calls.count("open_job"), 1)
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+        self.assertEqual(actions.calls.count("return_to"), 1)
+        decision_counts = self._decision_counts(ctx)
+        self.assertEqual(decision_counts.get("conversation_start"), 1)
+        self.assertEqual(decision_counts.get("send_text"), 1)
+        self.assertEqual(decision_counts.get("job_completed"), 1)
+        self.assertEqual(self._operation(ctx)["final_status"], "completed")
+
+    def test_budget_drop_after_completed_job_preserves_progress(self):
+        """完成一个职位后预算跌到余量内时停在下个职位之前，保留已完成计数。"""
+
+        first = self._summary("platform-budget-first", title="合成职位一")
+        second = self._summary("platform-budget-second", title="合成职位二")
+        ctx = self._ctx(
+            max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+        )
+        actions = self._actions(
+            summaries=[first, second],
+            details={first.ref.stable_id: self._detail(first),
+                     second.ref.stable_id: self._detail(second)},
+            ctx=ctx, budget_after_first=30.0,
+        )
+        result = self._run(ctx, actions, batch_size=2)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "time_budget_reached")
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(result.skipped_completed, 1)
+        self.assertEqual(result.duplicates_skipped, 1)
+        # 第二个职位在下个循环被发现但未打开，只对第一个职位发生副作用。
+        self.assertEqual(actions.calls.count("open_job"), 1)
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+        decision_counts = self._decision_counts(ctx)
+        self.assertEqual(decision_counts.get("conversation_start"), 1)
+        self.assertEqual(decision_counts.get("send_text"), 1)
+        self.assertEqual(decision_counts.get("job_completed"), 1)
+        operation = self._operation(ctx)
+        self.assertEqual(operation["final_status"], "closed")
+        self.assertEqual(operation["final_reason"], "time_budget_reached")
+        self.assertEqual(json.loads(operation["run_detail"]), {"jobs_completed": 1})
 
 
 if __name__ == "__main__":

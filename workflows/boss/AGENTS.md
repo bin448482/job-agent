@@ -91,6 +91,7 @@
 - 列表/详情/聊天展示字段不再比对，新职位 send_text 用 verify_identity=False，详情滚动冲突/必需字段可用性保留。沟通后身份/联系人缺失仍 unknown 暂停不重放，不改历史决定；同 HR 无平台 ID 可公司+联系人唯一复用，已知会话不能消歧 unknown。
 - 外部动作前先存决定。contacts_started 只计 new_contact/new_job_contact，已有聊天不计；greetings_sent 只计核验本轮新增出站，平台默认招呼不冒称本轮发送。发送/输入法恢复独立报告，额度已满但发送成功且无 unknown 仍回并核验新职位列表。
 - 新职位开始沟通只登记/更新 `hr_conversations`，不把初始可见消息写入 `hr_messages`；已核验招呼仍将 `send_text` 置为 performed、写入 `job_completed` 并更新职位完成字段，不写 `HRMessage`。`contacts_started`、`greetings_sent`、`completed` 计数语义不变；未读采集合同不变。
+- 动作前预算余量保护：`new_jobs.NEW_JOB_CHAIN_RESERVE_SECONDS = 60`，依据 2026-12-16 真机单职位完整链路约 55–60s（open_job ~12.5s + start_conversation ~12.5s + send_text 含输入/发送核验 + return_to，脱敏摘要见 `docs/BOSS直聘_新职位批次工作流_实施计划.md`）。选定 candidate 后、`open_job` 点击前若 `ctx.remaining_seconds() <= 60`，按既有 `time_budget_reached` 收尾：status 为 `greetings_sent>0 ? completed : paused`、operation_status=`closed`；不派发 open_job/沟通/输入/发送副作用，不产生新的 conversation_start/send_text 决定，已保存的 discovery 只读事实与已完成职位计数保留。阈值尚未实机校准、不新增配置项；`--max-seconds` 低于该余量时不联系任何职位（属调用方显式选择）。
 
 ## HR 语义与薪资边界
 

@@ -20,6 +20,14 @@ from .. import records
 from .unread_visual import VisualEvidenceStore, capture_frame, review_stage
 
 
+# 真机一个职位的完整链路（open_job ~12.5s + start_conversation ~12.5s + send_text
+# 含输入/发送核验 + return_to）实测约 55–60s（2026-12-16 批次，见
+# docs/BOSS直聘_新职位批次工作流_实施计划.md）。剩余预算低于该余量时不再开始下一个
+# 职位的外部副作用，改用既有 time_budget_reached 干净收尾，避免输入后 dump_ui 超时
+# 形成 send_text=unknown。阈值尚未实机校准，不新增配置项。
+NEW_JOB_CHAIN_RESERVE_SECONDS = 60
+
+
 @dataclass(frozen=True)
 class NewJobBatchResult:
     """记录可供 CLI 输出的批次计数、状态与剩余总时间预算。"""
@@ -412,6 +420,14 @@ def run_new_job_batch(
                 continue
 
             job_id = discovered_jobs[_summary_key(candidate)]
+            if ctx.remaining_seconds() <= NEW_JOB_CHAIN_RESERVE_SECONDS:
+                # 剩余预算不足以完成一次完整链路：在点击 open_job 前干净收尾，保留已保存的
+                # discovery 只读事实和已完成职位计数，不派发 open_job/沟通/输入/发送副作用。
+                status = "completed" if counts.greetings_sent else "paused"
+                return _finish(
+                    ctx, counts, status=status, reason="time_budget_reached", errors=errors,
+                    operation_status="closed",
+                )
             try:
                 detail = actions.open_job(
                     candidate.ref, timeout_s=_remaining_timeout(ctx),
