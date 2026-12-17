@@ -1,58 +1,69 @@
 ---
 name: Job-Agent 快速参考
-description: job-agent 正式 CLI 使用入口、工作流边界，以及 BOSS actions 和数据库的源码只读参考。
+description: job-agent 正式 CLI 入口、工作流边界与源码只读参考。
 metadata:
   opencode/autoinvoke: true
 ---
 
 # Job-Agent 快速参考
 
-查找 job-agent 的正式 CLI、工作流约束，以及 BOSS action 和数据库接口的源码级说明。工作流以仓库当前 CLI、根目录和模块 AGENTS.md、实施计划为准；本 skill 不定义新入口。
+以当前正式 CLI、根目录及模块 `AGENTS.md` 为合同。本 skill 汇总常用入口；画像初始化与资料深流程转到 `resume-interview`，市场样本分析与差距报告深流程转到 `job-supervisor`。
 
-## 正式程序边界
+## 正式 CLI
 
-任何需要操作真实设备、执行业务工作流、调用模型或改变正式业务数据的操作，都必须从仓库根目录的正式 CLI 启动。不要编写或运行直接导入内部 workflow、device、BossActions 或数据库写入 API 的实机验收脚本。
+从 job-agent 仓库根目录运行。以下列出正式命令组；各参数细节可用对应 `--help` 查看，帮助命令不读取 `.env`。
 
-内部 Python API 只用于源码开发说明和单元测试；测试使用 mock 设备、合成输入和临时数据库。不要把 RunContext、BossActions 实例化、open_db、SQL 或直接 workflow 函数调用写成真实设备、真实数据库或验收入口。
+```text
+python -m cli doctor {status|adb|database|workflow|check|fix} [--format text|json] [--workflow unread-messages] [--profile PATH] [--probe-llm|--no-probe-llm]
+python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR] [--profile PATH] [--max-seconds N]
+python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--profile PATH] [--max-conversations N] [--max-seconds N] [--no-authorize-replies|--authorize-replies] [--no-authorize-resume|--authorize-resume] [--no-authorize-wechat|--authorize-wechat] [--no-authorize-phone|--authorize-phone] [--no-authorize-delete-rejected|--authorize-delete-rejected]
+python -m cli workflow unread-reply --serial SERIAL --conversation KEY_OR_ITEM [--db PATH] [--profile PATH] [--max-seconds N] [--no-authorize-replies|--authorize-replies] [--no-authorize-resume|--authorize-resume] [--no-authorize-wechat|--authorize-wechat] [--no-authorize-phone|--authorize-phone] [--no-authorize-delete-rejected|--authorize-delete-rejected]
+python -m cli workflow chat-shortcut --serial SERIAL --action {resume|confirm-resume|wechat|confirm-wechat|phone|confirm-phone|cancel} [--expect-conversation KEY] [--max-seconds N]
+python -m cli workflow cleanup --serial SERIAL (--dry-run|--delete) [--max-seconds N]
+python -m cli inbox {list|show|dismiss|verify|reply|reconcile|supplement} ...
+python -m cli profile {init|import|apply|render|pending|extract} ...
+python -m cli market {analyze|html-verify} ...
+python -m cli auto {plan|run} ...
+python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFORM] [--format text|json]
+```
 
-## 标准入口
+命令通常向 stdout 输出单行 JSON；`inbox list/show`、`query jobs`、`auto plan` 等可选 text 格式。`inbox show` 是唯一向 stdout 展示聊天正文的入口。
 
-在 job-agent 仓库根目录运行：
+### Doctor 与新职位
 
-~~~text
-python -m cli doctor check
-python -m cli doctor check --workflow unread-messages --json
-python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR]
-python -m cli workflow unread-messages --serial SERIAL [--max-seconds N] [--authorize-replies] [--authorize-resume] [--authorize-wechat] [--authorize-phone] [--db PATH] [--max-conversations N]
-python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-resume|wechat|phone|cancel [--expect-conversation KEY] [--max-seconds N]
-python -m cli workflow cleanup --serial SERIAL (--dry-run | --delete) [--max-seconds N]
-~~~
+`doctor check` 是只读环境检查，普通 check 包含未读共享预检项但默认不发送模型探针。指定 `--workflow unread-messages` 时默认发送一次固定合成探针；`--no-probe-llm` 关闭。未指定 workflow 时只有显式 `--probe-llm` 才探测。`doctor fix` 只做支持的本地修复；`fix --workflow unread-messages` 仅补缺失模板和目录，不覆盖已有文件。
 
-doctor 是环境检查入口。普通 check 默认执行未读工作流共享预检；未指定工作流的例行检查不调用模型；未读工作流检查默认发送固定合成探针，可通过 --no-probe-llm 关闭。
+`new-jobs` 不要求 LLM 配置；本机画像的 `new_job_greeting` 可覆盖固定招呼。`--manual` 只跳过冷却，自然日日限仍生效。`--evidence-dir` 默认关闭，只保存 B1 `open_job` 同次点击前后的本机证据，放在 Git 忽略目录。
 
-首次使用且尚无本机画像时，按此顺序操作：先从仓库根目录运行正式 `doctor check` 检查环境，再由相邻的 `resume-interview` skill 初始化画像并整理、确认资料，最后回到本快速参考通过对应正式 workflow CLI 开始业务操作（例如 `python -m cli workflow new-jobs`）。不要根据示例编造个人资料；暂时没有资料时仍说明完整的候选生成、确认、写回、渲染和预检后续步骤。
+### 未读工作流
 
-`new-jobs` 的 `--manual` 表示本次已人工确认，只绕过冷却，日限仍生效。可选 `--evidence-dir DIR` 保存 `open_job` 同次点击前后的截图/XML、目标矩形和点击点，建议放在忽略的 `data/acceptance` 下；默认不启用。
+打开未读会话会消耗未读状态。`unread-messages` 与目标会话 `unread-reply` 的 replies、resume、wechat、phone、delete-rejected 五类动作默认都授权执行；对应 `--no-authorize-*` 关闭单项，显式 `--authorize-*` 可开启。授权来源在审计中区分 `user_explicit`、`policy_default`、`none`。二者先做共享配置/画像/提示词/隐私预检与合成探针，再打开既有数据库和设备。
 
-`unread-messages` 在构建设备前运行共享预检，并要求打开已存在且 schema 完整的数据库。`--db PATH` 只为本次运行指定已存在且通过完整性及 schema 校验的 SQLite 数据库；省略时读取 `.env` 的 `DB_PATH`。`--max-conversations N` 限制本次最多打开/采集的会话数，必须为正整数，省略时不限制。`--authorize-replies`、`--authorize-resume`、`--authorize-wechat`、`--authorize-phone` 分别授权文本回复、发简历、换微信、换电话，彼此独立；省略某项时不执行对应动作。
+`unread-messages --db PATH` 指定既有且 schema 完整的库；`--max-conversations N` 必须为正整数。`--max-seconds 0` 表示没有整批总时限，负数非法。`unread-reply --conversation KEY_OR_ITEM` 必须指定目标，只处理该会话，不扫描未读列表或补读完整历史；当前视口无 HR 入站时会有界上滑到最近入站视口。回复至多发送一次；顶部动作按授权执行，输出状态包括 `sent`、`no_reply`、`not_found`、`blocked`、`unknown`。
 
-`chat-shortcut` 是当前聊天顶部入口的独立单次工作流，不读数据库、不调用 LLM、不并入未读批次。回答 `chat-shortcut` 的使用问题时，明确说明它不并入未读批次。`--action resume|wechat|phone` 点击对应顶部入口；`confirm-resume` 确认当前附件简历预览；`cancel` 关闭当前预览。`--expect-conversation KEY` 仅允许与 `cancel` 同用，用于关闭后核对原会话。
+### 顶部动作与清理
 
-`cleanup` 必须显式二选一：`--dry-run` 只读扫描，`--delete` 运行正式删除批次；省略二者返回 `mode_required`，同时提供返回 `dry_run_delete_conflict`。B4 删除动作已接入正式批次并有合成回归，但真实删除尚未实机验收。
+`chat-shortcut` 是独立的当前聊天单次入口，不读数据库、不调用 LLM，也不并入未读批次。七个 action 为 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone`、`cancel`；`--expect-conversation` 仅用于 `cancel`。
 
-## 实机验证
+`cleanup` 必须在 `--dry-run` 与 `--delete` 中显式二选一，缺省为 `mode_required`，同时提供为 `dry_run_delete_conflict`。其他工作流不支持这两个选项，返回 `dry_run_unsupported` 或 `delete_unsupported`。`--dry-run` 只读扫描，不写库；默认保留期为严格超过 7 天，未读未知或未读会话不进入候选。`--delete` 打开既有库，按当前代码的严格超期 HR 与可确认身份筛选，未读标志本身不阻止候选，并先审计再删除。删除结果 `unknown` 或 `not_performed` 会停止批次，不重试。
 
-回答实机验收流程时，第一步必须明确写出“实机操作前通知协调端”；用户确认设备可用不能替代这项通知。随后先使用正式 doctor 入口检查，再使用上述 workflow CLI 执行；不要以单元测试、mock 或临时脚本替代正式入口或实机证据。
+### Inbox、画像、市场、调度与查询
 
-实机验收记录逐项写明：对应的正式 CLI 入口、该入口是否实际运行、实机运行结果和验收状态。例如：“入口：`python -m cli workflow new-jobs`；运行状态：未运行；验收状态：未验收。”若尚未实机运行，明确记为未运行、未验收；不得把计划命令写成已执行，也不得写成通过。
+- `inbox list/show/dismiss/supplement` 是本地命令；list 不含正文，show 展示指定正文并是 stdout 正文唯一例外。`dismiss` 必须且只能给 `ITEM` 或 `--followup-id N`，关闭具体待办并留审计。`supplement` 导出本地问题或回写已确认答案，不发送消息、不关闭 pending。`verify/reply/reconcile` 是设备命令；默认总预算 90 秒。`reconcile` 只处理 `unread_resume` unknown，执行只读核对并收敛记录。
+- `profile init/import/apply/render/pending/extract` 用于本地画像维护；`apply` 必须显式 `--confirm-ids` 或 `--confirm-all`。`extract` 使用受限 LLM 生成待确认候选，不直接写入画像。画像初始化、资料核实与简历深流程转到 `resume-interview`。
+- `market analyze` 分析既有岗位样本，产出报告；`market html-verify` 校验外部 agent 页面。市场分析的详细流程转到 `job-supervisor`。
+- `auto plan` 只读计算建议；优先级为 unread > new-jobs > cleanup。`auto run` 启动 supervisor 并调用已有工作流，具有真实设备/业务副作用；unknown 会隔离该动作并切只读。未读没有整批总时限，具体预算规则以 CLI 和模块索引为准。
+- `query jobs` 只读查询既有库，不创建或初始化数据库；参数有 `--db`、`--pending`、`--limit`、`--platform`。当前 handler 将 `--platform` 传给查询，但没有应用 argparse 暴露的 `--pending`；历史 pending 会话查询已下线。
 
-沟通、发送或删除结果为 unknown 时保留现场和审计状态，不重放操作。实机未验证的行为保持未验收，不根据离线结果宣称工作流通过。
+## 实机验证边界
 
-工作流离线检查放在本机忽略目录，不提交可执行验收脚本。纯合成且符合项目约定的长期黄金数据另按根目录 AGENTS.md 处理。
+任何真实设备工作流都从仓库根目录的正式 CLI 启动。实机操作前第一步是通知协调端；用户确认设备可用不能替代通知。先运行正式 `doctor` 检查，再运行对应正式 workflow CLI。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
 
-## 按需参考
+首次使用无画像时，先运行 `doctor check`，再由 `resume-interview` skill 指导初始化和确认资料；已有画像也不能跳过首次环境检查。不要根据示例编造个人资料。
 
-- [doctor 环境检查与修复](references/doctor.md)
-- [BOSS action 源码/API 只读参考](references/boss-actions.md)
-- [数据库模型、查询实现与 CLI 边界](references/database.md)
-- [项目分层、测试和实机验证约定](references/development-conventions.md)
+## 按需源码参考
+
+- [doctor 命令、探针与修复](references/doctor.md)
+- [BOSS facade 源码合同](references/boss-actions.md)
+- [数据库结构与只读查询](references/database.md)
+- [模块分层与验证约定](references/development-conventions.md)

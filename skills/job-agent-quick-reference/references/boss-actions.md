@@ -1,46 +1,50 @@
 # BOSS actions 源码/API 只读参考
 
-此页帮助阅读 actions/boss/ 的公共合同，不是设备操作指南。以下签名仅供源码开发和单元测试说明；真实设备、沟通、发送及验收都必须从正式 workflow CLI 执行。
+此页用于阅读 `actions/boss/` 实现，不是设备操作指南。以下 facade 是源码合同；真实设备与业务操作必须通过正式 CLI。
 
-## Facade 合同
+## `BossActions` facade
 
-公共 facade 位于 actions/boss/actions.py。常用方法的当前签名：
+公共类在 `actions/boss/actions.py`。主要方法签名：
 
-~~~text
-inspect_page(*, timeout_s: float) -> PageState
-enter_app(*, timeout_s: float) -> PageState
-open_messages(*, timeout_s: float) -> PageState
-open_jobs(source: JobsSource | str, *, timeout_s: float) -> PageState
-return_to(target: NavigationTarget | str, *, timeout_s: float) -> PageState
+```text
+inspect_page(*, timeout_s) -> PageState
+read_page_snapshot(*, timeout_s) -> tuple[PageState, str | None]
+enter_app(*, timeout_s) -> PageState
+open_messages(*, timeout_s, before=None) -> PageState
+open_jobs(source, *, timeout_s) -> PageState
+return_to(target, *, timeout_s) -> PageState
+read_job_list(*, timeout_s) -> ListPage[JobSummary]
+scroll_jobs(direction, *, timeout_s) -> ListPage[JobSummary]
+open_job(ref, *, timeout_s, evidence_dir=None) -> JobDetail
+read_job_detail(*, timeout_s) -> JobDetail
+start_conversation(ref, *, timeout_s) -> ConversationStartResult
+set_conversation_filter(mode, *, timeout_s, before=None) -> ListPage[ConversationSummary]
+restore_conversation_filter(*, original_active, timeout_s, before=None) -> ListPage[ConversationSummary]
+read_conversation_list(*, timeout_s, include_screenshot=True) -> ListPage[ConversationSummary]
+scroll_conversations(direction, *, timeout_s, before=None, swipe_count=1, swipe_fraction=None) -> ListPage[ConversationSummary]
+open_conversation(ref, *, timeout_s, listing=None) -> ConversationView
+read_conversation(*, timeout_s, expected_ref=None) -> ConversationView
+scroll_conversation(direction, *, timeout_s, expected_ref=None) -> ConversationView
+locate_message(*, timeout_s, ref=None, message_key=None, content=None) -> MessageLocation
+locate_conversation(ref, *, timeout_s) -> ConversationLocation
+capture_recovery_evidence(*, timeout_s) -> RecoveryEvidence
+acknowledge_dialog(candidate_id, *, timeout_s, expected_label=None) -> DialogAcknowledgmentResult
+tap_chat_shortcut(action, *, timeout_s) -> ChatShortcutResult
+confirm_chat_shortcut(action, *, timeout_s) -> ChatShortcutResult
+cancel_chat_shortcut(*, timeout_s, expected_conversation=None) -> ChatShortcutResult
+delete_conversation(ref, *, timeout_s, before=None) -> DeleteConversationResult
+send_text(ref, text, *, keyboard_package, timeout_s, resume_verified_draft=False, before_send=None, on_input_verified=None, verify_identity=True, replace_verified_draft_sha256=()) -> SendTextResult
+```
 
-read_job_list(*, timeout_s: float) -> ListPage[JobSummary]
-scroll_jobs(direction: str, *, timeout_s: float) -> ListPage[JobSummary]
-open_job(ref: JobRef, *, timeout_s: float) -> JobDetail
-read_job_detail(*, timeout_s: float) -> JobDetail
-start_conversation(ref: JobRef, *, timeout_s: float) -> ConversationStartResult
+可选复用参数 `before`、`listing` 允许上层传入刚读取的页面或列表，避免重复读取；`read_conversation_list` 的 `include_screenshot` 控制是否同时取视觉未读证据。`open_job` 的 `evidence_dir` 保存本机同次点击前后证据。`send_text` 默认核验会话身份；`before_send` 只用于 XML 输入歧义，`on_input_verified` 在点击发送前登记输入终态，`replace_verified_draft_sha256` 只替换上层已核实的旧草稿哈希。跳过身份核验须由上层明确传 `verify_identity=False`。
 
-set_conversation_filter(mode: ConversationFilterMode | str, *, timeout_s: float) -> ListPage[ConversationSummary]
-restore_conversation_filter(*, original_active: bool, timeout_s: float) -> ListPage[ConversationSummary]
-read_conversation_list(*, timeout_s: float) -> ListPage[ConversationSummary]
-scroll_conversations(direction: str, *, timeout_s: float) -> ListPage[ConversationSummary]
-open_conversation(ref: ConversationRef | str, *, timeout_s: float) -> ConversationView
-read_conversation(*, timeout_s: float, expected_ref: ConversationRef | None = None) -> ConversationView
-scroll_conversation(direction: str, *, timeout_s: float, expected_ref: ConversationRef | None = None) -> ConversationView
+## 文件归属与边界
 
-send_text(ref: ConversationRef, text: str, *, keyboard_package: str, timeout_s: float, resume_verified_draft: bool = False) -> SendTextResult
-~~~
+- `navigation.py`：B0 导航与页面读取；`jobs.py`：B1 职位列表、详情和打开。
+- `messages.py`：B2 文本发送、B3 会话列表/读取、筛选及定位。
+- `shortcuts.py`：聊天顶部入口及确认/取消预览。
+- `recovery.py`：恢复证据采集与弹窗确认。
+- `cleanup.py`：B4 会话删除。
+- `types.py`、`_xml.py`：共享结果类型和 XML 辅助逻辑。
 
-open_jobs 的来源合同包含 new_notice、new_tab、recommended；不能仅凭来源枚举推断具体现场已验证。职位和会话列表结果都保留当前视口范围，不代表完整列表或完整 JD。
-
-## 动作与结果
-
-- B0 导航与 B1 职位读取由 navigation.py 和 jobs.py 实现。
-- B2 沟通与文本发送由 messages.py 实现。send_text 会核验会话与输入文本、只点击一次发送，并返回发送核验和输入法恢复状态；这是可能产生真实副作用的内部 API。
-- B3 会话读取、筛选、身份和未读证据也由 messages.py 实现。
-- B4 `delete_conversation` 位于 cleanup.py / `BossActions` facade，是会删除 BOSS 会话的内部 API，可能产生真实副作用。只能经正式 `python -m cli workflow cleanup --serial SERIAL --delete` 批次使用；该动作及批次已有合成回归，但真实删除尚未实机验收。
-- ConversationView 和 SendTextResult 不代表工作流决策、数据库审计或实机验收完成；这些由 workflows/ 和正式 CLI 负责。
-- 点击、沟通或发送异常若结果 unknown，依据工作流计划保留现场并停止重放。
-
-B4 删除动作自身不判断保留天数、未读状态或候选资格，也不是验收入口。`--dry-run` 不会调用删除；源码签名和动作合同只用于阅读实现，不要直接调用内部 API 操作设备或删除数据。
-
-源码文件：actions/boss/actions.py、actions/boss/jobs.py、actions/boss/messages.py、actions/boss/types.py。BOSS 实机校准和阶段状态见根目录引用的实施计划。
+`delete_conversation` 不判断保留天数、未读状态或候选资格；上层正式 cleanup 工作流负责资格筛选和先审计再删除。`send_text`、删除及顶部动作都可能产生设备副作用。结果 unknown 时保留现场，不重放。Facade、设备原语和动作模块只供源码理解及离线 mock 测试，不直接作为真实设备入口。

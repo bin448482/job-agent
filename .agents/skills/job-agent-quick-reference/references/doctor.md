@@ -1,25 +1,27 @@
 # Doctor 环境检查与修复
 
-本页说明正式 doctor CLI 的用途和边界；仓库实现与 doctor/AGENTS.md、cli/AGENTS.md 不一致时，以当前代码和模块索引为准。
+本文是正式 doctor CLI 的参考。命令实现见 `cli/commands/doctor.py`，参数路由见 `cli/main.py`；检查能力与限制见 `doctor/AGENTS.md`。
 
-## 正式命令
+## 命令
 
-在仓库根目录运行：
+```text
+python -m cli doctor {status|adb|database|workflow|check|fix} [--format text|json] [--workflow unread-messages] [--profile PATH] [--probe-llm|--no-probe-llm]
+```
 
-~~~text
-python -m cli doctor check
-python -m cli doctor check --json
-python -m cli doctor check --workflow unread-messages --json
-python -m cli doctor fix
-python -m cli doctor fix --workflow unread-messages --json
-~~~
+`status` 查看诊断状态；`adb`、`database`、`workflow` 分别诊断设备、数据库和工作流。`check` 运行只读环境检查，`fix` 运行受支持的本地修复。`--json` 是 `--format json` 的兼容形式。参数帮助可用 `python -m cli doctor check --help` 查看，不读取 `.env`。
 
-check 执行只读环境检查，并默认报告未读 HR 共享预检及可选 Node/promptfoo 状态。普通检查不调用模型；--probe-llm 仅在显式请求时发送固定合成连通性探针。
+## LLM 探针
 
-fix 会执行 doctor 支持的本地修复并复查。fix --workflow unread-messages 只补齐缺失的未读工作流模板与目录，不覆盖已有文件、不初始化数据库，也不执行 ADB 操作。
+探针有三种状态：
 
-## 脚本边界
+- `check --workflow unread-messages`：默认发送一次固定合成连通性探针；`--no-probe-llm` 关闭。
+- 未指定 workflow：默认不探针；只有显式 `--probe-llm` 才发送一次探针。
+- `fix`：不允许开启探针。
 
-scripts/doctor.py 是可选的兼容包装器，最终仍以仓库根目录运行 python -m cli doctor。它不是另一套 doctor 实现。skill 中没有手机验收脚本或直接调用设备原语/workflow API 的脚本。
+普通 check 仍会报告未读共享预检项；这不等于发送探针。探针使用固定合成内容，不包含业务聊天、画像或凭据。
 
-doctor 的其余检查项、退出码和结果字段以 doctor/AGENTS.md 与 cli/AGENTS.md 为准。设备解锁、登录、系统授权和业务操作不由 doctor 自动完成。
+## 修复与脚本
+
+`fix --workflow unread-messages` 只补缺失模板和目录，不覆盖已有文件，不初始化数据库，也不执行设备工作流。`skills/job-agent-quick-reference/scripts/doctor.py` 是兼容包装器：只解析 `check/fix`、JSON、仓库路径，并将额外 doctor 参数转发给仓库根目录的 `python -m cli doctor`；它不实现诊断、不扩成工作流或设备入口。
+
+实机工作流须从正式 workflow CLI 启动。设备解锁、登录、系统授权和业务操作不由 doctor 自动完成。

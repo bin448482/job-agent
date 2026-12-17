@@ -71,7 +71,7 @@ supports:
 
 | ID | 名称 | 用途 |
 |----|------|------|
-| `job-agent-quick-reference` | Job-Agent 快速参考 | 正式 CLI 工作流边界及 BOSS action / 数据库源码参考 |
+| `job-agent-quick-reference` | Job-Agent 快速参考 | doctor、五类 workflow 与 inbox/profile/market/auto/query 正式 CLI 边界及 BOSS action / 数据库源码参考 |
 | `resume-interview` | 简历访谈与资料沉淀 | 三入口汇入唯一本机画像，确认后派生 ResumeData JSON 与 HTML；支持更新/追加和 HR 追问补充，发送仍遵循已有独立授权 |
 | `job-supervisor` | Job Supervisor 岗位需求与差距分析 | 基于已采集岗位样本和 answerable 画像事实生成确定性市场/单 JD 报告；补充事实路由 resume-interview 确认 |
 

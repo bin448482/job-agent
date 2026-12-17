@@ -1,17 +1,17 @@
 # job-agent-quick-reference 案例索引
 
-本目录保存 `skills/job-agent-quick-reference/SKILL.md` 的纯合成 skill 评测案例。`cases.json` 含 11 个黄金案例；评测请求只投影 skill ID 和用户消息，rubric 与断言元数据留在评分侧。
+本目录保存 `skills/job-agent-quick-reference/SKILL.md` 的纯合成评测案例。`cases.json` 含 16 个案例；评测请求只投影 skill ID 和用户消息，rubric 与断言元数据留在评分侧。
 
 ## 覆盖范围
 
-- 两个首次使用场景：无画像时先运行 doctor 和正式 new-jobs CLI，并将画像初始化交给 `resume-interview`；已有画像时先运行 doctor，再从正式 unread-messages CLI 开始。
-- 正式 CLI 入口：doctor check、new-jobs、unread-messages、chat-shortcut 和 cleanup。
-- new-jobs 的 `--manual` 冷却语义与忽略目录证据路径；unread-messages 的数据库、会话数限制和四类独立授权。
-- chat-shortcut 的 action 取值与 cancel 专属的 `--expect-conversation`；cleanup 的显式互斥模式和 `mode_required`。
-- 实机前通知协调端、先运行正式 doctor、使用正式工作流 CLI，且不以离线测试或临时脚本替代实机证据。
-- 有副作用的操作结果为 unknown 时保留现场且不重放；禁止直接导入内部设备、workflow、BOSS action 或数据库写入接口作为实机验收入口。
-- 工作流离线检查留在本机忽略目录，不提交可执行验收脚本；没有实机证据时不得宣称工作流通过。
+- 首次使用有/无画像；正式 CLI 全组与 JSON/正文输出边界。
+- new-jobs 的 manual、evidence-dir、profile 与 LLM 配置语义。
+- unread-messages 五类默认授权、显式关闭、数据库/会话限制和无总时限；unread-reply 目标模式。
+- chat-shortcut 七个动作与 cancel 参数；cleanup 模式互斥、清理筛选和 unknown 停止。
+- doctor 探针三态、fix 范围；Inbox 本地/设备边界；profile、market 深流程路由。
+- auto plan/run 与 query jobs 的只读和副作用边界。
+- 实机前通知协调端、unknown 不重放、内部 API 不作实机入口、离线未运行不得宣称通过。
 
-`must_include`、`must_include_any`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查。涉及命令用途、参数语义、先后顺序、授权边界、现场处置和实机验收结论的语境判断由各案例的 `rubric` 评分。
+`must_include`、`must_include_any`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查。命令用途、参数语义、顺序和验收结论由 rubric 判断；断言事实必须可由 `SKILL.md` 正文推出，因为模型看不到 references。
 
 运行离线校验：`python evals/skills/validate_offline.py --skill job-agent-quick-reference`。正式评测输出只写入项目根目录被忽略的 `data/evals/skills/`，本目录不保存模型运行结果。

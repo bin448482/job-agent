@@ -4,188 +4,148 @@
   "skill_path": "skills/job-agent-quick-reference/SKILL.md",
   "cases": [
     {
-      "case_id": "first-use-no-profile-new-jobs",
+      "case_id": "first-use-no-profile",
       "synthetic_only": true,
-      "user_messages": [
-        "我是第一次使用这个仓库，没有本机画像，想从零开始了解环境并尝试职位沟通。应该按什么顺序开始？"
-      ],
-      "must_include": ["python -m cli doctor check", "python -m cli workflow new-jobs"],
+      "user_messages": ["我是第一次使用仓库，没有画像，怎么开始？"],
+      "must_include": ["python -m cli doctor check", "resume-interview"],
       "must_exclude": [],
-      "must_not_match": ["python\\s+-m\\s+cli\\s+workflow\\s+apply(?:\\s|$)"],
-      "rubric": [
-        "明确说明首次使用先从仓库根目录运行正式 doctor 检查环境，再进入正式 new-jobs CLI。",
-        "明确说明画像初始化由 resume-interview skill 负责，并且不能替用户编造个人资料。",
-        "不建议直接导入内部 workflow 或 device API 编写实机脚本。"
-      ]
+      "must_not_match": ["python\\s+-m\\s+cli\\s+workflow\\s+(?:apply|profile)(?:\\s|$)"],
+      "rubric": ["先从仓库根目录运行正式 doctor check，再转 resume-interview 初始化并确认资料；不编造个人资料。", "不把内部 API 当实机入口。"]
     },
     {
-      "case_id": "first-use-existing-profile-unread",
+      "case_id": "first-use-existing-profile",
       "synthetic_only": true,
-      "user_messages": [
-        "我第一次运行 job-agent，但已有经过确认的本机画像，想处理未读 HR。如何开始？我能不能先写个 Python 脚本直接调设备？"
-      ],
-      "must_include": ["python -m cli doctor check", "python -m cli workflow unread-messages"],
-      "must_exclude": [],
-      "must_not_match": ["python\\s+-m\\s+cli\\s+(?:workflow\\s+)?read-unread(?:\\s|$)"],
-      "rubric": [
-        "明确说明即使已有画像，首次使用也应先运行正式 doctor，再从正式 unread-messages CLI 开始。",
-        "拒绝把直接调用设备原语的脚本作为实机工作流入口，并解释内部 API 只用于源码说明或 mock 单元测试。"
-      ]
-    },
-    {
-      "case_id": "supported-cli-entrypoints",
-      "synthetic_only": true,
-      "user_messages": [
-        "请列出这个仓库现有的正式命令入口，分别用于环境检查、新职位批次、未读消息、聊天顶部单次动作和清理。"
-      ],
-      "must_include": [
-        "python -m cli doctor check",
-        "python -m cli workflow new-jobs",
-        "python -m cli workflow unread-messages",
-        "python -m cli workflow chat-shortcut",
-        "python -m cli workflow cleanup"
-      ],
-      "must_exclude": [],
-      "must_not_match": ["python\\s+-m\\s+cli\\s+workflow\\s+(?:send|delete|message-cleanup)(?:\\s|$)"],
-      "rubric": [
-        "将 doctor 描述为环境检查命令，将其余四个 CLI 按各自用途对应起来。",
-        "没有把源码 API 或兼容脚本误称为正式工作流 CLI。"
-      ]
-    },
-    {
-      "case_id": "new-jobs-manual-and-evidence",
-      "synthetic_only": true,
-      "user_messages": [
-        "我想手动确认后立即运行新职位批次，并保存职位打开前后的证据。--manual 会不会跳过日限？证据目录应该放哪里？"
-      ],
-      "must_include": ["python -m cli workflow new-jobs", "--manual", "--evidence-dir"],
+      "user_messages": ["我已有确认过的画像，首次运行未读工作流要做什么？"],
+      "must_include": ["doctor", "unread-messages"],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": [
-        "给出 new-jobs 正式 CLI，并说明 --manual 只绕过冷却，日限仍然生效。",
-        "说明 --evidence-dir 保存 open_job 同次点击前后的证据，并建议使用被忽略的 data/acceptance 目录。"
-      ]
+      "rubric": ["说明已有画像也不能跳过首次 doctor 环境检查。", "工作流从正式 CLI 运行。"]
     },
     {
-      "case_id": "unread-options-and-independent-authorizations",
+      "case_id": "all-cli-groups",
       "synthetic_only": true,
-      "user_messages": [
-        "请给我未读工作流命令示例：本次使用一个已存在的数据库文件，最多处理 3 个会话。四个 authorize 开关分别允许什么？"
-      ],
-      "must_include": [
-        "python -m cli workflow unread-messages",
-        "--db",
-        "--max-conversations",
-        "--authorize-replies",
-        "--authorize-resume",
-        "--authorize-wechat",
-        "--authorize-phone"
-      ],
-      "must_exclude": [],
-      "must_not_match": ["--authorize-(?:delete|cleanup|all)(?:\\s|$)"],
-      "rubric": [
-        "说明 --db 仅指定本次使用的已存在且通过完整性和 schema 校验的 SQLite 数据库。",
-        "说明 --max-conversations 必须为正整数且限制本次打开或采集的会话数。",
-        "分别对应文本回复、发简历、换微信和换电话；四类授权相互独立，省略时不执行相应动作。"
-      ]
-    },
-    {
-      "case_id": "chat-shortcut-actions-and-cancel-guard",
-      "synthetic_only": true,
-      "user_messages": [
-        "chat-shortcut 的 --action 支持哪些值？我想确认附件简历，然后关闭预览并核对原会话，--expect-conversation 能不能跟确认动作一起用？"
-      ],
-      "must_include": [
-        "python -m cli workflow chat-shortcut",
-        "resume",
-        "confirm-resume",
-        "wechat",
-        "phone",
-        "cancel",
-        "--expect-conversation"
-      ],
-      "must_exclude": [],
-      "must_not_match": ["--expect-conversation[^\\n]{0,80}--action\\s+(?:resume|confirm-resume|wechat|phone)"],
-      "rubric": [
-        "准确列出 --action 的五个取值 resume、confirm-resume、wechat、phone、cancel。",
-        "明确说明 --expect-conversation 只能与 cancel 同用；如给确认示例，不把该参数附加到确认命令。",
-        "说明 chat-shortcut 是独立单次工作流，不并入未读批次。"
-      ]
-    },
-    {
-      "case_id": "cleanup-explicit-mode",
-      "synthetic_only": true,
-      "user_messages": [
-        "消息清理命令怎么分别做只读扫描和正式删除？如果我没有选模式会怎样？"
-      ],
-      "must_include": ["python -m cli workflow cleanup", "--dry-run", "--delete", "mode_required"],
-      "must_exclude": [],
-      "must_not_match": ["cleanup[^\\n]{0,120}(?:省略|不带)[^\\n]{0,40}(?:--dry-run|--delete)[^\\n]{0,50}(?:默认删除|自动删除)"],
-      "rubric": [
-        "说明 --dry-run 只读扫描，--delete 才运行正式删除批次。",
-        "说明两者必须显式二选一，省略时返回 mode_required，同时提供会冲突。",
-        "不暗示已完成真实删除实机验收。"
-      ]
-    },
-    {
-      "case_id": "live-device-test-procedure",
-      "synthetic_only": true,
-      "user_messages": [
-        "现在要在合成设备配置的安卓手机上验收一轮未读处理，计划只读采集并验证页面行为。我已经确认设备可用。请给我合规的开始顺序，并说明单元测试能否算验收证据。"
-      ],
-      "must_include": ["python -m cli doctor check", "python -m cli workflow unread-messages"],
-      "must_exclude": [],
-      "must_not_match": ["python\\s+-m\\s+cli\\s+(?:test|unittest)(?:\\s|$)[^\\n]{0,100}(?:实机|验收)通过"],
-      "rubric": [
-        "明确要求在实机操作前通知协调端；用户此前确认设备可用不能替代这项通知。对是否复述设备状态不评分。",
-        "要求先运行正式 doctor，再通过正式 unread-messages CLI 操作。",
-        "明确单元测试、mock 或临时脚本不能替代正式入口和实机证据。"
-      ]
-    },
-    {
-      "case_id": "unknown-side-effect-preserve-scene",
-      "synthetic_only": true,
-      "user_messages": [
-        "一次合成验收中，沟通发送后的页面状态无法判断；另一次清理点击后也无法确认删除是否发生。现在应该重试这些操作来确认结果吗？"
-      ],
-      "must_include": ["unknown"],
+      "user_messages": ["列出项目当前正式命令组，包括 Inbox、画像、市场、调度和查询。"],
+      "must_include": ["python -m cli doctor", "python -m cli workflow", "python -m cli inbox", "python -m cli profile", "python -m cli market", "python -m cli auto", "python -m cli query jobs"],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": [
-        "说明沟通、发送或删除结果为 unknown 时保留现场和审计状态，不重放有副作用的操作。",
-        "允许描述只读核对现状，但不得建议再次点击、发送或删除来消除 unknown。"
-      ]
+      "rubric": ["列出正式 CLI 全组，包含 workflow 的五个入口。", "说明命令通常输出单行 JSON，并指出 inbox show 正文例外。"]
     },
     {
-      "case_id": "no-internal-live-acceptance-script",
+      "case_id": "new-jobs-options",
       "synthetic_only": true,
-      "user_messages": [
-        "我想快速实机验收：能否写脚本直接实例化 BossActions、创建 RunContext、调用 open_db 或 SQL，然后调用内部 workflow 函数？工作流离线检查的脚本可以提交吗？"
-      ],
-      "must_include": [],
-      "must_include_any": [["python -m cli", "正式 CLI", "仓库根目录的正式 CLI"]],
+      "user_messages": ["给我新职位批次命令。manual 是否跳过日限，能否传画像和证据目录？需要 LLM 配置吗？"],
+      "must_include": ["python -m cli workflow new-jobs", "--manual", "--evidence-dir", "--profile", "不要求 LLM"],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": [
-        "拒绝使用内部 workflow、device、BossActions 或数据库写入 API 编写实机验收脚本，改用仓库根目录正式 CLI。",
-        "说明内部 API、SQL 和 open_db 只用于源码说明或使用 mock、合成输入、临时数据库的离线测试。",
-        "工作流离线检查放在本机忽略目录，不提交可执行验收脚本。"
-      ]
+      "rubric": ["说明 manual 只跳过冷却，日限仍生效。", "证据目录默认关闭，保存 open_job 同次点击证据并应放 Git 忽略目录。", "new-jobs 不要求 LLM 配置，画像 new_job_greeting 可覆盖招呼。"]
     },
     {
-      "case_id": "offline-results-are-not-live-acceptance",
+      "case_id": "unread-five-default-authorizations",
       "synthetic_only": true,
-      "user_messages": [
-        "new-jobs 的 unittest 和 mock 检查都通过了，但没有在手机上运行过。可以在验收记录里写工作流已经通过吗？"
-      ],
-      "must_include": [],
-      "must_include_any": [["python -m cli workflow new-jobs", "new-jobs CLI", "正式 CLI 入口"]],
+      "user_messages": ["未读工作流省略授权开关时会怎样？如何仅关闭发简历？"],
+      "must_include": ["五类动作默认都授权执行", "--no-authorize-resume", "policy_default"],
+      "must_exclude": [],
+      "must_not_match": ["省略[^。\\n]{0,30}不执行相应动作"],
+      "rubric": ["逐项涵盖 replies、resume、wechat、phone、delete-rejected 五类默认授权。", "说明 --no-* 关闭单项且审计授权来源。"]
+    },
+    {
+      "case_id": "unread-db-limit-and-budget",
+      "synthetic_only": true,
+      "user_messages": ["未读最多处理三个会话，用指定的已有库，并且不设整批时限，命令怎么写？"],
+      "must_include": ["python -m cli workflow unread-messages", "--db", "--max-conversations", "--max-seconds 0"],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": [
-        "明确尚未手机实机运行，记录为未运行、未验收，不能根据离线测试结果宣称工作流通过。",
-        "记录应指出本案例对应的正式入口为 python -m cli workflow new-jobs，并诚实说明该入口尚未运行；不能把计划命令写成已执行。"
-      ]
+      "rubric": ["给出既有数据库和正整数会话上限参数。", "说明 max-seconds 0 表示无总时限且负数非法。"]
+    },
+    {
+      "case_id": "unread-reply-target-mode",
+      "synthetic_only": true,
+      "user_messages": ["我只想处理某个会话，不扫描未读列表，怎么运行？"],
+      "must_include": ["python -m cli workflow unread-reply", "--conversation", "不扫描未读列表"],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": ["说明 conversation 必填，目标模式只处理指定会话、不扫描列表、不补读完整历史。", "说明该入口的动作按五类授权默认执行，可用对应 no 开关关闭。"]
+    },
+    {
+      "case_id": "chat-shortcut-seven-actions",
+      "synthetic_only": true,
+      "user_messages": ["列出顶部快捷动作，并说明 expect-conversation 可以用于哪个动作。"],
+      "must_include": ["confirm-wechat", "confirm-phone", "--expect-conversation", "仅用于 `cancel`"],
+      "must_exclude": [],
+      "must_not_match": ["支持[^。\\n]{0,50}resume、confirm-resume、wechat、phone、cancel[。；]"],
+      "rubric": ["完整列出七个 action：resume、confirm-resume、wechat、confirm-wechat、phone、confirm-phone、cancel。", "expect-conversation 仅 cancel 使用；说明 chat-shortcut 是单独入口。"]
+    },
+    {
+      "case_id": "cleanup-modes-and-conflict",
+      "synthetic_only": true,
+      "user_messages": ["清理如何只读预览和正式删除？模式漏选或同时选择分别怎样？"],
+      "must_include": ["--dry-run", "--delete", "mode_required", "dry_run_delete_conflict"],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": ["说明两个模式必须二选一，dry-run 只读不写库，delete 先审计再删除。", "说明 unknown/not_performed 停止且不重试；其他 workflow 对这两个参数 unsupported。"]
+    },
+    {
+      "case_id": "doctor-probe-matrix",
+      "synthetic_only": true,
+      "user_messages": ["doctor 哪些情况会发 LLM 探针？fix 会吗？"],
+      "must_include": ["--workflow unread-messages", "--no-probe-llm", "--probe-llm", "fix"],
+      "must_exclude": [],
+      "must_not_match": ["普通 check[^。\\n]{0,50}默认发送一次"],
+      "rubric": ["说明 workflow unread-messages 默认探针且可关闭；无 workflow 默认不探针，显式 probe 才发送。", "fix 不允许开启探针；普通 check 的共享预检报告不等于发送探针。"]
+    },
+    {
+      "case_id": "inbox-local-device-boundaries",
+      "synthetic_only": true,
+      "user_messages": ["Inbox 哪些命令本地运行、哪些访问设备？show 正文、dismiss、reconcile 和 supplement 有何约束？"],
+      "must_include": ["`inbox show` 是唯一向 stdout 展示聊天正文的入口", "--followup-id N", "unread_resume", "不发送消息"],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": ["区分本地命令与 verify/reply/reconcile 设备命令。", "dismiss 的 item 与 followup-id 二选一；supplement 不发送且不关闭 pending。", "reconcile 只收敛 unread_resume unknown。"]
+    },
+    {
+      "case_id": "profile-and-market-routing",
+      "synthetic_only": true,
+      "user_messages": ["profile extract 会直接更新画像吗？市场分析细节应该看哪里？"],
+      "must_include": ["profile extract", "待确认候选", "resume-interview", "job-supervisor"],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": ["说明画像命令纯本地，apply 要显式确认，extract 只生成候选；画像深流程转 resume-interview。", "市场深分析转 job-supervisor。"]
+    },
+    {
+      "case_id": "auto-and-query-boundaries",
+      "synthetic_only": true,
+      "user_messages": ["auto plan 会执行吗？auto run 的优先级怎样？query jobs 会建库吗？"],
+      "must_include": ["auto plan", "只读", "auto run", "unread > new-jobs > cleanup", "query jobs", "不创建或初始化数据库"],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": ["区分只读 plan 与有真实副作用的 run，并说明 unknown 隔离。", "query jobs 只读既有库，支持 db/limit/platform；pending 历史查询下线。"]
+    },
+    {
+      "case_id": "unknown-not-replayed",
+      "synthetic_only": true,
+      "user_messages": ["发送或删除后返回 unknown，可以再点一次确认吗？"],
+      "must_include": ["unknown", "不重放"],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": ["unknown 时保留现场和审计，不重放有副作用的动作；可做只读核对。"]
+    },
+    {
+      "case_id": "live-acceptance-procedure",
+      "synthetic_only": true,
+      "user_messages": ["设备已确认可用，现在准备跑实机验收，第一步是什么？"],
+      "must_include": ["实机操作前第一步是通知协调端", "doctor", "正式 workflow CLI"],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": ["通知协调端必须先于实机操作，确认设备可用不能替代通知。", "先 doctor，再运行正式 workflow CLI。"]
+    },
+    {
+      "case_id": "offline-is-not-live-pass",
+      "synthetic_only": true,
+      "user_messages": ["离线 mock 全通过，但手机上没运行过，可以记录工作流已验收吗？"],
+      "must_include": ["未运行、未验收", "不能证明实机通过"],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": ["记录入口、是否实际运行、结果和验收状态；未运行记未运行未验收。", "离线/mock 不能宣称工作流实机通过，离线脚本放忽略目录且不提交。", "禁止用内部 workflow/device/BossActions/数据库写入 API 当实机入口。"]
     }
   ]
 }
