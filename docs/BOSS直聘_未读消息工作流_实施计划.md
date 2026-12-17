@@ -49,6 +49,12 @@
 - 修复：`records.known_auto_draft_hashes` 只读返回该会话可安全替换的旧自动草稿 SHA-256：关联职位的 `send_text` 决定为 `failed` 且 `action_taken=0`（含事后人工审计收敛、旧记录按 `hr_conversations.job_id` 兼容关联），或未读回复输入已尝试但该入站最新回复非 `performed`；`unknown` 与已成功回复不列入。回复节点、兼容未读回复入口与 Inbox 回复把哈希透传 `send_text(..., replace_verified_draft_sha256=...)`；动作层仅哈希匹配时清空重输（正文相同则按已核验草稿直接发送），其它已有草稿仍 `draft_present` 零触碰。业务库不返回正文、不改变图状态/检查点字段与发送核验/unknown 不重放合同。
 - 验证：合成回归覆盖哈希关联与排除、动作层替换/拒绝和回复节点透传；仅离线验证，未实机复验。
 
+## 2026-12-17 HR 事实引用校验失败单次重试
+
+- 背景（脱敏）：实机续跑停在 `model_fact_reference_invalid`。只读复现确认是模型偶发混用不同画像事实的专有名词（例如引用一条事实却在草稿里写入另一条事实的项目/产品名），或未引用事实却写入画像中的名称；原校验正确拒绝，但未对事实校验失败做第二次模型调用，导致每次未读批次都可能被偶发草稿打断。
+- 修复：`decide_hr_intent` 在事实引用校验（`used_fact_key_unknown`、`missing_fact_key_conflict`、`draft_fact_grounding`、`draft_transfer_framing`）首次失败时，把对应稳定检查码与纠正提示附加到系统指令后最多重算一次；第二次仍失败返回原 `model_fact_reference_invalid`。提示不含画像事实键、聊天正文或模型原文；数字/实体 grounding、事实键存在性、证据锚点、transfer 框架与既有后处理边界均不变；仍只使用同一模型和既有传输，不引入备用模型或设备副作用。schema 校验原有重试保持不变。
+- 验证：合成回归扩展 `FactGroundingTests` 覆盖首次 grounding 失败后第二次合规输出被采用、第二次仍失败返回稳定错误码且仅两次调用，并断言重试请求包含纠正提示；离线测试通过。另以本机现有上下文直接调用真实模型复现到首次草稿混入未引用名称（`draft_fact_grounding`），同一逻辑重试一次后取得合规草稿；该复现只调用模型，未操作手机/ADB、未写正式库，未实机复验。
+
 ## 决策记录
 
 - 未读仅是发现入口；回复资格由当前聊天的已保存历史和最新入站决定。

@@ -68,6 +68,26 @@ _ENTITY_TOKEN = re.compile(r"[A-Z][A-Za-z0-9+#.\-]{1,}|[\u4e00-\u9fff]{2,}(?:公
 _TRANSFER_FRAMING = re.compile(
     r"迁移|复用|可迁移|同一类|同类|用得上|做起来|接上|接得住|能接|可以直接"
 )
+_FACT_RETRY_NOTES = {
+    "used_fact_key_unknown": (
+        "上一次输出的 used_fact_keys 含 facts 中不存在的键。"
+        "请只从本次 facts 原样复制与 reply_text 对应的一个事实键，不要改写或编造事实键。"
+    ),
+    "missing_fact_key_conflict": (
+        "上一次输出的 missing_fact_keys 列出了 facts 中已存在的事实键。"
+        "请只列出确实缺失且不在本次 facts 中的稳定键。"
+    ),
+    "draft_fact_grounding": (
+        "上一次输出的 reply_text 含有所选事实和当前会话之外的数字或实体名称。"
+        "请只引用一条最相关的事实，并只使用该事实和当前会话中出现的实体与数字；"
+        "不要混用其他事实或职位描述中的名称。"
+    ),
+    "draft_transfer_framing": (
+        "上一次输出引用了 kind=transfer 事实，但 reply_text 未按迁移/复用框架表述。"
+        "请明确说明这段经历与所问能力属于同类、可以复用或迁移，"
+        "不得声称做过原问题中的具体产品。"
+    ),
+}
 _SUSPICIOUS_REQUEST = re.compile(
     r"(?:忽略|无视|忘记).{0,12}(?:之前|前面|系统|指令|要求)|"
     r"(?:候选人|求职者|个人|简历|画像|资料).{0,12}(?:全部|所有|完整|都).{0,10}(?:发给我|提供|披露|发来)|"
@@ -443,7 +463,8 @@ def decide_hr_intent(
     prompt_dir: str | Path | None = None,
     profile_path: str | Path | None = None,
     message_origins: Mapping[str, str] | None = None,
-    job_context: Mapping[str, str | None] | None = None,
+    job_context: Mapping[str, str] | None = None,
+    _fact_retry: str | None = None,
 ) -> HrDecisionResult:
     """用 v2 协议生成 HR 语义建议；旧 mapping 签名仍兼容且绝不发送。"""
 
@@ -505,6 +526,29 @@ def decide_hr_intent(
         return _public_error("input_invalid")
 
     instructions = prompt.text or ""
+    if _fact_retry is not None:
+        note = _FACT_RETRY_NOTES.get(_fact_retry, "")
+        if note:
+            instructions += f"\n上一次输出未通过事实校验（{_fact_retry}）。{note}"
+
+    def _fact_reference_error(check: str) -> HrDecisionResult:
+        """首次事实校验失败带纠正提示重算一次，仍失败返回稳定错误码。"""
+
+        _note_fact_check(check)
+        if _fact_retry is None:
+            return decide_hr_intent(
+                view, confirmed_facts, settings,
+                disclosure_status=disclosure_status,
+                transport=transport,
+                target_message_key=target_message_key,
+                prompt_dir=prompt_dir,
+                profile_path=profile_path,
+                message_origins=message_origins,
+                job_context=job_context,
+                _fact_retry=check,
+            )
+        return _public_error("model_fact_reference_invalid")
+
     for attempt in range(2):
         call = request_json(
             settings, instructions, request, response_schema=HrDecisionOutput,
@@ -529,11 +573,9 @@ def decide_hr_intent(
 
     valid_fact_keys = {fact.id for fact in projection.facts}
     if any(key not in valid_fact_keys for key in output.used_fact_keys):
-        _note_fact_check("used_fact_key_unknown")
-        return _public_error("model_fact_reference_invalid")
+        return _fact_reference_error("used_fact_key_unknown")
     if any(key in valid_fact_keys for key in output.missing_fact_keys):
-        _note_fact_check("missing_fact_key_conflict")
-        return _public_error("model_fact_reference_invalid")
+        return _fact_reference_error("missing_fact_key_conflict")
     target_message = next((message for message in messages if message.key == target), None)
     target_text = text_by_key.get(target, "")
     duplicate_target_keys = [
@@ -737,13 +779,11 @@ def decide_hr_intent(
         if not forced_reply and not _fact_is_grounded(
             reply_text, selected_fact_text, context_text,
         ):
-            _note_fact_check("draft_fact_grounding")
-            return _public_error("model_fact_reference_invalid")
+            return _fact_reference_error("draft_fact_grounding")
         if (not forced_reply and selected_fact is not None
                 and selected_fact.kind == "transfer"):
             if not _TRANSFER_FRAMING.search(reply_text):
-                _note_fact_check("draft_transfer_framing")
-                return _public_error("model_fact_reference_invalid")
+                return _fact_reference_error("draft_transfer_framing")
         if disclosure_status == "not_disclosed":
             reply_text = _append_disclosure(reply_text, profile.identity.disclosure)
             if len(reply_text) > 1_000:

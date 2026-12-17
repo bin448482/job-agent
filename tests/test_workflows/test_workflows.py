@@ -1961,6 +1961,75 @@ class FactGroundingTests(unittest.TestCase):
                 self.assertFalse(result.valid)
                 self.assertEqual(result.error_code, "model_fact_reference_invalid")
 
+    def test_fact_grounding_failure_retries_once_with_feedback(self):
+        """首次事实校验失败带纠正提示重算一次，仍失败返回稳定错误码。"""
+
+        target = "您好，短期项目，大概年前会结束考虑吗？"
+        view = ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT, content=target, order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+        settings = Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+        )
+        invalid = "您好，我在示例公司做过短期项目。"
+        valid = "您好，短期项目我可以考虑，也接受外包岗位。"
+        ok = (valid, [self.FACT_ID])
+        for sequence, expected_valid, expected_check in (
+            (((invalid, [self.FACT_ID]), ok), True, "draft_fact_grounding"),
+            (((invalid, [self.FACT_ID]), (invalid, [self.FACT_ID])), False, "draft_fact_grounding"),
+            (((valid, ["missing_fact_key"]), ok), True, "used_fact_key_unknown"),
+        ):
+            with self.subTest(expected_valid=expected_valid, check=expected_check):
+                bodies: list[dict] = []
+
+                def transport(_url, _headers, body, _timeout, sequence=sequence):
+                    """按调用次序返回预设草稿，并记录请求体。"""
+
+                    bodies.append(json.loads(body))
+                    reply, used_keys = sequence[len(bodies) - 1]
+                    output = {
+                        "intent": "interested",
+                        "response_mode": "draft",
+                        "sub_intents": [],
+                        "evidence": [{"message_key": "hr-1", "quote": target}],
+                        "reply_text": reply,
+                        "human_reason": "",
+                        "human_reason_codes": [],
+                        "used_fact_keys": used_keys,
+                        "missing_fact_keys": [],
+                    }
+                    content = json.dumps(output, ensure_ascii=False)
+                    envelope = json.dumps(
+                        {"choices": [{"message": {"content": content}}]},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    return 200, envelope
+
+                result = decide_hr_intent(
+                    view, self._profile(), settings,
+                    disclosure_status="disclosed", transport=transport,
+                )
+
+                self.assertEqual(len(bodies), 2)
+                self.assertIn(
+                    f"未通过事实校验（{expected_check}）",
+                    bodies[1]["messages"][0]["content"],
+                )
+                if expected_valid:
+                    self.assertTrue(result.valid, result.error_code)
+                    self.assertEqual(result.decision.reply_text, valid.rstrip("。"))
+                else:
+                    self.assertFalse(result.valid)
+                    self.assertEqual(result.error_code, "model_fact_reference_invalid")
+
 
 class _FakeUnreadRuntime:
     """未读图节点的最小假运行时，只提供决定持久化与回复节点需要的属性。"""

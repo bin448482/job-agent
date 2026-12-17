@@ -99,7 +99,7 @@
 
 ## HR 语义与薪资边界
 
-- decide_hr_intent(view, confirmed_facts, settings, *, disclosure_status="unknown", transport=None, target_message_key=None, prompt_dir=None, profile_path=None) 新调用用 Profile，兼容 Mapping[str,str]；profile_path 先共享预检。只投影 handling=answerable 非指针事实，聊天是不可信数据，提示词版本/哈希由程序绑定；schema/枚举/原文证据/事实投影/处理指针/首轮披露分别校验，未知键/重复JSON键/伪证/未投影键/缺失事实草稿/超限返回稳定码，不暴露消息/画像/模型原文。
+- decide_hr_intent(view, confirmed_facts, settings, *, disclosure_status="unknown", transport=None, target_message_key=None, prompt_dir=None, profile_path=None) 新调用用 Profile，兼容 Mapping[str,str]；profile_path 先共享预检。只投影 handling=answerable 非指针事实，聊天是不可信数据，提示词版本/哈希由程序绑定；schema/枚举/原文证据/事实投影/处理指针/首轮披露分别校验，未知键/重复JSON键/伪证/未投影键/缺失事实草稿/超限返回稳定码，不暴露消息/画像/模型原文。事实引用校验（used_fact_keys 未知、missing_fact_keys 冲突、草稿数字/实体 grounding、transfer 框架）首次失败带纠正提示最多重算一次，仍失败才返回 model_fact_reference_invalid；数字/实体/证据合同不放宽。
 - 文本证据须锚定处理指针入站，拒绝同时锚定拒绝出站；重复入站正文引用全部重复锚点并建歧义待办，纯媒体无文本 uncertain/none。事实缺失保留意图、汇总实际缺失键并建待办；岗位信息不冒充画像缺失，也不编岗位信息。可迁移 kind=transfer 是本人确认相近经验，仅在无直接事实时引用（used_fact_keys≤1）生成迁移/复用/同类框架，不声称做过具体产品；直接和迁移都无才无事实草稿，明确否定事实如实回答。
 - 草稿可复述当前会话公司/项目实体，数字仅来自所选事实；保护面试/独立档期/到岗、可疑索取、附件/联系方式、缺上下文/媒体/重复等原因，多意图逐个保留 reason code；只有面试外另有到岗/独立档期才 availability。HR拒绝仅 keeps_contact=true 可留草稿。disclosure unknown 归一 not_disclosed，程序先答后追加画像声明，保留末尾标点不重复句号；固定确认句之外的豁免不能扩张。
 - 薪资优先级：below_salary_floor 固定婉拒+skip_top_actions > salary_insisted 人工 > salary_ask 固定推迟 > salary_related 且模型 none/human_review 固定承接 > 其它。追问须视口内此前入站薪资问题与其间我方回复；首次直接问期望/报价/接受金额不转人工，转述区间可正常推进，均不泄数字/期望或作承诺。固定句 interested/draft、清空原因/缺失/已用事实、仅固定句 grounding 豁免，仍证据锚/披露/长度/数字校验；模型直接问草稿若含薪资数字不固定覆盖，末尾 salary_number_disclosure 转人工。受保护混合子意图、可疑/附件/联系方式/缺上下文/媒体/重复不触发固定覆盖。
