@@ -29,6 +29,28 @@ flowchart TD
     RESULT -->|否| NIGHT
 ```
 
+## RECONCILE 内部并行说明（新增图，原流程图保留）
+
+```mermaid
+flowchart TD
+    ENTRY[auto run 未读前置阶段] --> CAPTURE[串行取证：逐条打开目标会话、保存 XML、返回列表]
+    CAPTURE --> FANOUT{按目标 XML 分发判定}
+    FANOUT --> JUDGE_A[纯本地规则 XML 判定]
+    FANOUT --> JUDGE_B[纯本地规则 XML 判定]
+    FANOUT --> JUDGE_MORE[其他 XML 判定，线程池最多并行 4 项]
+    JUDGE_A --> JOIN[保序汇合：按输入顺序收集结果]
+    JUDGE_B --> JOIN
+    JUDGE_MORE --> JOIN
+    JOIN --> WRITEBACK[串行写回本地记录]
+    WRITEBACK --> RESUME[返回原流程图，继续设备检查与未读调度]
+```
+
+- 并行只发生在 reconcile 内部的 XML 判定阶段；该阶段只用本地规则，不访问设备、数据库或 LLM。
+- 目标会话取证逐条串行进行；判定结果按输入顺序汇合，再串行写回本地记录。
+- XML 判定完成的先后顺序不会改变写回顺序。
+- 此处 reconcile 用于只读核对并收敛旧 unknown，不发送消息、不删除会话；核对结果会更新本地记录。
+- 自动层的未读、新职位、清理工作流仍按优先级顺序调度；图中的扇出只表示 reconcile 内部判定并行，不表示多个工作流并行运行。
+
 夜间策略只暂停新职位；设备掉线停止运行。未读没有整批总时限，新职位和清理受各自超时约束。
 
 ```powershell
