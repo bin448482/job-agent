@@ -94,6 +94,33 @@ class AutoPlanCliTests(unittest.TestCase):
         self.assertEqual(stdout.count("\n"), 1)
         self.assertEqual(stderr, "")
 
+    def test_database_directory_returns_db_unavailable_json(self) -> None:
+        """数据库路径是目录时沿用缺库 JSON 原因码和退出码。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            payload, stdout, stderr, code = _plan(
+                Path(directory), "--device-available", "no"
+            )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(payload, {"status": "error", "reason": "db_unavailable"})
+        self.assertEqual(stdout.count("\n"), 1)
+        self.assertEqual(stderr, "")
+
+    def test_missing_database_returns_db_unavailable_json(self) -> None:
+        """缺失数据库仍输出原有 db_unavailable JSON。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            missing_path = Path(directory) / "missing.sqlite3"
+            payload, stdout, stderr, code = _plan(
+                missing_path, "--device-available", "no"
+            )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(payload, {"status": "error", "reason": "db_unavailable"})
+        self.assertEqual(stdout.count("\n"), 1)
+        self.assertEqual(stderr, "")
+
     def test_unread_pending_has_highest_priority(self) -> None:
         """设备可用且未读积压时选择 unread_messages。"""
 
