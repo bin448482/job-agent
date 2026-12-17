@@ -60,9 +60,10 @@ def query_command(args: argparse.Namespace) -> int:
     db_path = getattr(args, "db", ":memory:")
 
     try:
-        conn = open_db(db_path)
-    except Exception as e:
-        print(f"Error opening database: {e}", file=sys.stderr)
+        conn = open_db(db_path, initialize=False, create=False)
+        conn.execute("PRAGMA query_only = ON")
+    except Exception:
+        print("Error opening database", file=sys.stderr)
         return 1
 
     try:
@@ -74,7 +75,11 @@ def query_command(args: argparse.Namespace) -> int:
             if platform:
                 filters["platform"] = platform
 
-            rows = list_jobs(conn, filters=filters, limit=limit)
+            try:
+                rows = list_jobs(conn, filters=filters, limit=limit)
+            except Exception:
+                print("Error querying database", file=sys.stderr)
+                return 1
 
             if output_format == "json":
                 print(json.dumps(rows, indent=2, ensure_ascii=False, default=str))

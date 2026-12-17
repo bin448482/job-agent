@@ -2,10 +2,15 @@
 
 import argparse
 import json
+import sqlite3
+import tempfile
 import unittest
+from contextlib import closing
 from io import StringIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from database import Job, insert_job, open_db
 from cli.commands.query import _format_table, query_command
 
 
@@ -47,6 +52,17 @@ class TestTableFormatting(unittest.TestCase):
 
 class TestQueryCommand(unittest.TestCase):
     """查询命令测试。"""
+
+    def _args(self, db_path):
+        """Build the jobs query arguments used by filesystem-backed cases."""
+        return argparse.Namespace(
+            subcommand="jobs",
+            pending=False,
+            limit=10,
+            platform=None,
+            format="json",
+            db=str(db_path),
+        )
 
     @patch("cli.commands.query.list_jobs")
     @patch("cli.commands.query.open_db")
@@ -135,6 +151,75 @@ class TestQueryCommand(unittest.TestCase):
             result = query_command(args)
 
         self.assertEqual(result, 1)
+
+    def test_missing_empty_and_legacy_databases_are_not_modified(self):
+        """Reject unusable databases without creating or adding their schema."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing_path = root / "missing.sqlite3"
+            empty_path = root / "empty.sqlite3"
+            legacy_path = root / "legacy.sqlite3"
+            empty_path.touch()
+            with closing(sqlite3.connect(legacy_path)) as connection:
+                connection.execute("CREATE TABLE legacy_only (id INTEGER PRIMARY KEY)")
+                connection.commit()
+
+            for path, expected_tables in (
+                (missing_path, None),
+                (empty_path, []),
+                (legacy_path, ["legacy_only"]),
+            ):
+                with self.subTest(path=path.name):
+                    with patch("sys.stdout", new_callable=StringIO) as stdout, patch(
+                        "sys.stderr", new_callable=StringIO
+                    ) as stderr:
+                        result = query_command(self._args(path))
+
+                    self.assertEqual(result, 1)
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertIn("Error", stderr.getvalue())
+                    self.assertNotIn(str(path), stderr.getvalue())
+                    self.assertEqual(path.exists(), path != missing_path)
+                    if expected_tables is not None:
+                        with closing(sqlite3.connect(path)) as connection:
+                            tables = [
+                                row[0]
+                                for row in connection.execute(
+                                    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+                                )
+                            ]
+                        self.assertEqual(tables, expected_tables)
+
+    def test_query_existing_database_json_output(self):
+        """Keep JSON job output unchanged when reading a complete database."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "jobs.sqlite3"
+            connection = open_db(path)
+            try:
+                insert_job(
+                    connection,
+                    Job(
+                        dedupe_key="synthetic-job",
+                        platform="boss",
+                        title="Synthetic Job",
+                        company="Example Corp",
+                    ),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            with patch("sys.stdout", new_callable=StringIO) as stdout, patch(
+                "sys.stderr", new_callable=StringIO
+            ) as stderr:
+                result = query_command(self._args(path))
+
+            self.assertEqual(result, 0)
+            self.assertEqual(stderr.getvalue(), "")
+            rows = json.loads(stdout.getvalue())
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["title"], "Synthetic Job")
+            self.assertEqual(rows[0]["company"], "Example Corp")
 
 
 if __name__ == "__main__":
