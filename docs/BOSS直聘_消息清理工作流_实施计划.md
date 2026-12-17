@@ -2,6 +2,36 @@
 
 消息清理支持只读扫描和正式删除，运行时必须明确选择一种模式：
 
+```mermaid
+flowchart TD
+    START[选择清理模式] --> MODE{模式}
+    MODE -->|dry-run| DRY[只读扫描并分类]
+    DRY --> DRY_SCAN[向较旧方向连续扫描]
+    DRY_SCAN --> SUMMARY[输出脱敏汇总，不改库或设备数据]
+    MODE -->|delete| PREP[打开本地库并清除现有筛选]
+    PREP --> FILTER{已确认未筛选}
+    FILTER -->|否| STOP[停止，不删除]
+    FILTER -->|是| OLDEST[从较旧方向寻找可确认最旧端]
+    OLDEST --> SCAN[以小步重叠视口向较新方向扫描]
+    SCAN --> CLASSIFY[按时间身份分类并检查 pending 保护]
+    CLASSIFY -->|超期且身份唯一且无待办| AUDIT[先写删除审计]
+    CLASSIFY -->|未超期或不确定或有待办| SKIP[记录跳过并继续]
+    AUDIT -->|失败| STOP
+    AUDIT -->|成功| DELETE[执行一次手机端删除]
+    DELETE --> RESULT{删除结果}
+    RESULT -->|已删除并核验| SCAN
+    RESULT -->|unknown 或未执行| STOP
+    SKIP --> SCAN
+    SCAN --> MORE{仍有可扫描视口}
+    MORE -->|是| SCROLL[滚动并核对相邻视口]
+    SCROLL --> SCAN
+    MORE -->|否| BOUNDARY{顶部与底部均已确认}
+    BOUNDARY -->|否| PARTIAL[标记部分结果或边界未核实]
+    BOUNDARY -->|是| COMPLETE[汇总完整扫描结果]
+```
+
+Dry-run 不删除、不写业务库；delete 遇到审计失败、unknown 或未执行会停止整批。
+
 ```powershell
 python -m cli workflow cleanup --serial SERIAL --dry-run
 python -m cli workflow cleanup --serial SERIAL --delete

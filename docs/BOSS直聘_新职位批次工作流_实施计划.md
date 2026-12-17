@@ -1,6 +1,34 @@
 # 新职位批次
 
-新职位批次从 BOSS 新职位列表读取职位，记录会话，并按配置发送固定招呼。入口：
+新职位批次从 BOSS 新职位列表读取职位，记录会话，并按配置发送固定招呼。
+
+```mermaid
+flowchart TD
+    START[启动批次] --> LOAD[读取配置与固定招呼]
+    LOAD --> GATE[检查冷却与自然日日限]
+    GATE -->|不满足| END[收尾并返回结果]
+    GATE -->|允许| LIST[读取当前职位列表]
+    LIST --> NEXT{还有候选职位}
+    NEXT -->|没有| END
+    NEXT -->|有| DUP{职位已完成或需对账}
+    DUP -->|是| LIST
+    DUP -->|否| BUDGET{剩余预算不高于 60 秒}
+    BUDGET -->|是| END
+    BUDGET -->|否| OPEN[最新证据唯一定位并打开]
+    OPEN --> CHECK{页面与身份可确认}
+    CHECK -->|否或 unknown| STOP[暂停并保留审计]
+    CHECK -->|职位已关闭| LIST
+    CHECK -->|是| CONTACT[开始沟通并登记会话]
+    CONTACT --> SEND[核验招呼全文后单次发送]
+    SEND --> RESULT{发送结果}
+    RESULT -->|已核验| DONE[记录职位完成]
+    RESULT -->|unknown| STOP
+    DONE --> LIST
+```
+
+已完成或需对账的职位会跳过并继续扫描；unknown 不重放。剩余预算不高于 60 秒时不再打开下一职位。
+
+入口：
 
 ```powershell
 python -m cli workflow new-jobs --serial SERIAL

@@ -2,6 +2,43 @@
 
 未读工作流从 BOSS 未读列表发现会话，采集当前可读聊天，保存本地快照，再决定是否执行顶部动作或回复。打开会话会消耗手机端未读状态。入口：
 
+```mermaid
+flowchart TD
+    START[启动] --> PREFLIGHT[配置画像提示词预检与合成探针]
+    PREFLIGHT -->|失败| STOP[不启动工作流]
+    PREFLIGHT -->|通过| FILTER[读取页面并应用未读筛选]
+    FILTER --> SCAN[读取或复用当前列表视口]
+    SCAN --> NEXT{有待处理会话}
+    NEXT -->|没有| RESTORE[恢复原筛选并收尾]
+    NEXT -->|有| OPEN[打开目标并读取聊天]
+    OPEN --> CAPTURE[保存可读快照并审核]
+    CAPTURE --> C_RESULT{采集结果}
+    C_RESULT -->|页面或身份不可用| PAUSE[暂停并保留现场]
+    C_RESULT -->|需要复核或无 HR 入站| REVIEW[记 needs_review 与部分快照]
+    REVIEW --> RETURN[返回列表并继续]
+    C_RESULT -->|可判断| DECIDE[语义判断并审计]
+    DECIDE --> REJECT{明确拒绝}
+    REJECT -->|是| AUTH{拒绝删除已授权}
+    AUTH -->|是| DELETE[审计后尝试手机端删除]
+    AUTH -->|否| RETURN
+    DELETE --> D_RESULT{删除结果}
+    D_RESULT -->|unknown| D_UNKNOWN[记待核对并只读返回列表]
+    D_UNKNOWN --> FILTER_STATE{筛选状态可确认}
+    FILTER_STATE -->|是| RETURN
+    FILTER_STATE -->|否| PAUSE
+    D_RESULT -->|已完成或未执行| RETURN
+    REJECT -->|否| TOP[按授权处理顶部入口]
+    TOP --> REPLY[按授权核对并单次回复]
+    REPLY --> EFFECT{副作用结果}
+    EFFECT -->|unknown| UNKNOWN[保留待核对记录，不重放]
+    EFFECT -->|已核验或无需动作| RETURN
+    UNKNOWN --> RETURN
+    RETURN --> SCAN
+    RESTORE --> END[输出审计结果]
+```
+
+跨会话可复用刚读列表和打开视口以减少重复读取；副作用 unknown 不重放，页面、身份或证据不可用时暂停。
+
 ```powershell
 python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]
 python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM
