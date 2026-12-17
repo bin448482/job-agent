@@ -4,9 +4,9 @@
 - 状态：P0+P1 与 P2 独立命令版已离线实施（合成验证通过）；未实机验收，不构成真实画像/正式库操作结论
 - 适用：换人后从零建立画像；运行期自动发现缺失事实并交由人工确认
 
-## 1. 背景
+## 1. 设计提出时的背景（2026-12-11）
 
-当前 `llm/profile/profile.local.json` 由使用者本人手工整理，项目里已有画像合同、简历渲染、HR 追问待办和人工补充回写，但没有形成"换人初始化 → 运行期发现 → 人工确认 → 回写 → 下次回复可用"的闭环。
+设计提出时，`llm/profile/profile.local.json` 由使用者本人手工整理；项目已有画像合同、简历渲染、HR 追问待办和人工补充回写，但尚未形成"换人初始化 → 运行期发现 → 人工确认 → 回写 → 下次回复可用"的闭环。本文件后续章节记录方案和实施结果，当前状态见文末复核。
 
 用户提出的两个需求：
 
@@ -20,23 +20,23 @@
 | 空画像初始化 | `doctor/fixer.py` 的 `fix_unread_templates` | `doctor fix --workflow unread-messages` 从 `profile.example.json` 复制一份 `facts=[]` 的 `profile.local.json`，不覆盖已有文件 |
 | 画像合同 | `llm/schemas.py` 的 `Profile` / `ProfileFact` | `identity.disclosure`、`keeps_contact`、`new_job_greeting`、`salary_floor_k`、`facts[].handling/section/order` |
 | 简历访谈与导入 | `skills/resume-interview/SKILL.md` | 对话创建、已有简历、外部资料三个入口；整理候选事实、人工确认、写画像、生成 ResumeData JSON / HTML。它是 **agent 指令**，不是可执行 CLI |
-| 简历渲染 | `llm/resume_html.py` | 纯函数 `render_resume_html(profile, template=...)`，无 CLI 入口 |
+| 简历渲染 | `llm/resume_html.py` | 纯函数 `render_resume_html(profile, template=...)`；由 `python -m cli profile render` 调用并写出派生 HTML/JSON |
 | 画像与 ResumeData 互转 | `llm/resume_data.py` | `resume_data_from_profile`、`apply_resume_data`、`diff_resume_data`、`supplement_questions`；只投影 `answerable` 且非指针事实 |
 | HR 追问记录 | `workflows/boss/hr_decision.py`、`workflows/records.py` | 模型发现缺事实时把 `missing_fact_keys` 写入 `hr_followup` 待办 |
 | 增量补充 | `cli/commands/inbox.py` 的 `_supplement` | `inbox supplement` 导出问题；`--answers-file` 回写画像（备份、原子写、revision+1、confirmed→answerable、未确认→needs_human、重生成 canonical JSON） |
-| 多画像 | `cli/commands/unread_messages.py`、`unread_reply.py` | 硬编码 `llm/profile/profile.local.json`，未提供 `--profile` |
+| 多画像 | `cli/commands/unread_messages.py`、`unread_reply.py` | 已支持 `--profile`，缺省仍使用 `llm/profile/profile.local.json` |
 
-### 1.2 缺口
+### 1.2 实施前缺口与当前状态
 
-1. **换人没有初始化入口。** 只有"空模板"和"agent 按 skill 手工整理"两条路；没有 `profile init`，也没有从简历文本生成候选事实的程序。
-2. **身份类配置没有引导。** `identity.disclosure`、`new_job_greeting`、`keeps_contact`、`salary_floor_k` 都要手改 JSON；skill 又明确不擅自改这些业务配置。
-3. **增量补充是手动、断裂的。** `inbox supplement` 不会在回复后自动运行，也没有定期任务；新用户没有 pending 待办时导不出任何问题。
-4. **多画像没有隔离。** 未读入口硬编码单个画像路径；`inbox supplement` 有 `--profile`，工作流没有。
-5. **"自动补充"完全缺失。** 回复中出现的新事实不会沉淀；用户手动 `inbox reply` 的答案也不会变成事实。
+1. **实施前换人没有初始化入口。** 设计起点只有"空模板"和"agent 按 skill 手工整理"两条路；当前已提供 `profile init`，并由 `profile import` 从约定 Markdown/文本生成候选事实。
+2. **身份类配置需要明确确认。** `profile init` 可通过参数设置 `identity.disclosure`、`new_job_greeting`、`keeps_contact`、`salary_floor_k`；更新现有画像仍遵循 skill 的单独确认边界。
+3. **增量补充仍为显式人工流程。** `inbox supplement` 不会在回复后自动运行，也没有内置定期任务；`profile pending` 汇总现有待办，不自动生成事实。
+4. **画像与业务库隔离仍由使用者安排。** 工作流已支持 `--profile`，未读入口支持 `--db`；不同画像共用同一业务库仍可能混合会话事实，建议每人独立业务库。
+5. **自动补充范围受限。** P2 `profile extract` 可从人工已核验答复生成待确认候选；不会把模型草稿或自动回复直接沉淀为可答事实，候选需显式确认。
 
 ### 1.3 设计结论
 
-- **初始化**：新增 `profile` CLI，负责校验、候选生成、确认写回和渲染；"从简历提取语义"仍优先由 `resume-interview` skill / agent 完成，CLI 只做确定性处理。
+- **初始化**：新增 `profile` CLI，负责校验、候选生成、确认写回和渲染；当前已离线实现 `init/import/apply/render/pending/extract`。“从简历提取语义”仍优先由 `resume-interview` skill / agent 完成，CLI 只做确定性处理。
 - **增量**：自动发现（汇总 `missing_fact_keys`）→ 人工确认 → 写回；不自动把聊天内容标成可答事实。
 - **定期**：外部 cron / Orca automation 只运行只读 `profile pending`；项目内不引入守护进程、调度引擎或新表。
 
@@ -75,7 +75,7 @@
 
 | 组件 | 职责 |
 |---|---|
-| `cli/commands/profile.py` | 新增 `profile init/import/apply/render/pending` 子命令；只做参数校验、调用纯函数、输出单行 JSON |
+| `cli/commands/profile.py` | `profile init/import/apply/render/pending/extract` 子命令；只做参数校验、调用纯函数、输出单行 JSON |
 | `cli/commands/_profile_store.py`（建议） | 从 `inbox.py` 抽出共享的备份、原子写、Git 忽略检查；`inbox` 与 `profile` 共用，避免复制 |
 | `llm/resume_import.py`（建议） | 纯函数：Markdown / 文本 → 候选 `ResumeData`；不调用模型、不写文件 |
 | `llm/profile_extract.py` + `prompts/profile_extract/system.md` | P2 运行时抽取适配器：仅从人工已核验答复原文抽取待确认候选，数字溯源与去重后交 CLI 台账/快照管理 |
@@ -160,7 +160,7 @@ python -m cli profile init [--profile PATH] [--disclosure TEXT] [--greeting TEXT
 
 - 从 `llm/profile/profile.example.json` 读取结构，生成 `facts=[]` 的新画像。
 - `--disclosure` 覆盖身份披露文本；未提供时使用模板默认值。
-- `--greeting` 设置 `new_job_greeting`；未提供时保持模板值。
+- `--greeting` 设置 `new_job_greeting`；未提供时移除模板中的虚构示例字段，不把示例招呼写入新画像。
 - `--keeps-contact` / `--no-keeps-contact` 设置布尔值；默认 `false`。
 - `--salary-floor-k` 必须是正整数（单位千）；未提供时为未设置。
 - 目标文件已存在时返回 `profile_exists`，不覆盖、不自动备份；需要重建时由用户先显式移走旧文件或改用新路径。首版不提供 `--force`。
@@ -431,3 +431,8 @@ python -m cli profile extract [--db PATH] [--profile PATH] [--limit N]
 - 合成验证：`tests.test_llm_resume_import` 6 项、`tests.test_cli.test_profile` 9 项通过；CLI 相关（`test_main`/`test_workflow`/`test_profile`/`test_llm_resume_html`）138 项、`test_workflows` 159 项通过。未操作真实手机、真实画像、正式业务库或真实模型；未实机验收。
 - P2（2026-12-11）：新增 `profile extract` 独立命令与 `llm/profile_extract.py`/`prompts/profile_extract/system.md`（`profile_extract_v1`）——仅人工已核验答复为来源、LLM 结构化抽取、数字溯源与去重、台账只抽一次、输出完整候选快照（canonical+队列+`ext_` 新条目）；候选仍须经 `profile apply` 显式确认，错误不标记台账。`tests.test_llm_profile_extract` 3 项与 `test_profile` 抽取场景通过；未操作真实模型/设备/正式库，未实机验收。
 - 收尾补强（2026-12-11）：`doctor check/fix --profile` 已打通既有 `workflow_profile_path`；`apply --confirm-all` 与 `render` 结果带提示 `notice`（不新增数字门槛）；候选边界仅剥离已知权限字段并忽略取值、其余未知字段严格拒绝；补测非法薪资底线、仓库外路径、输出未忽略、退役、`--confirm-all` 提示与写盘回滚，以及图运行时待补事实集合。全量回归中既有回放语料 1 项失败与本次无关（见 `tests/AGENTS.md` 既有记录），`doctor` 既有调用断言已同步新参数。
+
+## 当前代码复核（2026-12-17）
+
+- P0、P1 与 P2 独立 `profile extract` 命令仍为离线合成实现；候选必须经显式 `profile apply` 确认后才进入 `answerable`，`profile render` 只生成派生 HTML/JSON。
+- 当前验证：`python -m unittest tests.test_cli.test_profile -v` 14 个方法通过，覆盖初始化、导入、确认写回、渲染、待补去重、人工答复抽取与失败不记台账；`python -m unittest tests.test_llm_resume_import -v` 6 个方法通过。未实机、未读取真实画像或正式业务库、未调用真实模型。
