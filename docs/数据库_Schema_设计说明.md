@@ -26,6 +26,16 @@
 
 LangGraph 检查点存放在与业务库隔离的 `<业务库>.lg-checkpoints.sqlite3` 文件；设备 trace 写入本机 JSONL。两者都不改变七表 schema。
 
+```mermaid
+flowchart LR
+    DB["业务 SQLite：七张表与 vw_operation_summary"]
+    CP["独立检查点 SQLite"]
+    TRACE["本机设备调用 trace：JSONL"]
+    LOCAL["忽略的本机数据：回放语料与 catalog"]
+```
+
+各节点表示独立存储边界，不表示跨文件外键或数据复制关系。`vw_operation_summary.trace_entries` 当前固定为 `0`，trace 内容本身不存入该视图或业务表。
+
 ## 初始化与迁移
 
 新库初始化：
@@ -41,7 +51,26 @@ python scripts/migrate_database.py --db <path>
 python scripts/migrate_database.py --db <path> --apply
 ```
 
-迁移脚本只处理明确登记的结构和数据变换，不是通用迁移框架。`--apply` 会先备份，在事务中重建需要变更的 SQLite 表并校验 schema、完整性和外键；执行前应确认没有工作流正在运行，失败时停止并使用备份恢复。迁移不会自动覆盖其它业务库，也不会因为更新 schema 文件而自动改变旧数据。仓库中的迁移验证使用临时库，不能据此推断 `data/` 下任何真实库已迁移。
+迁移脚本只处理明确登记的结构和数据变换，不是通用迁移框架。`--apply` 会先备份，在事务中应用结构与数据变更并检查完整性、外键；提交后再校验 schema。执行前应确认没有工作流正在运行；事务内失败会回滚，提交后的 schema 校验失败时应停止使用并从备份恢复。迁移不会自动覆盖其它业务库，也不会因为更新 schema 文件而自动改变旧数据。仓库中的迁移验证使用临时库，不能据此推断 `data/` 下任何真实库已迁移。
+
+```mermaid
+flowchart TD
+    START["选择数据库"] --> KIND{"新库还是既有库？"}
+    KIND -->|"新库"| INIT["init_database.py 执行 schema.sql"]
+    KIND -->|"既有库"| PLAN["migrate_database.py 默认只读预演"]
+    PLAN --> APPLY{"需要应用已登记迁移？"}
+    APPLY -->|"否"| END["结束，不写入"]
+    APPLY -->|"是"| BACKUP["先备份数据库"]
+    BACKUP --> TX["事务内应用结构与数据变更"]
+    TX --> CHECK["事务内检查完整性与外键"]
+    CHECK -->|"失败"| ROLLBACK["回滚事务"]
+    CHECK -->|"通过"| COMMIT["提交事务"]
+    COMMIT --> VALIDATE["提交后校验 schema"]
+    VALIDATE -->|"有效"| END
+    VALIDATE -->|"无效"| RESTORE["停止使用并从备份恢复"]
+```
+
+预演无变更时不会备份或写入。事务内检查失败会回滚；提交后的 schema 校验若失败，需停止使用并按备份恢复。
 
 ## 数据与隐私边界
 
