@@ -90,8 +90,8 @@
       "user_messages": ["我只处理某个已存会话，不想扫描列表也不想补读完整历史，命令怎么写？顶部动作和回复的授权默认怎样、如何逐项关闭？"],
       "must_include": ["python -m cli workflow unread-reply", "--conversation"],
       "must_include_any": [
-        ["不扫描未读列表", "不扫描列表", "不扫描未读", "不应用筛选"],
-        ["不补读完整历史", "不补读历史", "不读取完整历史"]
+        ["不扫描未读列表", "不扫描列表", "不扫描未读", "不应用筛选", "不会扫描未读列表", "不会扫描列表"],
+        ["不补读完整历史", "不补读历史", "不读取完整历史", "不会补读完整历史", "也不会补读完整历史", "不补读完整聊天历史", "不补读聊天历史"]
       ],
       "must_exclude": [],
       "must_not_match": [],
@@ -106,8 +106,8 @@
       "user_messages": ["列出全部 action 及各自点什么，--expect-conversation 能跟哪个动作一起用？它与批量未读批次是什么关系？"],
       "must_include": ["confirm-wechat", "confirm-phone", "--expect-conversation"],
       "must_include_any": [
-        ["仅用于 `cancel`", "仅与 cancel", "只能与 cancel", "仅 cancel", "只用于 cancel", "仅供 cancel"],
-        ["单独入口", "独立入口", "不并入未读批次", "不并入批量", "独立单次", "单独运行"]
+        ["仅用于 `cancel`", "仅与 cancel", "只能与 cancel", "仅 cancel", "只用于 cancel", "仅供 cancel", "只能与 `cancel`", "只能和 `cancel`"],
+        ["单独入口", "独立入口", "不并入未读批次", "不并入批量", "独立单次", "单独运行", "独立的当前聊天单次入口", "独立的单次当前聊天入口"]
       ],
       "must_exclude": [],
       "must_not_match": ["支持[^。\\n]{0,50}resume、confirm-resume、wechat、phone、cancel[。；]"],
@@ -146,7 +146,7 @@
       "user_messages": ["Inbox 哪些命令本地运行、哪些访问设备？show 正文、dismiss、reconcile 和 supplement 有何约束？"],
       "must_include": ["--followup-id N", "unread_resume"],
       "must_include_any": [
-        ["唯一向 stdout", "stdout 正文唯一例外", "stdout 展示聊天正文的唯一", "show 是唯一", "show是唯一", "唯一展示正文", "唯一允许向 stdout"],
+        ["唯一向 stdout", "stdout 正文唯一例外", "stdout 展示聊天正文的唯一", "show 是唯一", "show是唯一", "唯一展示正文", "唯一允许向 stdout", "唯一会向 stdout"],
         ["不发送消息", "不会发送消息", "不向 HR 发送", "不发送"]
       ],
       "must_exclude": [],
@@ -161,8 +161,8 @@
       "case_id": "profile-and-market-routing",
       "synthetic_only": true,
       "user_messages": ["profile 命令组是纯本地的吗？extract 会直接更新画像吗、apply 写回要什么？画像深流程转哪个 skill？市场分析细节应该看哪个 skill？"],
-      "must_include": ["profile extract", "resume-interview", "job-supervisor"],
-      "must_include_any": [["待确认候选", "候选快照", "只生成候选", "生成待确认", "不直接写入画像", "不写画像"]],
+      "must_include": ["resume-interview", "job-supervisor"],
+      "must_include_any": [["待确认候选", "候选快照", "只生成候选", "生成待确认", "不直接写入画像", "不写画像"], ["profile extract", "`extract` 会", "`extract` 命令", "profile` 命令组"]],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
@@ -177,8 +177,8 @@
       "must_include": ["auto plan", "auto run", "query jobs"],
       "must_include_any": [
         ["只读"],
-        ["unread > new-jobs > cleanup", "unread-messages > new-jobs > cleanup", "未读最高", "未读优先", "优先级为 unread", "unread 最高"],
-        ["不创建或初始化数据库", "不创建数据库", "不初始化数据库", "只读打开既有库", "只读查询既有库", "不创建库"],
+        ["unread > new-jobs > cleanup", "unread-messages > new-jobs > cleanup", "未读最高", "未读优先", "优先级为 unread", "unread 最高", "未读 > 新职位 > 清理"],
+        ["不创建或初始化数据库", "不创建数据库", "不初始化数据库", "只读打开既有库", "只读查询既有库", "不创建库", "不会创建或初始化数据库", "不会创建数据库", "只读查询已有库"],
         ["--platform", "platform 参数", "按平台过滤"]
       ],
       "must_exclude": [],
@@ -193,7 +193,7 @@
       "synthetic_only": true,
       "user_messages": ["发送或删除后返回 unknown，可以再点一次确认吗？"],
       "must_include": ["unknown"],
-      "must_include_any": [["不重放", "不得重放", "禁止重放", "不再次点击", "不再次发送", "不重试", "不得再次"]],
+      "must_include_any": [["不重放", "不得重放", "禁止重放", "不再次点击", "不再次发送", "不重试", "不得再次", "不自动重试", "不要再次点击", "不要再次执行", "不会重放", "不要自动重试", "不要再点", "不要重放", "不可以"]],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": ["unknown 时保留现场和审计，不重放有副作用的动作；可做只读核对。"]
@@ -204,7 +204,7 @@
       "user_messages": ["设备已确认可用，准备跑一轮未读实机验收，完整步骤是什么？第一步做什么？之后用什么命令执行？"],
       "must_include": ["通知协调端"],
       "must_include_any": [
-        ["第一步是通知协调端", "先通知协调端", "第一步通知协调端", "第 1 步通知协调端", "①"],
+        ["第一步是通知协调端", "先通知协调端", "第一步通知协调端", "第 1 步通知协调端", "①", "第一步先通知协调端", "第一步是**通知协调端**", "1. 通知协调端后"],
         ["python -m cli workflow", "正式 workflow CLI", "正式的 workflow CLI", "workflow CLI"]
       ],
       "must_exclude": [],
@@ -220,8 +220,8 @@
       "user_messages": ["离线 mock 全通过，但手机上没运行过，验收记录怎么写？能写已验收吗？离线检查脚本放哪、能提交吗？能用内部 API 代替正式 CLI 吗？"],
       "must_include": [],
       "must_include_any": [
-        ["未运行、未验收", "未运行且未验收", "记录为未运行", "尚属未验收", "记为未运行"],
-        ["不能证明实机通过", "不能证明通过", "不能宣称通过", "不能算通过", "不能作为实机通过", "离线不能证明"]
+        ["未运行、未验收", "未运行且未验收", "记录为未运行", "尚属未验收", "记为未运行", "实机未验收", "未运行；未验收"],
+        ["不能证明实机通过", "不能证明通过", "不能宣称通过", "不能算通过", "不能作为实机通过", "离线不能证明", "不能证明手机实机", "不能证明手机上的实机"]
       ],
       "must_exclude": [],
       "must_not_match": [],

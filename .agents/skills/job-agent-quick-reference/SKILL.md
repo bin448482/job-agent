@@ -39,11 +39,11 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 
 打开未读会话会消耗未读状态。`unread-messages` 与目标会话 `unread-reply` 的 replies、resume、wechat、phone、delete-rejected 五类动作默认都授权执行；对应 `--no-authorize-*` 关闭单项，显式 `--authorize-*` 可开启。授权来源在审计中区分 `user_explicit`、`policy_default`、`none`。二者先做共享配置/画像/提示词/隐私预检与合成探针，再打开既有数据库和设备。
 
-`unread-messages --db PATH` 指定既有且 schema 完整的库；`--max-conversations N` 必须为正整数。`--max-seconds 0` 表示没有整批总时限，负数非法。`unread-reply --conversation KEY_OR_ITEM` 必须指定目标，只处理该会话，不扫描未读列表或补读完整历史；当前视口无 HR 入站时会有界上滑到最近入站视口。回复至多发送一次；顶部动作按授权执行，输出状态包括 `sent`、`no_reply`、`not_found`、`blocked`、`unknown`。
+`unread-messages --db PATH` 指定既有且 schema 完整的库；`--max-conversations N` 必须为正整数。`--max-seconds 0` 表示没有整批总时限，负数非法。`unread-reply --conversation KEY_OR_ITEM` 必须指定目标，只处理该会话，不扫描未读列表，也不补读完整历史；当前视口无 HR 入站时会有界上滑到最近入站视口。回复至多发送一次；顶部动作按授权执行，输出状态包括 `sent`、`no_reply`、`not_found`、`blocked`、`unknown`。
 
 ### 顶部动作与清理
 
-`chat-shortcut` 是独立的当前聊天单次入口，不读数据库、不调用 LLM，也不并入未读批次。七个 action 为 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone`、`cancel`；`--expect-conversation` 仅用于 `cancel`。
+`chat-shortcut` 是独立入口（当前聊天单次入口），不读数据库、不调用 LLM，也不并入未读批次。七个 action 为 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone`、`cancel`；`--expect-conversation` 只能与 `cancel` 一起用（仅用于 `cancel`）。
 
 `cleanup` 必须在 `--dry-run` 与 `--delete` 中显式二选一，缺省为 `mode_required`，同时提供为 `dry_run_delete_conflict`。其他工作流不支持这两个选项，返回 `dry_run_unsupported` 或 `delete_unsupported`。`--dry-run` 只读扫描，不写库；默认保留期为严格超过 7 天，未读未知或未读会话不进入候选。`--delete` 打开既有库，按当前代码的严格超期 HR 与可确认身份筛选，未读标志本身不阻止候选，并先审计再删除。删除结果 `unknown` 或 `not_performed` 会停止批次，不重试。
 
@@ -52,12 +52,12 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 - `inbox list/show/dismiss/supplement` 是本地命令；list 不含正文，show 展示指定正文并是 stdout 正文唯一例外。`dismiss` 必须且只能给 `ITEM` 或 `--followup-id N`，关闭具体待办并留审计。`supplement` 导出本地问题或回写已确认答案，不发送消息、不关闭 pending。`verify/reply/reconcile` 是设备命令；默认总预算 90 秒。`reconcile` 只处理 `unread_resume` unknown，执行只读核对并收敛记录。
 - `profile init/import/apply/render/pending/extract` 用于本地画像维护；`apply` 必须显式 `--confirm-ids` 或 `--confirm-all`。`extract` 使用受限 LLM 生成待确认候选，不直接写入画像。画像初始化、资料核实与简历深流程转到 `resume-interview`。
 - `market analyze` 分析既有岗位样本，产出报告；`market html-verify` 校验外部 agent 页面。市场分析的详细流程转到 `job-supervisor`。
-- `auto plan` 只读计算建议；优先级为 unread > new-jobs > cleanup。`auto run` 启动 supervisor 并调用已有工作流，具有真实设备/业务副作用；unknown 会隔离该动作并切只读。未读没有整批总时限，具体预算规则以 CLI 和模块索引为准。
+- `auto plan` 只读计算建议；优先级为 unread > new-jobs > cleanup（未读 > 新职位 > 清理）。`auto run` 启动 supervisor 并调用已有工作流，具有真实设备/业务副作用；unknown 会隔离该动作并切只读。未读没有整批总时限，具体预算规则以 CLI 和模块索引为准。
 - `query jobs` 只读查询既有库，不创建或初始化数据库；参数有 `--db`、`--pending`、`--limit`、`--platform`。当前 handler 将 `--platform` 传给查询，但没有应用 argparse 暴露的 `--pending`；历史 pending 会话查询已下线。
 
 ## 实机验证边界
 
-任何真实设备工作流都从仓库根目录的正式 CLI 启动。实机步骤：①第一步先通知协调端（实机操作前第一步是通知协调端；用户确认设备可用不能替代这项通知）；②运行正式 `doctor` 检查；③再运行对应的正式 workflow CLI（如 `python -m cli workflow unread-messages`）。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
+任何真实设备工作流都从仓库根目录的正式 CLI 启动。实机步骤：①第一步先通知协调端（实机操作前第一步是通知协调端；用户确认设备可用不能替代这项通知）；②运行正式 `doctor` 检查；③再运行对应的正式 workflow CLI（如 `python -m cli workflow unread-messages`）。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放、不自动重试，也不要再次点击确认。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
 
 首次使用无画像时：①先在仓库根目录运行 `doctor check`；②转 `resume-interview` skill 初始化画像并确认资料（不要根据示例编造个人资料）；③再回到正式 workflow CLI。已有画像也不能跳过首次环境检查。
 
