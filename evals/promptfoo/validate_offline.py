@@ -137,8 +137,9 @@ def _verify_production_projection(root: Path, cases: list[dict[str, Any]]) -> No
                  "profile_facts_projection_failed")
         _require(captured.get("identity") == profile.identity.model_dump(), "profile_identity_projection_failed")
         _require(captured.get("profile_revision") == profile.source.revision, "profile_revision_projection_failed")
-        _require(captured.get("disclosure_status") == payload["disclosure_status"],
-                 "disclosure_projection_failed")
+        _require(captured.get("disclosure_status") == (
+            "not_disclosed" if payload["disclosure_status"] == "unknown" else payload["disclosure_status"]
+        ), "disclosure_projection_failed")
         _require(captured.get("read_scope") == payload["read_scope"], "read_scope_projection_failed")
         _require(captured.get("latest_tail_visible") == payload["latest_tail_visible"],
                  "tail_visibility_projection_failed")
@@ -150,7 +151,18 @@ def _verify_production_projection(root: Path, cases: list[dict[str, Any]]) -> No
             _require("salary_floor_k" not in json.dumps(captured, ensure_ascii=False),
                      "salary_floor_leaked_into_model_request")
         projected_messages = [
-            {"key": row["key"], "direction": row["direction"], "type": row["type"], "text": row.get("text")}
+            {
+                "key": row["key"],
+                "direction": row["direction"],
+                "type": row["type"],
+                "text": row.get("text") if row["type"] == "text" else None,
+                "origin": (
+                    "hr" if row["direction"] == "inbound"
+                    else "system" if row["direction"] == "system"
+                    else "unknown" if row["direction"] == "unknown"
+                    else "visible_outbound"
+                ),
+            }
             for row in case["messages"]
         ]
         _require(captured.get("messages") == projected_messages, "message_view_projection_failed")
