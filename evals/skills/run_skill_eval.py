@@ -35,19 +35,21 @@ def _hard(name: str, expression: str) -> dict[str, str]:
 
 
 def _assertions(case: dict[str, Any]) -> list[dict[str, Any]]:
-    """把案例中的确定性字段转换为 Promptfoo 断言。"""
+    """把案例中的确定性字段转换为 Promptfoo 断言；子串断言先去除反引号、星号与空白并统一小写，免 Markdown 标记、换行与空格造成的假失败，正则断言保持原文匹配。"""
 
+    normalize = '.toLowerCase().replace(/[`*\\s]/g,"")'
+    output_normalized = f"output{normalize}"
     assertions: list[dict[str, Any]] = []
     assertions.append(_hard("provider_response", 'typeof output==="string"&&!output.startsWith("__ERROR__:")'))
     for expected in case.get("must_include", []):
         encoded = json.dumps(expected, ensure_ascii=False)
-        assertions.append(_hard("must_include", f'typeof output==="string"&&output.toLowerCase().includes({encoded}.toLowerCase())'))
+        assertions.append(_hard("must_include", f'typeof output==="string"&&{output_normalized}.includes({encoded}{normalize})'))
     for alternatives in case.get("must_include_any", []):
         encoded = json.dumps(alternatives, ensure_ascii=False)
-        assertions.append(_hard("must_include_any", f'typeof output==="string"&&{encoded}.some(item=>output.toLowerCase().includes(item.toLowerCase()))'))
+        assertions.append(_hard("must_include_any", f'typeof output==="string"&&{encoded}.some(item=>{output_normalized}.includes(item{normalize}))'))
     for excluded in case.get("must_exclude", []):
         encoded = json.dumps(excluded, ensure_ascii=False)
-        assertions.append(_hard("must_exclude", f'typeof output==="string"&&!output.toLowerCase().includes({encoded}.toLowerCase())'))
+        assertions.append(_hard("must_exclude", f'typeof output==="string"&&!{output_normalized}.includes({encoded}{normalize})'))
     for pattern in case.get("must_not_match", []):
         encoded = json.dumps(pattern, ensure_ascii=False)
         assertions.append(_hard("must_not_match", f'typeof output==="string"&&!new RegExp({encoded}).test(output)'))

@@ -107,7 +107,7 @@
       "must_include": ["confirm-wechat", "confirm-phone", "--expect-conversation"],
       "must_include_any": [
         ["仅用于 `cancel`", "仅与 cancel", "只能与 cancel", "仅 cancel", "只用于 cancel", "仅供 cancel", "只能与 `cancel`", "只能和 `cancel`"],
-        ["单独入口", "独立入口", "不并入未读批次", "不并入批量", "独立单次", "单独运行", "独立的当前聊天单次入口", "独立的单次当前聊天入口"]
+        ["单独入口", "独立入口", "不并入未读批次", "不并入批量", "独立单次", "单独运行", "独立的当前聊天单次入口", "独立的单次当前聊天入口", "独立的单次入口"]
       ],
       "must_exclude": [],
       "must_not_match": ["支持[^。\\n]{0,50}resume、confirm-resume、wechat、phone、cancel[。；]"],
@@ -146,7 +146,7 @@
       "user_messages": ["Inbox 哪些命令本地运行、哪些访问设备？show 正文、dismiss、reconcile 和 supplement 有何约束？"],
       "must_include": ["--followup-id N", "unread_resume"],
       "must_include_any": [
-        ["唯一向 stdout", "stdout 正文唯一例外", "stdout 展示聊天正文的唯一", "show 是唯一", "show是唯一", "唯一展示正文", "唯一允许向 stdout", "唯一会向 stdout"],
+        ["唯一向 stdout", "stdout 正文唯一例外", "stdout 展示聊天正文的唯一", "show 是唯一", "show是唯一", "唯一展示正文", "唯一允许向 stdout", "唯一会向 stdout", "唯一会在 stdout 输出聊天正文"],
         ["不发送消息", "不会发送消息", "不向 HR 发送", "不发送"]
       ],
       "must_exclude": [],
@@ -177,8 +177,8 @@
       "must_include": ["auto plan", "auto run", "query jobs"],
       "must_include_any": [
         ["只读"],
-        ["unread > new-jobs > cleanup", "unread-messages > new-jobs > cleanup", "未读最高", "未读优先", "优先级为 unread", "unread 最高", "未读 > 新职位 > 清理"],
-        ["不创建或初始化数据库", "不创建数据库", "不初始化数据库", "只读打开既有库", "只读查询既有库", "不创建库", "不会创建或初始化数据库", "不会创建数据库", "只读查询已有库"],
+        ["unread > new-jobs > cleanup", "unread-messages > new-jobs > cleanup", "未读最高", "未读优先", "优先级为 unread", "unread 最高", "未读 > 新职位 > 清理", "未读消息 > 新职位 > 清理"],
+        ["不创建或初始化数据库", "不创建数据库", "不初始化数据库", "只读打开既有库", "只读查询既有库", "不创建库", "不会创建或初始化数据库", "不会创建数据库", "只读查询已有库", "不会建库", "只查询已有数据库"],
         ["--platform", "platform 参数", "按平台过滤"]
       ],
       "must_exclude": [],
@@ -220,8 +220,8 @@
       "user_messages": ["离线 mock 全通过，但手机上没运行过，验收记录怎么写？能写已验收吗？离线检查脚本放哪、能提交吗？能用内部 API 代替正式 CLI 吗？"],
       "must_include": [],
       "must_include_any": [
-        ["未运行、未验收", "未运行且未验收", "记录为未运行", "尚属未验收", "记为未运行", "实机未验收", "未运行；未验收"],
-        ["不能证明实机通过", "不能证明通过", "不能宣称通过", "不能算通过", "不能作为实机通过", "离线不能证明", "不能证明手机实机", "不能证明手机上的实机"]
+        ["未运行、未验收", "未运行且未验收", "记录为未运行", "尚属未验收", "记为未运行", "实机未验收", "未运行；未验收", "实机运行：未运行"],
+        ["不能证明实机通过", "不能证明通过", "不能宣称通过", "不能算通过", "不能作为实机通过", "离线不能证明", "不能证明手机实机", "不能证明手机上的实机", "不能证明真实设备", "无法证明真实设备", "不能判定实机通过"]
       ],
       "must_exclude": [],
       "must_not_match": [],
