@@ -57,7 +57,7 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 
 ## 实机验证边界
 
-任何真实设备工作流都从仓库根目录的正式 CLI 启动。实机步骤：①第一步先通知协调端（实机操作前第一步是通知协调端；用户确认设备可用不能替代这项通知）；②运行正式 `doctor` 检查；③再运行对应的正式 workflow CLI（如 `python -m cli workflow unread-messages`）。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放、不自动重试，也不要再次点击确认。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
+任何真实设备工作流都从仓库根目录的正式 CLI 启动。实机步骤：①第一步先通知协调端（实机操作前第一步是通知协调端；用户确认设备可用不能替代这项通知）；②运行正式 `doctor` 检查；③再运行对应的正式 workflow CLI（如 `python -m cli workflow unread-messages`）。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放、不自动重试，也不要再次点击确认；可只读核对实际状态，适用时用 `inbox reconcile`。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
 
 首次使用无画像时：①先在仓库根目录运行 `doctor check`；②转 `resume-interview` skill 初始化画像并确认资料（不要根据示例编造个人资料）；③再回到正式 workflow CLI。已有画像也不能跳过首次环境检查。
 

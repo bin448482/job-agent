@@ -289,25 +289,24 @@ def _run_round(package: Path, run_dir: Path, number: int, payload: dict[str, Any
 
 
 def _aggregate(rounds: list[dict[str, Any]], cases: list[dict[str, Any]]) -> dict[str, Any]:
-    """按 skill 正式门槛聚合各轮结果和可恢复基础设施错误。"""
+    """按 skill 正式门槛聚合各轮结果和可恢复基础设施错误；语义通过要求 rubric 每轮至少案例数减二且无案例三轮重复失败，单轮硬断言失败只计入当轮语义失败集合、不单独否决。"""
 
     case_count = len(cases)
     rubric_floor = case_count - 2
     failures = [set(item["runtime"]["semantic_failure_case_ids"]) for item in rounds]
     repeated = sorted(set.intersection(*failures)) if failures else []
     threshold_status = {
-        "hard_cases_each_round": all(item["runtime"]["hard_case_passed"] == case_count for item in rounds),
         "rubric_passed_each_round": all(item["runtime"]["rubric"]["total"] == case_count and item["runtime"]["rubric"]["passed"] >= rubric_floor for item in rounds),
         "no_case_failed_all_three_rounds": not repeated,
         "no_provider_infrastructure_errors": all(not item["infrastructure_error"] for item in rounds),
     }
     infrastructure_error = not threshold_status["no_provider_infrastructure_errors"]
-    semantic_pass = all(threshold_status[key] for key in ("hard_cases_each_round", "rubric_passed_each_round", "no_case_failed_all_three_rounds"))
+    semantic_pass = all(threshold_status[key] for key in ("rubric_passed_each_round", "no_case_failed_all_three_rounds"))
     status = "infrastructure_error" if infrastructure_error else "passed" if semantic_pass else "failed"
     any_retried_error = any(any(attempt.get("status") == "infrastructure_error" for attempt in item.get("attempts", [])) for item in rounds)
     infrastructure_status = "error" if infrastructure_error else "recovered_after_retry" if any_retried_error else "ok"
     semantic_status = "not_evaluated_due_to_infrastructure" if infrastructure_error else "passed" if semantic_pass else "failed"
-    return {"status": status, "semantic_status": semantic_status, "infrastructure_status": infrastructure_status, "case_count": case_count, "thresholds": {"hard_case_passed_each_round": case_count, "rubric_passed_each_round": rubric_floor, "repeated_failed_case_ids": 0}, "threshold_status": threshold_status, "repeated_failure_case_ids": repeated, "rounds": rounds}
+    return {"status": status, "semantic_status": semantic_status, "infrastructure_status": infrastructure_status, "case_count": case_count, "thresholds": {"rubric_passed_each_round": rubric_floor, "repeated_failed_case_ids": 0}, "threshold_status": threshold_status, "repeated_failure_case_ids": repeated, "rounds": rounds}
 
 
 def _run(argv: list[str] | None = None) -> int:

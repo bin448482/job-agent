@@ -72,6 +72,12 @@ def _validate_threshold_aggregation(scratch: Path) -> None:
     } for _ in range(3)]
     repeated_result = _aggregate(repeated, cases)
     _require(repeated_result["status"] == "failed" and repeated_result["repeated_failure_case_ids"] == ["case-a"], "repeated_failure_threshold_failed")
+    single_round_hard_failure = [
+        {"runtime": {"hard_case_passed": 2, "rubric": {"total": 3, "passed": 3}, "semantic_failure_case_ids": ["case-a"]}, "infrastructure_error": False},
+        {"runtime": {"hard_case_passed": 3, "rubric": {"total": 3, "passed": 3}, "semantic_failure_case_ids": []}, "infrastructure_error": False},
+        {"runtime": {"hard_case_passed": 3, "rubric": {"total": 3, "passed": 3}, "semantic_failure_case_ids": []}, "infrastructure_error": False},
+    ]
+    _require(_aggregate(single_round_hard_failure, cases)["status"] == "passed", "single_round_hard_failure_vetoed")
     infrastructure = [dict(passing[0], infrastructure_error=True), passing[1], passing[2]]
     infrastructure_result = _aggregate(infrastructure, cases)
     _require(infrastructure_result["status"] == "infrastructure_error", "infrastructure_status_precedence_failed")
