@@ -295,13 +295,14 @@ def _send_chat_xml(
     """构造可核验身份、单一输入框和发送控件；支持真实占位提示资源 ID。"""
     ids = message_ids or tuple(f"message-{index}" for index in range(len(outbound)))
     body = "".join(
-        node(node(text=text), resource_id="message_item", data_id=ids[index],
-             direction="outbound", type="text")
+        f'<node resource-id="message_item" data-id="{html.escape(ids[index], quote=True)}" '
+        f'direction="outbound" type="text"><node text="{html.escape(text, quote=True).replace(chr(10), "&#10;")}"/>'
+        f'</node>'
         for index, text in enumerate(outbound)
     )
     header = node(resource_id="chat_header_contact", conversation_id="c-1",
                   text=contact) if include_contact else ""
-    return chat_page(
+    xml = chat_page(
         node(text="聊天") + header + node(resource_id="chat_header_company", text=company)
         + node(resource_id="chat_position", text=job), messages=body,
         input_attributes=dict(resource_id=input_resource_id, class_="android.widget.EditText",
@@ -309,6 +310,10 @@ def _send_chat_xml(
         send_attributes=dict(resource_id="btn_send", clickable="true", text="发送",
                              bounds="[900,2000][1080,2150]"),
     )
+    if "\n" in input_text:
+        xml = xml.replace(f'text="{input_text}"',
+                          f'text="{input_text.replace(chr(10), "&#10;")}"', 1)
+    return xml
 
 
 def _job_detail_xml(
@@ -659,6 +664,29 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(len(taps), 2)
         self.assertEqual(taps[-1][1:3], (990, 2075))
 
+    def test_send_text_verifies_multiline_outbound_as_one_exact_message(self) -> None:
+        """整段匹配单条新增气泡，支持普通多行与空行且排除旧同文。"""
+
+        cases = (
+            ("single", "完整正文", "performed"),
+            ("multiple", "第一行\n第二行", "performed"),
+            ("blank_line", "第一段\n\n第二段", "performed"),
+        )
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        for name, text, expected in cases:
+            old = _send_chat_xml(outbound=(text,), message_ids=("old-same",))
+            draft = _send_chat_xml(input_text=text, outbound=(text,), message_ids=("old-same",))
+            after = _send_chat_xml(outbound=(text, text), message_ids=("old-same", "new-same"))
+            with self.subTest(case=name), device_context(
+                _FakeDevice, [old, draft, after], name=f"b2-multiline-{name}",
+            ) as (_trace, device):
+                result = BossActions(device).send_text(
+                    ref, text, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+                )
+            self.assertEqual(result.status, expected, f"{name}: {result.reason}")
+            self.assertEqual(result.new_outbound_messages, 1)
+            self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
     def test_send_text_before_send_review_blocks_send_click(self) -> None:
         """输入读回不一致且视觉兜底拒绝时不点击发送，并返回明确原因。"""
 
@@ -680,6 +708,43 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.new_outbound_messages, 0)
         self.assertEqual([call[1] for call in device.calls if call[0] == "input_text"], [greeting])
         self.assertEqual([call[1:3] for call in taps], [(450, 2075)])
+
+    def test_send_text_always_runs_pre_click_check_after_input_review(self) -> None:
+        """精确输入与视觉救援路径均先完成输入审核，再无条件执行发送前核对。"""
+
+        text = "合成回复"
+        for name, input_text, before_send in (
+            ("exact", text, None),
+            ("rescued", "读回歧义", True),
+        ):
+            events = []
+
+            def freshness() -> bool:
+                """记录最后 freshness 核对。"""
+
+                events.append("freshness")
+                return False
+
+            def visual_review() -> bool:
+                """记录歧义输入的视觉救援。"""
+
+                events.append("visual")
+                return True
+
+            snapshots = [_send_chat_xml(), _send_chat_xml(input_text=input_text)]
+            with self.subTest(case=name), device_context(
+                _FakeDevice, snapshots, name=f"b2-pre-click-{name}",
+            ) as (_trace, device):
+                result = BossActions(device).send_text(
+                    ConversationRef(contact="张三", company="示例公司", job="后端工程师"),
+                    text, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+                    before_send=visual_review if before_send else None,
+                    on_input_verified=freshness,
+                )
+            self.assertEqual(events, ["visual", "freshness"] if name == "rescued" else ["freshness"])
+            self.assertEqual(result.status, "not_performed")
+            self.assertEqual(result.reason, "input_review_rejected")
+            self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
 
     def test_send_text_ambiguous_input_can_be_rescued_before_single_send(self) -> None:
         """读回不一致经零参视觉钩子放行，先写预留再只点一次发送并核验出站。"""
@@ -841,32 +906,40 @@ class BossMessagesTests(unittest.TestCase):
         且无失败/发送中状态；输入框未清空时不得据此判定成功。
         """
 
-        greeting = "您好，我关注这个岗位。"
         before = _send_chat_xml(outbound=("旧消息",), message_ids=("old",))
-        draft = _send_chat_xml(input_text=greeting, outbound=("旧消息",), message_ids=("old",))
-        added_rows = (
-            '<node resource-id="message_item" data-id="receipt" direction="inbound" type="text">'
-            '<node text="对方回执"/></node>'
-            f'<node resource-id="message_item" direction="outbound" type="text">'
-            f'<node text="{html.escape(greeting, quote=True)}"/></node>'
-        )
-        header_without_messages = before.split('<node resource-id="message_item"', 1)[0]
-        after_confirmed = f"{header_without_messages}{added_rows}</hierarchy>"
-        after_draft_left = _send_chat_xml(
-            input_text=greeting, outbound=("旧消息",), message_ids=("old",),
-        ).replace("</hierarchy>", f"{added_rows}</hierarchy>")
         ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        for label, greeting in (
+            ("single", "您好，我关注这个岗位。"),
+            ("multiline", "第一行\n第二行\n\n第三行"),
+        ):
+            draft = _send_chat_xml(input_text=greeting, outbound=("旧消息",), message_ids=("old",))
+            encoded = html.escape(greeting, quote=True).replace("\n", "&#10;")
+            added_rows = (
+                '<node resource-id="message_item" data-id="receipt" direction="inbound" type="text">'
+                '<node text="对方回执"/></node>'
+                f'<node resource-id="message_item" direction="outbound" type="text">'
+                f'<node text="{encoded}"/></node>'
+            )
+            header_without_messages = before.split('<node resource-id="message_item"', 1)[0]
+            after_confirmed = f"{header_without_messages}{added_rows}</hierarchy>"
+            after_draft_left = _send_chat_xml(
+                input_text=greeting, outbound=("旧消息",), message_ids=("old",),
+            ).replace("</hierarchy>", f"{added_rows}</hierarchy>")
+            cases = (
+                ("consumed", after_confirmed, "performed", 1),
+                ("draft", after_draft_left, "unknown", 0),
+            )
+            for name, after, expected_status, expected_count in cases:
+                with self.subTest(text=label, case=name), device_context(
+                    _FakeDevice, [before, draft, after], name=f"b2-exact-tail-{label}-{name}",
+                ) as (_trace, device):
+                    result = BossActions(device).send_text(
+                        ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+                    )
 
-        cases = (("consumed", after_confirmed, "performed", 1), ("draft", after_draft_left, "unknown", 0))
-        for name, after, expected_status, expected_count in cases:
-            with self.subTest(case=name), device_context(_FakeDevice, [before, draft, after], name=f'b2-exact-tail-{name}') as (trace, device):
-                result = BossActions(device).send_text(
-                    ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
-                )
-
-            self.assertEqual(result.status, expected_status)
-            self.assertEqual(result.new_outbound_messages, expected_count)
-            self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+                self.assertEqual(result.status, expected_status)
+                self.assertEqual(result.new_outbound_messages, expected_count)
+                self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
 
     def test_send_text_unknown_history_and_restore_failure_are_reported_separately(self) -> None:
         """历史同文不能证明本轮发送，恢复失败也不覆盖已核验发送结果。"""
