@@ -1,7 +1,10 @@
 """实现未读 HR 图的exit阶段节点。"""
 
+import sqlite3
+
 from .helpers import *
 from .nodes_base import _UnreadNodeBase
+from database.queries import transaction
 
 class _UnreadExitNodes(_UnreadNodeBase):
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
@@ -107,11 +110,11 @@ class _UnreadExitNodes(_UnreadNodeBase):
         device_operation_id: str | None = None,
         evidence_ref: str | None = None,
         reason: str | None = None,
-    ) -> bool:
+    ) -> int | None:
         """写一条 rejected_delete 审计；失败时设置暂停并返回 False，停止后续删除。"""
 
         try:
-            records.save_rejected_delete(
+            return records.save_rejected_delete(
                 owner,
                 conversation_key=conversation_key,
                 result=result,
@@ -122,6 +125,39 @@ class _UnreadExitNodes(_UnreadNodeBase):
                 reason=reason,
             )
         except records.RecordError:
+            self._set_pause("rejected_delete_audit_failed")
+            return None
+
+    def _finish_rejected_delete_reservation(
+        self, owner: RunContext, decision_id: int, result: str, *, attempt: int,
+        device_operation_id: str | None = None, evidence_ref: str | None = None,
+        reason: str | None = None,
+    ) -> bool:
+        """核销动作前的 rejected_delete 预留，避免终态前留下可误读记录。"""
+
+        payload: dict[str, Any] = {
+            "version": 1, "state": result, "attempt": attempt, "authorized": True,
+        }
+        if device_operation_id is not None:
+            payload["device_operation_id"] = device_operation_id
+        if evidence_ref is not None:
+            payload["evidence_ref"] = evidence_ref
+        if reason is not None:
+            payload["reason"] = reason
+        try:
+            with transaction(owner.connection):
+                cursor = owner.connection.execute(
+                    """UPDATE workflow_decisions
+                       SET decision_value = ?, action_taken = ?, action_result = ?, updated_at = ?
+                       WHERE id = ? AND operation_id = ? AND decision_type = ?
+                         AND action_result = 'unknown'""",
+                    (json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                     int(result == "performed"), result, owner.now_local(), decision_id,
+                     owner.operation_id, records.REJECTED_DELETE_DECISION),
+                )
+                if cursor.rowcount != 1:
+                    raise records.RecordError("rejected_delete_reservation_unavailable")
+        except (records.RecordError, sqlite3.Error):
             self._set_pause("rejected_delete_audit_failed")
             return False
         return True
@@ -275,6 +311,19 @@ class _UnreadExitNodes(_UnreadNodeBase):
         if connection is not None:
             for row in connection.execute(
                 """SELECT decision_value FROM workflow_decisions WHERE workflow_id = ?
+                   AND decision_type = 'rejected_delete' AND subject_key = ?
+                   ORDER BY id DESC LIMIT 1""",
+                (UNREAD_GRAPH_WORKFLOW_ID, conversation_key),
+            ):
+                try:
+                    payload = json.loads(row["decision_value"])
+                except (TypeError, ValueError):
+                    payload = None
+                if isinstance(payload, dict) and payload.get("reason") == "delete_inflight":
+                    return {"stage": "rejected_delete_inflight_pending", **_pause(
+                        state, "rejected_delete_inflight_review_required", "messages")}
+            for row in connection.execute(
+                """SELECT decision_value FROM workflow_decisions WHERE workflow_id = ?
                    AND decision_type = 'hr_followup' AND action_result = 'pending'""",
                 (UNREAD_GRAPH_WORKFLOW_ID,),
             ):
@@ -347,10 +396,17 @@ class _UnreadExitNodes(_UnreadNodeBase):
     ) -> dict[str, Any]:
         """有界删除：成功继续；unknown 立即停止；无副作用失败最多恢复并重试一次。"""
 
+        first_reservation = self._record_rejected_delete(
+            owner, conversation_key, "unknown", authorized=True,
+            attempt=1, reason="delete_inflight",
+        )
+        if first_reservation is None:
+            return {"stage": "rejected_delete", **_pause(
+                state, "rejected_delete_audit_failed", "chat")}
         first = self._call_rejected_delete(ref, listing)
         if first["status"] == "performed":
-            if not self._record_rejected_delete(
-                owner, conversation_key, "performed", authorized=True,
+            if not self._finish_rejected_delete_reservation(
+                owner, first_reservation, "performed",
                 attempt=1, device_operation_id=first.get("device_operation_id"),
             ):
                 return {"stage": "rejected_delete", **_pause(
@@ -361,8 +417,8 @@ class _UnreadExitNodes(_UnreadNodeBase):
         if first["status"] == "unknown":
             evidence_ref = self._save_rejected_delete_evidence(
                 "rejected_delete_unknown")
-            if not self._record_rejected_delete(
-                owner, conversation_key, "unknown", authorized=True,
+            if not self._finish_rejected_delete_reservation(
+                owner, first_reservation, "unknown",
                 attempt=1, device_operation_id=first.get("device_operation_id"),
                 evidence_ref=evidence_ref, reason=first.get("reason"),
             ):
@@ -379,8 +435,8 @@ class _UnreadExitNodes(_UnreadNodeBase):
         # not_performed 且确定无副作用：先记一次审计，再做一次有界恢复。
         evidence_ref = self._save_rejected_delete_evidence(
             "rejected_delete_not_performed")
-        if not self._record_rejected_delete(
-            owner, conversation_key, "not_performed", authorized=True,
+        if not self._finish_rejected_delete_reservation(
+            owner, first_reservation, "not_performed",
             attempt=1, device_operation_id=first.get("device_operation_id"),
             evidence_ref=evidence_ref, reason=first.get("reason"),
         ):
@@ -418,10 +474,17 @@ class _UnreadExitNodes(_UnreadNodeBase):
             self._bump("rejected_delete_not_performed")
             return {"stage": "rejected_delete", **_pause(
                 state, "rejected_delete_not_performed", "messages")}
+        second_reservation = self._record_rejected_delete(
+            owner, conversation_key, "unknown", authorized=True,
+            attempt=2, reason="delete_inflight",
+        )
+        if second_reservation is None:
+            return {"stage": "rejected_delete", **_pause(
+                state, "rejected_delete_audit_failed", "chat")}
         second = self._call_rejected_delete(ref, retry_listing)
         if second["status"] == "performed":
-            if not self._record_rejected_delete(
-                owner, conversation_key, "performed", authorized=True,
+            if not self._finish_rejected_delete_reservation(
+                owner, second_reservation, "performed",
                 attempt=2, device_operation_id=second.get("device_operation_id"),
             ):
                 return {"stage": "rejected_delete", **_pause(
@@ -432,8 +495,8 @@ class _UnreadExitNodes(_UnreadNodeBase):
         evidence_ref2 = self._save_rejected_delete_evidence(
             "rejected_delete_retry")
         result = "unknown" if second["status"] == "unknown" else "not_performed"
-        if not self._record_rejected_delete(
-            owner, conversation_key, result, authorized=True,
+        if not self._finish_rejected_delete_reservation(
+            owner, second_reservation, result,
             attempt=2, device_operation_id=second.get("device_operation_id"),
             evidence_ref=evidence_ref2 or evidence_ref, reason=second.get("reason"),
         ):
