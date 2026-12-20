@@ -2783,6 +2783,64 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         runtime.saved_decision.assert_not_called()
 
 
+class GraphActionHoldTests(unittest.TestCase):
+    """验证图动作 OS 锁的互斥、幂等释放与节点异常清理。"""
+
+    def test_graph_action_hold_release_is_idempotent_and_unlocks(self):
+        """重复释放安全，首个句柄释放后另一个进程句柄可取得锁。"""
+
+        with tempfile.TemporaryDirectory() as temp:
+            connection = sqlite3.connect(Path(temp) / "business.sqlite")
+            try:
+                first = records.acquire_graph_action_hold(connection, 81001)
+                self.assertIsNotNone(first)
+                self.assertIsNone(records.acquire_graph_action_hold(connection, 81001))
+
+                first.release()
+                first.release()
+
+                second = records.acquire_graph_action_hold(connection, 81001)
+                self.assertIsNotNone(second)
+                second.release()
+            finally:
+                connection.close()
+
+    def test_timed_node_releases_replaced_holds_on_normal_and_exception_exit(self):
+        """节点完成或异常时清理全部当前/被替换 lease 的锁句柄。"""
+
+        created_holds = []
+
+        class Node(unread_nodes_actions._UnreadActionNodes):
+            @unread_helpers._timed("synthetic")
+            def run(self, state):
+                """取得两个替代 lease 后返回或抛错，覆盖节点 finally。"""
+
+                for decision_id in (1, 2):
+                    hold = MagicMock()
+                    created_holds.append(hold)
+                    self._track_graph_action_lease(SimpleNamespace(
+                        hold=hold, decision_id=decision_id))
+                if state["fail"]:
+                    raise RuntimeError("synthetic node failure")
+                return {"result": "ok"}
+
+        runtime = SimpleNamespace(record_phase=MagicMock())
+        node = Node(runtime)
+        node.run({"fail": False})
+        self.assertEqual(node._graph_action_holds, [])
+        for hold in created_holds:
+            hold.release.assert_called_once_with()
+
+        created_holds.clear()
+        node = Node(runtime)
+        with self.assertRaisesRegex(RuntimeError, "synthetic node failure"):
+            node.run({"fail": True})
+        self.assertEqual(node._graph_action_holds, [])
+        for hold in created_holds:
+            hold.release.assert_called_once_with()
+        self.assertEqual(runtime.record_phase.call_count, 2)
+
+
 class UnreadTopActionsSettledTests(unittest.TestCase):
     """验证同一会话五种顶部动作全 performed 时跳过顶部分支，直接进入回复。"""
 

@@ -510,7 +510,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
     ) -> records.GraphActionLease:
         """原子预留一个具体动作步骤；活跃持有者只返回无执行权。"""
 
-        return records.reserve_graph_action(
+        lease = records.reserve_graph_action(
             self.r.ctx,
             workflow_id=UNREAD_GRAPH_WORKFLOW_ID,
             action_type=action_type,
@@ -518,6 +518,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
             subject_key=subject_key or conversation_key,
             payload={"target": dict(target_payload(ref) or {}), "page_kind": "chat"},
         )
+        return self._track_graph_action_lease(lease)
 
     def _record_graph(
         self, lease: records.GraphActionLease, result: str, conversation_key: str,
@@ -549,6 +550,11 @@ class _UnreadActionNodes(_UnreadNodeBase):
         except records.RecordError:
             self._set_pause("graph_action_record_failed")
             return False
+        finally:
+            if lease.hold is not None:
+                release = getattr(lease.hold, "release", None)
+                if callable(release):
+                    release()
         return True
 
     def _ensure_unknown_followup(

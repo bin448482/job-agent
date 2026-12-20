@@ -38,7 +38,7 @@
 ## 根 operation、幂等与数据保全
 
 - run_unread_graph 使用同步 StateGraph+SqliteSaver，未结根 operation_id 作 thread_id，不同业务库隔离。workflow_id=unread_hr；ensure_root_operation 用 BEGIN IMMEDIATE 原子复用/创建。重启统一从入口前台识页，再依业务库 pending/未决动作恢复，不以新 UI 计划或空/滞后 snapshot 冒充原目标。
-- latest_root_graph_action 优先按根 operation 绑定原预留/实际步骤；业务键为 workflow+subject_type/subject_key+action_type，同会话简历/微信/电话独立、同动作跨批跳过，文本按入站键独立。reserve_graph_action 在同一 BEGIN IMMEDIATE 写事务内取得本机 OS 执行锁再提交；锁无 TTL，死亡由 OS 释放，活跃持有者期间仅 reservation_active 暂停，不得抢写 not_performed/unknown。
+- latest_root_graph_action 优先按根 operation 绑定原预留/实际步骤；业务键为 workflow+subject_type/subject_key+action_type，同会话简历/微信/电话独立、同动作跨批跳过，文本按入站键独立。reserve_graph_action 在同一 BEGIN IMMEDIATE 写事务内取得本机 OS 执行锁再提交；锁无 TTL，死亡由 OS 释放，活跃持有者期间仅 reservation_active 暂停，不得抢写 not_performed/unknown。未读节点跟踪本节点取得的 GraphActionHold，在动作终态审计后或节点任意退出路径的 finally 中关闭句柄，进程崩溃仍由 OS 释放锁。
 - 有 unresolved_root_graph_action 不开始新步骤，有 has_unresolved_graph_action 不结束根 operation；暂停不结束，完成/部分/失败且无未决动作才收尾。必做业务 not_performed/unknown 不得报完成；graph_action_counts 只计本根 operation。非暂停收尾先把本 operation 残留的 pending `unread_discovery` 记为 `superseded`（unknown 保留待人工核对），避免关闭后仍被全局未收敛观察计入 `unread_items_pending`。
 - record_graph_action_result 幂等；unknown 每次运行单次只读观察预算内可凭新证据升级 performed/not_performed，不设永久累计上限挡新证据，执行永不重放。每个真实点击前写 inflight；重启见 inflight/unknown 只读核对，证据不足暂停，不输入/不发送/不删除。
 - 恢复时要求两次计划/识页一致；计划缺失、同键异步骤、登录/空身份、异会话/异包、原预留异键/异步骤均零执行暂停。原动作要求重读前台/页面/身份；明确复用已存证据的优化仍守 BOSS 包、Activity 与绑定目标，不能用新授权核销旧预留。

@@ -625,6 +625,11 @@ def reserve_graph_action(
             hold.release()
         ctx.connection.rollback()
         raise RecordError("graph_action_reserve_failed") from error
+    except BaseException:
+        if hold is not None:
+            hold.release()
+        ctx.connection.rollback()
+        raise
 
 
 def latest_root_graph_action(

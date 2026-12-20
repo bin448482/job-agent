@@ -253,6 +253,10 @@ def _timed(phase: str) -> Callable[[Callable[..., dict[str, Any]]], Callable[...
             except Exception:
                 self.r.record_phase(phase, started, "error")
                 raise
+            finally:
+                release_holds = getattr(self, "_release_graph_action_holds", None)
+                if callable(release_holds):
+                    release_holds()
             if result.get("terminal") == "paused":
                 status = "pause"
             elif result.get("recover_stage"):

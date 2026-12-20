@@ -6,6 +6,25 @@ from .runtime import _UnreadRuntime
 class _UnreadNodeBase:
     def __init__(self, runtime: _UnreadRuntime) -> None:
         self.r = runtime
+        self._graph_action_holds: list[records.GraphActionHold] = []
+
+    def _track_graph_action_lease(
+        self, lease: records.GraphActionLease,
+    ) -> records.GraphActionLease:
+        """登记本节点取得的执行锁，确保节点所有退出路径都会关闭句柄。"""
+
+        if lease.hold is not None and all(hold is not lease.hold for hold in self._graph_action_holds):
+            self._graph_action_holds.append(lease.hold)
+        return lease
+
+    def _release_graph_action_holds(self) -> None:
+        """在节点完成或异常退出后释放其持有的图动作锁。"""
+
+        holds, self._graph_action_holds = self._graph_action_holds, []
+        for hold in holds:
+            release = getattr(hold, "release", None)
+            if callable(release):
+                release()
 
     def _counts(self) -> dict[str, int]:
         """返回当前运行计数的快照，避免图状态直接引用可变字典。"""
