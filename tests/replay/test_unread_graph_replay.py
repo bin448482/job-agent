@@ -45,16 +45,20 @@ def _message(message_id: str, direction: str, content: str) -> str:
     )
 
 
-def _chat_xml(*, include_reply: bool = False, draft: bool = False) -> str:
+def _chat_xml(
+    *, include_reply: bool = False, draft: bool = False,
+    contact: str = CONTACT, company: str = COMPANY, inbound: str = INBOUND,
+    reply: str = REPLY,
+) -> str:
     """生成可由 BOSS 页面、聊天和发送解析器读取的最小聊天 XML。"""
-    messages = _message("synthetic-hr-1", "inbound", INBOUND)
+    messages = _message("synthetic-hr-1", "inbound", inbound)
     if include_reply:
-        messages += _message("synthetic-out-1", "outbound", REPLY)
-    input_text = REPLY if draft else ""
+        messages += _message("synthetic-out-1", "outbound", reply)
+    input_text = reply if draft else ""
     return (
         '<hierarchy at-bottom="true">'
-        '<node resource-id="synthetic:id/chat_header_contact" text="合成招聘者" />'
-        '<node resource-id="synthetic:id/chat_header_company" text="虚构样例公司" />'
+        f'<node resource-id="synthetic:id/chat_header_contact" text="{contact}" />'
+        f'<node resource-id="synthetic:id/chat_header_company" text="{company}" />'
         f'<node resource-id="synthetic:id/mRecycleView" at-bottom="true">{messages}</node>'
         f'<node class="android.widget.EditText" resource-id="synthetic:id/edit_text" '
         f'text="{input_text}" bounds="[10,220][180,270]" />'
@@ -131,16 +135,27 @@ def _delete_confirmation_xml() -> str:
 def _list_xml(
     *, active: bool = False, panel: bool = False, selected: bool = False,
     with_target: bool = True, duplicate_target: bool = False,
-    no_target_bounds: bool = False,
+    no_target_bounds: bool = False, same_name_second_company: bool = False,
 ) -> str:
     """生成已读、目标未读、后续未读三行及可确认的消息筛选覆盖层。"""
     rows = ""
-    items = (("合成已读招聘者", False), (CONTACT, True), ("合成后续招聘者", True))
+    second_company = "另一家虚构公司" if same_name_second_company else COMPANY
+    items = (
+        ("合成已读招聘者", False, "虚构已读公司"),
+        (CONTACT, True, COMPANY),
+        ("合成后续招聘者", True, "虚构后续公司"),
+    )
+    if same_name_second_company:
+        items = (
+            ("合成已读招聘者", False, "虚构已读公司"),
+            (CONTACT, True, COMPANY),
+            (CONTACT, True, second_company),
+        )
     if duplicate_target:
-        items = (items[0], (CONTACT, True), (CONTACT, True), items[2])
+        items = (items[0], (CONTACT, True, COMPANY), (CONTACT, True, COMPANY), items[2])
     if not with_target:
         items = (items[0], items[2])
-    for index, (contact, unread) in enumerate(items):
+    for index, (contact, unread, company) in enumerate(items):
         top = 50 + index * 110
         bounds = "" if no_target_bounds and contact == CONTACT else f' bounds="[10,{top}][290,{top + 100}]"'
         rows += (
@@ -148,7 +163,7 @@ def _list_xml(
             f'unread="{str(unread).lower()}" clickable="true" '
             f'{bounds}>'
             f'<node resource-id="synthetic:id/tv_name" text="{contact}" />'
-            f'<node resource-id="synthetic:id/company" text="{COMPANY}" />'
+            f'<node resource-id="synthetic:id/company" text="{company}" />'
             f'<node resource-id="synthetic:id/tv_msg" text="{INBOUND}" />'
             '<node resource-id="synthetic:id/tv_time_v2" text="12:00" />'
             '</node>'
@@ -228,6 +243,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
     def _run(
         self, *, authorize_replies: bool, report_send_unknown: bool = False,
         batch: bool = False, initial_filter: bool = False,
+        batch_conversations: int = 1,
         top_actions: bool = False, authorize_top_actions: bool = False,
         decision_intent: str = "interested", authorize_delete_rejected: bool = False,
         duplicate_target: bool = False, delete_keeps_target: bool = False,
@@ -235,15 +251,24 @@ class UnreadGraphReplayTests(unittest.TestCase):
         report_top_unknown: bool = False, settled_top_actions: bool = False,
     ) -> tuple[dict, object, list[int], object]:
         """在隔离临时目录执行一轮未读图，并返回结果与离线证据。"""
+        if batch_conversations not in {1, 2}:
+            raise ValueError("synthetic batch fixture supports one or two conversations")
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
         steps = []
+        two_session_list = batch and batch_conversations == 2
         if batch and not initial_filter:
             steps.extend([
-                ("tap", "top_right", None, _list_xml(panel=True)),
-                ("tap", "middle_left", None, _list_xml(panel=True, selected=True)),
-                ("tap", "middle_right", None, _list_xml(active=True)),
+                ("tap", "top_right", None, _list_xml(
+                    panel=True, same_name_second_company=two_session_list,
+                )),
+                ("tap", "middle_left", None, _list_xml(
+                    panel=True, selected=True, same_name_second_company=two_session_list,
+                )),
+                ("tap", "middle_right", None, _list_xml(
+                    active=True, same_name_second_company=two_session_list,
+                )),
             ])
         if batch:
             steps.append(("tap", "middle_center", None, _chat_xml()))
@@ -273,17 +298,47 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 # 未知删除后的恢复只允许按当前列表定位目标会话；不再次长按或确认删除。
                 steps.append(("tap", "middle_center", None, _chat_xml()))
         if authorize_replies or not batch:
-            steps.extend([
-                ("prepare_text_input", "keyboard", None, _chat_xml()),
-                ("tap", "bottom_left", None, _chat_xml()),
-                ("input_text", "keyboard", "append", _chat_xml(draft=True)),
-                ("tap", "bottom_right", None, _chat_xml(include_reply=True)),
-                ("restore_text_input", "keyboard", None, _chat_xml(include_reply=True)),
-            ])
+            conversations_to_reply = batch_conversations if batch else 1
+            for conversation_index in range(conversations_to_reply):
+                is_second = conversation_index == 1
+                company = "另一家虚构公司" if is_second else COMPANY
+                inbound = "另一条合成入站消息，只属于第二家公司。" if is_second else INBOUND
+                reply = "第二家公司对应的独立合成回复。" if is_second else REPLY
+                chat = _chat_xml(contact=CONTACT, company=company, inbound=inbound, reply=reply)
+                steps.extend([
+                    ("prepare_text_input", "keyboard", None, chat),
+                    ("tap", "bottom_left", None, chat),
+                    ("input_text", "keyboard", "append", _chat_xml(
+                        draft=True, contact=CONTACT, company=company, inbound=inbound, reply=reply,
+                    )),
+                    ("tap", "bottom_right", None, _chat_xml(
+                        include_reply=True, contact=CONTACT, company=company,
+                        inbound=inbound, reply=reply,
+                    )),
+                    ("restore_text_input", "keyboard", None, _chat_xml(
+                        include_reply=True, contact=CONTACT, company=company,
+                        inbound=inbound, reply=reply,
+                    )),
+                ])
+                if batch and not is_second and batch_conversations == 2:
+                    steps.extend([
+                        ("press_key", "system", "BACK", _list_xml(
+                            active=True, same_name_second_company=True,
+                        )),
+                        ("tap", "bottom_center", None, _chat_xml(
+                            contact=CONTACT, company="另一家虚构公司",
+                            inbound="另一条合成入站消息，只属于第二家公司。",
+                            reply="第二家公司对应的独立合成回复。",
+                        )),
+                    ])
         if batch:
-            steps.append(("press_key", "system", "BACK", _list_xml(active=True)))
+            steps.append(("press_key", "system", "BACK", _list_xml(
+                active=True, same_name_second_company=two_session_list,
+            )))
             if not initial_filter:
-                steps.append(("tap", "top_right", None, _list_xml()))
+                steps.append(("tap", "top_right", None, _list_xml(
+                    same_name_second_company=two_session_list,
+                )))
         frame_rows, sequence_data = synthetic_sequence(root, frame_count=max(9, len(steps) + 1))
         frame_rows = frame_rows[:len(steps) + 1]
         frame_ids = [row["frame_id"] for row in frame_rows]
@@ -304,7 +359,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
             ],
         }
         xml_by_frame = [
-            _list_xml(active=initial_filter) if batch else (
+            _list_xml(active=initial_filter, same_name_second_company=two_session_list) if batch else (
                 _top_chat_xml() if top_actions else _chat_xml()
             ),
             *(step[3] for step in steps),
@@ -447,12 +502,18 @@ class UnreadGraphReplayTests(unittest.TestCase):
         def decision_adapter(view, _profile, _settings, *, target_message_key, **kwargs):
             """返回带真实入站引用的固定合成草稿决定。"""
             adapter_calls.append(len(view.messages))
+            second_inbound = "另一条合成入站消息，只属于第二家公司。"
+            is_second = (
+                batch and batch_conversations == 2 and len(adapter_calls) == 2
+            )
+            target_quote = second_inbound if is_second else INBOUND
+            response = "第二家公司对应的独立合成回复。" if is_second else REPLY
             return HrDecisionResult(decision=HrDecision(
                 intent=decision_intent,
                 response_mode="draft",
-                evidence=(Evidence(target_message_key, INBOUND),),
+                evidence=(Evidence(target_message_key, target_quote),),
                 sub_intents=(),
-                reply_text=REPLY,
+                reply_text=response,
                 human_reason="",
                 human_reason_codes=(),
                 used_fact_keys=(),
@@ -494,7 +555,10 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 transport=deny_network,
                 decision_adapter=decision_adapter,
                 holding_adapter=lambda *_args, **_kwargs: None,
-                **({"max_conversations": 1} if batch else {"target_conversation": CONVERSATION_KEY}),
+                **(
+                    {"max_conversations": batch_conversations}
+                    if batch else {"target_conversation": CONVERSATION_KEY}
+                ),
                 recovery_dir=root / "recovery",
                 max_seconds=120,
             )
@@ -521,7 +585,10 @@ class UnreadGraphReplayTests(unittest.TestCase):
                     transport=deny_network,
                     decision_adapter=decision_adapter,
                     holding_adapter=lambda *_args, **_kwargs: None,
-                    **({"max_conversations": 1} if batch else {"target_conversation": CONVERSATION_KEY}),
+                    **(
+                        {"max_conversations": batch_conversations}
+                        if batch else {"target_conversation": CONVERSATION_KEY}
+                    ),
                     recovery_dir=root / "recovery",
                     max_seconds=120,
                 )
@@ -1022,6 +1089,49 @@ class UnreadGraphReplayTests(unittest.TestCase):
                     self.assertIn(
                         'text="取消筛选"' if initial_filter else 'text="筛选"', device.dump_ui(),
                     )
+
+    def test_batch_processes_same_name_contacts_at_two_companies_independently(self) -> None:
+        """同名不同公司的两条未读会话在同一批次内分别采集并回复。"""
+        result, device, adapter_calls, evidence = self._run(
+            batch=True, batch_conversations=2, authorize_replies=True,
+        )
+        connection, send_text_calls = evidence
+        self._assert_temp_storage(result, device, connection)
+        self.assertTrue(adapter_calls, (result, adapter_calls))
+        self.assertEqual(result["conversation_limit"], 2)
+        self.assertEqual(result["capture_count"], 2, result)
+        self.assertEqual(result["counts"]["opened"], 2)
+        self.assertEqual(result["counts"]["decisions"], 2)
+        self.assertEqual(result["counts"]["replies_sent"], 2)
+        self.assertEqual(adapter_calls, [1, 1])
+        self.assertEqual(len(send_text_calls), 2)
+        opened = [row[0][0] for row in device.action_results["open"]]
+        self.assertEqual([item.contact for item in opened], [CONTACT, CONTACT])
+        self.assertEqual([item.company for item in opened], [COMPANY, "另一家虚构公司"])
+        rows = connection.execute(
+            "SELECT conversation_key, contact_name, company FROM hr_conversations "
+            "ORDER BY conversation_key",
+        ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["company"] for row in rows}, {COMPANY, "另一家虚构公司"})
+        self.assertEqual(len({row["conversation_key"] for row in rows}), 2)
+        messages = connection.execute(
+            "SELECT conversation_key, direction, content FROM hr_messages "
+            "ORDER BY conversation_key, direction",
+        ).fetchall()
+        by_key = {}
+        for row in messages:
+            by_key.setdefault(row["conversation_key"], {})[row["direction"]] = row["content"]
+        self.assertEqual(len(by_key), 2)
+        self.assertEqual(
+            {tuple(sorted(items.items())) for items in by_key.values()},
+            {
+                (("inbound", INBOUND), ("outbound", REPLY)),
+                (("inbound", "另一条合成入站消息，只属于第二家公司。"),
+                 ("outbound", "第二家公司对应的独立合成回复。")),
+            },
+        )
+        self.assertEqual(len(device.action_results["open"]), 2)
 
 
 if __name__ == "__main__":
