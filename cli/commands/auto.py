@@ -225,18 +225,29 @@ def _classify_result(action: str, returncode: int, payload: dict) -> ExecutionRe
     return ExecutionResult(action, status, reason or None)
 
 
-def _run_subprocess(command: list[str], timeout_s: float) -> subprocess.CompletedProcess:
+def _run_subprocess(
+    command: list[str], timeout_s: float | None,
+) -> subprocess.CompletedProcess[bytes]:
     """从仓库根目录运行 CLI，保留单行 JSON 合同。"""
 
     return subprocess.run(
         command,
         cwd=REPO_ROOT,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         timeout=timeout_s,
         check=False,
     )
+
+
+def _decode_output(output: str | bytes) -> str | None:
+    """严格解码子进程 JSON 输出；非法 UTF-8 作为不可解析结果处理。"""
+
+    if isinstance(output, str):
+        return output
+    try:
+        return output.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 class _CliExecutor:
@@ -292,7 +303,8 @@ class _CliExecutor:
             return ExecutionResult(request.action, "unknown", "timeout", True)
         except OSError as error:
             return ExecutionResult(request.action, "failed", type(error).__name__)
-        payload = _parse_payload(completed.stdout)
+        output = _decode_output(completed.stdout)
+        payload = _parse_payload(output) if output is not None else None
         if payload is None:
             return ExecutionResult(
                 request.action, "unknown", "unparsable_output", True,
@@ -324,7 +336,8 @@ class _CliExecutor:
                 "status": "failed", "reason": type(error).__name__,
                 "counts": {}, "remaining": None,
             }
-        payload = _parse_payload(completed.stdout)
+        output = _decode_output(completed.stdout)
+        payload = _parse_payload(output) if output is not None else None
         if payload is None:
             return {
                 "status": "unknown", "reason": "unparsable_output",

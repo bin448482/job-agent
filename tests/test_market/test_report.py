@@ -130,6 +130,34 @@ class MarketReportTests(unittest.TestCase):
         self.assertIsNone(verify_model_html(result, build_report_brief(corpus(), stats, gaps, profile)))
         self.assertEqual(result.encode(), render_market_report_html(corpus(), stats, gaps, profile).encode())
 
+    def test_model_html_parser_rejects_active_attributes_and_resources(self) -> None:
+        """解析后的白名单拒绝事件处理器、实体 URL、协议相对地址与危险 CSS。"""
+
+        profile = ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[])
+        brief = build_report_brief(corpus(), {}, (), profile)
+        valid = render_market_report_html(corpus(), {}, (), profile)
+        self.assertIsNone(verify_model_html(valid, brief))
+        attacks = (
+            (valid.replace("<body", '<body ONLOAD="alert(1)"', 1), "html_disallowed_attribute"),
+            (valid.replace("<body", "<body onerror='alert(1)'", 1), "html_disallowed_attribute"),
+            (valid.replace("<body", "<body onload=alert(1)", 1), "html_disallowed_attribute"),
+            (valid.replace("<body", '<body><a href="&#104;ttps://evil.invalid">', 1),
+             "html_external_resource"),
+            (valid.replace('href="#s0"', 'href="//evil.invalid/path"', 1),
+             "html_external_resource"),
+            (valid.replace("</style>", "body{background:url(https://evil.invalid/x)}</style>", 1),
+             "html_external_resource"),
+            (valid.replace("</style>", "@import 'https://evil.invalid/x';</style>", 1),
+             "html_external_resource"),
+            (valid.replace("</style>", "body{background:u\\72l(https://evil.invalid/x)}</style>", 1),
+             "html_external_resource"),
+            (valid.replace("<body", '<body><img src="/local.png" onerror="x">', 1),
+             "html_external_resource"),
+        )
+        for candidate, expected in attacks:
+            with self.subTest(expected=expected, candidate=candidate[:100]):
+                self.assertEqual(verify_model_html(candidate, brief), expected)
+
     def test_html_section_four_omits_empty_salary_level_and_domain_blocks(self) -> None:
         """第 4 节直接展示紧凑计数，单次项仅在混合计数且较多时折叠，无数据不写占位。"""
         profile = ProfileTagMap(profile_revision=1, taxonomy_version="v0", tags=[])

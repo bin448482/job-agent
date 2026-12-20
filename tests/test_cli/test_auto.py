@@ -649,6 +649,24 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(len(calls), 1)
 
+    def test_cli_executor_illegal_utf8_is_unknown_without_raising(self) -> None:
+        """子进程输出非法 UTF-8 时以稳定 unknown 收敛，不逸出 supervisor。"""
+
+        executor = _CliExecutor(
+            serial="SERIAL", db_path=Path("synthetic.sqlite3"), timeout_s=60,
+            runner=lambda command, timeout_s: SimpleNamespace(
+                returncode=0, stdout=b'{"status":"completed"}\xff', stderr=b"",
+            ),
+        )
+        result = executor.run(ExecutionRequest("new_jobs"))
+        self.assertEqual((result.status, result.reason, result.effect_may_have_occurred),
+                         ("unknown", "unparsable_output", True))
+
+        reconciled = executor.reconcile_unknowns()
+        self.assertEqual(reconciled, {
+            "status": "unknown", "reason": "unparsable_output", "counts": {}, "remaining": None,
+        })
+
     def test_cli_executor_reconciles_unknowns_without_total_timeout(self) -> None:
         """未读前收敛同样无总时效：传 0 且子进程无硬超时，并只返回脱敏摘要。"""
 
