@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "promptfoo"))
 
 from _support import ENV_FILE_ENV, PROJECT_ROOT_ENV, discover_project_root, env_file, grader_config, install_promptfoo, project_settings  # noqa: E402
-from common import load_skill_cases, project_root_from, projected_case, skill_text  # noqa: E402
+from common import load_skill_cases, projected_case, skill_text  # noqa: E402
 
 
 def _uri(path: Path) -> str:

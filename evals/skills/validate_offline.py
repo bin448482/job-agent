@@ -6,13 +6,13 @@ import json
 import os
 import argparse
 import re
+import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-import sys
 sys.path.insert(0, str(HERE))
 
 from common import load_skill_cases, projected_case, project_root_from, skill_text  # noqa: E402

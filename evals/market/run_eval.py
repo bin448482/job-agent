@@ -67,8 +67,13 @@ def run(root: Path, env_file: Path, rounds: int, diagnose: bool) -> tuple[dict[s
         errors = []
         for index, case in enumerate(golden["extraction_cases"], 1):
             expected = case["expected"]
-            fn = lambda: extract_job_requirements(settings, index, case["jd_text"], taxonomy)
-            result, error, infrastructure = _call_with_retry(fn, stage="market_extract")
+
+            def extract() -> Any:
+                """按当前黄金案例提取职位要求，供瞬时错误重试。"""
+
+                return extract_job_requirements(settings, index, case["jd_text"], taxonomy)
+
+            result, error, infrastructure = _call_with_retry(extract, stage="market_extract")
             if error:
                 errors.append({"case_id": case["case_id"], "stage": "extraction", "error_code": error, "infrastructure": infrastructure})
             extraction = result.extraction
@@ -83,8 +88,13 @@ def run(root: Path, env_file: Path, rounds: int, diagnose: bool) -> tuple[dict[s
                 diagnostic_rows.append({"case_id": case["case_id"], "input": {"title": case["title"], "jd_text": case["jd_text"]}, "expected": expected, "output": extraction.model_dump() if extraction else None, "error_code": error})
         for case in golden["profile_cases"]:
             entries = [ResumeEntry.model_validate(item) for item in case["entries"]]
-            fn = lambda: map_profile_tags(settings, 1, entries, taxonomy)
-            result, error, infrastructure = _call_with_retry(fn, stage="profile_tag_map")
+
+            def map_profile() -> Any:
+                """按当前合成画像映射标签，供瞬时错误重试。"""
+
+                return map_profile_tags(settings, 1, entries, taxonomy)
+
+            result, error, infrastructure = _call_with_retry(map_profile, stage="profile_tag_map")
             if error:
                 errors.append({"case_id": case["case_id"], "stage": "profile", "error_code": error, "infrastructure": infrastructure})
             mapping = result.mapping
@@ -97,7 +107,6 @@ def run(root: Path, env_file: Path, rounds: int, diagnose: bool) -> tuple[dict[s
             profile_rows.append({"case_id": case["case_id"], "score": score})
             if diagnose:
                 diagnostic_rows.append({"case_id": case["case_id"], "input": {"entries": case["entries"]}, "expected": case["expected"], "output": mapping.model_dump() if mapping else None, "error_code": error})
-        profile_case = next(item for item in golden["profile_cases"] if item["case_id"] == golden["pipeline_case"]["profile_case_id"])
         selected_profile = profile_models.get(
             golden["pipeline_case"]["profile_case_id"],
             ProfileTagMap(profile_revision=1, taxonomy_version=taxonomy.version, tags=[]),
