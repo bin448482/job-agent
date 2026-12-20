@@ -20,6 +20,7 @@
 - [黄金测试集与话术定制](job-agent_黄金测试集与话术定制_使用说明.md)：新用户定制话术、HR 回复修正闭环、黄金集入口与复验边界。
 - [Job Supervisor](job-agent_JobSupervisor技能_实施计划.md)：岗位样本池分析、个人差距报告及其输入输出边界。
 - [回放语料库](job-agent_回放语料库_实施计划.md)：本机语料、离线回放门禁及其验证边界。
+- [公开发布前审核与整改](job-agent_公开发布前审核与整改_实施计划.md)：公开发布前的合规、核心代码风险、测试门禁与实机验收缺口及整改优先级。
 - [提示词与 Skill 自动优化](job-agent_提示词与Skill自动优化_实施计划.md)：复用现有评测器、以本地 OPRO/APE 贪心闭环优化 `llm/prompts/*.md` 与 `skills/*/SKILL.md` 的实施计划（草案，待 review）。
 - [Skill 管理与 Agent 配置](Skill管理与Agent配置指南.md)：skill 入口、同步副本和维护流程。
 - [数据库 ER 图](数据库_ER图.md)：当前 SQLite 业务库的实体关系概览。
