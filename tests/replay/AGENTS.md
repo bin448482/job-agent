@@ -27,7 +27,7 @@
 - `test_candidates_replay.py`：筛选面板、弹窗候选、清理目标行与确认框结构；缺失域以 `zero_strict_fixture` skip 报告。
 - `device.py`：实现全部 13 个 `Device` 成员的默认只读替身；8 个写方法默认抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）。仅显式 `allow_virtual_transitions=True` 配合已校验序列时推进内存帧；未命中报 `replay_transition_missing`，不推进。不继承 `AndroidAdbDevice`、不起子进程、不联网。
 - `test_device_replay.py`：既有真实帧读动作/写拒绝覆盖；新增 `VirtualReplayDeviceTests` 的自包含合成回归覆盖八种默认拒绝/虚拟转移、新帧读取、失败不推进、分类签名、调用记录与子进程/网络零派发。
-- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。覆盖 target 与批量筛选/扫描/回复、三入口简历→微信→电话→回复的点击/确认和授权、五种顶部动作记录全 performed 时零帧零模型直达回复、顶部 unknown 续跑不重放、拒绝删除授权门、B4 performed/not_performed/unknown、身份歧义跳过及本地记录保留。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
+- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。覆盖 target 与批量筛选/扫描/回复；批量回放包含单会话上限与同批两会话上限，后者用同名不同公司、不同入站/回复正文验证第二次列表读取后的身份区分和消息隔离；另覆盖三入口简历→微信→电话→回复的点击/确认和授权、五种顶部动作记录全 performed 时零帧零模型直达回复、顶部 unknown 续跑不重放、拒绝删除授权门、B4 performed/not_performed/unknown、身份歧义跳过及本地记录保留。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
 
 ## 接口与约定
 
@@ -39,7 +39,7 @@
 - `signature` 只含 `operation`、`target` 和可选 `parameter`，三者都受固定类别校验。点击/长按目标为屏幕九宫格（`top|middle|bottom` 与 `left|center|right` 拼接）；滑动以起点区域与主轴方向 `up|down|left|right|stationary` 匹配，斜向等距时取纵轴；无有效尺寸/坐标时返回 `replay_target_unavailable`。九宫格无法区分同区域内不同控件，这是机制骨架的明确限制。
 - 启动为 `application`，准备/恢复/输入为 `keyboard`，输入参数只区分 `append|replace`，按键为 `system` + `BACK|HOME|ENTER`。不保存包名、输入正文、原始坐标、时长或输入法会话内容；不区分输入法实现或同一类别下的具体正文。`prepare_text_input` 返回纯合成 `InputMethodSession`，不表示真实输入法已切换。
 - 使用方式：`sequence = load_sequence(path, run["frames"])` 后，`ReplayDevice(sequence.frames[sequence.frame_ids[0]], corpus_root, trace=trace, sequence=sequence, allow_virtual_transitions=True)`。`calls` 记录全部读取/写尝试名称，`virtual_calls` 只记录成功虚拟写的来源帧、分类签名和目标帧；未命中不产生成功记录。
-- 阶段 4 未读图已覆盖 target 单会话与批量筛选/扫描/回复预演、已答去重、顶部三动作和拒绝删除授权门；批量上限固定为 1，列表中保留另一条未读以验证不会继续打开，尚未覆盖同批实际处理多个会话。九宫格签名不能区分同一区域的不同控件，列表和筛选帧为显式合成状态；该结果不构成实机或真实发送/删除验收。
+- 未读图合成回放覆盖 target 单会话与批量筛选/扫描/回复，批量场景分别验证上限 1 和同批处理 2 条会话；两会话用同名不同公司及独立正文，检查列表重读后的身份区分与消息归属。列表/筛选/聊天帧仍由预设合成 XML 和九宫格虚拟转移表达，不能证明真实列表滚动、动画时序或实机身份读取；该结果不构成实机或真实发送/删除验收。
 
 ## 命令
 
