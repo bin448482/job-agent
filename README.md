@@ -429,6 +429,8 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 | [配置说明](config/AGENTS.md) | `.env` 配置项及校验约束。 |
 | [贡献指南](CONTRIBUTING.md) | 本地开发检查、CI 口径和公开仓库脱敏规范。 |
 
+项目自身使用 [MIT License](LICENSE)。仓库内 vendored 第三方组件（例如 [`offer-toolkit`](skills/resume-interview/references/vendor/offer-toolkit/LICENSE)）保留各自的许可文件；项目根目录的 MIT 许可不替代这些许可。
+
 ## 边界与限制
 
 这节汇总设备读取范围、未验收流程和公开仓库的数据边界。
