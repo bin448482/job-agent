@@ -8,6 +8,7 @@
 - `job-agent-quick-reference/references/`：doctor、BOSS action、数据库和开发验证约定的按需参考。
 - `job-agent-quick-reference/scripts/doctor.py`：只委派正式 CLI 的 doctor 兼容包装器；不得扩展为工作流或设备 API 入口。
 - `resume-interview/`：简历三入口访谈、canonical ResumeData JSON 交换层、更新/追加、HR 追问补充闭环、事实确认与本机画像沉淀 skill；`SKILL.md` 为入口，`references/sources.md` 为外部 skill 可用性结论，`references/vendor/offer-toolkit/` 为 MIT 许可的第三方模板参考包（只读、不写画像），`AGENTS.md` / `CLAUDE.md` 为目录索引与转引。
+- `job-supervisor/`：岗位样本需求频率、画像差距和简历调整方向分析；通过正式 `python -m cli market analyze` 使用，细则见 `references/market-rubric.md`。报告同时输出 Markdown 与 HTML，HTML 默认使用 `--html-style default`（程序模板确定性生成，不调用页面模型）：CLI 直接写出并返回 `report_html`，`html_brief`/`html_target` 为 null；仅当用户明确要求外部 agent 或 CLI 调模型时才用 `--html-style agent`（agent 按统计摘要和 `llm/prompts/market_html/system.md` 生成、CLI 校验，invalid 修一次后改用默认模板）或 `--html-style model`。HTML 摘要提供标签释义、展示字段和组合洞察，第 2 节必须用文字解释组合并将其他组合折叠；2026-12-16 起提示词与程序模板统一为暖米色编辑部风格视觉系统（sticky 导航、封面两栏与数据卡、衬线标题、纸面面板、内联图表、深色页脚），第 4 节无数据的薪资/级别/领域子块整块省略、不写占位说明。`SKILL.md` 顶部有硬边界：即使调用者确认或要求，也不联系 HR、不发送简历、不打开招聘 App、不操作设备，“确认”不授权发送或设备操作，需要发送时改用独立 BOSS 工作流；快速开始说明岗位抽取需要 `.env` 中有效的 LLM 配置和数据库路径；说明抽取成功/失败数（`failed_jobs`）与错误码（含具体样本说明示例，无失败时写 `failed_jobs=0` 或错误码为空）、失败保留语料分母且不得只用成功样本作分母、画像缺失先经 resume-interview 建立确认、画像映射独立刷新和对话隐私（不展开/不粘贴/不提供原文，完整报告只留 `data/reports/`）边界；不操作设备、不发送、不写画像。
 - `index.json`：skill 索引（自动生成）。
 - `AGENTS.md`：本目录管理指南。
 

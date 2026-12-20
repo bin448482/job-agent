@@ -15,6 +15,7 @@
 - .env.example：本机配置模板，包含批次参数、未读 HR 的 LLM 及可选 grader 配置键；配置模块只读取 .env、不读取系统环境变量。
 - README.md：项目定位、需求状态、开发纪律及本机开发环境说明。
 - CONTRIBUTING.md：开源贡献指南，含本地检查命令与公开仓库脱敏规范（禁止项、虚构示例、截图/日志打码、泄漏处理），与 README 快速开始互补。
+- SECURITY.md：私有漏洞报告、敏感信息处理、支持范围和响应预期说明。
 - .github/：GitHub Actions 工作流与 PR/Issue 模板；CI 合同见 .github/workflows/AGENTS.md，密钥扫描配置见根目录 .gitleaks.toml。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。

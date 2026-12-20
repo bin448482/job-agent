@@ -38,6 +38,10 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 > 新职位批次离线实现了：时间不够时提前停手、已关闭的职位跳过、输入框里有上次失败留下的自己打的草稿时可以安全替换。这些改动都没宣称真机通过，清理实际滚动的速度也还没在真机校准。
 > 数据库当前有七张表和一个只读视图。以前的授权来源是根据旧字段猜测补记的，不能证明是你当时在命令行里明确打开的开关；近期工作没有动过 `data/` 下的真实业务库。
 
+> **先读：外部模型数据流与隐私**
+>
+> 未读 HR 工作流会把采集到的 HR 会话消息和你已确认、允许回答的画像事实投影发送到 `.env` 中配置的 OpenAI 兼容端点；视觉审核开启且需要图片时，也可能发送当前页面截图。端点服务商的留存、训练、人工审阅和删除政策由服务商决定，项目不替你做同意判断或删除请求。请只选择你信任的服务商，并在使用前自行确认其数据处理、同意和删除政策。固定合成探针只发送预先写死的测试内容，不含业务消息、画像正文或凭据；新职位批次的固定招呼不调用 LLM。更多安全报告说明见 [SECURITY.md](SECURITY.md)。
+
 <details>
 <summary>第一次阅读：先看懂几个常用词</summary>
 
@@ -83,6 +87,23 @@ R5CT30XXXXXX    device
 ```powershell
 python -m cli workflow --help
 ```
+
+在 Linux/Ubuntu 的仓库根目录运行（先准备 Python 3.13、`venv` 模块和 Android SDK Platform-Tools；下面的 `apt` 示例适用于系统仓库提供这些包的版本）：
+
+```bash
+sudo apt update
+sudo apt install python3.13 python3.13-venv adb
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
+python -m cli doctor check
+adb devices -l
+```
+
+如果发行版仓库没有 Python 3.13，请先按该发行版的文档安装 Python 3.13，再从 `python3.13 -m venv .venv` 开始。手机首次连接时需在设备上允许 USB 调试，并确认 `adb devices -l` 中目标状态为 `device`。
+
+没有安卓设备也可以先走本地/合成路径：运行 `python -m unittest discover -s tests -v`，阅读并修改合成黄金集，或执行不需要手机的本地 CLI 检查。离线检查和合成回放只说明电脑上的合同，不等于真实 BOSS 工作流验收。岗位市场分析（Job Supervisor）还需要已有的岗位样本库、已确认的本机画像和有效的 LLM 配置；没有这些输入时不能生成有意义的市场报告。
 
 ### 2. 执行新职位批次
 
@@ -241,7 +262,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut。锁被占用时立即返回 `device_busy`，不等待、不抢占；进程退出自动释放。该锁不保证跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理会跳过有 pending 待办的会话，并保留精确 pending 匹配和历史同联系人保守保护；Inbox 实现仍使用现有七表，不做数据库迁移。
 
-真机只部分试过：查看清单、保守核对等做过，但"打开会话正向核对成功并真的发出回复"还没在真机达成；导出/回写待办的扩展功能尚未实施。Inbox 整体还没通过真机验收。
+真机只部分试过：查看清单、保守核对等做过，但"打开会话正向核对成功并真的发出回复"还没在真机达成。`supplement` 的问题导出和已确认答案回写已经实现并有离线测试；它们只改本机资料，不发消息，也不自动结清待办。Inbox 整体还没通过真机验收。
 
 </details>
 
@@ -420,5 +441,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 - 回放、假数据、自动测试或 CI 通过都不等于真机通过。发送、删除、操作耗时、输入法和出错恢复仍须在真机上按范围验证。
 - 正式数据库迁移没有在 `data/` 下真实业务库执行；数据库第一、二批只在代码和临时库验证。
 - `.env`、真实画像、真实聊天、凭据、数据库和 trace 仅留在本机忽略目录，禁止提交。
+- 使用 BOSS 直聘前请自行确认适用的平台条款、自动化规则和账号要求。默认授权的回复、发简历、交换联系方式和删除动作都会产生真实平台副作用，可能带来账号状态、误操作或沟通内容风险；请先核对命令参数和本地审计。结果为 `unknown` 时程序不会重放，但平台侧动作或记录可能已经发生，项目不保证能够撤回或消除其影响。
+- 外部 LLM 端点的留存、训练和删除行为由服务商决定；发送 HR 会话、已确认画像或可选截图前，用户应自行确认服务商可信度、必要同意和删除路径。
 
 贡献前请阅读[贡献指南](CONTRIBUTING.md)，了解本地检查与公开仓库脱敏要求。

@@ -39,7 +39,7 @@
 - `signature` 只含 `operation`、`target` 和可选 `parameter`，三者都受固定类别校验。点击/长按目标为屏幕九宫格（`top|middle|bottom` 与 `left|center|right` 拼接）；滑动以起点区域与主轴方向 `up|down|left|right|stationary` 匹配，斜向等距时取纵轴；无有效尺寸/坐标时返回 `replay_target_unavailable`。九宫格无法区分同区域内不同控件，这是机制骨架的明确限制。
 - 启动为 `application`，准备/恢复/输入为 `keyboard`，输入参数只区分 `append|replace`，按键为 `system` + `BACK|HOME|ENTER`。不保存包名、输入正文、原始坐标、时长或输入法会话内容；不区分输入法实现或同一类别下的具体正文。`prepare_text_input` 返回纯合成 `InputMethodSession`，不表示真实输入法已切换。
 - 使用方式：`sequence = load_sequence(path, run["frames"])` 后，`ReplayDevice(sequence.frames[sequence.frame_ids[0]], corpus_root, trace=trace, sequence=sequence, allow_virtual_transitions=True)`。`calls` 记录全部读取/写尝试名称，`virtual_calls` 只记录成功虚拟写的来源帧、分类签名和目标帧；未命中不产生成功记录。
-- 阶段 4 未读图已覆盖 target 单会话与批量筛选/扫描/回复预演；批量上限固定为 1，列表中保留另一条未读以验证不会继续打开。未覆盖同批实际处理多个会话、已答去重、顶部三动作或拒绝删除。九宫格签名不能区分同一区域的不同控件，列表和筛选帧为显式合成状态；该结果不构成实机或真实发送/删除验收。
+- 阶段 4 未读图已覆盖 target 单会话与批量筛选/扫描/回复预演、已答去重、顶部三动作和拒绝删除授权门；批量上限固定为 1，列表中保留另一条未读以验证不会继续打开，尚未覆盖同批实际处理多个会话。九宫格签名不能区分同一区域的不同控件，列表和筛选帧为显式合成状态；该结果不构成实机或真实发送/删除验收。
 
 ## 命令
 
