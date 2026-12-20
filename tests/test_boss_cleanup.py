@@ -559,6 +559,25 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(_tap_positions(device), [])
         self.assertFalse(any(call[0] == "long_press" for call in device.calls))
 
+    def test_same_contact_at_different_companies_targets_requested_company(self) -> None:
+        """同名联系人分属不同公司时，列表身份先绑定目标公司再核对联系人弹窗。"""
+
+        rows = (
+            _row("c-other", "Ann", company="其他公司", bounds=_ROW_A)
+            + _row("c-target", "Ann", company="目标公司", bounds=_ROW_B)
+        )
+        after = _row("c-other", "Ann", company="其他公司", bounds=_ROW_A) + _row(
+            "c-neighbor", "邻居", company="邻居公司", bounds=_ROW_C,
+        )
+        device, result = _run(
+            [_list_xml(rows), _menu_xml(delete="single"),
+             _dialog_xml(body="确认删除与 Ann 的聊天吗？"), _list_xml(after)],
+            ConversationRef(company="目标公司", contact="Ann"),
+        )
+        self.assertEqual(result.status, "deleted")
+        self.assertEqual(result.confirm_clicks, 1)
+        self.assertEqual(_tap_positions(device).count(_CONFIRM_CENTER), 1)
+
     def test_incomplete_identity_returns_before_any_device_action(self) -> None:
         """缺少公司和预览哈希时在读取设备前放弃。"""
 
@@ -933,6 +952,46 @@ class BossCleanupTests(unittest.TestCase):
         self.assertEqual(result.reason, "confirmation_unavailable")
         self.assertEqual(result.confirm_clicks, 0)
         self.assertEqual(_tap_positions(device).count(_PROP_CONFIRM_CENTER), 0)
+
+    def test_contact_confirmation_uses_normalized_exact_identity(self) -> None:
+        """联系人仅空白/标点归一后精确相等；前后缀与额外正文均拒绝坐标。"""
+
+        from actions.boss.cleanup import _dialog_verdict, _proprietary_confirmation_verdict
+        import xml.etree.ElementTree as ET
+
+        accepted = _proprietary_confirmation_verdict(
+            ET.fromstring(_proprietary_confirm_xml(body="确认删除与 A-n n 的聊天吗？")),
+            "Ann",
+        )
+        self.assertEqual(accepted[0], "ok")
+        self.assertIsNotNone(accepted[1])
+        standard_accepted = _dialog_verdict(
+            ET.fromstring(_dialog_xml(body="确认删除与 A-n n 的聊天吗？")), "Ann",
+        )
+        self.assertEqual(standard_accepted[0], "ok")
+        self.assertIsNotNone(standard_accepted[1])
+        for body in (
+            "确认删除与 Anna 的聊天吗？",
+            "确认删除与 Ann 的聊天吗？额外说明",
+            "确认删除与 Ann 的聊天吗？确认删除与 Bob 的聊天吗？",
+        ):
+            with self.subTest(body=body):
+                verdict = _proprietary_confirmation_verdict(
+                    ET.fromstring(_proprietary_confirm_xml(body=body)), "Ann",
+                )
+                self.assertNotEqual(verdict[0], "ok")
+                self.assertIsNone(verdict[1])
+
+        for body in (
+            "确认删除与 Anna 的聊天吗？",
+            "确认删除与 Ann 的聊天吗？附加文字",
+        ):
+            with self.subTest(standard_body=body):
+                verdict = _dialog_verdict(
+                    ET.fromstring(_dialog_xml(body=body)), "Ann",
+                )
+                self.assertNotEqual(verdict[0], "ok")
+                self.assertIsNone(verdict[1])
 
     def test_standard_dialog_still_present_alongside_proprietary_path(self) -> None:
         """标准物理弹窗（dialog 资源）仍走原 DIALOG 分支，不被专有兼容结构影响。"""

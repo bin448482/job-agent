@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from dataclasses import replace
+from datetime import datetime
 from hashlib import sha256
 from types import SimpleNamespace
 from typing import TypedDict
@@ -1417,15 +1418,27 @@ class CheckpointPruneTests(unittest.TestCase):
             saver.commit()
             saver.close()
 
-            preview = graph_runtime.prune_closed_threads(business)
+            with patch.object(
+                graph_runtime, "now_local",
+                return_value=datetime.fromisoformat("2026-12-18T11:00:00+08:00"),
+            ):
+                preview = graph_runtime.prune_closed_threads(business)
             self.assertEqual(preview["threads"], 1)
             self.assertEqual(preview["checkpoints_matched"], 1)
             self.assertEqual(preview["checkpoints_removed"], 0)
-            self.assertEqual(
-                graph_runtime.closed_operation_threads(business, keep_days=7), []
-            )
+            with patch.object(
+                graph_runtime, "now_local",
+                return_value=datetime.fromisoformat("2026-12-18T11:00:00+08:00"),
+            ):
+                self.assertEqual(
+                    graph_runtime.closed_operation_threads(business, keep_days=7), []
+                )
 
-            applied = graph_runtime.prune_closed_threads(business, apply=True)
+            with patch.object(
+                graph_runtime, "now_local",
+                return_value=datetime.fromisoformat("2026-12-18T11:00:00+08:00"),
+            ):
+                applied = graph_runtime.prune_closed_threads(business, apply=True)
             self.assertEqual(applied["checkpoints_removed"], 1)
             saver = sqlite3.connect(checkpoint_db)
             remaining = [row[0] for row in saver.execute(
@@ -1437,10 +1450,41 @@ class CheckpointPruneTests(unittest.TestCase):
             saver.close()
             self.assertEqual(remaining, ["op-open"])
             self.assertEqual(writes, ["op-open"])
-            self.assertEqual(
-                graph_runtime.prune_closed_threads(business, apply=True)["checkpoints_removed"],
-                0,
-            )
+            with patch.object(
+                graph_runtime, "now_local",
+                return_value=datetime.fromisoformat("2026-12-18T11:00:00+08:00"),
+            ):
+                self.assertEqual(
+                    graph_runtime.prune_closed_threads(business, apply=True)["checkpoints_removed"],
+                    0,
+                )
+
+    def test_keep_days_cutoff_timezone_boundaries(self):
+        """只回收 cutoff 前的记录；相等/之后保留，旧无时区值按本地时区解释。"""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            business = Path(tmp) / "business.sqlite3"
+            connection = open_db(business)
+            with transaction(connection):
+                for operation_id, ended_at in (
+                    ("before", "2026-12-11T10:59:59+08:00"),
+                    ("equal", "2026-12-11T11:00:00+08:00"),
+                    ("after", "2026-12-11T11:00:01+08:00"),
+                    ("naive-before", "2026-12-11T10:59:59"),
+                ):
+                    insert_model(connection, OperationRecord(
+                        operation_id=operation_id, platform="boss", workflow_id="unread_hr",
+                        started_at=ended_at, ended_at=ended_at, final_status="completed",
+                    ))
+            connection.close()
+            with patch.object(
+                graph_runtime, "now_local",
+                return_value=datetime.fromisoformat("2026-12-18T11:00:00+08:00"),
+            ):
+                self.assertEqual(
+                    graph_runtime.closed_operation_threads(business, keep_days=7),
+                    ["before", "naive-before"],
+                )
 
 
 class SalaryDecisionTests(unittest.TestCase):
@@ -3083,6 +3127,7 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         """执行一次拒绝删除节点，返回结果、审计调用与删除调用。"""
 
         audits = []
+        events = []
 
         def fake_audit(
             ctx, *, conversation_key, result, authorized, attempt=1,
@@ -3090,18 +3135,35 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         ):
             """记录一次审计调用并返回递增行号。"""
 
-            if audit_error:
+            events.append(("audit", result, attempt, reason))
+            audit_number = sum(event[0] == "audit" for event in events)
+            if audit_error is True or audit_error == audit_number:
                 raise records.RecordError("synthetic_audit_failure")
+            if reason == "delete_inflight":
+                return len(events)
             audits.append({
-                "conversation_key": conversation_key,
-                "result": result,
-                "authorized": authorized,
-                "attempt": attempt,
+                "conversation_key": conversation_key, "result": result,
+                "authorized": authorized, "attempt": attempt,
                 "device_operation_id": device_operation_id,
-                "evidence_ref": evidence_ref,
-                "reason": reason,
+                "evidence_ref": evidence_ref, "reason": reason,
             })
             return len(audits)
+
+        def fake_finish(self, ctx, decision_id, result, *, attempt,
+                        device_operation_id=None, evidence_ref=None, reason=None):
+            """记录预留核销顺序，按指定审计序号模拟终态写失败。"""
+
+            events.append(("audit", result, attempt, reason))
+            audit_number = sum(event[0] == "audit" for event in events)
+            if audit_error is True or audit_error == audit_number:
+                return False
+            audits.append({
+                "conversation_key": "boss:contact:synthetic", "result": result,
+                "authorized": True, "attempt": attempt,
+                "device_operation_id": device_operation_id,
+                "evidence_ref": evidence_ref, "reason": reason,
+            })
+            return True
 
         delete_calls = []
 
@@ -3109,6 +3171,7 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
             """按测试给定的结果序列返回一次删除结果。"""
 
             delete_calls.append(before)
+            events.append(("delete", len(delete_calls)))
             return delete_results[len(delete_calls) - 1]
 
         pages = list(return_pages) if return_pages is not None else [
@@ -3142,6 +3205,10 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         node = unread_graph._UnreadGraphNodes(runtime)
         with patch.object(unread_nodes_exit, "_read_message_list", side_effect=fake_read), \
                 patch.object(unread_graph.records, "save_rejected_delete", side_effect=fake_audit), \
+                patch.object(
+                    unread_nodes_exit._UnreadExitNodes,
+                    "_finish_rejected_delete_reservation", fake_finish,
+                ), \
                 patch.object(unread_graph.records, "load_hr_capture", return_value={}), \
                 patch.object(unread_graph.records, "finish_unread_discovery", return_value=None), \
                 patch.object(
@@ -3149,6 +3216,7 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
                     lambda self, stage: "ev-ref",
                 ):
             result = node.rejected_delete(state)
+        self.last_events = events
         return result, audits, delete_calls
 
     def test_not_authorized_records_audit_without_delete(self):
@@ -3180,6 +3248,9 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
 
         self.assertEqual(len(delete_calls), 1)
         self.assertEqual([item["result"] for item in audits], ["performed"])
+        self.assertEqual(self.last_events[:2], [
+            ("audit", "unknown", 1, "delete_inflight"), ("delete", 1),
+        ])
         self.assertTrue(audits[0]["authorized"])
         self.assertEqual(runtime.counts["rejected_deleted"], 1)
         self.assertTrue(result["rejected_delete_continue"])
@@ -3251,6 +3322,13 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         self.assertEqual(
             [(item["result"], item["attempt"]) for item in audits],
             [("not_performed", 1), ("performed", 2)],
+        )
+        self.assertEqual(
+            self.last_events,
+            [("audit", "unknown", 1, "delete_inflight"), ("delete", 1),
+             ("audit", "not_performed", 1, "target_unavailable"),
+             ("audit", "unknown", 2, "delete_inflight"), ("delete", 2),
+             ("audit", "performed", 2, None)],
         )
         self.assertEqual(runtime.counts["rejected_deleted"], 1)
         self.assertEqual(runtime.counts["rejected_delete_not_performed"], 0)
@@ -3410,7 +3488,7 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
                 self.assertEqual([item["result"] for item in audits], ["unknown"])
 
     def test_audit_failure_stops_before_retry(self):
-        """审计写入失败时不派发下一次删除并停止。"""
+        """动作前预留审计失败时不调用删除。"""
 
         recover_calls = []
 
@@ -3428,11 +3506,43 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
                 effect_may_have_occurred=False)],
         )
 
-        self.assertEqual(len(delete_calls), 1)
+        self.assertEqual(len(delete_calls), 0)
         self.assertEqual(audits, [])
         self.assertEqual(recover_calls, [])
         self.assertEqual(runtime.counts["rejected_delete_not_performed"], 0)
         self.assertEqual(result["terminal"], "paused")
+
+    def test_terminal_audit_failure_keeps_inflight_and_recovery_never_redeletes(self):
+        """动作已返回但终态审计失败时保留 inflight，后续恢复不再调用删除。"""
+
+        runtime = self._runtime()
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(), audit_error=2,
+            delete_results=[SimpleNamespace(
+                status="deleted", reason=None, effect_may_have_occurred=False)],
+        )
+        self.assertEqual(len(delete_calls), 1)
+        self.assertEqual(audits, [])
+        self.assertEqual(result["pause_reason"], "rejected_delete_audit_failed")
+
+        runtime = self._runtime()
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.execute(
+            "CREATE TABLE workflow_decisions (id INTEGER PRIMARY KEY, workflow_id TEXT, "
+            "decision_type TEXT, subject_key TEXT, decision_value TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO workflow_decisions (workflow_id, decision_type, subject_key, decision_value) "
+            "VALUES (?, ?, ?, ?)",
+            (unread_graph.UNREAD_GRAPH_WORKFLOW_ID, "rejected_delete",
+             "boss:contact:synthetic", json.dumps({"reason": "delete_inflight"})),
+        )
+        runtime.ctx.connection = connection
+        result, _audits, delete_calls = self._execute(runtime, self._state(), delete_results=[])
+        self.assertEqual(delete_calls, [])
+        self.assertEqual(result["pause_reason"], "rejected_delete_inflight_review_required")
+        connection.close()
 
     def test_non_rejected_intents_never_route_to_delete(self):
         """非拒绝意图即使已保存决定也永不进入删除分支。"""

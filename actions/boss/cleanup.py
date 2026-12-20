@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -81,9 +82,12 @@ def _visible(node: ET.Element) -> bool:
 
 
 def _normalized(value: str) -> str:
-    """移除文本中的全部空白并折叠大小写，用于保守的包含比较。"""
+    """移除联系人文本中的空白与标点并折叠大小写，供精确身份比较。"""
 
-    return "".join(value.split()).casefold()
+    return "".join(
+        char for char in value.casefold()
+        if not char.isspace() and not unicodedata.category(char).startswith("P")
+    )
 
 
 def _label_nodes(root: ET.Element, label: str) -> list[ET.Element]:
@@ -567,18 +571,21 @@ def _dialog_verdict(
     dialog = roots[0]
     if not _label_nodes(dialog, DIALOG_TITLE):
         return "title_missing", None
-    body = "".join(
-        _normalized(value)
+    bodies = [
+        node.attrib.get(name, "").strip()
         for node in dialog.iter() if _visible(node)
         for name in _LABEL_FIELDS
-        if (value := node.attrib.get(name, "").strip())
-    )
-    match = _BODY_RE.search(body)
+        if node.attrib.get(name, "").strip()
+        and _BODY_RE.fullmatch(node.attrib.get(name, "").strip())
+    ]
+    if len(bodies) != 1:
+        return "body_missing", None
+    match = _BODY_RE.fullmatch(bodies[0])
     if match is None:
         return "body_missing", None
     captured = _normalized(match.group(1))
     expected = _normalized(expected_contact)
-    if not expected or (expected not in captured and captured not in expected):
+    if not expected or captured != expected:
         return "contact_mismatch", None
     cancels = _clickable_label_targets(dialog, DIALOG_CANCEL_LABEL)
     confirms = _clickable_label_targets(dialog, DIALOG_CONFIRM_LABEL)
