@@ -2140,7 +2140,8 @@ def send_text(
     """核对目标和输入全文后单击一次发送，并独立报告输入法恢复。
 
     ``before_send`` 仅在 XML 全文核验歧义时调用，保留零参兼容；明确通过时跳过。
-    ``on_input_verified`` 在全文核验或视觉兜底通过后、点击前记录调用方预留。
+    ``on_input_verified`` 在全文核验或视觉兜底通过后、点击前无条件执行，供调用方
+    记录预留或执行最后只读核对。
     任一回调返回 False 时
     不记录发送基线、不点击发送，并以 ``input_review_rejected`` 返回
     not_performed；调用方据此把输入与发送的审核预留分开。
@@ -2291,12 +2292,12 @@ def send_text(
                         raise _error(actions, "input_text_unconfirmed", operation_id, input_page, effect=True)
                     if not before_send():
                         raise _error(actions, "input_review_rejected", operation_id, input_page)
-                if on_input_verified is not None and not on_input_verified():
-                    raise _error(actions, "input_review_rejected", operation_id, input_page)
                 send_targets = _button_targets(input_root, {"发送"})
                 send_bounds = send_targets[0][1] if len(send_targets) == 1 else _send_resource_bounds(input_root)
                 if send_bounds is None:
                     raise _error(actions, "send_control_unavailable", operation_id, input_page)
+                if on_input_verified is not None and not on_input_verified():
+                    raise _error(actions, "input_review_rejected", operation_id, input_page)
 
                 # Capture the baseline only after the exact input is visible: IME
                 # changes can otherwise expose older matching messages.
@@ -2319,7 +2320,7 @@ def send_text(
                         if index in added_indexes
                         and message.direction == MessageDirection.OUTBOUND
                         and message.type == MessageType.TEXT
-                        and text in (message.content or "").splitlines()
+                        and (message.content or "") == text
                     ]
                     delivery_state = _target_delivery_state(result_root, text, added_indexes)
                     if delivery_state == "failed":
@@ -2346,7 +2347,7 @@ def send_text(
                         )
                         has_other_anchor = any(
                             old.direction != MessageDirection.OUTBOUND
-                            or text not in (old.content or "").splitlines()
+                            or (old.content or "") != text
                             for old in before_messages
                         )
                         result_fields = _edit_fields(result_root)

@@ -62,7 +62,9 @@ python -m cli inbox reply ITEM --text-file PATH --serial SERIAL
 python -m cli inbox dismiss ITEM --reason "无需继续处理"
 ```
 
-`list` 显示清单；只有 `show` 会向 stdout 输出聊天正文。`verify` 在手机上只读核对，证据不足时待办保持 pending。`reply` 使用 UTF-8 文件原文和换行，命令本身即授权，发送前重新核对目标且最多点击一次；unknown 只保留审计，不重发。`dismiss` 只关闭指定待办，也可用 `--followup-id N` 指定单个 pending 主键，不能批量关闭。
+`list` 显示清单；只有 `show` 会向 stdout 输出聊天正文。`verify` 在手机上只读核对，证据不足时待办保持 pending。`reply` 使用 UTF-8 文件原文和换行，命令本身即授权；输入全文核验后、每次发送点击前都会再做一次只读 freshness 核对，精确输入和视觉救援路径都经过该检查。目标有新入站、目标键变化或发现人工出站时不点击发送；输入/发送结果 unknown 只保留审计，不重发。`dismiss` 只关闭指定待办，也可用 `--followup-id N` 指定单个 pending 主键，不能批量关闭。
+
+B2 的发送结果按一条新增我方文本消息的完整正文与回复原文精确匹配。正文内换行和空行属于同一条消息；发送前已存在的同文旧消息不算本次发送，输入框消费、尾部证据及失败/发送中状态仍须通过。
 
 `python -m cli inbox supplement` 可导出待补充问题；用 `--answers-file` 回写答案时，只有明确确认的事实才进入可答画像。补充是本地操作，不发消息，也不自动关闭待办。
 
