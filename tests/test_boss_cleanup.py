@@ -956,9 +956,14 @@ class BossCleanupTests(unittest.TestCase):
     def test_contact_confirmation_uses_normalized_exact_identity(self) -> None:
         """联系人仅空白/标点归一后精确相等；前后缀与额外正文均拒绝坐标。"""
 
-        from actions.boss.cleanup import _dialog_verdict, _proprietary_confirmation_verdict
+        from actions.boss.cleanup import (
+            _dialog_verdict,
+            _normalized,
+            _proprietary_confirmation_verdict,
+        )
         import xml.etree.ElementTree as ET
 
+        self.assertEqual(_normalized(" A-n n？ "), "a-nn？")
         accepted = _proprietary_confirmation_verdict(
             ET.fromstring(_proprietary_confirm_xml(body="确认删除与 A-n n 的聊天吗？")),
             "Ann",

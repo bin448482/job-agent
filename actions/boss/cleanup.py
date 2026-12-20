@@ -82,7 +82,13 @@ def _visible(node: ET.Element) -> bool:
 
 
 def _normalized(value: str) -> str:
-    """移除联系人文本中的空白与标点并折叠大小写，供精确身份比较。"""
+    """移除空白并折叠大小写，同时保留标点供弹窗正文匹配。"""
+
+    return "".join(char for char in value.casefold() if not char.isspace())
+
+
+def _contact_normalized(value: str) -> str:
+    """移除联系人身份中的空白和 Unicode 标点并折叠大小写。"""
 
     return "".join(
         char for char in value.casefold()
@@ -484,8 +490,8 @@ def _proprietary_confirmation_verdict(
     match = _BODY_RE.fullmatch(raw)
     if match is None:
         return "body_missing", None
-    captured = _normalized(match.group(1))
-    expected = _normalized(expected_contact)
+    captured = _contact_normalized(match.group(1))
+    expected = _contact_normalized(expected_contact)
     if not expected or captured != expected:
         return "contact_mismatch", None
 
@@ -583,8 +589,8 @@ def _dialog_verdict(
     match = _BODY_RE.fullmatch(bodies[0])
     if match is None:
         return "body_missing", None
-    captured = _normalized(match.group(1))
-    expected = _normalized(expected_contact)
+    captured = _contact_normalized(match.group(1))
+    expected = _contact_normalized(expected_contact)
     if not expected or captured != expected:
         return "contact_mismatch", None
     cancels = _clickable_label_targets(dialog, DIALOG_CANCEL_LABEL)
