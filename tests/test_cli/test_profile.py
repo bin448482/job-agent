@@ -18,7 +18,7 @@ class ProfileCliTests(unittest.TestCase):
     """在忽略的临时目录中以合成数据验证 profile 全链路，不触真实画像/库/设备。"""
 
     def setUp(self):
-        """确保本机忽略目录存在，供临时夹具使用。"""
+        """让每次派生简历输出都落在测试临时目录。"""
 
         (Path.cwd() / "data").mkdir(exist_ok=True)
 
@@ -26,10 +26,26 @@ class ProfileCliTests(unittest.TestCase):
         """patch 配置后运行真实 CLI 并返回退出码与 stdout。"""
 
         settings = Settings(db_path=str(db_path)) if db_path else Settings()
-        with patch("cli.main.load_settings", return_value=settings):
-            with patch("sys.stdout", new_callable=StringIO) as stdout:
-                code = main(arguments)
-                return code, stdout.getvalue()
+        command = list(arguments)
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as isolated_root:
+            sentinel_path = None
+            if command[:2] == ["profile", "apply"] and "--resume-json" not in command:
+                profile_path = Path(command[command.index("--profile") + 1])
+                resume_name = f"{profile_path.stem.removesuffix('.local')}-resume.json"
+                sentinel_path = Path(isolated_root) / resume_name
+                sentinel_path.write_bytes(b"synthetic existing canonical sentinel")
+                command.extend([
+                    "--resume-json", str(Path(isolated_root) / "canonical-resume.json"),
+                ])
+            with patch("cli.main.load_settings", return_value=settings), \
+                    patch("cli.commands.profile.default_resume_path", return_value=sentinel_path):
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    code = main(command)
+                    if sentinel_path is not None:
+                        self.assertEqual(
+                            sentinel_path.read_bytes(), b"synthetic existing canonical sentinel",
+                        )
+                    return code, stdout.getvalue()
 
     def _markdown(self, root: Path) -> Path:
         """写出一份虚构 Markdown 简历并返回路径。"""

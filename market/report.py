@@ -1038,7 +1038,102 @@ _HTML_SECTIONS = ("0. 样本说明", "1. 需求分布", "2. 常见组合", "3. �
 _FORBIDDEN_TAGS = ("script", "iframe", "object", "embed", "link", "form", "base")
 _VOID_ELEMENTS = {"area", "base", "br", "col", "embed", "hr", "img", "input",
                   "link", "meta", "param", "source", "track", "wbr"}
+_MODEL_HTML_TAGS = frozenset({
+    "html", "head", "title", "meta", "body", "main", "header", "footer", "nav",
+    "section", "article", "aside", "figure", "figcaption", "div", "span",
+    "h1", "h2", "h3", "h4", "p",
+    "a", "strong", "em", "b", "i", "small", "br", "hr", "ul", "ol", "li",
+    "table", "thead", "tbody", "tr", "th", "td", "details", "summary", "style", "pre",
+    "svg", "g", "path", "circle", "rect", "line", "polyline", "polygon", "text",
+})
+_MODEL_HTML_ATTRIBUTES = frozenset({
+    "charset", "name", "content", "class", "id", "lang", "title", "role",
+    "aria-label", "aria-hidden",
+    "aria-labelledby",
+    "href", "style", "viewbox", "xmlns", "width", "height", "x", "y", "x1", "x2",
+    "y1", "y2", "cx", "cy", "r", "d", "points", "fill", "stroke", "stroke-width",
+    "stroke-dasharray", "stroke-linecap", "text-anchor", "font-size", "rx",
+    "colspan", "rowspan",
+    "scope", "open",
+})
 _MAX_MODEL_HTML_BYTES = 400 * 1024
+
+
+def _unsafe_css(value: str) -> bool:
+    """移除 CSS 注释并解码转义后，检查资源加载和导入语法。"""
+
+    without_comments = re.sub(r"/\*.*?\*/", "", value, flags=re.DOTALL)
+
+    def decode_escape(match: re.Match[str]) -> str:
+        """把 CSS 十六进制或单字符转义还原为其解析字符。"""
+
+        if match.group(1):
+            codepoint = int(match.group(1), 16)
+            return chr(codepoint) if codepoint <= 0x10FFFF else " "
+        return match.group(2) or " "
+
+    normalized = re.sub(r"\\([0-9a-fA-F]{1,6})\s?|\\(.)", decode_escape, without_comments)
+    return bool(re.search(r"@\s*import\b|url\s*\(", normalized, re.IGNORECASE))
+
+
+class _ModelHtmlValidator(HTMLParser):
+    """解析模型 HTML 并拒绝不在页面展示合同内的标签、属性或资源引用。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.error: str | None = None
+        self.in_style = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """校验标签及已由 HTMLParser 解码的属性值。"""
+
+        self._validate_tag(tag, attrs)
+        self.in_style = tag == "style"
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """校验自闭合标签，与普通开始标签使用相同白名单。"""
+
+        self._validate_tag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        """跟踪样式块边界以检查其中的 CSS。"""
+
+        if tag == "style":
+            self.in_style = False
+
+    def handle_data(self, data: str) -> None:
+        """拒绝可加载外部资源或执行导入的 CSS 声明。"""
+
+        if self.in_style and _unsafe_css(data):
+            self.error = "html_external_resource"
+
+    def _validate_tag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """校验一个标签及其属性值；错误原因保持为稳定的 HTML 合同码。"""
+
+        if self.error:
+            return
+        if tag not in _MODEL_HTML_TAGS:
+            self.error = "html_forbidden_tag" if tag in _FORBIDDEN_TAGS else "html_disallowed_tag"
+            if any(name.lower() in {"src", "href"} for name, _ in attrs):
+                self.error = "html_external_resource"
+            return
+        seen: set[str] = set()
+        for name, value in attrs:
+            name = name.lower()
+            if name in seen or name.startswith("on") or name not in _MODEL_HTML_ATTRIBUTES:
+                self.error = "html_disallowed_attribute"
+                return
+            seen.add(name)
+            decoded = value or ""
+            if name in {"href", "src"}:
+                if name != "href" or not decoded.startswith("#"):
+                    self.error = "html_external_resource"
+                    return
+            if name == "style" and _unsafe_css(decoded):
+                self.error = "html_external_resource"
+                return
+            if name == "charset" and (tag != "meta" or decoded.lower() != "utf-8"):
+                self.error = "html_disallowed_attribute"
 
 
 class _TagBalance(HTMLParser):
@@ -1105,13 +1200,14 @@ def verify_model_html(html: object, brief: Mapping[str, Any]) -> str | None:
     lowered = html.lower()
     if not lowered.lstrip().startswith("<!doctype html") or "<html" not in lowered or "<body" not in lowered:
         return "html_not_document"
-    if any(f"<{tag}" in lowered for tag in _FORBIDDEN_TAGS):
-        return "html_forbidden_tag"
-    if re.search(r"<meta[^>]+http-equiv\s*=\s*[\"']?refresh", lowered):
-        return "html_forbidden_tag"
-    if (re.search(r"(?:src|href)\s*=\s*[\"']?\s*(?:https?:)?//", lowered)
-            or "@import" in lowered or re.search(r"url\(\s*[\"']?\s*https?:", lowered)):
-        return "html_external_resource"
+    validator = _ModelHtmlValidator()
+    try:
+        validator.feed(html)
+        validator.close()
+    except Exception:
+        return "html_unbalanced"
+    if validator.error:
+        return validator.error
     if not _balanced_html(html):
         return "html_unbalanced"
     if any(section not in html for section in _HTML_SECTIONS):

@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
 from .auto_scheduler import (
-    SchedulerDecision,
     SchedulerState,
     halt_reason_for,
     plan_next,

@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -641,12 +640,18 @@ def _default_db_path() -> Path:
 
 
 def _backup(path: Path) -> Path:
-    """写入前把整库复制到忽略的验收目录，返回备份路径。"""
+    """通过 SQLite 一致性快照把整库备份到忽略的验收目录。"""
 
     stamp = now_local().strftime("%Y%m%d-%H%M%S")
     target = path.parent / "acceptance" / f"backup-db-migrate-{stamp}.sqlite3"
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(path, target)
+    source = sqlite3.connect(path)
+    destination = sqlite3.connect(target)
+    try:
+        source.backup(destination)
+    finally:
+        destination.close()
+        source.close()
     return target
 
 

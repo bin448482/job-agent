@@ -29,6 +29,7 @@ from database.queries import _write_values, get_inbox_item, list_inbox_items
 from database.queries import SCHEMA_PATH
 from scripts.cleanup_schema import apply as apply_schema_cleanup
 from scripts.migrate_database import (
+    _backup,
     apply_operation_counts,
     normalize_timestamp,
     plan_operation_counts,
@@ -76,6 +77,31 @@ class DatabaseTests(unittest.TestCase):
             },
         )
         self.assertEqual(views, {"vw_operation_summary"})
+
+    def test_migration_backup_includes_committed_wal_pages(self) -> None:
+        """SQLite backup API 在 WAL 模式下生成包含已提交数据的一致快照。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.sqlite3"
+            source = sqlite3.connect(path)
+            source.execute("PRAGMA journal_mode=WAL")
+            source.execute("CREATE TABLE sample(value TEXT NOT NULL)")
+            source.execute("INSERT INTO sample VALUES ('committed in wal')")
+            source.commit()
+            try:
+                self.assertTrue(Path(str(path) + "-wal").exists())
+                backup = _backup(path)
+                copied = sqlite3.connect(backup)
+                try:
+                    self.assertEqual(
+                        copied.execute("SELECT value FROM sample").fetchone()[0],
+                        "committed in wal",
+                    )
+                    self.assertEqual(copied.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                finally:
+                    copied.close()
+            finally:
+                source.close()
 
     def test_model_round_trip_and_crud(self) -> None:
         """A job can be serialized, inserted, updated, and read back."""

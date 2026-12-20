@@ -9,7 +9,7 @@
 - `cleanup_schema.py`：冗余表/列及依赖视图清理；默认只读预演，`--apply` 先备份，在单一显式事务中删除既定冗余对象并逐条执行 schema 重建视图，失败会回滚清理与视图变更。
 - `skills/`、`.claude/`、`.agents/`：已有 skill 索引及同步输出目录，当前仅含 index.json；真正 skill 源在根 `skills/`。
 - `init_database.py`：数据库初始化脚本，通过 `database.queries.SCHEMA_PATH` 读取运行时的 `database/schema.sql`，创建表、索引和视图。`validate_schema` 供 doctor 以只读连接核对所需表、列、显式索引、视图及未读工作流的 capture 主体约束。
-- `migrate_database.py`：一次性迁移工具，默认只读预演；`--apply` 先备份并检查完整性基线，在单一事务内移除旧会话唯一约束、下线 pending 视图、改名 `run_detail`、重建 `workflow_decisions`（主体键/授权来源）与 `jobs`（移除三列死列），并回填遗留 `unread-` 主体键、检测并重建会话身份表达式索引；主体键计数与更新均按目标主体类型和键比较，已回填目标即使自身以 `unread-` 开头也不会重复计数或更新。恢复索引/当前视图，并规范时间、消息键和 BOSS 身份、合并重复会话、回填计数；提交前校验完整性与外键，事务失败整体回滚，完成后校验 schema。主体键预演仅统计 checkpoint、visual 与 unresolved 待回填行，不把授权来源分类计数作为变更；已迁移且无其它迁移项时返回 `no_op`，不重复备份。
+- `migrate_database.py`：一次性迁移工具，默认只读预演；`--apply` 先通过 SQLite backup API 创建含 WAL 已提交页的一致整库快照，再检查完整性基线；随后在单一事务内移除旧会话唯一约束、下线 pending 视图、改名 `run_detail`、重建 `workflow_decisions`（主体键/授权来源）与 `jobs`（移除三列死列），并回填遗留 `unread-` 主体键、检测并重建会话身份表达式索引；主体键计数与更新均按目标主体类型和键比较，已回填目标即使自身以 `unread-` 开头也不会重复计数或更新。恢复索引/当前视图，并规范时间、消息键和 BOSS 身份、合并重复会话、回填计数；提交前校验完整性与外键，事务失败整体回滚，完成后校验 schema。主体键预演仅统计 checkpoint、visual 与 unresolved 待回填行，不把授权来源分类计数作为变更；已迁移且无其它迁移项时返回 `no_op`，不重复备份。
 - `prune_checkpoints.py`：回收已关闭 operation 的 LangGraph 检查点线程，默认只读预演；`--apply` 先备份检查点库，只删除 `final_status` 非空的线程，暂停/未结束线程保留；`--vacuum` 可选收缩文件。
 - `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。
 - `replay_gate.py`：运行回放测试子集或全量测试，并支持按暂存文件筛选提交前门禁。
