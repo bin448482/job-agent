@@ -30,6 +30,7 @@ flowchart TD
 
 Claude 与 Codex 从各自运行时目录加载同名 skill。项目内的 skill 主要包括：
 
+- `job-agent-onboarding`：零背景新用户首次使用与实机运行引导，说明默认策略（未读五类动作默认全开、不追加确认、说“自动运行”即真实 `auto run`）、各工作流真实边界、手机可断开与 unknown 处理；与 [新用户引导说明](job-agent_新用户引导_说明.md) 同一套语义。
 - `job-supervisor`：岗位样本需求与个人差距分析，只读生成本地报告。
 - `resume-interview`：访谈、资料导入、事实确认和本地简历 HTML 生成。
 - `job-agent-quick-reference`：项目 CLI 与工作流的快速参考。

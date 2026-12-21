@@ -20,7 +20,7 @@
 - .github/：GitHub Actions 工作流与 PR/Issue 模板；CI 合同见 .github/workflows/AGENTS.md，密钥扫描配置见根目录 .gitleaks.toml。
 - AGENTS.md：本项目全局工作规则与项目事实索引。第三部分的规则原文依据外部初始化提示词维护；修改该规则时须同步维护母本及已生成项目文档。
 - CLAUDE.md：仅通过 @AGENTS.md 引用本文件，供 Claude Code 加载同一套规则。
-- docs/：文档目录；第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，第三层入口为 BOSS直聘_新职位批次工作流_实施计划.md，skill 管理见 Skill管理与Agent配置指南.md；文件索引和维护约束见 docs/AGENTS.md。
+- docs/：文档目录；第二层入口为 BOSS直聘_第二层业务动作_设计说明.md，第三层入口为 BOSS直聘_新职位批次工作流_实施计划.md，零背景新用户引导见 job-agent_新用户引导_说明.md，skill 管理见 Skill管理与Agent配置指南.md；文件索引和维护约束见 docs/AGENTS.md。
 - docs/BOSS直聘_第二层业务动作_设计说明.md：BOSS 导航、职位、沟通、会话读取与清理动作的范围和证据要求。
 - docs/BOSS直聘_新职位批次工作流_实施计划.md：新职位批次的命令、行为边界及验收状态。
 - docs/BOSS直聘_未读消息工作流_实施计划.md：未读采集、语义决策、授权动作及异常恢复边界。
@@ -32,6 +32,7 @@
 - docs/job-agent_黄金测试集与话术定制_使用说明.md：新用户画像话术定制、HR 回复修正闭环、黄金集入口与复验边界。
 - docs/job-agent_JobSupervisor技能_实施计划.md：岗位样本池分析、个人差距报告及输入输出边界。
 - docs/job-agent_回放语料库_实施计划.md：本机语料、离线回放门禁及验证边界。
+- docs/job-agent_新用户引导_说明.md：零背景新用户首次接触引导、默认策略（未读五类动作默认全开、不追加确认、用户说自动运行即真实执行 `auto run`）、各工作流真实边界、手机可随时断开与 unknown 处理、隐私数据流及执行后汇报，与 `job-agent-onboarding` skill 同一套语义。
 - docs/Skill管理与Agent配置指南.md：skill 入口、同步副本和维护流程。
 - docs/数据库_ER图.md：当前 SQLite 业务库的实体关系概览。
 - docs/数据库_Schema_设计说明.md：表结构、索引、视图及迁移边界。
@@ -47,11 +48,11 @@
 - cli/：`python -m cli` 命令行接口，含 Inbox list/show/dismiss/verify/reply 与纯本地 supplement 问题导出和已确认答案回写（不发送消息、不结清待办），统一同机 serial 设备互斥，以及只读 `market analyze`（标签抽取、确定性报告、忽略目录产物；JD 抽取和画像映射缓存独立，画像映射可用 `--refresh-profile-map` 刷新并在结果中披露来源/版本；HTML 默认用程序模板（`--html-style default`），显式 `agent` 才交外部 agent 生成并由 `market html-verify` 按摘要校验，`model` 由 CLI 调模型）；含 doctor check/fix（`doctor check --workflow unread-messages` 默认合成探针，`--no-probe-llm` 关闭；其他检查由 `--probe-llm` 显式开启，fix 不允许开启）、query、BOSS 新职位批次和未读 HR workflow JSON 入口、单会话回复入口 `unread-reply --conversation <conversation_key|item_id>`（必填，`--authorize-replies` 默认开启，可用 `--no-authorize-replies` 关闭，当前视口无 HR 文本入站时有界上滑到最近入站视口并以重算键为目标，不补读完整历史、不删除；顶部三动作按授权执行，默认开启）、`cleanup --dry-run` 只读清理与 `cleanup --delete` 正式删除入口；未读工作流支持 `--db PATH`、`--max-conversations N`；打开未读会话已消耗未读状态，故 `--authorize-replies/--authorize-resume/--authorize-wechat/--authorize-phone/--authorize-delete-rejected` 五类动作默认全部执行，仅对应 `--no-*` 关闭，关闭后只决策/审计不执行副作用（其中删除仅作用于手机端被明确拒绝的会话并保留本地记录）；默认执行与关闭均未实机验证；`--dry-run`/`--delete` 仅用于 `cleanup`（二者互斥），其他工作流传入时分别返回 `dry_run_unsupported`/`delete_unsupported`；每次工作流分派由 `dispatch_logged` 预生成并注入 `operation_id`，stdout 为单行 JSON；只读 `auto plan` 计算下一步建议，`auto run` 手动启动 supervisor（真实副作用，已有本机运行尝试、整体未完成实机验收；未读前自动只读收敛 unread_resume 旧 unknown（`--max-seconds 0` 无总时效）；未读最高优先级无总时效，调用 `--max-seconds 0` 且无子进程硬超时，预算续跑逻辑兼容保留；`new_jobs`/`cleanup` 仍受 `workflow_timeout_s` 约束）；`inbox reconcile` 只读核对 unread_resume unknown 并原子收敛记录（`--all` 串行取证、并行 XML 判定、串行写回）；模块文档见 cli/AGENTS.md。
 - scripts/：项目工具脚本和配置（非运行时模块），含 skill 同步、数据库初始化/schema 管理与一次性数据迁移 `migrate_database.py`、检查点回收 `prune_checkpoints.py`、回放门禁 `replay_gate.py` 与本地 pre-commit 钩子安装 `install_git_hooks.py`；模块文档见 scripts/AGENTS.md。
 - evals/：开发期模型评估；`evals/promptfoo/` 的正式评估使用合成黄金集，显式本地诊断读取预生成 JSON；`evals/market/` 提供 Job Supervisor 市场管线评分、真实 LLM runner 与不读配置/网络的离线验证；黄金集只断言 JD 明示字段，评分提供允许值和无正文标签诊断，门槛未降低；结果写入所选项目根目录忽略的 `data/evals/`；目录索引见 evals/AGENTS.md。
-- evals/skills/：skill 指令的合成黄金集评估骨架；`resume-interview` 与 `job-supervisor` 各有 11 个案例，`job-agent-quick-reference` 有 16 个案例，Job Supervisor 案例要求抽取失败保留语料分母并披露错误码，逐案校验见 `evals/skills/README.md`，结果只写入被忽略的 `data/evals/skills/`。
+- evals/skills/：skill 指令的合成黄金集评估骨架；`resume-interview` 与 `job-supervisor` 各有 11 个案例，`job-agent-quick-reference` 有 16 个案例，`job-agent-onboarding` 有 6 个案例（零背景首次引导、五类默认全开且无确认、真实 auto run、手机可断开 / unknown、隐私与数据流、验收边界与汇报），Job Supervisor 案例要求抽取失败保留语料分母并披露错误码，逐案校验见 `evals/skills/README.md`，结果只写入被忽略的 `data/evals/skills/`。
 - tests/：BOSS 业务动作、CLI、配置、doctor 与 LLM 合同的标准库 unittest，以及 `tests/replay/` 的本机回放语料测试（阶段 0 已实施：catalog 模型/loader、离线构建器与合成回归；语料与 catalog 只留本机忽略目录，缺语料或 catalog 不可用时显式 skip，回放全绿不等于实机验收）；独立设备原语测试已按项目决定移除；Job Supervisor 市场黄金集仅包含 JD 原文支持的可选字段，目录索引见 tests/AGENTS.md。
 - data/：本机忽略目录，trace 日志按次写入 data/logs/，不得提交。
 - .git/：Git 版本控制元数据，不属于项目内容，不在其中创建指导文档。
-- skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`，包含岗位市场分析 `job-supervisor` 与简历访谈沉淀 `resume-interview`；详细资料在 `references/`、可执行脚本在 `scripts/`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。
+- skills/：skill 源目录，使用目录形式 `<name>/SKILL.md`，包含零背景新用户引导 `job-agent-onboarding`、岗位市场分析 `job-supervisor` 与简历访谈沉淀 `resume-interview`；详细资料在 `references/`、可执行脚本在 `scripts/`；`.claude/skills/` 与 `.agents/skills/` 为同步副本；管理说明见 skills/AGENTS.md 与 docs/Skill管理与Agent配置指南.md。
 - .claude/：Claude Code 项目配置目录；`skills/` 为同步副本，CLAUDE.md 转引根规则。
 - .agents/：Codex 项目配置目录；`skills/` 为同步副本，AGENTS.md/CLAUDE.md 说明运行时加载方式。
 - 根目录文档关系：README.md 提供项目入口，docs/ 分别维护 BOSS 业务动作设计、第三层工作流实施计划、skill 管理指南、数据库说明；根目录和各业务层目录下的 CLAUDE.md 分别转引对应 AGENTS.md。文档不自动构成执行授权。全局规则母本位于上述外部初始化提示词。

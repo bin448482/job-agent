@@ -60,6 +60,8 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 
 ## 快速开始
 
+> **第一次用？先看引导。** 零背景新用户请先读[新用户引导说明](docs/job-agent_新用户引导_说明.md)；agent / bot 第一次接触时会按 `job-agent-onboarding` skill（`skills/job-agent-onboarding/SKILL.md`）引导你，用“体检 / 未读 HR / 新职位 / 清理 / 自动运行”这类白话选项说明真实后果，不会一上来让你记内部命令名。
+
 这节说明如何准备 Python 环境（编程语言）、连接安卓手机并运行第一条工作流。第一次阅读可先跳过带折叠标记的细节小节。
 
 ### 1. 安装运行依赖
@@ -412,6 +414,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 
 | 文档 | 内容 |
 |---|---|
+| [新用户引导说明](docs/job-agent_新用户引导_说明.md) | 零背景新用户首次接触、默认策略、各工作流真实边界、手机断开与 unknown、隐私数据流和执行后汇报，与 `job-agent-onboarding` skill 同一套语义。 |
 | [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md) | BOSS 导航、职位读取、沟通发送、未读会话和清理动作的设计与接口范围。 |
 | [新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md) | 新职位合同、实现状态、实机证据和未完成项。 |
 | [未读消息工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md) | 未读 HR 语义决策、持久化工作流合同、合成评估和阶段状态。 |
