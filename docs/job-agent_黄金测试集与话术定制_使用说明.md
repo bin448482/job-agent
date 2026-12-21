@@ -71,7 +71,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
 
 当同类话术错误反复出现，先判断根因是提示词规则、画像事实投影还是程序兜底。提示词适配问题应先抽象为纯合成案例：使用虚构人物、公司和数字，写清预期与逐案 rubric，再按仓库维护流程更新 `tests/testdata/hr_reply_golden.json`。不得把真实聊天、画像或模型原始输出写入仓库。
 
-维护者随后修改 `llm/prompts/hr_decision/system.md` 或 `llm/prompts/holding_message/system.md` 中对应规则，递增文件首行 version 标记，并同步更新 `llm/AGENTS.md` 索引。依次运行对应 `validate_offline.py`、需要时运行三轮 `python evals/promptfoo/run_formal.py --rounds 3`、doctor 合成探针，最后做小范围真机观察。三轮正式评估结果只留在 `data/evals/`；不得降低硬断言或 rubric 分母。
+维护者随后修改 `llm/prompts/hr_decision/system.md` 或 `llm/prompts/holding_message/system.md` 中对应规则，递增文件首行 version 标记，并同步更新 `llm/AGENTS.md` 索引。HR 决策提示词 `hr_decision_v2_20261221_5` 明确薪资期望不进入 `missing_fact_keys`、附件/联系方式待办不是缺失个人事实、多意图逐项核对个人事实且薪资等子意图规则不得清空其他缺失键、面试时间未配置时保留 `interview_availability`、多 JD 的经验匹配度不代表候选人主观偏好、岗位匹配/胜任回复要把 JD 职责与相关画像事实对应说明、重复正文不因 processing_pointer 而消歧、真正缺少理解语义的前文时使用 uncertain/none/空草稿。Promptfoo rubric 对每个语义检查提供显式描述，并只在合成 grader 上下文中说明程序侧薪资底线和确定性固定无数字婉拒；婉拒可说明岗位薪资条件不适合或因此不继续沟通，披露禁令针对候选人期望薪资的金额或区间；生产模型请求不携带该字段。依次运行对应 `validate_offline.py`、需要时运行三轮 `python evals/promptfoo/run_formal.py --rounds 3`、doctor 合成探针，最后做小范围真机观察。三轮正式评估结果只留在 `data/evals/`；不得降低硬断言或 rubric 分母。
 
 若要复盘真实语料，只能由用户明确在本机使用 `export_reference_qa.py --include-real` 导出到忽略的 `data/evals/reference-qa/`，先用 `diagnose_local.py --include-real ... --dry-run` 检查，再决定是否进行本机非门槛诊断。原始导出、诊断配置和模型回答不得提交或上传；只有经过脱敏、虚构化和人工审核的独立合成案例，才可考虑进入长期黄金集。
 

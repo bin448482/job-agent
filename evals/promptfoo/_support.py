@@ -54,7 +54,8 @@ def install_promptfoo() -> Path:
     if package_entry.is_file():
         return package_entry
     command = [
-        "npm", "install", "--prefix", str(HERE), "--no-audit", "--no-fund",
+        "npm.cmd" if os.name == "nt" else "npm",
+        "install", "--prefix", str(HERE), "--no-audit", "--no-fund",
         "promptfoo@" + PROMPTFOO_VERSION,
     ]
     completed = subprocess.run(command, cwd=HERE, capture_output=True, text=True, check=False)

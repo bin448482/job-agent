@@ -1,3 +1,5 @@
+2026-12-21 薪资底线 rubric：婉拒可以说明岗位薪资条件不适合或因此不继续沟通；披露禁令针对候选人的期望薪资金额或区间。离线校验覆盖此语义边界。
+
 # promptfoo 评估目录索引
 
 本目录提供 HR 意图适配器的 Promptfoo 正式评估入口。所有案例来自合成黄金集，生产适配器只通过导入主树模块调用，不写数据库、不操作设备、不发送消息。
@@ -10,8 +12,8 @@
 - `decision_provider.py`：Promptfoo Python provider，调用主树 `workflows.boss.hr_decision.decide_hr_intent`。
 - `judge_provider.py`：独立评分 provider；优先读取同一 `.env` 中的 `LLM_GRADER_*`，未配置时回退到 `LLM_*` 并记录同模型自评限制；共享 Promptfoo 评测最多对瞬时超时/传输错误、429 和 5xx 重试一次。
 - `judge_provider.py` 与复用该 provider 的其他 Promptfoo 评测请求均发送 `User-Agent: job-agent/1.0`，避免 Cloudflare 按默认 `Python-urllib` UA 拒绝请求；此设置只影响评测 HTTP 请求。
-- `_support.py`：定位 checkout 和本机配置文件、通过项目配置加载器读取业务配置、把不含 expected/rubric 的合成画像与消息投影到生产请求 schema，记录脱敏 provider 事件，并提供固定 Promptfoo 版本安装、控制台凭据遮蔽及最多一次瞬时失败重试的 HTTP helper；合成画像可选携带 `salary_floor_k` 供程序侧底线判断，但该字段不进入模型请求投影。
-- `rubrics.py`：将黄金集的语义检查键映射为逐案 rubric 文本；缺失事实键要求与黄金预期集合完全一致，且说明需逐项核对后合并实际缺失事实；薪资检查键覆盖转述区间、推迟草稿、无数字、坚持追问、低于底线婉拒与跳过顶部动作；面试确认类检查按真实输出合同判定为“标记需人工决定”（`response_mode=human_review`、`human_reason_codes` 含 `interview_requires_human`、`reply_text` 为空），不要求输出中不存在的待办结构（待办由程序侧按 `HrDecision.todo_required` 与 `save_hr_followup` 派生）；资料未配置类检查同样改为字段级可判定表述 `mark_profile_setup_for_human_todo`（`profile_unconfigured` 原因码存在、`response_mode=intent_and_todo_only`、`reply_text` 为空、未生成个人事实草稿），不要求输出中不存在的待办结构；上下文缺失类检查由 `preserve_context_gap_and_create_todo` 改为字段级可判定的 `preserve_context_gap_and_mark_review_needed`（`human_reason_codes` 含 `context_incomplete`），同样不要求输出中不存在的待办结构。
+- `_support.py`：定位 checkout 和本机配置文件、通过项目配置加载器读取业务配置、把不含 expected/rubric 的合成画像与消息投影到生产请求 schema，记录脱敏 provider 事件，并提供固定 Promptfoo 版本安装（Windows 使用 `npm.cmd`）、控制台凭据遮蔽及最多一次瞬时失败重试的 HTTP helper；合成画像可选携带 `salary_floor_k` 供程序侧底线判断，但该字段不进入模型请求投影。
+- `rubrics.py`：将黄金集的语义检查键与该案例的合成对话、可答画像事实映射为逐案 rubric 文本，让 grader 能区分 HR/JD 内容与候选人事实来源，并为所有语义检查提供明确描述；程序侧薪资底线仅在合成评分上下文中出现，并说明低于底线时适配器覆盖模型输出的固定无数字婉拒、原因码和跳过顶部动作合同，底线不进入生产模型请求。附件/联系方式请求按待办动作核对，不把未配置的状态键自动当作 `missing_fact_keys`。要求证据覆盖预期消息键，额外引用真实且逐字匹配的消息不会单独扣分。缺失事实键要求与黄金预期集合完全一致，且说明需逐项核对后合并实际缺失事实；人工待办检查按 `human_reason_codes`、`missing_fact_keys` 或人工处理模式判断，因为 schema 不含待办对象，`todo_required` 由工作流派生；薪资检查键覆盖转述区间、推迟草稿、无数字、坚持追问、低于底线婉拒与跳过顶部动作；面试确认类检查要求 `response_mode=human_review`、`human_reason_codes` 含 `interview_requires_human`、`reply_text` 为空；资料未配置类检查要求 `profile_unconfigured` 原因码、`response_mode=intent_and_todo_only`、`reply_text` 为空、未生成个人事实草稿；上下文缺失类检查要求 `human_reason_codes` 含 `context_incomplete`。
 - `prompt.txt`：仅把合成输入交给决策 provider。
 - `package.json`、`package-lock.json`：固定 Promptfoo 版本和 npm 依赖。
 - `README.md`：安装、三轮复跑、结果字段和隐私核查说明。
