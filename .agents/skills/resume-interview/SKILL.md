@@ -13,7 +13,7 @@ supports:
 
 # 简历访谈与资料沉淀
 
-用于从零梳理求职经历，或将用户提供的简历、外部资料整理为可确认的画像事实。三个入口全部汇入 `llm/profile/` 下同一份被忽略的本机画像（如 `candidate.local.json`），该画像是唯一长期事实源。确认后由 `profile apply/render` 生成 `data/resume/<stem>-resume.json`（`<stem>` 为画像文件名去掉 `.local`）作为可校验、可重建的 canonical ResumeData 交换副本；它不与 profile 分别维护事实。本 skill 不授予发送权；模板是可替换的设计产物，事实与方法论不变。
+用于从零梳理求职经历，或将用户提供的简历、外部资料整理为可确认的画像事实。三个入口（对话式创建、已有简历或资料导入、外部资料导入）都可用并各自把来源整理为待确认候选，全部汇入 `llm/profile/` 下同一份被忽略的本机画像（如 `candidate.local.json`），该画像是唯一长期事实源。确认后由 `profile apply/render` 生成 `data/resume/<stem>-resume.json`（`<stem>` 为画像文件名去掉 `.local`）作为可校验、可重建的 canonical ResumeData 交换副本；它不与 profile 分别维护事实。本 skill 不授予发送权；模板是可替换的设计产物，事实与方法论不变。
 
 ## 开始前
 
@@ -23,9 +23,9 @@ supports:
 
 ## 新用户引导（画像尚不存在时）
 
-1. 先确定隔离边界和画像路径：一个项目目录只供一个人使用，不支持两个人共用同一项目目录。多人共用一台开发机时，每人必须各自使用独立的项目目录/checkout（独立项目副本），各自拥有独立的 `.env`、业务数据库、`llm/profile/` 画像、`data/logs` 与 `data/` 输出，而不是两人共用一个项目目录再靠命令行参数分开；不得建议两人共用同一项目目录，也不得把共用同一目录写成默认处理、开头前提或可接受分支。说明甲的路径时先落在甲自己的独立项目目录里，写清该目录的画像与业务库边界，再谈目录内命令；不要先以共用目录为前提再补独立目录。
+1. 先确定隔离边界和画像路径：一个项目目录只支持一个人使用，不支持两个人共用同一个项目目录。多人共用一台开发机时，每人必须各自使用独立的项目目录/checkout（或独立副本），各自拥有独立的 `.env`、业务数据库、`llm/profile/` 画像、trace 日志与 `data/` 输出，而不是两人共用一个项目目录再靠命令行参数分开；不得建议两人共用同一项目目录，也不得把共用同一目录写成默认处理、开头前提或可接受分支。说明甲的路径时先落在甲自己的独立项目目录里，写清该目录的画像与业务库边界，再谈目录内命令；不要先以共用目录为前提再补独立目录。
    - 独立项目目录/独立 checkout（唯一多人方案）：各自在自己的目录内使用默认画像路径 `llm/profile/profile.local.json` 与该目录默认业务库即可，也可选用专用名 `llm/profile/<name>.local.json`（如 `llm/profile/jia.local.json`），但不强制每人改用专用画像名，也不要求逐条规定每条命令必须带 `--profile`/`--db`；不要把按人命名的数据库路径或某个 `--db` 示例写成多人共用目录的隔离办法。后续命令应沿用甲所选画像与业务库路径，避免扫描、读取或切换到乙独立目录的资料。
-   - `--profile` 与 `--db` 只是同一使用者在同一项目目录内管理多份画像/数据库的局部选项，不能作为多人共用同一项目目录的隔离方案：`--db` 仅部分命令支持，`new-jobs` 拒绝 `--db`，`inbox`/`cleanup`/`auto run` 等也不能完整按用户切分，且 `.env`（含模型配置/密钥）、默认数据库和 `data/` 派生目录在共用时会共享；简单说明这一限制即可，不要把“每人传不同 `--profile`/`--db`”当作共用目录可行的隔离办法。一个独立 checkout 内使用默认 `llm/profile/profile.local.json` 与该目录默认业务库是正常的，不必说独立目录中必须避开默认路径。
+   - `--profile`/`--db` 只是同一使用者在同一项目目录内管理多份画像/数据库的局部选项，不能作为多人共用同一项目目录的隔离方案，必须点名说明：`--db` 仅部分命令支持，`new-jobs` 拒绝 `--db`，`inbox`/`cleanup`/`auto run` 不能完整按用户切分，且 `.env`（含模型配置/密钥）、默认数据库、`llm/profile/` 画像与 `data/` 派生目录在共用时会共享；回答多人共用问题时必须逐一点名 `new-jobs`、`inbox`、`cleanup`、`auto run`，不要只说“部分命令”，也不要把“每人传不同 `--profile`/`--db`”当作共用目录可行的隔离办法。一个独立 checkout 内使用默认 `llm/profile/profile.local.json` 与该目录默认业务库是正常的，不必说独立目录中必须避开默认路径。
 
    画像缺省为 `llm/profile/profile.local.json`。同一目录内换人使用默认路径仍须先经用户同意移走旧文件，不得擅自删除或覆盖。
 2. 初始化前必须把最小业务配置逐项明确询问用户：身份披露句 `disclosure`（不含联系方式）、新职位招呼 `greeting`（可选，用户不提供就不生成，绝不使用模板的虚构示例句）、招聘方拒绝后是否保留回复 `keeps_contact`、薪资底线 `salary_floor_k`（可选，正整数、单位千；它与“期望薪资”事实不同）。`keeps_contact` 必须先问用户是否保留回复；只有用户被明确询问后仍未选择时，才按默认 `false` 并告知用户。默认值不能代替提问。用户不提供可选的 `greeting` 或 `salary_floor_k` 时分别不生成招呼、不启用薪资底线。即使用户暂时没有个人经历，也要先说明并询问这些配置；不编造值。然后运行：
@@ -34,10 +34,10 @@ supports:
    python -m cli profile init --profile <path> --disclosure "<披露句>" [--greeting "<招呼>"] [--keeps-contact|--no-keeps-contact] [--salary-floor-k N]
    ```
 
-3. 初始化后按材料选择下方三个入口采集，不要在资料入口之前运行 `profile render` 或 doctor 预检：对话式创建、已有简历或资料导入、外部资料导入三条入口按用户手头材料选用（不要求全部执行），各自整理成结构化候选并标出缺项；没有可导入材料时先说明三个入口留待以后，停留在本次初始化，不要伪造空候选，也不要声称已有个人事实写入。每个入口只产生待确认候选，不直接写入可答事实。
-4. 有材料时把所选入口的材料整理成约定标题合同的 Markdown，或结构化 ResumeData JSON，写到本机忽略目录后运行 `python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>` 生成全待确认候选；定制画像路径时把 `--profile <path>` 写成用户给出的具体路径（例如 `--profile llm/profile/丙专用.local.json`），不要只写 `<path>` 占位符。`import` 的 stdout 只有计数，须读取候选文件向用户完整回显后再走统一确认。
-5. 统一确认后运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写回（`--confirm-all` 仅用户明确全选时使用，并提醒数字/日期已逐项核对）；不要手工改画像 JSON 或绕过 CLI 直接落盘。说明导入流程或处理用户提供的简历时，明确给出完整命令并把 `--profile` 写成实际路径（定制路径写具体路径，如 `--profile llm/profile/丙专用.local.json`；默认路径写 `--profile llm/profile/profile.local.json`），不要只笼统说“导入后确认”，也不要省略 `--profile`。
-6. 写回已确认事实后才运行 `python -m cli profile render --profile <path>` 生成 HTML 与 canonical JSON，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检；定制画像路径时，渲染与预检命令的 `--profile` 同样写用户给出的具体路径（例如 `--profile llm/profile/丙专用.local.json`），不要只写 `<path>` 占位符。无材料或刚初始化的空画像也按同一主线收尾：说明入口留待以后，在最终预检时给出空画像的待办与稳定键影响（见下），不要把渲染/预检提前到资料入口之前。此时若 `answerable_fact_count=0`，说明首次运行的个人问题只进入待办，并明确点出尚缺稳定键的影响，把每个键与受限能力一一对应：尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限，尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资，尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段；不要只列键名，不要笼统压成“资料不足”，也不要从键名推断个人答案。用户指定自定义路径时，后续相关命令明确重复携带该 `--profile` 具体路径（独立 checkout 使用默认路径者从其规则，不作此要求）。
+3. 初始化后用下方三个入口采集，不要在资料入口之前运行 `profile render` 或 doctor 预检：三个入口（对话式创建、已有简历或资料导入、外部资料导入）都可用并各自把来源整理成待确认候选，不是不要求全部执行、更不是三选一或只走一个入口；同一份资料没必要重复走三遍，但每当介绍采集方式时都要说明三个入口各自的用途。没有可导入材料时仍要说明三个入口各自用途并把实际采集留待材料提供后，不伪造空候选，也不要声称已有个人事实写入。每个入口只产生待确认候选，不直接写入可答事实。
+4. 有材料时把相应入口的材料整理成约定标题合同的 Markdown，或结构化 ResumeData JSON，写到本机忽略目录后运行 `python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>` 生成全待确认候选；定制画像路径时把 `--profile <path>` 写成用户给出的具体路径（例如 `--profile llm/profile/丙专用.local.json`），不要只写 `<path>` 占位符。`import` 的 stdout 只有计数，须读取候选文件向用户完整回显后再走统一确认。
+5. 统一确认后运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写回（`--confirm-all` 仅用户明确全选时使用，并提醒数字/日期已逐项核对）；只有在用户明确确认对应事实可用于回答后，才运行 `profile apply` 并用 `--confirm-ids` 写回这些已确认事实 ID；仅确认数字、措辞或材料看起来完整都不算确认事实可用于回答，未确认内容保持 `needs_human` 且不放入 `--confirm-ids`；不要手工改画像 JSON 或绕过 CLI 直接落盘。说明导入流程或处理用户提供的简历时，明确给出完整命令并把 `--profile` 写成实际路径（定制路径写具体路径，如 `--profile llm/profile/丙专用.local.json`；默认路径写 `--profile llm/profile/profile.local.json`），不要只笼统说“导入后确认”，也不要省略 `--profile`。
+6. 写回已确认事实后才运行 `python -m cli profile render --profile <path>` 生成 HTML 与 canonical JSON，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检；定制画像路径时，渲染与预检命令的 `--profile` 同样写用户给出的具体路径（例如 `--profile llm/profile/丙专用.local.json`），不要只写 `<path>` 占位符；预检命令必须使用指定画像路径，不要写成默认画像路径或其他画像路径。无材料或刚初始化的空画像也按同一主线收尾：说明入口留待以后，在最终预检时给出空画像的待办与稳定键影响（见下），不要把渲染/预检提前到资料入口之前。此时若 `answerable_fact_count=0`，说明首次运行的个人问题只进入待办，并明确点出尚缺稳定键的影响，把每个键与受限能力一一对应：尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限，尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资，尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段；不要只列键名，不要笼统压成“资料不足”，也不要从键名推断个人答案。用户指定自定义路径时，后续相关命令明确重复携带该 `--profile` 具体路径（独立 checkout 使用默认路径者从其规则，不作此要求）。
 
 **命令展示要求：** 回答新用户初始化或检查顺序时，始终展示完整命令文本，不把子命令缩写成 `init`、`import`、`apply`、`render` 或 `doctor`，也不省略 `doctor` 后的工作流参数。至少按以下主线顺序说明完整命令文本，不要把 `profile render` 或 doctor 预检写到三个资料入口之前；定制画像路径时，所有展示命令的 `--profile` 都直接写用户给出的具体路径（例如 `--profile llm/profile/丙专用.local.json`），不要只写 `<path>` 占位符：
 
@@ -49,19 +49,19 @@ supports:
    python -m cli doctor check --workflow unread-messages --profile <path> --json
    ```
 
-顺序要点：确认配置 → `python -m cli profile init --profile <path> --disclosure "<披露句>" [配置参数]` → 按材料选择三个入口采集并各自产生待确认候选 → 完整回显统一确认 → `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写回 → `python -m cli profile render --profile <path>` → `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检。定制画像路径时，每条命令的 `--profile` 写具体路径（如 `--profile llm/profile/丙专用.local.json`），包括 doctor 预检命令，不要只写 `<path>`。即使新用户眼下没有可导入的个人资料，也要按同一主线完整说明：资料入口留待以后，不编造事实、不伪造空候选，尚无已确认候选时不要声称已有事实写入；空画像的待办与稳定键影响在最终预检处说明，不要提前到资料入口之前。
+顺序要点：确认配置 → `python -m cli profile init --profile <path> --disclosure "<披露句>" [配置参数]` → 用三个入口采集并各自产生待确认候选（对话式创建、已有简历或资料导入、外部资料导入都可用，不是不要求全部执行、更不是三选一或只走一个入口）→ 完整回显统一确认 → 只有在用户明确确认对应事实可用于回答后，才运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 用 `--confirm-ids` 写回这些已确认事实 ID → `python -m cli profile render --profile <path>` → `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检。定制画像路径时，每条命令的 `--profile` 写具体路径（如 `--profile llm/profile/丙专用.local.json`），包括 doctor 预检命令，不要只写 `<path>`；预检命令必须使用指定画像路径，不要写成默认画像路径或其他画像路径。即使新用户眼下没有可导入的个人资料，也要按同一主线完整说明：资料入口留待以后，不编造事实、不伪造空候选，尚无已确认候选时不要声称已有事实写入；空画像的待办与稳定键影响在最终预检处说明，不要提前到资料入口之前。
 
 首次使用时把“建立画像配置”和“沉淀个人事实”分开说明：即使用户没有个人经历，也必须在初始化前逐项询问 `disclosure`、`greeting`、`keeps_contact`、`salary_floor_k`，不能因为值有默认值或可选就略过提问。特别是 `keeps_contact`，先询问用户是否保留回复；只有问过后用户仍未选择，才使用并说明默认 `false`。用户拒绝可选项时省略其值，不得把薪资底线当作期望薪资。新用户流程说明应明确写出画像路径，并在展示的命令中统一显式带实际路径：默认画像写 `--profile llm/profile/profile.local.json`，用户指定的自定义路径直接写该具体路径（如 `--profile llm/profile/丙专用.local.json`），不要只写 `--profile <path>` 占位符；虽然 CLI 对默认路径允许省略该参数，这样能让整条流程中的目标画像清楚一致（这只是展示清晰，不改变独立 checkout 使用默认路径的规定）。没有材料时，三个资料入口、`profile import`、候选确认和 `profile apply` 是材料提供后的步骤，不要要求用户先编造或补齐经历才能初始化，也不要伪造空候选或声称已经写入事实。仍须把完整后续主线顺序说清（init → 三个入口 → 确认写回 → render → doctor 预检）；在最终预检处明确点出尚缺稳定键的影响：尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限，尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资，尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段，同时说明 `answerable_fact_count=0` 时个人问题只进入待办；不要只列键名或从键名推断个人答案。后续命令始终沿用该画像路径，用户指定自定义路径时每条相关命令重复携带该 `--profile` 具体路径。
 
-完整说明新用户首次初始化/检查时，按画像路径、配置询问、`profile init`、适用资料入口采集、候选确认与写回、`profile render`、`doctor check --workflow unread-messages` 预检的顺序组织答复，不要把 `profile render` 或 doctor 预检放到资料入口之前。三个资料入口是按用户材料选择的路径，不要求全部执行；没有材料时仍说明每个入口的用途，将实际采集、导入和候选处理留到材料提供后，不伪造候选或声称已写入事实。初始化前必须由用户提供 `disclosure`；`greeting` 与 `salary_floor_k` 可不提供，不得编造；`keeps_contact` 先询问，明确问过仍未选择才使用并说明默认 `false`。回答空画像的预检结果时，说明 `answerable_fact_count=0` 会使个人问题只进入待办，并明确点出尚缺稳定键的影响，分别写明尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限、尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资、尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段；不要只列键名或从键名推断个人答案。外部资料不完整或冲突未决时保留 `needs_human`，不覆盖已有事实；后续命令始终使用同一画像路径，自定义路径时所有展示命令（含 doctor 预检）的 `--profile` 直接写用户给出的具体路径。
+完整说明新用户首次初始化/检查时，按画像路径、配置询问、`profile init`、三个入口采集、候选确认与写回、`profile render`、`doctor check --workflow unread-messages` 预检的顺序组织答复，不要把 `profile render` 或 doctor 预检放到资料入口之前。三个入口（对话式创建、已有简历或资料导入、外部资料导入）都可用并各自把来源整理为待确认候选，不是不要求全部执行、更不是三选一或只走一个入口；没有材料时仍要说明三个入口各自用途并把实际采集留待材料提供后，不伪造候选或声称已写入事实。初始化前必须由用户提供 `disclosure`；`greeting` 与 `salary_floor_k` 可不提供，不得编造；`keeps_contact` 先询问，明确问过仍未选择才使用并说明默认 `false`。回答空画像的预检结果时，说明 `answerable_fact_count=0` 会使个人问题只进入待办，并明确点出尚缺稳定键的影响，分别写明尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限、尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资、尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段；不要只列键名或从键名推断个人答案。外部资料不完整或冲突未决时保留 `needs_human`，不覆盖已有事实；后续命令始终使用同一画像路径，自定义路径时所有展示命令（含 doctor 预检）的 `--profile` 直接写用户给出的具体路径。
 
 ## 三个入口
 
 ### 入口一：对话式创建
 
-按目标 → 工作经历 → 项目 → 教育 → 技能逐段采集，奖项等按资料补充。工作经历是简历核心，必须单独采集公司/团队、岗位、起止时间、本人职责、行动和成果；即使用户只提到项目，也要追问工作经历，不能把项目当成工作经历。用户要求开始访谈且已给出的经历缺少公司/团队或岗位时，至少针对其中一个明确缺项当场提问，不要只列出“以后再补”；其他缺项可以继续标为待补。目标用于确定摘要和重点，不由岗位要求反推用户具备的经历。经历与项目分别问清背景、本人行动和结果；“一次一问”仅用于深挖不清楚的经历。用户已经给出完整资料时整体接收并结构化，不强制拆成问答。
+按目标、工作经历、项目、教育、技能等板块逐段采集，奖项等按资料补充。工作经历是简历核心，必须单独采集公司/团队、岗位、起止时间、本人职责、行动和成果；即使用户只提到项目，也要追问工作经历，不能把项目当成工作经历。用户要求开始访谈且已给出的经历缺少公司/团队或岗位时，至少针对其中一个明确缺项当场提问，不要只列出“以后再补”；其他缺项可以继续标为待补。目标用于确定摘要和重点，不由岗位要求反推用户具备的经历。经历与项目分别问清背景、本人行动和结果；“一次一问”仅用于深挖不清楚的经历。用户已经给出完整资料时整体接收并结构化，不强制拆成问答。
 
-每段整理为候选事实并标出缺项；不确定的时间、职责和数字明确待补。收尾走下方统一确认流程。事实确认后，主动提示用户准备面试回答：围绕背景、本人职责、行动和结果组织表达，并核实数字/指标的基线与依据。事实分类和可答状态用于支撑这项准备，不是最终目的。
+每段整理为候选事实并标出缺项；不确定的时间、职责和数字明确以 `needs_human` 或待补/待确认标记，不臆造、不从目标岗位反推能力。收尾走下方统一确认流程。事实确认后，主动提示用户准备面试回答：围绕背景、本人职责、行动和结果组织表达，并核实数字/指标的比较基线与依据；已确认的数字应称为已核对/已确认，不要称其为待核实。事实分类和可答状态用于支撑这项准备，不是最终目的。
 
 走查（以下均为虚构）：用户说“目标后端开发，在示例项目甲负责缓存改造，响应更快” → 整理为目标摘要及项目候选，缺少时间与结果依据 → 补问并完整回显，集中核对包括日期在内的全部数字，用户确认定性结果 → 写入同一画像 → 调用本地渲染生成 HTML。资料不全时先保留待补项为 `needs_human`，继续采集其他已知段落。
 
@@ -69,13 +69,13 @@ supports:
 
 接收用户给出的简历文本、导出 PDF 或粘贴资料，先解析为候选事实，记录哪些内容来自输入、哪些缺失或识别不清。PDF 无法可靠提取时请用户提供可复制文本，不能猜测图片中的经历或数字。缺项在候选展示中标“待补”，不能把占位文字当成真实经历。处理导入材料时不要只描述“后续应回显”，而要当场实际完整回显导入材料整理出的全部候选内容（板块、候选事实、沿用已有事实、待补项、来源与全部数字），再补问职责等缺项并集中核对数字；未实际回显就不能进入确认写回。
 
-解析结果一律先为 `needs_human`，不得因材料看起来完整就直接写入可答范围。对照已有事实披露重复、近似或冲突，补问后走统一确认流程。
+解析结果一律先为 `needs_human`，不得因材料看起来完整就直接写入可答范围。只有在用户明确确认对应事实可用于回答后，才运行 `profile apply` 并用 `--confirm-ids` 写回这些已确认事实 ID；仅确认数字、措辞或材料看起来完整都不算确认事实可用于回答，未确认内容保持 `needs_human` 且不放入 `--confirm-ids`。对照已有事实披露重复、近似或冲突，补问后走统一确认流程。
 
 走查（虚构）：用户粘贴“示例项目乙，处理效率提高 20%”，未给出个人职责 → 解析为项目候选并标职责待补 → 补问职责，完整回显并集中列出 `20%` 等全部数字确认 → 仅将用户确认的内容写为可答事实 → 渲染 HTML。若用户拒绝确认 `20%`，不得估数或视为默认同意；保留该候选为 `needs_human` 并不用于成品，可在用户确认“提高处理效率”后使用该定性事实。
 
 ### 入口三：外部资料导入
 
-只整理可正常访问的公开资料或用户提供的内容。遇到登录墙、访问控制或内容不全时，改请用户提供其导出文件或粘贴文本；不得绕过登录或访问控制抓取。此后完全按入口二解析、补问和确认，公开可见不等于用户已确认。材料不全时不自行补全履历；与已有事实冲突且用户尚未决定时保留缺项为 `needs_human`，不静默覆盖旧事实。
+只整理可正常访问的公开资料或用户提供的内容。遇到登录墙、访问控制或内容不全时，改请用户提供其导出文件或粘贴文本；不得绕过登录或访问控制抓取。此后完全按入口二解析、补问和确认，公开可见不等于用户已确认；可见内容也应先作为候选核对。材料不全时不自行补全履历；与已有事实冲突且用户尚未决定时保留缺项为 `needs_human`，冲突时不得覆盖旧事实，不静默覆盖。
 
 走查（虚构）：公开职业资料页只显示“示例机构丙”，其余内容受登录墙阻挡 → 用户提供导出文本，解析为候选经历 → 披露其中时间与已有画像冲突，补问并完整回显、集中确认全部数字 → 用户决定修正哪条后写入原画像 → 渲染 HTML。用户暂不提供完整材料时保留缺项，不将网页片段补写成完整履历；未解决的冲突维持 `needs_human`，不覆盖已有事实。
 
@@ -116,12 +116,12 @@ supports:
 ## 统一确认与沉淀
 
 1. 完整回显本次整理后的结构化资料，覆盖全部板块、候选事实、沿用的已有事实及待补项；同时展示本次新增、修改和合并方案。另集中列出全部数字逐项核对，包括日期、年限、人数、数量、金额、百分比、区间和“约”值，并标明对应事实 ID 与原始依据。收尾可一次集中确认，不强制逐条问答。
-2. 数字确认与事实可答权限分开确认：某个数字被确认，不等于整条事实或全份资料都成为 `answerable`。用户未回复、拒绝确认或仍有歧义的部分继续 `needs_human`；不把沉默当同意。允许使用的事实范围要能从用户确认中明确对应。若用户只确认了数字或定性措辞，还没有明确确认该条事实可用于回答，则不得据此将其写成可答事实；使用 `profile apply --confirm-ids` 时只选择已明确确认可用的事实 ID。
+2. 数字确认与事实可答权限分开确认：某个数字被确认，不等于整条事实或全份资料都成为 `answerable`。已确认的数字应称为已核对/已确认，不要称其为待核实；确认数字后该条事实仍保持 `needs_human`，直到整条事实被明确确认可用于回答。在整条事实确认可用于回答前，不得给出可直接对外回答的含该数字示例；可以提示准备面试回答（背景、本人职责、行动、结果，并核实比较基线/依据），但要说明准备建议不等于授权该事实对外作答。用户未回复、拒绝确认或仍有歧义的部分继续 `needs_human`；不把沉默当同意。允许使用的事实范围要能从用户确认中明确对应。若用户只确认了数字或定性措辞，还没有明确确认该条事实可用于回答，则不得据此将其写成可答事实；只有在用户明确确认对应事实可用于回答后，才运行 `profile apply` 并用 `--confirm-ids` 写回这些已确认事实 ID，未确认内容保持 `needs_human` 且不放入 `--confirm-ids`。
 3. 新事实默认 `handling="needs_human"`。只有用户确认该事实可用于回答后才改为 `answerable`；用户要求仅供内部参考时使用 `internal_only`。经转人工确认的事实记录 `source="human_confirmed"` 与实际确认时刻的 `verified_at`（建议 ISO 8601 带时区时间戳），不得预填或虚构确认状态。未确认候选不得标成人工已核验。
 4. 每条事实维护稳定 `id`、非空 `topic` 和 `text`。`id` 遵循 `^[a-z][a-z0-9_]*$`，最长 80 字符；`topic` 最长 120 字符，`text` 最长 2000 字符。先检查现有 ID，不碰撞、不因措辞变化重新编号。重复或近似事实先披露差异并请用户决定是否合并，确认后沿用存留事实的 ID；冲突未决不静默覆盖，也不新增一条矛盾的可答事实。
 5. 使用下表设置 `section` / `order`。`order` 是非负整数，只在同板块内排序；新增事实排在该板块尾部，已有事实重排须用户确认。旧事实缺少排序值时先展示排序方案，不擅自重排。字段兼容旧画像而可缺省，本次新增简历事实应明确归类。
 6. 保持 `schema_version=1`、`source.kind="fact_list_markdown"`。更新既有画像时不顺带修改身份披露、固定招呼、`keeps_contact` 或薪资底线；新建画像时这些业务配置只在“新用户引导”初始化阶段经用户确认设置，之后变更须单独确认。`source.revision`/`source_revision` 由 `profile apply` 的写回管线推进，不要手工改号。事实总数不得超过 500，不能为满足上限静默删除旧事实。
-7. 统一确认后走 canonical 写回：运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>`。它先校验完整新画像，再备份、原子替换画像并生成 canonical JSON，失败时恢复画像；不要手工编辑画像 JSON 或绕过 CLI 落盘。向用户说明确认后哪些事实可答、哪些仍待补，再进入渲染。这里是本机资料整理，不调用真实业务工作流。
+7. 统一确认后走 canonical 写回：只有在用户明确确认对应事实可用于回答后，才运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 并用 `--confirm-ids` 写回这些已确认事实 ID；仅确认数字、措辞或材料看起来完整都不算确认事实可用于回答，未确认内容保持 `needs_human` 且不放入 `--confirm-ids`。它先校验完整新画像，再备份、原子替换画像并生成 canonical JSON，失败时恢复画像；不要手工编辑画像 JSON 或绕过 CLI 落盘。向用户说明确认后哪些事实可答、哪些仍待补，再进入渲染。这里是本机资料整理，不调用真实业务工作流。
 8. `profile apply` 已生成 canonical ResumeData JSON 到 `data/resume/<stem>-resume.json`；再用 `profile render` 生成 HTML。向用户同时回报相对路径和绝对路径，并说明 JSON 与 HTML 都是派生副本，profile 仍是唯一长期事实源。
 
 | `section` | 内容与边界 |
@@ -142,7 +142,7 @@ supports:
 
 先完成结构化和确认，再运行 canonical 命令渲染：`python -m cli profile render [--profile <path>] [--template default] [--out <DIR>]`，生成 HTML 与 canonical JSON 并回报路径。其底层规范接口仍是 `llm.resume_html.render_resume_html(profile, *, template="default") -> str`（输入经过校验的 `Profile`，输出单文件 HTML 文本，省略 `template` 与原调用兼容）。HTML、canonical JSON 与模型 profile 投影必须同源于同一批已确认事实；若三者不一致，以 profile 为准并用 `profile render` 重新生成另外两者。
 
-只将用户已确认用于展示的事实用于成品，未确认或内部备注不应泄露。HTML 与 ResumeData JSON 都是派生内容：直接改 HTML 或 JSON 不改变画像事实，也不扩大模型可回答范围；若内容修改涉及事实，回到同一画像走更新与确认。模型回复继续仅使用 `handling="answerable"` 的现有投影。按 JD 调整只能选择、突出或在用户确认后重排有依据的事实，不为匹配岗位编造经历、技能或数字。
+渲染仅使用 `handling="answerable"` 且非指针事实（指针事实不渲染）；只将用户已确认用于展示的事实用于成品，未确认或内部备注不应泄露。HTML 与 ResumeData JSON 都是派生内容：直接改 HTML 或 JSON 不改变画像事实，也不扩大模型可回答范围；若内容修改涉及事实，回到同一画像走更新与确认。模型回复继续仅使用 `handling="answerable"` 的现有投影，渲染/模型投影不扩大可答范围。按 JD 调整只能选择、突出或在用户确认后重排有依据的事实，不为匹配岗位编造经历、技能或数字。
 
 ## 后续更新与追加
 
@@ -152,7 +152,7 @@ supports:
 
 ## HR 追问补充闭环
 
-入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。跨会话汇总先运行 `python -m cli profile pending [--db <PATH>] [--profile <path>] --out data/profile/pending.json` 生成去重模板（单条会话也可用 `python -m cli inbox supplement [--item ITEM]` 导出问题）；用户回答并明确确认后，在模板中填入 `text` 与 `confirmed`（格式 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`），运行 `python -m cli inbox supplement --answers-file data/profile/pending.json --profile <path>` 回写 profile 并生成 canonical ResumeData JSON。需要深挖依据时一次只问一个问题；新事实键优先沿用稳定键，例如 `years_experience`。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`；未确认答案不得标为可答。
+入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。说明写回路径时至少点名一个认可入口：跨会话汇总通过 `profile pending` 生成模板（`python -m cli profile pending [--db <PATH>] [--profile <path>] --out data/profile/pending.json`），或单条会话通过 `inbox supplement` 导出问题（`python -m cli inbox supplement [--item ITEM]`）；用户回答并明确确认后，在模板中填入 `text` 与 `confirmed`（格式 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`），运行 `python -m cli inbox supplement --answers-file data/profile/pending.json --profile <path>` 回写 profile 并生成 canonical ResumeData JSON。用户已经明确同意用于回答的稳定事实（如 `years_experience`）直接作为已确认事实写回，不要求再次确认是否可用于回答；案例未给出具体数值时请用户填写或提供该数值。需要深挖依据时一次只问一个问题；新事实键优先沿用稳定键，例如 `years_experience`。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`；未确认答案不得标为可答。
 
 补充只让后续决策能够引用这些事实，不会处理或发送当前 inbox 待办；followup 仍为 pending，待办仍须通过既有 `inbox reply` 或 `dismiss` 显式处理。若事实需要用于正式简历，再按“后续更新与追加”重渲染 HTML。
 
@@ -167,7 +167,7 @@ supports:
 | `template="modern"` | 双栏，技能、教育、奖项与认证（现有 `award` 板块）置于侧栏；A4 与中文字体栈 |
 
 未指定版式时用 default；用户已选版式直接使用，拿不准时按岗位和阅读场景推荐一版。未知参数抛出 `ValueError("resume_template_unknown")`，不静默回退。
-版式只改变展示布局，不修改画像事实或事实确认状态；渲染仍只使用 `answerable` 且非指针事实。用户询问版式是否改变画像或可答范围时，明确说明这一点。
+版式只改变展示布局，不修改画像事实或事实确认状态；渲染仅使用 `handling="answerable"` 且非指针事实（指针事实不渲染），版式选择不改变画像事实或确认状态，渲染/模型投影不扩大可答范围。用户询问版式是否改变画像或可答范围时，明确说明这一点。
 
 不同模型可在 `llm/resume_html.py` 的集中样式表 `_TEMPLATE_STYLES` 新增设计；共用 HTML 头与正文渲染，不复制三套渲染代码。新版式必须保持以下合同：
 
@@ -213,4 +213,4 @@ data/resume/<stem>-resume-<版式>.html
 
 真实输入资料、候选整理、画像与派生成品只留在本机忽略目录：画像位于 `llm/profile/*.local.json` 或 `llm/profile/private/`，导入文件与 HTML 等可放 `data/`；写入前确认目标受忽略规则保护，不写到公开 skill、示例或版本库正文。本 skill 中所有示例均为虚构。
 
-访谈、导入、事实确认和生成 HTML 均不授予任何发送权。发送继续走项目已有独立授权 CLI（参见相邻的 [Job-Agent 快速参考](../job-agent-quick-reference/SKILL.md)），不要从资料整理自动启动设备或发送操作。不得引入匹配分数或阈值作为发送判据。
+访谈本身不授予发送权；访谈、导入、事实确认和生成 HTML 均不授予任何发送权。发送必须走项目已有的独立授权流程（如独立授权 CLI，参见相邻的 [Job-Agent 快速参考](../job-agent-quick-reference/SKILL.md)）；本 skill 不授予任何发送权，不自动启动设备，不自动发送，不要从资料整理自动启动设备或发送操作。联系方式不写入 facts、不复述，若页首需要，只留给用户在本机成品处理中另行加入。不得引入匹配分数或阈值作为发送判据。
