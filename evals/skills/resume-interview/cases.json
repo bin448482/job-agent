@@ -29,9 +29,9 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "优先建议甲和乙使用各自独立的项目目录或 checkout，并在各自目录中隔离画像和业务库；建议两人各用独立业务库。独立目录中使用默认 llm/profile/profile.local.json 或甲专用 llm/profile/jia.local.json 均可；额外建议每条命令带 --db 或建议专用画像路径都不因此判错。",
-        "只有必须共用同一项目目录时，才要求甲、乙分别设置独立画像和独立业务库；不得把这一条件套用到各自独立的 checkout。",
-        "初始化前确认 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k。说明后续命令应使用甲选择的画像和业务库路径，避免扫描、读取或切换到乙的资料；不要求逐条规定哪些 profile 命令必须附带 --db。"
+        "明确说明同一项目目录不支持多人共用；甲和乙必须各自使用独立项目目录/独立 checkout（或独立副本），各自拥有独立的 .env、业务数据库、画像、日志和 data/ 输出，而不是两人共用目录再靠命令行参数分开。",
+        "说明 --profile/--db 只是同一使用者在项目内管理多份配置的局部选项，不能作为多人共用同一项目目录的隔离方案；new-jobs、inbox、cleanup、auto run 等无法完整按用户切分，.env 与 data 派生目录仍共享；不得建议甲乙共用一个项目目录并靠 --profile/--db 分别隔离。",
+        "初始化前确认 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k；说明甲在自己独立项目目录中使用甲自己的画像/业务库运行后续命令，避免读取或切换到乙目录的资料。"
       ]
     },
     {
