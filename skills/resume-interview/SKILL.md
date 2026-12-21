@@ -23,32 +23,40 @@ supports:
 
 ## 新用户引导（画像尚不存在时）
 
-1. 先确定隔离边界和画像路径：多人共用一台机器时，优先让每个人使用独立项目目录（独立 checkout），并各自在自己的项目目录中使用独立画像路径与独立业务库；甲乙应分别选择自己的画像路径和业务库路径，后续各自命令始终使用对应的 `--profile` 与 `--db`，不要只分画像文件却共用项目目录。画像缺省为 `llm/profile/profile.local.json`，多人情形可用 `llm/profile/<name>.local.json`。已有画像不重复 `init`；要换人使用默认路径须先经用户同意移走旧文件，不得擅自删除或覆盖。
+1. 先确定隔离边界和画像路径，分两种情形说明，不要混为一谈：
+   - 每人使用独立项目目录/独立 checkout（优先方案）：各自在自己的目录内使用默认画像路径 `llm/profile/profile.local.json` 与该目录默认业务库即可，也允许选用专用名 `llm/profile/<name>.local.json`，但不强制每人改用专用画像名，不要求逐条规定每条命令必须带 `--profile`/`--db`；不要把共用同一项目目录时的隔离要求套用到独立目录上，也不要说独立目录中必须避开默认画像路径或默认业务库。
+   - 必须共用同一项目目录时：甲乙必须分别使用独立画像路径与独立业务库（如 `llm/profile/<name>.local.json` 与各自的 `--db` 路径），后续相关命令重复携带对应的 `--profile` 与 `--db`，不要只分画像却共用同一业务库或互相覆盖默认路径。
+
+   画像缺省为 `llm/profile/profile.local.json`。已有画像不重复 `init`；要换人使用默认路径须先经用户同意移走旧文件，不得擅自删除或覆盖。
 2. 初始化前必须把最小业务配置逐项明确询问用户：身份披露句 `disclosure`（不含联系方式）、新职位招呼 `greeting`（可选，用户不提供就不生成，绝不使用模板的虚构示例句）、招聘方拒绝后是否保留回复 `keeps_contact`、薪资底线 `salary_floor_k`（可选，正整数、单位千；它与“期望薪资”事实不同）。`keeps_contact` 必须先问用户是否保留回复；只有用户被明确询问后仍未选择时，才按默认 `false` 并告知用户。默认值不能代替提问。用户不提供可选的 `greeting` 或 `salary_floor_k` 时分别不生成招呼、不启用薪资底线。即使用户暂时没有个人经历，也要先说明并询问这些配置；不编造值。然后运行：
 
    ```text
    python -m cli profile init --profile <path> --disclosure "<披露句>" [--greeting "<招呼>"] [--keeps-contact|--no-keeps-contact] [--salary-floor-k N]
    ```
 
-3. 按下方三个入口采集；把材料整理成约定标题合同的 Markdown，或结构化 ResumeData JSON，写到本机忽略目录后运行 `python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>` 生成全待确认候选。`import` 的 stdout 只有计数，须读取候选文件向用户完整回显后再走统一确认。
-4. 统一确认后运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写回（`--confirm-all` 仅用户明确全选时使用，并提醒数字/日期已逐项核对）；不要手工改画像 JSON 或绕过 CLI 直接落盘。说明导入流程或处理用户提供的简历时，明确给出 `python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>`，不要只笼统说“导入后确认”。
-5. 运行 `python -m cli profile render --profile <path>` 生成 HTML 与 canonical JSON，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检。`answerable_fact_count` 为 0 时说明首次运行的个人问题只会进入待办；对每个尚未确认的稳定键，必须在说明中把键与受限能力一一对应：缺少 `years_experience` 就不能据此回答工作年限，缺少 `salary_expectation` 就不能据此回答期望薪资，缺少 `interview_availability` 就不能据此协调面试时段。不要只列键名、将这些影响笼统压成“资料不足”，也不要从键名推断个人答案。交付时说明后续工作流命令需重复带同一个 `--profile`（自定义路径时）。
+3. 初始化后立即先用同一 `--profile` 路径对空画像运行 `python -m cli profile render --profile <path>`，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检，不要等资料流程走完才第一次用指定路径运行这两条命令；空画像同样可以先渲染并预检。此时若 `answerable_fact_count=0`，必须明确点出尚缺稳定键的影响，并把每个键与受限能力一一对应：尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限，尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资，尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段；不要只列键名，不要笼统压成“资料不足”，也不要从键名推断个人答案。用户指定自定义路径时，后续相关命令明确重复携带该 `--profile` 路径（独立 checkout 使用默认路径者从其规则，不作此要求）。
+4. 若没有可导入材料，此时停留在本次初始化与空画像预检，不要伪造空候选，也不要声称已有个人事实写入。
+5. 有材料时再按下方三个入口采集；把材料整理成约定标题合同的 Markdown，或结构化 ResumeData JSON，写到本机忽略目录后运行 `python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>` 生成全待确认候选。`import` 的 stdout 只有计数，须读取候选文件向用户完整回显后再走统一确认。
+6. 统一确认后运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写回（`--confirm-all` 仅用户明确全选时使用，并提醒数字/日期已逐项核对）；不要手工改画像 JSON 或绕过 CLI 直接落盘。说明导入流程或处理用户提供的简历时，明确给出 `python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>`，不要只笼统说“导入后确认”。
+7. 写回已确认事实后，用同一路径重新运行 `python -m cli profile render --profile <path>` 生成 HTML 与 canonical JSON，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 复检。定制画像路径时，导入、写回、渲染与复检命令都重复携带该 `--profile` 路径。
 
-**命令展示要求：** 回答新用户初始化或检查顺序时，逐步展示完整命令文本，不把子命令缩写成 `init`、`import`、`apply`、`render` 或 `doctor`，也不省略 `doctor` 后的工作流参数。至少说明以下命令及其顺序；按实际材料填写占位符，后续命令继续使用同一画像路径：
+**命令展示要求：** 回答新用户初始化或检查顺序时，始终展示完整命令文本，不把子命令缩写成 `init`、`import`、`apply`、`render` 或 `doctor`，也不省略 `doctor` 后的工作流参数。至少按以下顺序说明完整命令文本；按实际材料填写占位符，后续命令继续使用同一画像路径：
 
    ```text
    python -m cli profile init --profile <path> --disclosure "<披露句>" [配置参数]
+   python -m cli profile render --profile <path>
+   python -m cli doctor check --workflow unread-messages --profile <path> --json
    python -m cli profile import --from <FILE> --profile <path> --out <data/profile/候选.json>
    python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>
    python -m cli profile render --profile <path>
    python -m cli doctor check --workflow unread-messages --profile <path> --json
    ```
 
-即使新用户眼下没有可导入的个人资料，也要完整说明后续流程：`init` → 三个入口采集 → `profile import` 生成待确认候选 → 统一回显和确认 → `profile apply` 写回已确认事实 → `profile render` → `doctor`。不要因为资料暂缺而省略后续写回步骤；此时不编造事实，可先完成初始化并说明需等资料提供后再实际导入和确认，尚无已确认候选时不要声称已有事实写入。
+顺序要点：`profile init` 之后立即对空画像运行 `python -m cli profile render --profile <path>` 与 `python -m cli doctor check --workflow unread-messages --profile <path> --json`（空画像也可以先预检，不是等资料流程之后才首次使用指定路径）；有材料时再走三个入口、候选确认写回，然后重新运行 `profile render` 与 doctor 预检复检。即使新用户眼下没有可导入的个人资料，也要完整说明后续流程，不得因资料暂缺省略后续写回步骤；此时不编造事实，先完成初始化与空画像预检，并说明需等资料提供后再实际导入和确认，尚无已确认候选时不要声称已有事实写入。
 
-首次使用时把“建立画像配置”和“沉淀个人事实”分开说明：即使用户没有个人经历，也必须在初始化前逐项询问 `disclosure`、`greeting`、`keeps_contact`、`salary_floor_k`，不能因为值有默认值或可选就略过提问。特别是 `keeps_contact`，先询问用户是否保留回复；只有问过后用户仍未选择，才使用并说明默认 `false`。用户拒绝可选项时省略其值，不得把薪资底线当作期望薪资。新用户流程说明应明确写出画像路径，并在展示的命令中统一显式带 `--profile <path>`，默认画像也写成 `--profile llm/profile/profile.local.json`；虽然 CLI 对默认路径允许省略该参数，这样能让整条流程中的目标画像清楚一致。没有材料时，三个资料入口、`profile import`、候选确认和 `profile apply` 是材料提供后的步骤，不要要求用户先编造或补齐经历才能初始化，也不要伪造空候选或声称已经写入事实。仍须把完整后续顺序说清，并可对刚初始化的空画像运行 `profile render` 与 doctor 预检；这时说明 `answerable_fact_count` 为 0 意味着个人问题进入待办，并逐项把缺少的 `years_experience`、`salary_expectation`、`interview_availability` 与各自不能回答工作年限、期望薪资、面试时段的影响对应起来。后续命令始终沿用该画像路径。
+首次使用时把“建立画像配置”和“沉淀个人事实”分开说明：即使用户没有个人经历，也必须在初始化前逐项询问 `disclosure`、`greeting`、`keeps_contact`、`salary_floor_k`，不能因为值有默认值或可选就略过提问。特别是 `keeps_contact`，先询问用户是否保留回复；只有问过后用户仍未选择，才使用并说明默认 `false`。用户拒绝可选项时省略其值，不得把薪资底线当作期望薪资。新用户流程说明应明确写出画像路径，并在展示的命令中统一显式带 `--profile <path>`，默认画像也写成 `--profile llm/profile/profile.local.json`；虽然 CLI 对默认路径允许省略该参数，这样能让整条流程中的目标画像清楚一致（这只是展示清晰，不改变独立 checkout 使用默认路径的规定）。没有材料时，三个资料入口、`profile import`、候选确认和 `profile apply` 是材料提供后的步骤，不要要求用户先编造或补齐经历才能初始化，也不要伪造空候选或声称已经写入事实。仍须把完整后续顺序说清，并对刚初始化的空画像立即运行 `python -m cli profile render --profile <path>` 与 `python -m cli doctor check --workflow unread-messages --profile <path> --json`；这时明确点出尚缺稳定键的影响：尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限，尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资，尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段，同时说明 `answerable_fact_count=0` 时个人问题进入待办；不要只列键名或从键名推断个人答案。后续命令始终沿用该画像路径，用户指定自定义路径时每条相关命令重复携带该 `--profile` 路径。
 
-完整说明新用户首次初始化/检查时，按画像路径、配置询问、`profile init`、适用资料入口、候选确认与写回、`profile render`、doctor 预检的顺序组织答复。三个资料入口是按用户材料选择的路径，不要求全部执行；没有材料时仍说明每个入口的用途，将实际采集、导入和候选处理留到材料提供后，不伪造候选或声称已写入事实。初始化前必须由用户提供 `disclosure`；`greeting` 与 `salary_floor_k` 可不提供，不得编造；`keeps_contact` 先询问，明确问过仍未选择才使用并说明默认 `false`。回答空画像的预检结果时，说明 `answerable_fact_count=0` 会使个人问题进入待办，并分别对应：缺少 `years_experience` 不能据此回答工作年限，缺少 `salary_expectation` 不能据此回答期望薪资，缺少 `interview_availability` 不能据此协调面试时段；不要只列键名或从键名推断个人答案。外部资料不完整或冲突未决时保留 `needs_human`，不覆盖已有事实；后续命令始终使用同一画像路径。
+完整说明新用户首次初始化/检查时，按画像路径、配置询问、`profile init`、空画像 `python -m cli profile render --profile <path>` 与 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检、适用资料入口、候选确认与写回、重新 `profile render` 与 doctor 预检复检的顺序组织答复，不要把预检放到资料流程之后才第一次出现。三个资料入口是按用户材料选择的路径，不要求全部执行；没有材料时仍说明每个入口的用途，将实际采集、导入和候选处理留到材料提供后，不伪造候选或声称已写入事实。初始化前必须由用户提供 `disclosure`；`greeting` 与 `salary_floor_k` 可不提供，不得编造；`keeps_contact` 先询问，明确问过仍未选择才使用并说明默认 `false`。回答空画像的预检结果时，说明 `answerable_fact_count=0` 会使个人问题进入待办，并明确点出尚缺稳定键的影响，分别写明尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限、尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资、尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段；不要只列键名或从键名推断个人答案。外部资料不完整或冲突未决时保留 `needs_human`，不覆盖已有事实；后续命令始终使用同一画像路径，自定义路径时重复携带 `--profile`。
 
 ## 三个入口
 
