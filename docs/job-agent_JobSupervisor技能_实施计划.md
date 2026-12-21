@@ -64,7 +64,7 @@ python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profil
 ## 输入、输出与缓存
 
 - 读取已采集岗位数据库；筛选条件只限制本次分析，不创建数据库。
-- 画像默认是 `llm/profile/profile.local.json`，多人或多份画像必须用 `--profile` 指定同一路径。
+- 画像默认是 `llm/profile/profile.local.json`；同一个项目目录只支持一个人使用，多人共用一台开发机时必须各自独立的项目目录/checkout（或独立副本）和独立的 `.env`、业务数据库、`llm/profile/` 画像、trace 日志与 `data/` 输出。`--profile` 仅作为同一使用者多份画像的选项（同一使用者管理多份画像时用它指定并在后续命令中保持同一路径），不是多人共用目录的隔离方案；`--db` 同属同一使用者的局部选项，部分工作流不支持按用户切换数据，默认报告与缓存仍写项目级 `data/reports/` 等共享路径。
 - JD 抽取和画像标签映射分别缓存。`--refresh-extractions` 只刷新 JD 抽取；`--refresh-profile-map` 只刷新画像映射。
 - 相同画像内容与词表版本会复用画像映射缓存；画像更新后应刷新映射。
 - Markdown、HTML、摘要和缓存都写在被 `.gitignore` 忽略的 `data/` 路径，不提交真实岗位、公司或画像内容。

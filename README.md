@@ -124,6 +124,8 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 程序只读取仓库根目录的 `.env` 配置文件，不读取系统环境变量（比如把它们分开，避免两边改了互相打架）。`.env` 已被 git 忽略，别把真实密钥填进去提交。数据库和操作日志（trace）默认分别写入 `data/job_agent.sqlite3` 与 `data/logs/`。
 
+**单人单项目边界**：同一个项目目录只归一个人使用，`.env`、业务数据库、`llm/profile/` 画像、trace 日志和 `data/` 输出都是项目级单份；多人共用一台开发机时必须各自独立的项目目录/checkout（或独立副本）和独立 `.env`/数据库/画像/日志/`data/`，不要共用同一个项目目录后靠 `--profile`/`--db` 互换数据。`--profile`/`--db` 仅是同一使用者管理多份画像/数据库的局部选项，且部分工作流不支持这些覆盖参数（例如 `new-jobs` 拒绝 `--db`）。
+
 运行需要：Python 3.13、ADB 工具（Android SDK Platform-Tools 提供）和一台已允许 USB 调试的安卓手机。`requirements.txt` 固定了作者验证过的依赖版本，避免新版依赖改了行为导致跑不通。
 
 每个数据库旁边还会有一个检查点文件（`<业务库>.lg-checkpoints.sqlite3`），用来记录"上次跑到哪一步了"（比如处理到第几个会话），这样中途停下后重跑能接着往下走、不会重复处理。检查点里只存编号、阶段和状态，不存聊天正文和截图。
@@ -306,7 +308,9 @@ python -m cli profile pending --db data/alice.sqlite3 --profile llm/profile/alic
 python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alice.local.json
 ```
 
-整个流程是"先整理、你确认、才生效"：`import` 把你的简历文字读进来，整理成一堆"待确认"的候选事实（此时还不会被使用）；`apply` 用 `--confirm-ids` 勾选确认哪些可信，确认后才变成可以拿来回答 HR 的事实，没确认的保持待人工状态。`extract` 是从你已核验过的问答里再抽取候选，同样要经 `apply` 确认才生效。程序默认读 `llm/profile/profile.local.json`，多人使用时用 `--profile PATH` 指定各自的画像文件，建议每人一个画像配一个数据库，互不串话。
+整个流程是"先整理、你确认、才生效"：`import` 把你的简历文字读进来，整理成一堆"待确认"的候选事实（此时还不会被使用）；`apply` 用 `--confirm-ids` 勾选确认哪些可信，确认后才变成可以拿来回答 HR 的事实，没确认的保持待人工状态。`extract` 是从你已核验过的问答里再抽取候选，同样要经 `apply` 确认才生效。程序默认读 `llm/profile/profile.local.json`。
+
+**单人单项目边界**：同一个项目目录只支持一个人使用，不支持两个人共用同一个项目目录。多人共用一台开发机时，必须各自使用独立的项目目录/独立 checkout（或独立副本），各自拥有独立的 `.env`、业务数据库、`llm/profile/` 画像、trace 日志和 `data/` 输出，不要在同一个项目目录里通过参数互换数据。`--profile`/`--db` 只是同一使用者管理多份画像/数据库的局部选项，不是多人共用目录的隔离方案：当前代码中 `.env` 只有一份且含模型配置，`new-jobs` 拒绝 `--db`，`inbox`/`cleanup`/`auto run` 等也不能完整按用户切换数据，默认画像、日志、`data/profile`、`data/resume`、`data/reports`、`data/evals` 仍是项目级共享路径。
 
 设计与实现记录见[画像初始化与增量补充设计说明](docs/job-agent_画像初始化与增量补充_设计说明.md)。
 

@@ -29,6 +29,8 @@ python -m cli profile render --profile llm/profile/candidate.local.json --templa
 
 只有用户确认、且 `handling="answerable"` 的事实会进入模型投影；`needs_human`、`internal_only` 等未确认或内部事实不会用于生成个人事实回复。真实画像应放在被忽略的本机路径，不能提交。简历模板 `default`、`timeline`、`modern` 只改变 HTML 展示，不改变事实或模型可回答范围。
 
+边界提醒：同一个项目目录只支持一个人使用；多人共用一台开发机时必须各自独立的项目目录/checkout（或独立副本）和独立的 `.env`、业务数据库、`llm/profile/` 画像、trace 日志与 `data/` 输出。`--profile`/`--db` 只是同一使用者管理多份画像/数据库的局部选项，部分工作流不支持按用户切换数据，不能用它们在同一个项目目录里隔离多人。
+
 ### 4. 先定制画像字段，再考虑提示词
 
 普通用户的主要定制入口是自己的 profile，详见下方“三档定制”。新职位固定招呼、披露句、回答偏好等有明确画像字段；等待话术与业务决策提示词属于维护者路径，不是每个用户都要改的个人配置。

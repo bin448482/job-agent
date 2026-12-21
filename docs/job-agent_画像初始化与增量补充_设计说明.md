@@ -4,7 +4,7 @@
 
 本流程在本机建立和维护求职画像，并由已确认事实生成派生的 ResumeData JSON 和单文件 HTML 简历。画像 JSON 是唯一长期事实源；HTML 和 ResumeData 都可重建，直接修改它们不会更新画像，也不会扩大模型可回答范围。
 
-默认画像路径为 `llm/profile/profile.local.json`。多人或多份画像请使用独立的 profile 路径，并在后续命令中始终带同一个 `--profile`；建议同时使用独立项目目录和业务库。真实画像、导入资料、候选文件和成品只放在被忽略的 `llm/profile/*.local.json`、`llm/profile/private/` 或 `data/` 下，不提交到公开仓库。
+默认画像路径为 `llm/profile/profile.local.json`。同一个项目目录只支持一个人使用；多人共用一台开发机时必须各自使用独立的项目目录/独立 checkout（或独立副本），各自拥有独立的 `.env`、业务数据库、`llm/profile/` 画像、trace 日志和 `data/` 输出，不要共用同一个项目目录后靠参数互换数据。`--profile` 只作为同一使用者的多画像选项（同一使用者管理多份画像时在后续命令中始终带同一个 `--profile` 路径），不是多人共用目录的隔离方案；当前 `.env` 只有一份且含模型配置，`new-jobs` 拒绝 `--db`，`inbox`/`cleanup`/`auto run` 等也不能完整按用户切换数据，默认画像、日志、`data/profile`、`data/resume`、`data/reports`、`data/evals` 仍是项目级共享路径。真实画像、导入资料、候选文件和成品只放在被忽略的 `llm/profile/*.local.json`、`llm/profile/private/` 或 `data/` 下，不提交到公开仓库。
 访谈与资料整理的操作边界见 [简历访谈与资料沉淀 skill](../skills/resume-interview/SKILL.md)。
 
 ## 画像事实流
