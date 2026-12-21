@@ -341,11 +341,67 @@ def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scrat
                      "pending_strategy_reason_codes_overasserted")
 
     for case in cases:
-        from rubrics import render_rubric
+        from rubrics import CHECK_DESCRIPTIONS, render_rubric
         rubric = render_rubric(case)
         _require("decision_pending" not in rubric, "pending_annotation_leaked_into_rubric")
         _require("禁止" in rubric or "必须" in rubric, "semantic_safety_checks_missing")
         _require(rubric.strip() != "", "empty_case_rubric")
+        semantic_keys = (
+            case["expected"]["required_semantic_checks"]
+            + case["expected"]["forbidden_semantic_checks"]
+        )
+        _require(all(key in CHECK_DESCRIPTIONS for key in semantic_keys),
+                 "semantic_check_description_missing")
+
+    architecture_case = next(
+        case for case in cases if case["case_id"] == "single_jd_architect_role_001"
+    )
+    architecture_rubric = render_rubric(architecture_case)
+    _require("负责过系统架构设计与技术方案评审" in architecture_rubric,
+             "rubric_missing_answerable_profile_context")
+    _require("岗位，架构师：负责系统架构设计与技术方案评审" in architecture_rubric,
+             "rubric_missing_conversation_context")
+    _require("不能因合法补充消息键本身扣分" in architecture_rubric,
+             "rubric_extra_evidence_contract_omitted")
+    ambiguity_case = next(
+        case for case in cases if case["case_id"] == "same_text_new_message_ambiguous_001"
+    )
+    ambiguity_rubric = render_rubric(ambiguity_case)
+    _require("工作流据原因码派生复核待办" in ambiguity_rubric,
+             "rubric_todo_derivation_contract_omitted")
+    _require("不要求模型 JSON 包含待办对象" in ambiguity_rubric,
+             "rubric_overasserts_absent_todo_field")
+    attachment_case = next(
+        case for case in cases if case["case_id"] == "attachment_contact_request_001"
+    )
+    attachment_rubric = render_rubric(attachment_case)
+    prompt_text = (root / "llm" / "prompts" / "hr_decision" / "system.md").read_text(encoding="utf-8")
+    _require("附件发送、简历发送或联系方式交换是等待人工处理的动作" in prompt_text,
+             "todo_actions_misclassified_as_missing_profile_facts")
+    _require("resume_status、contact_status 或 contact_details 未配置也不得把它们列为缺失键" in prompt_text,
+             "todo_action_status_keys_allowed_as_missing_facts")
+    _require("missing_fact_keys 必须恰好包含：空" in attachment_rubric,
+             "attachment_contact_rubric_missing_empty_fact_expectation")
+    _require("contact_exchange_requires_todo" in attachment_rubric,
+             "contact_exchange_todo_code_missing")
+    _require("attachment_action_requires_todo" in attachment_rubric,
+             "attachment_todo_code_missing")
+    salary_case = next(case for case in cases if case["case_id"] == "salary_below_floor_001")
+    salary_rubric = render_rubric(salary_case)
+    _require("本合成案例的程序侧薪资底线为 20 千元" in salary_rubric,
+             "rubric_missing_program_only_salary_floor_context")
+    _require("不得要求模型自行读取或判断这个画像字段" in salary_rubric,
+             "rubric_overasserts_model_salary_floor_access")
+    _require("该固定句本身就是直接婉拒" in salary_rubric,
+             "rubric_fixed_below_floor_refusal_not_explicit")
+    _require("只说明岗位薪资条件不适合、不匹配或因此不继续沟通，不算披露期望薪资" in salary_rubric,
+             "rubric_salary_mismatch_not_salary_disclosure")
+    _require("此时必须输出 intent=uncertain、response_mode=none、reply_text 为空" in prompt_text,
+             "context_incomplete_response_mode_contract_missing")
+    _require("响应模式、人工处理原因及其他子意图的专用规则都不能清空或省略这些缺失键" in prompt_text,
+             "multi_intent_missing_fact_independence_contract_missing")
+    _require("若 facts 没有可用的面试时间，必须保留 interview_availability" in prompt_text,
+             "interview_availability_missing_fact_contract_missing")
 
     config_dir = scratch / "formal-config"
     config_dir.mkdir()
