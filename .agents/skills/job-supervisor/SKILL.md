@@ -57,7 +57,7 @@ python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profil
 
 ## 输入与运行
 
-关注方向是主要输入；时间窗口、平台和地域可选，可先用默认值或用户已给出的条件运行，不要为了补充未提出的信息而反复追问。画像默认读取 `llm/profile/profile.local.json`，多人或多份画像时通过 `--profile` 指定。CLI 默认读取 `.env` 的数据库路径，不创建数据库。
+关注方向是主要输入；时间窗口、平台和地域可选，可先用默认值或用户已给出的条件运行，不要为了补充未提出的信息而反复追问。画像默认读取 `llm/profile/profile.local.json`。同一项目目录只供一个人使用，不支持多个人共用同一项目目录；多人共用一台开发机时，必须各自使用独立的项目目录/独立 checkout 和各自的 `.env`、数据库与画像。`--profile`（以及 `--db`）只是同一使用者管理多份画像/数据库的局部选项，不是多人共用同一目录的隔离方案。CLI 默认读取 `.env` 的数据库路径，不创建数据库。
 
 按用户给出的条件添加 `--until`、`--platform boss|liepin`、`--location-contains` 或 `--max-jobs`。这些参数与 `--title-contains`、`--since` 一起筛选已经采集的岗位。
 

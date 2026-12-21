@@ -29,6 +29,8 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 
 命令通常向 stdout 输出单行 JSON；`inbox list/show`、`query jobs`、`auto plan` 等可选 text 格式。`inbox show` 是唯一向 stdout 展示聊天正文的入口。
 
+同一项目目录只供一个人使用，不支持多个人共用同一项目目录；多人共用一台开发机时必须各自使用独立的项目目录/独立 checkout 和各自的 `.env`、数据库、画像、日志与 `data/`。`--profile`/`--db` 只是同一使用者管理多份画像/数据库的局部选项，只覆盖部分命令，不能完整隔离多人：当前 `.env` 只有一份，`new-jobs` 拒绝 `--db`，`inbox`/`cleanup`/`auto run` 等不能完整按用户切换数据，默认画像、日志和 `data/` 派生目录仍共享。
+
 ### Doctor 与新职位
 
 `doctor check` 是只读环境检查，普通 check 包含未读共享预检项（仅报告，不等于发送探针）但默认不发送模型探针。指定 `--workflow unread-messages` 时默认发送一次固定合成探针；`--no-probe-llm` 关闭。未指定 workflow 时只有显式 `--probe-llm` 才探测。`doctor fix` 只做支持的本地修复且拒绝开启探针（不支持 `--probe-llm`）；`fix --workflow unread-messages` 仅补缺失模板和目录，不覆盖已有文件。
