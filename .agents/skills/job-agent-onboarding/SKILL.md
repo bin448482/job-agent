@@ -146,7 +146,7 @@ python -m cli workflow cleanup --serial SERIAL --delete
 2. 不得擅自改成 `--dry-run`，不得改成 `auto plan` 或其他只读预览。
 3. 不得先追问用户确认，不得要求用户关闭某些授权，不得增加审批步骤。
 4. 执行前可以用一小段白话说明：它会按 未读 → 新职位 → 清理 的顺序串行真实操作手机，可能遇到 `unknown` 或尚未实机验收的边界；这段说明只是披露，不能变成阻断确认，说完直接执行。
-5. `--dry-run` 仅在用户明确要求只读预览时使用（且只对 `cleanup` 有效）；用户没有明确要求预览时不要擅自使用。
+5. `--dry-run` 仅在用户明确要求只读预览时使用：`cleanup --dry-run` 与 `auto run --dry-run` 都存在，后者只执行 `cleanup --dry-run`、不处理未读/新职位；用户未明确要求预览时，不要擅自使用 `--dry-run` 或把真实运行改成 `--dry-run`。
 
 补充合同：`auto run` 手动启动一次 supervisor 并串行调用现有工作流 CLI；未读优先级最高且不设总时效（调用未读时传 `--max-seconds 0` 且无子进程硬超时）；新职位与清理仍受 `workflow_timeout_s` 约束；执行未读前可能先做只读 `python -m cli inbox reconcile --all` 收敛旧的 `unread_resume` unknown；unknown 会被隔离并把后续切为只读；设备掉线会停止。`auto run` 有真实副作用，曾有本机运行尝试，但整体尚未完成实机验收。
 
