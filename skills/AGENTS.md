@@ -4,6 +4,7 @@
 
 ## 目录结构
 
+- `job-agent-onboarding/`：零背景新用户首次使用与实机运行引导 skill；`SKILL.md` 为入口，与 [docs/job-agent_新用户引导_说明.md](../docs/job-agent_新用户引导_说明.md) 同一套语义。
 - `job-agent-quick-reference/SKILL.md`：正式 CLI 工作流入口、实机边界和参考索引。
 - `job-agent-quick-reference/references/`：doctor、BOSS action、数据库和开发验证约定的按需参考。
 - `job-agent-quick-reference/scripts/doctor.py`：只委派正式 CLI 的 doctor 兼容包装器；不得扩展为工作流或设备 API 入口。
@@ -71,6 +72,7 @@ supports:
 
 | ID | 名称 | 用途 |
 |----|------|------|
+| `job-agent-onboarding` | 新用户引导 | 零背景首次使用与实机运行引导：默认策略（未读五类默认全开、不追加确认、说自动运行即真实 `auto run`）、各工作流真实边界、手机断开/unknown 与隐私数据流 |
 | `job-agent-quick-reference` | Job-Agent 快速参考 | doctor、五类 workflow 与 inbox/profile/market/auto/query 正式 CLI 边界及 BOSS action / 数据库源码参考 |
 | `resume-interview` | 简历访谈与资料沉淀 | 三入口汇入唯一本机画像，确认后派生 ResumeData JSON 与 HTML；支持更新/追加和 HR 追问补充，发送仍遵循已有独立授权 |
 | `job-supervisor` | Job Supervisor 岗位需求与差距分析 | 基于已采集岗位样本和 answerable 画像事实生成确定性市场/单 JD 报告；补充事实路由 resume-interview 确认 |
