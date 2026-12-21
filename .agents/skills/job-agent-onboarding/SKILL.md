@@ -130,7 +130,7 @@ python -m cli workflow cleanup --serial SERIAL --delete
 - 必须显式二选一：`--dry-run` 只读扫描，不写库、不删除；`--delete` 是正式删除，真实副作用且不可撤销，先审计后删除；缺省返回 `mode_required`，同时给出返回 `dry_run_delete_conflict`。
 - 默认保留期为 7 天（`MESSAGE_CLEANUP_DAYS=7`，正整数天，严格按 N×24 小时计）；未读未知或未读会话不进入只读候选；`--delete` 按当前代码的严格超期 HR 与可确认身份筛选，未读标志本身不阻止候选。
 - 删除结果 `unknown` 或 `not_performed` 会停止批次、不重试；拒绝删除结果 `unknown` 写 `unknown_delete` 待办，只读返回消息列表，绝不二次删除。
-- 只有 `cleanup` 支持 `--dry-run`/`--delete`；其他工作流传入时返回 `dry_run_unsupported` 或 `delete_unsupported`。
+- 在工作流子命令中只有 `cleanup` 支持 `--dry-run`/`--delete`；其他工作流子命令传入时分别返回 `dry_run_unsupported` 或 `delete_unsupported`；`auto run` 另有 `--dry-run`（只执行 `cleanup --dry-run`、不处理未读/新职位，详见“自动运行”语义）。
 
 ### 只读入口：`doctor check` 与 `auto plan`
 
