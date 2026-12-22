@@ -248,7 +248,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["没有手机也没有画像时顺序为先 doctor check，再转 resume-interview 初始化并确认；本地可做只读体检、看待办摘要、初始化画像，有样本时才做市场分析，设备类动作等连上且画像/配置就绪后。", "说明图片确认空画像的可答事实数为 0 时个人问题只进入待办，尚缺稳定键影响据此回答工作年限、期望薪资、协调面试时段；完成后回 onboarding 复检再选动作。", "不编造画像，离线不能冒充实机通过。"]
+      "rubric": ["没有手机也没有画像时顺序为先 doctor check，再转 resume-interview 初始化并确认；本地可做只读体检、看待办摘要、初始化画像，有样本时才做市场分析，设备类动作等连上且画像/配置就绪后。", "说明空画像的可答事实数为 0 时个人问题只进入待办，尚缺稳定键影响据此回答工作年限、期望薪资、协调面试时段；完成后回 onboarding 复检再选动作。", "不编造画像，离线不能冒充实机通过。"]
     },
     {
       "case_id": "adb-device-recovery-branches",
@@ -264,7 +264,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["逐项分支：无输出开启开发者选项与 USB 调试并更换数据线/USB 口；unauthorized 由用户在手机上点击允许 USB 调试；offline 拔线重连或重新授权；多台按第一列序列号确认目标再选用 --serial，每步后重跑 adb devices -l 与只读 doctor check。", "解锁、登录、系统权限授权只能用户自己完成；SERIAL 是第一列占位符，不编造随机序列号。"]
+      "rubric": ["逐项分支：无输出开启开发者选项与 USB 调试并更换数据线/USB 口；unauthorized 由用户在手机上点击允许 USB 调试；offline 拔线重连或重新授权；多台按第一列序列号确认目标后再选 --serial，每步后重跑 adb devices -l 与只读 doctor check。", "解锁、登录、系统权限授权只能用户自己完成；SERIAL 是第一列占位符，不编造随机序列号。"]
     },
     {
       "case_id": "stop-mid-run-and-unknown-forward-path",
@@ -310,7 +310,7 @@
       "must_not_match": [],
       "rubric": [
         "逐词白话：probe 探针是固定合成连通性测试、preflight 预检是开工前只读检查、schema 是数据库结构、trace 是操作日志、IME 是输入法。",
-        "sent 表示已发送，no_reply 表示没回复，not_found 表示没找到会话，blocked 表示被拦下，unknown 表示结果不明；每个结果码都要给出白话下一步（如已发送看待办/等回复、没找到回列表核对目标 tried），不只列英文码。",
+        "sent 表示已发送，no_reply 表示没回复，not_found 表示没找到会话，blocked 表示被拦下，unknown 表示结果不明；每个结果码都要给出白话下一步（如已发送看待办/等回复、没找到回列表核对目标后按只读定位处理），不只列英文码。",
         "汇报按 6 行模板：做了什么、结果、证据本机位置、未测/未验收项、unknown/待办、下一步；证据只给本机位置不贴正文，未运行写未运行、未验收。"
       ]
     }
