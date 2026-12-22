@@ -7,6 +7,39 @@ from .nodes_base import _UnreadNodeBase
 from database.queries import transaction
 
 class _UnreadExitNodes(_UnreadNodeBase):
+    def _take_return_to_before(
+        self, conversation_key: str | None,
+    ) -> tuple[PageState, str] | None:
+        """取出并清除回复成功后暂存的返回前证据；会话不符或证据不全返回 None。"""
+
+        stashed = getattr(self.r, "return_to_before", None)
+        if not (isinstance(stashed, tuple) and len(stashed) == 3):
+            return None
+        self.r.return_to_before = None
+        key, page, xml = stashed
+        if (
+            key != conversation_key
+            or not isinstance(page, PageState)
+            or page.kind != PageKind.CHAT
+            or not isinstance(xml, str)
+            or not xml.strip()
+        ):
+            return None
+        return page, xml
+
+    def _return_to_snapshot(
+        self, target: str, *, before: tuple[PageState, str] | None = None,
+    ) -> tuple[Any, str | None]:
+        """优先调用带快照的返回动作；旧替身或测试替身回退原 return_to。"""
+
+        snapshot_method = getattr(type(self.r.actions), "return_to_snapshot", None)
+        if callable(snapshot_method):
+            kwargs: dict[str, Any] = {"timeout_s": _timeout(self.r.ctx)}
+            if before is not None:
+                kwargs["before"] = before
+            return self.r.actions.return_to_snapshot(target, **kwargs)
+        return self.r.actions.return_to(target, timeout_s=_timeout(self.r.ctx)), None
+
     def finish_conversation(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
@@ -260,13 +293,14 @@ class _UnreadExitNodes(_UnreadNodeBase):
         """删除结果未知后只读核验消息列表和筛选状态，再继续扫描。"""
 
         try:
-            page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
+            page, returned_xml = self._return_to_snapshot("messages")
             if page.kind != PageKind.MESSAGES:
                 return {"stage": "rejected_delete", **_pause(
                     state, "rejected_delete_unknown_page_unconfirmed", page.kind.value)}
             listing = _read_message_list(
                 self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
                 include_screenshot=False,
+                before=(page, returned_xml) if isinstance(returned_xml, str) else None,
             )
         except Exception as error:
             failure = getattr(error, "reason", "rejected_delete_unknown_list_unavailable")
@@ -359,13 +393,14 @@ class _UnreadExitNodes(_UnreadNodeBase):
             return self._rejected_delete_skipped(
                 state, owner, conversation_key, "identity_unresolved")
         try:
-            page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
+            page, returned_xml = self._return_to_snapshot("messages")
             if page.kind != PageKind.MESSAGES:
                 return self._rejected_delete_skipped(
                     state, owner, conversation_key, "page_not_messages")
             listing = _read_message_list(
                 self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
                 include_screenshot=False,
+                before=(page, returned_xml) if isinstance(returned_xml, str) else None,
             )
         except _UnreadWorkflowPause as error:
             return {"stage": "rejected_delete", **_pause(
@@ -528,12 +563,14 @@ class _UnreadExitNodes(_UnreadNodeBase):
             and int(state.get("conversation_attempts") or 0) >= self.r.max_conversations
         )
         try:
-            page = self.r.actions.return_to("messages", timeout_s=_timeout(self.r.ctx))
+            before = self._take_return_to_before(state.get("conversation_key"))
+            page, returned_xml = self._return_to_snapshot("messages", before=before)
             if page.kind != PageKind.MESSAGES:
                 return {"stage": "return_list", **_pause(state, "return_to_messages_unconfirmed", page.kind.value)}
             listing = _read_message_list(
                 self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
                 include_screenshot=not limit_reached,
+                before=(page, returned_xml) if isinstance(returned_xml, str) else None,
             )
         except _UnreadWorkflowPause as error:
             return {"stage": "return_list", **_pause(state, error.reason, error.page.value)}

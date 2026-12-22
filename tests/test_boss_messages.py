@@ -657,6 +657,8 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.new_outbound_messages, 1)
         self.assertEqual(result.input_method_prepare, "prepared")
         self.assertEqual(result.input_method_restore, "restored")
+        self.assertEqual(result.ui_xml, chat_after)
+        self.assertNotIn(chat_after, repr(result))
         self.assertEqual(
             [call[1] for call in device.calls if call[0] == "input_text"], [greeting],
         )
@@ -2581,6 +2583,105 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIn("screenshot", [call[0] for call in default_device.calls])
         self.assertIsNotNone(paired.screenshot)
         self.assertEqual(paired.items[0].unread_evidence, "badge_subcontrol_unavailable")
+
+    def test_read_conversation_list_before_reuses_xml_with_fresh_screenshot(self) -> None:
+        """传入新鲜列表 XML 时复用该 XML，仍重新截图并核对前台一次。"""
+
+        xml = _real_structure_list_xml()
+        page = PageState(PageKind.MESSAGES, "com.hpbr.bosszhipin", ".MainActivity")
+        with tempfile.TemporaryDirectory() as log_dir:
+            for include in (True, False):
+                with self.subTest(include_screenshot=include):
+                    device = _FakeDevice(
+                        TraceContext.create(f"b3-list-before-{include}", log_dir=log_dir),
+                        [xml],
+                    )
+                    result = _actions(device).read_conversation_list(
+                        timeout_s=2.0, include_screenshot=include,
+                        before=(page, xml),
+                    )
+                    calls = [call[0] for call in device.calls]
+                    self.assertEqual(device.dump_count, 0)
+                    self.assertEqual(calls.count("foreground"), 1)
+                    self.assertEqual(calls.count("screenshot"), 1 if include else 0)
+                    self.assertEqual(result.items[0].ref.contact, "合成联系人")
+                    self.assertEqual(result.screenshot is not None, include)
+                    if include:
+                        self.assertNotEqual(
+                            result.items[0].unread_evidence, "screenshot_skipped")
+                    else:
+                        self.assertEqual(
+                            result.items[0].unread_evidence, "screenshot_skipped")
+
+    def test_read_conversation_list_before_falls_back_on_guard_failure(self) -> None:
+        """复用守卫任一不满足（含前台、页面、XML、截图或配对）都回退完整读取。"""
+
+        good_xml = _messages_xml()
+        page = PageState(PageKind.MESSAGES, "com.hpbr.bosszhipin", ".MainActivity")
+        cases = (
+            ("missing", None),
+            ("not_tuple", "x"),
+            ("page_kind", (PageState(PageKind.CHAT), good_xml)),
+            ("package", (PageState(PageKind.MESSAGES, "other", ".MainActivity"), good_xml)),
+            ("empty_xml", (page, " ")),
+            ("corrupt_xml", (page, "<hierarchy>")),
+            ("activity", (replace(page, activity=".OldActivity"), good_xml)),
+            ("xml_page", (page, _chat_xml())),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for name, before in cases:
+                with self.subTest(case=name):
+                    device = _FakeDevice(
+                        TraceContext.create(f"b3-list-before-{name}", log_dir=log_dir),
+                        [good_xml],
+                    )
+                    result = _actions(device).read_conversation_list(
+                        timeout_s=2.0, before=before,
+                    )
+                    self.assertEqual(device.dump_count, 1)
+                    self.assertEqual(result.items[0].ref.contact, "张三")
+            device = _FakeDevice(
+                TraceContext.create("b3-list-before-foreground", log_dir=log_dir),
+                [good_xml],
+            )
+            actions = _actions(device)
+            with patch.object(device, "get_foreground_app", side_effect=[
+                ForegroundApp("synthetic.other", ".MainActivity"),
+                ForegroundApp(actions.boss_package, ".MainActivity"),
+            ]):
+                result = actions.read_conversation_list(
+                    timeout_s=2.0, before=(page, good_xml),
+                )
+            self.assertEqual(device.dump_count, 1)
+            self.assertEqual(result.items[0].ref.contact, "张三")
+            for name, configure in (
+                ("screenshot_error",
+                 lambda d: setattr(d, "screenshot_error", DeviceError(
+                     operation="screenshot", reason="synthetic"))),
+                ("screenshot_unpaired",
+                 lambda d: setattr(d, "screenshot_bytes", b"not-a-png")),
+            ):
+                with self.subTest(case=name):
+                    structure_xml = _real_structure_list_xml()
+                    device = _FakeDevice(
+                        TraceContext.create(f"b3-list-before-{name}", log_dir=log_dir),
+                        [structure_xml],
+                    )
+                    configure(device)
+                    result = _actions(device).read_conversation_list(
+                        timeout_s=2.0, before=(page, structure_xml),
+                    )
+                    calls = [call[0] for call in device.calls]
+                    self.assertEqual(device.dump_count, 1)
+                    self.assertEqual(calls.count("screenshot"), 2)
+                    self.assertEqual(result.items[0].ref.contact, "合成联系人")
+                    self.assertIsNone(result.screenshot)
+                    if name == "screenshot_error":
+                        self.assertEqual(
+                            result.items[0].unread_evidence, "screenshot_read_failed")
+                    else:
+                        self.assertEqual(
+                            result.items[0].unread_evidence, "screenshot_invalid")
 
     def test_open_conversation_reuses_fresh_listing_without_reread(self) -> None:
         """传入新鲜 listing 时点击前不整页读取/截图，仅前台核对一次并点击一次。"""

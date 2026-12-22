@@ -48,6 +48,15 @@ class _UnreadRuntime:
     # 最后一个顶部动作完成后的证据帧（按会话键），供最终联合确认复用，
     # 避免在同一聊天页上再采集一次；只存本进程，不进图状态或检查点。
     top_confirm_frame: Any = None
+    # 打开会话后与采集上下文共用的同一帧（按会话键暂存）；
+    # 只存本进程，不进图状态或检查点。
+    chat_open_frame: Any = None
+    # 顶部结构检查刚取得的同页证据（会话键、动作类型、配对证据）；
+    # 仅供紧随其后的 tap_chat_shortcut 复用，不进入图状态或检查点。
+    top_action_before: Any = None
+    # 回复发送成功后返回的最终聊天页面与 XML（会话键、页面、XML）；
+    # 仅供紧随其后的 return_to 复用，不进入图状态或检查点。
+    return_to_before: Any = None
 
     def owner_ctx(self, state: UnreadGraphState) -> RunContext:
         """返回当前会话事实写入所属的 operation 上下文。"""

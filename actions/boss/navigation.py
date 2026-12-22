@@ -445,8 +445,8 @@ def _navigate_tab(
     deadline: float,
     operation_id: str,
     earlier_effect: bool = False,
-) -> PageState:
-    """按最新 UI 层级定位底部列表入口，点击后重新读取并验证页面。"""
+) -> tuple[PageState, str | None]:
+    """按最新 UI 层级定位底部列表入口，点击后重新读取并验证页面及最终 XML。"""
 
     if page.kind not in (PageKind.HOME, PageKind.JOBS, PageKind.MESSAGES):
         raise _action_error(actions, "unsupported_page", operation_id, page,
@@ -510,7 +510,7 @@ def _navigate_tab(
             except DeviceError as error:
                 raise _action_error(actions, error.reason, operation_id, current_page,
                                     effect_may_have_occurred=True, device_error=error) from error
-            new_page, _ = _read_after_effect(
+            new_page, new_xml = _read_after_effect(
                 actions,
                 deadline=deadline,
                 operation_id=operation_id,
@@ -519,7 +519,7 @@ def _navigate_tab(
     if new_page.kind != expected:
         raise _action_error(actions, "navigation_not_confirmed", operation_id, new_page,
                             effect_may_have_occurred=True)
-    return new_page
+    return new_page, new_xml
 
 
 def _back_until_changed(
@@ -562,7 +562,7 @@ def _back_until_changed(
                         effect_may_have_occurred=True)
 
 
-def _navigate_to_list(
+def _navigate_to_list_snapshot(
     actions: BossActions,
     page: PageState,
     ui_xml: str | None,
@@ -572,12 +572,12 @@ def _navigate_to_list(
     operation_id: str,
     earlier_effect: bool = False,
     reuse_current_page: bool = False,
-) -> PageState:
-    """逐页核验返回目标，整个返回导航最多四次BACK，错误落地不再回退。"""
+) -> tuple[PageState, str | None]:
+    """逐页核验返回目标，返回最终页面与最后读取的 XML；错误落地不再回退。"""
 
     expected = PageKind.JOBS if target == NavigationTarget.JOBS else PageKind.MESSAGES
     if page.kind == expected:
-        return page
+        return page, ui_xml
     back_attempts = 0
     while page.kind in (PageKind.CHAT, PageKind.JOB_DETAIL) or (
         target == NavigationTarget.MESSAGES and page.kind == PageKind.JOBS
@@ -599,7 +599,7 @@ def _navigate_to_list(
         back_attempts += used
         earlier_effect = True
         if page.kind == expected:
-            return page
+            return page, ui_xml
         if (page.package != actions.boss_package or page.kind == prior.kind
                 or target == NavigationTarget.JOBS and page.kind == PageKind.MESSAGES):
             raise _action_error(actions, "navigation_wrong_page", operation_id, page,
@@ -616,6 +616,26 @@ def _navigate_to_list(
         operation_id=operation_id,
         earlier_effect=earlier_effect,
     )
+
+
+def _navigate_to_list(
+    actions: BossActions,
+    page: PageState,
+    ui_xml: str | None,
+    target: NavigationTarget,
+    *,
+    deadline: float,
+    operation_id: str,
+    earlier_effect: bool = False,
+    reuse_current_page: bool = False,
+) -> PageState:
+    """逐页核验返回目标，返回页面类别；内部保留最终 XML 供紧邻列表读取复用。"""
+
+    return _navigate_to_list_snapshot(
+        actions, page, ui_xml, target,
+        deadline=deadline, operation_id=operation_id,
+        earlier_effect=earlier_effect, reuse_current_page=reuse_current_page,
+    )[0]
 
 
 def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> PageState:
@@ -964,20 +984,76 @@ def _tap_notification_point(
         raise _action_error(actions, error.reason, operation_id, page, device_error=error) from error
 
 
-def return_to(
+def _reusable_return_before(
+    actions: BossActions,
+    before: tuple[PageState, str | None] | None,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> tuple[PageState, str] | None:
+    """核对前台包与 Activity 后复用调用方刚读到的页面与 XML；不符返回 None。"""
+
+    if not (isinstance(before, tuple) and len(before) == 2):
+        return None
+    page, xml = before
+    if (
+        not isinstance(page, PageState)
+        or page.kind not in {PageKind.CHAT, PageKind.MESSAGES}
+        or page.package != actions.boss_package
+        or not isinstance(xml, str)
+        or not xml.strip()
+    ):
+        return None
+    try:
+        foreground = actions.device.get_foreground_app(
+            timeout_s=_remaining_timeout(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return None
+    if (
+        foreground.package != actions.boss_package
+        or foreground.activity != page.activity
+    ):
+        return None
+    try:
+        classified = _classify_ui(
+            foreground.package, foreground.activity, xml,
+            boss_package=actions.boss_package,
+        )
+    except ValueError:
+        return None
+    if classified.kind != page.kind:
+        return None
+    return page, xml
+
+
+def return_to_snapshot(
     actions: BossActions,
     target: NavigationTarget | str,
     *,
     deadline: float,
     operation_id: str,
-) -> PageState:
-    """返回指定列表；聊天到消息优先一次头返回，未离开时复用读页回退 BACK。"""
+    before: tuple[PageState, str | None] | None = None,
+) -> tuple[PageState, str | None]:
+    """返回指定列表，并返回最终页面与最后读取的 XML。
+
+    ``before`` 可选传入紧邻动作刚读到的同一 BOSS 页面与 XML：核对前台包、
+    Activity 与最新页面分类后复用初读，跳过重复整页读取；任一不符即回退完整
+    读取。聊天到消息优先一次头返回，未离开时复用读页回退 BACK。
+    """
 
     if target not in (NavigationTarget.JOBS, NavigationTarget.MESSAGES,
                       NavigationTarget.JOBS.value, NavigationTarget.MESSAGES.value):
         raise ValueError("target must be jobs or messages")
     navigation_target = NavigationTarget(target)
-    page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+    reused = _reusable_return_before(
+        actions, before, deadline=deadline, operation_id=operation_id,
+    )
+    if reused is not None:
+        page, ui_xml = reused
+    else:
+        page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
     earlier_effect = False
     try:
         if navigation_target == NavigationTarget.MESSAGES and page.kind == PageKind.CHAT:
@@ -998,11 +1074,11 @@ def return_to(
                         previous_page=page, wait_s=2.0,
                     )
                     if page.kind == PageKind.MESSAGES:
-                        return page
+                        return page, ui_xml
                     if page.package != actions.boss_package:
                         raise _action_error(actions, "navigation_wrong_page", operation_id, page,
                                             effect_may_have_occurred=True)
-        return _navigate_to_list(
+        return _navigate_to_list_snapshot(
             actions,
             page,
             ui_xml,
@@ -1018,3 +1094,18 @@ def return_to(
     except DeviceError as error:
         raise _action_error(actions, error.reason, operation_id, page,
                             effect_may_have_occurred=earlier_effect, device_error=error) from error
+
+
+def return_to(
+    actions: BossActions,
+    target: NavigationTarget | str,
+    *,
+    deadline: float,
+    operation_id: str,
+    before: tuple[PageState, str | None] | None = None,
+) -> PageState:
+    """返回指定列表；可选复用紧邻动作刚读到的页面与 XML，失效时回退完整读取。"""
+
+    return return_to_snapshot(
+        actions, target, deadline=deadline, operation_id=operation_id, before=before,
+    )[0]

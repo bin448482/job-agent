@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from actions.boss import BossActionError, BossActions, JobsSource, NavigationTarget, PageKind
+from actions.boss import (
+    BossActionError, BossActions, JobsSource, NavigationTarget, PageKind,
+    PageState, RecoveryEvidence,
+)
 from actions.boss import dialog_candidates, navigation
-from actions.device.interface import DeviceError, DeviceKey, ForegroundApp
+from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
 from actions.device.trace import TraceContext
 from tests.support.fakes import SnapshotDevice
 from tests.support.factories import device_context, snapshot
@@ -183,6 +188,13 @@ def _inline_card_xml(*, with_dialog: bool = False) -> str:
         "</node>"
     )
     return "<hierarchy>" + chat + (dialog if with_dialog else "") + "</hierarchy>"
+
+
+def _shortcut_png(width: int = 1080, height: int = 2400) -> bytes:
+    """构造带指定 IHDR 尺寸的合成 PNG 头，供证据尺寸守卫测试使用。"""
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + header
 
 
 def _chat_shortcut_xml(
@@ -762,6 +774,68 @@ class BossNavigationBaselineTests(unittest.TestCase):
                 self.assertFalse(any(call[0] == "press_key" for call in device.calls))
                 self.assertEqual(device.dump_count, 2)
                 self.assertEqual(set(device.parents), {"op-1"})
+
+    def test_return_to_reuses_fresh_chat_snapshot_and_returns_xml(self) -> None:
+        """传入同页聊天快照时跳过初读整页，返回列表最终 XML 供紧邻列表读取复用。"""
+
+        button = ('<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
+                  'bounds="[33,125][132,235]"/>')
+        chat = _chat_xml().replace("</hierarchy>", button + "</hierarchy>")
+        activity = ".chat.single.activity.ChatRoomActivity"
+        chat_page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", activity)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace, device = _trace_device(log_dir, [
+                snapshot(chat, activity),
+                snapshot(_messages_xml()),
+            ])
+            page, xml = BossActions(device).return_to_snapshot(
+                "messages", timeout_s=5.0, before=(chat_page, chat),
+            )
+
+        self.assertEqual(page.kind, PageKind.MESSAGES)
+        self.assertIn("全部", xml or "")
+        self.assertEqual(device.dump_count, 1)
+        self.assertEqual(len([c for c in device.calls if c[0] == "tap"]), 1)
+        self.assertEqual(len([c for c in device.calls if c[0] == "foreground"]), 2)
+
+    def test_return_to_before_guards_fall_back_to_full_read(self) -> None:
+        """证据缺失、页面/前台/Activity/XML 不符或分类不同都回退完整读取。"""
+
+        button = ('<node resource-id="com.hpbr.bosszhipin:id/iv_back" clickable="true" '
+                  'bounds="[33,125][132,235]"/>')
+        chat = _chat_xml().replace("</hierarchy>", button + "</hierarchy>")
+        activity = ".chat.single.activity.ChatRoomActivity"
+        chat_page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", activity)
+        cases = (
+            ("activity", (replace(chat_page, activity=".OldChatActivity"), chat), None),
+            ("page_kind", (PageState(PageKind.JOBS, "com.hpbr.bosszhipin", activity), chat), None),
+            ("corrupt_xml", (chat_page, "<hierarchy>"), None),
+            ("classify_mismatch",
+             (PageState(PageKind.MESSAGES, "com.hpbr.bosszhipin", activity), chat), None),
+            ("foreground_mismatch", (chat_page, chat), [
+                ForegroundApp("com.other", activity),
+                ForegroundApp("com.hpbr.bosszhipin", activity),
+                ForegroundApp("com.hpbr.bosszhipin", ".MainActivity"),
+            ]),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for name, before, foregrounds in cases:
+                with self.subTest(case=name):
+                    trace, device = _trace_device(log_dir, [
+                        snapshot(chat, activity),
+                        snapshot(_messages_xml()),
+                    ])
+                    actions = BossActions(device)
+                    if foregrounds is None:
+                        page = actions.return_to("messages", timeout_s=5.0, before=before)
+                    else:
+                        with patch.object(
+                                device, "get_foreground_app", side_effect=foregrounds):
+                            page = actions.return_to(
+                                "messages", timeout_s=5.0, before=before)
+                    self.assertEqual(page.kind, PageKind.MESSAGES)
+                    self.assertEqual(device.dump_count, 2)
+                    self.assertEqual(len([c for c in device.calls if c[0] == "tap"]), 1)
 
     def test_return_to_messages_falls_back_when_header_back_is_unusable(self) -> None:
         """缺失、重复、隐藏、禁用、非可点击或无效边界均回退一次 BACK。"""
@@ -1700,6 +1774,153 @@ class BossChatShortcutTests(unittest.TestCase):
         self.assertIsNotNone(result.before)
         self.assertIsNotNone(result.after)
         self.assertIsNotNone(result.conversation_key)
+
+    def _shortcut_evidence(self, xml: str, *, png: bytes | None = None) -> RecoveryEvidence:
+        """按当前聊天 Activity 构造弹窗或聊天页面的合成配对证据。"""
+
+        page = navigation._classify_ui(
+            "com.hpbr.bosszhipin",
+            ".chat.single.activity.ChatRoomActivity",
+            xml,
+        )
+        return RecoveryEvidence(
+            page=page, ui_xml=xml, screenshot=png or _shortcut_png(), candidates=(),
+        )
+
+    def test_tap_reuses_before_evidence_after_guards(self) -> None:
+        """tap before 满足前台/页面/尺寸/标签守卫时复用证据，不重复读屏且只点一次。"""
+
+        chat = _chat_shortcut_xml(top_label="换微信")
+        after = _chat_shortcut_xml(top_label="换微信", with_dialog=True)
+        png = _shortcut_png()
+        evidence = self._shortcut_evidence(chat, png=png)
+        with device_context(_FakeDevice, [
+            snapshot(chat, ".chat.single.activity.ChatRoomActivity"),
+            snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+        ], name="tap-before-reuse") as (trace, device):
+            device.screenshot_bytes = png
+            result = BossActions(device).tap_chat_shortcut(
+                "wechat", timeout_s=5.0, before=evidence,
+            )
+            calls = [call[0] for call in device.calls]
+
+        self.assertEqual(result.status, "preview_opened")
+        self.assertEqual(result.clicks, 1)
+        self.assertIs(result.before, evidence)
+        self.assertEqual(calls.count("tap"), 1)
+        self.assertEqual(calls.count("dump_ui"), 1)
+        self.assertEqual(calls.count("screenshot"), 1)
+        self.assertEqual(calls.count("foreground"), 2)
+
+    def test_tap_before_guard_failure_falls_back_and_clicks_once(self) -> None:
+        """前台/页面/身份/尺寸/标签不符时回退完整读取，仍只点击一次。"""
+
+        chat = _chat_shortcut_xml(top_label="换微信")
+        after = _chat_shortcut_xml(top_label="换微信", with_dialog=True)
+        png = _shortcut_png()
+        base = self._shortcut_evidence(chat, png=png)
+        no_identity = (
+            '<hierarchy>'
+            '<node resource-id="com.hpbr.bosszhipin:id/mTextView" text="换微信" '
+            'bounds="[700,100][860,160]"/>'
+            '<node class="android.widget.EditText" '
+            'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar" '
+            'bounds="[0,1500][900,1600]"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="示例消息"/>'
+            '</hierarchy>'
+        )
+        cases = (
+            ("activity", replace(
+                base, page=replace(base.page, activity=".OldChatActivity"))),
+            ("page_kind", replace(
+                base, page=PageState(
+                    PageKind.DIALOG, "com.hpbr.bosszhipin",
+                    ".chat.single.activity.ChatRoomActivity"))),
+            ("bad_png", replace(base, screenshot=b"PNG")),
+            ("corrupt_xml", replace(base, ui_xml="<hierarchy>")),
+            ("missing_toolbar", self._shortcut_evidence(
+                _chat_shortcut_xml(top_label="发简历"), png=png)),
+            ("identity_missing", self._shortcut_evidence(no_identity, png=png)),
+            ("size_mismatch", self._shortcut_evidence(
+                chat, png=_shortcut_png(720, 1280))),
+        )
+        for name, evidence in cases:
+            with self.subTest(case=name), device_context(_FakeDevice, [
+                snapshot(chat, ".chat.single.activity.ChatRoomActivity"),
+                snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+            ], name=f"tap-before-fallback-{name}") as (trace, device):
+                device.screenshot_bytes = png
+                result = BossActions(device).tap_chat_shortcut(
+                    "wechat", timeout_s=5.0, before=evidence,
+                )
+                self.assertEqual(result.status, "preview_opened")
+                self.assertEqual(result.clicks, 1)
+                self.assertEqual(
+                    len([call for call in device.calls if call[0] == "tap"]), 1)
+                self.assertEqual(device.dump_count, 2)
+
+    def test_confirm_reuses_dialog_before_evidence_and_clicks_once(self) -> None:
+        """confirm before 通过前台/弹窗/语义守卫后跳过初读，确认一次并保留 after。"""
+
+        dialog = _chat_shortcut_xml(top_label="换微信", with_dialog=True)
+        after = _chat_shortcut_xml(top_label="换微信")
+        png = _shortcut_png()
+        evidence = self._shortcut_evidence(dialog, png=png)
+        self.assertEqual(evidence.page.kind, PageKind.DIALOG)
+        with device_context(_FakeDevice, [
+            snapshot(dialog, ".chat.single.activity.ChatRoomActivity"),
+            snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+        ], name="confirm-before-reuse") as (trace, device):
+            device.screenshot_bytes = png
+            result = BossActions(device).confirm_chat_shortcut(
+                "wechat", timeout_s=5.0, before=evidence,
+            )
+            calls = [call[0] for call in device.calls]
+
+        self.assertEqual(result.status, "closed")
+        self.assertEqual(result.clicks, 1)
+        self.assertIs(result.before, evidence)
+        self.assertIsNotNone(result.after)
+        self.assertEqual(calls.count("tap"), 1)
+        self.assertEqual(calls.count("dump_ui"), 1)
+        self.assertEqual(calls.count("screenshot"), 1)
+        self.assertEqual(calls.count("foreground"), 2)
+
+    def test_confirm_before_semantics_or_activity_mismatch_falls_back(self) -> None:
+        """弹窗语义绑定不符或前台 Activity 改变时回退完整读取，不放行旧帧。"""
+
+        dialog = _chat_shortcut_xml(top_label="换微信", with_dialog=True)
+        after = _chat_shortcut_xml(top_label="换微信")
+        png = _shortcut_png()
+        evidence = self._shortcut_evidence(dialog, png=png)
+        with device_context(_FakeDevice, [
+            snapshot(dialog, ".chat.single.activity.ChatRoomActivity"),
+            snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+        ], name="confirm-before-semantics") as (trace, device):
+            device.screenshot_bytes = png
+            result = BossActions(device).confirm_chat_shortcut(
+                "resume", timeout_s=5.0, before=evidence,
+            )
+            self.assertEqual(result.status, "confirm_unavailable")
+            self.assertEqual(result.clicks, 0)
+            self.assertEqual(device.dump_count, 1)
+            self.assertEqual(
+                len([call for call in device.calls if call[0] == "tap"]), 0)
+        stale = replace(
+            evidence, page=replace(evidence.page, activity=".OldChatActivity"))
+        with device_context(_FakeDevice, [
+            snapshot(dialog, ".chat.single.activity.ChatRoomActivity"),
+            snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+        ], name="confirm-before-activity") as (trace, device):
+            device.screenshot_bytes = png
+            result = BossActions(device).confirm_chat_shortcut(
+                "wechat", timeout_s=5.0, before=stale,
+            )
+            self.assertEqual(result.status, "closed")
+            self.assertEqual(result.clicks, 1)
+            self.assertEqual(device.dump_count, 2)
+            self.assertEqual(
+                len([call for call in device.calls if call[0] == "tap"]), 1)
 
     def test_cross_border_resume_confirmation_is_dialog_and_confirms_once(self) -> None:
         """海外 HR 的「确定与对方交换简历吗？」确认框识别为 DIALOG 并唯一确认一次。"""

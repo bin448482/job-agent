@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import struct
 import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING
 
@@ -319,38 +320,164 @@ def _contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]
             and outer[1] <= inner[1] < inner[3] <= outer[3])
 
 
+def _png_dimensions(data: bytes) -> tuple[int, int] | None:
+    """读取 PNG 头中的像素宽高；格式不符时返回 None。"""
+
+    if not isinstance(data, bytes) or not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) < 24:
+        return None
+    if data[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack_from(">II", data, 16)
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def _reusable_evidence(
+    actions: BossActions,
+    before: RecoveryEvidence | None,
+    *,
+    expected_kind: PageKind,
+    deadline: float,
+    operation_id: str,
+) -> tuple[PageState, str, RecoveryEvidence] | None:
+    """核对前台包、Activity、页面分类与截屏尺寸后复用调用方刚取得的证据。
+
+    仅接受 BOSS 包内、页面类别与期望一致、具有非空 XML 与合法 PNG 尺寸的
+    配对证据；通过一次前台读取和一次尺寸读取复核当前仍处于同一页面，任一
+    不满足或异常时返回 None，由调用方回退完整读取。
+    """
+
+    if not isinstance(before, RecoveryEvidence):
+        return None
+    evidence_page = before.page
+    if (
+        not isinstance(evidence_page, PageState)
+        or evidence_page.kind != expected_kind
+        or evidence_page.package != actions.boss_package
+        or not isinstance(before.ui_xml, str)
+        or not before.ui_xml.strip()
+        or not isinstance(before.screenshot, bytes)
+        or not before.screenshot
+    ):
+        return None
+    dimensions = _png_dimensions(before.screenshot)
+    if dimensions is None:
+        return None
+    if expected_kind == PageKind.CHAT and not (
+        evidence_page.activity or ""
+    ).endswith("ChatRoomActivity"):
+        return None
+    try:
+        foreground = actions.device.get_foreground_app(
+            timeout_s=navigation._remaining_timeout(
+                actions, deadline, operation_id, evidence_page,
+            ),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return None
+    if (
+        foreground.package != actions.boss_package
+        or foreground.activity != evidence_page.activity
+    ):
+        return None
+    try:
+        size = actions.device.get_screen_size(
+            timeout_s=navigation._remaining_timeout(
+                actions, deadline, operation_id, evidence_page,
+            ),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return None
+    if (size.width, size.height) != dimensions:
+        return None
+    try:
+        classified = navigation._classify_ui(
+            foreground.package, foreground.activity, before.ui_xml,
+            boss_package=actions.boss_package,
+        )
+    except ValueError:
+        return None
+    if classified.kind != expected_kind:
+        return None
+    return evidence_page, before.ui_xml, before
+
+
+def _confirm_semantics_ready(action: str, ui_xml: str) -> bool:
+    """重新核对弹窗内唯一确定语义按钮与动作绑定是否成立。"""
+
+    try:
+        root = ET.fromstring(ui_xml)
+        candidates = [
+            item for item in recovery.dialog_candidates(ui_xml)
+            if item.label in CONFIRM_LABELS
+        ]
+        resume_dialog = any(
+            navigation.is_resume_confirmation(dialog)
+            for dialog in navigation.dialog_roots(root)
+        )
+    except (ET.ParseError, ValueError):
+        return False
+    if (action == "resume") != resume_dialog:
+        return False
+    return len(candidates) == 1 and not candidates[0].ambiguous
+
+
 def tap_chat_shortcut(
     actions: BossActions,
     action: str,
     *,
     deadline: float,
     operation_id: str,
+    before: RecoveryEvidence | None = None,
 ) -> ChatShortcutResult:
-    """在当前聊天顶部工具栏精确点击一个入口一次，并回报最新页面。"""
+    """在当前聊天顶部工具栏精确点击一个入口一次，并回报最新页面。
+
+    ``before`` 可选传入结构检查刚取得的同页证据：核对前台包、Activity、聊天页
+    分类、截屏尺寸与唯一顶部标签后复用，任一不满足即回退完整读取；点击仍只发生
+    一次，点击后证据与未知不重放语义不变。
+    """
 
     if action not in SHORTCUT_LABELS:
         raise ValueError("action must be resume, wechat or phone")
-    page, ui_xml = navigation._read_page(
-        actions, deadline=deadline, operation_id=operation_id
+    reused = _reusable_evidence(
+        actions, before, expected_kind=PageKind.CHAT,
+        deadline=deadline, operation_id=operation_id,
     )
-    before = _capture(
-        actions, deadline=deadline, operation_id=operation_id, page=page, ui_xml=ui_xml
-    )
+    if reused is not None:
+        try:
+            root = ET.fromstring(reused[1])
+            bounds, _ = _toolbar_bounds(root, SHORTCUT_LABELS[action])
+        except (ET.ParseError, ValueError):
+            bounds = None
+        if bounds is None or _conversation_key(reused[1]) is None:
+            reused = None
+    if reused is not None:
+        page, ui_xml, before_evidence = reused
+    else:
+        page, ui_xml = navigation._read_page(
+            actions, deadline=deadline, operation_id=operation_id
+        )
+        before_evidence = _capture(
+            actions, deadline=deadline, operation_id=operation_id, page=page, ui_xml=ui_xml
+        )
     if page.kind != PageKind.CHAT or not (page.activity or "").endswith("ChatRoomActivity"):
         return ChatShortcutResult(
             action=action, status="not_chat_page", reason=None, clicks=0,
-            page_before=page, page_after=None, before=before, after=None,
+            page_before=page, page_after=None, before=before_evidence, after=None,
         )
     if ui_xml is None:
         return ChatShortcutResult(
             action=action, status="not_chat_page", reason=None, clicks=0,
-            page_before=page, page_after=None, before=before, after=None,
+            page_before=page, page_after=None, before=before_evidence, after=None,
         )
     bounds, reason = _toolbar_bounds(ET.fromstring(ui_xml), SHORTCUT_LABELS[action])
     if bounds is None:
         return ChatShortcutResult(
             action=action, status=reason, reason=None, clicks=0,
-            page_before=page, page_after=None, before=before, after=None,
+            page_before=page, page_after=None, before=before_evidence, after=None,
         )
 
     key = _conversation_key(ui_xml)
@@ -384,7 +511,7 @@ def tap_chat_shortcut(
         status = "page_changed"
     return ChatShortcutResult(
         action=action, status=status, reason=None, clicks=1,
-        page_before=page, page_after=after_page, before=before, after=after,
+        page_before=page, page_after=after_page, before=before_evidence, after=after,
         conversation_key=key,
     )
 
@@ -415,27 +542,39 @@ def confirm_chat_shortcut(
     *,
     deadline: float,
     operation_id: str,
+    before: RecoveryEvidence | None = None,
 ) -> ChatShortcutResult:
     """在真实弹窗内按唯一确定语义点击一次，并重读实际页面。
 
     只接受 ``CONFIRM_LABELS`` 中的确定语义，且必须来自最外层真实弹窗子树；
     聊天消息内嵌卡里的同名按钮不算弹窗目标。点击前再次核对候选唯一性和
-    标签语义，未知或歧义时零点。
+    标签语义，未知或歧义时零点。``before`` 可选传入紧邻点击动作刚取得的
+    弹窗证据：核对前台包、Activity、弹窗分类与动作绑定语义后再复用，任一
+    不满足即回退完整读取，绝不把旧帧当当前授权。
     """
 
     if action not in SHORTCUT_LABELS:
         raise ValueError("action must be resume, wechat or phone")
-    page, ui_xml = navigation._read_page(
-        actions, deadline=deadline, operation_id=operation_id
+    reused = _reusable_evidence(
+        actions, before, expected_kind=PageKind.DIALOG,
+        deadline=deadline, operation_id=operation_id,
     )
-    before = _capture(
-        actions, deadline=deadline, operation_id=operation_id, page=page, ui_xml=ui_xml
-    )
+    if reused is not None and not _confirm_semantics_ready(action, reused[1]):
+        reused = None
+    if reused is not None:
+        page, ui_xml, before_evidence = reused
+    else:
+        page, ui_xml = navigation._read_page(
+            actions, deadline=deadline, operation_id=operation_id
+        )
+        before_evidence = _capture(
+            actions, deadline=deadline, operation_id=operation_id, page=page, ui_xml=ui_xml
+        )
     before_key = _conversation_key(ui_xml) if ui_xml is not None else None
     if page.kind != PageKind.DIALOG or ui_xml is None:
         return ChatShortcutResult(
             action=action, status="not_dialog_page", reason=None, clicks=0,
-            page_before=page, page_after=None, before=before, after=None,
+            page_before=page, page_after=None, before=before_evidence, after=None,
             conversation_key=before_key,
         )
     candidates = [
@@ -449,13 +588,13 @@ def confirm_chat_shortcut(
     if not candidates:
         return ChatShortcutResult(
             action=action, status="confirm_unavailable", reason=None, clicks=0,
-            page_before=page, page_after=None, before=before, after=None,
+            page_before=page, page_after=None, before=before_evidence, after=None,
             conversation_key=before_key,
         )
     if len(candidates) > 1 or candidates[0].ambiguous:
         return ChatShortcutResult(
             action=action, status="confirm_ambiguous", reason=None, clicks=0,
-            page_before=page, page_after=None, before=before, after=None,
+            page_before=page, page_after=None, before=before_evidence, after=None,
             conversation_key=before_key,
         )
 
@@ -477,7 +616,7 @@ def confirm_chat_shortcut(
         status = "page_changed"
     return ChatShortcutResult(
         action=action, status=status, reason=reason, clicks=1,
-        page_before=page, page_after=after_page, before=before, after=after,
+        page_before=page, page_after=after_page, before=before_evidence, after=after,
         conversation_key=after_key or before_key, identity=identity,
     )
 

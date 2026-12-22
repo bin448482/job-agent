@@ -2158,13 +2158,14 @@ class ExchangeEntryTests(unittest.TestCase):
         )
 
     def test_structural_top_entry_reads_conversation_and_xml_once(self):
-        """结构分类只读目标会话与一次 XML，不另行检查页面或截帧。"""
+        """结构分类复用会话读取自带的 XML，不另行读屏、检查页面或截帧。"""
 
         runtime = _visual_runtime()
         runtime.actions = MagicMock()
         ref = object()
-        runtime.actions.read_conversation.return_value = SimpleNamespace(ref=ref)
-        runtime.actions.device.dump_ui.return_value = self._xml("换微信")
+        runtime.actions.read_conversation.return_value = SimpleNamespace(
+            ref=ref, ui_xml=self._xml("换微信"),
+        )
         node = unread_graph._UnreadGraphNodes(runtime)
 
         result = node._read_structural_top_entry({}, ref, "wechat")
@@ -2172,8 +2173,7 @@ class ExchangeEntryTests(unittest.TestCase):
         self.assertEqual(result, "executable")
         runtime.actions.read_conversation.assert_called_once_with(
             expected_ref=ref, timeout_s=unread_graph._timeout(runtime.ctx))
-        runtime.actions.device.dump_ui.assert_called_once_with(
-            timeout_s=unread_graph._timeout(runtime.ctx))
+        runtime.actions.device.dump_ui.assert_not_called()
         runtime.actions.inspect_page.assert_not_called()
 
     def test_structural_top_entry_keeps_identity_page_and_read_errors_unknown(self):
@@ -2182,7 +2182,7 @@ class ExchangeEntryTests(unittest.TestCase):
         ref = object()
         other_ref = object()
         cases = (
-            (SimpleNamespace(ref=other_ref), None),
+            (SimpleNamespace(ref=other_ref, ui_xml=self._xml("换微信")), None),
             (None, BossActionError(
                 reason="unsupported_page", page=None, trace_id=None,
                 operation_id=None)),
@@ -2204,18 +2204,39 @@ class ExchangeEntryTests(unittest.TestCase):
                 runtime.actions.inspect_page.assert_not_called()
                 runtime.actions.device.dump_ui.assert_not_called()
 
+    def test_structural_top_entry_missing_or_corrupt_xml_stays_unknown(self):
+        """复用 XML 缺失、为空或损坏时仍判 unknown，不追加读屏或截帧。"""
+
+        ref = object()
+        for xml in (None, "", "<hierarchy>", "<"):
+            with self.subTest(xml=xml):
+                runtime = _visual_runtime()
+                runtime.actions = MagicMock()
+                runtime.actions.read_conversation.return_value = SimpleNamespace(
+                    ref=ref, ui_xml=xml,
+                )
+                node = unread_graph._UnreadGraphNodes(runtime)
+
+                self.assertEqual(
+                    node._read_structural_top_entry({}, ref, "wechat"), "unknown")
+                runtime.actions.device.dump_ui.assert_not_called()
+                runtime.actions.device.screenshot.assert_not_called()
+                runtime.actions.inspect_page.assert_not_called()
+
     def test_structural_top_entry_unknown_label_stays_unknown(self):
         """三个入口任一标签无法分类时不把局部结构结论当成授权。"""
 
         runtime = _visual_runtime()
         runtime.actions = MagicMock()
         ref = object()
-        runtime.actions.read_conversation.return_value = SimpleNamespace(ref=ref)
-        runtime.actions.device.dump_ui.return_value = "<hierarchy/>"
+        runtime.actions.read_conversation.return_value = SimpleNamespace(
+            ref=ref, ui_xml="<hierarchy/>",
+        )
         node = unread_graph._UnreadGraphNodes(runtime)
 
         self.assertEqual(node._read_structural_top_entry({}, ref, "wechat"), "unknown")
-        runtime.actions.device.dump_ui.assert_called_once()
+        runtime.actions.device.dump_ui.assert_not_called()
+        runtime.actions.device.screenshot.assert_not_called()
 
     def test_structural_resume_done_from_sent_system_message(self):
         """简历已发送的系统提示可替代仍显示「发简历」的顶部标签。"""
@@ -2223,12 +2244,11 @@ class ExchangeEntryTests(unittest.TestCase):
         runtime = _visual_runtime()
         runtime.actions = MagicMock()
         ref = object()
-        runtime.actions.read_conversation.return_value = SimpleNamespace(ref=ref)
         label = (
             'resource-id="com.hpbr.bosszhipin:id/mTextView" '
             'enabled="true" visible-to-user="true"'
         )
-        runtime.actions.device.dump_ui.return_value = (
+        xml = (
             "<hierarchy>"
             f'<node {label} text="换电话" bounds="[0,100][100,200]"/>'
             f'<node {label} text="换微信" bounds="[100,100][200,200]"/>'
@@ -2237,9 +2257,51 @@ class ExchangeEntryTests(unittest.TestCase):
             'text="对方已同意，您的附件简历已发送给对方"/>'
             "</hierarchy>"
         )
+        runtime.actions.read_conversation.return_value = SimpleNamespace(
+            ref=ref, ui_xml=xml,
+        )
         node = unread_graph._UnreadGraphNodes(runtime)
 
         self.assertEqual(node._read_structural_top_entry({}, ref, "resume"), "done")
+        runtime.actions.device.screenshot.assert_not_called()
+
+    def test_structural_top_entry_stashes_reused_evidence_only_when_executable(self):
+        """结构可执行时用同一页 XML 配对截图并暂存；请求中不截图。"""
+
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x04\x38\x00\x00\x09\x60"
+        page = PageState(
+            PageKind.CHAT, "com.hpbr.bosszhipin",
+            "com.hpbr.bosszhipin.chat.single.activity.ChatRoomActivity",
+        )
+        for label, executable in (("换微信", True), ("请求中", False)):
+            with self.subTest(label=label):
+                runtime = _visual_runtime()
+                runtime.actions = MagicMock()
+                runtime.actions.device.screenshot.return_value = png
+                ref = object()
+                xml = self._xml(label)
+                runtime.actions.read_conversation.return_value = SimpleNamespace(
+                    ref=ref, ui_xml=xml, page=page,
+                )
+                node = unread_graph._UnreadGraphNodes(runtime)
+
+                result = node._read_structural_top_entry(
+                    {"conversation_key": "conv-1"}, ref, "wechat")
+
+                self.assertEqual(result, "executable" if executable else "requested")
+                self.assertEqual(
+                    runtime.actions.device.screenshot.call_count,
+                    1 if executable else 0,
+                )
+                if executable:
+                    key, kind, evidence = runtime.top_action_before
+                    self.assertEqual((key, kind), ("conv-1", "wechat"))
+                    self.assertIsInstance(evidence, RecoveryEvidence)
+                    self.assertEqual(evidence.ui_xml, xml)
+                    self.assertIs(evidence.page, page)
+                    self.assertEqual(evidence.screenshot, png)
+                else:
+                    self.assertIsNone(runtime.top_action_before)
 
     def test_resume_click_confirmed_by_sent_system_message(self):
         """点击后标签未变但出现附件已发送系统行时记为 performed。"""
@@ -2383,6 +2445,134 @@ class ExchangeEntryTests(unittest.TestCase):
             unread_graph._route_after_action(result, "wechat"), "finish_conversation")
         self.assertEqual(record.call_count, 1)
         self.assertEqual(record.call_args.args[2], "unknown")
+
+    def test_execute_exchange_passes_structural_evidence_to_single_tap(self):
+        """结构检查暂存的同页证据作为 before 传入首次点击，仍只点一次。"""
+
+        runtime = _visual_runtime()
+        runtime.actions = MagicMock()
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x04\x38\x00\x00\x09\x60"
+        page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", "ChatRoomActivity")
+        evidence = RecoveryEvidence(
+            page=page, ui_xml=self._xml("换微信"), screenshot=png, candidates=(),
+        )
+        runtime.top_action_before = (self.CONVERSATION_KEY, "wechat", evidence)
+        runtime.actions.tap_chat_shortcut.return_value = SimpleNamespace(clicks=1)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = SimpleNamespace(page=page, ui_xml=self._xml("请求中"))
+        with patch.object(node, "_capture", return_value=frame), \
+                patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                patch.object(unread_graph.records, "record_graph_action_result"):
+            result = node._execute_exchange_entry(
+                {}, self._lease(), self.CONVERSATION_KEY, "wechat",
+            )
+
+        self.assertEqual(result["wechat_state"], "performed")
+        self.assertEqual(runtime.actions.tap_chat_shortcut.call_count, 1)
+        self.assertIs(
+            runtime.actions.tap_chat_shortcut.call_args.kwargs["before"], evidence)
+        self.assertIsNone(runtime.top_action_before)
+
+    def test_execute_resume_passes_structural_before_and_tap_after_to_confirm(self):
+        """发简历点击复用结构证据，并把 tap.after 作为确认框 before 传入。"""
+
+        runtime = _visual_runtime()
+        runtime.actions = MagicMock()
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x04\x38\x00\x00\x09\x60"
+        chat_page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", "ChatRoomActivity")
+        dialog_page = PageState(
+            PageKind.DIALOG, "com.hpbr.bosszhipin", "ChatRoomActivity")
+        before = RecoveryEvidence(
+            page=chat_page, ui_xml=self._xml("发简历"), screenshot=png, candidates=(),
+        )
+        tap_after = RecoveryEvidence(
+            page=dialog_page, ui_xml="<hierarchy/>", screenshot=png, candidates=(),
+        )
+        runtime.top_action_before = (self.CONVERSATION_KEY, "resume", before)
+        runtime.actions.tap_chat_shortcut.return_value = SimpleNamespace(
+            clicks=1, after=tap_after,
+        )
+        runtime.actions.confirm_chat_shortcut.return_value = SimpleNamespace(
+            clicks=1, after=None,
+        )
+        node = unread_graph._UnreadGraphNodes(runtime)
+        dialog_frame = SimpleNamespace(page=dialog_page, ui_xml="<hierarchy/>")
+        label = (
+            'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+            'enabled="true" visible-to-user="true"'
+        )
+        resume_requested_xml = (
+            "<hierarchy>"
+            f'<node {label} text="换电话" bounds="[0,100][100,200]"/>'
+            f'<node {label} text="换微信" bounds="[100,100][200,200]"/>'
+            f'<node {label} text="请求中" bounds="[200,100][300,200]"/>'
+            "</hierarchy>"
+        )
+        chat_frame = SimpleNamespace(
+            page=chat_page, ui_xml=resume_requested_xml,
+        )
+        lease = SimpleNamespace(
+            decision_id=7, state="reserved", hold=object(), inflight=False,
+            action_type="unread_resume",
+        )
+        with patch.object(
+                node, "_frame_from_after_evidence",
+                side_effect=[dialog_frame, chat_frame]) as from_after, \
+                patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                patch.object(unread_graph.records, "record_graph_action_result"):
+            result = node._execute_resume({}, lease, self.CONVERSATION_KEY)
+
+        self.assertEqual(result["resume_state"], "performed")
+        self.assertIs(
+            runtime.actions.tap_chat_shortcut.call_args.kwargs["before"], before)
+        self.assertIs(
+            runtime.actions.confirm_chat_shortcut.call_args.kwargs["before"],
+            tap_after,
+        )
+        self.assertEqual(runtime.actions.tap_chat_shortcut.call_count, 1)
+        self.assertEqual(runtime.actions.confirm_chat_shortcut.call_count, 1)
+        self.assertEqual(from_after.call_count, 2)
+
+    def test_confirm_exchange_passes_tap_after_evidence_to_confirm(self):
+        """交换确认把紧邻点击的弹窗证据作为 before 传入 confirm。"""
+
+        runtime = _visual_runtime()
+        runtime.actions = MagicMock()
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x04\x38\x00\x00\x09\x60"
+        dialog_page = PageState(
+            PageKind.DIALOG, "com.hpbr.bosszhipin", "ChatRoomActivity")
+        chat_page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", "ChatRoomActivity")
+        tap_after = RecoveryEvidence(
+            page=dialog_page, ui_xml="<hierarchy/>", screenshot=png, candidates=(),
+        )
+        chat_after = RecoveryEvidence(
+            page=chat_page, ui_xml=self._xml("请求中"), screenshot=png, candidates=(),
+        )
+        runtime.actions.confirm_chat_shortcut.return_value = SimpleNamespace(
+            clicks=1, after=chat_after,
+        )
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = SimpleNamespace(page=chat_page, ui_xml=self._xml("请求中"))
+        lease = SimpleNamespace(
+            decision_id=7, state="reserved", hold=object(), inflight=False,
+            action_type="unread_wechat_entry",
+        )
+        state = {"target": {"contact": "合成联系人", "company": "合成公司"}}
+        with patch.object(node, "_reserve", return_value=lease), \
+                patch.object(node, "_frame_from_after_evidence", return_value=frame), \
+                patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                patch.object(unread_graph.records, "record_graph_action_result"):
+            result = node._confirm_exchange(
+                state, self.CONVERSATION_KEY, "wechat", None, None, frame,
+                before_evidence=tap_after,
+            )
+
+        self.assertEqual(result["wechat_state"], "performed")
+        self.assertEqual(runtime.actions.confirm_chat_shortcut.call_count, 1)
+        self.assertIs(
+            runtime.actions.confirm_chat_shortcut.call_args.kwargs["before"],
+            tap_after,
+        )
 
 
 class UnreadSkipTopActionsTests(unittest.TestCase):
@@ -2546,7 +2736,7 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         input_ambiguous=False, capture_target="synthetic-message",
         send_status="performed",
         previous_reply_text="synthetic reply", previous_parameters=None,
-        known_draft_hashes=(),
+        known_draft_hashes=(), send_page=None, send_ui_xml=None,
     ):
         """在假运行时与假设备动作上执行一次回复节点，并返回实际发起的审核阶段。"""
 
@@ -2578,11 +2768,16 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
             before = kwargs.get("on_input_verified")
             if before is not None and not before():
                 raise AssertionError("synthetic before_send rejected")
-            return SimpleNamespace(
+            result = SimpleNamespace(
                 status=send_status, new_outbound_messages=int(send_status == "performed"),
                 reason=None if send_status == "performed" else "send_control_unavailable",
                 input_method_restore="restored",
             )
+            if send_page is not None:
+                result.page = send_page
+            if send_ui_xml is not None:
+                result.ui_xml = send_ui_xml
+            return result
 
         runtime.actions = SimpleNamespace(
             read_conversation=read_conversation, send_text=send_text)
@@ -2647,6 +2842,22 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         runtime.graph_records = graph_records
         runtime.send_kwargs = send_kwargs
         return runtime, result, sent, review_stages
+
+    def test_reply_success_stashes_final_chat_evidence_outside_state(self):
+        """发送成功后只在运行时暂存最终聊天页面/XML，节点返回状态不含原始 XML。"""
+
+        page = PageState(
+            PageKind.CHAT, "com.hpbr.bosszhipin", "ChatRoomActivity")
+        xml = "<synthetic-private-chat-window/>"
+        runtime, result, sent, _ = self._reply(
+            authorize_replies=True, send_page=page, send_ui_xml=xml,
+        )
+
+        self.assertEqual(result["reply_state"], "sent")
+        self.assertEqual(sent, ["synthetic reply"])
+        self.assertEqual(
+            runtime.return_to_before, ("synthetic-conversation", page, xml))
+        self.assertNotIn(xml, json.dumps(result, ensure_ascii=False))
 
     def test_reply_passes_known_auto_draft_hashes_to_send_text(self):
         """回复节点把业务库中已核实的旧自动草稿哈希交给动作层安全替换。"""
@@ -4515,6 +4726,53 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 actions.open_conversation.assert_not_called()
                 actions.return_to.assert_not_called()
 
+    def test_open_capture_reuses_chat_open_frame_once_and_keeps_fallback_skip(self):
+        """打开会话与采集上下文共用同一帧，fallback 跳过正常且证据引用稳定。"""
+
+        node, state, _actions = self._capture_node_fixture()
+        frame = _fake_frame(reference="shared-frame")
+        with patch.object(
+                unread_nodes_actions, "capture_frame",
+                return_value=frame) as capture_frame:
+            state.update(node.open_capture(state))
+
+        self.assertEqual(state["stage"], "target_captured")
+        self.assertEqual(state["capture_frame_ref"], "shared-frame")
+        self.assertEqual(capture_frame.call_count, 1)
+        self.assertTrue(
+            node.review_context_frame(state)["capture_review_result"]["skipped"]
+        )
+        self.assertEqual(node.r.counts["visual_review_skipped"], 2)
+        self.assertNotIn(frame.ui_xml, json.dumps(state))
+        self.assertNotIn(frame.ui_xml, str(node.r.checkpoint))
+
+    def test_confirm_capture_reuses_review_open_frame_once(self):
+        """续接路径的采集上下文审核复用打开会话审核的同一帧。"""
+
+        runtime = _visual_runtime(mode="always")
+        node = unread_graph._UnreadGraphNodes(runtime)
+        frame = _fake_frame(kind=PageKind.DIALOG, verified=True, reference="open-frame")
+        ref = ConversationRef(contact="合成联系人", company="合成公司")
+        captured_frames = []
+
+        def record_review(**kwargs):
+            captured_frames.append(kwargs["frames"][0])
+            return _visual_result(route="proceed")
+
+        with patch.object(node, "_capture", return_value=frame) as capture, \
+                patch.object(unread_nodes_actions, "review_stage", record_review), \
+                patch.object(unread_graph.records, "save_visual_review", return_value=1):
+            self.assertIsNone(
+                node._review_open({}, ref, "conv-shared", "resume_pending"))
+            result = node._confirm_capture(
+                {}, ref, "conv-shared", "resume_pending", {"result": "performed"})
+
+        self.assertEqual(result, {"stage": "resume_pending"})
+        self.assertEqual(capture.call_count, 1)
+        self.assertEqual(len(captured_frames), 2)
+        self.assertIs(captured_frames[0], frame)
+        self.assertIs(captured_frames[1], frame)
+
     def test_target_open_capture_page_errors_skip_device_recovery(self):
         """目标模式最终遇到页面状态错误时暂停，不请求设备恢复。"""
 
@@ -5461,6 +5719,74 @@ class VisualFallbackModeTests(unittest.TestCase):
             node.open_capture(state)
         self.assertIs(begin.call_args.kwargs["listing"], listing)
         self.assertIsNone(runtime.get_scratch(handle))
+
+    def test_return_list_passes_sent_chat_evidence_and_reuses_returned_list_xml(self):
+        """返回列表透传发送后聊天证据并在列表读取复用返回时新鲜 XML；失效不复用。"""
+
+        chat_page = PageState(
+            PageKind.CHAT, "com.hpbr.bosszhipin", "ChatRoomActivity")
+        messages_page = PageState(
+            PageKind.MESSAGES, "com.hpbr.bosszhipin", ".MainActivity")
+        chat_xml = "<synthetic-private-chat-window/>"
+        messages_xml = "<synthetic-private-messages-list/>"
+        for case in ("match", "conversation_mismatch"):
+            with self.subTest(case=case):
+                listing = ListPage(
+                    items=(), page=messages_page, filter_active=True,
+                    ui_xml=messages_xml, viewport_id="v1",
+                )
+                calls = []
+
+                class _ReuseActions:
+                    """带快照返回与 before 列表读取的合成动作替身。"""
+
+                    boss_package = "com.hpbr.bosszhipin"
+
+                    def return_to_snapshot(
+                        self, target, *, timeout_s, before=None,
+                    ):
+                        """记录返回参数并返回消息列表页面与 XML。"""
+
+                        calls.append(("return_to", target, before))
+                        return messages_page, messages_xml
+
+                    def read_conversation_list(
+                        self, *, timeout_s, include_screenshot=True, before=None,
+                    ):
+                        """记录列表读取参数并返回固定视口。"""
+
+                        calls.append((
+                            "read_list", before, include_screenshot,
+                        ))
+                        return listing
+
+                actions = _ReuseActions()
+                runtime = _visual_runtime(actions=actions)
+                runtime.checkpoint.update = MagicMock()
+                stored_key = "conv-1" if case == "match" else "conv-other"
+                runtime.return_to_before = (stored_key, chat_page, chat_xml)
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {
+                    "conversation_key": "conv-1",
+                    "conversation_attempts": 1,
+                    "original_filter_active": False,
+                    "filter_touched": True,
+                }
+
+                result = node.return_list(state)
+
+                self.assertEqual(result["stage"], "messages_ready")
+                expected_before = (
+                    (chat_page, chat_xml) if case == "match" else None
+                )
+                self.assertEqual(calls[0], ("return_to", "messages", expected_before))
+                self.assertEqual(
+                    calls[1], ("read_list", (messages_page, messages_xml), True))
+                self.assertNotIn(chat_xml, json.dumps(result, ensure_ascii=False))
+                self.assertNotIn(messages_xml, json.dumps(result, ensure_ascii=False))
+                self.assertNotIn(
+                    messages_xml, str(runtime.checkpoint.update.call_args))
+                self.assertIsNone(runtime.return_to_before)
 
     def test_restore_filter_missing_or_invalid_handle_uses_fallback(self):
         """旧检查点、进程重启或 scratch 类型不符时传 None，让动作完整读取。"""

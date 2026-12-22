@@ -6,9 +6,9 @@
 
 ## 当前结构
 
-- `test_boss_navigation.py`：B0 识页/通知/返回、trace 父子关联、顶部标签分类、简历发送成功后系统行（含「您的附件简历…已发送给Boss」，请求行不算）、海外 HR 跨境简历同意框（「确定与对方交换简历吗？」识别与唯一确认）、交换确认框、真实弹窗与内嵌卡区分、恢复候选的语义/唯一性/陈旧/歧义/unknown 边界。
+- `test_boss_navigation.py`：B0 识页/通知/返回、trace 父子关联、顶部标签分类、简历发送成功后系统行（含「您的附件简历…已发送给Boss」，请求行不算）、海外 HR 跨境简历同意框（「确定与对方交换简历吗？」识别与唯一确认）、交换确认框、真实弹窗与内嵌卡区分、恢复候选的语义/唯一性/陈旧/歧义/unknown 边界；含 return_to/tap_chat_shortcut/confirm_chat_shortcut 的 `before` 复用守卫、失效回退与单次点击断言。
 - `test_boss_jobs.py`：B1 视口、来源、方向/预算、点击区可见性、最新 XML 唯一重定位、partial 详情、字段差异以详情为准、角色/客户公司归一、代理公司排除及同次取证。
-- `test_boss_messages.py`：B2 沟通/发送、草稿保护（含仅按调用方核实旧自动草稿哈希清空重输/同文续发，未知草稿仍拒绝）、输入全文及歧义救援/拒绝、点击前预留回调、单次发送/输入消费/唯一新增出站/失败/发送中/输入法恢复；B3 筛选面板/应用/恢复、配对证据/角标三态、行结构/完整性、预览哈希身份、代理/猎头副标题下职位卡客户公司不参与会话身份、滚动来源/进展/边界/预算与 facade 透传。
+- `test_boss_messages.py`：B2 沟通/发送、草稿保护（含仅按调用方核实旧自动草稿哈希清空重输/同文续发，未知草稿仍拒绝）、输入全文及歧义救援/拒绝、点击前预留回调、单次发送/输入消费/唯一新增出站/失败/发送中/输入法恢复；B3 筛选面板/应用/恢复、配对证据/角标三态、行结构/完整性、预览哈希身份、代理/猎头副标题下职位卡客户公司不参与会话身份、滚动来源/进展/边界/预算与 facade 透传；含 read_conversation_list 的 `before` XML 复用、新鲜截图配对与失效回退。
 - `test_boss_cleanup.py`：B4 唯一目标、身份不足/歧义零删除、菜单外框/邻接/同包同 Activity、专有 UNKNOWN 确认框的精确联系人及唯一按钮、拒绝分支关闭菜单、删除后目标消失与非空邻居锚点、confirm_clicks≤1 和 unknown 不重放；素材为合成坐标/XML，不能用真实身份取代。
 - `test_config.py`：仅 .env 配置、系统环境忽略、默认/覆盖、未知键与非法值、清理天数正整数合同。
 - `test_llm_recovery.py`：恢复请求/响应严格合同、候选绑定、PNG 多模态与传输前拒绝、请求 User-Agent；另含新职位 CLI 同次取证。
@@ -20,7 +20,7 @@
 - `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成；profile 覆盖 CLI 新建/导入/确认画像后，只有已确认事实进入 HR LLM 请求。query help 明确确认历史 `conversations` 命令已下线。清理覆盖模式互斥、清除筛选、显式最旧端、相邻页重叠、先审计后删除、not_performed/unknown 停止、已删计数保全、显式顶部才完整。auto plan 覆盖设备不可用、未读优先、新职位、额度耗尽 cleanup、unknown 停机与参数错误；supervisor 离线循环覆盖 unknown 隔离/只读、设备断开、冷却等待与未读预算耗尽同轮续跑，auto run 覆盖结果归类、夜间窗口、CLI 命令构造、只读 reconcile preflight 触发与 180 秒上限；inbox reconcile 覆盖顶部 resume 状态分类、三项记录原子收敛与批量串行取证/并行 XML 判定。详细索引见其 AGENTS.md。
 - `test_doctor/`：doctor 数据类、只读 ADB 合同、Windows 子进程和运行期故障分类；见其 AGENTS.md。
 - `test_database/`：当前数据库回归入口 test_database.py，覆盖 +08:00 时间/旧库写入/迁移、Inbox pending 投影、operation 计数回填，以及 pending 视图下线、run_detail 改名、会话唯一约束重建与迁移幂等；不对真实库运行。
-- `test_workflows/`：既有工作流合成检查，当前根 discovery 不递归该无 __init__.py 的目录，必须另行运行专项；覆盖检查点终态回收/开放保留、预演/幂等、恢复/并行/薪资/发送等合同，以及 Inbox verify/reply 会话级手动回复（旧目标不可见/连续入站/连续多次人工回复/unknown 不重放）合成回归。
+- `test_workflows/`：既有工作流合成检查，当前根 discovery 不递归该无 __init__.py 的目录，必须另行运行专项；覆盖检查点终态回收/开放保留、预演/幂等、恢复/并行/薪资/发送等合同，以及 Inbox verify/reply 会话级手动回复（旧目标不可见/连续入站/连续多次人工回复/unknown 不重放）、顶部结构 XML 复用与 unknown 回退、打开/采集同帧复用、回复/返回/列表读取证据复用和隐私不进状态/检查点的合成回归。
 - `support/`：共享假设备、XML 与工厂（__init__.py/fakes.py/xml.py/factories.py），只组织合成输入。
 - `replay/`：catalog/构建器/默认只读 ReplayDevice/预筛与四域回放；`sequence.py` 提供独立版本的帧序列加载与分类写签名转移，`sequence_fixtures.py` 默认提供九帧，可按图预演扩充。显式启用虚拟模式才推进内存帧，`test_catalog.py`、`test_device_replay.py` 与 `test_unread_graph_replay.py` 含不依赖 data 的序列机制和未读图 target/批量合成预演；后者覆盖顶部三动作顺序与授权、五种顶部动作记录全 performed 时零帧零模型直达回复、unknown 续跑不重放、拒绝删除 B4 三态与身份歧义，以及既有批量筛选/扫描/回复。代码长期提交，真实语料/catalog 留本机忽略目录。严格帧标签须保留，缺语料或 catalog 不可用时 skip、不计覆盖通过；详见其 AGENTS.md。
 - `testdata/`：长期纯合成黄金数据及 AGENTS.md/CLAUDE.md；hr_reply_golden.json 覆盖意图/待办/披露/证据，resume_profile_golden.json 覆盖简历板块/排序/handling/transfer/转义，market_golden.json 覆盖 20 个 JD 抽取、6 份画像映射与生产聚合管线评测，可选字段仅依据 JD 明示事实，role_family 不参与评分。人物、机构、项目、奖项、数值和时间均须虚构。

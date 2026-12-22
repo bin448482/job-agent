@@ -4,17 +4,44 @@ from .helpers import *
 from .nodes_base import _UnreadNodeBase
 
 class _UnreadCaptureNodes(_UnreadNodeBase):
+    def _take_chat_open_frame(self, conversation_key: str | None) -> Any:
+        """取出打开会话审核刚采集的同一帧；会话键不符时保留原值返回 None。"""
+
+        stashed = getattr(self.r, "chat_open_frame", None)
+        if (
+            isinstance(stashed, tuple) and len(stashed) == 2
+            and stashed[0] == conversation_key
+        ):
+            self.r.chat_open_frame = None
+            return stashed[1]
+        return None
+
+    def _discard_chat_open_frame(self, conversation_key: str | None) -> None:
+        """丢弃本次会话尚未消费的打开会话帧，避免跨会话误用旧证据。"""
+
+        stashed = getattr(self.r, "chat_open_frame", None)
+        if (
+            isinstance(stashed, tuple) and len(stashed) == 2
+            and stashed[0] == conversation_key
+        ):
+            self.r.chat_open_frame = None
+
     def _review_open(
         self, state: UnreadGraphState, ref: ConversationRef,
         conversation_key: str | None, stage: str,
     ) -> dict[str, Any] | None:
-        """打开会话后、采集前审核目标身份；不通过不读取历史也不写业务事实。"""
+        """打开会话后、采集前审核目标身份；不通过不读取历史也不写业务事实。
+
+        采集到的同一帧按会话键暂存，供紧随其后的采集上下文复用，避免在同一
+        未变化的聊天页上连续采集两帧；审核不通过时立即丢弃。
+        """
 
         if not conversation_key:
             return {"stage": stage, **_pause(state, "conversation_identity_unavailable", "chat")}
         frame = self._capture(state, "chat_open", "current", "打开会话后")
         if frame is None:
             return {"stage": stage, **_pause(state, "visual_frame_unavailable", "chat")}
+        self.r.chat_open_frame = (conversation_key, frame)
         # 结构确定：前台已核验、页面识别为聊天页（分类本身已要求聊天控件），身份已由
         # read_conversation(expected_ref) 核对；fallback 下跳过视觉，其余情况回退模型。
         chat_determinate = (
@@ -28,10 +55,13 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
             target=ref, label=f"chat_open:{conversation_key}",
         )
         if opened.status == "input_invalid":
+            self._discard_chat_open_frame(conversation_key)
             return {"stage": stage, **_pause(state, "chat_open_visual_invalid", "chat")}
         if opened.route == "recover":
+            self._discard_chat_open_frame(conversation_key)
             return self._request_recovery(state, stage, "chat", "visual_blocking_dialog")
         if opened.route != "proceed":
+            self._discard_chat_open_frame(conversation_key)
             return {"stage": stage, **_pause(state, "chat_open_not_confirmed", "chat")}
         return None
 
@@ -47,8 +77,11 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
 
         capture_result = capture.get("result") if isinstance(capture, dict) else None
         if self._visual_skip(determinate=capture_result == "performed"):
+            self._discard_chat_open_frame(conversation_key)
             return {"stage": stage}
-        frame = self._capture(state, "capture", "current", "采集上下文")
+        frame = self._take_chat_open_frame(conversation_key) or self._capture(
+            state, "capture", "current", "采集上下文",
+        )
         if frame is None:
             return {"stage": stage, **_pause(state, "visual_frame_unavailable", "chat")}
         captured = self._review(
@@ -232,6 +265,8 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
             return {"stage": "resume_pending", **_pause(state, error.reason, error.page.value)}
         except records.RecordError as error:
             return {"stage": "resume_pending", **_pause(state, error.reason)}
+        finally:
+            self._discard_chat_open_frame(opened.get("conversation_key"))
         capture_result = capture.get("result")
         target_key = capture.get("target_message_key") or state.get("target_message_key")
         if capture_result == "already_answered" and isinstance(target_key, str):
@@ -339,6 +374,7 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
         )
         if blocked is not None:
             return blocked
+        open_frame = self._take_chat_open_frame(opened.get("conversation_key"))
         try:
             prepared = prepare_capture(opened)
         except BossActionError as error:
@@ -352,7 +388,7 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
         except records.RecordError as error:
             return {"stage": "open_capture", **_pause(state, error.reason)}
         capture = prepared["capture"]
-        frame = self._capture(state, "capture", "current", "采集上下文")
+        frame = open_frame or self._capture(state, "capture", "current", "采集上下文")
         if frame is None:
             return {"stage": "open_capture", **_pause(state, "visual_frame_unavailable", "chat")}
         # 新会话采集：释放上一会话残留的联合审核缓存，避免跨会话误用旧授权。

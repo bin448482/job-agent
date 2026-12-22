@@ -7,7 +7,7 @@ import struct
 import time
 import xml.etree.ElementTree as ET
 import zlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from hashlib import sha256
 from io import BytesIO
@@ -144,6 +144,8 @@ class ConversationView:
     page: PageState | None = None
 
     history_start_visible: bool = False
+    # 同次读取的原始 XML，仅供紧邻的结构判定复用；不参与比较、repr 或持久化。
+    ui_xml: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def scope(self) -> str:
@@ -178,6 +180,8 @@ class SendTextResult:
     input_method_prepare: str
     input_method_restore: str
     page: PageState | None
+    # 发送结束时的同次聊天 XML，仅供紧邻返回导航复用；不参与比较、repr 或持久化。
+    ui_xml: str | None = field(default=None, compare=False, repr=False)
 
 
 class _PngFrame:
@@ -787,6 +791,72 @@ def _require_messages(
         raise _error(actions, "unsupported_page", operation_id, page)
 
 
+def _reusable_list_snapshot(
+    actions: BossActions,
+    before: tuple[PageState, str | None] | None,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> tuple[PageState, str] | None:
+    """核对前台包与 Activity 后复用调用方刚读到的列表 XML；任一不符返回 None。
+
+    仅接受消息列表页、BOSS 包且非空 XML；通过一次前台读取核对包名与 Activity
+    仍与 ``before`` 一致，并用最新 XML 重新分类确认仍是消息列表。不读取整页、
+    不声称 XML 在核对后仍新鲜；不满足时由调用方回退完整读取。
+    """
+
+    if not (isinstance(before, tuple) and len(before) == 2):
+        return None
+    page, xml = before
+    if (
+        not isinstance(page, PageState)
+        or page.kind != PageKind.MESSAGES
+        or page.package != actions.boss_package
+        or not isinstance(xml, str)
+        or not xml.strip()
+    ):
+        return None
+    try:
+        foreground = actions.device.get_foreground_app(
+            timeout_s=_remaining(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return None
+    if (
+        foreground.package != actions.boss_package
+        or foreground.activity != page.activity
+    ):
+        return None
+    try:
+        classified = navigation._classify_ui(
+            foreground.package, foreground.activity, xml,
+            boss_package=actions.boss_package,
+        )
+    except ValueError:
+        return None
+    if classified.kind != PageKind.MESSAGES:
+        return None
+    return page, xml
+
+
+def _screenshot_pairs_with_xml(xml: str, screenshot: bytes) -> bool:
+    """判断新鲜截图能否与列表 XML 配对；格式或尺寸不符时返回 False。"""
+
+    try:
+        frame = _decode_png(screenshot)
+        root, _, _ = _tree(xml)
+    except (ValueError, zlib.error, struct.error, ET.ParseError):
+        return False
+    root_bounds = _parse_bounds(root.attrib.get("bounds"))
+    if root_bounds is None:
+        root_bounds = next((
+            _parse_bounds(node.attrib.get("bounds")) for node in root.iter()
+            if _parse_bounds(node.attrib.get("bounds")) == (0, 0, frame.width, frame.height)
+        ), None)
+    return root_bounds is None or root_bounds == (0, 0, frame.width, frame.height)
+
+
 def _read_list_snapshot(
     actions: BossActions,
     deadline: float,
@@ -794,13 +864,40 @@ def _read_list_snapshot(
     *,
     filter_source: str | None = None,
     include_screenshot: bool = True,
+    before: tuple[PageState, str | None] | None = None,
 ) -> ListPage[ConversationSummary]:
     """读取相邻时刻的列表 XML 与截图；截图失败只使视觉未读证据变 unknown。
 
     ``include_screenshot=False`` 时跳过截图读取，未读视觉证据按既有“截图不可用”
-    路径降级为 ``screenshot_skipped``，仅列表结构与身份可用。
+    路径降级为 ``screenshot_skipped``，仅列表结构与身份可用。``before`` 可选传入
+    刚返回列表时读到的页面与 XML：核对前台包与 Activity 后复用该 XML，仍重新
+    截图并按配对条件校验；缺失、类型不符、前台/页面变化、截图或配对失败一律
+    回退完整读取，绝不复用陈旧截图。
     """
 
+    reused = _reusable_list_snapshot(
+        actions, before, deadline=deadline, operation_id=operation_id,
+    )
+    if reused is not None:
+        page, xml = reused
+        if include_screenshot:
+            try:
+                screenshot = actions.device.screenshot(
+                    timeout_s=_remaining(actions, deadline, operation_id, page),
+                    parent_operation_id=operation_id,
+                )
+            except DeviceError:
+                screenshot = None
+            if screenshot is not None and _screenshot_pairs_with_xml(xml, screenshot):
+                return _list_page(
+                    page, xml, screenshot=screenshot,
+                    filter_source=filter_source,
+                )
+        else:
+            return _list_page(
+                page, xml, screenshot=None, screenshot_issue="screenshot_skipped",
+                filter_source=filter_source,
+            )
     page, xml = _read_page(actions, deadline, operation_id)
     _require_messages(actions, page, operation_id)
     if xml is None:
@@ -1200,18 +1297,26 @@ def set_conversation_filter(
 
 
 def read_conversation_list(
-    actions: BossActions, *, deadline: float, operation_id: str, include_screenshot: bool = True
+    actions: BossActions,
+    *,
+    deadline: float,
+    operation_id: str,
+    include_screenshot: bool = True,
+    before: tuple[PageState, str | None] | None = None,
 ) -> ListPage[ConversationSummary]:
     """成对读取当前列表 XML/截图，并保留实际筛选来源。
 
     ``include_screenshot=False`` 时跳过截图读取，只返回列表结构与身份，未读视觉
-    证据降级为 ``screenshot_skipped``；默认保持成对读取行为不变。
+    证据降级为 ``screenshot_skipped``；默认保持成对读取行为不变。``before`` 可选
+    传入刚返回列表时读到的页面与 XML，核对前台后复用 XML 并用新鲜截图完成配对；
+    任一守卫不满足即回退完整读取。
     """
 
     return _read_list_snapshot(
         actions, deadline, operation_id,
         filter_source=getattr(actions, "_conversation_filter_source", None),
         include_screenshot=include_screenshot,
+        before=before,
     )
 
 
@@ -1678,6 +1783,7 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         missing_or_truncated=tuple(missing),
         context_ref=context_ref or None,
         page=page,
+        ui_xml=xml,
     )
 
 
@@ -2193,6 +2299,7 @@ def send_text(
     reason: str | None = None
     new_outbound_count = 0
     result_page: PageState | None = page
+    result_xml: str | None = None
     send_dispatched = False
     delivery_state = "clear"
     restore_reserve_s = 5.0
@@ -2409,6 +2516,7 @@ def send_text(
                     time.sleep(min(0.1, remaining))
             except BossActionError as error:
                 result_page = error.page or result_page
+                result_xml = None
                 send_status = "unknown" if send_dispatched or error.effect_may_have_occurred or error.reason == "input_placeholder_ambiguous" else "not_performed"
                 reason = (
                     "send_pending_unconfirmed"
@@ -2416,6 +2524,7 @@ def send_text(
                     else error.reason
                 )
             except DeviceError as error:
+                result_xml = None
                 send_status = "unknown" if send_dispatched or error.effect_may_have_occurred else "not_performed"
                 reason = error.reason
     finally:
@@ -2437,6 +2546,7 @@ def send_text(
     return SendTextResult(
         send_status, reason, new_outbound_count,
         prepare_status, restore_status, result_page,
+        ui_xml=result_xml,
     )
 
 

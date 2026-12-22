@@ -70,6 +70,8 @@ flowchart TD
 
 跨会话可复用刚读列表和打开视口以减少重复读取；副作用 unknown 不重放，页面、身份或证据不可用时暂停。
 
+相邻读屏证据复用：顶部入口结构判定复用 `read_conversation` 已读到的同次 XML，不再追加一次 dump；结构明确可执行时用同页 XML 配对一次新鲜截图并暂存在本进程 runtime，供紧邻 `tap_chat_shortcut` 作为 `before`（动作层重新核对前台包/Activity/聊天页分类/尺寸/唯一标签，任一不满足回退完整读取），requested/done 不截图，unknown 仍回退视觉。打开会话审核与采集上下文审核合并为同一帧、同一证据引用，fallback 跳过与审核不通过语义不变，不重复保存帧。顶部点击返回 DIALOG 后把 `tap.after` 作为 `confirm_chat_shortcut` 的 `before`，确认动作重新核对前台/Activity、弹窗分类、截屏尺寸与唯一确认语义/动作绑定，语义不符或失效回退完整读取，仍只确认一次且保留 after 证据与 unknown/暂停语义。回复发送成功后的最终 CHAT 页面/XML 只暂存 runtime，仅同会话的 `return_to` 核对前台包/Activity/页面分类后可作 `before` 复用；返回消息列表时同时取得最终 XML，紧邻 `read_conversation_list` 以 `before=` 复用该 XML，但仍重新截图按配对条件生成未读证据，缺失、类型/前台/页面/XML 变化、截图失败或证据不可配对一律回退完整读取，不复用陈旧截图。原始 XML/PNG/聊天正文不进入 trace、图状态、检查点或业务库，也不写日志；这些复用均为离线合成验证，未完成实机复验，未改变授权、动作次数、unknown 不重放、证据/隐私边界。
+
 ```powershell
 python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]
 python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM

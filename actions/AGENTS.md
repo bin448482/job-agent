@@ -7,7 +7,7 @@
 ## 当前结构
 
 - `__init__.py`：声明本包用途，不导出平台实现。
-- `boss/`：BOSS 直聘业务动作（B0 导航、B1 职位读取、B2 沟通发送、B3 会话读取及经核验的未读筛选/恢复、聊天顶部入口单次点击/取消）；文件索引见 `boss/AGENTS.md`。
+- `boss/`：BOSS 直聘业务动作（B0 导航、B1 职位读取、B2 沟通发送、B3 会话读取及经核验的未读筛选/恢复、聊天顶部入口单次点击/取消）；相邻动作可通过可选 `before=` 证据在前台包/Activity/页面与语义守卫通过后复用新鲜 XML/截图，任一失效回退完整读取；文件索引见 `boss/AGENTS.md`。
 - `actions/device/`：actions 内部的 Android ADB 设备原语（原第一层设备接口），提供设备发现/绑定、读取、基础操作、文本输入与输入法恢复、JSONL trace 和只读诊断；文件索引见 `actions/device/AGENTS.md`。
 - `AGENTS.md`：本目录职责与索引。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 引用本指南。

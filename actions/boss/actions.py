@@ -241,9 +241,33 @@ class BossActions:
         )
 
     def return_to(
-        self, target: NavigationTarget | str, *, timeout_s: float
+        self,
+        target: NavigationTarget | str,
+        *,
+        timeout_s: float,
+        before: tuple[PageState, str | None] | None = None,
     ) -> PageState:
-        """返回并验证当前已支持的职位或消息列表目标。"""
+        """返回并验证当前已支持的职位或消息列表目标。
+
+        ``before`` 可选传入紧邻动作刚读到的页面与 XML；核对前台后复用初读，
+        失效时回退完整读取。
+        """
+
+        return self.return_to_snapshot(
+            target, timeout_s=timeout_s, before=before,
+        )[0]
+
+    def return_to_snapshot(
+        self,
+        target: NavigationTarget | str,
+        *,
+        timeout_s: float,
+        before: tuple[PageState, str | None] | None = None,
+    ) -> tuple[PageState, str | None]:
+        """返回列表并同时返回最终页面与最后读取的 XML。
+
+        结果中的原始 XML 仅供调用方紧邻的列表读取核对复用，不写入 trace。
+        """
 
         try:
             normalized_target = NavigationTarget(target)
@@ -252,8 +276,9 @@ class BossActions:
         return self._run_action(
             "return_to",
             timeout_s,
-            lambda deadline, operation_id: navigation.return_to(
-                self, normalized_target, deadline=deadline, operation_id=operation_id
+            lambda deadline, operation_id: navigation.return_to_snapshot(
+                self, normalized_target, deadline=deadline, operation_id=operation_id,
+                before=before,
             ),
             parameters={"target": normalized_target.value},
         )
@@ -396,16 +421,24 @@ class BossActions:
         )
 
     def read_conversation_list(
-        self, *, timeout_s: float, include_screenshot: bool = True,
+        self,
+        *,
+        timeout_s: float,
+        include_screenshot: bool = True,
+        before: tuple[PageState, str | None] | None = None,
     ) -> ListPage[ConversationSummary]:
-        """读取列表结构与分类；include_screenshot 决定是否同时取得视觉未读证据。"""
+        """读取列表结构与分类；include_screenshot 决定是否同时取得视觉未读证据。
+
+        ``before`` 可选传入刚返回列表时读到的页面与 XML；核对前台后复用该 XML，
+        仍用新鲜截图完成配对，任一守卫不满足即回退完整读取。
+        """
 
         return self._run_action(
             "read_conversation_list",
             timeout_s,
             lambda deadline, operation_id: messages.read_conversation_list(
                 self, deadline=deadline, operation_id=operation_id,
-                include_screenshot=include_screenshot,
+                include_screenshot=include_screenshot, before=before,
             ),
         )
 
@@ -604,26 +637,48 @@ class BossActions:
             parameters={"candidate_id": candidate_id},
         )
 
-    def tap_chat_shortcut(self, action: str, *, timeout_s: float) -> ChatShortcutResult:
-        """在当前聊天顶部工具栏按精确标签单次点击一个入口。"""
+    def tap_chat_shortcut(
+        self,
+        action: str,
+        *,
+        timeout_s: float,
+        before: RecoveryEvidence | None = None,
+    ) -> ChatShortcutResult:
+        """在当前聊天顶部工具栏按精确标签单次点击一个入口。
+
+        ``before`` 可选传入结构检查刚取得的同页证据；核对前台包、Activity、
+        聊天页分类与截屏尺寸后复用，任一不满足即回退完整读取。
+        """
 
         return self._run_action(
             "tap_chat_shortcut",
             timeout_s,
             lambda deadline, operation_id: shortcuts.tap_chat_shortcut(
-                self, action, deadline=deadline, operation_id=operation_id
+                self, action, deadline=deadline, operation_id=operation_id,
+                before=before,
             ),
             parameters={"action": action},
         )
 
-    def confirm_chat_shortcut(self, action: str, *, timeout_s: float) -> ChatShortcutResult:
-        """在真实弹窗内按唯一确定语义确认一次交换请求。"""
+    def confirm_chat_shortcut(
+        self,
+        action: str,
+        *,
+        timeout_s: float,
+        before: RecoveryEvidence | None = None,
+    ) -> ChatShortcutResult:
+        """在真实弹窗内按唯一确定语义确认一次交换请求。
+
+        ``before`` 可选传入紧邻点击动作刚取得的弹窗证据；核对前台包、Activity、
+        弹窗分类与确认语义后复用，任一不满足即回退完整读取。
+        """
 
         return self._run_action(
             "confirm_chat_shortcut",
             timeout_s,
             lambda deadline, operation_id: shortcuts.confirm_chat_shortcut(
-                self, action, deadline=deadline, operation_id=operation_id
+                self, action, deadline=deadline, operation_id=operation_id,
+                before=before,
             ),
             parameters={"action": action},
         )

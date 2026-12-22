@@ -141,6 +141,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conver
 - `--authorize-replies` 与 `--authorize-resume/--authorize-wechat/--authorize-phone` 相互独立；打开未读会话已消耗未读状态，故 CLI 侧五项动作（含删除）默认全部执行，只有对应 `--no-*` 显式关闭时才不执行该副作用并走既有 `*_not_authorized` 审计。仍可用 `--authorize-*` 显式开启；未实机验证。
 - `--max-conversations` 必须为正整数，并计入 pending 恢复和新未读采集；每次运行都要求 Profile 与语义适配器，不提供跳过模型判断的仅采集模式。
 - 同一业务库的未结根 operation 作为 LangGraph thread 复用，不同业务库使用独立检查点文件；图状态不保存聊天正文、截图字节、设备句柄或凭据。
+- 相邻读屏复用：结构判定复用 read_conversation 的同次 XML（不再追加 dump_ui），结构可执行时同一页 XML 配对截图暂存 runtime 供 tap_chat_shortcut 作 before（前台包/Activity/页面分类/尺寸/标签任一不符回退完整读取）；打开会话审核与采集上下文共用同一帧、同一引用；tap DIALOG 的 after 证据供 confirm_chat_shortcut 作 before，重新核对前台/弹窗语义与动作绑定，语义不符回退；回复成功后的最终 CHAT 页面/XML 暂存 runtime，仅同会话 return_to 可作 before 复用，返回列表的最终 XML 再作 read_conversation_list(before=)，仍重新截图配对、任一守卫失败回退完整读取。原始 XML/PNG/聊天正文不进入 trace、图状态或检查点；仍只点击/确认一次，unknown 不重放；未实机验证。
 
 图运行结束写入统一 `unread_messages` summary；计数来自最终图状态/payload，涵盖打开、发现、恢复、决定、证据、人工任务、跳过、低于底线跳过顶部动作（`skipped_below_floor`）、视觉兜底跳过/回退（`visual_review_skipped`/`visual_review_fallback`）、动作执行/未执行、新入站、输入法恢复失败，以及明确拒绝删除的 `rejected_deleted`/`rejected_delete_not_performed`/`rejected_delete_unknown`/`rejected_delete_not_authorized`/`rejected_delete_skipped`，键白名单见 `SUMMARY_COUNTS`。结果 JSON 另带 `pending_fact_questions`：本批次决定中出现的唯一 `missing_fact_keys` 数（图运行时集合、只计数），CLI 在大于 0 时向 stderr 提示运行 `profile pending`。
 

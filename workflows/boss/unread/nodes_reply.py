@@ -4,10 +4,29 @@ from .helpers import *
 from .nodes_base import _UnreadNodeBase
 
 class _UnreadReplyNodes(_UnreadNodeBase):
+    def _stash_return_before(
+        self, state: UnreadGraphState, send_result: Any,
+    ) -> None:
+        """暂存发送成功后的最终聊天页面与 XML，供紧邻返回导航复用。
+
+        原始 XML 只留在本进程运行时，不进入图状态、检查点、日志或结果 JSON。
+        """
+
+        page = getattr(send_result, "page", None)
+        xml = getattr(send_result, "ui_xml", None)
+        if (
+            isinstance(page, PageState) and page.kind == PageKind.CHAT
+            and isinstance(xml, str) and xml.strip()
+        ):
+            self.r.return_to_before = (
+                state.get("conversation_key"), page, xml,
+            )
+
     @_timed("reply")
     def reply(self, state: UnreadGraphState) -> dict[str, Any]:
         """按本次采集与草稿发送；用户接受忽略顶部动作期间的新消息。"""
 
+        self.r.return_to_before = None
         owner = self.r.owner_ctx(state)
         ref = _ref_from_state(state)
         target_key = state.get("target_message_key")
@@ -305,13 +324,16 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             # B2 已确认唯一新增出站且整段正文一致，属结构确定的 performed 证据：
             # fallback 下跳过发送后视觉，直接记为已发送；always 仍做 send_check。
             if self._visual_skip(determinate=True):
-                return self._record_reply_sent(
+                result = self._record_reply_sent(
                     state, owner, target_key, conversation_key, reply_text, mode,
                     reply_decision_id, send_lease,
                     frame_ref=(
                         hook["before"].reference if hook.get("before") is not None else None
                     ),
                 )
+                if result.get("reply_state") == "sent":
+                    self._stash_return_before(state, send_result)
+                return result
             after = self._capture(state, "reply", "after", "回复发送后")
             if after is None or hook.get("before") is None:
                 if send_lease is not None:
@@ -338,13 +360,16 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                     )
                 records.record_hr_reply_result(owner, reply_decision_id, "unknown")
                 return {"stage": "reply", "reply_state": "unknown", **_pause(state, "reply_send_unknown", "chat")}
-            return self._record_reply_sent(
+            result = self._record_reply_sent(
                 state, owner, target_key, conversation_key, reply_text, mode,
                 reply_decision_id, send_lease,
                 frame_ref=(
                     hook["before"].reference if hook.get("before") is not None else None
                 ),
             )
+            if result.get("reply_state") == "sent":
+                self._stash_return_before(state, send_result)
+            return result
 
         if send_result.status in {"not_performed", "failed"}:
             if send_result.reason == "input_review_rejected":

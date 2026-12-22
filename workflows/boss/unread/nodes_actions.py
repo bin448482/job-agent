@@ -366,23 +366,75 @@ class _UnreadActionNodes(_UnreadNodeBase):
             "pending_finish_result": "needs_review",
         }
 
+    def _take_top_action_before(
+        self, conversation_key: str, kind: str,
+    ) -> RecoveryEvidence | None:
+        """取出结构检查为本次会话+动作暂存的同页证据；不匹配或非配对证据返回 None。"""
+
+        stashed = getattr(self.r, "top_action_before", None)
+        if (
+            isinstance(stashed, tuple) and len(stashed) == 3
+            and stashed[0] == conversation_key and stashed[1] == kind
+        ):
+            self.r.top_action_before = None
+            if isinstance(stashed[2], RecoveryEvidence):
+                return stashed[2]
+        return None
+
+    def _structural_action_evidence(
+        self, current: Any, xml: str,
+    ) -> RecoveryEvidence | None:
+        """用结构检查已读到的页面与 XML 配对一次新鲜截图，供点击复用。
+
+        页面或截图缺失时返回 None，由 tap_chat_shortcut 回退完整读取。
+        """
+
+        page = getattr(current, "page", None)
+        if not isinstance(page, PageState):
+            return None
+        try:
+            screenshot = self.r.actions.device.screenshot(
+                timeout_s=_timeout(self.r.ctx),
+                parent_operation_id=self.r.ctx.operation_id,
+            )
+        except (DeviceError, BossActionError):
+            return None
+        if not isinstance(screenshot, bytes) or not screenshot:
+            return None
+        return RecoveryEvidence(
+            page=page, ui_xml=xml, screenshot=screenshot, candidates=(),
+        )
+
     def _read_structural_top_entry(
         self, state: UnreadGraphState, ref: ConversationRef, kind: str,
     ) -> str:
-        """从当前聊天页最新 XML 唯一分类入口；结构不完整时交回视觉审核。"""
+        """从当前聊天页首次读取的 XML 唯一分类入口；结构不完整时交回视觉审核。
 
+        不再额外读取第二次 XML；结构明确可执行时用同一页 XML 配对新鲜截图并暂存，
+        供紧随其后的顶部点击动作复用。原始 XML/截图只留在本进程，不进入图状态。
+        """
+
+        self.r.top_action_before = None
         try:
             current = self.r.actions.read_conversation(
                 expected_ref=ref, timeout_s=_timeout(self.r.ctx))
             if current.ref != ref:
                 return "unknown"
-            xml = self.r.actions.device.dump_ui(timeout_s=_timeout(self.r.ctx))
+            xml = getattr(current, "ui_xml", None)
+            if not isinstance(xml, str) or not xml.strip():
+                return "unknown"
             labels = classify_top_entry_labels(xml)
             if not all(value != "unknown" for value in labels.values()):
                 return "unknown"
             status = labels.get(kind, "unknown")
             if kind == "resume" and status == "executable" and resume_already_sent(xml):
                 return "done"
+            if status == "executable":
+                evidence = self._structural_action_evidence(current, xml)
+                if evidence is not None:
+                    conversation_key = state.get("conversation_key")
+                    key = conversation_key if isinstance(conversation_key, str) else None
+                    self.r.top_action_before = (key, kind, evidence)
             return status
         except (BossActionError, DeviceError, ET.ParseError, records.RecordError):
             return "unknown"
@@ -1191,8 +1243,12 @@ class _UnreadActionNodes(_UnreadNodeBase):
             )
         except records.RecordError as error:
             return {"stage": "resume_action", **_pause(state, error.reason, "chat")}
+        before_evidence = self._take_top_action_before(conversation_key, "resume")
         try:
-            tapped = self.r.actions.tap_chat_shortcut("resume", timeout_s=_timeout(self.r.ctx))
+            tapped = self.r.actions.tap_chat_shortcut(
+                "resume", timeout_s=_timeout(self.r.ctx),
+                **({"before": before_evidence} if before_evidence is not None else {}),
+            )
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
             if not self._record_graph(lease, result, conversation_key, {"action": "resume", "stage": "tap"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
@@ -1220,7 +1276,10 @@ class _UnreadActionNodes(_UnreadNodeBase):
         )
         if after is not None and after.page.kind == PageKind.DIALOG:
             try:
-                confirmed = self.r.actions.confirm_chat_shortcut("resume", timeout_s=_timeout(self.r.ctx))
+                confirmed = self.r.actions.confirm_chat_shortcut(
+                    "resume", timeout_s=_timeout(self.r.ctx),
+                    **({"before": tapped.after} if getattr(tapped, "after", None) is not None else {}),
+                )
             except BossActionError as error:
                 return {"stage": "resume_action", **_pause(state, error.reason, "dialog")}
             if confirmed.clicks != 1:
@@ -1402,8 +1461,12 @@ class _UnreadActionNodes(_UnreadNodeBase):
             )
         except records.RecordError as error:
             return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
+        before_evidence = self._take_top_action_before(conversation_key, kind)
         try:
-            tapped = self.r.actions.tap_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
+            tapped = self.r.actions.tap_chat_shortcut(
+                kind, timeout_s=_timeout(self.r.ctx),
+                **({"before": before_evidence} if before_evidence is not None else {}),
+            )
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
             if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
@@ -1484,7 +1547,10 @@ class _UnreadActionNodes(_UnreadNodeBase):
         if action_frame.page.kind == PageKind.DIALOG:
             if not self._record_graph(lease, "performed", conversation_key, {"action": kind, "step": "entry", "taps": taps, "observed": "dialog"}, observed=True):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
-            return self._confirm_exchange(state, conversation_key, kind, lease, None, action_frame)
+            return self._confirm_exchange(
+                state, conversation_key, kind, lease, None, action_frame,
+                before_evidence=getattr(tapped, "after", None),
+            )
         # 没有真实弹窗：可能已直接请求；只接受请求中时钟。
         return self._judge_exchange_return(
             state, conversation_key, kind, action_frame,
@@ -1513,6 +1579,7 @@ class _UnreadActionNodes(_UnreadNodeBase):
         self, state: UnreadGraphState, conversation_key: str, kind: str,
         entry_lease: records.GraphActionLease | None,
         confirm_lease: records.GraphActionLease | None, action_frame: Any,
+        *, before_evidence: Any = None,
     ) -> dict[str, Any]:
         """确认真实弹窗一次；确认与入口使用各自预留和 inflight。"""
 
@@ -1543,7 +1610,10 @@ class _UnreadActionNodes(_UnreadNodeBase):
         except records.RecordError as error:
             return {"stage": f"{kind}_action", **_pause(state, error.reason, "chat")}
         try:
-            confirmed = self.r.actions.confirm_chat_shortcut(kind, timeout_s=_timeout(self.r.ctx))
+            confirmed = self.r.actions.confirm_chat_shortcut(
+                kind, timeout_s=_timeout(self.r.ctx),
+                **({"before": before_evidence} if before_evidence is not None else {}),
+            )
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
             if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "confirm"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):

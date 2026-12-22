@@ -72,13 +72,22 @@ def _read_message_list(
     ui_recovery: UnreadRecovery | None = None,
     *,
     include_screenshot: bool = True,
+    before: tuple[PageState, str | None] | None = None,
 ) -> Any:
-    """读取列表并透传截图选项；只读故障允许一次核验后的恢复重读。"""
+    """读取列表并透传截图选项与可选复用快照；只读故障允许一次核验后的恢复重读。
 
+    ``before`` 仅在首次读取时传入：由动作层核对前台后复用新鲜 XML，仍重新截图
+    配对，任一守卫不满足即回退完整读取；恢复重读不沿用旧快照。
+    """
+
+    options: dict[str, Any] = {
+        "timeout_s": _timeout(ctx),
+        "include_screenshot": include_screenshot,
+    }
+    if before is not None:
+        options["before"] = before
     try:
-        return actions.read_conversation_list(
-            timeout_s=_timeout(ctx), include_screenshot=include_screenshot,
-        )
+        return actions.read_conversation_list(**options)
     except BossActionError as error:
         if (ui_recovery is not None and error.page is not None
                 and error.page.kind == PageKind.DIALOG):
