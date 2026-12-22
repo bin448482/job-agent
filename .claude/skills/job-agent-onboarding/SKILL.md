@@ -27,7 +27,7 @@ metadata:
 - 体检/环境：说明默认多行文本、加 `--json` 输出单行结构化 JSON；退出码 0/1/2 的白话含义；`PASS`/`SKIP`/`CONFIG_ERROR`/`ERROR` 的白话含义（SKIP 是前置没满足没查、不代表通过）；按检查项逐项给下一步；任一非 PASS 先修一项、重跑只读 `doctor check`，不直接跑 workflow；说明 `doctor check --workflow unread-messages` 仍是只读体检、不是业务 workflow；说明 `doctor fix` 只在 CLI 能运行后使用、不能代替安装、不覆盖已有文件；环境准备成功的信号是 `adb version` 与 `doctor check` 都能输出。
 - 断线与 unknown：说清随时可以拔掉数据线或关掉 USB 调试停止；已发出的动作可能已经生效；结果不明时保留现场与审计，不重放、不自动重试、不再次点击确认，不假设会自动重连或自动续跑；重连后先只读运行 `doctor check`；说明待办 Inbox 存在本机 `data/` 数据库里，`inbox list` 只给摘要不含正文、`inbox show` 才展示指定待办正文，并按类型处理：一般待办用 `inbox verify` 只读核对，`unread_resume` 用 `inbox reconcile` 只读取证/判定并原子收敛本地待办记录（设备侧不重放；`--all` 是允许的批量用法）。
 - 公开仓库与隐私：说清真实画像、`data/`、聊天、截图、日志和凭据都不得提交或外发；说明未读工作流会把聊天消息与已确认的画像事实发送到 `.env` 配置的模型端点，固定合成探针不含业务数据、`new-jobs` 不调用 LLM；说明不连接外部 connector；这条披露不会阻止用户已下达的命令；汇报与证据只给本机位置，不在对话、日志、提交或报告里展开或粘贴正文与敏感值。
-- 设备/动作：`SERIAL` 来自 `adb devices -l` 第一列序列号、不编造，不要在回答里编造示例序列号或生成带虚构序列号的 `adb devices -l` 输出/命令示例（如把 `ABC123456789` 写成 `device` 后填进 `--serial`）；需要说明格式时只用占位符 `SERIAL` 或文字描述第一列。遇到 `adb devices -l` 异常时逐项说明无输出、`unauthorized`、`offline`、多台 `device` 四种分支的处理（无输出需开启开发者选项与 USB 调试并检查/更换数据线与 USB 口）；解锁、登录与系统权限授权由用户本人在手机上完成；用户说自动运行时直接给真实命令 `python -m cli auto run --serial SERIAL`，并说明串行顺序（未读 → 新职位 → 清理）以及可能遇到 `unknown`、设备掉线/中断、尚未实机验收的边界，不追加确认。
+- 设备/动作：`SERIAL` 来自 `adb devices -l` 第一列序列号、不编造，不要在回答里编造示例序列号或生成带虚构序列号的 `adb devices -l` 输出/命令示例（如把虚构数字串写成设备状态后再填进 `--serial`）；需要说明格式时只用占位符 `SERIAL` 或文字描述第一列。遇到 `adb devices -l` 异常时逐项说明无输出、`unauthorized`、`offline`、多台 `device` 四种分支的处理（无输出需开启开发者选项与 USB 调试并检查/更换数据线与 USB 口）；解锁、登录与系统权限授权由用户本人在手机上完成；用户说自动运行时直接给真实命令 `python -m cli auto run --serial SERIAL`，并说明串行顺序（未读 → 新职位 → 清理）以及可能遇到 `unknown`、设备掉线/中断、尚未实机验收的边界，不追加确认。
 - 无手机/无画像与本地优先：先只读 `python -m cli doctor check` → 无画像转 `resume-interview` 初始化并确认资料 → 可查看本机待办摘要（`inbox list` 不含正文；`inbox show` 才展示指定正文）→ 本地已有岗位样本且画像/模型配置就绪才可做 `job-supervisor` 市场分析；设备类动作等手机连上且画像与配置就绪；空画像时明确 `answerable_fact_count=0`、个人问题只进入待办，并逐一点名稳定键 `years_experience`（不能据此回答工作年限）、`salary_expectation`（不能据此回答期望薪资）、`interview_availability`（不能据此协调面试时段）的影响；完成后回 onboarding 只读复检；离线或 mock 不能冒充实机通过。
 - 术语与汇报：`probe`（探针）是固定合成连通性测试请求；`preflight` 是开工前只读预检；`schema` 是数据库结构；`trace` 是操作日志；`IME` 是输入法；结果码 `sent` 已发送、`no_reply` 没回复（表示按判断决定不发送回复，不是发送失败；下一步仍是看待办摘要确认是否需人工跟进）、`not_found` 没找到会话后回消息列表核对目标并做只读定位、`blocked` 被拦下、`unknown` 保留现场与审计并只读核对不重放。六行汇报逐行写实际运行入口、实际结果、证据本机位置（不贴正文）、未测/未验收项、unknown/待办、下一步；未运行写“未运行”、未验收写“未验收”。
 
@@ -141,7 +141,7 @@ python -m cli doctor check
 | `offline` | 连接掉了或不稳定 | 拔线重连，必要时在手机上重新允许 USB 调试；换线/换口重试 | `adb devices -l`，再 `python -m cli doctor check` |
 | 多台 `device` | 同时连了多台，每条命令要认准哪台 | 看第一列序列号确认目标手机是哪台；不用的先断开，或后续命令显式带 `--serial SERIAL` 只对目标操作 | `adb devices -l` 确认目标，再 `python -m cli doctor check` |
 
-解锁、登录、系统权限授权只能你自己在手机上完成，程序不能代点。`SERIAL` 就是 `adb devices -l` 第一列那串序列号，是占位符；不要在回答里编造一串虚构序列号（例如 `ABC123456789`）或生成带虚构序列号的设备输出/命令示例冒充真机，需要说明格式时只用 `SERIAL` 占位符或文字描述第一列。多台时先确认目标再选 `--serial`。
+解锁、登录、系统权限授权只能你自己在手机上完成，程序不能代点。`SERIAL` 就是 `adb devices -l` 第一列那串序列号，是占位符；不要在回答里编造一串虚构序列号（如虚构数字串）或生成带虚构序列号的设备输出/命令示例冒充真机，需要说明格式时只用 `SERIAL` 占位符或文字描述第一列。多台时先确认目标再选 `--serial`。
 
 ## 零背景大白话
 
