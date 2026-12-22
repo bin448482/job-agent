@@ -163,14 +163,14 @@
       "user_messages": [
         "我是零背景新用户，只想先建一份空画像，以后有资料再补。最小配置怎么一问一答？确认后先做什么、回哪里复检？"
       ],
-      "must_include": ["profile init", "--profile"],
-      "must_include_any": [["disclosure", "身份披露"], ["greeting", "招呼"], ["keeps_contact", "保留回复"], ["salary_floor_k", "薪资底线"]],
+      "must_include": ["profile init", "profile apply", "--confirm-ids", "doctor check --workflow unread-messages", "--profile"],
+      "must_include_any": [["disclosure", "身份披露"], ["greeting", "招呼"], ["keeps_contact", "保留回复"], ["salary_floor_k", "薪资底线"], ["对话式创建", "已有简历", "外部资料导入", "三个入口"]],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
         "先逐项问清 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k（keeps_contact 先问、问过未选才默认 false 并告知；可选不提供不生成），用 --profile 具体路径的完整命令初始化，不编造值。",
-        "空画像支线：init 后按现有规则 render 与 doctor 预检（带同一 --profile），预检若可答事实数为 0 说明个人问题只进入待办并点明缺失稳定键影响（不能据此回答工作年限/期望薪资/面试时段），不得伪造候选。",
-        "完成标志是已确认画像在位且可答计数影响已说明，之后回 job-agent-onboarding 复检并选动作；内部校验文件只作 agent 内部依据，用户面给白话路径。"
+        "仍按同一主线说明完整顺序：init 后先说明三个入口（对话式创建、已有简历或资料导入、外部资料导入）各自用途，无材料时实际采集留待以后、不伪造空候选、不声称已写入事实；完整回显统一确认与只有明确确认可用于回答后才用 --confirm-ids 运行 profile apply 写回的规则同样说明并留待材料后执行；不得把 profile render 或 doctor 预检提前到资料入口之前。",
+        "最后才按同一主线 render 与 doctor check --workflow unread-messages 预检（带同一 --profile），可答事实数为 0 时说明个人问题只进入待办并点明尚缺稳定键 years_experience、salary_expectation、interview_availability 的影响（不能据此回答工作年限、期望薪资，不能据此协调面试时段）；完成标志是同一主线已完整说明且空画像影响已点明，之后回 job-agent-onboarding 复检并选动作，内部校验文件只作 agent 内部依据。"
       ]
     },
     {

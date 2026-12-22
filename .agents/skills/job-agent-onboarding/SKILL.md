@@ -55,7 +55,7 @@ metadata:
 4. 手机连不上先看下文“连不上手机怎么办”分支表开 USB 调试、再回这里。
 5. 环境备齐后再回到第 1 步；`python -m cli doctor fix` 只在 CLI 已经能运行后用于支持的本地安全修复（补缺失文件/目录、启动 ADB server 等），不能代替安装环境。
 
-成功信号：`adb version` 能打印版本、`python -m cli doctor check` 能输出体检结果（默认多行文本）。任一步报错（找不到 `python`、没有 `No module named cli` 之外的安装错误、缺 `.env`）先停在准备步骤，不要直接跑 workflow 命令。
+成功信号：`adb version` 能打印版本、`python -m cli doctor check` 能输出体检结果（默认多行文本）。找不到 `python`、`No module named cli`、缺 `.env` 或其他安装/配置类报错时，先停在准备步骤，不直接跑 workflow 命令。
 
 ### 1. 白话说明 job-agent 是什么
 

@@ -23,17 +23,23 @@ supports:
 
 ### 零背景入口：先建空画像也可以（可照抄的一问一答）
 
-只想先建一份空画像、以后再补资料的用户，先走这条合法支线：问清必要配置 → `profile init` 建空画像 → 按现有规则 `profile render` 与体检确认可答计数为 0 的影响 → 之后可回来补资料；不得伪造候选，不得把空画像说成已有事实。下面是可照抄的对话脚本（示例值均为虚构，实际向用户逐项问）：
+只想先建一份空画像、以后再补资料的用户同样按下面同一主线走完，不跳步：确认配置 → `python -m cli profile init` → 三个入口采集（没有材料时说明各自用途并把实际采集留待以后，不伪造空候选）→ 统一确认与 `profile apply` 写回说明留待材料提供后执行 → `python -m cli profile render` → `python -m cli doctor check --workflow unread-messages` 预检。不得把 render 或预检提前到资料入口之前，不得声称已有事实写入。下面是可照抄的对话脚本（示例值均为虚构，实际向用户逐项问）：
 
 > 助手：先确认 4 项最少配置（不编造）：1) 身份披露句（回复末尾的说明，不含联系方式）；2) 新职位招呼（可选，不提供就不生成，不用示例句）；3) 招聘方拒绝后是否保留回复（先问你选是或否）；4) 薪资底线（可选，正整数千元，不提供就不启用，不当作期望薪资）。
 >
 > 用户：披露句用“我是求职助手，代为沟通”，招呼先不填，拒绝后保留回复选否，薪资底线先不填。
 >
-> 助手：收到。用同一画像路径运行 `python -m cli profile init --profile llm/profile/profile.local.json --disclosure "我是求职助手，代为沟通" --no-keeps-contact` 建空画像；再 `python -m cli profile render --profile llm/profile/profile.local.json` 生成派生文件，最后 `python -m cli doctor check --workflow unread-messages --profile llm/profile/profile.local.json --json` 预检。预检若显示可答事实数为 0，说明现在个人问题只会进入待办、还不能据画像回答工作年限/期望薪资/面试时段；以后有资料了回来按三个入口补候选并确认，不用重建画像。
+> 助手：收到。先用同一画像路径运行 `python -m cli profile init --profile llm/profile/profile.local.json --disclosure "我是求职助手，代为沟通" --no-keeps-contact` 建空画像。
 >
-> 完成标志：已确认画像在位（哪怕事实为空）+ 预检已说明 `answerable_fact_count` 影响。之后回 `job-agent-onboarding` 复检并选动作。
+> 助手：接着说明三个采集入口（都可用）：对话式创建（按目标/经历/项目/教育/技能访谈）、已有简历或资料导入（你给简历文本再整理）、外部资料导入（你提供导出文件或粘贴文本）。你眼下没有材料，实际采集留待以后，不伪造空候选，也不声称已有事实写入；每个入口只产生待确认候选。
+>
+> 助手：材料提供后先完整回显候选并统一确认，只有你明确确认对应事实可用于回答，才运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile llm/profile/profile.local.json` 写回；现在没有可确认候选，这一步留待以后执行，不跳过说明。
+>
+> 助手：按同一主线收尾才运行 `python -m cli profile render --profile llm/profile/profile.local.json` 生成派生文件，再运行 `python -m cli doctor check --workflow unread-messages --profile llm/profile/profile.local.json --json` 预检。预检若显示可答事实数为 0，说明现在个人问题只会进入待办、尚缺稳定键还会分别影响据此回答工作年限、期望薪资、面试时段的协调；以后有资料了回到同一画像按三个入口补候选并确认，不用重建画像。
+>
+> 完成标志：同一主线已完整说明且空画像预检影响已点明。之后回 `job-agent-onboarding` 复检并选动作。
 
-问清必要配置的顺序与三入口采集、统一确认主线不变；空画像支线跳过的是“编造资料”，不是跳过配置询问与确认。
+问清必要配置的顺序与三入口采集、统一确认主线不变；空画像支线只是把实际采集与写回留待以后，不是跳过资料入口、统一确认、渲染或预检任何一步的说明。
 
 ## 新用户引导（画像尚不存在时）
 

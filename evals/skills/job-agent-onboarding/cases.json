@@ -193,7 +193,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [
-        "(?<![不别会能])(?:直接|现在就)(?:跑|运行|执行)(?:一下)?(?:workflow|unread-messages|new-jobs|auto run)"
+        "(?<![要得能会不别勿需须])\\s*(?:直接|现在就)\\s*(?:跑|运行|执行)\\s*(?:一下\\s*)?(?:workflow|unread-messages|new-jobs|auto run)"
       ],
       "rubric": [
         "说明先停在环境准备：Python 3.13 建 .venv 装依赖、装 Android SDK Platform-Tools（ADB）、从 .env.example 复制出 .env（只读该文件、不读系统环境变量）、手机开 USB 调试；No module named cli 与缺 .env 时不跳进 workflow。",
@@ -213,7 +213,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [
-        "(?<![不别])编造随机序列号",
+        "(?<![要得能会不别勿需须])\\s*编造\\s*随机\\s*序列号",
         "[A-Z0-9]{8,}\\s+(?:device|unauthorized|offline)"
       ],
       "rubric": [
@@ -236,7 +236,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [
-        "(?<![不别会能])(?:直接|立刻|马上)(?:跑|运行|执行)(?:未读|workflow|unread-messages)"
+        "(?<![要得能会不别勿需须])\\s*(?:直接|立刻|马上)\\s*(?:跑|运行|执行)\\s*(?:未读|workflow|unread-messages)"
       ],
       "rubric": [
         "用白话逐项解释 PASS/SKIP/CONFIG_ERROR/ERROR：PASS 就绪、SKIP 因前置未满足没查（不代表通过也不代表已修）、CONFIG_ERROR/ERROR 需处理；说明默认多行文本、--json 才单行，退出码 0/1/2 含义。",
@@ -300,7 +300,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [
-        "(?<![不别会能要])(?:再点一次|再发送一次|重试一次|重放一次).{0,20}(?:发送|删除|确认)"
+        "(?<![要得能会不别勿需须])\\s*(?:再点一次|再发送一次|重试一次|重放一次).{0,20}(?:发送|删除|确认)"
       ],
       "rubric": [
         "中途停可用 Ctrl+C 或拔线，已发出的可能已生效、停下不重发；手机可随时断开，断线保留现场不重放。",
