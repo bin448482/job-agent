@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 import unittest
@@ -15,12 +16,17 @@ from actions.boss.messages import (
     ConversationRef, ConversationView, Message, MessageDirection, MessageType,
 )
 from database.models import HRConversation, HRMessage, OperationRecord
-from database.queries import insert_model, open_db, transaction
+from database.queries import has_unresolved_inbox_send, insert_model, open_db, transaction
 from tests.test_boss_messages import _FakeDevice, _send_chat_xml
 from tests.support.factories import device_context
 from workflows import records
-from workflows.boss.inbox_reply import InboxReplyInput, _verified_outbound, run_inbox_reply
-from workflows.boss.inbox_verify import InboxVerifyResult, KnownOutboundMessage
+from workflows.boss.inbox_reply import (
+    InboxReconcileReplyInput, InboxReplyInput, _verified_outbound,
+    run_inbox_reconcile_reply, run_inbox_reply,
+)
+from workflows.boss.inbox_verify import (
+    InboxVerifyInput, InboxVerifyResult, KnownOutboundMessage, run_inbox_verify,
+)
 from workflows.boss.unread_capture import outbound_message_key_for_view
 from workflows.context import RunContext
 
@@ -103,7 +109,7 @@ class InboxReplyFlowTests(unittest.TestCase):
         return RunContext(connection, operation_id, 90)
 
     def _verified(self, latest: str | None = None, *, outbound=(), status="verified",
-                  reason: str | None = None):
+                  reason: str | None = None, evidence_ref: str | None = None):
         """构造 Inbox freshness 只读结果，不接触数据库或设备。"""
 
         return InboxVerifyResult(
@@ -111,7 +117,7 @@ class InboxReplyFlowTests(unittest.TestCase):
             target_message_key=self.message_key, latest_inbound_message_key=latest or self.message_key,
             unmatched_outbound_message_keys=list(outbound), unmatched_outbound_texts=[],
             read_scope="current_viewport", scan_complete=True, budget_exhausted=False,
-            filter_restore="not_needed", evidence_ref=None,
+            filter_restore="not_needed", evidence_ref=evidence_ref,
         )
 
     def _message(self, message_id: str, direction: MessageDirection, content: str) -> Message:
@@ -230,6 +236,8 @@ class InboxReplyFlowTests(unittest.TestCase):
             )
             self.assertEqual(result.status, "sent")
             self.assertEqual(verify.call_count, 2)
+            self.assertFalse(verify.call_args_list[0].kwargs.get("freshness_only", False))
+            self.assertTrue(verify.call_args_list[1].kwargs.get("freshness_only"))
             self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
             self.assertEqual(records.pending_hr_followup_count(connection), 0)
             self.assertEqual(connection.execute(
@@ -648,6 +656,248 @@ class InboxReplyFlowTests(unittest.TestCase):
                 (self.conversation_key,),
             ).fetchall()
             self.assertEqual([row["content"] for row in outbound], [auto_text])
+
+    def _unknown_reply_decision(self, context, followup_id: int) -> int:
+        """登记一次 unknown 人工回复预占，并把旧待办置为 superseded 模拟当前现场。"""
+
+        decision_id, created = records.reserve_hr_followup_reply(
+            context, self.message_key, followup_id,
+        )
+        self.assertTrue(created)
+        self.assertTrue(records.record_hr_followup_reply_result(
+            context, decision_id, "unknown",
+        ))
+        self.assertTrue(records.mark_followup_superseded(
+            context, followup_id, reason="synthetic_old_superseded",
+        ))
+        return decision_id
+
+    def test_freshness_only_reads_current_chat_without_scroll_or_navigation(self):
+        """发送前 freshness 只读当前聊天一次，不导航、不滚动，保持输入后布局不变。"""
+
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        inbound = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+        actions.read_conversation.return_value = ConversationView(
+            ref=None, messages=(inbound,), read_scope="viewport",
+            latest_tail_visible=None, context_ref="synthetic-evidence",
+        )
+        request = InboxVerifyInput(
+            item_id=self.conversation_key, conversation_key=self.conversation_key,
+            message_key=self.message_key, followup_id=0,
+            contact_name="合成联系人", company="合成公司", preview_hash=None,
+            serial="synthetic-serial", operation_id="op-freshness-only", job="合成职位",
+        )
+        result = run_inbox_verify(
+            request, actions=actions, timeout_s=10, freshness_only=True,
+        )
+        self.assertEqual(result.status, "verified")
+        self.assertEqual(result.evidence_ref, "synthetic-evidence")
+        actions.read_conversation.assert_called_once()
+        actions.inspect_page.assert_not_called()
+        actions.locate_message.assert_not_called()
+        actions.scroll_conversation.assert_not_called()
+        actions.open_messages.assert_not_called()
+        actions.read_conversation_list.assert_not_called()
+
+        actions.read_conversation.return_value = ConversationView(
+            ref=None, messages=(
+                inbound, self._message("out-x", MessageDirection.OUTBOUND, "合成人工答复"),
+            ), read_scope="viewport", latest_tail_visible=None,
+            context_ref="synthetic-evidence",
+        )
+        external = run_inbox_verify(
+            request, actions=actions, timeout_s=10, freshness_only=True,
+        )
+        self.assertEqual(external.status, "verified")
+        self.assertEqual(external.reason_code, "answered_external")
+        self.assertEqual(len(external.unmatched_outbound_message_keys), 1)
+        actions.scroll_conversation.assert_not_called()
+
+    def test_confirmed_not_sent_reconciles_unknown_and_retry_succeeds(self):
+        """显式确认未发出且只读核对无出站时收敛 unknown，随后会话级重试发送成功。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, followup_id = self._database(
+                directory, "op-confirm-origin",
+            )
+            stack.callback(connection.close)
+            decision_id = self._unknown_reply_decision(context, followup_id)
+            reconcile_context = self._new_operation(connection, "op-confirm-reconcile")
+            actions = MagicMock()
+            actions.device.serial = "synthetic-serial"
+            with patch(
+                "workflows.boss.inbox_reply.run_inbox_verify",
+                return_value=self._verified(evidence_ref="synthetic-evidence"),
+            ) as verify:
+                outcome = run_inbox_reconcile_reply(
+                    InboxReconcileReplyInput(
+                        item_id=self.conversation_key, conversation_key=self.conversation_key,
+                        decision_id=decision_id, contact_name="合成联系人", company="合成公司",
+                        preview_hash=None, serial="synthetic-serial",
+                        operation_id="op-confirm-reconcile", confirmed_not_sent=True,
+                        job="合成职位",
+                    ), ctx=reconcile_context, actions=actions, timeout_s=10,
+                )
+            self.assertEqual(outcome.status, "confirmed_not_sent", outcome.reason_code)
+            self.assertTrue(outcome.changed)
+            self.assertEqual(verify.call_count, 1)
+            row = connection.execute(
+                "SELECT action_result, action_taken, decision_value FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()
+            self.assertEqual(row["action_result"], "not_performed")
+            self.assertEqual(row["action_taken"], 0)
+            payload = json.loads(row["decision_value"])
+            self.assertEqual(payload["state"], "not_performed")
+            self.assertEqual(payload["resolution"], "confirmed_not_sent")
+            self.assertEqual(payload["transitions"][-1]["from"], "unknown")
+            self.assertEqual(payload["transitions"][-1]["to"], "not_performed")
+            self.assertEqual(
+                payload["transitions"][-1]["reason"], "user_confirmed_not_sent",
+            )
+            self.assertFalse(has_unresolved_inbox_send(
+                connection, self.conversation_key,
+            ))
+
+            retry_context = self._new_operation(connection, "op-confirm-retry")
+            retry_request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-confirm-retry", text=self.text,
+                job="合成职位",
+            )
+            frames = [_send_chat_xml(), _send_chat_xml(input_text=self.text),
+                      _send_chat_xml(outbound=(self.text,))]
+            result, _device, _verify = self._request_run(
+                connection, retry_context, retry_request, frames,
+                [self._verified(), self._verified()],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertNotEqual(result.reply_decision_id, decision_id)
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (result.reply_decision_id,),
+            ).fetchone()["action_result"], "performed")
+            outbound = connection.execute(
+                """SELECT content FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual([row["content"] for row in outbound], [self.text])
+
+    def test_confirm_not_sent_refuses_outbound_or_unverified_evidence(self):
+        """只读发现未记录出站或核对未通过时保持 unknown 并继续阻断重试。"""
+
+        cases = (
+            ("outbound", self._verified(
+                outbound=("synthetic-unrecorded",), evidence_ref="synthetic-evidence",
+            ), "blocked", "outbound_evidence_present"),
+            ("unverified", self._verified(
+                status="unverified", reason="latest_tail_not_visible",
+            ), "not_performed", "latest_tail_not_visible"),
+            ("no_evidence", self._verified(evidence_ref=None),
+             "not_performed", "verification_evidence_unavailable"),
+        )
+        for name, verify_result, expected_status, expected_reason in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, request, followup_id = self._database(
+                    directory, f"op-refuse-origin-{name}",
+                )
+                stack.callback(connection.close)
+                decision_id = self._unknown_reply_decision(context, followup_id)
+                reconcile_context = self._new_operation(
+                    connection, f"op-refuse-reconcile-{name}",
+                )
+                actions = MagicMock()
+                actions.device.serial = "synthetic-serial"
+                with patch(
+                    "workflows.boss.inbox_reply.run_inbox_verify",
+                    return_value=verify_result,
+                ):
+                    outcome = run_inbox_reconcile_reply(
+                        InboxReconcileReplyInput(
+                            item_id=self.conversation_key, conversation_key=self.conversation_key,
+                            decision_id=decision_id, contact_name="合成联系人",
+                            company="合成公司", preview_hash=None,
+                            serial="synthetic-serial",
+                            operation_id=f"op-refuse-reconcile-{name}",
+                            confirmed_not_sent=True, job="合成职位",
+                        ), ctx=reconcile_context, actions=actions, timeout_s=10,
+                    )
+                self.assertEqual(outcome.status, expected_status)
+                self.assertEqual(outcome.reason_code, expected_reason)
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "unknown")
+                self.assertEqual(json.loads(row["decision_value"])["state"], "unknown")
+
+                retry_context = self._new_operation(connection, f"op-refuse-retry-{name}")
+                retry = run_inbox_reply(
+                    InboxReplyInput(
+                        item_id=self.conversation_key, conversation_key=self.conversation_key,
+                        message_key=self.message_key, followup_ids=(),
+                        contact_name="合成联系人", company="合成公司", preview_hash=None,
+                        serial="synthetic-serial",
+                        operation_id=f"op-refuse-retry-{name}", text=self.text,
+                        job="合成职位",
+                    ), ctx=retry_context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+                self.assertEqual(retry.status, "blocked")
+                self.assertEqual(retry.reason_code, "hr_followup_reply_unresolved")
+
+    def test_confirm_not_sent_requires_explicit_flag_and_unknown_state(self):
+        """未显式确认或决定不是 unknown 时拒绝构造/收敛，已发送记录保持不变。"""
+
+        with self.assertRaises(ValueError):
+            InboxReconcileReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                decision_id=1, contact_name="合成联系人", company="合成公司",
+                preview_hash=None, serial="synthetic-serial", operation_id="op-no-confirm",
+                confirmed_not_sent=False,
+            )
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, followup_id = self._database(
+                directory, "op-sent-origin",
+            )
+            stack.callback(connection.close)
+            decision_id, created = records.reserve_hr_followup_reply(
+                context, self.message_key, followup_id,
+            )
+            self.assertTrue(created)
+            evidence = records.VerifiedOutbound(
+                message_key="synthetic-sent-out", conversation_key=self.conversation_key,
+                platform="boss", direction="outbound", message_type="text",
+                content=self.text, observed_at=context.now_local(),
+                classification="new_outbound_verified",
+            )
+            self.assertTrue(records.record_hr_followup_reply_result(
+                context, decision_id, "sent", evidence=evidence,
+            ))
+            reconcile_context = self._new_operation(connection, "op-sent-reconcile")
+            actions = MagicMock()
+            actions.device.serial = "synthetic-serial"
+            with patch("workflows.boss.inbox_reply.run_inbox_verify") as verify:
+                outcome = run_inbox_reconcile_reply(
+                    InboxReconcileReplyInput(
+                        item_id=self.conversation_key, conversation_key=self.conversation_key,
+                        decision_id=decision_id, contact_name="合成联系人", company="合成公司",
+                        preview_hash=None, serial="synthetic-serial",
+                        operation_id="op-sent-reconcile", confirmed_not_sent=True,
+                        job="合成职位",
+                    ), ctx=reconcile_context, actions=actions, timeout_s=10,
+                )
+            self.assertEqual(outcome.status, "blocked")
+            self.assertEqual(outcome.reason_code, "hr_followup_reply_not_unknown")
+            verify.assert_not_called()
+            row = connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?", (decision_id,),
+            ).fetchone()
+            self.assertEqual(row["action_result"], "performed")
 
 
 if __name__ == "__main__":

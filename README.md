@@ -181,6 +181,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | `python -m cli inbox dismiss ITEM --reason "无需继续处理"` | 关闭指定待办。 | 只处理指定 item；也支持 `--followup-id N` 指定单个 pending 主键。 |
 | `python -m cli inbox verify ITEM --serial SERIAL` / `python -m cli inbox verify --all --serial SERIAL` | 在设备上核对 Inbox 待办。 | 证据不足时保持 pending；受同机设备锁约束。 |
 | `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL` | 发送单条人工原文回复。 | 文件原文及换行保持不变；回复面向整个会话，不要求绑定特定入站消息，可连续多次调用；每次重新核对会话身份与最新尾部、只发送一次，unknown 不重放。 |
+| `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent` | 用户人工确认某次回复未发出后收敛对应 unknown 预占。 | 必须显式确认且经设备只读核对无未记录出站；只收敛 unknown 为 `not_performed`/`confirmed_not_sent`，保留历史，随后可用同一会话重试。 |
 | `python -m cli query jobs [--pending] [--limit N] [--platform PLATFORM] [--db PATH]` | 只读查询已采集职位。 | 不修改业务库。 |
 | `python -m cli profile init`, `python -m cli profile import`, `python -m cli profile apply`, `python -m cli profile render`, `python -m cli profile pending`, `python -m cli profile extract` | 初始化、导入、确认、渲染或补充画像。 | 纯本地；导入/抽取候选须经显式确认，未确认内容不转为可答事实。 |
 | `python -m cli workflow cleanup --serial SERIAL --dry-run` / `python -m cli workflow cleanup --serial SERIAL --delete` | 扫描或正式清理超期手机端会话。 | 必须明确二选一；dry-run 只读，delete 有删除副作用；先核验未筛选状态并审计，unknown 停止，保留本地记录。 |

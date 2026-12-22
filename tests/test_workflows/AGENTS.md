@@ -54,6 +54,8 @@
 
 本目录通过 Python 标准库 unittest 验证 workflows 模块的入口、决定校验、授权、审计与错误处理。
 
+2026-12-23 Inbox 发送前只读核对与显式未发出收敛（离线合成）：`test_inbox_reply_flow.py` 新增发送前 `freshness_only=True` 只读当前聊天一次、不导航不滚动的回归及 inbox reply 发送前回调传入该参数断言；新增 `run_inbox_reconcile_reply` / `InboxReconcileReplyInput` 对 unknown `hr_followup_reply` 显式确认未发出后收敛成功并可用同一会话重试发送、未记录出站/未通过/证据不足拒绝且保持阻断、未确认或非 unknown 拒绝的用例；`test_workflows.py` 的 `InboxReplyRecordTests` 新增 `confirm_hr_followup_reply_not_sent` 跨 operation 收敛/幂等/拒绝证据缺口与非 unknown、允许重试预留的合成检查。仅临时 SQLite/合成 XML/替身，未实机复验。
+
 - `test_workflows.py`：工作流调用、同步/异步执行、授权及审计失败场景。
 - `CLAUDE.md`：转引本目录指南。
 

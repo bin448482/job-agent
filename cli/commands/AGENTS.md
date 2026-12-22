@@ -6,6 +6,8 @@
 
 2026-12-11 已移除运行监控包装与提示；workflow.py 保留 operation_id 注入和 serial 设备锁，inbox.py 保留业务结果、审计与单行 JSON。
 
+2026-12-23 Inbox 发送前只读 freshness 与显式未发出收敛（离线实施，未实机）：`inbox reply` 的发送前 freshness 改为 `freshness_only=True`，只读当前聊天一次，不导航、不滚动，避免改变输入后控件布局并重复消耗预算（实机 05:14–05:16 trace 显示输入后完整核对滚动两次、发送点击落在旧布局且 90 秒预算耗尽）。新增 `inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent [--max-seconds N]`：显式确认并经只读核对无未记录出站后，经 `confirm_hr_followup_reply_not_sent` 将 unknown `hr_followup_reply` 收敛为 `not_performed`/`resolution=confirmed_not_sent`，保留历史与证据，随后可用同一会话重试；缺确认返回 `inbox_reconcile_reply_confirmation_required`（2），证据不足/发现出站/非 unknown 拒绝且不降级。合成回归通过，未实机复验。
+
 2026-12-12 授权来源由 `main.py` 按原始 CLI 开关记录并透传至 `RunContext`：显式开启为 `user_explicit`，默认开启为 `policy_default`，关闭或无法判断为 `none`；不改变未读动作默认值或执行行为。Inbox reply/dismiss 标记为显式用户操作，新职位批次保持原有默认发送并记为 `policy_default`。
 
 2026-12-11 纯本地 `profile init/import/apply/render/pending` 已离线实施：`init` 从虚构模板建空事实画像（参数式，不覆盖已有）、`import` 将标题合同 Markdown 或 ResumeData JSON 规范为全待确认候选、`apply` 仅经 `--confirm-ids`/`--confirm-all` 写回、`render` 复用 `render_resume_html` 生成派生 HTML、`pending` 复用 `inbox._supplement_questions` 跨会话去重并写回写模板（答案仍经既有 `inbox supplement --answers-file`）。`new-jobs`/`unread-messages`/`unread-reply`/`inbox show` 支持 `--profile`；未读批次结果带 `pending_fact_questions` 并在 stderr 提示。设计见 `docs/job-agent_画像初始化与增量补充_设计说明.md`；合成验证通过，未实机。
@@ -34,7 +36,7 @@ chat_shortcut 分派 confirm-resume/confirm-wechat/confirm-phone，通过当前�
 
 - `doctor.py`：环境 doctor check/fix、未读 HR 共享预检与设备/数据库/工作流诊断命令；`doctor adb`/`status` 的 ADB 诊断复用共享只读二进制、server 和唯一设备合同，不启动 server。
 - `query.py`：SQLite 职位查询命令；旧 pending 会话视图及其查询入口已下线。
-- `inbox.py`：本地 Inbox `list/show/dismiss` 和设备 `verify/reply/reconcile`（接线见上文）；清单按公司和联系人生成展示组并保留具体 item，`show` 是 stdout 正文例外并显示当前画像披露配置，`dismiss` 经 T2 `resolve_hr_followup` 关闭选定 followup、保留原因和 operation 终态；reconcile 只读核对 `unread_resume` unknown 并原子收敛 graph_action/followup/discovery；`reconcile --all` 使用批量“串行取证 + 并行 XML 判定 + 串行写回”，并会把 `superseded` 也写回收敛（修复原漏写），`--max-seconds 0` 表示整批无总时效（单目标取证仍 90 秒上限），有限预算耗尽返回 unverified；本地三命令不创建设备，所有 Inbox 命令不调用 LLM。
+- `inbox.py`：本地 Inbox `list/show/dismiss` 和设备 `verify/reply/reconcile/reconcile-reply`（接线见上文）；清单按公司和联系人生成展示组并保留具体 item，`show` 是 stdout 正文例外并显示当前画像披露配置，`dismiss` 经 T2 `resolve_hr_followup` 关闭选定 followup、保留原因和 operation 终态；reconcile-reply 仅在显式确认未发出且只读核对无未记录出站后收敛 unknown `hr_followup_reply`；reconcile 只读核对 `unread_resume` unknown 并原子收敛 graph_action/followup/discovery；`reconcile --all` 使用批量“串行取证 + 并行 XML 判定 + 串行写回”，并会把 `superseded` 也写回收敛（修复原漏写），`--max-seconds 0` 表示整批无总时效（单目标取证仍 90 秒上限），有限预算耗尽返回 unverified；本地三命令不创建设备，所有 Inbox 命令不调用 LLM。
 - `inbox.py` 的 `supplement` 是本地补充问题导出与答案回写：只读查询 pending followup，答案范围限制在本次生成的问题；画像和 canonical JSON 经过完整校验后写入，先备份并原子替换画像，派生 JSON 写入失败时恢复画像。补充不发送消息、不关闭 followup；followup 仍 pending，需 `reply/dismiss` 显式处理。
 - `profile.py`：画像命令组 `init/import/apply/render/pending/extract`；不创建设备、不写业务库（`pending/extract` 只读业务库），仅 `extract` 调用受限 LLM 从人工已核验答复抽取待确认候选。`_profile_store.py`：共享画像路径解析、Git 忽略检查、备份与原子写，`inbox supplement` 与 `profile` 共用。
 - `workflow.py`：保留通用工作流命令，并将 `new-jobs`、`unread-messages`、`chat-shortcut` 和 `cleanup` 路由到专用处理器；数据库路径覆盖仅用于未读，`--profile` 仅用于 `new-jobs`/`unread-messages`/`unread-reply`，`--action` 仅用于顶部入口，`--dry-run`/`--delete` 仅用于清理。

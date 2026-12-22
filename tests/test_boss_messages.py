@@ -1117,6 +1117,39 @@ class BossMessagesTests(unittest.TestCase):
         self.assertEqual(result.reason, "send_pending_unconfirmed")
         self.assertEqual(result.new_outbound_messages, 0)
 
+    def test_send_text_observation_timeout_returns_unknown_with_single_send_click(self) -> None:
+        """点击后始终无新增出站时按保留预算到期返回 unknown，只点一次发送并可恢复输入法。"""
+
+        greeting = "合成回复"
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        clock = {"now": 100.0}
+
+        def fake_sleep(seconds: float) -> None:
+            """推进合成单调时钟，避免测试真实等待。"""
+
+            clock["now"] += seconds
+
+        with device_context(_FakeDevice, [
+                _send_chat_xml(), _send_chat_xml(input_text=greeting),
+                _send_chat_xml(input_text=greeting),
+            ], name='b2-send-observation-timeout') as (_trace, device):
+            with patch("actions.boss.messages.time.monotonic", side_effect=lambda: clock["now"]), \
+                    patch("actions.boss.messages.time.sleep", side_effect=fake_sleep):
+                result = messages.send_text(
+                    BossActions(device), ref, greeting,
+                    keyboard_package="com.android.adbkeyboard",
+                    deadline=106.0, operation_id="offline-observation-timeout",
+                )
+
+        self.assertEqual(result.status, "unknown")
+        self.assertIn(result.reason, {"new_outbound_message_unconfirmed", "timeout"})
+        self.assertEqual(result.new_outbound_messages, 0)
+        self.assertEqual(result.input_method_restore, "restored")
+        self.assertEqual(len([call for call in device.calls if call[0] == "input_text"]), 1)
+        taps = [call for call in device.calls if call[0] == "tap"]
+        self.assertEqual(len(taps), 2)
+        self.assertEqual(taps[-1][1:3], (990, 2075))
+
     def test_list_keeps_system_row_and_unknown_unread(self) -> None:
         """系统通知独立分类，缺少角标的行不因筛选模式变成已读或未读。"""
 

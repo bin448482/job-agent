@@ -475,7 +475,9 @@ def _device_command(args: Any) -> int:
     from actions.boss import BossActions
     from actions.device import AndroidAdbDevice, TraceContext
     from database.queries import pending_followups_for_conversation
-    from workflows.boss.inbox_reply import InboxReplyInput, run_inbox_reply
+    from workflows.boss.inbox_reply import (
+        InboxReconcileReplyInput, InboxReplyInput, run_inbox_reconcile_reply, run_inbox_reply,
+    )
     from workflows.boss.inbox_reconcile import (
         apply_inbox_reconcile,
         find_reconcile_target,
@@ -515,6 +517,12 @@ def _device_command(args: Any) -> int:
             return failure("inbox_reply_text_file_invalid", 2)
         if not text.strip():
             return failure("inbox_reply_text_invalid", 2)
+    if subcommand == "reconcile-reply":
+        if getattr(args, "confirmed_not_sent", False) is not True:
+            return failure("inbox_reconcile_reply_confirmation_required", 2)
+        decision_id = getattr(args, "decision_id", None)
+        if type(decision_id) is not int or decision_id <= 0:
+            return failure("inbox_reconcile_reply_decision_id_invalid", 2)
     connection = None
     ctx = None
     created = False
@@ -534,7 +542,7 @@ def _device_command(args: Any) -> int:
                      if row["followup_id"] is not None and pending_followups_for_conversation(connection, row["conversation_key"])]
         else:
             item = get_inbox_item(connection, args.item)
-            if item is None and subcommand == "reply":
+            if item is None and subcommand in {"reply", "reconcile-reply"}:
                 # 已关闭待办的历史消息键仍可定位到所属会话，供同一会话再次手动回复。
                 row = connection.execute(
                     "SELECT conversation_key FROM hr_messages WHERE message_key = ?",
@@ -552,10 +560,13 @@ def _device_command(args: Any) -> int:
                 # 手动回复面向整个会话，不要求仍绑定 pending 待办或旧目标消息。
                 if not _reply_message_key(item):
                     return failure("inbox_followup_unavailable", 1)
+            elif subcommand == "reconcile-reply":
+                # 仅收敛用户明确确认未发出的历史 unknown 回复预占，不要求仍有 pending 待办。
+                pass
             elif (item["followup_id"] is None or not item["message_key"]
                     or not pending_followups_for_conversation(connection, item["conversation_key"])):
                 return failure("inbox_followup_unavailable", 1)
-            if subcommand != "reconcile" and item["status"] == "reconcile":
+            if subcommand not in {"reconcile", "reconcile-reply"} and item["status"] == "reconcile":
                 return failure("hr_followup_reply_unresolved", 1)
         if subcommand == "reconcile":
             items = [
@@ -637,6 +648,24 @@ def _device_command(args: Any) -> int:
                     actions.return_to("messages", timeout_s=ctx.remaining_seconds())
                 if subcommand == "verify":
                     result = _verify_item(ctx, actions, item)
+                elif subcommand == "reconcile-reply":
+                    outcome = run_inbox_reconcile_reply(
+                        InboxReconcileReplyInput(
+                            item_id=item["item_id"], conversation_key=item["conversation_key"],
+                            decision_id=args.decision_id, contact_name=item["contact_name"],
+                            company=item["company"] or None,
+                            preview_hash=_preview_hash(connection, item), serial=args.serial.strip(),
+                            operation_id=operation_id, confirmed_not_sent=True,
+                            job=item.get("position") or None,
+                        ), ctx=ctx, actions=actions,
+                        timeout_s=max(0.001, ctx.remaining_seconds()),
+                    )
+                    result = {
+                        "item": item["item_id"], "status": outcome.status,
+                        "reason": outcome.reason_code, "decision_id": outcome.decision_id,
+                        "counts": {"selected": 1,
+                                   "confirmed_not_sent": int(outcome.changed)},
+                    }
                 else:
                     outcome = run_inbox_reply(
                         InboxReplyInput(
@@ -663,6 +692,7 @@ def _device_command(args: Any) -> int:
         successful = (
             {"verified", "missing", "ambiguous", "superseded"} if subcommand == "verify"
             else {"reconciled_performed", "reconciled_not_performed", "reconciled_superseded"} if subcommand == "reconcile"
+            else {"confirmed_not_sent"} if subcommand == "reconcile-reply"
             else {"sent"}
         )
         code = 0 if all(result["status"] in successful for result in results) else 1
@@ -700,7 +730,7 @@ def inbox_command(args: Any) -> int:
     subcommand = args.subcommand
     if subcommand == "supplement":
         return _supplement(args)
-    if subcommand in {"verify", "reply", "reconcile"}:
+    if subcommand in {"verify", "reply", "reconcile", "reconcile-reply"}:
         return _device_command(args)
     operation_id = None
     if subcommand == "dismiss":
