@@ -15,3 +15,5 @@
 `must_include`、`must_include_any`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查。命令用途、参数语义、顺序和验收结论由 rubric 判断；断言事实必须可由 `SKILL.md` 正文推出，因为模型看不到 references。
 
 第二轮校准：SKILL 文首明确零背景先走 onboarding 完整引导的口径；补足 show 唯一输出正文等价措辞，聚焦零背景导航与授权来源 rubric，未删案例与核心断言，等待统一重评。运行离线校验：`python evals/skills/validate_offline.py --skill job-agent-quick-reference`。正式评测输出只写入项目根目录被忽略的 `data/evals/skills/`，本目录不保存模型运行结果。
+
+第三轮校准（离线，未运行真实 LLM，未改已通过的 `job-supervisor`/`resume-interview`）：SKILL 的 `profile` 行澄清命令组不操作设备、只做本地画像维护，但 `extract` 会调用受限 LLM 只生成待确认候选且不直接写画像、`apply` 必须显式确认；rubric 按事实/范围校准：`profile-and-market-routing` 改为准确口径（不再要求说纯本地）、`zero-background-navigation-first-step` 去掉未问的默认多行文本必须项、`cleanup-modes-and-conflict` 改为按用户实际所问（new-jobs 加 --dry-run 返回 dry_run_unsupported、其他工作流加 --delete 返回 delete_unsupported），`offline-is-not-live-pass` 改为只要求记录写明入口/是否运行/离线结果与验收状态、不要求编造未提供的具体离线结果，并补不代表实机通过等价措辞；保留模式二选一、dry-run 只读、delete 先审计、unknown/not_performed 停止不重试、show 唯一 stdout 正文等价组与全部既有硬断言，未删案例、未降门槛，等待协调端统一重评。

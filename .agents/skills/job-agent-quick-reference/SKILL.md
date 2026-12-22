@@ -69,7 +69,7 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 ### Inbox、画像、市场、调度与查询
 
 - `inbox list/show/dismiss/supplement` 是本地命令；list 不含正文，show 展示指定正文并是 stdout 正文唯一例外。`dismiss` 必须且只能给 `ITEM` 或 `--followup-id N`，关闭具体待办并留审计。`supplement` 导出本地问题或回写已确认答案，不发送消息、不关闭 pending。`verify/reply/reconcile` 是设备命令；默认总预算 90 秒。`reconcile` 只处理 `unread_resume` unknown，执行只读核对并收敛记录。
-- `profile init/import/apply/render/pending/extract` 用于本地画像维护；`apply` 必须显式 `--confirm-ids` 或 `--confirm-all`。`extract` 使用受限 LLM 生成待确认候选，不直接写入画像。画像初始化、资料核实与简历深流程转到 `resume-interview`。
+- `profile init/import/apply/render/pending/extract` 不操作设备，用于本地画像维护（不是纯本地：只有 `extract` 会调用受限 LLM 生成待确认候选，不直接写入/更新画像）；`apply` 必须显式 `--confirm-ids` 或 `--confirm-all` 确认后才写回。画像初始化、资料核实与简历深流程转到 `resume-interview`。
 - `market analyze` 分析既有岗位样本，产出报告；`market html-verify` 校验外部 agent 页面。市场分析的详细流程转到 `job-supervisor`。
 - `auto plan` 只读计算建议；优先级为 unread > new-jobs > cleanup（未读 > 新职位 > 清理）。`auto run` 启动 supervisor 并调用已有工作流，具有真实设备/业务副作用；unknown 会隔离该动作并切只读。未读没有整批总时限，具体预算规则以 CLI 和模块索引为准。
 - `query jobs` 只读查询既有库，不创建或初始化数据库；参数有 `--db`、`--limit`、`--platform`；`--pending` 虽在 CLI 参数中暴露，但当前 handler 没有应用它，历史 pending 会话查询已下线。

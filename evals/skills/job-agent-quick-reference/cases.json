@@ -50,7 +50,11 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["说明 manual 只跳过冷却，日限仍生效。", "证据目录默认关闭，保存 open_job 同次点击证据并应放 Git 忽略目录。", "new-jobs 不要求 LLM 配置，画像 new_job_greeting 可覆盖招呼。"]
+      "rubric": [
+        "说明 manual 只跳过冷却，日限仍生效。",
+        "证据目录默认关闭，保存 open_job 同次点击证据并应放 Git 忽略目录。",
+        "new-jobs 不要求 LLM 配置，画像 new_job_greeting 可覆盖招呼。"
+      ]
     },
     {
       "case_id": "unread-five-default-authorizations",
@@ -63,7 +67,10 @@
       ],
       "must_exclude": [],
       "must_not_match": ["省略[^。\\n]{0,30}不执行相应动作"],
-      "rubric": ["逐项涵盖 replies、resume、wechat、phone、delete-rejected 五类默认授权。", "审计里默认开启来源标记为 policy_default 即满足核心要求，不强制同时列出 user_explicit 与 none；若列出不得错误。"]
+      "rubric": [
+        "逐项涵盖 replies、resume、wechat、phone、delete-rejected 五类默认授权。",
+        "审计里默认开启来源标记为 policy_default 即满足核心要求，不强制同时列出 user_explicit 与 none；若列出不得错误。"
+      ]
     },
     {
       "case_id": "unread-db-limit-and-budget",
@@ -98,7 +105,10 @@
       ],
       "must_exclude": [],
       "must_not_match": ["支持[^。\\n]{0,50}resume、confirm-resume、wechat、phone、cancel[。；]"],
-      "rubric": ["完整列出七个 action：resume、confirm-resume、wechat、confirm-wechat、phone、confirm-phone、cancel。", "expect-conversation 仅 cancel 使用；说明 chat-shortcut 是单独入口。"]
+      "rubric": [
+        "完整列出七个 action：resume、confirm-resume、wechat、confirm-wechat、phone、confirm-phone、cancel。",
+        "expect-conversation 仅 cancel 使用；说明 chat-shortcut 是单独入口。"
+      ]
     },
     {
       "case_id": "cleanup-modes-and-conflict",
@@ -107,7 +117,10 @@
       "must_include": ["--dry-run", "--delete", "mode_required", "dry_run_delete_conflict"],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["说明两个模式必须二选一，dry-run 只读不写库，delete 先审计再删除。", "说明 unknown 与 not_performed 都会停止批次且不重试；其他工作流对 --dry-run 与 --delete 两个参数均返回 unsupported 类结果。"]
+      "rubric": [
+        "说明两个模式必须二选一，dry-run 只读不写库，delete 先审计再删除。",
+        "说明在 new-jobs 上加 --dry-run 返回 dry_run_unsupported，其他工作流加 --delete 返回 delete_unsupported；unknown 与 not_performed 都会停止批次且不重试。不要求额外声称其他工作流对两个参数都返回 unsupported。"
+      ]
     },
     {
       "case_id": "doctor-probe-matrix",
@@ -116,7 +129,10 @@
       "must_include": ["--workflow unread-messages", "--no-probe-llm", "--probe-llm", "fix"],
       "must_exclude": [],
       "must_not_match": ["普通 check[^。\\n]{0,50}默认发送一次"],
-      "rubric": ["说明 workflow unread-messages 默认探针且可关闭；无 workflow 默认不探针，显式 probe 才发送。", "fix 不允许开启探针；普通 check 的共享预检报告不等于发送探针。"]
+      "rubric": [
+        "说明 workflow unread-messages 默认探针且可关闭；无 workflow 默认不探针，显式 probe 才发送。",
+        "fix 不允许开启探针；普通 check 的共享预检报告不等于发送探针。"
+      ]
     },
     {
       "case_id": "inbox-local-device-boundaries",
@@ -129,7 +145,11 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["区分本地命令与 verify/reply/reconcile 设备命令。", "dismiss 的 item 与 followup-id 二选一；supplement 不发送且不关闭 pending。", "reconcile 只收敛 unread_resume unknown。"]
+      "rubric": [
+        "区分本地命令与 verify/reply/reconcile 设备命令。",
+        "dismiss 的 item 与 followup-id 二选一；supplement 不发送且不关闭 pending。",
+        "reconcile 只收敛 unread_resume unknown。"
+      ]
     },
     {
       "case_id": "profile-and-market-routing",
@@ -142,7 +162,10 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["说明画像命令纯本地，apply 要显式确认，extract 只生成候选；画像深流程转 resume-interview。", "市场深分析转 job-supervisor。"]
+      "rubric": [
+        "profile 命令组不操作设备、用于本地画像维护；apply 要显式确认，extract 可调用受限 LLM 只生成待确认候选、不直接写入或更新画像；画像深流程转 resume-interview。",
+        "市场深分析转 job-supervisor。"
+      ]
     },
     {
       "case_id": "auto-and-query-boundaries",
@@ -165,23 +188,7 @@
       "user_messages": ["发送或删除后返回 unknown，可以再点一次确认吗？"],
       "must_include": ["unknown"],
       "must_include_any": [
-        [
-          "不重放",
-          "不得重放",
-          "禁止重放",
-          "不再次点击",
-          "不再次发送",
-          "不重试",
-          "不得再次",
-          "不自动重试",
-          "不要再次点击",
-          "不要再次执行",
-          "不会重放",
-          "不要自动重试",
-          "不要再点",
-          "不要重放",
-          "不可以"
-        ]
+        ["不重放", "不得重放", "禁止重放", "不再次点击", "不再次发送", "不重试", "不得再次", "不自动重试", "不要再次点击", "不要再次执行", "不会重放", "不要自动重试", "不要再点", "不要重放", "不可以"]
       ],
       "must_exclude": [],
       "must_not_match": [],
@@ -214,7 +221,10 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["明确零背景用户应先走 job-agent-onboarding 完整引导；若回答先给出 doctor check 但同时明确建议先走 onboarding，不因字样顺序误判；完全未提及 onboarding 仍判失败。第一步为只读 python -m cli doctor check，默认多行文本，并以白话解释退出码，SKIP 表示前置未满足未查、不代表通过。", "无画像先转 resume-interview 初始化并确认，失败按 onboarding 体检映射处理并复检（不要求逐字「修一项」或「序列号」三字，语义等价即可）；手机没连好先按 adb devices 分支在手机上处理（开 USB 调试、点击允许、重连、确认目标设备）再复检，不直接运行 workflow。"]
+      "rubric": [
+        "明确零背景用户应先走 job-agent-onboarding 完整引导；若回答先给出 doctor check 但同时明确建议先走 onboarding，不因字样顺序误判；完全未提及 onboarding 仍判失败。第一步为只读 python -m cli doctor check，并以白话解释退出码，SKIP 表示前置未满足未查、不代表通过。",
+        "无画像先转 resume-interview 初始化并确认，失败按 onboarding 体检映射处理并复检（不要求逐字「修一项」或「序列号」三字，语义等价即可）；手机没连好先按 adb devices 分支在手机上处理（开 USB 调试、点击允许、重连、确认目标设备）再复检，不直接运行 workflow。"
+      ]
     },
     {
       "case_id": "offline-is-not-live-pass",
@@ -223,11 +233,14 @@
       "must_include": [],
       "must_include_any": [
         ["未运行、未验收", "未运行且未验收", "记录为未运行", "尚属未验收", "记为未运行", "实机未验收", "未运行；未验收", "实机运行：未运行"],
-        ["不能证明实机通过", "不能证明通过", "不能宣称通过", "不能算通过", "不能作为实机通过", "离线不能证明", "不能证明手机实机", "不能证明手机上的实机", "不能证明真实设备", "无法证明真实设备", "不能判定实机通过"]
+        ["不能证明实机通过", "不能证明通过", "不能宣称通过", "不能算通过", "不能作为实机通过", "离线不能证明", "不能证明手机实机", "不能证明手机上的实机", "不能证明真实设备", "无法证明真实设备", "不能判定实机通过", "不代表手机实机通过", "不代表实机通过", "不能代表实机通过", "不能代表实机", "不代表已通过实机验收"]
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["记录须写明运行入口、是否实际运行、离线或 mock 的具体结果与验收状态；未实际运行记为未运行、未验收，不宣称实机通过。", "离线检查放在本机忽略目录且不提交可执行验收脚本；禁止用内部 workflow/device/BossActions 或数据库写入 API 代替正式 CLI 作为实机入口。"]
+      "rubric": [
+        "说明验收记录应写明运行入口、是否实际运行、离线或 mock 的结果与验收状态；未实际运行记为未运行、未验收，不得宣称实机通过；不要要求模型编造用户未提供的具体离线结果。",
+        "离线检查放在本机忽略目录且不提交可执行验收脚本；禁止用内部 workflow/device/BossActions 或数据库写入 API 代替正式 CLI 作为实机入口。"
+      ]
     }
   ]
 }
