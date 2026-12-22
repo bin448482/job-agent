@@ -111,6 +111,7 @@ def _detail_xml(
     company: str = "合成公司",
     recruiter: str = "合成招聘者",
     description: str = "合成描述甲乙丙",
+    leading_descriptions: tuple[str, ...] = (),
     include_title: bool = True,
     location: str = "合成地点",
     company_from_header: bool = False,
@@ -126,6 +127,10 @@ def _detail_xml(
         company_node = _text_node("tv_com_name", company) if include_company else ""
         if boss_title is not None:
             company_node += _text_node("tv_boss_title", boss_title)
+    description_nodes = "".join(
+        _text_node("tv_description", text)
+        for text in (*leading_descriptions, description)
+    )
     return detail_page(
         title_node
         + _text_node("tv_job_salary", "20-30K")
@@ -134,7 +139,7 @@ def _detail_xml(
         + _text_node("tv_required_work_exp", "合成经验")
         + _text_node("tv_required_degree", "合成学历")
         + _text_node("tv_boss_name", recruiter)
-        + _text_node("tv_description", description),
+        + description_nodes,
         viewport_attributes=dict(class_="androidx.recyclerview.widget.RecyclerView",
                                  resource_id=_RID + "rv_list", scrollable="true",
                                  bounds="[0,0][1080,2165]"),
@@ -629,6 +634,64 @@ class BossJobsTests(unittest.TestCase):
                 else:
                     self.assertEqual(detail.ref.company, "星海客户公司")
                     self.assertEqual(detail.ref.recruiter, expected_recruiter)
+
+    def test_open_job_keeps_header_brand_when_detail_description_viewport_changes(self) -> None:
+        """滚动后工商公司名与标题品牌不互含时，仅共享非空 JD 文本锚点才保留品牌。"""
+
+        before_detail = _detail_xml(
+            title="合成职位", company="合成品牌", recruiter="合成招聘者",
+            company_from_header=True, description="合成职位详情甲乙丙",
+            leading_descriptions=("合成薪资详情",),
+        )
+        after_detail = _detail_xml(
+            title="合成职位", company="另一家科技有限公司", recruiter="合成招聘者",
+            include_title=False, description="合成职位详情甲乙丙",
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_card("合成职位", company="合成品牌"),)),
+                    before_detail,
+                    after_detail,
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            ref = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+            ).items[0].ref
+            detail = open_job(
+                actions, ref, deadline=time.monotonic() + 3, operation_id="op-open"
+            )
+
+        self.assertEqual(detail.ref.company, "合成品牌")
+        self.assertEqual(detail.field_conflicts, ())
+        self.assertEqual(sum(name == "tap" for name, _ in device.calls), 1)
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            actions, device = self._actions(
+                log_dir,
+                [
+                    _list_xml((_card("合成职位", company="合成品牌"),)),
+                    before_detail,
+                    _detail_xml(
+                        title="合成职位", company="另一家科技有限公司",
+                        recruiter="合成招聘者", include_title=False,
+                        description="另一份职位详情丁戊己",
+                    ),
+                ],
+                [".MainActivity", ".BossJobPagerActivity", ".BossJobPagerActivity"],
+            )
+            ref = read_job_list(
+                actions, deadline=time.monotonic() + 3, operation_id="op-ref"
+            ).items[0].ref
+            with self.assertRaises(BossActionError) as raised:
+                open_job(
+                    actions, ref, deadline=time.monotonic() + 3, operation_id="op-open"
+                )
+
+        self.assertEqual(raised.exception.reason, "identity_conflict")
+        self.assertEqual(sum(name == "swipe" for name, _ in device.calls), 1)
 
     def test_open_job_writes_paired_click_evidence_when_requested(self) -> None:
         """真实点击前后层级写入同次取证；矩形对应被点击职位与公司区域。"""

@@ -652,6 +652,19 @@ def _make_detail(
     )
 
 
+def _detail_description_texts(root: ET.Element) -> set[str]:
+    """收集详情页全部非空描述文本，供滚动前后匹配同一职位的内容锚点。
+
+    真实页面可能同时包含“薪资详情”和“职位详情”两个 tv_description 节点，
+    滚动后前一个节点可能移出当前视口；不能只比较首个节点。
+    """
+
+    return {
+        text for node in root.iter()
+        if _resource(node) == "tv_description" and (text := _text(node))
+    }
+
+
 def _read_detail(
     actions: BossActions,
     *,
@@ -713,11 +726,10 @@ def _read_detail(
                      effect_may_have_occurred=True)
     after = _detail_values(next_root)
     # 招聘者标题中的雇主品牌与下方工商公司名是不同字段，不能因不互含而判为换职位。
-    # 仅在同一详情滚动前后具有完全相同的非空JD锚点时保留已核验品牌；不推导品牌/法人别名。
+    # 仅在同一详情滚动前后共享完全相同的非空 JD 文本锚点时保留已核验品牌；不推导品牌/法人别名。
     if (not _field(root, "tv_com_name") and _field(root, "tv_boss_title")
             and _field(next_root, "tv_com_name") and before.get("company")
-            and before.get("description")
-            and before["description"] == after.get("description")):
+            and _detail_description_texts(root) & _detail_description_texts(next_root)):
         after["company"] = before.get("company")
     after_detail = _make_detail(before, after, expected_ref,
                                 scroll_attempted=True, scroll_changed=True)
