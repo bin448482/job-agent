@@ -1,6 +1,6 @@
 # job-agent-quick-reference 案例索引
 
-本目录保存 `skills/job-agent-quick-reference/SKILL.md` 的纯合成评测案例。`cases.json` 含 16 个案例；评测请求只投影 skill ID 和用户消息，rubric 与断言元数据留在评分侧。
+本目录保存 `skills/job-agent-quick-reference/SKILL.md` 的纯合成评测案例。`cases.json` 含 17 个案例；评测请求只投影 skill ID 和用户消息，rubric 与断言元数据留在评分侧。新增 `zero-background-navigation-first-step` 覆盖零背景白话导航与第一步（先转 `job-agent-onboarding`、只读 `doctor check`、无画像转 `resume-interview`、手机分支）。
 
 ## 覆盖范围
 

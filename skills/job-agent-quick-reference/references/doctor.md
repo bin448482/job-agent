@@ -16,9 +16,9 @@ python -m cli doctor {status|adb|database|workflow|check|fix} [--format text|jso
 
 - `check --workflow unread-messages`：默认发送一次固定合成连通性探针；`--no-probe-llm` 关闭。
 - 未指定 workflow：默认不探针；只有显式 `--probe-llm` 才发送一次探针。
-- `fix`：不允许开启探针。
+- `fix`：不允许开启探针（`--probe-llm` 会被拒绝）。
 
-普通 check 仍会报告未读共享预检项；这不等于发送探针。探针使用固定合成内容，不包含业务聊天、画像或凭据。
+普通 check 仍会报告未读共享预检项；这不等于发送探针，预检项本身只做本地核对。探针使用固定合成内容，不包含业务聊天、画像或凭据。默认输出为多行文本，`--json`/`--format json` 才输出单行结构化结果；退出码以 `cli/commands/doctor.py` 与 `doctor/checks.py` 的 `exit_code_for` 为准：有 CONFIG_ERROR 返回 2，有 ERROR 返回 1，其余返回 0（可含 SKIP）。
 
 ## 修复与脚本
 

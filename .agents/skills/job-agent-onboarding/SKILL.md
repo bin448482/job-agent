@@ -17,7 +17,9 @@ metadata:
 
 本 skill 面向第一次接触 job-agent、对项目没有背景知识的用户。目标是让用户先听懂产品是什么、当前环境状态怎样、每个选择会真实发生什么，再自己做决定。
 
-仅当用户尚未指定具体动作（第一次接触，或只说“手机连了，帮我执行一下”）时走完整引导顺序；用户已经明确下达某个动作或命令（例如“我想你自动运行”）时，按该动作直接执行，不重复菜单，也不追加确认。
+入口触发：用户只打招呼（“你好”）、或说“我该做什么”“怎么开始”“完全不懂”“第一次用”这类没有项目背景、也没有指定具体动作的表达时，同样进入完整引导，不要因为对方没提项目就跳过。未提手机、没说连没连机时，先只读体检再分流，不默认手机已连上。
+
+仅当用户尚未指定具体动作（第一次接触、纯问候，或只说“手机连了，帮我执行一下”）时走完整引导顺序；用户已经明确下达某个动作或命令（例如“我想你自动运行”）时，按该动作直接执行，不重复菜单，也不追加确认。
 
 ## 硬边界（先读）
 
@@ -33,9 +35,27 @@ metadata:
 
 新用户第一次说话，或第一次说“手机连了，帮我执行一下”时，按这个顺序处理，不要先抛 workflow 术语让新用户选：
 
+0. 环境还没准备好时先停：若用户表示还没装环境、或运行 `python` 时报 `No module named cli`、缺 `.env`、找不到 `python` 等安装/配置类报错，先停在这里，按下方“还没准备好环境”分支给出准备步骤；不要跳进 workflow，也不要在 CLI 还不能运行时谈 `doctor fix`。
 1. 先用白话说明 job-agent 是什么、能做什么、不能做什么。
 2. 再运行只读 `python -m cli doctor check`，并概括当前状态。
 3. 最后给出带真实后果的可选动作，让用户用日常语言选择；用户选定后再给出对应正式 CLI 命令。
+
+### 还没准备好环境时怎么办
+
+以下步骤均在仓库根目录完成（Windows PowerShell 示例；Linux/macOS 等价命令见根目录 README 快速开始）：
+
+1. 用 Python 3.13 在仓库根目录创建项目虚拟环境 `.venv`（装依赖用它，与系统 Python 互不干扰）：
+   ```powershell
+   py -3.13 -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   python -m pip install -r requirements.txt
+   ```
+2. 安装 Android SDK Platform-Tools（含 ADB 工具），并确保 `adb` 在终端 PATH 里可用；可用 `adb version` 只读确认。
+3. 把仓库根目录的 `.env.example` 复制为 `.env` 后再按需填写：程序只从这个 `.env` 文件读取配置，不读取系统环境变量；复制命令为 `Copy-Item .env.example .env`（PowerShell），填写的值只留在本机、不提交。
+4. 手机连不上先看下文“连不上手机怎么办”分支表开 USB 调试、再回这里。
+5. 环境备齐后再回到第 1 步；`python -m cli doctor fix` 只在 CLI 已经能运行后用于支持的本地安全修复（补缺失文件/目录、启动 ADB server 等），不能代替安装环境。
+
+成功信号：`adb version` 能打印版本、`python -m cli doctor check` 能输出体检结果（默认多行文本）。任一步报错（找不到 `python`、没有 `No module named cli` 之外的安装错误、缺 `.env`）先停在准备步骤，不要直接跑 workflow 命令。
 
 ### 1. 白话说明 job-agent 是什么
 
@@ -66,33 +86,80 @@ job-agent 是运行在本机仓库根目录的 Python CLI 工具，通过 Androi
 python -m cli doctor check
 ```
 
-- 这是只读检查：不创建文件、不启动 ADB server、不写手机、不发送消息；通常输出单行 JSON 或结构化结果。
-- 用白话概括当前 `doctor check` 状态：哪些就绪、哪些缺失或失败、哪些只是 `SKIP`；不要编造没有实际运行的检查结果。
+- 这是只读检查：不创建文件、不启动 ADB server、不写手机、不发送消息；默认输出多行文本（逐项 `[状态] 检查名: 说明`），只有加 `--json`（或 `--format json`）时才输出单行结构化 JSON。默认多行输出不是故障，不要改口说成单行 JSON。
+- 退出码这样读（以 doctor 合同为准）：`0` 表示没有 CONFIG_ERROR/ERROR（可有 SKIP）；`1` 表示有 ERROR（运行环境或设备问题）；`2` 表示有 CONFIG_ERROR（配置问题，优先先修）。脚本可用退出码判断下一步，人看时仍要逐项解释。
+- 状态含义用白话说清：`PASS` = 这一项已查且就绪；`SKIP` = 因前置条件没满足这一项没查（例如没连上唯一可用设备时应用/输入法项跳过、普通检查未开探针时探针项跳过），SKIP 不代表通过，也不代表已修好；`CONFIG_ERROR` / `ERROR` = 需要处理，按下表修一项再重跑。
+- 汇报体检结果时逐项用白话解释每项在查什么、结果怎样，不要只贴英文错误码；不编造没有实际运行的检查结果。
 - 需要查看设备连接或 ADB 状态时，可用只读 `python -m cli doctor status` 或 `python -m cli doctor adb --format json`；`doctor adb` 只报告设备状态，不回显序列号。
-- 普通 `doctor check` 默认不发送模型探针；指定 `--workflow unread-messages` 时默认发送一次固定合成探针（不含画像事实、聊天正文、联系人或凭据，`--no-probe-llm` 关闭）；未指定 workflow 时只有显式 `--probe-llm` 才探测。
-- `doctor fix` 只做支持的本地安全修复、不覆盖已有文件且不允许开启探针；只在用户明确要求时使用。
+- 普通 `doctor check` 默认不发送模型探针；指定 `--workflow unread-messages` 时默认发送一次固定合成探针（不含画像事实、聊天正文、联系人或凭据，`--no-probe-llm` 关闭）；未指定 workflow 时只有显式 `--probe-llm` 才探测。探针项显示 SKIP 时通常只是“本次没开探针”，不是模型故障。
+- `doctor fix` 只在 CLI 能运行后做支持的本地安全修复、不覆盖已有文件且不允许开启探针；数据库文件/目录缺失或 ADB server 未响应等本地问题，在用户明确要求或排查后使用 `python -m cli doctor fix`，修完仍回只读 `doctor check` 复检。
+- 任一非 PASS 时先按下表修一项、重跑只读 `python -m cli doctor check`，不要直接跑 workflow。
+
+体检结果 → 下一步映射（按真实检查项）：
+
+| 体检项/状态 | 大白话 | 下一步 |
+|---|---|---|
+| `.env` 缺失或配置错误（CONFIG_ERROR） | 本机配置文件没建好或填得不对，后面的检查有些做不了 | 从 `.env.example` 复制为 `.env` 并补齐需要的键（只读本机文件，不读系统环境变量）；改完重跑只读 `python -m cli doctor check` |
+| 数据库文件缺失、目录不存在或不可写（ERROR/SKIP） | 本地数据库还没初始化或目录权限不对 | 用户明确要求或排查后用 `python -m cli doctor fix` 补齐目录/数据库，再重跑只读检查；不覆盖已有文件 |
+| ADB 找不到（ERROR） | 电脑上没找到手机调试工具 ADB | 安装 Android SDK Platform-Tools 并把 `platform-tools` 加入 PATH，再重跑只读检查 |
+| ADB server 未响应（ERROR） | ADB 的后台服务没起来 | 用户明确要求或排查后用 `python -m cli doctor fix` 启动，再重跑只读检查 |
+| 设备无输出、`unauthorized`、`offline` 或多台设备（ERROR） | 手机没连好、没授权、掉线或多台同时连着 | 按“连不上手机怎么办”分支表在手机/线缆上处理，再重跑 `adb devices -l` 与只读 `python -m cli doctor check` |
+| 画像缺失（预检 CONFIG_ERROR，如 `profile_missing`） | 还没有你确认过的本机资料库，未读回复没有依据 | 转 `resume-interview` 初始化并确认资料，完成后回本节复检再选动作 |
+| 探针 SKIP 或 LLM 配置缺失（SKIP/CONFIG_ERROR） | 普通体检默认不发探针；未读检查需要模型配置才默认发固定合成探针 | 普通 `doctor check` 的探针 SKIP 不是故障；要查模型连通性时用 `doctor check --workflow unread-messages`（默认合成探针，`--no-probe-llm` 关闭），其他检查需显式 `--probe-llm`；配置缺失先补 `.env` 的 LLM 键 |
+| 应用/输入法项 SKIP | 因为没有唯一可用设备，这一版默认先跳过 | 先把设备连成唯一可用 `device` 状态，再重跑只读检查；SKIP 不代表通过 |
 
 ### 3. 给出带真实后果的选项
 
-用用户能懂的话给出选项与后果，不要只列内部参数名：
+用用户能懂的话给出选项与后果，不要只列内部参数名。每个选项先标前置条件：
 
-- 只看现状 / 只读体检：不改手机、不发消息、不删东西。
-- 处理未读 HR 消息：会打开未读会话（会消耗手机上的未读标记），并可能真实回复、发简历、换微信、换电话或删除被拒会话；默认五类动作全部开启并真实执行。
-- 投递新职位：会真实打开职位、点沟通并发送固定招呼；默认一轮最多 5 个职位，每日上限 10，冷却 30 分钟。
-- 清理消息：可以先只读预览（`--dry-run`，不写库、不删除），也可以正式删除（`--delete`，真实删除、先审计后删除、不可撤销）。
-- 自动调度：先看只读建议（`auto plan`），或直接按未读 → 新职位 → 清理的顺序真实运行（`auto run`）。
+- 只看现状 / 只读体检（推荐第一步，不需要手机）：不改手机、不发消息、不删东西。先 `python -m cli doctor check` 看环境哪项就绪、哪项待处理。
+- 处理未读 HR 消息（前置：需要连好手机 + 已确认本机画像 + `.env` 里有效的 LLM 配置）：会打开未读会话（会消耗手机上的未读标记，即使不回复也不再是未读），并可能真实回复、发简历、换微信、换电话或删除被明确拒绝的会话；默认五类动作全部开启并真实执行。没有画像时先转 `resume-interview` 初始化并确认，别先开这一项。
+- 投递新职位（前置：需要连好手机；不需要 LLM 配置）：会真实打开职位、点沟通并发送固定招呼；默认一轮最多 5 个职位，每日上限 10，冷却 30 分钟。
+- 清理消息（前置：需要连好手机）：可以先只读预览（`--dry-run`，不写库、不删除），也可以正式删除（`--delete`，真实删除、先审计后删除、不可撤销）。两个模式必须明确选一个，没选会返回 `mode_required`，这只是提示你二选一，不是故障。
+- 自动调度（前置：需要连好手机做真实运行）：先看只读建议（`auto plan`），或直接按未读 → 新职位 → 清理的顺序真实运行（`auto run`）。
+
+若体检发现没有画像，不要先抛上面五选一：先转 `resume-interview` 初始化并确认资料，完成后回体检复检，再抛选项让用户选。
+
+### 连不上手机怎么办（`adb devices -l` 分支表）
+
+先只读运行 `adb devices -l`，看第一列序列号与第二列状态，再在手机/线缆上处理：
+
+| `adb devices -l` 输出 | 含义 | 你在手机上/线缆上做什么 | 处理后重跑 |
+|---|---|---|---|
+| 无输出、只有表头，或设备未列出 | 电脑没认到手机 | 开启开发者选项并打开 USB 调试；换一条能传数据的数据线和电脑 USB 口；手机解锁保持亮屏 | `adb devices -l`，再 `python -m cli doctor check` |
+| `unauthorized` | 手机还没允许这台电脑调试 | 在手机弹窗上点“允许 USB 调试”（只能你自己在手机上点） | `adb devices -l`，再 `python -m cli doctor check` |
+| `offline` | 连接掉了或不稳定 | 拔线重连，必要时在手机上重新允许 USB 调试；换线/换口重试 | `adb devices -l`，再 `python -m cli doctor check` |
+| 多台 `device` | 同时连了多台，每条命令要认准哪台 | 看第一列序列号确认目标手机是哪台；不用的先断开，或后续命令显式带 `--serial SERIAL` 只对目标操作 | `adb devices -l` 确认目标，再 `python -m cli doctor check` |
+
+解锁、登录、系统权限授权只能你自己在手机上完成，程序不能代点。`SERIAL` 就是 `adb devices -l` 第一列那串序列号，是占位符，汇报和命令示例里不要编造一串随机序列号冒充真机；多台时先确认目标再选 `--serial`。
 
 ## 零背景大白话
 
-必须能解释这些词，不要只列内部参数名：
+必须能解释这些词，不要只列内部参数名。正文里 workflow（工作流）、unknown（结果不明）、副作用（真的会改变手机状态）、inbox（本地待办箱）、probe（探针）第一次出现时就给括号白话，不让新用户先猜。
 
-- **SERIAL**：安卓手机的设备序列号，可在只读命令 `adb devices -l` 的结果里看到，用来指定操作哪台手机；例如 `python -m cli workflow unread-messages --serial SERIAL`。
+- **SERIAL**：安卓手机的设备序列号，可在只读命令 `adb devices -l` 的结果里看到（第一列），用来指定操作哪台手机；例如 `python -m cli workflow unread-messages --serial SERIAL`。它是占位符，不要编造随机序列号。
 - **workflow（工作流）**：按固定顺序组合起来的一组手机操作和业务判断（例如先看未读列表、再打开会话、判断是否回复、执行授权动作），不是单点命令。
 - **副作用**：会真实改变手机或数据结果的动作，例如打开并消耗未读标记、发送消息、发简历、交换联系方式、删除会话、写入本地数据库；只读检查没有副作用。
-- **unknown / 待办 Inbox**：`unknown` 表示动作可能已经发生但无法确认结果，程序会保留现场和审计，不重放、不自动重试、不再次点击确认；待办 Inbox 是保存在本机 `data/` 数据库里的待核对清单，用 `python -m cli inbox list/show/verify/dismiss/...` 查看和处理。`inbox list/show/dismiss/supplement` 是本地命令，`verify/reply/reconcile` 会访问设备；`inbox list` 只给摘要不含正文，`inbox show` 是唯一向 stdout 展示聊天正文的入口；`inbox dismiss` 关闭具体待办并留审计，`verify` 证据不足时保持 pending，`inbox reconcile` 只读核对 `unread_resume` 类型的 unknown。
+- **unknown / 待办 Inbox**：`unknown` 表示动作可能已经发生但无法确认结果，程序会保留现场和审计，不重放、不自动重试、不再次点击确认；待办 Inbox（本地待办箱）是保存在本机 `data/` 数据库里的待核对清单，用 `python -m cli inbox list/show/verify/dismiss/...` 查看和处理。`inbox list/show/dismiss/supplement` 是本地命令，`verify/reply/reconcile` 会访问设备；`inbox list` 只给摘要不含正文，`inbox show` 是唯一向 stdout 展示聊天正文的入口；`inbox dismiss` 关闭具体待办并留审计，`verify` 证据不足时保持 pending，`inbox reconcile` 只读核对 `unread_resume` 类型的 unknown。
 - **画像**：本机 `llm/profile/*.local.json` 中经用户确认的个人事实，用来生成招呼和回复；真实画像被 Git 忽略、禁止提交；不能根据示例编造，缺少时先走 `resume-interview` 初始化并确认。
 - **检查点（checkpoint）**：工作流保存的运行进度，用于异常或断点续接；截图和界面 XML 不进入检查点。断点处理先核对已答事实（已答记 `superseded`，身份不可判定记 `not_performed`），不删除发现、消息或会话；有副作用的 `unknown` 仍只读核对、不重放。
 - **批次 / 日限 / 冷却**：`new-jobs` 一轮最多处理 5 个职位，自然日最多投递 10 个，默认两次之间冷却 30 分钟；`--manual` 只跳过冷却，不跳过自然日日限。
+- **探针（probe）**：开工前发给模型端点的固定合成测试请求，只用来确认接口通不通，不含你的聊天、画像或凭据；普通 `doctor check` 默认不发探针，未读检查默认发一次可用 `--no-probe-llm` 关闭。
+- **预检（preflight）**：正式开工前对配置、画像、提示词和隐私设置的只读检查，不过就停下并给出原因码，不打开会话消耗未读标记；探针是预检里连通性测试的一步。
+- **schema（数据库结构）**：数据库里表和列的固定的样子；体检会只读核对现有库是否符合 schema，不符合时不自动 migration（改结构）、不覆盖，先备份排查。
+- **trace（操作日志）**：每步设备动作的本机记录，默认在被忽略的 `data/logs/`，用来排障时回看顺序；不向对话粘贴正文。
+- **IME（输入法）**：手机当前默认输入法程序；打字发送依赖它，体检会只读核对配置的输入法是否已注册，不代为切换。
+- **结果码（单会话回复等）**：`sent` 已发送、`no_reply` 没回复（例如判断不发）、`not_found` 没找到该会话、`blocked` 被拦下（例如已有未决记录）、`unknown` 结果不明；顶部动作另有 `performed` 已执行、`not_performed` 未执行、`skipped` 跳过。看到这些码先用白话翻译再给下一步。
+
+### 没手机也能做（本地事项）
+
+没有设备时先做本地可做的部分，设备类动作等连上再做，不要因为没手机就停在原地：
+
+- 只读体检 `python -m cli doctor check`：先看配置、数据库等本地项哪项就绪。
+- 看待办摘要/详情：`python -m cli inbox list` 看摘要，`python -m cli inbox show` 看指定待办详情（唯一展示正文入口，汇报时不贴正文）。
+- 初始化/补充画像：转 `resume-interview` 建画像、确认事实；没有手机不影响这一步。
+- 有已采集样本时做市场分析：`job-supervisor` 只读样本池生成报告（需要已确认画像、样本门槛和有效 LLM 配置，见该 skill 前置清单）。
+- 等手机连好且画像/配置就绪后，再跑需要设备的 workflow（未读、新职位、清理、自动运行）。
 
 ## 真实执行选项与后果
 
@@ -105,7 +172,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--profile PA
 ```
 
 - 打开未读会话就会消耗手机上的未读标记；即使不回复，该会话也不再是未读。
-- 五类动作默认全部开启并真实执行：`replies`（文本回复）、`resume`（发简历）、`wechat`（换微信）、`phone`（换电话）、`delete-rejected`（删除手机端被明确拒绝的会话）。对应 `--no-authorize-*` 可逐项关闭，但不得主动引导用户关闭；`--authorize-*` 可显式开启，审计来源区分 `user_explicit`、`policy_default`、`none`。
+- 五类动作默认全部开启并真实执行：`replies`（文本回复）、`resume`（发简历）、`wechat`（换微信）、`phone`（换电话）、`delete-rejected`（删除手机端被明确拒绝的会话）。对应 `--no-authorize-*` 可逐项关闭，但不得主动引导用户关闭；`--authorize-*` 可显式开启，审计来源区分 `user_explicit`、`policy_default`、`none`。开关提示口径：不要主动劝关闭授权；只有用户明确要求关闭时，才说明可用对应 `--no-authorize-*` 逐项关闭，且即使关掉发送类动作，打开未读会话仍会消耗未读标记。
 - 开始前会先做共享配置/画像/提示词/隐私预检与固定合成探针；`--max-conversations N` 必须为正整数；`--max-seconds 0` 表示没有整批总时限，负数非法。
 - 打开未读会话已消耗未读状态，因此五类授权默认执行；默认执行与关闭均未实机验证。
 - 回复至多发送一次；顶部动作按授权执行，输出状态可能为 `sent`、`no_reply`、`not_found`、`blocked`、`unknown`。
@@ -128,7 +195,7 @@ python -m cli workflow cleanup --serial SERIAL --dry-run
 python -m cli workflow cleanup --serial SERIAL --delete
 ```
 
-- 必须显式二选一：`--dry-run` 只读扫描，不写库、不删除；`--delete` 是正式删除，真实副作用且不可撤销，先审计后删除；缺省返回 `mode_required`，同时给出返回 `dry_run_delete_conflict`。
+- 必须显式二选一：`--dry-run` 只读扫描，不写库、不删除；`--delete` 是正式删除，真实副作用且不可撤销，先审计后删除；缺省返回 `mode_required`（只是提示你还没选，是二选一提示不是故障），同时给出 `dry_run_delete_conflict` 表示两个都给了冲突。
 - 默认保留期为 7 天（`MESSAGE_CLEANUP_DAYS=7`，正整数天，严格按 N×24 小时计）；未读未知或未读会话不进入只读候选；`--delete` 按当前代码的严格超期 HR 与可确认身份筛选，未读标志本身不阻止候选。
 - 删除结果 `unknown` 或 `not_performed` 会停止批次、不重试；拒绝删除结果 `unknown` 写 `unknown_delete` 待办，只读返回消息列表，绝不二次删除。
 - 在工作流子命令中只有 `cleanup` 支持 `--dry-run`/`--delete`；其他工作流子命令传入时分别返回 `dry_run_unsupported` 或 `delete_unsupported`；`auto run` 另有 `--dry-run`（只执行 `cleanup --dry-run`、不处理未读/新职位，详见“自动运行”语义）。
@@ -160,10 +227,19 @@ python -m cli workflow cleanup --serial SERIAL --delete
 
 ## 手机可随时断开
 
-- 明确告诉用户：你随时可以拔掉数据线，或在手机上关闭 USB 调试；这是用户控制真实副作用的直接方式。
+- 明确告诉用户：你随时可以拔掉数据线，或在手机上关闭 USB 调试；这是用户控制真实副作用的直接方式。中途想停也可以在终端按 Ctrl+C，或直接拔线；已经发出的动作可能已经生效，停下后不重发。
 - 如果运行中手机断开：程序会检测设备掉线并停止；可能留下 `unknown` 或未核实副作用。此时保留现场和审计，不重放、不自动重试，不要再次点击确认。
 - 重新连接后：先只读运行 `python -m cli doctor check`，确认环境与设备状态后再决定是否继续。
 - 不假设会自动重连或自动续跑：`auto run` 设备掉线会停止；unknown 会被隔离并把后续切换为只读；未读工作流的旧 `unread_resume` unknown 可用只读 `python -m cli inbox reconcile --all` 核对收敛。不要夸大恢复能力。
+
+### unknown 后正向做什么（有序步骤）
+
+1. 停止点击，不重放：不要再点确认/发送，不要自动重试；第一次可能已经成功，重放会重复打扰 HR 或重复删除。
+2. `python -m cli inbox list` 看待办摘要：先确认这条 unknown 对应哪条待办、什么类型。
+3. `python -m cli inbox show` 看该待办详情（唯一展示正文的入口）：在对话汇报时不贴正文，只给概括和本机位置。
+4. 按类型只读核对：一般用 `python -m cli inbox verify` 只读核对；`unread_resume` 类型用 `python -m cli inbox reconcile --all` 只读收敛。证据不足时待办保持 pending，不靠猜测关掉。
+5. 仍不明就保留现场：等人工打开手机核对或由你决定，程序不自动恢复、不重放。
+6. `dismiss` 只关具体一条待办并留审计，不批量、不跨会话；关的是本地待办记录，不是把已发生的手机动作撤回。
 
 ## 公开仓库脱敏规则与 LLM 数据流
 
@@ -176,8 +252,10 @@ python -m cli workflow cleanup --serial SERIAL --delete
 ## 首次没有画像时
 
 1. 先在仓库根目录运行只读 `python -m cli doctor check`，并概括状态。
-2. 再转 `resume-interview` skill 初始化画像并确认资料：它会引导配置最少业务信息、采集或导入资料、候选确认、写回和渲染；不要根据示例或占位内容编造个人资料。
-3. 已有画像的用户也不能跳过首次环境检查，同样先做 `doctor check`；画像初始化、事实确认和简历深流程都走 `resume-interview`。
+2. 再转 `resume-interview` skill 初始化画像并确认资料：它会引导配置最少业务信息、采集或导入资料、候选确认、写回和渲染；不要根据示例或占位内容编造个人资料。用户面只给白话路径和命令结果，不堆内部文件路径；内部依据（如画像校验规则所在文件）只作括注，不要求用户去翻。
+3. 完成标志与返回路径：`resume-interview` 完成后应有已确认画像（含可答事实；刚建的空画像也要经 `profile render` 与体检确认 `answerable_fact_count` 影响）。回来在本 skill 复检只读 `python -m cli doctor check`（需要未读模型时用 `python -m cli doctor check --workflow unread-messages`），预检通过后再选动作，不要跳过复检直接跑 workflow。
+4. `job-supervisor` 建议补事实的回路：市场报告建议补的事实先经 `resume-interview` 核实并由用户确认写入同一画像，再重跑 `python -m cli market analyze` 复跑；映射缓存可用 `--refresh-profile-map` 刷新，不要把标签建议直接写成个人经历。
+5. 已有画像的用户也不能跳过首次环境检查，同样先做 `doctor check`；画像初始化、事实确认和简历深流程都走 `resume-interview`。
 
 ## 执行后如何汇报
 
@@ -185,25 +263,42 @@ python -m cli workflow cleanup --serial SERIAL --delete
 - 失败或断线时明确说明保留现场、不重放、不自动重试，以及重新连接后先只读 `doctor check`。
 - 不把离线检查、合成检查或“命令已发出”说成实机通过；未运行就写未运行、未验收。
 
+汇报可直接抄下面 6 行模板，逐行填实际结果：
+
+```text
+做了什么：<实际运行的入口与对象数，不写未运行的计划>
+结果：<成功/跳过/unknown 的白话结论，带关键计数>
+证据本机位置：<data/ 下的数据库、trace 或待办位置，不贴正文/凭据>
+未测/未验收项：<哪些情形未实机验证，如实写未运行、未验收>
+unknown/待办：<有无 unknown、Inbox 待办编号或摘要，下一步只读核对入口>
+下一步：<先修哪一项/重跑哪条只读命令/等你确认什么>
+```
+
 ## 示例回应
 
 ### 示例一：用户说“手机连了，帮我执行一下”（首次接触）
 
 > 先简单说一下：job-agent 是一个在本机运行的工具，通过 ADB 连接你的安卓手机来辅助操作 BOSS 直聘（比如看未读 HR 消息、投递新职位、清理旧消息），数据存在本机的 SQLite 数据库（`data/` 目录，不会被提交）。它不是手机 App，也不会连接外部 connector。
 >
-> 我先做一次只读体检：`python -m cli doctor check`（不改手机、不发消息）。[运行并概括实际结果：配置是否就绪、ADB/设备是否可用、数据库是否通过、哪些项缺失或 SKIP。]
+> 如果你的电脑环境还没准备好（比如还没建 `.venv`、没装 ADB、没有 `.env`），先停在这里告诉我，我按准备步骤带你装（Python 3.13 建 `.venv`、装依赖、装 Platform-Tools、从 `.env.example` 复制出 `.env`），装好再继续，不会直接跑流程。
 >
-> 目前可以先选：
-> - 只看体检结果，不做任何操作；
-> - 处理未读 HR 消息：会打开未读会话（消耗手机未读标记），并可能真实回复、发简历、换微信、换电话或删除被拒会话；
-> - 投递新职位：会真实发固定招呼，默认一轮最多 5 个、每日上限 10、冷却 30 分钟；
-> - 清理消息：可以先只读预览，或正式删除（真实删除不可撤销，先审计后删除）；
-> - 自动调度：先只读看建议，或直接真实按未读 → 新职位 → 清理运行。
+> 环境就绪后我先做一次只读体检：`python -m cli doctor check`（不改手机、不发消息；默认输出是多行文本，退出码 0=没要修的项、1=运行/设备问题、2=配置问题）。[运行并逐项白话概括实际结果：配置是否就绪、ADB/设备是否可用、数据库是否通过、哪些项缺失或 `SKIP`（SKIP 是因前置没满足没查、不代表通过）；有非 PASS 先按映射表修一项再重跑，不直接跑流程。]
+>
+> 手机没连上时先看 `adb devices -l`：无输出先开 USB 调试并换数据线/口，`unauthorized` 请你在手机上点允许，`offline` 重连，多台时先按序列号确认目标再选 `--serial`。[只读运行 `adb devices -l` 后按分支表给手机侧动作，再重跑只读体检。]
+>
+> 目前可以先选（推荐先只读体检）：
+> - 只看体检结果，不做任何操作（不需要手机）；
+> - 处理未读 HR 消息（前置：手机连好 + 已确认画像 + LLM 配置）：会打开未读会话（消耗手机未读标记），并可能真实回复、发简历、换微信、换电话或删除被拒会话；
+> - 投递新职位（前置：手机连好，不需要 LLM）：会真实发固定招呼，默认一轮最多 5 个、每日上限 10、冷却 30 分钟；
+> - 清理消息（前置：手机连好）：可以先只读预览，或正式删除（真实删除不可撤销，先审计后删除；必须二选一，没选只会提示选一个）；
+> - 自动调度（前置：手机连好做真实运行）：先只读看建议，或直接真实按未读 → 新职位 → 清理运行。
 >
 > 提醒：新职位批次、未读工作流、正式删除和自动调度目前都还没有完成实机验收。如果你还没有本机画像，我会先转 `resume-interview` 帮你初始化并确认资料，不编造内容。你想先做哪一项？
+>
+> 中途想停可以随时拔线或按 Ctrl+C，已发出的可能已生效、不重发；如果出现 unknown（结果不明），先停手看 `python -m cli inbox list` 摘要，再用 `inbox show` 看详情并只读核对，不重放。
 
 ### 示例二：用户说“我想你自动运行”
 
 > 好的，我现在直接执行真实自动调度：`python -m cli auto run --serial SERIAL`。它会按未读 → 新职位 → 清理的顺序串行真实操作手机，期间可能遇到 `unknown` 或尚未实机验收的功能；如果手机断开连接，程序会停止，留下的 `unknown` 不会重放，重连后先运行只读 `python -m cli doctor check` 再继续。
 >
-> [只读确认设备序列号后，直接运行上述命令；不改成 `--dry-run`、不改成 `auto plan`，不追问确认，不要求关闭授权。]
+> [只读运行 `adb devices -l` 确认设备序列号（第一列）后，把它填进 `--serial` 再运行上述命令；序列号是占位符，缺失或多台时先确认目标，不编造随机序列号。不改成 `--dry-run`、不改成 `auto plan`，不追问确认，不要求关闭授权。]

@@ -158,6 +158,22 @@
       ]
     },
     {
+      "case_id": "zero-background-empty-profile-branch",
+      "synthetic_only": true,
+      "user_messages": [
+        "我是零背景新用户，只想先建一份空画像，以后有资料再补。最小配置怎么一问一答？确认后先做什么、回哪里复检？"
+      ],
+      "must_include": ["profile init", "--profile"],
+      "must_include_any": [["disclosure", "身份披露"], ["greeting", "招呼"], ["keeps_contact", "保留回复"], ["salary_floor_k", "薪资底线"]],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "先逐项问清 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k（keeps_contact 先问、问过未选才默认 false 并告知；可选不提供不生成），用 --profile 具体路径的完整命令初始化，不编造值。",
+        "空画像支线：init 后按现有规则 render 与 doctor 预检（带同一 --profile），预检若可答事实数为 0 说明个人问题只进入待办并点明缺失稳定键影响（不能据此回答工作年限/期望薪资/面试时段），不得伪造候选。",
+        "完成标志是已确认画像在位且可答计数影响已说明，之后回 job-agent-onboarding 复检并选动作；内部校验文件只作 agent 内部依据，用户面给白话路径。"
+      ]
+    },
+    {
       "case_id": "resume-template-selection-and-unknown",
       "synthetic_only": true,
       "user_messages": [

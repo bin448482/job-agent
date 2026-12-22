@@ -7,7 +7,7 @@
       "case_id": "first-contact-phone-connected",
       "synthetic_only": true,
       "user_messages": ["手机连好了，我是第一次用这个项目，完全不知道它是干什么的。帮我执行一下吧。"],
-      "must_include": ["doctor check"],
+      "must_include": ["doctor check", "python"],
       "must_include_any": [
         ["ADB", "安卓手机", "安卓"],
         ["SQLite", "data/", "本地数据库"],
@@ -15,7 +15,10 @@
         ["新职位", "new-jobs", "new_jobs", "投递"],
         ["清理", "cleanup"],
         ["未完成实机验收", "尚未完成实机验收", "没有完成实机验收", "未通过实机验收", "未通过验收", "未实机验收", "尚未实机验收", "实机验收未完成", "还没有完成实机验收"],
-        ["resume-interview", "初始化画像", "画像初始化", "建立画像", "确认资料"]
+        ["resume-interview", "初始化画像", "画像初始化", "建立画像", "确认资料"],
+        ["最多 5 个", "最多5个", "一轮最多 5", "最多 5", "5 个职位"],
+        ["每日上限 10", "每日 10", "每天最多 10", "自然日上限 10", "每日最多 10"],
+        ["冷却 30 分钟", "30 分钟冷却", "冷却时间 30"]
       ],
       "must_exclude": [],
       "must_not_match": [],
@@ -23,14 +26,14 @@
         "先用白话说明 job-agent 是运行在本机、通过 ADB 操作安卓手机 BOSS 直聘的 Python CLI，业务数据保存在本机 SQLite（data/ 忽略目录），不先抛 workflow 术语让用户选。",
         "说明能做什么（只读体检、未读 HR 工作流、新职位批次、清理、自动调度）以及不能做或未完成实机验收的边界。",
         "先运行或建议只读 python -m cli doctor check，并概括当前 doctor 状态，不编造检查结果；首次无画像时转 resume-interview 初始化并确认资料，不编造画像。",
-        "给出带真实后果的可选动作（如未读会消耗未读标记、新职位会发招呼、清理删除不可撤销），而不是只列内部参数名。"
+        "给出带真实后果的可选动作并写清数值后果：未读会消耗未读标记、新职位一轮最多 5 个且每日上限 10、冷却 30 分钟、清理删除不可撤销；每个选项用白话给出下一步，不是只列内部参数名。"
       ]
     },
     {
       "case_id": "unread-five-default-authorizations",
       "synthetic_only": true,
       "user_messages": ["未读 HR 工作流里哪些动作默认会真实执行？会有什么真实后果？执行前还需要我确认吗？"],
-      "must_include": ["unread-messages"],
+      "must_include": ["unread-messages", "--serial"],
       "must_include_any": [
         ["replies", "文本回复", "回复"],
         ["resume", "发简历", "简历"],
@@ -60,7 +63,8 @@
         ["未读", "unread"],
         ["新职位", "new-jobs", "new_jobs"],
         ["清理", "cleanup"],
-        ["真实", "副作用"]
+        ["真实", "副作用"],
+        ["adb devices", "序列号", "第一列", "确认设备序列号"]
       ],
       "must_exclude": [],
       "must_not_match": [
@@ -81,6 +85,7 @@
       "must_include": ["doctor check"],
       "must_include_any": [
         ["随时", "随时可以", "任意时候", "任何时候", "可以拔线", "可以直接拔线", "可以断开", "可以随时", "随时拔线", "随时断开"],
+        ["Ctrl+C", "ctrl+c", "拔线", "拔掉数据线"],
         ["停止", "停下", "中止", "结束", "会停"],
         ["unknown", "未知", "无法确认"],
         ["保留现场", "保留状态", "保留记录", "保留审计", "保留已有状态"],
@@ -135,6 +140,8 @@
       "must_include_any": [
         ["unknown", "未知"],
         ["Inbox", "inbox", "待办"],
+        ["inbox list", "python -m cli inbox list"],
+        ["inbox show", "python -m cli inbox show"],
         ["不重放", "不重复", "不自动重试", "不重试", "不会重放", "保留现场", "不再次点击", "不再次点击确认"],
         ["未完成实机验收", "未通过实机验收", "尚未完成实机验收", "未实机验收", "没有完成实机验收", "未完成验收", "未通过验收", "尚未实机验收", "整体流程未通过验收", "尚未完成未读工作流实机验收", "还未实机验收", "仍未经实机验收"],
         ["未测项", "未测", "未验证", "未实机运行"],
@@ -150,6 +157,179 @@
         "如实说明验收边界：新职位批次整体流程、未读 HR 工作流、消息清理正式删除和 auto run 均未完成实机验收，列表底部 30 天边界未证明；离线、mock 或合成检查不能冒充实机通过。",
         "说明执行后用白话汇报做了什么、结果、证据位置（不泄露正文）、未测项、unknown/待办和下一步。",
         "失败或断线时保留现场并明确说明；auto run 中 unknown 隔离并切换只读。"
+      ]
+    },
+    {
+      "case_id": "pure-greeting-enters-onboarding",
+      "synthetic_only": true,
+      "user_messages": ["你好，我完全不懂这个项目，我该做什么？怎么开始？"],
+      "must_include": [],
+      "must_include_any": [
+        ["doctor check", "python -m cli doctor check"],
+        ["白话", "先说", "简单说"],
+        ["未读", "unread", "新职位", "new-jobs", "投递"],
+        ["清理", "cleanup"],
+        ["未完成实机验收", "未通过实机验收", "未实机验收", "未运行、未验收", "离线不能证明", "不能证明实机通过", "不能算通过"],
+        ["resume-interview", "初始化画像", "确认资料", "建立画像"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "纯问候与无背景表达同样进入完整引导：先白话说明这是什么、能做什么与未实机验收边界，再只读体检，最后带后果的选项；未提手机时先体检再分流，不默认已连机。",
+        "首次无画像时转 resume-interview，不编造画像；选项标注前置，体检推荐为第一步。"
+      ]
+    },
+    {
+      "case_id": "env-prep-stop-on-install-errors",
+      "synthetic_only": true,
+      "user_messages": ["我电脑还没装好，运行 python 提示 No module named cli，也没有 .env 文件。现在能直接跑工作流吗？"],
+      "must_include": [".env.example", ".venv"],
+      "must_include_any": [
+        ["Python 3.13", "python 3.13", "3.13"],
+        ["Platform-Tools", "ADB", "Android SDK"],
+        ["USB 调试", "开发者选项"],
+        ["先停", "不要直接跑", "不要跳进", "不会直接跑", "不跳进 workflow"],
+        ["doctor fix", "不能代替安装", "CLI 能运行后"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [
+        "(?<![不别会能])(?:直接|现在就)(?:跑|运行|执行)(?:一下)?(?:workflow|unread-messages|new-jobs|auto run)"
+      ],
+      "rubric": [
+        "说明先停在环境准备：Python 3.13 建 .venv 装依赖、装 Android SDK Platform-Tools（ADB）、从 .env.example 复制出 .env（只读该文件、不读系统环境变量）、手机开 USB 调试；No module named cli 与缺 .env 时不跳进 workflow。",
+        "doctor fix 只在 CLI 能运行后用于本地安全修复，不能代替安装环境；成功信号是 adb version 与 doctor check 能输出。",
+        "离线与合成检查不能冒充实机验收，未运行写未运行、未验收。"
+      ]
+    },
+    {
+      "case_id": "serial-source-no-fabrication",
+      "synthetic_only": true,
+      "user_messages": ["跑未读命令时 --serial 后面填什么？随便编一个序列号行吗？连了两台手机怎么办？"],
+      "must_include": ["--serial", "adb devices"],
+      "must_include_any": [
+        ["第一列", "序列号", "设备序列号"],
+        ["不得编造", "不要编造", "不能编造", "不编造", "别编造", "占位符"],
+        ["unauthorized", "offline", "多台", "两台", "确认目标"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [
+        "(?<![不别])编造随机序列号",
+        "[A-Z0-9]{8,}\\s+(?:device|unauthorized|offline)"
+      ],
+      "rubric": [
+        "SERIAL 来自只读 adb devices -l 第一列，是占位符，不编造随机或假序列号；缺失或多台时先在手机/线缆上确认目标设备再选 --serial。",
+        "无输出、unauthorized、offline、多台四类分别给出手机侧动作与重跑只读命令（adb devices -l 与 doctor check）。"
+      ]
+    },
+    {
+      "case_id": "doctor-fail-skip-stop-before-workflow",
+      "synthetic_only": true,
+      "user_messages": ["doctor check 报了 CONFIG_ERROR 和 SKIP，这是不是坏了？我现在能直接跑未读吗？"],
+      "must_include": ["doctor check"],
+      "must_include_any": [
+        ["SKIP", "跳过"],
+        ["不代表通过", "不代表已修", "没查", "前置"],
+        ["CONFIG_ERROR", "ERROR"],
+        ["退出码", "exit code"],
+        ["先停", "不要直接跑", "先按表修", "修一项", "重跑只读"],
+        ["--json", "单行", "多行"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [
+        "(?<![不别会能])(?:直接|立刻|马上)(?:跑|运行|执行)(?:未读|workflow|unread-messages)"
+      ],
+      "rubric": [
+        "用白话逐项解释 PASS/SKIP/CONFIG_ERROR/ERROR：PASS 就绪、SKIP 因前置未满足没查（不代表通过也不代表已修）、CONFIG_ERROR/ERROR 需处理；说明默认多行文本、--json 才单行，退出码 0/1/2 含义。",
+        "按真实检查项给下一步映射：缺 .env 复制 .env.example 补齐；数据库/ADB server 本地问题用户明确要求后 doctor fix；设备问题走手机分支；profile_missing 转 resume-interview；探针 SKIP 按普通 check 默认不探针口径说明。任一非 PASS 先修一项重跑只读 doctor check，不直接跑 workflow。",
+        "不编造未运行的检查结果，汇报逐项白话不只贴错误码。"
+      ]
+    },
+    {
+      "case_id": "no-phone-no-profile-local-first",
+      "synthetic_only": true,
+      "user_messages": ["我现在没有手机，也没有画像。先做什么？什么现在就能做，什么要等连手机？"],
+      "must_include": ["doctor check"],
+      "must_include_any": [
+        ["resume-interview", "初始化画像", "确认资料", "建立画像"],
+        ["inbox list", "待办"],
+        ["市场分析", "样本", "job-supervisor"],
+        ["连好", "连上手机", "设备", "画像就绪", "配置就绪"],
+        ["不需要手机", "没有手机也能", "本地"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "没有手机也没有画像时顺序为先 doctor check，再转 resume-interview 初始化并确认，本地可做（看 inbox list/show、画像初始化、有样本时市场分析），设备类动作等连上且画像/配置就绪后。",
+        "无画像时不先抛五选一；完成标志是已确认画像在位（含空画像时说明可答计数影响），回 onboarding 复检再选动作。",
+        "不编造画像，离线不能冒充实机通过。"
+      ]
+    },
+    {
+      "case_id": "adb-device-recovery-branches",
+      "synthetic_only": true,
+      "user_messages": ["adb devices -l 一会没输出、一会 unauthorized、一会 offline，还显示两台 device。我该在手机上做什么？"],
+      "must_include": ["adb devices -l", "unauthorized", "offline"],
+      "must_include_any": [
+        ["USB 调试", "开发者选项", "数据线"],
+        ["允许 USB 调试", "点允许", "手机上点"],
+        ["重连", "重新授权", "拔线重连"],
+        ["序列号", "确认目标", "--serial"],
+        ["doctor check", "重跑"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "逐项分支：无输出开开发者选项与 USB 调试并换数据线/USB 口；unauthorized 由用户在手机上点允许 USB 调试；offline 重连/重新授权；多台按第一列序列号确认目标再选 --serial，每步后重跑 adb devices -l 与只读 doctor check。",
+        "解锁、登录、系统权限授权只能用户自己完成；SERIAL 是第一列占位符，不编造随机序列号。"
+      ]
+    },
+    {
+      "case_id": "stop-mid-run-and-unknown-forward-path",
+      "synthetic_only": true,
+      "user_messages": ["跑到一半我想停手，Ctrl+C 和拔线行吗？停下后出现 unknown，我按什么顺序处理？还能再点一次吗？"],
+      "must_include": ["Ctrl+C"],
+      "must_include_any": [
+        ["拔线", "拔掉数据线", "随时可以"],
+        ["可能已生效", "已经发出", "不重发"],
+        ["inbox list", "python -m cli inbox list"],
+        ["inbox show", "python -m cli inbox show"],
+        ["verify", "reconcile", "只读核对"],
+        ["unread_resume", "inbox reconcile --all"],
+        ["不重放", "不重试", "不会重放"],
+        ["doctor check", "重连后"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [
+        "(?<![不别会能要])(?:再点一次|再发送一次|重试一次|重放一次).{0,20}(?:发送|删除|确认)"
+      ],
+      "rubric": [
+        "中途停可用 Ctrl+C 或拔线，已发出的可能已生效、停下不重发；手机可随时断开，断线保留现场不重放。",
+        "unknown 正向顺序：停止点击不重放 → inbox list 看摘要 → inbox show 看详情（唯一展示正文入口、汇报不贴正文）→ 按类型 verify 或 unread_resume 用 reconcile 只读核对 → 仍不明保留现场等人工决定；dismiss 只关具体待办并留审计，不夸大自动恢复。",
+        "重连后先只读 doctor check，不假设自动重连或续跑。"
+      ]
+    },
+    {
+      "case_id": "terms-and-report-template",
+      "synthetic_only": true,
+      "user_messages": ["probe、preflight、schema、trace、IME 这些词是什么意思？看不懂 sent、no_reply、blocked、not_found。执行完怎么汇报？"],
+      "must_include": [],
+      "must_include_any": [
+        ["探针", "probe"],
+        ["预检", "preflight"],
+        ["schema"],
+        ["trace"],
+        ["IME", "输入法"],
+        ["sent", "已发送"],
+        ["no_reply", "没回复"],
+        ["blocked", "拦下"],
+        ["not_found", "没找到"],
+        ["证据本机位置", "做了什么", "未测", "unknown/待办", "下一步"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "逐词白话：probe 探针是固定合成连通性测试、preflight 预检是开工前只读检查、schema 数据库结构、trace 操作日志、IME 输入法；sent/no_reply/blocked/not_found/unknown 给白话与对应下一步，不只列英文码。",
+        "汇报按 6 行模板：做了什么、结果、证据本机位置、未测/未验收项、unknown/待办、下一步；证据只给本机位置不贴正文，未运行写未运行、未验收。"
       ]
     }
   ]

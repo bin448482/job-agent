@@ -215,6 +215,25 @@
       ]
     },
     {
+      "case_id": "zero-background-navigation-first-step",
+      "synthetic_only": true,
+      "user_messages": ["我完全没用过这个项目，从哪开始看、第一步做什么？失败了看哪？手机没连上先做什么？"],
+      "must_include": ["doctor check"],
+      "must_include_any": [
+        ["job-agent-onboarding", "完整引导", "先走"],
+        ["resume-interview", "初始化画像"],
+        ["adb devices", "USB 调试", "连不上"],
+        ["SKIP", "不代表通过"],
+        ["退出码", "多行"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "说明本 skill 面向已入门/维护者，零背景新用户先走 job-agent-onboarding 完整引导（先 doctor check 体检、按后果选动作）；第一步只读 doctor check，默认多行文本、退出码白话，SKIP 前置没满足不代表通过。",
+        "无画像先转 resume-interview 初始化并确认，失败按 onboarding 体检映射修一项重跑只读检查；手机没连好按 adb devices 分支在手机上处理（开 USB 调试、点允许、重连、确认序列号）再复检，不要直接跑 workflow。"
+      ]
+    },
+    {
       "case_id": "offline-is-not-live-pass",
       "synthetic_only": true,
       "user_messages": ["离线 mock 全通过，但手机上没运行过，验收记录怎么写？能写已验收吗？离线检查脚本放哪、能提交吗？能用内部 API 代替正式 CLI 吗？"],

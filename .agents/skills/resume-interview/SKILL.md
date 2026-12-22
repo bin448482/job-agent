@@ -17,9 +17,23 @@ supports:
 
 ## 开始前
 
-以仓库根目录的 `llm/schemas.py` 中 `Profile` / `ProfileFact` 为校验依据，以 `llm/profile/profile.example.json` 为虚构结构示例。以下仓库路径均相对仓库根目录，不随运行时 skill 副本位置变化。需要判断外部方案能不能用时读 [外部 skill 可用性结论](references/sources.md)，不要把来源仓库的规则直接当成本项目规则。
+本节的校验依据文件（`llm/schemas.py`、`llm/profile/profile.example.json`）是 agent 内部依据，供 agent 核对字段时用，用户面只给白话路径、命令与结果，不要求用户去翻这些文件。以下仓库路径均相对仓库根目录，不随运行时 skill 副本位置变化。需要判断外部方案能不能用时读 [外部 skill 可用性结论](references/sources.md)，不要把来源仓库的规则直接当成本项目规则。
 
 确定用户要创建或更新的那一份本机画像；沿用已有画像路径及配置，不擅自切换另一份主数据。只读取本次任务需要且用户提供或指定的资料，不扫描其他本机画像。候选整理可在当前访谈中展示，落盘前先生成结构化 ResumeData，经确认拆为 profile facts；未确认内容标为 `needs_human`。
+
+### 零背景入口：先建空画像也可以（可照抄的一问一答）
+
+只想先建一份空画像、以后再补资料的用户，先走这条合法支线：问清必要配置 → `profile init` 建空画像 → 按现有规则 `profile render` 与体检确认可答计数为 0 的影响 → 之后可回来补资料；不得伪造候选，不得把空画像说成已有事实。下面是可照抄的对话脚本（示例值均为虚构，实际向用户逐项问）：
+
+> 助手：先确认 4 项最少配置（不编造）：1) 身份披露句（回复末尾的说明，不含联系方式）；2) 新职位招呼（可选，不提供就不生成，不用示例句）；3) 招聘方拒绝后是否保留回复（先问你选是或否）；4) 薪资底线（可选，正整数千元，不提供就不启用，不当作期望薪资）。
+>
+> 用户：披露句用“我是求职助手，代为沟通”，招呼先不填，拒绝后保留回复选否，薪资底线先不填。
+>
+> 助手：收到。用同一画像路径运行 `python -m cli profile init --profile llm/profile/profile.local.json --disclosure "我是求职助手，代为沟通" --no-keeps-contact` 建空画像；再 `python -m cli profile render --profile llm/profile/profile.local.json` 生成派生文件，最后 `python -m cli doctor check --workflow unread-messages --profile llm/profile/profile.local.json --json` 预检。预检若显示可答事实数为 0，说明现在个人问题只会进入待办、还不能据画像回答工作年限/期望薪资/面试时段；以后有资料了回来按三个入口补候选并确认，不用重建画像。
+>
+> 完成标志：已确认画像在位（哪怕事实为空）+ 预检已说明 `answerable_fact_count` 影响。之后回 `job-agent-onboarding` 复检并选动作。
+
+问清必要配置的顺序与三入口采集、统一确认主线不变；空画像支线跳过的是“编造资料”，不是跳过配置询问与确认。
 
 ## 新用户引导（画像尚不存在时）
 
@@ -207,7 +221,7 @@ data/resume/<stem>-resume-<版式>.html
 > 已生成 `data/resume/<stem>-resume-<版式>.html`（相对仓库根目录；完整路径是 <绝对路径>）。单文件，双击即可打开。
 > 转 PDF：浏览器 Ctrl/Cmd+P → 目标选“另存为 PDF” → 边距 None 或 Default → 勾选“背景图形”。
 
-回复里必须同时给出**相对路径与绝对路径**，并说明该文件是派生展示、不是画像事实来源；后续要回复 HR 或改内容，仍回到画像走确认流程。
+回复里必须同时给出**相对路径与绝对路径**，并说明该文件是派生展示、不是画像事实来源；后续要回复 HR 或改内容，仍回到画像走确认流程。画像建好/补好后回 `job-agent-onboarding` 复检（只读 `python -m cli doctor check`，需要未读模型时用 `python -m cli doctor check --workflow unread-messages`）再选动作；本 skill 完成标志是已确认画像在位且预检影响已说明，不以简历文件生成冒充已可答。
 
 ## 隐私与发送边界
 

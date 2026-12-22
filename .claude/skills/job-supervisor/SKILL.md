@@ -24,7 +24,21 @@ supports:
 
 ## 快速开始
 
-正式入口只有 `python -m cli market analyze`：
+先逐项核对前置清单，缺哪项就先告诉用户去哪项，不要直接跑命令硬猜：
+
+- 已确认画像在位（默认 `llm/profile/profile.local.json`，只有 `answerable` 事实参与差距映射）；无画像先转 `resume-interview` 初始化并确认，不要用猜测经历代替。
+- 有可分析样本且满足样本门槛（按 `market-rubric`）：0 条或 2–19 条只返回样本不足、不生成市场报告；1 条进入单 JD 模式（只看该条要求与证据映射，不作市场频率/趋势结论）；20 条及以上才进入市场分析，时间趋势另需至少 3 个自然月且每月 20 个、参与趋势的标签每月至少 5 次，薪资统计至少需要 10 条可解析区间，不足时不估算。样本不足时先说明门槛差多少，再给去向（先按新职位批次采集扩充样本，或放宽筛选后重跑）。
+- `.env` 中有有效的 LLM 配置（`LLM_BASE_URL`/`LLM_MODEL`/`LLM_API_KEY`）和正确的数据库路径（默认 `DB_PATH`）；缺失时岗位抽取无法运行，先补 `.env` 再跑。
+
+本 skill 不操作设备、不发送、不写画像；它只读已有岗位库与画像并生成本地报告，需要沟通发送时改用独立 BOSS 工作流。
+
+最小可跑命令（不带筛选即分析默认库内全部已采集样本）：
+
+```text
+python -m cli market analyze
+```
+
+需要限定方向/时间时再追加筛选，例如：
 
 ```text
 python -m cli market analyze --title-contains 后端 --since 2026-09-01 --profile llm/profile/profile.local.json
@@ -69,7 +83,7 @@ JD 抽取结果和画像标签映射分别缓存。相同画像内容与词表�
 
 样本说明示例：采集 N，语料使用 N，抽取成功 N，抽取失败 M（failed_jobs=M，error_codes=...），空文本 N，去重 N；标签占比分母为语料使用数，失败条目不参与标签计数。即使没有失败，也要写 failed_jobs=0 或错误码为空。
 
-报告中的画像引用使用 `fact_id`。只能建议用户通过 `resume-interview` 核实或补充事实，并由用户确认后更新画像；不要把标签建议写成个人经历。
+报告中的画像引用使用 `fact_id`。只能建议用户通过 `resume-interview` 核实或补充事实，并由用户确认后更新画像；不要把标签建议写成个人经历。建议补事实后的回路：用户经 `resume-interview` 确认写入同一画像后，用 `python -m cli market analyze --refresh-profile-map` 重跑复核映射（只刷新画像映射，不刷新 JD 抽取），再看差距是否变化；没有新事实时不要为了让报告好看去改映射。
 
 ## 抽取失败
 

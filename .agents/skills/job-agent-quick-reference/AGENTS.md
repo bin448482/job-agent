@@ -2,7 +2,7 @@
 
 本目录保存 job-agent 正式 CLI 使用入口、工作流约束和源码只读参考。
 
-- `SKILL.md`：完整正式 CLI 命令组、授权/只读/设备副作用边界、实机记录要求，以及画像和市场深流程路由。
+- `SKILL.md`：面向已入门/维护者的正式 CLI 命令组与授权/只读/设备副作用边界速查；文首声明零背景新用户先走 `job-agent-onboarding` 并给白话导航（先只读 `doctor check`、无画像转 `resume-interview`、设备分支、动作以前置后果为准）；内部正式实机通知只留在维护验收子节，不放进新用户路径；画像和市场深流程分别路由 `resume-interview`/`job-supervisor`。
 - `references/doctor.md`、`references/boss-actions.md`、`references/database.md`、`references/development-conventions.md`：按需读取的只读细节。
 - `scripts/doctor.py`：只委派正式 CLI doctor 的兼容包装器。
 - `AGENTS.md`：本目录内容索引。

@@ -1,11 +1,28 @@
 ---
+id: job-agent-quick-reference
 name: Job-Agent 快速参考
 description: job-agent 正式 CLI 入口、工作流边界与源码只读参考。
+tags:
+  - cli
+  - reference
+  - workflow
+supports:
+  - claude
+  - codex
 metadata:
   opencode/autoinvoke: true
 ---
 
 # Job-Agent 快速参考
+
+面向已入门/维护者做正式命令速查与边界核对。零背景新用户先走 `job-agent-onboarding` 完整引导（先 `python -m cli doctor check` 体检、按后果选动作、失败看映射），不要直接从本页跳进 workflow 命令。
+
+白话导航（新用户第一步到下一步）：
+
+1. 先只读 `python -m cli doctor check` 看环境是否就绪（默认多行文本，退出码 0 没要修、1 运行/设备问题、2 配置问题；`SKIP` 是前置没满足没查、不代表通过）。
+2. 无画像先转 `resume-interview` 初始化并确认资料，回来复检再选动作；细节走 onboarding 的体检映射与设备分支表。
+3. 手机没连好先按 `adb devices -l` 分支在手机上处理（开 USB 调试、点允许、重连、确认目标序列号），再重跑只读体检。
+4. 五选一动作的前置与后果、unknown 正向处理和汇报模板以 `job-agent-onboarding` 为准，本页只给正式 CLI 合同速查。
 
 以当前正式 CLI、根目录及模块 `AGENTS.md` 为合同。本 skill 汇总常用入口；画像初始化与资料深流程转到 `resume-interview`，市场样本分析与差距报告深流程转到 `job-supervisor`。
 
@@ -59,7 +76,7 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 
 ## 实机验证边界
 
-任何真实设备工作流都从仓库根目录的正式 CLI 启动。实机步骤：①第一步先通知协调端（实机操作前第一步是通知协调端；用户确认设备可用不能替代这项通知）；②运行正式 `doctor` 检查；③再运行对应的正式 workflow CLI（如 `python -m cli workflow unread-messages`）。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放、不自动重试，也不要再次点击确认；可只读核对实际状态，适用时用 `inbox reconcile`。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
+任何真实设备工作流都从仓库根目录的正式 CLI 启动。新用户路径：先按开头白话导航做只读 `doctor check` 与设备确认，再运行对应的正式 workflow CLI（如 `python -m cli workflow unread-messages`）；用户面不要把内部协作步骤放进新用户操作顺序。内部正式实机验收另行按维护流程先通知协调端（实机操作前先通知协调端，用户确认设备可用不能替代这项通知），再 doctor、再正式 workflow CLI。记录逐项写明入口、是否实际运行、结果和验收状态；未运行就写“未运行、未验收”，不得把计划命令写成已执行。沟通、发送或删除结果 `unknown` 时保留现场和审计状态，不重放、不自动重试，也不要再次点击确认；可只读核对实际状态，适用时用 `inbox reconcile`。离线/mock 检查不能证明实机通过。工作流离线检查放在本机忽略目录，不提交可执行验收脚本；不得把内部 workflow/device/BossActions/数据库写入 API 当作实机入口。
 
 首次使用无画像时：①先在仓库根目录运行 `doctor check`；②转 `resume-interview` skill 初始化画像并确认资料（不要根据示例编造个人资料）；③再回到正式 workflow CLI。已有画像也不能跳过首次环境检查。
 

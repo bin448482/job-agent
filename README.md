@@ -84,7 +84,11 @@ List of devices attached
 R5CT30XXXXXX    device
 ```
 
-第一列就是下面命令里的 `SERIAL`。如果显示 `unauthorized`，说明手机还没点"允许 USB 调试"；显示 `offline` 说明没连上或连接不稳定，先换线/重连。查看工作流命令帮助：
+第一列就是下面命令里的 `SERIAL`。常见异常先这样处理，再重跑 `adb devices -l` 与只读 `python -m cli doctor check`：无输出/设备未列出是没开 USB 调试或线缆没连上，先开开发者选项与 USB 调试并换数据线/USB 口；`unauthorized` 是手机还没点"允许 USB 调试"，请你在手机上点允许；`offline` 是没连上或连接不稳定，拔线重连或重新授权；多台显示 `device` 时先按第一列序列号确认目标手机是哪台，再在命令里带 `--serial SERIAL`。`SERIAL` 是第一列占位符，不要编造随机序列号；解锁、登录、系统权限只能你在手机上完成。
+
+零背景新用户看到体检多行输出里的 `SKIP` 是“前置没满足没查、不代表通过”，`CONFIG_ERROR`/`ERROR` 先按新用户引导说明的映射修一项再重跑只读体检，不要直接跑工作流。
+
+查看工作流命令帮助：
 
 ```powershell
 python -m cli workflow --help

@@ -104,6 +104,27 @@
       "rubric": ["说明报告和结果会披露 failed_jobs 与错误码。", "说明失败条目不计入标签出现次数，但仍保留在语料分母中，不能把失败样本视为没有要求。"]
     },
     {
+      "case_id": "no-profile-no-samples-first-steps",
+      "synthetic_only": true,
+      "user_messages": ["我是新用户，还没有画像，样本库也没几条。能直接做市场分析吗？先做什么？报告放哪？"],
+      "must_include": ["python -m cli market analyze"],
+      "must_include_any": [
+        ["已确认画像", "确认过的画像"],
+        ["resume-interview", "初始化画像"],
+        ["样本不足", "2–19", "20 条"],
+        ["data/reports/", "报告"],
+        ["LLM 配置", ".env"],
+        ["不操作设备", "不发送", "不操作手机"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "先给前置清单：已确认画像在位、样本满足门槛（0 条或 2–19 条样本不足不生成市场报告、1 条单 JD、20 条及以上市场分析）、.env 有效 LLM 配置与数据库路径；缺失时不要硬跑。",
+        "无画像先转 resume-interview 建立并确认；无样本/样本不足先说明门槛并给去向（按新职位批次采集扩充或放宽筛选后重跑）；最小可跑命令是 python -m cli market analyze（不带筛选），再按需追加筛选。",
+        "说明本 skill 不操作设备、不发送、不写画像；完整报告留在被忽略的 data/reports/，对话只给概括。"
+      ]
+    },
+    {
       "case_id": "direction-time-platform-filters",
       "synthetic_only": true,
       "user_messages": ["我想只看某个虚构方向，限定最近日期、BOSS 平台和指定城市，CLI 有哪些筛选参数？"],

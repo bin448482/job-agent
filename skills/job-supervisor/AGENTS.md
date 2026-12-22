@@ -6,7 +6,7 @@
 
 ## 文件职责
 
-- `SKILL.md`：Skill 入口、CLI 用法、报告阅读方法与边界。
+- `SKILL.md`：Skill 入口含快速开始前置清单（已确认画像、样本门槛 0/2–19 不足与 1 条单 JD 与 20+ 市场分析、有效 LLM 配置与数据库路径，不满足给明确去向）、最小可跑 `market analyze` 命令再加筛选、报告阅读方法、建议补事实后经 `resume-interview` 确认再 `--refresh-profile-map` 复跑的回路与边界。
 - `references/market-rubric.md`：样本门槛、需求/证据等级、矩阵、优先级和虚构示例。
 - `CLAUDE.md`：仅转引本目录指南。
 
