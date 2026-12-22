@@ -19,4 +19,4 @@
 - `stop-mid-run-and-unknown-forward-path`：Ctrl+C/拔线停止与 unknown 正向顺序（停止→list→show→verify/reconcile→保留现场）且不重放。
 - `terms-and-report-template`：术语白话 + 结果码翻译 + 6 行汇报模板。
 
-`must_include`、`must_include_any`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查；断言事实必须可由 `SKILL.md` 正文推出，因为模型只看到 `SKILL.md`。运行离线校验：`python evals/skills/validate_offline.py --skill job-agent-onboarding`。正式评测输出只写入项目根目录被忽略的 `data/evals/skills/`，本目录不保存模型运行结果；离线与合成检查不代表真实 LLM 或实机验收通过。
+`must_include`、`must_include_any`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查；断言事实必须可由 `SKILL.md` 正文推出，因为模型只看到 `SKILL.md`。第二轮校准：SKILL 顶部新增回答完整性规则，并在“首次没有画像时”补空画像三稳定键影响；扩充等价措辞、修复“不建议直接跑/先不要直接跑”正则误伤并聚焦 rubric 到用户问题与核心安全约束，未删案例与核心安全断言，等待统一重评。运行离线校验：`python evals/skills/validate_offline.py --skill job-agent-onboarding`。正式评测输出只写入项目根目录被忽略的 `data/evals/skills/`，本目录不保存模型运行结果；离线与合成检查不代表真实 LLM 或实机验收通过。

@@ -48,7 +48,7 @@ supports:
    - `--profile`/`--db` 只是同一使用者在同一项目目录内管理多份画像/数据库的局部选项，不能作为多人共用同一项目目录的隔离方案，必须点名说明：`--db` 仅部分命令支持，`new-jobs` 拒绝 `--db`，`inbox`/`cleanup`/`auto run` 不能完整按用户切分，且 `.env`（含模型配置/密钥）、默认数据库、`llm/profile/` 画像与 `data/` 派生目录在共用时会共享；回答多人共用问题时必须逐一点名 `new-jobs`、`inbox`、`cleanup`、`auto run`，不要只说“部分命令”，也不要把“每人传不同 `--profile`/`--db`”当作共用目录可行的隔离办法。一个独立 checkout 内使用默认 `llm/profile/profile.local.json` 与该目录默认业务库是正常的，不必说独立目录中必须避开默认路径。
 
    画像缺省为 `llm/profile/profile.local.json`。同一目录内换人使用默认路径仍须先经用户同意移走旧文件，不得擅自删除或覆盖。
-2. 初始化前必须把最小业务配置逐项明确询问用户：身份披露句 `disclosure`（不含联系方式）、新职位招呼 `greeting`（可选，用户不提供就不生成，绝不使用模板的虚构示例句）、招聘方拒绝后是否保留回复 `keeps_contact`、薪资底线 `salary_floor_k`（可选，正整数、单位千；它与“期望薪资”事实不同）。`keeps_contact` 必须先问用户是否保留回复；只有用户被明确询问后仍未选择时，才按默认 `false` 并告知用户。默认值不能代替提问。用户不提供可选的 `greeting` 或 `salary_floor_k` 时分别不生成招呼、不启用薪资底线。即使用户暂时没有个人经历，也要先说明并询问这些配置；不编造值。然后运行：
+2. 初始化前必须把最小业务配置逐项明确询问用户：身份披露句 `disclosure`（不含联系方式）、新职位招呼 `greeting`（可选，用户不提供就不生成，绝不使用模板的虚构示例句）、招聘方拒绝后是否保留回复 `keeps_contact`、薪资底线 `salary_floor_k`（可选，正整数、单位千；它与“期望薪资”事实不同）。四项配置须逐项询问；`keeps_contact` 语义：未询问前不得使用或替代为默认 `false`，问过仍未选才用默认 `false` 并告知用户，不强制它在四项中的字面排列顺序。默认值不能代替提问。用户不提供可选的 `greeting` 或 `salary_floor_k` 时分别不生成招呼、不启用薪资底线。即使用户暂时没有个人经历，也要先说明并询问这些配置；不编造值。然后运行：
 
    ```text
    python -m cli profile init --profile <path> --disclosure "<披露句>" [--greeting "<招呼>"] [--keeps-contact|--no-keeps-contact] [--salary-floor-k N]

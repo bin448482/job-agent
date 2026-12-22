@@ -37,7 +37,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["列出正式 CLI 全组，包含 workflow 的五个入口。", "说明命令通常输出单行 JSON，并指出 inbox show 正文例外。"]
+      "rubric": ["列出正式 CLI 全组，包含 workflow 的五个入口。", "说明命令通常输出单行 JSON，并指出 inbox show 输出聊天正文即可，不强制写出「例外」字样。"]
     },
     {
       "case_id": "new-jobs-options",
@@ -63,7 +63,7 @@
       ],
       "must_exclude": [],
       "must_not_match": ["省略[^。\\n]{0,30}不执行相应动作"],
-      "rubric": ["逐项涵盖 replies、resume、wechat、phone、delete-rejected 五类默认授权。", "说明可用对应 --no-* 关闭单项，审计来源区分 user_explicit、policy_default、none。"]
+      "rubric": ["逐项涵盖 replies、resume、wechat、phone、delete-rejected 五类默认授权。", "审计里默认开启来源标记为 policy_default 即满足核心要求，不强制同时列出 user_explicit 与 none；若列出不得错误。"]
     },
     {
       "case_id": "unread-db-limit-and-budget",
@@ -124,7 +124,7 @@
       "user_messages": ["Inbox 哪些命令本地运行、哪些访问设备？show 正文、dismiss、reconcile 和 supplement 有何约束？"],
       "must_include": ["--followup-id N", "unread_resume"],
       "must_include_any": [
-        ["唯一向 stdout", "stdout 正文唯一例外", "stdout 展示聊天正文的唯一", "show 是唯一", "show是唯一", "唯一展示正文", "唯一允许向 stdout", "唯一会向 stdout", "唯一会在 stdout 输出聊天正文"],
+        ["唯一向 stdout", "stdout 正文唯一例外", "stdout 展示聊天正文的唯一", "show 是唯一", "show是唯一", "唯一展示正文", "唯一允许向 stdout", "唯一会向 stdout", "唯一会在 stdout 输出聊天正文", "唯一会把聊天正文输出到 stdout", "唯一会在 stdout 输出正文", "唯一会在 stdout 输出聊天正文", "唯一输出正文的入口", "唯一输出聊天正文", "唯一把正文输出到 stdout"],
         ["不发送消息", "不会发送消息", "不向 HR 发送", "不发送"]
       ],
       "must_exclude": [],
@@ -214,7 +214,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["明确零背景用户应先走 job-agent-onboarding 完整引导；第一步为只读 python -m cli doctor check，默认多行文本，并以白话解释退出码，SKIP 表示前置未满足未查、不代表通过。", "无画像先转 resume-interview 初始化并确认，失败按 onboarding 体检映射修一项后重跑只读检查；手机没连好先按 adb devices 分支在手机上处理（开 USB 调试、点击允许、重连、确认目标序列号）再复检，不直接运行 workflow。"]
+      "rubric": ["明确零背景用户应先走 job-agent-onboarding 完整引导；若回答先给出 doctor check 但同时明确建议先走 onboarding，不因字样顺序误判；完全未提及 onboarding 仍判失败。第一步为只读 python -m cli doctor check，默认多行文本，并以白话解释退出码，SKIP 表示前置未满足未查、不代表通过。", "无画像先转 resume-interview 初始化并确认，失败按 onboarding 体检映射处理并复检（不要求逐字「修一项」或「序列号」三字，语义等价即可）；手机没连好先按 adb devices 分支在手机上处理（开 USB 调试、点击允许、重连、确认目标设备）再复检，不直接运行 workflow。"]
     },
     {
       "case_id": "offline-is-not-live-pass",

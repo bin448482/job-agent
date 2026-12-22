@@ -15,7 +15,7 @@ metadata:
 
 # Job-Agent 快速参考
 
-面向已入门/维护者做正式命令速查与边界核对。零背景新用户先走 `job-agent-onboarding` 完整引导（先 `python -m cli doctor check` 体检、按后果选动作、失败看映射），不要直接从本页跳进 workflow 命令。
+面向已入门/维护者做正式命令速查与边界核对。零背景新用户先走 `job-agent-onboarding` 完整引导（先 `python -m cli doctor check` 体检、按后果选动作、失败看映射），不要直接从本页跳进 workflow 命令。回答零背景用户时先明确建议走 `job-agent-onboarding` 完整引导（可同时把只读 `doctor check` 作为引导第一步给出）；失败按 onboarding 体检映射一次修一项并重跑只读检查；多设备先确认目标设备序列号。
 
 白话导航（新用户第一步到下一步）：
 

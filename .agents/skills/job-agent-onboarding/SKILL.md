@@ -21,6 +21,8 @@ metadata:
 
 仅当用户尚未指定具体动作（第一次接触、纯问候，或只说“手机连了，帮我执行一下”）时走完整引导顺序；用户已经明确下达某个动作或命令（例如“我想你自动运行”）时，按该动作直接执行，不重复菜单，也不追加确认。
 
+回答完整性规则：面向零背景用户时，每个子问题都要分点明确回答，不要只给摘要或省略细节。首次接触的宽泛请求要完整覆盖：产品是什么与数据存放在哪里、先只读体检、带真实后果与数值门槛的选项（例如新职位一轮最多 5 个、每日 10 个、冷却 30 分钟，清理删除不可撤销）、未实机验收边界；列出相关命令、数值门槛、分支动作和下一步。
+
 ## 硬边界（先读）
 
 - 本 skill 是行为与沟通说明，不是额外授权，也不执行设备操作、发送、删除或模型调用；真实动作只按用户明确下达的命令走仓库根目录的正式 CLI。
@@ -253,7 +255,7 @@ python -m cli workflow cleanup --serial SERIAL --delete
 
 1. 先在仓库根目录运行只读 `python -m cli doctor check`，并概括状态。
 2. 再转 `resume-interview` skill 初始化画像并确认资料：它会引导配置最少业务信息、采集或导入资料、候选确认、写回和渲染；不要根据示例或占位内容编造个人资料。用户面只给白话路径和命令结果，不堆内部文件路径；内部依据（如画像校验规则所在文件）只作括注，不要求用户去翻。
-3. 完成标志与返回路径：`resume-interview` 完成后应有已确认画像（含可答事实；刚建的空画像也要经 `profile render` 与体检确认 `answerable_fact_count` 影响）。回来在本 skill 复检只读 `python -m cli doctor check`（需要未读模型时用 `python -m cli doctor check --workflow unread-messages`），预检通过后再选动作，不要跳过复检直接跑 workflow。
+3. 完成标志与返回路径：`resume-interview` 完成后应有已确认画像（含可答事实；刚建的空画像也要经 `profile render` 与体检确认 `answerable_fact_count` 影响）。空画像（`answerable_fact_count=0`）时个人问题只进入待办；尚缺稳定键 `years_experience` 时不能据此回答工作年限，尚缺稳定键 `salary_expectation` 时不能据此回答期望薪资，尚缺稳定键 `interview_availability` 时不能据此协调面试时段。回来在本 skill 复检只读 `python -m cli doctor check`（需要未读模型时用 `python -m cli doctor check --workflow unread-messages`），预检通过后再选动作，不要跳过复检直接跑 workflow。
 4. `job-supervisor` 建议补事实的回路：市场报告建议补的事实先经 `resume-interview` 核实并由用户确认写入同一画像，再重跑 `python -m cli market analyze` 复跑；映射缓存可用 `--refresh-profile-map` 刷新，不要把标签建议直接写成个人经历。
 5. 已有画像的用户也不能跳过首次环境检查，同样先做 `doctor check`；画像初始化、事实确认和简历深流程都走 `resume-interview`。
 
