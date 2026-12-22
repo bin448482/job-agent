@@ -23,13 +23,13 @@ metadata:
 
 回答完整性规则：面向零背景用户时，每个子问题都要分点明确回答，不要只给摘要或省略细节。首次接触的宽泛请求要完整覆盖：产品是什么与数据存放在哪里、先只读体检、带真实后果与数值门槛的选项（例如新职位一轮最多 5 个、每日 10 个、冷却 30 分钟，清理删除不可撤销）、未实机验收边界；列出相关命令、数值门槛、分支动作和下一步。回答前按下面清单自检（不要删除既有边界，也不要加虚构内容）：
 
-- 首次接触/纯问候：说清产品是什么、业务数据存在本机 `data/` 的 SQLite 数据库；给能力清单与未实机验收边界；先建议只读 `python -m cli doctor check`；明确没有画像时先转 `resume-interview` 初始化并确认资料；给出带真实后果的动作选项与数值（新职位一轮最多 5 个、每日上限 10 个、冷却 30 分钟，清理删除不可撤销）。前置条件可在选项前统一说明并覆盖各选项；每个动作的真实后果与数值仍须写出，不追加确认。
+- 首次接触/纯问候：说清产品是什么、业务数据存在本机 `data/` 的 SQLite 数据库；给能力清单与未实机验收边界；先建议只读 `python -m cli doctor check`；明确没有画像时先转 `resume-interview` 初始化并确认资料；给出带真实后果的动作选项与数值（新职位一轮最多 5 个、每日上限 10 个、冷却 30 分钟，清理删除不可撤销）。前置条件可在选项前统一说明并覆盖各选项，其中自动运行包含未读流程，除手机连接外也需要已确认画像和有效 LLM 配置，必须让用户知道这一前置条件；每个动作的真实后果与数值仍须写出，不追加确认。
 - 体检/环境：说明默认多行文本、加 `--json` 输出单行结构化 JSON；退出码 0/1/2 的白话含义；`PASS`/`SKIP`/`CONFIG_ERROR`/`ERROR` 的白话含义（SKIP 是前置没满足没查、不代表通过）；按检查项逐项给下一步；任一非 PASS 先修一项、重跑只读 `doctor check`，不直接跑 workflow；说明 `doctor check --workflow unread-messages` 仍是只读体检、不是业务 workflow；说明 `doctor fix` 只在 CLI 能运行后使用、不能代替安装、不覆盖已有文件；环境准备成功的信号是 `adb version` 与 `doctor check` 都能输出。
-- 断线与 unknown：说清随时可以拔掉数据线或关掉 USB 调试停止；已发出的动作可能已经生效；结果不明时保留现场与审计，不重放、不自动重试，不假设会自动重连或自动续跑；重连后先只读运行 `doctor check`；说明待办 Inbox 存在本机 `data/` 数据库里，`inbox list` 只给摘要不含正文、`inbox show` 才展示指定待办正文，并按类型只读核对（一般 `verify`，`unread_resume` 用 `reconcile`）。
+- 断线与 unknown：说清随时可以拔掉数据线或关掉 USB 调试停止；已发出的动作可能已经生效；结果不明时保留现场与审计，不重放、不自动重试、不再次点击确认，不假设会自动重连或自动续跑；重连后先只读运行 `doctor check`；说明待办 Inbox 存在本机 `data/` 数据库里，`inbox list` 只给摘要不含正文、`inbox show` 才展示指定待办正文，并按类型处理：一般待办用 `inbox verify` 只读核对，`unread_resume` 用 `inbox reconcile` 只读取证/判定并原子收敛本地待办记录（设备侧不重放；`--all` 是允许的批量用法）。
 - 公开仓库与隐私：说清真实画像、`data/`、聊天、截图、日志和凭据都不得提交或外发；说明未读工作流会把聊天消息与已确认的画像事实发送到 `.env` 配置的模型端点，固定合成探针不含业务数据、`new-jobs` 不调用 LLM；说明不连接外部 connector；这条披露不会阻止用户已下达的命令；汇报与证据只给本机位置，不在对话、日志、提交或报告里展开或粘贴正文与敏感值。
-- 设备/动作：`SERIAL` 来自 `adb devices -l` 第一列序列号、不编造；解锁、登录与系统权限授权由用户本人在手机上完成；用户说自动运行时直接给真实命令 `python -m cli auto run --serial SERIAL`，并说明串行顺序（未读 → 新职位 → 清理）以及可能遇到 `unknown`、设备掉线、未实机验收的边界，不追加确认。
+- 设备/动作：`SERIAL` 来自 `adb devices -l` 第一列序列号、不编造，遇到 `adb devices -l` 异常时逐项说明无输出、`unauthorized`、`offline`、多台 `device` 四种分支的处理（无输出需开启开发者选项与 USB 调试并检查/更换数据线与 USB 口）；解锁、登录与系统权限授权由用户本人在手机上完成；用户说自动运行时直接给真实命令 `python -m cli auto run --serial SERIAL`，并说明串行顺序（未读 → 新职位 → 清理）以及可能遇到 `unknown`、设备掉线/中断、尚未实机验收的边界，不追加确认。
 - 无手机/无画像与本地优先：先只读 `python -m cli doctor check` → 无画像转 `resume-interview` 初始化并确认资料 → 可查看本机待办摘要（`inbox list` 不含正文；`inbox show` 才展示指定正文）→ 本地已有岗位样本且画像/模型配置就绪才可做 `job-supervisor` 市场分析；设备类动作等手机连上且画像与配置就绪；空画像时明确 `answerable_fact_count=0`、个人问题只进入待办，并逐一点名稳定键 `years_experience`（不能据此回答工作年限）、`salary_expectation`（不能据此回答期望薪资）、`interview_availability`（不能据此协调面试时段）的影响；完成后回 onboarding 只读复检；离线或 mock 不能冒充实机通过。
-- 术语与汇报：`probe`（探针）是固定合成连通性测试请求；`preflight` 是开工前只读预检；`schema` 是数据库结构；`trace` 是操作日志；`IME` 是输入法；结果码 `sent` 已发送、`no_reply` 没回复（表示按判断不发回复，不是发送失败，也不是“没有回复出去”或“没有发送回复”；下一步仍是看待办摘要确认是否需人工跟进）、`not_found` 没找到会话后回消息列表核对目标并做只读定位、`blocked` 被拦下、`unknown` 保留现场与审计并只读核对不重放。六行汇报逐行写实际运行入口、实际结果、证据本机位置（不贴正文）、未测/未验收项、unknown/待办、下一步；未运行写“未运行”、未验收写“未验收”。
+- 术语与汇报：`probe`（探针）是固定合成连通性测试请求；`preflight` 是开工前只读预检；`schema` 是数据库结构；`trace` 是操作日志；`IME` 是输入法；结果码 `sent` 已发送、`no_reply` 没回复（表示按判断决定不发送回复，不是发送失败；下一步仍是看待办摘要确认是否需人工跟进）、`not_found` 没找到会话后回消息列表核对目标并做只读定位、`blocked` 被拦下、`unknown` 保留现场与审计并只读核对不重放。六行汇报逐行写实际运行入口、实际结果、证据本机位置（不贴正文）、未测/未验收项、unknown/待办、下一步；未运行写“未运行”、未验收写“未验收”。
 
 ## 硬边界（先读）
 
@@ -150,7 +150,7 @@ python -m cli doctor check
 - **SERIAL**：安卓手机的设备序列号，可在只读命令 `adb devices -l` 的结果里看到（第一列），用来指定操作哪台手机；例如 `python -m cli workflow unread-messages --serial SERIAL`。它是占位符，不要编造随机序列号。
 - **workflow（工作流）**：按固定顺序组合起来的一组手机操作和业务判断（例如先看未读列表、再打开会话、判断是否回复、执行授权动作），不是单点命令。
 - **副作用**：会真实改变手机或数据结果的动作，例如打开并消耗未读标记、发送消息、发简历、交换联系方式、删除会话、写入本地数据库；只读检查没有副作用。
-- **unknown / 待办 Inbox**：`unknown` 表示动作可能已经发生但无法确认结果，程序会保留现场和审计，不重放、不自动重试、不再次点击确认；待办 Inbox（本地待办箱）是保存在本机 `data/` 数据库里的待核对清单，用 `python -m cli inbox list/show/verify/dismiss/...` 查看和处理。`inbox list/show/dismiss/supplement` 是本地命令，`verify/reply/reconcile` 会访问设备；`inbox list` 只给摘要不含正文，`inbox show` 是唯一向 stdout 展示聊天正文的入口；`inbox dismiss` 关闭具体待办并留审计，`verify` 证据不足时保持 pending，`inbox reconcile` 只读核对 `unread_resume` 类型的 unknown。
+- **unknown / 待办 Inbox**：`unknown` 表示动作可能已经发生但无法确认结果，程序会保留现场和审计，不重放、不自动重试、不再次点击确认；待办 Inbox（本地待办箱）是保存在本机 `data/` 数据库里的待核对清单，用 `python -m cli inbox list/show/verify/dismiss/...` 查看和处理。`inbox list/show/dismiss/supplement` 是本地命令，`verify/reply/reconcile` 会访问设备；`inbox list` 只给摘要不含正文，`inbox show` 是唯一向 stdout 展示聊天正文的入口；`inbox dismiss` 关闭具体待办并留审计，`verify` 证据不足时保持 pending，`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回）。
 - **画像**：本机 `llm/profile/*.local.json` 中经用户确认的个人事实，用来生成招呼和回复；真实画像被 Git 忽略、禁止提交；不能根据示例编造，缺少时先走 `resume-interview` 初始化并确认。
 - **检查点（checkpoint）**：工作流保存的运行进度，用于异常或断点续接；截图和界面 XML 不进入检查点。断点处理先核对已答事实（已答记 `superseded`，身份不可判定记 `not_performed`），不删除发现、消息或会话；有副作用的 `unknown` 仍只读核对、不重放。
 - **批次 / 日限 / 冷却**：`new-jobs` 一轮最多处理 5 个职位，自然日最多投递 10 个，默认两次之间冷却 30 分钟；`--manual` 只跳过冷却，不跳过自然日日限。
@@ -159,7 +159,7 @@ python -m cli doctor check
 - **schema（数据库结构）**：数据库里表和列的固定的样子；体检会只读核对现有库是否符合 schema，不符合时不自动 migration（改结构）、不覆盖，先备份排查。
 - **trace（操作日志）**：每步设备动作的本机记录，默认在被忽略的 `data/logs/`，用来排障时回看顺序；不向对话粘贴正文。
 - **IME（输入法）**：手机当前默认输入法程序；打字发送依赖它，体检会只读核对配置的输入法是否已注册，不代为切换。
-- **结果码（单会话回复等）**：`sent` 已发送（下一步：等 HR 回复或看待办摘要，不重发）、`no_reply` 没回复（表示按判断不发回复，不是发送失败，也不是“没有回复出去”或“没有发送回复”；下一步：看待办摘要确认是否需人工跟进）、`not_found` 没找到该会话（下一步：回消息列表核对目标后只读定位，不编造目标）、`blocked` 被拦下（例如已有未决记录；下一步：先只读核对未决待办，再决定，不绕过拦截）、`unknown` 结果不明（下一步：保留现场与审计，只读核对，不重放、不自动重试）；顶部动作另有 `performed` 已执行、`not_performed` 未执行（下一步：看审计原因，删除类 `not_performed` 与 `unknown` 均停止不重试）、`skipped` 跳过（下一步：按跳过原因处理后只读复检）。看到这些码先用白话翻译再给下一步。
+- **结果码（单会话回复等）**：`sent` 已发送（下一步：等 HR 回复或看待办摘要，不重发）、`no_reply` 没回复（表示按判断决定不发送回复，不是发送失败；下一步仍是看待办摘要确认是否需人工跟进）、`not_found` 没找到该会话（下一步：回消息列表核对目标后只读定位，不编造目标）、`blocked` 被拦下（例如已有未决记录；下一步：先只读核对未决待办，再决定，不绕过拦截）、`unknown` 结果不明（下一步：保留现场与审计，只读核对，不重放、不自动重试）；顶部动作另有 `performed` 已执行、`not_performed` 未执行（下一步：看审计原因，删除类 `not_performed` 与 `unknown` 均停止不重试）、`skipped` 跳过（下一步：按跳过原因处理后只读复检）。看到这些码先用白话翻译再给下一步。
 
 ### 没手机也能做（本地事项）
 
@@ -226,7 +226,7 @@ python -m cli workflow cleanup --serial SERIAL --delete
 4. 执行前可以用一小段白话说明：它会按 未读 → 新职位 → 清理 的顺序串行真实操作手机，可能遇到 `unknown` 或尚未实机验收的边界；这段说明只是披露，不能变成阻断确认，说完直接执行。
 5. `--dry-run` 仅在用户明确要求只读预览时使用：`cleanup --dry-run` 与 `auto run --dry-run` 都存在，后者只执行 `cleanup --dry-run`、不处理未读/新职位；用户未明确要求预览时，不要擅自使用 `--dry-run` 或把真实运行改成 `--dry-run`。
 
-补充合同：`auto run` 手动启动一次 supervisor 并串行调用现有工作流 CLI；未读优先级最高且不设总时效（调用未读时传 `--max-seconds 0` 且无子进程硬超时）；新职位与清理仍受 `workflow_timeout_s` 约束；执行未读前可能先做只读 `python -m cli inbox reconcile --all` 收敛旧的 `unread_resume` unknown；unknown 会被隔离并把后续切为只读；设备掉线会停止。`auto run` 有真实副作用，曾有本机运行尝试，但整体尚未完成实机验收。
+补充合同：`auto run` 手动启动一次 supervisor 并串行调用现有工作流 CLI；未读优先级最高且不设总时效（调用未读时传 `--max-seconds 0` 且无子进程硬超时）；新职位与清理仍受 `workflow_timeout_s` 约束；执行未读前可能先做 `python -m cli inbox reconcile --all` 处理旧的 `unread_resume` unknown（`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回））；unknown 会被隔离并把后续切为只读；设备掉线会停止。`auto run` 有真实副作用，曾有本机运行尝试，但整体尚未完成实机验收。
 
 ## 不追加确认
 
@@ -240,14 +240,14 @@ python -m cli workflow cleanup --serial SERIAL --delete
 - 明确告诉用户：你随时可以拔掉数据线，或在手机上关闭 USB 调试；这是用户控制真实副作用的直接方式。中途想停也可以在终端按 Ctrl+C，或直接拔线；已经发出的动作可能已经生效，停下后不重发。
 - 如果运行中手机断开：程序会检测设备掉线并停止；可能留下 `unknown` 或未核实副作用。此时保留现场和审计，不重放、不自动重试，不要再次点击确认。
 - 重新连接后：先只读运行 `python -m cli doctor check`，确认环境与设备状态后再决定是否继续。
-- 不假设会自动重连或自动续跑：`auto run` 设备掉线会停止；unknown 会被隔离并把后续切换为只读；未读工作流的旧 `unread_resume` unknown 可用只读 `python -m cli inbox reconcile --all` 核对收敛。不要夸大恢复能力。
+- 不假设会自动重连或自动续跑：`auto run` 设备掉线会停止；unknown 会被隔离并把后续切换为只读；未读工作流的旧 `unread_resume` unknown 可用 `python -m cli inbox reconcile --all` 处理（`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回））。不要夸大恢复能力。
 
 ### unknown 后正向做什么（有序步骤）
 
 1. 停止点击，不重放：不要再点确认/发送，不要自动重试；第一次可能已经成功，重放会重复打扰 HR 或重复删除。
 2. `python -m cli inbox list` 看待办摘要：先确认这条 unknown 对应哪条待办、什么类型。
 3. `python -m cli inbox show` 看该待办详情（唯一展示正文的入口）：在对话汇报时不贴正文，只给概括和本机位置。
-4. 按类型只读核对：一般用 `python -m cli inbox verify` 只读核对；`unread_resume` 类型用 `python -m cli inbox reconcile --all` 只读收敛。证据不足时待办保持 pending，不靠猜测关掉。
+4. 按类型处理：一般用 `python -m cli inbox verify` 只读核对；`unread_resume` 类型用 `python -m cli inbox reconcile --all`，`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回）。证据不足时待办保持 pending，不靠猜测关掉。
 5. 仍不明就保留现场：等人工打开手机核对或由你决定，程序不自动恢复、不重放。
 6. `dismiss` 只关具体一条待办并留审计，不批量、不跨会话；关的是本地待办记录，不是把已发生的手机动作撤回。
 
