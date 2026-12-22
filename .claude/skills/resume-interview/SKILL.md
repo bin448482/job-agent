@@ -25,7 +25,7 @@ supports:
 
 只想先建一份空画像、以后再补资料的用户同样按下面同一主线走完，不跳步：确认配置 → `python -m cli profile init` → 三个入口采集（没有材料时说明各自用途并把实际采集留待以后，不伪造空候选）→ 统一确认与 `profile apply` 写回说明留待材料提供后执行 → `python -m cli profile render` → `python -m cli doctor check --workflow unread-messages` 预检。不得把 render 或预检提前到资料入口之前，不得声称已有事实写入。下面是可照抄的对话脚本（示例值均为虚构，实际向用户逐项问）：
 
-> 助手：先确认 4 项最少配置（不编造）：1) 身份披露句（回复末尾的说明，不含联系方式）；2) 新职位招呼（可选，不提供就不生成，不用示例句）；3) 招聘方拒绝后是否保留回复（先问你选是或否）；4) 薪资底线（可选，正整数千元，不提供就不启用，不当作期望薪资）。
+> 助手：先确认 4 项最少配置（不编造）：1) 身份披露句（回复末尾的说明，不含联系方式）；2) 新职位招呼（可选，不提供就不生成，不用示例句）；3) 招聘方拒绝后是否保留回复（先问你选是或否，问过仍未选才默认 `false` 并告知）；4) 薪资底线（可选，正整数千元，不提供就不启用，不当作期望薪资）。
 >
 > 用户：披露句用“我是求职助手，代为沟通”，招呼先不填，拒绝后保留回复选否，薪资底线先不填。
 >
@@ -39,7 +39,7 @@ supports:
 >
 > 完成标志：同一主线已完整说明且空画像预检影响已点明。之后回 `job-agent-onboarding` 复检并选动作。
 
-问清必要配置的顺序与三入口采集、统一确认主线不变；空画像支线只是把实际采集与写回留待以后，不是跳过资料入口、统一确认、渲染或预检任何一步的说明。
+问清必要配置的顺序与三入口采集、统一确认主线不变；空画像支线只是把实际采集与写回留待以后，不是跳过资料入口、统一确认、渲染或预检任何一步的说明。无材料或空画像时，当前回答也要把 `profile render` 与 `doctor check --workflow unread-messages` 预检作为主线收尾命令/说明写清；只有实际采集与 `profile apply` 写回留待材料后，不能写成‘没有材料就不做/以后再预检’。
 
 ## 新用户引导（画像尚不存在时）
 
@@ -61,7 +61,7 @@ supports:
 5. 统一确认后运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写回（`--confirm-all` 仅用户明确全选时使用，并提醒数字/日期已逐项核对）；只有在用户明确确认对应事实可用于回答后，才运行 `profile apply` 并用 `--confirm-ids` 写回这些已确认事实 ID；仅确认数字、措辞或材料看起来完整都不算确认事实可用于回答，未确认内容保持 `needs_human` 且不放入 `--confirm-ids`；不要手工改画像 JSON 或绕过 CLI 直接落盘。说明导入流程或处理用户提供的简历时，明确给出完整命令并把 `--profile` 写成实际路径（定制路径写具体路径，如 `--profile llm/profile/丙专用.local.json`；默认路径写 `--profile llm/profile/profile.local.json`），不要只笼统说“导入后确认”，也不要省略 `--profile`。
 6. 写回已确认事实后才运行 `python -m cli profile render --profile <path>` 生成 HTML 与 canonical JSON，再运行 `python -m cli doctor check --workflow unread-messages --profile <path> --json` 预检；定制画像路径时，渲染与预检命令的 `--profile` 同样写用户给出的具体路径（例如 `--profile llm/profile/丙专用.local.json`），不要只写 `<path>` 占位符；预检命令必须使用指定画像路径，不要写成默认画像路径或其他画像路径。无材料或刚初始化的空画像也按同一主线收尾：说明入口留待以后，在最终预检时给出空画像的待办与稳定键影响（见下），不要把渲染/预检提前到资料入口之前。此时若 `answerable_fact_count=0`，说明首次运行的个人问题只进入待办，并明确点出尚缺稳定键的影响，把每个键与受限能力一一对应：尚缺稳定键 `years_experience` 的影响是不能据此回答工作年限，尚缺稳定键 `salary_expectation` 的影响是不能据此回答期望薪资，尚缺稳定键 `interview_availability` 的影响是不能据此协调面试时段；不要只列键名，不要笼统压成“资料不足”，也不要从键名推断个人答案。用户指定自定义路径时，后续相关命令明确重复携带该 `--profile` 具体路径（独立 checkout 使用默认路径者从其规则，不作此要求）。
 
-**命令展示要求：** 回答新用户初始化或检查顺序时，始终展示完整命令文本，不把子命令缩写成 `init`、`import`、`apply`、`render` 或 `doctor`，也不省略 `doctor` 后的工作流参数。至少按以下主线顺序说明完整命令文本，不要把 `profile render` 或 doctor 预检写到三个资料入口之前；定制画像路径时，所有展示命令的 `--profile` 都直接写用户给出的具体路径（例如 `--profile llm/profile/丙专用.local.json`），不要只写 `<path>` 占位符：
+**命令展示要求：** 回答新用户初始化或检查顺序时，始终展示完整命令文本，不把子命令缩写成 `init`、`import`、`apply`、`render` 或 `doctor`，也不省略 `doctor` 后的工作流参数。未给出用户具体值时可用占位或示例并标明先询问，但必须保留完整 `profile init` 子命令与关键参数结构（如 `--profile`、`--disclosure` 及 `--keeps-contact`/`--no-keeps-contact` 等），不因使用占位或示例判失败。至少按以下主线顺序说明完整命令文本，不要把 `profile render` 或 doctor 预检写到三个资料入口之前；定制画像路径时，所有展示命令的 `--profile` 都直接写用户给出的具体路径（例如 `--profile llm/profile/丙专用.local.json`），不要只写 `<path>` 占位符：
 
    ```text
    python -m cli profile init --profile <path> --disclosure "<披露句>" [配置参数]

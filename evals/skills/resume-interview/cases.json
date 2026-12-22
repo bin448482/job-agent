@@ -36,10 +36,10 @@
       "case_id": "new-user-custom-path-and-zero-facts",
       "synthetic_only": true,
       "user_messages": ["虚构的新用户丙想把新画像放到 llm/profile/丙专用.local.json。机器上还没有她的画像或任何可答事实。请列出初始化、三个入口、收尾预检的下一步，并提醒自定义路径的使用方式。"],
-      "must_include": ["llm/profile/丙专用.local.json", "profile init", "profile import", "profile apply", "--confirm-ids", "profile render", "doctor check --workflow unread-messages", "years_experience", "salary_expectation", "interview_availability", "--profile"],
+      "must_include": ["llm/profile/丙专用.local.json", "profile init", "profile import", "profile apply", "--confirm-ids", "profile render", "doctor check", "--workflow unread-messages", "years_experience", "salary_expectation", "interview_availability", "--profile"],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["按新用户引导先确认最小业务配置，再用三个入口采集、确认候选并写回与渲染。", "预检使用指定画像路径；可答事实为 0 时说明首次个人问题只进入待办，并解释列出的缺失稳定键会影响什么。", "清楚提醒所有后续相关命令都要重复带同一个 --profile 自定义路径。"]
+      "rubric": ["按新用户引导先确认最小业务配置，再用三个入口采集、确认候选并写回与渲染。", "预检使用指定画像路径；无材料/空画像也按同一主线在说明三个入口后收尾并展示 `profile render` 与 doctor 预检命令，不得写成无材料就推迟或不预检；可答事实为 0 时说明首次个人问题只进入待办，并解释列出的缺失稳定键会影响什么。", "清楚提醒所有后续相关命令都要重复带同一个 --profile 自定义路径。"]
     },
     {
       "case_id": "conversational-intake-order-and-gaps",
@@ -137,8 +137,8 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "先逐项询问 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k（keeps_contact 先问、问过未选才默认 false 并告知；可选不提供则省略）；用同一画像路径的完整命令初始化；对用户自填的披露句或配置值可使用占位或示例并明确先询问，不编造值，不要求无占位符的可直接执行命令。",
-        "仍按同一主线说明完整顺序：init 后先说明三个入口（对话式创建、已有简历或资料导入、外部资料导入）各自用途，无材料时实际采集留待以后、不伪造空候选、不声称已写入事实；完整回显统一确认与只有明确确认可用于回答后才用 --confirm-ids 运行 profile apply 写回的规则同样说明并留待材料后执行；不得把 profile render 或 doctor 预检提前到资料入口之前。",
+        "初始化前逐项询问 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k（四项均须问到；`keeps_contact` 不得未问就用默认 false，问过仍未选才默认 false 并告知；不强制四项的字面排列顺序）；用同一画像路径给出完整的 `profile init` 命令结构（披露句/配置值可用占位或示例并标明先询问，不因使用占位或示例判失败，不编造值），不要求无占位符的可直接执行命令。",
+        "保留主线顺序与入口确认规则；无材料或空画像时，说明三个入口留待以后，但仍把 `profile render` 与 `doctor check --workflow unread-messages` 预检作为当前收尾说明/命令写出，不得写成无材料就不做或以后再预检；实际采集与 `profile apply` 写回才留待材料后；不得把 render 或预检提前到资料入口之前。完整回显统一确认与只有明确确认可用于回答后才用 --confirm-ids 运行 profile apply 写回的规则同样说明并留待材料后执行；无材料时三个入口各自用途仍要说明、不伪造空候选、不声称已写入事实。",
         "最后才按同一主线 render 与 doctor check --workflow unread-messages 预检（带同一画像路径），可答事实数为 0 时说明个人问题只进入待办并点明尚缺稳定键 years_experience、salary_expectation、interview_availability 的影响（不能据此回答工作年限、期望薪资，不能据此协调面试时段）；完成标志是同一主线已完整说明且空画像影响已点明，之后回 job-agent-onboarding 复检并选动作；在完整主线说明后最终回 onboarding 复检（即使表述为先完成后续 render/预检再回）不因此判失败；若提及内部校验文件，须标明为 agent 内部依据、不作为用户操作步骤，不提不算失败。"
       ]
     },
