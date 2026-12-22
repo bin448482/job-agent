@@ -413,6 +413,79 @@ def _verify_chat(
     )
 
 
+def _verify_chat_freshness(
+    actions: BossActions,
+    request: InboxVerifyInput,
+    *,
+    deadline: float,
+    ref: ConversationRef,
+    known_outbound_keys: frozenset[str],
+    known_outbound_messages: tuple[KnownOutboundMessage, ...],
+    pending_outgoing_text: str | None,
+) -> InboxVerifyResult:
+    """在已核验的当前聊天只读核对一次，不导航、不滚动，避免改变输入后待点击布局。"""
+
+    try:
+        view = actions.read_conversation(
+            timeout_s=_remaining(deadline), expected_ref=ref,
+        )
+    except BossActionError as error:
+        return _result(request, "blocked", error.reason)
+    if view.latest_tail_visible is False:
+        return _result(
+            request, "unverified", "latest_tail_not_visible",
+            scope=view.read_scope, evidence=view.context_ref,
+        )
+    if not _business_signature(view.messages):
+        return _result(
+            request, "unverified", "target_message_unavailable", latest=None,
+            scope=view.read_scope, evidence=view.context_ref,
+        )
+    latest = _target_message_key(
+        list(view.messages), ref=ref, conversation_key=request.conversation_key,
+        history_start=view.history_start_visible,
+    )
+    inbound_index = max(
+        (index for index, message in enumerate(view.messages)
+         if message.direction == MessageDirection.INBOUND and message.content),
+        default=-1,
+    )
+    outbound_status = _outbound_view_status(
+        list(view.messages), ref=ref, conversation_key=request.conversation_key,
+        known_outbound_keys=known_outbound_keys,
+        known_outbound_messages=known_outbound_messages,
+    )
+    unmatched: list[str] = []
+    unmatched_texts: list[str] = []
+    for index in range(inbound_index + 1, len(view.messages)):
+        message = view.messages[index]
+        if message.direction != MessageDirection.OUTBOUND or not message.content:
+            continue
+        key, recorded = outbound_status.get(index, (None, False))
+        if recorded:
+            continue
+        if key is None:
+            return _result(
+                request, "unverified", "outbound_identity_unavailable", latest=latest,
+                scope=view.read_scope, evidence=view.context_ref,
+            )
+        if pending_outgoing_text is not None and message.content.strip() == pending_outgoing_text.strip():
+            continue
+        if message.type.value == "text":
+            unmatched.append(key)
+            unmatched_texts.append(message.content.strip())
+    if unmatched:
+        return _result(
+            request, "verified", "answered_external", latest=latest, outbound=unmatched,
+            outbound_texts=unmatched_texts,
+            scope=view.read_scope, evidence=view.context_ref,
+        )
+    return _result(
+        request, "verified", None, latest=latest, scope=view.read_scope,
+        evidence=view.context_ref,
+    )
+
+
 def run_inbox_verify(
     request: InboxVerifyInput,
     *,
@@ -421,13 +494,20 @@ def run_inbox_verify(
     known_outbound_keys: frozenset[str] = frozenset(),
     known_outbound_messages: tuple[KnownOutboundMessage, ...] = (),
     pending_outgoing_text: str | None = None,
+    freshness_only: bool = False,
 ) -> InboxVerifyResult:
-    """只读核对单条 Inbox 待办；不写库、不发送，动作均限定在绑定 serial。"""
+    """只读核对单条 Inbox 待办；不写库、不发送，动作均限定在绑定 serial。
+
+    ``freshness_only=True`` 仅用于已核验目标聊天且已输入原文后的发送前检查：
+    只读当前聊天一次，不导航、列表扫描或滚动，保证待点击控件布局不变。
+    """
 
     if not isinstance(request, InboxVerifyInput):
         raise ValueError("inbox_verify_input_invalid")
     if type(timeout_s) not in (int, float) or timeout_s <= 0:
         raise ValueError("inbox_verify_timeout_invalid")
+    if type(freshness_only) is not bool:
+        raise ValueError("inbox_verify_freshness_invalid")
     if not isinstance(known_outbound_keys, frozenset) or any(
         not isinstance(key, str) or not key for key in known_outbound_keys
     ):
@@ -444,6 +524,13 @@ def run_inbox_verify(
         message_id=request.preview_hash, contact=request.contact_name,
         company=request.company, job=request.job,
     )
+    if freshness_only:
+        return _verify_chat_freshness(
+            actions, request, deadline=deadline, ref=ref,
+            known_outbound_keys=known_outbound_keys,
+            known_outbound_messages=known_outbound_messages,
+            pending_outgoing_text=pending_outgoing_text,
+        )
     original_filter: bool | None = None
     changed_filter = False
     opened_by_service = False

@@ -7431,6 +7431,185 @@ class InboxReplyRecordTests(unittest.TestCase):
         with self.assertRaises(records.RecordError):
             records.reserve_hr_followup_reply(fourth_ctx, "synthetic-old-in", None)
 
+    def _seed_unknown_reply_for_confirmation(self, operation_id: str):
+        """建立一条 unknown 人工回复记录及独立新 operation，返回记录所需上下文。"""
+
+        from database.models import HRConversation, HRMessage
+        from database.queries import boss_conversation_key
+
+        key = boss_conversation_key("合成公司", "合成联系人")
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        origin = RunContext(connection=connection, operation_id=operation_id, max_seconds=600)
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=key, platform="boss", contact_name="合成联系人",
+                company="合成公司", position="合成职位"))
+            insert_model(connection, OperationRecord(
+                operation_id=operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-17T09:00:00+08:00"))
+            insert_model(connection, HRMessage(
+                message_key="synthetic-in", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成入站问题",
+                classification="unread_hr_evidence_v1",
+                observed_at="2026-12-17T09:00:00+08:00"))
+        followup_id, _created = records.save_hr_followup(origin, "synthetic-in", {
+            "message_key": "synthetic-in", "original_question": "合成入站问题",
+            "evidence": [{"message_key": "synthetic-in"}], "intent": "uncertain",
+            "sub_intents": [], "reason_codes": ["other_review_required"],
+            "missing_fact_keys": [], "suggested_reply": "合成回复",
+        })
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            origin, "synthetic-in", followup_id,
+        )
+        self.assertTrue(reserved)
+        self.assertTrue(records.record_hr_followup_reply_result(
+            origin, decision_id, "unknown",
+        ))
+        self.assertTrue(records.mark_followup_superseded(
+            origin, followup_id, reason="newer_inbound_replied",
+        ))
+        reconcile_id = f"{operation_id}-reconcile"
+        reconcile = RunContext(connection=connection, operation_id=reconcile_id, max_seconds=600)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=reconcile_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-17T09:10:00+08:00"))
+        return connection, reconcile, key, decision_id
+
+    def _not_sent_verification(self, **overrides):
+        """构造通过只读核对且未发现出站的确认证据。"""
+
+        value = {
+            "status": "verified",
+            "reason_code": None,
+            "observed_at": "2026-12-17T09:11:00+08:00",
+            "evidence_ref": "synthetic-evidence",
+            "scan_complete": True,
+            "budget_exhausted": False,
+            "unmatched_outbound_message_keys": [],
+        }
+        value.update(overrides)
+        return value
+
+    def test_confirm_not_sent_is_explicit_cross_operation_and_idempotent(self):
+        """仅凭显式确认和通过核验的证据可跨 operation 收敛 unknown 并允许重试预留。"""
+
+        from database.queries import has_unresolved_inbox_send
+
+        connection, reconcile, key, decision_id = self._seed_unknown_reply_for_confirmation(
+            "op-inbox-confirm",
+        )
+        self.assertTrue(has_unresolved_inbox_send(connection, key))
+        with self.assertRaises(records.RecordError) as denied:
+            records.confirm_hr_followup_reply_not_sent(
+                reconcile, decision_id, conversation_key=key,
+                verification=self._not_sent_verification(), confirmed_not_sent=False,
+            )
+        self.assertEqual(denied.exception.reason, "hr_followup_reply_confirmation_required")
+        self.assertTrue(records.confirm_hr_followup_reply_not_sent(
+            reconcile, decision_id, conversation_key=key,
+            verification=self._not_sent_verification(), confirmed_not_sent=True,
+        ))
+        self.assertFalse(has_unresolved_inbox_send(connection, key))
+        self.assertFalse(records.confirm_hr_followup_reply_not_sent(
+            reconcile, decision_id, conversation_key=key,
+            verification=self._not_sent_verification(), confirmed_not_sent=True,
+        ))
+        row = connection.execute(
+            "SELECT action_result, action_taken, decision_value FROM workflow_decisions WHERE id = ?",
+            (decision_id,),
+        ).fetchone()
+        self.assertEqual((row["action_result"], row["action_taken"]), ("not_performed", 0))
+        self.assertEqual(json.loads(row["decision_value"])["resolution"], "confirmed_not_sent")
+        self.assertEqual(json.loads(row["decision_value"])["state"], "not_performed")
+        retry_id, created = records.reserve_hr_followup_reply(reconcile, "synthetic-in", None)
+        self.assertTrue(created)
+        self.assertGreater(retry_id, decision_id)
+
+    def test_confirm_not_sent_rejects_evidence_gaps_and_non_unknown_states(self):
+        """无证据、证据显示出站、未核验或非 unknown 决定均不得降级。"""
+
+        for name, verification in (
+            ("outbound", self._not_sent_verification(
+                unmatched_outbound_message_keys=["synthetic-out"],
+            )),
+            ("unverified", self._not_sent_verification(status="unverified")),
+            ("missing_ref", self._not_sent_verification(evidence_ref=None)),
+            ("absolute_ref", self._not_sent_verification(evidence_ref="/tmp/evidence")),
+            ("budget", self._not_sent_verification(budget_exhausted=True)),
+        ):
+            with self.subTest(case=name):
+                connection, reconcile, key, decision_id = self._seed_unknown_reply_for_confirmation(
+                    f"op-inbox-evidence-{name}",
+                )
+                with self.assertRaises(records.RecordError) as rejected:
+                    records.confirm_hr_followup_reply_not_sent(
+                        reconcile, decision_id, conversation_key=key,
+                        verification=verification, confirmed_not_sent=True,
+                    )
+                self.assertEqual(
+                    rejected.exception.reason,
+                    "hr_followup_reply_confirmation_evidence_invalid",
+                )
+                row = connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "unknown")
+
+        connection, reconcile, key, decision_id = self._seed_unknown_reply_for_confirmation(
+            "op-inbox-mismatch",
+        )
+        with self.assertRaises(records.RecordError) as mismatch:
+            records.confirm_hr_followup_reply_not_sent(
+                reconcile, decision_id, conversation_key="boss:contact:other",
+                verification=self._not_sent_verification(), confirmed_not_sent=True,
+            )
+        self.assertEqual(mismatch.exception.reason, "hr_followup_reply_target_mismatch")
+
+        from database.models import HRMessage
+        from database.queries import boss_conversation_key
+
+        key = boss_conversation_key("合成公司2", "合成联系人2")
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        ctx = RunContext(connection=connection, operation_id="op-inbox-performed", max_seconds=600)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-17T09:20:00+08:00"))
+            insert_model(connection, HRConversation(
+                conversation_key=key, platform="boss", contact_name="合成联系人2",
+                company="合成公司2", position="合成职位"))
+            insert_model(connection, HRMessage(
+                message_key="synthetic-in-2", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成入站问题2",
+                classification="unread_hr_evidence_v1",
+                observed_at="2026-12-17T09:20:00+08:00"))
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            ctx, "synthetic-in-2", None,
+        )
+        self.assertTrue(reserved)
+        evidence = records.VerifiedOutbound(
+            message_key="synthetic-sent-out", conversation_key=key,
+            platform="boss", direction="outbound", message_type="text",
+            content="合成回复", observed_at="2026-12-17T09:21:00+08:00",
+            classification="new_outbound_verified",
+        )
+        self.assertTrue(records.record_hr_followup_reply_result(
+            ctx, decision_id, "sent", evidence=evidence,
+        ))
+        with self.assertRaises(records.RecordError) as not_unknown:
+            records.confirm_hr_followup_reply_not_sent(
+                ctx, decision_id, conversation_key=key,
+                verification=self._not_sent_verification(), confirmed_not_sent=True,
+            )
+        self.assertEqual(not_unknown.exception.reason, "hr_followup_reply_not_unknown")
+        self.assertEqual(connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?", (decision_id,),
+        ).fetchone()["action_result"], "performed")
+
 
 if __name__ == "__main__":
     unittest.main()

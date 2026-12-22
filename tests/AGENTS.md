@@ -40,6 +40,8 @@
 
 在仓库根运行 `python -m unittest discover -s tests -q`；工作流专项另运行 `python -m unittest discover -s tests/test_workflows -q`。独立模块可用 `python -m unittest tests.test_llm_resume_html -v` 等定向入口。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
 
+2026-12-23 Inbox 发送前只读 freshness 与显式未发出收敛（离线实施，未实机）：`test_inbox_reply_flow.py` 扩展/新增覆盖发送前 `freshness_only=True` 单次读当前聊天且零滚动/导航、显式确认未发出收敛 unknown 后重试发送成功、发现出站/核对未通过/缺证据/未确认/非 unknown 拒绝且保持阻断；`test_workflows.py` 的 `InboxReplyRecordTests` 新增跨 operation 收敛、幂等、拒绝证据缺口与非 unknown 记录及重试预留；`test_cli/test_workflow.py` 新增 `inbox reconcile-reply` 缺确认拒绝与正式 CLI 收敛后重试接线；`test_boss_messages.py` 新增发送观察预算耗尽仍只点击一次并返回 unknown。仅临时库/合成 XML/替身，未操作真实手机或正式库。
+
 合成 ADB/XML/mock 和回放全绿不能替代手机实机验收。新职位/未读/清理整体实机验收仍未完成；真实删除和底部 30 天以外历史未证明。只读回放、缺失语料 skip 和业务实机范围须分别报告，不把历史失败/通过数当当前结论。
 
 序列机制定向命令：`python -m unittest tests.replay.test_catalog.SequenceLoaderTests tests.replay.test_device_replay.VirtualReplayDeviceTests -v`；未读图预演命令：`python -m unittest tests.replay.test_unread_graph_replay -v`；回放子集门禁：`python scripts/replay_gate.py`。新增检查不因缺语料 skip；写操作只推进替身的内存帧，业务记录与 checkpoint 位于测试临时目录，不调用 ADB、网络或正式数据库。阶段 4 覆盖 target/批量与顶部三动作、拒绝删除：动作状态与计数、unknown 续跑、授权关闭、唯一/歧义身份定位及本地记录保留均有断言。真实语料、真实模型、实机以及真实发送/删除仍未覆盖，纯合成回放不构成验收。

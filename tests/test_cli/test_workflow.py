@@ -2653,5 +2653,146 @@ class TestInboxReplyConversationScope(unittest.TestCase):
                 hold.release.assert_called_once()
 
 
+class TestInboxReconcileReplyCLI(unittest.TestCase):
+    """Inbox reconcile-reply 需显式确认并经只读核对后收敛 unknown 回复预占。"""
+
+    def _seed_unknown_reply(self, path: Path) -> tuple[str, int]:
+        """建立无 pending 待办但存在 unknown 人工回复预占的临时业务库。"""
+
+        from database.models import HRConversation, HRMessage
+        from workflows import records
+        from workflows.context import RunContext
+
+        key = "conv-reconcile-reply"
+        connection = open_db(path)
+        now = "2026-12-20T10:00:00+08:00"
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-origin", platform="boss",
+                workflow_id="unread_hr", started_at=now,
+            ))
+            insert_model(connection, HRConversation(
+                conversation_key=key, platform="boss", contact_name="合成联系人",
+                company="合成公司", position="合成职位",
+            ))
+            insert_model(connection, HRMessage(
+                message_key="message-in", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成问题",
+                classification="unread_hr_evidence_v1", observed_at=now,
+            ))
+        ctx = RunContext(connection, "op-origin", 90)
+        followup_id, created = records.save_hr_followup(ctx, "message-in", {
+            "message_key": "message-in", "original_question": "合成问题",
+            "evidence": [{"message_key": "message-in"}], "intent": "uncertain",
+            "sub_intents": [], "reason_codes": ["other_review_required"],
+            "missing_fact_keys": [], "suggested_reply": "合成回复",
+        })
+        self.assertTrue(created)
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            ctx, "message-in", followup_id,
+        )
+        self.assertTrue(reserved)
+        self.assertTrue(records.record_hr_followup_reply_result(
+            ctx, decision_id, "unknown",
+        ))
+        self.assertTrue(records.mark_followup_superseded(
+            ctx, followup_id, reason="newer_inbound_replied",
+        ))
+        connection.close()
+        return key, decision_id
+
+    def test_missing_confirmation_flag_rejected_before_device(self):
+        """缺少 --confirmed-not-sent 时参数错误返回 2，不打开设备或降级记录。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            missing_db = Path(directory) / "missing.sqlite3"
+            with patch("cli.main.load_settings", return_value=Settings(db_path=str(missing_db))), \
+                    patch("sys.stdout", new_callable=StringIO) as stdout:
+                code = main([
+                    "inbox", "reconcile-reply", "conv-x",
+                    "--decision-id", "1", "--serial", "synthetic-serial",
+                ])
+        self.assertEqual(code, 2)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["reason"], "inbox_reconcile_reply_confirmation_required")
+
+    def test_confirmed_not_sent_reconciles_then_reply_cli_is_allowed(self):
+        """正式 CLI 收敛 unknown 后，同一会话用 conversation_key 重试不再被未决阻断。"""
+
+        from workflows.boss.inbox_reply import InboxReplyResult
+        from workflows.boss.inbox_verify import InboxVerifyResult
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "synthetic.sqlite3"
+            key, decision_id = self._seed_unknown_reply(db_path)
+            text_path = Path(directory) / "reply.txt"
+            text_path.write_text("合成回复", encoding="utf-8")
+            hold = MagicMock()
+            verified = InboxVerifyResult(
+                status="verified", reason_code=None, conversation_key=key,
+                target_message_key="message-in", latest_inbound_message_key="message-in",
+                unmatched_outbound_message_keys=[], unmatched_outbound_texts=[],
+                read_scope="current_viewport", scan_complete=True, budget_exhausted=False,
+                filter_restore="not_needed", evidence_ref="synthetic-evidence",
+            )
+            with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))), \
+                    patch("workflows.records.acquire_device_hold", return_value=hold), \
+                    patch("actions.device.TraceContext.create", return_value=object()), \
+                    patch("actions.device.AndroidAdbDevice"), \
+                    patch("actions.boss.BossActions", return_value=SimpleNamespace(
+                        device=SimpleNamespace(serial="synthetic-serial"))), \
+                    patch("workflows.boss.inbox_reply.run_inbox_verify", return_value=verified), \
+                    patch("sys.stdout", new_callable=StringIO) as stdout:
+                code = main([
+                    "inbox", "reconcile-reply", key,
+                    "--decision-id", str(decision_id), "--serial", "synthetic-serial",
+                    "--confirmed-not-sent",
+                ])
+            self.assertEqual(code, 0, stdout.getvalue())
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["status"], "confirmed_not_sent")
+            self.assertEqual(payload["counts"]["confirmed_not_sent"], 1)
+            connection = open_db(db_path)
+            try:
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "not_performed")
+                self.assertEqual(
+                    json.loads(row["decision_value"])["resolution"], "confirmed_not_sent",
+                )
+            finally:
+                connection.close()
+            hold.release.assert_called_once()
+
+            captured = {}
+
+            def fake_reply(request, **kwargs):
+                """记录重试回复入口收到的会话级输入。"""
+
+                captured["request"] = request
+                return InboxReplyResult(
+                    status="sent", reason_code=None, operation_id=request.operation_id,
+                    reply_decision_id=99, outbound_message_key="out-key",
+                )
+
+            with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))), \
+                    patch("workflows.records.acquire_device_hold", return_value=hold), \
+                    patch("actions.device.TraceContext.create", return_value=object()), \
+                    patch("actions.device.AndroidAdbDevice"), \
+                    patch("actions.boss.BossActions"), \
+                    patch("workflows.boss.inbox_reply.run_inbox_reply", side_effect=fake_reply), \
+                    patch("sys.stdout", new_callable=StringIO) as stdout:
+                retry_code = main([
+                    "inbox", "reply", key, "--text-file", str(text_path),
+                    "--serial", "synthetic-serial",
+                ])
+            self.assertEqual(retry_code, 0, stdout.getvalue())
+            self.assertEqual(json.loads(stdout.getvalue())["status"], "sent")
+            self.assertEqual(captured["request"].conversation_key, key)
+            self.assertEqual(captured["request"].followup_ids, ())
+
+
 if __name__ == "__main__":
     unittest.main()

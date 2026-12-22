@@ -88,6 +88,7 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 ## 未知结果与恢复
 
 - 可能已执行但结果不确定的发送、顶部动作或删除记为 `unknown`，保留待核对记录，不自动重放。
+- `inbox reply` 产生的 `hr_followup_reply` unknown 会持续阻断同会话后续手动回复。只有用户在手机上人工确认“未发出”并运行 `inbox reconcile-reply ... --decision-id N --confirmed-not-sent`，经只读核对确认不存在未记录人工出站后，才把该预占收敛为 `not_performed`（审计标记 `confirmed_not_sent`）并允许同一会话重试；自动路径、证据不足或发现出站时均不降级。
 - 明确拒绝会话的每次 B4 删除前先写 `unknown/delete_inflight` 审计预留；动作后在该行核销为终态。预留失败不删除，终态审计失败时恢复暂停待核对且不再次派发删除；有界重试也必须单独预留。
 - 回复和动作在执行前先写入预留/审计；重启后先根据业务记录和新页面核对目标，不凭旧截图重复点击。
 - 页面与身份可读但采集审核无法确认时，保留观察并继续扫描后续会话；没有可判断的 HR 文本入站时记为 `needs_review` 后继续。页面、身份或证据本身不可用时暂停。
