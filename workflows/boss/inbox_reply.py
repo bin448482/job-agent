@@ -1,4 +1,4 @@
-"""发送本地 Inbox 的单条人工回复并审计核验结果。"""
+"""发送本地 Inbox 的会话级人工回复并审计核验结果。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from actions.boss.messages import (
 from actions.boss.types import BossActionError
 from database.queries import get_inbox_item, has_unresolved_inbox_send, pending_followups_for_conversation
 from workflows.boss.inbox_verify import InboxVerifyInput, _prove_latest_tail, run_inbox_verify
-from workflows.boss.unread_capture import _target_message_key, outbound_message_key_for_view
+from workflows.boss.unread_capture import outbound_message_key_for_view
 from workflows.context import RunContext
 from workflows.records import (
     RecordError,
@@ -60,7 +60,7 @@ class InboxReplyInput:
             raise ValueError("inbox_reply_job_invalid")
         if not isinstance(self.text, str) or not self.text.strip():
             raise ValueError("inbox_reply_text_invalid")
-        if (not isinstance(self.followup_ids, tuple) or not self.followup_ids
+        if (not isinstance(self.followup_ids, tuple)
                 or any(type(value) is not int or value < 1 for value in self.followup_ids)
                 or len(set(self.followup_ids)) != len(self.followup_ids)):
             raise ValueError("inbox_reply_followup_ids_invalid")
@@ -126,12 +126,13 @@ def _verified_outbound(
     *,
     deadline: float,
     ctx: RunContext,
+    known_outbound_keys: frozenset[str] = frozenset(),
 ) -> VerifiedOutbound | None:
-    """重读发送后的聊天，只接受目标入站之后唯一的原文出站。"""
+    """重读发送后的聊天，只接受视口内唯一新增的原文出站。"""
 
     ref = ConversationRef(
         message_id=request.preview_hash, contact=request.contact_name,
-        company=request.company,
+        company=request.company, job=request.job,
     )
     view = actions.read_conversation(
         timeout_s=max(0.0, deadline - time.monotonic()), expected_ref=ref,
@@ -141,30 +142,22 @@ def _verified_outbound(
         view, proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
         if not proved:
             return None
-    latest = _target_message_key(
-        list(view.messages), ref=ref, conversation_key=request.conversation_key,
-        history_start=view.history_start_visible,
-    )
-    if latest != request.message_key:
-        return None
-    inbound_index = max(
-        (index for index, message in enumerate(view.messages)
-         if message.direction == MessageDirection.INBOUND and message.content),
-        default=-1,
-    )
-    matches = [
-        index for index in range(inbound_index + 1, len(view.messages))
-        if view.messages[index].direction == MessageDirection.OUTBOUND
-        and view.messages[index].type.value == "text"
-        and view.messages[index].content == request.text
-    ]
+    matches: list[tuple[str, int]] = []
+    for index, message in enumerate(view.messages):
+        if (message.direction != MessageDirection.OUTBOUND
+                or message.type.value != "text" or message.content != request.text):
+            continue
+        message_key = outbound_message_key_for_view(
+            ref, request.conversation_key, view.messages, index,
+        )
+        if message_key is None:
+            return None
+        if message_key in known_outbound_keys:
+            continue
+        matches.append((message_key, index))
     if len(matches) != 1:
         return None
-    message_key = outbound_message_key_for_view(
-        ref, request.conversation_key, view.messages, matches[0],
-    )
-    if message_key is None:
-        return None
+    message_key, _index = matches[0]
     return VerifiedOutbound(
         message_key=message_key,
         conversation_key=request.conversation_key,
@@ -185,7 +178,7 @@ def run_inbox_reply(
     keyboard_package: str,
     timeout_s: float = 90.0,
 ) -> InboxReplyResult:
-    """重新核对待办后至多发送一次；设备 serial 锁由 CLI 公共 dispatch 持有。"""
+    """重新核对会话后至多发送一次；设备 serial 锁由 CLI 公共 dispatch 持有。"""
 
     if not isinstance(request, InboxReplyInput):
         raise ValueError("inbox_reply_input_invalid")
@@ -200,15 +193,12 @@ def run_inbox_reply(
 
     item = get_inbox_item(ctx.connection, request.item_id)
     if (item is None or item["conversation_key"] != request.conversation_key
-            or item["message_key"] != request.message_key
             or item["contact_name"] != request.contact_name
             or item["company"] != request.company):
         return _result(request, "not_performed", "inbox_item_changed")
     pending = pending_followups_for_conversation(ctx.connection, request.conversation_key)
-    selected = [row for row in pending if row["followup_id"] in request.followup_ids]
-    target = next((row for row in selected if row["message_key"] == request.message_key), None)
-    if target is None or len(selected) != len(request.followup_ids):
-        return _result(request, "not_performed", "followup_changed")
+    # 手动回复面向整个会话：pending 待办只用于发送成功后统一收尾，不要求回复绑定特定入站。
+    target = next((row for row in pending if row["message_key"] == request.message_key), None)
     if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
         return _result(request, "blocked", "hr_followup_reply_unresolved")
 
@@ -220,7 +210,7 @@ def run_inbox_reply(
         item_id=request.item_id,
         conversation_key=request.conversation_key,
         message_key=request.message_key,
-        followup_id=target["followup_id"],
+        followup_id=target["followup_id"] if target is not None else 0,
         contact_name=request.contact_name,
         company=request.company,
         preview_hash=request.preview_hash,
@@ -235,11 +225,6 @@ def run_inbox_reply(
             timeout_s=max(0.001, deadline - time.monotonic()),
             known_outbound_keys=known_outbound,
         )
-        if verified.status == "superseded":
-            mark_followup_superseded(
-                ctx, target["followup_id"], reason="newer_inbound_requires_sync",
-            )
-            return _result(request, "not_performed", "newer_inbound_requires_sync")
         if verified.status != "verified":
             status = "blocked" if verified.status == "blocked" else "not_performed"
             return _result(request, status, verified.reason_code or verified.status)
@@ -254,8 +239,6 @@ def run_inbox_reply(
                 request, "not_performed", "answered_external",
                 answered=answered, superseded=superseded,
             )
-        if verified.latest_inbound_message_key != request.message_key:
-            return _result(request, "not_performed", "latest_inbound_changed")
     except RecordError as error:
         return _result(request, "not_performed", error.reason)
 
@@ -268,7 +251,7 @@ def run_inbox_reply(
 
     try:
         decision_id, created = reserve_hr_followup_reply(
-            ctx, request.message_key, target["followup_id"],
+            ctx, request.message_key, target["followup_id"] if target is not None else None,
         )
     except RecordError as error:
         return _result(request, "not_performed", error.reason)
@@ -277,7 +260,7 @@ def run_inbox_reply(
 
     ref = ConversationRef(
         message_id=request.preview_hash, contact=request.contact_name,
-        company=request.company,
+        company=request.company, job=request.job,
     )
     latest_review = None
 
@@ -294,7 +277,6 @@ def run_inbox_reply(
         )
         return (
             latest_review.status == "verified"
-            and latest_review.latest_inbound_message_key == request.message_key
             and not latest_review.unmatched_outbound_message_keys
         )
 
@@ -311,11 +293,7 @@ def run_inbox_reply(
             record_hr_followup_reply_result(ctx, decision_id, state)
         except RecordError as record_error:
             return _result(request, "unknown", record_error.reason, decision_id=decision_id)
-        if latest_review is not None and latest_review.status == "superseded":
-            mark_followup_superseded(
-                ctx, target["followup_id"], reason="newer_inbound_requires_sync",
-            )
-        elif latest_review is not None and latest_review.unmatched_outbound_message_keys:
+        if latest_review is not None and latest_review.unmatched_outbound_message_keys:
             if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
                 return _result(request, "unknown" if state == "unknown" else "not_performed",
                                "hr_followup_reply_unresolved", decision_id=decision_id)
@@ -336,11 +314,7 @@ def run_inbox_reply(
             record_hr_followup_reply_result(ctx, decision_id, state)
         except RecordError as error:
             return _result(request, "unknown", error.reason, decision_id=decision_id)
-        if latest_review is not None and latest_review.status == "superseded":
-            mark_followup_superseded(
-                ctx, target["followup_id"], reason="newer_inbound_requires_sync",
-            )
-        elif latest_review is not None and latest_review.unmatched_outbound_message_keys:
+        if latest_review is not None and latest_review.unmatched_outbound_message_keys:
             if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
                 return _result(request, "unknown" if state == "unknown" else "not_performed",
                                "hr_followup_reply_unresolved", decision_id=decision_id)
@@ -355,7 +329,10 @@ def run_inbox_reply(
         return _result(request, state, sent.reason or state, decision_id=decision_id)
 
     try:
-        evidence = _verified_outbound(actions, request, deadline=deadline, ctx=ctx)
+        evidence = _verified_outbound(
+            actions, request, deadline=deadline, ctx=ctx,
+            known_outbound_keys=known_outbound,
+        )
     except BossActionError:
         evidence = None
     if evidence is None:
@@ -368,8 +345,15 @@ def run_inbox_reply(
         record_hr_followup_reply_result(ctx, decision_id, "sent", evidence=evidence)
     except RecordError as error:
         return _result(request, "unknown", error.reason, decision_id=decision_id)
-    answered_count = sum(row["message_key"] == request.message_key for row in pending)
-    superseded_count = sum(row["message_key"] != request.message_key for row in pending)
+    answered_count = superseded_count = 0
+    if pending:
+        placeholders = ",".join("?" for _ in pending)
+        rows = ctx.connection.execute(
+            f"SELECT action_result FROM workflow_decisions WHERE id IN ({placeholders})",
+            tuple(row["followup_id"] for row in pending),
+        ).fetchall()
+        answered_count = sum(row["action_result"] == "answered" for row in rows)
+        superseded_count = sum(row["action_result"] == "superseded" for row in rows)
     return _result(
         request, "sent", None, decision_id=decision_id,
         outbound_key=evidence.message_key, answered=answered_count,

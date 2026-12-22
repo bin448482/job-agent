@@ -1,4 +1,4 @@
-"""读取本地 Inbox、关闭待办并编排设备核对与单条原文人工回复。"""
+"""读取本地 Inbox、关闭待办并编排设备核对与会话级人工原文回复。"""
 
 from __future__ import annotations
 
@@ -333,6 +333,19 @@ def _preview_hash(connection: sqlite3.Connection, item: dict[str, Any]) -> str |
     return None
 
 
+def _reply_message_key(item: dict[str, Any]) -> str | None:
+    """为会话级手动回复选取库内入站锚点；无待办时回退到最新入站消息键。"""
+
+    if isinstance(item.get("message_key"), str) and item["message_key"].strip():
+        return item["message_key"]
+    inbound = [
+        row["message_key"] for row in item.get("context", [])
+        if isinstance(row, dict) and row.get("direction") == "inbound"
+        and isinstance(row.get("message_key"), str) and row["message_key"].strip()
+    ]
+    return inbound[-1] if inbound else None
+
+
 def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]:
     """调用 T3 只读核对，记录展示依据并通过既有生命周期入口结清明确结果。"""
 
@@ -515,12 +528,26 @@ def _device_command(args: Any) -> int:
                      if row["followup_id"] is not None and pending_followups_for_conversation(connection, row["conversation_key"])]
         else:
             item = get_inbox_item(connection, args.item)
+            if item is None and subcommand == "reply":
+                # 已关闭待办的历史消息键仍可定位到所属会话，供同一会话再次手动回复。
+                row = connection.execute(
+                    "SELECT conversation_key FROM hr_messages WHERE message_key = ?",
+                    (args.item,),
+                ).fetchone()
+                if row is not None:
+                    item = get_inbox_item(connection, str(row["conversation_key"]))
             if item is None:
                 return failure("inbox_item_not_found", 1)
             items = [item]
         for item in items:
-            if (item is None or item["followup_id"] is None or not item["message_key"]
-                    or not item["contact_name"] or not pending_followups_for_conversation(connection, item["conversation_key"])):
+            if item is None or not item["contact_name"]:
+                return failure("inbox_followup_unavailable", 1)
+            if subcommand == "reply":
+                # 手动回复面向整个会话，不要求仍绑定 pending 待办或旧目标消息。
+                if not _reply_message_key(item):
+                    return failure("inbox_followup_unavailable", 1)
+            elif (item["followup_id"] is None or not item["message_key"]
+                    or not pending_followups_for_conversation(connection, item["conversation_key"])):
                 return failure("inbox_followup_unavailable", 1)
             if subcommand != "reconcile" and item["status"] == "reconcile":
                 return failure("hr_followup_reply_unresolved", 1)
@@ -608,7 +635,8 @@ def _device_command(args: Any) -> int:
                     outcome = run_inbox_reply(
                         InboxReplyInput(
                             item_id=item["item_id"], conversation_key=item["conversation_key"],
-                            message_key=item["message_key"], followup_ids=tuple(row["followup_id"] for row in
+                            message_key=_reply_message_key(item),
+                            followup_ids=tuple(row["followup_id"] for row in
                                 pending_followups_for_conversation(connection, item["conversation_key"])),
                             contact_name=item["contact_name"], company=item["company"] or None,
                             preview_hash=_preview_hash(connection, item), serial=args.serial.strip(),

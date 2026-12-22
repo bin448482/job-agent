@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-22 Inbox 会话级回复回归（离线合成）：扩展 `test_inbox_reply_flow.py`（4→9 方法），覆盖身份不符首次核对阻断、目标旧消息/最新入站变化仍发送并收尾旧待办、同一轮多条连续 HR 入站待办作为同一上下文回复（最新 answered、更早 superseded）、待办关闭后同会话连续多次手动回复、连续同文出站按已知出站键区分新证据；更新 freshness 用例保留人工已答/未核实尾部/身份异常阻止点击，更新 `InboxVerifyTailProofTests` 期待并新增目标旧消息不在视口核对通过用例，`InboxReplyRecordTests` 新增非最新入站锚点/重复预留/unknown 仍阻塞记录层回归。使用临时 SQLite、合成帧与替身设备，仅合成验证，未实机复验。
+
 2026-12-20 Inbox freshness 与发送回归：新增 `test_inbox_reply_flow.py` 4 方法，直接调用 `run_inbox_reply` 和真实 `BossActions.send_text`，覆盖精确输入后的新入站/人工已答/目标变化 freshness、全文读回不一致零发送、正常单次发送与待办结清、unknown 重入不重复输入/点击；使用临时 SQLite、合成 XML 帧并替换只读 freshness/发送后证据结果。仅合成验证，未实机复验。
 
 2026-12-17 Inbox 尾部证明回归（离线合成）：新增 `InboxVerifyTailProofTests` 4 方法，验证真机无 XML 尾部标记时下滚签名不变可正向 verified、明确标记跳过下滚、下滚揭示更新入站判 superseded、持续变化保持 unverified；此前 Inbox verify/reply 无直接测试。仅替身动作，未实机复验。

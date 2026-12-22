@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-22 Inbox 会话级回复 CLI 回归（离线合成）：`test_workflow.py` 新增 `TestInboxReplyConversationScope` 1 方法，验证待办已关闭且使用历史消息键时 `inbox reply` 仍回退解析所属会话并调用会话级回复入口（`followup_ids=()`），不再误报 `inbox_followup_unavailable`。使用临时七表库、替身设备/动作与单行输出断言，未实机复验。
+
 2026-12-17 auto 干净暂停分类回归（离线合成）：`test_auto.py` 新增 3 方法，验证无未知计数的未读 paused、新职位 paused（`effect_may_have_occurred=False`）、清理 stopped 归 partial 不隔离，带副作用标记/缺标记/unknown 计数仍隔离；新职位 partial 本轮不重复派发且步骤记录 `result_reason`。既有预算续跑与 unknown 隔离用例保持。仅替身/临时库，未实机复验。
 
 2026-12-16 未读无总时效回归（离线合成）：`test_auto.py` 扩展/新增覆盖未读与未读前置 reconcile 命令 `--max-seconds 0`、无子进程硬超时、`RunContext(max_seconds=None)` 无限预算；`test_workflow.py` 扩展 `TestUnreadActionAuthorizations._invoke` 并新增 1 方法，验证未读 CLI `--max-seconds 0` 将批次预算转为 None、负数仍返回 2；`test_inbox_reconcile.py` 新增 1 方法验证 `timeout_s=None` 批量无总时效且单目标取证仍 90 秒；回放门禁另行执行。仅临时库/替身，不访问设备或模型；未实机复验。
