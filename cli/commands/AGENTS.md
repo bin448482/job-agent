@@ -6,7 +6,7 @@
 
 2026-12-11 已移除运行监控包装与提示；workflow.py 保留 operation_id 注入和 serial 设备锁，inbox.py 保留业务结果、审计与单行 JSON。
 
-2026-12-23 Inbox 发送前只读 freshness 与显式未发出收敛（离线实施，未实机）：`inbox reply` 的发送前 freshness 改为 `freshness_only=True`，只读当前聊天一次，不导航、不滚动，避免改变输入后控件布局并重复消耗预算（实机 05:14–05:16 trace 显示输入后完整核对滚动两次、发送点击落在旧布局且 90 秒预算耗尽）。新增 `inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent [--max-seconds N]`：显式确认并经只读核对无未记录出站后，经 `confirm_hr_followup_reply_not_sent` 将 unknown `hr_followup_reply` 收敛为 `not_performed`/`resolution=confirmed_not_sent`，保留历史与证据，随后可用同一会话重试；缺确认返回 `inbox_reconcile_reply_confirmation_required`（2），证据不足/发现出站/非 unknown 拒绝且不降级。合成回归通过，未实机复验。
+2026-12-23 Inbox 发送前只读 freshness 与显式未发出收敛（离线实施，未实机）：`inbox reply` 的发送前 freshness 改为 `freshness_only=True`，只读当前聊天一次，不导航、不滚动，避免改变输入后控件布局并重复消耗预算（实机 05:14–05:16 trace 显示输入后完整核对滚动两次、发送点击落在旧布局且 90 秒预算耗尽）。新增 `inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent [--max-seconds N]`：显式确认并经只读核对无未记录出站后，经 `confirm_hr_followup_reply_not_sent` 将 unknown `hr_followup_reply` 收敛为 `not_performed`/`resolution=confirmed_not_sent`，保留历史与证据并只保存确认时输入框残留草稿 SHA-256（不保存正文）；收敛本身零发送，重试时 `known_auto_draft_hashes` 仅对确认未发出且其后无 performed 的记录列出草稿哈希，匹配时同文续发或清空替换，不匹配仍 `draft_present` 零触碰。缺确认返回 `inbox_reconcile_reply_confirmation_required`（2），证据不足/发现出站/非 unknown 拒绝且不降级。合成回归通过，未实机复验。
 
 2026-12-12 授权来源由 `main.py` 按原始 CLI 开关记录并透传至 `RunContext`：显式开启为 `user_explicit`，默认开启为 `policy_default`，关闭或无法判断为 `none`；不改变未读动作默认值或执行行为。Inbox reply/dismiss 标记为显式用户操作，新职位批次保持原有默认发送并记为 `policy_default`。
 

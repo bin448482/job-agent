@@ -2734,6 +2734,7 @@ class TestInboxReconcileReplyCLI(unittest.TestCase):
                 unmatched_outbound_message_keys=[], unmatched_outbound_texts=[],
                 read_scope="current_viewport", scan_complete=True, budget_exhausted=False,
                 filter_restore="not_needed", evidence_ref="synthetic-evidence",
+                input_draft_sha256=sha256("合成回复".encode("utf-8")).hexdigest(),
             )
             with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))), \
                     patch("workflows.records.acquire_device_hold", return_value=hold), \
@@ -2759,8 +2760,11 @@ class TestInboxReconcileReplyCLI(unittest.TestCase):
                     (decision_id,),
                 ).fetchone()
                 self.assertEqual(row["action_result"], "not_performed")
+                confirmed = json.loads(row["decision_value"])
+                self.assertEqual(confirmed["resolution"], "confirmed_not_sent")
                 self.assertEqual(
-                    json.loads(row["decision_value"])["resolution"], "confirmed_not_sent",
+                    confirmed["residual_draft_sha256"],
+                    sha256("合成回复".encode("utf-8")).hexdigest(),
                 )
             finally:
                 connection.close()

@@ -2229,6 +2229,27 @@ def _matches_known_draft(field: ET.Element, allowed: frozenset[str]) -> bool:
     )
 
 
+def chat_input_draft_sha256(xml: str | None) -> str | None:
+    """只读提取唯一聊天输入框中非空草稿的 SHA-256，不返回或记录正文。
+
+    占位提示、空输入、XML 不可解析或输入框不唯一均返回 None。
+    """
+
+    if not isinstance(xml, str) or not xml:
+        return None
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    fields = _edit_fields(root)
+    if len(fields) != 1:
+        return None
+    raw = fields[0].attrib.get("text", "")
+    if not raw or _input_value(fields[0]) in {None, ""}:
+        return None
+    return sha256(raw.encode("utf-8")).hexdigest()
+
+
 def send_text(
     actions: BossActions,
     ref: ConversationRef,
@@ -2940,6 +2961,7 @@ def scroll_conversation(
 
 __all__ = [
     "ConversationFilterMode",
+    "chat_input_draft_sha256",
     "ConversationFilter",
     "ConversationKind",
     "ConversationRef",

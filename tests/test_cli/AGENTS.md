@@ -24,7 +24,7 @@
 
 本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出与业务装配合同。
 
-2026-12-23 Inbox 显式未发出收敛 CLI 回归（离线合成）：`test_workflow.py` 新增 `TestInboxReconcileReplyCLI` 2 方法，验证缺少 `--confirmed-not-sent` 时在设备/库写入前返回 `inbox_reconcile_reply_confirmation_required`（退出 2），以及带 `--decision-id`/`--confirmed-not-sent` 的正式 CLI 经只读核对收敛 unknown `hr_followup_reply` 为 `not_performed`/`confirmed_not_sent` 后，同一会话 `inbox reply` 重试不再被未决阻断。使用临时七表库、替身设备与动作，未实机复验。
+2026-12-23 Inbox 显式未发出收敛 CLI 回归（离线合成）：`test_workflow.py` 新增 `TestInboxReconcileReplyCLI` 2 方法，验证缺少 `--confirmed-not-sent` 时在设备/库写入前返回 `inbox_reconcile_reply_confirmation_required`（退出 2），以及带 `--decision-id`/`--confirmed-not-sent` 的正式 CLI 经只读核对收敛 unknown `hr_followup_reply` 为 `not_performed`/`confirmed_not_sent` 并保存确认时输入框残留草稿哈希后，同一会话 `inbox reply` 重试不再被未决阻断。使用临时七表库、替身设备与动作，未实机复验。
 
 - `__init__.py`：声明测试包。
 - `_runner.py`：提供统一 CLI 调用辅助。

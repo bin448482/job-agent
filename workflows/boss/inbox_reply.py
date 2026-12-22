@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 import time
 from typing import Literal
@@ -261,9 +262,11 @@ def run_inbox_reply(
     except RecordError:
         replace_draft_sha256 = ()
 
+    reply_sha256 = hashlib.sha256(request.text.encode("utf-8")).hexdigest()
     try:
         decision_id, created = reserve_hr_followup_reply(
             ctx, request.message_key, target["followup_id"] if target is not None else None,
+            reply_sha256=reply_sha256,
         )
     except RecordError as error:
         return _result(request, "not_performed", error.reason)
@@ -573,6 +576,7 @@ def run_inbox_reconcile_reply(
             conversation_key=request.conversation_key,
             verification=verification,
             confirmed_not_sent=True,
+            residual_draft_sha256=verified.input_draft_sha256,
         )
     except RecordError as error:
         return _reconcile_reply_result(request, "blocked", error.reason)

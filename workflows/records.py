@@ -2296,12 +2296,16 @@ def _valid_sha256_digest(value: Any) -> str | None:
 def known_auto_draft_hashes(conn: sqlite3.Connection, conversation_key: str) -> tuple[str, ...]:
     """列出该会话由本系统自动输入且未发送、可安全替换的草稿 SHA-256。
 
-    只读取业务库并返回哈希，不读取或返回草稿/聊天正文。来源限两种：
+    只读取业务库并返回哈希，不读取或返回草稿/聊天正文。来源限三种：
     1. 关联职位的 ``send_text`` 已明确失败且 ``action_taken=0``（含事后人工
        审计收敛）时保存在决定里的固定招呼哈希；优先按决定中的
        ``conversation_key`` 关联，兼容旧记录按 ``hr_conversations.job_id``。
     2. 未读回复已尝试输入（``unread_reply_input`` performed/unknown）且该入站
        最新回复不是 performed 时，对应最近 ``hr_decision`` 的回复草稿哈希。
+    3. Inbox 人工回复由用户明确确认未发出并收敛为
+       ``resolution=confirmed_not_sent`` 的 ``hr_followup_reply`` 记录所保存的
+       原文哈希与确认时只读观察到的 ``residual_draft_sha256``；若其后同会话
+       已有 performed 回复则不再列出旧草稿。
     其它未知或可能已发送的草稿不由本函数授权替换。
     """
 
@@ -2385,6 +2389,38 @@ def known_auto_draft_hashes(conn: sqlite3.Connection, conversation_key: str) -> 
         reply_text = payload.get("reply_text") if isinstance(payload, dict) else None
         if isinstance(reply_text, str) and reply_text.strip():
             hashes.add(hashlib.sha256(reply_text.strip().encode("utf-8")).hexdigest())
+    try:
+        inbox_replies = conn.execute(
+            """SELECT action_result, decision_value FROM workflow_decisions
+               WHERE workflow_id = ? AND decision_type = 'hr_followup_reply'
+                 AND subject_type = 'message'
+                 AND subject_key IN (SELECT message_key FROM hr_messages WHERE conversation_key = ?)
+               ORDER BY id""",
+            (HR_WORKFLOW_ID, conversation_key),
+        ).fetchall()
+    except sqlite3.Error as error:
+        raise RecordError("auto_draft_history_unavailable") from error
+    has_later_performed = False
+    for row in reversed(inbox_replies):
+        try:
+            payload = json.loads(row["decision_value"] or "")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if row["action_result"] == "performed" or payload.get("state") == "sent":
+            has_later_performed = True
+            continue
+        if has_later_performed:
+            continue
+        if (
+            row["action_result"] == "not_performed"
+            and payload.get("resolution") == "confirmed_not_sent"
+        ):
+            for field in ("reply_sha256", "residual_draft_sha256"):
+                digest = _valid_sha256_digest(payload.get(field))
+                if digest is not None:
+                    hashes.add(digest)
     return tuple(sorted(hashes))
 
 
@@ -2779,11 +2815,15 @@ def reserve_hr_followup_reply(
     ctx: RunContext,
     message_key: str,
     followup_id: int | None = None,
+    *,
+    reply_sha256: str | None = None,
 ) -> tuple[int, bool]:
     """为会话级人工回复建立唯一发送预留；未决结果不重放，已成功回复可再次手动发送。
 
     ``message_key`` 只作为会话内入站证据和审计锚点，不要求是最新入站；
     ``followup_id`` 可选，传入时须为同一入站键下仍 pending 的待办。
+    ``reply_sha256`` 仅保存待发送原文的哈希，供明确失败且未发送后的残留草稿
+    安全识别与替换，不存储或返回正文。
     """
 
     try:
@@ -2792,6 +2832,8 @@ def reserve_hr_followup_reply(
         raise RecordError("hr_followup_reply_message_invalid") from error
     if followup_id is not None and (type(followup_id) is not int or followup_id <= 0):
         raise RecordError("hr_followup_id_invalid")
+    if reply_sha256 is not None and _valid_sha256_digest(reply_sha256) is None:
+        raise RecordError("hr_followup_reply_message_invalid")
     now = ctx.now_local()
     conn = ctx.connection
     _begin_hr_followup_write(conn)
@@ -2836,6 +2878,8 @@ def reserve_hr_followup_reply(
             "followup_id": followup_id,
             "transitions": [{"from": None, "to": "reserved", "at": now}],
         }
+        if reply_sha256 is not None:
+            payload["reply_sha256"] = reply_sha256
         decision_id = int(insert_model(conn, WorkflowDecision(
             operation_id=ctx.operation_id,
             workflow_id=HR_WORKFLOW_ID,
@@ -3031,12 +3075,15 @@ def confirm_hr_followup_reply_not_sent(
     conversation_key: str,
     verification: dict[str, Any],
     confirmed_not_sent: bool,
+    residual_draft_sha256: str | None = None,
 ) -> bool:
     """用户在明确确认未发出且只读核对无未记录出站后，收敛 unknown 回复预占。
 
     仅允许 `action_result/state == unknown` 的 `hr_followup_reply` 转为
     `not_performed`，并记录 `resolution=confirmed_not_sent` 与只读核对证据；
     `performed`、`reserved`、已终态或未显式确认的记录一律拒绝，不自动降级。
+    ``residual_draft_sha256`` 为确认时只读观察到的手机输入框残留草稿哈希，
+    只保存哈希供后续安全续发/替换，不保存正文；格式非法直接拒绝。
     """
 
     if type(decision_id) is not int or decision_id <= 0:
@@ -3046,6 +3093,8 @@ def confirm_hr_followup_reply_not_sent(
     )
     if confirmed_not_sent is not True:
         raise RecordError("hr_followup_reply_confirmation_required")
+    if residual_draft_sha256 is not None and _valid_sha256_digest(residual_draft_sha256) is None:
+        raise RecordError("hr_followup_reply_confirmation_evidence_invalid")
     checked = _validate_not_sent_verification(verification)
     now = ctx.now_local()
     conn = ctx.connection
@@ -3077,6 +3126,8 @@ def confirm_hr_followup_reply_not_sent(
             payload["state"] = "not_performed"
             payload["resolution"] = "confirmed_not_sent"
             payload["not_sent_verification"] = checked
+            if residual_draft_sha256 is not None:
+                payload["residual_draft_sha256"] = residual_draft_sha256
             transitions = payload.setdefault("transitions", [])
             if not isinstance(transitions, list):
                 raise RecordError("hr_followup_reply_update_conflict")

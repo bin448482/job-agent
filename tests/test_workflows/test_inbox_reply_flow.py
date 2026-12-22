@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from contextlib import ExitStack
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -109,7 +110,8 @@ class InboxReplyFlowTests(unittest.TestCase):
         return RunContext(connection, operation_id, 90)
 
     def _verified(self, latest: str | None = None, *, outbound=(), status="verified",
-                  reason: str | None = None, evidence_ref: str | None = None):
+                  reason: str | None = None, evidence_ref: str | None = None,
+                  draft_sha256: str | None = None):
         """构造 Inbox freshness 只读结果，不接触数据库或设备。"""
 
         return InboxVerifyResult(
@@ -118,6 +120,7 @@ class InboxReplyFlowTests(unittest.TestCase):
             unmatched_outbound_message_keys=list(outbound), unmatched_outbound_texts=[],
             read_scope="current_viewport", scan_complete=True, budget_exhausted=False,
             filter_restore="not_needed", evidence_ref=evidence_ref,
+            input_draft_sha256=draft_sha256,
         )
 
     def _message(self, message_id: str, direction: MessageDirection, content: str) -> Message:
@@ -657,11 +660,14 @@ class InboxReplyFlowTests(unittest.TestCase):
             ).fetchall()
             self.assertEqual([row["content"] for row in outbound], [auto_text])
 
-    def _unknown_reply_decision(self, context, followup_id: int) -> int:
+    def _unknown_reply_decision(self, context, followup_id: int, *,
+                                reply_text: str | None = None) -> int:
         """登记一次 unknown 人工回复预占，并把旧待办置为 superseded 模拟当前现场。"""
 
         decision_id, created = records.reserve_hr_followup_reply(
             context, self.message_key, followup_id,
+            reply_sha256=(sha256(reply_text.encode("utf-8")).hexdigest()
+                          if reply_text is not None else None),
         )
         self.assertTrue(created)
         self.assertTrue(records.record_hr_followup_reply_result(
@@ -671,6 +677,43 @@ class InboxReplyFlowTests(unittest.TestCase):
             context, followup_id, reason="synthetic_old_superseded",
         ))
         return decision_id
+
+    def _confirm_unknown_not_sent(
+        self, connection, context, followup_id: int, *, residual_text: str,
+        reply_text: str | None = None,
+    ) -> tuple[int, dict]:
+        """登记 unknown 预占并在只读核对携带残留草稿哈希后完成确认未发出收敛。"""
+
+        decision_id = self._unknown_reply_decision(
+            context, followup_id, reply_text=reply_text,
+        )
+        reconcile_context = self._new_operation(
+            connection, f"{context.operation_id}-reconcile",
+        )
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        with patch(
+            "workflows.boss.inbox_reply.run_inbox_verify",
+            return_value=self._verified(
+                evidence_ref="synthetic-evidence",
+                draft_sha256=sha256(residual_text.encode("utf-8")).hexdigest(),
+            ),
+        ):
+            outcome = run_inbox_reconcile_reply(
+                InboxReconcileReplyInput(
+                    item_id=self.conversation_key, conversation_key=self.conversation_key,
+                    decision_id=decision_id, contact_name="合成联系人", company="合成公司",
+                    preview_hash=None, serial="synthetic-serial",
+                    operation_id=reconcile_context.operation_id,
+                    confirmed_not_sent=True, job="合成职位",
+                ), ctx=reconcile_context, actions=actions, timeout_s=10,
+            )
+        self.assertEqual(outcome.status, "confirmed_not_sent", outcome.reason_code)
+        row = connection.execute(
+            "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+            (decision_id,),
+        ).fetchone()
+        return decision_id, json.loads(row["decision_value"])
 
     def test_freshness_only_reads_current_chat_without_scroll_or_navigation(self):
         """发送前 freshness 只读当前聊天一次，不导航、不滚动，保持输入后布局不变。"""
@@ -898,6 +941,125 @@ class InboxReplyFlowTests(unittest.TestCase):
                 "SELECT action_result FROM workflow_decisions WHERE id = ?", (decision_id,),
             ).fetchone()
             self.assertEqual(row["action_result"], "performed")
+
+    def test_confirmed_not_sent_legacy_unknown_resumes_same_text_draft_once(self):
+        """旧记录无原哈希时，确认时只读捕获残留草稿哈希；同文重试直接续发且只点一次。"""
+
+        old_hash = sha256(self.text.encode("utf-8")).hexdigest()
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, _request, followup_id = self._database(
+                directory, "op-draft-legacy-origin",
+            )
+            stack.callback(connection.close)
+            _decision_id, payload = self._confirm_unknown_not_sent(
+                connection, context, followup_id, residual_text=self.text,
+                reply_text=None,
+            )
+            self.assertEqual(payload["residual_draft_sha256"], old_hash)
+            retry_context = self._new_operation(connection, "op-draft-legacy-retry")
+            retry_request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-draft-legacy-retry",
+                text=self.text, job="合成职位",
+            )
+            frames = [
+                _send_chat_xml(input_text=self.text),
+                _send_chat_xml(outbound=(self.text,)),
+            ]
+            result, device, _verify = self._request_run(
+                connection, retry_context, retry_request, frames,
+                [self._verified(), self._verified()],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            taps = [call for call in device.calls if call[0] == "tap"]
+            self.assertEqual(len(taps), 1)
+            self.assertEqual(taps[0][1:3], (990, 2075))
+            self.assertEqual(
+                [call for call in device.calls if call[0] == "input_text"], [],
+            )
+
+    def test_confirmed_not_sent_residual_draft_replaced_after_hash_match(self):
+        """确认时观察到的旧草稿哈希匹配时，重试不同原文先清空再输入并单次发送。"""
+
+        old_text = "合成旧草稿"
+        new_text = "合成新回复"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, _request, followup_id = self._database(
+                directory, "op-draft-replace-origin",
+            )
+            stack.callback(connection.close)
+            _decision_id, payload = self._confirm_unknown_not_sent(
+                connection, context, followup_id, residual_text=old_text,
+                reply_text=old_text,
+            )
+            self.assertEqual(
+                payload["reply_sha256"], sha256(old_text.encode("utf-8")).hexdigest(),
+            )
+            self.assertEqual(
+                payload["residual_draft_sha256"], sha256(old_text.encode("utf-8")).hexdigest(),
+            )
+            retry_context = self._new_operation(connection, "op-draft-replace-retry")
+            retry_request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-draft-replace-retry",
+                text=new_text, job="合成职位",
+            )
+            frames = [
+                _send_chat_xml(input_text=old_text),
+                _send_chat_xml(input_text=new_text),
+                _send_chat_xml(outbound=(new_text,)),
+            ]
+            result, device, _verify = self._request_run(
+                connection, retry_context, retry_request, frames,
+                [self._verified(), self._verified()],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(
+                [call[1] for call in device.calls if call[0] == "input_text"],
+                [new_text],
+            )
+            self.assertEqual(device.input_replace_flags, [True])
+            self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+    def test_confirmed_not_sent_unknown_phone_draft_still_blocks_zero_touch(self):
+        """手机草稿与已确认哈希不符（用户另输入内容）时保持 draft_present 零触碰。"""
+
+        confirmed_text = "合成已确认未发草稿"
+        stranger_text = "合成陌生草稿"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, _request, followup_id = self._database(
+                directory, "op-draft-block-origin",
+            )
+            stack.callback(connection.close)
+            self._confirm_unknown_not_sent(
+                connection, context, followup_id, residual_text=confirmed_text,
+                reply_text=confirmed_text,
+            )
+            retry_context = self._new_operation(connection, "op-draft-block-retry")
+            retry_request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-draft-block-retry",
+                text="合成新的发送请求", job="合成职位",
+            )
+            frames = [_send_chat_xml(input_text=stranger_text)]
+            result, device, _verify = self._request_run(
+                connection, retry_context, retry_request, frames,
+                [self._verified()],
+            )
+            self.assertEqual(result.status, "not_performed")
+            self.assertEqual(result.reason_code, "draft_present")
+            self.assertEqual(
+                [call for call in device.calls if call[0] in {"tap", "input_text"}], [],
+            )
+            self.assertEqual(
+                [call for call in device.calls if call[0] == "prepare_text_input"], [],
+            )
 
 
 if __name__ == "__main__":
