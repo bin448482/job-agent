@@ -2,20 +2,39 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 import time
 from typing import Literal, cast
 
 from actions.boss import BossActions
 from actions.boss.messages import (
-    ConversationRef, ConversationSummary, ConversationView, MessageDirection,
+    ConversationRef, ConversationSummary, ConversationView, Message, MessageDirection,
     matches_conversation_ref,
 )
 from actions.boss.types import BossActionError, ConversationLocation, ListPage, PageKind
 from workflows.boss.unread_capture import (
     _business_signature, _target_message_key, outbound_message_key_for_view,
 )
+
+
+@dataclass(frozen=True)
+class KnownOutboundMessage:
+    """描述会话内已记录的一条出站，供核对区分库内发送与未记录人工出站。"""
+
+    message_key: str
+    message_type: str
+    content: str
+    classification: str | None = None
+
+    def __post_init__(self) -> None:
+        """拒绝不完整的库内出站描述，避免把空键当作已知出站。"""
+
+        if (not isinstance(self.message_key, str) or not self.message_key.strip()
+                or not isinstance(self.message_type, str) or not self.message_type
+                or not isinstance(self.content, str)
+                or (self.classification is not None and not isinstance(self.classification, str))):
+            raise ValueError("inbox_verify_outbound_message_invalid")
 
 
 @dataclass(frozen=True)
@@ -239,6 +258,76 @@ def _result(
     )
 
 
+def known_outbound_from_rows(
+    rows: Iterable[Mapping[str, object]],
+) -> tuple[frozenset[str], tuple[KnownOutboundMessage, ...]]:
+    """把会话完整出站记录规整为核对所用的键集合与消息列表。"""
+
+    messages = tuple(
+        KnownOutboundMessage(
+            message_key=row.get("message_key"),  # type: ignore[arg-type]
+            message_type=row.get("message_type"),  # type: ignore[arg-type]
+            content=row.get("content"),  # type: ignore[arg-type]
+            classification=(
+                row.get("classification")  # type: ignore[arg-type]
+                if isinstance(row.get("classification"), str) else None
+            ),
+        )
+        for row in rows
+    )
+    return frozenset(record.message_key for record in messages), messages
+
+
+def _outbound_view_status(
+    messages: list[Message],
+    *,
+    ref: ConversationRef,
+    conversation_key: str,
+    known_outbound_keys: frozenset[str],
+    known_outbound_messages: tuple[KnownOutboundMessage, ...],
+) -> dict[int, tuple[str | None, bool]]:
+    """按视口顺序派生每条出站键并标记其是否已记录在本地会话历史中。
+
+    已记录键直接命中；自动回复可能以不透明键入库（如 ``boss:unread:outbound:``），
+    因此剩余未按键入案的已核验出站按出现顺序与视口中同类型同文出站对齐，
+    只把确实没有库内记录的人工出站留给 answered_external 保护。
+    """
+
+    known_keys = set(known_outbound_keys)
+    verified_remaining: dict[tuple[str, str], int] = {}
+    verified_by_key: dict[str, tuple[str, str]] = {}
+    for record in known_outbound_messages:
+        known_keys.add(record.message_key)
+        if record.classification == "new_outbound_verified" and record.content:
+            signature = (record.message_type, record.content)
+            verified_remaining[signature] = verified_remaining.get(signature, 0) + 1
+            verified_by_key.setdefault(record.message_key, signature)
+    status: dict[int, tuple[str | None, bool]] = {}
+    unrecorded_indexes: list[int] = []
+    for index, message in enumerate(messages):
+        if message.direction != MessageDirection.OUTBOUND:
+            continue
+        key = outbound_message_key_for_view(ref, conversation_key, messages, index)
+        recorded = key is not None and key in known_keys
+        if recorded and key is not None and key in verified_by_key:
+            signature = verified_by_key[key]
+            if verified_remaining.get(signature, 0) > 0:
+                verified_remaining[signature] -= 1
+        status[index] = (key, recorded)
+        if not recorded:
+            unrecorded_indexes.append(index)
+    for index in unrecorded_indexes:
+        message = messages[index]
+        if not isinstance(message.content, str) or not message.content:
+            continue
+        signature = (message.type.value, message.content)
+        if verified_remaining.get(signature, 0) > 0:
+            verified_remaining[signature] -= 1
+            key, _recorded = status[index]
+            status[index] = (key, True)
+    return status
+
+
 def _verify_chat(
     actions: BossActions,
     request: InboxVerifyInput,
@@ -246,6 +335,7 @@ def _verify_chat(
     deadline: float,
     ref: ConversationRef,
     known_outbound_keys: frozenset[str],
+    known_outbound_messages: tuple[KnownOutboundMessage, ...],
     pending_outgoing_text: str | None,
     restore: str,
 ) -> InboxVerifyResult:
@@ -287,16 +377,19 @@ def _verify_chat(
          if message.direction == MessageDirection.INBOUND and message.content),
         default=-1,
     )
+    outbound_status = _outbound_view_status(
+        list(view.messages), ref=ref, conversation_key=request.conversation_key,
+        known_outbound_keys=known_outbound_keys,
+        known_outbound_messages=known_outbound_messages,
+    )
     unmatched: list[str] = []
     unmatched_texts: list[str] = []
     for index in range(inbound_index + 1, len(view.messages)):
         message = view.messages[index]
         if message.direction != MessageDirection.OUTBOUND or not message.content:
             continue
-        key = outbound_message_key_for_view(
-            ref, request.conversation_key, view.messages, index,
-        )
-        if key in known_outbound_keys:
+        key, recorded = outbound_status.get(index, (None, False))
+        if recorded:
             continue
         if key is None:
             return _result(
@@ -326,6 +419,7 @@ def run_inbox_verify(
     actions: BossActions,
     timeout_s: float = 90.0,
     known_outbound_keys: frozenset[str] = frozenset(),
+    known_outbound_messages: tuple[KnownOutboundMessage, ...] = (),
     pending_outgoing_text: str | None = None,
 ) -> InboxVerifyResult:
     """只读核对单条 Inbox 待办；不写库、不发送，动作均限定在绑定 serial。"""
@@ -338,6 +432,9 @@ def run_inbox_verify(
         not isinstance(key, str) or not key for key in known_outbound_keys
     ):
         raise ValueError("inbox_verify_outbound_keys_invalid")
+    if (not isinstance(known_outbound_messages, tuple)
+            or any(not isinstance(record, KnownOutboundMessage) for record in known_outbound_messages)):
+        raise ValueError("inbox_verify_outbound_messages_invalid")
     if pending_outgoing_text is not None and not isinstance(pending_outgoing_text, str):
         raise ValueError("inbox_verify_pending_text_invalid")
     if getattr(actions.device, "serial", None) != request.serial:
@@ -362,6 +459,7 @@ def run_inbox_verify(
                 return _verify_chat(
                     actions, request, deadline=deadline, ref=ref,
                     known_outbound_keys=known_outbound_keys,
+                    known_outbound_messages=known_outbound_messages,
                     pending_outgoing_text=pending_outgoing_text, restore="not_needed",
                 )
         if page.kind != PageKind.MESSAGES:
@@ -458,6 +556,7 @@ def run_inbox_verify(
                     result = _verify_chat(
                         actions, request, deadline=deadline, ref=ref,
                         known_outbound_keys=known_outbound_keys,
+                        known_outbound_messages=known_outbound_messages,
                         pending_outgoing_text=pending_outgoing_text, restore="not_needed",
                     )
         if changed_filter:
@@ -507,4 +606,7 @@ def run_inbox_verify(
         )
 
 
-__all__ = ["InboxVerifyInput", "InboxVerifyResult", "run_inbox_verify"]
+__all__ = [
+    "InboxVerifyInput", "InboxVerifyResult", "KnownOutboundMessage",
+    "known_outbound_from_rows", "run_inbox_verify",
+]

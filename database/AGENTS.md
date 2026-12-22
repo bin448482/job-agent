@@ -1,5 +1,7 @@
 # database/ 目录指南
 
+2026-12-23 Inbox 已知出站查询（离线实施，未实机）：`database.queries.recorded_outbound_messages(conn, conversation_key)` 只读返回同会话全部 `hr_messages` 出站行的 `message_key`/`message_type`/`content`/`classification`，供 Inbox verify/reply 基于完整会话历史区分库内发送与未记录人工出站；不读入站或他会话，空键返回 `inbox_conversation_key_invalid`，查询失败转 `inbox_query_failed`。未改 schema 或既有公开投影；新增合成数据库回归。
+
 2026-12-22 Inbox 会话级回复语义（离线实施，未实机）：查询层投影保持一个会话一个 item，同一轮多条连续 HR 入站的多个 pending followup 仍归入同一会话 item，目标取最新 pending 入站；旧待办在最新入站后仍保持可见，成功人工回复由记录层统一收尾。未改 schema 或公共查询接口，新增合成投影回归。
 
 2026-12-12 无公司会话职位层身份：`boss_conversation_key` 新增可选 `job` 参数，身份层级为有公司 `boss:contact:`（公司+联系人）、无公司有职位 `boss:jobcontact:`（联系人+职位）、再缺职位 `boss:message:`（联系人+预览哈希）；`has_pending_followup_for_ref` 精确匹配同步传职位。`ux_hr_conversations_identity` 部分唯一索引仍只约束有公司行，职位层靠确定性键派生与登记时存在性检查防重。离线合成回归通过，未迁移正式库、未实机。
@@ -31,7 +33,7 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 ## 当前结构
 
 - `models.py`：7 个核心实体的 dataclass 与序列化方法；职位模型不含死列，工作流决定包含 `authorization_source`；`LOCAL_TZ`/`now_local()`/`now_local_iso()` 提供全库统一的 +08:00 时钟。
-- `queries.py`：连接、事务、模型 CRUD、职位与 `vw_operation_summary` 查询；不再提供历史 pending 会话视图查询。另含只读 Inbox 查询 `list_inbox_items`、`get_inbox_item`、`pending_followups_for_conversation`、`has_pending_followup_for_ref`，以七表现有记录推导状态并分离列表/详情正文投影；`open_db(create=False)` 通过 SQLite `mode=rw` 只打开已存在文件。
+- `queries.py`：连接、事务、模型 CRUD、职位与 `vw_operation_summary` 查询；不再提供历史 pending 会话视图查询。另含只读 Inbox 查询 `list_inbox_items`、`get_inbox_item`、`pending_followups_for_conversation`、`recorded_outbound_messages`、`has_pending_followup_for_ref`，以七表现有记录推导状态并分离列表/详情正文投影；`open_db(create=False)` 通过 SQLite `mode=rw` 只打开已存在文件。
 - `schema.sql`：7 张表和 1 个视图的 SQLite DDL；时间列默认 `+08:00` ISO-8601；`operation_records.run_detail` 保存运行明细；`workflow_decisions` 支持 conversation/job/message/capture/operation 主体和授权来源枚举。
 - `__init__.py`：公共模型与函数导出。
 - `AGENTS.md`：本目录索引。

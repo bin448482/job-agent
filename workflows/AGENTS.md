@@ -1,3 +1,5 @@
+2026-12-23 Inbox 已知出站识别修复（离线实施，未实机）：`boss/inbox_verify.py` 的 `KnownOutboundMessage`/`known_outbound_from_rows` 与 `_outbound_view_status` 将完整会话已记录出站（含 `new_outbound_verified` 不透明键）按键或同类型同文出现次数对齐视口出站；`boss/inbox_reply.py` 与 `cli inbox verify` 使用 `database.queries.recorded_outbound_messages` 提供的完整会话历史，不再依赖旧 item 上下文键匹配。只有真正未记录的人工出站仍触发 `answered_external` 与待办 superseded；同文旧自动出站不干扰手动回复核验，无 pending 待办时仍可会话级发送。仅合成/内存库验证，未实机复验。
+
 2026-12-22 Inbox 会话级回复修复（离线实施，未实机）：`workflows/boss/inbox_verify.py` 按会话身份、最新尾部与未记录人工出站核对，不再因目标旧消息滚出视口或最新入站变化拒绝（连续 HR 入站视为同一回复上下文）；`workflows/boss/inbox_reply.py` 不再要求 pending 待办绑定或最新入站相等，`_verified_outbound` 按已知出站键排除旧同文出站以支持连续多次手动回复；`records.reserve_hr_followup_reply` 允许非最新入站锚点与可选 `followup_id`，已成功回复可再次预留，仅未决/unknown 阻塞；成功回复仍关闭会话 pending 待办（最新入站 answered、更早片段 superseded）。身份/联系人/公司/预览校验、最新尾部证明、人工已答阻止、单次点击、审计脱敏与 unknown 不重放保留。仅合成验证。
 
 2026-12-21 薪资底线婉拒措辞收敛（离线）：低于薪资底线时的固定回复说明岗位薪资条件不适合，不提候选人预期；Promptfoo rubric 明确“岗位条件不适合/因此不继续”不构成披露薪资金额或区间。低于底线判定、`declined/draft`、原因码、顶部动作跳过与无数字合同不变；本地离线评估，不代表实机验收。

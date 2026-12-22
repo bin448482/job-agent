@@ -16,6 +16,8 @@
 
 2026-12-11：unknown 动作待办沿用 `hr_followup`，list/show 投影 `reason_codes`、动作类型与相对证据引用；verify 仅在对应只读证据成立时关闭 performed，否则保持 pending。dismiss 支持 `--note`（兼容 `--reason`）。离线实现，未实机。
 
+2026-12-23 Inbox 已知出站识别修复（离线实施，未实机）：`inbox.py` 的 `verify` 路径改用 `recorded_outbound_messages`/`known_outbound_from_rows` 将完整会话已记录出站（含不透明键 `new_outbound_verified`）传给 `run_inbox_verify`，不再只依赖 item context 键集合；只有真正未记录的人工出站才判 `answered_external`。`reply` 的会话级入口继续支持旧消息键回退解析与无 pending followup 时发送，合成回归覆盖 answered/superseded/无 followup 与旧消息键/会话键入口。无实机复验。
+
 2026-12-22 Inbox 会话级回复修复（离线实施，未实机）：`inbox reply` 改为会话级授权，不要求回复绑定特定入站消息或 pending 待办；目标旧消息滚出视口、最新入站变化或旧待办已关闭仍可发送，历史消息键可回退解析到所属会话，同会话无未决发送时可连续多次手动回复（含同文出站，按已知出站键排除旧证据）。`inbox_verify` 不再因更新入站判 superseded；`reserve_hr_followup_reply` 允许非最新入站锚点与可选 `followup_id`，仅未决/unknown 阻塞，成功回复统一关闭会话 pending 待办。身份/联系人/公司/预览校验、最新尾部核对、人工已答阻止、单次点击、审计脱敏与 unknown 不重放保留；完整多消息发送批次接口未实现，需多次显式调用。仅合成验证。
 
 2026-12-10 T7：`inbox.py` 已装配设备核对与单条原文回复，公开 CLI 为 `inbox verify ITEM|--all --serial SERIAL`、`inbox reply ITEM --text-file PATH --serial SERIAL`。verify 复用 T3，记录 verification 展示依据或通过既有生命周期结清；reply 复用 T6，每次重新核对、预留并核验原文出站。正文只出 show，设备结果只有 item/状态/计数/operation_id；失败不回显文件路径或原文。`workflow.py.dispatch_logged` 为 inbox 与四种既有设备工作流共用 serial 文件锁，设备占用立即 device_busy（退出码 1），不等待、不抢占。默认预算 90 秒。list/show/dismiss 仍不操作设备，全部 Inbox 命令不调用 LLM。离线已实施，未实机。

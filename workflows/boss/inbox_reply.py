@@ -13,9 +13,14 @@ from actions.boss.messages import (
     send_text,
 )
 from actions.boss.types import BossActionError
-from database.queries import get_inbox_item, has_unresolved_inbox_send, pending_followups_for_conversation
-from workflows.boss.inbox_verify import InboxVerifyInput, _prove_latest_tail, run_inbox_verify
-from workflows.boss.unread_capture import outbound_message_key_for_view
+from database.queries import (
+    get_inbox_item, has_unresolved_inbox_send, pending_followups_for_conversation,
+    recorded_outbound_messages,
+)
+from workflows.boss.inbox_verify import (
+    InboxVerifyInput, KnownOutboundMessage, _outbound_view_status, _prove_latest_tail,
+    known_outbound_from_rows, run_inbox_verify,
+)
 from workflows.context import RunContext
 from workflows.records import (
     RecordError,
@@ -127,6 +132,7 @@ def _verified_outbound(
     deadline: float,
     ctx: RunContext,
     known_outbound_keys: frozenset[str] = frozenset(),
+    known_outbound_messages: tuple[KnownOutboundMessage, ...] = (),
 ) -> VerifiedOutbound | None:
     """重读发送后的聊天，只接受视口内唯一新增的原文出站。"""
 
@@ -142,18 +148,21 @@ def _verified_outbound(
         view, proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
         if not proved:
             return None
+    outbound_status = _outbound_view_status(
+        list(view.messages), ref=ref, conversation_key=request.conversation_key,
+        known_outbound_keys=known_outbound_keys,
+        known_outbound_messages=known_outbound_messages,
+    )
     matches: list[tuple[str, int]] = []
     for index, message in enumerate(view.messages):
         if (message.direction != MessageDirection.OUTBOUND
                 or message.type.value != "text" or message.content != request.text):
             continue
-        message_key = outbound_message_key_for_view(
-            ref, request.conversation_key, view.messages, index,
-        )
+        message_key, recorded = outbound_status.get(index, (None, False))
+        if recorded:
+            continue
         if message_key is None:
             return None
-        if message_key in known_outbound_keys:
-            continue
         matches.append((message_key, index))
     if len(matches) != 1:
         return None
@@ -202,9 +211,8 @@ def run_inbox_reply(
     if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
         return _result(request, "blocked", "hr_followup_reply_unresolved")
 
-    known_outbound = frozenset(
-        row["message_key"] for row in item["context"]
-        if row.get("direction") == "outbound" and isinstance(row.get("message_key"), str)
+    known_outbound, known_outbound_messages = known_outbound_from_rows(
+        recorded_outbound_messages(ctx.connection, request.conversation_key),
     )
     verify_request = InboxVerifyInput(
         item_id=request.item_id,
@@ -224,6 +232,7 @@ def run_inbox_reply(
             verify_request, actions=actions,
             timeout_s=max(0.001, deadline - time.monotonic()),
             known_outbound_keys=known_outbound,
+            known_outbound_messages=known_outbound_messages,
         )
         if verified.status != "verified":
             status = "blocked" if verified.status == "blocked" else "not_performed"
@@ -274,6 +283,7 @@ def run_inbox_reply(
         latest_review = run_inbox_verify(
             verify_request, actions=actions, timeout_s=remaining,
             known_outbound_keys=known_outbound,
+            known_outbound_messages=known_outbound_messages,
         )
         return (
             latest_review.status == "verified"
@@ -332,6 +342,7 @@ def run_inbox_reply(
         evidence = _verified_outbound(
             actions, request, deadline=deadline, ctx=ctx,
             known_outbound_keys=known_outbound,
+            known_outbound_messages=known_outbound_messages,
         )
     except BossActionError:
         evidence = None

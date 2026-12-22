@@ -25,7 +25,10 @@ from database import (
     transaction,
 )
 from database.models import now_local_iso
-from database.queries import _write_values, get_inbox_item, list_inbox_items
+from database.queries import (
+    InboxQueryError, _write_values, get_inbox_item, list_inbox_items,
+    recorded_outbound_messages,
+)
 from database.queries import SCHEMA_PATH
 from scripts.cleanup_schema import apply as apply_schema_cleanup
 from scripts.migrate_database import (
@@ -942,6 +945,59 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(items[0]["status"], "needs_review")
         pending = pending_followups_for_conversation(self.conn, key)
         self.assertEqual({row["followup_id"] for row in pending}, {first, second})
+
+    def test_recorded_outbound_messages_reads_full_conversation_history(self) -> None:
+        """已记录出站查询返回同会话全部出站键/类型/正文/分类，不含入站或他会话。"""
+
+        key = "boss:contact:synthetic-outbound-history"
+        other = "boss:contact:synthetic-other-history"
+        with transaction(self.conn):
+            for conversation_key, contact_name, company in (
+                (key, "Recruiter", "Example"),
+                (other, "Other Recruiter", "Other Example"),
+            ):
+                insert_conversation(self.conn, HRConversation(
+                    conversation_key=conversation_key, platform="boss",
+                    contact_name=contact_name, company=company,
+                ))
+            insert_message(self.conn, HRMessage(
+                message_key="in-1", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成问题",
+                classification="unread_hr_evidence_v1",
+                observed_at="2026-12-20T10:00:00+08:00",
+            ))
+            insert_message(self.conn, HRMessage(
+                message_key="out-opaque", conversation_key=key, platform="boss",
+                direction="outbound", message_type="text", content="合成自动回复",
+                classification="new_outbound_verified",
+                observed_at="2026-12-20T10:01:00+08:00",
+            ))
+            insert_message(self.conn, HRMessage(
+                message_key="out-visible", conversation_key=key, platform="boss",
+                direction="outbound", message_type="text", content="合成可见出站",
+                classification="unread_capture_outbound_v1",
+                observed_at="2026-12-20T10:02:00+08:00",
+            ))
+            insert_message(self.conn, HRMessage(
+                message_key="out-other", conversation_key=other, platform="boss",
+                direction="outbound", message_type="text", content="合成他会话出站",
+                classification="new_outbound_verified",
+                observed_at="2026-12-20T10:03:00+08:00",
+            ))
+        rows = recorded_outbound_messages(self.conn, key)
+        self.assertEqual(
+            rows,
+            [
+                {"message_key": "out-opaque", "message_type": "text",
+                 "content": "合成自动回复", "classification": "new_outbound_verified"},
+                {"message_key": "out-visible", "message_type": "text",
+                 "content": "合成可见出站", "classification": "unread_capture_outbound_v1"},
+            ],
+        )
+        self.assertEqual(recorded_outbound_messages(self.conn, "boss:contact:missing"), [])
+        with self.assertRaises(InboxQueryError) as error:
+            recorded_outbound_messages(self.conn, " ")
+        self.assertEqual(error.exception.reason, "inbox_conversation_key_invalid")
 
     def test_external_outbound_uses_message_id_for_equal_timestamps(self) -> None:
         """同一时间的人工出站仅在消息 id 晚于目标入站时关闭待办。"""
