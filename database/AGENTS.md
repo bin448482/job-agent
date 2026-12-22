@@ -1,5 +1,7 @@
 # database/ 目录指南
 
+2026-12-22 Inbox 会话级回复语义（离线实施，未实机）：查询层投影保持一个会话一个 item，同一轮多条连续 HR 入站的多个 pending followup 仍归入同一会话 item，目标取最新 pending 入站；旧待办在最新入站后仍保持可见，成功人工回复由记录层统一收尾。未改 schema 或公共查询接口，新增合成投影回归。
+
 2026-12-12 无公司会话职位层身份：`boss_conversation_key` 新增可选 `job` 参数，身份层级为有公司 `boss:contact:`（公司+联系人）、无公司有职位 `boss:jobcontact:`（联系人+职位）、再缺职位 `boss:message:`（联系人+预览哈希）；`has_pending_followup_for_ref` 精确匹配同步传职位。`ux_hr_conversations_identity` 部分唯一索引仍只约束有公司行，职位层靠确定性键派生与登记时存在性检查防重。离线合成回归通过，未迁移正式库、未实机。
 
 2026-12-12 数据库结构第二批：断点主体键改存会话/观察键，无业务主体时使用 `operation`；视觉审核主体键使用帧证据引用；新增 `authorization_source`；`jobs` 删除三个死列，职位复用改依赖列表别名/可见身份。迁移重建两表并保留别名/发现外键，只在临时库验证，未访问真实库。

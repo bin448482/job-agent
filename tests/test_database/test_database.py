@@ -894,6 +894,55 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(items[0]["status"], "needs_review")
         self.assertEqual(items[0]["item_id"], "m1")
 
+    def test_consecutive_inbound_pending_followups_share_conversation_item(self) -> None:
+        """同一轮连续 HR 入站的多条 pending 待办只投影一个会话 item，目标取最新入站。"""
+
+        from database.queries import pending_followups_for_conversation
+
+        key = "boss:contact:synthetic-segment"
+        now = "2026-12-20T10:00:00+08:00"
+        with transaction(self.conn):
+            insert_operation(self.conn, OperationRecord(
+                operation_id="op-segment", platform="boss", workflow_id="unread_hr",
+                started_at=now))
+            insert_conversation(self.conn, HRConversation(
+                conversation_key=key, platform="boss", contact_name="Recruiter",
+                company="Example"))
+            first = second = None
+            for index, observed in enumerate((now, "2026-12-20T10:01:00+08:00"), start=1):
+                message_key = f"segment-in-{index}"
+                insert_message(self.conn, HRMessage(
+                    message_key=message_key, conversation_key=key, platform="boss",
+                    direction="inbound", message_type="text", content=f"片段{index}",
+                    observed_at=observed))
+                decision = WorkflowDecision(
+                    operation_id="op-segment", workflow_id="unread_hr",
+                    decision_type="hr_followup", subject_type="message",
+                    subject_key=message_key,
+                    decision_value=json.dumps({
+                        "version": 1, "state": "pending", "message_key": message_key,
+                        "reason_codes": ["other_review_required"],
+                    }),
+                    action_result="pending", created_at=observed, updated_at=observed,
+                )
+                insert_decision(self.conn, decision)
+                row = self.conn.execute(
+                    "SELECT id FROM workflow_decisions WHERE subject_key = ?", (message_key,)
+                ).fetchone()
+                if index == 1:
+                    first = int(row["id"])
+                else:
+                    second = int(row["id"])
+
+        items = list_inbox_items(self.conn, needs_review=True)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["item_id"], "segment-in-2")
+        self.assertEqual(items[0]["message_key"], "segment-in-2")
+        self.assertEqual(items[0]["followup_id"], second)
+        self.assertEqual(items[0]["status"], "needs_review")
+        pending = pending_followups_for_conversation(self.conn, key)
+        self.assertEqual({row["followup_id"] for row in pending}, {first, second})
+
     def test_external_outbound_uses_message_id_for_equal_timestamps(self) -> None:
         """同一时间的人工出站仅在消息 id 晚于目标入站时关闭待办。"""
 

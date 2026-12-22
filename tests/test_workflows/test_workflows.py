@@ -6799,17 +6799,32 @@ class InboxVerifyTailProofTests(unittest.TestCase):
         result = run_inbox_verify(self._request(self._target_key(messages)), actions=actions)
         self.assertEqual(result.status, "verified")
 
-    def test_superseded_when_settled_tail_reveals_newer_inbound(self):
-        """下滚后出现更新入站且再次下滚不变时，按更新入站判 superseded。"""
+    def test_verified_when_settled_tail_reveals_newer_inbound(self):
+        """下滚后出现更新入站且再次下滚不变时，仍按会话级上下文核对通过并返回最新入站键。"""
         base = self._base_messages()
         newer = base + [_message("in-2", MessageDirection.INBOUND, "合成更新入站")]
         first = _view(base, tail=None)
         settled = _view(newer, tail=None)
         actions = self._actions(first, [settled, settled])
         result = run_inbox_verify(self._request(self._target_key(base)), actions=actions)
-        self.assertEqual(result.status, "superseded")
-        self.assertEqual(result.reason_code, "newer_inbound")
+        self.assertEqual(result.status, "verified")
+        self.assertIsNone(result.reason_code)
+        self.assertEqual(result.latest_inbound_message_key, self._target_key(newer))
         self.assertEqual(actions.scroll_conversation.call_count, 2)
+
+    def test_verified_when_old_target_not_in_viewport(self):
+        """目标旧消息滚出视口且视口只有更新入站时，不再报 target_message_not_visible。"""
+        base = self._base_messages()
+        newer = [
+            _message("in-2", MessageDirection.INBOUND, "合成新问题一"),
+            _message("in-3", MessageDirection.INBOUND, "合成新问题二"),
+        ]
+        view = _view(newer, tail=None)
+        actions = self._actions(view, lambda *a, **k: view)
+        result = run_inbox_verify(self._request(self._target_key(base)), actions=actions)
+        self.assertEqual(result.status, "verified")
+        self.assertIsNone(result.reason_code)
+        self.assertEqual(result.latest_inbound_message_key, self._target_key(newer))
 
     def test_verified_answered_external_for_no_id_outbound(self):
         """目标后有无平台 ID 的人工出站时判 answered_external 并派生稳定键。"""
@@ -6928,6 +6943,91 @@ class InboxReplyRecordTests(unittest.TestCase):
             ("boss:unread:synthetic-outbound",),
         ).fetchone()
         self.assertIsNotNone(stored)
+
+    def test_old_target_and_repeated_replies_are_conversation_scoped(self):
+        """旧目标非最新入站也可预留；成功后可再次预留；unknown 仍阻塞重放。"""
+        from database.models import HRConversation, HRMessage
+        from database.queries import boss_conversation_key
+        from workflows.boss.unread_messages import _task_record
+
+        key = boss_conversation_key("合成公司", "合成联系人")
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        ctx = RunContext(connection=connection, operation_id="op-inbox-conversation", max_seconds=600)
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=key, platform="boss", contact_name="合成联系人",
+                company="合成公司", position="合成职位"))
+            insert_model(connection, OperationRecord(
+                operation_id=ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-17T09:00:00+08:00"))
+            for message_key, observed in (
+                ("synthetic-old-in", "2026-12-17T09:00:00+08:00"),
+                ("synthetic-new-in", "2026-12-17T09:05:00+08:00"),
+            ):
+                insert_model(connection, HRMessage(
+                    message_key=message_key, conversation_key=key, platform="boss",
+                    direction="inbound", message_type="text", content=message_key,
+                    classification="unread_hr_evidence_v1", observed_at=observed))
+        task = _task_record(
+            "synthetic-old-in", "synthetic-old-in",
+            {"intent": "interested", "human_reason_codes": ["other_review_required"]}, None)
+        followup_id, _created = records.save_hr_followup(ctx, "synthetic-old-in", task)
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            ctx, "synthetic-old-in", followup_id,
+        )
+        self.assertTrue(reserved)
+        first_evidence = records.VerifiedOutbound(
+            message_key="boss:unread:reply-1", conversation_key=key,
+            platform="boss", direction="outbound", message_type="text",
+            content="合成第一条回复", observed_at="2026-12-17T09:11:00+08:00",
+            classification="new_outbound_verified",
+        )
+        self.assertTrue(records.record_hr_followup_reply_result(
+            ctx, decision_id, "sent", evidence=first_evidence))
+        self.assertEqual(records.pending_hr_followup_count(connection), 0)
+
+        # 同会话前一次已成功手动回复后，无 pending 绑定仍可再次手动回复（含同文）。
+        second_ctx = RunContext(connection=connection, operation_id="op-inbox-conversation-2", max_seconds=600)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=second_ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-17T09:12:00+08:00"))
+        second_reply, created = records.reserve_hr_followup_reply(
+            second_ctx, "synthetic-old-in", None,
+        )
+        self.assertTrue(created)
+        second_evidence = records.VerifiedOutbound(
+            message_key="boss:unread:reply-2", conversation_key=key,
+            platform="boss", direction="outbound", message_type="text",
+            content="合成第一条回复", observed_at="2026-12-17T09:13:00+08:00",
+            classification="new_outbound_verified",
+        )
+        self.assertTrue(records.record_hr_followup_reply_result(
+            second_ctx, second_reply, "sent", evidence=second_evidence))
+        self.assertEqual(connection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'"
+        ).fetchone()[0], 2)
+
+        # unknown 预留仍阻塞后续手动回复，不重放。
+        third_ctx = RunContext(connection=connection, operation_id="op-inbox-conversation-3", max_seconds=600)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=third_ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-17T09:14:00+08:00"))
+        unknown_reply, created = records.reserve_hr_followup_reply(
+            third_ctx, "synthetic-old-in", None,
+        )
+        self.assertTrue(created)
+        self.assertTrue(records.record_hr_followup_reply_result(
+            third_ctx, unknown_reply, "unknown"))
+        fourth_ctx = RunContext(connection=connection, operation_id="op-inbox-conversation-4", max_seconds=600)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=fourth_ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at="2026-12-17T09:15:00+08:00"))
+        with self.assertRaises(records.RecordError):
+            records.reserve_hr_followup_reply(fourth_ctx, "synthetic-old-in", None)
 
 
 if __name__ == "__main__":

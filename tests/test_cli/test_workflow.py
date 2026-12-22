@@ -2565,5 +2565,82 @@ class TestInboxDismissByFollowupId(unittest.TestCase):
                     json.loads(stdout.getvalue())["reason"], "inbox_dismiss_target_invalid")
 
 
+class TestInboxReplyConversationScope(unittest.TestCase):
+    """Inbox reply 对已关闭待办/历史消息键仍按会话级手动回复处理。"""
+
+    def _database(self, path: Path) -> str:
+        """建立已有 answered 待办的合成会话，返回会话键。"""
+
+        from database.models import HRConversation, HRMessage, OperationRecord
+        from database.queries import insert_model, transaction
+
+        key = "conv-reply"
+        connection = open_db(path)
+        now = "2026-12-20T10:00:00+08:00"
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-old", platform="boss", workflow_id="unread_hr", started_at=now))
+            insert_model(connection, HRConversation(
+                conversation_key=key, platform="boss", contact_name="合成联系人",
+                company="合成公司", position="合成职位"))
+            insert_model(connection, HRMessage(
+                message_key="message-old", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成旧问题",
+                classification="unread_hr_evidence_v1", observed_at=now))
+            connection.execute(
+                """INSERT INTO workflow_decisions
+                   (operation_id, workflow_id, decision_type, subject_type, subject_key,
+                    decision_value, action_result, created_at, updated_at)
+                   VALUES ('op-old', 'unread_hr', 'hr_followup', 'message', 'message-old', ?,
+                           'answered', ?, ?)""",
+                (json.dumps({"version": 1, "state": "answered", "resolution": "answered"}), now, now))
+        connection.commit()
+        connection.close()
+        return key
+
+    def test_reply_after_followup_closed_invokes_conversation_level_reply(self):
+        """待办已关闭且使用历史消息键时仍调用回复入口，不再返回 inbox_followup_unavailable。"""
+
+        from workflows.boss.inbox_reply import InboxReplyResult
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "synthetic.sqlite3"
+            key = self._database(db_path)
+            text_path = Path(directory) / "reply.txt"
+            text_path.write_text("合成回复", encoding="utf-8")
+            captured = {}
+            hold = MagicMock()
+
+            def fake_reply(request, **kwargs):
+                """记录 CLI 传入的会话级回复输入并返回成功结果。"""
+                captured["request"] = request
+                return InboxReplyResult(
+                    status="sent", reason_code=None, operation_id=request.operation_id,
+                    reply_decision_id=7, outbound_message_key="out-key",
+                    answered_count=0, superseded_count=0,
+                )
+
+            with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))), \
+                    patch("workflows.records.acquire_device_hold", return_value=hold), \
+                    patch("actions.device.TraceContext.create", return_value=object()), \
+                    patch("actions.device.AndroidAdbDevice"), \
+                    patch("actions.boss.BossActions"), \
+                    patch("workflows.boss.inbox_reply.run_inbox_reply", side_effect=fake_reply), \
+                    patch("sys.stdout", new_callable=StringIO) as stdout:
+                code = main([
+                    "inbox", "reply", "message-old", "--text-file", str(text_path),
+                    "--serial", "synthetic-serial",
+                ])
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["status"], "sent")
+            self.assertEqual(payload["counts"]["sent"], 1)
+            request = captured["request"]
+            self.assertEqual(request.conversation_key, key)
+            self.assertEqual(request.message_key, "message-old")
+            self.assertEqual(request.followup_ids, ())
+            hold.release.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

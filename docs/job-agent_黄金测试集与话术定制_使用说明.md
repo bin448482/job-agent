@@ -65,7 +65,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
 
 这是日常的事实层闭环。先用 `inbox show` 核对 HR 原问题、已保存证据和待办原因。若缺少个人资料，运行 `python -m cli inbox supplement --item ITEM --format json` 导出问题；填写用户确认的答案，再用 `python -m cli inbox supplement --item ITEM --answers-file data/inbox/answers.json --profile <画像路径>` 回写。补充操作不发送消息，也不自动关闭原待办。
 
-如需由用户直接回复 HR，可准备本机文本文件并运行 `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL`。命令原样发送文件内容（含换行），只发送一次并重新核对目标；unknown 保留待办、不重发。成功发送后该待办标记已回复，同会话更早待办标记为 `superseded`；补资料待办仍需按 Inbox 合同处理。人工出站回复会作为会话中已回应的立场，后续决策不会重复回答已经答过的问题。
+如需由用户直接回复 HR，可准备本机文本文件并运行 `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL`。命令原样发送文件内容（含换行），每次调用只发送一次并重新核对会话身份与最新尾部；手动回复面向整个会话，目标旧消息滚出视口、最新入站变化或旧待办已关闭仍可发送，同会话无未决发送时可连续多次调用（含分条发送）。unknown 保留待办、不重发。成功发送后该会话 pending 待办正确收尾（最新入站 answered，同会话更早待办标记为 `superseded`）；补资料待办仍需按 Inbox 合同处理。人工出站回复会作为会话中已回应的立场，后续决策不会重复回答已经答过的问题。
 
 对已核验的人工问答，可再运行 `python -m cli profile extract --db <业务库路径> --profile <画像路径> --out data/profile/candidates-extract.json`。它最多从每条答复抽取 3 个候选，数字必须出现在答复原文中；输出只是待确认 `ResumeData`，不会自动写画像或授予可答权限。审阅候选后必须显式运行 `python -m cli profile apply --candidates data/profile/candidates-extract.json --confirm-ids <已核实候选ID> --profile <画像路径>`；确认写回的事实才会成为 `answerable` 并影响后续草稿。人工回复不会自动改提示词，也不会未经确认就变为可答事实。
 

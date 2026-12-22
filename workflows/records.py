@@ -2778,15 +2778,19 @@ def mark_followup_superseded(ctx: RunContext, decision_id: int, *, reason: str) 
 def reserve_hr_followup_reply(
     ctx: RunContext,
     message_key: str,
-    followup_id: int,
+    followup_id: int | None = None,
 ) -> tuple[int, bool]:
-    """为指定 pending 待办建立唯一的人工发送预留，未决结果不重放。"""
+    """为会话级人工回复建立唯一发送预留；未决结果不重放，已成功回复可再次手动发送。
+
+    ``message_key`` 只作为会话内入站证据和审计锚点，不要求是最新入站；
+    ``followup_id`` 可选，传入时须为同一入站键下仍 pending 的待办。
+    """
 
     try:
         message_key = _validate_record_key(message_key, "hr_followup_reply_message_invalid")
     except RecordError as error:
         raise RecordError("hr_followup_reply_message_invalid") from error
-    if type(followup_id) is not int or followup_id <= 0:
+    if followup_id is not None and (type(followup_id) is not int or followup_id <= 0):
         raise RecordError("hr_followup_id_invalid")
     now = ctx.now_local()
     conn = ctx.connection
@@ -2801,16 +2805,10 @@ def reserve_hr_followup_reply(
             raise RecordError(reason) from error
         if evidence["conversation_platform"] != platform:
             raise RecordError("hr_followup_reply_target_mismatch")
-        latest = conn.execute(
-            """SELECT message_key FROM hr_messages WHERE conversation_key = ? AND direction = 'inbound'
-                 ORDER BY observed_at DESC, id DESC LIMIT 1""",
-            (evidence["conversation_key"],),
-        ).fetchone()
-        if latest is None or latest["message_key"] != message_key:
-            raise RecordError("hr_followup_reply_target_mismatch")
-        followup = _hr_followup_for_update(conn, followup_id)
-        if followup["subject_key"] != message_key or followup["action_result"] != "pending":
-            raise RecordError("hr_followup_reply_target_mismatch")
+        if followup_id is not None:
+            followup = _hr_followup_for_update(conn, followup_id)
+            if followup["subject_key"] != message_key or followup["action_result"] != "pending":
+                raise RecordError("hr_followup_reply_target_mismatch")
         rows = conn.execute(
             """SELECT id, operation_id, action_result, decision_value FROM workflow_decisions
                WHERE workflow_id = ? AND decision_type = 'hr_followup_reply'
@@ -2828,8 +2826,6 @@ def reserve_hr_followup_reply(
                 raise RecordError("hr_followup_reply_unresolved")
             if prior["action_result"] == "unknown" or payload.get("state") == "unknown":
                 raise RecordError("hr_followup_reply_unresolved")
-            if prior["action_result"] == "performed" or payload.get("state") == "sent":
-                raise RecordError("hr_followup_reply_already_reserved")
         if has_unresolved_inbox_send(conn, evidence["conversation_key"]):
             raise RecordError("hr_followup_reply_unresolved")
         payload = {
@@ -2927,11 +2923,12 @@ def record_hr_followup_reply_result(
         if target["conversation_platform"] != platform or target["conversation_key"] is None:
             raise RecordError("hr_followup_reply_target_mismatch")
         followup_id = payload.get("followup_id")
-        if type(followup_id) is not int:
-            raise RecordError("hr_followup_reply_target_mismatch")
-        followup = _hr_followup_for_update(conn, followup_id)
-        if followup["subject_key"] != message_key or followup["action_result"] != "pending":
-            raise RecordError("hr_followup_reply_target_mismatch")
+        if followup_id is not None:
+            if type(followup_id) is not int:
+                raise RecordError("hr_followup_reply_target_mismatch")
+            followup = _hr_followup_for_update(conn, followup_id)
+            if followup["subject_key"] != message_key:
+                raise RecordError("hr_followup_reply_target_mismatch")
         action_result = {"sent": "performed", "unknown": "unknown", "not_performed": "not_performed"}[result]
         action_taken = result != "not_performed"
         transition: dict[str, Any] = {"from": payload.get("state") or "reserved", "to": result, "at": now}
@@ -3021,7 +3018,11 @@ def _close_followups_after_reply(
     *,
     reconciled: bool = False,
 ) -> int:
-    """按已核验出站前的最新入站逐条答复或 supersede 同会话待办，并返回关闭数。"""
+    """按已核验出站前的最新入站逐条答复或 supersede 同会话待办，并返回关闭数。
+
+    连续入站属于同一回复上下文：最新入站对应的待办记 answered，更早片段
+    记 superseded；旧待办因此不会在成功回复后继续 pending。
+    """
 
     latest = conn.execute(
         """SELECT message_key, observed_at FROM hr_messages WHERE conversation_key = ?

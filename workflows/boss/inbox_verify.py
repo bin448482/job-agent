@@ -14,14 +14,16 @@ from actions.boss.messages import (
 )
 from actions.boss.types import BossActionError, ConversationLocation, ListPage, PageKind
 from workflows.boss.unread_capture import (
-    _analyze_snapshot, _business_signature, _message_key, _message_namespace,
-    _target_message_key, outbound_message_key_for_view,
+    _business_signature, _target_message_key, outbound_message_key_for_view,
 )
 
 
 @dataclass(frozen=True)
 class InboxVerifyInput:
-    """保存调用方选定的待办与会话身份快照，不在设备核对中查询数据库。"""
+    """保存调用方选定的待办与会话身份快照，不在设备核对中查询数据库。
+
+    ``followup_id`` 为 0 表示会话级手动回复当前没有 pending 待办绑定。
+    """
 
     item_id: str
     conversation_key: str
@@ -42,7 +44,7 @@ class InboxVerifyInput:
             self.contact_name, self.serial, self.operation_id,
         )):
             raise ValueError("inbox_verify_input_invalid")
-        if type(self.followup_id) is not int or self.followup_id < 1:
+        if type(self.followup_id) is not int or self.followup_id < 0:
             raise ValueError("inbox_verify_followup_id_invalid")
         if self.company is not None and not isinstance(self.company, str):
             raise ValueError("inbox_verify_company_invalid")
@@ -247,7 +249,7 @@ def _verify_chat(
     pending_outgoing_text: str | None,
     restore: str,
 ) -> InboxVerifyResult:
-    """核对当前聊天的最新入站和目标入站之后的未记录人工出站。"""
+    """核对会话身份、最新尾部与未记录人工出站；手动回复面向整个会话，不绑定旧目标消息。"""
 
     located = actions.locate_message(timeout_s=_remaining(deadline), ref=ref)
     if located.status != "found":
@@ -255,62 +257,39 @@ def _verify_chat(
             return _result(request, "blocked", located.status, restore=restore)
         return _result(request, "blocked", "unsupported_page", restore=restore)
     view = actions.read_conversation(timeout_s=_remaining(deadline), expected_ref=ref)
-    latest = _target_message_key(
-        list(view.messages), ref=ref, conversation_key=request.conversation_key,
-        history_start=view.history_start_visible,
-    )
     tail_proved = view.latest_tail_visible is True
-    if latest is not None and latest == request.message_key and not tail_proved:
-        # 真机 XML 无尾部标记：以下滚签名不变补足尾部证据，再以沉降视图复核目标。
+    if not tail_proved:
+        # 真机 XML 无尾部标记：以下滚签名不变补足尾部证据，再以沉降视图核对最新上下文。
         settled, tail_proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
         if not tail_proved:
             return _result(
-                request, "unverified", "latest_tail_not_visible", latest=latest,
+                request, "unverified", "latest_tail_not_visible",
+                latest=_target_message_key(
+                    list(view.messages), ref=ref, conversation_key=request.conversation_key,
+                    history_start=view.history_start_visible,
+                ),
                 scope=view.read_scope, restore=restore, evidence=view.context_ref,
             )
         view = settled
-        latest = _target_message_key(
-            list(view.messages), ref=ref, conversation_key=request.conversation_key,
-            history_start=view.history_start_visible,
-        )
-    if latest is None:
+    if not _business_signature(view.messages):
         return _result(
             request, "unverified", "target_message_unavailable", latest=None,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
         )
-    if latest != request.message_key:
-        _, _, _inbound_indexes, inbound_identities = _analyze_snapshot(
-            list(view.messages), history_start=view.history_start_visible,
-            conversation_key=request.conversation_key,
-        )
-        namespace = _message_namespace(ref, request.conversation_key)
-        visible_keys = {
-            _message_key(namespace, identity)
-            for identity in inbound_identities
-        }
-        if request.message_key not in visible_keys:
-            return _result(
-                request, "unverified", "target_message_not_visible", latest=latest,
-                scope=view.read_scope, restore=restore, evidence=view.context_ref,
-            )
-        return _result(
-            request, "superseded", "newer_inbound", latest=latest,
-            scope=view.read_scope, restore=restore, evidence=view.context_ref,
-        )
-    if not tail_proved:
-        return _result(
-            request, "unverified", "latest_tail_not_visible", latest=latest,
-            scope=view.read_scope, restore=restore, evidence=view.context_ref,
-        )
-    target_index = max(
+    latest = _target_message_key(
+        list(view.messages), ref=ref, conversation_key=request.conversation_key,
+        history_start=view.history_start_visible,
+    )
+    # 目标旧消息可能已滚出视口，或其后已有同一轮连续入站；手动回复是会话级授权，
+    # 只以最新入站之后未记录的人工出站判断是否已由人工在手机答复。
+    inbound_index = max(
         (index for index, message in enumerate(view.messages)
          if message.direction == MessageDirection.INBOUND and message.content),
         default=-1,
     )
-    # The target is the latest inbound; only text messages after it can prove a reply.
     unmatched: list[str] = []
     unmatched_texts: list[str] = []
-    for index in range(target_index + 1, len(view.messages)):
+    for index in range(inbound_index + 1, len(view.messages)):
         message = view.messages[index]
         if message.direction != MessageDirection.OUTBOUND or not message.content:
             continue

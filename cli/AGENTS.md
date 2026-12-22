@@ -91,7 +91,7 @@ python -m cli inbox reconcile ITEM|--all --serial SERIAL [--max-seconds N]
 
 仅使用 `.env` 的既有数据库配置，不读取系统环境，不创建或迁移库，不创建设备、不调用模型或 LLM 预检。list 默认显示全部有消息记录的会话，按最后观察时间倒序；表格和单行 JSON 都显示 `data_asof` 和“数据来自上次同步，非手机实时未读”。list 只含身份、时间、状态、原因码等清单投影，不含正文。展示按公司+联系人归组（无公司按联系人），JSON 用 `display_groups.item_ids` 引用独立 `items`；展示组不能用于关闭。
 
-dismiss 的 item 与 --followup-id N 必须二选一，缺省/同给 inbox_dismiss_target_invalid（2）；主键只读解析要求 hr_followup/message/pending，关闭仍经 resolve_hr_followup 审计，不批量、不跨会话。verify/reply 复用 T3/T6，UTF-8 文本原样保留换行；核对结果经 records 保存展示依据，终态走现有生命周期，verify --all 相邻会话返回列表且共用总预算/同一设备锁。设备命令 --max-seconds 默认90，参数/配置错误2，verify 的 verified/missing/ambiguous/superseded 为0、unverified/blocked/unknown 为1。
+dismiss 的 item 与 --followup-id N 必须二选一，缺省/同给 inbox_dismiss_target_invalid（2）；主键只读解析要求 hr_followup/message/pending，关闭仍经 resolve_hr_followup 审计，不批量、不跨会话。verify/reply 复用 T3/T6，UTF-8 文本原样保留换行；核对结果经 records 保存展示依据，终态走现有生命周期，verify --all 相邻会话返回列表且共用总预算/同一设备锁。手动 reply 面向整个会话：不要求 pending 待办绑定，已关闭待办的历史消息键可解析到所属会话，目标旧消息滚出视口或最新入站变化仍可发送，同会话无未决发送时可连续多次手动回复；仍核对会话身份/最新尾部/未记录人工出站与 unknown 不重放。设备命令 --max-seconds 默认90，参数/配置错误2，verify 的 verified/missing/ambiguous/superseded 为0、unverified/blocked/unknown 为1。
 
 `inbox reconcile` 只处理 `reconcile` 且 `unknown_action_type=unread_resume` 的待办：按保存身份只读打开会话，读取顶部 `发简历/请求中/已发送/已查看` 标签与简历系统行；`executable` → `not_performed`，`requested/done/系统已发送` → `performed`，完整扫描后不存在 → `superseded`；歧义、预算耗尽或标签未知保持 blocked/unknown。记录层以单事务更新 graph_action、pending followup 和 unread_discovery，保留原记录/审计，不发送、不删除。`reconcile` 的 `reconciled_performed/not_performed/superseded` 退出 0，blocked/unknown 退出 1。
 
