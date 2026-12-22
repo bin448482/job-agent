@@ -349,12 +349,17 @@ def _reply_message_key(item: dict[str, Any]) -> str | None:
 def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]:
     """调用 T3 只读核对，记录展示依据并通过既有生命周期入口结清明确结果。"""
 
-    from workflows.boss.inbox_verify import InboxVerifyInput, run_inbox_verify
+    from workflows.boss.inbox_verify import (
+        InboxVerifyInput, known_outbound_from_rows, run_inbox_verify,
+    )
     from workflows.records import (
         mark_followup_superseded, record_hr_followup_verification, resolve_hr_followup,
         resolve_unknown_followup,
     )
-    from database.queries import has_unresolved_inbox_send, pending_followups_for_conversation
+    from database.queries import (
+        has_unresolved_inbox_send, pending_followups_for_conversation,
+        recorded_outbound_messages,
+    )
 
     unknown_type = item.get("unknown_action_type")
     if "unknown_action" in item.get("reason_codes", []):
@@ -382,6 +387,9 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
         return {"item": item["item_id"], "status": "unverified", "reason": "action_not_proven",
                 "counts": {"selected": 1, "unverified": 1}}
 
+    known_outbound, known_outbound_messages = known_outbound_from_rows(
+        recorded_outbound_messages(ctx.connection, item["conversation_key"]),
+    )
     result = run_inbox_verify(
         InboxVerifyInput(
             item_id=item["item_id"], conversation_key=item["conversation_key"],
@@ -390,10 +398,8 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
             preview_hash=_preview_hash(ctx.connection, item), serial=actions.device.serial,
             operation_id=ctx.operation_id, job=item.get("position") or None,
         ), actions=actions, timeout_s=max(0.001, ctx.remaining_seconds()),
-        known_outbound_keys=frozenset(
-            row["message_key"] for row in item["context"]
-            if row.get("direction") == "outbound" and isinstance(row.get("message_key"), str)
-        ),
+        known_outbound_keys=known_outbound,
+        known_outbound_messages=known_outbound_messages,
     )
     counts = {"selected": 1, result.status: 1}
     if (has_unresolved_inbox_send(ctx.connection, item["conversation_key"])

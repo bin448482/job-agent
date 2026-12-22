@@ -73,7 +73,7 @@ from workflows.boss.unread import (
     nodes_exit as unread_nodes_exit,
     nodes_reply as unread_nodes_reply,
 )
-from workflows.boss.inbox_verify import InboxVerifyInput, run_inbox_verify
+from workflows.boss.inbox_verify import InboxVerifyInput, KnownOutboundMessage, run_inbox_verify
 from workflows.boss.unread_capture import (
     _target_message_key, collect_conversation_history, outbound_message_key_for_view,
 )
@@ -7165,6 +7165,82 @@ class InboxVerifyTailProofTests(unittest.TestCase):
         self.assertEqual(result.reason_code, "answered_external")
         self.assertEqual(len(result.unmatched_outbound_message_keys), 1)
         self.assertTrue(result.unmatched_outbound_message_keys[0].startswith("boss:unread:"))
+
+    def test_recorded_verified_outbound_with_opaque_key_is_not_external(self):
+        """库内已核验自动回复使用不透明键时，仍按完整会话记录识别为已知出站。"""
+
+        messages = [
+            _message("in-1", MessageDirection.INBOUND, "合成问题一"),
+            _message("in-2", MessageDirection.INBOUND, "合成问题二"),
+            _message("auto-218", MessageDirection.OUTBOUND, "合成自动回复"),
+        ]
+        view = _view(messages, tail=True)
+        actions = self._actions(view, lambda *a, **k: view)
+        record = KnownOutboundMessage(
+            "boss:unread:outbound:synthetic-auto", "text", "合成自动回复",
+            "new_outbound_verified",
+        )
+        result = run_inbox_verify(
+            self._request(self._target_key(messages[:2])), actions=actions,
+            known_outbound_keys=frozenset({record.message_key}),
+            known_outbound_messages=(record,),
+        )
+        self.assertEqual(result.status, "verified")
+        self.assertIsNone(result.reason_code)
+        self.assertEqual(result.unmatched_outbound_message_keys, [])
+
+    def test_unrecorded_external_outbound_still_answered_external(self):
+        """已有库内自动出站记录时，新增未记录人工出站仍返回 answered_external。"""
+
+        messages = [
+            _message("in-1", MessageDirection.INBOUND, "合成问题一"),
+            _message("in-2", MessageDirection.INBOUND, "合成问题二"),
+            _message("auto-218", MessageDirection.OUTBOUND, "合成自动回复"),
+            _message("external-219", MessageDirection.OUTBOUND, "合成外部人工回复"),
+        ]
+        view = _view(messages, tail=True)
+        actions = self._actions(view, lambda *a, **k: view)
+        record = KnownOutboundMessage(
+            "boss:unread:outbound:synthetic-auto", "text", "合成自动回复",
+            "new_outbound_verified",
+        )
+        result = run_inbox_verify(
+            self._request(self._target_key(messages[:2])), actions=actions,
+            known_outbound_keys=frozenset({record.message_key}),
+            known_outbound_messages=(record,),
+        )
+        self.assertEqual(result.status, "verified")
+        self.assertEqual(result.reason_code, "answered_external")
+        self.assertEqual(
+            result.unmatched_outbound_message_keys,
+            [outbound_message_key_for_view(self.REF, self.CONVERSATION_KEY, messages, 3)],
+        )
+
+    def test_same_text_outbound_beyond_recorded_occurrence_stays_external(self):
+        """视口内同文出站只对齐已记录的出现次数，多出的未记录同文仍判外部人工出站。"""
+
+        messages = [
+            _message("in-1", MessageDirection.INBOUND, "合成问题"),
+            _message(None, MessageDirection.OUTBOUND, "合成同文回复"),
+            _message(None, MessageDirection.OUTBOUND, "合成同文回复"),
+        ]
+        view = _view(messages, tail=True)
+        actions = self._actions(view, lambda *a, **k: view)
+        record = KnownOutboundMessage(
+            "boss:unread:outbound:synthetic-same", "text", "合成同文回复",
+            "new_outbound_verified",
+        )
+        result = run_inbox_verify(
+            self._request(self._target_key(messages[:1])), actions=actions,
+            known_outbound_keys=frozenset({record.message_key}),
+            known_outbound_messages=(record,),
+        )
+        self.assertEqual(result.status, "verified")
+        self.assertEqual(result.reason_code, "answered_external")
+        self.assertEqual(
+            result.unmatched_outbound_message_keys,
+            [outbound_message_key_for_view(self.REF, self.CONVERSATION_KEY, messages, 2)],
+        )
 
     def test_outbound_key_helper_distinguishes_duplicate_no_id_texts(self):
         """同文无 ID 出站按出现次数派生不同键，非出站返回 None。"""

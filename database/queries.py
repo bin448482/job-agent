@@ -640,6 +640,34 @@ def pending_followups_for_conversation(
         raise _inbox_error("inbox_query_failed", error) from None
 
 
+def recorded_outbound_messages(
+    conn: sqlite3.Connection, conversation_key: str,
+) -> list[dict[str, Any]]:
+    """读取同会话已记录出站列表，供 Inbox 核对识别库内发送与未记录人工出站。"""
+
+    if not isinstance(conversation_key, str) or not conversation_key.strip():
+        raise InboxQueryError("inbox_conversation_key_invalid")
+    try:
+        rows = conn.execute(
+            """SELECT message_key, message_type, content, classification
+               FROM hr_messages
+               WHERE conversation_key = ? AND direction = 'outbound'
+               ORDER BY observed_at, id""",
+            (conversation_key,),
+        ).fetchall()
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
+    return [
+        {
+            "message_key": str(row["message_key"]),
+            "message_type": row["message_type"] if isinstance(row["message_type"], str) else "",
+            "content": row["content"] if isinstance(row["content"], str) else "",
+            "classification": row["classification"] if isinstance(row["classification"], str) else None,
+        }
+        for row in rows
+    ]
+
+
 def pending_followup_target(
     conn: sqlite3.Connection, followup_id: int,
 ) -> dict[str, Any] | None:
@@ -751,6 +779,7 @@ def cleanup_pending_followup_for_ref(conn: sqlite3.Connection, ref: Any) -> str 
 
 __all__ = [
     "has_unresolved_inbox_send",
+    "recorded_outbound_messages",
     "boss_conversation_key",
     "cleanup_pending_followup_for_ref",
     "SCHEMA_PATH",

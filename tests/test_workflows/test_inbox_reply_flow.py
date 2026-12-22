@@ -7,9 +7,10 @@ import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from actions.boss import BossActions
+from actions.boss import BossActions, PageKind
 from actions.boss.messages import (
     ConversationRef, ConversationView, Message, MessageDirection, MessageType,
 )
@@ -19,7 +20,7 @@ from tests.test_boss_messages import _FakeDevice, _send_chat_xml
 from tests.support.factories import device_context
 from workflows import records
 from workflows.boss.inbox_reply import InboxReplyInput, _verified_outbound, run_inbox_reply
-from workflows.boss.inbox_verify import InboxVerifyResult
+from workflows.boss.inbox_verify import InboxVerifyResult, KnownOutboundMessage
 from workflows.boss.unread_capture import outbound_message_key_for_view
 from workflows.context import RunContext
 
@@ -112,6 +113,58 @@ class InboxReplyFlowTests(unittest.TestCase):
             read_scope="current_viewport", scan_complete=True, budget_exhausted=False,
             filter_restore="not_needed", evidence_ref=None,
         )
+
+    def _message(self, message_id: str, direction: MessageDirection, content: str) -> Message:
+        """构造带平台合成 ID 的文本消息供真实只读核对使用。"""
+
+        return Message(
+            message_id=message_id, direction=direction, type=MessageType.TEXT, content=content,
+        )
+
+    def _view(self, messages: list[Message]) -> ConversationView:
+        """把合成消息包装为已到最新尾部的聊天视口。"""
+
+        return ConversationView(
+            ref=None, messages=tuple(messages), read_scope="viewport",
+            latest_tail_visible=True, history_start_visible=False,
+        )
+
+    def _real_verify_actions(self, views: list[ConversationView]) -> MagicMock:
+        """构造已打开目标聊天的假动作，按脚本依次返回只读聊天视口。"""
+
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        actions.inspect_page.return_value = SimpleNamespace(kind=PageKind.CHAT)
+        actions.locate_message.return_value = SimpleNamespace(status="found")
+        actions.read_conversation.side_effect = views
+        return actions
+
+    def _record_auto_outbound(self, connection, *, content: str,
+                              message_key: str = "boss:unread:outbound:synthetic-auto",
+                              observed_at: str = "2026-12-20T10:07:00+08:00") -> None:
+        """登记一条由未读工作流自动发送并以不透明键入库的合成出站。"""
+
+        with transaction(connection):
+            insert_model(connection, HRMessage(
+                message_key=message_key, conversation_key=self.conversation_key,
+                platform="boss", direction="outbound", message_type="text",
+                content=content, classification="new_outbound_verified",
+                reason_code="unread_hr_reply_verified", observed_at=observed_at,
+            ))
+
+    def _send_stub(self, calls: list[dict]):
+        """构造不接触设备的 send_text 替身，记录回调核验结果与发送次数。"""
+
+        def fake_send_text(actions, ref, text, **kwargs):
+            """模拟输入核验回调与一次发送成功结果。"""
+            callback = kwargs.get("on_input_verified")
+            calls.append({
+                "text": text,
+                "callback": callback() if callback is not None else None,
+            })
+            return SimpleNamespace(status="performed", reason=None)
+
+        return fake_send_text
 
     def _request_run(self, connection, context, request, frames, verify_results, *,
                      outbound=True, outbound_key="synthetic-outbound"):
@@ -382,6 +435,219 @@ class InboxReplyFlowTests(unittest.TestCase):
         self.assertIsNone(_verified_outbound(
             actions, request, deadline=time.monotonic() + 10, ctx=context,
         ))
+
+    def test_verified_outbound_skips_recorded_opaque_same_text(self):
+        """库内已核验自动出站使用不透明键时，同文人工新增仍按出现顺序唯一识别。"""
+
+        messages = [
+            self._message("in-1", MessageDirection.INBOUND, "合成问题"),
+            self._message("auto-218", MessageDirection.OUTBOUND, self.text),
+            self._message("manual-new", MessageDirection.OUTBOUND, self.text),
+        ]
+        ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+        first_key = outbound_message_key_for_view(
+            ref, self.conversation_key, messages, 1,
+        )
+        second_key = outbound_message_key_for_view(
+            ref, self.conversation_key, messages, 2,
+        )
+        self.assertNotEqual(first_key, second_key)
+        actions = MagicMock()
+        actions.read_conversation.return_value = self._view(messages)
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        context = RunContext(connection, "op-outbound-opaque", 90)
+        request = InboxReplyInput(
+            item_id=self.conversation_key, conversation_key=self.conversation_key,
+            message_key=self.message_key, followup_ids=(),
+            contact_name="合成联系人", company="合成公司", preview_hash=None,
+            serial="synthetic-serial", operation_id="op-outbound-opaque", text=self.text,
+            job="合成职位",
+        )
+        record = KnownOutboundMessage(
+            "boss:unread:outbound:synthetic-auto", "text", self.text,
+            "new_outbound_verified",
+        )
+        evidence = _verified_outbound(
+            actions, request, deadline=time.monotonic() + 10, ctx=context,
+            known_outbound_keys=frozenset({record.message_key}),
+            known_outbound_messages=(record,),
+        )
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence.message_key, second_key)
+        actions.read_conversation.return_value = self._view(messages[:2])
+        self.assertIsNone(_verified_outbound(
+            actions, request, deadline=time.monotonic() + 10, ctx=context,
+            known_outbound_keys=frozenset({record.message_key}),
+            known_outbound_messages=(record,),
+        ))
+
+    def test_auto_recorded_outbound_is_known_and_manual_reply_sends(self):
+        """会话已有自动回复出站记录时，手动入口仍核验通过并发送收尾旧待办。"""
+
+        auto_text = "合成的自动回复"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, followup_id = self._database(
+                directory, "op-auto-recorded",
+            )
+            stack.callback(connection.close)
+            self._add_inbound(
+                connection, context, "synthetic-in-new-1", "合成新问题一",
+                "2026-12-20T10:05:00+08:00", followup=False,
+            )
+            self._add_inbound(
+                connection, context, "synthetic-in-new-2", "合成新问题二",
+                "2026-12-20T10:06:00+08:00", followup=False,
+            )
+            self._record_auto_outbound(connection, content=auto_text)
+            base = [
+                self._message("in-old", MessageDirection.INBOUND, "合成问题"),
+                self._message("in-new-1", MessageDirection.INBOUND, "合成新问题一"),
+                self._message("in-new-2", MessageDirection.INBOUND, "合成新问题二"),
+                self._message("out-auto", MessageDirection.OUTBOUND, auto_text),
+            ]
+            after_send = base + [self._message("out-manual", MessageDirection.OUTBOUND, self.text)]
+            actions = self._real_verify_actions([
+                self._view(base), self._view(base), self._view(after_send),
+            ])
+            calls: list[dict] = []
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertIsNone(result.reason_code)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0]["callback"])
+            self.assertEqual(calls[0]["text"], self.text)
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
+            followup = connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+            ).fetchone()
+            self.assertEqual(followup["action_result"], "superseded")
+            reply = connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (result.reply_decision_id,),
+            ).fetchone()
+            self.assertEqual(reply["action_result"], "performed")
+            outbound = connection.execute(
+                """SELECT content, classification FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound' ORDER BY id""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual(
+                [(row["content"], row["classification"]) for row in outbound],
+                [(auto_text, "new_outbound_verified"), (self.text, "new_outbound_verified")],
+            )
+
+    def test_reply_without_pending_followup_still_sends_and_audits(self):
+        """旧待办已 superseded 且无 pending 时，会话级手动回复仍发送并记录审计。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, followup_id = self._database(
+                directory, "op-no-pending",
+            )
+            stack.callback(connection.close)
+            self.assertTrue(records.mark_followup_superseded(
+                context, followup_id, reason="newer_inbound_replied",
+            ))
+            request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-no-pending", text=self.text,
+                job="合成职位",
+            )
+            base = [self._message("in-old", MessageDirection.INBOUND, "合成问题")]
+            after_send = base + [self._message("out-manual", MessageDirection.OUTBOUND, self.text)]
+            actions = self._real_verify_actions([
+                self._view(base), self._view(base), self._view(after_send),
+            ])
+            calls: list[dict] = []
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual((result.answered_count, result.superseded_count), (0, 0))
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0]["callback"])
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
+            states = {
+                int(row[0]): str(row[1]) for row in connection.execute(
+                    "SELECT id, action_result FROM workflow_decisions WHERE decision_type = 'hr_followup'"
+                )
+            }
+            self.assertEqual(states, {followup_id: "superseded"})
+            reply = connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (result.reply_decision_id,),
+            ).fetchone()
+            self.assertEqual(reply["action_result"], "performed")
+            manual = connection.execute(
+                """SELECT message_key, content, classification FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual(len(manual), 1)
+            self.assertEqual(
+                (manual[0]["content"], manual[0]["classification"]),
+                (self.text, "new_outbound_verified"),
+            )
+
+    def test_unrecorded_external_reply_still_blocks_and_preserves_state(self):
+        """真正未记录的会话外人工出站仍触发 answered_external，不发送不覆盖。"""
+
+        auto_text = "合成的自动回复"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, followup_id = self._database(
+                directory, "op-external",
+            )
+            stack.callback(connection.close)
+            self._add_inbound(
+                connection, context, "synthetic-in-new-1", "合成新问题一",
+                "2026-12-20T10:05:00+08:00", followup=False,
+            )
+            self._add_inbound(
+                connection, context, "synthetic-in-new-2", "合成新问题二",
+                "2026-12-20T10:06:00+08:00", followup=False,
+            )
+            self._record_auto_outbound(connection, content=auto_text)
+            view_messages = [
+                self._message("in-old", MessageDirection.INBOUND, "合成问题"),
+                self._message("in-new-1", MessageDirection.INBOUND, "合成新问题一"),
+                self._message("in-new-2", MessageDirection.INBOUND, "合成新问题二"),
+                self._message("out-auto", MessageDirection.OUTBOUND, auto_text),
+                self._message("out-external", MessageDirection.OUTBOUND, "合成的外部人工回复"),
+            ]
+            actions = self._real_verify_actions([self._view(view_messages)])
+            calls: list[dict] = []
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "not_performed")
+            self.assertEqual(result.reason_code, "answered_external")
+            self.assertEqual(result.reply_decision_id, None)
+            self.assertEqual((result.answered_count, result.superseded_count), (0, 1))
+            self.assertEqual(calls, [])
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
+            followup = connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+            ).fetchone()
+            self.assertEqual(followup["action_result"], "superseded")
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'hr_followup_reply'"
+            ).fetchone()[0], 0)
+            outbound = connection.execute(
+                """SELECT content FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual([row["content"] for row in outbound], [auto_text])
 
 
 if __name__ == "__main__":
