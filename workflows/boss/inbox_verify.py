@@ -10,7 +10,7 @@ from typing import Literal, cast
 from actions.boss import BossActions
 from actions.boss.messages import (
     ConversationRef, ConversationSummary, ConversationView, Message, MessageDirection,
-    matches_conversation_ref,
+    chat_input_draft_sha256, matches_conversation_ref,
 )
 from actions.boss.types import BossActionError, ConversationLocation, ListPage, PageKind
 from workflows.boss.unread_capture import (
@@ -89,6 +89,7 @@ class InboxVerifyResult:
     budget_exhausted: bool
     filter_restore: Literal["restored", "failed", "not_needed"]
     evidence_ref: str | None
+    input_draft_sha256: str | None = None
 
 
 # 真机 XML 从不携带 at_bottom 类尾部标记，故尾部可见须用下滚签名不变的行为证据补足。
@@ -244,6 +245,7 @@ def _result(
     exhausted: bool = False,
     restore: str = "not_needed",
     evidence: str | None = None,
+    draft_sha256: str | None = None,
 ) -> InboxVerifyResult:
     """按 T0 合同组装结果，避免将设备动作结果改写为业务记录状态。"""
 
@@ -254,7 +256,7 @@ def _result(
         unmatched_outbound_texts=list(outbound_texts or ()), read_scope=scope,
         scan_complete=complete, budget_exhausted=exhausted,
         filter_restore=cast(Literal["restored", "failed", "not_needed"], restore),
-        evidence_ref=evidence,
+        evidence_ref=evidence, input_draft_sha256=draft_sha256,
     )
 
 
@@ -347,6 +349,7 @@ def _verify_chat(
             return _result(request, "blocked", located.status, restore=restore)
         return _result(request, "blocked", "unsupported_page", restore=restore)
     view = actions.read_conversation(timeout_s=_remaining(deadline), expected_ref=ref)
+    draft_sha256 = chat_input_draft_sha256(view.ui_xml)
     tail_proved = view.latest_tail_visible is True
     if not tail_proved:
         # 真机 XML 无尾部标记：以下滚签名不变补足尾部证据，再以沉降视图核对最新上下文。
@@ -359,12 +362,15 @@ def _verify_chat(
                     history_start=view.history_start_visible,
                 ),
                 scope=view.read_scope, restore=restore, evidence=view.context_ref,
+                draft_sha256=draft_sha256,
             )
         view = settled
+        draft_sha256 = chat_input_draft_sha256(view.ui_xml) or draft_sha256
     if not _business_signature(view.messages):
         return _result(
             request, "unverified", "target_message_unavailable", latest=None,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
+            draft_sha256=draft_sha256,
         )
     latest = _target_message_key(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
@@ -395,6 +401,7 @@ def _verify_chat(
             return _result(
                 request, "unverified", "outbound_identity_unavailable", latest=latest,
                 scope=view.read_scope, restore=restore, evidence=view.context_ref,
+                draft_sha256=draft_sha256,
             )
         if pending_outgoing_text is not None and message.content.strip() == pending_outgoing_text.strip():
             continue
@@ -406,10 +413,11 @@ def _verify_chat(
             request, "verified", "answered_external", latest=latest, outbound=unmatched,
             outbound_texts=unmatched_texts,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
+            draft_sha256=draft_sha256,
         )
     return _result(
         request, "verified", None, latest=latest, scope=view.read_scope,
-        restore=restore, evidence=view.context_ref,
+        restore=restore, evidence=view.context_ref, draft_sha256=draft_sha256,
     )
 
 
@@ -664,6 +672,7 @@ def run_inbox_verify(
                     scope=result.read_scope, complete=result.scan_complete or list_scan_complete,
                     exhausted=result.budget_exhausted, restore="failed",
                     evidence=result.evidence_ref,
+                    draft_sha256=result.input_draft_sha256,
                 )
         return _result(
             request, result.status, result.reason_code,
@@ -673,6 +682,7 @@ def run_inbox_verify(
             scope=result.read_scope, complete=result.scan_complete or list_scan_complete,
             exhausted=result.budget_exhausted, restore=restore_state,
             evidence=result.evidence_ref,
+            draft_sha256=result.input_draft_sha256,
         )
     except BossActionError as error:
         restore_state = "not_needed"

@@ -6816,6 +6816,70 @@ class KnownAutoDraftTests(unittest.TestCase):
         self.assertNotIn(sent_reply, records.known_auto_draft_hashes(
             connection, self.CONVERSATION_KEY))
 
+    def test_lists_confirmed_not_sent_inbox_draft_only_after_explicit_convergence(self):
+        """unknown 回复草稿不自动可替换；显式确认未发出后才列出，后续成功回复再排除。"""
+
+        connection = self._db()
+        reply_text = "合成的 Inbox 旧回复"
+        reply_hash = sha256(reply_text.encode("utf-8")).hexdigest()
+        residual_hash = sha256("合成的手机残留草稿".encode("utf-8")).hexdigest()
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                contact_name="合成联系人", company="合成公司"))
+            insert_model(connection, HRMessage(
+                message_key="m-inbox", conversation_key=self.CONVERSATION_KEY,
+                platform="boss", direction="inbound", message_type="text",
+                content="合成入站", classification="unread_hr_evidence_v1",
+                observed_at=self.NOW))
+        ctx = RunContext(connection=connection, operation_id="op-unread", max_seconds=600)
+        followup_id, created = records.save_hr_followup(ctx, "m-inbox", {
+            "message_key": "m-inbox", "original_question": "合成入站",
+            "evidence": [{"message_key": "m-inbox"}], "intent": "uncertain",
+            "sub_intents": [], "reason_codes": ["other_review_required"],
+            "missing_fact_keys": [], "suggested_reply": reply_text,
+        })
+        self.assertTrue(created)
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            ctx, "m-inbox", followup_id, reply_sha256=reply_hash,
+        )
+        self.assertTrue(reserved)
+        self.assertTrue(records.record_hr_followup_reply_result(ctx, decision_id, "unknown"))
+        self.assertEqual(
+            records.known_auto_draft_hashes(connection, self.CONVERSATION_KEY), (),
+        )
+        self.assertTrue(records.confirm_hr_followup_reply_not_sent(
+            ctx, decision_id, conversation_key=self.CONVERSATION_KEY,
+            verification={
+                "status": "verified", "reason_code": None,
+                "observed_at": "2026-12-17T10:01:00+08:00",
+                "evidence_ref": "synthetic-evidence", "scan_complete": True,
+                "budget_exhausted": False, "unmatched_outbound_message_keys": [],
+            },
+            confirmed_not_sent=True,
+            residual_draft_sha256=residual_hash,
+        ))
+        self.assertEqual(
+            records.known_auto_draft_hashes(connection, self.CONVERSATION_KEY),
+            tuple(sorted({reply_hash, residual_hash})),
+        )
+        retry_id, created = records.reserve_hr_followup_reply(
+            ctx, "m-inbox", followup_id, reply_sha256=reply_hash,
+        )
+        self.assertTrue(created)
+        self.assertTrue(records.record_hr_followup_reply_result(
+            ctx, retry_id, "sent",
+            evidence=records.VerifiedOutbound(
+                message_key="synthetic-out", conversation_key=self.CONVERSATION_KEY,
+                platform="boss", direction="outbound", message_type="text",
+                content=reply_text, observed_at="2026-12-17T10:02:00+08:00",
+                classification="new_outbound_verified",
+            ),
+        ))
+        self.assertEqual(
+            records.known_auto_draft_hashes(connection, self.CONVERSATION_KEY), (),
+        )
+
 
 class NewJobBudgetReserveTests(unittest.TestCase):
     """验证新职位批次在剩余预算不足以完成完整链路时，于外部副作用前干净收尾。"""
@@ -7567,6 +7631,16 @@ class InboxReplyRecordTests(unittest.TestCase):
                 verification=self._not_sent_verification(), confirmed_not_sent=True,
             )
         self.assertEqual(mismatch.exception.reason, "hr_followup_reply_target_mismatch")
+        with self.assertRaises(records.RecordError) as bad_draft:
+            records.confirm_hr_followup_reply_not_sent(
+                reconcile, decision_id, conversation_key=key,
+                verification=self._not_sent_verification(), confirmed_not_sent=True,
+                residual_draft_sha256="not-a-sha256",
+            )
+        self.assertEqual(
+            bad_draft.exception.reason,
+            "hr_followup_reply_confirmation_evidence_invalid",
+        )
 
         from database.models import HRMessage
         from database.queries import boss_conversation_key

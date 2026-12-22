@@ -836,6 +836,18 @@ class BossMessagesTests(unittest.TestCase):
             call[0] in {"tap", "input_text", "prepare_text_input"} for call in device.calls
         ))
 
+    def test_chat_input_draft_sha256_ignores_empty_and_invalid_xml(self) -> None:
+        """残留草稿识别只返回唯一非空输入框哈希，不返回空输入或损坏 XML 的哈希。"""
+
+        self.assertEqual(
+            messages.chat_input_draft_sha256(_send_chat_xml(input_text="合成草稿")),
+            sha256("合成草稿".encode("utf-8")).hexdigest(),
+        )
+        self.assertIsNone(messages.chat_input_draft_sha256(_send_chat_xml()))
+        self.assertIsNone(messages.chat_input_draft_sha256("<hierarchy/>"))
+        self.assertIsNone(messages.chat_input_draft_sha256("<"))
+        self.assertIsNone(messages.chat_input_draft_sha256(None))
+
     def test_send_text_verify_identity_false_sends_by_context_only(self) -> None:
         """未读回复不按列表身份拦截：联系人/公司/职位全不同仍发送成功。"""
 
