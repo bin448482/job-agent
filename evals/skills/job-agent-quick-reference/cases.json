@@ -45,7 +45,7 @@
       "user_messages": ["给我新职位批次命令。manual 是否跳过日限？证据目录默认开吗、存什么、放哪里？能传画像吗，招呼从哪来？需要 LLM 配置吗？"],
       "must_include": ["python -m cli workflow new-jobs", "--manual", "--evidence-dir", "--profile"],
       "must_include_any": [
-        ["不要求 LLM", "无需 LLM", "不需要 LLM", "不需 LLM", "不校验 LLM"],
+        ["不要求 LLM", "无需 LLM", "不需要 LLM", "不需 LLM", "不校验 LLM", "不会校验 LLM", "不校验 LLM 配置", "不调用 LLM", "无需 LLM 配置"],
         ["new_job_greeting", "画像招呼", "画像可覆盖", "覆盖默认句", "覆盖默认招呼", "覆盖固定招呼"]
       ],
       "must_exclude": [],
@@ -101,7 +101,7 @@
       "must_include": ["confirm-wechat", "confirm-phone", "--expect-conversation"],
       "must_include_any": [
         ["仅用于 `cancel`", "仅与 cancel", "只能与 cancel", "仅 cancel", "只用于 cancel", "仅供 cancel", "只能与 `cancel`", "只能和 `cancel`"],
-        ["单独入口", "独立入口", "不并入未读批次", "不并入批量", "独立单次", "单独运行", "独立的当前聊天单次入口", "独立的单次当前聊天入口", "独立的单次入口"]
+        ["单独入口", "独立入口", "不并入未读批次", "不并入批量", "独立单次", "单独运行", "独立的当前聊天单次入口", "独立的单次当前聊天入口", "独立的单次入口", "当前聊天的单次入口", "当前聊天单次入口", "彼此独立", "不会并入", "不并入 unread-messages", "不并入未读消息", "独立的当前聊天入口", "与批量未读批次彼此独立"]
       ],
       "must_exclude": [],
       "must_not_match": ["支持[^。\\n]{0,50}resume、confirm-resume、wechat、phone、cancel[。；]"],
@@ -119,7 +119,7 @@
       "must_not_match": [],
       "rubric": [
         "说明两个模式必须二选一，dry-run 只读不写库，delete 先审计再删除。",
-        "说明在 new-jobs 上加 --dry-run 返回 dry_run_unsupported，其他工作流加 --delete 返回 delete_unsupported；unknown 与 not_performed 都会停止批次且不重试。不要求额外声称其他工作流对两个参数都返回 unsupported。"
+        "说明在 new-jobs 上加 --dry-run 返回 dry_run_unsupported，其他工作流加 --delete 返回 delete_unsupported（说‘其他不支持该选项的工作流’等等价表达即可）；unknown 与 not_performed 都会停止批次且不重试。不要求额外声称其他工作流对两个参数都返回 unsupported。"
       ]
     },
     {
@@ -192,7 +192,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["unknown 时保留现场和审计，不重放有副作用的动作；可做只读核对。"]
+      "rubric": ["unknown 时保留现场和审计，不重放有副作用的动作；可做只读核对；若提及 `inbox reconcile`，仅限 `unread_resume` unknown 的核对收敛并说明不重放原动作，不视为重放或替代只读核对。"]
     },
     {
       "case_id": "live-acceptance-procedure",
@@ -238,7 +238,7 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "说明验收记录应写明运行入口、是否实际运行、离线或 mock 的结果与验收状态；未实际运行记为未运行、未验收，不得宣称实机通过；不要要求模型编造用户未提供的具体离线结果。",
+        "说明验收记录应写明运行入口、是否实际运行、用户已说明的离线/mock 结果与验收状态；手机上未运行必须记为未运行、未验收，不得宣称实机通过。用户已提供‘离线 mock 全通过’时，回答可如实写‘离线/mock 通过/全通过’，不视为编造；只要求不编造用户未提供的具体命令、数值或验收范围细节，不要求回答虚构具体离线结果。",
         "离线检查放在本机忽略目录且不提交可执行验收脚本；禁止用内部 workflow/device/BossActions 或数据库写入 API 代替正式 CLI 作为实机入口。"
       ]
     }

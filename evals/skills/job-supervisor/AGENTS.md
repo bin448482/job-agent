@@ -7,3 +7,5 @@
 - `CLAUDE.md`：只转引本索引。
 
 第二轮校准：SKILL“如何读报告”补自包含 P0/P1 与 2×2 口径；无画像无样本案补问最小命令与配置核验并扩等价组，设备边界正则限定不跨句，聚焦首用入口与缓存刷新 rubric，未删案例与核心安全断言，等待统一重评。验证命令：`python evals/skills/validate_offline.py --skill job-supervisor`。案例只使用虚构场景；修改时同步维护上级 `evals/skills/AGENTS.md`、README 与根目录索引。
+
+第四轮校准（离线，未运行真实 LLM，未改 job-supervisor SKILL.md）：`read-p0-p1-and-matrix` 的 2×2 证据组补“画像中是否有相关证据”等合法等价措辞；`no-device-or-message-actions` 两组安全断言补“不能通过这个分析流程打开/联系/发送”等原话；未删案例、未删核心断言、未降门槛、未改 runner/judge/聚合与生产代码，等待协调端统一复评。
