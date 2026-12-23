@@ -23,6 +23,7 @@ from database.queries import list_inbox_items
 from workflows.auto_scheduler import (
     SchedulerState, plan_next, state_dict, state_from_records,
 )
+from workflows.records import UNREAD_TOP_ENTRY_ACTION_TYPES
 from workflows.auto_supervisor import (
     ExecutionRequest,
     ExecutionResult,
@@ -407,19 +408,23 @@ def _write_journal(settings, payload: dict) -> bool:
         return False
 
 
-def _has_unread_resume_reconcile(db_path: Path) -> bool:
-    """只读判断是否存在可自动核对的 unread_resume unknown 待办。"""
+def _has_reconcile_targets(db_path: Path) -> bool:
+    """只读判断是否存在可由 `inbox reconcile` 收敛的顶部入口 unknown 待办。"""
 
     conn = _readonly_conn(db_path)
     try:
         conn.row_factory = sqlite3.Row
         return any(
             row.get("status") == "reconcile"
-            and row.get("unknown_action_type") == "unread_resume"
+            and row.get("unknown_action_type") in UNREAD_TOP_ENTRY_ACTION_TYPES
             for row in list_inbox_items(conn)
         )
     finally:
         conn.close()
+
+
+# 保留旧名字兼容本机调用/测试；覆盖范围已扩展到全部顶部入口 unknown。
+_has_unread_resume_reconcile = _has_reconcile_targets
 
 
 def _run_command(args: argparse.Namespace) -> int:

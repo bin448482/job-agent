@@ -176,7 +176,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | `python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM` | 按已保存目标处理单个会话。 | `--conversation` 必填；只定位当前目标，不扫列表、不补读历史；发送 unknown 不重放；未实机验收。 |
 | `python -m cli workflow chat-shortcut --serial SERIAL --action ACTION [--expect-conversation KEY]` | 操作当前聊天的简历、联系方式入口或关闭预览；`ACTION` 为 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone` 或 `cancel`。 | 设备操作；`--expect-conversation` 用于关闭预览后的会话核对。 |
 | `python -m cli inbox list --needs-review --format json` / `python -m cli inbox show ITEM --format json` | 查看本地 Inbox 清单或正文。 | 显示上次同步结果，不代表手机实时未读；只有 show 向 stdout 输出聊天正文。 |
-| `python -m cli inbox reconcile --all --serial SERIAL` | 只读核对并收敛未读恢复的旧 unknown。 | 不发送、不删除；单目标取证有 90 秒上限。 |
+| `python -m cli inbox reconcile --all --serial SERIAL` | 只读核对并收敛顶部入口 unknown（resume/wechat/phone）与对应 discovery/followup/graph_action。 | 不发送、不删除；单目标取证有 90 秒上限，证据不足保持 pending。 |
 | `python -m cli inbox supplement [--item ITEM] [--format text|json]` / `python -m cli inbox supplement --item ITEM --answers-file data/inbox/answers.json` | 导出待补充问题，或回写已确认答案。 | 纯本地操作；不发送消息、不结清待办；答案未确认时保持 `needs_human`。 |
 | `python -m cli inbox dismiss ITEM --reason "无需继续处理"` | 关闭指定待办。 | 只处理指定 item；也支持 `--followup-id N` 指定单个 pending 主键。 |
 | `python -m cli inbox verify ITEM --serial SERIAL` / `python -m cli inbox verify --all --serial SERIAL` | 在设备上核对 Inbox 待办。 | 证据不足时保持 pending；受同机设备锁约束。 |

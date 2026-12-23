@@ -71,8 +71,8 @@ def closed_operation_threads(
     """返回业务库中已写终态的 operation id，用作检查点线程回收范围。
 
     ``keep_days`` 为 0 时回收全部已关闭 operation；大于 0 时只回收
-    ``ended_at`` 早于该天数的记录。开放 operation（``final_status`` 为空）
-    永远不返回，供暂停恢复继续使用。
+    ``ended_at`` 早于该天数的记录。开放或暂停（``final_status`` 为空或
+    ``paused``）的 operation 及其检查点永远保留，供暂停恢复继续使用。
     """
 
     if type(keep_days) is not int or keep_days < 0:
@@ -84,7 +84,7 @@ def closed_operation_threads(
     try:
         rows = connection.execute(
             "SELECT operation_id, ended_at FROM operation_records"
-            " WHERE final_status IS NOT NULL"
+            " WHERE final_status IS NOT NULL AND final_status != 'paused'"
         ).fetchall()
     finally:
         connection.close()

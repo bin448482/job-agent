@@ -17,7 +17,7 @@
 
 ### 工作流审计域
 
-- `operation_records`：一次工作流运行的标识、工作流类型、开始/结束时间、动作/决定计数、终态、原因和 `run_detail`。
+- `operation_records`：一次工作流运行的标识、工作流类型、开始/结束时间、动作/决定计数、终态、原因和 `run_detail`。未读暂停也会写 `final_status=paused` 与结束时间/原因供审计，并仍可被下一次根运行复用；仅已完成且非暂停的 operation 检查点线程进入回收范围。
 - `workflow_decisions`：运行决定的类型、动态主体（`subject_type`/`subject_key`）、决定值、授权状态、`authorization_source`、动作结果和时间。主体类型为 `conversation`、`job`、`message`、`capture` 或 `operation`；动态主体不是数据库外键，JSON 文本也由应用层解释。
 
 ## 索引、视图和外部数据

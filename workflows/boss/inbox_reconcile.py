@@ -28,9 +28,10 @@ class InboxReconcileTarget:
     item_id: str
     conversation_key: str
     followup_id: int
-    discovery_id: int
+    discovery_id: int | None
     graph_action_id: int
     ref: ConversationRef
+    action_type: str = "unread_resume"
 
 
 @dataclass(frozen=True)
@@ -52,18 +53,38 @@ class InboxReconcileCapture:
     result: InboxReconcileResult | None = None
 
 
+def action_entry_kind(action_type: str) -> str | None:
+    """把顶部入口动作类型映射到顶部标签语义（resume/wechat/phone）。"""
+
+    if action_type == "unread_resume":
+        return "resume"
+    if action_type in {"unread_wechat_entry", "unread_wechat_confirm"}:
+        return "wechat"
+    if action_type in {"unread_phone_entry", "unread_phone_confirm"}:
+        return "phone"
+    return None
+
+
+def entry_state_from_xml(xml: str, action_type: str = "unread_resume") -> str:
+    """按顶部标签和明确简历系统行判断指定动作 performed/not_performed/unknown。"""
+
+    kind = action_entry_kind(action_type)
+    if kind is None:
+        return "unknown"
+    if kind == "resume" and shortcuts.resume_already_sent(xml):
+        return "performed"
+    label = shortcuts.classify_top_entry_labels(xml).get(kind, "unknown")
+    if label in {"requested", "done"}:
+        return "performed"
+    if label == "executable":
+        return "not_performed"
+    return "unknown"
+
+
 def resume_state_from_xml(xml: str) -> str:
     """按顶部标签和明确系统行判断 resume 是否已发送/请求中/仍可执行。"""
 
-    labels = shortcuts.classify_top_entry_labels(xml)
-    if shortcuts.resume_already_sent(xml):
-        return "performed"
-    state = labels.get("resume", "unknown")
-    if state in {"done", "requested"}:
-        return "performed"
-    if state == "executable":
-        return "not_performed"
-    return "unknown"
+    return entry_state_from_xml(xml, "unread_resume")
 
 
 def _blocked(reason: str, *, resume_state: str = "unknown") -> InboxReconcileResult:
@@ -113,10 +134,19 @@ def capture_inbox_reconcile(
     try:
         page = actions.inspect_page(timeout_s=_remaining(deadline))
         if page.kind == PageKind.CHAT:
-            xml = _read_chat_xml(actions, target.ref, deadline=deadline)
-            if xml is None:
-                return InboxReconcileCapture(target, result=_blocked("chat_identity_unconfirmed"))
-            return InboxReconcileCapture(target, xml=xml)
+            try:
+                xml = _read_chat_xml(actions, target.ref, deadline=deadline)
+            except BossActionError as error:
+                if error.reason not in {"identity_mismatch", "identity_unavailable"}:
+                    raise
+                # 当前在其它会话聊天页：只读回列表后按保存身份重新定位，不直接 blocked。
+                page = actions.open_messages(timeout_s=_remaining(deadline))
+                if page.kind != PageKind.MESSAGES:
+                    return InboxReconcileCapture(target, result=_blocked("unsupported_page"))
+            else:
+                if xml is None:
+                    return InboxReconcileCapture(target, result=_blocked("chat_identity_unconfirmed"))
+                return InboxReconcileCapture(target, xml=xml)
         if page.kind != PageKind.MESSAGES:
             page = actions.open_messages(timeout_s=_remaining(deadline))
             if page.kind != PageKind.MESSAGES:
@@ -151,14 +181,14 @@ def capture_inbox_reconcile(
     finally:
         try:
             actions.return_to("messages", timeout_s=_remaining(deadline))
-        except BossActionError:
+        except Exception:  # noqa: BLE001 - 清理调用失败不覆盖已取得或已判定的核对结果
             pass
         if filter_changed:
             try:
                 actions.restore_conversation_filter(
                     original_active=True, timeout_s=_remaining(deadline),
                 )
-            except BossActionError:
+            except Exception:  # noqa: BLE001 - 同上，保留原核对/阻塞结果
                 pass
 
 
@@ -171,13 +201,19 @@ def judge_inbox_reconcile_capture(capture: InboxReconcileCapture) -> InboxReconc
         return capture.result
     if not isinstance(capture.xml, str):
         return _blocked("chat_unconfirmed")
-    state = resume_state_from_xml(capture.xml)
+    action_type = capture.target.action_type
+    state = entry_state_from_xml(capture.xml, action_type)
+    unknown_reason = (
+        "resume_state_unknown"
+        if action_type == "unread_resume" else "entry_state_unknown"
+    )
     return InboxReconcileResult(
         "performed" if state == "performed"
         else "not_performed" if state == "not_performed" else "unknown",
-        None if state != "unknown" else "resume_state_unknown",
+        None if state != "unknown" else unknown_reason,
         state,
-        {"source": "inbox_reconcile", "resume_state": state},
+        {"source": "inbox_reconcile", "resume_state": state,
+         "action_type": action_type, "entry_state": state},
     )
 
 
@@ -254,7 +290,7 @@ def run_inbox_reconcile_batch(
 def find_reconcile_target(
     conn, item: dict,
 ) -> InboxReconcileTarget | None:
-    """从 Inbox item 找到对应 unknown discovery 和 unread_resume graph_action。"""
+    """从 Inbox item 找到对应未知 discovery 与顶部入口 graph_action。"""
 
     conversation_key = item.get("conversation_key")
     followup_id = item.get("followup_id")
@@ -262,7 +298,43 @@ def find_reconcile_target(
         return None
     if type(followup_id) is not int or followup_id <= 0:
         return None
-    discovery = None
+    action_type = item.get("unknown_action_type")
+    if not isinstance(action_type, str) or not action_type:
+        followup = conn.execute(
+            "SELECT decision_value FROM workflow_decisions WHERE id = ?"
+            " AND decision_type = 'hr_followup' AND subject_type = 'message'",
+            (followup_id,),
+        ).fetchone()
+        if followup is not None:
+            try:
+                action_type = json.loads(followup["decision_value"]).get("unknown_action_type")
+            except (TypeError, ValueError, AttributeError):
+                action_type = None
+    if action_type not in records.UNREAD_TOP_ENTRY_ACTION_TYPES:
+        return None
+
+    graph = None
+    for row in conn.execute(
+        """SELECT id, operation_id, decision_value FROM workflow_decisions
+           WHERE decision_type = 'graph_action' AND subject_type = 'conversation'
+             AND subject_key = ? AND action_result = 'unknown'
+           ORDER BY id DESC""",
+        (conversation_key,),
+    ):
+        try:
+            payload = json.loads(row["decision_value"])
+        except (TypeError, ValueError):
+            continue
+        if (isinstance(payload, dict) and payload.get("action_type") == action_type
+                and payload.get("state") == "unknown"):
+            graph = row
+            break
+    if graph is None:
+        return None
+
+    discovery_id = None
+    discovery_ref = None
+    fallback = None
     for row in records.unresolved_unread_discoveries(conn):
         if row["action_result"] != "unknown":
             continue
@@ -275,35 +347,37 @@ def find_reconcile_target(
         observation = payload.get("observation") or {}
         if not isinstance(observation.get("ref"), dict):
             continue
-        discovery = (int(row["decision_id"]), observation["ref"])
-        break
-    if discovery is None:
+        candidate = (int(row["decision_id"]), observation["ref"])
+        if fallback is None:
+            fallback = candidate
+        if row["operation_id"] == graph["operation_id"]:
+            discovery_id, discovery_ref = candidate
+            break
+    if discovery_id is None and fallback is not None:
+        discovery_id, discovery_ref = fallback
+    if discovery_id is not None and not isinstance(discovery_ref, dict):
         return None
-    graph = conn.execute(
-        """SELECT id, decision_value FROM workflow_decisions
-           WHERE decision_type = 'graph_action' AND subject_key = ?
-             AND action_result = 'unknown' ORDER BY id DESC LIMIT 1""",
-        (conversation_key,),
-    ).fetchone()
-    if graph is None:
-        return None
+    ref_source = discovery_ref
+    if ref_source is None:
+        # 只有 graph_action/unknown followup 而无 discovery 时，仍用已存身份只读核对。
+        ref_source = {
+            "company": item.get("company"), "contact": item.get("contact_name"),
+            "job": item.get("position"), "identity_ambiguous": False,
+        }
+        if not ref_source["company"] and not ref_source["job"]:
+            return None
     try:
-        payload = json.loads(graph["decision_value"])
-    except (TypeError, ValueError):
-        return None
-    if payload.get("action_type") != "unread_resume":
-        return None
-    try:
-        ref = ConversationRef.from_payload(discovery[1])
+        ref = ConversationRef.from_payload(ref_source)
     except (TypeError, ValueError):
         return None
     return InboxReconcileTarget(
         item_id=str(item.get("item_id") or ""),
         conversation_key=conversation_key,
         followup_id=followup_id,
-        discovery_id=discovery[0],
+        discovery_id=discovery_id,
         graph_action_id=int(graph["id"]),
         ref=ref,
+        action_type=action_type,
     )
 
 
@@ -317,16 +391,29 @@ def apply_inbox_reconcile(
     if result.status not in {"performed", "not_performed", "superseded"}:
         return False
     evidence = dict(result.evidence)
-    records.reconcile_unknown_unread_resume(
-        ctx,
-        discovery_id=target.discovery_id,
-        graph_action_id=target.graph_action_id,
-        followup_id=target.followup_id,
-        subject_key=target.conversation_key,
-        result=result.status,
-        evidence=evidence,
-        note=f"reconciled_resume_{result.status}",
-    )
+    if target.action_type == "unread_resume" and target.discovery_id is not None:
+        records.reconcile_unknown_unread_resume(
+            ctx,
+            discovery_id=target.discovery_id,
+            graph_action_id=target.graph_action_id,
+            followup_id=target.followup_id,
+            subject_key=target.conversation_key,
+            result=result.status,
+            evidence=evidence,
+            note=f"reconciled_resume_{result.status}",
+        )
+    else:
+        records.reconcile_unknown_unread_action(
+            ctx,
+            discovery_id=target.discovery_id,
+            graph_action_id=target.graph_action_id,
+            followup_id=target.followup_id,
+            subject_key=target.conversation_key,
+            action_type=target.action_type,
+            result=result.status,
+            evidence=evidence,
+            note=f"reconciled_{target.action_type}_{result.status}",
+        )
     return True
 
 
@@ -335,6 +422,8 @@ __all__ = [
     "InboxReconcileResult",
     "InboxReconcileCapture",
     "resume_state_from_xml",
+    "action_entry_kind",
+    "entry_state_from_xml",
     "capture_inbox_reconcile",
     "judge_inbox_reconcile_capture",
     "run_inbox_reconcile",

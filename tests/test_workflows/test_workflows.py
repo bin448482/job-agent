@@ -7685,5 +7685,204 @@ class InboxReplyRecordTests(unittest.TestCase):
         ).fetchone()["action_result"], "performed")
 
 
+class UnknownActionReconcileAndOperationFinalizeTests(unittest.TestCase):
+    """覆盖顶部入口 unknown 只读收敛、admission 解除与暂停/失败终态审计。"""
+
+    conversation_key = "boss:contact:synthetic-unknown-action"
+    message_key = "boss:unread:synthetic-unknown-action"
+    observation_key = "boss:observation:synthetic-unknown-action"
+
+    def _seed(self, connection) -> tuple[int, int, int]:
+        """建立旧 unread_hr operation 及 unknown discovery/graph_action/followup。"""
+
+        now = "2026-12-20T09:00:00+08:00"
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-unknown-old", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at=now,
+            ))
+        discovery_payload = {
+            "version": 1, "state": "unknown", "platform": "boss",
+            "conversation_key": self.conversation_key,
+            "observation": {"ref": {
+                "company": "合成公司", "contact": "合成联系人",
+                "job": "合成职位", "identity_ambiguous": False,
+            }},
+            "capture_complete": False,
+        }
+        graph_payload = {
+            "version": 1, "state": "unknown", "action_type": "unread_wechat_entry",
+            "transitions": [], "reconcile_attempts": 0,
+        }
+        followup_payload = {
+            "version": 1, "state": "pending", "conversation_key": self.conversation_key,
+            "message_key": self.message_key, "reason_codes": ["unknown_action"],
+            "unknown_action_type": "unread_wechat_entry",
+        }
+        with transaction(connection):
+            discovery_id = insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-unknown-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="unread_discovery", subject_type="capture",
+                subject_key=self.observation_key,
+                decision_value=json.dumps(discovery_payload, ensure_ascii=False),
+                authorized=True, authorization_source="none", action_taken=1,
+                action_result="unknown", created_at=now, updated_at=now,
+            ))
+            graph_id = insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-unknown-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="graph_action", subject_type="conversation",
+                subject_key=self.conversation_key,
+                decision_value=json.dumps(graph_payload, ensure_ascii=False),
+                authorized=False, authorization_source="none", action_taken=1,
+                action_result="unknown", created_at=now, updated_at=now,
+            ))
+            followup_id = insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-unknown-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="hr_followup", subject_type="message",
+                subject_key=self.message_key,
+                decision_value=json.dumps(followup_payload, ensure_ascii=False),
+                authorized=False, authorization_source="none", action_taken=0,
+                action_result="pending", created_at=now, updated_at=now,
+            ))
+        return int(discovery_id), int(graph_id), int(followup_id)
+
+    def _runtime(self, connection):
+        """构造只含 admission/finalize 所需字段的合成运行时。"""
+
+        ctx = RunContext(connection=connection, operation_id="op-new-verify", max_seconds=60)
+        return SimpleNamespace(
+            ctx=ctx, counts=dict(unread_graph._base_counts()),
+            authorize_actions={"resume": True, "wechat": True, "phone": True},
+            checkpoint=SimpleNamespace(update=lambda *a, **k: None, resolve=lambda reason: None),
+            recovery={}, connection=connection,
+        )
+
+    def test_wechat_unknown_reconcile_updates_three_records_and_unblocks_admission(self):
+        """perform 证明后 graph_action/followup/discovery 原子收敛，admission 不再暂停。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        discovery_id, graph_id, followup_id = self._seed(connection)
+        runtime = self._runtime(connection)
+        blocked = unread_nodes_entry._UnreadEntryNodes(runtime).admission({})
+        self.assertEqual(blocked["status"], "paused")
+        self.assertEqual(blocked["reason"], "unresolved_discovery_requires_reconciliation")
+
+        records.reconcile_unknown_unread_action(
+            runtime.ctx, discovery_id=discovery_id, graph_action_id=graph_id,
+            followup_id=followup_id, subject_key=self.conversation_key,
+            action_type="unread_wechat_entry", result="performed",
+            evidence={"source": "inbox_reconcile", "entry_state": "performed"},
+            note="reconciled_unread_wechat_entry_performed",
+        )
+        graph = connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+            (graph_id,),
+        ).fetchone()
+        self.assertEqual(graph["action_result"], "performed")
+        graph_value = json.loads(graph["decision_value"])
+        self.assertEqual(graph_value["state"], "performed")
+        self.assertEqual(graph_value["transitions"][-1]["from"], "unknown")
+        followup = connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+            (followup_id,),
+        ).fetchone()
+        self.assertEqual(followup["action_result"], "answered")
+        self.assertEqual(json.loads(followup["decision_value"])["resolution"], "performed")
+        discovery = connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+            (discovery_id,),
+        ).fetchone()
+        self.assertEqual(discovery["action_result"], "performed")
+        self.assertEqual(
+            json.loads(discovery["decision_value"])["reconciled_from"], "unknown")
+        self.assertEqual(records.unresolved_unread_discoveries(connection), [])
+
+        admitted = unread_nodes_entry._UnreadEntryNodes(runtime).admission({})
+        self.assertEqual(admitted["stage"], "admitted")
+        self.assertIsNone(admitted["pause_reason"])
+
+    def test_paused_and_completed_finalize_write_operation_audit(self):
+        """暂停/完成路径均写入 ended_at/final_status/final_reason 与真实计数。"""
+
+        paused_connection = open_db(":memory:")
+        self.addCleanup(paused_connection.close)
+        self._seed(paused_connection)
+        paused_runtime = self._runtime(paused_connection)
+        paused_runtime.ctx.operation_id = "op-unknown-old"
+        paused = unread_nodes_exit._UnreadExitNodes(paused_runtime).finalize(
+            {"status": "paused", "reason": "unknown_page", "page_kind": "unknown"})
+        self.assertEqual(paused["status"], "paused")
+        row = paused_connection.execute(
+            "SELECT ended_at, final_status, final_reason, action_count,"
+            " decisions_count FROM operation_records WHERE operation_id = ?",
+            ("op-unknown-old",),
+        ).fetchone()
+        self.assertIsNotNone(row["ended_at"])
+        self.assertEqual(row["final_status"], "paused")
+        self.assertEqual(row["final_reason"], "unknown_page")
+        self.assertEqual(row["decisions_count"], 3)
+        self.assertEqual(row["action_count"], 2)
+
+        completed_connection = open_db(":memory:")
+        self.addCleanup(completed_connection.close)
+        with transaction(completed_connection):
+            insert_model(completed_connection, OperationRecord(
+                operation_id="op-completed", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-20T09:00:00+08:00",
+            ))
+        completed_runtime = self._runtime(completed_connection)
+        completed_runtime.ctx.operation_id = "op-completed"
+        completed = unread_nodes_exit._UnreadExitNodes(completed_runtime).finalize(
+            {"status": "completed", "reason": None, "page_kind": "messages"})
+        self.assertEqual(completed["status"], "completed")
+        row = completed_connection.execute(
+            "SELECT ended_at, final_status, final_reason FROM operation_records"
+            " WHERE operation_id = ?", ("op-completed",),
+        ).fetchone()
+        self.assertIsNotNone(row["ended_at"])
+        self.assertEqual(row["final_status"], "completed")
+        self.assertIsNone(row["final_reason"])
+
+    def test_failed_finalize_and_paused_operation_reuse(self):
+        """失败路径写 failed 终态；暂停 operation 仍可被下一次根运行复用。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        runtime = self._runtime(connection)
+        runtime.ctx.operation_id = "op-unknown-old"
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-unknown-old", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-20T09:00:00+08:00",
+            ))
+        unread_nodes_exit._UnreadExitNodes(runtime).finalize(
+            {"status": "failed", "reason": "synthetic_failure"})
+        row = connection.execute(
+            "SELECT ended_at, final_status, final_reason FROM operation_records"
+            " WHERE operation_id = ?", ("op-unknown-old",),
+        ).fetchone()
+        self.assertIsNotNone(row["ended_at"])
+        self.assertEqual(row["final_status"], "failed")
+        self.assertEqual(row["final_reason"], "synthetic_failure")
+
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-paused", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-20T10:00:00+08:00",
+                ended_at="2026-12-20T10:01:00+08:00",
+                final_status="paused", final_reason="unknown_page",
+            ))
+        root, created = records.ensure_root_operation(
+            connection, workflow_id=records.HR_WORKFLOW_ID, platform="boss",
+            operation_id="op-candidate",
+        )
+        self.assertFalse(created)
+        self.assertEqual(root, "op-paused")
+
+
 if __name__ == "__main__":
     unittest.main()

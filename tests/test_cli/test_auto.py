@@ -707,19 +707,24 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertEqual(result["counts"]["selected"], 2)
 
     def test_unknown_preflight_only_runs_for_unread_resume_reconcile(self) -> None:
-        """只有存在 unread_resume reconcile 待办时才触发自动只读收敛。"""
+        """顶部入口 reconcile 待办（含 unread_wechat_entry）都会触发自动只读收敛。"""
 
         conn = MagicMock()
         with patch("cli.commands.auto._readonly_conn", return_value=conn):
             with patch("cli.commands.auto.list_inbox_items", return_value=[
                 {"status": "needs_review", "unknown_action_type": "unread_resume"},
+                {"status": "reconcile", "unknown_action_type": "unread_reply_send"},
             ]):
                 self.assertFalse(_has_unread_resume_reconcile(Path("synthetic.sqlite3")))
             with patch("cli.commands.auto.list_inbox_items", return_value=[
                 {"status": "reconcile", "unknown_action_type": "unread_resume"},
             ]):
                 self.assertTrue(_has_unread_resume_reconcile(Path("synthetic.sqlite3")))
-        self.assertEqual(conn.close.call_count, 2)
+            with patch("cli.commands.auto.list_inbox_items", return_value=[
+                {"status": "reconcile", "unknown_action_type": "unread_wechat_entry"},
+            ]):
+                self.assertTrue(_has_unread_resume_reconcile(Path("synthetic.sqlite3")))
+        self.assertEqual(conn.close.call_count, 3)
 
     def test_auto_run_reconciles_unknowns_before_starting_supervisor(self) -> None:
         """auto run 先只读收敛 unknown，再启动 supervisor，并把摘要写入结果。"""

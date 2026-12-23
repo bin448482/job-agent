@@ -23,7 +23,7 @@ flowchart TD
 
 ## reconcile 并行说明（新增图，原流程图保留）
 
-`inbox reconcile --all` 只读核对并收敛 `unread_resume` 的 unknown；自动编排进入未读工作流前会先执行 `reconcile --all`。
+`inbox reconcile --all` 只读核对并收敛顶部入口动作（`unread_resume`、`unread_wechat_entry/confirm`、`unread_phone_entry/confirm`）的 unknown；自动编排进入未读工作流前会先执行 `reconcile --all`。`inbox verify` 也支持 `unknown_action` 待办只读核对：证明顶部 `requested/done`（简历另认明确已发送系统行）才原子收敛 graph_action、followup 与对应 unread_discovery，证据不足保持 pending 并记录 `action_not_proven`，会话不存在返回 `superseded`；只有真实 `hr_followup_reply`/回复发送未决预占才在设备前返回 `hr_followup_reply_unresolved`。
 
 ```mermaid
 flowchart TD
@@ -53,6 +53,7 @@ flowchart TD
 - 判定结果按输入顺序汇合，调用方再按该顺序逐条串行写回。
 - 单条判定异常会收敛为 `blocked`，不会阻止其它条目的判定。
 - `inbox verify --all` 是同一 serial 上逐会话串行核对；它不属于并行处理，与 reconcile 的 XML 并行判定阶段不同。
+- reconcile 判定按动作类型复用同一会话的 graph_action unknown：`executable` → `not_performed`，`requested/done` 或简历明确系统行 → `performed`，完整扫描后会话不存在 → `superseded`；同事务更新对应 pending followup 与 discovery，保留原 transition 审计，不点击顶部入口、不发送、不删除。
 
 `supplement` 只补充本地画像事实；它不会发送消息或自动关闭待办。
 
@@ -68,6 +69,8 @@ python -m cli inbox dismiss ITEM --reason "无需继续处理"
 `list` 显示清单；只有 `show` 会向 stdout 输出聊天正文。`verify` 在手机上只读核对，证据不足时待办保持 pending。`reply` 使用 UTF-8 文件原文和换行，命令本身即授权；每次调用发送一条原文，可对同一会话在无未决发送时连续多次调用。手动回复面向整个会话：不要求回复绑定某条特定入站消息或 pending 待办；同一轮连续多条 HR 入站视为同一段回复上下文，目标旧消息滚出当前视口、最新入站已变化或旧待办已关闭/已 superseded 都不阻止发送用户明确给出的文本。输入全文核验后、每次发送点击前都会再做一次只读 freshness 核对，精确输入和视觉救援路径都经过该检查；该发送前核对只读当前聊天一次（不导航、不滚动），避免改变输入后控件布局。会话身份/联系人/公司/预览不符、人工已在手机答复、未证明最新尾部、输入或发送结果未知或存在未决发送时仍不点击发送。已知出站以本机完整会话 `hr_messages` 记录识别（含 `new_outbound_verified` 不透明键及同文出现次数对齐），只有真正未记录的人工出站才按 `answered_external` 保护并阻止覆盖；输入/发送结果 unknown 只保留审计，不重发。成功发送后关闭该会话 pending 待办（最新入站 answered、更早片段 superseded），旧待办不会继续卡住；完整多消息发送批次接口本次未实现，需要多次显式调用。无平台 ID 且旧同文出站已滚出视口时出站键可能碰撞，保守保持 unknown 不重放。`dismiss` 只关闭指定待办，也可用 `--followup-id N` 指定单个 pending 主键，不能批量关闭。
 
 `reconcile-reply` 仅用于用户在手机上人工确认某次 `hr_followup_reply` 预占“未发出”的场景：必须显式给出 `--confirmed-not-sent` 和待收敛的 `--decision-id N`，并在设备上只读核对会话且确认不存在未记录人工出站。核对通过后在单事务内把 `unknown` 收敛为 `not_performed` 并记录 `resolution=confirmed_not_sent`、原 transition 与核对证据，同时只保存只读观察到的手机输入框残留草稿 SHA-256（不保存正文），不删除历史记录；核对不足、状态非 unknown、发现未记录出站或身份不符都保持原记录。收敛后同一会话可用 `conversation_key` 重新 `inbox reply`：输入框残留草稿哈希与已确认记录匹配时，同文续发或先清空再输入不同原文并保持单次点击；手机草稿与已确认哈希不符（例如用户另输入内容）仍按 `draft_present` 零触碰。不会自动把 unknown 当未发出，已发送只认核验出站证据，确认收敛本身不触发任何发送点击。
+
+`verify` 的顶部入口 `unknown_action` 待办按保存身份只读核对顶部 `requested/done`（简历另认明确系统行），证明完成才原子收敛 graph_action/followup/discovery；证据不足保持 pending 并记录 `action_not_proven`，会话完整不存在返回 `superseded`，只有真实回复发送未决预占才在设备前返回 `hr_followup_reply_unresolved`。
 
 B2 的发送结果按一条新增我方文本消息的完整正文与回复原文精确匹配。正文内换行和空行属于同一条消息；发送前已存在的同文旧消息不算本次发送，输入框消费、尾部证据及失败/发送中状态仍须通过。
 

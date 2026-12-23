@@ -22,12 +22,14 @@ from cli.main import _capture_authorization_sources, _make_parser, _resolve_auth
 from config.settings import Settings
 from database.models import OperationRecord, WorkflowDecision
 from database.queries import (
+    get_inbox_item,
     insert_decision,
     insert_model,
     insert_operation,
     open_db,
     transaction,
 )
+from workflows import records
 from workflows.boss.message_cleanup import (
     SHANGHAI,
     ConversationTime,
@@ -2796,6 +2798,237 @@ class TestInboxReconcileReplyCLI(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue())["status"], "sent")
             self.assertEqual(captured["request"].conversation_key, key)
             self.assertEqual(captured["request"].followup_ids, ())
+
+
+class TestInboxVerifyUnknownAction(unittest.TestCase):
+    """Inbox verify 可只读核对顶部入口 unknown 待办并安全结清或保持 pending。"""
+
+    CONVERSATION = "boss:contact:synthetic-verify-wechat"
+    MESSAGE = "boss:unread:synthetic-verify-wechat"
+    OBSERVATION = "boss:observation:synthetic-verify-wechat"
+
+    def _seed(self, path: Path, *, reply_reservation: bool = False) -> None:
+        """建立 status=reconcile 的合成待办及对应 discovery/graph/followup。"""
+
+        connection = open_db(path)
+        now = "2026-12-20T09:00:00+08:00"
+        with transaction(connection):
+            connection.execute(
+                "INSERT INTO hr_conversations (conversation_key, platform, contact_name, company, position, created_at, updated_at)"
+                " VALUES (?, 'boss', '合成联系人', '合成公司', '合成职位', ?, ?)",
+                (self.CONVERSATION, now, now),
+            )
+            connection.execute(
+                "INSERT INTO hr_messages (message_key, conversation_key, platform, direction, message_type, content, classification, observed_at)"
+                " VALUES (?, ?, 'boss', 'inbound', 'text', '合成入站消息', 'unread_hr_evidence_v1', ?)",
+                (self.MESSAGE, self.CONVERSATION, now),
+            )
+            connection.execute(
+                "INSERT INTO operation_records (operation_id, platform, workflow_id, started_at)"
+                " VALUES ('op-old-verify', 'boss', 'unread_hr', ?)", (now,),
+            )
+            discovery_value = {
+                "version": 1, "state": "unknown", "conversation_key": self.CONVERSATION,
+                "observation": {"ref": {
+                    "company": "合成公司", "contact": "合成联系人",
+                    "job": "合成职位", "identity_ambiguous": False,
+                }},
+            }
+            connection.execute(
+                "INSERT INTO workflow_decisions (operation_id, workflow_id, decision_type, subject_type,"
+                " subject_key, decision_value, authorized, authorization_source, action_taken, action_result,"
+                " created_at, updated_at) VALUES ('op-old-verify', 'unread_hr', 'unread_discovery',"
+                " 'capture', ?, ?, 1, 'none', 1, 'unknown', ?, ?)",
+                (self.OBSERVATION, json.dumps(discovery_value, ensure_ascii=False), now, now),
+            )
+            graph_value = {
+                "version": 1, "state": "unknown", "action_type": "unread_wechat_entry",
+                "transitions": [], "reconcile_attempts": 0,
+            }
+            connection.execute(
+                "INSERT INTO workflow_decisions (operation_id, workflow_id, decision_type, subject_type,"
+                " subject_key, decision_value, authorized, authorization_source, action_taken, action_result,"
+                " created_at, updated_at) VALUES ('op-old-verify', 'unread_hr', 'graph_action',"
+                " 'conversation', ?, ?, 0, 'none', 1, 'unknown', ?, ?)",
+                (self.CONVERSATION, json.dumps(graph_value, ensure_ascii=False), now, now),
+            )
+            followup_value = {
+                "version": 1, "state": "pending", "conversation_key": self.CONVERSATION,
+                "message_key": self.MESSAGE, "reason_codes": ["unknown_action"],
+                "unknown_action_type": "unread_wechat_entry",
+            }
+            connection.execute(
+                "INSERT INTO workflow_decisions (operation_id, workflow_id, decision_type, subject_type,"
+                " subject_key, decision_value, authorized, authorization_source, action_taken, action_result,"
+                " created_at, updated_at) VALUES ('op-old-verify', 'unread_hr', 'hr_followup',"
+                " 'message', ?, ?, 0, 'none', 0, 'pending', ?, ?)",
+                (self.MESSAGE, json.dumps(followup_value, ensure_ascii=False), now, now),
+            )
+            if reply_reservation:
+                reply_payload = {
+                    "version": 1, "state": "unknown", "conversation_key": self.CONVERSATION,
+                    "message_key": self.MESSAGE, "followup_id": 1,
+                }
+                connection.execute(
+                    "INSERT INTO workflow_decisions (operation_id, workflow_id, decision_type, subject_type,"
+                    " subject_key, decision_value, authorized, authorization_source, action_taken, action_result,"
+                    " created_at, updated_at) VALUES ('op-old-verify', 'unread_hr', 'hr_followup_reply',"
+                    " 'message', ?, ?, 1, 'user_explicit', 1, 'unknown', ?, ?)",
+                    (self.MESSAGE, json.dumps(reply_payload, ensure_ascii=False), now, now),
+                )
+        connection.close()
+
+    def _xml(self, wechat: str | None = "换微信") -> str:
+        """构造只含顶部三入口的合成聊天 XML；None 表示缺失微信标签。"""
+
+        wechat_node = (
+            f'<node resource-id="mTextView" text="{wechat}" />'
+            if wechat is not None else ""
+        )
+        return (
+            '<hierarchy><node resource-id="toolbar">'
+            '<node resource-id="mTextView" text="换电话" />'
+            f'{wechat_node}'
+            '<node resource-id="mTextView" text="发简历" />'
+            '</node></hierarchy>'
+        )
+
+    def _run(self, path: Path, xml: str):
+        """以替身设备/动作调用真实 inbox verify CLI，记录动作调用轨迹。"""
+
+        from actions.boss import PageKind, PageState
+
+        class _Actions:
+            boss_package = "com.hpbr.bosszhipin"
+
+            def __init__(self):
+                self.device = SimpleNamespace(serial="synthetic-serial")
+                self.calls: list[tuple] = []
+
+            def inspect_page(self, *, timeout_s):
+                self.calls.append(("inspect_page",))
+                return PageState(kind=PageKind.CHAT, package=self.boss_package)
+
+            def read_conversation(self, *, timeout_s, expected_ref=None):
+                self.calls.append(("read_conversation",))
+                return SimpleNamespace(messages=())
+
+            def read_page_snapshot(self, *, timeout_s):
+                self.calls.append(("read_page_snapshot",))
+                return PageState(kind=PageKind.CHAT, package=self.boss_package), xml
+
+            def return_to(self, target, *, timeout_s):
+                self.calls.append(("return_to", target))
+                return PageState(kind=PageKind.MESSAGES, package=self.boss_package)
+
+        fake = _Actions()
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "cli.main.load_settings",
+            return_value=Settings(db_path=str(path), trace_log_dir=directory),
+        ), patch("actions.device.AndroidAdbDevice"), patch(
+            "actions.device.TraceContext.create", return_value=object(),
+        ), patch("actions.boss.BossActions", return_value=fake), patch(
+            "workflows.records.acquire_device_hold",
+            return_value=SimpleNamespace(release=lambda: None),
+        ), patch("sys.stdout", new_callable=StringIO) as stdout:
+            code = main([
+                "inbox", "verify", self.MESSAGE, "--serial", "synthetic-serial",
+            ])
+        return code, json.loads(stdout.getvalue()), fake
+
+    def _rows(self, path: Path) -> dict[str, tuple]:
+        """读取三类合成记录的 action_result 与 payload。"""
+
+        connection = open_db(path, initialize=False, create=False)
+        try:
+            rows = connection.execute(
+                "SELECT decision_type, action_result, decision_value FROM workflow_decisions"
+                " WHERE decision_type IN ('graph_action','unread_discovery','hr_followup')"
+                " ORDER BY id"
+            ).fetchall()
+            return {row["decision_type"]: (row["action_result"], json.loads(row["decision_value"]))
+                    for row in rows}
+        finally:
+            connection.close()
+
+    def test_wechat_requested_or_done_verifies_and_reconciles_three_records(self):
+        """顶部微信 requested/done 在只读核对后结清 action/followup/discovery。"""
+
+        for label in ("请求中", "已交换"):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "verify.sqlite3"
+                self._seed(path)
+                code, payload, fake = self._run(path, self._xml(label))
+                self.assertEqual(code, 0)
+                self.assertEqual(payload["status"], "verified")
+                self.assertEqual(payload["counts"]["verified"], 1)
+                self.assertEqual(
+                    fake.calls,
+                    [("inspect_page",), ("read_conversation",), ("read_page_snapshot",), ("return_to", "messages")],
+                )
+                rows = self._rows(path)
+                self.assertEqual(rows["graph_action"][0], "performed")
+                self.assertEqual(rows["unread_discovery"][0], "performed")
+                self.assertEqual(rows["hr_followup"][0], "answered")
+                self.assertEqual(rows["hr_followup"][1]["resolution"], "performed")
+                connection = open_db(path, initialize=False, create=False)
+                try:
+                    self.assertEqual(records.unresolved_unread_discoveries(connection), [])
+                    self.assertEqual(
+                        get_inbox_item(connection, self.CONVERSATION)["status"], "closed")
+                    operation = connection.execute(
+                        "SELECT final_status, final_reason, ended_at FROM operation_records"
+                        " WHERE operation_id LIKE 'inbox-verify-%' ORDER BY rowid DESC LIMIT 1"
+                    ).fetchone()
+                    self.assertEqual(operation["final_status"], "completed")
+                    self.assertIsNone(operation["final_reason"])
+                    self.assertIsNotNone(operation["ended_at"])
+                finally:
+                    connection.close()
+
+    def test_wechat_not_proven_stays_pending_with_action_not_proven(self):
+        """标签无法证明 requested/done 时保持 pending、记录核对原因，不误报护栏。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "verify.sqlite3"
+            self._seed(path)
+            code, payload, fake = self._run(path, self._xml(None))
+            self.assertEqual(code, 1)
+            self.assertEqual(payload["status"], "unverified")
+            self.assertEqual(payload["reason"], "action_not_proven")
+            self.assertNotEqual(payload["reason"], "hr_followup_reply_unresolved")
+            self.assertEqual(
+                fake.calls,
+                [("inspect_page",), ("read_conversation",), ("read_page_snapshot",), ("return_to", "messages")],
+            )
+            rows = self._rows(path)
+            self.assertEqual(rows["graph_action"][0], "unknown")
+            self.assertEqual(rows["unread_discovery"][0], "unknown")
+            self.assertEqual(rows["hr_followup"][0], "pending")
+            self.assertEqual(
+                rows["hr_followup"][1]["verification"]["reason_code"], "action_not_proven")
+            connection = open_db(path, initialize=False, create=False)
+            try:
+                self.assertEqual(get_inbox_item(connection, self.MESSAGE)["status"], "reconcile")
+                operation = connection.execute(
+                    "SELECT final_status, final_reason FROM operation_records"
+                    " WHERE operation_id LIKE 'inbox-verify-%' ORDER BY rowid DESC LIMIT 1"
+                ).fetchone()
+                self.assertEqual(operation["final_status"], "unverified")
+                self.assertEqual(operation["final_reason"], "action_not_proven")
+            finally:
+                connection.close()
+
+    def test_true_reply_reservation_still_blocks_verify_before_device(self):
+        """存在真实 hr_followup_reply 未决预占时仍返回 hr_followup_reply_unresolved。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "verify.sqlite3"
+            self._seed(path, reply_reservation=True)
+            code, payload, fake = self._run(path, self._xml("请求中"))
+            self.assertEqual(code, 1)
+            self.assertEqual(payload["reason"], "hr_followup_reply_unresolved")
+            self.assertEqual(fake.calls, [])
 
 
 if __name__ == "__main__":
