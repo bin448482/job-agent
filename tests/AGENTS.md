@@ -17,7 +17,7 @@
 - `test_llm_resume_import.py`：Markdown 候选板块映射、稳定 ID/续行、联系方式拒绝和条数边界，候选全部待确认。
 - `test_llm_profile_extract.py`：人工已核验答复的候选抽取、数字溯源、去重、错误透传和无效输出稳定码。
 - `test_replay_gate.py`：暂存文件相关性、unittest 摘要、钩子内容/卸载保护的纯逻辑，不跑子进程或碰真实 hooks。
-- `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成；Inbox verify 覆盖顶部入口 unknown_action 只读收敛/未证明保持 pending/真实回复预占护栏，reconcile 覆盖顶部入口标签分类、三项记录原子收敛与批量串行取证/并行 XML 判定；profile 覆盖 CLI 新建/导入/确认画像后，只有已确认事实进入 HR LLM 请求。query help 明确确认历史 `conversations` 命令已下线。清理覆盖模式互斥、清除筛选、显式最旧端、相邻页重叠、先审计后删除、not_performed/unknown 停止、已删计数保全、显式顶部才完整。auto plan 覆盖设备不可用、未读优先、新职位、额度耗尽 cleanup、unknown 停机与参数错误；supervisor 离线循环覆盖 unknown 隔离/只读、设备断开、冷却等待与未读预算耗尽同轮续跑，auto run 覆盖结果归类、夜间窗口、CLI 命令构造、只读 reconcile preflight 触发与 180 秒上限；inbox reconcile 覆盖顶部 resume 状态分类、三项记录原子收敛与批量串行取证/并行 XML 判定。详细索引见其 AGENTS.md。
+- `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成；Inbox verify 覆盖顶部入口 unknown_action 只读收敛/未证明保持 pending/真实回复预占护栏，reconcile 覆盖顶部入口标签分类、三项记录原子收敛与批量串行取证/并行 XML 判定；profile 覆盖 CLI 新建/导入/确认画像后，只有已确认事实进入 HR LLM 请求。query help 明确确认历史 `conversations` 命令已下线。清理覆盖模式互斥、清除筛选、显式最旧端、相邻页重叠、先审计后删除、not_performed/unknown 停止、已删计数保全、显式顶部才完整。auto plan 覆盖设备不可用、未读优先、新职位、额度耗尽 cleanup、unknown 停机与参数错误；supervisor 离线循环覆盖 unknown 隔离/只读、设备断开、冷却等待、未读预算耗尽同轮续跑，以及未读 partial/blocked 非完成结果保持优先、有界重试与 `unread_incomplete` halted 停机；auto run 覆盖结果归类、夜间窗口、CLI 命令构造、只读 reconcile preflight 触发、halted/journal 审计；inbox reconcile 覆盖顶部 resume 状态分类、三项记录原子收敛与批量串行取证/并行 XML 判定。详细索引见其 AGENTS.md。
 - `test_doctor/`：doctor 数据类、只读 ADB 合同、Windows 子进程和运行期故障分类；见其 AGENTS.md。
 - `test_database/`：当前数据库回归入口 test_database.py，覆盖 +08:00 时间/旧库写入/迁移、Inbox pending 投影、operation 计数回填，以及 pending 视图下线、run_detail 改名、会话唯一约束重建与迁移幂等；不对真实库运行。
 - `test_workflows/`：既有工作流合成检查，当前根 discovery 不递归该无 __init__.py 的目录，必须另行运行专项；覆盖检查点终态回收/开放保留、预演/幂等、恢复/并行/薪资/发送等合同，以及 Inbox verify/reply 会话级手动回复（旧目标不可见/连续入站/连续多次人工回复/unknown 不重放）、完整会话已记录自动出站识别与真正未记录外部人工出站保护、顶部结构 XML 复用与 unknown 回退、打开/采集同帧复用、回复/返回/列表读取证据复用和隐私不进状态/检查点的合成回归。；另覆盖顶部入口 unknown 原子收敛与未读暂停/失败 operation 终态审计。
@@ -39,6 +39,8 @@
 ## 验证方式与限制
 
 在仓库根运行 `python -m unittest discover -s tests -q`；工作流专项另运行 `python -m unittest discover -s tests/test_workflows -q`。独立模块可用 `python -m unittest tests.test_llm_resume_html -v` 等定向入口。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
+
+2026-12-24 auto 未读未完成优先级回归（离线合成）：`tests/test_cli/test_auto.py` 扩展 5 方法，覆盖未读 `partial/list_coverage_unproven` 保持 `unread_pending` 优先续跑、持续 partial 达到重试上限后 `unread_incomplete` halted 停机且不执行 cleanup delete/new_jobs、各 partial/blocked 非完成结果均有界保持优先、结果归类与 `auto run` halted/journal 脱敏审计；`tests/test_workflows/test_workflows.py` 扩展 operation 终态回归，覆盖 partial/list_coverage_unproven 与复用 paused operation 的 `ended_at`/`final_status`/`final_reason` 及脱敏 `coverage_unproven`/`observed_viewports` 字段。仅假执行器/内存 SQLite，未实机。
 
 2026-12-23 Inbox 发送前只读核对与显式未发出收敛（离线实施，未实机）：`test_inbox_reply_flow.py` 扩展/新增覆盖发送前 `freshness_only=True` 单次读当前聊天且零滚动/导航、显式确认未发出收敛 unknown 后重试发送成功、确认时记录手机残留草稿哈希后同文续发仅点击一次/不同原文清空替换/草稿哈希不符保持 `draft_present` 零触碰、发现出站/核对未通过/缺证据/未确认/非 unknown 拒绝且保持阻断；`test_workflows.py` 的 `InboxReplyRecordTests`/`KnownAutoDraftTests` 新增跨 operation 收敛、幂等、拒绝证据缺口与非 unknown 记录、重试预留及确认未发出草稿哈希仅在显式收敛后列出且后续 performed 排除；`test_boss_messages.py` 新增草稿哈希读取与发送观察预算耗尽仍只点击一次返回 unknown；`test_cli/test_workflow.py` 新增 `inbox reconcile-reply` 缺确认拒绝与正式 CLI 收敛后重试接线。仅临时库/合成 XML/替身，未操作真实手机或正式库。
 

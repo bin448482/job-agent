@@ -186,7 +186,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | `python -m cli profile init`, `python -m cli profile import`, `python -m cli profile apply`, `python -m cli profile render`, `python -m cli profile pending`, `python -m cli profile extract` | 初始化、导入、确认、渲染或补充画像。 | 纯本地；导入/抽取候选须经显式确认，未确认内容不转为可答事实。 |
 | `python -m cli workflow cleanup --serial SERIAL --dry-run` / `python -m cli workflow cleanup --serial SERIAL --delete` | 扫描或正式清理超期手机端会话。 | 必须明确二选一；dry-run 只读，delete 有删除副作用；先核验未筛选状态并审计，unknown 停止，保留本地记录。 |
 | `python -m cli doctor check` / `python -m cli doctor fix` / `python -m cli doctor {status,adb,database,workflow}` | 检查环境、执行支持的本地初始化，或诊断 ADB、数据库和工作流。 | 未读检查默认共享预检和合成 LLM 探针，可用 `--no-probe-llm` 关闭；其他检查仅在显式 `--probe-llm` 时启用，fix 不接受该选项。检查不等于实机工作流验收。 |
-| `python -m cli auto plan` / `python -m cli auto run --serial SERIAL` | 生成只读调度建议，或启动 supervisor。 | plan 不执行任务；run 先只读 reconcile，再无总时效运行未读；新职位和清理仍受各自预算约束，尚未实机验收。 |
+| `python -m cli auto plan` / `python -m cli auto run --serial SERIAL` | 生成只读调度建议，或启动 supervisor。 | plan 不执行任务；run 先只读 reconcile，再无总时效运行未读；未读未完成（含覆盖未证明）保持最高优先级并有界重试，耗尽后 halted 停机，不转去低优先级清理/新职位；新职位和清理仍受各自预算约束，尚未实机验收。 |
 | `python -m cli market analyze` / `python -m cli market html-verify` | 对岗位样本池执行只读分析，或校验外部 agent 生成的 HTML 报告。 | 结果写入本机忽略目录；HTML 默认由程序模板确定性生成（`--html-style default`），显式 `agent`/`model` 才改用外部 agent 或 CLI 模型；画像映射缓存按画像/词表版本和事实内容寻址，可用 `--refresh-profile-map` 刷新。 |
 
 `auto run`（自动按优先级依次跑：未读 → 新职位 → 清理）会在处理未读之前，先只读核对以前"结果不明"的旧记录；未读任务不设整批时间上限，想停可随时中断命令。`new-jobs` 与 `cleanup` 仍有各自的时间预算和超时上限。`python -m cli workflow --help` 会列出所有工作流命令及其参数。
@@ -450,7 +450,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 - 职位读取受当前可见页面限制，不保证取得完整职位描述。
 - 猎聘业务动作和跨平台批次尚未实现。
 - 新职位批次只有有限真机尝试；未读 HR、Inbox、清理、单会话回复和自动 supervisor 都做过部分真机实测，但整体尚未通过真机验收，各自仍有未验完的范围，详情见对应实施计划。
-- `auto run` 的未读任务不设整批时间上限，但处理前会先只读核对以前"结果不明"的旧记录；新职位若剩余时间不足 60 秒，会在打开职位前停手，不沟通、不发送。上述规则和"替换失败遗留草稿"功能都只是离线更新，还没真机复验。
+- `auto run` 的未读任务不设整批时间上限，但处理前会先只读核对以前"结果不明"的旧记录；未读返回未完成（如列表覆盖未证明）时会保持未读优先并有界重试，耗尽后明确停机，不会转去执行清理删除或新职位。新职位若剩余时间不足 60 秒，会在打开职位前停手，不沟通、不发送。上述规则和"替换失败遗留草稿"功能都只是离线更新，还没真机复验。
 - Inbox 显示的是上次同步的结果，不是手机此刻的实时未读；单会话回复只处理指定那一个已保存的会话，不会顺手打开别的会话、也不会往前补读历史聊天。
 - 回放、假数据、自动测试或 CI 通过都不等于真机通过。发送、删除、操作耗时、输入法和出错恢复仍须在真机上按范围验证。
 - 正式数据库迁移没有在 `data/` 下真实业务库执行；数据库第一、二批只在代码和临时库验证。

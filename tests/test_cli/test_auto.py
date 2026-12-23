@@ -362,6 +362,105 @@ class AutoSupervisorLoopTests(unittest.TestCase):
         self.assertEqual(summary.quarantined, frozenset())
         self.assertEqual(memory.unread_pending, 0)
 
+    def test_unread_list_coverage_unproven_keeps_priority_until_completed(self) -> None:
+        """未读覆盖未证明时保持未读优先并续跑，完成后才允许 cleanup delete。"""
+
+        memory = SupervisorMemory(unread_pending=1)
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "partial", "list_coverage_unproven"),
+            ExecutionResult("unread_messages", "completed"),
+            ExecutionResult("cleanup", "completed"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, quota=0, cleanup=True),
+            executor=executor,
+            memory=memory,
+            max_actions=3,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual(
+            [request.action for request in executor.requests],
+            ["unread_messages", "unread_messages", "cleanup"],
+        )
+        self.assertFalse(executor.requests[2].dry_run)
+        self.assertEqual(memory.unread_pending, 0)
+        self.assertFalse(summary.unread_incomplete)
+        self.assertEqual(summary.unread_retries, 0)
+        self.assertEqual(summary.stopped_reason, "max_actions")
+
+    def test_unread_repeated_partial_halts_before_lower_priority(self) -> None:
+        """持续 partial/list_coverage_unproven 有界重试后明确停机，不执行清理或新职位。"""
+
+        memory = SupervisorMemory(unread_pending=1)
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "partial", "list_coverage_unproven"),
+            ExecutionResult("unread_messages", "partial", "list_coverage_unproven"),
+            ExecutionResult("unread_messages", "partial", "list_coverage_unproven"),
+            ExecutionResult("cleanup", "completed"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, quota=10, cleanup=True),
+            executor=executor,
+            memory=memory,
+            max_actions=10,
+            max_idle_waits=2,
+            max_unread_retries=2,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual(
+            [request.action for request in executor.requests],
+            ["unread_messages", "unread_messages", "unread_messages"],
+        )
+        self.assertEqual(summary.stopped_reason, "unread_incomplete")
+        self.assertTrue(summary.unread_incomplete)
+        self.assertEqual(summary.unread_retries, 3)
+        self.assertEqual(summary.quarantined, frozenset())
+        self.assertFalse(summary.read_only)
+        self.assertEqual(memory.unread_pending, 1)
+        self.assertEqual(summary.steps[-1].halted_reason, "unread_retry_exhausted")
+        self.assertEqual(summary.steps[-1].result_reason, "list_coverage_unproven")
+
+    def test_unread_non_completed_results_keep_priority_and_stop_bounded(self) -> None:
+        """partial 各原因与 blocked 都不清零未读，重试耗尽后停机且不降级到低优先级。"""
+
+        cases = (
+            ("partial", "list_coverage_unproven"),
+            ("partial", "list_scroll_no_progress"),
+            ("partial", "reply_not_performed"),
+            ("partial", "unread_budget_exhausted"),
+            ("blocked", "device_busy"),
+        )
+        for status, reason in cases:
+            with self.subTest(status=status, reason=reason):
+                memory = SupervisorMemory(unread_pending=1)
+                executor = _FakeExecutor([
+                    ExecutionResult("unread_messages", status, reason),
+                    ExecutionResult("unread_messages", status, reason),
+                    ExecutionResult("cleanup", "completed"),
+                ])
+                summary = run_supervisor(
+                    state_provider=lambda mem: self._state(mem, quota=10, cleanup=True),
+                    executor=executor,
+                    memory=memory,
+                    max_actions=5,
+                    max_unread_retries=1,
+                    clock=lambda: 0.0,
+                    sleep=lambda _: None,
+                )
+                self.assertEqual(
+                    [request.action for request in executor.requests],
+                    ["unread_messages", "unread_messages"],
+                )
+                self.assertEqual(memory.unread_pending, 1)
+                self.assertEqual(summary.stopped_reason, "unread_incomplete")
+                self.assertTrue(summary.unread_incomplete)
+                self.assertEqual(summary.unread_retries, 2)
+                self.assertEqual(summary.steps[-1].halted_reason, "unread_retry_exhausted")
+
     def test_new_jobs_partial_not_retried_same_run(self) -> None:
         """新职位干净暂停归 partial 后本轮不再重复派发，也不隔离。"""
 
@@ -450,6 +549,17 @@ class AutoRunContractTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "unknown")
         self.assertTrue(result.effect_may_have_occurred)
+
+    def test_unread_coverage_unproven_partial_is_non_effect_partial(self) -> None:
+        """列表覆盖未证明的 partial 不隔离为 unknown，保留原因供调度层续跑/停机。"""
+
+        result = _classify_result(
+            "unread_messages", 0,
+            {"status": "partial", "reason": "list_coverage_unproven", "counts": {}},
+        )
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.reason, "list_coverage_unproven")
+        self.assertFalse(result.effect_may_have_occurred)
 
     def test_unread_budget_pause_is_resumable_partial(self) -> None:
         """仅时间预算耗尽的暂停归为可续跑 partial；带 unknown 计数仍隔离。"""
@@ -780,6 +890,53 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertEqual(emitted["payload"]["unknown_preflight"]["ran"], True)
         self.assertEqual(emitted["payload"]["unknown_preflight"]["remaining"], 0)
         self.assertEqual(emitted["payload"]["status"], "completed")
+
+    def test_auto_run_unread_incomplete_is_halted_and_journaled(self) -> None:
+        """未读未完成停机不以 completed 伪报，JSON 与 journal 保留脱敏审计。"""
+
+        emitted: dict = {}
+        summary = SupervisorSummary(
+            (), "unread_incomplete", frozenset(), frozenset(), False,
+            unread_incomplete=True, unread_retries=3,
+        )
+        args = SimpleNamespace(
+            serial="SERIAL", max_actions=5, max_idle_waits=2,
+            workflow_timeout_s=60, unread_refresh_s=900,
+            night_start="22:00", night_end="08:00", dry_run=False,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "auto.sqlite3"
+            db_path.write_bytes(b"")
+            log_dir = Path(directory) / "logs"
+            settings = SimpleNamespace(
+                db_path=str(db_path), trace_log_dir=str(log_dir),
+                daily_job_limit=10, job_cooldown_minutes=30,
+            )
+            with patch.object(auto_module, "load_settings", return_value=settings), \
+                    patch.object(auto_module, "_has_unread_resume_reconcile", return_value=False), \
+                    patch.object(auto_module, "run_supervisor", return_value=summary), \
+                    patch.object(auto_module, "emit_json",
+                                 side_effect=lambda payload, code:
+                                 emitted.update(payload=payload, code=code) or code):
+                code = _run_command(args)
+            journals = list(log_dir.glob("auto-supervisor-*.jsonl"))
+            journal_lines = [
+                json.loads(line)
+                for path in journals
+                for line in path.read_text(encoding="utf-8").splitlines()
+            ]
+
+        self.assertEqual(code, 1)
+        self.assertEqual(emitted["payload"]["status"], "halted")
+        self.assertEqual(emitted["payload"]["stopped_reason"], "unread_incomplete")
+        self.assertTrue(emitted["payload"]["unread_incomplete"])
+        self.assertEqual(emitted["payload"]["unread_retries"], 3)
+        self.assertTrue(emitted["payload"]["journal_written"])
+        self.assertEqual(len(journal_lines), 1)
+        self.assertEqual(journal_lines[0]["status"], "halted")
+        self.assertEqual(journal_lines[0]["stopped_reason"], "unread_incomplete")
+        self.assertTrue(journal_lines[0]["unread_incomplete"])
+        self.assertEqual(journal_lines[0]["unread_retries"], 3)
 
 
 class _FakeExecutor:

@@ -1,3 +1,5 @@
+2026-12-24 auto run 未读未完成优先级修复（离线实施，未实机复验）：`auto_supervisor.run_supervisor` 仅在未读 `completed` 时清零 `unread_pending` 并刷新；`partial`（含 `list_coverage_unproven`/`list_scroll_no_progress`/`unread_budget_exhausted` 等）或 `blocked` 等非完成结果保持未读最高优先级，在同一轮有界重试（默认 `max_unread_retries=2`，首次失败后最多再试 2 次），耗尽以 `stopped_reason=unread_incomplete`、步骤 `halted_reason=unread_retry_exhausted` 停机，不执行 cleanup --delete/new_jobs 等低优先级副作用，不伪报 completed；unknown/可能副作用仍沿用 quarantine+read_only（仅 cleanup dry-run）。每次重试仍由未读工作流自行做身份/已消费/幂等保护。`auto run` 载荷与 journal 增加脱敏 `unread_incomplete`/`unread_retries`，未读未完成停机时 status=halted、退出码 1。未读结果补充脱敏 `coverage_unproven`/`observed_viewports`，仍保留 partial/list_coverage_unproven 与既有覆盖边界，不改写 completed、不放宽未证明覆盖；operation partial/unknown/paused 收尾与复用 paused operation 后的准确 ended_at/final_status/final_reason 已补合成回归。`docs/BOSS直聘_自动工作编排_设计说明.md` 等已同步；本机未实机复验，不操作真实手机/正式库。
+
 2026-12-23 Inbox 已知出站识别修复（离线实施，未实机）：`boss/inbox_verify.py` 的 `KnownOutboundMessage`/`known_outbound_from_rows` 与 `_outbound_view_status` 将完整会话已记录出站（含 `new_outbound_verified` 不透明键）按键或同类型同文出现次数对齐视口出站；`boss/inbox_reply.py` 与 `cli inbox verify` 使用 `database.queries.recorded_outbound_messages` 提供的完整会话历史，不再依赖旧 item 上下文键匹配。只有真正未记录的人工出站仍触发 `answered_external` 与待办 superseded；同文旧自动出站不干扰手动回复核验，无 pending 待办时仍可会话级发送。仅合成/内存库验证，未实机复验。
 
 2026-12-22 Inbox 会话级回复修复（离线实施，未实机）：`workflows/boss/inbox_verify.py` 按会话身份、最新尾部与未记录人工出站核对，不再因目标旧消息滚出视口或最新入站变化拒绝（连续 HR 入站视为同一回复上下文）；`workflows/boss/inbox_reply.py` 不再要求 pending 待办绑定或最新入站相等，`_verified_outbound` 按已知出站键排除旧同文出站以支持连续多次手动回复；`records.reserve_hr_followup_reply` 允许非最新入站锚点与可选 `followup_id`，已成功回复可再次预留，仅未决/unknown 阻塞；成功回复仍关闭会话 pending 待办（最新入站 answered、更早片段 superseded）。身份/联系人/公司/预览校验、最新尾部证明、人工已答阻止、单次点击、审计脱敏与 unknown 不重放保留。仅合成验证。
@@ -101,7 +103,7 @@ unknown 外部动作（文本发送、顶部入口、拒绝删除）通过 `reco
 | 异常恢复 | `boss/unread_recovery.py` | 识别弹窗、保存现场、生成恢复候选并执行单步复核。 |
 | 只读清理扫描 | `boss/message_cleanup.py` | 保守时间/身份/候选纯函数、只读分页 dry-run，以及先审计后删除的正式删除批次。 |
 | 自动调度策略 | `auto_scheduler.py` | 纯函数选择下一类任务；只读额度/冷却/清理到期，不执行设备或工作流，不新增表或运行时引擎。 |
-| 自动调度循环 | `auto_supervisor.py` | 离线循环骨架：注入状态提供器和执行器，unknown 隔离并切只读、设备断开停止；不访问设备或数据库。干净 partial（新职位暂停、清理安全停手）不隔离且新职位本轮不再重复派发；步骤记录 `result_reason` 保存子工作流原因码。 |
+| 自动调度循环 | `auto_supervisor.py` | 离线循环骨架：注入状态提供器和执行器，unknown 隔离并切只读、设备断开停止；不访问设备或数据库。未读仅 `completed` 才清零 `unread_pending`；partial/blocked 保持最高优先级并有界重试，耗尽以 `unread_incomplete` 停机且不把 cleanup/new_jobs 提到未读之前。新职位暂停、清理安全停手不隔离且新职位本轮不再重复派发；步骤记录 `result_reason` 保存子工作流原因码。 |
 | 共享运行与持久化 | `context.py`、`records.py`、`decision.py`、`handlers.py`、`llm.py` | 运行上下文、七表事务、通用决定合同、兼容入口和模型适配边界；供多个工作流复用。 |
 | 包导出与文档 | `__init__.py`、`AGENTS.md`、`CLAUDE.md` | 惰性导出、目录索引和运行时规则转引，不承载业务顺序。 |
 
