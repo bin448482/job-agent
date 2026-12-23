@@ -250,6 +250,12 @@ def _result_payload(
     action_counts = records.graph_action_counts(
         runtime.ctx.connection, runtime.ctx.operation_id
     )
+    # 列表覆盖未证明时保留可重试 partial，同时向调度层暴露脱敏覆盖标记/视口计数。
+    coverage_unproven = bool(final_state.get("coverage_unproven")) or reason in {
+        "list_coverage_unproven", "list_scroll_no_progress",
+    }
+    seen_viewports = final_state.get("seen_viewports")
+    observed_viewports = len(seen_viewports) if isinstance(seen_viewports, list) else 0
     payload: dict[str, Any] = {
         "workflow": "unread_messages",
         "operation_id": runtime.ctx.operation_id,
@@ -267,6 +273,8 @@ def _result_payload(
         "recovery_reason": final_state.get("recover_reason"),
         "recovery_attempts": runtime.ui_recovery.attempts,
         "scan_scope": "complete" if status == "completed" else "observed_viewports",
+        "coverage_unproven": coverage_unproven,
+        "observed_viewports": observed_viewports,
         "pending_fact_questions": len(runtime.pending_fact_keys),
         "counts": counts,
         "action_counts": action_counts,

@@ -4227,9 +4227,12 @@ class UnreadResumeAbandonTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["reason"], "unread_items_pending")
         final = connection.execute(
-            "SELECT final_status FROM operation_records WHERE operation_id = 'unread-current'"
+            "SELECT ended_at, final_status, final_reason FROM operation_records"
+            " WHERE operation_id = 'unread-current'"
         ).fetchone()
+        self.assertIsNotNone(final["ended_at"])
         self.assertEqual(final["final_status"], "partial")
+        self.assertEqual(final["final_reason"], "unread_items_pending")
 
     def test_other_action_failure_still_pauses_batch(self):
         """非身份类失败仍按原合同暂停，不放弃旧发现。"""
@@ -7882,6 +7885,88 @@ class UnknownActionReconcileAndOperationFinalizeTests(unittest.TestCase):
         )
         self.assertFalse(created)
         self.assertEqual(root, "op-paused")
+
+    def test_partial_coverage_unproven_finalize_and_reused_paused_operation_audit(self):
+        """覆盖未证明 partial 写准确终态并暴露脱敏字段；复用暂停 operation 后终态被更新。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-coverage", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-20T09:00:00+08:00",
+            ))
+            insert_model(connection, OperationRecord(
+                operation_id="op-paused-reuse", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-20T09:00:00+08:00",
+                ended_at="2026-12-20T09:01:00+08:00",
+                final_status="paused", final_reason="unknown_page",
+            ))
+
+        runtime = self._runtime(connection)
+        runtime.ctx.operation_id = "op-coverage"
+        runtime.counts["_status"] = "partial"
+        runtime.counts["_reason_text"] = "list_coverage_unproven"
+        result = unread_nodes_exit._UnreadExitNodes(runtime).finalize({
+            "status": "completed", "reason": None, "page_kind": "messages",
+            "coverage_unproven": True, "seen_viewports": ["viewport-1", "viewport-2"],
+        })
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["reason"], "list_coverage_unproven")
+        row = connection.execute(
+            "SELECT ended_at, final_status, final_reason FROM operation_records"
+            " WHERE operation_id = 'op-coverage'"
+        ).fetchone()
+        self.assertIsNotNone(row["ended_at"])
+        self.assertEqual(row["final_status"], "partial")
+        self.assertEqual(row["final_reason"], "list_coverage_unproven")
+
+        runtime.checkpoint = SimpleNamespace(
+            update=lambda *a, **k: None, resolve=lambda reason: None,
+            summary=lambda: {},
+        )
+        runtime.ui_recovery = SimpleNamespace(attempts=0)
+        runtime.pending_fact_keys = set()
+        runtime.phase_timing_payload = lambda: {}
+        runtime.max_conversations = None
+        payload = unread_graph._result_payload(
+            runtime, {
+                "status": "partial", "reason": "list_coverage_unproven",
+                "stage": "finalized", "coverage_unproven": True,
+                "seen_viewports": ["viewport-1", "viewport-2"],
+            },
+            resumed=False, created=True,
+            checkpoint_file=Path("synthetic.sqlite3"),
+        )
+        self.assertEqual(payload["scan_scope"], "observed_viewports")
+        self.assertTrue(payload["coverage_unproven"])
+        self.assertEqual(payload["observed_viewports"], 2)
+
+        root, created = records.ensure_root_operation(
+            connection, workflow_id=records.HR_WORKFLOW_ID, platform="boss",
+            operation_id="op-new-candidate",
+        )
+        self.assertFalse(created)
+        self.assertEqual(root, "op-paused-reuse")
+        reused_runtime = self._runtime(connection)
+        reused_runtime.ctx.operation_id = root
+        reused_runtime.counts["_status"] = "partial"
+        reused_runtime.counts["_reason_text"] = "list_coverage_unproven"
+        reused = unread_nodes_exit._UnreadExitNodes(reused_runtime).finalize({
+            "status": "completed", "reason": None, "page_kind": "messages",
+        })
+        self.assertEqual(reused["status"], "partial")
+        self.assertEqual(reused["reason"], "list_coverage_unproven")
+        reused_row = connection.execute(
+            "SELECT ended_at, final_status, final_reason FROM operation_records"
+            " WHERE operation_id = 'op-paused-reuse'"
+        ).fetchone()
+        self.assertIsNotNone(reused_row["ended_at"])
+        self.assertNotEqual(reused_row["ended_at"], "2026-12-20T09:01:00+08:00")
+        self.assertEqual(reused_row["final_status"], "partial")
+        self.assertEqual(reused_row["final_reason"], "list_coverage_unproven")
 
 
 if __name__ == "__main__":

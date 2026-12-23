@@ -18,6 +18,7 @@ from .auto_scheduler import (
 
 READ_ONLY_ACTIONS = frozenset({"cleanup"})
 DEFAULT_UNREAD_REFRESH_SECONDS = 15 * 60
+DEFAULT_MAX_UNREAD_RETRIES = 2
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,8 @@ class SupervisorMemory:
     unread_pending: int = 1
     unread_refresh_s: int = DEFAULT_UNREAD_REFRESH_SECONDS
     next_unread_check_at: float = 0.0
+    unread_retries: int = 0
+    unread_incomplete: bool = False
     quarantined: set[str] = field(default_factory=set)
     done_actions: set[str] = field(default_factory=set)
     read_only: bool = False
@@ -87,6 +90,8 @@ class SupervisorSummary:
     quarantined: frozenset[str]
     done_actions: frozenset[str]
     read_only: bool
+    unread_incomplete: bool = False
+    unread_retries: int = 0
 
 
 class Executor(Protocol):
@@ -116,6 +121,7 @@ def run_supervisor(
     memory: SupervisorMemory | None = None,
     max_actions: int = 20,
     max_idle_waits: int = 4,
+    max_unread_retries: int = DEFAULT_MAX_UNREAD_RETRIES,
     clock: Clock = time.monotonic,
     sleep: Sleep = time.sleep,
 ) -> SupervisorSummary:
@@ -123,16 +129,30 @@ def run_supervisor(
 
     unknown/可能副作用：把该动作加入 quarantine，切换到只读模式，只继续
     cleanup dry-run；失败动作不再被选择。设备不可用或 halted 状态直接停机。
+    未读只有明确 completed 才释放最高优先级；其余结果保持 unread_pending 并
+    有界重试，重试耗尽后以 unread_incomplete 停机，绝不清零让低优先级越过。
     """
 
     if max_actions <= 0:
         raise ValueError("max_actions must be positive")
     if max_idle_waits < 0:
         raise ValueError("max_idle_waits must be non-negative")
+    if max_unread_retries < 0:
+        raise ValueError("max_unread_retries must be non-negative")
     memory = memory or SupervisorMemory()
     steps: list[StepRecord] = []
     executed = 0
     idle_waits = 0
+
+    def summary(reason: str) -> SupervisorSummary:
+        """按当前内存状态构造脱敏摘要，保留未读未完成与重试审计。"""
+
+        return SupervisorSummary(
+            tuple(steps), reason, frozenset(memory.quarantined),
+            frozenset(memory.done_actions), memory.read_only,
+            unread_incomplete=memory.unread_incomplete,
+            unread_retries=memory.unread_retries,
+        )
 
     while executed < max_actions:
         now = clock()
@@ -153,18 +173,12 @@ def run_supervisor(
         if decision.action == "idle":
             stop = _idle_stop(decision.reason)
             if stop is not None:
-                return SupervisorSummary(
-                    tuple(steps), stop, frozenset(memory.quarantined),
-                    frozenset(memory.done_actions), memory.read_only,
-                )
+                return summary(stop)
             if decision.next_wait_s > 0:
                 sleep(decision.next_wait_s)
             idle_waits += 1
             if idle_waits >= max_idle_waits:
-                return SupervisorSummary(
-                    tuple(steps), "idle_limit", frozenset(memory.quarantined),
-                    frozenset(memory.done_actions), memory.read_only,
-                )
+                return summary("idle_limit")
             continue
 
         dry_run = memory.read_only and decision.action in READ_ONLY_ACTIONS
@@ -189,27 +203,34 @@ def run_supervisor(
                 StepRecord(decision.action, decision.reason, result.status, dry_run, "device_disconnected",
                            result_reason=result.reason)
             )
-            return SupervisorSummary(
-                tuple(steps), "device_disconnected", frozenset(memory.quarantined),
-                frozenset(memory.done_actions), memory.read_only,
-            )
-        steps.append(StepRecord(decision.action, decision.reason, result.status, dry_run, None,
-                                result_reason=result.reason))
+            return summary("device_disconnected")
+        step_halted_reason = None
+        unread_exhausted = False
+        if decision.action == "unread_messages":
+            if result.status == "completed":
+                memory.unread_pending = 0
+                memory.unread_incomplete = False
+                memory.unread_retries = 0
+                memory.next_unread_check_at = clock() + memory.unread_refresh_s
+            else:
+                # partial（含 list_coverage_unproven/unread_budget_exhausted）、
+                # blocked 等非 completed 结果都表示未读尚未完成：保持最高优先级并
+                # 有界重试，不把 cleanup/new_jobs 提到未读之前。
+                memory.unread_pending = 1
+                memory.unread_incomplete = True
+                memory.unread_retries += 1
+                if memory.unread_retries > max_unread_retries:
+                    unread_exhausted = True
+                    step_halted_reason = "unread_retry_exhausted"
+        steps.append(StepRecord(decision.action, decision.reason, result.status, dry_run,
+                                step_halted_reason, result_reason=result.reason))
+        if unread_exhausted:
+            return summary("unread_incomplete")
         if decision.action == "cleanup":
             memory.done_actions.add("cleanup")
         if decision.action == "new_jobs" and result.status == "partial":
             # 干净暂停（如时间预算/冷却）本轮不再重复派发，下轮按额度与冷却重新评估。
             memory.done_actions.add("new_jobs")
-        if decision.action == "unread_messages":
-            if result.status == "partial" and result.reason == "unread_budget_exhausted":
-                # 仅时间预算耗尽且无 unknown 计数/未决动作时，保留未读触发以在同一轮续跑。
-                memory.unread_pending = 1
-            else:
-                memory.unread_pending = 0
-                memory.next_unread_check_at = clock() + memory.unread_refresh_s
         idle_waits = 0
 
-    return SupervisorSummary(
-        tuple(steps), "max_actions", frozenset(memory.quarantined),
-        frozenset(memory.done_actions), memory.read_only,
-    )
+    return summary("unread_incomplete" if memory.unread_incomplete else "max_actions")

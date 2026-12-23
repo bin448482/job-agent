@@ -198,7 +198,7 @@ def _classify_result(action: str, returncode: int, payload: dict) -> ExecutionRe
             return ExecutionResult(action, "unknown", reason or status, True)
         if status == "paused":
             # 干净暂停（如预算耗尽、无未知计数与未决动作）：归 partial 不隔离；
-            # supervisor 仅对 unread_budget_exhausted 在同轮续跑，其余等待下轮刷新。
+            # supervisor 保留 unread_pending 有界重试，绝不清零让低优先级越过。
             return ExecutionResult(action, "partial", reason or status)
     elif action == "new_jobs":
         effect = payload.get("effect_may_have_occurred")
@@ -400,6 +400,7 @@ def _write_journal(settings, payload: dict) -> bool:
                 {key: payload[key] for key in (
                     "status", "stopped_reason", "quarantined", "done_actions",
                     "read_only", "dry_run", "night", "unknown_preflight",
+                    "unread_incomplete", "unread_retries",
                 )},
                 ensure_ascii=False,
             ) + "\n")
@@ -508,20 +509,23 @@ def _run_command(args: argparse.Namespace) -> int:
     except (sqlite3.Error, OSError):
         return _error("db_query_failed")
 
+    halted = bool(summary.quarantined) or summary.unread_incomplete
     payload = {
         "workflow": "auto_run",
-        "status": "halted" if summary.quarantined else "completed",
+        "status": "halted" if halted else "completed",
         "stopped_reason": summary.stopped_reason,
         "steps": [asdict(step) for step in summary.steps],
         "quarantined": sorted(summary.quarantined),
         "done_actions": sorted(summary.done_actions),
         "read_only": summary.read_only,
+        "unread_incomplete": summary.unread_incomplete,
+        "unread_retries": summary.unread_retries,
         "dry_run": dry_run,
         "night": _is_night(datetime.now().astimezone().time(), night_start, night_end),
         "unknown_preflight": unknown_preflight,
     }
     payload["journal_written"] = _write_journal(settings, payload)
-    return emit_json(payload, 1 if summary.quarantined else 0)
+    return emit_json(payload, 1 if halted else 0)
 
 
 def auto_command(args: argparse.Namespace) -> int:
