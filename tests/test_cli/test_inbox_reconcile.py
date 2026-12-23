@@ -303,8 +303,61 @@ class ReconcileRecordTests(unittest.TestCase):
                 self.assertEqual(followup["action_result"], "answered")
                 self.assertEqual(json.loads(followup["decision_value"])["resolution"], "performed")
                 self.assertEqual(records.unresolved_unread_discoveries(conn), [])
+                # 重复收敛幂等：终态不反转、不重建设备或审计冲突。
+                self.assertTrue(apply_inbox_reconcile(ctx, target, judged))
+                self.assertEqual(records.unresolved_unread_discoveries(conn), [])
             finally:
                 conn.close()
+
+    def test_executable_wechat_unknown_on_closed_old_operation_not_performed(self) -> None:
+        """旧 operation 已关闭时 executable 仍收敛为 not_performed，不依赖 open 状态。"""
+
+        for action_type in (
+            "unread_wechat_entry",
+            "unread_wechat_confirm",
+            "unread_phone_entry",
+            "unread_phone_confirm",
+        ):
+            with self.subTest(action_type=action_type), tempfile.TemporaryDirectory() as directory:
+                conn = open_db(Path(directory) / "reconcile.sqlite3")
+                try:
+                    discovery_id, graph_id, followup_id = self._seed(conn, action_type=action_type)
+                    conn.execute(
+                        "UPDATE operation_records SET final_status = 'completed', ended_at = ?"
+                        " WHERE operation_id = 'op-reconcile-test'", (now_local().isoformat(),),
+                    )
+                    conn.commit()
+                    item = {
+                        "item_id": "item", "conversation_key": _CONVERSATION,
+                        "followup_id": followup_id, "unknown_action_type": action_type,
+                    }
+                    target = find_reconcile_target(conn, item)
+                    self.assertIsNotNone(target)
+                    self.assertEqual(target.action_type, action_type)
+                    judged = judge_inbox_reconcile_capture(InboxReconcileCapture(
+                        target=target, xml=_toolbar_xml()))
+                    self.assertEqual(judged.status, "not_performed")
+                    ctx = RunContext(
+                        connection=conn, operation_id=f"op-reconcile-{action_type}", max_seconds=90)
+                    self.assertTrue(apply_inbox_reconcile(ctx, target, judged))
+                    self.assertEqual(records.unresolved_unread_discoveries(conn), [])
+                    discovery = conn.execute(
+                        "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                        (discovery_id,),
+                    ).fetchone()
+                    graph = conn.execute(
+                        "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                        (graph_id,),
+                    ).fetchone()
+                    followup = conn.execute(
+                        "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                        (followup_id,),
+                    ).fetchone()
+                    self.assertEqual(discovery["action_result"], "not_performed")
+                    self.assertEqual(graph["action_result"], "not_performed")
+                    self.assertEqual(followup["action_result"], "dismissed")
+                finally:
+                    conn.close()
 
     def test_not_performed_is_terminal(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
