@@ -837,6 +837,8 @@ class _UnreadExitNodes(_UnreadNodeBase):
 
         status = state.get("status") or "completed"
         reason = state.get("reason")
+        if status == "paused" and reason is None:
+            reason = state.get("pause_reason")
         if status != "paused" and self.r.counts.get("_status") == "partial":
             status = "partial"
             reason = reason or self.r.counts.get("_reason_text")
@@ -879,7 +881,7 @@ class _UnreadExitNodes(_UnreadNodeBase):
             except Exception:
                 status, reason = "paused", "checkpoint_write_failed"
                 self._update_checkpoint("workflow_paused", pause_reason=reason)
-        if status in {"completed", "partial", "failed"}:
+        if status in {"completed", "partial", "failed", "paused"}:
             try:
                 records.finalize_operation(
                     self.r.ctx,

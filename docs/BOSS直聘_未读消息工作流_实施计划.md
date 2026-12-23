@@ -93,6 +93,8 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 - 回复和动作在执行前先写入预留/审计；重启后先根据业务记录和新页面核对目标，不凭旧截图重复点击。
 - 页面与身份可读但采集审核无法确认时，保留观察并继续扫描后续会话；没有可判断的 HR 文本入站时记为 `needs_review` 后继续。页面、身份或证据本身不可用时暂停。
 - 删除只作用于明确拒绝会话的手机端记录，本地会话与消息记录保留；删除结果 unknown 时只读核对列表，不再删除。
+- 顶部入口 unknown 会同时留下 `graph_action=unknown`、待核对 followup 与 `unread_discovery=unknown`；后续运行在正式只读 verify/reconcile 依据顶部 `requested/done`/`executable` 等证据收敛三项前，admission 保持保守暂停、不重放侧效；证据不足时同样保持 pending 并给出稳定原因。
 - 目标模式只处理指定的已保存会话，不扫描未读列表或补读完整历史；当前视口无 HR 文本时有界上滑到最近入站视口，再重新确定目标键。
+- 未读根 operation 在暂停时写入准确终态（`final_status=paused`、ended_at、final_reason 与真实计数），异常失败写入 `failed`；暂停记录仍由后续运行复用并保留检查点，不伪报 completed。
 
 工作流使用持久化状态图和现有 SQLite 业务库。检查点不保存聊天正文、XML 或图片字节；证据留在本机。完整未读流程尚未通过实机验收，合成和离线验证不能代表真实设备验收。性能与审核方案的用户相关结论已合并于本页；更详细的内部过程不再作为当前合同。

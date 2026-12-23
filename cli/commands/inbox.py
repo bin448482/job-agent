@@ -346,6 +346,102 @@ def _reply_message_key(item: dict[str, Any]) -> str | None:
     return inbound[-1] if inbound else None
 
 
+def _has_unresolved_reply_reservation(
+    connection: sqlite3.Connection, conversation_key: str,
+) -> bool:
+    """只检查同会话消息级未决发送（人工预留/自动回复），不含顶部图动作。"""
+
+    return connection.execute(
+        """SELECT 1 FROM workflow_decisions AS wd WHERE
+             wd.decision_type IN ('hr_followup_reply', 'hr_reply')
+             AND wd.subject_type = 'message'
+             AND wd.action_result IN ('pending', 'unknown')
+             AND wd.subject_key IN (
+                 SELECT message_key FROM hr_messages WHERE conversation_key = ?
+             )
+           LIMIT 1""",
+        (conversation_key,),
+    ).fetchone() is not None
+
+
+def _verify_unknown_action(
+    ctx: Any, actions: Any, item: dict[str, Any], unknown_type: str | None,
+) -> dict[str, Any]:
+    """只读核对顶部入口 unknown 待办；证明 requested/done 才结清记录。"""
+
+    from workflows.boss.inbox_reconcile import (
+        capture_inbox_reconcile,
+        find_reconcile_target,
+        judge_inbox_reconcile_capture,
+    )
+    from workflows.records import (
+        UNREAD_TOP_ENTRY_ACTION_TYPES,
+        reconcile_unknown_unread_action,
+        record_hr_followup_verification,
+    )
+
+    if unknown_type not in UNREAD_TOP_ENTRY_ACTION_TYPES:
+        return {"item": item["item_id"], "status": "unverified", "reason": "action_not_proven",
+                "counts": {"selected": 1, "unverified": 1}}
+    target = find_reconcile_target(ctx.connection, item)
+    if target is None:
+        return {"item": item["item_id"], "status": "unverified",
+                "reason": "inbox_reconcile_target_unavailable",
+                "counts": {"selected": 1, "unverified": 1}}
+    timeout_s = max(0.001, ctx.remaining_seconds())
+    capture = capture_inbox_reconcile(target, actions=actions, timeout_s=timeout_s)
+    if capture.result is not None:
+        result = capture.result
+        if result.status == "superseded":
+            reconcile_unknown_unread_action(
+                ctx,
+                discovery_id=target.discovery_id,
+                graph_action_id=target.graph_action_id,
+                followup_id=item["followup_id"],
+                subject_key=item["conversation_key"],
+                action_type=target.action_type,
+                result="superseded",
+                evidence=dict(result.evidence),
+                note="unknown_action_superseded",
+            )
+            return {"item": item["item_id"], "status": "superseded",
+                    "reason": result.reason,
+                    "counts": {"selected": 1, "superseded": 1}}
+        status = "unverified" if result.reason == "budget_exhausted" else "blocked"
+        if status == "unverified":
+            record_hr_followup_verification(ctx, item["followup_id"], verification={
+                "status": "unverified", "reason_code": "budget_exhausted",
+                "observed_at": ctx.now_local(), "evidence_ref": None,
+                "scan_complete": False, "budget_exhausted": True,
+            })
+        return {"item": item["item_id"], "status": status, "reason": result.reason,
+                "counts": {"selected": 1, status: 1}}
+    judged = judge_inbox_reconcile_capture(capture)
+    if judged.status == "performed":
+        evidence = dict(judged.evidence)
+        evidence["source"] = "inbox_verify"
+        reconcile_unknown_unread_action(
+            ctx,
+            discovery_id=target.discovery_id,
+            graph_action_id=target.graph_action_id,
+            followup_id=item["followup_id"],
+            subject_key=item["conversation_key"],
+            action_type=target.action_type,
+            result="performed",
+            evidence=evidence,
+            note="unknown_action_verified",
+        )
+        return {"item": item["item_id"], "status": "verified", "reason": None,
+                "counts": {"selected": 1, "verified": 1}}
+    record_hr_followup_verification(ctx, item["followup_id"], verification={
+        "status": "unverified", "reason_code": "action_not_proven",
+        "observed_at": ctx.now_local(), "evidence_ref": None,
+        "scan_complete": False, "budget_exhausted": False,
+    })
+    return {"item": item["item_id"], "status": "unverified", "reason": "action_not_proven",
+            "counts": {"selected": 1, "unverified": 1}}
+
+
 def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]:
     """调用 T3 只读核对，记录展示依据并通过既有生命周期入口结清明确结果。"""
 
@@ -353,39 +449,18 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
         InboxVerifyInput, known_outbound_from_rows, run_inbox_verify,
     )
     from workflows.records import (
+        UNREAD_TOP_ENTRY_ACTION_TYPES,
         mark_followup_superseded, record_hr_followup_verification, resolve_hr_followup,
         resolve_unknown_followup,
     )
     from database.queries import (
-        has_unresolved_inbox_send, pending_followups_for_conversation,
-        recorded_outbound_messages,
+        pending_followups_for_conversation, recorded_outbound_messages,
     )
 
     unknown_type = item.get("unknown_action_type")
-    if "unknown_action" in item.get("reason_codes", []):
-        from actions.boss import PageKind
-        from actions.boss.shortcuts import classify_top_entry_labels
-        try:
-            page = actions.inspect_page(timeout_s=max(0.001, ctx.remaining_seconds()))
-            if page.kind == PageKind.CHAT:
-                view = actions.read_conversation(timeout_s=max(0.001, ctx.remaining_seconds()))
-                states = classify_top_entry_labels(view.ui_xml or "")
-                entry_name = ("resume" if unknown_type == "unread_resume" else
-                              "wechat" if "wechat" in str(unknown_type) else
-                              "phone" if "phone" in str(unknown_type) else None)
-                if entry_name and states.get(entry_name) in {"requested", "done"}:
-                    evidence_ref = item.get("evidence_ref")
-                    if evidence_ref:
-                        changed = resolve_unknown_followup(
-                            ctx, item["followup_id"], evidence_ref=evidence_ref,
-                        )
-                        return {"item": item["item_id"], "status": "verified" if changed else "pending",
-                                "reason": None if changed else "already_closed",
-                                "counts": {"selected": 1, "verified": int(changed)}}
-        except Exception:
-            pass
-        return {"item": item["item_id"], "status": "unverified", "reason": "action_not_proven",
-                "counts": {"selected": 1, "unverified": 1}}
+    if ("unknown_action" in item.get("reason_codes", [])
+            or unknown_type in UNREAD_TOP_ENTRY_ACTION_TYPES):
+        return _verify_unknown_action(ctx, actions, item, unknown_type)
 
     known_outbound, known_outbound_messages = known_outbound_from_rows(
         recorded_outbound_messages(ctx.connection, item["conversation_key"]),
@@ -402,7 +477,7 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
         known_outbound_messages=known_outbound_messages,
     )
     counts = {"selected": 1, result.status: 1}
-    if (has_unresolved_inbox_send(ctx.connection, item["conversation_key"])
+    if (_has_unresolved_reply_reservation(ctx.connection, item["conversation_key"])
             and "unknown_send" not in item.get("reason_codes", [])):
         return {"item": item["item_id"], "status": "blocked", "reason": "hr_followup_reply_unresolved", "counts": {"selected": 1}}
     if "unknown_send" in item.get("reason_codes", []) and result.status == "verified":
@@ -484,7 +559,9 @@ def _device_command(args: Any) -> int:
         run_inbox_reconcile_batch,
     )
     from workflows.context import RunContext
-    from workflows.records import RecordError, create_hr_operation, finalize_operation
+    from workflows.records import (
+        UNREAD_TOP_ENTRY_ACTION_TYPES, RecordError, create_hr_operation, finalize_operation,
+    )
     from .unread_messages import _REQUIRED_TABLES
 
     operation_id = args.operation_id
@@ -566,13 +643,17 @@ def _device_command(args: Any) -> int:
             elif (item["followup_id"] is None or not item["message_key"]
                     or not pending_followups_for_conversation(connection, item["conversation_key"])):
                 return failure("inbox_followup_unavailable", 1)
-            if subcommand not in {"reconcile", "reconcile-reply"} and item["status"] == "reconcile":
+            if subcommand == "reply" and item["status"] == "reconcile":
                 return failure("hr_followup_reply_unresolved", 1)
+            if subcommand == "verify" and item["status"] == "reconcile":
+                if (_has_unresolved_reply_reservation(connection, item["conversation_key"])
+                        and "unknown_send" not in item.get("reason_codes", [])):
+                    return failure("hr_followup_reply_unresolved", 1)
         if subcommand == "reconcile":
             items = [
                 item for item in items
                 if item and item.get("status") == "reconcile"
-                and item.get("unknown_action_type") == "unread_resume"
+                and item.get("unknown_action_type") in UNREAD_TOP_ENTRY_ACTION_TYPES
             ]
             if not items:
                 return failure("inbox_reconcile_target_unavailable", 1)
@@ -714,7 +795,11 @@ def _device_command(args: Any) -> int:
     finally:
         if created:
             try:
-                finalize_operation(ctx, status="completed" if code == 0 else "failed", reason=payload.get("reason"),
+                final_status = (
+                    "completed" if code == 0
+                    else str(payload.get("status") or "failed")
+                )
+                finalize_operation(ctx, status=final_status, reason=payload.get("reason"),
                                    completed=payload["counts"].get("sent", 0), detail={"counts": payload["counts"]})
             except (RecordError, sqlite3.Error):
                 payload = inbox_failure(subcommand, "hr_followup_record_failed", operation_id=operation_id)

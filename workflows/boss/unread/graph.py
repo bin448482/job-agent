@@ -486,9 +486,32 @@ def run_unread_graph(
                 }
                 final_state = dict(graph.invoke(initial, config))
     except Exception:
+        # 图执行异常也写入失败终态，避免 operation 永远停在空终态。
+        try:
+            existing = connection.execute(
+                "SELECT final_status FROM operation_records WHERE operation_id = ?",
+                (root_operation,),
+            ).fetchone()
+            if existing is None or existing[0] in {None, "paused"}:
+                records.finalize_operation(
+                    root_ctx,
+                    status="failed",
+                    reason="graph_execution_failed",
+                    completed=runtime.counts["replies_sent"],
+                    detail={
+                        "replies_sent": runtime.counts["replies_sent"],
+                        "human_tasks_pending": records.pending_hr_followup_count(
+                            connection
+                        ),
+                        "runtime_recovery": runtime.recovery,
+                        "graph": True,
+                    },
+                )
+        except Exception:
+            pass
         payload = _result_payload(
             runtime,
-            {"status": "paused", "reason": "graph_execution_failed", "stage": "graph_execution"},
+            {"status": "failed", "reason": "graph_execution_failed", "stage": "graph_execution"},
             resumed=resumed, created=created, checkpoint_file=checkpoint_file,
         ) | {"reason": "graph_execution_failed"}
         return payload
@@ -502,8 +525,8 @@ def run_unread_graph(
             "SELECT final_status FROM operation_records WHERE operation_id = ?",
             (root_operation,),
         ).fetchone()
-        if finalized is not None and finalized[0] is not None:
-            # 终态 operation 不再续跑，回收对应检查点线程；失败不影响业务结果。
+        if finalized is not None and finalized[0] not in {None, "paused"}:
+            # 终态 operation 不再续跑，回收对应检查点线程；暂停线程保留供恢复。
             prune_checkpoint_threads(checkpoint_file, [root_operation])
     except Exception:
         pass

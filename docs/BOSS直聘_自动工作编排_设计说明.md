@@ -8,7 +8,7 @@ flowchart TD
     PLAN_DEVICE -->|否| PLAN_RESULT[只输出停止建议，不执行]
     PLAN_DEVICE -->|是| PRIORITY{未读优先，其次职位，再清理}
     PRIORITY --> PLAN_RESULT[只输出建议，不执行]
-    RUN[auto run 启动] --> RECONCILE[只读核对特定旧未决项]
+    RUN[auto run 启动] --> RECONCILE[只读核对顶部入口 reconcile 待办]
     RECONCILE --> DEVICE{设备在线}
     DEVICE -->|否| STOP[停止运行]
     DEVICE -->|是| NIGHT{是否处于夜间}
@@ -48,7 +48,7 @@ flowchart TD
 - 并行只发生在 reconcile 内部的 XML 判定阶段；该阶段只用本地规则，不访问设备、数据库或 LLM。
 - 目标会话取证逐条串行进行；判定结果按输入顺序汇合，再串行写回本地记录。
 - XML 判定完成的先后顺序不会改变写回顺序。
-- 此处 reconcile 用于只读核对并收敛旧 unknown，不发送消息、不删除会话；核对结果会更新本地记录。
+- 此处 reconcile 用于只读核对并收敛顶部入口 unknown（unread_resume 及 wechat/phone 入口/确认），不发送消息、不删除会话；核对结果会更新 graph_action/followup/discovery 记录。`auto run` 检测到任一顶部入口 `reconcile` 待办即运行该前置阶段；证据不足时仍保持 pending 并留下可操作原因，未读 admission 继续保守暂停，不重放副作用。
 - 自动层的未读、新职位、清理工作流仍按优先级顺序调度；图中的扇出只表示 reconcile 内部判定并行，不表示多个工作流并行运行。
 
 夜间策略只暂停新职位；设备掉线停止运行。未读没有整批总时限，新职位和清理受各自超时约束。
