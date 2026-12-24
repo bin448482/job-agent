@@ -2747,7 +2747,13 @@ def record_hr_followup_verification(
         },
     }
     fields = {"status", "reason_code", "observed_at", "evidence_ref", "scan_complete", "budget_exhausted"}
-    if not isinstance(verification, dict) or set(verification) != fields:
+    allowed = fields | {"filter_restore"}
+    if (not isinstance(verification, dict)
+            or not fields.issubset(verification) or not set(verification) <= allowed):
+        raise RecordError("hr_followup_verification_invalid")
+    if "filter_restore" in verification and verification["filter_restore"] not in {
+        "restored", "failed", "not_needed", "not_restored_original_mode_unknown",
+    }:
         raise RecordError("hr_followup_verification_invalid")
     status, reason = verification["status"], verification["reason_code"]
     if (not isinstance(status, str) or status not in reasons

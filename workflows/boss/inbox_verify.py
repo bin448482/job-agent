@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import re
 import time
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from actions.boss import BossActions
 from actions.boss.messages import (
@@ -114,6 +114,12 @@ class InboxVerifyInput:
             raise ValueError("inbox_verify_job_invalid")
 
 
+FilterRestoreState = Literal[
+    "restored", "failed", "not_needed", "not_restored_original_mode_unknown",
+]
+_FILTER_MODES = frozenset({"all", "unread", "read"})
+
+
 @dataclass(frozen=True)
 class InboxVerifyResult:
     """返回核对状态及可供记录层使用的设备证据引用。"""
@@ -128,9 +134,12 @@ class InboxVerifyResult:
     read_scope: str | None
     scan_complete: bool
     budget_exhausted: bool
-    filter_restore: Literal["restored", "failed", "not_needed"]
+    filter_restore: FilterRestoreState
     evidence_ref: str | None
     input_draft_sha256: str | None = None
+    # 仅供同进程 Inbox reply 延迟恢复：不把内部筛选模式写入业务库或日志。
+    filter_cleared: bool = False
+    original_filter_mode: str | None = None
 
 
 # 真机 XML 从不携带 at_bottom 类尾部标记，故尾部可见须用下滚签名不变的行为证据补足。
@@ -296,6 +305,8 @@ def _result(
     restore: str = "not_needed",
     evidence: str | None = None,
     draft_sha256: str | None = None,
+    filter_cleared: bool = False,
+    original_filter_mode: str | None = None,
 ) -> InboxVerifyResult:
     """按 T0 合同组装结果，避免将设备动作结果改写为业务记录状态。"""
 
@@ -305,8 +316,58 @@ def _result(
         unmatched_outbound_message_keys=list(outbound or ()),
         unmatched_outbound_texts=list(outbound_texts or ()), read_scope=scope,
         scan_complete=complete, budget_exhausted=exhausted,
-        filter_restore=cast(Literal["restored", "failed", "not_needed"], restore),
+        filter_restore=cast(FilterRestoreState, restore),
         evidence_ref=evidence, input_draft_sha256=draft_sha256,
+        filter_cleared=filter_cleared, original_filter_mode=original_filter_mode,
+    )
+
+
+def _original_filter_mode(listing: Any) -> str | None:
+    """仅当列表明确报告 unread/read/all 时记录原筛选模式，未知不猜测。"""
+
+    mode = getattr(listing, "filter_mode", None)
+    return mode if isinstance(mode, str) and mode in _FILTER_MODES else None
+
+
+def _restore_filter_mode(actions: BossActions, mode: str, *, deadline: float) -> bool:
+    """按明确记录的原模式显式恢复筛选，并要求新列表确认已激活。"""
+
+    try:
+        restored = actions.set_conversation_filter(mode, timeout_s=_remaining(deadline))
+    except BossActionError:
+        return False
+    return getattr(restored, "filter_active", None) is True
+
+
+def _recover_filter_after_clear_failure(
+    actions: BossActions, mode: str | None, *, deadline: float,
+) -> str:
+    """清除筛选失败后确认原筛选仍在；原模式已知且已失活时尝试显式恢复。"""
+
+    try:
+        preserved = actions.restore_conversation_filter(
+            original_active=True, timeout_s=_remaining(deadline),
+        )
+    except BossActionError as error:
+        if error.reason != "filter_original_state_changed":
+            return "failed"
+    else:
+        if getattr(preserved, "filter_active", None) is True:
+            return "restored"
+    if mode is None:
+        return "not_restored_original_mode_unknown"
+    return "restored" if _restore_filter_mode(actions, mode, deadline=deadline) else "failed"
+
+
+def _attach_filter_state(
+    result: InboxVerifyResult, *, restore: str, cleared: bool = False,
+    mode: str | None = None,
+) -> InboxVerifyResult:
+    """把筛选恢复状态（及可选的延迟恢复标记）附加到核对结果。"""
+
+    return replace(
+        result, filter_restore=cast(FilterRestoreState, restore),
+        filter_cleared=cleared, original_filter_mode=mode,
     )
 
 
@@ -750,11 +811,14 @@ def run_inbox_verify(
     pending_outgoing_text: str | None = None,
     freshness_only: bool = False,
     top_action_context: TopActionContext | None = None,
+    defer_filter_restore: bool = False,
 ) -> InboxVerifyResult:
     """只读核对单条 Inbox 待办；不写库、不发送，动作均限定在绑定 serial。
 
     ``freshness_only=True`` 仅用于已核验目标聊天且已输入原文后的发送前检查：
     只读当前聊天一次，不导航、列表扫描或滚动，保证待点击控件布局不变。
+    ``defer_filter_restore=True`` 仅供 Inbox reply 在已清除原筛选且核对通过时
+    保持目标聊天打开以便发送，由调用方在发送或放弃后恢复原筛选。
     """
 
     if not isinstance(request, InboxVerifyInput):
@@ -763,6 +827,8 @@ def run_inbox_verify(
         raise ValueError("inbox_verify_timeout_invalid")
     if type(freshness_only) is not bool:
         raise ValueError("inbox_verify_freshness_invalid")
+    if type(defer_filter_restore) is not bool:
+        raise ValueError("inbox_verify_filter_defer_invalid")
     if not isinstance(known_outbound_keys, frozenset) or any(
         not isinstance(key, str) or not key for key in known_outbound_keys
     ):
@@ -792,7 +858,8 @@ def run_inbox_verify(
             top_action_context=top_action_context,
         )
     original_filter: bool | None = None
-    changed_filter = False
+    original_mode: str | None = None
+    filter_cleared = False
     opened_by_service = False
     list_scan_complete = False
     restore_state = "not_needed"
@@ -821,18 +888,28 @@ def run_inbox_verify(
         if original_filter is None:
             return _result(request, "blocked", "filter_state_unknown")
         if original_filter:
-            changed_filter = True
-            applied = actions.set_conversation_filter("all", timeout_s=_remaining(deadline))
-            if applied.filter_active is not False:
-                try:
-                    actions.restore_conversation_filter(
-                        original_active=True, timeout_s=_remaining(deadline),
-                    )
-                except BossActionError:
-                    return _result(request, "blocked", "filter_restore_failed", restore="failed")
-                return _result(
-                    request, "blocked", "filter_clear_unconfirmed", restore="restored",
+            original_mode = _original_filter_mode(listing)
+            try:
+                cleared = actions.restore_conversation_filter(
+                    original_active=False, timeout_s=_remaining(deadline),
                 )
+            except BossActionError as error:
+                restore_state = _recover_filter_after_clear_failure(
+                    actions, original_mode, deadline=deadline,
+                )
+                return _result(
+                    request, "blocked", error.reason or "action_failed",
+                    restore=restore_state,
+                )
+            if getattr(cleared, "filter_active", None) is not False:
+                restore_state = _recover_filter_after_clear_failure(
+                    actions, original_mode, deadline=deadline,
+                )
+                return _result(
+                    request, "blocked", "filter_clear_unconfirmed",
+                    restore=restore_state,
+                )
+            filter_cleared = True
         if request.company is None and request.preview_hash is None and request.job is None:
             # Old records without a preview key must be checked across the full list.
             location = ConversationLocation("not_found", listing.page)
@@ -908,16 +985,17 @@ def run_inbox_verify(
                         pending_outgoing_text=pending_outgoing_text, restore="not_needed",
                         top_action_context=top_action_context,
                     )
-        if changed_filter:
+        if filter_cleared:
+            if defer_filter_restore and result.status == "verified":
+                if list_scan_complete and not result.scan_complete:
+                    result = replace(result, scan_complete=True)
+                return _attach_filter_state(
+                    result, restore="not_needed", cleared=True, mode=original_mode,
+                )
             try:
                 if opened_by_service:
                     actions.return_to("messages", timeout_s=_remaining(deadline))
-                actions.restore_conversation_filter(
-                    original_active=bool(original_filter), timeout_s=_remaining(deadline),
-                )
-                restore_state = "restored"
             except BossActionError:
-                restore_state = "failed"
                 return _result(
                     request, "blocked", "filter_restore_failed",
                     latest=result.latest_inbound_message_key,
@@ -928,28 +1006,39 @@ def run_inbox_verify(
                     evidence=result.evidence_ref,
                     draft_sha256=result.input_draft_sha256,
                 )
-        return _result(
-            request, result.status, result.reason_code,
-            latest=result.latest_inbound_message_key,
-            outbound=result.unmatched_outbound_message_keys,
-            outbound_texts=result.unmatched_outbound_texts,
-            scope=result.read_scope, complete=result.scan_complete or list_scan_complete,
-            exhausted=result.budget_exhausted, restore=restore_state,
-            evidence=result.evidence_ref,
-            draft_sha256=result.input_draft_sha256,
+            if original_mode is None:
+                restore_state = "not_restored_original_mode_unknown"
+            elif _restore_filter_mode(actions, original_mode, deadline=deadline):
+                restore_state = "restored"
+            else:
+                return _result(
+                    request, "blocked", "filter_restore_failed",
+                    latest=result.latest_inbound_message_key,
+                    outbound=result.unmatched_outbound_message_keys,
+                    outbound_texts=result.unmatched_outbound_texts,
+                    scope=result.read_scope, complete=result.scan_complete or list_scan_complete,
+                    exhausted=result.budget_exhausted, restore="failed",
+                    evidence=result.evidence_ref,
+                    draft_sha256=result.input_draft_sha256,
+                )
+        if list_scan_complete and not result.scan_complete:
+            result = replace(result, scan_complete=True)
+        return _attach_filter_state(
+            result, restore=restore_state,
         )
     except BossActionError as error:
         restore_state = "not_needed"
-        if changed_filter:
-            restore_state = "failed"
+        if filter_cleared:
             try:
                 if opened_by_service:
                     actions.return_to("messages", timeout_s=_remaining(deadline))
-                actions.restore_conversation_filter(
-                    original_active=bool(original_filter), timeout_s=_remaining(deadline),
-                )
-                restore_state = "restored"
             except BossActionError:
+                return _result(request, "blocked", "filter_restore_failed", restore="failed")
+            if original_mode is None:
+                restore_state = "not_restored_original_mode_unknown"
+            elif _restore_filter_mode(actions, original_mode, deadline=deadline):
+                restore_state = "restored"
+            else:
                 return _result(request, "blocked", "filter_restore_failed", restore="failed")
         return _result(
             request, "blocked", error.reason,

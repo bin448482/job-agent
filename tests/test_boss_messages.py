@@ -1683,6 +1683,19 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIn("filter_cancelled_once", result.status_evidence)
         self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
 
+    def test_active_filter_only_cancel_control_not_matched_as_apply_entry(self) -> None:
+        """激活筛选只有取消筛选文案时，set_conversation_filter 不得误点该控件。"""
+
+        with device_context(_FakeDevice, [
+                _messages_xml(filter_active=True),
+            ], name='b3-filter-active-apply') as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                _actions(device).set_conversation_filter("unread", timeout_s=2.0)
+
+        self.assertEqual(raised.exception.reason, "target_unavailable")
+        self.assertFalse(raised.exception.effect_may_have_occurred)
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
     def test_filter_restore_reuses_before_with_one_foreground_check(self) -> None:
         """新鲜 XML 直接定位取消；未筛选或原筛选保持时只核对前台、不读屏。"""
 

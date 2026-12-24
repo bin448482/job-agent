@@ -1,6 +1,6 @@
 # cli 模块索引
 
-chat-shortcut 的 --action confirm-resume/confirm-wechat/confirm-phone 在当前预览确认框内点击一次。
+chat-shortcut 的 --action confirm-resume/confirm-wechat/confirm-phone 在当前预览确认框内点击一次。2026-12-24 Inbox 筛选恢复（离线实施，未实机）：`inbox verify/reply/reconcile/reconcile-reply` 单条结果透传 `filter_restore`（含 `not_restored_original_mode_unknown`、已 sent 恢复失败的 `failed` 警告），验证审计可记录非默认值；无新参数或 schema。
 
 ## 目录职责
 

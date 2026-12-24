@@ -7730,6 +7730,187 @@ class InboxVerifyTailProofTests(unittest.TestCase):
         self.assertEqual(actions.scroll_conversation.call_count, 6)
 
 
+class InboxVerifyFilterRestoreTests(unittest.TestCase):
+    """验证激活筛选下 Inbox verify 用取消控件清除、按条件恢复且不误用筛选入口。"""
+
+    REF = ConversationRef(contact="合成联系人", company="合成公司")
+    CONVERSATION_KEY = "boss:contact:synthetic-filter-verify"
+
+    def _request(self):
+        """构造合成 Inbox 核对输入。"""
+
+        return InboxVerifyInput(
+            item_id="item-filter", conversation_key=self.CONVERSATION_KEY,
+            message_key="synthetic-inbound", followup_id=1,
+            contact_name="合成联系人", company="合成公司", preview_hash=None,
+            serial="synthetic-serial", operation_id="op-inbox-filter",
+        )
+
+    def _page(self, *, active, mode=None) -> ListPage:
+        """构造只含筛选状态的合成列表页。"""
+
+        return ListPage(
+            items=(), page=PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin"),
+            filter_active=active, filter_mode=mode,
+            filter_source="existing_filter" if active else "unfiltered",
+            ui_xml="<hierarchy/>",
+        )
+
+    def _error(self, reason: str, *, effect: bool = False) -> BossActionError:
+        """构造不含真实现场的动作错误。"""
+
+        return BossActionError(
+            reason=reason, page=PageState(kind=PageKind.MESSAGES),
+            trace_id=None, operation_id="op-inbox-filter",
+            effect_may_have_occurred=effect,
+        )
+
+    def _actions(self, *, active_mode: str | None = None, cleared=None,
+                 clear_error: BossActionError | None = None,
+                 restore_error: BossActionError | None = None,
+                 preserved=None, restored=None, messages=None):
+        """构造可按脚本清除/恢复筛选并完成只读核对的假动作。"""
+
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        actions.inspect_page.return_value = PageState(kind=PageKind.MESSAGES)
+        actions.read_conversation_list.return_value = self._page(
+            active=True, mode=active_mode,
+        )
+        if clear_error is not None:
+            actions.restore_conversation_filter.side_effect = [
+                clear_error,
+                preserved if preserved is not None else self._page(
+                    active=True, mode=active_mode,
+                ),
+            ]
+        else:
+            actions.restore_conversation_filter.return_value = (
+                cleared if cleared is not None else self._page(active=False, mode="all")
+            )
+        actions.locate_conversation.return_value = SimpleNamespace(
+            status="found", summary=SimpleNamespace(ref=self.REF),
+            budget_exhausted=False, scans=0,
+        )
+        actions.open_conversation.return_value = SimpleNamespace(
+            page=PageState(kind=PageKind.CHAT),
+        )
+        actions.locate_message.return_value = SimpleNamespace(status="found")
+        actions.read_conversation.return_value = _view(
+            messages if messages is not None else [
+                _message("synthetic-inbound", MessageDirection.INBOUND, "合成问题"),
+            ],
+            tail=True, top=True,
+        )
+        actions.return_to.return_value = PageState(kind=PageKind.MESSAGES)
+        if restored is not None:
+            actions.set_conversation_filter.side_effect = restored
+        elif active_mode is not None:
+            actions.set_conversation_filter.return_value = self._page(
+                active=True, mode=active_mode,
+            )
+        return actions
+
+    def test_unknown_mode_clears_filter_and_reports_not_restored(self):
+        """只有取消控件且模式未知时清除到未筛选并如实记录未恢复原筛选。"""
+
+        actions = self._actions(active_mode=None)
+        result = run_inbox_verify(self._request(), actions=actions)
+
+        self.assertEqual(result.status, "verified")
+        self.assertEqual(result.filter_restore, "not_restored_original_mode_unknown")
+        actions.restore_conversation_filter.assert_called_once()
+        self.assertFalse(
+            actions.restore_conversation_filter.call_args.kwargs["original_active"],
+        )
+        actions.set_conversation_filter.assert_not_called()
+        actions.return_to.assert_called_once()
+        self.assertGreaterEqual(actions.locate_conversation.call_count, 1)
+        self.assertEqual(actions.open_conversation.call_count, 1)
+
+    def test_known_mode_reapplies_and_confirms_original_filter(self):
+        """原模式可明确识别为 unread 时在结束时显式恢复并确认。"""
+
+        actions = self._actions(active_mode="unread")
+        result = run_inbox_verify(self._request(), actions=actions)
+
+        self.assertEqual(result.status, "verified")
+        self.assertEqual(result.filter_restore, "restored")
+        actions.restore_conversation_filter.assert_called_once()
+        self.assertFalse(
+            actions.restore_conversation_filter.call_args.kwargs["original_active"],
+        )
+        actions.set_conversation_filter.assert_called_once()
+        self.assertEqual(actions.set_conversation_filter.call_args.args[0], "unread")
+        calls = [call[0] for call in actions.method_calls]
+        self.assertLess(calls.index("return_to"), calls.index("set_conversation_filter"))
+
+    def test_known_mode_restore_failure_or_unconfirmed_blocks(self):
+        """已知模式恢复失败或未确认均返回 filter_restore_failed，不伪报 restored。"""
+
+        actions = self._actions(
+            active_mode="read", restored=self._error("filter_option_unavailable"),
+        )
+        result = run_inbox_verify(self._request(), actions=actions)
+        self.assertEqual(result.status, "blocked")
+        self.assertEqual(result.reason_code, "filter_restore_failed")
+        self.assertEqual(result.filter_restore, "failed")
+
+        actions = self._actions(active_mode="read")
+        actions.set_conversation_filter.return_value = self._page(
+            active=False, mode="all",
+        )
+        result = run_inbox_verify(self._request(), actions=actions)
+        self.assertEqual(result.status, "blocked")
+        self.assertEqual(result.reason_code, "filter_restore_failed")
+        self.assertEqual(result.filter_restore, "failed")
+
+    def test_clear_failure_keeps_real_reason_and_original_filter(self):
+        """控件缺失/面板遮挡/清除确认失败返回真实 blocked 原因，不误报 target_unavailable。"""
+
+        cases = (
+            ("control_missing", "filter_cancel_control_unavailable", False, None),
+            ("panel_covered", "filter_cancel_control_unavailable", False, None),
+            ("clear_unconfirmed_raise", "filter_restore_unconfirmed", True, None),
+            ("clear_unconfirmed_result", None, None, "unconfirmed"),
+        )
+        for name, reason, effect, mode in cases:
+            with self.subTest(case=name):
+                if mode == "unconfirmed":
+                    actions = self._actions(active_mode=None)
+                    actions.restore_conversation_filter.return_value = self._page(
+                        active=True, mode=None,
+                    )
+                    result = run_inbox_verify(self._request(), actions=actions)
+                    self.assertEqual(result.status, "blocked")
+                    self.assertEqual(result.reason_code, "filter_clear_unconfirmed")
+                    self.assertEqual(result.filter_restore, "restored")
+                    actions.locate_conversation.assert_not_called()
+                    continue
+                actions = self._actions(
+                    active_mode=None,
+                    clear_error=self._error(reason, effect=bool(effect)),
+                    preserved=self._page(active=True, mode=None),
+                )
+                result = run_inbox_verify(self._request(), actions=actions)
+                self.assertEqual(result.status, "blocked")
+                self.assertEqual(result.reason_code, reason)
+                self.assertEqual(result.filter_restore, "restored")
+                actions.locate_conversation.assert_not_called()
+                actions.set_conversation_filter.assert_not_called()
+
+    def test_failure_after_clear_keeps_core_reason_without_unknown_mode_block(self):
+        """清除成功后核对失败仍恢复报告原失败原因，不因模式未知改成 blocked。"""
+
+        actions = self._actions(active_mode=None, messages=[])
+        result = run_inbox_verify(self._request(), actions=actions)
+
+        self.assertEqual(result.status, "unverified")
+        self.assertEqual(result.reason_code, "target_message_unavailable")
+        self.assertEqual(result.filter_restore, "not_restored_original_mode_unknown")
+        actions.set_conversation_filter.assert_not_called()
+
+
 class InboxReplyRecordTests(unittest.TestCase):
     """验证人工回复预留 unknown 后可凭已核验出站收敛为 sent。"""
 

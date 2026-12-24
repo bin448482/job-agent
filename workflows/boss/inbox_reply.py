@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import time
-from typing import Literal
+from typing import Any, Literal
 
 from actions.boss import BossActions
 from actions.boss.messages import (
@@ -87,6 +87,7 @@ class InboxReplyResult:
     outbound_message_key: str | None = None
     answered_count: int = 0
     superseded_count: int = 0
+    filter_restore: str = "not_needed"
 
 
 def _result(
@@ -98,13 +99,36 @@ def _result(
     outbound_key: str | None = None,
     answered: int = 0,
     superseded: int = 0,
+    filter_restore: str = "not_needed",
 ) -> InboxReplyResult:
     """集中组装不包含正文与路径的 CLI 结果。"""
 
     return InboxReplyResult(
         status, reason, request.operation_id, decision_id, outbound_key,
-        answered, superseded,
+        answered, superseded, filter_restore,
     )
+
+
+def _restore_deferred_filter(
+    actions: BossActions, verified: Any, *, deadline: float,
+) -> str:
+    """Inbox reply 延迟恢复：已知原模式则回列表显式恢复并确认，未知保持未筛选。"""
+
+    if not getattr(verified, "filter_cleared", False):
+        return verified.filter_restore
+    mode = verified.original_filter_mode
+    if mode is None:
+        return "not_restored_original_mode_unknown"
+    try:
+        actions.return_to(
+            "messages", timeout_s=max(0.0, deadline - time.monotonic()),
+        )
+        restored = actions.set_conversation_filter(
+            mode, timeout_s=max(0.0, deadline - time.monotonic()),
+        )
+    except BossActionError:
+        return "failed"
+    return "restored" if getattr(restored, "filter_active", None) is True else "failed"
 
 
 def _close_external_reply(
@@ -237,6 +261,7 @@ def run_inbox_reply(
         job=request.job,
     )
     deadline = time.monotonic() + float(timeout_s)
+    restore_state = "not_needed"
     try:
         verified = run_inbox_verify(
             verify_request, actions=actions,
@@ -244,20 +269,48 @@ def run_inbox_reply(
             known_outbound_keys=known_outbound,
             known_outbound_messages=known_outbound_messages,
             top_action_context=top_action_context,
+            defer_filter_restore=True,
         )
+        restore_state = verified.filter_restore
         if verified.status != "verified":
-            status = "blocked" if verified.status == "blocked" else "not_performed"
-            return _result(request, status, verified.reason_code or verified.status)
+            return _result(
+                request, "blocked" if verified.status == "blocked" else "not_performed",
+                verified.reason_code or verified.status, filter_restore=restore_state,
+            )
+        restored_once = not verified.filter_cleared
+
+        def finish_filter() -> str:
+            """在发送或放弃结果确定后恢复原筛选，保留已取得的核对/发送状态。"""
+
+            nonlocal restore_state, restored_once
+            if not restored_once:
+                restore_state = _restore_deferred_filter(actions, verified, deadline=deadline)
+                restored_once = True
+            return restore_state
+
+        def finish_result(result: InboxReplyResult) -> InboxReplyResult:
+            """附加延迟恢复后的筛选状态，不改变原状态或原因码。"""
+
+            state = finish_filter()
+            return result if state == "not_needed" else replace(
+                result, filter_restore=state,
+            )
+
         if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
-            return _result(request, "blocked", "hr_followup_reply_unresolved")
+            finish_filter()
+            return _result(
+                request, "blocked", "hr_followup_reply_unresolved",
+                filter_restore=restore_state,
+            )
         if verified.unmatched_outbound_message_keys:
             answered, superseded = _close_external_reply(
                 ctx, pending, verified.latest_inbound_message_key or "",
                 verified.unmatched_outbound_message_keys,
             )
+            finish_filter()
             return _result(
                 request, "not_performed", "answered_external",
-                answered=answered, superseded=superseded,
+                answered=answered, superseded=superseded, filter_restore=restore_state,
             )
     except RecordError as error:
         return _result(request, "not_performed", error.reason)
@@ -276,9 +329,11 @@ def run_inbox_reply(
             reply_sha256=reply_sha256,
         )
     except RecordError as error:
-        return _result(request, "not_performed", error.reason)
+        return finish_result(_result(request, "not_performed", error.reason))
     if not created:
-        return _result(request, "unknown", "reply_already_reserved", decision_id=decision_id)
+        return finish_result(_result(
+            request, "unknown", "reply_already_reserved", decision_id=decision_id,
+        ))
 
     ref = ConversationRef(
         message_id=request.preview_hash, contact=request.contact_name,
@@ -317,41 +372,53 @@ def run_inbox_reply(
         try:
             record_hr_followup_reply_result(ctx, decision_id, state)
         except RecordError as record_error:
-            return _result(request, "unknown", record_error.reason, decision_id=decision_id)
+            return finish_result(_result(
+                request, "unknown", record_error.reason, decision_id=decision_id,
+            ))
         if latest_review is not None and latest_review.unmatched_outbound_message_keys:
             if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
-                return _result(request, "unknown" if state == "unknown" else "not_performed",
-                               "hr_followup_reply_unresolved", decision_id=decision_id)
+                return finish_result(_result(
+                    request, "unknown" if state == "unknown" else "not_performed",
+                    "hr_followup_reply_unresolved", decision_id=decision_id,
+                ))
             answered, superseded = _close_external_reply(
                 ctx, pending, latest_review.latest_inbound_message_key or "",
                 latest_review.unmatched_outbound_message_keys,
             )
-            return _result(
+            return finish_result(_result(
                 request, "not_performed", "answered_external",
                 decision_id=decision_id, answered=answered, superseded=superseded,
-            )
-        return _result(request, "unknown" if state == "unknown" else "not_performed",
-                       error.reason, decision_id=decision_id)
+            ))
+        return finish_result(_result(
+            request, "unknown" if state == "unknown" else "not_performed",
+            error.reason, decision_id=decision_id,
+        ))
 
     if sent.status != "performed":
         state = "unknown" if sent.status == "unknown" else "not_performed"
         try:
             record_hr_followup_reply_result(ctx, decision_id, state)
         except RecordError as error:
-            return _result(request, "unknown", error.reason, decision_id=decision_id)
+            return finish_result(_result(
+                request, "unknown", error.reason, decision_id=decision_id,
+            ))
         if latest_review is not None and latest_review.unmatched_outbound_message_keys:
             if has_unresolved_inbox_send(ctx.connection, request.conversation_key):
-                return _result(request, "unknown" if state == "unknown" else "not_performed",
-                               "hr_followup_reply_unresolved", decision_id=decision_id)
+                return finish_result(_result(
+                    request, "unknown" if state == "unknown" else "not_performed",
+                    "hr_followup_reply_unresolved", decision_id=decision_id,
+                ))
             answered, superseded = _close_external_reply(
                 ctx, pending, latest_review.latest_inbound_message_key or "",
                 latest_review.unmatched_outbound_message_keys,
             )
-            return _result(
+            return finish_result(_result(
                 request, "not_performed", "answered_external",
                 decision_id=decision_id, answered=answered, superseded=superseded,
-            )
-        return _result(request, state, sent.reason or state, decision_id=decision_id)
+            ))
+        return finish_result(_result(
+            request, state, sent.reason or state, decision_id=decision_id,
+        ))
 
     try:
         evidence = _verified_outbound(
@@ -366,12 +433,18 @@ def run_inbox_reply(
         try:
             record_hr_followup_reply_result(ctx, decision_id, "unknown")
         except RecordError as error:
-            return _result(request, "unknown", error.reason, decision_id=decision_id)
-        return _result(request, "unknown", "outbound_evidence_unavailable", decision_id=decision_id)
+            return finish_result(_result(
+                request, "unknown", error.reason, decision_id=decision_id,
+            ))
+        return finish_result(_result(
+            request, "unknown", "outbound_evidence_unavailable", decision_id=decision_id,
+        ))
     try:
         record_hr_followup_reply_result(ctx, decision_id, "sent", evidence=evidence)
     except RecordError as error:
-        return _result(request, "unknown", error.reason, decision_id=decision_id)
+        return finish_result(_result(
+            request, "unknown", error.reason, decision_id=decision_id,
+        ))
     answered_count = superseded_count = 0
     if pending:
         placeholders = ",".join("?" for _ in pending)
@@ -381,11 +454,11 @@ def run_inbox_reply(
         ).fetchall()
         answered_count = sum(row["action_result"] == "answered" for row in rows)
         superseded_count = sum(row["action_result"] == "superseded" for row in rows)
-    return _result(
+    return finish_result(_result(
         request, "sent", None, decision_id=decision_id,
         outbound_key=evidence.message_key, answered=answered_count,
         superseded=superseded_count,
-    )
+    ))
 
 
 @dataclass(frozen=True)
@@ -432,6 +505,7 @@ class InboxReconcileReplyResult:
     operation_id: str
     decision_id: int
     changed: bool = False
+    filter_restore: str = "not_needed"
 
 
 def _reconcile_reply_result(
@@ -440,11 +514,13 @@ def _reconcile_reply_result(
     reason: str | None,
     *,
     changed: bool = False,
+    filter_restore: str = "not_needed",
 ) -> InboxReconcileReplyResult:
     """集中组装不包含回复正文与证据路径的收敛结果。"""
 
     return InboxReconcileReplyResult(
         status, reason, request.operation_id, request.decision_id, changed,
+        filter_restore,
     )
 
 
@@ -565,14 +641,17 @@ def run_inbox_reconcile_reply(
             request,
             "blocked" if verified.status == "blocked" else "not_performed",
             verified.reason_code or verified.status,
+            filter_restore=verified.filter_restore,
         )
     if verified.unmatched_outbound_message_keys:
         return _reconcile_reply_result(
             request, "blocked", "outbound_evidence_present",
+            filter_restore=verified.filter_restore,
         )
     if not verified.evidence_ref:
         return _reconcile_reply_result(
             request, "not_performed", "verification_evidence_unavailable",
+            filter_restore=verified.filter_restore,
         )
     verification = {
         "status": "verified",
@@ -592,9 +671,12 @@ def run_inbox_reconcile_reply(
             residual_draft_sha256=verified.input_draft_sha256,
         )
     except RecordError as error:
-        return _reconcile_reply_result(request, "blocked", error.reason)
+        return _reconcile_reply_result(
+            request, "blocked", error.reason, filter_restore=verified.filter_restore,
+        )
     return _reconcile_reply_result(
         request, "confirmed_not_sent", None, changed=changed,
+        filter_restore=verified.filter_restore,
     )
 
 

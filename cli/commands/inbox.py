@@ -557,11 +557,14 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
         if "unknown_send" in item.get("reason_codes", []):
             return {"item": item["item_id"], "status": "unverified", "reason": "action_not_proven",
                     "counts": {"selected": 1, "unverified": 1}}
-        record_hr_followup_verification(ctx, item["followup_id"], verification={
+        verification = {
             "status": result.status, "reason_code": result.reason_code,
             "observed_at": ctx.now_local(), "evidence_ref": result.evidence_ref,
             "scan_complete": result.scan_complete, "budget_exhausted": result.budget_exhausted,
-        })
+        }
+        if result.filter_restore != "not_needed":
+            verification["filter_restore"] = result.filter_restore
+        record_hr_followup_verification(ctx, item["followup_id"], verification=verification)
         if result.status == "verified" and result.unmatched_outbound_message_keys:
             counts["answered"] = 0
             for followup in pending_followups_for_conversation(ctx.connection, item["conversation_key"]):
@@ -752,6 +755,7 @@ def _device_command(args: Any) -> int:
                     result = {
                         "item": item["item_id"], "status": status,
                         "reason": reason, "resume_state": outcome.resume_state,
+                        "filter_restore": outcome.filter_restore,
                         "counts": {"selected": 1},
                     }
                 record_result(result)
@@ -782,6 +786,7 @@ def _device_command(args: Any) -> int:
                     result = {
                         "item": item["item_id"], "status": outcome.status,
                         "reason": outcome.reason_code, "decision_id": outcome.decision_id,
+                        "filter_restore": outcome.filter_restore,
                         "counts": {"selected": 1,
                                    "confirmed_not_sent": int(outcome.changed)},
                     }
@@ -801,6 +806,7 @@ def _device_command(args: Any) -> int:
                     result = {
                         "item": item["item_id"], "status": outcome.status, "reason": outcome.reason_code,
                         "reply_decision_id": outcome.reply_decision_id, "outbound_message_key": outcome.outbound_message_key,
+                        "filter_restore": outcome.filter_restore,
                         "counts": {"selected": 1, "sent": int(outcome.status == "sent"),
                                    "unknown": int(outcome.status == "unknown"), "answered": outcome.answered_count,
                                    "superseded": outcome.superseded_count},
