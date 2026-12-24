@@ -34,9 +34,9 @@
 
 ### 执行状态（2026-12-25）
 
-- **R1 文档与 Skill 同步：已完成**。文档/索引/Skill 三处副本已统一到确定性验收口径；Skill 与黄金集同步合并提交 `238aaec0783912b4c90300df4d733596b5410378`（含 `aa7479e473d42e507dc9c6a90aa3914ee3c3397e`、文档同步 `37b411fdf50efd375f6913e23c2cb81f023fa5ce` 与 `43a3586d0fcb840bc6ac637f242953ac38efbc4c`）。受 R1 文本变更影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估复跑尚未执行，归入 R3；`python evals/skills/validate_offline.py` 离线校验通过。
+- **R1 文档与 Skill 同步：已完成**。文档/索引/Skill 三处副本已统一到确定性验收口径；Skill 与黄金集同步合并提交 `238aaec0783912b4c90300df4d733596b5410378`（含 `aa7479e473d42e507dc9c6a90aa3914ee3c3397e`、文档同步 `37b411fdf50efd375f6913e23c2cb81f023fa5ce` 与 `43a3586d0fcb840bc6ac637f242953ac38efbc4c`）。受 R1 文本变更影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估已随 R3 于 2026-12-25 执行，未达既有门槛（见 R3 状态）；`python evals/skills/validate_offline.py` 离线校验通过。
 - **R2 回放 dialog skip：已完成并在主工作树验证**。补充自包含合成严格 dialog 夹具提交合并 `d9c34ca1f74866a7ad06748eef02c1beaf4cc332`（分提交 `4ca8cc30e00129ae1f4635ae0cfcf3b2a8816d1b`）；`tests/replay/test_candidates_replay.py` 的 `DialogCandidateReplayTests` 两个 dialog 测试通过，`python scripts/replay_gate.py --full` 在主工作树带本机 `data/` 语料下为 executed=762、skipped=0、failed=0、result=passed、coverage=complete。
-- **R3 最新 HR 提示词与受影响 skill 正式评估：未完成/待执行**。最新 HR 提示词正式三轮评估仍未复跑（本地最新正式 HR 评估目录仍为 2026-12-21，晚于 `74473eb` 提示词变更）；`job-agent-onboarding`、`job-agent-quick-reference` 的受影响 skill 正式评估同样未复跑；需用户确认模型调用（仅合成数据、不操作手机）后按 R3 流程执行或记录明确豁免。
+- **R3 最新 HR 提示词与受影响 skill 正式评估：已执行三轮，未通过既有门槛（待修复后复跑）**。2026-12-25 按正式流程执行三组合成三轮评估，结果仅留在本机忽略目录：HR 最新提示词 `data/evals/formal-20261224T170229Z`（第 1 轮 `single_jd_architect_role_001` 的 `missing_fact_keys`/`response_mode`/`human_reason_codes` 硬断言失败，第 2、3 轮硬断言全过；门槛要求每轮硬断言全过）；`job-agent-onboarding` `data/evals/skills/job-agent-onboarding/20261224T170351Z`（rubric 通过 17/16/16，门槛每轮至少 18；`auto-run-needs-user-facts-profile-offer`、`unread-five-default-authorizations` 三轮重复失败）；`job-agent-quick-reference` `data/evals/skills/job-agent-quick-reference/20261224T170351Z`（rubric 通过 20/20/20，门槛每轮至少 21；无三轮重复失败案例）。未放宽断言、案例或门槛，R3 保持未通过，待修复/校准后复跑。
 - **R4 直连手机设备层测试与留档：未执行/待执行**。设备原语直连测试清单尚未执行留档；唯一需要手机配合，等待用户确认可用时段，不阻塞离线门禁。
 - **R5 CI/本机回放可复现边界：部分完成**。CI 已加入三条不读 `.env`、不联网的离线校验（`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`），仍不运行 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，skip 不算覆盖通过；本机/CI 边界与 README/CONTRIBUTING/测试验收体系说明已同步；推送后仍需确认云端实际执行结果，最终验收记录汇总待收口。
 
@@ -44,7 +44,7 @@
 
 ### R1 文档与 Skill 验收口径统一
 
-**执行状态（2026-12-25）**：文档/Skill 同步已完成（合并 `238aaec0783912b4c90300df4d733596b5410378`）；受影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估复跑归入 R3，尚未执行。
+**执行状态（2026-12-25）**：文档/Skill 同步已完成（合并 `238aaec0783912b4c90300df4d733596b5410378`）；受影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估已随 R3 执行，未达既有门槛（见 R3 状态）。
 
 **目标**：消除仓库内“只以实机验证结果判断”“尚未实机复验”“离线不等于真机通过”等旧口径与已确认的确定性验收口径的冲突，所有当前文档、用户说明、测试说明和 skill 对同一套语义保持一致。
 
@@ -99,7 +99,7 @@
 
 ### R3 最新 HR 提示词正式评估对齐
 
-**执行状态（2026-12-25）**：尚未复跑；最新 HR 提示词正式三轮评估与受影响 skill（`job-agent-onboarding`、`job-agent-quick-reference`）正式评估均待执行（需用户确认模型调用，仅合成数据、不操作手机）。
+**执行状态（2026-12-25）**：已按正式流程执行三组合成三轮评估，均未通过既有门槛，保持未完成。HR 最新提示词结果目录 `data/evals/formal-20261224T170229Z`（第 1 轮 `single_jd_architect_role_001` 的 `missing_fact_keys`/`response_mode`/`human_reason_codes` 硬断言失败，第 2、3 轮硬断言 22/22 全过；门槛要求每轮硬断言全过）；`job-agent-onboarding` 结果目录 `data/evals/skills/job-agent-onboarding/20261224T170351Z`（rubric 通过 17/16/16，门槛每轮至少 18；`auto-run-needs-user-facts-profile-offer`、`unread-five-default-authorizations` 三轮重复失败）；`job-agent-quick-reference` 结果目录 `data/evals/skills/job-agent-quick-reference/20261224T170351Z`（rubric 通过 20/20/20，门槛每轮至少 21；无三轮重复失败案例）。既有断言、案例与门槛未放宽；需协调端另开修复/校准任务后复跑，结果明细见 [测试验收体系说明](job-agent_测试验收体系_说明.md)。
 
 **目标**：确认当前 `hr_decision` / `holding_message` 提示词版本的模型质量评估记录与代码一致，闭环历史上“提示词变更晚于最近正式评估目录”的缺口。
 
@@ -190,7 +190,7 @@
 
 ## 四、建议执行顺序
 
-截至 2026-12-25：R1、R2 已完成（R2 已在主工作树验证）；剩余顺序为 R3（最新 HR 提示词正式评估与受影响 skill 正式评估）→ R5（CI 离线校验已加入，待最终验收记录与本机/CI 边界收口）→ R4（待手机可用时执行，不阻塞离线门禁）。原规划顺序保留如下供追溯：
+截至 2026-12-25：R1、R2 已完成（R2 已在主工作树验证）；R3 的 HR 与受影响 skill 正式评估已执行但未通过既有门槛，待修复后复跑；剩余顺序为 R3 修复复跑 → R5（CI 离线校验已加入，待最终验收记录与本机/CI 边界收口）→ R4（待手机可用时执行，不阻塞离线门禁）。原规划顺序保留如下供追溯：
 
 ```text
 1. R1 文档/Skill 口径统一（可与 R2、R5 并行；改完先跑离线校验）
@@ -204,7 +204,7 @@
 5. R5 收口验收记录/CI 离线校验/更新 README 与索引
 ```
 
-如果希望完全串行：原顺序为 R1 → R2 → R3 → R5（离线收口）→ R4（手机可用时）；其中 R1、R2 已完成。剩余按 R3 → R5 → R4 执行；受影响 skill 的正式评估与 R3 的 HR 正式评估建议分别记录，避免评估输出混淆。
+如果希望完全串行：原顺序为 R1 → R2 → R3 → R5（离线收口）→ R4（手机可用时）；其中 R1、R2 已完成。R3 已执行但未通过既有门槛，需修复后复跑；剩余按 R3 修复复跑 → R5 → R4 执行；受影响 skill 的正式评估与 R3 的 HR 正式评估分别记录，避免评估输出混淆。
 
 ## 五、收口时的整体验收标准
 

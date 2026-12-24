@@ -58,8 +58,8 @@
 
 原 R2（回放 dialog skip）已由自包含合成严格 dialog 夹具解决并验证，不再列为待收口项。
 
-1. **R1 文档与 Skill 口径统一（文档/Skill 同步已完成，正式评估复跑归入 R3）**：当前文档与三处 skill 副本已统一到确定性验收口径并保持同步；历史校准记录中的旧措辞仅作历史保留。R1 改动影响的 `job-agent-onboarding` 与 `job-agent-quick-reference` 正式评估复跑尚未执行，归入 R3 处理。
-2. **R3 最新 HR 提示词正式评估日期差**：`74473eb`（2026-12-24）改了 `hr_decision` / `holding_message` 提示词；离线校验通过，但本地最新正式 HR 评估目录为 2026-12-21。需补跑正式三轮评估或记录明确豁免；R1 影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估同样尚未复跑。
+1. **R1 文档与 Skill 口径统一（文档/Skill 同步已完成，正式评估复跑已随 R3 执行但未达门槛）**：当前文档与三处 skill 副本已统一到确定性验收口径并保持同步；历史校准记录中的旧措辞仅作历史保留。R1 改动影响的 `job-agent-onboarding` 与 `job-agent-quick-reference` 正式评估已于 2026-12-25 随 R3 执行，未达既有门槛，见下条。
+2. **R3 最新 HR 提示词与受影响 skill 正式评估（已执行三轮，未达到既有门槛，待修复后复跑）**：2026-12-25 按正式流程运行三组合成三轮评估，结果仅保存在本机忽略目录、未提交。HR 最新提示词结果目录 `data/evals/formal-20261224T170229Z`：第 1 轮 `single_jd_architect_role_001` 的 `missing_fact_keys`/`response_mode`/`human_reason_codes` 硬断言失败（rubric 21/22，第 2、3 轮硬断言 22/22 全过），门槛要求每轮硬断言全过故未通过；`job-agent-onboarding` 结果目录 `data/evals/skills/job-agent-onboarding/20261224T170351Z`：rubric 通过 17/16/16（门槛每轮至少 18），`auto-run-needs-user-facts-profile-offer`、`unread-five-default-authorizations` 三轮重复失败；`job-agent-quick-reference` 结果目录 `data/evals/skills/job-agent-quick-reference/20261224T170351Z`：rubric 通过 20/20/20（门槛每轮至少 21），无三轮重复失败案例。既有断言、案例与门槛均未放宽，R3 保持未通过，待协调端另开修复/校准任务后复跑。
 3. **R4 真机设备层测试记录缺失**：独立设备原语测试已按项目决定移除；按新口径将直连测试手机验证设备原语，但目前尚无执行留档，也尚未形成可复跑的本地清单记录。
 4. **R5 CI/本机回放可复现边界**：`.github/workflows/ci.yml` 运行 Ruff、gitleaks 密钥扫描、根 unittest、工作流专项 unittest，以及三条不读 `.env`、不联网的离线校验（`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`），但仍不运行 `replay_gate.py`。真实页面语料/catalog 在忽略目录，CI/新克隆缺语料时回放测试 skip（环境边界，不是本机门禁 skip）。需记录本机完整回放验收证据，并明确 CI 绿灯不代表本机完整回放或直连手机设备层已覆盖。
 
