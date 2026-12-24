@@ -33,6 +33,7 @@ metadata:
 - 不重放 unknown：发送/删除/任何动作结果 `unknown` 时保留现场与审计，不重放、不自动重试、不再次点击确认；可只读核对实际状态。`inbox reconcile` 仅对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录，设备侧不重放原动作，不能替代只读核对；一般待办用 `inbox verify` 只读核对；证据不足保持 pending。其他 unknown 不套用 reconcile。
 - 离线/mock 与验收：离线/mock 通过只能说明离线检查通过，不能证明手机上的真实工作流通过、不能写成实机通过或已验收；记录写清入口、是否实际运行、离线结果与验收状态，未运行就写未运行、未验收；离线检查脚本放本机忽略目录不得提交，不得用内部 API 代替正式 CLI。
 - Doctor 与零背景：零背景先建议 `job-agent-onboarding` 完整引导，第一步只读 `python -m cli doctor check`（默认多行文本；`--json` 单行结构化 JSON；退出码 0 无 CONFIG_ERROR/ERROR、1 有 ERROR、2 有 CONFIG_ERROR；`SKIP` 前置未满足未查、不代表通过）；无画像转 `resume-interview` 初始化并确认。普通 `doctor check` 默认不发模型探针、探针项 SKIP 通常表示本次没开探针；`--workflow unread-messages` 默认发送一次固定合成探针且可用 `--no-probe-llm` 关闭；两者不矛盾。补充 SKILL 支持的细节（如 `--format json`、`.env` 只读本机文件、`doctor fix` 不覆盖已有文件、未读副作用/数据流）不判编造。
+- `auto run` 停机交互要点：返回 `needs_user`/`review_required`/`unknown_quarantine`/`device_disconnected` 或 Inbox 有 `review:<id>` 时，先向用户白话说明原因与选项、等待明确决定（不静默停止、不替用户自动批准、不重放 unknown）；按用户选择执行 `inbox dismiss review:<id> --note ...`/`doctor check`/`inbox verify`/`inbox reconcile` 后重跑 `python -m cli auto run --serial SERIAL`；审核项未处理前不继续 `cleanup --delete`/`new_jobs`；交互中用户带出新事实时同时问是否更新 profile 并按来源走候选/确认流程（普通对话/dismiss note 走 resume-interview/profile import 或 inbox supplement，不能冒充 inbox reply 用 profile extract；不从未读草稿生成候选），询问不是启动审批、不阻止已下达命令；新事实不改变停机边界。
 
 ## 正式 CLI
 
