@@ -7125,6 +7125,51 @@ class KnownAutoDraftTests(unittest.TestCase):
             records.known_auto_draft_hashes(connection, self.CONVERSATION_KEY), (),
         )
 
+    def test_confirmed_replace_draft_hash_is_audited_without_authorizing_future_drafts(self):
+        """用户确认替换草稿只在预留 payload 留哈希，不保存正文，也不自动加入自动草稿集合。"""
+
+        connection = self._db()
+        draft_text = "合成用户确认清空的旧草稿"
+        draft_hash = sha256(draft_text.encode("utf-8")).hexdigest()
+        reply_text = "合成的本次回复"
+        reply_hash = sha256(reply_text.encode("utf-8")).hexdigest()
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                contact_name="合成联系人", company="合成公司"))
+            insert_model(connection, HRMessage(
+                message_key="m-draft", conversation_key=self.CONVERSATION_KEY,
+                platform="boss", direction="inbound", message_type="text",
+                content="合成入站", classification="unread_hr_evidence_v1",
+                observed_at=self.NOW))
+        ctx = RunContext(connection=connection, operation_id="op-unread", max_seconds=600)
+        followup_id, created = records.save_hr_followup(ctx, "m-draft", {
+            "message_key": "m-draft", "original_question": "合成入站",
+            "evidence": [{"message_key": "m-draft"}], "intent": "uncertain",
+            "sub_intents": [], "reason_codes": ["other_review_required"],
+            "missing_fact_keys": [], "suggested_reply": reply_text,
+        })
+        self.assertTrue(created)
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            ctx, "m-draft", followup_id, reply_sha256=reply_hash,
+            confirmed_replace_draft_sha256=draft_hash,
+        )
+        self.assertTrue(reserved)
+        row = connection.execute(
+            "SELECT decision_value FROM workflow_decisions WHERE id = ?", (decision_id,),
+        ).fetchone()
+        payload = json.loads(row["decision_value"])
+        self.assertEqual(payload["confirmed_replace_draft_sha256"], draft_hash)
+        self.assertNotIn(draft_text, row["decision_value"])
+        self.assertEqual(
+            records.known_auto_draft_hashes(connection, self.CONVERSATION_KEY), (),
+        )
+        with self.assertRaises(records.RecordError):
+            records.reserve_hr_followup_reply(
+                ctx, "m-draft", None, reply_sha256=reply_hash,
+                confirmed_replace_draft_sha256="not-a-sha256",
+            )
+
 
 class NewJobBudgetReserveTests(unittest.TestCase):
     """验证新职位批次在剩余预算不足以完成完整链路时，于外部副作用前干净收尾。"""

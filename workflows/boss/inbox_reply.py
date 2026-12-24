@@ -53,9 +53,10 @@ class InboxReplyInput:
     operation_id: str
     text: str
     job: str | None = None
+    confirmed_replace_draft: bool = False
 
     def __post_init__(self) -> None:
-        """拒绝不完整身份、待办 ID 或空白回复。"""
+        """拒绝不完整身份、待办 ID、空白回复或非布尔草稿确认。"""
 
         if any(not isinstance(value, str) or not value.strip() for value in (
             self.item_id, self.conversation_key, self.message_key,
@@ -70,6 +71,8 @@ class InboxReplyInput:
             raise ValueError("inbox_reply_job_invalid")
         if not isinstance(self.text, str) or not self.text.strip():
             raise ValueError("inbox_reply_text_invalid")
+        if type(self.confirmed_replace_draft) is not bool:
+            raise ValueError("inbox_reply_confirmed_replace_draft_invalid")
         if (not isinstance(self.followup_ids, tuple)
                 or any(type(value) is not int or value < 1 for value in self.followup_ids)
                 or len(set(self.followup_ids)) != len(self.followup_ids)):
@@ -107,6 +110,17 @@ def _result(
         status, reason, request.operation_id, decision_id, outbound_key,
         answered, superseded, filter_restore,
     )
+
+
+def _valid_draft_sha256(value: Any) -> str | None:
+    """校验只读 verify 返回的草稿哈希；不可读或格式不符时视为未观察到。"""
+
+    if (
+        isinstance(value, str) and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    ):
+        return value
+    return None
 
 
 def _restore_deferred_filter(
@@ -262,6 +276,7 @@ def run_inbox_reply(
     )
     deadline = time.monotonic() + float(timeout_s)
     restore_state = "not_needed"
+    observed_draft_sha256: str | None = None
     try:
         verified = run_inbox_verify(
             verify_request, actions=actions,
@@ -277,6 +292,9 @@ def run_inbox_reply(
                 request, "blocked" if verified.status == "blocked" else "not_performed",
                 verified.reason_code or verified.status, filter_restore=restore_state,
             )
+        if request.confirmed_replace_draft:
+            # 只在用户显式确认清空时记住 verify 只读观察到的草稿哈希，绝不读取或保存正文。
+            observed_draft_sha256 = _valid_draft_sha256(verified.input_draft_sha256)
         restored_once = not verified.filter_cleared
 
         def finish_filter() -> str:
@@ -321,12 +339,15 @@ def run_inbox_reply(
         )
     except RecordError:
         replace_draft_sha256 = ()
+    if observed_draft_sha256 is not None and observed_draft_sha256 not in replace_draft_sha256:
+        replace_draft_sha256 = (*replace_draft_sha256, observed_draft_sha256)
 
     reply_sha256 = hashlib.sha256(request.text.encode("utf-8")).hexdigest()
     try:
         decision_id, created = reserve_hr_followup_reply(
             ctx, request.message_key, target["followup_id"] if target is not None else None,
             reply_sha256=reply_sha256,
+            confirmed_replace_draft_sha256=observed_draft_sha256,
         )
     except RecordError as error:
         return finish_result(_result(request, "not_performed", error.reason))
@@ -358,6 +379,10 @@ def run_inbox_reply(
         return (
             latest_review.status == "verified"
             and not latest_review.unmatched_outbound_message_keys
+            and (
+                observed_draft_sha256 is None
+                or latest_review.input_draft_sha256 == reply_sha256
+            )
         )
 
     try:
@@ -365,6 +390,7 @@ def run_inbox_reply(
             actions, ref, request.text, keyboard_package=keyboard_package,
             on_input_verified=review_before_click, verify_identity=False,
             replace_verified_draft_sha256=replace_draft_sha256,
+            required_replace_draft_sha256=observed_draft_sha256,
             deadline=deadline, operation_id=request.operation_id,
         )
     except BossActionError as error:

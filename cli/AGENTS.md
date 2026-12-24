@@ -1,6 +1,6 @@
 # cli 模块索引
 
-chat-shortcut 的 --action confirm-resume/confirm-wechat/confirm-phone 在当前预览确认框内点击一次。2026-12-24 Inbox 筛选恢复（离线实施，未实机）：`inbox verify/reply/reconcile/reconcile-reply` 单条结果透传 `filter_restore`（含 `not_restored_original_mode_unknown`、已 sent 恢复失败的 `failed` 警告），验证审计可记录非默认值；无新参数或 schema。
+chat-shortcut 的 --action confirm-resume/confirm-wechat/confirm-phone 在当前预览确认框内点击一次。2026-12-24 Inbox 显式确认清空现有草稿（离线实施，未实机）：`inbox reply` 新增默认关闭的 `--confirmed-replace-draft`，仅用户明确确认输入框现有草稿非本人留下/同意清空时开启；透传 `InboxReplyInput.confirmed_replace_draft`，其余命令/默认行为与脱敏输出不变，不与环境变量或自动推断联动。2026-12-24 Inbox 筛选恢复（离线实施，未实机）：`inbox verify/reply/reconcile/reconcile-reply` 单条结果透传 `filter_restore`（含 `not_restored_original_mode_unknown`、已 sent 恢复失败的 `failed` 警告），验证审计可记录非默认值；无新参数或 schema。
 
 ## 目录职责
 
@@ -85,14 +85,14 @@ python -m cli inbox list [--status STATUS] [--needs-review] [--since ISO] [--lim
 python -m cli inbox show ITEM [--format text|json]
 python -m cli inbox dismiss [ITEM | --followup-id N] --note TEXT [--reason TEXT]
 python -m cli inbox verify ITEM|--all --serial SERIAL [--max-seconds N]
-python -m cli inbox reply ITEM --text-file PATH --serial SERIAL [--max-seconds N]
+python -m cli inbox reply ITEM --text-file PATH --serial SERIAL [--max-seconds N] [--confirmed-replace-draft]
 python -m cli inbox reconcile ITEM|--all --serial SERIAL [--max-seconds N]
 python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent [--max-seconds N]
 ```
 
 仅使用 `.env` 的既有数据库配置，不读取系统环境，不创建或迁移库，不创建设备、不调用模型或 LLM 预检。list 默认显示全部有消息记录的会话，按最后观察时间倒序；表格和单行 JSON 都显示 `data_asof` 和“数据来自上次同步，非手机实时未读”。list 只含身份、时间、状态、原因码等清单投影，不含正文。展示按公司+联系人归组（无公司按联系人），JSON 用 `display_groups.item_ids` 引用独立 `items`；展示组不能用于关闭。list 还合并 pending `unread_review` 特殊审核项（`item_id=review:<decision_id>`、`status=needs_review`、`review_kind`/`review_category`/`review_decision_id`、`contact_name/company/conversation_key=null`，无正文/身份明文/绝对路径），`--needs-review` 与 `--status needs_review` 可见；`--run` 按审核项所属 operation_id 过滤；`--since` 按创建时间过滤。
 
-dismiss 的 item 与 --followup-id N 必须二选一，缺省/同给 inbox_dismiss_target_invalid（2）；主键只读解析要求 hr_followup/message/pending，关闭仍经 resolve_hr_followup 审计，不批量、不跨会话。verify/reply 复用 T3/T6，UTF-8 文本原样保留换行；核对结果经 records 保存展示依据，终态走现有生命周期，verify --all 相邻会话返回列表且共用总预算/同一设备锁。手动 reply 面向整个会话：不要求 pending 待办绑定，已关闭待办的历史消息键可解析到所属会话，目标旧消息滚出视口或最新入站变化仍可发送，同会话无未决发送时可连续多次手动回复；仍核对会话身份/最新尾部/未记录人工出站与 unknown 不重放。发送前 freshness 核对使用 `freshness_only=True` 只读当前聊天一次，不导航、不滚动，避免改变输入后待点击控件布局。设备命令 --max-seconds 默认90，参数/配置错误2，verify 的 verified/missing/ambiguous/superseded 为0、unverified/blocked/unknown 为1；每次设备命令的 operation_records 终态按实际结果写 completed/blocked/unknown/unverified/failed，不伪报 completed。verify 的 unknown_action 待办按保存身份只读打开目标并核对顶部入口 `requested/done`（简历还认明确已发送系统行）；证明完成才原子收敛 graph_action、followup 与 unread_discovery，无法证明保持 pending 并记录 action_not_proven，会话完整不存在返回 superseded；只有真实 `hr_followup_reply`/回复未决预占才在设备前返回 hr_followup_reply_unresolved，不把通用 reconcile 状态当作该错误。
+dismiss 的 item 与 --followup-id N 必须二选一，缺省/同给 inbox_dismiss_target_invalid（2）；主键只读解析要求 hr_followup/message/pending，关闭仍经 resolve_hr_followup 审计，不批量、不跨会话。verify/reply 复用 T3/T6，UTF-8 文本原样保留换行；核对结果经 records 保存展示依据，终态走现有生命周期，verify --all 相邻会话返回列表且共用总预算/同一设备锁。手动 reply 面向整个会话：不要求 pending 待办绑定，已关闭待办的历史消息键可解析到所属会话，目标旧消息滚出视口或最新入站变化仍可发送，同会话无未决发送时可连续多次手动回复；默认输入框有未知非空草稿仍 `draft_present` 零触碰，仅显式 `--confirmed-replace-draft`（帮助说明含义与风险、默认关闭）在只读 verify 观察到草稿哈希且发送前两次读屏仍精确匹配时允许清空重输（草稿改变/消失/变为其它哈希仍拒绝，输入后 freshness 哈希不符不点击，审计只存 `confirmed_replace_draft_sha256` 不存正文）；仍核对会话身份/最新尾部/未记录人工出站与 unknown 不重放。发送前 freshness 核对使用 `freshness_only=True` 只读当前聊天一次，不导航、不滚动，避免改变输入后待点击控件布局。设备命令 --max-seconds 默认90，参数/配置错误2，verify 的 verified/missing/ambiguous/superseded 为0、unverified/blocked/unknown 为1；每次设备命令的 operation_records 终态按实际结果写 completed/blocked/unknown/unverified/failed，不伪报 completed。verify 的 unknown_action 待办按保存身份只读打开目标并核对顶部入口 `requested/done`（简历还认明确已发送系统行）；证明完成才原子收敛 graph_action、followup 与 unread_discovery，无法证明保持 pending 并记录 action_not_proven，会话完整不存在返回 superseded；只有真实 `hr_followup_reply`/回复未决预占才在设备前返回 hr_followup_reply_unresolved，不把通用 reconcile 状态当作该错误。
 
 `inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent [--max-seconds N]` 是显式确认未发出的 `hr_followup_reply` unknown 收敛入口：缺少 `--confirmed-not-sent` 返回 `inbox_reconcile_reply_confirmation_required`（2），不创建设备或写库；按 item/conversation_key 校验目标，设备只读核对必须 verified 且无未记录出站，随后在单事务内把指定 unknown 记录收敛为 `not_performed`、`resolution=confirmed_not_sent` 并保存核对证据与当时手机输入框残留草稿 SHA-256（不保存正文），保留历史与 transitions；已 performed/reserved/非 unknown、证据不足、发现出站或目标不符返回 blocked/not_performed（退出 1）且不降级。成功后输出单行 JSON `status=confirmed_not_sent`、`counts.confirmed_not_sent` 与 `decision_id`，之后可用同一会话 `inbox reply` 重试：残留草稿哈希匹配时可安全续发同文或清空替换不同原文，不匹配仍 `draft_present` 零触碰。
 

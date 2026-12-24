@@ -2924,6 +2924,48 @@ class TestInboxReplyConversationScope(unittest.TestCase):
                 "not_restored_original_mode_unknown",
             )
 
+    def test_reply_confirmed_replace_draft_flag_propagates_explicitly(self):
+        """只有显式传入 --confirmed-replace-draft 才传给回复入口，默认关闭。"""
+
+        from workflows.boss.inbox_reply import InboxReplyResult
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "synthetic.sqlite3"
+            key = self._database(db_path, resolution="superseded")
+            text_path = Path(directory) / "reply.txt"
+            text_path.write_text("合成回复", encoding="utf-8")
+            hold = MagicMock()
+
+            for flags, expected in (([], False), (["--confirmed-replace-draft"], True)):
+                with self.subTest(flags=flags):
+                    captured = {}
+
+                    def fake_reply(request, **kwargs):
+                        """记录 CLI 传入的草稿替换确认布尔值并返回 sent。"""
+
+                        captured["request"] = request
+                        return InboxReplyResult(
+                            status="sent", reason_code=None,
+                            operation_id=request.operation_id,
+                            reply_decision_id=9, outbound_message_key="out-key",
+                        )
+
+                    with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))), \
+                            patch("workflows.records.acquire_device_hold", return_value=hold), \
+                            patch("actions.device.TraceContext.create", return_value=object()), \
+                            patch("actions.device.AndroidAdbDevice"), \
+                            patch("actions.boss.BossActions"), \
+                            patch("workflows.boss.inbox_reply.run_inbox_reply", side_effect=fake_reply), \
+                            patch("sys.stdout", new_callable=StringIO) as stdout:
+                        code = main([
+                            "inbox", "reply", key, "--text-file", str(text_path),
+                            "--serial", "synthetic-serial", *flags,
+                        ])
+                    self.assertEqual(code, 0, stdout.getvalue())
+                    self.assertIs(
+                        captured["request"].confirmed_replace_draft, expected,
+                    )
+
 
 class TestInboxReconcileReplyCLI(unittest.TestCase):
     """Inbox reconcile-reply 需显式确认并经只读核对后收敛 unknown 回复预占。"""

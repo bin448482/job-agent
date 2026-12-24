@@ -2928,6 +2928,7 @@ def reserve_hr_followup_reply(
     followup_id: int | None = None,
     *,
     reply_sha256: str | None = None,
+    confirmed_replace_draft_sha256: str | None = None,
 ) -> tuple[int, bool]:
     """为会话级人工回复建立唯一发送预留；未决结果不重放，已成功回复可再次手动发送。
 
@@ -2935,6 +2936,8 @@ def reserve_hr_followup_reply(
     ``followup_id`` 可选，传入时须为同一入站键下仍 pending 的待办。
     ``reply_sha256`` 仅保存待发送原文的哈希，供明确失败且未发送后的残留草稿
     安全识别与替换，不存储或返回正文。
+    ``confirmed_replace_draft_sha256`` 仅保存用户显式确认清空当前输入框草稿时
+    只读观察到的草稿 SHA-256，作为哈希级审计证据，不保存或返回草稿正文。
     """
 
     try:
@@ -2944,6 +2947,11 @@ def reserve_hr_followup_reply(
     if followup_id is not None and (type(followup_id) is not int or followup_id <= 0):
         raise RecordError("hr_followup_id_invalid")
     if reply_sha256 is not None and _valid_sha256_digest(reply_sha256) is None:
+        raise RecordError("hr_followup_reply_message_invalid")
+    if (
+        confirmed_replace_draft_sha256 is not None
+        and _valid_sha256_digest(confirmed_replace_draft_sha256) is None
+    ):
         raise RecordError("hr_followup_reply_message_invalid")
     now = ctx.now_local()
     conn = ctx.connection
@@ -2991,6 +2999,8 @@ def reserve_hr_followup_reply(
         }
         if reply_sha256 is not None:
             payload["reply_sha256"] = reply_sha256
+        if confirmed_replace_draft_sha256 is not None:
+            payload["confirmed_replace_draft_sha256"] = confirmed_replace_draft_sha256
         decision_id = int(insert_model(conn, WorkflowDecision(
             operation_id=ctx.operation_id,
             workflow_id=HR_WORKFLOW_ID,

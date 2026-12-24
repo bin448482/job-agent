@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-24 Inbox 显式确认清空现有草稿回归（离线合成）：`test_main.py` 新增 1 方法验证 `inbox reply --confirmed-replace-draft` 默认 False、显式 True、帮助含清空说明且 verify 拒绝该参数；`test_workflow.py` 的 `TestInboxReplyConversationScope` 新增 1 方法验证仅显式 flag 传入 `InboxReplyInput.confirmed_replace_draft`。仅参数解析与替身回复入口，未操作设备、模型或真实库。
+
 2026-12-24 Inbox 激活筛选清除与条件恢复回归（离线合成）：`test_inbox_reconcile.py` 新增 `ReconcileFilterTests` 4 方法，验证 reconcile 激活筛选经取消控件清除、模式未知记录 `not_restored_original_mode_unknown`、模式已知显式恢复并确认、恢复失败 blocked 以及控件缺失/遮挡/清除确认失败真实原因；`test_workflow.py` 新增 1 方法验证 CLI reply 在 sent 且模式未知结果中透传 `filter_restore` 警告。仅 MagicMock 动作/临时 SQLite/合成输入，未操作设备、模型或真实库。
 
 2026-12-24 auto review 时间格式回归（离线合成）：`test_auto.py` 新增 `test_auto_run_review_timestamps_stay_local_iso_across_rounds`，在旧 `CURRENT_TIMESTAMP` 默认值临时库上多次 `auto run` 运行级审核，验证操作/决定时间显式本地 +08:00 ISO、重复审核幂等、既有行保留且 schema 校验无混格式。仅临时库与假执行器，未实机。

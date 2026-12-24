@@ -2221,6 +2221,20 @@ def _validated_draft_hashes(values: Any) -> frozenset[str]:
     return result
 
 
+def _validated_optional_draft_hash(value: Any) -> str | None:
+    """校验可选的“用户确认替换的精确草稿哈希”为小写 64 位 SHA-256。"""
+
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(character not in "0123456789abcdef" for character in value)
+    ):
+        raise ValueError("required_replace_draft_sha256 must be a lowercase sha256 string")
+    return value
+
+
 def _matches_known_draft(field: ET.Element, allowed: frozenset[str]) -> bool:
     """判断输入框非空草稿是否精确等同调用方已核实的自动输入草稿哈希。"""
 
@@ -2265,6 +2279,7 @@ def send_text(
     on_input_verified: Callable[[], bool] | None = None,
     verify_identity: bool = True,
     replace_verified_draft_sha256: tuple[str, ...] = (),
+    required_replace_draft_sha256: str | None = None,
     deadline: float,
     operation_id: str,
 ) -> SendTextResult:
@@ -2286,6 +2301,10 @@ def send_text(
     本系统先前自动输入且明确未发送的草稿；哈希匹配时才清空重输（若草稿正文
     与本次 ``text`` 完全相同则按 ``resume_verified_draft`` 直接发送）；其它已有
     草稿仍按 ``draft_present`` 拒绝且不触碰。
+    ``required_replace_draft_sha256`` 供用户显式确认清空当前观察到的草稿时使用：
+    发送前两次读屏（准备输入法前与输入前刷新）都要求输入框仍存在且哈希精确
+    等于该确认值；草稿期间改变、消失或变成其它草稿均以 ``draft_present``
+    拒绝，零输入零点击、不误清空。
     """
 
     if not isinstance(ref, ConversationRef):
@@ -2293,6 +2312,9 @@ def send_text(
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must be a non-empty string")
     allowed_drafts = _validated_draft_hashes(replace_verified_draft_sha256)
+    required_draft = _validated_optional_draft_hash(required_replace_draft_sha256)
+    if required_draft is not None:
+        allowed_drafts = allowed_drafts | {required_draft}
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.CHAT or xml is None:
         raise _error(actions, "unsupported_page", operation_id, page)
@@ -2304,6 +2326,11 @@ def send_text(
         raise _error(actions, "message_input_unavailable", operation_id, page)
     if _input_value(fields[0]) is None:
         return SendTextResult("unknown", "input_placeholder_ambiguous", 0, "not_started", "not_needed", page)
+    if required_draft is not None and (
+        not _input_value(fields[0])
+        or not _matches_known_draft(fields[0], frozenset({required_draft}))
+    ):
+        raise _error(actions, "draft_present", operation_id, page)
     resume_existing = resume_verified_draft and fields[0].attrib.get('text', '') == text
     replace_existing = False
     if _input_value(fields[0]) and not resume_existing:
@@ -2363,6 +2390,12 @@ def send_text(
                     send_status = "unknown"
                     raise _error(actions, "input_placeholder_ambiguous", operation_id, refreshed_page)
                 refreshed_text = refreshed_fields[0].attrib.get("text", "")
+                if required_draft is not None and (
+                    not refreshed_value
+                    or not _matches_known_draft(refreshed_fields[0], frozenset({required_draft}))
+                ):
+                    # 用户确认清空的草稿必须仍精确存在；期间变化或消失时拒绝替换/输入。
+                    raise _error(actions, "draft_present", operation_id, refreshed_page)
                 if refreshed_value:
                     if (resume_verified_draft and refreshed_text == text) or (
                         refreshed_text == text
