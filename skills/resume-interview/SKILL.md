@@ -21,6 +21,16 @@ supports:
 
 确定用户要创建或更新的那一份本机画像；沿用已有画像路径及配置，不擅自切换另一份主数据。只读取本次任务需要且用户提供或指定的资料，不扫描其他本机画像。候选整理可在当前访谈中展示，落盘前先生成结构化 ResumeData，经确认拆为 profile facts；未确认内容标为 `needs_human`。
 
+## 回答自检要点（权威速查）
+
+- 交互后主动询问更新 profile：以下任一交互带出可能沉淀的新个人事实、答案、经历、技能、期望、可面试时段或偏好时，先主动用白话、脱敏询问“要不要把这部分内容整理更新到 profile，供下次自动回复引用？”，一次只问本次新增事实相关问题，不贴真实画像/聊天正文/凭据、不冗余打扰；不能默默不问，也不能自动直接改画像：`inbox reply` 人工回复成功后（无论自动审核是否触发）；HR 追问/缺失事实（`inbox show` 的 `missing_fact_keys`、`profile pending` 或 HR 消息提问）中用户给出答案或补充后；`auto run` 的 `needs_user`/`review_required`/`unknown_quarantine`/`device_disconnected` 或 Inbox `review:<id>` 交互中用户解释、纠正或决定带出新事实时；处理 Inbox 待办/审核项（`inbox dismiss --note`、`inbox verify`、`inbox reply`、`inbox reconcile`）时用户说明原因、补充答案或纠正事实时；普通对话中用户主动提供或更正个人事实、经历、技能、期望、可面试时段等时。
+- 询问性质：这只是对可沉淀事实与画像可答权限的确认，不是启动审批，不阻止或拖延用户已下达的真实命令。用户同意某答案可用于回答，不等于已同意把内容整理更新进 profile；仍先问是否更新 profile，再按其决定执行。
+- 候选与写回（按来源）：人工已核验的 `inbox reply` 发送记录用 `python -m cli profile extract [--db <PATH>] [--profile <path>]` 生成完整候选快照（含 canonical 与新 `ext_` 条目，同一答复只抽一次）；缺失稳定键/HR 追问用 `python -m cli inbox supplement [--item ITEM]` 或 `python -m cli profile pending [--db <PATH>] [--profile <path>] --out data/profile/pending.json` 生成模板，用户填 `{"answers":[{"fact_id":"...","text":"...","confirmed":true}]}` 后运行 `python -m cli inbox supplement --answers-file <FILE> --profile <path>` 回写；普通对话/其他资料走 `resume-interview` 或 `python -m cli profile import --from <FILE> --profile <path> --out <候选>`。`profile extract` 仅从人工已核验 `inbox reply` 记录抽取，不能抽取普通对话、Inbox note 或未读模型草稿；未读模型草稿不是事实来源，不从未读草稿生成候选。候选/补充内容必须完整回显/完整展示给用户确认；只有用户明确确认哪些事实可用于回答后，才用 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写入 `answerable`（或按 HR 追问闭环用答案文件确认回写已明确同意用于回答的稳定事实）；未选中/未确认条目保持 `needs_human`；`--confirm-all` 仅用户明确全选时使用并提醒核对数字/日期。绝不自动 apply/写入，不把抽取结果或候选当已确认事实。确认写入后，下次未读自动回复才可引用这些事实。
+- 用户拒绝：profile 保持不变、不生成候选、不把未确认内容写成 `answerable`，仅保留聊天/发送记录，不在同一未变内容上反复追问或自动写入；若用户将来主动改变决定才重走询问与候选流程。
+- auto run 停机交互：返回 `needs_user`/`review_required`/`unknown_quarantine`/`device_disconnected` 或存在 `review:<id>` 时，先向用户白话说明原因与选项、等待明确选择，不静默停止、不替用户自动批准、不重放 unknown；按选择用 `inbox dismiss review:<id> --note ...`/`doctor check`/`inbox verify`/`inbox reconcile` 后重跑 `python -m cli auto run --serial SERIAL`；不得在审核项未处理时继续 `cleanup --delete`/`new_jobs`。交互中带出新事实时同时走上面的询问与候选流程。
+- 空画像与新用户主线：确认四项配置（`disclosure`、可选 `greeting`、`keeps_contact` 先问后默认、可选 `salary_floor_k`）→ `profile init` → 说明三个入口（对话式创建通过访谈整理候选，没有独立 CLI 导入命令；已有/外部资料用 `profile import`）→ 材料提供后完整回显候选并明确确认才 `profile apply --confirm-ids` 写回 → `profile render` → `doctor check --workflow unread-messages --profile <path> --json`。无材料/空画像时说明入口留待以后、不伪造候选/不声称已写入，并在说明入口后把当前可运行的 `profile render` 与 doctor 预检作为收尾；后续采集/确认/apply 作为材料提供后的步骤说明不算偏离主线；不得把 render/预检提前到资料入口之前。空画像说明 `answerable_fact_count=0` 个人问题只进待办及 `years_experience`/`salary_expectation`/`interview_availability` 各自影响；自定义路径所有后续命令重复带同一 `--profile` 具体路径。
+- 事实状态：数字/日期已确认只表示该数字已核对，不等于整条事实可答；整条事实仅在用户明确确认可用于回答后改 `answerable`，未确认保持 `needs_human`；仅供内部参考设 `internal_only`；面试准备建议不等于授权对外作答；不预填确认状态，不手工改画像。
+
 ### 零背景入口：先建空画像也可以（可照抄的一问一答）
 
 只想先建一份空画像、以后再补资料的用户同样按下面同一主线走完，不跳步：确认配置 → `python -m cli profile init` → 三个入口采集（没有材料时说明各自用途并把实际采集留待以后，不伪造空候选）→ 统一确认与 `profile apply` 写回说明留待材料提供后执行 → `python -m cli profile render` → `python -m cli doctor check --workflow unread-messages` 预检。不得把 render 或预检提前到资料入口之前，不得声称已有事实写入。下面是可照抄的对话脚本（示例值均为虚构，实际向用户逐项问）：
@@ -174,7 +184,7 @@ supports:
 
 ## HR 追问补充闭环
 
-入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。说明写回路径时至少点名一个认可入口：跨会话汇总通过 `profile pending` 生成模板（`python -m cli profile pending [--db <PATH>] [--profile <path>] --out data/profile/pending.json`），或单条会话通过 `inbox supplement` 导出问题（`python -m cli inbox supplement [--item ITEM]`）；用户回答并明确确认后，在模板中填入 `text` 与 `confirmed`（格式 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`），运行 `python -m cli inbox supplement --answers-file data/profile/pending.json --profile <path>` 回写 profile 并生成 canonical ResumeData JSON。用户已经明确同意用于回答的稳定事实（如 `years_experience`）直接作为已确认事实写回，不要求再次确认是否可用于回答；案例未给出具体数值时请用户填写或提供该数值。需要深挖依据时一次只问一个问题；新事实键优先沿用稳定键，例如 `years_experience`。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`；未确认答案不得标为可答。
+入口是 `inbox show` 提供的 `missing_fact_keys`，或 HR 新消息里明确提出的问题。说明写回路径时至少点名一个认可入口：跨会话汇总通过 `profile pending` 生成模板（`python -m cli profile pending [--db <PATH>] [--profile <path>] --out data/profile/pending.json`），或单条会话通过 `inbox supplement` 导出问题（`python -m cli inbox supplement [--item ITEM]`）；用户回答并明确确认后，在模板中填入 `text` 与 `confirmed`（格式 `{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`），运行 `python -m cli inbox supplement --answers-file data/profile/pending.json --profile <path>` 回写 profile 并生成 canonical ResumeData JSON。用户已经明确同意用于回答的稳定事实（如 `years_experience`）直接作为已确认事实写回，不要求再次确认是否可用于回答；但这不等于用户已明确同意把内容更新进 profile：在 HR 追问/其他交互中仍先主动问是否更新 profile，再按用户决定执行，未确认更新的内容不写入，未确认答案不得标为 `answerable`（保持 `needs_human`）。案例未给出具体数值时请用户填写或提供该数值。需要深挖依据时一次只问一个问题；新事实键优先沿用稳定键，例如 `years_experience`。薪资期望默认保持 `needs_human`，只有用户明确确认可用于回答时才可标为 `answerable`；未确认答案不得标为可答。
 
 补充只让后续决策能够引用这些事实，不会处理或发送当前 inbox 待办；followup 仍为 pending，待办仍须通过既有 `inbox reply` 或 `dismiss` 显式处理。若事实需要用于正式简历，再按“后续更新与追加”重渲染 HTML。
 
@@ -188,9 +198,11 @@ supports:
 - 处理 Inbox 待办/审核项（`inbox dismiss --note`、`inbox verify`、`inbox reply`、`inbox reconcile` 等）时，用户说明了原因、补充了答案或纠正了事实。
 - 普通对话中用户主动提供或更正个人事实、经历、技能、期望、可面试时段等（例如 `years_experience`、`salary_expectation`、`interview_availability` 或其他可答事实），且可能影响后续自动回复时。
 
-用户同意更新时先走候选流程：运行 `python -m cli profile extract [--db <PATH>] [--profile <path>]`，只从人工已核验答复（`inbox reply` 已发送记录）抽取待确认候选，生成含 canonical 条目与新 `ext_` 条目的完整候选快照（默认 `data/profile/candidates-extract.json`，台账保证同一答复只抽一次）；请把候选完整回显给用户确认，只有用户明确确认哪些事实可用于回答后，才运行 `python -m cli profile apply --candidates <快照> --confirm-ids <保留的 canonical ID…>,<选中的 ext ID…> --profile <path>` 写入 `answerable` 事实，未选中的条目保持 `needs_human`；确认写入后，下次未读自动回复才可引用。若缺的是稳定事实键问题，走 `inbox supplement` 导出问题并在用户确认答案后回写（见上文“HR 追问补充闭环”）。绝不自动写入，不得把抽取结果当已确认事实，不得从未读模型草稿生成候选（未读模型草稿不是事实来源）。
+用户同意更新时先按来源生成待确认候选：人工已核验的 `inbox reply` 发送记录用 `python -m cli profile extract [--db <PATH>] [--profile <path>]` 生成含 canonical 条目与新 `ext_` 条目的完整候选快照（默认 `data/profile/candidates-extract.json`，同一答复只抽一次）；缺失稳定键/HR 追问按上文用 `inbox supplement` 或 `profile pending` 模板 + `inbox supplement --answers-file` 回写已确认答案；普通对话/其他资料走 `resume-interview` 或 `python -m cli profile import --from <FILE> --profile <path> --out <候选>` 等资料确认流程。`profile extract` 仅从人工已核验 `inbox reply` 记录抽取，不能抽取普通对话、Inbox note 或未读模型草稿；未读模型草稿不是事实来源，不从未读草稿生成候选。候选/补充内容必须完整回显/完整展示给用户确认；只有用户明确确认哪些事实可用于回答后，才运行 `python -m cli profile apply --candidates <快照> --confirm-ids <保留的 canonical ID…>,<选中的 ext ID…> --profile <path>` 写入 `answerable` 事实（或按 HR 追问闭环用答案文件确认回写已明确同意用于回答的稳定事实），未选中的条目保持 `needs_human`；`--confirm-all` 仅用户明确全选时使用并提醒核对数字/日期。绝不自动 apply 或写入 profile，不得把抽取结果或候选当已确认事实。确认写入后，下次未读自动回复才可引用这些事实。若缺的是稳定事实键问题，按上文“HR 追问补充闭环”处理。
 
-用户不同意更新时：profile 保持不变，本次人工回复仅保留聊天/发送记录；不把未确认内容写成 `answerable`，不在后续同一未变内容上反复追问或自动写入。该询问只是对可沉淀事实与画像可答权限的确认，不是启动审批，不得阻止或拖延用户已下达的真实命令。
+用户不同意更新时：profile 保持不变、不生成候选，本次人工回复仅保留聊天/发送记录；不把未确认内容写成 `answerable`，不从未读模型草稿生成候选，不在后续同一未变内容上反复追问或自动写入。该询问只是对可沉淀事实与画像可答权限的确认，不是启动审批，不得阻止或拖延用户已下达的真实命令。若用户将来主动改变决定，才重走询问与候选流程。
+
+`auto run` 返回 `needs_user` / `review_required` / `unknown_quarantine` / `device_disconnected`，或 Inbox 有 `review:<id>` 待审核项时，交互边界不变：先用白话向用户说明原因与选项、等待用户明确选择，不静默停止、不替用户自动批准、不重放 unknown；按用户选择执行 `inbox dismiss review:<id> --note ...`/`doctor check`/`inbox verify`/`inbox reconcile` 后重跑 `python -m cli auto run --serial SERIAL`；不得在审核项未处理时继续 `cleanup --delete`/`new_jobs`。交互中用户提供新的个人事实/偏好时，同时按本节主动询问是否更新 profile 并走上述候选/确认流程，不改变停机处理边界。
 
 ## 版式选择（default / timeline / modern + vendor 参考）
 
