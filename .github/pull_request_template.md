@@ -9,7 +9,7 @@
 - [ ] `python -m ruff check .` 通过（使用项目 `.venv`，ruff 锁定 0.17.7）
 - [ ] `python -m unittest discover -s tests -v` 通过
 - [ ] 涉及 `workflows/` 时另行运行 `python -m unittest discover -s tests/test_workflows -v` 通过
-- [ ] 未把离线通过表述为实机验收通过；实机未测项已在变更说明中列明
+- [ ] 未把确定性验收/离线结果表述为“真机通过”；未覆盖、未测项与可选真机观察记录已在变更说明中分开列明（口径见 `docs/job-agent_测试验收体系_说明.md`）
 
 ## 脱敏检查（公开仓库必查）
 

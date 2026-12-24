@@ -1,0 +1,77 @@
+# job-agent 测试验收体系说明
+
+2026-12-25 整理。本文记录当前可复跑的测试/验收门禁、每层能证明什么、已覆盖能力与已知遗漏；它是测试体系索引，不是“全部已通过”的声明。剩余整改任务和顺序见 [剩余验收任务实施计划](job-agent_剩余验收任务_实施计划.md)。
+
+## 一、验收口径
+
+验收通过以**确定性验收门禁**判断，不依赖真实手机、真实 HR 回复、真实职位状态或外部模型的随机输出。真实 BOSS 手机运行只作为现场观察、发布冒烟与问题发现渠道，不作为验收通过的必要条件；发现问题后转成确定性场景夹具和修复任务，再在门禁中回归。
+
+门禁分为四层：
+
+| 层 | 证明什么 | 不证明什么 |
+|---|---|---|
+| 1. 工作流合同/单元测试 | 设备接口之后的流程、状态、授权、审计、输出与恢复合同 | 真实 BOSS 页面与真实设备行为 |
+| 2. 页面解析/回放测试 | 固定页面夹具上的页面识别、定位、解析、证据配对与只读动作 | 实时动画时序、输入法实现、真实发送/删除效果 |
+| 3. 真机设备层测试（直连测试手机） | ADB 设备发现/绑定、读屏/截图、点击/滑动/输入、输入法恢复、设备锁、断开/重连等设备原语与错误合同 | 真实 HR 交互、业务语义或 BOSS 账号状态 |
+| 4. 离线合成黄金集/模型评估 | 固定提示词版本下的语义决策、事实引用、话术与 skill 指令质量 | 真实 HR 对话效果、真实平台副作用或设备行为 |
+
+## 二、门禁命令与当前基线（2026-12-25 本机）
+
+| 门禁 | 命令 | 当前结果 |
+|---|---|---|
+| 根 unittest | `python -m unittest discover -s tests -q` | 761 通过，1 skip |
+| 工作流专项 unittest | `python -m unittest discover -s tests/test_workflows -q` | 277 通过 |
+| 回放门禁 | `python scripts/replay_gate.py --full` | executed=761，skipped=1，failed=0，result=passed，coverage=incomplete（因 1 个 skip） |
+| HR 离线校验 | `python evals/promptfoo/validate_offline.py` | PASS，22 个合成案例 |
+| 市场离线校验 | `python evals/market/validate_offline.py` | PASS，20 个抽取案例、6 个画像映射案例 |
+| Skill 离线校验 | `python evals/skills/validate_offline.py` | PASS，四套共 73 个案例 |
+| 静态检查 | `python -m ruff check .` | 需在已安装开发依赖的环境运行 |
+
+注意：
+
+- `tests/test_workflows/` 没有 `__init__.py`，根 `discover -s tests` **不会**递归发现它，必须单独运行工作流专项；CI 已分别执行两个命令，本地验收也必须两条都跑。
+- 根 unittest 的 1 个 skip 与回放门禁的 1 个 skip 是同一项：`tests/replay/test_candidates_replay.py` 的 `test_dialog_candidates_when_reviewed_frames_exist`，原因 `zero_strict_fixture`。
+- 本机语料与 catalog 位于被忽略的 `data/`；新克隆/worktree/CI 缺语料时回放测试会 skip，属于“未覆盖”而非通过。
+
+## 三、覆盖矩阵
+
+| 能力/模块 | 确定性合同/单元测试 | 回放/合成序列 | 黄金集/模型评估 | 备注与边界 |
+|---|---|---|---|---|
+| BOSS 导航/页面识别/弹窗 | `tests/test_boss_navigation.py` | `tests/replay/test_page_replay.py`、`test_device_replay.py`（严格帧） | — | 覆盖识页、恢复、顶部入口确认/取消、复用守卫、unknown 与歧义边界 |
+| 职位读取/新职位批次 | `tests/test_boss_jobs.py`、`tests/test_workflows/test_workflows.py`（新职位类）、`tests/test_cli/test_new_jobs_evidence.py`、`tests/test_cli/test_workflow.py` | `tests/replay/test_jobs_replay.py`（有本机语料时） | — | 包含去重跳过、预算余量、草稿哈希替换、证据目录；真实岗位状态属现场观察 |
+| 未读 HR 工作流/语义 | `tests/test_workflows/test_workflows.py`、`tests/test_cli/test_workflow.py`、`tests/test_llm_visual_review.py`、`tests/test_llm_recovery.py` | `tests/replay/test_unread_graph_replay.py`（合成序列）、`test_candidates_replay.py` | `tests/testdata/hr_reply_golden.json` 22 例；`evals/promptfoo` | 覆盖授权、审核 hold、`needs_review`、unknown、并行分支、恢复、顶部动作；真实 HR 回复只作现场观察 |
+| 消息 Inbox（verify/reply/reconcile/supplement/dismiss） | `tests/test_workflows/test_inbox_reply_flow.py`、`tests/test_workflows/test_workflows.py`、`tests/test_cli/test_inbox_reconcile.py`、`tests/test_cli/test_workflow.py`、`tests/test_cli/test_main.py` | `test_unread_graph_replay.py` 相关合成预演 | — | 覆盖草稿哈希、显式替换/确认未发出、外部人工出站保护、恢复失败警告、supplement 事实保留；真实发送/删除属现场观察 |
+| 单会话回复 `unread-reply` | `tests/test_cli/test_workflow.py`、`tests/test_workflows/test_workflows.py` | 合成序列 | — | 覆盖目标键、授权透传、未知键 `not_found`、当前视口无 HR 文本的有界上滑 |
+| 聊天顶部入口 `chat-shortcut` | `tests/test_boss_navigation.py`、`tests/test_cli/test_workflow.py`、`tests/test_workflows/test_workflows.py` | 合成序列 | — | 覆盖入口/确认/取消、真实弹窗与内嵌卡区分、单次点击、unknown 不重放 |
+| 消息清理 | `tests/test_boss_cleanup.py`、`tests/test_cli/test_workflow.py`、`tests/test_workflows/test_workflows.py` | `tests/replay/test_candidates_replay.py`（筛选/清理菜单/确认框结构）、`test_conversations_replay.py` | — | 覆盖模式二选一、清除/恢复筛选、最旧端、视口重叠、先审计后删除、unknown 不重放、pending 保护 |
+| 自动调度 `auto plan/run` | `tests/test_cli/test_auto.py`、`tests/test_workflows/test_workflows.py`、`tests/test_database/test_database.py` | — | — | 覆盖未读优先级、A/B/C/unknown/device 分类、重试耗尽停机、reconcile 预收敛、夜间窗口、journal 脱敏 |
+| 画像/简历/本地补充 | `tests/test_llm_resume_html.py`、`tests/test_llm_resume_import.py`、`tests/test_llm_profile_extract.py`、`tests/test_cli/test_profile.py`、`tests/test_cli/test_workflow.py` | — | `tests/testdata/resume_profile_golden.json` | 纯本地/离线合同；公开夹具只用虚构数据 |
+| 岗位市场分析（Job Supervisor） | `tests/test_market/`、`tests/test_cli/test_workflow.py`（若涉及） | — | `tests/testdata/market_golden.json` 20 JD + 6 画像；`evals/market` | 真实模型评估按 `evals/market` 流程，输入为合成数据 |
+| Doctor/配置/数据库 | `tests/test_config.py`、`tests/test_doctor/`、`tests/test_cli/test_doctor.py`、`tests/test_database/test_database.py` | — | — | 迁移在临时库验证；未操作 `data/` 真实业务库；doctor 不替代实机设备层 |
+| Skill 指令 | `tests/test_llm_resume_html.py`、`python evals/skills/validate_offline.py` | — | `evals/skills/<skill>/cases.json`（四套共 73 例） | 模型正式评估需按流程执行，结果留忽略目录；离线校验不等于正式评估 |
+| 回放语料库 | `tests/replay/*` | 本机 catalog + 合成序列 | — | 本机当前：251 审核/预筛标签帧；严格读动作 `inspect_page 18/18`、`read_job_list 2/2`、`read_conversation_list 10/10`、`read_conversation 3/3`、`capture_recovery_evidence 18/18`；覆盖限制见下文 |
+
+## 四、当前已知遗漏与边界
+
+### 已确认、待收口（对应剩余实施计划）
+
+1. **R1 文档与 Skill 口径统一**：部分历史文档和 skill 仍使用“只以实机验证结果判断”“尚未实机复验”等旧口径；需要统一到确定性验收口径并同步三处 skill 副本。若 skill 文本变化影响正式评估基线，需按流程补跑受影响评估。
+2. **R2 回放 dialog skip**：`test_dialog_candidates_when_reviewed_frames_exist` 因无严格 `page_type=dialog` 帧 skip，导致根测试 `skipped=1`、回放门禁 `coverage=incomplete`；需补自包含合成严格 dialog 夹具，或明确记录豁免（不得把 skip 当覆盖通过）。
+3. **R3 最新 HR 提示词正式评估日期差**：`74473eb`（2026-12-24）改了 `hr_decision` / `holding_message` 提示词；离线校验通过，但本地最新正式 HR 评估目录为 2026-12-21。需补跑正式三轮评估或记录明确豁免。
+4. **R4 真机设备层测试记录缺失**：独立设备原语测试已按项目决定移除；按新口径将直连测试手机验证设备原语，但目前尚无执行留档，也尚未形成可复跑的本地清单记录。
+5. **R5 CI/本机回放可复现边界**：`.github/workflows/ci.yml` 运行 Ruff、gitleaks 密钥扫描、根 unittest 和工作流专项 unittest，但不运行 `replay_gate.py` 和三条离线校验命令；真实页面语料/catalog 在忽略目录，CI/新克隆缺语料时回放测试 skip。需明确 CI 的覆盖边界并记录本机完整回放验收证据；可评估将不读 `.env`、不联网的离线校验加入 CI。
+
+### 其他已知边界（不阻塞当前验收口径）
+
+- **真实世界行为**：真实 HR 回复内容、真实职位状态、真实 BOSS 页面改版、真实发送/删除后的平台效果、输入法实现差异和耗时，属于真机现场观察与发布冒烟范围；不把它们列成必达验收场景，发现问题转夹具/修复任务。
+- **模型质量边界**：工作流合同测试使用固定 stub；真实模型语义质量由合成黄金集和正式评估衡量，受模型版本和随机性影响，不保证真实对话效果。视觉/OCR 或真实多模态能力同样按固定夹具和离线评估验证。
+- **授权组合**：合同测试覆盖各授权开关及代表性组合，但未穷举全部 32 种开关组合；如需穷举可在合成合同测试中参数化补强，不作为真实设备验收前置。
+- **数据库迁移**：迁移/幂等/视图下线在临时库测试；未在 `data/` 下真实业务库执行，属于上线前运维核验项，不是工作流逻辑验收门禁。
+- **范围外功能**：猎聘业务动作尚未实现；不属于当前验收范围。
+- **回放标签局限**：`_classify_ui` 对筛选面板、长按菜单、删除确认框等覆盖层通常只能给出 `messages`/`unknown`，相关结构断言按 XML 结构/合成夹具覆盖；`page_type=dialog` 严格帧缺失即 R2 的来源。真实语料缺前台/尺寸时只能做受限断言。
+
+## 五、验收记录与关闭标准
+
+- 每次验收记录提交哈希、执行日期、各门禁命令的实际 executed/skipped/failed、本机语料帧摘要（不含真实内容）、已知豁免和未测项；原始日志、模型输出、真实录像/聊天/画像/序列号只留本机忽略目录，不进入 Git。
+- 收口最低标准：根测试与工作流专项全部通过；回放门禁 `failed=0` 且 skip 已处理或明确豁免；三条离线校验通过；HR 最新提示词有正式评估或明确豁免；真机设备层清单有通过/阻塞记录；文档与 skill 口径一致。
+- 发现问题时的顺序：先补确定性场景夹具/合同测试复现，再修复，再回归门禁；不以“真机偶然遇到”替代可复跑场景。

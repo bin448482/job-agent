@@ -70,7 +70,7 @@ flowchart TD
 
 跨会话可复用刚读列表和打开视口以减少重复读取；副作用 unknown 不重放，页面、身份或证据不可用时暂停。
 
-相邻读屏证据复用：顶部入口结构判定复用 `read_conversation` 已读到的同次 XML，不再追加一次 dump；结构明确可执行时用同页 XML 配对一次新鲜截图并暂存在本进程 runtime，供紧邻 `tap_chat_shortcut` 作为 `before`（动作层重新核对前台包/Activity/聊天页分类/尺寸/唯一标签，任一不满足回退完整读取），requested/done 不截图，unknown 仍回退视觉。打开会话审核与采集上下文审核合并为同一帧、同一证据引用，fallback 跳过与审核不通过语义不变，不重复保存帧。顶部点击返回 DIALOG 后把 `tap.after` 作为 `confirm_chat_shortcut` 的 `before`，确认动作重新核对前台/Activity、弹窗分类、截屏尺寸与唯一确认语义/动作绑定，语义不符或失效回退完整读取，仍只确认一次且保留 after 证据与 unknown/暂停语义。回复发送成功后的最终 CHAT 页面/XML 只暂存 runtime，仅同会话的 `return_to` 核对前台包/Activity/页面分类后可作 `before` 复用；返回消息列表时同时取得最终 XML，紧邻 `read_conversation_list` 以 `before=` 复用该 XML，但仍重新截图按配对条件生成未读证据，缺失、类型/前台/页面/XML 变化、截图失败或证据不可配对一律回退完整读取，不复用陈旧截图。原始 XML/PNG/聊天正文不进入 trace、图状态、检查点或业务库，也不写日志；这些复用均为离线合成验证，未完成实机复验，未改变授权、动作次数、unknown 不重放、证据/隐私边界。
+相邻读屏证据复用：顶部入口结构判定复用 `read_conversation` 已读到的同次 XML，不再追加一次 dump；结构明确可执行时用同页 XML 配对一次新鲜截图并暂存在本进程 runtime，供紧邻 `tap_chat_shortcut` 作为 `before`（动作层重新核对前台包/Activity/聊天页分类/尺寸/唯一标签，任一不满足回退完整读取），requested/done 不截图，unknown 仍回退视觉。打开会话审核与采集上下文审核合并为同一帧、同一证据引用，fallback 跳过与审核不通过语义不变，不重复保存帧。顶部点击返回 DIALOG 后把 `tap.after` 作为 `confirm_chat_shortcut` 的 `before`，确认动作重新核对前台/Activity、弹窗分类、截屏尺寸与唯一确认语义/动作绑定，语义不符或失效回退完整读取，仍只确认一次且保留 after 证据与 unknown/暂停语义。回复发送成功后的最终 CHAT 页面/XML 只暂存 runtime，仅同会话的 `return_to` 核对前台包/Activity/页面分类后可作 `before` 复用；返回消息列表时同时取得最终 XML，紧邻 `read_conversation_list` 以 `before=` 复用该 XML，但仍重新截图按配对条件生成未读证据，缺失、类型/前台/页面/XML 变化、截图失败或证据不可配对一律回退完整读取，不复用陈旧截图。原始 XML/PNG/聊天正文不进入 trace、图状态、检查点或业务库，也不写日志；这些复用以合成合同测试覆盖，不等同于真实设备时序，未改变授权、动作次数、unknown 不重放、证据/隐私边界。
 
 ```powershell
 python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]
@@ -81,7 +81,7 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 
 ## 授权与动作顺序
 
-打开未读会话即消耗未读状态，所以批量入口的五类动作默认执行：文本回复、发简历、换微信、换电话，以及对语义判断为明确拒绝的会话执行手机端删除。对应的 `--no-authorize-replies`、`--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-delete-rejected` 可逐项关闭副作用；关闭后仍保留决策与审计。默认五类动作开启已有真机实际运行记录（含真实发送回复）；全部关闭的无授权模式也已有真机运行记录（只判断未发送，批量入口曾返回 `partial / conversation_limit_reached`）；各开关组合和完整情形尚未全部验收；第一次建议先关闭发送类开关观察。
+打开未读会话即消耗未读状态，所以批量入口的五类动作默认执行：文本回复、发简历、换微信、换电话，以及对语义判断为明确拒绝的会话执行手机端删除。对应的 `--no-authorize-replies`、`--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-delete-rejected` 可逐项关闭副作用；关闭后仍保留决策与审计。默认五类动作开启已有真机现场运行记录（含真实发送回复）；全部关闭的无授权模式也已有真机现场运行记录（只判断未发送，批量入口曾返回 `partial / conversation_limit_reached`）。各授权开关的合同由合成测试覆盖，完整流程由确定性验收门禁判断；真实 HR 回复内容与具体页面状态属现场观察，不列为可排期必达验收条件；第一次仍建议先关闭发送类开关观察。
 
 非拒绝会话按发简历、换微信、换电话、文本回复的顺序处理。顶部动作只有在授权且结构/视觉证据通过程序校验后执行；视觉模型只提供观察，不决定授权或下一步。自动未读回复只有当前可确认的 HR 入站可作为回复目标；发送前复核目标和全文，最多点击一次。手动 `inbox reply` 是独立的会话级用户授权语义，不受“必须绑定最新入站目标”约束（见消息 Inbox 实施计划）。顶部动作产生的出站卡片/请求由卡片容器 `CARD` 分类与同会话已审计 `performed` 顶部动作上下文识别为内部产物，不按关键词猜测；同 operation 已记录 holding 出站为锚点时有界归属锚点前未记录出站，超额、锚点后或异钟点文本及真正未记录外部人工文本仍触发 `answered_external` 保护。旧待办已 superseded/无 pending 时手动回复仍可用会话键或历史消息键完成。
 
@@ -98,4 +98,4 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 - 未读根 operation 在暂停时写入准确终态（`final_status=paused`、ended_at、final_reason 与真实计数），异常失败写入 `failed`，partial/unknown 收尾同样写 `ended_at`/`final_status`/`final_reason`；暂停记录仍由后续运行复用并保留检查点，复用后再次收尾会更新终态，不永钉 open 或伪报 completed。
 - 列表扫描（`scan_list`/`scroll_list`）在筛选列表无法证明到达边界、缺少视口标识或视口重复时，以 `partial/list_coverage_unproven`（滚动无进展为 `partial/list_scroll_no_progress`）保守收尾；该结果表示仍可能有余留未读且覆盖未证明，不改写为 completed，也不放宽覆盖边界继续越界扫描。结果 JSON 以脱敏字段 `coverage_unproven` 与 `observed_viewports` 暴露覆盖状态，`unread_remaining` 在无法核实时保持 null；`auto run` 把此类结果归为 A（系统/执行问题），保持未读最高优先级并有界重试，重试耗尽后转 `needs_user` 非静默停机（详见自动工作编排设计说明的分类规则）。
 
-工作流使用持久化状态图和现有 SQLite 业务库。检查点不保存聊天正文、XML 或图片字节；证据留在本机。核心主流程已真机实测（整批消费会话、请模型判断意图、按授权执行、真实发送回复）；异常恢复、部分边界和修复后的未读优先级自动调度尚未实机复验，合成和离线验证不能代表真实设备验收。性能与审核方案的用户相关结论已合并于本页；更详细的内部过程不再作为当前合同。
+工作流使用持久化状态图和现有 SQLite 业务库。检查点不保存聊天正文、XML 或图片字节；证据留在本机。核心主流程已有真机现场运行记录；确定性验收由合成合同测试、固定页面回放、离线合成黄金集与直连手机的设备层测试组成，当前覆盖与遗漏（含回放 dialog skip、最新提示词正式评估、设备层记录）见 [测试验收体系说明](job-agent_测试验收体系_说明.md)。合成/离线验证不冒称为“真机通过”；真实 HR 回复与具体页面状态只作现场观察，不作为验收通过的必要条件。性能与审核方案的用户相关结论已合并于本页；更详细的内部过程不再作为当前合同。

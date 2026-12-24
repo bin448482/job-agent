@@ -1,6 +1,6 @@
 # job-agent 回放语料库
 
-回放语料库把本机采集的 Android XML、PNG 和前台信息整理为 catalog，供解析器、只读设备替身和少量合成工作流预演使用。它帮助贡献者在没有手机的情况下复现页面解析回归；回放通过不代表真实设备工作流通过。
+回放语料库把本机采集的 Android XML、PNG 和前台信息整理为 catalog，供解析器、只读设备替身和少量合成工作流预演使用。它是确定性验收门禁的页面解析/回放层，帮助贡献者在没有手机的情况下复现页面解析回归；回放结果不冒称为“真机通过”，也不替代直连手机的设备层测试。当前已知遗漏：`tests/replay/test_candidates_replay.py` 的 dialog 严格帧用例因无严格 `page_type=dialog` 帧 skip，使回放门禁 coverage 不完整；整改计划见 [剩余验收任务实施计划](job-agent_剩余验收任务_实施计划.md)。
 
 ```mermaid
 flowchart TD

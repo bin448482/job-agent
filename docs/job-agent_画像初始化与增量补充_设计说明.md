@@ -122,4 +122,4 @@ python -m cli doctor check --workflow unread-messages --profile <path> --json
 python -m unittest discover -s tests -q
 ```
 
-自动化测试和合成资料只验证离线合同，不能替代真实业务流程实机验收。画像路径、数据库路径和输出目录由用户自行保护；本文件不读取 `.env`、`data/` 或真实画像。
+自动化测试和合成资料属于确定性验收门禁的本地/离线合同，不冒称为“真机通过”；真实设备与真实资料只留本机并另行观察。画像路径、数据库路径和输出目录由用户自行保护；本文件不读取 `.env`、`data/` 或真实画像。

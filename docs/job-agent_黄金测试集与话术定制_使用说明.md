@@ -45,7 +45,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
 
 五类动作默认都是授权开启的：文字回复、发简历、换微信、换电话、删除明确拒绝的手机端会话。每个 `--no-*` 只关闭对应副作用。即使关闭副作用，打开会话仍会消耗手机端未读状态；设备操作也应在用户方便时进行。先检查结果，再决定是否在小范围内逐步启用动作。
 
-出问题时查看本地 Inbox 待办（`python -m cli inbox list --needs-review`）及 `data/evals/` 下的离线评估结果。离线通过不等于真机通过；核心流程已有真机实测成果，但剩余边界和异常情形仍需按范围验证。
+出问题时查看本地 Inbox 待办（`python -m cli inbox list --needs-review`）及 `data/evals/` 下的离线评估结果。离线黄金集/校验属于确定性验收门禁的组成部分，但不冒称为“真机通过”；真实 BOSS 手机运行只作现场观察，当前测试体系与遗漏见[测试验收体系说明](job-agent_测试验收体系_说明.md)。
 
 ## 一条 HR 回复如何产生
 
@@ -87,7 +87,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
 | 每批处理后 | `python -m cli inbox list --needs-review`，逐条用 `inbox show ITEM --format json` | 待人工处理、unknown 或事实缺口清单 | unknown 只核对不重放；缺资料的待办有明确后续处理。 |
 | 出现事实缺口时 | `inbox supplement`；必要时对已核验问答运行 `profile extract`，审阅后 `profile apply --confirm-ids ...` | 经确认的 profile 事实 | 只有确认项进入 `answerable`；原待办按其合同单独收尾。 |
 | 发现重复话术模式错误时 | 新增/调整纯合成黄金案例，改对应提示词并递增版本；运行相关 `validate_offline.py` 和三轮 promptfoo | 黄金集、提示词 diff、忽略目录评估摘要 | 硬断言与 rubric 分母不降低；结果可复核且不含真实资料。 |
-| 提示词或运行规则调整后 | doctor 探针；随后安排小范围真机观察 | 本机诊断记录与实际观察 | 先确认离线检查结果，再记录真机成功、失败和未测项；离线通过不替代实机验收。 |
+| 提示词或运行规则调整后 | 对应离线校验与单元测试；需要时正式三轮评估；可选真机观察 | 本机诊断记录与实际观察 | 先确认确定性门禁结果，再单独记录真机现场观察；离线/合成结果不冒称为“真机通过”。 |
 
 普通用户日常优先走路线 A；只有维护者在复现稳定的系统性话术错误时才走路线 B。
 
@@ -95,7 +95,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
 
 | 层 | 数据与入口 | 是否调用模型 | 能说明什么 | 不能说明什么 |
 |---|---|---|---|---|
-| HR 回复决策 | `tests/testdata/hr_reply_golden.json`；离线校验：`python evals/promptfoo/validate_offline.py`；正式三轮：`python evals/promptfoo/run_formal.py --rounds 3` | 离线校验不读 `.env`、不调模型；正式评估调用生产 `decide_hr_intent` 和独立 rubric judge。若未完整配置 `LLM_GRADER_*`，会回退到 `LLM_*` 同模型自评并在摘要披露。 | 检查合成 HR 情境下的意图、证据、事实引用及禁止编造等合同。 | 不证明真实对话效果、设备行为或工作流实机验收。正式评估需 Node.js、固定版本 Promptfoo 和本机 `.env`；结果写入忽略的 `data/evals/`。案例数量以 `tests/testdata/hr_reply_golden.json` 数据为准。 |
+| HR 回复决策 | `tests/testdata/hr_reply_golden.json`；离线校验：`python evals/promptfoo/validate_offline.py`；正式三轮：`python evals/promptfoo/run_formal.py --rounds 3` | 离线校验不读 `.env`、不调模型；正式评估调用生产 `decide_hr_intent` 和独立 rubric judge。若未完整配置 `LLM_GRADER_*`，会回退到 `LLM_*` 同模型自评并在摘要披露。 | 检查合成 HR 情境下的意图、证据、事实引用及禁止编造等合同。 | 不证明真实 HR 对话效果、设备行为或“真机通过”。正式评估需 Node.js、固定版本 Promptfoo 和本机 `.env`；结果写入忽略的 `data/evals/`。案例数量以 `tests/testdata/hr_reply_golden.json` 数据为准。 |
 | Job Supervisor 市场管线 | `tests/testdata/market_golden.json`；`python evals/market/validate_offline.py` | 离线校验使用假服务，不读真实配置、不访问模型；正式评估 `python evals/market/run_eval.py --project-root <项目根目录> --env-file <本机.env> --rounds 3` 会调用模型。 | 检查合成 JD 要求抽取、画像标签映射和确定性聚合管线。 | 不证明真实岗位样本质量、HR 回复或手机工作流。 |
 | Skills 指令 | `evals/skills/<skill_id>/cases.json`（当前计数：`resume-interview` 18 例、`job-supervisor` 12 例、`job-agent-quick-reference` 23 例、`job-agent-onboarding` 20 例）；`python evals/skills/validate_offline.py` | 离线校验使用临时合成数据和假服务；正式三轮 `python evals/skills/run_skill_eval.py --skill <id> --rounds 3 --env-file <项目根目录>/.env` 调用模型。 | 检查 `resume-interview`、`job-agent-quick-reference`、`job-supervisor`、`job-agent-onboarding` 等 skill 在合成任务中的指令表现（含零背景入口、体检失败映射、设备分支、停止/unknown 路径、汇报模板与交互后主动询问是否更新 profile 场景）。 | 不证明画像事实真实、技能适用于所有情形或真机流程通过。 |
 
@@ -144,13 +144,13 @@ HR 的 `diagnose_local.py` 与 `export_reference_qa.py` 是显式启用的本机
 2. 运行 `python -m unittest discover -s tests -q`。
 3. 配置变更或未读启动前，运行 `python -m cli doctor check --workflow unread-messages --json`，检查合成探针结果。
 4. 维护者修改 HR 决策提示词或需要正式度量时，再按 `evals/promptfoo/README.md` 安装固定版本 Promptfoo 并运行三轮评估。它会读取本机 `.env` 并调用模型，结果只写入忽略的 `data/evals/`。
-5. 最后在允许测试的真实手机上做小范围观察。离线校验、单元测试、探针和正式合成评估都不能替代真机验证。
+5. 需要时在允许测试的真实手机上做小范围现场观察；它只作发布冒烟或问题发现，不是验收通过前置条件，发现的问题应转成确定性夹具与修复任务。
 
 修改提示词前先保留清晰的 Git diff；若要撤销尚未提交的单个提示词文件，可运行 `git checkout -- llm/prompts/<目录>/system.md`。确认路径只指向本次修改的提示词文件后再执行。
 
 ## 常见误区
 
-- 黄金集通过、离线校验全绿，或本机录像测试 skip，都不等于真机通过；核心流程已有真机实测成果，剩余边界和异常情形仍在补验。
+- 黄金集、离线校验、录像回放和 CI 是确定性验收门禁的组成部分，但不冒称为“真机通过”；真实 BOSS 手机运行只作现场观察，未覆盖项按测试验收体系如实列出。
 - 真实聊天、画像、业务库和凭据不能进入长期黄金集、代码仓库或上传的评估报告。
 - 个性化话术优先修改画像已有字段；普通用户不应为了改一句个人招呼而编辑系统提示词。
 - 未确认的经历和答案不会被当作个人事实用于回复；先核对候选，再 `profile apply`。

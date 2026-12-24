@@ -9,7 +9,7 @@
 
 job-agent 是一个在你自己电脑上运行的求职助手：它通过命令行自动完成找职位、打招呼、读 HR 消息、整理待办这些重复操作。简单说，你在终端里敲一条命令，它就拿着你连好的安卓手机去办事，每一步做了什么都会记在本地数据库里，方便你事后核对。
 它用 Python 编写，靠手机的调试工具 ADB 操作安卓手机；聊天和职位记录保存在本机 SQLite 数据库（一个文件数据库，就放在项目 `data/` 目录里）。
-这些流程已经在真实手机上多次实测：新职位批次、未读 HR、消息 Inbox 的发送与核对、消息清理的正式删除都有实际真机成果。但按项目的验收标准，剩余边界和异常情形还在补验，所以还不能说所有情形都已整体通过。下面各节会写清每部分实际测到了哪一步——电脑上测试通过，也不等于真机上一定好用。
+这些流程已在真实手机上多次运行并留下现场记录：新职位批次、未读 HR、消息 Inbox 的发送与核对、消息清理的正式删除都有实际真机记录。按项目验收口径，通过与否由可重复的**确定性验收门禁**判断（设备接口合同测试、固定页面回放、直连测试手机的设备层测试与离线合成黄金集），不依赖真实手机、真实 HR 回复或真实职位状态；真实 BOSS 手机运行只作现场观察、发布冒烟或问题发现，不作为验收通过的必要条件。剩余边界与场景仍在按此口径补齐，所以还不能说所有情形都已整体通过。下面各节会写清每部分当前状态与剩余范围。
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
@@ -28,29 +28,30 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
   <img src="https://img.shields.io/badge/Android-ADB-3DDC84" alt="Android ADB" />
   <img src="https://img.shields.io/badge/SQLite-7%20tables-003B57" alt="SQLite 七表" />
   <img src="https://img.shields.io/badge/tests-unittest-555555" alt="Python unittest" />
-  <img src="https://img.shields.io/badge/status-core%20device%20verified-yellow" alt="核心流程已真机实测，部分边界待验收" />
+  <img src="https://img.shields.io/badge/status-deterministic%20acceptance%20gate-yellow" alt="验收以确定性门禁为准，场景与契约覆盖待补齐" />
 </p>
 
 > **当前状态**
 >
-> 核心流程已有真机实测成果，同时仍有部分边界和异常情形待验收。
+> 验收通过以**确定性验收门禁**为准：工作流合同测试（`FakeDevice`/`ScriptedDevice` + 固定场景 + stub 模型）、固定页面解析与回放（`tests/replay/`、`scripts/replay_gate.py`）、直连测试手机的设备层测试，以及离线合成黄金集。它不依赖真实手机、真实 HR 回复、真实职位状态或模型随机输出。真实 BOSS 手机运行只作现场观察、发布冒烟与问题发现，不作为验收通过的必要条件。
 >
-> **已经在真机跑通的核心流程**
+> **已有真实手机现场运行记录**
 > - 新职位批次：在真机上实际跑通并发出固定招呼。
-> - 未读 HR：真机多次实际运行，含整批消费会话、判断意图、按授权执行和真实发送回复。
+> - 未读 HR：真机实际运行，含整批消费会话、判断意图、按授权执行和真实发送回复。
 > - 消息 Inbox：人工回复真机实际发出成功并确认是新增出站消息；“结果不明”的旧记录真机核对收敛后可关闭或安全重试。
 > - 消息清理：正式删除真机实际删除了超期会话，本机数据库记录保留。
 >
-> **还没验完的边界**
-> - 新职位批次的身份冲突等异常情形与整批所有情形。
-> - 未读 HR 的异常恢复、部分边界和修复后的自动运行调度。
-> - 清理的列表覆盖（顶部未证明）和最底部约 30 天的边界。
-> - 部分授权开关组合，以及单会话回复、聊天顶部入口的发送路径和完整异常情形。
+> **待确定性验收覆盖的场景**
+> - 新职位批次的身份冲突、已关闭职位、预算停手、遗留草稿替换等异常与整批所有情形。
+> - 未读 HR 的全部语义分支、授权开关组合、审核 hold、`needs_review`、unknown 不重放、异常恢复，以及修复后的自动运行调度。
+> - 清理的列表覆盖（顶部未证明）和最底部约 30 天的边界、小步滚动校准。
+> - 单会话回复、聊天顶部入口的发送路径与完整异常情形。
 > - 自动运行（`auto run`）修复后的未读优先级调度。
 >
-> 最近的离线更新（只在电脑上改代码和测试，没上真机）：自动运行处理未读消息之前，会先只读核对以前"结果不明"的旧记录；未读任务不再设整批时间上限；暂时无法判断 HR 说了什么的会话，先记为"待人工复核"跳过它，继续处理后面的；清理列表时改用小步滚动并保留上下一屏重叠的内容，避免漏行；岗位市场报告的网页版默认由程序模板直接生成。
-> 新职位批次离线实现了：时间不够时提前停手、已关闭的职位跳过、输入框里有上次失败留下的自己打的草稿时可以安全替换。这些改动都没宣称真机通过，清理实际滚动的速度也还没在真机校准。
+> 最近的离线更新（只在电脑上改代码和测试，不上真机）：自动运行处理未读消息之前，会先只读核对以前"结果不明"的旧记录；未读任务不再设整批时间上限；暂时无法判断 HR 说了什么的会话，先记为"待人工复核"跳过它，继续处理后面的；清理列表时改用小步滚动并保留上下一屏重叠的内容，避免漏行；岗位市场报告的网页版默认由程序模板直接生成。
+> 新职位批次离线实现了：时间不够时提前停手、已关闭的职位跳过、输入框里有上次失败留下的自己打的草稿时可以安全替换。这些改动都待纳入确定性场景验收，并可按需做真机观察。
 > 数据库当前有七张表和一个只读视图。以前的授权来源是根据旧字段猜测补记的，不能证明是你当时在命令行里明确打开的开关；近期工作没有动过 `data/` 下的真实业务库。
+> 剩余验收任务与排期见 [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md)。
 
 > **先读：外部模型数据流与隐私**
 >
@@ -69,7 +70,9 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 | 待办 / Inbox | 程序办不了或拿不准的事，先记下来等你看 | "发送结果不明，需要你打开手机确认一下" |
 | 画像 | 你自己的本机资料库：经历、技能、薪资底线等，只有你确认过的才会被用来回复 HR | 见下方"画像初始化与简历"一节 |
 | 样本池 | 已采集下来的一批岗位描述（JD）汇总，供市场分析统计 | 见"岗位市场分析"一节 |
-| 离线 / 实机验收 | 离线 = 只在电脑上用假数据/录像测试；实机验收 = 真的拿手机把整个流程跑一遍（含各种异常情形） | 本项目核心流程已多次真机实测，剩余边界和异常情形仍在补验 |
+| 确定性验收 | 用固定/合成页面夹具、`FakeDevice`/`ScriptedDevice`、固定 stub 模型与离线黄金集重复验证程序是否符合合同；不依赖真实手机/HR 的不可控输入 | 本项目正式验收口径，不把结果冒称为“真机通过” |
+| 真机观察 / 冒烟 | 真的拿手机跑一遍，用于现场确认、发布冒烟或发现问题，不要求凑齐特定 HR 回复 | 发现问题会转成确定性场景夹具与修复任务，再在门禁中回归 |
+| 真机设备层测试 | 直接连接测试手机，验证 ADB 设备发现、读屏/截图、点击/滑动/输入、输入法恢复、设备锁与断开重连等设备原语 | 只验证设备层合同，不依赖真实 HR 内容，不使用模拟器 |
 | 副作用 | 真的会改变手机状态的操作，如发送消息、删除会话 | 只读操作（看列表、读聊天）没有副作用 |
 | 检查点 | 程序跑到一半停下时存的"进度条"，下次能从这里接着跑 | 比如处理到第 3 个会话时断了，重跑不会从头再来 |
 
@@ -126,7 +129,7 @@ adb devices -l
 
 如果发行版仓库没有 Python 3.13，请先按该发行版的文档安装 Python 3.13，再从 `python3.13 -m venv .venv` 开始。手机首次连接时需在设备上允许 USB 调试，并确认 `adb devices -l` 中目标状态为 `device`。
 
-没有安卓设备也可以先走本地/合成路径：运行 `python -m unittest discover -s tests -v`，阅读并修改合成黄金集，或执行不需要手机的本地 CLI 检查。离线检查和合成回放只说明电脑上的合同，不等于真实 BOSS 工作流验收。岗位市场分析（Job Supervisor）还需要已有的岗位样本库、已确认的本机画像和有效的 LLM 配置；没有这些输入时不能生成有意义的市场报告。
+没有安卓设备也可以先走本地/合成路径：运行 `python -m unittest discover -s tests -v`，阅读并修改合成黄金集，或执行不需要手机的本地 CLI 检查。确定性验收门禁包含工作流合同测试、页面回放、离线合成黄金集；真机设备层测试直接连接测试手机验证设备原语。没有手机的合成/回放结果不计为真机观察，真实 BOSS 手机运行只列为现场观察。岗位市场分析（Job Supervisor）还需要已有的岗位样本库、已确认的本机画像和有效的 LLM 配置；没有这些输入时不能生成有意义的市场报告。
 
 ### 2. 执行新职位批次
 
@@ -167,15 +170,15 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 | 能力 | 说明 |
 |---|---|
-| 安卓手机操作工具 | `actions/device/` 提供找手机、读屏幕、点击/滑动、打字和切回输入法这些基础动作。基础动作随各工作流在真机上实际用到；单独的设备原语测试已移除，具体工作流按各自真机范围验收。 |
-| BOSS 业务动作五件套 | B0 打开消息页等导航、B1 读当前屏幕上的职位、B2 发起沟通和发消息、B3 读会话列表和聊天、B4 删除会话。B0–B3 已随各工作流在真机跑过；B4 删除已随消息清理在真机实际执行，本机数据库记录保留。 |
-| 新职位批次 | 找新职位、跳过已经投过或情况不明的，发出固定招呼并核对有没有发出；不确定的情形会停下来记账、不重试。核心流程已在真机实际跑通并发送固定招呼；身份冲突等异常情形与整批所有情形尚未全部验收。 |
-| 未读消息自动处理 | 一条龙（图名为 LangGraph 工作流）：开工前检查配置 → 打开未读筛选 → 逐个打开会话并存聊天记录 → 请模型判断 HR 的意图（比如是否拒绝、要不要简历）→ 按你的授权发简历/换微信/换电话/回复 → 恢复筛选并收尾。核心主流程已真机实测（整批消费会话、语义判断、按授权真实发送回复）；异常恢复、部分边界和未读优先级修复后的自动调度尚未实机复验。 |
+| 安卓手机操作工具 | `actions/device/` 提供找手机、读屏幕、点击/滑动、打字和切回输入法这些基础动作。设备原语合同由工作流合成测试与直连手机的设备层验收清单覆盖；独立设备原语测试已按项目决定移除。 |
+| BOSS 业务动作五件套 | B0 打开消息页等导航、B1 读当前屏幕上的职位、B2 发起沟通和发消息、B3 读会话列表和聊天、B4 删除会话。由独立合成合同测试、固定页面回放与本地评估门禁覆盖；已有真机现场运行记录，真实 BOSS 运行只作现场观察。 |
+| 新职位批次 | 找新职位、跳过已经投过或情况不明的，发出固定招呼并核对有没有发出；不确定的情形会停下来记账、不重试。已有真机现场运行记录；去重跳过、预算停手、草稿哈希替换等由合成合同测试覆盖，真实职位状态属现场观察而非验收前置。 |
+| 未读消息自动处理 | 一条龙（图名为 LangGraph 工作流）：开工前检查配置 → 打开未读筛选 → 逐个打开会话并存聊天记录 → 请模型判断 HR 的意图（比如是否拒绝、要不要简历）→ 按你的授权发简历/换微信/换电话/回复 → 恢复筛选并收尾。已有真机现场运行记录；语义分支、授权开关、审核 hold、`needs_review`、unknown 不重放与恢复/调度由合成合同测试与回放场景覆盖，依赖真实 HR 回复的分支不作为可排期必达的验收场景。 |
 | 让模型读懂 HR 的话 | 模型判断协议、合成画像和等待话术适配已接入；这一层只返回建议（比如"建议回复：……"），不碰手机、不写数据库、不发消息，发不发由外层流程决定。 |
-| 消息 Inbox（本地待办箱） | 未读处理中拿不准的事（结果不明、需要人工确认等）先存成待办，你可查看、核对、补充、回复或关闭。人工回复已真机实际发出并确认；“结果不明”的旧待办可核对收敛后安全重试；其余边界待验收。 |
-| 画像与简历 | 建画像、导入资料、逐条确认、补充缺失事实、生成 HTML 简历，都已在本地和假数据上验证；属于纯本地/离线能力（不操作手机），不能用真机工作流验收替代，公开示例不使用任何真实画像。 |
-| 岗位市场分析（Job Supervisor） | 分析已采集岗位样本池：哪些技能要得多、你还缺什么、优先补什么，生成网页/文档报告。属于纯本地/离线能力（不操作手机），已离线可用，词表 v0 待你确认分类；不读真实画像正文做公开演示。 |
-| 回放语料库 | 用以前保存的页面截图和文字在电脑上"重放"，检查页面解析还对不对，不连真手机、不调模型。属于离线能力，只证明电脑端解析没退化，不代表真机流程通过。 |
+| 消息 Inbox（本地待办箱） | 未读处理中拿不准的事（结果不明、需要人工确认等）先存成待办，你可查看、核对、补充、回复或关闭。已有真机现场运行记录；人工回复、确认未发出收敛、草稿替换、外部人工出站保护等由合成合同测试覆盖，真实发送/删除属现场观察。 |
+| 画像与简历 | 建画像、导入资料、逐条确认、补充缺失事实、生成 HTML 简历，属于纯本地/离线能力（不操作手机），由本地合同测试与合成黄金集覆盖；公开示例不使用任何真实画像。 |
+| 岗位市场分析（Job Supervisor） | 分析已采集岗位样本池：哪些技能要得多、你还缺什么、优先补什么，生成网页/文档报告。属于纯本地/离线能力（不操作手机），由离线测试/合成黄金集与正式模型评估覆盖；词表 v0 待你确认分类；不读真实画像正文做公开演示。 |
+| 回放语料库 | 用以前保存的页面截图和文字在电脑上"重放"，检查页面解析还对不对，不连真手机、不调模型。属于确定性验收门禁的页面回放层；只证明固定页面上的解析/结构回归，不代表真实发送或删除效果。 |
 
 <p align="center">
   <img src="docs/assets/readme/architecture.png" alt="job-agent 系统架构图" width="900" />
@@ -188,23 +191,23 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 | 命令 | 作用 | 关键限制 |
 |---|---|---|
-| `python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]` | 执行新职位批次。 | 会操作真实 BOSS 应用并可能发送招呼；`--manual` 只跳过冷却；`--evidence-dir` 保存 B1 同次点击前后证据到忽略的本机目录。核心流程已真机跑通并发送固定招呼，异常情形与整批所有情形待补验。 |
-| `python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]` | 采集并处理未读 HR 会话。 | 打开会话会消耗未读状态；五类动作默认执行，可用对应 `--no-*` 关闭；unknown 不重放；核心主流程已真机实测（含真实发送回复），异常恢复、部分边界和未读优先级修复后的自动调度待实机复验。 |
-| `python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM` | 按已保存目标处理单个会话。 | `--conversation` 必填；只定位当前目标，不扫列表、不补读完整历史（当前视口无 HR 文本时有界向上滚动到最近入站视口）；发送 unknown 不重放；已有部分真机运行/观察记录，发送路径与异常情形尚未全部验收。 |
-| `python -m cli workflow chat-shortcut --serial SERIAL --action ACTION [--expect-conversation KEY]` | 操作当前聊天的简历、联系方式入口或关闭预览；`ACTION` 为 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone` 或 `cancel`。 | 设备操作；`--expect-conversation` 用于关闭预览后的会话核对；已有部分真机观察，完整情形待验收。 |
+| `python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]` | 执行新职位批次。 | 会操作真实 BOSS 应用并可能发送招呼；`--manual` 只跳过冷却；`--evidence-dir` 保存 B1 同次点击前后证据到忽略的本机目录。去重跳过、预算约束与草稿替换等合同由合成测试覆盖；已有真机现场运行记录，真实职位状态只作现场观察。 |
+| `python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]` | 采集并处理未读 HR 会话。 | 打开会话会消耗未读状态；五类动作默认执行，可用对应 `--no-*` 关闭；unknown 不重放；语义分支、授权、审核 hold、恢复与调度由合成合同测试/回放场景覆盖；已有真机现场运行记录，真实 HR 回复只作现场观察。 |
+| `python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM` | 按已保存目标处理单个会话。 | `--conversation` 必填；只定位当前目标，不扫列表、不补读完整历史（当前视口无 HR 文本时有界向上滚动到最近入站视口）；发送 unknown 不重放；已有合同/合成测试覆盖，真实发送路径属现场观察。 |
+| `python -m cli workflow chat-shortcut --serial SERIAL --action ACTION [--expect-conversation KEY]` | 操作当前聊天的简历、联系方式入口或关闭预览；`ACTION` 为 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone` 或 `cancel`。 | 设备操作；`--expect-conversation` 用于关闭预览后的会话核对；入口/确认/取消与点击次数、unknown 不重放由合成测试覆盖，真实页面属现场观察。 |
 | `python -m cli inbox list --needs-review --format json` / `python -m cli inbox show ITEM --format json` | 查看本地 Inbox 清单或正文。 | 显示上次同步结果，不代表手机实时未读；只有 show 向 stdout 输出聊天正文。 |
 | `python -m cli inbox reconcile --all --serial SERIAL` | 只读核对并收敛顶部入口 unknown（resume/wechat/phone）与对应 discovery/followup/graph_action。 | 不发送、不删除；单目标取证有 90 秒上限，证据不足保持 pending；真机已成功收敛旧 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。 |
 | `python -m cli inbox supplement [--item ITEM] [--format text|json]` / `python -m cli inbox supplement --item ITEM --answers-file data/inbox/answers.json` | 导出待补充问题，或回写已确认答案。 | 纯本地操作；不发送消息、不结清待办；答案未确认时保持 `needs_human`。 |
 | `python -m cli inbox dismiss ITEM --reason "无需继续处理"` | 关闭指定待办。 | 只处理指定 item；也支持 `--followup-id N` 指定单个 pending 主键。 |
 | `python -m cli inbox verify ITEM --serial SERIAL` / `python -m cli inbox verify --all --serial SERIAL` | 在设备上核对 Inbox 待办。 | 证据不足时保持 pending；受同机设备锁约束。 |
-| `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL [--confirmed-replace-draft]` | 发送单条人工原文回复。 | 文件原文及换行保持不变；回复面向整个会话，不要求绑定特定入站消息，可连续多次调用；每次重新核对会话身份与最新尾部、只发送一次，unknown 不重放；默认输入框有未知草稿时 `draft_present` 零触碰，仅在用户显式确认 `--confirmed-replace-draft` 且只读 verify 观察到草稿哈希、发送前草稿仍精确未变时清空重输（只记哈希不记正文）；真机已实际发送成功并核验为新增出站、归档 completed，显式草稿替换入口为离线验证未实机复验。 |
+| `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL [--confirmed-replace-draft]` | 发送单条人工原文回复。 | 文件原文及换行保持不变；回复面向整个会话，不要求绑定特定入站消息，可连续多次调用；每次重新核对会话身份与最新尾部、只发送一次，unknown 不重放；默认输入框有未知草稿时 `draft_present` 零触碰，仅在用户显式确认 `--confirmed-replace-draft` 且只读 verify 观察到草稿哈希、发送前草稿仍精确未变时清空重输（只记哈希不记正文）；已有真机现场运行记录，草稿替换入口有离线合成合同测试覆盖。 |
 | `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent` | 用户人工确认某次回复未发出后收敛对应 unknown 预占。 | 必须显式确认且经设备只读核对无未记录出站；只收敛 unknown 为 `not_performed`/`confirmed_not_sent`，保留历史，随后可用同一会话重试；真机已验证收敛后同会话重试发送成功。 |
 | `python -m cli query jobs [--pending] [--limit N] [--platform PLATFORM] [--db PATH]` | 只读查询已采集职位。 | 不修改业务库。 |
 | `python -m cli profile init`, `python -m cli profile import`, `python -m cli profile apply`, `python -m cli profile render`, `python -m cli profile pending`, `python -m cli profile extract` | 初始化、导入、确认、渲染或补充画像。 | 纯本地；导入/抽取候选须经显式确认，未确认内容不转为可答事实。 |
-| `python -m cli workflow cleanup --serial SERIAL --dry-run` / `python -m cli workflow cleanup --serial SERIAL --delete` | 扫描或正式清理超期手机端会话。 | 必须明确二选一；dry-run 只读，delete 有删除副作用；先核验未筛选状态并审计，unknown 停止，保留本地记录；`--delete` 已真机实际删除超期会话，整批仍可能返回 `partial / top_not_verified`（列表顶部覆盖未证明），列表最底部约 30 天边界未证明，完整扫描未全量验收。 |
-| `python -m cli doctor check` / `python -m cli doctor fix` / `python -m cli doctor {status,adb,database,workflow}` | 检查环境、执行支持的本地初始化，或诊断 ADB、数据库和工作流。 | 未读检查默认共享预检和合成 LLM 探针，可用 `--no-probe-llm` 关闭；其他检查仅在显式 `--probe-llm` 时启用，fix 不接受该选项。检查不等于实机工作流验收。 |
-| `python -m cli auto plan` / `python -m cli auto run --serial SERIAL` | 生成只读调度建议，或启动 supervisor。 | plan 不执行任务；run 先只读 reconcile，再无总时效运行未读；未读未完成（含覆盖未证明）保持最高优先级并有界重试，耗尽后 halted 停机，不转去低优先级清理/新职位；新职位和清理仍受各自预算约束。已有真机运行尝试，修复后的未读优先级自动调度尚未实机复验，整体仍有未验收边界。 |
-| `python -m cli market analyze` / `python -m cli market html-verify` | 对岗位样本池执行只读分析，或校验外部 agent 生成的 HTML 报告。 | 纯本地/离线能力（不操作手机），不能用真机工作流验收替代；结果写入本机忽略目录；HTML 默认由程序模板确定性生成（`--html-style default`），显式 `agent`/`model` 才改用外部 agent 或 CLI 模型；画像映射缓存按画像/词表版本和事实内容寻址，可用 `--refresh-profile-map` 刷新。 |
+| `python -m cli workflow cleanup --serial SERIAL --dry-run` / `python -m cli workflow cleanup --serial SERIAL --delete` | 扫描或正式清理超期手机端会话。 | 必须明确二选一；dry-run 只读，delete 有删除副作用；先核验未筛选状态并审计，unknown 停止，保留本地记录；已有真机现场运行记录；覆盖/视口重叠、停止条件与审计合同由合成测试覆盖，真实列表覆盖与约 30 天边界属现场观察项。 |
+| `python -m cli doctor check` / `python -m cli doctor fix` / `python -m cli doctor {status,adb,database,workflow}` | 检查环境、执行支持的本地初始化，或诊断 ADB、数据库和工作流。 | 未读检查默认共享预检和合成 LLM 探针，可用 `--no-probe-llm` 关闭；其他检查仅在显式 `--probe-llm` 时启用，fix 不接受该选项。检查属于确定性验收/诊断输入，不替代真机设备层验收。 |
+| `python -m cli auto plan` / `python -m cli auto run --serial SERIAL` | 生成只读调度建议，或启动 supervisor。 | plan 不执行任务；run 先只读 reconcile，再无总时效运行未读；未读未完成（含覆盖未证明）保持最高优先级并有界重试，耗尽后 halted 停机，不转去低优先级清理/新职位；新职位和清理仍受各自预算约束。调度分支由 `test_cli/test_auto.py` 等合成合同测试覆盖；真机运行仅作现场观察。 |
+| `python -m cli market analyze` / `python -m cli market html-verify` | 对岗位样本池执行只读分析，或校验外部 agent 生成的 HTML 报告。 | 纯本地/离线能力（不操作手机），由 `tests/test_market/` 与离线合成黄金集覆盖；结果写入本机忽略目录；HTML 默认由程序模板确定性生成（`--html-style default`），显式 `agent`/`model` 才改用外部 agent 或 CLI 模型；画像映射缓存按画像/词表版本和事实内容寻址，可用 `--refresh-profile-map` 刷新。 |
 
 `auto run`（自动按优先级依次跑：未读 → 新职位 → 清理）会在处理未读之前，先只读核对以前"结果不明"的旧记录；未读任务不设整批时间上限，想停可随时中断命令。`new-jobs` 与 `cleanup` 仍有各自的时间预算和超时上限。`python -m cli workflow --help` 会列出所有工作流命令及其参数。
 
@@ -288,7 +291,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut。锁被占用时立即返回 `device_busy`，不等待、不抢占；进程退出自动释放。该锁不保证跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理会跳过有 pending 待办的会话，并保留精确 pending 匹配和历史同联系人保守保护；Inbox 实现仍使用现有七表，不做数据库迁移。
 
-真机已验证人工回复 `inbox reply` 实际发送成功并核验为新增出站、归档 completed；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿入口已完成合成/离线验证，尚未实机复验；`inbox reconcile-reply --confirmed-not-sent` 真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 真机已成功收敛旧的 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。其余边界与异常情形仍在补验。`supplement` 的纯本地问题导出和已确认答案回写已实现并有离线测试；它们只改本机资料，不发消息，也不自动结清待办，属于本地/离线能力，不能用真机工作流验收替代。
+已有真机现场运行记录：`inbox reply` 人工回复实际发送成功并核验为新增出站、归档 completed；`inbox reply --confirmed-replace-draft` 已有离线和合成合同测试覆盖；`inbox reconcile-reply --confirmed-not-sent` 真机现场验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 真机现场成功收敛旧的 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。其余边界由 `tests/test_workflows/test_inbox_reply_flow.py` 等合成合同测试覆盖，真实发送/删除只作现场观察。`supplement` 的纯本地问题导出和已确认答案回写属于本地/离线能力，由本地测试覆盖。
 
 </details>
 
@@ -347,11 +350,11 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 | 三层黄金集 | HR 决策：`tests/testdata/hr_reply_golden.json` / `evals/promptfoo`；市场管线：`tests/testdata/market_golden.json` / `evals/market`；skill 指令：`evals/skills/<skill_id>/cases.json`。离线校验不调模型；正式评估按各自 README 运行并可能调用模型。 |
 | 普通用户可改项 | 优先改本机画像的 `new_job_greeting`、`identity.disclosure`、已确认 facts、`keeps_contact` 和简历展示顺序/模板。运行模式 `VISUAL_REVIEW_MODE` 与五类 `--no-authorize-*` 只控制审核策略或副作用，不是话术。 |
 | 话术来源 | 新职位招呼来自 `new_job_greeting`；未读回复由模型按已确认事实起草，程序追加披露句；等待话术走独立 `holding_message`；仅在 `needs_human` 且原因单一为附件/联系方式、模式为 `none`/`human_review`、至少一个顶部动作获授权且非 `skip_top_actions` 时可生成固定确认句（无须动作已执行，仍追加披露）。 |
-| 复验顺序 | 对应 `validate_offline.py` → `python -m unittest discover -s tests -q` → doctor 探针 → 需要时正式三轮评估 → 按范围真机验证。离线通过不等于真机通过；核心流程已有真机实测，剩余边界与异常情形仍需按范围验证。 |
+| 复验顺序 | 对应 `validate_offline.py` → `python -m unittest discover -s tests -q` → `python -m unittest discover -s tests/test_workflows -q` → doctor 探针 → 需要时正式三轮评估 → 可选真机观察。以上确定性门禁结果不冒称为“真机通过”；真实手机运行只作现场观察。 |
 
 日常事实修正走[人工回复与画像事实闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-a人工回复并修正事实)：用 Inbox 核对、补充或人工原文回复，再把已核实答案抽取为候选，经 `profile apply --confirm-ids` 确认后才影响后续草稿。重复出现的系统性话术错误走[维护者黄金集与提示词闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-b维护者修正黄金集与提示词)，用纯合成案例复现、递增提示词版本并复跑离线校验和三轮评估。
 
-完整步骤、约束和命令见[黄金测试集与话术定制使用说明](docs/job-agent_黄金测试集与话术定制_使用说明.md)。黄金集/离线全绿都不等于真机通过，也没有自动学习或自动改写提示词机制。
+完整步骤、约束和命令见[黄金测试集与话术定制使用说明](docs/job-agent_黄金测试集与话术定制_使用说明.md)。离线黄金集/校验是确定性验收门禁的组成部分，但不冒称为“真机通过”；也没有自动学习或自动改写提示词机制。
 
 ## 岗位市场分析
 
@@ -393,13 +396,13 @@ python -m unittest discover -s tests/test_workflows -v
 
 Ruff 是代码风格检查工具（查缩进、未用变量之类），版本由 `requirements-dev.txt` 固定为 `ruff==0.17.7`，规则在 `pyproject.toml` 里；运行前先在 `.venv` 里装好开发依赖。CI 是"代码传到 GitHub 后自动跑一遍检查"：每次 push 和 pull request（请求合并）都会自动跑 Ruff、密钥扫描（gitleaks，防止把密码传上去）和单元测试两套系统（Ubuntu、Windows）；CI 不读你的 `.env`、真实画像和数据库，缺测试数据（录像语料）的用例会显示 skip（跳过）——跳过不算通过，只是这次没测。
 
-doctor 检查、自动测试和 CI 都在电脑上跑，不碰真实 BOSS 流程，不能代替真机验收。真机只读检查可以用 `adb version`、`adb devices -l` 看设备在不在；整个流程到底行不行，仍以真机实跑为准。设备操作日志（trace）写在本机被忽略的 `data/` 目录，记录每步做了什么，方便排障。
+doctor 检查、自动测试和 CI 都在电脑上跑，不碰真实 BOSS 流程，是确定性验收门禁的组成部分；它们不能替代直连测试手机的设备层测试，也不冒称为真机通过。真机只读检查可以用 `adb version`、`adb devices -l` 看设备在不在；真实 BOSS 手机运行只作现场观察、发布冒烟或问题发现，不作为验收通过必要条件。设备操作日志（trace）写在本机被忽略的 `data/` 目录，记录每步做了什么，方便排障。完整测试体系和当前遗漏见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
 
 ## 回放语料库（离线回归）
 
 这节说明"页面录像回放"能验证什么、需要哪些本机录像，以及当前做到哪一步。
 
-`data/acceptance/` 里保存了以前在真机上录下的页面证据（每页一张截图 + 一份屏幕文字 + 当时屏幕状态）。这些证据整理成目录（catalog）后，可以在电脑上反复重放：假装还站在那个页面，检查程序的解析（认页面、找按钮）和只读动作还对不对，完全不连手机、不调模型、不改数据库。它只能证明"电脑端解析没退化"，不代表工作流真机通过。
+`data/acceptance/` 里保存了以前在真机上录下的页面证据（每页一张截图 + 一份屏幕文字 + 当时屏幕状态）。这些证据整理成目录（catalog）后，可以在电脑上反复重放：假装还站在那个页面，检查程序的解析（认页面、找按钮）和只读动作还对不对，完全不连手机、不调模型、不改数据库。它是确定性验收门禁的页面解析/回放层；只证明固定页面上的解析与结构回归，不代表真实发送、删除或输入法效果。
 
 日常回放、提交门禁和全量测试：
 
@@ -428,7 +431,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 
 阶段 0–2、M4 迁移、视觉预筛与 P1 真机补录已实施；阶段 2 完成判据达成。阶段 3 门槛不满足，不实施；阶段 4 暂缓。新增语料预筛每批最多 60 次模型调用；三方一致才标为 `llm_screened`。人工抽检通过后，升格样本须至少占 10% 且不少于 10 帧，错误率不高于 2%，否则拒绝且不改 catalog。
 
-录像和目录都在被忽略的 `data/` 下（不能提交，含真实页面）。刚克隆的项目没有这些录像，回放测试会直接 skip（跳过）；录像缺文件、目录损坏、或只剩落单的页面文字文件时也会跳过，并标明"覆盖不完整"——跳过只代表没测到，不代表通过。回放和钩子只做电脑端回归；发送、删除、操作耗时和输入法问题仍须真机验证。
+录像和目录都在被忽略的 `data/` 下（不能提交，含真实页面）。刚克隆的项目没有这些录像，回放测试会直接 skip（跳过）；录像缺文件、目录损坏、或只剩落单的页面文字文件时也会跳过，并标明"覆盖不完整"——跳过只代表没测到，不代表通过。回放和钩子属于确定性验收门禁的页面回放层；真实 BOSS 上的发送、删除、耗时和输入法只作现场观察，不作为验收通过前置。当前本机回放门禁存在 1 个 dialog 严格帧 skip，详见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
 
 新录像每页需要四个配套文件：`<phase>-ui.xml`（页面文字结构）、`<phase>-screen.png`（截图）、`<phase>-foreground.json`（当时在哪个页面）和含 `screen_size`（屏幕尺寸）的 `<phase>.json`。重建目录时会按 `frame_id`（每页的编号）保留已有标签。
 
@@ -445,7 +448,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 | [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md) | BOSS 导航、职位读取、沟通发送、未读会话和清理动作的设计与接口范围。 |
 | [新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md) | 新职位合同、实现状态、实机证据和未完成项。 |
 | [未读消息工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md) | 未读 HR 语义决策、持久化工作流合同、合成评估和阶段状态。 |
-| [消息 Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md) | 本地待办、设备核对、人工回复、清理保护与实机验收状态。 |
+| [消息 Inbox 实施计划](docs/BOSS直聘_消息Inbox工作流_实施计划.md) | 本地待办、设备核对、人工回复、清理保护与当前验收状态。 |
 | [消息清理工作流实施计划](docs/BOSS直聘_消息清理工作流_实施计划.md) | dry-run 与正式删除的合同、审计、恢复及待确认边界。 |
 | [自动工作编排设计说明](docs/BOSS直聘_自动工作编排_设计说明.md) | `auto plan` 调度建议与 `auto run` 执行边界。 |
 | [聊天顶部入口工作流](docs/BOSS直聘_聊天顶部入口工作流_实施计划.md) | 当前会话中的发简历、交换联系方式和取消预览操作。 |
@@ -453,6 +456,8 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 | [黄金测试集与话术定制使用说明](docs/job-agent_黄金测试集与话术定制_使用说明.md) | 新用户画像定制、HR 回复闭环、合成黄金集入口与复验边界。 |
 | [Job Supervisor 技能实施计划](docs/job-agent_JobSupervisor技能_实施计划.md) | 样本池岗位需求分析、个人差距分析及当前阶段状态。 |
 | [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md) | 离线语料构建、回放门禁、阶段状态和未覆盖范围。 |
+| [测试验收体系说明](docs/job-agent_测试验收体系_说明.md) | 确定性验收分层、门禁命令、当前基线、覆盖矩阵与已知遗漏。 |
+| [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md) | 剩余问题（文档/Skill、回放 skip、提示词评估、直连手机设备层、可复现性）实施方案与顺序。 |
 | [Skill 管理与 Agent 配置指南](docs/Skill管理与Agent配置指南.md) | skill 入口、同步副本和维护流程。 |
 | [数据库 ER 图](docs/数据库_ER图.md) | 当前 SQLite 业务库的实体关系概览。 |
 | [数据库 Schema 设计说明](docs/数据库_Schema_设计说明.md) | 表结构、索引、视图及迁移边界。 |
@@ -467,14 +472,14 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 
 - 职位读取受当前可见页面限制，不保证取得完整职位描述。
 - 猎聘业务动作和跨平台批次尚未实现。
-- 新职位批次：核心流程已真机跑通（含发送固定招呼），身份冲突等异常情形与整批所有情形尚未全部验收。
-- 未读 HR：核心主流程已真机实测（含整批消费会话、语义判断、按授权真实发送回复），异常恢复、部分边界和修复后的自动运行调度尚未实机复验。
-- 消息 Inbox：人工回复已真机实际发出并确认；确认“未发出”后核对收敛并安全重试，以及旧记录核对收敛，也已在真机验证；其余边界待验收。
-- 消息清理：正式删除已真机实际删除超期会话（本机数据库记录保留），但整批仍可能“部分完成/覆盖未证明”（列表顶部覆盖未证明），最底部约 30 天边界未证明，完整扫描未全量验收。
-- 单会话回复、聊天顶部入口与自动运行：已有部分真机运行或观察记录，发送路径、异常情形和自动运行修复后的未读优先级调度尚未全部验收。详情见对应实施计划。
-- `auto run` 的未读任务不设整批时间上限，但处理前会先只读核对以前"结果不明"的旧记录；未读返回未完成（如列表覆盖未证明）时会保持未读优先并有界重试，耗尽后明确停机，不会转去执行清理删除或新职位。新职位若剩余时间不足 60 秒，会在打开职位前停手，不沟通、不发送。上述规则和"替换失败遗留草稿"功能都是离线更新，修复后的未读优先级自动调度也还没真机复验。
+- 新职位批次：核心流程已有真机现场运行记录（含发送固定招呼）；去重跳过、预算停手、草稿替换等由合成合同测试覆盖；真实职位状态（如恰好出现已关闭/身份冲突职位）只作现场观察，不列为可排期必达验收任务。
+- 未读 HR：核心主流程已有真机现场运行记录（含整批消费会话、语义判断、按授权真实发送回复）；语义分支、授权开关、审核 hold、`needs_review`、unknown 不重放、异常恢复和自动调度由合成合同测试/回放场景覆盖。依赖真实 HR 回复内容的分支不作验收前置；近期实现细节中仍待收口的回放 skip、最新提示词正式评估与文档口径见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
+- 消息 Inbox：人工回复已有真机现场发出并确认记录；确认“未发出”后核对收敛并安全重试以及旧记录核对收敛已有真机现场记录；草稿替换、连续人工回复、外部人工出站保护等由合成合同测试覆盖。
+- 消息清理：正式删除已有真机现场运行记录（本机数据库记录保留）；模式互斥、清除/恢复筛选、视口重叠、先审计后删除、unknown 停止和 pending 保护由合成合同测试覆盖；真实列表顶部覆盖与约 30 天边界只作现场观察。
+- 单会话回复、聊天顶部入口与自动运行：入口、授权、异常与调度分支由合成合同测试/合成回放覆盖；真实发送路径与页面状态只作现场观察。
+- `auto run` 的未读任务不设整批时间上限，但处理前会先只读核对以前"结果不明"的旧记录；未读返回未完成（如列表覆盖未证明）时会保持未读优先并有界重试，耗尽后明确停机，不会转去执行清理删除或新职位。新职位若剩余时间不足 60 秒，会在打开职位前停手，不沟通、不发送。上述规则由合成合同测试覆盖，真实运行只作现场观察。
 - Inbox 显示的是上次同步的结果，不是手机此刻的实时未读；单会话回复只处理指定那一个已保存的会话，不会顺手打开别的会话、也不会往前补读历史聊天。
-- 回放、假数据、自动测试或 CI 通过都不等于真机通过。发送、删除、操作耗时、输入法和出错恢复仍须在真机上按范围验证。
+- 确定性验收（合同/回放/离线黄金集）不冒称为“真机通过”；发送、删除、操作耗时、输入法和真实页面变化只作真机现场观察，发现问题转成场景夹具与修复任务。当前剩余问题与收口步骤见 [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md)。
 - 正式数据库迁移没有在 `data/` 下真实业务库执行；数据库第一、二批只在代码和临时库验证。
 - `.env`、真实画像、真实聊天、凭据、数据库和 trace 仅留在本机忽略目录，禁止提交。
 - 使用 BOSS 直聘前请自行确认适用的平台条款、自动化规则和账号要求。默认授权的回复、发简历、交换联系方式和删除动作都会产生真实平台副作用，可能带来账号状态、误操作或沟通内容风险；请先核对命令参数和本地审计。结果为 `unknown` 时程序不会重放，但平台侧动作或记录可能已经发生，项目不保证能够撤回或消除其影响。

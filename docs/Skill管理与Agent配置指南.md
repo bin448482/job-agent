@@ -80,4 +80,4 @@ python scripts/sync_skills.py list
 
 **skill 的 `index.json` 是什么？** 它是同步脚本生成的可用 skill 清单和数量，不是事实数据库，也不替代各 skill 的正文。
 
-**如何验证修改？** 先运行 `python scripts/sync_skills.py sync`，再运行受影响模块的 CLI 帮助或仓库测试。离线验证通过不等于真实设备流程通过。
+**如何验证修改？** 先运行 `python scripts/sync_skills.py sync` 同步三处副本，再运行 `python evals/skills/validate_offline.py` 和受影响仓库测试；如改动影响正式评估基线，按流程补跑对应 skill 的正式评估或记录明确豁免。离线/合成结果不冒称为“真机通过”；真实 BOSS 手机运行仅作现场观察。

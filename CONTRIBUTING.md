@@ -30,7 +30,7 @@ python -m unittest discover -s tests/test_workflows -v
   （Ubuntu 与 Windows 双系统）。CI 不加载 `.env`、真实画像、业务库或
   回放语料，缺语料的用例在 CI 中 skip，skip 不算覆盖通过。
 - 本机若有真实取证语料，可另行运行 `python scripts/replay_gate.py`
-  做离线回放回归；它不进 CI。离线检查全绿不等于工作流实机验收通过。
+  做离线回放回归；它不进 CI。确定性验收以合同测试、回放与离线黄金集为准；真实 BOSS 手机运行只作现场观察，不冒称为“真机通过”，CI 不读 `.env`、真实画像或数据库。
 
 ## 脱敏规范
 
