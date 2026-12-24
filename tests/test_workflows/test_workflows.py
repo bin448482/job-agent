@@ -45,7 +45,7 @@ from actions.device.interface import DeviceState
 from config.settings import Settings
 from config import ConfigError, load_settings
 from database.models import HRConversation, HRMessage, Job, OperationRecord, WorkflowDecision as WorkflowDecisionRecord
-from database.queries import get_inbox_item, insert_model, open_db, transaction
+from database.queries import SCHEMA_PATH, get_inbox_item, insert_model, open_db, transaction
 from llm.client import JsonCallResult
 from llm.preflight import project_profile
 from llm.schemas import Profile, ProfileFact, ProfileIdentity, ProfileSource, UiRecoveryPlan
@@ -83,6 +83,7 @@ from workflows.boss.unread_capture import (
 from workflows.boss.unread_recovery import RecoveryOutcome, UnreadRecovery
 from workflows.context import RunContext
 from workflows.decision import run_workflow
+from scripts.init_database import validate_schema_report
 
 
 DEFAULT_DISCLOSURE_TEXT = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
@@ -8391,6 +8392,100 @@ class UnreadReviewRecordTests(unittest.TestCase):
             self.assertEqual(count_pending_unread_reviews(connection), 1)
         finally:
             connection.close()
+
+    def test_record_run_review_writes_local_iso_operation_timestamps(self) -> None:
+        """旧默认值库上多轮记录运行审核仍写本地 ISO，重复审核幂等且 schema 校验通过。"""
+
+        from workflows.unread_review import record_run_review
+
+        schema = SCHEMA_PATH.read_text(encoding="utf-8")
+        legacy_created_at = (
+            "    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP\n"
+            ");\n"
+            "CREATE INDEX IF NOT EXISTS idx_operation_records_started_at"
+        )
+        current_created_at = (
+            "    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))\n"
+            ");\n"
+            "CREATE INDEX IF NOT EXISTS idx_operation_records_started_at"
+        )
+        legacy_schema = schema.replace(current_created_at, legacy_created_at)
+        self.assertNotEqual(legacy_schema, schema)
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "legacy-review.sqlite3"
+            existing = "2026-12-24T10:00:00+08:00"
+            seed = sqlite3.connect(db_path)
+            try:
+                seed.executescript(legacy_schema)
+                seed.execute(
+                    "INSERT INTO operation_records(operation_id, platform, workflow_id,"
+                    " started_at, ended_at, final_status, final_reason, created_at)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    ("op-existing", "boss", "unread_hr", existing, existing,
+                     "completed", "existing", existing),
+                )
+                seed.commit()
+            finally:
+                seed.close()
+
+            first = record_run_review(
+                db_path, kind="review_required", reason="identity_mismatch", category="B",
+            )
+            repeated = record_run_review(
+                db_path, kind="review_required", reason="identity_mismatch", category="B",
+            )
+            second = record_run_review(
+                db_path, kind="unknown_quarantine", reason="unread_messages_unknown",
+                category="unknown",
+            )
+            self.assertTrue(first["created"])
+            self.assertFalse(repeated["created"])
+            self.assertEqual(repeated["decision_id"], first["decision_id"])
+            self.assertTrue(second["created"])
+            self.assertNotEqual(second["decision_id"], first["decision_id"])
+
+            conn = sqlite3.connect(db_path)
+            conn.row_factory = sqlite3.Row
+            try:
+                operations = conn.execute(
+                    "SELECT operation_id, workflow_id, started_at, ended_at, final_status,"
+                    " final_reason, created_at FROM operation_records ORDER BY rowid"
+                ).fetchall()
+                decisions = conn.execute(
+                    "SELECT operation_id, decision_value, created_at, updated_at"
+                    " FROM workflow_decisions WHERE decision_type = 'unread_review'"
+                    " ORDER BY id"
+                ).fetchall()
+            finally:
+                conn.close()
+            report = validate_schema_report(db_path)
+
+        self.assertEqual(len(operations), 3)
+        self.assertEqual(operations[0]["operation_id"], "op-existing")
+        self.assertEqual(operations[0]["created_at"], existing)
+        timestamp = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$"
+        for row in operations[1:]:
+            self.assertEqual(row["workflow_id"], "auto_supervisor")
+            self.assertEqual(row["final_status"], "completed")
+            self.assertEqual(row["final_reason"], "review_recorded")
+            self.assertEqual(row["started_at"], row["ended_at"])
+            self.assertEqual(row["started_at"], row["created_at"])
+            for key in ("started_at", "ended_at", "created_at"):
+                self.assertRegex(row[key], timestamp)
+        self.assertEqual(len(decisions), 2)
+        self.assertEqual(len({row["operation_id"] for row in decisions}), 2)
+        for row in decisions:
+            self.assertRegex(row["created_at"], timestamp)
+            self.assertRegex(row["updated_at"], timestamp)
+            self.assertEqual(
+                json.loads(row["decision_value"])["created_at"], row["created_at"]
+            )
+        self.assertTrue(report["valid"], report["reason_codes"])
+        self.assertNotIn("timestamp_format_mixed", report["reason_codes"])
+        for column in ("started_at", "ended_at", "created_at"):
+            formats = report["timestamp_formats"][f"operation_records.{column}"]
+            self.assertEqual(formats["legacy_space_count"], 0)
+            self.assertEqual(formats["local_iso_0800_count"], 3)
 
 
 if __name__ == "__main__":

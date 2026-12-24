@@ -232,6 +232,7 @@ def record_run_review(
 
     这是最佳努力交接：即使持久化失败，调用方仍输出单行 JSON 与 journal 的
     needs_user 字段。同样按 kind/reason/scope 幂等，不重复堆叠 pending。
+    操作与决定的时间均显式写入本地 +08:00 ISO，避免旧库默认值引入旧时间格式。
     """
 
     try:
@@ -279,11 +280,11 @@ def record_run_review(
             conn.execute(
                 """INSERT INTO operation_records(
                        operation_id, platform, workflow_id, started_at, ended_at,
-                       final_status, final_reason)
-                   VALUES (?,?,?,?,?,?,?)""",
+                       final_status, final_reason, created_at)
+                   VALUES (?,?,?,?,?,?,?,?)""",
                 (
                     operation_id, "boss", workflow_id, now, now,
-                    "completed", "review_recorded",
+                    "completed", "review_recorded", now,
                 ),
             )
             cursor = conn.execute(

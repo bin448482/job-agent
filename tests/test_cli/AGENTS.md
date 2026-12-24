@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-24 auto review 时间格式回归（离线合成）：`test_auto.py` 新增 `test_auto_run_review_timestamps_stay_local_iso_across_rounds`，在旧 `CURRENT_TIMESTAMP` 默认值临时库上多次 `auto run` 运行级审核，验证操作/决定时间显式本地 +08:00 ISO、重复审核幂等、既有行保留且 schema 校验无混格式。仅临时库与假执行器，未实机。
+
 2026-12-24 身份披露措辞回归（离线合成）：`test_profile.py` 扩展 `ProfileCliTests`，验证 `profile init` 未传 `--disclosure` 时使用明确独立开发、非 BOSS 官方功能的默认披露，自定义 `--disclosure` 原样保留，未传招呼仍不继承模板虚构示例。仅临时画像/CLI，未实机。
 
 2026-12-24 Inbox supplement 回写回归（离线合成）：`test_workflow.py` 扩展/新增覆盖旧 answerable/needs_human/internal_only/指针事实在只提交新 confirmed 答案后原样保留（含 verified_at/source/source_revision）、mixed confirmed/unconfirmed、空既有 answerable、已有 fixture 的旧可答事实不降级、非法 answers 与权限/写失败回滚；仅临时合成画像/七表库，未读取真实画像、未操作设备或模型。
