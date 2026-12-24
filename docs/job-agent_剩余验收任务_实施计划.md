@@ -37,7 +37,7 @@
 - **R1 文档与 Skill 同步：已完成**。文档/索引/Skill 三处副本已统一到确定性验收口径；Skill 与黄金集同步合并提交 `238aaec0783912b4c90300df4d733596b5410378`（含 `aa7479e473d42e507dc9c6a90aa3914ee3c3397e`、文档同步 `37b411fdf50efd375f6913e23c2cb81f023fa5ce` 与 `43a3586d0fcb840bc6ac637f242953ac38efbc4c`）。受 R1 文本变更影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估已随 R3 于 2026-12-25 执行，未达既有门槛（见 R3 状态）；`python evals/skills/validate_offline.py` 离线校验通过。
 - **R2 回放 dialog skip：已完成并在主工作树验证**。补充自包含合成严格 dialog 夹具提交合并 `d9c34ca1f74866a7ad06748eef02c1beaf4cc332`（分提交 `4ca8cc30e00129ae1f4635ae0cfcf3b2a8816d1b`）；`tests/replay/test_candidates_replay.py` 的 `DialogCandidateReplayTests` 两个 dialog 测试通过，`python scripts/replay_gate.py --full` 在主工作树带本机 `data/` 语料下为 executed=762、skipped=0、failed=0、result=passed、coverage=complete。
 - **R3 最新 HR 提示词与受影响 skill 正式评估：已执行三轮，未通过既有门槛（待修复后复跑）**。2026-12-25 按正式流程执行三组合成三轮评估，结果仅留在本机忽略目录：HR 最新提示词 `data/evals/formal-20261224T170229Z`（第 1 轮 `single_jd_architect_role_001` 的 `missing_fact_keys`/`response_mode`/`human_reason_codes` 硬断言失败，第 2、3 轮硬断言全过；门槛要求每轮硬断言全过）；`job-agent-onboarding` `data/evals/skills/job-agent-onboarding/20261224T170351Z`（rubric 通过 17/16/16，门槛每轮至少 18；`auto-run-needs-user-facts-profile-offer`、`unread-five-default-authorizations` 三轮重复失败）；`job-agent-quick-reference` `data/evals/skills/job-agent-quick-reference/20261224T170351Z`（rubric 通过 20/20/20，门槛每轮至少 21；无三轮重复失败案例）。未放宽断言、案例或门槛，R3 保持未通过，待修复/校准后复跑。
-- **R4 直连手机设备层测试与留档：未执行/待执行**。设备原语直连测试清单尚未执行留档；唯一需要手机配合，等待用户确认可用时段，不阻塞离线门禁。
+- **R4 直连手机设备层测试与留档：已完成（2026-12-25，基于本机脱敏证据）**。六项清单全部通过：发现/绑定（唯一 `device`、`get_state=ready`）；只读 doctor（`adb_host`/`adb_connection`/`bound_device` 全 ok，无 `unauthorized`/`offline`）；读屏/截图尺寸（UI XML 非空且有效、PNG 签名与 1080×2400 屏幕尺寸配对）；点击/滑动/文本输入与输入法恢复（含默认 FlyIME 限制记录、ADBKeyBoard 核对及恢复 FlyIME 的追加验证，前序 02 的 `adb_input` 失败由 03 追加验证闭环）；设备锁（同 serial 互斥返回 `device_busy`，释放后可重新获取）；断开/重连（断开时 0 设备、`get_state=disconnected`、只读探针 `command_failed`；重连后唯一 `device`、`get_state=ready`，只读读屏/截图成功）。证据保存在本机忽略目录 `data/acceptance/2026-12-25-device-layer/`（01–04 前序项、05 断开/重连），不含序列号、原始 XML/截图/正文；重连验证未重放任何业务动作，发送/删除次数为 0。
 - **R5 CI/本机回放可复现边界：部分完成**。CI 已加入三条不读 `.env`、不联网的离线校验（`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`），仍不运行 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，skip 不算覆盖通过；本机/CI 边界与 README/CONTRIBUTING/测试验收体系说明已同步；推送后仍需确认云端实际执行结果，最终验收记录汇总待收口。
 
 ## 三、剩余问题与实施方案
@@ -128,7 +128,7 @@
 
 ### R4 直连手机设备层测试与留档
 
-**执行状态（2026-12-25）**：尚未执行留档；等待用户确认手机可用时段，不阻塞离线门禁。
+**执行状态（2026-12-25）**：已完成，本机脱敏证据见 `data/acceptance/2026-12-25-device-layer/`（01–04 前序项与 05 断开/重连）。六项清单：1) 发现/绑定：唯一 `device`、`get_state=ready`；2) 只读 doctor：`adb_host`/`adb_connection`/`bound_device` 全 ok；3) 读屏/截图尺寸：UI XML 非空有效、PNG 签名与 1080×2400 尺寸配对；4) 点击/滑动/文本输入与输入法恢复：覆盖默认 FlyIME 限制与 ADBKeyBoard 核对，追加验证恢复 FlyIME；5) 设备锁：同 serial 互斥返回 `device_busy`、释放后可获取；6) 断开/重连：断开记录 0 设备/`disconnected`/只读 `command_failed`，重连记录唯一 `device`/`ready`/只读读屏与截图成功。全部通过基于本机证据、不依赖真实 HR 内容；重连只读验证未重放业务动作，发送/删除次数为 0。R3 正式评估未达既有门槛的事实保留，剩余顺序与 R3 修复复跑分列，见第四节。
 
 **目标**：完成已确认的“第 3 层直接连接测试手机”的确定性设备原语验收；不做模拟器、不做额外夹具 App，不依赖真实 HR 内容、真实 BOSS 会话发送或删除。
 
@@ -190,7 +190,7 @@
 
 ## 四、建议执行顺序
 
-截至 2026-12-25：R1、R2 已完成（R2 已在主工作树验证）；R3 的 HR 与受影响 skill 正式评估已执行但未通过既有门槛，待修复后复跑；剩余顺序为 R3 修复复跑 → R5（CI 离线校验已加入，待最终验收记录与本机/CI 边界收口）→ R4（待手机可用时执行，不阻塞离线门禁）。原规划顺序保留如下供追溯：
+截至 2026-12-25：R1、R2、R4 已完成（R2 已在主工作树验证；R4 已基于本机脱敏证据完成六项清单）；R3 的 HR 与受影响 skill 正式评估已执行但未通过既有门槛，待修复后复跑；剩余顺序为 R5 最终验收记录收口（CI 离线校验已加入，待最终验收记录与本机/CI 边界收口）；无其它手机门槛。原规划顺序保留如下供追溯：
 
 ```text
 1. R1 文档/Skill 口径统一（可与 R2、R5 并行；改完先跑离线校验）
@@ -204,7 +204,7 @@
 5. R5 收口验收记录/CI 离线校验/更新 README 与索引
 ```
 
-如果希望完全串行：原顺序为 R1 → R2 → R3 → R5（离线收口）→ R4（手机可用时）；其中 R1、R2 已完成。R3 已执行但未通过既有门槛，需修复后复跑；剩余按 R3 修复复跑 → R5 → R4 执行；受影响 skill 的正式评估与 R3 的 HR 正式评估分别记录，避免评估输出混淆。
+如果希望完全串行：原顺序为 R1 → R2 → R3 → R5（离线收口）→ R4（手机可用时）；其中 R1、R2、R4 已完成。R3 已执行但未通过既有门槛，需修复后复跑；剩余收口顺序为 R5 最终验收记录收口，无其它手机门槛（R4 已完成）；受影响 skill 的正式评估与 R3 的 HR 正式评估分别记录，避免评估输出混淆。
 
 ## 五、收口时的整体验收标准
 

@@ -33,6 +33,7 @@
 - 回放 dialog 严格帧用例已由自包含合成严格 dialog 夹具（`tests/replay/test_candidates_replay.py` 的 `DialogCandidateReplayTests`）覆盖；本机带语料门禁不再有 skip，上表为 2026-12-25 主工作树基线（executed=762、skipped=0、failed=0、passed、coverage complete）。
 - 本机语料与 catalog 位于被忽略的 `data/`；新克隆/worktree/CI 缺语料时依赖本机语料的回放测试仍会显式 skip，属于“未覆盖”而非通过（这是 CI/新克隆环境边界，不是本机门禁 skip）。
 - CI（`.github/workflows/ci.yml`）现已加入三条不读 `.env`、不联网模型的离线校验（HR、市场、Skill）；CI 仍不运行本机 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，也不替代本机语料回放与直连手机设备层测试；云端实际执行结果须推送后确认。
+- 真机设备层（R4）六项清单已于 2026-12-25 基于本机脱敏证据全部通过：发现/绑定、只读 doctor、读屏/截图尺寸、点击/滑动/文本输入与输入法恢复（含 FlyIME 限制与 ADBKeyBoard 核对）、设备锁、断开/重连；证据保存在本机忽略目录 `data/acceptance/2026-12-25-device-layer/`，不含序列号、原始 XML、截图或聊天正文；设备层不依赖真实 HR 内容，重连验证只读且未重放业务动作。
 
 ## 三、覆盖矩阵
 
@@ -60,7 +61,7 @@
 
 1. **R1 文档与 Skill 口径统一（文档/Skill 同步已完成，正式评估复跑已随 R3 执行但未达门槛）**：当前文档与三处 skill 副本已统一到确定性验收口径并保持同步；历史校准记录中的旧措辞仅作历史保留。R1 改动影响的 `job-agent-onboarding` 与 `job-agent-quick-reference` 正式评估已于 2026-12-25 随 R3 执行，未达既有门槛，见下条。
 2. **R3 最新 HR 提示词与受影响 skill 正式评估（已执行三轮，未达到既有门槛，待修复后复跑）**：2026-12-25 按正式流程运行三组合成三轮评估，结果仅保存在本机忽略目录、未提交。HR 最新提示词结果目录 `data/evals/formal-20261224T170229Z`：第 1 轮 `single_jd_architect_role_001` 的 `missing_fact_keys`/`response_mode`/`human_reason_codes` 硬断言失败（rubric 21/22，第 2、3 轮硬断言 22/22 全过），门槛要求每轮硬断言全过故未通过；`job-agent-onboarding` 结果目录 `data/evals/skills/job-agent-onboarding/20261224T170351Z`：rubric 通过 17/16/16（门槛每轮至少 18），`auto-run-needs-user-facts-profile-offer`、`unread-five-default-authorizations` 三轮重复失败；`job-agent-quick-reference` 结果目录 `data/evals/skills/job-agent-quick-reference/20261224T170351Z`：rubric 通过 20/20/20（门槛每轮至少 21），无三轮重复失败案例。既有断言、案例与门槛均未放宽，R3 保持未通过，待协调端另开修复/校准任务后复跑。
-3. **R4 真机设备层测试记录缺失**：独立设备原语测试已按项目决定移除；按新口径将直连测试手机验证设备原语，但目前尚无执行留档，也尚未形成可复跑的本地清单记录。
+3. **R4 真机设备层测试记录（已完成，2026-12-25）**：直连测试手机的六项设备原语清单已基于本机脱敏证据全部通过——发现/绑定（唯一 `device`、`get_state=ready`）、只读 doctor、读屏/截图尺寸（UI XML 有效、PNG 与 1080×2400 配对）、点击/滑动/文本输入与输入法恢复（含默认 FlyIME 限制记录、ADBKeyBoard 核对及恢复 FlyIME 追加验证）、设备锁（同 serial 互斥 `device_busy`、释放可获取）、断开/重连（断开时 0 设备/`disconnected`/只读 `command_failed`；重连后唯一 `device`/`ready`/只读读屏与截图成功）。证据仅留本机忽略目录 `data/acceptance/2026-12-25-device-layer/`，不写序列号、原始 XML、截图或正文；设备层不依赖真实 HR 内容，重连验证只读、未重放业务动作、发送/删除次数为 0。
 4. **R5 CI/本机回放可复现边界**：`.github/workflows/ci.yml` 运行 Ruff、gitleaks 密钥扫描、根 unittest、工作流专项 unittest，以及三条不读 `.env`、不联网的离线校验（`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`），但仍不运行 `replay_gate.py`。真实页面语料/catalog 在忽略目录，CI/新克隆缺语料时回放测试 skip（环境边界，不是本机门禁 skip）。需记录本机完整回放验收证据，并明确 CI 绿灯不代表本机完整回放或直连手机设备层已覆盖。
 
 ### 其他已知边界（不阻塞当前验收口径）
