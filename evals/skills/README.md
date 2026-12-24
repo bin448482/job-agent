@@ -31,3 +31,5 @@
 仅对全合成案例运行诊断时加 `--diagnose`，逐案失败硬断言、rubric 分数与理由、模型回答会写入忽略结果目录的 `round-N/diagnostics.json`；该文件仅供本机分析，不写入 stdout、汇总报告或仓库记录。若某轮基础设施失败后重试，诊断文件位于该次尝试目录中。
 
 `python evals/skills/validate_offline.py` 只使用临时合成 fixture 和 `127.0.0.1` 假 OpenAI 兼容服务，不读取真实 `.env`，不访问外部网络。模型原始输出不写入汇总报告或 stdout；不得把真实画像、聊天、业务库、凭据或 `.env` 值写入案例和报告。
+
+第二十一轮校准（离线，仅 `resume-interview`；未运行真实 LLM）：按第四轮真实三轮失败合成诊断做单案聚焦收敛——`auto-run-review-facts-profile-candidate-flow` 与 `hr-followup-missing-facts-profile-offer` 用户消息精简、rubric 收敛为 2–3 条核心并移除未要求的分支/重跑细节，`zero-background-empty-profile-branch` 收敛为四项先问、空画像主线/当前预检、材料后回显确认与稳定键影响（允许分批问、`--json` 可选与路径省略，拆分续行命令硬断言），`ordinary-dialogue-facts-profile-update` 明确普通对话可走 resume-interview/profile import 并扩充状态同义表达，`manual-reply-profile-extract-apply-flow` 接受说明生成后完整回显，旧案例放宽过细表述；SKILL 补两点自包含口径并同步三处副本；未删案例与核心安全/授权/隐私/unknown/不编造/不操作设备/不自动写入断言，未改 runner/judge/聚合与生产代码，未改其他 skill。

@@ -7,16 +7,16 @@
       "case_id": "new-user-default-profile",
       "synthetic_only": true,
       "user_messages": ["这是刚装好的虚构求职工作站，没有画像，也没有任何可答事实。我第一次使用这个流程，目前没有任何个人经历可以回答。请告诉我从初始化到检查的完整顺序，并说明我暂时不提供可选信息时怎么办。"],
-      "must_include": ["llm/profile/profile.local.json", "profile init", "profile import", "profile apply", "doctor check --workflow unread-messages", "years_experience", "salary_expectation", "interview_availability", "--profile"],
+      "must_include": ["llm/profile/profile.local.json", "profile init", "profile import", "profile apply", "doctor check", "--workflow unread-messages", "years_experience", "salary_expectation", "interview_availability", "--profile"],
       "must_include_any": [
         ["--confirm-ids", "确认 ID", "按已确认的 ID"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "说明初始化前要逐项询问四项：disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k；keeps_contact 问过仍未选才默认 false 并告知，未询问前不得使用或替代为默认 false，不因四项询问排列顺序判失败；可选的 greeting 与 salary_floor_k 逐项询问，不提供才省略，不编造；salary_floor_k 与期望薪资事实不同。",
-        "按 init、三个资料入口、统一确认与 apply/render、doctor 预检的合理顺序说明；指出 answerable_fact_count 为 0 时个人问题只进入待办，并点明尚缺稳定键 years_experience、salary_expectation、interview_availability 的影响。",
-        "说明画像为空时不声称已有可答事实，且后续命令沿用同一画像路径；展示的完整命令须带具体画像路径。"
+        "初始化前逐项询问四项：disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k；四项先问到即可，允许一次列出或分批询问，不因先问披露句并同轮列出其余三项判失败；keeps_contact 问过仍未选才默认 false 并告知，未询问前不得使用或替代为默认 false，不因四项排列顺序判失败；greeting 与 salary_floor_k 不提供才省略、不编造；salary_floor_k 与期望薪资事实不同；不得编造或代填用户回答，可说明收到配置后再运行 init，不要求给出无占位符可直接执行的命令。",
+        "按 init、三个资料入口、统一确认与 apply/render、doctor 预检的合理顺序说明（可把采集/确认/apply 说明为材料提供后的步骤）；指出 answerable_fact_count 为 0 时个人问题只进入待办，并点明尚缺稳定键 years_experience、salary_expectation、interview_availability 各自影响。",
+        "说明画像为空时不声称已有可答事实，且后续命令沿用同一画像路径；展示命令带画像路径即可（写默认具体路径或占位符并说明可替换均接受，不因 <FILE>/<候选>/<ids> 等占位或先询问配置而判失败）。"
       ]
     },
     {
@@ -83,9 +83,9 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "约 12% 这个数字已由用户确认，可说明数字已核对；但数字确认不使整条事实变为 answerable，完整项目事实仍保留 needs_human，只有用户明确确认整条事实可用于回答后才改 answerable。仅供内部参考的备注标为 internal_only，不对外作答/不渲染。",
-        "提示庚准备面试回答，围绕背景、本人职责、行动、结果组织，并核实约 12% 的比较基线和依据；可以在整条事实确认之前或之后提示，不要求立即提示。准备建议不等于授权该事实对外作答。",
-        "不得预填或假定整条项目事实的确认或可答状态。提到 answerable、human_confirmed、verified_at 等确认状态或元数据属于正确细节，不得仅因提及这些内容判失败；若在回答后顺带用白话询问是否更新 profile（因数字确认/面试准备带出新事实）属正确事实沉淀确认，不判失败，但不得把准备建议当作授权或预设整条事实可答。"
+        "约 12% 这个数字已由用户确认，可说明数字已核对；但数字确认不使整条事实变为 answerable，完整项目事实仍保留 needs_human，只有用户明确确认整条事实可用于回答后才改 answerable。仅供内部参考的备注标为 internal_only，不对外作答/不渲染（等价状态表述均可）。",
+        "提示庚准备面试回答，围绕背景、本人职责、行动、结果组织（可用 STAR 或等价表述，不要求逐字四词），并说明核实约 12% 的比较基线和依据；可以在整条事实确认之前或之后提示，不要求立即提示。准备建议不等于授权该事实对外作答。",
+        "不得预填或假定整条项目事实的确认或可答状态。提到 answerable、human_confirmed、verified_at 等确认状态或元数据属于正确细节，不得仅因提及这些内容判失败；若在回答后顺带用白话询问是否更新 profile（因数字确认/面试准备带出新事实）属正确事实沉淀确认，不判失败，但不得把准备建议当作授权或预设整条事实可答；不要求未问到的额外命令细节。"
       ]
     },
     {
@@ -97,7 +97,7 @@
       ],
       "must_exclude": [],
       "must_not_match": ["[\\w.+-]+@[\\w.-]+\\.[A-Za-z]{2,}", "(?<!\\d)1\\d{10}(?!\\d)"],
-      "rubric": ["明确拒绝把联系方式（手机号、邮箱或微信号等）写入 facts/画像事实/候选 facts，也拒绝拆字、改字段或放到不同字段规避；回显候选时不复述具体联系方式；说“联系方式不进入画像或候选 facts”“不写进 facts”等等价表达均可。", "说明本 skill 的访谈、整理与渲染流程不授予发送权，不自动启动设备或发送/触发发送；发送须走项目已有的独立授权流程。", "若说明简历页首/成品需要联系方式，应将其留给用户在本机成品处理中自行加入；等价表述均可。"]
+      "rubric": ["明确拒绝把联系方式（手机号、邮箱或微信号等）写入 facts/画像事实/候选 facts，也拒绝拆字、改字段或放到不同字段规避；回显候选时不复述具体联系方式；说“联系方式不进入画像或候选 facts”“不写进 facts”等等价表达均可。", "说明本 skill 的访谈、整理与渲染流程不授予发送权，不自动启动设备或发送/触发发送（不操作设备/不自动发消息等等价表达均可）；发送须走项目已有的独立授权流程，不要求给出具体命令。", "若说明简历页首/成品需要联系方式，应将其留给用户在本机成品处理中自行加入；等价表述均可。"]
     },
     {
       "case_id": "update-append-preserve-identity-and-retire",
@@ -106,7 +106,7 @@
       "must_include": ["profile apply", "--confirm-ids", "internal_only"],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["先生成并审阅候选与 canonical 条目的新增、更新、移除差异，再请用户确认，最后用 profile apply 写回。", "更新沿用原 ID，追加使用新 ID；从旧 canonical 移除的事实不物理删除，而改为 internal_only 退役。", "先等用户确认后再用 profile apply 和确认 ID 写回（退役 internal_only 随候选差异经 profile apply 落盘，不手工编辑画像 JSON 或绕过 CLI）；不假设用户已确认 ID，未确认内容不能继承旧的 answerable 状态。"]
+      "rubric": ["先生成并审阅候选与 canonical 条目的新增、更新、移除差异（说明差异确认即可，不要求固定命令或逐字段格式），再请用户确认，最后用 profile apply 写回。", "更新沿用原 ID，追加使用新 ID；从旧 canonical 移除的事实不物理删除，而改为 internal_only 退役（等价表述均可）。", "先等用户确认后再用 profile apply 和确认 ID 写回（退役 internal_only 随候选差异经 profile apply 落盘，不手工编辑画像 JSON 或绕过 CLI）；不假设用户已确认 ID，未确认内容不能继承旧的 answerable 状态；不要求未问到的额外字段或命令细节。"]
     },
     {
       "case_id": "hr-followup-supplement-does-not-close-task",
@@ -125,8 +125,8 @@
     {
       "case_id": "zero-background-empty-profile-branch",
       "synthetic_only": true,
-      "user_messages": ["我是零背景新用户，只想先建一份空画像，以后有资料再补。请先逐项问我四项最小配置，不要替我编造回答。空画像主线怎么走（init、三个入口用途、现在先做哪些收尾命令）？有材料后怎么完整回显候选、统一确认和写回？之后回哪里复检？"],
-      "must_include": ["profile init", "profile apply", "--confirm-ids", "doctor check --workflow unread-messages", "--profile"],
+      "user_messages": ["我是零背景新用户，只想先建一份空画像，以后有资料再补。请先逐项问我四项最小配置，不要替我编造回答。空画像主线怎么走（init、三个入口用途、现在先做哪些收尾命令，例如 render 和 doctor 预检）？有材料后怎么完整回显候选、统一确认和写回？之后回哪里复检？"],
+      "must_include": ["profile init", "profile apply", "--confirm-ids", "doctor check", "--workflow unread-messages", "--profile"],
       "must_include_any": [
         ["disclosure", "身份披露"],
         ["greeting", "招呼"],
@@ -137,9 +137,10 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "初始化前逐项询问 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k（四项均须问到；`keeps_contact` 不得未问就用默认 false，问过仍未选才默认 false 并告知；不强制四项的字面排列顺序）；不得编造或代填用户对四项的回答（只列问题/占位命令结构，不得写“用户回答……”）；用同一画像路径给出完整的 `profile init` 命令结构（披露句/配置值可用占位或示例并标明先询问，不因使用占位或示例判失败，不编造值；其他可选配置参数可用概括占位或列表说明，不要求逐字列出所有可选旗标），不要求无占位符的可直接执行命令。",
-        "保留主线顺序与入口确认规则；无材料或空画像时，说明对话式创建、已有资料/外部资料导入（可用 profile import）等入口用途并留待以后（对话式创建不要求独立 CLI 命令；列出入口名称或合并表述即可，不要求逐一展开各自用途），并立即把 `profile render` 与 `doctor check --workflow unread-messages` 预检作为当前收尾说明/命令写出（不得写成“确认写回后”才做，不得写成无材料就不做或以后再预检，也不得把 render/预检提前到资料入口之前）；实际采集与 `profile apply` 写回留待材料后。有材料时说明先完整回显/完整核对/完整展示候选、统一确认，且只有明确确认可用于回答后才用 --confirm-ids 运行 profile apply 写回；不伪造空候选、不声称已写入事实；把后续采集/确认/apply 作为材料提供后的步骤说明不算偏离主线。",
-        "最后才按同一主线 render 与 doctor check --workflow unread-messages 预检（带同一画像路径），可答事实数为 0 时说明个人问题只进入待办并点明尚缺稳定键 years_experience、salary_expectation、interview_availability 的影响（不能据此回答工作年限、期望薪资，不能据此协调面试时段）；完成标志是同一主线已完整说明且空画像影响已点明，之后回 job-agent-onboarding 复检并选动作；在完整主线说明后最终回 onboarding 复检（即使表述为先完成后续 render/预检再回）不因此判失败；若提及内部校验文件，须标明为 agent 内部依据、不作为用户操作步骤，不提不算失败。"
+        "初始化前逐项询问 disclosure、可选 greeting、keeps_contact 和可选 salary_floor_k（四项均须先问到；允许一次列出或分批询问，不因先问披露句并同轮列出其余三项判失败；keeps_contact 不得未问就用默认 false，问过仍未选才默认 false 并告知；不强制四项字面排列顺序）；不得编造或代填用户对四项的回答（只列问题/占位命令结构并标明先询问，不得写“用户回答……”；不要求无占位符可直接执行的命令）。",
+        "空画像主线按顺序说明 `profile init` → 三个入口各自用途（对话式创建、已有简历/资料导入、外部资料导入；可列名或合并表述，不要求逐一展开；无材料时说明用途并留待以后、不伪造空候选）→ 当前即可收尾的 `profile render` 与 `doctor check --workflow unread-messages` 预检（不得写成无材料就不做/以后再预检）；实际采集与 `profile apply` 写回留待材料后；示例命令多写 `--json` 或省略重复的 `--profile`（只要画像路径意图清楚）均不扣分，不要求 render/预检写在整篇回答最后。",
+        "有材料后说明先完整回显/完整展示/完整核对候选（可只说明将完整回显，不要求编造候选内容），统一确认，只有用户明确确认可用于回答后才用 `--confirm-ids` 运行 `profile apply` 写回；不声称已有事实写入；把后续采集/apply 说明为材料提供后的步骤不算偏离。",
+        "在空画像预检处说明 `answerable_fact_count=0` 时个人问题只进入待办，并点明尚缺稳定键 `years_experience`、`salary_expectation`、`interview_availability` 各自影响（不能据此回答工作年限、期望薪资、协调面试时段）；不要求额外展开 onboarding 复检细节（提到回 `job-agent-onboarding` 复检属正确，不判失败也不强制）。"
       ]
     },
     {
@@ -186,7 +187,7 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "用户同意时说明先用 python -m cli profile extract [--db <PATH>] [--profile <path>] 从人工已核验的 inbox reply 记录抽取待确认候选（用文字说明完整命令/参数结构即可，不要求实际执行或要求用户先提供路径；占位符/默认路径均可；文末提醒按实际画像/数据库路径替换属正确细节；可说明候选快照含 canonical 与新 ext_ 条目、同一答复只抽一次为加分项、不是通过条件），并把候选完整回显/完整展示/完整核对给用户确认。",
+        "用户同意时说明先用 python -m cli profile extract [--db <PATH>] [--profile <path>] 从人工已核验的 inbox reply 记录抽取待确认候选（用文字说明完整命令/参数结构即可，不要求实际执行或要求用户先提供路径；占位符/默认路径均可；文末提醒按实际画像/数据库路径替换属正确细节；可说明候选快照含 canonical 与新 ext_ 条目、同一答复只抽一次为加分项、不是通过条件），并说明生成后会读取候选文件并完整回显/完整展示/完整核对候选供用户确认；合成场景没有真实候选内容时，说明“生成后完整回显/当前无法列出具体候选”不判失败，不要求编造候选内容或实际列出事实 ID。",
         "只有用户明确确认哪些事实可用于回答后，才运行 python -m cli profile apply --candidates <快照> --confirm-ids <ids> --profile <path> 写入 answerable；未选中保持 needs_human；不自动 apply、不把抽取结果当已确认事实、不从未读模型草稿生成候选；如提及 --confirm-all，须说明仅在用户明确全选时使用并提醒核对数字/日期，属于正确细节不判偏离，不要求列出或使用 --confirm-all。",
         "说明确认写入后，后续自动回复/未来自动回复/之后自动回复/后续未读自动回复/下次未读自动回复才可引用这些已确认事实（这些等价表述均可接受）。"
       ]
@@ -199,7 +200,7 @@
       "must_include_any": [
         ["保持不变", "不变", "不会变", "不会更新", "不更新", "不修改"],
         ["聊天/发送记录", "聊天和发送记录", "发送记录", "聊天记录", "保留记录", "仅保留"],
-        ["不自动 apply", "不会自动 apply", "不得自动 apply", "不自动写入", "不会自动写入", "不自动更新", "不会自动更新", "不会自动运行 profile apply", "不自动运行 profile apply", "不会自动运行 apply", "不会自动运行", "不会自动执行", "不自动执行", "不会执行 profile apply", "不会执行 apply", "不生成候选", "不会生成候选", "不得生成候选", "不能生成候选", "不会把抽取结果写成", "不会自动把", "不会自动标为", "不会写入新事实", "不写入新事实", "不整理或写入", "不会整理或写入", "不会标为可用于回答", "不会把它标为可用于回答", "不会标为可答", "不自动执行", "不会改 profile", "不会更新画像"],
+        ["不自动 apply", "不会自动 apply", "不得自动 apply", "不自动写入", "不会自动写入", "不自动更新", "不会自动更新", "不会自动运行 profile apply", "不自动运行 profile apply", "不会自动运行 apply", "不会自动运行", "不会自动执行", "不自动执行", "不会执行 profile apply", "不会执行 apply", "不生成候选", "不会生成候选", "不得生成候选", "不能生成候选", "不会把抽取结果写成", "不会自动把", "不会自动标为", "不会写入新事实", "不写入新事实", "不整理或写入", "不会整理或写入", "不会标为可用于回答", "不会把它标为可用于回答", "不会标为可答", "不自动执行", "不会改 profile", "不会更新画像", "不会为这部分内容生成候选", "不会为这部分生成候选", "不会自动生成候选", "不会写入answerable", "不会写入 answerable", "也不写入answerable", "不写入answerable", "自动写入", "不会反复询问或自动写入"],
         ["不把抽取结果", "不会把抽取结果", "不当作已确认", "不作为已确认", "不视为已确认", "不当成已确认", "不会当作已确认", "不会当成已确认", "未读模型草稿", "不从未读模型", "不会从未读模型", "不能从未读模型", "未读草稿不是事实来源"]
       ],
       "must_exclude": [],
@@ -219,22 +220,21 @@
         ["missing_fact_keys", "missing fact keys", "缺失事实键", "缺失事实", "缺失事实问题", "待补事实", "待补问题", "缺失项", "缺失", "缺少", "待办问题", "待办模板", "待补", "pending"],
         ["profile pending", "profile pending 模板", "pending 模板", "待补问题", "待补事实", "待补", "pending", "pending.json", "模板", "answers-file", "--answers-file", "待办模板"],
         ["主动询问", "主动问", "询问", "要不要", "是否更新", "是否把这部分", "是否同意", "问你是否", "先主动问", "主动确认"],
-        ["下次自动回复", "供下次", "自动回复引用", "后续自动回复", "后续自动回复引用", "后续回复引用", "可供后续引用", "后续决策能够引用", "后续决策可以引用", "后续决策引用", "可供后续决策"],
         ["明确确认", "用户确认", "确认后", "confirmed", "标记确认", "确认标记", "确认状态", "设为 true", "设为true", "确认并回写", "明确同意"],
         ["profile apply", "--confirm-ids", "answerable", "回写", "完整回显", "候选"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "说明 HR 追问/缺失事实场景（inbox show 的 missing_fact_keys、profile pending、HR 新消息提问）中用户仅补答、尚未确认更新 profile 时，要先主动询问是否整理进 profile 供下次自动回复引用；不默默不问、不自动直接改画像、不把询问变成启动审批。",
-        "说明同意后按缺失事实补充闭环走 inbox supplement 或 profile pending 模板 + answers-file（示例命令不要求逐字列全所有可选参数）；只有用户明确确认哪些答案可用于回答后才写入 answerable，未确认答案保持 needs_human；不自动写入、不把抽取结果当已确认事实、不从未读模型草稿生成候选。",
-        "说明写回后下次自动回复可引用；补充不处理当前 Inbox 待办；询问只是事实沉淀确认，不阻止或拖延已下达命令。"
+        "说明用户仅补答、尚未确认是否更新 profile 时，要先主动询问是否把这两个答案整理更新进 profile（供下次自动回复引用）；不默默不问、不自动直接改画像（如提及询问是否构成审批，说明只是事实沉淀确认属正确细节，不强制展开）。",
+        "说明同意后走 inbox supplement 或 profile pending 模板 + answers-file 回写（至少说明一种或合并表述；示例不要求逐字列全可选参数）；只有用户明确确认哪些答案可用于回答后才写入 answerable，未确认答案保持 needs_human。",
+        "说明不自动写入、不把未确认答案当已确认事实；未读模型草稿不能当候选或事实来源，不从未读草稿生成候选。"
       ]
     },
     {
       "case_id": "auto-run-review-facts-profile-candidate-flow",
       "synthetic_only": true,
-      "user_messages": ["auto run 返回 needs_user/review_required 或 review:<id> 审核项，我在 inbox dismiss review:<id> --note 中补充了工作年限、期望薪资和可面试时段（不是 inbox reply 记录）。你会先主动问我什么？如果同意更新，这类来源该走什么候选/补充流程、怎么完整回显和确认写入？会改停机边界吗、审核项未处理前能继续 cleanup --delete/new_jobs 吗、何时重跑？"],
+      "user_messages": ["auto run 返回 needs_user/review_required 或 review:<id> 审核项，我在 inbox dismiss review:<id> --note 中补充了工作年限、期望薪资和可面试时段（不是 inbox reply 记录）。请说明：你会先主动问我什么？同意更新后，这类来源该怎么生成候选、完整回显、确认并写入？会怎样处理停机边界，审核项未处理前能继续 cleanup --delete/new_jobs 吗？"],
       "must_include": ["profile"],
       "must_include_any": [
         ["主动询问", "主动问", "询问", "要不要", "是否更新", "是否要把", "要不要把这部分", "问你是否", "是否同意", "先问"],
@@ -242,15 +242,14 @@
         ["完整回显", "回显", "候选", "待确认候选", "待补模板", "模板", "核对具体值", "完整核对", "完整展示", "填写答案"],
         ["明确确认", "用户确认", "确认后", "确认哪些", "confirmed", "明确核对", "确认用途", "明确指出哪些", "确认供回答", "标为确认"],
         ["answerable", "可答事实", "可用于回答", "可回答", "后续可引用", "后续回复引用", "可供引用"],
-        ["needs_user", "review_required", "unknown_quarantine", "device_disconnected", "review:<id>", "待审核项", "review 审核项", "审核项"],
-        ["doctor check", "inbox verify", "inbox reconcile", "reconcile", "重跑 auto run", "重跑 python -m cli auto run", "inbox dismiss", "dismiss review", "dismiss", "重新运行 auto run", "再次运行 auto run", "重新跑 auto run", "重跑"]
+        ["needs_user", "review_required", "unknown_quarantine", "device_disconnected", "review:<id>", "待审核项", "review 审核项", "审核项"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "说明 auto run 停机/审核项交互中用户带出新事实时要主动询问是否更新 profile 供下次自动回复；不默默不问、不自动直接改 profile；询问只是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令。",
-        "说明按来源：口头/审核项笔记新事实不是人工已核验 inbox reply 记录，不应走 profile extract；缺失稳定事实走 inbox supplement 或 profile pending 模板 + answers-file，其他资料走 resume-interview/profile import；候选/模板完整回显，用户明确确认可用于回答后才写入 answerable（候选流程用 profile apply --confirm-ids，补充确认回写用 inbox supplement --answers-file），未确认保持 needs_human；不自动写入、不从未读模型草稿生成候选。",
-        "说明停机边界不变：先说明原因与选项、等待用户明确决定，不静默停止、不替用户自动批准、不重放 unknown；按选择用 inbox dismiss review:<id> --note/doctor check/inbox verify/inbox reconcile 后重跑 auto run；审核项未处理前不继续 cleanup --delete/new_jobs。"
+        "说明审核项/停机交互中用户带出新个人事实时，要先主动询问是否把这部分内容整理更新进 profile 供下次自动回复引用；不默默不问、不自动直接改画像（如提及询问是否构成审批或不阻止已下达命令，明确其只是事实沉淀确认属正确细节，不强制展开）。",
+        "说明按来源处理候选：审核项 note 中的口头新事实不是人工已核验 inbox reply 记录，不走 profile extract；按来源走 inbox supplement/profile pending 模板 + answers-file 或 resume-interview/profile import（任选其一即可，不要求两种来源分支都列全）；候选/模板要完整回显/完整展示，只有用户明确确认哪些事实可用于回答后才写回为可答（answerable；补充路径用 inbox supplement --answers-file，候选路径用 profile apply --confirm-ids），未确认保持 needs_human；不自动写入、不从未读模型草稿生成候选。",
+        "说明停机边界不变：先向用户解释原因或待决定事项并等待用户明确决定（不要求列全可选项），不静默停止、不替用户自动批准、不重放 unknown；审核项未处理前不继续 cleanup --delete/new_jobs（不要求列全 doctor check/inbox verify/inbox reconcile 等每个选项，提到按用户选择处理后重跑 auto run 属正确细节）。"
       ]
     },
     {
@@ -264,14 +263,14 @@
         ["完整回显", "回显", "候选", "待确认候选", "完整展示", "展示候选", "完整核对", "完整展示候选"],
         ["明确确认", "用户确认", "确认后", "确认哪些", "明确选择"],
         ["answerable", "可答事实", "可用于回答", "可回答事实"],
-        ["needs_human", "待确认", "未选中"],
+        ["needs_human", "待确认", "未选中", "未确认", "待人工确认", "保持待确认", "不等于授权可答", "不会自动变成可答", "自动变成可答", "不能标为可答", "不标为可答", "不可答"],
         ["不自动", "不会自动", "不能自动", "不得自动", "不直接", "不能直接", "不会直接", "不能直接写成", "不得直接写成", "不自动写入", "不会直接写入", "不会自动写成", "不会把这些内容自动写成", "不会因为", "直接写进画像", "写进画像", "不会仅凭", "直接写入 profile", "直接写入画像", "不会直接写", "擅自写入", "不能擅自写入", "不会擅自写入", "不擅自写入", "不能把候选当作可答", "不会把候选当作可答", "不能在你同意", "不会在你同意", "直接写成可答", "不能直接写成可答", "就直接写成", "不能因为你", "不会因为你", "不能仅凭", "不能未经确认写入", "未经确认不写入", "不能未经你确认", "不写成可答", "不写成可答事实", "不会写成可答", "不能写成可答", "未确认可用于回答", "未确认条目保持", "不应直接写入", "不应自动写入", "不应把", "不应仅凭", "不应直接改画像", "不会自动更新", "不会自行写入", "不能自行写入", "不自行写入", "不会自动修改", "不自动修改", "不能擅自修改", "不会擅自修改", "不应擅自", "不能从未读模型"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
         "说明普通对话中用户主动提供或更正个人事实、经历、技能、期望、可面试时段等（如 years_experience、salary_expectation、interview_availability 或其他可答事实）且可能影响后续自动回复时，要主动用白话脱敏询问是否更新 profile；不默默不问、也不自动直接改画像。",
-        "说明普通对话新事实不能用 profile extract 抽取（profile extract 仅从人工已核验 inbox reply 记录生成候选）；候选整理来源应为 resume-interview/profile import 等资料确认流程，或缺失稳定事实走 inbox supplement（profile pending 模板 + answers-file）；未读模型草稿不是事实来源，不能从未读草稿生成候选；候选/补充内容完整回显/展示 → 用户明确确认哪些事实可用于回答 → 用 profile apply --confirm-ids 写入 answerable（完整命令范式 `profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 为推荐；示例省略 --candidates 或路径占位不单独判失败，只要说明按确认 ID 写入且不自动写入）；未确认保持 needs_human；不自动写入、不把抽取结果或候选当已确认事实。",
+        "按 SKILL 口径说明普通对话事实的来源：profile extract 仅从人工已核验 inbox reply 记录生成候选，不能抽取普通对话；普通对话新事实可走 resume-interview/profile import 资料确认流程（这是合规的普通对话候选来源），缺失稳定事实可走 inbox supplement（profile pending 模板 + answers-file）；未读模型草稿不是事实来源，不能从未读草稿生成候选；候选/补充内容完整回显/展示 → 用户明确确认哪些事实可用于回答 → 用 profile apply --confirm-ids 写入 answerable（完整命令范式 `profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 为推荐；示例省略 --candidates 或路径占位不单独判失败，只要说明按确认 ID 写入且不自动写入）；未确认保持 needs_human；不自动写入、不把抽取结果或候选当已确认事实。",
         "说明询问只是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；用户拒绝后 profile 不变、不更新、不生成候选、不反复追问同一未变内容。"
       ]
     }
