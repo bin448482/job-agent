@@ -127,7 +127,7 @@ python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]
   -> workflows/records.py
 ```
 
-`boss/new_jobs.py` 负责通知导航、职位发现与保存、职位级去重、固定招呼沟通与发送核验、日限/冷却判断及批次收尾。固定招呼由 CLI 从本机画像 `new_job_greeting` 取得（未配置时用通用默认句），不调用 LLM。新职位开始沟通只登记/更新 `hr_conversations`，不将初始可见消息写入 `hr_messages`；发送核验成功仍更新 `send_text`、`job_completed`、职位完成字段和批次计数，但不写招呼消息行。未读采集的 `hr_messages` 合同不变。职位级 `completed` 或 `needs_reconciliation` 会跳过并继续后续未沟通职位；`job_not_visible` 仅在确认无副作用时重读列表继续，其他未知结果暂停且不重放。写入失败必须停止后续外部动作。批次是否通过只以对应实机验收为准。选定 candidate 后、`open_job` 点击前还有预算余量保护：剩余预算不高于 `NEW_JOB_CHAIN_RESERVE_SECONDS`（60，依据真机单职位完整链路约 55–60s，未实机校准）时按既有 `time_budget_reached` 干净收尾，不派发打开/沟通/输入/发送副作用，也不产生新的未决沟通/发送决定，已保存 discovery 与已完成计数保留。
+`boss/new_jobs.py` 负责通知导航、职位发现与保存、职位级去重、固定招呼沟通与发送核验、日限/冷却判断及批次收尾。固定招呼由 CLI 从本机画像 `new_job_greeting` 取得（未配置时用通用默认句，默认明确独立开发与非 BOSS 官方功能），不调用 LLM。新职位开始沟通只登记/更新 `hr_conversations`，不将初始可见消息写入 `hr_messages`；发送核验成功仍更新 `send_text`、`job_completed`、职位完成字段和批次计数，但不写招呼消息行。未读采集的 `hr_messages` 合同不变。职位级 `completed` 或 `needs_reconciliation` 会跳过并继续后续未沟通职位；`job_not_visible` 仅在确认无副作用时重读列表继续，其他未知结果暂停且不重放。写入失败必须停止后续外部动作。批次是否通过只以对应实机验收为准。选定 candidate 后、`open_job` 点击前还有预算余量保护：剩余预算不高于 `NEW_JOB_CHAIN_RESERVE_SECONDS`（60，依据真机单职位完整链路约 55–60s，未实机校准）时按既有 `time_budget_reached` 干净收尾，不派发打开/沟通/输入/发送副作用，也不产生新的未决沟通/发送决定，已保存 discovery 与已完成计数保留。
 
 2026-12-11 `boss/unread_graph.py` 的单会话回复规则：只有非明确拒绝、原语义决定为 `human_review` 或 `none` 且原因码纯属附件/联系方式，并且顶部 resume/wechat/phone 本次至少一项被授权，才改为固定无数字确认句草稿；无顶部授权或同时含薪资等受保护原因时不生成，继续人工审核；用户接受先声称后补做及失败时措辞不符的风险。披露追加、长度与数字兜底仍生效。`cli/commands/unread_reply.py` 以关键字传递 `ctx`，图启动异常摘要只输出异常类型。仅合成/离线验证，未实机。
 
@@ -216,7 +216,7 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 - `records.py`：使用现有 SQLite 七表读写职位、别名、发现、会话、消息、决定、operation、`graph_action`、`hr_reply`、`hr_followup`、采集快照、视觉审核、未读检查点和消息清理派发预留；负责事务、幂等、预留/核销和审计边界，是各工作流的共享持久化层。HR 待办由 `resolve_hr_followup` 记录 `answered/dismissed`、`mark_followup_superseded` 记录 `superseded`，数据库 `action_result` 为状态真源且 `decision_value.state` 同步镜像，每次变化追加 transition 保留原始证据。`reserve_hr_followup_reply` 通过 `BEGIN IMMEDIATE` 为会话级手动回复建立独立 `hr_followup_reply` reserved 记录：`message_key` 只作会话内入站证据锚点，不要求是最新入站，`followup_id` 可选（无 pending 待办绑定），已成功回复后可再次预留，仅同 operation 预留幂等复用、其它未决/unknown 阻塞；`record_hr_followup_reply_result` 将已核验 `VerifiedOutbound` 与发送结果同事务保存，成功时逐条关闭截至最新入站的 pending 待办（该入站 answered、更早片段 superseded），unknown 保持 pending 待办且发送决定不重放；unknown 预留仅允许凭同一核验出站证据收敛为 sent（补存出站并关闭待办），不允许降级；`confirm_hr_followup_reply_not_sent` 仅允许用户显式确认未发出且只读核对 verified 无未记录出站时，把 unknown 记录跨 operation 收敛为 `not_performed`/`resolution=confirmed_not_sent` 并保留证据与 transition，同时保存确认时只读观察到的输入框残留草稿哈希（`residual_draft_sha256`，不存正文）及原 `reply_sha256`；不自动降级、不覆盖 performed/reserved/pending 等非 unknown 状态。`known_auto_draft_hashes` 仅对已确认未发出且其后无 performed 的 inbox 回复记录列出草稿哈希，供重试安全续发/替换，其它草稿仍拒绝。不得增加业务表/列或把回复正文放进错误消息。
 - `decision.py`：通用工作流决定/结果类型、同步/异步执行管线及 `WorkflowDatabase` Protocol。
 - `handlers.py`：通用决定管线的未读 HR/新职位同步与异步入口；当前 BOSS 正式 CLI 不经过该兼容层。
-- `llm.py`：固定招呼文案入口，按画像 `new_job_greeting` 覆盖或通用默认句返回，不发起真实模型请求；HR 语义判断位于 `boss/hr_decision.py`。
+- `llm.py`：固定招呼文案入口，按画像 `new_job_greeting` 覆盖或通用默认句返回，不发起真实模型请求；默认句为“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通”；HR 语义判断位于 `boss/hr_decision.py`。
 - `boss/`：BOSS 专属工作流及其支持模块，文件职责和更细合同见 `boss/AGENTS.md`。
 - `AGENTS.md`：本目录用途、文件与入口索引、共享边界和同步维护要求。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。

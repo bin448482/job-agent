@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-24 身份披露措辞回归（离线合成）：`test_profile.py` 扩展 `ProfileCliTests`，验证 `profile init` 未传 `--disclosure` 时使用明确独立开发、非 BOSS 官方功能的默认披露，自定义 `--disclosure` 原样保留，未传招呼仍不继承模板虚构示例。仅临时画像/CLI，未实机。
+
 2026-12-24 Inbox supplement 回写回归（离线合成）：`test_workflow.py` 扩展/新增覆盖旧 answerable/needs_human/internal_only/指针事实在只提交新 confirmed 答案后原样保留（含 verified_at/source/source_revision）、mixed confirmed/unconfirmed、空既有 answerable、已有 fixture 的旧可答事实不降级、非法 answers 与权限/写失败回滚；仅临时合成画像/七表库，未读取真实画像、未操作设备或模型。
 
 2026-12-24 auto 未读未完成优先级回归（离线合成）：`test_auto.py` 新增 5 方法，覆盖未读 `partial/list_coverage_unproven` 保持 `unread_pending` 同轮续跑且完成后才允许 cleanup delete、持续 partial 达到 `max_unread_retries` 后 `stopped_reason=unread_incomplete`/`halted_reason=unread_retry_exhausted` 停机且不执行 cleanup/new_jobs、partial 各原因与 blocked 均保持优先并有界停机、`partial/list_coverage_unproven` 分类为无副作用 partial、`auto run` 未读未完成以 status=halted/退出码 1 且 JSON/journal 记录 `unread_incomplete`/`unread_retries`；既有 `unread_budget_exhausted` 同轮续跑与只读 cleanup dry-run 断言保留。使用假执行器/临时库，未实机。

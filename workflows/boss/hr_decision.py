@@ -33,7 +33,7 @@ from llm.schemas import (
 )
 
 _PROMPT_DIRECTORY = Path(__file__).resolve().parents[2] / "llm" / "prompts"
-_LEGACY_DISCLOSURE = "求职智能体代为与您沟通"
+_LEGACY_DISCLOSURE = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
 _FALLBACK_HOLDING_SUFFIX = "。我会先核实相关信息，暂不作承诺。"
 _FORBIDDEN_HOLDING = re.compile(
     r"联系方式|手机号|手机号码|电话|微信|邮箱|薪资|工资|薪酬|待遇|报酬|"
