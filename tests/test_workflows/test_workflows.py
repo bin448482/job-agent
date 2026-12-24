@@ -85,6 +85,10 @@ from workflows.context import RunContext
 from workflows.decision import run_workflow
 
 
+DEFAULT_DISCLOSURE_TEXT = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
+DEFAULT_GREETING_TEXT = "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
+
+
 class ProfileResumeFieldsTests(unittest.TestCase):
     """验证本地简历展示字段兼容旧画像且不改变模型事实投影。"""
 
@@ -95,7 +99,7 @@ class ProfileResumeFieldsTests(unittest.TestCase):
             schema_version=1,
             source=ProfileSource(kind="fact_list_markdown", revision=1),
             identity=ProfileIdentity(
-                disclosure="求职智能体代为与您沟通",
+                disclosure=DEFAULT_DISCLOSURE_TEXT,
                 first_reply_order="answer_then_disclose",
             ),
             keeps_contact=False,
@@ -1493,7 +1497,7 @@ class CheckpointPruneTests(unittest.TestCase):
 class SalaryDecisionTests(unittest.TestCase):
     """覆盖薪资话题的三类情形、数字披露边界和低于底线婉拒。"""
 
-    DISCLOSURE = "求职智能体代为与您沟通"
+    DISCLOSURE = DEFAULT_DISCLOSURE_TEXT
     DEFERRAL_REPLY = "目前还在了解阶段，薪资等进入正式流程后再沟通"
 
     def _profile(self, floor: int | None = None) -> Profile:
@@ -1687,6 +1691,8 @@ class SalaryDecisionTests(unittest.TestCase):
         self.assertEqual(result.decision.response_mode, "draft")
         self.assertEqual(result.decision.human_reason_codes, ())
         self.assertTrue(result.decision.reply_text.endswith(self.DISCLOSURE))
+        self.assertIn("独立开发", result.decision.reply_text)
+        self.assertIn("非 BOSS 直聘官方功能", result.decision.reply_text)
         self.assertIsNone(re.search(r"\d", result.decision.reply_text))
 
     def test_reported_range_without_question_stays_draft(self):
@@ -1923,7 +1929,7 @@ class SalaryDecisionTests(unittest.TestCase):
 class FactGroundingTests(unittest.TestCase):
     """验证草稿里的数字只能来自事实，实体可来自事实或当前会话。"""
 
-    DISCLOSURE = "求职智能体代为与您沟通"
+    DISCLOSURE = DEFAULT_DISCLOSURE_TEXT
     FACT_ID = "fact_availability"
     FACT_TEXT = "目前离职，可随时到岗，接受外包或派遣岗位"
 
@@ -2079,6 +2085,189 @@ class FactGroundingTests(unittest.TestCase):
                 else:
                     self.assertFalse(result.valid)
                     self.assertEqual(result.error_code, "model_fact_reference_invalid")
+
+
+class IdentityDisclosureWordingTests(unittest.TestCase):
+    """验证默认披露与招呼明确说明独立开发及非 BOSS 官方，并保留自定义覆盖。"""
+
+    def _settings(self) -> Settings:
+        """构造带合成模型配置的设置，不读取 .env 或真实模型。"""
+
+        return Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+        )
+
+    def _profile(
+        self,
+        disclosure: str = DEFAULT_DISCLOSURE_TEXT,
+        greeting: str | None = None,
+    ) -> Profile:
+        """构造只含合成配置的最小画像。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=0),
+            identity=ProfileIdentity(
+                disclosure=disclosure,
+                first_reply_order="answer_then_disclose",
+            ),
+            new_job_greeting=greeting,
+            keeps_contact=False,
+            facts=[],
+        )
+
+    def test_default_greeting_template_and_composition_state_independent_developer(self):
+        """默认招呼与画像模板都明确独立开发、非 BOSS 官方，自定义招呼仍原样覆盖。"""
+
+        from llm.preflight import load_profile
+        from workflows.llm import DEFAULT_GREETING, compose_greeting
+
+        self.assertEqual(DEFAULT_GREETING, DEFAULT_GREETING_TEXT)
+        self.assertIn("独立开发", DEFAULT_GREETING)
+        self.assertIn("非 BOSS 直聘官方功能", DEFAULT_GREETING)
+        self.assertNotIn("个人求职智能体", DEFAULT_GREETING)
+        self.assertEqual(compose_greeting(), DEFAULT_GREETING)
+
+        root = Path(__file__).resolve().parents[2]
+        loaded = load_profile(root / "llm" / "profile" / "profile.example.json")
+        self.assertTrue(loaded.valid, loaded.error_code)
+        template = loaded.profile
+        self.assertEqual(template.identity.disclosure, DEFAULT_DISCLOSURE_TEXT)
+        self.assertIn("独立开发", template.identity.disclosure)
+        self.assertIn("非 BOSS 直聘官方功能", template.identity.disclosure)
+        self.assertIn("虚构示例", template.new_job_greeting)
+        self.assertIn("独立开发", template.new_job_greeting)
+        self.assertIn("非 BOSS 直聘官方功能", template.new_job_greeting)
+        self.assertEqual(compose_greeting(template), template.new_job_greeting)
+
+        self.assertEqual(
+            compose_greeting(self._profile(greeting="合成自定义招呼")),
+            "合成自定义招呼",
+        )
+
+    def test_holding_message_uses_exact_disclosure_and_custom_remains_supported(self):
+        """等待话术必须原样含披露，缺失时回退固定模板；自定义披露不被默认值覆盖。"""
+
+        from workflows.boss.hr_decision import generate_holding_message
+
+        def respond(text: str):
+            """构造返回指定合成等待话术的传输替身。"""
+
+            def transport(_url, _headers, _body, _timeout):
+                content = json.dumps({"text": text}, ensure_ascii=False)
+                envelope = json.dumps(
+                    {"choices": [{"message": {"content": content}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                return 200, envelope
+
+            return transport
+
+        reason_codes = ("attachment_action_requires_todo",)
+        settings = self._settings()
+        default_profile = self._profile()
+        valid_text = f"感谢您的消息。{DEFAULT_DISCLOSURE_TEXT}"
+        result = generate_holding_message(
+            default_profile, "synthetic-in", reason_codes, settings,
+            transport=respond(valid_text),
+        )
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.text, valid_text)
+        self.assertFalse(result.used_fallback)
+        self.assertIn("独立开发", result.text)
+        self.assertIn("非 BOSS 直聘官方功能", result.text)
+
+        fallback = generate_holding_message(
+            default_profile, "synthetic-in", reason_codes, settings,
+            transport=respond("感谢您的消息。"),
+        )
+        self.assertTrue(fallback.valid, fallback.error_code)
+        self.assertTrue(fallback.used_fallback)
+        self.assertIn(DEFAULT_DISCLOSURE_TEXT, fallback.text)
+
+        custom_disclosure = "由合成自定义助手代为沟通"
+        custom_profile = self._profile(disclosure=custom_disclosure)
+        custom_text = f"感谢您的消息。{custom_disclosure}"
+        custom_result = generate_holding_message(
+            custom_profile, "synthetic-in", reason_codes, settings,
+            transport=respond(custom_text),
+        )
+        self.assertTrue(custom_result.valid, custom_result.error_code)
+        self.assertEqual(custom_result.text, custom_text)
+        self.assertIn(custom_disclosure, custom_result.text)
+
+        custom_fallback = generate_holding_message(
+            custom_profile, "synthetic-in", reason_codes, settings,
+            transport=respond(valid_text),
+        )
+        self.assertTrue(custom_fallback.valid, custom_fallback.error_code)
+        self.assertTrue(custom_fallback.used_fallback)
+        self.assertIn(custom_disclosure, custom_fallback.text)
+        self.assertNotIn(DEFAULT_DISCLOSURE_TEXT, custom_fallback.text)
+
+    def test_legacy_mapping_uses_standard_disclosure_and_custom_profile_is_preserved(self):
+        """旧映射兜底改用明确默认披露，画像自定义披露在草稿追加时原样保留。"""
+
+        from workflows.boss.hr_decision import (
+            _append_disclosure,
+            _legacy_profile,
+            decide_hr_intent,
+        )
+
+        legacy = _legacy_profile({"sample_fact": "虚构示例"})
+        self.assertEqual(legacy.identity.disclosure, DEFAULT_DISCLOSURE_TEXT)
+        custom_disclosure = "由合成自定义助手代为沟通"
+        self.assertEqual(
+            _append_disclosure("可以进一步沟通。", custom_disclosure),
+            f"可以进一步沟通。{custom_disclosure}",
+        )
+
+        target = "方便介绍一下相关经历吗？"
+        view = ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT, content=target, order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+        output = {
+            "intent": "interested",
+            "response_mode": "draft",
+            "sub_intents": [],
+            "evidence": [{"message_key": "hr-1", "quote": target}],
+            "reply_text": "好的，我可以简单介绍一下。",
+            "human_reason": "",
+            "human_reason_codes": [],
+            "used_fact_keys": [],
+            "missing_fact_keys": [],
+        }
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回固定合规草稿的合成响应。"""
+
+            content = json.dumps(output, ensure_ascii=False)
+            envelope = json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, envelope
+
+        result = decide_hr_intent(
+            view,
+            self._profile(disclosure=custom_disclosure),
+            self._settings(),
+            disclosure_status="unknown",
+            transport=transport,
+        )
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(
+            result.decision.reply_text,
+            f"好的，我可以简单介绍一下。{custom_disclosure}",
+        )
 
 
 class _FakeUnreadRuntime:
@@ -4423,7 +4612,7 @@ class JobListingAliasTests(unittest.TestCase):
 class UnreadReplyEntryTests(unittest.TestCase):
     """单会话回复入口：定位/打开/读取、决策、视觉审核、发送一次与幂等审计。"""
 
-    DISCLOSURE = "求职智能体代为与您沟通"
+    DISCLOSURE = DEFAULT_DISCLOSURE_TEXT
     CONVERSATION_KEY = "boss:contact:synthetic"
     CONTACT = "合成联系人"
     COMPANY = "合成公司"
@@ -5247,9 +5436,22 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 None, "synthetic-capture",
                 SimpleNamespace(identity=SimpleNamespace(disclosure="合成" * 1_000)),
             )
+            default_reply = unread_graph._confirmation_reply_text(
+                unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+                None, "synthetic-capture",
+                SimpleNamespace(identity=SimpleNamespace(
+                    disclosure=DEFAULT_DISCLOSURE_TEXT,
+                )),
+            )
         self.assertEqual(
             reply, unread_graph.ATTACHMENT_CONTACT_CONFIRMATION + "合成披露身份",
         )
+        self.assertEqual(
+            default_reply,
+            unread_graph.ATTACHMENT_CONTACT_CONFIRMATION + DEFAULT_DISCLOSURE_TEXT,
+        )
+        self.assertIn("独立开发", default_reply)
+        self.assertIn("非 BOSS 直聘官方功能", default_reply)
         self.assertIsNone(numeric_disclosure)
         self.assertIsNone(long_disclosure)
 

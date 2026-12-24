@@ -82,6 +82,36 @@ class ProfileCliTests(unittest.TestCase):
                     "--confirm-all", "--confirm-ids", "a",
                 ])
 
+    def test_init_default_disclosure_is_independent_developer_not_official(self):
+        """未传 --disclosure 时采用明确非官方默认披露；自定义披露仍原样保留。"""
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory)
+            default_path = root / "default.local.json"
+            code, output = self._run([
+                "profile", "init", "--profile", str(default_path),
+            ])
+            self.assertEqual(code, 0, output)
+            document = json.loads(default_path.read_text(encoding="utf-8"))
+            disclosure = document["identity"]["disclosure"]
+            self.assertEqual(
+                disclosure,
+                "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通",
+            )
+            self.assertIn("独立开发", disclosure)
+            self.assertIn("非 BOSS 直聘官方功能", disclosure)
+            self.assertIsNone(document.get("new_job_greeting"))
+
+            custom_path = root / "custom.local.json"
+            custom_disclosure = "由合成自定义助手代为沟通"
+            code, output = self._run([
+                "profile", "init", "--profile", str(custom_path),
+                "--disclosure", custom_disclosure,
+            ])
+            self.assertEqual(code, 0, output)
+            custom = json.loads(custom_path.read_text(encoding="utf-8"))
+            self.assertEqual(custom["identity"]["disclosure"], custom_disclosure)
+
     def test_init_import_apply_render_round_trip(self):
         """空画像初始化后导入、确认一条、拒绝未知 ID、渲染三种版式。"""
 
@@ -170,7 +200,7 @@ class ProfileCliTests(unittest.TestCase):
             profile_path = root / "new-user.local.json"
             code, output = self._run([
                 "profile", "init", "--profile", str(profile_path),
-                "--disclosure", "由合成求职助手代为沟通。",
+                "--disclosure", "由合成自定义助手代为沟通。",
             ])
             self.assertEqual(code, 0, output)
 

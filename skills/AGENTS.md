@@ -13,6 +13,8 @@
 - `index.json`：skill 索引（自动生成）。
 - `AGENTS.md`：本目录管理指南。
 
+身份披露约定：`resume-interview` 对话示例使用“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通”；`job-agent-onboarding` 与 `job-agent-quick-reference` 对固定招呼的说明同样明确独立开发、非 BOSS 官方功能。修改 `skills/` 源后必须运行同步脚本并保持三处副本一致。
+
 ## 管理规则
 
 1. **主目录 `skills/`**：所有 skill 源文件存放地，使用目录形式 `<name>/SKILL.md`。

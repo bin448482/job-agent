@@ -196,7 +196,7 @@ python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--profile PA
 python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR] [--profile PATH]
 ```
 
-- 默认一轮最多投递 5 个新职位，发送固定招呼；本机画像的 `new_job_greeting` 可覆盖默认招呼，不调用 LLM，也不要求 LLM 配置。
+- 默认一轮最多投递 5 个新职位，发送固定招呼；默认招呼明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能，本机画像的 `new_job_greeting` 可覆盖默认招呼，不调用 LLM，也不要求 LLM 配置。
 - 自然日上限 10 个；默认职位间冷却 30 分钟。`--manual` 只跳过冷却，自然日日限仍生效。
 - 会真实点击沟通并发送招呼；职位已完成或待核对（`needs_reconciliation`）时会跳过并继续后续未联系职位，不对被跳过职位打开、沟通或发送。
 - `--evidence-dir` 默认关闭，只把 B1 `open_job` 同次点击前后的本机证据写入目录，应放在 Git 忽略目录（如 `data/acceptance`）。

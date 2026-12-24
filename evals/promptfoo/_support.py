@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 PROJECT_ROOT_ENV = "PROMPTFOO_PROJECT_ROOT"
 ENV_FILE_ENV = "PROMPTFOO_ENV_FILE"
 PROMPTFOO_VERSION = "0.127.0"
-_SYNTHETIC_DISCLOSURE = "由虚构求职助手代为与您沟通"
+_SYNTHETIC_DISCLOSURE = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
 
 
 class ProviderRequestError(RuntimeError):

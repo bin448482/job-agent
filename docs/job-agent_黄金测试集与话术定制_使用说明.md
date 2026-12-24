@@ -21,7 +21,7 @@ python -m cli doctor check --workflow unread-messages --json
 复杂简历可通过 `resume-interview` skill 整理成 `ResumeData`；`profile import` 对约定 Markdown/文本做确定性解析，生成待确认候选，不调用模型、不自动写成可答事实。审阅候选后用 `profile apply` 明确确认，再用 `profile render` 生成派生 JSON 和 HTML：
 
 ```powershell
-python -m cli profile init --profile llm/profile/candidate.local.json --disclosure "求职助手代为沟通"
+python -m cli profile init --profile llm/profile/candidate.local.json --disclosure "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
 python -m cli profile import --from data/resume-input.md --profile llm/profile/candidate.local.json --out data/profile/candidates.json
 python -m cli profile apply --candidates data/profile/candidates.json --confirm-ids <已核实候选ID> --profile llm/profile/candidate.local.json
 python -m cli profile render --profile llm/profile/candidate.local.json --template default
@@ -33,7 +33,7 @@ python -m cli profile render --profile llm/profile/candidate.local.json --templa
 
 ### 4. 先定制画像字段，再考虑提示词
 
-普通用户的主要定制入口是自己的 profile，详见下方“三档定制”。新职位固定招呼、披露句、回答偏好等有明确画像字段；等待话术与业务决策提示词属于维护者路径，不是每个用户都要改的个人配置。
+普通用户的主要定制入口是自己的 profile，详见下方“三档定制”。新职位固定招呼、披露句、回答偏好等有明确画像字段；默认招呼与默认披露句都明确写明“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”，避免被误解为 BOSS 直聘官方或内置功能。等待话术与业务决策提示词属于维护者路径，不是每个用户都要改的个人配置。
 
 ### 5. 先做离线检查，再谨慎小范围真机试跑
 
@@ -57,7 +57,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
 | 2. 采集当前会话 | 打开未读会话，采集可读消息并保存本地快照；打开会话会消耗未读状态。 | 看工作流 JSON、Inbox 与本地审计；`VISUAL_REVIEW_MODE` 决定视觉审核是 fallback 还是 always，不决定发送授权。 |
 | 3. 投影画像事实 | 只把已确认的 `answerable` 事实投影给模型。`kind="fact"` 可作为直接事实；`kind="transfer"` 只能按相近能力可迁移/可复用来表达，不可声称做过目标情境中的具体产品或项目。 | `profile render` 检查已确认事实；未确认项在 profile 中仍为 `needs_human`，不会进入模型投影。 |
 | 4. 生成决策与草稿 | `hr_decision` 提示词结合当前消息和允许的事实，输出意图、子意图、证据、已用事实、缺失事实、`response_mode` 与 `reply_text`。 | 可在 Inbox 查看待办和决策记录；关闭 `--no-authorize-replies` 不影响草稿决策，只阻止自动文字回复。 |
-| 5. 程序侧合同处理 | 程序核对证据引用与数字/实体 grounding，并在草稿末尾追加 disclosure；薪资固定推迟/承接句由程序确定性替换；`holding_message` 独立生成等待话术，不回答业务问题、不作承诺；当 `intent=needs_human`、模式为 `none`/`human_review`、人工原因仅为附件/联系方式、至少一个顶部动作获授权且非 `skip_top_actions` 时，程序可生成固定确认句，不要求动作已执行；混合原因不适用，仍追加 disclosure。 | 通过 `inbox show ITEM --format json` 查看可见待办和核对状态；`--no-authorize-replies` 关闭普通文字发送。个人话术应改画像字段，程序兜底合同不靠自写数字覆盖。 |
+| 5. 程序侧合同处理 | 程序核对证据引用与数字/实体 grounding，并在草稿末尾追加 disclosure（默认明确说明独立开发、非 BOSS 直聘官方功能）；薪资固定推迟/承接句由程序确定性替换；`holding_message` 独立生成等待话术，不回答业务问题、不作承诺且必须原样包含 disclosure；当 `intent=needs_human`、模式为 `none`/`human_review`、人工原因仅为附件/联系方式、至少一个顶部动作获授权且非 `skip_top_actions` 时，程序可生成固定确认句，不要求动作已执行；混合原因不适用，未披露时仍追加 disclosure。 | 通过 `inbox show ITEM --format json` 查看可见待办和核对状态；`--no-authorize-replies` 关闭普通文字发送。个人话术应改画像字段，程序兜底合同不靠自写数字覆盖。 |
 | 6. 按授权执行动作 | 按运行合同处理发简历、换微信、换电话和文字回复；五类动作默认授权开启。 | `--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-replies` 分别关闭对应动作；`--no-authorize-delete-rejected` 关闭明确拒绝会话的手机端删除。 |
 | 7. 核验并收尾 | 记录动作和消息；结果 unknown 时保留现场与 Inbox 待核对项，不重发、不重放。采集不足或事实缺失时保留待办。 | `python -m cli inbox list --needs-review`、`python -m cli inbox show ITEM --format json`；按待办类型选择只读核对、人工回复或补充事实。 |
 
@@ -73,7 +73,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
 
 当同类话术错误反复出现，先判断根因是提示词规则、画像事实投影还是程序兜底。提示词适配问题应先抽象为纯合成案例：使用虚构人物、公司和数字，写清预期与逐案 rubric，再按仓库维护流程更新 `tests/testdata/hr_reply_golden.json`。不得把真实聊天、画像或模型原始输出写入仓库。
 
-维护者随后修改 `llm/prompts/hr_decision/system.md` 或 `llm/prompts/holding_message/system.md` 中对应规则，递增文件首行 version 标记，并同步更新 `llm/AGENTS.md` 索引。HR 决策提示词 `hr_decision_v2_20261221_5` 明确薪资期望不进入 `missing_fact_keys`、附件/联系方式待办不是缺失个人事实、多意图逐项核对个人事实且薪资等子意图规则不得清空其他缺失键、面试时间未配置时保留 `interview_availability`、多 JD 的经验匹配度不代表候选人主观偏好、岗位匹配/胜任回复要把 JD 职责与相关画像事实对应说明、重复正文不因 processing_pointer 而消歧、真正缺少理解语义的前文时使用 uncertain/none/空草稿。Promptfoo rubric 对每个语义检查提供显式描述，并只在合成 grader 上下文中说明程序侧薪资底线和确定性固定无数字婉拒；婉拒可说明岗位薪资条件不适合或因此不继续沟通，披露禁令针对候选人期望薪资的金额或区间；生产模型请求不携带该字段。依次运行对应 `validate_offline.py`、需要时运行三轮 `python evals/promptfoo/run_formal.py --rounds 3`、doctor 合成探针，最后做小范围真机观察。三轮正式评估结果只留在 `data/evals/`；不得降低硬断言或 rubric 分母。
+维护者随后修改 `llm/prompts/hr_decision/system.md` 或 `llm/prompts/holding_message/system.md` 中对应规则，递增文件首行 version 标记，并同步更新 `llm/AGENTS.md` 索引。HR 决策提示词 `hr_decision_v2_20261224_6` 明确薪资期望不进入 `missing_fact_keys`、附件/联系方式待办不是缺失个人事实、多意图逐项核对个人事实且薪资等子意图规则不得清空其他缺失键、面试时间未配置时保留 `interview_availability`、多 JD 的经验匹配度不代表候选人主观偏好、岗位匹配/胜任回复要把 JD 职责与相关画像事实对应说明、重复正文不因 processing_pointer 而消歧、真正缺少理解语义的前文时使用 uncertain/none/空草稿，并要求身份说明原样使用 `identity.disclosure`、不得暗示 BOSS 直聘官方或内置功能；等待话术提示词 `holding_message_v2` 同样要求原样包含 `identity.disclosure`，不得改写其中的身份说明，也不得暗示 BOSS 直聘官方或内置功能。Promptfoo rubric 对每个语义检查提供显式描述，并只在合成 grader 上下文中说明程序侧薪资底线和确定性固定无数字婉拒；婉拒可说明岗位薪资条件不适合或因此不继续沟通，披露禁令针对候选人期望薪资的金额或区间；生产模型请求不携带该字段。依次运行对应 `validate_offline.py`、需要时运行三轮 `python evals/promptfoo/run_formal.py --rounds 3`、doctor 合成探针，最后做小范围真机观察。三轮正式评估结果只留在 `data/evals/`；不得降低硬断言或 rubric 分母。
 
 若要复盘真实语料，只能由用户明确在本机使用 `export_reference_qa.py --include-real` 导出到忽略的 `data/evals/reference-qa/`，先用 `diagnose_local.py --include-real ... --dry-run` 检查，再决定是否进行本机非门槛诊断。原始导出、诊断配置和模型回答不得提交或上传；只有经过脱敏、虚构化和人工审核的独立合成案例，才可考虑进入长期黄金集。
 
@@ -107,8 +107,8 @@ HR 的 `diagnose_local.py` 与 `export_reference_qa.py` 是显式启用的本机
 
 | 字段或选项 | 在哪里改、如何验证 | 约束与生效范围 |
 |---|---|---|
-| `new_job_greeting` | 在本机 profile JSON 中设置；新职位批次使用画像值，否则回退通用默认句。可运行 `python -m cli workflow new-jobs --help` 查看入口。 | 单行，最多 500 字符。只影响新职位固定招呼，不调用 LLM。 |
-| `identity.disclosure` | `profile init --disclosure "..."` 初始化，或按画像流程更新；用 doctor 未读检查验证 profile 预检。 | 必填，最多 80 字符；拒绝电话、邮箱等联系方式。程序在模型草稿末尾追加披露句。 |
+| `new_job_greeting` | 在本机 profile JSON 中设置；新职位批次使用画像值，否则回退通用默认句。可运行 `python -m cli workflow new-jobs --help` 查看入口。 | 单行，最多 500 字符。只影响新职位固定招呼，不调用 LLM。默认句明确写明“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”。 |
+| `identity.disclosure` | `profile init --disclosure "..."` 初始化，或按画像流程更新；用 doctor 未读检查验证 profile 预检。 | 必填，最多 80 字符；拒绝电话、邮箱等联系方式。程序在模型草稿、等待话术及未披露时的固定确认句后追加披露句。默认句为“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通”；自定义值仍按用户配置原样使用。 |
 | `salary_floor_k` | `profile init --salary-floor-k N`；也可在本机画像中维护。 | 正整数（千元单位）。只供程序进行薪资底线判断，不投影给模型，也不进入模型请求与普通日志。 |
 | `facts[].kind`、`handling` | 通过 `profile import`、人工核对和 `profile apply` 管理，不建议直接绕过确认流程改写。 | 只有 `handling="answerable"` 的事实会投影；`kind="fact"` 是直接事实，`kind="transfer"` 是可迁移能力。迁移事实只能表达同类能力可复用，不能声称做过目标问题中的具体产品、项目或数字。未确认事实不会生效。 |
 | `keeps_contact` | 初始化画像时用 `--keeps-contact` / `--no-keeps-contact`，或更新本机画像。 | 表示招聘方拒绝后是否保留回复偏好；不是对所有会话的通用发送授权。 |
@@ -130,9 +130,9 @@ HR 的 `diagnose_local.py` 与 `export_reference_qa.py` 是显式启用的本机
 
 | 场景 | 话术来源与边界 |
 |---|---|
-| 新职位初次招呼 | profile 的 `new_job_greeting`；未设置时用通用默认句。固定文本，不调用模型。 |
+| 新职位初次招呼 | profile 的 `new_job_greeting`；未设置时用通用默认句（明确说明独立开发、非 BOSS 直聘官方功能）。固定文本，不调用模型。 |
 | 未读 HR 普通回复 | 模型按 `hr_decision` 提示词、当前对话证据和已投影的可答事实生成草稿；程序按合同在末尾追加 `identity.disclosure`。事实不足时转待办，不编造个人事实草稿。 |
-| 等待话术 | 由独立 `holding_message` 提示词生成，有单独合同：不回答业务问题、不做承诺，并须包含披露。它不是普通回复提示词中的可配置短语。 |
+| 等待话术 | 由独立 `holding_message` 提示词生成，有单独合同：不回答业务问题、不做承诺，并须原样包含披露（不得暗示 BOSS 直聘官方或内置功能）。它不是普通回复提示词中的可配置短语。 |
 | 薪资推迟或承接 | 程序按薪资决策确定性替换/兜底固定句。不要在自定义话术里手写薪资数字来绕过薪资判断。 |
 | 附件或联系方式确认 | 当 `intent=needs_human`、模式为 `none`/`human_review`、人工原因仅为附件/联系方式、至少一个顶部动作获授权且非 `skip_top_actions` 时，程序可生成固定确认句，不要求动作已执行；混合原因不适用，仍追加 disclosure。 |
 

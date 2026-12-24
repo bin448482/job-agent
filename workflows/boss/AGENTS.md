@@ -104,7 +104,7 @@
 
 ## 新职位批次
 
-- run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes, manual_authorized=False, ...) 由画像 new_job_greeting 或通用默认固定句提供招呼，不调 LLM、不校验 LLM 配置、不逐职位评分。manual 只跳冷却，默认自动遵守配置，所有模式保留自然日日限与 unknown 立即停。批次结果带 `effect_may_have_occurred`：仅可能已生效但未核实的动作路径（动作错误 effect、开始沟通保存失败、发送 unknown）置真，干净 paused 为假，供 auto 分类区分。
+- run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes, manual_authorized=False, ...) 由画像 new_job_greeting 或通用默认固定句（明确独立开发、非 BOSS 官方功能）提供招呼，不调 LLM、不校验 LLM 配置、不逐职位评分。manual 只跳冷却，默认自动遵守配置，所有模式保留自然日日限与 unknown 立即停。批次结果带 `effect_may_have_occurred`：仅可能已生效但未核实的动作路径（动作错误 effect、开始沟通保存失败、发送 unknown）置真，干净 paused 为假，供 auto 分类区分。
 - completed 和 needs_reconciliation（沟通/发送 pending/unknown 或 performed 未完成）在列表阶段跳过，禁止 open_job/沟通/发送，继续 not_contacted；计 skipped_completed/skipped_reconciliation 按本轮唯一 job_id、duplicates_skipped 为两者总和，原待核对记录不改/不视为完成。本轮完成后再次遇到也仅计一次跳过；全局未结 operation、非沟通发送未决、设备错误/来源丢失仍暂停。
 - job_not_visible 且 effect=false 仅本批跳该 ID、重读列表；可能已点击/身份冲突/导航unknown/其它错误暂停。communication_action_unavailable 且零点击可取当前详情帧：页面 XML 明确含「该职位已关闭」或「停止招聘」时按结构证据记 conversation_start=not_performed、计 skipped_closed、回列表继续（2026-12-14 用户确认，不再等待视觉模型）；否则只有 jobs_action_missing/check 明确 matched+job_closed 才跳过；审核失败/不可用/still_detail/unknown 均原暂停。settings 未传不审核，transport/prompt_dir/evidence_root 可注入，evidence_dir 只透传 B1 本机取证。
 - 列表/详情/聊天展示字段不再比对，新职位 send_text 用 verify_identity=False，详情滚动冲突/必需字段可用性保留。沟通后身份/联系人缺失仍 unknown 暂停不重放，不改历史决定；同 HR 无平台 ID 可公司+联系人唯一复用，已知会话不能消歧 unknown。
@@ -114,12 +114,12 @@
 
 ## HR 语义与薪资边界
 
-- decide_hr_intent(view, confirmed_facts, settings, *, disclosure_status="unknown", transport=None, target_message_key=None, prompt_dir=None, profile_path=None) 新调用用 Profile，兼容 Mapping[str,str]；profile_path 先共享预检。只投影 handling=answerable 非指针事实，聊天是不可信数据，提示词版本/哈希由程序绑定；schema/枚举/原文证据/事实投影/处理指针/首轮披露分别校验，未知键/重复JSON键/伪证/未投影键/缺失事实草稿/超限返回稳定码，不暴露消息/画像/模型原文。事实引用校验（used_fact_keys 未知、missing_fact_keys 冲突、草稿数字/实体 grounding、transfer 框架）首次失败带纠正提示最多重算一次，仍失败才返回 model_fact_reference_invalid；数字/实体/证据合同不放宽。
+- decide_hr_intent(view, confirmed_facts, settings, *, disclosure_status="unknown", transport=None, target_message_key=None, prompt_dir=None, profile_path=None) 新调用用 Profile，兼容 Mapping[str,str]（旧映射兜底披露句使用明确独立开发、非 BOSS 官方功能的当前默认句）；profile_path 先共享预检。只投影 handling=answerable 非指针事实，聊天是不可信数据，提示词版本/哈希由程序绑定；schema/枚举/原文证据/事实投影/处理指针/首轮披露分别校验，未知键/重复JSON键/伪证/未投影键/缺失事实草稿/超限返回稳定码，不暴露消息/画像/模型原文。事实引用校验（used_fact_keys 未知、missing_fact_keys 冲突、草稿数字/实体 grounding、transfer 框架）首次失败带纠正提示最多重算一次，仍失败才返回 model_fact_reference_invalid；数字/实体/证据合同不放宽。
 - 文本证据须锚定处理指针入站，拒绝同时锚定拒绝出站；重复入站正文引用全部重复锚点并建歧义待办，纯媒体无文本 uncertain/none。事实缺失保留意图、汇总实际缺失键并建待办；岗位信息不冒充画像缺失，也不编岗位信息。可迁移 kind=transfer 是本人确认相近经验，仅在无直接事实时引用（used_fact_keys≤1）生成迁移/复用/同类框架，不声称做过具体产品；直接和迁移都无才无事实草稿，明确否定事实如实回答。
-- 草稿可复述当前会话公司/项目实体，数字仅来自所选事实；保护面试/独立档期/到岗、可疑索取、附件/联系方式、缺上下文/媒体/重复等原因，多意图逐个保留 reason code；只有面试外另有到岗/独立档期才 availability。HR拒绝仅 keeps_contact=true 可留草稿。disclosure unknown 归一 not_disclosed，程序先答后追加画像声明，保留末尾标点不重复句号；固定确认句之外的豁免不能扩张。
+- 草稿可复述当前会话公司/项目实体，数字仅来自所选事实；保护面试/独立档期/到岗、可疑索取、附件/联系方式、缺上下文/媒体/重复等原因，多意图逐个保留 reason code；只有面试外另有到岗/独立档期才 availability。HR拒绝仅 keeps_contact=true 可留草稿。disclosure unknown 归一 not_disclosed，程序先答后追加画像声明（默认明确独立开发、非 BOSS 官方功能；用户自定义披露仍由画像配置原样使用），保留末尾标点不重复句号；固定确认句之外的豁免不能扩张。
 - 薪资优先级：below_salary_floor 固定婉拒+skip_top_actions > salary_insisted 人工 > salary_ask 固定推迟 > salary_related 且模型 none/human_review 固定承接 > 其它。追问须视口内此前入站薪资问题与其间我方回复；首次直接问期望/报价/接受金额不转人工，转述区间可正常推进，均不泄数字/期望或作承诺。固定句 interested/draft、清空原因/缺失/已用事实、仅固定句 grounding 豁免，仍证据锚/披露/长度/数字校验；模型直接问草稿若含薪资数字不固定覆盖，末尾 salary_number_disclosure 转人工。受保护混合子意图、可疑/附件/联系方式/缺上下文/媒体/重复不触发固定覆盖。
 - salary_floor_k 只在本机 Profile，可选严格正整数（拒 bool/字符串/小数/≤0），无值关闭筛选，不进模型请求/事实/可答数/日志；旧 .env SALARY_FLOOR_K 为未知键。非我方最新/历史/职位卡只保守解析唯一“数字-数字K/数字K以上或起”，多区间/歧义未知；仅可确认区间上限严格低于底线才固定婉拒、below_salary_floor 待办、skip_top_actions=true。图持久化该值、旧记录可读同原因，绕过全部顶部即使授权，计 skipped_below_floor 按会话唯一；文本仍依回复授权。薪资草稿最终拒绝数字K/千万元及范围等薪资数字模式。
-- HumanTaskDraft 只返回上层，不自行写库。generate_holding_message 用独立严格 {text}、≤120字、披露/敏感/承诺/联系方式边界，传输/schema/边界失败固定模板再次全校验，不合 holding_identity_invalid。拒无标签邮箱、中国可选+86/0086/分隔符号码及10/11位北美号码，正文不入日志；dedupe_key 绑定入站，不自行保证上层发送幂等。
+- HumanTaskDraft 只返回上层，不自行写库。generate_holding_message 用独立严格 {text}、≤120字、披露/敏感/承诺/联系方式边界，要求原样包含 `identity.disclosure`（不得暗示 BOSS 官方或内置功能）且自定义披露原样保留；传输/schema/边界失败固定模板再次全校验，不合 holding_identity_invalid。拒无标签邮箱、中国可选+86/0086/分隔符号码及10/11位北美号码，正文不入日志；dedupe_key 绑定入站，不自行保证上层发送幂等。
 - transport(url, headers, body, timeout_s) 可合成注入，默认 urllib 到 LLM_BASE_URL/chat/completions，不自行读 .env。缺 message_id 可 order:<order> 兼容旧视口，持久化须稳定消息键；结构/引用验证不保证自然语言无幻觉。
 
 ## 消息清理与 Inbox
