@@ -83,7 +83,7 @@ delete_conversation(ref, *, timeout_s, before=None) 仅删除调用方指定单�
 4. 删除消息只点一次，重读后必须唯一标准真实 DIALOG，或同 package/activity UNKNOWN 严格专有确认框。标准框标题含温馨提示、正文完整匹配“确认删除与…的聊天吗？”且归一后联系人与目标精确相等（只忽略空白和标点，不接受子串），唯一可点击取消/删除。专有框要求唯一可见 cl_container、其内唯一 tv_title=温馨提示 与 tv_content 全文 fullmatch 并归一后精确等于目标（非子串）；全页唯一 ll_buttons 内唯一取消/删除、无栏外按钮，标题/正文在容器内，按钮栏在其内或紧邻下方（水平投影交、纵向间距0–300px），外框并集非全屏。任一缺失/歧义/联系人不同/前后台变化/非专有 UNKNOWN 不确认、不删除、不点取消，保留现场；通用 classifier 不改 UNKNOWN。
 5. 确认删除最多点一次，新读必须 MESSAGES、目标身份消失、删除前相邻锚点至少一个仍在。锚点从目标向上下各逐行找当前视口最近身份完整会话，可跨不完整邻行，不跨屏/不访问设备；无一有效锚点或删后都消失 unknown/anchor_missing，不把空集合当成功。先判目标还在再判锚点；全部满足 deleted，否则 unknown 且 confirm_clicks=1、effect_may_have_occurred=True。
 
-effect_may_have_occurred 只在已点击确认删除仍未证明成功时为真；not_performed 必须零次确认删除。结果仅不可逆 target_key/page/before-menu-confirmation-after 证据/confirm_clicks(0/1)/副作用标记，不含联系人/公司/正文。资格及先审计后删除由上层 message_cleanup 负责；正式 CLI cleanup --delete 清除已有筛选、保持未筛选、不恢复原筛选，not_performed/unknown 审计后整批停止，unknown 不重试。真实删除与当前 30 天历史边界仍未完成实机验收。
+effect_may_have_occurred 只在已点击确认删除仍未证明成功时为真；not_performed 必须零次确认删除。结果仅不可逆 target_key/page/before-menu-confirmation-after 证据/confirm_clicks(0/1)/副作用标记，不含联系人/公司/正文。资格及先审计后删除由上层 message_cleanup 负责；正式 CLI cleanup --delete 清除已有筛选、保持未筛选、不恢复原筛选，not_performed/unknown 审计后整批停止，unknown 不重试。真机已实际执行删除超期会话（本机数据库记录保留），但整批仍可能返回 `partial / top_not_verified`（列表顶部覆盖未证明），列表底部约 30 天边界与完整扫描覆盖尚未全量验收。
 
 ## 扩展、验证与同步维护
 
@@ -94,4 +94,4 @@ effect_may_have_occurred 只在已点击确认删除仍未证明成功时为真�
 
 不得埋 TODO/FIXME（应在设计明确待后续）、假设限制会消失而预留逻辑、自行扩大功能或盲目重放；权衡不清先问。新增、删除、改名、移动文件或修改动作时必须同步本指南与第二层设计，使职责、索引、接口、约束、验证命令、已知限制及校准一致。
 
-历史日期流水、旧合同、原始验证结果和扩展示例仅留本机忽略归档；旧口径不覆盖本正文。B1 详情仍 partial，各离线/有限实机结果不代表新职位/未读/删除整体实机验收，红像素/设备起点标记等校准范围以实施计划为准。
+历史日期流水、旧合同、原始验证结果和扩展示例仅留本机忽略归档；旧口径不覆盖本正文。B1 详情仍 partial，核心流程已有真机实测成果，但离线/单项/有限结果不代表剩余边界与异常情形已整体验收，红像素/设备起点标记等校准范围以实施计划为准。
