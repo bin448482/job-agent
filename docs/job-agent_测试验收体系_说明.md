@@ -19,9 +19,9 @@
 
 | 门禁 | 命令 | 当前结果 |
 |---|---|---|
-| 根 unittest | `python -m unittest discover -s tests -q` | 761 通过，1 skip |
+| 根 unittest | `python -m unittest discover -s tests -q` | 762 通过，0 skip |
 | 工作流专项 unittest | `python -m unittest discover -s tests/test_workflows -q` | 277 通过 |
-| 回放门禁 | `python scripts/replay_gate.py --full` | executed=761，skipped=1，failed=0，result=passed，coverage=incomplete（因 1 个 skip） |
+| 回放门禁 | `python scripts/replay_gate.py --full` | 本机带 `data/` 语料：executed=762，skipped=0，failed=0，result=passed，coverage=complete |
 | HR 离线校验 | `python evals/promptfoo/validate_offline.py` | PASS，22 个合成案例 |
 | 市场离线校验 | `python evals/market/validate_offline.py` | PASS，20 个抽取案例、6 个画像映射案例 |
 | Skill 离线校验 | `python evals/skills/validate_offline.py` | PASS，四套共 73 个案例 |
@@ -30,8 +30,9 @@
 注意：
 
 - `tests/test_workflows/` 没有 `__init__.py`，根 `discover -s tests` **不会**递归发现它，必须单独运行工作流专项；CI 已分别执行两个命令，本地验收也必须两条都跑。
-- 根 unittest 的 1 个 skip 与回放门禁的 1 个 skip 是同一项：`tests/replay/test_candidates_replay.py` 的 `test_dialog_candidates_when_reviewed_frames_exist`，原因 `zero_strict_fixture`。
-- 本机语料与 catalog 位于被忽略的 `data/`；新克隆/worktree/CI 缺语料时回放测试会 skip，属于“未覆盖”而非通过。
+- 回放 dialog 严格帧用例已由自包含合成严格 dialog 夹具（`tests/replay/test_candidates_replay.py` 的 `DialogCandidateReplayTests`）覆盖；本机带语料门禁不再有 skip，上表为 2026-12-25 主工作树基线（executed=762、skipped=0、failed=0、passed、coverage complete）。
+- 本机语料与 catalog 位于被忽略的 `data/`；新克隆/worktree/CI 缺语料时依赖本机语料的回放测试仍会显式 skip，属于“未覆盖”而非通过（这是 CI/新克隆环境边界，不是本机门禁 skip）。
+- CI（`.github/workflows/ci.yml`）现已加入三条不读 `.env`、不联网模型的离线校验（HR、市场、Skill）；CI 仍不运行本机 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，也不替代本机语料回放与直连手机设备层测试；云端实际执行结果须推送后确认。
 
 ## 三、覆盖矩阵
 
@@ -49,17 +50,18 @@
 | 岗位市场分析（Job Supervisor） | `tests/test_market/`、`tests/test_cli/test_workflow.py`（若涉及） | — | `tests/testdata/market_golden.json` 20 JD + 6 画像；`evals/market` | 真实模型评估按 `evals/market` 流程，输入为合成数据 |
 | Doctor/配置/数据库 | `tests/test_config.py`、`tests/test_doctor/`、`tests/test_cli/test_doctor.py`、`tests/test_database/test_database.py` | — | — | 迁移在临时库验证；未操作 `data/` 真实业务库；doctor 不替代实机设备层 |
 | Skill 指令 | `tests/test_llm_resume_html.py`、`python evals/skills/validate_offline.py` | — | `evals/skills/<skill>/cases.json`（四套共 73 例） | 模型正式评估需按流程执行，结果留忽略目录；离线校验不等于正式评估 |
-| 回放语料库 | `tests/replay/*` | 本机 catalog + 合成序列 | — | 本机当前：251 审核/预筛标签帧；严格读动作 `inspect_page 18/18`、`read_job_list 2/2`、`read_conversation_list 10/10`、`read_conversation 3/3`、`capture_recovery_evidence 18/18`；覆盖限制见下文 |
+| 回放语料库 | `tests/replay/*` | 本机 catalog + 合成序列 | — | 本机当前：251 审核/预筛标签帧；严格读动作 `inspect_page 18/18`、`read_job_list 2/2`、`read_conversation_list 10/10`、`read_conversation 3/3`、`capture_recovery_evidence 18/18`；dialog 候选由自包含合成严格 dialog 夹具覆盖；本机带语料回放门禁 executed=762/skipped=0/failed=0/coverage=complete；覆盖限制见下文 |
 
 ## 四、当前已知遗漏与边界
 
 ### 已确认、待收口（对应剩余实施计划）
 
-1. **R1 文档与 Skill 口径统一**：部分历史文档和 skill 仍使用“只以实机验证结果判断”“尚未实机复验”等旧口径；需要统一到确定性验收口径并同步三处 skill 副本。若 skill 文本变化影响正式评估基线，需按流程补跑受影响评估。
-2. **R2 回放 dialog skip**：`test_dialog_candidates_when_reviewed_frames_exist` 因无严格 `page_type=dialog` 帧 skip，导致根测试 `skipped=1`、回放门禁 `coverage=incomplete`；需补自包含合成严格 dialog 夹具，或明确记录豁免（不得把 skip 当覆盖通过）。
-3. **R3 最新 HR 提示词正式评估日期差**：`74473eb`（2026-12-24）改了 `hr_decision` / `holding_message` 提示词；离线校验通过，但本地最新正式 HR 评估目录为 2026-12-21。需补跑正式三轮评估或记录明确豁免。
-4. **R4 真机设备层测试记录缺失**：独立设备原语测试已按项目决定移除；按新口径将直连测试手机验证设备原语，但目前尚无执行留档，也尚未形成可复跑的本地清单记录。
-5. **R5 CI/本机回放可复现边界**：`.github/workflows/ci.yml` 运行 Ruff、gitleaks 密钥扫描、根 unittest 和工作流专项 unittest，但不运行 `replay_gate.py` 和三条离线校验命令；真实页面语料/catalog 在忽略目录，CI/新克隆缺语料时回放测试 skip。需明确 CI 的覆盖边界并记录本机完整回放验收证据；可评估将不读 `.env`、不联网的离线校验加入 CI。
+原 R2（回放 dialog skip）已由自包含合成严格 dialog 夹具解决并验证，不再列为待收口项。
+
+1. **R1 文档与 Skill 口径统一（文档/Skill 同步已完成，正式评估复跑归入 R3）**：当前文档与三处 skill 副本已统一到确定性验收口径并保持同步；历史校准记录中的旧措辞仅作历史保留。R1 改动影响的 `job-agent-onboarding` 与 `job-agent-quick-reference` 正式评估复跑尚未执行，归入 R3 处理。
+2. **R3 最新 HR 提示词正式评估日期差**：`74473eb`（2026-12-24）改了 `hr_decision` / `holding_message` 提示词；离线校验通过，但本地最新正式 HR 评估目录为 2026-12-21。需补跑正式三轮评估或记录明确豁免；R1 影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估同样尚未复跑。
+3. **R4 真机设备层测试记录缺失**：独立设备原语测试已按项目决定移除；按新口径将直连测试手机验证设备原语，但目前尚无执行留档，也尚未形成可复跑的本地清单记录。
+4. **R5 CI/本机回放可复现边界**：`.github/workflows/ci.yml` 运行 Ruff、gitleaks 密钥扫描、根 unittest、工作流专项 unittest，以及三条不读 `.env`、不联网的离线校验（`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`），但仍不运行 `replay_gate.py`。真实页面语料/catalog 在忽略目录，CI/新克隆缺语料时回放测试 skip（环境边界，不是本机门禁 skip）。需记录本机完整回放验收证据，并明确 CI 绿灯不代表本机完整回放或直连手机设备层已覆盖。
 
 ### 其他已知边界（不阻塞当前验收口径）
 
@@ -68,7 +70,7 @@
 - **授权组合**：合同测试覆盖各授权开关及代表性组合，但未穷举全部 32 种开关组合；如需穷举可在合成合同测试中参数化补强，不作为真实设备验收前置。
 - **数据库迁移**：迁移/幂等/视图下线在临时库测试；未在 `data/` 下真实业务库执行，属于上线前运维核验项，不是工作流逻辑验收门禁。
 - **范围外功能**：猎聘业务动作尚未实现；不属于当前验收范围。
-- **回放标签局限**：`_classify_ui` 对筛选面板、长按菜单、删除确认框等覆盖层通常只能给出 `messages`/`unknown`，相关结构断言按 XML 结构/合成夹具覆盖；`page_type=dialog` 严格帧缺失即 R2 的来源。真实语料缺前台/尺寸时只能做受限断言。
+- **回放标签局限**：`_classify_ui` 对筛选面板、长按菜单、删除确认框等覆盖层通常只能给出 `messages`/`unknown`，相关结构断言按 XML 结构/合成夹具覆盖；严格 `page_type=dialog` 候选已由自包含合成严格 dialog 夹具覆盖（不再 skip）；真实语料缺前台/尺寸时只能做受限断言。
 
 ## 五、验收记录与关闭标准
 

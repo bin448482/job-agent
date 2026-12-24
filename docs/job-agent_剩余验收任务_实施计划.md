@@ -19,20 +19,32 @@
 
 | 门禁/校验 | 当前结果 |
 |---|---|
-| `python -m unittest discover -s tests -q` | 761 通过，1 skip |
+| `python -m unittest discover -s tests -q` | 762 通过，0 skip |
 | `python -m unittest discover -s tests/test_workflows -q` | 277 通过 |
-| `python scripts/replay_gate.py --full` | executed=761，skipped=1，failed=0，result=passed，coverage=incomplete（因 1 个 skip） |
+| `python scripts/replay_gate.py --full` | 本机带 `data/` 语料：executed=762，skipped=0，failed=0，result=passed，coverage=complete |
 | `python evals/promptfoo/validate_offline.py` | PASS，22 个 HR 合成案例 |
 | `python evals/market/validate_offline.py` | PASS，20 个 JD 抽取案例、6 个画像映射案例 |
 | `python evals/skills/validate_offline.py` | PASS，四套 skill 共 73 个案例 |
 
-回放语料本机状态：审核/预筛标签帧 251；严格读动作全部通过（`inspect_page 18/18`、`read_conversation_list 10/10`、`read_conversation 3/3`、`capture_recovery_evidence 18/18`、`read_job_list 2/2`）；筛选面板、清理菜单、删除确认框结构断言通过。
+回放语料本机状态：审核/预筛标签帧 251；严格读动作全部通过（`inspect_page 18/18`、`read_conversation_list 10/10`、`read_conversation 3/3`、`capture_recovery_evidence 18/18`、`read_job_list 2/2`）；筛选面板、清理菜单、删除确认框结构断言通过；dialog 候选由自包含合成严格 dialog 夹具覆盖。
 
 历史补充：本地 `data/evals/` 存在 2026-12-20/12-21 的 HR 正式评估目录（12-21 第 1 轮 22/22 通过），以及 2026-12-24 的 skill 评估运行目录。以上历史记录不替代当前版本提示词/文档变更后的复验结论。
+
+环境边界：新克隆/worktree/CI 缺 `data/` 语料时，依赖本机语料的回放测试仍会显式 skip（属于未覆盖而非通过，这是环境边界，不是本机门禁 skip）。CI 现已在 tests job 的工作流专项 unittest 后加入三条不读 `.env`、不联网模型的离线校验（`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`），仍不运行 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，也不替代直连手机设备层测试。
+
+### 执行状态（2026-12-25）
+
+- **R1 文档与 Skill 同步：已完成**。文档/索引/Skill 三处副本已统一到确定性验收口径；Skill 与黄金集同步合并提交 `238aaec0783912b4c90300df4d733596b5410378`（含 `aa7479e473d42e507dc9c6a90aa3914ee3c3397e`、文档同步 `37b411fdf50efd375f6913e23c2cb81f023fa5ce` 与 `43a3586d0fcb840bc6ac637f242953ac38efbc4c`）。受 R1 文本变更影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估复跑尚未执行，归入 R3；`python evals/skills/validate_offline.py` 离线校验通过。
+- **R2 回放 dialog skip：已完成并在主工作树验证**。补充自包含合成严格 dialog 夹具提交合并 `d9c34ca1f74866a7ad06748eef02c1beaf4cc332`（分提交 `4ca8cc30e00129ae1f4635ae0cfcf3b2a8816d1b`）；`tests/replay/test_candidates_replay.py` 的 `DialogCandidateReplayTests` 两个 dialog 测试通过，`python scripts/replay_gate.py --full` 在主工作树带本机 `data/` 语料下为 executed=762、skipped=0、failed=0、result=passed、coverage=complete。
+- **R3 最新 HR 提示词与受影响 skill 正式评估：未完成/待执行**。最新 HR 提示词正式三轮评估仍未复跑（本地最新正式 HR 评估目录仍为 2026-12-21，晚于 `74473eb` 提示词变更）；`job-agent-onboarding`、`job-agent-quick-reference` 的受影响 skill 正式评估同样未复跑；需用户确认模型调用（仅合成数据、不操作手机）后按 R3 流程执行或记录明确豁免。
+- **R4 直连手机设备层测试与留档：未执行/待执行**。设备原语直连测试清单尚未执行留档；唯一需要手机配合，等待用户确认可用时段，不阻塞离线门禁。
+- **R5 CI/本机回放可复现边界：部分完成**。CI 已加入三条不读 `.env`、不联网的离线校验（`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`），仍不运行 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，skip 不算覆盖通过；本机/CI 边界与 README/CONTRIBUTING/测试验收体系说明已同步；推送后仍需确认云端实际执行结果，最终验收记录汇总待收口。
 
 ## 三、剩余问题与实施方案
 
 ### R1 文档与 Skill 验收口径统一
+
+**执行状态（2026-12-25）**：文档/Skill 同步已完成（合并 `238aaec0783912b4c90300df4d733596b5410378`）；受影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式评估复跑归入 R3，尚未执行。
 
 **目标**：消除仓库内“只以实机验证结果判断”“尚未实机复验”“离线不等于真机通过”等旧口径与已确认的确定性验收口径的冲突，所有当前文档、用户说明、测试说明和 skill 对同一套语义保持一致。
 
@@ -57,6 +69,8 @@
 **估算**：离线 0.5–1 人日，可与其他离线任务并行（注意避免与 R2 同时改同一 `tests/AGENTS.md` 索引产生冲突）。
 
 ### R2 回放门禁 1 个 skip 收口
+
+**执行状态（2026-12-25）**：已完成并在主工作树验证（合并 `d9c34ca1f74866a7ad06748eef02c1beaf4cc332`，分提交 `4ca8cc30e00129ae1f4635ae0cfcf3b2a8816d1b`）；合成严格 dialog 夹具（`DialogCandidateReplayTests`）通过，回放门禁 executed=762、skipped=0、failed=0、result=passed、coverage=complete。
 
 **目标**：消除根测试与回放门禁中的 `skipped=1`，让 `replay_gate --full` 达到 `failed=0`、`skipped=0`、`coverage=complete`。
 
@@ -85,6 +99,8 @@
 
 ### R3 最新 HR 提示词正式评估对齐
 
+**执行状态（2026-12-25）**：尚未复跑；最新 HR 提示词正式三轮评估与受影响 skill（`job-agent-onboarding`、`job-agent-quick-reference`）正式评估均待执行（需用户确认模型调用，仅合成数据、不操作手机）。
+
 **目标**：确认当前 `hr_decision` / `holding_message` 提示词版本的模型质量评估记录与代码一致，闭环历史上“提示词变更晚于最近正式评估目录”的缺口。
 
 **现状**：
@@ -111,6 +127,8 @@
 **估算**：离线模型执行约 30–90 分钟（视端点耗时），若失败再按校准轮次追加。
 
 ### R4 直连手机设备层测试与留档
+
+**执行状态（2026-12-25）**：尚未执行留档；等待用户确认手机可用时段，不阻塞离线门禁。
 
 **目标**：完成已确认的“第 3 层直接连接测试手机”的确定性设备原语验收；不做模拟器、不做额外夹具 App，不依赖真实 HR 内容、真实 BOSS 会话发送或删除。
 
@@ -142,6 +160,8 @@
 
 ### R5 可复现性与验收记录收口
 
+**执行状态（2026-12-25）**：部分完成；CI 三条离线校验已加入（tests job 的工作流专项 unittest 之后），仍不运行 `replay_gate`、不读本机 `.env`/语料/画像/数据库，skip 不算覆盖通过；本机/CI 边界已同步 README/CONTRIBUTING/测试验收体系说明；推送后实际云端结果待确认，最终验收记录汇总待收口。
+
 **目标**：明确“本机完整回放验收”与“CI/新克隆自包含测试”的边界，并把确定性门禁串成可复跑的收口清单，避免 CI 绿灯被误解为完整回放通过。
 
 **实施方案**：
@@ -170,6 +190,8 @@
 
 ## 四、建议执行顺序
 
+截至 2026-12-25：R1、R2 已完成（R2 已在主工作树验证）；剩余顺序为 R3（最新 HR 提示词正式评估与受影响 skill 正式评估）→ R5（CI 离线校验已加入，待最终验收记录与本机/CI 边界收口）→ R4（待手机可用时执行，不阻塞离线门禁）。原规划顺序保留如下供追溯：
+
 ```text
 1. R1 文档/Skill 口径统一（可与 R2、R5 并行；改完先跑离线校验）
         ↓
@@ -182,11 +204,11 @@
 5. R5 收口验收记录/CI 离线校验/更新 README 与索引
 ```
 
-如果希望完全串行：R1 → R2 → R3 → R5（离线收口）→ R4（手机可用时）；若 R1 改动了 skill 文本，先跑 `evals/skills/validate_offline.py`，再按需安排受影响 skill 的正式评估，避免与 R3 的评估输出混淆。
+如果希望完全串行：原顺序为 R1 → R2 → R3 → R5（离线收口）→ R4（手机可用时）；其中 R1、R2 已完成。剩余按 R3 → R5 → R4 执行；受影响 skill 的正式评估与 R3 的 HR 正式评估建议分别记录，避免评估输出混淆。
 
 ## 五、收口时的整体验收标准
 
-- 根测试、工作流测试、离线评估校验全部通过；回放门禁本机 `failed=0`、`skipped=0`、`coverage=complete`（如 R2 采用合成方案）。
+- 根测试、工作流测试、离线评估校验全部通过；回放门禁本机 `failed=0`、`skipped=0`、`coverage=complete`（R2 已采用合成方案完成）。
 - 最新提示词版本有正式三轮通过记录或明确豁免；四套 skill 的受影响评估有对应记录或明确说明。
 - 直连手机设备层清单通过，或如实记录阻塞/未测项，不伪造通过。
 - 文档与三处 skill 副本口径统一；不把确定性门禁结果宣称为“真机通过”，真实 BOSS 运行仅保留为现场观察记录。
