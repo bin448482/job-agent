@@ -5,7 +5,7 @@
 ## 目录结构
 
 - `job-agent-onboarding/`：零背景新用户首次使用与实机运行引导 skill；`SKILL.md` 为入口，含纯问候入口、环境前置、体检结果映射、`adb devices -l` 分支、选项前置、停止/unknown 正向路径、人工回复/交互后主动询问是否更新 profile（`inbox reply` 人工回复、HR 追问/缺失事实与 `inbox supplement`、`auto run` 审核项交互、Inbox 待办处理、普通对话事实补充/更正；`inbox reply` 不写 profile、候选回显、用户明确确认后才 `profile apply --confirm-ids`、拒绝不更新且不反复追问、询问不是启动审批）、跨 skill 回路与 6 行汇报模板，与 [docs/job-agent_新用户引导_说明.md](../docs/job-agent_新用户引导_说明.md) 同一套语义。
-- `job-agent-quick-reference/SKILL.md`：面向已入门/维护者的正式 CLI 速查；文首声明零背景先走 `job-agent-onboarding` 并给白话导航，内部实机通知只留在维护验收子节；含 `inbox reply` 不写 profile、`profile extract` 只生成待确认候选、`profile apply --confirm-ids` 显式确认与交互后（`inbox reply`、HR 追问/缺失事实、`auto run` 审核项交互、Inbox 待办处理、普通对话事实补充/更正）的主动询问闭环。
+- `job-agent-quick-reference/SKILL.md`：面向已入门/维护者的正式 CLI 速查；文首声明零背景先走 `job-agent-onboarding` 并给白话导航，内部真机现场观察通知只留在维护验收子节；含 `inbox reply` 不写 profile、`profile extract` 只生成待确认候选、`profile apply --confirm-ids` 显式确认与交互后（`inbox reply`、HR 追问/缺失事实、`auto run` 审核项交互、Inbox 待办处理、普通对话事实补充/更正）的主动询问闭环；验收口径统一为确定性验收门禁、真机运行只作现场观察。
 - `job-agent-quick-reference/references/`：doctor、BOSS action、数据库和开发验证约定的按需参考。
 - `job-agent-quick-reference/scripts/doctor.py`：只委派正式 CLI 的 doctor 兼容包装器；不得扩展为工作流或设备 API 入口。
 - `resume-interview/`：简历三入口访谈、canonical ResumeData JSON 交换层、更新/追加、HR 追问补充闭环、事实确认、交互后主动询问是否沉淀进 profile（`inbox reply`、HR 追问/缺失事实、`auto run` 审核项交互、Inbox 待办处理、普通对话事实补充/更正；`profile extract`/`inbox supplement` 候选→完整回显→用户明确确认→`profile apply --confirm-ids`，拒绝保持不变且不反复追问）与本机画像沉淀 skill；含零背景空画像支线（一问一答问清最小配置→init→render/预检说明可答计数→回 onboarding 复检），`SKILL.md` 为入口，`references/sources.md` 为外部 skill 可用性结论，`references/vendor/offer-toolkit/` 为 MIT 许可的第三方模板参考包（只读、不写画像），`AGENTS.md` / `CLAUDE.md` 为目录索引与转引。
