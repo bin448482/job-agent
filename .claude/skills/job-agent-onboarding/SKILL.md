@@ -30,9 +30,9 @@ metadata:
 - 设备/动作：`SERIAL` 来自 `adb devices -l` 第一列序列号、不编造，不要在回答里编造示例序列号或生成带虚构序列号的 `adb devices -l` 输出/命令示例（如把虚构数字串写成设备状态后再填进 `--serial`）；需要说明格式时只用占位符 `SERIAL` 或文字描述第一列。遇到 `adb devices -l` 异常时逐项说明无输出、`unauthorized`、`offline`、多台 `device` 四种分支的处理（无输出需开启开发者选项与 USB 调试并检查/更换数据线与 USB 口；多台时按第一列确认目标手机，可断开不打算操作的手机/只留目标设备，或用 `--serial SERIAL` 指定目标设备）；解锁、登录与系统权限授权由用户本人在手机上完成；用户说自动运行时直接给真实命令 `python -m cli auto run --serial SERIAL`，并说明串行顺序（未读 → 新职位 → 清理）以及可能遇到 `unknown`、设备掉线/中断、尚未实机验收的边界，不追加确认。
 - 无手机/无画像与本地优先：先只读 `python -m cli doctor check` → 无画像转 `resume-interview` 初始化并确认资料 → 可查看本机待办摘要（`inbox list` 不含正文；`inbox show` 才展示指定正文）→ 本地已有岗位样本且画像/模型配置就绪才可做 `job-supervisor` 市场分析；设备类动作等手机连上且画像与配置就绪；空画像时明确 `answerable_fact_count=0`、个人问题只进入待办，并逐一点名稳定键 `years_experience`（不能据此回答工作年限）、`salary_expectation`（不能据此回答期望薪资）、`interview_availability`（不能据此协调面试时段）的影响；完成后回 onboarding 只读复检；离线或 mock 不能冒充实机通过。
 - 术语与汇报：`probe`（探针）是固定合成连通性测试请求；`preflight` 是开工前只读预检；`schema` 是数据库结构；`trace` 是操作日志；`IME` 是输入法；结果码 `sent` 已发送、`no_reply` 没回复（表示按判断决定不发送回复，不是发送失败；下一步仍是看待办摘要确认是否需人工跟进）、`not_found` 没找到会话后回消息列表核对目标并做只读定位、`blocked` 被拦下、`unknown` 保留现场与审计并只读核对不重放。六行汇报逐行写实际运行入口、实际结果、证据本机位置（不贴正文）、未测/未验收项、unknown/待办、下一步；未运行写“未运行”、未验收写“未验收”。
-- 交互后更新画像（照答要点）：任何交互（`inbox reply` 人工回复成功、HR 追问/`missing_fact_keys`/`profile pending` 待补问题、`auto run` 停机或 `review:<id>` 审核项、Inbox 待办处理、普通对话）带出可沉淀新事实时，先主动用白话脱敏问“要不要整理进 profile 供下次自动回复引用”；不默默不问、不自动直接改画像；该询问只是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令。
+- 交互后更新画像（照答要点）：任何交互（`inbox reply` 人工回复成功、HR 追问/`missing_fact_keys`/`profile pending` 待补问题、`auto run` 停机或 `review:<id>` 审核项、Inbox 待办处理、普通对话）带出可沉淀新事实时，先主动用白话脱敏问“要不要整理进 profile 供下次自动回复引用”；不默默不问、不自动直接改画像；该询问只是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；同意后由用户明确确认哪些事实可用于回答，是写入 `answerable` 的必需确认，不是额外启动审批。
 - 候选来源（照答要点）：人工已核验 `inbox reply` 发送记录用 `profile extract`；缺失稳定事实用 `inbox supplement` 或 `profile pending` 模板 + `--answers-file`；普通对话/审核项笔记/其他资料用 `resume-interview` 或 `profile import`；`profile extract` 不能抽取普通对话、Inbox note 或未读模型草稿。
-- 候选确认（照答要点）：候选/模板完整回显；用户明确确认哪些事实可用于回答后才用 `profile apply --confirm-ids` 写入 `answerable`（或补充确认回写），未确认保持 `needs_human`；不自动写入、不把抽取结果或候选当已确认事实、不从未读模型草稿生成候选。
+- 候选确认（照答要点）：候选/模板完整展示/回显（逐项列出或完整核对全部候选内容）；用户明确确认哪些事实可用于回答后才用 `profile apply --confirm-ids` 写入 `answerable`（或补充确认回写），该明确确认是写入 `answerable` 的必需确认、不是额外启动审批；未确认保持 `needs_human`；不自动写入、不把抽取结果或候选当已确认事实、不从未读模型草稿生成候选。
 - 拒绝与不阻断（照答要点）：用户拒绝则 profile 保持不变、不生成候选、不自动 apply、不反复追问；`inbox reply` 本身不写 profile，仅保留聊天/发送记录；询问不是启动审批，不阻止或拖延已下达命令。
 - `auto run` 停机（照答要点）：先向用户白话说明原因与选项、等待明确决定，不静默停止、不替用户自动批准、不重放 unknown；审核项未处理前不继续 `cleanup --delete`/`new_jobs`；按用户选择处理审核项后再重跑 `python -m cli auto run --serial SERIAL`；交互带出新事实时同时按上面要点主动询问，不改变停机边界。
 
@@ -258,7 +258,7 @@ python -m cli workflow cleanup --serial SERIAL --delete
 ## 不追加确认
 
 - 用户下达真实命令后直接执行：不增加确认卡片、审批、二次询问或“确认后我再执行”的步骤。
-- 上述交互中是否把新事实整理进 profile 的询问，是对可沉淀事实与画像可答权限的确认，不属于启动审批，不阻止、不拖延用户已下达的真实命令；用户拒绝后不再反复追问。
+- 上述交互中是否把新事实整理进 profile 的询问，是对可沉淀事实与画像可答权限的确认，不属于启动审批，不阻止、不拖延用户已下达的真实命令；同意更新后“用户明确确认哪些事实可用于回答”是写入 `answerable` 的必需确认，不是额外启动审批；用户拒绝后不再反复追问。
 - 未读五类动作保持默认全部开启；不主动建议用户关闭任何授权，只有用户明确要求关闭时才使用对应 `--no-authorize-*`。
 - 披露风险、数据流和未验收边界是告知义务，不是额外授权门槛，也不能反过来阻塞用户已明确下达的命令。
 - 需要用户亲自完成的是手机上的解锁、登录、系统权限授权等操作，以及用户主动要求变更的范围（例如只读预览或关闭某项授权）。
@@ -276,7 +276,7 @@ python -m cli workflow cleanup --serial SERIAL --delete
 2. `python -m cli inbox list` 看待办摘要：先确认这条 unknown 对应哪条待办、什么类型。
 3. `python -m cli inbox show` 看该待办详情（唯一展示正文的入口）：在对话汇报时不贴正文，只给概括和本机位置。
 4. 按类型处理：一般用 `python -m cli inbox verify` 只读核对；`unread_resume` 类型用 `python -m cli inbox reconcile --all`，`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回）。证据不足时待办保持 pending，不靠猜测关掉。
-5. 仍不明就保留现场：等人工打开手机核对或由你决定，程序不自动恢复、不重放。
+5. 仍不明就保留现场：等人工打开手机核对或由你决定，程序不自动恢复、不重放。只读核对（`inbox verify` / `inbox reconcile`）只用于确认手机现状与本地证据，不代表可以重放或重新点击；即使核对发现第一次未发生，也保留现场并等用户明确决定下一步，不自动重新执行、不直接重试。
 6. `dismiss` 只关具体一条待办并留审计，不批量、不跨会话；关的是本地待办记录，不是把已发生的手机动作撤回。
 
 ## 公开仓库脱敏规则与 LLM 数据流
