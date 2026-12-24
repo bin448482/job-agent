@@ -1,5 +1,7 @@
 # tests/ 目录指南
 
+2026-12-24 Inbox 显式确认清空现有草稿回归（离线合成）：扩展 `test_inbox_reply_flow.py` 覆盖默认关闭/verify 未观察到草稿哈希时未知草稿仍 `draft_present` 零触碰、确认替换不同文先清空再输入并单次发送且 payload 仅存 `confirmed_replace_draft_sha256` 不存草稿正文、同文沿用续发只点一次、发送前草稿改变/消失/不同哈希拒绝零输入零点击、输入后 freshness 哈希不符不点击发送、无草稿时 flag 不改正常发送；扩展 `test_boss_messages.py` 验证 `required_replace_draft_sha256` 在发送前两次读屏都精确匹配否则 `draft_present`；扩展 `test_workflows.py` 验证预留 payload 哈希审计校验与不自动加入 known drafts；扩展 `test_cli/test_main.py` 与 `test_cli/test_workflow.py` 验证 `--confirmed-replace-draft` 默认关闭/帮助/透传及 verify 拒绝该参数。仅临时 SQLite/合成 XML/替身，未操作设备、模型或正式库。
+
 2026-12-24 Inbox 激活筛选清除与条件恢复回归（离线合成）：扩展 `test_workflows.py` 新增 `InboxVerifyFilterRestoreTests` 5 方法覆盖 verify 模式未知清除并记录 `not_restored_original_mode_unknown`、已知 unread/read 模式显式恢复确认、恢复失败/未确认 blocked、控件缺失/面板遮挡/清除确认失败真实原因及清除后失败保留核心原因；`test_inbox_reply_flow.py` 新增 4 方法用假动作覆盖激活筛选下 reply 核对/发送成功、模式未知保持未筛选、已知模式发送后恢复及恢复失败保留 sent 警告、清除失败发送前 blocked；`test_cli/test_inbox_reconcile.py` 新增 `ReconcileFilterTests` 4 方法覆盖 reconcile 清除/恢复/负向原因；`test_cli/test_workflow.py` 新增 1 方法验证 CLI reply 透传 restore 警告；`test_boss_messages.py` 新增 1 方法验证激活筛选仅“取消筛选”时 `set_conversation_filter` 不误当“筛选”入口点击，既有恢复动作用例继续覆盖取消控件确认与遮挡/缺失契约。仅临时 SQLite/MagicMock 动作，未操作设备/模型/真实库。
 
 ## 目录职责

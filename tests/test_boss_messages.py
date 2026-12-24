@@ -836,6 +836,75 @@ class BossMessagesTests(unittest.TestCase):
             call[0] in {"tap", "input_text", "prepare_text_input"} for call in device.calls
         ))
 
+    def test_send_text_requires_confirmed_draft_hash_until_input(self) -> None:
+        """用户确认的草稿哈希在发送前两次读屏都须仍精确存在，否则零输入零点击。"""
+
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        old_draft = "合成用户确认清空的旧草稿"
+        other_draft = "合成期间改成的陌生草稿"
+        new_text = "合成替换后的回复"
+        old_hash = sha256(old_draft.encode("utf-8")).hexdigest()
+        old_chat = _send_chat_xml(input_text=old_draft)
+        new_chat = _send_chat_xml(input_text=new_text)
+        sent_chat = _send_chat_xml(outbound=(new_text,))
+
+        with device_context(
+            _FakeDevice, [old_chat, new_chat, sent_chat],
+            name="b2-required-draft-replace",
+        ) as (trace, device):
+            result = BossActions(device).send_text(
+                ref, new_text, keyboard_package="com.android.adbkeyboard",
+                timeout_s=10.0,
+                replace_verified_draft_sha256=(old_hash,),
+                required_replace_draft_sha256=old_hash,
+            )
+        self.assertEqual(result.status, "performed")
+        inputs = [call for call in device.calls if call[0] == "input_text"]
+        self.assertEqual([call[1] for call in inputs], [new_text])
+        self.assertEqual(device.input_replace_flags, [True])
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+        cases = (
+            ("changed_before_read", [_send_chat_xml(input_text=other_draft)]),
+            ("missing_before_read", [_send_chat_xml()]),
+        )
+        for name, snapshots in cases:
+            with self.subTest(case=name), device_context(
+                _FakeDevice, snapshots, name="b2-required-draft-" + name,
+            ) as (trace, device):
+                with self.assertRaises(BossActionError) as raised:
+                    BossActions(device).send_text(
+                        ref, new_text, keyboard_package="com.android.adbkeyboard",
+                        timeout_s=10.0,
+                        replace_verified_draft_sha256=(old_hash,),
+                        required_replace_draft_sha256=old_hash,
+                    )
+                self.assertEqual(raised.exception.reason, "draft_present")
+                self.assertFalse(any(
+                    call[0] in {"tap", "input_text", "prepare_text_input"}
+                    for call in device.calls
+                ))
+
+        refresh_cases = (
+            ("changed_before_input", [old_chat, _send_chat_xml(input_text=other_draft)]),
+            ("missing_before_input", [old_chat, _send_chat_xml()]),
+        )
+        for name, dump_snapshots in refresh_cases:
+            with self.subTest(case=name), device_context(
+                _FakeDevice, [old_chat], name="b2-required-refresh-" + name,
+            ) as (trace, device):
+                device.dump_snapshots = dump_snapshots
+                result = BossActions(device).send_text(
+                    ref, new_text, keyboard_package="com.android.adbkeyboard",
+                    timeout_s=10.0,
+                    replace_verified_draft_sha256=(old_hash,),
+                    required_replace_draft_sha256=old_hash,
+                )
+                self.assertEqual((result.status, result.reason), ("not_performed", "draft_present"))
+                self.assertFalse(any(
+                    call[0] in {"tap", "input_text"} for call in device.calls
+                ))
+
     def test_chat_input_draft_sha256_ignores_empty_and_invalid_xml(self) -> None:
         """残留草稿识别只返回唯一非空输入框哈希，不返回空输入或损坏 XML 的哈希。"""
 

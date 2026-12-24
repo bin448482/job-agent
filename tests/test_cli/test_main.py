@@ -83,6 +83,29 @@ class TestArgumentParser(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.parser.parse_args(["query", "conversations"])
 
+    def test_inbox_reply_confirmed_replace_draft_flag_defaults_off(self):
+        """reply 的显式草稿替换确认默认关闭，帮助说明含义与风险；verify 不接受该参数。"""
+
+        default = self.parser.parse_args(
+            ["inbox", "reply", "item-1", "--text-file", "reply.txt", "--serial", "s1"])
+        explicit = self.parser.parse_args(
+            ["inbox", "reply", "item-1", "--text-file", "reply.txt", "--serial", "s1",
+             "--confirmed-replace-draft"])
+        self.assertIs(default.confirmed_replace_draft, False)
+        self.assertIs(explicit.confirmed_replace_draft, True)
+        with patch("sys.stdout", new_callable=StringIO) as stdout:
+            with self.assertRaises(SystemExit) as raised:
+                self.parser.parse_args(["inbox", "reply", "--help"])
+        self.assertEqual(raised.exception.code, 0)
+        help_text = stdout.getvalue()
+        self.assertIn("--confirmed-replace-draft", help_text)
+        self.assertIn("清空", help_text)
+        with patch("sys.stderr", new_callable=StringIO):
+            with self.assertRaises(SystemExit):
+                self.parser.parse_args(
+                    ["inbox", "verify", "item-1", "--serial", "s1",
+                     "--confirmed-replace-draft"])
+
     def test_inbox_dismiss_accepts_note_and_legacy_reason(self):
         """dismiss 使用规格要求的 --note，同时兼容历史 --reason。"""
 

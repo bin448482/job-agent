@@ -69,7 +69,7 @@ flowchart TD
 python -m cli inbox list --needs-review --format json
 python -m cli inbox show ITEM --format json
 python -m cli inbox verify ITEM --serial SERIAL
-python -m cli inbox reply ITEM --text-file PATH --serial SERIAL
+python -m cli inbox reply ITEM --text-file PATH --serial SERIAL [--confirmed-replace-draft]
 python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent
 python -m cli inbox dismiss ITEM --reason "无需继续处理"
 ```
@@ -80,10 +80,12 @@ python -m cli inbox dismiss ITEM --reason "无需继续处理"
 
 `reconcile-reply` 仅用于用户在手机上人工确认某次 `hr_followup_reply` 预占“未发出”的场景：必须显式给出 `--confirmed-not-sent` 和待收敛的 `--decision-id N`，并在设备上只读核对会话且确认不存在未记录人工出站。核对通过后在单事务内把 `unknown` 收敛为 `not_performed` 并记录 `resolution=confirmed_not_sent`、原 transition 与核对证据，同时只保存只读观察到的手机输入框残留草稿 SHA-256（不保存正文），不删除历史记录；核对不足、状态非 unknown、发现未记录出站或身份不符都保持原记录。收敛后同一会话可用 `conversation_key` 重新 `inbox reply`：输入框残留草稿哈希与已确认记录匹配时，同文续发或先清空再输入不同原文并保持单次点击；手机草稿与已确认哈希不符（例如用户另输入内容）仍按 `draft_present` 零触碰。不会自动把 unknown 当未发出，已发送只认核验出站证据，确认收敛本身不触发任何发送点击。
 
+`inbox reply` 默认仍拒绝输入框中任何未知非空草稿（`draft_present` 零触碰）。新增显式 `--confirmed-replace-draft`（默认关闭，无环境变量或自动推断）：仅当用户在对话中明确确认“当前输入框草稿不是本人留下/同意清空重发”时在命令上给出；只读 verify 阶段的 `input_draft_sha256` 作为唯一哈希依据，与 `known_auto_draft_hashes` 合并传给 `send_text` 并要求发送前输入法准备前后两次读屏都仍存在且哈希精确等于该观察值；草稿在期间改变、消失或变成其它未知草稿均按 `draft_present` 拒绝且零输入零点击、不误清空。verify 未观察到草稿时 flag 不改变正常空输入框发送；草稿哈希不可读、身份/最新尾部/未记录外部出站/未决发送等校验仍维持原有 blocked/unverified 边界。输入后发送前 `freshness_only` 复核也记录当前输入框哈希，确认清空路径要求当前哈希等于本次回复全文哈希，否则 `input_review_rejected` 不点击发送；同文草稿按既有续发路径单次发送，不同文先清空再输入完整原文并核验唯一新增出站。预留决定 payload 仅在 flag 生效且观察到草稿时保存 `confirmed_replace_draft_sha256` 哈希级审计证据（不保存正文），既有 sent/not_performed/unknown 状态合同与输出脱敏不变、不新增 schema 字段。本入口已离线合成验证，尚未实机复验。
+
 `verify` 的顶部入口 `unknown_action` 待办按保存身份只读核对顶部 `requested/done`（简历另认明确系统行），证明完成才原子收敛 graph_action/followup/discovery；证据不足保持 pending 并记录 `action_not_proven`，会话完整不存在返回 `superseded`，只有真实回复发送未决预占才在设备前返回 `hr_followup_reply_unresolved`。
 
 B2 的发送结果按一条新增我方文本消息的完整正文与回复原文精确匹配。正文内换行和空行属于同一条消息；发送前已存在的同文旧消息不算本次发送，输入框消费、尾部证据及失败/发送中状态仍须通过。
 
 `python -m cli inbox supplement` 可导出待补充问题；用 `--answers-file` 回写答案时，只有明确确认的事实才进入可答画像。补充是本地操作，不发消息，也不自动关闭待办。
 
-清理流程会跳过有 pending 待办的会话。设备命令使用同 serial 的本机互斥锁；锁不提供跨主机排他。`inbox reply` 人工回复已真机实际发送成功并核验为新增出站、归档 completed；`inbox reconcile-reply --confirmed-not-sent` 已真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 已真机成功收敛旧 `unknown_action` 为 `not_performed`/`dismissed`。`inbox verify` 的历史局部尝试与正向核对边界按原事实保留；其余边界与异常情形仍在补验，不能视作完整通过。`inbox supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，不能用真机工作流验收替代。
+清理流程会跳过有 pending 待办的会话。设备命令使用同 serial 的本机互斥锁；锁不提供跨主机排他。`inbox reply` 人工回复已真机实际发送成功并核验为新增出站、归档 completed；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿为离线合成实现，尚未实机复验；`inbox reconcile-reply --confirmed-not-sent` 已真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 已真机成功收敛旧 `unknown_action` 为 `not_performed`/`dismissed`。`inbox verify` 的历史局部尝试与正向核对边界按原事实保留；其余边界与异常情形仍在补验，不能视作完整通过。`inbox supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，不能用真机工作流验收替代。

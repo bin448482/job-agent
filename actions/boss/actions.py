@@ -361,6 +361,7 @@ class BossActions:
         on_input_verified: Any = None,
         verify_identity: bool = True,
         replace_verified_draft_sha256: tuple[str, ...] = (),
+        required_replace_draft_sha256: str | None = None,
     ) -> SendTextResult:
         """在目标会话核验输入全文，点击一次发送并核验新增我方消息。
 
@@ -368,6 +369,8 @@ class BossActions:
         verify_identity=False 时跳过聊天身份核对；机械核验保持不变。
         replace_verified_draft_sha256 仅允许替换调用方已核实的本系统旧自动
         输入草稿哈希；其它已有草稿仍报告 draft_present 并保留。
+        required_replace_draft_sha256 是用户显式确认清空的当前观察草稿哈希，
+        发送前两次读屏都必须仍精确匹配，否则 draft_present 零输入零点击。
         """
 
         return self._run_action(
@@ -380,6 +383,7 @@ class BossActions:
                 on_input_verified=on_input_verified,
                 verify_identity=verify_identity,
                 replace_verified_draft_sha256=replace_verified_draft_sha256,
+                required_replace_draft_sha256=required_replace_draft_sha256,
                 deadline=deadline, operation_id=operation_id,
             ),
             parameters={

@@ -763,15 +763,18 @@ def _verify_chat_freshness(
         )
     except BossActionError as error:
         return _result(request, "blocked", error.reason)
+    draft_sha256 = chat_input_draft_sha256(view.ui_xml)
     if view.latest_tail_visible is False:
         return _result(
             request, "unverified", "latest_tail_not_visible",
             scope=view.read_scope, evidence=view.context_ref,
+            draft_sha256=draft_sha256,
         )
     if not _business_signature(view.messages):
         return _result(
             request, "unverified", "target_message_unavailable", latest=None,
             scope=view.read_scope, evidence=view.context_ref,
+            draft_sha256=draft_sha256,
         )
     latest = _target_message_key(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
@@ -788,16 +791,18 @@ def _verify_chat_freshness(
         return _result(
             request, "unverified", "outbound_identity_unavailable", latest=latest,
             scope=view.read_scope, evidence=view.context_ref,
+            draft_sha256=draft_sha256,
         )
     if unmatched:
         return _result(
             request, "verified", "answered_external", latest=latest, outbound=unmatched,
             outbound_texts=unmatched_texts,
             scope=view.read_scope, evidence=view.context_ref,
+            draft_sha256=draft_sha256,
         )
     return _result(
         request, "verified", None, latest=latest, scope=view.read_scope,
-        evidence=view.context_ref,
+        evidence=view.context_ref, draft_sha256=draft_sha256,
     )
 
 

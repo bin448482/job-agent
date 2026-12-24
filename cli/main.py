@@ -156,6 +156,14 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
             command.add_argument("--all", action="store_true", help="串行核对所有 pending 待办会话")
         else:
             command.add_argument("--text-file", help="UTF-8 原文回复文件，保留换行")
+            command.add_argument(
+                "--confirmed-replace-draft", action="store_true", default=False,
+                help=(
+                    "用户已明确确认当前输入框已有草稿不是本人留下并同意清空后重发；"
+                    "仅在只读 verify 观察到该草稿且发送前哈希仍一致时替换，"
+                    "草稿变化/消失/变为其它草稿仍拒绝；默认关闭，不读取环境变量或自动推断"
+                ),
+            )
         command.set_defaults(handler=inbox_command)
 
     inbox_reconcile = inbox_subparsers.add_parser(

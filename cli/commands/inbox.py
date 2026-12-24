@@ -800,6 +800,9 @@ def _device_command(args: Any) -> int:
                             contact_name=item["contact_name"], company=item["company"] or None,
                             preview_hash=_preview_hash(connection, item), serial=args.serial.strip(),
                             operation_id=operation_id, text=text, job=item.get("position") or None,
+                            confirmed_replace_draft=(
+                                getattr(args, "confirmed_replace_draft", False) is True
+                            ),
                         ), ctx=ctx, actions=actions, keyboard_package=args.settings.adb_keyboard_package,
                         timeout_s=max(0.001, ctx.remaining_seconds()),
                     )

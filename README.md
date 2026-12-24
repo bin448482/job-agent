@@ -197,7 +197,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | `python -m cli inbox supplement [--item ITEM] [--format text|json]` / `python -m cli inbox supplement --item ITEM --answers-file data/inbox/answers.json` | 导出待补充问题，或回写已确认答案。 | 纯本地操作；不发送消息、不结清待办；答案未确认时保持 `needs_human`。 |
 | `python -m cli inbox dismiss ITEM --reason "无需继续处理"` | 关闭指定待办。 | 只处理指定 item；也支持 `--followup-id N` 指定单个 pending 主键。 |
 | `python -m cli inbox verify ITEM --serial SERIAL` / `python -m cli inbox verify --all --serial SERIAL` | 在设备上核对 Inbox 待办。 | 证据不足时保持 pending；受同机设备锁约束。 |
-| `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL` | 发送单条人工原文回复。 | 文件原文及换行保持不变；回复面向整个会话，不要求绑定特定入站消息，可连续多次调用；每次重新核对会话身份与最新尾部、只发送一次，unknown 不重放；真机已实际发送成功并核验为新增出站、归档 completed。 |
+| `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL [--confirmed-replace-draft]` | 发送单条人工原文回复。 | 文件原文及换行保持不变；回复面向整个会话，不要求绑定特定入站消息，可连续多次调用；每次重新核对会话身份与最新尾部、只发送一次，unknown 不重放；默认输入框有未知草稿时 `draft_present` 零触碰，仅在用户显式确认 `--confirmed-replace-draft` 且只读 verify 观察到草稿哈希、发送前草稿仍精确未变时清空重输（只记哈希不记正文）；真机已实际发送成功并核验为新增出站、归档 completed，显式草稿替换入口为离线验证未实机复验。 |
 | `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent` | 用户人工确认某次回复未发出后收敛对应 unknown 预占。 | 必须显式确认且经设备只读核对无未记录出站；只收敛 unknown 为 `not_performed`/`confirmed_not_sent`，保留历史，随后可用同一会话重试；真机已验证收敛后同会话重试发送成功。 |
 | `python -m cli query jobs [--pending] [--limit N] [--platform PLATFORM] [--db PATH]` | 只读查询已采集职位。 | 不修改业务库。 |
 | `python -m cli profile init`, `python -m cli profile import`, `python -m cli profile apply`, `python -m cli profile render`, `python -m cli profile pending`, `python -m cli profile extract` | 初始化、导入、确认、渲染或补充画像。 | 纯本地；导入/抽取候选须经显式确认，未确认内容不转为可答事实。 |
@@ -284,11 +284,11 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 `supplement`（补充资料）分两步：先把待办对应的人工问题导出成文件，你填完答案并确认后，再导入写回画像。例如 HR 问"几年经验？"，你确认答案"3 年后端经验"后，它会被记成一条已确认事实；没确认的答案不会被拿去回答 HR（保持 `needs_human` 待人工状态）。答案文件格式示例：`{"answers":[{"fact_id":"years_experience","text":"...","confirmed":true}]}`。补充只改本机资料，不发消息，也不关闭待办——待办还要用 `reply` 回复或 `dismiss` 关闭。
 
-`reply`（人工回复）命令本身就是授权：文件里的原文和换行原样发送，不追加身份说明、发送前不二次确认，空白文本会被拒绝。发送前会重新核对目标还是那条 HR 消息，只发一次；成功后这条待办标记为已回复，更早的同会话待办标记为已过期；结果不明则保留待办和记录、不重发。如果已经有人回复过、或还有未决动作，会提示先核对并拦下发送；`dismiss`（关闭待办）仍可用于人工收尾。
+`reply`（人工回复）命令本身就是授权：文件里的原文和换行原样发送，不追加身份说明、发送前不二次确认，空白文本会被拒绝。发送前会重新核对目标还是那条 HR 消息，只发一次；成功后这条待办标记为已回复，更早的同会话待办标记为已过期；结果不明则保留待办和记录、不重发。如果已经有人回复过、或还有未决动作，会提示先核对并拦下发送；`dismiss`（关闭待办）仍可用于人工收尾。输入框里已有非空草稿且无法确认来历时，默认仍按 `draft_present` 拒绝且不触碰输入框；只有用户确认草稿不是本人留下、明确给出 `--confirmed-replace-draft` 时，才会在 verify 只读观察到草稿哈希且发送前哈希仍一致的前提下清空后重发（只记录哈希审计，不记录/输出草稿正文；期间草稿变化、消失或输入后 freshness 哈希不符都会拒绝）。
 
 所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut。锁被占用时立即返回 `device_busy`，不等待、不抢占；进程退出自动释放。该锁不保证跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理会跳过有 pending 待办的会话，并保留精确 pending 匹配和历史同联系人保守保护；Inbox 实现仍使用现有七表，不做数据库迁移。
 
-真机已验证人工回复 `inbox reply` 实际发送成功并核验为新增出站、归档 completed；`inbox reconcile-reply --confirmed-not-sent` 真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 真机已成功收敛旧的 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。其余边界与异常情形仍在补验。`supplement` 的纯本地问题导出和已确认答案回写已实现并有离线测试；它们只改本机资料，不发消息，也不自动结清待办，属于本地/离线能力，不能用真机工作流验收替代。
+真机已验证人工回复 `inbox reply` 实际发送成功并核验为新增出站、归档 completed；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿入口已完成合成/离线验证，尚未实机复验；`inbox reconcile-reply --confirmed-not-sent` 真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 真机已成功收敛旧的 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。其余边界与异常情形仍在补验。`supplement` 的纯本地问题导出和已确认答案回写已实现并有离线测试；它们只改本机资料，不发消息，也不自动结清待办，属于本地/离线能力，不能用真机工作流验收替代。
 
 </details>
 

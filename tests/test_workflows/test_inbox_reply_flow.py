@@ -176,11 +176,13 @@ class InboxReplyFlowTests(unittest.TestCase):
         return fake_send_text
 
     def _request_run(self, connection, context, request, frames, verify_results, *,
-                     outbound=True, outbound_key="synthetic-outbound"):
+                     outbound=True, outbound_key="synthetic-outbound", dump_snapshots=None):
         """以真实 Inbox/B2 入口运行替身设备，并只替换设备 freshness 数据源。"""
 
         with device_context(_FakeDevice, frames, name="inbox-reply-flow") as (_trace, device):
             device.serial = "synthetic-serial"
+            if dump_snapshots is not None:
+                device.dump_snapshots = dump_snapshots
             actions = BossActions(device)
             with patch("workflows.boss.inbox_reply.run_inbox_verify", side_effect=verify_results) as verify, \
                     patch("workflows.boss.inbox_reply._verified_outbound",
@@ -1380,6 +1382,289 @@ class InboxReplyFlowTests(unittest.TestCase):
                 [call for call in device.calls if call[0] == "prepare_text_input"], [],
             )
 
+
+    def test_default_flag_and_unreadable_observed_draft_still_reject_unknown_draft(self):
+        """默认关闭或 verify 未读到草稿哈希时，任意未知草稿仍 draft_present 零触碰。"""
+
+        draft_text = "合成未知草稿"
+        draft_hash = sha256(draft_text.encode("utf-8")).hexdigest()
+        cases = (
+            ("flag_off_with_observed_draft", False, draft_hash),
+            ("flag_on_with_unreadable_observed_draft", True, None),
+        )
+        for name, confirmed, observed in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, request, _followup_id = self._database(
+                    directory, "op-draft-reject-" + name,
+                )
+                stack.callback(connection.close)
+                guarded = InboxReplyInput(
+                    item_id=request.item_id, conversation_key=request.conversation_key,
+                    message_key=request.message_key, followup_ids=request.followup_ids,
+                    contact_name=request.contact_name, company=request.company,
+                    preview_hash=request.preview_hash, serial=request.serial,
+                    operation_id=request.operation_id, text=request.text,
+                    job=request.job, confirmed_replace_draft=confirmed,
+                )
+                result, device, verify = self._request_run(
+                    connection, context, guarded,
+                    [_send_chat_xml(input_text=draft_text)],
+                    [self._verified(draft_sha256=observed)],
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason_code, "draft_present")
+                self.assertEqual(verify.call_count, 1)
+                self.assertFalse(any(
+                    call[0] in {"tap", "input_text", "prepare_text_input"}
+                    for call in device.calls
+                ))
+                self.assertEqual(records.pending_hr_followup_count(connection), 1)
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (result.reply_decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "not_performed")
+                self.assertNotIn("confirmed_replace_draft_sha256", json.loads(row["decision_value"]))
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'",
+                ).fetchone()[0], 0)
+
+    def test_confirmed_replace_draft_replaces_different_text_and_audits_hash_only(self):
+        """显式确认且 verify 观察哈希未变时，清空旧草稿输入新文并单次发送，审计只存哈希。"""
+
+        old_draft = "合成非本人留下的旧草稿"
+        old_hash = sha256(old_draft.encode("utf-8")).hexdigest()
+        reply_hash = sha256(self.text.encode("utf-8")).hexdigest()
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-confirmed-replace-diff",
+            )
+            stack.callback(connection.close)
+            guarded = InboxReplyInput(
+                item_id=request.item_id, conversation_key=request.conversation_key,
+                message_key=request.message_key, followup_ids=request.followup_ids,
+                contact_name=request.contact_name, company=request.company,
+                preview_hash=request.preview_hash, serial=request.serial,
+                operation_id=request.operation_id, text=request.text,
+                job=request.job, confirmed_replace_draft=True,
+            )
+            frames = [
+                _send_chat_xml(input_text=old_draft),
+                _send_chat_xml(input_text=self.text),
+                _send_chat_xml(outbound=(self.text,)),
+            ]
+            result, device, verify = self._request_run(
+                connection, context, guarded, frames,
+                [self._verified(draft_sha256=old_hash),
+                 self._verified(draft_sha256=reply_hash)],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(verify.call_count, 2)
+            self.assertEqual(
+                [call[1] for call in device.calls if call[0] == "input_text"],
+                [self.text],
+            )
+            self.assertEqual(device.input_replace_flags, [True])
+            self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
+            row = connection.execute(
+                "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                (result.reply_decision_id,),
+            ).fetchone()
+            self.assertEqual(row["action_result"], "performed")
+            payload = json.loads(row["decision_value"])
+            self.assertEqual(payload["confirmed_replace_draft_sha256"], old_hash)
+            self.assertNotIn(old_draft, row["decision_value"])
+            outbound = connection.execute(
+                """SELECT content FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual([entry["content"] for entry in outbound], [self.text])
+
+    def test_confirmed_replace_draft_same_text_resumes_existing_draft_once(self):
+        """确认清空的草稿与本次回复同文时沿用直接发送路径，不重新输入且只点一次。"""
+
+        draft_hash = sha256(self.text.encode("utf-8")).hexdigest()
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-confirmed-replace-same",
+            )
+            stack.callback(connection.close)
+            guarded = InboxReplyInput(
+                item_id=request.item_id, conversation_key=request.conversation_key,
+                message_key=request.message_key, followup_ids=request.followup_ids,
+                contact_name=request.contact_name, company=request.company,
+                preview_hash=request.preview_hash, serial=request.serial,
+                operation_id=request.operation_id, text=request.text,
+                job=request.job, confirmed_replace_draft=True,
+            )
+            frames = [
+                _send_chat_xml(input_text=self.text),
+                _send_chat_xml(outbound=(self.text,)),
+            ]
+            result, device, verify = self._request_run(
+                connection, context, guarded, frames,
+                [self._verified(draft_sha256=draft_hash),
+                 self._verified(draft_sha256=draft_hash)],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(verify.call_count, 2)
+            self.assertEqual(
+                [call for call in device.calls if call[0] == "input_text"], [],
+            )
+            self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+            row = connection.execute(
+                "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                (result.reply_decision_id,),
+            ).fetchone()
+            self.assertEqual(row["action_result"], "performed")
+            self.assertEqual(
+                json.loads(row["decision_value"])["confirmed_replace_draft_sha256"],
+                draft_hash,
+            )
+
+    def test_confirmed_replace_draft_rejects_changed_or_missing_draft_before_input(self):
+        """确认后草稿在发送前改变/消失/变为其它哈希时 draft_present 零输入零点击。"""
+
+        old_draft = "合成确认时的旧草稿"
+        old_hash = sha256(old_draft.encode("utf-8")).hexdigest()
+        other_draft = "合成期间出现的陌生草稿"
+        old_xml = _send_chat_xml(input_text=old_draft)
+        cases = (
+            ("changed_before_read", [other_draft], None),
+            ("missing_before_read", [""], None),
+            ("changed_before_input", [old_draft], [old_xml, _send_chat_xml(input_text=other_draft)]),
+            ("missing_before_input", [old_draft], [old_xml, _send_chat_xml()]),
+        )
+        for name, frame_texts, dumps in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, request, _followup_id = self._database(
+                    directory, "op-confirmed-reject-" + name,
+                )
+                stack.callback(connection.close)
+                guarded = InboxReplyInput(
+                    item_id=request.item_id, conversation_key=request.conversation_key,
+                    message_key=request.message_key, followup_ids=request.followup_ids,
+                    contact_name=request.contact_name, company=request.company,
+                    preview_hash=request.preview_hash, serial=request.serial,
+                    operation_id=request.operation_id, text=request.text,
+                    job=request.job, confirmed_replace_draft=True,
+                )
+                frames = [
+                    _send_chat_xml(input_text=text) for text in frame_texts
+                ]
+                result, device, verify = self._request_run(
+                    connection, context, guarded, frames,
+                    [self._verified(draft_sha256=old_hash)],
+                    dump_snapshots=dumps,
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason_code, "draft_present")
+                self.assertEqual(verify.call_count, 1)
+                self.assertFalse(any(
+                    call[0] in {"tap", "input_text"} for call in device.calls
+                ))
+                self.assertEqual(records.pending_hr_followup_count(connection), 1)
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'",
+                ).fetchone()[0], 0)
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (result.reply_decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "not_performed")
+                payload = json.loads(row["decision_value"])
+                self.assertEqual(payload["confirmed_replace_draft_sha256"], old_hash)
+                self.assertNotIn(old_draft, row["decision_value"])
+
+    def test_confirmed_replace_draft_freshness_rejects_changed_draft_before_send_click(self):
+        """发送前 freshness 必须仍见本次精确输入哈希；期间改稿/消失/回退均不点击发送。"""
+
+        old_draft = "合成确认时的旧草稿"
+        old_hash = sha256(old_draft.encode("utf-8")).hexdigest()
+        cases = (
+            ("changed_after_input", sha256("合成点击前又改的草稿".encode("utf-8")).hexdigest()),
+            ("missing_after_input", None),
+            ("reverted_to_old_draft", old_hash),
+        )
+        for name, freshness_draft in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, request, _followup_id = self._database(
+                    directory, "op-confirmed-fresh-" + name,
+                )
+                stack.callback(connection.close)
+                guarded = InboxReplyInput(
+                    item_id=request.item_id, conversation_key=request.conversation_key,
+                    message_key=request.message_key, followup_ids=request.followup_ids,
+                    contact_name=request.contact_name, company=request.company,
+                    preview_hash=request.preview_hash, serial=request.serial,
+                    operation_id=request.operation_id, text=request.text,
+                    job=request.job, confirmed_replace_draft=True,
+                )
+                frames = [
+                    _send_chat_xml(input_text=old_draft),
+                    _send_chat_xml(input_text=self.text),
+                ]
+                result, device, verify = self._request_run(
+                    connection, context, guarded, frames,
+                    [self._verified(draft_sha256=old_hash),
+                     self._verified(draft_sha256=freshness_draft)],
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason_code, "input_review_rejected")
+                self.assertEqual(verify.call_count, 2)
+                self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 1)
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'",
+                ).fetchone()[0], 0)
+                row = connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (result.reply_decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "not_performed")
+                self.assertEqual(records.pending_hr_followup_count(connection), 1)
+
+    def test_confirmed_replace_draft_without_observed_draft_sends_normally(self):
+        """verify 未观察到草稿时开启 flag 不改变正常空输入框发送路径且不写替换审计。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-confirmed-no-draft",
+            )
+            stack.callback(connection.close)
+            guarded = InboxReplyInput(
+                item_id=request.item_id, conversation_key=request.conversation_key,
+                message_key=request.message_key, followup_ids=request.followup_ids,
+                contact_name=request.contact_name, company=request.company,
+                preview_hash=request.preview_hash, serial=request.serial,
+                operation_id=request.operation_id, text=request.text,
+                job=request.job, confirmed_replace_draft=True,
+            )
+            frames = [
+                _send_chat_xml(),
+                _send_chat_xml(input_text=self.text),
+                _send_chat_xml(outbound=(self.text,)),
+            ]
+            result, device, verify = self._request_run(
+                connection, context, guarded, frames,
+                [self._verified(), self._verified()],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(verify.call_count, 2)
+            self.assertEqual(
+                [call[1] for call in device.calls if call[0] == "input_text"],
+                [self.text],
+            )
+            self.assertEqual(device.input_replace_flags, [False])
+            row = connection.execute(
+                "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                (result.reply_decision_id,),
+            ).fetchone()
+            self.assertEqual(row["action_result"], "performed")
+            self.assertNotIn(
+                "confirmed_replace_draft_sha256", json.loads(row["decision_value"]),
+            )
 
     def _active_filter_actions(self, *, mode: str | None, restored=None,
                                clear_error: BossActionError | None = None,

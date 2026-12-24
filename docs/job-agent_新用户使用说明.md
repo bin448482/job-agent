@@ -338,6 +338,7 @@ python -m cli inbox dismiss ITEM --reason "已确认处理"
 python -m cli inbox supplement --item ITEM --format json
 python -m cli inbox verify ITEM --serial SERIAL
 python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL
+python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL --confirmed-replace-draft
 python -m cli inbox reconcile --all --serial SERIAL
 python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent
 ```
@@ -350,11 +351,11 @@ python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confi
   - `supplement`：先导出待补充问题，再由你填写确认后的答案文件回写画像：`--answers-file data/inbox/answers.json`，格式示例 `{"answers":[{"fact_id":"years_experience","text":"3 年后端经验","confirmed":true}]}`。只接受本次导出过的问题键；`confirmed=false` 保持待人工；只改本机资料，不发送消息、不自动关闭待办。
 - **设备命令**：
   - `verify ITEM|--all --serial SERIAL`：只读核对设备上的待办；`--max-seconds` 默认 90；证据不足保持 pending。
-  - `reply ITEM --text-file PATH --serial SERIAL`：文件原文及换行原样发送，是会话级授权；发送前重新核对会话身份与最新尾部，只发送一次；`unknown` 不重放，保留待办。`--max-seconds` 默认 90。
+  - `reply ITEM --text-file PATH --serial SERIAL`：文件原文及换行原样发送，是会话级授权；发送前重新核对会话身份与最新尾部，只发送一次；`unknown` 不重放，保留待办。输入框已有未知非空草稿时默认 `draft_present` 拒绝且不触碰输入框；只有你明确确认“该草稿不是本人留下、同意清空后重发”时才额外加 `--confirmed-replace-draft`（默认关闭）：程序仅在 verify 已观察到草稿哈希、发送前草稿仍精确一致时清空重输并发送，期间草稿改变/消失/变成其它草稿会拒绝，审计只记录哈希不记录正文。`--max-seconds` 默认 90。
   - `reconcile ITEM|--all --serial SERIAL`：只读核对顶部入口相关的 unknown 并原子收敛本地记录，不发送、不删除；`--max-seconds` 默认 90，`0` 表示整批不设总时效（单目标取证仍 90 秒上限）。
   - `reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent`：仅在你明确确认某次回复**未发出**、且只读核对确认无未记录出站后，把对应的 unknown 人工回复预占收敛为 `not_performed` / `confirmed_not_sent`，保留历史与证据；缺少 `--confirmed-not-sent` 会返回 `inbox_reconcile_reply_confirmation_required`（退出码 2），不能自动推断。收敛后可再用同一会话 `inbox reply` 重试。
 - **设备互斥**：所有 CLI 设备工作流按 `--serial` 共用同机 OS 文件锁；锁被占用时立即返回 `device_busy`（退出码 1），不等待、不抢占；进程退出自动释放；不保证跨主机排他。
-- **验收边界**：`inbox reply` 人工回复已真机实际发送成功并核验为新增出站、归档 completed；`inbox reconcile-reply --confirmed-not-sent` 已真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 已真机成功收敛旧 `unknown_action` 为 `not_performed`/`dismissed`；`verify` 的历史局部尝试/正向核对边界按原事实保留；其余边界与异常情形仍在补验。`supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，不能用真机工作流验收替代。
+- **验收边界**：`inbox reply` 人工回复已真机实际发送成功并核验为新增出站、归档 completed；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿为离线合成实现、尚未实机复验；`inbox reconcile-reply --confirmed-not-sent` 已真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 已真机成功收敛旧 `unknown_action` 为 `not_performed`/`dismissed`；`verify` 的历史局部尝试/正向核对边界按原事实保留；其余边界与异常情形仍在补验。`supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，不能用真机工作流验收替代。
 
 </details>
 

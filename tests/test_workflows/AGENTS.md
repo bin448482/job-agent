@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-24 Inbox 显式确认清空现有草稿回归（离线合成）：`test_inbox_reply_flow.py` 新增 6 方法覆盖默认 flag/不可读草稿仍拒绝、确认替换不同文清空重输单次发送且哈希级审计无草稿正文、同文续发、发送前草稿改变/消失/不同哈希零输入零点击、输入后 freshness 哈希不符不点击、无草稿时正常发送；`test_boss_messages.py` 新增 1 方法覆盖 `required_replace_draft_sha256` 两次读屏严格匹配与标记变化/消失拒绝；`test_workflows.py` 的 `KnownAutoDraftTests` 新增 1 方法覆盖预留 payload 哈希审计、非法哈希拒绝与不影响自动草稿集合。仅临时 SQLite/合成 XML/替身，未操作设备、模型或正式库。
+
 2026-12-24 Inbox 激活筛选清除与条件恢复回归（离线合成）：`test_workflows.py` 新增 `InboxVerifyFilterRestoreTests` 5 方法，验证 activate filter 仅含“取消筛选”时 verify 经 `restore_conversation_filter(original_active=False)` 清除并定位/核对、模式未知如实返回 `not_restored_original_mode_unknown` 且不猜模式、模式已知 unread/read 显式恢复并确认、恢复失败/未确认返回 `filter_restore_failed`、控件缺失/面板遮挡/清除确认失败返回真实 blocked 原因、清除后核对失败保留核心 unverified 原因；`test_inbox_reply_flow.py` 新增 4 方法覆盖激活筛选下 reply 核对与单次发送、模式未知/已知恢复、恢复失败保留 sent 警告及清除失败发送前 blocked。仅 MagicMock 动作/临时 SQLite/合成消息，未操作设备、模型或正式库。
 
 2026-12-24 auto review 时间格式回归（离线合成）：`test_workflows.py` 的 `UnreadReviewRecordTests` 新增 `test_record_run_review_writes_local_iso_operation_timestamps`，在旧 `CURRENT_TIMESTAMP` 默认值临时库上保留既有 ISO 行并多轮调用 `record_run_review`（含同键幂等重复），验证 `operation_records` 与 `workflow_decisions` 时间显式本地 +08:00 ISO 且 `validate_schema_report` 通过。仅临时 SQLite，未操作设备/模型/正式库。

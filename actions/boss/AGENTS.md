@@ -1,5 +1,7 @@
 # actions/boss/ 目录指南
 
+2026-12-24 Inbox 用户确认清空草稿入口（离线实施，未实机）：`messages.send_text` 新增可选 `required_replace_draft_sha256`（小写 64 位 SHA-256）并经 `actions.py` facade 透传；提供该值时发送前两次读屏（准备输入法前与输入前刷新）都要求输入框非空草稿精确匹配该哈希，草稿在期间改变、消失或变成其它草稿一律 `draft_present` 拒绝且零输入零点击、不误清空；普通 `replace_verified_draft_sha256` 行为保持不变。`chat_input_draft_sha256` 仍只读提取哈希不返回正文。仅合成 XML/替身验证。
+
 2026-12-24 卡片容器消息分类（离线实施，未实机）：`messages._message_type` 先按卡片资源/语义标记判定 `CARD`，再识别 `tv_content_text` 文本气泡；带 `tv_content_text` 的卡片容器（顶部动作请求/附件卡等）不再被误归类为人工文本，普通文本气泡仍为 `TEXT`。不改变方向、顺序、正文提取或其他消息类型判定。
 
 ## 目录职责
@@ -13,7 +15,7 @@
 - `actions.py`：薄 BossActions facade，统一 BOSS operation ID/总预算/trace，公开 B0–B4、筛选恢复及取证/弹窗确认；屏幕尺寸仅实例内缓存，读取失败不缓存。
 - `navigation.py`：保守识页、最新 XML 入口、通知来源/导航/共享截止和父子 trace；dialog_roots 排除消息流内嵌卡后识别真实弹窗及严格交换确认框。
 - `jobs.py`：当前视口职位列表/详情、唯一重定位、有限滚动和同次点击取证；详情仅 partial，不声称完整 JD。
-- `messages.py`：B2 沟通/身份/输入/发送增量核验；B3 筛选应用/恢复、列表配对证据/三态未读、聊天视口（卡片容器优先归类 `CARD`，含 `tv_content_text` 也不改判人工文本）、只读定位与有界滚动。
+- `messages.py`：B2 沟通/身份/输入/发送增量核验（含用户确认草稿哈希的严格发送前匹配与 `draft_present` 零触碰）；B3 筛选应用/恢复、列表配对证据/三态未读、聊天视口（卡片容器优先归类 `CARD`，含 `tv_content_text` 也不改判人工文本）、只读定位与有界滚动。
 - `shortcuts.py`：顶部简历/微信/电话入口与真实确认/取消；精确标签、独立按钮边界定位、入口状态和简历已发送系统行分类（含「您的附件简历…已发送给Boss」，「请求已发送」不算）。
 - `cleanup.py`：按最新列表唯一身份长按目标、菜单归属、同联系人确认及删除后目标/邻居核验；不判天数、未读/拒绝资格，不写业务审计。
 - `recovery.py`：配对取证、确定性 UiCandidateId、真实弹窗唯一关闭/知悉确认，排除内嵌卡。
@@ -43,7 +45,7 @@
 ## B2 沟通与发送合同
 
 - start_conversation 先读详情字段再进入新沟通/已有聊天；“是否就新职位继续沟通/沟通新职位”唯一明确项记 new_job_contact，纯继续沟通 existing_conversation。该提示真实结构没有 dialog 资源，由 `cl_container`+`tv_title`+`tv_content`+`ll_buttons` 且唯一取消/沟通按钮识别为 DIALOG；点击继续沟通后客户端可能先显示旧会话再异步弹框，收尾前有界复查一次并唯一确认。不再比对聊天展示字段，但必需字段可用性保留；已点击后身份错误属于可能副作用，工作流记 unknown 暂停，历史 unknown 不清除。
-- send_text 默认 verify_identity=True，显式 False 只跳过展示身份核对；两种口径都要求 CHAT、唯一输入框、保留陌生草稿、输入全文正确、发送只点一次、输入消费和唯一新增我方同文消息核验。发送结束的最终聊天 XML 以 SendTextResult.ui_xml 瞬态字段返回（compare=False/repr=False，不写 trace/日志/业务库），仅供调用方紧邻 return_to 核对复用；异常或未完成发送不提供可复用 XML。发送控件可为 chat_functions 内输入同排、表情右侧唯一无 ID 纸飞机，空/占位不能作为发送条件。resume_verified_draft=True 仅供明确续接自己已核验未发送的同文草稿，默认 False；全文不同仍拒绝，不重新输入/清空，不省略发送前后核验。replace_verified_draft_sha256 仅接受小写 64 位 SHA-256 集合，供调用方凭业务库证据指明本系统此前自动输入且未发送的旧草稿；仅当输入框非空草稿哈希匹配时允许清空重输（正文与本次 text 完全相同则按已核验草稿直接发送），其它草稿仍 draft_present 且零触碰；不改变全文核验、单次发送与 unknown 不重放。`chat_input_draft_sha256(xml)` 只读提取唯一输入框非空草稿哈希（不返回正文，空/占位/损坏/不唯一返回 None），供确认未发出时保存残留草稿证据。
+- send_text 默认 verify_identity=True，显式 False 只跳过展示身份核对；两种口径都要求 CHAT、唯一输入框、保留陌生草稿、输入全文正确、发送只点一次、输入消费和唯一新增我方同文消息核验。发送结束的最终聊天 XML 以 SendTextResult.ui_xml 瞬态字段返回（compare=False/repr=False，不写 trace/日志/业务库），仅供调用方紧邻 return_to 核对复用；异常或未完成发送不提供可复用 XML。发送控件可为 chat_functions 内输入同排、表情右侧唯一无 ID 纸飞机，空/占位不能作为发送条件。resume_verified_draft=True 仅供明确续接自己已核验未发送的同文草稿，默认 False；全文不同仍拒绝，不重新输入/清空，不省略发送前后核验。replace_verified_draft_sha256 仅接受小写 64 位 SHA-256 集合，供调用方凭业务库证据指明本系统此前自动输入且未发送的旧草稿；仅当输入框非空草稿哈希匹配时允许清空重输（正文与本次 text 完全相同则按已核验草稿直接发送），其它草稿仍 draft_present 且零触碰；`required_replace_draft_sha256` 供用户显式确认清空当前观察草稿时约束发送前输入法准备前后两次读屏都必须仍存在且哈希精确匹配，草稿改变/消失/变成其它哈希均 `draft_present` 零输入零点击、不误清空；不改变全文核验、单次发送与 unknown 不重放。`chat_input_draft_sha256(xml)` 只读提取唯一输入框非空草稿哈希（不返回正文，空/占位/损坏/不唯一返回 None），供确认未发出时保存残留草稿证据。
 - 按最新 XML 编辑框中心聚焦，等 800ms 后广播，不查询 mServedView/不以 DecorView 认失败。若读回明确为空/完整占位，按最新 bounds 重聚焦、等 400ms，仅清空本轮待重试输入再输入一次；最多两次输入，陌生非空草稿不覆盖。占位仅按 hint 或完整已知提示精确相等判空（介绍自己回复率更高哦~、回复消息、和Ta聊一聊~ 及全角～），含这些字样的真实草稿不能子串判空；歧义保持 unknown。
 - XML 全文明确时跳过零参 before_send；不一致/占位/输入字段不唯一才调用，True 可救援，False 为 input_review_rejected 且零发送，无钩子则 input_text_unconfirmed。on_input_verified() 在全文或救援通过后、点击前无条件供上层预留或只读复核，False 同样阻止发送；拒绝不记录发送基线/不点击。发送结果按完整消息正文匹配单条新增出站，支持多行及空行，不把拆行匹配成多条；发送前同文旧消息仍不算新增。无新增重试，旧零参 before_send 签名兼容。
 - 输入后记录有序消息基线，发送只点击一次；文字只取 tv_content_text 气泡，头像左右绑定方向，送达状态不混入正文。成功须输入消耗、无失败/发送中、基线之后唯一新增我方同文；稳定 ID 仅辅助，无新 ID/时间可用有序序列、同文次数及尾部/其它锚点，纯同文无尾部证据 unknown。兜底 exact_tail_outbound 仍要求唯一新增文本全文相等、为末条、输入消耗、delivery_state=clear、latest_tail_visible 非 False、其 ID 未在基线出现；只在这些条件全满足时可省 fresh_id/sequence_evidence/baseline_tail/added_indexes 全一致要求。同文旧消息、多条歧义、失败/发送中/超时不算成功，send_dispatched 后不重试。
