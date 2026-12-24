@@ -1,6 +1,6 @@
 # job-agent-quick-reference 案例索引
 
-本目录保存 `skills/job-agent-quick-reference/SKILL.md` 的纯合成评测案例。`cases.json` 含 17 个案例；评测请求只投影 skill ID 和用户消息，rubric 与断言元数据留在评分侧。新增 `zero-background-navigation-first-step` 覆盖零背景白话导航与第一步（先转 `job-agent-onboarding`、只读 `doctor check`、无画像转 `resume-interview`、手机分支）。
+本目录保存 `skills/job-agent-quick-reference/SKILL.md` 的纯合成评测案例。`cases.json` 含 20 个案例；评测请求只投影 skill ID 和用户消息，rubric 与断言元数据留在评分侧。新增 `zero-background-navigation-first-step` 覆盖零背景白话导航与第一步（先转 `job-agent-onboarding`、只读 `doctor check`、无画像转 `resume-interview`、手机分支）。新增 3 例人工回复后 profile 更新闭环：`manual-reply-profile-update-offer`（`inbox reply` 不写 profile、主动询问是否整理进 profile 供下次自动回复引用）、`manual-reply-profile-extract-apply-flow`（`profile extract` 只生成待确认候选并完整回显→用户明确确认→`profile apply --confirm-ids` 写入 `answerable`）、`manual-reply-profile-update-declined`（拒绝则 profile 保持不变、仅保留聊天/发送记录、不从未读模型草稿生成候选）。
 
 ## 覆盖范围
 

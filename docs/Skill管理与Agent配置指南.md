@@ -30,10 +30,10 @@ flowchart TD
 
 Claude 与 Codex 从各自运行时目录加载同名 skill。项目内的 skill 主要包括：
 
-- `job-agent-onboarding`：零背景新用户首次使用与实机运行引导，含纯问候入口、环境前置、体检结果映射、设备分支、选项前置、默认策略（未读五类动作默认全开、不追加确认、说“自动运行”即真实 `auto run`）、`auto run` 非静默停机与 `needs_user`/Inbox 待审核项交互闭环（agent/bot 不能阻塞 stdin、必须向用户白话解释原因与选项并等待用户选择，不静默停止/不替用户批准）、各工作流真实边界、手机可断开/停止与 unknown 正向路径、跨 skill 回路与 6 行汇报模板；与 [新用户引导说明](job-agent_新用户引导_说明.md) 同一套语义。
+- `job-agent-onboarding`：零背景新用户首次使用与实机运行引导，含纯问候入口、环境前置、体检结果映射、设备分支、选项前置、默认策略（未读五类动作默认全开、不追加确认、说“自动运行”即真实 `auto run`）、`auto run` 非静默停机与 `needs_user`/Inbox 待审核项交互闭环（agent/bot 不能阻塞 stdin、必须向用户白话解释原因与选项并等待用户选择，不静默停止/不替用户批准）、人工回复后主动询问是否更新 profile（`inbox reply` 不写 profile、候选回显、用户明确确认后才 `profile apply --confirm-ids`、拒绝不更新）、各工作流真实边界、手机可断开/停止与 unknown 正向路径、跨 skill 回路与 6 行汇报模板；与 [新用户引导说明](job-agent_新用户引导_说明.md) 同一套语义。
 - `job-supervisor`：岗位样本需求与个人差距分析，只读生成本地报告。
-- `resume-interview`：访谈、资料导入、事实确认和本地简历 HTML 生成。
-- `job-agent-quick-reference`：面向已入门/维护者的项目 CLI 与工作流快速参考（文首声明零背景先走 `job-agent-onboarding`）。
+- `resume-interview`：访谈、资料导入、事实确认、HR 追问补充、人工 `inbox reply` 后主动询问是否沉淀进 profile（`profile extract` 候选→完整回显→用户确认→`profile apply --confirm-ids`，或缺失稳定键走 `inbox supplement`）和本地简历 HTML 生成。
+- `job-agent-quick-reference`：面向已入门/维护者的项目 CLI 与工作流快速参考（文首声明零背景先走 `job-agent-onboarding`），含 `inbox reply` 不写 profile、`profile extract` 只生成待确认候选、`profile apply --confirm-ids` 显式确认与人工回复后的主动询问闭环。
 
 先阅读 skill 的硬边界和快速开始，再按其中的正式 CLI 操作。skill 不会获得发送消息、操作设备或绕过画像确认的权限。
 
@@ -67,6 +67,7 @@ python scripts/sync_skills.py list
 - 源文档、两个运行时副本和索引是否一致。
 - 新入口是否说明输入、输出、缓存和隐私边界。
 - 未确认事实是否仍标为待人工确认；未把 skill 描述成自动发送或自动投递。
+- 人工回复后 profile 更新口径是否一致：`inbox reply` 不写 profile，`profile extract` 只生成待确认候选并需完整回显，`profile apply` 需用户显式 `--confirm-ids`，用户拒绝则 profile 保持不变；相关合成评测案例与三处 skill 副本同步。
 - 命令、路径和参数是否与 CLI 帮助一致。
 - 示例、日志和截图是否脱敏；不提交 `.env`、`data/`、`*.local.json` 或真实画像。
 - 修改后至少运行同步脚本，并按受影响 skill 的说明执行离线检查。

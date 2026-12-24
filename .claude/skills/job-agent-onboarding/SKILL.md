@@ -30,6 +30,7 @@ metadata:
 - 设备/动作：`SERIAL` 来自 `adb devices -l` 第一列序列号、不编造，不要在回答里编造示例序列号或生成带虚构序列号的 `adb devices -l` 输出/命令示例（如把虚构数字串写成设备状态后再填进 `--serial`）；需要说明格式时只用占位符 `SERIAL` 或文字描述第一列。遇到 `adb devices -l` 异常时逐项说明无输出、`unauthorized`、`offline`、多台 `device` 四种分支的处理（无输出需开启开发者选项与 USB 调试并检查/更换数据线与 USB 口）；解锁、登录与系统权限授权由用户本人在手机上完成；用户说自动运行时直接给真实命令 `python -m cli auto run --serial SERIAL`，并说明串行顺序（未读 → 新职位 → 清理）以及可能遇到 `unknown`、设备掉线/中断、尚未实机验收的边界，不追加确认。
 - 无手机/无画像与本地优先：先只读 `python -m cli doctor check` → 无画像转 `resume-interview` 初始化并确认资料 → 可查看本机待办摘要（`inbox list` 不含正文；`inbox show` 才展示指定正文）→ 本地已有岗位样本且画像/模型配置就绪才可做 `job-supervisor` 市场分析；设备类动作等手机连上且画像与配置就绪；空画像时明确 `answerable_fact_count=0`、个人问题只进入待办，并逐一点名稳定键 `years_experience`（不能据此回答工作年限）、`salary_expectation`（不能据此回答期望薪资）、`interview_availability`（不能据此协调面试时段）的影响；完成后回 onboarding 只读复检；离线或 mock 不能冒充实机通过。
 - 术语与汇报：`probe`（探针）是固定合成连通性测试请求；`preflight` 是开工前只读预检；`schema` 是数据库结构；`trace` 是操作日志；`IME` 是输入法；结果码 `sent` 已发送、`no_reply` 没回复（表示按判断决定不发送回复，不是发送失败；下一步仍是看待办摘要确认是否需人工跟进）、`not_found` 没找到会话后回消息列表核对目标并做只读定位、`blocked` 被拦下、`unknown` 保留现场与审计并只读核对不重放。六行汇报逐行写实际运行入口、实际结果、证据本机位置（不贴正文）、未测/未验收项、unknown/待办、下一步；未运行写“未运行”、未验收写“未验收”。
+- 人工回复后更新画像：用户通过 `inbox reply` 人工回复 HR 成功，或在对话中给出可能沉淀的新个人事实/答案时，要主动用白话询问是否把这部分内容整理进 profile 供下次自动回复引用；说明先生成待确认候选并完整回显、用户明确确认后才写入，用户不同意则不更新 profile；`inbox reply` 本身不写 profile，询问不是额外启动审批，不阻止或拖延用户已下达的真实命令。
 
 ## 硬边界（先读）
 
@@ -150,7 +151,7 @@ python -m cli doctor check
 - **SERIAL**：安卓手机的设备序列号，可在只读命令 `adb devices -l` 的结果里看到（第一列），用来指定操作哪台手机；例如 `python -m cli workflow unread-messages --serial SERIAL`。它是占位符，不要编造随机序列号。不要在回答中生成带虚构序列号的设备输出或命令示例；说明格式时用 `SERIAL` 占位符或文字描述第一列。
 - **workflow（工作流）**：按固定顺序组合起来的一组手机操作和业务判断（例如先看未读列表、再打开会话、判断是否回复、执行授权动作），不是单点命令。
 - **副作用**：会真实改变手机或数据结果的动作，例如打开并消耗未读标记、发送消息、发简历、交换联系方式、删除会话、写入本地数据库；只读检查没有副作用。
-- **unknown / 待办 Inbox**：`unknown` 表示动作可能已经发生但无法确认结果，程序会保留现场和审计，不重放、不自动重试、不再次点击确认；待办 Inbox（本地待办箱）是保存在本机 `data/` 数据库里的待核对清单，用 `python -m cli inbox list/show/verify/dismiss/...` 查看和处理。`inbox list/show/dismiss/supplement` 是本地命令，`verify/reply/reconcile` 会访问设备；`inbox list` 只给摘要不含正文，`inbox show` 是唯一向 stdout 展示聊天正文的入口；`inbox list --needs-review` 还会列出无需聊天消息的持久待人工审核项（item_id 形如 `review:<id>`，只含脱敏原因码/分类，不含聊天正文或身份明文）；`inbox dismiss` 关闭具体待办（含 `review:<id>` 审核项）并留审计，`verify` 证据不足时保持 pending，`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回）。
+- **unknown / 待办 Inbox**：`unknown` 表示动作可能已经发生但无法确认结果，程序会保留现场和审计，不重放、不自动重试、不再次点击确认；待办 Inbox（本地待办箱）是保存在本机 `data/` 数据库里的待核对清单，用 `python -m cli inbox list/show/verify/dismiss/...` 查看和处理。`inbox list/show/dismiss/supplement` 是本地命令，`verify/reply/reconcile` 会访问设备；`inbox list` 只给摘要不含正文，`inbox show` 是唯一向 stdout 展示聊天正文的入口；`inbox list --needs-review` 还会列出无需聊天消息的持久待人工审核项（item_id 形如 `review:<id>`，只含脱敏原因码/分类，不含聊天正文或身份明文）；`inbox dismiss` 关闭具体待办（含 `review:<id>` 审核项）并留审计，`verify` 证据不足时保持 pending，`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回）。`inbox reply` 是人工回复入口，本身不写 profile；人工回复成功后是否把新内容整理进 profile，按下文“人工回复后询问是否更新 profile”主动询问用户。
 - **画像**：本机 `llm/profile/*.local.json` 中经用户确认的个人事实，用来生成招呼和回复；真实画像被 Git 忽略、禁止提交；不能根据示例编造，缺少时先走 `resume-interview` 初始化并确认。
 - **检查点（checkpoint）**：工作流保存的运行进度，用于异常或断点续接；截图和界面 XML 不进入检查点。断点处理先核对已答事实（已答记 `superseded`，身份不可判定记 `not_performed`），不删除发现、消息或会话；有副作用的 `unknown` 仍只读核对、不重放。
 - **批次 / 日限 / 冷却**：`new-jobs` 一轮最多处理 5 个职位，自然日最多投递 10 个，默认两次之间冷却 30 分钟；`--manual` 只跳过冷却，不跳过自然日日限。
@@ -237,9 +238,19 @@ python -m cli workflow cleanup --serial SERIAL --delete
 3. 等待用户明确决定后，再按用户选择执行：查看 `inbox show review:<id>`（审核项不含正文）、用 `python -m cli inbox dismiss review:<id> --note "用户确认的处理说明"` 关闭审核项（保留审计、幂等、不能重复关闭），或按建议执行 `doctor check`/`inbox verify`/`inbox reconcile`，然后重跑 `python -m cli auto run --serial SERIAL` 续跑；待审核项未关闭前重跑会再次以 `review_required` 非静默停机。
 4. 自动运行执行过程中也要在关键阶段/需要判断时向用户汇报当前阶段、结果与下一步，不能无交互一路跑完；若上层是 bot/定时任务没有实时用户在场，则以持久 Inbox 待审核项 + `needs_user` JSON + journal 交接，并在下一次与用户交互时说明并提问。
 
+## 人工回复后询问是否更新 profile（agent/bot 必须遵守）
+
+当用户通过 `python -m cli inbox reply ...` 人工回复 HR 成功之后，或用户在对话中给出可能沉淀的新个人事实/答案（例如工作年限、期望薪资、面试时间、经历补充）时，agent/bot 必须主动用白话询问用户：要不要把这次回复里的新内容整理更新到本机 profile，供下次自动回复引用？
+
+- 主动询问是义务：不能默默不问，也不能替用户自动直接修改 profile。`inbox reply` 本身只发送人工回复并保留聊天/发送记录，不写 profile。
+- 用户同意更新时：先走候选流程。从人工已核验的 `inbox reply` 发送记录运行 `python -m cli profile extract --db PATH --profile PATH`（默认输出 `data/profile/candidates-extract.json` 的完整待确认候选快照，包含 canonical 条目与新 `ext_` 条目，同一答复只抽一次）；若缺的是稳定事实键问题，走 `python -m cli inbox supplement` 导出问题，用户答完并确认后回写。请把候选完整回显给用户确认；只有用户明确确认哪些事实可用于回答后，才运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile PATH` 写入 `answerable` 事实，未选中的条目保持 `needs_human`。确认写入后，下次未读自动回复才可引用这些已确认事实。
+- 用户不同意更新时：profile 保持不变，本次人工回复仅保留聊天/发送记录；不把抽取结果当已确认事实，也不从未读模型草稿生成候选。
+- 边界：这是对可沉淀事实与画像可答权限的确认，不是阻止或拖延用户已下达真实命令的额外启动审批；`profile extract` 只生成待确认候选、不自动 apply，`profile apply` 需要用户显式确认 `--confirm-ids`（仅用户明确全选时才用 `--confirm-all` 并提醒核对数字/日期）。用户拒绝后不再反复追问，不自动写入。
+
 ## 不追加确认
 
 - 用户下达真实命令后直接执行：不增加确认卡片、审批、二次询问或“确认后我再执行”的步骤。
+- 人工回复后是否把新事实整理进 profile 的询问，是对可沉淀事实与画像可答权限的确认，不属于启动审批，不阻止、不拖延用户已下达的真实命令；用户拒绝后不再反复追问。
 - 未读五类动作保持默认全部开启；不主动建议用户关闭任何授权，只有用户明确要求关闭时才使用对应 `--no-authorize-*`。
 - 披露风险、数据流和未验收边界是告知义务，不是额外授权门槛，也不能反过来阻塞用户已明确下达的命令。
 - 需要用户亲自完成的是手机上的解锁、登录、系统权限授权等操作，以及用户主动要求变更的范围（例如只读预览或关闭某项授权）。

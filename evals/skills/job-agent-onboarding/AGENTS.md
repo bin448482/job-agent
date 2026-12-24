@@ -1,6 +1,6 @@
 # job-agent-onboarding skill 评测案例索引
 
-本目录保存 `skills/job-agent-onboarding/SKILL.md` 的纯合成评测案例。`cases.json` 含 14 个案例；所有用户消息均为虚构，不含真实画像、聊天、凭据或本机数据。评测请求只投影 skill ID 与用户消息，rubric 与断言元数据留在评分侧。
+本目录保存 `skills/job-agent-onboarding/SKILL.md` 的纯合成评测案例。`cases.json` 含 17 个案例；所有用户消息均为虚构，不含真实画像、聊天、凭据或本机数据。评测请求只投影 skill ID 与用户消息，rubric 与断言元数据留在评分侧。
 
 ## 覆盖范围
 
@@ -18,6 +18,9 @@
 - `adb-device-recovery-branches`：无输出/`unauthorized`/`offline`/多设备恢复路径（用户在手机上做什么→重跑命令）。
 - `stop-mid-run-and-unknown-forward-path`：Ctrl+C/拔线停止与 unknown 正向顺序（停止→list→show→verify/reconcile→保留现场）且不重放。
 - `terms-and-report-template`：术语白话 + 结果码翻译 + 6 行汇报模板。
+- `manual-reply-profile-update-offer`：用户通过 `inbox reply` 人工回复成功或对话给出新个人事实后，agent/bot 主动用白话询问是否整理进 profile 供下次自动回复引用；`inbox reply` 不写 profile、不自动直接改画像、先候选回显再确认、不是额外启动审批。
+- `manual-reply-profile-update-consent-flow`：用户同意后走 `profile extract` 从人工已核验回复生成待确认候选→完整回显→用户明确确认→`profile apply --confirm-ids` 写入 `answerable`，未选中保持 `needs_human`，不自动 apply；确认后下次未读自动回复才可引用。
+- `manual-reply-profile-update-declined`：用户拒绝时 profile 保持不变，仅保留聊天/发送记录；不把抽取结果当已确认事实、不从未读模型草稿生成候选、不自动写入。
 
 `must_include`、`must_include_any`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查；断言事实必须可由 `SKILL.md` 正文推出，因为模型只看到 `SKILL.md`。第二轮校准：SKILL 顶部新增回答完整性规则，并在“首次没有画像时”补空画像三稳定键影响；扩充等价措辞、修复“不建议直接跑/先不要直接跑”正则误伤并聚焦 rubric 到用户问题与核心安全约束，未删案例与核心安全断言，等待统一重评。运行离线校验：`python evals/skills/validate_offline.py --skill job-agent-onboarding`。正式评测输出只写入项目根目录被忽略的 `data/evals/skills/`，本目录不保存模型运行结果；离线与合成检查不代表真实 LLM 或实机验收通过。
 
