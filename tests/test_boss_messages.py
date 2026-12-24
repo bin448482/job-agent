@@ -2309,6 +2309,30 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIsNone(view.latest_tail_visible)
         self.assertNotIn("我方说 system 图片 latest bottom_visible 只是正文", records)
 
+    def test_card_container_with_text_body_is_card_not_human_text(self) -> None:
+        """卡片容器内的 tv_content_text 仍归类为 CARD，人工文本气泡保持 TEXT。"""
+
+        xml = (
+            '<hierarchy><node text="聊天"/><node class="android.widget.EditText"/>'
+            '<node text="发送"/>'
+            '<node resource-id="message_item" direction="outbound">'
+            '<node resource-id="ll_card_view">'
+            '<node resource-id="tv_content_text" text="合成的顶部动作请求卡片"/>'
+            '</node></node>'
+            '<node resource-id="message_item" direction="outbound">'
+            '<node resource-id="message_text" class="android.widget.TextView">'
+            '<node resource-id="tv_content_text" text="合成的人工文本气泡"/>'
+            '</node></node></hierarchy>'
+        )
+        with ctx('b3-card-text-body') as trace:
+            view = BossActions(_FakeDevice(trace, [xml])).read_conversation(timeout_s=2.0)
+
+        self.assertEqual(len(view.messages), 2)
+        self.assertEqual(view.messages[0].type, messages.MessageType.CARD)
+        self.assertEqual(view.messages[0].content, "合成的顶部动作请求卡片")
+        self.assertEqual(view.messages[1].type, messages.MessageType.TEXT)
+        self.assertEqual(view.messages[1].content, "合成的人工文本气泡")
+
     def test_filter_state_and_hidden_badge_keep_unknown_evidence(self) -> None:
         """checkable 不等于 selected，隐藏角标不能被当作未读或已读证据。"""
 

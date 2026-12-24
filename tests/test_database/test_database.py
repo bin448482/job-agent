@@ -27,7 +27,7 @@ from database import (
 from database.models import now_local_iso
 from database.queries import (
     InboxQueryError, _write_values, get_inbox_item, list_inbox_items,
-    recorded_outbound_messages,
+    recorded_outbound_messages, recorded_top_action_context,
 )
 from database.queries import SCHEMA_PATH
 from scripts.cleanup_schema import apply as apply_schema_cleanup
@@ -997,6 +997,86 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(recorded_outbound_messages(self.conn, "boss:contact:missing"), [])
         with self.assertRaises(InboxQueryError) as error:
             recorded_outbound_messages(self.conn, " ")
+        self.assertEqual(error.exception.reason, "inbox_conversation_key_invalid")
+
+    def test_recorded_top_action_context_returns_latest_actions_and_reply_keys(self) -> None:
+        """顶部动作上下文取各类型最新状态、同 operation 回复键与最近入站时间。"""
+
+        key = "boss:contact:synthetic-top-context"
+        other = "boss:contact:synthetic-top-other"
+        with transaction(self.conn):
+            for conversation_key, contact_name in ((key, "Recruiter"), (other, "Other")):
+                insert_conversation(self.conn, HRConversation(
+                    conversation_key=conversation_key, platform="boss",
+                    contact_name=contact_name, company="Example",
+                ))
+            for operation_id, started in (("op-auto", "2026-12-20T10:04:00+08:00"),
+                                          ("op-other", "2026-12-20T10:04:00+08:00")):
+                insert_operation(self.conn, OperationRecord(
+                    operation_id=operation_id, platform="boss", workflow_id="unread_hr",
+                    started_at=started,
+                ))
+            insert_message(self.conn, HRMessage(
+                message_key="in-top", conversation_key=key, platform="boss",
+                direction="inbound", message_type="text", content="合成问题",
+                classification="unread_hr_evidence_v1",
+                observed_at="2026-12-20T10:00:00+08:00",
+            ))
+            decisions = (
+                ("op-auto", key, "unread_resume", "performed", "2026-12-20T10:05:00+08:00"),
+                ("op-auto", key, "unread_resume", "not_performed", "2026-12-20T10:06:00+08:00"),
+                ("op-auto", key, "unread_wechat_confirm", "performed", "2026-12-20T10:06:00+08:00"),
+                ("op-auto", key, "unread_phone_entry", "unknown", "2026-12-20T10:07:00+08:00"),
+                ("op-other", other, "unread_resume", "performed", "2026-12-20T10:05:00+08:00"),
+            )
+            for operation_id, subject, action_type, state, action_at in decisions:
+                insert_decision(self.conn, WorkflowDecision(
+                    operation_id=operation_id, workflow_id="unread_hr",
+                    decision_type="graph_action", subject_type="conversation",
+                    subject_key=subject,
+                    decision_value=json.dumps({
+                        "version": 1, "state": state, "action_type": action_type,
+                    }),
+                    action_taken=int(state != "not_performed"),
+                    action_result=state, action_at=action_at,
+                    created_at=action_at, updated_at=action_at,
+                ))
+            insert_decision(self.conn, WorkflowDecision(
+                operation_id="op-auto", workflow_id="unread_hr",
+                decision_type="hr_reply", subject_type="message",
+                subject_key="in-top",
+                decision_value=json.dumps({
+                    "version": 1, "state": "sent", "reply_text": "合成自动回复",
+                    "outbound_message_key": "boss:unread:outbound:synthetic-holding",
+                }),
+                action_taken=1, action_result="performed",
+                action_at="2026-12-20T10:07:00+08:00",
+                created_at="2026-12-20T10:07:00+08:00",
+                updated_at="2026-12-20T10:07:00+08:00",
+            ))
+            insert_decision(self.conn, WorkflowDecision(
+                operation_id="op-other", workflow_id="unread_hr",
+                decision_type="hr_reply", subject_type="message",
+                subject_key="other-in",
+                decision_value=json.dumps({
+                    "version": 1, "state": "sent", "outbound_message_key": "out-other",
+                }),
+                action_taken=1, action_result="performed",
+                action_at="2026-12-20T10:07:00+08:00",
+                created_at="2026-12-20T10:07:00+08:00",
+                updated_at="2026-12-20T10:07:00+08:00",
+            ))
+        context = recorded_top_action_context(self.conn, key)
+        self.assertEqual(context["latest_inbound_at"], "2026-12-20T10:00:00+08:00")
+        self.assertEqual(context["reply_outbound_keys"],
+                         ["boss:unread:outbound:synthetic-holding"])
+        actions = {item["action_type"]: item for item in context["actions"]}
+        self.assertEqual(actions["unread_resume"]["state"], "not_performed")
+        self.assertEqual(actions["unread_wechat_confirm"]["state"], "performed")
+        self.assertEqual(actions["unread_phone_entry"]["state"], "unknown")
+        self.assertNotIn("out-other", context["reply_outbound_keys"])
+        with self.assertRaises(InboxQueryError) as error:
+            recorded_top_action_context(self.conn, " ")
         self.assertEqual(error.exception.reason, "inbox_conversation_key_invalid")
 
     def test_external_outbound_uses_message_id_for_equal_timestamps(self) -> None:

@@ -1630,10 +1630,12 @@ def _message_direction(node: ET.Element) -> MessageDirection:
 
 
 def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
-    """从 UI 资源或内容类型识别文本、卡片、图片和语音消息。"""
+    """从 UI 资源或内容类型识别文本、卡片、图片和语音消息。
 
-    if any(child.attrib.get("resource-id", "").endswith("/tv_content_text") for child in node.iter()):
-        return MessageType.TEXT
+    卡片容器内也可能使用 ``tv_content_text`` 承载标题/正文；先按卡片资源与
+    语义标记归类，避免本系统顶部动作产生的出站卡片被误当作人工文本气泡。
+    """
+
     marker = " ".join(
         child.attrib.get(name, "")
         for child in node.iter() for name in ("type", "resource-id", "class")
@@ -1643,6 +1645,8 @@ def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
         token in marker for token in ("card", "职位卡", "job_card")
     ):
         return MessageType.CARD
+    if any(child.attrib.get("resource-id", "").endswith("/tv_content_text") for child in node.iter()):
+        return MessageType.TEXT
     if accessibility_type in {"image", "图片", "photo"} or any(
         token in marker for token in ("image", "图片", "photo")
     ):

@@ -73,7 +73,10 @@ from workflows.boss.unread import (
     nodes_exit as unread_nodes_exit,
     nodes_reply as unread_nodes_reply,
 )
-from workflows.boss.inbox_verify import InboxVerifyInput, KnownOutboundMessage, run_inbox_verify
+from workflows.boss.inbox_verify import (
+    InboxVerifyInput, KnownOutboundMessage, KnownTopAction, TopActionContext,
+    run_inbox_verify,
+)
 from workflows.boss.unread_capture import (
     _target_message_key, collect_conversation_history, outbound_message_key_for_view,
 )
@@ -7344,6 +7347,132 @@ class InboxVerifyTailProofTests(unittest.TestCase):
             result.unmatched_outbound_message_keys,
             [outbound_message_key_for_view(self.REF, self.CONVERSATION_KEY, messages, 2)],
         )
+
+    def test_top_action_artifact_before_recorded_holding_is_internal(self):
+        """已审计顶部动作产物位于同 operation 已记录 holding 前时判内部已知。"""
+
+        holding_key = "boss:unread:outbound:synthetic-holding-anchor"
+        holding = "合成自动回复"
+        messages = [
+            _message("in-1", MessageDirection.INBOUND, "合成问题"),
+            _message("artifact-1", MessageDirection.OUTBOUND, "合成顶部动作请求"),
+            _message("out-holding", MessageDirection.OUTBOUND, holding),
+        ]
+        record = KnownOutboundMessage(holding_key, "text", holding, "new_outbound_verified")
+        view = _view(messages, tail=True)
+        actions = self._actions(view, lambda *a, **k: view)
+        context = TopActionContext(
+            actions=(KnownTopAction(
+                "unread_wechat_confirm", "performed",
+                operation_id="op-auto", action_at="2026-12-20T10:05:00+08:00",
+            ),),
+            reply_outbound_keys=frozenset({holding_key}),
+            latest_inbound_at="2026-12-20T10:00:00+08:00",
+        )
+        result = run_inbox_verify(
+            self._request(self._target_key(messages[:1])), actions=actions,
+            known_outbound_keys=frozenset({record.message_key}),
+            known_outbound_messages=(record,), top_action_context=context,
+        )
+        self.assertEqual(result.status, "verified")
+        self.assertIsNone(result.reason_code)
+        self.assertEqual(result.unmatched_outbound_message_keys, [])
+
+    def test_top_action_context_keeps_external_text_after_anchor_and_other_cases(self):
+        """顶部动作上下文只归属有界产物；外部文本、旧动作及超额候选仍判外部。"""
+
+        holding_key = "boss:unread:outbound:synthetic-holding-anchor"
+        holding = "合成自动回复"
+        record = KnownOutboundMessage(holding_key, "text", holding, "new_outbound_verified")
+        actions_performed = TopActionContext(
+            actions=(KnownTopAction(
+                "unread_resume", "performed",
+                operation_id="op-auto", action_at="2026-12-20T10:05:00+08:00",
+            ),),
+            reply_outbound_keys=frozenset({holding_key}),
+            latest_inbound_at="2026-12-20T10:00:00+08:00",
+        )
+        cases = (
+            (
+                "after_anchor",
+                actions_performed,
+                [
+                    _message("in-1", MessageDirection.INBOUND, "合成问题"),
+                    _message("artifact-1", MessageDirection.OUTBOUND, "合成顶部动作请求"),
+                    _message("out-holding", MessageDirection.OUTBOUND, holding),
+                    _message("external-1", MessageDirection.OUTBOUND, "合成外部人工回复"),
+                ],
+                [3],
+            ),
+            (
+                "before_anchor_overflow",
+                actions_performed,
+                [
+                    _message("in-1", MessageDirection.INBOUND, "合成问题"),
+                    _message("artifact-1", MessageDirection.OUTBOUND, "合成顶部动作请求"),
+                    _message("external-1", MessageDirection.OUTBOUND, "合成外部人工回复"),
+                    _message("out-holding", MessageDirection.OUTBOUND, holding),
+                ],
+                [1, 2],
+            ),
+            (
+                "action_before_latest_inbound",
+                TopActionContext(
+                    actions=(KnownTopAction(
+                        "unread_resume", "performed",
+                        operation_id="op-old", action_at="2026-12-20T09:00:00+08:00",
+                    ),),
+                    reply_outbound_keys=frozenset({holding_key}),
+                    latest_inbound_at="2026-12-20T10:00:00+08:00",
+                ),
+                [
+                    _message("in-1", MessageDirection.INBOUND, "合成问题"),
+                    _message("external-1", MessageDirection.OUTBOUND, "合成外部人工回复"),
+                    _message("out-holding", MessageDirection.OUTBOUND, holding),
+                ],
+                [1],
+            ),
+            (
+                "clock_mismatch_without_anchor",
+                TopActionContext(
+                    actions=(KnownTopAction(
+                        "unread_resume", "performed",
+                        operation_id="op-auto", action_at="2026-12-20T10:05:00+08:00",
+                    ),),
+                    latest_inbound_at="2026-12-20T10:00:00+08:00",
+                ),
+                [
+                    _message("in-1", MessageDirection.INBOUND, "合成问题"),
+                    Message(message_id="artifact-1", direction=MessageDirection.OUTBOUND,
+                            type=MessageType.TEXT, content="合成顶部动作请求",
+                            timestamp_text="10:05"),
+                    Message(message_id="external-1", direction=MessageDirection.OUTBOUND,
+                            type=MessageType.TEXT, content="合成外部人工回复",
+                            timestamp_text="10:35"),
+                ],
+                [2],
+            ),
+        )
+        for name, context, messages, unmatched_indexes in cases:
+            with self.subTest(case=name):
+                view = _view(messages, tail=True)
+                actions = self._actions(view, lambda *a, **k: view)
+                result = run_inbox_verify(
+                    self._request(self._target_key(messages[:1])), actions=actions,
+                    known_outbound_keys=frozenset({record.message_key}),
+                    known_outbound_messages=(record,), top_action_context=context,
+                )
+                self.assertEqual(result.status, "verified")
+                self.assertEqual(result.reason_code, "answered_external")
+                self.assertEqual(
+                    result.unmatched_outbound_message_keys,
+                    [
+                        outbound_message_key_for_view(
+                            self.REF, self.CONVERSATION_KEY, messages, index,
+                        )
+                        for index in unmatched_indexes
+                    ],
+                )
 
     def test_outbound_key_helper_distinguishes_duplicate_no_id_texts(self):
         """同文无 ID 出站按出现次数派生不同键，非出站返回 None。"""

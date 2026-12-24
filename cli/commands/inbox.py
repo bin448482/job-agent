@@ -479,6 +479,7 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
 
     from workflows.boss.inbox_verify import (
         InboxVerifyInput, known_outbound_from_rows, run_inbox_verify,
+        top_action_context_from_record,
     )
     from workflows.records import (
         UNREAD_TOP_ENTRY_ACTION_TYPES,
@@ -487,6 +488,7 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
     )
     from database.queries import (
         pending_followups_for_conversation, recorded_outbound_messages,
+        recorded_top_action_context,
     )
 
     unknown_type = item.get("unknown_action_type")
@@ -496,6 +498,9 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
 
     known_outbound, known_outbound_messages = known_outbound_from_rows(
         recorded_outbound_messages(ctx.connection, item["conversation_key"]),
+    )
+    top_action_context = top_action_context_from_record(
+        recorded_top_action_context(ctx.connection, item["conversation_key"]),
     )
     result = run_inbox_verify(
         InboxVerifyInput(
@@ -507,6 +512,7 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
         ), actions=actions, timeout_s=max(0.001, ctx.remaining_seconds()),
         known_outbound_keys=known_outbound,
         known_outbound_messages=known_outbound_messages,
+        top_action_context=top_action_context,
     )
     counts = {"selected": 1, result.status: 1}
     if (_has_unresolved_reply_reservation(ctx.connection, item["conversation_key"])

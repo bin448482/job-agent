@@ -404,6 +404,281 @@ class InboxReplyFlowTests(unittest.TestCase):
             }
             self.assertEqual(outbound_keys, {"synthetic-outbound-1", "synthetic-outbound-2"})
 
+    def _add_auto_operation(self, connection, operation_id: str = "op-auto-top") -> None:
+        """登记同会话执行顶部动作与自动回复的合成 operation。"""
+
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-20T10:04:00+08:00",
+            ))
+
+    def _add_top_action(
+        self, connection, action_type: str, *, state: str = "performed",
+        operation_id: str = "op-auto-top",
+        action_at: str = "2026-12-20T10:05:00+08:00",
+    ) -> None:
+        """写入一条已审计顶部入口图动作，供只读核对关联本流程产物。"""
+
+        now = action_at
+        payload = json.dumps({
+            "version": 1, "state": state, "action_type": action_type,
+            "subject_type": "conversation", "subject_key": self.conversation_key,
+        })
+        connection.execute(
+            """INSERT INTO workflow_decisions
+               (operation_id, workflow_id, decision_type, subject_type, subject_key,
+                decision_value, authorized, authorization_source, action_taken,
+                action_result, action_at, created_at, updated_at)
+               VALUES (?, ?, 'graph_action', 'conversation', ?, ?, 1, 'user_explicit', ?,
+                       ?, ?, ?, ?)""",
+            (operation_id, records.HR_WORKFLOW_ID, self.conversation_key, payload,
+             int(state != "not_performed"), state, action_at, now, now),
+        )
+        connection.commit()
+
+    def _add_reply_outbound_with_link(
+        self, connection, *, content: str,
+        message_key: str = "boss:unread:outbound:synthetic-holding",
+        operation_id: str = "op-auto-top",
+        observed_at: str = "2026-12-20T10:07:00+08:00",
+    ) -> None:
+        """登记自动 holding 出站及其同 operation 已核验 hr_reply 决定。"""
+
+        with transaction(connection):
+            insert_model(connection, HRMessage(
+                message_key=message_key, conversation_key=self.conversation_key,
+                platform="boss", direction="outbound", message_type="text",
+                content=content, classification="new_outbound_verified",
+                reason_code="unread_hr_reply_verified", observed_at=observed_at,
+            ))
+        payload = json.dumps({
+            "version": 1, "state": "sent", "reply_text": content,
+            "outbound_message_key": message_key,
+        })
+        connection.execute(
+            """INSERT INTO workflow_decisions
+               (operation_id, workflow_id, decision_type, subject_type, subject_key,
+                decision_value, authorized, authorization_source, action_taken,
+                action_result, action_at, created_at, updated_at)
+               VALUES (?, ?, 'hr_reply', 'message', ?, ?, 1, 'policy_default', 1,
+                       'performed', ?, ?, ?)""",
+            (operation_id, records.HR_WORKFLOW_ID, self.message_key, payload,
+             observed_at, observed_at, observed_at),
+        )
+        connection.commit()
+
+    def _timed_message(
+        self, message_id: str | None, direction: MessageDirection, content: str,
+        timestamp_text: str | None = None, *, message_type: MessageType = MessageType.TEXT,
+    ) -> Message:
+        """构造带可选时间文本的合成消息，用于钟点与同文对齐回归。"""
+
+        return Message(
+            message_id=message_id, direction=direction, type=message_type,
+            content=content, timestamp_text=timestamp_text,
+        )
+
+    def _run_real_reply(self, connection, context, request, views, *, outbound_key="synthetic-outbound"):
+        """走真实 verify/freshness 核对并替换发送动作，记录输入回调与点击。"""
+
+        actions = self._real_verify_actions(views)
+        calls: list[dict] = []
+        with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+            result = run_inbox_reply(
+                request, ctx=context, actions=actions,
+                keyboard_package="com.android.adbkeyboard", timeout_s=10,
+            )
+        return result, calls, actions
+
+    def test_top_action_artifacts_with_holding_allow_manual_reply(self):
+        """顶部动作产物位于已记录 holding 之前时归为内部，手动回复正常发送收尾。"""
+
+        holding = "合成的自动回复"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, followup_id = self._database(
+                directory, "op-top-artifact-ok",
+            )
+            stack.callback(connection.close)
+            self._add_auto_operation(connection)
+            for action_type in (
+                "unread_resume", "unread_wechat_entry", "unread_wechat_confirm",
+                "unread_phone_entry", "unread_phone_confirm",
+            ):
+                self._add_top_action(connection, action_type)
+            self._add_reply_outbound_with_link(connection, content=holding)
+            base = [
+                self._message("in-1", MessageDirection.INBOUND, "合成问题"),
+                self._timed_message("artifact-resume", MessageDirection.OUTBOUND, "合成的简历请求"),
+                self._timed_message("artifact-wechat", MessageDirection.OUTBOUND, "合成的微信请求"),
+                self._timed_message("artifact-phone", MessageDirection.OUTBOUND, "合成的电话请求"),
+                self._timed_message("out-holding", MessageDirection.OUTBOUND, holding),
+            ]
+            after_send = base + [
+                self._timed_message("out-manual", MessageDirection.OUTBOUND, self.text),
+            ]
+            result, calls, _actions = self._run_real_reply(
+                connection, context, request,
+                [self._view(base), self._view(base), self._view(after_send)],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0]["callback"])
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+            ).fetchone()["action_result"], "answered")
+            outbound = connection.execute(
+                """SELECT message_key, content, classification FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound' ORDER BY id""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertIn((self.text, "new_outbound_verified"),
+                          [(row["content"], row["classification"]) for row in outbound])
+
+    def test_top_action_artifacts_do_not_hide_real_external_reply(self):
+        """存在本流程顶部产物时，真正未记录的外部人工文本仍触发 answered_external。"""
+
+        holding = "合成的自动回复"
+        cases = ("after_holding", "before_holding_overflow")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, request, followup_id = self._database(
+                    directory, f"op-top-artifact-external-{case}",
+                )
+                stack.callback(connection.close)
+                self._add_auto_operation(connection)
+                for action_type in ("unread_resume", "unread_wechat_confirm", "unread_phone_confirm"):
+                    self._add_top_action(connection, action_type)
+                self._add_reply_outbound_with_link(connection, content=holding)
+                artifacts = [
+                    self._timed_message("artifact-resume", MessageDirection.OUTBOUND, "合成的简历请求"),
+                    self._timed_message("artifact-wechat", MessageDirection.OUTBOUND, "合成的微信请求"),
+                    self._timed_message("artifact-phone", MessageDirection.OUTBOUND, "合成的电话请求"),
+                ]
+                external = self._timed_message(
+                    "out-external", MessageDirection.OUTBOUND, "合成的外部人工回复",
+                )
+                holding_msg = self._timed_message("out-holding", MessageDirection.OUTBOUND, holding)
+                body = (
+                    artifacts + [external, holding_msg]
+                    if case == "before_holding_overflow"
+                    else artifacts + [holding_msg, external]
+                )
+                base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")] + body
+                result, calls, _actions = self._run_real_reply(
+                    connection, context, request, [self._view(base)],
+                )
+                self.assertEqual(result.status, "not_performed")
+                self.assertEqual(result.reason_code, "answered_external")
+                self.assertEqual(calls, [])
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+                ).fetchone()["action_result"], "superseded")
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'hr_followup_reply'",
+                ).fetchone()[0], 0)
+
+    def test_top_action_only_without_holding_recognized_by_clock_and_type(self):
+        """仅顶部动作无 holding 时，同钟点文本产物及卡片仍不误判，外部异时文本仍拒绝。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, followup_id = self._database(
+                directory, "op-top-only",
+            )
+            stack.callback(connection.close)
+            self._add_auto_operation(connection)
+            for action_type in (
+                "unread_resume", "unread_wechat_entry", "unread_wechat_confirm",
+                "unread_phone_entry", "unread_phone_confirm",
+            ):
+                self._add_top_action(connection, action_type)
+            base = [
+                self._message("in-1", MessageDirection.INBOUND, "合成问题"),
+                self._timed_message(
+                    "artifact-text-1", MessageDirection.OUTBOUND, "合成的同文请求", "10:05",
+                ),
+                self._timed_message(
+                    "artifact-text-2", MessageDirection.OUTBOUND, "合成的同文请求", "10:05",
+                ),
+                self._timed_message(
+                    "artifact-card", MessageDirection.OUTBOUND, "合成的请求卡片",
+                    message_type=MessageType.CARD,
+                ),
+            ]
+            after_send = base + [
+                self._timed_message("out-manual", MessageDirection.OUTBOUND, self.text),
+            ]
+            result, calls, _actions = self._run_real_reply(
+                connection, context, request,
+                [self._view(base), self._view(base), self._view(after_send)],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
+
+            external_context = self._new_operation(connection, "op-top-only-external")
+            external_request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-top-only-external",
+                text=self.text, job="合成职位",
+            )
+            external_view = base + [
+                self._timed_message(
+                    "out-external", MessageDirection.OUTBOUND, "合成的外部人工回复", "10:35",
+                ),
+            ]
+            rejected, rejected_calls, _actions = self._run_real_reply(
+                connection, external_context, external_request, [self._view(external_view)],
+            )
+            self.assertEqual(rejected.status, "not_performed")
+            self.assertEqual(rejected.reason_code, "answered_external")
+            self.assertEqual(rejected_calls, [])
+
+    def test_verified_outbound_skips_same_text_top_action_artifact(self):
+        """发送后核验跳过与本次人工回复同文且已归属的内部顶部动作文本。"""
+
+        from workflows.boss.inbox_verify import top_action_context_from_record
+
+        artifact_text = self.text
+        messages = [
+            self._message("in-1", MessageDirection.INBOUND, "合成问题"),
+            self._timed_message("artifact", MessageDirection.OUTBOUND, artifact_text, "10:05"),
+            self._message("manual-new", MessageDirection.OUTBOUND, artifact_text),
+        ]
+        ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+        second_key = outbound_message_key_for_view(ref, self.conversation_key, messages, 2)
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        actions.read_conversation.return_value = self._view(messages)
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        context = RunContext(connection, "op-outbound-artifact", 90)
+        request = InboxReplyInput(
+            item_id=self.conversation_key, conversation_key=self.conversation_key,
+            message_key=self.message_key, followup_ids=(),
+            contact_name="合成联系人", company="合成公司", preview_hash=None,
+            serial="synthetic-serial", operation_id="op-outbound-artifact", text=self.text,
+            job="合成职位",
+        )
+        top_context = top_action_context_from_record({
+            "actions": [{
+                "action_type": "unread_resume", "state": "performed",
+                "action_at": "2026-12-20T10:05:00+08:00",
+            }],
+            "reply_outbound_keys": [],
+            "latest_inbound_at": "2026-12-20T10:00:00+08:00",
+        })
+        evidence = _verified_outbound(
+            actions, request, deadline=time.monotonic() + 10, ctx=context,
+            top_action_context=top_context,
+        )
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence.message_key, second_key)
+
     def test_verified_outbound_accepts_new_duplicate_text_after_known_key(self):
         """连续发送同文人工回复时，只把视口内尚未记录的新出站作为本次证据。"""
 
@@ -607,6 +882,50 @@ class InboxReplyFlowTests(unittest.TestCase):
                 (manual[0]["content"], manual[0]["classification"]),
                 (self.text, "new_outbound_verified"),
             )
+
+    def test_superseded_followup_with_top_action_artifacts_still_sends(self):
+        """当前现场：旧待办已 superseded 无 pending 且顶部产物存在时仍可会话级发送。"""
+
+        holding = "合成的自动回复"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, _request, followup_id = self._database(
+                directory, "op-top-artifact-no-pending",
+            )
+            stack.callback(connection.close)
+            self.assertTrue(records.mark_followup_superseded(
+                context, followup_id, reason="verified_external_outbound",
+            ))
+            self._add_auto_operation(connection)
+            for action_type in (
+                "unread_resume", "unread_wechat_confirm", "unread_phone_confirm",
+            ):
+                self._add_top_action(connection, action_type)
+            self._add_reply_outbound_with_link(connection, content=holding)
+            request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-top-artifact-no-pending",
+                text=self.text, job="合成职位",
+            )
+            base = [
+                self._message("in-1", MessageDirection.INBOUND, "合成问题"),
+                self._timed_message("artifact-wechat", MessageDirection.OUTBOUND, "合成的微信请求"),
+                self._timed_message("out-holding", MessageDirection.OUTBOUND, holding),
+            ]
+            after_send = base + [
+                self._timed_message("out-manual", MessageDirection.OUTBOUND, self.text),
+            ]
+            result, calls, _actions = self._run_real_reply(
+                connection, context, request,
+                [self._view(base), self._view(base), self._view(after_send)],
+            )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual((result.answered_count, result.superseded_count), (0, 0))
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+            ).fetchone()["action_result"], "superseded")
 
     def test_unrecorded_external_reply_still_blocks_and_preserves_state(self):
         """真正未记录的会话外人工出站仍触发 answered_external，不发送不覆盖。"""

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
+import re
 import time
 from typing import Literal, cast
 
@@ -35,6 +37,45 @@ class KnownOutboundMessage:
                 or not isinstance(self.content, str)
                 or (self.classification is not None and not isinstance(self.classification, str))):
             raise ValueError("inbox_verify_outbound_message_invalid")
+
+
+@dataclass(frozen=True)
+class KnownTopAction:
+    """描述同会话一条已审计的顶部入口图动作，供识别本流程内部出站产物。"""
+
+    action_type: str
+    state: str
+    operation_id: str | None = None
+    action_at: str | None = None
+
+    def __post_init__(self) -> None:
+        """拒绝缺少动作类型或状态的记录，避免空记录放行未归属出站。"""
+
+        if (not isinstance(self.action_type, str) or not self.action_type.strip()
+                or not isinstance(self.state, str) or not self.state.strip()
+                or (self.operation_id is not None and not isinstance(self.operation_id, str))
+                or (self.action_at is not None and not isinstance(self.action_at, str))):
+            raise ValueError("inbox_verify_top_action_invalid")
+
+
+@dataclass(frozen=True)
+class TopActionContext:
+    """保存调用方只读取得的顶部动作事实，不在设备核对中查询数据库。"""
+
+    actions: tuple[KnownTopAction, ...] = ()
+    reply_outbound_keys: frozenset[str] = frozenset()
+    latest_inbound_at: str | None = None
+
+    def __post_init__(self) -> None:
+        """校验顶部动作事实集合、回复键与最近入站时间类型。"""
+
+        if (not isinstance(self.actions, tuple)
+                or any(not isinstance(action, KnownTopAction) for action in self.actions)
+                or not isinstance(self.reply_outbound_keys, frozenset)
+                or any(not isinstance(key, str) or not key for key in self.reply_outbound_keys)
+                or (self.latest_inbound_at is not None
+                    and not isinstance(self.latest_inbound_at, str))):
+            raise ValueError("inbox_verify_top_action_context_invalid")
 
 
 @dataclass(frozen=True)
@@ -94,6 +135,15 @@ class InboxVerifyResult:
 
 # 真机 XML 从不携带 at_bottom 类尾部标记，故尾部可见须用下滚签名不变的行为证据补足。
 _TAIL_PROOF_SCROLL_LIMIT = 6
+# 同一会话内顶部动作步骤到出站产物类别的映射：微信/电话入口与确认共享一个请求产物。
+_TOP_ACTION_KINDS = {
+    "unread_resume": "resume",
+    "unread_wechat_entry": "wechat",
+    "unread_wechat_confirm": "wechat",
+    "unread_phone_entry": "phone",
+    "unread_phone_confirm": "phone",
+}
+_CLOCK_RE = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)")
 
 
 def _remaining(deadline: float) -> float:
@@ -280,42 +330,103 @@ def known_outbound_from_rows(
     return frozenset(record.message_key for record in messages), messages
 
 
-def _outbound_view_status(
+def top_action_context_from_record(record: Mapping[str, object]) -> TopActionContext:
+    """把只读查询结果规整为顶部动作核对上下文，拒绝缺失或畸形字段。"""
+
+    if not isinstance(record, Mapping):
+        raise ValueError("inbox_verify_top_action_context_invalid")
+    raw_actions = record.get("actions", ())
+    raw_keys = record.get("reply_outbound_keys", ())
+    latest = record.get("latest_inbound_at")
+    if not isinstance(raw_actions, (list, tuple)) or not isinstance(raw_keys, (list, tuple, set, frozenset)):
+        raise ValueError("inbox_verify_top_action_context_invalid")
+    actions = []
+    for item in raw_actions:
+        if not isinstance(item, Mapping):
+            raise ValueError("inbox_verify_top_action_context_invalid")
+        actions.append(KnownTopAction(
+            action_type=item.get("action_type"),  # type: ignore[arg-type]
+            state=item.get("state"),  # type: ignore[arg-type]
+            operation_id=(
+                item.get("operation_id") if isinstance(item.get("operation_id"), str) else None
+            ),
+            action_at=item.get("action_at") if isinstance(item.get("action_at"), str) else None,
+        ))
+    if any(not isinstance(key, str) or not key for key in raw_keys) or (
+        latest is not None and not isinstance(latest, str)
+    ):
+        raise ValueError("inbox_verify_top_action_context_invalid")
+    return TopActionContext(
+        actions=tuple(actions),
+        reply_outbound_keys=frozenset(cast(Iterable[str], raw_keys)),
+        latest_inbound_at=latest,
+    )
+
+
+def _clock_minute(value: str | None) -> str | None:
+    """提取 HH:MM 时钟分钟；ISO 时间取本地钟点，无时钟文本返回 None。"""
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    match = _CLOCK_RE.search(value)
+    if match is not None:
+        hour, minute = int(match.group(1)), int(match.group(2))
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return f"{hour:02d}:{minute:02d}"
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return f"{parsed.hour:02d}:{parsed.minute:02d}"
+
+
+def _outbound_view_matches(
     messages: list[Message],
     *,
     ref: ConversationRef,
     conversation_key: str,
     known_outbound_keys: frozenset[str],
     known_outbound_messages: tuple[KnownOutboundMessage, ...],
-) -> dict[int, tuple[str | None, bool]]:
-    """按视口顺序派生每条出站键并标记其是否已记录在本地会话历史中。
+) -> dict[int, tuple[str | None, bool, str | None]]:
+    """按视口顺序派生每条出站键并标记库内记录及命中的库内消息键。
 
     已记录键直接命中；自动回复可能以不透明键入库（如 ``boss:unread:outbound:``），
     因此剩余未按键入案的已核验出站按出现顺序与视口中同类型同文出站对齐，
-    只把确实没有库内记录的人工出站留给 answered_external 保护。
+    只把确实没有库内记录的人工出站留给 answered_external 保护。每项返回
+    ``(视口派生键, 是否已知, 对齐到的库内消息键)``。
     """
 
     known_keys = set(known_outbound_keys)
-    verified_remaining: dict[tuple[str, str], int] = {}
+    verified_remaining: dict[tuple[str, str], list[str]] = {}
     verified_by_key: dict[str, tuple[str, str]] = {}
     for record in known_outbound_messages:
         known_keys.add(record.message_key)
         if record.classification == "new_outbound_verified" and record.content:
             signature = (record.message_type, record.content)
-            verified_remaining[signature] = verified_remaining.get(signature, 0) + 1
+            verified_remaining.setdefault(signature, []).append(record.message_key)
             verified_by_key.setdefault(record.message_key, signature)
-    status: dict[int, tuple[str | None, bool]] = {}
+    status: dict[int, tuple[str | None, bool, str | None]] = {}
     unrecorded_indexes: list[int] = []
     for index, message in enumerate(messages):
         if message.direction != MessageDirection.OUTBOUND:
             continue
         key = outbound_message_key_for_view(ref, conversation_key, messages, index)
         recorded = key is not None and key in known_keys
-        if recorded and key is not None and key in verified_by_key:
-            signature = verified_by_key[key]
-            if verified_remaining.get(signature, 0) > 0:
-                verified_remaining[signature] -= 1
-        status[index] = (key, recorded)
+        matched_key: str | None = None
+        if recorded and key is not None:
+            if key in known_outbound_keys:
+                matched_key = key
+            if key in verified_by_key:
+                signature = verified_by_key[key]
+                remaining = verified_remaining.get(signature, [])
+                if key in remaining:
+                    remaining.remove(key)
+                    if matched_key is None:
+                        matched_key = key
+                elif remaining:
+                    matched_key = remaining.pop(0)
+        status[index] = (key, recorded, matched_key)
         if not recorded:
             unrecorded_indexes.append(index)
     for index in unrecorded_indexes:
@@ -323,11 +434,178 @@ def _outbound_view_status(
         if not isinstance(message.content, str) or not message.content:
             continue
         signature = (message.type.value, message.content)
-        if verified_remaining.get(signature, 0) > 0:
-            verified_remaining[signature] -= 1
-            key, _recorded = status[index]
-            status[index] = (key, True)
+        remaining = verified_remaining.get(signature, [])
+        if remaining:
+            matched_key = remaining.pop(0)
+            key, _recorded, _matched = status[index]
+            status[index] = (key, True, matched_key)
     return status
+
+
+def _top_action_artifact_indexes(
+    messages: list[Message],
+    *,
+    ref: ConversationRef,
+    conversation_key: str,
+    inbound_index: int,
+    matches: dict[int, tuple[str | None, bool, str | None]],
+    pending_outgoing_text: str | None,
+    top_action_context: TopActionContext,
+) -> set[int]:
+    """按已审计顶部动作与本流程回复锚点识别内部出站产物索引。
+
+    仅处理同会话且在最近入站之后已审计 ``performed`` 的顶部动作。旧现场优先
+    关联同 operation 已核验自动回复（holding/占位文本）作为时间锚点：锚点之前
+    尚未记录的视口出站最多按已执行顶部动作类别数归属内部产物；超出类别数说明
+    夹有真正外部人工文本，整段不归属，保留 answered_external 保护。时间戳可读
+    且与动作钟点不符的文本不归属。无回复锚点时只接受与动作钟点明确一致或
+    已由库内记录覆盖的产物；卡片结构由动作层分类为 CARD，不作为人工文本。
+    """
+
+    performed = [
+        action for action in top_action_context.actions
+        if action.state == "performed" and action.action_type in _TOP_ACTION_KINDS
+    ]
+    if not performed:
+        return set()
+    latest_at = top_action_context.latest_inbound_at
+    actions = [
+        action for action in performed
+        if not latest_at or (
+            isinstance(action.action_at, str) and action.action_at >= latest_at
+        )
+    ]
+    if not actions:
+        return set()
+    kinds = {_TOP_ACTION_KINDS[action.action_type] for action in actions}
+    action_minutes = {
+        minute for minute in (_clock_minute(action.action_at) for action in actions)
+        if minute is not None
+    }
+    reply_keys = top_action_context.reply_outbound_keys
+    anchor: int | None = None
+    if reply_keys:
+        for index in range(inbound_index + 1, len(messages)):
+            message = messages[index]
+            if message.direction != MessageDirection.OUTBOUND:
+                continue
+            _key, recorded, matched_key = matches.get(index, (None, False, None))
+            if recorded and matched_key is not None and matched_key in reply_keys:
+                anchor = index
+                break
+    candidates: list[int] = []
+    for index in range(inbound_index + 1, len(messages)):
+        message = messages[index]
+        if message.direction != MessageDirection.OUTBOUND or not message.content:
+            continue
+        key, recorded, _matched = matches.get(index, (None, False, None))
+        if recorded or key is None:
+            continue
+        if pending_outgoing_text is not None and message.content.strip() == pending_outgoing_text.strip():
+            continue
+        if anchor is not None and index >= anchor:
+            continue
+        candidates.append(index)
+    if anchor is not None:
+        eligible = [
+            index for index in candidates
+            if not action_minutes
+            or (minute := _clock_minute(messages[index].timestamp_text)) is None
+            or minute in action_minutes
+        ]
+        if not eligible or len(eligible) > len(kinds):
+            return set()
+        return set(eligible)
+    if not action_minutes:
+        return set()
+    matched: list[int] = []
+    for index in candidates:
+        minute = _clock_minute(messages[index].timestamp_text)
+        if minute is not None and minute in action_minutes:
+            matched.append(index)
+    if not matched or len(matched) > len(kinds):
+        return set()
+    return set(matched)
+
+
+def _outbound_view_status(
+    messages: list[Message],
+    *,
+    ref: ConversationRef,
+    conversation_key: str,
+    known_outbound_keys: frozenset[str],
+    known_outbound_messages: tuple[KnownOutboundMessage, ...],
+    top_action_context: TopActionContext | None = None,
+) -> dict[int, tuple[str | None, bool]]:
+    """返回视口出站键与是否已知（库内记录或本流程顶部动作内部产物）。"""
+
+    matches = _outbound_view_matches(
+        messages, ref=ref, conversation_key=conversation_key,
+        known_outbound_keys=known_outbound_keys,
+        known_outbound_messages=known_outbound_messages,
+    )
+    context = top_action_context or TopActionContext()
+    inbound_index = max(
+        (index for index, message in enumerate(messages)
+         if message.direction == MessageDirection.INBOUND and message.content),
+        default=-1,
+    )
+    artifacts = _top_action_artifact_indexes(
+        messages, ref=ref, conversation_key=conversation_key,
+        inbound_index=inbound_index, matches=matches,
+        pending_outgoing_text=None, top_action_context=context,
+    )
+    return {
+        index: (key, recorded or index in artifacts)
+        for index, (key, recorded, _matched) in matches.items()
+    }
+
+
+def _find_unmatched_outbound(
+    messages: list[Message],
+    *,
+    ref: ConversationRef,
+    conversation_key: str,
+    known_outbound_keys: frozenset[str],
+    known_outbound_messages: tuple[KnownOutboundMessage, ...],
+    pending_outgoing_text: str | None,
+    top_action_context: TopActionContext,
+) -> tuple[list[str], list[str], bool]:
+    """返回最新入站后仍未归属的文本出站及是否缺少出站身份。"""
+
+    inbound_index = max(
+        (index for index, message in enumerate(messages)
+         if message.direction == MessageDirection.INBOUND and message.content),
+        default=-1,
+    )
+    matches = _outbound_view_matches(
+        messages, ref=ref, conversation_key=conversation_key,
+        known_outbound_keys=known_outbound_keys,
+        known_outbound_messages=known_outbound_messages,
+    )
+    artifacts = _top_action_artifact_indexes(
+        messages, ref=ref, conversation_key=conversation_key,
+        inbound_index=inbound_index, matches=matches,
+        pending_outgoing_text=pending_outgoing_text,
+        top_action_context=top_action_context,
+    )
+    unmatched: list[str] = []
+    unmatched_texts: list[str] = []
+    for index in range(inbound_index + 1, len(messages)):
+        message = messages[index]
+        if message.direction != MessageDirection.OUTBOUND or not message.content:
+            continue
+        key, recorded, _matched = matches.get(index, (None, False, None))
+        if recorded or index in artifacts:
+            continue
+        if key is None:
+            return [], [], True
+        if pending_outgoing_text is not None and message.content.strip() == pending_outgoing_text.strip():
+            continue
+        if message.type.value == "text":
+            unmatched.append(key)
+            unmatched_texts.append(message.content.strip())
+    return unmatched, unmatched_texts, False
 
 
 def _verify_chat(
@@ -340,6 +618,7 @@ def _verify_chat(
     known_outbound_messages: tuple[KnownOutboundMessage, ...],
     pending_outgoing_text: str | None,
     restore: str,
+    top_action_context: TopActionContext = TopActionContext(),
 ) -> InboxVerifyResult:
     """核对会话身份、最新尾部与未记录人工出站；手动回复面向整个会话，不绑定旧目标消息。"""
 
@@ -378,36 +657,19 @@ def _verify_chat(
     )
     # 目标旧消息可能已滚出视口，或其后已有同一轮连续入站；手动回复是会话级授权，
     # 只以最新入站之后未记录的人工出站判断是否已由人工在手机答复。
-    inbound_index = max(
-        (index for index, message in enumerate(view.messages)
-         if message.direction == MessageDirection.INBOUND and message.content),
-        default=-1,
-    )
-    outbound_status = _outbound_view_status(
+    unmatched, unmatched_texts, identity_unavailable = _find_unmatched_outbound(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,
         known_outbound_messages=known_outbound_messages,
+        pending_outgoing_text=pending_outgoing_text,
+        top_action_context=top_action_context,
     )
-    unmatched: list[str] = []
-    unmatched_texts: list[str] = []
-    for index in range(inbound_index + 1, len(view.messages)):
-        message = view.messages[index]
-        if message.direction != MessageDirection.OUTBOUND or not message.content:
-            continue
-        key, recorded = outbound_status.get(index, (None, False))
-        if recorded:
-            continue
-        if key is None:
-            return _result(
-                request, "unverified", "outbound_identity_unavailable", latest=latest,
-                scope=view.read_scope, restore=restore, evidence=view.context_ref,
-                draft_sha256=draft_sha256,
-            )
-        if pending_outgoing_text is not None and message.content.strip() == pending_outgoing_text.strip():
-            continue
-        if message.type.value == "text":
-            unmatched.append(key)
-            unmatched_texts.append(message.content.strip())
+    if identity_unavailable:
+        return _result(
+            request, "unverified", "outbound_identity_unavailable", latest=latest,
+            scope=view.read_scope, restore=restore, evidence=view.context_ref,
+            draft_sha256=draft_sha256,
+        )
     if unmatched:
         return _result(
             request, "verified", "answered_external", latest=latest, outbound=unmatched,
@@ -430,6 +692,7 @@ def _verify_chat_freshness(
     known_outbound_keys: frozenset[str],
     known_outbound_messages: tuple[KnownOutboundMessage, ...],
     pending_outgoing_text: str | None,
+    top_action_context: TopActionContext = TopActionContext(),
 ) -> InboxVerifyResult:
     """在已核验的当前聊天只读核对一次，不导航、不滚动，避免改变输入后待点击布局。"""
 
@@ -453,35 +716,18 @@ def _verify_chat_freshness(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         history_start=view.history_start_visible,
     )
-    inbound_index = max(
-        (index for index, message in enumerate(view.messages)
-         if message.direction == MessageDirection.INBOUND and message.content),
-        default=-1,
-    )
-    outbound_status = _outbound_view_status(
+    unmatched, unmatched_texts, identity_unavailable = _find_unmatched_outbound(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,
         known_outbound_messages=known_outbound_messages,
+        pending_outgoing_text=pending_outgoing_text,
+        top_action_context=top_action_context,
     )
-    unmatched: list[str] = []
-    unmatched_texts: list[str] = []
-    for index in range(inbound_index + 1, len(view.messages)):
-        message = view.messages[index]
-        if message.direction != MessageDirection.OUTBOUND or not message.content:
-            continue
-        key, recorded = outbound_status.get(index, (None, False))
-        if recorded:
-            continue
-        if key is None:
-            return _result(
-                request, "unverified", "outbound_identity_unavailable", latest=latest,
-                scope=view.read_scope, evidence=view.context_ref,
-            )
-        if pending_outgoing_text is not None and message.content.strip() == pending_outgoing_text.strip():
-            continue
-        if message.type.value == "text":
-            unmatched.append(key)
-            unmatched_texts.append(message.content.strip())
+    if identity_unavailable:
+        return _result(
+            request, "unverified", "outbound_identity_unavailable", latest=latest,
+            scope=view.read_scope, evidence=view.context_ref,
+        )
     if unmatched:
         return _result(
             request, "verified", "answered_external", latest=latest, outbound=unmatched,
@@ -503,6 +749,7 @@ def run_inbox_verify(
     known_outbound_messages: tuple[KnownOutboundMessage, ...] = (),
     pending_outgoing_text: str | None = None,
     freshness_only: bool = False,
+    top_action_context: TopActionContext | None = None,
 ) -> InboxVerifyResult:
     """只读核对单条 Inbox 待办；不写库、不发送，动作均限定在绑定 serial。
 
@@ -525,6 +772,10 @@ def run_inbox_verify(
         raise ValueError("inbox_verify_outbound_messages_invalid")
     if pending_outgoing_text is not None and not isinstance(pending_outgoing_text, str):
         raise ValueError("inbox_verify_pending_text_invalid")
+    if top_action_context is None:
+        top_action_context = TopActionContext()
+    elif not isinstance(top_action_context, TopActionContext):
+        raise ValueError("inbox_verify_top_action_context_invalid")
     if getattr(actions.device, "serial", None) != request.serial:
         raise ValueError("inbox_verify_serial_mismatch")
     deadline = time.monotonic() + float(timeout_s)
@@ -538,6 +789,7 @@ def run_inbox_verify(
             known_outbound_keys=known_outbound_keys,
             known_outbound_messages=known_outbound_messages,
             pending_outgoing_text=pending_outgoing_text,
+            top_action_context=top_action_context,
         )
     original_filter: bool | None = None
     changed_filter = False
@@ -556,6 +808,7 @@ def run_inbox_verify(
                     known_outbound_keys=known_outbound_keys,
                     known_outbound_messages=known_outbound_messages,
                     pending_outgoing_text=pending_outgoing_text, restore="not_needed",
+                    top_action_context=top_action_context,
                 )
         if page.kind != PageKind.MESSAGES:
             page = actions.open_messages(timeout_s=_remaining(deadline))
@@ -653,6 +906,7 @@ def run_inbox_verify(
                         known_outbound_keys=known_outbound_keys,
                         known_outbound_messages=known_outbound_messages,
                         pending_outgoing_text=pending_outgoing_text, restore="not_needed",
+                        top_action_context=top_action_context,
                     )
         if changed_filter:
             try:
@@ -704,6 +958,7 @@ def run_inbox_verify(
 
 
 __all__ = [
-    "InboxVerifyInput", "InboxVerifyResult", "KnownOutboundMessage",
-    "known_outbound_from_rows", "run_inbox_verify",
+    "InboxVerifyInput", "InboxVerifyResult", "KnownOutboundMessage", "KnownTopAction",
+    "TopActionContext", "known_outbound_from_rows", "run_inbox_verify",
+    "top_action_context_from_record",
 ]
