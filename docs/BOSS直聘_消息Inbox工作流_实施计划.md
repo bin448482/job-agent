@@ -84,4 +84,4 @@ B2 的发送结果按一条新增我方文本消息的完整正文与回复原�
 
 `python -m cli inbox supplement` 可导出待补充问题；用 `--answers-file` 回写答案时，只有明确确认的事实才进入可答画像。补充是本地操作，不发消息，也不自动关闭待办。
 
-清理流程会跳过有 pending 待办的会话。设备命令使用同 serial 的本机互斥锁；锁不提供跨主机排他。Inbox 已实现离线流程，实机验收仅部分完成：正向 verify 与真实发送尚未达成，不能视作完整通过。
+清理流程会跳过有 pending 待办的会话。设备命令使用同 serial 的本机互斥锁；锁不提供跨主机排他。`inbox reply` 人工回复已真机实际发送成功并核验为新增出站、归档 completed；`inbox reconcile-reply --confirmed-not-sent` 已真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 已真机成功收敛旧 `unknown_action` 为 `not_performed`/`dismissed`。`inbox verify` 的历史局部尝试与正向核对边界按原事实保留；其余边界与异常情形仍在补验，不能视作完整通过。`inbox supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，不能用真机工作流验收替代。

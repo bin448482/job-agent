@@ -81,7 +81,7 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 
 ## 授权与动作顺序
 
-打开未读会话即消耗未读状态，所以批量入口的五类动作默认执行：文本回复、发简历、换微信、换电话，以及对语义判断为明确拒绝的会话执行手机端删除。对应的 `--no-authorize-replies`、`--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-delete-rejected` 可逐项关闭副作用；关闭后仍保留决策与审计。默认执行和全部关闭的模式均未完成实机验证。
+打开未读会话即消耗未读状态，所以批量入口的五类动作默认执行：文本回复、发简历、换微信、换电话，以及对语义判断为明确拒绝的会话执行手机端删除。对应的 `--no-authorize-replies`、`--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-delete-rejected` 可逐项关闭副作用；关闭后仍保留决策与审计。默认五类动作开启已有真机实际运行记录（含真实发送回复）；全部关闭的无授权模式也已有真机运行记录（只判断未发送，批量入口曾返回 `partial / conversation_limit_reached`）；各开关组合和完整情形尚未全部验收；第一次建议先关闭发送类开关观察。
 
 非拒绝会话按发简历、换微信、换电话、文本回复的顺序处理。顶部动作只有在授权且结构/视觉证据通过程序校验后执行；视觉模型只提供观察，不决定授权或下一步。自动未读回复只有当前可确认的 HR 入站可作为回复目标；发送前复核目标和全文，最多点击一次。手动 `inbox reply` 是独立的会话级用户授权语义，不受“必须绑定最新入站目标”约束（见消息 Inbox 实施计划）。顶部动作产生的出站卡片/请求由卡片容器 `CARD` 分类与同会话已审计 `performed` 顶部动作上下文识别为内部产物，不按关键词猜测；同 operation 已记录 holding 出站为锚点时有界归属锚点前未记录出站，超额、锚点后或异钟点文本及真正未记录外部人工文本仍触发 `answered_external` 保护。旧待办已 superseded/无 pending 时手动回复仍可用会话键或历史消息键完成。
 
@@ -98,4 +98,4 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 - 未读根 operation 在暂停时写入准确终态（`final_status=paused`、ended_at、final_reason 与真实计数），异常失败写入 `failed`，partial/unknown 收尾同样写 `ended_at`/`final_status`/`final_reason`；暂停记录仍由后续运行复用并保留检查点，复用后再次收尾会更新终态，不永钉 open 或伪报 completed。
 - 列表扫描（`scan_list`/`scroll_list`）在筛选列表无法证明到达边界、缺少视口标识或视口重复时，以 `partial/list_coverage_unproven`（滚动无进展为 `partial/list_scroll_no_progress`）保守收尾；该结果表示仍可能有余留未读且覆盖未证明，不改写为 completed，也不放宽覆盖边界继续越界扫描。结果 JSON 以脱敏字段 `coverage_unproven` 与 `observed_viewports` 暴露覆盖状态，`unread_remaining` 在无法核实时保持 null；`auto run` 把此类结果归为 A（系统/执行问题），保持未读最高优先级并有界重试，重试耗尽后转 `needs_user` 非静默停机（详见自动工作编排设计说明的分类规则）。
 
-工作流使用持久化状态图和现有 SQLite 业务库。检查点不保存聊天正文、XML 或图片字节；证据留在本机。完整未读流程尚未通过实机验收，合成和离线验证不能代表真实设备验收。性能与审核方案的用户相关结论已合并于本页；更详细的内部过程不再作为当前合同。
+工作流使用持久化状态图和现有 SQLite 业务库。检查点不保存聊天正文、XML 或图片字节；证据留在本机。核心主流程已真机实测（整批消费会话、请模型判断意图、按授权执行、真实发送回复）；异常恢复、部分边界和修复后的未读优先级自动调度尚未实机复验，合成和离线验证不能代表真实设备验收。性能与审核方案的用户相关结论已合并于本页；更详细的内部过程不再作为当前合同。

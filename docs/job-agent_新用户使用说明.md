@@ -9,7 +9,7 @@
 > **开始前先记住两条边界**
 >
 > 1. 下面带“真实副作用”的命令会真的操作你连着的手机：可能发送消息、发简历、交换联系方式或删除手机会话。运行前先看第 4 步的入口说明。
-> 2. 每条工作流的全部情形尚未完成实机验收。电脑上的测试、离线校验、录像回放和 CI 通过，都不等于真机通过。
+> 2. 核心流程已有真机实测成果，但每条工作流的剩余边界和异常情形尚未全部完成实机验收。电脑上的测试、离线校验、录像回放和 CI 通过，都不等于真机通过。
 
 ## 0. 推荐路线（一页版）
 
@@ -279,7 +279,7 @@ python -m cli workflow new-jobs --serial SERIAL --profile llm/profile/profile.lo
   - 不支持 `--db`，传入会被明确拒绝。
   - 已完成的职位和待核对（`needs_reconciliation`）职位会跳过，并继续处理后续未联系职位；不会对被跳过的职位执行打开、沟通或发送。
 - **真实后果**：真实操作手机上的 BOSS 应用并可能发送固定招呼；结果 `unknown` 保留审计、不重放。
-- **验收边界**：只有有限真机尝试记录，整批尚未通过实机验收。
+- **验收边界**：核心流程已在真机实际跑通并发送固定招呼；身份冲突等异常情形与整批所有情形尚未全部验收。剩余预算不高于 60 秒提前收尾、遗留草稿替换等离线更新也还没在真机验证。
 
 </details>
 
@@ -302,7 +302,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
   - `--db PATH`：仅本次覆盖业务库路径，必须已存在、通过 `quick_check` 且包含完整七表；不读取额外配置文件。`--profile PATH` 指定画像。
   - `--dry-run`/`--delete` 在工作流子命令中只属于 `cleanup`（`auto run --dry-run` 的语义见 auto 一节）；传给未读工作流会返回 `dry_run_unsupported`/`delete_unsupported`。
 - **真实后果**：可能真实发送消息、发简历、交换联系方式或删除会话；`unknown` 会写入待办（`unknown_send`、`unknown_action`、`unknown_delete`）并要求只读核对，不重放。
-- **验收边界**：默认执行和全部 `--no-*` 关闭都尚未实机验证；整体未通过实机验收。
+- **验收边界**：默认五类动作开启已有真机实际运行记录（含真实发送回复）；全部 `--no-*` 关闭的无授权模式也已有真机运行记录（只判断、未发送，批量入口曾返回 `partial / conversation_limit_reached`）；各开关组合和完整情形尚未全部验收，第一次建议先关掉发送类开关观察。
 
 </details>
 
@@ -322,7 +322,7 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
   - 五类动作默认开启，可用对应的 `--no-authorize-*` 关闭（与 `unread-messages` 相同）；`--max-seconds` 为正整数（默认 600，`0` 非法）；`--db`、`--profile` 可选。
 - **真实后果**：可能真实发送回复或执行顶部动作；`unknown` 保留现场与审计，不重放。
 - **结果码**：`sent` 已发送、`no_reply` 按判断决定不发送回复（不是发送失败）、`not_found` 没找到该会话、`blocked` 被拦下（例如已有未决记录）、`unknown` 结果不明。`actions` 中 `performed` 已执行、`not_performed` 未执行、`unknown` 不明、`skipped` 跳过。
-- **验收边界**：未实机验收。
+- **验收边界**：已有部分真机运行/观察记录；关闭开关模式已有一次真机运行（只判断、未发送，返回 `no_reply` 表示没有可发内容）；默认授权下的发送路径与完整异常情形仍待验收。
 
 </details>
 
@@ -354,7 +354,7 @@ python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confi
   - `reconcile ITEM|--all --serial SERIAL`：只读核对顶部入口相关的 unknown 并原子收敛本地记录，不发送、不删除；`--max-seconds` 默认 90，`0` 表示整批不设总时效（单目标取证仍 90 秒上限）。
   - `reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent`：仅在你明确确认某次回复**未发出**、且只读核对确认无未记录出站后，把对应的 unknown 人工回复预占收敛为 `not_performed` / `confirmed_not_sent`，保留历史与证据；缺少 `--confirmed-not-sent` 会返回 `inbox_reconcile_reply_confirmation_required`（退出码 2），不能自动推断。收敛后可再用同一会话 `inbox reply` 重试。
 - **设备互斥**：所有 CLI 设备工作流按 `--serial` 共用同机 OS 文件锁；锁被占用时立即返回 `device_busy`（退出码 1），不等待、不抢占；进程退出自动释放；不保证跨主机排他。
-- **验收边界**：查看清单、保守核对等做过部分真机尝试；“打开会话正向核对成功并真的发出回复”尚未在真机达成；`supplement` 仅有离线测试；Inbox 整体未通过实机验收。
+- **验收边界**：`inbox reply` 人工回复已真机实际发送成功并核验为新增出站、归档 completed；`inbox reconcile-reply --confirmed-not-sent` 已真机验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 已真机成功收敛旧 `unknown_action` 为 `not_performed`/`dismissed`；`verify` 的历史局部尝试/正向核对边界按原事实保留；其余边界与异常情形仍在补验。`supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，不能用真机工作流验收替代。
 
 </details>
 
@@ -379,7 +379,7 @@ python -m cli workflow cleanup --serial SERIAL --delete
   7. 不应用任何“已读/未读”筛选，也不恢复运行前的筛选；手机端会话删除后，本地消息与会话记录保留；
   8. 只有明确确认列表顶部和底部才视为完整；到达约 30 天的可见底部不证明更早历史已经覆盖。
 - **参数**：`--max-seconds` 为正整数（默认 600）；`--db`、`--manual`、`--action`、其他工作流授权参数和 `--evidence-dir` 不受支持。
-- **验收边界**：真实删除尚未实机验收；列表底部约 30 天边界未证明；小步滚动保留重叠视口是离线候选做法，未在实机校准。
+- **验收边界**：`cleanup --delete` 已真机实际执行并成功删除超期会话（本机数据库记录保留）；但整批仍可能返回 `partial / top_not_verified`（列表顶部覆盖未证明），列表底部约 30 天边界未证明，完整扫描覆盖尚未全量验收；小步滚动保留重叠视口是离线候选做法，真实滚动速度未在真机校准。
 
 </details>
 
@@ -400,7 +400,7 @@ python -m cli profile extract --db data/job_agent.sqlite3 --profile llm/profile/
 - **默认路径**：`--profile` 默认 `llm/profile/profile.local.json`；真实画像必须放在被忽略的本机路径，不能提交。
 - **事实规则**：只有用户确认且 `handling="answerable"` 的事实会进入模型投影并用于生成个人事实回复；`needs_human`、`internal_only` 等未确认/内部事实不会用于回复。`salary_floor_k` 只供程序做薪资底线判断，不投影给模型。`identity.disclosure` 是必填身份披露文本，最多 80 字符，拒绝电话、邮箱等联系方式；默认模板为“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通”，明确不是 BOSS 直聘官方或内置功能，用户通过 `--disclosure` 提供的自定义句仍按原样使用。
 - **相关入口**：复杂访谈或资料整理可用 [`resume-interview` skill](../skills/resume-interview/SKILL.md)；完整合同见[画像初始化与增量补充设计说明](job-agent_画像初始化与增量补充_设计说明.md)。
-- **验收边界**：本地和假数据上验证过；公开示例不使用真实画像。
+- **验收边界**：属于纯本地/离线能力（不操作手机），已在本地和假数据上验证；不能用真机工作流验收替代；公开示例不使用真实画像。
 
 </details>
 
@@ -423,7 +423,7 @@ python -m cli auto run --serial SERIAL --dry-run
   - `--max-actions` 默认 20、`--max-idle-waits` 默认 4、`--unread-refresh-s` 默认 900；
   - `--dry-run` 强制只读：只执行 `cleanup --dry-run`，不处理未读/新职位。
 - **`halted` 之后怎么做**：`auto run` 的 stdout 是单行 JSON，不会停下来等你在终端输入。需要处理时，读 `needs_user` / `pending_reviews`，用白话向用户说明停在哪一类（A/B/C/unknown/device）；不要替用户自动批准或改写为 `completed`；用户明确决定后，可用 `inbox list --needs-review`、`inbox show review:<id>`、`inbox dismiss review:<id> --note "用户确认的处理说明"` 或建议的只读核对入口处理，再重跑 `auto run` 续跑。存在 pending `unread_review` 时，重跑会再次以 `review_required` 停机。
-- **验收边界**：有本机运行尝试，整体未完成实机验收。
+- **验收边界**：已有真机运行尝试，但修复后的未读优先级自动调度尚未实机复验，整体仍有未验收边界。
 
 </details>
 
@@ -443,7 +443,7 @@ python -m cli market html-verify --brief PATH --html PATH
   - 市场报告固定同时输出 Markdown 与同名单文件 HTML；HTML 默认由程序模板确定性生成（`--html-style default`）。显式 `--html-style agent` 时 CLI 只写 Markdown、统计摘要和 HTML 目标路径，由外部 agent 写页面后再用 `python -m cli market html-verify --brief PATH --html PATH` 校验；`--html-style model` 由 CLI 流式调用模型，失败或校验不过会回退程序模板并在结果中标明。
   - 常用参数：`--db PATH`、`--platform boss|liepin`、`--title-contains TEXT`（可重复）、`--since`、`--until`、`--location-contains`、`--max-jobs N`、`--out DIR`（默认 `data/reports`）、`--refresh-extractions`、`--refresh-profile-map`、`--probe-llm`。
   - 报告与缓存写入忽略目录（`data/reports/`、`data/market/cache/`）；退出码 0 成功、2 参数/配置错误、1 语料/模型/写入失败。
-- **边界**：报告只代表你采集到的这批样本，不代表整个市场；离线可用，不是真机工作流，也不替代实机验收。
+- **边界**：报告只代表你采集到的这批样本，不代表整个市场；属于纯本地/离线能力（不操作手机），离线可用，不是真机工作流，也不能用真机工作流验收替代。
 
 </details>
 
@@ -458,7 +458,7 @@ python -m cli market html-verify --brief PATH --html PATH
   python -m cli workflow chat-shortcut --serial SERIAL --action cancel --expect-conversation CONVERSATION_KEY
   ```
 
-  `--action` 取 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone` 或 `cancel`。入口/确认/取消按当前页面精确标签单次点击；看到确认弹窗或点击确认**不**代表对方已接受或已经交换成功；结果不明时保留点击事实，不自动重放。`--expect-conversation KEY` 用于取消后核对原会话；`--max-seconds` 为正整数。正式 CLI 流程尚未完成端到端实机验收。
+  `--action` 取 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone` 或 `cancel`。入口/确认/取消按当前页面精确标签单次点击；看到确认弹窗或点击确认**不**代表对方已接受或已经交换成功；结果不明时保留点击事实，不自动重放。`--expect-conversation KEY` 用于取消后核对原会话；`--max-seconds` 为正整数。已有部分真机观察/运行记录，不等同端到端通过；正式 CLI 发送路径与完整异常情形尚未全部验收。
 
 - **query jobs**：只读查询已采集职位。
 
@@ -613,15 +613,15 @@ Inbox 的 `list` 显示的是上次同步结果，不是手机此刻的实时未
 
 | 能力 | 当前验收状态（如实口径） |
 |---|---|
-| 新职位批次 | 仅有限真机尝试，整批未通过实机验收；未知结果会暂停且不重放 |
-| 未读 HR 工作流 | 做过多次真机实测（含整批消费会话、真机发送回复），但全部情形未验完；默认执行和关闭都未实机验证；整体未通过实机验收 |
-| 单会话回复 | 未实机验收 |
-| 聊天顶部入口 | 实机观察仅说明界面可能表现；正式 CLI 流程尚未完成端到端实机验收 |
-| 消息 Inbox | 查看清单、保守核对等做过部分真机尝试；“打开会话核对成功并真的发出回复”尚未在真机达成；`supplement` 仅离线测试；整体未通过实机验收 |
-| 消息清理 | 真实删除尚未实机验收；列表底部约 30 天边界未证明；小步滚动的重叠视口未实机校准 |
-| 自动调度 | 有本机运行尝试，整体未完成实机验收 |
-| 画像 / 简历 | 本地和假数据验证；公开示例不使用真实画像；未真机验收 |
-| 岗位市场分析 | 离线可用，依赖样本、画像和 LLM 配置；不是真机工作流 |
+| 新职位批次 | 核心流程已在真机实际跑通并发送固定招呼；身份冲突等异常情形与整批所有情形尚未全部验收；未知结果会暂停且不重放 |
+| 未读 HR 工作流 | 核心主流程已真机实测（整批消费会话、语义判断、按授权执行、真实发送回复）；异常恢复、部分边界和修复后的未读优先级自动调度尚未实机复验；默认五类动作开启与全部关闭的无授权模式都已有真机运行记录，但各开关组合和完整情形尚未全部验收 |
+| 单会话回复 | 已有部分真机运行/观察记录；关闭开关模式已有一次真机运行（只判断、未发送，返回 `no_reply`）；默认授权发送路径与完整异常情形仍待验收 |
+| 聊天顶部入口 | 已有部分真机观察/运行记录，不等同端到端通过；正式 CLI 发送路径与完整异常情形尚未全部验收 |
+| 消息 Inbox | `inbox reply` 人工回复已真机实际发出并确认新增出站、归档 completed；`reconcile-reply --confirmed-not-sent` 与 `reconcile --all` 已在真机验证收敛；其余边界待验收；`supplement` 属于纯本地/离线能力 |
+| 消息清理 | `cleanup --delete` 已真机实际执行并成功删除超期会话（本机数据库记录保留）；整批仍可能 `partial / top_not_verified`，列表底部约 30 天边界未证明，完整扫描未全量验收；小步滚动的重叠视口未在真机校准 |
+| 自动调度 | 已有真机运行尝试；修复后的未读优先级自动调度尚未实机复验，整体仍有未验收边界 |
+| 画像 / 简历 | 属于纯本地/离线能力（不操作手机），已在本地和假数据验证；不能用真机工作流验收替代；公开示例不使用真实画像 |
+| 岗位市场分析 | 属于纯本地/离线能力（不操作手机），离线可用，依赖样本、画像和 LLM 配置；不是真机工作流 |
 | `doctor` | 只读检查，不替代实机验收 |
 
 - 离线校验、单元测试、录像回放、合成评估和 CI 全绿都**不等于**真机通过。CI 不读你的 `.env`、真实画像和数据库，缺失的测试数据会显示 `skip`（跳过）——跳过不代表通过。
