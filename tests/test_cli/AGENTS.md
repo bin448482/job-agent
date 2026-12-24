@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-24 Inbox supplement 回写回归（离线合成）：`test_workflow.py` 扩展/新增覆盖旧 answerable/needs_human/internal_only/指针事实在只提交新 confirmed 答案后原样保留（含 verified_at/source/source_revision）、mixed confirmed/unconfirmed、空既有 answerable、已有 fixture 的旧可答事实不降级、非法 answers 与权限/写失败回滚；仅临时合成画像/七表库，未读取真实画像、未操作设备或模型。
+
 2026-12-24 auto 未读未完成优先级回归（离线合成）：`test_auto.py` 新增 5 方法，覆盖未读 `partial/list_coverage_unproven` 保持 `unread_pending` 同轮续跑且完成后才允许 cleanup delete、持续 partial 达到 `max_unread_retries` 后 `stopped_reason=unread_incomplete`/`halted_reason=unread_retry_exhausted` 停机且不执行 cleanup/new_jobs、partial 各原因与 blocked 均保持优先并有界停机、`partial/list_coverage_unproven` 分类为无副作用 partial、`auto run` 未读未完成以 status=halted/退出码 1 且 JSON/journal 记录 `unread_incomplete`/`unread_retries`；既有 `unread_budget_exhausted` 同轮续跑与只读 cleanup dry-run 断言保留。使用假执行器/临时库，未实机。
 
 2026-12-23 Inbox 会话级回复入口扩展回归（离线合成）：`test_workflow.py` 的 `TestInboxReplyConversationScope` 扩展为 5 个场景（answered/superseded/无 followup 待办 × 旧消息键/会话键入口），验证均可回退或直接解析目标会话并调用回复入口、`followup_ids=()`。另在 `test_database.py` 新增 1 方法验证 `recorded_outbound_messages` 返回同会话全部出站记录并排除入站/他会话。使用临时七表库与替身设备，未实机。
@@ -37,7 +39,7 @@
 - `test_query.py`：查询命令。
 - `test_auto.py`：只读 `auto plan` 的参数、优先级与纯策略合同；并覆盖 supervisor 离线循环的 unknown 隔离/只读、设备断开、冷却等待、隔离动作跳过、预算续跑同轮再触发、未读非完成结果（含 `list_coverage_unproven`）保持优先/有界重试/`unread_incomplete` halted 停机，以及 `auto run` 的结果归类（含 `unread_budget_exhausted`、`list_coverage_unproven`）、夜间窗口、CLI 命令构造、`--max-seconds 0` 无总时效的未读与 reconcile 命令/无子进程硬超时、preflight 触发与 halted/journal 审计。使用临时七表库、替身和显式设备状态，不访问设备。
 - `test_inbox_reconcile.py`：`inbox reconcile` 的顶部 resume 状态分类（executable/requested/done/系统行）、discovery/graph_action/followup 单事务收敛，以及批量串行取证/并行 XML 判定/顺序保持；使用临时七表库、替身与线程屏障，不访问设备。
-- `test_workflow.py`：工作流命令、清理候选与删除批次合成场景。会话身份按公司+联系人，无公司时依次联系人+职位、联系人+列表预览 SHA-256；审计与动作调用断言共用该身份。`unread-reply` 覆盖目标模式图调用、授权透传、actions 输出摘要及未知会话键映射 `not_found`；未读授权用例覆盖 `--max-seconds 0` 无总时效与负数拒绝。
+- `test_workflow.py`：工作流命令、清理候选与删除批次合成场景。会话身份按公司+联系人，无公司时依次联系人+职位、联系人+列表预览 SHA-256；审计与动作调用断言共用该身份。`unread-reply` 覆盖目标模式图调用、授权透传、actions 输出摘要及未知会话键映射 `not_found`；未读授权用例覆盖 `--max-seconds 0` 无总时效与负数拒绝。`TestInboxSupplement` 覆盖 supplement 回写只更新本次 answers 项、保留旧 answerable/needs_human/internal_only/指针事实，mixed confirmed/unconfirmed、空既有 answerable 与非法/权限/写失败回滚。
 - `test_integration.py`：CLI 集成合同。
 - `test_profile.py`：`profile init/import/apply/render/pending` 合成全链路、CLI 确认事实到 HR LLM 请求的端到端投影、`--profile` 路由与未读批次 `pending_fact_questions` 提示；夹具只用合成画像/库和假传输（临时目录在忽略的 `data/` 下）。
 - `test_new_jobs_evidence.py`：新职位批次证据输出。

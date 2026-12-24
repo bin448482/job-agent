@@ -40,7 +40,7 @@ flowchart TD
     K -.-> Q["不发送消息、不关闭原待办"]
 ```
 
-`profile pending` 只汇总待补问题；`profile extract` 只从人工已核验回复生成待确认候选。`inbox supplement` 的回写要求答案经过用户确认，但不会发送消息或结清原待办。`profile apply` 将确认项写为 `answerable`、未确认项保留为 `needs_human`，并将旧快照中移除的事实退役为 `internal_only`；渲染只把可展示的已确认事实生成可重建成品。人工 `inbox reply`、HR 追问/缺失事实（`inbox show` 的 `missing_fact_keys`/`profile pending`/`inbox supplement`）、`auto run` 的 `needs_user`/`review` 审核项交互、Inbox 待办处理或普通对话带出新个人事实时，agent/bot 须主动脱敏询问是否整理进 profile，用户同意后才按候选、完整回显、明确确认和 `profile apply` 的顺序写入；用户拒绝则 profile 保持不变且不反复追问。
+`profile pending` 只汇总待补问题；`profile extract` 只从人工已核验回复生成待确认候选。`inbox supplement` 的回写只更新本次答案文件提供的事实项：其他既有 `answerable` 事实保留原 handling/source/verified_at/source_revision，既有 `internal_only`/`needs_human` 与指针事实保持不变；本次 `confirmed:true` 的答案写为 `answerable`，`confirmed:false` 的答案写为 `needs_human`，不会把未提供答案的旧可答事实降级。回写要求答案经过用户确认，但不会发送消息或结清原待办。`profile apply` 将确认项写为 `answerable`、未确认项保留为 `needs_human`，并将旧快照中移除的事实退役为 `internal_only`；渲染只把可展示的已确认事实生成可重建成品。人工 `inbox reply`、HR 追问/缺失事实（`inbox show` 的 `missing_fact_keys`/`profile pending`/`inbox supplement`）、`auto run` 的 `needs_user`/`review` 审核项交互、Inbox 待办处理或普通对话带出新个人事实时，agent/bot 须主动脱敏询问是否整理进 profile，用户同意后才按候选、完整回显、明确确认和 `profile apply` 的顺序写入；用户拒绝则 profile 保持不变且不反复追问。
 
 ## 新用户流程
 

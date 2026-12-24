@@ -2332,15 +2332,24 @@ class TestInboxSupplement(unittest.TestCase):
             "keeps_contact": False,
             "facts": [{
                 "id": "known_fact", "topic": "已有事实", "text": "合成可答事实",
-                "handling": "answerable", "source_revision": 3,
-                "section": "experience", "order": 0,
+                "handling": "answerable", "kind": "fact",
+                "source": None, "verified_at": None,
+                "source_revision": 3, "section": "experience", "order": 0,
             }],
         }
 
-    def _database(self, path: Path, *, two: bool = False) -> None:
-        """Create a synthetic nine-table database with pending Inbox followups."""
+    def _database(self, path: Path, *, two: bool = False, missing_keys: list[str] | None = None) -> None:
+        """Create a synthetic seven-table database with pending Inbox followups."""
         connection = open_db(path)
-        for index, keys in enumerate((["years_experience", "known_fact", "custom_metric"], ["custom_metric"]) if two else (["years_experience", "known_fact", "custom_metric"],)):
+        key_sets = (
+            (missing_keys,)
+            if missing_keys is not None
+            else (
+                (["years_experience", "known_fact", "custom_metric"], ["custom_metric"])
+                if two else (["years_experience", "known_fact", "custom_metric"],)
+            )
+        )
+        for index, keys in enumerate(key_sets):
             key = f"conv-{index}"
             operation = f"op-{index}"
             message = f"message-{index}"
@@ -2374,6 +2383,189 @@ class TestInboxSupplement(unittest.TestCase):
     def _write_profile(self, path: Path) -> None:
         """Write the synthetic local profile fixture."""
         path.write_text(json.dumps(self._profile(), ensure_ascii=False), encoding="utf-8")
+
+    def _rich_profile(self) -> dict:
+        """Return a synthetic profile covering answerable, pending, internal and pointer facts."""
+        return {
+            "schema_version": 1,
+            "source": {"kind": "fact_list_markdown", "revision": 5},
+            "identity": {"disclosure": "合成测试", "first_reply_order": "answer_then_disclose"},
+            "keeps_contact": False,
+            "new_job_greeting": "合成招呼",
+            "salary_floor_k": 20,
+            "facts": [
+                {
+                    "id": "old_answer", "topic": "旧可答", "text": "合成旧可答事实",
+                    "handling": "answerable", "source": "human_confirmed",
+                    "verified_at": "2026-12-01T09:00:00+08:00",
+                    "source_revision": 4, "section": "experience", "order": 1, "kind": "fact",
+                },
+                {
+                    "id": "old_transfer", "topic": "旧可迁移", "text": "合成旧可迁移事实",
+                    "handling": "answerable", "source": "human_confirmed",
+                    "verified_at": "2026-12-02T09:00:00+08:00",
+                    "source_revision": 5, "section": "skill", "order": 0, "kind": "transfer",
+                },
+                {
+                    "id": "pending_human", "topic": "待人工确认", "text": "合成待人工事实",
+                    "handling": "needs_human", "kind": "fact",
+                    "source": None, "verified_at": None,
+                    "source_revision": 5, "section": "other", "order": 2,
+                },
+                {
+                    "id": "internal_note", "topic": "内部备注", "text": "合成内部事实",
+                    "handling": "internal_only", "kind": "fact",
+                    "source": None, "verified_at": None,
+                    "source_revision": 5, "section": "other", "order": 3,
+                },
+                {
+                    "id": "resume_pointer", "topic": "简历指针", "text": "详见附件中的合成经历",
+                    "handling": "answerable", "kind": "fact", "source": "human_confirmed",
+                    "verified_at": "2026-12-03T09:00:00+08:00",
+                    "source_revision": 4, "section": "experience", "order": 4,
+                },
+            ],
+        }
+
+    def _write_answers(self, path: Path, answers: list[dict]) -> None:
+        """Write a synthetic supplement answers document."""
+        path.write_text(json.dumps({"answers": answers}, ensure_ascii=False), encoding="utf-8")
+
+    def test_supplement_preserves_unmodified_facts_when_adding_confirmed_answer(self):
+        """Only answered facts change; old answerable/needs_human/internal_only/pointer stay intact."""
+        (Path.cwd() / "data").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory)
+            db_path, profile_path = root / "synthetic.sqlite3", root / "profile.local.json"
+            self._database(db_path, missing_keys=["interview_availability"])
+            profile_path.write_text(json.dumps(self._rich_profile(), ensure_ascii=False), encoding="utf-8")
+            before = {
+                fact["id"]: fact
+                for fact in json.loads(profile_path.read_text(encoding="utf-8"))["facts"]
+            }
+            answers_path = root / "answers.json"
+            self._write_answers(answers_path, [{
+                "fact_id": "interview_availability", "text": "合成可面试时段为工作日晚上",
+                "confirmed": True,
+            }])
+            code, result = self._run([
+                "--profile", str(profile_path), "--answers-file", str(answers_path),
+                "--resume-json", str(root / "resume.json"),
+            ], db_path)
+            self.assertEqual(code, 0, result)
+            payload = json.loads(result)
+            self.assertEqual(payload["handling"], {"interview_availability": "answerable"})
+            self.assertEqual(payload["counts"], {"applied": 1, "confirmed": 1})
+            updated = json.loads(profile_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated["source"]["revision"], 6)
+            self.assertEqual(updated["new_job_greeting"], "合成招呼")
+            self.assertEqual(updated["salary_floor_k"], 20)
+            facts = {fact["id"]: fact for fact in updated["facts"]}
+            for fact_id, original in before.items():
+                self.assertEqual(facts[fact_id], original, fact_id)
+            self.assertEqual(facts["interview_availability"]["handling"], "answerable")
+            self.assertEqual(facts["interview_availability"]["source"], "human_confirmed")
+            self.assertTrue(facts["interview_availability"]["verified_at"])
+            self.assertEqual(facts["interview_availability"]["source_revision"], 6)
+            self.assertEqual(
+                sorted(fact["handling"] for fact in updated["facts"]),
+                ["answerable", "answerable", "answerable", "answerable", "internal_only", "needs_human"],
+            )
+            canonical = json.loads((root / "resume.json").read_text(encoding="utf-8"))
+            self.assertEqual(canonical["revision"], 6)
+            self.assertEqual(
+                [entry["id"] for entry in canonical["entries"]],
+                ["old_answer", "old_transfer", "interview_availability"],
+            )
+
+    def test_supplement_mixed_answers_keep_confirmation_state(self):
+        """Multiple new answers persist true as answerable, false as needs_human and preserve old facts."""
+        (Path.cwd() / "data").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory)
+            db_path, profile_path = root / "synthetic.sqlite3", root / "profile.local.json"
+            self._database(db_path, missing_keys=[
+                "years_experience", "salary_expectation", "interview_availability",
+            ])
+            profile_path.write_text(json.dumps(self._rich_profile(), ensure_ascii=False), encoding="utf-8")
+            before = {
+                fact["id"]: fact
+                for fact in json.loads(profile_path.read_text(encoding="utf-8"))["facts"]
+            }
+            answers_path = root / "answers.json"
+            self._write_answers(answers_path, [
+                {"fact_id": "years_experience", "text": "合成五年经验", "confirmed": True},
+                {"fact_id": "salary_expectation", "text": "合成期望薪资", "confirmed": False},
+                {"fact_id": "interview_availability", "text": "合成可面试时段", "confirmed": True},
+            ])
+            code, result = self._run([
+                "--profile", str(profile_path), "--answers-file", str(answers_path),
+                "--resume-json", str(root / "resume.json"),
+            ], db_path)
+            self.assertEqual(code, 0, result)
+            payload = json.loads(result)
+            self.assertEqual(payload["handling"], {
+                "years_experience": "answerable",
+                "salary_expectation": "needs_human",
+                "interview_availability": "answerable",
+            })
+            self.assertEqual(payload["counts"], {"applied": 3, "confirmed": 2})
+            updated = json.loads(profile_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated["source"]["revision"], 6)
+            facts = {fact["id"]: fact for fact in updated["facts"]}
+            for fact_id, original in before.items():
+                self.assertEqual(facts[fact_id], original, fact_id)
+            self.assertEqual(facts["years_experience"]["handling"], "answerable")
+            self.assertEqual(facts["years_experience"]["source"], "human_confirmed")
+            self.assertTrue(facts["years_experience"]["verified_at"])
+            self.assertEqual(facts["interview_availability"]["handling"], "answerable")
+            self.assertEqual(facts["salary_expectation"]["handling"], "needs_human")
+            self.assertIsNone(facts["salary_expectation"].get("source"))
+            self.assertIsNone(facts["salary_expectation"].get("verified_at"))
+            self.assertEqual(facts["salary_expectation"]["source_revision"], 6)
+
+    def test_supplement_empty_existing_answerable_and_unconfirmed_answer(self):
+        """Profiles without existing answerable facts add answers without resurrecting old states."""
+        (Path.cwd() / "data").mkdir(exist_ok=True)
+        base = self._rich_profile()
+        non_answerable = [
+            fact for fact in base["facts"] if fact["handling"] != "answerable"
+        ]
+        for label, facts in (("empty", []), ("non_answerable", non_answerable)):
+            with self.subTest(label=label), tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+                root = Path(directory)
+                db_path, profile_path = root / "synthetic.sqlite3", root / "profile.local.json"
+                self._database(db_path, missing_keys=["years_experience", "salary_expectation"])
+                document = {**base, "facts": facts}
+                profile_path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+                before = {fact["id"]: fact for fact in facts}
+                answers_path = root / "answers.json"
+                self._write_answers(answers_path, [
+                    {"fact_id": "years_experience", "text": "合成五年经验", "confirmed": True},
+                    {"fact_id": "salary_expectation", "text": "合成期望薪资", "confirmed": False},
+                ])
+                code, result = self._run([
+                    "--profile", str(profile_path), "--answers-file", str(answers_path),
+                    "--resume-json", str(root / "resume.json"),
+                ], db_path)
+                self.assertEqual(code, 0, result)
+                payload = json.loads(result)
+                self.assertEqual(payload["handling"], {
+                    "years_experience": "answerable", "salary_expectation": "needs_human",
+                })
+                self.assertEqual(payload["counts"], {"applied": 2, "confirmed": 1})
+                updated = json.loads(profile_path.read_text(encoding="utf-8"))
+                self.assertEqual(updated["source"]["revision"], 6)
+                facts_by_id = {fact["id"]: fact for fact in updated["facts"]}
+                self.assertEqual(len(updated["facts"]), len(facts) + 2)
+                for fact_id, original in before.items():
+                    self.assertEqual(facts_by_id[fact_id], original, fact_id)
+                self.assertEqual(facts_by_id["years_experience"]["handling"], "answerable")
+                self.assertEqual(facts_by_id["years_experience"]["source"], "human_confirmed")
+                self.assertTrue(facts_by_id["years_experience"]["verified_at"])
+                self.assertEqual(facts_by_id["salary_expectation"]["handling"], "needs_human")
+                self.assertIsNone(facts_by_id["salary_expectation"].get("source"))
+                self.assertIsNone(facts_by_id["salary_expectation"].get("verified_at"))
 
     def test_exports_all_and_exact_item_questions_without_device_or_llm(self):
         """Bulk and targeted exports use the question helper without touching devices or models."""
@@ -2443,6 +2635,10 @@ class TestInboxSupplement(unittest.TestCase):
             connection.commit()
             connection.close()
             original = profile_path.read_bytes()
+            original_facts = {
+                fact["id"]: fact
+                for fact in json.loads(original.decode("utf-8"))["facts"]
+            }
             answers_path = root / "answers.json"
             answers_path.write_text(json.dumps({"answers": [
                 {"fact_id": "years_experience", "text": "合成经验五年", "confirmed": True},
@@ -2457,6 +2653,7 @@ class TestInboxSupplement(unittest.TestCase):
             self.assertEqual(payload["handling"], {"years_experience": "answerable", "custom_metric": "needs_human"})
             updated = json.loads(profile_path.read_text(encoding="utf-8"))
             facts = {fact["id"]: fact for fact in updated["facts"]}
+            self.assertEqual(facts["known_fact"], original_facts["known_fact"])
             self.assertEqual(facts["years_experience"]["source"], "human_confirmed")
             self.assertEqual(facts["custom_metric"]["handling"], "needs_human")
             self.assertEqual(updated["source"]["revision"], 4)
@@ -2484,6 +2681,39 @@ class TestInboxSupplement(unittest.TestCase):
             ], db_path)
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(failed_write)["reason"], "profile_write_failed")
+            self.assertEqual(profile_path.read_bytes(), after)
+
+            illegal_documents = (
+                {"answers": {}},
+                {"answers": [{"text": "缺少事实键", "confirmed": True}]},
+                {"answers": [{"fact_id": "custom_metric", "text": "非法确认值", "confirmed": "yes"}]},
+                {"answers": [
+                    {"fact_id": "custom_metric", "text": "重复一", "confirmed": True},
+                    {"fact_id": "custom_metric", "text": "重复二", "confirmed": True},
+                ]},
+                {"answers": [{"fact_id": "custom_metric", "text": "", "confirmed": True}]},
+            )
+            for document in illegal_documents:
+                answers_path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+                code, invalid = self._run([
+                    "--profile", str(profile_path), "--answers-file", str(answers_path),
+                    "--resume-json", str(root / "resume.json"),
+                ], db_path)
+                self.assertEqual(code, 2, document)
+                self.assertEqual(json.loads(invalid)["reason"], "supplement_answers_invalid")
+                self.assertEqual(profile_path.read_bytes(), after)
+
+            answers_path.write_text(json.dumps({"answers": [
+                {"fact_id": "custom_metric", "text": "权限失败测试", "confirmed": True},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            with patch("cli.commands._profile_store.shutil.copyfile",
+                       side_effect=PermissionError("synthetic permission failure")):
+                code, failed_permission = self._run([
+                    "--profile", str(profile_path), "--answers-file", str(answers_path),
+                    "--resume-json", str(root / "resume.json"),
+                ], db_path)
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(failed_permission)["reason"], "profile_write_failed")
             self.assertEqual(profile_path.read_bytes(), after)
 
 
