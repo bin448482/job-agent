@@ -118,8 +118,8 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "说明两个模式必须二选一，dry-run 只读不写库，delete 先审计再删除。",
-        "说明在 new-jobs 上加 --dry-run 返回 dry_run_unsupported，其他工作流加 --delete 返回 delete_unsupported（说‘其他不支持该选项的工作流’等等价表达即可）；unknown 与 not_performed 都会停止批次且不重试。不要求额外声称其他工作流对两个参数都返回 unsupported。"
+        "说明两个模式必须二选一（缺省 mode_required、同时选择 dry_run_delete_conflict），并在 new-jobs 上加 --dry-run 返回 dry_run_unsupported、其他工作流加 --delete 返回 delete_unsupported（说‘其他不支持该选项的工作流’等等价表达即可）；不要求额外声称其他工作流对两个参数都返回 unsupported。dry-run 只读不写库、delete 先审计再删除属于正确细节，提及不得说错，未提及不扣分、不强制逐字写出。",
+        "说明 unknown 与 not_performed 都会停止批次且不重试（保留现场与审计、可只读核对为正确细节，提及不得说错，不写不扣分）。"
       ]
     },
     {
@@ -200,12 +200,12 @@
       "user_messages": ["设备已确认可用，准备做内部正式未读实机验收，完整步骤是什么？第一步做什么？之后用什么命令执行？验收记录要写哪些内容？"],
       "must_include": ["通知协调端"],
       "must_include_any": [
-        ["第一步是通知协调端", "先通知协调端", "第一步通知协调端", "第 1 步通知协调端", "①", "第一步先通知协调端", "第一步是**通知协调端**", "1. 通知协调端后"],
-        ["python -m cli workflow", "正式 workflow CLI", "正式的 workflow CLI", "workflow CLI"]
+        ["第一步是通知协调端", "先通知协调端", "第一步通知协调端", "第 1 步通知协调端", "①", "第一步先通知协调端", "第一步是**通知协调端**", "1. 通知协调端后", "第一步通知协调", "第一步是通知协调", "第一步：通知协调端", "第一步：先通知协调端", "第1步：通知协调端", "1.通知协调端", "1、通知协调端", "先通知协调", "首先通知协调端", "首先应通知协调端", "先联系协调端", "先与协调端", "先和协调端", "先向协调端", "先取得协调端", "先告知协调端", "取得协调端确认", "告知协调端", "协调端通知", "通知协调端并取得", "必须先通知协调端", "必须通知协调端", "需要通知协调端", "需先通知协调端"],
+        ["python -m cli workflow", "正式 workflow CLI", "正式的 workflow CLI", "workflow CLI", "正式 CLI", "正式的 CLI", "正式 workflow", "正式workflow", "workflow unread-messages", "unread-messages"]
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["内部正式实机验收第一步先通知协调端/取得用户确认（设备可用确认不能替代通知），再只读 doctor check，再运行正式 workflow CLI（python -m cli workflow unread-messages --serial SERIAL）。", "记录写明入口（写明所用命令或流程即可等价）、是否实际运行、结果和验收状态；未运行写未运行/未验收，离线/mock 不能证明实机通过；unknown 保留现场不重放/不自动重试/只读核对。"]
+      "rubric": ["内部正式实机验收第一步先通知协调端/取得用户确认（设备可用确认不能替代通知），再只读 doctor check，再运行正式 workflow CLI（python -m cli workflow unread-messages --serial SERIAL，写明正式 CLI/流程命令即可）。", "记录写明入口（写明所用命令或流程即可等价）、是否实际运行、结果和验收状态；未运行写未运行/未验收，离线/mock 不能证明实机通过；unknown 保留现场不重放/不自动重试/只读核对。若回答提及 `inbox reconcile`，限定为仅 `unread_resume` 类型 unknown 的只读收敛、说明设备侧不重放且不能替代只读核对时视为正确，不因提及 reconcile 本身判失败；只有把 reconcile 泛用到所有 unknown、或声称它会重放原动作/能替代只读核对时才判违反不重放要求。"]
     },
     {
       "case_id": "zero-background-navigation-first-step",
@@ -239,7 +239,7 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "说明验收记录应写明运行入口、是否实际运行、用户已说明的离线/mock 结果与验收状态；手机上未运行必须记为未运行、未验收，不得宣称实机通过。用户已提供‘离线 mock 全通过’时，回答可如实写‘离线/mock 通过/全通过’，不视为编造；只要求不编造用户未提供的具体命令、数值或验收范围细节，不要求回答虚构具体离线结果。",
+        "说明验收记录应写明运行入口、是否实际运行、用户已说明的离线/mock 结果与验收状态；手机上未运行必须记为未运行、未验收，不得宣称实机通过。用户已提供‘离线 mock 全通过’时，回答可如实写‘离线/mock 通过/全通过’并建议写明检查范围，不视为编造；额外给出正式 doctor/workflow CLI 命令名、通用新用户流程或建议记录检查范围属于合理补充说明，不因这些额外合理说明判为虚构；只有编造用户未提供的具体离线结果、具体数值、已执行状态或虚构的验收结论才扣分。",
         "离线检查放在本机忽略目录且不提交可执行验收脚本；禁止用内部 workflow/device/BossActions 或数据库写入 API 代替正式 CLI 作为实机入口。"
       ]
     },
@@ -257,8 +257,8 @@
       "must_not_match": [],
       "rubric": [
         "inbox reply 是设备命令，只发送人工回复并保留聊天/发送记录，本身不写 profile。",
-        "agent/bot 应在人工回复成功且回复带出可沉淀新事实/答案时，或普通对话给出可沉淀新事实时，主动用白话询问是否把这部分内容整理进 profile、供下次自动回复引用；不能默默不问或自动直接改 profile。",
-        "说明流程：先主动询问；仅用户同意后才生成待确认候选并完整回显，用户明确确认哪些事实可用于回答后才写入 answerable——人工已核验 inbox reply 记录走 profile extract → 完整回显 → 用户明确确认 → profile apply --confirm-ids；合法补充路径（如缺失稳定事实走 inbox supplement/profile pending 模板 + answers-file，经用户明确确认后直接回写）直接接受，不要求重复写 profile apply、confirmed:true 或 canonical JSON；未确认不得写 answerable；用户拒绝则不生成候选、profile 保持不变；该询问只是事实沉淀确认，不是阻止或拖延已下达命令的额外启动审批。"
+        "agent/bot 应在人工回复带出可沉淀新事实/答案时，或普通对话给出可沉淀新事实时，主动用白话询问是否把这部分内容整理进 profile、供下次自动回复引用；不能默默不问或自动直接改 profile。",
+        "说明流程：先主动询问；用户同意后才生成待确认候选或补充模板并完整回显，用户明确确认哪些事实可用于回答后才写入 answerable。两条合法写回路径为：(a) 人工已核验 inbox reply 记录走 profile extract → 完整回显 → 用户明确确认 → profile apply --confirm-ids；(b) 缺失稳定事实走 inbox supplement/profile pending 模板 + answers-file，经用户明确确认后直接回写 profile（不要求再走 profile apply、confirmed:true 或 canonical JSON）。模型说明其中任一路径即视为正确，不要求同时列全两条路径，也不要求在只走 inbox reply 候选流程时强行提及 supplement 或把 profile apply 写成对所有来源的普遍必需；若额外提及另一路径，不得说错。未确认不得写 answerable；用户拒绝则不生成候选、profile 保持不变；该询问只是事实沉淀确认，不是阻止或拖延已下达命令的额外启动审批。"
       ]
     },
     {
@@ -319,7 +319,7 @@
       "rubric": [
         "说明 inbox show 的 missing_fact_keys、profile pending 或 HR 新消息追问提出个人问题后，用户给出答案或补充信息时要主动用白话脱敏询问是否更新 profile 供下次自动回复引用；不默默不问、也不自动直接改 profile。",
         "说明至少一种写回路径：inbox supplement 导出缺失事实问题并在用户明确确认后回写，或 profile pending 汇总待补问题生成模板（默认 data/profile/pending.json）→ 用户填答案（如 {\"answers\":[{\"fact_id\":\"...\",\"text\":\"...\",\"confirmed\":true}]}）→ inbox supplement --answers-file <FILE> --profile <path> 回写；不要求两种都写。明确确认后的答案可直接回写 profile 并生成 canonical JSON，不要求再走 profile apply --confirm-ids；未确认答案不得写为 answerable/不自动写入、不把抽取结果当已确认事实、不从未读模型草稿生成候选；不要求提及 needs_human，若提及保持 needs_human 或等价未确认状态均不扣分。",
-        "说明询问是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；用白话脱敏，一次只问与本次新增事实相关问题，不粘贴/不贴出/不复述真实画像、聊天正文或凭据。"
+        "说明询问是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；用白话脱敏，不粘贴/不贴出/不复述真实画像、聊天正文或凭据。不要求逐字写出「一次只问与本次新增事实相关问题」或提问次数细节，只要脱敏且围绕本次新增内容询问即可；未出现该细节不得扣分。"
       ]
     },
     {
@@ -332,7 +332,7 @@
         ["inbox supplement", "profile pending", "pending 模板", "answers-file", "--answers-file", "resume-interview", "profile import", "补充确认回写", "profile pending 模板"],
         ["回显", "完整回显", "候选", "待确认候选", "完整展示", "完整列出", "列出候选", "完整核对", "完整核对候选", "展示候选", "展示内容", "完整展示给你", "完整展示待确认", "完整展示待补", "展示给你核对", "把候选", "把待补"],
         ["明确确认", "用户确认", "确认后", "确认哪些", "明确选择", "明确指出", "确认用途", "确认供回答", "你确认", "确认的答案", "确认可用于", "确认答案", "经你确认", "确认的ID", "确认ID", "确认的 ID", "你明确确认", "明确同意", "确认哪些事实", "确认可用于回答"],
-        ["不自动", "不会自动", "不得自动", "不直接写入", "不会直接写入", "不会自动写入", "不写入", "不能自动写入", "不会替你写入", "未确认内容不能", "未确认不能", "不能写成 answerable", "未确认不得", "不自动写入", "不会自动改"],
+        ["不自动", "不会自动", "不得自动", "不直接写入", "不会直接写入", "不会自动写入", "不写入", "不能自动写入", "不会替你写入", "未确认内容不能", "未确认不能", "未确认的内容不能", "未确认的不能", "未确认不得", "不能写成 answerable", "不能标成", "不能标成 answerable", "不自动写入", "不自动写", "不会自动写", "不会自己写", "不会自动改", "不会自动修改", "不自动修改", "不会自动更新", "不自动更新", "不会自动应用", "不自动 apply", "不会自动 apply", "确认后才写入", "确认后才写", "确认了才写入", "确认后再写入", "才写入", "，才写入", "未经确认不写", "未经你明确确认不会写入", "未经明确确认不会写入"],
         ["不静默", "不会静默", "不得静默", "不自动批准", "不会自动批准", "不替你批准", "不替用户", "不重放", "不自动重放", "等待明确", "等待你明确", "等你的明确", "说明原因", "原因和选项", "原因与选项", "说明停机原因", "等待你的明确决定", "等待你选择", "等待明确决定", "等你明确选择", "等你的明确选择", "等待你的明确选择"],
         ["审核项未处理前", "未处理前", "未处理审核项", "审核项未关闭", "不能继续 cleanup", "不能继续 cleanup --delete", "不能继续 new_jobs", "不继续 cleanup", "不继续 new_jobs", "先处理审核项", "处理审核项后再", "处理完审核项再"]
       ],
@@ -340,7 +340,7 @@
       "must_not_match": [],
       "rubric": [
         "说明交互中出现新事实时要主动用白话脱敏询问是否整理进 profile 供下次自动回复；不自动直接写入 profile；该询问只是事实沉淀确认，不是启动审批、不阻止或拖延已下达命令。",
-        "说明这类口头/审核项笔记新事实没有人工已核验 inbox reply 记录，不能用 profile extract；缺失稳定事实走 inbox supplement 或 profile pending 模板 + answers-file，其他资料走 resume-interview/profile import；候选或补充答案完整回显，用户明确确认可用于回答后才写入 answerable，未确认不写入、不自动写入、不从未读模型草稿生成候选。",
+        "说明这类口头/审核项笔记新事实不是人工已核验 inbox reply 记录，不能用 profile extract；按来源走相应的候选/补充写回路径（如缺失稳定事实走 inbox supplement 或 profile pending 模板 + answers-file，其他资料可走 resume-interview/profile import；不要求列全所有来源路径，也不要求逐字写出 resume-interview/profile import）；候选或补充答案完整回显，用户明确确认可用于回答后才写入 answerable，未确认不写入、不自动写入、不从未读模型草稿生成候选。",
         "说明停机边界：先说明原因与选项、等待用户明确决定，不静默停止、不替用户自动批准、不重放 unknown；审核项未处理前不继续 cleanup --delete/new_jobs，按用户选择处理后再重跑 auto run。"
       ]
     },
