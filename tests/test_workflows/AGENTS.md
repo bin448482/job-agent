@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-24 auto review 时间格式回归（离线合成）：`test_workflows.py` 的 `UnreadReviewRecordTests` 新增 `test_record_run_review_writes_local_iso_operation_timestamps`，在旧 `CURRENT_TIMESTAMP` 默认值临时库上保留既有 ISO 行并多轮调用 `record_run_review`（含同键幂等重复），验证 `operation_records` 与 `workflow_decisions` 时间显式本地 +08:00 ISO 且 `validate_schema_report` 通过。仅临时 SQLite，未操作设备/模型/正式库。
+
 2026-12-24 Inbox 顶部动作产物识别回归（离线合成）：扩展 `test_inbox_reply_flow.py` 覆盖已记录 auto holding + performed resume/wechat/phone 顶部产物手动回复发送收尾、外部未记录文本仍 answered_external/superseded（锚点后/锚点前超额）、仅顶部动作无 holding 的同钟点同文与卡片产物、异钟点外部拒绝、同文产物不干扰发送后新出站，以及旧待办 superseded 无 pending 仍可发送；扩展 `test_workflows.py` 的 `InboxVerifyTailProofTests` 覆盖顶部动作上下文归属、外部文本、旧动作与钟点冲突。仅临时 SQLite/合成消息/替身，未实机复验。
 
 2026-12-24 身份披露措辞回归（离线合成）：`test_workflows.py` 新增 `IdentityDisclosureWordingTests` 3 方法（默认招呼与画像模板明确含“独立开发/非 BOSS 直聘官方功能”、`compose_greeting` 自定义覆盖、holding 消息原样包含披露及缺失回退、自定义披露原样保留、旧 legacy Mapping 兜底使用新默认）；更新既有决策/固定确认句用例使用新默认披露并验证固定确认句在未披露时追加披露；`test_cli/test_profile.py` 扩展 1 方法验证 `profile init` 默认披露模板与自定义披露保留。仅合成画像/替身，未实机。

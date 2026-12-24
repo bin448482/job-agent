@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -18,7 +19,8 @@ from cli.commands.auto import (
     _night_state, _CliExecutor, _run_command,
 )
 from database.models import now_local
-from database.queries import open_db
+from database.queries import SCHEMA_PATH, open_db
+from scripts.init_database import validate_schema_report
 from tests.test_cli._runner import run_cli_isolated
 from workflows.auto_scheduler import (
     SchedulerState,
@@ -59,6 +61,31 @@ def _make_db(path: Path, *, completed_jobs: int = 0, last_ended_hours_ago: float
                      f"job-{index}", 1, "performed", now.isoformat(),
                      now.isoformat(), now.isoformat()),
                 )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _make_legacy_operation_timestamp_default_db(path: Path) -> None:
+    """创建 operation_records.created_at 仍为旧 CURRENT_TIMESTAMP 默认值的临时库。"""
+
+    schema = SCHEMA_PATH.read_text(encoding="utf-8")
+    legacy_created_at = (
+        "    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP\n"
+        ");\n"
+        "CREATE INDEX IF NOT EXISTS idx_operation_records_started_at"
+    )
+    current_created_at = (
+        "    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+08:00', 'now', '+8 hours'))\n"
+        ");\n"
+        "CREATE INDEX IF NOT EXISTS idx_operation_records_started_at"
+    )
+    legacy_schema = schema.replace(current_created_at, legacy_created_at)
+    if legacy_schema == schema:
+        raise AssertionError("operation_records legacy schema fixture did not apply")
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(legacy_schema)
         conn.commit()
     finally:
         conn.close()
@@ -1168,6 +1195,99 @@ class AutoRunContractTests(unittest.TestCase):
                          first["needs_user"]["review_ids"])
         self.assertNotIn("data/", journal_text)
         self.assertIn('"review_required": true', journal_text)
+
+    def test_auto_run_review_timestamps_stay_local_iso_across_rounds(self) -> None:
+        """旧默认值库上多轮运行级审核操作仍显式写本地 ISO，schema 校验不混格式。"""
+
+        first_summary = SupervisorSummary(
+            (), "review_required", frozenset(), frozenset(), False,
+            needs_user={"category": "B", "kind": "review_required",
+                        "reason": "identity_mismatch"},
+            review_required=True,
+        )
+        second_summary = SupervisorSummary(
+            (), "unknown_quarantine", frozenset({"unread_messages"}), frozenset(), True,
+            needs_user={"category": "unknown", "kind": "unknown_quarantine",
+                        "reason": "unread_messages_unknown"},
+        )
+        args = SimpleNamespace(
+            serial="SERIAL", max_actions=5, max_idle_waits=2,
+            workflow_timeout_s=60, unread_refresh_s=900,
+            night_start="22:00", night_end="08:00", dry_run=False,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "auto.sqlite3"
+            _make_legacy_operation_timestamp_default_db(db_path)
+            existing = "2026-12-24T10:00:00+08:00"
+            conn = open_db(db_path, initialize=False, create=False)
+            try:
+                conn.execute(
+                    "INSERT INTO operation_records(operation_id, platform, workflow_id,"
+                    " started_at, ended_at, final_status, final_reason, created_at)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    ("op-existing", "boss", "unread_hr", existing, existing,
+                     "completed", "existing", existing),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            log_dir = Path(directory) / "logs"
+            settings = SimpleNamespace(
+                db_path=str(db_path), trace_log_dir=str(log_dir),
+                daily_job_limit=10, job_cooldown_minutes=30,
+            )
+            emitted: list[dict] = []
+            with patch.object(auto_module, "load_settings", return_value=settings), \
+                    patch.object(auto_module, "_has_unread_resume_reconcile", return_value=False), \
+                    patch.object(auto_module, "run_supervisor",
+                                 side_effect=[first_summary, first_summary, second_summary]), \
+                    patch.object(auto_module, "emit_json",
+                                 side_effect=lambda payload, code:
+                                 emitted.append({"payload": payload, "code": code}) or code):
+                codes = [_run_command(args) for _ in range(3)]
+            conn = open_db(db_path, initialize=False, create=False)
+            try:
+                operations = conn.execute(
+                    "SELECT operation_id, workflow_id, started_at, ended_at, final_status,"
+                    " final_reason, created_at FROM operation_records ORDER BY rowid"
+                ).fetchall()
+                decisions = conn.execute(
+                    "SELECT operation_id, decision_value, created_at, updated_at"
+                    " FROM workflow_decisions WHERE decision_type = 'unread_review'"
+                    " ORDER BY id"
+                ).fetchall()
+            finally:
+                conn.close()
+            report = validate_schema_report(db_path)
+
+        self.assertEqual(codes, [1, 1, 1])
+        self.assertTrue(all(item["payload"]["status"] == "halted" for item in emitted))
+        self.assertEqual(len(operations), 3)
+        self.assertEqual(operations[0]["operation_id"], "op-existing")
+        self.assertEqual(operations[0]["created_at"], existing)
+        timestamp = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$"
+        review_ops = operations[1:]
+        self.assertEqual(len(review_ops), 2)
+        for row in review_ops:
+            self.assertEqual(row["workflow_id"], "auto_supervisor")
+            self.assertEqual(row["final_status"], "completed")
+            self.assertEqual(row["final_reason"], "review_recorded")
+            self.assertEqual(row["started_at"], row["ended_at"])
+            self.assertEqual(row["started_at"], row["created_at"])
+            for key in ("started_at", "ended_at", "created_at"):
+                self.assertRegex(row[key], timestamp)
+        self.assertEqual(len(decisions), 2)
+        self.assertEqual(len({row["operation_id"] for row in decisions}), 2)
+        for row in decisions:
+            self.assertRegex(row["created_at"], timestamp)
+            self.assertRegex(row["updated_at"], timestamp)
+            self.assertEqual(json.loads(row["decision_value"])["created_at"], row["created_at"])
+        self.assertTrue(report["valid"], report["reason_codes"])
+        self.assertNotIn("timestamp_format_mixed", report["reason_codes"])
+        for column in ("started_at", "ended_at", "created_at"):
+            formats = report["timestamp_formats"][f"operation_records.{column}"]
+            self.assertEqual(formats["legacy_space_count"], 0)
+            self.assertEqual(formats["local_iso_0800_count"], 3)
 
 
 class _FakeExecutor:
