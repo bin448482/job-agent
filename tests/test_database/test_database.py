@@ -1072,6 +1072,80 @@ class DatabaseTests(unittest.TestCase):
         )
 
 
+class UnreadReviewInboxTests(unittest.TestCase):
+    """持久 unread_review 待审核项在 Inbox 投影、show 与过滤中的脱敏合同。"""
+
+    def setUp(self) -> None:
+        """建立含操作记录的内存库，不创建会话或聊天消息。"""
+
+        self.conn = open_db(":memory:")
+        self.now = "2026-12-22T10:00:00+08:00"
+        with transaction(self.conn):
+            insert_operation(self.conn, OperationRecord(
+                operation_id="op-review", platform="boss", workflow_id="unread_hr",
+                started_at=self.now,
+            ))
+            self.decision_id = int(insert_decision(self.conn, WorkflowDecision(
+                operation_id="op-review", workflow_id="unread_hr",
+                decision_type="unread_review", subject_type="capture",
+                subject_key="unread-review:synthetic-hash",
+                decision_value=json.dumps({
+                    "version": 1, "state": "pending", "kind": "capture_needs_review",
+                    "category": "B", "reason": "no_inbound_evidence",
+                    "detail": {"reason_codes": ["conversation_review_required"]},
+                    "created_at": self.now,
+                }),
+                action_result="pending", authorized=True,
+                created_at=self.now, updated_at=self.now,
+            )))
+
+    def tearDown(self) -> None:
+        """关闭内存连接，避免测试间串库。"""
+
+        self.conn.close()
+
+    def test_pending_review_visible_and_sanitized(self) -> None:
+        """--needs-review 与 status 过滤都能看到审核项，且不含身份/正文/路径。"""
+
+        items = list_inbox_items(self.conn, needs_review=True)
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["item_id"], f"review:{self.decision_id}")
+        self.assertEqual(item["status"], "needs_review")
+        self.assertEqual(item["conversation_key"], None)
+        self.assertEqual(item["contact_name"], None)
+        self.assertEqual(item["company"], None)
+        self.assertEqual(item["review_kind"], "capture_needs_review")
+        self.assertEqual(item["review_category"], "B")
+        self.assertEqual(item["reason_codes"],
+                         ["no_inbound_evidence", "conversation_review_required"])
+        self.assertEqual(list_inbox_items(self.conn, status="needs_review"), [item])
+        self.assertEqual(list_inbox_items(self.conn, status="closed"), [])
+        for key in item:
+            self.assertNotIn("content", key)
+            self.assertFalse(isinstance(item[key], str)
+                             and (item[key].startswith("/") or ":\\" in item[key]))
+
+    def test_show_returns_review_without_context_and_closed_is_hidden(self) -> None:
+        """review:<id> 可被 show 精确读取；非 pending 后从列表与 show 隐藏。"""
+
+        shown = get_inbox_item(self.conn, f"review:{self.decision_id}")
+        self.assertEqual(shown["item_id"], f"review:{self.decision_id}")
+        self.assertEqual(shown["context"], [])
+        self.assertEqual(shown["decision_evidence"], {})
+        self.assertIsNone(shown["conversation_key"])
+        with self.assertRaises(InboxQueryError) as error:
+            get_inbox_item(self.conn, "review:not-a-number")
+        self.assertEqual(error.exception.reason, "inbox_item_id_invalid")
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE workflow_decisions SET action_result = 'dismissed' WHERE id = ?",
+                (self.decision_id,),
+            )
+        self.assertEqual(list_inbox_items(self.conn, needs_review=True), [])
+        self.assertIsNone(get_inbox_item(self.conn, f"review:{self.decision_id}"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -4922,6 +4922,42 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertEqual(payload["state"], "needs_review")
         self.assertEqual(payload["conversation_key"], self.CONVERSATION_KEY)
         self.assertIn("capture_key", payload)
+        review_row = node.r.ctx.connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions"
+            " WHERE decision_type = 'unread_review'"
+        ).fetchone()
+        self.assertIsNotNone(review_row)
+        self.assertEqual(review_row["action_result"], "pending")
+        review_payload = json.loads(review_row["decision_value"])
+        self.assertEqual(review_payload["kind"], "capture_needs_review")
+        self.assertEqual(review_payload["category"], "B")
+        self.assertNotIn(self.CONVERSATION_KEY, review_row["decision_value"])
+
+    def test_preserve_pending_records_review_item(self):
+        """审核 hold 的 preserve_pending 分支写入持久 unread_review 待审核项。"""
+
+        node, state, actions = self._capture_node_fixture()
+        with patch.object(unread_nodes_actions, "capture_frame", return_value=_fake_frame()):
+            state.update(node.open_capture(state))
+        state.update({
+            "preserve_pending": True,
+            "reason": "capture_visual_not_confirmed",
+            "handled": [],
+            "pending_finish_result": "needs_review",
+        })
+        state.update(node.finish_conversation(state))
+        self.assertEqual(state["stage"], "conversation_review_pending")
+        row = node.r.ctx.connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions"
+            " WHERE decision_type = 'unread_review'"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["action_result"], "pending")
+        payload = json.loads(row["decision_value"])
+        self.assertEqual(payload["kind"], "capture_review_pending")
+        self.assertEqual(payload["reason"], "capture_visual_not_confirmed")
+        self.assertEqual(payload["category"], "B")
+        self.assertNotIn(self.CONVERSATION_KEY, row["decision_value"])
 
     def test_capture_device_failure_still_requests_bounded_recovery(self):
         """确定无副作用的读取错误仍请求受限恢复，unknown/身份错误保持暂停。"""
@@ -7967,6 +8003,63 @@ class UnknownActionReconcileAndOperationFinalizeTests(unittest.TestCase):
         self.assertNotEqual(reused_row["ended_at"], "2026-12-20T09:01:00+08:00")
         self.assertEqual(reused_row["final_status"], "partial")
         self.assertEqual(reused_row["final_reason"], "list_coverage_unproven")
+
+
+class UnreadReviewRecordTests(unittest.TestCase):
+    """持久未读审核项的幂等创建、脱敏与人工关闭合同。"""
+
+    def test_save_is_idempotent_and_resolve_closes_once(self) -> None:
+        """相同 kind/reason/scope 复用同一 pending 项；关闭后不反转、不含明文身份。"""
+
+        from workflows.unread_review import (
+            count_pending_unread_reviews,
+            list_pending_unread_reviews,
+            resolve_unread_review,
+            save_unread_review,
+        )
+
+        connection = open_db(":memory:")
+        ctx = RunContext(connection=connection, operation_id="op-review", max_seconds=60)
+        try:
+            with transaction(connection):
+                insert_model(connection, OperationRecord(
+                    operation_id="op-review", platform="boss", workflow_id="unread_hr",
+                    started_at="2026-12-22T10:00:00+08:00",
+                ))
+            first, created = save_unread_review(
+                ctx, kind="capture_needs_review", reason="no_inbound_evidence",
+                category="B", conversation_key="synthetic-contact-key",
+            )
+            second, created_again = save_unread_review(
+                ctx, kind="capture_needs_review", reason="no_inbound_evidence",
+                category="B", conversation_key="synthetic-contact-key",
+            )
+            other, created_other = save_unread_review(
+                ctx, kind="capture_needs_review", reason="no_inbound_evidence",
+                category="B", conversation_key="synthetic-other-key",
+            )
+            self.assertEqual((first, created), (second, True))
+            self.assertFalse(created_again)
+            self.assertTrue(created_other)
+            self.assertNotEqual(first, other)
+            self.assertEqual(count_pending_unread_reviews(connection), 2)
+            pending = list_pending_unread_reviews(connection)
+            self.assertEqual(len(pending), 2)
+            row = connection.execute(
+                "SELECT subject_key, decision_value FROM workflow_decisions WHERE id = ?",
+                (first,),
+            ).fetchone()
+            self.assertNotIn("synthetic-contact-key", row["subject_key"])
+            self.assertNotIn("synthetic-contact-key", row["decision_value"])
+            self.assertTrue(resolve_unread_review(
+                ctx, first, resolution="dismissed", note="用户已确认",
+            ))
+            self.assertFalse(resolve_unread_review(
+                ctx, first, resolution="dismissed", note="重复关闭",
+            ))
+            self.assertEqual(count_pending_unread_reviews(connection), 1)
+        finally:
+            connection.close()
 
 
 if __name__ == "__main__":

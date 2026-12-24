@@ -57,6 +57,14 @@ flowchart TD
 
 `supplement` 只补充本地画像事实；它不会发送消息或自动关闭待办。
 
+### 无需聊天消息的持久待人工审核项（`unread_review`）
+
+未读工作流的采集 `needs_review`、顶部入口联合审核 hold/确认失败、采集审核 hold 保留的 pending、拒绝删除身份未决，以及 `auto run` 的未读 A 重试耗尽、B/C 需人工判断/确认、unknown 待核对运行级停机，都会在现有 `workflow_decisions` 写入 `decision_type=unread_review` 的 pending 记录（不新增表/列或迁移）。这些项不要求会话有 `hr_messages`，因此可在没有聊天消息时出现在 `inbox list --needs-review --format json` 与 `inbox list --status needs_review` 中；`item_id` 形如 `review:<decision_id>`。记录只保存稳定原因码、A/B/C/unknown 分类与脱敏计数/时间，subject_key 使用哈希，不含聊天正文、真实身份明文、证据绝对路径或原始日志。`inbox show review:<id>` 返回该审核项且 `contains_chat_body=false`、`context=[]`。
+
+用户明确决定后可用 `inbox dismiss review:<id> --note "用户确认的处理说明"` 关闭（底层调用 `resolve_unread_review`，只允许把 pending 收敛为 `dismissed`/`confirmed`/`answered`，保留 resolution/note/时间审计；非 pending 或重复关闭返回失败且不反转）。相同 kind/reason/scope 的 pending 项跨运行幂等复用，关闭后再次出现的同类问题才会创建新项。未读人工审核项不会自动替用户做决定；证据不足/未知动作仍按各原合同保持 pending，不能误关。`auto run` 存在 pending `unread_review` 时以 `review_required` 非静默停机，等待用户处理并关闭后再续跑。
+
+`supplement` 只补充本地画像事实；它不会发送消息或自动关闭待办。
+
 ```powershell
 python -m cli inbox list --needs-review --format json
 python -m cli inbox show ITEM --format json

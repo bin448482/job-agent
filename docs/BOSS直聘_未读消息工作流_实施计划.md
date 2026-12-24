@@ -91,11 +91,11 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 - `inbox reply` 产生的 `hr_followup_reply` unknown 会持续阻断同会话后续手动回复。只有用户在手机上人工确认“未发出”并运行 `inbox reconcile-reply ... --decision-id N --confirmed-not-sent`，经只读核对确认不存在未记录人工出站后，才把该预占收敛为 `not_performed`（审计标记 `confirmed_not_sent`）并允许同一会话重试；自动路径、证据不足或发现出站时均不降级。
 - 明确拒绝会话的每次 B4 删除前先写 `unknown/delete_inflight` 审计预留；动作后在该行核销为终态。预留失败不删除，终态审计失败时恢复暂停待核对且不再次派发删除；有界重试也必须单独预留。
 - 回复和动作在执行前先写入预留/审计；重启后先根据业务记录和新页面核对目标，不凭旧截图重复点击。
-- 页面与身份可读但采集审核无法确认时，保留观察并继续扫描后续会话；没有可判断的 HR 文本入站时记为 `needs_review` 后继续。页面、身份或证据本身不可用时暂停。
+- 页面与身份可读但采集审核无法确认时，保留观察并继续扫描后续会话；没有可判断的 HR 文本入站时记为 `needs_review` 后继续。页面、身份或证据本身不可用时暂停。采集 `needs_review`（`no_inbound_evidence`/`duplicate_message_identity`/`conversation_identity_unavailable`）、顶部入口联合审核 hold/确认失败、采集审核 hold 保留的 pending、以及拒绝删除身份未决（`rejected_delete_skipped`）都会幂等写入持久 `unread_review` 决策记录（现有七表，无新表/列），由 `inbox list --needs-review` 与 `inbox show review:<id>` 脱敏可见；对话继续扫描，不把同批其他未读会话一并停住。审核项记录保留待人工处理，不再被批次完成静默覆盖。
 - 删除只作用于明确拒绝会话的手机端记录，本地会话与消息记录保留；删除结果 unknown 时只读核对列表，不再删除。
 - 顶部入口 unknown 会同时留下 `graph_action=unknown`、待核对 followup 与 `unread_discovery=unknown`；后续运行在正式只读 verify/reconcile 依据顶部 `requested/done`/`executable` 等证据收敛三项前，admission 保持保守暂停、不重放侧效；证据不足时同样保持 pending 并给出稳定原因。
 - 目标模式只处理指定的已保存会话，不扫描未读列表或补读完整历史；当前视口无 HR 文本时有界上滑到最近入站视口，再重新确定目标键。
 - 未读根 operation 在暂停时写入准确终态（`final_status=paused`、ended_at、final_reason 与真实计数），异常失败写入 `failed`，partial/unknown 收尾同样写 `ended_at`/`final_status`/`final_reason`；暂停记录仍由后续运行复用并保留检查点，复用后再次收尾会更新终态，不永钉 open 或伪报 completed。
-- 列表扫描（`scan_list`/`scroll_list`）在筛选列表无法证明到达边界、缺少视口标识或视口重复时，以 `partial/list_coverage_unproven`（滚动无进展为 `partial/list_scroll_no_progress`）保守收尾；该结果表示仍可能有余留未读且覆盖未证明，不改写为 completed，也不放宽覆盖边界继续越界扫描。结果 JSON 以脱敏字段 `coverage_unproven` 与 `observed_viewports` 暴露覆盖状态，`unread_remaining` 在无法核实时保持 null；`auto run` 对此类 partial 保持未读最高优先级并有界重试，耗尽后显式停机。
+- 列表扫描（`scan_list`/`scroll_list`）在筛选列表无法证明到达边界、缺少视口标识或视口重复时，以 `partial/list_coverage_unproven`（滚动无进展为 `partial/list_scroll_no_progress`）保守收尾；该结果表示仍可能有余留未读且覆盖未证明，不改写为 completed，也不放宽覆盖边界继续越界扫描。结果 JSON 以脱敏字段 `coverage_unproven` 与 `observed_viewports` 暴露覆盖状态，`unread_remaining` 在无法核实时保持 null；`auto run` 把此类结果归为 A（系统/执行问题），保持未读最高优先级并有界重试，重试耗尽后转 `needs_user` 非静默停机（详见自动工作编排设计说明的分类规则）。
 
 工作流使用持久化状态图和现有 SQLite 业务库。检查点不保存聊天正文、XML 或图片字节；证据留在本机。完整未读流程尚未通过实机验收，合成和离线验证不能代表真实设备验收。性能与审核方案的用户相关结论已合并于本页；更详细的内部过程不再作为当前合同。

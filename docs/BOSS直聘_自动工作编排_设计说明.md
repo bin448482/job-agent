@@ -21,10 +21,12 @@ flowchart TD
     SELECT -->|新职位| JOBS[运行新职位工作流]
     SELECT -->|清理| CLEAN
     SELECT -->|无任务| IDLE
-    UNREAD --> UNREAD_STATE{未读结果}
-    UNREAD_STATE -->|completed 或明确无未读| RESULT{结果含 unknown 或未核实副作用}
-    UNREAD_STATE -->|partial/blocked 等未完成| RETRY[保持未读优先并有界重试]
-    RETRY -->|重试耗尽| UNREAD_HALT[停止并报 unread_incomplete]
+    UNREAD --> UNREAD_STATE{未读结果分类}
+    UNREAD_STATE -->|completed| RESULT{结果含 unknown 或未核实副作用}
+    UNREAD_STATE -->|A 可重试未完成| RETRY[保持未读优先并有界重试]
+    UNREAD_STATE -->|B 意图/人工判断| REVIEW_STOP[写待审核并 needs_user 非静默停机]
+    UNREAD_STATE -->|C 需用户确认| REVIEW_STOP
+    RETRY -->|重试耗尽| REVIEW_STOP
     RETRY -->|本轮继续| NIGHT
     JOBS --> RESULT
     CLEAN --> RESULT
@@ -65,6 +67,15 @@ python -m cli auto run --serial SERIAL --dry-run
 
 调度优先级为未读消息、新职位、清理、空闲。计划命令不执行任务；运行命令可能回复、发送招呼或删除手机端会话，并继承各工作流的默认授权与限制。`--dry-run` 强制只读。夜间策略会暂停新职位，未读与清理仍按调度规则处理。
 
-设备掉线会停止运行。若某个工作流返回 unknown 或可能已产生但未核实的副作用，supervisor 会隔离该动作并切换只读；后续只允许运行 `cleanup --dry-run`，不会执行 `cleanup --delete` 或 `new_jobs`。只读计划不会自动收敛未知结果；正式运行前 supervisor 可对特定旧未决项做只读核对。未读任务没有整批总时限，也没有子进程硬超时；新职位与清理仍受工作流超时限制。
+设备掉线会停止运行。若某个工作流返回 unknown 或可能已产生但未核实的副作用，supervisor 会隔离该动作并切换只读；后续只允许运行 `cleanup --dry-run`，不会执行 `cleanup --delete` 或 `new_jobs`。unknown 隔离与不重放合同不变，但不再静默：输出与 journal 以 `needs_user.kind=unknown_quarantine`、`stopped_reason=unknown_quarantine`（未与其他停机原因合并时）提示用户只读核对，并把待核对项写入 Inbox 待审核；`device_disconnected` 同样以 `needs_user.category=device` 非静默停机。只读计划不会自动收敛未知结果；正式运行前 supervisor 可对特定旧未决项做只读核对。未读任务没有整批总时限，也没有子进程硬超时；新职位与清理仍受工作流超时限制。
 
-未读最高优先级只在未读工作流明确返回 `completed` 时释放：任何 `partial`（包括 `list_coverage_unproven`、`list_scroll_no_progress`、`unread_budget_exhausted` 等）或 `blocked` 等非完成结果都保持 `unread_pending`，在同一轮按有界重试（默认 `max_unread_retries=2`，即首次失败后最多再试 2 次）继续调用未读工作流；每次重试前仍由未读工作流自行执行身份、已消费、幂等和 unknown 不重放保护。重试耗尽后 supervisor 以 `stopped_reason=unread_incomplete` 停机、最后一步记录 `halted_reason=unread_retry_exhausted`，输出载荷与 journal 保留脱敏 `unread_incomplete`/`unread_retries`，`status=halted` 且退出码 1；期间不会把 `new_jobs` 或 `cleanup --delete` 提到未读之前，也不伪报 `completed`。未读结果保留 `partial/list_coverage_unproven` 的真实语义，并额外暴露脱敏 `coverage_unproven`/`observed_viewports`；`unread_remaining` 在无法读取设备时仍为 `null`，不把未证明的列表覆盖改写为完整。自动运行整体尚未通过实机验收；执行前应查看各工作流页面，特别是默认开启的未读五类授权动作，以及清理的删除边界。
+未读非 completed 结果由 `workflows/unread_classification.py` 的纯函数与常量分类（`cli/commands/auto.py` 与 `workflows/auto_supervisor.py` 共用），只依赖脱敏结果状态/原因码：
+
+- **A（系统/执行问题，可同轮有界重试）**：`list_coverage_unproven`、`list_scroll_no_progress`、`unread_budget_exhausted`、前台/导航/识页/筛选恢复失败、视觉帧/审核记录/证据/恢复失败、确定无副作用的 `*_not_performed`、本地记录/台账写入失败、`reservation_active`、设备底层错误码 `timeout`/`adb_unavailable`/`command_failed`/`invalid_output` 以及 `blocked/device_busy`。默认 `max_unread_retries=2`（首次失败后最多再试 2 次）；`blocked/device_busy` 重试前做有界指数退避（上限 30 秒）避免空转。**任何 A 重试耗尽都转 `needs_user`（`kind=retry_exhausted`，带 `category=A`、`retries` 与 `review_ids`）非静默停机，不再只有静默 `unread_incomplete`**；为兼容保留 `stopped_reason=unread_incomplete`、`unread_incomplete=true`、`unread_retries`，同时 `review_required=true` 且退出码 1。
+- **B（意图识别/人工判断，不重试）**：`identity_mismatch`/`identity_unavailable`/`identity_ambiguous`、`conversation_identity_*`、`candidate_identity_unavailable`、`reply_target_mismatch`、`pending_target_unavailable`、`unresolved_discovery_requires_reconciliation`、`unread_items_pending`、`rejected_delete_skipped`、采集 `no_inbound_evidence`/`duplicate_message_identity` 等。B 类使当前未读返回非 completed 时不重试，写待审核并 `stopped_reason=review_required` 非静默停机；工作流内部可判断的 B 项会记录持久 Inbox 待审核并继续扫描同批其他会话。
+- **C（不确定/需用户确认，不重试）**：视觉/筛选 `*_not_confirmed`、`*_undetermined`、非预期弹窗、`hr_decision_unavailable`/`hr_response_mode_invalid`、`reply_text_unavailable`/`reply_input_review_hold`、可能已输入/发送但需核对的 `reply_input_unknown`/`reply_send_unknown`/`reply_already_reserved`、`rejected_delete_*` 待核对/未授权、`conversation_limit_reached`、`preexisting_filter_scope_limited`、`reply_authorization_missing`，以及配置/前置失败（`failed/preflight_failed`、`profile_invalid`、`database_unavailable`、`database_schema_invalid`、`workflow_setup_failed`、`serial_required`、`settings_invalid` 等；这些不再误当业务 unknown 隔离）。未列出的原因默认归 C，需用户审核后停，不擅自重试或静默完成。
+- **unknown（结果未知/可能副作用）**：`*_unknown` 计数 >0、`action_counts.pending/unknown>0`、`status=unknown` 与非配置类 `failed`（含未捕获 `graph_execution_failed`）仍保守隔离、切只读且不重放；同时输出 `needs_user.kind=unknown_quarantine`。**device**：`device_disconnected/device_offline/device_unauthorized` 直接非静默停机并给出 `needs_user.kind=device_disconnected`。
+
+所有需要用户的停机都不执行 `cleanup --delete` 或 `new_jobs`；`review_pending`（pending 的 `unread_review` 审核项数 >0）时 `plan_next` 返回 `idle/review_pending`，supervisor 以 `stopped_reason=review_required` 停在批次边界，等待用户处理后再续跑（只读 `read_only` 的 cleanup dry-run 保护边界保留）。运行级停机（A 耗尽、B/C、unknown；设备断开只做即时提示）由 `auto run` 幂等写入持久 `unread_review` 决策记录（不新增表/列），由 `inbox list --needs-review`/`inbox show review:<id>` 查看，并可通过 `inbox dismiss review:<id> --note ...` 在用户明确确认后关闭并保留审计。
+
+`auto run` 保持单行 JSON stdout 合同，**不阻塞 stdin/TTY 现场提问**。输出与 journal 在原有字段外新增稳定脱敏字段：`needs_user`（`required`、`category`、`kind`、`reason`、`options`、`review_ids`、`review_count`，无需求时为 `null`）、`review_required`、`pending_reviews`、`pending_review_count`、`stopped_reason` 等；`status=halted` 且退出码 1（`quarantined`/`unread_incomplete`/`review_required`/`needs_user` 任一为真）。`needs_user.options` 是稳定建议代码（如 `rerun_auto_run`、`inbox_list_needs_review`、`inbox_dismiss_review`、`inbox_verify`、`inbox_reconcile`、`doctor_check`、`reconnect_device`）。交互闭环由上层 agent/bot 读取 JSON 与 Inbox 待审核项后向用户白话解释、提问，等用户选择后再调用关闭/核对命令并重跑 `auto run`；不输出聊天正文、真实身份、证据绝对路径或原始日志。未读结果保留 `partial/list_coverage_unproven` 的真实语义，并额外暴露脱敏 `coverage_unproven`/`observed_viewports`；`unread_remaining` 在无法读取设备时仍为 `null`，不把未证明的列表覆盖改写为完整。自动运行整体尚未通过实机验收；执行前应查看各工作流页面，特别是默认开启的未读五类授权动作，以及清理的删除边界。

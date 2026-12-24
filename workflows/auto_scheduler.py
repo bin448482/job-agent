@@ -40,6 +40,8 @@ class SchedulerState:
     new_jobs_cooldown_remaining_s: int = 0
     cleanup_due: bool = False
     halted_reason: str | None = None
+    # 未读人工审核队列中尚未处理的待审核项数；大于 0 时不得越过到低优先级。
+    review_pending: int = 0
 
     def __post_init__(self) -> None:
         """拒绝不合法的计数和布尔状态，避免负额度或负等待。"""
@@ -55,6 +57,7 @@ class SchedulerState:
             raise ValueError("cleanup_due must be a bool")
         if self.halted_reason is not None and not isinstance(self.halted_reason, str):
             raise ValueError("halted_reason must be a string or None")
+        _non_negative_int("review_pending", self.review_pending)
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,9 @@ def plan_next(
         if cleanup_due:
             return SchedulerDecision("cleanup", "cleanup_due_read_only", 0)
         return SchedulerDecision("idle", "read_only_idle", DEFAULT_IDLE_WAIT_SECONDS)
+    if state.review_pending > 0:
+        # 存在待人工审核项：停在当前批次等待用户处理，不越过到未读/新职位/清理。
+        return SchedulerDecision("idle", "review_pending", 0)
     if unread_pending > 0:
         return SchedulerDecision("unread_messages", "unread_pending", 0)
     if quota_remaining > 0 and state.new_jobs_cooldown_remaining_s <= 0:
@@ -140,6 +146,7 @@ def state_from_records(
     cooldown_minutes: int,
     now: datetime | None = None,
     cleanup_interval_s: int = CLEANUP_INTERVAL_SECONDS,
+    review_pending: int = 0,
 ) -> SchedulerState:
     """从现有七表只读计算额度、冷却和清理到期，不写库、不访问设备。"""
 
@@ -159,6 +166,7 @@ def state_from_records(
         new_jobs_quota_remaining=max(0, daily_limit - used_today),
         new_jobs_cooldown_remaining_s=cooldown,
         cleanup_due=cleanup_due,
+        review_pending=review_pending,
     )
 
 

@@ -150,7 +150,7 @@ python -m cli doctor check
 - **SERIAL**：安卓手机的设备序列号，可在只读命令 `adb devices -l` 的结果里看到（第一列），用来指定操作哪台手机；例如 `python -m cli workflow unread-messages --serial SERIAL`。它是占位符，不要编造随机序列号。不要在回答中生成带虚构序列号的设备输出或命令示例；说明格式时用 `SERIAL` 占位符或文字描述第一列。
 - **workflow（工作流）**：按固定顺序组合起来的一组手机操作和业务判断（例如先看未读列表、再打开会话、判断是否回复、执行授权动作），不是单点命令。
 - **副作用**：会真实改变手机或数据结果的动作，例如打开并消耗未读标记、发送消息、发简历、交换联系方式、删除会话、写入本地数据库；只读检查没有副作用。
-- **unknown / 待办 Inbox**：`unknown` 表示动作可能已经发生但无法确认结果，程序会保留现场和审计，不重放、不自动重试、不再次点击确认；待办 Inbox（本地待办箱）是保存在本机 `data/` 数据库里的待核对清单，用 `python -m cli inbox list/show/verify/dismiss/...` 查看和处理。`inbox list/show/dismiss/supplement` 是本地命令，`verify/reply/reconcile` 会访问设备；`inbox list` 只给摘要不含正文，`inbox show` 是唯一向 stdout 展示聊天正文的入口；`inbox dismiss` 关闭具体待办并留审计，`verify` 证据不足时保持 pending，`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回）。
+- **unknown / 待办 Inbox**：`unknown` 表示动作可能已经发生但无法确认结果，程序会保留现场和审计，不重放、不自动重试、不再次点击确认；待办 Inbox（本地待办箱）是保存在本机 `data/` 数据库里的待核对清单，用 `python -m cli inbox list/show/verify/dismiss/...` 查看和处理。`inbox list/show/dismiss/supplement` 是本地命令，`verify/reply/reconcile` 会访问设备；`inbox list` 只给摘要不含正文，`inbox show` 是唯一向 stdout 展示聊天正文的入口；`inbox list --needs-review` 还会列出无需聊天消息的持久待人工审核项（item_id 形如 `review:<id>`，只含脱敏原因码/分类，不含聊天正文或身份明文）；`inbox dismiss` 关闭具体待办（含 `review:<id>` 审核项）并留审计，`verify` 证据不足时保持 pending，`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回）。
 - **画像**：本机 `llm/profile/*.local.json` 中经用户确认的个人事实，用来生成招呼和回复；真实画像被 Git 忽略、禁止提交；不能根据示例编造，缺少时先走 `resume-interview` 初始化并确认。
 - **检查点（checkpoint）**：工作流保存的运行进度，用于异常或断点续接；截图和界面 XML 不进入检查点。断点处理先核对已答事实（已答记 `superseded`，身份不可判定记 `not_performed`），不删除发现、消息或会话；有副作用的 `unknown` 仍只读核对、不重放。
 - **批次 / 日限 / 冷却**：`new-jobs` 一轮最多处理 5 个职位，自然日最多投递 10 个，默认两次之间冷却 30 分钟；`--manual` 只跳过冷却，不跳过自然日日限。
@@ -227,6 +227,15 @@ python -m cli workflow cleanup --serial SERIAL --delete
 5. `--dry-run` 仅在用户明确要求只读预览时使用：`cleanup --dry-run` 与 `auto run --dry-run` 都存在，后者只执行 `cleanup --dry-run`、不处理未读/新职位；用户未明确要求预览时，不要擅自使用 `--dry-run` 或把真实运行改成 `--dry-run`。
 
 补充合同：`auto run` 手动启动一次 supervisor 并串行调用现有工作流 CLI；未读优先级最高且不设总时效（调用未读时传 `--max-seconds 0` 且无子进程硬超时）；新职位与清理仍受 `workflow_timeout_s` 约束；执行未读前可能先做 `python -m cli inbox reconcile --all` 处理旧的 `unread_resume` unknown（`inbox reconcile` 对 `unread_resume` 类型 unknown 只读取证/判定并原子收敛本地待办记录；设备侧只读取证、不重放；`--all` 可批量处理（串行取证、并行 XML 判定、串行写回））；unknown 会被隔离并把后续切为只读；设备掉线会停止。`auto run` 有真实副作用，曾有本机运行尝试，但整体尚未完成实机验收。
+
+### `auto run` 非静默停机与交互闭环（agent/bot 必须遵守）
+
+`auto run` 保持单行 JSON stdout 合同，**不阻塞 stdin/TTY 现场提问**（stdin 不可作为默认或唯一交互通道）。机器可读输出与 journal 会给出 `needs_user`（含 `required`、`category`、`kind`、`reason`、`options`、`review_ids`、`review_count`）、`review_required`、`stopped_reason`、`pending_reviews` 与兼容字段 `unread_incomplete`/`unread_retries`；`status=halted` 时退出码为 1。当 `auto run` 返回 halted/`needs_user`，或本机 Inbox 存在待人工审核项（`python -m cli inbox list --needs-review --format json`，item_id 形如 `review:<id>`）时，agent/bot 必须：
+
+1. 先用白话向用户说明当前停在哪一类：A=系统执行问题重试后仍需确认（`kind=retry_exhausted`）、B=意图识别/人工判断待审核（`kind=review_required`，category `B`）、C=需要用户确认（category `C`）、unknown=结果不明待核对（`unknown_quarantine`，保留隔离与只读、不重放）、device=设备断开（`device_disconnected`）；同时给出脱敏原因码与建议选项（读 `needs_user.options` 与 `pending_reviews`），不粘贴聊天正文、真实身份或证据绝对路径。
+2. 不得替用户自动批准、不得静默停止、不得改写为 `completed`、不得在等待用户确认前继续执行 `cleanup --delete` 或 `new_jobs` 等低优先级副作用，也不得重放 unknown。
+3. 等待用户明确决定后，再按用户选择执行：查看 `inbox show review:<id>`（审核项不含正文）、用 `python -m cli inbox dismiss review:<id> --note "用户确认的处理说明"` 关闭审核项（保留审计、幂等、不能重复关闭），或按建议执行 `doctor check`/`inbox verify`/`inbox reconcile`，然后重跑 `python -m cli auto run --serial SERIAL` 续跑；待审核项未关闭前重跑会再次以 `review_required` 非静默停机。
+4. 自动运行执行过程中也要在关键阶段/需要判断时向用户汇报当前阶段、结果与下一步，不能无交互一路跑完；若上层是 bot/定时任务没有实时用户在场，则以持久 Inbox 待审核项 + `needs_user` JSON + journal 交接，并在下一次与用户交互时说明并提问。
 
 ## 不追加确认
 

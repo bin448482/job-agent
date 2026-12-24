@@ -15,6 +15,13 @@ from .auto_scheduler import (
     halt_reason_for,
     plan_next,
 )
+from .unread_classification import (
+    CATEGORY_REVIEW,
+    CATEGORY_RETRYABLE,
+    CATEGORY_UNKNOWN,
+    CATEGORY_USER_CONFIRM,
+    classify_unread_reason,
+)
 
 READ_ONLY_ACTIONS = frozenset({"cleanup"})
 DEFAULT_UNREAD_REFRESH_SECONDS = 15 * 60
@@ -44,6 +51,8 @@ class ExecutionResult:
     reason: str | None = None
     effect_may_have_occurred: bool = False
     counts: dict = field(default_factory=dict)
+    # 未读结果的 A/B/C/unknown/device 分类；为空时由 supervisor 按状态/原因推导。
+    category: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.action, str) or not self.action:
@@ -66,6 +75,9 @@ class SupervisorMemory:
     quarantined: set[str] = field(default_factory=set)
     done_actions: set[str] = field(default_factory=set)
     read_only: bool = False
+    # 非静默停机时向用户/agent/bot 展示的脱敏交互请求；不含正文或证据路径。
+    needs_user: dict | None = None
+    review_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,6 +104,8 @@ class SupervisorSummary:
     read_only: bool
     unread_incomplete: bool = False
     unread_retries: int = 0
+    needs_user: dict | None = None
+    review_required: bool = False
 
 
 class Executor(Protocol):
@@ -152,7 +166,21 @@ def run_supervisor(
             frozenset(memory.done_actions), memory.read_only,
             unread_incomplete=memory.unread_incomplete,
             unread_retries=memory.unread_retries,
+            needs_user=memory.needs_user,
+            review_required=memory.review_required,
         )
+
+    def _ensure_needs_user(category: str, kind: str, reason: str | None, **extra: object) -> None:
+        """首次需要用户交互时登记脱敏需求；不覆盖已有更具体的分类。"""
+
+        if memory.needs_user is None:
+            payload: dict[str, object] = {
+                "category": category,
+                "kind": kind,
+                "reason": reason or "unknown",
+            }
+            payload.update(extra)
+            memory.needs_user = payload
 
     while executed < max_actions:
         now = clock()
@@ -171,6 +199,11 @@ def run_supervisor(
             read_only=memory.read_only,
         )
         if decision.action == "idle":
+            if decision.reason == "review_pending":
+                # 存在待人工审核项：非静默停在批次边界，等待用户处理后重跑。
+                memory.review_required = True
+                _ensure_needs_user(CATEGORY_REVIEW, "review_pending", "review_pending")
+                return summary("review_required")
             stop = _idle_stop(decision.reason)
             if stop is not None:
                 return summary(stop)
@@ -192,6 +225,11 @@ def run_supervisor(
         if halt:
             memory.quarantined.add(decision.action)
             memory.read_only = True
+            if decision.action == "unread_messages":
+                _ensure_needs_user(
+                    CATEGORY_UNKNOWN, "unknown_quarantine",
+                    result.reason or result.status,
+                )
             steps.append(
                 StepRecord(decision.action, decision.reason, result.status, dry_run, halt,
                            result_reason=result.reason)
@@ -199,33 +237,85 @@ def run_supervisor(
             # 用户选择“隔离该任务继续只读”：不重试失败动作，继续 cleanup dry-run。
             continue
         if result.status == "device_disconnected":
+            _ensure_needs_user(
+                "device", "device_disconnected", result.reason or "device_disconnected",
+            )
             steps.append(
                 StepRecord(decision.action, decision.reason, result.status, dry_run, "device_disconnected",
                            result_reason=result.reason)
             )
             return summary("device_disconnected")
-        step_halted_reason = None
-        unread_exhausted = False
+
         if decision.action == "unread_messages":
-            if result.status == "completed":
+            category = result.category or classify_unread_reason(
+                result.reason, status=result.status,
+            )
+            if result.status == "completed" or category == "completed":
                 memory.unread_pending = 0
                 memory.unread_incomplete = False
                 memory.unread_retries = 0
                 memory.next_unread_check_at = clock() + memory.unread_refresh_s
-            else:
-                # partial（含 list_coverage_unproven/unread_budget_exhausted）、
-                # blocked 等非 completed 结果都表示未读尚未完成：保持最高优先级并
-                # 有界重试，不把 cleanup/new_jobs 提到未读之前。
+                steps.append(StepRecord(
+                    decision.action, decision.reason, result.status, dry_run, None,
+                    result_reason=result.reason,
+                ))
+                idle_waits = 0
+                continue
+            if category == CATEGORY_UNKNOWN:
+                # 未捕获异常/未知副作用：保守隔离不重放，同时非静默告知用户核对。
                 memory.unread_pending = 1
-                memory.unread_incomplete = True
-                memory.unread_retries += 1
-                if memory.unread_retries > max_unread_retries:
-                    unread_exhausted = True
-                    step_halted_reason = "unread_retry_exhausted"
+                memory.quarantined.add(decision.action)
+                memory.read_only = True
+                _ensure_needs_user(
+                    CATEGORY_UNKNOWN, "unknown_quarantine",
+                    result.reason or result.status,
+                )
+                steps.append(StepRecord(
+                    decision.action, decision.reason, result.status, dry_run,
+                    f"{decision.action}_unknown", result_reason=result.reason,
+                ))
+                idle_waits = 0
+                continue
+            if category in {CATEGORY_REVIEW, CATEGORY_USER_CONFIRM}:
+                # 意图/人工判断或需用户确认：本类不重试、不越过到低优先级，需停机关联待审核。
+                memory.unread_pending = 1
+                memory.review_required = True
+                _ensure_needs_user(
+                    category, "review_required", result.reason or result.status,
+                )
+                steps.append(StepRecord(
+                    decision.action, decision.reason, result.status, dry_run,
+                    "review_required", result_reason=result.reason,
+                ))
+                return summary("review_required")
+            # A：系统/执行问题，同轮有界重试；耗尽后转 needs_user 非静默停机。
+            memory.unread_pending = 1
+            memory.unread_incomplete = True
+            memory.unread_retries += 1
+            if memory.unread_retries > max_unread_retries:
+                memory.review_required = True
+                _ensure_needs_user(
+                    CATEGORY_RETRYABLE, "retry_exhausted",
+                    result.reason or result.status,
+                    retries=memory.unread_retries,
+                )
+                steps.append(StepRecord(
+                    decision.action, decision.reason, result.status, dry_run,
+                    "unread_retry_exhausted", result_reason=result.reason,
+                ))
+                return summary("unread_incomplete")
+            if result.status == "blocked" or result.reason == "device_busy":
+                # 设备/资源忙：有界指数退避，避免无等待空转。
+                sleep(min(30, 2 ** (memory.unread_retries - 1)))
+            steps.append(StepRecord(
+                decision.action, decision.reason, result.status, dry_run, None,
+                result_reason=result.reason,
+            ))
+            idle_waits = 0
+            continue
+
         steps.append(StepRecord(decision.action, decision.reason, result.status, dry_run,
-                                step_halted_reason, result_reason=result.reason))
-        if unread_exhausted:
-            return summary("unread_incomplete")
+                                None, result_reason=result.reason))
         if decision.action == "cleanup":
             memory.done_actions.add("cleanup")
         if decision.action == "new_jobs" and result.status == "partial":

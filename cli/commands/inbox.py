@@ -22,6 +22,7 @@ _LIST_FIELDS = (
     "company", "position", "last_inbound_at", "last_outgoing_at", "last_observed_at",
     "intent", "reason_codes", "missing_fact_keys", "unknown_action_type", "evidence_ref",
     "waiting_message_sent", "status", "resolution",
+    "review_decision_id", "review_kind", "review_category",
 )
 
 
@@ -258,6 +259,32 @@ def _dismiss(connection: sqlite3.Connection, item: dict[str, Any], note: str, op
         RecordError, create_hr_operation, finalize_operation, resolve_hr_followup,
     )
 
+    if item.get("review_decision_id") is not None:
+        from workflows.context import RunContext
+        from workflows.records import RecordError
+        from workflows.unread_review import resolve_unread_review
+
+        ctx = RunContext(
+            connection=connection, operation_id=operation_id, max_seconds=0,
+            authorization_sources=authorization_sources or {},
+        )
+        changed = False
+        reason = None
+        try:
+            changed = resolve_unread_review(
+                ctx, int(item["review_decision_id"]), resolution="dismissed", note=note,
+            )
+        except RecordError as error:
+            reason = error.reason
+        except sqlite3.Error:
+            reason = "unread_review_record_failed"
+        counts = {"selected": 1, "dismissed": int(changed)}
+        return {
+            "command": "inbox", "subcommand": "dismiss", "operation_id": operation_id,
+            "status": "completed" if reason is None else "failed", "reason": reason,
+            "item": item["item_id"], "followup_id": None,
+            "review_decision_id": item["review_decision_id"], "counts": counts,
+        }
     if item["followup_id"] is None:
         return inbox_failure("dismiss", "inbox_followup_unavailable", operation_id=operation_id)
     ctx = RunContext(connection=connection, operation_id=operation_id, max_seconds=0,
@@ -861,7 +888,8 @@ def inbox_command(args: Any) -> int:
             payload = {
                 "command": "inbox", "subcommand": "show", "status": "completed",
                 "data_asof": item["last_observed_at"], "notice": SYNC_NOTICE,
-                "contains_chat_body": True,
+                # 审核项不含聊天正文；仅会话级 item 才可能展示正文。
+                "contains_chat_body": item["conversation_key"] is not None,
                 "disclosure": _disclosure_config(
                     Path(getattr(args, "profile", None)).resolve()
                     if getattr(args, "profile", None)

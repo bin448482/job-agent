@@ -5,6 +5,7 @@ import sqlite3
 from .helpers import *
 from .nodes_base import _UnreadNodeBase
 from database.queries import transaction
+from ...unread_review import save_unread_review
 
 class _UnreadExitNodes(_UnreadNodeBase):
     def _take_return_to_before(
@@ -44,6 +45,24 @@ class _UnreadExitNodes(_UnreadNodeBase):
         """按本次会话结果收尾 discovery；未授权回复保留 pending 供后续授权。"""
 
         if state.get("preserve_pending"):
+            owner = self.r.owner_ctx(state)
+            if owner.connection is not None:
+                kind = (
+                    "top_entry_unconfirmed"
+                    if state.get("top_entry_unconfirmed")
+                    else "capture_review_pending"
+                )
+                try:
+                    save_unread_review(
+                        owner,
+                        kind=kind,
+                        category="B",
+                        reason=str(state.get("reason") or "conversation_review_required"),
+                        conversation_key=state.get("conversation_key"),
+                    )
+                except records.RecordError as error:
+                    return {"stage": "finish_conversation", **_pause(
+                        state, error.reason, "chat")}
             self.r.drop_top_entries(state.get("conversation_key"))
             self._update_checkpoint(
                 "conversation_review_pending",
@@ -119,6 +138,16 @@ class _UnreadExitNodes(_UnreadNodeBase):
                 records.finish_unread_discovery(owner, decision_id, result, capture=capture)
             else:
                 records.finish_unread_discovery(owner, decision_id, result, capture=capture)
+            if result == "needs_review" and owner.connection is not None:
+                save_unread_review(
+                    owner,
+                    kind="capture_needs_review",
+                    category="B",
+                    reason=str(capture.get("reason") or "capture_needs_review"),
+                    conversation_key=(
+                        state.get("conversation_key") or capture.get("conversation_key")
+                    ),
+                )
         except records.RecordError as error:
             return {"stage": "finish_conversation", **_pause(state, error.reason, "chat")}
         self._update_checkpoint(
@@ -327,6 +356,18 @@ class _UnreadExitNodes(_UnreadNodeBase):
         ):
             return {"stage": "rejected_delete", **_pause(
                 state, "rejected_delete_audit_failed", "chat")}
+        if owner.connection is not None:
+            try:
+                save_unread_review(
+                    owner,
+                    kind="rejected_delete_skipped",
+                    category="B",
+                    reason=str(reason or "identity_unresolved"),
+                    conversation_key=conversation_key,
+                )
+            except records.RecordError:
+                return {"stage": "rejected_delete", **_pause(
+                    state, "rejected_delete_audit_failed", "chat")}
         self._bump("rejected_delete_skipped")
         return self._rejected_delete_continue_after_finish(
             state, stage="rejected_delete_skipped", listing=listing)

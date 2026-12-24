@@ -24,6 +24,20 @@ from workflows.auto_scheduler import (
     SchedulerState, plan_next, state_dict, state_from_records,
 )
 from workflows.records import UNREAD_TOP_ENTRY_ACTION_TYPES
+from workflows.unread_classification import (
+    CATEGORY_DEVICE,
+    CATEGORY_RETRYABLE,
+    CATEGORY_REVIEW,
+    CATEGORY_UNKNOWN,
+    CATEGORY_USER_CONFIRM,
+    CONFIG_PREFLIGHT_REASONS,
+    classify_unread_reason,
+)
+from workflows.unread_review import (
+    count_pending_unread_reviews,
+    list_pending_unread_reviews,
+    record_run_review,
+)
 from workflows.auto_supervisor import (
     ExecutionRequest,
     ExecutionResult,
@@ -174,11 +188,20 @@ def _classify_result(action: str, returncode: int, payload: dict) -> ExecutionRe
     reason = str(payload.get("reason") or "")
     counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
     if status == "blocked" or reason == "device_busy":
-        return ExecutionResult(action, "blocked", reason or "device_busy")
+        category = (
+            classify_unread_reason(reason or status, status="blocked")
+            if action == "unread_messages" else None
+        )
+        return ExecutionResult(
+            action, "blocked", reason or "device_busy", category=category,
+        )
     if reason.startswith("device_") or reason in {
         "device_disconnected", "device_offline", "device_unauthorized",
     }:
-        return ExecutionResult(action, "device_disconnected", reason or "device_disconnected")
+        return ExecutionResult(
+            action, "device_disconnected", reason or "device_disconnected",
+            category=CATEGORY_DEVICE,
+        )
     if action == "unread_messages":
         unknown_counts = any(
             isinstance(value, (int, float)) and value > 0 and key.endswith("_unknown")
@@ -193,13 +216,27 @@ def _classify_result(action: str, returncode: int, payload: dict) -> ExecutionRe
             for key in ("pending", "unknown")
         )
         if unknown_counts or uncertain_actions or status == "unknown":
-            return ExecutionResult(action, "unknown", reason or status, True)
+            return ExecutionResult(
+                action, "unknown", reason or status, True, category=CATEGORY_UNKNOWN,
+            )
         if status == "failed":
-            return ExecutionResult(action, "unknown", reason or status, True)
+            if reason in CONFIG_PREFLIGHT_REASONS:
+                # 配置/前置失败重试不会自愈，交用户修复而不是业务 unknown 隔离。
+                return ExecutionResult(
+                    action, "failed", reason, False, category=CATEGORY_USER_CONFIRM,
+                )
+            return ExecutionResult(
+                action, "unknown", reason or status, True, category=CATEGORY_UNKNOWN,
+            )
+        category = classify_unread_reason(reason, status=status)
         if status == "paused":
-            # 干净暂停（如预算耗尽、无未知计数与未决动作）：归 partial 不隔离；
-            # supervisor 保留 unread_pending 有界重试，绝不清零让低优先级越过。
-            return ExecutionResult(action, "partial", reason or status)
+            # 干净暂停（如预算耗尽、无未知计数与未决动作）：归 partial 不隔离，
+            # 由分类决定 A 有界重试或 B/C 非静默交人工审核。
+            return ExecutionResult(
+                action, "partial", reason or status, category=category,
+            )
+        if status in {"completed", "partial", "skipped"}:
+            return ExecutionResult(action, status, reason or None, category=category)
     elif action == "new_jobs":
         effect = payload.get("effect_may_have_occurred")
         if status == "unknown" or effect is True or status == "failed":
@@ -400,7 +437,8 @@ def _write_journal(settings, payload: dict) -> bool:
                 {key: payload[key] for key in (
                     "status", "stopped_reason", "quarantined", "done_actions",
                     "read_only", "dry_run", "night", "unknown_preflight",
-                    "unread_incomplete", "unread_retries",
+                    "unread_incomplete", "unread_retries", "review_required",
+                    "needs_user", "pending_reviews", "pending_review_count",
                 )},
                 ensure_ascii=False,
             ) + "\n")
@@ -426,6 +464,139 @@ def _has_reconcile_targets(db_path: Path) -> bool:
 
 # 保留旧名字兼容本机调用/测试；覆盖范围已扩展到全部顶部入口 unknown。
 _has_unread_resume_reconcile = _has_reconcile_targets
+
+# 机器可读的后续动作建议：仅稳定代码，供 agent/bot 向用户解释和选择。
+_NEEDS_USER_OPTIONS = {
+    CATEGORY_RETRYABLE: [
+        "rerun_auto_run", "inbox_list_needs_review", "inbox_dismiss_review",
+    ],
+    CATEGORY_REVIEW: [
+        "inbox_list_needs_review", "inbox_show_item", "inbox_dismiss_review",
+        "rerun_auto_run",
+    ],
+    CATEGORY_USER_CONFIRM: [
+        "inbox_list_needs_review", "inbox_show_item", "inbox_dismiss_review",
+        "rerun_auto_run",
+    ],
+    CATEGORY_UNKNOWN: [
+        "inbox_list_needs_review", "inbox_verify", "inbox_reconcile",
+        "inbox_dismiss_review",
+    ],
+    CATEGORY_DEVICE: [
+        "doctor_check", "reconnect_device", "rerun_auto_run",
+    ],
+}
+
+
+def _pending_review_summaries(db_path: Path) -> list[dict]:
+    """只读汇总 pending 未读审核项，只输出稳定代码与 item_id，不含正文。"""
+
+    try:
+        conn = _readonly_conn(db_path)
+    except (FileNotFoundError, OSError, sqlite3.Error):
+        return []
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = list_pending_unread_reviews(conn)
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    summaries = []
+    for row in rows:
+        payload = row.get("decision_value")
+        if not isinstance(payload, dict):
+            payload = {}
+        reason = payload.get("reason")
+        summaries.append({
+            "item_id": f"review:{row['decision_id']}",
+            "kind": payload.get("kind"),
+            "category": payload.get("category"),
+            "reason_codes": [reason] if isinstance(reason, str) else [],
+            "created_at": row.get("created_at"),
+        })
+    return summaries
+
+
+def _base_needs_user(summary) -> dict | None:
+    """从 supervisor 摘要取得非静默交互需求；兼容旧摘要补齐默认分类。"""
+
+    base = summary.needs_user if isinstance(summary.needs_user, dict) else None
+    if base is None and summary.unread_incomplete:
+        base = {
+            "category": CATEGORY_RETRYABLE,
+            "kind": "retry_exhausted",
+            "reason": "unread_incomplete",
+            "retries": summary.unread_retries,
+        }
+    if base is None and summary.review_required:
+        base = {
+            "category": CATEGORY_REVIEW,
+            "kind": "review_required",
+            "reason": "review_required",
+        }
+    if base is None and summary.quarantined:
+        first = sorted(summary.quarantined)[0]
+        base = {
+            "category": CATEGORY_UNKNOWN,
+            "kind": "unknown_quarantine",
+            "reason": f"{first}_unknown",
+        }
+    if base is None and summary.stopped_reason == "device_disconnected":
+        base = {
+            "category": CATEGORY_DEVICE,
+            "kind": "device_disconnected",
+            "reason": "device_disconnected",
+        }
+    return dict(base) if base else None
+
+
+def _persist_run_review(db_path: Path, base: dict | None, dry_run: bool) -> dict | None:
+    """把运行级 needs_user 停机写入持久审核项；设备断开只做即时提示。"""
+
+    if (
+        dry_run or not base or base.get("category") == CATEGORY_DEVICE
+        or base.get("kind") == "review_pending"
+    ):
+        # 设备断开只即时提示；review_pending 已由 Inbox 待审核项持久化，不重复写入。
+        return None
+    detail = {}
+    if isinstance(base.get("retries"), int):
+        detail["retries"] = base["retries"]
+    return record_run_review(
+        db_path,
+        kind=str(base.get("kind") or "review_required"),
+        reason=str(base.get("reason") or "review_required"),
+        category=str(base.get("category") or CATEGORY_REVIEW),
+        detail=detail or None,
+    )
+
+
+def _build_needs_user(
+    base: dict | None, pending_reviews: list[dict], run_review: dict | None,
+) -> dict | None:
+    """构造单行 JSON 的 needs_user 交互对象，附稳定选项与待审核引用。"""
+
+    if not base:
+        return None
+    review_ids = [item["item_id"] for item in pending_reviews]
+    if run_review and run_review.get("review_id") and run_review["review_id"] not in review_ids:
+        review_ids.insert(0, run_review["review_id"])
+    category = base.get("category")
+    result = dict(base)
+    if base.get("kind") == "review_pending" and pending_reviews:
+        first = pending_reviews[0]
+        if first.get("category"):
+            category = first["category"]
+            result["category"] = category
+        reasons = first.get("reason_codes")
+        if isinstance(reasons, list) and reasons:
+            result["reason"] = reasons[0]
+    result["required"] = True
+    result["options"] = list(_NEEDS_USER_OPTIONS.get(category, _NEEDS_USER_OPTIONS[CATEGORY_REVIEW]))
+    result["review_ids"] = review_ids
+    result["review_count"] = len(review_ids)
+    return result
 
 
 def _run_command(args: argparse.Namespace) -> int:
@@ -474,12 +645,18 @@ def _run_command(args: argparse.Namespace) -> int:
             available = False
         conn = _readonly_conn(db_path)
         try:
+            review_pending = 0
+            try:
+                review_pending = count_pending_unread_reviews(conn)
+            except sqlite3.Error:
+                review_pending = 0
             state = state_from_records(
                 conn,
                 device_available=available,
                 unread_pending=mem.unread_pending,
                 daily_limit=settings.daily_job_limit,
                 cooldown_minutes=settings.job_cooldown_minutes,
+                review_pending=review_pending,
             )
         finally:
             conn.close()
@@ -509,17 +686,34 @@ def _run_command(args: argparse.Namespace) -> int:
     except (sqlite3.Error, OSError):
         return _error("db_query_failed")
 
-    halted = bool(summary.quarantined) or summary.unread_incomplete
+    base_needs_user = _base_needs_user(summary)
+    run_review = _persist_run_review(db_path, base_needs_user, dry_run)
+    pending_reviews = _pending_review_summaries(db_path)
+    needs_user = _build_needs_user(base_needs_user, pending_reviews, run_review)
+    stopped_reason = summary.stopped_reason
+    if summary.quarantined and stopped_reason not in {
+        "unread_incomplete", "review_required", "device_disconnected",
+    }:
+        stopped_reason = "unknown_quarantine"
+    review_required = bool(summary.review_required or needs_user is not None)
+    halted = (
+        bool(summary.quarantined) or summary.unread_incomplete
+        or summary.review_required or needs_user is not None
+    )
     payload = {
         "workflow": "auto_run",
         "status": "halted" if halted else "completed",
-        "stopped_reason": summary.stopped_reason,
+        "stopped_reason": stopped_reason,
         "steps": [asdict(step) for step in summary.steps],
         "quarantined": sorted(summary.quarantined),
         "done_actions": sorted(summary.done_actions),
         "read_only": summary.read_only,
         "unread_incomplete": summary.unread_incomplete,
         "unread_retries": summary.unread_retries,
+        "review_required": review_required,
+        "needs_user": needs_user,
+        "pending_reviews": pending_reviews,
+        "pending_review_count": len(pending_reviews),
         "dry_run": dry_run,
         "night": _is_night(datetime.now().astimezone().time(), night_start, night_end),
         "unknown_preflight": unknown_preflight,

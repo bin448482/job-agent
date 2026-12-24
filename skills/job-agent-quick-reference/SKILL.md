@@ -68,10 +68,11 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 
 ### Inbox、画像、市场、调度与查询
 
-- `inbox list/show/dismiss/supplement` 是本地命令；list 不含正文，show 展示指定正文并是 stdout 正文唯一例外。`dismiss` 必须且只能给 `ITEM` 或 `--followup-id N`，关闭具体待办并留审计。`supplement` 导出本地问题或回写已确认答案，不发送消息、不关闭 pending。`verify/reply/reconcile` 是设备命令；默认总预算 90 秒。`reconcile` 只处理 `unread_resume` unknown，执行只读核对并收敛记录。
+- `inbox list/show/dismiss/supplement` 是本地命令；list 不含正文，show 展示指定正文并是 stdout 正文唯一例外。`dismiss` 必须且只能给 `ITEM` 或 `--followup-id N`，关闭具体待办并留审计。`inbox list --needs-review` 同时列出持久未读审核项（`item_id` 形如 `review:<id>`，脱敏、不含正文或身份明文），`inbox show review:<id>` 可查看，`inbox dismiss review:<id> --note ...` 在用户确认后幂等关闭并保留审计。`supplement` 导出本地问题或回写已确认答案，不发送消息、不关闭 pending。`verify/reply/reconcile` 是设备命令；默认总预算 90 秒。`reconcile` 只处理 `unread_resume` unknown，执行只读核对并收敛记录。
 - `profile init/import/apply/render/pending/extract` 不操作设备，用于本地画像维护（不是纯本地：只有 `extract` 会调用受限 LLM 生成待确认候选，不直接写入/更新画像）；`apply` 必须显式 `--confirm-ids` 或 `--confirm-all` 确认后才写回。画像初始化、资料核实与简历深流程转到 `resume-interview`。
 - `market analyze` 分析既有岗位样本，产出报告；`market html-verify` 校验外部 agent 页面。市场分析的详细流程转到 `job-supervisor`。
-- `auto plan` 只读计算建议；优先级为 unread > new-jobs > cleanup（未读 > 新职位 > 清理）。`auto run` 启动 supervisor 并调用已有工作流，具有真实设备/业务副作用；unknown 会隔离该动作并切只读。未读没有整批总时限，具体预算规则以 CLI 和模块索引为准。
+- `auto plan` 只读计算建议；优先级为 unread > new-jobs > cleanup（未读 > 新职位 > 清理）。`auto run` 启动 supervisor 并调用已有工作流，具有真实设备/业务副作用；unknown 会隔离该动作并切只读。未读没有整批总时效，具体预算规则以 CLI 和模块索引为准。
+- `auto run` 的非静默停机：未读非完成结果分为 A（系统/执行问题，同轮有界重试，耗尽后转 `needs_user`）、B（意图/人工判断，不重试，进 Inbox 待审核）、C（需用户确认，不重试）、unknown（隔离只读待核对）与 device（设备断开）。单行 JSON 与 journal 输出 `needs_user`（`required`、`category`、`kind`、`reason`、`options`、`review_ids`、`review_count`）、`review_required`、`stopped_reason`、`pending_reviews`，halted 退出码 1；**不阻塞 stdin/TTY 提问**。`needs_user` 或 `inbox list --needs-review` 有 `review:<id>` 项时，agent/bot 必须先用白话向用户说明原因和选项、等待用户明确选择，再按选择调用 `inbox dismiss review:<id> --note ...`/`doctor check`/`inbox verify`/`inbox reconcile` 并重跑 `auto run`；不得静默停止、不得替用户自动批准，也不得在审核项未处理时继续 `cleanup --delete`/`new_jobs`。
 - `query jobs` 只读查询既有库，不创建或初始化数据库；参数有 `--db`、`--limit`、`--platform`；`--pending` 虽在 CLI 参数中暴露，但当前 handler 没有应用它，历史 pending 会话查询已下线。
 
 ## 实机验证边界

@@ -494,6 +494,68 @@ def _inbox_projection(conn: sqlite3.Connection, conversation: sqlite3.Row) -> di
     }
 
 
+_UNREAD_REVIEW_DECISION_TYPE = "unread_review"
+
+
+def _review_projection(row: sqlite3.Row) -> dict[str, Any]:
+    """把一个 pending unread_review 决策投影为脱敏 Inbox 待审核项。
+
+    审核项不含会话身份明文、聊天正文、证据路径或原始日志；只暴露稳定原因码、
+    分类、创建时间与可由 ``inbox dismiss review:<id>`` 关闭的 item_id。
+    """
+
+    payload = _inbox_decode(row["decision_value"])
+    kind = payload.get("kind") if isinstance(payload.get("kind"), str) else None
+    category = payload.get("category") if isinstance(payload.get("category"), str) else None
+    reason = payload.get("reason") if isinstance(payload.get("reason"), str) else None
+    detail = payload.get("detail") if isinstance(payload.get("detail"), dict) else {}
+    reasons: list[str] = []
+    if reason:
+        reasons.append(reason)
+    extra_reasons = detail.get("reason_codes")
+    if isinstance(extra_reasons, list):
+        reasons.extend(item for item in extra_reasons if isinstance(item, str))
+    created_at = row["created_at"]
+    decision_id = int(row["id"])
+    return {
+        "item_id": f"review:{decision_id}",
+        "conversation_key": None,
+        "message_key": None,
+        "followup_id": None,
+        "contact_name": None,
+        "company": None,
+        "position": None,
+        "last_inbound_at": None,
+        "last_outgoing_at": None,
+        "last_observed_at": created_at,
+        "intent": kind,
+        "reason_codes": reasons,
+        "unknown_action_type": None,
+        "evidence_ref": None,
+        "missing_fact_keys": [],
+        "waiting_message_sent": False,
+        "status": "needs_review",
+        "resolution": None,
+        "review_decision_id": decision_id,
+        "review_kind": kind,
+        "review_category": category,
+        "_operation_id": row["operation_id"],
+        "_created_at": created_at,
+    }
+
+
+def _pending_review_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """读取所有 pending 未读审核项原始行，按创建顺序返回。"""
+
+    return conn.execute(
+        """SELECT id, operation_id, workflow_id, decision_value, created_at, updated_at
+           FROM workflow_decisions
+           WHERE decision_type = ? AND action_result = 'pending'
+           ORDER BY created_at, id""",
+        (_UNREAD_REVIEW_DECISION_TYPE,),
+    ).fetchall()
+
+
 def list_inbox_items(
     conn: sqlite3.Connection,
     *,
@@ -564,7 +626,23 @@ def list_inbox_items(
                 continue
             result.append({key: value for key, value in projection.items()
                            if not key.startswith("_")})
-        result.sort(key=lambda row: (row["last_observed_at"] or "", row["conversation_key"]), reverse=True)
+        # 持久未读审核项与对话投影合并：无消息会话也能在 --needs-review 与 show 中可见。
+        for review in _pending_review_rows(conn):
+            if operation_id is not None and review["operation_id"] != operation_id:
+                continue
+            projection = _review_projection(review)
+            if since is not None and (projection["last_observed_at"] is None
+                                      or projection["last_observed_at"] < since):
+                continue
+            if status is not None and projection["status"] != status:
+                continue
+            if needs_review and projection["status"] not in _INBOX_REVIEW_STATUSES:
+                continue
+            result.append({key: value for key, value in projection.items()
+                           if not key.startswith("_")})
+        result.sort(key=lambda row: (
+            row["last_observed_at"] or "", row["conversation_key"] or row["item_id"]
+        ), reverse=True)
         return result[:limit] if limit is not None else result
     except InboxQueryError:
         raise
@@ -577,6 +655,30 @@ def get_inbox_item(conn: sqlite3.Connection, item_id: str) -> dict[str, Any] | N
     if not isinstance(item_id, str) or not item_id.strip():
         raise InboxQueryError("inbox_item_id_invalid")
     try:
+        if item_id.startswith("review:"):
+            raw_id = item_id.split(":", 1)[1]
+            if not (raw_id.isascii() and raw_id.isdigit()):
+                raise InboxQueryError("inbox_item_id_invalid")
+            review = conn.execute(
+                """SELECT id, operation_id, workflow_id, decision_value, created_at, updated_at
+                   FROM workflow_decisions
+                   WHERE id = ? AND decision_type = ? AND action_result = 'pending'""",
+                (int(raw_id), _UNREAD_REVIEW_DECISION_TYPE),
+            ).fetchone()
+            if review is None:
+                return None
+            projection = _review_projection(review)
+            result = {key: value for key, value in projection.items()
+                      if not key.startswith("_")}
+            result.update({
+                "resolution": None,
+                "original_question": None,
+                "context": [],
+                "suggested_reply": None,
+                "evidence_ref": None,
+                "decision_evidence": {},
+            })
+            return result
         conversations = conn.execute(
             """SELECT DISTINCT c.* FROM hr_conversations AS c
                LEFT JOIN hr_messages AS m ON m.conversation_key = c.conversation_key

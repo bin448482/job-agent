@@ -3031,5 +3031,88 @@ class TestInboxVerifyUnknownAction(unittest.TestCase):
             self.assertEqual(fake.calls, [])
 
 
+class TestInboxReviewItems(unittest.TestCase):
+    """持久 unread_review 审核项在 inbox list/show/dismiss 中的可见与幂等关闭。"""
+
+    def _database(self, path: Path) -> int:
+        """建立一条 pending 审核项，返回决策主键。"""
+
+        connection = open_db(path)
+        now = "2026-12-22T10:00:00+08:00"
+        with transaction(connection):
+            insert_operation(connection, OperationRecord(
+                operation_id="op-review", platform="boss", workflow_id="auto_supervisor",
+                started_at=now,
+            ))
+            decision_id = int(insert_model(connection, WorkflowDecision(
+                operation_id="op-review", workflow_id="auto_supervisor",
+                decision_type="unread_review", subject_type="operation",
+                subject_key="unread-review:synthetic-auto-hash",
+                decision_value=json.dumps({
+                    "version": 1, "state": "pending", "kind": "retry_exhausted",
+                    "category": "A", "reason": "list_coverage_unproven",
+                    "created_at": now,
+                }),
+                action_result="pending", authorized=True,
+                created_at=now, updated_at=now,
+            )))
+        connection.close()
+        return decision_id
+
+    def test_list_show_and_dismiss_review_item(self) -> None:
+        """审核项可在 --needs-review 与 show 查看，dismiss 后保留审计且不可重复关闭。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "review.sqlite3"
+            decision_id = self._database(db_path)
+            item_id = f"review:{decision_id}"
+            settings = Settings(db_path=str(db_path))
+            with patch("cli.main.load_settings", return_value=settings):
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    code = main(["inbox", "list", "--needs-review", "--format", "json"])
+                listed = json.loads(stdout.getvalue())
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    show_code = main(["inbox", "show", item_id, "--format", "json"])
+                shown = json.loads(stdout.getvalue())
+            self.assertEqual(code, 0)
+            self.assertEqual(show_code, 0)
+            self.assertEqual([row["item_id"] for row in listed["items"]], [item_id])
+            self.assertEqual(listed["items"][0]["status"], "needs_review")
+            self.assertIsNone(listed["items"][0]["contact_name"])
+            self.assertFalse(shown["contains_chat_body"])
+            self.assertEqual(shown["item"]["context"], [])
+
+            with patch("cli.main.load_settings", return_value=settings):
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    dismiss_code = main([
+                        "inbox", "dismiss", item_id, "--note", "用户已确认关闭",
+                    ])
+                dismissed = json.loads(stdout.getvalue())
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    repeat_code = main([
+                        "inbox", "dismiss", item_id, "--note", "重复关闭",
+                    ])
+                repeated = json.loads(stdout.getvalue())
+            self.assertEqual(dismiss_code, 0)
+            self.assertEqual(dismissed["status"], "completed")
+            self.assertEqual(dismissed["review_decision_id"], decision_id)
+            self.assertEqual(dismissed["counts"], {"selected": 1, "dismissed": 1})
+            self.assertEqual(repeat_code, 1)
+            self.assertEqual(repeated["reason"], "inbox_item_not_found")
+
+            connection = open_db(db_path, initialize=False, create=False)
+            try:
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions"
+                    " WHERE id = ?", (decision_id,),
+                ).fetchone()
+            finally:
+                connection.close()
+            self.assertEqual(row["action_result"], "dismissed")
+            value = json.loads(row["decision_value"])
+            self.assertEqual(value["resolution"], "dismissed")
+            self.assertEqual(value["audit"]["note"], "用户已确认关闭")
+
+
 if __name__ == "__main__":
     unittest.main()

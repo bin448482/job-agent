@@ -423,6 +423,10 @@ class AutoSupervisorLoopTests(unittest.TestCase):
         self.assertEqual(memory.unread_pending, 1)
         self.assertEqual(summary.steps[-1].halted_reason, "unread_retry_exhausted")
         self.assertEqual(summary.steps[-1].result_reason, "list_coverage_unproven")
+        self.assertTrue(summary.review_required)
+        self.assertEqual(summary.needs_user["category"], "A")
+        self.assertEqual(summary.needs_user["kind"], "retry_exhausted")
+        self.assertEqual(summary.needs_user["retries"], 3)
 
     def test_unread_non_completed_results_keep_priority_and_stop_bounded(self) -> None:
         """partial 各原因与 blocked 都不清零未读，重试耗尽后停机且不降级到低优先级。"""
@@ -500,6 +504,113 @@ class AutoSupervisorLoopTests(unittest.TestCase):
         self.assertEqual(summary.stopped_reason, "device_disconnected")
         self.assertEqual(summary.quarantined, frozenset())
 
+    def test_unread_review_category_not_retried_and_stops_non_silent(self) -> None:
+        """意图/人工判断（B）不重试，直接非静默停机并给出 needs_user。"""
+
+        memory = SupervisorMemory(unread_pending=1)
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "partial", "identity_mismatch",
+                            category="B"),
+            ExecutionResult("cleanup", "completed"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, quota=10, cleanup=True),
+            executor=executor,
+            memory=memory,
+            max_actions=5,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual([request.action for request in executor.requests],
+                         ["unread_messages"])
+        self.assertEqual(summary.stopped_reason, "review_required")
+        self.assertTrue(summary.review_required)
+        self.assertFalse(summary.unread_incomplete)
+        self.assertEqual(summary.quarantined, frozenset())
+        self.assertEqual(summary.needs_user["category"], "B")
+        self.assertEqual(summary.needs_user["kind"], "review_required")
+        self.assertEqual(summary.needs_user["reason"], "identity_mismatch")
+        self.assertEqual(summary.steps[-1].halted_reason, "review_required")
+        self.assertEqual(memory.unread_pending, 1)
+
+    def test_unread_user_confirm_category_not_retried(self) -> None:
+        """需用户确认（C，如视觉审核未确认）不重试，非静默停机。"""
+
+        memory = SupervisorMemory(unread_pending=1)
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "partial", "capture_visual_not_confirmed",
+                            category="C"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem, quota=10, cleanup=True),
+            executor=executor,
+            memory=memory,
+            max_actions=5,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual([request.action for request in executor.requests],
+                         ["unread_messages"])
+        self.assertEqual(summary.stopped_reason, "review_required")
+        self.assertTrue(summary.review_required)
+        self.assertEqual(summary.needs_user["category"], "C")
+        self.assertEqual(memory.unread_retries, 0)
+
+    def test_review_pending_state_stops_before_lower_priority(self) -> None:
+        """存在待人工审核项时停在批次边界，不执行未读、新职位或清理。"""
+
+        executor = _FakeExecutor([])
+        state = SchedulerState(
+            device_available=True, unread_pending=2,
+            new_jobs_quota_remaining=10, cleanup_due=True, review_pending=1,
+        )
+        summary = run_supervisor(
+            state_provider=lambda mem: state,
+            executor=executor,
+            memory=SupervisorMemory(unread_pending=1),
+            max_actions=5,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual(executor.requests, [])
+        self.assertEqual(summary.stopped_reason, "review_required")
+        self.assertTrue(summary.review_required)
+        self.assertEqual(summary.needs_user["kind"], "review_pending")
+
+    def test_device_disconnected_sets_needs_user(self) -> None:
+        """设备断开非静默停机并给出脱敏 needs_user。"""
+
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "device_disconnected"),
+        ])
+        summary = run_supervisor(
+            state_provider=lambda mem: self._state(mem),
+            executor=executor,
+            memory=SupervisorMemory(unread_pending=1),
+            max_actions=5,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+
+        self.assertEqual(summary.stopped_reason, "device_disconnected")
+        self.assertEqual(summary.needs_user["category"], "device")
+        self.assertEqual(summary.needs_user["kind"], "device_disconnected")
+
+    def test_plan_next_review_pending_holds_all_priorities(self) -> None:
+        """待人工审核优先于未读、新职位、清理；只读模式仍允许 cleanup dry-run。"""
+
+        state = SchedulerState(
+            device_available=True, unread_pending=3,
+            new_jobs_quota_remaining=10, cleanup_due=True, review_pending=1,
+        )
+        decision = plan_next(state)
+        self.assertEqual((decision.action, decision.reason),
+                         ("idle", "review_pending"))
+        self.assertEqual(plan_next(state, read_only=True).action, "cleanup")
+
     def test_plan_next_read_only_only_selects_cleanup(self) -> None:
         """只读模式只选 cleanup，不重新打开未读或新职位。"""
 
@@ -539,6 +650,61 @@ class AutoSupervisorLoopTests(unittest.TestCase):
 
 class AutoRunContractTests(unittest.TestCase):
     """auto run 的结果归类、夜间窗口和 CLI 命令构造合同。"""
+
+    def test_unread_config_failed_is_user_confirm_not_unknown(self) -> None:
+        """配置/前置失败归 C（可修复环境问题），不当作业务 unknown 隔离。"""
+
+        for reason in ("preflight_failed", "profile_invalid", "database_unavailable"):
+            with self.subTest(reason=reason):
+                result = _classify_result(
+                    "unread_messages", 2,
+                    {"status": "failed", "reason": reason, "counts": {}},
+                )
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.category, "C")
+                self.assertFalse(result.effect_may_have_occurred)
+        graph_failed = _classify_result(
+            "unread_messages", 1,
+            {"status": "failed", "reason": "graph_execution_failed", "counts": {}},
+        )
+        self.assertEqual(graph_failed.status, "unknown")
+        self.assertEqual(graph_failed.category, "unknown")
+        self.assertTrue(graph_failed.effect_may_have_occurred)
+
+    def test_unread_device_execution_errors_are_retryable(self) -> None:
+        """真实设备底层错误码属于 A 类执行问题，可同轮有界重试。"""
+
+        for reason in ("timeout", "adb_unavailable", "command_failed", "invalid_output"):
+            with self.subTest(reason=reason):
+                result = _classify_result(
+                    "unread_messages", 1,
+                    {"status": "paused", "reason": reason, "counts": {}},
+                )
+                self.assertEqual(result.status, "partial")
+                self.assertEqual(result.category, "A")
+                self.assertFalse(result.effect_may_have_occurred)
+
+    def test_unread_classification_boundaries(self) -> None:
+        """核对 A/B/C 边界：覆盖未证明 A、身份不一致 B、视觉未确认 C、未知默认 C。"""
+
+        cases = (
+            ("partial", "list_coverage_unproven", "A"),
+            ("partial", "list_scroll_no_progress", "A"),
+            ("blocked", "device_busy", "A"),
+            ("partial", "identity_mismatch", "B"),
+            ("partial", "conversation_identity_ambiguous", "B"),
+            ("partial", "unread_items_pending", "B"),
+            ("partial", "capture_visual_not_confirmed", "C"),
+            ("partial", "preexisting_filter_scope_limited", "C"),
+            ("partial", "some_future_unknown_state", "C"),
+        )
+        for status, reason, expected in cases:
+            with self.subTest(reason=reason):
+                result = _classify_result(
+                    "unread_messages", 1,
+                    {"status": status, "reason": reason, "counts": {}},
+                )
+                self.assertEqual(result.category, expected)
 
     def test_unread_unknown_count_halts(self) -> None:
         """未读 counts 中任一 *_unknown 大于 0 视为可能副作用。"""
@@ -937,6 +1103,71 @@ class AutoRunContractTests(unittest.TestCase):
         self.assertEqual(journal_lines[0]["stopped_reason"], "unread_incomplete")
         self.assertTrue(journal_lines[0]["unread_incomplete"])
         self.assertEqual(journal_lines[0]["unread_retries"], 3)
+        self.assertEqual(emitted["payload"]["needs_user"]["category"], "A")
+        self.assertEqual(emitted["payload"]["needs_user"]["kind"], "retry_exhausted")
+        self.assertTrue(emitted["payload"]["review_required"])
+        self.assertEqual(journal_lines[0]["needs_user"]["kind"], "retry_exhausted")
+
+    def test_auto_run_review_required_persists_pending_once(self) -> None:
+        """B/C 非静默停机写持久待审核项、输出 needs_user/review_ids 且重复运行幂等。"""
+
+        summary = SupervisorSummary(
+            (), "review_required", frozenset(), frozenset(), False,
+            needs_user={"category": "B", "kind": "review_required",
+                        "reason": "identity_mismatch"},
+            review_required=True,
+        )
+        args = SimpleNamespace(
+            serial="SERIAL", max_actions=5, max_idle_waits=2,
+            workflow_timeout_s=60, unread_refresh_s=900,
+            night_start="22:00", night_end="08:00", dry_run=False,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "auto.sqlite3"
+            _make_db(db_path)
+            log_dir = Path(directory) / "logs"
+            settings = SimpleNamespace(
+                db_path=str(db_path), trace_log_dir=str(log_dir),
+                daily_job_limit=10, job_cooldown_minutes=30,
+            )
+            emitted: list[dict] = []
+            with patch.object(auto_module, "load_settings", return_value=settings), \
+                    patch.object(auto_module, "_has_unread_resume_reconcile", return_value=False), \
+                    patch.object(auto_module, "run_supervisor", return_value=summary), \
+                    patch.object(auto_module, "emit_json",
+                                 side_effect=lambda payload, code:
+                                 emitted.append({"payload": payload, "code": code}) or code):
+                first_code = _run_command(args)
+                second_code = _run_command(args)
+            conn = open_db(db_path, initialize=False, create=False)
+            try:
+                rows = conn.execute(
+                    "SELECT id, action_result, decision_value FROM workflow_decisions"
+                    " WHERE decision_type = 'unread_review'"
+                ).fetchall()
+            finally:
+                conn.close()
+            journal = sorted(log_dir.glob("auto-supervisor-*.jsonl"))[-1]
+            journal_text = journal.read_text(encoding="utf-8")
+
+        self.assertEqual(first_code, 1)
+        self.assertEqual(second_code, 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["action_result"], "pending")
+        first = emitted[0]["payload"]
+        self.assertEqual(first["status"], "halted")
+        self.assertEqual(first["stopped_reason"], "review_required")
+        self.assertTrue(first["review_required"])
+        self.assertTrue(first["needs_user"]["required"])
+        self.assertEqual(first["needs_user"]["category"], "B")
+        self.assertIn("inbox_dismiss_review", first["needs_user"]["options"])
+        self.assertEqual(first["pending_review_count"], 1)
+        self.assertEqual(first["needs_user"]["review_ids"], ["review:" + str(rows[0]["id"])])
+        self.assertEqual(emitted[1]["payload"]["pending_review_count"], 1)
+        self.assertEqual(emitted[1]["payload"]["needs_user"]["review_ids"],
+                         first["needs_user"]["review_ids"])
+        self.assertNotIn("data/", journal_text)
+        self.assertIn('"review_required": true', journal_text)
 
 
 class _FakeExecutor:
