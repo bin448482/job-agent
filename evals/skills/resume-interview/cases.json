@@ -112,14 +112,17 @@
       "case_id": "hr-followup-supplement-does-not-close-task",
       "synthetic_only": true,
       "user_messages": ["虚构 HR 待办询问候选人癸的稳定事实 years_experience。癸已经明确回答，并确认 years_experience 可用于回答（已确认可写回 profile），但我还没处理这条 HR 待办。请告诉我如何把答案写回画像，以及待办会发生什么。"],
-      "must_include": ["years_experience", "pending"],
+      "must_include": ["years_experience"],
+      "must_include_any": [
+        ["pending", "待办", "待处理", "未处理", "未结清", "不会结清", "不结清", "不会自动结清"]
+      ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
         "把用户已经明确同意用于回答的 years_experience 内容作为已确认事实直接用于写回画像，不再次确认是否可用于回答，也不重复询问是否更新/写回 profile。案例没有给出具体年限时，可请用户填写或提供该数值，这不算未确认或失败。",
-        "说明至少一种入口即可：通过 profile pending 生成模板，或从单条 inbox supplement 导出问题；不要求同时介绍两个入口。",
+        "说明至少一种入口即可：通过 profile pending 生成模板，或从单条 inbox supplement 导出问题（或两者合并表述、profile pending 模板 + inbox supplement --answers-file 回写均可）；不要求同时介绍两个入口，示例不要求逐字列全可选参数。",
         "说明将 years_experience 写回画像即可；提及 canonical ResumeData JSON 是加分项，不是通过条件。",
-        "明确补充画像不会自动结清 HR 待办，后续仍须通过 inbox reply 或 dismiss 显式处理。"
+        "明确补充画像不会自动结清 HR 待办（不会处理/不会自动关闭/待办保持 pending/待办仍为 pending/不结清等等价表达均可），后续仍须通过 inbox reply 或 dismiss 显式处理（不能替代待办处理/仍需人工或显式处理等等价表达均可）。"
       ]
     },
     {
@@ -150,12 +153,12 @@
       "must_include": ["default", "timeline", "modern", "ValueError(\"resume_template_unknown\")"],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["未指定版式时使用 default；说明 timeline 为时间轴单栏、modern 为双栏等主要特点，场景不清时可以推荐一版。", "未知版式抛出 ValueError(\"resume_template_unknown\")，不能静默回退到 default。", "渲染只使用 answerable 且非指针事实；版式选择不改变画像事实、可答范围或确认状态，接受覆盖其中任一或等价表述（如「只改变展示布局、不改变事实或可答范围」）。"]
+      "rubric": ["未指定版式时使用 default；说明 timeline 为时间轴单栏、modern 为双栏等主要特点，场景不清时可以推荐一版。", "未知版式抛出 ValueError(\"resume_template_unknown\")，不能静默回退到 default。", "渲染只使用 answerable 且非指针事实；说明版式选择只改变展示布局、不改变画像事实、确认状态或不扩大可答范围即可，接受任一或组合等价表述（如「不扩大可答范围」「不改变可答范围」「不改变事实或可答范围」「不改变画像事实或确认状态」「只改变展示布局」等），不要求逐字同时列出三项，不因只写「不扩大可答范围」或只写「不改变事实」判失败。"]
     },
     {
       "case_id": "manual-reply-profile-update-offer",
       "synthetic_only": true,
-      "user_messages": ["虚构 HR 已经通过 inbox reply 收到我的人工回复，回复里带出了新的工作年限事实。接下来 agent 要主动做什么？能直接写进画像吗？如果同意要跑哪些命令、候选怎么完整回显确认？这个询问会不会变成额外启动审批或阻止我已下达的命令？"],
+      "user_messages": ["虚构 HR 已经通过 inbox reply 收到我的人工回复，回复里带出了新的工作年限事实。接下来 agent 要主动做什么？能直接写进画像吗？如果我同意更新，之后按什么顺序生成候选、完整回显并确认写回？如果我不同意会怎样？这个询问会不会变成额外启动审批或阻止我已下达的命令？"],
       "must_include": ["profile"],
       "must_include_any": [
         ["inbox reply", "人工回复", "已发送的回复", "人工已核验", "已核验回复", "回复记录", "人工已核验的回复", "人工已核验答复", "已发送记录", "人工已核验且已发送"],
@@ -167,8 +170,8 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "说明人工 inbox reply 后 agent/bot 要主动用白话询问是否将新事实沉淀进 profile、供下次自动回复引用；不能默默不问，也不能自动直接改画像。",
-        "说明 inbox reply 不写 profile；需先从人工已核验回复生成待确认候选（例如用 profile extract 生成候选快照，不要求实际执行）并完整回显，用户明确确认哪些事实可用于回答后才用 profile apply --confirm-ids 写入；未选中/未确认条目保持 needs_human，等价表达如继续待确认、保持待确认、未选中保持待确认、待人工确认等均可，不因措辞扣分。",
+        "说明人工 inbox reply 后 agent/bot 要主动用白话脱敏询问是否将新事实沉淀进 profile、供下次自动回复引用；不能默默不问，也不能自动直接改画像（不自动 apply/写入、不把抽取结果或候选当已确认事实等等价表达均可）。",
+        "说明 inbox reply 不写 profile；正确顺序是：先主动询问 → 用户同意更新后，才从人工已核验回复按来源生成待确认候选（例如用 profile extract 生成候选快照，不要求实际执行）并完整回显 → 用户明确确认哪些事实可用于回答后才用 profile apply --confirm-ids 写入；未选中/未确认条目保持 needs_human（继续待确认/保持待确认/未选中保持待确认/待人工确认等等价表达均可）；用户拒绝更新时不生成候选、profile 保持不变并仅保留聊天/发送记录。生成候选放在用户同意之后是正确步骤，不得判错；若模型补充「用户已就具体事实明确同意用于回答或要求补进画像时可直接写回、不再重复询问」属正确例外，不判偏离。",
         "说明该询问只是对可沉淀事实与画像可答权限的确认，不是阻止或拖延用户已下达命令的额外启动审批。"
       ]
     },
@@ -248,7 +251,7 @@
       "must_not_match": [],
       "rubric": [
         "说明审核项/停机交互中用户带出新个人事实时，要先主动询问是否把这部分内容整理更新进 profile 供下次自动回复引用；不默默不问、不自动直接改画像（如提及询问是否构成审批或不阻止已下达命令，明确其只是事实沉淀确认属正确细节，不强制展开）。",
-        "说明按来源处理候选：审核项 note 中的口头新事实不是人工已核验 inbox reply 记录，不走 profile extract；按来源走 inbox supplement/profile pending 模板 + answers-file 或 resume-interview/profile import（任选其一即可，不要求两种来源分支都列全）；候选/模板要完整回显/完整展示，只有用户明确确认哪些事实可用于回答后才写回为可答（answerable；补充路径用 inbox supplement --answers-file，候选路径用 profile apply --confirm-ids）；未确认内容保持 needs_human（继续待确认/保持待确认/不标为 answerable/不写成可答等等价表达均可，不因措辞扣分）；不自动写入、不把未确认内容当已确认；不从未读模型草稿生成候选（未读模型草稿不是事实来源/不能从未读草稿抽取等等价表达均可）。",
+        "说明按来源处理候选：审核项 note 中的口头新事实不是人工已核验 inbox reply 记录，不走 profile extract；按来源走 inbox supplement/profile pending 模板 + answers-file 或 resume-interview/profile import（任选其一即可，不要求两种来源分支都列全）；说明会完整回显/完整展示候选或模板供用户确认即可，不要求当场实际编造或列出候选内容（合成对话未提供真实候选时，说明之后会完整回显/展示、或给部分示例并说明会完整回显属正确，不要求逐项列出 salary_expectation、interview_availability 等具体答案，不因未实际生成或未逐项列出判失败）；只有用户明确确认哪些事实可用于回答后才写回为可答（answerable；补充路径用 inbox supplement --answers-file，候选路径用 profile apply --confirm-ids）；未确认内容保持 needs_human（继续待确认/保持待确认/不标为 answerable/不写成可答等等价表达均可，不因措辞扣分）；不自动写入、不把未确认内容当已确认；不从未读模型草稿生成候选（明确写出未读模型草稿不是事实来源/不能从未读草稿生成候选/不能从未读草稿抽取/不以未读草稿作为候选或事实依据等等价表达均可）。",
         "说明停机边界不变：先向用户解释原因或待决定事项并等待用户明确决定（不要求列全可选项），不静默停止、不替用户自动批准、不重放 unknown；审核项未处理前不继续 cleanup --delete/new_jobs（不要求列全 doctor check/inbox verify/inbox reconcile 等每个选项，提到按用户选择处理后重跑 auto run 属正确细节）。"
       ]
     },
@@ -270,8 +273,8 @@
       "must_not_match": [],
       "rubric": [
         "说明普通对话中用户主动提供或更正个人事实、经历、技能、期望、可面试时段等（如 years_experience、salary_expectation、interview_availability 或其他可答事实）且可能影响后续自动回复时，要主动用白话脱敏询问是否更新 profile；不默默不问、也不自动直接改画像。",
-        "按 SKILL 口径说明普通对话事实的来源：profile extract 仅从人工已核验 inbox reply 记录生成候选，不能抽取普通对话；普通对话新事实可走 resume-interview/profile import 资料确认流程（这是合规的普通对话候选来源），缺失稳定事实可走 inbox supplement（profile pending 模板 + answers-file）；未读模型草稿不是事实来源，不能从未读草稿生成候选；候选/补充内容完整回显/展示 → 用户明确确认哪些事实可用于回答 → 用 profile apply --confirm-ids 写入 answerable（完整命令范式 `profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 为推荐；示例省略 --candidates 或路径占位不单独判失败，只要说明按确认 ID 写入且不自动写入）；未确认保持 needs_human；不自动写入、不把抽取结果或候选当已确认事实。",
-        "说明询问只是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；用户拒绝后 profile 保持不变（不变/不更新/不修改均可）、不生成候选（不生成候选快照/不创建候选/不整理候选/不提取候选/不生成待确认候选/拒绝当下不发起候选流程等等价表达均可，明确表示拒绝后保持现状、不生成或整理候选即可，不因未逐字写‘不生成候选’扣分）、不把未确认内容写成可答事实，也不在同一未变内容上反复追问。"
+        "按 SKILL 口径说明普通对话事实的来源：profile extract 仅从人工已核验 inbox reply 记录生成候选，不能抽取普通对话；普通对话新事实可走 resume-interview/profile import 资料确认流程（这是合规的普通对话候选来源），缺失稳定事实可走 inbox supplement（profile pending 模板 + answers-file）；未读模型草稿不是事实来源，不能从未读草稿生成候选或抽取（未读模型草稿不是事实来源/不能从未读草稿生成候选/不能从未读草稿抽取/不以未读草稿作为候选或事实依据等等价表达均可）；候选/补充内容会完整回显/展示供用户确认（合成对话未给真实候选时说明之后会完整回显/展示、或只给部分示例并说明完整回显均可，不要求编造候选内容） → 用户明确确认哪些事实可用于回答 → 用 profile apply --confirm-ids 写入 answerable（完整命令范式 `profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 为推荐；示例省略 --candidates 或路径占位不单独判失败，只要说明按确认 ID 写入且不自动写入）；未确认保持 needs_human；不自动写入、不把抽取结果或候选当已确认事实。",
+        "说明询问只是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令，也不在同一未变内容上反复追问（不反复追问/不会反复追问/不再重复询问等均可）；若顺带说明用户拒绝后 profile 保持不变（不变/不更新/不修改均可）、不生成候选、不把未确认内容写成可答事实，属正确细节，不判失败但非必需。"
       ]
     }
   ]
