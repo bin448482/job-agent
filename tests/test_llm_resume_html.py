@@ -382,6 +382,50 @@ class ResumeDataTests(unittest.TestCase):
         self.assertEqual(by_id["private_note"].model_dump(), profile.facts[2].model_dump())
         self.assertEqual(profile.model_dump(), before)
 
+    def test_apply_preserves_selected_existing_facts_without_refreshing_provenance(self):
+        """preserved_ids keeps existing facts untouched while default confirmation still downgrades."""
+
+        keep = _fact(
+            "keep", handling="answerable", source="human_confirmed",
+            verified_at="2026-12-01T09:00:00+08:00", source_revision=1,
+        )
+        change = _fact(
+            "change", handling="answerable", source="human_confirmed",
+            verified_at="2026-12-02T09:00:00+08:00", source_revision=1,
+        )
+        profile = _profile(keep, change)
+        old_data = resume_data_from_profile(profile)
+        new_data = ResumeData(schema_version=1, revision=1, entries=[
+            ResumeEntry(id="keep", section="other", topic=keep.topic, text=keep.text),
+            ResumeEntry(id="change", section="other", topic=change.topic, text="更新后合成文本"),
+        ])
+        default_updated = apply_resume_data(
+            profile, old_data, new_data, confirmed_ids={"change"},
+            verified_at="2026-12-24T10:00:00+08:00",
+        )
+        default_facts = {fact.id: fact for fact in default_updated.facts}
+        self.assertEqual(default_facts["keep"].handling, "needs_human")
+        self.assertEqual(default_facts["change"].handling, "answerable")
+
+        updated = apply_resume_data(
+            profile, old_data, new_data, confirmed_ids={"change"},
+            verified_at="2026-12-24T10:00:00+08:00", preserved_ids={"keep"},
+        )
+        facts = {fact.id: fact for fact in updated.facts}
+        self.assertEqual(facts["keep"].model_dump(), keep.model_dump())
+        self.assertEqual(facts["change"].handling, "answerable")
+        self.assertEqual(facts["change"].source, "human_confirmed")
+        self.assertEqual(facts["change"].verified_at, "2026-12-24T10:00:00+08:00")
+        self.assertEqual(facts["change"].text, "更新后合成文本")
+        self.assertEqual(updated.source.revision, 2)
+
+        retired_data = ResumeData(schema_version=1, revision=1, entries=[new_data.entries[1]])
+        with self.assertRaisesRegex(ValueError, "^resume_preserve_conflict$"):
+            apply_resume_data(
+                profile, old_data, retired_data, confirmed_ids={"change"},
+                verified_at="2026-12-24T10:00:00+08:00", preserved_ids={"keep"},
+            )
+
     def test_diff_reports_all_categories_in_input_order(self):
         """差异按稳定 ID 分类，类别内部顺序沿用对应快照。"""
 

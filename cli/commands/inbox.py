@@ -92,7 +92,7 @@ def _supplement_questions(connection: sqlite3.Connection, item_id: str | None, p
 
 
 def _supplement(args: Any) -> int:
-    """只读导出 Inbox 补充问题，或将用户确认答案同步到本机画像。"""
+    """只读导出 Inbox 补充问题，或仅将本次答案项同步到本机画像并保留其他既有事实。"""
 
     subcommand = "supplement"
     if getattr(args, "resume_json", None) and not getattr(args, "answers_file", None):
@@ -183,8 +183,13 @@ def _supplement(args: Any) -> int:
             if confirmed:
                 confirmed_ids.add(fact_id)
         new_data = ResumeData(schema_version=1, revision=old_data.revision, entries=list(entries.values()))
+        # 旧快照中的既有可答项未在本次 answers 中修改时，保留其原 handling/source/verified_at。
+        preserved_ids = {entry.id for entry in old_data.entries} - set(answer_ids)
         verified_at = now_local_iso()
-        updated = apply_resume_data(profile, old_data, new_data, confirmed_ids=confirmed_ids, verified_at=verified_at)
+        updated = apply_resume_data(
+            profile, old_data, new_data, confirmed_ids=confirmed_ids,
+            verified_at=verified_at, preserved_ids=preserved_ids,
+        )
         canonical = resume_data_from_profile(updated).model_dump_json(indent=2, exclude_none=False) + "\n"
         resume_path = Path(getattr(args, "resume_json", None) or (
             Path.cwd() / "data" / "resume" / f"{profile_path.stem.removesuffix('.local')}-resume.json"

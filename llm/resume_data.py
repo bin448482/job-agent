@@ -195,8 +195,9 @@ def apply_resume_data(
     *,
     confirmed_ids: set[str] | frozenset[str],
     verified_at: str | None = None,
+    preserved_ids: set[str] | frozenset[str] = frozenset(),
 ) -> Profile:
-    """按旧、新快照更新画像；只退役旧快照中明确移除的条目 ID。"""
+    """按旧、新快照更新画像；只退役旧快照中明确移除的条目 ID，并原样保留指定既有事实。"""
 
     revision = profile.source.revision + 1
     converted = facts_from_resume_data(
@@ -208,6 +209,8 @@ def apply_resume_data(
     old_ids = {entry.id for entry in old_data.entries}
     new_ids = {entry.id for entry in new_data.entries}
     retired_ids = old_ids - new_ids
+    if preserved_ids & retired_ids:
+        raise ValueError("resume_preserve_conflict")
     replacements = {fact.id: fact for fact in converted}
     result: list[ProfileFact] = []
     emitted: set[str] = set()
@@ -217,7 +220,7 @@ def apply_resume_data(
                 "handling": "internal_only", "source_revision": revision,
             }))
             emitted.add(fact.id)
-        elif fact.id in replacements:
+        elif fact.id in replacements and fact.id not in preserved_ids:
             result.append(replacements[fact.id])
             emitted.add(fact.id)
         else:
