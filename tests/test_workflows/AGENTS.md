@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-24 Inbox 顶部动作产物识别回归（离线合成）：扩展 `test_inbox_reply_flow.py` 覆盖已记录 auto holding + performed resume/wechat/phone 顶部产物手动回复发送收尾、外部未记录文本仍 answered_external/superseded（锚点后/锚点前超额）、仅顶部动作无 holding 的同钟点同文与卡片产物、异钟点外部拒绝、同文产物不干扰发送后新出站，以及旧待办 superseded 无 pending 仍可发送；扩展 `test_workflows.py` 的 `InboxVerifyTailProofTests` 覆盖顶部动作上下文归属、外部文本、旧动作与钟点冲突。仅临时 SQLite/合成消息/替身，未实机复验。
+
 2026-12-24 未读覆盖未证明与 operation 终态回归（离线合成）：`test_workflows.py` 的 `UnknownActionReconcileAndOperationFinalizeTests` 新增 1 方法并扩展 1 方法，验证 `partial/list_coverage_unproven` 收尾写入准确 `ended_at`/`final_status`/`final_reason`、结果 payload 暴露脱敏 `coverage_unproven`/`observed_viewports`、复用 paused operation 后再次收尾更新终态（从旧 paused 更新为 partial），并验证 unknown discovery 保留时终态为 `partial/unread_items_pending` 且 `ended_at` 非空。仅内存 SQLite/合成运行时，未实机。
 
 2026-12-23 Inbox 已知出站误判回归（离线合成）：扩展 `test_inbox_reply_flow.py`（9→12 方法），新增自动回复不透明 `new_outbound_verified` 出站记录后手动回复仍真实 verify 并发送收尾、旧待办 superseded 且无 pending 时仍发送并留 performed 审计、真正未记录外部人工出站仍 `answered_external` 且零发送，以及 `_verified_outbound` 跳过库内不透明键同文旧出站只接受唯一新增同文；扩展 `test_workflows.py` 的 `InboxVerifyTailProofTests`（8→11 方法）覆盖不透明键已知出站、已记录历史旁的新增外部出站、超出已记录出现次数的同文出站仍判外部。仅临时 SQLite/合成消息/替身，未实机。

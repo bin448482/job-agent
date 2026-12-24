@@ -770,6 +770,82 @@ def recorded_outbound_messages(
     ]
 
 
+def recorded_top_action_context(
+    conn: sqlite3.Connection, conversation_key: str,
+) -> dict[str, Any]:
+    """读取同会话顶部入口图动作最新状态及同 operation 已核验回复出站键。
+
+    只返回稳定动作类型、状态、时间、operation 键与出站消息键，不返回聊天正文
+    或证据内容；坏 JSON、缺动作类型或未知状态的行跳过，不猜测结果。
+    """
+
+    if not isinstance(conversation_key, str) or not conversation_key.strip():
+        raise InboxQueryError("inbox_conversation_key_invalid")
+    try:
+        rows = conn.execute(
+            """SELECT operation_id, decision_value, action_result, action_at
+               FROM workflow_decisions
+               WHERE workflow_id = ? AND decision_type = 'graph_action'
+                 AND subject_type = 'conversation' AND subject_key = ?
+               ORDER BY id DESC""",
+            (_INBOX_DECISION_WORKFLOW, conversation_key),
+        ).fetchall()
+        latest: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            value = _inbox_decode(row["decision_value"])
+            action_type = value.get("action_type")
+            if not isinstance(action_type, str) or not action_type or action_type in latest:
+                continue
+            state = (
+                row["action_result"] if row["action_result"] in {
+                    "performed", "unknown", "not_performed",
+                } else value.get("state")
+            )
+            if state not in {"performed", "unknown", "not_performed", "reserved"}:
+                state = "unknown"
+            latest[action_type] = {
+                "action_type": action_type,
+                "state": state,
+                "operation_id": row["operation_id"] if isinstance(row["operation_id"], str) else None,
+                "action_at": row["action_at"] if isinstance(row["action_at"], str) else None,
+            }
+        operations = sorted({
+            item["operation_id"] for item in latest.values()
+            if item["state"] == "performed" and item["operation_id"]
+        })
+        reply_keys: set[str] = set()
+        if operations:
+            placeholders = ",".join("?" for _ in operations)
+            replies = conn.execute(
+                f"""SELECT decision_value FROM workflow_decisions
+                    WHERE operation_id IN ({placeholders})
+                      AND decision_type IN ('hr_reply', 'hr_followup_reply')
+                      AND subject_type = 'message' AND action_result = 'performed'""",
+                tuple(operations),
+            ).fetchall()
+            for reply in replies:
+                key = _inbox_decode(reply["decision_value"]).get("outbound_message_key")
+                if isinstance(key, str) and key.strip():
+                    reply_keys.add(key)
+        inbound = conn.execute(
+            """SELECT MAX(observed_at) AS latest_inbound_at FROM hr_messages
+               WHERE conversation_key = ? AND direction = 'inbound'""",
+            (conversation_key,),
+        ).fetchone()
+        latest_inbound = inbound["latest_inbound_at"] if inbound is not None else None
+        return {
+            "actions": list(latest.values()),
+            "reply_outbound_keys": sorted(reply_keys),
+            "latest_inbound_at": (
+                latest_inbound if isinstance(latest_inbound, str) and latest_inbound else None
+            ),
+        }
+    except InboxQueryError:
+        raise
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
+
+
 def pending_followup_target(
     conn: sqlite3.Connection, followup_id: int,
 ) -> dict[str, Any] | None:
@@ -882,6 +958,7 @@ def cleanup_pending_followup_for_ref(conn: sqlite3.Connection, ref: Any) -> str 
 __all__ = [
     "has_unresolved_inbox_send",
     "recorded_outbound_messages",
+    "recorded_top_action_context",
     "boss_conversation_key",
     "cleanup_pending_followup_for_ref",
     "SCHEMA_PATH",
