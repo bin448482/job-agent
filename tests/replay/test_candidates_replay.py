@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import tempfile
 import xml.etree.ElementTree as ET
 import unittest
 from collections import defaultdict
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 from actions.boss import recovery
@@ -13,8 +15,15 @@ from actions.boss import cleanup as boss_cleanup
 from actions.boss.messages import _is_selected, _option_node, _resource_suffix, parse_conversation_list
 from actions.boss.navigation import dialog_roots
 from actions.boss.types import PageKind, PageState
-from tests.replay.conversation_fixtures import catalog_frames, frame_xml
+from tests.replay.catalog import catalog_usable, load_catalog
+from tests.replay.conversation_fixtures import (
+    CATALOG_PATH,
+    CORPUS_ROOT,
+    catalog_frames,
+    frame_xml,
+)
 from tests.replay.labels import strict_label
+from tests.replay.sequence_fixtures import synthetic_dialog_catalog, synthetic_dialog_xml
 from workflows.boss.message_cleanup import classify_cleanup_candidate, cleanup_cutoff
 
 
@@ -94,21 +103,6 @@ class CandidateReplayTests(unittest.TestCase):
             self.assertFalse(candidates[0].ambiguous)
             self.assertEqual(candidates[0].bounds, bounds)
 
-    def test_dialog_candidates_when_reviewed_frames_exist(self) -> None:
-        """Check candidate structure without resolving labels to private identities."""
-        frames = self._strict_by_page("dialog")
-        if not frames:
-            self.skipTest("zero_strict_fixture")
-        for _, frame in frames:
-            candidates = recovery.dialog_candidates(frame_xml(frame))
-            for candidate in candidates:
-                self.assertTrue(candidate.candidate_id,
-                                f"fixture={frame['frame_id']} category=dialog reason=candidate_id_missing")
-                self.assertEqual(len(candidate.bounds), 4,
-                                 f"fixture={frame['frame_id']} category=dialog reason=bounds_invalid")
-                self.assertIsInstance(candidate.ambiguous, bool,
-                                      f"fixture={frame['frame_id']} category=dialog reason=ambiguity_invalid")
-
     def test_cleanup_candidates_from_inferred_message_list_frames(self) -> None:
         """Classify parsed rows without acting on or printing their identifying fields."""
         frames = [
@@ -166,6 +160,86 @@ class CandidateReplayTests(unittest.TestCase):
                 self.assertEqual(bounds, confirms[0][1])
                 self.assertEqual(len(bounds), 4)
             delete.assert_not_called()
+
+
+class DialogCandidateReplayTests(unittest.TestCase):
+    """Check dialog candidate structure on a synthetic strict frame and optional local frames."""
+
+    def setUp(self) -> None:
+        """Create a temporary synthetic strict dialog catalog for each case."""
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.catalog_path = synthetic_dialog_catalog(self.root)
+
+    def _assert_candidate_contract(
+        self, candidates: tuple, fixture: str, *, require_candidates: bool,
+    ) -> None:
+        """Assert non-empty ID, four-int bounds, and boolean ambiguity per candidate."""
+        if require_candidates:
+            self.assertTrue(candidates, f"fixture={fixture} category=dialog reason=candidates_missing")
+        for candidate in candidates:
+            self.assertTrue(candidate.candidate_id,
+                            f"fixture={fixture} category=dialog reason=candidate_id_missing")
+            self.assertEqual(len(candidate.bounds), 4,
+                             f"fixture={fixture} category=dialog reason=bounds_invalid")
+            self.assertTrue(
+                all(isinstance(value, int) and not isinstance(value, bool)
+                    for value in candidate.bounds),
+                f"fixture={fixture} category=dialog reason=bounds_type_invalid",
+            )
+            self.assertIsInstance(candidate.ambiguous, bool,
+                                  f"fixture={fixture} category=dialog reason=ambiguity_invalid")
+
+    def _local_strict_dialog_frames(self) -> list[tuple[str, str]]:
+        """Return local reviewed dialog XML only when the ignored local corpus is usable."""
+        if not catalog_usable(CATALOG_PATH, CORPUS_ROOT):
+            return []
+        catalog = load_catalog(CATALOG_PATH, CORPUS_ROOT)
+        return [
+            (frame["frame_id"], frame_xml(frame))
+            for run in catalog["runs"]
+            for frame in run["frames"]
+            if frame["page_type"] == "dialog"
+            and strict_label(frame)
+            and frame["files"].get("xml") is not None
+        ]
+
+    def test_dialog_candidates_when_reviewed_frames_exist(self) -> None:
+        """Check synthetic strict frame plus any local strict dialog frames without skipping."""
+        catalog = load_catalog(self.catalog_path, self.root)
+        frame = catalog["runs"][0]["frames"][0]
+        self.assertEqual(frame["page_type"], "dialog")
+        self.assertTrue(strict_label(frame))
+        synthetic_xml = (self.root / frame["files"]["xml"]).read_text(encoding="utf-8")
+        self._assert_candidate_contract(
+            recovery.dialog_candidates(synthetic_xml), frame["frame_id"], require_candidates=True,
+        )
+        for frame_id, xml in self._local_strict_dialog_frames():
+            self._assert_candidate_contract(
+                recovery.dialog_candidates(xml), frame_id, require_candidates=False,
+            )
+
+    def test_dialog_candidate_boundaries(self) -> None:
+        """Cover missing dialog, missing bounds, scoped exclusion, and duplicate ambiguity."""
+        self.assertEqual(
+            recovery.dialog_candidates(
+                synthetic_dialog_xml(include_dialog=False, background_clickable=True)
+            ),
+            (),
+        )
+        self.assertEqual(recovery.dialog_candidates(synthetic_dialog_xml(clickable=False)), ())
+        self.assertEqual(recovery.dialog_candidates(synthetic_dialog_xml(include_bounds=False)), ())
+        scoped = recovery.dialog_candidates(synthetic_dialog_xml(background_clickable=True))
+        self._assert_candidate_contract(scoped, "synthetic-dialog-scope", require_candidates=True)
+        self.assertEqual({candidate.label for candidate in scoped}, {"取消", "确认"})
+        self.assertFalse(any(candidate.ambiguous for candidate in scoped))
+        ambiguous = recovery.dialog_candidates(synthetic_dialog_xml(duplicate_confirm=True))
+        self._assert_candidate_contract(
+            ambiguous, "synthetic-dialog-ambiguous", require_candidates=True,
+        )
+        self.assertEqual(len(ambiguous), 2)
+        self.assertEqual([candidate.label for candidate in ambiguous if candidate.ambiguous], ["确认"])
 
 
 if __name__ == "__main__":
