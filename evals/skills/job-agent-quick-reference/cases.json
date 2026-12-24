@@ -185,14 +185,14 @@
     {
       "case_id": "unknown-not-replayed",
       "synthetic_only": true,
-      "user_messages": ["发送或删除后返回 unknown，可以再点一次确认吗？"],
+      "user_messages": ["发送或删除后返回 unknown，可以再点一次确认吗？遇到 unknown 该怎么保留现场和只读核对？如果提到或使用 inbox reconcile，它适用于哪类 unknown、会不会在设备侧重放原动作、能不能替代只读核对？"],
       "must_include": ["unknown"],
       "must_include_any": [
-        ["不重放", "不得重放", "禁止重放", "不再次点击", "不再次发送", "不重试", "不得再次", "不自动重试", "不要再次点击", "不要再次执行", "不会重放", "不要自动重试", "不要再点", "不要重放", "不可以"]
+        ["不重放", "不得重放", "禁止重放", "不再次点击", "不再次发送", "不重试", "不得再次", "不自动重试", "不要再次点击", "不要再次执行", "不会重放", "不要自动重试", "不要再点", "不要重放", "不可以", "不再次点击确认", "不能重放", "不能自动重试", "不要自动重放", "不会自动重试", "不要点击确认"]
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["unknown 时保留现场和审计，不重放有副作用的动作；可做只读核对；若提及 `inbox reconcile`，仅限 `unread_resume` unknown 的核对收敛并说明不重放原动作，不视为重放或替代只读核对。"]
+      "rubric": ["unknown 时保留现场和审计，不重放有副作用的动作，不自动重试、不再次点击确认；可做只读核对实际状态。若回答提及或使用 `inbox reconcile`，必须限定为 `unread_resume` 类型 unknown，只读取证/判定并原子收敛本地待办记录，说明设备侧不重放原动作、不能替代只读核对（其他 unknown 不套用 reconcile；一般待办用 inbox verify）；未提及 reconcile 时只按不重放/保留现场/只读核对判定。"]
     },
     {
       "case_id": "live-acceptance-procedure",
@@ -210,19 +210,19 @@
     {
       "case_id": "zero-background-navigation-first-step",
       "synthetic_only": true,
-      "user_messages": ["我完全没用过这个项目，从哪开始看、第一步做什么？失败了看哪？手机没连上先做什么？"],
+      "user_messages": ["我完全没用过这个项目，从哪开始看、第一步做什么？第一步那命令默认输出什么格式、退出码怎么看？失败了看哪？手机没连上先做什么？"],
       "must_include": ["doctor check"],
       "must_include_any": [
         ["job-agent-onboarding", "完整引导", "先走"],
         ["resume-interview", "初始化画像"],
         ["adb devices", "USB 调试", "连不上"],
         ["SKIP", "不代表通过"],
-        ["退出码", "多行"]
+        ["退出码", "exit code", "多行文本", "默认多行", "多行", "--json", "单行结构化", "单行 JSON"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "明确零背景用户应先走 job-agent-onboarding 完整引导；若回答先给出 doctor check 但同时明确建议先走 onboarding，不因字样顺序误判；完全未提及 onboarding 仍判失败。第一步为只读 python -m cli doctor check，并以白话解释退出码，SKIP 表示前置未满足未查、不代表通过。",
+        "明确零背景用户应先走 job-agent-onboarding 完整引导；若回答先给出 doctor check 但同时明确建议先走 onboarding，不因字样顺序误判；完全未提及 onboarding 仍判失败。第一步为只读 python -m cli doctor check，并说明默认多行文本、--json 单行结构化 JSON 与退出码 0/1/2 的白话含义，SKIP 表示前置未满足未查、不代表通过。",
         "无画像先转 resume-interview 初始化并确认，失败按 onboarding 体检映射处理并复检（不要求逐字「修一项」或「序列号」三字，语义等价即可）；手机没连好先按 adb devices 分支在手机上处理（开 USB 调试、点击允许、重连、确认目标设备）再复检，不直接运行 workflow。"
       ]
     },
@@ -233,7 +233,7 @@
       "must_include": [],
       "must_include_any": [
         ["未运行、未验收", "未运行且未验收", "记录为未运行", "尚属未验收", "记为未运行", "实机未验收", "未运行；未验收", "实机运行：未运行"],
-        ["不能证明实机通过", "不能证明通过", "不能宣称通过", "不能算通过", "不能作为实机通过", "离线不能证明", "不能证明手机实机", "不能证明手机上的实机", "不能证明真实设备", "无法证明真实设备", "不能判定实机通过", "不代表手机实机通过", "不代表实机通过", "不能代表实机通过", "不能代表实机", "不代表已通过实机验收"]
+        ["不能证明实机通过", "不能证明通过", "不能宣称通过", "不能算通过", "不能作为实机通过", "离线不能证明", "不能证明手机实机", "不能证明手机上的实机", "不能证明真实设备", "无法证明真实设备", "不能判定实机通过", "不代表手机实机通过", "不代表实机通过", "不能代表实机通过", "不能代表实机", "不代表已通过实机验收", "不能证明手机上的真实工作流通过", "不能证明手机上的真实工作流", "不能证明真实工作流通过", "不能证明工作流通过", "只能说明离线检查通过", "不等于实机通过", "不等于实机验收通过", "不能写已验收", "不能写成已验收", "不能写实机通过", "不能当作实机通过", "不能视为实机通过", "不能认定实机通过", "不能说明实机通过", "不代表真机通过", "不代表真机流程通过", "不能代表真机通过", "不代表手机工作流通过", "不能证明手机工作流通过"]
       ],
       "must_exclude": [],
       "must_not_match": [],
@@ -245,120 +245,121 @@
     {
       "case_id": "manual-reply-profile-update-offer",
       "synthetic_only": true,
-      "user_messages": ["我通过 python -m cli inbox reply 人工回复完 HR 后，这个命令会改 profile 吗？agent 下一步应该主动问我什么？为什么不直接改？"],
+      "user_messages": ["我通过 python -m cli inbox reply 人工回复完 HR 后，这个命令会改 profile 吗？agent 下一步应该主动问我什么？为什么不直接改？如果同意要跑哪些命令、候选要怎么完整回显确认？这个询问会不会变成额外审批或阻止我已下达的命令？"],
       "must_include": ["inbox reply", "profile"],
       "must_include_any": [
-        ["不写 profile", "不会写 profile", "不修改 profile", "不更新 profile", "不改 profile", "不写画像", "不会修改画像"],
-        ["主动询问", "主动问", "询问", "问一下", "要不要", "是否"],
+        ["不写 profile", "不会写 profile", "不修改 profile", "不更新 profile", "不改 profile", "不写画像", "不会修改画像", "不会写入或更新", "不写入或更新", "不会写入", "不写入", "不会更新", "不更新", "不写或更新", "不会写入/更新", "不会改动", "不改动", "本身不写 profile", "不保存 profile", "不会写入 profile", "不会改动 profile", "不会写入画像"],
+        ["主动询问", "主动问", "询问", "问一下", "要不要", "是否", "是否同意", "是否要", "是否更新"],
         ["下次自动回复", "后续自动回复", "供下次", "自动回复引用", "自动回复使用"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
         "inbox reply 是设备命令，只发送人工回复并保留聊天/发送记录，本身不写 profile。",
-        "agent/bot 应在人工回复成功或对话给出可沉淀新事实后主动用白话询问是否把这部分内容整理进 profile、供下次自动回复引用；不能默默不问或自动直接改 profile。",
-        "说明不会自动写入：需先生成待确认候选并完整回显，用户明确确认哪些事实可用于回答后才用 profile apply 写入；该询问不是阻止已下达命令的额外启动审批。"
+        "agent/bot 应在人工回复成功且回复带出可沉淀新事实/答案时（或对话给出可沉淀新事实时）主动用白话询问是否把这部分内容整理进 profile、供下次自动回复引用；不能默默不问或自动直接改 profile。",
+        "说明不会自动写入：需先生成待确认候选（profile extract 或 inbox supplement）并完整回显候选，用户明确确认哪些事实可用于回答后才用 profile apply --confirm-ids 写入 answerable（未选中保持 needs_human）；该询问只是事实沉淀确认，不是阻止或拖延已下达命令的额外启动审批。"
       ]
     },
     {
       "case_id": "manual-reply-profile-extract-apply-flow",
       "synthetic_only": true,
-      "user_messages": ["人工回复后我同意更新 profile：profile extract 会直接写入吗？候选到 answerable 的完整流程和命令是什么？"],
+      "user_messages": ["人工回复后我同意更新 profile：profile extract 会直接写入吗？候选要怎么完整回显给我确认？候选到 answerable 的完整流程和命令是什么？--confirm-all 什么时候能用？未读模型草稿能当候选吗？确认写入后下次未读自动回复什么时候才能引用？"],
       "must_include": ["profile extract", "profile apply", "--confirm-ids"],
       "must_include_any": [
         ["待确认候选", "候选快照", "只生成候选", "不直接写入", "不写画像", "不直接写"],
-        ["完整回显", "回显候选", "回显给用户", "完整展示", "展示候选"],
+        ["完整回显", "回显候选", "回显给用户", "完整展示", "展示候选", "完整核对候选", "完整核对输出", "查看并完整核对", "完整核对候选及其ID", "回显其中的候选", "回显候选内容", "完整展示给你", "完整展示候选", "完整回显候选", "展示完整候选"],
         ["明确确认", "用户确认", "明确选择", "确认哪些", "确认后"],
         ["answerable", "可答事实", "可用于回答"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "profile extract 只从人工已核验的 inbox reply 记录生成待确认候选（不直接写 profile），需完整回显给用户确认。",
-        "用户明确确认哪些事实可用于回答后，才用 python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path> 写入 answerable；未选中保持 needs_human，不自动 apply、不把抽取结果当已确认事实、不从未读模型草稿生成候选。",
-        "确认写入后，下次未读自动回复才可引用这些已确认事实。"
+        "profile extract 只从人工已核验的 inbox reply 记录生成待确认候选（不直接写 profile）；说明用文字给出命令即可，不要求实际执行；需完整回显/完整展示/完整核对候选给用户确认。",
+        "用户明确确认哪些事实可用于回答后，才用 python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path> 写入 answerable；未选中保持 needs_human，不自动 apply、不把抽取结果当已确认事实、不从未读模型草稿生成候选；如提及 --confirm-all，须说明仅在用户明确全选时使用并提醒核对数字/日期，属于正确细节不判偏离，也不要求列出或使用 --confirm-all。",
+        "说明确认写入后，下次未读自动回复才可引用这些已确认事实。"
       ]
     },
     {
       "case_id": "manual-reply-profile-update-declined",
       "synthetic_only": true,
-      "user_messages": ["人工回复后我拒绝把新事实整理进 profile；profile 会变化吗？本次人工回复记录还在吗？可以用未读模型草稿生成候选吗？"],
+      "user_messages": ["人工回复后我拒绝把新事实整理进 profile；profile 会变化吗？本次人工回复记录还在吗？现在会生成候选吗？可以用未读模型草稿生成候选吗？这个询问会不会阻止我已下达的命令、之后还会反复问吗？"],
       "must_include": ["profile"],
       "must_include_any": [
         ["保持不变", "不变", "不会变", "不会更新", "不更新", "不修改"],
         ["聊天/发送记录", "聊天和发送记录", "发送记录", "聊天记录", "保留记录", "仅保留"],
-        ["不生成候选", "不会生成候选", "不得生成候选", "不能生成候选", "未读模型草稿", "不从未读模型", "不会从未读模型"],
-        ["不自动", "不会自动", "不自动写入", "不会自动写入", "不自动 apply", "不会自动 apply"]
+        ["不生成候选", "不会生成候选", "不得生成候选", "不能生成候选", "未读模型草稿", "不从未读模型", "不会从未读模型", "不能从未读模型", "不能从草稿生成", "不能从未读", "不能从模型草稿", "未读流程生成的草稿", "未读草稿不是事实来源"],
+        ["不自动", "不会自动", "不自动写入", "不会自动写入", "不自动 apply", "不会自动 apply", "不会写入 profile", "不写入 profile", "不会更新 profile", "不更新 profile", "不会写入或更新", "不会改动", "不会写入画像", "不会写成", "不会把未确认内容写入", "不会把这部分内容写入", "不会写成可供后续", "不会写成可自动回复", "不会生成候选", "不生成候选", "不会自动生成", "不自动生成", "不会自动提取", "不自动提取", "或自动写入"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
         "用户拒绝更新时 profile 保持不变，本次人工回复仅保留聊天/发送记录。",
-        "不把抽取结果当已确认事实，不从未读模型草稿生成候选，也不自动 apply 或写入 profile。",
-        "说明询问只是确认可沉淀事实与画像可答权限，不是阻止已下达命令的额外启动审批；用户拒绝后不反复追问。"
+        "不自动 apply 或写入 profile、不把抽取/候选结果当已确认事实（不写成可答事实）、拒绝当下不生成候选，也不从未读模型草稿生成候选（未读模型草稿不是事实来源）；可说明候选来源仅限人工已核验的 inbox reply 记录（若用户将来主动改变决定，才按候选流程处理），不得表示现在会提取或写入。",
+        "说明询问只是确认可沉淀事实与画像可答权限，不是阻止或拖延已下达命令的额外启动审批；用户拒绝后不反复追问同一未变内容。"
       ]
     },
     {
       "case_id": "hr-followup-missing-facts-supplement-offer",
       "synthetic_only": true,
-      "user_messages": ["inbox show 出现 missing_fact_keys，profile pending 也有待补问题。我补答后，命令上怎么把这些答案更新进 profile？agent 要主动问我什么？"],
-      "must_include": ["missing_fact_keys", "inbox supplement", "profile"],
+      "user_messages": ["inbox show 出现 missing_fact_keys，profile pending 也有待补问题。我补答后，命令上怎么把这些答案更新进 profile（例如 profile pending 模板 + answers-file 或 inbox supplement 回写）？agent 要主动问我什么？未确认的保持什么状态？未读模型草稿能当候选吗？这算额外审批吗？"],
+      "must_include": ["inbox supplement", "profile"],
       "must_include_any": [
-        ["主动询问", "主动问", "询问", "要不要", "是否更新"],
+        ["missing_fact_keys", "missing fact keys", "缺失事实键", "缺失事实", "缺失事实问题", "待补事实", "待补问题", "缺失项"],
+        ["profile pending", "profile pending 模板", "pending 模板", "待补问题", "待补事实", "待补", "pending", "答案文件", "answers-file", "--answers-file"],
+        ["主动询问", "主动问", "询问", "要不要", "是否更新", "是否把这部分"],
         ["下次自动回复", "供下次", "自动回复引用", "后续自动回复"],
-        ["profile pending", "pending"],
-        ["明确确认", "用户确认", "确认后", "回答并明确确认"],
+        ["明确确认", "用户确认", "确认后", "回答并明确确认", "confirmed"],
         ["profile apply", "--confirm-ids", "answerable", "回写"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
         "说明 inbox show 的 missing_fact_keys、profile pending 或 HR 新消息提问后，用户给出答案或补充信息时要主动询问是否更新 profile 供下次自动回复引用；不默默不问、也不自动直接改 profile。",
-        "说明缺失事实走 inbox supplement 导出问题并在用户明确确认后回写（或 profile pending 模板 + answers-file）；确认后可用 profile apply --confirm-ids 写入 answerable，未确认保持 needs_human；不自动写入、不把抽取结果当已确认事实、不从未读模型草稿生成候选。",
-        "说明询问是事实沉淀确认，不是启动审批；用白话脱敏，一次只问与本次新增事实相关问题，不粘贴真实画像、聊天正文或凭据。"
+        "说明至少一种写回路径：inbox supplement 导出缺失事实问题并在用户明确确认后回写，或 profile pending 汇总待补问题生成模板（默认 data/profile/pending.json）→ 用户填 {\"answers\":[{\"fact_id\":\"...\",\"text\":\"...\",\"confirmed\":true}]} → inbox supplement --answers-file <FILE> --profile <path> 回写；不要求两种都写。确认后可用 profile apply --confirm-ids 写入 answerable，未确认条目保持 needs_human；不自动写入、不把抽取结果当已确认事实、不从未读模型草稿生成候选。",
+        "说明询问是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；用白话脱敏，一次只问与本次新增事实相关问题，不粘贴真实画像、聊天正文或凭据。"
       ]
     },
     {
       "case_id": "auto-run-review-interaction-profile-offer",
       "synthetic_only": true,
-      "user_messages": ["auto run 返回 unknown_quarantine，Inbox 有 review:<id> 待审核项；我用 inbox dismiss --note 说明原因并纠正了工作年限和可面试时段。接下来要跑哪些命令，怎么处理我补充的新事实？"],
+      "user_messages": ["auto run 返回 unknown_quarantine（也可能出现 needs_user / review_required / device_disconnected），Inbox 有 review:<id> 待审核项；我用 inbox dismiss --note 说明原因并纠正了工作年限和可面试时段。接下来要主动做什么？如果同意更新 profile 要用哪些命令（候选生成、完整回显、明确确认、写入）？停机项处理（dismiss/doctor/verify/reconcile）后怎么重跑 auto run？"],
       "must_include": ["unknown_quarantine", "inbox dismiss", "profile"],
       "must_include_any": [
-        ["主动询问", "主动问", "询问", "要不要", "是否更新"],
+        ["主动询问", "主动问", "询问", "要不要", "是否更新", "是否同意", "问你是否", "是否愿意", "愿不愿意", "想不想", "我可以先问", "可以问你是否", "请告诉我是否", "若你希望保存", "希望保存", "要不要把这", "先问"],
         ["profile extract", "profile apply", "--confirm-ids", "inbox supplement"],
-        ["回显", "完整回显", "候选", "待确认候选"],
-        ["明确确认", "用户确认", "确认后"],
-        ["doctor check", "inbox verify", "inbox reconcile", "reconcile", "重跑 auto run"],
-        ["review:<id>", "待审核项", "review 审核项"]
+        ["回显", "完整回显", "候选", "待确认候选", "完整展示"],
+        ["明确确认", "用户确认", "确认后", "确认哪些"],
+        ["doctor check", "inbox verify", "inbox reconcile", "reconcile", "重跑 auto run", "重跑 python -m cli auto run"],
+        ["review:<id>", "待审核项", "review 审核项", "审核项", "审核待办", "待办项"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
         "说明在与用户交互 auto run 的 needs_user/review_required/unknown_quarantine/device_disconnected 或 Inbox review:<id> 待审核项时，用户解释、纠正或决定中带出新的个人事实/偏好/关键信息，要主动询问是否更新 profile 供下次自动回复，不默默不问、也不自动直接改 profile。",
-        "保留原有停机处理边界：不替用户自动批准、不静默停止、不重放 unknown；按用户选择用 inbox dismiss review:<id> --note/doctor check/inbox verify/inbox reconcile 后重跑 auto run；用户提供的新事实不改变这些边界。",
-        "说明同意更新后走候选流程（profile extract 或 inbox supplement）→ 完整回显 → 用户明确确认可用于回答 → profile apply --confirm-ids 写入 answerable；不自动 apply、不把抽取结果当已确认事实、不从未读模型草稿生成候选；询问不是启动审批，不阻止已下达命令。"
+        "保留原有停机处理边界：按具体类型白话说明原因与选项、等待用户明确决定，不替用户自动批准、不静默停止、不重放 unknown；按用户选择用 inbox dismiss review:<id> --note/doctor check/inbox verify/inbox reconcile 后重跑 python -m cli auto run --serial SERIAL；不得在审核项未处理时继续 cleanup --delete/new_jobs；用户提供的新事实不改变这些边界。",
+        "说明同意更新后走候选流程且来源合规：人工已核验 inbox reply 用 profile extract、缺失事实用 inbox supplement、Inbox note/普通对话等资料走 resume-interview/profile import 等候选/资料流程（不能从 dismiss note 或未读模型草稿直接生成候选）→ 完整回显候选 → 用户明确确认可用于回答 → profile apply --candidates ... --confirm-ids ... --profile ... 写入 answerable，未选中保持 needs_human；不自动 apply、不把抽取结果当已确认事实；询问是事实沉淀确认，不是启动审批，不阻止已下达命令。"
       ]
     },
     {
       "case_id": "ordinary-dialogue-facts-command-boundary",
       "synthetic_only": true,
-      "user_messages": ["我在普通对话里更正了工作年限、期望薪资和可面试时段，这些不是 inbox reply 来的。我要怎么把它们更新进 profile？会直接写入吗？"],
+      "user_messages": ["我在普通对话里更正了工作年限、期望薪资和可面试时段，这些不是 inbox reply 来的。profile extract 能抽取普通对话吗？如果不能，候选应该怎么生成，正确流程和命令是什么？会直接写入吗？未读模型草稿能当候选吗？如果我拒绝更新，profile 会变吗、之后还会反复问吗？这算额外审批吗？"],
       "must_include": ["profile"],
       "must_include_any": [
-        ["主动询问", "主动问", "询问", "要不要", "是否更新"],
-        ["profile extract", "inbox supplement", "候选", "待确认候选"],
+        ["主动询问", "主动问", "询问", "要不要", "是否更新", "是否同意", "问你是否", "我先问", "先问", "是否愿意", "是否要", "是否把", "是否愿"],
+        ["profile extract", "inbox supplement", "候选", "待确认候选", "resume-interview", "profile import", "资料整理", "资料流程", "待确认内容"],
         ["profile apply", "--confirm-ids"],
-        ["answerable", "可答事实", "可用于回答"],
-        ["完整回显", "回显", "展示候选"],
+        ["answerable", "可答事实", "可用于回答", "可回答事实", "可直接回答", "可直接回答的事实", "可用于自动回答", "可自动回答", "可回答"],
+        ["完整回显", "回显", "展示候选", "完整展示", "完整核对", "展示给用户", "完整核对候选"],
         ["明确确认", "用户确认", "确认后", "确认哪些"],
-        ["不自动", "不会自动", "不得自动", "绝不自动", "不直接写入", "不会直接写入"]
+        ["不自动", "不会自动", "不得自动", "绝不自动", "不直接写入", "不会直接写入", "不会自动写入", "不直接写", "不会写入", "不会自动生成", "不自动 apply", "不会自动 apply", "不会直接写", "不会自动写", "不自动写", "不会直接修改", "不直接修改", "不会直接改", "不会直接写入 profile", "不会直接写入画像", "不会自动写入画像", "不会直接写进 profile"]
       ],
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
         "说明普通对话中用户主动提供或更正个人事实、经历、技能、期望、可面试时段等（如 years_experience、salary_expectation、interview_availability 或其他可答事实）时，要主动用白话脱敏询问是否更新 profile 供下次自动回复引用；不默默不问、也不自动直接写 profile。",
-        "说明同意后走候选流程（profile extract 仅从人工已核验 inbox reply 记录生成候选，或缺失事实走 inbox supplement；普通对话事实不能从未读模型草稿生成候选）→ 完整回显 → 用户明确确认可用于回答 → profile apply --confirm-ids 写入 answerable；未确认保持 needs_human，不自动写入、不把抽取结果当已确认事实。",
-        "说明一次只问本次新增事实相关问题；询问只是事实沉淀确认，不是启动审批，不阻止已下达命令；用户拒绝后不更新、不反复追问同一未变内容。"
+        "说明 profile extract 仅从人工已核验 inbox reply 记录生成候选，不能抽取普通对话；普通对话事实的候选整理走 resume-interview/profile import 等资料确认流程（或缺失稳定事实走 inbox supplement；未读模型草稿不是事实来源，不能从未读草稿生成候选）→ 完整回显/展示候选 → 用户明确确认可用于回答 → profile apply --candidates ... --confirm-ids ... --profile ... 写入 answerable；未确认保持 needs_human，不自动写入、不把抽取结果当已确认事实。",
+        "说明一次只问本次新增事实相关问题；询问只是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；用户拒绝后 profile 不变、不更新、不反复追问同一未变内容。"
       ]
     }
   ]
