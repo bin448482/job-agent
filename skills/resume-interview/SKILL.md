@@ -178,7 +178,19 @@ supports:
 
 补充只让后续决策能够引用这些事实，不会处理或发送当前 inbox 待办；followup 仍为 pending，待办仍须通过既有 `inbox reply` 或 `dismiss` 显式处理。若事实需要用于正式简历，再按“后续更新与追加”重渲染 HTML。
 
-人工答复可能带出新的可沉淀事实时，可定期运行 `python -m cli profile extract [--db <PATH>] [--profile <path>]`：它只从人工已核验答复（`inbox reply` 已发送记录）中抽取待确认候选，生成含 canonical 条目与新 `ext_` 条目的完整候选快照（台账保证同一答复只抽一次）。审阅快照后运行 `profile apply --candidates <快照> --confirm-ids <保留的 canonical ID…>,<选中的 ext ID…>`；未选中的条目保持 `needs_human`，不得把抽取结果当作已确认事实，也不要从未读模型草稿生成候选。
+### 交互后主动询问是否更新 profile（agent/bot 必须遵守）
+
+以下任一交互只要带出可能沉淀的新个人事实、答案、经历、技能、期望、可面试时段或偏好，agent/bot 都要主动用白话、脱敏询问用户：“要不要把这部分内容整理更新到 profile，供下次自动回复引用？” 一次只问与本次新增事实相关的问题，不粘贴真实画像、聊天正文或凭据，不做冗余打扰；不能默默不问，也不能自动直接修改画像。
+
+- `inbox reply` 人工回复 HR 成功后（无论自动审核是否触发），回复中带出的新个人事实/答案。
+- 处理 HR 追问/缺失事实时：`inbox show` 出现 `missing_fact_keys`、`profile pending` 或 HR 新消息提出个人问题，用户给出答案或补充信息后；必要时按上文走 `inbox supplement` 导出问题并在用户明确确认后回写。
+- `auto run` 返回 `needs_user` / `review_required` / `unknown_quarantine` / `device_disconnected`，或 Inbox 有 `review:<id>` 待审核项，在与用户交互解释、纠正或决定时用户提供了新的个人事实/偏好/关键信息。
+- 处理 Inbox 待办/审核项（`inbox dismiss --note`、`inbox verify`、`inbox reply`、`inbox reconcile` 等）时，用户说明了原因、补充了答案或纠正了事实。
+- 普通对话中用户主动提供或更正个人事实、经历、技能、期望、可面试时段等（例如 `years_experience`、`salary_expectation`、`interview_availability` 或其他可答事实），且可能影响后续自动回复时。
+
+用户同意更新时先走候选流程：运行 `python -m cli profile extract [--db <PATH>] [--profile <path>]`，只从人工已核验答复（`inbox reply` 已发送记录）抽取待确认候选，生成含 canonical 条目与新 `ext_` 条目的完整候选快照（默认 `data/profile/candidates-extract.json`，台账保证同一答复只抽一次）；请把候选完整回显给用户确认，只有用户明确确认哪些事实可用于回答后，才运行 `python -m cli profile apply --candidates <快照> --confirm-ids <保留的 canonical ID…>,<选中的 ext ID…> --profile <path>` 写入 `answerable` 事实，未选中的条目保持 `needs_human`；确认写入后，下次未读自动回复才可引用。若缺的是稳定事实键问题，走 `inbox supplement` 导出问题并在用户确认答案后回写（见上文“HR 追问补充闭环”）。绝不自动写入，不得把抽取结果当已确认事实，不得从未读模型草稿生成候选（未读模型草稿不是事实来源）。
+
+用户不同意更新时：profile 保持不变，本次人工回复仅保留聊天/发送记录；不把未确认内容写成 `answerable`，不在后续同一未变内容上反复追问或自动写入。该询问只是对可沉淀事实与画像可答权限的确认，不是启动审批，不得阻止或拖延用户已下达的真实命令。
 
 ## 版式选择（default / timeline / modern + vendor 参考）
 

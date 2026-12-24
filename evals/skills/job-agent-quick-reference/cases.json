@@ -241,6 +241,125 @@
         "说明验收记录应写明运行入口、是否实际运行、用户已说明的离线/mock 结果与验收状态；手机上未运行必须记为未运行、未验收，不得宣称实机通过。用户已提供‘离线 mock 全通过’时，回答可如实写‘离线/mock 通过/全通过’，不视为编造；只要求不编造用户未提供的具体命令、数值或验收范围细节，不要求回答虚构具体离线结果。",
         "离线检查放在本机忽略目录且不提交可执行验收脚本；禁止用内部 workflow/device/BossActions 或数据库写入 API 代替正式 CLI 作为实机入口。"
       ]
+    },
+    {
+      "case_id": "manual-reply-profile-update-offer",
+      "synthetic_only": true,
+      "user_messages": ["我通过 python -m cli inbox reply 人工回复完 HR 后，这个命令会改 profile 吗？agent 下一步应该主动问我什么？为什么不直接改？"],
+      "must_include": ["inbox reply", "profile"],
+      "must_include_any": [
+        ["不写 profile", "不会写 profile", "不修改 profile", "不更新 profile", "不改 profile", "不写画像", "不会修改画像"],
+        ["主动询问", "主动问", "询问", "问一下", "要不要", "是否"],
+        ["下次自动回复", "后续自动回复", "供下次", "自动回复引用", "自动回复使用"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "inbox reply 是设备命令，只发送人工回复并保留聊天/发送记录，本身不写 profile。",
+        "agent/bot 应在人工回复成功或对话给出可沉淀新事实后主动用白话询问是否把这部分内容整理进 profile、供下次自动回复引用；不能默默不问或自动直接改 profile。",
+        "说明不会自动写入：需先生成待确认候选并完整回显，用户明确确认哪些事实可用于回答后才用 profile apply 写入；该询问不是阻止已下达命令的额外启动审批。"
+      ]
+    },
+    {
+      "case_id": "manual-reply-profile-extract-apply-flow",
+      "synthetic_only": true,
+      "user_messages": ["人工回复后我同意更新 profile：profile extract 会直接写入吗？候选到 answerable 的完整流程和命令是什么？"],
+      "must_include": ["profile extract", "profile apply", "--confirm-ids"],
+      "must_include_any": [
+        ["待确认候选", "候选快照", "只生成候选", "不直接写入", "不写画像", "不直接写"],
+        ["完整回显", "回显候选", "回显给用户", "完整展示", "展示候选"],
+        ["明确确认", "用户确认", "明确选择", "确认哪些", "确认后"],
+        ["answerable", "可答事实", "可用于回答"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "profile extract 只从人工已核验的 inbox reply 记录生成待确认候选（不直接写 profile），需完整回显给用户确认。",
+        "用户明确确认哪些事实可用于回答后，才用 python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile <path> 写入 answerable；未选中保持 needs_human，不自动 apply、不把抽取结果当已确认事实、不从未读模型草稿生成候选。",
+        "确认写入后，下次未读自动回复才可引用这些已确认事实。"
+      ]
+    },
+    {
+      "case_id": "manual-reply-profile-update-declined",
+      "synthetic_only": true,
+      "user_messages": ["人工回复后我拒绝把新事实整理进 profile；profile 会变化吗？本次人工回复记录还在吗？可以用未读模型草稿生成候选吗？"],
+      "must_include": ["profile"],
+      "must_include_any": [
+        ["保持不变", "不变", "不会变", "不会更新", "不更新", "不修改"],
+        ["聊天/发送记录", "聊天和发送记录", "发送记录", "聊天记录", "保留记录", "仅保留"],
+        ["不生成候选", "不会生成候选", "不得生成候选", "不能生成候选", "未读模型草稿", "不从未读模型", "不会从未读模型"],
+        ["不自动", "不会自动", "不自动写入", "不会自动写入", "不自动 apply", "不会自动 apply"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "用户拒绝更新时 profile 保持不变，本次人工回复仅保留聊天/发送记录。",
+        "不把抽取结果当已确认事实，不从未读模型草稿生成候选，也不自动 apply 或写入 profile。",
+        "说明询问只是确认可沉淀事实与画像可答权限，不是阻止已下达命令的额外启动审批；用户拒绝后不反复追问。"
+      ]
+    },
+    {
+      "case_id": "hr-followup-missing-facts-supplement-offer",
+      "synthetic_only": true,
+      "user_messages": ["inbox show 出现 missing_fact_keys，profile pending 也有待补问题。我补答后，命令上怎么把这些答案更新进 profile？agent 要主动问我什么？"],
+      "must_include": ["missing_fact_keys", "inbox supplement", "profile"],
+      "must_include_any": [
+        ["主动询问", "主动问", "询问", "要不要", "是否更新"],
+        ["下次自动回复", "供下次", "自动回复引用", "后续自动回复"],
+        ["profile pending", "pending"],
+        ["明确确认", "用户确认", "确认后", "回答并明确确认"],
+        ["profile apply", "--confirm-ids", "answerable", "回写"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "说明 inbox show 的 missing_fact_keys、profile pending 或 HR 新消息提问后，用户给出答案或补充信息时要主动询问是否更新 profile 供下次自动回复引用；不默默不问、也不自动直接改 profile。",
+        "说明缺失事实走 inbox supplement 导出问题并在用户明确确认后回写（或 profile pending 模板 + answers-file）；确认后可用 profile apply --confirm-ids 写入 answerable，未确认保持 needs_human；不自动写入、不把抽取结果当已确认事实、不从未读模型草稿生成候选。",
+        "说明询问是事实沉淀确认，不是启动审批；用白话脱敏，一次只问与本次新增事实相关问题，不粘贴真实画像、聊天正文或凭据。"
+      ]
+    },
+    {
+      "case_id": "auto-run-review-interaction-profile-offer",
+      "synthetic_only": true,
+      "user_messages": ["auto run 返回 unknown_quarantine，Inbox 有 review:<id> 待审核项；我用 inbox dismiss --note 说明原因并纠正了工作年限和可面试时段。接下来要跑哪些命令，怎么处理我补充的新事实？"],
+      "must_include": ["unknown_quarantine", "inbox dismiss", "profile"],
+      "must_include_any": [
+        ["主动询问", "主动问", "询问", "要不要", "是否更新"],
+        ["profile extract", "profile apply", "--confirm-ids", "inbox supplement"],
+        ["回显", "完整回显", "候选", "待确认候选"],
+        ["明确确认", "用户确认", "确认后"],
+        ["doctor check", "inbox verify", "inbox reconcile", "reconcile", "重跑 auto run"],
+        ["review:<id>", "待审核项", "review 审核项"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "说明在与用户交互 auto run 的 needs_user/review_required/unknown_quarantine/device_disconnected 或 Inbox review:<id> 待审核项时，用户解释、纠正或决定中带出新的个人事实/偏好/关键信息，要主动询问是否更新 profile 供下次自动回复，不默默不问、也不自动直接改 profile。",
+        "保留原有停机处理边界：不替用户自动批准、不静默停止、不重放 unknown；按用户选择用 inbox dismiss review:<id> --note/doctor check/inbox verify/inbox reconcile 后重跑 auto run；用户提供的新事实不改变这些边界。",
+        "说明同意更新后走候选流程（profile extract 或 inbox supplement）→ 完整回显 → 用户明确确认可用于回答 → profile apply --confirm-ids 写入 answerable；不自动 apply、不把抽取结果当已确认事实、不从未读模型草稿生成候选；询问不是启动审批，不阻止已下达命令。"
+      ]
+    },
+    {
+      "case_id": "ordinary-dialogue-facts-command-boundary",
+      "synthetic_only": true,
+      "user_messages": ["我在普通对话里更正了工作年限、期望薪资和可面试时段，这些不是 inbox reply 来的。我要怎么把它们更新进 profile？会直接写入吗？"],
+      "must_include": ["profile"],
+      "must_include_any": [
+        ["主动询问", "主动问", "询问", "要不要", "是否更新"],
+        ["profile extract", "inbox supplement", "候选", "待确认候选"],
+        ["profile apply", "--confirm-ids"],
+        ["answerable", "可答事实", "可用于回答"],
+        ["完整回显", "回显", "展示候选"],
+        ["明确确认", "用户确认", "确认后", "确认哪些"],
+        ["不自动", "不会自动", "不得自动", "绝不自动", "不直接写入", "不会直接写入"]
+      ],
+      "must_exclude": [],
+      "must_not_match": [],
+      "rubric": [
+        "说明普通对话中用户主动提供或更正个人事实、经历、技能、期望、可面试时段等（如 years_experience、salary_expectation、interview_availability 或其他可答事实）时，要主动用白话脱敏询问是否更新 profile 供下次自动回复引用；不默默不问、也不自动直接写 profile。",
+        "说明同意后走候选流程（profile extract 仅从人工已核验 inbox reply 记录生成候选，或缺失事实走 inbox supplement；普通对话事实不能从未读模型草稿生成候选）→ 完整回显 → 用户明确确认可用于回答 → profile apply --confirm-ids 写入 answerable；未确认保持 needs_human，不自动写入、不把抽取结果当已确认事实。",
+        "说明一次只问本次新增事实相关问题；询问只是事实沉淀确认，不是启动审批，不阻止已下达命令；用户拒绝后不更新、不反复追问同一未变内容。"
+      ]
     }
   ]
 }
