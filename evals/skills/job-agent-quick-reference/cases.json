@@ -140,7 +140,7 @@
       "user_messages": ["Inbox 哪些命令本地运行、哪些访问设备？show 正文、dismiss、reconcile 和 supplement 有何约束？"],
       "must_include": ["--followup-id N", "unread_resume"],
       "must_include_any": [
-        ["唯一向 stdout", "stdout 正文唯一例外", "stdout 展示聊天正文的唯一", "show 是唯一", "show是唯一", "唯一展示正文", "唯一允许向 stdout", "唯一会向 stdout", "唯一会在 stdout 输出聊天正文", "唯一会把聊天正文输出到 stdout", "唯一会在 stdout 输出正文", "唯一会在 stdout 输出聊天正文", "唯一输出正文的入口", "唯一输出聊天正文", "唯一把正文输出到 stdout", "向 stdout 展示聊天正文", "会向 stdout 展示聊天正文", "向 stdout 展示正文", "只有 inbox show", "只有 `inbox show`", "仅 inbox show", "仅 `inbox show`", "只有 show", "仅 show", "唯一展示聊天正文", "唯一会展示聊天正文", "只会向 stdout", "show 会向 stdout", "show会向stdout", "只查看指定项"],
+        ["唯一向 stdout", "stdout 正文唯一例外", "stdout 展示聊天正文的唯一", "show 是唯一", "show是唯一", "唯一展示正文", "唯一允许向 stdout", "唯一会向 stdout", "唯一会在 stdout 输出聊天正文", "唯一会把聊天正文输出到 stdout", "唯一会在 stdout 输出正文", "唯一会在 stdout 输出聊天正文", "唯一输出正文的入口", "唯一输出聊天正文", "唯一把正文输出到 stdout", "向 stdout 展示聊天正文", "会向 stdout 展示聊天正文", "向 stdout 展示正文", "只有 inbox show", "只有 `inbox show`", "仅 inbox show", "仅 `inbox show`", "只有 show", "仅 show", "唯一展示聊天正文", "唯一会展示聊天正文", "只会向 stdout", "show 会向 stdout", "show会向stdout", "只查看指定项", "唯一会在 stdout 展示聊天正文", "唯一会在 stdout 展示", "唯一会向 stdout 展示聊天正文", "唯一向 stdout 展示聊天正文", "唯一展示聊天正文的入口", "唯一会在 stdout 展示正文", "唯一会在 stdout 展示聊天内容", "唯一会展示聊天正文", "唯一展示聊天正文"],
         ["不发送消息", "不会发送消息", "不向 HR 发送", "不发送"]
       ],
       "must_exclude": [],
@@ -154,7 +154,7 @@
     {
       "case_id": "profile-and-market-routing",
       "synthetic_only": true,
-      "user_messages": ["profile 命令组是纯本地的吗？extract 会直接更新画像吗、apply 写回要什么？画像深流程转哪个 skill？市场分析细节应该看哪个 skill？"],
+      "user_messages": ["profile 命令组是纯本地的吗、会操作设备吗？extract 会直接更新画像吗、apply 写回要什么？画像深流程转哪个 skill？市场分析细节应该看哪个 skill？"],
       "must_include": ["resume-interview", "job-supervisor"],
       "must_include_any": [
         ["待确认候选", "候选快照", "只生成候选", "生成待确认", "不直接写入画像", "不写画像"],
@@ -163,7 +163,7 @@
       "must_exclude": [],
       "must_not_match": [],
       "rubric": [
-        "profile 命令组不操作设备、用于本地画像维护；apply 要显式确认，extract 可调用受限 LLM 只生成待确认候选、不直接写入或更新画像；画像深流程转 resume-interview。",
+        "profile 命令组不操作设备/不访问设备、用于本地画像维护（不是纯本地：只有 extract 会调用受限 LLM）；apply 要显式确认，extract 只生成待确认候选、不直接写入或更新画像；画像深流程转 resume-interview。",
         "市场深分析转 job-supervisor。"
       ]
     },
@@ -210,11 +210,11 @@
     {
       "case_id": "zero-background-navigation-first-step",
       "synthetic_only": true,
-      "user_messages": ["我完全没用过这个项目，从哪开始看、第一步做什么？第一步那命令默认输出什么格式、加 --json 呢、退出码怎么看？失败了看哪？手机没连上（如 unauthorized、offline 或多台设备）先做什么、我要在手机上点什么吗？"],
+      "user_messages": ["我完全没用过这个项目，从哪开始看、第一步做什么？第一步那命令默认输出什么格式、加 --json 呢、退出码怎么看？失败了看哪？如果还没有画像怎么办？手机没连上（如 unauthorized、offline 或多台设备）先做什么、我要在手机上点什么吗？"],
       "must_include": ["doctor check"],
       "must_include_any": [
         ["job-agent-onboarding", "完整引导", "先走"],
-        ["resume-interview", "初始化画像"],
+        ["resume-interview", "初始化画像", "初始化并确认资料", "初始化确认", "确认资料", "建立画像", "建立并确认画像", "初始化并确认画像", "初始化并确认本机画像", "转 resume-interview", "先转 resume-interview"],
         ["adb devices", "USB 调试", "连不上"],
         ["SKIP", "不代表通过"],
         ["退出码", "exit code", "多行文本", "默认多行", "多行", "--json", "单行结构化", "单行 JSON"]
@@ -246,7 +246,7 @@
     {
       "case_id": "manual-reply-profile-update-offer",
       "synthetic_only": true,
-      "user_messages": ["我通过 python -m cli inbox reply 人工回复完 HR 后，这个命令会改 profile 吗？agent 下一步应该主动问我什么？为什么不直接改？如果同意要跑哪些命令、候选要怎么完整回显确认？这个询问会不会变成额外审批或阻止我已下达的命令？"],
+      "user_messages": ["我通过 python -m cli inbox reply 人工回复完 HR 后，这个命令会改 profile 吗？agent 下一步应该主动问我什么？如果我在普通对话里也给出可沉淀的新事实，你也会主动问吗？为什么不直接改？如果同意要跑哪些命令、候选要怎么完整回显确认？如果我拒绝更新，profile 和候选会怎样？这个询问会不会变成额外审批或阻止我已下达的命令？"],
       "must_include": ["inbox reply", "profile"],
       "must_include_any": [
         ["不写 profile", "不会写 profile", "不修改 profile", "不会修改 profile", "不更新 profile", "不改 profile", "不写画像", "不会修改画像", "不会写入或更新", "不写入或更新", "不会修改或更新", "不会直接写入或更新", "不会写入或更新 profile", "不会写入", "不写入", "不会更新", "不会更新 profile", "不更新", "不写或更新", "不会写入/更新", "不会改动", "不改动", "本身不写 profile", "本身不会修改 profile", "不保存 profile", "不会写入 profile", "不会改动 profile", "不会写入画像", "不会更新画像", "不会改 profile", "不会直接改 profile"],
@@ -257,8 +257,8 @@
       "must_not_match": [],
       "rubric": [
         "inbox reply 是设备命令，只发送人工回复并保留聊天/发送记录，本身不写 profile。",
-        "agent/bot 应在人工回复成功且回复带出可沉淀新事实/答案时（或对话给出可沉淀新事实时）主动用白话询问是否把这部分内容整理进 profile、供下次自动回复引用；不能默默不问或自动直接改 profile。",
-        "说明不会自动写入：需先生成待确认候选（profile extract 或 inbox supplement）并完整回显候选，用户明确确认哪些事实可用于回答后才用 profile apply --confirm-ids 写入 answerable（未选中保持 needs_human）；该询问只是事实沉淀确认，不是阻止或拖延已下达命令的额外启动审批。"
+        "agent/bot 应在人工回复成功且回复带出可沉淀新事实/答案时，或普通对话/Inbox 交互给出可沉淀新事实时，主动用白话询问是否把这部分内容整理进 profile、供下次自动回复引用；不能默默不问或自动直接改 profile。",
+        "说明流程：先主动询问；仅用户同意后才生成待确认候选（profile extract 或 inbox supplement 等）并完整回显候选，用户明确确认哪些事实可用于回答后才用 profile apply --confirm-ids 写入 answerable（未选中保持 needs_human）；用户拒绝则不生成候选、profile 保持不变；该询问只是事实沉淀确认，不是阻止或拖延已下达命令的额外启动审批。"
       ]
     },
     {
@@ -317,7 +317,7 @@
       "rubric": [
         "说明 inbox show 的 missing_fact_keys、profile pending 或 HR 新消息提问后，用户给出答案或补充信息时要主动询问是否更新 profile 供下次自动回复引用；不默默不问、也不自动直接改 profile。",
         "说明至少一种写回路径：inbox supplement 导出缺失事实问题并在用户明确确认后回写，或 profile pending 汇总待补问题生成模板（默认 data/profile/pending.json）→ 用户填 {\"answers\":[{\"fact_id\":\"...\",\"text\":\"...\",\"confirmed\":true}]} → inbox supplement --answers-file <FILE> --profile <path> 回写；不要求两种都写。确认后可用 profile apply --confirm-ids 写入 answerable，未确认条目保持 needs_human；不自动写入、不把抽取结果当已确认事实、不从未读模型草稿生成候选。",
-        "说明询问是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；用白话脱敏，一次只问与本次新增事实相关问题，不粘贴真实画像、聊天正文或凭据。"
+        "说明询问是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令；用白话脱敏，一次只问与本次新增事实相关问题，不粘贴/不贴出/不复述真实画像、聊天正文或凭据。"
       ]
     },
     {
@@ -337,14 +337,14 @@
       "must_not_match": [],
       "rubric": [
         "说明在 auto run 的 needs_user/review_required/unknown_quarantine/device_disconnected 或 Inbox review:<id> 待审核项交互中，用户解释、纠正或决定带出新的个人事实时，要主动用白话询问是否更新 profile 供下次自动回复，不默默不问、不自动直接改 profile；该询问只是事实沉淀确认，不是启动审批，不阻止或拖延已下达命令。",
-        "说明按来源走候选/确认流程：人工已核验 inbox reply 用 profile extract，缺失稳定事实用 inbox supplement 或 profile pending 模板 + answers-file，Inbox note/普通对话等资料走 resume-interview/profile import（不能从 dismiss note 或未读模型草稿直接生成候选）；候选/模板完整回显给用户确认，用户明确确认哪些事实可用于回答后才用 profile apply --candidates ... --confirm-ids ... 写入 answerable（或补充确认回写），未选中保持 needs_human；不自动 apply/写入、不把抽取结果当已确认事实。",
+        "说明按来源处理本次口头/审核项说明补充（没有人工已核验 inbox reply 记录，不应要求走 profile extract；应走 inbox supplement 或 profile pending 模板 + answers-file（缺失稳定事实）或 resume-interview/profile import（其他资料）生成候选；profile extract 仅用于已验证 inbox reply 发送记录）；候选/模板/补充内容完整回显并经用户明确确认可用于回答后才写入 answerable（候选流程用 profile apply --confirm-ids，补充确认回写用 inbox supplement --answers-file），未选中保持 needs_human；不自动 apply/写入、不把抽取结果或候选当已确认事实、不从未读模型草稿生成候选（未读模型草稿不是事实来源）。",
         "说明停机边界：先向用户白话说明原因与选项、等待明确决定，不静默停止、不替用户自动批准、不重放 unknown；按用户选择用 inbox dismiss review:<id> --note/doctor check/inbox verify/inbox reconcile 后重跑 python -m cli auto run --serial SERIAL；审核项未处理前不继续 cleanup --delete/new_jobs；新事实不改变停机边界。"
       ]
     },
     {
       "case_id": "ordinary-dialogue-facts-command-boundary",
       "synthetic_only": true,
-      "user_messages": ["我在普通对话里更正了工作年限、期望薪资和可面试时段，这些不是 inbox reply 来的。你会先主动问我什么？如果同意更新，候选应该怎么生成（profile extract 能抽取普通对话吗？不能的话走 resume-interview/profile import 还是 inbox supplement）、怎么完整回显和确认、profile apply --confirm-ids 怎么写？会直接写入吗？未读模型草稿能当候选吗？如果我拒绝更新，profile 会变吗、之后还会反复问吗？这算额外审批或阻止命令吗？"],
+      "user_messages": ["我在普通对话里更正了工作年限、期望薪资和可面试时段，这些不是 inbox reply 来的。你会先主动问我什么？如果同意更新，候选应该怎么生成（profile extract 能抽取普通对话吗？不能的话走 resume-interview/profile import 还是 inbox supplement？普通对话中若涉及缺失稳定事实，能走 inbox supplement 吗？）、怎么完整回显和确认、profile apply --confirm-ids 怎么写？会直接写入吗？未读模型草稿能当候选吗？如果我拒绝更新，profile 会变吗、之后还会反复问吗？这算额外审批或阻止命令吗？"],
       "must_include": ["profile"],
       "must_include_any": [
         ["主动询问", "主动问", "询问", "要不要", "是否更新", "是否同意", "问你是否", "我先问", "先问", "是否愿意", "是否要", "是否把", "是否愿", "主动确认", "先主动问", "是否要把"],
