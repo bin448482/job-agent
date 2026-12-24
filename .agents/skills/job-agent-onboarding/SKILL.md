@@ -30,7 +30,7 @@ metadata:
 - 设备/动作：`SERIAL` 来自 `adb devices -l` 第一列序列号、不编造，不要在回答里编造示例序列号或生成带虚构序列号的 `adb devices -l` 输出/命令示例（如把虚构数字串写成设备状态后再填进 `--serial`）；需要说明格式时只用占位符 `SERIAL` 或文字描述第一列。遇到 `adb devices -l` 异常时逐项说明无输出、`unauthorized`、`offline`、多台 `device` 四种分支的处理（无输出需开启开发者选项与 USB 调试并检查/更换数据线与 USB 口）；解锁、登录与系统权限授权由用户本人在手机上完成；用户说自动运行时直接给真实命令 `python -m cli auto run --serial SERIAL`，并说明串行顺序（未读 → 新职位 → 清理）以及可能遇到 `unknown`、设备掉线/中断、尚未实机验收的边界，不追加确认。
 - 无手机/无画像与本地优先：先只读 `python -m cli doctor check` → 无画像转 `resume-interview` 初始化并确认资料 → 可查看本机待办摘要（`inbox list` 不含正文；`inbox show` 才展示指定正文）→ 本地已有岗位样本且画像/模型配置就绪才可做 `job-supervisor` 市场分析；设备类动作等手机连上且画像与配置就绪；空画像时明确 `answerable_fact_count=0`、个人问题只进入待办，并逐一点名稳定键 `years_experience`（不能据此回答工作年限）、`salary_expectation`（不能据此回答期望薪资）、`interview_availability`（不能据此协调面试时段）的影响；完成后回 onboarding 只读复检；离线或 mock 不能冒充实机通过。
 - 术语与汇报：`probe`（探针）是固定合成连通性测试请求；`preflight` 是开工前只读预检；`schema` 是数据库结构；`trace` 是操作日志；`IME` 是输入法；结果码 `sent` 已发送、`no_reply` 没回复（表示按判断决定不发送回复，不是发送失败；下一步仍是看待办摘要确认是否需人工跟进）、`not_found` 没找到会话后回消息列表核对目标并做只读定位、`blocked` 被拦下、`unknown` 保留现场与审计并只读核对不重放。六行汇报逐行写实际运行入口、实际结果、证据本机位置（不贴正文）、未测/未验收项、unknown/待办、下一步；未运行写“未运行”、未验收写“未验收”。
-- 人工回复后更新画像：用户通过 `inbox reply` 人工回复 HR 成功，或在对话中给出可能沉淀的新个人事实/答案时，要主动用白话询问是否把这部分内容整理进 profile 供下次自动回复引用；说明先生成待确认候选并完整回显、用户明确确认后才写入，用户不同意则不更新 profile；`inbox reply` 本身不写 profile，询问不是额外启动审批，不阻止或拖延用户已下达的真实命令。
+- 交互后更新画像：用户通过 `inbox reply` 人工回复 HR 成功（无论自动审核是否触发）、处理 HR 追问/缺失事实（`inbox show` 的 `missing_fact_keys`、`profile pending`、`inbox supplement`）、处理 `auto run` 的 `needs_user`/`review_required`/`unknown_quarantine`/`device_disconnected` 或 Inbox `review:<id>` 待审核项、处理 Inbox 待办（`dismiss`/`verify`/`reply`/`reconcile`）时说明原因或补充答案，以及普通对话中提供或更正个人事实/经历/技能/期望/可面试时段时，只要带出可沉淀的新事实，都要主动用白话脱敏询问是否整理进 profile 供下次自动回复引用；一次只问与本次新增事实相关的问题；说明先生成待确认候选（`profile extract` 或 `inbox supplement`）并完整回显、用户明确确认可用于回答后才用 `profile apply --confirm-ids` 写入，绝不自动写入；用户不同意则不更新 profile、不事后反复追问；`inbox reply` 本身不写 profile，询问不是启动审批，不阻止或拖延用户已下达的真实命令。
 
 ## 硬边界（先读）
 
@@ -240,17 +240,21 @@ python -m cli workflow cleanup --serial SERIAL --delete
 
 ## 人工回复后询问是否更新 profile（agent/bot 必须遵守）
 
-当用户通过 `python -m cli inbox reply ...` 人工回复 HR 成功之后，或用户在对话中给出可能沉淀的新个人事实/答案（例如工作年限、期望薪资、面试时间、经历补充）时，agent/bot 必须主动用白话询问用户：要不要把这次回复里的新内容整理更新到本机 profile，供下次自动回复引用？
+以下任一交互（无论自动审核/工作流是否触发）中，只要带出可能沉淀的新个人事实、答案、经历、技能、期望、可面试时段或偏好，agent/bot 都必须主动用白话、脱敏询问用户：“要不要把这部分内容整理更新到本机 profile，供下次自动回复引用？” 不能默默不问，也不能替用户自动直接改 profile；一次只问与本次新增事实相关的问题，不粘贴真实画像、聊天正文或凭据，不做冗余打扰。
 
-- 主动询问是义务：不能默默不问，也不能替用户自动直接修改 profile。`inbox reply` 本身只发送人工回复并保留聊天/发送记录，不写 profile。
-- 用户同意更新时：先走候选流程。从人工已核验的 `inbox reply` 发送记录运行 `python -m cli profile extract --db PATH --profile PATH`（默认输出 `data/profile/candidates-extract.json` 的完整待确认候选快照，包含 canonical 条目与新 `ext_` 条目，同一答复只抽一次）；若缺的是稳定事实键问题，走 `python -m cli inbox supplement` 导出问题，用户答完并确认后回写。请把候选完整回显给用户确认；只有用户明确确认哪些事实可用于回答后，才运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile PATH` 写入 `answerable` 事实，未选中的条目保持 `needs_human`。确认写入后，下次未读自动回复才可引用这些已确认事实。
-- 用户不同意更新时：profile 保持不变，本次人工回复仅保留聊天/发送记录；不把抽取结果当已确认事实，也不从未读模型草稿生成候选。
-- 边界：这是对可沉淀事实与画像可答权限的确认，不是阻止或拖延用户已下达真实命令的额外启动审批；`profile extract` 只生成待确认候选、不自动 apply，`profile apply` 需要用户显式确认 `--confirm-ids`（仅用户明确全选时才用 `--confirm-all` 并提醒核对数字/日期）。用户拒绝后不再反复追问，不自动写入。
+1. 用户通过 `python -m cli inbox reply ...` 人工回复 HR 成功后（无论自动审核是否触发），回复中带出的新事实/答案要询问是否沉淀进 profile、供下次自动回复使用；`inbox reply` 本身只发送人工回复并保留聊天/发送记录，不写 profile。
+2. 用户处理 HR 追问/缺失事实时：`inbox show` 出现 `missing_fact_keys`、`profile pending` 或 HR 新消息提出个人问题，用户给出答案或补充信息后，主动询问是否更新 profile；必要时走 `python -m cli inbox supplement` 导出问题并在用户明确确认后回写。
+3. `auto run` 返回 `needs_user` / `review_required` / `unknown_quarantine` / `device_disconnected`，或 Inbox 有 `review:<id>` 待审核项，在与用户交互解释、纠正或决定时，如果用户提供了新的个人事实/偏好/关键信息，主动询问是否更新 profile 供下次自动回复；业务停机的既有处理顺序不变（不重放 unknown、不替用户自动批准）。
+4. 处理 Inbox 待办/审核项（`inbox dismiss --note`、`inbox verify`、`inbox reply`、`inbox reconcile` 等）时，用户说明了原因、补充了答案或纠正了事实，主动询问是否把其中可复用事实更新到 profile。
+5. 普通对话中用户主动提供或更正个人事实、经历、技能、期望、可面试时段等（例如 `years_experience`、`salary_expectation`、`interview_availability` 或其他可答事实），且可能影响后续自动回复时，主动询问是否更新 profile。
+6. 用户同意更新时：先走候选流程。从人工已核验的 `inbox reply` 发送记录运行 `python -m cli profile extract --db PATH --profile PATH`（默认输出 `data/profile/candidates-extract.json` 的完整待确认候选快照，包含 canonical 条目与新 `ext_` 条目，同一答复只抽一次）；缺稳定事实键问题走 `python -m cli inbox supplement` 导出问题，用户答完并明确确认后回写。把候选完整回显给用户确认；只有用户明确确认哪些事实可用于回答后，才运行 `python -m cli profile apply --candidates <候选> --confirm-ids <ids> --profile PATH` 写入 `answerable` 事实，未选中的条目保持 `needs_human`；绝不自动写入。确认写入后，下次未读自动回复才可引用这些已确认事实。
+7. 用户不同意更新时：profile 保持不变，本次人工回复仅保留聊天/发送记录；不把未确认内容写成 `answerable`，不把抽取结果当已确认事实，不从未读模型草稿生成候选（未读模型草稿不是事实来源），也不在后续同一未变内容上反复追问或自动写入。
+8. 交互原则：以上询问只是对可沉淀事实与画像可答权限的确认，不是启动审批，不得阻止、拖延或拦截用户已下达的真实命令；`profile extract` 只生成待确认候选、不自动 apply，`profile apply` 需要用户显式确认 `--confirm-ids`（仅用户明确全选时才用 `--confirm-all` 并提醒核对数字/日期）。用白话、脱敏询问，不粘贴真实画像/聊天正文/凭据；一次只问与本次新增事实相关的问题，避免冗余打扰。
 
 ## 不追加确认
 
 - 用户下达真实命令后直接执行：不增加确认卡片、审批、二次询问或“确认后我再执行”的步骤。
-- 人工回复后是否把新事实整理进 profile 的询问，是对可沉淀事实与画像可答权限的确认，不属于启动审批，不阻止、不拖延用户已下达的真实命令；用户拒绝后不再反复追问。
+- 上述交互中是否把新事实整理进 profile 的询问，是对可沉淀事实与画像可答权限的确认，不属于启动审批，不阻止、不拖延用户已下达的真实命令；用户拒绝后不再反复追问。
 - 未读五类动作保持默认全部开启；不主动建议用户关闭任何授权，只有用户明确要求关闭时才使用对应 `--no-authorize-*`。
 - 披露风险、数据流和未验收边界是告知义务，不是额外授权门槛，也不能反过来阻塞用户已明确下达的命令。
 - 需要用户亲自完成的是手机上的解锁、登录、系统权限授权等操作，以及用户主动要求变更的范围（例如只读预览或关闭某项授权）。

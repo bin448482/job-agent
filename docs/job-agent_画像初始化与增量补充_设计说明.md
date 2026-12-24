@@ -40,7 +40,7 @@ flowchart TD
     K -.-> Q["不发送消息、不关闭原待办"]
 ```
 
-`profile pending` 只汇总待补问题；`profile extract` 只从人工已核验回复生成待确认候选。`inbox supplement` 的回写要求答案经过用户确认，但不会发送消息或结清原待办。`profile apply` 将确认项写为 `answerable`、未确认项保留为 `needs_human`，并将旧快照中移除的事实退役为 `internal_only`；渲染只把可展示的已确认事实生成可重建成品。人工 `inbox reply` 或对话给出新个人事实后，agent/bot 须主动询问是否整理进 profile，用户同意后才按候选、完整回显、明确确认和 `profile apply` 的顺序写入。
+`profile pending` 只汇总待补问题；`profile extract` 只从人工已核验回复生成待确认候选。`inbox supplement` 的回写要求答案经过用户确认，但不会发送消息或结清原待办。`profile apply` 将确认项写为 `answerable`、未确认项保留为 `needs_human`，并将旧快照中移除的事实退役为 `internal_only`；渲染只把可展示的已确认事实生成可重建成品。人工 `inbox reply`、HR 追问/缺失事实（`inbox show` 的 `missing_fact_keys`/`profile pending`/`inbox supplement`）、`auto run` 的 `needs_user`/`review` 审核项交互、Inbox 待办处理或普通对话带出新个人事实时，agent/bot 须主动脱敏询问是否整理进 profile，用户同意后才按候选、完整回显、明确确认和 `profile apply` 的顺序写入；用户拒绝则 profile 保持不变且不反复追问。
 
 ## 新用户流程
 
@@ -83,12 +83,12 @@ python -m cli profile extract --db <PATH> --profile <path> --out data/profile/ca
 
 该命令只生成待确认候选，不直接修改画像；仍需审阅后运行 `profile apply`。未读模型草稿不是事实来源。
 
-### 人工回复后的主动询问与沉淀流程
+### 交互后主动询问与沉淀流程
 
 - `inbox reply` 本身只发送人工回复并保留聊天/发送记录，不写 profile；自动运行和未读自动回复也不自动写入 profile。
-- agent/bot 在用户通过 `inbox reply` 人工回复 HR 成功之后，或用户在对话中给出可能沉淀的新个人事实/答案时，必须主动用白话询问是否把这部分内容整理进 profile 供下次自动回复引用；不能默默不问，也不能自动直接修改画像。
-- 用户同意时：先运行 `profile extract --db <PATH> --profile <path>`（默认把完整候选快照写到 `data/profile/candidates-extract.json`）生成待确认候选并完整回显；缺失稳定键问题通过 `inbox supplement` 导出问题并在用户确认答案后回写。只有用户明确确认哪些事实可用于回答后，才运行 `profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写入 `answerable` 事实；未选中的条目保持 `needs_human`。确认后下次未读自动回复才可引用这些事实。
-- 用户不同意时：profile 保持不变，本次人工回复只保留聊天/发送记录；不把抽取结果当已确认事实，不从未读模型草稿生成候选，不自动 apply。
+- agent/bot 在以下任一交互带出可能沉淀的新个人事实、答案、经历、技能、期望、可面试时段或偏好时，必须主动用白话、脱敏询问是否把这部分内容整理进 profile 供下次自动回复引用（一次只问与本次新增事实相关的问题，不粘贴真实画像、聊天正文或凭据）：`inbox reply` 人工回复 HR 成功后（无论自动审核是否触发）；`inbox show` 出现 `missing_fact_keys`、`profile pending` 或 HR 新消息提出个人问题且用户给出答案/补充时；`auto run` 返回 `needs_user`/`review_required`/`unknown_quarantine`/`device_disconnected` 或 Inbox 有 `review:<id>` 待审核项且用户交互提供新事实时；处理 Inbox 待办/审核项（`inbox dismiss --note`、`inbox verify`、`inbox reply`、`inbox reconcile` 等）时用户说明原因、补充答案或纠正事实时；普通对话中用户主动提供或更正个人事实时。不能默默不问，也不能自动直接修改画像。
+- 用户同意时：先运行 `profile extract --db <PATH> --profile <path>`（默认把完整候选快照写到 `data/profile/candidates-extract.json`）生成待确认候选并完整回显；缺失稳定键问题通过 `inbox supplement` 导出问题并在用户确认答案后回写。只有用户明确确认哪些事实可用于回答后，才运行 `profile apply --candidates <候选> --confirm-ids <ids> --profile <path>` 写入 `answerable` 事实；未选中的条目保持 `needs_human`。确认后下次未读自动回复才可引用这些事实。绝不自动写入，不把抽取结果当已确认事实，不从未读模型草稿生成候选。
+- 用户不同意时：profile 保持不变，本次人工回复只保留聊天/发送记录；不把未确认内容写成 `answerable`，不从未读模型草稿生成候选，不自动 apply，也不在后续同一未变内容上反复追问。
 - 该询问是对可沉淀事实与画像可答权限的确认，不是阻止或拖延用户已下达真实命令的额外启动审批；用户拒绝后不再反复追问，不自动写入。
 
 ## 简历成品

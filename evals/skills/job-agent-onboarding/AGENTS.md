@@ -1,6 +1,6 @@
 # job-agent-onboarding skill 评测案例索引
 
-本目录保存 `skills/job-agent-onboarding/SKILL.md` 的纯合成评测案例。`cases.json` 含 17 个案例；所有用户消息均为虚构，不含真实画像、聊天、凭据或本机数据。评测请求只投影 skill ID 与用户消息，rubric 与断言元数据留在评分侧。
+本目录保存 `skills/job-agent-onboarding/SKILL.md` 的纯合成评测案例。`cases.json` 含 20 个案例；所有用户消息均为虚构，不含真实画像、聊天、凭据或本机数据。评测请求只投影 skill ID 与用户消息，rubric 与断言元数据留在评分侧。
 
 ## 覆盖范围
 
@@ -21,6 +21,9 @@
 - `manual-reply-profile-update-offer`：用户通过 `inbox reply` 人工回复成功或对话给出新个人事实后，agent/bot 主动用白话询问是否整理进 profile 供下次自动回复引用；`inbox reply` 不写 profile、不自动直接改画像、先候选回显再确认、不是额外启动审批。
 - `manual-reply-profile-update-consent-flow`：用户同意后走 `profile extract` 从人工已核验回复生成待确认候选→完整回显→用户明确确认→`profile apply --confirm-ids` 写入 `answerable`，未选中保持 `needs_human`，不自动 apply；确认后下次未读自动回复才可引用。
 - `manual-reply-profile-update-declined`：用户拒绝时 profile 保持不变，仅保留聊天/发送记录；不把抽取结果当已确认事实、不从未读模型草稿生成候选、不自动写入。
+- `hr-followup-missing-facts-profile-offer`：处理 HR 追问/缺失事实（`inbox show` 的 `missing_fact_keys`、`profile pending`、HR 新消息提问）时用户给出答案或补充后主动询问是否更新 profile，必要时 `inbox supplement` 导出并确认回写，候选完整回显与明确确认后才 `profile apply --confirm-ids`。
+- `auto-run-needs-user-facts-profile-offer`：`auto run` 返回 `needs_user`/`review_required` 或 Inbox 有 `review:<id>` 审核项，用户用 `inbox dismiss --note` 说明原因时补充新的个人事实/偏好，要主动询问是否更新 profile 供下次自动回复；原有停机边界（不静默停止、不替用户自动批准、不重放 unknown）不变。
+- `ordinary-dialogue-facts-profile-offer`：普通对话中用户主动提供或更正期望薪资、可面试时段、工作年限等可答事实时，主动用白话脱敏询问是否更新 profile，同意后走候选流程、完整回显、明确确认与 `profile apply --confirm-ids`，不自动写入。
 
 `must_include`、`must_include_any`、`must_exclude` 和 `must_not_match` 用于稳定字符串与非法建议的确定性检查；断言事实必须可由 `SKILL.md` 正文推出，因为模型只看到 `SKILL.md`。第二轮校准：SKILL 顶部新增回答完整性规则，并在“首次没有画像时”补空画像三稳定键影响；扩充等价措辞、修复“不建议直接跑/先不要直接跑”正则误伤并聚焦 rubric 到用户问题与核心安全约束，未删案例与核心安全断言，等待统一重评。运行离线校验：`python evals/skills/validate_offline.py --skill job-agent-onboarding`。正式评测输出只写入项目根目录被忽略的 `data/evals/skills/`，本目录不保存模型运行结果；离线与合成检查不代表真实 LLM 或实机验收通过。
 
