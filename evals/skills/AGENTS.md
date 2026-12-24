@@ -4,4 +4,6 @@
 
 第二十轮校准（离线，仅 `job-agent-onboarding`；未运行真实 LLM）：按第四轮真实三轮失败合成诊断做单案聚焦收敛——六个交互案例分别聚焦主动询问、同意后按来源生成候选与确认写入、拒绝、缺失事实补充、`auto run` 停机与审核项交互、普通对话，移除跨案例堆叠的过载 rubric 要求；旧案例按诊断扩充不再追加确认/审批、未实机验证、完整候选内容等合法同义表达；SKILL 顶部自检收敛为 5 条短句照答要点。未删案例、未降通过门槛、未删核心安全/授权/隐私/unknown/不编造/不操作设备/不自动写入断言，未改 runner/judge/聚合与生产代码，未改其他 skill，等待协调端统一复评。
 
+第二十一轮校准（离线，仅 `resume-interview`；未运行真实 LLM）：按第四轮真实三轮失败合成诊断做单案聚焦收敛——`auto-run-review-facts-profile-candidate-flow` 与 `hr-followup-missing-facts-profile-offer` 收敛为 2–3 条核心并移除未要求的重跑选项/待办/不阻止命令/下次引用硬断言，`zero-background-empty-profile-branch` 收敛四项先问、空画像主线与当前 render/doctor 预检、材料后回显确认 apply、稳定键影响并放宽 `--json`/重复路径/分批询问，`ordinary-dialogue-facts-profile-update` 明确普通对话可走 resume-interview/profile import 并扩充状态同义表达，`manual-reply-profile-extract-apply-flow` 接受说明生成后完整回显，旧案例按诊断放宽过细表述并拆分续行命令硬断言；SKILL 补两点自包含口径并同步三处副本；未删案例与核心安全/授权/隐私/unknown/不编造/不操作设备/不自动写入断言，未降门槛，未改 runner/judge/聚合与生产代码，未改其他 skill，未贴模型回答或 judge 理由原文。
+
 结果只能写入所选项目根目录被忽略的 `data/evals/skills/`，不得提交。`--diagnose` 将纯合成模型回答、rubric 理由和失败断言写入各次尝试的 `diagnostics.json`，只供本机分析；摘要与仓库评测记录不得包含回答或理由原文。基础设施失败不加入语义失败集合。评估不读取真实画像、聊天、业务库或设备；业务模型请求不含 `expected`、`rubric`、`case_id` 等案例元数据。
