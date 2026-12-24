@@ -2884,6 +2884,46 @@ class TestInboxReplyConversationScope(unittest.TestCase):
                 self.assertEqual(request.followup_ids, ())
                 hold.release.assert_called_once()
 
+    def test_reply_sent_with_unknown_filter_mode_reports_restore_warning(self):
+        """发送成功且原筛选模式未知时保持 sent，并在结果中显式报告未恢复原筛选。"""
+
+        from workflows.boss.inbox_reply import InboxReplyResult
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "synthetic.sqlite3"
+            key = self._database(db_path, resolution="superseded")
+            text_path = Path(directory) / "reply.txt"
+            text_path.write_text("合成回复", encoding="utf-8")
+            hold = MagicMock()
+
+            def fake_reply(request, **kwargs):
+                """返回已发送且原筛选模式未知的合成结果。"""
+
+                return InboxReplyResult(
+                    status="sent", reason_code=None, operation_id=request.operation_id,
+                    reply_decision_id=8, outbound_message_key="out-key",
+                    filter_restore="not_restored_original_mode_unknown",
+                )
+
+            with patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))), \
+                    patch("workflows.records.acquire_device_hold", return_value=hold), \
+                    patch("actions.device.TraceContext.create", return_value=object()), \
+                    patch("actions.device.AndroidAdbDevice"), \
+                    patch("actions.boss.BossActions"), \
+                    patch("workflows.boss.inbox_reply.run_inbox_reply", side_effect=fake_reply), \
+                    patch("sys.stdout", new_callable=StringIO) as stdout:
+                code = main([
+                    "inbox", "reply", key, "--text-file", str(text_path),
+                    "--serial", "synthetic-serial",
+                ])
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["status"], "sent")
+            self.assertEqual(
+                payload["results"][0]["filter_restore"],
+                "not_restored_original_mode_unknown",
+            )
+
 
 class TestInboxReconcileReplyCLI(unittest.TestCase):
     """Inbox reconcile-reply 需显式确认并经只读核对后收敛 unknown 回复预占。"""

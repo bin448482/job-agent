@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from actions.boss import BossActions, PageKind
+from actions.boss import BossActionError, BossActions, ListPage, PageKind, PageState
 from actions.boss.messages import (
     ConversationRef, ConversationView, Message, MessageDirection, MessageType,
 )
@@ -1379,6 +1379,176 @@ class InboxReplyFlowTests(unittest.TestCase):
             self.assertEqual(
                 [call for call in device.calls if call[0] == "prepare_text_input"], [],
             )
+
+
+    def _active_filter_actions(self, *, mode: str | None, restored=None,
+                               clear_error: BossActionError | None = None,
+                               views: list[ConversationView]):
+        """构造列表有激活筛选且已打开目标聊天的假动作，供 reply 全链路核对。"""
+
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        actions.inspect_page.return_value = PageState(kind=PageKind.MESSAGES)
+        actions.read_conversation_list.return_value = ListPage(
+            items=(), page=PageState(kind=PageKind.MESSAGES),
+            filter_active=True, filter_mode=mode, filter_source="existing_filter",
+            ui_xml="<hierarchy/>",
+        )
+        if clear_error is not None:
+            actions.restore_conversation_filter.side_effect = [
+                clear_error, ListPage(
+                    items=(), page=PageState(kind=PageKind.MESSAGES),
+                    filter_active=True, filter_mode=mode, filter_source="existing_filter",
+                    ui_xml="<hierarchy/>",
+                ),
+            ]
+        else:
+            actions.restore_conversation_filter.return_value = ListPage(
+                items=(), page=PageState(kind=PageKind.MESSAGES),
+                filter_active=False, filter_mode="all", filter_source="unfiltered",
+                ui_xml="<hierarchy/>",
+            )
+        actions.locate_conversation.return_value = SimpleNamespace(
+            status="found",
+            summary=SimpleNamespace(ref=ConversationRef(
+                contact="合成联系人", company="合成公司",
+            )),
+            budget_exhausted=False, scans=0,
+        )
+        actions.open_conversation.return_value = SimpleNamespace(
+            page=PageState(kind=PageKind.CHAT),
+        )
+        actions.locate_message.return_value = SimpleNamespace(status="found")
+        actions.read_conversation.side_effect = views
+        actions.return_to.return_value = PageState(kind=PageKind.MESSAGES)
+        if restored is not None:
+            actions.set_conversation_filter.side_effect = restored
+        elif mode is not None:
+            actions.set_conversation_filter.return_value = ListPage(
+                items=(), page=PageState(kind=PageKind.MESSAGES),
+                filter_active=True, filter_mode=mode, filter_source=mode,
+                ui_xml="<hierarchy/>",
+            )
+        return actions
+
+    def _filter_error(self, reason: str) -> BossActionError:
+        """构造不含真实现场的筛选动作错误。"""
+
+        return BossActionError(
+            reason=reason, page=PageState(kind=PageKind.MESSAGES),
+            trace_id=None, operation_id="op-filter-synthetic",
+        )
+
+    def test_active_filter_unknown_mode_verify_and_send_leave_unfiltered(self):
+        """模式未知的激活筛选下核对与发送正常完成，结束时如实记录未恢复原模式。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-filter-unknown",
+            )
+            stack.callback(connection.close)
+            base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+            after_send = base + [
+                self._message("out-manual", MessageDirection.OUTBOUND, self.text),
+            ]
+            actions = self._active_filter_actions(
+                mode=None, views=[self._view(base), self._view(base), self._view(after_send)],
+            )
+            calls: list[dict] = []
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(result.filter_restore, "not_restored_original_mode_unknown")
+            self.assertEqual(len(calls), 1)
+            actions.restore_conversation_filter.assert_called_once()
+            self.assertFalse(
+                actions.restore_conversation_filter.call_args.kwargs["original_active"],
+            )
+            actions.set_conversation_filter.assert_not_called()
+            actions.return_to.assert_not_called()
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
+
+    def test_active_filter_known_mode_restores_after_sent(self):
+        """原模式明确为 unread 时发送成功后回列表重新应用并确认原筛选。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-filter-known",
+            )
+            stack.callback(connection.close)
+            base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+            after_send = base + [
+                self._message("out-manual", MessageDirection.OUTBOUND, self.text),
+            ]
+            actions = self._active_filter_actions(
+                mode="unread",
+                views=[self._view(base), self._view(base), self._view(after_send)],
+            )
+            calls: list[dict] = []
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(result.filter_restore, "restored")
+            actions.set_conversation_filter.assert_called_once()
+            self.assertEqual(actions.set_conversation_filter.call_args.args[0], "unread")
+            calls_order = [call[0] for call in actions.method_calls]
+            self.assertLess(calls_order.index("return_to"), calls_order.index("set_conversation_filter"))
+
+    def test_active_filter_restore_failure_after_sent_keeps_sent_warning(self):
+        """文本已发送但原筛选恢复失败时保留 sent，并显式附加 filter_restore=failed。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-filter-restore-fail",
+            )
+            stack.callback(connection.close)
+            base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+            after_send = base + [
+                self._message("out-manual", MessageDirection.OUTBOUND, self.text),
+            ]
+            actions = self._active_filter_actions(
+                mode="unread", restored=self._filter_error("filter_option_unavailable"),
+                views=[self._view(base), self._view(base), self._view(after_send)],
+            )
+            calls: list[dict] = []
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "sent")
+            self.assertIsNone(result.reason_code)
+            self.assertEqual(result.filter_restore, "failed")
+            self.assertEqual(len(calls), 1)
+
+    def test_active_filter_clear_failure_blocks_before_send(self):
+        """筛选清除本身失败时以真实原因 blocked，不进入发送。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-filter-clear-fail",
+            )
+            stack.callback(connection.close)
+            actions = self._active_filter_actions(
+                mode=None, clear_error=self._filter_error("filter_cancel_control_unavailable"),
+                views=[self._view([])],
+            )
+            calls: list[dict] = []
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "blocked")
+            self.assertEqual(result.reason_code, "filter_cancel_control_unavailable")
+            self.assertEqual(calls, [])
+            actions.locate_conversation.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 # tests/ 目录指南
 
+2026-12-24 Inbox 激活筛选清除与条件恢复回归（离线合成）：扩展 `test_workflows.py` 新增 `InboxVerifyFilterRestoreTests` 5 方法覆盖 verify 模式未知清除并记录 `not_restored_original_mode_unknown`、已知 unread/read 模式显式恢复确认、恢复失败/未确认 blocked、控件缺失/面板遮挡/清除确认失败真实原因及清除后失败保留核心原因；`test_inbox_reply_flow.py` 新增 4 方法用假动作覆盖激活筛选下 reply 核对/发送成功、模式未知保持未筛选、已知模式发送后恢复及恢复失败保留 sent 警告、清除失败发送前 blocked；`test_cli/test_inbox_reconcile.py` 新增 `ReconcileFilterTests` 4 方法覆盖 reconcile 清除/恢复/负向原因；`test_cli/test_workflow.py` 新增 1 方法验证 CLI reply 透传 restore 警告；`test_boss_messages.py` 新增 1 方法验证激活筛选仅“取消筛选”时 `set_conversation_filter` 不误当“筛选”入口点击，既有恢复动作用例继续覆盖取消控件确认与遮挡/缺失契约。仅临时 SQLite/MagicMock 动作，未操作设备/模型/真实库。
+
 ## 目录职责
 
 承载 BOSS 业务动作、CLI、配置、doctor、数据库及 LLM 合同的标准库 unittest。actions/device 独立测试已按项目决定移除，设备集成行为由 BOSS/CLI/doctor 覆盖。
@@ -8,7 +10,7 @@
 
 - `test_boss_navigation.py`：B0 识页/通知/返回、trace 父子关联、顶部标签分类、简历发送成功后系统行（含「您的附件简历…已发送给Boss」，请求行不算）、海外 HR 跨境简历同意框（「确定与对方交换简历吗？」识别与唯一确认）、交换确认框、真实弹窗与内嵌卡区分、恢复候选的语义/唯一性/陈旧/歧义/unknown 边界；含 return_to/tap_chat_shortcut/confirm_chat_shortcut 的 `before` 复用守卫、失效回退与单次点击断言。
 - `test_boss_jobs.py`：B1 视口、来源、方向/预算、点击区可见性、最新 XML 唯一重定位、partial 详情、字段差异以详情为准、角色/客户公司归一、代理公司排除及同次取证。
-- `test_boss_messages.py`：B2 沟通/发送、草稿保护（含仅按调用方核实旧自动草稿哈希清空重输/同文续发，未知草稿仍拒绝）、输入全文及歧义救援/拒绝、点击前预留回调、单次发送/输入消费/唯一新增出站/失败/发送中/输入法恢复；B3 筛选面板/应用/恢复、配对证据/角标三态、行结构/完整性、预览哈希身份、代理/猎头副标题下职位卡客户公司不参与会话身份、滚动来源/进展/边界/预算与 facade 透传；含 read_conversation_list 的 `before` XML 复用、新鲜截图配对与失效回退。
+- `test_boss_messages.py`：B2 沟通/发送、草稿保护（含仅按调用方核实旧自动草稿哈希清空重输/同文续发，未知草稿仍拒绝）、输入全文及歧义救援/拒绝、点击前预留回调、单次发送/输入消费/唯一新增出站/失败/发送中/输入法恢复；B3 筛选面板/应用/恢复（含激活筛选只有“取消筛选”时不得被 set_conversation_filter 误当“筛选”入口点击）、配对证据/角标三态、行结构/完整性、预览哈希身份、代理/猎头副标题下职位卡客户公司不参与会话身份、滚动来源/进展/边界/预算与 facade 透传；含 read_conversation_list 的 `before` XML 复用、新鲜截图配对与失效回退。
 - `test_boss_cleanup.py`：B4 唯一目标、身份不足/歧义零删除、菜单外框/邻接/同包同 Activity、专有 UNKNOWN 确认框的精确联系人及唯一按钮、拒绝分支关闭菜单、删除后目标消失与非空邻居锚点、confirm_clicks≤1 和 unknown 不重放；素材为合成坐标/XML，不能用真实身份取代。
 - `test_config.py`：仅 .env 配置、系统环境忽略、默认/覆盖、未知键与非法值、清理天数正整数合同。
 - `test_llm_recovery.py`：恢复请求/响应严格合同、候选绑定、PNG 多模态与传输前拒绝、请求 User-Agent；另含新职位 CLI 同次取证。

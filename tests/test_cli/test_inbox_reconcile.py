@@ -7,9 +7,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
-from actions.boss import ConversationRef
+from actions.boss import BossActionError, ConversationRef, ListPage, PageKind, PageState
 from database.models import now_local
 from database.queries import open_db
 from workflows.boss import inbox_reconcile
@@ -147,6 +148,160 @@ class ReconcileBatchTests(unittest.TestCase):
         self.assertTrue(all(timeout_s == 90.0 for _item, timeout_s in observed))
         self.assertEqual([result.status for result in results],
                          ["performed", "performed"])
+
+
+class ReconcileFilterTests(unittest.TestCase):
+    """验证激活筛选下 reconcile 的清除、条件恢复与真实失败原因。"""
+
+    def _target(self) -> InboxReconcileTarget:
+        """构造单个 reconcile 目标。"""
+
+        return InboxReconcileTarget(
+            item_id="item-filter", conversation_key="boss:contact:filter-reconcile",
+            followup_id=1, discovery_id=2, graph_action_id=3,
+            ref=ConversationRef(contact="合成联系人", company="合成公司"),
+        )
+
+    def _page(self, *, active, mode=None) -> ListPage:
+        """构造只含筛选状态的合成列表页。"""
+
+        return ListPage(
+            items=(), page=PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin"),
+            filter_active=active, filter_mode=mode,
+            filter_source="existing_filter" if active else "unfiltered",
+            ui_xml="<hierarchy/>",
+        )
+
+    def _error(self, reason: str, *, effect: bool = False) -> BossActionError:
+        """构造合成动作错误。"""
+
+        return BossActionError(
+            reason=reason, page=PageState(kind=PageKind.MESSAGES),
+            trace_id=None, operation_id="op-reconcile-filter",
+            effect_may_have_occurred=effect,
+        )
+
+    def _actions(self, *, active_mode: str | None = None,
+                 clear_error: BossActionError | None = None,
+                 restored=None):
+        """构造按脚本清除/恢复筛选并返回聊天顶部 XML 的假动作。"""
+
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        actions.inspect_page.return_value = PageState(kind=PageKind.MESSAGES)
+        actions.read_conversation_list.return_value = self._page(
+            active=True, mode=active_mode,
+        )
+        if clear_error is not None:
+            actions.restore_conversation_filter.side_effect = [
+                clear_error, self._page(active=True, mode=active_mode),
+            ]
+        else:
+            actions.restore_conversation_filter.return_value = self._page(
+                active=False, mode="all",
+            )
+        actions.locate_conversation.return_value = SimpleNamespace(
+            status="found", summary=SimpleNamespace(ref=self._target().ref),
+            budget_exhausted=False, scans=0,
+        )
+        actions.open_conversation.return_value = None
+        actions.read_page_snapshot.return_value = (
+            PageState(kind=PageKind.CHAT), _toolbar_xml("已发送"),
+        )
+        actions.return_to.return_value = PageState(kind=PageKind.MESSAGES)
+        if restored is not None:
+            actions.set_conversation_filter.side_effect = restored
+        elif active_mode is not None:
+            actions.set_conversation_filter.return_value = self._page(
+                active=True, mode=active_mode,
+            )
+        return actions
+
+    def test_unknown_mode_clears_and_reports_not_restored(self):
+        """模式未知时清除后保持未筛选并显式记录未恢复原模式。"""
+
+        actions = self._actions(active_mode=None)
+        result = inbox_reconcile.run_inbox_reconcile(
+            self._target(), actions=actions, timeout_s=5,
+        )
+
+        self.assertEqual(result.status, "performed")
+        self.assertEqual(result.filter_restore, "not_restored_original_mode_unknown")
+        self.assertEqual(result.evidence["filter_restore"], "not_restored_original_mode_unknown")
+        actions.restore_conversation_filter.assert_called_once()
+        self.assertFalse(
+            actions.restore_conversation_filter.call_args.kwargs["original_active"],
+        )
+        actions.set_conversation_filter.assert_not_called()
+        actions.return_to.assert_called_once()
+
+    def test_known_mode_reapplies_original_filter(self):
+        """模式明确为 unread 时在返回列表后重新应用并确认。"""
+
+        actions = self._actions(active_mode="unread")
+        result = inbox_reconcile.run_inbox_reconcile(
+            self._target(), actions=actions, timeout_s=5,
+        )
+
+        self.assertEqual(result.status, "performed")
+        self.assertEqual(result.filter_restore, "restored")
+        self.assertEqual(result.evidence["filter_restore"], "restored")
+        actions.set_conversation_filter.assert_called_once()
+        self.assertEqual(actions.set_conversation_filter.call_args.args[0], "unread")
+        calls = [call[0] for call in actions.method_calls]
+        self.assertLess(calls.index("return_to"), calls.index("set_conversation_filter"))
+
+    def test_restore_failure_blocks_when_mode_known(self):
+        """已知模式恢复失败或不确认返回 blocked/filter_restore_failed。"""
+
+        for name, restored in (
+            ("raises", self._error("filter_option_unavailable")),
+            ("unconfirmed", None),
+        ):
+            with self.subTest(case=name):
+                if name == "raises":
+                    actions = self._actions(active_mode="read", restored=restored)
+                else:
+                    actions = self._actions(active_mode="read")
+                    actions.set_conversation_filter.return_value = self._page(
+                        active=False, mode="all",
+                    )
+                result = inbox_reconcile.run_inbox_reconcile(
+                    self._target(), actions=actions, timeout_s=5,
+                )
+                self.assertEqual(result.status, "blocked")
+                self.assertEqual(result.reason, "filter_restore_failed")
+                self.assertEqual(result.filter_restore, "failed")
+
+    def test_clear_failure_returns_real_reason(self):
+        """清除抛错或结果未确认时返回真实原因，不误用筛选入口。"""
+
+        cases = (
+            ("control_missing", "filter_cancel_control_unavailable", False),
+            ("panel_covered", "filter_cancel_control_unavailable", False),
+            ("clear_unconfirmed_raise", "filter_restore_unconfirmed", True),
+        )
+        for name, reason, effect in cases:
+            with self.subTest(case=name):
+                actions = self._actions(
+                    active_mode=None, clear_error=self._error(reason, effect=effect),
+                )
+                result = inbox_reconcile.run_inbox_reconcile(
+                    self._target(), actions=actions, timeout_s=5,
+                )
+                self.assertEqual(result.status, "blocked")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.filter_restore, "restored")
+                actions.set_conversation_filter.assert_not_called()
+
+        actions = self._actions(active_mode=None)
+        actions.restore_conversation_filter.return_value = self._page(active=True, mode=None)
+        result = inbox_reconcile.run_inbox_reconcile(
+            self._target(), actions=actions, timeout_s=5,
+        )
+        self.assertEqual(result.status, "blocked")
+        self.assertEqual(result.reason, "filter_clear_unconfirmed")
+        self.assertEqual(result.filter_restore, "restored")
 
 
 class ReconcileRecordTests(unittest.TestCase):

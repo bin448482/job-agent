@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-24 Inbox 激活筛选清除与条件恢复回归（离线合成）：`test_workflows.py` 新增 `InboxVerifyFilterRestoreTests` 5 方法，验证 activate filter 仅含“取消筛选”时 verify 经 `restore_conversation_filter(original_active=False)` 清除并定位/核对、模式未知如实返回 `not_restored_original_mode_unknown` 且不猜模式、模式已知 unread/read 显式恢复并确认、恢复失败/未确认返回 `filter_restore_failed`、控件缺失/面板遮挡/清除确认失败返回真实 blocked 原因、清除后核对失败保留核心 unverified 原因；`test_inbox_reply_flow.py` 新增 4 方法覆盖激活筛选下 reply 核对与单次发送、模式未知/已知恢复、恢复失败保留 sent 警告及清除失败发送前 blocked。仅 MagicMock 动作/临时 SQLite/合成消息，未操作设备、模型或正式库。
+
 2026-12-24 auto review 时间格式回归（离线合成）：`test_workflows.py` 的 `UnreadReviewRecordTests` 新增 `test_record_run_review_writes_local_iso_operation_timestamps`，在旧 `CURRENT_TIMESTAMP` 默认值临时库上保留既有 ISO 行并多轮调用 `record_run_review`（含同键幂等重复），验证 `operation_records` 与 `workflow_decisions` 时间显式本地 +08:00 ISO 且 `validate_schema_report` 通过。仅临时 SQLite，未操作设备/模型/正式库。
 
 2026-12-24 Inbox 顶部动作产物识别回归（离线合成）：扩展 `test_inbox_reply_flow.py` 覆盖已记录 auto holding + performed resume/wechat/phone 顶部产物手动回复发送收尾、外部未记录文本仍 answered_external/superseded（锚点后/锚点前超额）、仅顶部动作无 holding 的同钟点同文与卡片产物、异钟点外部拒绝、同文产物不干扰发送后新出站，以及旧待办 superseded 无 pending 仍可发送；扩展 `test_workflows.py` 的 `InboxVerifyTailProofTests` 覆盖顶部动作上下文归属、外部文本、旧动作与钟点冲突。仅临时 SQLite/合成消息/替身，未实机复验。

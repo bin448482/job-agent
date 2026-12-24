@@ -1,5 +1,7 @@
 # cli/commands 目录指南
 
+2026-12-24 Inbox 筛选恢复结果透传（离线实施，未实机）：`inbox.py` 的 `verify` 保留 `filter_restore`（含 `not_restored_original_mode_unknown`）并在验证审计中记录非默认值；`reconcile`/`reply`/`reconcile-reply` 单条结果透传 `filter_restore`，已 sent 的恢复失败仍保留 `sent` 并附加 `failed` 警告，不将未知模式无精确恢复误报为 blocked。无新参数或 schema；仅合成验证。
+
 2026-12-24 auto review 时间戳回归（离线合成）：`test_auto.py` 扩展 `auto run` 运行级停机审核用例，在 `operation_records.created_at` 仍保留旧 `CURRENT_TIMESTAMP` 默认值的临时库中多轮写入审核操作（含既有 ISO 行与重复幂等调用），验证 `operation_records` 的 `started_at`/`ended_at`/`created_at` 与审核决定时间均为本地 +08:00 ISO，且 `validate_schema_report` 不再报 `timestamp_format_mixed`；`workflows/unread_review.py` 的 `record_run_review` 显式写入 `created_at`。不操作设备、模型、真实库或 `.env`。
 
 2026-12-24 Inbox 顶部动作产物核对接线（离线实施，未实机）：`inbox.py` 的 `verify` 路径额外读取 `database.queries.recorded_top_action_context` 并传给 `run_inbox_verify(top_action_context=...)`，使自动未读流程已审计 `performed` 顶部动作产生的出站卡片/请求不再被误判 `answered_external`；真正未记录外部人工文本仍触发保护，旧待办已 superseded、无 pending 时 `inbox reply` 仍可按会话键或历史消息键解析并发送。无新参数、输出或 schema 变化。

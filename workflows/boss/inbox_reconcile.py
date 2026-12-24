@@ -10,8 +10,8 @@ from __future__ import annotations
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from typing import Callable, Literal
+from dataclasses import dataclass, replace
+from typing import Any, Callable, Literal
 
 from actions.boss import BossActions
 from actions.boss import shortcuts
@@ -42,6 +42,9 @@ class InboxReconcileResult:
     reason: str | None
     resume_state: str
     evidence: dict
+    filter_restore: Literal[
+        "restored", "failed", "not_needed", "not_restored_original_mode_unknown",
+    ] = "not_needed"
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,9 @@ class InboxReconcileCapture:
     target: InboxReconcileTarget
     xml: str | None = None
     result: InboxReconcileResult | None = None
+    filter_restore: Literal[
+        "restored", "failed", "not_needed", "not_restored_original_mode_unknown",
+    ] = "not_needed"
 
 
 def action_entry_kind(action_type: str) -> str | None:
@@ -102,6 +108,65 @@ def _remaining(deadline: float) -> float:
     return max(0.0, deadline - time.monotonic())
 
 
+_FILTER_MODES = frozenset({"all", "unread", "read"})
+
+
+def _original_filter_mode(listing: Any) -> str | None:
+    """仅当列表明确报告 unread/read/all 时记录原筛选模式，未知不猜测。"""
+
+    mode = getattr(listing, "filter_mode", None)
+    return mode if isinstance(mode, str) and mode in _FILTER_MODES else None
+
+
+def _restore_filter_mode(actions: BossActions, mode: str, *, deadline: float) -> bool:
+    """按明确记录的原模式显式恢复筛选，并要求新列表确认已激活。"""
+
+    try:
+        restored = actions.set_conversation_filter(mode, timeout_s=_remaining(deadline))
+    except BossActionError:
+        return False
+    return getattr(restored, "filter_active", None) is True
+
+
+def _recover_filter_after_clear_failure(
+    actions: BossActions, mode: str | None, *, deadline: float,
+) -> str:
+    """清除筛选失败后确认原筛选仍在；原模式已知且已失活时尝试显式恢复。"""
+
+    try:
+        preserved = actions.restore_conversation_filter(
+            original_active=True, timeout_s=_remaining(deadline),
+        )
+    except BossActionError as error:
+        if error.reason != "filter_original_state_changed":
+            return "failed"
+    else:
+        if getattr(preserved, "filter_active", None) is True:
+            return "restored"
+    if mode is None:
+        return "not_restored_original_mode_unknown"
+    return "restored" if _restore_filter_mode(actions, mode, deadline=deadline) else "failed"
+
+
+def _with_restore(result: InboxReconcileResult, state: str) -> InboxReconcileResult:
+    """把筛选恢复状态同时写入结果字段与 evidence 审计字典。"""
+
+    evidence = dict(result.evidence)
+    evidence["filter_restore"] = state
+    return replace(result, filter_restore=state, evidence=evidence)
+
+
+def _capture_restore(capture: InboxReconcileCapture, state: str) -> InboxReconcileCapture:
+    """附加筛选恢复状态到取证结果；已有判定结果同步写入字段与 evidence。"""
+
+    if state == "not_needed" and capture.filter_restore == "not_needed":
+        return capture
+    result = capture.result
+    if result is not None:
+        result = _with_restore(result, state)
+    return replace(capture, result=result, filter_restore=state)
+
+
 def _read_chat_xml(
     actions: BossActions, ref: ConversationRef, *, deadline: float,
 ) -> str | None:
@@ -129,67 +194,99 @@ def capture_inbox_reconcile(
     if type(timeout_s) not in (int, float) or timeout_s <= 0:
         raise ValueError("inbox_reconcile_timeout_invalid")
     deadline = time.monotonic() + float(timeout_s)
-    filter_changed = False
-    original_filter: bool | None = None
-    try:
-        page = actions.inspect_page(timeout_s=_remaining(deadline))
-        if page.kind == PageKind.CHAT:
-            try:
-                xml = _read_chat_xml(actions, target.ref, deadline=deadline)
-            except BossActionError as error:
-                if error.reason not in {"identity_mismatch", "identity_unavailable"}:
-                    raise
-                # 当前在其它会话聊天页：只读回列表后按保存身份重新定位，不直接 blocked。
+    filter_cleared = False
+    original_mode: str | None = None
+    restore_state = "not_needed"
+
+    def capture_before_restore() -> InboxReconcileCapture:
+        """只读取证与清除筛选；原筛选恢复由串行收尾统一处理。"""
+
+        nonlocal filter_cleared, original_mode, restore_state
+        try:
+            page = actions.inspect_page(timeout_s=_remaining(deadline))
+            if page.kind == PageKind.CHAT:
+                try:
+                    xml = _read_chat_xml(actions, target.ref, deadline=deadline)
+                except BossActionError as error:
+                    if error.reason not in {"identity_mismatch", "identity_unavailable"}:
+                        raise
+                    # 当前在其它会话聊天页：只读回列表后按保存身份重新定位，不直接 blocked。
+                    page = actions.open_messages(timeout_s=_remaining(deadline))
+                    if page.kind != PageKind.MESSAGES:
+                        return InboxReconcileCapture(target, result=_blocked("unsupported_page"))
+                else:
+                    if xml is None:
+                        return InboxReconcileCapture(target, result=_blocked("chat_identity_unconfirmed"))
+                    return InboxReconcileCapture(target, xml=xml)
+            if page.kind != PageKind.MESSAGES:
                 page = actions.open_messages(timeout_s=_remaining(deadline))
                 if page.kind != PageKind.MESSAGES:
                     return InboxReconcileCapture(target, result=_blocked("unsupported_page"))
-            else:
-                if xml is None:
-                    return InboxReconcileCapture(target, result=_blocked("chat_identity_unconfirmed"))
-                return InboxReconcileCapture(target, xml=xml)
-        if page.kind != PageKind.MESSAGES:
-            page = actions.open_messages(timeout_s=_remaining(deadline))
-            if page.kind != PageKind.MESSAGES:
-                return InboxReconcileCapture(target, result=_blocked("unsupported_page"))
-        listing = actions.read_conversation_list(timeout_s=_remaining(deadline))
-        original_filter = listing.filter_active
-        if original_filter is None:
-            return InboxReconcileCapture(target, result=_blocked("filter_state_unknown"))
-        if original_filter:
-            cleared = actions.set_conversation_filter("all", timeout_s=_remaining(deadline))
-            if cleared.filter_active is not False:
-                return InboxReconcileCapture(target, result=_blocked("filter_clear_unconfirmed"))
-            filter_changed = True
-        location = actions.locate_conversation(target.ref, timeout_s=_remaining(deadline))
-        if location.status == "ambiguous":
-            return InboxReconcileCapture(target, result=_blocked("conversation_ambiguous"))
-        if location.status != "found":
-            if location.budget_exhausted:
-                return InboxReconcileCapture(target, result=_blocked("conversation_scan_incomplete"))
-            return InboxReconcileCapture(target, result=InboxReconcileResult(
-                "superseded", "conversation_not_found", "not_found",
-                {"source": "inbox_reconcile", "resume_state": "not_found",
-                 "scans": location.scans},
-            ))
-        actions.open_conversation(target.ref, timeout_s=_remaining(deadline))
-        page, xml = actions.read_page_snapshot(timeout_s=_remaining(deadline))
-        if page.kind != PageKind.CHAT or not xml:
-            return InboxReconcileCapture(target, result=_blocked("chat_unconfirmed"))
-        return InboxReconcileCapture(target, xml=xml)
-    except BossActionError as error:
-        return InboxReconcileCapture(target, result=_blocked(error.reason or "action_failed"))
-    finally:
-        try:
-            actions.return_to("messages", timeout_s=_remaining(deadline))
-        except Exception:  # noqa: BLE001 - 清理调用失败不覆盖已取得或已判定的核对结果
-            pass
-        if filter_changed:
-            try:
-                actions.restore_conversation_filter(
-                    original_active=True, timeout_s=_remaining(deadline),
-                )
-            except Exception:  # noqa: BLE001 - 同上，保留原核对/阻塞结果
-                pass
+            listing = actions.read_conversation_list(timeout_s=_remaining(deadline))
+            original_filter = listing.filter_active
+            if original_filter is None:
+                return InboxReconcileCapture(target, result=_blocked("filter_state_unknown"))
+            if original_filter:
+                original_mode = _original_filter_mode(listing)
+                try:
+                    cleared = actions.restore_conversation_filter(
+                        original_active=False, timeout_s=_remaining(deadline),
+                    )
+                except BossActionError as error:
+                    restore_state = _recover_filter_after_clear_failure(
+                        actions, original_mode, deadline=deadline,
+                    )
+                    return _capture_restore(
+                        InboxReconcileCapture(
+                            target, result=_blocked(error.reason or "action_failed"),
+                        ),
+                        restore_state,
+                    )
+                if getattr(cleared, "filter_active", None) is not False:
+                    restore_state = _recover_filter_after_clear_failure(
+                        actions, original_mode, deadline=deadline,
+                    )
+                    return _capture_restore(
+                        InboxReconcileCapture(
+                            target, result=_blocked("filter_clear_unconfirmed"),
+                        ),
+                        restore_state,
+                    )
+                filter_cleared = True
+            location = actions.locate_conversation(target.ref, timeout_s=_remaining(deadline))
+            if location.status == "ambiguous":
+                return InboxReconcileCapture(target, result=_blocked("conversation_ambiguous"))
+            if location.status != "found":
+                if location.budget_exhausted:
+                    return InboxReconcileCapture(target, result=_blocked("conversation_scan_incomplete"))
+                return InboxReconcileCapture(target, result=InboxReconcileResult(
+                    "superseded", "conversation_not_found", "not_found",
+                    {"source": "inbox_reconcile", "resume_state": "not_found",
+                     "scans": location.scans},
+                ))
+            actions.open_conversation(target.ref, timeout_s=_remaining(deadline))
+            page, xml = actions.read_page_snapshot(timeout_s=_remaining(deadline))
+            if page.kind != PageKind.CHAT or not xml:
+                return InboxReconcileCapture(target, result=_blocked("chat_unconfirmed"))
+            return InboxReconcileCapture(target, xml=xml)
+        except BossActionError as error:
+            return InboxReconcileCapture(target, result=_blocked(error.reason or "action_failed"))
+
+    capture = capture_before_restore()
+    try:
+        actions.return_to("messages", timeout_s=_remaining(deadline))
+    except Exception:  # noqa: BLE001 - 清理调用失败不覆盖已取得或已判定的核对结果
+        pass
+    if filter_cleared:
+        if original_mode is None:
+            restore_state = "not_restored_original_mode_unknown"
+        elif _restore_filter_mode(actions, original_mode, deadline=deadline):
+            restore_state = "restored"
+        else:
+            return InboxReconcileCapture(
+                target, result=_blocked("filter_restore_failed"), filter_restore="failed",
+            )
+    return _capture_restore(capture, restore_state)
 
 
 def judge_inbox_reconcile_capture(capture: InboxReconcileCapture) -> InboxReconcileResult:
@@ -198,16 +295,22 @@ def judge_inbox_reconcile_capture(capture: InboxReconcileCapture) -> InboxReconc
     if not isinstance(capture, InboxReconcileCapture):
         raise ValueError("inbox_reconcile_capture_invalid")
     if capture.result is not None:
-        return capture.result
+        result = capture.result
+        if result.filter_restore != "not_needed":
+            return result
+        if capture.filter_restore != "not_needed":
+            return _with_restore(result, capture.filter_restore)
+        return result
     if not isinstance(capture.xml, str):
-        return _blocked("chat_unconfirmed")
+        result = _blocked("chat_unconfirmed")
+        return _with_restore(result, capture.filter_restore) if capture.filter_restore != "not_needed" else result
     action_type = capture.target.action_type
     state = entry_state_from_xml(capture.xml, action_type)
     unknown_reason = (
         "resume_state_unknown"
         if action_type == "unread_resume" else "entry_state_unknown"
     )
-    return InboxReconcileResult(
+    result = InboxReconcileResult(
         "performed" if state == "performed"
         else "not_performed" if state == "not_performed" else "unknown",
         None if state != "unknown" else unknown_reason,
@@ -215,6 +318,7 @@ def judge_inbox_reconcile_capture(capture: InboxReconcileCapture) -> InboxReconc
         {"source": "inbox_reconcile", "resume_state": state,
          "action_type": action_type, "entry_state": state},
     )
+    return _with_restore(result, capture.filter_restore) if capture.filter_restore != "not_needed" else result
 
 
 def run_inbox_reconcile(
