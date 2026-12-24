@@ -1,6 +1,6 @@
 # job-agent 新用户引导说明
 
-面向第一次接触 job-agent 的零背景新用户和维护者：说明首次接触怎么被引导、默认策略、各工作流真实边界、手机断开与 unknown 处理、隐私数据流，以及执行后如何汇报。本文与 `job-agent-onboarding` skill（`skills/job-agent-onboarding/SKILL.md`）描述同一套引导语义，二者冲突时以本文和当前 CLI 合同为准。
+面向第一次接触 job-agent 的零背景新用户和维护者：说明首次接触怎么被引导、默认策略、各工作流真实边界、手机断开与 unknown 处理、隐私数据流，以及执行后如何汇报。本文与 `job-agent-onboarding` skill（`skills/job-agent-onboarding/SKILL.md`）描述同一套引导语义，二者冲突时以本文和当前 CLI 合同为准。人工操作步骤、每步预期结果、常见失败与入口选择见 [新用户使用说明](job-agent_新用户使用说明.md)。
 
 ## 一、这是什么、需要准备什么
 
@@ -46,7 +46,7 @@ job-agent 是运行在你自己电脑上的求职助手：通过命令行和 ADB
 | `python -m cli workflow unread-messages --serial SERIAL`（前置：连好手机 + 已确认画像 + `.env` 有效 LLM 配置） | 有副作用 | 打开会话就会消耗手机端未读标记（即使关掉发送类动作也一样）；五类动作默认真实执行；可用对应 `--no-authorize-*` 关闭某类（关闭后只判断和记账、不执行），但不主动引导用户关闭，只在用户明确要求时说明可逐项关闭。unknown 不重放。整体尚未实机验收。 |
 | `python -m cli workflow new-jobs --serial SERIAL`（前置：连好手机；不需要 LLM 配置） | 有副作用 | 操作真实 BOSS 应用并可能发送固定招呼；默认一轮 5 个、每日上限 10、批次冷却 30 分钟，用固定招呼、不调用 LLM；`--manual` 只跳过冷却、不跳过每日上限。仅有限真机尝试，整批未通过实机验收。 |
 | `python -m cli workflow cleanup --serial SERIAL --dry-run`（前置：连好手机） | 只读 | 只列名单、统计超期会话，不删除。 |
-| `python -m cli workflow cleanup --serial SERIAL --delete`（前置：连好手机） | 有副作用 | 真的删除手机端超期会话：已读筛选、先审计后删除、遇到 unknown 立即停手、删除后恢复筛选；本机数据库记录保留。`--dry-run` 与 `--delete` 必须显式二选一，没选只会提示选一个（`mode_required` 只是提示、不是故障）。保留期默认 7 天（`MESSAGE_CLEANUP_DAYS=7`，严格按 N×24 小时计），真实删除尚未实机验收，列表底部 30 天边界未证明。 |
+| `python -m cli workflow cleanup --serial SERIAL --delete`（前置：连好手机） | 有副作用 | 真的删除手机端超期会话：先清除并核验当前未筛选，再从可确认的最旧端向较新方向扫描；只删严格早于保留期、身份完整唯一且无 pending Inbox 待办的 HR 会话（未读状态不豁免）；每条先审计后删除，遇到 unknown 或明确未删除立即停手、不重试、不二次删除；不应用已读/未读筛选，也不恢复原筛选；本机数据库记录保留。`--dry-run` 与 `--delete` 必须显式二选一，没选返回 `mode_required`（只是提示、不是故障），同时给返回 `dry_run_delete_conflict`。保留期默认 7 天（`MESSAGE_CLEANUP_DAYS=7`，严格按 N×24 小时计），真实删除尚未实机验收，列表底部 30 天边界未证明。 |
 | `python -m cli auto run --serial SERIAL`（前置：连好手机做真实运行） | 有副作用 | 用户说“自动运行”就直接真实执行（SERIAL 从 `adb devices -l` 第一列确认，不编造）：supervisor 先只读核对旧 unknown，再按未读 → 新职位 → 清理的顺序执行；未读任务不设整批时间上限（`--max-seconds 0`），新职位和清理仍受各自预算约束。整体未完成实机验收。 |
 
 ## 五、手机可以随时断开

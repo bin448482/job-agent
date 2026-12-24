@@ -60,7 +60,7 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 
 ## 快速开始
 
-> **第一次用？先看引导。** 零背景新用户请先读[新用户引导说明](docs/job-agent_新用户引导_说明.md)；agent / bot 第一次接触时会按 `job-agent-onboarding` skill（`skills/job-agent-onboarding/SKILL.md`）引导你，用“体检 / 未读 HR / 新职位 / 清理 / 自动运行”这类白话选项说明真实后果，不会一上来让你记内部命令名。
+> **第一次用？先看分步手册。** 零背景新用户请先读[新用户使用说明](docs/job-agent_新用户使用说明.md)（逐步命令、每步预期结果、常见失败与入口选择）；如需了解 agent / bot 首次引导语义和默认策略，见[新用户引导说明](docs/job-agent_新用户引导_说明.md)。agent / bot 第一次接触时会按 `job-agent-onboarding` skill（`skills/job-agent-onboarding/SKILL.md`）引导你，用“体检 / 未读 HR / 新职位 / 清理 / 自动运行”这类白话选项说明真实后果，不会一上来让你记内部命令名。
 
 这节说明如何准备 Python 环境（编程语言）、连接安卓手机并运行第一条工作流。第一次阅读可先跳过带折叠标记的细节小节。
 
@@ -173,7 +173,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 |---|---|---|
 | `python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]` | 执行新职位批次。 | 会操作真实 BOSS 应用并可能发送招呼；`--manual` 只跳过冷却；`--evidence-dir` 保存 B1 同次点击前后证据到忽略的本机目录。 |
 | `python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]` | 采集并处理未读 HR 会话。 | 打开会话会消耗未读状态；五类动作默认执行，可用对应 `--no-*` 关闭；unknown 不重放；整体尚未实机验收。 |
-| `python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM` | 按已保存目标处理单个会话。 | `--conversation` 必填；只定位当前目标，不扫列表、不补读历史；发送 unknown 不重放；未实机验收。 |
+| `python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM` | 按已保存目标处理单个会话。 | `--conversation` 必填；只定位当前目标，不扫列表、不补读完整历史（当前视口无 HR 文本时有界向上滚动到最近入站视口）；发送 unknown 不重放；未实机验收。 |
 | `python -m cli workflow chat-shortcut --serial SERIAL --action ACTION [--expect-conversation KEY]` | 操作当前聊天的简历、联系方式入口或关闭预览；`ACTION` 为 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone` 或 `cancel`。 | 设备操作；`--expect-conversation` 用于关闭预览后的会话核对。 |
 | `python -m cli inbox list --needs-review --format json` / `python -m cli inbox show ITEM --format json` | 查看本地 Inbox 清单或正文。 | 显示上次同步结果，不代表手机实时未读；只有 show 向 stdout 输出聊天正文。 |
 | `python -m cli inbox reconcile --all --serial SERIAL` | 只读核对并收敛顶部入口 unknown（resume/wechat/phone）与对应 discovery/followup/graph_action。 | 不发送、不删除；单目标取证有 90 秒上限，证据不足保持 pending。 |
@@ -423,6 +423,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 
 | 文档 | 内容 |
 |---|---|
+| [新用户使用说明](docs/job-agent_新用户使用说明.md) | 零背景新用户分步操作手册：准备环境、连接手机、只读体检、运行第一条工作流、看懂输出/待办/unknown、隐私与验收边界及文档导航。 |
 | [新用户引导说明](docs/job-agent_新用户引导_说明.md) | 零背景新用户首次接触、默认策略、各工作流真实边界、手机断开与 unknown、隐私数据流和执行后汇报，与 `job-agent-onboarding` skill 同一套语义。 |
 | [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md) | BOSS 导航、职位读取、沟通发送、未读会话和清理动作的设计与接口范围。 |
 | [新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md) | 新职位合同、实现状态、实机证据和未完成项。 |
