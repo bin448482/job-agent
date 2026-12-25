@@ -1570,6 +1570,126 @@ class BossMessagesTests(unittest.TestCase):
                                  2 if case == "unconfirmed" else 0)
                 self.assertNotIn("press_key", [c[0] for c in device.calls])
 
+    def test_filter_waits_for_stale_all_list_to_refresh_from_unread_filter(self) -> None:
+        """点确定后首次仍读到旧“全部”视口时补读；刷新出未读列表才算应用。"""
+
+        clock = _FakeClock()
+        all_xml = _messages_xml().replace('resource-id="unread_badge" text="2"',
+                                          'resource-id="unread_badge" text="0"')
+        stale_active = _messages_xml(filter_active=True).replace(
+            'resource-id="unread_badge" text="2"', 'resource-id="unread_badge" text="0"',
+        )
+        filtered_active = _messages_xml(filter_active=True).replace("张三", "李四")
+        with device_context(_FakeDevice, [_messages_xml()], name='b3-filter-stale-refresh') as (trace, device):
+            actions = _actions(device)
+            before = messages.parse_conversation_list(
+                PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity"),
+                all_xml,
+            )
+            dumps = [
+                _filter_panel_xml(), _filter_panel_xml("未读"),
+                stale_active, filtered_active,
+            ]
+            with patch.object(device, "dump_ui", side_effect=dumps), \
+                    patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                result = actions.set_conversation_filter(
+                    "unread", timeout_s=20.0, before=before,
+                )
+
+        self.assertEqual(result.filter_mode, "unread")
+        self.assertTrue(result.filter_active)
+        self.assertNotIn("filter_content_unconfirmed", result.status_evidence)
+        self.assertEqual(result.items[0].ref.contact, "李四")
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 3)
+        self.assertGreaterEqual(len(clock.sleeps), 1)
+        self.assertLessEqual(sum(clock.sleeps), messages._FILTER_APPLY_POLL_INTERVAL * 2)
+
+        state = {"stale": True}
+
+        def persistent_dump(*_args, **_kwargs):
+            """首次给面板，之后始终返回仍含已读行的旧“全部”列表。"""
+
+            state["n"] = state.get("n", 0) + 1
+            if state["n"] == 1:
+                return _filter_panel_xml()
+            if state["n"] == 2:
+                return _filter_panel_xml("未读")
+            return stale_active
+
+        clock2 = _FakeClock()
+        with device_context(_FakeDevice, [_messages_xml()], name='b3-filter-stale-flags') as (trace, device):
+            actions = _actions(device)
+            before = messages.parse_conversation_list(
+                PageState(PageKind.MESSAGES, actions.boss_package, ".MainActivity"),
+                all_xml,
+            )
+            with patch.object(device, "dump_ui", side_effect=persistent_dump), \
+                    patch.object(messages.time, "monotonic", clock2.monotonic), \
+                    patch.object(messages.time, "sleep", clock2.sleep):
+                stale = actions.set_conversation_filter(
+                    "unread", timeout_s=20.0, before=before,
+                )
+
+        self.assertTrue(stale.filter_active)
+        self.assertIn("filter_content_unconfirmed", stale.status_evidence)
+        self.assertEqual(len(clock2.sleeps), messages._FILTER_APPLY_MAX_READS - 1)
+
+    def test_filter_option_outside_panel_container_is_not_clicked(self) -> None:
+        """面板容器外伪造的同名选项不参与定位，缺目标选项时如实失败。"""
+
+        clock = _FakeClock()
+        decoy_panel = _filter_panel_xml("全部").replace(
+            '<node resource-id="tv_option_name" text="未读" bounds="[385,1146][685,1254]" '
+            'selected="false"/>', '',
+            1,
+        ).replace(
+            "</hierarchy>",
+            '<node resource-id="ll_options" clickable="true" bounds="[385,1146][685,1254]">'
+            '<node resource-id="tv_option_name" text="未读" bounds="[385,1146][685,1254]"/>'
+            "</node></hierarchy>",
+            1,
+        )
+        def decoy_dump(*_args, **_kwargs):
+            """首次读列表，点击筛选后始终返回只有面板外同名选项的页面。"""
+
+            calls = getattr(decoy_dump, "calls", 0) + 1
+            decoy_dump.calls = calls
+            return _messages_xml() if calls == 1 else decoy_panel
+
+        with device_context(_FakeDevice, [_messages_xml()], name='b3-filter-decoy-option') as (trace, device):
+            with patch.object(device, "dump_ui", side_effect=decoy_dump), \
+                    patch.object(messages.time, "monotonic", clock.monotonic), \
+                    patch.object(messages.time, "sleep", clock.sleep):
+                with self.assertRaises(BossActionError) as raised:
+                    _actions(device).set_conversation_filter("unread", timeout_s=1.0)
+
+        self.assertEqual(raised.exception.reason, "filter_option_unavailable")
+        filter_point = ((859 + 1025) // 2, (383 + 457) // 2)
+        taps = [call for call in device.calls if call[0] == "tap"]
+        self.assertEqual(len(taps), 1)
+        self.assertEqual((taps[0][1], taps[0][2]), filter_point)
+
+    def test_offscreen_boundary_footer_does_not_prove_list_bottom(self) -> None:
+        """列表视口外的页脚不证明已经滚到底部；视口内的明确边界才算。"""
+
+        offscreen = _messages_xml().replace(
+            "</hierarchy>",
+            '<node resource-id="tv_foot" text="以上是30天内的联系人" '
+            'bounds="[0,2300][1080,2360]"/></hierarchy>',
+            1,
+        )
+        visible = offscreen.replace(
+            'bounds="[0,2300][1080,2360]"', 'bounds="[0,2100][1080,2180]"',
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (xml, expected) in enumerate(((offscreen, None), (visible, True))):
+                with self.subTest(index=index):
+                    result = BossActions(
+                        _FakeDevice(TraceContext.create(f"b3-boundary-{index}", log_dir=log_dir), [xml])
+                    ).read_conversation_list(timeout_s=2.0)
+                    self.assertEqual(result.bottom_reached, expected)
+
     def test_filter_waits_for_target_option_past_panel_shell(self) -> None:
         """容器展开但目标选项未渲染时继续轮询；选项出现后再选中、确认并核验结果。"""
 
@@ -2008,6 +2128,43 @@ class BossMessagesTests(unittest.TestCase):
         self.assertIsNone(result.items[0].unread)
         self.assertEqual(result.items[0].unread_evidence, "screenshot_read_failed")
         self.assertEqual(result.items[0].filter_source, "unfiltered")
+
+    def test_small_badge_view_red_dot_or_count_confirms_unread(self) -> None:
+        """无独立 overlay 时仅小角标容器可凭配对红点或计数文本确认未读。"""
+
+        base = _messages_xml().replace(
+            '<node class="android.widget.TextView" resource-id="badge_overlay" text="" '
+            'bounds="[149,522][193,566]"/>', '', 1,
+        ).replace(
+            '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+            'bounds="[149,522][193,566]"/>', '', 1,
+        ).replace(
+            '<node resource-id="badge_view" class="android.widget.FrameLayout" '
+            'bounds="[55,522][193,660]"/>',
+            '<node resource-id="badge_view" class="android.widget.FrameLayout" '
+            'bounds="[149,522][193,566]"/>',
+            1,
+        )
+        with device_context(_FakeDevice, [base], name='b3-small-badge-red') as (trace, device):
+            device.screenshot_bytes = _badge_screen_png((149, 522, 193, 566))
+            red = _actions(device).read_conversation_list(timeout_s=3.0)
+        self.assertTrue(red.items[0].unread)
+        self.assertEqual(red.items[0].unread_evidence, "screenshot_red_badge")
+        self.assertIsNone(red.items[0].unread_count)
+
+        counted = base.replace(
+            '<node resource-id="badge_view" class="android.widget.FrameLayout" '
+            'bounds="[149,522][193,566]"/>',
+            '<node resource-id="badge_view" class="android.widget.FrameLayout" text="1" '
+            'bounds="[149,522][193,566]"/>',
+            1,
+        )
+        with device_context(_FakeDevice, [counted], name='b3-small-badge-count') as (trace, device):
+            device.screenshot_bytes = _blank_screen_png()
+            numeric = _actions(device).read_conversation_list(timeout_s=3.0)
+        self.assertTrue(numeric.items[0].unread)
+        self.assertEqual(numeric.items[0].unread_count, 1)
+        self.assertEqual(numeric.items[0].unread_evidence, "visible_badge_count")
 
     def test_screenshot_red_badge_can_confirm_only_its_xml_aligned_row(self) -> None:
         """配对截图红色像素仅确认边界一致的对应行，其他行保持 unknown。"""

@@ -418,7 +418,7 @@ class _UnreadEntryNodes(_UnreadNodeBase):
         }
 
     def scan_list(self, state: UnreadGraphState) -> dict[str, Any]:
-        """读取当前列表并挑选下一个明确未读 HR；无候选时按边界滚动。"""
+        """读取当前列表并挑选下一个未读 HR；未读筛选下接受红点 unknown 行，无候选时按边界滚动。"""
 
         if (
             self.r.max_conversations is not None
@@ -462,6 +462,35 @@ class _UnreadEntryNodes(_UnreadNodeBase):
                     "original_filter_active": listing.filter_active, "candidate": None,
                     "seen_viewports": []}
         handled = set(state.get("handled") or [])
+        unread_filtered = (
+            getattr(listing, "filter_active", None) is True
+            and getattr(listing, "filter_mode", None) == "unread"
+        )
+        # 未读筛选已激活时，只有明确已读（unread=False）的未处理 HR 行、裁切未证明
+        # 行或动作层标记的旧列表矛盾才证明筛选未生效/覆盖不完整；此时宁可报覆盖
+        # 未证明也不静默完成。
+        if unread_filtered and (
+            "filter_content_unconfirmed" in getattr(listing, "status_evidence", ())
+            or any(
+                row.kind == ConversationKind.HR
+                and _identity_key(row.ref) not in handled
+                and (
+                    row.unread is False
+                    or "row_incomplete_or_clipped" in row.row_evidence
+                )
+                for row in listing.items
+            )
+        ):
+            self._mark_partial("list_coverage_unproven")
+            return {
+                "stage": "list_coverage_unproven",
+                "coverage_unproven": True,
+                "candidate": None,
+                "page_kind": PageKind.MESSAGES.value,
+                "filter_listing_handle": None,
+                "messages_listing_handle": None,
+                "candidate_listing_handle": None,
+            }
         observed = set(state.get("observed_rows") or [])
         for row in listing.items:
             key = _identity_key(row.ref)
@@ -473,14 +502,27 @@ class _UnreadEntryNodes(_UnreadNodeBase):
                 elif row.kind == ConversationKind.UNKNOWN:
                     self.r.counts["unknown_skipped"] += 1
                 elif (
-                    row.kind == ConversationKind.HR and row.unread is True
+                    row.kind == ConversationKind.HR
+                    and (row.unread is True or (unread_filtered and row.unread is None))
                     and self._already_answered(row.ref)
                 ):
                     self.r.counts["already_answered_skipped"] += 1
+
+        def _unread_candidate(row: Any) -> bool:
+            """判断行是否应作为未读候选打开；未读筛选下接受红点未证实的 HR 行。"""
+
+            if row.kind != ConversationKind.HR:
+                return False
+            if "row_incomplete_or_clipped" in row.row_evidence:
+                return False
+            if unread_filtered:
+                return row.unread is not False
+            return row.unread is True
+
         candidate = next(
             (
                 row for row in listing.items
-                if row.kind == ConversationKind.HR and row.unread is True
+                if _unread_candidate(row)
                 and _identity_key(row.ref) not in handled
                 and not self._already_answered(row.ref)
             ),

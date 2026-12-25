@@ -1,5 +1,7 @@
 # tests/ 目录指南
 
+2026-12-25 未读筛选漏处理/错误 completed 回归（离线合成）：`test_boss_messages.py` 新增 4 方法覆盖筛选确认后旧“全部”视口补读刷新、持续旧列表附 `filter_content_unconfirmed`、面板容器外同名选项不误点、列表视口外 `tv_foot` 不证明到底、小角标容器红点/纯数字计数识别；`test_workflows.py` 新增 `UnreadFilterCoverageTests` 5 方法覆盖未读筛选下红点 unknown HR 行候选、明确已读/裁切/旧列表标记报 `list_coverage_unproven`、首屏外红点会话经滚动覆盖、动作层标记传递到扫描、恢复“全部”后发现未处理未读行报覆盖未证明且已处理行幂等；`test_unread_graph_replay.py` 更新激活筛选合成列表只含未读行并保留筛选/恢复回归。仅合成 XML/PNG/替身与临时库，未操作设备/模型/正式库。
+
 2026-12-25 Inbox `unknown_send` 只读收敛回归（离线合成）：`tests/test_workflows/test_workflows.py` 新增 `UnknownSendReconcileRecordTests` 3 方法与 `InboxVerifyTailProofTests` 2 方法，`tests/test_cli/test_workflow.py` 新增 `TestInboxVerifyUnknownSend` 6 方法，覆盖目标入站后未记录文本出站证据、0 匹配收敛 `not_performed`/dismissed 并解除 admission、唯一匹配收敛已发送并保存唯一出站、多匹配/文案不一致/目标不可见/尾部未证明保持 pending 与准确原因、身份不符零写入、重复 verify 幂等，以及不可分割证据拒绝。仅临时/内存 SQLite、合成视口与替身动作，未操作设备/模型/真实库。
 
 2026-12-24 回放严格 dialog 候选自包含合成回归（离线合成）：`tests/replay/sequence_fixtures.py` 新增 `synthetic_dialog_xml`/`synthetic_dialog_catalog` 生成临时纯合成严格 `page_type=dialog` 帧、最小 PNG 与可校验 catalog；`tests/replay/test_candidates_replay.py` 将 `test_dialog_candidates_when_reviewed_frames_exist` 迁入 `DialogCandidateReplayTests` 并新增 1 个边界方法（模块共 6 方法），断言 `candidate_id` 非空、四元整数 bounds、`ambiguous` 布尔以及缺失/歧义/无候选/弹窗范围边界；无本机 `data/` 时 4 个既有 corpus 用例仍 skip，dialog 合成用例不 skip、不再报 `zero_strict_fixture`。未读取真实语料、未操作设备或模型。

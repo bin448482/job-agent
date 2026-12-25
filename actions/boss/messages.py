@@ -224,6 +224,10 @@ _FILTER_PANEL_POLL_INTERVAL = 0.25
 _FILTER_OPEN_MAX_ATTEMPTS = 2
 # 失败/恢复时用于关闭筛选面板的单次 BACK 超时：有界、best-effort，不占用后续轮询预算。
 _FILTER_CLOSE_BACK_TIMEOUT_S = 5.0
+# 点“确定”后列表可能仍停留在旧“全部”视口；最多补读两次确认应用后的内容，
+# 仍矛盾时附带 filter_content_unconfirmed，由工作流保守标记覆盖未证明。
+_FILTER_APPLY_MAX_READS = 3
+_FILTER_APPLY_POLL_INTERVAL = 0.25
 
 
 def _remaining(actions: BossActions, deadline: float, operation_id: str, page: PageState | None) -> float:
@@ -401,17 +405,37 @@ def _list_time(row: ET.Element) -> str | None:
     return values[0] if len(values) == 1 else None
 
 
+def _marker_in_viewport(
+    node: ET.Element, viewport_bounds: tuple[int, int, int, int] | None,
+) -> bool:
+    """边界标记给出 bounds 时只承认与列表视口有交集的节点，排除离屏页脚。"""
+
+    bounds = _parse_bounds(node.attrib.get("bounds"))
+    if bounds is None or viewport_bounds is None:
+        return True
+    return (
+        bounds[2] > viewport_bounds[0] and bounds[0] < viewport_bounds[2]
+        and bounds[3] > viewport_bounds[1] and bounds[1] < viewport_bounds[3]
+    )
+
+
 def _boundary_evidence(
-    root: ET.Element, rows: tuple[ET.Element, ...]
+    root: ET.Element,
+    rows: tuple[ET.Element, ...],
+    viewport_bounds: tuple[int, int, int, int] | None = None,
 ) -> tuple[str | None, str | None]:
-    """读取行以外明确显示的列表边界标签，避免把消息正文当作边界。"""
+    """读取行以外明确显示且位于视口内的列表边界标签，避免离屏页脚误判到底。"""
 
     row_descendants = {node for row in rows for node in row.iter()}
-    labels = tuple(
-        value
-        for node in root.iter()
+    visible_nodes = tuple(
+        node for node in root.iter()
         if node not in row_descendants
         and node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and _marker_in_viewport(node, viewport_bounds)
+    )
+    labels = tuple(
+        value
+        for node in visible_nodes
         for name in ("text", "content-desc", "content_description")
         if (value := node.attrib.get(name, "").strip())
     )
@@ -424,8 +448,9 @@ def _boundary_evidence(
         for label in folded
     ) or any(
         _resource_suffix(node) == "tv_foot" and node.get("text") == "以上是30天内的联系人"
-        and node not in row_descendants and node.get("visible-to-user", "true") != "false"
-        for node in root.iter()
+        and node.get("visible-to-user", "true") != "false"
+        and _marker_in_viewport(node, viewport_bounds)
+        for node in visible_nodes
     ) else None
     return top, bottom
 
@@ -450,6 +475,14 @@ def _badge(node: ET.Element) -> tuple[bool | None, int | None, str]:
             continue
         resource = _resource_suffix(child)
         labels = _all_labels(child)
+        if resource == "badge_view":
+            # 部分真机行把未读计数直接写在角标容器文本上；只接受纯数字计数，
+            # 空容器或任意非角标数字仍不作为未读证据。
+            value = next((label for label in labels if _COUNT_RE.fullmatch(label)), None)
+            if value is not None:
+                count = int(value)
+                signals.append((count > 0, count, "visible_badge_count"))
+            continue
         if resource not in {"unread_badge", "tv_unread_badge", "unread_count", "tv_unread_count"}:
             continue
         value = next((label for label in labels if _COUNT_RE.fullmatch(label)), None)
@@ -510,12 +543,19 @@ def _visual_badge(
             and 14 <= bounds[3] - bounds[1] <= 60
         ):
             overlays.append(bounds)
-    if len(overlays) != 1:
-        # 真机行目前只有包住头像的空 badge_view，没有可校准的右上角小角标子控件；
-        # 无法定位角标区域，既不能据此判未读，也不能据空白判已读（见设计说明§7）。
-        return None, "badge_subcontrol_unavailable" if not overlays else "badge_overlay_ambiguous"
+    if len(overlays) > 1:
+        return None, "badge_overlay_ambiguous"
+    if len(overlays) == 1:
+        region = overlays[0]
+    else:
+        # 精确的小角标容器（非包住头像的大空容器）可直接作为红点/计数区域；
+        # 大容器或空容器仍无法定位，既不能判未读，也不能据空白判已读。
+        area = (badge_bounds[2] - badge_bounds[0]) * (badge_bounds[3] - badge_bounds[1])
+        if area <= 0 or area > 4096:
+            return None, "badge_subcontrol_unavailable"
+        region = badge_bounds
     try:
-        pixels = _red_pixels(frame, overlays[0])
+        pixels = _red_pixels(frame, region)
     except ValueError:
         # 非法行过滤器等惰性解码错误收敛为截图级证据，不冒出列表解析。
         return None, "screenshot_invalid"
@@ -722,7 +762,7 @@ def _list_page(
     viewport = listing.attrib.get("resource-id") if listing is not None else None
     if viewport is None and listing is not None:
         viewport = listing.attrib.get("bounds")
-    top_evidence, bottom_evidence = _boundary_evidence(root, rows)
+    top_evidence, bottom_evidence = _boundary_evidence(root, rows, viewport_bounds)
     signature = repr(tuple(
         (
             item.ref.message_id,
@@ -939,18 +979,27 @@ def _unique_control_point(xml: str, resource_id: str, expected_text: str) -> tup
 
 
 def _option_node(root: ET.Element, label: str) -> tuple[ET.Element, ET.Element] | None:
-    """返回唯一的消息状态筛选项及其文案节点。"""
+    """返回筛选面板容器内唯一的可见消息状态选项及其文案节点。"""
 
-    options = []
-    for option in root.iter():
-        if _resource_suffix(option) != "ll_options":
-            continue
-        names = [child for child in option.iter() if (
-            _resource_suffix(child) == "tv_option_name"
-            and child.attrib.get("text", "").strip() == label
-        )]
-        if len(names) == 1:
-            options.append((option, names[0]))
+    containers = [
+        node for node in root.iter()
+        if _resource_suffix(node) == "ll_filter_container"
+    ]
+    scopes = containers or [root]
+    options: list[tuple[ET.Element, ET.Element]] = []
+    for scope in scopes:
+        for option in scope.iter():
+            if _resource_suffix(option) != "ll_options":
+                continue
+            if option.attrib.get("visible-to-user", "true").casefold() == "false":
+                continue
+            names = [child for child in option.iter() if (
+                _resource_suffix(child) == "tv_option_name"
+                and child.attrib.get("visible-to-user", "true").casefold() != "false"
+                and child.attrib.get("text", "").strip() == label
+            )]
+            if len(names) == 1:
+                options.append((option, names[0]))
     return options[0] if len(options) == 1 else None
 
 
@@ -1172,6 +1221,45 @@ def _recover_cancel_control(
     return _unique_control_point(new_xml, "tv_filter", "取消筛选"), new_page, new_xml
 
 
+def _filter_content_contradicts(
+    mode: ConversationFilterMode,
+    listing: ListPage[ConversationSummary],
+    before: ListPage[ConversationSummary] | None = None,
+) -> bool:
+    """核对应用后的列表内容是否仍像旧“全部”视口或与目标筛选语义冲突。"""
+
+    items = tuple(getattr(listing, "items", ()) or ())
+    if mode is ConversationFilterMode.UNREAD:
+        if any(item.kind == ConversationKind.HR and item.unread is False for item in items):
+            return True
+        if before is not None and before.filter_active is not True and before is not listing:
+            read_identities = {
+                conversation_identity(item.ref)
+                for item in before.items
+                if item.kind == ConversationKind.HR and item.unread is False
+            }
+            current_identities = {
+                conversation_identity(item.ref) for item in items
+                if item.kind == ConversationKind.HR
+            }
+            return bool((read_identities - {None}) & (current_identities - {None}))
+    elif mode is ConversationFilterMode.READ:
+        if any(item.kind == ConversationKind.HR and item.unread is True for item in items):
+            return True
+        if before is not None and before.filter_active is not True and before is not listing:
+            unread_identities = {
+                conversation_identity(item.ref)
+                for item in before.items
+                if item.kind == ConversationKind.HR and item.unread is True
+            }
+            current_identities = {
+                conversation_identity(item.ref) for item in items
+                if item.kind == ConversationKind.HR
+            }
+            return bool((unread_identities - {None}) & (current_identities - {None}))
+    return False
+
+
 def set_conversation_filter(
     actions: BossActions,
     mode: ConversationFilterMode | str,
@@ -1180,7 +1268,7 @@ def set_conversation_filter(
     operation_id: str,
     before: ListPage[ConversationSummary] | None = None,
 ) -> ListPage[ConversationSummary]:
-    """核对前台后可复用列表 XML；打开筛选、选择状态并确认结果。"""
+    """核对前台后可复用列表 XML；打开筛选、选择状态、有界等待刷新并确认结果。"""
 
     try:
         enum_mode: ConversationFilterMode | None = ConversationFilterMode(mode)
@@ -1276,22 +1364,42 @@ def set_conversation_filter(
             _abandon_filter_panel(actions, error.page, panel_xml, deadline, operation_id)
         error.effect_may_have_occurred = True
         raise
-    try:
-        result = _read_list_snapshot(
-            actions, deadline, operation_id, filter_source=enum_mode.value,
-        )
-    except BossActionError as error:
-        error.effect_may_have_occurred = True
-        raise
+    result: ListPage[ConversationSummary] | None = None
+    content_unconfirmed = False
+    for attempt in range(_FILTER_APPLY_MAX_READS):
+        try:
+            result = _read_list_snapshot(
+                actions, deadline, operation_id, filter_source=enum_mode.value,
+            )
+        except BossActionError as error:
+            error.effect_may_have_occurred = True
+            raise
+        if result.filter_active is not True:
+            content_unconfirmed = False
+        elif _filter_content_contradicts(enum_mode, result, before):
+            content_unconfirmed = True
+        else:
+            content_unconfirmed = False
+            break
+        if attempt + 1 >= _FILTER_APPLY_MAX_READS:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(_FILTER_APPLY_POLL_INTERVAL, remaining))
+    assert result is not None
     if result.filter_active is not True:
         raise _error(actions, "filter_application_unconfirmed", operation_id, result.page, effect=True)
     actions._conversation_filter_source = enum_mode.value
+    evidence = [
+        "filter_option_selected", "filter_confirm_clicked", "filter_applied_cancel_control",
+    ]
+    if content_unconfirmed:
+        evidence.append("filter_content_unconfirmed")
     return replace(
         result,
         filter_mode=enum_mode.value,
-        status_evidence=result.status_evidence + (
-            "filter_option_selected", "filter_confirm_clicked", "filter_applied_cancel_control",
-        ),
+        status_evidence=result.status_evidence + tuple(evidence),
         page=result.page,
     )
 

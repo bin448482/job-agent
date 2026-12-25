@@ -155,8 +155,14 @@ def _list_xml(
         items = (items[0], (CONTACT, True, COMPANY), (CONTACT, True, COMPANY), items[2])
     if not with_target:
         items = (items[0], items[2])
+    if active:
+        # 激活筛选后的列表不再保留明确已读行；首行仍落在可点击中宫区域。
+        items = tuple(item for item in items if item[1])
+        base_top = 160
+    else:
+        base_top = 50
     for index, (contact, unread, company) in enumerate(items):
-        top = 50 + index * 110
+        top = base_top + index * 110
         bounds = "" if no_target_bounds and contact == CONTACT else f' bounds="[10,{top}][290,{top + 100}]"'
         rows += (
             f'<node resource-id="synthetic:id/conversation_row" kind="hr" '
@@ -1029,10 +1035,14 @@ class UnreadGraphReplayTests(unittest.TestCase):
                     self.assertEqual(opened[0][0][0].company, COMPANY)
                     entry_list = device.action_results["read"][0][1]
                     self.assertEqual(entry_list.filter_active, initial_filter)
-                    self.assertEqual([row.unread for row in entry_list.items], [False, True, True])
+                    self.assertEqual(
+                        [row.unread for row in entry_list.items],
+                        [True, True] if initial_filter else [False, True, True],
+                    )
                     self.assertEqual(
                         [row.ref.contact for row in entry_list.items],
-                        ["合成已读招聘者", CONTACT, "合成后续招聘者"],
+                        [CONTACT, "合成后续招聘者"] if initial_filter
+                        else ["合成已读招聘者", CONTACT, "合成后续招聘者"],
                     )
                     self.assertEqual(connection.execute(
                         "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'",
