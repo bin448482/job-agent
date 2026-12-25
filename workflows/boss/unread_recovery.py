@@ -120,6 +120,46 @@ def _write_atomic(path: Path, data: bytes) -> None:
     temporary.replace(path)
 
 
+def _write_page_evidence(
+    root: str | Path,
+    evidence: RecoveryEvidence,
+    *,
+    operation_id: str,
+    sequence: int,
+    stage: str,
+) -> str | None:
+    """把页面 XML、截图和前台状态原子写入忽略目录并返回相对引用。
+
+    操作或阶段标识非法时返回 None，由调用方按各自错误合同处理；文件写入失败
+    抛出 OSError，同样由调用方决定是否包装。
+    """
+
+    safe_operation = "".join(
+        character for character in operation_id if character.isalnum() or character in "-_"
+    )
+    safe_stage = "".join(
+        character for character in stage if character.isalnum() or character in "-_"
+    )
+    if not safe_operation or not safe_stage:
+        return None
+    relative = f"{safe_operation}/{sequence:03d}-{safe_stage}"
+    directory = Path(root) / relative
+    directory.mkdir(parents=True, exist_ok=True)
+    _write_atomic(directory / "ui.xml", evidence.ui_xml.encode("utf-8"))
+    _write_atomic(directory / "screen.png", evidence.screenshot)
+    foreground = {
+        "page_kind": evidence.page.kind.value,
+        "package": evidence.page.package,
+        "activity": evidence.page.activity,
+        "markers": list(evidence.page.markers),
+    }
+    _write_atomic(
+        directory / "foreground.json",
+        json.dumps(foreground, ensure_ascii=False, indent=2).encode("utf-8"),
+    )
+    return relative
+
+
 def save_evidence(
     root: str | Path,
     evidence: RecoveryEvidence,
@@ -130,30 +170,17 @@ def save_evidence(
 ) -> str:
     """把截图、XML、前台状态和候选写到忽略的本地目录并返回相对引用。"""
 
-    safe_operation = "".join(
-        character for character in operation_id if character.isalnum() or character in "-_"
-    )
-    safe_stage = "".join(
-        character for character in stage if character.isalnum() or character in "-_"
-    )
-    if not safe_operation or not safe_stage:
+    try:
+        relative = _write_page_evidence(
+            root, evidence,
+            operation_id=operation_id, sequence=sequence, stage=stage,
+        )
+    except OSError as error:
+        raise records.RecordError("recovery_evidence_write_failed") from error
+    if relative is None:
         raise records.RecordError("recovery_evidence_reference_invalid")
-    relative = f"{safe_operation}/{sequence:03d}-{safe_stage}"
     directory = Path(root) / relative
     try:
-        directory.mkdir(parents=True, exist_ok=True)
-        _write_atomic(directory / "ui.xml", evidence.ui_xml.encode("utf-8"))
-        _write_atomic(directory / "screen.png", evidence.screenshot)
-        foreground = {
-            "page_kind": evidence.page.kind.value,
-            "package": evidence.page.package,
-            "activity": evidence.page.activity,
-            "markers": list(evidence.page.markers),
-        }
-        _write_atomic(
-            directory / "foreground.json",
-            json.dumps(foreground, ensure_ascii=False, indent=2).encode("utf-8"),
-        )
         candidates = [
             {
                 "candidate_id": candidate.candidate_id,

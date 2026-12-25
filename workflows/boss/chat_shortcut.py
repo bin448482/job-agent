@@ -2,22 +2,15 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from actions.boss import BossActionError
 
+from .unread_recovery import _write_page_evidence
+
 if TYPE_CHECKING:
     from actions.boss import BossActions, ChatShortcutResult, RecoveryEvidence
-
-
-def _write_atomic(path: Path, data: bytes) -> None:
-    """原子写入单份本地证据，避免中断留下半个文件。"""
-
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(data)
-    temporary.replace(path)
 
 
 def _evidence_ref(
@@ -32,29 +25,11 @@ def _evidence_ref(
 
     if evidence is None:
         return None
-    safe_operation = "".join(
-        character for character in operation_id if character.isalnum() or character in "-_"
+    relative = _write_page_evidence(
+        root, evidence, operation_id=operation_id, sequence=sequence, stage=stage,
     )
-    safe_stage = "".join(
-        character for character in stage if character.isalnum() or character in "-_"
-    )
-    if not safe_operation or not safe_stage:
+    if relative is None:
         raise ValueError("evidence reference is invalid")
-    relative = f"{safe_operation}/{sequence:03d}-{safe_stage}"
-    directory = root / relative
-    directory.mkdir(parents=True, exist_ok=True)
-    _write_atomic(directory / "ui.xml", evidence.ui_xml.encode("utf-8"))
-    _write_atomic(directory / "screen.png", evidence.screenshot)
-    foreground = {
-        "page_kind": evidence.page.kind.value,
-        "package": evidence.page.package,
-        "activity": evidence.page.activity,
-        "markers": list(evidence.page.markers),
-    }
-    _write_atomic(
-        directory / "foreground.json",
-        json.dumps(foreground, ensure_ascii=False, indent=2).encode("utf-8"),
-    )
     return relative
 
 

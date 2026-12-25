@@ -78,6 +78,23 @@ if TYPE_CHECKING:
     from workflows.context import RunContext
 
 
+def _is_positive_int(value: Any) -> bool:
+    """判断参数是否为严格正整数，排除布尔值。"""
+
+    return type(value) is int and value > 0
+
+
+def _is_positive_timeout(value: Any) -> bool:
+    """判断超时参数是否为有限正数，排除布尔值。"""
+
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
 @dataclass(frozen=True)
 class _ScrollStep:
     """保存一次滚动后的视口与移动、显式边界和重叠事实，不决定阶段停止策略。"""
@@ -235,14 +252,9 @@ def run_message_cleanup(
             "reason": "deletion_not_calibrated",
             "dry_run": False,
         }
-    if type(deletion_days) is not int or deletion_days <= 0:
+    if not _is_positive_int(deletion_days):
         return _failure(operation_id, "cleanup_days_invalid")
-    if (
-        isinstance(timeout_s, bool)
-        or not isinstance(timeout_s, (int, float))
-        or not math.isfinite(timeout_s)
-        or timeout_s <= 0
-    ):
+    if not _is_positive_timeout(timeout_s):
         return _failure(operation_id, "timeout_invalid", cleanup_days=deletion_days)
 
     sampled_now = _shanghai_time(now)
@@ -785,14 +797,9 @@ def run_message_cleanup_delete(
     """
 
 
-    if type(cleanup_days) is not int or cleanup_days <= 0:
+    if not _is_positive_int(cleanup_days):
         return _delete_failure(operation_id, "cleanup_days_invalid")
-    if (
-        isinstance(timeout_s, bool)
-        or not isinstance(timeout_s, (int, float))
-        or not math.isfinite(timeout_s)
-        or timeout_s <= 0
-    ):
+    if not _is_positive_timeout(timeout_s):
         return _delete_failure(operation_id, "timeout_invalid", cleanup_days=cleanup_days)
 
     sampled_now = _shanghai_time(now)
@@ -802,38 +809,37 @@ def run_message_cleanup_delete(
     run_dir = None if evidence_root is None else Path(evidence_root) / state.run_id
     writer = _EvidenceWriter(run_dir, state.run_id)
 
+    def _budget_failure() -> dict[str, Any]:
+        """返回预算耗尽时的删除失败结果。"""
+
+        return _delete_failure(
+            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
+        )
+
     # 阶段 1：导航消息列表并读取/记录运行前筛选状态。
     try:
         opened = actions.open_messages(timeout_s=float(timeout_s))
     except BossActionError as error:
         if not _is_budget_timeout(error, deadline):
             return _delete_failure(operation_id, error.reason, cleanup_days=cleanup_days)
-        return _delete_failure(
-            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
-        )
+        return _budget_failure()
     state.scan.page = opened
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return _delete_failure(
-            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
-        )
+        return _budget_failure()
     try:
         before_filter = actions.read_conversation_list(timeout_s=remaining)
     except BossActionError as error:
         if not _is_budget_timeout(error, deadline):
             return _delete_failure(operation_id, error.reason, cleanup_days=cleanup_days)
-        return _delete_failure(
-            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
-        )
+        return _budget_failure()
     state.scan.page = before_filter.page or state.scan.page
 
     # 阶段 2：清除运行前已有筛选并核验未筛选；不应用任何读/未读筛选。
     # 状态未知或取消失败时零预留、零删除；`filter_applied` 固定 False。
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return _delete_failure(
-            operation_id, "budget_exhausted", cleanup_days=cleanup_days, state=state,
-        )
+        return _budget_failure()
     current, clear_reason = _clear_existing_filter(
         actions, state, before_filter, deadline=deadline,
     )
