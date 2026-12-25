@@ -27,10 +27,33 @@ class TestDiscoveryGuardTests(unittest.TestCase):
 
     def test_root_discovery_reaches_database_and_workflows_directories(self):
         """根 discover 入口应能递归发现 test_database 与 test_workflows 中的测试模块。"""
-        for pattern in ("test_database.py", "test_workflows.py"):
-            suite = unittest.TestLoader().discover(str(TESTS_ROOT), pattern=pattern)
-            with self.subTest(pattern=pattern):
-                self.assertGreater(suite.countTestCases(), 0)
+        suite = unittest.TestLoader().discover(str(TESTS_ROOT), pattern="test_*.py")
+        discovered_modules = {
+            ".".join(test_id.split(".")[:2])
+            for test_id in self._iter_test_ids(suite)
+        }
+        for package in ("test_database", "test_workflows"):
+            expected_modules = {
+                f"{package}.{path.stem}"
+                for path in (TESTS_ROOT / package).glob("test_*.py")
+            }
+            with self.subTest(package=package):
+                self.assertTrue(expected_modules)
+                self.assertLessEqual(
+                    expected_modules,
+                    discovered_modules,
+                    "根 discover 未发现以下测试模块："
+                    f"{sorted(expected_modules - discovered_modules)}",
+                )
+
+    @staticmethod
+    def _iter_test_ids(suite):
+        """递归展开测试套件，返回每个用例的完整测试 id。"""
+        for test in suite:
+            if isinstance(test, unittest.TestSuite):
+                yield from TestDiscoveryGuardTests._iter_test_ids(test)
+            else:
+                yield test.id()
 
 
 if __name__ == "__main__":
