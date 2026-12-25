@@ -177,7 +177,7 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
     inbox_reconcile_reply = inbox_subparsers.add_parser(
         "reconcile-reply",
-        help="用户明确确认未发出并只读核对无出站后，收敛 unknown 人工回复预占",
+        help="用户显式确认未发出或已发送并只读核对后，收敛 unknown 人工回复预占",
     )
     inbox_reconcile_reply.add_argument("item", help="精确 item_id 或 conversation_key")
     inbox_reconcile_reply.add_argument(
@@ -186,7 +186,15 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     inbox_reconcile_reply.add_argument("--serial", help="绑定 Android 设备 serial")
     inbox_reconcile_reply.add_argument(
         "--confirmed-not-sent", action="store_true",
-        help="用户已明确人工确认该次回复未发出（必填，不能自动推断）",
+        help="用户已明确人工确认该次回复未发出（与 --confirmed-sent 二选一，必填，不能自动推断）",
+    )
+    inbox_reconcile_reply.add_argument(
+        "--confirmed-sent", action="store_true",
+        help=(
+            "用户已明确人工确认该次回复已送达；仅只读核对目标入站后恰好一条未记录"
+            "文本出站且原文哈希匹配时收敛为已发送（与 --confirmed-not-sent 二选一，"
+            "必填，不能自动推断）"
+        ),
     )
     inbox_reconcile_reply.add_argument("--max-seconds", default="90", help="本次只读核对总预算秒数（默认 90）")
     inbox_reconcile_reply.set_defaults(handler=inbox_command)

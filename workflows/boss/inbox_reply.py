@@ -31,6 +31,7 @@ from workflows.records import (
     VerifiedOutbound,
     _valid_sha256_digest,
     confirm_hr_followup_reply_not_sent,
+    confirm_hr_followup_reply_sent,
     known_auto_draft_hashes,
     mark_followup_superseded,
     record_hr_followup_reply_result,
@@ -479,7 +480,7 @@ def run_inbox_reply(
 
 @dataclass(frozen=True)
 class InboxReconcileReplyInput:
-    """保存用户确认未发出的回复预占、会话身份与设备上下文。"""
+    """保存用户显式确认未发出或已发送的回复预占、会话身份与设备上下文。"""
 
     item_id: str
     conversation_key: str
@@ -491,9 +492,10 @@ class InboxReconcileReplyInput:
     operation_id: str
     confirmed_not_sent: bool = False
     job: str | None = None
+    confirmed_sent: bool = False
 
     def __post_init__(self) -> None:
-        """拒绝未显式确认、不完整身份或非法决定主键。"""
+        """拒绝未显式二选一确认、不完整身份或非法决定主键。"""
 
         if any(not isinstance(value, str) or not value.strip() for value in (
             self.item_id, self.conversation_key, self.contact_name,
@@ -508,15 +510,19 @@ class InboxReconcileReplyInput:
             raise ValueError("inbox_reconcile_reply_preview_hash_invalid")
         if self.job is not None and not isinstance(self.job, str):
             raise ValueError("inbox_reconcile_reply_job_invalid")
-        if self.confirmed_not_sent is not True:
+        if self.confirmed_not_sent is not True and self.confirmed_sent is not True:
             raise ValueError("inbox_reconcile_reply_confirmation_required")
+        if type(self.confirmed_not_sent) is not bool or type(self.confirmed_sent) is not bool:
+            raise ValueError("inbox_reconcile_reply_confirmation_required")
+        if self.confirmed_not_sent and self.confirmed_sent:
+            raise ValueError("inbox_reconcile_reply_confirmation_conflict")
 
 
 @dataclass(frozen=True)
 class InboxReconcileReplyResult:
-    """返回确认未发出的收敛结果与稳定原因码。"""
+    """返回确认未发出或已发送的收敛结果与稳定原因码。"""
 
-    status: Literal["confirmed_not_sent", "blocked", "not_performed"]
+    status: Literal["confirmed_not_sent", "confirmed_sent", "blocked", "not_performed"]
     reason_code: str | None
     operation_id: str
     decision_id: int
@@ -526,7 +532,7 @@ class InboxReconcileReplyResult:
 
 def _reconcile_reply_result(
     request: InboxReconcileReplyInput,
-    status: Literal["confirmed_not_sent", "blocked", "not_performed"],
+    status: Literal["confirmed_not_sent", "confirmed_sent", "blocked", "not_performed"],
     reason: str | None,
     *,
     changed: bool = False,
@@ -547,10 +553,12 @@ def run_inbox_reconcile_reply(
     actions: BossActions,
     timeout_s: float = 90.0,
 ) -> InboxReconcileReplyResult:
-    """在用户明确确认未发出并只读核对无出站后，将 unknown 预占收敛为未执行。
+    """按用户显式确认未发出或已发送，经只读核对把 unknown 预占收敛为对应终态。
 
-    只读核对必须返回 verified 且不存在任何未记录人工出站；发现出站、证据不足、
-    身份不符或非 unknown 决定都保持原记录，不放宽未决阻断或重放边界。
+    未发出模式要求 verified 且不存在任何未记录人工出站；已发送模式要求目标
+    入站可见、尾部已证明、目标入站之后恰好一条未记录文本出站且其原文哈希与
+    预留 `reply_sha256` 精确一致。两种模式都不发送、不点击、不输入或重放，
+    证据不足、身份不符或非 unknown 决定保持原记录。
     """
 
     if not isinstance(request, InboxReconcileReplyInput):
@@ -561,7 +569,13 @@ def run_inbox_reconcile_reply(
         raise ValueError("inbox_reconcile_reply_serial_mismatch")
     if type(timeout_s) not in (int, float) or timeout_s <= 0:
         raise ValueError("inbox_reconcile_reply_timeout_invalid")
-    if request.confirmed_not_sent is not True:
+    mode_not_sent = request.confirmed_not_sent is True
+    mode_sent = request.confirmed_sent is True
+    if mode_not_sent and mode_sent:
+        return _reconcile_reply_result(
+            request, "blocked", "inbox_reconcile_reply_confirmation_conflict",
+        )
+    if not mode_not_sent and not mode_sent:
         return _reconcile_reply_result(
             request, "blocked", "inbox_reconcile_reply_confirmation_required",
         )
@@ -611,16 +625,34 @@ def run_inbox_reconcile_reply(
         return _reconcile_reply_result(
             request, "blocked", "hr_followup_reply_target_mismatch",
         )
-    if (row["action_result"] == "not_performed"
-            and payload.get("state") == "not_performed"
-            and payload.get("resolution") == "confirmed_not_sent"):
-        return _reconcile_reply_result(
-            request, "confirmed_not_sent", None, changed=False,
-        )
-    if row["action_result"] != "unknown" or payload.get("state") != "unknown":
-        return _reconcile_reply_result(
-            request, "blocked", "hr_followup_reply_not_unknown",
-        )
+    expected_reply_sha256: str | None = None
+    if mode_sent:
+        if (row["action_result"] == "performed"
+                and payload.get("state") == "sent"
+                and payload.get("resolution") == "confirmed_sent"):
+            return _reconcile_reply_result(
+                request, "confirmed_sent", "already_closed", changed=False,
+            )
+        if row["action_result"] != "unknown" or payload.get("state") != "unknown":
+            return _reconcile_reply_result(
+                request, "blocked", "hr_followup_reply_not_unknown",
+            )
+        expected_reply_sha256 = _valid_sha256_digest(payload.get("reply_sha256"))
+        if expected_reply_sha256 is None:
+            return _reconcile_reply_result(
+                request, "blocked", "hr_followup_reply_sha256_unavailable",
+            )
+    else:
+        if (row["action_result"] == "not_performed"
+                and payload.get("state") == "not_performed"
+                and payload.get("resolution") == "confirmed_not_sent"):
+            return _reconcile_reply_result(
+                request, "confirmed_not_sent", None, changed=False,
+            )
+        if row["action_result"] != "unknown" or payload.get("state") != "unknown":
+            return _reconcile_reply_result(
+                request, "blocked", "hr_followup_reply_not_unknown",
+            )
 
     known_outbound, known_outbound_messages = known_outbound_from_rows(
         recorded_outbound_messages(ctx.connection, request.conversation_key),
@@ -657,6 +689,107 @@ def run_inbox_reconcile_reply(
             request,
             "blocked" if verified.status == "blocked" else "not_performed",
             verified.reason_code or verified.status,
+            filter_restore=verified.filter_restore,
+        )
+    if mode_sent:
+        if (verified.conversation_key != request.conversation_key
+                or verified.target_message_key != message_key):
+            return _reconcile_reply_result(
+                request, "blocked", "hr_followup_reply_target_mismatch",
+                filter_restore=verified.filter_restore,
+            )
+        if verified.budget_exhausted:
+            return _reconcile_reply_result(
+                request, "blocked", "budget_exhausted",
+                filter_restore=verified.filter_restore,
+            )
+        if not verified.target_inbound_visible:
+            return _reconcile_reply_result(
+                request, "blocked", "target_message_not_visible",
+                filter_restore=verified.filter_restore,
+            )
+        if verified.outbound_after_target_identity_unavailable:
+            return _reconcile_reply_result(
+                request, "blocked", "outbound_identity_unavailable",
+                filter_restore=verified.filter_restore,
+            )
+        keys = list(verified.outbound_after_target_message_keys)
+        texts = list(verified.outbound_after_target_texts)
+        contents = list(verified.outbound_after_target_contents)
+        if not contents and texts:
+            contents = texts
+        if len(keys) > 1 or len(texts) > 1 or len(contents) > 1:
+            return _reconcile_reply_result(
+                request, "blocked", "outbound_matches_multiple",
+                filter_restore=verified.filter_restore,
+            )
+        if not keys:
+            return _reconcile_reply_result(
+                request, "blocked", "outbound_matches_zero",
+                filter_restore=verified.filter_restore,
+            )
+        outbound_key = keys[0]
+        if (not isinstance(outbound_key, str) or not outbound_key
+                or outbound_key != outbound_key.strip()):
+            return _reconcile_reply_result(
+                request, "blocked", "outbound_identity_unavailable",
+                filter_restore=verified.filter_restore,
+            )
+        if len(contents) != 1 or not isinstance(contents[0], str) or not contents[0]:
+            return _reconcile_reply_result(
+                request, "blocked", "outbound_text_mismatch",
+                filter_restore=verified.filter_restore,
+            )
+        outbound_content = contents[0]
+        if hashlib.sha256(outbound_content.encode("utf-8")).hexdigest() != expected_reply_sha256:
+            return _reconcile_reply_result(
+                request, "blocked", "outbound_text_mismatch",
+                filter_restore=verified.filter_restore,
+            )
+        if any(key != outbound_key for key in verified.unmatched_outbound_message_keys):
+            return _reconcile_reply_result(
+                request, "blocked", "outbound_matches_multiple",
+                filter_restore=verified.filter_restore,
+            )
+        if not verified.evidence_ref:
+            return _reconcile_reply_result(
+                request, "not_performed", "verification_evidence_unavailable",
+                filter_restore=verified.filter_restore,
+            )
+        sent_evidence = VerifiedOutbound(
+            message_key=outbound_key,
+            conversation_key=request.conversation_key,
+            platform="boss",
+            direction="outbound",
+            message_type="text",
+            content=outbound_content,
+            observed_at=ctx.now_local(),
+            classification="new_outbound_verified",
+        )
+        sent_verification = {
+            "status": "verified",
+            "reason_code": "outbound_unique_match",
+            "observed_at": ctx.now_local(),
+            "evidence_ref": verified.evidence_ref,
+            "scan_complete": bool(verified.scan_complete),
+            "budget_exhausted": bool(verified.budget_exhausted),
+            "target_inbound_visible": True,
+            "outbound_message_key": outbound_key,
+        }
+        try:
+            changed = confirm_hr_followup_reply_sent(
+                ctx, request.decision_id,
+                conversation_key=request.conversation_key,
+                evidence=sent_evidence,
+                verification=sent_verification,
+                confirmed_sent=True,
+            )
+        except RecordError as error:
+            return _reconcile_reply_result(
+                request, "blocked", error.reason, filter_restore=verified.filter_restore,
+            )
+        return _reconcile_reply_result(
+            request, "confirmed_sent", None, changed=changed,
             filter_restore=verified.filter_restore,
         )
     if verified.unmatched_outbound_message_keys:

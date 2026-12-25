@@ -146,6 +146,8 @@ class InboxVerifyResult:
     target_inbound_visible: bool = False
     outbound_after_target_message_keys: list[str] = field(default_factory=list)
     outbound_after_target_texts: list[str] = field(default_factory=list)
+    # 保留原始正文（不去首尾空白）供回复哈希精确匹配；展示仍用 texts。
+    outbound_after_target_contents: list[str] = field(default_factory=list)
     outbound_after_target_identity_unavailable: bool = False
 
 
@@ -317,6 +319,7 @@ def _result(
     target_inbound_visible: bool = False,
     outbound_after: list[str] | None = None,
     outbound_after_texts: list[str] | None = None,
+    outbound_after_contents: list[str] | None = None,
     outbound_after_identity_unavailable: bool = False,
 ) -> InboxVerifyResult:
     """按 T0 合同组装结果，避免将设备动作结果改写为业务记录状态。"""
@@ -333,6 +336,9 @@ def _result(
         target_inbound_visible=target_inbound_visible,
         outbound_after_target_message_keys=list(outbound_after or ()),
         outbound_after_target_texts=list(outbound_after_texts or ()),
+        outbound_after_target_contents=list(
+            (outbound_after_texts or ()) if outbound_after_contents is None else outbound_after_contents
+        ),
         outbound_after_target_identity_unavailable=outbound_after_identity_unavailable,
     )
 
@@ -647,11 +653,11 @@ def _find_unmatched_outbound(
     pending_outgoing_text: str | None,
     top_action_context: TopActionContext,
     after_index: int | None = None,
-) -> tuple[list[str], list[str], bool]:
-    """返回指定入站后仍未归属的文本出站及是否缺少出站身份。
+) -> tuple[list[str], list[str], list[str], bool]:
+    """返回指定入站后仍未归属的文本出站键、展示文本、原始正文及身份缺失标志。
 
-    ``after_index`` 缺省沿用最新入站之后；unknown_send 可传目标入站索引，
-    以核对目标入站之后的全部未记录文本出站。
+    ``after_index`` 缺省沿用最新入站之后；unknown_send 与已发送核对可传目标
+    入站索引，以核对目标入站之后的全部未记录文本出站。
     """
 
     inbound_index = max(
@@ -672,6 +678,7 @@ def _find_unmatched_outbound(
     )
     unmatched: list[str] = []
     unmatched_texts: list[str] = []
+    unmatched_contents: list[str] = []
     start_index = inbound_index if after_index is None else after_index
     for index in range(start_index + 1, len(messages)):
         message = messages[index]
@@ -681,13 +688,14 @@ def _find_unmatched_outbound(
         if recorded or index in artifacts:
             continue
         if key is None:
-            return [], [], True
+            return [], [], [], True
         if pending_outgoing_text is not None and message.content.strip() == pending_outgoing_text.strip():
             continue
         if message.type.value == "text":
             unmatched.append(key)
             unmatched_texts.append(message.content.strip())
-    return unmatched, unmatched_texts, False
+            unmatched_contents.append(message.content)
+    return unmatched, unmatched_texts, unmatched_contents, False
 
 
 def _visible_target_inbound_index(
@@ -766,16 +774,17 @@ def _verify_chat(
     )
     after_keys: list[str] = []
     after_texts: list[str] = []
+    after_contents: list[str] = []
     after_identity_unavailable = False
     if target_index is not None:
-        after_keys, after_texts, after_identity_unavailable = _find_unmatched_outbound(
+        after_keys, after_texts, after_contents, after_identity_unavailable = _find_unmatched_outbound(
             messages, ref=ref, conversation_key=request.conversation_key,
             known_outbound_keys=known_outbound_keys,
             known_outbound_messages=known_outbound_messages,
             pending_outgoing_text=pending_outgoing_text,
             top_action_context=top_action_context, after_index=target_index,
         )
-    unmatched, unmatched_texts, identity_unavailable = _find_unmatched_outbound(
+    unmatched, unmatched_texts, _unmatched_contents, identity_unavailable = _find_unmatched_outbound(
         messages, ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,
         known_outbound_messages=known_outbound_messages,
@@ -786,6 +795,7 @@ def _verify_chat(
         "target_inbound_visible": target_index is not None,
         "outbound_after": after_keys,
         "outbound_after_texts": after_texts,
+        "outbound_after_contents": after_contents,
         "outbound_after_identity_unavailable": after_identity_unavailable,
     }
     if identity_unavailable:
@@ -844,7 +854,7 @@ def _verify_chat_freshness(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         history_start=view.history_start_visible,
     )
-    unmatched, unmatched_texts, identity_unavailable = _find_unmatched_outbound(
+    unmatched, unmatched_texts, _unmatched_contents, identity_unavailable = _find_unmatched_outbound(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,
         known_outbound_messages=known_outbound_messages,

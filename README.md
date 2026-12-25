@@ -68,6 +68,7 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 | 待人工复核（`needs_review`） | 程序暂时判断不了这条消息是什么意思，先放着等你看，不自动回复 | 这个会话里 HR 只发了图片、没有文字 |
 | 部分完成 / 覆盖未证明（`partial` / `top_not_verified`） | 这一批没跑完整，或者没法证明列表顶部/底部都看全了，不能当作全部处理干净 | 清理时列表顶部可能没证明扫全、最底部也可能还没扫到，程序会如实报告，不会假装全删完 |
 | 确认未发出（`confirmed_not_sent`） | 你人工确认上次回复没发出去，程序又只读核对没有新增出站，才把"结果不明"改成这个结论 | 之后可以在同一个会话里安全重试发送 |
+| 确认已发送（`confirmed_sent`） | 你人工确认上次回复已经送达，程序只读核对目标入站后恰好一条未记录文本出站的原文哈希与预留记录完全一致 | 收敛为已发送并保存唯一出站、结清待办；不重发，重复执行幂等 |
 | 待办 / Inbox | 程序办不了或拿不准的事，先记下来等你看 | "发送结果不明，需要你打开手机确认一下" |
 | 画像 | 你自己的本机资料库：经历、技能、薪资底线等，只有你确认过的才会被用来回复 HR | 见下方"画像初始化与简历"一节 |
 | 样本池 | 已采集下来的一批岗位描述（JD）汇总，供市场分析统计 | 见"岗位市场分析"一节 |
@@ -176,7 +177,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | 新职位批次 | 找新职位、跳过已经投过或情况不明的，发出固定招呼并核对有没有发出；不确定的情形会停下来记账、不重试。已有真机现场运行记录；去重跳过、预算停手、草稿哈希替换等由合成合同测试覆盖，真实职位状态属现场观察而非验收前置。 |
 | 未读消息自动处理 | 一条龙（图名为 LangGraph 工作流）：开工前检查配置 → 打开未读筛选 → 逐个打开会话并存聊天记录 → 请模型判断 HR 的意图（比如是否拒绝、要不要简历）→ 按你的授权发简历/换微信/换电话/回复 → 恢复筛选并收尾。已有真机现场运行记录；语义分支、授权开关、审核 hold、`needs_review`、unknown 不重放与恢复/调度由合成合同测试与回放场景覆盖，依赖真实 HR 回复的分支不作为可排期必达的验收场景。 |
 | 让模型读懂 HR 的话 | 模型判断协议、合成画像和等待话术适配已接入；这一层只返回建议（比如"建议回复：……"），不碰手机、不写数据库、不发消息，发不发由外层流程决定。 |
-| 消息 Inbox（本地待办箱） | 未读处理中拿不准的事（结果不明、需要人工确认等）先存成待办，你可查看、核对、补充、回复或关闭。已有真机现场运行记录；人工回复、确认未发出收敛、草稿替换、外部人工出站保护等由合成合同测试覆盖，真实发送/删除属现场观察。 |
+| 消息 Inbox（本地待办箱） | 未读处理中拿不准的事（结果不明、需要人工确认等）先存成待办，你可查看、核对、补充、回复或关闭。已有真机现场运行记录；人工回复、确认未发出/已发送收敛、草稿替换、外部人工出站保护等由合成合同测试覆盖，真实发送/删除属现场观察。 |
 | 画像与简历 | 建画像、导入资料、逐条确认、补充缺失事实、生成 HTML 简历，属于纯本地/离线能力（不操作手机），由本地合同测试与合成黄金集覆盖；公开示例不使用任何真实画像。 |
 | 岗位市场分析（Job Supervisor） | 分析已采集岗位样本池：哪些技能要得多、你还缺什么、优先补什么，生成网页/文档报告。属于纯本地/离线能力（不操作手机），由离线测试/合成黄金集与正式模型评估覆盖；词表 v0 待你确认分类；不读真实画像正文做公开演示。 |
 | 回放语料库 | 用以前保存的页面截图和文字在电脑上"重放"，检查页面解析还对不对，不连真手机、不调模型。属于确定性验收门禁的页面回放层；只证明固定页面上的解析/结构回归，不代表真实发送或删除效果。 |
@@ -203,6 +204,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | `python -m cli inbox verify ITEM --serial SERIAL` / `python -m cli inbox verify --all --serial SERIAL` | 在设备上核对 Inbox 待办。 | 证据不足时保持 pending；受同机设备锁约束。 |
 | `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL [--confirmed-replace-draft]` | 发送单条人工原文回复。 | 文件原文及换行保持不变；回复面向整个会话，不要求绑定特定入站消息，可连续多次调用；每次重新核对会话身份与最新尾部、只发送一次，unknown 不重放；默认输入框有未知草稿时 `draft_present` 零触碰，仅在用户显式确认 `--confirmed-replace-draft` 且只读 verify 观察到草稿哈希、发送前草稿仍精确未变时清空重输（只记哈希不记正文）；已有真机现场运行记录，草稿替换入口有离线合成合同测试覆盖。 |
 | `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent` | 用户人工确认某次回复未发出后收敛对应 unknown 预占。 | 必须显式确认且经设备只读核对无未记录出站；只收敛 unknown 为 `not_performed`/`confirmed_not_sent`，保留历史，随后可用同一会话重试；真机已验证收敛后同会话重试发送成功。 |
+| `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-sent` | 用户人工确认某次回复已送达后收敛对应 unknown 预占。 | 与 `--confirmed-not-sent` 互斥且必须显式二选一；只读核对目标入站可见、尾部完整且目标之后恰好一条未记录文本出站原文哈希与 `reply_sha256` 精确匹配后，原子收敛 `performed`/`sent`、保存唯一出站并关闭待办；零匹配/多匹配/哈希不符/目标不可见/尾部未证/身份异常均保持 unknown 零写库，不发送不重放；重复执行返回 `already_closed`。仅合成测试，未实机。 |
 | `python -m cli query jobs [--pending] [--limit N] [--platform PLATFORM] [--db PATH]` | 只读查询已采集职位。 | 不修改业务库。 |
 | `python -m cli profile init`, `python -m cli profile import`, `python -m cli profile apply`, `python -m cli profile render`, `python -m cli profile pending`, `python -m cli profile extract` | 初始化、导入、确认、渲染或补充画像。 | 纯本地；导入/抽取候选须经显式确认，未确认内容不转为可答事实。 |
 | `python -m cli workflow cleanup --serial SERIAL --dry-run` / `python -m cli workflow cleanup --serial SERIAL --delete` | 扫描或正式清理超期手机端会话。 | 必须明确二选一；dry-run 只读，delete 有删除副作用；先核验未筛选状态并审计，unknown 停止，保留本地记录；已有真机现场运行记录；覆盖/视口重叠、停止条件与审计合同由合成测试覆盖，真实列表覆盖与约 30 天边界属现场观察项。 |
@@ -292,7 +294,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut。锁被占用时立即返回 `device_busy`，不等待、不抢占；进程退出自动释放。该锁不保证跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理会跳过有 pending 待办的会话，并保留精确 pending 匹配和历史同联系人保守保护；Inbox 实现仍使用现有七表，不做数据库迁移。
 
-已有真机现场运行记录：`inbox reply` 人工回复实际发送成功并核验为新增出站、归档 completed；`inbox reply --confirmed-replace-draft` 已有离线和合成合同测试覆盖；`inbox reconcile-reply --confirmed-not-sent` 真机现场验证收敛 unknown 后同会话重试发送成功；`inbox reconcile --all` 真机现场成功收敛旧的 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。其余边界由 `tests/test_workflows/test_inbox_reply_flow.py` 等合成合同测试覆盖，真实发送/删除只作现场观察。`supplement` 的纯本地问题导出和已确认答案回写属于本地/离线能力，由本地测试覆盖。
+已有真机现场运行记录：`inbox reply` 人工回复实际发送成功并核验为新增出站、归档 completed；`inbox reply --confirmed-replace-draft` 已有离线和合成合同测试覆盖；`inbox reconcile-reply --confirmed-not-sent` 真机现场验证收敛 unknown 后同会话重试发送成功；`inbox reconcile-reply --confirmed-sent` 为离线合成实现与合同测试覆盖（未实机）；`inbox reconcile --all` 真机现场成功收敛旧的 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。其余边界由 `tests/test_workflows/test_inbox_reply_flow.py` 等合成合同测试覆盖，真实发送/删除只作现场观察。`supplement` 的纯本地问题导出和已确认答案回写属于本地/离线能力，由本地测试覆盖。
 
 </details>
 

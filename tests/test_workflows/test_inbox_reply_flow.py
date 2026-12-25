@@ -28,7 +28,7 @@ from workflows.boss.inbox_reply import (
 from workflows.boss.inbox_verify import (
     InboxVerifyInput, InboxVerifyResult, KnownOutboundMessage, run_inbox_verify,
 )
-from workflows.boss.unread_capture import outbound_message_key_for_view
+from workflows.boss.unread_capture import _message_key, outbound_message_key_for_view
 from workflows.context import RunContext
 
 
@@ -1035,6 +1035,414 @@ class InboxReplyFlowTests(unittest.TestCase):
             (decision_id,),
         ).fetchone()
         return decision_id, json.loads(row["decision_value"])
+
+    def _sent_fixture(
+        self, directory: str, operation_id: str, *, reply_text: str,
+        keep_pending: bool = True,
+    ):
+        """创建待收敛 unknown 人工回复与 pending 待办，返回真实目标入站键。"""
+
+        target_key = _message_key(self.conversation_key, ("id", "in-1"))
+        connection = open_db(Path(directory) / "inbox-sent.sqlite")
+        context = RunContext(connection, operation_id, 90)
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=self.conversation_key, platform="boss",
+                contact_name="合成联系人", company="合成公司", position="合成职位",
+            ))
+            insert_model(connection, OperationRecord(
+                operation_id=operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-20T10:00:00+08:00",
+            ))
+            insert_model(connection, HRMessage(
+                message_key=target_key, conversation_key=self.conversation_key,
+                platform="boss", direction="inbound", message_type="text",
+                content="合成问题", classification="unread_hr_evidence_v1",
+                observed_at="2026-12-20T10:00:00+08:00",
+            ))
+        followup_id, created = records.save_hr_followup(context, target_key, {
+            "message_key": target_key, "original_question": "合成问题",
+            "evidence": [{"message_key": target_key}], "intent": "uncertain",
+            "sub_intents": [], "reason_codes": ["other_review_required"],
+            "missing_fact_keys": [], "suggested_reply": reply_text,
+        })
+        self.assertTrue(created)
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            context, target_key, followup_id,
+            reply_sha256=sha256(reply_text.encode("utf-8")).hexdigest(),
+        )
+        self.assertTrue(reserved)
+        self.assertTrue(records.record_hr_followup_reply_result(
+            context, decision_id, "unknown",
+        ))
+        if not keep_pending:
+            self.assertTrue(records.mark_followup_superseded(
+                context, followup_id, reason="synthetic_old_superseded",
+            ))
+        return connection, context, followup_id, decision_id, target_key
+
+    def _sent_verify_result(self, target_key: str, reply_text: str, **overrides):
+        """构造已发送核对替身结果，默认包含唯一匹配的原始文本出站。"""
+
+        values = {
+            "status": "verified", "reason_code": None,
+            "conversation_key": self.conversation_key,
+            "target_message_key": target_key, "latest_inbound_message_key": target_key,
+            "unmatched_outbound_message_keys": ["synthetic-sent-out"],
+            "unmatched_outbound_texts": [reply_text.strip()],
+            "read_scope": "current_viewport", "scan_complete": True,
+            "budget_exhausted": False, "filter_restore": "not_needed",
+            "evidence_ref": "synthetic-evidence", "target_inbound_visible": True,
+            "outbound_after_target_message_keys": ["synthetic-sent-out"],
+            "outbound_after_target_texts": [reply_text.strip()],
+            "outbound_after_target_contents": [reply_text],
+        }
+        values.update(overrides)
+        return InboxVerifyResult(**values)
+
+    def test_confirmed_sent_reconciles_unknown_atomically_and_is_idempotent(self):
+        """唯一哈希匹配出站经只读核对收敛 sent、写唯一出站并结清待办；重复执行幂等。"""
+
+        reply_text = "合成的 Inbox 回复\n第二行 "
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-confirmed-sent-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            messages = [
+                self._message("in-1", MessageDirection.INBOUND, "合成问题"),
+                self._message("out-sent", MessageDirection.OUTBOUND, reply_text),
+            ]
+            view = ConversationView(
+                ref=None, messages=tuple(messages), read_scope="viewport",
+                latest_tail_visible=True, history_start_visible=False,
+                context_ref="synthetic-evidence",
+            )
+            actions = self._real_verify_actions([view])
+            reconcile = self._new_operation(connection, "op-confirmed-sent-reconcile")
+            input_value = InboxReconcileReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                decision_id=decision_id, contact_name="合成联系人", company="合成公司",
+                preview_hash=None, serial="synthetic-serial",
+                operation_id=reconcile.operation_id, confirmed_sent=True, job="合成职位",
+            )
+            # 同一现场若显式走未发出模式仍必须被未记录出站拒绝，最终保持 unknown。
+            unsent_actions = self._real_verify_actions([view])
+            with patch("workflows.boss.inbox_reply.send_text") as send_text:
+                not_sent = run_inbox_reconcile_reply(
+                    InboxReconcileReplyInput(
+                        item_id=self.conversation_key, conversation_key=self.conversation_key,
+                        decision_id=decision_id, contact_name="合成联系人",
+                        company="合成公司", preview_hash=None, serial="synthetic-serial",
+                        operation_id=reconcile.operation_id, confirmed_not_sent=True,
+                        job="合成职位",
+                    ), ctx=reconcile, actions=unsent_actions, timeout_s=10,
+                )
+                send_text.assert_not_called()
+            self.assertEqual((not_sent.status, not_sent.reason_code),
+                             ("blocked", "outbound_evidence_present"))
+            self.assertFalse(not_sent.changed)
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?", (decision_id,),
+            ).fetchone()["action_result"], "unknown")
+
+            with patch("workflows.boss.inbox_reply.send_text") as send_text:
+                outcome = run_inbox_reconcile_reply(
+                    input_value, ctx=reconcile, actions=actions, timeout_s=10,
+                )
+                send_text.assert_not_called()
+            self.assertEqual((outcome.status, outcome.reason_code),
+                             ("confirmed_sent", None))
+            self.assertTrue(outcome.changed)
+            self.assertEqual(actions.read_conversation.call_count, 1)
+            row = connection.execute(
+                "SELECT action_result, action_taken, decision_value FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()
+            self.assertEqual((row["action_result"], row["action_taken"]), ("performed", 1))
+            payload = json.loads(row["decision_value"])
+            self.assertEqual(payload["state"], "sent")
+            self.assertEqual(payload["resolution"], "confirmed_sent")
+            self.assertEqual(payload["reply_sha256"], sha256(reply_text.encode("utf-8")).hexdigest())
+            self.assertEqual(payload["sent_verification"]["target_inbound_visible"], True)
+            self.assertEqual(payload["transitions"][-1]["from"], "unknown")
+            self.assertEqual(payload["transitions"][-1]["to"], "sent")
+            self.assertEqual(payload["transitions"][-1]["reason"], "user_confirmed_sent")
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            expected_key = outbound_message_key_for_view(
+                ref, self.conversation_key, messages, 1,
+            )
+            self.assertEqual(payload["outbound_message_key"], expected_key)
+            outbound = connection.execute(
+                """SELECT message_key, content, classification, observed_at FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual(len(outbound), 1)
+            self.assertEqual(outbound[0]["message_key"], expected_key)
+            self.assertEqual(outbound[0]["content"], reply_text)
+            self.assertEqual(outbound[0]["classification"], "new_outbound_verified")
+            self.assertTrue(outbound[0]["observed_at"])
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+            ).fetchone()["action_result"], "answered")
+            self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
+
+            snapshot = connection.execute(
+                "SELECT decision_value FROM workflow_decisions WHERE id = ?", (decision_id,),
+            ).fetchone()["decision_value"]
+            idempotent_actions = MagicMock()
+            idempotent_actions.device.serial = "synthetic-serial"
+            repeated = run_inbox_reconcile_reply(
+                input_value, ctx=reconcile, actions=idempotent_actions, timeout_s=10,
+            )
+            self.assertEqual((repeated.status, repeated.reason_code),
+                             ("confirmed_sent", "already_closed"))
+            self.assertFalse(repeated.changed)
+            idempotent_actions.read_conversation.assert_not_called()
+            idempotent_actions.inspect_page.assert_not_called()
+            idempotent_actions.open_messages.assert_not_called()
+            self.assertEqual(connection.execute(
+                "SELECT decision_value FROM workflow_decisions WHERE id = ?", (decision_id,),
+            ).fetchone()["decision_value"], snapshot)
+            self.assertEqual(connection.execute(
+                """SELECT COUNT(*) FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchone()[0], 1)
+
+    def test_confirmed_sent_rejects_unverified_or_ambiguous_evidence_without_writes(self):
+        """零匹配、多匹配、哈希不符、目标不可见、尾部未证、身份异常等均保持 unknown 零写库。"""
+
+        reply_text = "合成的 Inbox 回复"
+        base_verify = {
+            "unmatched_outbound_message_keys": ["synthetic-sent-out"],
+            "unmatched_outbound_texts": [reply_text],
+            "outbound_after_target_message_keys": ["synthetic-sent-out"],
+            "outbound_after_target_texts": [reply_text],
+            "outbound_after_target_contents": [reply_text],
+        }
+        cases = (
+            ("zero_match", {
+                "unmatched_outbound_message_keys": [],
+                "unmatched_outbound_texts": [],
+                "outbound_after_target_message_keys": [],
+                "outbound_after_target_texts": [],
+                "outbound_after_target_contents": [],
+            }, "blocked", "outbound_matches_zero"),
+            ("multiple_matches", {
+                "unmatched_outbound_message_keys": ["k1", "k2"],
+                "unmatched_outbound_texts": [reply_text, reply_text],
+                "outbound_after_target_message_keys": ["k1", "k2"],
+                "outbound_after_target_texts": [reply_text, reply_text],
+                "outbound_after_target_contents": [reply_text, reply_text],
+            }, "blocked", "outbound_matches_multiple"),
+            ("hash_mismatch", {
+                "unmatched_outbound_message_keys": ["synthetic-sent-out"],
+                "unmatched_outbound_texts": ["合成的另一条回复"],
+                "outbound_after_target_message_keys": ["synthetic-sent-out"],
+                "outbound_after_target_texts": ["合成的另一条回复"],
+                "outbound_after_target_contents": ["合成的另一条回复"],
+            }, "blocked", "outbound_text_mismatch"),
+            ("extra_unrecorded_outbound", {
+                "unmatched_outbound_message_keys": ["k1", "k2"],
+                "unmatched_outbound_texts": [reply_text, "合成的外部回复"],
+                "outbound_after_target_message_keys": ["k1", "k2"],
+                "outbound_after_target_texts": [reply_text, "合成的外部回复"],
+                "outbound_after_target_contents": [reply_text, "合成的外部回复"],
+            }, "blocked", "outbound_matches_multiple"),
+            ("unmatched_extra_outbound", {
+                "unmatched_outbound_message_keys": ["k1", "k2"],
+            }, "blocked", "outbound_matches_multiple"),
+            ("target_not_visible", {
+                "target_inbound_visible": False,
+                "unmatched_outbound_message_keys": [],
+                "unmatched_outbound_texts": [],
+                "outbound_after_target_message_keys": [],
+                "outbound_after_target_texts": [],
+                "outbound_after_target_contents": [],
+            }, "blocked", "target_message_not_visible"),
+            ("outbound_identity_unavailable", {
+                "outbound_after_target_identity_unavailable": True,
+                "unmatched_outbound_message_keys": [],
+                "unmatched_outbound_texts": [],
+                "outbound_after_target_message_keys": [],
+                "outbound_after_target_texts": [],
+                "outbound_after_target_contents": [],
+            }, "blocked", "outbound_identity_unavailable"),
+            ("tail_incomplete", {
+                "status": "unverified", "reason_code": "latest_tail_not_visible",
+            }, "not_performed", "latest_tail_not_visible"),
+            ("identity_mismatch", {
+                "status": "blocked", "reason_code": "identity_mismatch",
+            }, "blocked", "identity_mismatch"),
+            ("evidence_unavailable", {
+                "evidence_ref": None,
+            }, "not_performed", "verification_evidence_unavailable"),
+        )
+        for name, overrides, expected_status, expected_reason in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, _context, followup_id, decision_id, target_key = self._sent_fixture(
+                    directory, f"op-sent-reject-{name}", reply_text=reply_text,
+                )
+                stack.callback(connection.close)
+                before = connection.execute(
+                    "SELECT decision_value FROM workflow_decisions WHERE id = ?", (decision_id,),
+                ).fetchone()["decision_value"]
+                reconcile = self._new_operation(connection, f"op-sent-reject-reconcile-{name}")
+                actions = MagicMock()
+                actions.device.serial = "synthetic-serial"
+                values = dict(base_verify)
+                values.update(overrides)
+                verify_result = self._sent_verify_result(target_key, reply_text, **values)
+                with patch(
+                    "workflows.boss.inbox_reply.run_inbox_verify",
+                    return_value=verify_result,
+                ):
+                    outcome = run_inbox_reconcile_reply(
+                        InboxReconcileReplyInput(
+                            item_id=self.conversation_key,
+                            conversation_key=self.conversation_key,
+                            decision_id=decision_id, contact_name="合成联系人",
+                            company="合成公司", preview_hash=None,
+                            serial="synthetic-serial", operation_id=reconcile.operation_id,
+                            confirmed_sent=True, job="合成职位",
+                        ), ctx=reconcile, actions=actions, timeout_s=10,
+                    )
+                self.assertEqual((outcome.status, outcome.reason_code),
+                                 (expected_status, expected_reason))
+                self.assertFalse(outcome.changed)
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "unknown")
+                self.assertEqual(row["decision_value"], before)
+                self.assertEqual(connection.execute(
+                    """SELECT COUNT(*) FROM hr_messages
+                       WHERE conversation_key = ? AND direction = 'outbound'""",
+                    (self.conversation_key,),
+                ).fetchone()[0], 0)
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+                ).fetchone()["action_result"], "pending")
+
+    def test_confirmed_sent_rejects_non_unknown_and_other_item_decision_before_device(self):
+        """performed/reserved/non-unknown 或决定不属当前 item 时拒绝且零设备读取零写入。"""
+
+        reply_text = "合成的 Inbox 回复"
+        for name in ("performed", "reserved"):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, request, _followup_id = self._database(
+                    directory, f"op-sent-state-origin-{name}",
+                )
+                stack.callback(connection.close)
+                if name == "performed":
+                    case_decision_id, reserved = records.reserve_hr_followup_reply(
+                        context, request.message_key, None,
+                    )
+                    self.assertTrue(reserved)
+                    self.assertTrue(records.record_hr_followup_reply_result(
+                        context, case_decision_id, "sent",
+                        evidence=records.VerifiedOutbound(
+                            message_key="synthetic-performed-out",
+                            conversation_key=self.conversation_key, platform="boss",
+                            direction="outbound", message_type="text",
+                            content=reply_text, observed_at=context.now_local(),
+                            classification="new_outbound_verified",
+                        ),
+                    ))
+                else:
+                    case_decision_id, reserved = records.reserve_hr_followup_reply(
+                        context, request.message_key, None,
+                    )
+                    self.assertTrue(reserved)
+                reconcile = self._new_operation(connection, f"op-sent-state-{name}")
+                actions = MagicMock()
+                actions.device.serial = "synthetic-serial"
+                with patch("workflows.boss.inbox_reply.run_inbox_verify") as verify:
+                    outcome = run_inbox_reconcile_reply(
+                        InboxReconcileReplyInput(
+                            item_id=self.conversation_key,
+                            conversation_key=self.conversation_key,
+                            decision_id=case_decision_id,
+                            contact_name="合成联系人", company="合成公司",
+                            preview_hash=None, serial="synthetic-serial",
+                            operation_id=reconcile.operation_id,
+                            confirmed_sent=True, job="合成职位",
+                        ), ctx=reconcile, actions=actions, timeout_s=10,
+                    )
+                self.assertEqual(
+                    (outcome.status, outcome.reason_code),
+                    ("blocked", "hr_followup_reply_not_unknown"),
+                )
+                verify.assert_not_called()
+                expected = "performed" if name == "performed" else "pending"
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (case_decision_id,),
+                ).fetchone()["action_result"], expected)
+
+        with self.subTest(case="other_item_decision"):
+            with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, _followup_id, _decision_id, _target_key = self._sent_fixture(
+                    directory, "op-sent-other-origin", reply_text=reply_text,
+                )
+                stack.callback(connection.close)
+                other_key = "boss:contact:synthetic-other-item"
+                with transaction(connection):
+                    insert_model(connection, HRConversation(
+                        conversation_key=other_key, platform="boss",
+                        contact_name="另一合成联系人", company="另一合成公司",
+                        position="合成职位",
+                    ))
+                    insert_model(connection, HRMessage(
+                        message_key="synthetic-other-in", conversation_key=other_key,
+                        platform="boss", direction="inbound", message_type="text",
+                        content="合成的另一会话问题", classification="unread_hr_evidence_v1",
+                        observed_at="2026-12-20T10:00:00+08:00",
+                    ))
+                other_followup, created = records.save_hr_followup(
+                    context, "synthetic-other-in", {
+                        "message_key": "synthetic-other-in",
+                        "original_question": "合成的另一会话问题",
+                        "evidence": [{"message_key": "synthetic-other-in"}],
+                        "intent": "uncertain", "sub_intents": [],
+                        "reason_codes": ["other_review_required"],
+                        "missing_fact_keys": [], "suggested_reply": reply_text,
+                    },
+                )
+                self.assertTrue(created)
+                other_decision, reserved = records.reserve_hr_followup_reply(
+                    context, "synthetic-other-in", other_followup,
+                    reply_sha256=sha256(reply_text.encode("utf-8")).hexdigest(),
+                )
+                self.assertTrue(reserved)
+                self.assertTrue(records.record_hr_followup_reply_result(
+                    context, other_decision, "unknown",
+                ))
+                reconcile = self._new_operation(connection, "op-sent-other-reconcile")
+                actions = MagicMock()
+                actions.device.serial = "synthetic-serial"
+                with patch("workflows.boss.inbox_reply.run_inbox_verify") as verify:
+                    outcome = run_inbox_reconcile_reply(
+                        InboxReconcileReplyInput(
+                            item_id=self.conversation_key,
+                            conversation_key=self.conversation_key,
+                            decision_id=other_decision, contact_name="合成联系人",
+                            company="合成公司", preview_hash=None,
+                            serial="synthetic-serial", operation_id=reconcile.operation_id,
+                            confirmed_sent=True, job="合成职位",
+                        ), ctx=reconcile, actions=actions, timeout_s=10,
+                    )
+                self.assertEqual((outcome.status, outcome.reason_code),
+                                 ("blocked", "hr_followup_reply_target_mismatch"))
+                verify.assert_not_called()
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (other_decision,),
+                ).fetchone()["action_result"], "unknown")
 
     def test_freshness_only_reads_current_chat_without_scroll_or_navigation(self):
         """发送前 freshness 只读当前聊天一次，不导航、不滚动，保持输入后布局不变。"""

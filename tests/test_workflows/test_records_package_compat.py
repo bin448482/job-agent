@@ -26,6 +26,7 @@ REFERENCED_CALLABLES = (
     "commit_hr_capture",
     "completed_at_local_day",
     "confirm_hr_followup_reply_not_sent",
+    "confirm_hr_followup_reply_sent",
     "conversation_already_answered",
     "conversation_last_message_answered",
     "cooldown_remaining_seconds",

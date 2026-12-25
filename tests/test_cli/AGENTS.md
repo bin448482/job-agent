@@ -1,6 +1,6 @@
 # tests/test_cli/ 目录指南
 
-本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出、退出码与业务装配合同（共 251 个测试方法）；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`。全部测试使用临时七表库、替身设备/动作与合成 XML，不读取真实画像或 `.env`，不操作真实设备或模型。
+本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出、退出码与业务装配合同（共 253 个测试方法）；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`。全部测试使用临时七表库、替身设备/动作与合成 XML，不读取真实画像或 `.env`，不操作真实设备或模型。
 
 ## 文件索引
 
@@ -17,7 +17,7 @@
 - `test_chat_shortcut.py`（5）：`chat-shortcut` 命令参数、单次点击/确认/取消与脱敏输出。
 - `test_auto.py`（54）：只读 `auto plan` 参数、优先级与纯策略；supervisor 离线循环（unknown 隔离/只读、设备断开、冷却等待、预算续跑）、未读非完成结果（含 `list_coverage_unproven`）保持优先/有界重试/`unread_incomplete` halted 停机、A/B/C/unknown/device 分类（含持续 `unsupported_page` 仍归 C）、`auto run` 结果归类/夜间窗口/CLI 命令构造/`--max-seconds 0`/preflight 触发/halted/journal 审计/运行级审核项幂等与本地 ISO 时间戳；使用临时库、替身与假执行器。
 - `test_inbox_local.py`（8）：`inbox supplement`（只更新本次 answers 项、旧 answerable/needs_human/internal_only/指针事实原样保留、mixed confirmed/unconfirmed、空既有 answerable、非法答案/权限/写失败回滚）、`dismiss --followup-id`、`review:<id>` 审核项投影/脱敏/幂等关闭。
-- `test_inbox_reply.py`（5）：`TestInboxReplyConversationScope`（旧消息键/会话键入口回退为会话级回复 `followup_ids=()`，仅显式 flag 传入 `confirmed_replace_draft`）与 `TestInboxReconcileReplyCLI`（缺确认拒绝、正式收敛后同会话重试）。
+- `test_inbox_reply.py`（7）：`TestInboxReplyConversationScope`（旧消息键/会话键入口回退为会话级回复 `followup_ids=()`，仅显式 flag 传入 `confirmed_replace_draft`）与 `TestInboxReconcileReplyCLI`（缺确认拒绝、两确认模式互斥拒绝、显式未发出/已发送正式收敛与重复幂等、未发出模式发现未记录出站拒绝而不误切已发送分支、收敛后同会话重试）。
 - `test_inbox_verify.py`（9）：`TestInboxVerifyUnknownAction`（顶部入口 unknown 只读收敛、证据不足保持 pending、真实回复预占护栏）与 `TestInboxVerifyUnknownSend`（0 匹配/唯一匹配/多匹配/文案不一致/目标不可见/尾部未证明/身份不符、幂等 `already_closed`）。
 - `test_inbox_reconcile.py`（14）：顶部 resume 状态分类、三项记录原子收敛、批量串行取证/并行 XML 判定/顺序保持、激活筛选清除与条件恢复、重复收敛幂等、旧 operation 已关闭仍可收敛。
 - `test_integration.py`（7）：CLI 集成合同。
@@ -31,7 +31,7 @@
 - 设备命令按去除首尾空白后的 serial 共用同机 OS 文件锁；忙时立即返回 `device_busy`（不等待、不抢占），锁不承诺跨主机。`--help` 不读取 `.env`。
 - 设备命令默认 `--max-seconds` 90；`--max-seconds 0` 仅对未读与 `inbox reconcile` 表示整批无总时效（单目标取证仍 90 秒上限），负数仍拒绝。
 - `new-jobs` 不接受 `--db`；`--dry-run`/`--delete` 仅用于 `cleanup`，其他工作流返回 `*_unsupported`；输出始终为脱敏单行 JSON，不打印聊天正文、凭据、绝对路径或联系人身份。
-- Inbox `verify/reply/reconcile/reconcile-reply` 复用 T3/T6 与既有生命周期；`unknown_send` 只读证据分流、`unknown_action` 顶部入口核对、`confirmed-not-sent` 显式收敛与 `filter_restore` 透传不得弱化；不发送/不重放/evidence 不足保持 pending 的断言保留。
+- Inbox `verify/reply/reconcile/reconcile-reply` 复用 T3/T6 与既有生命周期；`unknown_send` 只读证据分流、`unknown_action` 顶部入口核对、`confirmed-not-sent`/`confirmed-sent` 显式互斥收敛（缺省/冲突参数错误、已发送只认唯一原文哈希匹配出站、拒绝零写库、重复幂等零设备读取）与 `filter_restore` 透传不得弱化；不发送/不重放/evidence 不足保持 pending 的断言保留。
 - 合成验证不代替实机验收；工作流新增可执行检查按根目录约定仅留在本机忽略目录。
 
 ## 验证

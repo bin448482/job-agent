@@ -537,29 +537,7 @@ def record_hr_followup_reply_result(
         transition: dict[str, Any] = {"from": payload.get("state") or "reserved", "to": result, "at": now}
         if result == "sent":
             assert evidence is not None
-            _validate_followup_outbound(evidence, message_key, payload)
-            outbound = HRMessage(
-                message_key=evidence.message_key,
-                conversation_key=evidence.conversation_key,
-                platform=evidence.platform,
-                direction=evidence.direction,
-                message_type=evidence.message_type,
-                content=evidence.content,
-                classification=evidence.classification,
-                observed_at=evidence.observed_at,
-            )
-            stored = conn.execute("SELECT * FROM hr_messages WHERE message_key = ?", (evidence.message_key,)).fetchone()
-            if stored is None:
-                insert_model(conn, outbound)
-            elif not _same_verified_outbound(stored, outbound):
-                raise RecordError("hr_followup_reply_evidence_mismatch")
-            conversation = conn.execute(
-                """UPDATE hr_conversations SET updated_at = ?
-                   WHERE conversation_key = ? AND platform = ?""",
-                (now, evidence.conversation_key, evidence.platform),
-            )
-            if conversation.rowcount != 1:
-                raise RecordError("hr_followup_reply_target_mismatch")
+            _store_followup_reply_outbound(conn, evidence, message_key, payload, now)
             transition["evidence"] = {"message_key": evidence.message_key, "content": evidence.content,
                                       "observed_at": evidence.observed_at}
             payload["outbound_message_key"] = evidence.message_key
@@ -704,6 +682,186 @@ def confirm_hr_followup_reply_not_sent(
         ):
             return False
         raise RecordError("hr_followup_reply_not_unknown")
+
+
+def _validate_sent_verification(verification: Any, *, outbound_message_key: str) -> dict[str, Any]:
+    """校验“用户确认已发送”所依据的唯一文本出站核对证据。"""
+
+    fields = {
+        "status", "reason_code", "observed_at", "evidence_ref",
+        "scan_complete", "budget_exhausted", "target_inbound_visible",
+        "outbound_message_key",
+    }
+    if not isinstance(verification, dict) or set(verification) != fields:
+        raise RecordError("hr_followup_reply_confirmation_evidence_invalid")
+    if (
+        verification["status"] != "verified"
+        or verification["reason_code"] != "outbound_unique_match"
+        or verification["target_inbound_visible"] is not True
+        or type(verification["scan_complete"]) is not bool
+        or type(verification["budget_exhausted"]) is not bool
+        or verification["budget_exhausted"] is not False
+        or verification["outbound_message_key"] != outbound_message_key
+    ):
+        raise RecordError("hr_followup_reply_confirmation_evidence_invalid")
+    try:
+        datetime.fromisoformat(verification["observed_at"])
+    except (TypeError, ValueError):
+        raise RecordError("hr_followup_reply_confirmation_evidence_invalid") from None
+    _validate_relative_evidence_ref(
+        verification["evidence_ref"], "hr_followup_reply_confirmation_evidence_invalid",
+    )
+    return dict(verification)
+
+
+def confirm_hr_followup_reply_sent(
+    ctx: RunContext,
+    decision_id: int,
+    *,
+    conversation_key: str,
+    evidence: VerifiedOutbound,
+    verification: dict[str, Any],
+    confirmed_sent: bool,
+) -> bool:
+    """用户显式确认已送达且只读证据唯一匹配原文哈希后，收敛 unknown 回复为 sent。
+
+    仅允许跨 operation 把 `action_result/state == unknown` 的
+    `hr_followup_reply` 经既有发送成功合同收敛为 `performed`/`sent`，补存唯一
+    `new_outbound_verified` 出站并按最新入站结清 pending 待办，同时保存
+    `resolution=confirmed_sent`、`sent_verification` 与 transition；原文哈希必须
+    与预留 payload 的 `reply_sha256` 精确一致。已 sent 的同证据重放幂等返回
+    False；`reserved`、`not_performed` 等非 unknown 状态一律拒绝，不自动降级。
+    """
+
+    if type(decision_id) is not int or decision_id <= 0:
+        raise RecordError("hr_followup_id_invalid")
+    conversation_key = _validate_record_key(
+        conversation_key, "hr_followup_reply_target_mismatch",
+    )
+    if confirmed_sent is not True:
+        raise RecordError("hr_followup_reply_confirmation_required")
+    if evidence is None:
+        raise RecordError("hr_followup_reply_evidence_required")
+    if not isinstance(evidence, VerifiedOutbound):
+        raise RecordError("hr_followup_reply_evidence_mismatch")
+    checked = _validate_sent_verification(
+        verification, outbound_message_key=evidence.message_key,
+    )
+    now = ctx.now_local()
+    conn = ctx.connection
+    with _begin_hr_followup_write(conn):
+        platform = _hr_operation_platform(ctx)
+        row = _decision_for_update(
+            conn, decision_id=decision_id, workflow_id=HR_WORKFLOW_ID,
+            decision_type="hr_followup_reply",
+            missing_reason="hr_followup_reply_decision_unavailable",
+            subject_type="message",
+        )
+        payload = _decode_record_json(row["decision_value"])
+        message_key = _validate_record_key(
+            row["subject_key"], "hr_followup_reply_target_mismatch",
+        )
+        try:
+            target = _hr_evidence(conn, message_key)
+        except RecordError as error:
+            raise RecordError("hr_followup_reply_target_mismatch") from error
+        if (
+            target["conversation_platform"] != platform
+            or target["conversation_key"] != conversation_key
+            or payload.get("conversation_key") != conversation_key
+            or payload.get("message_key") != message_key
+            or evidence.conversation_key != conversation_key
+        ):
+            raise RecordError("hr_followup_reply_target_mismatch")
+        expected_sha256 = _valid_sha256_digest(payload.get("reply_sha256"))
+        if expected_sha256 is None:
+            raise RecordError("hr_followup_reply_sha256_unavailable")
+        if row["action_result"] == "performed" and payload.get("state") == "sent":
+            _validate_followup_outbound(evidence, message_key, payload)
+            stored = conn.execute(
+                "SELECT * FROM hr_messages WHERE message_key = ?", (evidence.message_key,),
+            ).fetchone()
+            if stored is None or not _same_followup_outbound(stored, evidence):
+                raise RecordError("hr_followup_reply_evidence_mismatch")
+            return False
+        if row["action_result"] != "unknown" or payload.get("state") != "unknown":
+            raise RecordError("hr_followup_reply_not_unknown")
+        if not isinstance(evidence.content, str) or not evidence.content:
+            raise RecordError("hr_followup_reply_evidence_mismatch")
+        if hashlib.sha256(evidence.content.encode("utf-8")).hexdigest() != expected_sha256:
+            raise RecordError("hr_followup_reply_evidence_mismatch")
+        _validate_followup_outbound(evidence, message_key, payload)
+        followup_id = payload.get("followup_id")
+        if followup_id is not None:
+            if type(followup_id) is not int:
+                raise RecordError("hr_followup_reply_target_mismatch")
+            followup = _hr_followup_for_update(conn, followup_id)
+            if followup["subject_key"] != message_key:
+                raise RecordError("hr_followup_reply_target_mismatch")
+        _store_followup_reply_outbound(conn, evidence, message_key, payload, now)
+        payload["outbound_message_key"] = evidence.message_key
+        payload["resolution"] = "confirmed_sent"
+        payload["sent_verification"] = checked
+        _append_decision_transition(payload, {
+            "from": "unknown", "to": "sent", "at": now,
+            "reason": "user_confirmed_sent", "confirmed_sent": True,
+            "evidence_ref": checked["evidence_ref"],
+            "observed_at": checked["observed_at"],
+            "evidence": {
+                "message_key": evidence.message_key,
+                "content": evidence.content,
+                "observed_at": evidence.observed_at,
+            },
+        }, state="sent")
+        cursor = conn.execute(
+            """UPDATE workflow_decisions SET decision_value = ?, action_taken = 1,
+                 action_result = 'performed', action_at = ?, updated_at = ?
+               WHERE id = ? AND action_result = 'unknown'""",
+            (_record_json(payload), now, now, decision_id),
+        )
+        if cursor.rowcount != 1:
+            raise RecordError("hr_followup_reply_update_conflict")
+        _close_followups_after_reply(
+            conn, evidence.conversation_key, evidence.observed_at,
+            evidence.message_key, decision_id, now,
+        )
+        return True
+
+
+def _store_followup_reply_outbound(
+    conn: sqlite3.Connection,
+    evidence: VerifiedOutbound,
+    message_key: str,
+    payload: dict[str, Any],
+    now: str,
+) -> None:
+    """保存已核验人工文本出站并更新会话时间；同键一致则复用，不重复写消息。"""
+
+    _validate_followup_outbound(evidence, message_key, payload)
+    outbound = HRMessage(
+        message_key=evidence.message_key,
+        conversation_key=evidence.conversation_key,
+        platform=evidence.platform,
+        direction=evidence.direction,
+        message_type=evidence.message_type,
+        content=evidence.content,
+        classification=evidence.classification,
+        observed_at=evidence.observed_at,
+    )
+    stored = conn.execute(
+        "SELECT * FROM hr_messages WHERE message_key = ?", (evidence.message_key,),
+    ).fetchone()
+    if stored is None:
+        insert_model(conn, outbound)
+    elif not _same_verified_outbound(stored, outbound):
+        raise RecordError("hr_followup_reply_evidence_mismatch")
+    conversation = conn.execute(
+        """UPDATE hr_conversations SET updated_at = ?
+           WHERE conversation_key = ? AND platform = ?""",
+        (now, evidence.conversation_key, evidence.platform),
+    )
+    if conversation.rowcount != 1:
+        raise RecordError("hr_followup_reply_target_mismatch")
 
 
 def _validate_followup_outbound(evidence: VerifiedOutbound, message_key: str, payload: dict[str, Any]) -> None:

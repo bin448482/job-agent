@@ -1,5 +1,7 @@
 # workflows/records/ 目录指南
 
+2026-12-25 Inbox 人工回复 `unknown` 显式已发送收敛（离线实施，未实机）：`followups.py` 新增 `_validate_sent_verification` 与 `confirm_hr_followup_reply_sent`（经 `_store_followup_reply_outbound` 复用既有 `record_hr_followup_reply_result` 的唯一 `new_outbound_verified` 出站落库、会话更新与 `_close_followups_after_reply` 待办收尾）。仅允许显式 `confirmed_sent=True`、目标会话/入站证据一致、`reply_sha256` 合法且与 `evidence.content` 的 UTF-8 SHA-256 精确一致时，跨 operation 在 `BEGIN IMMEDIATE` 单事务内把 `action_result/state == unknown` 的 `hr_followup_reply` 收敛为 `performed`/`sent`，保存 `resolution=confirmed_sent`、`sent_verification`、`outbound_message_key` 与原 transitions 并以 `reason=user_confirmed_sent` 追加 transition；同证据已收敛重复调用幂等返回 False，非 unknown（含普通 performed/reserved/not_performed）一律拒绝且不自动降级。不新增表/列/迁移，不保存核对正文到 verification/错误消息。
+
 `workflows.records` 是共享持久化层的兼容包：原单体共享持久化模块已按职责拆入本目录（旧单体文件已删除，`workflows.records` 现为包），`__init__.py` 重新导出全部原模块可见符号，仓库内既有 `from workflows.records import ...` 与 `records.<name>` 引用保持不变。`tests/test_workflows/test_records_package_compat.py` 断言每个符号只在唯一子模块定义且兼容入口导出同一对象。
 
 ## 目录职责
@@ -14,7 +16,7 @@
 - `holds.py`：`graph_action` 与设备串行 OS 文件锁的预留、持有、核验及状态查询；含 `acquire_device_hold`（同机 serial 哈希锁）、`GraphActionHold`、终态核销与计数。
 - `cleanup.py`：消息清理派发预留/结果持久化、明确拒绝后的手机端删除审计决定。
 - `capture.py`：未读 HR 消息证据、独立聊天快照、视觉审核与历史回复状态读写；`commit_hr_capture` 的采集出站分类与对齐去重、`load_hr_decision_material`、`known_auto_draft_hashes`。
-- `followups.py`：HR 待办、unknown 动作待办、追问回复预留/核销/收敛（`reserve_hr_followup_reply`、`record_hr_followup_reply_result`、`confirm_hr_followup_reply_not_sent`、`resolve_hr_followup`、`reconcile_pending_followups_after_outbound`）。
+- `followups.py`：HR 待办、unknown 动作待办、追问回复预留/核销/收敛（`reserve_hr_followup_reply`、`record_hr_followup_reply_result`、`confirm_hr_followup_reply_not_sent`、`confirm_hr_followup_reply_sent`、`resolve_hr_followup`、`reconcile_pending_followups_after_outbound`）。
 - `hr_replies.py`：未读 HR 回复决定、预留、结果核销与 unknown 收敛（`save_hr_decision`、`reserve_hr_reply`、`record_hr_reply_result`、`reconcile_hr_reply_unknown`）。
 - `checkpoint.py`：未读扫描检查点读写、结案与 BOSS HR 会话身份登记（`register_boss_hr`）。
 - `discovery.py`：未读发现观察、采集提交、发现结案与回复发送文本解析（`save_unread_observation`、`finish_unread_discovery`、`commit_hr_capture`）。

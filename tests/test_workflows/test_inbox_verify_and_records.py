@@ -626,10 +626,10 @@ class InboxVerifyTailProofTests(unittest.TestCase):
         self.assertEqual(actions.scroll_conversation.call_count, 6)
 
     def test_target_scoped_outbounds_are_reported_after_target_inbound(self):
-        """目标入站早于最新入站时，目标之后的未记录出站仍单独返回。"""
+        """目标入站早于最新入站时，目标之后的未记录出站仍单独返回并保留原始正文。"""
         base = self._base_messages()
         messages = base + [
-            _message("out-target", MessageDirection.OUTBOUND, "合成回复原文"),
+            _message("out-target", MessageDirection.OUTBOUND, "合成回复原文 \n"),
             _message("in-2", MessageDirection.INBOUND, "合成更新入站"),
         ]
         view = _view(messages, tail=True)
@@ -642,6 +642,7 @@ class InboxVerifyTailProofTests(unittest.TestCase):
             outbound_message_key_for_view(self.REF, self.CONVERSATION_KEY, messages, 2),
         ])
         self.assertEqual(result.outbound_after_target_texts, ["合成回复原文"])
+        self.assertEqual(result.outbound_after_target_contents, ["合成回复原文 \n"])
 
     def test_target_scoped_outbounds_empty_when_target_not_visible(self):
         """目标入站不在当前视口时标记目标不可见且不伪造目标后出站证据。"""
