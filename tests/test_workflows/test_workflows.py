@@ -7774,6 +7774,39 @@ class InboxVerifyTailProofTests(unittest.TestCase):
         self.assertEqual(result.reason_code, "latest_tail_not_visible")
         self.assertEqual(actions.scroll_conversation.call_count, 6)
 
+    def test_target_scoped_outbounds_are_reported_after_target_inbound(self):
+        """目标入站早于最新入站时，目标之后的未记录出站仍单独返回。"""
+        base = self._base_messages()
+        messages = base + [
+            _message("out-target", MessageDirection.OUTBOUND, "合成回复原文"),
+            _message("in-2", MessageDirection.INBOUND, "合成更新入站"),
+        ]
+        view = _view(messages, tail=True)
+        actions = self._actions(view, lambda *a, **k: view)
+        result = run_inbox_verify(self._request(self._target_key(base)), actions=actions)
+        self.assertEqual(result.status, "verified")
+        self.assertTrue(result.target_inbound_visible)
+        self.assertEqual(result.unmatched_outbound_message_keys, [])
+        self.assertEqual(result.outbound_after_target_message_keys, [
+            outbound_message_key_for_view(self.REF, self.CONVERSATION_KEY, messages, 2),
+        ])
+        self.assertEqual(result.outbound_after_target_texts, ["合成回复原文"])
+
+    def test_target_scoped_outbounds_empty_when_target_not_visible(self):
+        """目标入站不在当前视口时标记目标不可见且不伪造目标后出站证据。"""
+        messages = [
+            _message("in-2", MessageDirection.INBOUND, "合成更新入站"),
+            _message("out-2", MessageDirection.OUTBOUND, "合成回复原文"),
+        ]
+        view = _view(messages, tail=True)
+        actions = self._actions(view, lambda *a, **k: view)
+        old_target = self._target_key(self._base_messages())
+        result = run_inbox_verify(self._request(old_target), actions=actions)
+        self.assertEqual(result.status, "verified")
+        self.assertFalse(result.target_inbound_visible)
+        self.assertEqual(result.outbound_after_target_message_keys, [])
+        self.assertEqual(result.outbound_after_target_texts, [])
+
 
 class InboxVerifyFilterRestoreTests(unittest.TestCase):
     """验证激活筛选下 Inbox verify 用取消控件清除、按条件恢复且不误用筛选入口。"""
@@ -8561,6 +8594,300 @@ class UnknownActionReconcileAndOperationFinalizeTests(unittest.TestCase):
         self.assertNotEqual(reused_row["ended_at"], "2026-12-20T09:01:00+08:00")
         self.assertEqual(reused_row["final_status"], "partial")
         self.assertEqual(reused_row["final_reason"], "list_coverage_unproven")
+
+
+class UnknownSendReconcileRecordTests(unittest.TestCase):
+    """覆盖 unknown_send（unread_reply_send）的只读证据原子收敛与幂等。"""
+
+    CONVERSATION = "boss:contact:synthetic-unknown-send"
+    MESSAGE = "boss:unread:synthetic-unknown-send"
+    OBSERVATION = "boss:observation:synthetic-unknown-send"
+    REPLY_TEXT = "合成回复原文"
+    OUTBOUND_KEY = "boss:unread:outbound:synthetic-verified"
+
+    def _seed(self, connection):
+        """建立 unknown_send 对应的 discovery/graph_action/hr_reply/followup 记录。"""
+
+        now = "2026-12-25T09:00:00+08:00"
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-unknown-send-old", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at=now,
+            ))
+            insert_model(connection, HRConversation(
+                conversation_key=self.CONVERSATION, platform="boss",
+                contact_name="合成联系人", company="合成公司", position="合成职位",
+            ))
+            insert_model(connection, HRMessage(
+                message_key=self.MESSAGE, conversation_key=self.CONVERSATION,
+                platform="boss", direction="inbound", message_type="text",
+                content="合成入站问题", classification="unread_hr_evidence_v1",
+                observed_at=now,
+            ))
+        with transaction(connection):
+            discovery_id = insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-unknown-send-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="unread_discovery", subject_type="capture",
+                subject_key=self.OBSERVATION,
+                decision_value=json.dumps({
+                    "version": 1, "state": "unknown", "platform": "boss",
+                    "conversation_key": self.CONVERSATION,
+                    "observation": {"ref": {
+                        "company": "合成公司", "contact": "合成联系人",
+                        "job": "合成职位", "identity_ambiguous": False,
+                    }},
+                }, ensure_ascii=False),
+                authorized=True, authorization_source="none", action_taken=1,
+                action_result="unknown", created_at=now, updated_at=now,
+            ))
+            reply_id = insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-unknown-send-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="hr_reply", subject_type="message", subject_key=self.MESSAGE,
+                decision_value=json.dumps({
+                    "version": 1, "state": "unknown",
+                    "reply_text": self.REPLY_TEXT,
+                }, ensure_ascii=False),
+                authorized=True, authorization_source="policy_default", action_taken=1,
+                action_result="unknown", created_at=now, updated_at=now,
+            ))
+            input_id = insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-unknown-send-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="graph_action", subject_type="message", subject_key=self.MESSAGE,
+                decision_value=json.dumps({
+                    "version": 1, "state": "reserved", "action_type": "unread_reply_input",
+                    "subject_type": "message", "subject_key": self.MESSAGE,
+                    "transitions": [], "reconcile_attempts": 0,
+                }, ensure_ascii=False),
+                authorized=False, authorization_source="none", action_taken=0,
+                action_result="pending", created_at=now, updated_at=now,
+            ))
+            send_id = insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-unknown-send-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="graph_action", subject_type="message", subject_key=self.MESSAGE,
+                decision_value=json.dumps({
+                    "version": 1, "state": "unknown", "action_type": "unread_reply_send",
+                    "subject_type": "message", "subject_key": self.MESSAGE,
+                    "transitions": [{"from": "reserved", "to": "unknown",
+                                     "at": now, "observed": False}],
+                    "reconcile_attempts": 0,
+                }, ensure_ascii=False),
+                authorized=False, authorization_source="none", action_taken=1,
+                action_result="unknown", created_at=now, updated_at=now,
+            ))
+            followup_id = insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-unknown-send-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="hr_followup", subject_type="message", subject_key=self.MESSAGE,
+                decision_value=json.dumps({
+                    "version": 1, "state": "pending",
+                    "conversation_key": self.CONVERSATION,
+                    "message_key": self.MESSAGE,
+                    "reason_codes": ["unknown_send"],
+                    "unknown_action_type": "unread_reply_send",
+                }, ensure_ascii=False),
+                authorized=False, authorization_source="none", action_taken=0,
+                action_result="pending", created_at=now, updated_at=now,
+            ))
+        return int(discovery_id), int(reply_id), int(input_id), int(send_id), int(followup_id)
+
+    def _ctx(self, connection, operation_id="op-unknown-send-verify"):
+        """登记新的只读核对 operation 并返回运行时上下文。"""
+
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-25T09:05:00+08:00",
+            ))
+        return RunContext(connection, operation_id, 90)
+
+    def _verification(self, result, *, keys=()):
+        """构造通过只读核对的结构化脱敏证据。"""
+
+        return {
+            "source": "inbox_verify",
+            "status": "verified",
+            "reason_code": (
+                "outbound_unique_match" if result == "performed"
+                else "outbound_matches_zero"
+            ),
+            "observed_at": "2026-12-25T09:05:00+08:00",
+            "evidence_ref": "synthetic-evidence-ref",
+            "scan_complete": True,
+            "budget_exhausted": False,
+            "target_inbound_visible": True,
+            "unmatched_outbound_message_keys": list(keys),
+        }
+
+    def _rows(self, connection, ids):
+        """读取关键决策行的 action_result、action_taken 与 payload。"""
+
+        discovery_id, reply_id, input_id, send_id, followup_id = ids
+        rows = {}
+        for name, decision_id in (
+            ("discovery", discovery_id), ("reply", reply_id), ("input", input_id),
+            ("send", send_id), ("followup", followup_id),
+        ):
+            row = connection.execute(
+                "SELECT action_result, action_taken, decision_value"
+                " FROM workflow_decisions WHERE id = ?", (decision_id,),
+            ).fetchone()
+            rows[name] = (row["action_result"], row["action_taken"],
+                          json.loads(row["decision_value"]))
+        return rows
+
+    def test_zero_match_converges_not_performed_and_unblocks_admission(self):
+        """尾部与目标范围完整且零匹配时，未发出收敛关闭全部关联记录并解除准入。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        ids = self._seed(connection)
+        ctx = self._ctx(connection)
+        runtime = SimpleNamespace(
+            ctx=ctx, counts=dict(unread_graph._base_counts()),
+            authorize_actions={"resume": True, "wechat": True, "phone": True},
+            checkpoint=SimpleNamespace(update=lambda *a, **k: None, resolve=lambda reason: None),
+            recovery={}, connection=connection,
+        )
+        blocked = unread_nodes_entry._UnreadEntryNodes(runtime).admission({})
+        self.assertEqual(blocked["reason"], "unresolved_discovery_requires_reconciliation")
+
+        self.assertTrue(records.reconcile_unknown_unread_reply_send(
+            ctx, conversation_key=self.CONVERSATION, message_key=self.MESSAGE,
+            followup_id=ids[4], result="not_performed",
+            verification=self._verification("not_performed"),
+            note="unknown_send_verified_not_sent",
+        ))
+        rows = self._rows(connection, ids)
+        self.assertEqual(rows["reply"][0], "not_performed")
+        self.assertEqual(rows["reply"][1], 0)
+        self.assertEqual(rows["reply"][2]["state"], "not_performed")
+        self.assertEqual(rows["reply"][2]["reconcile_evidence"]["reason_code"],
+                         "outbound_matches_zero")
+        self.assertEqual(rows["send"][0], "not_performed")
+        self.assertEqual(rows["send"][2]["state"], "not_performed")
+        self.assertEqual(rows["input"][0], "not_performed")
+        self.assertEqual(rows["input"][2]["state"], "not_performed")
+        self.assertEqual(rows["followup"][0], "dismissed")
+        self.assertEqual(rows["followup"][2]["resolution"], "not_performed")
+        self.assertEqual(rows["discovery"][0], "not_performed")
+        self.assertEqual(rows["discovery"][2]["reconciled_from"], "unknown")
+        self.assertEqual(records.unresolved_unread_discoveries(connection), [])
+        self.assertEqual(connection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'"
+        ).fetchone()[0], 0)
+        self.assertEqual(rows["reply"][2]["transitions"][-1]["to"], "not_performed")
+
+        admitted = unread_nodes_entry._UnreadEntryNodes(runtime).admission({})
+        self.assertEqual(admitted["stage"], "admitted")
+        self.assertIsNone(admitted["pause_reason"])
+        before = {name: json.dumps(row[2], sort_keys=True, ensure_ascii=False)
+                  for name, row in rows.items()}
+        # 重复收敛幂等：不变更状态/transition，不新增消息。
+        self.assertTrue(records.reconcile_unknown_unread_reply_send(
+            ctx, conversation_key=self.CONVERSATION, message_key=self.MESSAGE,
+            followup_id=ids[4], result="not_performed",
+            verification=self._verification("not_performed"),
+            note="unknown_send_verified_not_sent",
+        ))
+        after = self._rows(connection, ids)
+        for name in before:
+            self.assertEqual(json.dumps(after[name][2], sort_keys=True, ensure_ascii=False),
+                             before[name])
+
+    def test_unique_match_converges_performed_answered_and_is_idempotent(self):
+        """恰有一条匹配回复原文的未记录出站时收敛为已发送并保存唯一出站。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        ids = self._seed(connection)
+        ctx = self._ctx(connection)
+        self.assertTrue(records.reconcile_unknown_unread_reply_send(
+            ctx, conversation_key=self.CONVERSATION, message_key=self.MESSAGE,
+            followup_id=ids[4], result="performed",
+            verification=self._verification("performed", keys=(self.OUTBOUND_KEY,)),
+            outbound_message_key=self.OUTBOUND_KEY, outbound_text=self.REPLY_TEXT,
+            note="unknown_send_verified_sent",
+        ))
+        rows = self._rows(connection, ids)
+        self.assertEqual(rows["reply"][0], "performed")
+        self.assertEqual(rows["reply"][2]["state"], "sent")
+        self.assertEqual(rows["reply"][2]["outbound_message_key"], self.OUTBOUND_KEY)
+        self.assertEqual(rows["send"][0], "performed")
+        self.assertEqual(rows["input"][0], "performed")
+        self.assertEqual(rows["followup"][0], "answered")
+        self.assertEqual(rows["followup"][2]["resolution"], "performed")
+        self.assertEqual(rows["discovery"][0], "performed")
+        self.assertEqual(records.unresolved_unread_discoveries(connection), [])
+        outbound = connection.execute(
+            "SELECT direction, content, classification, reason_code"
+            " FROM hr_messages WHERE message_key = ?", (self.OUTBOUND_KEY,),
+        ).fetchone()
+        self.assertEqual(
+            (outbound["direction"], outbound["content"], outbound["classification"],
+             outbound["reason_code"]),
+            ("outbound", self.REPLY_TEXT, "new_outbound_verified",
+             "unread_hr_reply_verified"),
+        )
+        transitions_before = len(rows["reply"][2]["transitions"])
+        self.assertTrue(records.reconcile_unknown_unread_reply_send(
+            ctx, conversation_key=self.CONVERSATION, message_key=self.MESSAGE,
+            followup_id=ids[4], result="performed",
+            verification=self._verification("performed", keys=(self.OUTBOUND_KEY,)),
+            outbound_message_key=self.OUTBOUND_KEY, outbound_text=self.REPLY_TEXT,
+            note="unknown_send_verified_sent",
+        ))
+        self.assertEqual(connection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE message_key = ?", (self.OUTBOUND_KEY,),
+        ).fetchone()[0], 1)
+        self.assertEqual(len(self._rows(connection, ids)["reply"][2]["transitions"]),
+                         transitions_before)
+
+    def test_invalid_or_mismatched_evidence_keeps_all_records_unknown(self):
+        """文案不一致、发现出站或身份不符时拒绝收敛且不留下部分更新。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        ids = self._seed(connection)
+        ctx = self._ctx(connection)
+        cases = (
+            ("not_performed_with_outbound",
+             dict(result="not_performed",
+                  verification=self._verification("not_performed", keys=(self.OUTBOUND_KEY,)))),
+            ("performed_text_mismatch",
+             dict(result="performed",
+                  verification=self._verification("performed", keys=(self.OUTBOUND_KEY,)),
+                  outbound_message_key=self.OUTBOUND_KEY, outbound_text="不同文案")),
+            ("performed_missing_key",
+             dict(result="performed",
+                  verification=self._verification("performed", keys=()),
+                  outbound_message_key=None, outbound_text=self.REPLY_TEXT)),
+        )
+        for name, kwargs in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(records.RecordError) as rejected:
+                    records.reconcile_unknown_unread_reply_send(
+                        ctx, conversation_key=self.CONVERSATION, message_key=self.MESSAGE,
+                        followup_id=ids[4],
+                        note="unknown_send_verified",
+                        **kwargs,
+                    )
+                self.assertEqual(rejected.exception.reason,
+                                 "unread_reply_send_evidence_invalid")
+                rows = self._rows(connection, ids)
+                self.assertEqual(rows["reply"][0], "unknown")
+                self.assertEqual(rows["send"][0], "unknown")
+                self.assertEqual(rows["input"][0], "pending")
+                self.assertEqual(rows["followup"][0], "pending")
+                self.assertEqual(rows["discovery"][0], "unknown")
+                self.assertEqual(len(records.unresolved_unread_discoveries(connection)), 1)
+        with self.assertRaises(records.RecordError) as mismatch:
+            records.reconcile_unknown_unread_reply_send(
+                ctx, conversation_key="boss:contact:other", message_key=self.MESSAGE,
+                followup_id=ids[4], result="not_performed",
+                verification=self._verification("not_performed"),
+                note="unknown_send_verified_not_sent",
+            )
+        self.assertEqual(mismatch.exception.reason, "hr_evidence_conversation_mismatch")
 
 
 class UnreadReviewRecordTests(unittest.TestCase):

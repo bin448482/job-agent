@@ -1986,6 +1986,411 @@ def reconcile_unknown_unread_action(
     )
 
 
+def unknown_reply_send_reply_text(conn: sqlite3.Connection, message_key: str) -> str | None:
+    """只读取得待核对 unknown_send 对应 hr_reply 记录的回复原文，不写库。"""
+
+    try:
+        key = _validate_record_key(message_key, "hr_message_key_invalid")
+        row = conn.execute(
+            """SELECT wd.decision_value FROM workflow_decisions AS wd
+               JOIN operation_records AS op ON op.operation_id = wd.operation_id
+               WHERE op.workflow_id = ? AND wd.workflow_id = ?
+                 AND wd.decision_type = 'hr_reply' AND wd.subject_type = 'message'
+                 AND wd.subject_key = ? ORDER BY wd.id DESC LIMIT 1""",
+            (HR_WORKFLOW_ID, HR_WORKFLOW_ID, key),
+        ).fetchone()
+        if row is None:
+            return None
+        payload = _decode_record_json(row["decision_value"])
+    except (RecordError, sqlite3.Error):
+        return None
+    text = payload.get("reply_text")
+    return text if isinstance(text, str) and text.strip() else None
+
+
+def _validate_reply_send_verification(
+    verification: Any,
+    *,
+    result: str,
+    expected_text: str,
+    outbound_message_key: str | None,
+    outbound_text: str | None,
+) -> dict[str, Any]:
+    """校验 unknown_send 自动收敛所依据的只读核对证据，拒绝无证据或歧义分类。"""
+
+    required = {
+        "status", "reason_code", "observed_at", "evidence_ref", "scan_complete",
+        "budget_exhausted", "target_inbound_visible", "unmatched_outbound_message_keys",
+    }
+    if (not isinstance(verification, dict)
+            or not required.issubset(verification)
+            or not set(verification) <= required | {"source", "filter_restore"}):
+        raise RecordError("unread_reply_send_evidence_invalid")
+    expected_reason = "outbound_unique_match" if result == "performed" else "outbound_matches_zero"
+    keys = verification["unmatched_outbound_message_keys"]
+    if (
+        verification["status"] != "verified"
+        or verification["reason_code"] != expected_reason
+        or verification["target_inbound_visible"] is not True
+        or type(verification["scan_complete"]) is not bool
+        or verification["budget_exhausted"] is not False
+        or not isinstance(keys, list)
+        or any(not isinstance(key, str) or not key or key != key.strip() for key in keys)
+        or verification.get("source", "inbox_verify") != "inbox_verify"
+        or verification.get("filter_restore", "not_needed") not in {
+            "restored", "failed", "not_needed", "not_restored_original_mode_unknown",
+        }
+    ):
+        raise RecordError("unread_reply_send_evidence_invalid")
+    try:
+        datetime.fromisoformat(verification["observed_at"])
+    except (TypeError, ValueError):
+        raise RecordError("unread_reply_send_evidence_invalid") from None
+    _validate_relative_evidence_ref(
+        verification["evidence_ref"], "unread_reply_send_evidence_invalid",
+    )
+    if result == "performed":
+        if (not isinstance(outbound_message_key, str) or not outbound_message_key
+                or outbound_message_key != outbound_message_key.strip()
+                or keys != [outbound_message_key]
+                or not isinstance(outbound_text, str) or not outbound_text
+                or outbound_text.strip() != expected_text.strip()):
+            raise RecordError("unread_reply_send_evidence_invalid")
+    elif keys != [] or outbound_message_key is not None or outbound_text is not None:
+        raise RecordError("unread_reply_send_evidence_invalid")
+    return dict(verification)
+
+
+def _reconcile_reply_send_graph_action(
+    conn: sqlite3.Connection,
+    *,
+    message_key: str,
+    action_type: str,
+    target: str,
+    now: str,
+    note: str,
+    operation_id: str,
+    evidence: dict[str, Any],
+    allow_performed_terminal: bool = False,
+) -> tuple[bool, str | None]:
+    """按消息键原子收敛回复输入/发送图动作，返回是否变更及原 operation 键。"""
+
+    rows = conn.execute(
+        """SELECT * FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = ? AND subject_type = 'message'
+             AND subject_key = ? ORDER BY id DESC""",
+        (HR_WORKFLOW_ID, GRAPH_ACTION_DECISION, message_key),
+    ).fetchall()
+    row = None
+    payload: dict[str, Any] | None = None
+    for candidate in rows:
+        try:
+            value = _decode_record_json(candidate["decision_value"])
+        except RecordError:
+            continue
+        if value.get("action_type") == action_type:
+            row = candidate
+            payload = value
+            break
+    if row is None or payload is None:
+        return False, None
+    row_operation = row["operation_id"] if isinstance(row["operation_id"], str) else None
+    current_db = row["action_result"]
+    current_state = payload.get("state")
+    if current_db == target:
+        return False, row_operation
+    if (
+        current_db in {"performed", "not_performed"}
+        or current_state in {"performed", "not_performed"}
+    ):
+        if allow_performed_terminal and (
+            current_db == "performed" or current_state == "performed"
+        ):
+            return False, row_operation
+        raise RecordError("unread_reply_send_graph_conflict")
+    transitions = payload.get("transitions")
+    last_state = current_state if isinstance(current_state, str) else current_db
+    if (
+        isinstance(transitions, list) and transitions
+        and isinstance(transitions[-1], dict)
+        and isinstance(transitions[-1].get("to"), str)
+    ):
+        last_state = transitions[-1]["to"]
+    _append_decision_transition(
+        payload,
+        {
+            "from": last_state, "to": target, "at": now,
+            "observed": True, "evidence": dict(evidence),
+        },
+        state=target,
+    )
+    payload["reconcile_attempts"] = int(payload.get("reconcile_attempts") or 0) + 1
+    payload["reconcile_reason"] = note
+    payload["reconciling_operation_id"] = operation_id
+    payload.pop("inflight", None)
+    cursor = conn.execute(
+        """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?,
+             action_result = ?, action_at = ?, updated_at = ?
+           WHERE id = ? AND action_result = ?""",
+        (_record_json(payload), int(target != "not_performed"), target,
+         now, now, row["id"], current_db),
+    )
+    if cursor.rowcount != 1:
+        raise RecordError("unread_reply_send_graph_conflict")
+    return True, row_operation
+
+
+def _reconcile_reply_send_discovery(
+    conn: sqlite3.Connection,
+    *,
+    conversation_key: str,
+    result: str,
+    evidence: dict[str, Any],
+    note: str,
+    operation_id: str,
+    now: str,
+    preferred_operations: list[str],
+) -> bool:
+    """收敛与 unknown_send 同会话、同 operation 优先的 unknown discovery。"""
+
+    chosen: tuple[sqlite3.Row, dict[str, Any]] | None = None
+    fallback = None
+    for row in unresolved_unread_discoveries(conn):
+        if row["action_result"] != "unknown":
+            continue
+        try:
+            payload = _decode_record_json(row["decision_value"])
+        except RecordError:
+            continue
+        if payload.get("conversation_key") != conversation_key:
+            continue
+        candidate = (row, payload)
+        if fallback is None:
+            fallback = candidate
+        if isinstance(row["operation_id"], str) and row["operation_id"] in preferred_operations:
+            chosen = candidate
+            break
+    if chosen is None:
+        chosen = fallback
+    if chosen is None:
+        return False
+    row, payload = chosen
+    previous = row["action_result"]
+    payload["state"] = result
+    payload["reconciled_from"] = previous
+    payload["reconcile_reason"] = note
+    payload["reconciling_operation_id"] = operation_id
+    payload["reconcile_evidence"] = dict(evidence)
+    cursor = conn.execute(
+        """UPDATE workflow_decisions SET decision_value = ?, action_result = ?,
+             action_taken = ?, action_at = ?, updated_at = ?
+           WHERE id = ? AND action_result = ?""",
+        (_record_json(payload), result, int(result != "not_performed"),
+         now, now, row["decision_id"], previous),
+    )
+    if cursor.rowcount != 1:
+        raise RecordError("unread_reply_send_discovery_conflict")
+    return True
+
+
+def reconcile_unknown_unread_reply_send(
+    ctx: RunContext,
+    *,
+    conversation_key: str,
+    message_key: str,
+    followup_id: int,
+    result: str,
+    verification: dict[str, Any],
+    outbound_message_key: str | None = None,
+    outbound_text: str | None = None,
+    note: str = "unknown_send_verified",
+) -> bool:
+    """凭只读核对证据原子收敛 unknown_send 的 hr_reply、图动作、待办与 discovery。
+
+    ``performed`` 要求唯一匹配原回复原文的未记录出站，保存已核验消息并关闭为
+    answered；``not_performed`` 要求尾部/目标范围完整且目标入站后无匹配出站，
+    关闭为 dismissed/not_performed 且不写消息、不发送。任一项已处于一致终态时
+    幂等跳过，其余冲突整体回滚；不修改无关联记录。
+    """
+
+    if not isinstance(result, str) or result not in {"performed", "not_performed"}:
+        raise RecordError("unread_reconcile_result_invalid")
+    if not isinstance(note, str) or not note.strip():
+        raise RecordError("unread_reconcile_note_invalid")
+    conversation_key = _validate_record_key(
+        conversation_key, "hr_conversation_key_invalid",
+    )
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    if type(followup_id) is not int or followup_id <= 0:
+        raise RecordError("hr_followup_id_invalid")
+    if not isinstance(verification, dict):
+        raise RecordError("unread_reply_send_evidence_invalid")
+    now = ctx.now_local()
+    conn = ctx.connection
+    _begin_immediate(conn)
+    try:
+        platform = _hr_operation_platform(ctx)
+        evidence_row = _hr_evidence(conn, message_key)
+        if (evidence_row["conversation_platform"] != platform
+                or evidence_row["conversation_key"] != conversation_key):
+            raise RecordError("hr_evidence_conversation_mismatch")
+        followup = _hr_followup_for_update(conn, followup_id)
+        followup_payload = _decode_record_json(followup["decision_value"])
+        if (followup["subject_key"] != message_key
+                or followup_payload.get("conversation_key") != conversation_key
+                or followup_payload.get("unknown_action_type") != "unread_reply_send"):
+            raise RecordError("unread_reconcile_followup_conflict")
+        reply_row = conn.execute(
+            """SELECT wd.* FROM workflow_decisions AS wd
+               JOIN operation_records AS op ON op.operation_id = wd.operation_id
+               WHERE op.workflow_id = ? AND wd.workflow_id = ?
+                 AND wd.decision_type = 'hr_reply' AND wd.subject_type = 'message'
+                 AND wd.subject_key = ? ORDER BY wd.id DESC LIMIT 1""",
+            (HR_WORKFLOW_ID, HR_WORKFLOW_ID, message_key),
+        ).fetchone()
+        if reply_row is None:
+            raise RecordError("unread_reply_send_reply_unavailable")
+        reply_payload = _decode_record_json(reply_row["decision_value"])
+        if reply_payload.get("conversation_key") not in {None, conversation_key}:
+            raise RecordError("unread_reply_send_reply_conflict")
+        expected_text = reply_payload.get("reply_text")
+        if not isinstance(expected_text, str) or not expected_text.strip():
+            raise RecordError("unread_reply_send_reply_text_unavailable")
+        checked = _validate_reply_send_verification(
+            verification, result=result, expected_text=expected_text,
+            outbound_message_key=outbound_message_key, outbound_text=outbound_text,
+        )
+        expected_db = "performed" if result == "performed" else "not_performed"
+        expected_state = "sent" if result == "performed" else "not_performed"
+        if reply_row["action_result"] == expected_db and reply_payload.get("state") == expected_state:
+            if result == "performed":
+                stored_key = reply_payload.get("outbound_message_key")
+                if (isinstance(stored_key, str) and stored_key
+                        and stored_key != outbound_message_key):
+                    raise RecordError("hr_reply_sent_evidence_conflict")
+        elif reply_row["action_result"] == "unknown" and reply_payload.get("state") == "unknown":
+            payload = dict(reply_payload)
+            payload["reconciled_from"] = "unknown"
+            payload["reconcile_reason"] = note
+            payload["reconciling_operation_id"] = ctx.operation_id
+            payload["reconcile_evidence"] = dict(checked)
+            if result == "performed":
+                assert outbound_message_key is not None
+                payload["state"] = "sent"
+                payload["outbound_message_key"] = outbound_message_key
+                observed = (
+                    reply_row["action_at"] if isinstance(reply_row["action_at"], str)
+                    and reply_row["action_at"] else
+                    reply_row["updated_at"] if isinstance(reply_row["updated_at"], str)
+                    and reply_row["updated_at"] else now
+                )
+                message = HRMessage(
+                    message_key=outbound_message_key, conversation_key=conversation_key,
+                    platform=platform, direction="outbound", message_type="text",
+                    content=expected_text, classification="new_outbound_verified",
+                    reason_code="unread_hr_reply_verified", observed_at=observed,
+                )
+                stored = conn.execute(
+                    "SELECT * FROM hr_messages WHERE message_key = ?",
+                    (outbound_message_key,),
+                ).fetchone()
+                if stored is None:
+                    insert_model(conn, message)
+                elif not _same_verified_outbound(stored, message):
+                    raise RecordError("hr_reply_outbound_message_key_conflict")
+                conversation = conn.execute(
+                    """UPDATE hr_conversations SET updated_at = ?
+                       WHERE conversation_key = ? AND platform = ?""",
+                    (now, conversation_key, platform),
+                )
+                if conversation.rowcount != 1:
+                    raise RecordError("hr_reply_conversation_update_failed")
+            else:
+                payload["state"] = "not_performed"
+                payload["resolution"] = "not_performed"
+            transitions = payload.get("transitions")
+            if not isinstance(transitions, list):
+                transitions = []
+                payload["transitions"] = transitions
+            transitions.append({
+                "from": "unknown", "to": payload["state"], "at": now,
+                "observed": True, "evidence_ref": checked["evidence_ref"],
+            })
+            cursor = conn.execute(
+                """UPDATE workflow_decisions SET decision_value = ?, action_taken = ?,
+                     action_result = ?, action_at = ?, updated_at = ?
+                   WHERE id = ? AND action_result = 'unknown'""",
+                (_record_json(payload), int(result == "performed"), expected_db,
+                 now, now, reply_row["id"]),
+            )
+            if cursor.rowcount != 1:
+                raise RecordError("unread_reply_send_reply_conflict")
+        else:
+            raise RecordError("unread_reply_send_reply_conflict")
+        graph_target = "performed" if result == "performed" else "not_performed"
+        _, send_operation = _reconcile_reply_send_graph_action(
+            conn, message_key=message_key, action_type="unread_reply_send",
+            target=graph_target, now=now, note=note,
+            operation_id=ctx.operation_id, evidence=checked,
+        )
+        _reconcile_reply_send_graph_action(
+            conn, message_key=message_key, action_type="unread_reply_input",
+            target=graph_target, now=now, note=note,
+            operation_id=ctx.operation_id, evidence=checked,
+            allow_performed_terminal=result != "performed",
+        )
+        if followup["action_result"] == "pending":
+            target = "answered" if result == "performed" else "dismissed"
+            changed = _followup_transition(
+                conn, followup, result=target, now=now, audit={"note": note},
+            )
+            conn.execute(
+                """UPDATE workflow_decisions SET authorized = 1, authorization_source = ?,
+                     updated_at = ? WHERE id = ?""",
+                (ctx.authorization_source("inbox_reply", True), now, followup_id),
+            )
+            if changed:
+                updated = _decode_record_json(conn.execute(
+                    "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()[0])
+                updated["resolution"] = (
+                    "performed" if result == "performed" else "not_performed"
+                )
+                updated["verification_evidence_ref"] = checked["evidence_ref"]
+                conn.execute(
+                    "UPDATE workflow_decisions SET decision_value = ? WHERE id = ?",
+                    (_record_json(updated), followup_id),
+                )
+        else:
+            expected_followup = (
+                {"answered", "dismissed"} if result == "performed"
+                else {"dismissed", "answered"}
+            )
+            if followup["action_result"] not in expected_followup:
+                raise RecordError("unread_reconcile_followup_conflict")
+        preferred = [
+            item for item in (
+                send_operation,
+                reply_row["operation_id"] if isinstance(reply_row["operation_id"], str) else None,
+                followup["operation_id"] if isinstance(followup["operation_id"], str) else None,
+            ) if item
+        ]
+        _reconcile_reply_send_discovery(
+            conn, conversation_key=conversation_key, result=graph_target,
+            evidence=checked, note=note, operation_id=ctx.operation_id,
+            now=now, preferred_operations=preferred,
+        )
+        conn.commit()
+        return True
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        raise RecordError("unread_reconcile_record_failed") from error
+
+
 def save_hr_evidence(
     ctx: RunContext,
     conversation_key: str,
@@ -2744,6 +3149,7 @@ def record_hr_followup_verification(
             "target_message_unavailable", "target_message_not_visible", "latest_tail_not_visible",
             "outbound_identity_unavailable", "budget_exhausted", "contact_scan_incomplete",
             "conversation_scan_incomplete", "action_not_proven",
+            "outbound_matches_multiple", "outbound_text_mismatch", "reply_text_unavailable",
         },
     }
     fields = {"status", "reason_code", "observed_at", "evidence_ref", "scan_complete", "budget_exhausted"}

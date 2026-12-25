@@ -474,6 +474,144 @@ def _verify_unknown_action(
             "counts": {"selected": 1, "unverified": 1}}
 
 
+def _is_unknown_send_item(item: dict[str, Any]) -> bool:
+    """判断 Inbox 待办是否为未读文本发送 unknown_send（unread_reply_send）。"""
+
+    return (
+        "unknown_send" in item.get("reason_codes", [])
+        or item.get("unknown_action_type") == "unread_reply_send"
+    )
+
+
+_UNKNOWN_SEND_UNVERIFIED_REASONS = frozenset({
+    "target_message_unavailable", "latest_tail_not_visible",
+    "outbound_identity_unavailable", "budget_exhausted",
+    "contact_scan_incomplete", "conversation_scan_incomplete",
+    "action_not_proven", "target_message_not_visible",
+    "outbound_matches_multiple", "outbound_text_mismatch",
+    "reply_text_unavailable",
+})
+
+
+def _unknown_send_evidence(ctx: Any, result: Any, reason_code: str) -> dict[str, Any]:
+    """构造 unknown_send 自动收敛的脱敏证据，不包含聊天正文或绝对路径。"""
+
+    evidence: dict[str, Any] = {
+        "source": "inbox_verify",
+        "status": "verified",
+        "reason_code": reason_code,
+        "observed_at": ctx.now_local(),
+        "evidence_ref": result.evidence_ref,
+        "scan_complete": bool(result.scan_complete),
+        "budget_exhausted": bool(result.budget_exhausted),
+        "target_inbound_visible": True,
+        "unmatched_outbound_message_keys": list(result.outbound_after_target_message_keys),
+    }
+    if result.filter_restore != "not_needed":
+        evidence["filter_restore"] = result.filter_restore
+    return evidence
+
+
+def _unknown_send_pending(
+    ctx: Any, item: dict[str, Any], result: Any, reason: str, *,
+    status: str = "unverified",
+) -> dict[str, Any]:
+    """未知发送证据不足时记录核对展示依据并保持 pending，零收敛零重放。"""
+
+    from workflows.records import record_hr_followup_verification
+
+    if status == "unverified" and reason not in _UNKNOWN_SEND_UNVERIFIED_REASONS:
+        reason = "action_not_proven"
+    elif status == "missing" and reason != "conversation_missing":
+        reason = "conversation_missing"
+    elif status == "ambiguous" and reason not in {
+            "conversation_ambiguous", "contact_ambiguous",
+            "conversation_relocated_ambiguous"}:
+        reason = "conversation_ambiguous"
+    verification: dict[str, Any] = {
+        "status": status, "reason_code": reason,
+        "observed_at": ctx.now_local(), "evidence_ref": result.evidence_ref,
+        "scan_complete": bool(result.scan_complete),
+        "budget_exhausted": bool(result.budget_exhausted),
+    }
+    if result.filter_restore != "not_needed":
+        verification["filter_restore"] = result.filter_restore
+    record_hr_followup_verification(ctx, item["followup_id"], verification=verification)
+    return {
+        "item": item["item_id"], "status": status, "reason": reason,
+        "counts": {"selected": 1, status: 1},
+        "scan_complete": result.scan_complete,
+        "budget_exhausted": result.budget_exhausted,
+        "filter_restore": result.filter_restore,
+    }
+
+
+def _verify_unknown_send(
+    ctx: Any, item: dict[str, Any], result: Any,
+) -> dict[str, Any]:
+    """按完整只读证据收敛 unknown_send，区分未发出、唯一匹配与不确定情形。"""
+
+    from workflows.records import (
+        reconcile_unknown_unread_reply_send, unknown_reply_send_reply_text,
+    )
+
+    base = {
+        "scan_complete": result.scan_complete,
+        "budget_exhausted": result.budget_exhausted,
+        "filter_restore": result.filter_restore,
+    }
+    if result.status == "blocked":
+        return {
+            "item": item["item_id"], "status": "blocked",
+            "reason": result.reason_code or "action_not_proven",
+            "counts": {"selected": 1, "blocked": 1}, **base,
+        }
+    if result.status != "verified":
+        reason = result.reason_code or "action_not_proven"
+        status = result.status if result.status in {"missing", "ambiguous"} else "unverified"
+        return _unknown_send_pending(ctx, item, result, reason, status=status)
+    if not result.target_inbound_visible:
+        return _unknown_send_pending(ctx, item, result, "target_message_not_visible")
+    if result.outbound_after_target_identity_unavailable:
+        return _unknown_send_pending(ctx, item, result, "outbound_identity_unavailable")
+    if not result.evidence_ref:
+        return _unknown_send_pending(ctx, item, result, "action_not_proven")
+    expected = unknown_reply_send_reply_text(ctx.connection, item["message_key"])
+    if expected is None:
+        return _unknown_send_pending(ctx, item, result, "reply_text_unavailable")
+    keys = list(result.outbound_after_target_message_keys)
+    texts = list(result.outbound_after_target_texts)
+    normalized = expected.strip()
+    matches = [text for text in texts if isinstance(text, str) and text == normalized]
+    if not keys and not texts:
+        evidence = _unknown_send_evidence(ctx, result, "outbound_matches_zero")
+        reconcile_unknown_unread_reply_send(
+            ctx, conversation_key=item["conversation_key"], message_key=item["message_key"],
+            followup_id=item["followup_id"], result="not_performed",
+            verification=evidence, note="unknown_send_verified_not_sent",
+        )
+        return {
+            "item": item["item_id"], "status": "verified",
+            "reason": "outbound_matches_zero",
+            "counts": {"selected": 1, "verified": 1}, **base,
+        }
+    if len(keys) == 1 and len(texts) == 1 and len(matches) == 1:
+        evidence = _unknown_send_evidence(ctx, result, "outbound_unique_match")
+        reconcile_unknown_unread_reply_send(
+            ctx, conversation_key=item["conversation_key"], message_key=item["message_key"],
+            followup_id=item["followup_id"], result="performed",
+            verification=evidence, outbound_message_key=keys[0],
+            outbound_text=texts[0], note="unknown_send_verified_sent",
+        )
+        return {
+            "item": item["item_id"], "status": "verified", "reason": None,
+            "counts": {"selected": 1, "verified": 1}, **base,
+        }
+    if len(keys) > 1 or len(texts) > 1 or len(matches) > 1:
+        return _unknown_send_pending(ctx, item, result, "outbound_matches_multiple")
+    return _unknown_send_pending(ctx, item, result, "outbound_text_mismatch")
+
+
 def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]:
     """调用 T3 只读核对，记录展示依据并通过既有生命周期入口结清明确结果。"""
 
@@ -516,33 +654,10 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
     )
     counts = {"selected": 1, result.status: 1}
     if (_has_unresolved_reply_reservation(ctx.connection, item["conversation_key"])
-            and "unknown_send" not in item.get("reason_codes", [])):
+            and not _is_unknown_send_item(item)):
         return {"item": item["item_id"], "status": "blocked", "reason": "hr_followup_reply_unresolved", "counts": {"selected": 1}}
-    if "unknown_send" in item.get("reason_codes", []) and result.status == "verified":
-        rows = ctx.connection.execute(
-            """SELECT decision_value FROM workflow_decisions WHERE workflow_id = 'unread_hr'
-               AND decision_type = 'hr_reply' AND subject_type = 'message' AND subject_key = ?
-               ORDER BY id DESC LIMIT 1""", (item["message_key"],),
-        ).fetchall()
-        expected = None
-        if rows:
-            try:
-                expected = json.loads(rows[0][0]).get("reply_text")
-            except (TypeError, ValueError):
-                expected = None
-        keys = result.unmatched_outbound_message_keys
-        texts = result.unmatched_outbound_texts
-        if (isinstance(expected, str) and len(keys) == 1 and len(texts) == 1
-                and texts[0] == expected.strip()
-                and result.evidence_ref):
-            changed = resolve_unknown_followup(
-                ctx, item["followup_id"], evidence_ref=result.evidence_ref,
-            )
-            return {"item": item["item_id"], "status": "verified" if changed else "pending",
-                    "reason": None if changed else "already_closed",
-                    "counts": {"selected": 1, "verified": int(changed)}}
-        return {"item": item["item_id"], "status": "unverified", "reason": "outbound_not_unique_same_text",
-                "counts": {"selected": 1, "unverified": 1}}
+    if _is_unknown_send_item(item):
+        return _verify_unknown_send(ctx, item, result)
     if result.status == "superseded":
         mark_followup_superseded(ctx, item["followup_id"], reason="newer_inbound_requires_sync")
     elif result.status in {"verified", "missing", "ambiguous", "unverified"}:
@@ -554,9 +669,6 @@ def _verify_item(ctx: Any, actions: Any, item: dict[str, Any]) -> dict[str, Any]
             return {"item": item["item_id"], "status": "verified" if changed else "pending",
                     "reason": None if changed else "already_closed",
                     "counts": {"selected": 1, "verified": int(changed)}}
-        if "unknown_send" in item.get("reason_codes", []):
-            return {"item": item["item_id"], "status": "unverified", "reason": "action_not_proven",
-                    "counts": {"selected": 1, "unverified": 1}}
         verification = {
             "status": result.status, "reason_code": result.reason_code,
             "observed_at": ctx.now_local(), "evidence_ref": result.evidence_ref,
@@ -660,14 +772,24 @@ def _device_command(args: Any) -> int:
                      if row["followup_id"] is not None and pending_followups_for_conversation(connection, row["conversation_key"])]
         else:
             item = get_inbox_item(connection, args.item)
-            if item is None and subcommand in {"reply", "reconcile-reply"}:
-                # 已关闭待办的历史消息键仍可定位到所属会话，供同一会话再次手动回复。
+            if item is None and subcommand in {"reply", "reconcile-reply", "verify"}:
+                # 已关闭待办的历史消息键仍可定位到所属会话，供同一会话再次手动回复；
+                # 已收敛的 unknown_send 重复 verify 也按历史消息键返回幂等结果。
                 row = connection.execute(
                     "SELECT conversation_key FROM hr_messages WHERE message_key = ?",
                     (args.item,),
                 ).fetchone()
                 if row is not None:
-                    item = get_inbox_item(connection, str(row["conversation_key"]))
+                    candidate = get_inbox_item(connection, str(row["conversation_key"]))
+                    if (
+                        subcommand != "verify"
+                        or (
+                            candidate is not None
+                            and candidate["status"] == "closed"
+                            and _is_unknown_send_item(candidate)
+                        )
+                    ):
+                        item = candidate
             if item is None:
                 return failure("inbox_item_not_found", 1)
             items = [item]
@@ -683,12 +805,20 @@ def _device_command(args: Any) -> int:
                 pass
             elif (item["followup_id"] is None or not item["message_key"]
                     or not pending_followups_for_conversation(connection, item["conversation_key"])):
-                return failure("inbox_followup_unavailable", 1)
+                already_closed = (
+                    subcommand == "verify"
+                    and item["status"] == "closed"
+                    and _is_unknown_send_item(item)
+                    and item["followup_id"] is not None
+                    and bool(item["message_key"])
+                )
+                if not already_closed:
+                    return failure("inbox_followup_unavailable", 1)
             if subcommand == "reply" and item["status"] == "reconcile":
                 return failure("hr_followup_reply_unresolved", 1)
             if subcommand == "verify" and item["status"] == "reconcile":
                 if (_has_unresolved_reply_reservation(connection, item["conversation_key"])
-                        and "unknown_send" not in item.get("reason_codes", [])):
+                        and not _is_unknown_send_item(item)):
                     return failure("hr_followup_reply_unresolved", 1)
         if subcommand == "reconcile":
             items = [
@@ -770,7 +900,21 @@ def _device_command(args: Any) -> int:
                 if index:
                     actions.return_to("messages", timeout_s=ctx.remaining_seconds())
                 if subcommand == "verify":
-                    result = _verify_item(ctx, actions, item)
+                    if (
+                        _is_unknown_send_item(item)
+                        and item["status"] == "closed"
+                        and not pending_followups_for_conversation(
+                            connection, item["conversation_key"],
+                        )
+                    ):
+                        # 已收敛的 unknown_send 重复 verify 只返回幂等结果，不重读设备。
+                        result = {
+                            "item": item["item_id"], "status": "verified",
+                            "reason": "already_closed",
+                            "counts": {"selected": 1, "verified": 0},
+                        }
+                    else:
+                        result = _verify_item(ctx, actions, item)
                 elif subcommand == "reconcile-reply":
                     outcome = run_inbox_reconcile_reply(
                         InboxReconcileReplyInput(

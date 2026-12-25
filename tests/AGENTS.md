@@ -1,5 +1,7 @@
 # tests/ 目录指南
 
+2026-12-25 Inbox `unknown_send` 只读收敛回归（离线合成）：`tests/test_workflows/test_workflows.py` 新增 `UnknownSendReconcileRecordTests` 3 方法与 `InboxVerifyTailProofTests` 2 方法，`tests/test_cli/test_workflow.py` 新增 `TestInboxVerifyUnknownSend` 6 方法，覆盖目标入站后未记录文本出站证据、0 匹配收敛 `not_performed`/dismissed 并解除 admission、唯一匹配收敛已发送并保存唯一出站、多匹配/文案不一致/目标不可见/尾部未证明保持 pending 与准确原因、身份不符零写入、重复 verify 幂等，以及不可分割证据拒绝。仅临时/内存 SQLite、合成视口与替身动作，未操作设备/模型/真实库。
+
 2026-12-24 回放严格 dialog 候选自包含合成回归（离线合成）：`tests/replay/sequence_fixtures.py` 新增 `synthetic_dialog_xml`/`synthetic_dialog_catalog` 生成临时纯合成严格 `page_type=dialog` 帧、最小 PNG 与可校验 catalog；`tests/replay/test_candidates_replay.py` 将 `test_dialog_candidates_when_reviewed_frames_exist` 迁入 `DialogCandidateReplayTests` 并新增 1 个边界方法（模块共 6 方法），断言 `candidate_id` 非空、四元整数 bounds、`ambiguous` 布尔以及缺失/歧义/无候选/弹窗范围边界；无本机 `data/` 时 4 个既有 corpus 用例仍 skip，dialog 合成用例不 skip、不再报 `zero_strict_fixture`。未读取真实语料、未操作设备或模型。
 
 2026-12-24 Inbox 显式确认清空现有草稿回归（离线合成）：扩展 `test_inbox_reply_flow.py` 覆盖默认关闭/verify 未观察到草稿哈希时未知草稿仍 `draft_present` 零触碰、确认替换不同文先清空再输入并单次发送且 payload 仅存 `confirmed_replace_draft_sha256` 不存草稿正文、同文沿用续发只点一次、发送前草稿改变/消失/不同哈希拒绝零输入零点击、输入后 freshness 哈希不符不点击发送、无草稿时 flag 不改正常发送；扩展 `test_boss_messages.py` 验证 `required_replace_draft_sha256` 在发送前两次读屏都精确匹配否则 `draft_present`；扩展 `test_workflows.py` 验证预留 payload 哈希审计校验与不自动加入 known drafts；扩展 `test_cli/test_main.py` 与 `test_cli/test_workflow.py` 验证 `--confirmed-replace-draft` 默认关闭/帮助/透传及 verify 拒绝该参数。仅临时 SQLite/合成 XML/替身，未操作设备、模型或正式库。

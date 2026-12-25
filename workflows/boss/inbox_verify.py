@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import re
 import time
@@ -16,7 +16,8 @@ from actions.boss.messages import (
 )
 from actions.boss.types import BossActionError, ConversationLocation, ListPage, PageKind
 from workflows.boss.unread_capture import (
-    _business_signature, _target_message_key, outbound_message_key_for_view,
+    _analyze_snapshot, _business_signature, _message_key, _message_namespace,
+    _target_message_key, outbound_message_key_for_view,
 )
 
 
@@ -140,6 +141,12 @@ class InboxVerifyResult:
     # 仅供同进程 Inbox reply 延迟恢复：不把内部筛选模式写入业务库或日志。
     filter_cleared: bool = False
     original_filter_mode: str | None = None
+    # unknown_send 核对证据：目标入站在当前已验证视口中可见时，列出其后尚未
+    # 归属的文本出站；目标不可见或无平台 ID 的未记录出站不得猜测已发/未发。
+    target_inbound_visible: bool = False
+    outbound_after_target_message_keys: list[str] = field(default_factory=list)
+    outbound_after_target_texts: list[str] = field(default_factory=list)
+    outbound_after_target_identity_unavailable: bool = False
 
 
 # 真机 XML 从不携带 at_bottom 类尾部标记，故尾部可见须用下滚签名不变的行为证据补足。
@@ -307,6 +314,10 @@ def _result(
     draft_sha256: str | None = None,
     filter_cleared: bool = False,
     original_filter_mode: str | None = None,
+    target_inbound_visible: bool = False,
+    outbound_after: list[str] | None = None,
+    outbound_after_texts: list[str] | None = None,
+    outbound_after_identity_unavailable: bool = False,
 ) -> InboxVerifyResult:
     """按 T0 合同组装结果，避免将设备动作结果改写为业务记录状态。"""
 
@@ -319,6 +330,10 @@ def _result(
         filter_restore=cast(FilterRestoreState, restore),
         evidence_ref=evidence, input_draft_sha256=draft_sha256,
         filter_cleared=filter_cleared, original_filter_mode=original_filter_mode,
+        target_inbound_visible=target_inbound_visible,
+        outbound_after_target_message_keys=list(outbound_after or ()),
+        outbound_after_target_texts=list(outbound_after_texts or ()),
+        outbound_after_target_identity_unavailable=outbound_after_identity_unavailable,
     )
 
 
@@ -631,8 +646,13 @@ def _find_unmatched_outbound(
     known_outbound_messages: tuple[KnownOutboundMessage, ...],
     pending_outgoing_text: str | None,
     top_action_context: TopActionContext,
+    after_index: int | None = None,
 ) -> tuple[list[str], list[str], bool]:
-    """返回最新入站后仍未归属的文本出站及是否缺少出站身份。"""
+    """返回指定入站后仍未归属的文本出站及是否缺少出站身份。
+
+    ``after_index`` 缺省沿用最新入站之后；unknown_send 可传目标入站索引，
+    以核对目标入站之后的全部未记录文本出站。
+    """
 
     inbound_index = max(
         (index for index, message in enumerate(messages)
@@ -652,7 +672,8 @@ def _find_unmatched_outbound(
     )
     unmatched: list[str] = []
     unmatched_texts: list[str] = []
-    for index in range(inbound_index + 1, len(messages)):
+    start_index = inbound_index if after_index is None else after_index
+    for index in range(start_index + 1, len(messages)):
         message = messages[index]
         if message.direction != MessageDirection.OUTBOUND or not message.content:
             continue
@@ -667,6 +688,27 @@ def _find_unmatched_outbound(
             unmatched.append(key)
             unmatched_texts.append(message.content.strip())
     return unmatched, unmatched_texts, False
+
+
+def _visible_target_inbound_index(
+    messages: list[Message],
+    *,
+    request: InboxVerifyInput,
+    ref: ConversationRef,
+    history_start: bool,
+) -> int | None:
+    """按采集同一消息键规则返回目标入站在当前视口中的索引，不可证实返回 None。"""
+
+    status, _, segment, identities = _analyze_snapshot(
+        messages, history_start=history_start, conversation_key=request.conversation_key,
+    )
+    if status != "performed":
+        return None
+    namespace = _message_namespace(ref, request.conversation_key)
+    for index, identity in zip(segment, identities):
+        if _message_key(namespace, identity) == request.message_key:
+            return index
+    return None
 
 
 def _verify_chat(
@@ -718,29 +760,51 @@ def _verify_chat(
     )
     # 目标旧消息可能已滚出视口，或其后已有同一轮连续入站；手动回复是会话级授权，
     # 只以最新入站之后未记录的人工出站判断是否已由人工在手机答复。
+    messages = list(view.messages)
+    target_index = _visible_target_inbound_index(
+        messages, request=request, ref=ref, history_start=view.history_start_visible,
+    )
+    after_keys: list[str] = []
+    after_texts: list[str] = []
+    after_identity_unavailable = False
+    if target_index is not None:
+        after_keys, after_texts, after_identity_unavailable = _find_unmatched_outbound(
+            messages, ref=ref, conversation_key=request.conversation_key,
+            known_outbound_keys=known_outbound_keys,
+            known_outbound_messages=known_outbound_messages,
+            pending_outgoing_text=pending_outgoing_text,
+            top_action_context=top_action_context, after_index=target_index,
+        )
     unmatched, unmatched_texts, identity_unavailable = _find_unmatched_outbound(
-        list(view.messages), ref=ref, conversation_key=request.conversation_key,
+        messages, ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,
         known_outbound_messages=known_outbound_messages,
         pending_outgoing_text=pending_outgoing_text,
         top_action_context=top_action_context,
     )
+    target_fields = {
+        "target_inbound_visible": target_index is not None,
+        "outbound_after": after_keys,
+        "outbound_after_texts": after_texts,
+        "outbound_after_identity_unavailable": after_identity_unavailable,
+    }
     if identity_unavailable:
         return _result(
             request, "unverified", "outbound_identity_unavailable", latest=latest,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
-            draft_sha256=draft_sha256,
+            draft_sha256=draft_sha256, **target_fields,
         )
     if unmatched:
         return _result(
             request, "verified", "answered_external", latest=latest, outbound=unmatched,
             outbound_texts=unmatched_texts,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
-            draft_sha256=draft_sha256,
+            draft_sha256=draft_sha256, **target_fields,
         )
     return _result(
         request, "verified", None, latest=latest, scope=view.read_scope,
         restore=restore, evidence=view.context_ref, draft_sha256=draft_sha256,
+        **target_fields,
     )
 
 
