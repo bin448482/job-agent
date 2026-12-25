@@ -26,7 +26,6 @@ from database.models import (
 from database.queries import get_inbox_item, insert_model, open_db, transaction
 from llm.schemas import Profile, ProfileIdentity, ProfileSource
 from workflows import records
-from workflows.boss.hr_decision import decide_hr_intent
 from workflows.boss import unread_capture
 from workflows.context import RunContext
 from tests.test_workflows.workflow_test_helpers import (
@@ -85,7 +84,13 @@ class ConversationKeyTests(unittest.TestCase):
             (review_id,),
         ).fetchone()
         self.assertEqual(tuple(row), ("capture", "evidence/frame-1.png"))
-        self.assertEqual(records.visual_review_records(ctx.connection, ctx.operation_id)[0]["capture_ref"],
+        review = ctx.connection.execute(
+            """SELECT decision_value FROM workflow_decisions
+               WHERE operation_id = ? AND workflow_id = ? AND decision_type = 'visual_review'
+               ORDER BY id""",
+            (ctx.operation_id, records.HR_WORKFLOW_ID),
+        ).fetchone()
+        self.assertEqual(json.loads(review["decision_value"])["capture_ref"],
                          "logical-review-ref")
 
     def _conversation_count(self, ctx: RunContext) -> int:
@@ -290,11 +295,15 @@ class ConversationKeyTests(unittest.TestCase):
         ref = ConversationRef(contact="孙七", company=None, message_id=sha256("合成预览".encode()).hexdigest())
         saved = records.register_boss_hr(ctx, ref)
         message_key = "boss:unread:synthetic-evidence"
-        first_id = records.save_hr_evidence(ctx, saved, message_key, "请问岗位还在招吗")
+        first_id = records._save_hr_message(
+            ctx, saved, message_key, "请问岗位还在招吗",
+            direction="inbound", message_type="text",
+        )
 
         recaptured = records.register_boss_hr(ctx, ref, conversation_key=saved)
-        second_id = records.save_hr_evidence(
+        second_id = records._save_hr_message(
             ctx, recaptured, message_key, "请问岗位还在招吗",
+            direction="inbound", message_type="text",
         )
 
         self.assertEqual(recaptured, saved)
@@ -493,7 +502,10 @@ class ConversationKeyTests(unittest.TestCase):
         ref = ConversationRef(contact="合成联系人", company="合成公司")
         conversation_key = records.register_boss_hr(ctx, ref)
         message_key = "boss:unread:unknown-followup-test"
-        records.save_hr_evidence(ctx, conversation_key, message_key, "合成入站问题")
+        records._save_hr_message(
+            ctx, conversation_key, message_key, "合成入站问题",
+            direction="inbound", message_type="text",
+        )
         first_id, first_created = records.save_unknown_action_followup(
             ctx, conversation_key=conversation_key, message_key=message_key,
             action_type="unread_resume", reason_code="unknown_action",
@@ -520,16 +532,25 @@ class ConversationKeyTests(unittest.TestCase):
         second = records.register_boss_hr(
             ctx, ConversationRef(contact="周八", company="另一公司"),
         )
-        records.save_hr_evidence(ctx, first, message_key, "原始内容")
+        records._save_hr_message(
+            ctx, first, message_key, "原始内容",
+            direction="inbound", message_type="text",
+        )
 
         with self.subTest(field="content"):
             with self.assertRaises(records.RecordError) as caught:
-                records.save_hr_evidence(ctx, first, message_key, "不同内容")
+                records._save_hr_message(
+                    ctx, first, message_key, "不同内容",
+                    direction="inbound", message_type="text",
+                )
             self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
 
         with self.subTest(field="conversation_key"):
             with self.assertRaises(records.RecordError) as caught:
-                records.save_hr_evidence(ctx, second, message_key, "原始内容")
+                records._save_hr_message(
+                    ctx, second, message_key, "原始内容",
+                    direction="inbound", message_type="text",
+                )
             self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
 
 

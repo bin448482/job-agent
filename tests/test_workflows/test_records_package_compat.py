@@ -77,7 +77,6 @@ REFERENCED_CALLABLES = (
     "save_conversation_start",
     "save_hr_capture",
     "save_hr_decision",
-    "save_hr_evidence",
     "save_hr_followup",
     "save_job_detail",
     "save_job_discovery",
@@ -90,7 +89,6 @@ REFERENCED_CALLABLES = (
     "unknown_reply_send_reply_text",
     "unresolved_job_decisions",
     "unresolved_unread_discoveries",
-    "visual_review_records",
 )
 REFERENCED_VALUES = (
     "GRAPH_ACTION_DECISION",

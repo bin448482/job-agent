@@ -110,14 +110,12 @@ from .cleanup import (
     record_message_cleanup_result as record_message_cleanup_result,
 )
 from .capture import (
-    save_hr_evidence as save_hr_evidence,
     _save_hr_message as _save_hr_message,
     save_hr_capture as save_hr_capture,
     capture_conversation_key as capture_conversation_key,
     load_hr_capture as load_hr_capture,
     load_hr_decision_material as load_hr_decision_material,
     save_visual_review as save_visual_review,
-    visual_review_records as visual_review_records,
     latest_hr_reply as latest_hr_reply,
     known_auto_draft_hashes as known_auto_draft_hashes,
     previous_hr_decision as previous_hr_decision,
