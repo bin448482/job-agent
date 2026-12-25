@@ -134,5 +134,3 @@ class _UnreadGraphActionRecords:
                 self.r.ui_recovery.last_evidence_ref,
             )
         return top_action_unknown_result(kind)
-
-\n
