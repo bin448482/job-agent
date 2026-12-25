@@ -628,6 +628,20 @@ class _UnreadActionNodes(_UnreadNodeBase):
         except records.RecordError:
             self._set_pause("unknown_action_followup_record_failed")
 
+    def _unknown_action_result(
+        self, state: UnreadGraphState, conversation_key: str,
+        kind: str, action_type: str,
+    ) -> dict[str, Any]:
+        """登记 unknown 待办并返回跳过会话的 unknown 结果。"""
+
+        message_key = state.get("target_message_key")
+        if isinstance(message_key, str):
+            self._ensure_unknown_followup(
+                conversation_key, message_key, action_type, "unknown_action",
+                self.r.ui_recovery.last_evidence_ref,
+            )
+        return top_action_unknown_result(kind)
+
     def _review_capture_ref(self, review_point: str, stage: str, label: str) -> str:
         """按操作、标签和当前证据序号构造稳定的审核引用。"""
 
@@ -1206,13 +1220,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
             if not self._record_graph(lease, result, conversation_key, {"action": "resume", "stage": "tap"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
-                message_key = state.get("target_message_key")
-                if isinstance(message_key, str):
-                    self._ensure_unknown_followup(
-                        conversation_key, message_key, "unread_resume", "unknown_action",
-                        self.r.ui_recovery.last_evidence_ref,
-                    )
-                return top_action_unknown_result("resume")
+                return self._unknown_action_result(
+                    state, conversation_key, "resume", "unread_resume",
+                )
             self._mark_partial("resume_not_performed")
             return top_action_state_result("resume", "not_performed")
         if tapped.clicks != 1:
@@ -1245,13 +1255,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
         if after is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": "resume", "stage": "after"}, observed=False):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
-            message_key = state.get("target_message_key")
-            if isinstance(message_key, str):
-                self._ensure_unknown_followup(
-                    conversation_key, message_key, "unread_resume", "unknown_action",
-                    self.r.ui_recovery.last_evidence_ref,
-                )
-            return top_action_unknown_result("resume")
+            return self._unknown_action_result(
+                state, conversation_key, "resume", "unread_resume",
+            )
         status = classify_top_entry_labels(after.ui_xml or "").get("resume", "unknown")
         result = "performed" if (
             status in {"requested", "done"}
@@ -1289,13 +1295,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
             return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
         self.r.counts[f"resume_{result}"] += 1
         if result != "performed":
-            message_key = state.get("target_message_key")
-            if isinstance(message_key, str):
-                self._ensure_unknown_followup(
-                    conversation_key, message_key, "unread_resume", "unknown_action",
-                    self.r.ui_recovery.last_evidence_ref,
-                )
-            return top_action_unknown_result("resume")
+            return self._unknown_action_result(
+                state, conversation_key, "resume", "unread_resume",
+            )
         self._stash_top_confirm_frame(conversation_key, after)
         return top_action_state_result("resume", "performed")
 
@@ -1424,13 +1426,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
             if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
-                message_key = state.get("target_message_key")
-                if isinstance(message_key, str):
-                    self._ensure_unknown_followup(
-                        conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind], "unknown_action",
-                        self.r.ui_recovery.last_evidence_ref,
-                    )
-                return top_action_unknown_result(kind)
+                return self._unknown_action_result(
+                    state, conversation_key, kind, EXCHANGE_ENTRY_TYPES[kind],
+                )
             self._mark_partial(f"{kind}_not_performed")
             return top_action_state_result(kind, "not_performed")
         if tapped.clicks != 1:
@@ -1448,13 +1446,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
         if action_frame is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
-            message_key = state.get("target_message_key")
-            if isinstance(message_key, str):
-                self._ensure_unknown_followup(
-                    conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind],
-                    "unknown_action", self.r.ui_recovery.last_evidence_ref,
-                )
-            return top_action_unknown_result(kind)
+            return self._unknown_action_result(
+                state, conversation_key, kind, EXCHANGE_ENTRY_TYPES[kind],
+            )
         status = classify_top_entry_labels(action_frame.ui_xml or "").get(kind, "unknown")
         if action_frame.page.kind != PageKind.DIALOG and status == "executable":
             # 入口仍显示可操作表示这次点击没有生效；无副作用证据下最多补点一次。
@@ -1465,13 +1459,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
                 if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                     return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
                 if result == "unknown":
-                    message_key = state.get("target_message_key")
-                    if isinstance(message_key, str):
-                        self._ensure_unknown_followup(
-                            conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind], "unknown_action",
-                            self.r.ui_recovery.last_evidence_ref,
-                        )
-                    return top_action_unknown_result(kind)
+                    return self._unknown_action_result(
+                        state, conversation_key, kind, EXCHANGE_ENTRY_TYPES[kind],
+                    )
                 self._mark_partial(f"{kind}_not_performed")
                 return top_action_state_result(kind, "not_performed")
             if tapped.clicks != 1:
@@ -1489,13 +1479,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
             if action_frame is None:
                 if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "entry", "taps": taps}, observed=False):
                     return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
-                message_key = state.get("target_message_key")
-                if isinstance(message_key, str):
-                    self._ensure_unknown_followup(
-                        conversation_key, message_key, EXCHANGE_ENTRY_TYPES[kind],
-                        "unknown_action", self.r.ui_recovery.last_evidence_ref,
-                    )
-                return top_action_unknown_result(kind)
+                return self._unknown_action_result(
+                    state, conversation_key, kind, EXCHANGE_ENTRY_TYPES[kind],
+                )
         if action_frame.page.kind == PageKind.DIALOG:
             if not self._record_graph(lease, "performed", conversation_key, {"action": kind, "step": "entry", "taps": taps, "observed": "dialog"}, observed=True):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
@@ -1571,13 +1557,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
             if not self._record_graph(lease, result, conversation_key, {"action": kind, "step": "confirm"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             if result == "unknown":
-                message_key = state.get("target_message_key")
-                if isinstance(message_key, str):
-                    self._ensure_unknown_followup(
-                        conversation_key, message_key, EXCHANGE_CONFIRM_TYPES[kind], "unknown_action",
-                        self.r.ui_recovery.last_evidence_ref,
-                    )
-                return top_action_unknown_result(kind)
+                return self._unknown_action_result(
+                    state, conversation_key, kind, EXCHANGE_CONFIRM_TYPES[kind],
+                )
             self._mark_partial(f"{kind}_not_performed")
             return top_action_state_result(kind, "not_performed")
         if confirmed.clicks != 1:
@@ -1594,13 +1576,9 @@ class _UnreadActionNodes(_UnreadNodeBase):
         if after is None:
             if not self._record_graph(lease, "unknown", conversation_key, {"action": kind, "step": "confirm"}, observed=False):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
-            message_key = state.get("target_message_key")
-            if isinstance(message_key, str):
-                self._ensure_unknown_followup(
-                    conversation_key, message_key, EXCHANGE_CONFIRM_TYPES[kind],
-                    "unknown_action", self.r.ui_recovery.last_evidence_ref,
-                )
-            return top_action_unknown_result(kind)
+            return self._unknown_action_result(
+                state, conversation_key, kind, EXCHANGE_CONFIRM_TYPES[kind],
+            )
         return self._judge_exchange_return(
             state, conversation_key, kind, after,
             confirm_lease=lease, entry_lease=entry_lease,
@@ -1661,15 +1639,11 @@ class _UnreadActionNodes(_UnreadNodeBase):
                 return {"stage": f"{kind}_action", **_pause(state, "graph_action_record_failed", "chat")}
             self.r.counts[f"{kind}_{result}"] += 1
         if result != "performed":
-            message_key = state.get("target_message_key")
-            if isinstance(message_key, str):
-                self._ensure_unknown_followup(
-                    conversation_key, message_key,
-                    (EXCHANGE_CONFIRM_TYPES[kind] if confirm_lease is not None
-                     else EXCHANGE_ENTRY_TYPES[kind]),
-                    "unknown_action", self.r.ui_recovery.last_evidence_ref,
-                )
-            return top_action_unknown_result(kind)
+            return self._unknown_action_result(
+                state, conversation_key, kind,
+                (EXCHANGE_CONFIRM_TYPES[kind] if confirm_lease is not None
+                 else EXCHANGE_ENTRY_TYPES[kind]),
+            )
         self._stash_top_confirm_frame(conversation_key, after)
         return top_action_state_result(kind, "performed")
 
