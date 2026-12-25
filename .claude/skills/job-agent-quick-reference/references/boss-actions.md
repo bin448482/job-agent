@@ -41,7 +41,7 @@ send_text(ref, text, *, keyboard_package, timeout_s, resume_verified_draft=False
 ## 文件归属与边界
 
 - `navigation.py`：B0 导航与页面读取；`jobs.py`：B1 职位列表、详情和打开。
-- `messages.py`：B2 文本发送、B3 会话列表/读取、筛选及定位。
+- `messages/`（兼容包，子模块按职责拆分）：B2 文本发送、B3 会话列表/读取、筛选及定位。
 - `shortcuts.py`：聊天顶部入口及确认/取消预览。
 - `recovery.py`：恢复证据采集与弹窗确认。
 - `cleanup.py`：B4 会话删除。

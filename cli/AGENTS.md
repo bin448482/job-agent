@@ -24,6 +24,7 @@ chat-shortcut 的 --action confirm-resume/confirm-wechat/confirm-phone 在当前
   - `inbox.py`: 纯本地消息 Inbox 清单、正文详情、待办关闭、补充问题导出与已确认答案回写，以及设备 `verify/reply/reconcile`；补充复用 `llm.resume_data`，verify 支持顶部入口 unknown_action 与 `unknown_send` 只读核对收敛，reconcile 只读核对顶部入口 unknown 并原子收敛 graph_action/followup/discovery；不调用模型
   - `profile.py`: 纯本地画像 `init/import/apply/render/pending`；复用模板、`apply_resume_data`、`render_resume_html` 与 inbox 问题生成，不复制第二份回写逻辑
   - `workflow.py`: 路由工作流，预生成并注入 operation_id，在 serial 设备锁内执行业务调用，保留单行 JSON 和退出码
+  - `_workflow_support.py`: 未读工作流 CLI 共用的启动预检（`run_shared_preflight`，含配置/画像/提示词/隐私预检与合成探针）与既有 SQLite 健康校验（`check_existing_database`，quick_check + 七表完整性），供 `unread_messages.py`/`unread_reply.py` 复用
   - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句），不校验 LLM 配置；把 `Settings` 与 `--evidence-dir` 透传给工作流，用于“沟通入口缺失”时的截图审核（仅判定职位已关闭才跳过）
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
   - `unread_reply.py`: 单会话目标入口，校验参数/预检与既有数据库后构建设备，调用 `workflows.boss.unread_graph.run_unread_graph(target_conversation=...)`；`ctx` 按关键字传递，图启动异常只输出异常类名；不筛选/扫描列表/补读完整历史，当前视口无 HR 文本入站时向上有界滚动到最近入站视口并以重算键为目标；默认执行 resume/wechat/phone/reply 与拒绝删除；对应 `--no-authorize-*` 关闭，输出脱敏 `actions` 摘要及 `sent|no_reply|not_found|blocked|unknown`
@@ -146,17 +147,20 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 
 ## 测试
 
-```bash
-python -m unittest discover -s tests/test_cli -v
-```
+根入口 `python -m unittest discover -s tests -v`（已覆盖 `tests/test_cli/` 等全部测试目录）；定向 `python -m unittest discover -s tests/test_cli -v`。详细索引见 `tests/test_cli/AGENTS.md`。
 
 覆盖范围：
-- 命令行参数解析（test_main.py）
-- 医生命令功能（test_doctor.py）
-- 查询命令功能（test_query.py）
-- 工作流命令功能（test_workflow.py）
-- 只读调度计划（test_auto.py）
-- 完整 CLI 集成（test_integration.py）
+- 命令行参数解析（`test_main.py`）
+- 医生命令功能（`test_doctor.py`）
+- 查询命令功能（`test_query.py`）
+- 工作流分派/格式化（`test_workflow_command.py`）
+- 未读工作流参数/授权与 `unread-reply`（`test_unread_workflow.py`）
+- 消息清理 dry-run 与正式删除（`test_cleanup_workflow.py`、`test_cleanup_delete.py`）
+- 聊天顶部入口（`test_chat_shortcut.py`）
+- 只读调度与 supervisor（`test_auto.py`）
+- Inbox 本地/supplement/审核项、会话级回复与 unknown 核对（`test_inbox_local.py`、`test_inbox_reply.py`、`test_inbox_verify.py`、`test_inbox_reconcile.py`）
+- 画像与 new-jobs 证据（`test_profile.py`、`test_new_jobs_evidence.py`）
+- 完整 CLI 集成（`test_integration.py`）
 
 ## 已知限制
 

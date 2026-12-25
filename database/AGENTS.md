@@ -45,7 +45,7 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 
 ## 验证方式
 
-在仓库根目录运行 `python -m unittest discover -s tests/test_database -v`，并使用 `sqlite3 :memory: < database/schema.sql` 验证 DDL（若系统安装 sqlite3 CLI）。
+在仓库根目录运行 `python -m unittest discover -s tests -v`（已覆盖 `tests/test_database/`；定向 `python -m unittest discover -s tests/test_database -v`），并使用 `sqlite3 :memory: < database/schema.sql` 验证 DDL（若系统安装 sqlite3 CLI）。
 
 ## 已知限制
 

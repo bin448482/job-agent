@@ -1,0 +1,35 @@
+# workflows/records/ 目录指南
+
+`workflows.records` 是共享持久化层的兼容包：原单体共享持久化模块已按职责拆入本目录（旧单体文件已删除，`workflows.records` 现为包），`__init__.py` 重新导出全部原模块可见符号，仓库内既有 `from workflows.records import ...` 与 `records.<name>` 引用保持不变。`tests/test_workflows/test_records_package_compat.py` 断言每个符号只在唯一子模块定义且兼容入口导出同一对象。
+
+## 目录职责
+
+使用现有 SQLite 七表读写新职位与未读 HR 的职位、别名、发现、会话、消息、决定、operation、`graph_action`、`hr_reply`、`hr_followup`、采集快照、视觉审核、未读检查点和消息清理派发预留；负责事务、幂等、预留/核销和审计边界。不新增业务表或列、不实现设备动作、不编排工作流顺序。
+
+## 文件索引
+
+- `__init__.py`：兼容入口，重新导出拆分后的全部原模块可见符号（含原模块级常量、异常、数据类和私有 helper）。
+- `common.py`：工作流记录层错误、常量、身份字段去重、JSON 编解码、键校验与 `BEGIN IMMEDIATE` 事务辅助。
+- `operations.py`：新职位与未读 HR 的 operation 生命周期（创建、复用根 operation、待处理 operation、结案），并读取 HR operation 平台、会话与证据辅助。
+- `holds.py`：`graph_action` 与设备串行 OS 文件锁的预留、持有、核验及状态查询；含 `acquire_device_hold`（同机 serial 哈希锁）、`GraphActionHold`、终态核销与计数。
+- `cleanup.py`：消息清理派发预留/结果持久化、明确拒绝后的手机端删除审计决定。
+- `capture.py`：未读 HR 消息证据、独立聊天快照、视觉审核与历史回复状态读写；`commit_hr_capture` 的采集出站分类与对齐去重、`load_hr_decision_material`、`known_auto_draft_hashes`。
+- `followups.py`：HR 待办、unknown 动作待办、追问回复预留/核销/收敛（`reserve_hr_followup_reply`、`record_hr_followup_reply_result`、`confirm_hr_followup_reply_not_sent`、`resolve_hr_followup`、`reconcile_pending_followups_after_outbound`）。
+- `hr_replies.py`：未读 HR 回复决定、预留、结果核销与 unknown 收敛（`save_hr_decision`、`reserve_hr_reply`、`record_hr_reply_result`、`reconcile_hr_reply_unknown`）。
+- `checkpoint.py`：未读扫描检查点读写、结案与 BOSS HR 会话身份登记（`register_boss_hr`）。
+- `discovery.py`：未读发现观察、采集提交、发现结案/收敛与回复发送文本解析（`save_unread_observation`、`finish_unread_discovery`、`reconcile_unread_discovery`、`commit_hr_capture`）。
+- `unread_reconcile.py`：凭只读证据收敛未读顶部入口动作与回复发送的 unknown 图动作和发现记录（`reconcile_unknown_unread_action`、`reconcile_unknown_unread_resume`、`reconcile_unknown_unread_reply_send`）。
+- `jobs.py`：新职位批次的职位发现/详情、决定创建与收尾、会话启动、招呼发送核销、冷却/日限计算与未完成决定查询。
+- `AGENTS.md`：本目录职责、文件索引与维护要求。
+- `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
+
+## 约束与合同
+
+- 所有子模块共用现有七表与 `database.models`/`database.queries`；不新增表、列或迁移，不把聊天正文或凭据写入错误消息或日志。
+- 每个函数/类/常量只在一个子模块定义，`__init__.py` 只重导出、不新增实现；新增或移动符号时同步更新 `__init__.py` 和兼容测试。
+- 写入函数继续遵守事务、幂等、预留/核销、unknown 不重放与 `decision_value.state` 镜像合同；调用方仍通过 `workflows.records` 兼容入口引用。
+- 不修改生产逻辑时，本目录文件索引或接口合同变化仍需同步 `workflows/AGENTS.md`。
+
+## 验证
+
+在仓库根运行 `python -m unittest discover -s tests -v`（已覆盖本包）；定向兼容检查为 `python -m unittest tests.test_workflows.test_records_package_compat -v`。

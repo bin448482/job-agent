@@ -56,6 +56,7 @@ chat_shortcut 分派 confirm-resume/confirm-wechat/confirm-phone，通过当前�
 - `chat_shortcut.py`：校验 `serial/action/cancel 会话键` 后构建设备运行当前聊天顶部入口单次点击或取消预览；不打开数据库、不调用模型，输出单行脱敏 JSON。
 - `cleanup.py`：消息清理入口；`--dry-run` 校验 `serial/--max-seconds` 并构建设备运行只读扫描，`--delete` 打开既有业务库、登记 operation、构建设备运行正式删除批次并在结束后落终态；两种模式互斥，缺省 `mode_required`，拒绝其他工作流专属选项。
 - `__init__.py`：按需导出 doctor、query 和通用 workflow 处理器，隔离各命令的运行时依赖。
+- `_workflow_support.py`：未读工作流 CLI 共用的 `run_shared_preflight`（配置/画像/提示词/隐私预检与合成探针）与 `check_existing_database`（既有库 `quick_check` + 七表完整性），由 `unread_messages.py`/`unread_reply.py` 调用；失败不打开数据库或构建设备。
 - `AGENTS.md`：本目录索引和 CLI 输出约束。
 - `CLAUDE.md`：仅包含 `@AGENTS.md`。
 

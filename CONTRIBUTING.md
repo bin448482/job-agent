@@ -19,8 +19,9 @@ Copy-Item .env.example .env
 
 ```powershell
 python -m ruff check .
+python scripts/sync_skills.py --check
 python -m unittest discover -s tests -v
-python -m unittest discover -s tests/test_workflows -v
+python -m unittest discover -s tests/test_hardening -v
 python evals/promptfoo/validate_offline.py
 python evals/market/validate_offline.py
 python evals/skills/validate_offline.py
@@ -29,13 +30,15 @@ python evals/skills/validate_offline.py
 - `ruff` 版本由 `pyproject.toml` 锁定为 `0.17.7`，必须使用项目 `.venv`
   里的解释器运行；全局 Python 自带的其它版本会因版本不匹配直接报错。
 - CI（`.github/workflows/ci.yml`）在每次 push 和 pull request 时运行三组
-  job 检查：Ruff（Ubuntu）、密钥扫描（gitleaks，见下）、unit test
-  （Ubuntu 与 Windows 双系统，包含根 discovery 与工作流专项 unittest，
-  并在工作流专项后运行三条不读 `.env`、不联网模型的离线校验：
+  job 检查：Ruff 与只读 skill 一致性校验（Ubuntu，追加
+  `python scripts/sync_skills.py --check`）、密钥扫描（gitleaks，见下）、
+  unit test（Ubuntu 与 Windows 双系统，包含根 discovery、纯合成 hardening
+  层 `tests/test_hardening`、以及三条不读 `.env`、不联网模型的离线校验：
   `evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、
-  `evals/skills/validate_offline.py`）。CI 不加载 `.env`、真实画像、业务库或
-  回放语料，缺语料的用例在 CI 中 skip，skip 不算覆盖通过；CI 不运行
-  `replay_gate.py`，也不能替代本机完整回放与直连手机设备层。
+  `evals/skills/validate_offline.py`）。根 discovery 已覆盖工作流、数据库、
+  boss 消息与 CLI 等全部测试目录，无需另跑专项；缺语料的用例在 CI 中 skip，
+  skip 不算覆盖通过；CI 不运行 `replay_gate.py`，也不能替代本机完整回放与
+  直连手机设备层。
 - 本机若有真实取证语料，可另行运行 `python scripts/replay_gate.py`
   做离线回放回归；它不进 CI。确定性验收以合同测试、回放与离线黄金集为准；真实 BOSS 手机运行只作现场观察，不冒称为“真机通过”，CI 不读 `.env`、真实画像或数据库。
 
