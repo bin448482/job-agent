@@ -30,7 +30,7 @@
 - `test_doctor/`：doctor 数据类、只读 ADB 合同、Windows 子进程和运行期故障分类（26 方法）；见其 AGENTS.md。
 - `test_market/`：Job Supervisor 市场分析及评测测试（60 方法），只使用纯合成数据与临时路径；目录索引见 `test_market/AGENTS.md`。
 - `support/`：共享假设备、XML 与工厂（`__init__.py`/`fakes.py`/`xml.py`/`factories.py`），只组织合成输入。
-- `replay/`：catalog/构建器/默认只读 ReplayDevice/预筛与四域回放（75 方法）；`sequence.py` 提供独立版本的帧序列加载与分类写签名转移，`sequence_fixtures.py` 默认提供九帧与严格 dialog 合成帧/临时 catalog helper。无本机语料时依赖语料的 corpus 用例显式 skip，合成 dialog 用例不 skip；详见其 AGENTS.md。
+- `replay/`：catalog/构建器/默认只读 ReplayDevice/预筛与四域回放（75 方法）；`sequence.py` 提供独立版本的帧序列加载与分类写签名转移，`sequence_fixtures.py` 默认提供九帧与严格 dialog 合成帧/临时 catalog helper。本机只读回放通过 `load_catalog_cached`/`catalog_usable_cached` 与只读 XML 正文缓存复用进程内结果，临时合成 catalog 和 loader 负例仍走非缓存入口。无本机语料时依赖语料的 corpus 用例显式 skip，合成 dialog 用例不 skip；详见其 AGENTS.md。
 - `testdata/`：长期纯合成黄金数据及 AGENTS.md/CLAUDE.md；`hr_reply_golden.json` 覆盖意图/待办/披露/证据，`resume_profile_golden.json` 覆盖简历板块/排序/handling/transfer/转义，`market_golden.json` 覆盖 20 个 JD 抽取、6 份画像映射与生产聚合管线评测，可选字段仅依据 JD 明示事实，`role_family` 不参与评分。人物、机构、项目、奖项、数值和时间均须虚构。
 
 - `AGENTS.md`：本目录职责、文件索引、约束与验证入口。
@@ -46,7 +46,7 @@
 
 ## 验证方式与限制
 
-在仓库根运行 `python -m unittest discover -s tests -v` 一个入口即可覆盖全部测试（`tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部子目录已由各自的 `__init__.py` 纳入，本地与 CI 同一入口），无需另跑工作流或 CLI 专项。当前基线（本工作树，无本机回放语料）：1148 收集、1101 通过、47 个缺本机回放语料 skip、0 失败；带本机语料的环境沿用既有 skip 为 0 记录。独立模块可用 `python -m unittest tests.test_llm_resume_html -v`、`python -m unittest tests.test_workflows.test_contract_filter -v` 等定向入口；CI 另显式运行 `python -m unittest discover -s tests/test_hardening -v` 固化纯合成层。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
+在仓库根运行 `python -m unittest discover -s tests -v` 一个入口即可覆盖全部测试（`tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部子目录已由各自的 `__init__.py` 纳入，本地与 CI 同一入口），无需另跑工作流或 CLI 专项。当前基线（无本机回放语料）：1154 收集、1107 通过、47 个缺本机回放语料 skip、0 失败；带本机语料的环境 1154 项全部通过、skip 为 0。独立模块可用 `python -m unittest tests.test_llm_resume_html -v`、`python -m unittest tests.test_workflows.test_contract_filter -v` 等定向入口；CI 另显式运行 `python -m unittest discover -s tests/test_hardening -v` 固化纯合成层。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
 
 合成 ADB/XML/mock 和回放全绿不能替代手机实机验收。新职位/未读/清理整体实机验收仍未完成；真实删除和底部 30 天以外历史未证明。只读回放、缺失语料 skip 和业务实机范围须分别报告，不把历史失败/通过数当当前结论。
 

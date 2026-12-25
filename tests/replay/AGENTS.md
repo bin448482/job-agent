@@ -15,18 +15,18 @@
 - `AGENTS.md`：本目录索引。
 - `CLAUDE.md`：仅转引本文件。
 - `__init__.py`：让根 discovery 递归发现本目录。
-- `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`；`catalog_usable` 在 catalog 缺失、引用文件缺失、结构损坏或不可读时返回 False，供语料用例统一 skip。
+- `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`；`catalog_usable` 在 catalog 缺失、引用文件缺失、结构损坏或不可读时返回 False，供语料用例统一 skip。`load_catalog_cached`/`catalog_usable_cached` 仅供本机不可变只读语料在同进程内复用已校验结果，返回对象调用方不得修改；临时目录或会被改写的 catalog 仍使用非缓存的 `load_catalog`/`catalog_usable`。
 - `sequence.py`：独立版本 `SEQUENCE_VERSION=1` 的序列 JSON 加载/校验、`ReplaySequence` 与 `WriteSignature`；引用已加载 catalog 帧，不改变 catalog v1，不要求旧 catalog 迁移。
 - `sequence_fixtures.py`：在临时目录默认生成九份纯合成 XML/最小有效 PNG 和八种操作转移；`frame_count` 供图预演扩充帧数并另设转移。另提供 `synthetic_dialog_xml`（可构造严格弹窗、缺失 dialog/bounds、弹窗外背景与重复身份歧义变体）和 `synthetic_dialog_catalog`（写入严格 dialog 帧、最小 PNG 与可校验临时 catalog）。供序列、虚拟设备与 dialog 候选检查共用，不依赖 `data/`。
 - `labels.py`：统一严格标签判据 `strict_label`——`confirmed`，或带 `llm_screened_audit_passed=True` 的 `llm_screened`。
 - `prescreen.py`：离线视觉预筛工具。分层抽样（messages/other 各 20，硬上限 60 次调用），提示词只要求页面类别枚举并禁止输出 OCR/身份/正文；响应严格校验为 `page_type`/`confidence`/`reason_code`；结构标签、模型标签与 `_classify_ui` 三方一致才写 `label_confidence=llm_screened` 与 `llm_screened_audit_passed=False`，并输出只含计数与 fixture ID 的报告。`--env-file` 可指向本机 `.env`。
 - `test_prescreen.py`：预筛的合成合同测试（三方一致、不一致、格式拒绝、绝不写 `audit_passed=True`），不联网。
-- `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。重建时对 `frame_id` 命中的旧帧保留标签白名单字段（`label_confidence`、`llm_screened_*`、`confirmed_audit_*`、`prescreen_attempted`），报告给出 `carried_over_labels` 与 `previous_catalog_ignored`。
+- `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。重建时对 `frame_id` 命中的旧帧保留标签白名单字段（`label_confidence`、`llm_screened_*`、`confirmed_audit_*`、`prescreen_attempted`），报告给出 `carried_over_labels` 与 `previous_catalog_ignored`；单次构建内复用 XML 解析结果和已解析目录，避免同一文件重复解析与重复路径解析。
 - `test_catalog.py`：loader 正负例、`catalog_usable` 可用性判定与合成 producer 构建；`SequenceLoaderTests` 覆盖序列加载、顺序/帧引用/目标越界/签名类别/重复转移及不可读 JSON。只有既有本机语料类使用缺语料或 catalog 不可用 skip（构建出 0 帧也 skip），新增序列检查自包含且不 skip。
-- `jobs_fixtures.py`：识页与职位回放共用的 catalog 帧加载与 XML 读取。
+- `jobs_fixtures.py`：识页与职位回放共用的 catalog 帧加载与 XML 读取；只读复用本机 catalog 与 XML 正文缓存，语料可忽略目录内容仍按只读处理。
 - `test_page_replay.py`：识页断言——严格标签断言 `_classify_ui` 类别，`inferred`/`other` 只断言返回 `PageState`，`parse_failed` 加 BOSS 前台时断言 `ValueError`。
 - `test_jobs_replay.py`：职位列表结构（卡片数、字段存在性、身份三态）与详情非滚动解析路径。
-- `conversation_fixtures.py`：会话与候选回放共用的帧加载。
+- `conversation_fixtures.py`：会话与候选回放共用的帧加载；只读复用本机 catalog 与 XML 正文缓存，临时目录或会被改写的 catalog 不经过缓存。
 - `test_conversations_replay.py`：会话列表行结构与未读三态、聊天 `_view_from_xml` 的方向/类型/顺序结构。
 - `test_candidates_replay.py`：筛选面板、清理目标行与确认框结构（`CandidateReplayTests` 4 方法，缺失域以 `zero_strict_fixture` 或 `corpus_unavailable` skip 报告）；`DialogCandidateReplayTests` 2 方法（模块合计 6 方法）用自包含临时 catalog 的严格 dialog 合成帧校验候选 `candidate_id` 非空、四元 bounds、`ambiguous` 布尔及缺失/歧义/无候选/弹窗范围边界，不因缺本机语料 skip，本地严格 dialog 帧可用时同时断言。无本机语料的新 worktree 中其他 corpus 回放用例仍按设计 skip，合成 dialog 用例不 skip。
 - `device.py`：实现全部 13 个 `Device` 成员的默认只读替身；8 个写方法默认抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）。仅显式 `allow_virtual_transitions=True` 配合已校验序列时推进内存帧；未命中报 `replay_transition_missing`，不推进。不继承 `AndroidAdbDevice`、不起子进程、不联网。

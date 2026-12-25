@@ -106,7 +106,22 @@ def _foreground_text(path: Path | None) -> dict[str, str] | None:
     return {"package": match.group(1), "activity": match.group(2)}
 
 
-def _page_type(xml_path: Path | None, metadata: Path | None, foreground: dict[str, str] | None) -> str:
+def _inspect_xml(xml_path: Path) -> tuple[bool, frozenset[str] | None]:
+    """解析一次 XML，返回解析失败标记和归一化的 resource-id 集合。"""
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (ET.ParseError, OSError):
+        return True, None
+    return False, frozenset(
+        node.attrib.get("resource-id", "").rsplit("/", 1)[-1].lower()
+        for node in root.iter()
+    )
+
+
+def _page_type(
+    xml_path: Path | None, metadata: Path | None, foreground: dict[str, str] | None,
+    xml_ids: frozenset[str] | None,
+) -> str:
     """Prefer an explicit page_kind; otherwise use narrow exact UI signatures."""
     if metadata is not None and metadata.is_file():
         try:
@@ -121,16 +136,9 @@ def _page_type(xml_path: Path | None, metadata: Path | None, foreground: dict[st
                 return page_types.get(label, "other") if isinstance(label, str) else "other"
         except (OSError, json.JSONDecodeError):
             pass
-    if xml_path is None:
+    if xml_path is None or xml_ids is None:
         return "other"
-    try:
-        root = ET.parse(xml_path).getroot()
-    except (ET.ParseError, OSError):
-        return "other"
-    ids = {
-        node.attrib.get("resource-id", "").rsplit("/", 1)[-1].lower()
-        for node in root.iter()
-    }
+    ids = set(xml_ids)
     activity = (foreground or {}).get("activity", "").rsplit(".", 1)[-1].lower()
     exact_activity = {
         "chatroomactivity": "chat",
@@ -172,9 +180,10 @@ def _frame(
     root: Path, producer: str, directory: Path, xml_path: Path | None,
     png_path: Path | None, metadata: Path | None, foreground_json: Path | None,
     foreground_txt: Path | None, sequence: int, pair_key: str | None, phase: str,
+    xml_info: Any,
 ) -> dict[str, Any]:
     """Build one frame with provenance, boundary, integrity, and device metadata."""
-    failed = _parse_failed(xml_path)
+    failed, xml_ids = xml_info(xml_path)
     status = "parse_failed" if failed else (
         "paired" if xml_path is not None and png_path is not None and pair_key else
         "xml_only" if xml_path is not None else "png_only"
@@ -200,7 +209,7 @@ def _frame(
         "foreground": foreground,
         "pair_status": status,
         "pair_id": _id(f"{producer}:{pair_key}") if pair_key and status in {"paired", "parse_failed"} else None,
-        "page_type": _page_type(xml_path, foreground_json or metadata, foreground),
+        "page_type": _page_type(xml_path, foreground_json or metadata, foreground, xml_ids),
         "label_confidence": "inferred",
         "boundary": {"step_id": _id(f"{producer}:{phase}"), "phase": phase,
                      "is_step_start": phase in {"before", "open"},
@@ -223,7 +232,9 @@ def _nearest_foreground_txt(directory: Path, root: Path) -> Path | None:
     return None
 
 
-def _discover(root: Path, producer: str, xml_files: list[Path]) -> list[dict[str, Any]]:
+def _discover(
+    root: Path, producer: str, xml_files: list[Path], xml_info: Any,
+) -> list[dict[str, Any]]:
     """Scan one producer and pair only explicitly defined names and phases."""
     groups: dict[Path, list[dict[str, Any]]] = {}
     consumed_png: set[Path] = set()
@@ -306,7 +317,7 @@ def _discover(root: Path, producer: str, xml_files: list[Path]) -> list[dict[str
         frames = [
             _frame(root, producer, directory, entry["xml"], entry["png"], entry["metadata"],
                    entry["foreground_json"], entry["foreground_txt"], index,
-                   entry["pair_key"], entry["phase"])
+                   entry["pair_key"], entry["phase"], xml_info)
             for index, entry in enumerate(sorted(entries, key=lambda item: str(item["xml"] or item["png"])), 1)
         ]
         profiles = [value for entry in entries if (value := _screen_size(entry["metadata"])) is not None]
@@ -346,7 +357,22 @@ def build_catalog(corpus_root: Path, output_path: Path) -> dict[str, Any]:
                 for run in previous["runs"] for frame in run["frames"]
             }
     xml_files = sorted(root.rglob("*.xml"))
-    runs = [run for producer in PRODUCER_PATTERNS for run in _discover(root, producer, xml_files)]
+    xml_cache: dict[Path, tuple[bool, frozenset[str] | None]] = {}
+
+    def inspect_xml(path: Path | None) -> tuple[bool, frozenset[str] | None]:
+        """在单次构建内复用 XML 解析结果，避免同一文件被多次解析。"""
+        if path is None:
+            return False, None
+        cached = xml_cache.get(path)
+        if cached is None:
+            cached = _inspect_xml(path)
+            xml_cache[path] = cached
+        return cached
+
+    runs = [
+        run for producer in PRODUCER_PATTERNS
+        for run in _discover(root, producer, xml_files, inspect_xml)
+    ]
     frames = [frame for run in runs for frame in run["frames"]]
     carried_over_labels = 0
     for frame in frames:
@@ -381,10 +407,12 @@ def build_catalog(corpus_root: Path, output_path: Path) -> dict[str, Any]:
                     known_sizes += 1
             producer_coverage[producer]["screen_size_present"] = known_sizes
     classified_xml = {
-        (root / frame["files"]["xml"]).resolve()
-        for frame in frames if frame["files"]["xml"] is not None
+        frame["files"]["xml"] for frame in frames if frame["files"]["xml"] is not None
     }
-    unmatched = [path for path in xml_files if path.resolve() not in classified_xml]
+    unmatched = [
+        path for path in xml_files
+        if path.relative_to(root).as_posix() not in classified_xml
+    ]
     unmatched_reasons = Counter()
     for path in unmatched:
         if re.search(r"attempt\d+", path.name, re.IGNORECASE):
@@ -394,8 +422,8 @@ def build_catalog(corpus_root: Path, output_path: Path) -> dict[str, Any]:
         else:
             reason = "no_producer_template"
         unmatched_reasons[reason] += 1
-    parse_failed_total = sum(_parse_failed(path) for path in xml_files)
-    parse_failed_unmatched = sum(_parse_failed(path) for path in unmatched)
+    parse_failed_total = sum(inspect_xml(path)[0] for path in xml_files)
+    parse_failed_unmatched = sum(inspect_xml(path)[0] for path in unmatched)
     unusable_counts = Counter(frame["unusable_reason"] for frame in frames if frame["unusable_reason"])
     return {
         "frames": len(frames),

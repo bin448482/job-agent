@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from tests.replay.catalog import catalog_usable, load_catalog
+from tests.replay.catalog import catalog_usable_cached, load_catalog_cached
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CORPUS_ROOT = REPOSITORY_ROOT / "data" / "acceptance"
 CATALOG_PATH = REPOSITORY_ROOT / "data" / "analysis" / "replay" / "catalog.json"
-HAS_CATALOG = catalog_usable(CATALOG_PATH, CORPUS_ROOT)
+HAS_CATALOG = catalog_usable_cached(CATALOG_PATH, CORPUS_ROOT)
 
 
 def load_frames() -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """通过 catalog 公共 loader 校验本机路径后返回 run/frame 对。"""
-    catalog = load_catalog(CATALOG_PATH, CORPUS_ROOT)
+    catalog = load_catalog_cached(CATALOG_PATH, CORPUS_ROOT)
     return [
         (run, frame)
         for run in catalog["runs"]
@@ -25,10 +26,16 @@ def load_frames() -> list[tuple[dict[str, Any], dict[str, Any]]]:
     ]
 
 
+@lru_cache(maxsize=1024)
+def _read_xml(relative_path: str) -> str:
+    """按相对路径缓存只读本机 XML 正文，避免同一帧被多个测试反复读盘。"""
+    return (CORPUS_ROOT / relative_path).read_text(encoding="utf-8", errors="replace")
+
+
 def xml_for(frame: dict[str, Any]) -> str:
     """读取单帧 XML 正文供测试内存解析，不向断言或日志暴露正文。"""
     relative_path = frame["files"]["xml"]
-    return (CORPUS_ROOT / relative_path).read_text(encoding="utf-8", errors="replace")
+    return _read_xml(relative_path)
 
 
 def memory_actions(ui_xml: str, package: str, activity: str | None) -> Any:

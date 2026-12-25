@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,10 @@ class CatalogError(ValueError):
     """表示 catalog 结构或本机文件引用无效。"""
 
 
-def _relative_file(root: Path, value: str | None, *, required: bool) -> Path | None:
+def _relative_file(
+    resolved_root: Path, value: str | None, *, required: bool,
+    directory_cache: dict[Path, Path] | None = None,
+) -> Path | None:
     """校验相对文件路径并返回其位于语料根内的解析路径。"""
     if value is None:
         if required:
@@ -27,19 +31,31 @@ def _relative_file(root: Path, value: str | None, *, required: bool) -> Path | N
     candidate = Path(value)
     if candidate.is_absolute():
         raise CatalogError("path_outside_root")
-    resolved_root = root.resolve()
-    resolved = (resolved_root / candidate).resolve()
-    if not resolved.is_relative_to(resolved_root):
-        raise CatalogError("path_outside_root")
+    if directory_cache is not None and candidate.name and ".." not in candidate.parts:
+        parent = (resolved_root / candidate).parent
+        resolved_parent = directory_cache.get(parent)
+        if resolved_parent is None:
+            resolved_parent = parent.resolve()
+            directory_cache[parent] = resolved_parent
+        resolved = resolved_parent / candidate.name
+        if not resolved.is_relative_to(resolved_root):
+            raise CatalogError("path_outside_root")
+        if resolved.is_symlink():
+            resolved = resolved.resolve()
+            if not resolved.is_relative_to(resolved_root):
+                raise CatalogError("path_outside_root")
+    else:
+        resolved = (resolved_root / candidate).resolve()
+        if not resolved.is_relative_to(resolved_root):
+            raise CatalogError("path_outside_root")
     if not resolved.is_file():
         raise CatalogError("file_missing")
     return resolved
 
 
-def _relative_dir(root: Path, value: str) -> Path:
+def _relative_dir(resolved_root: Path, value: str) -> Path:
     """校验 source_dir 是语料根目录内的现存目录。"""
     candidate = Path(value)
-    resolved_root = root.resolve()
     resolved = (resolved_root / candidate).resolve()
     if candidate.is_absolute() or not resolved.is_relative_to(resolved_root):
         raise CatalogError("path_outside_root")
@@ -55,6 +71,8 @@ def validate_catalog(data: dict[str, Any], corpus_root: Path) -> dict[str, Any]:
     runs = data.get("runs")
     if not isinstance(runs, list):
         raise CatalogError("runs_invalid")
+    resolved_root = corpus_root.resolve()
+    directory_cache: dict[Path, Path] = {resolved_root: resolved_root}
     for run in runs:
         if not isinstance(run, dict) or run.get("producer") not in PRODUCERS:
             raise CatalogError("run_metadata_invalid")
@@ -63,7 +81,7 @@ def validate_catalog(data: dict[str, Any], corpus_root: Path) -> dict[str, Any]:
         source_dir = run.get("source_dir")
         if not isinstance(source_dir, str):
             raise CatalogError("source_dir_invalid")
-        _relative_dir(corpus_root, source_dir)
+        _relative_dir(resolved_root, source_dir)
         profile = run.get("device_profile")
         if profile is not None and (
             not isinstance(profile, dict)
@@ -92,8 +110,12 @@ def validate_catalog(data: dict[str, Any], corpus_root: Path) -> dict[str, Any]:
             files = frame.get("files")
             if not isinstance(files, dict):
                 raise CatalogError("files_invalid")
-            xml_path = _relative_file(corpus_root, files.get("xml"), required=False)
-            png_path = _relative_file(corpus_root, files.get("png"), required=False)
+            xml_path = _relative_file(
+                resolved_root, files.get("xml"), required=False, directory_cache=directory_cache,
+            )
+            png_path = _relative_file(
+                resolved_root, files.get("png"), required=False, directory_cache=directory_cache,
+            )
             for kind in ("xml", "png"):
                 if files.get(kind) is None and not files.get(f"{kind}_missing_reason"):
                     raise CatalogError("missing_reason_required")
@@ -134,6 +156,32 @@ def catalog_usable(path: Path, corpus_root: Path) -> bool:
         return False
     try:
         load_catalog(path, corpus_root)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+@lru_cache(maxsize=8)
+def _load_cached(path: Path, corpus_root: Path) -> dict[str, Any]:
+    """按解析后的路径缓存一次已校验 catalog，供同进程只读测试复用。"""
+    return load_catalog(path, corpus_root)
+
+
+def load_catalog_cached(path: Path, corpus_root: Path) -> dict[str, Any]:
+    """加载并校验仓库本机只读语料 catalog，并在进程内复用结果。
+
+    仅用于测试期间不会被改写的语料文件；返回对象由调用方视为只读，不得修改。
+    临时目录或会被测试改写的 catalog 仍应直接调用 load_catalog。
+    """
+    return _load_cached(path.resolve(), corpus_root.resolve())
+
+
+def catalog_usable_cached(path: Path, corpus_root: Path) -> bool:
+    """与 catalog_usable 同等判定，但复用只读本机语料的已校验缓存。"""
+    if not path.is_file() or not corpus_root.is_dir():
+        return False
+    try:
+        load_catalog_cached(path, corpus_root)
     except (OSError, ValueError, TypeError):
         return False
     return True

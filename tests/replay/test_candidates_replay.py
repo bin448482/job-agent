@@ -15,7 +15,7 @@ from actions.boss import cleanup as boss_cleanup
 from actions.boss.messages import _is_selected, _option_node, _resource_suffix, parse_conversation_list
 from actions.boss.navigation import dialog_roots
 from actions.boss.types import PageKind, PageState
-from tests.replay.catalog import catalog_usable, load_catalog
+from tests.replay.catalog import catalog_usable_cached, load_catalog, load_catalog_cached
 from tests.replay.conversation_fixtures import (
     CATALOG_PATH,
     CORPUS_ROOT,
@@ -193,9 +193,9 @@ class DialogCandidateReplayTests(unittest.TestCase):
 
     def _local_strict_dialog_frames(self) -> list[tuple[str, str]]:
         """Return local reviewed dialog XML only when the ignored local corpus is usable."""
-        if not catalog_usable(CATALOG_PATH, CORPUS_ROOT):
+        if not catalog_usable_cached(CATALOG_PATH, CORPUS_ROOT):
             return []
-        catalog = load_catalog(CATALOG_PATH, CORPUS_ROOT)
+        catalog = load_catalog_cached(CATALOG_PATH, CORPUS_ROOT)
         return [
             (frame["frame_id"], frame_xml(frame))
             for run in catalog["runs"]

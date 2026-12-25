@@ -18,7 +18,7 @@ from actions.boss.types import PageKind
 from actions.device.interface import DeviceKey, DeviceOperationError, DeviceState, ForegroundApp
 from actions.device.trace import TraceContext
 from actions.device.text_input import InputMethodSession
-from tests.replay.catalog import catalog_usable, load_catalog
+from tests.replay.catalog import catalog_usable_cached, load_catalog_cached
 from tests.replay.device import ReplayDevice
 from tests.replay.labels import strict_label
 from tests.replay.sequence import SequenceError, validate_sequence
@@ -28,7 +28,7 @@ from tests.replay.sequence_fixtures import synthetic_sequence
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CORPUS_ROOT = REPOSITORY_ROOT / "data" / "acceptance"
 CATALOG_PATH = REPOSITORY_ROOT / "data" / "analysis" / "replay" / "catalog.json"
-HAS_LOCAL_CATALOG = catalog_usable(CATALOG_PATH, CORPUS_ROOT)
+HAS_LOCAL_CATALOG = catalog_usable_cached(CATALOG_PATH, CORPUS_ROOT)
 READERS = (
     "get_state", "get_foreground_app", "get_screen_size", "dump_ui", "screenshot",
 )
@@ -41,7 +41,7 @@ WRITERS = (
 def _runs() -> list[dict[str, object]]:
     """加载本机 catalog，不把语料路径放入断言或测试输出。"""
 
-    return load_catalog(CATALOG_PATH, CORPUS_ROOT)["runs"]
+    return load_catalog_cached(CATALOG_PATH, CORPUS_ROOT)["runs"]
 
 
 def _constructible_frames() -> list[tuple[dict[str, object], dict[str, object]]]:
