@@ -429,50 +429,6 @@ def run_unread_graph(
             values = dict(snapshot.values or {})
             if values.get("finished") and values.get("status") in {"completed", "partial", "failed"}:
                 final_state = values
-            elif values:
-                # 重启/中断恢复统一从入口重新进入：先读前台，再按数据库中的
-                # pending 发现和未决动作回到原业务断点；业务动作按稳定键去重。
-                resumed = True
-                seed_target = previous.get("target") if previous else None
-                initial = {
-                    "workflow": UNREAD_GRAPH_WORKFLOW_ID,
-                    "operation_id": root_operation,
-                    "thread_id": root_operation,
-                    "stage": "start",
-                    "resumed": True,
-                    "finished": False,
-                    "terminal": None,
-                    "pause_reason": None,
-                    "status": "completed",
-                    "reason": None,
-                    "switch_attempts": 0,
-                    "max_switch_attempts": 2,
-                    "conversation_attempts": 0,
-                    "max_conversations": max_conversations,
-                    "target_conversation": target_conversation,
-                    # 续跑重新识页/采集；恢复请求只由本次真实失败重新产生。
-                    "recover_stage": None,
-                    "recover_expected_page": None,
-                    "recover_reason": None,
-                    "recover_target_stage": None,
-                    "recover_device_failure": None,
-                    "handled": list(values.get("handled") or []),
-                    "seen_viewports": list(values.get("seen_viewports") or []),
-                    "observed_rows": list(values.get("observed_rows") or []),
-                    "owner_operation_id": root_operation,
-                    "target": seed_target if isinstance(seed_target, dict) else None,
-                    "conversation_key": previous.get("conversation_key") if previous else None,
-                    "capture_key": previous.get("capture_key") if previous else None,
-                    "observation_key": previous.get("observation_key") if previous else None,
-                    "pending_decision_id": (
-                        previous.get("pending_decision_id") if previous else None
-                    ),
-                    "target_message_key": (
-                        previous.get("target_message_key") if previous else None
-                    ),
-                    "counts": _base_counts(),
-                }
-                final_state = dict(graph.invoke(initial, config))
             else:
                 initial = {
                     "workflow": UNREAD_GRAPH_WORKFLOW_ID,
@@ -492,6 +448,34 @@ def run_unread_graph(
                     "target_conversation": target_conversation,
                     "counts": _base_counts(),
                 }
+                if values:
+                    # 重启/中断恢复统一从入口重新进入：先读前台，再按数据库中的
+                    # pending 发现和未决动作回到原业务断点；业务动作按稳定键去重。
+                    resumed = True
+                    seed_target = previous.get("target") if previous else None
+                    initial.update({
+                        "resumed": True,
+                        # 续跑重新识页/采集；恢复请求只由本次真实失败重新产生。
+                        "recover_stage": None,
+                        "recover_expected_page": None,
+                        "recover_reason": None,
+                        "recover_target_stage": None,
+                        "recover_device_failure": None,
+                        "handled": list(values.get("handled") or []),
+                        "seen_viewports": list(values.get("seen_viewports") or []),
+                        "observed_rows": list(values.get("observed_rows") or []),
+                        "owner_operation_id": root_operation,
+                        "target": seed_target if isinstance(seed_target, dict) else None,
+                        "conversation_key": previous.get("conversation_key") if previous else None,
+                        "capture_key": previous.get("capture_key") if previous else None,
+                        "observation_key": previous.get("observation_key") if previous else None,
+                        "pending_decision_id": (
+                            previous.get("pending_decision_id") if previous else None
+                        ),
+                        "target_message_key": (
+                            previous.get("target_message_key") if previous else None
+                        ),
+                    })
                 final_state = dict(graph.invoke(initial, config))
     except Exception:
         # 图执行异常也写入失败终态，避免 operation 永远停在空终态。
