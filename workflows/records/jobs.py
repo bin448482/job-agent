@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 
 from datetime import datetime, timedelta
@@ -492,112 +491,6 @@ def save_conversation_start(
                 updated_at=now,
             ))
     return conversation_key
-
-
-def cleanup_unconfirmed_observations(
-    ctx: RunContext, job_id: int, conversation_key: str, *, backup_path: str,
-) -> dict[str, object]:
-    """授权备份后事务清理未确认候选和同职位重复发现，审计且不改运行/冷却记录。"""
-    conn = ctx.connection
-    now = ctx.now_local()
-    with transaction(conn):
-        conversation = conn.execute(
-            "SELECT job_id FROM hr_conversations WHERE conversation_key=? AND platform='boss'",
-            (conversation_key,),
-        ).fetchone()
-        if not backup_path or conversation is None or conversation['job_id'] != job_id:
-            raise RecordError('cleanup_target_unverified')
-        candidates = conn.execute(
-            """SELECT id,message_type FROM hr_messages WHERE conversation_key=? AND platform='boss'
-               AND direction='unknown' AND classification IN
-               ('unconfirmed_view_candidate','visible_at_conversation_start') ORDER BY id""",
-            (conversation_key,),
-        ).fetchall()
-        discoveries = conn.execute(
-            'SELECT id FROM job_discoveries WHERE job_id=? ORDER BY discovered_at,id', (job_id,),
-        ).fetchall()
-        candidate_ids = [row['id'] for row in candidates]
-        duplicate_ids = [row['id'] for row in discoveries[1:]]
-        type_counts: dict[str, int] = {}
-        for row in candidates:
-            type_counts[row['message_type']] = type_counts.get(row['message_type'], 0) + 1
-        audit = {
-            'reason':'user_requested_remove_unconfirmed_view_candidates_and_duplicate_discoveries',
-            'backup_path':backup_path, 'deleted_message_ids':candidate_ids,
-            'deleted_messages':len(candidate_ids), 'deleted_messages_by_type':type_counts,
-            'retained_discovery_id':discoveries[0]['id'] if discoveries else None,
-            'deleted_discovery_ids':duplicate_ids, 'deleted_discoveries':len(duplicate_ids),
-        }
-        for message_id in candidate_ids:
-            conn.execute('DELETE FROM hr_messages WHERE id=?', (message_id,))
-        for discovery_id in duplicate_ids:
-            conn.execute('DELETE FROM job_discoveries WHERE id=?', (discovery_id,))
-        insert_model(conn, WorkflowDecision(
-            operation_id=ctx.operation_id, workflow_id=WORKFLOW_ID,
-            decision_type='unconfirmed_observation_cleanup', subject_type='conversation', subject_key=conversation_key,
-            decision_value=json.dumps(audit), authorized=True, authorization_source="user_explicit",
-            authorization_note='user_requested_official_database_cleanup_after_backup',
-            action_taken=bool(candidate_ids or duplicate_ids), action_result='performed',
-            action_at=now, created_at=now, updated_at=now,
-        ))
-    return audit
-
-
-def reconcile_unsent_conversation(ctx: RunContext, previous_operation_id: str, job_id: int) -> dict[str, int]:
-    """审计已沟通但明确未发送的续接；保留候选/重复发现原记录和沟通事实。"""
-    conn = ctx.connection
-    now = ctx.now_local()
-    with transaction(conn):
-        rows = conn.execute("SELECT * FROM workflow_decisions WHERE operation_id = ? AND subject_type = 'job' AND subject_key = ?",
-                            (previous_operation_id, str(job_id))).fetchall()
-        sends = [row for row in rows if row['decision_type'] == 'send_text']
-        if (not sends or any(row['action_result'] != 'failed' or row['action_taken'] for row in sends)
-                or any(row['action_result'] in {'unknown', 'pending'} for row in rows)
-                or not any(row['decision_type'] == 'conversation_start' and row['action_result'] == 'performed' for row in rows)):
-            raise RecordError('unsent_reconciliation_unproven')
-        candidates = conn.execute("""UPDATE hr_messages SET classification = 'unconfirmed_view_candidate',
-            reason_code = 'audited_unconfirmed_direction', updated_at = ? WHERE direction = 'unknown'
-            AND classification = 'visible_at_conversation_start' AND conversation_key IN
-            (SELECT conversation_key FROM hr_conversations WHERE job_id = ?)""", (now, job_id)).rowcount
-        discoveries = [row[0] for row in conn.execute('SELECT id FROM job_discoveries WHERE job_id = ? ORDER BY id', (job_id,))]
-        audit = {'unconfirmed_candidates': candidates, 'canonical_discovery_id': discoveries[0] if discoveries else None,
-                 'duplicate_observation_ids': discoveries[1:], 'continued_in_operation': ctx.operation_id,
-                 'send_effect': False, 'contact_effect': True}
-        insert_model(conn, WorkflowDecision(
-            operation_id=previous_operation_id, workflow_id=WORKFLOW_ID,
-            decision_type='conversation_resume_no_send', subject_type='job', subject_key=str(job_id),
-            decision_value=json.dumps(audit), authorized=True, authorization_source="user_explicit",
-            authorization_note='user_authorized_current_chat_resume_and_audit',
-            action_taken=False, action_result='performed', action_at=now, created_at=now, updated_at=now))
-    return {'unconfirmed_candidates': candidates, 'duplicate_observations': max(0, len(discoveries)-1)}
-
-
-def reconcile_input_only_attempt(ctx: RunContext, previous_operation_id: str, job_id: int, evidence_path: str) -> None:
-    """用户核实旧trace未点发送后审计收尾输入未知，原unknown及证据保留在审计决定。"""
-    conn = ctx.connection
-    now = ctx.now_local()
-    with transaction(conn):
-        operation = conn.execute('SELECT * FROM operation_records WHERE operation_id = ?', (previous_operation_id,)).fetchone()
-        rows = conn.execute("SELECT * FROM workflow_decisions WHERE operation_id=? AND subject_type='job' AND subject_key=? AND decision_type='send_text'",
-                            (previous_operation_id, str(job_id))).fetchall()
-        if (not evidence_path or operation is None or operation['workflow_id'] != WORKFLOW_ID or operation['final_reason'] != 'input_text_unconfirmed'
-                or operation['final_status'] != 'paused' or len(rows) != 1 or rows[0]['action_result'] != 'unknown'):
-            raise RecordError('input_only_reconciliation_unproven')
-        row = rows[0]
-        insert_model(conn, WorkflowDecision(
-            operation_id=previous_operation_id, workflow_id=WORKFLOW_ID, decision_type='input_attempt_audit',
-            subject_type='job', subject_key=str(job_id),
-            decision_value=json.dumps({'original_decision_id':row['id'], 'original_action_result':row['action_result'],
-                                       'original_action_taken':row['action_taken'], 'evidence':evidence_path,
-                                       'send_dispatched':False, 'resumed_in':ctx.operation_id}),
-            authorized=True, authorization_source="user_explicit",
-            authorization_note='user_verified_no_send_and_authorized_current_chat_input_retry',
-            action_taken=False, action_result='performed', action_at=now, created_at=now, updated_at=now))
-        conn.execute("UPDATE workflow_decisions SET action_result='failed',action_taken=0,updated_at=? WHERE id=?",(now,row['id']))
-        conn.execute("""UPDATE operation_records SET final_status='completed',final_reason='audited_input_only_no_send',ended_at=?,
-                     action_count=(SELECT COUNT(*) FROM workflow_decisions WHERE operation_id=? AND action_taken=1),
-                     decisions_count=(SELECT COUNT(*) FROM workflow_decisions WHERE operation_id=?) WHERE operation_id=?""",
-                     (now,previous_operation_id,previous_operation_id,previous_operation_id))
 
 
 def save_sent_greeting(

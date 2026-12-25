@@ -206,12 +206,6 @@ def classify_unread_reason(
     return CATEGORY_USER_CONFIRM
 
 
-def needs_retry(category: str) -> bool:
-    """A 类可同轮有界重试；其余分类不重试。"""
-
-    return category == CATEGORY_RETRYABLE
-
-
 def needs_review(category: str) -> bool:
     """B/C/unknown/device 都需要非静默地向用户报告或写入待审核。"""
 

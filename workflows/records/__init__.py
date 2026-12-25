@@ -91,8 +91,6 @@ from .holds import (
     latest_root_graph_action as latest_root_graph_action,
     latest_graph_action_states as latest_graph_action_states,
     unresolved_root_graph_action as unresolved_root_graph_action,
-    has_unresolved_graph_action as has_unresolved_graph_action,
-    graph_action_by_id as graph_action_by_id,
     record_graph_action_result as record_graph_action_result,
     mark_graph_action_inflight as mark_graph_action_inflight,
     graph_action_frame_reference as graph_action_frame_reference,
@@ -155,7 +153,6 @@ from .followups import (
 from .hr_replies import (
     save_hr_decision as save_hr_decision,
     reserve_hr_reply as reserve_hr_reply,
-    unresolved_hr_replies as unresolved_hr_replies,
     record_hr_reply_result as record_hr_reply_result,
     reconcile_hr_reply_unknown as reconcile_hr_reply_unknown,
 )
@@ -171,7 +168,6 @@ from .discovery import (
     save_unread_observation as save_unread_observation,
     unresolved_unread_discoveries as unresolved_unread_discoveries,
     finish_unread_discovery as finish_unread_discovery,
-    reconcile_unread_discovery as reconcile_unread_discovery,
     unknown_reply_send_reply_text as unknown_reply_send_reply_text,
     commit_hr_capture as commit_hr_capture,
 )
@@ -195,8 +191,5 @@ from .jobs import (
     create_decision as create_decision,
     finish_decision as finish_decision,
     save_conversation_start as save_conversation_start,
-    cleanup_unconfirmed_observations as cleanup_unconfirmed_observations,
-    reconcile_unsent_conversation as reconcile_unsent_conversation,
-    reconcile_input_only_attempt as reconcile_input_only_attempt,
     save_sent_greeting as save_sent_greeting,
 )

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 
-from typing import Any
 from database.models import HRMessage, WorkflowDecision
 from database.queries import insert_model, transaction
 from ..context import RunContext
@@ -167,22 +165,6 @@ def reserve_hr_reply(
             updated_at=now,
         )
         return int(insert_model(ctx.connection, record)), True
-
-
-def unresolved_hr_replies(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """列出跨 operation 未决回复，保留 unknown/inflight 供人工核对且不重放。"""
-
-    rows = conn.execute(
-        """SELECT wd.id AS decision_id, wd.operation_id, wd.subject_key AS message_key,
-                  wd.action_result, wd.decision_value
-           FROM workflow_decisions AS wd JOIN operation_records AS op
-             ON op.operation_id = wd.operation_id
-           WHERE op.workflow_id = ? AND wd.workflow_id = ? AND wd.decision_type = 'hr_reply'
-             AND wd.subject_type = 'message' AND wd.action_result IN ('pending', 'unknown')
-           ORDER BY wd.created_at, wd.id""",
-        (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
-    ).fetchall()
-    return [dict(row) for row in rows]
 
 
 def record_hr_reply_result(

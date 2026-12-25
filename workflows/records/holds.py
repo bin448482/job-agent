@@ -428,42 +428,6 @@ def unresolved_root_graph_action(
     return None
 
 
-def has_unresolved_graph_action(
-    conn: sqlite3.Connection,
-    *,
-    workflow_id: str,
-    operation_id: str,
-) -> bool:
-    """判断根 operation 是否仍有未决动作；有则不得结束该批次。"""
-
-    return unresolved_root_graph_action(
-        conn, workflow_id=workflow_id, operation_id=operation_id,
-    ) is not None
-
-
-def graph_action_by_id(
-    conn: sqlite3.Connection,
-    decision_id: int,
-    *,
-    workflow_id: str,
-    subject_key: str,
-) -> GraphActionLease | None:
-    """按持久键重新读取预留；用于取得本机执行锁后确认最新业务状态。"""
-
-    workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
-    subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
-    row = conn.execute(
-        """SELECT id, decision_value, action_result, subject_key
-           FROM workflow_decisions
-           WHERE id = ? AND decision_type = ? AND workflow_id = ?
-             AND subject_key = ?""",
-        (decision_id, GRAPH_ACTION_DECISION, workflow_id, subject_key),
-    ).fetchone()
-    if row is None:
-        return None
-    return _lease_from_row(row)
-
-
 def record_graph_action_result(
     ctx: RunContext,
     decision_id: int,
