@@ -25,24 +25,6 @@ from .common import (
 from .operations import _hr_conversation, _hr_evidence, _hr_operation_platform
 
 
-def save_hr_evidence(
-    ctx: RunContext,
-    conversation_key: str,
-    message_key: str,
-    content: str,
-    *,
-    observed_at: str | None = None,
-    _in_transaction: bool = False,
-) -> int:
-    """追加不可变入站消息证据；同键重放仅在所有身份字段一致时复用。"""
-
-    return _save_hr_message(
-        ctx, conversation_key, message_key, content,
-        direction="inbound", message_type="text", observed_at=observed_at,
-        match_observed_at=observed_at is not None, _in_transaction=_in_transaction,
-    )
-
-
 def _save_hr_message(
     ctx: RunContext,
     conversation_key: str,
@@ -306,27 +288,6 @@ def save_visual_review(
             updated_at=now,
         )
         return int(insert_model(ctx.connection, record))
-
-
-def visual_review_records(
-    conn: sqlite3.Connection,
-    operation_id: str,
-) -> list[dict[str, Any]]:
-    """按根 operation 读取视觉审核记录，供合成验收核对点/阶段/次序。"""
-
-    operation_id = _validate_record_key(operation_id, "visual_review_operation_invalid")
-    rows = conn.execute(
-        """SELECT id, subject_key, decision_value FROM workflow_decisions
-           WHERE operation_id = ? AND workflow_id = ? AND decision_type = 'visual_review'
-           ORDER BY id""",
-        (operation_id, HR_WORKFLOW_ID),
-    ).fetchall()
-    records: list[dict[str, Any]] = []
-    for row in rows:
-        payload = _decode_record_json(row["decision_value"])
-        payload.setdefault("capture_ref", row["subject_key"])
-        records.append(payload)
-    return records
 
 
 def latest_hr_reply(
