@@ -21,7 +21,7 @@
 - `test_test_discovery.py`：只读守卫；扫描 `tests/` 下含 `test_*.py` 的子目录，缺少 `__init__.py` 时失败，并断言根 `unittest` discovery 入口可递归到达 `test_database` 与 `test_workflows`。
 
 测试子目录（含 `test_*.py` 的目录均有 `__init__.py`，由根 discovery 递归发现）：
-- `test_workflows/`：工作流合同、身份/语义/筛选、顶部动作、Inbox 与记录层回归，共 321 个测试方法；`workflow_test_helpers.py` 提供拆分后共享夹具与回复节点执行器；`test_records_package_compat.py` 与 `test_cleanup_helpers_split.py` 分别校验 `workflows.records` 拆包兼容/无重复定义、`message_cleanup_helpers` 与 `nodes_actions_helpers` 纯 helper 迁移及旧入口/patch 兼容。详细索引见 `test_workflows/AGENTS.md`。
+- `test_workflows/`：工作流合同、身份/语义/筛选、顶部动作、Inbox 与记录层回归，共 322 个测试方法；`workflow_test_helpers.py` 提供拆分后共享夹具与回复节点执行器；`test_records_package_compat.py` 与 `test_cleanup_helpers_split.py` 分别校验 `workflows.records` 拆包兼容/无重复定义、`message_cleanup_helpers` 与 `nodes_actions_helpers` 纯 helper 迁移及旧入口/patch 兼容。详细索引见 `test_workflows/AGENTS.md`。
 - `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成，共 252 个测试方法；`_runner.py` 提供隔离临时目录 CLI 运行辅助，`_cleanup_helpers.py` 提供清理测试共享合成设备动作。按主题拆分为 `test_main.py`、`test_doctor.py`、`test_query.py`、`test_workflow_command.py`、`test_unread_workflow.py`、`test_cleanup_workflow.py`、`test_cleanup_delete.py`、`test_chat_shortcut.py`、`test_auto.py`、`test_inbox_local.py`、`test_inbox_reply.py`、`test_inbox_verify.py`、`test_inbox_reconcile.py`、`test_integration.py`、`test_profile.py`、`test_new_jobs_evidence.py`。详细索引见 `test_cli/AGENTS.md`。
 - `test_boss_messages/`：B2 沟通/发送与 B3 列表/筛选/聊天读取/定位测试拆分包（117 方法），含 `helpers.py` 共享合成夹具和 `__init__.py` 兼容导出；覆盖行分类不因预览词误判、视口边界裁切几何解析、角标/截图未读证据、筛选应用/恢复、`before` 复用、草稿保护与单次发送核验。索引见 `test_boss_messages/AGENTS.md`。
 - `test_hardening/`：纯合成离线加固层（23 方法）——页面解析/稳定性边界、LLM 结构化输出与 HR 重算合同、提示注入对抗约束；不读 `data/`/`.env`、不连设备/模型/网络。索引见 `test_hardening/AGENTS.md`。
@@ -46,7 +46,7 @@
 
 ## 验证方式与限制
 
-在仓库根运行 `python -m unittest discover -s tests -v` 一个入口即可覆盖全部测试（`tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部子目录已由各自的 `__init__.py` 纳入，本地与 CI 同一入口），无需另跑工作流或 CLI 专项。当前基线（本工作树，无本机回放语料）：1160 收集、1113 通过、47 个缺本机回放语料 skip、0 失败；带本机语料的环境沿用既有 skip 为 0 记录。独立模块可用 `python -m unittest tests.test_llm_resume_html -v`、`python -m unittest tests.test_workflows.test_contract_filter -v` 等定向入口；CI 另显式运行 `python -m unittest discover -s tests/test_hardening -v` 固化纯合成层。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
+在仓库根运行 `python -m unittest discover -s tests -v` 一个入口即可覆盖全部测试（`tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部子目录已由各自的 `__init__.py` 纳入，本地与 CI 同一入口），无需另跑工作流或 CLI 专项。当前基线（本工作树，无本机回放语料）：1161 收集、1114 通过、47 个缺本机回放语料 skip、0 失败；带本机语料的环境沿用既有 skip 为 0 记录。独立模块可用 `python -m unittest tests.test_llm_resume_html -v`、`python -m unittest tests.test_workflows.test_contract_filter -v` 等定向入口；CI 另显式运行 `python -m unittest discover -s tests/test_hardening -v` 固化纯合成层。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
 
 合成 ADB/XML/mock 和回放全绿不能替代手机实机验收。新职位/未读/清理整体实机验收仍未完成；真实删除和底部 30 天以外历史未证明。只读回放、缺失语料 skip 和业务实机范围须分别报告，不把历史失败/通过数当当前结论。
 

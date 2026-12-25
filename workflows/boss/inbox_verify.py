@@ -732,14 +732,40 @@ def _history_signature(messages: Iterable[Message]) -> tuple[tuple, ...]:
     return tuple(_stable_message_key(message) for message in messages)
 
 
+_NON_TEXT_CONTEXT_TYPES = frozenset({
+    MessageType.CARD, MessageType.IMAGE, MessageType.VOICE,
+})
+
+
+def _history_boundary_fragment(message: Message) -> bool:
+    """识别视口首/尾被裁切后只剩空壳的未解析非文本节点。
+
+    真机 XML 给出的是已裁切到可见区的 bounds，局部卡片可能表现为方向未知、
+    类型为卡片/图片/语音却无正文、无平台 ID 且无几何越界标记；仅视口首/尾
+    至多各一个此类空残片按边界裁切排除，内部或带平台 ID 的同形节点仍拒绝。
+    """
+
+    return (
+        not message.boundary_clipped
+        and not message.message_id
+        and not (message.content or "").strip()
+        and message.direction == MessageDirection.UNKNOWN
+        and message.type in _NON_TEXT_CONTEXT_TYPES
+    )
+
+
 def _history_complete_messages(
     view: ConversationView,
 ) -> tuple[list[Message] | None, str | None]:
-    """把历史扫描视口规整为完整消息序列；仅排除显式边界裁切条目。
+    """把历史扫描视口规整为完整消息序列；仅排除边界裁切条目与空残片。
 
-    视口首/尾的 ``boundary_clipped`` 节点属于滚动边界产生的局部可见条目，
-    不进入完整序列、留给相邻重叠视口补全；正文为空的 TEXT、未知方向、
-    未解析类型、视口内部裁切标记、平台 ID 重复或真正未知的消息均拒绝。
+    视口首/尾的 ``boundary_clipped`` 节点以及首/尾至多各一个方向未知、类型为
+    非文本、无正文/平台 ID 的空边界残片属于滚动边界产生的局部可见条目，不
+    进入完整序列、留给相邻重叠视口补全；内部裁切或空残片、空 TEXT 正文、
+    无法归类的未知方向/类型、视口内部裁切标记、平台 ID 重复或真正未知的
+    消息均拒绝。方向未知但类型明确为非文本（卡片/图片/语音）且正文非空的
+    消息视为合法上下文消息，参与稳定键、顺序与重叠核对，但不当作入站或
+    出站文本消息。
     """
 
     raw = list(view.messages)
@@ -751,20 +777,28 @@ def _history_complete_messages(
     if len(message_ids) != len(set(message_ids)):
         return None, "history_identity_ambiguous"
     last_index = len(raw) - 1
+    excluded: set[int] = set()
     for index, message in enumerate(raw):
-        if message.boundary_clipped and index not in {0, last_index}:
-            return None, "history_view_incomplete"
+        if message.boundary_clipped:
+            if index not in {0, last_index}:
+                return None, "history_view_incomplete"
+            excluded.add(index)
+    for index in sorted({0, last_index} - excluded):
+        if _history_boundary_fragment(raw[index]):
+            excluded.add(index)
     clipped_unknown = any(
         message.boundary_clipped and message.type == MessageType.UNKNOWN
         for message in raw
     )
-    complete = [message for message in raw if not message.boundary_clipped]
+    complete = [message for index, message in enumerate(raw) if index not in excluded]
     if not complete:
         return None, "history_view_incomplete"
     unresolved_type = False
     for message in complete:
         content = (message.content or "").strip()
-        if message.direction == MessageDirection.UNKNOWN:
+        if message.direction == MessageDirection.UNKNOWN and (
+            message.type not in _NON_TEXT_CONTEXT_TYPES or not content
+        ):
             return None, "history_view_incomplete"
         if message.type == MessageType.UNKNOWN:
             if (
@@ -903,8 +937,11 @@ def _verify_chat_history(
 
     tail_messages, problem = _history_complete_messages(view)
     tail_evidence = view.context_ref
-    if problem is None and view.messages[-1].boundary_clipped:
-        # 尾部视口最后一条被边界裁切时无法证明没有更新的消息，不能作为已证尾部。
+    if problem is None and (
+        view.messages[-1].boundary_clipped
+        or _history_boundary_fragment(view.messages[-1])
+    ):
+        # 尾部视口最后一条被边界裁切/只剩空壳时无法证明没有更新的消息，不能作为已证尾部。
         problem = "history_view_incomplete"
     if problem is not None:
         return _history_failure(
