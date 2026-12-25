@@ -14,7 +14,6 @@ from actions.boss.messages import (
     Message,
     MessageDirection,
     MessageType,
-    SendTextResult,
 )
 from config.settings import Settings
 from database.models import HRMessage
@@ -24,7 +23,6 @@ from workflows.records import RecordError
 from workflows import records
 from doctor.runtime import diagnose_runtime_fault
 
-from .checkpoint import CheckpointStore, target_payload
 from .unread_recovery import UnreadRecovery
 
 if TYPE_CHECKING:
@@ -44,16 +42,6 @@ class _UnreadWorkflowPause(Exception):
         self.reason = reason
         self.page = page
         super().__init__(reason)
-
-
-class _UnreadConversationLimit(Exception):
-    """End the scan immediately after returning to the list at its conversation cap."""
-
-    def __init__(self, page: PageKind) -> None:
-        """Keep the confirmed list page for final reporting and filter restoration."""
-
-        self.page = page
-        super().__init__("conversation_limit_reached")
 
 
 def _timeout(ctx: RunContext) -> float:
@@ -330,30 +318,6 @@ def _disclosure_status(capture: dict[str, Any], profile: Profile) -> str:
     return "unknown"
 
 
-def _same_context(fresh: ConversationView, capture: dict[str, Any]) -> bool:
-    """比较有序业务消息和说话方，忽略平台提示行以防显示变化误判会话变化。"""
-
-    saved = [(row.get("id"), row.get("direction"), row.get("type"), row.get("content"))
-             for row in capture.get("messages", [])
-             if row.get("direction") != MessageDirection.SYSTEM.value]
-    current = [(m.message_id, m.direction.value, m.type.value, m.content)
-               for m in fresh.messages if m.direction != MessageDirection.SYSTEM]
-    return bool(saved) and current == saved
-
-
-def _fresh_target(actions: BossActions, ref: ConversationRef, capture: dict[str, Any],
-                  message_key: str, ctx: RunContext) -> bool:
-    """发送前复核当前会话仍是模型作决定时的同一聊天上下文。
-
-    ref 仅保持调用方签名兼容，不参与比较：列表行的联系人/公司/职位/稳定 ID
-    不再作为未读回复的发送前置条件，同一会话由目标消息键相同且有序消息
-    上下文未变化来证明。
-    """
-
-    fresh = actions.read_conversation(timeout_s=_timeout(ctx))
-    return message_key == capture.get("target_message_key") and _same_context(fresh, capture)
-
-
 def _previous_decision(previous: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     """提取跨运行保存的策略与回复草稿，不重新询问模型。"""
 
@@ -470,187 +434,6 @@ def _outbound_record(ctx: RunContext, conversation_key: str, message_key: str,
     )
 
 
-def _process_capture(
-    ctx: RunContext,
-    actions: BossActions,
-    ref: ConversationRef,
-    capture: dict[str, Any],
-    profile: Profile,
-    settings: Settings,
-    *,
-    authorize_replies: bool,
-    keyboard_package: str,
-    transport: Callable[..., Any] | None,
-    prompt_dir: str | None,
-    decision_adapter: DecisionAdapter,
-    holding_adapter: HoldingAdapter,
-    counts: dict[str, int],
-    checkpoint: CheckpointStore | None = None,
-) -> str:
-    """处理最后一段未回复入站，先持久化决定与待办，再执行授权回复。"""
-
-    def mark(stage: str, **fields: Any) -> None:
-        """在模型、预留和发送等副作用边界写入最新断点。"""
-
-        if checkpoint is not None:
-            checkpoint.update(stage, target=target_payload(ref), **fields)
-
-    mark("decision_ready", observation_key=capture.get("observation_key"),
-         conversation_key=capture.get("conversation_key"),
-         capture_key=capture.get("capture_key"),
-         pending_decision_id=capture.get("decision_id"),
-         last_confirmed_action="capture_complete")
-    if capture.get("result") == "already_answered":
-        counts["no_reply"] += 1
-        return "done"
-    if capture.get("result") != "performed":
-        return "needs_review"
-    keys = capture.get("inbound_keys", [])
-    if not keys or not capture.get("conversation_key"):
-        return "needs_review"
-    view = _capture_view(capture, ref)
-    message_key = keys[-1]
-    for earlier_key in keys[:-1]:
-        earlier = records.hr_evidence(ctx.connection, earlier_key)
-        _, created = records.save_hr_followup(ctx, earlier_key, {
-            "message_key": earlier_key,
-            "original_question": earlier["content"],
-            "evidence": [{"message_key": earlier_key}],
-            "intent": "uncertain",
-            "sub_intents": [],
-            "reason_codes": ["other_review_required"],
-            "missing_fact_keys": [],
-            "suggested_reply": None,
-            "reason": "earlier_inbound_in_unanswered_segment",
-        })
-        counts["human_tasks_created"] += int(created)
-    evidence = records.hr_evidence(ctx.connection, message_key)
-    if records.hr_reply_state(ctx.connection, message_key) == "performed":
-        return "done"
-    previous = records.previous_hr_decision(ctx.connection, message_key)
-    if previous is None:
-        parameters, decision_text = _model_result(
-            view, profile, settings, message_key, _disclosure_status(capture, profile),
-            transport=transport, prompt_dir=prompt_dir, decision_adapter=decision_adapter,
-        )
-    else:
-        parameters, decision_text = _previous_decision(previous)
-
-    mode = parameters.get("response_mode")
-    reason_codes = parameters.get("human_reason_codes") or ["other_review_required"]
-    if not isinstance(reason_codes, list) or not all(isinstance(code, str) for code in reason_codes):
-        raise RecordError("hr_decision_record_invalid")
-    if mode not in {"draft", "none", "human_review", "intent_and_todo_only", "decision_pending"}:
-        raise RecordError("hr_response_mode_invalid")
-
-    reply_text: str | None = None
-    if mode == "draft":
-        reply_text = decision_text
-    elif mode in {"human_review", "intent_and_todo_only"} and authorize_replies:
-        holding = holding_adapter(
-            profile, message_key, reason_codes, settings, transport=transport, prompt_dir=prompt_dir,
-        )
-        if holding.valid:
-            reply_text = holding.text
-            parameters = {**parameters, "holding_fallback": bool(holding.used_fallback)}
-        else:
-            parameters = {**parameters, "holding_error_code": holding.error_code or "holding_unavailable"}
-
-    authorized = bool(authorize_replies and reply_text and mode != "decision_pending")
-    audit = _decision_record(
-        message_key=message_key,
-        authorized=authorized,
-        parameters=parameters,
-        reply_text=reply_text,
-    )
-    records.save_hr_decision(ctx, message_key, audit, reply_text)
-    counts["decisions"] += 1
-    mark("decision_saved", pending_decision_id=capture.get("decision_id"),
-         last_confirmed_action="decision_saved")
-
-    needs_task = parameters.get("todo_required") is True or mode in {
-        "human_review", "intent_and_todo_only", "decision_pending",
-    }
-    if needs_task:
-        task = _task_record(
-            message_key,
-            evidence["content"],
-            parameters,
-            decision_text if mode in {"human_review", "decision_pending"} else None,
-        )
-        _, created = records.save_hr_followup(ctx, message_key, task)
-        counts["human_tasks_created"] += int(created)
-
-    if mode in {"none", "decision_pending"}:
-        return "done"
-    if not authorize_replies:
-        return "authorization_missing" if mode in {
-            "draft", "human_review", "intent_and_todo_only",
-        } else "done"
-    if not reply_text:
-        return "not_performed" if needs_task else "done"
-    mark("freshness_check_started", last_confirmed_action="freshness_check_started")
-    if not _fresh_target(actions, ref, capture, message_key, ctx):
-        mark("freshness_changed", last_confirmed_action="freshness_changed",
-             side_effect_state="not_performed")
-        return "freshness_changed"
-
-    reply_decision = records.previous_hr_decision(ctx.connection, message_key)
-    if reply_decision is None:
-        raise RecordError("hr_decision_record_missing")
-    reply_decision_id, reserved = records.reserve_hr_reply(ctx, message_key, int(reply_decision["id"]))
-    if not reserved:
-        return "unknown"
-    mark("reply_reserved", last_confirmed_action="reply_reserved",
-         side_effect_state="reserved")
-    try:
-        replace_draft_sha256 = ()
-        conversation_key = capture.get("conversation_key") if isinstance(capture, dict) else None
-        if isinstance(conversation_key, str) and ctx.connection is not None:
-            try:
-                replace_draft_sha256 = records.known_auto_draft_hashes(
-                    ctx.connection, conversation_key,
-                )
-            except records.RecordError:
-                replace_draft_sha256 = ()
-        send_result: SendTextResult = actions.send_text(
-            ref,
-            reply_text,
-            keyboard_package=keyboard_package,
-            timeout_s=_timeout(ctx),
-            # 未读回复不按列表身份拦截：同一会话已由 _fresh_target 的
-            # 发送前上下文一致（目标消息键 + 有序消息序列）证明。
-            verify_identity=False,
-            replace_verified_draft_sha256=replace_draft_sha256,
-        )
-    except BossActionError as error:
-        action_result = "unknown" if error.effect_may_have_occurred else "not_performed"
-        records.record_hr_reply_result(ctx, reply_decision_id, action_result)
-        counts["input_method_restore_failed"] += 1
-        mark("reply_result", last_confirmed_action="reply_action",
-             side_effect_state=action_result)
-        return "unknown" if action_result == "unknown" else "not_performed"
-    if send_result.status == "performed" and send_result.new_outbound_messages == 1:
-        outbound = _outbound_record(ctx, capture["conversation_key"], message_key, reply_text)
-        records.record_hr_reply_result(ctx, reply_decision_id, "sent", outbound_message=outbound)
-        counts["replies_sent"] += 1
-        counts["holding_sent"] += int(mode in {"human_review", "intent_and_todo_only"})
-        counts["input_method_restored"] += int(send_result.input_method_restore == "restored")
-        counts["input_method_restore_failed"] += int(send_result.input_method_restore != "restored")
-        mark("reply_result", last_confirmed_action="reply_sent",
-             side_effect_state="sent")
-        return "done"
-    result_name = "not_performed" if send_result.status in {"not_performed", "failed"} else "unknown"
-    records.record_hr_reply_result(ctx, reply_decision_id, result_name)
-    counts["input_method_restored"] += int(send_result.input_method_restore == "restored")
-    counts["input_method_restore_failed"] += int(
-        send_result.input_method_restore not in {"restored", "not_needed"}
-    )
-    mark("reply_result", last_confirmed_action="reply_action",
-         side_effect_state=result_name)
-    return "not_performed" if result_name == "not_performed" else "unknown"
-
-
 def _pending_target(pending: dict[str, Any]) -> ConversationRef | None:
     """从 pending 发现中读取唯一目标身份，缺失或畸形时不猜测。"""
 
@@ -707,12 +490,6 @@ def _open_messages_with_recovery(
     if page.kind == PageKind.DIALOG:
         return recover(page, "dialog_on_messages_entry")
     return page
-
-
-def _page_is_list(page: Any) -> bool:
-    """判断当前返回值是否已是会话列表页，避免对聊天页读取筛选字段。"""
-
-    return hasattr(page, "items") and hasattr(page, "filter_active")
 
 
 def run_unread_message_batch(

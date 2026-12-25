@@ -79,17 +79,9 @@ class _Counts:
 def _summary_key(summary: JobSummary) -> str:
     """为当前运行识别卡片，不把临时卡片坐标当作职位身份。"""
 
-    ref = summary.ref
-    if ref.stable_id:
-        return f"id:{ref.stable_id}"
-    fields = (
-        ref.title, ref.company, ref.recruiter, summary.salary, summary.location,
-    )
-    encoded = json.dumps(
-        [" ".join(value.casefold().split()) if value and value.strip() else None for value in fields],
-        ensure_ascii=False,
-    )
-    return "identity:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    if summary.ref.stable_id:
+        return f"id:{summary.ref.stable_id}"
+    return "identity:" + records._identity_key(records._identity_payload(summary))
 
 
 def _remaining_timeout(ctx: RunContext) -> float:

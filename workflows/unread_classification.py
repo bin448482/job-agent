@@ -198,8 +198,6 @@ def classify_unread_reason(
         return CATEGORY_RETRYABLE
     if code in REVIEW_REASONS:
         return CATEGORY_REVIEW
-    if code in CONFIG_PREFLIGHT_REASONS:
-        return CATEGORY_USER_CONFIRM
     if code in USER_CONFIRM_REASONS:
         return CATEGORY_USER_CONFIRM
     if status == "failed":

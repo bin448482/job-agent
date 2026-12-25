@@ -64,11 +64,10 @@ def _route_after_scan(state: UnreadGraphState) -> str:
         return "apply_filter"
     if isinstance(state.get("candidate"), dict):
         return "open_capture"
-    if state.get("coverage_unproven"):
-        return "restore_filter"
-    if state.get("stage") in {"list_exhausted", "conversation_limit"}:
-        return "restore_filter"
-    if state.get("stage") == "list_coverage_unproven":
+    if (
+        state.get("coverage_unproven")
+        or state.get("stage") in {"list_exhausted", "conversation_limit", "list_coverage_unproven"}
+    ):
         return "restore_filter"
     return "scroll_list"
 

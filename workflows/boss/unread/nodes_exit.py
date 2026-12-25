@@ -134,8 +134,6 @@ class _UnreadExitNodes(_UnreadNodeBase):
                     owner, decision_id, "performed",
                     evidence_message_key=state.get("target_message_key"), capture=capture,
                 )
-            elif result in {"already_answered", "needs_review"}:
-                records.finish_unread_discovery(owner, decision_id, result, capture=capture)
             else:
                 records.finish_unread_discovery(owner, decision_id, result, capture=capture)
             if result == "needs_review" and owner.connection is not None:
