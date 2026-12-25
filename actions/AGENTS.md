@@ -27,7 +27,7 @@
 
 ## 已知限制
 
-猎聘尚未实现；只有真实开始实现猎聘时才创建 `liepin/` 和对应指南，不预建空占位。既有通用 `workflows/handlers.py` 仍通过自身 `ActionFactory` 注入动作；BOSS 新职位批次单独直接依赖 `actions.boss.BossActions`，不替换旧管线。工作流状态见 `workflows/AGENTS.md` 和新职位批次实施计划。
+猎聘尚未实现；只有真实开始实现猎聘时才创建 `liepin/` 和对应指南，不预建空占位。BOSS 新职位和未读工作流直接依赖 `actions.boss.BossActions`；旧通用 `workflows/handlers.py`/`ActionFactory` 管线已移除。工作流状态见 `workflows/AGENTS.md` 和新职位批次实施计划。
 
 ## 验证方式
 

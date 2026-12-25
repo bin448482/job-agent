@@ -90,11 +90,11 @@ unknown 外部动作（文本发送、顶部入口、拒绝删除）通过 `reco
 
 2026-12-10 T7：`records`（`holds.py`）新增 `acquire_device_hold(serial)`，以去除首尾空白的设备 serial SHA-256 为同机 OS 锁键，不依赖业务库、decision 或工作树；忙时返回 None，进程退出自动释放。CLI 六种设备入口共用该锁，不承诺跨主机。`record_hr_followup_verification(ctx, decision_id, *, verification)` 通过 BEGIN IMMEDIATE 只更新 pending 待办的 verification/updated_at，保留其它 payload 与 action 字段，终态返回 False；仅接受已知状态/原因码、有效时间、相对证据引用及可选筛选恢复状态 `filter_restore`（`restored`/`failed`/`not_needed`/`not_restored_original_mode_unknown`）。成功 verified 也保存以清除旧 missing 等展示依据。会话键统一引用 database.queries.boss_conversation_key；预留复用 has_unresolved_inbox_send，禁止同会话未决人工/自动回复和会话级图动作下的新人工发送。仅离线已实施，未实机。
 
-本目录实现求职工作流的业务编排、持久化边界和 BOSS 专属支持能力。当前对外可见的工作流由 CLI 分为 `new-jobs`、`unread-messages`、`unread-reply`（单会话回复）、`chat-shortcut` 和 `cleanup`（只读 dry-run 与正式删除两种模式）；根目录保留通用决定管线与共享运行时，`boss/` 承载 BOSS 专属工作流、页面语义和恢复逻辑。
+本目录实现求职工作流的业务编排、持久化边界和 BOSS 专属支持能力。当前对外可见的工作流由 CLI 分为 `new-jobs`、`unread-messages`、`unread-reply`（单会话回复）、`chat-shortcut` 和 `cleanup`（只读 dry-run 与正式删除两种模式）；根目录保留共享运行时与 `WorkflowDecision` 决定值对象，`boss/` 承载 BOSS 专属工作流、页面语义和恢复逻辑。
 
 ## 目录职责
 
-- 根目录：通用工作流合同、共享运行上下文、SQLite 七表记录、兼容入口及 BOSS 子包导出。
+- 根目录：共享运行上下文、`WorkflowDecision` 决定值对象、SQLite 七表记录、兼容入口及 BOSS 子包导出。
 - `boss/`：BOSS 新职位批次、未读 HR 持久化图、聊天顶部单次动作、HR 语义判断、采集、视觉审核、异常恢复、检查点、消息清理只读扫描与正式删除批次。
 - 本目录不实现设备原语或页面动作；设备与 BOSS 页面能力由 `actions/device/`、`actions/boss/` 提供。
 - 工作流使用现有 SQLite 七表；除 LangGraph 检查点文件外，不新增业务表或调度引擎。根目录 `auto_scheduler.py` 只提供只读策略建议，不执行任务、不构成运行时调度引擎。
@@ -122,7 +122,7 @@ unknown 外部动作（文本发送、顶部入口、拒绝删除）通过 `reco
 | 未读结果分类 | `unread_classification.py` | 纯函数把未读状态/原因码分为 A/B/C/unknown/device（A 可重试；B/C 不重试需审核；unknown 隔离不重放；device 非静默停机；配置/前置失败为 C、未列原因默认 C）；不读设备/数据库/正文。 |
 | 自动调度循环 | `auto_supervisor.py` | 离线循环骨架：注入状态提供器和执行器，unknown 隔离并切只读且 needs_user；设备断开停止。未读 `completed` 释放 `unread_pending`；A 保持最高优先级并有界重试（device_busy 退避），耗尽 `unread_incomplete` + needs_user（retry_exhausted）；B/C 不重试、`review_required` 非静默停机；`idle/review_pending` → `review_required`；均不把 cleanup/new_jobs 提到未读之前。新职位暂停、清理安全停手不隔离且新职位本轮不再重复派发；步骤记录 `result_reason`。 |
 | 持久未读审核项 | `unread_review.py` | 复用 `workflow_decisions` 的 `unread_review` 记录幂等保存/关闭待人工审核项（无新表/列），哈希 subject_key、只存脱敏代码；供 Inbox 投影、`inbox dismiss review:<id>` 与 `auto run` 运行级停机交接；`record_run_review` 最佳努力写库，操作与决定时间均显式使用本地 +08:00 ISO（不依赖旧库默认值），未捕获内容或路径。 |
-| 共享运行与持久化 | `context.py`、`records/`（兼容包）、`decision.py`、`handlers.py`、`llm.py` | 运行上下文、七表事务与兼容导出（子模块按职责拆分，见 `records/AGENTS.md`）、通用决定合同、兼容入口和模型适配边界；供多个工作流复用。 |
+| 共享运行与持久化 | `context.py`、`records/`（兼容包）、`decision.py`、`llm.py` | 运行上下文、七表事务与兼容导出（子模块按职责拆分，见 `records/AGENTS.md`）、`WorkflowDecision` 决定值对象和模型适配边界；供多个工作流复用。 |
 | 包导出与文档 | `__init__.py`、`AGENTS.md`、`CLAUDE.md` | 惰性导出、目录索引和运行时规则转引，不承载业务顺序。 |
 
 `workflows/boss/` 中辅助文件的存在不等于新增对外工作流；只有 CLI 合同和实机验收都定义后，才能登记为新的工作流入口。消息清理登记只读 dry-run 与正式删除两种模式；删除批次继续复用 `workflows/records/` 的派发预留/审计与 `actions/boss/cleanup.py` 的删除动作，不得在本目录复制设备原语或另建第二套持久化层。
@@ -223,11 +223,10 @@ record_message_cleanup_result(ctx, decision_id, result, *, subject_key, evidence
 
 ## 根目录文件索引
 
-- `__init__.py`：按请求惰性导出通用与 BOSS 工作流主要类型和入口，避免导入一个工作流时加载无关依赖。
+- `__init__.py`：按请求惰性导出决定值对象与 BOSS 工作流主要类型和入口，避免导入一个工作流时加载无关依赖。
 - `context.py`：保存一次批次运行共享的 SQLite 连接、唯一 operation ID、单调时钟和总时间预算。
 - `records/`：共享持久化层的兼容包（`__init__.py` 重新导出全部原符号，旧单体文件已删除）；子模块按职责拆分为 `common.py`、`operations.py`、`holds.py`、`cleanup.py`、`capture.py`、`followups.py`、`hr_replies.py`、`checkpoint.py`、`discovery.py`、`unread_reconcile.py`、`jobs.py`，详见 `records/AGENTS.md`。使用现有 SQLite 七表读写职位、别名、发现、会话、消息、决定、operation、`graph_action`、`hr_reply`、`hr_followup`、采集快照、视觉审核、未读检查点和消息清理派发预留；负责事务、幂等、预留/核销和审计边界，是各工作流的共享持久化层。HR 待办由 `resolve_hr_followup` 记录 `answered/dismissed`、`mark_followup_superseded` 记录 `superseded`，数据库 `action_result` 为状态真源且 `decision_value.state` 同步镜像，每次变化追加 transition 保留原始证据。`reserve_hr_followup_reply` 通过 `BEGIN IMMEDIATE` 为会话级手动回复建立独立 `hr_followup_reply` reserved 记录：`message_key` 只作会话内入站证据锚点，不要求是最新入站，`followup_id` 可选（无 pending 待办绑定），已成功回复后可再次预留，仅同 operation 预留幂等复用、其它未决/unknown 阻塞；可选 `confirmed_replace_draft_sha256` 只在 payload 保存用户确认清空当前观察草稿的哈希级审计（不存正文，也不使 `known_auto_draft_hashes` 自动授权未来替换）；`record_hr_followup_reply_result` 将已核验 `VerifiedOutbound` 与发送结果同事务保存，成功时逐条关闭截至最新入站的 pending 待办（该入站 answered、更早片段 superseded），unknown 保持 pending 待办且发送决定不重放；unknown 预留仅允许凭同一核验出站证据收敛为 sent（补存出站并关闭待办），不允许降级；`confirm_hr_followup_reply_not_sent` 仅允许用户显式确认未发出且只读核对 verified 无未记录出站时，把 unknown 记录跨 operation 收敛为 `not_performed`/`resolution=confirmed_not_sent` 并保留证据与 transition，同时保存确认时只读观察到的输入框残留草稿哈希（`residual_draft_sha256`，不存正文）及原 `reply_sha256`；不自动降级、不覆盖 performed/reserved/pending 等非 unknown 状态。`known_auto_draft_hashes` 仅对已确认未发出且其后无 performed 的 inbox 回复记录列出草稿哈希，供重试安全续发/替换，其它草稿仍拒绝。不得增加业务表/列或把回复正文放进错误消息。每个符号仅在唯一子模块定义。
-- `decision.py`：通用工作流决定/结果类型、同步/异步执行管线及 `WorkflowDatabase` Protocol。
-- `handlers.py`：通用决定管线的未读 HR/新职位同步与异步入口；当前 BOSS 正式 CLI 不经过该兼容层。
+- `decision.py`：`WorkflowDecision` 决定值对象及字段校验，供未读图节点生成审计决定并交给 `records.save_hr_decision`。
 - `llm.py`：固定招呼文案入口，按画像 `new_job_greeting` 覆盖或通用默认句返回，不发起真实模型请求；默认句为“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”；HR 语义判断位于 `boss/hr_decision.py`。
 - `boss/`：BOSS 专属工作流及其支持模块，文件职责和更细合同见 `boss/AGENTS.md`。
 - `AGENTS.md`：本目录用途、文件与入口索引、共享边界和同步维护要求。
@@ -275,9 +274,9 @@ CLI
 - `actions/boss/` 负责页面可执行动作，`workflows/` 负责业务顺序、授权、去重、持久化和停止条件。
 - `llm/` 提供 Pydantic 合同、提示词、客户端和共享预检；合同变化时同步检查 `llm/AGENTS.md`。
 
-## 通用兼容管线约束
+## 决定记录与写入顺序
 
-既有通用管线继续通过 `WorkflowDatabase` Protocol 与动作工厂运行；BOSS 新职位和未读工作流直接接收 `BossActions` 与 SQLite 连接，不改写旧合同。旧通用管线的审计写入失败会进入 `WorkflowResult.errors` 且已授权动作仍继续；新职位批次必须先保存事实/意图，写入失败即停止后续外部动作。调用方必须检查整体 `status`，不能只看单次动作成功。
+`workflows/decision.py` 仅保留 `WorkflowDecision` 值对象（动作、授权、参数、决定 ID 与原因校验），供未读图节点生成审计决定并交给 `records.save_hr_decision`；旧通用外部决定管线和 `handlers.py` 兼容入口已移除，不再提供 `run_workflow`/`WorkflowDatabase`/`ActionFactory`。BOSS 新职位和未读工作流直接接收 `BossActions` 与 SQLite 连接。新职位批次必须先保存事实/意图，写入失败即停止后续外部动作；调用方必须检查整体 `status`，不能只看单次动作成功。
 
 职位身份关联不得被薪资、地点或展示变化破坏：`job_listing_aliases` 以列表职位名、公司和已知招聘者复用规范职位。会话统一按公司+联系人复用；缺公司时依次按联系人+职位、联系人+列表预览 SHA-256 哈希复用，有公司时职位不参与身份。多匹配记录 unknown 并保留现场。
 
