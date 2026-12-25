@@ -6,7 +6,7 @@
     "subtitle": "CLI 编排、BOSS 动作、设备原语与本地状态",
     "locale": "zh-CN",
     "quality_profile": "showcase",
-    "output": "architecture.png"
+    "output": "architecture.webp"
   },
   "layout": {
     "mode": "grid",
