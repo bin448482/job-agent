@@ -6,16 +6,16 @@
 
 - `__init__.py`：开启根发现对本包的递归发现。
 - `workflow_test_helpers.py`：拆分后多个测试文件共享的常量、合成夹具与回复节点执行器（非测试模块）。
-- `test_workflow_core.py`（2）：`CheckpointPruneTests` 检查点终态回收/开放保留与幂等；旧通用工作流入口测试已随旧管线移除。
+- `test_workflow_core.py`（2）：`CheckpointPruneTests` 检查点终态回收/开放保留与幂等；旧通用工作流入口测试已随旧管线移除。临时业务库使用共享 `initialized_db` 快速当前 schema 初始化。
 - `test_new_jobs.py`（7）：新职位关闭页结构/视觉审核跳过、动作前预算余量保护、简历点击后视觉确认与不确认边界。
 - `test_conversation_identity.py`（18）：会话键派生与复用、无公司职位层身份、最新视口双方消息写入合同、身份披露措辞（含默认披露/项目链接/长度/单次追加）与职位列表别名身份。
 - `test_semantic_decision.py`（26）：画像简历字段、薪资底线婉拒/薪资边界、事实 grounding 与固定确认句豁免。
 - `test_top_actions.py`（39）：顶部入口交互（简历/微信/电话）与真实确认框、`skip_top_actions`、已全部完成短路、动作锁与 hold 释放。
-- `test_unread_capture_reply.py`（28）：目标模式采集入口/续接/恢复、未读采集 needs_review 与审核 hold 的持久 `unread_review` 接线、回复节点执行/授权/单次发送。
+- `test_unread_capture_reply.py`（28）：目标模式采集入口/续接/恢复、未读采集 needs_review 与审核 hold 的持久 `unread_review` 接线、回复节点执行/授权/单次发送。文件临时业务库使用共享 `initialized_db` 快速当前 schema 初始化。
 - `test_unread_filter.py`（6）：未读筛选下红点/角标 unknown HR 行候选、已读/裁切/旧列表标记报 `partial/list_coverage_unproven`、首屏外滚动覆盖与恢复“全部”后残留未读行覆盖未证明/幂等。
 - `test_unread_recovery.py`（27）：异常恢复计划、拒绝删除（身份/筛选/审计/unknown 不重放）、断点放弃、设备恢复白名单与暂停终态审计。
 - `test_visual_review.py`（47）：视觉审核 fallback/always 模式、并行扇出/汇合、顶部联合审核与配置校验、启动瞬态 unknown 由动作层重读后未读入口成功进入消息页不暂停。
-- `test_inbox_reply_flow.py`（43）：`run_inbox_reply` 会话级回复发送边界——输入/freshness、确认未发出收敛与残留草稿哈希、确认已发送收敛（从最新尾部向上多屏历史扫描与重叠去重/唯一哈希匹配出站/原子写库/待办收尾/重复幂等/扫描上限，视口边界裁切局部条目及真机式无标记空卡片边界残片由相邻完整重叠视口补全，合法未知方向非文本卡片上下文参与稳定键与重叠去重且不当作入站/未记录文本出站；内部裁切/空卡片残片/空 TEXT/方向未知+类型 UNKNOWN/空未知正文/重复 ID/重叠同键冲突/尾条裁切或空残片仍拒绝，以及目标缺失重复或身份歧义/滚动无进展/视口断档/裁切不完整/预算耗尽/尾部未证/回复后新入站/零匹配/多匹配/哈希不符/额外未记录出站/身份异常/非 unknown 或决定不属该 item 拒绝零写库）、`--confirmed-replace-draft` 显式替换、外部人工出站保护、激活筛选清除/条件恢复、unknown 不重放。
+- `test_inbox_reply_flow.py`（43）：`run_inbox_reply` 会话级回复发送边界——输入/freshness、确认未发出收敛与残留草稿哈希、确认已发送收敛（从最新尾部向上多屏历史扫描与重叠去重/唯一哈希匹配出站/原子写库/待办收尾/重复幂等/扫描上限，视口边界裁切局部条目及真机式无标记空卡片边界残片由相邻完整重叠视口补全，合法未知方向非文本卡片上下文参与稳定键与重叠去重且不当作入站/未记录文本出站；内部裁切/空卡片残片/空 TEXT/方向未知+类型 UNKNOWN/空未知正文/重复 ID/重叠同键冲突/尾条裁切或空残片仍拒绝，以及目标缺失重复或身份歧义/滚动无进展/视口断档/裁切不完整/预算耗尽/尾部未证/回复后新入站/零匹配/多匹配/哈希不符/额外未记录出站/身份异常/非 unknown 或决定不属该 item 拒绝零写库）、`--confirmed-replace-draft` 显式替换、外部人工出站保护、激活筛选清除/条件恢复、unknown 不重放。测试类继承共享 `ClockTestCase` 消除真实 sleep 等待，文件临时库使用 `initialized_db` 快速当前 schema 初始化。
 - `test_inbox_verify_and_records.py`（37）：`InboxVerifyTailProofTests`、`InboxVerifyFilterRestoreTests`、`InboxReplyRecordTests`、`KnownAutoDraftTests`、`UnknownSendReconcileRecordTests`、`UnknownActionReconcileAndOperationFinalizeTests`、`UnreadReviewRecordTests`——尾部证明、筛选恢复、回复记录/收敛幂等、未知动作与 operation 终态、持久审核项与本地 ISO 时间戳。
 - `test_capture_history.py`（12）：有限历史向上补读、滚动预算/次数/回顶确认与已存帧复用。
 - `test_contract_filter.py`（7）：未读/已读筛选现状合同——筛选解析、内容矛盾、路由、动作与应用/恢复边界。

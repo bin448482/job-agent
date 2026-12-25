@@ -7,7 +7,8 @@ from datetime import datetime
 from unittest.mock import patch
 from pathlib import Path
 from database.models import OperationRecord
-from database.queries import insert_model, open_db, transaction
+from database.queries import insert_model, transaction
+from tests.support.database import initialized_db
 from workflows.boss import graph_runtime
 
 
@@ -19,7 +20,7 @@ class CheckpointPruneTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             business = Path(tmp) / "business.sqlite3"
-            connection = open_db(business)
+            connection = initialized_db(business)
             with transaction(connection):
                 insert_model(connection, OperationRecord(
                     operation_id="op-closed", platform="boss", workflow_id="unread_hr",
@@ -100,7 +101,7 @@ class CheckpointPruneTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             business = Path(tmp) / "business.sqlite3"
-            connection = open_db(business)
+            connection = initialized_db(business)
             with transaction(connection):
                 for operation_id, ended_at in (
                     ("before", "2026-12-11T10:59:59+08:00"),
