@@ -9349,6 +9349,42 @@ class UnreadFilterCoverageTests(unittest.TestCase):
         self.assertNotIn("_status", runtime2.counts)
         self.assertEqual(runtime2.counts["filter_restored"], 1)
 
+    def test_mixed_unread_filter_list_scans_badge_hr_and_skips_system_card(self) -> None:
+        """未读筛选下系统卡片跳过、红点 HR 行成为候选并进入打开流程，未处理时恢复不报完成。"""
+
+        from actions.boss import messages
+        from tests.test_boss_messages import _unread_filter_mixed_list_xml
+
+        listing = messages.parse_conversation_list(
+            PageState(PageKind.MESSAGES), _unread_filter_mixed_list_xml(),
+            filter_source="unread",
+        )
+        runtime = _visual_runtime()
+        node = unread_graph._UnreadGraphNodes(runtime)
+        with patch.object(unread_nodes_entry, "_read_message_list", return_value=listing), \
+                patch.object(node, "_already_answered", return_value=False):
+            scanned = node.scan_list({})
+
+        self.assertEqual(scanned["stage"], "list_scanned")
+        self.assertEqual(scanned["candidate"]["ref"]["contact"], "合成联系人")
+        self.assertEqual(scanned["candidate"]["ref"]["company"], "合成环球服务中心")
+        self.assertEqual(runtime.counts["system_skipped"], 1)
+        self.assertEqual(runtime.counts["unknown_skipped"], 0)
+        self.assertEqual(unread_graph._route_after_scan(scanned), "open_capture")
+
+        restored = replace(listing, filter_active=False, filter_mode="all")
+        actions = SimpleNamespace(restore_conversation_filter=MagicMock(return_value=restored))
+        runtime2 = _visual_runtime(actions=actions)
+        node2 = unread_graph._UnreadGraphNodes(runtime2)
+        with patch.object(node2, "_already_answered", return_value=False):
+            result = node2.restore_filter({
+                "filter_touched": True, "original_filter_active": False, "handled": [],
+            })
+        self.assertEqual(result["stage"], "filter_restored")
+        self.assertTrue(result.get("coverage_unproven"))
+        self.assertEqual(runtime2.counts["_status"], "partial")
+        self.assertEqual(runtime2.counts["_reason_text"], "list_coverage_unproven")
+
 
 if __name__ == "__main__":
     unittest.main()

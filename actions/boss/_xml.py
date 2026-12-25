@@ -20,6 +20,11 @@ class _Node:
 # 真机 2026-12-05 观察到消息列表顶部为“全部/新招呼/仅沟通/有交换”，
 # 且节点不暴露 selected/checked，选中状态只能靠列表内容变化间接判断。
 _SYSTEM_MARKERS = ("发布了新职位", "新职位", "系统通知", "系统消息", "system", "new job")
+# 会话列表行中承载聊天预览/正文的资源字段；系统标记只据结构化标题/行类型，
+# 不据这些字段，避免 HR 预览里的普通词（如 System design）误判为系统通知。
+_SYSTEM_PREVIEW_FIELDS = frozenset({
+    "tv_msg", "tv_content_text", "tv_content", "tv_message", "tv_last_msg", "message_text",
+})
 
 
 def _parse_bounds(value: str | None) -> tuple[int, int, int, int] | None:
@@ -126,6 +131,44 @@ def _resource_suffix(node: ET.Element) -> str:
     return node.attrib.get("resource-id", "").rsplit("/", 1)[-1].casefold()
 
 
+def _system_marker_labels(element: ET.Element) -> tuple[str, ...]:
+    """收集非聊天预览、非容器汇总的可见标题标签，供系统卡片标记判定。"""
+
+    labels: list[str] = []
+    for node in element.iter():
+        if node.attrib.get("visible-to-user", "true").casefold() == "false":
+            continue
+        # 有子节点的容器可能通过 content-desc 汇总整行文本，不能当作标题证据。
+        if len(node):
+            continue
+        if _resource_suffix(node) in _SYSTEM_PREVIEW_FIELDS:
+            continue
+        labels.extend(
+            value
+            for name in ("text", "content-desc", "content_description")
+            if (value := node.attrib.get(name, "").strip())
+        )
+    return tuple(labels)
+
+
+def _has_system_marker(labels: tuple[str, ...]) -> bool:
+    """判断暴露标题标签是否含系统标记；英文标记按词边界匹配，中文按子串。"""
+
+    for label in labels:
+        folded = label.casefold()
+        for marker in _SYSTEM_MARKERS:
+            marker_folded = marker.casefold()
+            if marker_folded.isascii():
+                pattern = r"(?<![a-z0-9])" + r"\s+".join(
+                    re.escape(part) for part in marker_folded.split()
+                ) + r"(?![a-z0-9])"
+                if re.search(pattern, folded):
+                    return True
+            elif marker_folded in folded:
+                return True
+    return False
+
+
 def _row_candidates(root: ET.Element, parents: dict[ET.Element, ET.Element]) -> tuple[ET.Element, ...]:
     """只从唯一 RecyclerView 内提取真实行，并压平重复的父子容器。"""
 
@@ -146,15 +189,12 @@ def _row_candidates(root: ET.Element, parents: dict[ET.Element, ET.Element]) -> 
             if child.attrib.get("visible-to-user", "true").casefold() == "false":
                 continue
             names = [node for node in child.iter() if _resource_suffix(node) == "tv_name"]
-            system_row = any(
-                marker.casefold() in " ".join(_all_labels(child)).casefold()
-                for marker in _SYSTEM_MARKERS
-            )
+            system_row = _has_system_marker(_system_marker_labels(child))
             row_resource = any(
                 token in _resource_suffix(child)
                 for token in ("conversation_row", "message_item", "chat_item", "msg_item", "row", "item")
             )
-            if (len(names) == 1 or system_row) and (
+            if (len(names) == 1 or (not names and system_row)) and (
                 row_resource or child.attrib.get("clickable", "").casefold() == "true"
             ):
                 candidates.append(child)

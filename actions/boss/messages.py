@@ -17,8 +17,9 @@ from actions.device.interface import DeviceError, DeviceKey
 
 from . import navigation
 from ._xml import (
-    _SYSTEM_MARKERS, _all_labels, _field_by_marker, _parse_bounds,
-    _resource_suffix, _row_bounds, _row_candidates, _tree,
+    _all_labels, _field_by_marker, _has_system_marker, _parse_bounds,
+    _resource_suffix, _row_bounds, _row_candidates, _system_marker_labels,
+    _tree,
 )
 from .types import (
     BossActionError, ConversationLocation, ListPage, MessageLocation, PageKind, PageState,
@@ -591,8 +592,9 @@ def _summary_from_row(
         if employer and position:
             company, job = employer, position
     row_kind = " ".join(
-        row.attrib.get(name, "") for name in ("kind", "category", "conversation-type")
-    ).casefold()
+        value for name in ("kind", "category", "conversation-type")
+        if (value := row.attrib.get(name, "").strip().casefold())
+    )
     if explicit_contact is None and (company or job or row_kind in {"hr", "recruiter"}):
         explicit_contact = _field_by_marker(row, ("tv_name",))
     contact = explicit_contact or _field_by_marker(row, ("tv_name",)) or (
@@ -601,17 +603,15 @@ def _summary_from_row(
     timestamp_text = _list_time(row)
     preview = _field_by_marker(row, ("tv_msg",))
     message_id = sha256(preview.encode("utf-8")).hexdigest() if preview else None
-    marker_text = " ".join(labels).casefold()
+    # 系统标记只看非预览标题字段；明确 HR 结构字段优先于可见标记，只有显式
+    # system/notification 行类型始终优先判为 SYSTEM。
+    visible_system_marker = _has_system_marker(_system_marker_labels(row))
+    hr_structure = bool(explicit_contact or company or job or row_kind in {"hr", "recruiter"})
     kind_evidence: list[str] = []
     if row_kind in {"system", "notification"}:
         kind_evidence.append("explicit_system_type")
-    if any(
-        marker.casefold() in marker_text for marker in _SYSTEM_MARKERS
-    ):
-        kind_evidence.append("visible_system_marker")
-    if kind_evidence:
         kind = ConversationKind.SYSTEM
-    elif explicit_contact or company or job or row_kind in {"hr", "recruiter"}:
+    elif hr_structure:
         kind = ConversationKind.HR
         if explicit_contact:
             kind_evidence.append("explicit_contact_field")
@@ -621,6 +621,9 @@ def _summary_from_row(
             kind_evidence.append("explicit_job_field")
         if row_kind in {"hr", "recruiter"}:
             kind_evidence.append("explicit_hr_type")
+    elif visible_system_marker:
+        kind_evidence.append("visible_system_marker")
+        kind = ConversationKind.SYSTEM
     else:
         kind = ConversationKind.UNKNOWN
         kind_evidence.append("no_explicit_hr_or_system_evidence")
