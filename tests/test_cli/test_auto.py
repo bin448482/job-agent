@@ -733,6 +733,43 @@ class AutoRunContractTests(unittest.TestCase):
                 )
                 self.assertEqual(result.category, expected)
 
+    def test_unread_persistent_unsupported_page_keeps_category_c_review(self) -> None:
+        """启动瞬态修复后，持续到预算耗尽的 unsupported_page 仍归 C 停待审核。"""
+
+        result = _classify_result(
+            "unread_messages", 1,
+            {"status": "paused", "reason": "unsupported_page", "counts": {}},
+        )
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.reason, "unsupported_page")
+        self.assertEqual(result.category, "C")
+        self.assertFalse(result.effect_may_have_occurred)
+
+        memory = SupervisorMemory(unread_pending=1)
+        executor = _FakeExecutor([
+            ExecutionResult("unread_messages", "partial", "unsupported_page",
+                            category="C"),
+        ])
+        state = SchedulerState(
+            device_available=True, unread_pending=1,
+            new_jobs_quota_remaining=10, cleanup_due=True,
+        )
+        summary = run_supervisor(
+            state_provider=lambda mem: state,
+            executor=executor,
+            memory=memory,
+            max_actions=5,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        )
+        self.assertEqual([request.action for request in executor.requests],
+                         ["unread_messages"])
+        self.assertEqual(summary.stopped_reason, "review_required")
+        self.assertTrue(summary.review_required)
+        self.assertEqual(summary.needs_user["category"], "C")
+        self.assertEqual(summary.needs_user["reason"], "unsupported_page")
+        self.assertEqual(memory.unread_retries, 0)
+
     def test_unread_unknown_count_halts(self) -> None:
         """未读 counts 中任一 *_unknown 大于 0 视为可能副作用。"""
 

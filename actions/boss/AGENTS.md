@@ -1,5 +1,7 @@
 # actions/boss/ 目录指南
 
+2026-12-25 启动瞬态 unknown 页有界重读（离线实施，未实机）：实机 `auto run` 启动后 BOSS 已在前台职位页但首帧识页为 `unknown`，`open_messages` 复用该 unknown 快照并在约 0.2 秒内抛 `unsupported_page`，导致未读流程进入 C 类待审核停机。现 `enter_app`/`open_messages` 对 BOSS 包内 `UNKNOWN` 在动作共享剩余预算内以小间隔重读最新前台与 XML（不复用旧 unknown 快照），识别为 `home`/`jobs`/`messages`/`chat`/`job_detail` 后按既有导航合同继续；登录页、真实弹窗、持续到预算耗尽仍 unknown、持续非 BOSS 前台仍按既有 `unsupported_page`/`launch_not_confirmed`/超时及 `effect_may_have_occurred` 合同失败，不点击、不扩权。`open_messages(before=...)` 仅复用已识别类别、XML 非空且前台包/Activity 与本地重分类一致的快照；unknown/登录/弹窗/失效快照一律重新读取。`read_page_snapshot` 等返回 `(PageState, XML)` 的动作 trace `result_summary.page_kind` 现记录实际识页类别而非 null。仅合成 XML/PNG/替身与临时日志验证，未操作真实手机/正式库。
+
 2026-12-25 会话行 HR/SYSTEM 分类修复（离线实施，未实机）：实机未读筛选下 HR 行预览含 `System design` 被 `_summary_from_row` 旧 `_SYSTEM_MARKERS` 全文子串匹配误判为 SYSTEM 并计入 `system_skipped`，导致真实红点 HR 会话未成为候选。现系统标记只从非聊天预览、非容器汇总的叶节点标题字段收集（`tv_msg`/`tv_content_text` 等预览正文不参与），英文标记按词边界匹配；显式 `system`/`notification` 行类型始终优先 SYSTEM，有明确 HR 结构字段（联系人/公司/职位或 hr/recruiter 行类型）时优先 HR，不再因预览或标题出现 `system`/`新职位`/`系统通知`/`new job` 降级；真正无 HR 结构的系统卡片仍按标题标记归 SYSTEM 跳过。`_row_candidates` 对无 `tv_name` 的系统行使用同一严格字段范围。仅合成 XML 验证。
 
 2026-12-25 未读筛选生效与红点识别修复（离线实施，未实机）：`messages.set_conversation_filter` 只从 `ll_filter_container` 内定位可见选项，点“确定”后最多补读两次（有界轮询）等待筛选真正应用；若仍返回含未处理已读 HR 行或复用前已读行的旧“全部”列表，保留 `filter_content_unconfirmed` 状态证据供工作流保守报覆盖未证明，而非当作已完成。列表边界证据只承认与 RecyclerView 视口有交集的页脚/边界节点，离屏 `tv_foot` 不再证明到底；小角标容器（非包住头像的大空容器）可直接按配对截图红点确认未读，`badge_view` 容器上的纯数字计数也作为可见未读计数。仅合成 XML/PNG/替身验证。
@@ -38,7 +40,7 @@
 
 ## B0/B1 导航与职位合同
 
-- 从外部前台仅启动一次 BOSS 后重读，再按最新 XML 唯一消息入口导航；登录、弹窗、未知页或入口歧义保留现场停止，不猜坐标/重复启动。只读导航可依据新现场修正复验，不能把沟通/发送/删除 unknown 不重放扩大为禁止所有导航复验。
+- 从外部前台仅启动一次 BOSS 后重读，再按最新 XML 唯一消息入口导航；启动/进入后 BOSS 包内暂态 `UNKNOWN` 在动作共享预算内小间隔重读新前台/XML 直到识别支持页面或预算耗尽，登录、弹窗、持续未知/非 BOSS 或入口歧义保留现场停止，不猜坐标/重复启动。`open_messages` 的 `before` 仅在已识别页面、非空 XML 且前台包/Activity/重分类一致时复用，unknown/登录/弹窗/失效时重新读取。只读导航可依据新现场修正复验，不能把沟通/发送/删除 unknown 不重放扩大为禁止所有导航复验。
 - open_jobs(new_notice) 只认真实通知或已确认列表来源；无通知返回 no_notification，推荐不能冒称新职位，new_tab 尚不支持。通知标题包含“发布了新职位”且唯一才点；最多三次通知点击，每次重读并重新定位 bounds，仅仍 BOSS 消息页且通知唯一时补点；离开消息页立即进入最多五读/约十二秒落地核验，不再点通知，仍未离页 notification_stale/unknown。
 - GeekInteractAllActivity 的“综合推荐”不证明推荐来源；无选中态时独立来源未知。由唯一通知进入并点一次唯一可点击新职位 tab、预算内出现职位卡才认 NEW_NOTICE；纯推荐、标签缺失/歧义、卡片未加载仍失败。底部 tab 三秒未变仅重读后补一次，仍失败 navigation_not_confirmed。
 - return_to(messages) 在 CHAT 同次已读 XML 定位唯一可见/启用/clickable/有效 bounds 的 iv_back，排除消息流及隐藏祖先；命中点中心一次，新读最多两秒，MESSAGES 即返回。缺失/歧义/不可用或仍 CHAT 才回退 BACK，不二次点头部。BACK 共用最多四次预算，以当前已读快照为 before，每次按后两秒读页核验，未变复用新页；目标 jobs 却落 messages、异 APP/错误页报 navigation_wrong_page/unknown，耗尽 navigation_not_confirmed/unknown，不继续乱按或跳推荐。

@@ -68,7 +68,7 @@ flowchart TD
 - 汇合是硬同步，必须等全部分支结束；并行只发生在 `always` 筛选审核路径和采集后的三条只读分支，fallback 等路径仍串行。
 - 本图是原流程图的放大说明，补充执行关系，不改变原流程合同。
 
-跨会话可复用刚读列表和打开视口以减少重复读取；副作用 unknown 不重放，页面、身份或证据不可用时暂停。
+跨会话可复用刚读列表和打开视口以减少重复读取；副作用 unknown 不重放，页面、身份或证据不可用时暂停。启动/进入应用后首帧暂态 `unknown` 由 B0 动作层在单动作共享预算内小间隔重读新页面，识别为 jobs/messages 等支持页面后继续原导航；持续到预算耗尽仍 unknown、登录页、真实弹窗或非 BOSS 前台才按既有 `unsupported_page`/`launch_not_confirmed` 暂停并交 auto 分类，不再把启动瞬态当成 C 类待审核；该修复仅以合成 XML/替身回归覆盖，未操作真实手机。
 
 相邻读屏证据复用：顶部入口结构判定复用 `read_conversation` 已读到的同次 XML，不再追加一次 dump；结构明确可执行时用同页 XML 配对一次新鲜截图并暂存在本进程 runtime，供紧邻 `tap_chat_shortcut` 作为 `before`（动作层重新核对前台包/Activity/聊天页分类/尺寸/唯一标签，任一不满足回退完整读取），requested/done 不截图，unknown 仍回退视觉。打开会话审核与采集上下文审核合并为同一帧、同一证据引用，fallback 跳过与审核不通过语义不变，不重复保存帧。顶部点击返回 DIALOG 后把 `tap.after` 作为 `confirm_chat_shortcut` 的 `before`，确认动作重新核对前台/Activity、弹窗分类、截屏尺寸与唯一确认语义/动作绑定，语义不符或失效回退完整读取，仍只确认一次且保留 after 证据与 unknown/暂停语义。回复发送成功后的最终 CHAT 页面/XML 只暂存 runtime，仅同会话的 `return_to` 核对前台包/Activity/页面分类后可作 `before` 复用；返回消息列表时同时取得最终 XML，紧邻 `read_conversation_list` 以 `before=` 复用该 XML，但仍重新截图按配对条件生成未读证据，缺失、类型/前台/页面/XML 变化、截图失败或证据不可配对一律回退完整读取，不复用陈旧截图。原始 XML/PNG/聊天正文不进入 trace、图状态、检查点或业务库，也不写日志；这些复用以合成合同测试覆盖，不等同于真实设备时序，未改变授权、动作次数、unknown 不重放、证据/隐私边界。
 

@@ -14,7 +14,7 @@
 - `test_unread_capture_reply.py`（28）：目标模式采集入口/续接/恢复、未读采集 needs_review 与审核 hold 的持久 `unread_review` 接线、回复节点执行/授权/单次发送。
 - `test_unread_filter.py`（6）：未读筛选下红点/角标 unknown HR 行候选、已读/裁切/旧列表标记报 `partial/list_coverage_unproven`、首屏外滚动覆盖与恢复“全部”后残留未读行覆盖未证明/幂等。
 - `test_unread_recovery.py`（27）：异常恢复计划、拒绝删除（身份/筛选/审计/unknown 不重放）、断点放弃、设备恢复白名单与暂停终态审计。
-- `test_visual_review.py`（46）：视觉审核 fallback/always 模式、并行扇出/汇合、顶部联合审核与配置校验。
+- `test_visual_review.py`（47）：视觉审核 fallback/always 模式、并行扇出/汇合、顶部联合审核与配置校验、启动瞬态 unknown 由动作层重读后未读入口成功进入消息页不暂停。
 - `test_inbox_reply_flow.py`（35）：`run_inbox_reply` 会话级回复发送边界——输入/freshness、确认未发出收敛与残留草稿哈希、`--confirmed-replace-draft` 显式替换、外部人工出站保护、激活筛选清除/条件恢复、unknown 不重放。
 - `test_inbox_verify_and_records.py`（37）：`InboxVerifyTailProofTests`、`InboxVerifyFilterRestoreTests`、`InboxReplyRecordTests`、`KnownAutoDraftTests`、`UnknownSendReconcileRecordTests`、`UnknownActionReconcileAndOperationFinalizeTests`、`UnreadReviewRecordTests`——尾部证明、筛选恢复、回复记录/收敛幂等、未知动作与 operation 终态、持久审核项与本地 ISO 时间戳。
 - `test_capture_history.py`（12）：有限历史向上补读、滚动预算/次数/回顶确认与已存帧复用。
@@ -35,4 +35,4 @@
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1142 收集、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1148 收集、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
