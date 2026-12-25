@@ -29,6 +29,7 @@ from workflows.records import (
     HR_WORKFLOW_ID,
     RecordError,
     VerifiedOutbound,
+    _valid_sha256_digest,
     confirm_hr_followup_reply_not_sent,
     known_auto_draft_hashes,
     mark_followup_superseded,
@@ -110,17 +111,6 @@ def _result(
         status, reason, request.operation_id, decision_id, outbound_key,
         answered, superseded, filter_restore,
     )
-
-
-def _valid_draft_sha256(value: Any) -> str | None:
-    """校验只读 verify 返回的草稿哈希；不可读或格式不符时视为未观察到。"""
-
-    if (
-        isinstance(value, str) and len(value) == 64
-        and all(character in "0123456789abcdef" for character in value)
-    ):
-        return value
-    return None
 
 
 def _restore_deferred_filter(
@@ -294,7 +284,7 @@ def run_inbox_reply(
             )
         if request.confirmed_replace_draft:
             # 只在用户显式确认清空时记住 verify 只读观察到的草稿哈希，绝不读取或保存正文。
-            observed_draft_sha256 = _valid_draft_sha256(verified.input_draft_sha256)
+            observed_draft_sha256 = _valid_sha256_digest(verified.input_draft_sha256)
         restored_once = not verified.filter_cleared
 
         def finish_filter() -> str:

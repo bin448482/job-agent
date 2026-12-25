@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from typing import Any, Literal
@@ -189,12 +190,24 @@ def _followup_transition(
     return True
 
 
-def _begin_hr_followup_write(conn: sqlite3.Connection) -> None:
-    """以收件箱稳定原因码开启序列化写事务。"""
+@contextmanager
+def _begin_hr_followup_write(conn: sqlite3.Connection, *, suppress_cause: bool = False):
+    """以收件箱稳定原因码开启并包裹序列化写事务：正常退出提交，异常回滚并映射错误码。"""
 
     try:
         _begin_immediate(conn)
     except RecordError as error:
+        raise RecordError("hr_followup_record_failed") from error
+    try:
+        yield
+        conn.commit()
+    except RecordError:
+        conn.rollback()
+        raise
+    except sqlite3.Error as error:
+        conn.rollback()
+        if suppress_cause:
+            raise RecordError("hr_followup_record_failed") from None
         raise RecordError("hr_followup_record_failed") from error
 
 
@@ -244,8 +257,7 @@ def record_hr_followup_verification(
     ):
         raise RecordError("hr_followup_verification_invalid")
     conn = ctx.connection
-    _begin_hr_followup_write(conn)
-    try:
+    with _begin_hr_followup_write(conn, suppress_cause=True):
         _hr_operation_platform(ctx)
         row = _decision_for_update(
             conn, decision_id=decision_id, workflow_id=HR_WORKFLOW_ID,
@@ -253,25 +265,16 @@ def record_hr_followup_verification(
             subject_type="message",
         )
         if row["action_result"] != "pending":
-            conn.commit()
             return False
         payload = _decode_record_json(row["decision_value"])
         if payload.get("verification") == verification:
-            conn.commit()
             return False
         payload["verification"] = verification
         conn.execute(
             "UPDATE workflow_decisions SET decision_value = ?, updated_at = ? WHERE id = ?",
             (_record_json(payload), ctx.now_local(), decision_id),
         )
-        conn.commit()
         return True
-    except RecordError:
-        conn.rollback()
-        raise
-    except sqlite3.Error:
-        conn.rollback()
-        raise RecordError("hr_followup_record_failed") from None
 
 
 def resolve_hr_followup(
@@ -297,8 +300,7 @@ def resolve_hr_followup(
         raise RecordError("hr_followup_reply_evidence_mismatch")
     now = ctx.now_local()
     conn = ctx.connection
-    _begin_hr_followup_write(conn)
-    try:
+    with _begin_hr_followup_write(conn):
         _hr_operation_platform(ctx)
         row = _hr_followup_for_update(conn, decision_id)
         changed = _followup_transition(conn, row, result=result, now=now, audit={"note": note})
@@ -316,14 +318,7 @@ def resolve_hr_followup(
             payload["external_outbound_message_keys"] = list(external_outbound_keys)
             conn.execute("UPDATE workflow_decisions SET decision_value = ? WHERE id = ?",
                          (_record_json(payload), decision_id))
-        conn.commit()
         return changed
-    except RecordError:
-        conn.rollback()
-        raise
-    except sqlite3.Error as error:
-        conn.rollback()
-        raise RecordError("hr_followup_record_failed") from error
 
 
 def resolve_unknown_followup(
@@ -335,8 +330,7 @@ def resolve_unknown_followup(
         raise RecordError("hr_unknown_action_evidence_invalid")
     now = ctx.now_local()
     conn = ctx.connection
-    _begin_hr_followup_write(conn)
-    try:
+    with _begin_hr_followup_write(conn, suppress_cause=True):
         _hr_operation_platform(ctx)
         row = _hr_followup_for_update(conn, decision_id)
         payload = _decode_record_json(row["decision_value"])
@@ -358,14 +352,7 @@ def resolve_unknown_followup(
             updated["verification_evidence_ref"] = evidence_ref
             conn.execute("UPDATE workflow_decisions SET decision_value = ? WHERE id = ?",
                          (_record_json(updated), decision_id))
-        conn.commit()
         return changed
-    except RecordError:
-        conn.rollback()
-        raise
-    except sqlite3.Error:
-        conn.rollback()
-        raise RecordError("hr_followup_record_failed") from None
 
 
 def mark_followup_superseded(ctx: RunContext, decision_id: int, *, reason: str) -> bool:
@@ -377,19 +364,11 @@ def mark_followup_superseded(ctx: RunContext, decision_id: int, *, reason: str) 
         raise RecordError("hr_followup_supersede_reason_invalid")
     now = ctx.now_local()
     conn = ctx.connection
-    _begin_hr_followup_write(conn)
-    try:
+    with _begin_hr_followup_write(conn):
         _hr_operation_platform(ctx)
         row = _hr_followup_for_update(conn, decision_id)
         changed = _followup_transition(conn, row, result="superseded", now=now, audit={"reason": reason})
-        conn.commit()
         return changed
-    except RecordError:
-        conn.rollback()
-        raise
-    except sqlite3.Error as error:
-        conn.rollback()
-        raise RecordError("hr_followup_record_failed") from error
 
 
 def reserve_hr_followup_reply(
@@ -425,8 +404,7 @@ def reserve_hr_followup_reply(
         raise RecordError("hr_followup_reply_message_invalid")
     now = ctx.now_local()
     conn = ctx.connection
-    _begin_hr_followup_write(conn)
-    try:
+    with _begin_hr_followup_write(conn):
         platform = _hr_operation_platform(ctx)
         try:
             evidence = _hr_evidence(conn, message_key)
@@ -452,7 +430,6 @@ def reserve_hr_followup_reply(
                 continue
             if prior["action_result"] == "pending" and payload.get("state") == "reserved":
                 if prior["operation_id"] == ctx.operation_id:
-                    conn.commit()
                     return int(prior["id"]), False
                 raise RecordError("hr_followup_reply_unresolved")
             if prior["action_result"] == "unknown" or payload.get("state") == "unknown":
@@ -486,14 +463,7 @@ def reserve_hr_followup_reply(
             created_at=now,
             updated_at=now,
         )))
-        conn.commit()
         return decision_id, True
-    except RecordError:
-        conn.rollback()
-        raise
-    except sqlite3.Error as error:
-        conn.rollback()
-        raise RecordError("hr_followup_record_failed") from error
 
 
 def record_hr_followup_reply_result(
@@ -521,8 +491,7 @@ def record_hr_followup_reply_result(
         raise RecordError("hr_followup_reply_evidence_mismatch")
     now = ctx.now_local()
     conn = ctx.connection
-    _begin_hr_followup_write(conn)
-    try:
+    with _begin_hr_followup_write(conn):
         platform = _hr_operation_platform(ctx)
         row = _decision_for_update(
             conn, decision_id=decision_id, operation_id=ctx.operation_id,
@@ -549,7 +518,6 @@ def record_hr_followup_reply_result(
                     stored = conn.execute("SELECT * FROM hr_messages WHERE message_key = ?", (evidence.message_key,)).fetchone()
                     if stored is None or not _same_followup_outbound(stored, evidence):
                         raise RecordError("hr_followup_reply_evidence_mismatch")
-                conn.commit()
                 return False
         try:
             target = _hr_evidence(conn, message_key)
@@ -608,14 +576,7 @@ def record_hr_followup_reply_result(
             assert evidence is not None
             _close_followups_after_reply(conn, evidence.conversation_key, evidence.observed_at,
                                          evidence.message_key, decision_id, now)
-        conn.commit()
         return True
-    except RecordError:
-        conn.rollback()
-        raise
-    except sqlite3.Error as error:
-        conn.rollback()
-        raise RecordError("hr_followup_record_failed") from error
 
 
 def _validate_relative_evidence_ref(evidence_ref: Any, reason: str) -> str:
@@ -689,8 +650,7 @@ def confirm_hr_followup_reply_not_sent(
     checked = _validate_not_sent_verification(verification)
     now = ctx.now_local()
     conn = ctx.connection
-    _begin_hr_followup_write(conn)
-    try:
+    with _begin_hr_followup_write(conn):
         platform = _hr_operation_platform(ctx)
         row = _decision_for_update(
             conn, decision_id=decision_id, workflow_id=HR_WORKFLOW_ID,
@@ -736,22 +696,14 @@ def confirm_hr_followup_reply_not_sent(
             )
             if cursor.rowcount != 1:
                 raise RecordError("hr_followup_reply_update_conflict")
-            conn.commit()
             return True
         if (
             row["action_result"] == "not_performed"
             and payload.get("state") == "not_performed"
             and payload.get("resolution") == "confirmed_not_sent"
         ):
-            conn.commit()
             return False
         raise RecordError("hr_followup_reply_not_unknown")
-    except RecordError:
-        conn.rollback()
-        raise
-    except sqlite3.Error as error:
-        conn.rollback()
-        raise RecordError("hr_followup_record_failed") from error
 
 
 def _validate_followup_outbound(evidence: VerifiedOutbound, message_key: str, payload: dict[str, Any]) -> None:
@@ -861,21 +813,13 @@ def reconcile_pending_followups_after_outbound(
     if not isinstance(outbound_observed_at, str) or not outbound_observed_at:
         raise RecordError("hr_followup_reply_evidence_mismatch")
     conn = ctx.connection
-    _begin_hr_followup_write(conn)
-    try:
+    with _begin_hr_followup_write(conn):
         _hr_operation_platform(ctx)
         closed = _close_followups_after_reply(
             conn, conversation_key, outbound_observed_at, outbound_message_key, 0,
             ctx.now_local(), reconciled=True,
         )
-        conn.commit()
         return closed
-    except RecordError:
-        conn.rollback()
-        raise
-    except sqlite3.Error as error:
-        conn.rollback()
-        raise RecordError("hr_followup_record_failed") from error
 
 
 def conversation_already_answered(
