@@ -137,6 +137,22 @@ class InboxReplyContractTests(unittest.TestCase):
         value.update(overrides)
         return value
 
+    def _sent_verification(self, outbound_message_key="synthetic-out", **overrides):
+        """构造唯一匹配未记录文本出站的确认已发送证据。"""
+
+        value = {
+            "status": "verified",
+            "reason_code": "outbound_unique_match",
+            "observed_at": OBSERVED_AT,
+            "evidence_ref": "synthetic-evidence",
+            "scan_complete": True,
+            "budget_exhausted": False,
+            "target_inbound_visible": True,
+            "outbound_message_key": outbound_message_key,
+        }
+        value.update(overrides)
+        return value
+
     def _verified_result(self, *, status="verified", reason_code=None,
                          unmatched=(), evidence_ref="synthetic-evidence",
                          input_draft_sha256=None):
@@ -211,12 +227,21 @@ class InboxReplyContractTests(unittest.TestCase):
              "inbox_reconcile_reply_confirmation_required"),
             ("confirmation_str", {"confirmed_not_sent": "true"},
              "inbox_reconcile_reply_confirmation_required"),
+            ("confirmation_conflict", {
+                "confirmed_not_sent": True, "confirmed_sent": True,
+            }, "inbox_reconcile_reply_confirmation_conflict"),
+            ("sent_confirmation_int", {
+                "confirmed_not_sent": False, "confirmed_sent": 1,
+            }, "inbox_reconcile_reply_confirmation_required"),
         )
         for name, overrides, code in reconcile_cases:
             with self.subTest(case=f"reconcile-{name}"):
                 with self.assertRaises(ValueError) as caught:
                     self._reconcile_request(**overrides)
                 self.assertEqual(str(caught.exception), code)
+        self.assertTrue(self._reconcile_request(
+            confirmed_not_sent=False, confirmed_sent=True,
+        ).confirmed_sent)
 
     def test_run_entry_guard_errors_and_pre_device_branches(self) -> None:
         """入口参数校验拒绝，以及发设备前的 item 变化与未决发送分支。"""
@@ -759,6 +784,173 @@ class InboxReplyContractTests(unittest.TestCase):
                         verification=self._not_sent_verification(), confirmed_not_sent=True,
                     )
                 self.assertEqual(caught.exception.reason, "hr_followup_reply_not_unknown")
+
+    def test_confirm_sent_record_contract_cross_operation_and_error_codes(self) -> None:
+        """显式确认已送达须原文哈希匹配唯一出站，经单事务跨 operation 收敛并结清待办。"""
+
+        reply_text = "合成回复\n第二行 "
+        digest = sha256(reply_text.encode("utf-8")).hexdigest()
+        ctx = self._seed_inbox()
+        followup_id, created = records.save_hr_followup(ctx, MESSAGE, {
+            "message_key": MESSAGE, "original_question": "合成问题",
+            "evidence": [{"message_key": MESSAGE}], "intent": "uncertain",
+            "sub_intents": [], "reason_codes": ["other_review_required"],
+            "missing_fact_keys": [], "suggested_reply": reply_text,
+        })
+        self.assertTrue(created)
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            ctx, MESSAGE, followup_id, reply_sha256=digest,
+        )
+        self.assertTrue(reserved)
+        self.assertTrue(records.record_hr_followup_reply_result(
+            ctx, decision_id, "unknown",
+        ))
+        reconcile = RunContext(
+            connection=ctx.connection, operation_id="op-contract-inbox-reconcile",
+            max_seconds=90,
+        )
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id=reconcile.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at=OBSERVED_AT,
+            ))
+        key = "boss:unread:synthetic-sent-out"
+        evidence = records.VerifiedOutbound(
+            message_key=key, conversation_key=CONVERSATION, platform="boss",
+            direction="outbound", message_type="text", content=reply_text,
+            observed_at="2026-12-20T10:05:00+08:00",
+            classification="new_outbound_verified",
+        )
+        bad_cases = (
+            ("not_confirmed", {"confirmed_sent": False},
+             "hr_followup_reply_confirmation_required"),
+            ("bad_decision", {"decision_id": 0}, "hr_followup_id_invalid"),
+            ("missing_evidence", {"evidence": None},
+             "hr_followup_reply_evidence_required"),
+            ("wrong_evidence_type", {"evidence": "not-outbound"},
+             "hr_followup_reply_evidence_mismatch"),
+            ("bad_verification_shape", {"verification": {}},
+             "hr_followup_reply_confirmation_evidence_invalid"),
+            ("wrong_verification_reason", {
+                "verification": self._sent_verification(
+                    reason_code="outbound_matches_zero",
+                ),
+            }, "hr_followup_reply_confirmation_evidence_invalid"),
+            ("target_not_visible", {
+                "verification": self._sent_verification(target_inbound_visible=False),
+            }, "hr_followup_reply_confirmation_evidence_invalid"),
+            ("budget_exhausted", {
+                "verification": self._sent_verification(budget_exhausted=True),
+            }, "hr_followup_reply_confirmation_evidence_invalid"),
+            ("verification_key_mismatch", {
+                "verification": self._sent_verification("other-out"),
+            }, "hr_followup_reply_confirmation_evidence_invalid"),
+            ("target_mismatch", {"conversation_key": "boss:contact:other"},
+             "hr_followup_reply_target_mismatch"),
+            ("hash_mismatch", {"content": "合成的另一条回复"},
+             "hr_followup_reply_evidence_mismatch"),
+        )
+        for name, overrides, reason in bad_cases:
+            with self.subTest(case=name):
+                kwargs = {
+                    "decision_id": decision_id,
+                    "conversation_key": CONVERSATION,
+                    "evidence": evidence,
+                    "verification": self._sent_verification(key),
+                    "confirmed_sent": True,
+                }
+                kwargs.update(overrides)
+                case_evidence = kwargs["evidence"]
+                if "content" in overrides:
+                    kwargs.pop("content")
+                    kwargs["evidence"] = records.VerifiedOutbound(
+                        message_key=case_evidence.message_key,
+                        conversation_key=case_evidence.conversation_key,
+                        platform=case_evidence.platform,
+                        direction=case_evidence.direction,
+                        message_type=case_evidence.message_type,
+                        content=overrides["content"],
+                        observed_at=case_evidence.observed_at,
+                        classification=case_evidence.classification,
+                    )
+                with self.assertRaises(records.RecordError) as caught:
+                    records.confirm_hr_followup_reply_sent(reconcile, **kwargs)
+                self.assertEqual(caught.exception.reason, reason)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?", (decision_id,),
+        ).fetchone()["action_result"], "unknown")
+        self.assertEqual(ctx.connection.execute(
+            """SELECT COUNT(*) FROM hr_messages
+               WHERE conversation_key = ? AND direction = 'outbound'""",
+            (CONVERSATION,),
+        ).fetchone()[0], 0)
+
+        self.assertTrue(records.confirm_hr_followup_reply_sent(
+            reconcile, decision_id, conversation_key=CONVERSATION,
+            evidence=evidence, verification=self._sent_verification(key),
+            confirmed_sent=True,
+        ))
+        self.assertFalse(records.confirm_hr_followup_reply_sent(
+            reconcile, decision_id, conversation_key=CONVERSATION,
+            evidence=evidence, verification=self._sent_verification(key),
+            confirmed_sent=True,
+        ))
+        row = ctx.connection.execute(
+            """SELECT action_result, action_taken, decision_value
+                 FROM workflow_decisions WHERE id = ?""",
+            (decision_id,),
+        ).fetchone()
+        self.assertEqual((row["action_result"], row["action_taken"]), ("performed", 1))
+        payload = json.loads(row["decision_value"])
+        self.assertEqual(payload["state"], "sent")
+        self.assertEqual(payload["resolution"], "confirmed_sent")
+        self.assertEqual(payload["outbound_message_key"], key)
+        self.assertEqual(payload["sent_verification"]["reason_code"], "outbound_unique_match")
+        self.assertEqual(payload["transitions"][-1]["from"], "unknown")
+        self.assertEqual(payload["transitions"][-1]["to"], "sent")
+        self.assertEqual(payload["transitions"][-1]["reason"], "user_confirmed_sent")
+        self.assertTrue(payload["transitions"][-1]["confirmed_sent"])
+        outbound = ctx.connection.execute(
+            """SELECT content, classification FROM hr_messages
+               WHERE conversation_key = ? AND direction = 'outbound'""",
+            (CONVERSATION,),
+        ).fetchall()
+        self.assertEqual(
+            [(item["content"], item["classification"]) for item in outbound],
+            [(reply_text, "new_outbound_verified")],
+        )
+        self.assertEqual(ctx.connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+        ).fetchone()["action_result"], "answered")
+
+        for action_result, state in (("pending", "reserved"), ("not_performed", "not_performed")):
+            with self.subTest(case=f"non_unknown_{action_result}"):
+                case_ctx = self._seed_inbox()
+                case_id = self._insert_reply_decision(
+                    case_ctx, action_result=action_result, state=state,
+                    extra={"reply_sha256": digest, "followup_id": None},
+                )
+                with self.assertRaises(records.RecordError) as caught:
+                    records.confirm_hr_followup_reply_sent(
+                        case_ctx, case_id, conversation_key=CONVERSATION,
+                        evidence=evidence, verification=self._sent_verification(key),
+                        confirmed_sent=True,
+                    )
+                self.assertEqual(caught.exception.reason, "hr_followup_reply_not_unknown")
+
+        with self.subTest(case="reply_sha256_unavailable"):
+            case_ctx = self._seed_inbox()
+            case_id = self._insert_reply_decision(
+                case_ctx, action_result="unknown", state="unknown",
+                extra={"followup_id": None},
+            )
+            with self.assertRaises(records.RecordError) as caught:
+                records.confirm_hr_followup_reply_sent(
+                    case_ctx, case_id, conversation_key=CONVERSATION,
+                    evidence=evidence, verification=self._sent_verification(key),
+                    confirmed_sent=True,
+                )
+            self.assertEqual(caught.exception.reason, "hr_followup_reply_sha256_unavailable")
 
 
 if __name__ == "__main__":

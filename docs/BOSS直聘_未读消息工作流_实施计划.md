@@ -88,7 +88,7 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 ## 未知结果与恢复
 
 - 可能已执行但结果不确定的发送、顶部动作或删除记为 `unknown`，保留待核对记录，不自动重放。
-- `inbox reply` 产生的 `hr_followup_reply` unknown 会持续阻断同会话后续手动回复。只有用户在手机上人工确认“未发出”并运行 `inbox reconcile-reply ... --decision-id N --confirmed-not-sent`，经只读核对确认不存在未记录人工出站后，才把该预占收敛为 `not_performed`（审计标记 `confirmed_not_sent`）并允许同一会话重试；自动路径、证据不足或发现出站时均不降级。
+- `inbox reply` 产生的 `hr_followup_reply` unknown 会持续阻断同会话后续手动回复。用户在手机上人工确认“未发出”并运行 `inbox reconcile-reply ... --decision-id N --confirmed-not-sent`，经只读核对确认不存在未记录人工出站后，才把该预占收敛为 `not_performed`（审计标记 `confirmed_not_sent`）并允许同一会话重试；或人工确认“已送达”并运行 `inbox reconcile-reply ... --decision-id N --confirmed-sent`，仅在目标入站可见、尾部完整且目标入站后恰好一条未记录文本出站原始正文 SHA-256 与预留 `reply_sha256` 精确匹配（无其它未记录出站歧义）时，跨 operation 单事务收敛为 `performed`/`sent`（`resolution=confirmed_sent`），保存唯一 `new_outbound_verified` 出站并结清 pending 待办，不重发；两模式互斥且必须显式二选一，缺省/冲突返回参数错误，自动路径、证据不足、哈希不符、发现出站未发出分支或身份/状态不符时均不降级、不误切模式。
 - 明确拒绝会话的每次 B4 删除前先写 `unknown/delete_inflight` 审计预留；动作后在该行核销为终态。预留失败不删除，终态审计失败时恢复暂停待核对且不再次派发删除；有界重试也必须单独预留。
 - 回复和动作在执行前先写入预留/审计；重启后先根据业务记录和新页面核对目标，不凭旧截图重复点击。
 - 页面与身份可读但采集审核无法确认时，保留观察并继续扫描后续会话；没有可判断的 HR 文本入站时记为 `needs_review` 后继续。页面、身份或证据本身不可用时暂停。采集 `needs_review`（`no_inbound_evidence`/`duplicate_message_identity`/`conversation_identity_unavailable`）、顶部入口联合审核 hold/确认失败、采集审核 hold 保留的 pending、以及拒绝删除身份未决（`rejected_delete_skipped`）都会幂等写入持久 `unread_review` 决策记录（现有七表，无新表/列），由 `inbox list --needs-review` 与 `inbox show review:<id>` 脱敏可见；对话继续扫描，不把同批其他未读会话一并停住。审核项记录保留待人工处理，不再被批次完成静默覆盖。

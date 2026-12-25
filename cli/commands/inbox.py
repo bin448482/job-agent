@@ -747,8 +747,12 @@ def _device_command(args: Any) -> int:
             return failure("inbox_reply_text_file_invalid", 2)
         if not text.strip():
             return failure("inbox_reply_text_invalid", 2)
+    confirmed_not_sent = getattr(args, "confirmed_not_sent", False) is True
+    confirmed_sent = getattr(args, "confirmed_sent", False) is True
     if subcommand == "reconcile-reply":
-        if getattr(args, "confirmed_not_sent", False) is not True:
+        if confirmed_not_sent and confirmed_sent:
+            return failure("inbox_reconcile_reply_confirmation_conflict", 2)
+        if not confirmed_not_sent and not confirmed_sent:
             return failure("inbox_reconcile_reply_confirmation_required", 2)
         decision_id = getattr(args, "decision_id", None)
         if type(decision_id) is not int or decision_id <= 0:
@@ -922,7 +926,9 @@ def _device_command(args: Any) -> int:
                             decision_id=args.decision_id, contact_name=item["contact_name"],
                             company=item["company"] or None,
                             preview_hash=_preview_hash(connection, item), serial=args.serial.strip(),
-                            operation_id=operation_id, confirmed_not_sent=True,
+                            operation_id=operation_id,
+                            confirmed_not_sent=confirmed_not_sent,
+                            confirmed_sent=confirmed_sent,
                             job=item.get("position") or None,
                         ), ctx=ctx, actions=actions,
                         timeout_s=max(0.001, ctx.remaining_seconds()),
@@ -931,8 +937,11 @@ def _device_command(args: Any) -> int:
                         "item": item["item_id"], "status": outcome.status,
                         "reason": outcome.reason_code, "decision_id": outcome.decision_id,
                         "filter_restore": outcome.filter_restore,
-                        "counts": {"selected": 1,
-                                   "confirmed_not_sent": int(outcome.changed)},
+                        "counts": {
+                            "selected": 1,
+                            ("confirmed_sent" if confirmed_sent else "confirmed_not_sent"):
+                                int(outcome.changed),
+                        },
                     }
                 else:
                     outcome = run_inbox_reply(
@@ -964,7 +973,7 @@ def _device_command(args: Any) -> int:
         successful = (
             {"verified", "missing", "ambiguous", "superseded"} if subcommand == "verify"
             else {"reconciled_performed", "reconciled_not_performed", "reconciled_superseded"} if subcommand == "reconcile"
-            else {"confirmed_not_sent"} if subcommand == "reconcile-reply"
+            else {"confirmed_not_sent", "confirmed_sent"} if subcommand == "reconcile-reply"
             else {"sent"}
         )
         code = 0 if all(result["status"] in successful for result in results) else 1
