@@ -1,5 +1,7 @@
 # tests/ 目录指南
 
+2026-12-25 默认披露与招呼加入项目实现链接（离线合成）：默认披露句与默认新职位招呼统一加入“项目实现：https://github.com/bin448482/job-agent”，`ProfileIdentity.disclosure` 上限同步由 80 调到 100 以容纳新默认句并保留等待话术 ≤120 字余量；模型草稿 grounding 与固定确认句禁数字校验改为忽略画像披露句内链接数字，避免误拒官方默认披露；holding 禁敏感词中英文星期缩写改为英文词边界匹配，避免 `github` 中 `thu` 误命中；回复拼接仍去除已有完整披露后只追加一次。`tests/test_workflows/test_workflows.py` 扩展 `IdentityDisclosureWordingTests` 并新增长度/单次拼接回归，`tests/test_cli/test_profile.py` 更新默认披露断言；仅合成画像/替身/临时文件，未读取或改写本机真实画像，未操作设备或模型。
+
 2026-12-25 Inbox `unknown_send` 只读收敛回归（离线合成）：`tests/test_workflows/test_workflows.py` 新增 `UnknownSendReconcileRecordTests` 3 方法与 `InboxVerifyTailProofTests` 2 方法，`tests/test_cli/test_workflow.py` 新增 `TestInboxVerifyUnknownSend` 6 方法，覆盖目标入站后未记录文本出站证据、0 匹配收敛 `not_performed`/dismissed 并解除 admission、唯一匹配收敛已发送并保存唯一出站、多匹配/文案不一致/目标不可见/尾部未证明保持 pending 与准确原因、身份不符零写入、重复 verify 幂等，以及不可分割证据拒绝。仅临时/内存 SQLite、合成视口与替身动作，未操作设备/模型/真实库。
 
 2026-12-24 回放严格 dialog 候选自包含合成回归（离线合成）：`tests/replay/sequence_fixtures.py` 新增 `synthetic_dialog_xml`/`synthetic_dialog_catalog` 生成临时纯合成严格 `page_type=dialog` 帧、最小 PNG 与可校验 catalog；`tests/replay/test_candidates_replay.py` 将 `test_dialog_candidates_when_reviewed_frames_exist` 迁入 `DialogCandidateReplayTests` 并新增 1 个边界方法（模块共 6 方法），断言 `candidate_id` 非空、四元整数 bounds、`ambiguous` 布尔以及缺失/歧义/无候选/弹窗范围边界；无本机 `data/` 时 4 个既有 corpus 用例仍 skip，dialog 合成用例不 skip、不再报 `zero_strict_fixture`。未读取真实语料、未操作设备或模型。
@@ -41,7 +43,7 @@
 - 删除/发送回归必须验证业务结果、动作次数与持久化审计；unknown 或可能生效不得重放，失败不删后续条，确认只点一次，不得为全绿削弱这些断言。
 - 会话身份为公司+联系人、缺公司依次为联系人+职位、联系人+预览 SHA-256（有公司时职位不参与）；淘汰会话 ID 不参与。send_text 默认身份校验与显式 verify_identity=False 都保留机械发送核验；新职位以详情/聊天实读字段为准，测试不得恢复已经淘汰的展示字段比对。
 - XML 全文明确时零输入视觉调用；歧义救援通过才允许点击前预留及单次发送，拒绝零发送。已答断点 superseded、身份不可判定 not_performed；图状态/检查点不得包含聊天正文、草稿、截图字节或设备对象。
-- 薪资/附件/联系方式固定回复仍保留披露、数字、长度及混合受保护原因边界；固定确认句按顶部授权生成，无需动作 performed，不得保留旧“必须 performed”的期待。disclosure unknown 按未披露追加声明；默认披露与固定招呼明确“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”，用户自定义披露原样保留，legacy Mapping 兜底使用新默认句。
+- 薪资/附件/联系方式固定回复仍保留披露、数字、长度及混合受保护原因边界；固定确认句按顶部授权生成，无需动作 performed，不得保留旧“必须 performed”的期待。disclosure unknown 按未披露追加声明；默认披露与固定招呼明确“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”并含项目实现链接 `https://github.com/bin448482/job-agent`，用户自定义披露原样保留，legacy Mapping 兜底使用新默认句；披露句内链接数字不计入确认语正文的禁数字边界。
 - 正式 response_mode 仅 draft/none/human_review/intent_and_todo_only；decision_pending 只能作黄金集策略注记。候选人拒绝同时锚定目标入站及拒绝出站；未配置档期事实不可作为可答输入。
 
 ## 验证方式与限制

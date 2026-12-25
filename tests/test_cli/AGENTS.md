@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-25 默认披露加入项目实现链接（离线合成）：`test_profile.py` 更新 `profile init` 未传 `--disclosure` 的逐字断言，验证默认披露包含“项目实现：https://github.com/bin448482/job-agent”且不再出现旧 `www.miidea.top`，自定义 `--disclosure` 仍原样保留、未传招呼仍不继承模板虚构示例。仅临时画像/CLI，未读取或修改本机真实画像，未操作设备或模型。
+
 2026-12-25 Inbox `unknown_send` 核对收敛回归（离线合成）：`test_workflow.py` 新增 `TestInboxVerifyUnknownSend` 6 方法，用临时 SQLite、替身只读设备动作与合成消息视口覆盖：尾部/目标完整且 0 条未记录文本出站→原子收敛 `hr_reply`/input/send 图动作/`hr_followup`/`unread_discovery` 为 `not_performed`/dismissed、无新出站、item closed、admission 解除，且重复 verify 返回 `already_closed` 且零设备调用/零记录变更；唯一同文匹配→`performed`/`sent`/answered 并保存唯一 `new_outbound_verified` 出站；多条同文与文案不一致→保持 pending/unknown 并返回 `outbound_matches_multiple`/`outbound_text_mismatch` 且记录 verification；目标入站不可见与尾部未证明→`target_message_not_visible`/`latest_tail_not_visible` 保持 pending；身份不符→blocked 零写入。仅替身/合成数据，未实机。
 
 2026-12-24 Inbox 显式确认清空现有草稿回归（离线合成）：`test_main.py` 新增 1 方法验证 `inbox reply --confirmed-replace-draft` 默认 False、显式 True、帮助含清空说明且 verify 拒绝该参数；`test_workflow.py` 的 `TestInboxReplyConversationScope` 新增 1 方法验证仅显式 flag 传入 `InboxReplyInput.confirmed_replace_draft`。仅参数解析与替身回复入口，未操作设备、模型或真实库。

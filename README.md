@@ -157,7 +157,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 默认批次大小为 5，每日职位完成上限为 10，批次冷却为 30 分钟；可用 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。`--manual` 只跳过冷却，不跳过每日上限。
 
-新职位批次用的是固定招呼语，不需要调用 AI 大模型，因此不需要填 `LLM_BASE_URL`、`LLM_MODEL` 或 `LLM_API_KEY`。默认招呼是“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通”，明确说明这是求职者本人独立开发的第三方智能体、不是 BOSS 直聘官方或内置功能；你在本机画像里填的 `new_job_greeting` 可以覆盖这句话。命令运行结束会输出一行 JSON（电脑可读的结果记录，记着这次处理了几个、成功几个）。
+新职位批次用的是固定招呼语，不需要调用 AI 大模型，因此不需要填 `LLM_BASE_URL`、`LLM_MODEL` 或 `LLM_API_KEY`。默认招呼是“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”，明确说明这是求职者本人独立开发的第三方智能体、不是 BOSS 直聘官方或内置功能并给出项目实现链接；你在本机画像里填的 `new_job_greeting` 可以覆盖这句话。命令运行结束会输出一行 JSON（电脑可读的结果记录，记着这次处理了几个、成功几个）。
 
 未读 HR 工作流要请模型读懂 HR 的话并起草回复，就需要把上面那几个 `LLM_*` 配置填好；细节见 [LLM 模块说明](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。
 
@@ -265,7 +265,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 单会话模式的回复、简历、微信、电话动作默认开启，可分别用 `--no-authorize-replies`、`--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone` 关闭；拒绝删除也有 `--no-authorize-delete-rejected` 开关。单会话入口已有部分真机运行/观察记录；关闭开关的模式已有一次真机运行（只判断、未发送，返回 `no_reply` 即没有可发内容）；默认授权下的发送路径与完整异常情形仍待验收。
 
-身份披露（在回复末尾注明“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通”那类说明）：不知道状态时按“还没披露”处理，允许生成草稿并在末尾自动加上画像里写的那句；默认句会明确说明是求职者本人独立开发、非 BOSS 直聘官方功能，避免被误解为平台内置能力。如果模型判断这次需要人工（`intent=needs_human`）、原因只有附件/联系方式两类、原模式是没回复或待人工（`none`/`human_review`），且你至少开了简历/微信/电话中的一个开关，程序可以用固定确认句“简历已经发您了，方便的话我们可以进一步沟通。”——不用等顶部动作真的成功；未披露时同样在该固定句后追加画像披露句。若还涉及薪资、面试、档期、信息不全或可疑请求，仍转人工处理、不会自动发这句。
+身份披露（在回复末尾注明“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”那类说明）：不知道状态时按“还没披露”处理，允许生成草稿并在末尾自动加上画像里写的那句；默认句会明确说明是求职者本人独立开发、非 BOSS 直聘官方功能并附项目实现链接，避免被误解为平台内置能力。如果模型判断这次需要人工（`intent=needs_human`）、原因只有附件/联系方式两类、原模式是没回复或待人工（`none`/`human_review`），且你至少开了简历/微信/电话中的一个开关，程序可以用固定确认句“简历已经发您了，方便的话我们可以进一步沟通。”——不用等顶部动作真的成功；未披露时同样在该固定句后追加画像披露句。若还涉及薪资、面试、档期、信息不全或可疑请求，仍转人工处理、不会自动发这句。
 
 运行结束会往屏幕输出一行 JSON 结果（电脑可读的记录），例如（省略了次要字段）：
 
@@ -326,7 +326,7 @@ python -m cli workflow cleanup --serial SERIAL --delete
 换人时可用纯本地 `profile` 命令初始化画像：
 
 ```powershell
-python -m cli profile init --profile llm/profile/alice.local.json --disclosure "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通" --salary-floor-k 20
+python -m cli profile init --profile llm/profile/alice.local.json --disclosure "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent" --salary-floor-k 20
 python -m cli profile import --from data/resume-input.md --profile llm/profile/alice.local.json --out data/profile/candidates.json
 python -m cli profile apply --candidates data/profile/candidates.json --confirm-ids imp_xxx --profile llm/profile/alice.local.json
 python -m cli profile render --profile llm/profile/alice.local.json --template modern
@@ -350,7 +350,7 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 |---|---|
 | 三层黄金集 | HR 决策：`tests/testdata/hr_reply_golden.json` / `evals/promptfoo`；市场管线：`tests/testdata/market_golden.json` / `evals/market`；skill 指令：`evals/skills/<skill_id>/cases.json`。离线校验不调模型；正式评估按各自 README 运行并可能调用模型。 |
 | 普通用户可改项 | 优先改本机画像的 `new_job_greeting`、`identity.disclosure`、已确认 facts、`keeps_contact` 和简历展示顺序/模板。运行模式 `VISUAL_REVIEW_MODE` 与五类 `--no-authorize-*` 只控制审核策略或副作用，不是话术。 |
-| 话术来源 | 新职位招呼来自 `new_job_greeting`；未读回复由模型按已确认事实起草，程序追加披露句；等待话术走独立 `holding_message`；仅在 `needs_human` 且原因单一为附件/联系方式、模式为 `none`/`human_review`、至少一个顶部动作获授权且非 `skip_top_actions` 时可生成固定确认句（无须动作已执行，仍追加披露）。 |
+| 话术来源 | 新职位招呼来自 `new_job_greeting`（默认句含项目实现 GitHub 链接）；未读回复由模型按已确认事实起草，程序追加披露句（默认句含项目实现 GitHub 链接）；等待话术走独立 `holding_message`；仅在 `needs_human` 且原因单一为附件/联系方式、模式为 `none`/`human_review`、至少一个顶部动作获授权且非 `skip_top_actions` 时可生成固定确认句（无须动作已执行，仍追加披露）。 |
 | 复验顺序 | 对应 `validate_offline.py` → `python -m unittest discover -s tests -q` → `python -m unittest discover -s tests/test_workflows -q` → doctor 探针 → 需要时正式三轮评估 → 可选真机观察。以上确定性门禁结果不冒称为“真机通过”；真实手机运行只作现场观察。 |
 
 日常事实修正走[人工回复与画像事实闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-a人工回复并修正事实)：用 Inbox 核对、补充或人工原文回复，再把已核实答案抽取为候选，经 `profile apply --confirm-ids` 确认后才影响后续草稿。重复出现的系统性话术错误走[维护者黄金集与提示词闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-b维护者修正黄金集与提示词)，用纯合成案例复现、递增提示词版本并复跑离线校验和三轮评估。

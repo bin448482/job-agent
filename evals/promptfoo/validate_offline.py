@@ -193,7 +193,7 @@ def _verify_production_projection(root: Path, cases: list[dict[str, Any]]) -> No
     mixed = Profile(
         schema_version=1,
         source=ProfileSource(kind="fact_list_markdown", revision=1),
-        identity=ProfileIdentity(disclosure="我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通", first_reply_order="answer_then_disclose"),
+        identity=ProfileIdentity(disclosure="我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent", first_reply_order="answer_then_disclose"),
         keeps_contact=False,
         facts=[
             ProfileFact(id="skill_area", topic="skill_area", text="backend services", handling="answerable", source_revision=1),

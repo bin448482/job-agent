@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-25 默认披露与招呼加入项目实现链接（离线合成）：`IdentityDisclosureWordingTests` 更新默认披露/招呼/模板逐字断言，覆盖新披露 83 字符通过 `ProfileIdentity` 100 字符上限、101 字符拒绝、旧披露句不再作为默认输出、旧 `www.miidea.top` 不在默认招呼中、holding 回退含完整披露且 ≤120 字、英文星期仍按词边界拦截、legacy Mapping 使用新默认句、模型草稿已含披露时 grounding 不因链接数字误判且最终链接只出现一次；固定确认句断言披露句内数字放行、确认语正文数字仍拒绝。仅合成画像/替身，未读取真实画像或操作设备/模型。
+
 2026-12-25 Inbox `unknown_send` 只读证据收敛回归（离线合成）：`test_workflows.py` 新增 `UnknownSendReconcileRecordTests` 3 方法，覆盖 `reconcile_unknown_unread_reply_send` 零匹配收敛 `not_performed` 全关联记录并解除 admission、重复收敛幂等；唯一匹配收敛 `performed`/`sent`/answered 并只写一条唯一 `new_outbound_verified` 出站、重复幂等；证据缺失/文案不一致/身份不符整体拒绝且不部分更新；扩展 `InboxVerifyTailProofTests` 2 方法，覆盖目标入站早于最新入站时仍返回目标之后未记录文本出站、目标不可见时标记且不伪造范围。仅临时/内存 SQLite 与合成视口，未实机。
 
 2026-12-24 Inbox 显式确认清空现有草稿回归（离线合成）：`test_inbox_reply_flow.py` 新增 6 方法覆盖默认 flag/不可读草稿仍拒绝、确认替换不同文清空重输单次发送且哈希级审计无草稿正文、同文续发、发送前草稿改变/消失/不同哈希零输入零点击、输入后 freshness 哈希不符不点击、无草稿时正常发送；`test_boss_messages.py` 新增 1 方法覆盖 `required_replace_draft_sha256` 两次读屏严格匹配与标记变化/消失拒绝；`test_workflows.py` 的 `KnownAutoDraftTests` 新增 1 方法覆盖预留 payload 哈希审计、非法哈希拒绝与不影响自动草稿集合。仅临时 SQLite/合成 XML/替身，未操作设备、模型或正式库。

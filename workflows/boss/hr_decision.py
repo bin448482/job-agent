@@ -33,7 +33,7 @@ from llm.schemas import (
 )
 
 _PROMPT_DIRECTORY = Path(__file__).resolve().parents[2] / "llm" / "prompts"
-_LEGACY_DISCLOSURE = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
+_LEGACY_DISCLOSURE = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent"
 _FALLBACK_HOLDING_SUFFIX = "。我会先核实相关信息，暂不作承诺。"
 _FORBIDDEN_HOLDING = re.compile(
     r"联系方式|手机号|手机号码|电话|微信|邮箱|薪资|工资|薪酬|待遇|报酬|"
@@ -43,7 +43,7 @@ _FORBIDDEN_HOLDING = re.compile(
     r"\d+\s*(?:点|分钟|小时|天|周|个月|月)|(?:一|两|二|三|几|数)(?:个)?(?:分钟|小时|天|周|个月|月)(?:内)?|"
     r"月底|月末|近期|这两天|过几天|近日|一会儿|一会|尽早|尽快|马上|稍后|稍晚|晚点|回头|之后|"
     r"today|tomorrow|tonight|next\s+week|this\s+week|end\s+of\s+(?:the\s+)?month|"
-    r"(?:mon|tue|wed|thu|fri|sat|sun)(?:day)?|"
+    r"(?<![A-Za-z])(?:mon|tue|wed|thu|fri|sat|sun)(?:day)?(?![A-Za-z])|"
     r"in\s+(?:(?:a|one|two|three|few|several|a couple of)\s+)?\d*\s*(?:minutes?|hours?|days?|weeks?)|asap|soon|later|shortly|"
     r"已发送|已经发送|已确认|已经确认|已完成|已安排|录用|入职|offer|通过|拒绝|同意|接受|"
     r"sent|confirmed|completed|hired|rejected|accepted|approved|"
@@ -776,8 +776,9 @@ def decide_hr_intent(
         if not evidence:
             return _public_error("evidence_invalid")
         context_text = "\n".join(message.text for message in messages if message.text)
+        grounding_text = reply_text.replace(profile.identity.disclosure, "")
         if not forced_reply and not _fact_is_grounded(
-            reply_text, selected_fact_text, context_text,
+            grounding_text, selected_fact_text, context_text,
         ):
             return _fact_reference_error("draft_fact_grounding")
         if (not forced_reply and selected_fact is not None

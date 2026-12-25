@@ -130,7 +130,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 
 `cleanup` 的 --dry-run/--delete 必须显式二选一：缺省 mode_required、同给 dry_run_delete_conflict，均在 Settings/设备/动作前校验。--dry-run 读取 MESSAGE_CLEANUP_DAYS，按 B3 导航/读取/滚动、跨屏去重与原始 unread 事实分类，单行脱敏计数，不删/不写库/不存证/不切换筛选。--delete 打开既有库（create=False、quick_check+当前完整 schema 校验，否则 database_unavailable）、登记 operation、运行 run_message_cleanup_delete 后写终态：先取消已有筛选并核验未筛选（inactive零点击，unknown/失败零删除），不应用已读/未读筛选、不恢复原筛选；每批≤4 down 手势到显式最旧端，再逐屏 up 向新，超期HR无论未读三态均按完整唯一身份删除，系统/时间或身份未知跳过，pending待办保护保留。每条先审计后删除，deleted后复用动作after继续本屏、缺失才重读，跨屏要求重叠；not_performed/unknown停止，unknown不重试，预算耗尽保留已删计数。必须明确底/顶及无断档才完整，否则 partial/top_not_verified等，不能把 changed=False 当顶部。证据写忽略目录。失败返回 audit_failed/workflow_setup_failed/workflow_failed；不得以历史10–20秒估算宣称实测吞吐。serial非空、max-seconds正整数，--db/--manual/--action/其它授权/evidence-dir 返回对应 *_unsupported。delete/dry-run用于其它工作流分别 delete_unsupported/dry_run_unsupported。stdout不含身份/职位/预览/原始证据/绝对路径，delete仅相对evidence_ref；真机已实际执行删除超期会话（本机数据库记录保留），但整批仍可能返回 `partial / top_not_verified`（列表顶部覆盖未证明），列表底部约 30 天边界与完整扫描覆盖尚未全量验收，小步滚动与重叠视口为离线候选做法、真实滚动速度/耗时未在真机校准。
 
-`--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求 LLM，也不校验 LLM 配置；画像 `new_job_greeting` 可覆盖默认句（默认句明确独立开发、非 BOSS 官方功能）。`--evidence-dir` 可选，按 open_job 操作 ID 与点击次数保存点击前列表截图/XML、目标矩形与点击点、点击后详情截图/XML 和标注 HTML；目录建议放在忽略的 `data/acceptance` 下，传入后会增加本机诊断设备读取，默认不启用。
+`--manual`表示用户已确认本次批次，只跳过冷却；省略时自动模式仍执行冷却，日限始终执行。固定文案不请求 LLM，也不校验 LLM 配置；画像 `new_job_greeting` 可覆盖默认句（默认句明确独立开发、非 BOSS 官方功能并含项目实现链接）。`--evidence-dir` 可选，按 open_job 操作 ID 与点击次数保存点击前列表截图/XML、目标矩形与点击点、点击后详情截图/XML 和标注 HTML；目录建议放在忽略的 `data/acceptance` 下，传入后会增加本机诊断设备读取，默认不启用。
 
 ## 依赖
 

@@ -83,7 +83,7 @@ class ProfileCliTests(unittest.TestCase):
                 ])
 
     def test_init_default_disclosure_is_independent_developer_not_official(self):
-        """未传 --disclosure 时采用明确非官方默认披露；自定义披露仍原样保留。"""
+        """未传 --disclosure 时采用含项目实现链接的默认披露；自定义披露仍原样保留。"""
 
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
             root = Path(directory)
@@ -96,10 +96,12 @@ class ProfileCliTests(unittest.TestCase):
             disclosure = document["identity"]["disclosure"]
             self.assertEqual(
                 disclosure,
-                "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通",
+                "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent",
             )
             self.assertIn("独立开发", disclosure)
             self.assertIn("非 BOSS 直聘官方功能", disclosure)
+            self.assertIn("项目实现：https://github.com/bin448482/job-agent", disclosure)
+            self.assertNotIn("www.miidea.top", disclosure)
             self.assertIsNone(document.get("new_job_greeting"))
 
             custom_path = root / "custom.local.json"
