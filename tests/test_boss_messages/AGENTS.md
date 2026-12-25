@@ -1,0 +1,31 @@
+# tests/test_boss_messages/ 目录指南
+
+BOSS 消息测试按主题拆分为本包（不再保留旧单体文件；兼容导入经 `__init__.py` 重新导出 `helpers` 中的常用夹具，供其它测试沿用旧引用）。全部测试只使用合成 XML/PNG、替身设备与假时钟，不读取 `data/`、`.env` 或真实画像/聊天/数据库，不连接真实设备或模型。
+
+## 文件索引
+
+- `__init__.py`：声明测试包并重新导出 `helpers` 中的常用合成夹具，兼容既有外部测试导入。
+- `helpers.py`：共享合成 XML/PNG 编码器、未读筛选列表、角标/聊天/确认框/详情构造器、`_FakeDevice`、`_FakeClock` 与 actions 工厂；仅组织合成输入。
+- `test_badge_evidence.py`（12 方法）：未读角标/红点/计数证据、截图配对、PNG 行过滤器解码、损坏/裁切/错位/矛盾信号保持 unknown 及无可用小角标区域边界。
+- `test_conversation_list.py`（14 方法）：`parse_conversation_list`/`read_conversation_list` 行解析、HR/SYSTEM 分类（显式行类型与 HR 结构优先，预览正文 `System design`/`新职位`/`system` 等词不降级）、公司/职位拆分、边界证据与 facade 透传。
+- `test_conversation_open.py`（18 方法）：`open_conversation` 角标消耗、身份核对、列表 `before` 复用、有界读取、首次点击后列表重定位补点一次与失败/歧义边界。
+- `test_conversation_read.py`（7 方法）：聊天消息解析、`read_conversation`/`scroll_conversation` 视口身份核验、方向/类型/正文与 `before` 复用。
+- `test_conversation_start.py`（10 方法）：顶部入口标签分类、`classify_top_entry_labels`、`start_conversation` 身份/真实确认框/`cl_container` 结构/已沟通继续沟通语义。
+- `test_filter_apply.py`（16 方法）：`set_conversation_filter` 面板容器内定位、选项轮询、确认、`before` 复用、旧“全部”视口 `filter_content_unconfirmed` 与失败收尾诊断。
+- `test_filter_restore.py`（8 方法）：`restore_conversation_filter` 取消控件单击、未筛选确认、遮挡恢复、保留已激活状态与失败原因。
+- `test_list_scroll.py`（7 方法）：`scroll_conversations` 方向/`swipe_count`/`swipe_fraction` 参数校验、进展/边界/视口重叠证据、`before` 复用与离屏 `tv_foot` 不证明到底。
+- `test_locate.py`（4 方法）：`locate_message`/`locate_conversation` 匹配、歧义、不支持页、预算与零点击边界。
+- `test_send_text.py`（19 方法）：`send_text` 输入全文与占位判空、陌生草稿 `draft_present` 零触碰、`replace_verified_draft_sha256`/`required_replace_draft_sha256` 严格匹配、输入失败/歧义救援、`on_input_verified`/点击前预留、单次发送/输入消费/唯一新增出站/失败/发送中/输入法恢复。
+
+共 115 个测试方法；根 `python -m unittest discover -s tests -v` 通过 `__init__.py` 自动发现本包。
+
+## 约束与合同
+
+- 夹具与用例必须保持纯合成数据，不得包含真实身份、聊天、联系方式或 `data/` 内容。
+- 新职位发送 `verify_identity=False`、直接 `send_text` 默认仍核对身份；`draft_present` 零触碰、单次发送、unknown 不重放与证据复用边界不可弱化。
+- 包含 `tv_content_text` 的卡片容器优先归类 `CARD`；显式 `system`/`notification` 行类型优先 SYSTEM，有明确 HR 结构字段时优先 HR。
+- 新增、删除或改名测试文件时同步更新本索引与 `tests/AGENTS.md`；兼容包结构变化同步 `tests/test_boss_messages_package_compat.py` 与 `actions/boss/messages/AGENTS.md`。
+
+## 验证
+
+根入口 `python -m unittest discover -s tests -v`；定向检查 `python -m unittest discover -s tests/test_boss_messages -v`。纯合成离线结果不代表真实设备或实机验收。

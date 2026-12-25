@@ -14,7 +14,7 @@
 
 - 共 23 个测试方法：页面稳定性 6、LLM 结构化输出/HR 重算 12、提示注入纯合成对抗 5。
 - 已覆盖：裁切/缺字段行 unknown、空/缺失/重复 RecyclerView、冲突未读标记、重复身份歧义、旧列表筛选矛盾、真实弹窗与内嵌卡片区分、离屏页脚与筛选证据；合法围栏、非法 JSON、重复键、非有限数、深递归、缺失封套字段/refusal/空内容、超长正文与封套、传输/HTTP 错误映射、配置前置拒绝；HR 输出缺字段/事实校验失败最多一次重算反馈、未知事实键、伪造证据与客户端错误不重算；注入预览/卡片内容保持数据、模型输出不能附加坐标/授权字段、UI 恢复候选绑定、unknown 分类不重试、授权只来自运行状态和白名单原因码。
-- 未覆盖/记录边界：`request_json` 仅在封套或正文结构非法时拒绝，不检查非空合法 JSON 的 `finish_reason` 标记（`content_filter`/`length` 但正文完整合法时当前仍接受，未写成通过断言）；`request_text`/SSE、PNG 多模态与设备动作侧身份核验不在本工作项范围（已有 `test_llm_recovery.py`、`test_llm_visual_review.py`、`test_boss_messages.py` 覆盖）；`tests/AGENTS.md` 根索引更新受本任务目录限制未改，需由集成任务同步。
+- 未覆盖/记录边界：`request_json` 仅在封套或正文结构非法时拒绝，不检查非空合法 JSON 的 `finish_reason` 标记（`content_filter`/`length` 但正文完整合法时当前仍接受，未写成通过断言）；`request_text`/SSE、PNG 多模态与设备动作侧身份核验不在本工作项范围（已有 `test_llm_recovery.py`、`test_llm_visual_review.py`、`tests/test_boss_messages/test_send_text.py` 覆盖）；根 `tests/AGENTS.md` 已同步列出本目录；CI tests job 在根 unittest 之后显式运行本目录，固化纯合成 hardening 层。
 
 ## 约束
 

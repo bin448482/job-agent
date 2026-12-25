@@ -4,6 +4,7 @@
 - 审核基线：`main` @ `e3bc0f2eb8667664674c8461e99de37a0f0fa6df`
 - 文档用途：记录公开发布前的只读审核结论、整改优先级和发布前测试计划。
 - 边界说明：本次审核未修改生产代码，未操作真实手机、真实业务库或真实 LLM，也未完成工作流实机验收；以下结论不能替代实机验收结果。
+- 结构说明：A6/A7/A10 等条目中的 `actions/boss/messages.py`、`tests/test_boss_messages.py`、`tests/test_workflows/test_workflows.py` 路径与行号以及“根 discovery 不递归”等判断是 2026-12-20 拆分前的历史快照；当前目录与入口以 `actions/boss/messages/AGENTS.md`、`tests/test_boss_messages/AGENTS.md`、`tests/test_workflows/AGENTS.md`、`tests/AGENTS.md` 等当前索引为准，历史行号不再对应当前文件。
 
 > **后续真机进展（当前状态）**：本文是 2026-12-20 的只读审核快照，以下“未实机验收”等结论描述审核当时的状态，不代表当前状态。后续已在真机实际跑通核心流程（新职位批次发送固定招呼、未读 HR 主流程与真实回复、Inbox 人工回复与核对收敛、消息清理正式删除等），同时仍有剩余边界和异常情形在补验；当前统一口径和已验收范围见 [README 当前状态与能力](../README.md)。离线、假数据、自动测试、CI 或回放通过仍不能替代真机验收。
 
@@ -149,9 +150,8 @@
 #### 阶段 2：测试门禁转绿
 
 - 修复 A10（固定 `CheckpointPruneTests` 时钟，保留删除/保留/幂等断言），运行：
-  - `python -m unittest discover -s tests/test_workflows -p test_workflows.py -k CheckpointPruneTests -v`
+  - `python -m unittest tests.test_workflows.test_workflow_core.CheckpointPruneTests -v`
   - `python -m unittest discover -s tests -q`
-  - `python -m unittest discover -s tests/test_workflows -q`
 - 修复 A11（Profile 测试输出显式临时根，同名 sentinel 不变，测试后仓库无新增本机产物）；
 - 补 A7 的 `run_inbox_reply` 端到端合成测试（真实入口 + 真实 B2 + 临时 SQLite + 替身帧）；
 - 在 `ruff==0.17.7` 环境运行 `python -m ruff check .`；

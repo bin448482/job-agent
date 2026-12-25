@@ -19,8 +19,8 @@
 
 | 门禁 | 命令 | 当前结果 |
 |---|---|---|
-| 根 unittest | `python -m unittest discover -s tests -q` | 1089 收集（含工作流 289、数据库 29、发现守卫 2）；本工作树 1042 通过、47 个缺本机回放语料 skip |
-| 回放门禁 | `python scripts/replay_gate.py --full` | 本机带 `data/` 语料：executed=1089，skipped=0，failed=0，result=passed，coverage=complete |
+| 根 unittest | `python -m unittest discover -s tests -v` | 1148 收集（含 `test_workflows` 318、`test_cli` 251、`test_boss_messages` 115、`replay` 75、`test_market` 60、`test_database` 29、`test_hardening` 23、发现守卫 2 等）；本工作树 1101 通过、47 个缺本机回放语料 skip、0 失败 |
+| 回放门禁 | `python scripts/replay_gate.py --full` | 与根 unittest 同入口（`discover -s tests`）；带本机 `data/` 语料时 skipped=0、failed=0、result=passed、coverage=complete，本工作树无本机语料为 1148 收集、47 skip、failed=0、coverage incomplete（环境边界） |
 | HR 离线校验 | `python evals/promptfoo/validate_offline.py` | PASS，22 个合成案例 |
 | 市场离线校验 | `python evals/market/validate_offline.py` | PASS，20 个抽取案例、6 个画像映射案例 |
 | Skill 离线校验 | `python evals/skills/validate_offline.py` | PASS，四套共 73 个案例 |
@@ -28,10 +28,10 @@
 
 注意：
 
-- `tests/test_workflows/` 与 `tests/test_database/` 已通过各自的 `__init__.py` 纳入根 `discover -s tests`；根 `python -m unittest discover -s tests -v` 一个入口覆盖全部测试，CI 与本地使用同一入口，无需另跑工作流专项。`tests/test_test_discovery.py` 守卫要求含 `test_*.py` 的子目录具备 `__init__.py` 并断言根发现可到达 database/workflows；`tests/test_cli/test_profile.py` 改为方法内导入 `TestInboxSupplement`，每个测试只收集一份。
-- 回放 dialog 严格帧用例已由自包含合成严格 dialog 夹具（`tests/replay/test_candidates_replay.py` 的 `DialogCandidateReplayTests`）覆盖；本机带语料门禁不再有 skip，上表为 2026-12-25 主工作树基线（executed=1089、skipped=0、failed=0、passed、coverage complete）。
+- `tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等含 `test_*.py` 的子目录已通过各自的 `__init__.py` 纳入根 `discover -s tests`；根 `python -m unittest discover -s tests -v` 一个入口覆盖全部测试，CI 与本地使用同一入口，无需另跑工作流或 CLI 专项。`tests/test_test_discovery.py` 守卫要求含 `test_*.py` 的子目录具备 `__init__.py` 并断言根发现可到达 database/workflows；`TestInboxSupplement` 现位于 `tests/test_cli/test_inbox_local.py`，每个测试只收集一份。
+- 回放 dialog 严格帧用例已由自包含合成严格 dialog 夹具（`tests/replay/test_candidates_replay.py` 的 `DialogCandidateReplayTests`）覆盖；本机带语料门禁不再有 skip，上表为 2026-12-25 基线（带本机语料 skipped=0、failed=0、passed、coverage complete；`--full` 与根 unittest 同入口，当前基线 1148 收集）。
 - 本机语料与 catalog 位于被忽略的 `data/`；新克隆/worktree/CI 缺语料时依赖本机语料的回放测试仍会显式 skip（本工作树根发现 47 个既有 skip），属于“未覆盖”而非通过（这是 CI/新克隆环境边界，不是本机门禁 skip）。
-- CI（`.github/workflows/ci.yml`）现已加入三条不读 `.env`、不联网模型的离线校验（HR、市场、Skill）；CI 仍不运行本机 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，也不替代本机语料回放与直连手机设备层测试；main 已推送（`7391d35` 及本记录后续提交），云端实际执行结果仍以 GitHub Actions 为准待确认/后续核查。
+- CI（`.github/workflows/ci.yml`）现已加入三条不读 `.env`、不联网模型的离线校验（HR、市场、Skill），并在 lint job 追加只读 `python scripts/sync_skills.py --check`、在 tests job 根 unittest 后显式运行 `python -m unittest discover -s tests/test_hardening -v`（23 个纯合成加固测试，根发现已覆盖，此步固化该层）；CI 仍不运行本机 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，也不替代本机语料回放与直连手机设备层测试；main 已推送（`7391d35` 及本记录后续提交），云端实际执行结果仍以 GitHub Actions 为准待确认/后续核查。
 - 真机设备层（R4）六项清单已于 2026-12-25 基于本机脱敏证据全部通过：发现/绑定、只读 doctor、读屏/截图尺寸、点击/滑动/文本输入与输入法恢复（含 FlyIME 限制与 ADBKeyBoard 核对）、设备锁、断开/重连；证据保存在本机忽略目录 `data/acceptance/2026-12-25-device-layer/`，不含序列号、原始 XML、截图或聊天正文；设备层不依赖真实 HR 内容，重连验证只读且未重放业务动作。
 - 2026-12-25 本地最终验收记录（含未通过项与残留）见本文第六节；它是确定性/本机证据结论，不是“全部通过”或“真机通过”声明；R3 未达门槛已由用户于 2026-12-25 明确决定记录豁免（不等于通过，未通过事实保留）。
 
@@ -40,18 +40,18 @@
 | 能力/模块 | 确定性合同/单元测试 | 回放/合成序列 | 黄金集/模型评估 | 备注与边界 |
 |---|---|---|---|---|
 | BOSS 导航/页面识别/弹窗 | `tests/test_boss_navigation.py` | `tests/replay/test_page_replay.py`、`test_device_replay.py`（严格帧） | — | 覆盖识页、恢复、顶部入口确认/取消、复用守卫、unknown 与歧义边界 |
-| 职位读取/新职位批次 | `tests/test_boss_jobs.py`、`tests/test_workflows/test_workflows.py`（新职位类）、`tests/test_cli/test_new_jobs_evidence.py`、`tests/test_cli/test_workflow.py` | `tests/replay/test_jobs_replay.py`（有本机语料时） | — | 包含去重跳过、预算余量、草稿哈希替换、证据目录；真实岗位状态属现场观察 |
-| 未读 HR 工作流/语义 | `tests/test_workflows/test_workflows.py`、`tests/test_cli/test_workflow.py`、`tests/test_llm_visual_review.py`、`tests/test_llm_recovery.py` | `tests/replay/test_unread_graph_replay.py`（合成序列）、`test_candidates_replay.py` | `tests/testdata/hr_reply_golden.json` 22 例；`evals/promptfoo` | 覆盖授权、审核 hold、`needs_review`、unknown、并行分支、恢复、顶部动作；真实 HR 回复只作现场观察 |
-| 消息 Inbox（verify/reply/reconcile/supplement/dismiss） | `tests/test_workflows/test_inbox_reply_flow.py`、`tests/test_workflows/test_workflows.py`、`tests/test_cli/test_inbox_reconcile.py`、`tests/test_cli/test_workflow.py`、`tests/test_cli/test_main.py` | `test_unread_graph_replay.py` 相关合成预演 | — | 覆盖草稿哈希、显式替换/确认未发出、外部人工出站保护、恢复失败警告、supplement 事实保留；真实发送/删除属现场观察 |
-| 单会话回复 `unread-reply` | `tests/test_cli/test_workflow.py`、`tests/test_workflows/test_workflows.py` | 合成序列 | — | 覆盖目标键、授权透传、未知键 `not_found`、当前视口无 HR 文本的有界上滑 |
-| 聊天顶部入口 `chat-shortcut` | `tests/test_boss_navigation.py`、`tests/test_cli/test_workflow.py`、`tests/test_workflows/test_workflows.py` | 合成序列 | — | 覆盖入口/确认/取消、真实弹窗与内嵌卡区分、单次点击、unknown 不重放 |
-| 消息清理 | `tests/test_boss_cleanup.py`、`tests/test_cli/test_workflow.py`、`tests/test_workflows/test_workflows.py` | `tests/replay/test_candidates_replay.py`（筛选/清理菜单/确认框结构）、`test_conversations_replay.py` | — | 覆盖模式二选一、清除/恢复筛选、最旧端、视口重叠、先审计后删除、unknown 不重放、pending 保护 |
-| 自动调度 `auto plan/run` | `tests/test_cli/test_auto.py`、`tests/test_workflows/test_workflows.py`、`tests/test_database/test_database.py` | — | — | 覆盖未读优先级、A/B/C/unknown/device 分类、重试耗尽停机、reconcile 预收敛、夜间窗口、journal 脱敏 |
-| 画像/简历/本地补充 | `tests/test_llm_resume_html.py`、`tests/test_llm_resume_import.py`、`tests/test_llm_profile_extract.py`、`tests/test_cli/test_profile.py`、`tests/test_cli/test_workflow.py` | — | `tests/testdata/resume_profile_golden.json` | 纯本地/离线合同；公开夹具只用虚构数据 |
-| 岗位市场分析（Job Supervisor） | `tests/test_market/`、`tests/test_cli/test_workflow.py`（若涉及） | — | `tests/testdata/market_golden.json` 20 JD + 6 画像；`evals/market` | 真实模型评估按 `evals/market` 流程，输入为合成数据 |
+| 职位读取/新职位批次 | `tests/test_boss_jobs.py`、`tests/test_workflows/test_new_jobs.py`、`tests/test_cli/test_new_jobs_evidence.py`、`tests/test_cli/test_workflow_command.py` | `tests/replay/test_jobs_replay.py`（有本机语料时） | — | 包含去重跳过、预算余量、草稿哈希替换、证据目录；真实岗位状态属现场观察 |
+| 未读 HR 工作流/语义 | `tests/test_workflows/test_unread_capture_reply.py`、`test_top_actions.py`、`test_unread_recovery.py`、`test_unread_filter.py`、`test_visual_review.py`、`test_contract_filter.py`、`tests/test_cli/test_unread_workflow.py`、`tests/test_llm_visual_review.py`、`tests/test_llm_recovery.py` | `tests/replay/test_unread_graph_replay.py`（合成序列）、`test_candidates_replay.py` | `tests/testdata/hr_reply_golden.json` 22 例；`evals/promptfoo` | 覆盖授权、审核 hold、`needs_review`、unknown、并行分支、恢复、顶部动作；真实 HR 回复只作现场观察 |
+| 消息 Inbox（verify/reply/reconcile/supplement/dismiss） | `tests/test_workflows/test_inbox_reply_flow.py`、`test_inbox_verify_and_records.py`、`test_contract_inbox_reply.py`、`tests/test_cli/test_inbox_reconcile.py`、`test_inbox_reply.py`、`test_inbox_verify.py`、`test_inbox_local.py`、`test_main.py` | `test_unread_graph_replay.py` 相关合成预演 | — | 覆盖草稿哈希、显式替换/确认未发出、外部人工出站保护、恢复失败警告、supplement 事实保留；真实发送/删除属现场观察 |
+| 单会话回复 `unread-reply` | `tests/test_cli/test_unread_workflow.py`、`tests/test_workflows/test_unread_capture_reply.py` | 合成序列 | — | 覆盖目标键、授权透传、未知键 `not_found`、当前视口无 HR 文本的有界上滑 |
+| 聊天顶部入口 `chat-shortcut` | `tests/test_boss_navigation.py`、`tests/test_cli/test_chat_shortcut.py`、`tests/test_workflows/test_top_actions.py` | 合成序列 | — | 覆盖入口/确认/取消、真实弹窗与内嵌卡区分、单次点击、unknown 不重放 |
+| 消息清理 | `tests/test_boss_cleanup.py`、`tests/test_cli/test_cleanup_workflow.py`、`tests/test_cli/test_cleanup_delete.py`、`tests/test_workflows/test_cleanup_helpers_split.py` | `tests/replay/test_candidates_replay.py`（筛选/清理菜单/确认框结构）、`test_conversations_replay.py` | — | 覆盖模式二选一、清除/恢复筛选、最旧端、视口重叠、先审计后删除、unknown 不重放、pending 保护 |
+| 自动调度 `auto plan/run` | `tests/test_cli/test_auto.py`、`tests/test_workflows/test_inbox_verify_and_records.py`、`tests/test_database/test_database.py` | — | — | 覆盖未读优先级、A/B/C/unknown/device 分类、重试耗尽停机、reconcile 预收敛、夜间窗口、journal 脱敏 |
+| 画像/简历/本地补充 | `tests/test_llm_resume_html.py`、`tests/test_llm_resume_import.py`、`tests/test_llm_profile_extract.py`、`tests/test_cli/test_profile.py`、`tests/test_cli/test_inbox_local.py` | — | `tests/testdata/resume_profile_golden.json` | 纯本地/离线合同；公开夹具只用虚构数据 |
+| 岗位市场分析（Job Supervisor） | `tests/test_market/` | — | `tests/testdata/market_golden.json` 20 JD + 6 画像；`evals/market` | 真实模型评估按 `evals/market` 流程，输入为合成数据 |
 | Doctor/配置/数据库 | `tests/test_config.py`、`tests/test_doctor/`、`tests/test_cli/test_doctor.py`、`tests/test_database/test_database.py` | — | — | 迁移在临时库验证；未操作 `data/` 真实业务库；doctor 不替代实机设备层 |
 | Skill 指令 | `tests/test_llm_resume_html.py`、`python evals/skills/validate_offline.py` | — | `evals/skills/<skill>/cases.json`（四套共 73 例） | 模型正式评估需按流程执行，结果留忽略目录；离线校验不等于正式评估 |
-| 回放语料库 | `tests/replay/*` | 本机 catalog + 合成序列 | — | 本机当前：251 审核/预筛标签帧；严格读动作 `inspect_page 18/18`、`read_job_list 2/2`、`read_conversation_list 10/10`、`read_conversation 3/3`、`capture_recovery_evidence 18/18`；dialog 候选由自包含合成严格 dialog 夹具覆盖；本机带语料回放门禁 executed=1089/skipped=0/failed=0/coverage=complete；覆盖限制见下文 |
+| 回放语料库 | `tests/replay/*` | 本机 catalog + 合成序列 | — | 本机当前：251 审核/预筛标签帧；严格读动作 `inspect_page 18/18`、`read_job_list 2/2`、`read_conversation_list 10/10`、`read_conversation 3/3`、`capture_recovery_evidence 18/18`；dialog 候选由自包含合成严格 dialog 夹具覆盖；`--full` 与根 unittest 同入口（当前基线 1148 收集），本机带语料回放门禁 skipped=0/failed=0/coverage=complete，本工作树无本机语料 47 skip；覆盖限制见下文 |
 
 ## 四、当前已知遗漏与边界
 
@@ -87,10 +87,10 @@
 
 ### 总体状态
 
-- **本机确定性门禁通过**：根 unittest 1089 收集（含工作流 289、数据库 29、发现守卫 2；带语料主工作树记录 0 skip，本工作树缺语料执行 47 个既有 corpus skip）、本机带 `data/` 语料回放门禁 `executed=1089 / skipped=0 / failed=0 / result=passed / coverage=complete`、三条离线合成黄金集校验通过。
+- **本机确定性门禁通过**：根 unittest 1148 收集（含 `test_workflows` 318、`test_cli` 251、`test_boss_messages` 115、`test_database` 29、`test_hardening` 23、发现守卫 2 等；带语料主工作树记录 0 skip，本工作树缺语料执行 1101 通过、47 个既有 corpus skip、0 失败）、本机带 `data/` 语料回放门禁 `skipped=0 / failed=0 / result=passed / coverage=complete`（`--full` 与根 unittest 同入口）、三条离线合成黄金集校验通过。
 - **R4 直连手机设备层六项清单通过**：基于本机脱敏证据，不依赖真实 HR 内容。
 - **R3 正式模型评估未达既有门槛，已按用户决定记录豁免**：最新 HR 提示词与受影响的 `job-agent-onboarding`、`job-agent-quick-reference` 三轮正式评估均未达到既有门槛；断言、案例与门槛未放宽。**用户于 2026-12-25 明确决定记录豁免**：接受该未通过事实，不修复、不复跑；豁免不等同于通过，不冒称全部通过；不删除失败结果与证据路径。
-- **CI 云端结果待确认**：`.github/workflows/ci.yml` 已含 Ruff、gitleaks、根 unittest 与三条离线校验；main 已推送（`7391d35` 及本记录后续提交），云端 Actions 实际执行结果仍以 GitHub 为准待确认/后续核查。
+- **CI 云端结果待确认**：`.github/workflows/ci.yml` 已含 Ruff + 只读 `sync_skills.py --check`、gitleaks、根 unittest、显式 `tests/test_hardening` 合成层与三条离线校验；main 已推送（`7391d35` 及本记录后续提交），云端 Actions 实际执行结果仍以 GitHub 为准待确认/后续核查。
 
 **结论**：本机确定性门禁与 R4 设备层已通过；R3 正式模型评估未达门槛，但已按用户决定记录豁免（未通过事实保留，不计为通过）；CI 云端 Actions 结果待确认；因此不宣称全部验收通过或真机通过。
 
@@ -98,8 +98,8 @@
 
 | 层/门禁 | 命令或位置 | 2026-12-25 结果 |
 |---|---|---|
-| 工作流合同/根 unittest | `python -m unittest discover -s tests -q` | 1089 收集（含工作流 289、数据库 29），带语料主工作树通过、0 skip |
-| 页面回放门禁（本机语料） | `python scripts/replay_gate.py --full` | executed=1089，skipped=0，failed=0，result=passed，coverage=complete |
+| 工作流合同/根 unittest | `python -m unittest discover -s tests -v` | 1148 收集（含 `test_workflows` 318、`test_cli` 251、`test_boss_messages` 115、`test_database` 29、`test_hardening` 23 等）；带语料主工作树通过、0 skip，本工作树 1101 通过、47 skip、0 失败 |
+| 页面回放门禁（本机语料） | `python scripts/replay_gate.py --full` | 与根 unittest 同入口；带本机语料 skipped=0，failed=0，result=passed，coverage=complete |
 | HR 离线校验 | `python evals/promptfoo/validate_offline.py` | PASS，22 个合成案例 |
 | 市场离线校验 | `python evals/market/validate_offline.py` | PASS，20 个抽取案例 + 6 个画像映射案例 |
 | Skill 离线校验 | `python evals/skills/validate_offline.py` | PASS，四套共 73 个案例（18/12/23/20） |
@@ -114,7 +114,7 @@
    - `job-agent-onboarding`：结果目录 `data/evals/skills/job-agent-onboarding/20261224T170351Z`；rubric 通过 17/16/16（门槛每轮至少 18），`auto-run-needs-user-facts-profile-offer`、`unread-five-default-authorizations` 三轮重复失败。
    - `job-agent-quick-reference`：结果目录 `data/evals/skills/job-agent-quick-reference/20261224T170351Z`；rubric 通过 20/20/20（门槛每轮至少 21），无三轮重复失败案例。
    - 状态：2026-12-25 用户明确决定记录豁免——接受未通过事实、不修复、不复跑，豁免不等同于通过；失败结果与上述本机忽略目录证据保留，不删除、不提交。
-2. **CI 云端结果待确认**：三条离线校验已配置在 CI，main 已推送（`7391d35` 及本记录后续提交），云端 Actions 实际执行结果仍以 GitHub 为准待确认/后续核查；CI 仍不运行 `replay_gate.py`、不读 `.env`/真实画像/业务库/语料，缺语料时 skip 属环境边界而非本机门禁 skip。CI 绿灯也不代表本机完整回放或设备层已覆盖。
+2. **CI 云端结果待确认**：三条离线校验与只读 `sync_skills.py --check`、`tests/test_hardening` 合成层已配置在 CI，main 已推送（`7391d35` 及本记录后续提交），云端 Actions 实际执行结果仍以 GitHub 为准待确认/后续核查；CI 仍不运行 `replay_gate.py`、不读 `.env`/真实画像/业务库/语料，缺语料时 skip 属环境边界而非本机门禁 skip。CI 绿灯也不代表本机完整回放或设备层已覆盖。
 3. **R5 本地记录收口**：本记录即 R5 的本地文档收口并已随 main 推送；本机完整回放与直连设备层证据只留本机忽略目录，不进入 Git，CI 无法替代本机 `replay_gate` 全量证据。
 
 ### 证据位置
@@ -126,6 +126,6 @@
 ### 已合并事实（参考）
 
 - R1 文档/索引/Skill 三处副本同步：合并 `238aaec0783912b4c90300df4d733596b5410378`（skill 提交 `aa7479e473d42e507dc9c6a90aa3914ee3c3397e`；文档同步 `37b411f` 与 `43a3586` 等）。
-- R2 dialog 严格帧合成夹具：合并 `d9c34ca1f74866a7ad06748eef02c1beaf4cc332`（分提交 `4ca8cc3`），主工作树验证回放门禁 executed=1089、skipped=0、failed=0、coverage=complete。
+- R2 dialog 严格帧合成夹具：合并 `d9c34ca1f74866a7ad06748eef02c1beaf4cc332`（分提交 `4ca8cc3`），主工作树验证回放门禁带语料 skipped=0、failed=0、coverage=complete（当前基线 1148 收集）。
 - R3 未达门槛记录：合并 `b96b5ea` / `8c994cf`（结果见上，仍保持未通过；2026-12-25 用户明确记录豁免，不计为通过）。
 - R4 设备层留档：合并 `1684f491451e1426dc0eaba2d1847b265b2b0672`（分提交 `3e537fe`）。

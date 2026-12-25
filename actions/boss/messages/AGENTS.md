@@ -1,0 +1,34 @@
+# actions/boss/messages/ 目录指南
+
+`actions.boss.messages` 是 BOSS 会话列表与聊天动作的兼容包：原单体消息动作模块已按职责拆入本目录（旧单体文件已删除，`actions.boss.messages` 现为包），`__init__.py` 重新导出旧公开契约与既有引用/测试 patch 符号。`tests/test_boss_messages_package_compat.py` 断言子模块集合、每个函数/类只在唯一子模块定义且兼容包导出同一对象。
+
+## 目录职责
+
+实现 B2 沟通/身份/输入/发送增量核验、B3 筛选应用与恢复、会话列表解析/滚动、聊天打开/读取/滚动、消息与会话只读定位、角标/截图未读证据与 PNG 解码；复用 `actions.boss.types`、`actions.boss._xml` 与已绑定 device 接口，不实现 ADB、工作流顺序、模型决策或业务库持久化。
+
+## 文件索引
+
+- `__init__.py`：兼容导出；`_MessagesPackage` 在替换包属性时同步已导入子模块的符号，保持既有测试 patch 生效。
+- `models.py`：BOSS 会话列表与聊天的数据模型、会话筛选/类型枚举和动作结果类型（`ConversationRef`、`ConversationSummary`、`Message`、`SendTextResult` 等）。
+- `png.py`：解码配对截图 PNG、校验行过滤器与计算小角标区域红色像素。
+- `identity.py`：归一会话身份（公司+联系人，依次回退联系人+职位、联系人+预览 SHA-256）、匹配列表行与会话引用、计算跨视口重叠引用。
+- `list_parser.py`：解析会话列表 XML/截图，生成会话摘要、筛选状态与边界证据；HR/SYSTEM 分类与未读角标证据。
+- `runtime.py`：消息动作共享的页面读取、错误构造、列表快照、`before` 复用守卫与滚动原语。
+- `filters.py`：`set_conversation_filter` 面板定位/选项轮询/确认与失败收尾，`restore_conversation_filter` 清除已激活筛选、保留已激活状态与遮挡恢复。
+- `listing.py`：`read_conversation_list` 配对截图读取与 `before` XML 复用、`scroll_conversations` 方向/手势/进展与边界证据。
+- `chat.py`：解析聊天视口消息方向/类型/正文，核验聊天身份，`open_conversation`/`read_conversation`/`scroll_conversation` 与列表复用重试。
+- `send.py`：`start_conversation` 沟通开始、输入草稿哈希与替换保护、`send_text` 输入全文/发送前预留/单次点击/输入消费/唯一新增出站核验、`chat_input_draft_sha256`。
+- `locate.py`：`locate_message`/`locate_conversation` 只读定位、匹配/歧义/预算与短哈希键。
+- `AGENTS.md`：本目录职责、索引与维护要求。
+- `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
+
+## 约束与合同
+
+- 外部与测试继续通过 `from actions.boss.messages import ...` 或 `actions.boss.messages.<子模块>` 引用；`__all__` 仅保留既有公开导出名单，旧符号不删除。
+- 每个函数/类只在一个子模块定义，`__init__.py` 不复制实现；新增或移动符号时同步 `__init__.py` 兼容导出与 `tests/test_boss_messages_package_compat.py`。
+- 发送、筛选恢复、身份、草稿保护、unknown 不重放与证据复用合同不变；不在本目录实现 ADB 或写业务库。
+- 本目录职责与文件变化同步 `actions/boss/AGENTS.md`。
+
+## 验证
+
+在仓库根运行 `python -m unittest discover -s tests -v`（已覆盖相关测试）；定向兼容检查为 `python -m unittest tests.test_boss_messages_package_compat -v`，行为测试位于 `tests/test_boss_messages/`。

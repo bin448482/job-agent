@@ -19,10 +19,11 @@
 - `actions.py`：薄 BossActions facade，统一 BOSS operation ID/总预算/trace，公开 B0–B4、筛选恢复及取证/弹窗确认；屏幕尺寸仅实例内缓存，读取失败不缓存。
 - `navigation.py`：保守识页、最新 XML 入口、通知来源/导航/共享截止和父子 trace；dialog_roots 排除消息流内嵌卡后识别真实弹窗及严格交换确认框。
 - `jobs.py`：当前视口职位列表/详情、唯一重定位、有限滚动和同次点击取证；详情仅 partial，不声称完整 JD。
-- `messages.py`：B2 沟通/身份/输入/发送增量核验（含用户确认草稿哈希的严格发送前匹配与 `draft_present` 零触碰）；B3 筛选应用/恢复、列表配对证据/三态未读、聊天视口（卡片容器优先归类 `CARD`，含 `tv_content_text` 也不改判人工文本）、只读定位与有界滚动。
+- `messages/`：兼容包（旧单体消息模块已删除，`__init__.py` 重新导出旧公开契约与测试 patch 符号并同步子模块属性）；子模块 `models.py`/`png.py`/`identity.py`/`list_parser.py`/`runtime.py`/`filters.py`/`listing.py`/`chat.py`/`send.py`/`locate.py`，详见 `messages/AGENTS.md`。覆盖 B2 沟通/身份/输入/发送增量核验（含用户确认草稿哈希的严格发送前匹配与 `draft_present` 零触碰）；B3 筛选应用/恢复、列表配对证据/三态未读、聊天视口（卡片容器优先归类 `CARD`，含 `tv_content_text` 也不改判人工文本）、只读定位与有界滚动。
 - `shortcuts.py`：顶部简历/微信/电话入口与真实确认/取消；精确标签、独立按钮边界定位、入口状态和简历已发送系统行分类（含「您的附件简历…已发送给Boss」，「请求已发送」不算）。
 - `cleanup.py`：按最新列表唯一身份长按目标、菜单归属、同联系人确认及删除后目标/邻居核验；不判天数、未读/拒绝资格，不写业务审计。
 - `recovery.py`：配对取证、确定性 UiCandidateId、真实弹窗唯一关闭/知悉确认，排除内嵌卡。
+- `messages/AGENTS.md`：`messages` 兼容包的职责、子模块索引、兼容导出与验证入口。
 - `AGENTS.md`：本目录职责、索引、现行合同与维护要求。
 - `CLAUDE.md`：仅通过 @AGENTS.md 转引本指南。
 
