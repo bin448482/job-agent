@@ -478,7 +478,7 @@ class ProfileCliTests(unittest.TestCase):
     def test_pending_dedupes_and_reports_zero_when_empty(self):
         """pending 复用既有问题生成并跨会话去重；无待办时计数为零且退出 0。"""
 
-        from tests.test_cli.test_workflow import TestInboxSupplement
+        from tests.test_cli.test_inbox_local import TestInboxSupplement
 
         helper = TestInboxSupplement()
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
@@ -560,7 +560,7 @@ class ProfileCliTests(unittest.TestCase):
 
         from llm.client import JsonCallResult
 
-        from tests.test_cli.test_workflow import TestInboxSupplement
+        from tests.test_cli.test_inbox_local import TestInboxSupplement
 
         helper = TestInboxSupplement()
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
@@ -627,7 +627,7 @@ class ProfileCliTests(unittest.TestCase):
 
         from llm.client import JsonCallResult
 
-        from tests.test_cli.test_workflow import TestInboxSupplement
+        from tests.test_cli.test_inbox_local import TestInboxSupplement
 
         helper = TestInboxSupplement()
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
