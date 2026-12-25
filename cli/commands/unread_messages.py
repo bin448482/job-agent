@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import sqlite3
 import sys
 import uuid
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 from actions.boss import BossActions
@@ -16,12 +14,11 @@ from actions.device import AndroidAdbDevice, TraceContext
 from workflows.context import RunContext
 
 from .._output import emit_json as _emit
-
-
-_REQUIRED_TABLES = frozenset({
-    "jobs", "job_listing_aliases", "job_discoveries", "hr_conversations",
-    "hr_messages", "operation_records", "workflow_decisions",
-})
+from ._workflow_support import (
+    _REQUIRED_TABLES as _REQUIRED_TABLES,
+    check_existing_database,
+    run_shared_preflight,
+)
 
 
 def new_operation_id() -> str:
@@ -68,65 +65,26 @@ def unread_messages_command(args: Any) -> int:
             max_conversations=max_conversations,
         ), 2)
 
-    root = Path.cwd().resolve()
-    from ._profile_store import default_profile_path, resolve_path
-
-    profile_path = resolve_path(getattr(args, "profile", None), default_profile_path())
-    try:
-        from llm.preflight import check_llm_preflight, load_profile
-
-        preflight = check_llm_preflight(
-            settings,
-            profile_path,
-            repo_root=root,
-            prompt_dir=root / "llm" / "prompts",
-            env_path=root / ".env",
-            probe=True,
-        )
-    except Exception:
-        return _emit(_failed(
-            operation_id, "preflight_unavailable",
-            max_conversations=max_conversations,
-        ), 2)
-    if not preflight.ok:
+    profile, reason, blocking_codes = run_shared_preflight(
+        settings, getattr(args, "profile", None),
+    )
+    if reason is not None:
         payload = _failed(
-            operation_id, "preflight_failed",
-            max_conversations=max_conversations,
+            operation_id, reason, max_conversations=max_conversations,
         )
-        payload["preflight_errors"] = list(preflight.blocking_codes)
+        if blocking_codes is not None:
+            payload["preflight_errors"] = list(blocking_codes)
         return _emit(payload, 2)
-    loaded = load_profile(profile_path)
-    if not loaded.valid or loaded.profile is None:
-        return _emit(_failed(
-            operation_id, loaded.error_code or "profile_invalid",
-            max_conversations=max_conversations,
-        ), 2)
-    profile = loaded.profile
     from workflows.boss.unread_messages import run_unread_message_batch
 
     connection = None
     try:
-        try:
-            connection = open_db(settings.db_path, initialize=False, create=False)
-            integrity = connection.execute("PRAGMA quick_check").fetchall()
-            tables = {
-                row[0] for row in connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
-        except (OSError, sqlite3.Error, ValueError):
+        connection, database_failure = check_existing_database(
+            settings.db_path, open_db=open_db,
+        )
+        if database_failure is not None:
             return _emit(_failed(
-                operation_id, "database_unavailable",
-                max_conversations=max_conversations,
-            ), 1)
-        if len(integrity) != 1 or integrity[0][0] != "ok":
-            return _emit(_failed(
-                operation_id, "database_unavailable",
-                max_conversations=max_conversations,
-            ), 1)
-        if not _REQUIRED_TABLES.issubset(tables):
-            return _emit(_failed(
-                operation_id, "database_schema_invalid",
+                operation_id, database_failure,
                 max_conversations=max_conversations,
             ), 1)
         trace = TraceContext.create(log_dir=settings.trace_log_dir)
