@@ -115,7 +115,7 @@ python -m cli workflow chat-shortcut --serial SERIAL --action resume|confirm-res
 python -m cli workflow cleanup --serial SERIAL --dry-run [--max-seconds N]
 python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 ```
-通用工作流调用 `workflows.handlers`；`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。新职位批次不要求 LLM 配置，不会因缺少 `LLM_*` 提前结束。`--help` 不读取 `.env`。
+`workflow` 按 `workflow_id` 分派到对应专用处理器：`cleanup`、`chat-shortcut`、`new-jobs`、`unread-messages`、`unread-reply`；未知 `workflow_id` 输出原 stderr 错误并返回退出码 1。`new-jobs` 从 `.env` 读配置并运行 BOSS 新职位批次，始终输出单行 JSON，不需要额外格式开关，也不输出招呼正文或密钥。新职位批次不要求 LLM 配置，不会因缺少 `LLM_*` 提前结束。`--help` 不读取 `.env`。
 
 每次工作流分派由 `dispatch_logged`（旧名 `_dispatch_logged`）预生成并注入 operation_id，在 serial 级 OS 设备锁内执行并保留业务退出码。锁覆盖六类设备入口，跨工作树/库/进程共享，不承诺跨主机；忙时 blocked/device_busy 立即返回1。stdout 为脱敏单行业务 JSON，保留 operation_id，不提供运行监控命令/提示/事件跟随。
 
@@ -137,7 +137,6 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 
 - `doctor` 模块（医生诊断）
 - `database` 模块（数据库查询）
-- `workflows.handlers` 模块（保留的通用工作流执行）
 - `workflows.boss.new_jobs` 模块（BOSS 新职位批次）
 - `workflows.boss.unread_messages` 模块（BOSS 未读 HR 多会话工作流）
 - `workflows.boss.unread_graph` 模块（正式批量与单会话目标图）；`unread_reply` 仅旧兼容入口
@@ -166,7 +165,7 @@ python -m cli workflow cleanup --serial SERIAL --delete [--max-seconds N]
 
 - 新职位 CLI 有意只接受 JSON 格式；设备及输入法结果以状态码报告
 - 表格格式输出有列宽限制（query 默认 100 字符，inbox 清单 200 字符），超长内容会被截断；完整 item 可从 JSON 读取
-- 工作流执行结果格式取决于 workflows.handlers 模块返回的类型
+- 工作流命令只支持已接入的专用处理器，未知 `workflow_id` 输出 stderr 错误并返回 1；各工作流结果由对应处理器输出单行 JSON
 
 ## 同步维护要求
 
