@@ -12,7 +12,10 @@ from actions.device.interface import DeviceError
 
 from .. import navigation
 from .._xml import _parse_bounds, _tree
-from ..types import BossActionError, ListPage, PageKind, PageState
+from ..types import (
+    BossActionError, ListPage, PageKind, PageState,
+    validate_swipe_direction, validate_swipe_fraction,
+)
 from .list_parser import _list_page
 from .models import ConversationSummary
 from .png import _decode_png
@@ -223,14 +226,8 @@ def _swipe(
     跨度以保留相邻视口重叠，既有调用默认行为不变。
     """
 
-    if direction not in {"up", "down"}:
-        raise ValueError("direction must be up or down")
-    if swipe_fraction is not None and (
-        isinstance(swipe_fraction, bool)
-        or not isinstance(swipe_fraction, (int, float))
-        or not 0.1 <= swipe_fraction <= 0.5
-    ):
-        raise ValueError("swipe_fraction must be between 0.1 and 0.5")
+    validate_swipe_direction(direction)
+    validate_swipe_fraction(swipe_fraction)
     try:
         size = actions.device.get_screen_size(
             timeout_s=_remaining(actions, deadline, operation_id, page),
