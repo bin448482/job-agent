@@ -12,9 +12,8 @@ from typing import Any
 from config.settings import Settings
 
 from .client import request_text
-from .preflight import validate_prompt_file
+from .preflight import prompt_path, validate_prompt_file
 
-_PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 _MIN_HTML_TIMEOUT_S = 180.0
 
 
@@ -36,13 +35,6 @@ class MarketHtmlResult:
     error_code: str | None = None
 
 
-def _prompt_path(prompt_dir: str | Path | None, name: str) -> Path:
-    """按调用方覆盖目录或内置提示词目录定位系统提示词。"""
-
-    root = Path(prompt_dir) if prompt_dir is not None else _PROMPT_DIRECTORY
-    return root / name / "system.md"
-
-
 def generate_market_html(
     settings: Settings,
     brief: Mapping[str, Any],
@@ -52,7 +44,7 @@ def generate_market_html(
 ) -> MarketHtmlResult:
     """把统计摘要交给模型生成页面；只返回源码或稳定错误码。"""
 
-    prompt = validate_prompt_file(_prompt_path(prompt_dir, "market_html"))
+    prompt = validate_prompt_file(prompt_path("market_html", prompt_dir))
     if not prompt.valid:
         return MarketHtmlResult(error_code=prompt.error_code or "llm_prompt_invalid")
     if not isinstance(brief, Mapping) or not brief:

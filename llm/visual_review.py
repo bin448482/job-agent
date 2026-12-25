@@ -24,7 +24,7 @@ from pydantic import Field, model_validator
 
 from config.settings import Settings
 from .client import JsonCallResult, Transport, request_json
-from .preflight import validate_prompt_file
+from .preflight import prompt_path, validate_prompt_file
 from .schemas import StrictModel
 from .visual_image import (
     ControlCrop,
@@ -35,7 +35,6 @@ from .visual_image import (
 )
 
 VISUAL_PROMPT_VERSION = "visual_review_v6"
-_PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 
 ReviewPoint = Literal[
     "jobs_list_source",
@@ -1206,13 +1205,6 @@ class VisualReviewResult:
         return self.action == "execute"
 
 
-def _prompt_path(prompt_dir: str | Path | None) -> Path:
-    """解析视觉审核提示词路径，默认使用本模块外置提示词目录。"""
-
-    base = Path(prompt_dir) if prompt_dir is not None else _PROMPT_DIRECTORY
-    return base / "visual_review" / "system.md"
-
-
 def _frames_declared(actual: tuple[FrameInput, ...],
                      request: VisualReviewRequest) -> bool:
     """核对实际帧与请求声明在序号、角色、说明和原始引用上完全一致。"""
@@ -1269,7 +1261,7 @@ def review_visual(
             "foreground_unverified", reason="visual_foreground_unverified", frames=frame_refs
         )
 
-    prompt = validate_prompt_file(_prompt_path(prompt_dir))
+    prompt = validate_prompt_file(prompt_path("visual_review", prompt_dir))
     if not prompt.valid:
         return VisualReviewResult(
             "prompt_invalid", reason=prompt.error_code or "visual_prompt_invalid",

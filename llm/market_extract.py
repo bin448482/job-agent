@@ -16,11 +16,10 @@ from config.settings import Settings
 from market.taxonomy import Taxonomy
 
 from .client import request_json
-from .preflight import validate_prompt_file
+from .preflight import prompt_path, validate_prompt_file
 from .resume_data import ResumeEntry
 from .schemas import StrictModel
 
-_PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 _MAX_JD_CHARS = 12_000
 
 
@@ -173,13 +172,6 @@ def _normalize_whitespace(text: str) -> str:
     return " ".join(text.split())
 
 
-def _prompt_path(prompt_dir: str | Path | None, name: str) -> Path:
-    """按调用方覆盖目录或内置提示词目录定位系统提示词。"""
-
-    root = Path(prompt_dir) if prompt_dir is not None else _PROMPT_DIRECTORY
-    return root / name / "system.md"
-
-
 def _taxonomy_prompt_tags(taxonomy: Taxonomy) -> list[_TaxonomyPromptTag]:
     """生成只含规范标签、类别与别名的有序提示词词表。"""
 
@@ -200,7 +192,7 @@ def extract_job_requirements(
 ) -> JobExtractionResult:
     """抽取职位要求，并按词表与 JD 原文逐条过滤模型结果。"""
 
-    prompt = validate_prompt_file(_prompt_path(prompt_dir, "market_extract"))
+    prompt = validate_prompt_file(prompt_path("market_extract", prompt_dir))
     if not prompt.valid:
         return JobExtractionResult(error_code=prompt.error_code or "llm_prompt_invalid")
     if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id <= 0 or not isinstance(jd_text, str) or not jd_text.strip():
@@ -277,7 +269,7 @@ def map_profile_tags(
 ) -> ProfileTagMapResult:
     """把程序投影的可答画像事实映射到词表标签并校验来源 ID。"""
 
-    prompt = validate_prompt_file(_prompt_path(prompt_dir, "profile_tag_map"))
+    prompt = validate_prompt_file(prompt_path("profile_tag_map", prompt_dir))
     if not prompt.valid:
         return ProfileTagMapResult(error_code=prompt.error_code or "llm_prompt_invalid")
     if isinstance(profile_revision, bool) or not isinstance(profile_revision, int) or profile_revision < 0:

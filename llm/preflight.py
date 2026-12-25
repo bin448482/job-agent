@@ -26,6 +26,7 @@ _POINTER_MARKERS = (
 MAX_PROJECTED_FACTS = 40
 MAX_PROJECTED_CHARS = 3_000
 MAX_PROJECTED_FACT_CHARS = 2_000
+_PROMPTS_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 
 
 class _ConnectivityProbe(BaseModel):
@@ -115,6 +116,13 @@ class LlmPreflightResult:
         """指示阻断项是否为空。"""
 
         return not self.blocking_codes
+
+
+def prompt_path(name: str, prompt_dir: str | Path | None = None) -> Path:
+    """按调用方覆盖目录或内置提示词目录定位系统提示词。"""
+
+    root = Path(prompt_dir) if prompt_dir is not None else _PROMPTS_DIRECTORY
+    return root / name / "system.md"
 
 
 def validate_prompt_file(path: str | Path) -> PromptValidation:
@@ -298,5 +306,5 @@ def check_llm_preflight(
 __all__ = [
     "LlmPreflightResult", "ProfileLoadResult", "ProfileProjection",
     "PromptValidation", "check_llm_preflight", "load_profile", "project_profile",
-    "probe_llm_connectivity", "validate_prompt_file",
+    "prompt_path", "probe_llm_connectivity", "validate_prompt_file",
 ]

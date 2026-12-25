@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,8 @@ from actions.boss import BossActions
 from config.settings import Settings
 from actions.device import AndroidAdbDevice, TraceContext
 from workflows.boss.chat_shortcut import run_chat_shortcut
+
+from .._output import emit_json as _emit
 
 _SUPPORTED_ACTIONS = frozenset({
     "resume", "confirm-resume", "wechat", "confirm-wechat", "phone", "confirm-phone", "cancel",
@@ -92,13 +93,6 @@ def _successful(result: dict[str, Any]) -> bool:
         result.get("status") in _OK_STATUSES
         and not str(result.get("reason") or "").startswith("identity_")
     )
-
-
-def _emit(payload: dict[str, Any], exit_code: int) -> int:
-    """把一个脱敏工作流结果序列化为 stdout 单行 JSON。"""
-
-    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-    return exit_code
 
 
 __all__ = ["chat_shortcut_command"]

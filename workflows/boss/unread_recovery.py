@@ -492,6 +492,13 @@ class UnreadRecovery:
             )
         return self._model_plan(evidence, expected_page)
 
+    def _prompt_path(self) -> Path:
+        """按调用方覆盖目录或默认外置提示词目录定位 UI 恢复提示词。"""
+
+        if self.prompt_dir:
+            return Path(self.prompt_dir) / "ui_recovery" / "system.md"
+        return _PROMPT_DIRECTORY / "ui_recovery" / "system.md"
+
     def _model_plan(
         self, evidence: RecoveryEvidence, expected_page: PageKind
     ) -> tuple[UiRecoveryPlan | None, str | None, str | None]:
@@ -500,11 +507,7 @@ class UnreadRecovery:
         candidates = _request_candidates(evidence)
         if not candidates:
             return None, "model", "recovery_no_candidates"
-        prompt_path = (
-            Path(self.prompt_dir) / "ui_recovery" / "system.md"
-            if self.prompt_dir else _PROMPT_DIRECTORY / "ui_recovery" / "system.md"
-        )
-        prompt = validate_prompt_file(prompt_path)
+        prompt = validate_prompt_file(self._prompt_path())
         if not prompt.valid:
             return None, "model", prompt.error_code or "recovery_prompt_invalid"
         request = UiRecoveryRequest(
@@ -552,11 +555,7 @@ class UnreadRecovery:
     ) -> tuple[str | None, str | None]:
         """为已确认无副作用的设备失败请求一次白名单恢复动作。"""
 
-        prompt_path = (
-            Path(self.prompt_dir) / "ui_recovery" / "system.md"
-            if self.prompt_dir else _PROMPT_DIRECTORY / "ui_recovery" / "system.md"
-        )
-        prompt = validate_prompt_file(prompt_path)
+        prompt = validate_prompt_file(self._prompt_path())
         if not prompt.valid:
             return None, "recovery_prompt_invalid"
         request = DeviceRecoveryRequest(
