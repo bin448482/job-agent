@@ -70,6 +70,24 @@ def _find_pending_review(conn: sqlite3.Connection, key: str) -> sqlite3.Row | No
     ).fetchone()
 
 
+def _pending_payload(
+    *, kind: str, category: str, reason: str, now: str, detail: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """构造 pending 审核项载荷；仅在提供非空 detail 时写入该字段。"""
+
+    payload: dict[str, Any] = {
+        "version": 1,
+        "state": "pending",
+        "kind": kind,
+        "category": category,
+        "reason": reason,
+        "created_at": now,
+    }
+    if detail:
+        payload["detail"] = detail
+    return payload
+
+
 def save_unread_review(
     ctx: RunContext,
     *,
@@ -103,16 +121,9 @@ def save_unread_review(
             existing = _find_pending_review(conn, key)
             if existing is not None:
                 return int(existing["id"]), False
-            payload: dict[str, Any] = {
-                "version": 1,
-                "state": "pending",
-                "kind": kind,
-                "category": category,
-                "reason": reason,
-                "created_at": now,
-            }
-            if detail:
-                payload["detail"] = detail
+            payload = _pending_payload(
+                kind=kind, category=category, reason=reason, now=now, detail=detail,
+            )
             cursor = conn.execute(
                 """INSERT INTO workflow_decisions(
                        operation_id, workflow_id, decision_type, subject_type,
@@ -266,16 +277,9 @@ def record_run_review(
             }
         now = now_local_iso()
         operation_id = f"auto-review-{uuid.uuid4().hex}"
-        payload: dict[str, Any] = {
-            "version": 1,
-            "state": "pending",
-            "kind": kind,
-            "category": category,
-            "reason": reason,
-            "created_at": now,
-        }
-        if detail:
-            payload["detail"] = detail
+        payload = _pending_payload(
+            kind=kind, category=category, reason=reason, now=now, detail=detail,
+        )
         with transaction(conn):
             conn.execute(
                 """INSERT INTO operation_records(
