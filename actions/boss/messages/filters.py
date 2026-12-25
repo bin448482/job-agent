@@ -313,6 +313,30 @@ def _recover_cancel_control(
     return _unique_control_point(new_xml, "tv_filter", "取消筛选"), new_page, new_xml
 
 
+def _reusable_before(
+    actions: BossActions,
+    before: ListPage[ConversationSummary] | None,
+    deadline: float,
+    operation_id: str,
+) -> ListPage[ConversationSummary] | None:
+    """核对前台仍为同一 BOSS 消息页时复用调用方提供的列表证据，否则返回 None。"""
+
+    if not (before is not None and before.page is not None
+            and before.page.kind == PageKind.MESSAGES and before.ui_xml):
+        return None
+    try:
+        foreground = actions.device.get_foreground_app(
+            timeout_s=_remaining(actions, deadline, operation_id, before.page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        foreground = None
+    if (foreground is not None and foreground.package == actions.boss_package
+            and foreground.activity == before.page.activity):
+        return before
+    return None
+
+
 def _filter_content_contradicts(
     mode: ConversationFilterMode,
     listing: ListPage[ConversationSummary],
@@ -322,33 +346,25 @@ def _filter_content_contradicts(
 
     items = tuple(getattr(listing, "items", ()) or ())
     if mode is ConversationFilterMode.UNREAD:
-        if any(item.kind == ConversationKind.HR and item.unread is False for item in items):
-            return True
-        if before is not None and before.filter_active is not True and before is not listing:
-            read_identities = {
-                conversation_identity(item.ref)
-                for item in before.items
-                if item.kind == ConversationKind.HR and item.unread is False
-            }
-            current_identities = {
-                conversation_identity(item.ref) for item in items
-                if item.kind == ConversationKind.HR
-            }
-            return bool((read_identities - {None}) & (current_identities - {None}))
+        target_unread = True
     elif mode is ConversationFilterMode.READ:
-        if any(item.kind == ConversationKind.HR and item.unread is True for item in items):
-            return True
-        if before is not None and before.filter_active is not True and before is not listing:
-            unread_identities = {
-                conversation_identity(item.ref)
-                for item in before.items
-                if item.kind == ConversationKind.HR and item.unread is True
-            }
-            current_identities = {
-                conversation_identity(item.ref) for item in items
-                if item.kind == ConversationKind.HR
-            }
-            return bool((unread_identities - {None}) & (current_identities - {None}))
+        target_unread = False
+    else:
+        return False
+    conflicting_unread = not target_unread
+    if any(item.kind == ConversationKind.HR and item.unread is conflicting_unread for item in items):
+        return True
+    if before is not None and before.filter_active is not True and before is not listing:
+        conflicting_identities = {
+            conversation_identity(item.ref)
+            for item in before.items
+            if item.kind == ConversationKind.HR and item.unread is conflicting_unread
+        }
+        current_identities = {
+            conversation_identity(item.ref) for item in items
+            if item.kind == ConversationKind.HR
+        }
+        return bool((conflicting_identities - {None}) & (current_identities - {None}))
     return False
 
 
@@ -368,19 +384,7 @@ def set_conversation_filter(
         enum_mode = None
     if enum_mode is None:
         raise _error(actions, "filter_unavailable", operation_id, None)
-    listing = None
-    if (before is not None and before.page is not None
-            and before.page.kind == PageKind.MESSAGES and before.ui_xml):
-        try:
-            foreground = actions.device.get_foreground_app(
-                timeout_s=_remaining(actions, deadline, operation_id, before.page),
-                parent_operation_id=operation_id,
-            )
-        except DeviceError:
-            foreground = None
-        if (foreground is not None and foreground.package == actions.boss_package
-                and foreground.activity == before.page.activity):
-            listing = before
+    listing = _reusable_before(actions, before, deadline, operation_id)
     page, xml = (listing.page, listing.ui_xml) if listing is not None else _read_page(
         actions, deadline, operation_id,
     )
@@ -506,19 +510,7 @@ def restore_conversation_filter(
 ) -> ListPage[ConversationSummary]:
     """恢复原筛选状态；核对前台后复用列表证据，取消后仍新读列表验证。"""
 
-    listing = None
-    if (before is not None and before.page is not None
-            and before.page.kind == PageKind.MESSAGES and before.ui_xml):
-        try:
-            foreground = actions.device.get_foreground_app(
-                timeout_s=_remaining(actions, deadline, operation_id, before.page),
-                parent_operation_id=operation_id,
-            )
-        except DeviceError:
-            foreground = None
-        if (foreground is not None and foreground.package == actions.boss_package
-                and foreground.activity == before.page.activity):
-            listing = before
+    listing = _reusable_before(actions, before, deadline, operation_id)
     if listing is None:
         listing = _read_list_snapshot(actions, deadline, operation_id)
     if original_active:

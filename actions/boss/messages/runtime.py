@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import struct
-import time
 import xml.etree.ElementTree as ET
 import zlib
 from typing import TYPE_CHECKING
@@ -27,15 +26,7 @@ if TYPE_CHECKING:
 def _remaining(actions: BossActions, deadline: float, operation_id: str, page: PageState | None) -> float:
     """返回共享操作预算的剩余时间，耗尽时不再派发设备动作。"""
 
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise BossActionError(
-            reason="timeout",
-            page=page,
-            trace_id=actions.device.trace.trace_id,
-            operation_id=operation_id,
-        )
-    return remaining
+    return navigation._remaining_timeout(actions, deadline, operation_id, page)
 
 
 def _error(
@@ -49,15 +40,9 @@ def _error(
 ) -> BossActionError:
     """把消息动作失败关联到当前 BOSS trace 和最近页面。"""
 
-    return BossActionError(
-        reason=reason,
-        page=page,
-        trace_id=actions.device.trace.trace_id,
-        operation_id=operation_id,
-        effect_may_have_occurred=effect or bool(
-            device_error and device_error.effect_may_have_occurred
-        ),
-        device_operation_id=device_error.operation_id if device_error else None,
+    return navigation._action_error(
+        actions, reason, operation_id, page,
+        effect_may_have_occurred=effect, device_error=device_error,
     )
 
 

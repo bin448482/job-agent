@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from actions.device.interface import DeviceError
 
 from . import messages, navigation, recovery
+from ._xml import _visible
 from .types import BossActionError, ChatShortcutResult, PageKind, PageState, RecoveryEvidence
 
 if TYPE_CHECKING:
@@ -40,15 +41,6 @@ _TOOLBAR_ORDER = ("phone", "wechat", "resume")
 _MESSAGE_FLOW_SUFFIXES = frozenset(
     {"mrecycleview", "recyclerview", "ll_card_view", "ll_more_button_view", "ll_two_button_view"}
 )
-
-
-def _visible(node: ET.Element) -> bool:
-    """判断节点当前对用户可见且启用。"""
-
-    return (
-        node.attrib.get("visible-to-user", "true").casefold() != "false"
-        and node.attrib.get("enabled", "true").casefold() != "false"
-    )
 
 
 def _inside_message_flow(

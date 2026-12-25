@@ -75,6 +75,15 @@ def _all_labels(element: ET.Element) -> tuple[str, ...]:
     return tuple(labels)
 
 
+def _visible(node: ET.Element) -> bool:
+    """判断节点当前对用户可见且启用。"""
+
+    return (
+        node.attrib.get("visible-to-user", "true").casefold() != "false"
+        and node.attrib.get("enabled", "true").casefold() != "false"
+    )
+
+
 def _row_bounds(
     row: ET.Element,
     viewport_bounds: tuple[int, int, int, int] | None,
