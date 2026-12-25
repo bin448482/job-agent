@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from hashlib import sha256
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock
 from pathlib import Path
 from actions.boss import BossActionError, ListPage, PageKind, PageState
 from actions.boss.messages import (

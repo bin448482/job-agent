@@ -303,7 +303,6 @@ class TestInboxVerifyUnknownSend(unittest.TestCase):
     def _seed(self, path: Path) -> str:
         """建立 unknown_send 待办、hr_reply、graph_action 与 discovery 记录。"""
 
-        from database.models import HRConversation, HRMessage
 
         target_key = self._target_key(self._base_messages())
         connection = open_db(path)

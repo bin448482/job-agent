@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from cli.main import _capture_authorization_sources, _make_parser, _resolve_authorization_defaults, main
 from config.settings import Settings
-from database.queries import insert_model, open_db, transaction
+from database.queries import open_db
 
 
 class TestUnreadDatabaseOverride(unittest.TestCase):

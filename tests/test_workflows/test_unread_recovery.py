@@ -845,7 +845,6 @@ class UnreadResumeAbandonTests(unittest.TestCase):
     def test_resume_preview_shortcut_preserves_records_and_falls_back_on_uncertainty(self):
         """预览一致才提前 superseded；不一致、重行或读取失败仍完整采集。"""
 
-        from database.models import HRMessage
 
         for case in ("match", "changed", "duplicate", "read_error", "unanswered"):
             with self.subTest(case=case):
