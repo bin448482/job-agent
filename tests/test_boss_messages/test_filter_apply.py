@@ -23,6 +23,7 @@ from actions.device.interface import (
     ForegroundApp,
 )
 from actions.device.trace import TraceContext
+from tests.support.clock import ClockTestCase
 from tests.support.factories import (
     device_context,
     page_state,
@@ -38,7 +39,7 @@ from tests.test_boss_messages.helpers import (
 )
 
 
-class BossMessagesFilterApplyTests(unittest.TestCase):
+class BossMessagesFilterApplyTests(ClockTestCase):
     """覆盖 set_conversation_filter 的确认、复用、面板等待、诊断与失败收尾合同。"""
 
     def test_filter_requires_selection_confirmation_and_applied_result(self) -> None:

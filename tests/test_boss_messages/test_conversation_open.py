@@ -16,6 +16,7 @@ from actions.boss import (
     messages,
 )
 from actions.device.trace import TraceContext
+from tests.support.clock import ClockTestCase
 from tests.support.factories import (
     ctx,
     device_context,
@@ -33,7 +34,7 @@ from tests.test_boss_messages.helpers import (
 )
 
 
-class BossMessagesConversationOpenTests(unittest.TestCase):
+class BossMessagesConversationOpenTests(ClockTestCase):
     """覆盖 open_conversation 的角标消耗、身份核对、列表复用、有界读取与重试边界。"""
 
     def test_open_conversation_marks_possible_unread_consumption(self) -> None:

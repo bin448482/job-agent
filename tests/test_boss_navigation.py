@@ -18,6 +18,7 @@ from actions.boss import (
 from actions.boss import dialog_candidates, navigation
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp
 from actions.device.trace import TraceContext
+from tests.support.clock import ClockTestCase
 from tests.support.fakes import SnapshotDevice
 from tests.support.factories import device_context, snapshot
 from tests.support.xml import dialog_page, hierarchy, node
@@ -294,7 +295,7 @@ def _trace_device(
     return trace, _FakeDevice(trace, snapshots)
 
 
-class BossNavigationBaselineTests(unittest.TestCase):
+class BossNavigationBaselineTests(ClockTestCase):
     """覆盖 B0 公共合同的离线页面识别和日志关联。"""
 
     def test_inspect_page_classifies_detail_without_retaining_page_text(self) -> None:
@@ -1235,7 +1236,7 @@ class BossNavigationBaselineTests(unittest.TestCase):
         self.assertEqual(device.calls, [])
 
 
-class BossRecoveryEvidenceTests(unittest.TestCase):
+class BossRecoveryEvidenceTests(ClockTestCase):
     """覆盖恢复设计所需的配对 UI 证据与单步弹窗确认动作。"""
 
     def test_capture_pairs_fresh_page_xml_screenshot_and_stable_candidates(self) -> None:
@@ -1582,7 +1583,7 @@ class BossRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(log_text, "")
 
 
-class ChatShortcutLocatorTests(unittest.TestCase):
+class ChatShortcutLocatorTests(ClockTestCase):
     """顶部工具栏只按精确标签和同边界可点击祖先定位。"""
 
     def _toolbar_xml(self, *, extra_card: bool = False, duplicate: bool = False) -> str:
@@ -1737,7 +1738,7 @@ class ChatShortcutLocatorTests(unittest.TestCase):
                 self.assertEqual(shortcuts.classify_top_entry_labels(content), expected)
 
 
-class ExchangeConfirmationTests(unittest.TestCase):
+class ExchangeConfirmationTests(ClockTestCase):
     """交换微信/电话确认框无 dialog 资源时仍按结构识别为弹窗并唯一确认。"""
 
     def _xml(self, *, duplicate_confirm: bool = False, title: str = "确定与对方交换微信吗？") -> str:
@@ -1797,7 +1798,7 @@ class ExchangeConfirmationTests(unittest.TestCase):
                 self.assertEqual(page.kind, PageKind.CHAT)
 
 
-class ContinueJobConfirmationTests(unittest.TestCase):
+class ContinueJobConfirmationTests(ClockTestCase):
     """聊天内“已沟通过/新职位继续沟通”无 dialog 资源时仍按结构识别为弹窗。"""
 
     def _xml(self, *, duplicate_confirm: bool = False, inline_card: bool = False) -> str:
@@ -1874,7 +1875,7 @@ class ContinueJobConfirmationTests(unittest.TestCase):
                 self.assertEqual(page.kind, PageKind.CHAT)
 
 
-class BossChatShortcutTests(unittest.TestCase):
+class BossChatShortcutTests(ClockTestCase):
     """覆盖当前聊天顶部入口单次点击、同名卡片排除和取消预览合同。"""
 
     def test_tap_uses_top_toolbar_label_not_same_label_message_card(self) -> None:

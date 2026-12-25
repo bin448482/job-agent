@@ -5,7 +5,7 @@ BOSS 消息测试按主题拆分为本包（不再保留旧单体文件；兼容
 ## 文件索引
 
 - `__init__.py`：声明测试包并重新导出 `helpers` 中的常用合成夹具，兼容既有外部测试导入。
-- `helpers.py`：共享合成 XML/PNG 编码器、未读筛选列表、角标/聊天/确认框/详情构造器、`_FakeDevice`、`_FakeClock` 与 actions 工厂；仅组织合成输入。
+- `helpers.py`：共享合成 XML/PNG 编码器、未读筛选列表、角标/聊天/确认框/详情构造器、`_FakeDevice`、`_FakeClock`（共享 `tests.support.clock.FakeClock` 的兼容别名，保留固定 `now=1000.0` 语义）与 actions 工厂；仅组织合成输入。
 - `test_badge_evidence.py`（12 方法）：未读角标/红点/计数证据、截图配对、PNG 行过滤器解码、损坏/裁切/错位/矛盾信号保持 unknown 及无可用小角标区域边界。
 - `test_conversation_list.py`（14 方法）：`parse_conversation_list`/`read_conversation_list` 行解析、HR/SYSTEM 分类（显式行类型与 HR 结构优先，预览正文 `System design`/`新职位`/`system` 等词不降级）、公司/职位拆分、边界证据与 facade 透传。
 - `test_conversation_open.py`（18 方法）：`open_conversation` 角标消耗、身份核对、列表 `before` 复用、有界读取、首次点击后列表重定位补点一次与失败/歧义边界。
