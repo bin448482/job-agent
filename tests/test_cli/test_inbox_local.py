@@ -10,6 +10,7 @@ from cli.main import main
 from config.settings import Settings
 from database.models import OperationRecord, WorkflowDecision
 from database.queries import insert_model, insert_operation, open_db, transaction
+from tests.support.database import initialized_db
 
 
 class TestInboxSupplement(unittest.TestCase):
@@ -32,7 +33,7 @@ class TestInboxSupplement(unittest.TestCase):
 
     def _database(self, path: Path, *, two: bool = False, missing_keys: list[str] | None = None) -> None:
         """Create a synthetic seven-table database with pending Inbox followups."""
-        connection = open_db(path)
+        connection = initialized_db(path)
         key_sets = (
             (missing_keys,)
             if missing_keys is not None
@@ -414,7 +415,7 @@ class TestInboxDismissByFollowupId(unittest.TestCase):
 
     def _database(self, path: Path) -> tuple[int, int]:
         """建立同一入站消息上的两条 pending 待办，返回两条待办主键。"""
-        connection = open_db(path)
+        connection = initialized_db(path)
         now = "2026-12-11T10:00:00+08:00"
         connection.execute(
             "INSERT INTO hr_conversations (conversation_key, platform, contact_name, created_at, updated_at) VALUES ('conv-1', 'boss', '合成人员', ?, ?)",
@@ -495,7 +496,7 @@ class TestInboxReviewItems(unittest.TestCase):
     def _database(self, path: Path) -> int:
         """建立一条 pending 审核项，返回决策主键。"""
 
-        connection = open_db(path)
+        connection = initialized_db(path)
         now = "2026-12-22T10:00:00+08:00"
         with transaction(connection):
             insert_operation(connection, OperationRecord(

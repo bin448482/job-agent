@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from cli.main import _capture_authorization_sources, _make_parser, _resolve_authorization_defaults, main
 from config.settings import Settings
-from database.queries import open_db
+from tests.support.database import initialized_db
 
 
 class TestUnreadDatabaseOverride(unittest.TestCase):
@@ -77,7 +77,7 @@ class TestUnreadDatabaseOverride(unittest.TestCase):
             root = Path(directory)
             selected_db = root / "acceptance.sqlite3"
             default_db = root / "default.sqlite3"
-            connection = open_db(selected_db)
+            connection = initialized_db(selected_db)
             connection.close()
             check_preflight, load_profile = self._successful_preflight()
             with check_preflight, load_profile:
@@ -187,7 +187,7 @@ class TestUnreadActionAuthorizations(unittest.TestCase):
             root = Path(directory)
             selected_db = root / "acceptance.sqlite3"
             default_db = root / "default.sqlite3"
-            connection = open_db(selected_db)
+            connection = initialized_db(selected_db)
             connection.close()
             with patch(
                 "cli.main.load_settings", return_value=Settings(db_path=str(default_db)),
@@ -261,7 +261,7 @@ class TestUnreadReplyCommand(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             db_path = root / "business.sqlite3"
-            connection = open_db(db_path)
+            connection = initialized_db(db_path)
             from database.models import HRConversation
             from database.queries import insert_model, transaction
             with transaction(connection):

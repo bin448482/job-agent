@@ -10,7 +10,8 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from database import Job, insert_job, open_db
+from database import Job, insert_job
+from tests.support.database import initialized_db
 from cli.commands.query import _format_table, query_command
 
 
@@ -194,7 +195,7 @@ class TestQueryCommand(unittest.TestCase):
         """Keep JSON job output unchanged when reading a complete database."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "jobs.sqlite3"
-            connection = open_db(path)
+            connection = initialized_db(path)
             try:
                 insert_job(
                     connection,

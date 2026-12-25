@@ -9,7 +9,7 @@
 - `__init__.py`：测试包声明。
 - `test_adb_check.py`：ADB 诊断工具单元测试（15 个测试）；断言独立诊断复用只读二进制/server/唯一设备合同，无设备不再报 ok；另含无窗口 adb 回归（设备传输与 doctor `_execute` 在 Windows 分支带 `CREATE_NO_WINDOW`，非 Windows 分支不带；doctor 平台参数使用隔离的平台名断言，可在 POSIX/Windows 宿主运行）。
 - `test_runtime.py`：运行期故障分类器单元测试（5 个测试）；覆盖唯一允许的列表重检、副作用/次数/阶段/错误码阻断及序列化。
-- `test_database_check.py`：数据库 schema 诊断测试；使用显式临时 SQLite 路径验证完整 schema、混合时间戳、缺表/索引、身份索引属性及 doctor 报告通过/失败。
+- `test_database_check.py`：数据库 schema 诊断测试；使用共享 `tests/support/database.py::initialized_db` 快速创建当前 schema 的显式临时 SQLite 路径，验证完整 schema、混合时间戳、缺表/索引、身份索引属性及 doctor 报告通过/失败；断言后仍以真实 `sqlite3.connect` 做 DROP/写入/负例检查。
 - `AGENTS.md`：本目录索引（此文件）。
 - `CLAUDE.md`：指向本 AGENTS.md。
 

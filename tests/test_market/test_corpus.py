@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from database import list_jobs as database_list_jobs, open_db
+from database import list_jobs as database_list_jobs
+from tests.support.database import initialized_db
 from market.corpus import CorpusFilter, CorpusResult, preflight, select_corpus, to_jsonl
 
 
@@ -20,7 +21,7 @@ class CorpusTests(unittest.TestCase):
         """创建独立临时库并初始化项目 schema。"""
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.temp_dir.name) / "synthetic.sqlite3"
-        self.conn = open_db(self.db_path)
+        self.conn = initialized_db(self.db_path)
 
     def tearDown(self) -> None:
         """关闭临时库并清理合成测试目录。"""

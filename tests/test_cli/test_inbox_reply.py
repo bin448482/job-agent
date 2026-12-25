@@ -12,6 +12,7 @@ from cli.main import main
 from config.settings import Settings
 from database.models import OperationRecord
 from database.queries import insert_model, open_db, transaction
+from tests.support.database import initialized_db
 from workflows import records
 
 
@@ -25,7 +26,7 @@ class TestInboxReplyConversationScope(unittest.TestCase):
         from database.queries import insert_model, transaction
 
         key = "conv-reply"
-        connection = open_db(path)
+        connection = initialized_db(path)
         now = "2026-12-20T10:00:00+08:00"
         with transaction(connection):
             insert_model(connection, OperationRecord(
@@ -195,7 +196,7 @@ class TestInboxReconcileReplyCLI(unittest.TestCase):
         from workflows.context import RunContext
 
         key = "conv-reconcile-reply"
-        connection = open_db(path)
+        connection = initialized_db(path)
         now = "2026-12-20T10:00:00+08:00"
         with transaction(connection):
             insert_model(connection, OperationRecord(
@@ -255,7 +256,7 @@ class TestInboxReconcileReplyCLI(unittest.TestCase):
         from workflows.context import RunContext
 
         key = "conv-reconcile-sent"
-        connection = open_db(path)
+        connection = initialized_db(path)
         now = "2026-12-20T10:00:00+08:00"
         with transaction(connection):
             insert_model(connection, OperationRecord(

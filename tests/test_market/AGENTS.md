@@ -1,6 +1,6 @@
 # tests/test_market/ 目录指南
 
-覆盖市场语料、词表、LLM 受限抽取适配器、确定性聚合/报告与 `market analyze` 合成端到端。测试仅使用临时 SQLite、虚构岗位/画像事实和 fake transport，不读取 `data/`、真实画像、JD 或聊天，也不发起真实模型请求。
+覆盖市场语料、词表、LLM 受限抽取适配器、确定性聚合/报告与 `market analyze` 合成端到端。测试仅使用临时 SQLite、虚构岗位/画像事实和 fake transport，不读取 `data/`、真实画像、JD 或聊天，也不发起真实模型请求。仅需当前 schema 的临时文件库经共享 `tests/support/database.py::initialized_db` 快速初始化，断言仍走真实 CRUD/只读连接。
 
 - `test_corpus.py`：筛选并集、平台/地域/日期范围、去重、短文本计数、样本预检、只读库、缺库不创建及 JSONL 顺序。
 - `test_taxonomy.py`：版本加载、别名归一、大小写/空白处理、未知标签和重复/非法输入拒绝。

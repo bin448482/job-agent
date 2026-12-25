@@ -11,6 +11,7 @@ from actions.boss.messages import ConversationRef
 from cli.main import main
 from config.settings import Settings
 from database.queries import get_inbox_item, open_db, transaction
+from tests.support.database import initialized_db
 from workflows import records
 
 
@@ -24,7 +25,7 @@ class TestInboxVerifyUnknownAction(unittest.TestCase):
     def _seed(self, path: Path, *, reply_reservation: bool = False) -> None:
         """建立 status=reconcile 的合成待办及对应 discovery/graph/followup。"""
 
-        connection = open_db(path)
+        connection = initialized_db(path)
         now = "2026-12-20T09:00:00+08:00"
         with transaction(connection):
             connection.execute(
@@ -305,7 +306,7 @@ class TestInboxVerifyUnknownSend(unittest.TestCase):
 
 
         target_key = self._target_key(self._base_messages())
-        connection = open_db(path)
+        connection = initialized_db(path)
         now = "2026-12-25T09:00:00+08:00"
         try:
             with transaction(connection):
