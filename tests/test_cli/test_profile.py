@@ -11,7 +11,6 @@ from unittest.mock import patch
 from cli.main import _make_parser, main
 from config.settings import Settings
 from database.queries import open_db
-from tests.test_cli.test_workflow import TestInboxSupplement
 
 
 class ProfileCliTests(unittest.TestCase):
@@ -479,6 +478,8 @@ class ProfileCliTests(unittest.TestCase):
     def test_pending_dedupes_and_reports_zero_when_empty(self):
         """pending 复用既有问题生成并跨会话去重；无待办时计数为零且退出 0。"""
 
+        from tests.test_cli.test_workflow import TestInboxSupplement
+
         helper = TestInboxSupplement()
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
             root = Path(directory)
@@ -559,6 +560,8 @@ class ProfileCliTests(unittest.TestCase):
 
         from llm.client import JsonCallResult
 
+        from tests.test_cli.test_workflow import TestInboxSupplement
+
         helper = TestInboxSupplement()
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
             root = Path(directory)
@@ -623,6 +626,8 @@ class ProfileCliTests(unittest.TestCase):
         """模型错误时已核验答复不标记台账，下次可重试。"""
 
         from llm.client import JsonCallResult
+
+        from tests.test_cli.test_workflow import TestInboxSupplement
 
         helper = TestInboxSupplement()
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:

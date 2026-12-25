@@ -59,8 +59,6 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Run repository tests (report missing corpus as skips)
         run: python -m unittest discover -s tests -v
-      - name: Run workflow tests
-        run: python -m unittest discover -s tests/test_workflows -v
       - name: Validate offline promptfoo golden set
         run: python evals/promptfoo/validate_offline.py
       - name: Validate offline market golden set
