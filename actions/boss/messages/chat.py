@@ -167,6 +167,101 @@ def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
     return tuple(result)
 
 
+_CLIP_BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+
+
+def _parse_chat_bounds(value: str | None) -> tuple[int, int, int, int] | None:
+    """解析聊天裁切几何边界，允许屏幕外负坐标但拒绝格式非法或退化矩形。"""
+
+    if not value:
+        return None
+    match = _CLIP_BOUNDS_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    left, top, right, bottom = (int(item) for item in match.groups())
+    if left >= right or top >= bottom:
+        return None
+    return (left, top, right, bottom)
+
+
+def _bounds_intersection(
+    first: tuple[int, int, int, int] | None,
+    second: tuple[int, int, int, int] | None,
+) -> tuple[int, int, int, int] | None:
+    """返回两个有效边界的交集；任一缺失或不相交时返回 None。"""
+
+    if first is None or second is None:
+        return None
+    left, top = max(first[0], second[0]), max(first[1], second[1])
+    right, bottom = min(first[2], second[2]), min(first[3], second[3])
+    if left >= right or top >= bottom:
+        return None
+    return (left, top, right, bottom)
+
+
+def _visible_bounds(element: ET.Element) -> tuple[int, int, int, int] | None:
+    """汇总节点与可见后代的边界包络，跳过明确不可见节点及其子树。"""
+
+    boxes: list[tuple[int, int, int, int]] = []
+
+    def visit(node: ET.Element) -> None:
+        """深度优先收集当前可见节点的有效边界。"""
+
+        if node.attrib.get("visible-to-user", "true").casefold() == "false":
+            return
+        bounds = _parse_chat_bounds(node.attrib.get("bounds"))
+        if bounds is not None:
+            boxes.append(bounds)
+        for child in node:
+            visit(child)
+
+    visit(element)
+    if not boxes:
+        return None
+    return (
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    )
+
+
+def _viewport_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
+    """由消息流 RecyclerView 与根节点交集推导当前聊天视口边界。"""
+
+    root_bounds = _parse_chat_bounds(root.attrib.get("bounds"))
+    recycler = next((
+        node for node in root.iter()
+        if node.attrib.get("resource-id", "").endswith("/mRecycleView")
+    ), None)
+    recycler_bounds = (
+        _parse_chat_bounds(recycler.attrib.get("bounds"))
+        if recycler is not None else None
+    )
+    if root_bounds is not None and recycler_bounds is not None:
+        return _bounds_intersection(root_bounds, recycler_bounds)
+    return root_bounds if root_bounds is not None else recycler_bounds
+
+
+def _message_clipped_by_viewport(
+    node: ET.Element,
+    viewport: tuple[int, int, int, int] | None,
+) -> bool:
+    """判断消息节点是否与视口相交且任一边界超出视口；缺少边界时不标记。"""
+
+    if viewport is None:
+        return False
+    bounds = _visible_bounds(node)
+    if bounds is None or _bounds_intersection(bounds, viewport) is None:
+        return False
+    return (
+        bounds[0] < viewport[0]
+        or bounds[1] < viewport[1]
+        or bounds[2] > viewport[2]
+        or bounds[3] > viewport[3]
+    )
+
+
 def _message_labels(node: ET.Element) -> tuple[str, ...]:
     """真实文字气泡正文不混入送达状态或头像描述。"""
     bubble = next((child for child in node.iter() if child.attrib.get("resource-id", "").endswith("/tv_content_text")), None)
@@ -177,11 +272,18 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
     """解析当前聊天 XML，明确这是视口读取而非全历史。"""
 
     root, _, _ = _tree(xml)
+    nodes = _message_nodes(root)
+    viewport = _viewport_bounds(root)
     messages: list[Message] = []
-    for order, node in enumerate(_message_nodes(root)):
+    interior_clipped = False
+    for order, node in enumerate(nodes):
         labels = _message_labels(node)
         content = "\n".join(labels) if labels else None
         timestamp = _first_time(labels)
+        clipped = _message_clipped_by_viewport(node, viewport)
+        boundary_clipped = clipped and order in {0, len(nodes) - 1}
+        if clipped and not boundary_clipped:
+            interior_clipped = True
         messages.append(
             Message(
                 message_id=next((child.get(name) for child in node.iter()
@@ -193,6 +295,7 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
                 timestamp_text=timestamp,
                 order=order,
                 bounds=_first_bounds(node),
+                boundary_clipped=boundary_clipped,
             )
         )
     latest: bool | None = None
@@ -219,6 +322,8 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         missing.append("no_message_nodes_observed")
     if any(message.type == MessageType.UNKNOWN for message in messages):
         missing.append("message_type_unresolved")
+    if interior_clipped:
+        missing.append("message_geometry_clipped")
     context_payload = "\n".join(
         "\x1f".join((
             str(message.order), message.message_id or "", message.direction.value,

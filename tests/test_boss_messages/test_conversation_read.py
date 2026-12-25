@@ -108,6 +108,94 @@ class BossMessagesConversationReadTests(unittest.TestCase):
         self.assertEqual(view.messages[1].type, messages.MessageType.TEXT)
         self.assertEqual(view.messages[1].content, "合成的人工文本气泡")
 
+    def test_view_parser_marks_only_boundary_clipped_rows_by_recycler_viewport(self) -> None:
+        """RecyclerView 视口内仅首尾越界行标记边界裁切，中间完整行不受影响。"""
+
+        xml = (
+            '<hierarchy bounds="[0,0][1080,2400]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView" bounds="[0,100][1080,2000]">'
+            '<node resource-id="message_item" direction="inbound" message-id="clip-top" '
+            'bounds="[0,40][900,200]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="顶部裁切"/>'
+            '<node text="10:00"/></node>'
+            '<node resource-id="message_item" direction="inbound" message-id="mid-1" '
+            'bounds="[0,220][900,380]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="中间完整"/>'
+            '<node text="10:01"/></node>'
+            '<node resource-id="message_item" direction="outbound" type="card" '
+            'message-id="clip-bottom" bounds="[100,1900][1000,2100]">'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="底部卡片"/>'
+            '<node text="10:02"/></node>'
+            '</node></hierarchy>'
+        )
+        page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
+        view = messages._view_from_xml(page, xml, ref=None)
+
+        self.assertEqual(
+            [message.boundary_clipped for message in view.messages],
+            [True, False, True],
+        )
+        self.assertEqual(
+            [message.type for message in view.messages],
+            [messages.MessageType.TEXT, messages.MessageType.TEXT, messages.MessageType.CARD],
+        )
+        self.assertEqual(
+            [message.content for message in view.messages],
+            ["顶部裁切", "中间完整", "底部卡片"],
+        )
+        self.assertEqual(view.missing_or_truncated, ())
+
+        plain = messages._view_from_xml(page, _chat_xml(), ref=None)
+        self.assertFalse(any(message.boundary_clipped for message in plain.messages))
+        self.assertEqual(plain.missing_or_truncated, ())
+
+    def test_view_parser_explains_clipped_unknown_boundary_and_flags_interior_clip(self) -> None:
+        """无 Recycler 时以根视口识别裁切 UNKNOWN/卡片边界，内部裁切记几何不完整标记。"""
+
+        fallback_xml = (
+            '<hierarchy bounds="[0,0][1080,2000]">'
+            '<node resource-id="message_item" direction="inbound" '
+            'bounds="[0,-40][200,180]"/>'
+            '<node resource-id="message_item" direction="inbound" '
+            'bounds="[0,220][900,400]"><node text="中间完整消息"/></node>'
+            '<node resource-id="message_item" direction="outbound" type="card" '
+            'bounds="[100,1900][1000,2050]"><node text="底部卡片"/></node>'
+            '</hierarchy>'
+        )
+        page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
+        fallback = messages._view_from_xml(page, fallback_xml, ref=None)
+
+        self.assertEqual(
+            [message.boundary_clipped for message in fallback.messages],
+            [True, False, True],
+        )
+        self.assertEqual(
+            [message.type for message in fallback.messages],
+            [messages.MessageType.UNKNOWN, messages.MessageType.TEXT, messages.MessageType.CARD],
+        )
+        self.assertEqual(
+            [message.content for message in fallback.messages],
+            [None, "中间完整消息", "底部卡片"],
+        )
+        self.assertEqual(fallback.missing_or_truncated, ("message_type_unresolved",))
+
+        interior_xml = (
+            '<hierarchy bounds="[0,0][1080,2000]">'
+            '<node resource-id="message_item" direction="inbound" '
+            'bounds="[0,100][900,300]"><node text="完整一"/></node>'
+            '<node resource-id="message_item" direction="inbound" '
+            'bounds="[0,400][900,2050]"><node text="内部裁切"/></node>'
+            '<node resource-id="message_item" direction="outbound" '
+            'bounds="[0,1500][900,1700]"><node text="完整二"/></node>'
+            '</hierarchy>'
+        )
+        interior = messages._view_from_xml(page, interior_xml, ref=None)
+
+        self.assertFalse(any(message.boundary_clipped for message in interior.messages))
+        self.assertEqual(
+            interior.missing_or_truncated, ("message_geometry_clipped",),
+        )
+
     def test_read_conversation_list_include_screenshot_flag(self) -> None:
         """include_screenshot=False 不读截图、列表仍解析、未读视觉证据降级。"""
 

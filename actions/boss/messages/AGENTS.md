@@ -16,7 +16,7 @@
 - `runtime.py`：消息动作共享的页面读取、错误构造、列表快照、`before` 复用守卫与滚动原语。
 - `filters.py`：`set_conversation_filter` 面板定位/选项轮询/确认与失败收尾，`restore_conversation_filter` 清除已激活筛选、保留已激活状态与遮挡恢复。
 - `listing.py`：`read_conversation_list` 配对截图读取与 `before` XML 复用、`scroll_conversations` 方向/手势/进展与边界证据。
-- `chat.py`：解析聊天视口消息方向/类型/正文，核验聊天身份，`open_conversation`/`read_conversation`/`scroll_conversation` 与列表复用重试。
+- `chat.py`：解析聊天视口消息方向/类型/正文，按 RecyclerView 与根视口交集（或根视口；允许屏幕外负坐标的局部解析）识别视口首尾被边界裁切的节点并写入 `Message.boundary_clipped`，内部越界节点记 `message_geometry_clipped`，无 bounds 证据不猜测；核验聊天身份，`open_conversation`/`read_conversation`/`scroll_conversation` 与列表复用重试。
 - `send.py`：`start_conversation` 沟通开始、输入草稿哈希与替换保护、`send_text` 输入全文/发送前预留/单次点击/输入消费/唯一新增出站核验、`chat_input_draft_sha256`。
 - `locate.py`：`locate_message`/`locate_conversation` 只读定位、匹配/歧义/预算与短哈希键。
 - `AGENTS.md`：本目录职责、索引与维护要求。
@@ -27,6 +27,7 @@
 - 外部与测试继续通过 `from actions.boss.messages import ...` 或 `actions.boss.messages.<子模块>` 引用；`__all__` 仅保留既有公开导出名单，旧符号不删除。
 - 每个函数/类只在一个子模块定义，`__init__.py` 不复制实现；新增或移动符号时同步 `__init__.py` 兼容导出与 `tests/test_boss_messages_package_compat.py`。
 - 发送、筛选恢复、身份、草稿保护、unknown 不重放与证据复用合同不变；不在本目录实现 ADB 或写业务库。
+- `Message.boundary_clipped` 仅由明确几何边界证据标记当前视口首/尾被裁切的局部消息节点（默认 False，普通读取/核对不消费该字段）；视口内部越界节点保留 `message_geometry_clipped` 不完整标记，缺少 bounds 时不标记，不按固定像素或猜测放宽。
 - 本目录职责与文件变化同步 `actions/boss/AGENTS.md`。
 
 ## 验证
