@@ -182,7 +182,8 @@ def _confirmation_reply_text(
         _append_disclosure(text, profile.identity.disclosure)
         if disclosure_status in {"unknown", "not_disclosed"} else text
     )
-    if not reply or len(reply) > 1_000 or any(character.isdigit() for character in reply):
+    body = reply.replace(profile.identity.disclosure, "")
+    if not reply or len(reply) > 1_000 or any(character.isdigit() for character in body):
         return None
     return reply
 

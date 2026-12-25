@@ -62,7 +62,7 @@ class ProfileSource(StrictModel):
 class ProfileIdentity(StrictModel):
     """声明首次回复中的代聊身份披露文本及固定排列顺序。"""
 
-    disclosure: Annotated[str, Field(min_length=1, max_length=80, repr=False)]
+    disclosure: Annotated[str, Field(min_length=1, max_length=100, repr=False)]
     first_reply_order: Literal["answer_then_disclose"]
 
     @model_validator(mode="after")

@@ -86,8 +86,8 @@ from workflows.decision import run_workflow
 from scripts.init_database import validate_schema_report
 
 
-DEFAULT_DISCLOSURE_TEXT = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
-DEFAULT_GREETING_TEXT = "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
+DEFAULT_DISCLOSURE_TEXT = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent"
+DEFAULT_GREETING_TEXT = "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent"
 
 
 class ProfileResumeFieldsTests(unittest.TestCase):
@@ -1694,7 +1694,12 @@ class SalaryDecisionTests(unittest.TestCase):
         self.assertTrue(result.decision.reply_text.endswith(self.DISCLOSURE))
         self.assertIn("独立开发", result.decision.reply_text)
         self.assertIn("非 BOSS 直聘官方功能", result.decision.reply_text)
-        self.assertIsNone(re.search(r"\d", result.decision.reply_text))
+        self.assertEqual(
+            result.decision.reply_text.count("https://github.com/bin448482/job-agent"), 1,
+        )
+        self.assertIsNone(re.search(
+            r"\d", result.decision.reply_text.replace(self.DISCLOSURE, ""),
+        ))
 
     def test_reported_range_without_question_stays_draft(self):
         """HR 只转述岗位区间时不转人工，草稿不含任何数字。"""
@@ -2089,7 +2094,7 @@ class FactGroundingTests(unittest.TestCase):
 
 
 class IdentityDisclosureWordingTests(unittest.TestCase):
-    """验证默认披露与招呼明确说明独立开发及非 BOSS 官方，并保留自定义覆盖。"""
+    """验证默认披露与招呼含项目实现链接并保留自定义覆盖及单次拼接。"""
 
     def _settings(self) -> Settings:
         """构造带合成模型配置的设置，不读取 .env 或真实模型。"""
@@ -2120,14 +2125,28 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
         )
 
     def test_default_greeting_template_and_composition_state_independent_developer(self):
-        """默认招呼与画像模板都明确独立开发、非 BOSS 官方，自定义招呼仍原样覆盖。"""
+        """默认招呼与画像模板都逐字含项目实现链接，自定义招呼仍原样覆盖。"""
 
         from llm.preflight import load_profile
         from workflows.llm import DEFAULT_GREETING, compose_greeting
 
+        old_disclosure = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
+        old_greeting = "您好，" + old_disclosure
+        self.assertEqual(
+            DEFAULT_DISCLOSURE_TEXT,
+            "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent",
+        )
+        self.assertEqual(
+            DEFAULT_GREETING_TEXT,
+            "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent",
+        )
+        self.assertNotEqual(DEFAULT_DISCLOSURE_TEXT, old_disclosure)
+        self.assertNotEqual(DEFAULT_GREETING_TEXT, old_greeting)
         self.assertEqual(DEFAULT_GREETING, DEFAULT_GREETING_TEXT)
         self.assertIn("独立开发", DEFAULT_GREETING)
         self.assertIn("非 BOSS 直聘官方功能", DEFAULT_GREETING)
+        self.assertIn("项目实现：https://github.com/bin448482/job-agent", DEFAULT_GREETING)
+        self.assertNotIn("www.miidea.top", DEFAULT_GREETING)
         self.assertNotIn("个人求职智能体", DEFAULT_GREETING)
         self.assertEqual(compose_greeting(), DEFAULT_GREETING)
 
@@ -2138,9 +2157,13 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
         self.assertEqual(template.identity.disclosure, DEFAULT_DISCLOSURE_TEXT)
         self.assertIn("独立开发", template.identity.disclosure)
         self.assertIn("非 BOSS 直聘官方功能", template.identity.disclosure)
+        self.assertIn("项目实现：https://github.com/bin448482/job-agent", template.identity.disclosure)
+        self.assertTrue(template.new_job_greeting.startswith(DEFAULT_GREETING_TEXT))
         self.assertIn("虚构示例", template.new_job_greeting)
         self.assertIn("独立开发", template.new_job_greeting)
         self.assertIn("非 BOSS 直聘官方功能", template.new_job_greeting)
+        self.assertIn("项目实现：https://github.com/bin448482/job-agent", template.new_job_greeting)
+        self.assertNotIn("www.miidea.top", template.new_job_greeting)
         self.assertEqual(compose_greeting(template), template.new_job_greeting)
 
         self.assertEqual(
@@ -2187,6 +2210,7 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
         self.assertTrue(fallback.valid, fallback.error_code)
         self.assertTrue(fallback.used_fallback)
         self.assertIn(DEFAULT_DISCLOSURE_TEXT, fallback.text)
+        self.assertLessEqual(len(fallback.text), 120)
 
         custom_disclosure = "由合成自定义助手代为沟通"
         custom_profile = self._profile(disclosure=custom_disclosure)
@@ -2207,6 +2231,13 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
         self.assertTrue(custom_fallback.used_fallback)
         self.assertIn(custom_disclosure, custom_fallback.text)
         self.assertNotIn(DEFAULT_DISCLOSURE_TEXT, custom_fallback.text)
+
+        weekday_result = generate_holding_message(
+            default_profile, "synthetic-in", reason_codes, settings,
+            transport=respond(f"感谢您的消息。thu {DEFAULT_DISCLOSURE_TEXT}"),
+        )
+        self.assertTrue(weekday_result.valid, weekday_result.error_code)
+        self.assertTrue(weekday_result.used_fallback)
 
     def test_legacy_mapping_uses_standard_disclosure_and_custom_profile_is_preserved(self):
         """旧映射兜底改用明确默认披露，画像自定义披露在草稿追加时原样保留。"""
@@ -2268,6 +2299,78 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
         self.assertEqual(
             result.decision.reply_text,
             f"好的，我可以简单介绍一下。{custom_disclosure}",
+        )
+
+    def test_default_disclosure_length_profile_validation_and_single_append(self):
+        """新默认披露超过旧 80 字符上限仍通过画像校验，拼接后链接只出现一次。"""
+
+        from workflows.boss.hr_decision import (
+            _append_disclosure,
+            _legacy_profile,
+            decide_hr_intent,
+        )
+
+        old_disclosure = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
+        self.assertNotEqual(DEFAULT_DISCLOSURE_TEXT, old_disclosure)
+        self.assertEqual(len(DEFAULT_DISCLOSURE_TEXT), 83)
+        with self.assertRaises(ValidationError):
+            ProfileIdentity(
+                disclosure="合" * 101,
+                first_reply_order="answer_then_disclose",
+            )
+        self.assertEqual(_legacy_profile({}).identity.disclosure, DEFAULT_DISCLOSURE_TEXT)
+
+        reply = "好的，我可以简单介绍一下。"
+        repeated = f"{reply}{DEFAULT_DISCLOSURE_TEXT}"
+        appended = _append_disclosure(repeated, DEFAULT_DISCLOSURE_TEXT)
+        self.assertEqual(appended, repeated)
+        self.assertEqual(
+            appended.count("https://github.com/bin448482/job-agent"), 1,
+        )
+
+        target = "方便介绍一下相关经历吗？"
+        view = ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT, content=target, order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+        output = {
+            "intent": "interested",
+            "response_mode": "draft",
+            "sub_intents": [],
+            "evidence": [{"message_key": "hr-1", "quote": target}],
+            "reply_text": repeated,
+            "human_reason": "",
+            "human_reason_codes": [],
+            "used_fact_keys": [],
+            "missing_fact_keys": [],
+        }
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回已含披露句的合成草稿，验证不会因链接数字触发 grounding 或重复。"""
+
+            content = json.dumps(output, ensure_ascii=False)
+            envelope = json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, envelope
+
+        result = decide_hr_intent(
+            view,
+            self._profile(),
+            self._settings(),
+            disclosure_status="unknown",
+            transport=transport,
+        )
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.reply_text, repeated)
+        self.assertEqual(
+            result.decision.reply_text.count("https://github.com/bin448482/job-agent"), 1,
         )
 
 
@@ -5432,6 +5535,10 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 None, "synthetic-capture",
                 SimpleNamespace(identity=SimpleNamespace(disclosure="合成披露2")),
             )
+            numeric_body = unread_graph._confirmation_reply_text(
+                "已发送2份材料。",
+                None, "synthetic-capture", profile,
+            )
             long_disclosure = unread_graph._confirmation_reply_text(
                 unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
                 None, "synthetic-capture",
@@ -5453,7 +5560,15 @@ class UnreadReplyEntryTests(unittest.TestCase):
         )
         self.assertIn("独立开发", default_reply)
         self.assertIn("非 BOSS 直聘官方功能", default_reply)
-        self.assertIsNone(numeric_disclosure)
+        self.assertIn("项目实现：https://github.com/bin448482/job-agent", default_reply)
+        self.assertEqual(
+            default_reply.count("https://github.com/bin448482/job-agent"), 1,
+        )
+        self.assertEqual(
+            numeric_disclosure,
+            unread_graph.ATTACHMENT_CONTACT_CONFIRMATION + "合成披露2",
+        )
+        self.assertIsNone(numeric_body)
         self.assertIsNone(long_disclosure)
 
     def _view(self) -> ConversationView:

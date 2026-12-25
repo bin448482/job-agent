@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from llm.schemas import Profile
 
-DEFAULT_GREETING = "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
+DEFAULT_GREETING = "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent"
 
 
 def compose_greeting(profile: Profile | None = None) -> str:

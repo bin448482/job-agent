@@ -5,10 +5,10 @@
     "revision": 1
   },
   "identity": {
-    "disclosure": "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通",
+    "disclosure": "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent",
     "first_reply_order": "answer_then_disclose"
   },
-  "new_job_greeting": "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通（虚构示例）",
+  "new_job_greeting": "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent（虚构示例）",
   "keeps_contact": false,
   "facts": [
     {
