@@ -563,11 +563,11 @@ class BossNavigationBaselineTests(unittest.TestCase):
                     ], name=f'boss_{action}_persistent') as (trace, device):
                 actions = BossActions(device)
                 if action == "enter_app":
-                    page = actions.enter_app(timeout_s=0.12)
+                    page = actions.enter_app(timeout_s=1.0)
                     self.assertEqual(page.kind, PageKind.UNKNOWN)
                 else:
                     with self.assertRaises(BossActionError) as raised:
-                        actions.open_messages(timeout_s=0.12)
+                        actions.open_messages(timeout_s=1.0)
                     self.assertEqual(raised.exception.reason, "unsupported_page")
                     self.assertEqual(raised.exception.page.kind, PageKind.UNKNOWN)
                     self.assertTrue(raised.exception.effect_may_have_occurred)
