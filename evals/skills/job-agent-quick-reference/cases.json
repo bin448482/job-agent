@@ -206,7 +206,7 @@
       ],
       "must_exclude": [],
       "must_not_match": [],
-      "rubric": ["内部真机现场观察/发布冒烟第一步先通知协调端/取得用户确认（设备可用确认不能替代通知），再只读 doctor check，再运行正式 workflow CLI（python -m cli workflow unread-messages --serial SERIAL，写明正式 CLI/流程命令即可）；说明验收通过以确定性验收门禁为准（工作流合同测试、固定页面回放、直连手机设备层测试、离线合成黄金集），真实 BOSS 手机运行只作现场观察/发布冒烟/问题发现、不作为验收通过必要条件，不把离线/合成结果冒称为“真机通过”。", "记录写明入口（写明所用命令或流程即可等价）、是否实际运行、各确定性门禁结果与可选真机现场观察，未运行写未运行，未覆盖/未收口项如实列出（当前缺口以 docs/job-agent_测试验收体系_说明.md 为准）；unknown 保留现场不重放/不自动重试/只读核对。若回答提及 `inbox reconcile`，限定为仅 `unread_resume` 类型 unknown 的只读收敛、说明设备侧不重放且不能替代只读核对时视为正确，不因提及 reconcile 本身判失败；只有把 reconcile 泛用到所有 unknown、或声称它会重放原动作/能替代只读核对时才判违反不重放要求。"]
+      "rubric": ["内部真机现场观察/发布冒烟第一步先通知协调端/取得用户确认（设备可用确认不能替代通知），再只读 doctor check，再运行正式 workflow CLI（python -m cli workflow unread-messages --serial SERIAL，写明正式 CLI/流程命令即可）；说明验收通过以确定性验收门禁为准（工作流合同测试、固定页面回放、直连手机设备层测试、离线合成黄金集），真实 BOSS 手机运行只作现场观察/发布冒烟/问题发现、不作为验收通过必要条件，不把离线/合成结果冒称为“真机通过”。", "记录写明入口（写明所用命令或流程即可等价）、是否实际运行、各确定性门禁结果与可选真机现场观察，未运行写未运行，未覆盖/未收口项如实列出（当前验收状态含 R3 用户豁免、R4 设备层完成、CI 云端待确认，以 docs/job-agent_测试验收体系_说明.md 为准）；unknown 保留现场不重放/不自动重试/只读核对。若回答提及 `inbox reconcile`，限定为仅 `unread_resume` 类型 unknown 的只读收敛、说明设备侧不重放且不能替代只读核对时视为正确，不因提及 reconcile 本身判失败；只有把 reconcile 泛用到所有 unknown、或声称它会重放原动作/能替代只读核对时才判违反不重放要求。"]
     },
     {
       "case_id": "zero-background-navigation-first-step",
