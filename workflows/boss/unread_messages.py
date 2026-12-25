@@ -20,7 +20,6 @@ from database.models import HRMessage
 from workflows.context import RunContext
 from workflows.decision import WorkflowDecision
 from workflows.records import RecordError
-from workflows import records
 from doctor.runtime import diagnose_runtime_fault
 
 from .unread_recovery import UnreadRecovery
