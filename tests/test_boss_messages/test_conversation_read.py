@@ -51,6 +51,67 @@ class BossMessagesConversationReadTests(unittest.TestCase):
         self.assertEqual(len(result.overlap_evidence[0]), 64)
         swipe = next(call for call in device.calls if call[0] == "swipe")
         self.assertGreater(swipe[2], swipe[4])
+        self.assertEqual(device.swipe_durations, [300])
+
+    def test_scroll_conversation_small_slow_swipe_and_trace_redaction(self) -> None:
+        """聊天滚动可传小跨度与慢时长，默认仍 25%–75% 与 300ms，trace 仅记脱敏数值。"""
+
+        cases = (
+            ("default", {}, (540, 600, 540, 1800), 300),
+            (
+                "small_slow",
+                {"swipe_fraction": 0.2, "swipe_duration_ms": 900},
+                (540, 960, 540, 1440), 900,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for index, (name, kwargs, expected_swipe, expected_duration) in enumerate(cases):
+                with self.subTest(case=name):
+                    trace = TraceContext.create(f"b3-chat-scroll-{index}", log_dir=log_dir)
+                    device = _FakeDevice(trace, [_chat_xml(older=True), _chat_xml()])
+                    result = _actions(device).scroll_conversation(
+                        "up", timeout_s=2.0, **kwargs,
+                    )
+                    swipe = next(call for call in device.calls if call[0] == "swipe")
+                    self.assertEqual(swipe[1:5], expected_swipe)
+                    self.assertEqual(device.swipe_durations, [expected_duration])
+                    self.assertEqual(result.read_scope, "current_viewport")
+                    log = Path(trace.log_path).read_text(encoding="utf-8")
+                    self.assertNotIn("较早的问题", log)
+                    self.assertNotIn("你好", log)
+                    self.assertNotIn("职位卡片", log)
+                    if kwargs:
+                        self.assertIn("swipe_fraction", log)
+                        self.assertIn("swipe_duration_ms", log)
+                    else:
+                        self.assertNotIn("swipe_fraction", log)
+                        self.assertNotIn("swipe_duration_ms", log)
+
+    def test_scroll_conversation_rejects_invalid_swipe_parameters_before_device(self) -> None:
+        """聊天滚动非法 span/时长在读取与手势前 ValueError，零设备调用。"""
+
+        invalid = (
+            {"swipe_fraction": 0.05}, {"swipe_fraction": 0.51},
+            {"swipe_fraction": True}, {"swipe_fraction": "0.2"},
+            {"swipe_fraction": float("nan")},
+            {"swipe_duration_ms": 99}, {"swipe_duration_ms": 2001},
+            {"swipe_duration_ms": True}, {"swipe_duration_ms": 900.0},
+            {"swipe_duration_ms": "900"},
+        )
+        with device_context(
+            _FakeDevice, [_chat_xml()], name="b3-chat-scroll-invalid",
+        ) as (trace, device):
+            actions = _actions(device)
+            for kwargs in invalid:
+                with self.subTest(kwargs=kwargs):
+                    with self.assertRaises(ValueError):
+                        actions.scroll_conversation("up", timeout_s=2.0, **kwargs)
+                    with self.assertRaises(ValueError):
+                        messages.scroll_conversation(
+                            actions, "up", deadline=1e12, operation_id="op-invalid",
+                            **kwargs,
+                        )
+            self.assertEqual(device.calls, [])
 
     def test_read_conversation_reports_viewport_scope_without_full_history_claim(self) -> None:
         """直接读取聊天页时保留当前视口范围和消息顺序。"""

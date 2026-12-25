@@ -155,6 +155,9 @@ class InboxVerifyResult:
 _TAIL_PROOF_SCROLL_LIMIT = 6
 # 已发送历史核对从最新尾部向上查找目标入站的有界滚动次数上限。
 _HISTORY_SCAN_SCROLL_LIMIT = 60
+# 历史扫描使用小跨度慢速拖动，降低滚动惯性跳屏并保留相邻完整视口重叠。
+_HISTORY_SCAN_SWIPE_FRACTION = 0.2
+_HISTORY_SCAN_SWIPE_DURATION_MS = 900
 # 同一会话内顶部动作步骤到出站产物类别的映射：微信/电话入口与确认共享一个请求产物。
 _TOP_ACTION_KINDS = {
     "unread_resume": "resume",
@@ -984,6 +987,8 @@ def _verify_chat_history(
             try:
                 older_view = actions.scroll_conversation(
                     "up", timeout_s=_remaining(deadline), expected_ref=ref,
+                    swipe_fraction=_HISTORY_SCAN_SWIPE_FRACTION,
+                    swipe_duration_ms=_HISTORY_SCAN_SWIPE_DURATION_MS,
                 )
             except BossActionError as error:
                 reason = (

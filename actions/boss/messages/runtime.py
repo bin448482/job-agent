@@ -13,7 +13,8 @@ from .. import navigation
 from .._xml import _parse_bounds, _tree
 from ..types import (
     BossActionError, ListPage, PageKind, PageState,
-    validate_swipe_direction, validate_swipe_fraction,
+    validate_swipe_direction, validate_swipe_duration_ms,
+    validate_swipe_fraction,
 )
 from .list_parser import _list_page
 from .models import ConversationSummary
@@ -203,16 +204,20 @@ def _swipe(
     deadline: float,
     operation_id: str,
     swipe_fraction: float | None = None,
+    swipe_duration_ms: int | None = None,
 ) -> None:
     """按内容方向滚动：down 浏览下方内容（手势上滑），up 浏览上方内容。
 
     ``swipe_fraction`` 为可选手势纵向跨度占屏幕高度比例（0.1–0.5），以屏幕
     中心对称缩放；未指定时保持既有 25%–75% 跨度。清理跨屏连续性遍历用更小
-    跨度以保留相邻视口重叠，既有调用默认行为不变。
+    跨度以保留相邻视口重叠，既有调用默认行为不变。``swipe_duration_ms`` 为
+    可选手势时长（100–2000 毫秒整数），更慢的拖动可减少惯性跳屏并保留相邻
+    视口重叠；未指定时保持既有 300/800 毫秒默认。
     """
 
     validate_swipe_direction(direction)
     validate_swipe_fraction(swipe_fraction)
+    validate_swipe_duration_ms(swipe_duration_ms)
     try:
         size = actions.device.get_screen_size(
             timeout_s=_remaining(actions, deadline, operation_id, page),
@@ -228,8 +233,13 @@ def _swipe(
             bottom = min(size.height - 1, max(top + 1, top + span))
         # 内容向下/后续：手指上滑；内容向上/较早：手指下滑。
         y1, y2 = (bottom, top) if direction == "down" else (top, bottom)
+        duration_ms = (
+            swipe_duration_ms
+            if swipe_duration_ms is not None
+            else (800 if page.kind == PageKind.MESSAGES else 300)
+        )
         actions.device.swipe(
-            x, y1, x, y2, 800 if page.kind == PageKind.MESSAGES else 300,
+            x, y1, x, y2, duration_ms,
             timeout_s=_remaining(actions, deadline, operation_id, page),
             parent_operation_id=operation_id,
         )

@@ -286,7 +286,7 @@ class BossMessagesConversationListTests(unittest.TestCase):
             called: list[tuple[str, str]] = []
             patches = []
             for module, name, _ in methods:
-                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, swipe_fraction=None, include_screenshot=True, listing=None, _name=name):
+                def invoke(owner, *args, deadline, operation_id, expected_ref=None, before=None, swipe_count=1, swipe_fraction=None, swipe_duration_ms=None, include_screenshot=True, listing=None, _name=name):
                     """记录薄 facade 传递的绑定对象、总截止时间和操作 ID。"""
 
                     self.assertIs(owner, actions)
@@ -297,6 +297,9 @@ class BossMessagesConversationListTests(unittest.TestCase):
                     if _name == "scroll_conversations":
                         self.assertEqual(swipe_count, 1)
                         self.assertIsNone(swipe_fraction)
+                    if _name == "scroll_conversation":
+                        self.assertIsNone(swipe_fraction)
+                        self.assertIsNone(swipe_duration_ms)
                     self.assertGreater(deadline, 0)
                     called.append((_name, operation_id))
                     return result
