@@ -2243,6 +2243,469 @@ class InboxReplyFlowTests(unittest.TestCase):
             self.assertEqual(calls, [])
             actions.locate_conversation.assert_not_called()
 
+    def _history_view(
+        self, messages: list[Message], *, tail: bool | None = None,
+        top: bool = False, missing: tuple[str, ...] = (),
+        context_ref: str | None = "synthetic-evidence",
+    ) -> ConversationView:
+        """构造历史扫描用合成视口，保留重叠、边界与不完整标记。"""
+
+        return ConversationView(
+            ref=None, messages=tuple(messages), read_scope="viewport",
+            latest_tail_visible=tail, history_start_visible=top,
+            missing_or_truncated=missing, context_ref=context_ref,
+        )
+
+    def _history_actions(
+        self, tail_view: ConversationView, scroll_views: list[ConversationView],
+    ) -> MagicMock:
+        """构造只读历史滚动假动作：首次读取尾部，向上按脚本返回历史视口。"""
+
+        actions = self._real_verify_actions([tail_view])
+        actions.scroll_conversation.side_effect = list(scroll_views)
+        return actions
+
+    def _run_confirmed_sent(
+        self, connection, decision_id: int, actions: MagicMock, *,
+        operation_id: str, timeout_s: float = 10,
+    ):
+        """以显式已发送模式运行收敛，并替换发送入口断言零发送。"""
+
+        reconcile = self._new_operation(connection, operation_id)
+        with patch("workflows.boss.inbox_reply.send_text") as send_text:
+            outcome = run_inbox_reconcile_reply(
+                InboxReconcileReplyInput(
+                    item_id=self.conversation_key,
+                    conversation_key=self.conversation_key,
+                    decision_id=decision_id, contact_name="合成联系人",
+                    company="合成公司", preview_hash=None,
+                    serial="synthetic-serial", operation_id=reconcile.operation_id,
+                    confirmed_sent=True, job="合成职位",
+                ), ctx=reconcile, actions=actions, timeout_s=timeout_s,
+            )
+        return outcome, send_text
+
+    def test_confirmed_sent_scans_long_history_and_converges_without_sending(self):
+        """目标旧入站与最新回复隔多屏时按重叠历史收集并仅收敛 sent。"""
+
+        reply_text = "合成的历史回复\n第二行 "
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-confirmed-sent-history-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            with transaction(connection):
+                insert_model(connection, HRMessage(
+                    message_key="boss:unread:outbound:known-history",
+                    conversation_key=self.conversation_key,
+                    platform="boss", direction="outbound", message_type="text",
+                    content="合成自动回复", classification="new_outbound_verified",
+                    reason_code="unread_hr_reply_verified",
+                    observed_at="2026-12-20T10:05:00+08:00",
+                ))
+            target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            system_line = Message(
+                message_id=None, direction=MessageDirection.SYSTEM,
+                type=MessageType.TEXT, content="12-24 16:43 系统记录",
+                timestamp_text="16:43",
+            )
+            wx_card = Message(
+                message_id="card-1", direction=MessageDirection.OUTBOUND,
+                type=MessageType.CARD, content="合成微信卡片",
+                timestamp_text="18:01",
+            )
+            known = self._message("known-1", MessageDirection.OUTBOUND, "合成自动回复")
+            notice = Message(
+                message_id=None, direction=MessageDirection.SYSTEM,
+                type=MessageType.UNKNOWN, content="12-25 08:41 简历已读",
+                timestamp_text="08:41",
+            )
+            reply = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content=reply_text,
+                timestamp_text="21:33",
+            )
+            full_history = [target, system_line, wx_card, known, notice, reply]
+            views = [
+                self._history_view([notice, reply], tail=True),
+                self._history_view([known, notice]),
+                self._history_view([system_line, wx_card, known]),
+                self._history_view([target, system_line]),
+            ]
+            actions = self._history_actions(views[0], views[1:])
+            outcome, send_text = self._run_confirmed_sent(
+                connection, decision_id, actions,
+                operation_id="op-confirmed-sent-history-reconcile",
+            )
+            send_text.assert_not_called()
+            self.assertEqual(
+                (outcome.status, outcome.reason_code), ("confirmed_sent", None),
+            )
+            self.assertTrue(outcome.changed)
+            self.assertEqual(actions.read_conversation.call_count, 1)
+            self.assertEqual(actions.scroll_conversation.call_count, 3)
+            for call in actions.scroll_conversation.call_args_list:
+                self.assertEqual(call.args[0], "up")
+            self.assertEqual(
+                connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()["action_result"],
+                "performed",
+            )
+            payload = json.loads(connection.execute(
+                "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()["decision_value"])
+            self.assertEqual(payload["state"], "sent")
+            self.assertEqual(payload["resolution"], "confirmed_sent")
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            expected_key = outbound_message_key_for_view(
+                ref, self.conversation_key, full_history, 5,
+            )
+            self.assertEqual(payload["outbound_message_key"], expected_key)
+            self.assertEqual(payload["sent_verification"]["target_inbound_visible"], True)
+            outbound = connection.execute(
+                """SELECT message_key, content, classification FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual(len(outbound), 2)
+            added = [row for row in outbound if row["message_key"] == expected_key]
+            self.assertEqual(len(added), 1)
+            self.assertEqual(added[0]["content"], reply_text)
+            self.assertEqual(added[0]["classification"], "new_outbound_verified")
+            self.assertEqual(
+                connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()["action_result"],
+                "answered",
+            )
+            self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
+
+            repeat_actions = MagicMock()
+            repeat_actions.device.serial = "synthetic-serial"
+            repeated, repeat_send = self._run_confirmed_sent(
+                connection, decision_id, repeat_actions,
+                operation_id="op-confirmed-sent-history-repeat",
+            )
+            repeat_send.assert_not_called()
+            self.assertEqual(
+                (repeated.status, repeated.reason_code),
+                ("confirmed_sent", "already_closed"),
+            )
+            self.assertFalse(repeated.changed)
+            repeat_actions.read_conversation.assert_not_called()
+            repeat_actions.inspect_page.assert_not_called()
+            repeat_actions.scroll_conversation.assert_not_called()
+
+    def test_confirmed_sent_rejects_history_scan_failures_without_writes(self):
+        """历史扫描缺失/歧义/无进展/断档/不完整/预算/尾部异常均 blocked 零写库。"""
+
+        reply_text = "合成的历史回复"
+        target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+        reply = self._message("out-sent", MessageDirection.OUTBOUND, reply_text)
+
+        def changing_down(*_args, **_kwargs):
+            """让尾部证明下滚始终看到变化视图，模拟无法证明最新尾部。"""
+
+            changing_down.counter += 1
+            return self._history_view([
+                self._message("in-other", MessageDirection.INBOUND, "另一个问题"),
+                self._message(
+                    f"out-fill-{changing_down.counter}", MessageDirection.OUTBOUND,
+                    f"合成填充{changing_down.counter}",
+                ),
+            ])
+
+        def tail_not_visible_actions():
+            """构造无尾部标记且下滚不沉降的假动作。"""
+
+            changing_down.counter = 0
+            actions = self._history_actions(
+                self._history_view([
+                    self._message("in-other", MessageDirection.INBOUND, "另一个问题"),
+                    reply,
+                ], tail=None),
+                [],
+            )
+            actions.scroll_conversation.side_effect = changing_down
+            return actions
+
+        cases = [
+            (
+                "target_missing",
+                "history_target_not_found",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("in-other", MessageDirection.INBOUND, "另一个问题"),
+                        reply,
+                    ], tail=True),
+                    [self._history_view([
+                        self._message("in-old", MessageDirection.INBOUND, "更早问题"),
+                        self._message("in-other", MessageDirection.INBOUND, "另一个问题"),
+                    ], top=True)],
+                ),
+            ),
+            (
+                "target_duplicate_content",
+                "history_identity_ambiguous",
+                lambda: self._history_actions(
+                    self._history_view([
+                        target,
+                        self._message("in-2", MessageDirection.INBOUND, "合成问题"),
+                        reply,
+                    ], tail=True),
+                    [],
+                ),
+            ),
+            (
+                "target_wrong_identity",
+                "history_identity_ambiguous",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("other-id", MessageDirection.INBOUND, "合成问题"),
+                        reply,
+                    ], tail=True),
+                    [],
+                ),
+            ),
+            (
+                "scroll_no_progress",
+                "history_scroll_no_progress",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("in-other", MessageDirection.INBOUND, "另一个问题"),
+                    ], tail=True),
+                    [self._history_view([
+                        self._message("in-other", MessageDirection.INBOUND, "另一个问题"),
+                    ])],
+                ),
+            ),
+            (
+                "viewport_gap",
+                "history_viewport_gap",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("in-new", MessageDirection.INBOUND, "较新问题"),
+                        reply,
+                    ], tail=True),
+                    [self._history_view([
+                        self._message("in-old", MessageDirection.INBOUND, "较旧问题"),
+                    ])],
+                ),
+            ),
+            (
+                "tail_view_incomplete",
+                "history_view_incomplete",
+                lambda: self._history_actions(
+                    self._history_view(
+                        [target, reply], tail=True,
+                        missing=("no_message_nodes_observed",),
+                    ),
+                    [],
+                ),
+            ),
+            (
+                "scroll_view_incomplete",
+                "history_view_incomplete",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("in-new", MessageDirection.INBOUND, "较新问题"),
+                        reply,
+                    ], tail=True),
+                    [self._history_view(
+                        [self._message("in-new", MessageDirection.INBOUND, "较新问题")],
+                        missing=("message_type_unresolved",),
+                    )],
+                ),
+            ),
+            (
+                "zero_outbound",
+                "outbound_matches_zero",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message(None, MessageDirection.SYSTEM, "日期分隔"),
+                    ], tail=True),
+                    [self._history_view([
+                        target,
+                        self._message(None, MessageDirection.SYSTEM, "日期分隔"),
+                    ], top=True)],
+                ),
+            ),
+            (
+                "multiple_outbound",
+                "outbound_matches_multiple",
+                lambda: self._history_actions(
+                    self._history_view([
+                        reply,
+                        self._message("out-extra", MessageDirection.OUTBOUND, "另一条未记录回复"),
+                    ], tail=True),
+                    [self._history_view([target, reply], top=True)],
+                ),
+            ),
+            (
+                "extra_unrecorded_outbound",
+                "outbound_matches_multiple",
+                lambda: self._history_actions(
+                    self._history_view([
+                        reply,
+                        self._message("out-extra", MessageDirection.OUTBOUND, "额外未记录回复"),
+                    ], tail=True),
+                    [self._history_view([target, reply])],
+                ),
+            ),
+            (
+                "hash_mismatch",
+                "outbound_text_mismatch",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("out-wrong", MessageDirection.OUTBOUND, "合成另一条回复"),
+                    ], tail=True),
+                    [self._history_view([
+                        target,
+                        self._message("out-wrong", MessageDirection.OUTBOUND, "合成另一条回复"),
+                    ])],
+                ),
+            ),
+            (
+                "latest_inbound_after_reply",
+                "latest_tail_changed",
+                lambda: self._history_actions(
+                    self._history_view([
+                        reply,
+                        self._message("in-new", MessageDirection.INBOUND, "合成新入站"),
+                    ], tail=True),
+                    [self._history_view([target, reply])],
+                ),
+            ),
+            (
+                "identity_mismatch",
+                "identity_mismatch",
+                lambda: self._identity_mismatch_actions(target, reply),
+            ),
+            ("latest_tail_not_visible", "latest_tail_not_visible", tail_not_visible_actions),
+            (
+                "budget_exhausted",
+                "budget_exhausted",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("in-other", MessageDirection.INBOUND, "另一个问题"),
+                    ], tail=True),
+                    [],
+                ),
+            ),
+        ]
+        for name, expected_reason, actions_factory in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                    directory, f"op-history-reject-{name}", reply_text=reply_text,
+                )
+                stack.callback(connection.close)
+                before = connection.execute(
+                    "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()["decision_value"]
+                actions = actions_factory()
+                if name == "budget_exhausted":
+                    with patch(
+                        "workflows.boss.inbox_verify._remaining", return_value=0.0,
+                    ):
+                        outcome, send_text = self._run_confirmed_sent(
+                            connection, decision_id, actions,
+                            operation_id=f"op-history-reject-run-{name}",
+                        )
+                else:
+                    outcome, send_text = self._run_confirmed_sent(
+                        connection, decision_id, actions,
+                        operation_id=f"op-history-reject-run-{name}",
+                    )
+                send_text.assert_not_called()
+                self.assertEqual(outcome.status, "blocked", (name, outcome))
+                self.assertEqual(outcome.reason_code, expected_reason)
+                self.assertFalse(outcome.changed)
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "unknown")
+                self.assertEqual(row["decision_value"], before)
+                self.assertEqual(connection.execute(
+                    """SELECT COUNT(*) FROM hr_messages
+                       WHERE conversation_key = ? AND direction = 'outbound'""",
+                    (self.conversation_key,),
+                ).fetchone()[0], 0)
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()["action_result"], "pending")
+
+    def test_confirmed_sent_stops_at_history_scan_limit_without_writes(self):
+        """向上扫描达到有界滚动上限仍未找到目标时 blocked 且保持 unknown。"""
+
+        reply_text = "合成的历史回复"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-history-limit-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            before = connection.execute(
+                "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()["decision_value"]
+            newest = self._message("in-newest", MessageDirection.INBOUND, "较新问题")
+            middle = self._message("in-middle", MessageDirection.INBOUND, "中间问题")
+            older = self._message("in-older", MessageDirection.INBOUND, "较旧问题")
+            actions = self._history_actions(
+                self._history_view([newest], tail=True),
+                [
+                    self._history_view([middle, newest]),
+                    self._history_view([older, middle]),
+                ],
+            )
+            with patch("workflows.boss.inbox_verify._HISTORY_SCAN_SCROLL_LIMIT", 1):
+                outcome, send_text = self._run_confirmed_sent(
+                    connection, decision_id, actions,
+                    operation_id="op-history-limit-run",
+                )
+            send_text.assert_not_called()
+            self.assertEqual(
+                (outcome.status, outcome.reason_code),
+                ("blocked", "history_scan_limit_reached"),
+            )
+            self.assertFalse(outcome.changed)
+            self.assertEqual(actions.scroll_conversation.call_count, 1)
+            row = connection.execute(
+                "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()
+            self.assertEqual(row["action_result"], "unknown")
+            self.assertEqual(row["decision_value"], before)
+            self.assertEqual(connection.execute(
+                """SELECT COUNT(*) FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchone()[0], 0)
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (followup_id,),
+            ).fetchone()["action_result"], "pending")
+
+    def _identity_mismatch_actions(
+        self, target: Message, reply: Message,
+    ) -> MagicMock:
+        """构造首次探身份通过、后续聊天身份核验失败的假动作。"""
+
+        actions = self._history_actions(
+            self._history_view([target, reply], tail=True), [],
+        )
+        actions.locate_message.side_effect = [
+            SimpleNamespace(status="found"),
+            SimpleNamespace(status="identity_mismatch"),
+        ]
+        return actions
+
 
 if __name__ == "__main__":
     unittest.main()
