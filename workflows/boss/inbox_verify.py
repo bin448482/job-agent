@@ -992,32 +992,21 @@ def run_inbox_verify(
             result = _result(
                 request, "unverified", "budget_exhausted", exhausted=True,
             )
-        elif location.status == "not_found" and request.company is None:
-            fallback, summary, scans, complete, exhausted = _contact_only_scan(
-                actions, request.contact_name, deadline=deadline,
-            )
-            if fallback == "ambiguous":
-                result = _result(request, "ambiguous", "contact_ambiguous", complete=True)
-            elif fallback == "unsupported_page":
-                result = _result(request, "blocked", "unsupported_page")
-            elif fallback in {"filter_active", "filter_unknown"}:
-                result = _result(request, "blocked", fallback)
-            elif fallback == "not_found":
-                result = _result(
-                    request, "unverified" if not complete else "missing",
-                    "budget_exhausted" if exhausted else "contact_scan_incomplete" if not complete else "conversation_missing",
-                    complete=complete, exhausted=exhausted,
-                )
-            else:
-                location = ConversationLocation("found", None, summary)
-                list_scan_complete = complete
-                result = None
         elif location.status == "not_found":
-            fallback, summary, _scans, complete, exhausted = _full_list_scan(
-                actions, lambda row: matches_conversation_ref(row, ref), deadline=deadline,
-            )
+            if request.company is None:
+                fallback, summary, _scans, complete, exhausted = _contact_only_scan(
+                    actions, request.contact_name, deadline=deadline,
+                )
+                ambiguous_reason = "contact_ambiguous"
+                incomplete_reason = "contact_scan_incomplete"
+            else:
+                fallback, summary, _scans, complete, exhausted = _full_list_scan(
+                    actions, lambda row: matches_conversation_ref(row, ref), deadline=deadline,
+                )
+                ambiguous_reason = "conversation_ambiguous"
+                incomplete_reason = "conversation_scan_incomplete"
             if fallback == "ambiguous":
-                result = _result(request, "ambiguous", "conversation_ambiguous", complete=True)
+                result = _result(request, "ambiguous", ambiguous_reason, complete=True)
             elif fallback == "unsupported_page":
                 result = _result(request, "blocked", "unsupported_page")
             elif fallback in {"filter_active", "filter_unknown"}:
@@ -1025,7 +1014,7 @@ def run_inbox_verify(
             elif fallback == "not_found":
                 result = _result(
                     request, "unverified" if not complete else "missing",
-                    "budget_exhausted" if exhausted else "conversation_scan_incomplete" if not complete else "conversation_missing",
+                    "budget_exhausted" if exhausted else incomplete_reason if not complete else "conversation_missing",
                     complete=complete, exhausted=exhausted,
                 )
             else:

@@ -8,12 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from .client import request_json
-from .preflight import validate_prompt_file
+from .preflight import prompt_path, validate_prompt_file
 from .resume_data import ResumeData, ResumeEntry
 from .schemas import StrictModel
 from config.settings import Settings
 
-_PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?%?")
 _MAX_ENTRIES = 3
 
@@ -56,12 +55,7 @@ def extract_profile_candidates(
 ) -> ProfileExtractResult:
     """调用受限模型抽取候选，并丢弃数字无原文依据或重复的条目。"""
 
-    prompt_path = (
-        Path(prompt_dir) / "profile_extract" / "system.md"
-        if prompt_dir
-        else _PROMPT_DIRECTORY / "profile_extract" / "system.md"
-    )
-    prompt = validate_prompt_file(prompt_path)
+    prompt = validate_prompt_file(prompt_path("profile_extract", prompt_dir or None))
     if not prompt.valid:
         return ProfileExtractResult(error_code=prompt.error_code or "llm_prompt_invalid")
     cleaned_answer = (answer or "").strip()

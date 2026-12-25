@@ -11,7 +11,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Literal
+from typing import Callable, Literal
 
 from actions.boss import BossActions
 from actions.boss import shortcuts
@@ -19,6 +19,12 @@ from actions.boss import ConversationRef, BossActionError, PageKind
 
 from .. import records
 from ..context import RunContext
+from .inbox_verify import (
+    _original_filter_mode,
+    _recover_filter_after_clear_failure,
+    _remaining,
+    _restore_filter_mode,
+)
 
 
 @dataclass(frozen=True)
@@ -100,52 +106,6 @@ def _blocked(reason: str, *, resume_state: str = "unknown") -> InboxReconcileRes
         "blocked", reason, resume_state,
         {"source": "inbox_reconcile", "resume_state": resume_state},
     )
-
-
-def _remaining(deadline: float) -> float:
-    """返回共享预算剩余秒数。"""
-
-    return max(0.0, deadline - time.monotonic())
-
-
-_FILTER_MODES = frozenset({"all", "unread", "read"})
-
-
-def _original_filter_mode(listing: Any) -> str | None:
-    """仅当列表明确报告 unread/read/all 时记录原筛选模式，未知不猜测。"""
-
-    mode = getattr(listing, "filter_mode", None)
-    return mode if isinstance(mode, str) and mode in _FILTER_MODES else None
-
-
-def _restore_filter_mode(actions: BossActions, mode: str, *, deadline: float) -> bool:
-    """按明确记录的原模式显式恢复筛选，并要求新列表确认已激活。"""
-
-    try:
-        restored = actions.set_conversation_filter(mode, timeout_s=_remaining(deadline))
-    except BossActionError:
-        return False
-    return getattr(restored, "filter_active", None) is True
-
-
-def _recover_filter_after_clear_failure(
-    actions: BossActions, mode: str | None, *, deadline: float,
-) -> str:
-    """清除筛选失败后确认原筛选仍在；原模式已知且已失活时尝试显式恢复。"""
-
-    try:
-        preserved = actions.restore_conversation_filter(
-            original_active=True, timeout_s=_remaining(deadline),
-        )
-    except BossActionError as error:
-        if error.reason != "filter_original_state_changed":
-            return "failed"
-    else:
-        if getattr(preserved, "filter_active", None) is True:
-            return "restored"
-    if mode is None:
-        return "not_restored_original_mode_unknown"
-    return "restored" if _restore_filter_mode(actions, mode, deadline=deadline) else "failed"
 
 
 def _with_restore(result: InboxReconcileResult, state: str) -> InboxReconcileResult:
