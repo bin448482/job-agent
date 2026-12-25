@@ -1,0 +1,722 @@
+"""验证画像简历字段、薪资决策与事实 grounding 合同。"""
+
+import json
+import re
+import unittest
+from pydantic import ValidationError
+from actions.boss.messages import (
+    ConversationRef,
+    ConversationView,
+    Message,
+    MessageDirection,
+    MessageType,
+)
+from config.settings import Settings
+from llm.preflight import project_profile
+from llm.schemas import Profile, ProfileFact, ProfileIdentity, ProfileSource
+from workflows.boss.hr_decision import (
+    _BELOW_FLOOR_REFUSAL,
+    _SALARY_ACK_REPLY,
+    _SALARY_DEFER_REPLY,
+    decide_hr_intent,
+)
+from tests.test_workflows.workflow_test_helpers import (
+    DEFAULT_DISCLOSURE_TEXT,
+)
+
+
+class ProfileResumeFieldsTests(unittest.TestCase):
+    """验证本地简历展示字段兼容旧画像且不改变模型事实投影。"""
+
+    def _profile(self, facts=None, **fact_fields) -> Profile:
+        """用合成事实及可选字段构造画像，供合同和投影回归使用。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=1),
+            identity=ProfileIdentity(
+                disclosure=DEFAULT_DISCLOSURE_TEXT,
+                first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            facts=facts if facts is not None else [{
+                "id": "sample_skill", "topic": "示例技能",
+                "text": "虚构示例：后端开发", "handling": "answerable",
+                "source_revision": 1, **fact_fields,
+            }],
+        )
+
+    def test_legacy_facts_accept_missing_resume_fields(self):
+        """旧画像不提供简历展示字段时仍有效，并使用空值默认值。"""
+
+        fact = self._profile().facts[0]
+
+        self.assertIsNone(fact.section)
+        self.assertIsNone(fact.order)
+
+    def test_resume_fields_preserve_valid_values(self):
+        """七种板块及非负顺序值被接受，并原样保存在序列化结果中。"""
+
+        for order, section in enumerate((
+            "summary", "education", "experience", "project", "skill", "award", "other",
+        )):
+            with self.subTest(section=section, order=order):
+                fact = self._profile(section=section, order=order).model_dump()["facts"][0]
+                self.assertEqual(fact["section"], section)
+                self.assertEqual(fact["order"], order)
+
+    def test_resume_fields_reject_invalid_values(self):
+        """未知板块、负数顺序及布尔顺序均在严格合同边界被拒绝。"""
+
+        for fields in ({"section": "hobbies"}, {"order": -1}, {"order": True}):
+            with self.subTest(fields=fields):
+                with self.assertRaises(ValidationError):
+                    self._profile(**fields)
+
+    def test_resume_fields_do_not_change_projection_or_omissions(self):
+        """分组和逆序展示值不改变事实顺序、字段、权限过滤或重复遗漏键。"""
+
+        direct = self._profile().model_dump(exclude_none=True)["facts"][0]
+        facts = [
+            direct,
+            {**direct, "id": "sample_transfer", "text": "虚构示例：同类经验可迁移",
+             "kind": "transfer"},
+            {**direct, "id": "sample_duplicate"},
+            {**direct, "id": "sample_internal", "text": "虚构示例：内部备注",
+             "handling": "internal_only"},
+        ]
+        baseline = project_profile(self._profile(facts))
+        decorated = project_profile(self._profile([
+            {**fact, "section": "skill" if index % 2 else "summary", "order": 9 - index}
+            for index, fact in enumerate(facts)
+        ]))
+
+        self.assertEqual(
+            [(fact.id, fact.topic, fact.text, fact.kind, fact.source_revision)
+             for fact in decorated.facts],
+            [(fact.id, fact.topic, fact.text, fact.kind, fact.source_revision)
+             for fact in baseline.facts],
+        )
+        self.assertEqual([fact.id for fact in decorated.facts],
+                         ["sample_skill", "sample_transfer"])
+        self.assertEqual(decorated.omitted_fact_keys, baseline.omitted_fact_keys)
+        self.assertEqual(decorated.omitted_fact_keys, ("sample_duplicate",))
+        self.assertTrue(all(set(fact.model_dump()) == {
+            "id", "topic", "text", "kind", "source_revision",
+        } for fact in decorated.facts))
+
+    def test_experience_section_does_not_project_resume_pointer(self):
+        """即使标为经历，简历指针仍被过滤且不计入上限遗漏键。"""
+
+        projection = project_profile(self._profile(
+            text="以简历为准", section="experience", order=0,
+        ))
+
+        self.assertEqual(projection.facts, ())
+        self.assertEqual(projection.omitted_fact_keys, ())
+
+    def test_resume_fields_preserve_contact_data_rejection(self):
+        """展示字段不绕过合成邮箱正文或联系方式事实键的既有禁令。"""
+
+        for fields in ({"text": "synthetic@example.invalid"}, {"id": "email"}):
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(ValidationError, "profile_contact_data_forbidden"):
+                    self._profile(section="other", order=0, **fields)
+
+
+class SalaryDecisionTests(unittest.TestCase):
+    """覆盖薪资话题的三类情形、数字披露边界和低于底线婉拒。"""
+
+    DISCLOSURE = DEFAULT_DISCLOSURE_TEXT
+    DEFERRAL_REPLY = "目前还在了解阶段，薪资等进入正式流程后再沟通"
+
+    def _profile(self, floor: int | None = None) -> Profile:
+        """构造不含个人事实、可带可选本机薪资底线的合成画像。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=0),
+            identity=ProfileIdentity(
+                disclosure=self.DISCLOSURE,
+                first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            salary_floor_k=floor,
+            facts=[],
+        )
+
+    def _settings(self) -> Settings:
+        """构造带合成模型配置的设置。"""
+
+        return Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+        )
+
+    def _view(self, *rows: tuple[str, MessageDirection, str]) -> ConversationView:
+        """把合成消息按给定顺序包装成会话视口。"""
+
+        messages = tuple(
+            Message(
+                message_id=key,
+                direction=direction,
+                type=MessageType.TEXT,
+                content=text,
+                order=index,
+            )
+            for index, (key, direction, text) in enumerate(rows)
+        )
+        return ConversationView(
+            ref=None,
+            messages=messages,
+            read_scope="current_viewport_plus_history",
+            latest_tail_visible=True,
+        )
+
+    def _model_output(
+        self,
+        target_key: str,
+        target_text: str,
+        *,
+        reply: str,
+        sub_intents: tuple[str, ...] = ("salary",),
+        mode: str = "draft",
+        intent: str = "interested",
+    ) -> dict:
+        """构造符合 v2 合同的合成模型输出。"""
+
+        return {
+            "intent": intent,
+            "response_mode": mode,
+            "sub_intents": list(sub_intents),
+            "evidence": [{"message_key": target_key, "quote": target_text}],
+            "reply_text": reply,
+            "human_reason": "",
+            "human_reason_codes": [],
+            "used_fact_keys": [],
+            "missing_fact_keys": [],
+        }
+
+    def _decide(
+        self, view: ConversationView, output: dict, floor: int | None = None,
+        disclosure_status: str = "disclosed",
+    ):
+        """以合成传输驱动一次 HR 决策，本机底线由画像提供。"""
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回固定模型输出的 JSON 封套。"""
+
+            content = json.dumps(output, ensure_ascii=False)
+            envelope = json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, envelope
+
+        return decide_hr_intent(
+            view,
+            self._profile(floor),
+            self._settings(),
+            disclosure_status=disclosure_status,
+            transport=transport,
+        )
+
+    def test_decision_material_truncation_keeps_target_and_origin(self):
+        """长材料按头尾上限裁剪并保留当前目标入站与来源标记。"""
+
+        from workflows.boss.hr_decision import _build_messages
+
+        rows = [(f"in-{index}", MessageDirection.INBOUND, "x" * 250) for index in range(34)]
+        rows[-1] = ("target", MessageDirection.INBOUND, "目标问题")
+        view = self._view(*rows)
+        messages, _, inbound, target = _build_messages(view, {"in-0": "hr"})
+        self.assertLessEqual(len(messages), 30)
+        self.assertLessEqual(sum(len(row.text or "") for row in messages), 6_000)
+        self.assertEqual(target, "target")
+        self.assertIn(target, inbound)
+        self.assertEqual(messages[0].origin, "hr")
+
+    def test_material_merge_uses_database_keys_and_deduplicates_snapshot_rows(self):
+        """合并保留目标、生产形状出站来源及同时间戳存量顺序。"""
+
+        from workflows.boss.unread_messages import _capture_view
+        from workflows.boss.hr_decision import _build_messages
+
+        capture = {"messages": [
+            {"key": "target-key", "direction": "inbound", "type": "text", "content": "当前问题"},
+            {"key": "verified-key", "direction": "outbound", "type": "text", "content": "已核验回复"},
+        ], "history_messages": [], "scope": "current_viewport"}
+        stored = [
+            {"message_key": "old-in", "direction": "inbound", "message_type": "text", "content": "旧问题", "observed_at": "2026-01-01", "classification": "unread_hr_evidence_v1"},
+            {"message_key": "old-out", "direction": "outbound", "message_type": "text", "content": "人工回复", "observed_at": "2026-01-01", "classification": "unread_capture_outbound_v1"},
+            {"message_key": "boss:unread:outbound:deadbeef", "direction": "outbound", "message_type": "text", "content": "已核验回复", "observed_at": "2026-01-03", "classification": "new_outbound_verified"},
+            # 同一目标消息早期曾按 card 入库；类型变化导致签名不匹配，但键必须去重。
+            {"message_key": "target-key", "direction": "inbound", "message_type": "card", "content": "当前问题", "observed_at": "2026-01-04", "classification": "unread_hr_evidence_v1"},
+        ]
+        material = {"messages": stored, "job_context": None, "snapshots": [{"id": 21,
+            "history_messages": [
+                {"direction": "inbound", "type": "text", "content": "旧问题"},
+                {"direction": "inbound", "type": "text", "content": "快照独有"},
+            ], "messages": []}]}
+        for outbound_identity, resolved_key in (
+            ({"key": "verified-key"}, "verified-key"),
+            ({"id": "platform-out-1"}, "platform-out-1"),
+            ({"id": None}, "context:1"),
+        ):
+            with self.subTest(outbound_identity=outbound_identity):
+                capture["messages"][1] = {
+                    **outbound_identity, "direction": "outbound", "type": "text", "content": "已核验回复",
+                }
+                view, origins = _capture_view(capture, ConversationRef(contact="synthetic"), material)
+                messages, _, _, target = _build_messages(view, origins)
+                self.assertEqual(target, "target-key")
+                self.assertEqual(sum(row.key == "target-key" for row in messages), 1)
+                self.assertEqual(sum(row.text == "已核验回复" for row in messages), 1)
+                self.assertEqual(next(row.origin for row in messages if row.key == resolved_key), "verified_outbound")
+                self.assertEqual(next(row.origin for row in messages if row.key == "old-out"), "visible_outbound")
+                self.assertEqual(sum(row.text == "快照独有" for row in messages), 1)
+                self.assertEqual(sum(row.text == "旧问题" for row in messages), 1)
+                self.assertEqual([row.message_id for row in view.messages
+                                  if row.message_id in {"old-in", "old-out"}], ["old-in", "old-out"])
+
+    def test_request_keeps_job_context_separate_and_marks_truncation(self):
+        """职位资料单独序列化，截断原因进入请求且旧无职位字段可省略。"""
+
+        target = "目标问题"
+        rows = [(f"in-{index}", MessageDirection.INBOUND, "x" * 220) for index in range(32)]
+        rows[-1] = ("target", MessageDirection.INBOUND, target)
+        view = self._view(*rows)
+        output = self._model_output("target", target, reply="", sub_intents=(), mode="none")
+        captured = {}
+
+        def transport(_url, _headers, body, _timeout):
+            captured["body"] = json.loads(body)
+            return 200, json.dumps({"choices": [{"message": {"content": json.dumps(output)}}]}).encode()
+
+        result = decide_hr_intent(view, self._profile(), self._settings(),
+            disclosure_status="disclosed", transport=transport,
+            job_context={"title": "合成岗位", "company": "合成公司", "description": "职位描述"})
+        self.assertTrue(result.valid)
+        user_text = captured["body"]["messages"][1]["content"]
+        self.assertIn('"material_truncated"', user_text)
+        self.assertIn('"job_context":{"title":"合成岗位","company":"合成公司","description":"职位描述"}', user_text)
+        self.assertNotIn('"job_description":"职位描述"', user_text)
+        self.assertNotIn('"job_context":null', user_text)
+
+    def test_unknown_disclosure_is_treated_as_not_disclosed(self):
+        """披露未知时仍生成草稿，并在末尾附加披露且不引入数字。"""
+
+        target = "你对这个岗位还有什么想了解的吗？"
+        output = self._model_output(
+            "hr-1", target, reply="我想进一步了解岗位职责。",
+            sub_intents=(), mode="draft", intent="interested",
+        )
+        result = self._decide(
+            self._view(("hr-1", MessageDirection.INBOUND, target)), output,
+            disclosure_status="unknown",
+        )
+
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.response_mode, "draft")
+        self.assertEqual(result.decision.human_reason_codes, ())
+        self.assertTrue(result.decision.reply_text.endswith(self.DISCLOSURE))
+        self.assertIn("独立开发", result.decision.reply_text)
+        self.assertIn("非 BOSS 直聘官方功能", result.decision.reply_text)
+        self.assertEqual(
+            result.decision.reply_text.count("https://github.com/bin448482/job-agent"), 1,
+        )
+        self.assertIsNone(re.search(
+            r"\d", result.decision.reply_text.replace(self.DISCLOSURE, ""),
+        ))
+
+    def test_reported_range_without_question_stays_draft(self):
+        """HR 只转述岗位区间时不转人工，草稿不含任何数字。"""
+
+        target = "岗位薪资8-12K，欢迎您了解"
+        output = self._model_output(
+            "hr-1", target, reply="好的，我很感兴趣，期待进一步沟通",
+        )
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertNotIn("salary_requires_human", decision.human_reason_codes)
+        self.assertEqual(decision.reply_text, "好的，我很感兴趣，期待进一步沟通")
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_reported_range_with_empty_model_uses_fixed_ack(self):
+        """区间转述而模型给 none 或 human_review 时输出固定承接草稿。"""
+
+        target = "我们这边岗位薪资是12-18K，你可以先了解一下。"
+        for mode in ("none", "human_review"):
+            with self.subTest(mode=mode):
+                output = self._model_output(
+                    "hr-1", target, reply="",
+                    mode=mode, intent="needs_human" if mode == "human_review" else "interested",
+                )
+                if mode == "human_review":
+                    output["human_reason_codes"] = ["other_review_required"]
+                result = self._decide(
+                    self._view(("hr-1", MessageDirection.INBOUND, target)), output,
+                )
+
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "interested")
+                self.assertEqual(decision.response_mode, "draft")
+                self.assertEqual(decision.reply_text, _SALARY_ACK_REPLY)
+                self.assertEqual(decision.human_reason_codes, ())
+                self.assertEqual(decision.missing_fact_keys, ())
+                self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_fixed_salary_replies_have_no_digits(self):
+        """两个程序侧固定话术均不含任何数字。"""
+
+        for text in (_SALARY_DEFER_REPLY, _SALARY_ACK_REPLY, _BELOW_FLOOR_REFUSAL):
+            with self.subTest(text=text):
+                self.assertIsNone(re.search(r"\d", text))
+
+    def test_direct_expectation_question_yields_fixed_deferral_draft(self):
+        """HR 直接问期望薪资时用固定推迟话术覆盖模型草稿且不含数字。"""
+
+        target = "请问您的期望薪资是多少呢？"
+        output = self._model_output("hr-1", target, reply=self.DEFERRAL_REPLY)
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.intent, "interested")
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.reply_text, _SALARY_DEFER_REPLY)
+        self.assertEqual(decision.human_reason_codes, ())
+        self.assertEqual(decision.missing_fact_keys, ())
+        self.assertEqual(decision.used_fact_keys, ())
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_direct_question_with_human_review_model_is_overridden(self):
+        """直接询问薪资而模型判 human_review 时被覆盖为固定推迟草稿。"""
+
+        target = "这个岗位的薪资安排你能接受吗？"
+        output = self._model_output(
+            "hr-1", target, reply="", mode="human_review", intent="needs_human",
+        )
+        output["human_reason_codes"] = ["other_review_required"]
+        output["missing_fact_keys"] = ["salary_expectation"]
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.intent, "interested")
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.reply_text, _SALARY_DEFER_REPLY)
+        self.assertEqual(decision.human_reason_codes, ())
+        self.assertEqual(decision.missing_fact_keys, ())
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_repeat_salary_question_after_reply_requires_human(self):
+        """我方已回复过一次后 HR 再次追问薪资时转人工 salary_insisted。"""
+
+        target = "那您期望薪资到底多少？"
+        output = self._model_output("hr-2", target, reply=self.DEFERRAL_REPLY)
+        view = self._view(
+            ("hr-1", MessageDirection.INBOUND, "您的期望薪资是多少？"),
+            ("me-1", MessageDirection.OUTBOUND, "目前还在了解阶段。"),
+            ("hr-2", MessageDirection.INBOUND, target),
+        )
+        result = self._decide(view, output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "human_review")
+        self.assertIn("salary_insisted", decision.human_reason_codes)
+        self.assertEqual(decision.reply_text, "")
+        self.assertIsNotNone(result.human_task)
+
+    def test_draft_with_salary_number_is_rejected_to_human(self):
+        """草稿出现薪资数字时转人工并返回 salary_number_disclosure。"""
+
+        target = "请问您期望薪资多少？"
+        output = self._model_output("hr-1", target, reply="薪资大概6K左右。")
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "human_review")
+        self.assertIn("salary_number_disclosure", decision.human_reason_codes)
+        self.assertEqual(decision.reply_text, "")
+
+    def test_range_below_floor_returns_fixed_refusal_and_skips_top_actions(self):
+        """区间上限低于本机底线时返回固定婉拒句并跳过顶部三动作。"""
+
+        target = "岗位薪资8-10K，有兴趣吗？"
+        output = self._model_output("hr-1", target, reply="好的，我想了解一下。")
+        result = self._decide(
+            self._view(("hr-1", MessageDirection.INBOUND, target)), output, floor=12,
+        )
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.reply_text, _BELOW_FLOOR_REFUSAL)
+        self.assertIn("below_salary_floor", decision.human_reason_codes)
+        self.assertTrue(decision.skip_top_actions)
+        self.assertIsNotNone(result.human_task)
+        self.assertIsNone(re.search(r"\d", _BELOW_FLOOR_REFUSAL))
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
+
+    def test_unconfigured_floor_keeps_normal_progression(self):
+        """未配置底线时即使区间很低也正常推进。"""
+
+        target = "岗位薪资8-10K，有兴趣吗？"
+        output = self._model_output("hr-1", target, reply="好的，我想了解一下。")
+        result = self._decide(self._view(("hr-1", MessageDirection.INBOUND, target)), output)
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertNotIn("below_salary_floor", decision.human_reason_codes)
+        self.assertFalse(decision.skip_top_actions)
+
+    def test_unparseable_range_keeps_normal_progression(self):
+        """区间无法明确解析时按未知处理，不触发低于底线。"""
+
+        target = "薪资面议，欢迎沟通"
+        output = self._model_output("hr-1", target, reply=self.DEFERRAL_REPLY)
+        result = self._decide(
+            self._view(("hr-1", MessageDirection.INBOUND, target)), output, floor=12,
+        )
+
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertNotIn("below_salary_floor", decision.human_reason_codes)
+        self.assertFalse(decision.skip_top_actions)
+
+    def test_ceiling_at_or_above_floor_keeps_normal_progression(self):
+        """区间上限等于或高于本机底线时不触发低于底线，正常推进。"""
+
+        target = "岗位薪资8-10K，有兴趣吗？"
+        output = self._model_output("hr-1", target, reply="好的，我想了解一下。")
+        for floor in (10, 8):
+            with self.subTest(floor=floor):
+                result = self._decide(
+                    self._view(("hr-1", MessageDirection.INBOUND, target)),
+                    output,
+                    floor=floor,
+                )
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.response_mode, "draft")
+                self.assertNotIn("below_salary_floor", decision.human_reason_codes)
+                self.assertFalse(decision.skip_top_actions)
+
+    def test_salary_floor_stays_out_of_model_request(self):
+        """本机底线只参与程序侧判断，不进入发送给模型的请求体。"""
+
+        bodies = []
+        target = "岗位薪资8-10K，有兴趣吗？"
+        output = self._model_output("hr-1", target, reply="好的，我想了解一下。")
+
+        def transport(_url, _headers, body, _timeout):
+            """捕获请求体并返回固定模型输出。"""
+
+            bodies.append(body)
+            content = json.dumps(output, ensure_ascii=False)
+            envelope = json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, envelope
+
+        result = decide_hr_intent(
+            self._view(("hr-1", MessageDirection.INBOUND, target)),
+            self._profile(12),
+            self._settings(),
+            disclosure_status="disclosed",
+            transport=transport,
+        )
+
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(len(bodies), 1)
+        self.assertNotIn(b"salary_floor_k", bodies[0])
+
+    def test_profile_rejects_invalid_salary_floor(self):
+        """画像底线必须是正整数或 None，非正、小数、字符串和布尔均非法。"""
+
+        for bad in (0, -1, 30.0, "30", True):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValidationError):
+                    Profile(
+                        schema_version=1,
+                        source=ProfileSource(kind="fact_list_markdown", revision=0),
+                        identity=ProfileIdentity(
+                            disclosure=self.DISCLOSURE,
+                            first_reply_order="answer_then_disclose",
+                        ),
+                        keeps_contact=False,
+                        salary_floor_k=bad,
+                        facts=[],
+                    )
+
+
+class FactGroundingTests(unittest.TestCase):
+    """验证草稿里的数字只能来自事实，实体可来自事实或当前会话。"""
+
+    DISCLOSURE = DEFAULT_DISCLOSURE_TEXT
+    FACT_ID = "fact_availability"
+    FACT_TEXT = "目前离职，可随时到岗，接受外包或派遣岗位"
+
+    def _profile(self) -> Profile:
+        """构造只含一条可答事实的合成画像。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=0),
+            identity=ProfileIdentity(
+                disclosure=self.DISCLOSURE, first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            facts=[ProfileFact(
+                id=self.FACT_ID, topic="到岗与岗位形式", text=self.FACT_TEXT,
+                handling="answerable", source_revision=0,
+            )],
+        )
+
+    def _decide(self, target: str, reply: str):
+        """用固定模型输出驱动一次已披露状态的 HR 决策。"""
+
+        view = ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT, content=target, order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+        output = {
+            "intent": "interested",
+            "response_mode": "draft",
+            "sub_intents": [],
+            "evidence": [{"message_key": "hr-1", "quote": target}],
+            "reply_text": reply,
+            "human_reason": "",
+            "human_reason_codes": [],
+            "used_fact_keys": [self.FACT_ID],
+            "missing_fact_keys": [],
+        }
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回固定模型输出的 JSON 封套。"""
+
+            content = json.dumps(output, ensure_ascii=False)
+            envelope = json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, envelope
+
+        return decide_hr_intent(
+            view, self._profile(),
+            Settings(
+                llm_base_url="http://synthetic.test/v1",
+                llm_model="synthetic-model",
+                llm_api_key="synthetic-key",
+            ),
+            disclosure_status="disclosed",
+            transport=transport,
+        )
+
+    def test_draft_may_echo_project_name_from_conversation(self):
+        """草稿复述 HR 自己提到的项目名不算虚构候选人事实。"""
+
+        target = "您好，短期项目，大概年前会结束考虑吗？"
+        result = self._decide(target, "您好，短期项目我可以考虑，也接受外包岗位。")
+
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.response_mode, "draft")
+
+    def test_draft_rejects_entity_and_number_outside_fact_and_conversation(self):
+        """会话与事实都没有的实体、以及事实外的数字仍拒绝草稿。"""
+
+        target = "您好，短期项目，大概年前会结束考虑吗？"
+        for reply in (
+            "您好，我在示例公司做过短期项目。",
+            "您好，我有8年经验，短期项目可以考虑。",
+        ):
+            with self.subTest(reply=reply):
+                result = self._decide(target, reply)
+
+                self.assertFalse(result.valid)
+                self.assertEqual(result.error_code, "model_fact_reference_invalid")
+
+    def test_fact_grounding_failure_retries_once_with_feedback(self):
+        """首次事实校验失败带纠正提示重算一次，仍失败返回稳定错误码。"""
+
+        target = "您好，短期项目，大概年前会结束考虑吗？"
+        view = ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT, content=target, order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+        settings = Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+        )
+        invalid = "您好，我在示例公司做过短期项目。"
+        valid = "您好，短期项目我可以考虑，也接受外包岗位。"
+        ok = (valid, [self.FACT_ID])
+        for sequence, expected_valid, expected_check in (
+            (((invalid, [self.FACT_ID]), ok), True, "draft_fact_grounding"),
+            (((invalid, [self.FACT_ID]), (invalid, [self.FACT_ID])), False, "draft_fact_grounding"),
+            (((valid, ["missing_fact_key"]), ok), True, "used_fact_key_unknown"),
+        ):
+            with self.subTest(expected_valid=expected_valid, check=expected_check):
+                bodies: list[dict] = []
+
+                def transport(_url, _headers, body, _timeout, sequence=sequence):
+                    """按调用次序返回预设草稿，并记录请求体。"""
+
+                    bodies.append(json.loads(body))
+                    reply, used_keys = sequence[len(bodies) - 1]
+                    output = {
+                        "intent": "interested",
+                        "response_mode": "draft",
+                        "sub_intents": [],
+                        "evidence": [{"message_key": "hr-1", "quote": target}],
+                        "reply_text": reply,
+                        "human_reason": "",
+                        "human_reason_codes": [],
+                        "used_fact_keys": used_keys,
+                        "missing_fact_keys": [],
+                    }
+                    content = json.dumps(output, ensure_ascii=False)
+                    envelope = json.dumps(
+                        {"choices": [{"message": {"content": content}}]},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    return 200, envelope
+
+                result = decide_hr_intent(
+                    view, self._profile(), settings,
+                    disclosure_status="disclosed", transport=transport,
+                )
+
+                self.assertEqual(len(bodies), 2)
+                self.assertIn(
+                    f"未通过事实校验（{expected_check}）",
+                    bodies[1]["messages"][0]["content"],
+                )
+                if expected_valid:
+                    self.assertTrue(result.valid, result.error_code)
+                    self.assertEqual(result.decision.reply_text, valid.rstrip("。"))
+                else:
+                    self.assertFalse(result.valid)
+                    self.assertEqual(result.error_code, "model_fact_reference_invalid")
