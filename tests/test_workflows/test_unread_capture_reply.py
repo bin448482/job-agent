@@ -22,6 +22,7 @@ from actions.boss.messages import (
 from config.settings import Settings
 from database.models import HRConversation, HRMessage, OperationRecord
 from database.queries import insert_model, open_db, transaction
+from tests.support.database import initialized_db
 from llm.schemas import Profile, ProfileIdentity, ProfileSource
 from workflows import records
 from workflows.boss.hr_decision import decide_hr_intent
@@ -737,7 +738,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "business.sqlite3"
-            connection = open_db(db_path)
+            connection = initialized_db(db_path)
             with transaction(connection):
                 insert_model(connection, HRConversation(
                     conversation_key=self.CONVERSATION_KEY, platform="boss",

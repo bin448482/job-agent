@@ -20,6 +20,8 @@ from actions.boss.messages import (
 from database.models import HRConversation, HRMessage, OperationRecord
 from database.queries import has_unresolved_inbox_send, insert_model, open_db, transaction
 from tests.test_boss_messages import _FakeDevice, _send_chat_xml
+from tests.support.clock import ClockTestCase
+from tests.support.database import initialized_db
 from tests.support.factories import device_context
 from workflows import records
 from workflows.boss.inbox_reply import (
@@ -35,7 +37,7 @@ from workflows.boss.unread_capture import _message_key, outbound_message_key_for
 from workflows.context import RunContext
 
 
-class InboxReplyFlowTests(unittest.TestCase):
+class InboxReplyFlowTests(ClockTestCase):
     """检查入口 freshness、一次发送、unknown 保留及本地待办审计。"""
 
     text = "合成的 Inbox 回复"
@@ -45,7 +47,7 @@ class InboxReplyFlowTests(unittest.TestCase):
     def _database(self, directory: str, operation_id: str):
         """创建隔离业务库，并登记一条待人工回复的合成入站消息。"""
 
-        connection = open_db(Path(directory) / "inbox.sqlite")
+        connection = initialized_db(Path(directory) / "inbox.sqlite")
         context = RunContext(connection, operation_id, 90)
         with transaction(connection):
             insert_model(connection, HRConversation(
@@ -1046,7 +1048,7 @@ class InboxReplyFlowTests(unittest.TestCase):
         """创建待收敛 unknown 人工回复与 pending 待办，返回真实目标入站键。"""
 
         target_key = _message_key(self.conversation_key, ("id", "in-1"))
-        connection = open_db(Path(directory) / "inbox-sent.sqlite")
+        connection = initialized_db(Path(directory) / "inbox-sent.sqlite")
         context = RunContext(connection, operation_id, 90)
         with transaction(connection):
             insert_model(connection, HRConversation(
