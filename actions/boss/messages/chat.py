@@ -420,16 +420,25 @@ def open_conversation(
     listing = _reusable_listing(actions, listing, deadline=deadline, operation_id=operation_id)
     page = listing.page
     assert page is not None
-    matches = [item for item in listing.items if matches_conversation_ref(item, ref)]
-    if not matches:
-        raise _error(actions, "target_unavailable", operation_id, page)
-    if len(matches) > 1 or matches[0].ref.identity_ambiguous or (
-        isinstance(ref, ConversationRef) and ref.identity_ambiguous
-    ):
-        raise _error(actions, "target_ambiguous", operation_id, page)
-    item = matches[0]
-    if item.kind != ConversationKind.HR:
-        raise _error(actions, "unsupported_target_kind", operation_id, page)
+
+    def resolve_target(
+        items: tuple[ConversationSummary, ...], current_page: PageState,
+    ) -> ConversationSummary:
+        """按身份唯一重定位目标行，按既有优先级拒绝缺失、歧义或非 HR 目标。"""
+
+        matches = [candidate for candidate in items if matches_conversation_ref(candidate, ref)]
+        if not matches:
+            raise _error(actions, "target_unavailable", operation_id, current_page)
+        if len(matches) > 1 or matches[0].ref.identity_ambiguous or (
+            isinstance(ref, ConversationRef) and ref.identity_ambiguous
+        ):
+            raise _error(actions, "target_ambiguous", operation_id, current_page)
+        target = matches[0]
+        if target.kind != ConversationKind.HR:
+            raise _error(actions, "unsupported_target_kind", operation_id, current_page)
+        return target
+
+    item = resolve_target(listing.items, page)
 
     def tap_item(target: ConversationSummary, current_page: PageState) -> None:
         """核对目标行点击区域并执行一次设备点击。"""
@@ -471,16 +480,7 @@ def open_conversation(
         refreshed_page = refreshed.page
         assert refreshed_page is not None
         if refreshed_page.activity == page.activity:
-            matches = [item for item in refreshed.items if matches_conversation_ref(item, ref)]
-            if not matches:
-                raise _error(actions, "target_unavailable", operation_id, refreshed_page)
-            if len(matches) > 1 or matches[0].ref.identity_ambiguous or (
-                isinstance(ref, ConversationRef) and ref.identity_ambiguous
-            ):
-                raise _error(actions, "target_ambiguous", operation_id, refreshed_page)
-            item = matches[0]
-            if item.kind != ConversationKind.HR:
-                raise _error(actions, "unsupported_target_kind", operation_id, refreshed_page)
+            item = resolve_target(refreshed.items, refreshed_page)
             tap_item(item, refreshed_page)
             page = refreshed_page
             new_page, new_xml = _read_after_open_effect(

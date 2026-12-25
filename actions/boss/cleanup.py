@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from actions.device.interface import DeviceError, DeviceKey
 
 from . import messages, navigation
+from ._xml import _visible
 from .messages import ConversationRef, ConversationSummary
 from .types import (
     BossActionError,
@@ -70,15 +71,6 @@ class _Progress:
     after: RecoveryEvidence | None = None
     target_key: str | None = None
     confirm_clicks: int = 0
-
-
-def _visible(node: ET.Element) -> bool:
-    """判断节点当前对用户可见且未被禁用。"""
-
-    return (
-        node.attrib.get("visible-to-user", "true").casefold() != "false"
-        and node.attrib.get("enabled", "true").casefold() != "false"
-    )
 
 
 def _normalized(value: str) -> str:
