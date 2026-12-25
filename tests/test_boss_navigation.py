@@ -16,7 +16,7 @@ from actions.boss import (
     PageState, RecoveryEvidence,
 )
 from actions.boss import dialog_candidates, navigation
-from actions.device.interface import DeviceError, DeviceKey, ForegroundApp, ScreenSize
+from actions.device.interface import DeviceError, DeviceKey, ForegroundApp
 from actions.device.trace import TraceContext
 from tests.support.fakes import SnapshotDevice
 from tests.support.factories import device_context, snapshot
