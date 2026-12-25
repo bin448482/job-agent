@@ -25,6 +25,7 @@ MAX_TEXT_RESPONSE_BYTES = 160 * 1024
 MAX_STREAM_BYTES = 4 * 1024 * 1024
 MAX_ENVELOPE_BYTES = 256 * 1024
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
+_MAX_JSON_NESTING = 256
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # 兼容服务的 Cloudflare/WAF 会拒绝默认 Python-urllib User-Agent（Error 1010）；
 # 显式声明应用身份，避免把客户端指纹误判为被封禁的浏览器签名。
@@ -103,9 +104,35 @@ def _reject_non_finite(_value: str) -> None:
     raise ValueError("non_finite_number")
 
 
+def _validate_json_nesting(text: str) -> None:
+    """在 JSON 解码前限制容器嵌套深度，避免平台相关的递归行为。"""
+
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "[{":
+            depth += 1
+            if depth > _MAX_JSON_NESTING:
+                raise ValueError("json_nesting_too_deep")
+        elif character in "]}" and depth:
+            depth -= 1
+
+
 def parse_json(text: str) -> object:
     """解析 JSON 并拒绝重复键、非有限数和递归过深输入。"""
 
+    _validate_json_nesting(text)
     return json.loads(
         text,
         object_pairs_hook=_reject_duplicate_keys,

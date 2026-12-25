@@ -225,6 +225,8 @@ class StructuredJsonTransportContractTests(unittest.TestCase):
                 self.assertEqual(result.error_code, expected)
                 self.assertEqual(len(calls), 1)
 
+        nested_text = '{"answer":"[[[[[[[[[[{}]]]]]]]]]]"}'
+        self.assertEqual(parse_json(nested_text), {"answer": "[[[[[[[[[[{}]]]]]]]]]]"})
         with self.assertRaises(DuplicateJsonKey):
             parse_json('{"answer": 1, "answer": 2}')
         with self.assertRaises(ValueError):
