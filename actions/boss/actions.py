@@ -135,7 +135,14 @@ class BossActions:
                 error_summary="action_failed",
             )
             raise
-        page = result if isinstance(result, PageState) else getattr(result, "page", None)
+        if isinstance(result, PageState):
+            page = result
+        elif (isinstance(result, tuple) and result
+              and isinstance(result[0], PageState)):
+            # read_page_snapshot 等同次返回 (PageState, XML) 的动作也记录实际识页结果。
+            page = result[0]
+        else:
+            page = getattr(result, "page", None)
         if not isinstance(page, PageState):
             page = None
         summary = {"page_kind": page.kind.value if page is not None else None}

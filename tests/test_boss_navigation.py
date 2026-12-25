@@ -63,6 +63,21 @@ class _FakeDevice(SnapshotDevice):
         self.parents.append(parent_operation_id)
 
 
+class _SequencedReadDevice(_FakeDevice):
+    """每次 dump_ui 后推进合成快照，模拟启动阶段多次读页才识别稳定页。"""
+
+    def dump_ui(self, *, timeout_s, parent_operation_id=None):
+        """记录并返回当前快照 XML，随后推进到下一帧供重读获取新证据。"""
+        self._record("dump_ui", timeout_s=timeout_s, parent_operation_id=parent_operation_id)
+        self.dump_count += 1
+        if self.dump_count == self.dump_error_at and self.dump_error is not None:
+            raise self.dump_error
+        current = self.snapshots[min(self.index, len(self.snapshots) - 1)]
+        xml = current[2] if isinstance(current, tuple) else current
+        self._advance()
+        return xml
+
+
 def _navigation_labels(*, jobs_clickable: bool = True, duplicate_jobs: bool = False) -> str:
     """构造只有职位和消息底部入口的合成 UI 标签。"""
 
@@ -483,6 +498,116 @@ class BossNavigationBaselineTests(unittest.TestCase):
                 logged = Path(trace.log_path).read_text(encoding="utf-8")
                 self.assertIn("boss.read_page_snapshot", logged)
                 self.assertNotIn("发布了新职位", logged)
+                ends = [
+                    json.loads(line)
+                    for line in logged.splitlines()
+                    if json.loads(line).get("event") == "end"
+                ]
+                self.assertEqual(ends[-1]["result_summary"]["page_kind"], expected.value)
+
+    def test_startup_transient_unknown_rereads_until_supported_page(self) -> None:
+        """启动/进入后连续暂态 unknown 在预算内重读为 jobs/messages，不复用旧页。"""
+
+        unknown = '<hierarchy><node text="加载中"/></hierarchy>'
+        with patch.object(navigation, "_PAGE_POLL_INTERVAL_S", 0.001):
+            with device_context(_SequencedReadDevice, [
+                    snapshot(unknown), snapshot(unknown), snapshot(_jobs_xml()),
+                ], name='boss_enter_transient') as (trace, device):
+                page = BossActions(device).enter_app(timeout_s=2.0)
+                self.assertEqual(page.kind, PageKind.JOBS)
+                self.assertEqual(device.dump_count, 3)
+                self.assertEqual([call[0] for call in device.calls].count("launch_app"), 0)
+                self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+            with device_context(_SequencedReadDevice, [
+                    ("com.miui.home", ".launcher.Launcher", "<hierarchy />"),
+                    snapshot(unknown),
+                    snapshot(unknown),
+                    snapshot(_jobs_xml()),
+                    snapshot(_messages_xml()),
+                ], name='boss_open_startup_transient') as (trace, device):
+                page = BossActions(device).open_messages(timeout_s=3.0)
+                self.assertEqual(page.kind, PageKind.MESSAGES)
+                calls = [call[0] for call in device.calls]
+                self.assertEqual(calls.count("launch_app"), 1)
+                self.assertEqual(calls.count("tap"), 1)
+                self.assertGreaterEqual(device.dump_count, 4)
+
+    def test_open_messages_ignores_unknown_before_and_reads_fresh_evidence(self) -> None:
+        """unknown before 快照不复用，重新读取并按最新页面重试导航。"""
+
+        unknown = '<hierarchy><node text="加载中"/></hierarchy>'
+        stale = (
+            PageState(PageKind.UNKNOWN, "com.hpbr.bosszhipin", ".MainActivity"),
+            unknown,
+        )
+        with patch.object(navigation, "_PAGE_POLL_INTERVAL_S", 0.001), \
+                device_context(_SequencedReadDevice, [
+                    snapshot(unknown), snapshot(_jobs_xml()), snapshot(_messages_xml()),
+                ], name='boss_open_unknown_before') as (trace, device):
+            page = BossActions(device).open_messages(timeout_s=2.0, before=stale)
+
+            self.assertEqual(page.kind, PageKind.MESSAGES)
+            self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+            self.assertEqual(device.dump_count, 3)
+
+    def test_persistent_unknown_until_budget_exhausted_still_unsupported_page(self) -> None:
+        """持续 unknown 到预算耗尽仍按既有合同返回 unknown/unsupported_page。"""
+
+        unknown = '<hierarchy><node text="加载中"/></hierarchy>'
+        for action in ("enter_app", "open_messages"):
+            with self.subTest(action=action), \
+                    patch.object(navigation, "_PAGE_POLL_INTERVAL_S", 0.01), \
+                    device_context(_SequencedReadDevice, [
+                        snapshot(unknown),
+                    ], name=f'boss_{action}_persistent') as (trace, device):
+                actions = BossActions(device)
+                if action == "enter_app":
+                    page = actions.enter_app(timeout_s=0.12)
+                    self.assertEqual(page.kind, PageKind.UNKNOWN)
+                else:
+                    with self.assertRaises(BossActionError) as raised:
+                        actions.open_messages(timeout_s=0.12)
+                    self.assertEqual(raised.exception.reason, "unsupported_page")
+                    self.assertEqual(raised.exception.page.kind, PageKind.UNKNOWN)
+                    self.assertTrue(raised.exception.effect_may_have_occurred)
+                self.assertGreaterEqual(device.dump_count, 2)
+                self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+    def test_startup_login_dialog_and_non_boss_fail_without_polling_or_tapping(self) -> None:
+        """登录页、真实弹窗与持续非 BOSS 前台仍直接按既有合同失败。"""
+
+        with device_context(_SequencedReadDevice, [
+                snapshot('<hierarchy><node text="手机号登录"/></hierarchy>'),
+            ], name='boss_startup_login') as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).open_messages(timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "unsupported_page")
+            self.assertEqual(raised.exception.page.kind, PageKind.LOGIN)
+            self.assertTrue(raised.exception.effect_may_have_occurred)
+            self.assertEqual(device.dump_count, 1)
+            self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+        with device_context(_SequencedReadDevice, [
+                snapshot(_dialog_xml()),
+            ], name='boss_startup_dialog') as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).open_messages(timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "unsupported_page")
+            self.assertEqual(raised.exception.page.kind, PageKind.DIALOG)
+            self.assertEqual(device.dump_count, 1)
+            self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+        with device_context(_SequencedReadDevice, [
+                ("com.miui.home", ".launcher.Launcher", "<hierarchy />"),
+                ("com.android.settings", ".Settings", "<hierarchy />"),
+            ], name='boss_startup_non_boss') as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).open_messages(timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "launch_not_confirmed")
+            self.assertTrue(raised.exception.effect_may_have_occurred)
+            self.assertEqual(device.dump_count, 0)
+            self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
 
     def test_open_messages_reuses_snapshot_or_falls_back_before_single_navigation(self) -> None:
         """前台和 Activity 一致才省略初读；缺失或失效时按新页面只导航一次。"""

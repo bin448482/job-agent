@@ -15,7 +15,7 @@
 - `test_cleanup_workflow.py`（7）：消息清理只读 dry-run 扫描与 `cleanup --dry-run` 命令（模式互斥、过滤/边界/计数与脱敏输出）。
 - `test_cleanup_delete.py`（31）：消息清理正式删除批次与命令（先清除筛选、最旧端显式 bottom_reached、相邻视口重叠、先审计后删除、not_performed/unknown 停止且不重放、预算保留已删计数、证据写忽略目录、其他工作流专属参数拒绝）。
 - `test_chat_shortcut.py`（5）：`chat-shortcut` 命令参数、单次点击/确认/取消与脱敏输出。
-- `test_auto.py`（53）：只读 `auto plan` 参数、优先级与纯策略；supervisor 离线循环（unknown 隔离/只读、设备断开、冷却等待、预算续跑）、未读非完成结果（含 `list_coverage_unproven`）保持优先/有界重试/`unread_incomplete` halted 停机、A/B/C/unknown/device 分类、`auto run` 结果归类/夜间窗口/CLI 命令构造/`--max-seconds 0`/preflight 触发/halted/journal 审计/运行级审核项幂等与本地 ISO 时间戳；使用临时库、替身与假执行器。
+- `test_auto.py`（54）：只读 `auto plan` 参数、优先级与纯策略；supervisor 离线循环（unknown 隔离/只读、设备断开、冷却等待、预算续跑）、未读非完成结果（含 `list_coverage_unproven`）保持优先/有界重试/`unread_incomplete` halted 停机、A/B/C/unknown/device 分类（含持续 `unsupported_page` 仍归 C）、`auto run` 结果归类/夜间窗口/CLI 命令构造/`--max-seconds 0`/preflight 触发/halted/journal 审计/运行级审核项幂等与本地 ISO 时间戳；使用临时库、替身与假执行器。
 - `test_inbox_local.py`（8）：`inbox supplement`（只更新本次 answers 项、旧 answerable/needs_human/internal_only/指针事实原样保留、mixed confirmed/unconfirmed、空既有 answerable、非法答案/权限/写失败回滚）、`dismiss --followup-id`、`review:<id>` 审核项投影/脱敏/幂等关闭。
 - `test_inbox_reply.py`（5）：`TestInboxReplyConversationScope`（旧消息键/会话键入口回退为会话级回复 `followup_ids=()`，仅显式 flag 传入 `confirmed_replace_draft`）与 `TestInboxReconcileReplyCLI`（缺确认拒绝、正式收敛后同会话重试）。
 - `test_inbox_verify.py`（9）：`TestInboxVerifyUnknownAction`（顶部入口 unknown 只读收敛、证据不足保持 pending、真实回复预占护栏）与 `TestInboxVerifyUnknownSend`（0 匹配/唯一匹配/多匹配/文案不一致/目标不可见/尾部未证明/身份不符、幂等 `already_closed`）。
