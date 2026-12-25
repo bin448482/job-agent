@@ -674,6 +674,10 @@ def run_inbox_reconcile_reply(
         job=request.job,
     )
     deadline = time.monotonic() + float(timeout_s)
+    verify_options: dict[str, object] = {}
+    if mode_sent:
+        verify_options["scan_history_for_target"] = True
+        verify_options["target_inbound_content"] = evidence["content"]
     try:
         verified = run_inbox_verify(
             verify_request, actions=actions,
@@ -681,6 +685,7 @@ def run_inbox_reconcile_reply(
             known_outbound_keys=known_outbound,
             known_outbound_messages=known_outbound_messages,
             top_action_context=top_action_context,
+            **verify_options,
         )
     except BossActionError as error:
         return _reconcile_reply_result(request, "blocked", error.reason)

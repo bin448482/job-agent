@@ -12,12 +12,12 @@ from typing import Any, Literal, cast
 from actions.boss import BossActions
 from actions.boss.messages import (
     ConversationRef, ConversationSummary, ConversationView, Message, MessageDirection,
-    chat_input_draft_sha256, matches_conversation_ref,
+    MessageType, chat_input_draft_sha256, matches_conversation_ref,
 )
 from actions.boss.types import BossActionError, ConversationLocation, ListPage, PageKind
 from workflows.boss.unread_capture import (
     _analyze_snapshot, _business_signature, _message_key, _message_namespace,
-    _target_message_key, outbound_message_key_for_view,
+    _stable_message_key, _target_message_key, outbound_message_key_for_view,
 )
 
 
@@ -153,6 +153,8 @@ class InboxVerifyResult:
 
 # 真机 XML 从不携带 at_bottom 类尾部标记，故尾部可见须用下滚签名不变的行为证据补足。
 _TAIL_PROOF_SCROLL_LIMIT = 6
+# 已发送历史核对从最新尾部向上查找目标入站的有界滚动次数上限。
+_HISTORY_SCAN_SCROLL_LIMIT = 60
 # 同一会话内顶部动作步骤到出站产物类别的映射：微信/电话入口与确认共享一个请求产物。
 _TOP_ACTION_KINDS = {
     "unread_resume": "resume",
@@ -643,7 +645,7 @@ def _outbound_view_status(
     }
 
 
-def _find_unmatched_outbound(
+def _collect_unmatched_outbounds(
     messages: list[Message],
     *,
     ref: ConversationRef,
@@ -653,12 +655,8 @@ def _find_unmatched_outbound(
     pending_outgoing_text: str | None,
     top_action_context: TopActionContext,
     after_index: int | None = None,
-) -> tuple[list[str], list[str], list[str], bool]:
-    """返回指定入站后仍未归属的文本出站键、展示文本、原始正文及身份缺失标志。
-
-    ``after_index`` 缺省沿用最新入站之后；unknown_send 与已发送核对可传目标
-    入站索引，以核对目标入站之后的全部未记录文本出站。
-    """
+) -> tuple[list[tuple[int, str, str, str]], bool]:
+    """按索引列出指定入站之后尚未归属的文本出站键、展示文案与原始正文。"""
 
     inbound_index = max(
         (index for index, message in enumerate(messages)
@@ -676,9 +674,7 @@ def _find_unmatched_outbound(
         pending_outgoing_text=pending_outgoing_text,
         top_action_context=top_action_context,
     )
-    unmatched: list[str] = []
-    unmatched_texts: list[str] = []
-    unmatched_contents: list[str] = []
+    unmatched: list[tuple[int, str, str, str]] = []
     start_index = inbound_index if after_index is None else after_index
     for index in range(start_index + 1, len(messages)):
         message = messages[index]
@@ -688,14 +684,362 @@ def _find_unmatched_outbound(
         if recorded or index in artifacts:
             continue
         if key is None:
-            return [], [], [], True
+            return [], True
         if pending_outgoing_text is not None and message.content.strip() == pending_outgoing_text.strip():
             continue
         if message.type.value == "text":
-            unmatched.append(key)
-            unmatched_texts.append(message.content.strip())
-            unmatched_contents.append(message.content)
-    return unmatched, unmatched_texts, unmatched_contents, False
+            unmatched.append((index, key, message.content.strip(), message.content))
+    return unmatched, False
+
+
+def _find_unmatched_outbound(
+    messages: list[Message],
+    *,
+    ref: ConversationRef,
+    conversation_key: str,
+    known_outbound_keys: frozenset[str],
+    known_outbound_messages: tuple[KnownOutboundMessage, ...],
+    pending_outgoing_text: str | None,
+    top_action_context: TopActionContext,
+    after_index: int | None = None,
+) -> tuple[list[str], list[str], list[str], bool]:
+    """返回指定入站后仍未归属的文本出站键、展示文本、原始正文及身份缺失标志。
+
+    ``after_index`` 缺省沿用最新入站之后；unknown_send 与已发送核对可传目标
+    入站索引，以核对目标入站之后的全部未记录文本出站。
+    """
+
+    records, identity_unavailable = _collect_unmatched_outbounds(
+        messages, ref=ref, conversation_key=conversation_key,
+        known_outbound_keys=known_outbound_keys,
+        known_outbound_messages=known_outbound_messages,
+        pending_outgoing_text=pending_outgoing_text,
+        top_action_context=top_action_context, after_index=after_index,
+    )
+    if identity_unavailable:
+        return [], [], [], True
+    return (
+        [record[1] for record in records],
+        [record[2] for record in records],
+        [record[3] for record in records],
+        False,
+    )
+
+
+def _history_signature(messages: Iterable[Message]) -> tuple[tuple, ...]:
+    """保留所有消息（含系统行、卡片与日期分隔）的视口顺序签名。"""
+
+    return tuple(_stable_message_key(message) for message in messages)
+
+
+def _history_view_problem(view: ConversationView) -> str | None:
+    """判定历史扫描视口是否因裁切/身份冲突而无法证明顺序。"""
+
+    if not view.messages or view.missing_or_truncated:
+        return "history_view_incomplete"
+    message_ids = [message.message_id for message in view.messages if message.message_id]
+    if len(message_ids) != len(set(message_ids)):
+        return "history_identity_ambiguous"
+    for message in view.messages:
+        if message.direction == MessageDirection.UNKNOWN and (
+            message.type == MessageType.UNKNOWN or not (message.content or "").strip()
+        ):
+            return "history_view_incomplete"
+        if (
+            message.direction in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
+            and message.type == MessageType.UNKNOWN
+        ):
+            return "history_view_incomplete"
+        if (
+            message.type == MessageType.TEXT
+            and message.direction in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
+            and not (message.content or "").strip()
+        ):
+            return "history_view_incomplete"
+    return None
+
+
+def _history_overlap_length(older: list[Message], merged: list[Message]) -> int:
+    """返回较旧视口后缀与已收集前缀的最长稳定键重叠长度。"""
+
+    max_overlap = min(len(older), len(merged))
+    if max_overlap <= 0:
+        return 0
+    older_keys = [_stable_message_key(message) for message in older]
+    merged_keys = [_stable_message_key(message) for message in merged]
+    for size in range(max_overlap, 0, -1):
+        if older_keys[-size:] == merged_keys[:size]:
+            return size
+    return 0
+
+
+def _history_target_candidates(
+    messages: list[Message],
+    *,
+    request: InboxVerifyInput,
+    ref: ConversationRef,
+    target_content: str | None,
+) -> tuple[list[int], str | None]:
+    """按目标键/正文唯一识别目标入站；重复命中或身份冲突返回歧义原因。"""
+
+    namespace = _message_namespace(ref, request.conversation_key)
+    key_matches: list[int] = []
+    matched: list[int] = []
+    for index, message in enumerate(messages):
+        if (message.direction != MessageDirection.INBOUND
+                or message.type != MessageType.TEXT or not message.content):
+            continue
+        key_match = bool(message.message_id) and (
+            _message_key(namespace, ("id", message.message_id)) == request.message_key
+        )
+        content_match = target_content is not None and message.content == target_content
+        if key_match:
+            key_matches.append(index)
+        if key_match or content_match:
+            matched.append(index)
+    if len(key_matches) > 1 or len(matched) > 1:
+        return [], "history_identity_ambiguous"
+    if not matched:
+        return [], None
+    index = matched[0]
+    candidate = messages[index]
+    if candidate.message_id and (
+        _message_key(namespace, ("id", candidate.message_id)) != request.message_key
+    ):
+        return [], "history_identity_ambiguous"
+    if target_content is not None and candidate.content != target_content:
+        return [], "history_identity_ambiguous"
+    return [index], None
+
+
+def _history_failure(
+    request: InboxVerifyInput,
+    reason: str,
+    *,
+    scope: str | None = None,
+    evidence: str | None = None,
+    draft_sha256: str | None = None,
+    restore: str = "not_needed",
+    exhausted: bool = False,
+    latest: str | None = None,
+    target_visible: bool = False,
+    outbound_after: Iterable[str] = (),
+    outbound_after_texts: Iterable[str] = (),
+    outbound_after_contents: Iterable[str] = (),
+    outbound_after_identity_unavailable: bool = False,
+) -> InboxVerifyResult:
+    """以稳定 blocked 原因返回历史扫描失败且不伪造顺序或出站证据。"""
+
+    return _result(
+        request, "blocked", reason, latest=latest, scope=scope,
+        complete=False, exhausted=exhausted, restore=restore, evidence=evidence,
+        draft_sha256=draft_sha256, target_inbound_visible=target_visible,
+        outbound_after=list(outbound_after),
+        outbound_after_texts=list(outbound_after_texts),
+        outbound_after_contents=list(outbound_after_contents),
+        outbound_after_identity_unavailable=outbound_after_identity_unavailable,
+    )
+
+
+def _verify_chat_history(
+    actions: BossActions,
+    request: InboxVerifyInput,
+    *,
+    deadline: float,
+    ref: ConversationRef,
+    view: ConversationView,
+    latest: str | None,
+    draft_sha256: str | None,
+    restore: str,
+    known_outbound_keys: frozenset[str],
+    known_outbound_messages: tuple[KnownOutboundMessage, ...],
+    pending_outgoing_text: str | None,
+    top_action_context: TopActionContext,
+    target_inbound_content: str | None,
+) -> InboxVerifyResult:
+    """从已验证最新尾部向上有界读取历史，按序拼接目标入站之后的完整出站证据。"""
+
+    problem = _history_view_problem(view)
+    tail_evidence = view.context_ref
+    if problem is not None:
+        return _history_failure(
+            request, problem, scope=view.read_scope, evidence=tail_evidence,
+            draft_sha256=draft_sha256, restore=restore, latest=latest,
+        )
+    merged = list(view.messages)
+    current = view
+    current_signature = _history_signature(merged)
+    seen_signatures = {current_signature}
+    evidence = view.context_ref
+    target_indexes, target_error = _history_target_candidates(
+        merged, request=request, ref=ref, target_content=target_inbound_content,
+    )
+    if target_error is not None:
+        return _history_failure(
+            request, target_error, scope=current.read_scope, evidence=evidence,
+            draft_sha256=draft_sha256, restore=restore, latest=latest,
+        )
+    if not target_indexes and view.history_start_visible is not True:
+        scan_steps = 0
+        while True:
+            if _remaining(deadline) <= 0:
+                return _history_failure(
+                    request, "budget_exhausted", scope=current.read_scope,
+                    evidence=evidence, draft_sha256=draft_sha256, restore=restore,
+                    exhausted=True, latest=latest,
+                )
+            if scan_steps >= _HISTORY_SCAN_SCROLL_LIMIT:
+                return _history_failure(
+                    request, "history_scan_limit_reached", scope=current.read_scope,
+                    evidence=evidence, draft_sha256=draft_sha256, restore=restore,
+                    latest=latest,
+                )
+            try:
+                older_view = actions.scroll_conversation(
+                    "up", timeout_s=_remaining(deadline), expected_ref=ref,
+                )
+            except BossActionError as error:
+                reason = (
+                    "budget_exhausted" if error.reason == "timeout"
+                    else (error.reason or "action_failed")
+                )
+                return _history_failure(
+                    request, reason, scope=current.read_scope, evidence=evidence,
+                    draft_sha256=draft_sha256, restore=restore,
+                    exhausted=reason == "budget_exhausted", latest=latest,
+                )
+            scan_steps += 1
+            problem = _history_view_problem(older_view)
+            if problem is not None:
+                return _history_failure(
+                    request, problem, scope=older_view.read_scope,
+                    evidence=older_view.context_ref or evidence,
+                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+                )
+            older_messages = list(older_view.messages)
+            older_signature = _history_signature(older_messages)
+            if older_signature == current_signature:
+                reason = (
+                    "history_target_not_found"
+                    if older_view.history_start_visible is True
+                    else "history_scroll_no_progress"
+                )
+                return _history_failure(
+                    request, reason, scope=older_view.read_scope,
+                    evidence=older_view.context_ref or evidence,
+                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+                )
+            if older_signature in seen_signatures:
+                return _history_failure(
+                    request, "history_scroll_no_progress", scope=older_view.read_scope,
+                    evidence=older_view.context_ref or evidence,
+                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+                )
+            overlap = _history_overlap_length(older_messages, merged)
+            if overlap == 0:
+                return _history_failure(
+                    request, "history_viewport_gap", scope=older_view.read_scope,
+                    evidence=older_view.context_ref or evidence,
+                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+                )
+            new_messages = older_messages[:-overlap]
+            if not new_messages:
+                return _history_failure(
+                    request, "history_scroll_no_progress", scope=older_view.read_scope,
+                    evidence=older_view.context_ref or evidence,
+                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+                )
+            merged = new_messages + merged
+            message_ids = [message.message_id for message in merged if message.message_id]
+            if len(message_ids) != len(set(message_ids)):
+                return _history_failure(
+                    request, "history_identity_ambiguous", scope=older_view.read_scope,
+                    evidence=older_view.context_ref or evidence,
+                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+                )
+            current = older_view
+            current_signature = older_signature
+            seen_signatures.add(older_signature)
+            evidence = older_view.context_ref or evidence
+            merged_latest = _target_message_key(
+                merged, ref=ref, conversation_key=request.conversation_key,
+                history_start=older_view.history_start_visible,
+            )
+            if merged_latest is not None:
+                latest = merged_latest
+            target_indexes, target_error = _history_target_candidates(
+                merged, request=request, ref=ref, target_content=target_inbound_content,
+            )
+            if target_error is not None:
+                return _history_failure(
+                    request, target_error, scope=current.read_scope, evidence=evidence,
+                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+                )
+            if target_indexes:
+                break
+            if older_view.history_start_visible is True:
+                return _history_failure(
+                    request, "history_target_not_found", scope=current.read_scope,
+                    evidence=evidence, draft_sha256=draft_sha256, restore=restore,
+                    latest=latest,
+                )
+    if not target_indexes:
+        return _history_failure(
+            request, "history_target_not_found", scope=current.read_scope,
+            evidence=evidence, draft_sha256=draft_sha256, restore=restore,
+            latest=latest,
+        )
+    target_index = target_indexes[0]
+    after_records, after_identity_unavailable = _collect_unmatched_outbounds(
+        merged, ref=ref, conversation_key=request.conversation_key,
+        known_outbound_keys=known_outbound_keys,
+        known_outbound_messages=known_outbound_messages,
+        pending_outgoing_text=pending_outgoing_text,
+        top_action_context=top_action_context, after_index=target_index,
+    )
+    overall_records, overall_identity_unavailable = _collect_unmatched_outbounds(
+        merged, ref=ref, conversation_key=request.conversation_key,
+        known_outbound_keys=known_outbound_keys,
+        known_outbound_messages=known_outbound_messages,
+        pending_outgoing_text=pending_outgoing_text,
+        top_action_context=top_action_context,
+    )
+    after_keys = [record[1] for record in after_records]
+    after_texts = [record[2] for record in after_records]
+    after_contents = [record[3] for record in after_records]
+    overall_keys = [record[1] for record in overall_records]
+    overall_texts = [record[2] for record in overall_records]
+    if after_identity_unavailable or overall_identity_unavailable:
+        return _history_failure(
+            request, "outbound_identity_unavailable", scope=current.read_scope,
+            evidence=evidence, draft_sha256=draft_sha256, restore=restore,
+            latest=latest, target_visible=True, outbound_after=after_keys,
+            outbound_after_texts=after_texts, outbound_after_contents=after_contents,
+            outbound_after_identity_unavailable=after_identity_unavailable,
+        )
+    if len(after_records) == 1:
+        reply_index = after_records[0][0]
+        last_business_index = max(
+            (index for index, message in enumerate(merged)
+             if message.direction != MessageDirection.SYSTEM),
+            default=-1,
+        )
+        if last_business_index != reply_index:
+            return _history_failure(
+                request, "latest_tail_changed", scope=current.read_scope,
+                evidence=evidence, draft_sha256=draft_sha256, restore=restore,
+                latest=latest, target_visible=True, outbound_after=after_keys,
+                outbound_after_texts=after_texts, outbound_after_contents=after_contents,
+            )
+    return _result(
+        request, "verified", "answered_external" if overall_keys else None,
+        latest=latest, outbound=overall_keys, outbound_texts=overall_texts,
+        scope="current_viewport_plus_history", complete=True, restore=restore,
+        evidence=evidence, draft_sha256=draft_sha256, target_inbound_visible=True,
+        outbound_after=after_keys, outbound_after_texts=after_texts,
+        outbound_after_contents=after_contents,
+        outbound_after_identity_unavailable=after_identity_unavailable,
+    )
 
 
 def _visible_target_inbound_index(
@@ -730,6 +1074,8 @@ def _verify_chat(
     pending_outgoing_text: str | None,
     restore: str,
     top_action_context: TopActionContext = TopActionContext(),
+    history_scan: bool = False,
+    target_inbound_content: str | None = None,
 ) -> InboxVerifyResult:
     """核对会话身份、最新尾部与未记录人工出站；手动回复面向整个会话，不绑定旧目标消息。"""
 
@@ -745,27 +1091,44 @@ def _verify_chat(
         # 真机 XML 无尾部标记：以下滚签名不变补足尾部证据，再以沉降视图核对最新上下文。
         settled, tail_proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
         if not tail_proved:
+            reason_latest = _target_message_key(
+                list(view.messages), ref=ref, conversation_key=request.conversation_key,
+                history_start=view.history_start_visible,
+            )
+            if history_scan:
+                return _history_failure(
+                    request, "latest_tail_not_visible", scope=view.read_scope,
+                    evidence=view.context_ref, draft_sha256=draft_sha256,
+                    restore=restore, latest=reason_latest,
+                )
             return _result(
                 request, "unverified", "latest_tail_not_visible",
-                latest=_target_message_key(
-                    list(view.messages), ref=ref, conversation_key=request.conversation_key,
-                    history_start=view.history_start_visible,
-                ),
+                latest=reason_latest,
                 scope=view.read_scope, restore=restore, evidence=view.context_ref,
                 draft_sha256=draft_sha256,
             )
         view = settled
         draft_sha256 = chat_input_draft_sha256(view.ui_xml) or draft_sha256
+    latest = _target_message_key(
+        list(view.messages), ref=ref, conversation_key=request.conversation_key,
+        history_start=view.history_start_visible,
+    )
+    if history_scan:
+        return _verify_chat_history(
+            actions, request, deadline=deadline, ref=ref, view=view, latest=latest,
+            draft_sha256=draft_sha256, restore=restore,
+            known_outbound_keys=known_outbound_keys,
+            known_outbound_messages=known_outbound_messages,
+            pending_outgoing_text=pending_outgoing_text,
+            top_action_context=top_action_context,
+            target_inbound_content=target_inbound_content,
+        )
     if not _business_signature(view.messages):
         return _result(
             request, "unverified", "target_message_unavailable", latest=None,
             scope=view.read_scope, restore=restore, evidence=view.context_ref,
             draft_sha256=draft_sha256,
         )
-    latest = _target_message_key(
-        list(view.messages), ref=ref, conversation_key=request.conversation_key,
-        history_start=view.history_start_visible,
-    )
     # 目标旧消息可能已滚出视口，或其后已有同一轮连续入站；手动回复是会话级授权，
     # 只以最新入站之后未记录的人工出站判断是否已由人工在手机答复。
     messages = list(view.messages)
@@ -891,6 +1254,8 @@ def run_inbox_verify(
     freshness_only: bool = False,
     top_action_context: TopActionContext | None = None,
     defer_filter_restore: bool = False,
+    scan_history_for_target: bool = False,
+    target_inbound_content: str | None = None,
 ) -> InboxVerifyResult:
     """只读核对单条 Inbox 待办；不写库、不发送，动作均限定在绑定 serial。
 
@@ -898,6 +1263,9 @@ def run_inbox_verify(
     只读当前聊天一次，不导航、列表扫描或滚动，保证待点击控件布局不变。
     ``defer_filter_restore=True`` 仅供 Inbox reply 在已清除原筛选且核对通过时
     保持目标聊天打开以便发送，由调用方在发送或放弃后恢复原筛选。
+    ``scan_history_for_target=True`` 仅用于显式确认已发送核对：从已证明的最新
+    尾部开始向上有界只读滚动并拼接重叠视口，直到唯一找到目标入站；目标或尾部
+    无法证明时返回 blocked，不猜测顺序。
     """
 
     if not isinstance(request, InboxVerifyInput):
@@ -908,6 +1276,14 @@ def run_inbox_verify(
         raise ValueError("inbox_verify_freshness_invalid")
     if type(defer_filter_restore) is not bool:
         raise ValueError("inbox_verify_filter_defer_invalid")
+    if type(scan_history_for_target) is not bool:
+        raise ValueError("inbox_verify_history_scan_invalid")
+    if target_inbound_content is not None and (
+        not isinstance(target_inbound_content, str) or not target_inbound_content.strip()
+    ):
+        raise ValueError("inbox_verify_target_content_invalid")
+    if freshness_only and scan_history_for_target:
+        raise ValueError("inbox_verify_history_scan_conflict")
     if not isinstance(known_outbound_keys, frozenset) or any(
         not isinstance(key, str) or not key for key in known_outbound_keys
     ):
@@ -955,6 +1331,8 @@ def run_inbox_verify(
                     known_outbound_messages=known_outbound_messages,
                     pending_outgoing_text=pending_outgoing_text, restore="not_needed",
                     top_action_context=top_action_context,
+                    history_scan=scan_history_for_target,
+                    target_inbound_content=target_inbound_content,
                 )
         if page.kind != PageKind.MESSAGES:
             page = actions.open_messages(timeout_s=_remaining(deadline))
@@ -1052,6 +1430,8 @@ def run_inbox_verify(
                         known_outbound_messages=known_outbound_messages,
                         pending_outgoing_text=pending_outgoing_text, restore="not_needed",
                         top_action_context=top_action_context,
+                        history_scan=scan_history_for_target,
+                        target_inbound_content=target_inbound_content,
                     )
         if filter_cleared:
             if defer_filter_restore and result.status == "verified":
