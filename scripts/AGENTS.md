@@ -7,11 +7,11 @@
 ## 当前结构
 
 - `cleanup_schema.py`：冗余表/列及依赖视图清理；默认只读预演，`--apply` 先备份，在单一显式事务中删除既定冗余对象并逐条执行 schema 重建视图，失败会回滚清理与视图变更。
-- `skills/`、`.claude/`、`.agents/`：已有 skill 索引及同步输出目录，当前仅含 index.json；真正 skill 源在根 `skills/`。
+- `skills/`、`.claude/skills/`、`.agents/skills/`：根 `skills/` 是唯一 skill 源目录；`.claude/skills/` 与 `.agents/skills/` 是同步镜像，含 skill 副本、顶层 `AGENTS.md` 和 `index.json`。
 - `init_database.py`：数据库初始化脚本，通过 `database.queries.SCHEMA_PATH` 读取运行时的 `database/schema.sql`，创建表、索引和视图。`validate_schema` 供 doctor 以只读连接核对所需表、列、显式索引、视图及未读工作流的 capture 主体约束。
 - `migrate_database.py`：一次性迁移工具，默认只读预演；`--apply` 先通过 SQLite backup API 创建含 WAL 已提交页的一致整库快照，再检查完整性基线；随后在单一事务内移除旧会话唯一约束、下线 pending 视图、改名 `run_detail`、重建 `workflow_decisions`（主体键/授权来源）与 `jobs`（移除三列死列），并回填遗留 `unread-` 主体键、检测并重建会话身份表达式索引；主体键计数与更新均按目标主体类型和键比较，已回填目标即使自身以 `unread-` 开头也不会重复计数或更新。恢复索引/当前视图，并规范时间、消息键和 BOSS 身份、合并重复会话、回填计数；提交前校验完整性与外键，事务失败整体回滚，完成后校验 schema。主体键预演仅统计 checkpoint、visual 与 unresolved 待回填行，不把授权来源分类计数作为变更；已迁移且无其它迁移项时返回 `no_op`，不重复备份。
 - `prune_checkpoints.py`：回收已关闭 operation 的 LangGraph 检查点线程，默认只读预演；`--apply` 先备份检查点库，只删除 `final_status` 非空的线程，暂停/未结束线程保留；`--vacuum` 可选收缩文件。
-- `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。
+- `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。`--check` 只读比较 skills/ 与 .claude/skills/、.agents/skills/ 的文件列表和内容哈希，输出缺失、多余或内容不一致文件，有差异非零退出且不写任何文件。
 - `replay_gate.py`：运行回放测试子集或全量测试，并支持按暂存文件筛选提交前门禁。
 - `install_git_hooks.py`：安装或移除本地回放 pre-commit 钩子，支持指定 hooks 目录。
 - `AGENTS.md`：本目录职责和文件索引。
@@ -48,15 +48,22 @@ python scripts/sync_skills.py sync              # 同步所有 skill 到 .claude
 python scripts/sync_skills.py list              # 列出所有 skill
 python scripts/sync_skills.py sync-claude NAME  # 仅同步到 .claude
 python scripts/sync_skills.py sync-codex NAME   # 仅同步到 .agents
+python scripts/sync_skills.py --check           # 只读校验三处副本一致（有差异非零退出）
 ```
 
-Skill 源文件位于 `skills/` 目录；同步后自动在 `.claude/skills/` 和 `.agents/skills/` 生成副本和 `index.json`。
+Skill 源文件位于 `skills/` 目录；同步后自动在 `.claude/skills/` 和 `.agents/skills/` 生成副本和 `index.json`。`--check` 仅比较文件列表与内容哈希，不创建目录、不写入或删除文件。
+
+**脚本测试：**
+```bash
+python -m unittest discover -s tests/test_scripts -v
+```
+覆盖 `sync_skills.py --check` 的一致/差异退出码、差异输出与只读不变性，以及当前仓库一致性断言；只用临时目录与合成数据。
 
 ## 已知限制
 
 脚本仅支持 SQLite；表结构变化仍由人工审核和脚本更新，`migrate_database.py` 只处理已登记的结构与数据迁移，不替代通用迁移框架。初始化是幂等的，重复执行不改变已有数据。第二批迁移只在临时库验证，未操作 `data/` 真实库。
 
-Skill 同步脚本在执行后自动生成 `index.json`，但不追踪文件删除（若删除 skill，需手动删除副本）。
+Skill 同步脚本在执行后自动生成 `index.json`，但不追踪文件删除（若删除 skill，需手动删除副本）；`--check` 可发现镜像中的多余文件并报错退出，但同样不会自动删除。
 
 ## 同步维护要求
 
