@@ -1,5 +1,7 @@
 # CLI 测试目录索引
 
+2026-12-25 Inbox `unknown_send` 核对收敛回归（离线合成）：`test_workflow.py` 新增 `TestInboxVerifyUnknownSend` 6 方法，用临时 SQLite、替身只读设备动作与合成消息视口覆盖：尾部/目标完整且 0 条未记录文本出站→原子收敛 `hr_reply`/input/send 图动作/`hr_followup`/`unread_discovery` 为 `not_performed`/dismissed、无新出站、item closed、admission 解除，且重复 verify 返回 `already_closed` 且零设备调用/零记录变更；唯一同文匹配→`performed`/`sent`/answered 并保存唯一 `new_outbound_verified` 出站；多条同文与文案不一致→保持 pending/unknown 并返回 `outbound_matches_multiple`/`outbound_text_mismatch` 且记录 verification；目标入站不可见与尾部未证明→`target_message_not_visible`/`latest_tail_not_visible` 保持 pending；身份不符→blocked 零写入。仅替身/合成数据，未实机。
+
 2026-12-24 Inbox 显式确认清空现有草稿回归（离线合成）：`test_main.py` 新增 1 方法验证 `inbox reply --confirmed-replace-draft` 默认 False、显式 True、帮助含清空说明且 verify 拒绝该参数；`test_workflow.py` 的 `TestInboxReplyConversationScope` 新增 1 方法验证仅显式 flag 传入 `InboxReplyInput.confirmed_replace_draft`。仅参数解析与替身回复入口，未操作设备、模型或真实库。
 
 2026-12-24 Inbox 激活筛选清除与条件恢复回归（离线合成）：`test_inbox_reconcile.py` 新增 `ReconcileFilterTests` 4 方法，验证 reconcile 激活筛选经取消控件清除、模式未知记录 `not_restored_original_mode_unknown`、模式已知显式恢复并确认、恢复失败 blocked 以及控件缺失/遮挡/清除确认失败真实原因；`test_workflow.py` 新增 1 方法验证 CLI reply 在 sent 且模式未知结果中透传 `filter_restore` 警告。仅 MagicMock 动作/临时 SQLite/合成输入，未操作设备、模型或真实库。

@@ -1,5 +1,7 @@
 # cli/commands 目录指南
 
+2026-12-25 Inbox `unknown_send` 只读收敛（离线实施，未实机）：`inbox.py` 的 `verify` 对 `unknown_send`（`unread_reply_send`）按目标入站之后未记录文本出站证据分流：verified 且尾部/目标范围完整时，0 条未记录文本出站→调用 `reconcile_unknown_unread_reply_send(result=not_performed)` 原子收敛 `hr_reply`/输入与发送图动作/`hr_followup`/对应 `unread_discovery` 为 `not_performed`/dismissed（返回 verified + `outbound_matches_zero`，不写消息、不发送、admission 解除）；恰 1 条匹配原回复原文→收敛 performed/answered 并保存唯一 `new_outbound_verified`；多条同文、文案不一致、目标入站不可见、尾部未证明、身份不符等保持 pending/blocked 并返回 `outbound_matches_multiple`/`outbound_text_mismatch`/`target_message_not_visible`/`latest_tail_not_visible`/`outbound_identity_unavailable` 等准确原因，记录脱敏 verification。已收敛的 closed unknown_send 重复 `verify` 返回 `verified/already_closed`，零设备读取、零重复写入；verify 也支持按历史消息键回退解析所属会话。仅改动读取/核对与记录收敛，不修改无关 pending，不重放发送；脱敏输出与单行 JSON 合同不变。
+
 2026-12-24 Inbox 显式确认清空现有草稿入口（离线实施，未实机）：`main.py` 为 `inbox reply` 新增默认关闭的 `--confirmed-replace-draft`，帮助文本说明仅在用户确认现有草稿非本人留下/同意清空时使用及草稿变化即拒绝；`inbox.py` 仅把该显式布尔值传入 `InboxReplyInput.confirmed_replace_draft`，默认关闭且不读取环境变量；输出 JSON/退出码/脱敏合同与 reconcile-reply、known_auto_draft_hashes 等既有路径不变。仅合成测试，未实机。
 
 2026-12-24 Inbox 筛选恢复结果透传（离线实施，未实机）：`inbox.py` 的 `verify` 保留 `filter_restore`（含 `not_restored_original_mode_unknown`）并在验证审计中记录非默认值；`reconcile`/`reply`/`reconcile-reply` 单条结果透传 `filter_restore`，已 sent 的恢复失败仍保留 `sent` 并附加 `failed` 警告，不将未知模式无精确恢复误报为 blocked。无新参数或 schema；仅合成验证。

@@ -23,7 +23,7 @@ flowchart TD
 
 ## reconcile 并行说明（新增图，原流程图保留）
 
-`inbox reconcile --all` 只读核对并收敛顶部入口动作（`unread_resume`、`unread_wechat_entry/confirm`、`unread_phone_entry/confirm`）的 unknown；自动编排进入未读工作流前会先执行 `reconcile --all`。`inbox verify` 也支持 `unknown_action` 待办只读核对：证明顶部 `requested/done`（简历另认明确已发送系统行）才原子收敛 graph_action、followup 与对应 unread_discovery，证据不足保持 pending 并记录 `action_not_proven`，会话不存在返回 `superseded`；只有真实 `hr_followup_reply`/回复发送未决预占才在设备前返回 `hr_followup_reply_unresolved`。
+`inbox reconcile --all` 只读核对并收敛顶部入口动作（`unread_resume`、`unread_wechat_entry/confirm`、`unread_phone_entry/confirm`）的 unknown；自动编排进入未读工作流前会先执行 `reconcile --all`。`inbox verify` 也支持 `unknown_action` 待办只读核对：证明顶部 `requested/done`（简历另认明确已发送系统行）才原子收敛 graph_action、followup 与对应 unread_discovery，证据不足保持 pending 并记录 `action_not_proven`，会话不存在返回 `superseded`；只有真实 `hr_followup_reply`/回复发送未决预占才在设备前返回 `hr_followup_reply_unresolved`。`inbox verify` 同时修复 `unknown_send`（`unread_reply_send`）收敛死锁：只读 verified 且尾部完整、目标入站在当前视口可证时，统计目标入站之后的未记录文本出站并对比 `hr_reply` 原 `reply_text`：0 条匹配→明确未发出，在单事务内原子收敛 `hr_reply`/输入与发送图动作/`hr_followup`/对应 `unread_discovery` 为 `not_performed`/dismissed 且不写消息、不发送（解除 auto run admission 的 `unresolved_discovery_requires_reconciliation`）；恰 1 条匹配原文→按现有 answered/performed 语义原子收敛并保存唯一核验出站；多条同文、文案不一致、目标入站不可见、尾部未证明、身份不符或歧义→保持 pending/blocked，返回 `outbound_matches_multiple`/`outbound_text_mismatch`/`target_message_not_visible`/`latest_tail_not_visible`/`outbound_identity_unavailable` 等准确原因并记录 verification，绝不猜测或重放；重复 verify 幂等返回 `already_closed`，不改无关未决。
 
 ```mermaid
 flowchart TD
@@ -82,7 +82,7 @@ python -m cli inbox dismiss ITEM --reason "无需继续处理"
 
 `inbox reply` 默认仍拒绝输入框中任何未知非空草稿（`draft_present` 零触碰）。新增显式 `--confirmed-replace-draft`（默认关闭，无环境变量或自动推断）：仅当用户在对话中明确确认“当前输入框草稿不是本人留下/同意清空重发”时在命令上给出；只读 verify 阶段的 `input_draft_sha256` 作为唯一哈希依据，与 `known_auto_draft_hashes` 合并传给 `send_text` 并要求发送前输入法准备前后两次读屏都仍存在且哈希精确等于该观察值；草稿在期间改变、消失或变成其它未知草稿均按 `draft_present` 拒绝且零输入零点击、不误清空。verify 未观察到草稿时 flag 不改变正常空输入框发送；草稿哈希不可读、身份/最新尾部/未记录外部出站/未决发送等校验仍维持原有 blocked/unverified 边界。输入后发送前 `freshness_only` 复核也记录当前输入框哈希，确认清空路径要求当前哈希等于本次回复全文哈希，否则 `input_review_rejected` 不点击发送；同文草稿按既有续发路径单次发送，不同文先清空再输入完整原文并核验唯一新增出站。预留决定 payload 仅在 flag 生效且观察到草稿时保存 `confirmed_replace_draft_sha256` 哈希级审计证据（不保存正文），既有 sent/not_performed/unknown 状态合同与输出脱敏不变、不新增 schema 字段。本入口已有合成合同测试覆盖；真实手机运行记录单列为现场观察，不是验收通过前置条件。
 
-`verify` 的顶部入口 `unknown_action` 待办按保存身份只读核对顶部 `requested/done`（简历另认明确系统行），证明完成才原子收敛 graph_action/followup/discovery；证据不足保持 pending 并记录 `action_not_proven`，会话完整不存在返回 `superseded`，只有真实回复发送未决预占才在设备前返回 `hr_followup_reply_unresolved`。
+`verify` 的顶部入口 `unknown_action` 待办按保存身份只读核对顶部 `requested/done`（简历另认明确系统行），证明完成才原子收敛 graph_action/followup/discovery；证据不足保持 pending 并记录 `action_not_proven`，会话完整不存在返回 `superseded`，只有真实回复发送未决预占才在设备前返回 `hr_followup_reply_unresolved`。`unknown_send` 待办按目标入站之后未记录文本出站完整只读证据收敛，规则和原因码见上；`verified` 且零匹配返回 `outbound_matches_zero`，记录层只存脱敏原因、出站键与相对证据引用，不保存聊天正文；`not_performed` 收敛是只读证据支持的安全自动判定（尾部已证明、目标入站及其后消息范围在当前已验证视口内完整可见、已记录出站与顶部动作产物按既有规则排除且无未记录文案不一致出站），不是把未知结果当成功，也不触发任何设备发送/导航点击。
 
 B2 的发送结果按一条新增我方文本消息的完整正文与回复原文精确匹配。正文内换行和空行属于同一条消息；发送前已存在的同文旧消息不算本次发送，输入框消费、尾部证据及失败/发送中状态仍须通过。
 
