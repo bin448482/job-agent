@@ -7,7 +7,8 @@ from contextlib import closing
 from pathlib import Path
 
 from doctor.database_check import diagnose_database
-from scripts.init_database import SCHEMA_PATH, validate_schema, validate_schema_report
+from scripts.init_database import validate_schema, validate_schema_report
+from tests.support.database import initialized_db
 
 
 class DatabaseCheckTests(unittest.TestCase):
@@ -16,9 +17,7 @@ class DatabaseCheckTests(unittest.TestCase):
     def _database(self, directory: str) -> Path:
         """在测试临时目录中创建完整的共享 schema 数据库。"""
         path = Path(directory) / "synthetic.sqlite3"
-        with closing(sqlite3.connect(path)) as connection:
-            connection.execute("PRAGMA foreign_keys = OFF")
-            connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        initialized_db(path).close()
         return path
 
     def test_new_schema_passes(self) -> None:

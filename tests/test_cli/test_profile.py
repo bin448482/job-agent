@@ -11,6 +11,7 @@ from unittest.mock import patch
 from cli.main import _make_parser, main
 from config.settings import Settings
 from database.queries import open_db
+from tests.support.database import initialized_db
 
 
 class ProfileCliTests(unittest.TestCase):
@@ -515,7 +516,7 @@ class ProfileCliTests(unittest.TestCase):
     def _extract_database(self, path):
         """构造仅含一条人工已核验答复与一条模型草稿出站的合成库。"""
 
-        connection = open_db(path)
+        connection = initialized_db(path)
         now = "2026-12-11T10:00:00+08:00"
         later = "2026-12-11T10:01:00+08:00"
         connection.execute(
@@ -654,7 +655,7 @@ class ProfileCliTests(unittest.TestCase):
             root = Path(directory)
             db_path = root / "batch.sqlite3"
             default_db = root / "default.sqlite3"
-            connection = open_db(db_path)
+            connection = initialized_db(db_path)
             connection.close()
             with patch("cli.main.load_settings", return_value=Settings(db_path=str(default_db))), \
                     patch("llm.preflight.check_llm_preflight",

@@ -21,6 +21,7 @@ from cli.commands.auto import (
 from database.models import now_local
 from database.queries import SCHEMA_PATH, open_db
 from scripts.init_database import validate_schema_report
+from tests.support.database import initialized_db
 from tests.test_cli._runner import run_cli_isolated
 from workflows.auto_scheduler import (
     SchedulerState,
@@ -41,7 +42,7 @@ from workflows.context import RunContext
 def _make_db(path: Path, *, completed_jobs: int = 0, last_ended_hours_ago: float = 2.0) -> None:
     """创建带完整 schema 的临时库，可选写入已完成职位。"""
 
-    conn = open_db(path)
+    conn = initialized_db(path)
     try:
         if completed_jobs:
             now = now_local()

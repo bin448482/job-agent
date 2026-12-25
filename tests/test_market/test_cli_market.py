@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from config import Settings
-from database import open_db
+from tests.support.database import initialized_db
 from cli.commands.market import market_analyze, market_verify_html
 
 
@@ -23,7 +23,7 @@ class MarketCliTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.db = self.root / "synthetic.sqlite3"
-        self.conn = open_db(self.db)
+        self.conn = initialized_db(self.db)
         self.profile = self.root / "profile.json"
         self.profile.write_text(json.dumps({
             "schema_version": 1,

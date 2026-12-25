@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 from actions.boss import BossActionError, ConversationRef, ListPage, PageKind, PageState
 from database.models import now_local
-from database.queries import open_db
+from tests.support.database import initialized_db
 from workflows.boss import inbox_reconcile
 from workflows.boss.inbox_reconcile import (
     InboxReconcileCapture,
@@ -365,7 +365,7 @@ class ReconcileRecordTests(unittest.TestCase):
 
     def test_find_target_and_reconcile_performed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            conn = open_db(Path(directory) / "reconcile.sqlite3")
+            conn = initialized_db(Path(directory) / "reconcile.sqlite3")
             try:
                 discovery_id, graph_id, followup_id = self._seed(conn)
                 target = find_reconcile_target(
@@ -421,7 +421,7 @@ class ReconcileRecordTests(unittest.TestCase):
             entry_state_from_xml(_toolbar_xml(wechat="请求中"), "unread_wechat_entry"),
             "performed")
         with tempfile.TemporaryDirectory() as directory:
-            conn = open_db(Path(directory) / "reconcile.sqlite3")
+            conn = initialized_db(Path(directory) / "reconcile.sqlite3")
             try:
                 discovery_id, graph_id, followup_id = self._seed(
                     conn, action_type="unread_wechat_entry")
@@ -474,7 +474,7 @@ class ReconcileRecordTests(unittest.TestCase):
             "unread_phone_confirm",
         ):
             with self.subTest(action_type=action_type), tempfile.TemporaryDirectory() as directory:
-                conn = open_db(Path(directory) / "reconcile.sqlite3")
+                conn = initialized_db(Path(directory) / "reconcile.sqlite3")
                 try:
                     discovery_id, graph_id, followup_id = self._seed(conn, action_type=action_type)
                     conn.execute(
@@ -516,7 +516,7 @@ class ReconcileRecordTests(unittest.TestCase):
 
     def test_not_performed_is_terminal(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            conn = open_db(Path(directory) / "reconcile.sqlite3")
+            conn = initialized_db(Path(directory) / "reconcile.sqlite3")
             try:
                 discovery_id, graph_id, followup_id = self._seed(conn)
                 ctx = RunContext(connection=conn, operation_id="op-reconcile-run", max_seconds=90)
