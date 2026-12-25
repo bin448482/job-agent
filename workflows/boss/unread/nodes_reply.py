@@ -3,6 +3,16 @@
 from .helpers import *
 from .nodes_base import _UnreadNodeBase
 
+
+def _reply_unknown_result() -> dict[str, Any]:
+    """构造回复结果 unknown 时跳过会话并保留待收尾结果的新字典。"""
+
+    return {
+        "stage": "reply", "reply_state": "unknown",
+        "skip_conversation": True, "pending_finish_result": "unknown",
+    }
+
+
 class _UnreadReplyNodes(_UnreadNodeBase):
     def _stash_return_before(
         self, state: UnreadGraphState, send_result: Any,
@@ -179,11 +189,9 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                 )
             except records.RecordError as error:
                 return {"stage": "reply", **_pause(state, error.reason, "chat")}
-            if input_lease.state == "performed":
-                pass
-            elif input_lease.hold is None and input_lease.state == "reserved":
-                return {"stage": "reply", **_pause(state, "reservation_active", "chat")}
-            else:
+            if input_lease.state != "performed":
+                if input_lease.hold is None and input_lease.state == "reserved":
+                    return {"stage": "reply", **_pause(state, "reservation_active", "chat")}
                 try:
                     records.mark_graph_action_inflight(
                         self.r.ctx, input_lease.decision_id,
@@ -313,7 +321,7 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                     conversation_key, target_key, REPLY_SEND_TYPE, "unknown_send",
                     hook.get("before").reference if hook.get("before") is not None else None,
                 )
-                return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+                return _reply_unknown_result()
             self._mark_partial("reply_not_performed")
             return {
                 "stage": "reply", "reply_state": "not_performed",
@@ -422,7 +430,7 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             "reply_result", last_confirmed_action="reply_action",
             side_effect_state="unknown",
         )
-        return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+        return _reply_unknown_result()
 
     def _record_reply_sent(
         self, state: UnreadGraphState, owner: RunContext, target_key: str,
@@ -479,20 +487,20 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                 expected_ref=ref, timeout_s=_timeout(self.r.ctx)
             )
         except BossActionError:
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         if fresh.ref is None or fresh.ref.identity_ambiguous:
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         for expected, actual in (
             (ref.contact, fresh.ref.contact),
             (ref.company, fresh.ref.company),
         ):
             if expected is not None and expected != actual:
-                return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+                return _reply_unknown_result()
         visible = [m for m in fresh.messages if m.direction.value != "system"]
         if not visible or visible[-1].direction.value != "outbound":
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         if (visible[-1].content or "").strip() != reply_text.strip():
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         # 目标入站必须仍在本次可见上下文中，且不能把旧同文出站当作新增证据。
         visible_keys = {
             key for key in (
@@ -500,10 +508,10 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             ) if key
         }
         if target_key not in visible_keys:
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         capture = records.load_hr_capture(owner.connection, state.get("capture_key") or "")
         if capture is None:
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         captured_same_text = sum(
             1 for row in capture.get("messages") or []
             if isinstance(row, dict)
@@ -517,7 +525,7 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             and (message.content or "").strip() == reply_text.strip()
         )
         if current_same_text != captured_same_text + 1:
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         try:
             before_ref = records.graph_action_frame_reference(
                 owner.connection, send_lease.decision_id
@@ -526,14 +534,14 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             before_ref = None
         after = self._capture(state, "reply", "after", "回复发送结果核对")
         if not isinstance(before_ref, str) or after is None:
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         try:
             before = self.r.visual.load_frame(
                 before_ref, role="before", caption="回复输入后",
                 expected_package=self.r.actions.boss_package,
             )
         except (OSError, records.RecordError):
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         if self._visual_mode() != "always":
             # 兜底恢复分支失去 B2 的实时 performed 证据，即使 fallback 也保留视觉核对。
             self._bump_locked("visual_review_fallback")
@@ -542,7 +550,7 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             frames=[before, after], target=ref, label=f"reply_send_observe:{target_key}",
         )
         if review.route != "proceed":
-            return {"stage": "reply", "reply_state": "unknown", "skip_conversation": True, "pending_finish_result": "unknown"}
+            return _reply_unknown_result()
         self.r.counts["reply_send_reconciled"] += 1
         return self._record_reply_sent(
             state, owner, target_key, conversation_key, reply_text, mode,
