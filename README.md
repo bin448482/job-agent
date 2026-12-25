@@ -4,7 +4,7 @@
 <h3 align="center">用 Android ADB 辅助个人求职者处理 BOSS 直聘职位与 HR 会话。</h3>
 
 <p align="center">
-  <img src="docs/assets/readme/hero.webp" alt="job-agent：Android 设备、HR 会话与自动化流程示意" width="880" />
+  <img src="https://cdn.jsdelivr.net/gh/bin448482/job-agent@main/docs/assets/readme/hero.webp" alt="job-agent：Android 设备、HR 会话与自动化流程示意" width="880" />
 </p>
 
 job-agent 是一个在你自己电脑上运行的求职助手：它通过命令行自动完成找职位、打招呼、读 HR 消息、整理待办这些重复操作。简单说，你在终端里敲一条命令，它就拿着你连好的安卓手机去办事，每一步做了什么都会记在本地数据库里，方便你事后核对。
@@ -182,7 +182,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 | 回放语料库 | 用以前保存的页面截图和文字在电脑上"重放"，检查页面解析还对不对，不连真手机、不调模型。属于确定性验收门禁的页面回放层；只证明固定页面上的解析/结构回归，不代表真实发送或删除效果。 |
 
 <p align="center">
-  <img src="docs/assets/readme/architecture.webp" alt="job-agent 系统架构图" width="900" />
+  <img src="https://cdn.jsdelivr.net/gh/bin448482/job-agent@main/docs/assets/readme/architecture.webp" alt="job-agent 系统架构图" width="900" />
 </p>
 <p align="center"><sub>命令行入口连接工作流、BOSS 业务动作、ADB 设备原语和本地数据组件。</sub></p>
 
@@ -232,7 +232,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 正式流程（图名为 LangGraph 工作流）一步步做：先检查配置能不能用 → 打开 BOSS 并核对当前页面 → 点"未读"筛选 → 循环处理会话（打开、把聊天存进本地库、请模型判断意图、按授权执行顶部动作和回复）→ 出错时尝试一次有限恢复 → 恢复筛选并结束。
 
 <p align="center">
-  <img src="docs/assets/readme/unread-workflow.webp" alt="未读 HR 持久化工作流图" width="900" />
+  <img src="https://cdn.jsdelivr.net/gh/bin448482/job-agent@main/docs/assets/readme/unread-workflow.webp" alt="未读 HR 持久化工作流图" width="900" />
 </p>
 <p align="center"><sub>可恢复的审核 hold 与 unknown 保留证据并回到列表继续；不确定副作用不重放。</sub></p>
 
@@ -364,7 +364,7 @@ Job Supervisor 只读分析你已采集的岗位样本和本机已确认画像�
 报告包含需求分布、技能常一起出现的组合、时间变化，以及差距表和简历调整方向。统计和优先级由程序算（同样输入永远得到同样结果）；AI 模型只负责两件事：给每份岗位描述打标签、把你的经历对应到标签上。某个岗位打标签失败时，它不计入标签次数，但仍留在样本总数里并报告失败数，避免"只报喜不报忧"。报告只代表你采集到的这批样本，不代表整个市场。
 
 <p align="center">
-  <img src="docs/assets/readme/market-report.webp" alt="Job Supervisor 岗位市场报告页首屏（虚构样本演示）" width="900" />
+  <img src="https://cdn.jsdelivr.net/gh/bin448482/job-agent@main/docs/assets/readme/market-report.webp" alt="Job Supervisor 岗位市场报告页首屏（虚构样本演示）" width="900" />
 </p>
 <p align="center"><sub>市场报告页首屏（虚构样本演示）：封面显示样本规模、抽取成功/失败与出现最多的标签；默认 HTML 由程序模板确定性生成（`--html-style default`），不调用模型生成页面，同时输出 Markdown 报告。</sub></p>
 
