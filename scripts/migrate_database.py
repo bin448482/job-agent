@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from database.models import LOCAL_TZ, now_local
 from database.queries import SCHEMA_PATH, boss_conversation_key, open_db
+from scripts._db_defaults import default_db_path
 
 
 TIMESTAMP_COLUMNS: dict[str, tuple[str, ...]] = {
@@ -628,17 +629,6 @@ def apply_operation_counts(conn: sqlite3.Connection) -> int:
     return mismatched
 
 
-def _default_db_path() -> Path:
-    """读取 .env 的 DB_PATH；失败时回退到本地默认路径。"""
-
-    try:
-        from config import load_settings
-
-        return Path(load_settings().db_path)
-    except Exception:  # noqa: BLE001 - 仅用于 CLI 默认值
-        return Path("data/job_agent.sqlite3")
-
-
 def _backup(path: Path) -> Path:
     """通过 SQLite 一致性快照把整库备份到忽略的验收目录。"""
 
@@ -788,7 +778,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     """解析参数并输出单行 JSON；写入失败返回非零。"""
 
     parser = argparse.ArgumentParser(description="迁移 job-agent 业务库（默认只读预演）")
-    parser.add_argument("--db", default=str(_default_db_path()), help="业务库路径")
+    parser.add_argument("--db", default=str(default_db_path()), help="业务库路径")
     parser.add_argument("--apply", action="store_true", help="真正写入；写入前自动备份")
     args = parser.parse_args(argv)
     try:

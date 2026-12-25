@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from database.models import now_local
 from database.queries import SCHEMA_PATH, open_db, transaction
+from scripts._db_defaults import default_db_path
 
 
 REDUNDANT_TABLES: tuple[str, ...] = ("trace_records", "page_snapshots")
@@ -109,17 +110,6 @@ def apply(conn: sqlite3.Connection, *, vacuum: bool = False) -> dict[str, Any]:
     return removed
 
 
-def _default_db_path() -> Path:
-    """读取 .env 的 DB_PATH；失败时回退到本地默认路径。"""
-
-    try:
-        from config import load_settings
-
-        return Path(load_settings().db_path)
-    except Exception:  # noqa: BLE001 - 仅用于 CLI 默认值
-        return Path("data/job_agent.sqlite3")
-
-
 def _backup(path: Path) -> Path:
     """写入前备份整库，返回备份路径。"""
 
@@ -160,7 +150,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     """解析参数并输出单行 JSON；写入失败返回非零。"""
 
     parser = argparse.ArgumentParser(description="清理业务库冗余表与列（默认只读预演）")
-    parser.add_argument("--db", default=str(_default_db_path()), help="业务库路径")
+    parser.add_argument("--db", default=str(default_db_path()), help="业务库路径")
     parser.add_argument("--apply", action="store_true", help="真正删除；删除前自动备份")
     parser.add_argument("--vacuum", action="store_true", help="删除后执行 VACUUM 收缩文件")
     args = parser.parse_args(argv)
