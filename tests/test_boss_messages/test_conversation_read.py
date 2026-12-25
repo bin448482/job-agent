@@ -1,0 +1,238 @@
+"""验证会话读取、聊天滚动与消息解析的证据语义。"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from actions.boss import (
+    BossActions,
+    PageKind,
+    PageState,
+    messages,
+)
+from actions.device.interface import (
+    DeviceError,
+    ForegroundApp,
+)
+from actions.device.trace import TraceContext
+from tests.support.factories import (
+    ctx,
+    device_context,
+)
+
+from tests.test_boss_messages.helpers import (
+    _messages_xml,
+    _real_structure_list_xml,
+    _chat_xml,
+    _FakeDevice,
+    _actions,
+)
+
+
+class BossMessagesConversationReadTests(unittest.TestCase):
+    """覆盖聊天消息解析、read/scroll_conversation 视口证据与列表 before 复用。"""
+
+    def test_scroll_conversation_returns_overlap_evidence(self) -> None:
+        """聊天滚动只返回视口，并保留可解释的重复消息证据。"""
+
+        with device_context(_FakeDevice, [_chat_xml(older=True), _chat_xml()], name='b3-scroll') as (trace, device):
+            result = messages.scroll_conversation(
+                _actions(device), "down", deadline=1e12, operation_id="op-4"
+            )
+
+        self.assertEqual(result.read_scope, "current_viewport")
+        self.assertFalse(result.latest_tail_visible is True)
+        self.assertEqual(len(result.overlap_evidence), 1)
+        self.assertEqual(len(result.overlap_evidence[0]), 64)
+        swipe = next(call for call in device.calls if call[0] == "swipe")
+        self.assertGreater(swipe[2], swipe[4])
+
+    def test_read_conversation_reports_viewport_scope_without_full_history_claim(self) -> None:
+        """直接读取聊天页时保留当前视口范围和消息顺序。"""
+
+        with device_context(_FakeDevice, [_chat_xml()], name='b3-read') as (trace, device):
+            result = messages.read_conversation(
+                _actions(device), deadline=1e12, operation_id="op-8"
+            )
+
+        self.assertEqual(result.read_scope, "current_viewport")
+        self.assertEqual([message.order for message in result.messages], [0, 1])
+        self.assertIsNone(result.latest_tail_visible)
+
+    def test_message_body_does_not_infer_direction_or_media_type(self) -> None:
+        """正文里的方向、系统和图片字样不覆盖结构证据，嵌套文本不复制消息。"""
+
+        xml = (
+            '<hierarchy><node text="聊天"/><node class="android.widget.EditText"/>'
+            '<node text="发送"/><node resource-id="message_item">'
+            '<node resource-id="message_text" class="android.widget.TextView" '
+            'text="我方说 system 图片 latest bottom_visible 只是正文"/></node></hierarchy>'
+        )
+        with ctx('b3-body-labels') as trace:
+            view = BossActions(_FakeDevice(trace, [xml])).read_conversation(timeout_s=2.0)
+            records = Path(trace.log_path).read_text(encoding="utf-8")
+
+        self.assertEqual(len(view.messages), 1)
+        self.assertEqual(view.messages[0].direction, messages.MessageDirection.UNKNOWN)
+        self.assertEqual(view.messages[0].type, messages.MessageType.TEXT)
+        self.assertEqual(len(view.context_ref or ""), 64)
+        self.assertIsNone(view.latest_tail_visible)
+        self.assertNotIn("我方说 system 图片 latest bottom_visible 只是正文", records)
+
+    def test_card_container_with_text_body_is_card_not_human_text(self) -> None:
+        """卡片容器内的 tv_content_text 仍归类为 CARD，人工文本气泡保持 TEXT。"""
+
+        xml = (
+            '<hierarchy><node text="聊天"/><node class="android.widget.EditText"/>'
+            '<node text="发送"/>'
+            '<node resource-id="message_item" direction="outbound">'
+            '<node resource-id="ll_card_view">'
+            '<node resource-id="tv_content_text" text="合成的顶部动作请求卡片"/>'
+            '</node></node>'
+            '<node resource-id="message_item" direction="outbound">'
+            '<node resource-id="message_text" class="android.widget.TextView">'
+            '<node resource-id="tv_content_text" text="合成的人工文本气泡"/>'
+            '</node></node></hierarchy>'
+        )
+        with ctx('b3-card-text-body') as trace:
+            view = BossActions(_FakeDevice(trace, [xml])).read_conversation(timeout_s=2.0)
+
+        self.assertEqual(len(view.messages), 2)
+        self.assertEqual(view.messages[0].type, messages.MessageType.CARD)
+        self.assertEqual(view.messages[0].content, "合成的顶部动作请求卡片")
+        self.assertEqual(view.messages[1].type, messages.MessageType.TEXT)
+        self.assertEqual(view.messages[1].content, "合成的人工文本气泡")
+
+    def test_read_conversation_list_include_screenshot_flag(self) -> None:
+        """include_screenshot=False 不读截图、列表仍解析、未读视觉证据降级。"""
+
+        with tempfile.TemporaryDirectory() as log_dir:
+            skip_trace = TraceContext.create("b3-skip-screenshot", log_dir=log_dir)
+            skip_device = _FakeDevice(skip_trace, [_real_structure_list_xml()])
+            skipped = _actions(skip_device).read_conversation_list(
+                timeout_s=2.0,
+                include_screenshot=False,
+            )
+            default_trace = TraceContext.create("b3-default-screenshot", log_dir=log_dir)
+            default_device = _FakeDevice(default_trace, [_real_structure_list_xml()])
+            paired = _actions(default_device).read_conversation_list(
+                timeout_s=2.0,
+            )
+
+        self.assertNotIn("screenshot", [call[0] for call in skip_device.calls])
+        self.assertIsNone(skipped.screenshot)
+        self.assertEqual(len(skipped.items), 1)
+        self.assertEqual(skipped.items[0].ref.contact, "合成联系人")
+        self.assertIsNone(skipped.items[0].unread)
+        self.assertEqual(skipped.items[0].unread_evidence, "screenshot_skipped")
+        self.assertIn("screenshot", [call[0] for call in default_device.calls])
+        self.assertIsNotNone(paired.screenshot)
+        self.assertEqual(paired.items[0].unread_evidence, "badge_subcontrol_unavailable")
+
+    def test_read_conversation_list_before_reuses_xml_with_fresh_screenshot(self) -> None:
+        """传入新鲜列表 XML 时复用该 XML，仍重新截图并核对前台一次。"""
+
+        xml = _real_structure_list_xml()
+        page = PageState(PageKind.MESSAGES, "com.hpbr.bosszhipin", ".MainActivity")
+        with tempfile.TemporaryDirectory() as log_dir:
+            for include in (True, False):
+                with self.subTest(include_screenshot=include):
+                    device = _FakeDevice(
+                        TraceContext.create(f"b3-list-before-{include}", log_dir=log_dir),
+                        [xml],
+                    )
+                    result = _actions(device).read_conversation_list(
+                        timeout_s=2.0, include_screenshot=include,
+                        before=(page, xml),
+                    )
+                    calls = [call[0] for call in device.calls]
+                    self.assertEqual(device.dump_count, 0)
+                    self.assertEqual(calls.count("foreground"), 1)
+                    self.assertEqual(calls.count("screenshot"), 1 if include else 0)
+                    self.assertEqual(result.items[0].ref.contact, "合成联系人")
+                    self.assertEqual(result.screenshot is not None, include)
+                    if include:
+                        self.assertNotEqual(
+                            result.items[0].unread_evidence, "screenshot_skipped")
+                    else:
+                        self.assertEqual(
+                            result.items[0].unread_evidence, "screenshot_skipped")
+
+    def test_read_conversation_list_before_falls_back_on_guard_failure(self) -> None:
+        """复用守卫任一不满足（含前台、页面、XML、截图或配对）都回退完整读取。"""
+
+        good_xml = _messages_xml()
+        page = PageState(PageKind.MESSAGES, "com.hpbr.bosszhipin", ".MainActivity")
+        cases = (
+            ("missing", None),
+            ("not_tuple", "x"),
+            ("page_kind", (PageState(PageKind.CHAT), good_xml)),
+            ("package", (PageState(PageKind.MESSAGES, "other", ".MainActivity"), good_xml)),
+            ("empty_xml", (page, " ")),
+            ("corrupt_xml", (page, "<hierarchy>")),
+            ("activity", (replace(page, activity=".OldActivity"), good_xml)),
+            ("xml_page", (page, _chat_xml())),
+        )
+        with tempfile.TemporaryDirectory() as log_dir:
+            for name, before in cases:
+                with self.subTest(case=name):
+                    device = _FakeDevice(
+                        TraceContext.create(f"b3-list-before-{name}", log_dir=log_dir),
+                        [good_xml],
+                    )
+                    result = _actions(device).read_conversation_list(
+                        timeout_s=2.0, before=before,
+                    )
+                    self.assertEqual(device.dump_count, 1)
+                    self.assertEqual(result.items[0].ref.contact, "张三")
+            device = _FakeDevice(
+                TraceContext.create("b3-list-before-foreground", log_dir=log_dir),
+                [good_xml],
+            )
+            actions = _actions(device)
+            with patch.object(device, "get_foreground_app", side_effect=[
+                ForegroundApp("synthetic.other", ".MainActivity"),
+                ForegroundApp(actions.boss_package, ".MainActivity"),
+            ]):
+                result = actions.read_conversation_list(
+                    timeout_s=2.0, before=(page, good_xml),
+                )
+            self.assertEqual(device.dump_count, 1)
+            self.assertEqual(result.items[0].ref.contact, "张三")
+            for name, configure in (
+                ("screenshot_error",
+                 lambda d: setattr(d, "screenshot_error", DeviceError(
+                     operation="screenshot", reason="synthetic"))),
+                ("screenshot_unpaired",
+                 lambda d: setattr(d, "screenshot_bytes", b"not-a-png")),
+            ):
+                with self.subTest(case=name):
+                    structure_xml = _real_structure_list_xml()
+                    device = _FakeDevice(
+                        TraceContext.create(f"b3-list-before-{name}", log_dir=log_dir),
+                        [structure_xml],
+                    )
+                    configure(device)
+                    result = _actions(device).read_conversation_list(
+                        timeout_s=2.0, before=(page, structure_xml),
+                    )
+                    calls = [call[0] for call in device.calls]
+                    self.assertEqual(device.dump_count, 1)
+                    self.assertEqual(calls.count("screenshot"), 2)
+                    self.assertEqual(result.items[0].ref.contact, "合成联系人")
+                    self.assertIsNone(result.screenshot)
+                    if name == "screenshot_error":
+                        self.assertEqual(
+                            result.items[0].unread_evidence, "screenshot_read_failed")
+                    else:
+                        self.assertEqual(
+                            result.items[0].unread_evidence, "screenshot_invalid")
+
+
+if __name__ == "__main__":
+    unittest.main()
