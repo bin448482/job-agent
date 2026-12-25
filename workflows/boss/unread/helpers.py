@@ -211,9 +211,10 @@ def _summary_from_payload(payload: dict[str, Any]) -> ConversationSummary:
         ref = ConversationRef.from_payload(data)
     except TypeError as error:
         raise records.RecordError("candidate_identity_unavailable") from error
+    unread_value = payload.get("unread")
     return ConversationSummary(
         ref=ref,
-        unread=payload.get("unread", True) is True,
+        unread=unread_value if isinstance(unread_value, bool) else None,
         kind=ConversationKind.HR,
         unread_count=payload.get("unread_count"),
         unread_evidence=str(payload.get("unread_evidence") or "row_unread_marker"),

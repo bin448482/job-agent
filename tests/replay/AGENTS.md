@@ -1,5 +1,7 @@
 # tests/replay/ 目录指南
 
+2026-12-25 未读筛选合成列表更新（离线合成）：`test_unread_graph_replay.py` 的 `_list_xml` 在 `active=True` 时仅保留未读行（仍将首行放在可点击中宫区域），匹配真实未读筛选不再展示已读会话的语义；同步更新既有批量筛选/恢复断言。仅合成 XML/临时库，未实机。
+
 2026-12-24 严格 dialog 候选自包含合成回放：`sequence_fixtures.py` 新增 `synthetic_dialog_xml` 与 `synthetic_dialog_catalog`，在临时目录生成纯合成严格 `page_type=dialog` 帧、最小 PNG 与可校验 catalog，并复用 `_synthetic_png`；`test_candidates_replay.py` 将 `test_dialog_candidates_when_reviewed_frames_exist` 迁入不依赖本机语料的 `DialogCandidateReplayTests`（模块共 6 方法），新增 `test_dialog_candidate_boundaries`（缺失 dialog/缺失 bounds、弹窗范围排除背景、重复身份边界歧义），断言 `candidate_id` 非空、四元整数 bounds 与 `ambiguous` 布尔不变量。无本机语料时 `CandidateReplayTests` 的 4 个 corpus 用例仍按设计 skip `corpus_unavailable`，dialog 合成用例不 skip；本地可用时仍附加严格 dialog 帧断言。未读取真实语料、未操作设备或模型。
 
 2026-12-14 顶部动作已全部完成短路回放：`test_unread_graph_replay.py` 新增 1 方法，预置同一会话五种顶部动作均为 `performed` 的跨 operation 记录（seed operation 已关闭），用虚拟序列验证串行联合审核零帧、零模型、不点顶部入口，直接进入回复发送；断言回复输入/发送序列、无新 conversation 级 graph_action、`resume/wechat/phone` 本轮计数为 0。回放门禁 executed=73、skipped=1、failed=0 通过；仅合成帧与临时库，不读取真实语料，不构成实机验收。

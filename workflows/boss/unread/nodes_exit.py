@@ -656,7 +656,7 @@ class _UnreadExitNodes(_UnreadNodeBase):
         }
 
     def restore_filter(self, state: UnreadGraphState) -> dict[str, Any]:
-        """优先复用拒绝跳过列表恢复筛选，清理两类句柄；失败仍暂停。"""
+        """优先复用拒绝跳过列表恢复筛选，清理两类句柄；仍见未处理未读则覆盖未证明。"""
 
         original = state.get("original_filter_active")
         touched = bool(state.get("filter_touched"))
@@ -705,6 +705,24 @@ class _UnreadExitNodes(_UnreadNodeBase):
                 )
                 if review.observation is None or review.observation.observed_page != "filter_restored":
                     return {"stage": "restore_filter", **cleared, **_pause(state, "filter_restore_visual_unconfirmed", "messages")}
+            max_conversations = getattr(self.r, "max_conversations", None)
+            limit_reached = (
+                max_conversations is not None
+                and int(state.get("conversation_attempts") or 0) >= int(max_conversations)
+            )
+            leftover_unread = False
+            if isinstance(listing, ListPage) and not limit_reached:
+                handled = set(state.get("handled") or [])
+                leftover_unread = any(
+                    row.kind == ConversationKind.HR and row.unread is True
+                    and _identity_key(row.ref) not in handled
+                    and not self._already_answered(row.ref)
+                    for row in listing.items
+                )
+            if leftover_unread:
+                # 恢复“全部”后仍出现未处理的明确未读行：本轮未读扫描不完整，
+                # 不报 completed，交由既有 partial 重试/停机合同保守处理。
+                self._mark_partial("list_coverage_unproven")
             self.r.counts["filter_restored"] += 1
             self._update_checkpoint(
                 "filter_restored",
@@ -713,8 +731,11 @@ class _UnreadExitNodes(_UnreadNodeBase):
                 filter_touched=False,
                 last_confirmed_action="restore_conversation_filter",
             )
-            return {"stage": "filter_restored", "filter_touched": False, "current_filter_active": False,
-                    **cleared}
+            return (
+                {"stage": "filter_restored", "filter_touched": False,
+                 "current_filter_active": False, **cleared}
+                | ({"coverage_unproven": True} if leftover_unread else {})
+            )
         if original is True:
             self.r.recovery["filter_restore"] = {"status": "preserved", "reason": None}
         return {"stage": "filter_restored", **cleared}
