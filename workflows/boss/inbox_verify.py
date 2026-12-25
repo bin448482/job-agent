@@ -732,31 +732,73 @@ def _history_signature(messages: Iterable[Message]) -> tuple[tuple, ...]:
     return tuple(_stable_message_key(message) for message in messages)
 
 
-def _history_view_problem(view: ConversationView) -> str | None:
-    """判定历史扫描视口是否因裁切/身份冲突而无法证明顺序。"""
+def _history_complete_messages(
+    view: ConversationView,
+) -> tuple[list[Message] | None, str | None]:
+    """把历史扫描视口规整为完整消息序列；仅排除显式边界裁切条目。
 
-    if not view.messages or view.missing_or_truncated:
-        return "history_view_incomplete"
-    message_ids = [message.message_id for message in view.messages if message.message_id]
+    视口首/尾的 ``boundary_clipped`` 节点属于滚动边界产生的局部可见条目，
+    不进入完整序列、留给相邻重叠视口补全；正文为空的 TEXT、未知方向、
+    未解析类型、视口内部裁切标记、平台 ID 重复或真正未知的消息均拒绝。
+    """
+
+    raw = list(view.messages)
+    if not raw:
+        return None, "history_view_incomplete"
+    if any(marker != "message_type_unresolved" for marker in view.missing_or_truncated):
+        return None, "history_view_incomplete"
+    message_ids = [message.message_id for message in raw if message.message_id]
     if len(message_ids) != len(set(message_ids)):
-        return "history_identity_ambiguous"
-    for message in view.messages:
-        if message.direction == MessageDirection.UNKNOWN and (
-            message.type == MessageType.UNKNOWN or not (message.content or "").strip()
-        ):
-            return "history_view_incomplete"
+        return None, "history_identity_ambiguous"
+    last_index = len(raw) - 1
+    for index, message in enumerate(raw):
+        if message.boundary_clipped and index not in {0, last_index}:
+            return None, "history_view_incomplete"
+    clipped_unknown = any(
+        message.boundary_clipped and message.type == MessageType.UNKNOWN
+        for message in raw
+    )
+    complete = [message for message in raw if not message.boundary_clipped]
+    if not complete:
+        return None, "history_view_incomplete"
+    unresolved_type = False
+    for message in complete:
+        content = (message.content or "").strip()
+        if message.direction == MessageDirection.UNKNOWN:
+            return None, "history_view_incomplete"
+        if message.type == MessageType.UNKNOWN:
+            if (
+                message.direction in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
+                or not content
+            ):
+                return None, "history_view_incomplete"
+            unresolved_type = True
+        if message.type == MessageType.TEXT and not content:
+            return None, "history_view_incomplete"
+    if "message_type_unresolved" in view.missing_or_truncated and (
+        not clipped_unknown or unresolved_type
+    ):
+        return None, "history_view_incomplete"
+    return complete, None
+
+
+def _history_overlap_conflict(
+    older: list[Message], merged: list[Message], overlap: int,
+) -> bool:
+    """确认重叠区间内同键消息的业务字段完全一致，不把截断或冲突内容对齐。"""
+
+    if overlap <= 0:
+        return False
+    for old_message, new_message in zip(older[-overlap:], merged[:overlap]):
         if (
-            message.direction in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
-            and message.type == MessageType.UNKNOWN
+            old_message.message_id != new_message.message_id
+            or old_message.direction != new_message.direction
+            or old_message.type != new_message.type
+            or old_message.content != new_message.content
         ):
-            return "history_view_incomplete"
-        if (
-            message.type == MessageType.TEXT
-            and message.direction in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
-            and not (message.content or "").strip()
-        ):
-            return "history_view_incomplete"
-    return None
+            return True
+    return False
+
 
 
 def _history_overlap_length(older: list[Message], merged: list[Message]) -> int:
@@ -859,18 +901,26 @@ def _verify_chat_history(
 ) -> InboxVerifyResult:
     """从已验证最新尾部向上有界读取历史，按序拼接目标入站之后的完整出站证据。"""
 
-    problem = _history_view_problem(view)
+    tail_messages, problem = _history_complete_messages(view)
     tail_evidence = view.context_ref
+    if problem is None and view.messages[-1].boundary_clipped:
+        # 尾部视口最后一条被边界裁切时无法证明没有更新的消息，不能作为已证尾部。
+        problem = "history_view_incomplete"
     if problem is not None:
         return _history_failure(
             request, problem, scope=view.read_scope, evidence=tail_evidence,
             draft_sha256=draft_sha256, restore=restore, latest=latest,
         )
-    merged = list(view.messages)
+    assert tail_messages is not None
+    merged = list(tail_messages)
     current = view
     current_signature = _history_signature(merged)
     seen_signatures = {current_signature}
     evidence = view.context_ref
+    latest = _target_message_key(
+        merged, ref=ref, conversation_key=request.conversation_key,
+        history_start=view.history_start_visible,
+    ) or latest
     target_indexes, target_error = _history_target_candidates(
         merged, request=request, ref=ref, target_content=target_inbound_content,
     )
@@ -909,14 +959,14 @@ def _verify_chat_history(
                     exhausted=reason == "budget_exhausted", latest=latest,
                 )
             scan_steps += 1
-            problem = _history_view_problem(older_view)
+            older_messages, problem = _history_complete_messages(older_view)
             if problem is not None:
                 return _history_failure(
                     request, problem, scope=older_view.read_scope,
                     evidence=older_view.context_ref or evidence,
                     draft_sha256=draft_sha256, restore=restore, latest=latest,
                 )
-            older_messages = list(older_view.messages)
+            assert older_messages is not None
             older_signature = _history_signature(older_messages)
             if older_signature == current_signature:
                 reason = (
@@ -939,6 +989,12 @@ def _verify_chat_history(
             if overlap == 0:
                 return _history_failure(
                     request, "history_viewport_gap", scope=older_view.read_scope,
+                    evidence=older_view.context_ref or evidence,
+                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+                )
+            if _history_overlap_conflict(older_messages, merged, overlap):
+                return _history_failure(
+                    request, "history_identity_ambiguous", scope=older_view.read_scope,
                     evidence=older_view.context_ref or evidence,
                     draft_sha256=draft_sha256, restore=restore, latest=latest,
                 )

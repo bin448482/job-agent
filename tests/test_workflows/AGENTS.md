@@ -2,7 +2,7 @@
 
 本目录通过 Python 标准库 unittest 验证 workflows 模块的入口、身份、筛选、决定校验、授权、审计、恢复与持久化边界；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`，无需另跑专项。全部使用临时/内存 SQLite、合成帧与替身，不操作真实设备、模型、正式库或真实画像。
 
-## 文件索引（共 320 个测试方法）
+## 文件索引（共 321 个测试方法）
 
 - `__init__.py`：开启根发现对本包的递归发现。
 - `workflow_test_helpers.py`：拆分后多个测试文件共享的常量、合成夹具与回复节点执行器（非测试模块）。
@@ -15,7 +15,7 @@
 - `test_unread_filter.py`（6）：未读筛选下红点/角标 unknown HR 行候选、已读/裁切/旧列表标记报 `partial/list_coverage_unproven`、首屏外滚动覆盖与恢复“全部”后残留未读行覆盖未证明/幂等。
 - `test_unread_recovery.py`（27）：异常恢复计划、拒绝删除（身份/筛选/审计/unknown 不重放）、断点放弃、设备恢复白名单与暂停终态审计。
 - `test_visual_review.py`（47）：视觉审核 fallback/always 模式、并行扇出/汇合、顶部联合审核与配置校验、启动瞬态 unknown 由动作层重读后未读入口成功进入消息页不暂停。
-- `test_inbox_reply_flow.py`（41）：`run_inbox_reply` 会话级回复发送边界——输入/freshness、确认未发出收敛与残留草稿哈希、确认已发送收敛（从最新尾部向上多屏历史扫描与重叠去重/唯一哈希匹配出站/原子写库/待办收尾/重复幂等/扫描上限，以及目标缺失重复或身份歧义/滚动无进展/视口断档/裁切不完整/预算耗尽/尾部未证/回复后新入站/零匹配/多匹配/哈希不符/额外未记录出站/身份异常/非 unknown 或决定不属该 item 拒绝零写库）、`--confirmed-replace-draft` 显式替换、外部人工出站保护、激活筛选清除/条件恢复、unknown 不重放。
+- `test_inbox_reply_flow.py`（42）：`run_inbox_reply` 会话级回复发送边界——输入/freshness、确认未发出收敛与残留草稿哈希、确认已发送收敛（从最新尾部向上多屏历史扫描与重叠去重/唯一哈希匹配出站/原子写库/待办收尾/重复幂等/扫描上限，视口边界裁切局部条目由相邻完整重叠视口补全且内部裁切/空未知正文/重复 ID/重叠同键冲突/尾条裁切仍拒绝，以及目标缺失重复或身份歧义/滚动无进展/视口断档/裁切不完整/预算耗尽/尾部未证/回复后新入站/零匹配/多匹配/哈希不符/额外未记录出站/身份异常/非 unknown 或决定不属该 item 拒绝零写库）、`--confirmed-replace-draft` 显式替换、外部人工出站保护、激活筛选清除/条件恢复、unknown 不重放。
 - `test_inbox_verify_and_records.py`（37）：`InboxVerifyTailProofTests`、`InboxVerifyFilterRestoreTests`、`InboxReplyRecordTests`、`KnownAutoDraftTests`、`UnknownSendReconcileRecordTests`、`UnknownActionReconcileAndOperationFinalizeTests`、`UnreadReviewRecordTests`——尾部证明、筛选恢复、回复记录/收敛幂等、未知动作与 operation 终态、持久审核项与本地 ISO 时间戳。
 - `test_capture_history.py`（12）：有限历史向上补读、滚动预算/次数/回顶确认与已存帧复用。
 - `test_contract_filter.py`（7）：未读/已读筛选现状合同——筛选解析、内容矛盾、路由、动作与应用/恢复边界。
@@ -35,4 +35,4 @@
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1157 收集、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1160 收集、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
