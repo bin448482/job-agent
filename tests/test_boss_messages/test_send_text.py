@@ -16,6 +16,7 @@ from actions.boss import (
     messages,
 )
 from actions.device.interface import DeviceError
+from tests.support.clock import ClockTestCase
 from tests.support.factories import device_context
 
 from tests.test_boss_messages.helpers import (
@@ -24,7 +25,7 @@ from tests.test_boss_messages.helpers import (
 )
 
 
-class BossMessagesSendTextTests(unittest.TestCase):
+class BossMessagesSendTextTests(ClockTestCase):
     """覆盖 send_text 的输入核验、草稿保护、发送前预留、单次发送与 unknown 边界。"""
 
     def test_send_text_verifies_exact_draft_and_new_outbound_delta_once(self) -> None:

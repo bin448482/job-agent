@@ -13,6 +13,7 @@ from actions.boss import BossActions, JobsSource
 from actions.boss.jobs import JobRef, open_job, read_job_detail, read_job_list, scroll_jobs
 from actions.boss.types import BossActionError
 from actions.device.trace import TraceContext
+from tests.support.clock import ClockTestCase
 from tests.support.fakes import SnapshotDevice
 from tests.support.factories import snapshot
 from tests.support.xml import detail_page, list_page, node
@@ -166,7 +167,7 @@ class _FakeDevice(SnapshotDevice):
         self.parents.append(parent_operation_id)
 
 
-class BossJobsTests(unittest.TestCase):
+class BossJobsTests(ClockTestCase):
     """验证 B1 的公开动作仅报告可见事实和已观察的副作用。"""
 
     def _actions(self, log_dir: str, pages: list[str], activities: list[str] | None = None) -> tuple[BossActions, _FakeDevice]:

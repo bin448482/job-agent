@@ -13,6 +13,7 @@ from actions.boss import (
     shortcuts,
 )
 from actions.device.trace import TraceContext
+from tests.support.clock import ClockTestCase
 from tests.support.factories import device_context
 
 from tests.test_boss_messages.helpers import (
@@ -23,7 +24,7 @@ from tests.test_boss_messages.helpers import (
 )
 
 
-class BossMessagesConversationStartTests(unittest.TestCase):
+class BossMessagesConversationStartTests(ClockTestCase):
     """覆盖顶部入口标签分类及 start_conversation 的身份、确认框与联系人语义。"""
 
     def test_top_entry_xml_states_require_unique_known_labels(self) -> None:

@@ -9,6 +9,7 @@ import zlib
 from functools import lru_cache
 
 from actions.device.trace import TraceContext
+from tests.support.clock import FakeClock
 from tests.support.fakes import SnapshotDevice
 from tests.support.xml import (
     chat_page,
@@ -18,6 +19,7 @@ from tests.support.xml import (
 
 
 _REPLAY_MESSAGE_FRAME_ID = "3eaf8c63d3422913"
+_FakeClock = FakeClock
 
 
 def _png_chunk(kind: bytes, data: bytes) -> bytes:
@@ -29,14 +31,14 @@ def _png_chunk(kind: bytes, data: bytes) -> bytes:
 
 @lru_cache(maxsize=1)
 def _blank_screen_png() -> bytes:
-    """创建不含角标的合成全白设备截图。"""
+    """创建不含角标的合成全白设备截图；压缩级别 3 保持像素不变且解压更快。"""
 
     width, height = 1080, 2400
     row = b"\x00" + b"\xff\xff\xff" * width
     pixels = row * height
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(
-        b"IDAT", zlib.compress(pixels)
+        b"IDAT", zlib.compress(pixels, 3)
     ) + _png_chunk(b"IEND", b"")
 
 
@@ -439,27 +441,6 @@ class _FakeDevice(SnapshotDevice):
 
         self.calls.append(("input_text", text, method, keyboard_package, parent_operation_id))
         self.input_replace_flags.append(replace_existing)
-
-
-class _FakeClock:
-    """推进合成时钟并记录面板轮询的睡眠时长，避免测试真实等待。"""
-
-    def __init__(self) -> None:
-        """从固定起点开始计时的合成单调时钟。"""
-
-        self.now = 1000.0
-        self.sleeps: list[float] = []
-
-    def monotonic(self) -> float:
-        """返回当前合成单调时间。"""
-
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        """记录睡眠并把合成时间向前推进相同秒数。"""
-
-        self.sleeps.append(seconds)
-        self.now += seconds
 
 
 def _actions(device: _FakeDevice):
