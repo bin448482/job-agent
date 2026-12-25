@@ -21,6 +21,7 @@ from .types import (
     BossActionError, ChatShortcutResult, ConversationLocation, DeleteConversationResult,
     DialogAcknowledgmentResult, JobsSource, ListPage, MessageLocation,
     NavigationTarget, PageState, RecoveryEvidence,
+    validate_swipe_count, validate_swipe_fraction,
 )
 
 
@@ -464,14 +465,8 @@ class BossActions:
         25%–75% 手势跨度。
         """
 
-        if type(swipe_count) is not int or not 1 <= swipe_count <= 4:
-            raise ValueError("swipe_count must be an integer between 1 and 4")
-        if swipe_fraction is not None and (
-            isinstance(swipe_fraction, bool)
-            or not isinstance(swipe_fraction, (int, float))
-            or not 0.1 <= swipe_fraction <= 0.5
-        ):
-            raise ValueError("swipe_fraction must be between 0.1 and 0.5")
+        validate_swipe_count(swipe_count)
+        validate_swipe_fraction(swipe_fraction)
         parameters: dict[str, Any] = {"direction": direction, "swipe_count": swipe_count}
         if swipe_fraction is not None:
             parameters["swipe_fraction"] = swipe_fraction

@@ -216,3 +216,28 @@ class BossActionError(Exception):
         self.trace_available = bool(trace_available)
         self.trace_error = trace_error
         super().__init__(f"BOSS action failed: {reason}")
+
+
+def validate_swipe_direction(direction: str) -> None:
+    """校验列表滚动方向只允许 up 或 down。"""
+
+    if direction not in {"up", "down"}:
+        raise ValueError("direction must be up or down")
+
+
+def validate_swipe_count(swipe_count: int) -> None:
+    """校验有界批量滚动手势次数为 1 到 4 的整数。"""
+
+    if type(swipe_count) is not int or not 1 <= swipe_count <= 4:
+        raise ValueError("swipe_count must be an integer between 1 and 4")
+
+
+def validate_swipe_fraction(swipe_fraction: float | None) -> None:
+    """校验可选手势跨度比例为 0.1 到 0.5 的非布尔数值。"""
+
+    if swipe_fraction is not None and (
+        isinstance(swipe_fraction, bool)
+        or not isinstance(swipe_fraction, (int, float))
+        or not 0.1 <= swipe_fraction <= 0.5
+    ):
+        raise ValueError("swipe_fraction must be between 0.1 and 0.5")

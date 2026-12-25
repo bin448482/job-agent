@@ -7,7 +7,10 @@ from typing import TYPE_CHECKING
 
 from actions.device.interface import DeviceError
 
-from ..types import BossActionError, ListPage, PageKind, PageState
+from ..types import (
+    BossActionError, ListPage, PageKind, PageState,
+    validate_swipe_count, validate_swipe_direction, validate_swipe_fraction,
+)
 from .identity import _conversation_overlap
 from .list_parser import _list_page
 from .models import ConversationSummary
@@ -64,16 +67,9 @@ def scroll_conversations(
     filter_active 仍与当前屏幕一致。未传时行为与现行完全一致（先重新读取）。
     """
 
-    if direction not in {"up", "down"}:
-        raise ValueError("direction must be up or down")
-    if type(swipe_count) is not int or not 1 <= swipe_count <= 4:
-        raise ValueError("swipe_count must be an integer between 1 and 4")
-    if swipe_fraction is not None and (
-        isinstance(swipe_fraction, bool)
-        or not isinstance(swipe_fraction, (int, float))
-        or not 0.1 <= swipe_fraction <= 0.5
-    ):
-        raise ValueError("swipe_fraction must be between 0.1 and 0.5")
+    validate_swipe_direction(direction)
+    validate_swipe_count(swipe_count)
+    validate_swipe_fraction(swipe_fraction)
     if before is None:
         before = _read_list_snapshot(
             actions, deadline, operation_id,
