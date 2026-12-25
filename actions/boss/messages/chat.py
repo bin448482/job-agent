@@ -14,7 +14,10 @@ from actions.device.interface import DeviceError
 from .._xml import (
     _all_labels, _field_by_marker, _parse_bounds, _resource_suffix, _tree,
 )
-from ..types import BossActionError, ListPage, PageKind, PageState
+from ..types import (
+    BossActionError, ListPage, PageKind, PageState,
+    validate_swipe_direction, validate_swipe_duration_ms, validate_swipe_fraction,
+)
 from .identity import matches_conversation_ref
 from .list_parser import _first_time
 from .models import (
@@ -637,11 +640,20 @@ def scroll_conversation(
     deadline: float,
     operation_id: str,
     expected_ref: ConversationRef | None = None,
+    swipe_fraction: float | None = None,
+    swipe_duration_ms: int | None = None,
 ) -> ConversationView:
-    """按内容方向滚动聊天视口一次；down 浏览后续内容并保留重叠核对依据。"""
+    """按内容方向滚动聊天视口一次；down 浏览后续内容并保留重叠核对依据。
 
-    if direction not in {"up", "down"}:
-        raise ValueError("direction must be up or down")
+    ``swipe_fraction``（0.1–0.5）与 ``swipe_duration_ms``（100–2000 毫秒整数）
+    为可选手势跨度与时长，供历史扫描使用更小、更慢的拖动保留相邻视口重叠；
+    未指定时保持既有 25%–75% 跨度与 300 毫秒默认。非法值在手势与读取前
+    ValueError 拒绝。
+    """
+
+    validate_swipe_direction(direction)
+    validate_swipe_fraction(swipe_fraction)
+    validate_swipe_duration_ms(swipe_duration_ms)
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.CHAT:
         raise _error(actions, "unsupported_page", operation_id, page)
@@ -650,7 +662,10 @@ def scroll_conversation(
     if expected_ref is not None:
         _verify_chat_identity(actions, xml, expected_ref, page, operation_id, require_all=True)
     before = _view_from_xml(page, xml, expected_ref)
-    _swipe(actions, page, direction=direction, deadline=deadline, operation_id=operation_id)
+    _swipe(
+        actions, page, direction=direction, deadline=deadline, operation_id=operation_id,
+        swipe_fraction=swipe_fraction, swipe_duration_ms=swipe_duration_ms,
+    )
     try:
         new_page, new_xml = _read_page(actions, deadline, operation_id)
     except BossActionError as error:

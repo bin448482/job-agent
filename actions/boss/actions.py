@@ -21,7 +21,7 @@ from .types import (
     BossActionError, ChatShortcutResult, ConversationLocation, DeleteConversationResult,
     DialogAcknowledgmentResult, JobsSource, ListPage, MessageLocation,
     NavigationTarget, PageState, RecoveryEvidence,
-    validate_swipe_count, validate_swipe_fraction,
+    validate_swipe_count, validate_swipe_duration_ms, validate_swipe_fraction,
 )
 
 
@@ -539,16 +539,38 @@ class BossActions:
             ),
         )
 
-    def scroll_conversation(self, direction: str, *, timeout_s: float, expected_ref: ConversationRef | None = None) -> ConversationView:
-        """按内容方向滚动当前聊天视口一次并返回消息重叠证据。"""
+    def scroll_conversation(
+        self,
+        direction: str,
+        *,
+        timeout_s: float,
+        expected_ref: ConversationRef | None = None,
+        swipe_fraction: float | None = None,
+        swipe_duration_ms: int | None = None,
+    ) -> ConversationView:
+        """按内容方向滚动当前聊天视口一次并返回消息重叠证据。
 
+        ``swipe_fraction``（0.1–0.5）与 ``swipe_duration_ms``（100–2000 毫秒整数）
+        可选；历史扫描用更小跨度与更慢拖动保留相邻视口重叠，未传保持既有
+        25%–75% 跨度与默认手势时长。
+        """
+
+        validate_swipe_fraction(swipe_fraction)
+        validate_swipe_duration_ms(swipe_duration_ms)
+        parameters: dict[str, Any] = {"direction": direction}
+        if swipe_fraction is not None:
+            parameters["swipe_fraction"] = swipe_fraction
+        if swipe_duration_ms is not None:
+            parameters["swipe_duration_ms"] = swipe_duration_ms
         return self._run_action(
             "scroll_conversation",
             timeout_s,
             lambda deadline, operation_id: messages.scroll_conversation(
-                self, direction, deadline=deadline, operation_id=operation_id, expected_ref=expected_ref
+                self, direction, deadline=deadline, operation_id=operation_id,
+                expected_ref=expected_ref, swipe_fraction=swipe_fraction,
+                swipe_duration_ms=swipe_duration_ms,
             ),
-            parameters={"direction": direction},
+            parameters=parameters,
         )
 
     def locate_message(

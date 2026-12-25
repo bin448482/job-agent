@@ -406,11 +406,13 @@ class _FakeDevice(SnapshotDevice):
         self.advance_on_swipe = True
         self.restore_error = None
         self.input_replace_flags: list[bool] = []
+        self.swipe_durations: list[int] = []
 
     def _record(self, name, *args, timeout_s, parent_operation_id):
         """保持 B3 无屏幕尺寸记录、滚动参数不含时长的既有合同。"""
         if name != "screen_size":
             if name == "swipe":
+                self.swipe_durations.append(args[4])
                 args = args[:4]
             super()._record(name, *args, timeout_s=timeout_s, parent_operation_id=parent_operation_id)
 

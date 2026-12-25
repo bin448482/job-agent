@@ -27,7 +27,9 @@ from workflows.boss.inbox_reply import (
     run_inbox_reconcile_reply, run_inbox_reply,
 )
 from workflows.boss.inbox_verify import (
-    InboxVerifyInput, InboxVerifyResult, KnownOutboundMessage, run_inbox_verify,
+    InboxVerifyInput, InboxVerifyResult, KnownOutboundMessage,
+    _HISTORY_SCAN_SWIPE_DURATION_MS, _HISTORY_SCAN_SWIPE_FRACTION,
+    run_inbox_verify,
 )
 from workflows.boss.unread_capture import _message_key, outbound_message_key_for_view
 from workflows.context import RunContext
@@ -2266,6 +2268,17 @@ class InboxReplyFlowTests(unittest.TestCase):
         actions.scroll_conversation.side_effect = list(scroll_views)
         return actions
 
+    def _assert_history_scroll(self, call) -> None:
+        """断言已发送历史扫描向上滚动使用小跨度与慢时长，避免惯性跳屏。"""
+
+        self.assertEqual(call.args[0], "up")
+        self.assertEqual(call.kwargs.get("swipe_fraction"), _HISTORY_SCAN_SWIPE_FRACTION)
+        self.assertEqual(
+            call.kwargs.get("swipe_duration_ms"), _HISTORY_SCAN_SWIPE_DURATION_MS,
+        )
+        self.assertTrue(0.1 <= _HISTORY_SCAN_SWIPE_FRACTION <= 0.2)
+        self.assertTrue(800 <= _HISTORY_SCAN_SWIPE_DURATION_MS <= 1000)
+
     def _run_confirmed_sent(
         self, connection, decision_id: int, actions: MagicMock, *,
         operation_id: str, timeout_s: float = 10,
@@ -2346,7 +2359,7 @@ class InboxReplyFlowTests(unittest.TestCase):
             self.assertEqual(actions.read_conversation.call_count, 1)
             self.assertEqual(actions.scroll_conversation.call_count, 3)
             for call in actions.scroll_conversation.call_args_list:
-                self.assertEqual(call.args[0], "up")
+                self._assert_history_scroll(call)
             self.assertEqual(
                 connection.execute(
                     "SELECT action_result FROM workflow_decisions WHERE id = ?",
@@ -2480,7 +2493,7 @@ class InboxReplyFlowTests(unittest.TestCase):
             self.assertEqual(actions.read_conversation.call_count, 1)
             self.assertEqual(actions.scroll_conversation.call_count, 2)
             for call in actions.scroll_conversation.call_args_list:
-                self.assertEqual(call.args[0], "up")
+                self._assert_history_scroll(call)
             self.assertEqual(
                 connection.execute(
                     "SELECT action_result FROM workflow_decisions WHERE id = ?",
@@ -2619,7 +2632,7 @@ class InboxReplyFlowTests(unittest.TestCase):
             self.assertEqual(actions.read_conversation.call_count, 1)
             self.assertEqual(actions.scroll_conversation.call_count, 2)
             for call in actions.scroll_conversation.call_args_list:
-                self.assertEqual(call.args[0], "up")
+                self._assert_history_scroll(call)
             self.assertEqual(
                 connection.execute(
                     "SELECT action_result FROM workflow_decisions WHERE id = ?",
@@ -2669,6 +2682,129 @@ class InboxReplyFlowTests(unittest.TestCase):
                 ("confirmed_sent", "already_closed"),
             )
             self.assertFalse(repeated.changed)
+            repeat_actions.read_conversation.assert_not_called()
+            repeat_actions.scroll_conversation.assert_not_called()
+
+    def test_confirmed_sent_slow_small_history_scrolls_progressively_across_big_cards(self):
+        """多屏大卡片/系统行/空裁切边界按小步慢滚逐屏重叠到旧目标并原子收敛。"""
+
+        reply_text = "合成的慢速历史回复\n第二行 "
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-slow-history-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            big_card = Message(
+                message_id="big-card-1", direction=MessageDirection.OUTBOUND,
+                type=MessageType.CARD, content="合成大卡片消息",
+                bounds=(40, 300, 1000, 1300),
+            )
+            date_line = Message(
+                message_id=None, direction=MessageDirection.SYSTEM,
+                type=MessageType.TEXT, content="12-24 16:43 日期分隔",
+                timestamp_text="16:43",
+            )
+            wx_card = Message(
+                message_id=None, direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content="合成微信名片",
+                bounds=(44, 520, 700, 700),
+            )
+            big_card_2 = Message(
+                message_id="big-card-2", direction=MessageDirection.OUTBOUND,
+                type=MessageType.CARD, content="合成第二张大卡片",
+                bounds=(40, 200, 1000, 1200),
+            )
+            notice = Message(
+                message_id=None, direction=MessageDirection.SYSTEM,
+                type=MessageType.TEXT, content="12-25 08:41 简历已读",
+                timestamp_text="08:41",
+            )
+            reply = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content=reply_text,
+                timestamp_text="21:33",
+            )
+
+            def empty_clipped_card() -> Message:
+                """构造视口边界仅露局部且 XML 裁切后无正文的空卡片残片。"""
+
+                return Message(
+                    message_id=None, direction=MessageDirection.UNKNOWN,
+                    type=MessageType.CARD, content=None,
+                    bounds=(0, 427, 1080, 506),
+                )
+
+            full_history = [
+                target, big_card, date_line, wx_card, big_card_2, notice, reply,
+            ]
+            views = [
+                self._history_view([
+                    empty_clipped_card(), wx_card, big_card_2, notice, reply,
+                ], tail=True),
+                self._history_view([
+                    empty_clipped_card(), date_line, wx_card, big_card_2,
+                    empty_clipped_card(),
+                ]),
+                self._history_view([
+                    empty_clipped_card(), target, big_card, date_line,
+                    empty_clipped_card(),
+                ]),
+            ]
+            actions = self._history_actions(views[0], views[1:])
+            outcome, send_text = self._run_confirmed_sent(
+                connection, decision_id, actions,
+                operation_id="op-slow-history-reconcile",
+            )
+            send_text.assert_not_called()
+            self.assertEqual(
+                (outcome.status, outcome.reason_code), ("confirmed_sent", None),
+            )
+            self.assertTrue(outcome.changed)
+            self.assertEqual(actions.read_conversation.call_count, 1)
+            self.assertEqual(actions.scroll_conversation.call_count, 2)
+            for call in actions.scroll_conversation.call_args_list:
+                self._assert_history_scroll(call)
+            payload = json.loads(connection.execute(
+                "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()["decision_value"])
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            expected_key = outbound_message_key_for_view(
+                ref, self.conversation_key, full_history, 6,
+            )
+            self.assertEqual(payload["state"], "sent")
+            self.assertEqual(payload["resolution"], "confirmed_sent")
+            self.assertEqual(payload["outbound_message_key"], expected_key)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()["action_result"],
+                "answered",
+            )
+            outbound = connection.execute(
+                """SELECT message_key, content, classification FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual(len(outbound), 1)
+            self.assertEqual(outbound[0]["message_key"], expected_key)
+            self.assertEqual(outbound[0]["content"], reply_text)
+            self.assertEqual(outbound[0]["classification"], "new_outbound_verified")
+            self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
+
+            repeat_actions = MagicMock()
+            repeat_actions.device.serial = "synthetic-serial"
+            repeated, repeat_send = self._run_confirmed_sent(
+                connection, decision_id, repeat_actions,
+                operation_id="op-slow-history-repeat",
+            )
+            repeat_send.assert_not_called()
+            self.assertEqual(
+                (repeated.status, repeated.reason_code),
+                ("confirmed_sent", "already_closed"),
+            )
             repeat_actions.read_conversation.assert_not_called()
             repeat_actions.scroll_conversation.assert_not_called()
 
@@ -2765,6 +2901,20 @@ class InboxReplyFlowTests(unittest.TestCase):
                     ], tail=True),
                     [self._history_view([
                         self._message("in-old", MessageDirection.INBOUND, "较旧问题"),
+                    ])],
+                ),
+            ),
+            (
+                "scroll_jumps_over_intermediate_messages",
+                "history_viewport_gap",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("in-new", MessageDirection.INBOUND, "较新问题"),
+                        reply,
+                    ], tail=True),
+                    [self._history_view([
+                        target,
+                        self._message("in-skipped", MessageDirection.INBOUND, "被跳过的问题"),
                     ])],
                 ),
             ),
@@ -3161,6 +3311,9 @@ class InboxReplyFlowTests(unittest.TestCase):
                 send_text.assert_not_called()
                 self.assertEqual(outcome.status, "blocked", (name, outcome))
                 self.assertEqual(outcome.reason_code, expected_reason)
+                for call in actions.scroll_conversation.call_args_list:
+                    if call.args and call.args[0] == "up":
+                        self._assert_history_scroll(call)
                 self.assertFalse(outcome.changed)
                 row = connection.execute(
                     "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
@@ -3213,6 +3366,7 @@ class InboxReplyFlowTests(unittest.TestCase):
             )
             self.assertFalse(outcome.changed)
             self.assertEqual(actions.scroll_conversation.call_count, 1)
+            self._assert_history_scroll(actions.scroll_conversation.call_args)
             row = connection.execute(
                 "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
                 (decision_id,),

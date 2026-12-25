@@ -241,3 +241,14 @@ def validate_swipe_fraction(swipe_fraction: float | None) -> None:
         or not 0.1 <= swipe_fraction <= 0.5
     ):
         raise ValueError("swipe_fraction must be between 0.1 and 0.5")
+
+
+def validate_swipe_duration_ms(swipe_duration_ms: int | None) -> None:
+    """校验可选手势时长为 100 到 2000 毫秒的整数，拒绝 bool 与小数。"""
+
+    if swipe_duration_ms is not None and (
+        isinstance(swipe_duration_ms, bool)
+        or not isinstance(swipe_duration_ms, int)
+        or not 100 <= swipe_duration_ms <= 2000
+    ):
+        raise ValueError("swipe_duration_ms must be an integer between 100 and 2000")

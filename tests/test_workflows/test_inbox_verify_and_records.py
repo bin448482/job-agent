@@ -319,6 +319,9 @@ class InboxVerifyTailProofTests(unittest.TestCase):
         self.assertEqual(result.status, "verified")
         self.assertIsNone(result.reason_code)
         self.assertEqual(actions.scroll_conversation.call_count, 1)
+        call = actions.scroll_conversation.call_args
+        self.assertEqual(call.args, ("down",))
+        self.assertEqual(set(call.kwargs), {"timeout_s", "expected_ref"})
 
     def test_marker_true_skips_tail_proof_scroll(self):
         """尾部标记明确为真时直接核对，不发起证明下滚。"""

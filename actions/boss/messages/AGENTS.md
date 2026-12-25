@@ -1,5 +1,7 @@
 # actions/boss/messages/ 目录指南
 
+2026-12-26 聊天滚动可选小跨度慢速参数（离线实施，未实机）：`chat.scroll_conversation` 增加可选 `swipe_fraction`（0.1–0.5）与 `swipe_duration_ms`（100–2000 毫秒整数），`runtime._swipe` 按需使用指定跨度/时长；校验复用/新增 `actions.boss.types` helper，拒绝 bool/非整数/越界，非法值在读取设备或手势前 `ValueError`。未传参数时保持既有聊天 25%–75% 跨度与 300ms 默认，列表/导航/清理既有调用与证据格式不变；`BossActions.scroll_conversation` trace 仅记录可选数值参数，不含 XML/正文。仅合成 XML/替身验证。
+
 `actions.boss.messages` 是 BOSS 会话列表与聊天动作的兼容包：原单体消息动作模块已按职责拆入本目录（旧单体文件已删除，`actions.boss.messages` 现为包），`__init__.py` 重新导出旧公开契约与既有引用/测试 patch 符号。`tests/test_boss_messages_package_compat.py` 断言子模块集合、每个函数/类只在唯一子模块定义且兼容包导出同一对象。
 
 ## 目录职责
@@ -13,10 +15,10 @@
 - `png.py`：解码配对截图 PNG、校验行过滤器与计算小角标区域红色像素。
 - `identity.py`：归一会话身份（公司+联系人，依次回退联系人+职位、联系人+预览 SHA-256）、匹配列表行与会话引用、计算跨视口重叠引用。
 - `list_parser.py`：解析会话列表 XML/截图，生成会话摘要、筛选状态与边界证据；HR/SYSTEM 分类与未读角标证据。
-- `runtime.py`：消息动作共享的页面读取、错误构造、列表快照、`before` 复用守卫与滚动原语。
+- `runtime.py`：消息动作共享的页面读取、错误构造、列表快照、`before` 复用守卫与滚动原语（`_swipe` 支持可选小跨度 `swipe_fraction` 与慢速 `swipe_duration_ms`，默认 300/800ms 不变）。
 - `filters.py`：`set_conversation_filter` 面板定位/选项轮询/确认与失败收尾，`restore_conversation_filter` 清除已激活筛选、保留已激活状态与遮挡恢复。
 - `listing.py`：`read_conversation_list` 配对截图读取与 `before` XML 复用、`scroll_conversations` 方向/手势/进展与边界证据。
-- `chat.py`：解析聊天视口消息方向/类型/正文，按 RecyclerView 与根视口交集（或根视口；允许屏幕外负坐标的局部解析）识别视口首尾被边界裁切的节点并写入 `Message.boundary_clipped`，内部越界节点记 `message_geometry_clipped`，无 bounds 证据不猜测；核验聊天身份，`open_conversation`/`read_conversation`/`scroll_conversation` 与列表复用重试。
+- `chat.py`：解析聊天视口消息方向/类型/正文，按 RecyclerView 与根视口交集（或根视口；允许屏幕外负坐标的局部解析）识别视口首尾被边界裁切的节点并写入 `Message.boundary_clipped`，内部越界节点记 `message_geometry_clipped`，无 bounds 证据不猜测；核验聊天身份，`open_conversation`/`read_conversation`/`scroll_conversation` 与列表复用重试；`scroll_conversation` 可选 `swipe_fraction`/`swipe_duration_ms` 供历史扫描小步慢滚，默认不变。
 - `send.py`：`start_conversation` 沟通开始、输入草稿哈希与替换保护、`send_text` 输入全文/发送前预留/单次点击/输入消费/唯一新增出站核验、`chat_input_draft_sha256`。
 - `locate.py`：`locate_message`/`locate_conversation` 只读定位、匹配/歧义/预算与短哈希键。
 - `AGENTS.md`：本目录职责、索引与维护要求。
