@@ -19,18 +19,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from database.models import now_local
+from scripts._db_defaults import default_db_path
 from workflows.boss.graph_runtime import checkpoint_path, prune_closed_threads
-
-
-def _default_db_path() -> Path:
-    """读取 .env 的 DB_PATH；失败时回退到本地默认路径。"""
-
-    try:
-        from config import load_settings
-
-        return Path(load_settings().db_path)
-    except Exception:  # noqa: BLE001 - 仅用于 CLI 默认值
-        return Path("data/job_agent.sqlite3")
 
 
 def _backup(path: Path) -> Path | None:
@@ -76,7 +66,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     """解析参数并输出单行 JSON；参数或写入失败返回非零。"""
 
     parser = argparse.ArgumentParser(description="回收已关闭 operation 的 LangGraph 检查点")
-    parser.add_argument("--db", default=str(_default_db_path()), help="业务库路径")
+    parser.add_argument("--db", default=str(default_db_path()), help="业务库路径")
     parser.add_argument(
         "--keep-days", type=int, default=0,
         help="只回收结束时间早于 N 天的 operation；0 表示全部已关闭 operation",
