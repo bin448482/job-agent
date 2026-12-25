@@ -1,5 +1,7 @@
 # tests/ 目录指南
 
+2026-12-25 会话行系统标记误判回归（离线合成）：`test_boss_messages.py` 新增 2 方法，用合成 XML 覆盖真机字段布局（`tv_name`/`tv_position`/`tv_time`/`tv_time_v2`/`badge_view` 计数 1）下 `filter_source=unread` 的红点 HR 行预览含 `System design` 仍判 HR、unread True、可追溯显式公司/职位证据；预览含 `新职位`/`系统通知`/`new job`/`system` 均保持 HR，显式 `kind=system` 仍优先 SYSTEM，无 HR 结构且仅含 `Ecosystem` 不因英文子串误判；`test_workflows.py` 的 `UnreadFilterCoverageTests` 新增 1 方法，验证未读筛选“系统卡片+红点 HR 行”经解析后扫描只计 1 次 `system_skipped`、HR 成为候选并路由 `open_capture`，恢复“全部”后该未处理行仍报 `partial/list_coverage_unproven`。仅合成 XML/替身，未实机。
+
 2026-12-25 默认披露与招呼加入项目实现链接（离线合成）：默认披露句与默认新职位招呼统一加入“项目实现：https://github.com/bin448482/job-agent”，`ProfileIdentity.disclosure` 上限同步由 80 调到 100 以容纳新默认句并保留等待话术 ≤120 字余量；模型草稿 grounding 与固定确认句禁数字校验改为忽略画像披露句内链接数字，避免误拒官方默认披露；holding 禁敏感词中英文星期缩写改为英文词边界匹配，避免 `github` 中 `thu` 误命中；回复拼接仍去除已有完整披露后只追加一次。`tests/test_workflows/test_workflows.py` 扩展 `IdentityDisclosureWordingTests` 并新增长度/单次拼接回归，`tests/test_cli/test_profile.py` 更新默认披露断言；仅合成画像/替身/临时文件，未读取或改写本机真实画像，未操作设备或模型。
 
 2026-12-25 未读筛选漏处理/错误 completed 回归（离线合成）：`test_boss_messages.py` 新增 4 方法覆盖筛选确认后旧“全部”视口补读刷新、持续旧列表附 `filter_content_unconfirmed`、面板容器外同名选项不误点、列表视口外 `tv_foot` 不证明到底、小角标容器红点/纯数字计数识别；`test_workflows.py` 新增 `UnreadFilterCoverageTests` 5 方法覆盖未读筛选下红点 unknown HR 行候选、明确已读/裁切/旧列表标记报 `list_coverage_unproven`、首屏外红点会话经滚动覆盖、动作层标记传递到扫描、恢复“全部”后发现未处理未读行报覆盖未证明且已处理行幂等；`test_unread_graph_replay.py` 更新激活筛选合成列表只含未读行并保留筛选/恢复回归。仅合成 XML/PNG/替身与临时库，未操作设备/模型/正式库。

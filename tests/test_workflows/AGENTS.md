@@ -1,5 +1,7 @@
 # 工作流测试目录索引
 
+2026-12-25 会话行系统标记误判回归（离线合成）：`UnreadFilterCoverageTests` 新增 1 方法，用合成未读筛选列表（系统卡片 + `badge_view` 计数 1 的 HR 行，HR 预览含 `System design`）驱动 `scan_list`，验证仅系统卡片计 `system_skipped`、HR 行成为候选并路由 `open_capture`，恢复“全部”后未处理 HR 行仍报 `partial/list_coverage_unproven`；动作层解析回归见 `tests/test_boss_messages.py`。仅合成 XML/替身，未实机。
+
 2026-12-25 默认披露与招呼加入项目实现链接（离线合成）：`IdentityDisclosureWordingTests` 更新默认披露/招呼/模板逐字断言，覆盖新披露 83 字符通过 `ProfileIdentity` 100 字符上限、101 字符拒绝、旧披露句不再作为默认输出、旧 `www.miidea.top` 不在默认招呼中、holding 回退含完整披露且 ≤120 字、英文星期仍按词边界拦截、legacy Mapping 使用新默认句、模型草稿已含披露时 grounding 不因链接数字误判且最终链接只出现一次；固定确认句断言披露句内数字放行、确认语正文数字仍拒绝。仅合成画像/替身，未读取真实画像或操作设备/模型。
 
 2026-12-25 未读筛选覆盖回归（离线合成）：`test_workflows.py` 新增 `UnreadFilterCoverageTests` 5 方法，覆盖未读筛选下红点 unknown 完整 HR 行作为候选、明确已读/裁切/旧列表标记报 `partial/list_coverage_unproven`、首屏外红点会话经滚动发现、动作层筛选内容未确认传递到扫描、恢复“全部”后未处理未读行报 `coverage_unproven` 且已处理行重复恢复保持幂等；`test_boss_messages.py` 新增 4 方法覆盖筛选确认后旧“全部”视口有界补读、持续旧列表标记、面板外同名选项不误点、离屏页脚不证明到底与小角标红点/计数识别。仅合成 XML/PNG/替身与临时库，未实机。

@@ -138,7 +138,9 @@ def _messages_xml(
         '<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true" '
         'bounds="[0,700][1080,910]" conversation-id="system-1">'
         '<node resource-id="badge_view" class="android.widget.FrameLayout" bounds="[55,733][193,871]"/>'
-        '<node resource-id="tv_name" text="通知"/><node resource-id="tv_msg" text="发布了新职位"/>'
+        '<node resource-id="tv_name" text="通知"/>'
+        '<node resource-id="tv_title" text="发布了新职位"/>'
+        '<node resource-id="tv_msg" text="发布了新职位"/>'
         '<node resource-id="tv_time_v2" text="昨天"/></node>'
     )
     rows = row + system
@@ -159,6 +161,49 @@ def _messages_xml(
         f'<node resource-id="tv_filter" text="{filter_label}" clickable="true" bounds="[859,383][1025,457]"/>'
         '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
         'scrollable="true" bounds="[0,489][1080,2218]">' + rows + '</node></hierarchy>'
+    )
+
+
+def _unread_filter_mixed_list_xml(
+    *,
+    preview: str = (
+        "Fullstack 架构师\n1，合成预览：是否熟悉以下技术\n"
+        "a. System design, architecture?\nb. Full stack expertise..."
+    ),
+    hr_extra_attrs: str = "",
+) -> str:
+    """构造未读筛选下“系统卡片 + 红点计数 HR 行”的合成列表，布局对齐真机字段。"""
+
+    escaped = html.escape(preview, quote=True).replace("\n", "&#10;")
+    system = (
+        '<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true" '
+        'bounds="[0,489][1080,689]" conversation-id="system-card">'
+        '<node resource-id="badge_view" class="android.widget.FrameLayout" bounds="[55,522][193,660]"/>'
+        '<node resource-id="tv_name" text="合成公司 发布了新职位" bounds="[228,534][800,593]"/>'
+        '<node resource-id="tv_msg" text="49位Boss新发布" bounds="[345,600][888,652]"/>'
+        '<node resource-id="tv_time_v2" text="10:20" bounds="[888,500][1025,550]"/>'
+        '</node>'
+    )
+    hr = (
+        '<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true" '
+        f'bounds="[0,689][1080,919]" conversation-id="hr-badge"{hr_extra_attrs}>'
+        '<node resource-id="badge_view" class="android.widget.FrameLayout" bounds="[55,700][193,838]">'
+        '<node class="android.widget.TextView" text="1" bounds="[149,700][193,744]"/>'
+        '</node>'
+        '<node resource-id="iv_avatar" class="android.widget.ImageView" bounds="[55,700][187,838]"/>'
+        '<node resource-id="tv_name" text="合成联系人" bounds="[228,700][371,759]"/>'
+        '<node resource-id="tv_position" text="合成环球服务中心 | Java" bounds="[371,705][651,754]"/>'
+        '<node resource-id="tv_time" text="30-40K" bounds="[800,705][1025,754]"/>'
+        f'<node resource-id="tv_msg" text="{escaped}" bounds="[228,770][888,880]"/>'
+        '<node resource-id="tv_time_v2" text="星期三" bounds="[888,800][1025,850]"/>'
+        '</node>'
+    )
+    return (
+        '<hierarchy bounds="[0,0][1080,2400]">'
+        '<node resource-id="tab_container"><node resource-id="tab_全部" text="全部"/></node>'
+        '<node resource-id="tv_filter" text="取消筛选" clickable="true" bounds="[859,383][1025,457]"/>'
+        '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+        'scrollable="true" bounds="[0,489][1080,2218]">' + system + hr + '</node></hierarchy>'
     )
 
 
@@ -1269,6 +1314,77 @@ class BossMessagesTests(unittest.TestCase):
             )
         self.assertEqual(preview_date.items[0].timestamp_text, "10:20")
         self.assertEqual(preview_date.items[0].preview, "约你11月29日面试")
+
+    def test_hr_preview_system_words_do_not_downgrade_row_to_system(self) -> None:
+        """HR 预览正文出现 System design 等词时仍按明确 HR 结构字段分类。"""
+
+        listing = messages.parse_conversation_list(
+            PageState(PageKind.MESSAGES), _unread_filter_mixed_list_xml(),
+            filter_source="unread",
+        )
+
+        self.assertEqual(len(listing.items), 2)
+        card, hr = listing.items
+        self.assertEqual(card.kind, messages.ConversationKind.SYSTEM)
+        self.assertIn("visible_system_marker", card.kind_evidence)
+        self.assertIsNone(card.ref.company)
+        self.assertIsNone(card.ref.job)
+        self.assertEqual(hr.kind, messages.ConversationKind.HR)
+        self.assertTrue(hr.unread)
+        self.assertEqual(hr.unread_count, 1)
+        self.assertEqual(hr.unread_evidence, "visible_badge_count")
+        self.assertEqual(hr.ref.contact, "合成联系人")
+        self.assertEqual(hr.ref.company, "合成环球服务中心")
+        self.assertEqual(hr.ref.job, "Java")
+        self.assertEqual(hr.timestamp_text, "星期三")
+        self.assertEqual(hr.filter_source, "unread")
+        self.assertIn("System design", hr.preview)
+        self.assertIn("explicit_company_field", hr.kind_evidence)
+        self.assertIn("explicit_job_field", hr.kind_evidence)
+        self.assertNotIn("visible_system_marker", hr.kind_evidence)
+
+    def test_preview_markers_keep_hr_and_true_system_cards_skip(self) -> None:
+        """各类系统词只在预览中出现不改判 HR；显式 system 类型与真实系统卡片仍跳过。"""
+
+        for preview in (
+            "System design 面试", "关于新职位沟通", "系统通知测试", "new job question",
+            "system 消息",
+        ):
+            with self.subTest(preview=preview):
+                listing = messages.parse_conversation_list(
+                    PageState(PageKind.MESSAGES),
+                    _unread_filter_mixed_list_xml(preview=preview),
+                    filter_source="unread",
+                )
+                self.assertEqual(listing.items[1].kind, messages.ConversationKind.HR)
+                self.assertTrue(listing.items[1].unread)
+
+        explicit = messages.parse_conversation_list(
+            PageState(PageKind.MESSAGES),
+            _unread_filter_mixed_list_xml(hr_extra_attrs=' kind="system"'),
+            filter_source="unread",
+        )
+        self.assertEqual(explicit.items[1].kind, messages.ConversationKind.SYSTEM)
+        self.assertIn("explicit_system_type", explicit.items[1].kind_evidence)
+
+        boundary_xml = (
+            '<hierarchy bounds="[0,0][1080,2400]">'
+            '<node resource-id="tv_filter" text="筛选" clickable="true" '
+            'bounds="[859,383][1025,457]"/>'
+            '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+            'scrollable="true" bounds="[0,489][1080,2218]">'
+            '<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true" '
+            'bounds="[0,489][1080,700]">'
+            '<node resource-id="tv_name" text="Ecosystem 动态"/>'
+            '<node resource-id="tv_msg" text="有一条更新"/>'
+            '<node resource-id="tv_time_v2" text="10:20"/>'
+            '</node></node></hierarchy>'
+        )
+        boundary = messages.parse_conversation_list(
+            PageState(PageKind.MESSAGES), boundary_xml,
+        )
+        self.assertEqual(boundary.items[0].kind, messages.ConversationKind.UNKNOWN)
+        self.assertNotIn("visible_system_marker", boundary.items[0].kind_evidence)
 
     def test_conversation_unread_evidence_preserves_yes_no_unknown(self) -> None:
         """只按明确 XML 角标判断未读或已读，缺少可见标记时保持 unknown。"""

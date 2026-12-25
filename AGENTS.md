@@ -39,7 +39,7 @@
 - docs/数据库_ER图.md：当前 SQLite 业务库的实体关系概览。
 - docs/数据库_Schema_设计说明.md：表结构、索引、视图及迁移边界。
 - actions/：平台业务动作包，当前含 BOSS 实现，猎聘待实现；设备原语（原第一层设备接口）已并入 `actions/device/`，不再作为独立顶层包；模块文档见 actions/AGENTS.md。
-- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、聊天顶部发简历/换微信/换电话与确认、内嵌卡与真实弹窗区分、共享页面/列表/错误类型与统一 facade；模块文档见 actions/boss/AGENTS.md。
+- actions/boss/：BOSS B0导航、B1职位读取、B2沟通发送、B3配对截图/XML的会话读取、未读筛选应用/恢复、聊天顶部发简历/换微信/换电话与确认、内嵌卡与真实弹窗区分、共享页面/列表/错误类型与统一 facade（会话行分类不让预览正文中的 system/新职位等词把明确 HR 行降级为 SYSTEM，真正无 HR 结构的系统卡片仍跳过）；模块文档见 actions/boss/AGENTS.md。
 - actions/device/：actions 内部的 Android ADB 设备原语（原第一层设备接口），含设备发现/绑定、读取、基础操作、文本输入与输入法恢复、结构化错误、JSONL trace 与只读 doctor；模块文档见 actions/device/AGENTS.md。
 - config/：.env 驱动的配置加载、默认值与校验；模块文档见 config/AGENTS.md。
 - database/：数据模型、查询接口和 SQLite 表结构；当前七表、一视图，pending 会话视图/查询已下线，运行明细列为 `operation_records.run_detail`，`workflow_decisions` 记录主体类型与授权来源，`jobs` 不含已删除死列；旧库结构迁移见 `scripts/migrate_database.py`；模块文档见 database/AGENTS.md。

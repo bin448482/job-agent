@@ -1,5 +1,7 @@
 # actions/boss/ 目录指南
 
+2026-12-25 会话行 HR/SYSTEM 分类修复（离线实施，未实机）：实机未读筛选下 HR 行预览含 `System design` 被 `_summary_from_row` 旧 `_SYSTEM_MARKERS` 全文子串匹配误判为 SYSTEM 并计入 `system_skipped`，导致真实红点 HR 会话未成为候选。现系统标记只从非聊天预览、非容器汇总的叶节点标题字段收集（`tv_msg`/`tv_content_text` 等预览正文不参与），英文标记按词边界匹配；显式 `system`/`notification` 行类型始终优先 SYSTEM，有明确 HR 结构字段（联系人/公司/职位或 hr/recruiter 行类型）时优先 HR，不再因预览或标题出现 `system`/`新职位`/`系统通知`/`new job` 降级；真正无 HR 结构的系统卡片仍按标题标记归 SYSTEM 跳过。`_row_candidates` 对无 `tv_name` 的系统行使用同一严格字段范围。仅合成 XML 验证。
+
 2026-12-25 未读筛选生效与红点识别修复（离线实施，未实机）：`messages.set_conversation_filter` 只从 `ll_filter_container` 内定位可见选项，点“确定”后最多补读两次（有界轮询）等待筛选真正应用；若仍返回含未处理已读 HR 行或复用前已读行的旧“全部”列表，保留 `filter_content_unconfirmed` 状态证据供工作流保守报覆盖未证明，而非当作已完成。列表边界证据只承认与 RecyclerView 视口有交集的页脚/边界节点，离屏 `tv_foot` 不再证明到底；小角标容器（非包住头像的大空容器）可直接按配对截图红点确认未读，`badge_view` 容器上的纯数字计数也作为可见未读计数。仅合成 XML/PNG/替身验证。
 
 2026-12-24 Inbox 用户确认清空草稿入口（离线实施，未实机）：`messages.send_text` 新增可选 `required_replace_draft_sha256`（小写 64 位 SHA-256）并经 `actions.py` facade 透传；提供该值时发送前两次读屏（准备输入法前与输入前刷新）都要求输入框非空草稿精确匹配该哈希，草稿在期间改变、消失或变成其它草稿一律 `draft_present` 拒绝且零输入零点击、不误清空；普通 `replace_verified_draft_sha256` 行为保持不变。`chat_input_draft_sha256` 仍只读提取哈希不返回正文。仅合成 XML/替身验证。
@@ -55,7 +57,7 @@
 
 ## B3 列表、筛选与只读定位
 
-- 行只从唯一 RecyclerView 的结构化会话容器发现；独立公司缺失可从 tv_position 的“公司 | 职位”拆分。行 bounds 优先容器，缺失/仅窄文本时用子树纵向范围及 RecyclerView 宽度（未知则最宽子树）推导完整行，complete_row/点击点共用；点击前仍唯一重定位。timestamp_text 保留 HH:mm/刚刚/今天/昨天/前天/周X/M月D日/YYYY-MM-DD 等平台原文，动作层不伪造 datetime。
+- 行只从唯一 RecyclerView 的结构化会话容器发现；独立公司缺失可从 tv_position 的“公司 | 职位”拆分。行 bounds 优先容器，缺失/仅窄文本时用子树纵向范围及 RecyclerView 宽度（未知则最宽子树）推导完整行，complete_row/点击点共用；点击前仍唯一重定位。timestamp_text 保留 HH:mm/刚刚/今天/昨天/前天/周X/M月D日/YYYY-MM-DD 等平台原文，动作层不伪造 datetime。行分类：显式 `system`/`notification` 行类型优先 SYSTEM；有明确 HR 结构字段（联系人/公司/职位或 `hr`/`recruiter` 行类型）时优先 HR，不因预览正文或标题出现 `system`/`新职位`/`系统通知`/`new job` 降级；无 HR 结构字段的卡片才按非预览叶节点标题字段判 `visible_system_marker`，`tv_msg`/`tv_content_text` 等聊天预览不参与系统标记，英文标记按词边界匹配。
 - unread 为 True/False/None；仅明确 XML 角标（含 badge_view 容器纯数字计数）或唯一小角标区域（独立 overlay 或非头像大空容器的小 badge_view）内配对截图红像素作证。隐藏/空容器、任意非角标数字/未标注小点、裁切/错位/缺图、矛盾信号均 unknown；无可用小角标区域 badge_subcontrol_unavailable，头像红像素不参与。[已读]/[送达]/[新招呼] 是我方出站回执，不证明我方已读。kind_evidence/row_evidence/unread_evidence 可追溯，不由 unread 推断 HR 意图。
 - set_conversation_filter 接受 all/unread/read 枚举或当前实际标签；仅从 `tv_filter=筛选` 入口打开面板，激活筛选（`tv_filter=取消筛选`）的清除不经过该入口，须用 `restore_conversation_filter(original_active=False)` 单击唯一取消控件并确认 `filter_active=False`，不得把“取消筛选”误按“筛选”定位。面板目标选项最多等十秒（受总预算），容器出现但选项未渲染继续每次≤0.25 秒轮询；窗口耗尽先退出不再读。首轮无面板/目标且重读仍“筛选”时仅补一次，已面板或“取消筛选”不补。预算不足不越界；失败附 panel_container/node_count/has_target_option/attempts 脱敏 filter_diagnostics，不含正文/姓名/坐标。
 - 选项定位只在已展开的 ll_filter_container 内查找可见 `ll_options`/精确 `tv_option_name`，容器外同名节点不参与；选项选中只表示选择，点确定后必须见 tv_filter=取消筛选 才认应用，返回 filter_source=unread/read/unfiltered/existing_filter 等真实来源；无 selected/checked 的平台标签只能核对列表变化或 filter_selection_unverified。点确定后列表可能仍停留旧“全部”视口：最多补读两次确认筛选内容，若仍含未处理已读 HR 行或复用前已读行则附带 `filter_content_unconfirmed`，由工作流报覆盖未证明；取消控件始终不显示时仍按 `filter_application_unconfirmed` 失败。点确定前失败先一次 BACK 关面板重读；已点确定后失败不得 BACK，保留可能副作用。
