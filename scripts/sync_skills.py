@@ -1,7 +1,9 @@
 """Skill management and synchronization for job-agent project."""
 
+import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 
 
@@ -135,35 +137,118 @@ class SkillManager:
         
         return index_file
 
+    @staticmethod
+    def _iter_relative_files(root: Path) -> list[Path]:
+        """列出目录内普通文件的相对路径，跳过 Python 字节码缓存。"""
+        if not root.exists():
+            return []
+        relative_files = []
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(root)
+            if "__pycache__" in relative.parts or relative.suffix in (".pyc", ".pyo"):
+                continue
+            relative_files.append(relative)
+        return sorted(relative_files)
+
+    def _hash_tree(self, root: Path) -> dict[str, str]:
+        """返回目录内相对路径到文件内容 SHA-256 的只读映射。"""
+        return {
+            relative.as_posix(): hashlib.sha256(
+                (root / relative).read_bytes()
+            ).hexdigest()
+            for relative in self._iter_relative_files(root)
+        }
+
+    def check_consistency(self) -> dict:
+        """只读比较 skills/ 源与两个 agent 镜像，返回缺失、多余及内容不一致文件。"""
+        source_hashes = self._hash_tree(self.skills_dir)
+        differences: dict[str, dict[str, list[str]]] = {}
+        for label, mirror_root in (
+            (".claude/skills/", self.claude_skills_dir),
+            (".agents/skills/", self.codex_skills_dir),
+        ):
+            mirror_hashes = self._hash_tree(mirror_root)
+            source_paths = set(source_hashes)
+            mirror_paths = set(mirror_hashes)
+            differences[label] = {
+                "missing": sorted(source_paths - mirror_paths),
+                "extra": sorted(mirror_paths - source_paths),
+                "modified": sorted(
+                    path
+                    for path in source_paths & mirror_paths
+                    if source_hashes[path] != mirror_hashes[path]
+                ),
+            }
+        consistent = not any(
+            paths
+            for bucket in differences.values()
+            for paths in bucket.values()
+        )
+        return {
+            "consistent": consistent,
+            "source_file_count": len(source_hashes),
+            "differences": differences,
+        }
+
+    def print_check_report(self, result: dict) -> None:
+        """输出 --check 的一致性结果与差异文件清单。"""
+        if result["consistent"]:
+            print(
+                f"✓ skills/, .claude/skills/, and .agents/skills/ are consistent "
+                f"({result['source_file_count']} files)"
+            )
+            return
+        print("✗ Skill copies differ from skills/ source:")
+        for label, bucket in result["differences"].items():
+            for relative_path in bucket["missing"]:
+                print(f"  - {label}{relative_path}: missing in mirror")
+            for relative_path in bucket["extra"]:
+                print(f"  - {label}{relative_path}: extra in mirror")
+            for relative_path in bucket["modified"]:
+                print(f"  - {label}{relative_path}: content differs")
+
+
+def main(argv: list[str] | None = None, project_root: Path | None = None) -> int:
+    """执行 sync_skills 命令行入口并返回进程退出码。"""
+    args = list(sys.argv[1:] if argv is None else argv)
+    manager = SkillManager(
+        Path(__file__).parent.parent if project_root is None else Path(project_root)
+    )
+
+    if not args:
+        print("Usage: python scripts/sync_skills.py <sync|list|sync-claude|sync-codex|--check>")
+        return 0
+
+    cmd = args[0]
+    if cmd == "sync":
+        manager.sync_all()
+        manager.save_index()
+        print("✓ All skills synced and index updated")
+    elif cmd == "list":
+        skills = manager.list_skills()
+        print(f"Available skills ({len(skills)}):")
+        for skill in skills:
+            print(f"  - {skill}")
+    elif cmd == "sync-claude":
+        if len(args) > 1:
+            manager.sync_to_claude(args[1])
+        else:
+            print("Usage: python scripts/sync_skills.py sync-claude <skill_name>")
+    elif cmd == "sync-codex":
+        if len(args) > 1:
+            manager.sync_to_codex(args[1])
+        else:
+            print("Usage: python scripts/sync_skills.py sync-codex <skill_name>")
+    elif cmd == "--check":
+        result = manager.check_consistency()
+        manager.print_check_report(result)
+        return 0 if result["consistent"] else 1
+    else:
+        print(f"Unknown command: {cmd}")
+    return 0
+
 
 if __name__ == "__main__":
-    import sys
-    
-    project_root = Path(__file__).parent.parent  # 从 scripts/ 回到项目根
-    manager = SkillManager(project_root)
-    
-    if len(sys.argv) > 1:
-        cmd = sys.argv[1]
-        if cmd == "sync":
-            manager.sync_all()
-            manager.save_index()
-            print("✓ All skills synced and index updated")
-        elif cmd == "list":
-            skills = manager.list_skills()
-            print(f"Available skills ({len(skills)}):")
-            for skill in skills:
-                print(f"  - {skill}")
-        elif cmd == "sync-claude":
-            if len(sys.argv) > 2:
-                manager.sync_to_claude(sys.argv[2])
-            else:
-                print("Usage: python scripts/sync_skills.py sync-claude <skill_name>")
-        elif cmd == "sync-codex":
-            if len(sys.argv) > 2:
-                manager.sync_to_codex(sys.argv[2])
-            else:
-                print("Usage: python scripts/sync_skills.py sync-codex <skill_name>")
-        else:
-            print(f"Unknown command: {cmd}")
-    else:
-        print("Usage: python scripts/sync_skills.py <sync|list|sync-claude|sync-codex>")
+    sys.exit(main())

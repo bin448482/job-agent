@@ -17,9 +17,9 @@
 
 ## 管理规则
 
-1. **主目录 `skills/`**：所有 skill 源文件存放地，使用目录形式 `<name>/SKILL.md`。
-2. **`.claude/skills/`**：Claude agent 使用的副本，从 `skills/` 同步。
-3. **`.agents/skills/`**：Codex agent 使用的副本，从 `skills/` 同步。
+1. **主目录 `skills/`（唯一真源）**：所有 skill 源文件存放地，使用目录形式 `<name>/SKILL.md`。
+2. **`.claude/skills/`**：Claude agent 使用的镜像，从 `skills/` 同步。
+3. **`.agents/skills/`**：Codex agent 使用的镜像，从 `skills/` 同步。
 4. 三处同名 skill 的内容必须一致；运行时入口指向同一套语义，不分叉正文。
 
 ## 同步工作流
@@ -90,4 +90,7 @@ python scripts/sync_skills.py sync              # 同步所有 skill
 python scripts/sync_skills.py list              # 列出所有 skill
 python scripts/sync_skills.py sync-claude NAME  # 仅同步到 .claude
 python scripts/sync_skills.py sync-codex NAME   # 仅同步到 .agents
+python scripts/sync_skills.py --check           # 只读校验三处副本一致
 ```
+
+`skills/` 是唯一真源；`.claude/skills/` 与 `.agents/skills/` 是同步镜像。`--check` 只读比较源与两个镜像的文件列表和内容哈希，输出缺失、多余或内容不一致的文件，有差异时非零退出且不写任何文件。
