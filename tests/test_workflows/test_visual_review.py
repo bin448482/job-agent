@@ -150,6 +150,58 @@ class VisualFallbackModeTests(unittest.TestCase):
                 self.assertIsNone(applied["filter_listing_handle"])
                 self.assertEqual(runtime.scratch, {})
 
+    def test_open_messages_recovers_transient_startup_unknown_without_pausing(self):
+        """启动瞬态 unknown 快照在动作层重读为 jobs 后进入消息页，不产生暂停或审核。"""
+
+        from actions.boss import navigation
+        from actions.device.trace import TraceContext
+        from tests.test_boss_messages import _FakeDevice, _actions, _messages_xml
+
+        class _SequencedDevice(_FakeDevice):
+            """每次 dump 后推进合成快照，模拟启动阶段连续未知页后稳定到职位页。"""
+
+            def dump_ui(self, *, timeout_s, parent_operation_id=None):
+                """记录读屏并返回当前帧 XML，随后推进到下一帧。"""
+                self._record(
+                    "dump_ui", timeout_s=timeout_s, parent_operation_id=parent_operation_id,
+                )
+                self.dump_count += 1
+                xml = self._xml()
+                self._advance()
+                return xml
+
+        unknown_xml = '<hierarchy><node text="加载中"/></hierarchy>'
+        jobs_xml = (
+            '<hierarchy><node text="推荐"/><node text="后端工程师"/>'
+            '<node text="20-30K"/>'
+            '<node text="职位" clickable="true" bounds="[0,2200][300,2400]"/>'
+            '<node text="消息" clickable="true" bounds="[300,2200][600,2400]"/>'
+            '</hierarchy>'
+        )
+        with tempfile.TemporaryDirectory() as log_dir, \
+                patch.object(navigation, "_PAGE_POLL_INTERVAL_S", 0.001):
+            device = _SequencedDevice(
+                TraceContext.create("entry-transient", log_dir=log_dir),
+                [unknown_xml, unknown_xml, jobs_xml, _messages_xml()],
+            )
+            actions = _actions(device)
+            runtime = _visual_runtime(actions=actions)
+            node = unread_graph._UnreadGraphNodes(runtime)
+            stale = (
+                PageState(PageKind.UNKNOWN, actions.boss_package, ".MainActivity"),
+                unknown_xml,
+            )
+            state = {"page_snapshot_handle": runtime.put_scratch(stale)}
+            opened = node.open_messages(state)
+
+        self.assertEqual(opened["stage"], "messages_ready")
+        self.assertIsNone(opened.get("terminal"))
+        self.assertIsNone(opened.get("pause_reason"))
+        self.assertEqual(opened["page_kind"], "messages")
+        self.assertIsNotNone(opened.get("filter_listing_handle"))
+        self.assertEqual([call[0] for call in device.calls].count("tap"), 1)
+        self.assertGreaterEqual(device.dump_count, 4)
+
     def test_filter_list_handle_is_released_on_bypass_and_unconfirmed_result(self):
         """筛选保持、已应用、缺控件及未确认错误都释放入口证据，不缓存失败结果。"""
 

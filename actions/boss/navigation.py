@@ -29,6 +29,17 @@ _EXCHANGE_TITLES = frozenset({"确定与对方交换微信吗", "确定与对方
 # 附件简历确认框：普通发送与海外 HR 跨境隐私同意两种标题。
 _RESUME_CONFIRM_TITLES = frozenset({"确定发送附件简历吗", "确定与对方交换简历吗"})
 
+# 启动/进入应用瞬间页面可能尚未稳定；仅对 BOSS 包内 UNKNOWN 做有界小间隔重读。
+_PAGE_POLL_INTERVAL_S = 0.1
+# 可交给 open_messages 导航的已识别页面类别；LOGIN/DIALOG/UNKNOWN 不复用。
+_OPEN_MESSAGES_REUSE_KINDS = frozenset({
+    PageKind.HOME,
+    PageKind.JOBS,
+    PageKind.MESSAGES,
+    PageKind.CHAT,
+    PageKind.JOB_DETAIL,
+})
+
 
 def _resource_suffix(node: ET.Element) -> str:
     """返回节点资源 ID 的最后一段并规范化大小写，供结构判定复用。"""
@@ -375,6 +386,72 @@ def _read_after_effect(
         time.sleep(min(0.1, remaining))
 
 
+def _wait_for_supported_page(
+    actions: BossActions,
+    *,
+    deadline: float,
+    operation_id: str,
+    page: PageState,
+    ui_xml: str | None,
+) -> tuple[PageState, str | None]:
+    """在共享剩余预算内重读 BOSS 包内暂态 UNKNOWN 页，直到识别或预算耗尽。
+
+    每次轮询都重新读取前台与最新 XML，不复用旧 unknown 快照；LOGIN、DIALOG、
+    非 BOSS 前台和已识别页面立即返回，保持原有失败/恢复合同。
+    """
+
+    while page.package == actions.boss_package and page.kind == PageKind.UNKNOWN:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(_PAGE_POLL_INTERVAL_S, remaining))
+        if deadline - time.monotonic() <= 0:
+            break
+        page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+    return page, ui_xml
+
+
+def _reusable_open_messages_before(
+    actions: BossActions,
+    before: tuple[PageState, str | None] | None,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> tuple[PageState, str] | None:
+    """仅复用已识别、XML 有效且前台包/Activity/分类仍一致的导航快照。"""
+
+    if not (isinstance(before, tuple) and len(before) == 2):
+        return None
+    page, xml = before
+    if (
+        not isinstance(page, PageState)
+        or page.kind not in _OPEN_MESSAGES_REUSE_KINDS
+        or page.package != actions.boss_package
+        or not isinstance(xml, str)
+        or not xml.strip()
+    ):
+        return None
+    try:
+        foreground = actions.device.get_foreground_app(
+            timeout_s=_remaining_timeout(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError:
+        return None
+    if foreground.package != actions.boss_package or foreground.activity != page.activity:
+        return None
+    try:
+        classified = _classify_ui(
+            foreground.package, foreground.activity, xml,
+            boss_package=actions.boss_package,
+        )
+    except ValueError:
+        return None
+    if classified.kind != page.kind:
+        return None
+    return page, xml
+
+
 def _tap_points(ui_xml: str, label: str) -> tuple[tuple[int, int], ...]:
     """从新读取的层级中收集精确标签对应的唯一可点击边界中心。"""
 
@@ -638,12 +715,24 @@ def _navigate_to_list(
     )[0]
 
 
-def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> PageState:
-    """必要时启动 BOSS，并返回重新读取到的实际页面。"""
+def _enter_app_snapshot(
+    actions: BossActions, *, deadline: float, operation_id: str,
+) -> tuple[PageState, str | None]:
+    """必要时启动 BOSS，并在共享预算内等待暂态 unknown 页变成已识别页面。"""
 
-    page, _ = _read_page(actions, deadline=deadline, operation_id=operation_id)
+    page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
     if page.package == actions.boss_package:
-        return page
+        try:
+            return _wait_for_supported_page(
+                actions, deadline=deadline, operation_id=operation_id,
+                page=page, ui_xml=ui_xml,
+            )
+        except BossActionError as error:
+            error.page = error.page or page
+            raise
+        except DeviceError as error:
+            raise _action_error(actions, error.reason, operation_id, page,
+                                device_error=error) from error
     timeout_s = _remaining_timeout(actions, deadline, operation_id, page)
     try:
         actions.device.launch_app(
@@ -654,7 +743,7 @@ def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> Pa
     except DeviceError as error:
         raise _action_error(actions, error.reason, operation_id, page,
                             device_error=error) from error
-    new_page, _ = _read_after_effect(
+    new_page, new_xml = _read_after_effect(
         actions,
         deadline=deadline,
         operation_id=operation_id,
@@ -663,38 +752,62 @@ def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> Pa
     if new_page.package != actions.boss_package:
         raise _action_error(actions, "launch_not_confirmed", operation_id, new_page,
                             effect_may_have_occurred=True)
-    return new_page
+    try:
+        return _wait_for_supported_page(
+            actions, deadline=deadline, operation_id=operation_id,
+            page=new_page, ui_xml=new_xml,
+        )
+    except BossActionError as error:
+        error.page = error.page or new_page
+        error.effect_may_have_occurred = True
+        raise
+    except DeviceError as error:
+        raise _action_error(actions, error.reason, operation_id, new_page,
+                            effect_may_have_occurred=True, device_error=error) from error
+
+
+def enter_app(actions: BossActions, *, deadline: float, operation_id: str) -> PageState:
+    """必要时启动 BOSS，并在超时内重读暂态 unknown 后返回实际页面。"""
+
+    return _enter_app_snapshot(actions, deadline=deadline, operation_id=operation_id)[0]
 
 
 def open_messages(
     actions: BossActions, *, deadline: float, operation_id: str,
     before: tuple[PageState, str | None] | None = None,
 ) -> PageState:
-    """核对包及 Activity 后复用快照；失效时重读，外部前台仍先启动应用。"""
+    """仅复用有效快照；unknown/失效快照或启动后暂态页在预算内重读后再导航。"""
 
-    snapshot = None
-    if before is not None and before[0].package == actions.boss_package and before[1]:
-        try:
-            foreground = actions.device.get_foreground_app(
-                timeout_s=_remaining_timeout(actions, deadline, operation_id, before[0]),
-                parent_operation_id=operation_id,
-            )
-        except DeviceError:
-            foreground = None
-        if (foreground is not None and foreground.package == actions.boss_package
-                and foreground.activity == before[0].activity):
-            snapshot = before
-    page, ui_xml = snapshot if snapshot is not None else _read_page(
-        actions, deadline=deadline, operation_id=operation_id,
+    snapshot = _reusable_open_messages_before(
+        actions, before, deadline=deadline, operation_id=operation_id,
     )
-    if page.package != actions.boss_package:
-        page = enter_app(actions, deadline=deadline, operation_id=operation_id)
+    if snapshot is not None:
+        page, ui_xml = snapshot
+    else:
         page, ui_xml = _read_page(actions, deadline=deadline, operation_id=operation_id)
+    if page.package != actions.boss_package:
+        page, ui_xml = _enter_app_snapshot(
+            actions, deadline=deadline, operation_id=operation_id,
+        )
         if page.package != actions.boss_package:
             raise _action_error(
                 actions, "launch_not_confirmed", operation_id, page,
                 effect_may_have_occurred=True,
             )
+    else:
+        try:
+            page, ui_xml = _wait_for_supported_page(
+                actions, deadline=deadline, operation_id=operation_id,
+                page=page, ui_xml=ui_xml,
+            )
+        except BossActionError as error:
+            error.page = error.page or page
+            raise
+        except DeviceError as error:
+            raise _action_error(actions, error.reason, operation_id, page,
+                                device_error=error) from error
+        if page.package != actions.boss_package:
+            raise _action_error(actions, "navigation_wrong_page", operation_id, page)
     if ui_xml is None:
         raise _action_error(
             actions, "invalid_page", operation_id, page,
