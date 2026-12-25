@@ -7,10 +7,8 @@
 
 from __future__ import annotations
 
-import sqlite3
 import uuid
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 from actions.boss import BossActions
@@ -20,7 +18,7 @@ from database.queries import open_db
 from workflows.context import RunContext
 
 from .._output import emit_json
-from .unread_messages import _REQUIRED_TABLES
+from ._workflow_support import check_existing_database, run_shared_preflight
 
 
 def new_operation_id() -> str:
@@ -69,51 +67,25 @@ def unread_reply_command(args: Any) -> int:
     if type(max_seconds) is not int or max_seconds <= 0:
         return emit_json(_failed(operation_id, "max_seconds_invalid"), 2)
 
-    root = Path.cwd().resolve()
-    from ._profile_store import default_profile_path, resolve_path
-
-    profile_path = resolve_path(getattr(args, "profile", None), default_profile_path())
-    try:
-        from llm.preflight import check_llm_preflight, load_profile
-
-        preflight = check_llm_preflight(
-            settings,
-            profile_path,
-            repo_root=root,
-            prompt_dir=root / "llm" / "prompts",
-            env_path=root / ".env",
-            probe=True,
-        )
-    except Exception:
-        return emit_json(_failed(operation_id, "preflight_unavailable"), 2)
-    if not preflight.ok:
-        payload = _failed(operation_id, "preflight_failed")
-        payload["preflight_errors"] = list(preflight.blocking_codes)
+    profile, reason, blocking_codes = run_shared_preflight(
+        settings, getattr(args, "profile", None),
+    )
+    if reason is not None:
+        payload = _failed(operation_id, reason)
+        if blocking_codes is not None:
+            payload["preflight_errors"] = list(blocking_codes)
         return emit_json(payload, 2)
-    loaded = load_profile(profile_path)
-    if not loaded.valid or loaded.profile is None:
-        return emit_json(_failed(operation_id, loaded.error_code or "profile_invalid"), 2)
-    profile = loaded.profile
 
     from workflows.boss.unread_reply import _resolve_conversation_key
     from workflows.boss.unread_graph import run_unread_graph
 
     connection = None
     try:
-        try:
-            connection = open_db(settings.db_path, initialize=False, create=False)
-            integrity = connection.execute("PRAGMA quick_check").fetchall()
-            tables = {
-                row[0] for row in connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
-        except (OSError, sqlite3.Error, ValueError):
-            return emit_json(_failed(operation_id, "database_unavailable"), 1)
-        if len(integrity) != 1 or integrity[0][0] != "ok":
-            return emit_json(_failed(operation_id, "database_unavailable"), 1)
-        if not _REQUIRED_TABLES.issubset(tables):
-            return emit_json(_failed(operation_id, "database_schema_invalid"), 1)
+        connection, database_failure = check_existing_database(
+            settings.db_path, open_db=open_db,
+        )
+        if database_failure is not None:
+            return emit_json(_failed(operation_id, database_failure), 1)
         trace = TraceContext.create(log_dir=settings.trace_log_dir)
         device = AndroidAdbDevice(
             serial.strip(), config=settings.to_adb_config(), trace=trace,
