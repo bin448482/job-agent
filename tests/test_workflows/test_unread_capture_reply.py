@@ -69,7 +69,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
     def _ctx(self, operation_id: str = "op-unread-reply") -> RunContext:
         """建立内存业务库并登记目标会话行，返回运行上下文。"""
 
-        from database.models import HRConversation
 
         connection = open_db(":memory:")
         self.addCleanup(connection.close)
@@ -99,7 +98,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
     def test_already_answered_reconcile_closes_followup_and_scan_predicate(self):
         """已存出站对账关闭待办；预览仍是最后出站时去重命中，预览变化不命中。"""
 
-        from database.models import HRConversation, HRMessage
         from database.queries import boss_conversation_key
         from workflows.boss.unread_messages import _task_record
 
@@ -736,7 +734,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
     def test_run_target_graph_starts_with_saved_conversation_and_fake_actions(self):
         """目标图续跑清除旧恢复控制，加载已保存会话并抵达假设备打开步骤。"""
 
-        from database.models import HRConversation
 
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "business.sqlite3"
@@ -922,8 +919,6 @@ class UnreadReplyEntryTests(unittest.TestCase):
     def test_hash_target_reproduces_input_invalid(self):
         """把证据哈希键当决策目标会复现 input_invalid，证明修复点。"""
 
-        from workflows.boss.hr_decision import decide_hr_intent
-        from workflows.boss.unread_capture import _target_message_key
         from workflows.boss.unread_messages import _model_result
 
         view = self._view()

@@ -192,7 +192,6 @@ class TestInboxReconcileReplyCLI(unittest.TestCase):
         """建立无 pending 待办但存在 unknown 人工回复预占的临时业务库。"""
 
         from database.models import HRConversation, HRMessage
-        from workflows import records
         from workflows.context import RunContext
 
         key = "conv-reconcile-reply"

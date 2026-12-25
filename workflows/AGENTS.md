@@ -114,7 +114,7 @@ unknown 外部动作（文本发送、顶部入口、拒绝删除）通过 `reco
 | 类别 | 当前文件 | 职责 |
 |---|---|---|
 | CLI 可见业务入口 | `boss/new_jobs.py`、`boss/unread_messages.py`、`boss/unread_reply.py`、`boss/chat_shortcut.py`、`boss/message_cleanup.py` | 接收参数、执行一个明确的业务批次或单次动作；对外工作流入口为 `new-jobs`、`unread-messages`、`unread-reply`、`chat-shortcut` 与 `cleanup`（只读 dry-run / 正式删除）。 |
-| 图编排与检查点 | `boss/unread_graph.py`（兼容导出）、`boss/unread/`（图实现包，含 `nodes_actions_helpers.py` 纯判定 helper）、`boss/checkpoint.py`、`boss/graph_runtime.py` | 保存未读工作流的节点顺序、条件边、恢复状态和 LangGraph/SqliteSaver 装配；节点拆分与合同见 `boss/AGENTS.md`。 |
+| 图编排与检查点 | `boss/unread_graph.py`（兼容导出）、`boss/unread/`（图实现包，含 `nodes_actions_helpers.py` 纯判定 helper 与 `nodes_actions_records.py` 顶部动作预留/审计 mixin）、`boss/checkpoint.py`、`boss/graph_runtime.py` | 保存未读工作流的节点顺序、条件边、恢复状态和 LangGraph/SqliteSaver 装配；节点拆分与合同见 `boss/AGENTS.md`。 |
 | 采集、语义与视觉 | `boss/unread_capture.py`、`boss/hr_decision.py`、`boss/unread_visual.py` | 分别负责会话采集、HR 语义判定和受限截图审核；不直接发送或删除。 |
 | 异常恢复 | `boss/unread_recovery.py` | 识别弹窗、保存现场、生成恢复候选并执行单步复核。 |
 | 只读清理扫描 | `boss/message_cleanup.py`、`boss/message_cleanup_helpers.py` | 保守时间/身份/候选纯函数（迁入 helper 模块并由旧模块重导出）、只读分页 dry-run，以及先审计后删除的正式删除批次。 |
