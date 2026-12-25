@@ -21,9 +21,9 @@ from llm.schemas import (
 from tests.support.xml import hierarchy, node
 from workflows.boss.hr_decision import decide_hr_intent
 from workflows.unread_classification import (
+    CATEGORY_RETRYABLE,
     CATEGORY_UNKNOWN,
     classify_unread_reason,
-    needs_retry,
     needs_review,
 )
 
@@ -362,7 +362,7 @@ class PromptInjectionSyntheticTests(unittest.TestCase):
             ("reply_send_unknown", "partial"),
         ):
             category = classify_unread_reason(reason, status=status)
-            self.assertFalse(needs_retry(category))
+            self.assertNotEqual(category, CATEGORY_RETRYABLE)
             self.assertTrue(needs_review(category))
 
         from workflows.boss.unread.helpers import (

@@ -17,7 +17,7 @@
 - `followups.py`：HR 待办、unknown 动作待办、追问回复预留/核销/收敛（`reserve_hr_followup_reply`、`record_hr_followup_reply_result`、`confirm_hr_followup_reply_not_sent`、`resolve_hr_followup`、`reconcile_pending_followups_after_outbound`）。
 - `hr_replies.py`：未读 HR 回复决定、预留、结果核销与 unknown 收敛（`save_hr_decision`、`reserve_hr_reply`、`record_hr_reply_result`、`reconcile_hr_reply_unknown`）。
 - `checkpoint.py`：未读扫描检查点读写、结案与 BOSS HR 会话身份登记（`register_boss_hr`）。
-- `discovery.py`：未读发现观察、采集提交、发现结案/收敛与回复发送文本解析（`save_unread_observation`、`finish_unread_discovery`、`reconcile_unread_discovery`、`commit_hr_capture`）。
+- `discovery.py`：未读发现观察、采集提交、发现结案与回复发送文本解析（`save_unread_observation`、`finish_unread_discovery`、`commit_hr_capture`）。
 - `unread_reconcile.py`：凭只读证据收敛未读顶部入口动作与回复发送的 unknown 图动作和发现记录（`reconcile_unknown_unread_action`、`reconcile_unknown_unread_resume`、`reconcile_unknown_unread_reply_send`）。
 - `jobs.py`：新职位批次的职位发现/详情、决定创建与收尾、会话启动、招呼发送核销、冷却/日限计算与未完成决定查询。
 - `AGENTS.md`：本目录职责、文件索引与维护要求。
