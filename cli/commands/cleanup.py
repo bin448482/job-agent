@@ -230,23 +230,18 @@ def cleanup_command(args: Any) -> int:
 
     if delete:
         result = _run_delete(args, settings, operation_id)
-        return _emit(result, _exit_code(result, delete=True))
+        return _emit(result, _exit_code(result))
     try:
         result = _run_dry_run(args, settings, operation_id)
     except Exception:
         return _emit(cleanup_failure(operation_id, "workflow_setup_failed", dry_run=True), 1)
-    return _emit(result, _exit_code(result, delete=False))
+    return _emit(result, _exit_code(result))
 
 
-def _exit_code(result: dict[str, Any], *, delete: bool) -> int:
+def _exit_code(result: dict[str, Any]) -> int:
     """把清理结果映射为退出码：0 按合同完成、2 参数/配置错、1 其余异常。"""
 
-    status = result.get("status")
-    if delete:
-        if status == "completed":
-            return 0
-        return 1
-    return 0 if status == "completed" else 1
+    return 0 if result.get("status") == "completed" else 1
 
 
 __all__ = [
