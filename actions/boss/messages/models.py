@@ -141,12 +141,20 @@ class ConversationView:
 
 @dataclass(frozen=True)
 class ConversationStartResult:
-    """区分新沟通与进入已有会话，并保留本轮发送前可见的消息。"""
+    """区分新沟通、进入已有会话与已核验跳过的职位建议层。
+
+    ``status`` 缺省 ``started``（既有行为）；``skipped`` 且 ``reason`` 为
+    ``job_match_suggestion`` 表示唯一不匹配建议层已关闭并核验回到职位详情，
+    未开始沟通、不得登记会话或发送招呼。``evidence`` 仅保存脱敏结构结论。
+    """
 
     ref: ConversationRef
     mode: str
     initial_messages: tuple[Message, ...]
     page: PageState
+    status: str = "started"
+    reason: str | None = None
+    evidence: dict[str, object] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

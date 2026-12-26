@@ -140,11 +140,70 @@ def start_conversation(
 
     if not isinstance(ref, JobRef):
         raise ValueError("ref must be a JobRef")
+
+    def skipped_mismatch_result(detail_page: PageState, detail_root: ET.Element) -> ConversationStartResult:
+        """构造已关闭建议层后的稳定跳过结果，不登记会话也不进入发送。"""
+
+        fields = jobs._detail_values(detail_root)
+        return ConversationStartResult(
+            ConversationRef(
+                contact=fields.get("recruiter") or ref.recruiter,
+                company=fields.get("company") or ref.company,
+                job=fields.get("title") or ref.title,
+            ),
+            "job_match_suggestion", (), detail_page,
+            status="skipped",
+            reason="job_match_suggestion",
+            evidence={
+                "dialog": "job_match_suggestion",
+                "closed": True,
+                "returned_to_detail": True,
+                "close_clicks": 1,
+            },
+        )
+
+    def observe_after_effect(
+        observed_page: PageState, observed_xml: str | None,
+    ) -> ConversationStartResult | None:
+        """点击后若出现不匹配建议层，仅关闭唯一 ``iv_close`` 并返回跳过结果。"""
+
+        if not isinstance(observed_xml, str) or not observed_xml:
+            return None
+        try:
+            observed_root = ET.fromstring(observed_xml)
+        except ET.ParseError:
+            return None
+        suggestion = navigation.job_match_suggestion_dialog(observed_root)
+        if suggestion.status == "absent":
+            return None
+        detail_page, detail_root = jobs._dismiss_job_match_suggestion(
+            actions, observed_page, observed_root, deadline=deadline,
+            operation_id=operation_id, effect_before=True,
+        )
+        return skipped_mismatch_result(detail_page, detail_root)
+
     page, xml = _read_page(actions, deadline, operation_id)
-    if page.kind != PageKind.JOB_DETAIL or xml is None:
+    if xml is None:
+        raise _error(actions, "unsupported_page", operation_id, page)
+    try:
+        page_root = ET.fromstring(xml)
+    except ET.ParseError as error:
+        raise _error(actions, "invalid_page", operation_id, page) from error
+    initial_suggestion = navigation.job_match_suggestion_dialog(page_root)
+    if initial_suggestion.status != "absent":
+        if page.package != actions.boss_package or page.kind not in {
+            PageKind.JOB_DETAIL, PageKind.DIALOG,
+        }:
+            raise _error(actions, "unsupported_page", operation_id, page)
+        detail_page, detail_root = jobs._dismiss_job_match_suggestion(
+            actions, page, page_root, deadline=deadline,
+            operation_id=operation_id, effect_before=False,
+        )
+        return skipped_mismatch_result(detail_page, detail_root)
+    if page.kind != PageKind.JOB_DETAIL:
         raise _error(actions, "unsupported_page", operation_id, page)
     page, detail_root, detail_fields = jobs._restore_detail_fields(
-        actions, page, ET.fromstring(xml), deadline=deadline, operation_id=operation_id,
+        actions, page, page_root, deadline=deadline, operation_id=operation_id,
     )
 
     buttons = _button_targets(detail_root, {"立即沟通", "继续沟通"})
@@ -156,16 +215,25 @@ def start_conversation(
     chat_page, chat_xml = navigation._read_after_effect(
         actions, deadline=deadline, operation_id=operation_id, previous_page=page,
     )
+    skipped = observe_after_effect(chat_page, chat_xml)
+    if skipped is not None:
+        return skipped
     chat_page, chat_xml, mode = _confirm_conversation_dialog(
         actions, chat_page, chat_xml, mode,
         deadline=deadline, operation_id=operation_id,
     )
+    skipped = observe_after_effect(chat_page, chat_xml)
+    if skipped is not None:
+        return skipped
     if chat_page.kind == PageKind.CHAT and mode == "existing_conversation":
         # 客户端可能先显示旧会话、再异步弹出“是否继续沟通”确认框；有界复查一次。
         settle = min(_CONVERSATION_DIALOG_SETTLE_S, max(0.0, deadline - time.monotonic()))
         if settle > 0:
             time.sleep(settle)
         late_page, late_xml = _read_page(actions, deadline, operation_id)
+        skipped = observe_after_effect(late_page, late_xml)
+        if skipped is not None:
+            return skipped
         chat_page, chat_xml, mode = _confirm_conversation_dialog(
             actions, late_page, late_xml, mode,
             deadline=deadline, operation_id=operation_id,

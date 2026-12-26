@@ -59,6 +59,19 @@ class JobSummary:
 
 
 @dataclass(frozen=True)
+class JobMatchSuggestionRecoveryResult:
+    """记录只读核对并关闭“与职位要求不匹配”建议层后的稳定证据。"""
+
+    status: str
+    reason: str | None
+    page: PageState | None
+    close_clicks: int
+    identity_matched: bool
+    dialog_present: bool
+    returned_to_detail: bool
+
+
+@dataclass(frozen=True)
 class JobDetail:
     """返回详情页已读字段、一次滚动观察及保守的完整度结论。"""
 
@@ -942,6 +955,225 @@ def _fully_visible_card(
                  deadline=deadline, operation_id=operation_id, page=before.state)
         time.sleep(min(0.3, navigation._remaining_timeout(actions, deadline, operation_id, before.state)))
     raise AssertionError("unreachable")
+
+
+def _tap_bounds(
+    actions: BossActions,
+    bounds: tuple[int, int, int, int],
+    page: PageState,
+    *,
+    deadline: float,
+    operation_id: str,
+    effect_before: bool = False,
+) -> None:
+    """核对屏幕范围后通过设备接口只点击一次指定控件边界中心。"""
+
+    left, top, right, bottom = bounds
+    try:
+        size = actions.device.get_screen_size(
+            timeout_s=navigation._remaining_timeout(actions, deadline, operation_id, page),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise _error(
+            actions, error.reason, operation_id, page,
+            effect_may_have_occurred=effect_before, device_error=error,
+        ) from error
+    except BossActionError as error:
+        error.effect_may_have_occurred |= effect_before
+        raise
+    if not (0 <= left < right <= size.width and 0 <= top < bottom <= size.height):
+        raise _error(
+            actions, "target_out_of_bounds", operation_id, page,
+            effect_may_have_occurred=effect_before,
+        )
+    try:
+        remaining = navigation._remaining_timeout(actions, deadline, operation_id, page)
+        actions.device.tap(
+            (left + right) // 2, (top + bottom) // 2,
+            timeout_s=remaining, parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise _error(
+            actions, error.reason, operation_id, page,
+            effect_may_have_occurred=True, device_error=error,
+        ) from error
+    except BossActionError as error:
+        error.effect_may_have_occurred |= effect_before
+        raise
+
+
+def _dismiss_job_match_suggestion(
+    actions: BossActions,
+    page: PageState,
+    root: ET.Element,
+    *,
+    deadline: float,
+    operation_id: str,
+    effect_before: bool = False,
+) -> tuple[PageState, ET.Element]:
+    """只点击唯一 ``iv_close`` 关闭不匹配建议层并核验回到职位详情。
+
+    禁止点击 ``btn_go`` 或其它按钮；结构歧义/未识别直接失败且零点击；关闭后
+    仍有建议层或页面不是职位详情时报 ``job_match_suggestion_close_unverified``，
+    不猜测是否已开始沟通。
+    """
+
+    dialog = navigation.job_match_suggestion_dialog(root)
+    if dialog.status == "absent":
+        raise _error(
+            actions, "job_match_suggestion_absent", operation_id, page,
+            effect_may_have_occurred=effect_before,
+        )
+    if dialog.status == "ambiguous":
+        raise _error(
+            actions, "job_match_suggestion_ambiguous", operation_id, page,
+            effect_may_have_occurred=effect_before,
+        )
+    if dialog.status != "ready" or dialog.close_bounds is None:
+        raise _error(
+            actions, "job_match_suggestion_unrecognized", operation_id, page,
+            effect_may_have_occurred=effect_before,
+        )
+    _tap_bounds(
+        actions, dialog.close_bounds, page, deadline=deadline,
+        operation_id=operation_id, effect_before=effect_before,
+    )
+    remaining = max(0.0, deadline - time.monotonic())
+    try:
+        after_page, after_xml = navigation._read_after_effect(
+            actions, deadline=deadline, operation_id=operation_id,
+            previous_page=page, wait_s=min(3.0, remaining),
+        )
+    except BossActionError as error:
+        error.effect_may_have_occurred = True
+        raise
+    except DeviceError as error:
+        raise _error(
+            actions, error.reason, operation_id, page,
+            effect_may_have_occurred=True, device_error=error,
+        ) from error
+    if (
+        after_page.package != actions.boss_package
+        or after_page.kind != PageKind.JOB_DETAIL
+        or after_xml is None
+    ):
+        raise _error(
+            actions, "job_match_suggestion_close_unverified", operation_id, after_page,
+            effect_may_have_occurred=True,
+        )
+    try:
+        after_root = ET.fromstring(after_xml)
+    except ET.ParseError as error:
+        raise _error(
+            actions, "job_match_suggestion_close_unverified", operation_id, after_page,
+            effect_may_have_occurred=True,
+        ) from error
+    if navigation.job_match_suggestion_dialog(after_root).status != "absent":
+        raise _error(
+            actions, "job_match_suggestion_close_unverified", operation_id, after_page,
+            effect_may_have_occurred=True,
+        )
+    return after_page, after_root
+
+
+def _recovery_identity_status(root: ET.Element, ref: JobRef) -> str:
+    """核对当前详情已读身份字段与待恢复职位记录，返回 matched/mismatch/unavailable。"""
+
+    def normalized(value: str | None) -> str | None:
+        """折叠大小写与连续空白后比较展示身份字段。"""
+
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return " ".join(value.casefold().split())
+
+    observed = _detail_values(root)
+    expected_title = normalized(_normalize_title(ref.title))
+    expected_company = normalized(_normalize_company(ref.company))
+    observed_title = normalized(observed.get("title"))
+    observed_company = normalized(observed.get("company"))
+    expected_recruiter = normalized(_normalize_recruiter(ref.recruiter))
+    if not expected_title or not expected_company:
+        return "unavailable"
+    if not observed_title or not observed_company:
+        return "unavailable"
+    if observed_title != expected_title:
+        return "mismatch"
+    if not _company_compatible(observed_company, expected_company):
+        return "mismatch"
+    if expected_recruiter and normalized(observed.get("recruiter")) != expected_recruiter:
+        return "mismatch"
+    return "matched"
+
+
+def recover_job_match_suggestion(
+    actions: BossActions,
+    ref: JobRef,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> JobMatchSuggestionRecoveryResult:
+    """只读核对当前职位详情与不匹配建议层，安全关闭弹层并返回现场证据。
+
+    仅在 BOSS 职位详情页、身份与已保存职位一致、建议层结构完整且唯一可点击
+    ``iv_close`` 可用时点击一次关闭并复核回到同一职位详情；任何不符、缺失、
+    歧义或关闭后未证实均抛稳定错误且不猜点击。
+    """
+
+    if not isinstance(ref, JobRef):
+        raise ValueError("ref must be a JobRef")
+    state, root = _read_view(actions, deadline=deadline, operation_id=operation_id)
+    on_job_detail_activity = bool(
+        state.kind == PageKind.JOB_DETAIL
+        and state.activity
+        and state.activity.endswith("BossJobPagerActivity")
+    )
+    if state.package != actions.boss_package or not (
+        _detail_page(state, root, boss_package=actions.boss_package)
+        or on_job_detail_activity
+    ):
+        raise _error(actions, "job_match_suggestion_page_mismatch", operation_id, state)
+    identity_before = _recovery_identity_status(root, ref)
+    if identity_before == "mismatch":
+        raise _error(actions, "job_match_suggestion_identity_mismatch", operation_id, state)
+    dialog = navigation.job_match_suggestion_dialog(root)
+    if dialog.status == "absent":
+        raise _error(actions, "job_match_suggestion_absent", operation_id, state)
+    if dialog.status == "ambiguous":
+        raise _error(actions, "job_match_suggestion_ambiguous", operation_id, state)
+    if dialog.status != "ready":
+        raise _error(actions, "job_match_suggestion_unrecognized", operation_id, state)
+    after_page, after_root = _dismiss_job_match_suggestion(
+        actions, state, root, deadline=deadline, operation_id=operation_id,
+        effect_before=False,
+    )
+    if after_page.package != actions.boss_package or not _detail_page(
+        after_page, after_root, boss_package=actions.boss_package,
+    ):
+        raise _error(
+            actions, "job_match_suggestion_close_unverified", operation_id, after_page,
+            effect_may_have_occurred=True,
+        )
+    identity_after = _recovery_identity_status(after_root, ref)
+    if identity_after != "matched":
+        reason = (
+            "job_match_suggestion_identity_mismatch"
+            if identity_before == "unavailable" and identity_after == "mismatch"
+            else "job_match_suggestion_close_unverified"
+        )
+        raise _error(
+            actions, reason, operation_id, after_page,
+            effect_may_have_occurred=True,
+        )
+    return JobMatchSuggestionRecoveryResult(
+        status="dismissed",
+        reason="job_match_suggestion",
+        page=after_page,
+        close_clicks=1,
+        identity_matched=True,
+        dialog_present=True,
+        returned_to_detail=True,
+    )
 
 
 def open_job(

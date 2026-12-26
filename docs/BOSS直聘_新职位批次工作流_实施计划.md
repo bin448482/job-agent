@@ -5,12 +5,17 @@
 ```mermaid
 flowchart TD
     START[启动批次] --> LOAD[读取配置与固定招呼]
-    LOAD --> GATE[检查冷却与自然日日限]
+    LOAD --> RECOVER{存在遗留 unknown conversation_start?}
+    RECOVER -->|是| CHECKREC[只读核对决定/操作/职位身份与现场建议层]
+    CHECKREC -->|证据不符或失败| STOP
+    CHECKREC -->|唯一关闭并回详情| CONVERGE[原子收敛 not_performed/跳过并保留审计]
+    CONVERGE --> GATE
+    RECOVER -->|否| GATE[检查冷却与自然日日限]
     GATE -->|不满足| END[收尾并返回结果]
     GATE -->|允许| LIST[读取当前职位列表]
     LIST --> NEXT{还有候选职位}
     NEXT -->|没有| END
-    NEXT -->|有| DUP{职位已完成或需对账}
+    NEXT -->|有| DUP{职位已完成/需对账/不匹配已跳过}
     DUP -->|是| LIST
     DUP -->|否| BUDGET{剩余预算不高于 60 秒}
     BUDGET -->|是| END
@@ -19,14 +24,18 @@ flowchart TD
     CHECK -->|否或 unknown| STOP[暂停并保留审计]
     CHECK -->|职位已关闭| LIST
     CHECK -->|是| CONTACT[开始沟通并登记会话]
-    CONTACT --> SEND[核验招呼全文后单次发送]
+    CONTACT --> MISMATCH{出现“与职位要求不匹配”建议层?}
+    MISMATCH -->|唯一关闭并回详情| SKIP[conversation_start=not_performed 并跳过该职位]
+    SKIP --> LIST
+    MISMATCH -->|否| SEND[核验招呼全文后单次发送]
+    MISMATCH -->|结构歧义或关闭未证实| STOP
     SEND --> RESULT{发送结果}
     RESULT -->|已核验| DONE[记录职位完成]
     RESULT -->|unknown| STOP
     DONE --> LIST
 ```
 
-已完成或需对账的职位会跳过并继续扫描；unknown 不重放。剩余预算不高于 60 秒时不再打开下一职位。
+已完成、需对账或不匹配已跳过的职位会跳过并继续扫描；unknown 不重放。剩余预算不高于 60 秒时不再打开下一职位。批次入口会先自动核对并安全收敛当前现场的遗留 unknown `conversation_start`（见下节）。
 
 入口：
 
@@ -34,16 +43,28 @@ flowchart TD
 python -m cli workflow new-jobs --serial SERIAL
 ```
 
-命令会操作真实设备并可能开始沟通、发送招呼。stdout 为单行 JSON。新职位批次不调用 LLM，也不要求 `LLM_*` 配置；固定招呼默认明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能并附个人主页 `www.miidea.top`（不含 GitHub 项目链接；项目实现链接保留在 HR 回复后的身份披露句中），可由本机画像的 `new_job_greeting` 覆盖。默认批次大小为 5、自然日上限为 10、冷却为 30 分钟；`--manual` 只跳过冷却，不跳过日限。可选 `--evidence-dir DIR` 将打开职位前后的诊断证据写到本机目录。
+命令会操作真实设备并可能开始沟通、发送招呼。stdout 为单行 JSON。新职位批次不调用 LLM，也不要求 `LLM_*` 配置；固定招呼默认明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能并附个人主页 `www.miidea.top`（不含 GitHub 项目链接；项目实现链接保留在 HR 回复后的身份披露句中），可由本机画像的 `new_job_greeting` 覆盖。默认批次大小为 5、自然日上限为 10、冷却为 30 分钟；`--manual` 只跳过冷却，不跳过日限。可选 `--evidence-dir DIR` 将打开职位前后的诊断证据写到本机目录。结果 JSON 额外提供 `skipped_mismatch`（不匹配建议层或已标记跳过职位数）与 `recovered_conversation_start`（本批收敛的遗留 unknown 数）。
 
 ## 行为边界
 
-- 点击前用最新列表证据唯一定位职位；职位已完成或需对账时跳过，避免重复发送。
+- 点击前用最新列表证据唯一定位职位；职位已完成、需对账或不匹配已跳过时跳过，避免重复发送。
 - 明确的“该职位已关闭”或“停止招聘”页面可跳过该职位；无法确认关闭、页面来源或目标身份时暂停。
+- 开始沟通前/点击后在职位详情出现“与职位要求不匹配”建议弹层时，按唯一标题 `与职位要求不匹配`、含“建议完善简历/沟通其他职位”的唯一 `tv_desc`、唯一可点击有效 bounds 的 `iv_close` 识别；只点击 `iv_close`，禁止点击 `btn_go`/去补充/去完善等建议按钮，关闭后核验回到职位详情。该职位按可预期不匹配跳过：`conversation_start` 记 `not_performed`（`action_taken=0`，`decision_value.reason=job_match_suggestion`），不写 performed/unknown、不登记会话、不发送招呼、不推进顶部动作、不重试同职位，返回职位列表继续下一职位；后续批次看到 `skipped_mismatch` 只跳过。弹层结构歧义、多个 `iv_close`、标题不符、关闭控件缺失/不可点击、真实普通 dialog、登录页或关闭后无法证明回到无弹层详情时保守失败/暂停（点击后 `effect_may_have_occurred=True` 记 unknown），不误点。
+- 批次入口对遗留 `conversation_start=unknown` 做只读现场核对：先校验决定/operation/职位身份且不存在 performed/pending `conversation_start`、任何 `send_text`、`job_completed`、职位完成字段或关联 `hr_conversations` 冲突；仅当手机当前就在该职位详情、身份与职位记录一致、建议层结构完整可安全关闭时调用 `BossActions.recover_job_match_suggestion` 只点击唯一 `iv_close` 并复核回详情与身份，随后单事务把旧 unknown 收敛为 `not_performed`/跳过（保留旧 operation 终态、原 payload/`device_operation_id`、脱敏恢复证据与 transition，`recovered_conversation_start` 计数），同批继续处理下一职位。弹层不存在、页面/身份不符、证据不足、歧义或关闭未证实均保持 unknown 暂停并返回稳定原因，不写库、不重放、不打开列表。既有 pending operation 仍优先阻塞。
 - 输入全文并核验后最多点击一次发送。结果为 `unknown` 时保留审计并停止，不重放。
 - 启动沟通时登记会话；职位完成状态以已核验的动作结果为准，不用程序计数掩盖未决副作用。
 - 剩余预算不高于 60 秒时，当前实现会在打开下一职位前收尾；该余量尚未实机校准。
 
+## 遗留 unknown 现场恢复用法
+
+官方 CLI 不需要人工关弹层：保持手机停在出现“与职位要求不匹配”建议层的该职位详情页，重新运行同一入口即可自动核对、关闭并继续批次：
+
+```powershell
+python -m cli workflow new-jobs --serial SERIAL --max-seconds 180
+```
+
+若现场已不在该职位详情、建议层缺失/歧义、身份不符或数据库已有 performed/问候语/会话冲突，命令返回 `paused` 与稳定原因（如 `job_match_suggestion_page_mismatch`、`job_match_suggestion_identity_mismatch`、`job_match_suggestion_absent`、`job_match_suggestion_ambiguous`、`job_match_suggestion_close_unverified`、`conversation_start_already_performed`、`conversation_start_greeting_present`），原 unknown 记录保持不变且不重放沟通/发送。以上流程只使用合成 XML/PNG、内存/临时 SQLite 与替身验证，本次未操作真实手机或正式库。
+
 ## 状态
 
-新职位批次核心流程已有真机现场运行记录（跑通并发送固定招呼）。确定性验收以合成合同测试覆盖去重跳过、预算约束、草稿哈希替换、页面/身份/未知结果等合同，真实职位状态只作现场观察；独立页面回放取决于本机语料。R3 正式评估未达门槛已按用户 2026-12-25 决定记录豁免（不等同通过）、R4 直连手机设备层已完成，当前验收状态（含 CI 云端待确认）以 [测试验收体系说明](job-agent_测试验收体系_说明.md) 为准；不把离线/合成结果冒称为真机通过，真实 BOSS 运行仅作现场观察。
+新职位批次核心流程已有真机现场运行记录（跑通并发送固定招呼）。确定性验收以合成合同测试覆盖去重跳过、预算约束、草稿哈希替换、页面/身份/未知结果、不匹配建议层跳过与遗留 unknown 恢复等合同，真实职位状态只作现场观察；独立页面回放取决于本机语料。R3 正式评估未达门槛已按用户 2026-12-25 决定记录豁免（不等同通过）、R4 直连手机设备层已完成，当前验收状态（含 CI 云端待确认）以 [测试验收体系说明](job-agent_测试验收体系_说明.md) 为准；不把离线/合成结果冒称为真机通过，真实 BOSS 运行仅作现场观察。

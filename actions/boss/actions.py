@@ -12,7 +12,7 @@ from actions.device.android_adb import AndroidAdbDevice
 from actions.device.interface import DeviceError, ScreenSize
 
 from . import cleanup, jobs, messages, navigation, recovery, shortcuts
-from .jobs import JobDetail, JobRef, JobSummary
+from .jobs import JobDetail, JobMatchSuggestionRecoveryResult, JobRef, JobSummary
 from .messages import (
     ConversationFilterMode, ConversationRef, ConversationSummary, ConversationView,
     ConversationStartResult, SendTextResult,
@@ -353,6 +353,19 @@ class BossActions:
             "start_conversation",
             timeout_s,
             lambda deadline, operation_id: messages.start_conversation(
+                self, ref, deadline=deadline, operation_id=operation_id
+            ),
+        )
+
+    def recover_job_match_suggestion(
+        self, ref: JobRef, *, timeout_s: float,
+    ) -> JobMatchSuggestionRecoveryResult:
+        """在遗留 unknown 现场核对职位详情与不匹配建议层并只点击唯一关闭。"""
+
+        return self._run_action(
+            "recover_job_match_suggestion",
+            timeout_s,
+            lambda deadline, operation_id: jobs.recover_job_match_suggestion(
                 self, ref, deadline=deadline, operation_id=operation_id
             ),
         )

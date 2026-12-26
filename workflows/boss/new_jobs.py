@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from actions.boss import BossActionError, BossActions, JobDetail, JobSummary, JobsSource, PageKind
+from actions.boss import BossActionError, BossActions, JobDetail, JobRef, JobSummary, JobsSource, PageKind
 from actions.device.interface import DeviceError, DeviceState
 from actions.device.trace import trace_unavailable_marker
 from config.settings import Settings
@@ -42,6 +42,8 @@ class NewJobBatchResult:
     skipped_completed: int
     skipped_reconciliation: int
     skipped_closed: int
+    skipped_mismatch: int
+    recovered_conversation_start: int
     contacts_started: int
     greetings_sent: int
     input_method_results: tuple[dict[str, object], ...]
@@ -69,6 +71,8 @@ class _Counts:
     skipped_completed: int = 0
     skipped_reconciliation: int = 0
     skipped_closed: int = 0
+    skipped_mismatch: int = 0
+    recovered_conversation_start: int = 0
     contacts_started: int = 0
     greetings_sent: int = 0
     input_method_results: list[dict[str, object]] = field(default_factory=list)
@@ -178,6 +182,8 @@ def _result(
         skipped_completed=counts.skipped_completed,
         skipped_reconciliation=counts.skipped_reconciliation,
         skipped_closed=counts.skipped_closed,
+        skipped_mismatch=counts.skipped_mismatch,
+        recovered_conversation_start=counts.recovered_conversation_start,
         contacts_started=counts.contacts_started,
         greetings_sent=counts.greetings_sent,
         input_method_results=tuple(counts.input_method_results),
@@ -242,6 +248,84 @@ def _stop_for_action_error(
         return _result(ctx, counts, status="paused", reason="operation_finalize_failed", errors=errors)
 
 
+def _recover_unknown_conversation_starts(
+    ctx: RunContext,
+    actions: BossActions,
+    rows: list[dict[str, Any]],
+    counts: _Counts,
+) -> str | None:
+    """对遗留 unknown conversation_start 逐条做只读现场核对并安全收敛。
+
+    每条先校验决定/operation/job 身份且无已开聊或问候语冲突，再调用动作层
+    核对当前职位详情身份与不匹配建议层、只点击唯一 ``iv_close``。证据不足、
+    页面/身份不符或关闭未证实均返回稳定原因，保持 unknown 零写库不重放。
+    """
+
+    for row in rows:
+        decision_id = int(row["decision_id"])
+        job_id = int(row["job_id"])
+        operation_id = str(row["operation_id"])
+        try:
+            status = records.conversation_start_recovery_status(
+                ctx.connection, decision_id=decision_id, job_id=job_id,
+                operation_id=operation_id,
+            )
+        except records.RecordError as error:
+            return error.reason
+        if status == "already_skipped":
+            continue
+        if status != "ready":
+            return "conversation_start_recovery_unverified"
+        ref = JobRef(
+            title=row.get("title"), company=row.get("company"),
+            recruiter=row.get("recruiter"),
+        )
+        try:
+            result = actions.recover_job_match_suggestion(
+                ref, timeout_s=_remaining_timeout(ctx),
+            )
+        except TimeoutError:
+            return "time_budget_reached"
+        except (BossActionError, DeviceError) as error:
+            return error.reason
+        except Exception:
+            return "conversation_start_recovery_failed"
+        if (
+            getattr(result, "status", None) != "dismissed"
+            or getattr(result, "reason", None) != records.JOB_MATCH_SKIP_REASON
+        ):
+            reason = getattr(result, "reason", None)
+            return reason if isinstance(reason, str) and reason else (
+                "conversation_start_recovery_unverified"
+            )
+        if (
+            getattr(result, "identity_matched", False) is not True
+            or getattr(result, "dialog_present", False) is not True
+            or getattr(result, "returned_to_detail", False) is not True
+            or type(getattr(result, "close_clicks", None)) is not int
+            or getattr(result, "close_clicks", None) != 1
+        ):
+            return "conversation_start_recovery_evidence_invalid"
+        evidence = {
+            "dialog": records.JOB_MATCH_SKIP_REASON,
+            "identity_matched": True,
+            "closed": True,
+            "returned_to_detail": True,
+            "close_clicks": 1,
+        }
+        try:
+            outcome = records.converge_unknown_conversation_start(
+                ctx, decision_id=decision_id, job_id=job_id,
+                operation_id=operation_id,
+                reason=records.JOB_MATCH_SKIP_REASON, evidence=evidence,
+            )
+        except records.RecordError as error:
+            return error.reason
+        if outcome == "converged":
+            counts.recovered_conversation_start += 1
+    return None
+
+
 def run_new_job_batch(
     ctx: RunContext,
     actions: BossActions,
@@ -288,17 +372,51 @@ def run_new_job_batch(
     if any(row['decision_type'] not in {'conversation_start', 'send_text'}
            for row in records.unresolved_job_decisions(ctx.connection)):
         return _result(ctx, counts, status="paused", reason="needs_reconciliation", errors=["needs_reconciliation"])
+    unknown_conversation_starts = records.unknown_conversation_start_decisions(ctx.connection)
+    recovery_candidates: list[dict[str, Any]] = []
+    for row in unknown_conversation_starts:
+        try:
+            recovery_status = records.conversation_start_recovery_status(
+                ctx.connection, decision_id=int(row["decision_id"]),
+                job_id=int(row["job_id"]), operation_id=str(row["operation_id"]),
+            )
+        except records.RecordError as error:
+            return _result(
+                ctx, counts, status="paused", reason=error.reason, errors=[error.reason],
+            )
+        if recovery_status == "already_skipped":
+            continue
+        recovery_candidates.append(row)
+    device_checked = False
+    if recovery_candidates:
+        try:
+            device_state = actions.device.get_state(timeout_s=_remaining_timeout(ctx))
+        except DeviceError as error:
+            return _result(ctx, counts, status="skipped", reason=error.reason, errors=[error.reason])
+        device_checked = True
+        if device_state != DeviceState.READY:
+            return _result(ctx, counts, status="skipped", reason=f"device_{device_state.value}", errors=[])
+        recovery_failure = _recover_unknown_conversation_starts(
+            ctx, actions, recovery_candidates, counts,
+        )
+        if recovery_failure is not None:
+            status = "skipped" if recovery_failure == "time_budget_reached" else "paused"
+            return _result(
+                ctx, counts, status=status, reason=recovery_failure,
+                errors=[recovery_failure],
+            )
     if records.completed_at_local_day(ctx.connection) >= daily_job_limit:
         return _result(ctx, counts, status="skipped", reason="daily_limit_reached", errors=errors)
     if not manual_authorized and records.cooldown_remaining_seconds(ctx.connection, cooldown_minutes):
         return _result(ctx, counts, status="skipped", reason="cooldown_active", errors=errors)
 
-    try:
-        device_state = actions.device.get_state(timeout_s=_remaining_timeout(ctx))
-    except DeviceError as error:
-        return _result(ctx, counts, status="skipped", reason=error.reason, errors=[error.reason])
-    if device_state != DeviceState.READY:
-        return _result(ctx, counts, status="skipped", reason=f"device_{device_state.value}", errors=[])
+    if not device_checked:
+        try:
+            device_state = actions.device.get_state(timeout_s=_remaining_timeout(ctx))
+        except DeviceError as error:
+            return _result(ctx, counts, status="skipped", reason=error.reason, errors=[error.reason])
+        if device_state != DeviceState.READY:
+            return _result(ctx, counts, status="skipped", reason=f"device_{device_state.value}", errors=[])
 
     try:
         records.create_operation(ctx)
@@ -376,6 +494,12 @@ def run_new_job_batch(
                         skipped_ids.add(job_id)
                         counts.duplicates_skipped += 1
                         counts.skipped_completed += 1
+                    continue
+                if state == "skipped_mismatch":
+                    if job_id not in skipped_ids:
+                        skipped_ids.add(job_id)
+                        counts.duplicates_skipped += 1
+                        counts.skipped_mismatch += 1
                     continue
                 if state == "needs_reconciliation":
                     if job_id not in skipped_ids:
@@ -475,6 +599,51 @@ def run_new_job_batch(
             )
             try:
                 started = actions.start_conversation(candidate.ref, timeout_s=_remaining_timeout(ctx))
+                if getattr(started, "status", "started") != "started":
+                    if (
+                        getattr(started, "status", None) == "skipped"
+                        and getattr(started, "reason", None) == "job_match_suggestion"
+                    ):
+                        records.finish_decision(
+                            ctx, conversation_decision, "not_performed", action_taken=False,
+                            reason="job_match_suggestion",
+                            evidence={
+                                "dialog": "job_match_suggestion",
+                                "closed": True,
+                                "returned_to_detail": True,
+                                "close_clicks": 1,
+                            },
+                        )
+                        counts.skipped_mismatch += 1
+                        skipped_ids.add(job_id)
+                        try:
+                            returned = actions.return_to(
+                                "jobs", timeout_s=_remaining_timeout(ctx),
+                            )
+                        except TimeoutError:
+                            status = "completed" if counts.greetings_sent else "skipped"
+                            return _finish(
+                                ctx, counts, status=status, reason="time_budget_reached",
+                                errors=errors, operation_status="closed",
+                            )
+                        except (BossActionError, DeviceError) as nav_error:
+                            return _stop_for_action_error(ctx, counts, nav_error, errors=errors)
+                        if (
+                            returned.kind != PageKind.JOBS
+                            or returned.source != JobsSource.NEW_NOTICE
+                        ):
+                            return _finish(
+                                ctx, counts, status="paused", reason="return_to_jobs_unverified",
+                                errors=["return_to_jobs_unverified"], operation_status="paused",
+                            )
+                        continue
+                    records.finish_decision(ctx, conversation_decision, "unknown", action_taken=True)
+                    counts.effect_may_have_occurred = True
+                    reason = getattr(started, "reason", None) or "conversation_start_unverified"
+                    return _finish(
+                        ctx, counts, status="paused", reason=reason, errors=[reason],
+                        operation_status="paused",
+                    )
                 conversation_key = records.save_conversation_start(ctx, job_id, started)
                 records.finish_decision(ctx, conversation_decision, "performed", action_taken=True)
             except records.RecordError as error:

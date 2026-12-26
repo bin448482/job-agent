@@ -16,9 +16,17 @@ from actions.boss import (
     SendTextResult,
 )
 from actions.boss.messages import ConversationRef
+from actions.boss import BossActionError, JobMatchSuggestionRecoveryResult
 from actions.device.interface import DeviceState
-from database.queries import open_db
+from database.models import (
+    HRConversation,
+    Job,
+    OperationRecord,
+    WorkflowDecision as WorkflowDecisionRecord,
+)
+from database.queries import insert_model, open_db, transaction
 from llm.schemas import Profile, ProfileIdentity, ProfileSource
+from workflows import records
 from workflows.boss.new_jobs import NEW_JOB_CHAIN_RESERVE_SECONDS, run_new_job_batch
 from workflows.boss.unread import helpers as unread_helpers
 from workflows.context import RunContext
@@ -152,10 +160,12 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         ctx.budget = remaining
         return ctx
 
-    def _actions(self, *, summaries, details, ctx=None, budget_after_first=None):
+    def _actions(self, *, summaries, details, ctx=None, budget_after_first=None,
+                 start_outcomes=None, recover_outcome=None):
         """构造新职位 fake actions，记录动作调用并按脚本更新剩余预算。"""
 
         started_map = {summary.ref.stable_id: self._started(summary) for summary in summaries}
+        outcomes = start_outcomes or {}
 
         class _FakeActions:
             """按脚本返回列表/详情/沟通/发送，不接触设备或 ADB。"""
@@ -163,6 +173,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls: list[str] = []
                 self.sent_texts: list[str] = []
+                self.recovered_refs: list[JobRef] = []
                 self.device = SimpleNamespace(
                     trace=SimpleNamespace(available=True),
                     get_state=lambda *, timeout_s: DeviceState.READY,
@@ -192,8 +203,22 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 self.calls.append("open_job")
                 return details[ref.stable_id]
 
+            def recover_job_match_suggestion(self, ref, *, timeout_s):
+                self.calls.append("recover_job_match_suggestion")
+                self.recovered_refs.append(ref)
+                if isinstance(recover_outcome, BaseException):
+                    raise recover_outcome
+                if recover_outcome is None:
+                    raise AssertionError("unexpected recovery call")
+                return recover_outcome
+
             def start_conversation(self, ref, *, timeout_s):
                 self.calls.append("start_conversation")
+                outcome = outcomes.get(ref.stable_id)
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                if outcome is not None:
+                    return outcome
                 return started_map[ref.stable_id]
 
             def send_text(
@@ -372,6 +397,459 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 self.assertNotIn("github.com", actions.sent_texts[0])
                 self.assertNotIn("项目实现", actions.sent_texts[0])
                 self.assertNotEqual(actions.sent_texts[0], disclosure)
+
+    def _seed_unknown_conversation_start(
+        self, ctx, *, job_id: int = 42,
+        title: str = "合成职位", company: str = "合成公司",
+        recruiter: str = "合成招聘者", dedupe_key: str = "boss:platform:job-42",
+        extra_rows=(),
+    ) -> int:
+        """建立遗留 unknown conversation_start 现场，返回决定主键。"""
+
+        now = "2026-12-26T10:00:00+08:00"
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id="op-old-paused", platform="boss",
+                workflow_id=records.WORKFLOW_ID, started_at=now, ended_at=now,
+                final_status="paused", final_reason="timeout",
+            ))
+            insert_model(ctx.connection, Job(
+                id=job_id, dedupe_key=dedupe_key, platform="boss",
+                title=title, company=company, recruiter=recruiter,
+                first_seen_at=now, last_seen_at=now,
+            ))
+            decision_id = int(insert_model(ctx.connection, WorkflowDecisionRecord(
+                operation_id="op-old-paused", workflow_id=records.WORKFLOW_ID,
+                decision_type="conversation_start", subject_type="job",
+                subject_key=str(job_id),
+                decision_value=(
+                    '{"device_operation_id":"op-12","original":"verified_job_detail","version":1}'
+                ),
+                authorized=True, authorization_source="policy_default",
+                action_taken=True, action_result="unknown", action_at=now,
+                created_at=now, updated_at=now,
+            )))
+            for row in extra_rows:
+                insert_model(ctx.connection, row)
+        return decision_id
+
+    def _raw_decision(self, ctx, decision_id: int) -> dict:
+        """读取决定行全部列，用于断言拒绝路径零写库与幂等零变更。"""
+
+        row = ctx.connection.execute(
+            "SELECT * FROM workflow_decisions WHERE id = ?", (decision_id,),
+        ).fetchone()
+        return dict(row) if row is not None else {}
+
+    def _dismissed(self) -> JobMatchSuggestionRecoveryResult:
+        """构造动作层成功关闭建议层后的稳定结果。"""
+
+        return JobMatchSuggestionRecoveryResult(
+            status="dismissed", reason="job_match_suggestion",
+            page=PageState(PageKind.JOB_DETAIL, package="com.hpbr.bosszhipin"),
+            close_clicks=1, identity_matched=True, dialog_present=True,
+            returned_to_detail=True,
+        )
+
+    def test_live_mismatch_skip_records_not_performed_and_continues_next_job(self):
+        """批次内不匹配弹层跳过记 not_performed、不发送并继续处理下一职位。"""
+
+        first = self._summary("platform-mismatch-first", title="合成不匹配职位")
+        second = self._summary("platform-mismatch-second", title="合成第二职位")
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        skip = ConversationStartResult(
+            self._started(first).ref, "job_match_suggestion", (),
+            PageState(PageKind.JOB_DETAIL, package="com.hpbr.bosszhipin"),
+            status="skipped", reason="job_match_suggestion",
+            evidence={
+                "dialog": "job_match_suggestion", "closed": True,
+                "returned_to_detail": True, "close_clicks": 1,
+            },
+        )
+        actions = self._actions(
+            summaries=[first, second],
+            details={first.ref.stable_id: self._detail(first),
+                     second.ref.stable_id: self._detail(second)},
+            start_outcomes={first.ref.stable_id: skip},
+        )
+        result = self._run(ctx, actions, batch_size=1)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.skipped_mismatch, 1)
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(result.contacts_started, 1)
+        self.assertEqual(result.jobs_saved, 2)
+        self.assertEqual(actions.sent_texts, ["您好，这是合成招呼。"])
+        self.assertEqual(actions.calls.count("open_job"), 2)
+        self.assertEqual(actions.calls.count("start_conversation"), 2)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+        self.assertEqual(actions.calls.count("return_to"), 2)
+        first_job_id = ctx.connection.execute(
+            "SELECT id FROM jobs WHERE dedupe_key = ?",
+            ("boss:platform:platform-mismatch-first",),
+        ).fetchone()[0]
+        decisions = ctx.connection.execute(
+            "SELECT decision_type, action_result, action_taken, decision_value "
+            "FROM workflow_decisions WHERE subject_key = ?",
+            (str(first_job_id),),
+        ).fetchall()
+        self.assertEqual([(row[0], row[1]) for row in decisions], [
+            ("conversation_start", "not_performed"),
+        ])
+        self.assertEqual(decisions[0][2], 0)
+        payload = json.loads(decisions[0][3])
+        self.assertEqual(payload["reason"], "job_match_suggestion")
+        self.assertEqual(payload["evidence"]["close_clicks"], 1)
+        self.assertEqual(records.job_decision_state(ctx.connection, first_job_id),
+                         "skipped_mismatch")
+
+    def test_live_mismatch_errors_stay_conservative_without_send_or_retry(self):
+        """歧义/关闭失败等错误按副作用标记记 failed 或 unknown 并暂停，不发送不重试。"""
+
+        for effect, expected_result, expected_taken in (
+            (True, "unknown", 1),
+            (False, "failed", 0),
+        ):
+            with self.subTest(effect=effect):
+                summary = self._summary(f"platform-mismatch-error-{effect}")
+                error = BossActionError(
+                    reason="job_match_suggestion_ambiguous", page=None,
+                    trace_id=None, operation_id="synthetic-start",
+                    effect_may_have_occurred=effect,
+                )
+                ctx = self._ctx(
+                    max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+                )
+                actions = self._actions(
+                    summaries=[summary],
+                    details={summary.ref.stable_id: self._detail(summary)},
+                    start_outcomes={summary.ref.stable_id: error},
+                )
+                result = self._run(ctx, actions)
+
+                self.assertEqual(result.status, "paused")
+                self.assertEqual(result.reason, "job_match_suggestion_ambiguous")
+                self.assertEqual(result.effect_may_have_occurred, effect)
+                self.assertEqual(result.greetings_sent, 0)
+                self.assertEqual(actions.calls.count("start_conversation"), 1)
+                self.assertEqual(actions.calls.count("send_text"), 0)
+                row = ctx.connection.execute(
+                    "SELECT action_result, action_taken FROM workflow_decisions "
+                    "WHERE decision_type = 'conversation_start'",
+                ).fetchone()
+                self.assertEqual((row[0], row[1]), (expected_result, expected_taken))
+
+    def test_unknown_conversation_start_recovery_converges_and_continues_batch(self):
+        """遗留 unknown 现场核对关闭弹层后原子收敛、保留旧 operation 并继续下一职位。"""
+
+        first = self._summary("job-42", title="合成不匹配职位")
+        second = self._summary("job-2", title="合成第二职位")
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        decision_id = self._seed_unknown_conversation_start(
+            ctx, job_id=42, title=first.ref.title, company=first.ref.company,
+            recruiter=first.ref.recruiter, dedupe_key="boss:platform:job-42",
+        )
+        actions = self._actions(
+            summaries=[first, second],
+            details={first.ref.stable_id: self._detail(first),
+                     second.ref.stable_id: self._detail(second)},
+            recover_outcome=self._dismissed(),
+        )
+        result = self._run(ctx, actions, batch_size=1)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.recovered_conversation_start, 1)
+        self.assertEqual(result.skipped_mismatch, 1)
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(actions.calls[0], "recover_job_match_suggestion")
+        self.assertEqual(actions.recovered_refs[0].title, first.ref.title)
+        self.assertEqual(actions.recovered_refs[0].company, first.ref.company)
+        self.assertEqual(actions.calls.count("open_job"), 1)
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+        row = self._raw_decision(ctx, decision_id)
+        self.assertEqual(row["operation_id"], "op-old-paused")
+        self.assertEqual(row["action_result"], "not_performed")
+        self.assertEqual(row["action_taken"], 0)
+        payload = json.loads(row["decision_value"])
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["original"], "verified_job_detail")
+        self.assertEqual(payload["device_operation_id"], "op-12")
+        self.assertEqual(payload["reason"], "job_match_suggestion")
+        self.assertEqual(payload["resolution"], "job_match_suggestion")
+        self.assertTrue(payload["recovered_from_unknown"])
+        self.assertEqual(payload["recovery_operation_id"], ctx.operation_id)
+        self.assertEqual(payload["recovery_evidence"], {
+            "dialog": "job_match_suggestion", "identity_matched": True,
+            "closed": True, "returned_to_detail": True, "close_clicks": 1,
+        })
+        self.assertEqual(payload["transitions"][-1]["from"], "unknown")
+        self.assertEqual(payload["transitions"][-1]["to"], "not_performed")
+        old_operation = ctx.connection.execute(
+            "SELECT final_status, final_reason, ended_at, action_count, decisions_count "
+            "FROM operation_records WHERE operation_id = 'op-old-paused'",
+        ).fetchone()
+        self.assertEqual(
+            (old_operation[0], old_operation[1], old_operation[3], old_operation[4]),
+            ("paused", "timeout", 0, 0),
+        )
+        self.assertIsNotNone(old_operation[2])
+        self.assertEqual(records.job_decision_state(ctx.connection, 42), "skipped_mismatch")
+        self.assertEqual(ctx.connection.execute(
+            "SELECT COUNT(*) FROM hr_messages",
+        ).fetchone()[0], 0)
+
+    def test_recovery_is_idempotent_and_skips_job_on_later_batches(self):
+        """重复收敛返回 already_skipped 零写库；后续批次跳过该职位且不再调用恢复动作。"""
+
+        summary = self._summary("job-42", title="合成不匹配职位")
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        decision_id = self._seed_unknown_conversation_start(
+            ctx, job_id=42, title=summary.ref.title, company=summary.ref.company,
+            recruiter=summary.ref.recruiter, dedupe_key="boss:platform:job-42",
+        )
+        actions = self._actions(
+            summaries=[summary],
+            details={summary.ref.stable_id: self._detail(summary)},
+            recover_outcome=self._dismissed(),
+        )
+        first_run = self._run(ctx, actions)
+        self.assertEqual(first_run.recovered_conversation_start, 1)
+        self.assertEqual(first_run.skipped_mismatch, 1)
+        self.assertEqual(first_run.status, "skipped")
+        self.assertEqual(first_run.reason, "no_more_jobs")
+        before = self._raw_decision(ctx, decision_id)
+        repeat_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-repeat-check", max_seconds=600,
+        )
+        outcome = records.converge_unknown_conversation_start(
+            repeat_ctx, decision_id=decision_id, job_id=42,
+            operation_id="op-old-paused",
+            evidence={
+                "dialog": "job_match_suggestion", "identity_matched": True,
+                "closed": True, "returned_to_detail": True, "close_clicks": 1,
+            },
+        )
+        self.assertEqual(outcome, "already_skipped")
+        self.assertEqual(self._raw_decision(ctx, decision_id), before)
+
+        second_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-second-batch", max_seconds=600,
+        )
+        second_actions = self._actions(
+            summaries=[summary],
+            details={summary.ref.stable_id: self._detail(summary)},
+            recover_outcome=None,
+        )
+        second_run = self._run(second_ctx, second_actions)
+        self.assertEqual(second_run.recovered_conversation_start, 0)
+        self.assertEqual(second_run.skipped_mismatch, 1)
+        self.assertEqual(second_run.duplicates_skipped, 1)
+        self.assertEqual(second_run.jobs_saved, 0)
+        self.assertNotIn("recover_job_match_suggestion", second_actions.calls)
+        self.assertEqual(second_actions.calls.count("start_conversation"), 0)
+        self.assertEqual(second_actions.calls.count("send_text"), 0)
+
+    def test_recovery_scene_or_action_failures_keep_unknown_zero_write(self):
+        """弹层缺失/页面或身份不符/歧义/关闭未证实均暂停并保持 unknown 零写库。"""
+
+        summary = self._summary("job-42", title="合成不匹配职位")
+        cases = (
+            ("job_match_suggestion_absent", False),
+            ("job_match_suggestion_page_mismatch", False),
+            ("job_match_suggestion_identity_mismatch", False),
+            ("job_match_suggestion_ambiguous", False),
+            ("job_match_suggestion_unrecognized", False),
+            ("job_match_suggestion_close_unverified", True),
+        )
+        for reason, effect in cases:
+            with self.subTest(reason=reason):
+                ctx = self._ctx(
+                    max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+                )
+                decision_id = self._seed_unknown_conversation_start(
+                    ctx, job_id=42, title=summary.ref.title,
+                    company=summary.ref.company, recruiter=summary.ref.recruiter,
+                    dedupe_key="boss:platform:job-42",
+                )
+                before = self._raw_decision(ctx, decision_id)
+                error = BossActionError(
+                    reason=reason, page=None, trace_id=None,
+                    operation_id="synthetic-recovery",
+                    effect_may_have_occurred=effect,
+                )
+                actions = self._actions(
+                    summaries=[summary],
+                    details={summary.ref.stable_id: self._detail(summary)},
+                    recover_outcome=error,
+                )
+                result = self._run(ctx, actions)
+
+                self.assertEqual(result.status, "paused")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.errors, (reason,))
+                self.assertEqual(result.effect_may_have_occurred, False)
+                self.assertEqual(result.recovered_conversation_start, 0)
+                self.assertEqual(self._raw_decision(ctx, decision_id), before)
+                self.assertEqual(actions.calls, ["recover_job_match_suggestion"])
+                self.assertEqual(ctx.connection.execute(
+                    "SELECT COUNT(*) FROM workflow_decisions WHERE action_result = 'performed'",
+                ).fetchone()[0], 0)
+
+    def test_recovery_rejects_conflicts_invalid_evidence_and_bad_identity_zero_write(self):
+        """已有 performed/问候语/会话、证据不足或决定身份不符均拒绝且零写库。"""
+
+        summary = self._summary("job-42", title="合成不匹配职位")
+        bases = (
+            ("conversation_start_already_performed", [
+                WorkflowDecisionRecord(
+                    operation_id="op-old-paused", workflow_id=records.WORKFLOW_ID,
+                    decision_type="conversation_start", subject_type="job",
+                    subject_key="42",
+                    decision_value="verified_job_detail", authorized=True,
+                    authorization_source="policy_default", action_taken=True,
+                    action_result="performed",
+                    created_at="2026-12-26T10:00:00+08:00",
+                    updated_at="2026-12-26T10:00:00+08:00",
+                ),
+            ]),
+            ("conversation_start_greeting_present", [
+                WorkflowDecisionRecord(
+                    operation_id="op-old-paused", workflow_id=records.WORKFLOW_ID,
+                    decision_type="send_text", subject_type="job", subject_key="42",
+                    decision_value="synthetic", authorized=True,
+                    authorization_source="policy_default", action_taken=True,
+                    action_result="performed",
+                    created_at="2026-12-26T10:00:00+08:00",
+                    updated_at="2026-12-26T10:00:00+08:00",
+                ),
+            ]),
+            ("conversation_start_greeting_present", [
+                WorkflowDecisionRecord(
+                    operation_id="op-old-paused", workflow_id=records.WORKFLOW_ID,
+                    decision_type="job_completed", subject_type="job", subject_key="42",
+                    decision_value="verified_outbound_message", authorized=True,
+                    authorization_source="policy_default", action_taken=True,
+                    action_result="performed",
+                    created_at="2026-12-26T10:00:00+08:00",
+                    updated_at="2026-12-26T10:00:00+08:00",
+                ),
+            ]),
+            ("conversation_start_already_performed", [
+                HRConversation(
+                    conversation_key="boss:contact:synthetic-recovery",
+                    platform="boss", contact_name="合成招聘者", company="合成公司",
+                    position=summary.ref.title, job_id=42,
+                    created_at="2026-12-26T10:00:00+08:00",
+                    updated_at="2026-12-26T10:00:00+08:00",
+                ),
+            ]),
+        )
+        for reason, extra_rows in bases:
+            with self.subTest(reason=reason, extra=len(extra_rows)):
+                ctx = self._ctx(
+                    max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+                )
+                decision_id = self._seed_unknown_conversation_start(
+                    ctx, job_id=42, title=summary.ref.title,
+                    company=summary.ref.company, recruiter=summary.ref.recruiter,
+                    dedupe_key="boss:platform:job-42", extra_rows=extra_rows,
+                )
+                before = self._raw_decision(ctx, decision_id)
+                actions = self._actions(
+                    summaries=[summary],
+                    details={summary.ref.stable_id: self._detail(summary)},
+                    recover_outcome=self._dismissed(),
+                )
+                result = self._run(ctx, actions)
+
+                self.assertEqual(result.status, "paused")
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.effect_may_have_occurred, False)
+                self.assertNotIn("recover_job_match_suggestion", actions.calls)
+                self.assertEqual(self._raw_decision(ctx, decision_id), before)
+
+        # 动作返回的关闭证据不足：不调用记录收敛，保持 unknown 零写库。
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        decision_id = self._seed_unknown_conversation_start(
+            ctx, job_id=42, title=summary.ref.title, company=summary.ref.company,
+            recruiter=summary.ref.recruiter, dedupe_key="boss:platform:job-42",
+        )
+        before = self._raw_decision(ctx, decision_id)
+        invalid_result = JobMatchSuggestionRecoveryResult(
+            status="dismissed", reason="job_match_suggestion",
+            page=None, close_clicks=2, identity_matched=True,
+            dialog_present=True, returned_to_detail=True,
+        )
+        actions = self._actions(
+            summaries=[summary],
+            details={summary.ref.stable_id: self._detail(summary)},
+            recover_outcome=invalid_result,
+        )
+        result = self._run(ctx, actions)
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "conversation_start_recovery_evidence_invalid")
+        self.assertEqual(self._raw_decision(ctx, decision_id), before)
+
+        # 记录层拒绝错误决定/job/operation 身份或非法证据，不修改任何行。
+        repeat_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-bad-identity", max_seconds=600,
+        )
+        for kwargs in (
+            dict(decision_id=decision_id + 999, job_id=42, operation_id="op-old-paused"),
+            dict(decision_id=decision_id, job_id=999, operation_id="op-old-paused"),
+            dict(decision_id=decision_id, job_id=42, operation_id="other-operation"),
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(records.RecordError):
+                    records.converge_unknown_conversation_start(
+                        repeat_ctx, **kwargs,
+                        evidence={
+                            "dialog": "job_match_suggestion", "identity_matched": True,
+                            "closed": True, "returned_to_detail": True, "close_clicks": 1,
+                        },
+                    )
+                self.assertEqual(self._raw_decision(ctx, decision_id), before)
+        with self.assertRaises(records.RecordError) as raised:
+            records.converge_unknown_conversation_start(
+                repeat_ctx, decision_id=decision_id, job_id=42,
+                operation_id="op-old-paused",
+                evidence={
+                    "dialog": "job_match_suggestion", "identity_matched": True,
+                    "closed": False, "returned_to_detail": True, "close_clicks": 1,
+                },
+            )
+        self.assertEqual(raised.exception.reason, "conversation_start_recovery_evidence_invalid")
+        self.assertEqual(self._raw_decision(ctx, decision_id), before)
+
+    def test_pending_operation_still_blocks_before_unknown_recovery(self):
+        """未终态 pending operation 仍按原合同阻塞，不抢先恢复或调用设备恢复动作。"""
+
+        summary = self._summary("job-42", title="合成不匹配职位")
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        decision_id = self._seed_unknown_conversation_start(
+            ctx, job_id=42, title=summary.ref.title, company=summary.ref.company,
+            recruiter=summary.ref.recruiter, dedupe_key="boss:platform:job-42",
+        )
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id="op-pending", platform="boss",
+                workflow_id=records.WORKFLOW_ID,
+                started_at="2026-12-26T10:01:00+08:00",
+            ))
+        before = self._raw_decision(ctx, decision_id)
+        actions = self._actions(
+            summaries=[summary],
+            details={summary.ref.stable_id: self._detail(summary)},
+            recover_outcome=self._dismissed(),
+        )
+        result = self._run(ctx, actions)
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "pending_operation")
+        self.assertEqual(actions.calls, [])
+        self.assertEqual(self._raw_decision(ctx, decision_id), before)
 
     def test_budget_drop_after_completed_job_preserves_progress(self):
         """完成一个职位后预算跌到余量内时停在下个职位之前，保留已完成计数。"""

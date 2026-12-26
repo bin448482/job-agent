@@ -64,6 +64,8 @@
 
 # workflows 目录索引
 
+2026-12-26 新职位不匹配建议层跳过与遗留 unknown `conversation_start` 自动恢复（离线实施，未实机）：`workflows/boss/new_jobs.py` 识别 `start_conversation` 返回的 `status=skipped/reason=job_match_suggestion`，记 `conversation_start=not_performed`（`action_taken=False`，`decision_value.reason=job_match_suggestion` 与脱敏证据）、计 `skipped_mismatch` 后回职位列表继续下一职位，不写 send_text/问候语、不重试同职位；错误仍按 `effect_may_have_occurred` 记 failed/unknown 并暂停。批次入口在 pending operation/非沟通发送未决检查后、日限/冷却前对 `records.unknown_conversation_start_decisions` 逐条先校验决定/operation/job 身份且无 performed/pending conversation_start、任何 send_text、job_completed、jobs 完成字段、关联 hr_conversation 冲突，再调用 `BossActions.recover_job_match_suggestion` 核对 BOSS 职位详情身份与不匹配建议层并只点唯一 `iv_close`，成功后经 `records.converge_unknown_conversation_start` 单事务把旧 unknown 收敛 `not_performed`/跳过（保留旧 operation 终态、原 payload/device_operation_id、恢复证据与 transition），同批可继续处理下一职位并发新招呼；失败/证据不足/身份不符/弹窗缺失或歧义/关闭未证实/冲突均返回稳定原因、保持 unknown 零写库且不重放。结果新增 `skipped_mismatch`/`recovered_conversation_start`；`workflows/records/jobs.py` 新增跳过原因常量、`job_decision_state=skipped_mismatch`、可选 `finish_decision(reason/evidence)` 及恢复身份校验/原子收敛函数；既有去重、预算、额度/冷却、pending operation 与 unknown 不重放合同不变。仅合成 XML/内存 SQLite/替身验证。
+
 2026-12-12 `RunContext.authorization_sources` 保存 CLI 授权来源快照；授权决定写库时以明确来源记录 `user_explicit`/`policy_default`，缺失或关闭记录 `none`，授权布尔值和工作流执行判定不变。
 
 2026-12-12 数据库结构第二批：`records.save_unread_checkpoint` 将主体键写为 `conversation_key`/`observation_key`，无主体时写 `operation`+`operation_id`；结案按 `operation_id` 定位。视觉审核将 `frame_ref` 存为主体键，逻辑审核引用仍保存在记录 JSON。授权来源由 CLI 透传到业务记录。未改发送、删除、身份匹配或待办生命周期语义。

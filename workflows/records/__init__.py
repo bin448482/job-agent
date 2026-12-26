@@ -182,6 +182,7 @@ from .unread_reconcile import (
     reconcile_unknown_unread_reply_send as reconcile_unknown_unread_reply_send,
 )
 from .jobs import (
+    JOB_MATCH_SKIP_REASON as JOB_MATCH_SKIP_REASON,
     unresolved_job_decisions as unresolved_job_decisions,
     completed_at_local_day as completed_at_local_day,
     cooldown_remaining_seconds as cooldown_remaining_seconds,
@@ -191,6 +192,10 @@ from .jobs import (
     job_decision_state as job_decision_state,
     create_decision as create_decision,
     finish_decision as finish_decision,
+    unknown_conversation_start_decisions as unknown_conversation_start_decisions,
+    _conversation_start_recovery_state as _conversation_start_recovery_state,
+    conversation_start_recovery_status as conversation_start_recovery_status,
+    converge_unknown_conversation_start as converge_unknown_conversation_start,
     save_conversation_start as save_conversation_start,
     save_sent_greeting as save_sent_greeting,
 )

@@ -29,6 +29,8 @@ REFERENCED_CALLABLES = (
     "confirm_hr_followup_reply_sent",
     "conversation_already_answered",
     "conversation_last_message_answered",
+    "converge_unknown_conversation_start",
+    "conversation_start_recovery_status",
     "cooldown_remaining_seconds",
     "create_decision",
     "create_hr_operation",
@@ -87,12 +89,14 @@ REFERENCED_CALLABLES = (
     "save_unread_checkpoint",
     "save_unread_observation",
     "save_visual_review",
+    "unknown_conversation_start_decisions",
     "unknown_reply_send_reply_text",
     "unresolved_job_decisions",
     "unresolved_unread_discoveries",
 )
 REFERENCED_VALUES = (
     "GRAPH_ACTION_DECISION",
+    "JOB_MATCH_SKIP_REASON",
     "HR_WORKFLOW_ID",
     "REJECTED_DELETE_DECISION",
     "UNREAD_TOP_ENTRY_ACTION_TYPES",

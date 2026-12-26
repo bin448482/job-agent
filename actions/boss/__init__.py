@@ -1,7 +1,7 @@
 """导出 BOSS 业务动作的薄入口、页面类型和结构化错误。"""
 
 from .actions import BossActions
-from .jobs import JobDetail, JobRef, JobSummary
+from .jobs import JobDetail, JobMatchSuggestionRecoveryResult, JobRef, JobSummary
 from .messages import (
     ConversationFilter,
     ConversationFilterMode,
@@ -52,6 +52,7 @@ __all__ = [
     "DISMISS_LABELS",
     "JobsSource",
     "JobDetail",
+    "JobMatchSuggestionRecoveryResult",
     "JobRef",
     "JobSummary",
     "ListPage",
