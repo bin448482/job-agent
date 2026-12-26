@@ -110,6 +110,7 @@ from .cleanup import (
     record_message_cleanup_result as record_message_cleanup_result,
 )
 from .capture import (
+    _RECORDED_OUTBOUND_CLASSIFICATIONS as _RECORDED_OUTBOUND_CLASSIFICATIONS,
     _save_hr_message as _save_hr_message,
     save_hr_capture as save_hr_capture,
     capture_conversation_key as capture_conversation_key,

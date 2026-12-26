@@ -15,15 +15,21 @@ from unittest.mock import MagicMock, patch
 
 from actions.boss import BossActionError, BossActions, ListPage, PageKind, PageState
 from actions.boss.messages import (
-    ConversationRef, ConversationView, Message, MessageDirection, MessageType,
+    ConversationRef, ConversationSummary, ConversationView, Message,
+    MessageDirection, MessageType, _view_from_xml,
 )
+from config.settings import Settings
 from database.models import HRConversation, HRMessage, OperationRecord
 from database.queries import has_unresolved_inbox_send, insert_model, open_db, transaction
+from llm.schemas import Profile, ProfileIdentity, ProfileSource
 from tests.test_boss_messages import _FakeDevice, _send_chat_xml
 from tests.support.clock import ClockTestCase
 from tests.support.database import initialized_db
 from tests.support.factories import device_context
+from tests.support.xml import node
+from tests.test_workflows.workflow_test_helpers import DEFAULT_DISCLOSURE_TEXT, _visual_runtime
 from workflows import records
+from workflows.boss import unread_capture, unread_graph
 from workflows.boss.inbox_reply import (
     InboxReconcileReplyInput, InboxReplyInput, _verified_outbound,
     run_inbox_reconcile_reply, run_inbox_reply,
@@ -33,6 +39,7 @@ from workflows.boss.inbox_verify import (
     _HISTORY_SCAN_SWIPE_DURATION_MS, _HISTORY_SCAN_SWIPE_FRACTION,
     run_inbox_verify,
 )
+from workflows.boss.unread import nodes_exit as unread_nodes_exit
 from workflows.boss.unread_capture import _message_key, outbound_message_key_for_view
 from workflows.context import RunContext
 
@@ -1216,6 +1223,208 @@ class InboxReplyFlowTests(ClockTestCase):
                    WHERE conversation_key = ? AND direction = 'outbound'""",
                 (self.conversation_key,),
             ).fetchone()[0], 1)
+
+    def test_confirmed_sent_outbound_reused_by_capture_and_rejected_delete_path(self):
+        """confirmed-sent 已记录出站同键采集复用不冲突，后续拒绝决策与授权删除正常收尾。"""
+
+        reply_text = f"感谢说明。{DEFAULT_DISCLOSURE_TEXT}"
+        rejection = "合成的明确拒绝回复"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, _followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-confirmed-sent-capture-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            inbound = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            outbound = self._message("out-sent", MessageDirection.OUTBOUND, reply_text)
+            verify_actions = self._real_verify_actions([
+                ConversationView(
+                    ref=None, messages=(inbound, outbound), read_scope="viewport",
+                    latest_tail_visible=True, history_start_visible=False,
+                    context_ref="synthetic-evidence",
+                ),
+            ])
+            outcome, send_text = self._run_confirmed_sent(
+                connection, decision_id, verify_actions,
+                operation_id="op-confirmed-sent-capture-reconcile",
+            )
+            send_text.assert_not_called()
+            self.assertEqual(
+                (outcome.status, outcome.reason_code), ("confirmed_sent", None),
+            )
+            old = connection.execute(
+                """SELECT * FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchone()
+            self.assertEqual(old["classification"], "new_outbound_verified")
+            old_snapshot = tuple(old)
+
+            capture_ctx = self._new_operation(connection, "op-confirmed-sent-capture")
+            observation_id, observation_key, created = records.save_unread_observation(
+                capture_ctx, {"ref": {}},
+                observation_key="boss:observation:confirmed-sent-capture",
+            )
+            self.assertTrue(created)
+            ref = ConversationRef(
+                contact="合成联系人", company="合成公司", job="合成职位",
+            )
+            xml = node(
+                "".join((
+                    node(node(text="合成问题",
+                              resource_id="com.synthetic:id/tv_content_text"),
+                         resource_id="message_item", message_id="in-1",
+                         direction="inbound", bounds="[0,100][900,260]"),
+                    node(node(text=reply_text,
+                              resource_id="com.synthetic:id/tv_content_text"),
+                         resource_id="message_item", message_id="out-sent",
+                         direction="outbound", bounds="[0,280][900,440]"),
+                    node(node(text=rejection,
+                              resource_id="com.synthetic:id/tv_content_text"),
+                         resource_id="message_item", message_id="in-reject",
+                         direction="inbound", bounds="[0,460][900,620]"),
+                )),
+                at_top="true", at_bottom="true", bounds="[0,0][1080,2400]",
+            )
+            view = _view_from_xml(PageState(PageKind.CHAT), xml, ref)
+            self.assertTrue(view.latest_tail_visible)
+            self.assertTrue(view.history_start_visible)
+            prepared = unread_capture.prepare_capture({
+                "ctx": capture_ctx, "ref": ref,
+                "conversation_key": self.conversation_key,
+                "observation_key": observation_key,
+                "capture_key": unread_capture._capture_key(observation_key),
+                "decision_id": observation_id,
+                "view": view,
+                "history": {"messages": [], "reached_top": True},
+            })
+            capture, entries = prepared["capture"], prepared["entries"]
+            self.assertEqual(capture["result"], "performed")
+            self.assertEqual(
+                [entry["direction"] for entry in entries],
+                ["inbound", "outbound", "inbound"],
+            )
+            unread_capture.commit_capture(capture_ctx, observation_id, capture, entries)
+            self.assertEqual(capture["evidence_saved_count"], 1)
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 3,
+            )
+            self.assertEqual(tuple(connection.execute(
+                "SELECT * FROM hr_messages WHERE message_key = ?", (old["message_key"],),
+            ).fetchone()), old_snapshot)
+            new_inbound_key = _message_key(self.conversation_key, ("id", "in-reject"))
+            self.assertEqual(connection.execute(
+                "SELECT classification FROM hr_messages WHERE message_key = ?",
+                (new_inbound_key,),
+            ).fetchone()["classification"], "unread_hr_evidence_v1")
+            unread_capture.commit_capture(capture_ctx, observation_id, capture, entries)
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 3,
+            )
+            self.assertEqual(tuple(connection.execute(
+                "SELECT * FROM hr_messages WHERE message_key = ?", (old["message_key"],),
+            ).fetchone()), old_snapshot)
+
+            captured: dict[str, object] = {}
+
+            def adapter(_view, _profile, _settings, *, disclosure_status, **kwargs):
+                """记录决策输入披露状态与来源，并返回明确拒绝的无草稿决定。"""
+
+                captured["disclosure_status"] = disclosure_status
+                captured["message_origins"] = kwargs.get("message_origins")
+                return SimpleNamespace(valid=True, decision=SimpleNamespace(
+                    intent="rejected", response_mode="none", human_reason_codes=(),
+                    sub_intents=(), evidence=(SimpleNamespace(message_key=new_inbound_key),),
+                    used_fact_keys=(), missing_fact_keys=(), todo_required=False,
+                    reply_text=None, profile_revision=0, prompt_version="", prompt_sha256="",
+                ))
+
+            runtime = _visual_runtime()
+            runtime.ctx = capture_ctx
+            runtime.profile = Profile(
+                schema_version=1,
+                source=ProfileSource(kind="fact_list_markdown", revision=0),
+                identity=ProfileIdentity(
+                    disclosure=DEFAULT_DISCLOSURE_TEXT,
+                    first_reply_order="answer_then_disclose",
+                ),
+                keeps_contact=False, facts=[],
+            )
+            runtime.settings = Settings(
+                llm_base_url="http://synthetic.test/v1",
+                llm_model="synthetic-model", llm_api_key="synthetic-key",
+            )
+            runtime.decision_adapter = adapter
+            runtime.holding_adapter = None
+            runtime.authorize_delete_rejected = True
+            runtime.authorize_replies = True
+            node_obj = unread_graph._UnreadGraphNodes(runtime)
+            decision = node_obj._decision_result(
+                capture_ctx, capture, ref,
+                prefetch=node_obj._decision_prefetch(capture_ctx, capture),
+            )
+            self.assertEqual(decision["status"], "ok", decision)
+            self.assertEqual(captured["disclosure_status"], "disclosed")
+            self.assertEqual(captured["message_origins"]["out-sent"], "verified_outbound")
+            persisted = node_obj._persist_decision({
+                "hr_decision_result": decision,
+                "pending_decision_id": observation_id,
+                "target_message_key": new_inbound_key,
+            }, capture_ctx, capture)
+            self.assertEqual(persisted["intent"], "rejected")
+            self.assertTrue(persisted["decision_saved"])
+            self.assertEqual(runtime.counts["decisions"], 1)
+
+            delete_calls: list[ConversationRef] = []
+
+            def fake_delete(target, *, timeout_s, before=None):
+                """记录一次 B4 删除调用并返回已删除终态。"""
+
+                delete_calls.append(target)
+                return SimpleNamespace(
+                    status="deleted", reason=None, effect_may_have_occurred=False,
+                )
+
+            listing = ListPage(
+                items=(ConversationSummary(ref=ref),), filter_active=True,
+                page=PageState(PageKind.MESSAGES), ui_xml="<synthetic/>",
+            )
+            runtime.actions = SimpleNamespace(
+                boss_package="com.hpbr.bosszhipin",
+                return_to=lambda target, *, timeout_s: PageState(kind=PageKind.MESSAGES),
+                delete_conversation=fake_delete,
+            )
+            state = {
+                "target": unread_graph.target_payload(ref),
+                "conversation_key": self.conversation_key,
+                "target_message_key": new_inbound_key,
+                "pending_decision_id": observation_id,
+                "capture_key": capture["capture_key"],
+                "decision_saved": True,
+                "intent": "rejected",
+            }
+            with patch.object(
+                unread_nodes_exit, "_read_message_list", return_value=listing,
+            ) as read_list:
+                deleted = node_obj.rejected_delete(state)
+            read_list.assert_called_once()
+            self.assertEqual(delete_calls, [ref])
+            self.assertEqual(runtime.counts["rejected_deleted"], 1)
+            self.assertEqual(deleted["stage"], "rejected_deleted")
+            self.assertTrue(deleted["rejected_delete_continue"])
+            self.assertEqual(connection.execute(
+                """SELECT action_result FROM workflow_decisions
+                   WHERE decision_type = 'rejected_delete' ORDER BY id DESC LIMIT 1"""
+            ).fetchone()["action_result"], "performed")
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (observation_id,),
+            ).fetchone()["action_result"], "performed")
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM hr_messages").fetchone()[0], 3,
+            )
+            self.assertEqual(tuple(connection.execute(
+                "SELECT * FROM hr_messages WHERE message_key = ?", (old["message_key"],),
+            ).fetchone()), old_snapshot)
 
     def test_confirmed_sent_rejects_unverified_or_ambiguous_evidence_without_writes(self):
         """零匹配、多匹配、哈希不符、目标不可见、尾部未证、身份异常等均保持 unknown 零写库。"""

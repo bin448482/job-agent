@@ -424,6 +424,41 @@ class ConversationKeyTests(unittest.TestCase):
                 self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
                 self.assertEqual(self._message_count(capture_ctx), len(rows))
 
+    def test_capture_reuses_confirmed_sent_outbound_same_key_without_rewrite(self):
+        """confirmed-sent 已核实出站同键重采复用原行，不改写分类/原因/观察时间。"""
+
+        ctx = self._ctx()
+        conversation_key = records.register_boss_hr(
+            ctx, ConversationRef(contact="合成联系人", company="合成公司"),
+        )
+        message_key = "boss:unread:synthetic-confirmed-sent"
+        content = "合成已核实回复"
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRMessage(
+                message_key=message_key, conversation_key=conversation_key,
+                platform="boss", direction="outbound", message_type="text",
+                content=content, classification="new_outbound_verified",
+                reason_code=None, observed_at="2026-12-26T08:49:00+08:00",
+            ))
+        stored = ctx.connection.execute(
+            "SELECT * FROM hr_messages WHERE message_key = ?", (message_key,),
+        ).fetchone()
+        original_id = int(stored["id"])
+        original = tuple(stored)
+
+        for now in ("2026-12-26T09:00:00+08:00", "2026-12-26T09:05:00+08:00"):
+            with self.subTest(now=now), patch.object(RunContext, "now_local", return_value=now):
+                reused = records._save_hr_message(
+                    ctx, conversation_key, message_key, content,
+                    direction="outbound", message_type="text",
+                )
+                self.assertEqual(reused, original_id)
+        after = ctx.connection.execute(
+            "SELECT * FROM hr_messages WHERE message_key = ?", (message_key,),
+        ).fetchone()
+        self.assertEqual(tuple(after), original)
+        self.assertEqual(self._message_count(ctx), 1)
+
     def test_verified_outbound_comparison_uses_only_live_message_fields(self):
         """已删列不阻断同键已核验出站比较，其他字段冲突仍可识别。"""
 
@@ -522,7 +557,7 @@ class ConversationKeyTests(unittest.TestCase):
         self.assertEqual(first_id, second_id)
 
     def test_conflicting_evidence_identity_still_raises(self):
-        """内容或会话键不一致时仍抛 hr_evidence_message_key_conflict，不静默合并。"""
+        """内容/方向/类型/会话/平台/分类任一不一致仍抛冲突，不静默合并。"""
 
         ctx = self._ctx()
         message_key = "boss:unread:synthetic-conflict"
@@ -537,7 +572,7 @@ class ConversationKeyTests(unittest.TestCase):
             direction="inbound", message_type="text",
         )
 
-        with self.subTest(field="content"):
+        with self.subTest(field="inbound_content"):
             with self.assertRaises(records.RecordError) as caught:
                 records._save_hr_message(
                     ctx, first, message_key, "不同内容",
@@ -545,13 +580,101 @@ class ConversationKeyTests(unittest.TestCase):
                 )
             self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
 
-        with self.subTest(field="conversation_key"):
+        with self.subTest(field="inbound_conversation_key"):
             with self.assertRaises(records.RecordError) as caught:
                 records._save_hr_message(
                     ctx, second, message_key, "原始内容",
                     direction="inbound", message_type="text",
                 )
             self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+
+        with self.subTest(field="inbound_direction"):
+            with self.assertRaises(records.RecordError) as caught:
+                records._save_hr_message(
+                    ctx, first, message_key, "原始内容",
+                    direction="outbound", message_type="text",
+                )
+            self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+
+        inbound_conflict_key = "boss:unread:synthetic-conflict-inbound-class"
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRMessage(
+                message_key=inbound_conflict_key, conversation_key=first,
+                platform="boss", direction="inbound", message_type="text",
+                content="原始内容", classification="manual_unverified_v1",
+                reason_code=None, observed_at="2026-12-26T08:49:00+08:00",
+            ))
+        with self.subTest(field="inbound_classification"):
+            with self.assertRaises(records.RecordError) as caught:
+                records._save_hr_message(
+                    ctx, first, inbound_conflict_key, "原始内容",
+                    direction="inbound", message_type="text",
+                )
+            self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+
+        outbound_key = "boss:unread:synthetic-conflict-outbound"
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRMessage(
+                message_key=outbound_key, conversation_key=first, platform="boss",
+                direction="outbound", message_type="text", content="原始出站",
+                classification="new_outbound_verified", reason_code=None,
+                observed_at="2026-12-26T08:49:00+08:00",
+            ))
+        for field, call in (
+            ("outbound_content", lambda: records._save_hr_message(
+                ctx, first, outbound_key, "不同出站", direction="outbound", message_type="text",
+            )),
+            ("outbound_direction", lambda: records._save_hr_message(
+                ctx, first, outbound_key, "原始出站", direction="inbound", message_type="text",
+            )),
+            ("outbound_message_type", lambda: records._save_hr_message(
+                ctx, first, outbound_key, "原始出站", direction="outbound", message_type="image",
+            )),
+            ("outbound_conversation_key", lambda: records._save_hr_message(
+                ctx, second, outbound_key, "原始出站", direction="outbound", message_type="text",
+            )),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(records.RecordError) as caught:
+                    call()
+                self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+
+        platform_key = "boss:unread:synthetic-conflict-platform"
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRMessage(
+                message_key=platform_key, conversation_key=first, platform="liepin",
+                direction="outbound", message_type="text", content="原始出站",
+                classification="new_outbound_verified", reason_code=None,
+                observed_at="2026-12-26T08:49:00+08:00",
+            ))
+        with self.subTest(field="platform"):
+            with self.assertRaises(records.RecordError) as caught:
+                records._save_hr_message(
+                    ctx, first, platform_key, "原始出站",
+                    direction="outbound", message_type="text",
+                )
+            self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
+
+        for index, (classification, message_type) in enumerate((
+            ("unread_hr_evidence_v1", "text"),
+            ("manual_unverified_v1", "text"),
+            ("new_outbound_verified", "card"),
+        )):
+            conflict_key = f"boss:unread:synthetic-conflict-class-{index}"
+            with transaction(ctx.connection):
+                insert_model(ctx.connection, HRMessage(
+                    message_key=conflict_key, conversation_key=first, platform="boss",
+                    direction="outbound", message_type=message_type, content="原始出站",
+                    classification=classification, reason_code=None,
+                    observed_at="2026-12-26T08:49:00+08:00",
+                ))
+            with self.subTest(field=f"classification_{classification}_{message_type}"):
+                with self.assertRaises(records.RecordError) as caught:
+                    records._save_hr_message(
+                        ctx, first, conflict_key, "原始出站",
+                        direction="outbound", message_type=message_type,
+                    )
+                self.assertEqual(caught.exception.reason, "hr_evidence_message_key_conflict")
 
 
 class IdentityDisclosureWordingTests(unittest.TestCase):
