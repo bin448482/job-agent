@@ -248,17 +248,25 @@ def _stop_for_action_error(
         return _result(ctx, counts, status="paused", reason="operation_finalize_failed", errors=errors)
 
 
+# 动作层把设备级失败包装为 BossActionError；这些原因仍需停止批次，其余场景不符按恢复失败继续。
+_RECOVERY_DEVICE_FAILURE_REASONS = frozenset({
+    "adb_unavailable", "command_failed", "invalid_output", "timeout",
+})
+
+
 def _recover_unknown_conversation_starts(
     ctx: RunContext,
     actions: BossActions,
     rows: list[dict[str, Any]],
     counts: _Counts,
 ) -> str | None:
-    """对遗留 unknown conversation_start 逐条做只读现场核对并安全收敛。
+    """对遗留 unknown conversation_start 逐条尽力做只读现场核对并安全收敛。
 
     每条先校验决定/operation/job 身份且无已开聊或问候语冲突，再调用动作层
-    核对当前职位详情身份与不匹配建议层、只点击唯一 ``iv_close``。证据不足、
-    页面/身份不符或关闭未证实均返回稳定原因，保持 unknown 零写库不重放。
+    核对当前职位详情身份与不匹配建议层、只点击唯一 ``iv_close``。现场不在
+    目标详情、身份/证据不符、弹层缺失或歧义、关闭未证实或记录冲突均保持
+    unknown 零写库、不重放并继续下一条，后续列表扫描按 needs_reconciliation
+    跳过该职位。仅在时间预算耗尽或设备级失败时返回需要停止批次的原因。
     """
 
     for row in rows:
@@ -270,12 +278,12 @@ def _recover_unknown_conversation_starts(
                 ctx.connection, decision_id=decision_id, job_id=job_id,
                 operation_id=operation_id,
             )
-        except records.RecordError as error:
-            return error.reason
+        except records.RecordError:
+            continue
         if status == "already_skipped":
             continue
         if status != "ready":
-            return "conversation_start_recovery_unverified"
+            continue
         ref = JobRef(
             title=row.get("title"), company=row.get("company"),
             recruiter=row.get("recruiter"),
@@ -286,18 +294,19 @@ def _recover_unknown_conversation_starts(
             )
         except TimeoutError:
             return "time_budget_reached"
-        except (BossActionError, DeviceError) as error:
+        except DeviceError as error:
             return error.reason
+        except BossActionError as error:
+            if error.reason in _RECOVERY_DEVICE_FAILURE_REASONS:
+                return error.reason
+            continue
         except Exception:
             return "conversation_start_recovery_failed"
         if (
             getattr(result, "status", None) != "dismissed"
             or getattr(result, "reason", None) != records.JOB_MATCH_SKIP_REASON
         ):
-            reason = getattr(result, "reason", None)
-            return reason if isinstance(reason, str) and reason else (
-                "conversation_start_recovery_unverified"
-            )
+            continue
         if (
             getattr(result, "identity_matched", False) is not True
             or getattr(result, "dialog_present", False) is not True
@@ -305,7 +314,7 @@ def _recover_unknown_conversation_starts(
             or type(getattr(result, "close_clicks", None)) is not int
             or getattr(result, "close_clicks", None) != 1
         ):
-            return "conversation_start_recovery_evidence_invalid"
+            continue
         evidence = {
             "dialog": records.JOB_MATCH_SKIP_REASON,
             "identity_matched": True,
@@ -319,8 +328,8 @@ def _recover_unknown_conversation_starts(
                 operation_id=operation_id,
                 reason=records.JOB_MATCH_SKIP_REASON, evidence=evidence,
             )
-        except records.RecordError as error:
-            return error.reason
+        except records.RecordError:
+            continue
         if outcome == "converged":
             counts.recovered_conversation_start += 1
     return None
@@ -380,10 +389,10 @@ def run_new_job_batch(
                 ctx.connection, decision_id=int(row["decision_id"]),
                 job_id=int(row["job_id"]), operation_id=str(row["operation_id"]),
             )
-        except records.RecordError as error:
-            return _result(
-                ctx, counts, status="paused", reason=error.reason, errors=[error.reason],
-            )
+        except records.RecordError:
+            # 身份/冲突未通过只保留原 unknown，不调用设备；列表扫描会按
+            # needs_reconciliation 跳过该职位并继续其它职位。
+            continue
         if recovery_status == "already_skipped":
             continue
         recovery_candidates.append(row)

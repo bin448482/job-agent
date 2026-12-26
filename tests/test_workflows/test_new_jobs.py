@@ -17,7 +17,7 @@ from actions.boss import (
 )
 from actions.boss.messages import ConversationRef
 from actions.boss import BossActionError, JobMatchSuggestionRecoveryResult
-from actions.device.interface import DeviceState
+from actions.device.interface import DeviceError, DeviceState
 from database.models import (
     HRConversation,
     Job,
@@ -161,7 +161,8 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         return ctx
 
     def _actions(self, *, summaries, details, ctx=None, budget_after_first=None,
-                 start_outcomes=None, recover_outcome=None):
+                 start_outcomes=None, recover_outcome=None, recover_outcomes=None,
+                 device_state=DeviceState.READY, get_state_error=None):
         """构造新职位 fake actions，记录动作调用并按脚本更新剩余预算。"""
 
         started_map = {summary.ref.stable_id: self._started(summary) for summary in summaries}
@@ -176,8 +177,15 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 self.recovered_refs: list[JobRef] = []
                 self.device = SimpleNamespace(
                     trace=SimpleNamespace(available=True),
-                    get_state=lambda *, timeout_s: DeviceState.READY,
+                    get_state=self._get_state,
                 )
+
+            def _get_state(self, *, timeout_s):
+                """按脚本返回设备状态或抛出预置设备错误。"""
+
+                if isinstance(get_state_error, BaseException):
+                    raise get_state_error
+                return device_state
 
             def open_jobs(self, source, *, timeout_s):
                 self.calls.append("open_jobs")
@@ -206,11 +214,17 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             def recover_job_match_suggestion(self, ref, *, timeout_s):
                 self.calls.append("recover_job_match_suggestion")
                 self.recovered_refs.append(ref)
-                if isinstance(recover_outcome, BaseException):
-                    raise recover_outcome
-                if recover_outcome is None:
+                if recover_outcomes is not None:
+                    outcome = recover_outcomes.get(ref.title)
+                    if outcome is None:
+                        raise AssertionError("unexpected recovery call")
+                else:
+                    outcome = recover_outcome
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                if outcome is None:
                     raise AssertionError("unexpected recovery call")
-                return recover_outcome
+                return outcome
 
             def start_conversation(self, ref, *, timeout_s):
                 self.calls.append("start_conversation")
@@ -402,14 +416,14 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         self, ctx, *, job_id: int = 42,
         title: str = "合成职位", company: str = "合成公司",
         recruiter: str = "合成招聘者", dedupe_key: str = "boss:platform:job-42",
-        extra_rows=(),
+        extra_rows=(), operation_id: str = "op-old-paused",
     ) -> int:
         """建立遗留 unknown conversation_start 现场，返回决定主键。"""
 
         now = "2026-12-26T10:00:00+08:00"
         with transaction(ctx.connection):
             insert_model(ctx.connection, OperationRecord(
-                operation_id="op-old-paused", platform="boss",
+                operation_id=operation_id, platform="boss",
                 workflow_id=records.WORKFLOW_ID, started_at=now, ended_at=now,
                 final_status="paused", final_reason="timeout",
             ))
@@ -419,7 +433,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 first_seen_at=now, last_seen_at=now,
             ))
             decision_id = int(insert_model(ctx.connection, WorkflowDecisionRecord(
-                operation_id="op-old-paused", workflow_id=records.WORKFLOW_ID,
+                operation_id=operation_id, workflow_id=records.WORKFLOW_ID,
                 decision_type="conversation_start", subject_type="job",
                 subject_key=str(job_id),
                 decision_value=(
@@ -652,11 +666,12 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         self.assertEqual(second_actions.calls.count("start_conversation"), 0)
         self.assertEqual(second_actions.calls.count("send_text"), 0)
 
-    def test_recovery_scene_or_action_failures_keep_unknown_zero_write(self):
-        """弹层缺失/页面或身份不符/歧义/关闭未证实均暂停并保持 unknown 零写库。"""
+    def test_recovery_scene_or_action_failures_keep_unknown_and_skip_job(self):
+        """弹层缺失/页面或身份不符/歧义/关闭未证实保留 unknown 并跳过后继续批次。"""
 
         summary = self._summary("job-42", title="合成不匹配职位")
         cases = (
+            ("unsupported_page", False),
             ("job_match_suggestion_absent", False),
             ("job_match_suggestion_page_mismatch", False),
             ("job_match_suggestion_identity_mismatch", False),
@@ -687,16 +702,190 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 )
                 result = self._run(ctx, actions)
 
-                self.assertEqual(result.status, "paused")
-                self.assertEqual(result.reason, reason)
-                self.assertEqual(result.errors, (reason,))
+                self.assertEqual(result.status, "skipped")
+                self.assertEqual(result.reason, "no_more_jobs")
+                self.assertEqual(result.errors, ())
                 self.assertEqual(result.effect_may_have_occurred, False)
                 self.assertEqual(result.recovered_conversation_start, 0)
+                self.assertEqual(result.skipped_reconciliation, 1)
+                self.assertEqual(result.duplicates_skipped, 1)
+                self.assertEqual(result.greetings_sent, 0)
                 self.assertEqual(self._raw_decision(ctx, decision_id), before)
-                self.assertEqual(actions.calls, ["recover_job_match_suggestion"])
+                self.assertEqual(
+                    actions.calls, ["recover_job_match_suggestion", "open_jobs",
+                                    "read_job_list", "scroll_jobs"],
+                )
+                self.assertEqual(actions.calls.count("open_job"), 0)
+                self.assertEqual(actions.calls.count("start_conversation"), 0)
+                self.assertEqual(actions.calls.count("send_text"), 0)
                 self.assertEqual(ctx.connection.execute(
                     "SELECT COUNT(*) FROM workflow_decisions WHERE action_result = 'performed'",
                 ).fetchone()[0], 0)
+                self.assertEqual(records.job_decision_state(ctx.connection, 42),
+                                 "needs_reconciliation")
+
+    def test_recovery_failure_continues_batch_and_sends_homepage_greeting(self):
+        """恢复在现场首页/非目标页失败后跳过待核对职位，继续给下一职位发首页版招呼。"""
+
+        from workflows.llm import DEFAULT_GREETING, compose_greeting as compose_profile_greeting
+
+        unknown = self._summary("job-42", title="合成不匹配职位")
+        eligible = self._summary("job-99", title="合成下一职位")
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        decision_id = self._seed_unknown_conversation_start(
+            ctx, job_id=42, title=unknown.ref.title, company=unknown.ref.company,
+            recruiter=unknown.ref.recruiter, dedupe_key="boss:platform:job-42",
+        )
+        before = self._raw_decision(ctx, decision_id)
+        old_operation = ctx.connection.execute(
+            "SELECT final_status, final_reason, ended_at FROM operation_records "
+            "WHERE operation_id = 'op-old-paused'",
+        ).fetchone()
+        actions = self._actions(
+            summaries=[unknown, eligible],
+            details={unknown.ref.stable_id: self._detail(unknown),
+                     eligible.ref.stable_id: self._detail(eligible)},
+            recover_outcome=BossActionError(
+                reason="unsupported_page", page=None, trace_id=None,
+                operation_id="synthetic-recovery",
+            ),
+        )
+        result = self._run(
+            ctx, actions,
+            compose_greeting=lambda detail: compose_profile_greeting(None),
+        )
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.errors, ())
+        self.assertEqual(result.recovered_conversation_start, 0)
+        self.assertEqual(result.skipped_reconciliation, 1)
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(result.contacts_started, 1)
+        self.assertEqual(actions.sent_texts, [DEFAULT_GREETING])
+        self.assertIn("www.miidea.top", actions.sent_texts[0])
+        self.assertNotIn("github.com", actions.sent_texts[0])
+        self.assertNotIn("项目实现", actions.sent_texts[0])
+        self.assertEqual(actions.calls.count("open_job"), 1)
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+        self.assertEqual(actions.recovered_refs[0].title, unknown.ref.title)
+        self.assertEqual(self._raw_decision(ctx, decision_id), before)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT final_status, final_reason, ended_at FROM operation_records "
+            "WHERE operation_id = 'op-old-paused'",
+        ).fetchone(), old_operation)
+        self.assertEqual(records.job_decision_state(ctx.connection, 42),
+                         "needs_reconciliation")
+
+    def test_multiple_unknown_recoveries_are_best_effort_and_bounded(self):
+        """多个 unknown 逐个尽力：失败的保持 unknown 跳过，成功的收敛，再继续下一职位。"""
+
+        failed = self._summary("job-42", title="合成失败恢复职位")
+        recovered = self._summary("job-43", title="合成成功恢复职位")
+        eligible = self._summary("job-44", title="合成后续职位")
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        failed_id = self._seed_unknown_conversation_start(
+            ctx, job_id=42, title=failed.ref.title, company=failed.ref.company,
+            recruiter=failed.ref.recruiter, dedupe_key="boss:platform:job-42",
+            operation_id="op-old-paused",
+        )
+        recovered_id = self._seed_unknown_conversation_start(
+            ctx, job_id=43, title=recovered.ref.title, company=recovered.ref.company,
+            recruiter=recovered.ref.recruiter, dedupe_key="boss:platform:job-43",
+            operation_id="op-old-paused-second",
+        )
+        failed_before = self._raw_decision(ctx, failed_id)
+        actions = self._actions(
+            summaries=[failed, recovered, eligible],
+            details={failed.ref.stable_id: self._detail(failed),
+                     recovered.ref.stable_id: self._detail(recovered),
+                     eligible.ref.stable_id: self._detail(eligible)},
+            recover_outcomes={
+                failed.ref.title: BossActionError(
+                    reason="job_match_suggestion_page_mismatch", page=None,
+                    trace_id=None, operation_id="synthetic-recovery",
+                ),
+                recovered.ref.title: self._dismissed(),
+            },
+        )
+        result = self._run(ctx, actions, batch_size=1)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.recovered_conversation_start, 1)
+        self.assertEqual(result.skipped_reconciliation, 1)
+        self.assertEqual(result.skipped_mismatch, 1)
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(actions.recovered_refs[0].title, failed.ref.title)
+        self.assertEqual(actions.recovered_refs[1].title, recovered.ref.title)
+        self.assertEqual(actions.calls.count("recover_job_match_suggestion"), 2)
+        self.assertEqual(actions.calls.count("open_job"), 1)
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+        self.assertEqual(actions.recovered_refs[0].company, failed.ref.company)
+        self.assertEqual(self._raw_decision(ctx, failed_id), failed_before)
+        self.assertEqual(records.job_decision_state(ctx.connection, 42),
+                         "needs_reconciliation")
+        self.assertEqual(records.job_decision_state(ctx.connection, 43),
+                         "skipped_mismatch")
+        recovered_row = self._raw_decision(ctx, recovered_id)
+        self.assertEqual(recovered_row["action_result"], "not_performed")
+        self.assertEqual(recovered_row["action_taken"], 0)
+        self.assertEqual(recovered_row["operation_id"], "op-old-paused-second")
+
+    def test_recovery_device_not_ready_keeps_device_contract(self):
+        """设备非 READY 或状态读取失败仍按原 device 合同跳过且不调用恢复动作。"""
+
+        summary = self._summary("job-42", title="合成不匹配职位")
+        for state in (
+            DeviceState.DISCONNECTED, DeviceState.OFFLINE, DeviceState.UNAUTHORIZED,
+        ):
+            with self.subTest(state=state):
+                ctx = self._ctx(
+                    max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+                )
+                decision_id = self._seed_unknown_conversation_start(
+                    ctx, job_id=42, title=summary.ref.title,
+                    company=summary.ref.company, recruiter=summary.ref.recruiter,
+                    dedupe_key="boss:platform:job-42",
+                )
+                before = self._raw_decision(ctx, decision_id)
+                actions = self._actions(
+                    summaries=[summary],
+                    details={summary.ref.stable_id: self._detail(summary)},
+                    recover_outcome=self._dismissed(),
+                    device_state=state,
+                )
+                result = self._run(ctx, actions)
+
+                self.assertEqual(result.status, "skipped")
+                self.assertEqual(result.reason, f"device_{state.value}")
+                self.assertEqual(result.errors, ())
+                self.assertEqual(actions.calls, [])
+                self.assertEqual(self._raw_decision(ctx, decision_id), before)
+
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        decision_id = self._seed_unknown_conversation_start(
+            ctx, job_id=42, title=summary.ref.title,
+            company=summary.ref.company, recruiter=summary.ref.recruiter,
+            dedupe_key="boss:platform:job-42",
+        )
+        before = self._raw_decision(ctx, decision_id)
+        actions = self._actions(
+            summaries=[summary],
+            details={summary.ref.stable_id: self._detail(summary)},
+            recover_outcome=self._dismissed(),
+            get_state_error=DeviceError(
+                operation="get_state", reason="adb_unavailable",
+                operation_id="device-op-state",
+            ),
+        )
+        result = self._run(ctx, actions)
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.reason, "adb_unavailable")
+        self.assertEqual(actions.calls, [])
+        self.assertEqual(self._raw_decision(ctx, decision_id), before)
 
     def test_recovery_rejects_conflicts_invalid_evidence_and_bad_identity_zero_write(self):
         """已有 performed/问候语/会话、证据不足或决定身份不符均拒绝且零写库。"""
@@ -765,13 +954,16 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 )
                 result = self._run(ctx, actions)
 
-                self.assertEqual(result.status, "paused")
-                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.status, "skipped")
+                self.assertEqual(result.reason, "no_more_jobs")
+                self.assertEqual(result.errors, ())
                 self.assertEqual(result.effect_may_have_occurred, False)
+                self.assertEqual(result.recovered_conversation_start, 0)
+                self.assertEqual(result.greetings_sent, 0)
                 self.assertNotIn("recover_job_match_suggestion", actions.calls)
                 self.assertEqual(self._raw_decision(ctx, decision_id), before)
 
-        # 动作返回的关闭证据不足：不调用记录收敛，保持 unknown 零写库。
+        # 动作返回的关闭证据不足：不调用记录收敛，保持 unknown 零写库并跳过该职位。
         ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
         decision_id = self._seed_unknown_conversation_start(
             ctx, job_id=42, title=summary.ref.title, company=summary.ref.company,
@@ -789,8 +981,12 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             recover_outcome=invalid_result,
         )
         result = self._run(ctx, actions)
-        self.assertEqual(result.status, "paused")
-        self.assertEqual(result.reason, "conversation_start_recovery_evidence_invalid")
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.reason, "no_more_jobs")
+        self.assertEqual(result.recovered_conversation_start, 0)
+        self.assertEqual(result.skipped_reconciliation, 1)
+        self.assertEqual(actions.calls.count("recover_job_match_suggestion"), 1)
+        self.assertEqual(actions.calls.count("open_job"), 0)
         self.assertEqual(self._raw_decision(ctx, decision_id), before)
 
         # 记录层拒绝错误决定/job/operation 身份或非法证据，不修改任何行。

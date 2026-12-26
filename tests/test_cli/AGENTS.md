@@ -30,7 +30,7 @@
 
 - 设备命令按去除首尾空白后的 serial 共用同机 OS 文件锁；忙时立即返回 `device_busy`（不等待、不抢占），锁不承诺跨主机。`--help` 不读取 `.env`。
 - 设备命令默认 `--max-seconds` 90；`--max-seconds 0` 仅对未读与 `inbox reconcile` 表示整批无总时效（单目标取证仍 90 秒上限），负数仍拒绝。
-- `new-jobs` 不接受 `--db`；`--dry-run`/`--delete` 仅用于 `cleanup`，其他工作流返回 `*_unsupported`；输出始终为脱敏单行 JSON，不打印聊天正文、凭据、绝对路径或联系人身份。`new-jobs` 入口自动对遗留 unknown `conversation_start` 做身份/冲突校验与现场核对恢复（成功关闭唯一建议层后原子收敛/跳过并继续批次，失败保持 unknown 不重放），结果新增 `skipped_mismatch`/`recovered_conversation_start` 计数；对应动作/工作流/记录层回归见 `tests/test_boss_messages/test_conversation_start.py` 与 `tests/test_workflows/test_new_jobs.py`。
+- `new-jobs` 不接受 `--db`；`--dry-run`/`--delete` 仅用于 `cleanup`，其他工作流返回 `*_unsupported`；输出始终为脱敏单行 JSON，不打印聊天正文、凭据、绝对路径或联系人身份。`new-jobs` 入口自动对遗留 unknown `conversation_start` 做身份/冲突校验与现场核对恢复（成功关闭唯一建议层后原子收敛/跳过并继续批次；恢复失败保持 unknown 零写库不重放，不全局暂停，扫描跳过该职位继续其它职位；设备非 READY/读状态失败仍按 device 合同），结果新增 `skipped_mismatch`/`recovered_conversation_start` 计数；对应动作/工作流/记录层回归见 `tests/test_boss_messages/test_conversation_start.py` 与 `tests/test_workflows/test_new_jobs.py`。
 - Inbox `verify/reply/reconcile/reconcile-reply` 复用 T3/T6 与既有生命周期；`unknown_send` 只读证据分流、`unknown_action` 顶部入口核对、`confirmed-not-sent`/`confirmed-sent` 显式互斥收敛（缺省/冲突参数错误、已发送经最新尾部向上多屏只读历史扫描唯一识别目标并只认唯一原文哈希匹配出站、拒绝零写库、重复幂等零设备读取）与 `filter_restore` 透传不得弱化；不发送/不重放/evidence 不足保持 pending 的断言保留。
 - 临时七表库如仅需当前 schema 初始化，使用共享 `tests/support/database.py::initialized_db` 快速文件库夹具；`initialize=False`、缺库/空库/损坏库、旧 schema/迁移与真实 `python -m cli` 子进程入口合同保持原实现，不回退夹具。
 - 合成验证不代替实机验收；工作流新增可执行检查按根目录约定仅留在本机忽略目录。

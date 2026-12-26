@@ -7,7 +7,8 @@ flowchart TD
     START[启动批次] --> LOAD[读取配置与固定招呼]
     LOAD --> RECOVER{存在遗留 unknown conversation_start?}
     RECOVER -->|是| CHECKREC[只读核对决定/操作/职位身份与现场建议层]
-    CHECKREC -->|证据不符或失败| STOP
+    CHECKREC -->|证据不符或失败| KEEP[保持 unknown 零写库并继续扫描]
+    KEEP --> GATE
     CHECKREC -->|唯一关闭并回详情| CONVERGE[原子收敛 not_performed/跳过并保留审计]
     CONVERGE --> GATE
     RECOVER -->|否| GATE[检查冷却与自然日日限]
@@ -35,7 +36,7 @@ flowchart TD
     DONE --> LIST
 ```
 
-已完成、需对账或不匹配已跳过的职位会跳过并继续扫描；unknown 不重放。剩余预算不高于 60 秒时不再打开下一职位。批次入口会先自动核对并安全收敛当前现场的遗留 unknown `conversation_start`（见下节）。
+已完成、需对账或不匹配已跳过的职位会跳过并继续扫描；unknown 不重放。剩余预算不高于 60 秒时不再打开下一职位。批次入口会先尽力核对并安全收敛当前现场的遗留 unknown `conversation_start`（见下节）；恢复失败不阻塞批次，扫描时按待核对跳过该职位并继续其它职位。
 
 入口：
 
@@ -50,7 +51,7 @@ python -m cli workflow new-jobs --serial SERIAL
 - 点击前用最新列表证据唯一定位职位；职位已完成、需对账或不匹配已跳过时跳过，避免重复发送。
 - 明确的“该职位已关闭”或“停止招聘”页面可跳过该职位；无法确认关闭、页面来源或目标身份时暂停。
 - 开始沟通前/点击后在职位详情出现“与职位要求不匹配”建议弹层时，按唯一标题 `与职位要求不匹配`、含“建议完善简历/沟通其他职位”的唯一 `tv_desc`、唯一可点击有效 bounds 的 `iv_close` 识别；只点击 `iv_close`，禁止点击 `btn_go`/去补充/去完善等建议按钮，关闭后核验回到职位详情。该职位按可预期不匹配跳过：`conversation_start` 记 `not_performed`（`action_taken=0`，`decision_value.reason=job_match_suggestion`），不写 performed/unknown、不登记会话、不发送招呼、不推进顶部动作、不重试同职位，返回职位列表继续下一职位；后续批次看到 `skipped_mismatch` 只跳过。弹层结构歧义、多个 `iv_close`、标题不符、关闭控件缺失/不可点击、真实普通 dialog、登录页或关闭后无法证明回到无弹层详情时保守失败/暂停（点击后 `effect_may_have_occurred=True` 记 unknown），不误点。
-- 批次入口对遗留 `conversation_start=unknown` 做只读现场核对：先校验决定/operation/职位身份且不存在 performed/pending `conversation_start`、任何 `send_text`、`job_completed`、职位完成字段或关联 `hr_conversations` 冲突；仅当手机当前就在该职位详情、身份与职位记录一致、建议层结构完整可安全关闭时调用 `BossActions.recover_job_match_suggestion` 只点击唯一 `iv_close` 并复核回详情与身份，随后单事务把旧 unknown 收敛为 `not_performed`/跳过（保留旧 operation 终态、原 payload/`device_operation_id`、脱敏恢复证据与 transition，`recovered_conversation_start` 计数），同批继续处理下一职位。弹层不存在、页面/身份不符、证据不足、歧义或关闭未证实均保持 unknown 暂停并返回稳定原因，不写库、不重放、不打开列表。既有 pending operation 仍优先阻塞。
+- 批次入口对遗留 `conversation_start=unknown` 尽力做只读现场核对：先校验决定/operation/职位身份且不存在 performed/pending `conversation_start`、任何 `send_text`、`job_completed`、职位完成字段或关联 `hr_conversations` 冲突；仅当手机当前就在该职位详情、身份与职位记录一致、建议层结构完整可安全关闭时调用 `BossActions.recover_job_match_suggestion` 只点击唯一 `iv_close` 并复核回详情与身份，随后单事务把旧 unknown 收敛为 `not_performed`/跳过（保留旧 operation 终态、原 payload/`device_operation_id`、脱敏恢复证据与 transition，`recovered_conversation_start` 计数），同批继续处理下一职位。弹层不存在、页面/身份不符、证据不足、歧义、关闭未证实或记录冲突均保持原 unknown 记录零写库、不重放、不点击其它控件，但不整批暂停：继续正常打开列表扫描，在遇到该职位时按 needs_reconciliation 跳过（`skipped_reconciliation`）并继续处理其它新职位；设备非 READY/状态读取失败仍按原 device 合同 `skipped/device_*`，时间预算耗尽 `skipped/time_budget_reached`，设备级动作失败仍暂停。既有 pending operation 仍优先阻塞。
 - 输入全文并核验后最多点击一次发送。结果为 `unknown` 时保留审计并停止，不重放。
 - 启动沟通时登记会话；职位完成状态以已核验的动作结果为准，不用程序计数掩盖未决副作用。
 - 剩余预算不高于 60 秒时，当前实现会在打开下一职位前收尾；该余量尚未实机校准。
@@ -63,7 +64,7 @@ python -m cli workflow new-jobs --serial SERIAL
 python -m cli workflow new-jobs --serial SERIAL --max-seconds 180
 ```
 
-若现场已不在该职位详情、建议层缺失/歧义、身份不符或数据库已有 performed/问候语/会话冲突，命令返回 `paused` 与稳定原因（如 `job_match_suggestion_page_mismatch`、`job_match_suggestion_identity_mismatch`、`job_match_suggestion_absent`、`job_match_suggestion_ambiguous`、`job_match_suggestion_close_unverified`、`conversation_start_already_performed`、`conversation_start_greeting_present`），原 unknown 记录保持不变且不重放沟通/发送。以上流程只使用合成 XML/PNG、内存/临时 SQLite 与替身验证，本次未操作真实手机或正式库。
+若现场已不在该职位详情（例如手机停在首页、其它聊天或桌面）、建议层缺失/歧义、身份不符或数据库已有 performed/问候语/会话冲突，入口只尽力尝试恢复并保持原 unknown（例如 `job_match_suggestion_page_mismatch`、`unsupported_page`、`job_match_suggestion_identity_mismatch`、`job_match_suggestion_absent`、`job_match_suggestion_ambiguous`、`job_match_suggestion_close_unverified`、`conversation_start_already_performed`、`conversation_start_greeting_present`），不写库不改旧 operation 终态、不重放沟通/发送；随后批次仍继续打开新职位列表，扫描到该职位时自动按待核对跳过并处理其它职位（不会再点开该职位）。设备非 READY 或状态读取失败仍按原 device 合同返回 `skipped`/`device_*`。以上流程只使用合成 XML/PNG、内存/临时 SQLite 与替身验证，本次未操作真实手机或正式库。
 
 ## 状态
 
