@@ -2,12 +2,12 @@
 
 本目录通过 Python 标准库 unittest 验证 workflows 模块的入口、身份、筛选、决定校验、授权、审计、恢复与持久化边界；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`，无需另跑专项。全部使用临时/内存 SQLite、合成帧与替身，不操作真实设备、模型、正式库或真实画像。
 
-## 文件索引（共 335 个测试方法）
+## 文件索引（共 338 个测试方法）
 
 - `__init__.py`：开启根发现对本包的递归发现。
 - `workflow_test_helpers.py`：拆分后多个测试文件共享的常量、合成夹具与回复节点执行器（非测试模块）。
 - `test_workflow_core.py`（2）：`CheckpointPruneTests` 检查点终态回收/开放保留与幂等；旧通用工作流入口测试已随旧管线移除。临时业务库使用共享 `initialized_db` 快速当前 schema 初始化。
-- `test_new_jobs.py`（15）：新职位关闭页结构/视觉审核跳过、动作前预算余量保护、不匹配建议层 `not_performed` 跳过与继续下一职位、弹层错误保守暂停、遗留 unknown `conversation_start` 现场恢复/幂等/冲突与证据不足零写库/继续批次、pending operation 阻塞、简历点击后视觉确认与不确认边界、默认/画像招呼发送不含 GitHub 链接或披露句且保持个人主页版。
+- `test_new_jobs.py`（18）：新职位关闭页结构/视觉审核跳过、动作前预算余量保护、不匹配建议层 `not_performed` 跳过与继续下一职位、弹层错误保守暂停、遗留 unknown `conversation_start` 现场恢复/幂等/冲突与证据不足零写库/继续批次、恢复失败（页面不符/歧义/关闭未证实/冲突）保持 unknown 并自动跳过该职位后继续下一职位发送首页版招呼、多个 unknown 逐个尽力且不阻塞、设备非 READY/状态读取失败按原 device 合同跳过、pending operation 阻塞、简历点击后视觉确认与不确认边界、默认/画像招呼发送不含 GitHub 链接或披露句且保持个人主页版。
 - `test_conversation_identity.py`（20）：会话键派生与复用、无公司职位层身份、最新视口双方消息写入合同、身份披露措辞（默认披露保留 GitHub 项目链接、默认新职位招呼与画像模板使用个人主页 www.miidea.top、长度/单次追加、同会话采集与已记录出站历史判定、已披露草稿去重/未知追加一次）与职位列表别名身份。
 - `test_semantic_decision.py`（26）：画像简历字段、薪资底线婉拒/薪资边界、事实 grounding 与固定确认句豁免。
 - `test_top_actions.py`（39）：顶部入口交互（简历/微信/电话）与真实确认框、`skip_top_actions`、已全部完成短路、动作锁与 hold 释放。
@@ -30,10 +30,10 @@
 - 授权来源记录 `user_explicit`/`policy_default`/`none`；五类未读动作开关相互独立；固定确认句按任一顶部授权生成，不要求动作 performed，仍保留披露/数字/长度/混合受保护原因边界。
 - 审核 hold 保留 pending discovery 与部分快照、不写正式消息/不发送；`needs_review`（如无 HR 文本入站）记 `unread_review` 待审核项后继续扫描；unknown 不重放；发送/删除单次点击、预留/核销/幂等与审计脱敏边界保留。
 - 图状态/检查点仅稳定键、枚举、计数、原因码、相对证据与短句柄，不含聊天正文、草稿、截图字节或设备对象；进程缓存句柄失效/重启安全回退。
-- 新职位遇到不匹配建议层只点唯一 `iv_close`、记 `conversation_start=not_performed`/`reason=job_match_suggestion` 并跳过继续下一职位（无 send_text/问候语）；遗留 unknown 仅在决定/operation/job 身份、无已开聊/招呼冲突、现场身份与建议层严格证据通过时原子收敛为跳过并保留旧 operation 终态，否则保持 unknown 零写库不重放。
+- 新职位遇到不匹配建议层只点唯一 `iv_close`、记 `conversation_start=not_performed`/`reason=job_match_suggestion` 并跳过继续下一职位（无 send_text/问候语）；遗留 unknown 仅在决定/operation/job 身份、无已开聊/招呼冲突、现场身份与建议层严格证据通过时原子收敛为跳过并保留旧 operation 终态，否则保持 unknown 零写库不重放且不全局阻塞，扫描按 needs_reconciliation 跳过该职位并继续其它职位（设备非 READY/读状态失败仍按原 device 合同）。
 - 正式 `response_mode` 仅 `draft`/`none`/`human_review`/`intent_and_todo_only`；`decision_pending` 只作黄金集策略注记。
 - 纯合成/内存库结果不代表实机验收；新增或修改断言不得弱化 unknown 不重放、单次发送/删除、身份或隐私边界。
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1186 收集、1139 通过、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1189 收集、1142 通过、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
