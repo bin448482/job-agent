@@ -9,6 +9,7 @@ from actions.boss import (
     BossActionError,
     BossActions,
     JobRef,
+    PageKind,
     messages,
     shortcuts,
 )
@@ -18,8 +19,11 @@ from tests.support.factories import device_context
 
 from tests.test_boss_messages.helpers import (
     _send_chat_xml,
+    _chat_xml,
     _job_detail_xml,
     _continue_job_dialog_xml,
+    _mismatch_detail_xml,
+    _job_match_popup_xml,
     _FakeDevice,
 )
 
@@ -216,6 +220,226 @@ class BossMessagesConversationStartTests(ClockTestCase):
 
         self.assertEqual(result.mode, "new_job_contact")
         self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+    def _taps(self, device: _FakeDevice) -> list[tuple[int, int]]:
+        """提取替身设备记录的按顺序点击坐标。"""
+
+        return [(call[1], call[2]) for call in device.calls if call[0] == "tap"]
+
+    def test_mismatch_popup_after_click_closes_only_iv_close_and_skips(self) -> None:
+        """点击沟通出现不匹配建议层时只点唯一 iv_close、核验回详情并返回跳过结果。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        detail = _mismatch_detail_xml(include_popup=False)
+        popup_detail = _mismatch_detail_xml()
+        after_close = _mismatch_detail_xml(include_popup=False)
+        with device_context(
+            _FakeDevice, [detail, popup_detail, after_close], name="b2-mismatch-skip",
+        ) as (trace, device):
+            result = BossActions(device).start_conversation(ref, timeout_s=10.0)
+
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.reason, "job_match_suggestion")
+        self.assertEqual(result.mode, "job_match_suggestion")
+        self.assertEqual(result.page.kind, PageKind.JOB_DETAIL)
+        self.assertEqual(result.evidence["close_clicks"], 1)
+        taps = self._taps(device)
+        self.assertEqual(taps, [(550, 1975), (983, 1838)])
+        self.assertNotIn((938, 2070), taps)  # 合成 btn_go 中心，绝不点击
+        self.assertEqual(len(result.initial_messages), 0)
+
+    def test_mismatch_popup_present_before_communication_closes_and_skips(self) -> None:
+        """开始沟通前已有遗留建议层时只关闭弹层并跳过，不再次点击沟通按钮。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        popup_detail = _mismatch_detail_xml()
+        after_close = _mismatch_detail_xml(include_popup=False)
+        with device_context(
+            _FakeDevice, [popup_detail, after_close], name="b2-mismatch-preexisting",
+        ) as (trace, device):
+            result = BossActions(device).start_conversation(ref, timeout_s=10.0)
+
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.reason, "job_match_suggestion")
+        self.assertEqual(self._taps(device), [(983, 1838)])
+
+    def test_mismatch_popup_structure_ambiguity_is_conservative_without_extra_click(self) -> None:
+        """标题重复、关闭缺失/歧义/不可点击或说明缺失时保守失败且不猜点击。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        detail = _mismatch_detail_xml(include_popup=False)
+        cases = (
+            ("duplicate_close", dict(duplicate_close=True), "job_match_suggestion_ambiguous"),
+            ("missing_close", dict(include_close=False), "job_match_suggestion_ambiguous"),
+            ("close_not_clickable", dict(close_clickable=False), "job_match_suggestion_ambiguous"),
+            ("close_bounds_invalid", dict(close_bounds="invalid"), "job_match_suggestion_ambiguous"),
+            ("missing_desc", dict(include_desc=False), "job_match_suggestion_ambiguous"),
+            ("desc_unrecognized", dict(desc="其它说明"), "job_match_suggestion_ambiguous"),
+            ("title_mismatch", dict(popup_title="温馨提示"), "job_match_suggestion_unrecognized"),
+            ("title_duplicate", dict(title="与职位要求不匹配"), "job_match_suggestion_ambiguous"),
+        )
+        for name, overrides, expected_reason in cases:
+            with self.subTest(name=name):
+                popup_detail = _mismatch_detail_xml(**overrides)
+                if name == "title_duplicate":
+                    popup_detail = popup_detail.replace(
+                        "</hierarchy>",
+                        '<node resource-id="com.hpbr.bosszhipin:id/tv_title" '
+                        'text="与职位要求不匹配"/></hierarchy>',
+                    )
+                with device_context(
+                    _FakeDevice, [detail, popup_detail], name=f"b2-mismatch-{name}",
+                ) as (trace, device):
+                    with self.assertRaises(BossActionError) as raised:
+                        BossActions(device).start_conversation(ref, timeout_s=10.0)
+                self.assertEqual(raised.exception.reason, expected_reason)
+                self.assertTrue(raised.exception.effect_may_have_occurred)
+                self.assertEqual(self._taps(device), [(550, 1975)])
+                self.assertNotIn((938, 2070), self._taps(device))
+
+    def test_mismatch_popup_ambiguous_before_click_has_no_effect_and_zero_click(self) -> None:
+        """开始前已存在的歧义建议层直接保守失败且零点击（不点沟通或按钮）。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        popup_detail = _mismatch_detail_xml(duplicate_close=True)
+        with device_context(
+            _FakeDevice, [popup_detail], name="b2-mismatch-preexisting-ambiguous",
+        ) as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).start_conversation(ref, timeout_s=10.0)
+        self.assertEqual(raised.exception.reason, "job_match_suggestion_ambiguous")
+        self.assertFalse(raised.exception.effect_may_have_occurred)
+        self.assertEqual(self._taps(device), [])
+
+    def test_mismatch_close_failure_stays_unknown_without_second_click(self) -> None:
+        """关闭弹层后仍未回到无弹层详情时报告未知且不重复点击关闭或其它按钮。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        detail = _mismatch_detail_xml(include_popup=False)
+        popup_detail = _mismatch_detail_xml()
+        with device_context(
+            _FakeDevice, [detail, popup_detail, popup_detail], name="b2-mismatch-close-fail",
+        ) as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).start_conversation(ref, timeout_s=10.0)
+        self.assertEqual(raised.exception.reason, "job_match_suggestion_close_unverified")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        taps = self._taps(device)
+        self.assertEqual(taps, [(550, 1975), (983, 1838)])
+        self.assertNotIn((938, 2070), taps)
+
+    def test_normal_dialog_after_click_remains_confirmation_unrecognized(self) -> None:
+        """真实普通弹窗不回退成已确认沟通，也不因建议层识别而误点其中按钮。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        normal_dialog = (
+            '<hierarchy><node resource-id="dialog" text="权限提示"/>'
+            '<node resource-id="confirm" clickable="true" text="知道了" '
+            'bounds="[300,1000][800,1200]"/></hierarchy>'
+        )
+        with device_context(
+            _FakeDevice, [_mismatch_detail_xml(include_popup=False), normal_dialog],
+            name="b2-normal-dialog",
+        ) as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).start_conversation(ref, timeout_s=10.0)
+        self.assertEqual(raised.exception.reason, "confirmation_unrecognized")
+        self.assertTrue(raised.exception.effect_may_have_occurred)
+        self.assertEqual(self._taps(device), [(550, 1975)])
+
+    def test_login_page_or_missing_button_before_start_stays_conservative(self) -> None:
+        """登录页与缺失沟通按钮的详情页保持零点击失败，不把任意页面当作建议层。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        login = '<hierarchy><node text="登录"/><node text="验证码登录"/></hierarchy>'
+        missing_button = _mismatch_detail_xml(include_popup=False, include_action=False)
+        for name, xml, expected in (
+            ("login", login, "unsupported_page"),
+            ("missing_button", missing_button, "communication_action_unavailable"),
+        ):
+            with self.subTest(name=name):
+                with device_context(
+                    _FakeDevice, [xml], name=f"b2-mismatch-{name}",
+                ) as (trace, device):
+                    with self.assertRaises(BossActionError) as raised:
+                        BossActions(device).start_conversation(ref, timeout_s=10.0)
+                self.assertEqual(raised.exception.reason, expected)
+                self.assertFalse(raised.exception.effect_may_have_occurred)
+                self.assertEqual(self._taps(device), [])
+
+    def test_recover_mismatch_popup_closes_iv_close_and_returns_evidence(self) -> None:
+        """遗留现场核对动作点击唯一关闭并复核同一职位详情，返回脱敏证据。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        with device_context(
+            _FakeDevice,
+            [_mismatch_detail_xml(), _mismatch_detail_xml(include_popup=False)],
+            name="b2-recover-mismatch",
+        ) as (trace, device):
+            result = BossActions(device).recover_job_match_suggestion(ref, timeout_s=10.0)
+
+        self.assertEqual(result.status, "dismissed")
+        self.assertEqual(result.reason, "job_match_suggestion")
+        self.assertEqual(result.close_clicks, 1)
+        self.assertTrue(result.identity_matched)
+        self.assertTrue(result.dialog_present)
+        self.assertTrue(result.returned_to_detail)
+        self.assertEqual(result.page.kind, PageKind.JOB_DETAIL)
+        self.assertEqual(self._taps(device), [(983, 1838)])
+
+    def test_recover_mismatch_popup_without_background_fields_verifies_after_close(self) -> None:
+        """真机形态弹层 XML 不含背景字段时，仅在详情 Activity 上关闭后核验职位身份。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        popup_only = "<hierarchy>" + _job_match_popup_xml() + "</hierarchy>"
+        detail = _mismatch_detail_xml(include_popup=False)
+        snapshots = [
+            ("com.hpbr.bosszhipin", ".BossJobPagerActivity", popup_only),
+            ("com.hpbr.bosszhipin", ".BossJobPagerActivity", detail),
+        ]
+        with device_context(
+            _FakeDevice, snapshots, name="b2-recover-popup-only",
+        ) as (trace, device):
+            result = BossActions(device).recover_job_match_suggestion(ref, timeout_s=10.0)
+
+        self.assertEqual(result.status, "dismissed")
+        self.assertEqual(result.close_clicks, 1)
+        self.assertEqual(self._taps(device), [(983, 1838)])
+
+    def test_recover_mismatch_popup_rejects_wrong_scene_identity_or_close_failure(self) -> None:
+        """弹层缺失/页面不符/身份不符/结构歧义/关闭未证实均拒绝且只允许安全零点击或关闭一次。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        cases = (
+            ("popup_absent", [_mismatch_detail_xml(include_popup=False)],
+             "job_match_suggestion_absent", 0, False),
+            ("page_mismatch_chat", [_chat_xml()],
+             "job_match_suggestion_page_mismatch", 0, False),
+            ("identity_title_mismatch", [_mismatch_detail_xml(title="另一个职位")],
+             "job_match_suggestion_identity_mismatch", 0, False),
+            ("identity_company_mismatch", [_mismatch_detail_xml(company="另一家公司")],
+             "job_match_suggestion_identity_mismatch", 0, False),
+            ("identity_recruiter_mismatch", [_mismatch_detail_xml(recruiter="李四")],
+             "job_match_suggestion_identity_mismatch", 0, False),
+            ("dialog_ambiguous", [_mismatch_detail_xml(duplicate_close=True)],
+             "job_match_suggestion_ambiguous", 0, False),
+            ("close_unverified",
+             [_mismatch_detail_xml(), _mismatch_detail_xml()],
+             "job_match_suggestion_close_unverified", 1, True),
+        )
+        for name, snapshots, expected_reason, expected_taps, expected_effect in cases:
+            with self.subTest(name=name):
+                with device_context(
+                    _FakeDevice, snapshots, name=f"b2-recover-{name}",
+                ) as (trace, device):
+                    with self.assertRaises(BossActionError) as raised:
+                        BossActions(device).recover_job_match_suggestion(
+                            ref, timeout_s=10.0,
+                        )
+                self.assertEqual(raised.exception.reason, expected_reason)
+                self.assertEqual(raised.exception.effect_may_have_occurred, expected_effect)
+                self.assertEqual(len(self._taps(device)), expected_taps)
+                self.assertNotIn((938, 2070), self._taps(device))
 
 
 if __name__ == "__main__":

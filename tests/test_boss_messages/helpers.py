@@ -363,6 +363,94 @@ def _job_detail_xml(
                        viewport_attributes=dict(resource_id="rv_list", bounds="[0,100][1080,2200]"))
 
 
+def _job_match_popup_xml(
+    *,
+    title: str | None = "与职位要求不匹配",
+    include_close: bool = True,
+    close_clickable: bool = True,
+    duplicate_close: bool = False,
+    close_bounds: str = "[942,1797][1025,1880]",
+    include_desc: bool = True,
+    desc: str = "开聊该职位，得到回复的概率较低，建议完善简历或沟通其他职位",
+    include_reason: bool = True,
+    include_btn_go: bool = True,
+) -> str:
+    """构造与真机字段结构一致的“与职位要求不匹配”合成建议弹层节点。"""
+
+    rid = "com.hpbr.bosszhipin:id/"
+    parts: list[str] = []
+    if title is not None:
+        parts.append(node(
+            resource_id=rid + "tv_title", class_="android.widget.TextView",
+            text=title, bounds="[55,1797][1025,1865]",
+        ))
+    if include_close:
+        parts.append(node(
+            resource_id=rid + "iv_close", class_="android.widget.ImageView",
+            clickable="true" if close_clickable else "false",
+            bounds=close_bounds,
+        ))
+        if duplicate_close:
+            parts.append(node(
+                resource_id=rid + "iv_close", class_="android.widget.ImageView",
+                clickable="true", bounds="[942,1880][1025,1963]",
+            ))
+    if include_desc:
+        parts.append(node(
+            resource_id=rid + "tv_desc", class_="android.widget.TextView",
+            text=desc, bounds="[55,1900][900,1950]",
+        ))
+    if include_reason:
+        parts.append(node(
+            resource_id=rid + "tv_reason", class_="android.widget.TextView",
+            text="完善产品经理相关工作经验", bounds="[55,1970][900,2020]",
+        ))
+    if include_btn_go:
+        parts.append(node(
+            resource_id=rid + "btn_go", class_="android.widget.TextView",
+            clickable="true", text="去补充", bounds="[851,2032][1025,2109]",
+        ))
+    return (
+        '<node resource-id="com.hpbr.bosszhipin:id/cl_match_sheet" '
+        'class="android.widget.FrameLayout" bounds="[0,1700][1080,2350]">'
+        + "".join(parts) + '</node>'
+    )
+
+
+def _mismatch_detail_xml(
+    *,
+    title: str = "后端工程师",
+    company: str = "示例公司",
+    recruiter: str = "张三",
+    action: str = "立即沟通",
+    include_action: bool = True,
+    include_popup: bool = True,
+    popup_title: str | None = "与职位要求不匹配",
+    **popup_overrides,
+) -> str:
+    """构造完整职位详情页并按需叠加不匹配建议弹层，供动作与恢复回归使用。"""
+
+    fields = node(resource_id="tv_job_name", text=title)
+    fields += node(resource_id="tv_com_name", text=company)
+    fields += node(resource_id="tv_boss_name", text=recruiter)
+    fields += node(resource_id="tv_description", text="合成职位描述内容")
+    if include_action:
+        fields += node(
+            resource_id="btn_chat", clickable="true", text=action,
+            bounds="[400,1900][700,2050]",
+        )
+    xml = detail_page(
+        fields, before=node(text="职位描述"),
+        viewport_attributes=dict(resource_id="rv_list", bounds="[0,100][1080,2200]"),
+    )
+    if include_popup:
+        xml = xml.replace(
+            "</hierarchy>",
+            _job_match_popup_xml(title=popup_title, **popup_overrides) + "</hierarchy>",
+        )
+    return xml
+
+
 def _continue_job_dialog_xml(*, duplicate_confirm: bool = False) -> str:
     """构造真实结构的“已沟通过/新职位继续沟通”专有确认框。"""
 

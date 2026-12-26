@@ -22,6 +22,8 @@ from .common import (
     RecordError,
     WORKFLOW_ID,
     _HR_RECORD_VERSION,
+    _append_decision_transition,
+    _begin_immediate,
     _contact_conversation_key,
     _conversation_key_text,
     _decode_record_json,
@@ -33,6 +35,10 @@ from .common import (
     _preview_conversation_key,
     _record_json,
 )
+
+
+# 新职位“与职位要求不匹配”建议弹层跳过原因；写入 conversation_start 决定后供后续批次跳过该职位。
+JOB_MATCH_SKIP_REASON = "job_match_suggestion"
 
 
 def unresolved_job_decisions(conn: sqlite3.Connection) -> list[dict[str, str]]:
@@ -331,11 +337,11 @@ def save_job_detail(
 
 
 def job_decision_state(conn: sqlite3.Connection, job_id: int) -> str:
-    """区分已完成、待核对和仅保存过但尚未沟通的职位。"""
+    """区分已完成、待核对、建议跳过和仅保存过但尚未沟通的职位。"""
 
     subject = str(job_id)
     rows = conn.execute(
-        """SELECT decision_type, action_result FROM workflow_decisions
+        """SELECT decision_type, action_result, decision_value FROM workflow_decisions
            WHERE workflow_id = ? AND subject_type = 'job' AND subject_key = ? AND decision_type IN
              ('conversation_start', 'send_text', 'job_completed')""",
         (WORKFLOW_ID, subject),
@@ -344,6 +350,15 @@ def job_decision_state(conn: sqlite3.Connection, job_id: int) -> str:
         return "completed"
     if any(row[1] in {"pending", "unknown", "performed"} for row in rows):
         return "needs_reconciliation"
+    for row in rows:
+        if row[0] != "conversation_start" or row[1] != "not_performed":
+            continue
+        try:
+            payload = _decode_record_json(row[2])
+        except RecordError:
+            continue
+        if payload.get("reason") == JOB_MATCH_SKIP_REASON:
+            return "skipped_mismatch"
     return "not_contacted"
 
 
@@ -383,15 +398,19 @@ def finish_decision(
     action_taken: bool,
     device_operation_id: str | None = None,
     device_trace: dict[str, Any] | None = None,
+    reason: str | None = None,
+    evidence: dict[str, Any] | None = None,
 ) -> None:
     """写入动作实际结果；pending 或 unknown 永不伪装成未执行。
 
-    ``device_operation_id`` 与 ``device_trace`` 仅在调用方提供时写入决策 JSON 的
-    顶层，缺省时不写该键，也从不写 null。
+    ``device_operation_id``、``device_trace``、``reason`` 与脱敏 ``evidence``
+    仅在调用方提供时写入决策 JSON 的顶层，缺省时不写该键，也从不写 null。
     """
 
     if device_trace is not None and not isinstance(device_trace, dict):
         raise RecordError("decision_device_trace_invalid")
+    if evidence is not None and not isinstance(evidence, dict):
+        raise RecordError("decision_evidence_invalid")
     now = ctx.now_local()
     with transaction(ctx.connection):
         row = ctx.connection.execute(
@@ -400,7 +419,9 @@ def finish_decision(
         ).fetchone()
         if row is None:
             raise RecordError("decision_update_failed")
-        if device_operation_id is not None or device_trace is not None:
+        if any(value is not None for value in (
+            device_operation_id, device_trace, reason, evidence,
+        )):
             try:
                 value = _decode_record_json(row["decision_value"])
             except RecordError:
@@ -415,6 +436,10 @@ def finish_decision(
                 value["device_operation_id"] = device_operation_id
             if device_trace is not None:
                 value["device_trace"] = dict(device_trace)
+            if reason is not None:
+                value["reason"] = reason
+            if evidence is not None:
+                value["evidence"] = dict(evidence)
             encoded = _record_json(value)
         else:
             encoded = row["decision_value"]
@@ -426,6 +451,248 @@ def finish_decision(
         )
         if cursor.rowcount != 1:
             raise RecordError("decision_update_failed")
+
+
+def unknown_conversation_start_decisions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """返回新职位流程中仍为 unknown 的 conversation_start 决定及关联职位身份。"""
+
+    rows = conn.execute(
+        """SELECT wd.id AS decision_id, wd.operation_id, wd.subject_key,
+                  j.id AS job_id, j.title, j.company, j.recruiter
+           FROM workflow_decisions AS wd
+           JOIN operation_records AS op ON op.operation_id = wd.operation_id
+                  AND op.workflow_id = ?
+           LEFT JOIN jobs AS j ON j.platform = 'boss'
+                  AND CAST(wd.subject_key AS INTEGER) = j.id
+           WHERE wd.workflow_id = ?
+             AND wd.decision_type = 'conversation_start'
+             AND wd.subject_type = 'job'
+             AND wd.action_result = 'unknown'
+           ORDER BY wd.id""",
+        (WORKFLOW_ID, WORKFLOW_ID),
+    ).fetchall()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            job_id = int(str(row["subject_key"]).strip())
+        except (TypeError, ValueError):
+            job_id = 0
+        if job_id <= 0 or row["job_id"] is None or int(row["job_id"]) != job_id:
+            job_id = job_id if job_id > 0 else 0
+        result.append({
+            "decision_id": int(row["decision_id"]),
+            "operation_id": str(row["operation_id"]),
+            "job_id": job_id,
+            "title": row["title"],
+            "company": row["company"],
+            "recruiter": row["recruiter"],
+        })
+    return result
+
+
+def _conversation_start_recovery_state(
+    conn: sqlite3.Connection,
+    *,
+    decision_id: int,
+    job_id: int,
+    operation_id: str | None = None,
+) -> str:
+    """校验 unknown conversation_start 决定身份、无已开聊/招呼冲突并返回状态。
+
+    返回 ``ready`` 可收敛或 ``already_skipped``（已按不匹配建议跳过，幂等）。
+    决定/operation/job 不匹配、非 unknown、已存在 performed/问候语/会话或其它
+    冲突均抛稳定 ``RecordError``，调用方必须零写库保持 unknown。
+    """
+
+    if isinstance(decision_id, bool) or not isinstance(decision_id, int) or decision_id <= 0:
+        raise RecordError("conversation_start_decision_unavailable")
+    if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id <= 0:
+        raise RecordError("conversation_start_job_unavailable")
+    row = conn.execute(
+        """SELECT id, operation_id, decision_type, subject_type, subject_key,
+                  decision_value, action_result
+           FROM workflow_decisions WHERE id = ?""",
+        (decision_id,),
+    ).fetchone()
+    if (
+        row is None
+        or row["decision_type"] != "conversation_start"
+        or row["subject_type"] != "job"
+        or str(row["subject_key"]) != str(job_id)
+        or conn.execute(
+            "SELECT 1 FROM workflow_decisions WHERE id = ? AND workflow_id = ?",
+            (decision_id, WORKFLOW_ID),
+        ).fetchone() is None
+    ):
+        raise RecordError("conversation_start_decision_mismatch")
+    if operation_id is not None and str(row["operation_id"]) != str(operation_id):
+        raise RecordError("conversation_start_operation_mismatch")
+    operation = conn.execute(
+        "SELECT workflow_id FROM operation_records WHERE operation_id = ?",
+        (row["operation_id"],),
+    ).fetchone()
+    if operation is None or operation["workflow_id"] != WORKFLOW_ID:
+        raise RecordError("conversation_start_operation_unavailable")
+    job = conn.execute(
+        "SELECT id, platform, title, company FROM jobs WHERE id = ?",
+        (job_id,),
+    ).fetchone()
+    if job is None or job["platform"] != "boss" or not job["title"] or not job["company"]:
+        raise RecordError("conversation_start_job_unavailable")
+    subject = str(job_id)
+    conflicts = conn.execute(
+        """SELECT decision_type, action_result FROM workflow_decisions
+           WHERE workflow_id = ? AND subject_type = 'job' AND subject_key = ?
+             AND decision_type IN ('conversation_start', 'send_text', 'job_completed')""",
+        (WORKFLOW_ID, subject),
+    ).fetchall()
+    if any(
+        item["decision_type"] == "conversation_start" and item["action_result"] == "performed"
+        for item in conflicts
+    ):
+        raise RecordError("conversation_start_already_performed")
+    if any(
+        item["decision_type"] == "conversation_start" and item["action_result"] == "pending"
+        for item in conflicts
+    ):
+        raise RecordError("conversation_start_conflict")
+    if any(
+        item["decision_type"] == "send_text" for item in conflicts
+    ) or any(
+        item["decision_type"] == "job_completed" and item["action_result"] == "performed"
+        for item in conflicts
+    ):
+        raise RecordError("conversation_start_greeting_present")
+    job_state = conn.execute(
+        """SELECT continue_clicked_at, communication_note FROM jobs WHERE id = ?""",
+        (job_id,),
+    ).fetchone()
+    if job_state is not None and (
+        job_state["continue_clicked_at"] or job_state["communication_note"]
+    ):
+        raise RecordError("conversation_start_greeting_present")
+    if conn.execute(
+        "SELECT 1 FROM hr_conversations WHERE platform = 'boss' AND job_id = ? LIMIT 1",
+        (job_id,),
+    ).fetchone() is not None:
+        raise RecordError("conversation_start_already_performed")
+    if row["action_result"] == "unknown":
+        return "ready"
+    if row["action_result"] == "not_performed":
+        try:
+            payload = _decode_record_json(row["decision_value"])
+        except RecordError:
+            payload = {}
+        if payload.get("reason") == JOB_MATCH_SKIP_REASON:
+            return "already_skipped"
+    raise RecordError("conversation_start_not_unknown")
+
+
+def conversation_start_recovery_status(
+    conn: sqlite3.Connection,
+    *,
+    decision_id: int,
+    job_id: int,
+    operation_id: str | None = None,
+) -> str:
+    """只读核对待恢复 unknown conversation_start 的身份与冲突状态。"""
+
+    return _conversation_start_recovery_state(
+        conn, decision_id=decision_id, job_id=job_id, operation_id=operation_id,
+    )
+
+
+def converge_unknown_conversation_start(
+    ctx: RunContext,
+    *,
+    decision_id: int,
+    job_id: int,
+    operation_id: str,
+    reason: str = JOB_MATCH_SKIP_REASON,
+    evidence: dict[str, Any] | None = None,
+) -> str:
+    """单事务把已核验的 unknown conversation_start 收敛为不匹配建议跳过。
+
+    仅接受严格匹配的脱敏关闭/回详情证据；不修改 operation 终态或其它决定，
+    重复执行已收敛记录返回 ``already_skipped`` 且零写入。
+    """
+
+    if reason != JOB_MATCH_SKIP_REASON:
+        raise RecordError("conversation_start_recovery_reason_invalid")
+    expected_keys = {
+        "dialog", "identity_matched", "closed", "returned_to_detail", "close_clicks",
+    }
+    if (
+        not isinstance(evidence, dict)
+        or set(evidence) != expected_keys
+        or evidence.get("dialog") != JOB_MATCH_SKIP_REASON
+        or evidence.get("identity_matched") is not True
+        or evidence.get("closed") is not True
+        or evidence.get("returned_to_detail") is not True
+        or type(evidence.get("close_clicks")) is not int
+        or evidence.get("close_clicks") != 1
+    ):
+        raise RecordError("conversation_start_recovery_evidence_invalid")
+    now = ctx.now_local()
+    _begin_immediate(ctx.connection)
+    try:
+        status = _conversation_start_recovery_state(
+            ctx.connection, decision_id=decision_id, job_id=job_id,
+            operation_id=operation_id,
+        )
+        if status == "already_skipped":
+            ctx.connection.commit()
+            return "already_skipped"
+        row = ctx.connection.execute(
+            """SELECT decision_value, operation_id FROM workflow_decisions
+               WHERE id = ? AND action_result = 'unknown'""",
+            (decision_id,),
+        ).fetchone()
+        if row is None:
+            raise RecordError("conversation_start_not_unknown")
+        try:
+            payload = _decode_record_json(row["decision_value"])
+        except RecordError:
+            original = row["decision_value"]
+            payload = {
+                "version": _HR_RECORD_VERSION,
+                "original": original if isinstance(original, str) else None,
+            }
+        _append_decision_transition(payload, {
+            "from": "unknown",
+            "to": "not_performed",
+            "reason": JOB_MATCH_SKIP_REASON,
+            "at": now,
+        })
+        payload["reason"] = JOB_MATCH_SKIP_REASON
+        payload["resolution"] = JOB_MATCH_SKIP_REASON
+        payload["recovered_from_unknown"] = True
+        payload["recovered_at"] = now
+        payload["recovery_operation_id"] = ctx.operation_id
+        payload["recovery_evidence"] = dict(evidence)
+        encoded = _record_json(payload)
+        cursor = ctx.connection.execute(
+            """UPDATE workflow_decisions SET action_taken = 0, action_result = 'not_performed',
+               action_at = ?, updated_at = ?, decision_value = ?
+               WHERE id = ? AND operation_id = ? AND workflow_id = ?
+                 AND decision_type = 'conversation_start' AND subject_type = 'job'
+                 AND subject_key = ? AND action_result = 'unknown'""",
+            (now, now, encoded, decision_id, operation_id, WORKFLOW_ID,
+             str(job_id)),
+        )
+        if cursor.rowcount != 1:
+            raise RecordError("conversation_start_decision_update_failed")
+        ctx.connection.commit()
+        return "converged"
+    except RecordError:
+        ctx.connection.rollback()
+        raise
+    except sqlite3.Error as error:
+        ctx.connection.rollback()
+        raise RecordError("conversation_start_recovery_failed") from error
+    except Exception:
+        ctx.connection.rollback()
+        raise
 
 
 def save_conversation_start(

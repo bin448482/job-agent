@@ -1,5 +1,7 @@
 # workflows/records/ 目录指南
 
+2026-12-26 新职位“与职位要求不匹配”跳过与遗留 unknown conversation_start 收敛（离线实施，未实机）：新增 `JOB_MATCH_SKIP_REASON="job_match_suggestion"`；`finish_decision` 新增可选 `reason`/`evidence`，仅调用方提供时并入版本化 `decision_value`（保留原 `device_operation_id`/`device_trace` 与旧字段语义）；`job_decision_state` 对 `conversation_start not_performed` 且 `decision_value.reason=job_match_suggestion` 返回 `skipped_mismatch`，其余 completed/needs_reconciliation/not_contacted 语义不变。新增 `unknown_conversation_start_decisions`、`conversation_start_recovery_status`、`_conversation_start_recovery_state`、`converge_unknown_conversation_start`：只读校验决定/operation/job 身份与无 performed/pending conversation_start、任何 send_text、job_completed、jobs 完成字段、关联 hr_conversation 冲突；仅接受严格脱敏关闭证据（dialog/identity_matched/closed/returned_to_detail/close_clicks==1），在 `BEGIN IMMEDIATE` 单事务将 unknown `conversation_start` 收敛为 `not_performed`/`action_taken=0`，保留原 payload/device_operation_id 并追加 reason/resolution/recovered_from_unknown/recovered_at/recovery_operation_id/recovery_evidence/transitions，不修改 operation 终态或其它决定；重复已收敛返回 `already_skipped` 零写库，证据不足/身份不符/已 performed 或 greeting 拒绝且零写库。仅合成/内存 SQLite 验证。
+
 2026-12-25 Inbox 人工回复 `unknown` 显式已发送收敛（离线实施，未实机）：`followups.py` 新增 `_validate_sent_verification` 与 `confirm_hr_followup_reply_sent`（经 `_store_followup_reply_outbound` 复用既有 `record_hr_followup_reply_result` 的唯一 `new_outbound_verified` 出站落库、会话更新与 `_close_followups_after_reply` 待办收尾）。仅允许显式 `confirmed_sent=True`、目标会话/入站证据一致、`reply_sha256` 合法且与 `evidence.content` 的 UTF-8 SHA-256 精确一致时，跨 operation 在 `BEGIN IMMEDIATE` 单事务内把 `action_result/state == unknown` 的 `hr_followup_reply` 收敛为 `performed`/`sent`，保存 `resolution=confirmed_sent`、`sent_verification`、`outbound_message_key` 与原 transitions 并以 `reason=user_confirmed_sent` 追加 transition；同证据已收敛重复调用幂等返回 False，非 unknown（含普通 performed/reserved/not_performed）一律拒绝且不自动降级。不新增表/列/迁移，不保存核对正文到 verification/错误消息。
 
 `workflows.records` 是共享持久化层的兼容包：原单体共享持久化模块已按职责拆入本目录（旧单体文件已删除，`workflows.records` 现为包），`__init__.py` 重新导出全部原模块可见符号，仓库内既有 `from workflows.records import ...` 与 `records.<name>` 引用保持不变。`tests/test_workflows/test_records_package_compat.py` 断言每个符号只在唯一子模块定义且兼容入口导出同一对象。
@@ -21,7 +23,7 @@
 - `checkpoint.py`：未读扫描检查点读写、结案与 BOSS HR 会话身份登记（`register_boss_hr`）。
 - `discovery.py`：未读发现观察、采集提交、发现结案与回复发送文本解析（`save_unread_observation`、`finish_unread_discovery`、`commit_hr_capture`）。
 - `unread_reconcile.py`：凭只读证据收敛未读顶部入口动作与回复发送的 unknown 图动作和发现记录（`reconcile_unknown_unread_action`、`reconcile_unknown_unread_resume`、`reconcile_unknown_unread_reply_send`）。
-- `jobs.py`：新职位批次的职位发现/详情、决定创建与收尾、会话启动、招呼发送核销、冷却/日限计算与未完成决定查询。
+- `jobs.py`：新职位批次的职位发现/详情、决定创建与收尾、建议跳过原因与 `skipped_mismatch` 状态、会话启动、招呼发送核销、冷却/日限计算、未完成决定查询及遗留 unknown `conversation_start` 身份核对/原子收敛。
 - `AGENTS.md`：本目录职责、文件索引与维护要求。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
 

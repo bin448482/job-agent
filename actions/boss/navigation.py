@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from actions.device.interface import DeviceError, DeviceKey
@@ -28,6 +28,10 @@ _INLINE_CARD_SUFFIXES = frozenset(
 _EXCHANGE_TITLES = frozenset({"确定与对方交换微信吗", "确定与对方交换电话吗"})
 # 附件简历确认框：普通发送与海外 HR 跨境隐私同意两种标题。
 _RESUME_CONFIRM_TITLES = frozenset({"确定发送附件简历吗", "确定与对方交换简历吗"})
+# “与职位要求不匹配”建议弹层的唯一标题及说明稳定标记；只用于识别该建议层，不泛化任意弹窗。
+_JOB_MATCH_SUGGESTION_TITLE = "与职位要求不匹配"
+_JOB_MATCH_SUGGESTION_DESC_MARKERS = ("建议完善简历", "沟通其他职位")
+_JOB_MATCH_SUGGESTION_OVERLAY_FIELDS = frozenset({"tv_desc", "tv_reason", "btn_go"})
 
 # 启动/进入应用瞬间页面可能尚未稳定；仅对 BOSS 包内 UNKNOWN 做有界小间隔重读。
 _PAGE_POLL_INTERVAL_S = 0.1
@@ -123,6 +127,83 @@ def is_continue_job_confirmation(root: ET.Element) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class JobMatchSuggestionDialog:
+    """描述“与职位要求不匹配”建议弹层的结构化识别结果。
+
+    ``status`` 为 ``absent``（不是该弹层）、``ready``（结构证据完整且唯一
+    可点击关闭目标）、``ambiguous``（标题成立但结构/关闭控件歧义或缺失）或
+    ``unrecognized``（存在建议层结构字段但标题不符，按未识别覆盖层保守处理）。
+    ``reason`` 仅保存稳定结构原因，不包含 UI 正文；``close_bounds`` 仅在
+    ``ready`` 时给出唯一 ``iv_close`` 的有效边界。
+    """
+
+    status: str
+    close_bounds: tuple[int, int, int, int] | None = None
+    reason: str | None = None
+
+
+def job_match_suggestion_dialog(root: ET.Element) -> JobMatchSuggestionDialog:
+    """按唯一标题、说明、建议层字段与唯一可点击 ``iv_close`` 识别不匹配建议层。
+
+    普通职位详情、普通 dialog、登录页或其它弹窗缺少这些专有结构时返回
+    ``absent``；标题存在但说明/关闭按钮缺失、重复或不可点击时返回
+    ``ambiguous``；标题不符但出现 ``tv_desc``/``tv_reason``/``btn_go`` 建议层
+    字段时返回 ``unrecognized``，由调用方保守停止且不猜点击目标。
+    """
+
+    nodes = tuple(root.iter())
+    titles = [
+        node for node in nodes
+        if _resource_suffix(node) == "tv_title"
+        and node.attrib.get("text", "").strip() == _JOB_MATCH_SUGGESTION_TITLE
+    ]
+    descs = [
+        node for node in nodes
+        if _resource_suffix(node) == "tv_desc"
+        and node.attrib.get("text", "").strip()
+    ]
+    reasons = [
+        node for node in nodes
+        if _resource_suffix(node) == "tv_reason"
+        and node.attrib.get("text", "").strip()
+    ]
+    overlay_fields = [
+        node for node in nodes
+        if _resource_suffix(node) in _JOB_MATCH_SUGGESTION_OVERLAY_FIELDS
+    ]
+    if not titles:
+        if (descs or reasons) and overlay_fields:
+            return JobMatchSuggestionDialog("unrecognized", reason="title_mismatch")
+        return JobMatchSuggestionDialog("absent")
+    # 仅当“与职位要求不匹配”标题节点不唯一时判歧义；详情背景可有其它无关标题节点。
+    if len(titles) != 1:
+        return JobMatchSuggestionDialog("ambiguous", reason="title_not_unique")
+    if len(descs) != 1:
+        return JobMatchSuggestionDialog(
+            "ambiguous", reason="desc_missing" if not descs else "desc_not_unique",
+        )
+    description = descs[0].attrib.get("text", "")
+    if not any(marker in description for marker in _JOB_MATCH_SUGGESTION_DESC_MARKERS):
+        return JobMatchSuggestionDialog("ambiguous", reason="desc_unrecognized")
+    closes = [node for node in nodes if _resource_suffix(node) == "iv_close"]
+    if not closes:
+        return JobMatchSuggestionDialog("ambiguous", reason="close_missing")
+    if len(closes) != 1:
+        return JobMatchSuggestionDialog("ambiguous", reason="close_not_unique")
+    close = closes[0]
+    if (
+        close.attrib.get("visible-to-user", "true").casefold() == "false"
+        or close.attrib.get("enabled", "true").casefold() == "false"
+        or close.attrib.get("clickable", "").casefold() != "true"
+    ):
+        return JobMatchSuggestionDialog("ambiguous", reason="close_unavailable")
+    bounds = _parse_bounds(close.attrib.get("bounds"))
+    if bounds is None:
+        return JobMatchSuggestionDialog("ambiguous", reason="close_bounds_invalid")
+    return JobMatchSuggestionDialog("ready", close_bounds=bounds)
+
+
 def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
     """返回最外层真实弹窗子树，排除聊天消息流内嵌卡片里的同名按钮。"""
 
@@ -212,6 +293,20 @@ def _classify_ui(
 
     text = " ".join(text_values).casefold()
     resources = " ".join(resource_values)
+    suggestion = job_match_suggestion_dialog(root)
+    suggestion_marker = {
+        "ready": "job_match_suggestion",
+        "ambiguous": "job_match_suggestion_ambiguous",
+        "unrecognized": "job_match_suggestion_unrecognized",
+    }.get(suggestion.status)
+
+    def marked(state: PageState) -> PageState:
+        """在已识别的职位详情或弹窗状态上附加建议层结构标记，供紧邻动作观察变化。"""
+
+        if suggestion_marker and state.kind in {PageKind.JOB_DETAIL, PageKind.DIALOG}:
+            return replace(state, markers=(*state.markers, suggestion_marker))
+        return state
+
     # 会话列表行以 tv_name + tv_time_v2/tv_msg 识别；筛选面板未展开时看不到“未读/已读”。
     message_rows = "recyclerview" in resources and "tv_name" in resource_suffixes and (
         "tv_time_v2" in resource_suffixes or "tv_msg" in resource_suffixes
@@ -220,11 +315,11 @@ def _classify_ui(
         return PageState(PageKind.LOGIN, foreground_package, foreground_activity, ("login_marker",))
     # 仅聊天消息内嵌卡片里的 dialog 按钮不算模态弹窗；真实弹窗仍优先识别。
     if dialog_roots(root):
-        return PageState(PageKind.DIALOG, foreground_package, foreground_activity, ("dialog_resource",))
+        return marked(PageState(PageKind.DIALOG, foreground_package, foreground_activity, ("dialog_resource",)))
     if foreground_activity and foreground_activity.endswith("ChatRoomActivity"):
         return PageState(PageKind.CHAT, foreground_package, foreground_activity, ("chat_activity",))
     if foreground_activity and foreground_activity.endswith("BossJobPagerActivity"):
-        return PageState(PageKind.JOB_DETAIL, foreground_package, foreground_activity, ("job_pager_activity",))
+        return marked(PageState(PageKind.JOB_DETAIL, foreground_package, foreground_activity, ("job_pager_activity",)))
     if message_rows:
         return PageState(PageKind.MESSAGES, foreground_package, foreground_activity, ("message_rows",))
     # 聊天页还要求消息气泡或“发送”控件；列表里的“已发送”预览文字不算。
@@ -238,7 +333,7 @@ def _classify_ui(
         any(label in text for label in ("任职要求", "岗位职责"))
         and any(label in text for label in ("立即沟通", "继续沟通"))
     ):
-        return PageState(PageKind.JOB_DETAIL, foreground_package, foreground_activity, ("job_detail_marker",))
+        return marked(PageState(PageKind.JOB_DETAIL, foreground_package, foreground_activity, ("job_detail_marker",)))
     message_filters = all(label in text for label in ("全部", "未读", "已读"))
     if message_filters:
         return PageState(PageKind.MESSAGES, foreground_package, foreground_activity, ("message_filters",))
