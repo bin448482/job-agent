@@ -25,6 +25,13 @@ from .common import (
 from .operations import _hr_conversation, _hr_evidence, _hr_operation_platform
 
 
+# 同键复用可接受的已记录出站分类：已核验发送与早先采集可见出站均保留原审计行。
+_RECORDED_OUTBOUND_CLASSIFICATIONS = frozenset({
+    "new_outbound_verified",
+    "unread_capture_outbound_v1",
+})
+
+
 def _save_hr_message(
     ctx: RunContext,
     conversation_key: str,
@@ -70,7 +77,35 @@ def _save_hr_message(
                 "conversation_key", "platform", "direction", "message_type", "content",
                 "classification", "reason_code", "observed_at",
             ))
-            if actual != values:
+            if actual == values:
+                return int(existing["id"])
+            # 已核实的出站发送（如 inbox reconcile-reply --confirmed-sent 落库的
+            # new_outbound_verified）与早先采集可见出站共享同一稳定键时，只按
+            # 方向/类型/正文/会话/平台核对业务身份；分类、原因与观察时间属于
+            # 首次落库的审计字段，保留原行不改写，避免把真实已记录出站误报冲突。
+            identity_matches = (
+                existing["conversation_key"] == conversation_key
+                and existing["platform"] == platform
+                and existing["direction"] == direction
+                and existing["message_type"] == message_type
+                and existing["content"] == content
+                and (not match_observed_at or existing["observed_at"] == observed)
+            )
+            if direction == "inbound":
+                accepted = (
+                    identity_matches
+                    and existing["classification"] == classification
+                )
+            else:
+                accepted = (
+                    identity_matches
+                    and existing["classification"] in _RECORDED_OUTBOUND_CLASSIFICATIONS
+                    and (
+                        existing["classification"] != "new_outbound_verified"
+                        or message_type == "text"
+                    )
+                )
+            if not accepted:
                 raise RecordError("hr_evidence_message_key_conflict")
             return int(existing["id"])
         return int(insert_model(ctx.connection, HRMessage(
