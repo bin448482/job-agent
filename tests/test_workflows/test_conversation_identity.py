@@ -636,6 +636,145 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
             "合成自定义招呼",
         )
 
+    def test_conversation_disclosure_status_uses_history_links_not_homepage_greeting(self):
+        """披露判定同时看采集与已记录出站：仅首页招呼不算已披露，项目链接只算一次。"""
+
+        from workflows.boss.unread_messages import (
+            _disclosure_status,
+            _outbound_has_disclosure,
+            _recorded_outbound_contents,
+        )
+
+        profile = self._profile()
+        self.assertTrue(_outbound_has_disclosure(DEFAULT_DISCLOSURE_TEXT, profile.identity.disclosure))
+        self.assertFalse(_outbound_has_disclosure(DEFAULT_GREETING_TEXT, profile.identity.disclosure))
+        self.assertEqual(_disclosure_status({
+            "messages": [{"direction": "inbound", "content": "合成问题"}],
+            "history_start_visible": False,
+        }, profile), "unknown")
+        self.assertEqual(_disclosure_status({
+            "messages": [{"direction": "inbound", "content": "合成问题"}],
+            "history_start_visible": True,
+        }, profile), "not_disclosed")
+
+        greeting_capture = {
+            "messages": [{"direction": "outbound", "content": DEFAULT_GREETING_TEXT}],
+            "history_start_visible": True,
+        }
+        self.assertEqual(_disclosure_status(greeting_capture, profile), "not_disclosed")
+        self.assertEqual(_disclosure_status(
+            {**greeting_capture, "history_start_visible": False}, profile,
+        ), "unknown")
+        self.assertEqual(_disclosure_status(
+            {"messages": [], "history_start_visible": False}, profile,
+            recorded_outbound=(DEFAULT_GREETING_TEXT,),
+        ), "unknown")
+
+        self.assertEqual(_disclosure_status({
+            "messages": [{
+                "direction": "outbound",
+                "content": f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+            }],
+        }, profile), "disclosed")
+        self.assertEqual(_disclosure_status(
+            {"messages": [], "history_start_visible": False}, profile,
+            recorded_outbound=(f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",),
+        ), "disclosed")
+        custom = self._profile(disclosure="合成自定义披露句")
+        self.assertEqual(_disclosure_status(
+            {"messages": [], "history_start_visible": False}, custom,
+            recorded_outbound=("首次回复。合成自定义披露句",),
+        ), "disclosed")
+        material = {"messages": [
+            {"direction": "inbound", "content": DEFAULT_DISCLOSURE_TEXT},
+            {"direction": "outbound", "content": DEFAULT_GREETING_TEXT},
+            {"direction": "outbound", "content": f"首次回复。{DEFAULT_DISCLOSURE_TEXT}"},
+        ]}
+        self.assertEqual(_recorded_outbound_contents(material), (
+            DEFAULT_GREETING_TEXT,
+            f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+        ))
+
+    def test_disclosed_history_strips_draft_disclosure_and_unknown_appends_once(self):
+        """已披露会话草稿再含披露句时移除重复；未披露时含多份披露也只保留一份。"""
+
+        from workflows.boss.hr_decision import decide_hr_intent
+
+        target = "方便介绍一下相关经历吗？"
+        view = ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT, content=target, order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+
+        def decide(reply: str, status: str):
+            """用固定合成草稿响应一次 HR 决策。"""
+
+            output = {
+                "intent": "interested",
+                "response_mode": "draft",
+                "sub_intents": [],
+                "evidence": [{"message_key": "hr-1", "quote": target}],
+                "reply_text": reply,
+                "human_reason": "",
+                "human_reason_codes": [],
+                "used_fact_keys": [],
+                "missing_fact_keys": [],
+            }
+
+            def transport(_url, _headers, _body, _timeout):
+                """返回预设合成草稿的 JSON 封套。"""
+
+                content = json.dumps(output, ensure_ascii=False)
+                envelope = json.dumps(
+                    {"choices": [{"message": {"content": content}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                return 200, envelope
+
+            return decide_hr_intent(
+                view, self._profile(), self._settings(),
+                disclosure_status=status, transport=transport,
+            )
+
+        repeated_unknown = decide(
+            f"好的，我可以简单介绍一下。{DEFAULT_DISCLOSURE_TEXT}{DEFAULT_DISCLOSURE_TEXT}",
+            "unknown",
+        )
+        self.assertTrue(repeated_unknown.valid, repeated_unknown.error_code)
+        self.assertEqual(
+            repeated_unknown.decision.reply_text,
+            f"好的，我可以简单介绍一下。{DEFAULT_DISCLOSURE_TEXT}",
+        )
+        self.assertEqual(
+            repeated_unknown.decision.reply_text.count(
+                "https://github.com/bin448482/job-agent"
+            ),
+            1,
+        )
+
+        repeated_disclosed = decide(
+            f"好的，我可以简单介绍一下。{DEFAULT_DISCLOSURE_TEXT}",
+            "disclosed",
+        )
+        self.assertTrue(repeated_disclosed.valid, repeated_disclosed.error_code)
+        self.assertEqual(
+            repeated_disclosed.decision.reply_text,
+            "好的，我可以简单介绍一下",
+        )
+        self.assertNotIn("github.com", repeated_disclosed.decision.reply_text)
+
+        plain_disclosed = decide("好的，我可以简单介绍一下。", "disclosed")
+        self.assertTrue(plain_disclosed.valid, plain_disclosed.error_code)
+        self.assertEqual(
+            plain_disclosed.decision.reply_text,
+            "好的，我可以简单介绍一下",
+        )
+
     def test_holding_message_uses_exact_disclosure_and_custom_remains_supported(self):
         """等待话术必须原样含披露，缺失时回退固定模板；自定义披露不被默认值覆盖。"""
 

@@ -37,6 +37,7 @@ from workflows.boss.unread_capture import _target_message_key
 from workflows.context import RunContext
 from tests.test_workflows.workflow_test_helpers import (
     DEFAULT_DISCLOSURE_TEXT,
+    DEFAULT_GREETING_TEXT,
     _message,
     _system_notice,
     _view,
@@ -900,6 +901,132 @@ class UnreadReplyEntryTests(unittest.TestCase):
         )
         self.assertIsNone(numeric_body)
         self.assertIsNone(long_disclosure)
+
+    def test_confirmation_reply_uses_recorded_outbound_disclosure_status(self):
+        """固定确认语按同会话已记录出站去重：仅首页招呼仍追加，已发披露后不再重复。"""
+
+        ctx = self._ctx()
+        capture = {
+            "conversation_key": self.CONVERSATION_KEY,
+            "messages": [],
+            "history_messages": [],
+            "history_start_visible": False,
+        }
+        with patch.object(unread_graph.records, "load_hr_capture", return_value=capture):
+            first = unread_graph._confirmation_reply_text(
+                unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+                ctx.connection, "synthetic-capture", self._profile(),
+            )
+        self.assertEqual(
+            first,
+            unread_graph.ATTACHMENT_CONTACT_CONFIRMATION + DEFAULT_DISCLOSURE_TEXT,
+        )
+        self.assertEqual(
+            first.count("https://github.com/bin448482/job-agent"), 1,
+        )
+
+        homepage_capture = {
+            **capture,
+            "messages": [{"direction": "outbound", "content": DEFAULT_GREETING_TEXT}],
+            "history_start_visible": True,
+        }
+        with patch.object(
+            unread_graph.records, "load_hr_capture", return_value=homepage_capture,
+        ):
+            after_homepage = unread_graph._confirmation_reply_text(
+                unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+                ctx.connection, "synthetic-capture", self._profile(),
+            )
+        self.assertEqual(
+            after_homepage,
+            unread_graph.ATTACHMENT_CONTACT_CONFIRMATION + DEFAULT_DISCLOSURE_TEXT,
+        )
+
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRMessage(
+                message_key="synthetic-out-disclosed",
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                direction="outbound", message_type="text",
+                content=f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+                classification="new_outbound_verified",
+                observed_at="2026-12-11T10:01:00+08:00",
+            ))
+        with patch.object(unread_graph.records, "load_hr_capture", return_value=capture):
+            later = unread_graph._confirmation_reply_text(
+                unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+                ctx.connection, "synthetic-capture", self._profile(),
+            )
+        self.assertEqual(later, unread_graph.ATTACHMENT_CONTACT_CONFIRMATION)
+        self.assertNotIn("github.com", later)
+
+    def test_decision_result_reads_recorded_outbound_disclosure_from_db(self):
+        """未读决策状态读取业务库同会话已记录出站披露，不依赖当前视口可见。"""
+
+        from tests.test_workflows.workflow_test_helpers import _FakeUnreadRuntime
+
+        ctx = self._ctx()
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, HRMessage(
+                message_key="synthetic-out-disclosed",
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                direction="outbound", message_type="text",
+                content=f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+                classification="new_outbound_verified",
+                observed_at="2026-12-11T10:01:00+08:00",
+            ))
+        capture = {
+            "result": "performed",
+            "conversation_key": self.CONVERSATION_KEY,
+            "inbound_keys": ["synthetic-message"],
+            "target_message_key": "synthetic-message",
+            "messages": [{
+                "key": "synthetic-message", "direction": "inbound",
+                "type": "text", "content": "请问方便聊聊吗？",
+            }],
+            "history_messages": [],
+            "history_start_visible": False,
+            "scope": "current_viewport",
+            "latest_tail_visible": True,
+        }
+        runtime = _FakeUnreadRuntime()
+        runtime.profile = self._profile()
+        runtime.settings = Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+        )
+        runtime.transport = None
+        runtime.prompt_dir = None
+        runtime.authorize_replies = True
+        runtime.holding_adapter = None
+
+        def put_scratch(value):
+            """把合成决定结果存入假运行时的进程内存储。"""
+
+            runtime.scratch["synthetic-handle"] = value
+            return "synthetic-handle"
+
+        runtime.put_scratch = put_scratch
+        captured = {}
+
+        def adapter(view, profile, settings, *, disclosure_status, **kwargs):
+            """记录传入的披露状态并返回最小有效合成决定。"""
+
+            captured["disclosure_status"] = disclosure_status
+            return SimpleNamespace(valid=True, decision=SimpleNamespace(
+                intent="interested", response_mode="draft", human_reason_codes=(),
+                sub_intents=(), evidence=(), used_fact_keys=(), missing_fact_keys=(),
+                todo_required=False, reply_text="合成第二阶段回复",
+                profile_revision=0, prompt_version="", prompt_sha256="",
+            ))
+
+        runtime.decision_adapter = adapter
+        node = unread_graph._UnreadGraphNodes(runtime)
+        prefetch = node._decision_prefetch(ctx, capture)
+        result = node._decision_result(ctx, capture, self._ref(), prefetch=prefetch)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(captured["disclosure_status"], "disclosed")
 
     def _view(self) -> ConversationView:
         """只含一条出站和一条入站的合成聊天视口。"""

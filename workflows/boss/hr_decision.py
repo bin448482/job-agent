@@ -425,11 +425,53 @@ def _salary_insisted(messages: list[DecisionMessage], target_key: str) -> bool:
     return False
 
 
+def _disclosure_variants(disclosure: str) -> tuple[str, ...]:
+    """返回需要从回复中识别的披露句变体，避免已配置句与默认句重复。"""
+
+    return tuple(dict.fromkeys(
+        value for value in (disclosure, _LEGACY_DISCLOSURE)
+        if isinstance(value, str) and value
+    ))
+
+
+def _remove_disclosure(reply_text: str, disclosure: str) -> str:
+    """移除草稿中已有的完整披露句并清理边界标点，供去重和历史已披露路径使用。"""
+
+    cleaned = reply_text
+    for variant in sorted(_disclosure_variants(disclosure), key=len, reverse=True):
+        cleaned = cleaned.replace(variant, "")
+    return cleaned.strip(" \t\r\n，,。；;")
+
+
+def _remove_disclosure_if_present(reply_text: str, disclosure: str) -> str:
+    """仅当文本确实包含披露句时移除并清理标点，否则保持原固定话术不变。"""
+
+    cleaned = reply_text
+    matched = False
+    for variant in sorted(_disclosure_variants(disclosure), key=len, reverse=True):
+        if variant in cleaned:
+            matched = True
+            cleaned = cleaned.replace(variant, "")
+    if not matched:
+        return reply_text
+    return cleaned.strip(" \t\r\n，,。；;")
+
+
 def _append_disclosure(reply_text: str, disclosure: str) -> str:
     """将首次代聊身份放在答复之后，并移除模型可能重复加入的副本。"""
 
-    answer = reply_text.replace(disclosure, "").strip(" \t\r\n，,。；;")
+    answer = _remove_disclosure(reply_text, disclosure)
     return f"{answer}。{disclosure}" if answer else disclosure
+
+
+def _normalize_reply_disclosure(
+    reply_text: str, disclosure: str, disclosure_status: str,
+) -> str:
+    """按会话历史披露状态规范回复中的披露句：未披露追加一次，已披露不重复发送。"""
+
+    if disclosure_status == "disclosed":
+        return _remove_disclosure(reply_text, disclosure)
+    return _append_disclosure(reply_text, disclosure)
 
 
 def _make_task(
@@ -790,7 +832,7 @@ def decide_hr_intent(
             if len(reply_text) > 1_000:
                 return _public_error("model_schema_invalid")
         elif disclosure_status == "disclosed" and not forced_reply:
-            reply_text = reply_text.replace(profile.identity.disclosure, "").strip(" \t\r\n，,。；;")
+            reply_text = _remove_disclosure(reply_text, profile.identity.disclosure)
             if not reply_text:
                 return _public_error("model_schema_invalid")
 

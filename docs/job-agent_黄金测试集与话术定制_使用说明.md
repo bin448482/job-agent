@@ -57,7 +57,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-replies --
 | 2. 采集当前会话 | 打开未读会话，采集可读消息并保存本地快照；打开会话会消耗未读状态。 | 看工作流 JSON、Inbox 与本地审计；`VISUAL_REVIEW_MODE` 决定视觉审核是 fallback 还是 always，不决定发送授权。 |
 | 3. 投影画像事实 | 只把已确认的 `answerable` 事实投影给模型。`kind="fact"` 可作为直接事实；`kind="transfer"` 只能按相近能力可迁移/可复用来表达，不可声称做过目标情境中的具体产品或项目。 | `profile render` 检查已确认事实；未确认项在 profile 中仍为 `needs_human`，不会进入模型投影。 |
 | 4. 生成决策与草稿 | `hr_decision` 提示词结合当前消息和允许的事实，输出意图、子意图、证据、已用事实、缺失事实、`response_mode` 与 `reply_text`。 | 可在 Inbox 查看待办和决策记录；关闭 `--no-authorize-replies` 不影响草稿决策，只阻止自动文字回复。 |
-| 5. 程序侧合同处理 | 程序核对证据引用与数字/实体 grounding，并在草稿末尾追加 disclosure（默认明确说明独立开发、非 BOSS 直聘官方功能并含项目实现链接）；薪资固定推迟/承接句由程序确定性替换；`holding_message` 独立生成等待话术，不回答业务问题、不作承诺且必须原样包含 disclosure；当 `intent=needs_human`、模式为 `none`/`human_review`、人工原因仅为附件/联系方式、至少一个顶部动作获授权且非 `skip_top_actions` 时，程序可生成固定确认句，不要求动作已执行；混合原因不适用，未披露时仍追加 disclosure。 | 通过 `inbox show ITEM --format json` 查看可见待办和核对状态；`--no-authorize-replies` 关闭普通文字发送。个人话术应改画像字段，程序兜底合同不靠自写数字覆盖。 |
+| 5. 程序侧合同处理 | 程序核对证据引用与数字/实体 grounding，并按同会话已记录/已核实出站状态处理 disclosure：首次（或历史未知）在草稿末尾追加一次默认明确说明独立开发、非 BOSS 直聘官方功能并含项目实现链接的披露句；历史出站已含完整披露句或批准项目链接时不重复追加，并移除当前草稿里重复写出的句子；仅含新职位个人主页 `www.miidea.top` 的招呼不算已发项目链接；薪资固定推迟/承接句由程序确定性替换；`holding_message` 独立生成等待话术，不回答业务问题、不作承诺且必须原样包含 disclosure，历史已披露时发送前去除重复披露句；当 `intent=needs_human`、模式为 `none`/`human_review`、人工原因仅为附件/联系方式、至少一个顶部动作获授权且非 `skip_top_actions` 时，程序可生成固定确认句，不要求动作已执行；混合原因不适用，未披露时仍追加 disclosure。 | 通过 `inbox show ITEM --format json` 查看可见待办和核对状态；`--no-authorize-replies` 关闭普通文字发送。个人话术应改画像字段，程序兜底合同不靠自写数字覆盖。 |
 | 6. 按授权执行动作 | 按运行合同处理发简历、换微信、换电话和文字回复；五类动作默认授权开启。 | `--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-replies` 分别关闭对应动作；`--no-authorize-delete-rejected` 关闭明确拒绝会话的手机端删除。 |
 | 7. 核验并收尾 | 记录动作和消息；结果 unknown 时保留现场与 Inbox 待核对项，不重发、不重放。采集不足或事实缺失时保留待办。 | `python -m cli inbox list --needs-review`、`python -m cli inbox show ITEM --format json`；按待办类型选择只读核对、人工回复或补充事实。 |
 
@@ -108,7 +108,7 @@ HR 的 `diagnose_local.py` 与 `export_reference_qa.py` 是显式启用的本机
 | 字段或选项 | 在哪里改、如何验证 | 约束与生效范围 |
 |---|---|---|
 | `new_job_greeting` | 在本机 profile JSON 中设置；新职位批次使用画像值，否则回退通用默认句。可运行 `python -m cli workflow new-jobs --help` 查看入口。 | 单行，最多 500 字符。只影响新职位固定招呼，不调用 LLM。默认句明确写明“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”并附个人主页 `www.miidea.top`，不含 GitHub 项目链接。 |
-| `identity.disclosure` | `profile init --disclosure "..."` 初始化，或按画像流程更新；用 doctor 未读检查验证 profile 预检。 | 必填，最多 100 字符；拒绝电话、邮箱等联系方式。程序在模型草稿、等待话术及未披露时的固定确认句后追加披露句。默认句为“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”；自定义值仍按用户配置原样使用。 |
+| `identity.disclosure` | `profile init --disclosure "..."` 初始化，或按画像流程更新；用 doctor 未读检查验证 profile 预检。 | 必填，最多 100 字符；拒绝电话、邮箱等联系方式。程序按同会话历史出站只在尚未披露时于模型草稿、等待话术或固定确认句后追加一次披露句；历史已有完整披露句/项目实现链接时不重复发送。默认句为“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”；自定义值仍按用户配置原样使用。 |
 | `salary_floor_k` | `profile init --salary-floor-k N`；也可在本机画像中维护。 | 正整数（千元单位）。只供程序进行薪资底线判断，不投影给模型，也不进入模型请求与普通日志。 |
 | `facts[].kind`、`handling` | 通过 `profile import`、人工核对和 `profile apply` 管理，不建议直接绕过确认流程改写。 | 只有 `handling="answerable"` 的事实会投影；`kind="fact"` 是直接事实，`kind="transfer"` 是可迁移能力。迁移事实只能表达同类能力可复用，不能声称做过目标问题中的具体产品、项目或数字。未确认事实不会生效。 |
 | `keeps_contact` | 初始化画像时用 `--keeps-contact` / `--no-keeps-contact`，或更新本机画像。 | 表示招聘方拒绝后是否保留回复偏好；不是对所有会话的通用发送授权。 |
@@ -131,10 +131,10 @@ HR 的 `diagnose_local.py` 与 `export_reference_qa.py` 是显式启用的本机
 | 场景 | 话术来源与边界 |
 |---|---|
 | 新职位初次招呼 | profile 的 `new_job_greeting`；未设置时用通用默认句（明确说明独立开发、非 BOSS 直聘官方功能并附个人主页 `www.miidea.top`，不含 GitHub 项目链接）。固定文本，不调用模型。 |
-| 未读 HR 普通回复 | 模型按 `hr_decision` 提示词、当前对话证据和已投影的可答事实生成草稿；程序按合同在末尾追加 `identity.disclosure`。事实不足时转待办，不编造个人事实草稿。 |
-| 等待话术 | 由独立 `holding_message` 提示词生成，有单独合同：不回答业务问题、不做承诺，并须原样包含披露（不得暗示 BOSS 直聘官方或内置功能）。它不是普通回复提示词中的可配置短语。 |
+| 未读 HR 普通回复 | 模型按 `hr_decision` 提示词、当前对话证据和已投影的可答事实生成草稿；程序按同会话历史出站状态在末尾追加一次 `identity.disclosure`（历史已有披露句/项目链接则不重复，草稿重复写出的披露句会去重）。事实不足时转待办，不编造个人事实草稿。 |
+| 等待话术 | 由独立 `holding_message` 提示词生成，有单独合同：不回答业务问题、不做承诺，并须原样包含披露（不得暗示 BOSS 直聘官方或内置功能）。它不是普通回复提示词中的可配置短语。发送前按同会话历史出站去重：已有完整披露句/项目链接时移除重复披露句。 |
 | 薪资推迟或承接 | 程序按薪资决策确定性替换/兜底固定句。不要在自定义话术里手写薪资数字来绕过薪资判断。 |
-| 附件或联系方式确认 | 当 `intent=needs_human`、模式为 `none`/`human_review`、人工原因仅为附件/联系方式、至少一个顶部动作获授权且非 `skip_top_actions` 时，程序可生成固定确认句，不要求动作已执行；混合原因不适用，仍追加 disclosure。 |
+| 附件或联系方式确认 | 当 `intent=needs_human`、模式为 `none`/`human_review`、人工原因仅为附件/联系方式、至少一个顶部动作获授权且非 `skip_top_actions` 时，程序可生成固定确认句，不要求动作已执行；混合原因不适用；按同会话历史出站只在未披露时追加一次 disclosure，已披露则不重复。 |
 
 ## 改动后的复验顺序
 
