@@ -272,7 +272,7 @@ python -m cli workflow new-jobs --serial SERIAL --profile llm/profile/profile.lo
 - **前置**：连好手机；不需要 LLM 配置。
 - **默认与参数**：
   - 一轮最多处理 `BATCH_SIZE=5` 个职位、自然日最多完成 `DAILY_JOB_LIMIT=10` 个、职位间冷却 `JOB_COOLDOWN_MINUTES=30` 分钟（来自 `.env`）。
-  - 固定招呼不调用 LLM；默认句为“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”，明确不是 BOSS 直聘官方或内置功能并附项目实现链接；可用本机画像的 `new_job_greeting` 覆盖。`--profile` 指定画像路径（默认 `llm/profile/profile.local.json`）。
+  - 固定招呼不调用 LLM；默认句为“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通，更多信息见 www.miidea.top”，明确不是 BOSS 直聘官方或内置功能并附个人主页，不含 GitHub 项目链接；可用本机画像的 `new_job_greeting` 覆盖。`--profile` 指定画像路径（默认 `llm/profile/profile.local.json`）。
   - `--manual` 只跳过冷却，自然日日限仍生效。
   - `--evidence-dir DIR` 可选：把打开职位的点击前后证据写入该目录，建议放在忽略的 `data/acceptance` 下；默认不启用。
   - `--max-seconds` 为正整数，默认 600，是本轮总时间预算；剩余时间不足时会提前停手，不打开职位、不沟通、不发送。

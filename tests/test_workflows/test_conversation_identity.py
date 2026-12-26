@@ -555,7 +555,7 @@ class ConversationKeyTests(unittest.TestCase):
 
 
 class IdentityDisclosureWordingTests(unittest.TestCase):
-    """验证默认披露与招呼含项目实现链接并保留自定义覆盖及单次拼接。"""
+    """验证默认披露含项目实现链接、新职位默认招呼用个人主页并保留自定义覆盖及单次拼接。"""
 
     def _settings(self) -> Settings:
         """构造带合成模型配置的设置，不读取 .env 或真实模型。"""
@@ -586,30 +586,31 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
         )
 
     def test_default_greeting_template_and_composition_state_independent_developer(self):
-        """默认招呼与画像模板都逐字含项目实现链接，自定义招呼仍原样覆盖。"""
+        """默认披露保留 GitHub 项目链接，新职位招呼与画像模板使用个人主页版；自定义招呼仍原样覆盖。"""
 
         from llm.preflight import load_profile
         from workflows.llm import DEFAULT_GREETING, compose_greeting
 
         old_disclosure = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通"
-        old_greeting = "您好，" + old_disclosure
         self.assertEqual(
             DEFAULT_DISCLOSURE_TEXT,
             "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent",
         )
         self.assertEqual(
             DEFAULT_GREETING_TEXT,
-            "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent",
+            "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通，更多信息见 www.miidea.top",
         )
         self.assertNotEqual(DEFAULT_DISCLOSURE_TEXT, old_disclosure)
-        self.assertNotEqual(DEFAULT_GREETING_TEXT, old_greeting)
         self.assertEqual(DEFAULT_GREETING, DEFAULT_GREETING_TEXT)
         self.assertIn("独立开发", DEFAULT_GREETING)
         self.assertIn("非 BOSS 直聘官方功能", DEFAULT_GREETING)
-        self.assertIn("项目实现：https://github.com/bin448482/job-agent", DEFAULT_GREETING)
-        self.assertNotIn("www.miidea.top", DEFAULT_GREETING)
+        self.assertIn("www.miidea.top", DEFAULT_GREETING)
+        self.assertEqual(DEFAULT_GREETING.count("www.miidea.top"), 1)
+        self.assertNotIn("github.com", DEFAULT_GREETING)
+        self.assertNotIn("项目实现", DEFAULT_GREETING)
         self.assertNotIn("个人求职智能体", DEFAULT_GREETING)
         self.assertEqual(compose_greeting(), DEFAULT_GREETING)
+        self.assertEqual(compose_greeting(self._profile()), DEFAULT_GREETING)
 
         root = Path(__file__).resolve().parents[2]
         loaded = load_profile(root / "llm" / "profile" / "profile.example.json")
@@ -619,12 +620,15 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
         self.assertIn("独立开发", template.identity.disclosure)
         self.assertIn("非 BOSS 直聘官方功能", template.identity.disclosure)
         self.assertIn("项目实现：https://github.com/bin448482/job-agent", template.identity.disclosure)
+        self.assertNotIn("www.miidea.top", template.identity.disclosure)
         self.assertTrue(template.new_job_greeting.startswith(DEFAULT_GREETING_TEXT))
         self.assertIn("虚构示例", template.new_job_greeting)
         self.assertIn("独立开发", template.new_job_greeting)
         self.assertIn("非 BOSS 直聘官方功能", template.new_job_greeting)
-        self.assertIn("项目实现：https://github.com/bin448482/job-agent", template.new_job_greeting)
-        self.assertNotIn("www.miidea.top", template.new_job_greeting)
+        self.assertIn("www.miidea.top", template.new_job_greeting)
+        self.assertEqual(template.new_job_greeting.count("www.miidea.top"), 1)
+        self.assertNotIn("github.com", template.new_job_greeting)
+        self.assertNotIn("项目实现", template.new_job_greeting)
         self.assertEqual(compose_greeting(template), template.new_job_greeting)
 
         self.assertEqual(

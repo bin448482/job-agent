@@ -122,7 +122,7 @@
 
 ## 新职位批次
 
-- run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes, manual_authorized=False, ...) 由画像 new_job_greeting 或通用默认固定句（明确独立开发、非 BOSS 官方功能并含项目实现链接）提供招呼，不调 LLM、不校验 LLM 配置、不逐职位评分。manual 只跳冷却，默认自动遵守配置，所有模式保留自然日日限与 unknown 立即停。批次结果带 `effect_may_have_occurred`：仅可能已生效但未核实的动作路径（动作错误 effect、开始沟通保存失败、发送 unknown）置真，干净 paused 为假，供 auto 分类区分。
+- run_new_job_batch(ctx, actions, *, compose_greeting, keyboard_package, batch_size, daily_job_limit, cooldown_minutes, manual_authorized=False, ...) 由画像 new_job_greeting 或通用默认固定句（明确独立开发、非 BOSS 官方功能并含个人主页 `www.miidea.top`，不含 GitHub 项目链接）提供招呼，不调 LLM、不校验 LLM 配置、不逐职位评分。manual 只跳冷却，默认自动遵守配置，所有模式保留自然日日限与 unknown 立即停。批次结果带 `effect_may_have_occurred`：仅可能已生效但未核实的动作路径（动作错误 effect、开始沟通保存失败、发送 unknown）置真，干净 paused 为假，供 auto 分类区分。
 - completed 和 needs_reconciliation（沟通/发送 pending/unknown 或 performed 未完成）在列表阶段跳过，禁止 open_job/沟通/发送，继续 not_contacted；计 skipped_completed/skipped_reconciliation 按本轮唯一 job_id、duplicates_skipped 为两者总和，原待核对记录不改/不视为完成。本轮完成后再次遇到也仅计一次跳过；全局未结 operation、非沟通发送未决、设备错误/来源丢失仍暂停。
 - job_not_visible 且 effect=false 仅本批跳该 ID、重读列表；可能已点击/身份冲突/导航unknown/其它错误暂停。communication_action_unavailable 且零点击可取当前详情帧：页面 XML 明确含「该职位已关闭」或「停止招聘」时按结构证据记 conversation_start=not_performed、计 skipped_closed、回列表继续（2026-12-14 用户确认，不再等待视觉模型）；否则只有 jobs_action_missing/check 明确 matched+job_closed 才跳过；审核失败/不可用/still_detail/unknown 均原暂停。settings 未传不审核，transport/prompt_dir/evidence_root 可注入，evidence_dir 只透传 B1 本机取证。
 - 列表/详情/聊天展示字段不再比对，新职位 send_text 用 verify_identity=False，详情滚动冲突/必需字段可用性保留。沟通后身份/联系人缺失仍 unknown 暂停不重放，不改历史决定；同 HR 无平台 ID 可公司+联系人唯一复用，已知会话不能消歧 unknown。

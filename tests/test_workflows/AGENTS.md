@@ -2,13 +2,13 @@
 
 本目录通过 Python 标准库 unittest 验证 workflows 模块的入口、身份、筛选、决定校验、授权、审计、恢复与持久化边界；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`，无需另跑专项。全部使用临时/内存 SQLite、合成帧与替身，不操作真实设备、模型、正式库或真实画像。
 
-## 文件索引（共 323 个测试方法）
+## 文件索引（共 324 个测试方法）
 
 - `__init__.py`：开启根发现对本包的递归发现。
 - `workflow_test_helpers.py`：拆分后多个测试文件共享的常量、合成夹具与回复节点执行器（非测试模块）。
 - `test_workflow_core.py`（2）：`CheckpointPruneTests` 检查点终态回收/开放保留与幂等；旧通用工作流入口测试已随旧管线移除。临时业务库使用共享 `initialized_db` 快速当前 schema 初始化。
-- `test_new_jobs.py`（7）：新职位关闭页结构/视觉审核跳过、动作前预算余量保护、简历点击后视觉确认与不确认边界。
-- `test_conversation_identity.py`（18）：会话键派生与复用、无公司职位层身份、最新视口双方消息写入合同、身份披露措辞（含默认披露/项目链接/长度/单次追加）与职位列表别名身份。
+- `test_new_jobs.py`（8）：新职位关闭页结构/视觉审核跳过、动作前预算余量保护、简历点击后视觉确认与不确认边界、默认/画像招呼发送不含 GitHub 链接或披露句且保持个人主页版。
+- `test_conversation_identity.py`（18）：会话键派生与复用、无公司职位层身份、最新视口双方消息写入合同、身份披露措辞（默认披露保留 GitHub 项目链接、默认新职位招呼与画像模板使用个人主页 www.miidea.top、长度/单次追加）与职位列表别名身份。
 - `test_semantic_decision.py`（26）：画像简历字段、薪资底线婉拒/薪资边界、事实 grounding 与固定确认句豁免。
 - `test_top_actions.py`（39）：顶部入口交互（简历/微信/电话）与真实确认框、`skip_top_actions`、已全部完成短路、动作锁与 hold 释放。
 - `test_unread_capture_reply.py`（28）：目标模式采集入口/续接/恢复、未读采集 needs_review 与审核 hold 的持久 `unread_review` 接线、回复节点执行/授权/单次发送。文件临时业务库使用共享 `initialized_db` 快速当前 schema 初始化。
@@ -35,4 +35,4 @@
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1164 收集、1117 通过、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1165 收集、1118 通过、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。

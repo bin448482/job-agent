@@ -34,7 +34,7 @@ flowchart TD
 python -m cli workflow new-jobs --serial SERIAL
 ```
 
-命令会操作真实设备并可能开始沟通、发送招呼。stdout 为单行 JSON。新职位批次不调用 LLM，也不要求 `LLM_*` 配置；固定招呼默认明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能并附项目实现链接，可由本机画像的 `new_job_greeting` 覆盖。默认批次大小为 5、自然日上限为 10、冷却为 30 分钟；`--manual` 只跳过冷却，不跳过日限。可选 `--evidence-dir DIR` 将打开职位前后的诊断证据写到本机目录。
+命令会操作真实设备并可能开始沟通、发送招呼。stdout 为单行 JSON。新职位批次不调用 LLM，也不要求 `LLM_*` 配置；固定招呼默认明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能并附个人主页 `www.miidea.top`（不含 GitHub 项目链接；项目实现链接保留在 HR 回复后的身份披露句中），可由本机画像的 `new_job_greeting` 覆盖。默认批次大小为 5、自然日上限为 10、冷却为 30 分钟；`--manual` 只跳过冷却，不跳过日限。可选 `--evidence-dir DIR` 将打开职位前后的诊断证据写到本机目录。
 
 ## 行为边界
 

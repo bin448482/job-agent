@@ -63,7 +63,7 @@ python -m cli query jobs [--db PATH] [--pending] [--limit N] [--platform PLATFOR
 
 `doctor check` 是只读环境检查，普通 check 包含未读共享预检项（仅报告，不等于发送探针）但默认不发送模型探针。指定 `--workflow unread-messages` 时默认发送一次固定合成探针；`--no-probe-llm` 关闭。未指定 workflow 时只有显式 `--probe-llm` 才探测。`doctor fix` 只做支持的本地修复且拒绝开启探针（不支持 `--probe-llm`）；`fix --workflow unread-messages` 仅补缺失模板和目录，不覆盖已有文件。
 
-`new-jobs` 不要求 LLM 配置（无需 LLM，也不校验 LLM 配置）；默认固定招呼明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能并附项目实现链接 `https://github.com/bin448482/job-agent`，本机画像的 `new_job_greeting` 可覆盖默认招呼句，画像缺失或非法时用通用默认句。`--manual` 只跳过冷却，自然日日限仍生效。`--evidence-dir` 默认关闭，只保存 B1 `open_job` 同一次点击前后的本机证据，应放在 Git 忽略目录（如 `data/acceptance`）。
+`new-jobs` 不要求 LLM 配置（无需 LLM，也不校验 LLM 配置）；默认固定招呼明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能，并附个人主页 `www.miidea.top`（不含 GitHub 项目链接；项目实现链接保留在 HR 回信后的身份披露句里），本机画像的 `new_job_greeting` 可覆盖默认招呼句，画像缺失或非法时用通用默认句。`--manual` 只跳过冷却，自然日日限仍生效。`--evidence-dir` 默认关闭，只保存 B1 `open_job` 同一次点击前后的本机证据，应放在 Git 忽略目录（如 `data/acceptance`）。
 
 ### 未读工作流
 

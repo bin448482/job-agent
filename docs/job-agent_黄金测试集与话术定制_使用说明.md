@@ -33,7 +33,7 @@ python -m cli profile render --profile llm/profile/candidate.local.json --templa
 
 ### 4. 先定制画像字段，再考虑提示词
 
-普通用户的主要定制入口是自己的 profile，详见下方“三档定制”。新职位固定招呼、披露句、回答偏好等有明确画像字段；默认招呼与默认披露句都明确写明“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”并包含项目实现链接 `https://github.com/bin448482/job-agent`，避免被误解为 BOSS 直聘官方或内置功能。等待话术与业务决策提示词属于维护者路径，不是每个用户都要改的个人配置。
+普通用户的主要定制入口是自己的 profile，详见下方“三档定制”。新职位固定招呼、披露句、回答偏好等有明确画像字段；默认招呼与默认披露句都明确写明“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”，默认新职位招呼附个人主页 `www.miidea.top`（不含 GitHub 项目链接），默认披露句保留项目实现链接 `https://github.com/bin448482/job-agent`，避免被误解为 BOSS 直聘官方或内置功能。等待话术与业务决策提示词属于维护者路径，不是每个用户都要改的个人配置。
 
 ### 5. 先做离线检查，再谨慎小范围真机试跑
 
@@ -107,7 +107,7 @@ HR 的 `diagnose_local.py` 与 `export_reference_qa.py` 是显式启用的本机
 
 | 字段或选项 | 在哪里改、如何验证 | 约束与生效范围 |
 |---|---|---|
-| `new_job_greeting` | 在本机 profile JSON 中设置；新职位批次使用画像值，否则回退通用默认句。可运行 `python -m cli workflow new-jobs --help` 查看入口。 | 单行，最多 500 字符。只影响新职位固定招呼，不调用 LLM。默认句明确写明“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”并包含项目实现链接。 |
+| `new_job_greeting` | 在本机 profile JSON 中设置；新职位批次使用画像值，否则回退通用默认句。可运行 `python -m cli workflow new-jobs --help` 查看入口。 | 单行，最多 500 字符。只影响新职位固定招呼，不调用 LLM。默认句明确写明“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”并附个人主页 `www.miidea.top`，不含 GitHub 项目链接。 |
 | `identity.disclosure` | `profile init --disclosure "..."` 初始化，或按画像流程更新；用 doctor 未读检查验证 profile 预检。 | 必填，最多 100 字符；拒绝电话、邮箱等联系方式。程序在模型草稿、等待话术及未披露时的固定确认句后追加披露句。默认句为“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”；自定义值仍按用户配置原样使用。 |
 | `salary_floor_k` | `profile init --salary-floor-k N`；也可在本机画像中维护。 | 正整数（千元单位）。只供程序进行薪资底线判断，不投影给模型，也不进入模型请求与普通日志。 |
 | `facts[].kind`、`handling` | 通过 `profile import`、人工核对和 `profile apply` 管理，不建议直接绕过确认流程改写。 | 只有 `handling="answerable"` 的事实会投影；`kind="fact"` 是直接事实，`kind="transfer"` 是可迁移能力。迁移事实只能表达同类能力可复用，不能声称做过目标问题中的具体产品、项目或数字。未确认事实不会生效。 |
@@ -130,7 +130,7 @@ HR 的 `diagnose_local.py` 与 `export_reference_qa.py` 是显式启用的本机
 
 | 场景 | 话术来源与边界 |
 |---|---|
-| 新职位初次招呼 | profile 的 `new_job_greeting`；未设置时用通用默认句（明确说明独立开发、非 BOSS 直聘官方功能并含项目实现链接）。固定文本，不调用模型。 |
+| 新职位初次招呼 | profile 的 `new_job_greeting`；未设置时用通用默认句（明确说明独立开发、非 BOSS 直聘官方功能并附个人主页 `www.miidea.top`，不含 GitHub 项目链接）。固定文本，不调用模型。 |
 | 未读 HR 普通回复 | 模型按 `hr_decision` 提示词、当前对话证据和已投影的可答事实生成草稿；程序按合同在末尾追加 `identity.disclosure`。事实不足时转待办，不编造个人事实草稿。 |
 | 等待话术 | 由独立 `holding_message` 提示词生成，有单独合同：不回答业务问题、不做承诺，并须原样包含披露（不得暗示 BOSS 直聘官方或内置功能）。它不是普通回复提示词中的可配置短语。 |
 | 薪资推迟或承接 | 程序按薪资决策确定性替换/兜底固定句。不要在自定义话术里手写薪资数字来绕过薪资判断。 |

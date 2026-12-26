@@ -21,7 +21,7 @@
 - `test_test_discovery.py`：只读守卫；扫描 `tests/` 下含 `test_*.py` 的子目录，缺少 `__init__.py` 时失败，并断言根 `unittest` discovery 入口可递归到达 `test_database` 与 `test_workflows`。
 
 测试子目录（含 `test_*.py` 的目录均有 `__init__.py`，由根 discovery 递归发现）：
-- `test_workflows/`：工作流合同、身份/语义/筛选、顶部动作、Inbox 与记录层回归，共 323 个测试方法；`workflow_test_helpers.py` 提供拆分后共享夹具与回复节点执行器；`test_records_package_compat.py` 与 `test_cleanup_helpers_split.py` 分别校验 `workflows.records` 拆包兼容/无重复定义、`message_cleanup_helpers` 与 `nodes_actions_helpers` 纯 helper 迁移及旧入口/patch 兼容。详细索引见 `test_workflows/AGENTS.md`。
+- `test_workflows/`：工作流合同、身份/语义/筛选、顶部动作、Inbox 与记录层回归，共 324 个测试方法；`workflow_test_helpers.py` 提供拆分后共享夹具与回复节点执行器；`test_records_package_compat.py` 与 `test_cleanup_helpers_split.py` 分别校验 `workflows.records` 拆包兼容/无重复定义、`message_cleanup_helpers` 与 `nodes_actions_helpers` 纯 helper 迁移及旧入口/patch 兼容。详细索引见 `test_workflows/AGENTS.md`。
 - `test_cli/`：参数/路由/输出/退出码/脱敏/设备锁及 Inbox/profile/workflow 集成，共 252 个测试方法；`_runner.py` 提供隔离临时目录 CLI 运行辅助，`_cleanup_helpers.py` 提供清理测试共享合成设备动作。按主题拆分为 `test_main.py`、`test_doctor.py`、`test_query.py`、`test_workflow_command.py`、`test_unread_workflow.py`、`test_cleanup_workflow.py`、`test_cleanup_delete.py`、`test_chat_shortcut.py`、`test_auto.py`、`test_inbox_local.py`、`test_inbox_reply.py`、`test_inbox_verify.py`、`test_inbox_reconcile.py`、`test_integration.py`、`test_profile.py`、`test_new_jobs_evidence.py`。详细索引见 `test_cli/AGENTS.md`。
 - `test_boss_messages/`：B2 沟通/发送与 B3 列表/筛选/聊天读取/定位测试拆分包（119 方法），含 `helpers.py` 共享合成夹具和 `__init__.py` 兼容导出；覆盖行分类不因预览词误判、视口边界裁切几何解析、聊天滚动默认与小步慢速参数/trace 脱敏、角标/截图未读证据、筛选应用/恢复、`before` 复用、草稿保护与单次发送核验。索引见 `test_boss_messages/AGENTS.md`。
 - `test_hardening/`：纯合成离线加固层（23 方法）——页面解析/稳定性边界、LLM 结构化输出与 HR 重算合同、提示注入对抗约束；不读 `data/`/`.env`、不连设备/模型/网络。索引见 `test_hardening/AGENTS.md`。
@@ -41,12 +41,12 @@
 - 删除/发送回归必须验证业务结果、动作次数与持久化审计；unknown 或可能生效不得重放，失败不删后续条，确认只点一次，不得为全绿削弱这些断言。
 - 会话身份为公司+联系人、缺公司依次为联系人+职位、联系人+预览 SHA-256（有公司时职位不参与）；淘汰会话 ID 不参与。`send_text` 默认身份校验与显式 `verify_identity=False` 都保留机械发送核验；新职位以详情/聊天实读字段为准，测试不得恢复已经淘汰的展示字段比对。
 - XML 全文明确时零输入视觉调用；歧义救援通过才允许点击前预留及单次发送，拒绝零发送。已答断点 superseded、身份不可判定 not_performed；图状态/检查点不得包含聊天正文、草稿、截图字节或设备对象。
-- 薪资/附件/联系方式固定回复仍保留披露、数字、长度及混合受保护原因边界；固定确认句按顶部授权生成，无需动作 performed，不得保留旧“必须 performed”的期待。disclosure unknown 按未披露追加声明；默认披露与固定招呼明确“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”并含项目实现链接 `https://github.com/bin448482/job-agent`，用户自定义披露原样保留，legacy Mapping 兜底使用新默认句；披露句内链接数字不计入确认语正文的禁数字边界。
+- 薪资/附件/联系方式固定回复仍保留披露、数字、长度及混合受保护原因边界；固定确认句按顶部授权生成，无需动作 performed，不得保留旧“必须 performed”的期待。disclosure unknown 按未披露追加声明；默认披露明确“求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能）”并保留项目实现链接 `https://github.com/bin448482/job-agent`，默认固定招呼为同身份措辞的个人主页 `www.miidea.top` 版且不含 GitHub 项目链接/“项目实现”；用户自定义披露原样保留，legacy Mapping 兜底使用新默认披露句；披露句内链接数字不计入确认语正文的禁数字边界。
 - 正式 `response_mode` 仅 `draft`/`none`/`human_review`/`intent_and_todo_only`；`decision_pending` 只能作黄金集策略注记。候选人拒绝同时锚定目标入站及拒绝出站；未配置档期事实不可作为可答输入。
 
 ## 验证方式与限制
 
-在仓库根运行 `python -m unittest discover -s tests -v` 一个入口即可覆盖全部测试（`tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部子目录已由各自的 `__init__.py` 纳入，本地与 CI 同一入口），无需另跑工作流或 CLI 专项。当前基线（本工作树，无本机回放语料）：1164 收集、1117 通过、47 个缺本机回放语料 skip、0 失败；带本机语料的环境沿用既有 skip 为 0 记录。独立模块可用 `python -m unittest tests.test_llm_resume_html -v`、`python -m unittest tests.test_workflows.test_contract_filter -v` 等定向入口；CI 另显式运行 `python -m unittest discover -s tests/test_hardening -v` 固化纯合成层。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
+在仓库根运行 `python -m unittest discover -s tests -v` 一个入口即可覆盖全部测试（`tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部子目录已由各自的 `__init__.py` 纳入，本地与 CI 同一入口），无需另跑工作流或 CLI 专项。当前基线（本工作树，无本机回放语料）：1165 收集、1118 通过、47 个缺本机回放语料 skip、0 失败；带本机语料的环境沿用既有 skip 为 0 记录。独立模块可用 `python -m unittest tests.test_llm_resume_html -v`、`python -m unittest tests.test_workflows.test_contract_filter -v` 等定向入口；CI 另显式运行 `python -m unittest discover -s tests/test_hardening -v` 固化纯合成层。历史方法数、参数场景数、实机观察和回放帧规模仅留本机忽略归档，均不是当前测试计数或整体验收结论。
 
 合成 ADB/XML/mock 和回放全绿不能替代手机实机验收。新职位/未读/清理整体实机验收仍未完成；真实删除和底部 30 天以外历史未证明。只读回放、缺失语料 skip 和业务实机范围须分别报告，不把历史失败/通过数当当前结论。
 
