@@ -1,6 +1,6 @@
 """单会话 HR 工作流命令：运行正式未读图的显式目标模式并输出脱敏 JSON。
 
-与批量 ``unread-messages`` 共用同一套 settings/profile/preflight 与九表审计，
+与批量 ``unread-messages`` 共用同一套 settings/profile/preflight 与七表审计，
 只处理用户指定的会话，不应用筛选、不扫描列表、不补读历史；非拒绝按正式图执行
 三项顶部动作和草稿回复，拒绝沿用删除审计分支。默认动作授权由 CLI 参数解析器开启。
 """

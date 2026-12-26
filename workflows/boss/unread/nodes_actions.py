@@ -580,7 +580,7 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
         target: ConversationRef | None,
         label: str,
     ) -> Any:
-        """执行视觉审核并把引用、模型判断和帧位置写入九表审核记录。"""
+        """执行视觉审核并把引用、模型判断和帧位置写入七表审核记录。"""
 
         capture_ref, result = self._review_readonly(
             review_point=review_point, stage=stage, frames=frames,

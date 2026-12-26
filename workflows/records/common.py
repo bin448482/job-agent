@@ -38,7 +38,7 @@ class VerifiedOutbound:
 
 
 class RecordError(Exception):
-    """表示调用方数据与现有九表记录合同不匹配。"""
+    """表示调用方数据与现有七表记录合同不匹配。"""
 
     def __init__(self, reason: str) -> None:
         """只保存稳定原因码，避免错误消息泄漏业务内容。"""

@@ -349,7 +349,7 @@ def _task_record(
     parameters: dict[str, Any],
     suggested_reply: str | None,
 ) -> dict[str, Any]:
-    """生成仅供九表待办记录使用的原问题、依据和后续处理信息。"""
+    """生成仅供七表待办记录使用的原问题、依据和后续处理信息。"""
 
     return {
         "message_key": message_key,
@@ -417,7 +417,7 @@ def _model_result(
 
 def _outbound_record(ctx: RunContext, conversation_key: str, message_key: str,
                      reply_text: str) -> HRMessage:
-    """为 B2 已核验的唯一新增文本建立稳定九表消息键。"""
+    """为 B2 已核验的唯一新增文本建立稳定七表消息键。"""
 
     digest = hashlib.sha256(f"{ctx.operation_id}:{message_key}".encode()).hexdigest()
     return HRMessage(
