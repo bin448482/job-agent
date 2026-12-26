@@ -272,7 +272,7 @@ python -m cli workflow new-jobs --serial SERIAL --profile llm/profile/profile.lo
 - **前置**：连好手机；不需要 LLM 配置。
 - **默认与参数**：
   - 一轮最多处理 `BATCH_SIZE=5` 个职位、自然日最多完成 `DAILY_JOB_LIMIT=10` 个、职位间冷却 `JOB_COOLDOWN_MINUTES=30` 分钟（来自 `.env`）。
-  - 固定招呼不调用 LLM；默认句为“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”，明确不是 BOSS 直聘官方或内置功能并附项目实现链接；可用本机画像的 `new_job_greeting` 覆盖。`--profile` 指定画像路径（默认 `llm/profile/profile.local.json`）。
+  - 固定招呼不调用 LLM；默认句为“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通，更多信息见 www.miidea.top”，明确不是 BOSS 直聘官方或内置功能并附个人主页，不含 GitHub 项目链接；可用本机画像的 `new_job_greeting` 覆盖。`--profile` 指定画像路径（默认 `llm/profile/profile.local.json`）。
   - `--manual` 只跳过冷却，自然日日限仍生效。
   - `--evidence-dir DIR` 可选：把打开职位的点击前后证据写入该目录，建议放在忽略的 `data/acceptance` 下；默认不启用。
   - `--max-seconds` 为正整数，默认 600，是本轮总时间预算；剩余时间不足时会提前停手，不打开职位、不沟通、不发送。
@@ -402,7 +402,7 @@ python -m cli profile extract --db data/job_agent.sqlite3 --profile llm/profile/
 - **什么时候用**：建立/补充本机画像与简历，或从待办问题整理回答时。
 - **纯本地（`extract` 除外）**：除 `extract` 会调用受限 LLM 外，这些命令不依赖模型；它们都不操作手机、不发送消息。`init` 从虚构模板创建空事实画像（不覆盖已有文件）；`import` 对 Markdown/文本或 ResumeData JSON 做确定性解析，输出**待确认候选**（不调用模型）；`apply` 必须用 `--confirm-ids` 或 `--confirm-all` 显式确认后才写入画像；`render` 生成派生 HTML 与 canonical JSON（模板 `default` / `timeline` / `modern`，输出默认 `data/resume`）；`pending` 汇总待补事实并写出答案模板；`extract` 从人工已核验答复中调用受限 LLM 抽取待确认候选，仍须经 `apply` 确认。
 - **默认路径**：`--profile` 默认 `llm/profile/profile.local.json`；真实画像必须放在被忽略的本机路径，不能提交。
-- **事实规则**：只有用户确认且 `handling="answerable"` 的事实会进入模型投影并用于生成个人事实回复；`needs_human`、`internal_only` 等未确认/内部事实不会用于回复。`salary_floor_k` 只供程序做薪资底线判断，不投影给模型。`identity.disclosure` 是必填身份披露文本，最多 100 字符，拒绝电话、邮箱等联系方式；默认模板为“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”，明确不是 BOSS 直聘官方或内置功能并附项目实现链接，用户通过 `--disclosure` 提供的自定义句仍按原样使用。
+- **事实规则**：只有用户确认且 `handling="answerable"` 的事实会进入模型投影并用于生成个人事实回复；`needs_human`、`internal_only` 等未确认/内部事实不会用于回复。`salary_floor_k` 只供程序做薪资底线判断，不投影给模型。`identity.disclosure` 是必填身份披露文本，最多 100 字符，拒绝电话、邮箱等联系方式；默认模板为“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”，明确不是 BOSS 直聘官方或内置功能并附项目实现链接，用户通过 `--disclosure` 提供的自定义句仍按原样使用；程序按同会话历史出站只在尚未披露时追加一次，历史已有完整披露句/项目链接时不重复。
 - **相关入口**：复杂访谈或资料整理可用 [`resume-interview` skill](../skills/resume-interview/SKILL.md)；完整合同见[画像初始化与增量补充设计说明](job-agent_画像初始化与增量补充_设计说明.md)。
 - **验收边界**：属于纯本地/离线能力（不操作手机），已在本地和假数据上验证；不能用真机工作流验收替代；公开示例不使用真实画像。
 

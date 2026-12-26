@@ -28,7 +28,7 @@ from workflows.context import RunContext
 DEFAULT_DISCLOSURE_TEXT = "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent"
 
 
-DEFAULT_GREETING_TEXT = "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent"
+DEFAULT_GREETING_TEXT = "您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通，更多信息见 www.miidea.top"
 
 
 def _message(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -18,6 +19,7 @@ from actions.boss.messages import (
 from config.settings import Settings
 from database.models import HRMessage
 from workflows.context import RunContext
+from workflows import records
 from workflows.decision import WorkflowDecision
 from workflows.records import RecordError
 from doctor.runtime import diagnose_runtime_fault
@@ -298,18 +300,78 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef,
     ), origins
 
 
-def _disclosure_status(capture: dict[str, Any], profile: Profile) -> str:
-    """仅在本次采集到明确披露证据时判定历史披露状态。
+_DISCLOSURE_PROJECT_LINK = "https://github.com/bin448482/job-agent"
 
-    披露可能出现在补读到的最早出站消息中，因此同时检查历史与最新视口。
+
+def _outbound_has_disclosure(content: Any, disclosure: str) -> bool:
+    """判断一段历史出站文案是否已包含完整披露句或批准的项目实现链接。"""
+
+    if not isinstance(content, str) or not content.strip():
+        return False
+    if isinstance(disclosure, str) and disclosure and disclosure in content:
+        return True
+    return _DISCLOSURE_PROJECT_LINK in content
+
+
+def _recorded_outbound_contents(material: Any) -> tuple[str, ...]:
+    """从决策材料提取同会话已记录/已核实出站正文，供披露状态只读判断。"""
+
+    if not isinstance(material, dict):
+        return ()
+    rows = material.get("messages")
+    if not isinstance(rows, list):
+        return ()
+    return tuple(
+        row["content"]
+        for row in rows
+        if isinstance(row, dict)
+        and row.get("direction") == "outbound"
+        and isinstance(row.get("content"), str)
+    )
+
+
+def _recorded_outbound_for_conversation(
+    connection: Any, capture: Any,
+) -> tuple[str, ...]:
+    """只读读取同会话已记录出站正文；连接、会话缺失或读取失败时保守返回空。"""
+
+    if connection is None or not isinstance(capture, dict):
+        return ()
+    conversation_key = capture.get("conversation_key")
+    if not isinstance(conversation_key, str) or not conversation_key.strip():
+        return ()
+    try:
+        material = records.load_hr_decision_material(connection, conversation_key)
+    except (RecordError, sqlite3.Error, AttributeError, TypeError):
+        return ()
+    return _recorded_outbound_contents(material)
+
+
+def _disclosure_status(
+    capture: dict[str, Any], profile: Profile, *,
+    recorded_outbound: tuple[Any, ...] | list[Any] = (),
+) -> str:
+    """判断同会话历史出站是否已发送完整披露句或批准项目链接。
+
+    同时检查本次采集的历史/最新视口与业务库已记录/已核实出站；新职位
+    仅含个人主页的招呼不会命中原披露句或项目链接。未找到明确证据时按
+    既有安全合同返回 unknown（调用方保守按未披露追加一次）。
     """
 
+    disclosure = profile.identity.disclosure
     messages = [*(capture.get("history_messages") or []), *(capture.get("messages") or [])]
     if any(
-        row.get("direction") == "outbound"
-        and isinstance(row.get("content"), str)
-        and profile.identity.disclosure in row["content"]
-        for row in messages if isinstance(row, dict)
+        isinstance(row, dict)
+        and row.get("direction") == "outbound"
+        and _outbound_has_disclosure(row.get("content"), disclosure)
+        for row in messages
+    ):
+        return "disclosed"
+    if any(
+        _outbound_has_disclosure(
+            row.get("content") if isinstance(row, dict) else row, disclosure,
+        )
+        for row in recorded_outbound
     ):
         return "disclosed"
     if capture.get("history_start_visible") is True:

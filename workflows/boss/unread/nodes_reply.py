@@ -112,6 +112,9 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             reply_text, mode = confirmation, "draft"
             # 发送预留必须绑定刚保存的确认决定，不能沿用原人工决定（未授权、无正文）。
             previous = {**previous, "id": saved_decision_id}
+        reply_text = _normalize_reply_before_send(
+            reply_text, owner.connection, capture, self.r.profile,
+        )
         if not isinstance(reply_text, str) or not reply_text or mode in {"none", "decision_pending"}:
             self.r.counts["no_reply"] += 1
             return {"stage": "reply", "reply_state": "no_reply", "pending_finish_result": "not_performed"}

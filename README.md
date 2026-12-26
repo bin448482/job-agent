@@ -51,7 +51,7 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 > 最近的离线更新（只在电脑上改代码和测试，不上真机）：自动运行处理未读消息之前，会先只读核对以前"结果不明"的旧记录；未读任务不再设整批时间上限；暂时无法判断 HR 说了什么的会话，先记为"待人工复核"跳过它，继续处理后面的；清理列表时改用小步滚动并保留上下一屏重叠的内容，避免漏行；确认旧回复已送达时，长会话里被屏幕上下边缘裁掉一半的局部消息不再卡住只读历史核对（由相邻完整重叠视口补全，内部裁切等仍拒绝）；岗位市场报告的网页版默认由程序模板直接生成。
 > 新职位批次离线实现了：时间不够时提前停手、已关闭的职位跳过、输入框里有上次失败留下的自己打的草稿时可以安全替换。这些改动都待纳入确定性场景验收，并可按需做真机观察。
 > 数据库当前有七张表和一个只读视图。以前的授权来源是根据旧字段猜测补记的，不能证明是你当时在命令行里明确打开的开关；近期工作没有动过 `data/` 下的真实业务库。
-> **当前验收现状（2026-12-25 本地记录）**：本机确定性门禁已通过（根 unittest 1164 收集，含 `tests/test_workflows/` 323、`tests/test_cli/` 252、`tests/test_boss_messages/` 119、`tests/test_database/` 29、`tests/test_hardening/` 23 及发现守卫 2 等；本工作树缺本机回放语料执行 1117 通过、47 个既有 corpus skip、0 失败，带语料主工作树记录 0 skip；本地与 CI 使用同一根 `python -m unittest discover -s tests -v` 入口；本机带语料回放与根 unittest 同入口为 `skipped=0 / failed=0 / coverage=complete`；三条离线合成黄金集校验通过）；直连手机设备层六项清单（R4）已基于本机脱敏证据完成并留档本机忽略目录；R5 最终验收记录已在[测试验收体系说明](docs/job-agent_测试验收体系_说明.md)本地收口，main 已推送（`7391d35` 及本记录后续提交）。R3 最新 HR 提示词与受影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式三轮评估未达既有门槛，未放宽断言/案例/门槛；**用户于 2026-12-25 明确决定记录豁免：接受未通过事实、不修复/不复跑，豁免不等同于通过、不计为通过**（失败结果与证据路径保留）。CI 已加入三条离线校验且 main 已推送，云端 Actions 实际结果仍以 GitHub 为准待确认/后续核查，因此**不宣称全部验收通过或真机通过**。完整记录见[测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
+> **当前验收现状（2026-12-25 本地记录）**：本机确定性门禁已通过（根 unittest 1169 收集，含 `tests/test_workflows/` 328、`tests/test_cli/` 252、`tests/test_boss_messages/` 119、`tests/test_database/` 29、`tests/test_hardening/` 23 及发现守卫 2 等；本工作树缺本机回放语料执行 1122 通过、47 个既有 corpus skip、0 失败，带语料主工作树记录 0 skip；本地与 CI 使用同一根 `python -m unittest discover -s tests -v` 入口；本机带语料回放与根 unittest 同入口为 `skipped=0 / failed=0 / coverage=complete`；三条离线合成黄金集校验通过）；直连手机设备层六项清单（R4）已基于本机脱敏证据完成并留档本机忽略目录；R5 最终验收记录已在[测试验收体系说明](docs/job-agent_测试验收体系_说明.md)本地收口，main 已推送（`7391d35` 及本记录后续提交）。R3 最新 HR 提示词与受影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式三轮评估未达既有门槛，未放宽断言/案例/门槛；**用户于 2026-12-25 明确决定记录豁免：接受未通过事实、不修复/不复跑，豁免不等同于通过、不计为通过**（失败结果与证据路径保留）。CI 已加入三条离线校验且 main 已推送，云端 Actions 实际结果仍以 GitHub 为准待确认/后续核查，因此**不宣称全部验收通过或真机通过**。完整记录见[测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
 > 剩余验收任务与排期见 [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md)。
 
 > **先读：外部模型数据流与隐私**
@@ -158,7 +158,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 默认批次大小为 5，每日职位完成上限为 10，批次冷却为 30 分钟；可用 `BATCH_SIZE`、`DAILY_JOB_LIMIT` 和 `JOB_COOLDOWN_MINUTES` 修改。`--manual` 只跳过冷却，不跳过每日上限。
 
-新职位批次用的是固定招呼语，不需要调用 AI 大模型，因此不需要填 `LLM_BASE_URL`、`LLM_MODEL` 或 `LLM_API_KEY`。默认招呼是“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”，明确说明这是求职者本人独立开发的第三方智能体、不是 BOSS 直聘官方或内置功能并给出项目实现链接；你在本机画像里填的 `new_job_greeting` 可以覆盖这句话。命令运行结束会输出一行 JSON（电脑可读的结果记录，记着这次处理了几个、成功几个）。
+新职位批次用的是固定招呼语，不需要调用 AI 大模型，因此不需要填 `LLM_BASE_URL`、`LLM_MODEL` 或 `LLM_API_KEY`。默认招呼是“您好，我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通，更多信息见 www.miidea.top”，明确说明这是求职者本人独立开发的第三方智能体、不是 BOSS 直聘官方或内置功能并给出个人主页；新职位招呼不附带项目实现 GitHub 链接（该链接保留在 HR 回复后的身份披露句里）；你在本机画像里填的 `new_job_greeting` 可以覆盖这句话。命令运行结束会输出一行 JSON（电脑可读的结果记录，记着这次处理了几个、成功几个）。
 
 未读 HR 工作流要请模型读懂 HR 的话并起草回复，就需要把上面那几个 `LLM_*` 配置填好；细节见 [LLM 模块说明](llm/AGENTS.md) 和[未读工作流实施计划](docs/BOSS直聘_未读消息工作流_实施计划.md)。
 
@@ -267,7 +267,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 单会话模式的回复、简历、微信、电话动作默认开启，可分别用 `--no-authorize-replies`、`--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone` 关闭；拒绝删除也有 `--no-authorize-delete-rejected` 开关。单会话入口已有部分真机运行/观察记录；关闭开关的模式已有一次真机运行（只判断、未发送，返回 `no_reply` 即没有可发内容）；默认授权下的发送路径与完整异常情形仍待验收。
 
-身份披露（在回复末尾注明“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”那类说明）：不知道状态时按“还没披露”处理，允许生成草稿并在末尾自动加上画像里写的那句；默认句会明确说明是求职者本人独立开发、非 BOSS 直聘官方功能并附项目实现链接，避免被误解为平台内置能力。如果模型判断这次需要人工（`intent=needs_human`）、原因只有附件/联系方式两类、原模式是没回复或待人工（`none`/`human_review`），且你至少开了简历/微信/电话中的一个开关，程序可以用固定确认句“简历已经发您了，方便的话我们可以进一步沟通。”——不用等顶部动作真的成功；未披露时同样在该固定句后追加画像披露句。若还涉及薪资、面试、档期、信息不全或可疑请求，仍转人工处理、不会自动发这句。
+身份披露（在回复末尾注明“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”那类说明）：程序会检查该会话已记录/已核实的出站消息，只有从未发送过完整披露句（含项目实现 GitHub 链接）时才在回复末尾追加一次；如果历史出站里已经有该披露句或项目链接，后续回复不会重复追加；本次草稿里模型又写了披露句时也会按历史状态去重（首次只保留一次，历史已披露则不再重复发送）。新职位招呼只带个人主页 `www.miidea.top`，不算已发项目链接。不知道历史状态时按现有安全合同保守当作“还没披露”处理一次；默认句会明确说明是求职者本人独立开发、非 BOSS 直聘官方功能并附项目实现链接，避免被误解为平台内置能力。如果模型判断这次需要人工（`intent=needs_human`）、原因只有附件/联系方式两类、原模式是没回复或待人工（`none`/`human_review`），且你至少开了简历/微信/电话中的一个开关，程序可以用固定确认句“简历已经发您了，方便的话我们可以进一步沟通。”——不用等顶部动作真的成功；未披露时同样在该固定句后追加画像披露句。若还涉及薪资、面试、档期、信息不全或可疑请求，仍转人工处理、不会自动发这句。
 
 运行结束会往屏幕输出一行 JSON 结果（电脑可读的记录），例如（省略了次要字段）：
 
@@ -352,7 +352,7 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 |---|---|
 | 三层黄金集 | HR 决策：`tests/testdata/hr_reply_golden.json` / `evals/promptfoo`；市场管线：`tests/testdata/market_golden.json` / `evals/market`；skill 指令：`evals/skills/<skill_id>/cases.json`。离线校验不调模型；正式评估按各自 README 运行并可能调用模型。 |
 | 普通用户可改项 | 优先改本机画像的 `new_job_greeting`、`identity.disclosure`、已确认 facts、`keeps_contact` 和简历展示顺序/模板。运行模式 `VISUAL_REVIEW_MODE` 与五类 `--no-authorize-*` 只控制审核策略或副作用，不是话术。 |
-| 话术来源 | 新职位招呼来自 `new_job_greeting`（默认句含项目实现 GitHub 链接）；未读回复由模型按已确认事实起草，程序追加披露句（默认句含项目实现 GitHub 链接）；等待话术走独立 `holding_message`；仅在 `needs_human` 且原因单一为附件/联系方式、模式为 `none`/`human_review`、至少一个顶部动作获授权且非 `skip_top_actions` 时可生成固定确认句（无须动作已执行，仍追加披露）。 |
+| 话术来源 | 新职位招呼来自 `new_job_greeting`（默认句含个人主页 www.miidea.top，不含 GitHub 项目链接）；未读回复由模型按已确认事实起草，程序按同会话历史出站只追加一次披露句（首次未发送时追加，历史已含披露句/项目链接则不重复；默认句含项目实现 GitHub 链接）；等待话术走独立 `holding_message`（历史已披露时发送前去掉重复披露）；仅在 `needs_human` 且原因单一为附件/联系方式、模式为 `none`/`human_review`、至少一个顶部动作获授权且非 `skip_top_actions` 时可生成固定确认句（无须动作已执行，按历史状态追加一次披露）。 |
 | 复验顺序 | 对应 `validate_offline.py` → `python -m unittest discover -s tests -q` → doctor 探针 → 需要时正式三轮评估 → 可选真机观察。根 discover 一个入口已覆盖工作流与数据库测试。以上确定性门禁结果不冒称为“真机通过”；真实手机运行只作现场观察。 |
 
 日常事实修正走[人工回复与画像事实闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-a人工回复并修正事实)：用 Inbox 核对、补充或人工原文回复，再把已核实答案抽取为候选，经 `profile apply --confirm-ids` 确认后才影响后续草稿。重复出现的系统性话术错误走[维护者黄金集与提示词闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-b维护者修正黄金集与提示词)，用纯合成案例复现、递增提示词版本并复跑离线校验和三轮评估。
@@ -398,7 +398,7 @@ python -m unittest discover -s tests -v
 python -m unittest discover -s tests/test_hardening -v
 ```
 
-Ruff 是代码风格检查工具（查缩进、未用变量之类），版本由 `requirements-dev.txt` 固定为 `ruff==0.17.7`，规则在 `pyproject.toml` 里；运行前先在 `.venv` 里装好开发依赖。本地与 CI 使用同一根测试入口 `python -m unittest discover -s tests -v`，一个入口已覆盖 `tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部测试子目录（`tests/test_test_discovery.py` 守卫要求含 `test_*.py` 的子目录具备 `__init__.py` 并断言根发现可到达 database/workflows），无需另跑工作流或 CLI 专项；`tests/test_hardening` 的 23 个纯合成加固测试另在 CI tests job 显式运行一次。当前本工作树基线为 1164 收集、1117 通过、47 个缺本机回放语料 skip、0 失败。CI 是"代码传到 GitHub 后自动跑一遍检查"：每次 push 和 pull request（请求合并）都会自动跑 Ruff 与只读 `python scripts/sync_skills.py --check`（skill 三副本一致性）、密钥扫描（gitleaks，防止把密码传上去）、单元测试两套系统（Ubuntu、Windows，含根 unittest、合成 hardening 层与三条不读 `.env`、不联网的离线合成黄金集校验：`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`）；CI 不读你的 `.env`、真实画像和数据库，缺测试数据（录像语料）的用例会显示 skip（跳过）——跳过不算通过，只是这次没测。CI 不运行本机 `replay_gate.py`，也不能替代本机完整回放与直连手机设备层。
+Ruff 是代码风格检查工具（查缩进、未用变量之类），版本由 `requirements-dev.txt` 固定为 `ruff==0.17.7`，规则在 `pyproject.toml` 里；运行前先在 `.venv` 里装好开发依赖。本地与 CI 使用同一根测试入口 `python -m unittest discover -s tests -v`，一个入口已覆盖 `tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部测试子目录（`tests/test_test_discovery.py` 守卫要求含 `test_*.py` 的子目录具备 `__init__.py` 并断言根发现可到达 database/workflows），无需另跑工作流或 CLI 专项；`tests/test_hardening` 的 23 个纯合成加固测试另在 CI tests job 显式运行一次。当前本工作树基线为 1169 收集、1122 通过、47 个缺本机回放语料 skip、0 失败。CI 是"代码传到 GitHub 后自动跑一遍检查"：每次 push 和 pull request（请求合并）都会自动跑 Ruff 与只读 `python scripts/sync_skills.py --check`（skill 三副本一致性）、密钥扫描（gitleaks，防止把密码传上去）、单元测试两套系统（Ubuntu、Windows，含根 unittest、合成 hardening 层与三条不读 `.env`、不联网的离线合成黄金集校验：`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`）；CI 不读你的 `.env`、真实画像和数据库，缺测试数据（录像语料）的用例会显示 skip（跳过）——跳过不算通过，只是这次没测。CI 不运行本机 `replay_gate.py`，也不能替代本机完整回放与直连手机设备层。
 
 doctor 检查、自动测试和 CI 都在电脑上跑，不碰真实 BOSS 流程，是确定性验收门禁的组成部分；它们不能替代直连测试手机的设备层测试，也不冒称为真机通过。真机只读检查可以用 `adb version`、`adb devices -l` 看设备在不在；真实 BOSS 手机运行只作现场观察、发布冒烟或问题发现，不作为验收通过必要条件。设备操作日志（trace）写在本机被忽略的 `data/` 目录，记录每步做了什么，方便排障。完整测试体系和当前遗漏见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
 
@@ -435,7 +435,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 
 阶段 0–2、M4 迁移、视觉预筛与 P1 真机补录已实施；阶段 2 完成判据达成。阶段 3 门槛不满足，不实施；阶段 4 暂缓。新增语料预筛每批最多 60 次模型调用；三方一致才标为 `llm_screened`。人工抽检通过后，升格样本须至少占 10% 且不少于 10 帧，错误率不高于 2%，否则拒绝且不改 catalog。
 
-录像和目录都在被忽略的 `data/` 下（不能提交，含真实页面）。刚克隆的项目没有这些录像，回放测试会直接 skip（跳过）；录像缺文件、目录损坏、或只剩落单的页面文字文件时也会跳过，并标明"覆盖不完整"——跳过只代表没测到，不代表通过。回放和钩子属于确定性验收门禁的页面回放层；真实 BOSS 上的发送、删除、耗时和输入法只作现场观察，不作为验收通过前置。本机带 `data/` 语料的回放门禁无 skip（`skipped=0`、`failed=0`、`coverage=complete`；`--full` 与根 `unittest discover -s tests` 同入口，当前基线 1164 收集），dialog 候选用例由自包含合成严格 dialog 夹具覆盖；本工作树无本机语料，根 unittest 为 1164 收集、1117 通过、47 skip、0 失败。新克隆或 CI 没有 `data/` 语料时，依赖本机语料的用例仍会显式 skip（环境边界，不代表覆盖通过），且 CI 不运行 `replay_gate`，也不替代本机语料回放与直连手机设备层。详见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
+录像和目录都在被忽略的 `data/` 下（不能提交，含真实页面）。刚克隆的项目没有这些录像，回放测试会直接 skip（跳过）；录像缺文件、目录损坏、或只剩落单的页面文字文件时也会跳过，并标明"覆盖不完整"——跳过只代表没测到，不代表通过。回放和钩子属于确定性验收门禁的页面回放层；真实 BOSS 上的发送、删除、耗时和输入法只作现场观察，不作为验收通过前置。本机带 `data/` 语料的回放门禁无 skip（`skipped=0`、`failed=0`、`coverage=complete`；`--full` 与根 `unittest discover -s tests` 同入口，当前基线 1169 收集），dialog 候选用例由自包含合成严格 dialog 夹具覆盖；本工作树无本机语料，根 unittest 为 1169 收集、1122 通过、47 skip、0 失败。新克隆或 CI 没有 `data/` 语料时，依赖本机语料的用例仍会显式 skip（环境边界，不代表覆盖通过），且 CI 不运行 `replay_gate`，也不替代本机语料回放与直连手机设备层。详见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
 
 新录像每页需要四个配套文件：`<phase>-ui.xml`（页面文字结构）、`<phase>-screen.png`（截图）、`<phase>-foreground.json`（当时在哪个页面）和含 `screen_size`（屏幕尺寸）的 `<phase>.json`。重建目录时会按 `frame_id`（每页的编号）保留已有标签。
 

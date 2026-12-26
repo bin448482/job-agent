@@ -79,6 +79,8 @@ if True:  # 延迟导入业务 helper，避免与 unread_messages 入口形成�
         _pending_target,
         _previous_decision,
         _read_message_list,
+        _recorded_outbound_contents,
+        _recorded_outbound_for_conversation,
         _task_record,
         _timeout,
     )
@@ -170,22 +172,46 @@ def _resume_after_confirmed(review: Any) -> bool:
 def _confirmation_reply_text(
     text: str, connection: sqlite3.Connection, capture_key: Any, profile: Any,
 ) -> str | None:
-    """为固定动作确认语按本次快照状态追加披露句并核对正文边界。"""
+    """为固定动作确认语按本次快照及已记录出站状态追加/去重披露句并核对正文边界。"""
 
     capture = records.load_hr_capture(connection, capture_key) if isinstance(capture_key, str) else None
     if capture is None:
         return None
-    from ..hr_decision import _append_disclosure
+    from ..hr_decision import (
+        _append_disclosure,
+        _remove_disclosure_if_present,
+    )
 
-    disclosure_status = _disclosure_status(capture, profile)
+    disclosure_status = _disclosure_status(
+        capture, profile,
+        recorded_outbound=_recorded_outbound_for_conversation(connection, capture),
+    )
     reply = (
         _append_disclosure(text, profile.identity.disclosure)
-        if disclosure_status in {"unknown", "not_disclosed"} else text
+        if disclosure_status in {"unknown", "not_disclosed"}
+        else _remove_disclosure_if_present(text, profile.identity.disclosure)
     )
     body = reply.replace(profile.identity.disclosure, "")
     if not reply or len(reply) > 1_000 or any(character.isdigit() for character in body):
         return None
     return reply
+
+
+def _normalize_reply_before_send(text, connection, capture, profile):
+    """发送前按同会话已记录出站再核对一次：历史已披露时移除当前重复披露句。"""
+
+    disclosure = getattr(getattr(profile, "identity", None), "disclosure", None)
+    if not isinstance(text, str) or not text or not isinstance(disclosure, str) or not disclosure:
+        return text
+    status = _disclosure_status(
+        capture, profile,
+        recorded_outbound=_recorded_outbound_for_conversation(connection, capture),
+    )
+    if status != "disclosed":
+        return text
+    from ..hr_decision import _remove_disclosure_if_present
+
+    return _remove_disclosure_if_present(text, disclosure)
 
 def _summary_payload(row: ConversationSummary) -> dict[str, Any]:
     """把选中行压缩为可持久化的稳定字段，不含预览正文。"""

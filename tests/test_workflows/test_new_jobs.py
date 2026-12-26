@@ -18,6 +18,7 @@ from actions.boss import (
 from actions.boss.messages import ConversationRef
 from actions.device.interface import DeviceState
 from database.queries import open_db
+from llm.schemas import Profile, ProfileIdentity, ProfileSource
 from workflows.boss.new_jobs import NEW_JOB_CHAIN_RESERVE_SECONDS, run_new_job_batch
 from workflows.boss.unread import helpers as unread_helpers
 from workflows.context import RunContext
@@ -161,6 +162,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
 
             def __init__(self) -> None:
                 self.calls: list[str] = []
+                self.sent_texts: list[str] = []
                 self.device = SimpleNamespace(
                     trace=SimpleNamespace(available=True),
                     get_state=lambda *, timeout_s: DeviceState.READY,
@@ -199,6 +201,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 replace_verified_draft_sha256=(),
             ):
                 self.calls.append("send_text")
+                self.sent_texts.append(text)
                 return self._sent_result()
 
             def _sent_result(self):
@@ -221,12 +224,13 @@ class NewJobBudgetReserveTests(unittest.TestCase):
 
         return _FakeActions()
 
-    def _run(self, ctx, actions, *, batch_size: int = 1) -> object:
+    def _run(self, ctx, actions, *, batch_size: int = 1, compose_greeting=None) -> object:
         """以固定合成招呼运行一次批次，冷却由 manual 跳过。"""
 
         return run_new_job_batch(
             ctx, actions,
-            compose_greeting=lambda detail: "您好，这是合成招呼。",
+            compose_greeting=compose_greeting
+            or (lambda detail: "您好，这是合成招呼。"),
             keyboard_package="synthetic.ime",
             batch_size=batch_size,
             daily_job_limit=10,
@@ -308,6 +312,66 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         self.assertEqual(decision_counts.get("send_text"), 1)
         self.assertEqual(decision_counts.get("job_completed"), 1)
         self.assertEqual(self._operation(ctx)["final_status"], "completed")
+
+    def test_default_homepage_greeting_sent_without_disclosure_or_github(self):
+        """新职位流程只发送画像/通用招呼，不附带披露句或 GitHub 项目链接。"""
+
+        from workflows.llm import DEFAULT_GREETING, compose_greeting as compose_profile_greeting
+
+        disclosure = (
+            "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），"
+            "代为与您沟通。项目实现：https://github.com/bin448482/job-agent"
+        )
+        empty_greeting = Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=0),
+            identity=ProfileIdentity(
+                disclosure=disclosure,
+                first_reply_order="answer_then_disclose",
+            ),
+            new_job_greeting=None,
+            keeps_contact=False,
+            facts=[],
+        )
+        homepage_profile = Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=0),
+            identity=ProfileIdentity(
+                disclosure=disclosure,
+                first_reply_order="answer_then_disclose",
+            ),
+            new_job_greeting=DEFAULT_GREETING,
+            keeps_contact=False,
+            facts=[],
+        )
+        for name, profile in (
+            ("no_profile", None),
+            ("empty_greeting", empty_greeting),
+            ("synthetic_profile", homepage_profile),
+        ):
+            with self.subTest(profile=name):
+                summary = self._summary(f"platform-greeting-{name}")
+                ctx = self._ctx(
+                    max_seconds=600,
+                    remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+                )
+                actions = self._actions(
+                    summaries=[summary],
+                    details={summary.ref.stable_id: self._detail(summary)},
+                )
+                result = self._run(
+                    ctx, actions,
+                    compose_greeting=lambda detail: compose_profile_greeting(profile),
+                )
+
+                self.assertEqual(result.status, "completed")
+                self.assertEqual(result.greetings_sent, 1)
+                self.assertEqual(actions.sent_texts, [DEFAULT_GREETING])
+                self.assertEqual(actions.sent_texts[0], compose_profile_greeting(profile))
+                self.assertIn("www.miidea.top", actions.sent_texts[0])
+                self.assertNotIn("github.com", actions.sent_texts[0])
+                self.assertNotIn("项目实现", actions.sent_texts[0])
+                self.assertNotEqual(actions.sent_texts[0], disclosure)
 
     def test_budget_drop_after_completed_job_preserves_progress(self):
         """完成一个职位后预算跌到余量内时停在下个职位之前，保留已完成计数。"""

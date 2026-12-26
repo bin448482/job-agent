@@ -13,7 +13,7 @@
 - `index.json`：skill 索引（自动生成）。
 - `AGENTS.md`：本目录管理指南。
 
-身份披露约定：`resume-interview` 对话示例使用“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”；`job-agent-onboarding` 与 `job-agent-quick-reference` 对固定招呼的说明同样明确独立开发、非 BOSS 官方功能与项目实现链接。修改 `skills/` 源后必须运行同步脚本并保持三处副本一致。
+身份披露约定：`resume-interview` 对话示例与回复披露使用“我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），代为与您沟通。项目实现：https://github.com/bin448482/job-agent”；`job-agent-onboarding` 与 `job-agent-quick-reference` 对固定招呼的说明明确独立开发、非 BOSS 官方功能并附个人主页 `www.miidea.top`（不含 GitHub 项目链接；项目实现链接仅保留在 HR 回复后的披露句）。修改 `skills/` 源后必须运行同步脚本并保持三处副本一致。
 
 ## 管理规则
 

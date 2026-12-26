@@ -87,18 +87,27 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                 else records.previous_hr_decision(owner.connection, message_key)
             )
             # 消息键相同也可能有新的出站内容或补读到不同历史，按模型所见快照复用决定。
+            material = prefetch.get("material") if isinstance(prefetch, dict) else None
+            recorded_outbound = _recorded_outbound_contents(material)
+            if material is None and prefetch is None:
+                recorded_outbound = _recorded_outbound_for_conversation(
+                    owner.connection, capture,
+                )
+            disclosure_status = _disclosure_status(
+                capture, self.r.profile, recorded_outbound=recorded_outbound,
+            )
             context_digest = decision_context_digest(capture, prefetch)
             prior_params = (previous or {}).get("payload", {}).get("parameters", {})
             if prior_params.get("context_digest") != context_digest:
-                loaded = _capture_view(capture, ref, prefetch.get("material") if prefetch else None)
+                loaded = _capture_view(capture, ref, material)
                 view, origins = loaded if isinstance(loaded, tuple) else (loaded, {})
                 parameters, decision_text = _model_result(
                     view, self.r.profile, self.r.settings, message_key,
-                    _disclosure_status(capture, self.r.profile),
+                    disclosure_status,
                     transport=self.r.transport, prompt_dir=self.r.prompt_dir,
                     decision_adapter=self.r.decision_adapter,
                     message_origins=origins,
-                    job_context=(prefetch.get("material") or {}).get("job_context") if prefetch else None,
+                    job_context=(material or {}).get("job_context") if isinstance(material, dict) else None,
                 )
                 parameters["context_digest"] = context_digest
             else:
@@ -139,8 +148,21 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             except Exception:
                 holding = None
             if holding is not None and getattr(holding, "valid", False):
-                reply_text = holding.text
-                parameters = {**parameters, "holding_fallback": bool(holding.used_fallback)}
+                holding_text = holding.text
+                if disclosure_status == "disclosed" and isinstance(holding_text, str):
+                    from ..hr_decision import _remove_disclosure
+
+                    holding_text = _remove_disclosure(
+                        holding_text, self.r.profile.identity.disclosure,
+                    )
+                if isinstance(holding_text, str) and holding_text.strip():
+                    reply_text = holding_text
+                    parameters = {**parameters, "holding_fallback": bool(holding.used_fallback)}
+                else:
+                    parameters = {
+                        **parameters,
+                        "holding_error_code": "holding_identity_invalid",
+                    }
             else:
                 parameters = {
                     **parameters,
