@@ -161,8 +161,9 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         return ctx
 
     def _actions(self, *, summaries, details, ctx=None, budget_after_first=None,
-                 start_outcomes=None, recover_outcome=None, recover_outcomes=None,
-                 device_state=DeviceState.READY, get_state_error=None):
+                 start_outcomes=None, send_outcome=None, recover_outcome=None,
+                 recover_outcomes=None, device_state=DeviceState.READY,
+                 get_state_error=None):
         """构造新职位 fake actions，记录动作调用并按脚本更新剩余预算。"""
 
         started_map = {summary.ref.stable_id: self._started(summary) for summary in summaries}
@@ -241,6 +242,10 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             ):
                 self.calls.append("send_text")
                 self.sent_texts.append(text)
+                if isinstance(send_outcome, BaseException):
+                    raise send_outcome
+                if send_outcome is not None:
+                    return send_outcome
                 return self._sent_result()
 
             def _sent_result(self):
@@ -777,6 +782,134 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         ).fetchone(), old_operation)
         self.assertEqual(records.job_decision_state(ctx.connection, 42),
                          "needs_reconciliation")
+
+    def test_unknown_1544_1545_on_chat_scene_keep_unknown_and_next_job_sends_homepage_greeting(self):
+        """模拟 job190/191 遗留 unknown：聊天页恢复失败保持原记录，跳过两职位后下一职位发首页版招呼。"""
+
+        from actions.boss import BossActions
+        from tests.support.factories import device_context
+        from tests.test_boss_messages.helpers import (
+            _FakeDevice, _generic_overlay_chat_xml, _mismatch_detail_xml,
+        )
+        from workflows.llm import DEFAULT_GREETING, compose_greeting as compose_profile_greeting
+
+        unknown_190 = self._summary("job-190", title="合成历史职位")
+        unknown_191 = self._summary("job-191", title="合成恢复失败职位")
+        eligible = self._summary("job-192", title="合成后续职位")
+        ctx = self._ctx(max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60)
+        decision_190 = self._seed_unknown_conversation_start(
+            ctx, job_id=190, title=unknown_190.ref.title,
+            company=unknown_190.ref.company, recruiter=unknown_190.ref.recruiter,
+            dedupe_key="boss:platform:job-190", operation_id="op-old-1544",
+        )
+        decision_191 = self._seed_unknown_conversation_start(
+            ctx, job_id=191, title=unknown_191.ref.title,
+            company=unknown_191.ref.company, recruiter=unknown_191.ref.recruiter,
+            dedupe_key="boss:platform:job-191", operation_id="op-old-1545",
+        )
+        before_190 = self._raw_decision(ctx, decision_190)
+        before_191 = self._raw_decision(ctx, decision_191)
+
+        detail_xml = _mismatch_detail_xml(
+            title=eligible.ref.title, company=eligible.ref.company,
+            recruiter=eligible.ref.recruiter, include_popup=False,
+        )
+        chat_xml = _generic_overlay_chat_xml(outbound=("平台自动招呼",))
+        with device_context(
+            _FakeDevice,
+            [
+                ("com.hpbr.bosszhipin", ".BossJobPagerActivity", detail_xml),
+                ("com.hpbr.bosszhipin", ".ChatRoomActivity", chat_xml),
+            ],
+            name="new-jobs-1544-1545-chat-generic",
+        ) as (trace, device):
+            started = BossActions(device).start_conversation(eligible.ref, timeout_s=10.0)
+        self.assertEqual(started.status, "started")
+        self.assertEqual(started.page.kind, PageKind.CHAT)
+        send_before = _generic_overlay_chat_xml(outbound=("平台自动招呼",))
+        send_draft = _generic_overlay_chat_xml(
+            input_text=DEFAULT_GREETING, outbound=("平台自动招呼",),
+        )
+        send_after = _generic_overlay_chat_xml(
+            outbound=("平台自动招呼", DEFAULT_GREETING),
+        )
+        with device_context(
+            _FakeDevice, [send_before, send_draft, send_after],
+            name="new-jobs-1544-1545-send-generic",
+        ) as (trace, send_device):
+            sent = BossActions(send_device).send_text(
+                started.ref, DEFAULT_GREETING,
+                keyboard_package="synthetic.ime", timeout_s=10.0,
+                verify_identity=False,
+            )
+        self.assertEqual(sent.status, "performed")
+        self.assertEqual(sent.new_outbound_messages, 1)
+
+        recovery_error = BossActionError(
+            reason="job_match_suggestion_page_mismatch", page=None, trace_id=None,
+            operation_id="synthetic-recovery",
+        )
+        actions = self._actions(
+            summaries=[unknown_190, unknown_191, eligible],
+            details={
+                unknown_190.ref.stable_id: self._detail(unknown_190),
+                unknown_191.ref.stable_id: self._detail(unknown_191),
+                eligible.ref.stable_id: self._detail(eligible),
+            },
+            start_outcomes={eligible.ref.stable_id: started},
+            send_outcome=sent,
+            recover_outcomes={
+                unknown_190.ref.title: recovery_error,
+                unknown_191.ref.title: recovery_error,
+            },
+        )
+        result = self._run(
+            ctx, actions, batch_size=1,
+            compose_greeting=lambda detail: compose_profile_greeting(None),
+        )
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.errors, ())
+        self.assertFalse(result.effect_may_have_occurred)
+        self.assertEqual(result.recovered_conversation_start, 0)
+        self.assertEqual(result.skipped_reconciliation, 2)
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(result.contacts_started, 1)
+        self.assertEqual(actions.sent_texts, [DEFAULT_GREETING])
+        self.assertIn("www.miidea.top", actions.sent_texts[0])
+        self.assertNotIn("github.com", actions.sent_texts[0])
+        self.assertNotIn("项目实现", actions.sent_texts[0])
+        self.assertEqual(actions.calls.count("recover_job_match_suggestion"), 2)
+        self.assertEqual(actions.calls.count("open_job"), 1)
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+        self.assertEqual(
+            {ref.title for ref in actions.recovered_refs},
+            {unknown_190.ref.title, unknown_191.ref.title},
+        )
+        self.assertEqual(self._raw_decision(ctx, decision_190), before_190)
+        self.assertEqual(self._raw_decision(ctx, decision_191), before_191)
+        self.assertEqual(records.job_decision_state(ctx.connection, 190), "needs_reconciliation")
+        self.assertEqual(records.job_decision_state(ctx.connection, 191), "needs_reconciliation")
+        eligible_job_id = ctx.connection.execute(
+            "SELECT id FROM jobs WHERE dedupe_key = ?",
+            ("boss:platform:job-192",),
+        ).fetchone()[0]
+        self.assertEqual(records.job_decision_state(ctx.connection, eligible_job_id), "completed")
+        eligible_decisions = ctx.connection.execute(
+            "SELECT decision_type, action_result FROM workflow_decisions "
+            "WHERE subject_key = ? AND decision_type != 'job_detail'",
+            (str(eligible_job_id),),
+        ).fetchall()
+        self.assertEqual(
+            {(row[0], row[1]) for row in eligible_decisions},
+            {
+                ("conversation_start", "performed"),
+                ("send_text", "performed"),
+                ("job_completed", "performed"),
+            },
+        )
 
     def test_multiple_unknown_recoveries_are_best_effort_and_bounded(self):
         """多个 unknown 逐个尽力：失败的保持 unknown 跳过，成功的收敛，再继续下一职位。"""

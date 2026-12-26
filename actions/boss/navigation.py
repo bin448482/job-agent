@@ -31,7 +31,9 @@ _RESUME_CONFIRM_TITLES = frozenset({"确定发送附件简历吗", "确定与对
 # “与职位要求不匹配”建议弹层的唯一标题及说明稳定标记；只用于识别该建议层，不泛化任意弹窗。
 _JOB_MATCH_SUGGESTION_TITLE = "与职位要求不匹配"
 _JOB_MATCH_SUGGESTION_DESC_MARKERS = ("建议完善简历", "沟通其他职位")
-_JOB_MATCH_SUGGESTION_OVERLAY_FIELDS = frozenset({"tv_desc", "tv_reason", "btn_go"})
+# 仅建议层容器是 overlay 独占结构；tv_desc/tv_reason/btn_go/iv_close 等通用字段
+# 也可能出现在普通职位详情或聊天页（消息卡片/关闭控件），不能单独当作覆盖层。
+_JOB_MATCH_SUGGESTION_OVERLAY_RESOURCES = frozenset({"cl_match_sheet"})
 
 # 启动/进入应用瞬间页面可能尚未稳定；仅对 BOSS 包内 UNKNOWN 做有界小间隔重读。
 _PAGE_POLL_INTERVAL_S = 0.1
@@ -144,12 +146,14 @@ class JobMatchSuggestionDialog:
 
 
 def job_match_suggestion_dialog(root: ET.Element) -> JobMatchSuggestionDialog:
-    """按唯一标题、说明、建议层字段与唯一可点击 ``iv_close`` 识别不匹配建议层。
+    """按唯一标题、说明、建议层结构字段与唯一可点击 ``iv_close`` 识别不匹配建议层。
 
-    普通职位详情、普通 dialog、登录页或其它弹窗缺少这些专有结构时返回
-    ``absent``；标题存在但说明/关闭按钮缺失、重复或不可点击时返回
-    ``ambiguous``；标题不符但出现 ``tv_desc``/``tv_reason``/``btn_go`` 建议层
-    字段时返回 ``unrecognized``，由调用方保守停止且不猜点击目标。
+    普通职位详情、普通聊天页、普通 dialog、登录页或其它弹窗缺少这些专有结构
+    时返回 ``absent``；聊天页/详情中常见的 ``tv_desc``/``tv_reason``/``btn_go``/
+    ``iv_close`` 等通用字段不构成建议层证据。标题存在但说明/关闭按钮缺失、
+    重复或不可点击时返回 ``ambiguous``；标题不符但保留建议层独占容器
+    ``cl_match_sheet`` 或带“建议完善简历/沟通其他职位”标记的 ``tv_desc`` 时
+    返回 ``unrecognized``，由调用方保守停止且不猜点击目标。
     """
 
     nodes = tuple(root.iter())
@@ -163,17 +167,16 @@ def job_match_suggestion_dialog(root: ET.Element) -> JobMatchSuggestionDialog:
         if _resource_suffix(node) == "tv_desc"
         and node.attrib.get("text", "").strip()
     ]
-    reasons = [
-        node for node in nodes
-        if _resource_suffix(node) == "tv_reason"
-        and node.attrib.get("text", "").strip()
-    ]
-    overlay_fields = [
-        node for node in nodes
-        if _resource_suffix(node) in _JOB_MATCH_SUGGESTION_OVERLAY_FIELDS
-    ]
     if not titles:
-        if (descs or reasons) and overlay_fields:
+        has_overlay_container = any(
+            _resource_suffix(node) in _JOB_MATCH_SUGGESTION_OVERLAY_RESOURCES
+            for node in nodes
+        )
+        has_overlay_desc = any(
+            any(marker in node.attrib.get("text", "") for marker in _JOB_MATCH_SUGGESTION_DESC_MARKERS)
+            for node in descs
+        )
+        if has_overlay_container or has_overlay_desc:
             return JobMatchSuggestionDialog("unrecognized", reason="title_mismatch")
         return JobMatchSuggestionDialog("absent")
     # 仅当“与职位要求不匹配”标题节点不唯一时判歧义；详情背景可有其它无关标题节点。

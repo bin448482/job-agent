@@ -50,7 +50,7 @@ python -m cli workflow new-jobs --serial SERIAL
 
 - 点击前用最新列表证据唯一定位职位；职位已完成、需对账或不匹配已跳过时跳过，避免重复发送。
 - 明确的“该职位已关闭”或“停止招聘”页面可跳过该职位；无法确认关闭、页面来源或目标身份时暂停。
-- 开始沟通前/点击后在职位详情出现“与职位要求不匹配”建议弹层时，按唯一标题 `与职位要求不匹配`、含“建议完善简历/沟通其他职位”的唯一 `tv_desc`、唯一可点击有效 bounds 的 `iv_close` 识别；只点击 `iv_close`，禁止点击 `btn_go`/去补充/去完善等建议按钮，关闭后核验回到职位详情。该职位按可预期不匹配跳过：`conversation_start` 记 `not_performed`（`action_taken=0`，`decision_value.reason=job_match_suggestion`），不写 performed/unknown、不登记会话、不发送招呼、不推进顶部动作、不重试同职位，返回职位列表继续下一职位；后续批次看到 `skipped_mismatch` 只跳过。弹层结构歧义、多个 `iv_close`、标题不符、关闭控件缺失/不可点击、真实普通 dialog、登录页或关闭后无法证明回到无弹层详情时保守失败/暂停（点击后 `effect_may_have_occurred=True` 记 unknown），不误点。
+- 开始沟通前/点击后仅在 BOSS 职位详情/覆盖弹层页面检测“与职位要求不匹配”建议弹层，按唯一标题 `与职位要求不匹配`、含“建议完善简历/沟通其他职位”的唯一 `tv_desc`、唯一可点击有效 bounds 的 `iv_close` 识别；只点击 `iv_close`，禁止点击 `btn_go`/去补充/去完善等建议按钮，关闭后核验回到职位详情。该职位按可预期不匹配跳过：`conversation_start` 记 `not_performed`（`action_taken=0`，`decision_value.reason=job_match_suggestion`），不写 performed/unknown、不登记会话、不发送招呼、不推进顶部动作、不重试同职位，返回职位列表继续下一职位；后续批次看到 `skipped_mismatch` 只跳过。点击立即沟通成功进入聊天页（`CHAT`）时不把聊天消息卡片/关闭控件的 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 等通用字段当作建议层，继续既有成功路径获取会话引用并执行 `send_text` 发送首页版固定招呼（不含 GitHub 项目链接、含个人主页 `www.miidea.top`），核验后写 `send_text`/`job_completed`。弹层结构歧义、多个 `iv_close`、标题不符（且保留 `cl_match_sheet` 或建议说明标记等 overlay 独占字段）、关闭控件缺失/不可点击、真实普通 dialog、登录页或关闭后无法证明回到无弹层详情时保守失败/暂停（点击后 `effect_may_have_occurred=True` 记 unknown），不误点；普通聊天/详情/弹窗中只有通用字段时不误报。
 - 批次入口对遗留 `conversation_start=unknown` 尽力做只读现场核对：先校验决定/operation/职位身份且不存在 performed/pending `conversation_start`、任何 `send_text`、`job_completed`、职位完成字段或关联 `hr_conversations` 冲突；仅当手机当前就在该职位详情、身份与职位记录一致、建议层结构完整可安全关闭时调用 `BossActions.recover_job_match_suggestion` 只点击唯一 `iv_close` 并复核回详情与身份，随后单事务把旧 unknown 收敛为 `not_performed`/跳过（保留旧 operation 终态、原 payload/`device_operation_id`、脱敏恢复证据与 transition，`recovered_conversation_start` 计数），同批继续处理下一职位。弹层不存在、页面/身份不符、证据不足、歧义、关闭未证实或记录冲突均保持原 unknown 记录零写库、不重放、不点击其它控件，但不整批暂停：继续正常打开列表扫描，在遇到该职位时按 needs_reconciliation 跳过（`skipped_reconciliation`）并继续处理其它新职位；设备非 READY/状态读取失败仍按原 device 合同 `skipped/device_*`，时间预算耗尽 `skipped/time_budget_reached`，设备级动作失败仍暂停。既有 pending operation 仍优先阻塞。
 - 输入全文并核验后最多点击一次发送。结果为 `unknown` 时保留审计并停止，不重放。
 - 启动沟通时登记会话；职位完成状态以已核验的动作结果为准，不用程序计数掩盖未决副作用。
@@ -65,6 +65,12 @@ python -m cli workflow new-jobs --serial SERIAL --max-seconds 180
 ```
 
 若现场已不在该职位详情（例如手机停在首页、其它聊天或桌面）、建议层缺失/歧义、身份不符或数据库已有 performed/问候语/会话冲突，入口只尽力尝试恢复并保持原 unknown（例如 `job_match_suggestion_page_mismatch`、`unsupported_page`、`job_match_suggestion_identity_mismatch`、`job_match_suggestion_absent`、`job_match_suggestion_ambiguous`、`job_match_suggestion_close_unverified`、`conversation_start_already_performed`、`conversation_start_greeting_present`），不写库不改旧 operation 终态、不重放沟通/发送；随后批次仍继续打开新职位列表，扫描到该职位时自动按待核对跳过并处理其它职位（不会再点开该职位）。设备非 READY 或状态读取失败仍按原 device 合同返回 `skipped`/`device_*`。以上流程只使用合成 XML/PNG、内存/临时 SQLite 与替身验证，本次未操作真实手机或正式库。
+
+### job191 / decision 1545 遗留 unknown 与聊天页现场预期（2026-12-26）
+
+已确认的一次现场失败是点击立即沟通成功进入聊天页后，旧 after-effect 识别把聊天页通用字段误判为建议层，导致 `conversation_start` 记 unknown 且未执行后续 `send_text`；该问题已按上节修复并用合成聊天页/临时 SQLite/替身覆盖。已错误落库的 job191 / decision 1545 保持原 unknown 与旧 operation 原样，不自动补发、不重放、不删除，也不在本修复中自动收敛。
+
+若手机当前仍停在聊天页，重跑 `new-jobs` 的预期是：入口仍会按既有恢复流程对 job190/job191 的遗留 unknown 只读核对，聊天页会使 `recover_job_match_suggestion` 以 `job_match_suggestion_page_mismatch` 等页面错误零点击失败，两条 unknown 记录零写库保持原样；随后正常打开新职位列表，扫描到 job190/job191 时按 `needs_reconciliation` 自动跳过（`skipped_reconciliation=2`），继续下一 eligible 职位；该职位若点击后进入含通用字段的聊天页应正常继续发送首页版新职位招呼并写 `send_text`/`job_completed`。如需清理 decision 1545，需要后续另行显式核对/处理（不能自动重放或把尚未发送的首页招呼当作已发送），不属于本次修复范围。
 
 ## 状态
 
