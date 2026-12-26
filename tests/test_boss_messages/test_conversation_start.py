@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from actions.boss import (
     BossActionError,
@@ -11,6 +12,7 @@ from actions.boss import (
     JobRef,
     PageKind,
     messages,
+    navigation,
     shortcuts,
 )
 from actions.device.trace import TraceContext
@@ -20,6 +22,8 @@ from tests.support.factories import device_context
 from tests.test_boss_messages.helpers import (
     _send_chat_xml,
     _chat_xml,
+    _generic_overlay_chat_xml,
+    _generic_overlay_fields_xml,
     _job_detail_xml,
     _continue_job_dialog_xml,
     _mismatch_detail_xml,
@@ -226,6 +230,55 @@ class BossMessagesConversationStartTests(ClockTestCase):
 
         return [(call[1], call[2]) for call in device.calls if call[0] == "tap"]
 
+    def test_suggestion_detector_ignores_generic_fields_on_chat_and_detail_pages(self) -> None:
+        """无不匹配标题时，聊天/详情/普通弹窗的通用字段返回 absent，不误报覆盖层。"""
+
+        chat = _generic_overlay_chat_xml()
+        generic_detail = _mismatch_detail_xml(include_popup=False).replace(
+            "</hierarchy>", _generic_overlay_fields_xml() + "</hierarchy>",
+        )
+        ordinary_dialog = (
+            '<hierarchy><node resource-id="dialog" text="权限提示"/>'
+            '<node resource-id="confirm" clickable="true" text="知道了"/></hierarchy>'
+        )
+        for name, xml in (
+            ("chat", chat),
+            ("detail", generic_detail),
+            ("dialog", ordinary_dialog),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    navigation.job_match_suggestion_dialog(ET.fromstring(xml)).status,
+                    "absent",
+                )
+
+    def test_start_conversation_chat_with_generic_overlay_fields_succeeds(self) -> None:
+        """点击立即沟通成功进入含通用字段的聊天页时继续成功，不误判建议层。"""
+
+        ref = JobRef(title="后端工程师", company="示例公司", recruiter="张三")
+        detail = _mismatch_detail_xml(include_popup=False)
+        chat = _generic_overlay_chat_xml(outbound=("平台自动招呼",))
+        snapshots = [
+            ("com.hpbr.bosszhipin", ".BossJobPagerActivity", detail),
+            ("com.hpbr.bosszhipin", ".ChatRoomActivity", chat),
+        ]
+        with device_context(
+            _FakeDevice, snapshots, name="b2-chat-generic-overlay-fields",
+        ) as (trace, device):
+            result = BossActions(device).start_conversation(ref, timeout_s=10.0)
+
+        self.assertEqual(result.status, "started")
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.mode, "new_contact")
+        self.assertEqual(result.page.kind, PageKind.CHAT)
+        self.assertEqual(result.ref.contact, "张三")
+        self.assertTrue(any(
+            message.direction == messages.MessageDirection.OUTBOUND
+            and message.content == "平台自动招呼"
+            for message in result.initial_messages
+        ))
+        self.assertEqual(self._taps(device), [(550, 1975)])
+
     def test_mismatch_popup_after_click_closes_only_iv_close_and_skips(self) -> None:
         """点击沟通出现不匹配建议层时只点唯一 iv_close、核验回详情并返回跳过结果。"""
 
@@ -414,6 +467,9 @@ class BossMessagesConversationStartTests(ClockTestCase):
             ("popup_absent", [_mismatch_detail_xml(include_popup=False)],
              "job_match_suggestion_absent", 0, False),
             ("page_mismatch_chat", [_chat_xml()],
+             "job_match_suggestion_page_mismatch", 0, False),
+            ("page_mismatch_chat_generic",
+             [("com.hpbr.bosszhipin", ".ChatRoomActivity", _generic_overlay_chat_xml())],
              "job_match_suggestion_page_mismatch", 0, False),
             ("identity_title_mismatch", [_mismatch_detail_xml(title="另一个职位")],
              "job_match_suggestion_identity_mismatch", 0, False),

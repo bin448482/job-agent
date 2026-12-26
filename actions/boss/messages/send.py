@@ -162,11 +162,23 @@ def start_conversation(
             },
         )
 
+    suggestion_page_kinds = frozenset({PageKind.JOB_DETAIL, PageKind.DIALOG})
+
     def observe_after_effect(
         observed_page: PageState, observed_xml: str | None,
     ) -> ConversationStartResult | None:
-        """点击后若出现不匹配建议层，仅关闭唯一 ``iv_close`` 并返回跳过结果。"""
+        """点击后若在职位详情/覆盖弹层场景出现建议层，仅关闭唯一 ``iv_close``。
 
+        成功进入真实聊天页（或其它非职位详情/非弹层页面）时不再做建议层
+        识别：聊天消息卡片/关闭控件等通用组件不得被误判为不匹配建议层，
+        应继续既有成功路径。
+        """
+
+        if (
+            observed_page.package != actions.boss_package
+            or observed_page.kind not in suggestion_page_kinds
+        ):
+            return None
         if not isinstance(observed_xml, str) or not observed_xml:
             return None
         try:
@@ -189,12 +201,12 @@ def start_conversation(
         page_root = ET.fromstring(xml)
     except ET.ParseError as error:
         raise _error(actions, "invalid_page", operation_id, page) from error
-    initial_suggestion = navigation.job_match_suggestion_dialog(page_root)
-    if initial_suggestion.status != "absent":
-        if page.package != actions.boss_package or page.kind not in {
-            PageKind.JOB_DETAIL, PageKind.DIALOG,
-        }:
-            raise _error(actions, "unsupported_page", operation_id, page)
+    initial_suggestion = (
+        navigation.job_match_suggestion_dialog(page_root)
+        if page.package == actions.boss_package and page.kind in suggestion_page_kinds
+        else None
+    )
+    if initial_suggestion is not None and initial_suggestion.status != "absent":
         detail_page, detail_root = jobs._dismiss_job_match_suggestion(
             actions, page, page_root, deadline=deadline,
             operation_id=operation_id, effect_before=False,

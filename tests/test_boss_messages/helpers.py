@@ -345,6 +345,33 @@ def _send_chat_xml(
     return xml
 
 
+def _generic_overlay_fields_xml() -> str:
+    """构造聊天卡片/详情中也可能出现的通用 tv_desc/tv_reason/btn_go/iv_close 字段。"""
+
+    rid = "com.hpbr.bosszhipin:id/"
+    return (
+        node(resource_id=rid + "tv_desc", class_="android.widget.TextView",
+             text="合成职位描述摘要", bounds="[55,600][900,660]")
+        + node(resource_id=rid + "tv_reason", class_="android.widget.TextView",
+               text="合成推荐理由", bounds="[55,680][900,740]")
+        + node(resource_id=rid + "btn_go", class_="android.widget.TextView",
+               clickable="true", text="查看详情", bounds="[100,780][320,850]")
+        + node(resource_id=rid + "iv_close", class_="android.widget.ImageView",
+               clickable="true", bounds="[942,780][1025,863]")
+    )
+
+
+def _generic_overlay_chat_xml(**kwargs) -> str:
+    """构造含通用覆盖字段但没有不匹配标题的普通聊天页。"""
+
+    xml = _send_chat_xml(**kwargs)
+    return xml.replace(
+        '<node text="聊天"/>',
+        '<node text="聊天"/>' + _generic_overlay_fields_xml(),
+        1,
+    )
+
+
 def _job_detail_xml(
     *, action: str = "立即沟通", title: str = "后端工程师",
     company: str = "示例公司", recruiter: str = "张三",
