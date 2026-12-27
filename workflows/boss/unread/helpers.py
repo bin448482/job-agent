@@ -105,14 +105,33 @@ def _skip_top_actions(parameters: dict[str, Any]) -> bool:
     """判断本次决定是否跳过顶部三动作；兼容尚未写入新字段的旧决定记录。
 
     ``HrDecision.skip_top_actions`` 为真时通常由调用方写入显式字段；同时承认与之一并
-    写入的 ``below_salary_floor``/``role_mismatch`` 原因码，保证旧库与旧检查点不会因
-    缺字段而误点顶部入口。
+    写入的 ``below_salary_floor``/``role_mismatch`` 原因码，并执行最终决定门控：
+    只有 ``intent=interested`` 且 ``role_fit=matched`` 才允许顶部动作，其余
+    needs_human/uncertain/rejected/解析失败/未知角色匹配一律跳过。
     """
 
     if parameters.get("skip_top_actions") is True:
         return True
     reason_codes = parameters.get("human_reason_codes") or []
-    return any(code in reason_codes for code in ("below_salary_floor", "role_mismatch"))
+    if any(code in reason_codes for code in ("below_salary_floor", "role_mismatch")):
+        return True
+    intent = parameters.get("intent")
+    if intent is not None and intent != "interested":
+        return True
+    role_fit = parameters.get("role_fit")
+    return role_fit is not None and role_fit != "matched"
+
+
+def _top_actions_allowed(state: UnreadGraphState) -> bool:
+    """二次门控：仅最终 matched 且 interested 的决定允许发简历/微信/电话。"""
+
+    if state.get("skip_top_actions"):
+        return False
+    intent = state.get("intent")
+    if intent is not None and intent != "interested":
+        return False
+    role_fit = state.get("role_fit")
+    return role_fit is None or role_fit == "matched"
 
 class _CaptureReviewBlocked(Exception):
     """采集后审核未通过：携带暂停/恢复节点结果退出，阻止正式消息与完整快照落库。"""

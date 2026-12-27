@@ -1,5 +1,7 @@
 # workflows/records/ 目录指南
 
+2026-12-27 新职位岗位方向跳过审计（离线实施，未实机）：`jobs.py` 新增 `JOB_ROLE_FILTER_DECISION="job_role_filter"`、`ROLE_MISMATCH_SKIP_REASON`/`ROLE_UNCERTAIN_SKIP_REASON`/`ROLE_FIT_SKIP_REASONS` 与 `record_role_fit_skip(ctx, job_id, reason=..., evidence=...)`，幂等写入 `job_role_filter/not_performed/action_taken=0` 决定（同职位已有跳过决定返回既有主键且零写库，非法原因/证据/job 抛 RecordError），不改写既有 `conversation_start`/`send_text`/`job_completed`/unknown；`job_decision_state` 识别该决定并返回 `skipped_role_mismatch` 或 `skipped_role_uncertain`，供后续批次跳过；`workflows.records` 兼容入口同步导出。仅合成临时 SQLite 验证。
+
 2026-12-27 新职位重复会话识别与跳过审计（离线实施，未实机）：`jobs.py` 新增 `DUPLICATE_GREETING_VERIFIED_REASON`、`DUPLICATE_JOB_CONVERSATION_REASON`、`DUPLICATE_JOB_SKIP_REASONS`、`DUPLICATE_JOB_DECISION="job_duplicate"`；`duplicate_job_skip_reason` 只读汇总当前职位的显式身份、已存职位身份、历史决定载荷 `conversation_key` 与 `hr_conversations.job_id` 映射，按与 `save_conversation_start` 相同的公司+联系人/联系人+职位/预览键规则比对其它职位已核验问候（`job_completed` performed、jobs `conversation_and_greeting_verified`、同会话 `send_text` performed）或仍处理中（同会话 `send_text` pending/unknown 与活跃会话映射），返回稳定原因与仅含会话键/匹配职位主键的脱敏证据，不写库不访问设备；`record_duplicate_job_skip` 幂等写入独立 `job_duplicate/not_performed/action_taken=0` 决定，不改写原 `conversation_start`/`send_text`/`job_completed` 或 `jobs.communication_note`；`conversation_key_for_ref` 抽出与 `save_conversation_start` 同一键派生供开聊后发送前检查。`job_decision_state` 对已写跳过决定或存在 `send_text` 决定且命中重复的职位返回 `skipped_duplicate`（先于 completed 之外的 completed/needs_reconciliation 判断；completed 仍优先于待核对，只有 `conversation_start=unknown` 且无 `send_text` 的既有待核对职位仍 `needs_reconciliation`），其它状态和既有 unknown 不重放合同不变。仅合成 XML/临时 SQLite/替身验证。
 
 2026-12-26 未读采集复用已核实出站同键记录（离线实施，未实机）：`capture.py::_save_hr_message` 在既有 `hr_messages` 行与新采集条目具有相同 `message_key`、会话、平台、方向、类型和正文时，接受已记录出站分类 `new_outbound_verified`（仅限 `text`）与 `unread_capture_outbound_v1` 的等价幂等复用，不因 classification/reason_code/observed_at 差异报 `hr_evidence_message_key_conflict`，保留原行分类/原因/观察时间等审计且不重复写行，返回既有 id；inbound 同分类及同身份字段仍幂等复用（保留原 reason/observed_at）。上述身份字段或分类不兼容（含不明/手工分类、`new_outbound_verified` 非文本）仍报 `hr_evidence_message_key_conflict`，inbound/未知/手工冲突不因采集放宽。`commit_hr_capture` 的跨键对齐与 `unread_capture_outbound_v1` 分类不变；后续决策材料仍按既有分类映射 `verified_outbound` 并参与披露去重。仅合成 XML/临时 SQLite 验证，未实机。
@@ -27,7 +29,7 @@
 - `checkpoint.py`：未读扫描检查点读写、结案与 BOSS HR 会话身份登记（`register_boss_hr`）。
 - `discovery.py`：未读发现观察、采集提交、发现结案与回复发送文本解析（`save_unread_observation`、`finish_unread_discovery`、`commit_hr_capture`）。
 - `unread_reconcile.py`：凭只读证据收敛未读顶部入口动作与回复发送的 unknown 图动作和发现记录（`reconcile_unknown_unread_action`、`reconcile_unknown_unread_resume`、`reconcile_unknown_unread_reply_send`）。
-- `jobs.py`：新职位批次的职位发现/详情、决定创建与收尾、建议跳过原因与 `skipped_mismatch` 状态、重复会话识别（`duplicate_job_skip_reason`、`record_duplicate_job_skip`、`skipped_duplicate`、`job_duplicate` 审计与脱敏证据）、`conversation_key_for_ref`、会话启动、招呼发送核销、冷却/日限计算、未完成决定查询及遗留 unknown `conversation_start` 身份核对/原子收敛。
+- `jobs.py`：新职位批次的职位发现/详情、决定创建与收尾、建议跳过原因与 `skipped_mismatch` 状态、岗位方向跳过（`record_role_fit_skip`、`job_role_filter`、`skipped_role_mismatch`/`skipped_role_uncertain` 与脱敏证据）、重复会话识别（`duplicate_job_skip_reason`、`record_duplicate_job_skip`、`skipped_duplicate`、`job_duplicate` 审计与脱敏证据）、`conversation_key_for_ref`、会话启动、招呼发送核销、冷却/日限计算、未完成决定查询及遗留 unknown `conversation_start` 身份核对/原子收敛。
 - `AGENTS.md`：本目录职责、文件索引与维护要求。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本指南。
 

@@ -26,7 +26,7 @@ from database.models import (
     WorkflowDecision as WorkflowDecisionRecord,
 )
 from database.queries import insert_model, open_db, transaction
-from llm.schemas import Profile, ProfileIdentity, ProfileSource
+from llm.schemas import Profile, ProfileFact, ProfileIdentity, ProfileSource
 from workflows import records
 from workflows.boss.new_jobs import NEW_JOB_CHAIN_RESERVE_SECONDS, run_new_job_batch
 from workflows.boss.unread import helpers as unread_helpers
@@ -111,6 +111,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
     def _summary(
         self, stable_id: str, title: str = "合成职位", *,
         company: str = "合成公司", recruiter: str | None = "合成招聘者",
+        salary: str = "20-30K",
     ) -> JobSummary:
         """构造带平台稳定 ID 的合成职位摘要，身份可确定性复用。"""
 
@@ -119,16 +120,20 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 stable_id=stable_id, title=title, company=company,
                 recruiter=recruiter, source=JobsSource.NEW_NOTICE,
             ),
-            salary="20-30K", location="深圳", experience=None, education=None,
+            salary=salary, location="深圳", experience=None, education=None,
             visible_attributes=(), missing_fields=(), unresolved_fields=(),
         )
 
-    def _detail(self, summary: JobSummary) -> JobDetail:
+    def _detail(
+        self, summary: JobSummary, *, description: str = "合成职位描述",
+        salary: str | None = None,
+    ) -> JobDetail:
         """构造与摘要身份一致的合成详情，供保存与沟通前置使用。"""
 
         return JobDetail(
-            ref=summary.ref, salary="20-30K", location="深圳", experience=None,
-            education=None, description="合成职位描述", communication_action="立即沟通",
+            ref=summary.ref, salary=salary if salary is not None else summary.salary,
+            location="深圳", experience=None,
+            education=None, description=description, communication_action="立即沟通",
             visible_text=(), missing_fields=(), field_conflicts=(),
             completeness="partial", completeness_evidence=(),
             scroll_attempted=False, scroll_changed=None, expanded=None,
@@ -277,7 +282,10 @@ class NewJobBudgetReserveTests(unittest.TestCase):
 
         return _FakeActions()
 
-    def _run(self, ctx, actions, *, batch_size: int = 1, compose_greeting=None) -> object:
+    def _run(
+        self, ctx, actions, *, batch_size: int = 1, compose_greeting=None,
+        profile=None,
+    ) -> object:
         """以固定合成招呼运行一次批次，冷却由 manual 跳过。"""
 
         return run_new_job_batch(
@@ -289,6 +297,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             daily_job_limit=10,
             cooldown_minutes=30,
             manual_authorized=True,
+            profile=profile,
         )
 
     def _operation(self, ctx: RunContext):
@@ -1666,6 +1675,202 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         self.assertEqual(operation["final_status"], "closed")
         self.assertEqual(operation["final_reason"], "time_budget_reached")
         self.assertEqual(json.loads(operation["run_detail"]), {"jobs_completed": 1})
+
+
+    def _tech_profile(self) -> Profile:
+        """构造 AI/软件职业背景且期望薪资高于四十千的合成画像。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=1),
+            identity=ProfileIdentity(
+                disclosure=(
+                    "我是求职者本人独立开发的求职智能体（非 BOSS 直聘官方功能），"
+                    "代为与您沟通。项目实现：https://github.com/bin448482/job-agent"
+                ),
+                first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            salary_floor_k=40,
+            facts=[
+                ProfileFact(
+                    id="ai_experience", topic="职业方向",
+                    text="虚构示例：负责过 AI 应用开发、后端服务开发与 Agent 工作流项目",
+                    handling="answerable", source_revision=1,
+                ),
+                ProfileFact(
+                    id="english_work_language", topic="语言能力",
+                    text="英语口语可作为工作语言沟通",
+                    handling="answerable", source_revision=1,
+                ),
+            ],
+        )
+
+    def test_new_jobs_role_fit_only_greets_matched_tech_jobs(self):
+        """列表卡片即过滤明确 mismatch/uncertain 岗位，只给目标技术岗位发首页招呼。"""
+
+        from workflows.llm import DEFAULT_GREETING, compose_greeting as compose_profile_greeting
+
+        target = self._summary(
+            "job-ai-agent", title="AI Agent 开发工程师", company="虚构示例科技公司",
+            recruiter="合成招聘者甲", salary="45-60K",
+        )
+        skipped = [
+            self._summary(
+                "job-principal", title="招校长", company="虚构示例教育公司",
+                recruiter="合成招聘者乙", salary="25-40K",
+            ),
+            self._summary(
+                "job-tutor", title="在线 tutor/兼职导师", company="虚构示例培训公司",
+                recruiter="合成招聘者丙", salary="15-25K",
+            ),
+            self._summary(
+                "job-training", title="企业培训师/讲师", company="虚构示例咨询公司",
+                recruiter="合成招聘者丁", salary="20-30K",
+            ),
+            self._summary(
+                "job-sales", title="渠道销售", company="虚构示例商贸公司",
+                recruiter="合成招聘者戊", salary="15-35K",
+            ),
+            self._summary(
+                "job-low", title="综合事务岗", company="虚构示例服务公司",
+                recruiter="合成招聘者己", salary="15-35K",
+            ),
+            self._summary(
+                "job-pm", title="产品经理", company="虚构示例电商公司",
+                recruiter="合成招聘者庚", salary="25-40K",
+            ),
+        ]
+        summaries = [target, *skipped]
+        details = {
+            target.ref.stable_id: self._detail(
+                target, description="负责大模型应用、Agent 工作流与后端服务开发。",
+            ),
+        }
+        for summary in skipped:
+            details[summary.ref.stable_id] = self._detail(summary)
+        ctx = self._ctx(
+            max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+            operation_id="op-role-fit-list",
+        )
+        actions = self._actions(summaries=summaries, details=details)
+        result = self._run(
+            ctx, actions, batch_size=1, profile=self._tech_profile(),
+            compose_greeting=lambda detail: compose_profile_greeting(self._tech_profile()),
+        )
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.errors, ())
+        self.assertFalse(result.effect_may_have_occurred)
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(result.contacts_started, 1)
+        self.assertEqual(result.skipped_role_mismatch, 5)
+        self.assertEqual(result.skipped_role_uncertain, 1)
+        self.assertEqual(actions.sent_texts, [DEFAULT_GREETING])
+        self.assertIn("www.miidea.top", actions.sent_texts[0])
+        self.assertNotIn("github.com", actions.sent_texts[0])
+        self.assertEqual(actions.opened_stable_ids, ["job-ai-agent"])
+        self.assertEqual(actions.started_stable_ids, ["job-ai-agent"])
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+
+        for summary in skipped:
+            with self.subTest(stable_id=summary.ref.stable_id):
+                job_id = self._job_id_by_stable(ctx, summary.ref.stable_id)
+                rows = ctx.connection.execute(
+                    "SELECT decision_type, action_result, decision_value "
+                    "FROM workflow_decisions WHERE subject_key = ? ORDER BY id",
+                    (str(job_id),),
+                ).fetchall()
+                self.assertEqual(
+                    [(row[0], row[1]) for row in rows],
+                    [("job_role_filter", "not_performed")],
+                )
+                payload = json.loads(rows[0][2])
+                self.assertIn(payload["reason"], {"role_mismatch", "role_uncertain"})
+                self.assertEqual(payload["evidence"]["stage"], "list_card")
+                self.assertFalse(ctx.connection.execute(
+                    "SELECT 1 FROM hr_conversations WHERE job_id = ?", (job_id,),
+                ).fetchone())
+        self.assertEqual(
+            records.job_decision_state(
+                ctx.connection, self._job_id_by_stable(ctx, "job-ai-agent"),
+            ),
+            "completed",
+        )
+        self.assertEqual(
+            records.job_decision_state(
+                ctx.connection, self._job_id_by_stable(ctx, "job-pm"),
+            ),
+            "skipped_role_uncertain",
+        )
+        self.assertEqual(
+            records.job_decision_state(
+                ctx.connection, self._job_id_by_stable(ctx, "job-principal"),
+            ),
+            "skipped_role_mismatch",
+        )
+
+        repeat_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-role-fit-list-repeat",
+            max_seconds=600,
+        )
+        repeat_actions = self._actions(summaries=summaries, details=details)
+        repeat = self._run(
+            repeat_ctx, repeat_actions, batch_size=1, profile=self._tech_profile(),
+        )
+        self.assertEqual(repeat.status, "skipped")
+        self.assertEqual(repeat.reason, "no_more_jobs")
+        self.assertEqual(repeat.greetings_sent, 0)
+        self.assertEqual(repeat.skipped_role_mismatch, 5)
+        self.assertEqual(repeat.skipped_role_uncertain, 1)
+        for forbidden in ("open_job", "start_conversation", "send_text"):
+            self.assertNotIn(forbidden, repeat_actions.calls)
+
+    def test_new_jobs_detail_role_downgrade_skips_before_start_and_returns_list(self):
+        """卡片像目标技术岗但详情职责为销售时，开聊前跳过并返回列表，不产生 unknown。"""
+
+        summary = self._summary(
+            "job-detail-downgrade", title="AI 应用开发工程师",
+            company="虚构示例科技公司", recruiter="合成招聘者", salary="45-60K",
+        )
+        detail = self._detail(
+            summary,
+            description="岗位实际负责渠道销售、代理商招商，无责底薪加提成。",
+        )
+        ctx = self._ctx(
+            max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+            operation_id="op-role-fit-detail",
+        )
+        actions = self._actions(
+            summaries=[summary], details={summary.ref.stable_id: detail},
+        )
+        result = self._run(ctx, actions, batch_size=1, profile=self._tech_profile())
+
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.reason, "no_more_jobs")
+        self.assertEqual(result.greetings_sent, 0)
+        self.assertEqual(result.contacts_started, 0)
+        self.assertEqual(result.skipped_role_uncertain, 1)
+        self.assertEqual(result.skipped_role_mismatch, 0)
+        self.assertEqual(actions.opened_stable_ids, ["job-detail-downgrade"])
+        self.assertEqual(actions.calls.count("start_conversation"), 0)
+        self.assertEqual(actions.calls.count("send_text"), 0)
+        self.assertEqual(actions.calls.count("return_to"), 1)
+        job_id = self._job_id_by_stable(ctx, "job-detail-downgrade")
+        rows = ctx.connection.execute(
+            "SELECT decision_type, action_result, decision_value "
+            "FROM workflow_decisions WHERE subject_key = ? ORDER BY id",
+            (str(job_id),),
+        ).fetchall()
+        self.assertEqual(
+            [(row[0], row[1]) for row in rows],
+            [("job_role_filter", "not_performed")],
+        )
+        payload = json.loads(rows[0][2])
+        self.assertEqual(payload["reason"], "role_uncertain")
+        self.assertEqual(payload["evidence"]["stage"], "job_detail")
 
 
 class ResumeAfterVisualTests(unittest.TestCase):

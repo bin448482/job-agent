@@ -220,6 +220,7 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                 "stage": "decided",
                 "decision_saved": False,
                 "skip_top_actions": False,
+                "role_fit": None,
                 "reply_text_present": False,
                 "response_mode": "none",
                 "intent": None,
@@ -297,6 +298,7 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             "stage": "decided",
             "decision_saved": True,
             "skip_top_actions": skip_top,
+            "role_fit": parameters.get("role_fit"),
             "response_mode": mode,
             "intent": intent,
             "action_confirmation_pending": confirmation_pending,
@@ -360,6 +362,13 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
         conversation_key = state.get("conversation_key")
         if ref is None or not conversation_key:
             return {"stage": f"{kind}_action", **_pause(state, "conversation_identity_unavailable", "chat")}
+        if not _top_actions_allowed(state):
+            # 二次门控：不匹配/不确定/needs_human/rejected/解析失败等决定绝不点击顶部入口。
+            return {
+                "stage": f"{kind}_action",
+                f"{kind}_state": "skipped_role_fit",
+                "skip_top_actions": True,
+            }
         if not authorized:
             self.r.counts[f"{kind}_not_authorized"] += 1
             return {"stage": f"{kind}_action", f"{kind}_state": "not_authorized"}
@@ -743,7 +752,7 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
         if state.get("terminal") or state.get("recover_stage"):
             return {}
         deferred = {"stage": "top_entries", "top_entry_parallel_deferred": True}
-        if not state.get("top_authorized"):
+        if not state.get("top_authorized") or not _top_actions_allowed(state):
             return deferred
         # 五种顶部动作记录已是终态时无需任何设备或模型动作：串行预取已把该纯记录
         # 事实放入采集 scratch，这里只读取本进程句柄，不访问业务库。
@@ -802,6 +811,11 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             return {}
         if not state.get("top_authorized"):
             return {"stage": "top_entries", "top_entry_result": None}
+        if not _top_actions_allowed(state):
+            return {
+                "stage": "top_entries", "top_entry_result": None,
+                "skip_top_actions": True,
+            }
         ref = _ref_from_state(state)
         conversation_key = state.get("conversation_key")
         if ref is None or not isinstance(conversation_key, str):

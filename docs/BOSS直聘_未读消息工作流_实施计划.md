@@ -87,10 +87,14 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 
 ## 职业方向匹配与跨领域婉拒
 
-- 决策 prompt（`hr_decision_v2_20261227_1`）与 `workflows/boss/hr_decision.py` 的确定性护栏先判断 HR 岗位是否属于候选人画像中的目标职业方向；职业方向来自画像职业领域/技能/经历事实，语言能力事实（“英语口语可作为工作语言”“可以英文面试”等）只说明语言能力，不代表职业方向或对英语教师/教学岗位的兴趣；“可以聊聊”本身不构成 interested。
-- 明显跨职业领域（如 AI/软件/数据方向画像收到英语口语教师、青少年/成人/中学英语教师、教学管理、课程顾问、培训讲师等教学或培训岗）时，即使模型误判 interested 或生成草稿，也确定性覆盖为 `declined/draft` 固定礼貌婉拒（说明求职方向/经历不匹配、不继续、祝招聘顺利，无数字/联系方式/简历请求，不说愿意进一步了解），原因码 `role_mismatch`，清空 missing/used 事实并置 `skip_top_actions=true`；决定路由绕开 `resume/wechat/phone` 全部顶部入口，文本仍仅在 `--authorize-replies` 授权时发送该固定婉拒；薪资低于本机底线仍是最高优先级，`role_mismatch` 不冒充 `below_salary_floor` 计数。
-- 画像只有语言能力事实（无职业方向/技能/经历事实）或岗位方向不能明确为技术岗时，不凭语言能力自动 interested/群发资料：模型 interested 草稿保守改为 `needs_human/human_review`、`other_review_required`、空 reply 与 `skip_top_actions=true`，等待人工判断；真正匹配的 AI 应用/后端/算法/Agent/软件研发等技术岗保持正常 interested、回复与授权动作。
-- `HrDecision.skip_top_actions` 经 `_model_result` 透传并兼容 `role_mismatch` 原因码；`hr_decision` schema、intent/response_mode 枚举、证据/披露/事实 grounding、profile 校验、unknown 不重放与既有审计输出兼容。该修复仅用合成画像、合成模型输出、临时数据与替身测试覆盖，未操作真实画像/数据库/设备/模型，未实机验证。
+- 决策 prompt（`hr_decision_v2_20261227_2`）与 `workflows/boss/hr_decision.py` / `workflows/boss/role_fit.py` 的确定性护栏先判断 HR 岗位是否属于候选人画像中的目标职业方向；职业方向来自画像职业领域/技能/经历事实，语言能力事实（“英语口语可作为工作语言”“可以英文面试”等）只说明语言能力，不代表职业方向或对英语教学/培训岗位的兴趣；“可以聊聊”“发简历”本身不构成 interested。岗位材料结合 HR 入站、可见 JD、job_context 的标题/公司/职责/薪资与底薪提成/合同类型。
+- 通用岗位匹配分级（matched/uncertain/mismatch）：
+  - mismatch：明确非目标职业类别，包括教学/培训/教育（英语口语教师、青少年英语培训、企业培训师/讲师、课程开发、教学管理、校长、在线 tutor/兼职导师、社群运营老师等）、销售/渠道/代理/退税/保险类（城市经理、渠道销售、个税二次退税/代理合伙人、兼职副业、无责底薪+提成等）、客服/售后/社群运营/无技术含量的非目标职能，以及薪资或条件明显低于期望且无目标技术内容的岗位。即使模型误判 interested 或生成草稿，也确定性覆盖为 `declined/draft` 固定礼貌婉拒（无数字/联系方式/简历请求，不说愿意进一步了解），原因码 `role_mismatch`，清空 missing/used 事实并置 `skip_top_actions=true`，`role_fit=mismatch`。
+  - uncertain：相邻、信息不足或需人判断的岗位，包括泛产品经理且无 AI/技术内容、户储/电商/平台治理产品、纯运维或外包合同、仅联合创始人/合伙人而无具体技术岗位描述、缺少岗位职责、AI+TV 硬件等要求明显缺少对应经历；模型 interested 草稿保守改为 `needs_human/human_review`、`other_review_required`、空 reply，置 `skip_top_actions=true` 与 `role_fit=uncertain`；不得对缺少必备经历声称“做起来没问题/可以迁移”。
+  - matched：真正匹配的 AI Agent/大模型/算法/后端/全栈/数据/架构/FDE/技术负责人/CTO/AI 技术产品等保持正常 interested、回复与授权动作，`role_fit=matched` 且 `skip_top_actions=false`。
+- 顶部动作二次门控：`unread_resume`、`unread_wechat_entry/confirm`、`unread_phone_entry/confirm` 仅在最终 `intent=interested`、`role_fit=matched` 且 `skip_top_actions=false` 时允许执行；`role_mismatch`/`uncertain`/`needs_human`/`rejected`/解析失败/未知结果即使五类授权默认开启也不执行动作，路由与动作节点均有门控；已有默认授权对匹配 interested 会话的自动执行、unknown 不重放、披露/去重和单次动作合同不变。
+- 画像只有语言能力事实（无职业方向/技能/经历事实）或缺少明确技术目标时，不凭语言能力自动 interested/群发资料；保守转人工并跳过顶部动作。薪资低于本机底线仍按既有 `below_salary_floor` 固定婉拒与计数；明确职业类别不匹配与薪资底线同时命中时保留 `role_mismatch` 语义，不冒充 `below_salary_floor` 计数。
+- `HrDecision.skip_top_actions`/`role_fit` 经 `_model_result` 与图状态透传并兼容旧决定缺少 `role_fit` 的读取；`hr_decision` schema、intent/response_mode 枚举、证据/披露/事实 grounding、profile 校验、unknown 不重放与既有审计输出兼容。通用护栏仅用合成画像、合成模型输出、临时数据与替身测试覆盖，未操作真实画像/数据库/设备/模型，未实机验证。
 
 ## 未知结果与恢复
 

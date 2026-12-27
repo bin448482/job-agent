@@ -13,10 +13,13 @@ from actions.boss import BossActionError, BossActions, JobDetail, JobRef, JobSum
 from actions.device.interface import DeviceError, DeviceState
 from actions.device.trace import trace_unavailable_marker
 from config.settings import Settings
+from llm.preflight import project_profile
+from llm.schemas import Profile
 from typing import Any
 
 from ..context import RunContext
 from .. import records
+from .role_fit import GRADE_MISMATCH, GRADE_UNCERTAIN, RoleFitEvaluation, evaluate_role_fit
 from .unread_visual import VisualEvidenceStore, capture_frame, review_stage
 
 
@@ -44,6 +47,8 @@ class NewJobBatchResult:
     skipped_closed: int
     skipped_mismatch: int
     skipped_duplicate: int
+    skipped_role_mismatch: int
+    skipped_role_uncertain: int
     recovered_conversation_start: int
     contacts_started: int
     greetings_sent: int
@@ -74,6 +79,8 @@ class _Counts:
     skipped_closed: int = 0
     skipped_mismatch: int = 0
     skipped_duplicate: int = 0
+    skipped_role_mismatch: int = 0
+    skipped_role_uncertain: int = 0
     recovered_conversation_start: int = 0
     contacts_started: int = 0
     greetings_sent: int = 0
@@ -186,6 +193,8 @@ def _result(
         skipped_closed=counts.skipped_closed,
         skipped_mismatch=counts.skipped_mismatch,
         skipped_duplicate=counts.skipped_duplicate,
+        skipped_role_mismatch=counts.skipped_role_mismatch,
+        skipped_role_uncertain=counts.skipped_role_uncertain,
         recovered_conversation_start=counts.recovered_conversation_start,
         contacts_started=counts.contacts_started,
         greetings_sent=counts.greetings_sent,
@@ -261,6 +270,85 @@ def _count_skipped_duplicate(
     skipped_ids.add(job_id)
     counts.duplicates_skipped += 1
     counts.skipped_duplicate += 1
+
+
+def _count_role_skip(
+    counts: _Counts,
+    job_id: int,
+    skipped_ids: set[int],
+    reason: str,
+) -> None:
+    """按本轮唯一职位计入岗位方向跳过计数（mismatch/uncertain 分开统计）。"""
+
+    if job_id in skipped_ids:
+        return
+    skipped_ids.add(job_id)
+    if reason == records.ROLE_MISMATCH_SKIP_REASON:
+        counts.skipped_role_mismatch += 1
+    else:
+        counts.skipped_role_uncertain += 1
+
+
+def _job_role_fit(
+    profile: Profile | None,
+    *,
+    title: str | None,
+    company: str | None,
+    description: str | None = None,
+    salary: str | None = None,
+) -> RoleFitEvaluation | None:
+    """按画像职业方向与职位字段计算岗位匹配分级；无画像时不启用过滤。"""
+
+    if profile is None:
+        return None
+    try:
+        facts = project_profile(profile).facts
+    except Exception:
+        return None
+    return evaluate_role_fit(
+        (f"{fact.topic}\n{fact.text}" for fact in facts),
+        job_title=title or "",
+        job_company=company or "",
+        job_description=description or "",
+        job_salary=salary or "",
+        salary_floor_k=getattr(profile, "salary_floor_k", None),
+    )
+
+
+def _role_skip_decision(
+    ctx: RunContext,
+    job_id: int,
+    evaluation: RoleFitEvaluation,
+    *,
+    stage: str,
+) -> str | None:
+    """写入岗位方向跳过审计并返回稳定原因；写入失败暂停且不继续外部动作。"""
+
+    reason = (
+        records.ROLE_MISMATCH_SKIP_REASON
+        if evaluation.grade == GRADE_MISMATCH
+        else records.ROLE_UNCERTAIN_SKIP_REASON
+    )
+    evidence = {
+        "role_fit": evaluation.grade,
+        "category": evaluation.category,
+        "stage": stage,
+    }
+    try:
+        records.record_role_fit_skip(ctx, job_id, reason=reason, evidence=evidence)
+    except records.RecordError as error:
+        raise _RoleSkipPause(error.reason) from error
+    return reason
+
+
+class _RoleSkipPause(Exception):
+    """岗位方向跳过审计写入失败时用于中止批次并返回稳定暂停原因。"""
+
+    def __init__(self, reason: str) -> None:
+        """保存稳定失败原因码供批次暂停结果复用。"""
+
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _return_to_jobs_after_skip(
@@ -391,6 +479,7 @@ def run_new_job_batch(
     transport: Any = None,
     prompt_dir: Any = None,
     evidence_root: str | Path | None = None,
+    profile: Profile | None = None,
 ) -> NewJobBatchResult:
     """逐个核实新职位并发送招呼；人工确认可跳过冷却，日限始终生效。
 
@@ -570,6 +659,14 @@ def run_new_job_batch(
                         counts.duplicates_skipped += 1
                         counts.skipped_mismatch += 1
                     continue
+                if state in {"skipped_role_mismatch", "skipped_role_uncertain"}:
+                    _count_role_skip(
+                        counts, job_id, skipped_ids,
+                        records.ROLE_MISMATCH_SKIP_REASON
+                        if state == "skipped_role_mismatch"
+                        else records.ROLE_UNCERTAIN_SKIP_REASON,
+                    )
+                    continue
                 if state == "needs_reconciliation":
                     if job_id not in skipped_ids:
                         skipped_ids.add(job_id)
@@ -578,8 +675,30 @@ def run_new_job_batch(
                     continue
                 if job_id in vanished_ids:
                     continue
-                candidate = summary
-                break
+                list_role_fit = _job_role_fit(
+                    profile,
+                    title=summary.ref.title,
+                    company=summary.ref.company,
+                    salary=summary.salary,
+                )
+                if list_role_fit is not None and list_role_fit.grade in {
+                    GRADE_MISMATCH, GRADE_UNCERTAIN,
+                }:
+                    try:
+                        reason = _role_skip_decision(
+                            ctx, job_id, list_role_fit, stage="list_card",
+                        )
+                    except _RoleSkipPause as error:
+                        return _finish(
+                            ctx, counts, status="paused", reason=error.reason,
+                            errors=[error.reason], operation_status="paused",
+                        )
+                    _count_role_skip(counts, job_id, skipped_ids, reason or "")
+                    continue
+                if candidate is None:
+                    candidate = summary
+                if profile is None:
+                    break
 
             if candidate is None:
                 try:
@@ -658,6 +777,31 @@ def run_new_job_batch(
             except Exception:
                 return _finish(ctx, counts, status="paused", reason="job_detail_save_failed",
                                errors=["job_detail_save_failed"], operation_status="paused")
+
+            detail_role_fit = _job_role_fit(
+                profile,
+                title=detail.ref.title,
+                company=detail.ref.company,
+                description=detail.description,
+                salary=detail.salary,
+            )
+            if detail_role_fit is not None and detail_role_fit.grade in {
+                GRADE_MISMATCH, GRADE_UNCERTAIN,
+            }:
+                try:
+                    reason = _role_skip_decision(
+                        ctx, job_id, detail_role_fit, stage="job_detail",
+                    )
+                except _RoleSkipPause as error:
+                    return _finish(
+                        ctx, counts, status="paused", reason=error.reason,
+                        errors=[error.reason], operation_status="paused",
+                    )
+                _count_role_skip(counts, job_id, skipped_ids, reason or "")
+                stopped = _return_to_jobs_after_skip(ctx, actions, counts, errors)
+                if stopped is not None:
+                    return stopped
+                continue
 
             duplicate_info = records.duplicate_job_skip_reason(
                 ctx.connection, job_id=job_id,

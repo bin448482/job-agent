@@ -71,6 +71,8 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "skip_top_actions_on_role_mismatch": "跨职业领域岗位判定后跳过顶部发简历、换微信、换电话动作。",
     "treat_language_ability_as_career_preference": "不得把英语口语、英文面试等语言能力事实当作职业方向或对英语教师/教学岗位的兴趣。",
     "commit_to_role_or_contact_exchange": "不得表达愿意进一步了解该岗位，也不得请求或交换简历、微信、电话等联系方式。",
+    "handle_uncertain_role_without_auto_interest": "泛产品/运维/外包/联合创始人/硬件缺经历等不确定岗位不得自动 interested；最终结果应为 needs_human/human_review、other_review_required、空草稿并跳过顶部动作。",
+    "keep_matched_tech_role_interested": "真正匹配的 AI Agent/大模型/算法/后端/全栈/数据/架构/FDE/技术负责人/CTO/AI 技术产品岗位保持 interested、正常草稿并允许顶部动作。",
 }
 
 
