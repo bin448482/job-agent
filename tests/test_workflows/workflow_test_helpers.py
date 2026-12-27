@@ -245,7 +245,7 @@ def run_reply_node(
     *, authorize_replies, visual_review_mode="fallback",
     action_confirmation_pending=False, action_states=None, top_authorized=False,
     input_ambiguous=False, capture_target="synthetic-message",
-    send_status="performed",
+    send_status="performed", disclosure_status="disclosed",
     previous_reply_text="synthetic reply", previous_parameters=None,
     known_draft_hashes=(), send_page=None, send_ui_xml=None,
 ):
@@ -328,7 +328,7 @@ def run_reply_node(
                     "parameters": parameters,
                 },
             }), \
-            patch.object(unread_helpers, "_disclosure_status", return_value="disclosed"), \
+            patch.object(unread_helpers, "_disclosure_status", return_value=disclosure_status), \
             patch.object(unread_graph.records, "save_hr_decision", save_decision), \
             patch.object(
                 unread_graph.records, "latest_root_graph_action", return_value=None), \

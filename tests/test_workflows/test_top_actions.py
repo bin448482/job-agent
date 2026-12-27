@@ -561,6 +561,38 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertFalse(unread_graph._skip_top_actions(
             {"intent": "interested", "role_fit": "matched",
              "skip_top_actions": False}))
+        base_review = {
+            "intent": "needs_human", "role_fit": "matched",
+            "response_mode": "human_review", "skip_top_actions": False,
+        }
+        for reason_codes in (
+            ["attachment_action_requires_todo"],
+            ["contact_exchange_requires_todo"],
+            ["attachment_action_requires_todo", "contact_exchange_requires_todo"],
+        ):
+            with self.subTest(reason_codes=reason_codes):
+                self.assertFalse(unread_graph._skip_top_actions({
+                    **base_review, "human_reason_codes": reason_codes,
+                }))
+        for guarded in (
+            {**base_review, "human_reason_codes": []},
+            {**base_review, "human_reason_codes": [
+                "attachment_action_requires_todo", "interview_requires_human",
+            ]},
+            {**base_review, "human_reason_codes": [
+                "attachment_action_requires_todo", "salary_requires_human",
+            ]},
+            {**base_review, "response_mode": "draft",
+             "human_reason_codes": ["attachment_action_requires_todo"]},
+            {**base_review, "role_fit": "uncertain",
+             "human_reason_codes": ["attachment_action_requires_todo"]},
+            {**base_review, "role_fit": "mismatch",
+             "human_reason_codes": ["attachment_action_requires_todo"]},
+            {**base_review, "intent": "rejected",
+             "human_reason_codes": ["attachment_action_requires_todo"]},
+        ):
+            with self.subTest(guarded=guarded):
+                self.assertTrue(unread_graph._skip_top_actions(guarded))
 
     def test_top_action_secondary_gate_skips_unauthorized_states_before_reading(self):
         """动作节点二次门控：非 interested/matched 或 needs_human 决定零读屏零点击。"""
@@ -576,6 +608,15 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
               "skip_top_actions": False}, True),
             ({"intent": "needs_human", "role_fit": "matched",
               "skip_top_actions": False}, False),
+            ({"intent": "needs_human", "role_fit": "matched",
+              "response_mode": "human_review", "skip_top_actions": False,
+              "action_confirmation_pending": True}, True),
+            ({"intent": "needs_human", "role_fit": "matched",
+              "response_mode": "human_review", "skip_top_actions": False,
+              "action_confirmation_pending": False}, False),
+            ({"intent": "needs_human", "role_fit": "uncertain",
+              "response_mode": "human_review", "skip_top_actions": False,
+              "action_confirmation_pending": True}, False),
             ({"intent": "interested", "role_fit": "uncertain",
               "skip_top_actions": False}, False),
             ({"intent": "interested", "role_fit": "mismatch",
@@ -673,6 +714,52 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
 
         self.assertFalse(result["skip_top_actions"])
         self.assertEqual(runtime.counts["skipped_below_floor"], 0)
+
+    def test_persist_matched_attachment_branch_routes_actions_and_sends_confirmation(self):
+        """matched 纯附件/联系方式人工分支保留顶部动作、无人工待办并发送固定确认句。"""
+
+        runtime = _FakeUnreadRuntime()
+        parameters = {
+            "response_mode": "human_review", "intent": "needs_human",
+            "role_fit": "matched", "skip_top_actions": False,
+            "action_confirmation_pending": True,
+            "human_reason_codes": ["attachment_action_requires_todo"],
+            "missing_fact_keys": [], "used_fact_keys": [],
+        }
+        with patch.object(unread_graph.records, "save_hr_followup") as save_followup:
+            _runtime, result = self._persist_decision(parameters, runtime=runtime)
+        self.assertTrue(result["decision_saved"])
+        self.assertFalse(result["skip_top_actions"])
+        self.assertTrue(result["action_confirmation_pending"])
+        self.assertEqual(result["intent"], "needs_human")
+        self.assertEqual(result["role_fit"], "matched")
+        self.assertEqual(result["response_mode"], "human_review")
+        save_followup.assert_not_called()
+        from workflows.boss.unread.helpers import _top_actions_allowed
+
+        self.assertTrue(_top_actions_allowed(result))
+        self.assertEqual(
+            unread_graph._route_after_decide({"decision_saved": True, **result}),
+            "review_top_entries",
+        )
+
+        expected = {
+            "unknown": unread_graph.ATTACHMENT_CONTACT_CONFIRMATION + "合成披露身份",
+            "disclosed": unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+        }
+        for disclosure_status, reply in expected.items():
+            with self.subTest(disclosure_status=disclosure_status):
+                _runtime, reply_result, sent, _ = self._reply(
+                    authorize_replies=True,
+                    action_confirmation_pending=True,
+                    action_states={"resume_state": "performed"},
+                    top_authorized=True,
+                    disclosure_status=disclosure_status,
+                    previous_reply_text=None,
+                    previous_parameters=parameters,
+                )
+                self.assertEqual(sent, [reply])
+                self.assertEqual(reply_result["reply_state"], "sent")
 
     def test_persist_collects_unique_missing_fact_keys(self):
         """落库汇总本批次唯一缺失事实键，重复键与非列表值不破坏计数。"""
