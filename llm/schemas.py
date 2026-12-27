@@ -21,6 +21,7 @@ HumanReasonCode = Literal[
     "suspicious_information_request", "media_only_requires_review",
     "context_incomplete", "facts_missing", "other_review_required",
     "salary_insisted", "salary_number_disclosure", "below_salary_floor",
+    "role_mismatch",
 ]
 FactHandling = Literal["answerable", "internal_only", "needs_human"]
 FactKind = Literal["fact", "transfer"]

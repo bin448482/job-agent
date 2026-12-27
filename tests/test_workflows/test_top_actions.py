@@ -549,6 +549,8 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
             {"skip_top_actions": True, "human_reason_codes": []}))
         self.assertTrue(unread_graph._skip_top_actions(
             {"human_reason_codes": ["below_salary_floor"]}))
+        self.assertTrue(unread_graph._skip_top_actions(
+            {"human_reason_codes": ["role_mismatch"]}))
         self.assertFalse(unread_graph._skip_top_actions(
             {"human_reason_codes": ["salary_insisted"]}))
 
@@ -584,6 +586,18 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertTrue(result["skip_top_actions"])
         self.assertTrue(result["decision_saved"])
         self.assertEqual(runtime.counts["skipped_below_floor"], 1)
+
+    def test_persist_role_mismatch_skips_top_without_below_floor_counting(self):
+        """职业方向不匹配同样跳过顶部动作，但不冒充低于薪资底线计数。"""
+
+        runtime, result = self._persist_decision({
+            "response_mode": "draft", "intent": "declined",
+            "human_reason_codes": ["role_mismatch"], "skip_top_actions": True,
+        })
+
+        self.assertTrue(result["skip_top_actions"])
+        self.assertTrue(result["decision_saved"])
+        self.assertEqual(runtime.counts["skipped_below_floor"], 0)
 
     def test_persist_does_not_double_count_same_conversation(self):
         """同一会话因新入站重新判定时不再重复计数。"""

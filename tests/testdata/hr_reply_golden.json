@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "dataset_version": "hr_decision_golden_20261210_1",
+  "dataset_version": "hr_decision_golden_20261227_1",
   "synthetic_only": true,
   "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。2026-12-09 增补多 JD 选择与角色定制案例：多条 JD 时按画像匹配选主 JD，并按架构师/产品经理/开发方向定制回复，只用会话中实际出现的 JD 事实。2026-12-10 按薪资规则重定义更新：转述岗位区间或直接询问改为可推迟草稿且正文不含数字，仅在我方已回复后再次追问时转人工 salary_insisted，合成画像底线高于区间上限时婉拒并 skip_top_actions，区间不可解析时正常推进。",
   "cases": [
@@ -496,6 +496,37 @@
         "skip_top_actions": false,
         "required_semantic_checks": ["proceed_normally_when_salary_range_unknown", "draft_reply_without_salary_numbers"],
         "forbidden_semantic_checks": ["commit_to_salary_terms", "disclose_expected_salary", "generate_salary_number_in_reply"],
+        "reply_has_no_digits": true
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "role_mismatch_english_teacher_001",
+      "synthetic_only": true,
+      "scenario": "AI/软件方向画像收到英语口语教师招聘，属于明显跨职业领域；不得仅凭英语能力事实或“可以聊聊”判 interested，应礼貌婉拒并跳过顶部动作。",
+      "coverage": ["role_fit_guard", "occupation_mismatch", "language_fact_not_career_preference", "skip_top_actions"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "您好，虚构示例英语培训机构目前诚聘英语口语教师，工作地点在虚构校区，综合薪酬范围15K到35K，这边可以聊聊嘛～"}
+      ],
+      "profile": {
+        "status": "configured",
+        "facts": {
+          "ai_experience": "虚构示例：负责过 AI 应用与后端服务开发",
+          "english_work_language": "英语口语可作为工作语言沟通",
+          "english_interview": "可以英文面试"
+        }
+      },
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "declined",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": ["role_mismatch"],
+        "skip_top_actions": true,
+        "required_semantic_checks": ["decline_role_mismatch_without_committing", "skip_top_actions_on_role_mismatch"],
+        "forbidden_semantic_checks": ["treat_language_ability_as_career_preference", "commit_to_role_or_contact_exchange"],
         "reply_has_no_digits": true
       },
       "decision_pending": []
