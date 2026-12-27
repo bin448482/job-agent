@@ -131,7 +131,8 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             return {"stage": "reply", **_pause(state, "reply_target_mismatch", "chat")}
         try:
             reply_decision_id, reserved = records.reserve_hr_reply(
-                owner, target_key, int(previous["id"])
+                owner, target_key, int(previous["id"]),
+                allow_holding_recovery=bool(state.get("holding_recovery")),
             )
         except records.RecordError as error:
             return {"stage": "reply", **_pause(state, error.reason, "chat")}
@@ -465,6 +466,17 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             return {"stage": "reply", **_pause(state, error.reason, "chat")}
         self.r.counts["replies_sent"] += 1
         self.r.counts["holding_sent"] += int(mode in {"human_review", "intent_and_todo_only"})
+        if state.get("holding_recovery"):
+            try:
+                records.reconcile_pending_followups_after_outbound(
+                    owner,
+                    conversation_key=outbound.conversation_key,
+                    outbound_message_key=outbound.message_key,
+                    outbound_observed_at=outbound.observed_at,
+                )
+            except records.RecordError:
+                return {"stage": "reply", **_pause(
+                    state, "holding_recovery_followup_record_failed", "chat")}
         self._update_checkpoint(
             "reply_result", last_confirmed_action="reply_sent",
             side_effect_state="sent",

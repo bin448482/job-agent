@@ -93,6 +93,7 @@ class ChatShortcutResult:
     after: RecoveryEvidence | None
     conversation_key: str | None = None
     identity: str | None = None
+    surface: str | None = None
 
 
 @dataclass(frozen=True)

@@ -574,6 +574,7 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
         return {"hr_decision_result": self._decision_result(
             owner, prepared["capture"], ref,
             prefetch=prefetch if isinstance(prefetch, dict) else None,
+            explicit_target=bool(state.get("target_conversation")),
         )}
 
     @_timed("hr_intent")
@@ -604,7 +605,10 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
                 "reason": "captured_context_unavailable",
             }}
         prefetch = self._decision_prefetch(owner, capture)
-        return {"hr_decision_result": self._decision_result(owner, capture, ref, prefetch=prefetch)}
+        return {"hr_decision_result": self._decision_result(
+            owner, capture, ref, prefetch=prefetch,
+            explicit_target=bool(state.get("target_conversation")),
+        )}
 
     def merge_conversation_results(self, state: UnreadGraphState) -> dict[str, Any]:
         """校验并行只读分支结果；任一失败只暂停，不进入写入节点。

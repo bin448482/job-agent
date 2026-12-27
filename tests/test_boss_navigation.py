@@ -12,8 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from actions.boss import (
-    BossActionError, BossActions, JobsSource, NavigationTarget, PageKind,
-    PageState, RecoveryEvidence,
+    BossActionError, BossActions, ConversationRef, JobsSource, NavigationTarget,
+    PageKind, PageState, RecoveryEvidence,
 )
 from actions.boss import dialog_candidates, navigation
 from actions.device.interface import DeviceError, DeviceKey, ForegroundApp
@@ -282,6 +282,76 @@ def _chat_shortcut_xml(
         + card
         + dialog
         + "</hierarchy>"
+    )
+
+
+def _inline_attachment_chat_xml(
+    *,
+    sent: bool = False,
+    cards: int = 1,
+    consent_label: str = "同意",
+    consent_clickable: bool = True,
+    duplicate_consent: bool = False,
+    include_title: bool = True,
+    contact: str = "示例联系人",
+    company: str = "示例公司",
+) -> str:
+    """构造含顶部三入口与消息流内嵌附件简历请求卡的合成聊天页。"""
+
+    label = (
+        'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+        'enabled="true" visible-to-user="true"'
+    )
+    top = (
+        f'<node {label} text="换电话" bounds="[0,100][100,200]"/>'
+        f'<node {label} text="换微信" bounds="[100,100][200,200]"/>'
+        f'<node {label} text="发简历" bounds="[200,100][300,200]"/>'
+    )
+    consent = (
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_right" '
+        f'text="{consent_label}" clickable="{"true" if consent_clickable else "false"}" '
+        'bounds="[560,1000][960,1100]"/>'
+    )
+    if duplicate_consent:
+        consent += (
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_right" '
+            f'text="{consent_label}" clickable="true" bounds="[560,1120][960,1220]"/>'
+        )
+    title = (
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_text" '
+        'text="我想要一份您的附件简历，您是否同意" bounds="[100,900][900,980]"/>'
+        if include_title else ""
+    )
+    card = (
+        '<node class="android.widget.LinearLayout">'
+        '<node resource-id="com.hpbr.bosszhipin:id/ll_card_view">'
+        + title
+        + '<node resource-id="com.hpbr.bosszhipin:id/ll_more_button_view">'
+        '<node resource-id="com.hpbr.bosszhipin:id/ll_two_button_view">'
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_left" '
+        'text="拒绝" clickable="true" bounds="[100,1000][500,1100]"/>'
+        + consent
+        + "</node></node></node></node>"
+    )
+    cards_xml = card * cards if include_title else card
+    sent_row = (
+        '<node class="android.widget.TextView" '
+        'text="对方已同意，您的附件简历已发送给对方" bounds="[100,1250][900,1320]"/>'
+        if sent else ""
+    )
+    return (
+        "<hierarchy>"
+        f'<node resource-id="com.hpbr.bosszhipin:id/chat_header_contact" text="{contact}"/>'
+        f'<node resource-id="com.hpbr.bosszhipin:id/chat_header_company" text="{company}"/>'
+        + top
+        + '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView">'
+        + cards_xml
+        + sent_row
+        + "</node>"
+        + '<node class="android.widget.EditText" '
+        'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar" '
+        'bounds="[0,1600][900,1700]"/>'
+        "</hierarchy>"
     )
 
 
@@ -1873,6 +1943,144 @@ class ContinueJobConfirmationTests(ClockTestCase):
                     content,
                 )
                 self.assertEqual(page.kind, PageKind.CHAT)
+
+
+class InlineAttachmentConsentTests(ClockTestCase):
+    """验证内嵌附件请求卡唯一识别、唯一同意点击、拒绝不误点与零点击边界。"""
+
+    REF = ConversationRef(contact="示例联系人", company="示例公司")
+
+    def test_parser_requires_unique_title_and_clickable_consent_in_message_flow(self) -> None:
+        """仅唯一卡片标题与唯一可点击 tv_dialog_btn_right 同意返回 ready 边界。"""
+
+        from actions.boss import shortcuts
+
+        ready = shortcuts.inline_attachment_consent_target(
+            _inline_attachment_chat_xml())
+        self.assertEqual(ready.status, "ready")
+        self.assertEqual(ready.consent_bounds, (560, 1000, 960, 1100))
+        self.assertNotEqual(ready.consent_bounds, (100, 1000, 500, 1100))
+
+        cases = (
+            ("absent", _inline_attachment_chat_xml(include_title=False), "absent"),
+            ("duplicate_card", _inline_attachment_chat_xml(cards=2), "ambiguous"),
+            ("duplicate_consent", _inline_attachment_chat_xml(duplicate_consent=True), "ambiguous"),
+            ("not_clickable", _inline_attachment_chat_xml(consent_clickable=False), "unavailable"),
+            ("wrong_label", _inline_attachment_chat_xml(consent_label="拒绝"), "unavailable"),
+        )
+        for name, xml, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(shortcuts.inline_attachment_consent_target(xml).status, expected)
+        outside = (
+            "<hierarchy>"
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_text" '
+            'text="我想要一份您的附件简历，您是否同意" bounds="[10,10][500,80]"/>'
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_right" '
+            'text="同意" clickable="true" bounds="[560,10][960,80]"/>'
+            "</hierarchy>"
+        )
+        self.assertEqual(
+            shortcuts.inline_attachment_consent_target(outside).status, "absent")
+
+    def test_tap_inline_consent_clicks_only_consent_center_and_keeps_evidence(self) -> None:
+        """点击唯一同意按钮一次（非拒绝），并回报聊天页 after 证据。"""
+
+        before = _inline_attachment_chat_xml()
+        after = _inline_attachment_chat_xml(sent=True)
+        with device_context(_FakeDevice, [
+            snapshot(before, ".chat.single.activity.ChatRoomActivity"),
+            snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+        ], name="inline-consent") as (trace, device):
+            device.screenshot_bytes = _shortcut_png()
+            result = BossActions(device).tap_inline_attachment_consent(
+                self.REF, timeout_s=5.0,
+            )
+            taps = [call for call in device.calls if call[0] == "tap"]
+
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(result.surface, "inline_attachment_request")
+        self.assertEqual(result.status, "click_unconfirmed")
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][1:3], (760, 1050))
+        self.assertIsNotNone(result.before)
+        self.assertIsNotNone(result.after)
+        self.assertIn("已发送给对方", result.after.ui_xml)
+        self.assertIsNotNone(result.conversation_key)
+
+    def test_tap_inline_consent_never_clicks_ambiguous_or_wrong_identity(self) -> None:
+        """重复按钮/缺标题/身份不符均零点击，不误点拒绝或普通弹窗。"""
+
+        cases = (
+            ("duplicate", _inline_attachment_chat_xml(duplicate_consent=True),
+             self.REF, "inline_ambiguous"),
+            ("missing_clickable", _inline_attachment_chat_xml(consent_clickable=False),
+             self.REF, "inline_unavailable"),
+            ("absent", _inline_attachment_chat_xml(include_title=False),
+             self.REF, "inline_absent"),
+            ("wrong_identity", _inline_attachment_chat_xml(),
+             ConversationRef(contact="其他联系人", company="示例公司"),
+             "identity_mismatch"),
+        )
+        for name, xml, ref, expected in cases:
+            with self.subTest(case=name):
+                with device_context(_FakeDevice, [
+                    snapshot(xml, ".chat.single.activity.ChatRoomActivity"),
+                ], name=f"inline-consent-{name}") as (trace, device):
+                    device.screenshot_bytes = _shortcut_png()
+                    if expected == "identity_mismatch":
+                        with self.assertRaises(BossActionError) as raised:
+                            BossActions(device).tap_inline_attachment_consent(
+                                ref, timeout_s=5.0,
+                            )
+                        self.assertEqual(raised.exception.reason, expected)
+                        self.assertFalse(raised.exception.effect_may_have_occurred)
+                    else:
+                        result = BossActions(device).tap_inline_attachment_consent(
+                            ref, timeout_s=5.0,
+                        )
+                        self.assertEqual(result.status, expected)
+                        self.assertEqual(result.clicks, 0)
+                    self.assertEqual(
+                        [call[0] for call in device.calls].count("tap"), 0)
+
+    def test_tap_inline_consent_reuses_verified_before_and_falls_back_when_stale(self) -> None:
+        """before 通过身份/卡片/页面守卫时复用；身份不符时回退完整读取仍只点一次。"""
+
+        before = _inline_attachment_chat_xml()
+        after = _inline_attachment_chat_xml(sent=True)
+        png = _shortcut_png()
+        evidence = RecoveryEvidence(
+            page=navigation._classify_ui(
+                "com.hpbr.bosszhipin",
+                ".chat.single.activity.ChatRoomActivity", before,
+            ),
+            ui_xml=before, screenshot=png, candidates=(),
+        )
+        with device_context(_FakeDevice, [
+            snapshot(before, ".chat.single.activity.ChatRoomActivity"),
+            snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+        ], name="inline-reuse") as (trace, device):
+            device.screenshot_bytes = png
+            result = BossActions(device).tap_inline_attachment_consent(
+                self.REF, timeout_s=5.0, before=evidence,
+            )
+            calls = [call[0] for call in device.calls]
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(calls.count("tap"), 1)
+
+        stale = replace(evidence, ui_xml=_inline_attachment_chat_xml(
+            contact="其他联系人"))
+        with device_context(_FakeDevice, [
+            snapshot(before, ".chat.single.activity.ChatRoomActivity"),
+            snapshot(after, ".chat.single.activity.ChatRoomActivity"),
+        ], name="inline-stale") as (trace, device):
+            device.screenshot_bytes = png
+            result = BossActions(device).tap_inline_attachment_consent(
+                self.REF, timeout_s=5.0, before=stale,
+            )
+            calls = [call[0] for call in device.calls]
+        self.assertEqual(result.clicks, 1)
+        self.assertEqual(calls.count("tap"), 1)
 
 
 class BossChatShortcutTests(ClockTestCase):

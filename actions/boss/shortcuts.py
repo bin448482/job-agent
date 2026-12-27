@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import struct
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from actions.device.interface import DeviceError
@@ -54,6 +55,98 @@ def _inside_message_flow(
             return True
         ancestor = parents.get(ancestor)
     return False
+
+
+# 聊天消息流内嵌附件简历请求卡：标题与右侧同意按钮都来自真机观察值。
+_INLINE_CARD_SUFFIXES = frozenset(
+    {"ll_card_view", "ll_more_button_view", "ll_two_button_view"}
+)
+_INLINE_ATTACHMENT_REQUEST_TITLE = "我想要一份您的附件简历，您是否同意"
+_INLINE_ATTACHMENT_CONSENT_LABEL = "同意"
+
+
+@dataclass(frozen=True)
+class InlineAttachmentConsent:
+    """描述聊天消息流内嵌附件简历请求卡的只读识别结果。
+
+    ``status`` 为 ``absent``（无该请求卡，可回退原顶部入口）、``ready``（唯一
+    卡片标题且唯一可点击 ``同意`` 按钮边界）、``ambiguous``（标题或同意按钮
+    不唯一）或 ``unavailable``（标题存在但卡片/按钮结构不可安全点击）。
+    """
+
+    status: str
+    consent_bounds: tuple[int, int, int, int] | None = None
+    reason: str | None = None
+
+
+def _is_inline_attachment_title(text: str) -> bool:
+    """判断节点文本是否为已知附件简历请求标题（容忍末尾问号）。"""
+
+    return text.strip().rstrip("？?").strip() == _INLINE_ATTACHMENT_REQUEST_TITLE
+
+
+def inline_attachment_consent_target(ui_xml: str) -> InlineAttachmentConsent:
+    """只读定位消息流内唯一附件请求卡的唯一可点击「同意」按钮。
+
+    仅接受消息流卡片子树内精确标题 ``我想要一份您的附件简历，您是否同意`` 与
+    同一卡片内唯一可见 ``tv_dialog_btn_right`` 精确标签 ``同意``。标题缺失
+    返回 ``absent``；重复标题/按钮返回 ``ambiguous``；标题存在但卡片结构、
+    按钮可点击性或 bounds 不成立返回 ``unavailable``，绝不返回「拒绝」按钮。
+    """
+
+    try:
+        root = ET.fromstring(ui_xml)
+    except (ET.ParseError, TypeError):
+        return InlineAttachmentConsent("unavailable", reason="xml_invalid")
+    parents = {child: parent for parent in root.iter() for child in parent}
+    titles = [
+        node for node in root.iter()
+        if navigation._resource_suffix(node) == "tv_text"
+        and _visible(node)
+        and _is_inline_attachment_title(node.attrib.get("text") or "")
+        and _inside_message_flow(node, parents)
+    ]
+    if not titles:
+        return InlineAttachmentConsent("absent")
+    if len(titles) != 1:
+        return InlineAttachmentConsent("ambiguous", reason="title_not_unique")
+    title = titles[0]
+    card = None
+    ancestor = parents.get(title)
+    while ancestor is not None:
+        if (
+            navigation._resource_suffix(ancestor) in _INLINE_CARD_SUFFIXES
+            and _inside_message_flow(ancestor, parents)
+            and any(
+                navigation._resource_suffix(node) in {
+                    "tv_dialog_btn_left", "tv_dialog_btn_right",
+                }
+                for node in ancestor.iter()
+            )
+        ):
+            card = ancestor
+            break
+        ancestor = parents.get(ancestor)
+    if card is None:
+        return InlineAttachmentConsent("ambiguous", reason="card_structure_missing")
+    visible_matches = [
+        node for node in card.iter()
+        if _visible(node)
+        and _label_matches(node, _INLINE_ATTACHMENT_CONSENT_LABEL)
+    ]
+    if not visible_matches:
+        return InlineAttachmentConsent("unavailable", reason="consent_missing")
+    if len(visible_matches) != 1:
+        return InlineAttachmentConsent("ambiguous", reason="consent_not_unique")
+    consent = visible_matches[0]
+    if navigation._resource_suffix(consent) != "tv_dialog_btn_right":
+        return InlineAttachmentConsent("unavailable", reason="consent_wrong_control")
+    if consent.attrib.get("clickable", "").casefold() != "true":
+        return InlineAttachmentConsent("unavailable", reason="consent_not_clickable")
+    bounds = messages._parse_bounds(consent.attrib.get("bounds"))
+    if bounds is None:
+        return InlineAttachmentConsent("unavailable", reason="consent_bounds_invalid")
+    return InlineAttachmentConsent("ready", consent_bounds=bounds)
 
 
 def _label_matches(node: ET.Element, expected: str) -> bool:
@@ -508,6 +601,115 @@ def tap_chat_shortcut(
     )
 
 
+def tap_inline_attachment_consent(
+    actions: BossActions,
+    ref: messages.ConversationRef,
+    *,
+    deadline: float,
+    operation_id: str,
+    before: RecoveryEvidence | None = None,
+) -> ChatShortcutResult:
+    """在当前聊天消息流唯一附件请求卡点击一次「同意」按钮。
+
+    点击前要求 BOSS 聊天页、目标身份匹配且请求卡与可点击同意按钮都唯一；标题
+    缺失返回 ``inline_absent``（由工作流回退原顶部入口），标题存在但结构歧义或
+    不可点击时零点并返回稳定状态。点击只发生一次，点击后读取页面与配对证据；
+    ``before`` 仅在满足前台/页面/尺寸/身份/卡片就绪守卫后复用，任一失效回退
+    完整读取，不把旧帧当作当前授权。
+    """
+
+    reused = _reusable_evidence(
+        actions, before, expected_kind=PageKind.CHAT,
+        deadline=deadline, operation_id=operation_id,
+    )
+    target: InlineAttachmentConsent | None = None
+    if reused is not None:
+        page, ui_xml, before_evidence = reused
+        try:
+            messages._verify_chat_identity(
+                actions, ui_xml, ref, page, operation_id, require_all=True,
+            )
+            target = inline_attachment_consent_target(ui_xml)
+        except (ET.ParseError, ValueError, BossActionError):
+            reused = None
+        else:
+            if target.status == "absent" or _conversation_key(ui_xml) is None:
+                reused = None
+    if reused is None:
+        page, ui_xml = navigation._read_page(
+            actions, deadline=deadline, operation_id=operation_id
+        )
+        if ui_xml is None:
+            return ChatShortcutResult(
+                action="resume", status="not_chat_page", reason="invalid_page",
+                clicks=0, page_before=page, page_after=None, before=None, after=None,
+                surface="inline_attachment_request",
+            )
+        before_evidence = _capture(
+            actions, deadline=deadline, operation_id=operation_id, page=page, ui_xml=ui_xml,
+        )
+        if page.kind != PageKind.CHAT or not (
+            page.activity or ""
+        ).endswith("ChatRoomActivity"):
+            return ChatShortcutResult(
+                action="resume", status="not_chat_page", reason=None, clicks=0,
+                page_before=page, page_after=None, before=before_evidence, after=None,
+                conversation_key=_conversation_key(ui_xml),
+                surface="inline_attachment_request",
+            )
+        try:
+            messages._verify_chat_identity(
+                actions, ui_xml, ref, page, operation_id, require_all=True,
+            )
+        except BossActionError as error:
+            raise BossActionError(
+                reason=error.reason, page=page,
+                trace_id=getattr(error, "trace_id", None) or actions.device.trace.trace_id,
+                operation_id=operation_id, effect_may_have_occurred=False,
+            ) from error
+        except (ET.ParseError, ValueError) as error:
+            raise BossActionError(
+                reason="invalid_page", page=page,
+                trace_id=actions.device.trace.trace_id, operation_id=operation_id,
+                effect_may_have_occurred=False,
+            ) from error
+        target = inline_attachment_consent_target(ui_xml)
+    key = _conversation_key(ui_xml)
+    assert target is not None and before_evidence is not None
+    if target.status == "absent":
+        return ChatShortcutResult(
+            action="resume", status="inline_absent", reason=None, clicks=0,
+            page_before=page, page_after=None, before=before_evidence, after=None,
+            conversation_key=key, surface="inline_attachment_request",
+        )
+    if target.status != "ready" or target.consent_bounds is None:
+        return ChatShortcutResult(
+            action="resume",
+            status="inline_ambiguous" if target.status == "ambiguous" else "inline_unavailable",
+            reason=target.reason, clicks=0,
+            page_before=page, page_after=None, before=before_evidence, after=None,
+            conversation_key=key, surface="inline_attachment_request",
+        )
+    messages._tap_node(actions, target.consent_bounds, page, deadline, operation_id)
+    after_page, after_xml = navigation._read_after_effect(
+        actions,
+        deadline=deadline,
+        operation_id=operation_id,
+        previous_page=page,
+        wait_s=3.0,
+    )
+    after = _after_capture(
+        actions, deadline=deadline, operation_id=operation_id,
+        page=after_page, ui_xml=after_xml,
+    )
+    status = "click_unconfirmed" if after_page.kind == PageKind.CHAT else "page_changed"
+    return ChatShortcutResult(
+        action="resume", status=status, reason=None, clicks=1,
+        page_before=page, page_after=after_page, before=before_evidence, after=after,
+        conversation_key=key, surface="inline_attachment_request",
+    )
+
+
 def _identity_outcome(
     expected: str | None, before_key: str | None, after_key: str | None
 ) -> tuple[str, str | None, str | None]:
@@ -694,8 +896,11 @@ def cancel_chat_shortcut(
 __all__ = [
     "CANCEL_LABELS",
     "CONFIRM_LABELS",
+    "InlineAttachmentConsent",
     "SHORTCUT_LABELS",
     "cancel_chat_shortcut",
     "confirm_chat_shortcut",
+    "inline_attachment_consent_target",
     "tap_chat_shortcut",
+    "tap_inline_attachment_consent",
 ]

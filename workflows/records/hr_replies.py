@@ -20,7 +20,11 @@ from .common import (
     _validate_record_key,
 )
 from .operations import _hr_evidence, _hr_operation_platform
-from .followups import _same_verified_outbound, _validate_verified_outbound
+from .followups import (
+    _same_verified_outbound,
+    _validate_verified_outbound,
+    pending_attachment_holding_recovery,
+)
 
 
 def save_hr_decision(
@@ -94,8 +98,15 @@ def reserve_hr_reply(
     ctx: RunContext,
     message_key: str,
     hr_decision_id: int,
+    *,
+    allow_holding_recovery: bool = False,
 ) -> tuple[int, bool]:
-    """绑定消息键并预留发送意图；inflight/unknown/sent 绝不新建可执行重放。"""
+    """绑定消息键并预留发送意图；inflight/unknown/sent 绝不新建可执行重放。
+
+    ``allow_holding_recovery`` 仅由显式目标恢复路径在新决定带 ``holding_recovery``
+    审计标记时传入：允许在唯一既有已发送 holding 回复之后为同一入站追加一次固定
+    确认句预留；其它已发送回复仍按原合同拒绝，重复恢复后的再次预留同样拒绝。
+    """
 
     message_key = _validate_record_key(message_key, "hr_message_key_invalid")
     now = ctx.now_local()
@@ -119,6 +130,16 @@ def reserve_hr_reply(
                 or not decision_payload["reply_text"]):
             raise RecordError("hr_reply_not_authorized")
         snippet_hash = hashlib.sha256(evidence["content"].encode("utf-8")).hexdigest()
+        decision_parameters = decision_payload.get("parameters")
+        holding_recovery = (
+            allow_holding_recovery
+            and isinstance(decision_parameters, dict)
+            and decision_parameters.get("holding_recovery") is True
+        )
+        recovery = (
+            pending_attachment_holding_recovery(ctx.connection, message_key)
+            if holding_recovery else None
+        )
         same_snippet = ctx.connection.execute(
             """SELECT wd.*, op.workflow_id AS operation_workflow_id FROM workflow_decisions AS wd
                JOIN operation_records AS op ON op.operation_id = wd.operation_id
@@ -126,6 +147,7 @@ def reserve_hr_reply(
                  AND wd.subject_type = 'message'""",
             (HR_WORKFLOW_ID, HR_WORKFLOW_ID),
         ).fetchall()
+        allowed_holding = 0
         for prior in same_snippet:
             prior_payload = _decode_record_json(prior["decision_value"])
             if prior_payload.get("snippet_sha256") != snippet_hash:
@@ -138,10 +160,20 @@ def reserve_hr_reply(
                 return int(prior["id"]), False
             if prior["subject_key"] != message_key:
                 continue
+            if (
+                holding_recovery and recovery is not None
+                and prior["action_result"] == "performed"
+                and prior_payload.get("state") == "sent"
+                and int(prior["id"]) == recovery["reply_decision_id"]
+            ):
+                allowed_holding += 1
+                continue
             if prior_payload.get("state") in {"inflight", "unknown", "sent"}:
                 raise RecordError("hr_reply_snippet_unresolved")
             if prior["action_result"] in {"pending", "unknown", "performed"}:
                 raise RecordError("hr_reply_record_state_conflict")
+        if holding_recovery and allowed_holding != 1:
+            raise RecordError("hr_reply_snippet_unresolved")
         payload = {
             "version": _HR_RECORD_VERSION,
             "state": "inflight",
