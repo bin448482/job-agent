@@ -1,5 +1,6 @@
-"""验证新职位关闭页、预算预留与简历发送后确认。"""
+"""验证新职位关闭页、预算预留、重复会话跳过与简历发送后确认。"""
 
+import hashlib
 import json
 import unittest
 from types import SimpleNamespace
@@ -107,13 +108,16 @@ class NewJobClosedPageTests(unittest.TestCase):
 class NewJobBudgetReserveTests(unittest.TestCase):
     """验证新职位批次在剩余预算不足以完成完整链路时，于外部副作用前干净收尾。"""
 
-    def _summary(self, stable_id: str, title: str = "合成职位") -> JobSummary:
+    def _summary(
+        self, stable_id: str, title: str = "合成职位", *,
+        company: str = "合成公司", recruiter: str | None = "合成招聘者",
+    ) -> JobSummary:
         """构造带平台稳定 ID 的合成职位摘要，身份可确定性复用。"""
 
         return JobSummary(
             ref=JobRef(
-                stable_id=stable_id, title=title, company="合成公司",
-                recruiter="合成招聘者", source=JobsSource.NEW_NOTICE,
+                stable_id=stable_id, title=title, company=company,
+                recruiter=recruiter, source=JobsSource.NEW_NOTICE,
             ),
             salary="20-30K", location="深圳", experience=None, education=None,
             visible_attributes=(), missing_fields=(), unresolved_fields=(),
@@ -135,7 +139,8 @@ class NewJobBudgetReserveTests(unittest.TestCase):
 
         return ConversationStartResult(
             ref=ConversationRef(
-                contact="合成招聘者", company="合成公司", job=summary.ref.title,
+                contact=summary.ref.recruiter or "合成招聘者",
+                company=summary.ref.company, job=summary.ref.title,
             ),
             mode="new_job_contact", initial_messages=(),
             page=PageState(PageKind.CHAT, package="com.hpbr.bosszhipin"),
@@ -175,6 +180,8 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls: list[str] = []
                 self.sent_texts: list[str] = []
+                self.started_stable_ids: list[str | None] = []
+                self.opened_stable_ids: list[str | None] = []
                 self.recovered_refs: list[JobRef] = []
                 self.device = SimpleNamespace(
                     trace=SimpleNamespace(available=True),
@@ -210,6 +217,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
 
             def open_job(self, ref, *, timeout_s, **kwargs):
                 self.calls.append("open_job")
+                self.opened_stable_ids.append(ref.stable_id)
                 return details[ref.stable_id]
 
             def recover_job_match_suggestion(self, ref, *, timeout_s):
@@ -229,6 +237,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
 
             def start_conversation(self, ref, *, timeout_s):
                 self.calls.append("start_conversation")
+                self.started_stable_ids.append(ref.stable_id)
                 outcome = outcomes.get(ref.stable_id)
                 if isinstance(outcome, BaseException):
                     raise outcome
@@ -459,6 +468,450 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             "SELECT * FROM workflow_decisions WHERE id = ?", (decision_id,),
         ).fetchone()
         return dict(row) if row is not None else {}
+
+    def _seed_completed_greeting(
+        self, ctx, *, job_id: int, title: str, company: str, recruiter: str,
+        greeting: str = "您好，这是合成招呼。",
+        operation_id: str = "op-old-completed",
+    ) -> dict:
+        """建立其它职位已核验开聊+同文招呼的完成现场并返回会话键。"""
+
+        now = "2026-12-27T11:27:00+08:00"
+        conversation_key = records.boss_conversation_key(company, recruiter)
+        digest = hashlib.sha256(greeting.encode("utf-8")).hexdigest()
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id=operation_id, platform="boss",
+                workflow_id=records.WORKFLOW_ID, started_at=now, ended_at=now,
+                final_status="completed", final_reason="batch_size_reached",
+            ))
+            insert_model(ctx.connection, Job(
+                id=job_id, dedupe_key=f"boss:platform:job-{job_id}", platform="boss",
+                title=title, company=company, recruiter=recruiter,
+                first_seen_at=now, last_seen_at=now, last_opened_at=now,
+                continue_clicked_at=now,
+                communication_note="conversation_and_greeting_verified",
+            ))
+            insert_model(ctx.connection, HRConversation(
+                conversation_key=conversation_key, platform="boss",
+                contact_name=recruiter, company=company, position=title,
+                job_id=job_id, created_at=now, updated_at=now,
+            ))
+            for decision_type, result, value in (
+                ("conversation_start", "performed", "verified_job_detail"),
+                ("send_text", "performed", json.dumps({
+                    "sha256": digest, "characters": len(greeting),
+                    "conversation_key": conversation_key,
+                }, sort_keys=True)),
+                ("job_completed", "performed", "verified_outbound_message"),
+            ):
+                insert_model(ctx.connection, WorkflowDecisionRecord(
+                    operation_id=operation_id, workflow_id=records.WORKFLOW_ID,
+                    decision_type=decision_type, subject_type="job",
+                    subject_key=str(job_id), decision_value=value,
+                    authorized=True, authorization_source="policy_default",
+                    action_taken=True, action_result=result, action_at=now,
+                    created_at=now, updated_at=now,
+                ))
+        return {"conversation_key": conversation_key, "operation_id": operation_id}
+
+    def _seed_unknown_send_text(
+        self, ctx, *, job_id: int, title: str, company: str, recruiter: str,
+        conversation_key: str, greeting: str = "您好，这是合成招呼。",
+        operation_id: str = "op-old-ambiguous",
+    ) -> int:
+        """建立重复职位已开聊但 send_text unknown 的遗留现场并返回决定主键。"""
+
+        now = "2026-12-27T11:29:16+08:00"
+        digest = hashlib.sha256(greeting.encode("utf-8")).hexdigest()
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id=operation_id, platform="boss",
+                workflow_id=records.WORKFLOW_ID, started_at=now, ended_at=now,
+                final_status="paused",
+                final_reason="new_outbound_message_ambiguous",
+            ))
+            insert_model(ctx.connection, Job(
+                id=job_id, dedupe_key=f"boss:platform:job-{job_id}", platform="boss",
+                title=title, company=company, recruiter=recruiter,
+                first_seen_at=now, last_seen_at=now, last_opened_at=now,
+            ))
+            insert_model(ctx.connection, WorkflowDecisionRecord(
+                operation_id=operation_id, workflow_id=records.WORKFLOW_ID,
+                decision_type="conversation_start", subject_type="job",
+                subject_key=str(job_id), decision_value="verified_job_detail",
+                authorized=True, authorization_source="policy_default",
+                action_taken=True, action_result="performed", action_at=now,
+                created_at=now, updated_at=now,
+            ))
+            send_id = int(insert_model(ctx.connection, WorkflowDecisionRecord(
+                operation_id=operation_id, workflow_id=records.WORKFLOW_ID,
+                decision_type="send_text", subject_type="job",
+                subject_key=str(job_id), decision_value=json.dumps({
+                    "sha256": digest, "characters": len(greeting),
+                    "conversation_key": conversation_key,
+                }, sort_keys=True),
+                authorized=True, authorization_source="policy_default",
+                action_taken=True, action_result="unknown", action_at=now,
+                created_at=now, updated_at=now,
+            )))
+        return send_id
+
+    def _job_id_by_stable(self, ctx, stable_id: str) -> int:
+        """按测试稳定 ID 读取已保存/解析出的职位主键。"""
+
+        row = ctx.connection.execute(
+            "SELECT id FROM jobs WHERE dedupe_key = ?",
+            (f"boss:platform:{stable_id}",),
+        ).fetchone()
+        return int(row[0])
+
+    def test_duplicate_job_same_conversation_skips_and_continues_without_second_actions(self):
+        """同一会话多个不同 job_id 只首个发送；后续重复职位跳过且不重试，下一不同会话正常发送。"""
+
+        first = self._summary("job-198", title="重复职位")
+        duplicate_one = self._summary("job-199", title="重复职位")
+        duplicate_two = self._summary("job-200", title="重复职位")
+        other = self._summary(
+            "job-201", title="另一个职位", company="另一家公司", recruiter="另一位招聘者",
+        )
+        summaries = [first, duplicate_one, duplicate_two, other]
+        ctx = self._ctx(
+            max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+            operation_id="op-dup-same-batch",
+        )
+        actions = self._actions(
+            summaries=summaries,
+            details={summary.ref.stable_id: self._detail(summary) for summary in summaries},
+        )
+        result = self._run(ctx, actions, batch_size=2)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.greetings_sent, 2)
+        self.assertEqual(result.contacts_started, 2)
+        self.assertEqual(result.skipped_completed, 1)
+        self.assertEqual(result.skipped_duplicate, 2)
+        self.assertEqual(result.duplicates_skipped, 3)
+        self.assertEqual(result.skipped_reconciliation, 0)
+        self.assertEqual(result.errors, ())
+        self.assertEqual(actions.sent_texts, ["您好，这是合成招呼。", "您好，这是合成招呼。"])
+        self.assertEqual(actions.started_stable_ids, ["job-198", "job-201"])
+        self.assertEqual(actions.opened_stable_ids, ["job-198", "job-201"])
+        self.assertEqual(actions.calls.count("start_conversation"), 2)
+        self.assertEqual(actions.calls.count("send_text"), 2)
+
+        first_id = self._job_id_by_stable(ctx, "job-198")
+        conversation_key = records.boss_conversation_key("合成公司", "合成招聘者")
+        for stable_id in ("job-199", "job-200"):
+            with self.subTest(stable_id=stable_id):
+                job_id = self._job_id_by_stable(ctx, stable_id)
+                rows = ctx.connection.execute(
+                    "SELECT decision_type, action_result, decision_value "
+                    "FROM workflow_decisions WHERE subject_key = ? ORDER BY id",
+                    (str(job_id),),
+                ).fetchall()
+                self.assertEqual(
+                    [(row[0], row[1]) for row in rows],
+                    [("job_duplicate", "not_performed")],
+                )
+                payload = json.loads(rows[0][2])
+                self.assertEqual(payload["reason"], "duplicate_greeting_already_verified")
+                self.assertEqual(payload["evidence"]["matched_job_id"], first_id)
+                self.assertEqual(payload["evidence"]["conversation_key"], conversation_key)
+                self.assertEqual(
+                    records.job_decision_state(ctx.connection, job_id), "skipped_duplicate",
+                )
+                note = ctx.connection.execute(
+                    "SELECT communication_note FROM jobs WHERE id = ?", (job_id,),
+                ).fetchone()[0]
+                self.assertIsNone(note)
+
+        repeat_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-dup-repeat", max_seconds=600,
+        )
+        repeat_actions = self._actions(
+            summaries=summaries,
+            details={summary.ref.stable_id: self._detail(summary) for summary in summaries},
+        )
+        repeat = self._run(repeat_ctx, repeat_actions, batch_size=2)
+        self.assertEqual(repeat.status, "skipped")
+        self.assertEqual(repeat.reason, "no_more_jobs")
+        self.assertEqual(repeat.greetings_sent, 0)
+        self.assertEqual(repeat.skipped_completed, 2)
+        self.assertEqual(repeat.skipped_duplicate, 2)
+        self.assertEqual(repeat.duplicates_skipped, 4)
+        for forbidden in ("open_job", "start_conversation", "send_text"):
+            self.assertNotIn(forbidden, repeat_actions.calls)
+        for stable_id in ("job-199", "job-200"):
+            job_id = self._job_id_by_stable(ctx, stable_id)
+            self.assertEqual(ctx.connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions "
+                "WHERE subject_key = ? AND decision_type = 'job_duplicate'",
+                (str(job_id),),
+            ).fetchone()[0], 1)
+
+    def test_existing_unknown_send_text_duplicate_is_skipped_and_preserves_audit(self):
+        """既有 unknown send_text 的重复职位被识别跳过，原 unknown 与 review 原样保留且不阻塞其他职位。"""
+
+        from workflows.unread_review import save_unread_review
+
+        duplicate = self._summary("job-199", title="重复职位")
+        other = self._summary(
+            "job-200", title="后续职位", company="后续公司", recruiter="后续招聘者",
+        )
+        ctx = self._ctx(
+            max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+            operation_id="op-dup-existing-unknown",
+        )
+        completed = self._seed_completed_greeting(
+            ctx, job_id=198, title=duplicate.ref.title,
+            company=duplicate.ref.company, recruiter=duplicate.ref.recruiter,
+        )
+        send_decision_id = self._seed_unknown_send_text(
+            ctx, job_id=199, title=duplicate.ref.title,
+            company=duplicate.ref.company, recruiter=duplicate.ref.recruiter,
+            conversation_key=completed["conversation_key"],
+        )
+        before_unknown = self._raw_decision(ctx, send_decision_id)
+        review_now = "2026-12-27T11:30:00+08:00"
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id="op-old-review", platform="boss",
+                workflow_id="auto_supervisor", started_at=review_now, ended_at=review_now,
+                final_status="halted", final_reason="unknown_quarantine",
+            ))
+        review_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-old-review", max_seconds=600,
+        )
+        review_id, created = save_unread_review(
+            review_ctx, kind="unknown_quarantine", reason="new_jobs_unknown",
+            category="unknown", subject_key="job:199",
+        )
+        self.assertTrue(created)
+        before_review = self._raw_decision(ctx, review_id)
+        actions = self._actions(
+            summaries=[duplicate, other],
+            details={
+                duplicate.ref.stable_id: self._detail(duplicate),
+                other.ref.stable_id: self._detail(other),
+            },
+        )
+        result = self._run(ctx, actions, batch_size=1)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason, "batch_size_reached")
+        self.assertEqual(result.errors, ())
+        self.assertFalse(result.effect_may_have_occurred)
+        self.assertEqual(result.greetings_sent, 1)
+        self.assertEqual(result.skipped_duplicate, 1)
+        self.assertEqual(result.skipped_completed, 0)
+        self.assertEqual(result.skipped_reconciliation, 0)
+        self.assertEqual(result.duplicates_skipped, 1)
+        self.assertEqual(actions.started_stable_ids, ["job-200"])
+        self.assertEqual(actions.calls.count("open_job"), 1)
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 1)
+        self.assertEqual(self._raw_decision(ctx, send_decision_id), before_unknown)
+        self.assertEqual(before_unknown["action_result"], "unknown")
+        self.assertEqual(self._raw_decision(ctx, review_id), before_review)
+        duplicate_id = self._job_id_by_stable(ctx, "job-199")
+        self.assertEqual(
+            records.job_decision_state(ctx.connection, duplicate_id), "skipped_duplicate",
+        )
+        self.assertIsNone(ctx.connection.execute(
+            "SELECT communication_note FROM jobs WHERE id = ?", (duplicate_id,),
+        ).fetchone()[0])
+        rows = ctx.connection.execute(
+            "SELECT decision_type, action_result, decision_value FROM workflow_decisions "
+            "WHERE subject_key = ? AND decision_type = 'job_duplicate'",
+            (str(duplicate_id),),
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0][0], rows[0][1]), ("job_duplicate", "not_performed"))
+        payload = json.loads(rows[0][2])
+        self.assertEqual(payload["reason"], "duplicate_greeting_already_verified")
+        self.assertEqual(payload["evidence"]["matched_job_id"], 198)
+        old_operation = ctx.connection.execute(
+            "SELECT final_status, final_reason FROM operation_records "
+            "WHERE operation_id = 'op-old-ambiguous'",
+        ).fetchone()
+        self.assertEqual(
+            (old_operation[0], old_operation[1]),
+            ("paused", "new_outbound_message_ambiguous"),
+        )
+
+        repeat_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-dup-existing-rerun",
+            max_seconds=600,
+        )
+        repeat_actions = self._actions(
+            summaries=[duplicate, other],
+            details={
+                duplicate.ref.stable_id: self._detail(duplicate),
+                other.ref.stable_id: self._detail(other),
+            },
+        )
+        repeat = self._run(repeat_ctx, repeat_actions, batch_size=1)
+        self.assertEqual(repeat.status, "skipped")
+        self.assertEqual(repeat.reason, "no_more_jobs")
+        self.assertEqual(repeat.greetings_sent, 0)
+        self.assertEqual(repeat.skipped_duplicate, 1)
+        self.assertEqual(repeat.skipped_completed, 1)
+        for forbidden in ("open_job", "start_conversation", "send_text"):
+            self.assertNotIn(forbidden, repeat_actions.calls)
+        self.assertEqual(self._raw_decision(ctx, send_decision_id), before_unknown)
+        self.assertEqual(self._raw_decision(ctx, review_id), before_review)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT COUNT(*) FROM workflow_decisions "
+            "WHERE subject_key = ? AND decision_type = 'job_duplicate'",
+            (str(duplicate_id),),
+        ).fetchone()[0], 1)
+
+    def test_started_conversation_duplicate_stops_before_send_without_unknown(self):
+        """开聊后才得到同一会话键时也在发招呼前安全跳过，不创建 send_text/unknown。"""
+
+        duplicate = self._summary("job-199", title="重复职位", recruiter=None)
+        ctx = self._ctx(
+            max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+            operation_id="op-duplicate-after-start",
+        )
+        completed = self._seed_completed_greeting(
+            ctx, job_id=198, title=duplicate.ref.title,
+            company="合成公司", recruiter="合成招聘者",
+        )
+        started = ConversationStartResult(
+            ref=ConversationRef(
+                contact="合成招聘者", company="合成公司", job=duplicate.ref.title,
+            ),
+            mode="existing_conversation", initial_messages=(),
+            page=PageState(PageKind.CHAT, package="com.hpbr.bosszhipin"),
+        )
+        actions = self._actions(
+            summaries=[duplicate],
+            details={duplicate.ref.stable_id: self._detail(duplicate)},
+            start_outcomes={duplicate.ref.stable_id: started},
+        )
+        result = self._run(ctx, actions, batch_size=1)
+
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.reason, "no_more_jobs")
+        self.assertEqual(result.errors, ())
+        self.assertFalse(result.effect_may_have_occurred)
+        self.assertEqual(result.greetings_sent, 0)
+        self.assertEqual(result.contacts_started, 0)
+        self.assertEqual(result.skipped_duplicate, 1)
+        self.assertEqual(result.duplicates_skipped, 1)
+        self.assertEqual(actions.calls.count("open_job"), 1)
+        self.assertEqual(actions.calls.count("start_conversation"), 1)
+        self.assertEqual(actions.calls.count("send_text"), 0)
+        self.assertEqual(actions.calls.count("return_to"), 1)
+        duplicate_id = self._job_id_by_stable(ctx, "job-199")
+        rows = ctx.connection.execute(
+            "SELECT decision_type, action_result, decision_value FROM workflow_decisions "
+            "WHERE subject_key = ? ORDER BY id",
+            (str(duplicate_id),),
+        ).fetchall()
+        self.assertEqual(
+            [(row[0], row[1]) for row in rows],
+            [("conversation_start", "performed"), ("job_duplicate", "not_performed")],
+        )
+        payload = json.loads(rows[1][2])
+        self.assertEqual(payload["reason"], "duplicate_greeting_already_verified")
+        self.assertEqual(payload["evidence"]["conversation_key"], completed["conversation_key"])
+        self.assertEqual(ctx.connection.execute(
+            "SELECT COUNT(*) FROM workflow_decisions WHERE subject_key = ? "
+            "AND decision_type = 'send_text'",
+            (str(duplicate_id),),
+        ).fetchone()[0], 0)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE subject_key = ? "
+            "AND decision_type = 'conversation_start'",
+            (str(duplicate_id),),
+        ).fetchone()[0], "performed")
+        self.assertEqual(
+            records.job_decision_state(ctx.connection, duplicate_id), "skipped_duplicate",
+        )
+
+        repeat_ctx = RunContext(
+            connection=ctx.connection, operation_id="op-duplicate-after-start-rerun",
+            max_seconds=600,
+        )
+        repeat_actions = self._actions(
+            summaries=[duplicate],
+            details={duplicate.ref.stable_id: self._detail(duplicate)},
+            start_outcomes={duplicate.ref.stable_id: started},
+        )
+        repeat = self._run(repeat_ctx, repeat_actions, batch_size=1)
+        self.assertEqual(repeat.status, "skipped")
+        self.assertEqual(repeat.reason, "no_more_jobs")
+        self.assertEqual(repeat.skipped_duplicate, 1)
+        for forbidden in ("open_job", "start_conversation", "send_text"):
+            self.assertNotIn(forbidden, repeat_actions.calls)
+
+    def test_other_job_unresolved_send_same_conversation_skips_duplicate_without_send(self):
+        """同会话其它职位 send_text 仍 pending/unknown 时保守跳过重复职位且不触碰原记录。"""
+
+        summary = self._summary("job-199", title="重复职位")
+        ctx = self._ctx(
+            max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+            operation_id="op-duplicate-inflight",
+        )
+        now = "2026-12-27T11:25:00+08:00"
+        conversation_key = records.boss_conversation_key("合成公司", "合成招聘者")
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id="op-old-inflight", platform="boss",
+                workflow_id=records.WORKFLOW_ID, started_at=now, ended_at=now,
+                final_status="paused", final_reason="timeout",
+            ))
+            insert_model(ctx.connection, Job(
+                id=198, dedupe_key="boss:platform:job-198", platform="boss",
+                title=summary.ref.title, company="合成公司", recruiter="合成招聘者",
+                first_seen_at=now, last_seen_at=now,
+            ))
+            insert_model(ctx.connection, HRConversation(
+                conversation_key=conversation_key, platform="boss",
+                contact_name="合成招聘者", company="合成公司",
+                position=summary.ref.title, job_id=198,
+                created_at=now, updated_at=now,
+            ))
+            send_id = int(insert_model(ctx.connection, WorkflowDecisionRecord(
+                operation_id="op-old-inflight", workflow_id=records.WORKFLOW_ID,
+                decision_type="send_text", subject_type="job", subject_key="198",
+                decision_value=json.dumps({
+                    "sha256": "a" * 64, "characters": 9,
+                    "conversation_key": conversation_key,
+                }, sort_keys=True),
+                authorized=True, authorization_source="policy_default",
+                action_taken=False, action_result="pending",
+                created_at=now, updated_at=now,
+            )))
+        before = self._raw_decision(ctx, send_id)
+        actions = self._actions(
+            summaries=[summary],
+            details={summary.ref.stable_id: self._detail(summary)},
+        )
+        result = self._run(ctx, actions, batch_size=1)
+
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.reason, "no_more_jobs")
+        self.assertEqual(result.greetings_sent, 0)
+        self.assertEqual(result.skipped_duplicate, 1)
+        self.assertEqual(result.duplicates_skipped, 1)
+        for forbidden in ("open_job", "start_conversation", "send_text", "return_to"):
+            self.assertNotIn(forbidden, actions.calls)
+        duplicate_id = self._job_id_by_stable(ctx, "job-199")
+        row = ctx.connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions "
+            "WHERE subject_key = ? AND decision_type = 'job_duplicate'",
+            (str(duplicate_id),),
+        ).fetchone()
+        self.assertEqual(row[0], "not_performed")
+        payload = json.loads(row[1])
+        self.assertEqual(payload["reason"], "duplicate_job_conversation")
+        self.assertEqual(payload["evidence"]["matched_job_id"], 198)
+        self.assertEqual(self._raw_decision(ctx, send_id), before)
 
     def _dismissed(self) -> JobMatchSuggestionRecoveryResult:
         """构造动作层成功关闭建议层后的稳定结果。"""

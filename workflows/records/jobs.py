@@ -39,6 +39,15 @@ from .common import (
 
 # 新职位“与职位要求不匹配”建议弹层跳过原因；写入 conversation_start 决定后供后续批次跳过该职位。
 JOB_MATCH_SKIP_REASON = "job_match_suggestion"
+# 目标会话已有其它职位核验问候语时跳过重复职位；不重复开聊或发送。
+DUPLICATE_GREETING_VERIFIED_REASON = "duplicate_greeting_already_verified"
+# 目标会话正由其它职位处理（发送未决/会话仍活跃）时保守跳过重复职位。
+DUPLICATE_JOB_CONVERSATION_REASON = "duplicate_job_conversation"
+DUPLICATE_JOB_SKIP_REASONS = frozenset({
+    DUPLICATE_GREETING_VERIFIED_REASON, DUPLICATE_JOB_CONVERSATION_REASON,
+})
+# 重复职位跳过的独立审计决定类型；不改写既有 conversation_start/send_text/unknown。
+DUPLICATE_JOB_DECISION = "job_duplicate"
 
 
 def unresolved_job_decisions(conn: sqlite3.Connection) -> list[dict[str, str]]:
@@ -336,19 +345,305 @@ def save_job_detail(
             raise RecordError("job_detail_save_failed")
 
 
+def _identity_conversation_key(
+    *,
+    company: str | None,
+    contact: str | None,
+    job_title: str | None,
+    message_id: str | None = None,
+) -> str | None:
+    """按与 save_conversation_start 相同的身份规则派生会话键；身份不足返回 None。"""
+
+    company_text = _conversation_key_text(company)
+    contact_text = _conversation_key_text(contact)
+    job_text = _conversation_key_text(job_title)
+    if not contact_text:
+        return None
+    if company_text:
+        return _contact_conversation_key(company_text, contact_text)
+    if job_text:
+        return _job_conversation_key(contact_text, job_text)
+    if message_id:
+        try:
+            return _preview_conversation_key(contact_text, message_id)
+        except RecordError:
+            return None
+    return None
+
+
+def _decision_payload_conversation_key(value: Any) -> str | None:
+    """只读解析决定载荷中的会话键；坏 JSON 或缺字段返回 None。"""
+
+    try:
+        payload = _decode_record_json(value)
+    except RecordError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    key = payload.get("conversation_key")
+    if not isinstance(key, str) or not key.startswith("boss:"):
+        return None
+    return key
+
+
+def _other_job_greeting_sets(
+    conn: sqlite3.Connection, job_id: int,
+) -> tuple[set[int], set[int]]:
+    """只读返回其它职位中已核验问候和仍活跃/未决的职位主键集合。"""
+
+    subject = str(job_id)
+    verified: set[int] = set()
+    for (value,) in conn.execute(
+        """SELECT id FROM jobs
+           WHERE platform = 'boss' AND id != ?
+             AND communication_note = 'conversation_and_greeting_verified'""",
+        (job_id,),
+    ):
+        verified.add(int(value))
+    active: set[int] = set()
+    rows = conn.execute(
+        """SELECT wd.subject_key, wd.decision_type, wd.action_result
+           FROM workflow_decisions AS wd
+           JOIN operation_records AS op ON op.operation_id = wd.operation_id
+                AND op.workflow_id = ?
+           WHERE wd.workflow_id = ? AND wd.subject_type = 'job'
+             AND wd.decision_type IN ('conversation_start', 'send_text', 'job_completed')
+             AND wd.action_result IN ('performed', 'pending', 'unknown')""",
+        (WORKFLOW_ID, WORKFLOW_ID),
+    ).fetchall()
+    for row in rows:
+        if str(row["subject_key"]) == subject:
+            continue
+        try:
+            other_id = int(str(row["subject_key"]))
+        except (TypeError, ValueError):
+            continue
+        if row["decision_type"] == "job_completed" and row["action_result"] == "performed":
+            verified.add(other_id)
+        elif row["action_result"] in {"pending", "unknown", "performed"}:
+            active.add(other_id)
+    return verified, active
+
+
+def duplicate_job_skip_reason(
+    conn: sqlite3.Connection,
+    *,
+    job_id: int,
+    company: str | None = None,
+    contact: str | None = None,
+    job_title: str | None = None,
+    message_id: str | None = None,
+    conversation_key: str | None = None,
+) -> dict[str, Any] | None:
+    """识别当前职位是否映射到其它职位已核验/正在处理的同一会话。
+
+    只读汇总当前职位的显式身份、已保存职位身份、已有决定载荷和会话登记得到的
+    候选 conversation_key，再与其它职位已核验问候（job_completed/jobs 完成字段/
+    send_text performed）或仍活跃未决的发送/会话映射比对。命中返回稳定原因与
+    脱敏证据（仅会话键哈希和职位主键），否则返回 None；不写库、不访问设备。
+    """
+
+    if type(job_id) is not int or job_id <= 0:
+        return None
+    keys: set[str] = set()
+    explicit = _identity_conversation_key(
+        company=company, contact=contact, job_title=job_title, message_id=message_id,
+    )
+    if explicit:
+        keys.add(explicit)
+    if isinstance(conversation_key, str) and conversation_key.startswith("boss:"):
+        keys.add(conversation_key)
+    job_row = conn.execute(
+        "SELECT title, company, recruiter FROM jobs WHERE id = ? AND platform = 'boss'",
+        (job_id,),
+    ).fetchone()
+    if job_row is not None:
+        stored_key = _identity_conversation_key(
+            company=job_row["company"], contact=job_row["recruiter"],
+            job_title=job_row["title"],
+        )
+        if stored_key:
+            keys.add(stored_key)
+    for row in conn.execute(
+        """SELECT decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND subject_type = 'job' AND subject_key = ?
+             AND decision_type IN ('conversation_start', 'send_text')""",
+        (WORKFLOW_ID, str(job_id)),
+    ).fetchall():
+        stored_key = _decision_payload_conversation_key(row["decision_value"])
+        if stored_key:
+            keys.add(stored_key)
+    for (key,) in conn.execute(
+        """SELECT conversation_key FROM hr_conversations
+           WHERE platform = 'boss' AND job_id = ?""",
+        (job_id,),
+    ).fetchall():
+        if isinstance(key, str) and key.startswith("boss:"):
+            keys.add(key)
+    if not keys:
+        return None
+
+    verified_jobs, active_jobs = _other_job_greeting_sets(conn, job_id)
+    verified_match: dict[str, Any] | None = None
+    conflict_match: dict[str, Any] | None = None
+
+    def _match(source: str, result: str, other_id: Any, key: str) -> dict[str, Any]:
+        """构造单条脱敏命中证据，供决定载荷与结果说明复用。"""
+
+        try:
+            matched_id: Any = int(str(other_id))
+        except (TypeError, ValueError):
+            matched_id = str(other_id)
+        return {
+            "conversation_key": key,
+            "matched_job_id": matched_id,
+            "matched_source": source,
+            "matched_action_result": result,
+        }
+
+    send_rows = conn.execute(
+        """SELECT wd.subject_key, wd.action_result, wd.decision_value
+           FROM workflow_decisions AS wd
+           JOIN operation_records AS op ON op.operation_id = wd.operation_id
+                AND op.workflow_id = ?
+           WHERE wd.workflow_id = ? AND wd.subject_type = 'job'
+             AND wd.decision_type = 'send_text'
+             AND wd.action_result IN ('performed', 'pending', 'unknown')
+           ORDER BY wd.id""",
+        (WORKFLOW_ID, WORKFLOW_ID),
+    ).fetchall()
+    for row in send_rows:
+        if str(row["subject_key"]) == str(job_id):
+            continue
+        key = _decision_payload_conversation_key(row["decision_value"])
+        if key is None or key not in keys:
+            continue
+        evidence = _match("send_text", str(row["action_result"]), row["subject_key"], key)
+        if row["action_result"] == "performed":
+            if verified_match is None:
+                verified_match = evidence
+        elif conflict_match is None:
+            conflict_match = evidence
+
+    # 旧记录可能没有 send_text conversation_key 或会话行：按已核验职位自身身份映射补查。
+    candidate_verified_jobs = verified_jobs
+    for other_id in sorted(candidate_verified_jobs):
+        row = conn.execute(
+            "SELECT title, company, recruiter FROM jobs WHERE id = ? AND platform = 'boss'",
+            (other_id,),
+        ).fetchone()
+        if row is None:
+            continue
+        key = _identity_conversation_key(
+            company=row["company"], contact=row["recruiter"], job_title=row["title"],
+        )
+        if key is not None and key in keys and verified_match is None:
+            verified_match = _match("job_identity", "performed", other_id, key)
+
+    placeholders = ",".join("?" for _ in keys)
+    conversation_rows = conn.execute(
+        f"""SELECT conversation_key, job_id FROM hr_conversations
+            WHERE platform = 'boss' AND conversation_key IN ({placeholders})""",
+        tuple(sorted(keys)),
+    ).fetchall()
+    for row in conversation_rows:
+        key = str(row["conversation_key"])
+        other_id = row["job_id"]
+        if other_id is None or int(other_id) == job_id:
+            continue
+        other_id = int(other_id)
+        if other_id in verified_jobs:
+            if verified_match is None:
+                verified_match = _match("hr_conversation", "performed", other_id, key)
+        elif other_id in active_jobs:
+            if conflict_match is None:
+                conflict_match = _match("hr_conversation", "active", other_id, key)
+
+    if verified_match is not None:
+        return {"reason": DUPLICATE_GREETING_VERIFIED_REASON, "evidence": verified_match}
+    if conflict_match is not None:
+        return {"reason": DUPLICATE_JOB_CONVERSATION_REASON, "evidence": conflict_match}
+    return None
+
+
+def record_duplicate_job_skip(
+    ctx: RunContext,
+    job_id: int,
+    *,
+    reason: str,
+    evidence: dict[str, Any] | None = None,
+) -> int:
+    """幂等写入重复职位跳过审计决定，不改写原 conversation_start/send_text 记录。
+
+    仅接受稳定重复原因码与脱敏证据；同职位已存在跳过决定时返回既有主键且零写库，
+    写入失败抛 RecordError 供调用方在继续外部动作前暂停。
+    """
+
+    if type(job_id) is not int or job_id <= 0:
+        raise RecordError("duplicate_job_id_invalid")
+    if reason not in DUPLICATE_JOB_SKIP_REASONS:
+        raise RecordError("duplicate_job_reason_invalid")
+    if evidence is not None and not isinstance(evidence, dict):
+        raise RecordError("duplicate_job_evidence_invalid")
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        job = ctx.connection.execute(
+            "SELECT id FROM jobs WHERE id = ? AND platform = 'boss'", (job_id,),
+        ).fetchone()
+        if job is None:
+            raise RecordError("duplicate_job_unavailable")
+        existing = ctx.connection.execute(
+            """SELECT id FROM workflow_decisions
+               WHERE workflow_id = ? AND subject_type = 'job' AND subject_key = ?
+                 AND decision_type = ? AND action_result = 'not_performed'
+               ORDER BY id LIMIT 1""",
+            (WORKFLOW_ID, str(job_id), DUPLICATE_JOB_DECISION),
+        ).fetchone()
+        if existing is not None:
+            return int(existing["id"])
+        payload: dict[str, Any] = {"version": _HR_RECORD_VERSION, "reason": reason}
+        if evidence is not None:
+            payload["evidence"] = dict(evidence)
+        decision = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=WORKFLOW_ID,
+            decision_type=DUPLICATE_JOB_DECISION,
+            subject_type="job",
+            subject_key=str(job_id),
+            decision_value=_record_json(payload),
+            authorized=True,
+            authorization_source=ctx.authorization_source("job_send", True),
+            authorization_note="duplicate_job_skipped",
+            action_taken=False,
+            action_result="not_performed",
+            action_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, decision))
+
+
 def job_decision_state(conn: sqlite3.Connection, job_id: int) -> str:
-    """区分已完成、待核对、建议跳过和仅保存过但尚未沟通的职位。"""
+    """区分已完成、待核对、建议跳过、重复跳过和仅保存过但尚未沟通的职位。"""
 
     subject = str(job_id)
     rows = conn.execute(
         """SELECT decision_type, action_result, decision_value FROM workflow_decisions
            WHERE workflow_id = ? AND subject_type = 'job' AND subject_key = ? AND decision_type IN
-             ('conversation_start', 'send_text', 'job_completed')""",
-        (WORKFLOW_ID, subject),
+             ('conversation_start', 'send_text', 'job_completed', ?)""",
+        (WORKFLOW_ID, subject, DUPLICATE_JOB_DECISION),
     ).fetchall()
+    if any(
+        row[0] == DUPLICATE_JOB_DECISION and row[1] == "not_performed"
+        for row in rows
+    ):
+        return "skipped_duplicate"
     if any(row[0] == "job_completed" and row[1] == "performed" for row in rows):
         return "completed"
     if any(row[1] in {"pending", "unknown", "performed"} for row in rows):
+        has_send_text = any(row[0] == "send_text" for row in rows)
+        if has_send_text and duplicate_job_skip_reason(conn, job_id=job_id) is not None:
+            return "skipped_duplicate"
         return "needs_reconciliation"
     for row in rows:
         if row[0] != "conversation_start" or row[1] != "not_performed":
@@ -695,6 +990,21 @@ def converge_unknown_conversation_start(
         raise
 
 
+def conversation_key_for_ref(ref: Any) -> str:
+    """按当前会话引用派生稳定会话键；联系人缺失时抛稳定 RecordError。"""
+
+    if not _conversation_key_text(getattr(ref, "contact", None)):
+        raise RecordError("conversation_contact_unavailable")
+    contact = _conversation_key_text(ref.contact)
+    company = _conversation_key_text(ref.company)
+    job_text = _conversation_key_text(ref.job)
+    return (
+        _contact_conversation_key(company, contact) if company
+        else _job_conversation_key(contact, job_text) if job_text
+        else _preview_conversation_key(contact, ref.message_id)
+    )
+
+
 def save_conversation_start(
     ctx: RunContext,
     job_id: int,
@@ -703,17 +1013,11 @@ def save_conversation_start(
     """登记或更新新职位沟通会话，并返回其稳定会话键。"""
 
     ref = start_result.ref
-    if not _conversation_key_text(ref.contact):
-        raise RecordError("conversation_contact_unavailable")
     now = ctx.now_local()
     contact = _conversation_key_text(ref.contact)
     company = _conversation_key_text(ref.company)
     job_text = _conversation_key_text(ref.job)
-    conversation_key = (
-        _contact_conversation_key(company, contact) if company
-        else _job_conversation_key(contact, job_text) if job_text
-        else _preview_conversation_key(contact, ref.message_id)
-    )
+    conversation_key = conversation_key_for_ref(ref)
     with transaction(ctx.connection):
         candidates = ctx.connection.execute(
             """SELECT * FROM hr_conversations

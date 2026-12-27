@@ -16,14 +16,18 @@ flowchart TD
     GATE -->|允许| LIST[读取当前职位列表]
     LIST --> NEXT{还有候选职位}
     NEXT -->|没有| END
-    NEXT -->|有| DUP{职位已完成/需对账/不匹配已跳过}
+    NEXT -->|有| DUP{职位已完成/需对账/不匹配/重复跳过}
     DUP -->|是| LIST
     DUP -->|否| BUDGET{剩余预算不高于 60 秒}
     BUDGET -->|是| END
-    BUDGET -->|否| OPEN[最新证据唯一定位并打开]
+    BUDGET -->|否| DUPKEY{目标会话已由其它职位核验或正在处理?}
+    DUPKEY -->|是| SKIPDUP[记 job_duplicate 跳过且不打开/开聊/发送]
+    SKIPDUP --> LIST
+    DUPKEY -->|否| OPEN[最新证据唯一定位并打开]
     OPEN --> CHECK{页面与身份可确认}
     CHECK -->|否或 unknown| STOP[暂停并保留审计]
     CHECK -->|职位已关闭| LIST
+    CHECK -->|会话重复| SKIPDUP
     CHECK -->|是| CONTACT[开始沟通并登记会话]
     CONTACT --> MISMATCH{出现“与职位要求不匹配”建议层?}
     MISMATCH -->|唯一关闭并回详情| SKIP[conversation_start=not_performed 并跳过该职位]
@@ -36,7 +40,7 @@ flowchart TD
     DONE --> LIST
 ```
 
-已完成、需对账或不匹配已跳过的职位会跳过并继续扫描；unknown 不重放。剩余预算不高于 60 秒时不再打开下一职位。批次入口会先尽力核对并安全收敛当前现场的遗留 unknown `conversation_start`（见下节）；恢复失败不阻塞批次，扫描时按待核对跳过该职位并继续其它职位。
+已完成、需对账、不匹配或重复会话已跳过的职位会跳过并继续扫描；unknown 不重放。剩余预算不高于 60 秒时不再打开下一职位。批次入口会先尽力核对并安全收敛当前现场的遗留 unknown `conversation_start`（见下节）；恢复失败不阻塞批次，扫描时按待核对跳过该职位并继续其它职位。不同 `job_id` 若映射到同一 `conversation_key` 且该会话已有其它职位核验招呼或仍由其它职位处理，重复职位记为 `job_duplicate`（`not_performed`，原因 `duplicate_greeting_already_verified`/`duplicate_job_conversation`）并跳过，不重复开聊或发送；开聊后才发现同会话已有核验招呼时也在创建 `send_text` 前停止发送并安全跳过，不产生新的 `send_text=unknown`。
 
 入口：
 
@@ -44,11 +48,12 @@ flowchart TD
 python -m cli workflow new-jobs --serial SERIAL
 ```
 
-命令会操作真实设备并可能开始沟通、发送招呼。stdout 为单行 JSON。新职位批次不调用 LLM，也不要求 `LLM_*` 配置；固定招呼默认明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能并附个人主页 `www.miidea.top`（不含 GitHub 项目链接；项目实现链接保留在 HR 回复后的身份披露句中），可由本机画像的 `new_job_greeting` 覆盖。默认批次大小为 5、自然日上限为 10、冷却为 30 分钟；`--manual` 只跳过冷却，不跳过日限。可选 `--evidence-dir DIR` 将打开职位前后的诊断证据写到本机目录。结果 JSON 额外提供 `skipped_mismatch`（不匹配建议层或已标记跳过职位数）与 `recovered_conversation_start`（本批收敛的遗留 unknown 数）。
+命令会操作真实设备并可能开始沟通、发送招呼。stdout 为单行 JSON。新职位批次不调用 LLM，也不要求 `LLM_*` 配置；固定招呼默认明确说明是求职者本人独立开发的求职智能体、非 BOSS 直聘官方功能并附个人主页 `www.miidea.top`（不含 GitHub 项目链接；项目实现链接保留在 HR 回复后的身份披露句中），可由本机画像的 `new_job_greeting` 覆盖。默认批次大小为 5、自然日上限为 10、冷却为 30 分钟；`--manual` 只跳过冷却，不跳过日限。可选 `--evidence-dir DIR` 将打开职位前后的诊断证据写到本机目录。结果 JSON 额外提供 `skipped_mismatch`（不匹配建议层或已标记跳过职位数）、`skipped_duplicate`（重复会话已跳过职位数）与 `recovered_conversation_start`（本批收敛的遗留 unknown 数）。
 
 ## 行为边界
 
-- 点击前用最新列表证据唯一定位职位；职位已完成、需对账或不匹配已跳过时跳过，避免重复发送。
+- 点击前用最新列表证据唯一定位职位；职位已完成、需对账、不匹配已跳过或重复会话已跳过时跳过，避免重复发送。
+- 批次用公司+联系人（缺公司依次联系人+职位、联系人+预览哈希）派生目标 `conversation_key`，并在打开前、详情后、开始沟通后发招呼前检查其它职位是否已在同一会话有已核验招呼（`job_completed` performed、`jobs.communication_note=conversation_and_greeting_verified`、同会话同文 `send_text` performed）或仍处于处理中（同会话 `send_text` pending/unknown 或活跃会话映射）。命中时以独立 `job_duplicate` 决定记录脱敏证据并跳过该职位，不打开、不开聊、不创建 `send_text`、不触发新增出站歧义；后续批次凭该决定不再重试。已有 `send_text=unknown` 的重复职位（例如同一会话已由前一个职位完成核验招呼后的重复 `job199`）在扫描时被识别为 `skipped_duplicate`，原 unknown 决定、原 operation 与审核项保持原样，不伪造成 performed/not_performed、不重放、不阻塞其它职位；如需关闭审核项由用户在确认根因后显式 dismiss。
 - 明确的“该职位已关闭”或“停止招聘”页面可跳过该职位；无法确认关闭、页面来源或目标身份时暂停。
 - 开始沟通前/点击后仅在 BOSS 职位详情/覆盖弹层页面检测“与职位要求不匹配”建议弹层，按唯一标题 `与职位要求不匹配`、含“建议完善简历/沟通其他职位”的唯一 `tv_desc`、唯一可点击有效 bounds 的 `iv_close` 识别；只点击 `iv_close`，禁止点击 `btn_go`/去补充/去完善等建议按钮，关闭后核验回到职位详情。该职位按可预期不匹配跳过：`conversation_start` 记 `not_performed`（`action_taken=0`，`decision_value.reason=job_match_suggestion`），不写 performed/unknown、不登记会话、不发送招呼、不推进顶部动作、不重试同职位，返回职位列表继续下一职位；后续批次看到 `skipped_mismatch` 只跳过。点击立即沟通成功进入聊天页（`CHAT`）时不把聊天消息卡片/关闭控件的 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 等通用字段当作建议层，继续既有成功路径获取会话引用并执行 `send_text` 发送首页版固定招呼（不含 GitHub 项目链接、含个人主页 `www.miidea.top`），核验后写 `send_text`/`job_completed`。弹层结构歧义、多个 `iv_close`、标题不符（且保留 `cl_match_sheet` 或建议说明标记等 overlay 独占字段）、关闭控件缺失/不可点击、真实普通 dialog、登录页或关闭后无法证明回到无弹层详情时保守失败/暂停（点击后 `effect_may_have_occurred=True` 记 unknown），不误点；普通聊天/详情/弹窗中只有通用字段时不误报。
 - 批次入口对遗留 `conversation_start=unknown` 尽力做只读现场核对：先校验决定/operation/职位身份且不存在 performed/pending `conversation_start`、任何 `send_text`、`job_completed`、职位完成字段或关联 `hr_conversations` 冲突；仅当手机当前就在该职位详情、身份与职位记录一致、建议层结构完整可安全关闭时调用 `BossActions.recover_job_match_suggestion` 只点击唯一 `iv_close` 并复核回详情与身份，随后单事务把旧 unknown 收敛为 `not_performed`/跳过（保留旧 operation 终态、原 payload/`device_operation_id`、脱敏恢复证据与 transition，`recovered_conversation_start` 计数），同批继续处理下一职位。弹层不存在、页面/身份不符、证据不足、歧义、关闭未证实或记录冲突均保持原 unknown 记录零写库、不重放、不点击其它控件，但不整批暂停：继续正常打开列表扫描，在遇到该职位时按 needs_reconciliation 跳过（`skipped_reconciliation`）并继续处理其它新职位；设备非 READY/状态读取失败仍按原 device 合同 `skipped/device_*`，时间预算耗尽 `skipped/time_budget_reached`，设备级动作失败仍暂停。既有 pending operation 仍优先阻塞。
