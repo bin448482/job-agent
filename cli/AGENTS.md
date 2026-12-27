@@ -1,5 +1,7 @@
 # cli 模块索引
 
+2026-12-27 `unread-reply` 显式目标 holding 恢复扩展（离线实施，未实机）：命令行参数、预检/设备锁/脱敏输出不变；显式 `--conversation <conversation_key|item_id>` 除 pending 纯附件/联系方式待办外，也可安全恢复“待办仅被旧 holding 出站对账误结案 answered”与“确认文本被旧租约复用写成假 performed/new_outbound_verified”的 matched 会话：先原子清理假记录/重开待办，再按新作用域租约真实输入发送固定确认句并只收敛一次，已真实完成的顶部动作不重做；非显式、正常真实回复、未决 unknown/人工已答或结构化拒绝保持原已答/拒绝路径。仅合成验证。
+
 2026-12-27 `unread-reply` 显式目标 holding 恢复（离线实施，未实机）：参数与预检/设备锁/输出脱敏合同不变；`unread-reply --conversation <conversation_key|item_id>` 在显式目标遇到旧版 matched 附件/联系方式 holding 且仍有 pending 纯原因 `hr_followup` 时，由图表按新恢复条件绕过 already_answered 执行顶部动作（含内嵌附件请求唯一同意）并发送一次固定确认句，保留旧 holding 与新确认出站审计并关闭待办；重复运行、非显式目标、混合原因/非 matched 或其它不满足条件保持原行为。仅合成 XML/临时 SQLite/替身验证。
 
 2026-12-27 新职位岗位方向过滤输出（离线实施，未实机）：`new-jobs` 读取本机画像并传入 `run_new_job_batch(profile=...)`，在打开/开聊/发送前按岗位方向匹配过滤列表卡片与详情，明确 mismatch/uncertain 记 `job_role_filter` 跳过并返回列表，不产生 unknown；单行 JSON 新增 `skipped_role_mismatch`/`skipped_role_uncertain` 计数，只给 matched 技术岗发送首页版固定招呼，参数、退出码、脱敏与既有去重/恢复合同不变。

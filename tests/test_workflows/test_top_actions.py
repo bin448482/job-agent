@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from hashlib import sha256
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from tests.test_workflows.workflow_test_helpers import (
     _visual_runtime,
     run_reply_node,
 )
+from tests.support.database import initialized_db
 
 
 _SYNTHETIC_TARGET = {
@@ -1198,13 +1200,16 @@ class HoldingAttachmentRecoveryTests(unittest.TestCase):
     INBOUND_TEXT = "我想要一份您的附件简历，您是否同意"
 
     def _database(
-        self, *, role_fit="matched", reason_codes=("attachment_action_requires_todo",),
+        self, *, path=None, role_fit="matched",
+        reason_codes=("attachment_action_requires_todo",),
         response_mode="human_review", intent="needs_human", followup=True,
         followup_reason_codes=None,
     ):
         """建立旧 holding 现场与待办；返回连接、上下文与旧记录主键。"""
 
-        connection = open_db(":memory:")
+        connection = (
+            initialized_db(Path(path)) if path is not None else open_db(":memory:")
+        )
         self.addCleanup(connection.close)
         now = "2026-12-27T10:00:00+08:00"
         current_op = "op-holding-recovery"
@@ -1300,6 +1305,151 @@ class HoldingAttachmentRecoveryTests(unittest.TestCase):
                 )))
         ctx = RunContext(connection, current_op, 120)
         return connection, ctx, old_decision_id, reply_id, followup_id
+
+    def _insert_graph_action_row(
+        self, connection, ctx, action_type, state, *, scope=None,
+    ):
+        """直接写入合成回复图动作行，模拟旧租约或新作用域租约。"""
+
+        payload = {
+            "version": 1, "state": state, "action_type": action_type,
+            "subject_type": "message", "subject_key": self.MESSAGE_KEY,
+            "payload": {}, "transitions": [],
+        }
+        if scope is not None:
+            payload["scope"] = scope
+        with transaction(connection):
+            return int(insert_model(connection, WorkflowDecisionRecord(
+                operation_id=ctx.operation_id, workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="graph_action", subject_type="message",
+                subject_key=self.MESSAGE_KEY,
+                decision_value=json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":")),
+                authorized=False, authorization_source="none",
+                authorization_note="graph_action_reserved",
+                action_taken=int(state == "performed"),
+                action_result=(
+                    state if state in {"performed", "unknown", "not_performed"}
+                    else "pending"
+                ),
+                created_at="2026-12-27T10:00:30+08:00",
+                updated_at="2026-12-27T10:00:30+08:00",
+            )))
+
+    def _confirmation_parameters(self, connection, base_decision_id, base_reply_id, followup_id, **extra):
+        """基于旧 holding 决定构造新的恢复/确认决定参数。"""
+
+        row = connection.execute(
+            "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+            (base_decision_id,),
+        ).fetchone()
+        parameters = dict(json.loads(row["decision_value"])["parameters"])
+        parameters.update({
+            "skip_top_actions": False,
+            "action_confirmation_pending": True,
+            "holding_recovery": True,
+            "holding_recovery_decision_id": base_decision_id,
+            "holding_recovery_reply_decision_id": base_reply_id,
+            "holding_recovery_followup_ids": [followup_id],
+            "intent": "interested",
+            "response_mode": "draft",
+            "human_reason_codes": [],
+            "missing_fact_keys": [],
+            "used_fact_keys": [],
+            "todo_required": False,
+        })
+        parameters.update(extra)
+        return parameters
+
+    def _save_confirmation_decision(
+        self, connection, ctx, base_decision_id, base_reply_id, followup_id,
+        *, reply_text=True, **extra,
+    ):
+        """保存一条合成恢复/固定确认句决定并返回主键。"""
+
+        parameters = self._confirmation_parameters(
+            connection, base_decision_id, base_reply_id, followup_id, **extra)
+        return records.save_hr_decision(
+            ctx, self.MESSAGE_KEY,
+            HRWorkflowDecision(
+                action="send_text" if reply_text else "record_decision",
+                authorized=True,
+                parameters={"message_key": self.MESSAGE_KEY, **parameters},
+                reason="hr_intent_and_reply_strategy",
+            ),
+            self.CONFIRMATION if reply_text else None,
+        )
+
+    def _write_fake_confirmation(
+        self, connection, ctx, base_decision_id, base_reply_id, followup_id,
+        *, outbound_key="boss:unread:outbound:synthetic-fake-confirmation",
+    ):
+        """按旧复用租约路径写入假已发送确认记录与已结案待办。"""
+
+        decision_id = self._save_confirmation_decision(
+            connection, ctx, base_decision_id, base_reply_id, followup_id)
+        reply_id, reserved = records.reserve_hr_reply(
+            ctx, self.MESSAGE_KEY, decision_id, allow_holding_recovery=True)
+        self.assertTrue(reserved)
+        outbound = HRMessage(
+            message_key=outbound_key,
+            conversation_key=self.CONVERSATION_KEY, platform="boss",
+            direction="outbound", message_type="text", content=self.CONFIRMATION,
+            classification="new_outbound_verified",
+            reason_code="unread_hr_reply_verified",
+            observed_at="2026-12-27T10:02:00+08:00",
+        )
+        records.record_hr_reply_result(
+            ctx, reply_id, "sent", outbound_message=outbound)
+        records.reconcile_pending_followups_after_outbound(
+            ctx, conversation_key=self.CONVERSATION_KEY,
+            outbound_message_key=outbound_key,
+            outbound_observed_at=outbound.observed_at,
+        )
+        return decision_id, reply_id
+
+    def _insert_capture_row(self, connection, ctx, capture_key):
+        """写入回复节点所需的最小合成采集快照。"""
+
+        with transaction(connection):
+            insert_model(connection, WorkflowDecisionRecord(
+                operation_id=ctx.operation_id, workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="hr_capture", subject_type="capture",
+                subject_key=capture_key,
+                decision_value=json.dumps({
+                    "version": 1, "state": "captured", "complete": True,
+                    "conversation_key": self.CONVERSATION_KEY,
+                    "target_message_key": self.MESSAGE_KEY,
+                    "messages": [], "history_messages": [],
+                }, ensure_ascii=False, separators=(",", ":")),
+                authorized=False, authorization_source="none",
+                authorization_note="synthetic_capture", action_taken=False,
+                action_result="complete", created_at="2026-12-27T10:03:00+08:00",
+                updated_at="2026-12-27T10:03:00+08:00",
+            ))
+
+    def _disclosed_confirmation_runtime(self, ctx, *, send_text):
+        """装配回复节点运行时，使旧 holding 历史视为已披露固定确认句。"""
+
+        connection = ctx.connection
+        with transaction(connection):
+            connection.execute(
+                """UPDATE hr_messages SET content = ?
+                   WHERE message_key = 'synthetic-out-holding'""",
+                (self.HOLDING_TEXT + " 合成披露身份",),
+            )
+        runtime = _visual_runtime()
+        runtime.ctx = ctx
+        runtime.authorize_replies = True
+        runtime.profile = SimpleNamespace(
+            identity=SimpleNamespace(disclosure="合成披露身份"),
+        )
+        runtime.actions = SimpleNamespace(
+            read_conversation=lambda **_kwargs: (_ for _ in ()).throw(
+                AssertionError("reply recovery must not reread conversation")),
+            send_text=send_text,
+        )
+        return runtime
 
     def test_pending_recovery_requires_matched_pure_attachment_branch_and_pending_followup(self):
         """只有 matched 纯附件/联系方式旧 holding + 同键纯原因 pending 待办可恢复。"""
@@ -1480,6 +1630,23 @@ class HoldingAttachmentRecoveryTests(unittest.TestCase):
         )
         records.record_hr_reply_result(
             ctx, reply_id, "sent", outbound_message=outbound)
+        with transaction(connection):
+            insert_model(connection, WorkflowDecisionRecord(
+                operation_id=ctx.operation_id, workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="graph_action", subject_type="message",
+                subject_key=self.MESSAGE_KEY,
+                decision_value=json.dumps({
+                    "version": 1, "state": "performed",
+                    "action_type": "unread_reply_send", "subject_type": "message",
+                    "subject_key": self.MESSAGE_KEY, "payload": {},
+                    "scope": records.holding_recovery_reply_scope(reply_id),
+                    "transitions": [],
+                }, ensure_ascii=False, separators=(",", ":")),
+                authorized=False, authorization_source="none",
+                authorization_note="graph_action_reserved", action_taken=1,
+                action_result="performed", created_at="2026-12-27T10:02:00+08:00",
+                updated_at="2026-12-27T10:02:00+08:00",
+            ))
         closed = records.reconcile_pending_followups_after_outbound(
             ctx,
             conversation_key=self.CONVERSATION_KEY,
@@ -1531,6 +1698,562 @@ class HoldingAttachmentRecoveryTests(unittest.TestCase):
                 allow_holding_recovery=True,
             )
         self.assertEqual(duplicate.exception.reason, "hr_reply_snippet_unresolved")
+
+
+    def test_unverified_confirmation_is_repaired_idempotently_and_blocks_duplicate_resend(self):
+        """假确认回复被失效并删除假出站，重开待办后只允许再预留一次真实确认。"""
+
+        connection, ctx, old_decision_id, old_reply_id, followup_id = self._database()
+        self._insert_graph_action_row(connection, ctx, "unread_reply_input", "performed")
+        self._insert_graph_action_row(connection, ctx, "unread_reply_send", "performed")
+        fake_key = "boss:unread:outbound:synthetic-fake-confirmation"
+        _fake_decision_id, fake_reply_id = self._write_fake_confirmation(
+            connection, ctx, old_decision_id, old_reply_id, followup_id,
+            outbound_key=fake_key,
+        )
+
+        recovery = records.pending_attachment_holding_recovery(
+            connection, self.MESSAGE_KEY)
+        self.assertIsNotNone(recovery)
+        self.assertEqual(recovery["state"], "unverified_confirmation")
+        self.assertEqual(recovery["reply_decision_id"], old_reply_id)
+        self.assertEqual(recovery["previous_decision_id"], old_decision_id)
+        self.assertEqual(recovery["invalid_confirmation_reply_id"], fake_reply_id)
+        self.assertEqual(recovery["invalid_outbound_message_key"], fake_key)
+        self.assertEqual(recovery["reopen_followup_ids"], (followup_id,))
+        self.assertEqual(recovery["followup_ids"], (followup_id,))
+
+        # 准备修复前，即使带 allow_holding_recovery 也因假记录仍为 performed 而拒绝。
+        blocked_decision = self._save_confirmation_decision(
+            connection, ctx, old_decision_id, old_reply_id, followup_id,
+            context_digest="synthetic-recovery-before-repair",
+        )
+        with self.assertRaises(records.RecordError) as blocked:
+            records.reserve_hr_reply(
+                ctx, self.MESSAGE_KEY, blocked_decision,
+                allow_holding_recovery=True,
+            )
+        self.assertEqual(blocked.exception.reason, "hr_reply_snippet_unresolved")
+
+        prepared = records.prepare_attachment_holding_recovery(ctx, self.MESSAGE_KEY)
+        self.assertIsNotNone(prepared)
+        self.assertEqual(prepared["state"], "pending_followup")
+        self.assertIsNone(prepared["invalid_confirmation_reply_id"])
+        self.assertEqual(prepared["followup_ids"], (followup_id,))
+        self.assertEqual(prepared["reopen_followup_ids"], ())
+        fake_row = connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+            (fake_reply_id,),
+        ).fetchone()
+        self.assertEqual(fake_row["action_result"], "not_performed")
+        fake_payload = json.loads(fake_row["decision_value"])
+        self.assertEqual(fake_payload["state"], "not_performed")
+        self.assertEqual(fake_payload["resolution"], "unverified_send_invalidated")
+        self.assertNotIn("outbound_message_key", fake_payload)
+        self.assertEqual(
+            fake_payload["invalidated_outbound"]["message_key"], fake_key)
+        self.assertEqual(connection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE message_key = ?", (fake_key,),
+        ).fetchone()[0], 0)
+        self.assertEqual(connection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE message_key = 'synthetic-out-holding'",
+        ).fetchone()[0], 1)
+        followup = connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+            (followup_id,),
+        ).fetchone()
+        self.assertEqual(followup["action_result"], "pending")
+        followup_payload = json.loads(followup["decision_value"])
+        self.assertEqual(followup_payload["state"], "pending")
+        self.assertEqual(
+            followup_payload["transitions"][-1]["reason"],
+            "holding_recovery_invalidated_confirmation",
+        )
+
+        transitions_before = len(followup_payload["transitions"])
+        prepared_again = records.prepare_attachment_holding_recovery(
+            ctx, self.MESSAGE_KEY)
+        self.assertEqual(prepared_again["state"], "pending_followup")
+        followup_again = json.loads(connection.execute(
+            "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+            (followup_id,),
+        ).fetchone()[0])
+        self.assertEqual(len(followup_again["transitions"]), transitions_before)
+
+        new_decision = self._save_confirmation_decision(
+            connection, ctx, old_decision_id, old_reply_id, followup_id,
+            context_digest="synthetic-recovery-after-repair",
+        )
+        new_reply_id, reserved = records.reserve_hr_reply(
+            ctx, self.MESSAGE_KEY, new_decision, allow_holding_recovery=True)
+        self.assertTrue(reserved)
+        self.assertNotEqual(new_reply_id, fake_reply_id)
+        new_outbound_key = "boss:unread:outbound:synthetic-real-confirmation"
+        self._insert_graph_action_row(
+            connection, ctx, "unread_reply_send", "performed",
+            scope=records.holding_recovery_reply_scope(new_reply_id),
+        )
+        records.record_hr_reply_result(
+            ctx, new_reply_id, "sent", outbound_message=HRMessage(
+                message_key=new_outbound_key,
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                direction="outbound", message_type="text",
+                content=self.CONFIRMATION, classification="new_outbound_verified",
+                reason_code="unread_hr_reply_verified",
+                observed_at="2026-12-27T10:04:00+08:00",
+            ),
+        )
+        records.reconcile_pending_followups_after_outbound(
+            ctx, conversation_key=self.CONVERSATION_KEY,
+            outbound_message_key=new_outbound_key,
+            outbound_observed_at="2026-12-27T10:04:00+08:00",
+        )
+        self.assertIsNone(records.pending_attachment_holding_recovery(
+            connection, self.MESSAGE_KEY))
+        with self.assertRaises(records.RecordError) as duplicate:
+            records.reserve_hr_reply(
+                ctx, self.MESSAGE_KEY,
+                self._save_confirmation_decision(
+                    connection, ctx, old_decision_id, old_reply_id, followup_id,
+                    context_digest="synthetic-recovery-duplicate",
+                ),
+                allow_holding_recovery=True,
+            )
+        self.assertEqual(duplicate.exception.reason, "hr_reply_snippet_unresolved")
+
+    def test_misclosed_answered_followup_recovers_only_when_closed_by_holding_reconcile(self):
+        """已答对账误结案的待办可重开；真实回复/人工结案仍拒绝恢复。"""
+
+        connection, ctx, old_decision_id, old_reply_id, followup_id = self._database()
+        records.reconcile_pending_followups_after_outbound(
+            ctx, conversation_key=self.CONVERSATION_KEY,
+            outbound_message_key="synthetic-out-holding",
+            outbound_observed_at="2026-12-27T10:01:00+08:00",
+        )
+        recovery = records.pending_attachment_holding_recovery(
+            connection, self.MESSAGE_KEY)
+        self.assertIsNotNone(recovery)
+        self.assertEqual(recovery["state"], "misclosed_followup")
+        self.assertEqual(recovery["reply_decision_id"], old_reply_id)
+        self.assertEqual(recovery["previous_decision_id"], old_decision_id)
+        self.assertEqual(recovery["reopen_followup_ids"], (followup_id,))
+        self.assertEqual(recovery["followup_ids"], (followup_id,))
+        prepared = records.prepare_attachment_holding_recovery(ctx, self.MESSAGE_KEY)
+        self.assertEqual(prepared["state"], "pending_followup")
+        self.assertEqual(prepared["reopen_followup_ids"], ())
+        followup = connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+            (followup_id,),
+        ).fetchone()
+        self.assertEqual(followup["action_result"], "pending")
+        self.assertEqual(
+            json.loads(followup["decision_value"])["transitions"][-1]["reason"],
+            "holding_recovery_reopened_misclosed_followup",
+        )
+
+        connection2, ctx2, _, _, followup_id2 = self._database()
+        with transaction(connection2):
+            row = connection2.execute(
+                "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                (followup_id2,),
+            ).fetchone()
+            payload = json.loads(row["decision_value"])
+            payload["state"] = "answered"
+            payload["transitions"] = [{
+                "from": "pending", "to": "answered",
+                "at": "2026-12-27T10:05:00+08:00",
+                "reply_decision_id": 999,
+                "outbound_message_key": "synthetic-real-reply",
+            }]
+            connection2.execute(
+                """UPDATE workflow_decisions SET action_result = 'answered',
+                     decision_value = ? WHERE id = ?""",
+                (json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                 followup_id2),
+            )
+        self.assertIsNone(records.pending_attachment_holding_recovery(
+            connection2, self.MESSAGE_KEY))
+        self.assertIsNone(records.prepare_attachment_holding_recovery(
+            ctx2, self.MESSAGE_KEY))
+        self.assertEqual(connection2.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?",
+            (followup_id2,),
+        ).fetchone()[0], "answered")
+
+    def test_reply_node_uses_new_scoped_lease_when_old_holding_send_was_performed(self):
+        """旧 holding 发送租约 performed 时，新确认仍真实输入发送并写入新出站与租约。"""
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        connection, ctx, old_decision_id, old_reply_id, followup_id = self._database(
+            path=Path(temp.name) / "business.sqlite")
+        old_input_id = self._insert_graph_action_row(
+            connection, ctx, "unread_reply_input", "performed")
+        old_send_id = self._insert_graph_action_row(
+            connection, ctx, "unread_reply_send", "performed")
+        self._save_confirmation_decision(
+            connection, ctx, old_decision_id, old_reply_id, followup_id)
+        capture_key = "synthetic-holding-recovery-capture"
+        self._insert_capture_row(connection, ctx, capture_key)
+        sent = []
+
+        def send_text(ref, text, **kwargs):
+            """合成真实发送：触达输入核验回调并返回唯一新增出站。"""
+
+            sent.append(text)
+            verify = kwargs.get("on_input_verified")
+            if verify is not None and not verify():
+                raise AssertionError("synthetic input verification rejected")
+            return SimpleNamespace(
+                status="performed", new_outbound_messages=1, reason=None,
+                input_method_restore="restored",
+                page=PageState(PageKind.CHAT), ui_xml="<hierarchy/>",
+            )
+
+        runtime = self._disclosed_confirmation_runtime(ctx, send_text=send_text)
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {
+            "target": dict(_SYNTHETIC_TARGET),
+            "target_message_key": self.MESSAGE_KEY,
+            "conversation_key": self.CONVERSATION_KEY,
+            "capture_key": capture_key,
+            "action_confirmation_pending": True,
+            "holding_recovery": True,
+            "top_authorized": True,
+            "intent": "needs_human",
+            "response_mode": "human_review",
+        }
+        result = node.reply(state)
+        self.assertEqual(result.get("reply_state"), "sent", result)
+        self.assertEqual(sent, [self.CONFIRMATION])
+        latest_reply = records.latest_hr_reply(connection, self.MESSAGE_KEY)
+        self.assertEqual(latest_reply["action_result"], "performed")
+        new_reply_id = int(latest_reply["id"])
+        self.assertGreater(new_reply_id, old_send_id)
+        new_scope = records.holding_recovery_reply_scope(new_reply_id)
+        scoped = {}
+        for row in connection.execute(
+            """SELECT id, decision_value, action_result FROM workflow_decisions
+               WHERE decision_type = 'graph_action' AND subject_type = 'message'
+                 AND subject_key = ? ORDER BY id""",
+            (self.MESSAGE_KEY,),
+        ).fetchall():
+            payload = json.loads(row["decision_value"])
+            if payload.get("scope") == new_scope:
+                scoped[(int(row["id"]), payload.get("action_type"))] = (
+                    payload.get("state"), row["action_result"])
+        self.assertEqual(
+            [(action_type, values) for (_, action_type), values in sorted(scoped.items())],
+            [
+                ("unread_reply_input", ("performed", "performed")),
+                ("unread_reply_send", ("performed", "performed")),
+            ],
+        )
+        self.assertTrue(all(action_id > new_reply_id for action_id, _ in scoped))
+        for old_id in (old_input_id, old_send_id):
+            row = connection.execute(
+                "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                (old_id,),
+            ).fetchone()
+            self.assertEqual(row["action_result"], "performed")
+            self.assertNotIn("scope", json.loads(row["decision_value"]))
+        outbound_rows = connection.execute(
+            """SELECT message_key, content FROM hr_messages
+               WHERE direction = 'outbound' ORDER BY id""",
+        ).fetchall()
+        self.assertEqual(
+            [row["content"] for row in outbound_rows],
+            [self.HOLDING_TEXT + " 合成披露身份", self.CONFIRMATION],
+        )
+        self.assertNotEqual(
+            outbound_rows[0]["message_key"], outbound_rows[1]["message_key"])
+        self.assertEqual(
+            outbound_rows[1]["message_key"],
+            latest_reply["payload"]["outbound_message_key"],
+        )
+        self.assertEqual(connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?",
+            (followup_id,),
+        ).fetchone()[0], "answered")
+        self.assertIsNone(records.pending_attachment_holding_recovery(
+            connection, self.MESSAGE_KEY))
+
+    def test_reply_node_unknown_scoped_send_reconciles_without_replay(self):
+        """新作用域发送 unknown 时只读恢复，不重放发送也不写入假出站。"""
+
+        connection, ctx, old_decision_id, old_reply_id, followup_id = self._database()
+        self._insert_graph_action_row(connection, ctx, "unread_reply_send", "performed")
+        confirmation_decision = self._save_confirmation_decision(
+            connection, ctx, old_decision_id, old_reply_id, followup_id)
+        reply_id, reserved = records.reserve_hr_reply(
+            ctx, self.MESSAGE_KEY, confirmation_decision,
+            allow_holding_recovery=True,
+        )
+        self.assertTrue(reserved)
+        records.record_hr_reply_result(ctx, reply_id, "unknown")
+        self._insert_graph_action_row(
+            connection, ctx, "unread_reply_send", "unknown",
+            scope=records.holding_recovery_reply_scope(reply_id),
+        )
+        replay_calls = []
+        read_calls = []
+
+        def read_conversation(**kwargs):
+            """只读返回无可见消息，使发送恢复保持 unknown 而非放行。"""
+
+            read_calls.append(kwargs)
+            return SimpleNamespace(
+                ref=ConversationRef(contact="合成联系人", company="合成公司"),
+                messages=(),
+            )
+
+        def send_text(*_args, **_kwargs):
+            replay_calls.append(1)
+            raise AssertionError("unknown holding recovery send must not replay")
+
+        runtime = _visual_runtime()
+        runtime.ctx = ctx
+        runtime.authorize_replies = True
+        runtime.profile = SimpleNamespace(
+            identity=SimpleNamespace(disclosure="合成披露身份"),
+        )
+        runtime.actions = SimpleNamespace(
+            read_conversation=read_conversation, send_text=send_text,
+        )
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {
+            "target": dict(_SYNTHETIC_TARGET),
+            "target_message_key": self.MESSAGE_KEY,
+            "conversation_key": self.CONVERSATION_KEY,
+            "action_confirmation_pending": True,
+            "holding_recovery": True,
+            "top_authorized": True,
+        }
+        result = node.reply(state)
+        self.assertEqual(result["reply_state"], "unknown")
+        self.assertEqual(len(read_calls), 1)
+        self.assertEqual(replay_calls, [])
+        self.assertEqual(connection.execute(
+            """SELECT COUNT(*) FROM workflow_decisions
+               WHERE decision_type = 'hr_reply' AND subject_key = ?""",
+            (self.MESSAGE_KEY,),
+        ).fetchone()[0], 2)
+        self.assertEqual(connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?",
+            (reply_id,),
+        ).fetchone()[0], "unknown")
+        self.assertEqual(connection.execute(
+            """SELECT COUNT(*) FROM hr_messages
+               WHERE content = ? AND direction = 'outbound'""",
+            (self.CONFIRMATION,),
+        ).fetchone()[0], 0)
+
+    def test_decision_result_fake_and_misclosed_recovery_remains_explicit_target_only(self):
+        """假确认/误结案恢复只在显式目标生效，非显式扫描仍按已答跳过。"""
+
+        connection, ctx, old_decision_id, old_reply_id, followup_id = self._database()
+        _fake_decision_id, fake_reply_id = self._write_fake_confirmation(
+            connection, ctx, old_decision_id, old_reply_id, followup_id)
+        runtime = _visual_runtime()
+        runtime.ctx = ctx
+        node = unread_graph._UnreadGraphNodes(runtime)
+        capture = {
+            "result": "performed",
+            "inbound_keys": [self.MESSAGE_KEY],
+            "conversation_key": self.CONVERSATION_KEY,
+            "target_message_key": self.MESSAGE_KEY,
+            "messages": [], "history_messages": [],
+            "scope": "current_viewport", "latest_tail_visible": True,
+            "missing_or_truncated": [],
+        }
+        blocked = node._decision_result(
+            ctx, capture, ConversationRef(contact="合成联系人", company="合成公司"),
+            explicit_target=False,
+        )
+        self.assertTrue(blocked.get("already_answered"))
+        recovered = node._decision_result(
+            ctx, capture, ConversationRef(contact="合成联系人", company="合成公司"),
+            explicit_target=True,
+        )
+        self.assertEqual(recovered["status"], "ok")
+        self.assertFalse(recovered.get("already_answered"))
+        parameters = runtime.get_scratch(recovered["result_handle"])["parameters"]
+        self.assertTrue(parameters["holding_recovery"])
+        self.assertEqual(
+            parameters["holding_recovery_invalidated_reply_id"], fake_reply_id)
+        self.assertEqual(
+            parameters["holding_recovery_invalidated_outbound_message_key"],
+            "boss:unread:outbound:synthetic-fake-confirmation",
+        )
+        self.assertEqual(
+            parameters["holding_recovery_reopened_followup_ids"], [followup_id])
+        self.assertEqual(
+            parameters["holding_recovery_followup_ids"], [followup_id])
+        persisted = node._persist_decision({
+            "hr_decision_result": recovered,
+            "target": dict(_SYNTHETIC_TARGET),
+            "conversation_key": self.CONVERSATION_KEY,
+            "top_authorized": True,
+        }, ctx, capture)
+        self.assertTrue(persisted["decision_saved"])
+        self.assertTrue(persisted["holding_recovery"])
+        self.assertEqual(connection.execute(
+            """SELECT action_result FROM workflow_decisions WHERE id = ?""",
+            (fake_reply_id,),
+        ).fetchone()[0], "not_performed")
+        self.assertEqual(connection.execute(
+            """SELECT action_result FROM workflow_decisions WHERE id = ?""",
+            (followup_id,),
+        ).fetchone()[0], "pending")
+
+    def test_scoped_graph_action_reservation_isolated_from_legacy_and_async_duplicate(self):
+        """同消息键旧租约与新作用域租约并存；同作用域并发预留只返回观察状态。"""
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        connection = initialized_db(Path(temp.name) / "business.sqlite")
+        self.addCleanup(connection.close)
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id="op-scope-reserve", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-27T10:00:00+08:00",
+            ))
+        ctx = RunContext(connection, "op-scope-reserve", 120)
+        legacy = records.reserve_graph_action(
+            ctx, workflow_id=records.HR_WORKFLOW_ID,
+            action_type="unread_reply_send", subject_type="message",
+            subject_key=self.MESSAGE_KEY,
+        )
+        self.assertTrue(legacy.authority)
+        records.record_graph_action_result(
+            ctx, legacy.decision_id, "performed",
+            workflow_id=records.HR_WORKFLOW_ID, subject_key=self.MESSAGE_KEY,
+            evidence={"action": "reply", "step": "send"},
+        )
+        legacy.hold.release()
+
+        scope = records.holding_recovery_reply_scope(12345)
+        first = records.reserve_graph_action(
+            ctx, workflow_id=records.HR_WORKFLOW_ID,
+            action_type="unread_reply_send", subject_type="message",
+            subject_key=self.MESSAGE_KEY, scope=scope,
+        )
+        self.assertTrue(first.authority)
+        self.assertNotEqual(first.decision_id, legacy.decision_id)
+        duplicate = records.reserve_graph_action(
+            ctx, workflow_id=records.HR_WORKFLOW_ID,
+            action_type="unread_reply_send", subject_type="message",
+            subject_key=self.MESSAGE_KEY, scope=scope,
+        )
+        self.assertFalse(duplicate.authority)
+        self.assertTrue(duplicate.holder_active)
+        self.assertEqual(duplicate.decision_id, first.decision_id)
+        self.assertEqual(duplicate.state, "reserved")
+        records.record_graph_action_result(
+            ctx, first.decision_id, "performed",
+            workflow_id=records.HR_WORKFLOW_ID, subject_key=self.MESSAGE_KEY,
+            evidence={"action": "reply", "step": "send"},
+        )
+        first.hold.release()
+        after = records.reserve_graph_action(
+            ctx, workflow_id=records.HR_WORKFLOW_ID,
+            action_type="unread_reply_send", subject_type="message",
+            subject_key=self.MESSAGE_KEY, scope=scope,
+        )
+        self.assertFalse(after.authority)
+        self.assertEqual(after.state, "performed")
+        self.assertEqual(after.decision_id, first.decision_id)
+        latest_scoped = records.latest_root_graph_action(
+            connection, workflow_id=records.HR_WORKFLOW_ID,
+            operation_id=ctx.operation_id,
+            action_type="unread_reply_send", subject_key=self.MESSAGE_KEY,
+            scope=scope,
+        )
+        latest_legacy = records.latest_root_graph_action(
+            connection, workflow_id=records.HR_WORKFLOW_ID,
+            operation_id=ctx.operation_id,
+            action_type="unread_reply_send", subject_key=self.MESSAGE_KEY,
+        )
+        latest_any = records.latest_root_graph_action(
+            connection, workflow_id=records.HR_WORKFLOW_ID,
+            operation_id=ctx.operation_id,
+            action_type="unread_reply_send", subject_key=self.MESSAGE_KEY,
+            any_scope=True,
+        )
+        self.assertEqual(latest_scoped.decision_id, first.decision_id)
+        self.assertEqual(latest_legacy.decision_id, legacy.decision_id)
+        self.assertEqual(latest_any.decision_id, first.decision_id)
+
+    def test_concurrent_prepare_repairs_fake_confirmation_exactly_once(self):
+        """两连接并发准备同一假确认会话时串行修复，结果一致且只保留一次重开审计。"""
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "business.sqlite"
+        connection, ctx, old_decision_id, old_reply_id, followup_id = self._database(
+            path=path)
+        self._insert_graph_action_row(connection, ctx, "unread_reply_send", "performed")
+        fake_key = "boss:unread:outbound:synthetic-concurrent-fake"
+        _decision_id, fake_reply_id = self._write_fake_confirmation(
+            connection, ctx, old_decision_id, old_reply_id, followup_id,
+            outbound_key=fake_key,
+        )
+        barrier = threading.Barrier(2)
+        results = [None, None]
+        errors = []
+
+        def worker(index):
+            """线程内打开独立连接，并发调用同一恢复准备函数并收集结果。"""
+
+            worker_connection = open_db(
+                path, initialize=False, create=False, timeout=5.0)
+            try:
+                worker_ctx = RunContext(
+                    worker_connection, "op-holding-recovery", 60)
+                barrier.wait(timeout=5)
+                results[index] = records.prepare_attachment_holding_recovery(
+                    worker_ctx, self.MESSAGE_KEY)
+            except Exception as error:  # noqa: BLE001 - 测试汇总线程异常后断言
+                errors.append(error)
+            finally:
+                worker_connection.close()
+
+        threads = [threading.Thread(target=worker, args=(index,)) for index in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(errors, [])
+        for result in results:
+            self.assertIsNotNone(result)
+            self.assertEqual(result["state"], "pending_followup")
+            self.assertEqual(result["followup_ids"], (followup_id,))
+        connection.close()
+        inspection = open_db(path, initialize=False, create=False)
+        self.addCleanup(inspection.close)
+        fake_row = inspection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+            (fake_reply_id,),
+        ).fetchone()
+        self.assertEqual(fake_row["action_result"], "not_performed")
+        self.assertEqual(
+            json.loads(fake_row["decision_value"])["resolution"],
+            "unverified_send_invalidated",
+        )
+        self.assertEqual(inspection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE message_key = ?", (fake_key,),
+        ).fetchone()[0], 0)
+        followup = json.loads(inspection.execute(
+            "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+            (followup_id,),
+        ).fetchone()[0])
+        self.assertEqual(followup["state"], "pending")
+        self.assertEqual(
+            [item.get("reason") for item in followup["transitions"]
+             if item.get("to") == "pending"],
+            ["holding_recovery_invalidated_confirmation"],
+        )
 
 
 class UnreadTopActionsSettledTests(unittest.TestCase):

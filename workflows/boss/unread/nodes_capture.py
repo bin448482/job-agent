@@ -162,7 +162,9 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
             and state.get("capture_key")
             and state.get("conversation_key")
         ):
-            pending_send = self._latest(REPLY_SEND_TYPE, pending_target)
+            pending_send = self._latest(
+                REPLY_SEND_TYPE, pending_target, any_scope=True,
+            )
             if pending_send is not None and (
                 pending_send.inflight or pending_send.state in {"reserved", "unknown"}
             ):
@@ -270,7 +272,9 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
         capture_result = capture.get("result")
         target_key = capture.get("target_message_key") or state.get("target_message_key")
         if capture_result == "already_answered" and isinstance(target_key, str):
-            pending_send = self._latest(REPLY_SEND_TYPE, target_key)
+            pending_send = self._latest(
+                REPLY_SEND_TYPE, target_key, any_scope=True,
+            )
             if pending_send is not None and (
                 pending_send.inflight or pending_send.state in {"reserved", "unknown"}
             ):

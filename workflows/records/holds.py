@@ -60,6 +60,7 @@ class GraphActionLease:
     holder_active: bool = False
     hold: Any | None = None
     inflight: bool = False
+    scope: str | None = None
 
 
 def _connection_main_path(conn: sqlite3.Connection) -> str:
@@ -180,6 +181,7 @@ def _lease_from_row(row: sqlite3.Row) -> GraphActionLease:
     target = inner.get("target")
     page_kind = inner.get("page_kind")
     owner_pid = payload.get("owner_pid")
+    scope = payload.get("scope")
     return GraphActionLease(
         decision_id=int(row["id"]),
         authority=False,
@@ -192,6 +194,7 @@ def _lease_from_row(row: sqlite3.Row) -> GraphActionLease:
         reconcile_attempts=int(payload.get("reconcile_attempts") or 0),
         holder_active=False,
         inflight=bool(payload.get("inflight")),
+        scope=scope if isinstance(scope, str) and scope else None,
     )
 
 
@@ -216,17 +219,22 @@ def reserve_graph_action(
     subject_type: str,
     subject_key: str,
     payload: dict[str, Any] | None = None,
+    scope: str | None = None,
 ) -> GraphActionLease:
-    """按 workflow+主体键+动作类型原子预留，并把独占权与可观察记录绑定。
+    """按 workflow+主体键+动作类型(+可选作用域)原子预留并绑定独占记录。
 
-    业务键包含动作类型，同一会话的微信、电话和文本回复各自独立；已有
-    同类型记录只返回观察状态。新建记录在同一数据库写事务内取得本机执行
-    锁后才提交，避免"预留已提交但尚未上锁"的竞争窗口。
+    业务键包含动作类型，同一会话的微信、电话和文本回复各自独立；可选
+    ``scope`` 用于同一入站键跨回复阶段（例如旧 holding 与新确认句）隔离
+    输入/发送租约，未传时保持既有业务键与记录格式。已有同类型同作用域
+    记录只返回观察状态。新建记录在同一数据库写事务内取得本机执行锁后才
+    提交，避免"预留已提交但尚未上锁"的竞争窗口。
     """
 
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
     action_type = _validate_record_key(action_type, "graph_action_type_invalid")
     subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
+    if scope is not None:
+        scope = _validate_record_key(scope, "graph_action_scope_invalid")
     if subject_type not in _GRAPH_ACTION_SUBJECT_TYPES:
         raise RecordError("graph_action_subject_type_invalid")
     now = ctx.now_local()
@@ -247,9 +255,14 @@ def reserve_graph_action(
                 value = _decode_record_json(row["decision_value"])
             except RecordError:
                 continue
-            if value.get("action_type") == action_type:
-                existing = row
-                break
+            if value.get("action_type") != action_type:
+                continue
+            row_scope = value.get("scope")
+            row_scope = row_scope if isinstance(row_scope, str) and row_scope else None
+            if row_scope != scope:
+                continue
+            existing = row
+            break
         if existing is not None:
             lease = _lease_from_row(existing)
             if lease.state in {"performed", "not_performed"}:
@@ -262,7 +275,7 @@ def reserve_graph_action(
                 lease = replace(lease, hold=hold, holder_active=False)
             ctx.connection.commit()
             return lease
-        encoded = _record_json({
+        encoded_payload = {
             "version": _HR_RECORD_VERSION,
             "state": "reserved",
             "action_type": action_type,
@@ -274,7 +287,10 @@ def reserve_graph_action(
             "claimed_at": now,
             "reconcile_attempts": 0,
             "transitions": [],
-        })
+        }
+        if scope is not None:
+            encoded_payload["scope"] = scope
+        encoded = _record_json(encoded_payload)
         decision_id = int(insert_model(ctx.connection, WorkflowDecision(
             operation_id=ctx.operation_id,
             workflow_id=workflow_id,
@@ -307,6 +323,7 @@ def reserve_graph_action(
             reconcile_attempts=0,
             holder_active=False,
             hold=hold,
+            scope=scope,
         )
     except RecordError:
         if hold is not None:
@@ -332,18 +349,24 @@ def latest_root_graph_action(
     operation_id: str,
     action_type: str | None = None,
     subject_key: str | None = None,
+    scope: str | None = None,
+    any_scope: bool = False,
 ) -> GraphActionLease | None:
     """读取根 operation 的图动作记录，作为恢复时的业务库事实来源。
 
     传入 ``action_type`` 时只绑定同一步骤；传入 ``subject_key`` 时只绑定同一
     目标会话/消息，避免把上一会话的动作结果当成当前目标。同一会话的简历、
-    微信、电话互不代替。
+    微信、电话互不代替。默认只匹配未设置作用域的既有业务键；指定
+    ``scope`` 时匹配同作用域记录，``any_scope=True`` 时忽略作用域选择最新
+    同动作类型记录（供未决检查发现跨阶段的新租约）。
     """
 
     workflow_id = _validate_record_key(workflow_id, "graph_action_workflow_invalid")
     operation_id = _validate_record_key(operation_id, "graph_action_operation_invalid")
     if subject_key is not None:
         subject_key = _validate_record_key(subject_key, "graph_action_subject_invalid")
+    if scope is not None:
+        scope = _validate_record_key(scope, "graph_action_scope_invalid")
     rows = conn.execute(
         """SELECT id, decision_value, action_result, subject_key
            FROM workflow_decisions
@@ -354,14 +377,18 @@ def latest_root_graph_action(
     for row in rows:
         if subject_key is not None and row["subject_key"] != subject_key:
             continue
-        if action_type is None:
-            return _lease_from_row(row)
         try:
             value = _decode_record_json(row["decision_value"])
         except RecordError:
             continue
-        if value.get("action_type") == action_type:
-            return _lease_from_row(row)
+        if action_type is not None and value.get("action_type") != action_type:
+            continue
+        if not any_scope:
+            row_scope = value.get("scope")
+            row_scope = row_scope if isinstance(row_scope, str) and row_scope else None
+            if row_scope != scope:
+                continue
+        return _lease_from_row(row)
     return None
 
 

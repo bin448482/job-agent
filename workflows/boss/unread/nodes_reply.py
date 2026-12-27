@@ -43,10 +43,18 @@ class _UnreadReplyNodes(_UnreadNodeBase):
         conversation_key = state.get("conversation_key")
         if ref is None or not target_key or not conversation_key:
             return {"stage": "reply", **_pause(state, "conversation_identity_unavailable", "chat")}
-        early_send = self._latest(REPLY_SEND_TYPE, target_key)
+        # holding 恢复确认回复使用按当前 hr_reply 决策隔离的作用域租约，绝不复用
+        # 同一 target_key 上旧 holding 发送的已 performed 输入/发送租约。
+        holding_recovery = state.get("holding_recovery") is True
+        latest_reply = records.latest_hr_reply(owner.connection, target_key)
+        early_scope = (
+            records.holding_recovery_reply_scope(int(latest_reply["id"]))
+            if holding_recovery and latest_reply is not None else None
+        )
+        early_send = self._latest(REPLY_SEND_TYPE, target_key, scope=early_scope)
         needs_reconcile = False
         if early_send is not None and early_send.state == "performed":
-            recorded_reply = records.latest_hr_reply(owner.connection, target_key)
+            recorded_reply = latest_reply
             needs_reconcile = (
                 recorded_reply is not None
                 and recorded_reply["operation_id"] == owner.operation_id
@@ -129,10 +137,17 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                 or capture.get("target_message_key") != target_key
                 or capture.get("conversation_key") != conversation_key):
             return {"stage": "reply", **_pause(state, "reply_target_mismatch", "chat")}
+        if holding_recovery and owner.connection is not None:
+            try:
+                # 保存前的幂等准备；若上一节点未执行而此处直接续跑，同样先失效
+                # 假确认/重开误结案待办，再由 reserve 的恢复判定硬性校验。
+                records.prepare_attachment_holding_recovery(owner, target_key)
+            except records.RecordError as error:
+                return {"stage": "reply", **_pause(state, error.reason, "chat")}
         try:
             reply_decision_id, reserved = records.reserve_hr_reply(
                 owner, target_key, int(previous["id"]),
-                allow_holding_recovery=bool(state.get("holding_recovery")),
+                allow_holding_recovery=holding_recovery,
             )
         except records.RecordError as error:
             return {"stage": "reply", **_pause(state, error.reason, "chat")}
@@ -148,8 +163,12 @@ class _UnreadReplyNodes(_UnreadNodeBase):
             side_effect_state="reserved",
         )
 
-        input_lease = self._latest(REPLY_INPUT_TYPE, target_key)
-        send_lease = self._latest(REPLY_SEND_TYPE, target_key)
+        reply_scope = (
+            records.holding_recovery_reply_scope(reply_decision_id)
+            if holding_recovery else None
+        )
+        input_lease = self._latest(REPLY_INPUT_TYPE, target_key, scope=reply_scope)
+        send_lease = self._latest(REPLY_SEND_TYPE, target_key, scope=reply_scope)
         if send_lease is not None and send_lease.state == "performed":
             return self._record_reply_sent(
                 state, owner, target_key, conversation_key, reply_text, mode,
@@ -183,13 +202,14 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                 observed=True,
             ):
                 return {"stage": "reply", **_pause(state, "graph_action_record_failed", "chat")}
-            input_lease = self._latest(REPLY_INPUT_TYPE, target_key)
+            input_lease = self._latest(REPLY_INPUT_TYPE, target_key, scope=reply_scope)
 
         if input_lease is None:
             try:
                 input_lease = self._reserve(
                     REPLY_INPUT_TYPE, target_key, ref,
                     subject_type="message", subject_key=target_key,
+                    scope=reply_scope,
                 )
             except records.RecordError as error:
                 return {"stage": "reply", **_pause(state, error.reason, "chat")}
@@ -215,6 +235,7 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                 send_lease = self._reserve(
                     REPLY_SEND_TYPE, target_key, ref,
                     subject_type="message", subject_key=target_key,
+                    scope=reply_scope,
                 )
             except records.RecordError as error:
                 return {"stage": "reply", **_pause(state, error.reason, "chat")}
@@ -453,7 +474,13 @@ class _UnreadReplyNodes(_UnreadNodeBase):
                 observed=send_lease.state == "unknown" or send_lease.inflight,
             ):
                 return {"stage": "reply", **_pause(state, "graph_action_record_failed", "chat")}
-        outbound = _outbound_record(owner, conversation_key, target_key, reply_text)
+        outbound = _outbound_record(
+            owner, conversation_key, target_key, reply_text,
+            scope=(
+                records.holding_recovery_reply_scope(reply_decision_id)
+                if state.get("holding_recovery") is True else None
+            ),
+        )
         try:
             latest = records.latest_hr_reply(owner.connection, target_key)
             if latest is not None and int(latest["id"]) == reply_decision_id and latest["action_result"] == "unknown":
