@@ -106,6 +106,7 @@ class UnreadGraphState(TypedDict, total=False):
     target_message_key: str | None
     decision_saved: bool
     skip_top_actions: bool
+    role_fit: str | None
     response_mode: str | None
     intent: str | None
     rejected_delete_continue: bool

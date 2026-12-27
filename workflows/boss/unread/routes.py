@@ -173,7 +173,7 @@ def _route_after_decide(state: UnreadGraphState) -> str:
     if state.get("intent") == "rejected":
         # 明确拒绝：进入独立的手机端删除分支；未授权时该分支回落到原拒绝路径。
         return "rejected_delete"
-    if state.get("skip_top_actions"):
+    if state.get("skip_top_actions") or not _top_actions_allowed(state):
         return "reply"
     return "review_top_entries"
 
@@ -200,6 +200,8 @@ def _route_after_top_entries(state: UnreadGraphState) -> str:
         return "reply"
     if state.get("skip_conversation"):
         return "finish_conversation"
+    if state.get("skip_top_actions") or not _top_actions_allowed(state):
+        return "reply"
     return "resume_action"
 
 def _route_after_action(state: UnreadGraphState, kind: str) -> str:
@@ -210,6 +212,8 @@ def _route_after_action(state: UnreadGraphState, kind: str) -> str:
         return "recover"
     if state.get("skip_conversation"):
         return "finish_conversation"
+    if state.get("skip_top_actions") or not _top_actions_allowed(state):
+        return "reply"
     if kind == "phone" and state.get("top_authorized"):
         return "confirm_top_entries"
     return {
@@ -227,6 +231,8 @@ def _route_after_top_confirm(state: UnreadGraphState) -> str:
         return "recover"
     if state.get("skip_conversation"):
         return "finish_conversation"
+    if state.get("skip_top_actions") or not _top_actions_allowed(state):
+        return "reply"
     return "reply"
 
 def _route_after_reply(state: UnreadGraphState) -> str:

@@ -48,6 +48,13 @@ DUPLICATE_JOB_SKIP_REASONS = frozenset({
 })
 # 重复职位跳过的独立审计决定类型；不改写既有 conversation_start/send_text/unknown。
 DUPLICATE_JOB_DECISION = "job_duplicate"
+# 岗位方向不匹配/不确定时在打开或发送招呼前跳过的独立审计决定。
+JOB_ROLE_FILTER_DECISION = "job_role_filter"
+ROLE_MISMATCH_SKIP_REASON = "role_mismatch"
+ROLE_UNCERTAIN_SKIP_REASON = "role_uncertain"
+ROLE_FIT_SKIP_REASONS = frozenset({
+    ROLE_MISMATCH_SKIP_REASON, ROLE_UNCERTAIN_SKIP_REASON,
+})
 
 
 def unresolved_job_decisions(conn: sqlite3.Connection) -> list[dict[str, str]]:
@@ -623,21 +630,89 @@ def record_duplicate_job_skip(
         return int(insert_model(ctx.connection, decision))
 
 
+def record_role_fit_skip(
+    ctx: RunContext,
+    job_id: int,
+    *,
+    reason: str,
+    evidence: dict[str, Any] | None = None,
+) -> int:
+    """幂等写入岗位方向跳过审计决定，不改写原沟通/发送/unknown 记录。
+
+    仅接受 mismatch/uncertain 稳定原因与脱敏证据；同职位已有记录时返回既有主键
+    且零写库，写入失败抛 RecordError 供调用方在继续外部动作前暂停。
+    """
+
+    if type(job_id) is not int or job_id <= 0:
+        raise RecordError("role_filter_job_id_invalid")
+    if reason not in ROLE_FIT_SKIP_REASONS:
+        raise RecordError("role_filter_reason_invalid")
+    if evidence is not None and not isinstance(evidence, dict):
+        raise RecordError("role_filter_evidence_invalid")
+    now = ctx.now_local()
+    with transaction(ctx.connection):
+        job = ctx.connection.execute(
+            "SELECT id FROM jobs WHERE id = ? AND platform = 'boss'", (job_id,),
+        ).fetchone()
+        if job is None:
+            raise RecordError("role_filter_job_unavailable")
+        existing = ctx.connection.execute(
+            """SELECT id FROM workflow_decisions
+               WHERE workflow_id = ? AND subject_type = 'job' AND subject_key = ?
+                 AND decision_type = ? AND action_result = 'not_performed'
+               ORDER BY id LIMIT 1""",
+            (WORKFLOW_ID, str(job_id), JOB_ROLE_FILTER_DECISION),
+        ).fetchone()
+        if existing is not None:
+            return int(existing["id"])
+        payload: dict[str, Any] = {"version": _HR_RECORD_VERSION, "reason": reason}
+        if evidence is not None:
+            payload["evidence"] = dict(evidence)
+        decision = WorkflowDecision(
+            operation_id=ctx.operation_id,
+            workflow_id=WORKFLOW_ID,
+            decision_type=JOB_ROLE_FILTER_DECISION,
+            subject_type="job",
+            subject_key=str(job_id),
+            decision_value=_record_json(payload),
+            authorized=True,
+            authorization_source=ctx.authorization_source("job_send", True),
+            authorization_note="job_role_fit_skipped",
+            action_taken=False,
+            action_result="not_performed",
+            action_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        return int(insert_model(ctx.connection, decision))
+
+
 def job_decision_state(conn: sqlite3.Connection, job_id: int) -> str:
-    """区分已完成、待核对、建议跳过、重复跳过和仅保存过但尚未沟通的职位。"""
+    """区分已完成、待核对、建议跳过、重复跳过、岗位方向跳过与尚未沟通职位。"""
 
     subject = str(job_id)
     rows = conn.execute(
         """SELECT decision_type, action_result, decision_value FROM workflow_decisions
            WHERE workflow_id = ? AND subject_type = 'job' AND subject_key = ? AND decision_type IN
-             ('conversation_start', 'send_text', 'job_completed', ?)""",
-        (WORKFLOW_ID, subject, DUPLICATE_JOB_DECISION),
+             ('conversation_start', 'send_text', 'job_completed', ?, ?)""",
+        (WORKFLOW_ID, subject, DUPLICATE_JOB_DECISION, JOB_ROLE_FILTER_DECISION),
     ).fetchall()
     if any(
         row[0] == DUPLICATE_JOB_DECISION and row[1] == "not_performed"
         for row in rows
     ):
         return "skipped_duplicate"
+    for row in rows:
+        if row[0] != JOB_ROLE_FILTER_DECISION or row[1] != "not_performed":
+            continue
+        try:
+            payload = _decode_record_json(row[2])
+        except RecordError:
+            continue
+        if payload.get("reason") == ROLE_MISMATCH_SKIP_REASON:
+            return "skipped_role_mismatch"
+        if payload.get("reason") == ROLE_UNCERTAIN_SKIP_REASON:
+            return "skipped_role_uncertain"
     if any(row[0] == "job_completed" and row[1] == "performed" for row in rows):
         return "completed"
     if any(row[1] in {"pending", "unknown", "performed"} for row in rows):

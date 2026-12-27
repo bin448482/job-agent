@@ -1022,3 +1022,196 @@ class RoleFitDecisionTests(unittest.TestCase):
             }),
             "reply",
         )
+
+    def _tech_profile_with_floor(self) -> Profile:
+        """构造 AI/软件背景且期望薪资高于四十千的合成画像。"""
+
+        return self._tech_profile().model_copy(update={"salary_floor_k": 40})
+
+    def test_general_non_target_categories_override_wrong_interested_and_draft(self):
+        """教学/销售/客服/售后/低薪/校长/社群老师等明显非目标类别一律婉拒并跳过动作。"""
+
+        targets = (
+            "您好，虚构示例英语培训机构目前诚聘英语口语教师，综合薪酬范围15K到35K，可以聊聊吗？",
+            "我们正在招聘青少年英语培训课程老师，负责班级教学。",
+            "诚聘企业培训师/讲师，负责课程开发、教学管理与内部授课。",
+            "招聘教学管理，负责校区教学安排与教研管理。",
+            "招校长，负责校区整体运营与教学管理。",
+            "招聘在线 tutor/兼职导师，负责英语口语辅导。",
+            "招聘社群运营老师，负责家长社群维护。",
+            "招聘城市经理，负责个税二次退税/代理合伙人及兼职副业拓展。",
+            "招聘渠道销售，负责代理商招商与渠道拓展。",
+            "招聘售后技术支持，负责客户售后与投诉处理。",
+            "岗位无责底薪加提成，综合收入15K到35K，欢迎加入。",
+        )
+        for target in targets:
+            with self.subTest(target=target):
+                output = self._output(
+                    target,
+                    reply="好的，我很感兴趣，愿意进一步了解这个岗位。",
+                    sub_intents=["job_details"],
+                )
+                result = self._decide(
+                    self._tech_profile_with_floor(), target, output,
+                )
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "declined")
+                self.assertEqual(decision.response_mode, "draft")
+                self.assertEqual(decision.role_fit, "mismatch")
+                self.assertEqual(decision.human_reason_codes, ("role_mismatch",))
+                self.assertEqual(decision.missing_fact_keys, ())
+                self.assertTrue(decision.skip_top_actions)
+                self.assertEqual(decision.reply_text, _ROLE_MISMATCH_REFUSAL)
+                self.assertNotIn("愿意", decision.reply_text)
+                self.assertNotIn("简历", decision.reply_text)
+                self.assertNotIn("微信", decision.reply_text)
+                self.assertNotIn("电话", decision.reply_text)
+
+    def test_general_uncertain_categories_go_human_without_auto_interest_or_actions(self):
+        """泛产品/户储/治理/运维/外包/联合创始人/硬件缺经历等保守转人工并跳过动作。"""
+
+        targets = (
+            "招聘产品经理，负责需求分析与版本规划。",
+            "招聘户储产品总监，负责户用储能产品规划。",
+            "招聘电商产品经理，负责商城活动与商品运营。",
+            "招聘平台治理产品经理，负责规则与商家治理。",
+            "招聘纯运维工程师，负责服务器日常巡检。",
+            "招聘后端开发工程师，签外包合同与第三方派遣。",
+            "招募联合创始人/合伙人，一起做新业务。",
+            "招聘 AI+TV 硬件工程师，负责硬件设计、电路与固件开发。",
+        )
+        for target in targets:
+            with self.subTest(target=target):
+                output = self._output(
+                    target,
+                    reply="好的，我很感兴趣，愿意进一步了解这个岗位。",
+                    sub_intents=["job_details"],
+                )
+                result = self._decide(self._tech_profile_with_floor(), target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "needs_human")
+                self.assertEqual(decision.response_mode, "human_review")
+                self.assertEqual(decision.role_fit, "uncertain")
+                self.assertEqual(decision.human_reason_codes, ("other_review_required",))
+                self.assertEqual(decision.reply_text, "")
+                self.assertTrue(decision.skip_top_actions)
+                self.assertIsNotNone(result.human_task)
+
+    def test_matched_technology_roles_keep_interested_and_do_not_skip_actions(self):
+        """AI Agent/大模型/算法/后端/全栈/数据/架构/FDE/技术负责人/CTO/AI 技术产品保持匹配。"""
+
+        targets = (
+            "我们招聘 AI Agent 开发工程师，负责智能体工作流，可以聊聊吗？",
+            "诚聘大模型应用开发工程师，负责 LLM 应用与算法优化。",
+            "招聘算法工程师，负责推荐模型训练。",
+            "诚聘后端开发工程师，负责服务端接口与数据库。",
+            "招聘全栈开发工程师，负责前后端开发。",
+            "招聘数据工程师，负责数据平台建设。",
+            "招聘数据分析师，负责数据建模。",
+            "招聘系统架构师，负责系统架构设计。",
+            "招聘 FDE 现场部署工程师，负责客户现场交付。",
+            "招聘技术负责人/研发负责人，负责技术团队管理。",
+            "招聘 CTO/首席技术官。",
+            "招聘 AI 技术产品经理，负责大模型产品规划。",
+        )
+        reply = "我的经历与该技术方向匹配，愿意进一步沟通。"
+        for target in targets:
+            with self.subTest(target=target):
+                output = self._output(
+                    target,
+                    reply=reply,
+                    used_fact_keys=["ai_experience"],
+                    sub_intents=["job_details"],
+                )
+                result = self._decide(self._tech_profile_with_floor(), target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "interested")
+                self.assertEqual(decision.response_mode, "draft")
+                self.assertEqual(decision.role_fit, "matched")
+                self.assertEqual(decision.human_reason_codes, ())
+                self.assertFalse(decision.skip_top_actions)
+                self.assertEqual(decision.reply_text, reply.rstrip("。"))
+
+    def test_needs_human_decision_on_matched_or_mismatched_role_skips_top_actions(self):
+        """needs_human 场景无论岗位匹配与否都不得自动发简历/微信/电话。"""
+
+        matched_target = "我们招聘 AI 应用开发工程师，方便明天参加面试吗？"
+        matched_output = self._output(
+            matched_target,
+            intent="needs_human",
+            mode="human_review",
+            reply="",
+            used_fact_keys=[],
+            sub_intents=["interview"],
+            human_reason_codes=["interview_requires_human"],
+        )
+        result = self._decide(
+            self._tech_profile_with_floor(), matched_target, matched_output,
+        )
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.intent, "needs_human")
+        self.assertEqual(result.decision.role_fit, "matched")
+        self.assertTrue(result.decision.skip_top_actions)
+
+        mismatch_target = "我们正在招聘英语口语教师，可以聊聊吗？"
+        mismatch_output = self._output(
+            mismatch_target, intent="needs_human", mode="human_review", reply="",
+        )
+        result = self._decide(
+            self._tech_profile_with_floor(), mismatch_target, mismatch_output,
+        )
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.intent, "declined")
+        self.assertEqual(result.decision.role_fit, "mismatch")
+        self.assertTrue(result.decision.skip_top_actions)
+
+    def test_clear_low_salary_without_technical_content_is_guarded(self):
+        """岗位薪资上限低于期望且无目标技术内容时不自动 interested。"""
+
+        target = "岗位薪资15K到35K，可以聊聊吗？"
+        output = self._output(target, reply="好的，我很感兴趣。")
+        result = self._decide(self._tech_profile_with_floor(), target, output)
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.intent, "declined")
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.role_fit, "mismatch")
+        self.assertEqual(decision.human_reason_codes, ("below_salary_floor",))
+        self.assertTrue(decision.skip_top_actions)
+        self.assertNotIn("愿意", decision.reply_text)
+
+    def test_model_error_result_marks_role_fit_uncertain_and_skips_top_actions(self):
+        """解析失败/未知结果透传不确定与 skip_top_actions，避免默认授权误发资料。"""
+
+        from workflows.boss.unread_messages import _model_result
+
+        adapter_calls = []
+
+        def failing_adapter(*_args, **_kwargs):
+            """返回稳定解析错误，模拟模型输出不可用。"""
+            adapter_calls.append(1)
+            return unread_decision_result()
+
+        def unread_decision_result():
+            """构造无有效决定的结果对象。"""
+            from workflows.boss.hr_decision import HrDecisionResult
+            return HrDecisionResult(error_code="model_schema_invalid")
+
+        params, text = _model_result(
+            self._view("您好，可以聊聊吗？"),
+            self._tech_profile(),
+            self._settings(),
+            "hr-1",
+            "disclosed",
+            transport=self._transport(self._output("您好，可以聊聊吗？")),
+            prompt_dir=None,
+            decision_adapter=failing_adapter,
+        )
+        self.assertEqual(len(adapter_calls), 1)
+        self.assertIsNone(text)
+        self.assertEqual(params["role_fit"], "uncertain")
+        self.assertTrue(params["skip_top_actions"])
+        self.assertEqual(params["model_error_code"], "model_schema_invalid")

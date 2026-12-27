@@ -553,6 +553,55 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
             {"human_reason_codes": ["role_mismatch"]}))
         self.assertFalse(unread_graph._skip_top_actions(
             {"human_reason_codes": ["salary_insisted"]}))
+        self.assertTrue(unread_graph._skip_top_actions(
+            {"intent": "needs_human", "role_fit": "matched",
+             "human_reason_codes": []}))
+        self.assertTrue(unread_graph._skip_top_actions(
+            {"intent": "interested", "role_fit": "uncertain"}))
+        self.assertFalse(unread_graph._skip_top_actions(
+            {"intent": "interested", "role_fit": "matched",
+             "skip_top_actions": False}))
+
+    def test_top_action_secondary_gate_skips_unauthorized_states_before_reading(self):
+        """动作节点二次门控：非 interested/matched 或 needs_human 决定零读屏零点击。"""
+
+        from workflows.boss.unread.helpers import _top_actions_allowed
+
+        base = {
+            "target": {"contact": "合成联系人", "company": "合成公司"},
+            "conversation_key": "boss:contact:synthetic-gate",
+        }
+        cases = (
+            ({"intent": "interested", "role_fit": "matched",
+              "skip_top_actions": False}, True),
+            ({"intent": "needs_human", "role_fit": "matched",
+              "skip_top_actions": False}, False),
+            ({"intent": "interested", "role_fit": "uncertain",
+              "skip_top_actions": False}, False),
+            ({"intent": "interested", "role_fit": "mismatch",
+              "skip_top_actions": False}, False),
+            ({"intent": "rejected", "role_fit": "matched",
+              "skip_top_actions": False}, False),
+            ({"intent": "interested", "role_fit": "matched",
+              "skip_top_actions": True}, False),
+        )
+        for state_fields, expected in cases:
+            with self.subTest(state=state_fields):
+                self.assertIs(_top_actions_allowed(state_fields), expected)
+        for state_fields, _expected in cases:
+            if _expected:
+                continue
+            with self.subTest(kind_state=state_fields):
+                runtime = _visual_runtime()
+                runtime.actions = MagicMock()
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {**base, **state_fields}
+                for kind in ("resume", "wechat", "phone"):
+                    result = node._top_action(state, kind)
+                    self.assertEqual(result[f"{kind}_state"], "skipped_role_fit")
+                    self.assertTrue(result["skip_top_actions"])
+                runtime.actions.read_conversation.assert_not_called()
+                runtime.actions.tap_chat_shortcut.assert_not_called()
 
     def _persist_decision(self, parameters, *, runtime=None, handle="handle-1",
                           prior_skip=None):

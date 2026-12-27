@@ -1,5 +1,7 @@
 # cli/commands 目录指南
 
+2026-12-27 新职位岗位方向过滤（离线实施，未实机）：`cli/commands/new_jobs.py` 只加载一次本机画像并同时传给 `compose_greeting` 与 `run_new_job_batch(profile=...)`；批次按画像职业方向在打开/开聊/发送前过滤列表卡片与详情，非 matched 岗位记 `job_role_filter` 跳过并返回列表，不改写既有 unknown/去重/恢复记录；单行 JSON 新增 `skipped_role_mismatch`/`skipped_role_uncertain` 计数，参数、退出码与隐私合同不变。仅合成验证。
+
 2026-12-27 新职位重复会话跳过计数（离线实施，未实机）：`cli/commands/new_jobs.py` 参数不变，单行 JSON 透传批次结果新增 `skipped_duplicate`（重复会话跳过职位数，仍计入 `duplicates_skipped`）；重复职位在打开/开聊/发送前以 `job_duplicate` 审计跳过，不重复开聊/发送、不触发新增同文出站歧义，既有 `send_text=unknown` 重复职位原记录与审核项保留不重放且不阻塞其它职位。输出字段脱敏、退出码与其它合同不变。
 
 2026-12-26 新职位不匹配建议层跳过与遗留 unknown 自动恢复（离线实施，未实机）：`cli/commands/new_jobs.py` 不新增参数；正式 `python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR]` 入口在批次开始前自动对遗留 unknown `conversation_start` 做只读身份/冲突校验与现场核对，安全关闭唯一“与职位要求不匹配”建议层后原子收敛并跳过该职位（恢复失败/证据不足/页面或身份不符/弹窗缺失或歧义/关闭未证实保持 unknown 零写库不重放、不全局暂停，列表扫描按 needs_reconciliation 跳过该职位并继续其它职位；设备非 READY/状态读取失败仍按原 device 合同）；同批可继续处理下一职位，列表遇到已跳过职位不再打开。单行 JSON 结果新增 `skipped_mismatch` 与 `recovered_conversation_start` 计数，仍不输出职位/消息正文、画像、路径或凭据；失效/暂停退出码 1、completed/skipped 0 合同不变。

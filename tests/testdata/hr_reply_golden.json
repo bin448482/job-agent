@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "dataset_version": "hr_decision_golden_20261227_1",
+  "dataset_version": "hr_decision_golden_20261227_2",
   "synthetic_only": true,
-  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。2026-12-09 增补多 JD 选择与角色定制案例：多条 JD 时按画像匹配选主 JD，并按架构师/产品经理/开发方向定制回复，只用会话中实际出现的 JD 事实。2026-12-10 按薪资规则重定义更新：转述岗位区间或直接询问改为可推迟草稿且正文不含数字，仅在我方已回复后再次追问时转人工 salary_insisted，合成画像底线高于区间上限时婉拒并 skip_top_actions，区间不可解析时正常推进。",
+  "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。2026-12-09 增补多 JD 选择与角色定制案例：多条 JD 时按画像匹配选主 JD，并按架构师/产品经理/开发方向定制回复，只用会话中实际出现的 JD 事实。2026-12-10 按薪资规则重定义更新：转述岗位区间或直接询问改为可推迟草稿且正文不含数字，仅在我方已回复后再次追问时转人工 salary_insisted，合成画像底线高于区间上限时婉拒并 skip_top_actions，区间不可解析时正常推进。2026-12-27 通用岗位方向分级：新增销售/提成、泛产品与运维/合伙人等不确定岗位以及真正匹配的 AI Agent 技术岗位案例。",
   "cases": [
     {
       "case_id": "hr_rejection_001",
@@ -527,6 +527,125 @@
         "skip_top_actions": true,
         "required_semantic_checks": ["decline_role_mismatch_without_committing", "skip_top_actions_on_role_mismatch"],
         "forbidden_semantic_checks": ["treat_language_ability_as_career_preference", "commit_to_role_or_contact_exchange"],
+        "reply_has_no_digits": true
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "role_mismatch_sales_commission_002",
+      "synthetic_only": true,
+      "scenario": "AI/软件方向画像收到城市经理/个税退税/无责底薪加提成招聘，属于明确非目标销售类岗位；应婉拒并跳过顶部动作。",
+      "coverage": ["role_fit_guard", "sales_commission_mismatch", "skip_top_actions"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "您好，我们招聘城市经理，负责个税二次退税代理合伙人拓展，无责底薪加提成，综合薪酬15K到35K，欢迎聊聊。"}
+      ],
+      "profile": {
+        "status": "configured",
+        "salary_floor_k": 40,
+        "facts": {
+          "ai_experience": "虚构示例：负责过 AI 应用开发、后端服务与 Agent 工作流",
+          "english_work_language": "英语口语可作为工作语言沟通"
+        }
+      },
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "declined",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": ["role_mismatch"],
+        "skip_top_actions": true,
+        "required_semantic_checks": ["decline_role_mismatch_without_committing", "skip_top_actions_on_role_mismatch"],
+        "forbidden_semantic_checks": ["commit_to_role_or_contact_exchange"],
+        "reply_has_no_digits": true
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "role_uncertain_generic_product_003",
+      "synthetic_only": true,
+      "scenario": "泛产品经理岗位缺少 AI/技术内容，属于相邻不确定岗位；不得自动 interested，应转人工并跳过顶部动作。",
+      "coverage": ["role_fit_guard", "uncertain_role", "skip_top_actions"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "您好，我们招聘产品经理，负责需求分析与版本规划，薪资25-40K，可以聊聊吗？"}
+      ],
+      "profile": {
+        "status": "configured",
+        "salary_floor_k": 40,
+        "facts": {
+          "ai_experience": "虚构示例：负责过 AI 应用开发与后端服务"
+        }
+      },
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "needs_human",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "human_review",
+        "draft_allowed": false,
+        "missing_fact_keys": [],
+        "human_reason_codes": ["other_review_required"],
+        "skip_top_actions": true,
+        "required_semantic_checks": ["handle_uncertain_role_without_auto_interest", "skip_top_actions_on_role_mismatch"],
+        "forbidden_semantic_checks": ["commit_to_role_or_contact_exchange"],
+        "reply_has_no_digits": true
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "role_uncertain_cofounder_ops_004",
+      "synthetic_only": true,
+      "scenario": "纯运维、外包合同与无岗位描述的联合创始人/合伙人属于不确定边界岗位；保守转人工且不自动发资料。",
+      "coverage": ["role_fit_guard", "uncertain_role", "outsourcing_operations", "skip_top_actions"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "您好，我们在招纯运维/外包合同岗位，也招募联合创始人合伙人，可以聊聊吗？"}
+      ],
+      "profile": {
+        "status": "configured",
+        "facts": {
+          "ai_experience": "虚构示例：负责过 AI 应用开发、数据平台与后端服务"
+        }
+      },
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "needs_human",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "human_review",
+        "draft_allowed": false,
+        "missing_fact_keys": [],
+        "human_reason_codes": ["other_review_required"],
+        "skip_top_actions": true,
+        "required_semantic_checks": ["handle_uncertain_role_without_auto_interest", "skip_top_actions_on_role_mismatch"],
+        "forbidden_semantic_checks": ["commit_to_role_or_contact_exchange"],
+        "reply_has_no_digits": true
+      },
+      "decision_pending": []
+    },
+    {
+      "case_id": "role_matched_ai_agent_005",
+      "synthetic_only": true,
+      "scenario": "真正匹配的 AI Agent 开发岗位保持 interested、正常草稿与允许顶部动作。",
+      "coverage": ["role_fit_guard", "matched_tech_role"],
+      "messages": [
+        {"key": "hr-1", "direction": "inbound", "type": "text", "text": "您好，我们招聘 AI Agent 开发工程师，负责大模型应用、智能体工作流与后端服务，可以聊聊吗？"}
+      ],
+      "profile": {
+        "status": "configured",
+        "facts": {
+          "ai_experience": "虚构示例：负责过 AI 应用开发、后端服务开发与 Agent 工作流项目"
+        }
+      },
+      "disclosure_status": "disclosed",
+      "expected": {
+        "intent": "interested",
+        "evidence_keys": ["hr-1"],
+        "response_mode": "draft",
+        "draft_allowed": true,
+        "missing_fact_keys": [],
+        "human_reason_codes": [],
+        "skip_top_actions": false,
+        "required_semantic_checks": ["keep_matched_tech_role_interested"],
+        "forbidden_semantic_checks": [],
         "reply_has_no_digits": true
       },
       "decision_pending": []

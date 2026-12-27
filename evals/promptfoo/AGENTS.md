@@ -1,3 +1,5 @@
+2026-12-27 通用岗位方向 rubric：rubrics.py 新增 `handle_uncertain_role_without_auto_interest` 与 `keep_matched_tech_role_interested` 描述，黄金集增补销售/退税提成、泛产品、运维/外包/联合创始人、匹配 AI Agent 4 个合成案例；仅离线校验，未运行真实模型。
+
 2026-12-21 薪资底线 rubric：婉拒可以说明岗位薪资条件不适合或因此不继续沟通；披露禁令针对候选人的期望薪资金额或区间。离线校验覆盖此语义边界。
 
 # promptfoo 评估目录索引

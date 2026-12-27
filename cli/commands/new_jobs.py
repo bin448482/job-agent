@@ -51,7 +51,8 @@ def new_jobs_command(args: object) -> int:
             "max_seconds": max_seconds,
             "remaining_seconds": max_seconds,
         }, 2)
-    greeting = compose_greeting(_load_profile(getattr(args, "profile", None)))
+    profile = _load_profile(getattr(args, "profile", None))
+    greeting = compose_greeting(profile)
 
     db_path = Path(settings.db_path)
     if str(db_path) != ":memory:":
@@ -86,6 +87,7 @@ def new_jobs_command(args: object) -> int:
             # 提供 settings 才启用“沟通入口缺失”截图审核；未配置模型时审核失败即按原合同暂停。
             settings=settings,
             evidence_root=getattr(args, "evidence_dir", None),
+            profile=profile,
         )
         return _emit(result.as_dict(), 0 if result.status in {"completed", "skipped"} else 1)
     except Exception:
