@@ -1054,16 +1054,23 @@ def _matched_attachment_contact_parameters(parameters: Any) -> bool:
     )
 
 
-def pending_attachment_holding_recovery(
+def holding_recovery_reply_scope(reply_decision_id: int) -> str:
+    """生成 holding 恢复新确认回复专用的图动作作用域键。"""
+
+    if type(reply_decision_id) is not int or reply_decision_id <= 0:
+        raise RecordError("graph_action_scope_invalid")
+    return f"unread_reply:{reply_decision_id}"
+
+
+def _attachment_holding_recovery_state(
     conn: sqlite3.Connection, message_key: str,
 ) -> dict[str, Any] | None:
-    """只读判定已发送 holding 的 matched 纯附件/联系方式待办是否可安全恢复。
+    """只读计算 matched 纯附件/联系方式 holding 恢复依据与所需修复动作。
 
-    只有同时满足以下事实才返回恢复依据：该入站键最新 ``hr_reply`` 是已核验
-    ``performed/sent`` 且其绑定的 ``hr_decision`` 为 matched 岗位纯附件/联系方式
-    人工分支；同一入站仍有纯附件/联系方式 pending ``hr_followup``；会话无未决
-    的 ``hr_followup_reply`` 预占。返回旧决定参数、原回复与待办主键，供显式
-    目标恢复继续顶部动作并发送一次固定确认句；不合法或已恢复返回 None。
+    识别三种可由显式目标恢复的状态：旧 holding 已发送且同入站仍有 pending
+    纯原因待办；待办被已答对账误结案但尚无真实确认句；旧 holding 恢复写入的
+    确认回复缺少该回复自己的发送图动作（旧租约复用造成的假已发送记录）。
+    命中假记录时返回待失效回复与假出站键，供准备阶段原子修复。
     """
 
     try:
@@ -1074,18 +1081,147 @@ def pending_attachment_holding_recovery(
     conversation_key = evidence["conversation_key"]
     if not isinstance(conversation_key, str) or not conversation_key:
         return None
-    followup_rows = conn.execute(
-        """SELECT id, decision_value FROM workflow_decisions
-           WHERE workflow_id = ? AND decision_type = 'hr_followup'
-             AND subject_type = 'message' AND subject_key = ? AND action_result = 'pending'
+
+    def decision_for_reply(reply_payload: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+        """读取回复关联的 HR 决定，坏记录保守返回 None。"""
+
+        decision_id = reply_payload.get("hr_decision_id")
+        if type(decision_id) is not int or decision_id <= 0:
+            return None
+        row = conn.execute(
+            """SELECT id, decision_value FROM workflow_decisions
+               WHERE id = ? AND workflow_id = ? AND decision_type = 'hr_decision'
+                 AND subject_type = 'message' AND subject_key = ?""",
+            (decision_id, HR_WORKFLOW_ID, message_key),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = _decode_record_json(row["decision_value"])
+        except RecordError:
+            return None
+        parameters = payload.get("parameters")
+        if not isinstance(parameters, dict):
+            return None
+        return int(row["id"]), payload
+
+    reply_rows = conn.execute(
+        """SELECT id, operation_id, action_result, decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_reply'
+             AND subject_type = 'message' AND subject_key = ?
            ORDER BY id""",
         (HR_WORKFLOW_ID, message_key),
     ).fetchall()
-    if not followup_rows:
+    base_candidates: list[tuple[int, dict[str, Any], int, dict[str, Any]]] = []
+    confirmation_candidates: list[tuple[int, dict[str, Any], int, dict[str, Any]]] = []
+    for row in reply_rows:
+        try:
+            payload = _decode_record_json(row["decision_value"])
+        except RecordError:
+            return None
+        state = payload.get("state")
+        action_result = row["action_result"]
+        if action_result in {"pending", "unknown"} or state in {
+            "inflight", "reserved", "unknown",
+        }:
+            # 未决回复只能走既有发送恢复/unknown 不重放路径，不另起确认回复。
+            return None
+        if action_result != "performed":
+            continue
+        if state != "sent":
+            return None
+        linked = decision_for_reply(payload)
+        if linked is None:
+            return None
+        decision_id, decision_payload = linked
+        parameters = decision_payload.get("parameters")
+        if parameters.get("holding_recovery") is True:
+            confirmation_candidates.append((int(row["id"]), payload, decision_id, parameters))
+        elif _matched_attachment_contact_parameters(parameters):
+            base_candidates.append((int(row["id"]), payload, decision_id, parameters))
+        else:
+            # 同入站出现其它已核验回复时不放宽防重复边界。
+            return None
+    if len(base_candidates) != 1:
         return None
+    base_reply_id, base_reply_payload, base_decision_id, base_parameters = base_candidates[0]
+
+    graph_rows = conn.execute(
+        """SELECT id, decision_value, action_result FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'graph_action'
+             AND subject_type = 'message' AND subject_key = ?
+           ORDER BY id DESC""",
+        (HR_WORKFLOW_ID, message_key),
+    ).fetchall()
+    reply_send_actions: list[
+        tuple[int, str | None, str | None, str | None, str | None]
+    ] = []
+    for row in graph_rows:
+        try:
+            value = _decode_record_json(row["decision_value"])
+        except RecordError:
+            continue
+        action_type = value.get("action_type")
+        if action_type not in {"unread_reply_input", "unread_reply_send"}:
+            continue
+        state = value.get("state")
+        if value.get("inflight") or row["action_result"] in {"pending", "unknown"} or state in {
+            "reserved", "unknown",
+        }:
+            return None
+        scope = value.get("scope")
+        reply_send_actions.append((
+            int(row["id"]),
+            action_type if isinstance(action_type, str) else None,
+            state if isinstance(state, str) else None,
+            scope if isinstance(scope, str) and scope else None,
+            row["action_result"],
+        ))
+
+    invalid_confirmation = None
+    if len(confirmation_candidates) > 1:
+        return None
+    if confirmation_candidates:
+        conf_reply_id, conf_payload, conf_decision_id, conf_parameters = confirmation_candidates[0]
+        recovery_base = conf_parameters.get("holding_recovery_reply_decision_id")
+        if recovery_base is not None and recovery_base != base_reply_id:
+            return None
+        expected_scope = holding_recovery_reply_scope(conf_reply_id)
+        has_own_send = any(
+            action_id > conf_reply_id
+            and action_type == "unread_reply_send"
+            and state == "performed"
+            and action_result == "performed"
+            and scope == expected_scope
+            for action_id, action_type, state, scope, action_result in reply_send_actions
+        )
+        if not has_own_send:
+            invalid_confirmation = (
+                conf_reply_id, conf_payload, conf_decision_id, conf_parameters,
+            )
+
+    followup_rows = conn.execute(
+        """SELECT id, action_result, decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_followup'
+             AND subject_type = 'message' AND subject_key = ?
+           ORDER BY id""",
+        (HR_WORKFLOW_ID, message_key),
+    ).fetchall()
+    base_outbound_key = base_reply_payload.get("outbound_message_key")
+    fake_outbound_key = (
+        invalid_confirmation[1].get("outbound_message_key")
+        if invalid_confirmation is not None else None
+    )
     followup_ids: list[int] = []
+    reopen_ids: list[int] = []
     for row in followup_rows:
-        payload = _decode_record_json(row["decision_value"])
+        try:
+            payload = _decode_record_json(row["decision_value"])
+        except RecordError:
+            return None
+        state = row["action_result"]
+        if state in {"dismissed", "superseded"}:
+            continue
         reasons = payload.get("reason_codes")
         if (
             payload.get("unknown_action_type") is not None
@@ -1097,34 +1233,42 @@ def pending_attachment_holding_recovery(
             )
         ):
             return None
-        followup_ids.append(int(row["id"]))
-    reply = conn.execute(
-        """SELECT id, operation_id, action_result, decision_value FROM workflow_decisions
-           WHERE workflow_id = ? AND decision_type = 'hr_reply'
-             AND subject_type = 'message' AND subject_key = ?
-           ORDER BY id DESC LIMIT 1""",
-        (HR_WORKFLOW_ID, message_key),
-    ).fetchone()
-    if reply is None or reply["action_result"] != "performed":
+        if state == "pending":
+            followup_ids.append(int(row["id"]))
+            continue
+        if state != "answered":
+            return None
+        transitions = payload.get("transitions")
+        last = (
+            transitions[-1]
+            if isinstance(transitions, list) and transitions
+            and isinstance(transitions[-1], dict)
+            else {}
+        )
+        misclosed_by_fake = (
+            invalid_confirmation is not None
+            and isinstance(fake_outbound_key, str) and bool(fake_outbound_key)
+            and last.get("to") == "answered"
+            and last.get("outbound_message_key") == fake_outbound_key
+            and last.get("reason") == "already_answered_reconciled"
+        )
+        misclosed_by_reconcile = (
+            invalid_confirmation is None
+            and isinstance(base_outbound_key, str) and bool(base_outbound_key)
+            and last.get("to") == "answered"
+            and last.get("reason") == "already_answered_reconciled"
+            and "reply_decision_id" not in last
+            and last.get("outbound_message_key") == base_outbound_key
+        )
+        if misclosed_by_fake or misclosed_by_reconcile:
+            followup_ids.append(int(row["id"]))
+            reopen_ids.append(int(row["id"]))
+            continue
+        # 已由真实回复或人工处理结案的待办不属于可自动恢复范围。
         return None
-    reply_payload = _decode_record_json(reply["decision_value"])
-    if reply_payload.get("state") != "sent":
+    if not followup_ids:
         return None
-    decision_id = reply_payload.get("hr_decision_id")
-    if type(decision_id) is not int or decision_id <= 0:
-        return None
-    decision = conn.execute(
-        """SELECT id, decision_value FROM workflow_decisions
-           WHERE id = ? AND workflow_id = ? AND decision_type = 'hr_decision'
-             AND subject_type = 'message' AND subject_key = ?""",
-        (decision_id, HR_WORKFLOW_ID, message_key),
-    ).fetchone()
-    if decision is None:
-        return None
-    decision_payload = _decode_record_json(decision["decision_value"])
-    parameters = decision_payload.get("parameters")
-    if not _matched_attachment_contact_parameters(parameters):
-        return None
+
     unresolved = conn.execute(
         """SELECT 1 FROM workflow_decisions
            WHERE workflow_id = ? AND decision_type = 'hr_followup_reply'
@@ -1136,14 +1280,197 @@ def pending_attachment_holding_recovery(
     ).fetchone()
     if unresolved is not None:
         return None
-    return {
+    descriptor: dict[str, Any] = {
         "message_key": message_key,
         "conversation_key": conversation_key,
         "followup_ids": tuple(followup_ids),
-        "previous_decision_id": int(decision["id"]),
-        "reply_decision_id": int(reply["id"]),
-        "parameters": dict(parameters),
+        "reopen_followup_ids": tuple(reopen_ids),
+        "previous_decision_id": base_decision_id,
+        "reply_decision_id": base_reply_id,
+        "parameters": dict(base_parameters),
+        "state": (
+            "unverified_confirmation" if invalid_confirmation is not None
+            else "misclosed_followup" if reopen_ids else "pending_followup"
+        ),
+        "invalid_confirmation_reply_id": (
+            invalid_confirmation[0] if invalid_confirmation is not None else None
+        ),
+        "invalid_outbound_message_key": (
+            fake_outbound_key if invalid_confirmation is not None else None
+        ),
     }
+    return descriptor
+
+
+def pending_attachment_holding_recovery(
+    conn: sqlite3.Connection, message_key: str,
+) -> dict[str, Any] | None:
+    """只读判定已发送 holding 的 matched 纯附件/联系方式会话是否可安全恢复。
+
+    返回恢复依据：唯一旧 holding 已 ``performed/sent`` 且绑定决定为 matched
+    纯附件/联系方式人工分支，同入站存在纯原因 pending 待办，或待办仅被旧
+    holding 出站对账/假确认记录误结案为 answered（可由准备阶段重新打开），
+    且会话无未决 ``hr_followup_reply``。若恢复流程曾写入缺少自身发送图动作的
+    假确认回复，描述符同时返回待失效回复/假出站键；正常已真实发送确认句或
+    已由其它回复处理的会话返回 None。
+    """
+
+    return _attachment_holding_recovery_state(conn, message_key)
+
+
+def prepare_attachment_holding_recovery(
+    ctx: RunContext, message_key: str,
+) -> dict[str, Any] | None:
+    """在显式目标恢复发送前，原子修复假确认记录并重开被误结案的纯原因待办。
+
+    仅对只读恢复判定确认的假确认回复（``performed/sent`` 但缺少该回复自己的
+    ``unread_reply_send`` performed 图动作）生效：同一事务把该 ``hr_reply``
+    从 sent 收敛为 ``not_performed``/``unverified_send_invalidated``，删除仅
+    与之精确匹配的虚假 ``new_outbound_verified`` 出站行，并把其误结案的
+    待办恢复为 pending；对已答对账误结案的旧 holding 待办同样恢复 pending。
+    全部操作幂等，完成后重新返回只读恢复依据；未决发送/普通会话返回 None
+    且零写库。
+    """
+
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    conn = ctx.connection
+    with _begin_hr_followup_write(conn):
+        _hr_operation_platform(ctx)
+        state = _attachment_holding_recovery_state(conn, message_key)
+        if state is None:
+            return None
+        now = ctx.now_local()
+        fake_reply_id = state.get("invalid_confirmation_reply_id")
+        if fake_reply_id is not None:
+            row = conn.execute(
+                """SELECT * FROM workflow_decisions
+                   WHERE id = ? AND workflow_id = ? AND decision_type = 'hr_reply'
+                     AND subject_type = 'message' AND subject_key = ?""",
+                (fake_reply_id, HR_WORKFLOW_ID, message_key),
+            ).fetchone()
+            if row is None:
+                raise RecordError("holding_recovery_reply_unavailable")
+            payload = _decode_record_json(row["decision_value"])
+            if not (
+                row["action_result"] == "not_performed"
+                and payload.get("state") == "not_performed"
+                and payload.get("resolution") == "unverified_send_invalidated"
+            ):
+                if row["action_result"] != "performed" or payload.get("state") != "sent":
+                    raise RecordError("holding_recovery_reply_conflict")
+                outbound_key = payload.get("outbound_message_key")
+                reply_text = payload.get("reply_text")
+                if not isinstance(reply_text, str) or not reply_text:
+                    raise RecordError("holding_recovery_reply_conflict")
+                invalidated_outbound = None
+                if isinstance(outbound_key, str) and outbound_key:
+                    stored = conn.execute(
+                        "SELECT * FROM hr_messages WHERE message_key = ?",
+                        (outbound_key,),
+                    ).fetchone()
+                    if stored is not None:
+                        if not (
+                            stored["conversation_key"] == state["conversation_key"]
+                            and stored["direction"] == "outbound"
+                            and stored["message_type"] == "text"
+                            and stored["classification"] == "new_outbound_verified"
+                            and stored["content"] == reply_text
+                        ):
+                            raise RecordError("holding_recovery_outbound_conflict")
+                        other = conn.execute(
+                            """SELECT decision_value FROM workflow_decisions
+                               WHERE workflow_id = ? AND decision_type = 'hr_reply'
+                                 AND subject_type = 'message' AND id <> ?
+                                 AND action_result = 'performed'""",
+                            (HR_WORKFLOW_ID, fake_reply_id),
+                        ).fetchall()
+                        for other_row in other:
+                            other_payload = _decode_record_json(other_row["decision_value"])
+                            if other_payload.get("outbound_message_key") == outbound_key:
+                                raise RecordError("holding_recovery_outbound_conflict")
+                        invalidated_outbound = {
+                            "message_key": outbound_key,
+                            "content_sha256": hashlib.sha256(
+                                reply_text.encode("utf-8")).hexdigest(),
+                            "observed_at": stored["observed_at"],
+                            "classification": stored["classification"],
+                        }
+                        cursor = conn.execute(
+                            """DELETE FROM hr_messages WHERE message_key = ?
+                               AND conversation_key = ? AND direction = 'outbound'
+                               AND message_type = 'text'
+                               AND classification = 'new_outbound_verified'""",
+                            (outbound_key, state["conversation_key"]),
+                        )
+                        if cursor.rowcount != 1:
+                            raise RecordError("holding_recovery_outbound_conflict")
+                transitions = payload.get("transitions")
+                if transitions is None:
+                    transitions = []
+                    payload["transitions"] = transitions
+                if not isinstance(transitions, list):
+                    raise RecordError("holding_recovery_reply_conflict")
+                payload["invalidated_from_state"] = "sent"
+                payload["state"] = "not_performed"
+                payload["resolution"] = "unverified_send_invalidated"
+                payload["invalidated_at"] = now
+                payload["invalidated_by_operation_id"] = ctx.operation_id
+                payload["invalidated_reason"] = (
+                    "holding_recovery_confirmation_without_own_send_action"
+                )
+                if invalidated_outbound is not None:
+                    payload["invalidated_outbound"] = invalidated_outbound
+                payload.pop("outbound_message_key", None)
+                transitions.append({
+                    "from": "sent", "to": "not_performed", "at": now,
+                    "reason": "unverified_send_invalidated", "observed": True,
+                })
+                cursor = conn.execute(
+                    """UPDATE workflow_decisions SET decision_value = ?,
+                         action_taken = 0, action_result = 'not_performed',
+                         action_at = ?, updated_at = ?
+                       WHERE id = ? AND action_result = 'performed'""",
+                    (_record_json(payload), now, now, fake_reply_id),
+                )
+                if cursor.rowcount != 1:
+                    raise RecordError("holding_recovery_reply_conflict")
+        for followup_id in state.get("reopen_followup_ids") or ():
+            row = _hr_followup_for_update(conn, followup_id)
+            if row["subject_key"] != message_key or row["action_result"] != "answered":
+                raise RecordError("holding_recovery_followup_conflict")
+            payload = _decode_record_json(row["decision_value"])
+            if payload.get("state") != "answered":
+                raise RecordError("holding_recovery_followup_conflict")
+            transitions = payload.setdefault("transitions", [])
+            if not isinstance(transitions, list):
+                raise RecordError("holding_recovery_followup_conflict")
+            payload["state"] = "pending"
+            payload["reopened_from"] = "answered"
+            payload["reopened_at"] = now
+            audit = {
+                "from": "answered", "to": "pending", "at": now,
+                "reason": (
+                    "holding_recovery_invalidated_confirmation"
+                    if fake_reply_id is not None
+                    else "holding_recovery_reopened_misclosed_followup"
+                ),
+            }
+            if fake_reply_id is not None:
+                audit["invalidated_reply_decision_id"] = int(fake_reply_id)
+            transitions.append(audit)
+            cursor = conn.execute(
+                """UPDATE workflow_decisions SET decision_value = ?,
+                     action_taken = 0, action_result = 'pending',
+                     action_at = NULL, updated_at = ?
+                   WHERE id = ? AND action_result = 'answered'""",
+                (_record_json(payload), now, followup_id),
+            )
+            if cursor.rowcount != 1:
+                raise RecordError("holding_recovery_followup_conflict")
+        updated = _attachment_holding_recovery_state(conn, message_key)
+        if updated is None:
+            raise RecordError("holding_recovery_state_conflict")
+        return updated
 
 
 def pending_hr_followup_count(conn: sqlite3.Connection) -> int:

@@ -17,9 +17,10 @@ class _UnreadGraphActionRecords:
     """保存未读图顶部动作的派发、核销和待办记录操作。"""
 
     def _latest(
-        self, action_type: str, conversation_key: str
+        self, action_type: str, conversation_key: str, *,
+        scope: str | None = None, any_scope: bool = False,
     ) -> records.GraphActionLease | None:
-        """按目标会话+动作类型读取当前根 operation 的最新记录。"""
+        """按目标会话+动作类型（可选作用域）读取当前根 operation 的最新记录。"""
 
         return records.latest_root_graph_action(
             self.r.ctx.connection,
@@ -27,6 +28,8 @@ class _UnreadGraphActionRecords:
             operation_id=self.r.ctx.operation_id,
             action_type=action_type,
             subject_key=conversation_key,
+            scope=scope,
+            any_scope=any_scope,
         )
 
     def _top_actions_settled(self, conversation_key: str) -> bool:
@@ -55,6 +58,7 @@ class _UnreadGraphActionRecords:
     def _reserve(
         self, action_type: str, conversation_key: str, ref: ConversationRef,
         *, subject_type: str = "conversation", subject_key: str | None = None,
+        scope: str | None = None,
     ) -> records.GraphActionLease:
         """原子预留一个具体动作步骤；活跃持有者只返回无执行权。"""
 
@@ -65,6 +69,7 @@ class _UnreadGraphActionRecords:
             subject_type=subject_type,
             subject_key=subject_key or conversation_key,
             payload={"target": dict(target_payload(ref) or {}), "page_kind": "chat"},
+            scope=scope,
         )
         return self._track_graph_action_lease(lease)
 

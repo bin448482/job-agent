@@ -482,10 +482,17 @@ def _model_result(
 
 
 def _outbound_record(ctx: RunContext, conversation_key: str, message_key: str,
-                     reply_text: str) -> HRMessage:
-    """为 B2 已核验的唯一新增文本建立稳定七表消息键。"""
+                     reply_text: str, *, scope: str | None = None) -> HRMessage:
+    """为 B2 已核验的唯一新增文本建立稳定七表消息键。
 
-    digest = hashlib.sha256(f"{ctx.operation_id}:{message_key}".encode()).hexdigest()
+    兼容既有调用（scope 缺省）的键不包含作用域；holding 恢复的新确认句传入
+    独立作用域，避免与同一入站旧 holding 出站或跨阶段记录共享确定性键。
+    """
+
+    key_material = f"{ctx.operation_id}:{message_key}"
+    if isinstance(scope, str) and scope:
+        key_material = f"{key_material}:{scope}"
+    digest = hashlib.sha256(key_material.encode()).hexdigest()
     return HRMessage(
         message_key=f"boss:unread:outbound:{digest}",
         conversation_key=conversation_key,

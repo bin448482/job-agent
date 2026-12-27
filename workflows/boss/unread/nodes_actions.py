@@ -45,10 +45,10 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
         message_key = keys[-1]
         try:
             reply_state = records.hr_reply_state(owner.connection, message_key)
-            holding_recovery = (
-                records.pending_attachment_holding_recovery(
-                    owner.connection, message_key)
-                if reply_state == "performed" else None
+            # 恢复判定只读扫描旧 holding/假确认/误结案状态，由显式目标分支消费；
+            # 非显式扫描仍按既有 performed 已答处理，不放宽防重复边界。
+            holding_recovery = records.pending_attachment_holding_recovery(
+                owner.connection, message_key,
             )
             return {
                 "message_key": message_key,
@@ -88,28 +88,31 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                 reply_state = prefetch.get("reply_state")
             else:
                 reply_state = records.hr_reply_state(owner.connection, message_key)
-            if reply_state == "performed":
-                recovery = None
-                if explicit_target:
-                    try:
-                        if prefetch is not None:
-                            recovery = prefetch.get("holding_recovery")
-                        elif owner.connection is not None:
-                            recovery = records.pending_attachment_holding_recovery(
-                                owner.connection, message_key,
-                            )
-                    except records.RecordError:
-                        recovery = None
-                if recovery is None:
-                    return {
-                        "status": "ok", "route": "proceed", "reason": None,
-                        "already_answered": True, "response_mode": "none",
-                        "target_message_key": message_key,
-                    }
+            recovery = None
+            if explicit_target:
+                try:
+                    if prefetch is not None:
+                        recovery = prefetch.get("holding_recovery")
+                    elif owner.connection is not None:
+                        recovery = records.pending_attachment_holding_recovery(
+                            owner.connection, message_key,
+                        )
+                except records.RecordError:
+                    recovery = None
+            if reply_state == "performed" and recovery is None:
+                return {
+                    "status": "ok", "route": "proceed", "reason": None,
+                    "already_answered": True, "response_mode": "none",
+                    "target_message_key": message_key,
+                }
+            if recovery is not None:
                 recovered = dict(recovery["parameters"])
                 for stale_key in (
                     "skip_top_actions", "action_confirmation_pending",
                     "holding_fallback", "holding_error_code",
+                    "holding_recovery_invalidated_reply_id",
+                    "holding_recovery_invalidated_outbound_message_key",
+                    "holding_recovery_reopened_followup_ids",
                 ):
                     recovered.pop(stale_key, None)
                 recovered.update({
@@ -120,6 +123,18 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                     "holding_recovery_followup_ids": list(recovery["followup_ids"]),
                     "context_digest": decision_context_digest(capture, prefetch),
                 })
+                if recovery.get("invalid_confirmation_reply_id") is not None:
+                    recovered["holding_recovery_invalidated_reply_id"] = int(
+                        recovery["invalid_confirmation_reply_id"]
+                    )
+                    if isinstance(recovery.get("invalid_outbound_message_key"), str):
+                        recovered[
+                            "holding_recovery_invalidated_outbound_message_key"
+                        ] = recovery["invalid_outbound_message_key"]
+                if recovery.get("reopen_followup_ids"):
+                    recovered["holding_recovery_reopened_followup_ids"] = list(
+                        recovery["reopen_followup_ids"]
+                    )
                 recovery_parameters = recovered
             if recovery_parameters is None:
                 previous = (
@@ -281,6 +296,21 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
         reply_text = scratch["reply_text"]
         decision_text = scratch["decision_text"]
         mode = scratch["mode"]
+        if (
+            parameters.get("holding_recovery") is True
+            and owner.connection is not None
+            and (
+                parameters.get("holding_recovery_invalidated_reply_id") is not None
+                or parameters.get("holding_recovery_reopened_followup_ids")
+            )
+        ):
+            try:
+                # 显式目标恢复在保存决定前原子失效假确认并重开误结案待办；
+                # 并发已完成或当前决定只是未知发送重试时返回 None，由后续
+                # 预留/发送恢复边界继续拒绝或只读核对，不在这里放行发送。
+                records.prepare_attachment_holding_recovery(owner, message_key)
+            except records.RecordError as error:
+                return {"stage": "decide", **_pause(state, error.reason, "chat")}
         authorized = bool(self.r.authorize_replies and reply_text and mode != "decision_pending")
         try:
             audit = _decision_record(
