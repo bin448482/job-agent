@@ -470,6 +470,7 @@ def _model_result(
         "evidence_message_keys": [item.message_key for item in decision.evidence],
         "used_fact_keys": list(decision.used_fact_keys),
         "missing_fact_keys": list(decision.missing_fact_keys),
+        "skip_top_actions": bool(getattr(decision, "skip_top_actions", False)),
         "todo_required": decision.todo_required or decision.response_mode == "decision_pending",
         "profile_revision": decision.profile_revision,
         "prompt_version": decision.prompt_version,

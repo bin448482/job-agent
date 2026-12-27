@@ -139,6 +139,46 @@ _SALARY_FROM = re.compile(
 _BELOW_FLOOR_REFUSAL = (
     "感谢您的邀请，这个岗位的薪资条件不太适合我，就不继续了，祝您招聘顺利。"
 )
+_ROLE_MISMATCH_REFUSAL = (
+    "感谢您的邀请，我的求职方向和经历与该岗位不太匹配，就不继续了，祝您招聘顺利。"
+)
+_TEACHING_ROLE = re.compile(
+    r"(?:英语|英文|外语|双语|学科|少儿|青少年|成人|中学|高中|初中|小学|留学)"
+    r"[^，。；;！？!?\n]{0,12}?(?:教师|老师|讲师|助教|教研|教学|培训师|外教)|"
+    r"(?:招聘|诚聘|诚招|招收|聘请|岗位|职位|任职|职责|负责|担任|教授|讲授|辅导)"
+    r"[^，。；;！？!?\n]{0,20}?(?:教师|老师|讲师|助教|教研|教学管理|教学主管|教务|"
+    r"课程顾问|班主任|培训师|授课|教学|课程研发|课程设计)|"
+    r"(?:教学管理|教学主管|教务管理|课程顾问|班主任|英语培训师|培训讲师|"
+    r"学科教师|英语教师|英语老师|课程研发|课程设计)",
+    re.IGNORECASE,
+)
+_CLEAR_TECH_ROLE = re.compile(
+    r"(?:\bAI\b|人工智能|软件|后端|前端|算法|数据|机器学习|深度学习|大模型|LLM|"
+    r"Agent|智能体|研发|开发|编程|计算机|信息技术|IT|全栈|客户端|服务端|嵌入式|"
+    r"测试|运维)"
+    r"[^，。；;！？!?\n]{0,16}?(?:工程师|开发|研发|算法|架构师|科学家|专家|岗位|职位|"
+    r"应用|实习生|校招|社招)|"
+    r"(?:后端|前端|全栈|客户端|服务端|嵌入式|软件|算法|数据|AI|人工智能|大模型|"
+    r"Agent|智能体|系统|平台|应用|接口|数据库|模型)[ \t]*(?:开发|工程师|研发|岗|岗位|方向)|"
+    r"(?:工程师|架构师|算法工程师|研发工程师|开发工程师|软件工程师)",
+    re.IGNORECASE,
+)
+_TECH_CAREER_FACT = re.compile(
+    r"(?:\bAI\b|人工智能|软件|后端|前端|算法|数据|机器学习|深度学习|大模型|LLM|"
+    r"Agent|智能体|研发|开发|编程|程序员|工程师|架构师|计算机|技术|运维|测试|"
+    r"全栈|客户端|服务端|嵌入式|Python|Java|Golang|Go\b|C\+\+|JavaScript|"
+    r"TypeScript|SQL|Linux|云原生|微服务|API)",
+    re.IGNORECASE,
+)
+_LANGUAGE_CAPABILITY_FACT = re.compile(
+    r"(?:英语|英文|外语|口语|English)"
+    r"[^。；;\n]{0,24}?(?:面试|工作语言|沟通|交流|读写|听说|口语|流利|良好|熟练|"
+    r"可作为|可以作为|可用|使用|水平|能力|证书|雅思|托福|四六级|六级|四级|专四|专八)|"
+    r"(?:可作为|可以作为|可以|能够|能|可使用)[^。；;\n]{0,10}?(?:英语|英文|外语)"
+    r"(?:面试|沟通|工作语言|交流)?|"
+    r"(?:雅思|托福|TOEFL|IELTS|CET-?[46]|专业[四八]级)",
+    re.IGNORECASE,
+)
 _SALARY_DEFER_REPLY = (
     "薪资方面，我想先多了解一下岗位和团队的具体情况，等进入正式谈薪流程后再沟通，您看可以吗？"
 )
@@ -425,6 +465,65 @@ def _salary_insisted(messages: list[DecisionMessage], target_key: str) -> bool:
     return False
 
 
+def _is_language_capability_fact(fact: ProjectedFact) -> bool:
+    """识别只说明语言能力、不代表职业方向或岗位偏好的画像事实。"""
+
+    text = f"{fact.topic}\n{fact.text}"
+    return (
+        bool(_LANGUAGE_CAPABILITY_FACT.search(text))
+        and not _TECH_CAREER_FACT.search(text)
+        and not _TEACHING_ROLE.search(text)
+    )
+
+
+def _job_context_scope_text(job_context: Mapping[str, str] | None) -> str:
+    """把关联职位标题与描述合并为岗位方向判定材料，忽略非字符串值。"""
+
+    if not isinstance(job_context, Mapping):
+        return ""
+    values = []
+    for key in ("title", "description"):
+        value = job_context.get(key)
+        if isinstance(value, str) and value.strip():
+            values.append(value)
+    return "\n".join(values)
+
+
+def _role_fit_guard_mode(
+    projection: ProfileProjection,
+    target_text: str,
+    job_context: Mapping[str, str] | None,
+) -> str | None:
+    """确定性判断跨职业领域招聘或仅语言能力画像的保守处理路径。
+
+    返回 ``mismatch``（明确教学/培训岗与技术职业方向冲突，应婉拒）、
+    ``conservative``（画像只有语言能力事实且岗位不明确为技术岗，不应自动
+    interested）或 ``None``（交给常规模型与薪资/事实规则处理）。
+    """
+
+    has_language_fact = False
+    has_other_fact = False
+    has_tech_career_fact = False
+    for fact in projection.facts:
+        if _is_language_capability_fact(fact):
+            has_language_fact = True
+            continue
+        has_other_fact = True
+        if _TECH_CAREER_FACT.search(f"{fact.topic}\n{fact.text}"):
+            has_tech_career_fact = True
+    scope = "\n".join(
+        value for value in (target_text, _job_context_scope_text(job_context)) if value
+    )
+    teaching_role = bool(_TEACHING_ROLE.search(scope))
+    clear_tech_role = bool(_CLEAR_TECH_ROLE.search(scope))
+    if teaching_role and not clear_tech_role and has_tech_career_fact:
+        return "mismatch"
+    if has_language_fact and (not has_other_fact or not clear_tech_role):
+        # 语言能力事实不能替代职业方向：仅有语言事实，或岗位方向不明确为技术岗时保守处理。
+        return "conservative"
+    return None
+
+
 def _disclosure_variants(disclosure: str) -> tuple[str, ...]:
     """返回需要从回复中识别的披露句变体，避免已配置句与默认句重复。"""
 
@@ -672,6 +771,10 @@ def decide_hr_intent(
         sub_intents, missing_fact_keys = [], []
         reason_codes = ["same_text_message_identity_ambiguous"]
 
+    role_guard = None
+    if not media_only and len(duplicate_target_keys) <= 1:
+        role_guard = _role_fit_guard_mode(projection, target_text, job_context)
+
     # 将关键的一次性请求从原始入站补回子意图，避免仅依赖模型标签放行草稿。
     for pattern, sub_intent in (
         (_ATTACHMENT_REQUEST, "attachment"),
@@ -763,6 +866,20 @@ def decide_hr_intent(
         if response_mode != "none":
             intent, response_mode, reply_text = "declined", "draft", _BELOW_FLOOR_REFUSAL
             forced_refusal = True
+    elif role_guard == "mismatch" and intent != "rejected":
+        # 明显跨职业领域（如技术求职者收到英语/教学岗）：固定礼貌婉拒并跳过全部顶部动作。
+        skip_top_actions = True
+        missing_fact_keys = []
+        reason_codes = ["role_mismatch"]
+        intent, response_mode, reply_text = "declined", "draft", _ROLE_MISMATCH_REFUSAL
+        forced_refusal = True
+    elif role_guard == "conservative" and intent != "rejected":
+        # 画像只有语言能力事实且岗位方向不明确：不自动 interested 或群发资料，保守转人工。
+        skip_top_actions = True
+        if intent == "interested":
+            intent, response_mode, reply_text = "needs_human", "human_review", ""
+            reason_codes = ["other_review_required"]
+            missing_fact_keys = []
     elif salary_insisted:
         intent, response_mode, reply_text = "needs_human", "human_review", ""
         missing_fact_keys = []

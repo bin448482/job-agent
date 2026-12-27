@@ -16,6 +16,7 @@ from llm.preflight import project_profile
 from llm.schemas import Profile, ProfileFact, ProfileIdentity, ProfileSource
 from workflows.boss.hr_decision import (
     _BELOW_FLOOR_REFUSAL,
+    _ROLE_MISMATCH_REFUSAL,
     _SALARY_ACK_REPLY,
     _SALARY_DEFER_REPLY,
     decide_hr_intent,
@@ -720,3 +721,304 @@ class FactGroundingTests(unittest.TestCase):
                 else:
                     self.assertFalse(result.valid)
                     self.assertEqual(result.error_code, "model_fact_reference_invalid")
+
+
+class RoleFitDecisionTests(unittest.TestCase):
+    """覆盖职业方向匹配、跨领域教学岗婉拒与仅语言能力画像的保守护栏。"""
+
+    DISCLOSURE = DEFAULT_DISCLOSURE_TEXT
+    TEACHER_MESSAGE = (
+        "您好，我们虚构示例英语培训机构是一家专注于青少年素养英语提升的教学机构，"
+        "目前诚聘英语口语教师，工作地点在虚构示例校区，"
+        "综合薪酬范围15K到35K，这边可以聊聊嘛～"
+    )
+
+    def _fact(self, fact_id: str, topic: str, text: str) -> dict:
+        """构造一条可进入模型投影的合成画像事实。"""
+
+        return {
+            "id": fact_id,
+            "topic": topic,
+            "text": text,
+            "handling": "answerable",
+            "source_revision": 1,
+        }
+
+    def _tech_profile(self) -> Profile:
+        """构造 AI/软件职业经历加语言能力事实的合成画像。"""
+
+        return self._profile([
+            self._fact(
+                "ai_experience", "职业方向",
+                "虚构示例：负责过 AI 应用开发、后端服务开发与 Agent 工作流项目",
+            ),
+            self._fact(
+                "english_work_language", "语言能力",
+                "英语口语可作为工作语言沟通",
+            ),
+            self._fact("english_interview", "语言能力", "可以英文面试"),
+        ])
+
+    def _language_only_profile(self) -> Profile:
+        """构造只有语言能力事实、没有目标职业方向事实的合成画像。"""
+
+        return self._profile([
+            self._fact(
+                "english_work_language", "语言能力",
+                "英语口语可作为工作语言沟通",
+            ),
+            self._fact("english_interview", "语言能力", "可以英文面试"),
+        ])
+
+    def _profile(self, facts: list[dict]) -> Profile:
+        """把合成事实包装为严格画像合同。"""
+
+        return Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=1),
+            identity=ProfileIdentity(
+                disclosure=self.DISCLOSURE,
+                first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            facts=facts,
+        )
+
+    def _settings(self) -> Settings:
+        """构造带合成模型配置的设置。"""
+
+        return Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+        )
+
+    def _view(self, target: str) -> ConversationView:
+        """把单条 HR 入站消息包装为会话视口。"""
+
+        return ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1",
+                direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT,
+                content=target,
+                order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+
+    def _output(
+        self,
+        target: str,
+        *,
+        intent: str = "interested",
+        mode: str = "draft",
+        reply: str = "谢谢介绍，我愿意进一步了解这个岗位。",
+        used_fact_keys: list[str] | None = None,
+        sub_intents: list[str] | None = None,
+        human_reason_codes: list[str] | None = None,
+    ) -> dict:
+        """构造符合 v2 合同的合成模型输出。"""
+
+        return {
+            "intent": intent,
+            "response_mode": mode,
+            "sub_intents": sub_intents or [],
+            "evidence": [{"message_key": "hr-1", "quote": target}],
+            "reply_text": reply,
+            "human_reason": "",
+            "human_reason_codes": human_reason_codes or [],
+            "used_fact_keys": used_fact_keys or [],
+            "missing_fact_keys": [],
+        }
+
+    def _transport(self, output: dict):
+        """返回固定模型输出的合成传输函数。"""
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回固定模型输出的 JSON 封套。"""
+
+            content = json.dumps(output, ensure_ascii=False)
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+
+        return transport
+
+    def _decide(
+        self,
+        profile: Profile,
+        target: str,
+        output: dict,
+        *,
+        disclosure_status: str = "disclosed",
+        job_context: dict | None = None,
+    ):
+        """以合成传输驱动一次 HR 决策。"""
+
+        return decide_hr_intent(
+            self._view(target),
+            profile,
+            self._settings(),
+            disclosure_status=disclosure_status,
+            transport=self._transport(output),
+            job_context=job_context,
+        )
+
+    def test_teacher_recruitment_is_declined_without_contact_or_resume(self):
+        """AI 求职者收到英语口语教师招聘时被确定性护栏改为礼貌婉拒。"""
+
+        output = self._output(
+            self.TEACHER_MESSAGE,
+            used_fact_keys=["english_work_language"],
+            sub_intents=["job_details"],
+        )
+        for disclosure_status in ("disclosed", "not_disclosed"):
+            with self.subTest(disclosure_status=disclosure_status):
+                result = self._decide(
+                    self._tech_profile(), self.TEACHER_MESSAGE, output,
+                    disclosure_status=disclosure_status,
+                )
+
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "declined")
+                self.assertEqual(decision.response_mode, "draft")
+                self.assertEqual(decision.human_reason_codes, ("role_mismatch",))
+                self.assertEqual(decision.missing_fact_keys, ())
+                self.assertEqual(decision.used_fact_keys, ())
+                self.assertTrue(decision.skip_top_actions)
+                self.assertTrue(decision.reply_text.startswith(_ROLE_MISMATCH_REFUSAL))
+                if disclosure_status == "disclosed":
+                    self.assertEqual(decision.reply_text, _ROLE_MISMATCH_REFUSAL)
+                else:
+                    self.assertTrue(decision.reply_text.endswith(self.DISCLOSURE))
+                self.assertNotIn("愿意", decision.reply_text)
+                self.assertNotIn("简历", decision.reply_text)
+                self.assertNotIn("微信", decision.reply_text)
+                self.assertNotIn("电话", decision.reply_text)
+                self.assertIsNone(re.search(r"\d", _ROLE_MISMATCH_REFUSAL))
+                self.assertIsNotNone(result.human_task)
+
+    def test_other_teaching_roles_and_job_context_are_guarded(self):
+        """中学/成人英语教师、教学管理及仅职位标题教学岗均不判 interested。"""
+
+        targets = (
+            "您好，我们是一家培训机构，诚聘中学英语教师，工作地点在深圳，欢迎聊聊。",
+            "我们正在招聘成人英语培训讲师，负责成人英语课程授课和学员辅导。",
+            "招聘教学管理，负责校区教学安排与教研管理，期待沟通。",
+        )
+        for target in targets:
+            with self.subTest(target=target):
+                output = self._output(target)
+                result = self._decide(self._tech_profile(), target, output)
+                self.assertTrue(result.valid, result.error_code)
+                self.assertEqual(result.decision.intent, "declined")
+                self.assertEqual(result.decision.response_mode, "draft")
+                self.assertEqual(result.decision.human_reason_codes, ("role_mismatch",))
+                self.assertTrue(result.decision.skip_top_actions)
+                self.assertEqual(result.decision.reply_text, _ROLE_MISMATCH_REFUSAL)
+
+        generic_target = "您好，可以聊聊这个岗位吗？"
+        result = self._decide(
+            self._tech_profile(), generic_target, self._output(generic_target),
+            job_context={"title": "教学管理", "company": "虚构示例教育公司"},
+        )
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.intent, "declined")
+        self.assertEqual(result.decision.human_reason_codes, ("role_mismatch",))
+        self.assertTrue(result.decision.skip_top_actions)
+
+    def test_matching_ai_software_roles_keep_normal_interested_reply(self):
+        """真正匹配的 AI/软件/算法/Agent 岗位仍保持 interested 和正常回复。"""
+
+        reply = "我做过 AI 应用与后端服务开发，这个方向与我的经历匹配。"
+        targets = (
+            "我们招聘 AI 应用开发工程师，负责大模型应用与 Agent 工作流，可以聊聊吗？",
+            "诚聘后端开发工程师，负责服务端接口与数据库开发。",
+            "算法工程师岗位，负责推荐模型训练与离线评估。",
+            "Agent 开发工程师，负责智能体工作流研发。",
+        )
+        for target in targets:
+            with self.subTest(target=target):
+                output = self._output(
+                    target,
+                    reply=reply,
+                    used_fact_keys=["ai_experience"],
+                    sub_intents=["job_details"],
+                )
+                result = self._decide(self._tech_profile(), target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "interested")
+                self.assertEqual(decision.response_mode, "draft")
+                self.assertEqual(decision.human_reason_codes, ())
+                self.assertEqual(decision.used_fact_keys, ("ai_experience",))
+                self.assertFalse(decision.skip_top_actions)
+                self.assertEqual(decision.reply_text, reply.rstrip("。"))
+
+    def test_language_only_profile_does_not_become_interested(self):
+        """只有语言能力事实时，教学岗或模糊岗位的 interested 被保守拦截。"""
+
+        cases = (
+            (self.TEACHER_MESSAGE, None),
+            ("您好，我们这边有岗位，可以聊聊吗？", None),
+            ("您好，可以聊聊吗？", {"title": "英语口语教师"}),
+        )
+        for target, job_context in cases:
+            with self.subTest(target=target, job_context=job_context):
+                output = self._output(
+                    target,
+                    reply="好的，我愿意进一步了解。",
+                    used_fact_keys=["english_work_language"],
+                )
+                result = self._decide(
+                    self._language_only_profile(), target, output,
+                    job_context=job_context,
+                )
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "needs_human")
+                self.assertEqual(decision.response_mode, "human_review")
+                self.assertEqual(decision.human_reason_codes, ("other_review_required",))
+                self.assertEqual(decision.reply_text, "")
+                self.assertTrue(decision.skip_top_actions)
+                self.assertTrue(decision.todo_required)
+                self.assertIsNotNone(result.human_task)
+
+    def test_role_mismatch_skip_top_actions_survives_model_result_and_route(self):
+        """_model_result 透传 skip_top_actions，决定路由绕开全部顶部入口。"""
+
+        from workflows.boss.unread.helpers import _skip_top_actions
+        from workflows.boss.unread_graph import _route_after_decide
+        from workflows.boss.unread_messages import _model_result
+
+        output = self._output(self.TEACHER_MESSAGE)
+        params, text = _model_result(
+            self._view(self.TEACHER_MESSAGE),
+            self._tech_profile(),
+            self._settings(),
+            "hr-1",
+            "disclosed",
+            transport=self._transport(output),
+            prompt_dir=None,
+            decision_adapter=decide_hr_intent,
+            job_context={"title": "教学管理", "company": "虚构示例公司"},
+        )
+        self.assertEqual(params["intent"], "declined")
+        self.assertEqual(params["response_mode"], "draft")
+        self.assertEqual(params["human_reason_codes"], ["role_mismatch"])
+        self.assertTrue(params["skip_top_actions"])
+        self.assertTrue(_skip_top_actions(params))
+        self.assertEqual(text, _ROLE_MISMATCH_REFUSAL)
+        self.assertEqual(
+            _route_after_decide({
+                "decision_saved": True,
+                "skip_top_actions": params["skip_top_actions"],
+                "intent": params["intent"],
+            }),
+            "reply",
+        )

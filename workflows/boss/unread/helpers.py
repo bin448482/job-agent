@@ -104,14 +104,15 @@ def _pause(state: UnreadGraphState, reason: str, page: str | None = None) -> dic
 def _skip_top_actions(parameters: dict[str, Any]) -> bool:
     """判断本次决定是否跳过顶部三动作；兼容尚未写入新字段的旧决定记录。
 
-    ``HrDecision.skip_top_actions`` 为真时 ``unread_messages._model_result`` 整理
-    出的审计参数不一定携带该键，因此同时承认与之一并写入的 ``below_salary_floor``
-    原因码，保证旧库与旧检查点不会因缺字段而误点顶部入口。
+    ``HrDecision.skip_top_actions`` 为真时通常由调用方写入显式字段；同时承认与之一并
+    写入的 ``below_salary_floor``/``role_mismatch`` 原因码，保证旧库与旧检查点不会因
+    缺字段而误点顶部入口。
     """
 
     if parameters.get("skip_top_actions") is True:
         return True
-    return "below_salary_floor" in (parameters.get("human_reason_codes") or [])
+    reason_codes = parameters.get("human_reason_codes") or []
+    return any(code in reason_codes for code in ("below_salary_floor", "role_mismatch"))
 
 class _CaptureReviewBlocked(Exception):
     """采集后审核未通过：携带暂停/恢复节点结果退出，阻止正式消息与完整快照落库。"""

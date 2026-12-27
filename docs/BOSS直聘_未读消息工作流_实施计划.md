@@ -85,6 +85,13 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 
 非拒绝会话按发简历、换微信、换电话、文本回复的顺序处理。顶部动作只有在授权且结构/视觉证据通过程序校验后执行；视觉模型只提供观察，不决定授权或下一步。自动未读回复只有当前可确认的 HR 入站可作为回复目标；发送前复核目标和全文，最多点击一次。手动 `inbox reply` 是独立的会话级用户授权语义，不受“必须绑定最新入站目标”约束（见消息 Inbox 实施计划）。顶部动作产生的出站卡片/请求由卡片容器 `CARD` 分类与同会话已审计 `performed` 顶部动作上下文识别为内部产物，不按关键词猜测；同 operation 已记录 holding 出站为锚点时有界归属锚点前未记录出站，超额、锚点后或异钟点文本及真正未记录外部人工文本仍触发 `answered_external` 保护。旧待办已 superseded/无 pending 时手动回复仍可用会话键或历史消息键完成。
 
+## 职业方向匹配与跨领域婉拒
+
+- 决策 prompt（`hr_decision_v2_20261227_1`）与 `workflows/boss/hr_decision.py` 的确定性护栏先判断 HR 岗位是否属于候选人画像中的目标职业方向；职业方向来自画像职业领域/技能/经历事实，语言能力事实（“英语口语可作为工作语言”“可以英文面试”等）只说明语言能力，不代表职业方向或对英语教师/教学岗位的兴趣；“可以聊聊”本身不构成 interested。
+- 明显跨职业领域（如 AI/软件/数据方向画像收到英语口语教师、青少年/成人/中学英语教师、教学管理、课程顾问、培训讲师等教学或培训岗）时，即使模型误判 interested 或生成草稿，也确定性覆盖为 `declined/draft` 固定礼貌婉拒（说明求职方向/经历不匹配、不继续、祝招聘顺利，无数字/联系方式/简历请求，不说愿意进一步了解），原因码 `role_mismatch`，清空 missing/used 事实并置 `skip_top_actions=true`；决定路由绕开 `resume/wechat/phone` 全部顶部入口，文本仍仅在 `--authorize-replies` 授权时发送该固定婉拒；薪资低于本机底线仍是最高优先级，`role_mismatch` 不冒充 `below_salary_floor` 计数。
+- 画像只有语言能力事实（无职业方向/技能/经历事实）或岗位方向不能明确为技术岗时，不凭语言能力自动 interested/群发资料：模型 interested 草稿保守改为 `needs_human/human_review`、`other_review_required`、空 reply 与 `skip_top_actions=true`，等待人工判断；真正匹配的 AI 应用/后端/算法/Agent/软件研发等技术岗保持正常 interested、回复与授权动作。
+- `HrDecision.skip_top_actions` 经 `_model_result` 透传并兼容 `role_mismatch` 原因码；`hr_decision` schema、intent/response_mode 枚举、证据/披露/事实 grounding、profile 校验、unknown 不重放与既有审计输出兼容。该修复仅用合成画像、合成模型输出、临时数据与替身测试覆盖，未操作真实画像/数据库/设备/模型，未实机验证。
+
 ## 未知结果与恢复
 
 - 可能已执行但结果不确定的发送、顶部动作或删除记为 `unknown`，保留待核对记录，不自动重放。

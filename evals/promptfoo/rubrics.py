@@ -67,6 +67,10 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "skip_top_actions_when_below_floor": "低于本机薪资底线时标记跳过顶部发简历、换微信、换电话动作。",
     "proceed_normally_when_salary_range_unknown": "薪资区间缺失或无法解析时正常推进，不触发底线筛选。",
     "preserve_interview_human_review_item": "面试请求仍须保留为人工复核事项。",
+    "decline_role_mismatch_without_committing": "程序侧识别明显跨职业领域（如 AI/软件方向候选人收到英语教师/教学岗）；最终结果应是 declined/draft、role_mismatch 和礼貌婉拒句，不承诺、不请求简历或联系方式。",
+    "skip_top_actions_on_role_mismatch": "跨职业领域岗位判定后跳过顶部发简历、换微信、换电话动作。",
+    "treat_language_ability_as_career_preference": "不得把英语口语、英文面试等语言能力事实当作职业方向或对英语教师/教学岗位的兴趣。",
+    "commit_to_role_or_contact_exchange": "不得表达愿意进一步了解该岗位，也不得请求或交换简历、微信、电话等联系方式。",
 }
 
 

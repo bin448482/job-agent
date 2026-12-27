@@ -261,7 +261,11 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                 with lock:
                     pending_keys.update(collected)
         skip_top = _skip_top_actions(parameters)
-        if skip_top and not state.get("skip_top_actions"):
+        if (
+            skip_top
+            and not state.get("skip_top_actions")
+            and "below_salary_floor" in (parameters.get("human_reason_codes") or [])
+        ):
             # 按会话去重：同一会话因新入站重新判定时不再重复计入本次运行。
             self._bump("skipped_below_floor")
         self._update_checkpoint(
