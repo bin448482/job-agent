@@ -890,12 +890,22 @@ def decide_hr_intent(
         intent, response_mode, reply_text = "needs_human", "human_review", ""
         reason_codes = ["salary_number_disclosure"]
 
-    # 自动顶部动作（发简历/换微信/换电话）只允许最终 matched 且 intent=interested
-    # 且未标记跳过的决定；不匹配、不确定、needs_human、rejected、解析失败或未知均跳过。
+    # 自动顶部动作（发简历/换微信/换电话）只允许最终 matched 且未跳过的
+    # interested 决定，或 matched 岗位下纯附件/联系方式单一人工分支（仍需顶部授权
+    # 才生成固定确认句）；不匹配、不确定、rejected、其他 needs_human（面试/薪资/
+    # 可疑/混合原因等）、解析失败或未知角色匹配均跳过。
+    attachment_contact_manual = (
+        intent == "needs_human"
+        and response_mode in {"none", "human_review"}
+        and bool(reason_codes)
+        and set(reason_codes).issubset({
+            "attachment_action_requires_todo", "contact_exchange_requires_todo",
+        })
+    )
     if not (
-        intent == "interested"
-        and role_fit == GRADE_MATCHED
+        role_fit == GRADE_MATCHED
         and skip_top_actions is False
+        and (intent == "interested" or attachment_contact_manual)
     ):
         skip_top_actions = True
 

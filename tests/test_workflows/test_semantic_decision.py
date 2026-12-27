@@ -1136,7 +1136,7 @@ class RoleFitDecisionTests(unittest.TestCase):
                 self.assertEqual(decision.reply_text, reply.rstrip("。"))
 
     def test_needs_human_decision_on_matched_or_mismatched_role_skips_top_actions(self):
-        """needs_human 场景无论岗位匹配与否都不得自动发简历/微信/电话。"""
+        """其他 needs_human 场景无论岗位匹配与否都不得自动发简历/微信/电话。"""
 
         matched_target = "我们招聘 AI 应用开发工程师，方便明天参加面试吗？"
         matched_output = self._output(
@@ -1167,6 +1167,166 @@ class RoleFitDecisionTests(unittest.TestCase):
         self.assertEqual(result.decision.intent, "declined")
         self.assertEqual(result.decision.role_fit, "mismatch")
         self.assertTrue(result.decision.skip_top_actions)
+
+    def test_matched_role_attachment_or_contact_request_keeps_top_actions_for_confirmation(self):
+        """matched 岗位纯附件/联系方式人工分支保留顶部动作并进入确认路由。"""
+
+        from workflows.boss.unread.helpers import (
+            _action_confirmation_required,
+            _skip_top_actions,
+            _top_actions_allowed,
+        )
+        from workflows.boss.unread_graph import (
+            _route_after_decide,
+            _route_after_top_entries,
+        )
+        from workflows.boss.unread_messages import _model_result
+
+        cases = (
+            (
+                "我们招聘 AI 应用开发工程师，我想要一份您的附件简历，您是否同意",
+                ["attachment"],
+                ["attachment_action_requires_todo"],
+            ),
+            (
+                "我们招聘后端开发工程师，请把简历发来，并留下联系方式便于沟通",
+                ["attachment", "contact_exchange"],
+                ["attachment_action_requires_todo", "contact_exchange_requires_todo"],
+            ),
+            (
+                "我们招聘大模型算法工程师，请提供一种便于联系的方式",
+                ["contact_exchange"],
+                ["contact_exchange_requires_todo"],
+            ),
+        )
+        for target, sub_intents, reason_codes in cases:
+            with self.subTest(target=target):
+                output = self._output(
+                    target,
+                    intent="needs_human",
+                    mode="human_review",
+                    reply="",
+                    sub_intents=sub_intents,
+                    human_reason_codes=reason_codes,
+                )
+                result = self._decide(self._tech_profile(), target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "needs_human")
+                self.assertEqual(decision.response_mode, "human_review")
+                self.assertEqual(decision.role_fit, "matched")
+                self.assertEqual(list(decision.human_reason_codes), reason_codes)
+                self.assertEqual(decision.reply_text, "")
+                self.assertFalse(decision.skip_top_actions)
+
+                params, text = _model_result(
+                    self._view(target),
+                    self._tech_profile(),
+                    self._settings(),
+                    "hr-1",
+                    "disclosed",
+                    transport=self._transport(output),
+                    prompt_dir=None,
+                    decision_adapter=decide_hr_intent,
+                )
+                self.assertIsNone(text)
+                self.assertFalse(params["skip_top_actions"])
+                self.assertFalse(_skip_top_actions(params))
+                self.assertTrue(_action_confirmation_required(params))
+                state = {
+                    "decision_saved": True,
+                    "intent": params["intent"],
+                    "response_mode": params["response_mode"],
+                    "role_fit": params["role_fit"],
+                    "skip_top_actions": params["skip_top_actions"],
+                    "action_confirmation_pending": True,
+                }
+                self.assertTrue(_top_actions_allowed(state))
+                self.assertEqual(_route_after_decide(state), "review_top_entries")
+                self.assertEqual(_route_after_top_entries(state), "resume_action")
+                # 仅人工分支未标记确认时仍不得绕开顶部二次门控。
+                self.assertFalse(_top_actions_allowed({
+                    **state, "action_confirmation_pending": False,
+                }))
+                self.assertEqual(
+                    _route_after_decide({**state, "action_confirmation_pending": False}),
+                    "reply",
+                )
+
+        # 混合受保护原因、面试、uncertain 与 mismatch 岗位仍必须跳过顶部动作。
+        guarded = (
+            (
+                "我们招聘 AI 应用开发工程师，我想要一份您的附件简历，方便明天参加面试吗？",
+                "human_review",
+                ["attachment"],
+                ["attachment_action_requires_todo", "interview_requires_human"],
+                "matched",
+            ),
+            (
+                "我们招聘 AI 应用开发工程师，请把简历发来",
+                "human_review",
+                ["attachment"],
+                ["attachment_action_requires_todo", "salary_requires_human"],
+                "matched",
+            ),
+            (
+                "招聘产品经理，负责需求分析与版本规划，请把简历发来",
+                "human_review",
+                ["attachment"],
+                ["attachment_action_requires_todo"],
+                "uncertain",
+            ),
+            (
+                "我们正在招聘英语口语教师，请把简历发来",
+                "human_review",
+                ["attachment"],
+                ["attachment_action_requires_todo"],
+                "mismatch",
+            ),
+            (
+                "我们招聘 AI 应用开发工程师，您好，可以进一步沟通吗？",
+                "draft",
+                [],
+                ["attachment_action_requires_todo"],
+                "matched",
+            ),
+        )
+        for target, mode, sub_intents, reason_codes, expected_role_fit in guarded:
+            with self.subTest(guarded=target, mode=mode):
+                output = self._output(
+                    target,
+                    intent="needs_human",
+                    mode=mode,
+                    reply="" if mode == "human_review" else "好的，已了解。",
+                    sub_intents=sub_intents,
+                    human_reason_codes=reason_codes,
+                )
+                result = self._decide(self._tech_profile(), target, output)
+                self.assertTrue(result.valid, result.error_code)
+                self.assertEqual(result.decision.role_fit, expected_role_fit)
+                self.assertTrue(result.decision.skip_top_actions)
+                params, _text = _model_result(
+                    self._view(target),
+                    self._tech_profile(),
+                    self._settings(),
+                    "hr-1",
+                    "disclosed",
+                    transport=self._transport(output),
+                    prompt_dir=None,
+                    decision_adapter=decide_hr_intent,
+                )
+                self.assertTrue(_skip_top_actions(params))
+                self.assertEqual(
+                    _route_after_decide({
+                        "decision_saved": True,
+                        "intent": params["intent"],
+                        "response_mode": params["response_mode"],
+                        "role_fit": params["role_fit"],
+                        "skip_top_actions": params["skip_top_actions"],
+                        "action_confirmation_pending": True,
+                    }),
+                    "reply",
+                )
 
     def test_clear_low_salary_without_technical_content_is_guarded(self):
         """岗位薪资上限低于期望且无目标技术内容时不自动 interested。"""

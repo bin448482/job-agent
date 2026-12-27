@@ -2,15 +2,15 @@
 
 本目录通过 Python 标准库 unittest 验证 workflows 模块的入口、身份、筛选、决定校验、授权、审计、恢复与持久化边界；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`，无需另跑专项。全部使用临时/内存 SQLite、合成帧与替身，不操作真实设备、模型、正式库或真实画像。
 
-## 文件索引（共 361 个测试方法）
+## 文件索引（共 363 个测试方法）
 
 - `__init__.py`：开启根发现对本包的递归发现。
 - `workflow_test_helpers.py`：拆分后多个测试文件共享的常量、合成夹具与回复节点执行器（非测试模块）。
 - `test_workflow_core.py`（2）：`CheckpointPruneTests` 检查点终态回收/开放保留与幂等；旧通用工作流入口测试已随旧管线移除。临时业务库使用共享 `initialized_db` 快速当前 schema 初始化。
 - `test_new_jobs.py`（25）：新职位关闭页结构/视觉审核跳过、动作前预算余量保护、岗位方向过滤（合成画像仅在列表卡片/详情 matched 技术岗发首页版招呼，明确 mismatch/uncertain 记 `job_role_filter` 跳过并返回列表、不开始沟通/不发送/不产生 unknown、后续批次不再重试；详情职责降级时返回列表跳过）、不匹配建议层 `not_performed` 跳过与继续下一职位、弹层错误保守暂停、遗留 unknown `conversation_start` 现场恢复/幂等/冲突与证据不足零写库/继续批次、恢复失败（页面不符/歧义/关闭未证实/冲突）保持 unknown 并自动跳过该职位后继续下一职位发送首页版招呼、模拟 job190/job191 遗留 decision 1544/1545 在聊天页恢复失败时保持 unknown 零写库并跳过两职位后继续下一 eligible 职位（真实 `start_conversation`+`send_text` 面对含通用字段聊天页成功并写 `send_text`/`job_completed`）、多个 unknown 逐个尽力且不阻塞、设备非 READY/状态读取失败按原 device 合同跳过、pending operation 阻塞、简历点击后视觉确认与不确认边界、默认/画像招呼发送不含 GitHub 链接或披露句且保持个人主页版；重复会话防重回归——同会话多个不同 job_id 首个发送后其余记 `job_duplicate`/`duplicate_greeting_already_verified` 跳过（不 open/开聊/发送）并继续下一不同会话、后续批次不再重试；既有 `send_text=unknown` 重复 job199 类扫描识别 `skipped_duplicate`、原 unknown/旧 operation/审核项原样保留且不阻塞其它职位发送；开聊后取得会话键才发现重复时 `conversation_start` performed 但不创建 `send_text`/unknown 并返回列表跳过；同会话其它职位 `send_text` pending/unknown 时保守记 `duplicate_job_conversation` 跳过且不触碰原记录。
 - `test_conversation_identity.py`（21）：会话键派生与复用、无公司职位层身份、最新视口双方消息写入合同（含 confirmed-sent `new_outbound_verified` 出站同键采集复用保留原审计、内容/方向/类型/会话/平台/分类冲突仍拒）、身份披露措辞（默认披露保留 GitHub 项目链接、默认新职位招呼与画像模板使用个人主页 www.miidea.top、长度/单次追加、同会话采集与已记录出站历史判定、已披露草稿去重/未知追加一次）与职位列表别名身份。
-- `test_semantic_decision.py`（37）：画像简历字段、薪资底线婉拒/薪资边界、事实 grounding 与固定确认句豁免；通用职业方向匹配护栏覆盖教学/培训、销售/退税/底薪提成、客服/售后/社群运营、低薪、校长、泛产品/户储/治理、运维/外包、联合创始人、AI+TV 硬件等 mismatch/uncertain 婉拒/转人工与 `skip_top_actions`、AI Agent/大模型/算法/后端/全栈/数据/架构/FDE/技术负责人/CTO/AI 技术产品 matched 保留、needs_human 匹配/不匹配均跳过动作、低薪无技术内容与期望薪资兜底、`_model_result`/路由透传 `skip_top_actions`/`role_fit` 及模型错误结果保守。
-- `test_top_actions.py`（41）：顶部入口交互（简历/微信/电话）与真实确认框、`skip_top_actions` 与最终 `intent=interested`+`role_fit=matched` 门控（含 `role_mismatch` 原因码兼容且不冒充低于底线计数、needs_human/uncertain/rejected 零点击动作节点二次门控）、已全部完成短路、动作锁与 hold 释放。
+- `test_semantic_decision.py`（38）：画像简历字段、薪资底线婉拒/薪资边界、事实 grounding 与固定确认句豁免；通用职业方向匹配护栏覆盖教学/培训、销售/退税/底薪提成、客服/售后/社群运营、低薪、校长、泛产品/户储/治理、运维/外包、联合创始人、AI+TV 硬件等 mismatch/uncertain 婉拒/转人工与 `skip_top_actions`、AI Agent/大模型/算法/后端/全栈/数据/架构/FDE/技术负责人/CTO/AI 技术产品 matched 保留、matched 附件/联系方式纯人工分支保留顶部动作并进入确认路由（混合/面试/薪资/uncertain/mismatch 仍跳过）、其他 needs_human 匹配/不匹配均跳过动作、低薪无技术内容与期望薪资兜底、`_model_result`/路由透传 `skip_top_actions`/`role_fit` 及模型错误结果保守。
+- `test_top_actions.py`（42）：顶部入口交互（简历/微信/电话）与真实确认框、`skip_top_actions` 与 `role_fit=matched`（interested 或纯附件/联系方式确认分支）门控（含 `role_mismatch` 原因码兼容且不冒充低于底线计数、其他 needs_human/uncertain/rejected 零点击动作节点二次门控、纯附件落库保留动作且固定确认句按披露状态追加/去重）、已全部完成短路、动作锁与 hold 释放。
 - `test_unread_capture_reply.py`（30）：目标模式采集入口/续接/恢复、未读采集 needs_review 与审核 hold 的持久 `unread_review` 接线、回复节点执行/授权/单次发送、固定确认语与未读决策按同会话已记录出站披露状态去重（仅首页招呼仍追加、已发披露后不重复）。文件临时业务库使用共享 `initialized_db` 快速当前 schema 初始化。
 - `test_unread_filter.py`（6）：未读筛选下红点/角标 unknown HR 行候选、已读/裁切/旧列表标记报 `partial/list_coverage_unproven`、首屏外滚动覆盖与恢复“全部”后残留未读行覆盖未证明/幂等。
 - `test_unread_recovery.py`（27）：异常恢复计划、拒绝删除（身份/筛选/审计/unknown 不重放）、断点放弃、设备恢复白名单与暂停终态审计。
@@ -36,4 +36,4 @@
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1214 收集、1167 通过、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前本工作树根基线为 1220 收集、1173 通过、47 个缺本机回放语料 skip、0 失败；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。

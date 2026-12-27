@@ -101,13 +101,32 @@ def _pause(state: UnreadGraphState, reason: str, page: str | None = None) -> dic
         **({"page_kind": page} if page else {}),
     }
 
+_ATTACHMENT_CONTACT_REASON_CODES = frozenset({
+    "attachment_action_requires_todo", "contact_exchange_requires_todo",
+})
+
+
+def _attachment_contact_manual_review(parameters: dict[str, Any]) -> bool:
+    """判断参数是否为纯附件/联系方式单一人工分支（拓扑仍需 matched 才放行动作）。"""
+
+    reason_codes = parameters.get("human_reason_codes")
+    return (
+        parameters.get("response_mode") in {"human_review", "none"}
+        and parameters.get("intent") == "needs_human"
+        and isinstance(reason_codes, list)
+        and bool(reason_codes)
+        and set(reason_codes).issubset(_ATTACHMENT_CONTACT_REASON_CODES)
+    )
+
+
 def _skip_top_actions(parameters: dict[str, Any]) -> bool:
     """判断本次决定是否跳过顶部三动作；兼容尚未写入新字段的旧决定记录。
 
     ``HrDecision.skip_top_actions`` 为真时通常由调用方写入显式字段；同时承认与之一并
     写入的 ``below_salary_floor``/``role_mismatch`` 原因码，并执行最终决定门控：
-    只有 ``intent=interested`` 且 ``role_fit=matched`` 才允许顶部动作，其余
-    needs_human/uncertain/rejected/解析失败/未知角色匹配一律跳过。
+    只有 ``role_fit=matched`` 且（``intent=interested`` 或纯附件/联系方式单一人工
+    分支）才允许顶部动作，其余 needs_human/uncertain/rejected/解析失败/未知角色
+    匹配一律跳过。
     """
 
     if parameters.get("skip_top_actions") is True:
@@ -115,23 +134,36 @@ def _skip_top_actions(parameters: dict[str, Any]) -> bool:
     reason_codes = parameters.get("human_reason_codes") or []
     if any(code in reason_codes for code in ("below_salary_floor", "role_mismatch")):
         return True
+    role_fit = parameters.get("role_fit")
+    if role_fit is not None and role_fit != "matched":
+        return True
     intent = parameters.get("intent")
     if intent is not None and intent != "interested":
-        return True
-    role_fit = parameters.get("role_fit")
-    return role_fit is not None and role_fit != "matched"
+        return not (
+            role_fit == "matched"
+            and _attachment_contact_manual_review(parameters)
+        )
+    return False
 
 
 def _top_actions_allowed(state: UnreadGraphState) -> bool:
-    """二次门控：仅最终 matched 且 interested 的决定允许发简历/微信/电话。"""
+    """二次门控：仅最终 matched 的 interested 或纯附件/联系方式人工分支允许顶部动作。"""
 
     if state.get("skip_top_actions"):
         return False
-    intent = state.get("intent")
-    if intent is not None and intent != "interested":
-        return False
     role_fit = state.get("role_fit")
-    return role_fit is None or role_fit == "matched"
+    if role_fit is not None and role_fit != "matched":
+        return False
+    intent = state.get("intent")
+    if intent is None or intent == "interested":
+        return True
+    if intent == "needs_human":
+        return (
+            role_fit == "matched"
+            and state.get("action_confirmation_pending") is True
+            and state.get("response_mode") in {"human_review", "none"}
+        )
+    return False
 
 class _CaptureReviewBlocked(Exception):
     """采集后审核未通过：携带暂停/恢复节点结果退出，阻止正式消息与完整快照落库。"""
@@ -166,16 +198,7 @@ def _action_confirmation_required(parameters: dict[str, Any]) -> bool:
     都在顶部动作授权后允许使用固定确认句，其他人工原因或混合原因不覆盖。
     """
 
-    reason_codes = parameters.get("human_reason_codes")
-    return (
-        parameters.get("response_mode") in {"human_review", "none"}
-        and parameters.get("intent") == "needs_human"
-        and isinstance(reason_codes, list)
-        and bool(reason_codes)
-        and set(reason_codes).issubset({
-            "attachment_action_requires_todo", "contact_exchange_requires_todo",
-        })
-    )
+    return _attachment_contact_manual_review(parameters)
 
 
 _RESUME_AFTER_OBSERVATIONS = frozenset({"resume_check_appeared", "resume_requesting"})
