@@ -1030,6 +1030,122 @@ def conversation_last_message_answered(conn: sqlite3.Connection, conversation_ke
     return False
 
 
+_ATTACHMENT_CONTACT_REASONS = frozenset({
+    "attachment_action_requires_todo", "contact_exchange_requires_todo",
+})
+
+
+def _matched_attachment_contact_parameters(parameters: Any) -> bool:
+    """判断决定参数是否属于 matched 岗位纯附件/联系方式人工分支。"""
+
+    if not isinstance(parameters, dict):
+        return False
+    reason_codes = parameters.get("human_reason_codes")
+    return (
+        parameters.get("role_fit") == "matched"
+        and parameters.get("intent") == "needs_human"
+        and parameters.get("response_mode") in {"human_review", "none"}
+        and isinstance(reason_codes, list)
+        and bool(reason_codes)
+        and all(
+            isinstance(code, str) and code in _ATTACHMENT_CONTACT_REASONS
+            for code in reason_codes
+        )
+    )
+
+
+def pending_attachment_holding_recovery(
+    conn: sqlite3.Connection, message_key: str,
+) -> dict[str, Any] | None:
+    """只读判定已发送 holding 的 matched 纯附件/联系方式待办是否可安全恢复。
+
+    只有同时满足以下事实才返回恢复依据：该入站键最新 ``hr_reply`` 是已核验
+    ``performed/sent`` 且其绑定的 ``hr_decision`` 为 matched 岗位纯附件/联系方式
+    人工分支；同一入站仍有纯附件/联系方式 pending ``hr_followup``；会话无未决
+    的 ``hr_followup_reply`` 预占。返回旧决定参数、原回复与待办主键，供显式
+    目标恢复继续顶部动作并发送一次固定确认句；不合法或已恢复返回 None。
+    """
+
+    try:
+        message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+        evidence = _hr_evidence(conn, message_key)
+    except RecordError:
+        return None
+    conversation_key = evidence["conversation_key"]
+    if not isinstance(conversation_key, str) or not conversation_key:
+        return None
+    followup_rows = conn.execute(
+        """SELECT id, decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_followup'
+             AND subject_type = 'message' AND subject_key = ? AND action_result = 'pending'
+           ORDER BY id""",
+        (HR_WORKFLOW_ID, message_key),
+    ).fetchall()
+    if not followup_rows:
+        return None
+    followup_ids: list[int] = []
+    for row in followup_rows:
+        payload = _decode_record_json(row["decision_value"])
+        reasons = payload.get("reason_codes")
+        if (
+            payload.get("unknown_action_type") is not None
+            or not isinstance(reasons, list)
+            or not reasons
+            or any(
+                not isinstance(code, str) or code not in _ATTACHMENT_CONTACT_REASONS
+                for code in reasons
+            )
+        ):
+            return None
+        followup_ids.append(int(row["id"]))
+    reply = conn.execute(
+        """SELECT id, operation_id, action_result, decision_value FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_reply'
+             AND subject_type = 'message' AND subject_key = ?
+           ORDER BY id DESC LIMIT 1""",
+        (HR_WORKFLOW_ID, message_key),
+    ).fetchone()
+    if reply is None or reply["action_result"] != "performed":
+        return None
+    reply_payload = _decode_record_json(reply["decision_value"])
+    if reply_payload.get("state") != "sent":
+        return None
+    decision_id = reply_payload.get("hr_decision_id")
+    if type(decision_id) is not int or decision_id <= 0:
+        return None
+    decision = conn.execute(
+        """SELECT id, decision_value FROM workflow_decisions
+           WHERE id = ? AND workflow_id = ? AND decision_type = 'hr_decision'
+             AND subject_type = 'message' AND subject_key = ?""",
+        (decision_id, HR_WORKFLOW_ID, message_key),
+    ).fetchone()
+    if decision is None:
+        return None
+    decision_payload = _decode_record_json(decision["decision_value"])
+    parameters = decision_payload.get("parameters")
+    if not _matched_attachment_contact_parameters(parameters):
+        return None
+    unresolved = conn.execute(
+        """SELECT 1 FROM workflow_decisions
+           WHERE workflow_id = ? AND decision_type = 'hr_followup_reply'
+             AND subject_type = 'message' AND action_result IN ('pending', 'unknown')
+             AND subject_key IN (
+                 SELECT message_key FROM hr_messages WHERE conversation_key = ?
+             ) LIMIT 1""",
+        (HR_WORKFLOW_ID, conversation_key),
+    ).fetchone()
+    if unresolved is not None:
+        return None
+    return {
+        "message_key": message_key,
+        "conversation_key": conversation_key,
+        "followup_ids": tuple(followup_ids),
+        "previous_decision_id": int(decision["id"]),
+        "reply_decision_id": int(reply["id"]),
+        "parameters": dict(parameters),
+    }
+
+
 def pending_hr_followup_count(conn: sqlite3.Connection) -> int:
     """统计仍处于 pending 的 HR 人工待办，不读取或返回待办正文。"""
 

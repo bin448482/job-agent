@@ -85,6 +85,11 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 
 非拒绝会话按发简历、换微信、换电话、文本回复的顺序处理。顶部动作只有在授权且结构/视觉证据通过程序校验后执行；视觉模型只提供观察，不决定授权或下一步。自动未读回复只有当前可确认的 HR 入站可作为回复目标；发送前复核目标和全文，最多点击一次。手动 `inbox reply` 是独立的会话级用户授权语义，不受“必须绑定最新入站目标”约束（见消息 Inbox 实施计划）。顶部动作产生的出站卡片/请求由卡片容器 `CARD` 分类与同会话已审计 `performed` 顶部动作上下文识别为内部产物，不按关键词猜测；同 operation 已记录 holding 出站为锚点时有界归属锚点前未记录出站，超额、锚点后或异钟点文本及真正未记录外部人工文本仍触发 `answered_external` 保护。旧待办已 superseded/无 pending 时手动回复仍可用会话键或历史消息键完成。
 
+## 内嵌附件请求同意与已发 holding 恢复
+
+- 顶部 resume 动作在既有授权、岗位 `role_fit=matched` 与纯附件/联系方式二次门控通过后，优先检查当前聊天 XML 中消息流附件请求卡：仅当唯一标题 `我想要一份您的附件简历，您是否同意` 与同卡唯一可见可点击的 `tv_dialog_btn_right` 精确标签 `同意` 同时成立时，调用 `tap_inline_attachment_consent` 在既有 `unread_resume` 预留、inflight、身份/卡片核验合同下点击该同意按钮一次（绝不点 `拒绝`、普通弹窗或其它 `同意`）；点击后不追加二次弹窗确认，只有既有系统发送行、顶部请求中/已发送或 after-click 视觉确认实际发送后才记 `performed` 并继续后续顶部动作与固定确认句，未确认则记 `unknown` 待办并跳过后续动作/确认句，不重放。请求卡不存在时回退原顶部入口；标题存在但结构或按钮歧义/不可用时零点并记录 `unknown`。已有 `unread_resume` unknown/inflight 只读返回 unknown，不重复点击。
+- 对旧版门控只发送了 holding、仍留下 `pending` 纯附件/联系方式 `hr_followup` 的 matched 会话，显式目标 `python -m cli workflow unread-reply --conversation <conversation_key|item_id> --serial SERIAL` 可安全恢复：仅当最新 `hr_reply` 是 `performed/sent` 且 linked `hr_decision` 为 `role_fit=matched`、`intent=needs_human`、`response_mode in {human_review, none}`、非空原因全部属于 `attachment_action_requires_todo`/`contact_exchange_requires_todo`、同入站仍有纯附件/联系方式 pending `hr_followup`、同会话无未决 `hr_followup_reply` 时，绕过 already_answered 复用旧决定参数重建门控（`holding_recovery=true`，记录源决定/回复/待办 ID），不重发 holding、不新建重复待办；顶部动作按既有去重执行（已完成动作不重放），固定确认句经 `reserve_hr_reply(allow_holding_recovery=True)` 只在唯一旧 holding 之后追加一次回复并写入新 `new_outbound_verified` 出站，成功后按同会话出站对账关闭 pending 待办。旧 holding 与新确认两段 `hr_reply`/`hr_messages` 出站审计完整保留；重复运行已恢复会话、非显式目标、混合原因/非 matched/无 pending 待办或已有确认回复时保持原 already_answered 行为或拒绝，不重复回复/动作。仅合成 XML/临时 SQLite/替身验证，未实机；`chat-shortcut --action resume` 仍只点顶部入口，不代替该恢复路径。
+
 ## 职业方向匹配与跨领域婉拒
 
 - 决策 prompt（`hr_decision_v2_20261227_2`）与 `workflows/boss/hr_decision.py` / `workflows/boss/role_fit.py` 的确定性护栏先判断 HR 岗位是否属于候选人画像中的目标职业方向；职业方向来自画像职业领域/技能/经历事实，语言能力事实（“英语口语可作为工作语言”“可以英文面试”等）只说明语言能力，不代表职业方向或对英语教学/培训岗位的兴趣；“可以聊聊”“发简历”本身不构成 interested。岗位材料结合 HR 入站、可见 JD、job_context 的标题/公司/职责/薪资与底薪提成/合同类型。

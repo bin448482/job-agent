@@ -1,5 +1,7 @@
 # actions/boss/ 目录指南
 
+2026-12-27 聊天消息流内嵌附件请求唯一同意动作（离线实施，未实机）：`shortcuts.py` 新增 `inline_attachment_consent_target(xml)` 纯解析与 `tap_inline_attachment_consent(ref, timeout_s, before=...)` facade：只在 BOSS 聊天页消息流 `ll_card_view`/`ll_more_button_view`/`ll_two_button_view` 卡片子树内接受精确标题 `我想要一份您的附件简历，您是否同意`（容忍末尾问号）与同一卡片内唯一可见、可点击、有效 bounds 的 `tv_dialog_btn_right` 精确标签 `同意`；标题缺失返回 `absent`，重复标题/重复“同意”返回 `ambiguous`，卡片结构/按钮不可点击或 bounds 非法返回 `unavailable`，绝不解析或点击 `拒绝` 或普通弹窗。点击前核对目标会话身份（`before` 满足前台/聊天页/尺寸/身份/卡片就绪守卫才复用，否则回退完整读取），单次点击后读取页面与配对证据并带 `surface=inline_attachment_request`；`ChatShortcutResult.surface` 为可选脱敏字段。不在动作层决定业务授权或发送完成，`chat-shortcut` 既有顶部入口行为不变；仅合成 XML/PNG/替身测试。
+
 2026-12-27 发送后键盘残留草稿与核对空输入修复（离线实施，未实机）：实机 `inbox reply` 成功后恢复默认 IME 时键盘仍弹出，后续聊天核对滚动全屏手势落在键盘数字区插入未发送草稿 `5`。现 `actions.device.text_input.restore_input_method` 在 `dumpsys input_method` 唯一明确 `mInputShown=true` 时发送一次 BACK 收起键盘（隐藏/缺失/冲突不按键）；`messages/chat.scroll_conversation` 将手势限制在当前聊天视口 `gesture_bounds`（无边界 XML 保持全屏原算法）；`messages/send.chat_input_is_empty` 严格校验唯一输入框为空/占位，`inbox_reply._verified_outbound` 在判定已发送前要求最终视口输入框为空、拒绝残留草稿；草稿替换/续发、发送前哈希匹配、单次点击、unknown 不重放与不自动清除未知草稿语义不变。仅合成设备命令/XML 回归，未操作真实手机。
 
 2026-12-26 新职位开聊后聊天页不被误判为不匹配建议层（离线实施，未实机）：实机 `start_conversation` 点击立即沟通成功进入 `CHAT` 后，聊天页里的消息卡片/关闭控件等含 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 通用字段，旧 `job_match_suggestion_dialog` 在无不匹配标题时仍返回 `unrecognized`，`start_conversation` 的 after-effect 检测据此抛 `job_match_suggestion_unrecognized` 并记 unknown。现 `job_match_suggestion_dialog` 仅在存在建议层独占容器 `cl_match_sheet` 或带“建议完善简历/沟通其他职位”标记的 `tv_desc` 且标题不符时返回 `unrecognized`；只有 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 等通用字段的普通聊天、普通职位详情与普通弹窗返回 `absent`。`start_conversation` 的开始前/点击后（含继续沟通异步复查）建议层检测仅适用于 BOSS `JOB_DETAIL`/`DIALOG` 页面；成功进入 `CHAT` 等其它页面时跳过建议层识别并继续既有成功路径（身份/联系人/返回 `ConversationStartResult`），不登记跳过也不误点。真实“与职位要求不匹配”弹层仍按唯一标题、说明和唯一可点击 `iv_close` 只关闭并返回 skipped/`job_match_suggestion`，绝不点 `btn_go`；标题不符但保留 overlay 独占字段仍保守 `unrecognized`，结构歧义仍 `ambiguous`。
@@ -32,7 +34,7 @@
 - `navigation.py`：保守识页、最新 XML 入口、通知来源/导航/共享截止和父子 trace；dialog_roots 排除消息流内嵌卡后识别真实弹窗及严格交换确认框。
 - `jobs.py`：当前视口职位列表/详情、唯一重定位、有限滚动和同次点击取证；详情仅 partial，不声称完整 JD。
 - `messages/`：兼容包（旧单体消息模块已删除，`__init__.py` 重新导出旧公开契约与测试 patch 符号并同步子模块属性）；子模块 `models.py`/`png.py`/`identity.py`/`list_parser.py`/`runtime.py`/`filters.py`/`listing.py`/`chat.py`/`send.py`/`locate.py`，详见 `messages/AGENTS.md`。覆盖 B2 沟通/身份/输入/发送增量核验（含用户确认草稿哈希的严格发送前匹配与 `draft_present` 零触碰）；B3 筛选应用/恢复、列表配对证据/三态未读、聊天视口（卡片容器优先归类 `CARD`，含 `tv_content_text` 也不改判人工文本）、只读定位与有界滚动。
-- `shortcuts.py`：顶部简历/微信/电话入口与真实确认/取消；精确标签、独立按钮边界定位、入口状态和简历已发送系统行分类（含「您的附件简历…已发送给Boss」，「请求已发送」不算）。
+- `shortcuts.py`：顶部简历/微信/电话入口与真实确认/取消；精确标签、独立按钮边界定位、入口状态和简历已发送系统行分类（含「您的附件简历…已发送给Boss」，「请求已发送」不算）；消息流内嵌附件请求卡唯一标题/唯一可点击「同意」解析与单次点击（`inline_attachment_consent_target`/`tap_inline_attachment_consent`，不点拒绝或普通弹窗）。
 - `cleanup.py`：按最新列表唯一身份长按目标、菜单归属、同联系人确认及删除后目标/邻居核验；不判天数、未读/拒绝资格，不写业务审计。
 - `recovery.py`：配对取证、确定性 UiCandidateId、真实弹窗唯一关闭/知悉确认，排除内嵌卡。
 - `messages/AGENTS.md`：`messages` 兼容包的职责、子模块索引、兼容导出与验证入口。

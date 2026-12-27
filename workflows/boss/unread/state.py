@@ -65,6 +65,7 @@ class UnreadGraphState(TypedDict, total=False):
     abandon_reason: str | None
     target_conversation: str | None
     action_confirmation_pending: bool
+    holding_recovery: bool
     pending_decision_id: int | None
     switch_attempts: int
     max_switch_attempts: int

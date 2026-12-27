@@ -35,4 +35,6 @@ python -m cli workflow chat-shortcut --serial SERIAL --action resume|wechat|phon
 
 `resume`、`wechat`、`phone` 按聊天顶部精确标签点击一次。`confirm-resume` 只接受简历确认弹窗；`confirm-wechat` 和 `confirm-phone` 只接受交换类确认弹窗，当前不区分弹窗标题对应微信还是电话。确认弹窗或点击确认都不代表对方已接受或交换完成。`cancel` 只关闭明确的取消预览。可用 `--expect-conversation KEY` 在取消后核对原会话。工作流不调用 LLM 或业务数据库；配对页面证据写入本机忽略目录，stdout 为单行脱敏 JSON。
 
+`chat-shortcut --action resume` 仍只按顶部“发简历”入口点击一次，不识别或点击消息流内嵌附件请求卡的“同意”；匹配技术岗的内嵌同意与已发 holding 待办恢复由未读工作流/`workflow unread-reply --conversation` 在既有岗位、授权和门控下执行（见未读消息实施计划）。
+
 入口含义不清、页面改变或结果未确认时保留点击事实，不自动重放。仅看到确认弹窗不代表操作已完成；“请求中”也不代表对方已接受。真机观察仅用于说明界面可能表现；单次点击、确认/取消、弹窗与内嵌卡区分、unknown 不重放及错误边界由合成测试/回放场景覆盖，真实页面和发送路径只作现场观察，不作为验收通过必要条件。

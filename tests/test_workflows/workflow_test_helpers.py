@@ -243,7 +243,8 @@ def make_unread_identity_context(test_case, *, operation_id="op-unread-key", max
 
 def run_reply_node(
     *, authorize_replies, visual_review_mode="fallback",
-    action_confirmation_pending=False, action_states=None, top_authorized=False,
+    action_confirmation_pending=False, holding_recovery=False,
+    action_states=None, top_authorized=False,
     input_ambiguous=False, capture_target="synthetic-message",
     send_status="performed", disclosure_status="disclosed",
     previous_reply_text="synthetic reply", previous_parameters=None,
@@ -305,12 +306,15 @@ def run_reply_node(
         "conversation_key": "synthetic-conversation",
         "capture_key": "synthetic-capture",
         "action_confirmation_pending": action_confirmation_pending,
+        "holding_recovery": holding_recovery,
         "top_authorized": top_authorized,
         **(action_states or {}),
     }
     parameters = previous_parameters or {"response_mode": "draft"}
     save_decision = MagicMock(return_value=99)
     graph_records = MagicMock(return_value=None)
+    reserve_reply = MagicMock(return_value=(1, True))
+    reconcile_followups = MagicMock(return_value=0)
     with patch.object(
             unread_graph._UnreadGraphNodes, "_capture", lambda *a, **k: frame), \
             patch.object(
@@ -332,7 +336,10 @@ def run_reply_node(
             patch.object(unread_graph.records, "save_hr_decision", save_decision), \
             patch.object(
                 unread_graph.records, "latest_root_graph_action", return_value=None), \
-            patch.object(unread_graph.records, "reserve_hr_reply", return_value=(1, True)), \
+            patch.object(unread_graph.records, "reserve_hr_reply", reserve_reply), \
+            patch.object(
+                unread_graph.records, "reconcile_pending_followups_after_outbound",
+                reconcile_followups), \
             patch.object(
                 unread_graph.records, "reserve_graph_action", return_value=lease), \
             patch.object(
@@ -351,5 +358,7 @@ def run_reply_node(
         result = node.reply(state)
     runtime.saved_decision = save_decision
     runtime.graph_records = graph_records
+    runtime.reserve_reply = reserve_reply
+    runtime.reconcile_followups = reconcile_followups
     runtime.send_kwargs = send_kwargs
     return runtime, result, sent, review_stages

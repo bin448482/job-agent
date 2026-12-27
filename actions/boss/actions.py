@@ -701,6 +701,30 @@ class BossActions:
             parameters={"action": action},
         )
 
+    def tap_inline_attachment_consent(
+        self,
+        ref: ConversationRef,
+        *,
+        timeout_s: float,
+        before: RecoveryEvidence | None = None,
+    ) -> ChatShortcutResult:
+        """在当前聊天消息流唯一附件请求卡点击一次「同意」并回报最新页面。
+
+        ``ref`` 用于点击前核对当前聊天身份；``before`` 可选传入刚取得的聊天证据，
+        仅在身份、卡片就绪与页面守卫全部通过时复用，任一失效回退完整读取。
+        """
+
+        if not isinstance(ref, ConversationRef):
+            raise ValueError("ref must be a ConversationRef")
+        return self._run_action(
+            "tap_inline_attachment_consent",
+            timeout_s,
+            lambda deadline, operation_id: shortcuts.tap_inline_attachment_consent(
+                self, ref, deadline=deadline, operation_id=operation_id,
+                before=before,
+            ),
+        )
+
     def confirm_chat_shortcut(
         self,
         action: str,

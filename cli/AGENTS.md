@@ -1,5 +1,7 @@
 # cli 模块索引
 
+2026-12-27 `unread-reply` 显式目标 holding 恢复（离线实施，未实机）：参数与预检/设备锁/输出脱敏合同不变；`unread-reply --conversation <conversation_key|item_id>` 在显式目标遇到旧版 matched 附件/联系方式 holding 且仍有 pending 纯原因 `hr_followup` 时，由图表按新恢复条件绕过 already_answered 执行顶部动作（含内嵌附件请求唯一同意）并发送一次固定确认句，保留旧 holding 与新确认出站审计并关闭待办；重复运行、非显式目标、混合原因/非 matched 或其它不满足条件保持原行为。仅合成 XML/临时 SQLite/替身验证。
+
 2026-12-27 新职位岗位方向过滤输出（离线实施，未实机）：`new-jobs` 读取本机画像并传入 `run_new_job_batch(profile=...)`，在打开/开聊/发送前按岗位方向匹配过滤列表卡片与详情，明确 mismatch/uncertain 记 `job_role_filter` 跳过并返回列表，不产生 unknown；单行 JSON 新增 `skipped_role_mismatch`/`skipped_role_uncertain` 计数，只给 matched 技术岗发送首页版固定招呼，参数、退出码、脱敏与既有去重/恢复合同不变。
 
 2026-12-27 新职位重复会话跳过输出（离线实施，未实机）：`new-jobs` 输出新增 `skipped_duplicate` 计数（同时计入 `duplicates_skipped`），重复会话职位在打开/开聊/发送前记 `job_duplicate` 跳过，不重复发送、不产生新 unknown；既有 `send_text=unknown` 重复职位原记录/审核项保留不重放并跳过继续其它职位。参数、单行 JSON 脱敏、serial 设备锁与退出码合同不变。

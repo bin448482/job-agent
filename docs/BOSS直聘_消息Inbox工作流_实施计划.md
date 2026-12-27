@@ -1,6 +1,6 @@
 # 消息 Inbox
 
-Inbox 将最近一次未读同步得到的会话和待办保存在本机 SQLite 中。它是本地快照，不代表手机当前未读状态。
+Inbox 将最近一次未读同步得到的会话和待办保存在本机 SQLite 中。它是本地快照，不代表手机当前未读状态。旧版匹配岗位附件/联系方式分支只发送 holding 后遗留的纯附件/联系方式 pending 待办（`holding_sent`）可由显式目标 `python -m cli workflow unread-reply --conversation <conversation_key|item_id> --serial SERIAL` 安全恢复：仅符合 matched 岗位纯原因旧决定、唯一已发送 holding 回复与无未决手动回复时绕过 already_answered，执行顶部动作（含内嵌附件请求唯一同意）并追加一次固定确认句，保留旧 holding 与新确认出站审计并在成功后关闭 pending 待办；重复运行/不满足条件不重复发送或动作，`inbox` 本地命令仍不创建设备。
 
 ```mermaid
 flowchart TD

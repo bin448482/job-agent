@@ -8,11 +8,17 @@ from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from pathlib import Path
-from actions.boss import BossActionError, PageKind, PageState, RecoveryEvidence
-from database.models import OperationRecord, WorkflowDecision as WorkflowDecisionRecord
+from actions.boss import (
+    BossActionError, ConversationRef, PageKind, PageState, RecoveryEvidence,
+)
+from database.models import (
+    HRConversation, HRMessage, OperationRecord,
+    WorkflowDecision as WorkflowDecisionRecord,
+)
 from database.queries import insert_model, open_db, transaction
 from workflows import records
 from workflows.boss import unread_graph
+from workflows.decision import WorkflowDecision as HRWorkflowDecision
 from workflows.boss.unread import (
     helpers as unread_helpers,
     nodes_actions as unread_nodes_actions,
@@ -25,6 +31,72 @@ from tests.test_workflows.workflow_test_helpers import (
     _visual_runtime,
     run_reply_node,
 )
+
+
+_SYNTHETIC_TARGET = {
+    "contact": "合成联系人", "company": "合成公司",
+}
+
+
+def _inline_attachment_xml(
+    *, sent: bool = False, duplicate_consent: bool = False,
+    include_title: bool = True, resume_label: str = "发简历",
+) -> str:
+    """构造含顶部三入口与消息流内嵌附件请求卡的合成聊天 XML。"""
+
+    label = (
+        'resource-id="com.hpbr.bosszhipin:id/mTextView" '
+        'enabled="true" visible-to-user="true"'
+    )
+    top = (
+        f'<node {label} text="换电话" bounds="[0,100][100,200]"/>'
+        f'<node {label} text="换微信" bounds="[100,100][200,200]"/>'
+        f'<node {label} text="{resume_label}" bounds="[200,100][300,200]"/>'
+    )
+    title = (
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_text" '
+        'text="我想要一份您的附件简历，您是否同意" bounds="[100,900][900,980]"/>'
+        if include_title else ""
+    )
+    consent = (
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_right" '
+        'text="同意" clickable="true" bounds="[560,1000][960,1100]"/>'
+    )
+    if duplicate_consent:
+        consent += (
+            '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_right" '
+            'text="同意" clickable="true" bounds="[560,1120][960,1220]"/>'
+        )
+    card = (
+        '<node class="android.widget.LinearLayout">'
+        '<node resource-id="com.hpbr.bosszhipin:id/ll_card_view">'
+        + title
+        + '<node resource-id="com.hpbr.bosszhipin:id/ll_more_button_view">'
+        '<node resource-id="com.hpbr.bosszhipin:id/ll_two_button_view">'
+        '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_left" '
+        'text="拒绝" clickable="true" bounds="[100,1000][500,1100]"/>'
+        + consent
+        + "</node></node></node></node>"
+    )
+    sent_row = (
+        '<node class="android.widget.TextView" '
+        'text="对方已同意，您的附件简历已发送给对方" bounds="[100,1250][900,1320]"/>'
+        if sent else ""
+    )
+    return (
+        "<hierarchy>"
+        '<node resource-id="com.hpbr.bosszhipin:id/chat_header_contact" text="合成联系人"/>'
+        '<node resource-id="com.hpbr.bosszhipin:id/chat_header_company" text="合成公司"/>'
+        + top
+        + '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView">'
+        + (card if include_title or not sent else "")
+        + sent_row
+        + "</node>"
+        + '<node class="android.widget.EditText" '
+        'resource-id="com.hpbr.bosszhipin:id/editText_with_scrollbar" '
+        'bounds="[0,1600][900,1700]"/>'
+        "</hierarchy>"
+    )
 
 
 class ExchangeEntryTests(unittest.TestCase):
@@ -482,6 +554,177 @@ class ExchangeEntryTests(unittest.TestCase):
             runtime.actions.confirm_chat_shortcut.call_args.kwargs["before"],
             tap_after,
         )
+
+
+class InlineAttachmentResumeTests(unittest.TestCase):
+    """验证 resume 顶部动作优先点击内嵌请求唯一同意并按实际发送结果审计。"""
+
+    CONVERSATION_KEY = "boss:contact:synthetic-inline"
+    PAGE = PageState(
+        PageKind.CHAT, "com.hpbr.bosszhipin",
+        "com.hpbr.bosszhipin.chat.single.activity.ChatRoomActivity",
+    )
+    PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x04\x38\x00\x00\x09\x60"
+
+    def _evidence(self, xml: str) -> RecoveryEvidence:
+        """构造同页配对证据，供内嵌卡识别与点击前复用。"""
+
+        return RecoveryEvidence(
+            page=self.PAGE, ui_xml=xml, screenshot=self.PNG, candidates=(),
+        )
+
+    def _runtime_and_node(self):
+        """装配默认 resume 已授权的节点与可追踪动作替身。"""
+
+        runtime = _visual_runtime()
+        runtime.actions = MagicMock()
+        runtime.ui_recovery = SimpleNamespace(last_evidence_ref="frame-synthetic")
+        node = unread_graph._UnreadGraphNodes(runtime)
+        return runtime, node
+
+    def _lease(self, *, state="reserved"):
+        """构造指定状态的动作预留替身。"""
+
+        return SimpleNamespace(
+            decision_id=7, state=state, hold=object(), inflight=False,
+            action_type="unread_resume",
+        )
+
+    def test_execute_resume_clicks_inline_consent_and_records_clear_audit(self):
+        """唯一内嵌请求存在时只调用内嵌同意点击，发送系统行确认后才记 performed。"""
+
+        runtime, node = self._runtime_and_node()
+        runtime.actions.tap_inline_attachment_consent.return_value = SimpleNamespace(
+            clicks=1, status="click_unconfirmed", surface="inline_attachment_request",
+            before=None, after=None,
+        )
+        before = self._evidence(_inline_attachment_xml())
+        runtime.top_action_before = (self.CONVERSATION_KEY, "resume", before)
+        after_frame = SimpleNamespace(
+            page=self.PAGE, ui_xml=_inline_attachment_xml(sent=True),
+        )
+        state = {
+            "target": _SYNTHETIC_TARGET, "conversation_key": self.CONVERSATION_KEY,
+            "intent": "needs_human", "role_fit": "matched",
+            "response_mode": "human_review", "skip_top_actions": False,
+            "action_confirmation_pending": True, "top_authorized": True,
+        }
+        with patch.object(node, "_capture", return_value=after_frame), \
+                patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                patch.object(unread_graph.records, "record_graph_action_result") as record:
+            result = node._execute_resume(state, self._lease(), self.CONVERSATION_KEY)
+
+        self.assertEqual(result["resume_state"], "performed")
+        self.assertEqual(runtime.actions.tap_inline_attachment_consent.call_count, 1)
+        runtime.actions.tap_chat_shortcut.assert_not_called()
+        runtime.actions.confirm_chat_shortcut.assert_not_called()
+        self.assertEqual(record.call_count, 1)
+        self.assertEqual(record.call_args.args[2], "performed")
+        self.assertEqual(
+            record.call_args.kwargs["evidence"]["surface"],
+            "inline_attachment_request",
+        )
+
+    def test_execute_resume_inline_absent_falls_back_to_top_entry(self):
+        """不存在内嵌请求卡时走原顶部发简历入口，保持既有证据与审计合同。"""
+
+        runtime, node = self._runtime_and_node()
+        runtime.actions.tap_chat_shortcut.return_value = SimpleNamespace(
+            clicks=1, before=None, after=None,
+        )
+        before = self._evidence(_inline_attachment_xml(include_title=False))
+        runtime.top_action_before = (self.CONVERSATION_KEY, "resume", before)
+        after_frame = SimpleNamespace(
+            page=self.PAGE, ui_xml=_inline_attachment_xml(
+                include_title=False, sent=True),
+        )
+        with patch.object(node, "_capture", return_value=after_frame), \
+                patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                patch.object(unread_graph.records, "record_graph_action_result") as record:
+            result = node._execute_resume({}, self._lease(), self.CONVERSATION_KEY)
+
+        self.assertEqual(result["resume_state"], "performed")
+        runtime.actions.tap_inline_attachment_consent.assert_not_called()
+        runtime.actions.tap_chat_shortcut.assert_called_once()
+        self.assertNotIn("surface", record.call_args.kwargs["evidence"])
+
+    def test_execute_resume_inline_ambiguous_records_unknown_without_clicking_other_controls(self):
+        """标题存在但同意按钮不唯一时零点，记录 unknown 并跳过后续动作与确认句。"""
+
+        runtime, node = self._runtime_and_node()
+        runtime.actions.tap_inline_attachment_consent.return_value = SimpleNamespace(
+            clicks=0, status="inline_ambiguous", reason="consent_not_unique",
+            surface="inline_attachment_request",
+        )
+        runtime.top_action_before = (
+            self.CONVERSATION_KEY, "resume",
+            self._evidence(_inline_attachment_xml(duplicate_consent=True)),
+        )
+        state = {
+            "target": _SYNTHETIC_TARGET, "conversation_key": self.CONVERSATION_KEY,
+            "target_message_key": "synthetic-message",
+            "intent": "needs_human", "role_fit": "matched",
+            "response_mode": "human_review", "skip_top_actions": False,
+            "action_confirmation_pending": True, "top_authorized": True,
+        }
+        with patch.object(unread_graph.records, "mark_graph_action_inflight"), \
+                patch.object(unread_graph.records, "record_graph_action_result") as record:
+            result = node._execute_resume(state, self._lease(), self.CONVERSATION_KEY)
+
+        self.assertEqual(result["resume_state"], "unknown")
+        self.assertTrue(result["skip_conversation"])
+        runtime.actions.tap_inline_attachment_consent.assert_called_once()
+        runtime.actions.tap_chat_shortcut.assert_not_called()
+        self.assertEqual(record.call_args.args[2], "unknown")
+        self.assertEqual(
+            record.call_args.kwargs["evidence"]["reason"], "consent_not_unique")
+        self.assertEqual(
+            unread_graph._route_after_action(
+                {**state, **result}, "resume"), "finish_conversation")
+
+    def test_execute_resume_existing_unknown_does_not_replay_inline_click(self):
+        """既有 unknown 预留只读沿用了未知结论，不再次调用内嵌同意或顶部点击。"""
+
+        runtime, node = self._runtime_and_node()
+        state = {
+            "target": _SYNTHETIC_TARGET, "conversation_key": self.CONVERSATION_KEY,
+            "target_message_key": "synthetic-message",
+        }
+        with patch.object(node, "_reserve", return_value=self._lease(state="unknown")):
+            result = node._start_resume(state, object(), self.CONVERSATION_KEY)
+
+        self.assertEqual(result["resume_state"], "unknown")
+        runtime.actions.tap_inline_attachment_consent.assert_not_called()
+        runtime.actions.tap_chat_shortcut.assert_not_called()
+
+    def test_inline_resume_requires_authorization_and_matched_gate_before_reading(self):
+        """未授权或岗位不匹配/不确定时即使页面有内嵌请求也零读屏零点击。"""
+
+        runtime, node = self._runtime_and_node()
+        runtime.authorize_actions["resume"] = False
+        state = {
+            "target": _SYNTHETIC_TARGET, "conversation_key": self.CONVERSATION_KEY,
+            "intent": "interested", "role_fit": "matched",
+            "skip_top_actions": False, "action_confirmation_pending": True,
+            "top_authorized": True,
+        }
+        unauthorized = node._top_action(state, "resume")
+        self.assertEqual(unauthorized["resume_state"], "not_authorized")
+        runtime.authorize_actions["resume"] = True
+        for role_fit, intent, confirmation in (
+            ("uncertain", "interested", True),
+            ("matched", "needs_human", False),
+        ):
+            with self.subTest(role_fit=role_fit, intent=intent,
+                              confirmation=confirmation):
+                guarded = node._top_action({
+                    **state, "role_fit": role_fit, "intent": intent,
+                    "action_confirmation_pending": confirmation,
+                }, "resume")
+                self.assertEqual(guarded["resume_state"], "skipped_role_fit")
+        runtime.actions.read_conversation.assert_not_called()
+        runtime.actions.tap_inline_attachment_consent.assert_not_called()
+        runtime.actions.tap_chat_shortcut.assert_not_called()
 
 
 class UnreadSkipTopActionsTests(unittest.TestCase):
@@ -943,6 +1186,351 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertEqual(result["reply_state"], "no_reply")
         self.assertEqual(sent, [])
         runtime.saved_decision.assert_not_called()
+
+
+class HoldingAttachmentRecoveryTests(unittest.TestCase):
+    """验证已发送 holding 的 matched 纯附件分支恢复、审计保留与幂等边界。"""
+
+    CONVERSATION_KEY = "boss:contact:synthetic-holding-recovery"
+    MESSAGE_KEY = "synthetic-holding-in"
+    HOLDING_TEXT = "合成通用 holding 文本"
+    CONFIRMATION = unread_graph.ATTACHMENT_CONTACT_CONFIRMATION
+    INBOUND_TEXT = "我想要一份您的附件简历，您是否同意"
+
+    def _database(
+        self, *, role_fit="matched", reason_codes=("attachment_action_requires_todo",),
+        response_mode="human_review", intent="needs_human", followup=True,
+        followup_reason_codes=None,
+    ):
+        """建立旧 holding 现场与待办；返回连接、上下文与旧记录主键。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        now = "2026-12-27T10:00:00+08:00"
+        current_op = "op-holding-recovery"
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                contact_name="合成联系人", company="合成公司", position="合成职位",
+            ))
+            for operation_id in ("op-holding-old", current_op):
+                insert_model(connection, OperationRecord(
+                    operation_id=operation_id, platform="boss",
+                    workflow_id=records.HR_WORKFLOW_ID, started_at=now,
+                ))
+            insert_model(connection, HRMessage(
+                message_key=self.MESSAGE_KEY,
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                direction="inbound", message_type="text", content=self.INBOUND_TEXT,
+                classification="unread_hr_evidence_v1",
+                reason_code="unread_inbound_message_evidence", observed_at=now,
+            ))
+            insert_model(connection, HRMessage(
+                message_key="synthetic-out-holding",
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                direction="outbound", message_type="text", content=self.HOLDING_TEXT,
+                classification="new_outbound_verified",
+                reason_code="unread_hr_reply_verified",
+                observed_at="2026-12-27T10:01:00+08:00",
+            ))
+            parameters = {
+                "message_key": self.MESSAGE_KEY,
+                "intent": intent,
+                "response_mode": response_mode,
+                "role_fit": role_fit,
+                "human_reason_codes": list(reason_codes),
+                "sub_intents": ["attachment"],
+                "evidence_message_keys": [self.MESSAGE_KEY],
+                "used_fact_keys": [], "missing_fact_keys": [],
+                "skip_top_actions": True,
+                "todo_required": True,
+                "context_digest": "stale-digest",
+            }
+            old_decision_id = int(insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-holding-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="hr_decision", subject_type="message",
+                subject_key=self.MESSAGE_KEY,
+                decision_value=json.dumps({
+                    "version": 1, "state": "recorded", "decision_id": "old",
+                    "intent": intent, "authorized": True,
+                    "parameters": parameters,
+                    "reason": "hr_intent_and_reply_strategy",
+                    "reply_text": self.HOLDING_TEXT,
+                }, ensure_ascii=False, separators=(",", ":")),
+                authorized=True, authorization_source="policy_default",
+                authorization_note="synthetic", action_taken=1,
+                action_result="performed", created_at=now, updated_at=now,
+            )))
+            reply_id = int(insert_model(connection, WorkflowDecisionRecord(
+                operation_id="op-holding-old", workflow_id=records.HR_WORKFLOW_ID,
+                decision_type="hr_reply", subject_type="message",
+                subject_key=self.MESSAGE_KEY,
+                decision_value=json.dumps({
+                    "version": 1, "state": "sent",
+                    "hr_decision_id": old_decision_id,
+                    "snippet_sha256": sha256(
+                        self.INBOUND_TEXT.encode("utf-8")).hexdigest(),
+                    "reply_text": self.HOLDING_TEXT,
+                    "outbound_message_key": "synthetic-out-holding",
+                }, ensure_ascii=False, separators=(",", ":")),
+                authorized=True, authorization_source="policy_default",
+                authorization_note="synthetic", action_taken=1,
+                action_result="performed", created_at=now, updated_at=now,
+            )))
+            followup_id = None
+            if followup:
+                followup_id = int(insert_model(connection, WorkflowDecisionRecord(
+                    operation_id="op-holding-old", workflow_id=records.HR_WORKFLOW_ID,
+                    decision_type="hr_followup", subject_type="message",
+                    subject_key=self.MESSAGE_KEY,
+                    decision_value=json.dumps({
+                        "version": 1, "state": "pending",
+                        "message_key": self.MESSAGE_KEY,
+                        "original_question": self.INBOUND_TEXT,
+                        "evidence": [{"message_key": self.MESSAGE_KEY}],
+                        "intent": intent, "sub_intents": ["attachment"],
+                        "reason_codes": list(
+                            followup_reason_codes or reason_codes),
+                        "missing_fact_keys": [], "suggested_reply": None,
+                    }, ensure_ascii=False, separators=(",", ":")),
+                    authorized=False, authorization_source="none",
+                    authorization_note="human_task_requires_review",
+                    action_taken=False, action_result="pending",
+                    created_at=now, updated_at=now,
+                )))
+        ctx = RunContext(connection, current_op, 120)
+        return connection, ctx, old_decision_id, reply_id, followup_id
+
+    def test_pending_recovery_requires_matched_pure_attachment_branch_and_pending_followup(self):
+        """只有 matched 纯附件/联系方式旧 holding + 同键纯原因 pending 待办可恢复。"""
+
+        connection, _ctx, old_id, reply_id, followup_id = self._database()
+        recovery = records.pending_attachment_holding_recovery(
+            connection, self.MESSAGE_KEY)
+        self.assertIsNotNone(recovery)
+        self.assertEqual(recovery["previous_decision_id"], old_id)
+        self.assertEqual(recovery["reply_decision_id"], reply_id)
+        self.assertEqual(recovery["followup_ids"], (followup_id,))
+        self.assertEqual(recovery["parameters"]["role_fit"], "matched")
+
+        for kwargs in (
+            {"role_fit": "uncertain"},
+            {"reason_codes": (
+                "attachment_action_requires_todo", "salary_requires_human")},
+            {"response_mode": "draft"},
+            {"intent": "interested"},
+            {"followup": False},
+            {"followup_reason_codes": ("unknown_action",)},
+        ):
+            with self.subTest(case=kwargs):
+                connection, *_ = self._database(**kwargs)
+                self.assertIsNone(records.pending_attachment_holding_recovery(
+                    connection, self.MESSAGE_KEY))
+
+    def test_decision_result_recovers_only_for_explicit_target(self):
+        """显式目标把旧 matched holding 转成可执行顶部动作/固定句的恢复决定。"""
+
+        connection, ctx, old_id, reply_id, followup_id = self._database()
+        runtime = _visual_runtime()
+        runtime.ctx = ctx
+        node = unread_graph._UnreadGraphNodes(runtime)
+        capture = {
+            "result": "performed",
+            "inbound_keys": [self.MESSAGE_KEY],
+            "conversation_key": self.CONVERSATION_KEY,
+            "target_message_key": self.MESSAGE_KEY,
+            "messages": [], "history_messages": [],
+            "scope": "current_viewport", "latest_tail_visible": True,
+            "missing_or_truncated": [],
+        }
+
+        result = node._decision_result(
+            ctx, capture, ConversationRef(contact="合成联系人", company="合成公司"),
+            explicit_target=True,
+        )
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(result.get("already_answered"))
+        scratch = runtime.get_scratch(result["result_handle"])
+        parameters = scratch["parameters"]
+        self.assertTrue(parameters["holding_recovery"])
+        self.assertTrue(parameters["action_confirmation_pending"])
+        self.assertFalse(parameters["skip_top_actions"])
+        self.assertEqual(parameters["role_fit"], "matched")
+        self.assertEqual(parameters["response_mode"], "human_review")
+        self.assertEqual(parameters["holding_recovery_decision_id"], old_id)
+        self.assertEqual(parameters["holding_recovery_reply_decision_id"], reply_id)
+        self.assertEqual(
+            parameters["holding_recovery_followup_ids"], [followup_id])
+        self.assertIsNone(scratch["reply_text"])
+
+        for explicit, capture_or_none in ((False, capture), (True, None)):
+            with self.subTest(explicit=explicit, capture=capture_or_none is None):
+                target_ctx = ctx
+                if capture_or_none is None:
+                    connection_bad, target_ctx, *_ = self._database(
+                        reason_codes=(
+                            "attachment_action_requires_todo",
+                            "interview_requires_human",
+                        ))
+                answer = node._decision_result(
+                    target_ctx, capture_or_none or capture,
+                    ConversationRef(contact="合成联系人", company="合成公司"),
+                    explicit_target=explicit,
+                )
+                self.assertTrue(answer.get("already_answered"), answer)
+
+    def test_persist_holding_recovery_routes_to_top_actions_without_duplicate_followup(self):
+        """恢复决定保持顶部动作门控为真且不再创建重复人工待办。"""
+
+        connection, ctx, *_ = self._database()
+        runtime = _FakeUnreadRuntime()
+        runtime.ctx = ctx
+        parameters = {
+            "response_mode": "human_review", "intent": "needs_human",
+            "role_fit": "matched", "skip_top_actions": False,
+            "action_confirmation_pending": True, "holding_recovery": True,
+            "human_reason_codes": ["attachment_action_requires_todo"],
+            "missing_fact_keys": [], "used_fact_keys": [],
+        }
+        runtime.scratch["handle-recovery"] = {
+            "message_key": self.MESSAGE_KEY, "parameters": parameters,
+            "reply_text": None, "decision_text": None, "mode": "human_review",
+        }
+        node = unread_graph._UnreadGraphNodes(runtime)
+        state = {
+            "hr_decision_result": {"result_handle": "handle-recovery"},
+            "target": {"contact": "合成联系人", "company": "合成公司"},
+            "conversation_key": self.CONVERSATION_KEY,
+            "top_authorized": True,
+        }
+        with patch.object(unread_graph.records, "save_hr_decision", return_value=None), \
+                patch.object(unread_graph.records, "save_hr_followup") as save_followup:
+            result = node._persist_decision(state, ctx, {"result": "performed"})
+        self.assertTrue(result["decision_saved"])
+        self.assertTrue(result["holding_recovery"])
+        self.assertTrue(result["action_confirmation_pending"])
+        self.assertFalse(result["skip_top_actions"])
+        save_followup.assert_not_called()
+        from workflows.boss.unread.helpers import _top_actions_allowed
+        self.assertTrue(_top_actions_allowed({**state, **result}))
+        self.assertEqual(
+            unread_graph._route_after_decide({**state, **result}),
+            "review_top_entries",
+        )
+
+    def test_reply_sends_fixed_confirmation_once_after_holding_recovery(self):
+        """恢复路径发送固定确认句并透传允许追加确认预留标记。"""
+
+        runtime, result, sent, _ = run_reply_node(
+            authorize_replies=True,
+            action_confirmation_pending=True,
+            holding_recovery=True,
+            action_states={"resume_state": "performed"},
+            top_authorized=True,
+            disclosure_status="disclosed",
+            previous_reply_text=None,
+            previous_parameters={
+                "intent": "needs_human", "response_mode": "human_review",
+                "human_reason_codes": ["attachment_action_requires_todo"],
+                "holding_recovery": True,
+            },
+        )
+        self.assertEqual(sent, [self.CONFIRMATION])
+        self.assertEqual(result["reply_state"], "sent")
+        self.assertTrue(
+            runtime.reserve_reply.call_args.kwargs["allow_holding_recovery"])
+        runtime.reconcile_followups.assert_called_once()
+
+    def test_reserve_confirmation_allows_one_holding_recovery_and_keeps_history(self):
+        """允许在唯一旧 holding 后追加一次确认回复；保留两段出站审计并拒绝再次预留。"""
+
+        connection, ctx, old_decision_id, old_reply_id, followup_id = self._database()
+        recovery = records.pending_attachment_holding_recovery(
+            connection, self.MESSAGE_KEY)
+        parameters = {
+            **recovery["parameters"],
+            "skip_top_actions": False,
+            "action_confirmation_pending": True,
+            "holding_recovery": True,
+            "intent": "interested", "response_mode": "draft",
+            "human_reason_codes": [], "missing_fact_keys": [], "used_fact_keys": [],
+        }
+        decision_id = records.save_hr_decision(
+            ctx, self.MESSAGE_KEY,
+            HRWorkflowDecision(
+                action="send_text", authorized=True,
+                parameters={"message_key": self.MESSAGE_KEY, **parameters},
+                reason="hr_intent_and_reply_strategy",
+            ),
+            self.CONFIRMATION,
+        )
+        with self.assertRaises(records.RecordError) as blocked:
+            records.reserve_hr_reply(ctx, self.MESSAGE_KEY, decision_id)
+        self.assertEqual(blocked.exception.reason, "hr_reply_snippet_unresolved")
+        reply_id, reserved = records.reserve_hr_reply(
+            ctx, self.MESSAGE_KEY, decision_id, allow_holding_recovery=True)
+        self.assertTrue(reserved)
+        outbound = HRMessage(
+            message_key="synthetic-out-confirmation",
+            conversation_key=self.CONVERSATION_KEY, platform="boss",
+            direction="outbound", message_type="text", content=self.CONFIRMATION,
+            classification="new_outbound_verified",
+            reason_code="unread_hr_reply_verified",
+            observed_at="2026-12-27T10:02:00+08:00",
+        )
+        records.record_hr_reply_result(
+            ctx, reply_id, "sent", outbound_message=outbound)
+        closed = records.reconcile_pending_followups_after_outbound(
+            ctx,
+            conversation_key=self.CONVERSATION_KEY,
+            outbound_message_key=outbound.message_key,
+            outbound_observed_at=outbound.observed_at,
+        )
+        self.assertEqual(closed, 1)
+        reply_rows = connection.execute(
+            """SELECT id, action_result, decision_value FROM workflow_decisions
+               WHERE decision_type = 'hr_reply' AND subject_key = ?
+               ORDER BY id""",
+            (self.MESSAGE_KEY,),
+        ).fetchall()
+        self.assertEqual([row["action_result"] for row in reply_rows],
+                         ["performed", "performed"])
+        self.assertEqual(int(reply_rows[0]["id"]), old_reply_id)
+        reply_texts = [json.loads(row["decision_value"])["reply_text"]
+                       for row in reply_rows]
+        self.assertEqual(reply_texts, [self.HOLDING_TEXT, self.CONFIRMATION])
+        outbound_rows = connection.execute(
+            """SELECT message_key, content FROM hr_messages
+               WHERE direction = 'outbound' ORDER BY id""",
+        ).fetchall()
+        self.assertEqual(
+            [row["content"] for row in outbound_rows],
+            [self.HOLDING_TEXT, self.CONFIRMATION],
+        )
+        followup = connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?",
+            (followup_id,),
+        ).fetchone()
+        self.assertEqual(followup["action_result"], "answered")
+        self.assertIsNone(records.pending_attachment_holding_recovery(
+            connection, self.MESSAGE_KEY))
+
+        # 下一次再构造恢复确认决定时，帮助函数与预留均拒绝重复追加。
+        second_decision = records.save_hr_decision(
+            ctx, self.MESSAGE_KEY,
+            HRWorkflowDecision(
+                action="send_text", authorized=True,
+                parameters={"message_key": self.MESSAGE_KEY, **parameters},
+                reason="hr_intent_and_reply_strategy",
+            ),
+            self.CONFIRMATION,
+        )
+        with self.assertRaises(records.RecordError) as duplicate:
+            records.reserve_hr_reply(
+                ctx, self.MESSAGE_KEY, second_decision,
+                allow_holding_recovery=True,
+            )
+        self.assertEqual(duplicate.exception.reason, "hr_reply_snippet_unresolved")
 
 
 class UnreadTopActionsSettledTests(unittest.TestCase):

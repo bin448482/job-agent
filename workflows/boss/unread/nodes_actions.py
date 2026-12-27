@@ -1,5 +1,6 @@
 """实现未读 HR 图的actions阶段节点。"""
 
+from actions.boss import shortcuts as boss_shortcuts
 from .helpers import *
 from .nodes_base import _UnreadNodeBase
 from .nodes_actions_records import _UnreadGraphActionRecords
@@ -43,12 +44,19 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             }
         message_key = keys[-1]
         try:
+            reply_state = records.hr_reply_state(owner.connection, message_key)
+            holding_recovery = (
+                records.pending_attachment_holding_recovery(
+                    owner.connection, message_key)
+                if reply_state == "performed" else None
+            )
             return {
                 "message_key": message_key,
-                "reply_state": records.hr_reply_state(owner.connection, message_key),
+                "reply_state": reply_state,
                 "previous": records.previous_hr_decision(owner.connection, message_key),
                 "material": records.load_hr_decision_material(
                     owner.connection, capture["conversation_key"]),
+                "holding_recovery": holding_recovery,
                 "top_actions_settled": settled,
             }
         except records.RecordError as error:
@@ -56,19 +64,23 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
 
     def _decision_result(
         self, owner: RunContext, capture: dict[str, Any], ref: ConversationRef,
-        *, prefetch: dict[str, Any] | None = None,
+        *, prefetch: dict[str, Any] | None = None, explicit_target: bool = False,
     ) -> dict[str, Any]:
         """只读计算 HR 意图与回复策略，返回私有结果与不可逆随机句柄。
 
         含聊天正文的模型参数、回复草稿和等待话术只写入本进程结果存储；返回
         给图状态的字段只有状态、路由、回复模式、目标消息键和句柄。传入
-        ``prefetch`` 时不访问业务库连接，供并行分支安全调用。
+        ``prefetch`` 时不访问业务库连接，供并行分支安全调用。显式目标模式下
+        若已发送的唯一回复是 matched 附件/联系方式 holding 且仍有同入站 pending
+        纯附件/联系方式待办，则复用旧决定参数进入恢复决策而不重发 holding。
         """
 
         keys = capture.get("inbound_keys") or []
         if capture.get("result") != "performed" or not keys or not capture.get("conversation_key"):
             return {"status": "skip", "route": "none", "reason": "capture_needs_review"}
         message_key = keys[-1]
+        recovery_parameters: dict[str, Any] | None = None
+        decision_text: Any = None
         try:
             if prefetch is not None:
                 if prefetch.get("error"):
@@ -77,41 +89,71 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             else:
                 reply_state = records.hr_reply_state(owner.connection, message_key)
             if reply_state == "performed":
-                return {
-                    "status": "ok", "route": "proceed", "reason": None,
-                    "already_answered": True, "response_mode": "none",
-                    "target_message_key": message_key,
-                }
-            previous = (
-                prefetch.get("previous") if prefetch is not None
-                else records.previous_hr_decision(owner.connection, message_key)
-            )
-            # 消息键相同也可能有新的出站内容或补读到不同历史，按模型所见快照复用决定。
-            material = prefetch.get("material") if isinstance(prefetch, dict) else None
-            recorded_outbound = _recorded_outbound_contents(material)
-            if material is None and prefetch is None:
-                recorded_outbound = _recorded_outbound_for_conversation(
-                    owner.connection, capture,
+                recovery = None
+                if explicit_target:
+                    try:
+                        if prefetch is not None:
+                            recovery = prefetch.get("holding_recovery")
+                        elif owner.connection is not None:
+                            recovery = records.pending_attachment_holding_recovery(
+                                owner.connection, message_key,
+                            )
+                    except records.RecordError:
+                        recovery = None
+                if recovery is None:
+                    return {
+                        "status": "ok", "route": "proceed", "reason": None,
+                        "already_answered": True, "response_mode": "none",
+                        "target_message_key": message_key,
+                    }
+                recovered = dict(recovery["parameters"])
+                for stale_key in (
+                    "skip_top_actions", "action_confirmation_pending",
+                    "holding_fallback", "holding_error_code",
+                ):
+                    recovered.pop(stale_key, None)
+                recovered.update({
+                    "action_confirmation_pending": True,
+                    "holding_recovery": True,
+                    "holding_recovery_decision_id": recovery["previous_decision_id"],
+                    "holding_recovery_reply_decision_id": recovery["reply_decision_id"],
+                    "holding_recovery_followup_ids": list(recovery["followup_ids"]),
+                    "context_digest": decision_context_digest(capture, prefetch),
+                })
+                recovery_parameters = recovered
+            if recovery_parameters is None:
+                previous = (
+                    prefetch.get("previous") if prefetch is not None
+                    else records.previous_hr_decision(owner.connection, message_key)
                 )
-            disclosure_status = _disclosure_status(
-                capture, self.r.profile, recorded_outbound=recorded_outbound,
-            )
-            context_digest = decision_context_digest(capture, prefetch)
-            prior_params = (previous or {}).get("payload", {}).get("parameters", {})
-            if prior_params.get("context_digest") != context_digest:
-                loaded = _capture_view(capture, ref, material)
-                view, origins = loaded if isinstance(loaded, tuple) else (loaded, {})
-                parameters, decision_text = _model_result(
-                    view, self.r.profile, self.r.settings, message_key,
-                    disclosure_status,
-                    transport=self.r.transport, prompt_dir=self.r.prompt_dir,
-                    decision_adapter=self.r.decision_adapter,
-                    message_origins=origins,
-                    job_context=(material or {}).get("job_context") if isinstance(material, dict) else None,
+                # 消息键相同也可能有新的出站内容或补读到不同历史，按模型所见快照复用决定。
+                material = prefetch.get("material") if isinstance(prefetch, dict) else None
+                recorded_outbound = _recorded_outbound_contents(material)
+                if material is None and prefetch is None:
+                    recorded_outbound = _recorded_outbound_for_conversation(
+                        owner.connection, capture,
+                    )
+                disclosure_status = _disclosure_status(
+                    capture, self.r.profile, recorded_outbound=recorded_outbound,
                 )
-                parameters["context_digest"] = context_digest
+                context_digest = decision_context_digest(capture, prefetch)
+                prior_params = (previous or {}).get("payload", {}).get("parameters", {})
+                if prior_params.get("context_digest") != context_digest:
+                    loaded = _capture_view(capture, ref, material)
+                    view, origins = loaded if isinstance(loaded, tuple) else (loaded, {})
+                    parameters, decision_text = _model_result(
+                        view, self.r.profile, self.r.settings, message_key,
+                        disclosure_status,
+                        transport=self.r.transport, prompt_dir=self.r.prompt_dir,
+                        decision_adapter=self.r.decision_adapter,
+                        message_origins=origins,
+                        job_context=(material or {}).get("job_context") if isinstance(material, dict) else None,
+                    )
+                    parameters["context_digest"] = context_digest
+                else:
+                    parameters, decision_text = _previous_decision(previous)
             else:
-                parameters, decision_text = _previous_decision(previous)
+                parameters = recovery_parameters
         except records.RecordError as error:
             return {"status": "error", "route": "pause", "reason": error.reason}
         except Exception:
@@ -137,7 +179,8 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
 
         reply_text = decision_text if mode == "draft" else None
         if (
-            mode in {"human_review", "intent_and_todo_only"}
+            recovery_parameters is None
+            and mode in {"human_review", "intent_and_todo_only"}
             and self.r.authorize_replies
         ):
             try:
@@ -224,6 +267,7 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                 "reply_text_present": False,
                 "response_mode": "none",
                 "intent": None,
+                "holding_recovery": False,
                 "pending_finish_result": "performed",
                 "finish_leave_open": False,
                 "target_message_key": result.get("target_message_key"),
@@ -302,6 +346,7 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             "response_mode": mode,
             "intent": intent,
             "action_confirmation_pending": confirmation_pending,
+            "holding_recovery": parameters.get("holding_recovery") is True,
             "reply_text_present": bool(reply_text),
             "target_message_key": message_key,
             "pending_finish_result": capture.get("result"),
@@ -325,7 +370,10 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
         ref = _ref_from_state(state)
         if ref is None:
             return {"stage": "decide", **_pause(state, "conversation_identity_unavailable", "chat")}
-        result = self._decision_result(owner, capture, ref)
+        result = self._decision_result(
+            owner, capture, ref,
+            explicit_target=bool(state.get("target_conversation")),
+        )
         if result.get("status") != "ok":
             return {"stage": "decide", **_pause(
                 state, result.get("reason") or "hr_decision_unavailable", "chat")}
@@ -1115,13 +1163,56 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             return top_action_state_result("resume", lease.state)
         if lease.hold is None and lease.state == "reserved":
             return {"stage": "resume_action", **_pause(state, "reservation_active", "chat")}
+        if lease.state == "unknown" or lease.inflight:
+            # 旧 unknown / 已写 inflight 只观察不重放，避免再次点击顶部或内嵌同意。
+            return self._unknown_action_result(
+                state, conversation_key, "resume", "unread_resume",
+            )
         return self._execute_resume(state, lease, conversation_key)
+
+    def _inline_resume_request_present(self, before_evidence: Any) -> bool:
+        """只读判断已取得聊天 XML 中是否存在附件简历请求卡（含歧义结构）。"""
+
+        if before_evidence is None:
+            return False
+        xml = getattr(before_evidence, "ui_xml", None)
+        if not isinstance(xml, str) or not xml.strip():
+            return False
+        try:
+            return boss_shortcuts.inline_attachment_consent_target(xml).status != "absent"
+        except ET.ParseError:
+            return False
+
+    def _tap_resume_surface(
+        self, state: UnreadGraphState, before_evidence: Any,
+    ) -> tuple[Any, str]:
+        """优先在唯一内嵌附件请求卡点同意；无该卡时回退原顶部发简历入口。"""
+
+        ref = _ref_from_state(state)
+        inline_known = self._inline_resume_request_present(before_evidence)
+        can_read_inline = callable(
+            getattr(type(self.r.actions), "tap_inline_attachment_consent", None)
+        )
+        if ref is not None and (inline_known or (before_evidence is None and can_read_inline)):
+            inline = self.r.actions.tap_inline_attachment_consent(
+                ref, timeout_s=_timeout(self.r.ctx),
+                **({"before": before_evidence} if before_evidence is not None else {}),
+            )
+            if getattr(inline, "status", None) != "inline_absent":
+                return inline, "inline_attachment_request"
+            if isinstance(getattr(inline, "before", None), RecoveryEvidence):
+                before_evidence = inline.before
+        tapped = self.r.actions.tap_chat_shortcut(
+            "resume", timeout_s=_timeout(self.r.ctx),
+            **({"before": before_evidence} if before_evidence is not None else {}),
+        )
+        return tapped, "toolbar"
 
     def _execute_resume(
         self, state: UnreadGraphState, lease: records.GraphActionLease,
         conversation_key: str,
     ) -> dict[str, Any]:
-        """点击发简历一次并审核对勾；只有实际完成证据才记录 performed。"""
+        """点击唯一内嵌同意或顶部发简历一次并审核；只有完成证据才记 performed。"""
 
         try:
             records.mark_graph_action_inflight(
@@ -1132,11 +1223,9 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
         except records.RecordError as error:
             return {"stage": "resume_action", **_pause(state, error.reason, "chat")}
         before_evidence = self._take_top_action_before(conversation_key, "resume")
+        surface = "toolbar"
         try:
-            tapped = self.r.actions.tap_chat_shortcut(
-                "resume", timeout_s=_timeout(self.r.ctx),
-                **({"before": before_evidence} if before_evidence is not None else {}),
-            )
+            tapped, surface = self._tap_resume_surface(state, before_evidence)
         except BossActionError as error:
             result = "unknown" if error.effect_may_have_occurred else "not_performed"
             if not self._record_graph(lease, result, conversation_key, {"action": "resume", "stage": "tap"}, observed=False, device_operation_id=error.device_operation_id, device_trace=trace_unavailable_marker(error)):
@@ -1147,8 +1236,30 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                 )
             self._mark_partial("resume_not_performed")
             return top_action_state_result("resume", "not_performed")
+        if (
+            surface == "inline_attachment_request"
+            and tapped.clicks == 0
+            and tapped.status in {"inline_ambiguous", "inline_unavailable"}
+        ):
+            # 标题存在但同意按钮不唯一/不可安全点击：不点同意、拒绝或顶部入口，
+            # 保留 unknown 现场供人工核对，后续不自动重放。
+            evidence = {
+                "action": "resume", "stage": "inline_consent",
+                "surface": surface, "status": tapped.status,
+                "reason": tapped.reason,
+            }
+            if not self._record_graph(
+                lease, "unknown", conversation_key, evidence, observed=False,
+            ):
+                return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
+            return self._unknown_action_result(
+                state, conversation_key, "resume", "unread_resume",
+            )
         if tapped.clicks != 1:
-            if not self._record_graph(lease, "not_performed", conversation_key, {"action": "resume", "stage": "tap"}, observed=False):
+            evidence = {"action": "resume", "stage": "tap"}
+            if surface == "inline_attachment_request":
+                evidence["surface"] = surface
+            if not self._record_graph(lease, "not_performed", conversation_key, evidence, observed=False):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
             self._mark_partial("resume_not_performed")
             return top_action_state_result("resume", "not_performed")
@@ -1158,7 +1269,10 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             )
             or self._capture(state, "resume", "after", "发简历点击后")
         )
-        if after is not None and after.page.kind == PageKind.DIALOG:
+        if (
+            surface != "inline_attachment_request"
+            and after is not None and after.page.kind == PageKind.DIALOG
+        ):
             try:
                 confirmed = self.r.actions.confirm_chat_shortcut(
                     "resume", timeout_s=_timeout(self.r.ctx),
@@ -1175,7 +1289,10 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                 or self._capture(state, "resume", "after", "确认发送附件简历后")
             )
         if after is None:
-            if not self._record_graph(lease, "unknown", conversation_key, {"action": "resume", "stage": "after"}, observed=False):
+            evidence = {"action": "resume", "stage": "after"}
+            if surface == "inline_attachment_request":
+                evidence["surface"] = surface
+            if not self._record_graph(lease, "unknown", conversation_key, evidence, observed=False):
                 return {"stage": "resume_action", **_pause(state, "graph_action_record_failed", "chat")}
             return self._unknown_action_result(
                 state, conversation_key, "resume", "unread_resume",
@@ -1209,6 +1326,8 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             "action": "resume", "stage": "after", "status": status,
             "observed_page": after.page.kind.value,
         }
+        if surface == "inline_attachment_request":
+            evidence["surface"] = surface
         if visual_after is not None:
             evidence["visual_after"] = visual_after
         if not self._record_graph(
