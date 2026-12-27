@@ -662,9 +662,11 @@ def scroll_conversation(
     if expected_ref is not None:
         _verify_chat_identity(actions, xml, expected_ref, page, operation_id, require_all=True)
     before = _view_from_xml(page, xml, expected_ref)
+    root, _, _ = _tree(xml)
     _swipe(
         actions, page, direction=direction, deadline=deadline, operation_id=operation_id,
         swipe_fraction=swipe_fraction, swipe_duration_ms=swipe_duration_ms,
+        gesture_bounds=_viewport_bounds(root),
     )
     try:
         new_page, new_xml = _read_page(actions, deadline, operation_id)

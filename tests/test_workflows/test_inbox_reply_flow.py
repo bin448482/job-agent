@@ -142,12 +142,13 @@ class InboxReplyFlowTests(ClockTestCase):
             message_id=message_id, direction=direction, type=MessageType.TEXT, content=content,
         )
 
-    def _view(self, messages: list[Message]) -> ConversationView:
-        """把合成消息包装为已到最新尾部的聊天视口。"""
+    def _view(self, messages: list[Message], *, ui_xml: str | None = None) -> ConversationView:
+        """把合成消息包装为已到最新尾部的聊天视口，可附同次 XML。"""
 
         return ConversationView(
             ref=None, messages=tuple(messages), read_scope="viewport",
             latest_tail_visible=True, history_start_visible=False,
+            ui_xml=ui_xml,
         )
 
     def _real_verify_actions(self, views: list[ConversationView]) -> MagicMock:
@@ -692,6 +693,41 @@ class InboxReplyFlowTests(ClockTestCase):
         )
         self.assertIsNotNone(evidence)
         self.assertEqual(evidence.message_key, second_key)
+
+    def test_verified_outbound_requires_empty_input_without_residual_draft(self):
+        """发送后核对视口输入框必须为空，不把残留草稿字符当作已发送成功证据。"""
+
+        messages = [
+            self._message("in-1", MessageDirection.INBOUND, "合成问题"),
+            self._message("out-1", MessageDirection.OUTBOUND, self.text),
+        ]
+        ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+        actions = MagicMock()
+        actions.device.serial = "synthetic-serial"
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        context = RunContext(connection, "op-outbound-draft", 90)
+        request = InboxReplyInput(
+            item_id=self.conversation_key, conversation_key=self.conversation_key,
+            message_key=self.message_key, followup_ids=(),
+            contact_name="合成联系人", company="合成公司", preview_hash=None,
+            serial="synthetic-serial", operation_id="op-outbound-draft", text=self.text,
+            job="合成职位",
+        )
+        actions.read_conversation.return_value = self._view(
+            messages, ui_xml=_send_chat_xml(input_text="5"),
+        )
+        self.assertIsNone(_verified_outbound(
+            actions, request, deadline=time.monotonic() + 10, ctx=context,
+        ))
+        actions.read_conversation.return_value = self._view(
+            messages, ui_xml=_send_chat_xml(),
+        )
+        evidence = _verified_outbound(
+            actions, request, deadline=time.monotonic() + 10, ctx=context,
+        )
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence.content, self.text)
 
     def test_verified_outbound_accepts_new_duplicate_text_after_known_key(self):
         """连续发送同文人工回复时，只把视口内尚未记录的新出站作为本次证据。"""

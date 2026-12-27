@@ -16,13 +16,141 @@ from actions.boss import (
     messages,
 )
 from actions.device.interface import DeviceError
+from actions.device.text_input import InputMethodSession, restore_input_method
 from tests.support.clock import ClockTestCase
-from tests.support.factories import device_context
+from tests.support.factories import ctx, device_context
 
 from tests.test_boss_messages.helpers import (
     _send_chat_xml,
     _FakeDevice,
 )
+
+
+class _ImeCommandDevice:
+    """记录输入法恢复命令的合成设备，不访问真实 ADB。"""
+
+    def __init__(self, trace, *, shown_reply: str) -> None:
+        """保存 trace、默认输入法和 dumpsys 合成输出。"""
+
+        self.trace = trace
+        self.device_alias = "ime-test"
+        self.previous_ime = "com.example.flyime/.ImeService"
+        self.shown_reply = shown_reply
+        self.commands: list[tuple[str, tuple[str, ...]]] = []
+
+    def _run_device_command(
+        self, operation, args, *, timeout_s, started_at=None,
+        parent_operation_id=None, minimum_runtime_s=0.0, output="text",
+        may_have_side_effects=False,
+    ):
+        """按命令名返回合成输出并记录调用，绝不执行外部进程。"""
+
+        self.commands.append((operation, tuple(args)))
+        if operation == "read_input_method_shown":
+            return self.shown_reply
+        if operation == "verify_input_method_restore":
+            return self.previous_ime
+        if operation == "dismiss_input_method":
+            self.shown_reply = "  mInputShown=false"
+            return ""
+        return ""
+
+
+class _KeyboardFakeDevice(_FakeDevice):
+    """模拟输入法恢复后键盘仍弹出，以及滑到键盘区域会插入草稿字符。"""
+
+    def __init__(
+        self, trace, snapshots, *, ime_state_unknown: bool = False,
+        keyboard_top: int = 1400,
+    ) -> None:
+        """绑定合成页面、键盘区域与输入法状态读取行为。"""
+
+        super().__init__(trace, snapshots)
+        self.advance_on_swipe = False
+        self.keyboard_shown = False
+        self.keyboard_top = keyboard_top
+        self.ime_state_unknown = ime_state_unknown
+        self.dismiss_attempts = 0
+        self.polluted_draft = ""
+        self.previous_ime = "com.example.flyime/.ImeService"
+        self.selected_ime = "com.android.adbkeyboard/.AdbIME"
+
+    def prepare_text_input(
+        self, keyboard_package: str, *, timeout_s: float, parent_operation_id: str | None = None,
+    ) -> InputMethodSession:
+        """记录输入法准备并返回可恢复的真实会话对象。"""
+
+        self.calls.append(("prepare_text_input", keyboard_package, parent_operation_id))
+        self.keyboard_shown = True
+        return InputMethodSession(self.previous_ime, self.selected_ime, False, True)
+
+    def restore_text_input(
+        self, session: InputMethodSession, *, timeout_s: float = 5.0,
+        parent_operation_id: str | None = None,
+    ) -> None:
+        """调用真实恢复实现并模拟恢复默认输入法后键盘仍弹出。"""
+
+        self.calls.append(("restore_text_input", session, parent_operation_id))
+        restore_input_method(
+            self, session, timeout_s=timeout_s, parent_operation_id=parent_operation_id,
+        )
+
+    def _run_device_command(
+        self, operation, args, *, timeout_s, started_at=None,
+        parent_operation_id=None, minimum_runtime_s=0.0, output="text",
+        may_have_side_effects=False,
+    ):
+        """响应输入法恢复/查询/收起命令，不访问真实设备。"""
+
+        if operation == "restore_input_method" and list(args[:3]) == ["shell", "ime", "set"]:
+            self.keyboard_shown = True
+            return ""
+        if operation == "verify_input_method_restore":
+            return self.previous_ime
+        if operation == "disable_temporary_input_method":
+            return ""
+        if operation == "read_input_method_shown":
+            if self.ime_state_unknown:
+                return "InputMethodManagerService dump without shown field"
+            return f"  mInputShown={'true' if self.keyboard_shown else 'false'}"
+        if operation == "dismiss_input_method":
+            self.dismiss_attempts += 1
+            if list(args[-1:]) == ["BACK"]:
+                self.keyboard_shown = False
+            return ""
+        raise AssertionError(f"unexpected command {operation}")
+
+    def _append_draft_to_current_chat(self) -> None:
+        """在当前合成聊天输入框写入被键盘误触的草稿字符。"""
+
+        if self.snapshots:
+            current = self.snapshots[self.index]
+            if isinstance(current, str) and 'text="" bounds=' in current:
+                self.snapshots[self.index] = current.replace(
+                    'text="" bounds=', 'text="5" bounds=', 1,
+                )
+
+    def swipe(
+        self, x1: int, y1: int, x2: int, y2: int, duration_ms: int,
+        *, timeout_s: float = 5.0, parent_operation_id: str | None = None,
+    ) -> None:
+        """记录滑动；键盘可见且滑入键盘区域时模拟插入数字 5 草稿。"""
+
+        self._record(
+            "swipe", x1, y1, x2, y2, duration_ms,
+            timeout_s=timeout_s, parent_operation_id=parent_operation_id,
+        )
+        if self.keyboard_shown and max(y1, y2) >= self.keyboard_top:
+            self.polluted_draft += "5"
+            self._append_draft_to_current_chat()
+
+
+def _bounded_chat_xml(**kwargs) -> str:
+    """构造带聊天视口边界（位于键盘上方）的合成聊天页。"""
+
+    return _send_chat_xml(**kwargs).replace(
+        "<hierarchy>", '<hierarchy bounds="[0,100][1080,1300]">', 1,
+    )
 
 
 class BossMessagesSendTextTests(ClockTestCase):
@@ -469,6 +597,87 @@ class BossMessagesSendTextTests(ClockTestCase):
         self.assertEqual(result.status, "performed")
         self.assertEqual(result.new_outbound_messages, 1)
         self.assertEqual(result.input_method_restore, "failed")
+
+    def test_restore_input_method_dismisses_keyboard_only_when_confirmed_shown(self) -> None:
+        """恢复输入法后仅在 dumpsys 明确可见时按一次 BACK；隐藏或未知不误触返回。"""
+
+        session = InputMethodSession(
+            "com.example.flyime/.ImeService", "com.android.adbkeyboard/.AdbIME",
+            enabled_here=False, changed_here=True,
+        )
+        cases = (
+            ("shown", "  mInputShown=true", True),
+            ("hidden", "  mInputShown=false", False),
+            ("unknown", "InputMethodManagerService dump", False),
+            ("conflict", "  mInputShown=true\n  mInputShown=false", False),
+        )
+        for name, shown_reply, expected_dismiss in cases:
+            with self.subTest(case=name), ctx(f"ime-restore-{name}") as trace:
+                device = _ImeCommandDevice(trace, shown_reply=shown_reply)
+                restore_input_method(device, session, timeout_s=5.0)
+                dismisses = [
+                    command for command in device.commands
+                    if command[0] == "dismiss_input_method"
+                ]
+                self.assertEqual(len(dismisses), int(expected_dismiss))
+                if expected_dismiss:
+                    self.assertEqual(
+                        dismisses[0][1], ("shell", "input", "keyevent", "BACK"),
+                    )
+
+    def test_send_text_restores_keyboard_and_post_send_scroll_keeps_empty_input(self) -> None:
+        """恢复默认输入法后键盘仍弹出时安全收起，后续核对滚动不污染输入框。"""
+
+        greeting = "您好，我关注这个岗位。"
+        snapshots = [
+            _bounded_chat_xml(),
+            _bounded_chat_xml(input_text=greeting),
+            _bounded_chat_xml(outbound=(greeting,)),
+        ]
+        with device_context(_KeyboardFakeDevice, snapshots, name="b2-keyboard-restore") as (_trace, device):
+            actions = BossActions(device)
+            result = actions.send_text(
+                ConversationRef(contact="张三", company="示例公司", job="后端工程师"),
+                greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+            )
+            self.assertEqual(result.status, "performed")
+            self.assertFalse(device.keyboard_shown)
+            self.assertEqual(device.dismiss_attempts, 1)
+            view = actions.scroll_conversation("down", timeout_s=5.0)
+        self.assertEqual(device.polluted_draft, "")
+        self.assertTrue(messages.chat_input_is_empty(view.ui_xml))
+        self.assertEqual(
+            messages.chat_input_draft_sha256(view.ui_xml), None,
+        )
+
+    def test_restore_state_unknown_scroll_stays_above_keyboard_without_draft(self) -> None:
+        """恢复后无法确认键盘隐藏时不误按 BACK，滚动限定在聊天视口内不产生草稿。"""
+
+        greeting = "您好，我关注这个岗位。"
+        snapshots = [
+            _bounded_chat_xml(),
+            _bounded_chat_xml(input_text=greeting),
+            _bounded_chat_xml(outbound=(greeting,)),
+        ]
+        with device_context(
+            _KeyboardFakeDevice, snapshots, name="b2-keyboard-unknown",
+        ) as (_trace, device):
+            device.ime_state_unknown = True
+            actions = BossActions(device)
+            result = actions.send_text(
+                ConversationRef(contact="张三", company="示例公司", job="后端工程师"),
+                greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+            )
+            self.assertEqual(result.status, "performed")
+            self.assertTrue(device.keyboard_shown)
+            self.assertEqual(device.dismiss_attempts, 0)
+            view = actions.scroll_conversation("down", timeout_s=5.0)
+            swipes = [call for call in device.calls if call[0] == "swipe"]
+        self.assertEqual(device.polluted_draft, "")
+        self.assertTrue(messages.chat_input_is_empty(view.ui_xml))
+        self.assertEqual(len(swipes), 1)
+        self.assertLess(swipes[0][2], device.keyboard_top)
+        self.assertLess(swipes[0][4], device.keyboard_top)
 
     def test_send_text_does_not_count_old_same_text_scrolled_before_baseline_tail(self) -> None:
         """键盘隐藏后滚入的旧同文即使方向正确，也因位于发送前尾锚点之前而未知。"""

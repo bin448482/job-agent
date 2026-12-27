@@ -89,6 +89,8 @@ python -m cli inbox dismiss ITEM --reason "无需继续处理"
 
 B2 的发送结果按一条新增我方文本消息的完整正文与回复原文精确匹配。正文内换行和空行属于同一条消息；发送前已存在的同文旧消息不算本次发送，输入框消费、尾部证据及失败/发送中状态仍须通过。
 
+发送完成恢复默认 IME 后若键盘仍弹出，设备恢复原语仅在 `dumpsys input_method` 明确 `mInputShown=true` 时发送一次 BACK 安全收起键盘，隐藏/未知/冲突状态不按键；核对滚动默认限制在聊天视口内避免键盘区域。`inbox reply` 发送后在执行尾部证明/出站核对前不改变输入法状态，最终核对视口须严格确认唯一输入框为空/占位（`chat_input_is_empty`），出现残留草稿字符时不判定发送成功且不自动清空未知草稿；确认草稿替换/同文续发、单次发送与 unknown 不重放合同不变。
+
 `python -m cli inbox supplement` 可导出待补充问题；用 `--answers-file` 回写答案时，只有明确确认的事实才进入可答画像。补充是本地操作，不发消息，也不自动关闭待办。
 
 清理流程会跳过有 pending 待办的会话。设备命令使用同 serial 的本机互斥锁；锁不提供跨主机排他。`inbox reply` 人工回复已有真机现场发送成功并核验为新增出站、归档 completed 的记录；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿入口已有合成合同测试覆盖（真实手机运行只作现场观察）；`inbox reconcile-reply --confirmed-not-sent` 已有真机现场验证收敛 unknown 后同会话重试发送成功记录；`inbox reconcile-reply --confirmed-sent` 为离线合成实现与合同测试覆盖（未实机；含最新尾部向上多屏历史扫描、小跨度慢速滚动保留相邻视口重叠、视口边界裁切及无标记空卡片残片兼容、合法未知方向非文本卡片上下文参与重叠去重、重叠去重、目标缺失/歧义/无进展/断档/不完整/预算/尾部异常与幂等回归）；`inbox reconcile --all` 已有真机现场成功收敛旧 `unknown_action` 为 `not_performed`/`dismissed` 记录。`inbox verify` 的历史局部尝试按原事实保留；其余边界与异常情形由合成合同测试/回放场景覆盖，当前测试体系与遗漏见 [测试验收体系说明](job-agent_测试验收体系_说明.md)。`inbox supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，由本地测试覆盖。

@@ -12,6 +12,7 @@ from actions.boss import BossActions
 from actions.boss.messages import (
     ConversationRef,
     MessageDirection,
+    chat_input_is_empty,
     send_text,
 )
 from actions.boss.types import BossActionError
@@ -183,6 +184,9 @@ def _verified_outbound(
         view, proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
         if not proved:
             return None
+    if view.ui_xml is not None and not chat_input_is_empty(view.ui_xml):
+        # 发送后核对不得把残留在输入框的新草稿当作已发送证据；不自动清空未知草稿。
+        return None
     outbound_status = _outbound_view_status(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,

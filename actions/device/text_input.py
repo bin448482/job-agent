@@ -13,6 +13,7 @@ from .interface import DeviceError, DeviceOperationError
 
 ADB_KEYBOARD_PACKAGE = "com.android.adbkeyboard"
 _PACKAGE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\Z")
+_INPUT_SHOWN_RE = re.compile(r"\bmInputShown\s*=\s*(true|false)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,48 @@ def prepare_input_method(
         return session
 
 
+def _input_method_shown(
+    device: AndroidAdbDevice,
+    *,
+    started_at: float,
+    timeout_s: float,
+    parent_operation_id: str | None,
+) -> bool | None:
+    """只读查询输入法是否显示；输出缺失或出现冲突值时返回 None。"""
+
+    output = _command(
+        device, "read_input_method_shown", ["shell", "dumpsys", "input_method"],
+        started_at=started_at, timeout_s=timeout_s, parent_operation_id=parent_operation_id,
+    )
+    values = {match.casefold() for match in _INPUT_SHOWN_RE.findall(output)}
+    if values == {"true"}:
+        return True
+    if values == {"false"}:
+        return False
+    return None
+
+
+def _dismiss_visible_keyboard(
+    device: AndroidAdbDevice,
+    *,
+    started_at: float,
+    timeout_s: float,
+    parent_operation_id: str | None,
+) -> None:
+    """仅在 dumpsys 明确输入法可见时发送一次 BACK 收起键盘；未知状态不按键。"""
+
+    if _input_method_shown(
+        device, started_at=started_at, timeout_s=timeout_s,
+        parent_operation_id=parent_operation_id,
+    ) is not True:
+        return
+    _command(
+        device, "dismiss_input_method", ["shell", "input", "keyevent", "BACK"],
+        started_at=started_at, timeout_s=timeout_s, parent_operation_id=parent_operation_id,
+        side_effect=True,
+    )
+
+
 def restore_input_method(
     device: AndroidAdbDevice,
     session: InputMethodSession,
@@ -148,7 +191,7 @@ def restore_input_method(
     timeout_s: float = 5.0,
     parent_operation_id: str | None = None,
 ) -> None:
-    """恢复原默认输入法，并撤销本次临时启用的键盘。"""
+    """恢复原默认输入法、撤销临时键盘，并在确认可见时安全收起键盘。"""
 
     _validate_timeout(timeout_s)
     if not isinstance(session, InputMethodSession):
@@ -179,6 +222,13 @@ def restore_input_method(
                 started_at=started_at, timeout_s=timeout_s, parent_operation_id=operation_id,
                 side_effect=True,
             )
+        # 恢复默认输入法后键盘可能异步弹出；仅在预算充足时短暂等待再只读判断可见状态。
+        if timeout_s - (time.monotonic() - started_at) > 0.25:
+            time.sleep(0.2)
+        _dismiss_visible_keyboard(
+            device, started_at=started_at, timeout_s=timeout_s,
+            parent_operation_id=operation_id,
+        )
 
 
 def input_text(

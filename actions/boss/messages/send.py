@@ -493,6 +493,19 @@ def chat_input_draft_sha256(xml: str | None) -> str | None:
     return sha256(raw.encode("utf-8")).hexdigest()
 
 
+def chat_input_is_empty(xml: str | None) -> bool:
+    """判断唯一聊天输入框是否明确为空或完整占位，拒绝损坏、歧义或非空草稿。"""
+
+    if not isinstance(xml, str) or not xml:
+        return False
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return False
+    fields = _edit_fields(root)
+    return len(fields) == 1 and _input_value(fields[0]) == ""
+
+
 def send_text(
     actions: BossActions,
     ref: ConversationRef,
