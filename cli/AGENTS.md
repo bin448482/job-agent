@@ -1,5 +1,7 @@
 # cli 模块索引
 
+2026-12-27 新职位重复会话跳过输出（离线实施，未实机）：`new-jobs` 输出新增 `skipped_duplicate` 计数（同时计入 `duplicates_skipped`），重复会话职位在打开/开聊/发送前记 `job_duplicate` 跳过，不重复发送、不产生新 unknown；既有 `send_text=unknown` 重复职位原记录/审核项保留不重放并跳过继续其它职位。参数、单行 JSON 脱敏、serial 设备锁与退出码合同不变。
+
 2026-12-26 新职位不匹配建议层跳过与遗留 unknown 自动恢复（离线实施，未实机）：`python -m cli workflow new-jobs --serial SERIAL [--max-seconds N] [--manual] [--evidence-dir DIR]` 参数不变，入口自动先对遗留 unknown `conversation_start` 做只读身份/冲突校验与现场核对，安全关闭唯一不匹配建议层后原子收敛并跳过该职位，同批可继续下一职位；恢复失败/证据不足/页面或身份不符/弹窗缺失或歧义/关闭未证实保持 unknown 零写库不重放、不全局暂停，列表扫描按待核对跳过该职位后继续其他职位（设备非 READY/读状态失败仍 `skipped/device_*`）。单行 JSON 结果新增 `skipped_mismatch`/`recovered_conversation_start` 计数；旧参数拒绝、授权来源、serial 设备锁、退出码与脱敏合同不变。
 
 2026-12-25 Inbox `reconcile-reply --confirmed-sent` 长会话历史核对修复（离线实施，未实机）：实机目标旧入站与最新送达回复隔多屏时旧核对只在尾部视口找目标而持续 `target_message_not_visible`。`--confirmed-sent` 现经只读历史扫描从最新尾部向上有界滚动、按重叠视口去重收集目标之后的完整有序证据并唯一识别目标入站（按 DB 目标正文/平台 ID 键；`locate_message(ref=...)` 空查询 matched_count=0 不代表目标已见），要求尾部完整、目标之后恰好一条未记录文本出站且原文 SHA-256 匹配决定 `reply_sha256`、最新非系统消息仍是该出站；历史缺失/重复/身份歧义/无进展/断档/裁切不完整/预算耗尽/滚动上限/尾部未证/回复后新消息/哈希不符/额外未记录出站/身份异常均保持 unknown 零写库并返回稳定 blocked 原因；成功经 `confirm_hr_followup_reply_sent` 跨 operation 单事务收敛，重复已收敛返回 `already_closed` 零设备读取；不发送/点击/输入/重放，`--confirmed-not-sent` 语义、generic verify 与草稿/freshness/未决保护不变。

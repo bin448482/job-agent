@@ -43,6 +43,7 @@ class NewJobBatchResult:
     skipped_reconciliation: int
     skipped_closed: int
     skipped_mismatch: int
+    skipped_duplicate: int
     recovered_conversation_start: int
     contacts_started: int
     greetings_sent: int
@@ -72,6 +73,7 @@ class _Counts:
     skipped_reconciliation: int = 0
     skipped_closed: int = 0
     skipped_mismatch: int = 0
+    skipped_duplicate: int = 0
     recovered_conversation_start: int = 0
     contacts_started: int = 0
     greetings_sent: int = 0
@@ -183,6 +185,7 @@ def _result(
         skipped_reconciliation=counts.skipped_reconciliation,
         skipped_closed=counts.skipped_closed,
         skipped_mismatch=counts.skipped_mismatch,
+        skipped_duplicate=counts.skipped_duplicate,
         recovered_conversation_start=counts.recovered_conversation_start,
         contacts_started=counts.contacts_started,
         greetings_sent=counts.greetings_sent,
@@ -246,6 +249,44 @@ def _stop_for_action_error(
     except Exception:
         # Keep the durable operation pending if finalization itself cannot commit.
         return _result(ctx, counts, status="paused", reason="operation_finalize_failed", errors=errors)
+
+
+def _count_skipped_duplicate(
+    counts: _Counts, job_id: int, skipped_ids: set[int],
+) -> None:
+    """按本轮唯一职位计入重复会话跳过，避免同一职位多次计数。"""
+
+    if job_id in skipped_ids:
+        return
+    skipped_ids.add(job_id)
+    counts.duplicates_skipped += 1
+    counts.skipped_duplicate += 1
+
+
+def _return_to_jobs_after_skip(
+    ctx: RunContext,
+    actions: BossActions,
+    counts: _Counts,
+    errors: list[str],
+) -> NewJobBatchResult | None:
+    """跳过当前职位后返回新职位列表；失败时返回对应终态结果。"""
+
+    try:
+        returned = actions.return_to("jobs", timeout_s=_remaining_timeout(ctx))
+    except TimeoutError:
+        status = "completed" if counts.greetings_sent else "skipped"
+        return _finish(
+            ctx, counts, status=status, reason="time_budget_reached", errors=errors,
+            operation_status="closed",
+        )
+    except (BossActionError, DeviceError) as error:
+        return _stop_for_action_error(ctx, counts, error, errors=errors)
+    if returned.kind != PageKind.JOBS or returned.source != JobsSource.NEW_NOTICE:
+        return _finish(
+            ctx, counts, status="paused", reason="return_to_jobs_unverified",
+            errors=["return_to_jobs_unverified"], operation_status="paused",
+        )
+    return None
 
 
 # 动作层把设备级失败包装为 BossActionError；这些原因仍需停止批次，其余场景不符按恢复失败继续。
@@ -504,6 +545,25 @@ def run_new_job_batch(
                         counts.duplicates_skipped += 1
                         counts.skipped_completed += 1
                     continue
+                if state == "skipped_duplicate":
+                    # 已由其它职位核验/正在处理同一会话：补记重复审计并跳过，
+                    # 不打开职位、不开聊、不发送，也不改写既有 unknown 记录。
+                    duplicate_info = records.duplicate_job_skip_reason(
+                        ctx.connection, job_id=job_id,
+                    )
+                    if duplicate_info is not None:
+                        try:
+                            records.record_duplicate_job_skip(
+                                ctx, job_id, reason=duplicate_info["reason"],
+                                evidence=duplicate_info.get("evidence"),
+                            )
+                        except records.RecordError as error:
+                            return _finish(
+                                ctx, counts, status="paused", reason=error.reason,
+                                errors=[error.reason], operation_status="paused",
+                            )
+                    _count_skipped_duplicate(counts, job_id, skipped_ids)
+                    continue
                 if state == "skipped_mismatch":
                     if job_id not in skipped_ids:
                         skipped_ids.add(job_id)
@@ -560,6 +620,24 @@ def run_new_job_batch(
                     ctx, counts, status=status, reason="time_budget_reached", errors=errors,
                     operation_status="closed",
                 )
+            duplicate_info = records.duplicate_job_skip_reason(
+                ctx.connection, job_id=job_id,
+                company=candidate.ref.company, contact=candidate.ref.recruiter,
+                job_title=candidate.ref.title,
+            )
+            if duplicate_info is not None:
+                try:
+                    records.record_duplicate_job_skip(
+                        ctx, job_id, reason=duplicate_info["reason"],
+                        evidence=duplicate_info.get("evidence"),
+                    )
+                except records.RecordError as error:
+                    return _finish(
+                        ctx, counts, status="paused", reason=error.reason,
+                        errors=[error.reason], operation_status="paused",
+                    )
+                _count_skipped_duplicate(counts, job_id, skipped_ids)
+                continue
             try:
                 detail = actions.open_job(
                     candidate.ref, timeout_s=_remaining_timeout(ctx),
@@ -580,6 +658,28 @@ def run_new_job_batch(
             except Exception:
                 return _finish(ctx, counts, status="paused", reason="job_detail_save_failed",
                                errors=["job_detail_save_failed"], operation_status="paused")
+
+            duplicate_info = records.duplicate_job_skip_reason(
+                ctx.connection, job_id=job_id,
+                company=detail.ref.company, contact=detail.ref.recruiter,
+                job_title=detail.ref.title,
+            )
+            if duplicate_info is not None:
+                try:
+                    records.record_duplicate_job_skip(
+                        ctx, job_id, reason=duplicate_info["reason"],
+                        evidence=duplicate_info.get("evidence"),
+                    )
+                except records.RecordError as error:
+                    return _finish(
+                        ctx, counts, status="paused", reason=error.reason,
+                        errors=[error.reason], operation_status="paused",
+                    )
+                _count_skipped_duplicate(counts, job_id, skipped_ids)
+                stopped = _return_to_jobs_after_skip(ctx, actions, counts, errors)
+                if stopped is not None:
+                    return stopped
+                continue
 
             try:
                 greeting = compose_greeting(detail)
@@ -653,6 +753,31 @@ def run_new_job_batch(
                         ctx, counts, status="paused", reason=reason, errors=[reason],
                         operation_status="paused",
                     )
+                started_key = records.conversation_key_for_ref(started.ref)
+                duplicate_info = records.duplicate_job_skip_reason(
+                    ctx.connection, job_id=job_id, conversation_key=started_key,
+                )
+                if duplicate_info is not None:
+                    # 已打开同一会话但该会话已有其它职位核验的招呼：不创建/进入
+                    # send_text，记下会话已打开事实与重复跳过审计后返回列表继续。
+                    records.finish_decision(
+                        ctx, conversation_decision, "performed", action_taken=True,
+                    )
+                    try:
+                        records.record_duplicate_job_skip(
+                            ctx, job_id, reason=duplicate_info["reason"],
+                            evidence=duplicate_info.get("evidence"),
+                        )
+                    except records.RecordError as error:
+                        return _finish(
+                            ctx, counts, status="paused", reason=error.reason,
+                            errors=[error.reason], operation_status="paused",
+                        )
+                    _count_skipped_duplicate(counts, job_id, skipped_ids)
+                    stopped = _return_to_jobs_after_skip(ctx, actions, counts, errors)
+                    if stopped is not None:
+                        return stopped
+                    continue
                 conversation_key = records.save_conversation_start(ctx, job_id, started)
                 records.finish_decision(ctx, conversation_decision, "performed", action_taken=True)
             except records.RecordError as error:

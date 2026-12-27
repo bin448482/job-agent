@@ -57,6 +57,30 @@ class BossMessagesSendTextTests(ClockTestCase):
         self.assertEqual(len(taps), 2)
         self.assertEqual(taps[-1][1:3], (990, 2075))
 
+    def test_send_text_multiple_new_same_text_outbounds_remain_unknown(self) -> None:
+        """同文历史存在但一次出现多条新增同文出站时仍保持 unknown，不猜测发送成功。"""
+
+        greeting = "您好，我关注这个岗位。"
+        chat_before = _send_chat_xml(outbound=("旧消息",), message_ids=("old",))
+        chat_draft = _send_chat_xml(
+            input_text=greeting, outbound=("旧消息",), message_ids=("old",),
+        )
+        chat_after = _send_chat_xml(
+            outbound=("旧消息", greeting, greeting),
+            message_ids=("old", "new-1", "new-2"),
+        )
+        with device_context(
+            _FakeDevice, [chat_before, chat_draft, chat_after], name="b2-ambiguous-new-outbound",
+        ) as (trace, device):
+            result = BossActions(device).send_text(
+                ConversationRef(contact="张三", company="示例公司", job="后端工程师"),
+                greeting, keyboard_package="com.android.adbkeyboard", timeout_s=10.0,
+            )
+        self.assertEqual(result.status, "unknown")
+        self.assertEqual(result.reason, "new_outbound_message_ambiguous")
+        self.assertEqual(result.new_outbound_messages, 0)
+        self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
     def test_send_text_verifies_multiline_outbound_as_one_exact_message(self) -> None:
         """整段匹配单条新增气泡，支持普通多行与空行且排除旧同文。"""
 
