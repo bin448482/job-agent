@@ -127,6 +127,7 @@ from .send import (
     _validated_draft_hashes as _validated_draft_hashes,
     _validated_optional_draft_hash as _validated_optional_draft_hash,
     chat_input_draft_sha256 as chat_input_draft_sha256,
+    chat_input_is_empty as chat_input_is_empty,
     send_text as send_text, start_conversation as start_conversation,
 )
 

@@ -15,13 +15,14 @@ BOSS 消息测试按主题拆分为本包（不再保留旧单体文件；兼容
 - `test_filter_restore.py`（8 方法）：`restore_conversation_filter` 取消控件单击、未筛选确认、遮挡恢复、保留已激活状态与失败原因。
 - `test_list_scroll.py`（7 方法）：`scroll_conversations` 方向/`swipe_count`/`swipe_fraction` 参数校验、进展/边界/视口重叠证据、`before` 复用与离屏 `tv_foot` 不证明到底。
 - `test_locate.py`（4 方法）：`locate_message`/`locate_conversation` 匹配、歧义、不支持页、预算与零点击边界。
-- `test_send_text.py`（20 方法）：`send_text` 输入全文与占位判空、陌生草稿 `draft_present` 零触碰、`replace_verified_draft_sha256`/`required_replace_draft_sha256` 严格匹配、输入失败/歧义救援、`on_input_verified`/点击前预留、单次发送/输入消费/唯一新增出站（含同文历史存在但新增多条同文出站仍 `unknown/new_outbound_message_ambiguous`）/失败/发送中/输入法恢复。
+- `test_send_text.py`（23 方法）：`send_text` 输入全文与占位判空、陌生草稿 `draft_present` 零触碰、`replace_verified_draft_sha256`/`required_replace_draft_sha256` 严格匹配、输入失败/歧义救援、`on_input_verified`/点击前预留、单次发送/输入消费/唯一新增出站（含同文历史存在但新增多条同文出站仍 `unknown/new_outbound_message_ambiguous`）/失败/发送中/输入法恢复；发送后键盘仍弹出时安全 BACK 收起、状态未知不按键、后续核对滚动限定聊天视口不污染输入框且确认为空。
 
-共 132 个测试方法；根 `python -m unittest discover -s tests -v` 通过 `__init__.py` 自动发现本包。
+共 135 个测试方法；根 `python -m unittest discover -s tests -v` 通过 `__init__.py` 自动发现本包。
 
 ## 约束与合同
 
 - 夹具与用例必须保持纯合成数据，不得包含真实身份、聊天、联系方式或 `data/` 内容。
+- 输入法恢复仅在合成状态明确 `mInputShown=true` 时触发一次 BACK，隐藏/未知/冲突状态不按键；聊天滚动限制在聊天视口内且不污染输入框；`chat_input_is_empty` 损坏/歧义/非空返回 False。
 - 新职位发送 `verify_identity=False`、直接 `send_text` 默认仍核对身份；`draft_present` 零触碰、单次发送、unknown 不重放与证据复用边界不可弱化。不匹配建议层仅点唯一 `iv_close`，绝不点 `btn_go`；仅在真实职位详情/弹层识别，普通聊天/详情/弹窗的 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 通用字段返回 absent 且开聊进入 `CHAT` 后继续成功路径；结构歧义/标题不符（保留 `cl_match_sheet` 或建议说明标记）/关闭未证实/普通 dialog/登录页保持保守失败且不误点。
 - 包含 `tv_content_text` 的卡片容器优先归类 `CARD`；显式 `system`/`notification` 行类型优先 SYSTEM，有明确 HR 结构字段时优先 HR。
 - 新增、删除或改名测试文件时同步更新本索引与 `tests/AGENTS.md`；兼容包结构变化同步 `tests/test_boss_messages_package_compat.py` 与 `actions/boss/messages/AGENTS.md`。

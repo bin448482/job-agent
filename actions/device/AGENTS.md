@@ -10,7 +10,7 @@
 - `android_adb.py`：使用参数数组执行 ADB，解析设备清单、按 serial 查询状态，并提供绑定目标的共享 transport 和设备原语 facade 委托入口。
 - `read.py`：前台、屏幕尺寸、UI XML 与 PNG 截图读取。
 - `actions.py`：应用启动、点击、滑动、原地长按（`long_press`）和基础按键动作。
-- `text_input.py`：文本提交，以及 `InputMethodSession` 的准备/恢复接口；使用 ADBKeyBoard 时验证安装、记录原默认项、临时启用/选择并按会话恢复。`input_text` 不负责聚焦或发送，只有显式replace_existing才清空本轮待重试输入。
+- `text_input.py`：文本提交，以及 `InputMethodSession` 的准备/恢复接口；使用 ADBKeyBoard 时验证安装、记录原默认项、临时启用/选择并按会话恢复；恢复后只读查询 `dumpsys input_method` 的 `mInputShown` 状态，仅在明确 `true` 时发送一次 BACK 收起键盘（隐藏或输出缺失/冲突不按键，避免误触返回离开会话）。`input_text` 不负责聚焦或发送，只有显式replace_existing才清空本轮待重试输入。
 - `trace.py`：为每次运行写入被忽略的 `data/logs/` JSONL 追踪日志；`TraceContext` 暴露只读 `available`/`error`，创建或首次写入失败时记稳定原因码（`trace_create_failed`/`trace_write_failed`）且不抛错；`trace_unavailable_marker()` 把 trace 或错误的不可用状态整理为决策 JSON 的 `device_trace` 标记。
 - `doctor.py`：只读检查 ADB 版本、连接清单和可选绑定目标；`Adjustment("set_adb_path", path)` / `apply_adjustment` 返回新局部配置（不执行候选文件、不持久化），`verify` 只复验具名读取，动作返回 unverified。
 - `__init__.py`：公共导出。
@@ -32,6 +32,8 @@ ADBKeyBoard input_text不查询mServedView或焦点，不把DecorView当作输�
 读取原语 `read.py` 实现 `get_foreground_app(device, *, timeout_s=5.0, parent_operation_id=None)`、`get_screen_size(device, *, timeout_s=5.0, parent_operation_id=None)`、`dump_ui(device, *, timeout_s=5.0, parent_operation_id=None)`、`screenshot(device, *, timeout_s=5.0, parent_operation_id=None)`；操作原语 `actions.py` 实现 `launch_app(device, package, *, timeout_s=5.0, parent_operation_id=None)`、`tap(device, x, y, *, timeout_s=5.0, parent_operation_id=None)`、`swipe(device, x1, y1, x2, y2, duration_ms, *, timeout_s=5.0, parent_operation_id=None)`、`long_press(device, x, y, duration_ms, *, timeout_s=5.0, parent_operation_id=None)`、`press_key(device, key, *, timeout_s=5.0, parent_operation_id=None)`；文本输入原语 `text_input.py` 实现 `input_text(...)`、`prepare_input_method(...)` 和 `restore_input_method(...)`，均通过 `AndroidAdbDevice` 同名 facade 对业务层公开。准备/恢复会记录原输入法和本次临时启用状态，发送动作仍需另行核验正文与发送结果；键盘包名由 `.env` 的 `ADB_KEYBOARD_PACKAGE` 提供。共享 protocol、transport、facade、导出和指南由集成端维护。
 
 `long_press(x, y, duration_ms, *, timeout_s=5.0, parent_operation_id=None)` 是显式原地按住原语；业务层不得自行拼 ADB。x/y 为非负整数、duration_ms 为正整数（拒绝 bool），timeout_s 为正数；底层同点 swipe，trace 为 long_press，minimum_runtime_s 为 duration_ms/1000。预算不足在派发前超时；派发后超时或非零退出保留 effect_may_have_occurred=True，不缩短时长、不自动重试。BOSS 行菜单约 850ms 是已有校准值，该原语新增实现未实机复验。
+
+2026-12-27 输入法恢复后安全收起键盘（离线实施，未实机）：`restore_input_method`（`restore_text_input` facade）在恢复默认输入法并撤销临时键盘后，预算充足时短暂等待并只读执行 `shell dumpsys input_method`，仅当唯一明确 `mInputShown=true` 时以 `shell input keyevent BACK` 发送一次收起动作；`mInputShown=false`、缺失、冲突或其余不可解析输出均不按键，避免键盘已隐藏时 BACK 退出会话。恢复仍只报告原输入法恢复状态，未知键盘状态不伪造隐藏成功；对应动作层聊天滚动另按消息视口限制落点并在回复核对中确认输入框为空。仅合成设备命令回归，未操作真实手机。
 
 ## 扩展规范与同步维护
 

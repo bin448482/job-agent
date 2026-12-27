@@ -205,6 +205,7 @@ def _swipe(
     operation_id: str,
     swipe_fraction: float | None = None,
     swipe_duration_ms: int | None = None,
+    gesture_bounds: tuple[int, int, int, int] | None = None,
 ) -> None:
     """按内容方向滚动：down 浏览下方内容（手势上滑），up 浏览上方内容。
 
@@ -212,7 +213,9 @@ def _swipe(
     中心对称缩放；未指定时保持既有 25%–75% 跨度。清理跨屏连续性遍历用更小
     跨度以保留相邻视口重叠，既有调用默认行为不变。``swipe_duration_ms`` 为
     可选手势时长（100–2000 毫秒整数），更慢的拖动可减少惯性跳屏并保留相邻
-    视口重叠；未指定时保持既有 300/800 毫秒默认。
+    视口重叠；未指定时保持既有 300/800 毫秒默认。``gesture_bounds`` 可选限定
+    手势落点区域（聊天消息视口），避免滚到输入法键盘区域；缺失或覆盖全屏时
+    保持原全屏坐标算法。
     """
 
     validate_swipe_direction(direction)
@@ -223,14 +226,40 @@ def _swipe(
             timeout_s=_remaining(actions, deadline, operation_id, page),
             parent_operation_id=operation_id,
         )
-        x = size.width // 2
-        if swipe_fraction is None:
-            top = max(1, int(size.height * 0.25))
-            bottom = max(top + 1, int(size.height * 0.75))
+        bounded = gesture_bounds is not None and (
+            gesture_bounds[0] > 0 or gesture_bounds[1] > 0
+            or gesture_bounds[2] < size.width or gesture_bounds[3] < size.height
+        )
+        if bounded:
+            assert gesture_bounds is not None
+            left = max(0, gesture_bounds[0])
+            top_bound = max(0, gesture_bounds[1])
+            right = min(size.width, gesture_bounds[2])
+            bottom_bound = min(size.height, gesture_bounds[3])
+            if left >= right or bottom_bound - top_bound < 2:
+                left, top_bound, right, bottom_bound = 0, 0, size.width, size.height
+                bounded = False
+        if not bounded:
+            x = size.width // 2
+            if swipe_fraction is None:
+                top = max(1, int(size.height * 0.25))
+                bottom = max(top + 1, int(size.height * 0.75))
+            else:
+                span = max(1, int(size.height * swipe_fraction))
+                top = max(1, (size.height - span) // 2)
+                bottom = min(size.height - 1, max(top + 1, top + span))
         else:
-            span = max(1, int(size.height * swipe_fraction))
-            top = max(1, (size.height - span) // 2)
-            bottom = min(size.height - 1, max(top + 1, top + span))
+            x = (left + right) // 2
+            region_height = bottom_bound - top_bound
+            if swipe_fraction is None:
+                top = top_bound + max(1, int(region_height * 0.25))
+                bottom = top_bound + max(2, int(region_height * 0.75))
+            else:
+                span = max(1, int(region_height * swipe_fraction))
+                top = top_bound + max(0, (region_height - span) // 2)
+                bottom = top + span
+            top = max(top_bound, min(top, bottom_bound - 2))
+            bottom = max(top + 1, min(bottom, bottom_bound - 1))
         # 内容向下/后续：手指上滑；内容向上/较早：手指下滑。
         y1, y2 = (bottom, top) if direction == "down" else (top, bottom)
         duration_ms = (
