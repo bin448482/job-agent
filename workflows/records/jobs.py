@@ -163,6 +163,40 @@ def _resolve_job_id(
     stable_id = getattr(ref, "stable_id", None)
     if not values["title"] or not values["company"]:
         raise RecordError("job_identity_unavailable")
+
+    def _select_candidate(
+        rows: list[sqlite3.Row], recruiter: str | None,
+    ) -> sqlite3.Row | None:
+        """从同 title/company 候选选唯一职位；已存招聘者为空时可补齐，冲突保持 ambiguous。"""
+
+        unique: dict[int, sqlite3.Row] = {}
+        for row in rows:
+            unique.setdefault(int(row["id"]), row)
+        if not unique:
+            return None
+        if recruiter is None:
+            if len(unique) > 1:
+                raise RecordError("job_identity_ambiguous")
+            return next(iter(unique.values()))
+        exact = {
+            job_id: row for job_id, row in unique.items()
+            if _normalized(row["recruiter"]) == recruiter
+        }
+        if len(exact) > 1:
+            raise RecordError("job_identity_ambiguous")
+        if exact:
+            return next(iter(exact.values()))
+        missing = {
+            job_id: row for job_id, row in unique.items()
+            if _normalized(row["recruiter"]) is None
+        }
+        if missing:
+            if len(unique) == 1:
+                # 唯一已存同职位且历史招聘者缺失时，当前卡片可补齐该字段。
+                return next(iter(missing.values()))
+            raise RecordError("job_identity_ambiguous")
+        return None
+
     candidates: list[sqlite3.Row] = []
     if stable_id:
         candidates = conn.execute(
@@ -191,19 +225,9 @@ def _resolve_job_id(
             ]
         if matching_aliases:
             recruiter = _normalized(values["recruiter"])
-            compatible: dict[int, sqlite3.Row] = {}
-            for row in matching_aliases:
-                stored_recruiter = _normalized(row["recruiter"])
-                if recruiter and stored_recruiter != recruiter:
-                    continue
-                compatible[int(row["id"])] = row
-            candidates = list(compatible.values())
-            if not candidates and recruiter and any(
-                _normalized(row["recruiter"]) is None for row in matching_aliases
-            ):
-                raise RecordError("job_identity_ambiguous")
-            if len(candidates) > 1:
-                raise RecordError("job_identity_ambiguous")
+            selected = _select_candidate(matching_aliases, recruiter)
+            if selected is not None:
+                candidates = [selected]
         elif not stable_id:
             same_title_company = [
                 row for row in conn.execute("SELECT * FROM jobs WHERE platform = 'boss'").fetchall()
@@ -211,26 +235,23 @@ def _resolve_job_id(
                 and _normalized(row["company"]) == _normalized(values["company"])
             ]
             recruiter = _normalized(values["recruiter"])
-            if recruiter:
-                candidates = [row for row in same_title_company
-                              if _normalized(row["recruiter"]) == recruiter]
-            elif len(same_title_company) == 1:
-                # 缺失招聘者字段时，唯一已存同职位仍是可用的身份事实。
-                candidates = same_title_company
-            elif len(same_title_company) > 1:
-                raise RecordError("job_identity_ambiguous")
+            selected = _select_candidate(same_title_company, recruiter)
+            if selected is not None:
+                candidates = [selected]
         if len(candidates) > 1:
             raise RecordError("job_identity_ambiguous")
-        if candidates and values["recruiter"]:
-            stored_recruiter = _normalized(candidates[0]["recruiter"])
-            if stored_recruiter and stored_recruiter != _normalized(values["recruiter"]):
-                raise RecordError("job_recruiter_mismatch")
+    if candidates and values["recruiter"]:
+        stored_recruiter = _normalized(candidates[0]["recruiter"])
+        if stored_recruiter and stored_recruiter != _normalized(values["recruiter"]):
+            raise RecordError("job_recruiter_mismatch")
     if candidates:
         job_id = int(candidates[0]["id"])
         conn.execute(
             """UPDATE jobs SET last_seen_at = ?,
                salary = COALESCE(?, salary), location = COALESCE(?, location),
-               recruiter = COALESCE(?, recruiter), updated_at = ? WHERE id = ?""",
+               recruiter = CASE WHEN recruiter IS NULL OR TRIM(recruiter) = ''
+                                THEN COALESCE(?, recruiter) ELSE recruiter END,
+               updated_at = ? WHERE id = ?""",
             (now, values["salary"], values["location"], values["recruiter"], now, job_id),
         )
         return job_id, False

@@ -53,6 +53,7 @@ python -m cli workflow new-jobs --serial SERIAL
 ## 行为边界
 
 - 点击前用最新列表证据唯一定位职位；职位已完成、需对账、不匹配已跳过、岗位方向已跳过或重复会话已跳过时跳过，避免重复发送。
+- 职位身份按平台稳定 ID、已保存列表别名或无稳定 ID 时的同 title/company 职位复用；历史职位 `recruiter` 为空而当前卡片可解析招聘者时，唯一匹配候选（别名或 fallback）允许复用并补齐 `jobs.recruiter`，不为同一职位新建重复记录；多个兼容候选、空招聘者与其它招聘者冲突、或多个同 title/company 且招聘者冲突仍 `job_identity_ambiguous`，已存非空招聘者与当前不一致按 `job_recruiter_mismatch` 拒绝且不覆盖，更新 SQL 只补空不覆盖已有非空招聘者。仅合成内存 SQLite 回归，未实机复验。
 - 岗位方向过滤：读取本机画像职业方向事实（语言能力事实不单独作为职业方向），在打开职位前按列表卡片标题/公司/薪资与 `role_fit` 分级过滤明确 mismatch（教学/培训/校长/导师/tutor、销售/渠道/城市经理/退税/保险、客服/售后/社群运营、低薪/底薪提成/兼职副业、无技术内容非目标职能）与 uncertain（泛产品经理、运维/外包、联合创始人/合伙人无岗位描述、信息不足）；打开详情后再按岗位职责/薪资/合同复核，非 matched 时在开始沟通/发送前安全跳过并写独立 `job_role_filter`（`not_performed`，原因 `role_mismatch`/`role_uncertain`、脱敏 `role_fit`/分类/阶段证据），不打开（卡片阶段）或仅打开详情后返回列表，不开始沟通/不发送/不产生 unknown；后续批次按 `skipped_role_mismatch`/`skipped_role_uncertain` 跳过。仅 matched 技术岗正常发送首页版固定招呼（含 `www.miidea.top`，不含 GitHub）。
 - 批次用公司+联系人（缺公司依次联系人+职位、联系人+预览哈希）派生目标 `conversation_key`，并在打开前、详情后、开始沟通后发招呼前检查其它职位是否已在同一会话有已核验招呼（`job_completed` performed、`jobs.communication_note=conversation_and_greeting_verified`、同会话同文 `send_text` performed）或仍处于处理中（同会话 `send_text` pending/unknown 或活跃会话映射）。命中时以独立 `job_duplicate` 决定记录脱敏证据并跳过该职位，不打开、不开聊、不创建 `send_text`、不触发新增出站歧义；后续批次凭该决定不再重试。已有 `send_text=unknown` 的重复职位（例如同一会话已由前一个职位完成核验招呼后的重复 `job199`）在扫描时被识别为 `skipped_duplicate`，原 unknown 决定、原 operation 与审核项保持原样，不伪造成 performed/not_performed、不重放、不阻塞其它职位；如需关闭审核项由用户在确认根因后显式 dismiss。
 - 明确的“该职位已关闭”或“停止招聘”页面可跳过该职位；无法确认关闭、页面来源或目标身份时暂停。

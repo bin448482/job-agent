@@ -20,6 +20,7 @@ from database.models import (
     HRConversation,
     HRMessage,
     Job,
+    JobListingAlias,
     OperationRecord,
     WorkflowDecision as WorkflowDecisionRecord,
 )
@@ -1228,7 +1229,7 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
 
 
 class JobListingAliasTests(unittest.TestCase):
-    """列表别名键收敛：招聘者由空变有不为同一职位新增第二行别名。"""
+    """列表别名键收敛与招聘者缺失补齐：不误报 ambiguous，也不合并不同招聘者。"""
 
     def _ctx(self) -> RunContext:
         """建立内存业务库并登记 new_jobs operation 记录。"""
@@ -1254,6 +1255,50 @@ class JobListingAliasTests(unittest.TestCase):
                 recruiter=recruiter, stable_id=None),
             salary="10-15K", location="深圳",
         )
+
+    def _seed_job(
+        self,
+        ctx: RunContext,
+        *,
+        dedupe_key: str,
+        recruiter,
+        title: str = "合成职位",
+        company: str = "合成公司",
+    ) -> int:
+        """直接写入指定身份字段的职位种子行。"""
+
+        with transaction(ctx.connection):
+            return int(insert_model(ctx.connection, Job(
+                dedupe_key=dedupe_key,
+                platform="boss",
+                title=title,
+                company=company,
+                recruiter=recruiter,
+                first_seen_at="2026-12-11T00:00:00+08:00",
+                last_seen_at="2026-12-11T00:00:00+08:00",
+            )))
+
+    def _seed_alias(
+        self,
+        ctx: RunContext,
+        *,
+        alias_key: str,
+        job_id: int,
+        title: str = "合成职位",
+        company: str = "合成公司",
+    ) -> None:
+        """直接写入指向种子职位的列表别名行。"""
+
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, JobListingAlias(
+                alias_key=alias_key,
+                listing_title=title,
+                listing_company=company,
+                platform="boss",
+                job_id=job_id,
+                created_at="2026-12-11T00:00:00+08:00",
+                updated_at="2026-12-11T00:00:00+08:00",
+            ))
 
     def test_recruiter_filled_after_detail_reuses_single_alias_row(self):
         """首次招聘者缺失、详情回填后再保存，只保留一行且键迁移为有值版本。"""
@@ -1306,3 +1351,144 @@ class JobListingAliasTests(unittest.TestCase):
         self.assertEqual(ctx.connection.execute(
             "SELECT dedupe_key FROM jobs WHERE id = ?", (job_id,),
         ).fetchone()[0], "boss:platform:platform-id-1")
+
+    def test_unique_alias_with_missing_recruiter_matches_and_fills_recruiter(self):
+        """唯一 title+company 别名对应职位 recruiter 为空时，当前招聘者补齐并复用职位。"""
+
+        ctx = self._ctx()
+        job_id, inserted = records.save_job_discovery(ctx, self._summary(None), {})
+        self.assertTrue(inserted)
+        resolved_id, inserted_again = records.save_job_discovery(
+            ctx, self._summary("合成招聘者"), {})
+        self.assertEqual(resolved_id, job_id)
+        self.assertFalse(inserted_again)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT recruiter FROM jobs WHERE id = ?", (job_id,),
+        ).fetchone()[0], "合成招聘者")
+        aliases = ctx.connection.execute(
+            "SELECT alias_key FROM job_listing_aliases WHERE job_id = ?", (job_id,),
+        ).fetchall()
+        self.assertEqual(len(aliases), 1)
+        self.assertEqual(
+            aliases[0]["alias_key"],
+            records._listing_alias_key(
+                records._identity_payload(self._summary("合成招聘者")), None),
+        )
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM job_discoveries").fetchone()[0], 1)
+        again_id, again_inserted = records.save_job_discovery(
+            ctx, self._summary("合成招聘者"), {})
+        self.assertEqual(again_id, job_id)
+        self.assertFalse(again_inserted)
+
+    def test_unique_job_fallback_without_stable_id_fills_missing_recruiter(self):
+        """无别名且无稳定 ID 时，唯一同 title+company 职位 recruiter 为空也可补齐复用。"""
+
+        ctx = self._ctx()
+        job_id = self._seed_job(
+            ctx, dedupe_key="boss:identity:synthetic-fallback", recruiter=None)
+        resolved_id, inserted_again = records.save_job_discovery(
+            ctx, self._summary("合成招聘者"), {})
+        self.assertEqual(resolved_id, job_id)
+        self.assertFalse(inserted_again)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT recruiter FROM jobs WHERE id = ?", (job_id,),
+        ).fetchone()[0], "合成招聘者")
+        self.assertEqual(ctx.connection.execute(
+            "SELECT COUNT(*) FROM job_listing_aliases WHERE job_id = ?", (job_id,),
+        ).fetchone()[0], 1)
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM job_discoveries").fetchone()[0], 1)
+
+    def test_stable_id_job_with_missing_recruiter_fills_recruiter(self):
+        """平台稳定 ID 命中已存职位且历史 recruiter 为空时，补齐当前招聘者。"""
+
+        ctx = self._ctx()
+        job_id = self._seed_job(
+            ctx, dedupe_key="boss:platform:synthetic-stable-fill", recruiter=None)
+        summary = self._summary("合成招聘者")
+        summary.ref.stable_id = "synthetic-stable-fill"
+        resolved_id, inserted_again = records.save_job_discovery(ctx, summary, {})
+        self.assertEqual(resolved_id, job_id)
+        self.assertFalse(inserted_again)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT recruiter FROM jobs WHERE id = ?", (job_id,),
+        ).fetchone()[0], "合成招聘者")
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+
+    def test_multiple_candidates_or_missing_recruiter_conflict_remain_ambiguous(self):
+        """多个同 title+company 候选含空招聘者冲突或均缺失时保持 ambiguous 零写入。"""
+
+        cases = (
+            ("alias_two_missing", True, None, None),
+            ("alias_missing_and_other", True, None, "合成招聘者乙"),
+            ("fallback_two_missing", False, None, None),
+            ("fallback_missing_and_other", False, None, "合成招聘者乙"),
+        )
+        for name, with_alias, first_recruiter, second_recruiter in cases:
+            with self.subTest(name):
+                ctx = self._ctx()
+                first_id = self._seed_job(
+                    ctx, dedupe_key=f"boss:identity:{name}:1", recruiter=first_recruiter)
+                second_id = self._seed_job(
+                    ctx, dedupe_key=f"boss:identity:{name}:2", recruiter=second_recruiter)
+                if with_alias:
+                    self._seed_alias(
+                        ctx, alias_key=f"synthetic-{name}-alias-1", job_id=first_id)
+                    self._seed_alias(
+                        ctx, alias_key=f"synthetic-{name}-alias-2", job_id=second_id)
+                with self.assertRaises(records.RecordError) as caught:
+                    records.save_job_discovery(ctx, self._summary("合成招聘者甲"), {})
+                self.assertEqual(caught.exception.reason, "job_identity_ambiguous")
+                self.assertEqual(
+                    ctx.connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 2)
+                self.assertEqual(ctx.connection.execute(
+                    "SELECT COUNT(*) FROM job_discoveries").fetchone()[0], 0)
+                rows = ctx.connection.execute(
+                    "SELECT id, recruiter FROM jobs ORDER BY id").fetchall()
+                self.assertEqual(
+                    [(row["id"], row["recruiter"]) for row in rows],
+                    [(first_id, first_recruiter), (second_id, second_recruiter)],
+                )
+
+    def test_nonempty_recruiter_conflicts_are_rejected_or_kept_separate(self):
+        """已存非空招聘者与当前不一致时拒绝 stable_id 合并，别名路径也不错误合并。"""
+
+        ctx = self._ctx()
+        job_id = self._seed_job(
+            ctx, dedupe_key="boss:platform:synthetic-stable-mismatch",
+            recruiter="合成招聘者甲")
+        summary = self._summary("合成招聘者乙")
+        summary.ref.stable_id = "synthetic-stable-mismatch"
+        with self.assertRaises(records.RecordError) as caught:
+            records.save_job_discovery(ctx, summary, {})
+        self.assertEqual(caught.exception.reason, "job_recruiter_mismatch")
+        self.assertEqual(ctx.connection.execute(
+            "SELECT recruiter FROM jobs WHERE id = ?", (job_id,),
+        ).fetchone()[0], "合成招聘者甲")
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM job_listing_aliases").fetchone()[0], 0)
+        self.assertEqual(
+            ctx.connection.execute("SELECT COUNT(*) FROM job_discoveries").fetchone()[0], 0)
+
+        alias_ctx = self._ctx()
+        first_id, inserted = records.save_job_discovery(
+            alias_ctx, self._summary("合成招聘者甲"), {})
+        self.assertTrue(inserted)
+        second_id, second_inserted = records.save_job_discovery(
+            alias_ctx, self._summary("合成招聘者乙"), {})
+        self.assertNotEqual(second_id, first_id)
+        self.assertTrue(second_inserted)
+        rows = alias_ctx.connection.execute(
+            "SELECT id, recruiter FROM jobs ORDER BY id").fetchall()
+        self.assertEqual(
+            [(row["id"], row["recruiter"]) for row in rows],
+            [(first_id, "合成招聘者甲"), (second_id, "合成招聘者乙")],
+        )
