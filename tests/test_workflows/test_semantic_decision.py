@@ -1328,6 +1328,132 @@ class RoleFitDecisionTests(unittest.TestCase):
                     "reply",
                 )
 
+    def test_role_fit_gate_adjacent_decision_combinations(self):
+        """role_fit × intent/mode × 人工原因的单点相邻组合保持门控与稳定原因码。"""
+
+        from workflows.boss.unread.helpers import (
+            _action_confirmation_required,
+            _skip_top_actions,
+            _top_actions_allowed,
+        )
+
+        attachment_target = (
+            "我们招聘 AI 应用开发工程师，我想要一份您的附件简历，您是否同意"
+        )
+        attachment_text_target = "我们招聘 AI 应用开发工程师，请把简历发来"
+        contact_target = "我们招聘后端开发工程师，请提供一种便于联系的方式"
+        tech_target = "我们招聘 AI 应用开发工程师，可以聊聊吗？"
+        generic_product = "招聘产品经理，负责需求分析与版本规划。"
+        teaching_target = "我们正在招聘英语口语教师，可以聊聊吗？"
+        cases = (
+            (
+                "matched_attachment_none", attachment_target,
+                self._output(
+                    attachment_target, intent="needs_human", mode="none", reply="",
+                    sub_intents=["attachment"],
+                    human_reason_codes=["attachment_action_requires_todo"],
+                ),
+                "matched", "needs_human", "none", "",
+                ("attachment_action_requires_todo",), False,
+            ),
+            (
+                "matched_contact_none", contact_target,
+                self._output(
+                    contact_target, intent="needs_human", mode="none", reply="",
+                    sub_intents=["contact_exchange"],
+                    human_reason_codes=["contact_exchange_requires_todo"],
+                ),
+                "matched", "needs_human", "none", "",
+                ("contact_exchange_requires_todo",), False,
+            ),
+            (
+                "matched_attachment_detected_from_text", attachment_text_target,
+                self._output(
+                    attachment_text_target, intent="interested", mode="draft",
+                    reply="好的，我可以进一步沟通。",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "matched", "needs_human", "human_review", "",
+                ("attachment_action_requires_todo",), False,
+            ),
+            (
+                "matched_declined", tech_target,
+                self._output(
+                    tech_target, intent="declined", mode="draft", reply="收到，谢谢。",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "matched", "declined", "draft", "收到，谢谢", (), True,
+            ),
+            (
+                "matched_rejected", tech_target,
+                self._output(
+                    tech_target, intent="rejected", mode="none", reply="",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "matched", "rejected", "none", "", (), True,
+            ),
+            (
+                "uncertain_declined", generic_product,
+                self._output(
+                    generic_product, intent="declined", mode="draft",
+                    reply="收到，谢谢。", sub_intents=[], human_reason_codes=[],
+                ),
+                "uncertain", "declined", "draft", "收到，谢谢", (), True,
+            ),
+            (
+                "uncertain_rejected", generic_product,
+                self._output(
+                    generic_product, intent="rejected", mode="none", reply="",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "uncertain", "rejected", "none", "", (), True,
+            ),
+            (
+                "mismatch_rejected", teaching_target,
+                self._output(
+                    teaching_target, intent="rejected", mode="none", reply="",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "mismatch", "rejected", "none", "", (), True,
+            ),
+        )
+        for (
+            name, target, output, expected_role, expected_intent,
+            expected_mode, expected_reply, expected_codes, expected_skip,
+        ) in cases:
+            with self.subTest(case=name):
+                result = self._decide(self._tech_profile(), target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.role_fit, expected_role)
+                self.assertEqual(decision.intent, expected_intent)
+                self.assertEqual(decision.response_mode, expected_mode)
+                self.assertEqual(decision.reply_text, expected_reply)
+                self.assertEqual(decision.human_reason_codes, expected_codes)
+                self.assertEqual(decision.skip_top_actions, expected_skip)
+
+                parameters = {
+                    "skip_top_actions": decision.skip_top_actions,
+                    "role_fit": decision.role_fit,
+                    "intent": decision.intent,
+                    "response_mode": decision.response_mode,
+                    "human_reason_codes": list(decision.human_reason_codes),
+                }
+                self.assertEqual(_skip_top_actions(parameters), expected_skip)
+                confirmation = _action_confirmation_required(parameters)
+                self.assertEqual(
+                    confirmation,
+                    decision.intent == "needs_human"
+                    and not decision.skip_top_actions,
+                )
+                self.assertEqual(
+                    _top_actions_allowed({
+                        **parameters,
+                        "action_confirmation_pending": confirmation,
+                    }),
+                    not expected_skip,
+                )
+
     def test_followup_inline_request_card_keeps_conversation_role_context(self):
         """非目标岗位后续仅交换微信/附件请求卡仍不 matched，匹配技术岗同卡片保持正常。"""
 

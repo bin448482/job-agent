@@ -898,6 +898,132 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
             "好的，我可以简单介绍一下",
         )
 
+    def test_history_outbound_kind_matrix_with_custom_disclosure(self):
+        """历史出站类型/自定义披露 × 披露状态决定草稿追加、去重或移除；仅主页招呼仍追加。"""
+
+        from workflows.boss.hr_decision import decide_hr_intent
+        from workflows.boss.unread_messages import _disclosure_status
+
+        custom = "由合成自定义助手代为沟通"
+        default_profile = self._profile()
+        custom_profile = self._profile(disclosure=custom)
+        target = "方便介绍一下相关经历吗？"
+        view = ConversationView(
+            ref=None,
+            messages=(Message(
+                message_id="hr-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT, content=target, order=0,
+            ),),
+            read_scope="current_viewport",
+            latest_tail_visible=True,
+        )
+
+        def decide(reply: str, status: str, profile: Profile):
+            """用固定合成草稿响应一次 HR 决策。"""
+
+            output = {
+                "intent": "interested",
+                "response_mode": "draft",
+                "sub_intents": [],
+                "evidence": [{"message_key": "hr-1", "quote": target}],
+                "reply_text": reply,
+                "human_reason": "",
+                "human_reason_codes": [],
+                "used_fact_keys": [],
+                "missing_fact_keys": [],
+            }
+
+            def transport(_url, _headers, _body, _timeout):
+                """返回预设合成草稿的 JSON 封套。"""
+
+                content = json.dumps(output, ensure_ascii=False)
+                envelope = json.dumps(
+                    {"choices": [{"message": {"content": content}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                return 200, envelope
+
+            return decide_hr_intent(
+                view, profile, self._settings(),
+                disclosure_status=status, transport=transport,
+            )
+
+        scenarios = (
+            (
+                "new_outbound_verified_disclosure", default_profile, "capture",
+                [{
+                    "direction": "outbound", "type": "text",
+                    "content": f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+                    "classification": "new_outbound_verified",
+                }],
+                False, (), "disclosed",
+            ),
+            (
+                "unread_capture_outbound_disclosure", default_profile, "capture",
+                [{
+                    "direction": "outbound", "type": "text",
+                    "content": f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+                    "classification": "unread_capture_outbound_v1",
+                }],
+                False, (), "disclosed",
+            ),
+            (
+                "top_action_card_context", default_profile, "capture",
+                [{"direction": "outbound", "type": "card", "content": "合成顶部动作卡片"}],
+                True, (), "not_disclosed",
+            ),
+            (
+                "recorded_homepage_greeting_unknown", default_profile, "recorded",
+                (), False, (DEFAULT_GREETING_TEXT,), "unknown",
+            ),
+            (
+                "recorded_top_action_card_unknown", default_profile, "recorded",
+                (), False, ("合成顶部动作卡片",), "unknown",
+            ),
+            (
+                "custom_profile_project_link_history", custom_profile, "recorded",
+                (), False, (f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",), "disclosed",
+            ),
+            (
+                "custom_profile_custom_disclosure_history", custom_profile, "recorded",
+                (), True, (f"首次回复。{custom}",), "disclosed",
+            ),
+            (
+                "custom_profile_homepage_greeting", custom_profile, "capture",
+                [{
+                    "direction": "outbound", "type": "text",
+                    "content": DEFAULT_GREETING_TEXT,
+                }],
+                True, (), "not_disclosed",
+            ),
+        )
+        for (
+            name, profile, source, capture_rows, history_start_visible,
+            recorded_outbound, expected_status,
+        ) in scenarios:
+            with self.subTest(case=name):
+                status_capture = {
+                    "messages": [{"direction": "inbound", "content": target}],
+                    "history_start_visible": history_start_visible,
+                }
+                if source == "capture":
+                    status_capture["messages"].extend(capture_rows)
+                status = _disclosure_status(
+                    status_capture, profile, recorded_outbound=recorded_outbound,
+                )
+                self.assertEqual(status, expected_status)
+
+                disclosure = profile.identity.disclosure
+                draft = f"好的，我可以简单介绍一下。{disclosure}"
+                result = decide(draft, status, profile)
+                self.assertTrue(result.valid, result.error_code)
+                self.assertEqual(
+                    result.decision.reply_text,
+                    "好的，我可以简单介绍一下"
+                    if status == "disclosed"
+                    else f"好的，我可以简单介绍一下。{disclosure}",
+                )
+
     def test_holding_message_uses_exact_disclosure_and_custom_remains_supported(self):
         """等待话术必须原样含披露，缺失时回退固定模板；自定义披露不被默认值覆盖。"""
 

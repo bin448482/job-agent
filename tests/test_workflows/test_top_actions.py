@@ -806,19 +806,35 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertFalse(unread_graph._skip_top_actions(
             {"intent": "interested", "role_fit": "matched",
              "skip_top_actions": False}))
+        # 旧决定缺 role_fit 时仅 interested 放行；人工原因仍需显式 matched 才不跳过。
+        self.assertFalse(unread_graph._skip_top_actions({"intent": "interested"}))
+        self.assertTrue(unread_graph._skip_top_actions({
+            "intent": "needs_human", "response_mode": "human_review",
+            "human_reason_codes": ["attachment_action_requires_todo"],
+        }))
+        self.assertTrue(unread_graph._skip_top_actions({
+            "intent": "declined", "role_fit": "matched",
+            "human_reason_codes": ["other_review_required"],
+        }))
+        self.assertTrue(unread_graph._skip_top_actions({
+            "intent": "rejected", "role_fit": "matched",
+            "human_reason_codes": [],
+        }))
         base_review = {
             "intent": "needs_human", "role_fit": "matched",
             "response_mode": "human_review", "skip_top_actions": False,
         }
-        for reason_codes in (
-            ["attachment_action_requires_todo"],
-            ["contact_exchange_requires_todo"],
-            ["attachment_action_requires_todo", "contact_exchange_requires_todo"],
-        ):
-            with self.subTest(reason_codes=reason_codes):
-                self.assertFalse(unread_graph._skip_top_actions({
-                    **base_review, "human_reason_codes": reason_codes,
-                }))
+        for mode in ("human_review", "none"):
+            for reason_codes in (
+                ["attachment_action_requires_todo"],
+                ["contact_exchange_requires_todo"],
+                ["attachment_action_requires_todo", "contact_exchange_requires_todo"],
+            ):
+                with self.subTest(response_mode=mode, reason_codes=reason_codes):
+                    self.assertFalse(unread_graph._skip_top_actions({
+                        **base_review, "response_mode": mode,
+                        "human_reason_codes": reason_codes,
+                    }))
         for guarded in (
             {**base_review, "human_reason_codes": []},
             {**base_review, "human_reason_codes": [
@@ -857,14 +873,24 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
               "response_mode": "human_review", "skip_top_actions": False,
               "action_confirmation_pending": True}, True),
             ({"intent": "needs_human", "role_fit": "matched",
+              "response_mode": "none", "skip_top_actions": False,
+              "action_confirmation_pending": True}, True),
+            ({"intent": "needs_human", "role_fit": "matched",
               "response_mode": "human_review", "skip_top_actions": False,
               "action_confirmation_pending": False}, False),
+            ({"intent": "needs_human", "role_fit": "matched",
+              "response_mode": "draft", "skip_top_actions": False,
+              "action_confirmation_pending": True}, False),
             ({"intent": "needs_human", "role_fit": "uncertain",
               "response_mode": "human_review", "skip_top_actions": False,
               "action_confirmation_pending": True}, False),
             ({"intent": "interested", "role_fit": "uncertain",
               "skip_top_actions": False}, False),
             ({"intent": "interested", "role_fit": "mismatch",
+              "skip_top_actions": False}, False),
+            ({"intent": "interested", "role_fit": None,
+              "skip_top_actions": False}, True),
+            ({"intent": "declined", "role_fit": "matched",
               "skip_top_actions": False}, False),
             ({"intent": "rejected", "role_fit": "matched",
               "skip_top_actions": False}, False),
@@ -874,6 +900,17 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         for state_fields, expected in cases:
             with self.subTest(state=state_fields):
                 self.assertIs(_top_actions_allowed(state_fields), expected)
+                route_state = {"decision_saved": True, **state_fields}
+                if state_fields.get("intent") == "rejected":
+                    self.assertEqual(
+                        unread_graph._route_after_decide(route_state),
+                        "rejected_delete",
+                    )
+                else:
+                    self.assertEqual(
+                        unread_graph._route_after_decide(route_state),
+                        "review_top_entries" if expected else "reply",
+                    )
         for state_fields, _expected in cases:
             if _expected:
                 continue

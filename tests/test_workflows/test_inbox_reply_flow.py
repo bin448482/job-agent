@@ -1521,6 +1521,26 @@ class InboxReplyFlowTests(ClockTestCase):
                 "outbound_after_target_texts": [],
                 "outbound_after_target_contents": [],
             }, "blocked", "outbound_identity_unavailable"),
+            ("invalid_outbound_key_whitespace", {
+                "unmatched_outbound_message_keys": [" synthetic-sent-out "],
+                "unmatched_outbound_texts": [reply_text],
+                "outbound_after_target_message_keys": [" synthetic-sent-out "],
+                "outbound_after_target_texts": [reply_text],
+                "outbound_after_target_contents": [reply_text],
+            }, "blocked", "outbound_identity_unavailable"),
+            ("blank_outbound_content", {
+                "unmatched_outbound_message_keys": ["synthetic-sent-out"],
+                "unmatched_outbound_texts": [reply_text],
+                "outbound_after_target_message_keys": ["synthetic-sent-out"],
+                "outbound_after_target_texts": [reply_text],
+                "outbound_after_target_contents": [""],
+            }, "blocked", "outbound_text_mismatch"),
+            ("budget_exhausted", {
+                "budget_exhausted": True,
+            }, "blocked", "budget_exhausted"),
+            ("conversation_key_mismatch", {
+                "conversation_key": "boss:contact:synthetic-other",
+            }, "blocked", "hr_followup_reply_target_mismatch"),
             ("tail_incomplete", {
                 "status": "unverified", "reason_code": "latest_tail_not_visible",
             }, "not_performed", "latest_tail_not_visible"),
@@ -1816,6 +1836,9 @@ class InboxReplyFlowTests(ClockTestCase):
             ("outbound", self._verified(
                 outbound=("synthetic-unrecorded",), evidence_ref="synthetic-evidence",
             ), "blocked", "outbound_evidence_present"),
+            ("blocked_identity", self._verified(
+                status="blocked", reason="identity_mismatch",
+            ), "blocked", "identity_mismatch"),
             ("unverified", self._verified(
                 status="unverified", reason="latest_tail_not_visible",
             ), "not_performed", "latest_tail_not_visible"),
