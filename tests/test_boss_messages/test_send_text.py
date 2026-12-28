@@ -19,6 +19,7 @@ from actions.device.interface import DeviceError
 from actions.device.text_input import InputMethodSession, restore_input_method
 from tests.support.clock import ClockTestCase
 from tests.support.factories import ctx, device_context
+from tests.support.fakes import SnapshotDevice
 
 from tests.test_boss_messages.helpers import (
     _send_chat_xml,
@@ -26,34 +27,14 @@ from tests.test_boss_messages.helpers import (
 )
 
 
-class _ImeCommandDevice:
-    """记录输入法恢复命令的合成设备，不访问真实 ADB。"""
+class _ImeCommandDevice(SnapshotDevice):
+    """复用共享快照设备的输入法命令替身，记录合成命令且不访问真实 ADB。"""
 
     def __init__(self, trace, *, shown_reply: str) -> None:
         """保存 trace、默认输入法和 dumpsys 合成输出。"""
 
-        self.trace = trace
-        self.device_alias = "ime-test"
-        self.previous_ime = "com.example.flyime/.ImeService"
-        self.shown_reply = shown_reply
-        self.commands: list[tuple[str, tuple[str, ...]]] = []
-
-    def _run_device_command(
-        self, operation, args, *, timeout_s, started_at=None,
-        parent_operation_id=None, minimum_runtime_s=0.0, output="text",
-        may_have_side_effects=False,
-    ):
-        """按命令名返回合成输出并记录调用，绝不执行外部进程。"""
-
-        self.commands.append((operation, tuple(args)))
-        if operation == "read_input_method_shown":
-            return self.shown_reply
-        if operation == "verify_input_method_restore":
-            return self.previous_ime
-        if operation == "dismiss_input_method":
-            self.shown_reply = "  mInputShown=false"
-            return ""
-        return ""
+        super().__init__(trace, [], device_alias="ime-test")
+        self.ime_shown_reply = shown_reply
 
 
 class _KeyboardFakeDevice(_FakeDevice):

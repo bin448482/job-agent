@@ -18,6 +18,7 @@ from actions.boss import (
 from actions.device.trace import TraceContext
 from tests.support.clock import ClockTestCase
 from tests.support.factories import device_context
+from tests.support.xml import job_match_suggestion_sheet
 
 from tests.test_boss_messages.helpers import (
     _send_chat_xml,
@@ -278,6 +279,28 @@ class BossMessagesConversationStartTests(ClockTestCase):
             for message in result.initial_messages
         ))
         self.assertEqual(self._taps(device), [(550, 1975)])
+
+    def test_shared_suggestion_sheet_fixture_covers_container_and_title_boundaries(self) -> None:
+        """共享建议层夹具区分独占容器、标题缺失/歧义与容器外通用字段。"""
+
+        cases = (
+            ("ready", {}, "ready"),
+            ("container_without_title", dict(title=None, include_desc=False), "unrecognized"),
+            ("generic_fields_outside_sheet", dict(
+                title="温馨提示", include_container=False, include_desc=False,
+            ), "absent"),
+            ("title_without_desc", dict(include_desc=False), "ambiguous"),
+            ("duplicate_close", dict(duplicate_close=True), "ambiguous"),
+            ("close_not_clickable", dict(close_clickable=False), "ambiguous"),
+        )
+        for name, kwargs, expected in cases:
+            with self.subTest(case=name):
+                root = ET.fromstring(
+                    "<hierarchy>" + job_match_suggestion_sheet(**kwargs) + "</hierarchy>"
+                )
+                self.assertEqual(
+                    navigation.job_match_suggestion_dialog(root).status, expected,
+                )
 
     def test_mismatch_popup_after_click_closes_only_iv_close_and_skips(self) -> None:
         """点击沟通出现不匹配建议层时只点唯一 iv_close、核验回详情并返回跳过结果。"""
