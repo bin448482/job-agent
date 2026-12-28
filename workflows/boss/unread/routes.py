@@ -77,6 +77,8 @@ def _route_after_scroll(state: UnreadGraphState) -> str:
         return "finalize"
     if state.get("coverage_unproven"):
         return "restore_filter"
+    if state.get("stage") == "list_exhausted":
+        return "restore_filter"
     return "scan_list"
 
 def _route_after_capture(state: UnreadGraphState) -> str | list[str]:

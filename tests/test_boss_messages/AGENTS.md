@@ -13,11 +13,11 @@ BOSS 消息测试按主题拆分为本包（不再保留旧单体文件；兼容
 - `test_conversation_start.py`（23 方法）：顶部入口标签分类、`classify_top_entry_labels`、`start_conversation` 身份/真实确认框/`cl_container` 结构/已沟通继续沟通语义、点击立即沟通进入含 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 通用字段聊天页仍成功且不误判建议层、`job_match_suggestion_dialog` 对普通聊天/详情/弹窗通用字段返回 absent，以及共享建议层夹具独占容器/标题缺失/容器外通用字段边界、不匹配建议弹层只点唯一 `iv_close` 跳过（绝不点 `btn_go`）、结构歧义/标题不符/关闭未证实/普通 dialog/登录页保守失败与遗留现场 `recover_job_match_suggestion` 身份/证据核对（含聊天页通用字段仍 page_mismatch 零点击）。
 - `test_filter_apply.py`（16 方法）：`set_conversation_filter` 面板容器内定位、选项轮询、确认、`before` 复用、旧“全部”视口 `filter_content_unconfirmed` 与失败收尾诊断。
 - `test_filter_restore.py`（9 方法）：`restore_conversation_filter` 取消控件单击、未筛选确认、短列表缺筛选控件零点击只读确认、遮挡恢复、保留已激活状态与失败原因。
-- `test_list_scroll.py`（7 方法）：`scroll_conversations` 方向/`swipe_count`/`swipe_fraction` 参数校验、进展/边界/视口重叠证据、`before` 复用与离屏 `tv_foot` 不证明到底。
+- `test_list_scroll.py`（8 方法）：`scroll_conversations` 方向/`swipe_count`/`swipe_fraction` 参数校验、进展/边界/视口重叠证据、`before` 复用、离屏 `tv_foot` 不证明到底，以及短列表无筛选控件滚动无变化时保留 `filter_control_absent`/视口页脚 `bottom_reached=True`/相同视口签名。
 - `test_locate.py`（4 方法）：`locate_message`/`locate_conversation` 匹配、歧义、不支持页、预算与零点击边界。
 - `test_send_text.py`（23 方法）：`send_text` 输入全文与占位判空、陌生草稿 `draft_present` 零触碰、`replace_verified_draft_sha256`/`required_replace_draft_sha256` 严格匹配、输入失败/歧义救援、`on_input_verified`/点击前预留、单次发送/输入消费/唯一新增出站（含同文历史存在但新增多条同文出站仍 `unknown/new_outbound_message_ambiguous`）/失败/发送中/输入法恢复；发送后键盘仍弹出时安全 BACK 收起、状态未知不按键（IME 状态下复用共享 `SnapshotDevice` 的合成命令）、后续核对滚动限定聊天视口不污染输入框且确认为空。
 
-共 140 个测试方法；根 `python -m unittest discover -s tests -v` 通过 `__init__.py` 自动发现本包。
+共 141 个测试方法；根 `python -m unittest discover -s tests -v` 通过 `__init__.py` 自动发现本包。
 
 ## 约束与合同
 
