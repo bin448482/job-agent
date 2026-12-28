@@ -959,6 +959,120 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertEqual(later, unread_graph.ATTACHMENT_CONTACT_CONFIRMATION)
         self.assertNotIn("github.com", later)
 
+    def test_confirmation_reply_disclosure_history_kind_matrix(self):
+        """固定确认语按历史出站类型/披露状态追加或去重，自定义披露原样保留。"""
+
+        custom = "由合成自定义助手代为沟通"
+        default_profile = self._profile()
+        custom_profile = default_profile.model_copy(update={
+            "identity": ProfileIdentity(
+                disclosure=custom, first_reply_order="answer_then_disclose",
+            ),
+        })
+        scenarios = (
+            (
+                "capture_history_full_disclosure", default_profile,
+                [{
+                    "direction": "outbound", "type": "text",
+                    "content": f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+                    "classification": "new_outbound_verified",
+                }],
+                False, None, True,
+            ),
+            (
+                "capture_history_card_without_disclosure", default_profile,
+                [{"direction": "outbound", "type": "card", "content": "合成顶部动作卡片"}],
+                True, None, False,
+            ),
+            (
+                "capture_history_homepage_greeting_only", default_profile,
+                [{"direction": "outbound", "type": "text", "content": DEFAULT_GREETING_TEXT}],
+                True, None, False,
+            ),
+            (
+                "recorded_unread_capture_outbound_disclosure", default_profile,
+                [], False, {
+                    "message_type": "text",
+                    "content": f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+                    "classification": "unread_capture_outbound_v1",
+                }, True,
+            ),
+            (
+                "recorded_new_outbound_homepage_greeting", default_profile,
+                [], False, {
+                    "message_type": "text", "content": DEFAULT_GREETING_TEXT,
+                    "classification": "new_outbound_verified",
+                }, False,
+            ),
+            (
+                "recorded_top_action_card_without_disclosure", default_profile,
+                [], False, {
+                    "message_type": "card", "content": "合成顶部动作卡片",
+                    "classification": "unread_capture_outbound_v1",
+                }, False,
+            ),
+            (
+                "custom_profile_recorded_custom_disclosure", custom_profile,
+                [], False, {
+                    "message_type": "text", "content": f"首次回复。{custom}",
+                    "classification": "unread_capture_outbound_v1",
+                }, True,
+            ),
+            (
+                "custom_profile_recorded_homepage_greeting", custom_profile,
+                [], False, {
+                    "message_type": "text", "content": DEFAULT_GREETING_TEXT,
+                    "classification": "new_outbound_verified",
+                }, False,
+            ),
+            (
+                "custom_profile_project_link_history", custom_profile,
+                [], False, {
+                    "message_type": "text",
+                    "content": f"首次回复。{DEFAULT_DISCLOSURE_TEXT}",
+                    "classification": "unread_capture_outbound_v1",
+                }, True,
+            ),
+        )
+        for index, (
+            name, profile, history_rows, history_start_visible, recorded,
+            expected_disclosed,
+        ) in enumerate(scenarios):
+            with self.subTest(case=name):
+                ctx = self._ctx(f"op-confirm-disclosure-{index}")
+                if recorded is not None:
+                    with transaction(ctx.connection):
+                        insert_model(ctx.connection, HRMessage(
+                            message_key=f"synthetic-recorded-{index}",
+                            conversation_key=self.CONVERSATION_KEY,
+                            platform="boss", direction="outbound",
+                            message_type=recorded["message_type"],
+                            content=recorded["content"],
+                            classification=recorded["classification"],
+                            observed_at="2026-12-11T10:01:00+08:00",
+                        ))
+                capture = {
+                    "conversation_key": self.CONVERSATION_KEY,
+                    "messages": [],
+                    "history_messages": history_rows,
+                    "history_start_visible": history_start_visible,
+                }
+                with patch.object(
+                    unread_graph.records, "load_hr_capture", return_value=capture,
+                ):
+                    reply = unread_graph._confirmation_reply_text(
+                        unread_graph.ATTACHMENT_CONTACT_CONFIRMATION,
+                        ctx.connection, "synthetic-capture", profile,
+                    )
+                expected = unread_graph.ATTACHMENT_CONTACT_CONFIRMATION
+                if not expected_disclosed:
+                    expected = expected + profile.identity.disclosure
+                self.assertEqual(reply, expected)
+                self.assertEqual(
+                    reply.count(profile.identity.disclosure),
+                    0 if expected_disclosed else 1,
+                )
+
     def test_decision_result_reads_recorded_outbound_disclosure_from_db(self):
         """未读决策状态读取业务库同会话已记录出站披露，不依赖当前视口可见。"""
 

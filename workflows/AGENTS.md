@@ -311,6 +311,15 @@ CLI
 
 职位身份关联不得被薪资、地点或展示变化破坏：`job_listing_aliases` 以列表职位名、公司和已知招聘者复用规范职位。会话统一按公司+联系人复用；缺公司时依次按联系人+职位、联系人+列表预览 SHA-256 哈希复用，有公司时职位不参与身份。多匹配记录 unknown 并保留现场。
 
+## 核心业务规则决策表摘要（测试映射见 tests/test_workflows/AGENTS.md）
+
+完整四张决策表（role_fit × 决策/人工原因 × 顶部动作授权；新职位生命周期；披露与招呼；Inbox/unknown 收敛）及逐行测试映射维护在 `tests/test_workflows/AGENTS.md`，规则实现分布见上文各模块索引；规则变更需同步表与测试。
+
+- role_fit × 顶部动作：仅最终 `role_fit=matched` 且未 `skip_top_actions` 的 `interested` 或纯附件/联系方式单一人工分支允许顶部动作（仍受逐动作授权与 `top_authorized` 门控）；纯附件/联系方式分支在任一顶部授权时生成固定确认句，否则保持人工待办；mixed/其他 needs_human/uncertain/mismatch/declined/rejected/解析失败/低于薪资底线均跳过动作；mismatch 非 rejected 强制 `declined/draft` + `role_mismatch` 固定婉拒，旧决定缺 `role_fit` 仅 interested 放行。
+- 新职位生命周期：列表扫描按 `completed`/`skipped_duplicate`/`skipped_mismatch`/`skipped_role_*`/`needs_reconciliation` 跳过并计数；列表卡片与详情后 role_fit 非 matched 写 `job_role_filter`（`role_mismatch`/`role_uncertain`，区分 `list_card`/`job_detail`）；打开前/详情后/开聊后发招呼前重复会话写 `job_duplicate`（`duplicate_greeting_already_verified`/`duplicate_job_conversation`）且不产生 `send_text`/unknown；不匹配建议层记 `conversation_start=not_performed/job_match_suggestion` 跳过；遗留 unknown `conversation_start` 仅严格证据通过时原子收敛，否则保持 unknown 零写库、跳过该职位并继续其它批次（待核对不阻塞）。
+- 披露与招呼：历史出站（`new_outbound_verified`、`unread_capture_outbound_v1`、顶部动作卡片、仅首页 `www.miidea.top` 招呼）按内容判定完整披露句或批准项目链接；已披露移除草稿重复句、未披露/unknown 只追加一次、自定义披露原样替换/保留；仅首页招呼永不视为已披露；新职位固定招呼含个人主页、不含 GitHub 链接/披露句，画像自定义招呼原样覆盖。
+- Inbox/unknown 收敛：`hr_followup_reply` unknown 仅显式 `--confirmed-not-sent`（verified 且零未记录出站）或 `--confirmed-sent`（尾部证明+目标可见+唯一原文哈希匹配出站）跨 operation 单事务收敛，否则保持 unknown 零写库零重放；`unknown_send` 只读核对零/唯一匹配分别收敛 not_performed/performed 并关闭待办/discovery，多匹配/文案或状态不符/身份不符拒绝零部分更新；拒绝删除 `unknown_delete` 绝不二次删除；holding 恢复仅显式目标且纯原因 matched 可用独立作用域重发一次并保留旧审计。
+
 ## 开发与验收
 
 - 在仓库根目录运行 `python -m unittest discover -s tests -v` 做现有自动检查。

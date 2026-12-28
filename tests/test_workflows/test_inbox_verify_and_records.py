@@ -1707,17 +1707,52 @@ class UnknownSendReconcileRecordTests(unittest.TestCase):
         cases = (
             ("not_performed_with_outbound",
              dict(result="not_performed",
-                  verification=self._verification("not_performed", keys=(self.OUTBOUND_KEY,)))),
+                  verification=self._verification("not_performed", keys=(self.OUTBOUND_KEY,))),
+             "unread_reply_send_evidence_invalid"),
             ("performed_text_mismatch",
              dict(result="performed",
                   verification=self._verification("performed", keys=(self.OUTBOUND_KEY,)),
-                  outbound_message_key=self.OUTBOUND_KEY, outbound_text="不同文案")),
+                  outbound_message_key=self.OUTBOUND_KEY, outbound_text="不同文案"),
+             "unread_reply_send_evidence_invalid"),
             ("performed_missing_key",
              dict(result="performed",
                   verification=self._verification("performed", keys=()),
-                  outbound_message_key=None, outbound_text=self.REPLY_TEXT)),
+                  outbound_message_key=None, outbound_text=self.REPLY_TEXT),
+             "unread_reply_send_evidence_invalid"),
+            ("performed_multiple_keys",
+             dict(result="performed",
+                  verification=self._verification(
+                      "performed", keys=(self.OUTBOUND_KEY, "boss:unread:outbound:second"),
+                  ),
+                  outbound_message_key=self.OUTBOUND_KEY, outbound_text=self.REPLY_TEXT),
+             "unread_reply_send_evidence_invalid"),
+            ("performed_budget_exhausted",
+             dict(result="performed",
+                  verification={
+                      **self._verification("performed", keys=(self.OUTBOUND_KEY,)),
+                      "budget_exhausted": True,
+                  },
+                  outbound_message_key=self.OUTBOUND_KEY, outbound_text=self.REPLY_TEXT),
+             "unread_reply_send_evidence_invalid"),
+            ("performed_wrong_reason_code",
+             dict(result="performed",
+                  verification={
+                      **self._verification("performed", keys=(self.OUTBOUND_KEY,)),
+                      "reason_code": "outbound_matches_zero",
+                  },
+                  outbound_message_key=self.OUTBOUND_KEY, outbound_text=self.REPLY_TEXT),
+             "unread_reply_send_evidence_invalid"),
+            ("performed_missing_text",
+             dict(result="performed",
+                  verification=self._verification("performed", keys=(self.OUTBOUND_KEY,)),
+                  outbound_message_key=self.OUTBOUND_KEY, outbound_text=None),
+             "unread_reply_send_evidence_invalid"),
+            ("result_invalid",
+             dict(result="unknown",
+                  verification=self._verification("not_performed")),
+             "unread_reconcile_result_invalid"),
         )
-        for name, kwargs in cases:
+        for name, kwargs, expected_reason in cases:
             with self.subTest(case=name):
                 with self.assertRaises(records.RecordError) as rejected:
                     records.reconcile_unknown_unread_reply_send(
@@ -1726,8 +1761,7 @@ class UnknownSendReconcileRecordTests(unittest.TestCase):
                         note="unknown_send_verified",
                         **kwargs,
                     )
-                self.assertEqual(rejected.exception.reason,
-                                 "unread_reply_send_evidence_invalid")
+                self.assertEqual(rejected.exception.reason, expected_reason)
                 rows = self._rows(connection, ids)
                 self.assertEqual(rows["reply"][0], "unknown")
                 self.assertEqual(rows["send"][0], "unknown")

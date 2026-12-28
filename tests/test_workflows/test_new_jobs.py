@@ -1872,6 +1872,105 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         self.assertEqual(payload["reason"], "role_uncertain")
         self.assertEqual(payload["evidence"]["stage"], "job_detail")
 
+    def test_lifecycle_detail_stage_role_and_duplicate_skips(self):
+        """详情阶段：岗位方向降级（mismatch）与详情补齐身份后才命中的重复会话均返回列表跳过。"""
+
+        cases = (
+            (
+                "detail_role_mismatch",
+                self._summary(
+                    "job-detail-teaching", title="AI 应用开发工程师",
+                    company="虚构示例科技公司", recruiter="合成招聘者甲",
+                    salary="45-60K",
+                ),
+                lambda summary: self._detail(
+                    self._summary(
+                        summary.ref.stable_id, title="英语口语教师",
+                        company=summary.ref.company, recruiter=summary.ref.recruiter,
+                        salary=summary.salary,
+                    ),
+                    description="招聘英语口语教师，负责课程教学与学员辅导。",
+                ),
+                "skipped_role_mismatch", "role_mismatch", {"stage": "job_detail"},
+                self._tech_profile(),
+            ),
+            (
+                "detail_identity_resolved_duplicate",
+                self._summary(
+                    "job-detail-duplicate", title="重复职位",
+                    company="合成公司", recruiter=None,
+                ),
+                lambda summary: self._detail(self._summary(
+                    summary.ref.stable_id, title=summary.ref.title,
+                    company=summary.ref.company, recruiter="合成招聘者",
+                )),
+                "skipped_duplicate", "duplicate_greeting_already_verified",
+                {"matched_job_id": 198},
+                None,
+            ),
+        )
+        for (
+            name, summary, detail_for, expected_state, expected_reason,
+            expected_evidence, profile,
+        ) in cases:
+            with self.subTest(case=name):
+                ctx = self._ctx(
+                    max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
+                    operation_id=f"op-lifecycle-{name}",
+                )
+                if name == "detail_identity_resolved_duplicate":
+                    self._seed_completed_greeting(
+                        ctx, job_id=198, title=summary.ref.title,
+                        company="合成公司", recruiter="合成招聘者",
+                    )
+                detail = detail_for(summary)
+                actions = self._actions(
+                    summaries=[summary],
+                    details={summary.ref.stable_id: detail},
+                )
+                result = self._run(ctx, actions, batch_size=1, profile=profile)
+
+                self.assertEqual(result.status, "skipped")
+                self.assertEqual(result.reason, "no_more_jobs")
+                self.assertEqual(result.greetings_sent, 0)
+                self.assertEqual(result.contacts_started, 0)
+                self.assertEqual(result.errors, ())
+                self.assertEqual(actions.opened_stable_ids, [summary.ref.stable_id])
+                self.assertEqual(actions.calls.count("start_conversation"), 0)
+                self.assertEqual(actions.calls.count("send_text"), 0)
+                self.assertEqual(actions.calls.count("return_to"), 1)
+                job_id = self._job_id_by_stable(ctx, summary.ref.stable_id)
+                self.assertEqual(
+                    records.job_decision_state(ctx.connection, job_id),
+                    expected_state,
+                )
+                rows = ctx.connection.execute(
+                    "SELECT decision_type, action_result, decision_value "
+                    "FROM workflow_decisions WHERE subject_key = ? ORDER BY id",
+                    (str(job_id),),
+                ).fetchall()
+                if expected_state == "skipped_role_mismatch":
+                    self.assertEqual(result.skipped_role_mismatch, 1)
+                    self.assertEqual(result.skipped_role_uncertain, 0)
+                    self.assertEqual(
+                        [(row[0], row[1]) for row in rows],
+                        [("job_role_filter", "not_performed")],
+                    )
+                    payload = json.loads(rows[0][2])
+                    for key, value in expected_evidence.items():
+                        self.assertEqual(payload["evidence"][key], value)
+                else:
+                    self.assertEqual(result.skipped_duplicate, 1)
+                    self.assertEqual(result.duplicates_skipped, 1)
+                    self.assertEqual(
+                        [(row[0], row[1]) for row in rows],
+                        [("job_duplicate", "not_performed")],
+                    )
+                    payload = json.loads(rows[0][2])
+                    for key, value in expected_evidence.items():
+                        self.assertEqual(payload["evidence"][key], value)
+                self.assertEqual(payload["reason"], expected_reason)
+
 
 class ResumeAfterVisualTests(unittest.TestCase):
     """简历点击后的视觉结论只在通过且出现对勾/请求中时确认已发送。"""
