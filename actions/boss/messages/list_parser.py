@@ -64,6 +64,9 @@ def _list_time(row: ET.Element) -> str | None:
     return values[0] if len(values) == 1 else None
 
 
+_MESSAGE_SEARCH_PLACEHOLDER = "搜索联系人、公司、聊天记录"
+
+
 def _marker_in_viewport(
     node: ET.Element, viewport_bounds: tuple[int, int, int, int] | None,
 ) -> bool:
@@ -78,19 +81,94 @@ def _marker_in_viewport(
     )
 
 
+def _screen_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
+    """读取根节点或贴住屏幕左上角的最大可见区域作为屏幕视口。"""
+
+    direct = _parse_bounds(root.attrib.get("bounds"))
+    if direct is not None:
+        return direct
+    candidates = [
+        bounds for node in root.iter()
+        if (bounds := _parse_bounds(node.attrib.get("bounds"))) is not None
+        and bounds[0] == 0 and bounds[1] == 0
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: (item[2] - item[0]) * (item[3] - item[1]))
+
+
+def _search_box_at_list_top(
+    root: ET.Element,
+    node: ET.Element,
+    viewport_bounds: tuple[int, int, int, int] | None,
+) -> bool:
+    """判断可见消息列表搜索框是否仍停留在页面上方，支持滚动到顶部证据。"""
+
+    if _resource_suffix(node) != "et_input":
+        return False
+    class_name = node.attrib.get("class", "").casefold()
+    if class_name and "edittext" not in class_name:
+        return False
+    input_text = node.attrib.get("text", "").strip()
+    # 输入了其它查询文本说明已进入搜索状态，不再把该控件当作普通消息列表在顶部。
+    if input_text and input_text != _MESSAGE_SEARCH_PLACEHOLDER:
+        return False
+    labels = _all_labels(node)
+    owned = tuple(
+        value
+        for name in ("text", "hint", "content-desc", "content_description")
+        if (value := node.attrib.get(name, "").strip())
+    )
+    if _MESSAGE_SEARCH_PLACEHOLDER not in labels + owned:
+        return False
+    bounds = _parse_bounds(node.attrib.get("bounds"))
+    if bounds is None:
+        return False
+    screen = _screen_bounds(root)
+    if screen is not None and (
+        bounds[0] < screen[0] or bounds[1] < screen[1]
+        or bounds[2] > screen[2] or bounds[3] > screen[3]
+    ):
+        return False
+    if viewport_bounds is not None:
+        # BOSS 顶部搜索框固定在 RecyclerView 列表上方；离开顶部后该控件消失。
+        return bounds[3] <= viewport_bounds[1]
+    if screen is None:
+        return False
+    return bounds[1] + (bounds[3] - bounds[1]) // 2 < screen[1] + (screen[3] - screen[1]) // 2
+
+
 def _boundary_evidence(
     root: ET.Element,
     rows: tuple[ET.Element, ...],
     viewport_bounds: tuple[int, int, int, int] | None = None,
+    *,
+    page_kind: PageKind | None = None,
 ) -> tuple[str | None, str | None]:
     """读取行以外明确显示且位于视口内的列表边界标签，避免离屏页脚误判到底。"""
 
+    parents = {child: parent for parent in root.iter() for child in parent}
     row_descendants = {node for row in rows for node in row.iter()}
-    visible_nodes = tuple(
+
+    def _ancestors_visible(node: ET.Element) -> bool:
+        """检查节点祖先未被 visible-to-user=false 隐藏。"""
+
+        ancestor = parents.get(node)
+        while ancestor is not None:
+            if ancestor.attrib.get("visible-to-user", "true").casefold() == "false":
+                return False
+            ancestor = parents.get(ancestor)
+        return True
+
+    non_row_visible = tuple(
         node for node in root.iter()
         if node not in row_descendants
         and node.attrib.get("visible-to-user", "true").casefold() != "false"
-        and _marker_in_viewport(node, viewport_bounds)
+        and _ancestors_visible(node)
+    )
+    visible_nodes = tuple(
+        node for node in non_row_visible
+        if _marker_in_viewport(node, viewport_bounds)
     )
     labels = tuple(
         value
@@ -99,7 +177,11 @@ def _boundary_evidence(
         if (value := node.attrib.get(name, "").strip())
     )
     folded = tuple(label.casefold() for label in labels)
-    top = "top_visible" if any(
+    search_top = page_kind == PageKind.MESSAGES and sum(
+        1 for node in non_row_visible
+        if _search_box_at_list_top(root, node, viewport_bounds)
+    ) == 1
+    top = "top_visible" if search_top or any(
         "顶部" in label or label in {"top", "top_visible"} for label in folded
     ) else None
     bottom = "bottom_visible" if any(
@@ -433,7 +515,9 @@ def _list_page(
     viewport = listing.attrib.get("resource-id") if listing is not None else None
     if viewport is None and listing is not None:
         viewport = listing.attrib.get("bounds")
-    top_evidence, bottom_evidence = _boundary_evidence(root, rows, viewport_bounds)
+    top_evidence, bottom_evidence = _boundary_evidence(
+        root, rows, viewport_bounds, page_kind=page.kind,
+    )
     signature = repr(tuple(
         (
             item.ref.message_id,

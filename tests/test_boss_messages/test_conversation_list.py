@@ -366,7 +366,7 @@ class BossMessagesConversationListTests(unittest.TestCase):
         self.assertEqual(result.items[0].ref.contact, "未知通知")
 
     def test_row_text_does_not_become_list_boundary_evidence(self) -> None:
-        """会话预览里的“没有更多”不代表同时到达列表顶部或底部。"""
+        """会话预览/行内搜索框与离屏或输入态搜索框不误证列表边界，顶部可见搜索框可证顶部。"""
 
         xml = _messages_xml().replace('你好，最近怎么样', '没有更多')
         with ctx('b3-row-boundary-text') as trace:
@@ -374,6 +374,58 @@ class BossMessagesConversationListTests(unittest.TestCase):
 
         self.assertIsNone(result.top_evidence)
         self.assertIsNone(result.bottom_evidence)
+
+        page = PageState(PageKind.MESSAGES)
+        search_xml = _messages_xml(search_box=True)
+        visible = messages.parse_conversation_list(page, search_xml)
+        self.assertEqual(visible.top_evidence, "top_visible")
+        self.assertIs(visible.top_reached, True)
+
+        hidden = messages.parse_conversation_list(page, _messages_xml(search_box=True, search_visible=False))
+        self.assertNotEqual(hidden.top_evidence, "top_visible")
+        self.assertIsNone(hidden.top_reached)
+
+        scrolled = messages.parse_conversation_list(
+            page, _messages_xml(search_box=False).replace('text="张三"', 'text="李四"', 1),
+        )
+        self.assertNotEqual(scrolled.top_evidence, "top_visible")
+        self.assertIsNone(scrolled.top_reached)
+
+        offscreen = messages.parse_conversation_list(
+            page, search_xml.replace('[132,265][1025,351]', '[132,600][1025,700]'),
+        )
+        self.assertNotEqual(offscreen.top_evidence, "top_visible")
+        self.assertIsNone(offscreen.top_reached)
+
+        in_row = messages.parse_conversation_list(
+            page,
+            _messages_xml().replace(
+                '<node resource-id="tv_name" text="张三"',
+                '<node class="android.widget.EditText" resource-id="com.hpbr.bosszhipin:id/et_input" '
+                'text="搜索联系人、公司、聊天记录" bounds="[132,265][1025,351]"/>'
+                '<node resource-id="tv_name" text="张三"',
+                1,
+            ),
+        )
+        self.assertNotEqual(in_row.top_evidence, "top_visible")
+        self.assertIsNone(in_row.top_reached)
+
+        focused = messages.parse_conversation_list(
+            page, search_xml.replace('bounds="[132,265][1025,351]"',
+                                     'focused="true" bounds="[132,265][1025,351]"'),
+        )
+        self.assertEqual(focused.top_evidence, "top_visible")
+        self.assertIs(focused.top_reached, True)
+
+        typed = messages.parse_conversation_list(
+            page, search_xml.replace('text="搜索联系人、公司、聊天记录"', 'text="张三"'),
+        )
+        self.assertNotEqual(typed.top_evidence, "top_visible")
+        self.assertIsNone(typed.top_reached)
+
+        not_messages = messages.parse_conversation_list(PageState(PageKind.CHAT), search_xml)
+        self.assertNotEqual(not_messages.top_evidence, "top_visible")
+        self.assertIsNone(not_messages.top_reached)
 
     def test_list_page_carries_ui_xml_and_screenshot_evidence(self) -> None:
         """列表读取保留原始 XML 与成功配对的截图；截图失败或尺寸不符时不附带截图。"""

@@ -56,6 +56,7 @@ def _filter_xml(
 def _short_list_xml(
     rows: tuple[tuple[str, bool], ...] = (("毛女士", True), ("陈刚", False)),
     *, include_footer: bool = True, include_top: bool = False,
+    search_box: bool = False, search_visible: bool = True,
 ) -> str:
     """构造无筛选控件/容器、可按需带顶部/底部边界标记的短消息列表合成 XML。"""
 
@@ -85,8 +86,15 @@ def _short_list_xml(
         'bounds="[0,489][1080,540]"/>'
         if include_top else ""
     )
+    search = (
+        '<node class="android.widget.EditText" resource-id="com.hpbr.bosszhipin:id/et_input" '
+        'text="搜索联系人、公司、聊天记录" bounds="[132,265][1025,351]"'
+        + ('' if search_visible else ' visible-to-user="false"') + '/>'
+        if search_box else ""
+    )
     return (
         '<hierarchy bounds="[0,0][1080,2400]">'
+        + search +
         '<node resource-id="tab_container"><node resource-id="tab_全部" text="全部"/></node>'
         '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
         'scrollable="true" bounds="[0,489][1080,2218]">'
@@ -675,6 +683,7 @@ class FilterBoundaryContractTests(unittest.TestCase):
         with self.subTest(case="long_list_without_boundary_keeps_no_progress_guard"):
             long_listing = _list_page(page, _short_list_xml(include_footer=False))
             self.assertIsNone(long_listing.bottom_reached)
+            self.assertIsNone(long_listing.top_reached)
             actions = SimpleNamespace(
                 scroll_conversations=MagicMock(return_value=replace(long_listing, changed=False)),
             )
@@ -692,6 +701,33 @@ class FilterBoundaryContractTests(unittest.TestCase):
             self.assertEqual(runtime.counts["_status"], "partial")
             self.assertEqual(runtime.counts["_reason_text"], "list_scroll_no_progress")
             self.assertEqual(unread_graph._route_after_scroll(scrolled), "restore_filter")
+
+        with self.subTest(case="search_box_top_up_no_change_exhausts"):
+            search_top = _list_page(
+                page, _short_list_xml(include_footer=False, search_box=True),
+            )
+            self.assertEqual(search_top.top_evidence, "top_visible")
+            self.assertIs(search_top.top_reached, True)
+            hidden_search = _list_page(
+                page, _short_list_xml(include_footer=False, search_box=True, search_visible=False),
+            )
+            self.assertIsNone(hidden_search.top_reached)
+            actions = SimpleNamespace(
+                scroll_conversations=MagicMock(return_value=replace(search_top, changed=False)),
+            )
+            runtime = _visual_runtime(actions=actions)
+            node = unread_graph._UnreadGraphNodes(runtime)
+            state = {
+                "filter_control_absent": True,
+                "scan_direction": "up",
+                "seen_viewports": [search_top.viewport_id],
+            }
+            result = node.scroll_list(state)
+            self.assertEqual(result["stage"], "list_exhausted")
+            self.assertIs(result["coverage_unproven"], False)
+            self.assertEqual(result["scan_direction"], "up")
+            self.assertNotIn("_status", runtime.counts)
+            self.assertEqual(unread_graph._route_after_scroll(result), "restore_filter")
 
     def test_scroll_list_direction_aware_boundary_table(self) -> None:
         """changed=False 只认当前滚动方向对应的边界；反向切换与无证明保护保留。"""

@@ -1,5 +1,7 @@
 # actions/boss/messages/ 目录指南
 
+2026-12-28 短列表顶部搜索框边界证据修复（离线实施，未实机）：实机 BOSS 消息列表顶部没有“顶部”文字标签，旧 `_boundary_evidence` 仅识别“顶部”/top 标签和底部页脚，滚回顶部后仍 `top_evidence=None`/`top_reached=None`，短列表 `scroll_list` 无进展仍报 `partial/list_scroll_no_progress`。现 `list_parser._boundary_evidence` 在页面为 `MESSAGES`、唯一可见 `et_input`（EditText）搜索框仍显示占位符 `搜索联系人、公司、聊天记录`、位于行子树外且 bounds 在屏幕内并处于 RecyclerView 视口上方/页面上部时输出 `top_evidence="top_visible"`；隐藏节点/祖先、行内搜索框、离屏、已输入其它文本的搜索态和非消息列表页面均不作顶部证据，搜索框随列表滚离顶部消失时 `top_reached` 不再为 True；原“顶部”/top 标签与 `tv_foot`/底部文字识别保持不变。仅合成 XML/替身验证，未操作真实手机或正式库。
+
 2026-12-28 短列表隐藏筛选入口判定修复（离线实施，未实机）：实机清理旧会话后短列表只剩当天少量会话，XML 含 RecyclerView 与全部/新招呼等 tab 但完全没有 `tv_filter`/`ll_filter_container`，旧解析因 `active is None` 输出 `filter_state_unknown`，阻断 `inbox reply`、收尾筛选恢复与拒绝删除。现 `list_parser._list_page` 在页面为消息列表、存在 RecyclerView 且 XML 明确无可见 `tv_filter` 与 `ll_filter_container`（`filter_absent`）时判未筛选：`filter_active=False`、`filter_source="unfiltered"`、`filter_mode="all"`，并保留 `filter_control_absent` status_evidence 与角标/截图未读识别；页面出现筛选控件但标签非“筛选/取消筛选”（或仅存在面板容器/非消息列表/无 RecyclerView）仍保守判 `filter_state_unknown` 阻断。有激活筛选时原有取消/恢复语义不变；仅合成 XML/PNG/替身验证。
 
 2026-12-27 发送后键盘残留草稿修复（离线实施，未实机）：实机 `inbox reply` 成功后输入法恢复默认 IME 时键盘仍弹出，后续聊天核对滚动的全屏滑动落到数字键盘而插入未发送草稿字符 `5`。现 `restore_input_method` 在明确输入法可见时安全 BACK 收起键盘（隐藏/未知不按键）；`scroll_conversation` 将手势限制在当前聊天的消息视口 `gesture_bounds` 内避免键盘区域（无边界 XML 保持原全屏算法，默认手势测试不变）；`chat_input_is_empty(xml)` 严格判断唯一输入框为空/占位（损坏、歧义、非空返回 False），供 Inbox 发送后核对拒绝残留草稿；`send_text` 输入全文/草稿替换/续发、单次点击、unknown 不重放语义不变，不自动发送或清除未知草稿。
@@ -22,7 +24,7 @@
 - `models.py`：BOSS 会话列表与聊天的数据模型、会话筛选/类型枚举和动作结果类型（`ConversationRef`、`ConversationSummary`、`Message`、`ConversationStartResult` 的跳过状态/原因/脱敏证据字段、`SendTextResult` 等）。
 - `png.py`：解码配对截图 PNG、校验行过滤器与计算小角标区域红色像素。
 - `identity.py`：归一会话身份（公司+联系人，依次回退联系人+职位、联系人+预览 SHA-256）、匹配列表行与会话引用、计算跨视口重叠引用。
-- `list_parser.py`：解析会话列表 XML/截图，生成会话摘要、筛选状态与边界证据；缺失筛选控件/容器且页面为带 RecyclerView 消息列表时判未筛选（保留 `filter_control_absent`），控件存在但选中态不明仍 `filter_state_unknown`；HR/SYSTEM 分类与未读角标证据。
+- `list_parser.py`：解析会话列表 XML/截图，生成会话摘要、筛选状态与边界证据；缺失筛选控件/容器且页面为带 RecyclerView 消息列表时判未筛选（保留 `filter_control_absent`），控件存在但选中态不明仍 `filter_state_unknown`；消息列表顶部唯一可见 `et_input` 搜索框（占位符、行外、屏幕上且在列表视口上方）作为 `top_visible` 证据，隐藏/离屏/行内/已输入文本/非消息页不误判；HR/SYSTEM 分类与未读角标证据。
 - `runtime.py`：消息动作共享的页面读取、错误构造、列表快照、`before` 复用守卫与滚动原语（`_swipe` 支持可选 `swipe_fraction`、`swipe_duration_ms` 与聊天视口落点 `gesture_bounds`，默认 300/800ms 不变；全屏/无边界保持原坐标算法）。
 - `filters.py`：`set_conversation_filter` 面板定位/选项轮询/确认与失败收尾，`restore_conversation_filter` 清除已激活筛选、保留已激活状态与遮挡恢复。
 - `listing.py`：`read_conversation_list` 配对截图读取与 `before` XML 复用、`scroll_conversations` 方向/手势/进展与边界证据。

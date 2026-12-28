@@ -102,7 +102,7 @@ def _badge_screen_png(bounds: tuple[int, int, int, int]) -> bytes:
 
 def _messages_xml(
     *, selected: str = "全部", duplicate: bool = False, hidden_badge: bool = False,
-    filter_active: bool = False,
+    filter_active: bool = False, search_box: bool = False, search_visible: bool = True,
 ) -> str:
     """构造带 RecyclerView 行、列表外筛选控件和系统通知的合成页面。"""
 
@@ -141,8 +141,15 @@ def _messages_xml(
         for label in ("全部", "未读", "已读")
     )
     filter_label = "取消筛选" if filter_active else "筛选"
+    search = (
+        '<node class="android.widget.EditText" resource-id="com.hpbr.bosszhipin:id/et_input" '
+        'text="搜索联系人、公司、聊天记录" bounds="[132,265][1025,351]"'
+        + ('' if search_visible else ' visible-to-user="false"') + '/>'
+        if search_box else ''
+    )
     return (
         '<hierarchy bounds="[0,0][1080,2400]">'
+        + search +
         '<node resource-id="tab_container">' + label_nodes + '</node>'
         f'<node resource-id="tv_filter" text="{filter_label}" clickable="true" bounds="[859,383][1025,457]"/>'
         '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '

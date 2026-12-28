@@ -89,6 +89,35 @@ class BossMessagesListScrollTests(unittest.TestCase):
         self.assertEqual(result.filter_source, "unfiltered")
         self.assertIn("scroll_no_content_change", result.status_evidence)
 
+        # 顶部可见搜索框作为顶部证据；滚离顶部后搜索框消失，不能继续报 top_reached=True。
+        search_node = (
+            '<node class="android.widget.EditText" resource-id="com.hpbr.bosszhipin:id/et_input" '
+            'text="搜索联系人、公司、聊天记录" bounds="[132,265][1025,351]"/>'
+        )
+        top_list = short_list.replace('<node resource-id="tab_container">',
+                                      search_node + '<node resource-id="tab_container">', 1)
+        top_before = messages._list_page(PageState(PageKind.MESSAGES), top_list)
+        self.assertEqual(top_before.top_evidence, "top_visible")
+        self.assertIs(top_before.top_reached, True)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-short-list-top-search", log_dir=log_dir)
+            top_unchanged = BossActions(_FakeDevice(trace, [top_list, top_list])).scroll_conversations(
+                "up", timeout_s=2.0, before=top_before,
+            )
+        self.assertFalse(top_unchanged.changed)
+        self.assertEqual(top_unchanged.top_evidence, "top_visible")
+        self.assertIs(top_unchanged.top_reached, True)
+
+        scrolled_away = top_list.replace(search_node, "", 1).replace('text="张三"', 'text="李四"', 1)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-scroll-away-top", log_dir=log_dir)
+            left_top = BossActions(_FakeDevice(trace, [scrolled_away])).scroll_conversations(
+                "down", timeout_s=2.0, before=top_before,
+            )
+        self.assertTrue(left_top.changed)
+        self.assertIsNone(left_top.top_evidence)
+        self.assertIsNone(left_top.top_reached)
+
     def test_scroll_preserves_current_or_existing_filter_source(self) -> None:
         """已知 read 来源沿用 read；未知来源保持 existing_filter，不伪造已读。"""
         for known_source, expected in (("read", "read"), (None, "existing_filter")):
