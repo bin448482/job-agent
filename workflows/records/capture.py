@@ -233,14 +233,18 @@ def load_hr_decision_material(conn: sqlite3.Connection, conversation_key: str) -
         (conversation_key,),
     ).fetchall()]
     job = conn.execute(
-        """SELECT j.title, j.company, j.detail_text FROM hr_conversations AS c
+        """SELECT j.title, j.company, j.detail_text, c.position, c.company AS conversation_company
+           FROM hr_conversations AS c
            LEFT JOIN jobs AS j ON j.id = c.job_id WHERE c.conversation_key = ?""",
         (conversation_key,),
     ).fetchone()
+    title = (job["title"] or job["position"] or None) if job is not None else None
+    company = (job["company"] or job["conversation_company"] or None) if job is not None else None
+    detail_text = job["detail_text"] if job is not None else None
     job_context = None
-    if job is not None and (job["title"] is not None or job["company"] is not None or job["detail_text"] is not None):
-        job_context = {"title": job["title"], "company": job["company"],
-                       "description": (job["detail_text"] or "")[:2_000]}
+    if title is not None or company is not None or detail_text is not None:
+        job_context = {"title": title, "company": company,
+                       "description": (detail_text or "")[:2_000]}
     snapshots: list[dict[str, Any]] = []
     candidates = conn.execute(
         """SELECT id, decision_value FROM workflow_decisions

@@ -83,7 +83,7 @@ _CLEAR_TECH_ROLE = re.compile(
     r"(?:(?<![A-Za-z])AI(?![A-Za-z])|人工智能|大模型|(?<![A-Za-z])LLM(?![A-Za-z])|"
     r"(?<![A-Za-z])Agents?(?![A-Za-z])|智能体|机器学习|深度学习|算法|后端|前端|全栈|"
     r"服务端|客户端|数据(?:开发|工程|分析|挖掘|科学|架构|平台)|软件|系统架构|架构|架构师|"
-    r"云原生)"
+    r"云原生|高性能计算|(?<![A-Za-z])HPC(?![A-Za-z]))"
     r"[^，。；;！？!?\n]{0,18}?(?:工程师|开发|研发|算法|架构师|科学家|专家|负责人|经理|总监|"
     r"主管|岗位|职位|方向|实习生|校招|社招|应用|设计师?)|"
     r"(?:后端|前端|全栈|服务端|客户端|数据|算法|软件|(?<![A-Za-z])AI(?![A-Za-z])|人工智能|"
@@ -132,6 +132,13 @@ _RECRUIT_SIGNAL = re.compile(
     r"有(?:个|一份|一个)?岗位|岗位(?:在招|正在招聘|招)|新岗位|"
     r"(?:可以|想|方便)?聊聊[^。！？!?\n]{0,6}岗位|岗位[^。！？!?\n]{0,6}聊聊|"
     r"我们(?:这边|这里|公司)?(?:有|在招|需要)(?:个|一名|一位)?[^。！？!?\n]{0,8}(?:岗位|职位))",
+    re.IGNORECASE,
+)
+_ROLE_CONTEXT_FREE_REQUEST = re.compile(
+    r"(?:交换|互加|添加|加)(?:一下)?(?:微信|电话|手机号|联系方式)|"
+    r"(?:微信|电话|手机号|联系方式).{0,8}(?:是否同意|交换|互换)|"
+    r"(?:附件)?简历.{0,12}(?:是否同意|发来|发送|提供|上传|给我)|"
+    r"(?:我想要|想要).{0,12}(?:简历|附件|微信|电话|联系方式)",
     re.IGNORECASE,
 )
 _SALARY_RANGE = re.compile(
@@ -224,9 +231,9 @@ def evaluate_role_fit(
     """结合画像职业方向与岗位标题/公司/职责/薪资/HR 消息做保守分级。
 
     返回 ``mismatch``（明确非目标职业类别或薪资条件明显不符）、``uncertain``
-    （泛岗位/信息不足/边界职能/外包或硬件缺经历，不自动 interested）或
-    ``matched``（目标技术岗位，或没有岗位方向信号且画像有技术方向的普通对话）。
-    仅含语言能力事实或画像没有明确职业方向时不会自动判为 matched。
+    （泛岗位/信息不足/边界职能/外包或硬件缺经历/无岗位上下文的纯联系方式或附件请求卡，
+    不自动 interested）或 ``matched``（目标技术岗位，或没有岗位方向信号且画像有技术
+    方向的普通对话）。仅含语言能力事实或画像没有明确职业方向时不会自动判为 matched。
     """
 
     texts = [str(value) for value in fact_texts if isinstance(value, str) and value.strip()]
@@ -309,6 +316,9 @@ def evaluate_role_fit(
         grade, category = GRADE_UNCERTAIN, "partner_undefined"
     elif role_signal:
         grade, category = GRADE_UNCERTAIN, "insufficient_role_info"
+    elif _ROLE_CONTEXT_FREE_REQUEST.search(scope):
+        # 纯联系方式/附件请求卡本身不提供岗位方向证据，不能据此默认 matched。
+        grade, category = GRADE_UNCERTAIN, "role_context_missing"
     else:
         grade, category = GRADE_MATCHED, "no_role_signal"
 

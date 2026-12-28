@@ -23,7 +23,7 @@ from config.settings import Settings
 from database.models import HRConversation, HRMessage, OperationRecord
 from database.queries import insert_model, open_db, transaction
 from tests.support.database import initialized_db
-from llm.schemas import Profile, ProfileIdentity, ProfileSource
+from llm.schemas import Profile, ProfileFact, ProfileIdentity, ProfileSource
 from workflows import records
 from workflows.boss.hr_decision import decide_hr_intent
 from workflows.boss import unread_capture, unread_graph
@@ -1027,6 +1027,156 @@ class UnreadReplyEntryTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(captured["disclosure_status"], "disclosed")
+
+    def test_followup_card_keeps_conversation_position_role_context(self):
+        """未关联 jobs 的会话后续仅收到交换微信卡，仍按会话岗位判 mismatch 并跳过顶部动作。"""
+
+        from tests.test_workflows.workflow_test_helpers import _FakeUnreadRuntime
+        from workflows.boss.unread.helpers import _skip_top_actions, _top_actions_allowed
+
+        card = "我想要和您交换微信，您是否同意\n拒绝\n同意"
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        conversation_key = "boss:contact:synthetic-sales-followup"
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=conversation_key, platform="boss",
+                contact_name="合成联系人", company="虚构示例有限公司",
+                position="销售经理/主管",
+            ))
+            insert_model(connection, HRMessage(
+                message_key="synthetic-first", conversation_key=conversation_key,
+                platform="boss", direction="inbound", message_type="text",
+                content="您好，可以聊聊吗？", classification="unread_hr_evidence_v1",
+                observed_at="2026-12-27T23:58:00+08:00",
+            ))
+            insert_model(connection, HRMessage(
+                message_key="synthetic-card", conversation_key=conversation_key,
+                platform="boss", direction="inbound", message_type="card",
+                content=card, classification="unread_hr_evidence_v1",
+                observed_at="2026-12-28T16:52:00+08:00",
+            ))
+        ctx = RunContext(
+            connection=connection, operation_id="op-sales-followup", max_seconds=120,
+        )
+        with transaction(connection):
+            insert_model(connection, OperationRecord(
+                operation_id=ctx.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-27T23:58:00+08:00",
+            ))
+        from workflows.decision import WorkflowDecision as HRWorkflowDecision
+        records.save_hr_decision(
+            ctx, "synthetic-first",
+            HRWorkflowDecision(
+                action="record_decision", authorized=False,
+                parameters={
+                    "message_key": "synthetic-first",
+                    "intent": "needs_human", "response_mode": "human_review",
+                    "role_fit": "uncertain", "skip_top_actions": True,
+                    "human_reason_codes": ["other_review_required"],
+                },
+                reason="hr_intent_and_reply_strategy",
+            ),
+            None,
+        )
+        material = records.load_hr_decision_material(connection, conversation_key)
+        self.assertEqual(material["job_context"], {
+            "title": "销售经理/主管",
+            "company": "虚构示例有限公司",
+            "description": "",
+        })
+        capture = {
+            "result": "performed",
+            "conversation_key": conversation_key,
+            "inbound_keys": ["synthetic-card"],
+            "target_message_key": "synthetic-card",
+            "messages": [{
+                "key": "synthetic-card", "direction": "inbound",
+                "type": "card", "content": card,
+            }],
+            "history_messages": [],
+            "history_start_visible": False,
+            "scope": "current_viewport",
+            "latest_tail_visible": True,
+        }
+        profile = Profile(
+            schema_version=1,
+            source=ProfileSource(kind="fact_list_markdown", revision=1),
+            identity=ProfileIdentity(
+                disclosure=self.DISCLOSURE, first_reply_order="answer_then_disclose",
+            ),
+            keeps_contact=False,
+            facts=[ProfileFact(
+                id="ai_experience", topic="职业方向",
+                text="虚构示例：负责过 AI 应用开发、后端服务开发与 Agent 工作流项目",
+                handling="answerable", source_revision=1,
+            )],
+        )
+        runtime = _FakeUnreadRuntime()
+        runtime.profile = profile
+        runtime.settings = Settings(
+            llm_base_url="http://synthetic.test/v1",
+            llm_model="synthetic-model",
+            llm_api_key="synthetic-key",
+        )
+        model_output = {
+            "intent": "needs_human", "response_mode": "human_review",
+            "sub_intents": ["contact_exchange"],
+            "evidence": [{"message_key": "synthetic-card", "quote": card}],
+            "reply_text": "", "human_reason": "",
+            "human_reason_codes": ["contact_exchange_requires_todo"],
+            "used_fact_keys": [], "missing_fact_keys": [],
+        }
+
+        def transport(_url, _headers, _body, _timeout):
+            """返回合成交换微信卡片的固定模型输出。"""
+
+            content = json.dumps(model_output, ensure_ascii=False)
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+
+        runtime.transport = transport
+        runtime.prompt_dir = None
+        runtime.authorize_replies = True
+        runtime.holding_adapter = None
+        runtime.decision_adapter = decide_hr_intent
+
+        def put_scratch(value):
+            """把合成决定结果存入假运行时的进程内存储。"""
+
+            runtime.scratch["synthetic-handle"] = value
+            return "synthetic-handle"
+
+        runtime.put_scratch = put_scratch
+        node = unread_graph._UnreadGraphNodes(runtime)
+        prefetch = node._decision_prefetch(ctx, capture)
+        self.assertEqual(
+            prefetch["material"]["job_context"]["title"], "销售经理/主管",
+        )
+        result = node._decision_result(
+            ctx, capture, self._ref(), prefetch=prefetch,
+        )
+        self.assertEqual(result["status"], "ok")
+        scratch = runtime.get_scratch(result["result_handle"])
+        parameters = scratch["parameters"]
+        self.assertEqual(parameters["role_fit"], "mismatch")
+        self.assertEqual(parameters["intent"], "declined")
+        self.assertEqual(parameters["response_mode"], "draft")
+        self.assertEqual(parameters["human_reason_codes"], ["role_mismatch"])
+        self.assertTrue(parameters["skip_top_actions"])
+        self.assertTrue(_skip_top_actions(parameters))
+        self.assertFalse(_top_actions_allowed({
+            "intent": parameters["intent"],
+            "response_mode": parameters["response_mode"],
+            "role_fit": parameters["role_fit"],
+            "skip_top_actions": parameters["skip_top_actions"],
+            "action_confirmation_pending": parameters.get(
+                "action_confirmation_pending", False),
+        }))
+        self.assertNotIn("action_confirmation_pending", parameters)
 
     def _view(self) -> ConversationView:
         """只含一条出站和一条入站的合成聊天视口。"""

@@ -1328,6 +1328,143 @@ class RoleFitDecisionTests(unittest.TestCase):
                     "reply",
                 )
 
+    def test_followup_inline_request_card_keeps_conversation_role_context(self):
+        """非目标岗位后续仅交换微信/附件请求卡仍不 matched，匹配技术岗同卡片保持正常。"""
+
+        from workflows.boss.unread.helpers import (
+            _action_confirmation_required,
+            _skip_top_actions,
+            _top_actions_allowed,
+        )
+        from workflows.boss.unread_graph import _route_after_decide
+        from workflows.boss.unread_messages import _model_result
+
+        cards = (
+            (
+                "我想要和您交换微信，您是否同意\n拒绝\n同意",
+                ["contact_exchange"],
+                ["contact_exchange_requires_todo"],
+            ),
+            (
+                "我想要一份您的附件简历，您是否同意\n拒绝\n同意",
+                ["attachment"],
+                ["attachment_action_requires_todo"],
+            ),
+        )
+        non_target_contexts = (
+            {"title": "销售经理/主管", "company": "虚构示例有限公司"},
+            {"title": "英语培训讲师", "company": "虚构示例教育有限公司"},
+            {"title": "客服专员", "company": "虚构示例服务有限公司"},
+            {"title": "社群运营", "company": "虚构示例运营有限公司"},
+        )
+        for card, sub_intents, reason_codes in cards:
+            output = self._output(
+                card, intent="needs_human", mode="human_review", reply="",
+                sub_intents=sub_intents, human_reason_codes=reason_codes,
+            )
+            for job_context in non_target_contexts:
+                with self.subTest(card=card, job_context=job_context):
+                    result = self._decide(
+                        self._tech_profile(), card, output, job_context=job_context,
+                    )
+                    self.assertTrue(result.valid, result.error_code)
+                    decision = result.decision
+                    self.assertEqual(decision.role_fit, "mismatch")
+                    self.assertEqual(decision.intent, "declined")
+                    self.assertEqual(decision.response_mode, "draft")
+                    self.assertEqual(decision.human_reason_codes, ("role_mismatch",))
+                    self.assertTrue(decision.skip_top_actions)
+                    self.assertEqual(decision.reply_text, _ROLE_MISMATCH_REFUSAL)
+                    state = {
+                        "decision_saved": True,
+                        "intent": decision.intent,
+                        "response_mode": decision.response_mode,
+                        "role_fit": decision.role_fit,
+                        "skip_top_actions": decision.skip_top_actions,
+                        "action_confirmation_pending": True,
+                    }
+                    self.assertFalse(_top_actions_allowed(state))
+                    self.assertEqual(_route_after_decide(state), "reply")
+                    params, _text = _model_result(
+                        self._view(card), self._tech_profile(), self._settings(),
+                        "hr-1", "disclosed",
+                        transport=self._transport(output), prompt_dir=None,
+                        decision_adapter=decide_hr_intent, job_context=job_context,
+                    )
+                    self.assertEqual(params["role_fit"], "mismatch")
+                    self.assertTrue(params["skip_top_actions"])
+                    self.assertTrue(_skip_top_actions(params))
+                    self.assertFalse(_action_confirmation_required(params))
+
+            # 缺少岗位上下文时纯请求卡也不再默认 matched，保守转人工并跳过顶部动作。
+            without_context = self._decide(self._tech_profile(), card, output)
+            self.assertTrue(without_context.valid, without_context.error_code)
+            decision = without_context.decision
+            self.assertEqual(decision.role_fit, "uncertain")
+            self.assertEqual(decision.intent, "needs_human")
+            self.assertEqual(decision.response_mode, "human_review")
+            self.assertTrue(decision.skip_top_actions)
+            params, _text = _model_result(
+                self._view(card), self._tech_profile(), self._settings(),
+                "hr-1", "disclosed",
+                transport=self._transport(output), prompt_dir=None,
+                decision_adapter=decide_hr_intent,
+            )
+            self.assertEqual(params["role_fit"], "uncertain")
+            self.assertTrue(params["skip_top_actions"])
+            self.assertTrue(_skip_top_actions(params))
+            self.assertFalse(_action_confirmation_required(params))
+
+            for job_context in (
+                {"title": "AI 应用开发工程师", "company": "虚构示例科技有限公司"},
+                {"title": "高性能计算工程师", "company": "虚构示例科技有限公司"},
+            ):
+                with self.subTest(card=card, matched_context=job_context):
+                    result = self._decide(
+                        self._tech_profile(), card, output, job_context=job_context,
+                    )
+                    self.assertTrue(result.valid, result.error_code)
+                    decision = result.decision
+                    self.assertEqual(decision.role_fit, "matched")
+                    self.assertEqual(decision.intent, "needs_human")
+                    self.assertEqual(decision.response_mode, "human_review")
+                    self.assertEqual(list(decision.human_reason_codes), reason_codes)
+                    self.assertFalse(decision.skip_top_actions)
+                    params, _text = _model_result(
+                        self._view(card), self._tech_profile(), self._settings(),
+                        "hr-1", "disclosed",
+                        transport=self._transport(output), prompt_dir=None,
+                        decision_adapter=decide_hr_intent, job_context=job_context,
+                    )
+                    self.assertEqual(params["role_fit"], "matched")
+                    self.assertFalse(params["skip_top_actions"])
+                    self.assertFalse(_skip_top_actions(params))
+                    self.assertTrue(_action_confirmation_required(params))
+                    state = {
+                        "decision_saved": True,
+                        "intent": decision.intent,
+                        "response_mode": decision.response_mode,
+                        "role_fit": decision.role_fit,
+                        "skip_top_actions": decision.skip_top_actions,
+                        "action_confirmation_pending": True,
+                    }
+                    self.assertTrue(_top_actions_allowed(state))
+                    self.assertEqual(_route_after_decide(state), "review_top_entries")
+
+            # 匹配岗位同卡片但混入其他受保护原因时仍阻止全部顶部动作。
+            mixed = self._output(
+                card, intent="needs_human", mode="human_review", reply="",
+                sub_intents=sub_intents,
+                human_reason_codes=[*reason_codes, "other_review_required"],
+            )
+            result = self._decide(
+                self._tech_profile(), card, mixed,
+                job_context={"title": "AI 应用开发工程师", "company": "虚构示例科技有限公司"},
+            )
+            self.assertTrue(result.valid, result.error_code)
+            self.assertEqual(result.decision.role_fit, "matched")
+            self.assertTrue(result.decision.skip_top_actions)
+
     def test_clear_low_salary_without_technical_content_is_guarded(self):
         """岗位薪资上限低于期望且无目标技术内容时不自动 interested。"""
 
