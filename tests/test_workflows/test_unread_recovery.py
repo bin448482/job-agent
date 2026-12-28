@@ -17,7 +17,9 @@ from actions.boss import (
     PageState,
     RecoveryEvidence,
 )
-from actions.boss.messages import ConversationKind, ConversationRef, ConversationSummary
+from actions.boss.messages import (
+    ConversationKind, ConversationRef, ConversationSummary, parse_conversation_list,
+)
 from config.settings import Settings
 from database.models import HRMessage, OperationRecord
 from database.queries import insert_model, open_db, transaction
@@ -264,6 +266,41 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
         self.assertEqual(unread_graph._route_after_rejected_delete(result), "scan_list")
         self.assertIsNone(result.get("restore_filter_listing_handle"))
         self.assertEqual(runtime.scratch, {})
+
+    def test_short_list_without_filter_control_allows_rejected_delete(self):
+        """短列表缺筛选控件判未筛选，拒绝删除不再因 filter_state_unknown 跳过。"""
+
+        short_xml = (
+            '<hierarchy bounds="[0,0][1080,2400]">'
+            '<node resource-id="tab_container"><node resource-id="tab_全部" text="全部"/></node>'
+            '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
+            'bounds="[0,489][1080,2218]">'
+            '<node class="android.view.ViewGroup" resource-id="conversation_row" clickable="true" '
+            'bounds="[0,489][1080,700]">'
+            '<node resource-id="tv_name" text="合成联系人"/>'
+            '<node resource-id="company" text="合成公司"/>'
+            '<node resource-id="job" text="合成职位"/>'
+            '<node resource-id="tv_msg" text="合成预览"/>'
+            '<node resource-id="tv_time_v2" text="10:00"/>'
+            '</node></node></hierarchy>'
+        )
+        listing = parse_conversation_list(PageState(PageKind.MESSAGES), short_xml)
+        self.assertIs(listing.filter_active, False)
+        self.assertEqual(listing.filter_source, "unfiltered")
+        self.assertIn("filter_control_absent", listing.status_evidence)
+
+        runtime = self._runtime()
+        result, audits, delete_calls = self._execute(
+            runtime, self._state(), list_returns=[listing],
+            delete_results=[SimpleNamespace(
+                status="deleted", reason=None, effect_may_have_occurred=False)],
+        )
+
+        self.assertEqual(len(delete_calls), 1)
+        self.assertEqual([item["result"] for item in audits], ["performed"])
+        self.assertEqual(runtime.counts["rejected_deleted"], 1)
+        self.assertTrue(result["rejected_delete_continue"])
+        self.assertEqual(result["stage"], "rejected_deleted")
 
     def test_identity_ambiguous_or_missing_skips_without_delete(self):
         """身份歧义或缺失时零删除，记 skipped 审计并继续后续会话。"""

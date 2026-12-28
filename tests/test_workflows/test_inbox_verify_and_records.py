@@ -685,7 +685,11 @@ class InboxVerifyFilterRestoreTests(unittest.TestCase):
         return ListPage(
             items=(), page=PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin"),
             filter_active=active, filter_mode=mode,
-            filter_source="existing_filter" if active else "unfiltered",
+            filter_source=(
+                "existing_filter" if active is True
+                else "unfiltered" if active is False
+                else "filter_state_unknown"
+            ),
             ui_xml="<hierarchy/>",
         )
 
@@ -743,6 +747,19 @@ class InboxVerifyFilterRestoreTests(unittest.TestCase):
                 active=True, mode=active_mode,
             )
         return actions
+
+    def test_filter_state_unknown_with_control_still_blocks_before_restore(self):
+        """筛选控件存在但选中态无法识别时维持 filter_state_unknown 阻断，不尝试清除。"""
+
+        actions = self._actions(active_mode=None)
+        actions.read_conversation_list.return_value = self._page(active=None, mode=None)
+        result = run_inbox_verify(self._request(), actions=actions)
+
+        self.assertEqual(result.status, "blocked")
+        self.assertEqual(result.reason_code, "filter_state_unknown")
+        actions.restore_conversation_filter.assert_not_called()
+        actions.locate_conversation.assert_not_called()
+        actions.open_conversation.assert_not_called()
 
     def test_unknown_mode_clears_filter_and_reports_not_restored(self):
         """只有取消控件且模式未知时清除到未筛选并如实记录未恢复原筛选。"""

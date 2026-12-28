@@ -14,7 +14,7 @@ from .._xml import (
     _resource_suffix, _row_bounds, _row_candidates, _system_marker_labels,
     _tree,
 )
-from ..types import ListPage, PageState
+from ..types import ListPage, PageKind, PageState
 from .identity import conversation_identity
 from .models import (
     ConversationFilterMode, ConversationKind, ConversationRef, ConversationSummary,
@@ -398,11 +398,21 @@ def _list_page(
             frame = None
             screenshot_issue = "screenshot_xml_size_mismatch"
     active = _filter_active(root)
-    filter_absent = listing is not None and not any(
-        _resource_suffix(node) == "tv_filter" and node.get("visible-to-user") != "false"
-        for node in root.iter()
-    ) and not any(_resource_suffix(node) == "ll_filter_container" for node in root.iter())
-    if filter_source is not None:
+    # 短列表可能收起筛选入口：消息列表存在 RecyclerView 且 XML 明确无筛选控件/
+    # 面板容器时，当前列表没有可应用的筛选，按未筛选处理并保留缺控件证据；
+    # 页面仍出现筛选控件但选中态无法识别时继续保守判 filter_state_unknown。
+    filter_absent = (
+        page.kind == PageKind.MESSAGES and listing is not None
+        and not any(
+            _resource_suffix(node) == "tv_filter" and node.get("visible-to-user") != "false"
+            for node in root.iter()
+        )
+        and not any(_resource_suffix(node) == "ll_filter_container" for node in root.iter())
+    )
+    if filter_absent:
+        active = False
+        source = "unfiltered"
+    elif filter_source is not None:
         source = filter_source
     elif active is True:
         source = "existing_filter"

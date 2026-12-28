@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from actions.boss import BossActionError, BossActions, ListPage, PageKind, PageState
+from actions.boss import BossActionError, BossActions, ListPage, PageKind, PageState, messages
 from actions.boss.messages import (
     ConversationRef, ConversationSummary, ConversationView, Message,
     MessageDirection, MessageType, _view_from_xml,
@@ -22,7 +22,7 @@ from config.settings import Settings
 from database.models import HRConversation, HRMessage, OperationRecord
 from database.queries import has_unresolved_inbox_send, insert_model, open_db, transaction
 from llm.schemas import Profile, ProfileIdentity, ProfileSource
-from tests.test_boss_messages import _FakeDevice, _send_chat_xml
+from tests.test_boss_messages import _FakeDevice, _messages_xml, _send_chat_xml
 from tests.support.clock import ClockTestCase
 from tests.support.database import initialized_db
 from tests.support.factories import device_context
@@ -2348,13 +2348,14 @@ class InboxReplyFlowTests(ClockTestCase):
 
     def _active_filter_actions(self, *, mode: str | None, restored=None,
                                clear_error: BossActionError | None = None,
-                               views: list[ConversationView]):
-        """构造列表有激活筛选且已打开目标聊天的假动作，供 reply 全链路核对。"""
+                               views: list[ConversationView],
+                               initial_listing: ListPage | None = None):
+        """构造列表有激活筛选或指定初始列表且已打开目标聊天的假动作。"""
 
         actions = MagicMock()
         actions.device.serial = "synthetic-serial"
         actions.inspect_page.return_value = PageState(kind=PageKind.MESSAGES)
-        actions.read_conversation_list.return_value = ListPage(
+        actions.read_conversation_list.return_value = initial_listing or ListPage(
             items=(), page=PageState(kind=PageKind.MESSAGES),
             filter_active=True, filter_mode=mode, filter_source="existing_filter",
             ui_xml="<hierarchy/>",
@@ -2403,6 +2404,45 @@ class InboxReplyFlowTests(ClockTestCase):
             reason=reason, page=PageState(kind=PageKind.MESSAGES),
             trace_id=None, operation_id="op-filter-synthetic",
         )
+
+    def test_short_list_without_filter_control_sends_without_filter_restore(self):
+        """短列表缺筛选控件按未筛选处理，inbox reply 正常发送且不误清除/恢复筛选。"""
+
+        short_xml = _messages_xml().replace(
+            '<node resource-id="tv_filter" text="筛选" clickable="true" '
+            'bounds="[859,383][1025,457]"/>',
+            "",
+            1,
+        )
+        listing = messages.parse_conversation_list(PageState(PageKind.MESSAGES), short_xml)
+        self.assertIs(listing.filter_active, False)
+        self.assertEqual(listing.filter_source, "unfiltered")
+        self.assertIn("filter_control_absent", listing.status_evidence)
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-short-list-send",
+            )
+            stack.callback(connection.close)
+            base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+            after_send = base + [
+                self._message("out-manual", MessageDirection.OUTBOUND, self.text),
+            ]
+            actions = self._active_filter_actions(
+                mode=None, views=[self._view(base), self._view(base), self._view(after_send)],
+                initial_listing=listing,
+            )
+            calls: list[dict] = []
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=self._send_stub(calls)):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertEqual(result.filter_restore, "not_needed")
+            self.assertEqual(len(calls), 1)
+            actions.restore_conversation_filter.assert_not_called()
+            actions.set_conversation_filter.assert_not_called()
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
 
     def test_active_filter_unknown_mode_verify_and_send_leave_unfiltered(self):
         """模式未知的激活筛选下核对与发送正常完成，结束时如实记录未恢复原模式。"""

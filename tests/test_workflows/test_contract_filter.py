@@ -3,6 +3,7 @@
 import time
 import unittest
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -92,7 +93,7 @@ class FilterBoundaryContractTests(unittest.TestCase):
     """表驱动断言筛选解析、内容矛盾、路由与动作边界的当前实现。"""
 
     def test_filter_control_and_list_filter_state_table(self) -> None:
-        """筛选控件文本唯一决定 active；列表来源/模式与缺控件证据按当前映射输出。"""
+        """筛选控件文本唯一决定 active；缺控件按未筛选，控件选中态不明仍保守 unknown。"""
 
         active_cases = (
             ("unfiltered_label", _filter_xml("筛选"), False),
@@ -116,9 +117,13 @@ class FilterBoundaryContractTests(unittest.TestCase):
             ("filter_state_unknown", _filter_xml("其它"), None,
              "filter_state_unknown", None, None, False),
             ("hidden_control_absent", _filter_xml("筛选", visible="false"), None,
-             "filter_state_unknown", None, None, True),
+             "unfiltered", "all", False, True),
             ("no_control_absent", _filter_xml(), None,
-             "filter_state_unknown", None, None, True),
+             "unfiltered", "all", False, True),
+            ("absent_overrides_stale_source", _filter_xml(), "unread",
+             "unfiltered", "all", False, True),
+            ("no_recycler_not_absent", _filter_xml(recycler=False), None,
+             "filter_state_unknown", None, None, False),
             ("ll_filter_container_not_absent", _filter_xml(ll_filter=True), None,
              "filter_state_unknown", None, None, False),
             ("explicit_unread", _filter_xml("筛选"), "unread",
@@ -139,6 +144,11 @@ class FilterBoundaryContractTests(unittest.TestCase):
                 self.assertEqual(
                     "filter_control_absent" in listing.status_evidence, absent,
                 )
+
+        non_messages = _list_page(PageState(PageKind.CHAT), _filter_xml())
+        self.assertIsNone(non_messages.filter_active)
+        self.assertEqual(non_messages.filter_source, "filter_state_unknown")
+        self.assertNotIn("filter_control_absent", non_messages.status_evidence)
 
     def test_filter_content_contradiction_table(self) -> None:
         """未读/已读筛选下明确反向行和旧未筛选视口同身份行判矛盾；其它模式/过滤前态不判。"""
@@ -369,6 +379,12 @@ class FilterBoundaryContractTests(unittest.TestCase):
                 "conversation_attempts": 1,
             }, restored_listing((leftover,)), "filter_restored", None, None,
              "restored", 1),
+            ("short_list_without_filter_control_restores", {
+                "filter_touched": True, "original_filter_active": False, "handled": [],
+            }, replace(
+                restored_listing((read_row,)),
+                status_evidence=("filter_control_absent",),
+            ), "filter_restored", None, None, "restored", 1),
         )
         for name, state, outcome, exp_stage, exp_pause, exp_status, exp_recovery, exp_count in cases:
             with self.subTest(case=name):
@@ -450,12 +466,12 @@ class FilterBoundaryContractTests(unittest.TestCase):
                 status_evidence=("filter_control_absent",),
             ), {"filter_control_absent": True}, "list_scanned", False),
             ("manual_scan_red_badge_candidate", dict(
-                items=(read_row, unread_row), filter_active=None, filter_mode=None,
+                items=(read_row, unread_row), filter_active=False, filter_mode="all",
                 bottom_reached=True, top_reached=True,
                 status_evidence=("filter_control_absent",),
             ), {"filter_control_absent": True}, "list_scanned", True),
             ("manual_scan_unknown_hr_not_candidate", dict(
-                items=(read_row, unread_unknown), filter_active=None, filter_mode=None,
+                items=(read_row, unread_unknown), filter_active=False, filter_mode="all",
                 bottom_reached=True, top_reached=True,
                 status_evidence=("filter_control_absent",),
             ), {"filter_control_absent": True}, "list_exhausted", False),

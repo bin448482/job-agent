@@ -8,7 +8,10 @@ from datetime import datetime
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
-from actions.boss.messages import ConversationKind, ConversationRef, ConversationSummary
+from actions.boss import PageKind, PageState
+from actions.boss.messages import (
+    ConversationKind, ConversationRef, ConversationSummary, parse_conversation_list,
+)
 from cli.commands.workflow import workflow_command
 from cli.main import main
 from config.settings import Settings
@@ -323,6 +326,39 @@ class TestMessageCleanupDeleteWorkflow(unittest.TestCase):
         self.assertEqual(actions.scroll_calls, ["down"])
         self.assertEqual(actions.swipe_counts, [4])
         self.assertEqual(self._cleanup_rows(ctx), [])
+
+    def test_short_list_without_filter_control_is_unfiltered_and_deletes(self):
+        """短列表缺筛选控件判未筛选：不点筛选/恢复，正常归位并删除超期会话。"""
+
+        xml = _conversation_list_xml("c-short").replace(
+            '<node resource-id="tv_filter" text="筛选" clickable="true" '
+            'bounds="[859,383][1025,457]"/>',
+            "",
+            1,
+        )
+        listing = parse_conversation_list(
+            PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin",
+                      activity=".MainActivity"),
+            xml,
+        )
+        self.assertIs(listing.filter_active, False)
+        self.assertEqual(listing.filter_source, "unfiltered")
+        self.assertIn("filter_control_absent", listing.status_evidence)
+        actions = _FakeCleanupActions(reads=[listing])
+        ctx = self._ctx()
+
+        result = run_message_cleanup_delete(
+            ctx, actions, cleanup_days=7, operation_id="op-cleanup-delete",
+            timeout_s=60, now=self.NOW,
+        )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["scan_complete"])
+        self.assertEqual(result["deleted"], 1)
+        self.assertFalse(result["filter_applied"])
+        self.assertEqual(actions.filter_calls, [])
+        self.assertEqual(actions.restore_calls, [])
+        self.assertEqual(len(actions.delete_calls), 1)
 
     def test_unknown_initial_filter_stops_without_any_filter_click(self):
         """运行前筛选状态未知时停止，过滤控件零点击、零预留删除。"""
