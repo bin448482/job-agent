@@ -59,8 +59,8 @@ jobs:
             requirements-dev.txt
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
-      - name: Run repository tests (report missing corpus as skips)
-        run: python -m unittest discover -s tests -v
+      - name: Run repository tests (strict skip manifest guard)
+        run: python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v
       - name: Run synthetic hardening layer tests
         run: python -m unittest discover -s tests/test_hardening -v
       - name: Validate offline promptfoo golden set

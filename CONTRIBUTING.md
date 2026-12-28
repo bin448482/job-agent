@@ -15,12 +15,13 @@ python -m pip install -r requirements-dev.txt
 Copy-Item .env.example .env
 ```
 
-改完代码、提交前运行（与 CI 相同口径）：
+改完代码、提交前运行：
 
 ```powershell
 python -m ruff check .
 python scripts/sync_skills.py --check
 python -m unittest discover -s tests -v
+python scripts/test_gate.py --manifest tests/testdata/expected_skips.json -v
 python -m unittest discover -s tests/test_hardening -v
 python evals/promptfoo/validate_offline.py
 python evals/market/validate_offline.py
@@ -29,18 +30,31 @@ python evals/skills/validate_offline.py
 
 - `ruff` 版本由 `pyproject.toml` 锁定为 `0.17.7`，必须使用项目 `.venv`
   里的解释器运行；全局 Python 自带的其它版本会因版本不匹配直接报错。
+- `python -m unittest discover -s tests -v` 仍是标准开发入口；
+  `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json -v`
+  用一次 unittest 运行执行同一测试集并做 skip 清单守卫：本地带本机 `data/`
+  语料时用非 strict，允许实际 skip 少于清单（含 0 skip），但未登记或新增
+  skip、原因变化仍非零退出。无本机语料的 CI 使用 strict 形式
+  `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v`，
+  要求实际 skip 集合与 `tests/testdata/expected_skips.json` 的固定测试 id/原因
+  精确相等（清单项缺失、新增或原因变化均失败）；skip 不计为通过，不得为绕过
+  门禁添加环境变量或放宽参数，确有测试环境边界需要 skip 时须显式更新清单并单独
+  评审。
 - CI（`.github/workflows/ci.yml`）在每次 push 和 pull request 时运行三组
   job 检查：Ruff 与只读 skill 一致性校验（Ubuntu，追加
   `python scripts/sync_skills.py --check`）、密钥扫描（gitleaks，见下）、
-  unit test（Ubuntu 与 Windows 双系统，包含根 discovery、纯合成 hardening
+  unit test（Ubuntu 与 Windows 双系统，根测试步骤经 strict skip 清单守卫
+  运行同一根 discovery 测试集，并运行纯合成 hardening
   层 `tests/test_hardening`、以及三条不读 `.env`、不联网模型的离线校验：
   `evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、
   `evals/skills/validate_offline.py`）。根 discovery 已覆盖工作流、数据库、
-  boss 消息与 CLI 等全部测试目录，无需另跑专项；缺语料的用例在 CI 中 skip，
-  skip 不算覆盖通过；CI 不运行 `replay_gate.py`，也不能替代本机完整回放与
-  直连手机设备层。
-- 本机若有真实取证语料，可另行运行 `python scripts/replay_gate.py`
-  做离线回放回归；它不进 CI。确定性验收以合同测试、回放与离线黄金集为准；真实 BOSS 手机运行只作现场观察，不冒称为“真机通过”，CI 不读 `.env`、真实画像或数据库。
+  boss 消息与 CLI 等全部测试目录，无需另跑专项；缺语料的用例在 CI 中显式 skip
+  且必须与清单精确一致，skip 不算覆盖通过；CI 不运行 `replay_gate.py`，
+  也不能替代本机完整回放与直连手机设备层。
+- 本机若有真实取证语料，可另行运行 `python scripts/replay_gate.py` 和
+  非 strict 的 skip 清单门禁做离线回放回归；它们不进 CI。
+  确定性验收以合同测试、回放与离线黄金集为准；真实 BOSS 手机运行只作现场观察，
+  不冒称为“真机通过”，CI 不读 `.env`、真实画像或数据库。
 
 ## 真机问题到确定性回归
 

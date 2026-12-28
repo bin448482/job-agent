@@ -1,6 +1,6 @@
 # job-agent 测试验收体系说明
 
-2026-12-25 整理，2026-12-25 补充 R3 用户豁免记录，2026-12-28 增补测试体系增强计划入口。本文记录当前可复跑的测试/验收门禁、每层能证明什么、已覆盖能力与已知遗漏；它是测试体系索引，不是“全部已通过”的声明。剩余整改任务和顺序见 [剩余验收任务实施计划](job-agent_剩余验收任务_实施计划.md)；近期真机问题暴露的测试缺口归类与后续整改见 [测试体系增强实施计划](job-agent_测试体系增强_实施计划.md)。
+2026-12-25 整理，2026-12-25 补充 R3 用户豁免记录，2026-12-28 增补测试体系增强计划入口与 skip 清单门禁说明。本文记录当前可复跑的测试/验收门禁、每层能证明什么、已覆盖能力与已知遗漏；它是测试体系索引，不是“全部已通过”的声明。剩余整改任务和顺序见 [剩余验收任务实施计划](job-agent_剩余验收任务_实施计划.md)；近期真机问题暴露的测试缺口归类与后续整改见 [测试体系增强实施计划](job-agent_测试体系增强_实施计划.md)。
 
 > 说明：本文保留 2026-12-25 验收记录和当日基线数字作为历史快照；当前工作树收集数/通过数/耗时以 `tests/AGENTS.md` 记录和实施前实测为准。测试体系增强不改变历史验收结论，也不削弱已记录的 R3 豁免边界。
 
@@ -22,6 +22,7 @@
 | 门禁 | 命令 | 当前结果 |
 |---|---|---|
 | 根 unittest | `python -m unittest discover -s tests -v` | 1192 收集（含 `test_workflows` 339、`test_cli` 252、`test_boss_messages` 131、`replay` 75、`test_market` 60、`test_database` 29、`test_hardening` 23、发现守卫 2 等）；本工作树 1145 通过、47 个缺本机回放语料 skip、0 失败 |
+| Skip 清单门禁 | `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v` | 一次 unittest 发现运行与根 `unittest discover -s tests` 相同测试集并核对跳过清单；无本机语料工作树当前实测 1280 收集、1233 通过、47 个 skip、0 失败，实际 skip 集合与 `tests/testdata/expected_skips.json` 精确一致。未登记/新增 skip、原因变化或清单项缺失失败；本地带 `data/` 语料时用非 strict（允许实际 skip 少于清单，含 0 skip）；skip 不计为通过 |
 | 回放门禁 | `python scripts/replay_gate.py --full` | 与根 unittest 同入口（`discover -s tests`）；带本机 `data/` 语料时 skipped=0、failed=0、result=passed、coverage=complete，本工作树无本机语料为 1192 收集、47 skip、failed=0、coverage incomplete（环境边界） |
 | HR 离线校验 | `python evals/promptfoo/validate_offline.py` | PASS，22 个合成案例 |
 | 市场离线校验 | `python evals/market/validate_offline.py` | PASS，20 个抽取案例、6 个画像映射案例 |
@@ -30,10 +31,10 @@
 
 注意：
 
-- `tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等含 `test_*.py` 的子目录已通过各自的 `__init__.py` 纳入根 `discover -s tests`；根 `python -m unittest discover -s tests -v` 一个入口覆盖全部测试，CI 与本地使用同一入口，无需另跑工作流或 CLI 专项。`tests/test_test_discovery.py` 守卫要求含 `test_*.py` 的子目录具备 `__init__.py` 并断言根发现可到达 database/workflows；`TestInboxSupplement` 现位于 `tests/test_cli/test_inbox_local.py`，每个测试只收集一份。
+- `tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等含 `test_*.py` 的子目录已通过各自的 `__init__.py` 纳入根 `discover -s tests`；根 `python -m unittest discover -s tests -v` 一个入口覆盖全部测试，CI 经 `scripts/test_gate.py` 的 strict skip 清单守卫运行同一测试集，无需另跑工作流或 CLI 专项。`tests/test_test_discovery.py` 守卫要求含 `test_*.py` 的子目录具备 `__init__.py` 并断言根发现可到达 database/workflows；`TestInboxSupplement` 现位于 `tests/test_cli/test_inbox_local.py`，每个测试只收集一份。
 - 回放 dialog 严格帧用例已由自包含合成严格 dialog 夹具（`tests/replay/test_candidates_replay.py` 的 `DialogCandidateReplayTests`）覆盖；本机带语料门禁不再有 skip，上表为 2026-12-26 基线（带本机语料 skipped=0、failed=0、passed、coverage complete；`--full` 与根 unittest 同入口，当前基线 1192 收集）。
-- 本机语料与 catalog 位于被忽略的 `data/`；新克隆/worktree/CI 缺语料时依赖本机语料的回放测试仍会显式 skip（本工作树根发现 47 个既有 skip），属于“未覆盖”而非通过（这是 CI/新克隆环境边界，不是本机门禁 skip）。
-- CI（`.github/workflows/ci.yml`）现已加入三条不读 `.env`、不联网模型的离线校验（HR、市场、Skill），并在 lint job 追加只读 `python scripts/sync_skills.py --check`、在 tests job 根 unittest 后显式运行 `python -m unittest discover -s tests/test_hardening -v`（23 个纯合成加固测试，根发现已覆盖，此步固化该层）；CI 仍不运行本机 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，也不替代本机语料回放与直连手机设备层测试；main 已推送（`7391d35` 及本记录后续提交），云端实际执行结果仍以 GitHub Actions 为准待确认/后续核查。
+- 本机语料与 catalog 位于被忽略的 `data/`；新克隆/worktree/CI 缺语料时依赖本机语料的回放测试仍会显式 skip（本工作树根发现 47 个既有 skip），属于“未覆盖”而非通过（这是 CI/新克隆环境边界，不是本机门禁 skip）。skip 清单守卫（W6）在 `scripts/test_gate.py` 一次运行中收集 executed/skipped/failed 与每个 skip 的测试 id/原因：`--manifest` 下未登记/新增 skip 或原因变化必非零退出；`--strict-manifest` 还要求实际 skip 集合与 `tests/testdata/expected_skips.json` 精确相等（清单项缺失也失败），供无本机语料的 CI tests job 根测试步骤使用；本地带语料时非 strict 模式允许实际 skip 少于清单（含 0 skip），不提供环境变量或宽松参数绕过，skip 始终不计为通过。
+- CI（`.github/workflows/ci.yml`）现已加入三条不读 `.env`、不联网模型的离线校验（HR、市场、Skill），并在 lint job 追加只读 `python scripts/sync_skills.py --check`；tests job 根测试步骤使用 `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v`，随后显式运行 `python -m unittest discover -s tests/test_hardening -v`（23 个纯合成加固测试，根发现已覆盖，此步固化该层）；CI 仍不运行本机 `replay_gate.py`、不读本机 `.env`/语料/画像/数据库，也不替代本机语料回放与直连手机设备层测试；main 已推送（`7391d35` 及本记录后续提交），云端实际执行结果仍以 GitHub Actions 为准待确认/后续核查。
 - 真机设备层（R4）六项清单已于 2026-12-25 基于本机脱敏证据全部通过：发现/绑定、只读 doctor、读屏/截图尺寸、点击/滑动/文本输入与输入法恢复（含 FlyIME 限制与 ADBKeyBoard 核对）、设备锁、断开/重连；证据保存在本机忽略目录 `data/acceptance/2026-12-25-device-layer/`，不含序列号、原始 XML、截图或聊天正文；设备层不依赖真实 HR 内容，重连验证只读且未重放业务动作。
 - 2026-12-25 本地最终验收记录（含未通过项与残留）见本文第六节；它是确定性/本机证据结论，不是“全部通过”或“真机通过”声明；R3 未达门槛已由用户于 2026-12-25 明确决定记录豁免（不等于通过，未通过事实保留）。
 
