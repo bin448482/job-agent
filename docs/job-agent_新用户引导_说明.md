@@ -9,8 +9,9 @@ job-agent 是运行在你自己电脑上的求职助手：通过命令行和 ADB
 首次使用需要准备：
 
 - **Python 3.13 与项目虚拟环境 `.venv`**：依赖装在 `.venv` 里，和系统 Python 隔离。安装命令见 [README 快速开始](../README.md#快速开始)。
-- **Android SDK Platform-Tools（ADB）**：手机通过 USB 连接，`adb devices -l` 能列出目标手机。
-- **一台开启 USB 调试的安卓手机**：首次连接需在手机上允许 USB 调试，`adb devices -l` 中目标状态应为 `device`。
+- **Android SDK Platform-Tools（ADB）**：电脑端安装步骤（Windows/Linux）见[新用户使用说明 · 1. 准备环境](job-agent_新用户使用说明.md#1-准备环境)；用只读 `adb version` 确认，必要时在 `.env` 把 `ADB_PATH` 设为绝对路径（配置只读 `.env`、不读系统环境变量）。
+- **一台开启 USB 调试的安卓手机**：在手机上打开“开发者选项”（常见入口：设置 → 关于手机 → 连续点击版本号约 7 次，不同品牌菜单可能不同）和“USB 调试”，连接后由用户本人在弹窗点“允许 USB 调试”；`adb devices -l` 中目标状态应为 `device`（步骤见[新用户使用说明 · 2. 连接安卓手机](job-agent_新用户使用说明.md#2-连接安卓手机)）。
+- **ADBKeyBoard 输入法（发送消息必需）**：发送消息固定使用 ADBKeyBoard（`.env` 的 `ADB_KEYBOARD_PACKAGE`，默认 `com.android.adbkeyboard`）。从其公开仓库（如 `https://github.com/senzhk/ADBKeyBoard`）获取 APK，连好手机后用 `adb install <apk 路径>` 安装（占位路径换成自己的文件）；不需要设为默认输入法——程序发送前临时启用/选择该包名下唯一注册组件，结束后恢复原默认输入法。用只读 `adb shell ime list -a -s` 或 `python -m cli doctor check` 的 `adb.ime` 项确认该包恰好注册一个组件（无唯一设备/ADB 不可用时 `SKIP`，包未注册或多个组件时 `ERROR`）。
 - **仓库根目录的 `.env` 配置文件**：从 `.env.example` 复制，只读取该文件、不读取系统环境变量；`.env` 已被 git 忽略。未读 HR 需要其中的 `LLM_*` 配置，新职位固定招呼不需要。
 
 引导入口是 `job-agent-onboarding` skill（`skills/job-agent-onboarding/SKILL.md`）；bot / agent 第一次接触新用户时按该 skill 的流程引导，而不是让用户先记内部 workflow 名称。
@@ -19,13 +20,13 @@ job-agent 是运行在你自己电脑上的求职助手：通过命令行和 ADB
 
 纯问候/无背景表达（“你好”“我该做什么”“怎么开始”“第一次用”）同样进入完整引导；未提手机时先只读体检再分流，不默认已连机。打开后的顺序：
 
-0. **环境还没备好先停**：用户表示还没装环境，或运行 `python` 报 `No module named cli`、缺 `.env`、找不到 `python` 时，先停在准备步骤：在仓库根建 Python 3.13 `.venv`、装依赖、装 Android SDK Platform-Tools（ADB）、手机开 USB 调试、从 `.env.example` 复制为 `.env`（只从该文件读取、不读系统环境变量）；`doctor fix` 只在 CLI 能运行后用于本地安全修复，不跳进 workflow。
+0. **环境还没备好先停**：用户表示还没装环境，或运行 `python` 报 `No module named cli`、缺 `.env`、找不到 `python` 时，先停在准备步骤：在仓库根建 Python 3.13 `.venv`、装依赖、安装 Android SDK Platform-Tools（ADB；Windows 解压后把 `platform-tools` 加 `PATH`，或在 `.env` 把 `ADB_PATH` 设为 `adb.exe` 绝对路径；Linux 用 `adb` 包或 Platform-Tools）、手机打开开发者选项（常见入口：设置 → 关于手机 → 连续点击版本号约 7 次，品牌菜单可能不同）并开启 USB 调试、安装 ADBKeyBoard 输入法（`adb install <apk 路径>`，不要求设为默认输入法，用 `adb.ime` 只读核验恰好一个注册组件）、从 `.env.example` 复制为 `.env`（只从该文件读取、不读系统环境变量）；`doctor fix` 只在 CLI 能运行后用于本地安全修复，不跳进 workflow。
 1. **先白话说明能做什么、不能做什么**：用一两句说清这套工具会真的操作手机、可能真的发消息和删会话，以及核心流程已有真机现场运行记录、同时仍有部分边界和异常情形待确定性验收覆盖；验收以合同测试、固定页面回放、直连手机设备层测试与离线合成黄金集为准，真实 BOSS 运行只作现场观察，不把离线结果冒称为“真机通过”。
 2. **先看只读状态**：先跑只读的 `python -m cli doctor check`，把环境是否就绪、设备是否连上告诉用户；这一步不碰真实 BOSS 流程。默认输出是多行文本（`--json` 才单行结构化）；退出码 0=没有要修的发现（可含 SKIP）、1=有 ERROR、2=有 CONFIG_ERROR；`PASS`=已查且就绪、`SKIP`=前置未满足没查（不代表通过也不代表已修）、`CONFIG_ERROR`/`ERROR`=需处理。逐项白话解释，不只贴英文码；任一非 PASS 先按映射修一项、重跑只读检查，不直接跑 workflow。
 3. **用白话选项让用户选（每个带前置）**：把入口组织成“体检 / 未读 HR / 新职位 / 清理 / 自动运行”这类日常说法，并在每个选项后说明前置与真实后果（见第四节）。不要一上来就让新用户挑 `unread-messages`、`new-jobs`、`cleanup` 这种内部命令名。无画像时先转 `resume-interview` 初始化并确认，完成后再回体检复检选动作，不先抛五选一。
 4. **再解释常用词**：`SERIAL`（手机序列号，来自 `adb devices -l` 第一列，是占位符、不得编造）、unknown（结果不明，如点了发送却看不到回显）、Inbox / 待办（程序拿不准、留给用户核对的事）、画像（本机资料库，只有用户确认过的事实才用于回复）、副作用（真的会改变手机状态，如发消息、删会话）、检查点（程序中途停下存的进度，下次接着跑）、探针 probe（固定合成连通性测试）、预检 preflight（开工前只读检查）、schema（数据库结构）、trace（操作日志）、IME（输入法），以及 `sent`/`no_reply`/`blocked`/`not_found` 等结果码。
 
-体检失败 → 下一步（摘要，完整表见 SKILL）：缺 `.env`/配置错误先从 `.env.example` 复制补齐；数据库文件/目录或 ADB server 本地问题在用户明确要求/排查后用 `python -m cli doctor fix`；设备无输出/`unauthorized`/`offline`/多台走手机分支（开 USB 调试、点允许、重连、按序列号确认目标）；画像缺失转 `resume-interview`；探针在普通 check 默认不发（SKIP 不是故障），`--workflow unread-messages` 默认合成探针（`--no-probe-llm` 关闭），其他检查需显式 `--probe-llm`，`fix` 不允许探针。
+体检失败 → 下一步（摘要，完整表见 SKILL）：缺 `.env`/配置错误先从 `.env.example` 复制补齐；数据库文件/目录或 ADB server 本地问题在用户明确要求/排查后用 `python -m cli doctor fix`；ADB 找不到时安装 Android SDK Platform-Tools 或在 `.env` 核对/设置 `ADB_PATH`；设备无输出/`unauthorized`/`offline`/多台走手机分支（开 USB 调试、点允许、重连、按序列号确认目标）；`adb.ime` 报配置包未注册或多个组件时安装 ADBKeyBoard（`adb install <apk 路径>`）并核对 `.env` 的 `ADB_KEYBOARD_PACKAGE`（不要求设为默认输入法）；画像缺失转 `resume-interview`；探针在普通 check 默认不发（SKIP 不是故障），`--workflow unread-messages` 默认合成探针（`--no-probe-llm` 关闭），其他检查需显式 `--probe-llm`，`fix` 不允许探针。
 
 没有手机也能先做本地事项：只读体检、`inbox list` 看待办摘要/`inbox show` 看指定详情（唯一展示正文入口，汇报不贴正文）、初始化画像、有样本时市场分析；设备类动作等连上且画像/配置就绪后再做。
 
@@ -52,7 +53,7 @@ job-agent 是运行在你自己电脑上的求职助手：通过命令行和 ADB
 ## 五、手机可以随时断开
 
 - 用户可以在任何时候拔线或关闭 USB 调试，不需要先征得程序同意；中途想停也可以在终端按 Ctrl+C 或直接拔线，已发出的可能已经生效、停下后不重发。
-- `adb devices -l` 连不上时按分支处理：无输出开开发者选项与 USB 调试并换数据线/USB 口；`unauthorized` 由用户在手机上点“允许 USB 调试”；`offline` 重连/重新授权；多台 `device` 时按第一列序列号确认目标再选 `--serial`。解锁、登录、系统权限授权只能用户自己完成；`SERIAL` 是第一列占位符，不得编造。处理后重跑 `adb devices -l` 与只读 `python -m cli doctor check`。
+- `adb devices -l` 连不上时按分支处理：无输出时开开发者选项（常见入口：设置 → 关于手机 → 连续点击版本号约 7 次，品牌菜单可能不同）与 USB 调试并换数据线/USB 口；`unauthorized` 由用户在手机上点“允许 USB 调试”；`offline` 重连/重新授权；多台 `device` 时按第一列序列号确认目标再选 `--serial`。解锁、登录、系统权限授权只能用户自己完成；`SERIAL` 是第一列占位符，不得编造。处理后重跑 `adb devices -l` 与只读 `python -m cli doctor check`。发送消息依赖的 ADBKeyBoard 输入法（`ADB_KEYBOARD_PACKAGE` 默认 `com.android.adbkeyboard`，`adb install <apk 路径>` 安装）不要求设为默认输入法，程序发送前临时启用/选择并恢复；用 `adb.ime` 只读核验恰好一个注册组件。
 - 运行中断开连接会让当前步骤停止，或产生 unknown / 未核实状态；此时保留现场，不重放动作（发送、删除尤其不重放，因为第一次可能已经成功）。
 - 重新连接后，先跑只读的 `python -m cli doctor check` 确认设备与配置就绪，再决定是否继续；不承诺自动重连或自动续跑，续跑由用户重新触发命令完成。
 
@@ -90,6 +91,6 @@ unknown/待办：<有无 unknown、Inbox 待办编号或摘要，下一步只读
 
 ## 九、维护者同步要求
 
-- 本文与 `job-agent-onboarding` skill 的引导语义必须一致；修改默认策略或工作流边界时，同步更新 skill、本文件、README 入口和各目录索引。
+- 本文与 `job-agent-onboarding` skill 的引导语义必须一致；修改默认策略、工作流边界或环境前置（ADB 安装/`ADB_PATH`、开发者选项与 USB 调试、ADBKeyBoard 与 `adb.ime`）时，同步更新 skill、本文件、README 入口和各目录索引。
 - skill 源在 `skills/job-agent-onboarding/SKILL.md`，运行时副本在 `.claude/skills/` 与 `.agents/skills/`，按 [Skill 管理与 Agent 配置指南](Skill管理与Agent配置指南.md) 同步。
 - 合成评估案例在 `evals/skills/job-agent-onboarding/cases.json`，覆盖零背景首次引导、五类默认全开且无确认、真实 auto run、手机可断开 / unknown、隐私与数据流、验收边界与汇报，并新增纯问候、环境前置、序列号来源、体检失败映射、无手机无画像本地顺序、设备恢复、中途停止与 unknown 正向路径、术语与汇报模板等零背景场景。

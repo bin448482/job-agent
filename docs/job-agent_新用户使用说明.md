@@ -16,7 +16,7 @@
 | 步骤 | 做什么 | 需要什么 | 你会看到什么 |
 |---|---|---|---|
 | 1 | 准备 Python 3.13 虚拟环境、依赖、ADB 和 `.env` | 你的电脑 | `python -m cli --help` 可用、`adb version` 有版本 |
-| 2 | 连接安卓手机并授权 USB 调试 | 安卓手机、可传数据的 USB 线 | `adb devices -l` 中出现一台 `device` |
+| 2 | 开启 USB 调试并连接安卓手机，安装 ADBKeyBoard 输入法 | 安卓手机、可传数据的 USB 线、ADBKeyBoard APK | `adb devices -l` 中出现一台 `device` |
 | 3 | 运行只读体检 | 第 1、2 步 | 每项检查的状态与退出码 |
 | 4 | 先选一个安全入口（推荐从只读开始） | 按入口决定 | 单行 JSON 结果或扫描摘要 |
 | 5 | 看懂结果、待办、`unknown` 与中断 | 第 4 步的输出 | 下一步该核对、处理还是重跑 |
@@ -30,8 +30,23 @@
 
 - 已经拿到本仓库（Git 克隆或解压出的目录）。
 - 安装了 **Python 3.13**；项目使用 Python 标准库、Pydantic v2、SQLite，依赖在 `.venv` 中隔离安装。
-- 安装了 **Android SDK Platform-Tools（包含 ADB 命令）**，并让 `adb` 能在终端中运行。
+- 电脑端安装 **Android SDK Platform-Tools（包含 ADB 命令）**，并让 `adb` 能在终端中运行（安装方法见下文“电脑端安装 ADB”）。
+- 准备一台安卓手机、**支持数据传输**的 USB 线；发送消息还需要在手机上安装 ADBKeyBoard 输入法（见第 2 步）。
 - 下面所有命令都在**仓库根目录**执行。
+
+### 电脑端安装 ADB（Android SDK Platform-Tools）
+
+程序通过 Android SDK Platform-Tools 里的 `adb` 操作手机。配置只读取仓库根目录的 `.env` 文件，**不读取系统环境变量**：其中 `ADB_PATH` 默认是 `adb`，也接受本机 `adb` 可执行文件的绝对路径。
+
+- **Windows**：从 Android 开发者官网获取 Android SDK Platform-Tools 压缩包，解压到本机目录，把其中的 `platform-tools` 文件夹加入 `PATH`，然后重开终端运行 `adb version`。如果不想改 `PATH`，更简单的做法是在仓库根目录 `.env` 里把 `ADB_PATH` 设为 `adb.exe` 的绝对路径（下面路径按你的实际解压位置替换）：
+  ```dotenv
+  ADB_PATH=C:\path\to\platform-tools\adb.exe
+  ```
+- **Linux / Ubuntu**：可以用系统包 `sudo apt update && sudo apt install adb`，或同样从 Android 开发者官网下载 Platform-Tools 压缩包解压并把 `platform-tools` 加入 `PATH`；也可以在 `.env` 把 `ADB_PATH` 设为绝对路径，例如（按实际位置替换）：
+  ```dotenv
+  ADB_PATH=/path/to/platform-tools/adb
+  ```
+- 两平台都用只读的 `adb version` 确认终端能找到 ADB；实际版本号以你安装的 Platform-Tools 输出为准（本文不写死版本号）。如果仍提示 `adb` 不是可识别命令，按下面“常见失败怎么办”处理，并核对 `.env` 的 `ADB_PATH` 是否指向真实文件。
 
 ### Windows PowerShell
 
@@ -63,6 +78,7 @@ python -m cli doctor check
 
 - 程序只读取仓库根目录的 `.env` 文件，**不读取系统环境变量**。`.env` 已被 `.gitignore` 忽略，禁止提交真实值。
 - 从 `.env.example` 复制后按需填。示例中所有键及默认值见 [`.env.example`](../.env.example) 和 [配置指南](../config/AGENTS.md)。
+- `ADB_PATH` 默认 `adb`，也可以填本机 ADB 可执行文件的绝对路径；`ADB_KEYBOARD_PACKAGE` 默认 `com.android.adbkeyboard`，是发送消息使用的 ADBKeyBoard 输入法包名（安装与检查见第 2 步）。
 - 未读 HR 相关流程需要完整的 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`；`new-jobs` 使用固定招呼、不调用 LLM，因此不需要这些键。
 - 不要把真实密钥写进 `.env.example`、文档、聊天或提交记录。
 
@@ -81,7 +97,7 @@ python -m cli doctor check
 | `python` 版本不是 3.13 或找不到 | 系统有多版本 Python 或未安装 3.13 | Windows 用 `py -3.13`；Linux 用 `python3.13`；都从仓库根目录运行 |
 | `No module named cli` | 不在仓库根目录，或 `.venv` 没激活 | 回到仓库根目录并重新激活 `.venv`；若 PowerShell 不允许执行 `Activate.ps1`，可直接用 `.\.venv\Scripts\python.exe -m cli ...` 调用虚拟环境中的解释器 |
 | `No module named pydantic` 等依赖缺失 | 依赖没装进当前环境 | 在 `.venv` 中重新运行 `python -m pip install -r requirements.txt` |
-| `adb` 不是可识别命令 | Platform-Tools 没装或没加入 `PATH` | 安装 Android SDK Platform-Tools 并加入 `PATH`，或在 `.env` 把 `ADB_PATH` 设为绝对路径 |
+| `adb` 不是可识别命令 | Platform-Tools 没装、没加入 `PATH`，或 `.env` 的 `ADB_PATH` 不对 | 按上文“电脑端安装 ADB”安装 Platform-Tools 并加入 `PATH`，或在 `.env` 把 `ADB_PATH` 设为 `adb.exe` / `adb` 的绝对路径 |
 | 体检报 `.env` 缺失或配置错误 | 还没复制 `.env` 或键值写错/缺键 | `Copy-Item .env.example .env`（Linux 用 `cp`）后补齐需要的键，再重跑只读体检 |
 | 体检报 `CONFIG_ERROR` / `ERROR` | 配置、ADB、设备、数据库或画像存在问题 | 按第 3 步的体检映射先修一项，再重跑 `python -m cli doctor check`，不要直接跑工作流 |
 
@@ -89,7 +105,7 @@ python -m cli doctor check
 <summary>为什么用 `.venv`，以及默认配置是什么</summary>
 
 - `.venv` 是项目专属的 Python 环境文件夹，和系统 Python 隔离；`requirements.txt` 固定了作者验证过的依赖版本。
-- `.env.example` 中的常用默认值：`BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`、`MESSAGE_CLEANUP_DAYS=7`、`VISUAL_REVIEW_MODE=fallback`、`LLM_TIMEOUT_S=60`。
+- `.env.example` 中的常用默认值：`ADB_PATH=adb`、`ADB_KEYBOARD_PACKAGE=com.android.adbkeyboard`、`BATCH_SIZE=5`、`DAILY_JOB_LIMIT=10`、`JOB_COOLDOWN_MINUTES=30`、`MESSAGE_CLEANUP_DAYS=7`、`VISUAL_REVIEW_MODE=fallback`、`LLM_TIMEOUT_S=60`。
 - 默认业务库是 `data/job_agent.sqlite3`，操作日志（trace）默认写入 `data/logs/`；两者都在被忽略的 `data/` 下。
 - `requirements-dev.txt` 是开发期额外的检查工具（例如 Ruff）；只运行工具不需要装它。
 - 配置对象不可变，未知键、非法值会报错；体检错误信息只显示键名和行号，不回显值或密钥。
@@ -100,14 +116,17 @@ python -m cli doctor check
 
 ### 操作步骤
 
-1. 在手机上打开“开发者选项”和“USB 调试”。
-2. 用**支持数据传输**的 USB 线连接电脑，手机解锁并保持亮屏。
-3. 手机弹出“允许 USB 调试吗？”时，由你本人在手机上点允许。
-4. 在仓库根目录运行：
+1. 在手机上打开“开发者选项”：常见入口是“设置 → 关于手机”，连续点击“版本号”约 7 次并按屏幕提示确认；不同品牌或系统版本的菜单名称和入口可能不同（例如可能在“系统”或“更多设置”里），以手机实际菜单为准。
+2. 在“开发者选项”中打开“USB 调试”。
+3. 用**支持数据传输**的 USB 线连接电脑，手机解锁并保持亮屏。
+4. 手机弹出“允许 USB 调试吗？”时，由你本人在手机上点“允许 USB 调试”。
+5. 在仓库根目录运行：
 
 ```powershell
 adb devices -l
 ```
+
+部分品牌在“开发者选项”里另有“USB 调试（安全设置）”或“输入模拟”类开关；如果点击/打字不生效，可按厂商官方说明检查。这里只作提示，本项目不要求也不指导你修改系统安全设置；解锁、登录、系统权限授权、安装应用等仍只能由你本人在手机上完成。
 
 ### 预期结果
 
@@ -124,16 +143,32 @@ R5CT30XXXXXX    device
 
 | 输出 | 含义 | 你在手机或线缆上做什么 | 处理后 |
 |---|---|---|---|
-| 无输出、只有表头，或设备未列出 | 电脑没认到手机 | 开启开发者选项与 USB 调试；换能传数据的线和电脑 USB 口；保持解锁亮屏 | 重跑 `adb devices -l`，再 `python -m cli doctor check` |
+| 无输出、只有表头，或设备未列出 | 电脑没认到手机 | 开启开发者选项（设置→关于手机→连续点击版本号约 7 次，不同品牌菜单可能不同）与 USB 调试；换能传数据的线和电脑 USB 口；保持解锁亮屏 | 重跑 `adb devices -l`，再 `python -m cli doctor check` |
 | `unauthorized` | 手机还没允许这台电脑调试 | 在手机弹窗点“允许 USB 调试”（只能你本人点） | 重跑 `adb devices -l`，再 `python -m cli doctor check` |
 | `offline` | 连接掉了或不稳定 | 拔线重连，必要时重新授权；换线/换口重试 | 重跑 `adb devices -l`，再 `python -m cli doctor check` |
 | 多台都显示 `device` | 同时连了多台手机 | 按第一列序列号确认目标；不用的先断开，或在命令里显式带 `--serial SERIAL` | 重跑 `adb devices -l` 确认目标，再 `python -m cli doctor check` |
 
 解锁、登录、系统权限授权、安装 BOSS 应用等只能在手机上由你完成，程序不能代做。
 
-没有手机时也能先做本地事项：
+### 安装 ADBKeyBoard 输入法（发送消息必需）
 
-- 只读体检：`python -m cli doctor check`
+程序发送消息时固定通过 ADBKeyBoard 输入法注入文本：键名 `ADB_KEYBOARD_PACKAGE` 来自 `.env`，默认 `com.android.adbkeyboard`。新职位固定招呼、未读回复、Inbox 人工回复等真实发送路径都使用它；ADBKeyBoard 不是可选或仅供测试的输入法。
+
+1. 在手机上安装 ADBKeyBoard APK。它的公开仓库是 `https://github.com/senzhk/ADBKeyBoard`，按该仓库说明获取 APK 文件；在手机连好、`adb devices -l` 显示目标为 `device` 后，在仓库根目录运行（把占位符 `<apk 路径>` 换成你自己下载的 APK 文件路径）：
+   ```powershell
+   adb install <apk 路径>
+   ```
+   手机上出现安装确认或权限弹窗时由你本人操作；不要把 APK 路径、序列号或凭据写进仓库、文档或提交记录。
+2. 安装后**不需要**把它设为默认输入法。程序发送消息前会读取当前默认输入法，用 `adb shell ime list -a -s` 检查配置包名下是否恰好注册一个组件，临时启用并选择它；发送结束后再恢复原默认输入法。你平时仍可照常使用自己原来的输入法。`doctor check` / `doctor fix` 本身不安装应用、也不切换输入法，临时切换只发生在真正发送消息的流程里。
+3. 只读确认：运行 `adb shell ime list -a -s` 应能看到以 `com.android.adbkeyboard/` 开头的组件（包名按你的 `ADB_KEYBOARD_PACKAGE` 核对），或运行 `python -m cli doctor check` 看 `adb.ime` 项。`adb.ime` 要求该包名在手机上**恰好注册一个**输入法组件：恰好一个时 `PASS`；没有唯一就绪的 `device` 或 ADB 不可用时 `SKIP`（这只表示没查，要先连好唯一设备再复检）；该包未注册、注册了多个组件或查询失败时为 `ERROR`。
+4. 如果 `adb.ime` 报该包未注册：确认 ADBKeyBoard 已安装、包名与 `ADB_KEYBOARD_PACKAGE` 一致；必要时重新安装同包名输入法。若报该包有多个组件：只保留/使用该包名下的一个组件，或把 `ADB_KEYBOARD_PACKAGE` 改为手机上唯一已注册组件、且支持程序使用的 ADB 广播输入协议的 ADBKeyBoard 输入法包名。修改 `.env` 后重跑只读 `python -m cli doctor check` 复检。
+
+### 没有手机时也能做（不需要运行真实手机）
+
+以下本地和离线检查不需要连接真实手机；本文的电脑端/手机端准备步骤本身也不构成真机验收（真机观察与确定性验收边界见 6.4 节和[测试验收体系说明](job-agent_测试验收体系_说明.md)）：
+
+- 只读体检：`python -m cli doctor check`（设备相关项显示 `SKIP` 表示没查，不代表通过）
+- 本地/离线自动测试：`python -m unittest discover -s tests -v`（使用合成夹具，不需要真实手机，也不能冒称为真机通过）
 - 看待办摘要/详情：`python -m cli inbox list`、`python -m cli inbox show ITEM`（需已有同步数据）
 - 初始化或维护画像：`python -m cli profile ...`
 - 已有采集岗位样本、已确认画像和有效 LLM 配置时运行岗位市场分析：`python -m cli market analyze ...`
@@ -172,12 +207,13 @@ python -m cli doctor check --json
 |---|---|---|
 | `.env` 缺失或配置错误（`CONFIG_ERROR`） | 本机配置文件没建好或填得不对 | 从 `.env.example` 复制为 `.env` 并补齐键，重跑只读体检 |
 | 数据库文件/目录/可写性（`ERROR` 或 `SKIP`） | 本地数据库或目录还没初始化，或权限不对 | 在你明确要求或排查后运行 `python -m cli doctor fix`，再重跑只读体检；已有文件不会被覆盖 |
-| 找不到 ADB（`ERROR`） | 电脑上没找到手机调试工具 | 安装 Android SDK Platform-Tools 并加入 `PATH`，再重跑 |
+| 找不到 ADB（`ERROR`） | 电脑上没找到手机调试工具 | 按第 1 步“电脑端安装 ADB”安装 Android SDK Platform-Tools 并加入 `PATH`，或在 `.env` 把 `ADB_PATH` 设为绝对路径，再重跑 |
 | ADB server 未响应（`ERROR`） | ADB 后台服务没起来 | 用 `python -m cli doctor fix` 启动，再重跑 |
 | 设备无输出、`unauthorized`、`offline`、多台设备（`ERROR`） | 手机没连好、没授权、掉线或多台同时连着 | 按第 2 步的分支表处理，再重跑 `adb devices -l` 和 `doctor check` |
+| 输入法 `adb.ime` 报配置包未注册或注册了多个组件（`ERROR`） | 手机上没有检测到配置的 ADBKeyBoard 包名，或该包名下组件不唯一（查询失败时也会报 `ERROR`，先查 ADB 连接） | 按第 2 步“安装 ADBKeyBoard 输入法”用 `adb install <apk 路径>` 安装；核对 `ADB_KEYBOARD_PACKAGE`（默认 `com.android.adbkeyboard`）与手机一致，必要时改为手机上唯一已注册组件并支持该 ADB 广播输入协议的包名；再重跑只读体检 |
 | 画像缺失（例如 `profile_missing`） | 还没有你确认过的本机资料库 | 先按[画像说明](job-agent_画像初始化与增量补充_设计说明.md)或 `resume-interview` skill 初始化并确认，再回来复检 |
 | 探针 `SKIP` 或 LLM 配置缺失 | 普通体检默认不发探针；未读检查才默认发固定合成探针 | 普通体检的探针 `SKIP` 不是故障；检查模型连通性用 `python -m cli doctor check --workflow unread-messages`；配置缺失先补 `.env` |
-| 应用 / 输入法检查 `SKIP` | 没有唯一可用设备，这一版本先跳过 | 先把手机连成唯一 `device`，再重跑 |
+| 应用 / 输入法检查 `SKIP` | 没有唯一可用设备，或 ADB 不可用，这一项先跳过 | 先把手机连成唯一 `device` 并确认 ADB 可用，再重跑；`SKIP` 不代表通过 |
 
 任一非 `PASS` 时，先按上表修**一项**，重跑只读 `python -m cli doctor check`；修好之前不要直接跑工作流。
 
@@ -196,7 +232,7 @@ python -m cli doctor fix --workflow unread-messages
 ```
 
 - 只在 CLI 已经能运行后使用；做受支持的本地安全修复（补齐缺失的数据库/目录、启动 ADB server 等）。
-- 不安装 Python、不安装 ADB、不修改 `PATH`、不安装手机应用、不切换输入法、不覆盖已有配置或数据库。
+- 不安装 Python、不安装 ADB、不修改 `PATH`、不安装手机应用、不切换输入法、不覆盖已有配置或数据库（发送消息时临时启用/选择 ADBKeyBoard 并恢复原默认输入法由发送流程在运行期完成，不是 `doctor fix` 做的）。
 - `--workflow unread-messages` 只创建缺失的模板/目录（如空事实画像、提示词/评估目录），保留已有文件。
 - 修完后仍然重跑只读 `python -m cli doctor check` 复检。
 - 体检通过只是本机环境就绪，**不是实机工作流验收**。
@@ -550,7 +586,8 @@ python -m cli inbox dismiss review:<id> --note "用户确认的处理说明"
 |---|---|---|
 | `.env` 缺失、`CONFIG_ERROR` | 配置没建或键值错 | 从 `.env.example` 复制并补齐，重跑只读体检 |
 | `No module named cli` | 目录或虚拟环境不对 | 回仓库根目录并激活 `.venv` |
-| `adb` 找不到 / 设备 `unauthorized` / `offline` / 多台 | 设备未就绪 | 按第 2 步分支表处理，重跑 `adb devices -l` 与 `doctor check` |
+| `adb` 找不到 / 设备 `unauthorized` / `offline` / 多台 | ADB 或设备未就绪 | `adb` 找不到按第 1 步安装或核对 `ADB_PATH`；设备问题按第 2 步分支表处理，重跑 `adb devices -l` 与 `doctor check` |
+| `adb.ime` 报包未注册/多个组件，或发送返回 `input_method_unavailable` / `input_method_prepare_failed` | 发送消息依赖的 ADBKeyBoard 输入法包未安装/未注册或组件不唯一 | 按第 2 步安装 ADBKeyBoard（`adb install <apk 路径>`）、核对 `.env` 的 `ADB_KEYBOARD_PACKAGE`；不需要设为默认输入法；用 `adb shell ime list -a -s` 和 `doctor check` 的 `adb.ime` 只读复检 |
 | `profile_missing` / `profile_invalid` | 画像缺失或不合法 | 用 `profile` 命令或 `resume-interview` 初始化、确认，回来复检 |
 | `preflight_failed` | 未读开工前的共享预检或探针失败 | 看返回的稳定原因码，修配置/画像/提示词/隐私；用 `doctor check --workflow unread-messages` 复检，不直接跑工作流 |
 | `llm_http_error` / `llm_timeout` / `llm_transport_error` / `llm_probe_invalid` | 模型端点或配置有问题 | 检查 `.env` 的 `LLM_BASE_URL`/`LLM_MODEL`/`LLM_API_KEY`/`LLM_TIMEOUT_S`，再跑 `python -m cli doctor check --workflow unread-messages` |
@@ -640,6 +677,7 @@ Inbox 的 `list` 显示的是上次同步结果，不是手机此刻的实时未
 | 想深入什么 | 去看 |
 |---|---|
 | 环境命令速查、项目总览 | [README 快速开始](../README.md#快速开始)、[README 命令一览](../README.md#命令一览) |
+| Android/ADB 环境准备（电脑端安装 ADB、开发者选项与 USB 调试、ADBKeyBoard 安装与 `adb.ime`） | 本文第 1 步“电脑端安装 ADB”、第 2 步“操作步骤”与“安装 ADBKeyBoard 输入法（发送消息必需）” |
 | agent / bot 的首次引导语义与默认策略 | [新用户引导说明](job-agent_新用户引导_说明.md)、[`job-agent-onboarding` skill](../skills/job-agent-onboarding/SKILL.md) |
 | 定制话术、事实修正闭环、黄金集 | [黄金测试集与话术定制使用说明](job-agent_黄金测试集与话术定制_使用说明.md) |
 | 画像导入、事实确认、简历 | [画像初始化与增量补充设计说明](job-agent_画像初始化与增量补充_设计说明.md)、[`resume-interview` skill](../skills/resume-interview/SKILL.md) |
@@ -673,7 +711,7 @@ Inbox 的 `list` 显示的是上次同步结果，不是手机此刻的实时未
 | 预检（preflight） | 正式开工前对配置、画像、提示词和隐私的只读检查；失败则不打开会话 |
 | trace | 每步设备动作的本机日志，默认在 `data/logs/`，用于排障 |
 | schema | 数据库表结构；不匹配时程序停止并报告，不自动迁移或覆盖 |
-| IME | 手机输入法程序；打字发送依赖输入法，体检只读核对注册组件 |
+| IME | 手机输入法程序；发送消息依赖 ADBKeyBoard 输入法（`ADB_KEYBOARD_PACKAGE`，默认 `com.android.adbkeyboard`），体检只读核对配置包名是否恰好注册一个组件，不要求设为默认输入法 |
 | `needs_user` / `halted` | `auto run` 需要用户处理并停机的标记；`status=halted` 时退出码 1 |
 
 ### 本文维护约定

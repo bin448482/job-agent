@@ -88,6 +88,12 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 
 ### 1. 安装运行依赖
 
+开始前先准备好 Android/ADB 环境（逐步操作与排障见[新用户使用说明 · 1. 准备环境](docs/job-agent_新用户使用说明.md#1-准备环境)与[2. 连接安卓手机](docs/job-agent_新用户使用说明.md#2-连接安卓手机)）：
+
+- **电脑端 ADB**：Windows 从 Android 开发者官网获取 Android SDK Platform-Tools 压缩包，解压后把 `platform-tools` 加入 `PATH`，或在仓库根目录 `.env` 把 `ADB_PATH` 设为本机 `adb.exe` 的绝对路径；Linux 用 `sudo apt install adb` 或 Platform-Tools。程序只读 `.env`，用只读 `adb version` 确认。
+- **手机 USB 调试**：打开开发者选项（常见入口：设置 → 关于手机 → 连续点击版本号约 7 次；品牌菜单可能不同）并开启“USB 调试”，用支持数据传输的 USB 线连接电脑，在手机弹窗由你本人点“允许 USB 调试”；解锁、登录、系统权限授权只能你本人在手机上完成。
+- **ADBKeyBoard 输入法（发送消息必需）**：从公开仓库 `https://github.com/senzhk/ADBKeyBoard` 获取 APK，连好手机后运行 `adb install <apk 路径>` 安装（占位路径换成你下载的文件）；`ADB_KEYBOARD_PACKAGE` 默认 `com.android.adbkeyboard`。不需要设为默认输入法——程序发送前临时启用/选择该包名下唯一注册组件，结束后恢复原默认输入法。用 `adb shell ime list -a -s` 或 `python -m cli doctor check` 的 `adb.ime` 项只读确认该包恰好注册一个组件（无唯一设备/ADB 不可用时 `SKIP`，包未注册或多个组件时 `ERROR`）。
+
 在 Windows PowerShell 的仓库根目录运行（`.venv` 是项目专属的 Python 环境文件夹，装依赖用它、和系统 Python 互不干扰）：
 
 ```powershell
@@ -106,7 +112,7 @@ List of devices attached
 R5CT30XXXXXX    device
 ```
 
-第一列就是下面命令里的 `SERIAL`。常见异常先这样处理，再重跑 `adb devices -l` 与只读 `python -m cli doctor check`：无输出/设备未列出是没开 USB 调试或线缆没连上，先开开发者选项与 USB 调试并换数据线/USB 口；`unauthorized` 是手机还没点"允许 USB 调试"，请你在手机上点允许；`offline` 是没连上或连接不稳定，拔线重连或重新授权；多台显示 `device` 时先按第一列序列号确认目标手机是哪台，再在命令里带 `--serial SERIAL`。`SERIAL` 是第一列占位符，不要编造随机序列号；解锁、登录、系统权限只能你在手机上完成。
+第一列就是下面命令里的 `SERIAL`。常见异常先这样处理，再重跑 `adb devices -l` 与只读 `python -m cli doctor check`：无输出/设备未列出是没开 USB 调试或线缆没连上，先按[新用户使用说明第 2 步](docs/job-agent_新用户使用说明.md#2-连接安卓手机)开开发者选项与 USB 调试并换数据线/USB 口；`unauthorized` 是手机还没点"允许 USB 调试"，请你在手机上点允许；`offline` 是没连上或连接不稳定，拔线重连或重新授权；多台显示 `device` 时先按第一列序列号确认目标手机是哪台，再在命令里带 `--serial SERIAL`。`SERIAL` 是第一列占位符，不要编造随机序列号；解锁、登录、系统权限只能你在手机上完成。
 
 零背景新用户看到体检多行输出里的 `SKIP` 是“前置没满足没查、不代表通过”，`CONFIG_ERROR`/`ERROR` 先按新用户引导说明的映射修一项再重跑只读体检，不要直接跑工作流。
 
@@ -129,7 +135,7 @@ python -m cli doctor check
 adb devices -l
 ```
 
-如果发行版仓库没有 Python 3.13，请先按该发行版的文档安装 Python 3.13，再从 `python3.13 -m venv .venv` 开始。手机首次连接时需在设备上允许 USB 调试，并确认 `adb devices -l` 中目标状态为 `device`。
+如果发行版仓库没有 Python 3.13，请先按该发行版的文档安装 Python 3.13，再从 `python3.13 -m venv .venv` 开始。手机首次连接时需在设备上允许 USB 调试，并确认 `adb devices -l` 中目标状态为 `device`；发送消息还需要安装 ADBKeyBoard 输入法（见上文前置与[新用户使用说明第 2 步](docs/job-agent_新用户使用说明.md#2-连接安卓手机)）。
 
 没有安卓设备也可以先走本地/合成路径：运行 `python -m unittest discover -s tests -v`（标准开发入口，已覆盖工作流与数据库测试），或运行 `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json -v` 在跑同一测试集的同时核对跳过清单；阅读并修改合成黄金集，或执行不需要手机的本地 CLI 检查。确定性验收门禁包含工作流合同测试、页面回放、离线合成黄金集；真机设备层测试直接连接测试手机验证设备原语。没有手机的合成/回放结果不计为真机观察，真实 BOSS 手机运行只列为现场观察。岗位市场分析（Job Supervisor）还需要已有的岗位样本库、已确认的本机画像和有效的 LLM 配置；没有这些输入时不能生成有意义的市场报告。
 
@@ -154,7 +160,7 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 **单人单项目边界**：同一个项目目录只归一个人使用，`.env`、业务数据库、`llm/profile/` 画像、trace 日志和 `data/` 输出都是项目级单份；多人共用一台开发机时必须各自独立的项目目录/checkout（或独立副本）和独立 `.env`/数据库/画像/日志/`data/`，不要共用同一个项目目录后靠 `--profile`/`--db` 互换数据。`--profile`/`--db` 仅是同一使用者管理多份画像/数据库的局部选项，且部分工作流不支持这些覆盖参数（例如 `new-jobs` 拒绝 `--db`）。
 
-运行需要：Python 3.13、ADB 工具（Android SDK Platform-Tools 提供）和一台已允许 USB 调试的安卓手机。`requirements.txt` 固定了作者验证过的依赖版本，避免新版依赖改了行为导致跑不通。
+运行需要：Python 3.13、ADB 工具（Android SDK Platform-Tools 提供，也可在 `.env` 用 `ADB_PATH` 指定绝对路径）、一台已开启 USB 调试并允许本机调试的安卓手机，以及发送消息用的 ADBKeyBoard 输入法（`.env` 的 `ADB_KEYBOARD_PACKAGE`，默认 `com.android.adbkeyboard`，安装后不必设为默认输入法，程序发送前临时启用/选择并在结束后恢复原默认输入法）。完整安装步骤与 `adb.ime` 检查见[新用户使用说明 · 1. 准备环境](docs/job-agent_新用户使用说明.md#1-准备环境)与[2. 连接安卓手机](docs/job-agent_新用户使用说明.md#2-连接安卓手机)。`requirements.txt` 固定了作者验证过的依赖版本，避免新版依赖改了行为导致跑不通。
 
 每个数据库旁边还会有一个检查点文件（`<业务库>.lg-checkpoints.sqlite3`），用来记录"上次跑到哪一步了"（比如处理到第几个会话），这样中途停下后重跑能接着往下走、不会重复处理。检查点里只存编号、阶段和状态，不存聊天正文和截图。
 
@@ -450,7 +456,7 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 
 | 文档 | 内容 |
 |---|---|
-| [新用户使用说明](docs/job-agent_新用户使用说明.md) | 零背景新用户分步操作手册：准备环境、连接手机、只读体检、运行第一条工作流、看懂输出/待办/unknown、隐私与验收边界及文档导航。 |
+| [新用户使用说明](docs/job-agent_新用户使用说明.md) | 零背景新用户分步操作手册：准备环境（含电脑端 ADB 安装/`ADB_PATH`、手机开发者选项与 USB 调试、ADBKeyBoard 安装与 `adb.ime`）、连接手机、只读体检、运行第一条工作流、看懂输出/待办/unknown、隐私与验收边界及文档导航。 |
 | [新用户引导说明](docs/job-agent_新用户引导_说明.md) | 零背景新用户首次接触、默认策略、各工作流真实边界、手机断开与 unknown、隐私数据流和执行后汇报，与 `job-agent-onboarding` skill 同一套语义。 |
 | [BOSS 业务动作设计](docs/BOSS直聘_第二层业务动作_设计说明.md) | BOSS 导航、职位读取、沟通发送、未读会话和清理动作的设计与接口范围。 |
 | [新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md) | 新职位合同、实现状态、实机证据和未完成项。 |
