@@ -218,6 +218,28 @@ class BossMessagesFilterRestoreTests(unittest.TestCase):
         )
         self.assertNotIn("tap", [call[0] for call in device.calls])
 
+    def test_restore_short_list_without_filter_control_needs_no_cancel_tap(self) -> None:
+        """短列表 XML 无筛选控件/容器时判未筛选，恢复只读确认并零点击。"""
+
+        short_xml = _messages_xml().replace(
+            '<node resource-id="tv_filter" text="筛选" clickable="true" '
+            'bounds="[859,383][1025,457]"/>',
+            "",
+            1,
+        )
+        with device_context(
+            _FakeDevice, [short_xml], name="b3-restore-short-list",
+        ) as (trace, device):
+            result = _actions(device).restore_conversation_filter(
+                original_active=False, timeout_s=2.0,
+            )
+
+        self.assertIs(result.filter_active, False)
+        self.assertEqual(result.filter_source, "unfiltered")
+        self.assertIn("filter_control_absent", result.status_evidence)
+        self.assertIn("original_unfiltered_state_restored", result.status_evidence)
+        self.assertNotIn("tap", [call[0] for call in device.calls])
+
 
 if __name__ == "__main__":
     unittest.main()

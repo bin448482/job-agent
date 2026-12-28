@@ -168,7 +168,11 @@ class ReconcileFilterTests(unittest.TestCase):
         return ListPage(
             items=(), page=PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin"),
             filter_active=active, filter_mode=mode,
-            filter_source="existing_filter" if active else "unfiltered",
+            filter_source=(
+                "existing_filter" if active is True
+                else "unfiltered" if active is False
+                else "filter_state_unknown"
+            ),
             ui_xml="<hierarchy/>",
         )
 
@@ -216,6 +220,20 @@ class ReconcileFilterTests(unittest.TestCase):
                 active=True, mode=active_mode,
             )
         return actions
+
+    def test_filter_state_unknown_with_control_blocks_before_restore(self):
+        """筛选控件存在但选中态不明时仍以 filter_state_unknown 阻断，不触发清除。"""
+
+        actions = self._actions(active_mode=None)
+        actions.read_conversation_list.return_value = self._page(active=None, mode=None)
+        result = inbox_reconcile.run_inbox_reconcile(
+            self._target(), actions=actions, timeout_s=5,
+        )
+
+        self.assertEqual(result.status, "blocked")
+        self.assertEqual(result.reason, "filter_state_unknown")
+        actions.restore_conversation_filter.assert_not_called()
+        actions.locate_conversation.assert_not_called()
 
     def test_unknown_mode_clears_and_reports_not_restored(self):
         """模式未知时清除后保持未筛选并显式记录未恢复原模式。"""

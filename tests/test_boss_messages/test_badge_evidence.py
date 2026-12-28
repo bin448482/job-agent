@@ -125,7 +125,7 @@ class BossMessagesBadgeEvidenceTests(unittest.TestCase):
         self.assertIsNone(result.items[1].unread)
 
     def test_missing_filter_control_keeps_red_badge_unread_candidates(self) -> None:
-        """短列表无筛选按钮时仍由 XML 角标或截图红点确认未读候选，不把已读猜成未读。"""
+        """短列表无筛选按钮时按未筛选保留缺控件证据，仍由 XML 角标或截图红点确认未读。"""
 
         filter_node = (
             '<node resource-id="tv_filter" text="筛选" clickable="true" '
@@ -137,8 +137,8 @@ class BossMessagesBadgeEvidenceTests(unittest.TestCase):
         ) as (trace, device):
             device.screenshot_bytes = _blank_screen_png()
             visible = _actions(device).read_conversation_list(timeout_s=3.0)
-        self.assertIsNone(visible.filter_active)
-        self.assertEqual(visible.filter_source, "filter_state_unknown")
+        self.assertIs(visible.filter_active, False)
+        self.assertEqual(visible.filter_source, "unfiltered")
         self.assertIn("filter_control_absent", visible.status_evidence)
         self.assertTrue(visible.items[0].unread)
         self.assertEqual(visible.items[0].unread_evidence, "visible_badge_count")
@@ -162,7 +162,8 @@ class BossMessagesBadgeEvidenceTests(unittest.TestCase):
         ) as (trace, device):
             device.screenshot_bytes = _badge_screen_png((149, 522, 193, 566))
             screenshot = _actions(device).read_conversation_list(timeout_s=3.0)
-        self.assertIsNone(screenshot.filter_active)
+        self.assertIs(screenshot.filter_active, False)
+        self.assertEqual(screenshot.filter_source, "unfiltered")
         self.assertIn("filter_control_absent", screenshot.status_evidence)
         self.assertTrue(screenshot.items[0].unread)
         self.assertEqual(screenshot.items[0].unread_evidence, "screenshot_red_badge")

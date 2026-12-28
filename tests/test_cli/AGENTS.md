@@ -1,6 +1,6 @@
 # tests/test_cli/ 目录指南
 
-本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出、退出码与业务装配合同（共 253 个测试方法）；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`。全部测试使用临时七表库、替身设备/动作与合成 XML，不读取真实画像或 `.env`，不操作真实设备或模型。
+本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出、退出码与业务装配合同（共 256 个测试方法）；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`。全部测试使用临时七表库、替身设备/动作与合成 XML，不读取真实画像或 `.env`，不操作真实设备或模型。
 
 ## 文件索引
 
@@ -13,13 +13,13 @@
 - `test_workflow_command.py`（13）：工作流结果格式化与命令分派（单行 JSON、operation_id 注入、serial 设备锁、参数互斥/拒绝、退出码）。
 - `test_unread_workflow.py`（18）：未读工作流参数、`--db` 既有库覆盖（quick_check + 七表）、五类授权开关透传/关闭与 `--max-seconds 0` 无总时效、`unread-reply --conversation` 目标入口参数/输出。
 - `test_cleanup_workflow.py`（7）：消息清理只读 dry-run 扫描与 `cleanup --dry-run` 命令（模式互斥、过滤/边界/计数与脱敏输出）。
-- `test_cleanup_delete.py`（31）：消息清理正式删除批次与命令（先清除筛选、最旧端显式 bottom_reached、相邻视口重叠、先审计后删除、not_performed/unknown 停止且不重放、预算保留已删计数、证据写忽略目录、其他工作流专属参数拒绝）。
+- `test_cleanup_delete.py`（32）：消息清理正式删除批次与命令（先清除筛选、最旧端显式 bottom_reached、相邻视口重叠、先审计后删除、not_performed/unknown 停止且不重放、预算保留已删计数、证据写忽略目录、短列表缺筛选控件按未筛选正常删除、其他工作流专属参数拒绝）。
 - `test_chat_shortcut.py`（5）：`chat-shortcut` 命令参数、单次点击/确认/取消与脱敏输出。
 - `test_auto.py`（54）：只读 `auto plan` 参数、优先级与纯策略；supervisor 离线循环（unknown 隔离/只读、设备断开、冷却等待、预算续跑）、未读非完成结果（含 `list_coverage_unproven`）保持优先/有界重试/`unread_incomplete` halted 停机、A/B/C/unknown/device 分类（含持续 `unsupported_page` 仍归 C）、`auto run` 结果归类/夜间窗口/CLI 命令构造/`--max-seconds 0`/preflight 触发/halted/journal 审计/运行级审核项幂等与本地 ISO 时间戳；使用临时库、替身与假执行器。
 - `test_inbox_local.py`（8）：`inbox supplement`（只更新本次 answers 项、旧 answerable/needs_human/internal_only/指针事实原样保留、mixed confirmed/unconfirmed、空既有 answerable、非法答案/权限/写失败回滚）、`dismiss --followup-id`、`review:<id>` 审核项投影/脱敏/幂等关闭。
 - `test_inbox_reply.py`（7）：`TestInboxReplyConversationScope`（旧消息键/会话键入口回退为会话级回复 `followup_ids=()`，仅显式 flag 传入 `confirmed_replace_draft`）与 `TestInboxReconcileReplyCLI`（缺确认拒绝、两确认模式互斥拒绝、显式未发出/已发送正式收敛与重复幂等、未发出模式发现未记录出站拒绝而不误切已发送分支、收敛后同会话重试）。
 - `test_inbox_verify.py`（9）：`TestInboxVerifyUnknownAction`（顶部入口 unknown 只读收敛、证据不足保持 pending、真实回复预占护栏）与 `TestInboxVerifyUnknownSend`（0 匹配/唯一匹配/多匹配/文案不一致/目标不可见/尾部未证明/身份不符、幂等 `already_closed`）。
-- `test_inbox_reconcile.py`（14）：顶部 resume 状态分类、三项记录原子收敛、批量串行取证/并行 XML 判定/顺序保持、激活筛选清除与条件恢复、重复收敛幂等、旧 operation 已关闭仍可收敛。
+- `test_inbox_reconcile.py`（15）：顶部 resume 状态分类、三项记录原子收敛、批量串行取证/并行 XML 判定/顺序保持、激活筛选清除与条件恢复、筛选控件存在但状态未知阻断、重复收敛幂等、旧 operation 已关闭仍可收敛。
 - `test_integration.py`（7）：CLI 集成合同。
 - `test_profile.py`（13）：`profile init/import/apply/render/pending` 合成全链路、CLI 确认事实到 HR LLM 请求的端到端投影、`--profile` 路由与未读批次 `pending_fact_questions` 提示、`profile init` 默认披露含项目实现链接且旧链接不再出现、自定义披露原样保留；临时目录位于忽略的 `data/` 下。
 - `test_new_jobs_evidence.py`（2）：正式 `new-jobs` CLI 的 `--evidence-dir` 传到 B1 `open_job` 并留下同次点击前后配对取证。
