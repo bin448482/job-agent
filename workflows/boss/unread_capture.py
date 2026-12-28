@@ -35,6 +35,11 @@ HISTORY_SHORT_VIEWPORT_LIMIT = 8
 # 补读向上的硬上限：滚动次数或墙钟耗时先到者为准，超限即停止并标记 partial。
 HISTORY_SCROLL_LIMIT = 6
 HISTORY_SCROLL_BUDGET_SECONDS = 20.0
+# 向下回到底部的硬上限：在向上滚动次数基础上保留少量确认余量；即使总预算无限
+# （auto run 的 --max-seconds 0）或视口内容持续变化，也不会无限等待到底部标记。
+HISTORY_RESTORE_SCROLL_SLACK = 2
+# 待办恢复按身份寻找目标时的单方向列表扫描上限，避免 unlimited 预算下视口持续变化时死循环。
+PENDING_SCAN_SCROLL_LIMIT = 60
 
 
 def _timeout(ctx: RunContext) -> float:
@@ -376,9 +381,16 @@ def collect_conversation_history(
 
     if scrolled:
         try:
+            restore_limit = up_scrolls + HISTORY_RESTORE_SCROLL_SLACK
+            restore_scrolls = 0
             while True:
                 if ctx.remaining_seconds() <= 0:
                     raise records.RecordError("history_restore_unconfirmed")
+                if restore_scrolls >= restore_limit:
+                    # 向下回位超过向上次数余量仍未证明到底/尾部不变：视为回位未确认，
+                    # 不把持续变化视口的无限等待当成正常滚动。
+                    raise records.RecordError("history_restore_unconfirmed")
+                restore_scrolls += 1
                 viewport = actions.scroll_conversation(
                     "down", timeout_s=_timeout(ctx), expected_ref=ref,
                 )
@@ -957,13 +969,19 @@ def _open_pending_conversation(
     directions = ("up",) if listing.bottom_reached else ("up", "down")
     for direction in directions:
         seen = set()
+        scrolls = 0
         while True:
             if any(matches_conversation_ref(row, ref) for row in listing.items):
                 return actions.open_conversation(ref, timeout_s=_timeout(ctx))
             boundary = listing.top_reached if direction == "up" else listing.bottom_reached
             if boundary or not listing.viewport_id or listing.viewport_id in seen:
                 break
+            if scrolls >= PENDING_SCAN_SCROLL_LIMIT:
+                # 单方向超过扫描上限仍未见目标：停止并交由既有 target_unavailable
+                # 暂停，不在无限预算下继续追逐持续变化的列表视口。
+                break
             seen.add(listing.viewport_id)
+            scrolls += 1
             listing = actions.scroll_conversations(direction, timeout_s=_timeout(ctx))
     raise records.RecordError("target_unavailable")
 

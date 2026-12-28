@@ -240,6 +240,30 @@ class ConversationHistoryTests(unittest.TestCase):
 
         self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
 
+    def test_downward_restore_scroll_cap_pauses_under_unlimited_budget(self):
+        """总预算无限且向下视口持续变化时，回位达到滚动上限仍暂停不无限等待。"""
+
+        a1 = _message("a1", MessageDirection.INBOUND, "问题")
+        down_views = [
+            _view([a1, _message(f"y{index}", MessageDirection.INBOUND, f"变化{index}")])
+            for index in range(20)
+        ]
+
+        with self.assertRaises(records.RecordError) as caught:
+            self._run(
+                up_views=[_view([a1], top=True)],
+                down_views=down_views,
+                fresh=_view([a1]),
+                baseline=_view([a1]),
+                ctx=_FakeHistoryContext(remaining=float("inf")),
+            )
+
+        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
+        self.assertEqual(
+            self.last_actions.down_calls,
+            1 + unread_capture.HISTORY_RESTORE_SCROLL_SLACK,
+        )
+
     def test_read_failure_after_returning_pauses(self):
         """回到底部后读取最新视口失败时以 history_restore_unconfirmed 暂停。"""
 
@@ -397,3 +421,56 @@ class ConversationHistoryTests(unittest.TestCase):
         self.assertTrue(history["partial"])
         self.assertFalse(history["reached_top"])
         self.assertEqual(self.last_actions.down_calls, 1)
+
+
+class PendingScanBoundTests(unittest.TestCase):
+    """待办恢复列表定位在无限预算与持续变化视口下必须有界退出。"""
+
+    def test_pending_scan_stops_after_direction_scroll_limit(self):
+        """两侧扫描各自达到上限仍无目标时按既有 target_unavailable 暂停不无限滚动。"""
+
+        from actions.boss import ListPage, PageKind, PageState
+
+        ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+        ctx = _FakeHistoryContext(remaining=float("inf"))
+
+        class _Actions:
+            """返回持续变化视口、永不匹配目标且无边界标记的合成动作。"""
+
+            def __init__(self) -> None:
+                """记录滚动次数，超过预期上限即失败避免测试卡住。"""
+
+                self.scroll_calls = 0
+
+            def read_conversation_list(self, *, timeout_s):
+                """返回初始空列表视口。"""
+
+                return self._page("v0")
+
+            def scroll_conversations(self, direction, *, timeout_s):
+                """每次返回新的视口标识，模拟内容持续变化且无顶部/底部证据。"""
+
+                self.scroll_calls += 1
+                if self.scroll_calls > unread_capture.PENDING_SCAN_SCROLL_LIMIT * 2 + 5:
+                    raise AssertionError("unexpected unbounded scroll")
+                return self._page(f"v{self.scroll_calls}")
+
+            def _page(self, viewport_id):
+                """构造消息列表页，不带候选行与边界标记。"""
+
+                return ListPage(
+                    items=(), viewport_id=viewport_id,
+                    top_reached=None, bottom_reached=None, changed=True,
+                    filter_active=False, filter_source="unfiltered",
+                    page=PageState(kind=PageKind.MESSAGES, package="com.hpbr.bosszhipin"),
+                    ui_xml="<hierarchy/>",
+                )
+
+        actions = _Actions()
+        with self.assertRaises(records.RecordError) as caught:
+            unread_capture._open_pending_conversation(ctx, actions, ref)
+        self.assertEqual(caught.exception.reason, "target_unavailable")
+        self.assertEqual(
+            actions.scroll_calls,
+            unread_capture.PENDING_SCAN_SCROLL_LIMIT * 2,
+        )
