@@ -59,6 +59,36 @@ class BossMessagesListScrollTests(unittest.TestCase):
                     if expected_bottom is None:
                         self.assertNotIn("list_complete", result.status_evidence)
 
+    def test_short_list_without_filter_control_scroll_reports_unchanged_with_footer(self) -> None:
+        """短列表无筛选控件时滚动无变化仍保留 filter_control_absent、页脚边界与相同视口。"""
+
+        short_list = _messages_xml().replace(
+            '<node resource-id="tv_filter" text="筛选" clickable="true" '
+            'bounds="[859,383][1025,457]"/>',
+            "",
+            1,
+        ).replace(
+            "</hierarchy>",
+            '<node resource-id="tv_foot" text="以上是30天内的联系人" '
+            'bounds="[0,2100][1080,2180]"/></hierarchy>',
+            1,
+        )
+        before = messages._list_page(PageState(PageKind.MESSAGES), short_list)
+        self.assertIn("filter_control_absent", before.status_evidence)
+        self.assertIs(before.bottom_reached, True)
+        with tempfile.TemporaryDirectory() as log_dir:
+            trace = TraceContext.create("b3-short-list-scroll", log_dir=log_dir)
+            result = BossActions(_FakeDevice(trace, [short_list, short_list])).scroll_conversations(
+                "up", timeout_s=2.0,
+            )
+        self.assertFalse(result.changed)
+        self.assertEqual(result.viewport_id, before.viewport_id)
+        self.assertIs(result.bottom_reached, True)
+        self.assertIn("filter_control_absent", result.status_evidence)
+        self.assertIs(result.filter_active, False)
+        self.assertEqual(result.filter_source, "unfiltered")
+        self.assertIn("scroll_no_content_change", result.status_evidence)
+
     def test_scroll_preserves_current_or_existing_filter_source(self) -> None:
         """已知 read 来源沿用 read；未知来源保持 existing_filter，不伪造已读。"""
         for known_source, expected in (("read", "read"), (None, "existing_filter")):

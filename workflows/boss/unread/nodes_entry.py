@@ -569,17 +569,26 @@ class _UnreadEntryNodes(_UnreadNodeBase):
         return update
 
     def scroll_list(self, state: UnreadGraphState) -> dict[str, Any]:
-        """逐屏查找未读；无筛选入口且下滑无进展时，再查起始视口上方。"""
+        """逐屏查找未读；短列表无滚动且页脚可见时收束，否则再查另一侧。"""
 
+        direction = state.get("scan_direction", "down")
         try:
             listing = self.r.actions.scroll_conversations(
-                state.get("scan_direction", "down"), timeout_s=_timeout(self.r.ctx)
+                direction, timeout_s=_timeout(self.r.ctx)
             )
         except BossActionError as error:
             return {"stage": "scroll_list", **_pause(state, error.reason, error.page.kind.value if error.page else "messages")}
         if listing.changed is not True:
-            if state.get("filter_control_absent") and state.get("scan_direction", "down") == "down":
+            if state.get("filter_control_absent") and direction == "down":
                 return {"stage": "list_scrolled", "scan_direction": "up", "seen_viewports": []}
+            if (
+                state.get("filter_control_absent")
+                and direction == "up"
+                and listing.bottom_reached is True
+            ):
+                # 短列表整页含底部页脚仍可见（bottom_reached=True）：向上无变化说明
+                # 没有起始视口上方的隐藏行，所有行已观察，按正常边界完成扫描。
+                return {"stage": "list_exhausted", "coverage_unproven": False}
             self._mark_partial("list_scroll_no_progress")
             return {"stage": "list_scroll_no_progress", "coverage_unproven": True}
         return {"stage": "list_scrolled"}
