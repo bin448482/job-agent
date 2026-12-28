@@ -107,11 +107,13 @@ _ATTACHMENT_CONTACT_REASON_CODES = frozenset({
 
 
 def _attachment_contact_manual_review(parameters: dict[str, Any]) -> bool:
-    """判断参数是否为纯附件/联系方式单一人工分支（拓扑仍需 matched 才放行动作）。"""
+    """判断参数是否为纯附件/联系方式单一人工分支（仅 matched 岗位成立）。"""
 
     reason_codes = parameters.get("human_reason_codes")
+    role_fit = parameters.get("role_fit")
     return (
-        parameters.get("response_mode") in {"human_review", "none"}
+        (role_fit is None or role_fit == "matched")
+        and parameters.get("response_mode") in {"human_review", "none"}
         and parameters.get("intent") == "needs_human"
         and isinstance(reason_codes, list)
         and bool(reason_codes)
