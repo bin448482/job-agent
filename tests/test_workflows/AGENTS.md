@@ -2,7 +2,7 @@
 
 本目录通过 Python 标准库 unittest 验证 workflows 模块的入口、身份、筛选、决定校验、授权、审计、恢复与持久化边界；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`，无需另跑专项。全部使用临时/内存 SQLite、合成帧与替身，不操作真实设备、模型、正式库或真实画像。
 
-## 文件索引（共 397 个测试方法）
+## 文件索引（共 399 个测试方法）
 
 - `__init__.py`：开启根发现对本包的递归发现。
 - `workflow_test_helpers.py`：拆分后多个测试文件共享的常量、合成夹具与回复节点执行器（非测试模块）。
@@ -18,7 +18,7 @@
 - `test_visual_review.py`（47）：视觉审核 fallback/always 模式、并行扇出/汇合、顶部联合审核与配置校验、启动瞬态 unknown 由动作层重读后未读入口成功进入消息页不暂停。
 - `test_inbox_reply_flow.py`（46）：`run_inbox_reply` 会话级回复发送边界——输入/freshness、确认未发出收敛与残留草稿哈希、确认已发送收敛（从最新尾部向上多屏历史扫描与重叠去重/唯一哈希匹配出站/原子写库/待办收尾/重复幂等/扫描上限，向上滚动断言小跨度慢速参数并覆盖大卡片/系统行/空裁切边界逐屏重叠到旧目标与无法重叠/跳过中间消息仍 gap 零写库，视口边界裁切局部条目及真机式无标记空卡片边界残片由相邻完整重叠视口补全，合法未知方向非文本卡片上下文参与稳定键与重叠去重且不当作入站/未记录文本出站；内部裁切/空卡片残片/空 TEXT/方向未知+类型 UNKNOWN/空未知正文/重复 ID/重叠同键冲突/尾条裁切或空残片仍拒绝，以及目标缺失重复或身份歧义/滚动无进展/视口断档/裁切不完整/预算耗尽/尾部未证/回复后新入站/零匹配/多匹配/哈希不符/额外未记录出站/身份异常/非 unknown 或决定不属该 item 拒绝零写库；confirmed-sent 已核实出站与后续未读采集同键复用/无重复/披露来源 verified_outbound/拒绝决策后授权删除一次集成回归）、发送后最终视口输入框必须为空且拒绝残留草稿 `5`、`--confirmed-replace-draft` 显式替换、外部人工出站保护、激活筛选清除/条件恢复、unknown 不重放。测试类继承共享 `ClockTestCase` 消除真实 sleep 等待，文件临时库使用 `initialized_db` 快速当前 schema 初始化。
 - `test_inbox_verify_and_records.py`（37）：`InboxVerifyTailProofTests`、`InboxVerifyFilterRestoreTests`、`InboxReplyRecordTests`、`KnownAutoDraftTests`、`UnknownSendReconcileRecordTests`、`UnknownActionReconcileAndOperationFinalizeTests`、`UnreadReviewRecordTests`——尾部证明、筛选恢复、回复记录/收敛幂等、未知动作与 operation 终态、持久审核项与本地 ISO 时间戳。
-- `test_capture_history.py`（12）：有限历史向上补读、滚动预算/次数/回顶确认与已存帧复用。
+- `test_capture_history.py`（14）：有限历史向上补读、滚动预算/次数/回顶确认与已存帧复用；向下回底在无限总预算且视口持续变化时仍受滚动上限约束并 `history_restore_unconfirmed` 暂停，待办恢复列表两侧定位受单方向扫描上限约束并 `target_unavailable` 暂停。
 - `test_contract_filter.py`（7）：未读/已读筛选现状合同——筛选解析、内容矛盾、路由、动作与应用/恢复边界。
 - `test_contract_identity.py`（4）：会话身份现状合同——键派生、身份层级、注册复用与匹配边界。
 - `test_contract_inbox_reply.py`（7）：Inbox 回复/草稿/unknown 现状合同——校验、分支结果、记录与确认收敛边界（含确认已发送记录层哈希/证据错误码与跨 operation 幂等）。
@@ -105,4 +105,4 @@ W4 本次在现有主题测试内以 `subTest` 补齐相邻边界：新增 4 个
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前主工作树无本机回放语料口径：1284 收集、1237 通过、47 个缺本机回放语料 skip、0 失败；带本机语料时 0 skip。W4 新增/修改测试无新增 skip；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前主工作树无本机回放语料口径：1286 收集、1239 通过、47 个缺本机回放语料 skip、0 失败；带本机语料时 0 skip。W4 新增/修改测试无新增 skip；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
