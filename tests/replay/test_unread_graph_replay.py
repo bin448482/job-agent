@@ -21,7 +21,9 @@ from database import (
 from llm.schemas import Profile, ProfileIdentity, ProfileSource
 from tests.replay.device import ReplayDevice
 from tests.replay.sequence import load_sequence
-from tests.replay.sequence_fixtures import synthetic_sequence
+from tests.replay.sequence_fixtures import (
+    synthetic_generic_overlay_fields_xml, synthetic_sequence,
+)
 from workflows.boss.hr_decision import Evidence, HrDecision, HrDecisionResult
 from workflows.boss.unread import graph as unread_graph
 from workflows.boss.unread import nodes_actions as unread_nodes_actions
@@ -48,14 +50,14 @@ def _message(message_id: str, direction: str, content: str) -> str:
 def _chat_xml(
     *, include_reply: bool = False, draft: bool = False,
     contact: str = CONTACT, company: str = COMPANY, inbound: str = INBOUND,
-    reply: str = REPLY,
+    reply: str = REPLY, generic_fields: bool = False,
 ) -> str:
     """生成可由 BOSS 页面、聊天和发送解析器读取的最小聊天 XML。"""
     messages = _message("synthetic-hr-1", "inbound", inbound)
     if include_reply:
         messages += _message("synthetic-out-1", "outbound", reply)
     input_text = reply if draft else ""
-    return (
+    xml = (
         '<hierarchy at-bottom="true">'
         f'<node resource-id="synthetic:id/chat_header_contact" text="{contact}" />'
         f'<node resource-id="synthetic:id/chat_header_company" text="{company}" />'
@@ -66,6 +68,12 @@ def _chat_xml(
         'bounds="[210,220][290,270]" />'
         '</hierarchy>'
     )
+    if generic_fields:
+        xml = xml.replace(
+            "</hierarchy>",
+            synthetic_generic_overlay_fields_xml(width=300, height=300) + "</hierarchy>",
+        )
+    return xml
 
 
 def _top_chat_xml(*, requested: tuple[str, ...] = ()) -> str:
@@ -255,6 +263,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
         duplicate_target: bool = False, delete_keeps_target: bool = False,
         delete_not_performed: bool = False, rerun: bool = False,
         report_top_unknown: bool = False, settled_top_actions: bool = False,
+        generic_fields: bool = False,
     ) -> tuple[dict, object, list[int], object]:
         """在隔离临时目录执行一轮未读图，并返回结果与离线证据。"""
         if batch_conversations not in {1, 2}:
@@ -262,6 +271,10 @@ class UnreadGraphReplayTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
+
+        def chat_xml(**kwargs: object) -> str:
+            """按本轮场景统一附加普通聊天通用字段或保持最小聊天 XML。"""
+            return _chat_xml(**kwargs, generic_fields=generic_fields)
         steps = []
         two_session_list = batch and batch_conversations == 2
         if batch and not initial_filter:
@@ -277,7 +290,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 )),
             ])
         if batch:
-            steps.append(("tap", "middle_center", None, _chat_xml()))
+            steps.append(("tap", "middle_center", None, chat_xml()))
         if top_actions:
             steps.append(("tap", "top_right", None, _top_dialog_xml("resume")))
             if not report_top_unknown:
@@ -302,7 +315,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 ])
             if rerun and delete_keeps_target:
                 # 未知删除后的恢复只允许按当前列表定位目标会话；不再次长按或确认删除。
-                steps.append(("tap", "middle_center", None, _chat_xml()))
+                steps.append(("tap", "middle_center", None, chat_xml()))
         if authorize_replies or not batch:
             conversations_to_reply = batch_conversations if batch else 1
             for conversation_index in range(conversations_to_reply):
@@ -310,18 +323,18 @@ class UnreadGraphReplayTests(unittest.TestCase):
                 company = "另一家虚构公司" if is_second else COMPANY
                 inbound = "另一条合成入站消息，只属于第二家公司。" if is_second else INBOUND
                 reply = "第二家公司对应的独立合成回复。" if is_second else REPLY
-                chat = _chat_xml(contact=CONTACT, company=company, inbound=inbound, reply=reply)
+                chat = chat_xml(contact=CONTACT, company=company, inbound=inbound, reply=reply)
                 steps.extend([
                     ("prepare_text_input", "keyboard", None, chat),
                     ("tap", "bottom_left", None, chat),
-                    ("input_text", "keyboard", "append", _chat_xml(
+                    ("input_text", "keyboard", "append", chat_xml(
                         draft=True, contact=CONTACT, company=company, inbound=inbound, reply=reply,
                     )),
-                    ("tap", "bottom_right", None, _chat_xml(
+                    ("tap", "bottom_right", None, chat_xml(
                         include_reply=True, contact=CONTACT, company=company,
                         inbound=inbound, reply=reply,
                     )),
-                    ("restore_text_input", "keyboard", None, _chat_xml(
+                    ("restore_text_input", "keyboard", None, chat_xml(
                         include_reply=True, contact=CONTACT, company=company,
                         inbound=inbound, reply=reply,
                     )),
@@ -331,7 +344,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
                         ("press_key", "system", "BACK", _list_xml(
                             active=True, same_name_second_company=True,
                         )),
-                        ("tap", "bottom_center", None, _chat_xml(
+                        ("tap", "bottom_center", None, chat_xml(
                             contact=CONTACT, company="另一家虚构公司",
                             inbound="另一条合成入站消息，只属于第二家公司。",
                             reply="第二家公司对应的独立合成回复。",
@@ -366,7 +379,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
         }
         xml_by_frame = [
             _list_xml(active=initial_filter, same_name_second_company=two_session_list) if batch else (
-                _top_chat_xml() if top_actions else _chat_xml()
+                _top_chat_xml() if top_actions else chat_xml()
             ),
             *(step[3] for step in steps),
         ]
@@ -1142,6 +1155,34 @@ class UnreadGraphReplayTests(unittest.TestCase):
             },
         )
         self.assertEqual(len(device.action_results["open"]), 2)
+
+    def test_generic_overlay_fields_on_chat_do_not_block_single_reply(self) -> None:
+        """普通聊天含通用 tv_desc/tv_reason/btn_go/iv_close 时仍单次输入发送。"""
+        result, device, adapter_calls, evidence = self._run(
+            authorize_replies=True, generic_fields=True,
+        )
+        connection, send_text_calls = evidence
+        self._assert_temp_storage(result, device, connection)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(adapter_calls, [1])
+        self.assertEqual(len(send_text_calls), 1)
+        self.assertEqual(device.calls.count("input_text"), 1)
+        self.assertEqual(
+            [(call["signature"]["operation"], call["signature"]["target"])
+             for call in device.virtual_calls],
+            [
+                ("prepare_text_input", "keyboard"), ("tap", "bottom_left"),
+                ("input_text", "keyboard"), ("tap", "bottom_right"),
+                ("restore_text_input", "keyboard"),
+            ],
+        )
+        self.assertEqual(connection.execute(
+            "SELECT COUNT(*) FROM hr_messages WHERE direction = 'outbound'",
+        ).fetchone()[0], 1)
+        self.assertEqual(connection.execute(
+            "SELECT content FROM hr_messages WHERE direction = 'outbound'",
+        ).fetchone()[0], REPLY)
+        self.assertIn("synthetic:id/tv_desc", device.dump_ui())
 
 
 if __name__ == "__main__":

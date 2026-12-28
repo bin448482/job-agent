@@ -10,8 +10,19 @@ from pathlib import Path
 
 from tests.replay.build_catalog import build_catalog
 from tests.replay.catalog import CATALOG_VERSION, CatalogError, catalog_usable, load_catalog
+from tests.replay.labels import strict_label
 from tests.replay.sequence import SequenceError, load_sequence, validate_sequence
-from tests.replay.sequence_fixtures import synthetic_sequence
+from tests.replay.sequence_fixtures import (
+    SYNTHETIC_CHAT_ACTIVITY,
+    SYNTHETIC_DETAIL_ACTIVITY,
+    SYNTHETIC_PACKAGE,
+    synthetic_catalog,
+    synthetic_chat_xml,
+    synthetic_frame,
+    synthetic_job_detail_xml,
+    synthetic_sequence,
+    synthetic_sequence_file,
+)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -399,6 +410,76 @@ class SequenceLoaderTests(unittest.TestCase):
                 path.write_bytes(content)
                 with self.assertRaisesRegex(SequenceError, "^sequence_unreadable$"):
                     load_sequence(path, self.frames)
+
+
+class SyntheticStructureCatalogTests(unittest.TestCase):
+    """Cover self-contained synthetic structure frames, catalog metadata and sequence files."""
+
+    def setUp(self) -> None:
+        """Create an isolated temporary directory for synthetic structure fixtures."""
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.chat_xml = synthetic_chat_xml()
+        self.detail_xml = synthetic_job_detail_xml()
+        self.frames = (
+            synthetic_frame(
+                "chat-structure", self.chat_xml, package=SYNTHETIC_PACKAGE,
+                activity=SYNTHETIC_CHAT_ACTIVITY, page_type="chat",
+                label_confidence="confirmed",
+            ),
+            synthetic_frame(
+                "detail-structure", self.detail_xml, package=SYNTHETIC_PACKAGE,
+                activity=SYNTHETIC_DETAIL_ACTIVITY, page_type="detail",
+                label_confidence="confirmed",
+            ),
+        )
+
+    def test_synthetic_structure_catalog_is_valid_with_strict_labels(self) -> None:
+        """Generated catalog v1 passes loader validation with confirmed strict frames."""
+        path = synthetic_catalog(
+            self.root, self.frames, run_id="synthetic-w5",
+            scenario="w5_structure", device_profile={"width": 300, "height": 450},
+        )
+        self.assertTrue(catalog_usable(path, self.root))
+        catalog = load_catalog(path, self.root)
+        self.assertEqual(catalog["version"], CATALOG_VERSION)
+        self.assertEqual(len(catalog["runs"]), 1)
+        run = catalog["runs"][0]
+        self.assertEqual(run["device_profile"], {"width": 300, "height": 450})
+        self.assertEqual([frame["seq"] for frame in run["frames"]], [1, 2])
+        for frame, expected_xml in zip(run["frames"], (self.chat_xml, self.detail_xml)):
+            with self.subTest(frame_id=frame["frame_id"]):
+                self.assertEqual(frame["pair_status"], "paired")
+                self.assertEqual(frame["pair_id"], frame["frame_id"])
+                self.assertEqual(frame["label_confidence"], "confirmed")
+                self.assertTrue(strict_label(frame))
+                self.assertEqual(frame["screen_size"], {"width": 300, "height": 450})
+                self.assertTrue((self.root / frame["files"]["xml"]).is_file())
+                self.assertTrue((self.root / frame["files"]["png"]).is_file())
+                self.assertEqual(
+                    (self.root / frame["files"]["xml"]).read_text(encoding="utf-8"),
+                    expected_xml,
+                )
+
+    def test_synthetic_sequence_file_binds_structure_frames(self) -> None:
+        """Synthetic sequence JSON validates against generated catalog frames."""
+        synthetic_catalog(self.root, self.frames)
+        loaded_frames = load_catalog(self.root / "catalog.json", self.root)["runs"][0]["frames"]
+        path = synthetic_sequence_file(
+            self.root,
+            ("chat-structure", "detail-structure"),
+            (
+                ("chat-structure", "detail-structure", "tap", "middle_center", None),
+                ("detail-structure", "chat-structure", "swipe", "middle_center", "down"),
+            ),
+        )
+        sequence = load_sequence(path, loaded_frames)
+        self.assertEqual(sequence.frame_ids, ("chat-structure", "detail-structure"))
+        self.assertEqual(len(sequence.transitions), 2)
+        self.assertEqual(
+            sequence.frames[sequence.frame_ids[-1]]["frame_id"], "detail-structure",
+        )
 
 
 @unittest.skipUnless(HAS_LOCAL_CORPUS, "local corpus unavailable: no XML evidence")

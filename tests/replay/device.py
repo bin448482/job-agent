@@ -29,13 +29,26 @@ class ReplayDevice:
         device_alias: str = "replay-device",
         allow_virtual_transitions: bool = False,
         sequence: ReplaySequence | None = None,
+        read_transitions: dict[str, str] | None = None,
     ) -> None:
-        """绑定帧与 trace；启用虚拟转移时要求已校验序列包含初始帧。"""
+        """绑定帧与 trace；虚拟写/读取转移仅在显式启用且序列已校验时可用。"""
 
         if allow_virtual_transitions and (
             sequence is None or frame.get("frame_id") not in sequence.frames
         ):
             raise SequenceError("sequence_start_frame_missing")
+        if read_transitions and (
+            not allow_virtual_transitions
+            or sequence is None
+            or any(
+                not isinstance(source, str)
+                or not isinstance(destination, str)
+                or source not in sequence.frames
+                or destination not in sequence.frames
+                for source, destination in read_transitions.items()
+            )
+        ):
+            raise SequenceError("sequence_read_transition_invalid")
         self.frame = frame
         self.corpus_root = corpus_root.resolve()
         self.trace = trace
@@ -45,6 +58,8 @@ class ReplayDevice:
         self.allow_virtual_transitions = allow_virtual_transitions
         self.sequence = sequence
         self.virtual_calls: list[dict[str, Any]] = []
+        self.read_transitions = dict(read_transitions or {})
+        self.virtual_read_calls: list[dict[str, str]] = []
 
     def _read_path(self, kind: str) -> Path:
         """返回帧内已由 catalog 校验的本地 XML 或 PNG 路径。"""
@@ -81,6 +96,22 @@ class ReplayDevice:
         """记录当前帧读取，读取本身不推进序列。"""
 
         self.calls.append(operation)
+
+    def _advance_read(self, operation: str) -> None:
+        """在成功返回来源帧 XML 后，按显式只读转发表推进一次内存帧。"""
+
+        source = self.frame.get("frame_id")
+        if not isinstance(source, str):
+            return
+        destination = self.read_transitions.get(source)
+        if destination is None:
+            return
+        self.frame = self.sequence.frames[destination]
+        self.virtual_read_calls.append({
+            "from_frame": source,
+            "to_frame": destination,
+            "operation": operation,
+        })
 
     def _write(
         self, operation: str, target: str, parameter: str | None = None,
@@ -164,17 +195,19 @@ class ReplayDevice:
         return ScreenSize(value["width"], value["height"])
 
     def dump_ui(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> str:
-        """返回当前帧的 UI XML，重复读取不自动推进。"""
+        """返回当前帧的 UI XML；仅在显式只读转移命中时推进下一次读取。"""
 
         self._read("dump_ui")
         try:
-            return self._read_path("xml").read_text(encoding="utf-8")
+            content = self._read_path("xml").read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
             raise DeviceOperationError(
                 operation="dump_ui",
                 reason="replay_frame_unavailable",
                 effect_may_have_occurred=False,
             ) from error
+        self._advance_read("dump_ui")
+        return content
 
     def screenshot(self, *, timeout_s: float = 5.0, parent_operation_id: str | None = None) -> bytes:
         """返回当前帧配对的 PNG 字节，重复读取不自动推进。"""

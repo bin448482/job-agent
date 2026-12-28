@@ -13,16 +13,29 @@ from pathlib import Path
 from unittest.mock import patch
 
 from actions.boss import BossActionError, BossActions
+from actions.boss.messages import ConversationRef
+from actions.boss.messages.chat import _message_overlap
 from actions.boss.navigation import BOSS_PACKAGE
 from actions.boss.types import PageKind
 from actions.device.interface import DeviceKey, DeviceOperationError, DeviceState, ForegroundApp
 from actions.device.trace import TraceContext
 from actions.device.text_input import InputMethodSession
-from tests.replay.catalog import catalog_usable_cached, load_catalog_cached
+from tests.replay.catalog import catalog_usable_cached, load_catalog, load_catalog_cached
 from tests.replay.device import ReplayDevice
 from tests.replay.labels import strict_label
-from tests.replay.sequence import SequenceError, validate_sequence
-from tests.replay.sequence_fixtures import synthetic_sequence
+from tests.replay.sequence import SequenceError, load_sequence, validate_sequence
+from tests.replay.sequence_fixtures import (
+    SYNTHETIC_CHAT_ACTIVITY,
+    SYNTHETIC_COMPANY,
+    SYNTHETIC_CONTACT,
+    SYNTHETIC_PACKAGE,
+    synthetic_catalog,
+    synthetic_chat_entry,
+    synthetic_chat_xml,
+    synthetic_frame,
+    synthetic_sequence,
+    synthetic_sequence_file,
+)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -529,6 +542,230 @@ class VirtualReplayDeviceTests(unittest.TestCase):
                 with self.assertRaisesRegex(SequenceError, "^sequence_start_frame_missing$"):
                     ReplayDevice(frame, self.root, trace=None, sequence=sequence,
                                  allow_virtual_transitions=True)
+
+    def test_read_transitions_require_explicit_virtual_sequence_frames(self) -> None:
+        """只读转移必须显式启用虚拟模式且来源、目标帧都在已校验序列内。"""
+        cases = (
+            {"allow_virtual_transitions": False, "sequence": self.sequence,
+             "read_transitions": {"synthetic-0": "synthetic-1"}},
+            {"allow_virtual_transitions": True, "sequence": self.sequence,
+             "read_transitions": {"absent": "synthetic-1"}},
+            {"allow_virtual_transitions": True, "sequence": self.sequence,
+             "read_transitions": {"synthetic-0": "absent"}},
+        )
+        for kwargs in cases:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(SequenceError, "^sequence_read_transition_invalid$"):
+                    ReplayDevice(self.frames[0], self.root, trace=None, **kwargs)
+
+
+class SyntheticStructureReplayTests(unittest.TestCase):
+    """用纯合成结构 catalog/序列验证聊天读取、虚拟多屏滚动与零外部派发。"""
+
+    _REF = ConversationRef(contact=SYNTHETIC_CONTACT, company=SYNTHETIC_COMPANY)
+    _EXTERNAL_IO_TARGETS = (
+        "subprocess.Popen", "socket.socket", "socket.create_connection", "socket.getaddrinfo",
+    )
+
+    def setUp(self) -> None:
+        """为每个合成结构场景创建隔离临时目录和 trace。"""
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.trace = TraceContext.create(
+            "synthetic-structure-device", log_dir=self.root / "logs",
+        )
+
+    def _frame(self, frame_id: str, xml: str) -> dict[str, object]:
+        """构造合成聊天帧规格。"""
+        return synthetic_frame(
+            frame_id, xml, package=SYNTHETIC_PACKAGE,
+            activity=SYNTHETIC_CHAT_ACTIVITY, page_type="chat",
+        )
+
+    def test_read_conversation_parses_clipped_chat_structure_without_writes(self) -> None:
+        """合成聊天帧首尾裁切、空残片、未知方向卡片与缺边界消息均可原样读取。"""
+        xml = synthetic_chat_xml(messages=(
+            synthetic_chat_entry(
+                "inbound", message_id="clip-top", text="合成顶部裁切", bounds=(0, 20, 280, 100),
+            ),
+            synthetic_chat_entry("empty_card", bounds=(10, 105, 290, 140)),
+            synthetic_chat_entry(
+                "date", text="12-25 08:40 合成日期分隔", bounds=(10, 145, 290, 175),
+            ),
+            synthetic_chat_entry(
+                "unknown_card", message_id="unknown-card", text="合成未知方向卡片",
+                bounds=(10, 180, 290, 230),
+            ),
+            synthetic_chat_entry(
+                "card", message_id="top-action-card", text="已请求交换微信",
+                bounds=(10, 235, 290, 295),
+            ),
+            synthetic_chat_entry(
+                "outbound", message_id="missing-bounds", text="合成缺少边界回复",
+            ),
+            synthetic_chat_entry(
+                "outbound", message_id="clip-bottom", text="合成底部裁切回复",
+                bounds=(10, 320, 280, 370),
+            ),
+        ))
+        catalog_path = synthetic_catalog(self.root, [self._frame("chat-structure", xml)])
+        loaded = load_catalog(catalog_path, self.root)["runs"][0]["frames"]
+        device = ReplayDevice(loaded[0], self.root, trace=self.trace)
+        with ExitStack() as stack:
+            guards = [
+                stack.enter_context(patch(target, side_effect=AssertionError("external_io")))
+                for target in self._EXTERNAL_IO_TARGETS
+            ]
+            view = BossActions(device, boss_package=SYNTHETIC_PACKAGE).read_conversation(
+                timeout_s=2.0, expected_ref=self._REF,
+            )
+            for guard in guards:
+                guard.assert_not_called()
+        self.assertIs(view.page.kind, PageKind.CHAT)
+        self.assertEqual(view.read_scope, "current_viewport")
+        self.assertEqual(view.missing_or_truncated, ())
+        self.assertTrue(view.latest_tail_visible)
+        self.assertEqual([item.boundary_clipped for item in view.messages],
+                         [True, False, False, False, False, False, True])
+        self.assertEqual([item.message_id for item in view.messages], [
+            "clip-top", None, None, "unknown-card", "top-action-card",
+            "missing-bounds", "clip-bottom",
+        ])
+        self.assertEqual([item.content for item in view.messages], [
+            "合成顶部裁切", None, "12-25 08:40 合成日期分隔", "合成未知方向卡片",
+            "已请求交换微信", "合成缺少边界回复", "合成底部裁切回复",
+        ])
+        self.assertIsNone(view.messages[5].bounds)
+        self.assertEqual(device.calls, ["get_foreground_app", "dump_ui"])
+        self.assertEqual(device.virtual_calls, [])
+        self.assertEqual(device.virtual_read_calls, [])
+
+    def test_virtual_scroll_transitions_cover_overlap_gap_and_no_progress(self) -> None:
+        """多屏虚拟转移展示重叠、缺口与无进展，写未命中不推进且零外部派发。"""
+        tail_messages = (
+            synthetic_chat_entry(
+                "inbound", message_id="m3", text="合成消息三", bounds=(10, 70, 290, 130),
+            ),
+            synthetic_chat_entry(
+                "outbound", message_id="m4", text="合成回复四", bounds=(10, 150, 290, 210),
+            ),
+        )
+        older_messages = (
+            synthetic_chat_entry(
+                "inbound", message_id="m1", text="合成消息一", bounds=(10, 70, 290, 130),
+            ),
+            synthetic_chat_entry(
+                "outbound", message_id="m2", text="合成回复二", bounds=(10, 150, 290, 210),
+            ),
+            synthetic_chat_entry(
+                "inbound", message_id="m3", text="合成消息三", bounds=(10, 230, 290, 290),
+            ),
+        )
+        gap_messages = (
+            synthetic_chat_entry(
+                "inbound", message_id="m8", text="合成更早消息", bounds=(10, 70, 290, 130),
+            ),
+            synthetic_chat_entry(
+                "outbound", message_id="m9", text="合成更早回复", bounds=(10, 150, 290, 210),
+            ),
+        )
+        frames = [
+            self._frame("tail", synthetic_chat_xml(messages=tail_messages)),
+            self._frame("older", synthetic_chat_xml(messages=older_messages)),
+            self._frame("gap", synthetic_chat_xml(messages=gap_messages)),
+            self._frame("repeated", synthetic_chat_xml(messages=gap_messages)),
+        ]
+        catalog_path = synthetic_catalog(self.root, frames)
+        loaded = load_catalog(catalog_path, self.root)["runs"][0]["frames"]
+        by_id = {frame["frame_id"]: frame for frame in loaded}
+        transitions = (
+            ("tail", "older", "swipe", "top_center", "down"),
+            ("older", "gap", "swipe", "top_center", "down"),
+            ("gap", "repeated", "swipe", "top_center", "down"),
+            ("tail", "older", "swipe", "middle_center", "down"),
+        )
+        sequence = load_sequence(
+            synthetic_sequence_file(
+                self.root, ("tail", "older", "gap", "repeated"), transitions,
+            ),
+            loaded,
+        )
+        device = ReplayDevice(
+            by_id["tail"], self.root, trace=self.trace, sequence=sequence,
+            allow_virtual_transitions=True,
+        )
+        actions = BossActions(device, boss_package=SYNTHETIC_PACKAGE)
+        history_device = ReplayDevice(
+            by_id["tail"], self.root, trace=self.trace, sequence=sequence,
+            allow_virtual_transitions=True,
+        )
+        history_actions = BossActions(history_device, boss_package=SYNTHETIC_PACKAGE)
+        with ExitStack() as stack:
+            guards = [
+                stack.enter_context(patch(target, side_effect=AssertionError("external_io")))
+                for target in self._EXTERNAL_IO_TARGETS
+            ]
+            view1 = actions.scroll_conversation(
+                "up", timeout_s=2.0, expected_ref=self._REF,
+            )
+            self.assertEqual(device.frame["frame_id"], "older")
+            self.assertEqual([item.message_id for item in view1.messages], ["m1", "m2", "m3"])
+            self.assertEqual(len(view1.overlap_evidence), 1)
+
+            view2 = actions.scroll_conversation(
+                "up", timeout_s=2.0, expected_ref=self._REF,
+            )
+            self.assertEqual(device.frame["frame_id"], "gap")
+            self.assertEqual([item.message_id for item in view2.messages], ["m8", "m9"])
+            self.assertEqual(view2.overlap_evidence, ())
+
+            view3 = actions.scroll_conversation(
+                "up", timeout_s=2.0, expected_ref=self._REF,
+            )
+            self.assertEqual(device.frame["frame_id"], "repeated")
+            self.assertEqual(view3.messages, view2.messages)
+            self.assertEqual(view3.context_ref, view2.context_ref)
+            self.assertEqual(view3.overlap_evidence, _message_overlap(view2.messages))
+
+            before_miss = device.frame
+            successful_before_miss = len(device.virtual_calls)
+            with self.assertRaises(BossActionError) as raised:
+                actions.scroll_conversation("down", timeout_s=2.0, expected_ref=self._REF)
+            self.assertEqual(raised.exception.reason, "replay_transition_missing")
+            self.assertIs(device.frame, before_miss)
+            self.assertEqual(len(device.virtual_calls), successful_before_miss)
+
+            history_view = history_actions.scroll_conversation(
+                "up", timeout_s=2.0, expected_ref=self._REF,
+                swipe_fraction=0.2, swipe_duration_ms=900,
+            )
+            self.assertEqual(history_device.frame["frame_id"], "older")
+            self.assertEqual(
+                [item.message_id for item in history_view.messages], ["m1", "m2", "m3"],
+            )
+            self.assertEqual(history_device.virtual_calls[-1]["signature"], {
+                "operation": "swipe", "target": "middle_center", "parameter": "down",
+            })
+            self.assertEqual(history_device.calls.count("swipe"), 1)
+            for guard in guards:
+                guard.assert_not_called()
+        self.assertEqual(
+            [call["signature"] for call in device.virtual_calls],
+            [
+                {"operation": "swipe", "target": "top_center", "parameter": "down"},
+                {"operation": "swipe", "target": "top_center", "parameter": "down"},
+                {"operation": "swipe", "target": "top_center", "parameter": "down"},
+            ],
+        )
+        self.assertEqual(len(history_device.virtual_calls), 1)
+        self.assertEqual(
+            [call for call in device.calls if call in WRITERS],
+            ["swipe", "swipe", "swipe", "swipe"],
+        )
+        self.assertEqual(
+            [call for call in history_device.calls if call in WRITERS], ["swipe"],
+        )
 
 
 if __name__ == "__main__":
