@@ -1,0 +1,192 @@
+{
+  "skips": [
+    {
+      "id": "replay.test_candidates_replay.CandidateReplayTests.test_cleanup_candidates_from_inferred_message_list_frames",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "replay.test_candidates_replay.CandidateReplayTests.test_cleanup_confirmation_structure_when_reviewed_frames_exist",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "replay.test_candidates_replay.CandidateReplayTests.test_cleanup_menu_structure_when_reviewed_frames_exist",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "replay.test_candidates_replay.CandidateReplayTests.test_filter_panel_structure_when_reviewed_frames_exist",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "replay.test_catalog.LocalCorpusBuildTests.test_local_corpus_builds",
+      "reason": "local corpus unavailable: no XML evidence"
+    },
+    {
+      "id": "replay.test_conversations_replay.ConversationReplayTests.test_chat_message_structure_when_reviewed_chat_frames_exist",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "replay.test_conversations_replay.ConversationReplayTests.test_inferred_message_lists_have_structural_rows_and_conservative_states",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "replay.test_conversations_replay.ConversationReplayTests.test_other_frames_are_not_reclassified_as_conversation_pages",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "replay.test_conversations_replay.ConversationReplayTests.test_strict_message_lists_have_reviewed_expectations",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_all_writes_are_structurally_rejected_without_dispatch",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_capture_recovery_evidence_reads_strict_paired_frames",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_detail_scroll_write_is_rejected_on_real_xml_contract_probe",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_inspect_page_reads_strict_foreground_frames",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_missing_screen_metadata_has_a_fixed_error",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_protocol_members_and_fixed_frame_reads",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_read_conversation_list_reads_strict_message_frames",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_read_conversation_reads_strict_chat_frames",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_read_job_list_reads_strict_structural_frames",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_read_job_list_reports_missing_foreground_without_fabrication",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_strict_frames_require_complete_metadata",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_device_replay.ReplayDeviceTests.test_unreplayable_frames_return_fixed_reasons",
+      "reason": "local corpus unavailable: catalog or paired corpus missing"
+    },
+    {
+      "id": "replay.test_jobs_replay.JobsReplayTests.test_detail_frames_use_non_scrolling_field_path",
+      "reason": "local replay catalog unavailable"
+    },
+    {
+      "id": "replay.test_jobs_replay.JobsReplayTests.test_job_list_frames_parse_cards_and_identity_states",
+      "reason": "local replay catalog unavailable"
+    },
+    {
+      "id": "replay.test_page_replay.PageReplayTests.test_dialog_and_inline_card_are_opposed",
+      "reason": "local replay catalog unavailable"
+    },
+    {
+      "id": "replay.test_page_replay.PageReplayTests.test_inferred_and_other_only_require_page_state",
+      "reason": "local replay catalog unavailable"
+    },
+    {
+      "id": "replay.test_page_replay.PageReplayTests.test_parse_failed_boss_frames_remain_negative_examples",
+      "reason": "local replay catalog unavailable"
+    },
+    {
+      "id": "replay.test_page_replay.PageReplayTests.test_strict_labels_match_page_type",
+      "reason": "local replay catalog unavailable"
+    },
+    {
+      "id": "test_boss_cleanup.BossCleanupTests.test_missing_target_returns_zero_click_not_performed",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_cleanup.BossCleanupTests.test_overlay_only_unknown_same_activity_deletes",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_cleanup.BossCleanupTests.test_proprietary_confirmation_buttons_below_container_deletes",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_cleanup.BossCleanupTests.test_proprietary_confirmation_unknown_same_foreground_deletes",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_cleanup.BossCleanupTests.test_real_device_geometry_deletes_via_popup_surface",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_cleanup.BossCleanupTests.test_unique_target_deletes_once_and_verifies_anchor",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_cleanup.BossCleanupTests.test_wrapped_delete_option_resolves_to_clickable_container",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_jobs.BossJobsTests.test_open_job_relocates_by_identity_then_verifies_partial_detail",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_jobs.BossJobsTests.test_open_job_writes_paired_click_evidence_when_requested",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_jobs.BossJobsTests.test_read_job_detail_derives_company_from_header_when_missing",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_jobs.BossJobsTests.test_read_job_list_normalizes_card_badge_recruiter_role_and_company_label",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_jobs.BossJobsTests.test_read_job_list_returns_visible_fields_and_unknown_missing_values",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_messages.test_badge_evidence.BossMessagesBadgeEvidenceTests.test_real_row_without_badge_subcontrol_stays_unknown_not_read",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_messages.test_conversation_list.BossMessagesConversationListTests.test_full_width_row_bounds_unchanged_and_clipped_row_incomplete",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_messages.test_conversation_list.BossMessagesConversationListTests.test_parse_conversation_list_matches_direct_read_without_device_access",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_navigation.BossNavigationBaselineTests.test_inline_dialog_card_stays_chat_and_hides_dialog_candidates",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_navigation.BossNavigationBaselineTests.test_inspect_page_classifies_detail_without_retaining_page_text",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_navigation.BossNavigationBaselineTests.test_inspect_page_uses_chat_activity_and_bubbles_without_send_label",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_navigation.BossNavigationBaselineTests.test_open_messages_returns_from_chat_with_one_back_and_no_tab_tap",
+      "reason": "corpus_unavailable"
+    },
+    {
+      "id": "test_boss_navigation.ChatShortcutLocatorTests.test_classify_top_entry_labels_follows_visual_toolbar_order",
+      "reason": "corpus_unavailable"
+    }
+  ]
+}

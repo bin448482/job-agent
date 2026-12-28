@@ -8,4 +8,6 @@
 
 `market_golden.json` 保存 Job Supervisor 市场管线纯合成黄金集，版本 `job_supervisor_market_20261213_3`：20 个 JD 要求抽取案例覆盖 v0 标签、明确 must/nice、中文表达、无技术要求、unmapped、JD 原文明示的年限/学历（学历按原文归一，如 jd-01 为“本科及以上”）和 forbidden 标签；可选字段只在 expected 显式声明时计分，role_family 排除；6 份画像覆盖强/部分/无证据、多标签事实、中文别名和无法映射事实，并补齐原文支持的 performance/deployment 标签；管线预期由生产 aggregate/gap 函数推导。只用于离线评分及显式真实 LLM 评测，不含真实岗位或画像。验证：`python evals/market/validate_offline.py`、`python -m unittest tests.test_market.test_eval_scoring -v`。
 
-新增或删除黄金数据文件时同步更新本索引、`tests/AGENTS.md` 与根目录 `AGENTS.md`。
+`expected_skips.json` 保存无本机语料环境下确定性根测试允许跳过的固定清单，纯合成，仅含测试 id 与固定跳过原因（不保存路径、正文、身份或其他业务数据）；当前基线 47 项，由 `scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest` 基于一次实际 unittest 运行核对。`--manifest` 下未登记 skip 或原因变化失败；`--strict-manifest` 要求实际 skip 集合与清单精确相等（新增、缺失或原因变化均失败）；非 strict 仅允许本机带 `data/` 语料时实际 skip 少于清单（含 0 skip），不把 skip 计为通过。确有环境边界新增 skip 时须显式更新清单并评审，不得通过环境变量或宽松参数绕过门禁。验证：`python -m unittest tests.test_scripts.test_test_gate -v`、`python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -q`。
+
+新增或删除黄金数据文件或 skip 清单时同步更新本索引、`tests/AGENTS.md` 与根目录 `AGENTS.md`。
