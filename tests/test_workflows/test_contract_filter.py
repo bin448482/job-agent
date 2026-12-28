@@ -449,6 +449,16 @@ class FilterBoundaryContractTests(unittest.TestCase):
                 bottom_reached=True, top_reached=False,
                 status_evidence=("filter_control_absent",),
             ), {"filter_control_absent": True}, "list_scanned", False),
+            ("manual_scan_red_badge_candidate", dict(
+                items=(read_row, unread_row), filter_active=None, filter_mode=None,
+                bottom_reached=True, top_reached=True,
+                status_evidence=("filter_control_absent",),
+            ), {"filter_control_absent": True}, "list_scanned", True),
+            ("manual_scan_unknown_hr_not_candidate", dict(
+                items=(read_row, unread_unknown), filter_active=None, filter_mode=None,
+                bottom_reached=True, top_reached=True,
+                status_evidence=("filter_control_absent",),
+            ), {"filter_control_absent": True}, "list_exhausted", False),
         )
         for name, listing_kwargs, state, exp_stage, exp_candidate in cases:
             with self.subTest(case=name):

@@ -124,6 +124,49 @@ class BossMessagesBadgeEvidenceTests(unittest.TestCase):
         self.assertIsNone(result.items[0].unread_count)
         self.assertIsNone(result.items[1].unread)
 
+    def test_missing_filter_control_keeps_red_badge_unread_candidates(self) -> None:
+        """短列表无筛选按钮时仍由 XML 角标或截图红点确认未读候选，不把已读猜成未读。"""
+
+        filter_node = (
+            '<node resource-id="tv_filter" text="筛选" clickable="true" '
+            'bounds="[859,383][1025,457]"/>'
+        )
+        visible_badge_xml = _messages_xml().replace(filter_node, "", 1)
+        with device_context(
+            _FakeDevice, [visible_badge_xml], name="b3-short-list-visible-badge",
+        ) as (trace, device):
+            device.screenshot_bytes = _blank_screen_png()
+            visible = _actions(device).read_conversation_list(timeout_s=3.0)
+        self.assertIsNone(visible.filter_active)
+        self.assertEqual(visible.filter_source, "filter_state_unknown")
+        self.assertIn("filter_control_absent", visible.status_evidence)
+        self.assertTrue(visible.items[0].unread)
+        self.assertEqual(visible.items[0].unread_evidence, "visible_badge_count")
+        self.assertIsNone(visible.items[1].unread)
+
+        screenshot_xml = visible_badge_xml.replace(
+            '<node class="android.widget.TextView" resource-id="badge_overlay" text="" '
+            'bounds="[149,522][193,566]"/>', "", 1,
+        ).replace(
+            '<node class="android.widget.TextView" resource-id="unread_badge" text="2" '
+            'bounds="[149,522][193,566]"/>', "", 1,
+        ).replace(
+            '<node resource-id="badge_view" class="android.widget.FrameLayout" '
+            'bounds="[55,522][193,660]"/>',
+            '<node resource-id="badge_view" class="android.widget.FrameLayout" '
+            'bounds="[149,522][193,566]"/>',
+            1,
+        )
+        with device_context(
+            _FakeDevice, [screenshot_xml], name="b3-short-list-screenshot-badge",
+        ) as (trace, device):
+            device.screenshot_bytes = _badge_screen_png((149, 522, 193, 566))
+            screenshot = _actions(device).read_conversation_list(timeout_s=3.0)
+        self.assertIsNone(screenshot.filter_active)
+        self.assertIn("filter_control_absent", screenshot.status_evidence)
+        self.assertTrue(screenshot.items[0].unread)
+        self.assertEqual(screenshot.items[0].unread_evidence, "screenshot_red_badge")
+
     def test_lazy_png_decode_skips_pixels_without_overlay(self) -> None:
         """无唯一 overlay 时不触发惰性像素解码，仍稳定产出 badge_subcontrol_unavailable。"""
 
