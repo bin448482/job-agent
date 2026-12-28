@@ -80,6 +80,8 @@ from .list_parser import (
     _first_time as _first_time, _list_page as _list_page,
     _list_time as _list_time, _mark_ambiguity as _mark_ambiguity,
     _marker_in_viewport as _marker_in_viewport,
+    _screen_bounds as _screen_bounds,
+    _search_box_at_list_top as _search_box_at_list_top,
     _summary_from_row as _summary_from_row, _visual_badge as _visual_badge,
     parse_conversation_list as parse_conversation_list,
 )
