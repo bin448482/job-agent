@@ -55,9 +55,9 @@ def _filter_xml(
 
 def _short_list_xml(
     rows: tuple[tuple[str, bool], ...] = (("毛女士", True), ("陈刚", False)),
-    *, include_footer: bool = True,
+    *, include_footer: bool = True, include_top: bool = False,
 ) -> str:
-    """构造无筛选控件/容器、含可见页脚的短消息列表合成 XML。"""
+    """构造无筛选控件/容器、可按需带顶部/底部边界标记的短消息列表合成 XML。"""
 
     rendered = []
     for index, (contact, unread) in enumerate(rows):
@@ -80,12 +80,17 @@ def _short_list_xml(
         'bounds="[0,2000][1080,2080]"/>'
         if include_footer else ""
     )
+    top = (
+        '<node resource-id="tv_top" text="顶部" '
+        'bounds="[0,489][1080,540]"/>'
+        if include_top else ""
+    )
     return (
         '<hierarchy bounds="[0,0][1080,2400]">'
         '<node resource-id="tab_container"><node resource-id="tab_全部" text="全部"/></node>'
         '<node class="androidx.recyclerview.widget.RecyclerView" resource-id="recyclerView" '
         'scrollable="true" bounds="[0,489][1080,2218]">'
-        + "".join(rendered) + '</node>' + footer + '</hierarchy>'
+        + "".join(rendered) + '</node>' + top + footer + '</hierarchy>'
     )
 
 
@@ -532,8 +537,36 @@ class FilterBoundaryContractTests(unittest.TestCase):
                     self.assertEqual(result["scan_direction"], "up")
                     self.assertEqual(result["seen_viewports"], [])
 
+        for name, direction, listing_kwargs in (
+            ("manual_up_top_reached_exhausts", "up", dict(
+                items=(read_row,), filter_active=False, filter_mode="all",
+                top_reached=True, bottom_reached=False,
+                status_evidence=("filter_control_absent",),
+            )),
+            ("manual_down_bottom_reached_exhausts", "down", dict(
+                items=(read_row,), filter_active=False, filter_mode="all",
+                top_reached=True, bottom_reached=True,
+                status_evidence=("filter_control_absent",),
+            )),
+        ):
+            with self.subTest(case=name):
+                listing = _listing(**listing_kwargs)
+                runtime = _visual_runtime()
+                node = unread_graph._UnreadGraphNodes(runtime)
+                with patch.object(unread_nodes_entry, "_read_message_list", return_value=listing), \
+                        patch.object(node, "_already_answered", return_value=False):
+                    result = node.scan_list({
+                        "filter_control_absent": True,
+                        "scan_direction": direction,
+                    })
+                self.assertEqual(result["stage"], "list_exhausted")
+                self.assertIs(result["coverage_unproven"], False)
+                self.assertEqual(result["scan_direction"], direction)
+                self.assertEqual(unread_graph._route_after_scan(result), "restore_filter")
+                self.assertNotIn("_status", runtime.counts)
+
     def test_short_list_manual_scan_completes_without_scroll_progress(self) -> None:
-        """短列表无筛选控件且页脚可见时，向上无变化正常收尾；长列表无边界无进展仍保守。"""
+        """短列表无筛选控件时按方向边界完成扫描并恢复正常收尾；长列表无边界仍保守。"""
 
         page = PageState(PageKind.MESSAGES)
         parse_cases = (
@@ -543,25 +576,40 @@ class FilterBoundaryContractTests(unittest.TestCase):
         )
         for name, rows in parse_cases:
             with self.subTest(case=name):
-                listing = _list_page(page, _short_list_xml(rows))
-                self.assertIn("filter_control_absent", listing.status_evidence)
-                self.assertIs(listing.filter_active, False)
-                self.assertEqual(listing.filter_source, "unfiltered")
-                self.assertIs(listing.top_reached, None)
-                self.assertIs(listing.bottom_reached, True)
-                self.assertTrue(listing.viewport_id)
+                top_listing = _list_page(page, _short_list_xml(rows, include_top=True, include_footer=False))
+                bottom_listing = _list_page(
+                    page, _short_list_xml(rows, include_top=False, include_footer=True),
+                )
+                self.assertIn("filter_control_absent", top_listing.status_evidence)
+                self.assertIn("filter_control_absent", bottom_listing.status_evidence)
+                self.assertIs(top_listing.filter_active, False)
+                self.assertEqual(top_listing.filter_source, "unfiltered")
+                self.assertIs(top_listing.top_reached, True)
+                self.assertIsNone(top_listing.bottom_reached)
+                self.assertIsNone(bottom_listing.top_reached)
+                self.assertIs(bottom_listing.bottom_reached, True)
+                self.assertTrue(top_listing.viewport_id and bottom_listing.viewport_id)
 
+                restored = _listing(
+                    (), filter_active=False, filter_mode="all",
+                    top_reached=True, bottom_reached=True, viewport_id="restored-short",
+                )
                 actions = SimpleNamespace(
-                    scroll_conversations=MagicMock(return_value=replace(listing, changed=False)),
+                    scroll_conversations=MagicMock(side_effect=[
+                        replace(bottom_listing, changed=True),
+                        replace(top_listing, changed=True),
+                    ]),
+                    restore_conversation_filter=MagicMock(return_value=restored),
                 )
                 runtime = _visual_runtime(actions=actions)
                 node = unread_graph._UnreadGraphNodes(runtime)
                 state = {
                     "filter_control_absent": True,
                     "original_filter_active": False,
+                    "filter_touched": True,
                     "scan_direction": "down",
                 }
-                with patch.object(unread_nodes_entry, "_read_message_list", return_value=listing), \
+                with patch.object(unread_nodes_entry, "_read_message_list", return_value=top_listing), \
                         patch.object(node, "_already_answered", return_value=False):
                     first = node.scan_list(dict(state))
                 if name == "with_unread_and_read":
@@ -570,32 +618,58 @@ class FilterBoundaryContractTests(unittest.TestCase):
                     self.assertEqual(first["candidate"]["ref"]["contact"], "毛女士")
                     state.update(first)
                     state["handled"] = [unread_graph._identity_key(
-                        next(row.ref for row in listing.items if row.ref.contact == "毛女士")
+                        next(row.ref for row in top_listing.items if row.ref.contact == "毛女士")
                     )]
-                    with patch.object(unread_nodes_entry, "_read_message_list", return_value=listing), \
+                    with patch.object(unread_nodes_entry, "_read_message_list", return_value=top_listing), \
                             patch.object(node, "_already_answered", return_value=False):
                         first = node.scan_list(state)
                 self.assertEqual(first["stage"], "list_scanned")
                 self.assertIsNone(first["candidate"])
-                self.assertEqual(first["scan_direction"], "up")
-                self.assertEqual(first["seen_viewports"], [])
+                self.assertEqual(first["seen_viewports"], [top_listing.viewport_id])
                 state.update(first)
+                self.assertEqual(unread_graph._route_after_scan(state), "scroll_list")
 
-                with patch.object(unread_nodes_entry, "_read_message_list", return_value=listing), \
+                scrolled_down = node.scroll_list(state)
+                self.assertEqual(scrolled_down["stage"], "list_scrolled")
+                state.update(scrolled_down)
+                self.assertEqual(unread_graph._route_after_scroll(state), "scan_list")
+
+                with patch.object(unread_nodes_entry, "_read_message_list", return_value=bottom_listing), \
                         patch.object(node, "_already_answered", return_value=False):
-                    scanned = node.scan_list(state)
-                self.assertEqual(scanned["stage"], "list_scanned")
-                self.assertIsNone(scanned["candidate"])
-                self.assertEqual(scanned["seen_viewports"], [listing.viewport_id])
-                state.update(scanned)
+                    at_bottom = node.scan_list(state)
+                self.assertEqual(at_bottom["stage"], "list_scanned")
+                self.assertIsNone(at_bottom["candidate"])
+                self.assertEqual(at_bottom["scan_direction"], "up")
+                self.assertEqual(at_bottom["seen_viewports"], [])
+                state.update(at_bottom)
 
-                scrolled = node.scroll_list(state)
-                self.assertEqual(scrolled["stage"], "list_exhausted")
-                self.assertFalse(scrolled.get("coverage_unproven", False))
+                scrolled_up = node.scroll_list(state)
+                self.assertEqual(scrolled_up["stage"], "list_scrolled")
+                state.update(scrolled_up)
+
+                with patch.object(unread_nodes_entry, "_read_message_list", return_value=top_listing), \
+                        patch.object(node, "_already_answered", return_value=False):
+                    exhausted = node.scan_list(state)
+                self.assertEqual(exhausted["stage"], "list_exhausted")
+                self.assertIs(exhausted["coverage_unproven"], False)
+                self.assertEqual(exhausted["scan_direction"], "up")
                 self.assertNotIn("_status", runtime.counts)
-                self.assertEqual(unread_graph._route_after_scroll(scrolled), "restore_filter")
-                actions.scroll_conversations.assert_called_once_with(
-                    "up", timeout_s=unread_nodes_entry._timeout(runtime.ctx),
+                self.assertEqual(unread_graph._route_after_scan(exhausted), "restore_filter")
+                self.assertEqual(unread_graph._route_after_scroll(exhausted), "restore_filter")
+                state.update(exhausted)
+
+                restored_result = node.restore_filter(state)
+                self.assertEqual(restored_result["stage"], "filter_restored")
+                self.assertIs(restored_result["filter_touched"], False)
+                self.assertIs(restored_result["current_filter_active"], False)
+                self.assertEqual(runtime.recovery["filter_restore"]["status"], "restored")
+                self.assertEqual(runtime.counts["filter_restored"], 1)
+                restore_call = actions.restore_conversation_filter.call_args
+                self.assertEqual(restore_call.kwargs["original_active"], False)
+                self.assertIsNone(restore_call.kwargs["before"])
+                self.assertEqual(
+                    [call.args[0] for call in actions.scroll_conversations.call_args_list],
+                    ["down", "up"],
                 )
 
         with self.subTest(case="long_list_without_boundary_keeps_no_progress_guard"):
@@ -614,9 +688,90 @@ class FilterBoundaryContractTests(unittest.TestCase):
             scrolled = node.scroll_list(state)
             self.assertEqual(scrolled["stage"], "list_scroll_no_progress")
             self.assertTrue(scrolled["coverage_unproven"])
+            self.assertEqual(scrolled["scan_direction"], "up")
             self.assertEqual(runtime.counts["_status"], "partial")
             self.assertEqual(runtime.counts["_reason_text"], "list_scroll_no_progress")
             self.assertEqual(unread_graph._route_after_scroll(scrolled), "restore_filter")
+
+    def test_scroll_list_direction_aware_boundary_table(self) -> None:
+        """changed=False 只认当前滚动方向对应的边界；反向切换与无证明保护保留。"""
+
+        page = PageState(PageKind.MESSAGES)
+        actions_evidence = ("filter_control_absent",)
+        cases = (
+            ("up_top_reached_exhausts", "up", dict(
+                top_reached=True, bottom_reached=False,
+                status_evidence=actions_evidence,
+            ), {"filter_control_absent": True}, "list_exhausted", False, "up",
+             "restore_filter", False),
+            ("down_bottom_reached_exhausts", "down", dict(
+                top_reached=None, bottom_reached=True,
+                status_evidence=actions_evidence,
+            ), {"filter_control_absent": True}, "list_exhausted", False, "down",
+             "restore_filter", False),
+            ("down_not_bottom_switches_up_none", "down", dict(
+                top_reached=False, bottom_reached=None,
+                status_evidence=actions_evidence,
+            ), {"filter_control_absent": True}, "list_scrolled", None, "up",
+             "scan_list", False),
+            ("down_not_bottom_switches_up_false", "down", dict(
+                top_reached=False, bottom_reached=False,
+                status_evidence=actions_evidence,
+            ), {"filter_control_absent": True}, "list_scrolled", None, "up",
+             "scan_list", False),
+            ("up_without_top_boundary_keeps_guard_none", "up", dict(
+                top_reached=None, bottom_reached=True,
+                status_evidence=actions_evidence,
+            ), {"filter_control_absent": True}, "list_scroll_no_progress", True, "up",
+             "restore_filter", True),
+            ("up_without_top_boundary_keeps_guard_false", "up", dict(
+                top_reached=False, bottom_reached=True,
+                status_evidence=actions_evidence,
+            ), {"filter_control_absent": True}, "list_scroll_no_progress", True, "up",
+             "restore_filter", True),
+            ("up_without_filter_absent_keeps_guard", "up", dict(
+                top_reached=True, bottom_reached=False,
+            ), {}, "list_scroll_no_progress", True, "up", "restore_filter", True),
+            ("down_without_filter_absent_keeps_guard", "down", dict(
+                top_reached=False, bottom_reached=True,
+            ), {}, "list_scroll_no_progress", True, "down", "restore_filter", True),
+            ("changed_true_scrolls", "down", dict(
+                top_reached=True, bottom_reached=True,
+                status_evidence=actions_evidence,
+            ), {"filter_control_absent": True}, "list_scrolled", None, None,
+             "scan_list", False),
+        )
+        for (
+            name, direction, listing_kwargs, state_kwargs, exp_stage,
+            exp_coverage, exp_direction, exp_route, exp_partial,
+        ) in cases:
+            with self.subTest(case=name):
+                changed = name == "changed_true_scrolls"
+                listing = replace(_listing(**listing_kwargs), changed=changed)
+                actions = SimpleNamespace(
+                    scroll_conversations=MagicMock(return_value=listing),
+                )
+                runtime = _visual_runtime(actions=actions)
+                node = unread_graph._UnreadGraphNodes(runtime)
+                state = {"scan_direction": direction, **state_kwargs}
+                result = node.scroll_list(state)
+                self.assertEqual(result["stage"], exp_stage)
+                self.assertEqual(result.get("scan_direction"), exp_direction)
+                if exp_coverage is None:
+                    self.assertNotIn("coverage_unproven", result)
+                else:
+                    self.assertIs(result.get("coverage_unproven"), exp_coverage)
+                if exp_stage == "list_scrolled" and direction == "down" and not changed:
+                    self.assertEqual(result.get("seen_viewports"), [])
+                if exp_partial:
+                    self.assertEqual(runtime.counts["_status"], "partial")
+                    self.assertEqual(runtime.counts["_reason_text"], "list_scroll_no_progress")
+                else:
+                    self.assertNotIn("_status", runtime.counts)
+                self.assertEqual(unread_graph._route_after_scroll(result), exp_route)
+                actions.scroll_conversations.assert_called_once_with(
+                    direction, timeout_s=unread_nodes_entry._timeout(runtime.ctx),
+                )
 
 
 if __name__ == "__main__":

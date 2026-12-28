@@ -556,6 +556,8 @@ class _UnreadEntryNodes(_UnreadNodeBase):
             if manual_scan and direction == "down" and not listing.top_reached:
                 return {**update, "scan_direction": "up", "seen_viewports": []}
             update["stage"] = "list_exhausted"
+            update["coverage_unproven"] = False
+            update["scan_direction"] = direction
             return update
         if (
             (not manual_scan and listing.bottom_reached is None)
@@ -569,7 +571,7 @@ class _UnreadEntryNodes(_UnreadNodeBase):
         return update
 
     def scroll_list(self, state: UnreadGraphState) -> dict[str, Any]:
-        """逐屏查找未读；短列表无滚动且页脚可见时收束，否则再查另一侧。"""
+        """逐屏查找未读；短列表无滚动且方向边界已证明时收束，否则再查另一侧。"""
 
         direction = state.get("scan_direction", "down")
         try:
@@ -579,17 +581,34 @@ class _UnreadEntryNodes(_UnreadNodeBase):
         except BossActionError as error:
             return {"stage": "scroll_list", **_pause(state, error.reason, error.page.kind.value if error.page else "messages")}
         if listing.changed is not True:
-            if state.get("filter_control_absent") and direction == "down":
-                return {"stage": "list_scrolled", "scan_direction": "up", "seen_viewports": []}
-            if (
-                state.get("filter_control_absent")
-                and direction == "up"
-                and listing.bottom_reached is True
-            ):
-                # 短列表整页含底部页脚仍可见（bottom_reached=True）：向上无变化说明
-                # 没有起始视口上方的隐藏行，所有行已观察，按正常边界完成扫描。
-                return {"stage": "list_exhausted", "coverage_unproven": False}
+            if state.get("filter_control_absent"):
+                if direction == "down":
+                    if listing.bottom_reached is True:
+                        # 向下无变化且页脚/底部边界可见：向下方向已到该侧边界。
+                        return {
+                            "stage": "list_exhausted",
+                            "coverage_unproven": False,
+                            "scan_direction": "down",
+                        }
+                    # 向下未到底：反向向上检查起始视口上方是否还有隐藏行。
+                    return {
+                        "stage": "list_scrolled",
+                        "scan_direction": "up",
+                        "seen_viewports": [],
+                    }
+                if direction == "up" and listing.top_reached is True:
+                    # 短列表整页含顶部标记仍可见且向上无变化：上方无可滚动隐藏行，
+                    # 所有行已观察，按该方向边界正常完成扫描。
+                    return {
+                        "stage": "list_exhausted",
+                        "coverage_unproven": False,
+                        "scan_direction": "up",
+                    }
             self._mark_partial("list_scroll_no_progress")
-            return {"stage": "list_scroll_no_progress", "coverage_unproven": True}
+            return {
+                "stage": "list_scroll_no_progress",
+                "coverage_unproven": True,
+                "scan_direction": direction,
+            }
         return {"stage": "list_scrolled"}
 
