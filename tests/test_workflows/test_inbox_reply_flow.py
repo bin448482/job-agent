@@ -701,7 +701,6 @@ class InboxReplyFlowTests(ClockTestCase):
             self._message("in-1", MessageDirection.INBOUND, "合成问题"),
             self._message("out-1", MessageDirection.OUTBOUND, self.text),
         ]
-        ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
         actions = MagicMock()
         actions.device.serial = "synthetic-serial"
         connection = open_db(":memory:")

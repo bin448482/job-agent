@@ -346,3 +346,14 @@
 3. 定义并评审共享构造器 API：`tests/support/xml.py`/`fakes.py` 的页面/设备形态参数、`tests/support/state.py` 的脏状态种子 API；先实现 P1 需要的 W2 与 W3 最小可用部分。
 4. 先补最高风险三类回归：历史扫描视口/惯性/重叠、`unknown conversation_start`/重复会话、匹配岗位附件/联系方式/披露去重；验证修复前失败、修复后通过。
 5. 完成 P1/P2 后进入 W4/W5，最后在 W6 接入 skip 清单、CI、性能与文档收口。
+
+## 12. 执行状态（2026-12-28）
+
+W1–W6 已按计划完成并合入 main，全部为离线合成夹具/测试/脚本/文档改动，未改生产行为、未访问真实手机/语料/网络/模型：
+
+- **W1/W2**：`CONTRIBUTING.md` 增加真机问题到确定性回归检查清单；`tests/support/xml.py` 新增 `chat_message`/`chat_viewport`/`generic_overlay_fields`/`job_match_suggestion_sheet`/`inline_attachment_consent_card`，`tests/support/fakes.py` 的 `SnapshotDevice` 增加 `advance_on_dump`、`swipes` 记录与最小 IME 合成命令/收起回调；补充通用字段误判、建议层独占容器、边界/内部裁切、空残片/未知方向/重复 ID/缺 bounds、消息视口内手势、瞬态 unknown 变体回归。
+- **W3**：新增 `tests/support/state.py` 与 `tests/test_workflows/test_stateful_scenarios.py`（11 方法 / 16 参数子场景），覆盖旧库时间戳默认值、遗留 unknown 恢复/阻塞、重复会话打开前/开聊前/发送前跳过、同键已记录出站复用与冲突、披露历史/草稿去重与自定义披露。
+- **W4**：`tests/test_workflows/AGENTS.md` 固定四张业务规则决策表（42 条规则行与逐行测试映射），`workflows/AGENTS.md` 增加摘要；在现有主题测试新增/扩展参数化高风险矩阵（新增 4 方法、27 子场景，扩展 5 方法、44 子场景）。
+- **W5**：`tests/replay/sequence_fixtures.py` 新增纯合成结构帧/catalog/序列构造器，`tests/replay/device.py` 增加显式 opt-in `read_transitions`，扩展合成回放覆盖裁切/残片/通用字段/建议层/内嵌附件/瞬态页/多屏重叠缺口无进展；新增不 skip 的合成回放用例。
+- **W6**：新增 `scripts/test_gate.py`、`tests/testdata/expected_skips.json`（47 项纯合成 skip 清单）与 `tests/test_scripts/test_test_gate.py`（10 方法）；CI 根测试步骤改用一次运行的 strict skip 清单门禁，本地带语料使用非 strict；更新 CI/脚本/测试目录与使用说明文档。
+- **最终门禁（2026-12-28 本机验证）**：带本机语料主工作树 `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json -q`：1284 收集、1284 通过、0 skip、0 失败，耗时约 120s（unittest 115.2s）；干净无本机语料 worktree `--strict-manifest`：1284 收集、1237 通过、47 个清单内 skip、0 失败，清单差异全部为 0；`ruff 0.17.7`、`scripts/sync_skills.py --check`、三条离线黄金集校验通过。仅在无本机语料的真实 worktree 上验证 strict skip 清单，带语料主工作树 0 skip 属预期更完整覆盖；未在真实手机或真实模型上执行。

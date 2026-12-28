@@ -105,4 +105,4 @@ W4 本次在现有主题测试内以 `subTest` 补齐相邻边界：新增 4 个
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。W4 工作树验证：定向 7 个修改模块通过；根 discover 无本机语料运行 1262 收集、1215 通过、47 个缺本机回放语料 skip、0 失败；新增/修改测试无新增 skip。本工作树无 `.venv` 且系统仅安装 ruff 0.14.10，与 `pyproject.toml` 锁定 `required-version == 0.17.7` 不符而拒绝运行；以 `--config "required-version='>=0.14'"` 覆盖检查时，仅剩两处基线既有 F841（`workflows/records/jobs.py` 与 `test_inbox_reply_flow.py` 既有未使用局部变量），本次改动行无新增检查错误。历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前主工作树无本机回放语料口径：1284 收集、1237 通过、47 个缺本机回放语料 skip、0 失败；带本机语料时 0 skip。W4 新增/修改测试无新增 skip；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。

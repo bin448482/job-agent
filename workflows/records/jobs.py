@@ -1089,7 +1089,6 @@ def save_conversation_start(
 
     ref = start_result.ref
     now = ctx.now_local()
-    contact = _conversation_key_text(ref.contact)
     company = _conversation_key_text(ref.company)
     job_text = _conversation_key_text(ref.job)
     conversation_key = conversation_key_for_ref(ref)
