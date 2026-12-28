@@ -21,7 +21,12 @@ from actions.device.trace import TraceContext
 from tests.support.clock import ClockTestCase
 from tests.support.fakes import SnapshotDevice
 from tests.support.factories import device_context, snapshot
-from tests.support.xml import dialog_page, hierarchy, node
+from tests.support.xml import (
+    dialog_page,
+    hierarchy,
+    inline_attachment_consent_card,
+    node,
+)
 from tests.replay.conversation_fixtures import catalog_frames, frame_xml
 
 
@@ -65,18 +70,12 @@ class _FakeDevice(SnapshotDevice):
 
 
 class _SequencedReadDevice(_FakeDevice):
-    """每次 dump_ui 后推进合成快照，模拟启动阶段多次读页才识别稳定页。"""
+    """每次 dump_ui 后推进合成快照，复用共享设备的读页推进能力。"""
 
-    def dump_ui(self, *, timeout_s, parent_operation_id=None):
-        """记录并返回当前快照 XML，随后推进到下一帧供重读获取新证据。"""
-        self._record("dump_ui", timeout_s=timeout_s, parent_operation_id=parent_operation_id)
-        self.dump_count += 1
-        if self.dump_count == self.dump_error_at and self.dump_error is not None:
-            raise self.dump_error
-        current = self.snapshots[min(self.index, len(self.snapshots) - 1)]
-        xml = current[2] if isinstance(current, tuple) else current
-        self._advance()
-        return xml
+    def __init__(self, trace, snapshots):
+        """启用读页后推进，模拟启动阶段多次读页才识别稳定页。"""
+        super().__init__(trace, snapshots)
+        self.advance_on_dump = True
 
 
 def _navigation_labels(*, jobs_clickable: bool = True, duplicate_jobs: bool = False) -> str:
@@ -307,31 +306,9 @@ def _inline_attachment_chat_xml(
         f'<node {label} text="换微信" bounds="[100,100][200,200]"/>'
         f'<node {label} text="发简历" bounds="[200,100][300,200]"/>'
     )
-    consent = (
-        '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_right" '
-        f'text="{consent_label}" clickable="{"true" if consent_clickable else "false"}" '
-        'bounds="[560,1000][960,1100]"/>'
-    )
-    if duplicate_consent:
-        consent += (
-            '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_right" '
-            f'text="{consent_label}" clickable="true" bounds="[560,1120][960,1220]"/>'
-        )
-    title = (
-        '<node resource-id="com.hpbr.bosszhipin:id/tv_text" '
-        'text="我想要一份您的附件简历，您是否同意" bounds="[100,900][900,980]"/>'
-        if include_title else ""
-    )
-    card = (
-        '<node class="android.widget.LinearLayout">'
-        '<node resource-id="com.hpbr.bosszhipin:id/ll_card_view">'
-        + title
-        + '<node resource-id="com.hpbr.bosszhipin:id/ll_more_button_view">'
-        '<node resource-id="com.hpbr.bosszhipin:id/ll_two_button_view">'
-        '<node resource-id="com.hpbr.bosszhipin:id/tv_dialog_btn_left" '
-        'text="拒绝" clickable="true" bounds="[100,1000][500,1100]"/>'
-        + consent
-        + "</node></node></node></node>"
+    card = inline_attachment_consent_card(
+        include_title=include_title, consent_label=consent_label,
+        consent_clickable=consent_clickable, duplicate_consent=duplicate_consent,
     )
     cards_xml = card * cards if include_title else card
     sent_row = (
@@ -603,6 +580,31 @@ class BossNavigationBaselineTests(ClockTestCase):
                 self.assertEqual(calls.count("launch_app"), 1)
                 self.assertEqual(calls.count("tap"), 1)
                 self.assertGreaterEqual(device.dump_count, 4)
+
+    def test_open_messages_transient_unknown_variants_reach_messages_without_extra_tap(self) -> None:
+        """启动瞬态 unknown 重读为消息页或职位页后只按需一次切换，不产生额外点击。"""
+
+        unknown = '<hierarchy><node text="加载中"/></hierarchy>'
+        cases = (
+            ("unknown_then_messages", [snapshot(unknown), snapshot(_messages_xml())], 0, 2),
+            (
+                "unknown_then_jobs_then_messages",
+                [snapshot(unknown), snapshot(_jobs_xml()), snapshot(_messages_xml())],
+                1,
+                3,
+            ),
+        )
+        with patch.object(navigation, "_PAGE_POLL_INTERVAL_S", 0.001):
+            for name, snapshots, expected_taps, expected_reads in cases:
+                with self.subTest(case=name), device_context(
+                    _SequencedReadDevice, snapshots, name=f"boss_open_transient_{name}",
+                ) as (trace, device):
+                    page = BossActions(device).open_messages(timeout_s=2.0)
+                    self.assertEqual(page.kind, PageKind.MESSAGES)
+                    calls = [call[0] for call in device.calls]
+                    self.assertEqual(calls.count("tap"), expected_taps)
+                    self.assertEqual(device.dump_count, expected_reads)
+                    self.assertEqual(calls.count("launch_app"), 0)
 
     def test_open_messages_ignores_unknown_before_and_reads_fresh_evidence(self) -> None:
         """unknown before 快照不复用，重新读取并按最新页面重试导航。"""

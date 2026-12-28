@@ -24,6 +24,11 @@ from tests.support.factories import (
     ctx,
     device_context,
 )
+from tests.support.xml import (
+    chat_message,
+    chat_viewport,
+    node,
+)
 
 from tests.test_boss_messages.helpers import (
     _messages_xml,
@@ -172,22 +177,21 @@ class BossMessagesConversationReadTests(unittest.TestCase):
     def test_view_parser_marks_only_boundary_clipped_rows_by_recycler_viewport(self) -> None:
         """RecyclerView 视口内仅首尾越界行标记边界裁切，中间完整行不受影响。"""
 
-        xml = (
-            '<hierarchy bounds="[0,0][1080,2400]">'
-            '<node resource-id="com.hpbr.bosszhipin:id/mRecycleView" bounds="[0,100][1080,2000]">'
-            '<node resource-id="message_item" direction="inbound" message-id="clip-top" '
-            'bounds="[0,40][900,200]">'
-            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="顶部裁切"/>'
-            '<node text="10:00"/></node>'
-            '<node resource-id="message_item" direction="inbound" message-id="mid-1" '
-            'bounds="[0,220][900,380]">'
-            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="中间完整"/>'
-            '<node text="10:01"/></node>'
-            '<node resource-id="message_item" direction="outbound" type="card" '
-            'message-id="clip-bottom" bounds="[100,1900][1000,2100]">'
-            '<node resource-id="com.hpbr.bosszhipin:id/tv_content_text" text="底部卡片"/>'
-            '<node text="10:02"/></node>'
-            '</node></hierarchy>'
+        xml = chat_viewport(
+            chat_message(
+                text="顶部裁切", direction="inbound", message_id="clip-top",
+                bounds="[0,40][900,200]",
+            )
+            + chat_message(
+                text="中间完整", direction="inbound", message_id="mid-1",
+                bounds="[0,220][900,380]",
+            )
+            + chat_message(
+                text="底部卡片", direction="outbound", message_type="card", card=True,
+                message_id="clip-bottom", bounds="[100,1900][1000,2100]",
+            ),
+            bounds="[0,100][1080,2000]",
+            screen_bounds="[0,0][1080,2400]",
         )
         page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
         view = messages._view_from_xml(page, xml, ref=None)
@@ -213,15 +217,17 @@ class BossMessagesConversationReadTests(unittest.TestCase):
     def test_view_parser_explains_clipped_unknown_boundary_and_flags_interior_clip(self) -> None:
         """无 Recycler 时以根视口识别裁切 UNKNOWN/卡片边界，内部裁切记几何不完整标记。"""
 
-        fallback_xml = (
-            '<hierarchy bounds="[0,0][1080,2000]">'
-            '<node resource-id="message_item" direction="inbound" '
-            'bounds="[0,-40][200,180]"/>'
-            '<node resource-id="message_item" direction="inbound" '
-            'bounds="[0,220][900,400]"><node text="中间完整消息"/></node>'
-            '<node resource-id="message_item" direction="outbound" type="card" '
-            'bounds="[100,1900][1000,2050]"><node text="底部卡片"/></node>'
-            '</hierarchy>'
+        fallback_xml = chat_viewport(
+            chat_message(direction="inbound", bounds="[0,-40][200,180]")
+            + chat_message(
+                text="中间完整消息", direction="inbound", bounds="[0,220][900,400]",
+            )
+            + chat_message(
+                text="底部卡片", direction="outbound", message_type="card", card=True,
+                bounds="[100,1900][1000,2050]",
+            ),
+            resource_id=None,
+            screen_bounds="[0,0][1080,2000]",
         )
         page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
         fallback = messages._view_from_xml(page, fallback_xml, ref=None)
@@ -240,15 +246,12 @@ class BossMessagesConversationReadTests(unittest.TestCase):
         )
         self.assertEqual(fallback.missing_or_truncated, ("message_type_unresolved",))
 
-        interior_xml = (
-            '<hierarchy bounds="[0,0][1080,2000]">'
-            '<node resource-id="message_item" direction="inbound" '
-            'bounds="[0,100][900,300]"><node text="完整一"/></node>'
-            '<node resource-id="message_item" direction="inbound" '
-            'bounds="[0,400][900,2050]"><node text="内部裁切"/></node>'
-            '<node resource-id="message_item" direction="outbound" '
-            'bounds="[0,1500][900,1700]"><node text="完整二"/></node>'
-            '</hierarchy>'
+        interior_xml = chat_viewport(
+            chat_message(text="完整一", direction="inbound", bounds="[0,100][900,300]")
+            + chat_message(text="内部裁切", direction="inbound", bounds="[0,400][900,2050]")
+            + chat_message(text="完整二", direction="outbound", bounds="[0,1500][900,1700]"),
+            resource_id=None,
+            screen_bounds="[0,0][1080,2000]",
         )
         interior = messages._view_from_xml(page, interior_xml, ref=None)
 
@@ -256,6 +259,123 @@ class BossMessagesConversationReadTests(unittest.TestCase):
         self.assertEqual(
             interior.missing_or_truncated, ("message_geometry_clipped",),
         )
+
+    def test_view_parser_handles_boundary_fragments_repeated_ids_and_missing_bounds(self) -> None:
+        """空卡片残片/未知方向上下文与重复 ID 不误判，缺 bounds 不猜测裁切或内部越界。"""
+
+        page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
+        cases = (
+            (
+                "empty_and_unknown_fragments",
+                chat_viewport(
+                    chat_message(
+                        direction="inbound", message_type="card", card=True,
+                        message_id="frag-top", bounds="[0,0][900,250]",
+                    )
+                    + chat_message(
+                        text="中间完整", direction="inbound", message_id="mid",
+                        bounds="[0,300][900,450]",
+                    )
+                    + chat_message(
+                        direction="unknown", message_type="card", card=True,
+                        message_id="frag-bottom", bounds="[100,1900][1000,2100]",
+                    ),
+                ),
+                dict(
+                    boundary_clipped=[True, False, True],
+                    types=[messages.MessageType.CARD, messages.MessageType.TEXT,
+                           messages.MessageType.CARD],
+                    directions=[messages.MessageDirection.INBOUND,
+                                messages.MessageDirection.INBOUND,
+                                messages.MessageDirection.UNKNOWN],
+                    contents=[None, "中间完整", None],
+                    missing=(),
+                ),
+            ),
+            (
+                "interior_clip_and_missing_bounds",
+                chat_viewport(
+                    chat_message(text="完整一", direction="inbound", bounds="[0,100][900,300]")
+                    + chat_message(
+                        text="内部裁切", direction="inbound", bounds="[0,400][900,2050]",
+                    )
+                    + chat_message(text="缺边界", direction="inbound"),
+                ),
+                dict(
+                    boundary_clipped=[False, False, False],
+                    types=[messages.MessageType.TEXT] * 3,
+                    directions=[messages.MessageDirection.INBOUND] * 3,
+                    contents=["完整一", "内部裁切", "缺边界"],
+                    missing=("message_geometry_clipped",),
+                ),
+            ),
+            (
+                "repeated_message_ids",
+                chat_viewport(
+                    chat_message(text="重复一", direction="inbound", message_id="dup")
+                    + chat_message(text="重复二", direction="outbound", message_id="dup"),
+                ),
+                dict(
+                    boundary_clipped=[False, False],
+                    types=[messages.MessageType.TEXT] * 2,
+                    directions=[messages.MessageDirection.INBOUND,
+                                messages.MessageDirection.OUTBOUND],
+                    contents=["重复一", "重复二"],
+                    missing=(),
+                ),
+            ),
+        )
+        for name, xml, expected in cases:
+            with self.subTest(case=name):
+                view = messages._view_from_xml(page, xml, ref=None)
+                self.assertEqual(
+                    [item.boundary_clipped for item in view.messages],
+                    expected["boundary_clipped"],
+                )
+                self.assertEqual(
+                    [item.type for item in view.messages], expected["types"],
+                )
+                self.assertEqual(
+                    [item.direction for item in view.messages], expected["directions"],
+                )
+                self.assertEqual(
+                    [item.content for item in view.messages], expected["contents"],
+                )
+                self.assertEqual(view.missing_or_truncated, expected["missing"])
+        missing_bounds = messages._view_from_xml(page, cases[1][1], ref=None)
+        self.assertIsNone(missing_bounds.messages[-1].bounds)
+
+    def test_scroll_conversation_gesture_is_bounded_to_message_viewport(self) -> None:
+        """聊天滚动手势限制在消息流视口内，记录起止坐标与时长。"""
+
+        xml = chat_viewport(
+            chat_message(text="你好", direction="inbound", bounds="[0,200][900,400]")
+            + chat_message(
+                text="职位卡片", direction="outbound", message_type="card", card=True,
+                bounds="[100,500][1000,700]",
+            ),
+            header=(
+                node(text="聊天")
+                + node(resource_id="chat_input", class_="android.widget.EditText")
+                + node(text="发送")
+            ),
+            bounds="[0,100][1080,1990]",
+            screen_bounds="[0,0][1080,2400]",
+        )
+        with device_context(
+            _FakeDevice, [xml, xml], name="b3-chat-scroll-viewport-bounds",
+        ) as (trace, device):
+            result = messages.scroll_conversation(
+                _actions(device), "down", deadline=1e12, operation_id="op-viewport",
+            )
+
+        self.assertEqual(result.read_scope, "current_viewport")
+        self.assertEqual(device.swipes, [(540, 1517, 540, 572, 300)])
+        _, y1, _, y2, duration_ms = device.swipes[0]
+        self.assertGreaterEqual(y1, 100)
+        self.assertLessEqual(y2, 1990)
+        self.assertLess(y2, y1)
+        self.assertEqual(duration_ms, 300)
 
     def test_read_conversation_list_include_screenshot_flag(self) -> None:
         """include_screenshot=False 不读截图、列表仍解析、未读视觉证据降级。"""

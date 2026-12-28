@@ -14,6 +14,8 @@ from tests.support.fakes import SnapshotDevice
 from tests.support.xml import (
     chat_page,
     detail_page,
+    generic_overlay_fields,
+    job_match_suggestion_sheet,
     node,
 )
 
@@ -348,17 +350,7 @@ def _send_chat_xml(
 def _generic_overlay_fields_xml() -> str:
     """构造聊天卡片/详情中也可能出现的通用 tv_desc/tv_reason/btn_go/iv_close 字段。"""
 
-    rid = "com.hpbr.bosszhipin:id/"
-    return (
-        node(resource_id=rid + "tv_desc", class_="android.widget.TextView",
-             text="合成职位描述摘要", bounds="[55,600][900,660]")
-        + node(resource_id=rid + "tv_reason", class_="android.widget.TextView",
-               text="合成推荐理由", bounds="[55,680][900,740]")
-        + node(resource_id=rid + "btn_go", class_="android.widget.TextView",
-               clickable="true", text="查看详情", bounds="[100,780][320,850]")
-        + node(resource_id=rid + "iv_close", class_="android.widget.ImageView",
-               clickable="true", bounds="[942,780][1025,863]")
-    )
+    return generic_overlay_fields()
 
 
 def _generic_overlay_chat_xml(**kwargs) -> str:
@@ -401,46 +393,16 @@ def _job_match_popup_xml(
     desc: str = "开聊该职位，得到回复的概率较低，建议完善简历或沟通其他职位",
     include_reason: bool = True,
     include_btn_go: bool = True,
+    include_container: bool = True,
 ) -> str:
     """构造与真机字段结构一致的“与职位要求不匹配”合成建议弹层节点。"""
 
-    rid = "com.hpbr.bosszhipin:id/"
-    parts: list[str] = []
-    if title is not None:
-        parts.append(node(
-            resource_id=rid + "tv_title", class_="android.widget.TextView",
-            text=title, bounds="[55,1797][1025,1865]",
-        ))
-    if include_close:
-        parts.append(node(
-            resource_id=rid + "iv_close", class_="android.widget.ImageView",
-            clickable="true" if close_clickable else "false",
-            bounds=close_bounds,
-        ))
-        if duplicate_close:
-            parts.append(node(
-                resource_id=rid + "iv_close", class_="android.widget.ImageView",
-                clickable="true", bounds="[942,1880][1025,1963]",
-            ))
-    if include_desc:
-        parts.append(node(
-            resource_id=rid + "tv_desc", class_="android.widget.TextView",
-            text=desc, bounds="[55,1900][900,1950]",
-        ))
-    if include_reason:
-        parts.append(node(
-            resource_id=rid + "tv_reason", class_="android.widget.TextView",
-            text="完善产品经理相关工作经验", bounds="[55,1970][900,2020]",
-        ))
-    if include_btn_go:
-        parts.append(node(
-            resource_id=rid + "btn_go", class_="android.widget.TextView",
-            clickable="true", text="去补充", bounds="[851,2032][1025,2109]",
-        ))
-    return (
-        '<node resource-id="com.hpbr.bosszhipin:id/cl_match_sheet" '
-        'class="android.widget.FrameLayout" bounds="[0,1700][1080,2350]">'
-        + "".join(parts) + '</node>'
+    return job_match_suggestion_sheet(
+        title=title, include_title=title is not None, include_close=include_close,
+        close_clickable=close_clickable, duplicate_close=duplicate_close,
+        close_bounds=close_bounds, include_desc=include_desc, desc=desc,
+        include_reason=include_reason, include_btn_go=include_btn_go,
+        include_container=include_container,
     )
 
 
