@@ -1,5 +1,7 @@
 # tests/replay/ 目录指南
 
+2026-12-28 W5 结构合成回放与多屏序列（离线合成）：`sequence_fixtures.py` 新增纯合成结构构造器——`synthetic_chat_xml` / `synthetic_chat_entry`（RecyclerView/根 bounds、首尾与内部裁切、空卡片残片、未知方向非文本卡片、系统/日期行、卡片、重复平台 ID、缺失 bounds、通用覆盖字段、内嵌附件卡）、`synthetic_generic_overlay_fields_xml`、`synthetic_inline_attachment_card_xml`、`synthetic_job_detail_xml`（普通详情通用字段或真正 `cl_match_sheet` 建议层）、`synthetic_unknown_page_xml`、`synthetic_frame`、`synthetic_catalog`（临时目录、最小 PNG、合法 v1 catalog 与 confirmed 严格标签）与 `synthetic_sequence_file`。`device.py` 仅新增显式 opt-in 的 `read_transitions`（成功返回来源帧 `dump_ui` XML 后推进一次并记入 `virtual_read_calls`），默认只读与写拒绝、未命中不推进、零子进程/网络合同不变。`test_catalog.py` 新增 `SyntheticStructureCatalogTests`（2 方法）；`test_page_replay.py` 新增 `SyntheticPageStructureReplayTests`（6 方法，覆盖裁切/空残片/内部裁切/重复 ID/缺 bounds、通用字段非建议层、建议层与内嵌卡识别、瞬态 unknown→目标页）；`test_device_replay.py` 新增 `VirtualReplayDeviceTests` 只读转移校验 1 方法及 `SyntheticStructureReplayTests` 2 方法（合成聊天读取、多屏重叠/缺口/无进展虚拟滚动与写未命中不推进）；`test_unread_graph_replay.py` 新增 1 方法验证聊天通用覆盖字段仍只单次输入发送。新增用例全部纯合成、不读取 `data/`、不使用 skip；既有 47 个 corpus skip（本地回放子集内 21 个）不增加，本机有语料时既有用例仍可运行。以上仅合成离线回放结果，不代表真机通过。
+
 2026-12-25 未读筛选合成列表更新（离线合成）：`test_unread_graph_replay.py` 的 `_list_xml` 在 `active=True` 时仅保留未读行（仍将首行放在可点击中宫区域），匹配真实未读筛选不再展示已读会话的语义；同步更新既有批量筛选/恢复断言。仅合成 XML/临时库，未实机。
 
 2026-12-24 严格 dialog 候选自包含合成回放：`sequence_fixtures.py` 新增 `synthetic_dialog_xml` 与 `synthetic_dialog_catalog`，在临时目录生成纯合成严格 `page_type=dialog` 帧、最小 PNG 与可校验 catalog，并复用 `_synthetic_png`；`test_candidates_replay.py` 将 `test_dialog_candidates_when_reviewed_frames_exist` 迁入不依赖本机语料的 `DialogCandidateReplayTests`（模块共 6 方法），新增 `test_dialog_candidate_boundaries`（缺失 dialog/缺失 bounds、弹窗范围排除背景、重复身份边界歧义），断言 `candidate_id` 非空、四元整数 bounds 与 `ambiguous` 布尔不变量。无本机语料时 `CandidateReplayTests` 的 4 个 corpus 用例仍按设计 skip `corpus_unavailable`，dialog 合成用例不 skip；本地可用时仍附加严格 dialog 帧断言。未读取真实语料、未操作设备或模型。
@@ -17,21 +19,21 @@
 - `__init__.py`：让根 discovery 递归发现本目录。
 - `catalog.py`：catalog 数据模型与校验（版本、相对路径不越出语料根、文件存在性、配对元数据、`device_profile`、`boundary`）；`CATALOG_VERSION=1`；`catalog_usable` 在 catalog 缺失、引用文件缺失、结构损坏或不可读时返回 False，供语料用例统一 skip。`load_catalog_cached`/`catalog_usable_cached` 仅供本机不可变只读语料在同进程内复用已校验结果，返回对象调用方不得修改；临时目录或会被改写的 catalog 仍使用非缓存的 `load_catalog`/`catalog_usable`。
 - `sequence.py`：独立版本 `SEQUENCE_VERSION=1` 的序列 JSON 加载/校验、`ReplaySequence` 与 `WriteSignature`；引用已加载 catalog 帧，不改变 catalog v1，不要求旧 catalog 迁移。
-- `sequence_fixtures.py`：在临时目录默认生成九份纯合成 XML/最小有效 PNG 和八种操作转移；`frame_count` 供图预演扩充帧数并另设转移。另提供 `synthetic_dialog_xml`（可构造严格弹窗、缺失 dialog/bounds、弹窗外背景与重复身份歧义变体）和 `synthetic_dialog_catalog`（写入严格 dialog 帧、最小 PNG 与可校验临时 catalog）。供序列、虚拟设备与 dialog 候选检查共用，不依赖 `data/`。
+- `sequence_fixtures.py`：在临时目录默认生成九份纯合成 XML/最小有效 PNG 和八种操作转移；`frame_count` 供图预演扩充帧数并另设转移。另提供 `synthetic_dialog_xml`（可构造严格弹窗、缺失 dialog/bounds、弹窗外背景与重复身份歧义变体）、`synthetic_dialog_catalog`（写入严格 dialog 帧、最小 PNG 与可校验临时 catalog），以及 W5 结构合成 helper：`synthetic_chat_entry`/`synthetic_chat_xml`（聊天视口几何、裁切、空残片、系统/日期、卡片、未知方向卡、通用字段、内嵌附件卡）、`synthetic_generic_overlay_fields_xml`、`synthetic_inline_attachment_card_xml`、`synthetic_job_detail_xml`（普通详情或 `cl_match_sheet` 建议层）、`synthetic_unknown_page_xml`、`synthetic_frame`、`synthetic_catalog`（临时目录、最小 PNG、合法 v1 catalog、默认 confirmed 标签）和 `synthetic_sequence_file`。供序列、虚拟设备、页面识别与 dialog 候选检查共用，不依赖 `data/`。
 - `labels.py`：统一严格标签判据 `strict_label`——`confirmed`，或带 `llm_screened_audit_passed=True` 的 `llm_screened`。
 - `prescreen.py`：离线视觉预筛工具。分层抽样（messages/other 各 20，硬上限 60 次调用），提示词只要求页面类别枚举并禁止输出 OCR/身份/正文；响应严格校验为 `page_type`/`confidence`/`reason_code`；结构标签、模型标签与 `_classify_ui` 三方一致才写 `label_confidence=llm_screened` 与 `llm_screened_audit_passed=False`，并输出只含计数与 fixture ID 的报告。`--env-file` 可指向本机 `.env`。
 - `test_prescreen.py`：预筛的合成合同测试（三方一致、不一致、格式拒绝、绝不写 `audit_passed=True`），不联网。
 - `build_catalog.py`：只读扫描 `data/acceptance/`，按三类 producer 配对，输出 `data/analysis/replay/catalog.json` 与只含计数/固定类别的报告。重建时对 `frame_id` 命中的旧帧保留标签白名单字段（`label_confidence`、`llm_screened_*`、`confirmed_audit_*`、`prescreen_attempted`），报告给出 `carried_over_labels` 与 `previous_catalog_ignored`；单次构建内复用 XML 解析结果和已解析目录，避免同一文件重复解析与重复路径解析。
-- `test_catalog.py`：loader 正负例、`catalog_usable` 可用性判定与合成 producer 构建；`SequenceLoaderTests` 覆盖序列加载、顺序/帧引用/目标越界/签名类别/重复转移及不可读 JSON。只有既有本机语料类使用缺语料或 catalog 不可用 skip（构建出 0 帧也 skip），新增序列检查自包含且不 skip。
+- `test_catalog.py`：loader 正负例、`catalog_usable` 可用性判定与合成 producer 构建；`SequenceLoaderTests` 覆盖序列加载、顺序/帧引用/目标越界/签名类别/重复转移及不可读 JSON；`SyntheticStructureCatalogTests`（2 方法）验证 `synthetic_catalog` 生成合法 v1 confirmed 严格帧与 `synthetic_sequence_file` 绑定结构帧。只有既有本机语料类使用缺语料或 catalog 不可用 skip（构建出 0 帧也 skip），新增序列与结构 catalog 检查自包含且不 skip。
 - `jobs_fixtures.py`：识页与职位回放共用的 catalog 帧加载与 XML 读取；只读复用本机 catalog 与 XML 正文缓存，语料可忽略目录内容仍按只读处理。
-- `test_page_replay.py`：识页断言——严格标签断言 `_classify_ui` 类别，`inferred`/`other` 只断言返回 `PageState`，`parse_failed` 加 BOSS 前台时断言 `ValueError`。
+- `test_page_replay.py`：识页断言——严格标签断言 `_classify_ui` 类别，`inferred`/`other` 只断言返回 `PageState`，`parse_failed` 加 BOSS 前台时断言 `ValueError`；`SyntheticPageStructureReplayTests`（6 方法，不 skip）用合成结构帧校验聊天裁切/空残片/内部裁切/重复平台 ID/缺失 bounds 解析与历史完整规则、通用覆盖字段不误判建议层、真正 `cl_match_sheet` 建议层与内嵌附件请求卡识别，以及显式只读转移下瞬态 unknown 进入目标聊天页。
 - `test_jobs_replay.py`：职位列表结构（卡片数、字段存在性、身份三态）与详情非滚动解析路径。
 - `conversation_fixtures.py`：会话与候选回放共用的帧加载；只读复用本机 catalog 与 XML 正文缓存，临时目录或会被改写的 catalog 不经过缓存。
 - `test_conversations_replay.py`：会话列表行结构与未读三态、聊天 `_view_from_xml` 的方向/类型/顺序结构。
 - `test_candidates_replay.py`：筛选面板、清理目标行与确认框结构（`CandidateReplayTests` 4 方法，缺失域以 `zero_strict_fixture` 或 `corpus_unavailable` skip 报告）；`DialogCandidateReplayTests` 2 方法（模块合计 6 方法）用自包含临时 catalog 的严格 dialog 合成帧校验候选 `candidate_id` 非空、四元 bounds、`ambiguous` 布尔及缺失/歧义/无候选/弹窗范围边界，不因缺本机语料 skip，本地严格 dialog 帧可用时同时断言。无本机语料的新 worktree 中其他 corpus 回放用例仍按设计 skip，合成 dialog 用例不 skip。
-- `device.py`：实现全部 13 个 `Device` 成员的默认只读替身；8 个写方法默认抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）。仅显式 `allow_virtual_transitions=True` 配合已校验序列时推进内存帧；未命中报 `replay_transition_missing`，不推进。不继承 `AndroidAdbDevice`、不起子进程、不联网。
-- `test_device_replay.py`：既有真实帧读动作/写拒绝覆盖；新增 `VirtualReplayDeviceTests` 的自包含合成回归覆盖八种默认拒绝/虚拟转移、新帧读取、失败不推进、分类签名、调用记录与子进程/网络零派发。
-- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。覆盖 target 与批量筛选/扫描/回复；批量回放包含单会话上限与同批两会话上限，后者用同名不同公司、不同入站/回复正文验证第二次列表读取后的身份区分和消息隔离；另覆盖三入口简历→微信→电话→回复的点击/确认和授权、五种顶部动作记录全 performed 时零帧零模型直达回复、顶部 unknown 续跑不重放、拒绝删除授权门、B4 performed/not_performed/unknown、身份歧义跳过及本地记录保留。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
+- `device.py`：实现全部 13 个 `Device` 成员的默认只读替身；8 个写方法默认抛 `replay_write_unsupported`（`effect_may_have_occurred=False`）。仅显式 `allow_virtual_transitions=True` 配合已校验序列时推进内存帧；未命中报 `replay_transition_missing`，不推进。额外 opt-in 的 `read_transitions`（来源帧→目标帧）只在成功返回来源帧 `dump_ui` XML 后推进一次并记入 `virtual_read_calls`；未配置来源不推进，来源/目标不在已校验序列或未显式启用虚拟模式时报 `sequence_read_transition_invalid`。不继承 `AndroidAdbDevice`、不起子进程、不联网。
+- `test_device_replay.py`：既有真实帧读动作/写拒绝覆盖；`VirtualReplayDeviceTests` 的自包含合成回归覆盖八种默认拒绝/虚拟转移、新帧读取、失败不推进、分类签名、只读转移构造校验、调用记录与子进程/网络零派发；`SyntheticStructureReplayTests`（2 方法）用临时合成 catalog/序列验证带裁切/空残片聊天读取、多屏滚动重叠/缺口/无进展虚拟转移与写未命中不推进。
+- `test_unread_graph_replay.py`：用临时 SQLite/checkpoint、显式合成 Profile/Settings、固定决策适配器和虚拟序列运行真实图。覆盖 target 与批量筛选/扫描/回复；批量回放包含单会话上限与同批两会话上限，后者用同名不同公司、不同入站/回复正文验证第二次列表读取后的身份区分和消息隔离；另覆盖三入口简历→微信→电话→回复的点击/确认和授权、五种顶部动作记录全 performed 时零帧零模型直达回复、顶部 unknown 续跑不重放、拒绝删除授权门、B4 performed/not_performed/unknown、身份歧义跳过及本地记录保留，以及普通聊天含通用 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 字段时仍只单次输入发送。所有写尝试须匹配完整虚拟调用序列，拦截并确认子进程/网络零调用。仅是合成离线预演，不代表真实发送或实机验收。
 
 ## 接口与约定
 
@@ -39,10 +41,10 @@
 - 前台来源：cleanup 为 `<phase>-foreground.json`（含 `package/activity/page_kind`）；unread 为 `foreground.txt`（dumpsys 文本）；b1 无前台文件。
 - 尺寸：仅 b1 的 `op-*-attemptN.json` 含 `screen_size`；cleanup/unread 无记录时按 `metadata_missing` 标不可回放。
 - 不从不明确文件名推断配对，不猜尺寸，不把 `inferred` 当严格期望。
-- 序列 JSON 只含 `version`、非空且不重复的有序 `frame_ids`、`transitions`；每条转移为 `from_frame`、`signature`、`to_frame`，来源与目标必须在序列内，同一来源及签名不可重复。序列顺序显式给定，不从文件名或 catalog `seq` 猜测；转移可返回任意已列帧，读取本身不推进，也不模拟等待/动画。
+- 序列 JSON 只含 `version`、非空且不重复的有序 `frame_ids`、`transitions`；每条转移为 `from_frame`、`signature`、`to_frame`，来源与目标必须在序列内，同一来源及签名不可重复。序列顺序显式给定，不从文件名或 catalog `seq` 猜测；转移可返回任意已列帧，读取本身不推进，也不模拟等待/动画。仅合成的 `read_transitions` 例外：显式传入且成功返回来源帧 `dump_ui` XML 后按来源→目标推进一次，记入 `virtual_read_calls`，未配置来源不推进。
 - `signature` 只含 `operation`、`target` 和可选 `parameter`，三者都受固定类别校验。点击/长按目标为屏幕九宫格（`top|middle|bottom` 与 `left|center|right` 拼接）；滑动以起点区域与主轴方向 `up|down|left|right|stationary` 匹配，斜向等距时取纵轴；无有效尺寸/坐标时返回 `replay_target_unavailable`。九宫格无法区分同区域内不同控件，这是机制骨架的明确限制。
 - 启动为 `application`，准备/恢复/输入为 `keyboard`，输入参数只区分 `append|replace`，按键为 `system` + `BACK|HOME|ENTER`。不保存包名、输入正文、原始坐标、时长或输入法会话内容；不区分输入法实现或同一类别下的具体正文。`prepare_text_input` 返回纯合成 `InputMethodSession`，不表示真实输入法已切换。
-- 使用方式：`sequence = load_sequence(path, run["frames"])` 后，`ReplayDevice(sequence.frames[sequence.frame_ids[0]], corpus_root, trace=trace, sequence=sequence, allow_virtual_transitions=True)`。`calls` 记录全部读取/写尝试名称，`virtual_calls` 只记录成功虚拟写的来源帧、分类签名和目标帧；未命中不产生成功记录。
+- 使用方式：`sequence = load_sequence(path, run["frames"])` 后，`ReplayDevice(sequence.frames[sequence.frame_ids[0]], corpus_root, trace=trace, sequence=sequence, allow_virtual_transitions=True)`。`calls` 记录全部读取/写尝试名称，`virtual_calls` 只记录成功虚拟写的来源帧、分类签名和目标帧；未命中不产生成功记录；`virtual_read_calls` 只记录显式只读转移。纯合成 catalog 可用 `synthetic_catalog(root, [synthetic_frame(...)])` 生成，序列可用 `synthetic_sequence_file(...)` 写入。
 - 未读图合成回放覆盖 target 单会话与批量筛选/扫描/回复，批量场景分别验证上限 1 和同批处理 2 条会话；两会话用同名不同公司及独立正文，检查列表重读后的身份区分与消息归属。列表/筛选/聊天帧仍由预设合成 XML 和九宫格虚拟转移表达，不能证明真实列表滚动、动画时序或实机身份读取；该结果不构成实机或真实发送/删除验收。
 
 ## 命令
@@ -88,7 +90,7 @@ P1 真机补录（2026-12-11，维护者授权）：真机 `47bc9173`（1080×24
 - 页面标签的固有局限：筛选面板、长按菜单、删除确认框是覆盖层，`_classify_ui` 只能给出 `messages`/`unknown`，`page_type` 不会出现 `filter`/`dialog`；相关严格断言按 XML 结构选帧。`page_kind` 与 catalog 枚举的映射为 `job_detail→detail`、`messages/chat/dialog` 直通、`jobs/home/login/unknown→other`，仅缺 `page_kind` 时才回退 XML 启发式。
 - 预筛续批：已标注（`confirmed`/`llm_screened`）与已尝试（`prescreen_attempted`）的帧都会被排除，模型失败或格式拒绝的帧不自动重试；需要重试时手工删除该帧的 `prescreen_attempted` 字段。
 - 169 份 XML 来自临时调试命名，不属于三类 producer 模板，只有计数不生成帧。
-- 语料与 catalog 为 gitignored 本机数据；新 worktree 或新克隆没有 `data/` 时 corpus 相关测试只报 skip（合成 dialog、序列与虚拟设备检查不依赖 `data/`，不 skip）；catalog 引用文件缺失、结构损坏或 `data/acceptance` 只有无法配对的散落 XML 时同样 skip，不报错；skip 不算覆盖通过。
+- 语料与 catalog 为 gitignored 本机数据；新 worktree 或新克隆没有 `data/` 时 corpus 相关测试只报 skip（合成 dialog、结构合成帧/catalog/序列与虚拟设备检查不依赖 `data/`，不 skip）；catalog 引用文件缺失、结构损坏或 `data/acceptance` 只有无法配对的散落 XML 时同样 skip，不报错；skip 不算覆盖通过。合成结构帧只能证明解析/分类与虚拟转移合同，不证明真实页面几何、动画、IME 或实机行为。
 - 只能证明解析与只读分支对历史页面的回归能力；时序、动画、输入法与发送/删除副作用仍以实机为准。
 
 ## 同步维护要求
