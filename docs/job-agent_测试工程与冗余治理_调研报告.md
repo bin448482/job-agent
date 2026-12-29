@@ -641,3 +641,58 @@ python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.t
 - **环境与路径边界**：实验副本来自 `git archive HEAD`，不含 `.git`、未跟踪文件、本机 `.env` 或 `data/`；虽然该模块为纯合成回放、不依赖真实配置/数据，但因此不能等同于带本机配置或全量语料的完整门禁；`wall` 含 Python 启动与解释器开销，`runner` 仅 unittest 统计，两者差值约 2.5–2.7 秒，故绝对秒数只能在同机同口径下比较。§13.1 与本节的绝对数字亦受上述因素影响，不可混用。
 - **未测范围**：仅运行 `tests/replay/test_unread_graph_replay.py` 一个模块，未运行全量测试门禁、回放门禁、设备层测试或黄金集；未测其它 W8 目标（画像 CLI Git 路径检查、catalog 构建）和其它测试模块；未分析逐测试耗时贡献（仅做模块级四组对照）；未检查覆盖率或变异；未操作真实手机、真实 BOSS 页面、真实 HR 对话或模型。
 - **清理与回退**：仓库外临时副本、驱动脚本、原始日志与分析脚本均位于会话临时目录，已清理，仓库内未留下临时脚本或副本；本任务只追加本节，如需回退删除本节或 `git revert` 对应提交即可，不涉及代码、测试、skip 清单、CI 或索引。
+
+## 15. 第二轮 P0/P1/P2 收尾记录
+
+- 记录日期：2026-12-29
+- 工作树：`bin448482/round2-docs-verify`（干净 worktree，`git status --short` 为空，无本机 `data/` 语料；`tests/testdata/expected_skips.json` 仍为原 47 项）
+- 范围声明：本轮仅追加本节，未修改生产/测试代码、skip 清单、CI、索引或其它文档，未读取真实数据/凭据/设备/模型，未安装依赖，未 `git push`。
+
+### 15.1 P0：W11 漏检补强
+
+- 提交：`b69c29b`（`test: kill W11 surviving boundary mutations in auto tests`），改动 `tests/test_cli/test_auto.py` 与 `tests/test_cli/AGENTS.md` 索引。
+- `tests/test_cli/test_auto.py` 在 3 个既有方法内原地扩展，测试方法数保持 54 不变；新增 14 个 `subTest` 参数场景与 9 处直接断言。
+- 覆盖内容：额度超额钳制（`completed_jobs=10/12` 时剩余额度钳制为 0，仍选 cleanup）、最近清理记录/24h 精确边界（`elapsed == 24h` 到期、`24h - 1s` 未到期）；`device` 原因码（`device_offline`/`device_unauthorized`/`device_disconnected`）；`unknown` + 可重试（`device_busy`/`list_coverage_unproven`）；`blocked` + 非可重试（未知原因仍归 A）；`completed`/`failed` 默认分类（含 unknown、`graph_execution_failed`、`preflight_failed`）；`needs_review(device)` 与 false 分支（A/completed）；以及 CLI executor 结果的 `result.category == "completed"` 断言。
+- 固定变异复验：15 个变异中 8 个非等价存活变异全部 killed，仅 `AS-M8` 作为等价变异存活；目标 55 项测试通过。
+
+### 15.2 P1：画像 CLI 重复 Git 检查优化
+
+- 提交：`af16adc`（`test: scope profile Git checks in content-only cases`），改动 `tests/test_cli/test_profile.py` 与 `tests/test_cli/AGENTS.md` 索引。
+- 性能：基线 3 轮 12.443 / 11.191 / 11.460 秒，中位数 11.460 秒；优化后 3 轮 6.871 / 6.638 / 6.952 秒，中位数 6.871 秒。Git 调用次数 39 → 13。
+- 做法：在内容型（不测 Git 路径保护）用例中新增 `_synthetic_root` 上下文，在 `data/` 下创建临时工作区，只对该明确指定的临时工作区根内路径按已忽略处理；根外未知路径回退真实 `is_git_ignored` 检查。
+- 保留：13 个测试方法全部通过、0 skip，断言未改动；真实路径保护（仓库外路径、未忽略输出拒绝、正确忽略）、未忽略拒绝与完整 `init/import/apply/render` 端到端链路仍走真实 Git 检查（9 次真实 Git 调用）。
+
+### 15.3 P2：四组语义冗余审计
+
+读取仓库外只读证据 `D:\Temp\opencode\orca-w7w12-20261229\evidence\p2-semantic-audit.md`（任务 `task_b578c9740b20`，基线 `493e81d`，未修改任何仓库文件）。四组交叉候选结论均为**保留、不合并、不淘汰**；8 个目标模块 336 个测试只读运行通过（`Ran 336 tests in 26.286s` / `OK`，0 failed、0 errors）。
+
+| 组 | 对照 | 结论 | 双方各自独立断言（摘要） |
+|---|---|---|---|
+| 1 | `test_inbox_reply_flow` vs `test_inbox_verify_and_records` | 保留 | Flow 承担发送入口/设备帧、unknown 不重放与草稿保护、长历史扫描与 `has_unresolved_inbox_send` 收尾；Records 承担记录层 `RecordError` 细分与幂等返回值、尾部证明/外部人工出站判定、顶部入口及 `unknown_send` 收敛、未读审核项 |
+| 2 | `test_semantic_decision` vs `test_top_actions` | 保留 | Semantic 承担模型输出到 `role_fit`/`intent`/文案/`skip_top_actions` 及 `job_context`/模型错误；Top Actions 承担动作节点二次门控零副作用、legacy 状态与路由、持久化计数、固定确认句实际发送、holding 恢复/顶部交互/settled/hold |
+| 3 | `test_visual_review` vs `test_llm_visual_review` | 保留 | Workflow 承担 fallback/always 模式、句柄与并发/重试/路由接线；LLM 承担审核点注册、观察/帧/身份/前台/拼制协议与调用点图像脱敏；两组仅共享领域名 |
+| 4 | `test_unread_recovery` vs `test_unread_graph_replay` | 保留 | Recovery 承担假运行时分支、恢复重试与上限、审计失败、恢复筛选复用、恢复计划白名单、待接放弃与记录合同；Graph Replay 承担真实图端到端虚拟点击序列、批量筛选、同名两公司、顶部动作、临时存储与零子进程/网络 |
+
+后续再评估（合并/淘汰/共享）需按报告 §6.2 第 5 步做受控错误注入（隔离环境注入对应生产缺陷或使用历史缺陷样本，确认承接测试失败且定位清晰）后才能改变“保留”决定；本轮仅只读审查与正常定向测试，不具备该前提。证据文件路径保留如上。
+
+### 15.4 strict 与 subset 门禁口径
+
+- 本任务在 clean worktree（无本机 `data/` 语料）实际执行：
+  - 命令：`python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -q`
+  - 退出码：0
+  - `test gate:` 摘要：`executed=1308 passed=1261 skipped=47 failed=0 errors=0 result=passed manifest_mode=strict manifest_result=passed unregistered=0 reason_mismatch=0 missing=0 duplicate_actual=0`
+  - unittest 摘要：`Ran 1308 tests in 84.713s` / `OK (skipped=47)`
+  - 说明：47 个 skip 均为清单登记项，按口径不计入 passed；`tests/testdata/expected_skips.json` 保持原 47 项未改动。
+- 主工作树带本地语料 subset 此前已实测记录：`executed=1308 passed=1308 skipped=0 failed=0 errors=0 result=passed manifest_mode=subset manifest_result=passed missing=47`。
+- 两种口径分开记录、不互相替代、不混淆：strict 在无本机语料副本上验证原 47 项 skip 清单登记一致性；subset 在主工作树带本地语料运行，二者结果不据此调整 47 项清单。
+
+### 15.5 剩余项与阻塞
+
+- **catalog 构建优化**：该任务因本地后端 OOM 中断，worker 未交付 `worker_done`；worktree `catalog-perf` 保留未提交改动（`tests/replay/build_catalog.py`、`tests/replay/catalog.py`），尚未验收/合并，需用户授权后重试或另行处置；本轮未将其作为完成项。
+- **W8 四组对照**：已在 §14 记录，本节不重复展开。
+- 本轮未执行其它代码修改、依赖安装或真实设备/模型/真实数据操作。
+
+### 15.6 脱敏自检
+
+- 本节只包含提交哈希、仓库相对路径、测试/门禁计数、性能指标与仓库外证据文件路径；不含真实姓名、公司、联系方式、聊天正文、画像、凭据、API key、数据库连接串或真实日志。
+- 改动仅限本调研报告末尾追加；`git diff --check` 通过。
