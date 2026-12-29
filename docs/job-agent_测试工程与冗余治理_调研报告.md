@@ -408,3 +408,110 @@ python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.t
 ### 11.6 回退说明
 
 本节仅为报告追加记录；如需回退，删除本小节或 `git revert` 对应提交即可，不涉及测试、生产代码或 W7–W12 建议的变更。未执行淘汰/合并，无需恢复被移除场景，也未改动 skip 清单。
+
+## 12. W11 独立覆盖与变异试验记录
+
+本节按第 7、8 节 W11 要求，在基线 `38d84e2bf5f1dab69ee7ada3341dc7c03c805ce5` 上对两个纯逻辑模块做小范围独立覆盖与固定变异试验。试验未修改生产代码、测试代码、skip 清单或门禁，未安装第三方包，未读取真实数据、凭据、设备或模型；只追加本节记录。
+
+### 12.1 试验范围、选择理由与未覆盖范围
+
+- **选择模块**：`workflows/auto_scheduler.py`（176 行，7 个函数）与 `workflows/unread_classification.py`（214 行，2 个函数）。两者为纯逻辑模块，不访问设备、网络、模型或聊天正文；前者为调度优先级与阈值判断，后者为 A/B/C/unknown/device 分类规则，适合作为阈值边界、授权/优先级条件与身份原因码的试验对象。
+- **相关测试集合**：`tests/test_cli/test_auto.py`（54 个测试方法）与 `tests/test_hardening/test_prompt_injection_synthetic.py::PromptInjectionSyntheticTests::test_unknown_outcome_and_authorization_follow_state_not_model_text`（1 个），合计 55 个测试方法。测试通过 `plan_next`、`halt_reason_for`、`state_from_records`、`classify_unread_reason`、`needs_review` 及 `cli.commands.auto._classify_result` 触达目标模块。
+- **未覆盖范围（明确不推广）**：未测试报告第 7 节提到的 `workflows/boss/role_fit.py`、`workflows/auto_supervisor.py` 及其他任何模块；未运行全量测试门禁、回放门禁或黄金集。本节结论仅限上述两个模块与这 55 个测试方法，不代表其他模块或其他测试的覆盖或变异表现。
+
+### 12.2 方法、工具与命令摘要
+
+- **运行环境**：Python 3.13.5（Windows / PowerShell）；`python -c "import coverage"` 返回 `ModuleNotFoundError`，确认未安装 Coverage.py，也未安装 Mutmut/Cosmic Ray 等工具，全程只用标准库（`unittest`、`sys.settrace`、`ast`、`tarfile`、`subprocess`）。
+- **基准命令**（仓库根目录）：
+  ```powershell
+  python -m unittest tests.test_cli.test_auto tests.test_hardening.test_prompt_injection_synthetic.PromptInjectionSyntheticTests.test_unknown_outcome_and_authorization_follow_state_not_model_text -q
+  ```
+  基线结果：`Ran 55 tests in 6.271s` / `OK`，进程墙钟约 8.35 秒。
+- **逐测试/逐分支覆盖方法**：仓库外临时脚本（标准库 `sys.settrace` + 逐方法 `unittest.TestResult`）逐个运行 55 个测试方法：记录目标文件被执行的唯一行号（含 setUp/tearDown，不含子进程），并在 `plan_next`、`halt_reason_for`、`classify_unread_reason` 的返回点记录返回的 `action`/`reason`/分类值，用于区分分支结果；函数体语句分母由 `ast` 提取（排除模块级 import/常量/函数定义与 docstring）。未使用 `trace` 模块的 `--count` 文案或第三方分支覆盖。
+- **固定变异方法**：用 `git archive HEAD` 在不含 `.git`、未跟踪文件与 `.env` 的仓库外临时副本中解包（副本基线同命令：`Ran 55 tests in 6.392s` / `OK`）。对每个固定变异在副本内做一次唯一匹配字符串替换，运行同一 55 个测试命令（单次超时 120 秒），记录返回码、耗时与失败测试名，随后从原始字节恢复该文件；全程不触碰仓库生产/测试文件。15 个变异全部成功注入，无超时、无工具错误、无 `apply_error`。
+- **测试资产变更**：新增 0、修改 0、删除 0；未改 skip 清单或门禁。`git diff --check` 通过。
+
+### 12.3 逐测试与逐分支覆盖结果
+
+模块级（55 个测试的并集；行覆盖为唯一执行行 / 函数体语句，非严格分支工具口径）：
+
+| 模块 | 函数体语句数 | 已执行 | 未覆盖位置与含义 |
+|---|---:|---:|---|
+| `workflows/auto_scheduler.py` | 55 | 45（81.8%） | L29/L50/L57/L59：`SchedulerState` 非法计数/布尔/停机原因的 `ValueError` 分支；L133–L137：`_last_cleanup_at` 查到清理记录行的解析/异常/无时区分支（仅“无记录返回 None”被执行）；L155：`state_from_records` 无时区 `now` 补时区；L176：`state_dict` 返回 |
+| `workflows/unread_classification.py` | 17 | 15（88.2%） | L194：`device` 返回（L193 的 `device_disconnected`/原因码条件仅执行假分支）；L205：`status="failed"` 的默认 unknown 返回（L203 仅执行假分支）；`needs_review` 仅观测到真值调用，未断言假值 |
+
+关键分支结果（由返回点观测）：`plan_next` 的 10 个 `action/reason` 出口（`halted`、`device_unavailable`、`read_only_cleanup`、`read_only_idle`、`review_pending`、`unread_pending`、`new_jobs_eligible`、`cleanup_due`、`new_jobs_cooldown`、`no_eligible_work`）在本集合中均被触达；`halt_reason_for` 的停机/不停机两支均被触达；`classify_unread_reason` 的 `completed`、`status_unknown`、`retryable_or_blocked`、`review`、`user_confirm_set`、`default_user_confirm` 出口被触达，`device` 与 `failed_default_unknown` 未触达。
+
+55 个测试中 30 个在进程内触达目标模块（25 个未触达，其中包括通过子进程运行 CLI 的测试——`sys.settrace` 不跨子进程；子进程内的覆盖未计入本表）。逐测试触达表（`AS/UC` 列为跟踪到的唯一执行行数；`classify` 结果同时给出返回分类）：
+
+| 相关测试方法（短名） | 触达的生产分支 / 关键判断（返回值） | AS/UC 行数 |
+|---|---|---:|
+| `test_clean_paused_results_are_partial_not_unknown` | `classify:review=B` | 0/7 |
+| `test_cli_executor_unread_has_no_hard_timeout` | `classify:completed=completed` | 0/3 |
+| `test_night_only_disables_new_jobs` | 仅辅助代码行（构造/读取调度状态，未调用 `plan_next`） | 10/0 |
+| `test_unread_budget_pause_is_resumable_partial` | `classify:retryable_or_blocked=A` | 0/6 |
+| `test_unread_classification_boundaries` | `classify:retryable_or_blocked=A`、`review=B`、`user_confirm_set=C`、`default_user_confirm=C` | 0/12 |
+| `test_unread_coverage_unproven_partial_is_non_effect_partial` | `classify:retryable_or_blocked=A` | 0/6 |
+| `test_unread_device_execution_errors_are_retryable` | `classify:retryable_or_blocked=A` | 0/6 |
+| `test_unread_persistent_unsupported_page_keeps_category_c_review` | `classify:user_confirm_set=C`、`plan_next:unread_pending`、`halt_reason_for:none` | 21/8 |
+| `test_cleanup_fills_after_quota_exhausted` | `plan_next:cleanup_due`（仅无清理记录路径） | 40/0 |
+| `test_cooldown_waits_window` | `plan_next:new_jobs_cooldown` | 23/0 |
+| `test_halted_state_blocks_all_actions` | `plan_next:halted` | 12/0 |
+| `test_unknown_result_halts_without_retry` | `halt_reason_for:halt`、`halt_reason_for:none` | 3/0 |
+| `test_cooldown_waits_and_then_idle_limit` | `plan_next:new_jobs_cooldown` | 23/0 |
+| `test_device_disconnected_result_stops` | `plan_next:unread_pending`、`halt_reason_for:none` | 21/0 |
+| `test_device_disconnected_sets_needs_user` | `plan_next:unread_pending`、`halt_reason_for:none` | 21/0 |
+| `test_device_unavailable_stops_without_execution` | `plan_next:device_unavailable` | 13/0 |
+| `test_new_jobs_partial_not_retried_same_run` | `plan_next:new_jobs_eligible`、`halt_reason_for:none`、`plan_next:no_eligible_work` | 25/0 |
+| `test_plan_next_read_only_only_selects_cleanup` | `plan_next:read_only_cleanup`、`read_only_idle` | 19/0 |
+| `test_plan_next_review_pending_holds_all_priorities` | `plan_next:review_pending`、`read_only_cleanup` | 20/0 |
+| `test_plan_next_skip_quarantined_actions` | `plan_next:new_jobs_eligible`、`no_eligible_work` | 23/0 |
+| `test_review_pending_state_stops_before_lower_priority` | `plan_next:review_pending` | 18/0 |
+| `test_unknown_quarantines_and_continues_read_only` | `plan_next:unread_pending`、`halt_reason_for:halt`、`cleanup_due_read_only`、`halt_reason_for:none` | 24/0 |
+| `test_unread_budget_exhausted_continues_in_same_run` | `plan_next:unread_pending`、`halt_reason_for:none`、`classify:retryable_or_blocked=A`、`completed=completed` | 21/7 |
+| `test_unread_list_coverage_unproven_keeps_priority_until_completed` | `plan_next:unread_pending`、`halt_reason_for:none`、`classify:retryable_or_blocked=A`、`completed=completed`、`plan_next:cleanup_due` | 24/7 |
+| `test_unread_non_completed_results_keep_priority_and_stop_bounded` | `plan_next:unread_pending`、`halt_reason_for:none`、`classify:retryable_or_blocked=A` | 21/6 |
+| `test_unread_repeated_partial_halts_before_lower_priority` | `plan_next:unread_pending`、`halt_reason_for:none`、`classify:retryable_or_blocked=A` | 21/6 |
+| `test_unread_review_category_not_retried_and_stops_non_silent` | `plan_next:unread_pending`、`halt_reason_for:none` | 21/0 |
+| `test_unread_success_then_new_jobs` | `plan_next:unread_pending`、`halt_reason_for:none`、`classify:completed=completed`、`plan_next:new_jobs_eligible` | 23/3 |
+| `test_unread_user_confirm_category_not_retried` | `plan_next:unread_pending`、`halt_reason_for:none` | 21/0 |
+| `test_unknown_outcome_and_authorization_follow_state_not_model_text` | `classify:status_unknown=unknown`、`classify:user_confirm_set=C` | 0/11 |
+
+### 12.4 固定变异集合结果
+
+在下表 15 个固定变异中：**杀死 6 个、存活 9 个（其中 1 个为分析判定的等价变异）**；无超时、无工具错误、无其它未判定错误。每个变异的失败定位仅记录相关测试短名。
+
+| 变异 ID | 文件/位置与注入改错 | 类别 | 结果 | 耗时(s) | 捕获测试（失败/错误） |
+|---|---|---|---|---:|---|
+| AS-M1 | `plan_next` L91：移除 `skip` 对 `unread_messages` 的屏蔽 | 条件 | 杀死 | 7.809 | `test_plan_next_skip_quarantined_actions` |
+| AS-M2 | `plan_next` L98：`review_pending > 0` → `> 1` | 阈值边界 | 杀死 | 7.992 | `test_review_pending_state_stops_before_lower_priority`、`test_plan_next_review_pending_holds_all_priorities` |
+| AS-M3 | `plan_next` L103：冷却 `<= 0` → `< 0` | 阈值边界 | 杀死 | 7.563 | `test_new_jobs_when_unread_empty`、`test_new_jobs_partial_not_retried_same_run`、`test_plan_next_skip_quarantined_actions`、`test_unread_success_then_new_jobs` |
+| AS-M4 | `state_from_records` L166：去掉额度 `max(0, ...)` 钳制 | 边界/饱和 | 存活 | 7.877 | —（无超出日限的额度输入） |
+| AS-M5 | `state_from_records` L161：清理间隔 `>=` → `>` | 阈值边界 | 存活 | 8.104 | —（无已存在清理记录的路径，也无恰好 24h 边界用例） |
+| AS-M6 | `plan_next` L108：去掉 `MAX_IDLE_WAIT_SECONDS` 上限 | 上限 | 杀死 | 7.575 | `test_cooldown_waits_window`、`test_cooldown_waits_and_then_idle_limit` |
+| AS-M7 | `halt_reason_for` L118：`or` → `and` | 布尔组合 | 杀死 | 7.396 | `test_unknown_result_halts_without_retry` |
+| AS-M8 | `plan_next` L109：`max(1, wait)` → `wait` | 等价 | 存活 | 7.820 | —（分析见下） |
+| UC-M1 | `classify_unread_reason` L197：移除 `or status == "blocked"` | 条件 | 存活 | 8.221 | —（`blocked` 用例原因码本身已在可重试集合；无 blocked+非可重试原因组合） |
+| UC-M2 | L201–202：`USER_CONFIRM_REASONS` 误返回 `B` | 分类 | 杀死 | 5.988 | `test_unread_classification_boundaries`（C 子用例）、`test_unread_persistent_unsupported_page_keeps_category_c_review`、`test_unknown_outcome_and_authorization_follow_state_not_model_text` |
+| UC-M3 | L195：`status == "unknown"` 增加 `and code not in RETRYABLE_REASONS` | 优先级 | 存活 | 7.853 | —（无 unknown 状态 + 可重试原因组合） |
+| UC-M4 | L193：移除 `code in DEVICE_DISCONNECT_REASONS` | 条件 | 存活 | 7.656 | —（L194 分支未触达） |
+| UC-M5 | L212–214：`needs_review` 去掉 `CATEGORY_DEVICE` | 分类 | 存活 | 7.333 | —（只断言 true 的 C/unknown，无 device/false 断言） |
+| UC-M6 | L191：`status == "completed"` 拼成 `"complete"` | 条件 | 存活 | 7.359 | —（触达 `completed` 返回的测试未断言该分类结果） |
+| UC-M7 | L203–205：`status == "failed"` 默认 unknown 改返回 C | 分类 | 存活 | 7.639 | —（L205 分支未触达；`_classify_result` 的 failed 处理先于该方法） |
+
+- **等价变异分析（AS-M8）**：`new_jobs_cooldown` 出口只可能在 `quota_remaining > 0` 且 L103 冷却条件为假时到达；`SchedulerState` 已校验冷却为非负整数，因此该分支上 `wait = min(cooldown, 300) >= 1`，`max(1, wait)` 与 `wait` 对全部可达输入等价。该变异存活不构成漏检。
+- **存活变异对应的现有测试缺口（仅记录，不改测试）**：①清理到期边界 `>=` 及 `_last_cleanup_at` 查到记录行的路径未被覆盖（AS-M5 与覆盖缺失 L133–L137）；②日限超额时额度负值的钳制未被覆盖（AS-M4）；③`classify_unread_reason` 的 `device` 原因码、`failed` 默认 unknown、`completed` 分类断言、`needs_review(device)` 与 false 路径、`unknown + 可重试原因` 组合、`blocked + 非可重试原因` 组合未被覆盖或未被断言（UC-M1/UC-M3/UC-M4/UC-M5/UC-M6/UC-M7）；④既有测试 `test_cli_executor_unread_has_no_hard_timeout` 虽触达 `completed` 返回但未断言分类结果。
+- **发现/漏检口径**：本试验中“原有测试能发现”指上述 6 个杀死变异；“原有测试漏检”指 8 个非等价存活变异；1 个等价变异单列，不计入漏检比例。该比例仅描述本固定集合，不代表两模块的整体变异分数或测试充分性结论。
+
+### 12.5 工具开销与不可比因素
+
+- **覆盖工具开销**：同一环境 55 个测试，普通运行 6.271 秒，`sys.settrace` 逐测试运行 7.746 秒（脚本口径，进程墙钟约 8.45 秒；单次运行，仅作量级参考）。
+- **变异工具开销**：在隔离副本内基线 `Ran 55 tests in 6.392s`（进程 8.821 秒）；15 个变异逐个运行命令耗时合计 114.185 秒（每个 5.99–8.22 秒，含 Python 启动与测试运行），120 秒超时均未触发；解包副本与逐次文件恢复的额外开销未单独计时。
+- **不可比/局限因素**：`sys.settrace` 只覆盖当前进程与当前线程，子进程 CLI（如 `auto plan`）与测试运行器调用不可见；unittest 的 `subTest` 归属同一测试方法，不能天然拆成独立测试上下文；setUp/tearDown 与辅助代码行计入行号集合；行覆盖分母为 AST 函数体语句，排除模块级 import/常量与 docstring，且没有自动分支覆盖工具校验；两次计时受机器负载、PowerShell 启动与测试顺序影响，不可当作严格性能对比；变异在仓库外 `git archive` 副本中运行，与工作树未跟踪文件（含本机 `.env`/`data/`）隔离，因此该环境不等同于本机带真实配置或全量语料门禁；固定变异集合是人工挑选的小集合，不等同随机或全量变异。
+
+### 12.6 结论与后续建议（仅限本次试验范围）
+
+- 两个纯逻辑模块中，`plan_next` 主要优先级出口与 `classify_unread_reason` 大部分 A/B/C/unknown 分支已被现有 55 个测试触达，但仍有明确的未覆盖分支：`auto_scheduler.py` 的输入校验异常、清理记录存在路径/24h 边界、超额额度、无时区 `now` 与 `state_dict`；`unread_classification.py` 的 `device` 原因码分支、`failed` 默认 unknown 分支、`completed` 结果断言与 `needs_review` 的 device/false 断言。
+- 固定变异集合显示：原有测试能发现优先级隔离、阈值 1、冷却 0、等待上限、布尔组合与 C/B 误分类等 6 类改错；对边界/异常路径、无断言触达、原因码组合与冗余兜底存在 8 个非等价漏检，另 1 个为等价变异。后续可按上述位置补充边界与负例断言，并在变更记录中按 W12 说明新增场景和验证证据；本轮不修改任何测试或生产代码。
+- **不推广声明**：以上覆盖率、变异结果、工具开销与漏检判断只适用于 `workflows/auto_scheduler.py`、`workflows/unread_classification.py` 与上述 55 个测试。未测试 `workflows/boss/role_fit.py`、`workflows/auto_supervisor.py`、其他工作流、CLI、doctor、数据库或 LLM 模块，不将本试验结论外推为全仓质量结论或验收通过依据。
+- **临时文件与回退**：试验使用的临时脚本、原始跟踪 JSON、隔离副本与日志均位于仓库外会话临时目录，已清理；仓库内无临时脚本或原始剖析输出。脱敏统计与命令摘要已写入本节。回退时删除本节或 `git revert` 对应提交即可，不涉及生产代码、测试代码、skip 清单或门禁。
