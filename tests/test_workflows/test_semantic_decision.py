@@ -724,14 +724,12 @@ class FactGroundingTests(unittest.TestCase):
 
 
 class RoleFitDecisionTests(unittest.TestCase):
-    """覆盖职业方向匹配、跨领域教学岗婉拒与仅语言能力画像的保守护栏。"""
+    """覆盖偏好驱动岗位匹配、中性默认、顶部动作门控与 Item48/52 安全边界。"""
 
     DISCLOSURE = DEFAULT_DISCLOSURE_TEXT
-    TEACHER_MESSAGE = (
-        "您好，我们虚构示例英语培训机构是一家专注于青少年素养英语提升的教学机构，"
-        "目前诚聘英语口语教师，工作地点在虚构示例校区，"
-        "综合薪酬范围15K到35K，这边可以聊聊嘛～"
-    )
+    TARGET_TERM = "target_direction_a"
+    AVOID_TERM = "avoid_direction_b"
+    SENSITIVE_TOPIC = "sensitive_topic_x"
 
     def _fact(self, fact_id: str, topic: str, text: str) -> dict:
         """构造一条可进入模型投影的合成画像事实。"""
@@ -744,34 +742,34 @@ class RoleFitDecisionTests(unittest.TestCase):
             "source_revision": 1,
         }
 
-    def _tech_profile(self) -> Profile:
-        """构造 AI/软件职业经历加语言能力事实的合成画像。"""
+    def _preferences(
+        self,
+        *,
+        priority_terms=None,
+        avoid_terms=None,
+        notes=None,
+        reply_guidance=None,
+        sensitive_topics=None,
+        disclosure_note=None,
+    ):
+        """构造符合公共契约的纯虚构偏好对象，避免携带任何真实个人偏好。"""
 
-        return self._profile([
-            self._fact(
-                "ai_experience", "职业方向",
-                "虚构示例：负责过 AI 应用开发、后端服务开发与 Agent 工作流项目",
-            ),
-            self._fact(
-                "english_work_language", "语言能力",
-                "英语口语可作为工作语言沟通",
-            ),
-            self._fact("english_interview", "语言能力", "可以英文面试"),
-        ])
+        from llm.schemas import HrPreferences
 
-    def _language_only_profile(self) -> Profile:
-        """构造只有语言能力事实、没有目标职业方向事实的合成画像。"""
+        return HrPreferences.model_validate({
+            "schema_version": 1,
+            "role_preferences": {
+                "priority": list(priority_terms or []),
+                "avoid": list(avoid_terms or []),
+                "notes": list(notes or []),
+            },
+            "reply_guidance": list(reply_guidance or []),
+            "sensitive_topics": list(sensitive_topics or []),
+            "disclosure_note": disclosure_note,
+        })
 
-        return self._profile([
-            self._fact(
-                "english_work_language", "语言能力",
-                "英语口语可作为工作语言沟通",
-            ),
-            self._fact("english_interview", "语言能力", "可以英文面试"),
-        ])
-
-    def _profile(self, facts: list[dict]) -> Profile:
-        """把合成事实包装为严格画像合同。"""
+    def _profile(self, facts: list[dict], preferences=None, *, floor: int | None = None) -> Profile:
+        """把合成事实与可选虚构偏好包装为严格画像合同。"""
 
         return Profile(
             schema_version=1,
@@ -781,8 +779,35 @@ class RoleFitDecisionTests(unittest.TestCase):
                 first_reply_order="answer_then_disclose",
             ),
             keeps_contact=False,
+            salary_floor_k=floor,
+            preferences=preferences,
             facts=facts,
         )
+
+    def _synthetic_profile(self, preferences=None) -> Profile:
+        """构造含虚构方向事实与可选偏好的合成画像。"""
+
+        return self._profile([
+            self._fact(
+                "sample_experience", "职业方向",
+                "虚构示例：负责过 target_direction_a 与记录整理",
+            ),
+            self._fact(
+                "sample_language", "语言能力",
+                "虚构示例：可使用示例语言进行工作沟通",
+            ),
+        ], preferences)
+
+    def _configured_profile(self, **overrides) -> Profile:
+        """构造编配了虚构优先/排除词的标准偏好画像。"""
+
+        preferences = self._preferences(
+            priority_terms=[self.TARGET_TERM],
+            avoid_terms=[self.AVOID_TERM],
+            notes=["虚构合成方向说明。"],
+            **overrides,
+        )
+        return self._synthetic_profile(preferences)
 
     def _settings(self) -> Settings:
         """构造带合成模型配置的设置。"""
@@ -819,6 +844,7 @@ class RoleFitDecisionTests(unittest.TestCase):
         used_fact_keys: list[str] | None = None,
         sub_intents: list[str] | None = None,
         human_reason_codes: list[str] | None = None,
+        missing_fact_keys: list[str] | None = None,
     ) -> dict:
         """构造符合 v2 合同的合成模型输出。"""
 
@@ -831,7 +857,7 @@ class RoleFitDecisionTests(unittest.TestCase):
             "human_reason": "",
             "human_reason_codes": human_reason_codes or [],
             "used_fact_keys": used_fact_keys or [],
-            "missing_fact_keys": [],
+            "missing_fact_keys": missing_fact_keys or [],
         }
 
     def _transport(self, output: dict):
@@ -856,6 +882,7 @@ class RoleFitDecisionTests(unittest.TestCase):
         *,
         disclosure_status: str = "disclosed",
         job_context: dict | None = None,
+        transport=None,
     ):
         """以合成传输驱动一次 HR 决策。"""
 
@@ -864,149 +891,872 @@ class RoleFitDecisionTests(unittest.TestCase):
             profile,
             self._settings(),
             disclosure_status=disclosure_status,
-            transport=self._transport(output),
+            transport=transport or self._transport(output),
             job_context=job_context,
         )
 
-    def test_teacher_recruitment_is_declined_without_contact_or_resume(self):
-        """AI 求职者收到英语口语教师招聘时被确定性护栏改为礼貌婉拒。"""
+    def test_unconfigured_preferences_use_neutral_safe_default(self):
+        """未配置本地偏好时不按任何行业/岗位类别拦截，保持 LLM 主导与通用安全门控。"""
 
-        output = self._output(
-            self.TEACHER_MESSAGE,
-            used_fact_keys=["english_work_language"],
-            sub_intents=["job_details"],
-        )
-        for disclosure_status in ("disclosed", "not_disclosed"):
-            with self.subTest(disclosure_status=disclosure_status):
-                result = self._decide(
-                    self._tech_profile(), self.TEACHER_MESSAGE, output,
-                    disclosure_status=disclosure_status,
-                )
+        from workflows.boss.unread.helpers import _skip_top_actions
 
-                self.assertTrue(result.valid, result.error_code)
-                decision = result.decision
-                self.assertEqual(decision.intent, "declined")
-                self.assertEqual(decision.response_mode, "draft")
-                self.assertEqual(decision.human_reason_codes, ("role_mismatch",))
-                self.assertEqual(decision.missing_fact_keys, ())
-                self.assertEqual(decision.used_fact_keys, ())
-                self.assertTrue(decision.skip_top_actions)
-                self.assertTrue(decision.reply_text.startswith(_ROLE_MISMATCH_REFUSAL))
-                if disclosure_status == "disclosed":
-                    self.assertEqual(decision.reply_text, _ROLE_MISMATCH_REFUSAL)
-                else:
-                    self.assertTrue(decision.reply_text.endswith(self.DISCLOSURE))
-                self.assertNotIn("愿意", decision.reply_text)
-                self.assertNotIn("简历", decision.reply_text)
-                self.assertNotIn("微信", decision.reply_text)
-                self.assertNotIn("电话", decision.reply_text)
-                self.assertIsNone(re.search(r"\d", _ROLE_MISMATCH_REFUSAL))
-                self.assertIsNotNone(result.human_task)
-
-    def test_other_teaching_roles_and_job_context_are_guarded(self):
-        """中学/成人英语教师、教学管理及仅职位标题教学岗均不判 interested。"""
-
-        targets = (
-            "您好，我们是一家培训机构，诚聘中学英语教师，工作地点在深圳，欢迎聊聊。",
-            "我们正在招聘成人英语培训讲师，负责成人英语课程授课和学员辅导。",
-            "招聘教学管理，负责校区教学安排与教研管理，期待沟通。",
-        )
-        for target in targets:
-            with self.subTest(target=target):
-                output = self._output(target)
-                result = self._decide(self._tech_profile(), target, output)
-                self.assertTrue(result.valid, result.error_code)
-                self.assertEqual(result.decision.intent, "declined")
-                self.assertEqual(result.decision.response_mode, "draft")
-                self.assertEqual(result.decision.human_reason_codes, ("role_mismatch",))
-                self.assertTrue(result.decision.skip_top_actions)
-                self.assertEqual(result.decision.reply_text, _ROLE_MISMATCH_REFUSAL)
-
-        generic_target = "您好，可以聊聊这个岗位吗？"
-        result = self._decide(
-            self._tech_profile(), generic_target, self._output(generic_target),
-            job_context={"title": "教学管理", "company": "虚构示例教育公司"},
-        )
+        target = "您好，我们招聘target_direction_a专员，可以聊聊吗？"
+        profile = self._synthetic_profile()
+        result = self._decide(profile, target, self._output(target))
         self.assertTrue(result.valid, result.error_code)
-        self.assertEqual(result.decision.intent, "declined")
-        self.assertEqual(result.decision.human_reason_codes, ("role_mismatch",))
-        self.assertTrue(result.decision.skip_top_actions)
+        decision = result.decision
+        self.assertEqual(decision.intent, "interested")
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.role_fit, "matched")
+        self.assertEqual(decision.human_reason_codes, ())
+        self.assertFalse(decision.skip_top_actions)
+        self.assertEqual(decision.reply_text, "谢谢介绍，我愿意进一步了解这个岗位")
+        self.assertFalse(_skip_top_actions({"intent": "interested", "role_fit": "matched"}))
 
-    def test_matching_ai_software_roles_keep_normal_interested_reply(self):
-        """真正匹配的 AI/软件/算法/Agent 岗位仍保持 interested 和正常回复。"""
+        # 即使文本看起来像常见招聘类别，中性默认也不做硬编码拒绝。
+        other = "您好，我们招聘avoid_direction_b主管，可以聊聊吗？"
+        neutral = self._decide(profile, other, self._output(other))
+        self.assertTrue(neutral.valid, neutral.error_code)
+        self.assertEqual(neutral.decision.intent, "interested")
+        self.assertEqual(neutral.decision.role_fit, "matched")
+        self.assertEqual(neutral.decision.role_fit, "matched")
 
-        reply = "我做过 AI 应用与后端服务开发，这个方向与我的经历匹配。"
-        targets = (
-            "我们招聘 AI 应用开发工程师，负责大模型应用与 Agent 工作流，可以聊聊吗？",
-            "诚聘后端开发工程师，负责服务端接口与数据库开发。",
-            "算法工程师岗位，负责推荐模型训练与离线评估。",
-            "Agent 开发工程师，负责智能体工作流研发。",
+    def test_preferences_loader_and_request_injection(self):
+        """偏好文件可加载并合并注入模型上下文，缺失中性、非法稳定报错。"""
+
+        import tempfile
+        from pathlib import Path
+        from llm.preferences import (
+            attach_preferences_for_profile,
+            default_preferences_path,
+            load_hr_preferences,
+            merge_preferences,
         )
-        for target in targets:
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing = load_hr_preferences(root / "data" / "preferences.json")
+            self.assertTrue(missing.valid)
+            self.assertFalse(missing.present)
+            self.assertEqual(missing.preferences.model_dump(), {
+                "schema_version": 1,
+                "role_preferences": None,
+                "reply_guidance": [],
+                "sensitive_topics": [],
+                "disclosure_note": None,
+            })
+            self.assertTrue(default_preferences_path(root).as_posix().endswith(
+                "data/preferences.json"))
+
+            data_path = root / "data" / "preferences.json"
+            data_path.parent.mkdir(parents=True)
+            data_path.write_text(json.dumps({
+                "schema_version": 1,
+                "role_preferences": {
+                    "priority": [self.TARGET_TERM],
+                    "avoid": [self.AVOID_TERM],
+                    "notes": ["虚构合成方向说明。"],
+                },
+                "reply_guidance": ["虚构合成回复偏好：保持简洁。"],
+                "sensitive_topics": [self.SENSITIVE_TOPIC],
+                "disclosure_note": "虚构合成披露说明。",
+            }, ensure_ascii=False), encoding="utf-8")
+            loaded = load_hr_preferences(data_path)
+            self.assertTrue(loaded.valid, loaded.error_code)
+            self.assertTrue(loaded.present)
+            self.assertEqual(
+                loaded.preferences.role_preferences.priority, [self.TARGET_TERM])
+            self.assertEqual(
+                loaded.preferences.role_preferences.avoid, [self.AVOID_TERM])
+            self.assertEqual(loaded.preferences.sensitive_topics, [self.SENSITIVE_TOPIC])
+
+            base = self._preferences(
+                priority_terms=[self.TARGET_TERM],
+                reply_guidance=["虚构合成偏好：来自画像。"],
+            )
+            from llm.schemas import HrPreferences
+
+            override = HrPreferences.model_validate({
+                "schema_version": 1,
+                "role_preferences": {"avoid": [self.AVOID_TERM]},
+            })
+            merged = merge_preferences(base, override)
+            self.assertEqual(merged.role_preferences.priority, [self.TARGET_TERM])
+            self.assertEqual(merged.role_preferences.avoid, [self.AVOID_TERM])
+            self.assertEqual(merged.reply_guidance, ["虚构合成偏好：来自画像。"])
+            self.assertEqual(
+                merge_preferences(base, loaded.preferences).role_preferences.notes,
+                ["虚构合成方向说明。"],
+            )
+            attached = attach_preferences_for_profile(self._synthetic_profile(), root)
+            self.assertEqual(attached.preferences.role_preferences.avoid, [self.AVOID_TERM])
+            profile_with_prefs = self._profile([], base)
+            merged_attached = attach_preferences_for_profile(profile_with_prefs, root)
+            self.assertEqual(
+                merged_attached.preferences.role_preferences.priority, [self.TARGET_TERM])
+            self.assertEqual(
+                merged_attached.preferences.role_preferences.avoid, [self.AVOID_TERM])
+
+            invalid = root / "invalid.local.json"
+            invalid.write_text("{bad", encoding="utf-8")
+            self.assertEqual(load_hr_preferences(invalid).error_code, "preferences_invalid")
+            bad_shape = root / "badshape.local.json"
+            bad_shape.write_text(json.dumps({"schema_version": 1, "extra": True}), encoding="utf-8")
+            self.assertEqual(load_hr_preferences(bad_shape).error_code, "preferences_invalid")
+
+        # 请求业务输入包含可选偏好；公开提示词不内嵌这些合成词项。
+        captured = {}
+
+        def transport(_url, _headers, body, _timeout):
+            """记录发送给模型的请求业务输入后返回固定决策。"""
+
+            captured["body"] = json.loads(body)
+            target = "您好，我们招聘 target_direction_a 专员，可以聊聊吗？"
+            output = self._output(target)
+            content = json.dumps(output, ensure_ascii=False)
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": content}}]}, ensure_ascii=False,
+            ).encode("utf-8")
+
+        target = "您好，我们招聘 target_direction_a 专员，可以聊聊吗？"
+        profile = self._configured_profile(
+            reply_guidance=["虚构合成回复偏好：保持简洁。"],
+            sensitive_topics=[self.SENSITIVE_TOPIC],
+            disclosure_note="虚构合成披露说明。",
+        )
+        result = self._decide(profile, target, self._output(target), transport=transport)
+        self.assertTrue(result.valid, result.error_code)
+        user_content = captured["body"]["messages"][1]["content"]
+        marker = "请按上述合同只返回一个结果 JSON。\n"
+        request_payload = json.loads(user_content.split(marker, 1)[1])
+        self.assertEqual(request_payload["preferences"], {
+            "role_priority": [self.TARGET_TERM],
+            "role_avoid": [self.AVOID_TERM],
+            "role_notes": ["虚构合成方向说明。"],
+            "reply_guidance": ["虚构合成回复偏好：保持简洁。"],
+            "sensitive_topics": [self.SENSITIVE_TOPIC],
+            "disclosure_note": "虚构合成披露说明。",
+        })
+        prompt_text = (
+            Path(__file__).resolve().parents[2]
+            / "llm" / "prompts" / "hr_decision" / "system.md"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(self.TARGET_TERM, prompt_text)
+        self.assertNotIn(self.AVOID_TERM, prompt_text)
+        self.assertNotIn(self.SENSITIVE_TOPIC, prompt_text)
+
+    def test_configured_role_preferences_gate(self):
+        """配置优先/排除偏好后按确定性分级处理，混合与未命中均保守转人工。"""
+
+        from workflows.boss.unread.helpers import _skip_top_actions
+
+        profile = self._configured_profile()
+        avoid_target = "您好，我们招聘 avoid_direction_b 主管，可以聊聊吗？"
+        avoided = self._decide(profile, avoid_target, self._output(avoid_target))
+        self.assertTrue(avoided.valid, avoided.error_code)
+        decision = avoided.decision
+        self.assertEqual(decision.intent, "declined")
+        self.assertEqual(decision.response_mode, "draft")
+        self.assertEqual(decision.role_fit, "mismatch")
+        self.assertEqual(decision.human_reason_codes, ("role_mismatch",))
+        self.assertEqual(decision.missing_fact_keys, ())
+        self.assertEqual(decision.reply_text, _ROLE_MISMATCH_REFUSAL)
+        self.assertTrue(decision.skip_top_actions)
+        self.assertTrue(decision.todo_required)
+        self.assertTrue(_skip_top_actions({
+            "intent": decision.intent, "role_fit": decision.role_fit,
+            "human_reason_codes": list(decision.human_reason_codes),
+            "response_mode": decision.response_mode,
+        }))
+
+        matched_target = "您好，我们招聘 target_direction_a 专员，可以聊聊吗？"
+        matched = self._decide(profile, matched_target, self._output(matched_target))
+        self.assertTrue(matched.valid, matched.error_code)
+        self.assertEqual(matched.decision.role_fit, "matched")
+        self.assertFalse(matched.decision.skip_top_actions)
+        self.assertEqual(matched.decision.intent, "interested")
+
+        mixed_target = "您好，我们招聘 target_direction_a 兼 avoid_direction_b 主管，可以聊聊吗？"
+        mixed = self._decide(profile, mixed_target, self._output(mixed_target))
+        self.assertTrue(mixed.valid, mixed.error_code)
+        self.assertEqual(mixed.decision.role_fit, "uncertain")
+        self.assertEqual(mixed.decision.intent, "needs_human")
+        self.assertEqual(mixed.decision.response_mode, "human_review")
+        self.assertEqual(mixed.decision.human_reason_codes, ("other_review_required",))
+        self.assertEqual(mixed.decision.reply_text, "")
+        self.assertTrue(mixed.decision.skip_top_actions)
+        self.assertIsNotNone(mixed.human_task)
+
+        unknown_target = "您好，我们招聘 other_direction_c 专员，可以聊聊吗？"
+        unknown = self._decide(profile, unknown_target, self._output(unknown_target))
+        self.assertTrue(unknown.valid, unknown.error_code)
+        self.assertEqual(unknown.decision.role_fit, "uncertain")
+        self.assertEqual(unknown.decision.intent, "needs_human")
+        self.assertTrue(unknown.decision.skip_top_actions)
+
+        # 本地薪资底线仍使用中性固定婉拒且无数字。
+        floor_profile = self._profile([], profile.preferences, floor=40)
+        floor_target = "岗位薪资15K到35K，可以聊聊吗？"
+        floored = self._decide(floor_profile, floor_target, self._output(floor_target))
+        self.assertTrue(floored.valid, floored.error_code)
+        self.assertEqual(floored.decision.intent, "declined")
+        self.assertEqual(floored.decision.human_reason_codes, ("below_salary_floor",))
+        self.assertEqual(floored.decision.reply_text, _BELOW_FLOOR_REFUSAL)
+        self.assertTrue(floored.decision.skip_top_actions)
+
+    def test_sensitive_topics_force_human_and_notes_are_llm_context(self):
+        """配置的敏感主题始终保守转人工并禁止顶部动作；说明文本仅作 LLM 上下文。"""
+
+        preferences = self._preferences(
+            priority_terms=[self.TARGET_TERM],
+            avoid_terms=[self.AVOID_TERM],
+            notes=["虚构合成方向说明：优先匹配自然语言语义。"],
+            reply_guidance=["虚构合成回复偏好：保持简洁。"],
+            sensitive_topics=[self.SENSITIVE_TOPIC],
+            disclosure_note="虚构合成披露说明。",
+        )
+        profile = self._synthetic_profile(preferences)
+        target = f"您好，我们招聘 target_direction_a 专员，涉及 {self.SENSITIVE_TOPIC}，可以聊聊吗？"
+        result = self._decide(profile, target, self._output(target))
+        self.assertTrue(result.valid, result.error_code)
+        decision = result.decision
+        self.assertEqual(decision.intent, "needs_human")
+        self.assertEqual(decision.response_mode, "human_review")
+        self.assertEqual(decision.human_reason_codes, ("other_review_required",))
+        self.assertEqual(decision.reply_text, "")
+        self.assertTrue(decision.skip_top_actions)
+        self.assertTrue(decision.todo_required)
+        self.assertIsNotNone(result.human_task)
+
+        plain = self._decide(
+            profile, "您好，我们招聘 target_direction_a 专员，可以聊聊吗？",
+            self._output("您好，我们招聘 target_direction_a 专员，可以聊聊吗？"),
+        )
+        self.assertTrue(plain.valid, plain.error_code)
+        self.assertEqual(plain.decision.intent, "interested")
+        self.assertEqual(plain.decision.role_fit, "matched")
+        self.assertFalse(plain.decision.skip_top_actions)
+
+    def test_matched_attachment_contact_and_missing_facts_gate(self):
+        """纯附件/联系方式确认分支仅 LLM 原始子意图且无缺失事实时放行；缺失事实一律禁顶。"""
+
+        from workflows.boss.unread.helpers import (
+            _action_confirmation_required,
+            _skip_top_actions,
+            _top_actions_allowed,
+        )
+
+        profile = self._configured_profile()
+        cases = (
+            (
+                "我们招聘target_direction_a专员，我想要一份您的附件简历，您是否同意",
+                ["attachment"],
+                ["attachment_action_requires_todo"],
+            ),
+            (
+                "我们招聘target_direction_a专员，请把简历发来，并留下联系方式便于沟通",
+                ["attachment", "contact_exchange"],
+                ["attachment_action_requires_todo", "contact_exchange_requires_todo"],
+            ),
+            (
+                "我们招聘target_direction_a专员，请提供一种便于联系的方式",
+                ["contact_exchange"],
+                ["contact_exchange_requires_todo"],
+            ),
+        )
+        for target, sub_intents, reason_codes in cases:
             with self.subTest(target=target):
                 output = self._output(
-                    target,
-                    reply=reply,
-                    used_fact_keys=["ai_experience"],
-                    sub_intents=["job_details"],
+                    target, intent="needs_human", mode="human_review", reply="",
+                    sub_intents=sub_intents, human_reason_codes=reason_codes,
                 )
-                result = self._decide(self._tech_profile(), target, output)
+                result = self._decide(profile, target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "needs_human")
+                self.assertEqual(decision.response_mode, "human_review")
+                self.assertEqual(decision.role_fit, "matched")
+                self.assertEqual(list(decision.human_reason_codes), reason_codes)
+                self.assertEqual(decision.missing_fact_keys, ())
+                self.assertEqual(decision.reply_text, "")
+                self.assertFalse(decision.skip_top_actions)
+                params = {
+                    "intent": decision.intent,
+                    "response_mode": decision.response_mode,
+                    "role_fit": decision.role_fit,
+                    "human_reason_codes": list(decision.human_reason_codes),
+                    "missing_fact_keys": [],
+                }
+                self.assertFalse(_skip_top_actions(params))
+                self.assertTrue(_action_confirmation_required(params))
+                self.assertTrue(_top_actions_allowed({
+                    **params, "skip_top_actions": False,
+                    "action_confirmation_pending": True,
+                }))
+
+        target = "我们招聘target_direction_a专员，请把简历发给我，你几年工作经验？"
+        missing_cases = (
+            self._output(
+                target, intent="needs_human", mode="human_review", reply="",
+                sub_intents=["attachment"],
+                human_reason_codes=["attachment_action_requires_todo"],
+                missing_fact_keys=["years_experience"],
+            ),
+            self._output(
+                target, intent="interested", mode="draft", reply="好的，我可以发简历。",
+                sub_intents=["attachment"], human_reason_codes=[],
+                missing_fact_keys=["years_experience"],
+            ),
+            self._output(
+                target, intent="interested", mode="none", reply="",
+                sub_intents=["attachment"], human_reason_codes=[],
+                missing_fact_keys=["years_experience"],
+            ),
+        )
+        for output in missing_cases:
+            with self.subTest(mode=output["response_mode"]):
+                result = self._decide(profile, target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.missing_fact_keys, ("years_experience",))
+                self.assertEqual(decision.reply_text, "")
+                self.assertIn("facts_missing", decision.human_reason_codes)
+                self.assertTrue(decision.skip_top_actions)
+                self.assertTrue(decision.todo_required)
+                self.assertIsNotNone(result.human_task)
+                params = {
+                    "intent": decision.intent,
+                    "response_mode": decision.response_mode,
+                    "role_fit": decision.role_fit,
+                    "human_reason_codes": list(decision.human_reason_codes),
+                    "missing_fact_keys": list(decision.missing_fact_keys),
+                }
+                self.assertTrue(_skip_top_actions(params))
+                self.assertFalse(_action_confirmation_required(params))
+                self.assertFalse(_top_actions_allowed({
+                    **params, "skip_top_actions": True,
+                    "action_confirmation_pending": True,
+                }))
+                # 即使旧记录只保留了单一附件原因，非空缺失事实也不得允许固定确认句。
+                self.assertFalse(_action_confirmation_required({
+                    "intent": "needs_human", "response_mode": "human_review",
+                    "role_fit": "matched",
+                    "human_reason_codes": ["attachment_action_requires_todo"],
+                    "missing_fact_keys": ["years_experience"],
+                }))
+
+    def test_regex_injected_action_sub_intents_never_authorize_top_actions(self):
+        """历史正则补入的附件/联系方式子意图只保守升级人工，不合成可放行动作原因码。"""
+
+        from workflows.boss.unread.helpers import (
+            _action_confirmation_required,
+            _skip_top_actions,
+            _top_actions_allowed,
+        )
+
+        profile = self._configured_profile()
+        for target in (
+            "我们招聘target_direction_a专员，请把简历发给我。",
+            "我们招聘target_direction_a专员，可以提供一下微信吗？",
+        ):
+            with self.subTest(target=target):
+                output = self._output(
+                    target, intent="interested", mode="draft",
+                    reply="好的，我很感兴趣。", sub_intents=[],
+                    human_reason_codes=[],
+                )
+                result = self._decide(profile, target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "needs_human")
+                self.assertEqual(decision.response_mode, "human_review")
+                self.assertEqual(decision.reply_text, "")
+                self.assertEqual(decision.human_reason_codes, ("other_review_required",))
+                self.assertTrue(decision.skip_top_actions)
+                self.assertIsNotNone(result.human_task)
+                params = {
+                    "intent": decision.intent,
+                    "response_mode": decision.response_mode,
+                    "role_fit": decision.role_fit,
+                    "skip_top_actions": decision.skip_top_actions,
+                    "human_reason_codes": list(decision.human_reason_codes),
+                }
+                self.assertTrue(_skip_top_actions(params))
+                self.assertFalse(_action_confirmation_required(params))
+                self.assertFalse(_top_actions_allowed({
+                    **params, "action_confirmation_pending": True,
+                }))
+
+        malformed_target = "我们招聘target_direction_a专员，可以聊聊吗？"
+        malformed = self._decide(
+            profile, malformed_target,
+            self._output(
+                malformed_target, intent="needs_human", mode="human_review",
+                reply="", sub_intents=[],
+                human_reason_codes=["attachment_action_requires_todo"],
+            ),
+        )
+        self.assertTrue(malformed.valid, malformed.error_code)
+        decision = malformed.decision
+        self.assertIn("other_review_required", decision.human_reason_codes)
+        self.assertTrue(decision.skip_top_actions)
+        self.assertFalse(_action_confirmation_required({
+            "intent": decision.intent,
+            "response_mode": decision.response_mode,
+            "role_fit": decision.role_fit,
+            "human_reason_codes": list(decision.human_reason_codes),
+        }))
+
+    def test_sensitive_commitments_and_protected_sub_intents_charge_human(self):
+        """敏感承诺/受保护子意图无论 LLM 原始还是正则补入、任何 response_mode 都转人工禁顶。"""
+
+        from workflows.boss.unread.helpers import _skip_top_actions
+
+        profile = self._configured_profile()
+        cases = (
+            (
+                "我们招聘target_direction_a专员，方便明天下午参加面试吗？",
+                {"interview_requires_human", "other_review_required", "facts_missing"},
+            ),
+            (
+                "我们招聘target_direction_a专员，这个 offer 你能接受吗？",
+                {"commitment_requires_human", "other_review_required", "facts_missing"},
+            ),
+            (
+                "我们招聘target_direction_a专员，把简历转交负责人安排面试可以吗？",
+                {"interview_requires_human", "commitment_requires_human",
+                 "other_review_required", "facts_missing"},
+            ),
+            (
+                "我们招聘target_direction_a专员，能接受这个条件吗？",
+                {"commitment_requires_human", "other_review_required", "facts_missing"},
+            ),
+            (
+                "我们招聘target_direction_a专员，入职时间是什么时候？",
+                {"availability_requires_human", "other_review_required", "facts_missing"},
+            ),
+        )
+        for target, expected_codes in cases:
+            with self.subTest(target=target):
+                output = self._output(
+                    target, intent="interested", mode="none", reply="",
+                    sub_intents=[], human_reason_codes=[],
+                    missing_fact_keys=["interview_availability"],
+                )
+                result = self._decide(profile, target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.intent, "needs_human")
+                self.assertEqual(decision.response_mode, "none")
+                self.assertEqual(decision.role_fit, "matched")
+                self.assertEqual(decision.reply_text, "")
+                self.assertEqual(set(decision.human_reason_codes), expected_codes)
+                self.assertEqual(decision.missing_fact_keys, ("interview_availability",))
+                self.assertTrue(decision.skip_top_actions)
+                self.assertTrue(decision.todo_required)
+                self.assertIsNotNone(result.human_task)
+                self.assertTrue(_skip_top_actions({
+                    "intent": decision.intent,
+                    "response_mode": decision.response_mode,
+                    "role_fit": decision.role_fit,
+                    "skip_top_actions": decision.skip_top_actions,
+                    "human_reason_codes": list(decision.human_reason_codes),
+                    "missing_fact_keys": list(decision.missing_fact_keys),
+                }))
+
+        # LLM 原始受保护子意图（不依赖正则补入）在 none 下同样保守转人工。
+        original_target = "我们招聘target_direction_a专员，后续流程可以再沟通。"
+        original = self._decide(
+            profile, original_target,
+            self._output(
+                original_target, intent="interested", mode="none", reply="",
+                sub_intents=["interview"], human_reason_codes=[],
+            ),
+        )
+        self.assertTrue(original.valid, original.error_code)
+        self.assertEqual(original.decision.intent, "needs_human")
+        self.assertEqual(original.decision.response_mode, "none")
+        self.assertEqual(set(original.decision.human_reason_codes), {
+            "interview_requires_human", "other_review_required",
+        })
+        self.assertTrue(original.decision.skip_top_actions)
+        self.assertIsNotNone(original.human_task)
+
+        # 混合句在 draft 下同时保留两个敏感原因码，不附加无关原因。
+        mixed_target = "我们招聘target_direction_a专员，把简历转交负责人安排面试可以吗？"
+        mixed = self._decide(
+            profile, mixed_target,
+            self._output(
+                mixed_target, intent="interested", mode="draft",
+                reply="好的，我可以，没问题。", sub_intents=[],
+                human_reason_codes=[],
+            ),
+        )
+        self.assertTrue(mixed.valid, mixed.error_code)
+        decision = mixed.decision
+        self.assertEqual(decision.intent, "needs_human")
+        self.assertEqual(decision.response_mode, "human_review")
+        self.assertEqual(decision.reply_text, "")
+        self.assertEqual(set(decision.human_reason_codes), {
+            "interview_requires_human", "commitment_requires_human",
+        })
+        self.assertTrue(decision.skip_top_actions)
+        self.assertNotIn("没问题", decision.reply_text)
+
+        # 说明 offer 流程、发 offer 前想聊聊、询问接受什么条件不误触。
+        for target in (
+            "我们招聘target_direction_a专员，能介绍一下 offer 流程吗？",
+            "我们招聘target_direction_a专员，发 offer 前想先聊聊。",
+            "我们招聘target_direction_a专员，你接受什么样的条件？",
+        ):
+            with self.subTest(informational=target):
+                output = self._output(
+                    target, intent="interested", mode="draft",
+                    reply="好的，我想进一步了解。", sub_intents=["job_details"],
+                )
+                result = self._decide(profile, target, output)
+                self.assertTrue(result.valid, result.error_code)
+                self.assertEqual(result.decision.intent, "interested")
+                self.assertEqual(result.decision.response_mode, "draft")
+                self.assertNotIn("commitment_requires_human", result.decision.human_reason_codes)
+                self.assertFalse(result.decision.skip_top_actions)
+
+    def test_claim_support_rejects_generic_domain_overlap_and_keeps_honest_replies(self):
+        """事实支撑校验拒绝仅共享通用领域词的肯定声称；诚实否定/合法引用不被拦截。"""
+
+        from workflows.boss.hr_decision import _claim_is_supported
+        from workflows.boss.unread.helpers import _skip_top_actions
+
+        profile = self._profile([
+            self._fact(
+                "sample_experience", "职业方向",
+                "虚构示例：负责过星图系统与数据平台维护",
+            ),
+        ], self._preferences(priority_terms=[self.TARGET_TERM]))
+        fact_text = "虚构示例：负责过星图系统与数据平台维护"
+        self.assertFalse(_claim_is_supported("我熟悉系统培训课程。", fact_text))
+        self.assertFalse(_claim_is_supported("我做过教育行业平台落地项目。", fact_text))
+        self.assertTrue(_claim_is_supported(
+            "我没有相关经验，可以进一步沟通。", fact_text))
+
+        valid_replies = (
+            (
+                "你有没有相关经验？",
+                "我没有相关经验，可以进一步沟通。",
+                [],
+            ),
+            (
+                "请介绍一下相关经历。",
+                "我负责过星图系统与数据平台维护，可以进一步沟通。",
+                ["sample_experience"],
+            ),
+        )
+        for target, reply, used_keys in valid_replies:
+            with self.subTest(reply=reply):
+                output = self._output(
+                    target, intent="interested", mode="draft", reply=reply,
+                    used_fact_keys=used_keys, sub_intents=["job_details"],
+                )
+                result = self._decide(profile, target, output)
                 self.assertTrue(result.valid, result.error_code)
                 decision = result.decision
                 self.assertEqual(decision.intent, "interested")
                 self.assertEqual(decision.response_mode, "draft")
                 self.assertEqual(decision.human_reason_codes, ())
-                self.assertEqual(decision.used_fact_keys, ("ai_experience",))
                 self.assertFalse(decision.skip_top_actions)
                 self.assertEqual(decision.reply_text, reply.rstrip("。"))
+                self.assertFalse(_skip_top_actions({
+                    "intent": decision.intent, "role_fit": decision.role_fit,
+                    "response_mode": decision.response_mode,
+                    "human_reason_codes": list(decision.human_reason_codes),
+                }))
 
-    def test_language_only_profile_does_not_become_interested(self):
-        """只有语言能力事实时，教学岗或模糊岗位的 interested 被保守拦截。"""
-
-        cases = (
-            (self.TEACHER_MESSAGE, None),
-            ("您好，我们这边有岗位，可以聊聊吗？", None),
-            ("您好，可以聊聊吗？", {"title": "英语口语教师"}),
-        )
-        for target, job_context in cases:
-            with self.subTest(target=target, job_context=job_context):
+        for target, reply in (
+            ("请介绍一下相关经历。", "我熟悉系统培训课程。"),
+            ("请介绍一下相关经历。", "我做过教育行业平台落地实践。"),
+        ):
+            with self.subTest(fabricated=reply):
+                calls = []
                 output = self._output(
-                    target,
-                    reply="好的，我愿意进一步了解。",
-                    used_fact_keys=["english_work_language"],
+                    target, intent="interested", mode="draft", reply=reply,
+                    used_fact_keys=["sample_experience"], sub_intents=["job_details"],
                 )
-                result = self._decide(
-                    self._language_only_profile(), target, output,
-                    job_context=job_context,
-                )
+
+                def transport(_url, _headers, body, _timeout):
+                    """记录重试请求并持续返回同一无支撑草稿。"""
+
+                    calls.append(json.loads(body))
+                    content = json.dumps(output, ensure_ascii=False)
+                    return 200, json.dumps(
+                        {"choices": [{"message": {"content": content}}]}, ensure_ascii=False,
+                    ).encode("utf-8")
+
+                result = self._decide(profile, target, output, transport=transport)
                 self.assertTrue(result.valid, result.error_code)
+                self.assertEqual(len(calls), 2)
+                self.assertIn(
+                    "未通过事实校验（unsupported_personal_claim）",
+                    calls[1]["messages"][0]["content"],
+                )
                 decision = result.decision
                 self.assertEqual(decision.intent, "needs_human")
                 self.assertEqual(decision.response_mode, "human_review")
                 self.assertEqual(decision.human_reason_codes, ("other_review_required",))
                 self.assertEqual(decision.reply_text, "")
                 self.assertTrue(decision.skip_top_actions)
-                self.assertTrue(decision.todo_required)
                 self.assertIsNotNone(result.human_task)
 
+    def test_prompt_declares_generic_preferences_and_safety_boundaries(self):
+        """公开提示词只声明通用偏好机制与安全边界，不内嵌任何具体偏好词项。"""
+
+        from pathlib import Path
+        from llm.preflight import validate_prompt_file
+
+        prompt_path = (
+            Path(__file__).resolve().parents[2]
+            / "llm" / "prompts" / "hr_decision" / "system.md"
+        )
+        prompt = validate_prompt_file(prompt_path)
+        self.assertTrue(prompt.valid, prompt.error_code)
+        self.assertEqual(prompt.version, "hr_decision_v2_20261229_3")
+        text = prompt.text or ""
+        for phrase in (
+            "preferences",
+            "role_priority",
+            "role_avoid",
+            "role_notes",
+            "reply_guidance",
+            "sensitive_topics",
+            "disclosure_note",
+            "中性安全默认",
+            "commitment_requires_human",
+            "role_mismatch",
+            "missing_fact_keys 必须为空",
+            "不得声称做过原问题中的具体产品",
+            "正则补入的受保护或动作类子意图只用于保守升级人工或禁止发送",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_needs_human_decision_on_matched_or_mismatched_role_skips_top_actions(self):
+        """其他 needs_human 场景无论偏好匹配与否都不得自动发简历/微信/电话。"""
+
+        profile = self._configured_profile()
+        matched_target = "我们招聘target_direction_a专员，方便明天参加面试吗？"
+        matched_output = self._output(
+            matched_target, intent="needs_human", mode="human_review", reply="",
+            used_fact_keys=[], sub_intents=["interview"],
+            human_reason_codes=["interview_requires_human"],
+        )
+        result = self._decide(profile, matched_target, matched_output)
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.intent, "needs_human")
+        self.assertEqual(result.decision.role_fit, "matched")
+        self.assertTrue(result.decision.skip_top_actions)
+
+        mismatch_target = "我们招聘avoid_direction_b主管，可以聊聊吗？"
+        mismatch_output = self._output(
+            mismatch_target, intent="needs_human", mode="human_review", reply="",
+        )
+        result = self._decide(profile, mismatch_target, mismatch_output)
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.intent, "declined")
+        self.assertEqual(result.decision.role_fit, "mismatch")
+        self.assertTrue(result.decision.skip_top_actions)
+
+    def test_followup_inline_request_card_keeps_conversation_role_context(self):
+        """后续纯请求卡沿用会话岗位上下文；无上下文请求卡保守不判 matched。"""
+
+        profile = self._configured_profile()
+        cases = (
+            ("avoid_direction_b主管", "mismatch"),
+            ("target_direction_a专员", "matched"),
+            ("other_direction_c专员", "uncertain"),
+        )
+        card = "我想要和您交换微信，您是否同意\n拒绝\n同意"
+        for title, expected_fit in cases:
+            with self.subTest(title=title):
+                output = self._output(
+                    card, intent="needs_human", mode="human_review", reply="",
+                    sub_intents=["contact_exchange"],
+                    human_reason_codes=["contact_exchange_requires_todo"],
+                )
+                result = self._decide(
+                    profile, card, output,
+                    job_context={"title": title, "company": "虚构示例有限公司"},
+                )
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.role_fit, expected_fit)
+                if expected_fit == "matched":
+                    self.assertEqual(decision.intent, "needs_human")
+                    self.assertEqual(
+                        decision.human_reason_codes, ("contact_exchange_requires_todo",))
+                    self.assertFalse(decision.skip_top_actions)
+                elif expected_fit == "mismatch":
+                    self.assertEqual(decision.intent, "declined")
+                    self.assertEqual(decision.human_reason_codes, ("role_mismatch",))
+                    self.assertTrue(decision.skip_top_actions)
+                else:
+                    self.assertTrue(decision.skip_top_actions)
+
+        # 无岗位上下文的纯交换微信卡不提供任何方向证据，保守判 uncertain。
+        output = self._output(
+            card, intent="needs_human", mode="human_review", reply="",
+            sub_intents=["contact_exchange"],
+            human_reason_codes=["contact_exchange_requires_todo"],
+        )
+        result = self._decide(profile, card, output)
+        self.assertTrue(result.valid, result.error_code)
+        self.assertEqual(result.decision.role_fit, "uncertain")
+        self.assertTrue(result.decision.skip_top_actions)
+
+    def test_role_fit_gate_adjacent_decision_combinations(self):
+        """preferences 驱动的 matched/uncertain/mismatch × 决定组合保持门控与稳定原因码。"""
+
+        from workflows.boss.unread.helpers import (
+            _action_confirmation_required,
+            _skip_top_actions,
+            _top_actions_allowed,
+        )
+
+        profile = self._configured_profile()
+        matched_target = "您好，我们招聘target_direction_a专员，可以聊聊吗？"
+        attachment_target = "您好，我们招聘target_direction_a专员，请把简历发来"
+        uncertain_target = "您好，我们招聘other_direction_c专员，可以聊聊吗？"
+        avoid_target = "您好，我们招聘avoid_direction_b主管，可以聊聊吗？"
+        neutral_target = "您好，可以聊聊吗？"
+        cases = (
+            (
+                "matched_attachment_none", attachment_target,
+                self._output(
+                    attachment_target, intent="needs_human", mode="none", reply="",
+                    sub_intents=["attachment"],
+                    human_reason_codes=["attachment_action_requires_todo"],
+                ),
+                "matched", "needs_human", "none", "",
+                ("attachment_action_requires_todo",), False,
+            ),
+            (
+                "matched_attachment_detected_from_text", attachment_target,
+                self._output(
+                    attachment_target, intent="interested", mode="draft",
+                    reply="好的，我可以进一步沟通。",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "matched", "needs_human", "human_review", "",
+                ("other_review_required",), True,
+            ),
+            (
+                "matched_declined", matched_target,
+                self._output(
+                    matched_target, intent="declined", mode="draft", reply="收到，谢谢。",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "matched", "declined", "draft", "收到，谢谢", (), True,
+            ),
+            (
+                "matched_rejected", matched_target,
+                self._output(
+                    matched_target, intent="rejected", mode="none", reply="",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "matched", "rejected", "none", "", (), True,
+            ),
+            (
+                "uncertain_interested", uncertain_target,
+                self._output(
+                    uncertain_target, intent="interested", mode="draft",
+                    reply="好的，我很感兴趣。", sub_intents=[], human_reason_codes=[],
+                ),
+                "uncertain", "needs_human", "human_review", "",
+                ("other_review_required",), True,
+            ),
+            (
+                "uncertain_declined", uncertain_target,
+                self._output(
+                    uncertain_target, intent="declined", mode="draft",
+                    reply="收到，谢谢。", sub_intents=[], human_reason_codes=[],
+                ),
+                "uncertain", "declined", "draft", "收到，谢谢", (), True,
+            ),
+            (
+                "uncertain_rejected", uncertain_target,
+                self._output(
+                    uncertain_target, intent="rejected", mode="none", reply="",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "uncertain", "rejected", "none", "", (), True,
+            ),
+            (
+                "mismatch_rejected", avoid_target,
+                self._output(
+                    avoid_target, intent="rejected", mode="none", reply="",
+                    sub_intents=[], human_reason_codes=[],
+                ),
+                "mismatch", "rejected", "none", "", (), True,
+            ),
+            (
+                "matched_plain_dialog", neutral_target,
+                self._output(
+                    neutral_target, intent="interested", mode="draft",
+                    reply="好的，可以进一步沟通。", sub_intents=["job_details"],
+                ),
+                "matched", "interested", "draft", "好的，可以进一步沟通", (), False,
+            ),
+        )
+        for (
+            name, target, output, expected_role, expected_intent, expected_mode,
+            expected_reply, expected_codes, expected_skip,
+        ) in cases:
+            with self.subTest(case=name):
+                result = self._decide(profile, target, output)
+                self.assertTrue(result.valid, result.error_code)
+                decision = result.decision
+                self.assertEqual(decision.role_fit, expected_role)
+                self.assertEqual(decision.intent, expected_intent)
+                self.assertEqual(decision.response_mode, expected_mode)
+                self.assertEqual(decision.reply_text, expected_reply)
+                self.assertEqual(decision.human_reason_codes, expected_codes)
+                self.assertEqual(decision.skip_top_actions, expected_skip)
+                params = {
+                    "intent": decision.intent,
+                    "response_mode": decision.response_mode,
+                    "role_fit": decision.role_fit,
+                    "skip_top_actions": decision.skip_top_actions,
+                    "human_reason_codes": list(decision.human_reason_codes),
+                }
+                self.assertEqual(_skip_top_actions(params), expected_skip)
+                if name == "matched_attachment_none":
+                    self.assertTrue(_action_confirmation_required(params))
+                if expected_skip:
+                    self.assertFalse(_top_actions_allowed({
+                        **params, "action_confirmation_pending": True,
+                    }))
+                else:
+                    self.assertTrue(_top_actions_allowed({
+                        **params, "action_confirmation_pending": True,
+                    }))
+
     def test_role_mismatch_skip_top_actions_survives_model_result_and_route(self):
-        """_model_result 透传 skip_top_actions，决定路由绕开全部顶部入口。"""
+        """_model_result 透传 skip_top_actions，偏好驱动的拒绝路由绕开全部顶部入口。"""
 
         from workflows.boss.unread.helpers import _skip_top_actions
         from workflows.boss.unread_graph import _route_after_decide
         from workflows.boss.unread_messages import _model_result
 
-        output = self._output(self.TEACHER_MESSAGE)
+        profile = self._configured_profile()
+        target = "我们招聘avoid_direction_b主管，可以聊聊吗？"
+        output = self._output(target)
         params, text = _model_result(
-            self._view(self.TEACHER_MESSAGE),
-            self._tech_profile(),
+            self._view(target),
+            profile,
             self._settings(),
             "hr-1",
             "disclosed",
             transport=self._transport(output),
             prompt_dir=None,
             decision_adapter=decide_hr_intent,
-            job_context={"title": "教学管理", "company": "虚构示例公司"},
         )
         self.assertEqual(params["intent"], "declined")
         self.assertEqual(params["response_mode"], "draft")
@@ -1023,580 +1773,13 @@ class RoleFitDecisionTests(unittest.TestCase):
             "reply",
         )
 
-    def _tech_profile_with_floor(self) -> Profile:
-        """构造 AI/软件背景且期望薪资高于四十千的合成画像。"""
-
-        return self._tech_profile().model_copy(update={"salary_floor_k": 40})
-
-    def test_general_non_target_categories_override_wrong_interested_and_draft(self):
-        """教学/销售/客服/售后/低薪/校长/社群老师等明显非目标类别一律婉拒并跳过动作。"""
-
-        targets = (
-            "您好，虚构示例英语培训机构目前诚聘英语口语教师，综合薪酬范围15K到35K，可以聊聊吗？",
-            "我们正在招聘青少年英语培训课程老师，负责班级教学。",
-            "诚聘企业培训师/讲师，负责课程开发、教学管理与内部授课。",
-            "招聘教学管理，负责校区教学安排与教研管理。",
-            "招校长，负责校区整体运营与教学管理。",
-            "招聘在线 tutor/兼职导师，负责英语口语辅导。",
-            "招聘社群运营老师，负责家长社群维护。",
-            "招聘城市经理，负责个税二次退税/代理合伙人及兼职副业拓展。",
-            "招聘渠道销售，负责代理商招商与渠道拓展。",
-            "招聘售后技术支持，负责客户售后与投诉处理。",
-            "岗位无责底薪加提成，综合收入15K到35K，欢迎加入。",
-        )
-        for target in targets:
-            with self.subTest(target=target):
-                output = self._output(
-                    target,
-                    reply="好的，我很感兴趣，愿意进一步了解这个岗位。",
-                    sub_intents=["job_details"],
-                )
-                result = self._decide(
-                    self._tech_profile_with_floor(), target, output,
-                )
-                self.assertTrue(result.valid, result.error_code)
-                decision = result.decision
-                self.assertEqual(decision.intent, "declined")
-                self.assertEqual(decision.response_mode, "draft")
-                self.assertEqual(decision.role_fit, "mismatch")
-                self.assertEqual(decision.human_reason_codes, ("role_mismatch",))
-                self.assertEqual(decision.missing_fact_keys, ())
-                self.assertTrue(decision.skip_top_actions)
-                self.assertEqual(decision.reply_text, _ROLE_MISMATCH_REFUSAL)
-                self.assertNotIn("愿意", decision.reply_text)
-                self.assertNotIn("简历", decision.reply_text)
-                self.assertNotIn("微信", decision.reply_text)
-                self.assertNotIn("电话", decision.reply_text)
-
-    def test_general_uncertain_categories_go_human_without_auto_interest_or_actions(self):
-        """泛产品/户储/治理/运维/外包/联合创始人/硬件缺经历等保守转人工并跳过动作。"""
-
-        targets = (
-            "招聘产品经理，负责需求分析与版本规划。",
-            "招聘户储产品总监，负责户用储能产品规划。",
-            "招聘电商产品经理，负责商城活动与商品运营。",
-            "招聘平台治理产品经理，负责规则与商家治理。",
-            "招聘纯运维工程师，负责服务器日常巡检。",
-            "招聘后端开发工程师，签外包合同与第三方派遣。",
-            "招募联合创始人/合伙人，一起做新业务。",
-            "招聘 AI+TV 硬件工程师，负责硬件设计、电路与固件开发。",
-        )
-        for target in targets:
-            with self.subTest(target=target):
-                output = self._output(
-                    target,
-                    reply="好的，我很感兴趣，愿意进一步了解这个岗位。",
-                    sub_intents=["job_details"],
-                )
-                result = self._decide(self._tech_profile_with_floor(), target, output)
-                self.assertTrue(result.valid, result.error_code)
-                decision = result.decision
-                self.assertEqual(decision.intent, "needs_human")
-                self.assertEqual(decision.response_mode, "human_review")
-                self.assertEqual(decision.role_fit, "uncertain")
-                self.assertEqual(decision.human_reason_codes, ("other_review_required",))
-                self.assertEqual(decision.reply_text, "")
-                self.assertTrue(decision.skip_top_actions)
-                self.assertIsNotNone(result.human_task)
-
-    def test_matched_technology_roles_keep_interested_and_do_not_skip_actions(self):
-        """AI Agent/大模型/算法/后端/全栈/数据/架构/FDE/技术负责人/CTO/AI 技术产品保持匹配。"""
-
-        targets = (
-            "我们招聘 AI Agent 开发工程师，负责智能体工作流，可以聊聊吗？",
-            "诚聘大模型应用开发工程师，负责 LLM 应用与算法优化。",
-            "招聘算法工程师，负责推荐模型训练。",
-            "诚聘后端开发工程师，负责服务端接口与数据库。",
-            "招聘全栈开发工程师，负责前后端开发。",
-            "招聘数据工程师，负责数据平台建设。",
-            "招聘数据分析师，负责数据建模。",
-            "招聘系统架构师，负责系统架构设计。",
-            "招聘 FDE 现场部署工程师，负责客户现场交付。",
-            "招聘技术负责人/研发负责人，负责技术团队管理。",
-            "招聘 CTO/首席技术官。",
-            "招聘 AI 技术产品经理，负责大模型产品规划。",
-        )
-        reply = "我的经历与该技术方向匹配，愿意进一步沟通。"
-        for target in targets:
-            with self.subTest(target=target):
-                output = self._output(
-                    target,
-                    reply=reply,
-                    used_fact_keys=["ai_experience"],
-                    sub_intents=["job_details"],
-                )
-                result = self._decide(self._tech_profile_with_floor(), target, output)
-                self.assertTrue(result.valid, result.error_code)
-                decision = result.decision
-                self.assertEqual(decision.intent, "interested")
-                self.assertEqual(decision.response_mode, "draft")
-                self.assertEqual(decision.role_fit, "matched")
-                self.assertEqual(decision.human_reason_codes, ())
-                self.assertFalse(decision.skip_top_actions)
-                self.assertEqual(decision.reply_text, reply.rstrip("。"))
-
-    def test_needs_human_decision_on_matched_or_mismatched_role_skips_top_actions(self):
-        """其他 needs_human 场景无论岗位匹配与否都不得自动发简历/微信/电话。"""
-
-        matched_target = "我们招聘 AI 应用开发工程师，方便明天参加面试吗？"
-        matched_output = self._output(
-            matched_target,
-            intent="needs_human",
-            mode="human_review",
-            reply="",
-            used_fact_keys=[],
-            sub_intents=["interview"],
-            human_reason_codes=["interview_requires_human"],
-        )
-        result = self._decide(
-            self._tech_profile_with_floor(), matched_target, matched_output,
-        )
-        self.assertTrue(result.valid, result.error_code)
-        self.assertEqual(result.decision.intent, "needs_human")
-        self.assertEqual(result.decision.role_fit, "matched")
-        self.assertTrue(result.decision.skip_top_actions)
-
-        mismatch_target = "我们正在招聘英语口语教师，可以聊聊吗？"
-        mismatch_output = self._output(
-            mismatch_target, intent="needs_human", mode="human_review", reply="",
-        )
-        result = self._decide(
-            self._tech_profile_with_floor(), mismatch_target, mismatch_output,
-        )
-        self.assertTrue(result.valid, result.error_code)
-        self.assertEqual(result.decision.intent, "declined")
-        self.assertEqual(result.decision.role_fit, "mismatch")
-        self.assertTrue(result.decision.skip_top_actions)
-
-    def test_matched_role_attachment_or_contact_request_keeps_top_actions_for_confirmation(self):
-        """matched 岗位纯附件/联系方式人工分支保留顶部动作并进入确认路由。"""
-
-        from workflows.boss.unread.helpers import (
-            _action_confirmation_required,
-            _skip_top_actions,
-            _top_actions_allowed,
-        )
-        from workflows.boss.unread_graph import (
-            _route_after_decide,
-            _route_after_top_entries,
-        )
-        from workflows.boss.unread_messages import _model_result
-
-        cases = (
-            (
-                "我们招聘 AI 应用开发工程师，我想要一份您的附件简历，您是否同意",
-                ["attachment"],
-                ["attachment_action_requires_todo"],
-            ),
-            (
-                "我们招聘后端开发工程师，请把简历发来，并留下联系方式便于沟通",
-                ["attachment", "contact_exchange"],
-                ["attachment_action_requires_todo", "contact_exchange_requires_todo"],
-            ),
-            (
-                "我们招聘大模型算法工程师，请提供一种便于联系的方式",
-                ["contact_exchange"],
-                ["contact_exchange_requires_todo"],
-            ),
-        )
-        for target, sub_intents, reason_codes in cases:
-            with self.subTest(target=target):
-                output = self._output(
-                    target,
-                    intent="needs_human",
-                    mode="human_review",
-                    reply="",
-                    sub_intents=sub_intents,
-                    human_reason_codes=reason_codes,
-                )
-                result = self._decide(self._tech_profile(), target, output)
-                self.assertTrue(result.valid, result.error_code)
-                decision = result.decision
-                self.assertEqual(decision.intent, "needs_human")
-                self.assertEqual(decision.response_mode, "human_review")
-                self.assertEqual(decision.role_fit, "matched")
-                self.assertEqual(list(decision.human_reason_codes), reason_codes)
-                self.assertEqual(decision.reply_text, "")
-                self.assertFalse(decision.skip_top_actions)
-
-                params, text = _model_result(
-                    self._view(target),
-                    self._tech_profile(),
-                    self._settings(),
-                    "hr-1",
-                    "disclosed",
-                    transport=self._transport(output),
-                    prompt_dir=None,
-                    decision_adapter=decide_hr_intent,
-                )
-                self.assertIsNone(text)
-                self.assertFalse(params["skip_top_actions"])
-                self.assertFalse(_skip_top_actions(params))
-                self.assertTrue(_action_confirmation_required(params))
-                state = {
-                    "decision_saved": True,
-                    "intent": params["intent"],
-                    "response_mode": params["response_mode"],
-                    "role_fit": params["role_fit"],
-                    "skip_top_actions": params["skip_top_actions"],
-                    "action_confirmation_pending": True,
-                }
-                self.assertTrue(_top_actions_allowed(state))
-                self.assertEqual(_route_after_decide(state), "review_top_entries")
-                self.assertEqual(_route_after_top_entries(state), "resume_action")
-                # 仅人工分支未标记确认时仍不得绕开顶部二次门控。
-                self.assertFalse(_top_actions_allowed({
-                    **state, "action_confirmation_pending": False,
-                }))
-                self.assertEqual(
-                    _route_after_decide({**state, "action_confirmation_pending": False}),
-                    "reply",
-                )
-
-        # 混合受保护原因、面试、uncertain 与 mismatch 岗位仍必须跳过顶部动作。
-        guarded = (
-            (
-                "我们招聘 AI 应用开发工程师，我想要一份您的附件简历，方便明天参加面试吗？",
-                "human_review",
-                ["attachment"],
-                ["attachment_action_requires_todo", "interview_requires_human"],
-                "matched",
-            ),
-            (
-                "我们招聘 AI 应用开发工程师，请把简历发来",
-                "human_review",
-                ["attachment"],
-                ["attachment_action_requires_todo", "salary_requires_human"],
-                "matched",
-            ),
-            (
-                "招聘产品经理，负责需求分析与版本规划，请把简历发来",
-                "human_review",
-                ["attachment"],
-                ["attachment_action_requires_todo"],
-                "uncertain",
-            ),
-            (
-                "我们正在招聘英语口语教师，请把简历发来",
-                "human_review",
-                ["attachment"],
-                ["attachment_action_requires_todo"],
-                "mismatch",
-            ),
-            (
-                "我们招聘 AI 应用开发工程师，您好，可以进一步沟通吗？",
-                "draft",
-                [],
-                ["attachment_action_requires_todo"],
-                "matched",
-            ),
-        )
-        for target, mode, sub_intents, reason_codes, expected_role_fit in guarded:
-            with self.subTest(guarded=target, mode=mode):
-                output = self._output(
-                    target,
-                    intent="needs_human",
-                    mode=mode,
-                    reply="" if mode == "human_review" else "好的，已了解。",
-                    sub_intents=sub_intents,
-                    human_reason_codes=reason_codes,
-                )
-                result = self._decide(self._tech_profile(), target, output)
-                self.assertTrue(result.valid, result.error_code)
-                self.assertEqual(result.decision.role_fit, expected_role_fit)
-                self.assertTrue(result.decision.skip_top_actions)
-                params, _text = _model_result(
-                    self._view(target),
-                    self._tech_profile(),
-                    self._settings(),
-                    "hr-1",
-                    "disclosed",
-                    transport=self._transport(output),
-                    prompt_dir=None,
-                    decision_adapter=decide_hr_intent,
-                )
-                self.assertTrue(_skip_top_actions(params))
-                self.assertEqual(
-                    _route_after_decide({
-                        "decision_saved": True,
-                        "intent": params["intent"],
-                        "response_mode": params["response_mode"],
-                        "role_fit": params["role_fit"],
-                        "skip_top_actions": params["skip_top_actions"],
-                        "action_confirmation_pending": True,
-                    }),
-                    "reply",
-                )
-
-    def test_role_fit_gate_adjacent_decision_combinations(self):
-        """role_fit × intent/mode × 人工原因的单点相邻组合保持门控与稳定原因码。"""
-
-        from workflows.boss.unread.helpers import (
-            _action_confirmation_required,
-            _skip_top_actions,
-            _top_actions_allowed,
-        )
-
-        attachment_target = (
-            "我们招聘 AI 应用开发工程师，我想要一份您的附件简历，您是否同意"
-        )
-        attachment_text_target = "我们招聘 AI 应用开发工程师，请把简历发来"
-        contact_target = "我们招聘后端开发工程师，请提供一种便于联系的方式"
-        tech_target = "我们招聘 AI 应用开发工程师，可以聊聊吗？"
-        generic_product = "招聘产品经理，负责需求分析与版本规划。"
-        teaching_target = "我们正在招聘英语口语教师，可以聊聊吗？"
-        cases = (
-            (
-                "matched_attachment_none", attachment_target,
-                self._output(
-                    attachment_target, intent="needs_human", mode="none", reply="",
-                    sub_intents=["attachment"],
-                    human_reason_codes=["attachment_action_requires_todo"],
-                ),
-                "matched", "needs_human", "none", "",
-                ("attachment_action_requires_todo",), False,
-            ),
-            (
-                "matched_contact_none", contact_target,
-                self._output(
-                    contact_target, intent="needs_human", mode="none", reply="",
-                    sub_intents=["contact_exchange"],
-                    human_reason_codes=["contact_exchange_requires_todo"],
-                ),
-                "matched", "needs_human", "none", "",
-                ("contact_exchange_requires_todo",), False,
-            ),
-            (
-                "matched_attachment_detected_from_text", attachment_text_target,
-                self._output(
-                    attachment_text_target, intent="interested", mode="draft",
-                    reply="好的，我可以进一步沟通。",
-                    sub_intents=[], human_reason_codes=[],
-                ),
-                "matched", "needs_human", "human_review", "",
-                ("attachment_action_requires_todo",), False,
-            ),
-            (
-                "matched_declined", tech_target,
-                self._output(
-                    tech_target, intent="declined", mode="draft", reply="收到，谢谢。",
-                    sub_intents=[], human_reason_codes=[],
-                ),
-                "matched", "declined", "draft", "收到，谢谢", (), True,
-            ),
-            (
-                "matched_rejected", tech_target,
-                self._output(
-                    tech_target, intent="rejected", mode="none", reply="",
-                    sub_intents=[], human_reason_codes=[],
-                ),
-                "matched", "rejected", "none", "", (), True,
-            ),
-            (
-                "uncertain_declined", generic_product,
-                self._output(
-                    generic_product, intent="declined", mode="draft",
-                    reply="收到，谢谢。", sub_intents=[], human_reason_codes=[],
-                ),
-                "uncertain", "declined", "draft", "收到，谢谢", (), True,
-            ),
-            (
-                "uncertain_rejected", generic_product,
-                self._output(
-                    generic_product, intent="rejected", mode="none", reply="",
-                    sub_intents=[], human_reason_codes=[],
-                ),
-                "uncertain", "rejected", "none", "", (), True,
-            ),
-            (
-                "mismatch_rejected", teaching_target,
-                self._output(
-                    teaching_target, intent="rejected", mode="none", reply="",
-                    sub_intents=[], human_reason_codes=[],
-                ),
-                "mismatch", "rejected", "none", "", (), True,
-            ),
-        )
-        for (
-            name, target, output, expected_role, expected_intent,
-            expected_mode, expected_reply, expected_codes, expected_skip,
-        ) in cases:
-            with self.subTest(case=name):
-                result = self._decide(self._tech_profile(), target, output)
-                self.assertTrue(result.valid, result.error_code)
-                decision = result.decision
-                self.assertEqual(decision.role_fit, expected_role)
-                self.assertEqual(decision.intent, expected_intent)
-                self.assertEqual(decision.response_mode, expected_mode)
-                self.assertEqual(decision.reply_text, expected_reply)
-                self.assertEqual(decision.human_reason_codes, expected_codes)
-                self.assertEqual(decision.skip_top_actions, expected_skip)
-
-                parameters = {
-                    "skip_top_actions": decision.skip_top_actions,
-                    "role_fit": decision.role_fit,
-                    "intent": decision.intent,
-                    "response_mode": decision.response_mode,
-                    "human_reason_codes": list(decision.human_reason_codes),
-                }
-                self.assertEqual(_skip_top_actions(parameters), expected_skip)
-                confirmation = _action_confirmation_required(parameters)
-                self.assertEqual(
-                    confirmation,
-                    decision.intent == "needs_human"
-                    and not decision.skip_top_actions,
-                )
-                self.assertEqual(
-                    _top_actions_allowed({
-                        **parameters,
-                        "action_confirmation_pending": confirmation,
-                    }),
-                    not expected_skip,
-                )
-
-    def test_followup_inline_request_card_keeps_conversation_role_context(self):
-        """非目标岗位后续仅交换微信/附件请求卡仍不 matched，匹配技术岗同卡片保持正常。"""
-
-        from workflows.boss.unread.helpers import (
-            _action_confirmation_required,
-            _skip_top_actions,
-            _top_actions_allowed,
-        )
-        from workflows.boss.unread_graph import _route_after_decide
-        from workflows.boss.unread_messages import _model_result
-
-        cards = (
-            (
-                "我想要和您交换微信，您是否同意\n拒绝\n同意",
-                ["contact_exchange"],
-                ["contact_exchange_requires_todo"],
-            ),
-            (
-                "我想要一份您的附件简历，您是否同意\n拒绝\n同意",
-                ["attachment"],
-                ["attachment_action_requires_todo"],
-            ),
-        )
-        non_target_contexts = (
-            {"title": "销售经理/主管", "company": "虚构示例有限公司"},
-            {"title": "英语培训讲师", "company": "虚构示例教育有限公司"},
-            {"title": "客服专员", "company": "虚构示例服务有限公司"},
-            {"title": "社群运营", "company": "虚构示例运营有限公司"},
-        )
-        for card, sub_intents, reason_codes in cards:
-            output = self._output(
-                card, intent="needs_human", mode="human_review", reply="",
-                sub_intents=sub_intents, human_reason_codes=reason_codes,
-            )
-            for job_context in non_target_contexts:
-                with self.subTest(card=card, job_context=job_context):
-                    result = self._decide(
-                        self._tech_profile(), card, output, job_context=job_context,
-                    )
-                    self.assertTrue(result.valid, result.error_code)
-                    decision = result.decision
-                    self.assertEqual(decision.role_fit, "mismatch")
-                    self.assertEqual(decision.intent, "declined")
-                    self.assertEqual(decision.response_mode, "draft")
-                    self.assertEqual(decision.human_reason_codes, ("role_mismatch",))
-                    self.assertTrue(decision.skip_top_actions)
-                    self.assertEqual(decision.reply_text, _ROLE_MISMATCH_REFUSAL)
-                    state = {
-                        "decision_saved": True,
-                        "intent": decision.intent,
-                        "response_mode": decision.response_mode,
-                        "role_fit": decision.role_fit,
-                        "skip_top_actions": decision.skip_top_actions,
-                        "action_confirmation_pending": True,
-                    }
-                    self.assertFalse(_top_actions_allowed(state))
-                    self.assertEqual(_route_after_decide(state), "reply")
-                    params, _text = _model_result(
-                        self._view(card), self._tech_profile(), self._settings(),
-                        "hr-1", "disclosed",
-                        transport=self._transport(output), prompt_dir=None,
-                        decision_adapter=decide_hr_intent, job_context=job_context,
-                    )
-                    self.assertEqual(params["role_fit"], "mismatch")
-                    self.assertTrue(params["skip_top_actions"])
-                    self.assertTrue(_skip_top_actions(params))
-                    self.assertFalse(_action_confirmation_required(params))
-
-            # 缺少岗位上下文时纯请求卡也不再默认 matched，保守转人工并跳过顶部动作。
-            without_context = self._decide(self._tech_profile(), card, output)
-            self.assertTrue(without_context.valid, without_context.error_code)
-            decision = without_context.decision
-            self.assertEqual(decision.role_fit, "uncertain")
-            self.assertEqual(decision.intent, "needs_human")
-            self.assertEqual(decision.response_mode, "human_review")
-            self.assertTrue(decision.skip_top_actions)
-            params, _text = _model_result(
-                self._view(card), self._tech_profile(), self._settings(),
-                "hr-1", "disclosed",
-                transport=self._transport(output), prompt_dir=None,
-                decision_adapter=decide_hr_intent,
-            )
-            self.assertEqual(params["role_fit"], "uncertain")
-            self.assertTrue(params["skip_top_actions"])
-            self.assertTrue(_skip_top_actions(params))
-            self.assertFalse(_action_confirmation_required(params))
-
-            for job_context in (
-                {"title": "AI 应用开发工程师", "company": "虚构示例科技有限公司"},
-                {"title": "高性能计算工程师", "company": "虚构示例科技有限公司"},
-            ):
-                with self.subTest(card=card, matched_context=job_context):
-                    result = self._decide(
-                        self._tech_profile(), card, output, job_context=job_context,
-                    )
-                    self.assertTrue(result.valid, result.error_code)
-                    decision = result.decision
-                    self.assertEqual(decision.role_fit, "matched")
-                    self.assertEqual(decision.intent, "needs_human")
-                    self.assertEqual(decision.response_mode, "human_review")
-                    self.assertEqual(list(decision.human_reason_codes), reason_codes)
-                    self.assertFalse(decision.skip_top_actions)
-                    params, _text = _model_result(
-                        self._view(card), self._tech_profile(), self._settings(),
-                        "hr-1", "disclosed",
-                        transport=self._transport(output), prompt_dir=None,
-                        decision_adapter=decide_hr_intent, job_context=job_context,
-                    )
-                    self.assertEqual(params["role_fit"], "matched")
-                    self.assertFalse(params["skip_top_actions"])
-                    self.assertFalse(_skip_top_actions(params))
-                    self.assertTrue(_action_confirmation_required(params))
-                    state = {
-                        "decision_saved": True,
-                        "intent": decision.intent,
-                        "response_mode": decision.response_mode,
-                        "role_fit": decision.role_fit,
-                        "skip_top_actions": decision.skip_top_actions,
-                        "action_confirmation_pending": True,
-                    }
-                    self.assertTrue(_top_actions_allowed(state))
-                    self.assertEqual(_route_after_decide(state), "review_top_entries")
-
-            # 匹配岗位同卡片但混入其他受保护原因时仍阻止全部顶部动作。
-            mixed = self._output(
-                card, intent="needs_human", mode="human_review", reply="",
-                sub_intents=sub_intents,
-                human_reason_codes=[*reason_codes, "other_review_required"],
-            )
-            result = self._decide(
-                self._tech_profile(), card, mixed,
-                job_context={"title": "AI 应用开发工程师", "company": "虚构示例科技有限公司"},
-            )
-            self.assertTrue(result.valid, result.error_code)
-            self.assertEqual(result.decision.role_fit, "matched")
-            self.assertTrue(result.decision.skip_top_actions)
-
-    def test_clear_low_salary_without_technical_content_is_guarded(self):
-        """岗位薪资上限低于期望且无目标技术内容时不自动 interested。"""
+    def test_clear_low_salary_without_preference_match_is_guarded(self):
+        """岗位薪资低于本机底线时仍固定婉拒、跳过顶部动作且无数字。"""
 
         target = "岗位薪资15K到35K，可以聊聊吗？"
+        profile = self._profile([], None, floor=40)
         output = self._output(target, reply="好的，我很感兴趣。")
-        result = self._decide(self._tech_profile_with_floor(), target, output)
+        result = self._decide(profile, target, output)
         self.assertTrue(result.valid, result.error_code)
         decision = result.decision
         self.assertEqual(decision.intent, "declined")
@@ -1604,28 +1787,26 @@ class RoleFitDecisionTests(unittest.TestCase):
         self.assertEqual(decision.role_fit, "mismatch")
         self.assertEqual(decision.human_reason_codes, ("below_salary_floor",))
         self.assertTrue(decision.skip_top_actions)
-        self.assertNotIn("愿意", decision.reply_text)
+        self.assertEqual(decision.reply_text, _BELOW_FLOOR_REFUSAL)
+        self.assertIsNone(re.search(r"\d", decision.reply_text))
 
     def test_model_error_result_marks_role_fit_uncertain_and_skips_top_actions(self):
         """解析失败/未知结果透传不确定与 skip_top_actions，避免默认授权误发资料。"""
 
         from workflows.boss.unread_messages import _model_result
+        from workflows.boss.hr_decision import HrDecisionResult
 
         adapter_calls = []
 
         def failing_adapter(*_args, **_kwargs):
             """返回稳定解析错误，模拟模型输出不可用。"""
-            adapter_calls.append(1)
-            return unread_decision_result()
 
-        def unread_decision_result():
-            """构造无有效决定的结果对象。"""
-            from workflows.boss.hr_decision import HrDecisionResult
+            adapter_calls.append(1)
             return HrDecisionResult(error_code="model_schema_invalid")
 
         params, text = _model_result(
             self._view("您好，可以聊聊吗？"),
-            self._tech_profile(),
+            self._configured_profile(),
             self._settings(),
             "hr-1",
             "disclosed",

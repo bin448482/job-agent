@@ -277,6 +277,89 @@ def record_hr_followup_verification(
         return True
 
 
+def close_stale_followups_after_hr_rejection(
+    ctx: RunContext,
+    *,
+    conversation_key: str,
+    message_key: str,
+) -> int:
+    """HR 明确拒绝且无需回复时，关闭同会话遗留的普通 pending 待办并留审计。
+
+    只处理普通 HR 人工待办；发现同会话仍有 unknown/pending/reserved 回复、图动作、
+    拒绝删除或 unknown 动作待办时整体保持不动，避免自动关闭需要核对或人工决策的项。
+    """
+
+    conversation_key = _validate_record_key(
+        conversation_key, "hr_conversation_key_invalid")
+    message_key = _validate_record_key(message_key, "hr_message_key_invalid")
+    conn = ctx.connection
+    with _begin_hr_followup_write(conn, suppress_cause=True):
+        _hr_operation_platform(ctx)
+        evidence = _hr_evidence(conn, message_key)
+        if evidence["conversation_key"] != conversation_key:
+            raise RecordError("hr_followup_target_mismatch")
+        unknown = conn.execute(
+            """SELECT 1 FROM workflow_decisions AS wd
+               WHERE wd.workflow_id = ? AND wd.action_result = 'unknown'
+                 AND (
+                   (wd.subject_type = 'conversation' AND wd.subject_key = ?)
+                   OR (wd.subject_type = 'message' AND wd.subject_key IN (
+                       SELECT message_key FROM hr_messages WHERE conversation_key = ?))
+                 ) LIMIT 1""",
+            (HR_WORKFLOW_ID, conversation_key, conversation_key),
+        ).fetchone()
+        if unknown is not None:
+            return 0
+        unresolved = conn.execute(
+            """SELECT 1 FROM workflow_decisions AS wd
+               WHERE wd.workflow_id = ? AND wd.action_result IN ('pending', 'reserved')
+                 AND (
+                   (wd.decision_type = 'graph_action' AND wd.subject_type = 'conversation'
+                    AND wd.subject_key = ?)
+                   OR (wd.decision_type IN ('hr_reply', 'hr_followup_reply')
+                       AND wd.subject_type = 'message' AND wd.subject_key IN (
+                           SELECT message_key FROM hr_messages WHERE conversation_key = ?))
+                   OR (wd.decision_type = 'rejected_delete' AND wd.subject_key = ?)
+                 ) LIMIT 1""",
+            (HR_WORKFLOW_ID, conversation_key, conversation_key, conversation_key),
+        ).fetchone()
+        if unresolved is not None:
+            return 0
+        rows = conn.execute(
+            """SELECT wd.* FROM workflow_decisions AS wd
+               JOIN hr_messages AS m ON m.message_key = wd.subject_key
+               WHERE m.conversation_key = ? AND wd.workflow_id = ?
+                 AND wd.decision_type = 'hr_followup' AND wd.subject_type = 'message'
+                 AND wd.action_result = 'pending'
+               ORDER BY wd.id""",
+            (conversation_key, HR_WORKFLOW_ID),
+        ).fetchall()
+        now = ctx.now_local()
+        closed = 0
+        pending_rows = []
+        for row in rows:
+            payload = _decode_record_json(row["decision_value"])
+            if payload.get("unknown_action_type") is not None:
+                return 0
+            reason_codes = payload.get("reason_codes")
+            if isinstance(reason_codes, list) and any(
+                code in {"unknown_send", "unknown_action", "unknown_delete"}
+                for code in reason_codes
+            ):
+                return 0
+            pending_rows.append(row)
+        for row in pending_rows:
+            if _followup_transition(
+                conn, row, result="superseded", now=now,
+                audit={
+                    "reason": "hr_rejected_no_reply_required",
+                    "decision_message_key": message_key,
+                },
+            ):
+                closed += 1
+        return closed
+
+
 def resolve_hr_followup(
     ctx: RunContext,
     decision_id: int,

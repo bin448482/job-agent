@@ -1677,8 +1677,8 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         self.assertEqual(json.loads(operation["run_detail"]), {"jobs_completed": 1})
 
 
-    def _tech_profile(self) -> Profile:
-        """构造 AI/软件职业背景且期望薪资高于四十千的合成画像。"""
+    def _preference_profile(self) -> Profile:
+        """构造含虚构本地偏好与合成职业方向事实、期望薪资高于四十千的画像。"""
 
         return Profile(
             schema_version=1,
@@ -1692,44 +1692,55 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             ),
             keeps_contact=False,
             salary_floor_k=40,
+            preferences={
+                "schema_version": 1,
+                "role_preferences": {
+                    "priority": ["target_direction_a"],
+                    "avoid": ["avoid_direction_b"],
+                    "notes": ["虚构合成方向说明。"],
+                },
+                "reply_guidance": [],
+                "sensitive_topics": [],
+                "disclosure_note": None,
+            },
             facts=[
                 ProfileFact(
-                    id="ai_experience", topic="职业方向",
-                    text="虚构示例：负责过 AI 应用开发、后端服务开发与 Agent 工作流项目",
+                    id="sample_experience", topic="职业方向",
+                    text="虚构示例：负责过target_direction_a与观测记录整理",
                     handling="answerable", source_revision=1,
                 ),
                 ProfileFact(
-                    id="english_work_language", topic="语言能力",
-                    text="英语口语可作为工作语言沟通",
+                    id="sample_language", topic="语言能力",
+                    text="虚构示例：可使用示例语言进行工作沟通",
                     handling="answerable", source_revision=1,
                 ),
             ],
         )
 
-    def test_new_jobs_role_fit_only_greets_matched_tech_jobs(self):
-        """列表卡片即过滤明确 mismatch/uncertain 岗位，只给目标技术岗位发首页招呼。"""
+    def test_new_jobs_role_fit_only_greets_matched_preference_jobs(self):
+        """列表卡片即按本地虚构偏好过滤 mismatch/uncertain 岗位，只给目标岗位发首页招呼。"""
 
         from workflows.llm import DEFAULT_GREETING, compose_greeting as compose_profile_greeting
 
         target = self._summary(
-            "job-ai-agent", title="AI Agent 开发工程师", company="虚构示例科技公司",
+            "job-target-role", title="target_direction_a工程师", company="虚构示例科技公司",
             recruiter="合成招聘者甲", salary="45-60K",
         )
         skipped = [
             self._summary(
-                "job-principal", title="招校长", company="虚构示例教育公司",
+                "job-avoid-1", title="avoid_direction_b主管", company="虚构示例教育公司",
                 recruiter="合成招聘者乙", salary="25-40K",
             ),
             self._summary(
-                "job-tutor", title="在线 tutor/兼职导师", company="虚构示例培训公司",
+                "job-avoid-2", title="avoid_direction_b专员", company="虚构示例培训公司",
                 recruiter="合成招聘者丙", salary="15-25K",
             ),
             self._summary(
-                "job-training", title="企业培训师/讲师", company="虚构示例咨询公司",
+                "job-avoid-3", title="avoid_direction_b讲师", company="虚构示例咨询公司",
                 recruiter="合成招聘者丁", salary="20-30K",
             ),
             self._summary(
-                "job-sales", title="渠道销售", company="虚构示例商贸公司",
+                "job-avoid-4", title="avoid_direction_b顾问", company="虚构示例商贸公司",
                 recruiter="合成招聘者戊", salary="15-35K",
             ),
             self._summary(
@@ -1737,14 +1748,14 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 recruiter="合成招聘者己", salary="15-35K",
             ),
             self._summary(
-                "job-pm", title="产品经理", company="虚构示例电商公司",
+                "job-uncertain", title="other_direction_c专员", company="虚构示例电商公司",
                 recruiter="合成招聘者庚", salary="25-40K",
             ),
         ]
         summaries = [target, *skipped]
         details = {
             target.ref.stable_id: self._detail(
-                target, description="负责大模型应用、Agent 工作流与后端服务开发。",
+                target, description="负责target_direction_a与观测记录整理。",
             ),
         }
         for summary in skipped:
@@ -1755,8 +1766,8 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         )
         actions = self._actions(summaries=summaries, details=details)
         result = self._run(
-            ctx, actions, batch_size=1, profile=self._tech_profile(),
-            compose_greeting=lambda detail: compose_profile_greeting(self._tech_profile()),
+            ctx, actions, batch_size=1, profile=self._preference_profile(),
+            compose_greeting=lambda detail: compose_profile_greeting(self._preference_profile()),
         )
 
         self.assertEqual(result.status, "completed")
@@ -1770,8 +1781,8 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         self.assertEqual(actions.sent_texts, [DEFAULT_GREETING])
         self.assertIn("www.miidea.top", actions.sent_texts[0])
         self.assertNotIn("github.com", actions.sent_texts[0])
-        self.assertEqual(actions.opened_stable_ids, ["job-ai-agent"])
-        self.assertEqual(actions.started_stable_ids, ["job-ai-agent"])
+        self.assertEqual(actions.opened_stable_ids, ["job-target-role"])
+        self.assertEqual(actions.started_stable_ids, ["job-target-role"])
         self.assertEqual(actions.calls.count("start_conversation"), 1)
         self.assertEqual(actions.calls.count("send_text"), 1)
 
@@ -1795,19 +1806,19 @@ class NewJobBudgetReserveTests(unittest.TestCase):
                 ).fetchone())
         self.assertEqual(
             records.job_decision_state(
-                ctx.connection, self._job_id_by_stable(ctx, "job-ai-agent"),
+                ctx.connection, self._job_id_by_stable(ctx, "job-target-role"),
             ),
             "completed",
         )
         self.assertEqual(
             records.job_decision_state(
-                ctx.connection, self._job_id_by_stable(ctx, "job-pm"),
+                ctx.connection, self._job_id_by_stable(ctx, "job-uncertain"),
             ),
             "skipped_role_uncertain",
         )
         self.assertEqual(
             records.job_decision_state(
-                ctx.connection, self._job_id_by_stable(ctx, "job-principal"),
+                ctx.connection, self._job_id_by_stable(ctx, "job-avoid-1"),
             ),
             "skipped_role_mismatch",
         )
@@ -1818,7 +1829,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         )
         repeat_actions = self._actions(summaries=summaries, details=details)
         repeat = self._run(
-            repeat_ctx, repeat_actions, batch_size=1, profile=self._tech_profile(),
+            repeat_ctx, repeat_actions, batch_size=1, profile=self._preference_profile(),
         )
         self.assertEqual(repeat.status, "skipped")
         self.assertEqual(repeat.reason, "no_more_jobs")
@@ -1829,15 +1840,15 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             self.assertNotIn(forbidden, repeat_actions.calls)
 
     def test_new_jobs_detail_role_downgrade_skips_before_start_and_returns_list(self):
-        """卡片像目标技术岗但详情职责为销售时，开聊前跳过并返回列表，不产生 unknown。"""
+        """卡片命中目标词但详情出现排除偏好时，开聊前保守跳过并返回列表。"""
 
         summary = self._summary(
-            "job-detail-downgrade", title="AI 应用开发工程师",
+            "job-detail-downgrade", title="target_direction_a工程师",
             company="虚构示例科技公司", recruiter="合成招聘者", salary="45-60K",
         )
         detail = self._detail(
             summary,
-            description="岗位实际负责渠道销售、代理商招商，无责底薪加提成。",
+            description="岗位实际负责avoid_direction_b与提成结算。",
         )
         ctx = self._ctx(
             max_seconds=600, remaining=NEW_JOB_CHAIN_RESERVE_SECONDS + 60,
@@ -1846,7 +1857,7 @@ class NewJobBudgetReserveTests(unittest.TestCase):
         actions = self._actions(
             summaries=[summary], details={summary.ref.stable_id: detail},
         )
-        result = self._run(ctx, actions, batch_size=1, profile=self._tech_profile())
+        result = self._run(ctx, actions, batch_size=1, profile=self._preference_profile())
 
         self.assertEqual(result.status, "skipped")
         self.assertEqual(result.reason, "no_more_jobs")
@@ -1879,20 +1890,20 @@ class NewJobBudgetReserveTests(unittest.TestCase):
             (
                 "detail_role_mismatch",
                 self._summary(
-                    "job-detail-teaching", title="AI 应用开发工程师",
+                    "job-detail-avoid", title="target_direction_a工程师",
                     company="虚构示例科技公司", recruiter="合成招聘者甲",
                     salary="45-60K",
                 ),
                 lambda summary: self._detail(
                     self._summary(
-                        summary.ref.stable_id, title="英语口语教师",
+                        summary.ref.stable_id, title="avoid_direction_b主管",
                         company=summary.ref.company, recruiter=summary.ref.recruiter,
                         salary=summary.salary,
                     ),
-                    description="招聘英语口语教师，负责课程教学与学员辅导。",
+                    description="负责avoid_direction_b与客户跟进。",
                 ),
                 "skipped_role_mismatch", "role_mismatch", {"stage": "job_detail"},
-                self._tech_profile(),
+                self._preference_profile(),
             ),
             (
                 "detail_identity_resolved_duplicate",

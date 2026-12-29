@@ -4,7 +4,7 @@
 
 2026-12-27 `unread-reply` 显式目标 holding 恢复（离线实施，未实机）：`cli/commands/unread_reply.py` 参数、预检、既有库校验、serial 设备锁与单行脱敏输出不变；显式 `--conversation <conversation_key|item_id>` 对仍 pending 纯附件/联系方式待办的 matched holding 会话由未读图恢复顶部动作与固定确认句，保留历史出站审计，重复运行与不满足条件按原 `already_answered`/拒绝路径结束。仅合成验证。
 
-2026-12-27 新职位岗位方向过滤（离线实施，未实机）：`cli/commands/new_jobs.py` 只加载一次本机画像并同时传给 `compose_greeting` 与 `run_new_job_batch(profile=...)`；批次按画像职业方向在打开/开聊/发送前过滤列表卡片与详情，非 matched 岗位记 `job_role_filter` 跳过并返回列表，不改写既有 unknown/去重/恢复记录；单行 JSON 新增 `skipped_role_mismatch`/`skipped_role_uncertain` 计数，参数、退出码与隐私合同不变。仅合成验证。
+2026-12-27 新职位岗位方向过滤（离线实施，未实机）：`cli/commands/new_jobs.py` 只加载一次本机画像并同时传给 `compose_greeting` 与 `run_new_job_batch(profile=...)`；批次按本机可选偏好（profile.preferences 与 data/preferences.json 合并）在打开/开聊/发送前过滤列表卡片与详情，非 matched 岗位记 `job_role_filter` 跳过并返回列表，不改写既有 unknown/去重/恢复记录；单行 JSON 新增 `skipped_role_mismatch`/`skipped_role_uncertain` 计数，参数、退出码与隐私合同不变。仅合成验证。
 
 2026-12-27 新职位重复会话跳过计数（离线实施，未实机）：`cli/commands/new_jobs.py` 参数不变，单行 JSON 透传批次结果新增 `skipped_duplicate`（重复会话跳过职位数，仍计入 `duplicates_skipped`）；重复职位在打开/开聊/发送前以 `job_duplicate` 审计跳过，不重复开聊/发送、不触发新增同文出站歧义，既有 `send_text=unknown` 重复职位原记录与审核项保留不重放且不阻塞其它职位。输出字段脱敏、退出码与其它合同不变。
 

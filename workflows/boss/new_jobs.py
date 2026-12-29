@@ -312,6 +312,7 @@ def _job_role_fit(
         job_description=description or "",
         job_salary=salary or "",
         salary_floor_k=getattr(profile, "salary_floor_k", None),
+        preferences=getattr(profile, "preferences", None),
     )
 
 

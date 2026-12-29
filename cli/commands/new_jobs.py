@@ -26,7 +26,10 @@ def _load_profile(profile_argument: object = None) -> Profile | None:
         profile_argument if isinstance(profile_argument, str) and profile_argument else None,
         default_profile_path(),
     )
-    return load_profile(profile_path).profile
+    from llm.preferences import attach_preferences_for_profile
+
+    profile = load_profile(profile_path).profile
+    return attach_preferences_for_profile(profile, Path.cwd())
 
 
 def new_jobs_command(args: object) -> int:
@@ -51,7 +54,25 @@ def new_jobs_command(args: object) -> int:
             "max_seconds": max_seconds,
             "remaining_seconds": max_seconds,
         }, 2)
-    profile = _load_profile(getattr(args, "profile", None))
+    try:
+        profile = _load_profile(getattr(args, "profile", None))
+    except ValueError as error:
+        reason = str(error) if str(error) else "preferences_invalid"
+        return _emit({
+            "operation_id": operation_id,
+            "workflow": "new_jobs",
+            "status": "failed",
+            "reason": reason,
+            "jobs_seen": 0,
+            "jobs_saved": 0,
+            "duplicates_skipped": 0,
+            "contacts_started": 0,
+            "greetings_sent": 0,
+            "input_method_results": [],
+            "errors": [reason],
+            "max_seconds": max_seconds,
+            "remaining_seconds": max_seconds,
+        }, 2)
     greeting = compose_greeting(profile)
 
     db_path = Path(settings.db_path)

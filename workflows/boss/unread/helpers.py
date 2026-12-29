@@ -107,7 +107,7 @@ _ATTACHMENT_CONTACT_REASON_CODES = frozenset({
 
 
 def _attachment_contact_manual_review(parameters: dict[str, Any]) -> bool:
-    """判断参数是否为纯附件/联系方式单一人工分支（仅 matched 岗位成立）。"""
+    """判断参数是否为纯附件/联系方式单一人工分支（仅 matched 且无缺失事实稳定）。"""
 
     reason_codes = parameters.get("human_reason_codes")
     role_fit = parameters.get("role_fit")
@@ -118,6 +118,7 @@ def _attachment_contact_manual_review(parameters: dict[str, Any]) -> bool:
         and isinstance(reason_codes, list)
         and bool(reason_codes)
         and set(reason_codes).issubset(_ATTACHMENT_CONTACT_REASON_CODES)
+        and not parameters.get("missing_fact_keys")
     )
 
 
@@ -132,6 +133,8 @@ def _skip_top_actions(parameters: dict[str, Any]) -> bool:
     """
 
     if parameters.get("skip_top_actions") is True:
+        return True
+    if parameters.get("missing_fact_keys"):
         return True
     reason_codes = parameters.get("human_reason_codes") or []
     if any(code in reason_codes for code in ("below_salary_floor", "role_mismatch")):

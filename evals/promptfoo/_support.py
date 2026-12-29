@@ -290,6 +290,8 @@ def profile_input(case: dict[str, Any]) -> dict[str, Any]:
     # 本机薪资底线只供程序侧判断，进入 Profile 但不进入模型请求投影。
     if raw.get("salary_floor_k") is not None:
         profile["salary_floor_k"] = raw["salary_floor_k"]
+    if raw.get("preferences") is not None:
+        profile["preferences"] = raw["preferences"]
     return profile
 
 

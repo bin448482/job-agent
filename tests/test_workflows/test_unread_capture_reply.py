@@ -1267,7 +1267,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 )
 
     def test_followup_card_keeps_conversation_position_role_context(self):
-        """未关联 jobs 的会话后续仅收到交换微信卡，仍按会话岗位判 mismatch 并跳过顶部动作。"""
+        """未关联 jobs 的会话后续仅收到交换微信卡，仍按会话岗位偏好判 mismatch 并跳过动作。"""
 
         from tests.test_workflows.workflow_test_helpers import _FakeUnreadRuntime
         from workflows.boss.unread.helpers import _skip_top_actions, _top_actions_allowed
@@ -1275,12 +1275,12 @@ class UnreadReplyEntryTests(unittest.TestCase):
         card = "我想要和您交换微信，您是否同意\n拒绝\n同意"
         connection = open_db(":memory:")
         self.addCleanup(connection.close)
-        conversation_key = "boss:contact:synthetic-sales-followup"
+        conversation_key = "boss:contact:synthetic-followup"
         with transaction(connection):
             insert_model(connection, HRConversation(
                 conversation_key=conversation_key, platform="boss",
                 contact_name="合成联系人", company="虚构示例有限公司",
-                position="销售经理/主管",
+                position="avoid_direction_b主管",
             ))
             insert_model(connection, HRMessage(
                 message_key="synthetic-first", conversation_key=conversation_key,
@@ -1320,7 +1320,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
         )
         material = records.load_hr_decision_material(connection, conversation_key)
         self.assertEqual(material["job_context"], {
-            "title": "销售经理/主管",
+            "title": "avoid_direction_b主管",
             "company": "虚构示例有限公司",
             "description": "",
         })
@@ -1345,9 +1345,20 @@ class UnreadReplyEntryTests(unittest.TestCase):
                 disclosure=self.DISCLOSURE, first_reply_order="answer_then_disclose",
             ),
             keeps_contact=False,
+            preferences={
+                "schema_version": 1,
+                "role_preferences": {
+                    "priority": ["target_direction_a"],
+                    "avoid": ["avoid_direction_b"],
+                    "notes": ["虚构合成方向说明。"],
+                },
+                "reply_guidance": [],
+                "sensitive_topics": [],
+                "disclosure_note": None,
+            },
             facts=[ProfileFact(
-                id="ai_experience", topic="职业方向",
-                text="虚构示例：负责过 AI 应用开发、后端服务开发与 Agent 工作流项目",
+                id="sample_experience", topic="职业方向",
+                text="虚构示例：负责过target_direction_a与观测记录整理",
                 handling="answerable", source_revision=1,
             )],
         )
@@ -1392,7 +1403,7 @@ class UnreadReplyEntryTests(unittest.TestCase):
         node = unread_graph._UnreadGraphNodes(runtime)
         prefetch = node._decision_prefetch(ctx, capture)
         self.assertEqual(
-            prefetch["material"]["job_context"]["title"], "销售经理/主管",
+            prefetch["material"]["job_context"]["title"], "avoid_direction_b主管",
         )
         result = node._decision_result(
             ctx, capture, self._ref(), prefetch=prefetch,
