@@ -15,7 +15,7 @@ from actions.boss.actions import BossActions
 from actions.device.trace import TraceContext
 from actions.device.interface import DeviceOperationError
 from database import (
-    HRConversation, OperationRecord, WorkflowDecision, insert_model, open_db,
+    HRConversation, OperationRecord, WorkflowDecision, insert_model,
     transaction,
 )
 from llm.schemas import Profile, ProfileIdentity, ProfileSource
@@ -24,6 +24,8 @@ from tests.replay.sequence import load_sequence
 from tests.replay.sequence_fixtures import (
     synthetic_generic_overlay_fields_xml, synthetic_sequence,
 )
+from tests.support.clock import ClockTestCase
+from tests.support.database import initialized_db
 from workflows.boss.hr_decision import Evidence, HrDecision, HrDecisionResult
 from workflows.boss.unread import graph as unread_graph
 from workflows.boss.unread import nodes_actions as unread_nodes_actions
@@ -251,7 +253,7 @@ class _AuditReplayDevice(ReplayDevice):
             )
 
 
-class UnreadGraphReplayTests(unittest.TestCase):
+class UnreadGraphReplayTests(ClockTestCase):
     """覆盖单会话与批量模式的授权门、筛选恢复及有限虚拟回复动作。"""
 
     def _run(
@@ -401,7 +403,7 @@ class UnreadGraphReplayTests(unittest.TestCase):
         sequence = load_sequence(sequence_path, frame_rows)
 
         database_path = root / "business.sqlite3"
-        connection = open_db(database_path)
+        connection = initialized_db(database_path)
         self.addCleanup(connection.close)
         with transaction(connection):
             insert_model(connection, HRConversation(
