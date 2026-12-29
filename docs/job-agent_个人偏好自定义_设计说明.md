@@ -83,6 +83,8 @@ job-agent 是公开仓库，任何人都可以看到并复用代码、提示词�
 - `sensitive_topics`：字符串列表，用户希望始终转人工或先确认的主题词或说明。
 - `disclosure_note`：可选字符串；配置后由 LLM 或既有披露机制使用，公开代码不硬编码真实披露文本。
 
+校验脚本与运行时 `HrPreferences` 使用同一组严格约束：拒绝未知字段、空白项、`priority`/`avoid`/`sensitive_topics` 归一化重复、词项超过 80 字符、说明或披露超过 300 字符，以及列表超过 100（词项）或 20（说明）项；`role_preferences` 与 `disclosure_note` 可为 null。
+
 ### 3.3 纯虚构 `profile.preferences` 示例
 
 下面的例子仅用于展示 `preferences` 在既有本地 profile 中的位置和合法结构，所有值都是虚构占位值；真实的 `facts`、`disclosure`、`greeting`、`keeps_contact`、`salary_floor_k` 等其他字段保持原样，本机制不改变它们的语义。
@@ -148,7 +150,7 @@ flowchart TD
 
 关键点：
 
-1. **校验与忽略检查**：loader 先复用既有 profile loader/校验读取 `profile.local.json`（`preferences` 缺失合法），再校验独立偏好文件，然后检查相关本地文件是否处于被忽略且未被 Git 跟踪的状态。
+1. **校验与忽略检查**：loader 复用既有 profile loader/校验读取 `profile.local.json`（`preferences` 缺失合法），并校验独立偏好文件；`scripts/check_local_preferences.py` 另外检查 profile 与独立偏好文件是否处于被忽略且未被 Git 跟踪的状态。
 2. **字段级合并**：两者同时存在时，`data/preferences.json` 覆盖 `profile.preferences` 的同名字段，未指定字段继承 `profile.preferences`；`schema_version` 与结构均需合法。
 3. **中性上下文生成**：只把泛化后的偏好上下文注入提示词，提示词模板本身只有占位符和通用说明，不出现任何真实取值。
 4. **LLM 主导语义**：回复意图、岗位方向理解和话术由 LLM 判断；不在确定性代码中新增关键词匹配表来猜测用户意图。
@@ -207,7 +209,7 @@ python scripts/check_local_preferences.py --profile llm/profile/profile.local.js
 python scripts/check_local_preferences.py --profile llm/profile/profile.local.json --file data/preferences.json
 ```
 
-也可以两个参数都省略，默认检查标准路径：缺失的无偏好文件视为合法，但如果文件存在且非法、未被忽略或被 Git 跟踪则报错。注意：`--file` 显式指定的文件缺失会报错（与旧契约一致）；`--profile` 文件缺失按实现文档报错或给出明确提示。
+也可以两个参数都省略，默认检查标准路径：缺失的无偏好文件视为合法，但如果文件存在且非法、未被忽略或被 Git 跟踪则报错。注意：`--file` 显式指定的文件缺失报错 `file_not_found`（与旧契约一致）；`--profile` 文件缺失报错 `profile_not_found`；两点都省略时默认路径缺失视为未配置。
 
 预期行为：
 

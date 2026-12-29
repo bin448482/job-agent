@@ -105,4 +105,4 @@ W4 本次在现有主题测试内以 `subTest` 补齐相邻边界：新增 4 个
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前主工作树无本机回放语料口径：1303 收集、1256 通过、47 个缺本机回放语料 skip、0 失败；带本机语料时 0 skip。W4 新增/修改测试无新增 skip；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前主工作树无本机回放语料口径：1342 收集、1295 通过、47 个缺本机回放语料 skip、0 失败；带本机语料时 0 skip。W4 新增/修改测试无新增 skip；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。

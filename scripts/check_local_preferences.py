@@ -27,6 +27,10 @@ ALLOWED_TOP_LEVEL = (
     "disclosure_note",
 )
 ALLOWED_ROLE_PREFERENCES = ("priority", "avoid", "notes")
+MAX_TERM_LENGTH = 80
+MAX_TEXT_LENGTH = 300
+MAX_TERM_COUNT = 100
+MAX_TEXT_COUNT = 20
 
 
 class ValidationFailure(Exception):
@@ -71,10 +75,25 @@ def _is_int_not_bool(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _validate_string_array(value: object, field: str, source: str | None) -> int:
-    """校验字符串数组：元素为非空字符串且不重复，返回元素数量。"""
+def _validate_string_array(
+    value: object,
+    field: str,
+    source: str | None,
+    *,
+    max_length: int,
+    max_items: int,
+    unique: bool,
+) -> int:
+    """按运行时 HrPreferences 约束校验字符串数组，返回元素数量。"""
     if not isinstance(value, list):
         raise ValidationFailure("invalid_type", field, "expected an array of strings", source=source)
+    if len(value) > max_items:
+        raise ValidationFailure(
+            "too_many_items",
+            field,
+            f"expected at most {max_items} items",
+            source=source,
+        )
     seen: set[str] = set()
     for index, item in enumerate(value):
         item_field = f"{field}[{index}]"
@@ -84,11 +103,20 @@ def _validate_string_array(value: object, field: str, source: str | None) -> int
             raise ValidationFailure(
                 "empty_string", item_field, "expected a non-empty string", source=source
             )
-        if item in seen:
+        if len(item) > max_length:
             raise ValidationFailure(
-                "duplicate_value", item_field, "duplicate value not allowed", source=source
+                "value_too_long",
+                item_field,
+                f"expected at most {max_length} characters",
+                source=source,
             )
-        seen.add(item)
+        if unique:
+            normalized = item.strip().casefold()
+            if normalized in seen:
+                raise ValidationFailure(
+                    "duplicate_value", item_field, "duplicate value not allowed", source=source
+                )
+            seen.add(normalized)
     return len(value)
 
 
@@ -124,7 +152,7 @@ def _validate_schema(data: object, field_prefix: str = "", source: str | None = 
         )
 
     counts: dict[str, int] = {}
-    if "role_preferences" in data:
+    if "role_preferences" in data and data["role_preferences"] is not None:
         role_preferences = data["role_preferences"]
         role_field = f"{field_prefix}role_preferences"
         if not isinstance(role_preferences, dict):
@@ -141,23 +169,50 @@ def _validate_schema(data: object, field_prefix: str = "", source: str | None = 
                 )
         for key in ALLOWED_ROLE_PREFERENCES:
             if key in role_preferences:
+                is_term = key in ("priority", "avoid")
                 counts[key] = _validate_string_array(
-                    role_preferences[key], f"{role_field}.{key}", source
+                    role_preferences[key],
+                    f"{role_field}.{key}",
+                    source,
+                    max_length=MAX_TERM_LENGTH if is_term else MAX_TEXT_LENGTH,
+                    max_items=MAX_TERM_COUNT if is_term else MAX_TEXT_COUNT,
+                    unique=is_term,
                 )
 
     for key in ("reply_guidance", "sensitive_topics"):
         if key in data:
-            counts[key] = _validate_string_array(data[key], f"{field_prefix}{key}", source)
+            is_term = key == "sensitive_topics"
+            counts[key] = _validate_string_array(
+                data[key],
+                f"{field_prefix}{key}",
+                source,
+                max_length=MAX_TERM_LENGTH if is_term else MAX_TEXT_LENGTH,
+                max_items=MAX_TERM_COUNT if is_term else MAX_TEXT_COUNT,
+                unique=is_term,
+            )
 
     if "disclosure_note" in data:
         note = data["disclosure_note"]
+        note_field = f"{field_prefix}disclosure_note"
         if note is not None and not isinstance(note, str):
             raise ValidationFailure(
                 "invalid_type",
-                f"{field_prefix}disclosure_note",
+                note_field,
                 "expected a string or null",
                 source=source,
             )
+        if isinstance(note, str):
+            if note.strip() == "":
+                raise ValidationFailure(
+                    "empty_string", note_field, "expected a non-empty string", source=source
+                )
+            if len(note) > MAX_TEXT_LENGTH:
+                raise ValidationFailure(
+                    "value_too_long",
+                    note_field,
+                    f"expected at most {MAX_TEXT_LENGTH} characters",
+                    source=source,
+                )
     return {"schema_version": 1, "counts": counts}
 
 

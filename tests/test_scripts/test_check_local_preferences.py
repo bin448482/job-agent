@@ -414,6 +414,42 @@ class CheckLocalPreferencesTests(unittest.TestCase):
         self.assertEqual("invalid_type", payload["error"]["code"])
         self.assertEqual("reply_guidance[1]", payload["error"]["field"])
 
+    def test_runtime_schema_limits_and_uniqueness_match_loader(self) -> None:
+        """长度/数量限制、大小写归一重复与允许的说明重复和 null 角色对象与运行时一致。"""
+        self._init_repo()
+        self._write_preferences({"schema_version": 1, "role_preferences": None})
+        returncode, payload, _ = self._run()
+        self.assertEqual(0, returncode, payload)
+
+        self._write_preferences({
+            "schema_version": 1,
+            "role_preferences": {"notes": ["same note", "same note"]},
+            "reply_guidance": ["same guidance", "same guidance"],
+        })
+        returncode, payload, _ = self._run()
+        self.assertEqual(0, returncode, payload)
+
+        cases = (
+            ({"schema_version": 1, "role_preferences": {"priority": ["a" * 81]}},
+             "value_too_long", "role_preferences.priority[0]"),
+            ({"schema_version": 1, "reply_guidance": ["a" * 301]},
+             "value_too_long", "reply_guidance[0]"),
+            ({"schema_version": 1, "disclosure_note": "   "},
+             "empty_string", "disclosure_note"),
+            ({"schema_version": 1, "disclosure_note": "a" * 301},
+             "value_too_long", "disclosure_note"),
+            ({"schema_version": 1, "sensitive_topics": ["Example", "example"]},
+             "duplicate_value", "sensitive_topics[1]"),
+            ({"schema_version": 1, "role_preferences": {"notes": ["x"] * 21}},
+             "too_many_items", "role_preferences.notes"),
+            ({"schema_version": 1, "role_preferences": {"priority": ["x"] * 101}},
+             "too_many_items", "role_preferences.priority"),
+        )
+        for payload_data, code, field in cases:
+            with self.subTest(field=field, code=code):
+                self._write_preferences(payload_data)
+                self._assert_failure(code, field)
+
 
 if __name__ == "__main__":
     unittest.main()

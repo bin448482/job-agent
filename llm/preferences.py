@@ -1,4 +1,4 @@
-"""加载本机可选 HR 偏好文件（data/preferences.json）并生成模型请求偏好上下文。"""
+"""加载并合并本机可选 HR 偏好（profile.preferences 与 data/preferences.json）为模型请求偏好上下文。"""
 
 from __future__ import annotations
 
