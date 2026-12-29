@@ -37,6 +37,7 @@ from workflows.auto_supervisor import (
     run_supervisor,
 )
 from workflows.context import RunContext
+from workflows.unread_classification import classify_unread_reason, needs_review
 
 
 def _make_db(path: Path, *, completed_jobs: int = 0, last_ended_hours_ago: float = 2.0) -> None:
@@ -208,24 +209,54 @@ class AutoSchedulerPolicyTests(unittest.TestCase):
     """纯策略合同：优先级、unknown 停机和冷却等待。"""
 
     def test_cleanup_fills_after_quota_exhausted(self) -> None:
-        """额度耗尽且清理到期时选择 cleanup；用纯状态避免依赖本机 .env 日限。"""
+        """额度耗尽/超出日限时额度钳制为 0 并选 cleanup；最近清理记录决定 24h 到期边界。"""
 
         with tempfile.TemporaryDirectory() as directory:
-            db_path = Path(directory) / "auto.sqlite3"
-            _make_db(db_path, completed_jobs=10)
-            conn = open_db(db_path)
-            try:
-                state = state_from_records(
-                    conn, device_available=True, unread_pending=0,
-                    daily_limit=10, cooldown_minutes=30,
-                )
-            finally:
-                conn.close()
-            decision = plan_next(state)
+            for completed_jobs in (10, 12):
+                with self.subTest(completed_jobs=completed_jobs):
+                    db_path = Path(directory) / f"quota-{completed_jobs}.sqlite3"
+                    _make_db(db_path, completed_jobs=completed_jobs)
+                    conn = open_db(db_path)
+                    try:
+                        state = state_from_records(
+                            conn, device_available=True, unread_pending=0,
+                            daily_limit=10, cooldown_minutes=30,
+                        )
+                    finally:
+                        conn.close()
+                    decision = plan_next(state)
 
-        self.assertEqual(decision.action, "cleanup")
-        self.assertEqual(decision.reason, "cleanup_due")
-        self.assertEqual(state.new_jobs_quota_remaining, 0)
+                    self.assertEqual(decision.action, "cleanup")
+                    self.assertEqual(decision.reason, "cleanup_due")
+                    self.assertEqual(state.new_jobs_quota_remaining, 0)
+
+        now = now_local()
+        interval_s = 24 * 3600
+        for elapsed_s, expected in ((interval_s, True), (interval_s - 1, False)):
+            with self.subTest(last_cleanup_elapsed_s=elapsed_s):
+                with tempfile.TemporaryDirectory() as directory:
+                    db_path = Path(directory) / "cleanup.sqlite3"
+                    _make_db(db_path)
+                    ended_at = now - timedelta(seconds=elapsed_s)
+                    conn = open_db(db_path)
+                    try:
+                        conn.execute(
+                            "INSERT INTO operation_records(operation_id, platform,"
+                            " workflow_id, started_at, ended_at, final_status,"
+                            " final_reason) VALUES (?,?,?,?,?,?,?)",
+                            ("op-cleanup-auto-test", "boss", "message_cleanup",
+                             ended_at.isoformat(), ended_at.isoformat(),
+                             "completed", "cleanup_completed"),
+                        )
+                        conn.commit()
+                        state = state_from_records(
+                            conn, device_available=True, unread_pending=0,
+                            daily_limit=10, cooldown_minutes=30,
+                            now=now, cleanup_interval_s=interval_s,
+                        )
+                    finally:
+                        conn.close()
+                self.assertIs(state.cleanup_due, expected)
 
     def test_unknown_result_halts_without_retry(self) -> None:
         """unknown 或可能副作用一律转换为停机原因。"""
@@ -716,9 +747,11 @@ class AutoRunContractTests(unittest.TestCase):
         """核对 A/B/C 边界：覆盖未证明 A、身份不一致 B、视觉未确认 C、未知默认 C。"""
 
         cases = (
+            ("completed", "some_future_unknown_state", "completed"),
             ("partial", "list_coverage_unproven", "A"),
             ("partial", "list_scroll_no_progress", "A"),
             ("blocked", "device_busy", "A"),
+            ("blocked", "some_future_unknown_state", "A"),
             ("partial", "identity_mismatch", "B"),
             ("partial", "conversation_identity_ambiguous", "B"),
             ("partial", "unread_items_pending", "B"),
@@ -727,12 +760,42 @@ class AutoRunContractTests(unittest.TestCase):
             ("partial", "some_future_unknown_state", "C"),
         )
         for status, reason, expected in cases:
-            with self.subTest(reason=reason):
+            with self.subTest(status=status, reason=reason):
                 result = _classify_result(
                     "unread_messages", 1,
                     {"status": status, "reason": reason, "counts": {}},
                 )
                 self.assertEqual(result.category, expected)
+
+        self.assertEqual(classify_unread_reason(None, status="completed"), "completed")
+        for status in ("partial", "failed", "blocked"):
+            with self.subTest(device_status=status):
+                self.assertEqual(
+                    classify_unread_reason("device_offline", status=status), "device"
+                )
+        self.assertEqual(
+            classify_unread_reason("device_unauthorized", status="blocked"), "device"
+        )
+        self.assertEqual(
+            classify_unread_reason("anything", status="device_disconnected"), "device"
+        )
+        self.assertEqual(
+            classify_unread_reason("list_coverage_unproven", status="unknown"), "unknown"
+        )
+        self.assertEqual(classify_unread_reason("device_busy", status="unknown"), "unknown")
+        self.assertEqual(
+            classify_unread_reason("some_future_unknown_state", status="failed"), "unknown"
+        )
+        self.assertEqual(
+            classify_unread_reason("graph_execution_failed", status="failed"), "unknown"
+        )
+        self.assertEqual(classify_unread_reason("preflight_failed", status="failed"), "C")
+        for category in ("device", "B", "C", "unknown"):
+            with self.subTest(review_category=category):
+                self.assertTrue(needs_review(category))
+        for category in ("A", "completed"):
+            with self.subTest(non_review_category=category):
+                self.assertFalse(needs_review(category))
 
     def test_unread_persistent_unsupported_page_keeps_category_c_review(self) -> None:
         """启动瞬态修复后，持续到预算耗尽的 unsupported_page 仍归 C 停待审核。"""
@@ -956,6 +1019,7 @@ class AutoRunContractTests(unittest.TestCase):
         result = executor.run(ExecutionRequest("unread_messages"))
 
         self.assertEqual(result.status, "completed")
+        self.assertEqual(result.category, "completed")
         command, timeout_s = calls[0]
         self.assertEqual(command[command.index("--max-seconds") + 1], "0")
         self.assertIsNone(timeout_s)
