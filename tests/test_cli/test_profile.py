@@ -424,6 +424,55 @@ class ProfileCliTests(unittest.TestCase):
             self.assertEqual(json.loads(output)["reason"], "profile_write_failed")
             self.assertEqual(profile_path.read_bytes(), before)
 
+    def test_apply_preserves_preferences_and_identity_fields(self):
+        """profile apply 写回保留顶层 preferences 与身份/披露/招呼/薪资等既有字段。"""
+
+        preferences = {
+            "schema_version": 1,
+            "role_preferences": {
+                "priority": ["example_priority_role"],
+                "avoid": ["example_avoid_role"],
+                "notes": ["Example placeholder note."],
+            },
+            "reply_guidance": ["Example placeholder reply preference."],
+            "sensitive_topics": ["example_sensitive_topic"],
+            "disclosure_note": "Example placeholder disclosure note.",
+        }
+        with self._synthetic_root() as root:
+            profile_path = root / "preferences.local.json"
+            code, output = self._run([
+                "profile", "init", "--profile", str(profile_path),
+                "--greeting", "合成招呼", "--salary-floor-k", "20", "--keeps-contact",
+            ])
+            self.assertEqual(code, 0, output)
+            document = json.loads(profile_path.read_text(encoding="utf-8"))
+            document["preferences"] = preferences
+            profile_path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+            identity_disclosure = document["identity"]["disclosure"]
+
+            candidates = root / "candidates.json"
+            candidates.write_text(json.dumps({
+                "schema_version": 1, "revision": 0,
+                "entries": [{
+                    "id": "new_fact", "section": "other", "topic": "合成",
+                    "text": "合成偏好保留条目", "order": 0,
+                }],
+            }, ensure_ascii=False), encoding="utf-8")
+            code, output = self._run([
+                "profile", "apply", "--candidates", str(candidates),
+                "--confirm-ids", "new_fact", "--profile", str(profile_path),
+            ])
+            self.assertEqual(code, 0, output)
+            written = json.loads(profile_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["preferences"], preferences)
+            self.assertEqual(written["identity"]["disclosure"], identity_disclosure)
+            self.assertEqual(written["new_job_greeting"], "合成招呼")
+            self.assertEqual(written["salary_floor_k"], 20)
+            self.assertTrue(written["keeps_contact"])
+            facts = {fact["id"]: fact for fact in written["facts"]}
+            self.assertEqual(facts["new_fact"]["handling"], "answerable")
+            self.assertEqual(facts["new_fact"]["source"], "human_confirmed")
+
     def test_doctor_profile_path_threaded(self):
         """doctor check 的 --profile 解析并穿线到共享预检的画像路径。"""
 

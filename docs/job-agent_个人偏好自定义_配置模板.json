@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "role_preferences": {
+    "priority": ["example_priority_role"],
+    "avoid": ["example_avoid_role"],
+    "notes": ["Free-text guidance for matching role directions."]
+  },
+  "reply_guidance": [
+    "Free-text reply preference interpreted by the LLM."
+  ],
+  "sensitive_topics": [
+    "example_sensitive_topic"
+  ],
+  "disclosure_note": "Optional free-text disclosure note."
+}

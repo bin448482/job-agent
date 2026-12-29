@@ -21,7 +21,7 @@ HumanReasonCode = Literal[
     "suspicious_information_request", "media_only_requires_review",
     "context_incomplete", "facts_missing", "other_review_required",
     "salary_insisted", "salary_number_disclosure", "below_salary_floor",
-    "role_mismatch",
+    "role_mismatch", "commitment_requires_human",
 ]
 FactHandling = Literal["answerable", "internal_only", "needs_human"]
 FactKind = Literal["fact", "transfer"]
@@ -58,6 +58,69 @@ class ProfileSource(StrictModel):
 
     kind: Literal["fact_list_markdown"]
     revision: Annotated[int, Field(ge=0)]
+
+
+PreferenceTerm = Annotated[str, Field(min_length=1, max_length=80)]
+PreferenceText = Annotated[str, Field(min_length=1, max_length=300)]
+
+
+class RolePreferences(StrictModel):
+    """本机可选岗位方向偏好；公开仓库不内置任何具体行业或岗位清单。"""
+
+    priority: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    avoid: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    notes: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20, repr=False)]
+
+    @model_validator(mode="after")
+    def terms_and_notes_are_nonblank_and_unique(self) -> "RolePreferences":
+        """拒绝空白词项、重复词项和空白说明文本。"""
+
+        for field_name in ("priority", "avoid"):
+            values = getattr(self, field_name)
+            if any(not value.strip() for value in values):
+                raise ValueError("preference_term_empty")
+            normalized = [value.strip().casefold() for value in values]
+            if len(normalized) != len(set(normalized)):
+                raise ValueError("preference_term_duplicate")
+        if any(not value.strip() for value in self.notes):
+            raise ValueError("preference_note_empty")
+        return self
+
+
+class HrPreferences(StrictModel):
+    """可选本机回复偏好；缺失时使用中性安全默认，不假设任何个人偏好。"""
+
+    schema_version: Annotated[Literal[1], Field(repr=False)]
+    role_preferences: Annotated[RolePreferences | None, Field(repr=False)] = None
+    reply_guidance: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20, repr=False)]
+    sensitive_topics: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    disclosure_note: Annotated[str | None, Field(max_length=300, repr=False)] = None
+
+    @model_validator(mode="after")
+    def guidance_topics_and_note_are_valid(self) -> "HrPreferences":
+        """拒绝空白回复偏好、敏感主题或披露说明文本。"""
+
+        if any(not value.strip() for value in self.reply_guidance):
+            raise ValueError("preference_guidance_empty")
+        if any(not value.strip() for value in self.sensitive_topics):
+            raise ValueError("preference_topic_empty")
+        normalized = [value.strip().casefold() for value in self.sensitive_topics]
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("preference_topic_duplicate")
+        if self.disclosure_note is not None and not self.disclosure_note.strip():
+            raise ValueError("preference_disclosure_note_empty")
+        return self
+
+
+class DecisionPreferences(StrictModel):
+    """注入 HR 决策模型的最小可选偏好上下文。"""
+
+    role_priority: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    role_avoid: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    role_notes: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20, repr=False)]
+    reply_guidance: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20, repr=False)]
+    sensitive_topics: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    disclosure_note: Annotated[str | None, Field(max_length=300, repr=False)] = None
 
 
 class ProfileIdentity(StrictModel):
@@ -120,6 +183,7 @@ class Profile(StrictModel):
     keeps_contact: bool
     new_job_greeting: Annotated[str | None, Field(max_length=500, repr=False)] = None
     salary_floor_k: Annotated[int | None, Field(ge=1, repr=False)] = None
+    preferences: Annotated[HrPreferences | None, Field(repr=False)] = None
     facts: Annotated[list[ProfileFact], Field(max_length=500)]
 
     @model_validator(mode="after")
@@ -217,14 +281,17 @@ class HrDecisionRequest(StrictModel):
     disclosure_status: DisclosureStatus
     processing_pointer: ProcessingPointer
     job_context: JobContext | None = None
+    preferences: DecisionPreferences | None = None
 
     @model_serializer(mode="wrap")
     def omit_missing_job_context(self, handler):
-        """未关联职位时保持旧请求 JSON 的字段集合。"""
+        """未关联职位或未配置本地偏好时保持旧请求 JSON 的字段集合。"""
 
         value = handler(self)
         if self.job_context is None:
             value.pop("job_context", None)
+        if self.preferences is None:
+            value.pop("preferences", None)
         return value
 
     @model_validator(mode="after")

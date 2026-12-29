@@ -370,6 +370,20 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                 self.r.counts["human_tasks_created"] += int(created)
             except records.RecordError as error:
                 return {"stage": "decide", **_pause(state, error.reason, "chat")}
+        if (
+            parameters.get("intent") == "rejected"
+            and mode == "none"
+            and owner.connection is not None
+            and isinstance(capture.get("conversation_key"), str)
+        ):
+            try:
+                records.close_stale_followups_after_hr_rejection(
+                    owner,
+                    conversation_key=capture["conversation_key"],
+                    message_key=message_key,
+                )
+            except records.RecordError as error:
+                return {"stage": "decide", **_pause(state, error.reason, "chat")}
         intent = str(parameters.get("intent") or "uncertain")
         self.r.drop_scratch(handle)
         return {

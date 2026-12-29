@@ -20,10 +20,12 @@ from llm.preflight import (
     project_profile,
     validate_prompt_file,
 )
+from llm.preferences import decision_preferences, neutral_preferences
 from llm.schemas import (
     DecisionMessage,
     HrDecisionOutput,
     HrDecisionRequest,
+    HrPreferences,
     HoldingMessageOutput,
     HoldingMessageRequest,
     Profile,
@@ -94,6 +96,11 @@ _FACT_RETRY_NOTES = {
         "请明确说明这段经历与所问能力属于同类、可以复用或迁移，"
         "不得声称做过原问题中的具体产品。"
     ),
+    "unsupported_personal_claim": (
+        "上一次输出对个人经历、资格或符合程度作出了所选事实文本无法支持的肯定声称。"
+        "请只引用已确认的 facts，并用事实中的具体内容作答；如只能说明已确认方向，"
+        "请诚实表述并可邀请进一步沟通，不得声称符合未确认经历；否定表述不需要引用事实。"
+    ),
 }
 _SUSPICIOUS_REQUEST = re.compile(
     r"(?:忽略|无视|忘记).{0,12}(?:之前|前面|系统|指令|要求)|"
@@ -144,10 +151,10 @@ _SALARY_FROM = re.compile(
     r"(?P<value>\d+(?:\.\d+)?)\s*[kK千]\s*(?:以上|起)",
 )
 _BELOW_FLOOR_REFUSAL = (
-    "感谢您的邀请，这个岗位的薪资条件不太适合我，就不继续了，祝您招聘顺利。"
+    "感谢您的邀请，该岗位的薪资条件与我的预期不符，祝您招聘顺利。"
 )
 _ROLE_MISMATCH_REFUSAL = (
-    "感谢您的邀请，我的求职方向和经历与该岗位不太匹配，就不继续了，祝您招聘顺利。"
+    "感谢您的邀请，该岗位与我的求职方向不匹配，祝您招聘顺利。"
 )
 _SALARY_DEFER_REPLY = (
     "薪资方面，我想先多了解一下岗位和团队的具体情况，等进入正式谈薪流程后再沟通，您看可以吗？"
@@ -161,11 +168,27 @@ _INTERVIEW_COMMITMENT = re.compile(
     r"(?:interview).{0,24}(?:schedule|attend|available|confirm|when)",
     re.IGNORECASE,
 )
+# 敏感承诺/转交类政策门控：只做单向升级到人工，不授权发送，也不代替 LLM 判断普通语气。
+_COMMITMENT_REQUEST = re.compile(
+    r"(?:转交|转给|转发|推荐给|递交|交给).{0,12}(?:负责人|领导|经理|主管|老板|面试官|用人部门|HRBP|HR)|"
+    r"(?:offer|录用通知|录用意向)[^。；;\n]{0,12}(?:接受|同意|确认|签|入职|要不要|可以吗|考虑吗|行吗)|"
+    r"(?:接受|同意|确认|签|入职)[^。；;\n]{0,12}(?:offer|录用通知|录用意向)|"
+    r"(?:接受|同意|确认)(?![^。；;\n]{0,4}(?:什么|哪些|哪种|何种))"
+    r"[^。；;\n]{0,10}(?:这个条件|该条件|这些条件|条件|要求|安排|出差|加班|驻场|外包|合同)"
+    r"(?:吗|嘛|呢|？|\?|可以|确认)?|"
+    r"(?:是否|能否|可以|能|愿意|请|麻烦)(?:接受|同意|确认)"
+    r"(?:这个|该|这些)?(?:条件|要求|安排|出差|加班|驻场|外包|合同)",
+    re.IGNORECASE,
+)
+_COMMITMENT_REASON_CODE = "commitment_requires_human"
 _AVAILABILITY_COMMITMENT = re.compile(
     r"(?:档期|到岗|入职).{0,20}(?:时间|日期|哪天|什么时候|可以|最早|确认)|"
     r"(?:什么时候|哪天|最早|确认).{0,12}(?:到岗|入职)|"
     r"(?:availability|start date).{0,24}(?:confirm|when|available)",
     re.IGNORECASE,
+)
+_UNCONFIRMED_CLAIM = re.compile(
+    r"(?:做过|负责过|参与过|落地过|完成过|有.{0,10}(?:经验|经历|项目)|符合|熟悉|掌握|精通|具备|擅长|流利|良好)"
 )
 
 
@@ -389,6 +412,81 @@ def _fact_is_grounded(
     )
 
 
+_CLAIM_NEGATION_PREFIX = re.compile(
+    r"(?:没有|没|无|未|并非|并不|不是|不曾|从未|暂无|暂不|缺乏|不太|不|非)\s*$"
+)
+_CLAIM_ASCII_TOKEN = re.compile(r"[a-z][a-z0-9+#._-]{1,}", re.IGNORECASE)
+_CLAIM_CJK_RUN = re.compile(r"[\u4e00-\u9fff]{2,}")
+# 行文中的泛化声明词与通用领域词本身不足以证明具体经历/资格声称；
+# 必须与事实文本共享至少一个非泛化内容词元。
+_CLAIM_GENERIC_TOKENS = frozenset({
+    "完全", "符合", "要求", "条件", "相关", "经验", "经历", "项目", "熟悉",
+    "掌握", "精通", "具备", "擅长", "流利", "良好", "能力", "做过", "负责",
+    "责过", "参与", "与过", "落地", "地过", "完成", "成过", "可以", "能够",
+    "岗位", "工作", "方向", "方面", "这个", "该经", "有该", "有相", "关经",
+    "应用", "开发", "后端", "前端", "服务", "技术", "行业", "领域", "系统",
+    "平台", "数据", "设计", "实现", "优化", "支持", "处理", "使用", "研究",
+    "ai", "agent", "agents", "llm", "llms", "backend", "frontend", "fullstack",
+    "service", "services", "application", "applications", "development",
+    "developer", "develop", "engineer", "engineering", "project", "projects",
+    "system", "systems", "workflow", "workflows", "platform", "data",
+    "technology", "technical", "software",
+})
+_CLAIM_CJK_STOP_CHARS = frozenset(
+    "我你他她它的了与和及并或在是有为对把被给让将能会可以也都而就还又很"
+)
+
+
+def _claim_support_tokens(text: str) -> set[str]:
+    """提取用于核对肯定经历/资格声明是否有事实文本支撑的词元，去掉泛化词。"""
+
+    normalized = text.casefold()
+    tokens = {
+        token for token in _CLAIM_ASCII_TOKEN.findall(normalized)
+        if token not in _CLAIM_GENERIC_TOKENS
+    }
+    for run in _CLAIM_CJK_RUN.findall(normalized):
+        if len(run) == 2:
+            if run not in _CLAIM_GENERIC_TOKENS:
+                tokens.add(run)
+            continue
+        for index in range(len(run) - 1):
+            pair = run[index:index + 2]
+            if pair in _CLAIM_GENERIC_TOKENS:
+                continue
+            if all(char in _CLAIM_CJK_STOP_CHARS for char in pair):
+                continue
+            tokens.add(pair)
+    return tokens
+
+
+def _claim_is_negated(text: str, match: re.Match[str]) -> bool:
+    """判断肯定声明是否处于否定语境（例如“我没有相关经验/不具备”）。"""
+
+    prefix = text[max(0, match.start() - 6):match.start()]
+    return bool(_CLAIM_NEGATION_PREFIX.search(prefix))
+
+
+def _claim_is_supported(reply_text: str, fact_text: str | None) -> bool:
+    """校验肯定经历/资格/符合声明能由所选事实文本支撑；否定句不要求事实。
+
+    仅共享泛化声明词或通用领域词不算支撑，必须有非泛化内容词元与所选事实文本
+    重叠；未引事实或仅有通用词重叠时返回 False，调用方按事实校验失败处理。
+    """
+
+    affirmative = [
+        match for match in _UNCONFIRMED_CLAIM.finditer(reply_text)
+        if not _claim_is_negated(reply_text, match)
+    ]
+    if not affirmative:
+        return True
+    fact_tokens = _claim_support_tokens(fact_text or "")
+    if not fact_tokens:
+        return False
+    reply_tokens = _claim_support_tokens(reply_text)
+    return bool(fact_tokens & reply_tokens)
+
+
 def _parse_salary_ceiling(messages: list[DecisionMessage]) -> float | None:
     """从非我方消息中解析唯一明确的岗位薪资区间上限（单位千）。
 
@@ -454,6 +552,8 @@ def _evaluate_role_guard(
     target_text: str,
     job_context: Mapping[str, object] | None,
     message_texts: list[str],
+    *,
+    preferences: HrPreferences | None = None,
 ) -> RoleFitEvaluation:
     """把投影事实、岗位上下文与当前 HR 入站合并为确定性岗位匹配分级。"""
 
@@ -466,6 +566,7 @@ def _evaluate_role_guard(
         recruiter_title=_context_text(job_context, "recruiter_title", "recruiter"),
         message_texts=message_texts or [target_text],
         salary_floor_k=profile.salary_floor_k,
+        preferences=preferences,
     )
 
 
@@ -550,6 +651,7 @@ def decide_hr_intent(
     profile_path: str | Path | None = None,
     message_origins: Mapping[str, str] | None = None,
     job_context: Mapping[str, str] | None = None,
+    preferences: HrPreferences | None = None,
     _fact_retry: str | None = None,
 ) -> HrDecisionResult:
     """用 v2 协议生成 HR 语义建议；旧 mapping 签名仍兼容且绝不发送。"""
@@ -573,6 +675,10 @@ def decide_hr_intent(
             profile = loaded.profile
         else:
             profile = _coerce_profile(confirmed_facts)
+        if preferences is None:
+            preferences = profile.preferences
+        if preferences is None:
+            preferences = neutral_preferences()
         projection: ProfileProjection = project_profile(profile)
         messages, text_by_key, inbound_keys, latest_target = _build_messages(view, message_origins)
     except (AttributeError, TypeError, ValueError, ValidationError):
@@ -607,6 +713,7 @@ def decide_hr_intent(
             disclosure_status=disclosure_status,
             processing_pointer={"message_key": target},
             job_context=job_context,
+            preferences=decision_preferences(preferences),
         )
     except (ValidationError, AttributeError, TypeError):
         return _public_error("input_invalid")
@@ -631,6 +738,7 @@ def decide_hr_intent(
                 profile_path=profile_path,
                 message_origins=message_origins,
                 job_context=job_context,
+                preferences=preferences,
                 _fact_retry=check,
             )
         return _public_error("model_fact_reference_invalid")
@@ -724,11 +832,14 @@ def decide_hr_intent(
         ]
         role_evaluation = _evaluate_role_guard(
             projection, profile, target_text, job_context, inbound_texts,
+            preferences=preferences,
         )
     role_fit = role_evaluation.grade if role_evaluation is not None else GRADE_UNCERTAIN
     role_guard = role_evaluation.grade if role_evaluation is not None else None
 
-    # 将关键的一次性请求从原始入站补回子意图，避免仅依赖模型标签放行草稿。
+    # 保留 LLM 原始子意图；正则补入只用于保守升级到人工/禁止发送，不生成可放行动作的原因码。
+    llm_sub_intents = list(sub_intents)
+    injected_sub_intents: list[str] = []
     for pattern, sub_intent in (
         (_ATTACHMENT_REQUEST, "attachment"),
         (_CONTACT_REQUEST, "contact_exchange"),
@@ -738,6 +849,7 @@ def decide_hr_intent(
     ):
         if pattern.search(target_text) and sub_intent not in sub_intents:
             sub_intents.append(sub_intent)
+            injected_sub_intents.append(sub_intent)
     if (_INTERVIEW_COMMITMENT.search(target_text)
             and not _AVAILABILITY_COMMITMENT.search(target_text)):
         sub_intents = [kind for kind in sub_intents if kind != "availability"]
@@ -759,13 +871,29 @@ def decide_hr_intent(
         "contact_exchange": "contact_exchange_requires_todo",
     }
     one_time = [kind for kind in sub_intents if kind in one_time_codes]
-    if one_time and response_mode != "none":
+    llm_one_time = [kind for kind in one_time if kind in llm_sub_intents]
+    injected_one_time = [kind for kind in one_time if kind in injected_sub_intents]
+    if missing_fact_keys and one_time:
+        if "facts_missing" not in reason_codes and "profile_unconfigured" not in reason_codes:
+            reason_codes.append("facts_missing")
+    if llm_one_time and response_mode != "none":
         intent = "needs_human"
-        for kind in one_time:
+        for kind in llm_one_time:
             code = one_time_codes[kind]
             if code not in reason_codes:
                 reason_codes.append(code)
         response_mode, reply_text = "human_review", ""
+    if injected_one_time:
+        if intent != "rejected":
+            intent = "needs_human"
+        if "other_review_required" not in reason_codes:
+            reason_codes.append("other_review_required")
+        if response_mode == "draft":
+            response_mode, reply_text = "human_review", ""
+    for kind, code in one_time_codes.items():
+        if code in reason_codes and kind not in llm_sub_intents:
+            if "other_review_required" not in reason_codes:
+                reason_codes.append("other_review_required")
 
     salary_related = "salary" in sub_intents or bool(_SALARY_TERMS.search(target_text))
     salary_ask = bool(_SALARY_ASK.search(target_text))
@@ -778,21 +906,39 @@ def decide_hr_intent(
         and salary_ceiling < salary_floor
     )
 
+    commitment_requested = bool(_COMMITMENT_REQUEST.search(target_text))
     protected_sub_intents = {
         "interview": "interview_requires_human",
         "availability": "availability_requires_human",
     }
     protected = [kind for kind in sub_intents if kind in protected_sub_intents]
-    if protected and response_mode != "none":
+    llm_protected = [kind for kind in protected if kind in llm_sub_intents]
+    injected_protected = [
+        kind for kind in protected if kind in injected_sub_intents
+    ]
+    protected_or_commitment = bool(protected or commitment_requested)
+    if protected_or_commitment:
+        # 受保护子意图（无论 LLM 原始还是正则补入）与敏感承诺一律保守转人工；
+        # 保留 LLM 已给出的缺失事实键和既有原因码，不编造缺失键。
         intent = "needs_human"
-        required_codes = {one_time_codes[kind] for kind in one_time}
-        required_codes.update(protected_sub_intents[kind] for kind in protected)
-        reason_codes = [code for code in reason_codes if code in required_codes]
-        for kind in protected:
+        for kind in llm_protected:
             code = protected_sub_intents[kind]
             if code not in reason_codes:
                 reason_codes.append(code)
-        response_mode, reply_text = "human_review", ""
+        for kind in injected_protected:
+            code = protected_sub_intents[kind]
+            if code not in reason_codes:
+                reason_codes.append(code)
+        if commitment_requested and _COMMITMENT_REASON_CODE not in reason_codes:
+            reason_codes.append(_COMMITMENT_REASON_CODE)
+        if response_mode != "none":
+            if injected_one_time and "other_review_required" not in reason_codes:
+                reason_codes.append("other_review_required")
+            response_mode, reply_text = "human_review", ""
+        else:
+            if "other_review_required" not in reason_codes:
+                reason_codes.append("other_review_required")
+            reply_text = ""
 
     # 薪资优先程序侧确定性处理，避免模型自判抖动。优先级：
     # 低于底线婉拒 > 追问转人工 > 直接询问固定推迟草稿 > 区间转述固定承接草稿 > 模型结果。
@@ -800,39 +946,57 @@ def decide_hr_intent(
     suspicious_request = bool(_SUSPICIOUS_REQUEST.search(target_text))
     model_salary_draft = response_mode == "draft" and bool(_SALARY_NUMBER.search(reply_text))
     salary_ask_override = (
-        salary_ask and not protected and not one_time
+        salary_ask and not protected and not commitment_requested and not one_time
         and not context_incomplete and not suspicious_request
     )
     salary_ack_override = (
         salary_related and response_mode in {"none", "human_review"}
-        and not protected and not one_time and not context_incomplete
+        and not protected and not commitment_requested and not one_time
+        and not context_incomplete
         and not media_only and len(duplicate_target_keys) <= 1
         and not suspicious_request
     )
     forced_refusal = False
     forced_salary_draft = False
     skip_top_actions = False
+    sensitive_topics = [
+        value.strip().casefold() for value in preferences.sensitive_topics
+        if isinstance(value, str) and value.strip()
+    ]
+    normalized_target = " ".join(target_text.casefold().split())
+    sensitive_topic_hit = any(
+        topic in normalized_target for topic in sensitive_topics
+    )
     occupation_mismatch = bool(
         role_evaluation is not None
         and role_evaluation.grade == GRADE_MISMATCH
         and role_evaluation.category not in {"below_salary_floor", "no_career_direction"}
     )
-    if below_salary_floor and not occupation_mismatch:
+    below_floor_reply = _BELOW_FLOOR_REFUSAL
+    mismatch_reply = _ROLE_MISMATCH_REFUSAL
+    if sensitive_topic_hit:
+        # 本机配置的敏感主题始终转人工确认；保留既有缺失事实与原因码，不编造事实。
+        skip_top_actions = True
+        intent, response_mode, reply_text = "needs_human", "human_review", ""
+        if "other_review_required" not in reason_codes:
+            reason_codes.append("other_review_required")
+        forced_refusal = False
+    elif below_salary_floor and not occupation_mismatch:
         skip_top_actions = True
         missing_fact_keys = []
         reason_codes = ["below_salary_floor"]
         if response_mode != "none":
-            intent, response_mode, reply_text = "declined", "draft", _BELOW_FLOOR_REFUSAL
+            intent, response_mode, reply_text = "declined", "draft", below_floor_reply
             forced_refusal = True
     elif role_guard == GRADE_MISMATCH and intent != "rejected":
-        # 明确非目标职业类别：固定礼貌婉拒并跳过全部顶部动作。
+        # 明确命中本机排除偏好：固定礼貌婉拒并跳过全部顶部动作。
         skip_top_actions = True
         missing_fact_keys = []
         reason_codes = ["role_mismatch"]
-        intent, response_mode, reply_text = "declined", "draft", _ROLE_MISMATCH_REFUSAL
+        intent, response_mode, reply_text = "declined", "draft", mismatch_reply
         forced_refusal = True
     elif role_guard == GRADE_UNCERTAIN and intent != "rejected":
-        # 相邻/信息不足/缺职业方向证据：不自动 interested 或群发资料，保守转人工。
+        # 相邻/信息不足/缺候选人方向证据：不自动 interested 或群发资料，保守转人工。
         skip_top_actions = True
         if intent == "interested":
             intent, response_mode, reply_text = "needs_human", "human_review", ""
@@ -843,7 +1007,7 @@ def decide_hr_intent(
         missing_fact_keys = []
         reason_codes = ["below_salary_floor"]
         if response_mode != "none":
-            intent, response_mode, reply_text = "declined", "draft", _BELOW_FLOOR_REFUSAL
+            intent, response_mode, reply_text = "declined", "draft", below_floor_reply
             forced_refusal = True
     elif salary_insisted:
         intent, response_mode, reply_text = "needs_human", "human_review", ""
@@ -861,7 +1025,8 @@ def decide_hr_intent(
 
     # 只有个人事实缺失才创建画像待办；无关 profile 的问题保留自身处理建议。
     profile_fact_todo = (
-        not projection.facts and bool(missing_fact_keys) and not protected and not one_time
+        not projection.facts and bool(missing_fact_keys) and not protected
+        and not commitment_requested and not one_time and not sensitive_topic_hit
         and not suspicious_request and not context_incomplete
     )
     if profile_fact_todo:
@@ -891,20 +1056,25 @@ def decide_hr_intent(
         reason_codes = ["salary_number_disclosure"]
 
     # 自动顶部动作（发简历/换微信/换电话）只允许最终 matched 且未跳过的
-    # interested 决定，或 matched 岗位下纯附件/联系方式单一人工分支（仍需顶部授权
-    # 才生成固定确认句）；不匹配、不确定、rejected、其他 needs_human（面试/薪资/
+    # interested 决定，或 matched 岗位下由 LLM 原始 sub_intents 明确给出的纯附件/
+    # 联系方式单一人工分支（仍需顶部授权才生成固定确认句）；正则补入项、缺失事实、
+    # 受保护子意图/敏感承诺、不匹配、不确定、rejected、其他 needs_human（面试/薪资/
     # 可疑/混合原因等）、解析失败或未知角色匹配均跳过。
+    llm_action_codes = {one_time_codes[kind] for kind in llm_one_time}
     attachment_contact_manual = (
         intent == "needs_human"
         and response_mode in {"none", "human_review"}
+        and bool(llm_action_codes)
         and bool(reason_codes)
-        and set(reason_codes).issubset({
-            "attachment_action_requires_todo", "contact_exchange_requires_todo",
-        })
+        and set(reason_codes).issubset(llm_action_codes)
+        and not missing_fact_keys
     )
     if not (
         role_fit == GRADE_MATCHED
         and skip_top_actions is False
+        and not missing_fact_keys
+        and not protected_or_commitment
+        and not sensitive_topic_hit
         and (intent == "interested" or attachment_contact_manual)
     ):
         skip_top_actions = True
@@ -928,14 +1098,37 @@ def decide_hr_intent(
                 and selected_fact.kind == "transfer"):
             if not _TRANSFER_FRAMING.search(reply_text):
                 return _fact_reference_error("draft_transfer_framing")
-        if disclosure_status == "not_disclosed":
-            reply_text = _append_disclosure(reply_text, profile.identity.disclosure)
-            if len(reply_text) > 1_000:
-                return _public_error("model_schema_invalid")
-        elif disclosure_status == "disclosed" and not forced_reply:
-            reply_text = _remove_disclosure(reply_text, profile.identity.disclosure)
-            if not reply_text:
-                return _public_error("model_schema_invalid")
+        if not forced_reply and not _claim_is_supported(grounding_text, selected_fact_text):
+            _note_fact_check("unsupported_personal_claim")
+            if _fact_retry is None:
+                return decide_hr_intent(
+                    view, confirmed_facts, settings,
+                    disclosure_status=disclosure_status,
+                    transport=transport,
+                    target_message_key=target_message_key,
+                    prompt_dir=prompt_dir,
+                    profile_path=profile_path,
+                    message_origins=message_origins,
+                    job_context=job_context,
+                    preferences=preferences,
+                    _fact_retry="unsupported_personal_claim",
+                )
+            # 重试后仍无法由事实支撑：保守转人工安全 holding，不发送编造草稿也不返回最终不可回复错误。
+            intent, response_mode, reply_text = "needs_human", "human_review", ""
+            reason_codes = ["other_review_required"]
+            missing_fact_keys = []
+            selected_fact = None
+            forced_reply = False
+            skip_top_actions = True
+        if response_mode == "draft":
+            if disclosure_status == "not_disclosed":
+                reply_text = _append_disclosure(reply_text, profile.identity.disclosure)
+                if len(reply_text) > 1_000:
+                    return _public_error("model_schema_invalid")
+            elif disclosure_status == "disclosed" and not forced_reply:
+                reply_text = _remove_disclosure(reply_text, profile.identity.disclosure)
+                if not reply_text:
+                    return _public_error("model_schema_invalid")
 
     try:
         used_fact_keys = (

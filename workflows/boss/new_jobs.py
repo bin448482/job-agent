@@ -297,7 +297,7 @@ def _job_role_fit(
     description: str | None = None,
     salary: str | None = None,
 ) -> RoleFitEvaluation | None:
-    """按画像职业方向与职位字段计算岗位匹配分级；无画像时不启用过滤。"""
+    """按本机可选岗位偏好与职位字段计算岗位匹配分级；无画像时不启用过滤。"""
 
     if profile is None:
         return None
@@ -312,6 +312,7 @@ def _job_role_fit(
         job_description=description or "",
         job_salary=salary or "",
         salary_floor_k=getattr(profile, "salary_floor_k", None),
+        preferences=getattr(profile, "preferences", None),
     )
 
 

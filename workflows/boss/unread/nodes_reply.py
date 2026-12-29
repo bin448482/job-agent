@@ -94,8 +94,15 @@ class _UnreadReplyNodes(_UnreadNodeBase):
         parameters = payload.get("parameters") or {}
         mode = parameters.get("response_mode")
         if state.get("action_confirmation_pending") and _attachment_confirmation_authorized(state):
+            reason_codes = parameters.get("human_reason_codes")
+            confirmation_text = (
+                CONTACT_EXCHANGE_CONFIRMATION
+                if isinstance(reason_codes, list)
+                and reason_codes == ["contact_exchange_requires_todo"]
+                else ATTACHMENT_CONTACT_CONFIRMATION
+            )
             confirmation = _confirmation_reply_text(
-                ATTACHMENT_CONTACT_CONFIRMATION, owner.connection,
+                confirmation_text, owner.connection,
                 state.get("capture_key"), self.r.profile,
             )
             if confirmation is None:

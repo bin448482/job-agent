@@ -130,6 +130,7 @@ from .followups import (
     _followup_transition as _followup_transition,
     _begin_hr_followup_write as _begin_hr_followup_write,
     record_hr_followup_verification as record_hr_followup_verification,
+    close_stale_followups_after_hr_rejection as close_stale_followups_after_hr_rejection,
     resolve_hr_followup as resolve_hr_followup,
     resolve_unknown_followup as resolve_unknown_followup,
     mark_followup_superseded as mark_followup_superseded,

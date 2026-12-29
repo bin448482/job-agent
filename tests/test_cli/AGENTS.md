@@ -1,6 +1,6 @@
 # tests/test_cli/ 目录指南
 
-本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出、退出码与业务装配合同（共 256 个测试方法）；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`。全部测试使用临时七表库、替身设备/动作与合成 XML，不读取真实画像或 `.env`，不操作真实设备或模型。
+本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出、退出码与业务装配合同（共 257 个测试方法）；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`。全部测试使用临时七表库、替身设备/动作与合成 XML，不读取真实画像或 `.env`，不操作真实设备或模型。
 
 ## 文件索引
 
@@ -21,7 +21,7 @@
 - `test_inbox_verify.py`（9）：`TestInboxVerifyUnknownAction`（顶部入口 unknown 只读收敛、证据不足保持 pending、真实回复预占护栏）与 `TestInboxVerifyUnknownSend`（0 匹配/唯一匹配/多匹配/文案不一致/目标不可见/尾部未证明/身份不符、幂等 `already_closed`）。
 - `test_inbox_reconcile.py`（15）：顶部 resume 状态分类、三项记录原子收敛、批量串行取证/并行 XML 判定/顺序保持、激活筛选清除与条件恢复、筛选控件存在但状态未知阻断、重复收敛幂等、旧 operation 已关闭仍可收敛。
 - `test_integration.py`（7）：CLI 集成合同。
-- `test_profile.py`（13）：`profile init/import/apply/render/pending` 合成全链路、CLI 确认事实到 HR LLM 请求的端到端投影、`--profile` 路由与未读批次 `pending_fact_questions` 提示、`profile init` 默认披露含项目实现链接且旧链接不再出现、自定义披露原样保留；临时目录位于忽略的 `data/` 下。仓外路径/未忽略路径/正确忽略路径与完整 init/import/apply/render 端到端链路仍跑真实 Git 检查；仅验证内容变换、确认、渲染与抽取的用例通过 `_synthetic_root` 对明确指定的临时工作区根内路径提供受限已忽略判定，根外未知路径回退真实 `git check-ignore`，不全局伪造已忽略。
+- `test_profile.py`（14）：`profile init/import/apply/render/pending` 合成全链路、CLI 确认事实到 HR LLM 请求的端到端投影、`--profile` 路由与未读批次 `pending_fact_questions` 提示、`profile init` 默认披露含项目实现链接且旧链接不再出现、自定义披露原样保留、`profile apply` 保留顶层虚构占位 `preferences` 与身份/披露/招呼/薪资/`keeps_contact` 字段；临时目录位于忽略的 `data/` 下。仓外路径/未忽略路径/正确忽略路径与完整 init/import/apply/render 端到端链路仍跑真实 Git 检查；仅验证内容变换、确认、渲染与抽取的用例通过 `_synthetic_root` 对明确指定的临时工作区根内路径提供受限已忽略判定，根外未知路径回退真实 `git check-ignore`，不全局伪造已忽略。
 - `test_new_jobs_evidence.py`（2）：正式 `new-jobs` CLI 的 `--evidence-dir` 传到 B1 `open_job` 并留下同次点击前后配对取证。
 - `AGENTS.md`：目录索引和约束。
 - `CLAUDE.md`：仅通过 `@AGENTS.md` 转引本文件。

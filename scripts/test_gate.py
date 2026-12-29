@@ -389,8 +389,34 @@ def format_timing(result: SkipTrackingTestResult) -> list[str]:
     return ["timing: " + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))]
 
 
+def run_privacy_gate(
+    repo_root: Path,
+    *,
+    preferences_file: Path | None = None,
+    profile_file: Path | None = None,
+) -> tuple[bool, list[str]]:
+    """运行公开仓库隐私 lint，返回门禁结论与仅含路径/规则/字段的输出行。"""
+    from scripts import check_public_privacy
+
+    report = check_public_privacy.check_repository(
+        repo_root,
+        preferences_file=preferences_file,
+        profile_file=profile_file,
+    )
+    status = "passed" if report.ok else "failed"
+    lines = [
+        f"privacy lint: result={status} violations={len(report.violations)}"
+    ]
+    for violation in report.violations:
+        detail = f"privacy violation: path={violation.path} rule={violation.rule}"
+        if violation.field:
+            detail += f" field={violation.field}"
+        lines.append(detail)
+    return report.ok, lines
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """解析命令行参数，校验清单并运行一次根测试集后返回门禁退出码。"""
+    """解析命令行参数，校验清单与隐私后运行一次根测试集并返回门禁退出码。"""
     parser = argparse.ArgumentParser(
         description="Run root unittest suite with a skip manifest guard."
     )
@@ -439,6 +465,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         manifest = load_manifest(manifest_path)
     except ManifestError as exc:
         print(f"test gate: result=failed manifest_error={exc}")
+        return 1
+    privacy_ok, privacy_lines = run_privacy_gate(REPO_ROOT)
+    for line in privacy_lines:
+        print(line)
+    if not privacy_ok:
         return 1
 
     result = run_tests(TESTS_ROOT, verbosity=args.verbosity, timing=args.timing)
