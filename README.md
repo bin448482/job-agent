@@ -360,7 +360,7 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 |---|---|
 | 三层黄金集 | HR 决策：`tests/testdata/hr_reply_golden.json` / `evals/promptfoo`；市场管线：`tests/testdata/market_golden.json` / `evals/market`；skill 指令：`evals/skills/<skill_id>/cases.json`。离线校验不调模型；正式评估按各自 README 运行并可能调用模型。 |
 | 普通用户可改项 | 优先改本机画像的 `new_job_greeting`、`identity.disclosure`、已确认 facts、`keeps_contact` 和简历展示顺序/模板。运行模式 `VISUAL_REVIEW_MODE` 与五类 `--no-authorize-*` 只控制审核策略或副作用，不是话术。 |
-| 话术来源 | 新职位招呼来自 `new_job_greeting`（默认句含个人主页 www.miidea.top，不含 GitHub 项目链接）；未读回复由模型按已确认事实起草，程序按同会话历史出站只追加一次披露句（首次未发送时追加，历史已含披露句/项目链接则不重复；默认句含项目实现 GitHub 链接）；等待话术走独立 `holding_message`（历史已披露时发送前去掉重复披露）；仅在 `needs_human` 且原因单一为附件/联系方式、模式为 `none`/`human_review`、至少一个顶部动作获授权且非 `skip_top_actions` 时可生成固定确认句（无须动作已执行，按历史状态追加一次披露）。 |
+| 话术来源 | 新职位招呼来自 `new_job_greeting`（默认句含个人主页 www.miidea.top，不含 GitHub 项目链接）；未读回复由模型按已确认事实起草，程序按同会话历史出站只追加一次披露句（首次未发送时追加，历史已含披露句/项目链接则不重复；默认句含项目实现 GitHub 链接）；等待话术走独立 `holding_message`（历史已披露时发送前去掉重复披露，并拒绝冒号/逗号/破折号/省略号结尾或无下文引导语等残句，必要时回退固定安全等待句）；仅在 `needs_human` 且原因单一为附件/联系方式、模式为 `none`/`human_review`、至少一个顶部动作获授权且非 `skip_top_actions` 时可生成固定确认句（无须动作已执行，按历史状态追加一次披露）。 |
 | 复验顺序 | 对应 `validate_offline.py` → `python -m unittest discover -s tests -q` → doctor 探针 → 需要时正式三轮评估 → 可选真机观察。根 discover 一个入口已覆盖工作流与数据库测试。以上确定性门禁结果不冒称为“真机通过”；真实手机运行只作现场观察。 |
 
 日常事实修正走[人工回复与画像事实闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-a人工回复并修正事实)：用 Inbox 核对、补充或人工原文回复，再把已核实答案抽取为候选，经 `profile apply --confirm-ids` 确认后才影响后续草稿。重复出现的系统性话术错误走[维护者黄金集与提示词闭环](docs/job-agent_黄金测试集与话术定制_使用说明.md#路线-b维护者修正黄金集与提示词)，用纯合成案例复现、递增提示词版本并复跑离线校验和三轮评估。

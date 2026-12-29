@@ -1113,6 +1113,48 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertEqual(sent, ["synthetic reply"])
         self.assertEqual(runtime.counts["replies_sent"], 1)
 
+    def test_human_review_reply_rejects_truncated_leadin_and_preserves_safe_holding(self):
+        """human_review/等待话术发送前拒绝残句与违规文本，完整安全文案和披露去重保持。"""
+
+        holding_parameters = {
+            "intent": "needs_human", "response_mode": "human_review",
+            "human_reason_codes": ["other_review_required"],
+        }
+        disclosed_reply = "合成披露身份。我会先核实相关信息，暂不作承诺。"
+        disclosed_fallback = "我会先核实相关信息，暂不作承诺"
+        scenarios = (
+            ("truncated_disclosed", "我先说明一下：", "disclosed", disclosed_fallback),
+            ("truncated_not_disclosed", "我先说明一下：", "not_disclosed", disclosed_reply),
+            ("truncated_unknown_with_disclosure", "我先说明一下：合成披露身份", "unknown", disclosed_reply),
+            ("complete_holding_disclosed", "感谢您的消息。合成披露身份", "disclosed", "感谢您的消息"),
+            ("complete_holding_not_disclosed", "感谢您的消息。合成披露身份", "not_disclosed", "感谢您的消息。合成披露身份"),
+            ("commitment_disclosed", "我马上回复您。合成披露身份", "disclosed", disclosed_fallback),
+            ("overlong_disclosed", f"{'好的' * 70}合成披露身份", "disclosed", disclosed_fallback),
+        )
+        for name, previous_text, disclosure_status, expected in scenarios:
+            with self.subTest(case=name):
+                runtime, result, sent, _ = self._reply(
+                    authorize_replies=True,
+                    disclosure_status=disclosure_status,
+                    previous_reply_text=previous_text,
+                    previous_parameters=holding_parameters,
+                )
+                self.assertEqual(result["reply_state"], "sent")
+                self.assertEqual(sent, [expected])
+                if name.startswith("truncated") or name in {
+                    "commitment_disclosed", "overlong_disclosed",
+                }:
+                    self.assertNotEqual(sent, [previous_text])
+                self.assertEqual(result["response_mode"], "human_review")
+                self.assertNotIn("我先说明一下", expected)
+                self.assertNotIn("马上", expected)
+                self.assertNotIn("回复您", expected)
+                self.assertFalse(expected.endswith((
+                    ":", "：", ",", "，", "...", "…", "——", "-",
+                )))
+                if "暂不作承诺" in expected:
+                    self.assertIn("我会先核实相关信息", expected)
+
     def test_reply_records_without_sending_when_replies_unauthorized(self):
         """显式 --no-authorize-replies（运行时 False）只记录决定，不调用发送路径。
 

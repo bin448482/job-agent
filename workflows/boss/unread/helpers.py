@@ -258,6 +258,24 @@ def _normalize_reply_before_send(text, connection, capture, profile):
 
     return _remove_disclosure_if_present(text, disclosure)
 
+
+def _normalize_holding_reply_before_send(text, connection, capture, profile):
+    """发送前校验等待/人工审核文本：去重披露并拒绝悬空引导语，必要时回退固定安全句。"""
+
+    disclosure = getattr(getattr(profile, "identity", None), "disclosure", None)
+    if not isinstance(disclosure, str) or not disclosure:
+        return None
+    status = _disclosure_status(
+        capture, profile,
+        recorded_outbound=_recorded_outbound_for_conversation(connection, capture),
+    )
+    from ..hr_decision import resolve_holding_reply
+
+    reply, _ = resolve_holding_reply(
+        text, disclosure, disclosed=status == "disclosed",
+    )
+    return reply
+
 def _summary_payload(row: ConversationSummary) -> dict[str, Any]:
     """把选中行压缩为可持久化的稳定字段，不含预览正文。"""
 

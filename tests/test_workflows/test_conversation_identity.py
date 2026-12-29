@@ -1093,6 +1093,45 @@ class IdentityDisclosureWordingTests(unittest.TestCase):
         self.assertTrue(weekday_result.valid, weekday_result.error_code)
         self.assertTrue(weekday_result.used_fallback)
 
+        truncated_texts = (
+            f"我先说明一下：{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下:{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下，{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下,{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下。{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下...{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下…{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下——{DEFAULT_DISCLOSURE_TEXT}",
+            f"我先说明一下-{DEFAULT_DISCLOSURE_TEXT}",
+            f"稍等：{DEFAULT_DISCLOSURE_TEXT}",
+            f"Let me explain: {DEFAULT_DISCLOSURE_TEXT}",
+            DEFAULT_DISCLOSURE_TEXT,
+            f"我马上回复您。{DEFAULT_DISCLOSURE_TEXT}",
+            f"{'好的' * 70}{DEFAULT_DISCLOSURE_TEXT}",
+        )
+        for invalid_text in truncated_texts:
+            with self.subTest(invalid_text=invalid_text[:24]):
+                rejected = generate_holding_message(
+                    default_profile, "synthetic-in", reason_codes, settings,
+                    transport=respond(invalid_text),
+                )
+                self.assertTrue(rejected.valid, rejected.error_code)
+                self.assertTrue(rejected.used_fallback)
+                self.assertLessEqual(len(rejected.text), 120)
+                self.assertIn(DEFAULT_DISCLOSURE_TEXT, rejected.text)
+                self.assertIn("我会先核实相关信息，暂不作承诺", rejected.text)
+                self.assertNotEqual(rejected.text, invalid_text)
+
+        complete_leadin = f"我先说明一下：我会先核实相关信息，暂不作承诺。{DEFAULT_DISCLOSURE_TEXT}"
+        complete_result = generate_holding_message(
+            default_profile, "synthetic-in", reason_codes, settings,
+            transport=respond(complete_leadin),
+        )
+        self.assertTrue(complete_result.valid, complete_result.error_code)
+        self.assertFalse(complete_result.used_fallback)
+        self.assertEqual(complete_result.text, complete_leadin)
+
     def test_legacy_mapping_uses_standard_disclosure_and_custom_profile_is_preserved(self):
         """旧映射兜底改用明确默认披露，画像自定义披露在草稿追加时原样保留。"""
 
