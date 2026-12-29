@@ -688,7 +688,7 @@ python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.t
 
 ### 15.5 剩余项与阻塞
 
-- **catalog 构建优化**：该任务因本地后端 OOM 中断，worker 未交付 `worker_done`；worktree `catalog-perf` 保留未提交改动（`tests/replay/build_catalog.py`、`tests/replay/catalog.py`），尚未验收/合并，需用户授权后重试或另行处置；本轮未将其作为完成项。
+- **catalog 构建优化（已由 §16 完成/解除阻塞）**：该任务曾因本地后端 OOM 中断，worker 未交付 `worker_done`，worktree `catalog-perf` 当时保留未提交改动（`tests/replay/build_catalog.py`、`tests/replay/catalog.py`），尚未验收/合并。上述阻塞已在 §16 重试完成并经 `ceaa37d` 合并解除，本轮记录保留为历史上下文，不再作为剩余阻塞项。
 - **W8 四组对照**：已在 §14 记录，本节不重复展开。
 - 本轮未执行其它代码修改、依赖安装或真实设备/模型/真实数据操作。
 
@@ -696,3 +696,43 @@ python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.t
 
 - 本节只包含提交哈希、仓库相对路径、测试/门禁计数、性能指标与仓库外证据文件路径；不含真实姓名、公司、联系方式、聊天正文、画像、凭据、API key、数据库连接串或真实日志。
 - 改动仅限本调研报告末尾追加；`git diff --check` 通过。
+
+## 16. catalog 构建优化（重试完成）与最终门禁
+
+### 16.1 重试提交与改动范围
+
+- 记录日期：2026-12-29
+- 重试提交：`c5cd945`（`perf(replay): reduce catalog build scans and validation overhead`）
+- 合并提交：`ceaa37d`（`Merge branch 'bin448482/catalog-perf'`）
+- 改动文件：`tests/replay/build_catalog.py`、`tests/replay/catalog.py`、`tests/replay/test_catalog.py`、`tests/replay/AGENTS.md`（仅测试/回放工具与索引；未改生产代码、skip 清单、CI 或其他文档）。
+- 做法摘要：`build_catalog` 在既有 XML 缓存基础上增加单次目录索引（一次 `os.walk`，按平台 `os.path.normcase` 匹配文件名并保留大小写与缺失语义）与 XML/JSON 证据解析缓存；按目录前缀生成相对路径与同目录排序键，避免重复路径规范化；`catalog.py` 校验单次复用目录解析，并以 `os.lstat` 判定普通文件/符号链接类型（越界、缺失和指向根外的链接拒绝语义不变）。
+- 新增回归：2 个纯合成用例（孤儿/仅 XML 帧与嵌套 `foreground.txt`、非法 `source_dir`），不依赖本机语料、不 skip；`tests/replay/` 方法数 75→77（排除 `test_prescreen.py` 的 prescreen 口径，`test_catalog.py` 17→19）。
+
+### 16.2 性能测量（本机主工作树，只读语料）
+
+在本机主工作树使用真实只读语料（1433 XML / 1242 帧 / 306 runs）独立进程三轮交替测量（优化前/后）：
+
+| 测量对象 | 优化前中位数（范围，秒） | 优化后中位数（范围，秒） |
+|---|---:|---:|
+| `tests.replay.test_catalog` 模块（三轮） | 8.018（7.983–8.172） | 5.353（5.272–5.402） |
+| 其中 `test_local_corpus_builds` | 7.265（7.147–7.354） | 4.681（4.501–4.693） |
+| 独立 `build_catalog` 入口 | 7.715（7.492–8.113） | 5.467（5.307–5.552） |
+
+- 优化前后 catalog 输出 SHA-256 完全一致；未复制或提交真实语料，未改生产/CI。
+- 无本机语料 worktree 运行 `python -m unittest tests.replay.test_catalog -v`：18 通过、1 个本机语料 skip；外部只读语料下 19 个方法全部通过、0 skip。
+
+### 16.3 最终 strict 门禁（本 clean worktree）
+
+- 工作树：干净 new-child worktree，无本机 `data/` 语料；`tests/testdata/expected_skips.json` 仍为原 47 项（未改动）。
+- 命令：`python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -q`
+- 退出码：0
+- `test gate:` 摘要：`executed=1310 passed=1263 skipped=47 failed=0 errors=0 result=passed manifest_mode=strict manifest_result=passed unregistered=0 reason_mismatch=0 missing=0 duplicate_actual=0`
+- unittest 摘要：`Ran 1310 tests in 77.360s` / `OK (skipped=47)`
+- 说明：47 个 skip 均为清单登记项（缺本机回放语料），按口径不计入 passed；总方法数 1310、新增 2 个 catalog 回归。主工作树带语料 subset 口径另行记录（§15.4 历史记录为 `executed=1308`，与当前 1310 的差异为本次新增 2 个纯合成 catalog 回归；本任务未在带语料主工作树重跑 subset，不臆造未跑数字）。
+- `tests/AGENTS.md` 同步：`replay/` 方法数 75→77；验证章节当前基线更新为 1310 收集 / 1263 通过 / 47 skip / 0 失败；`tests/replay/AGENTS.md` 已准确，未改动。
+
+### 16.4 未测边界与脱敏
+
+- 单轮/三轮计时受磁盘缓存、CPU 与机器负载影响，中位数和范围仅为描述性统计，不构成稳定提速承诺；仅在本机主工作树只读语料测量，未在外部或 CI 环境复测性能。
+- 未修改真实语料，未复制/提交任何真实数据；本次未操作真实设备、模型、网络或凭据，非真机验收。
+- 本任务仅改允许文档（本报告与 `tests/AGENTS.md`），未改代码、测试、skip 清单、CI 或其他索引；`git diff --check` 通过。
