@@ -515,3 +515,39 @@ python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.t
 - 固定变异集合显示：原有测试能发现优先级隔离、阈值 1、冷却 0、等待上限、布尔组合与 C/B 误分类等 6 类改错；对边界/异常路径、无断言触达、原因码组合与冗余兜底存在 8 个非等价漏检，另 1 个为等价变异。后续可按上述位置补充边界与负例断言，并在变更记录中按 W12 说明新增场景和验证证据；本轮不修改任何测试或生产代码。
 - **不推广声明**：以上覆盖率、变异结果、工具开销与漏检判断只适用于 `workflows/auto_scheduler.py`、`workflows/unread_classification.py` 与上述 55 个测试。未测试 `workflows/boss/role_fit.py`、`workflows/auto_supervisor.py`、其他工作流、CLI、doctor、数据库或 LLM 模块，不将本试验结论外推为全仓质量结论或验收通过依据。
 - **临时文件与回退**：试验使用的临时脚本、原始跟踪 JSON、隔离副本与日志均位于仓库外会话临时目录，已清理；仓库内无临时脚本或原始剖析输出。脱敏统计与命令摘要已写入本节。回退时删除本节或 `git revert` 对应提交即可，不涉及生产代码、测试代码、skip 清单或门禁。
+
+## 13. W8/W9 证据附录（收尾对齐）
+
+本节仅追加记录 W8（回放性能，提交 `4cb9649`）与 W9（Inbox 长历史核对共享，提交 `5c1a813`）的已完成实测与收尾边界。未修改任何生产代码、测试代码、skip 清单、CI 或索引；未操作真实设备、网络、真实数据或模型。
+
+### 13.1 W8 未读图回放性能（组合改动实测）
+
+- **环境与入口**：Windows 11（10.0.26300）、Python 3.13.5、标准库 unittest；同机同入口 `python -m unittest tests.replay.test_unread_graph_replay -v`。
+- **改动内容**：`UnreadGraphReplayTests` 继承 `ClockTestCase`（逐例确定性时钟并经 cleanup 恢复），新建临时业务库改用 `initialized_db`（按当前 schema 模板初始化）；保留真实事务、提交可见性与临时目录隔离，测试方法与场景仍为 12 个。
+- **三轮实测**：
+
+| 阶段 | 第 1 轮（秒） | 第 2 轮（秒） | 第 3 轮（秒） | 中位数（秒） | 范围（秒） |
+|---|---:|---:|---:|---:|---:|
+| 改动前 | 37.965 | 38.354 | 38.323 | 38.323 | 37.965–38.354 |
+| 改动后 | 19.232 | 19.642 | 20.153 | 19.642 | 19.232–20.153 |
+
+- **结果**：改动前后两次均为 12 通过 / 0 skip / 0 失败 / 0 错误；逐方法耗时均下降（已核对样例：`test_batch_filters_scans_one_conversation_and_restores_entry_state` 10.686→3.959、`test_batch_processes_same_name_contacts_at_two_companies_independently` 5.447→1.593、`test_rejected_delete_unknown_is_not_replayed_and_ambiguous_identity_skips` 3.371→1.440、`test_top_actions_follow_resume_wechat_phone_order_once` 3.647→2.223；其余方法同样全部通过且下降）。
+- **未做对照**：未执行第 4.2/第 8 节要求的「原始 / 仅确定性时钟 / 仅临时库模板 / 两者合用」四组独立对照，因此只能证明本次组合改动的整体收益，不能拆分确定性时钟与临时库模板各自的单项贡献，也不宣称报告 §4.2/§8 的 W8 已全部完成。
+- **时钟边界**：`ClockTestCase` 在每个用例 cleanup 中恢复进程级 `time.monotonic`/`time.sleep`；该替换不可用于证明真实线程调度或真实超时行为，同进程内不要并跑依赖真实时钟的用例。
+
+### 13.2 W9 Inbox 长历史核对共享
+
+提交 `5c1a813` 将三个 confirmed-sent 长历史测试中完全一致的结果核对提取为共享 helper `_assert_confirmed_sent_history_converged`（`tests/test_workflows/test_inbox_reply_flow.py`，从 2611 行起），直接接收各测试独立构造的 `expected_key`、`reply_text`、`expected_outbound_total`、`expected_scroll_calls` 等预期值，不从实际数据库结果反推预期。改动为 +68/−122 行，净减 54 行；`InboxReplyFlowTests` 的测试方法数保持 47。
+
+| 场景 / 测试方法 | 独有输入（历史条数 / 视图 / 裁切或残片 / 目标索引） | 独立预期键来源 | 滚动次数 | 唯一新增出站 / 出站总数 | 就地保留断言 |
+|---|---|---:|---:|---:|---|
+| 普通长历史 `test_confirmed_sent_scans_long_history_and_converges_without_sending` | 完整历史 6 条；视图 4 个（1 尾部 + 3 滚动）；无边界裁切；目标索引 5；含既有已知出站 | 测试内自行构造 `full_history` 后调用 `outbound_message_key_for_view(ref, _, full_history, 5)` | 3 | 1 / 2 | 重复调用返回 `confirmed_sent`/`already_closed`、`changed=False`、`repeat_send` 未调用、`read_conversation`/`inspect_page`/`scroll_conversation` 未调用；输入与历史构造保留在测试内 |
+| 边界裁切 `test_confirmed_sent_scans_clipped_boundary_history_and_converges_without_sending` | 完整历史 7 条；视图 3 个（1 尾部 + 2 滚动）；视图含 `boundary_clipped=True` 的局部/空残片与 `missing=("message_type_unresolved",)`；目标索引 6；含既有已知出站 | 测试内自行构造 `full_history` 后调用 `outbound_message_key_for_view(ref, _, full_history, 6)` | 2 | 1 / 2 | 重复调用 `already_closed`、`changed=False`、`repeat_send`/`read_conversation`/`scroll_conversation` 未调用；裁切标记与缺失原因保留在测试内 |
+| 真机式空残片/未知方向卡片 `test_confirmed_sent_tolerates_real_clipped_empty_card_and_unknown_card_history` | 完整历史 8 条；视图 3 个（1 尾部 + 2 滚动）；含无 `boundary_clipped` 标记的空卡片 `boundary_empty_card()` 与 UNKNOWN 方向的 `CARD`（带 bounds）；目标索引 7；本场景无既有已知出站 | 测试内自行构造 `full_history` 后调用 `outbound_message_key_for_view(ref, _, full_history, 7)` | 2 | 1 / 1 | 重复调用 `already_closed`、`changed=False`、`repeat_send`/`read_conversation`/`scroll_conversation` 未调用；空卡片、未知方向卡片与 bounds 构造保留在测试内 |
+
+**注错验证**：临时注入错误的 `expected_key` 后，三个相关测试 3/3 FAIL，失败标题分别定位到 `long_history`、`clipped_boundary`、`real_clipped_empty_card`；恢复正确输入后 `tests.test_workflows.test_inbox_reply_flow` 47/47 OK。helper 仍核对 `send_text` 零调用、`performed`/`sent`/`confirmed_sent`、目标入站可见、唯一新增出站（正文一致、`new_outbound_verified`）、待办 `answered` 及无未决发送，动作次数与滚动参数由各测试的独立预期值约束。
+
+### 13.3 门禁与保护边界
+
+- **门禁口径**：带语料 subset 根门禁与无语料 strict 是两套独立验收口径。本次在当前工作树仅运行 non-strict subset 根门禁 `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json -q`，当前 HEAD 实测 `executed=1308 passed=1261 skipped=47 failed=0 errors=0 manifest_mode=subset manifest_result=passed unregistered=0 reason_mismatch=0 missing=0 duplicate_actual=0`（工作树 `data/` 为空，清单 47 项均实际跳过；报告 §3.2 记录的带语料 subset 口径为 `missing=47`、0 skip）。无语料 strict 模式本次未运行。
+- **未改动范围**：47 项 skip 清单、CI 门禁、生产代码、测试代码、其他文档与索引均未修改；Git 路径校验、隐私边界与索引规则保持原样；未读取或提交真实数据、凭据，未操作设备或模型。
