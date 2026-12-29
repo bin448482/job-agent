@@ -67,9 +67,9 @@ PreferenceText = Annotated[str, Field(min_length=1, max_length=300)]
 class RolePreferences(StrictModel):
     """本机可选岗位方向偏好；公开仓库不内置任何具体行业或岗位清单。"""
 
-    priority: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100)]
-    avoid: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100)]
-    notes: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20)]
+    priority: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    avoid: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    notes: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20, repr=False)]
 
     @model_validator(mode="after")
     def terms_and_notes_are_nonblank_and_unique(self) -> "RolePreferences":
@@ -90,10 +90,10 @@ class RolePreferences(StrictModel):
 class HrPreferences(StrictModel):
     """可选本机回复偏好；缺失时使用中性安全默认，不假设任何个人偏好。"""
 
-    schema_version: Literal[1]
-    role_preferences: RolePreferences | None = None
-    reply_guidance: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20)]
-    sensitive_topics: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100)]
+    schema_version: Annotated[Literal[1], Field(repr=False)]
+    role_preferences: Annotated[RolePreferences | None, Field(repr=False)] = None
+    reply_guidance: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20, repr=False)]
+    sensitive_topics: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
     disclosure_note: Annotated[str | None, Field(max_length=300, repr=False)] = None
 
     @model_validator(mode="after")
@@ -115,11 +115,11 @@ class HrPreferences(StrictModel):
 class DecisionPreferences(StrictModel):
     """注入 HR 决策模型的最小可选偏好上下文。"""
 
-    role_priority: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100)]
-    role_avoid: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100)]
-    role_notes: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20)]
-    reply_guidance: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20)]
-    sensitive_topics: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100)]
+    role_priority: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    role_avoid: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
+    role_notes: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20, repr=False)]
+    reply_guidance: Annotated[list[PreferenceText], Field(default_factory=list, max_length=20, repr=False)]
+    sensitive_topics: Annotated[list[PreferenceTerm], Field(default_factory=list, max_length=100, repr=False)]
     disclosure_note: Annotated[str | None, Field(max_length=300, repr=False)] = None
 
 
@@ -183,7 +183,7 @@ class Profile(StrictModel):
     keeps_contact: bool
     new_job_greeting: Annotated[str | None, Field(max_length=500, repr=False)] = None
     salary_floor_k: Annotated[int | None, Field(ge=1, repr=False)] = None
-    preferences: HrPreferences | None = None
+    preferences: Annotated[HrPreferences | None, Field(repr=False)] = None
     facts: Annotated[list[ProfileFact], Field(max_length=500)]
 
     @model_validator(mode="after")
