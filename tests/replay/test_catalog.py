@@ -96,6 +96,19 @@ class CatalogLoaderTests(unittest.TestCase):
         with self.assertRaisesRegex(CatalogError, "path_outside_root"):
             self._load(catalog)
 
+    def test_rejects_invalid_source_dir(self) -> None:
+        """Reject source directories that escape, are absolute, or do not exist."""
+        for source_dir, reason in (
+            ("../outside", "path_outside_root"),
+            (str(self.root / "frame.xml"), "path_outside_root"),
+            ("absent-dir", "source_dir_missing"),
+        ):
+            with self.subTest(source_dir=source_dir):
+                catalog = json.loads(json.dumps(self.catalog))
+                catalog["runs"][0]["source_dir"] = source_dir
+                with self.assertRaisesRegex(CatalogError, f"^{reason}$"):
+                    self._load(catalog)
+
     def test_rejects_missing_file(self) -> None:
         """Reject a referenced evidence file that is absent locally."""
         catalog = json.loads(json.dumps(self.catalog))
@@ -327,6 +340,63 @@ class CatalogBuilderTests(unittest.TestCase):
             unread_run = next(run for run in result["runs"] if run["producer"] == "unread_visual")
             self.assertEqual(unread_run["frames"][0]["foreground"], {
                 "package": "synthetic.package", "activity": ".SyntheticActivity",
+            })
+
+    def test_builds_orphan_and_xml_only_frames_with_nested_foreground(self) -> None:
+        """Pair orphan PNGs and XML-only frames across producers without guessing metadata."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "acceptance"
+            output = Path(temp) / "analysis" / "catalog.json"
+            b1 = root / "jobs"
+            cleanup = root / "cleanup"
+            unread_parent = root / "unread" / "01-parent"
+            unread = unread_parent / "02-stage"
+            for directory in (b1, cleanup, unread):
+                directory.mkdir(parents=True)
+            _write_png(b1 / "orphan-attempt1-before.png")
+            (b1 / "orphan-attempt1.json").write_text(
+                json.dumps({"screen_size": [20, 30]}), encoding="utf-8")
+            (b1 / "only-attempt1-after.xml").write_text("<hierarchy />", encoding="utf-8")
+            _write_png(cleanup / "orphan-screen.png")
+            (cleanup / "orphan.json").write_text(
+                json.dumps({"screen_size": [20, 30]}), encoding="utf-8")
+            (unread_parent / "foreground.txt").write_text(
+                "topResumedActivity=ActivityRecord{synthetic u0 synthetic.package/.NestedActivity t1}",
+                encoding="utf-8")
+            _write_png(unread / "screen.png")
+
+            report = build_catalog(root, output)
+            result = load_catalog(output, root)
+            self.assertEqual(len(result["runs"]), 3)
+            self.assertEqual(report["frames"], 4)
+            self.assertEqual(report["pair_status"], {
+                "paired": 0, "xml_only": 1, "png_only": 3, "parse_failed": 0,
+            })
+            self.assertEqual(report["foreground_missing"], 3)
+            self.assertEqual(report["dimension_missing_or_conflict"], 2)
+            self.assertEqual(report["producer_coverage"]["b1_open"]["frames"], 2)
+            self.assertEqual(report["producer_coverage"]["b1_open"]["screen_size_present"], 0)
+            self.assertEqual(report["producer_coverage"]["cleanup_delete"]["frames"], 1)
+            self.assertEqual(report["producer_coverage"]["unread_visual"]["foreground_present"], 1)
+            frames = [frame for run in result["runs"] for frame in run["frames"]]
+            self.assertTrue(all(frame["pair_id"] is None for frame in frames))
+            b1_xml_only = next(
+                frame for frame in frames
+                if frame["files"]["xml"] and frame["files"]["xml"].endswith("only-attempt1-after.xml")
+            )
+            self.assertEqual(b1_xml_only["pair_status"], "xml_only")
+            self.assertIsNone(b1_xml_only["files"]["png"])
+            self.assertEqual(b1_xml_only["files"]["png_missing_reason"], "not_present")
+            self.assertEqual(b1_xml_only["unusable_reason"], "metadata_missing")
+            unread_frame = next(
+                frame for frame in frames
+                if frame["files"]["png"] and frame["files"]["png"].endswith("02-stage/screen.png")
+            )
+            self.assertEqual(unread_frame["pair_status"], "png_only")
+            self.assertIsNone(unread_frame["files"]["xml"])
+            self.assertEqual(unread_frame["files"]["xml_missing_reason"], "not_present")
+            self.assertEqual(unread_frame["foreground"], {
+                "package": "synthetic.package", "activity": ".NestedActivity",
             })
 
 
