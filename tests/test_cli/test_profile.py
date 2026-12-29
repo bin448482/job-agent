@@ -3,11 +3,13 @@
 import json
 import tempfile
 import unittest
+from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from cli.commands import _profile_store
 from cli.main import _make_parser, main
 from config.settings import Settings
 from database.queries import open_db
@@ -21,6 +23,26 @@ class ProfileCliTests(unittest.TestCase):
         """让每次派生简历输出都落在测试临时目录。"""
 
         (Path.cwd() / "data").mkdir(exist_ok=True)
+
+    @contextmanager
+    def _synthetic_root(self):
+        """在忽略目录下创建临时工作区；仅其内路径按已忽略处理，其它路径回退真实 Git 检查。"""
+
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
+            root = Path(directory).resolve()
+            real_check = _profile_store.is_git_ignored
+
+            def scoped_check(path, *, cwd=None):
+                """只把明确指定的临时工作区内路径视为已忽略，未知路径仍调用真实检查。"""
+
+                target = Path(path).resolve()
+                if target == root or root in target.parents:
+                    return True
+                return real_check(path, cwd=cwd)
+
+            with patch("cli.commands._profile_store.is_git_ignored", new=scoped_check), \
+                    patch("cli.commands.profile.is_git_ignored", new=scoped_check):
+                yield root
 
     def _run(self, arguments, db_path=None):
         """patch 配置后运行真实 CLI 并返回退出码与 stdout。"""
@@ -85,8 +107,7 @@ class ProfileCliTests(unittest.TestCase):
     def test_init_default_disclosure_is_independent_developer_not_official(self):
         """未传 --disclosure 时采用含项目实现链接的默认披露；自定义披露仍原样保留。"""
 
-        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
-            root = Path(directory)
+        with self._synthetic_root() as root:
             default_path = root / "default.local.json"
             code, output = self._run([
                 "profile", "init", "--profile", str(default_path),
@@ -197,8 +218,7 @@ class ProfileCliTests(unittest.TestCase):
         from llm.preflight import load_profile, project_profile
         from workflows.boss.hr_decision import decide_hr_intent
 
-        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
-            root = Path(directory)
+        with self._synthetic_root() as root:
             profile_path = root / "new-user.local.json"
             code, output = self._run([
                 "profile", "init", "--profile", str(profile_path),
@@ -350,8 +370,7 @@ class ProfileCliTests(unittest.TestCase):
     def test_apply_retires_removed_and_rolls_back(self):
         """全选确认带数字提示；移除条目退役；派生写失败时画像原样保留。"""
 
-        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
-            root = Path(directory)
+        with self._synthetic_root() as root:
             profile_path = root / "candidate.local.json"
             code, output = self._run([
                 "profile", "init", "--profile", str(profile_path),
@@ -438,8 +457,7 @@ class ProfileCliTests(unittest.TestCase):
     def test_import_resume_json_round_trip(self):
         """已知权限字段被剥离后规范输出；未知字段仍整份拒绝。"""
 
-        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
-            root = Path(directory)
+        with self._synthetic_root() as root:
             source = root / "source.json"
             source.write_text(json.dumps({
                 "schema_version": 1, "revision": 0,
@@ -482,8 +500,7 @@ class ProfileCliTests(unittest.TestCase):
         from tests.test_cli.test_inbox_local import TestInboxSupplement
 
         helper = TestInboxSupplement()
-        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
-            root = Path(directory)
+        with self._synthetic_root() as root:
             db_path, profile_path = root / "synthetic.sqlite3", root / "profile.local.json"
             helper._database(db_path, two=True)
             helper._write_profile(profile_path)
@@ -564,8 +581,7 @@ class ProfileCliTests(unittest.TestCase):
         from tests.test_cli.test_inbox_local import TestInboxSupplement
 
         helper = TestInboxSupplement()
-        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
-            root = Path(directory)
+        with self._synthetic_root() as root:
             db_path = root / "extract.sqlite3"
             profile_path = root / "profile.local.json"
             self._extract_database(db_path)
@@ -631,8 +647,7 @@ class ProfileCliTests(unittest.TestCase):
         from tests.test_cli.test_inbox_local import TestInboxSupplement
 
         helper = TestInboxSupplement()
-        with tempfile.TemporaryDirectory(dir=Path.cwd() / "data") as directory:
-            root = Path(directory)
+        with self._synthetic_root() as root:
             db_path = root / "extract.sqlite3"
             profile_path = root / "profile.local.json"
             self._extract_database(db_path)
