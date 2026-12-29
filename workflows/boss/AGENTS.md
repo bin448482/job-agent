@@ -79,7 +79,7 @@
 - `__init__.py`：按需导出入口、operation ID、结果类型和 HR 适配，避免新职位导入未读语义依赖。
 - `new_jobs.py`：通知导航、职位发现/保存、岗位方向过滤（`job_role_filter`、`skipped_role_mismatch`/`skipped_role_uncertain`）、固定招呼、沟通/发送（含不匹配建议层 `not_performed` 跳过）、额度/冷却、遗留 unknown `conversation_start` 现场恢复收敛及收尾。
 - `hr_decision.py`：Pydantic v2/外置提示词的意图、事实/证据/披露/薪资校验与等待话术；调用 `role_fit.py` 通用岗位匹配分级、`role_fit` 字段与顶部动作最终门控；不操作设备、不写业务库、不发送。
-- `role_fit.py`：纯函数岗位匹配分级 matched/uncertain/mismatch，读取本机可选偏好的优先/排除方向词项、画像 `salary_floor_k` 与岗位标题/公司/职责/薪资/合同；无偏好中性默认；无岗位上下文的纯交换微信/附件请求卡保守判 `uncertain/role_context_missing`；不含正文、不操作设备或数据库。
+- `role_fit.py`：纯函数岗位匹配分级 matched/uncertain/mismatch，读取本机可选偏好 `role_preferences.priority`/`avoid` 词项、画像 `salary_floor_k` 与岗位标题/公司/职责/薪资/合同；无偏好中性默认；无岗位上下文的纯交换微信/附件请求卡保守判 `uncertain/role_context_missing`；不含正文、不操作设备或数据库。
 - `unread_messages.py`：run_unread_message_batch 校验后委托正式图，保留列表读取/决策视图/发送预留 helper；所有路径需要 Profile/语义适配，不设跳过模型的仅采集分支。
 - `unread_graph.py`：正式图公共兼容导出（run_unread_graph/build_unread_graph/状态/常量）及既有测试 monkeypatch 转发；实现已拆入 unread/，CLI 单会话目标也用该入口。`run_unread_graph(max_seconds=None)` 表示无总时效（`auto run` 未读使用）；递归上限固定 50,000，局部设备调用与恢复/滚动边界不变。
 - `unread/`：持久化图实现，graph.py 装配/执行、state.py 状态、runtime.py 进程缓存、helpers.py 共用计算、routes.py 路由、nodes.py 聚合节点、nodes_base.py 共享操作、nodes_entry.py 入口/筛选、nodes_capture.py 采集/断点、nodes_actions.py 顶部/删除（resume 内嵌附件请求唯一同意与显式目标 holding 恢复决定）、nodes_actions_records.py 顶部动作预留/审计与 unknown 跟进节点 mixin、nodes_actions_helpers.py 顶部动作纯判定/解析/结果整理 helper（由 `nodes_actions` 重导出并保留既有 patch 锚点）、nodes_reply.py 回复（holding 恢复追加一次确认预留与发送后待办对账）、nodes_exit.py 收尾、__init__.py 包入口；不把聊天正文放图状态。

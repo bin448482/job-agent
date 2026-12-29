@@ -1,6 +1,6 @@
 # tests/test_cli/ 目录指南
 
-本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出、退出码与业务装配合同（共 256 个测试方法）；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`。全部测试使用临时七表库、替身设备/动作与合成 XML，不读取真实画像或 `.env`，不操作真实设备或模型。
+本目录使用标准库 unittest 和合成输入维护 CLI 参数、路由、输出、退出码与业务装配合同（共 257 个测试方法）；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`。全部测试使用临时七表库、替身设备/动作与合成 XML，不读取真实画像或 `.env`，不操作真实设备或模型。
 
 ## 文件索引
 
