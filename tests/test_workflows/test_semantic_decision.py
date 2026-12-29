@@ -1045,6 +1045,89 @@ class RoleFitDecisionTests(unittest.TestCase):
         self.assertNotIn(self.AVOID_TERM, prompt_text)
         self.assertNotIn(self.SENSITIVE_TOPIC, prompt_text)
 
+    def test_preferences_repr_hides_values_and_keeps_serialization_projection(self):
+        """偏好对象 repr 不泄露任何偏好值，同时保持 JSON 序列化、校验与模型请求投影。"""
+
+        from llm.preferences import decision_preferences
+        from llm.schemas import HrPreferences, RolePreferences
+
+        markers = {
+            "priority": "repr_priority_marker",
+            "avoid": "repr_avoid_marker",
+            "notes": "repr_notes_marker",
+            "reply_guidance": "repr_guidance_marker",
+            "sensitive_topics": "repr_sensitive_marker",
+            "disclosure_note": "repr_disclosure_marker",
+        }
+        preferences = self._preferences(
+            priority_terms=[markers["priority"]],
+            avoid_terms=[markers["avoid"]],
+            notes=[markers["notes"]],
+            reply_guidance=[markers["reply_guidance"]],
+            sensitive_topics=[markers["sensitive_topics"]],
+            disclosure_note=markers["disclosure_note"],
+        )
+        profile = self._synthetic_profile(preferences)
+        decision_prefs = decision_preferences(preferences)
+        self.assertIsNotNone(decision_prefs)
+
+        rendered = "\n".join((
+            repr(preferences.role_preferences),
+            repr(preferences),
+            repr(decision_prefs),
+            repr(profile),
+        ))
+        for marker in markers.values():
+            self.assertNotIn(marker, rendered)
+
+        expected_hr_dump = {
+            "schema_version": 1,
+            "role_preferences": {
+                "priority": [markers["priority"]],
+                "avoid": [markers["avoid"]],
+                "notes": [markers["notes"]],
+            },
+            "reply_guidance": [markers["reply_guidance"]],
+            "sensitive_topics": [markers["sensitive_topics"]],
+            "disclosure_note": markers["disclosure_note"],
+        }
+        dumped = profile.model_dump()
+        self.assertEqual(dumped["preferences"], expected_hr_dump)
+        self.assertEqual(json.loads(profile.model_dump_json())["preferences"], expected_hr_dump)
+        self.assertEqual(HrPreferences.model_validate(expected_hr_dump), preferences)
+        self.assertEqual(
+            RolePreferences.model_validate(expected_hr_dump["role_preferences"]),
+            preferences.role_preferences,
+        )
+        self.assertEqual(decision_prefs.model_dump(), {
+            "role_priority": [markers["priority"]],
+            "role_avoid": [markers["avoid"]],
+            "role_notes": [markers["notes"]],
+            "reply_guidance": [markers["reply_guidance"]],
+            "sensitive_topics": [markers["sensitive_topics"]],
+            "disclosure_note": markers["disclosure_note"],
+        })
+
+        captured = {}
+
+        def transport(_url, _headers, body, _timeout):
+            """记录请求业务输入后返回命中优先词的合成决策。"""
+
+            captured["body"] = json.loads(body)
+            target = f"您好，我们招聘 {markers['priority']} 专员，可以聊聊吗？"
+            content = json.dumps(self._output(target), ensure_ascii=False)
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": content}}]}, ensure_ascii=False,
+            ).encode("utf-8")
+
+        target = f"您好，我们招聘 {markers['priority']} 专员，可以聊聊吗？"
+        result = self._decide(profile, target, self._output(target), transport=transport)
+        self.assertTrue(result.valid, result.error_code)
+        user_content = captured["body"]["messages"][1]["content"]
+        marker = "请按上述合同只返回一个结果 JSON。\n"
+        request_payload = json.loads(user_content.split(marker, 1)[1])
+        self.assertEqual(request_payload["preferences"], decision_prefs.model_dump())
+
     def test_configured_role_preferences_gate(self):
         """配置优先/排除偏好后按确定性分级处理，混合与未命中均保守转人工。"""
 
