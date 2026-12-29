@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
+import os
 import re
 import struct
 import xml.etree.ElementTree as ET
@@ -42,6 +44,36 @@ def _id(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
+def _index_corpus(root: Path) -> dict[Path, dict[str, str]]:
+    """单次遍历语料目录，按平台规则记录文件名映射供存在性判断复用。"""
+    files_by_dir: dict[Path, dict[str, str]] = {}
+    for directory, _subdirectories, filenames in os.walk(root):
+        files_by_dir[Path(directory)] = {os.path.normcase(name): name for name in filenames}
+    return files_by_dir
+
+
+def _has_name(names: dict[str, str], name: str) -> bool:
+    """按当前平台的文件名规则判断目录中是否存在指定文件。"""
+    return os.path.normcase(name) in names
+
+
+def _cached_json(
+    path: Path, cache: dict[Path, Any], files_by_dir: dict[Path, dict[str, str]],
+) -> Any:
+    """单次构建内每个 JSON 证据文件只读取解析一次，缺失文件不触发打开。"""
+    if path in cache:
+        return cache[path]
+    if not _has_name(files_by_dir.get(path.parent, {}), path.name):
+        payload = None
+    else:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = None
+    cache[path] = payload
+    return payload
+
+
 def _image_size(path: Path) -> tuple[int, int] | None:
     """Read PNG dimensions from the IHDR header only."""
     try:
@@ -54,14 +86,11 @@ def _image_size(path: Path) -> tuple[int, int] | None:
         return None
 
 
-def _screen_size(metadata: Path | None) -> dict[str, int] | None:
+def _screen_size(metadata: Path | None, read_json: Any) -> dict[str, int] | None:
     """Return valid screen dimensions from a recognized JSON record."""
-    if metadata is None or not metadata.is_file():
+    if metadata is None:
         return None
-    try:
-        payload = json.loads(metadata.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    payload = read_json(metadata)
     value = payload.get("screen_size") if isinstance(payload, dict) else None
     if isinstance(value, dict):
         width, height = value.get("width"), value.get("height")
@@ -74,14 +103,11 @@ def _screen_size(metadata: Path | None) -> dict[str, int] | None:
     return None
 
 
-def _foreground_json(path: Path | None) -> dict[str, str] | None:
+def _foreground_json(path: Path | None, read_json: Any) -> dict[str, str] | None:
     """Read package/activity from the producer's same-stage JSON evidence."""
     if path is None:
         return None
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    payload = read_json(path)
     if isinstance(payload, dict):
         nested = payload.get("foreground", payload)
         if isinstance(nested, dict):
@@ -120,22 +146,19 @@ def _inspect_xml(xml_path: Path) -> tuple[bool, frozenset[str] | None]:
 
 def _page_type(
     xml_path: Path | None, metadata: Path | None, foreground: dict[str, str] | None,
-    xml_ids: frozenset[str] | None,
+    xml_ids: frozenset[str] | None, read_json: Any,
 ) -> str:
     """Prefer an explicit page_kind; otherwise use narrow exact UI signatures."""
-    if metadata is not None and metadata.is_file():
-        try:
-            data = json.loads(metadata.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and "page_kind" in data:
-                label = data["page_kind"]
-                page_types = {
-                    "job_detail": "detail", "messages": "messages", "chat": "chat",
-                    "dialog": "dialog", "jobs": "other", "home": "other",
-                    "login": "other", "unknown": "other",
-                }
-                return page_types.get(label, "other") if isinstance(label, str) else "other"
-        except (OSError, json.JSONDecodeError):
-            pass
+    if metadata is not None:
+        data = read_json(metadata)
+        if isinstance(data, dict) and "page_kind" in data:
+            label = data["page_kind"]
+            page_types = {
+                "job_detail": "detail", "messages": "messages", "chat": "chat",
+                "dialog": "dialog", "jobs": "other", "home": "other",
+                "login": "other", "unknown": "other",
+            }
+            return page_types.get(label, "other") if isinstance(label, str) else "other"
     if xml_path is None or xml_ids is None:
         return "other"
     ids = set(xml_ids)
@@ -171,16 +194,18 @@ def _parse_failed(xml_path: Path | None) -> bool:
         return True
 
 
-def _relative(root: Path, path: Path | None) -> str | None:
-    """Encode an evidence file as a path relative to the corpus root."""
-    return path.relative_to(root).as_posix() if path is not None else None
+def _relative(relative_dir: str, path: Path | None) -> str | None:
+    """Encode an evidence file relative to the corpus root from its directory prefix."""
+    if path is None:
+        return None
+    return path.name if relative_dir == "." else f"{relative_dir}/{path.name}"
 
 
 def _frame(
-    root: Path, producer: str, directory: Path, xml_path: Path | None,
+    relative_dir: str, producer: str, directory: Path, xml_path: Path | None,
     png_path: Path | None, metadata: Path | None, foreground_json: Path | None,
     foreground_txt: Path | None, sequence: int, pair_key: str | None, phase: str,
-    xml_info: Any,
+    xml_info: Any, read_json: Any,
 ) -> dict[str, Any]:
     """Build one frame with provenance, boundary, integrity, and device metadata."""
     failed, xml_ids = xml_info(xml_path)
@@ -188,15 +213,15 @@ def _frame(
         "paired" if xml_path is not None and png_path is not None and pair_key else
         "xml_only" if xml_path is not None else "png_only"
     )
-    profile = _screen_size(metadata)
-    image_size = _image_size(png_path) if png_path is not None else None
+    profile = _screen_size(metadata, read_json)
+    image_size = _image_size(png_path) if png_path is not None and profile is not None else None
     unusable = None
     if profile is None or (png_path is not None and image_size is None):
         unusable = "metadata_missing"
     elif image_size is not None and image_size != (profile["width"], profile["height"]):
         unusable = "dimension_mismatch"
-    rel_xml, rel_png = _relative(root, xml_path), _relative(root, png_path)
-    foreground = _foreground_json(foreground_json) or _foreground_text(foreground_txt)
+    rel_xml, rel_png = _relative(relative_dir, xml_path), _relative(relative_dir, png_path)
+    foreground = _foreground_json(foreground_json, read_json) or _foreground_text(foreground_txt)
     return {
         "frame_id": _id(f"{producer}:{rel_xml or rel_png}"),
         "seq": sequence,
@@ -209,7 +234,7 @@ def _frame(
         "foreground": foreground,
         "pair_status": status,
         "pair_id": _id(f"{producer}:{pair_key}") if pair_key and status in {"paired", "parse_failed"} else None,
-        "page_type": _page_type(xml_path, foreground_json or metadata, foreground, xml_ids),
+        "page_type": _page_type(xml_path, foreground_json or metadata, foreground, xml_ids, read_json),
         "label_confidence": "inferred",
         "boundary": {"step_id": _id(f"{producer}:{phase}"), "phase": phase,
                      "is_step_start": phase in {"before", "open"},
@@ -219,13 +244,14 @@ def _frame(
     }
 
 
-def _nearest_foreground_txt(directory: Path, root: Path) -> Path | None:
+def _nearest_foreground_txt(
+    directory: Path, root: Path, files_by_dir: dict[Path, dict[str, str]],
+) -> Path | None:
     """Find unread foreground metadata in this capture's containing run."""
     current = directory
     while current == root or root in current.parents:
-        candidate = current / "foreground.txt"
-        if candidate.is_file():
-            return candidate
+        if _has_name(files_by_dir.get(current, {}), "foreground.txt"):
+            return current / "foreground.txt"
         if current == root:
             break
         current = current.parent
@@ -234,6 +260,7 @@ def _nearest_foreground_txt(directory: Path, root: Path) -> Path | None:
 
 def _discover(
     root: Path, producer: str, xml_files: list[Path], xml_info: Any,
+    files_by_dir: dict[Path, dict[str, str]], read_json: Any,
 ) -> list[dict[str, Any]]:
     """Scan one producer and pair only explicitly defined names and phases."""
     groups: dict[Path, list[dict[str, Any]]] = {}
@@ -243,6 +270,7 @@ def _discover(
         if match is None:
             continue
         directory = xml_path.parent
+        directory_files = files_by_dir.get(directory, {})
         foreground_json = None
         foreground_txt = None
         if producer == "b1_open":
@@ -258,14 +286,14 @@ def _discover(
             pair_key = source_phase
             phase = source_phase if source_phase in {"before", "after", "open", "close"} else "capture"
         else:
-            foreground_txt = _nearest_foreground_txt(directory, root)
-            if foreground_txt is None and not (directory / "screen.png").is_file():
+            foreground_txt = _nearest_foreground_txt(directory, root, files_by_dir)
+            if foreground_txt is None and not _has_name(directory_files, "screen.png"):
                 continue
             phase = "capture"
             png_path = directory / "screen.png"
             metadata = None
-            pair_key = f"{directory.as_posix()}:same_stage" if png_path.is_file() else None
-        if not png_path.is_file():
+            pair_key = f"{directory.as_posix()}:same_stage" if _has_name(directory_files, "screen.png") else None
+        if not _has_name(directory_files, png_path.name):
             png_path = None
         else:
             consumed_png.add(png_path)
@@ -276,13 +304,14 @@ def _discover(
         })
 
     if producer == "b1_open":
-        for directory in {path.parent for path in root.rglob("*.png")}:
-            for png_path in directory.glob("*.png"):
-                match = re.match(r"^(?P<base>.+-attempt\d+)-(?P<phase>before|after)\.png$", png_path.name)
+        for directory, names in files_by_dir.items():
+            for png_name in sorted(name for name in names.values() if fnmatch.fnmatch(name, "*.png")):
+                png_path = directory / png_name
+                match = re.match(r"^(?P<base>.+-attempt\d+)-(?P<phase>before|after)\.png$", png_name)
                 if match is None or png_path in consumed_png:
                     continue
                 base, phase = match.group("base"), match.group("phase")
-                if not (directory / f"{base}-{phase}.xml").is_file():
+                if not _has_name(names, f"{base}-{phase}.xml"):
                     groups.setdefault(directory, []).append({
                         "xml": None, "png": png_path, "metadata": directory / f"{base}.json",
                         "foreground_json": None, "foreground_txt": None,
@@ -290,10 +319,11 @@ def _discover(
                     })
                     consumed_png.add(png_path)
     elif producer == "cleanup_delete":
-        for directory in {path.parent for path in root.rglob("*-screen.png")}:
-            for png_path in directory.glob("*-screen.png"):
+        for directory, names in files_by_dir.items():
+            for png_name in sorted(name for name in names.values() if fnmatch.fnmatch(name, "*-screen.png")):
+                png_path = directory / png_name
                 source_phase = png_path.name[:-len("-screen.png")]
-                if not (directory / f"{source_phase}-ui.xml").is_file():
+                if not _has_name(names, f"{source_phase}-ui.xml"):
                     groups.setdefault(directory, []).append({
                         "xml": None, "png": png_path, "metadata": directory / f"{source_phase}.json",
                         "foreground_json": directory / f"{source_phase}-foreground.json",
@@ -301,10 +331,12 @@ def _discover(
                     })
                     consumed_png.add(png_path)
     else:
-        for directory in {path.parent for path in root.rglob("screen.png")}:
+        for directory, names in files_by_dir.items():
+            if not _has_name(names, "screen.png"):
+                continue
             png_path = directory / "screen.png"
-            foreground_txt = _nearest_foreground_txt(directory, root)
-            if foreground_txt is not None and not (directory / "ui.xml").is_file():
+            foreground_txt = _nearest_foreground_txt(directory, root, files_by_dir)
+            if foreground_txt is not None and not _has_name(names, "ui.xml"):
                 groups.setdefault(directory, []).append({
                     "xml": None, "png": png_path, "metadata": None,
                     "foreground_json": None, "foreground_txt": foreground_txt,
@@ -314,16 +346,16 @@ def _discover(
 
     runs: list[dict[str, Any]] = []
     for directory, entries in groups.items():
+        relative_dir = directory.relative_to(root).as_posix()
         frames = [
-            _frame(root, producer, directory, entry["xml"], entry["png"], entry["metadata"],
+            _frame(relative_dir, producer, directory, entry["xml"], entry["png"], entry["metadata"],
                    entry["foreground_json"], entry["foreground_txt"], index,
-                   entry["pair_key"], entry["phase"], xml_info)
-            for index, entry in enumerate(sorted(entries, key=lambda item: str(item["xml"] or item["png"])), 1)
+                   entry["pair_key"], entry["phase"], xml_info, read_json)
+            for index, entry in enumerate(sorted(entries, key=lambda item: (item["xml"] or item["png"]).name), 1)
         ]
-        profiles = [value for entry in entries if (value := _screen_size(entry["metadata"])) is not None]
+        profiles = [value for entry in entries if (value := _screen_size(entry["metadata"], read_json)) is not None]
         unique_profiles = {json.dumps(value, sort_keys=True) for value in profiles}
         profile = profiles[0] if len(unique_profiles) == 1 else None
-        relative_dir = directory.relative_to(root).as_posix()
         runs.append({
             "run_id": _id(f"{producer}:{relative_dir}"),
             "scenario": {"b1_open": "new_jobs", "cleanup_delete": "cleanup", "unread_visual": "unread_messages"}[producer],
@@ -356,8 +388,15 @@ def build_catalog(corpus_root: Path, output_path: Path) -> dict[str, Any]:
                 }
                 for run in previous["runs"] for frame in run["frames"]
             }
-    xml_files = sorted(root.rglob("*.xml"))
+    files_by_dir = _index_corpus(root)
+    xml_files = sorted(
+        directory / name
+        for directory, names in files_by_dir.items()
+        for name in names.values()
+        if fnmatch.fnmatch(name, "*.xml")
+    )
     xml_cache: dict[Path, tuple[bool, frozenset[str] | None]] = {}
+    json_cache: dict[Path, Any] = {}
 
     def inspect_xml(path: Path | None) -> tuple[bool, frozenset[str] | None]:
         """在单次构建内复用 XML 解析结果，避免同一文件被多次解析。"""
@@ -369,9 +408,13 @@ def build_catalog(corpus_root: Path, output_path: Path) -> dict[str, Any]:
             xml_cache[path] = cached
         return cached
 
+    def read_json(path: Path) -> Any:
+        """在单次构建内复用 JSON 解析结果，缺失文件不尝试打开。"""
+        return _cached_json(path, json_cache, files_by_dir)
+
     runs = [
         run for producer in PRODUCER_PATTERNS
-        for run in _discover(root, producer, xml_files, inspect_xml)
+        for run in _discover(root, producer, xml_files, inspect_xml, files_by_dir, read_json)
     ]
     frames = [frame for run in runs for frame in run["frames"]]
     carried_over_labels = 0
@@ -403,16 +446,16 @@ def build_catalog(corpus_root: Path, output_path: Path) -> dict[str, Any]:
                     continue
                 xml_path = root / relative_xml
                 match = PRODUCER_PATTERNS[producer].match(xml_path.name)
-                if match and _screen_size(xml_path.parent / f"{match.group('base')}.json") is not None:
+                if match and _screen_size(
+                    xml_path.parent / f"{match.group('base')}.json", read_json,
+                ) is not None:
                     known_sizes += 1
             producer_coverage[producer]["screen_size_present"] = known_sizes
     classified_xml = {
         frame["files"]["xml"] for frame in frames if frame["files"]["xml"] is not None
     }
-    unmatched = [
-        path for path in xml_files
-        if path.relative_to(root).as_posix() not in classified_xml
-    ]
+    classified_xml_paths = {root / relative for relative in classified_xml}
+    unmatched = [path for path in xml_files if path not in classified_xml_paths]
     unmatched_reasons = Counter()
     for path in unmatched:
         if re.search(r"attempt\d+", path.name, re.IGNORECASE):

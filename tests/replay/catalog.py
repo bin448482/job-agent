@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -36,29 +38,44 @@ def _relative_file(
         resolved_parent = directory_cache.get(parent)
         if resolved_parent is None:
             resolved_parent = parent.resolve()
+            if not resolved_parent.is_relative_to(resolved_root):
+                raise CatalogError("path_outside_root")
             directory_cache[parent] = resolved_parent
         resolved = resolved_parent / candidate.name
-        if not resolved.is_relative_to(resolved_root):
-            raise CatalogError("path_outside_root")
-        if resolved.is_symlink():
-            resolved = resolved.resolve()
-            if not resolved.is_relative_to(resolved_root):
-                raise CatalogError("path_outside_root")
     else:
         resolved = (resolved_root / candidate).resolve()
         if not resolved.is_relative_to(resolved_root):
             raise CatalogError("path_outside_root")
-    if not resolved.is_file():
+    try:
+        mode = os.lstat(resolved).st_mode
+    except OSError:
+        raise CatalogError("file_missing") from None
+    if stat.S_ISLNK(mode):
+        resolved = resolved.resolve()
+        if not resolved.is_relative_to(resolved_root):
+            raise CatalogError("path_outside_root")
+        if not resolved.is_file():
+            raise CatalogError("file_missing")
+    elif not stat.S_ISREG(mode):
         raise CatalogError("file_missing")
     return resolved
 
 
-def _relative_dir(resolved_root: Path, value: str) -> Path:
+def _relative_dir(
+    resolved_root: Path, value: str, directory_cache: dict[Path, Path] | None = None,
+) -> Path:
     """校验 source_dir 是语料根目录内的现存目录。"""
     candidate = Path(value)
-    resolved = (resolved_root / candidate).resolve()
-    if candidate.is_absolute() or not resolved.is_relative_to(resolved_root):
+    if candidate.is_absolute():
         raise CatalogError("path_outside_root")
+    key = resolved_root / candidate
+    resolved = directory_cache.get(key) if directory_cache is not None else None
+    if resolved is None:
+        resolved = key.resolve()
+        if not resolved.is_relative_to(resolved_root):
+            raise CatalogError("path_outside_root")
+        if directory_cache is not None:
+            directory_cache[key] = resolved
     if not resolved.is_dir():
         raise CatalogError("source_dir_missing")
     return resolved
@@ -81,7 +98,7 @@ def validate_catalog(data: dict[str, Any], corpus_root: Path) -> dict[str, Any]:
         source_dir = run.get("source_dir")
         if not isinstance(source_dir, str):
             raise CatalogError("source_dir_invalid")
-        _relative_dir(resolved_root, source_dir)
+        _relative_dir(resolved_root, source_dir, directory_cache)
         profile = run.get("device_profile")
         if profile is not None and (
             not isinstance(profile, dict)
