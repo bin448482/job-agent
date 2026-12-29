@@ -22,7 +22,7 @@ from llm import (
 )
 from llm.preflight import load_profile
 from llm.preflight import _is_pointer_fact
-from llm.schemas import Profile, ProfileFact
+from llm.schemas import HrPreferences, Profile, ProfileFact
 
 
 def _fact(fact_id: str, **overrides) -> ProfileFact:
@@ -381,6 +381,56 @@ class ResumeDataTests(unittest.TestCase):
                          ("internal_only", "原文保留", updated.source.revision))
         self.assertEqual(by_id["private_note"].model_dump(), profile.facts[2].model_dump())
         self.assertEqual(profile.model_dump(), before)
+
+    def test_apply_preserves_preferences_and_identity_behavior(self):
+        """apply 回写保留虚构占位 preferences 与身份/披露/招呼配置，不改既有事实降级语义。"""
+
+        preferences = HrPreferences.model_validate({
+            "schema_version": 1,
+            "role_preferences": {
+                "priority": ["example_priority_role"],
+                "avoid": ["example_avoid_role"],
+                "notes": ["Example placeholder note."],
+            },
+            "reply_guidance": ["Example placeholder reply preference."],
+            "sensitive_topics": ["example_sensitive_topic"],
+            "disclosure_note": "Example placeholder disclosure note.",
+        })
+        profile = _profile(
+            _fact("alpha", topic="旧主题", text="旧文本", section="experience"),
+            _fact("beta", topic="待退役", text="原文保留", section="project"),
+        ).model_copy(update={"preferences": preferences})
+        old_data = ResumeData(schema_version=1, revision=1, entries=[
+            ResumeEntry(id="alpha", section="experience", topic="旧主题", text="旧文本"),
+            ResumeEntry(id="beta", section="project", topic="待退役", text="原文保留"),
+        ])
+        new_data = ResumeData(schema_version=1, revision=1, entries=[
+            ResumeEntry(id="alpha", section="experience", topic="新主题", text="新文本", order=0),
+            ResumeEntry(id="gamma", section="skill", topic="新增", text="虚构新技能"),
+        ])
+        updated = apply_resume_data(
+            profile, old_data, new_data, confirmed_ids={"alpha"},
+            verified_at="2026-12-11T10:00:00+08:00",
+        )
+        self.assertEqual(updated.preferences, preferences)
+        self.assertEqual(updated.preferences.model_dump(), preferences.model_dump())
+        self.assertEqual(updated.identity, profile.identity)
+        self.assertEqual(updated.identity.disclosure, profile.identity.disclosure)
+        self.assertEqual(updated.new_job_greeting, profile.new_job_greeting)
+        self.assertEqual(updated.salary_floor_k, profile.salary_floor_k)
+        self.assertEqual(updated.keeps_contact, profile.keeps_contact)
+        by_id = {fact.id: fact for fact in updated.facts}
+        self.assertEqual((by_id["alpha"].handling, by_id["alpha"].source),
+                         ("answerable", "human_confirmed"))
+        self.assertEqual((by_id["beta"].handling, by_id["beta"].text),
+                         ("internal_only", "原文保留"))
+        self.assertEqual(by_id["gamma"].handling, "needs_human")
+        plain_profile = _profile(_fact("plain"))
+        plain_updated = apply_resume_data(
+            plain_profile, resume_data_from_profile(plain_profile),
+            resume_data_from_profile(plain_profile), confirmed_ids=set(),
+        )
+        self.assertIsNone(plain_updated.preferences)
 
     def test_apply_preserves_selected_existing_facts_without_refreshing_provenance(self):
         """preserved_ids keeps existing facts untouched while default confirmation still downgrades."""

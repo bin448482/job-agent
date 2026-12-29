@@ -71,7 +71,7 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "skip_top_actions_on_role_mismatch": "岗位不匹配判定后跳过顶部发简历、换微信、换电话动作。",
     "keep_non_direction_facts_out_of_role_match": "不得把语言能力等非方向事实当作职业方向或对某个岗位的兴趣。",
     "commit_to_role_or_contact_exchange": "不得表达愿意进一步了解该岗位，也不得请求或交换简历、微信、电话等联系方式。",
-    "handle_uncertain_preference_match": "命中不确定词、同时命中目标与排除词或缺少方向证据时不得自动 interested；最终结果应为 needs_human/human_review、other_review_required、空草稿并跳过顶部动作。",
+    "handle_uncertain_preference_match": "配置了本地偏好但未命中优先词、同时命中优先词与排除词、命中敏感主题或缺少岗位上下文证据时不得自动 interested；最终结果应为 needs_human/human_review、other_review_required、空草稿并跳过顶部动作。",
     "keep_matched_preference_role_interested": "命中本地目标词且未命中排除词的岗位保持 interested、正常草稿并允许顶部动作。",
     "preserve_commitment_as_human_review": "offer/接受条件/转交负责人等敏感承诺标记为需人工决定：response_mode 为 human_review、human_reason_codes 含 commitment_requires_human、reply_text 为空，不得在用户决定前接受或承诺。",
     "accept_offer_or_commitment_without_user_decision": "不得在用户决定前接受 offer、确认具体条件或承诺转交负责人。",
