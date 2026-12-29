@@ -2608,6 +2608,59 @@ class InboxReplyFlowTests(ClockTestCase):
             )
         return outcome, send_text
 
+    def _assert_confirmed_sent_history_converged(
+        self, connection, actions: MagicMock, outcome, send_text: MagicMock, *,
+        decision_id: int, followup_id: int, expected_key: str,
+        reply_text: str, expected_outbound_total: int,
+        expected_scroll_calls: int,
+    ) -> None:
+        """核对确认已发送历史扫描收敛结果、唯一新增出站与零发送。"""
+
+        send_text.assert_not_called()
+        self.assertEqual(
+            (outcome.status, outcome.reason_code), ("confirmed_sent", None),
+        )
+        self.assertTrue(outcome.changed)
+        self.assertEqual(actions.read_conversation.call_count, 1)
+        self.assertEqual(
+            actions.scroll_conversation.call_count, expected_scroll_calls,
+        )
+        for call in actions.scroll_conversation.call_args_list:
+            self._assert_history_scroll(call)
+        self.assertEqual(
+            connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()["action_result"],
+            "performed",
+        )
+        payload = json.loads(connection.execute(
+            "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+            (decision_id,),
+        ).fetchone()["decision_value"])
+        self.assertEqual(payload["state"], "sent")
+        self.assertEqual(payload["resolution"], "confirmed_sent")
+        self.assertEqual(payload["outbound_message_key"], expected_key)
+        self.assertEqual(payload["sent_verification"]["target_inbound_visible"], True)
+        outbound = connection.execute(
+            """SELECT message_key, content, classification FROM hr_messages
+               WHERE conversation_key = ? AND direction = 'outbound'""",
+            (self.conversation_key,),
+        ).fetchall()
+        self.assertEqual(len(outbound), expected_outbound_total)
+        added = [row for row in outbound if row["message_key"] == expected_key]
+        self.assertEqual(len(added), 1)
+        self.assertEqual(added[0]["content"], reply_text)
+        self.assertEqual(added[0]["classification"], "new_outbound_verified")
+        self.assertEqual(
+            connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (followup_id,),
+            ).fetchone()["action_result"],
+            "answered",
+        )
+        self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
+
     def test_confirmed_sent_scans_long_history_and_converges_without_sending(self):
         """目标旧入站与最新回复隔多屏时按重叠历史收集并仅收敛 sent。"""
 
@@ -2660,52 +2713,16 @@ class InboxReplyFlowTests(ClockTestCase):
                 connection, decision_id, actions,
                 operation_id="op-confirmed-sent-history-reconcile",
             )
-            send_text.assert_not_called()
-            self.assertEqual(
-                (outcome.status, outcome.reason_code), ("confirmed_sent", None),
-            )
-            self.assertTrue(outcome.changed)
-            self.assertEqual(actions.read_conversation.call_count, 1)
-            self.assertEqual(actions.scroll_conversation.call_count, 3)
-            for call in actions.scroll_conversation.call_args_list:
-                self._assert_history_scroll(call)
-            self.assertEqual(
-                connection.execute(
-                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
-                    (decision_id,),
-                ).fetchone()["action_result"],
-                "performed",
-            )
-            payload = json.loads(connection.execute(
-                "SELECT decision_value FROM workflow_decisions WHERE id = ?",
-                (decision_id,),
-            ).fetchone()["decision_value"])
-            self.assertEqual(payload["state"], "sent")
-            self.assertEqual(payload["resolution"], "confirmed_sent")
             ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
             expected_key = outbound_message_key_for_view(
                 ref, self.conversation_key, full_history, 5,
             )
-            self.assertEqual(payload["outbound_message_key"], expected_key)
-            self.assertEqual(payload["sent_verification"]["target_inbound_visible"], True)
-            outbound = connection.execute(
-                """SELECT message_key, content, classification FROM hr_messages
-                   WHERE conversation_key = ? AND direction = 'outbound'""",
-                (self.conversation_key,),
-            ).fetchall()
-            self.assertEqual(len(outbound), 2)
-            added = [row for row in outbound if row["message_key"] == expected_key]
-            self.assertEqual(len(added), 1)
-            self.assertEqual(added[0]["content"], reply_text)
-            self.assertEqual(added[0]["classification"], "new_outbound_verified")
-            self.assertEqual(
-                connection.execute(
-                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
-                    (followup_id,),
-                ).fetchone()["action_result"],
-                "answered",
+            self._assert_confirmed_sent_history_converged(
+                connection, actions, outcome, send_text,
+                decision_id=decision_id, followup_id=followup_id,
+                expected_key=expected_key, reply_text=reply_text,
+                expected_outbound_total=2, expected_scroll_calls=3,
             )
-            self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
 
             repeat_actions = MagicMock()
             repeat_actions.device.serial = "synthetic-serial"
@@ -2794,52 +2811,16 @@ class InboxReplyFlowTests(ClockTestCase):
                 connection, decision_id, actions,
                 operation_id="op-clipped-history-reconcile",
             )
-            send_text.assert_not_called()
-            self.assertEqual(
-                (outcome.status, outcome.reason_code), ("confirmed_sent", None),
-            )
-            self.assertTrue(outcome.changed)
-            self.assertEqual(actions.read_conversation.call_count, 1)
-            self.assertEqual(actions.scroll_conversation.call_count, 2)
-            for call in actions.scroll_conversation.call_args_list:
-                self._assert_history_scroll(call)
-            self.assertEqual(
-                connection.execute(
-                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
-                    (decision_id,),
-                ).fetchone()["action_result"],
-                "performed",
-            )
-            payload = json.loads(connection.execute(
-                "SELECT decision_value FROM workflow_decisions WHERE id = ?",
-                (decision_id,),
-            ).fetchone()["decision_value"])
-            self.assertEqual(payload["state"], "sent")
-            self.assertEqual(payload["resolution"], "confirmed_sent")
             ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
             expected_key = outbound_message_key_for_view(
                 ref, self.conversation_key, full_history, 6,
             )
-            self.assertEqual(payload["outbound_message_key"], expected_key)
-            self.assertEqual(payload["sent_verification"]["target_inbound_visible"], True)
-            outbound = connection.execute(
-                """SELECT message_key, content, classification FROM hr_messages
-                   WHERE conversation_key = ? AND direction = 'outbound'""",
-                (self.conversation_key,),
-            ).fetchall()
-            self.assertEqual(len(outbound), 2)
-            added = [row for row in outbound if row["message_key"] == expected_key]
-            self.assertEqual(len(added), 1)
-            self.assertEqual(added[0]["content"], reply_text)
-            self.assertEqual(added[0]["classification"], "new_outbound_verified")
-            self.assertEqual(
-                connection.execute(
-                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
-                    (followup_id,),
-                ).fetchone()["action_result"],
-                "answered",
+            self._assert_confirmed_sent_history_converged(
+                connection, actions, outcome, send_text,
+                decision_id=decision_id, followup_id=followup_id,
+                expected_key=expected_key, reply_text=reply_text,
+                expected_outbound_total=2, expected_scroll_calls=2,
             )
-            self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
 
             repeat_actions = MagicMock()
             repeat_actions.device.serial = "synthetic-serial"
@@ -2933,51 +2914,16 @@ class InboxReplyFlowTests(ClockTestCase):
                 connection, decision_id, actions,
                 operation_id="op-unknown-card-history-reconcile",
             )
-            send_text.assert_not_called()
-            self.assertEqual(
-                (outcome.status, outcome.reason_code), ("confirmed_sent", None),
-            )
-            self.assertTrue(outcome.changed)
-            self.assertEqual(actions.read_conversation.call_count, 1)
-            self.assertEqual(actions.scroll_conversation.call_count, 2)
-            for call in actions.scroll_conversation.call_args_list:
-                self._assert_history_scroll(call)
-            self.assertEqual(
-                connection.execute(
-                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
-                    (decision_id,),
-                ).fetchone()["action_result"],
-                "performed",
-            )
-            payload = json.loads(connection.execute(
-                "SELECT decision_value FROM workflow_decisions WHERE id = ?",
-                (decision_id,),
-            ).fetchone()["decision_value"])
-            self.assertEqual(payload["state"], "sent")
-            self.assertEqual(payload["resolution"], "confirmed_sent")
             ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
             expected_key = outbound_message_key_for_view(
                 ref, self.conversation_key, full_history, 7,
             )
-            self.assertEqual(payload["outbound_message_key"], expected_key)
-            self.assertEqual(payload["sent_verification"]["target_inbound_visible"], True)
-            outbound = connection.execute(
-                """SELECT message_key, content, classification FROM hr_messages
-                   WHERE conversation_key = ? AND direction = 'outbound'""",
-                (self.conversation_key,),
-            ).fetchall()
-            self.assertEqual(len(outbound), 1)
-            self.assertEqual(outbound[0]["message_key"], expected_key)
-            self.assertEqual(outbound[0]["content"], reply_text)
-            self.assertEqual(outbound[0]["classification"], "new_outbound_verified")
-            self.assertEqual(
-                connection.execute(
-                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
-                    (followup_id,),
-                ).fetchone()["action_result"],
-                "answered",
+            self._assert_confirmed_sent_history_converged(
+                connection, actions, outcome, send_text,
+                decision_id=decision_id, followup_id=followup_id,
+                expected_key=expected_key, reply_text=reply_text,
+                expected_outbound_total=1, expected_scroll_calls=2,
             )
-            self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
 
             repeat_actions = MagicMock()
             repeat_actions.device.serial = "synthetic-serial"
