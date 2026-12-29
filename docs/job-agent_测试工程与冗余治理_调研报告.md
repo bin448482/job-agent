@@ -551,3 +551,93 @@ python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.t
 
 - **门禁口径**：带语料 subset 根门禁与无语料 strict 是两套独立验收口径。本次在当前工作树仅运行 non-strict subset 根门禁 `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json -q`，当前 HEAD 实测 `executed=1308 passed=1261 skipped=47 failed=0 errors=0 manifest_mode=subset manifest_result=passed unregistered=0 reason_mismatch=0 missing=0 duplicate_actual=0`（工作树 `data/` 为空，清单 47 项均实际跳过；报告 §3.2 记录的带语料 subset 口径为 `missing=47`、0 skip）。无语料 strict 模式本次未运行。
 - **未改动范围**：47 项 skip 清单、CI 门禁、生产代码、测试代码、其他文档与索引均未修改；Git 路径校验、隐私边界与索引规则保持原样；未读取或提交真实数据、凭据，未操作设备或模型。
+
+## 14. W8 四组同基线对照实验
+
+本节按第 4.2、第 8 节 W8 要求补齐未完成的四组独立对照，只在本报告文末追加记录；未修改生产代码、测试代码、skip 清单、CI、索引或其他文档，未安装依赖，未读取真实数据、画像、凭据或本机数据，未操作设备、网络或模型，未执行 git push。
+
+### 14.1 基线与环境
+
+- **基线提交**：`493e81d3e7e469676e8663b8de0cf517eb02437e`（派发时当前 worktree HEAD）。
+- **环境**：Windows 11（`Windows-11-10.0.26300-SP0`）、Python 3.13.5（64 位）、标准库 unittest，同一台机器同一时段串行运行。
+- **统一入口**：每组在各自副本中以独立进程执行 `python -m unittest tests.replay.test_unread_graph_replay -v`；所有组均设置 `PYTHONDONTWRITEBYTECODE=1`，避免首次运行生成字节码缓存造成轮次间差异。
+- **测试范围**：`tests/replay/test_unread_graph_replay.py` 的 `UnreadGraphReplayTests` 共 12 个测试方法；四组使用相同文件内容，仅切换本任务指定的两处开关，测试方法集合与执行顺序完全一致（12 次运行提取的测试 ID 序列唯一）。
+
+### 14.2 四组定义与临时变体构造
+
+| 组别 | 时钟开关 | 临时库开关 | 测试文件两处开关 | 说明 |
+|---|---|---|---|---|
+| A | 原始 | 原始 | `unittest.TestCase` + `open_db(database_path)` | 改动前基线 |
+| B | 确定性时钟 | 原始 | `ClockTestCase` + `open_db(database_path)` | 仅确定性时钟 |
+| C | 原始 | 临时库模板 | `unittest.TestCase` + `initialized_db(database_path)` | 仅库模板 |
+| D | 确定性时钟 | 临时库模板 | `ClockTestCase` + `initialized_db(database_path)` | 当前实现（两者合用） |
+
+- **构造方式（不提交脚本）**：在仓库外会话临时目录用 `git archive --format=zip HEAD` 导出 `493e81d` 快照并解包，得到不含 `.git`、未跟踪文件、`.env` 或 `data/` 的基线副本；复制出 A/B/C/D 四个副本，仅对 `tests/replay/test_unread_graph_replay.py` 做两处开关替换：类基类在 `unittest.TestCase` 与 `ClockTestCase` 间切换（相应增删 `ClockTestCase` 导入），`_run` 中 `connection = ...` 在 `open_db(database_path)` 与 `initialized_db(database_path)` 间切换（A/B 恢复 `open_db` 导入并移除 `initialized_db` 导入，C/A 移除 `ClockTestCase` 导入）。逐组比对副本与基线文件，确认差异只包含上述开关行；生产代码及其余文件零差异。
+- **轮换方式**：三轮按循环移位交错执行，降低机器负载漂移影响：第 1 轮 A→B→C→D，第 2 轮 B→C→D→A，第 3 轮 C→D→A→B。
+- **计时口径**：每条记录同时保存 `runner`（unittest `Ran 12 tests in X.XXXs` 输出）与 `wall`（父进程 `time.perf_counter()` 包裹子进程的墙钟，含 Python 启动与结果解析之外的进程开销）；结果由 `-v` 输出逐测试解析并与 `OK`/`FAILED` 摘要交叉核对。
+
+### 14.3 每轮原始数据
+
+每组、每轮均返回码 0，12 项测试全部 ok，0 skip / 0 失败 / 0 错误。
+
+| 组别 | 轮次 | runner 耗时（秒） | 墙钟耗时（秒） | 结果 |
+|---|---|---:|---:|---|
+| A 原始 | 第 1 轮 | 29.454 | 32.028 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| A 原始 | 第 2 轮 | 28.950 | 31.212 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| A 原始 | 第 3 轮 | 29.201 | 31.389 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| B 仅确定性时钟 | 第 1 轮 | 14.894 | 16.996 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| B 仅确定性时钟 | 第 2 轮 | 14.665 | 16.584 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| B 仅确定性时钟 | 第 3 轮 | 14.617 | 16.541 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| C 仅库模板 | 第 1 轮 | 25.547 | 27.652 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| C 仅库模板 | 第 2 轮 | 25.355 | 27.097 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| C 仅库模板 | 第 3 轮 | 26.182 | 28.296 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| D 两者合用（当前实现） | 第 1 轮 | 10.945 | 13.080 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| D 两者合用（当前实现） | 第 2 轮 | 11.044 | 13.068 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+| D 两者合用（当前实现） | 第 3 轮 | 12.093 | 14.347 | 12 通过 / 0 skip / 0 失败 / 0 错误（OK） |
+
+### 14.4 中位数、范围与拆解
+
+| 组别 | 时钟 | 临时库 | runner 中位数（秒） | runner 范围（秒） | 墙钟中位数（秒） | 墙钟范围（秒） |
+|---|---|---|---:|---:|---:|---:|
+| A | 原始 | 原始 | 29.201 | 28.950–29.454（极差 0.504） | 31.389 | 31.212–32.028（极差 0.816） |
+| B | 确定性 | 原始 | 14.665 | 14.617–14.894（极差 0.277） | 16.584 | 16.541–16.996（极差 0.455） |
+| C | 原始 | 模板 | 25.547 | 25.355–26.182（极差 0.827） | 27.652 | 27.097–28.296（极差 1.199） |
+| D | 确定性 | 模板 | 11.044 | 10.945–12.093（极差 1.148） | 13.080 | 13.068–14.347（极差 1.279） |
+
+按中位数相对 A 的拆解（runner / 墙钟）：
+
+- **仅确定性时钟（A→B）**：29.201→14.665 秒，节省 14.536 秒（−49.8%）；墙钟 31.389→16.584 秒，节省 14.805 秒（−47.2%）。是该模块耗时的主要来源，贡献了组合节省的约 80%（runner 口径 14.536 / 18.190）。
+- **仅临时库模板（A→C）**：29.201→25.547 秒，节省 3.654 秒（−12.5%）；墙钟 31.389→27.652 秒，节省 3.737 秒（−11.9%）。贡献组合节省的约 20%（runner 口径 3.654 / 18.190）。
+- **两者合用（A→D）**：29.201→11.044 秒，节省 18.157 秒（−62.2%，约 2.64× 加速）；墙钟 31.389→13.080 秒，节省 18.309 秒（−58.3%）。
+- **交互/干扰检查**：runner 口径两项单项节省之和为 14.536 + 3.654 = 18.190 秒，组合实测节省 18.157 秒，差值 0.033 秒；等价地，B→D 的库模板收益为 3.621 秒，与 A→C 的 3.654 秒仅差 0.033 秒。墙钟口径差值 0.233 秒（单项之和 18.542 秒 vs 组合 18.309 秒）。两项收益近似线性相加，未观察到明显干扰或重叠；差值小于组内极差，不能据此断言存在任何方向的小幅交互效应。
+- **与 §13.1 组合优化实测的关系**：§13.1 记录改动前/后中位数 38.323 / 19.642 秒（单次工作树环境），该次只能证明组合整体收益；本次同基线四组在仓库外 `git archive` 副本上测得 A 29.201 / D 11.044 秒，绝对耗时明显更低，推测与运行时刻、机器负载和运行路径（仓库外副本、无本机 `.env`/`data/` 干扰）不同有关，两组数字不可直接作速度对比。可比的结论是方向一致（两者合用显著缩短耗时），且本次进一步拆出确定性时钟为主、库模板为次、二者近似可加。定向拆解也说明 §13.1 的“组合改动”中两项都各自有效，而不是只有其中一项在起作用。
+
+### 14.5 12 个测试结果
+
+每一轮每一组中，下面 12 个测试方法均为 `ok`，总计 12 次运行 × 12 个测试 = 144 次测试执行全部通过，无 skip、无失败、无错误；测试执行顺序在所有运行中一致（按方法名排序）。
+
+| 测试方法 | A | B | C | D |
+|---|---|---|---|---|
+| `test_authorized_target_sends_once_after_decision_and_reservation` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_batch_filters_scans_one_conversation_and_restores_entry_state` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_batch_processes_same_name_contacts_at_two_companies_independently` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_generic_overlay_fields_on_chat_do_not_block_single_reply` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_rejected_delete_not_performed_does_not_long_press_or_confirm` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_rejected_delete_requires_authorization_and_retains_local_records` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_rejected_delete_unknown_is_not_replayed_and_ambiguous_identity_skips` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_settled_top_actions_skip_review_and_send_reply_directly` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_top_actions_follow_resume_wechat_phone_order_once` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_unauthorized_target_records_decision_without_send_click` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_unknown_send_is_not_replayed` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+| `test_unknown_top_entry_is_not_clicked_again_on_rerun` | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok | 3/3 轮 ok |
+
+四组均未出现失败/异常，因此无失败后的降级或重试结果可分析；测试断言内容未改动，通过结果说明各场景在四组开关组合下均保持原有行为预期（发送/删除次数、输入法恢复、筛选恢复、动作次序、未决记录及最终状态均由原测试断言约束），但本节未另行逐场景重新核验这些断言，也未做差分断言检查。
+
+### 14.6 波动、局限与未测边界
+
+- **波动与噪声**：每组仅 3 轮，中位数与极差为描述性统计，未做显著性检验。runner 组内极差 0.277–1.148 秒，明显小于组间中位数差异（时钟约 14.5 秒、库模板约 3.65 秒），因此本次两项单项贡献都高于观测噪声、可区分；不过 D 组第 3 轮（12.093 秒）相对前两轮（10.945/11.044 秒）偏高，A/C 组内也有约 0.5–0.8 秒波动，提示存在机器负载漂移，极小差异（如 0.03 秒的交互差值）不可解释为真实效应。无其他重负载任务的人为控制仅通过交错轮换实现，未锁 CPU/核或清理系统缓存。
+- **时钟语义边界**：`ClockTestCase` 仅把单进程 `time.monotonic`/`time.sleep` 替换为确定性与合成推进，适用于本模块单线程、无真实超时线程调度的场景；本实验不验证真实线程/并发、真实超时、调度等待、性能回归计时器或跨进程时钟行为，也不证明该夹具可用于其它测试模块。若后续用例依赖真实等待/超时语义，不应简单套用。
+- **库模板边界**：`initialized_db` 快速路径仅针对不存在的新普通文件库（父目录可写且开关满足），回退到 `open_db`；本模块场景均为新建临时库，不覆盖已存在库、旧 schema 迁移、损坏库、只读目录、`:memory:`、`create=False`/`initialize=False` 等边界（这些仍依赖既有测试覆盖），也不验证真实设备或业务库行为。
+- **环境与路径边界**：实验副本来自 `git archive HEAD`，不含 `.git`、未跟踪文件、本机 `.env` 或 `data/`；虽然该模块为纯合成回放、不依赖真实配置/数据，但因此不能等同于带本机配置或全量语料的完整门禁；`wall` 含 Python 启动与解释器开销，`runner` 仅 unittest 统计，两者差值约 2.5–2.7 秒，故绝对秒数只能在同机同口径下比较。§13.1 与本节的绝对数字亦受上述因素影响，不可混用。
+- **未测范围**：仅运行 `tests/replay/test_unread_graph_replay.py` 一个模块，未运行全量测试门禁、回放门禁、设备层测试或黄金集；未测其它 W8 目标（画像 CLI Git 路径检查、catalog 构建）和其它测试模块；未分析逐测试耗时贡献（仅做模块级四组对照）；未检查覆盖率或变异；未操作真实手机、真实 BOSS 页面、真实 HR 对话或模型。
+- **清理与回退**：仓库外临时副本、驱动脚本、原始日志与分析脚本均位于会话临时目录，已清理，仓库内未留下临时脚本或副本；本任务只追加本节，如需回退删除本节或 `git revert` 对应提交即可，不涉及代码、测试、skip 清单、CI 或索引。
