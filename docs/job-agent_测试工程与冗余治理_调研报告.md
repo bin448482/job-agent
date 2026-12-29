@@ -357,3 +357,54 @@ python evals/skills/validate_offline.py
 本次已完成根测试计时、离线校验、结构扫描、决策表方法名匹配、重点代码抽查、两个性能剖析与一次临时回放实验。尚未完成无语料严格复验、四组多轮性能对照、逐方法分支覆盖、变异测试、全部历史缺陷追溯及第三方工具适配。代码风格相似无法证明生成来源；本报告不将某个测试归因为 AI 编写。
 
 第一批建议交付两份证据：未读回放的四组对照数据，以及 Inbox 三个历史场景的断言对照表。前者判断性能改动能否稳定获益，后者判断维护工作能否减少且不丢失错误定位。这两项都可以在保留现有场景的前提下完成。
+
+## 11. W10 业务语义承接审查记录
+
+本节按第 5.5、6 节（含 6.3 模板）与第 8 节 W10 要求，对首组 A/B 完成逐项承接审查。审查只读取测试与夹具、运行目标用例并追加本节，未修改生产代码、测试代码、skip 清单或其他文档。
+
+### 11.1 候选与审查范围
+
+- **A**：`tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.test_unknown_conversation_start_recovery_converges_and_continues_batch`（`tests/test_workflows/test_new_jobs.py:1024-1083`）
+- **B**：`tests.test_workflows.test_stateful_scenarios.LegacyUnknownConversationStartScenarioTests.test_recoverable_unknown_converges_and_continues_batch`（`tests/test_workflows/test_stateful_scenarios.py:674-738`）
+
+已实际打开：A/B 方法体及断言；A 类内夹具 `_summary`、`_detail`、`_ctx`、`_actions`、`_run`、`_seed_unknown_conversation_start`、`_raw_decision`、`_dismissed`；B 类内与共享夹具 `_summary`、`_detail`、`_dismissed_recovery`、`_PausedActions`、`_new_ctx`、`_run_batch`、`tests/support/state.py::dirty_db`/`seed_unknown_conversation_start`、`tests/support/clock.py::ClockTestCase`。审查同时登记了各自兄弟用例的覆盖方向（见 11.2 第 5 行），未对兄弟用例做承接比对。
+
+### 11.2 逐项承接对照表
+
+| 观察维度 | 输入、前置状态与测试层级差异 | 独立风险 | 关键断言与证据 | A 覆盖 | B 覆盖 | 处置 | 未验证边界 |
+|---|---|---|---|---|---|---|---|
+| 恢复原因与结果 | 同一遗留 unknown `conversation_start`（job_id=42、旧 operation `op-old-paused`、同一 `decision_value`）；`batch_size=1`；两个职位 job-42/job-2；恢复结果均为 `dismissed`/`job_match_suggestion`。差异：A 为内存 SQLite + 脚本化剩余预算上下文（`remaining=reserve+60`、`max_seconds=600`、`NewJobBudgetReserveTests`）；B 为临时文件 SQLite `dirty_db()` + `ClockTestCase` 固定起点确定性时钟（`max_seconds=reserve+60`），使用共享 seed；B 第二职位公司/招聘者与首职位不同，A 第二职位沿用默认公司与招聘者。 | 成功恢复后的批次结果、跳过与继续计数、不得把 unknown 伪造为已发送。 | A：`status==completed`、`reason==batch_size_reached`、`recovered_conversation_start==1`、`skipped_mismatch==1`、`greetings_sent==1`（L1042-1046）。B：同上并断言 `errors==()`（L701-706）。 | 覆盖 | 覆盖（多 `errors==()`） | 保留 | 未做错误注入/变异验证 |
+| 恢复证据与状态迁移 | 恢复结果 `close_clicks=1`、`identity_matched=True`、`dialog_present=True`、`returned_to_detail=True`；恢复后决定行应由 unknown 收敛为 not_performed。 | 证据字段完整写入；状态迁移方向正确；保留 `version`、`original`、`device_operation_id`；`recovery_operation_id` 绑定本次 operation。 | 两者均断言 `operation_id`、`action_result=not_performed`、`action_taken=0`、payload 的 `version`/`original`/`device_operation_id`/`reason`/`resolution`/`recovered_from_unknown`/`recovery_operation_id`/`recovery_evidence` 全字段及 `transitions[-1]` 由 `unknown` 到 `not_performed`（A L1053-1070，B L714-732）；B 另有 `row != before`（L715）；A 另有 `recovered_refs[0].company`（L1049）。 | 覆盖（含 ref.company） | 覆盖（含 `row != before`） | 保留 | 目标用例不含证据不完整负例 |
+| 历史操作/旧 operation 字段 | 旧 operation `op-old-paused` 已以 `paused`/`timeout` 落库并带 `ended_at`；恢复创建新 operation（A 为 `op-budget-reserve`，B 为 `op-recoverable-run`）。 | 旧 operation 行不被改写；旧终态、时间与计数保持原样，不被新 operation 串写。 | A：查询 `final_status`、`final_reason`、`ended_at`、`action_count`、`decisions_count`，断言 `("paused","timeout",0,0)` 且 `ended_at is not None`（L1071-1079）。B：恢复前保存 `_raw_operation(conn,"op-old-paused")`，恢复后整行 dict 完全相等（L688、L733）。 | 覆盖（显式值） | 覆盖（整行前后相等） | 保留 | 未演绎旧行未来新增列的行为 |
+| 批次推进/跳过/继续/计数/发送证据 | 恢复成功后应跳过 job-42、继续处理下一职位 job-2 并发送首页版合成招呼；A 第二职位与首职位同公司/招聘者，B 第二职位为公司/招聘者不同的独立身份。 | 动作顺序与次数；打开的下一职位目标正确；发送文本正确；下一职位终态正确；不重复操作。 | A：`calls[0]=="recover_job_match_suggestion"`、`recovered_refs[0].title/company`、`open_job/start_conversation/send_text` 各 1 次（L1047-1052）。B：`calls[0]` 相同、`recovered_refs[0].title`、`opened_stable_ids==["job-2"]`、`started_stable_ids==["job-2"]`、两动作各 1 次、`sent_texts==["您好，这是合成招呼。"]`、`job_decision_state(42)=="skipped_mismatch"`、第二职位 `completed`（L707-713、L734-737）。 | 覆盖（含 ref.company） | 覆盖（含精确目标 ID、文本、次职位 completed、次职位区分身份） | 保留 | 未覆盖 batch_size>1、日限与冷却变体 |
+| 数据保全（旧决定、出站行、重复恢复、冲突负例） | 目标 A/B 仅覆盖“成功恢复后旧决定保留 + 零出站消息”；重复恢复与冲突负例在各自兄弟用例中。 | 旧决定审计不丢；不产生出站消息行；重复收敛幂等；冲突零写库且不调用恢复/不重放。 | 目标用例：A/B 均保留 `operation_id`、`not_performed`、`action_taken=0` 与完整 payload，并断言 `hr_messages` 计数为 0（A L1081-1083，B L735-738）。重复恢复：A 兄弟 `test_recovery_is_idempotent_and_skips_job_on_later_batches`（L1085-1134）；冲突负例：A 兄弟 `test_recovery_rejects_conflicts_invalid_evidence_and_bad_identity_zero_write`（L1485），B 兄弟 `test_unknown_record_conflict_skips_device_recovery_and_keeps_unknown`（L808-857）与身份/现场失败用例（L740）。 | 目标仅覆盖旧决定保留与零出站；重复/冲突由 A 兄弟覆盖 | 目标仅覆盖旧决定保留与零出站；冲突由 B 兄弟覆盖 | 保留 | 两文件承担重复/冲突的兄弟用例集合不对称，本轮不互相抵消 |
+
+### 11.3 结论与最终决定
+
+- **最终决定：保留 A、B；不合并、不淘汰。**
+- 两者共享同一成功恢复主链路，但各有对方未覆盖的独立断言，且测试层级与夹具不同（内存库+脚本化预算 vs 文件脏状态库+确定性时钟+共享 seed），不能证明一方完整承接另一方的全部独立风险：
+  - A 独有：`recovered_refs[0].company` 身份断言；旧 operation 具体值（`paused`/`timeout`、`action_count=0`、`decisions_count=0`）与 `ended_at is not None` 的显式断言；脚本化剩余预算上下文下的批次行为。
+  - B 独有：`errors==()`；`opened_stable_ids==["job-2"]` 与 `started_stable_ids==["job-2"]` 的精确目标断言；`sent_texts` 精确文本断言；`row != before`；旧 operation 整行前后相等；下一职位 `completed` 状态；第二职位使用不同公司/招聘者的身份输入。
+  - 数据保全中的重复恢复与冲突负例由各自兄弟用例承担，且 A 有重复收敛用例、B 有冲突跳过恢复用例，集合并不完全对称，不能据目标用例互相证明承接完整。
+- **未执行淘汰/合并的理由**：不满足第 6.2 节第 5 步的受控错误验证前提；本任务禁止修改测试代码，无法先把独有断言迁入承接用例并验证“故意破坏时承接测试仍失败”。在无法证明完整承接的情况下，按第 5.5、6.2 与 W10 要求明确标记“保留”。
+
+### 11.4 可抽取的共同字段与断言缺口（仅记录，不改测试）
+
+- A/B 成功恢复路径存在大量同构断言（恢复计数、决定行字段、payload、transitions、旧 operation 保留、`job_decision_state`、`hr_messages==0`）。后续若开展 W9/W10 整理，可评估在**保持独立输入与预期值**的前提下抽取共享断言 helper；不得从实际数据库结果反推预期值，也不得因此弱化失败定位。
+- A 的私有 `_seed_unknown_conversation_start`（`test_new_jobs.py:438`）与共享 `tests/support/state.py::seed_unknown_conversation_start` 语义接近但时间戳默认值不同（A 为 `2026-12-26T10:00:00+08:00`，共享默认 `DEFAULT_TIME` 为 `2026-12-27T10:00:00+08:00`），后续可评估合并为共享夹具，但须先对齐默认值并回归。
+- 断言缺口记录：A 未断言 `errors==()`、未断言次职位 `completed`、未断言精确打开/开聊目标与发送文本；B 未断言 `recovered_refs[0].company`、未显式断言旧 operation 具体终态字符串。以上记录为后续补强候选，本轮不修改。
+- A 的第二职位与首职位公司/招聘者相同（B 使用不同公司/招聘者），在后续扩展身份/重复会话场景时可关注该输入差异，本轮仅记录。
+
+### 11.5 复验命令与结果
+
+在仓库根目录运行目标用例（未跑全量）：
+
+```powershell
+python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.test_unknown_conversation_start_recovery_converges_and_continues_batch tests.test_workflows.test_stateful_scenarios.LegacyUnknownConversationStartScenarioTests.test_recoverable_unknown_converges_and_continues_batch -v
+```
+
+结果：`Ran 2 tests in 0.192s` / `OK`。本任务未改测试或生产代码，因此无行为变化。
+
+### 11.6 回退说明
+
+本节仅为报告追加记录；如需回退，删除本小节或 `git revert` 对应提交即可，不涉及测试、生产代码或 W7–W12 建议的变更。未执行淘汰/合并，无需恢复被移除场景，也未改动 skip 清单。
