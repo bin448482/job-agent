@@ -46,7 +46,13 @@ def run_shared_preflight(
     loaded = load_profile(profile_path)
     if not loaded.valid or loaded.profile is None:
         return None, loaded.error_code or "profile_invalid", None
-    return loaded.profile, None, None
+    from llm.preferences import attach_preferences_for_profile
+
+    try:
+        profile = attach_preferences_for_profile(loaded.profile, root)
+    except ValueError as error:
+        return None, str(error), None
+    return profile, None, None
 
 
 def check_existing_database(

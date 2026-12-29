@@ -4,7 +4,7 @@
 
 2026-12-27 `unread-reply` 显式目标 holding 恢复（离线实施，未实机）：参数与预检/设备锁/输出脱敏合同不变；`unread-reply --conversation <conversation_key|item_id>` 在显式目标遇到旧版 matched 附件/联系方式 holding 且仍有 pending 纯原因 `hr_followup` 时，由图表按新恢复条件绕过 already_answered 执行顶部动作（含内嵌附件请求唯一同意）并发送一次固定确认句，保留旧 holding 与新确认出站审计并关闭待办；重复运行、非显式目标、混合原因/非 matched 或其它不满足条件保持原行为。仅合成 XML/临时 SQLite/替身验证。
 
-2026-12-27 新职位岗位方向过滤输出（离线实施，未实机）：`new-jobs` 读取本机画像并传入 `run_new_job_batch(profile=...)`，在打开/开聊/发送前按岗位方向匹配过滤列表卡片与详情，明确 mismatch/uncertain 记 `job_role_filter` 跳过并返回列表，不产生 unknown；单行 JSON 新增 `skipped_role_mismatch`/`skipped_role_uncertain` 计数，只给 matched 技术岗发送首页版固定招呼，参数、退出码、脱敏与既有去重/恢复合同不变。
+2026-12-27 新职位岗位方向过滤输出（离线实施，未实机）：`new-jobs` 读取本机画像并传入 `run_new_job_batch(profile=...)`，在打开/开聊/发送前按岗位方向匹配过滤列表卡片与详情，明确 mismatch/uncertain 记 `job_role_filter` 跳过并返回列表，不产生 unknown；单行 JSON 新增 `skipped_role_mismatch`/`skipped_role_uncertain` 计数，只给 matched 偏好岗位发送首页版固定招呼，参数、退出码、脱敏与既有去重/恢复合同不变。
 
 2026-12-27 新职位重复会话跳过输出（离线实施，未实机）：`new-jobs` 输出新增 `skipped_duplicate` 计数（同时计入 `duplicates_skipped`），重复会话职位在打开/开聊/发送前记 `job_duplicate` 跳过，不重复发送、不产生新 unknown；既有 `send_text=unknown` 重复职位原记录/审核项保留不重放并跳过继续其它职位。参数、单行 JSON 脱敏、serial 设备锁与退出码合同不变。
 
@@ -37,7 +37,7 @@ chat-shortcut 的 --action confirm-resume/confirm-wechat/confirm-phone 在当前
   - `profile.py`: 纯本地画像 `init/import/apply/render/pending`；复用模板、`apply_resume_data`、`render_resume_html` 与 inbox 问题生成，不复制第二份回写逻辑
   - `workflow.py`: 路由工作流，预生成并注入 operation_id，在 serial 设备锁内执行业务调用，保留单行 JSON 和退出码
   - `_workflow_support.py`: 未读工作流 CLI 共用的启动预检（`run_shared_preflight`，含配置/画像/提示词/隐私预检与合成探针）与既有 SQLite 健康校验（`check_existing_database`，quick_check + 七表完整性），供 `unread_messages.py`/`unread_reply.py` 复用
-  - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句）并把画像传入岗位方向过滤，不校验 LLM 配置；把 `Settings` 与 `--evidence-dir` 透传给工作流，用于“沟通入口缺失”时的截图审核（仅判定职位已关闭才跳过）与遗留 unknown `conversation_start` 尽力现场核对恢复（失败保留 unknown 并在扫描时跳过该职位，不阻塞其它职位）；输出含 `skipped_mismatch`/`skipped_duplicate`/`skipped_role_mismatch`/`skipped_role_uncertain`/`recovered_conversation_start`
+  - `new_jobs.py`: BOSS 新职位批次专用 CLI，读取本机画像招呼覆盖（缺失时用默认句）并把画像及本机可选偏好传入岗位方向过滤，不校验 LLM 配置；把 `Settings` 与 `--evidence-dir` 透传给工作流，用于“沟通入口缺失”时的截图审核（仅判定职位已关闭才跳过）与遗留 unknown `conversation_start` 尽力现场核对恢复（失败保留 unknown 并在扫描时跳过该职位，不阻塞其它职位）；输出含 `skipped_mismatch`/`skipped_duplicate`/`skipped_role_mismatch`/`skipped_role_uncertain`/`recovered_conversation_start`
   - `unread_messages.py`: 未读工作流共享预检/profile 加载、既有数据库校验、设备资源构造与单行 JSON 输出
   - `unread_reply.py`: 单会话目标入口，校验参数/预检与既有数据库后构建设备，调用 `workflows.boss.unread_graph.run_unread_graph(target_conversation=...)`；`ctx` 按关键字传递，图启动异常只输出异常类名；不筛选/扫描列表/补读完整历史，当前视口无 HR 文本入站时向上有界滚动到最近入站视口并以重算键为目标；默认执行 resume/wechat/phone/reply 与拒绝删除；对应 `--no-authorize-*` 关闭，输出脱敏 `actions` 摘要及 `sent|no_reply|not_found|blocked|unknown`
   - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON

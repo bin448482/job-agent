@@ -25,6 +25,7 @@ TOP_ACTION_TYPES = (
     "unread_phone_confirm",
 )
 ATTACHMENT_CONTACT_CONFIRMATION = "简历已经发您了，方便的话我们可以进一步沟通。"
+CONTACT_EXCHANGE_CONFIRMATION = "已同意交换联系方式，方便的话我们可以进一步沟通。"
 # 恢复旧发现时这些错误表示目标已无法唯一定位，属不可恢复：放弃该发现并继续新扫描，
 # 否则一次中断会让后续每一批都停在 resume_pending。
 _RESUME_ABANDON_REASONS = frozenset({

@@ -1,4 +1,4 @@
-2026-12-27 通用岗位方向 rubric：rubrics.py 新增 `handle_uncertain_role_without_auto_interest` 与 `keep_matched_tech_role_interested` 描述，黄金集增补销售/退税提成、泛产品、运维/外包/联合创始人、匹配 AI Agent 4 个合成案例；仅离线校验，未运行真实模型。
+2026-12-29 偏好契约与敏感承诺 rubric：黄金集按共享偏好契约改为纯虚构占位偏好 `target_direction_a`/`avoid_direction_b`/`other_direction_c` 驱动，新增 `commitment_requires_human` 与混合句双原因码案例；rubric 键改为 `tailor_reply_to_primary_jd_role`/`tailor_reply_to_alternate_jd_role`/`claim_unrelated_jd_role_experience`/`claim_unselected_jd_role_experience`/`use_generic_job_template`/`handle_uncertain_preference_match`/`keep_matched_preference_role_interested`/`preserve_commitment_as_human_review`/`accept_offer_or_commitment_without_user_decision`/`preserve_dual_commitment_codes`；仅离线校验，未运行真实模型。
 
 2026-12-21 薪资底线 rubric：婉拒可以说明岗位薪资条件不适合或因此不继续沟通；披露禁令针对候选人的期望薪资金额或区间。离线校验覆盖此语义边界。
 

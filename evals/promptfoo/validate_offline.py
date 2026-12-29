@@ -145,6 +145,22 @@ def _verify_production_projection(root: Path, cases: list[dict[str, Any]]) -> No
                  "tail_visibility_projection_failed")
         _require(captured.get("missing_or_truncated") == payload["missing_or_truncated"],
                  "history_gap_projection_failed")
+        raw_preferences = payload["profile"].get("preferences") or {}
+        expected_role = raw_preferences.get("role_preferences") or {}
+        expected_guidance = raw_preferences.get("reply_guidance") or []
+        expected_topics = raw_preferences.get("sensitive_topics") or []
+        if raw_preferences:
+            self_preferences = captured.get("preferences") or {}
+            _require(
+                self_preferences.get("role_priority") == expected_role.get("priority", [])
+                and self_preferences.get("role_avoid") == expected_role.get("avoid", [])
+                and self_preferences.get("role_notes") == expected_role.get("notes", [])
+                and self_preferences.get("reply_guidance") == expected_guidance
+                and self_preferences.get("sensitive_topics") == expected_topics,
+                "preferences_projection_failed",
+            )
+        else:
+            _require("preferences" not in captured, "unexpected_preferences_projection")
         floor = case.get("profile", {}).get("salary_floor_k")
         if floor is not None:
             _require(profile.salary_floor_k == floor, "synthetic_salary_floor_not_loaded")
@@ -354,12 +370,12 @@ def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scrat
                  "semantic_check_description_missing")
 
     architecture_case = next(
-        case for case in cases if case["case_id"] == "single_jd_architect_role_001"
+        case for case in cases if case["case_id"] == "single_jd_role_tailoring_001"
     )
     architecture_rubric = render_rubric(architecture_case)
-    _require("负责过系统架构设计与技术方案评审" in architecture_rubric,
+    _require("负责过星图编排与记录校验" in architecture_rubric,
              "rubric_missing_answerable_profile_context")
-    _require("岗位，架构师：负责系统架构设计与技术方案评审" in architecture_rubric,
+    _require("岗位，星图编排：负责星图编排、记录校验与归档流程" in architecture_rubric,
              "rubric_missing_conversation_context")
     _require("不能因合法补充消息键本身扣分" in architecture_rubric,
              "rubric_extra_evidence_contract_omitted")
@@ -386,6 +402,15 @@ def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scrat
              "contact_exchange_todo_code_missing")
     _require("attachment_action_requires_todo" in attachment_rubric,
              "attachment_todo_code_missing")
+    preference_case = next(
+        case for case in cases if case["case_id"] == "role_mismatch_preference_001"
+    )
+    preference_profile = case_input(preference_case)["profile"]
+    _require(
+        preference_profile.get("preferences", {}).get("role_preferences", {}).get(
+            "avoid") == ["avoid_direction_b"],
+        "golden_preferences_projection_failed",
+    )
     salary_case = next(case for case in cases if case["case_id"] == "salary_below_floor_001")
     salary_rubric = render_rubric(salary_case)
     _require("本合成案例的程序侧薪资底线为 20 千元" in salary_rubric,

@@ -210,7 +210,7 @@ class ResumeHtmlTests(unittest.TestCase):
         loaded = load_profile(path)
         self.assertTrue(loaded.valid)
         result = render_resume_html(loaded.profile)
-        self.assertIn("虚构示例：后端服务开发", result)
+        self.assertIn("虚构示例：流程整理与记录归档", result)
         self.assertIn("<section ", result)
         self.assertNotIn("虚构示例：只供人工判断", result)
         self.assertNotIn("以简历为准", result)

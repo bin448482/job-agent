@@ -1229,6 +1229,26 @@ class UnreadSkipTopActionsTests(unittest.TestCase):
         self.assertEqual(sent, [unread_graph.ATTACHMENT_CONTACT_CONFIRMATION])
         self.assertEqual(result["reply_state"], "sent")
 
+    def test_contact_only_confirmation_does_not_claim_resume_sent(self):
+        """纯联系方式原因码只发联系确认句，不声称简历已发送。"""
+
+        runtime, result, sent, _ = self._reply(
+            authorize_replies=True,
+            action_confirmation_pending=True,
+            action_states={"wechat_state": "performed"}, top_authorized=True,
+            previous_reply_text=None,
+            previous_parameters={
+                "intent": "needs_human", "response_mode": "human_review",
+                "human_reason_codes": ["contact_exchange_requires_todo"],
+                "missing_fact_keys": [], "used_fact_keys": [],
+            },
+        )
+
+        self.assertEqual(sent, [unread_graph.CONTACT_EXCHANGE_CONFIRMATION])
+        self.assertEqual(result["reply_state"], "sent")
+        self.assertNotIn("简历", sent[0])
+        self.assertNotIn("已发送", sent[0])
+
     def test_action_confirmation_requirement_accepts_none_but_not_mixed(self):
         """附件/联系方式单一原因在 none 或 human_review 下成立，混合原因不成立。"""
 

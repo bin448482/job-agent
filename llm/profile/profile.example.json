@@ -13,8 +13,8 @@
   "facts": [
     {
       "id": "sample_skill_area",
-      "topic": "示例技术方向",
-      "text": "虚构示例：后端服务开发",
+      "topic": "示例能力方向",
+      "text": "虚构示例：流程整理与记录归档",
       "handling": "answerable",
       "source_revision": 1,
       "section": "skill",
