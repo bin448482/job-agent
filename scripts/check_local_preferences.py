@@ -31,6 +31,60 @@ MAX_TERM_LENGTH = 80
 MAX_TEXT_LENGTH = 300
 MAX_TERM_COUNT = 100
 MAX_TEXT_COUNT = 20
+_MAX_JSON_NESTING = 256
+
+
+class _DuplicateJsonKey(ValueError):
+    """标记偏好来源 JSON 中出现同名对象键。"""
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """拒绝重复对象键，与运行时 llm.client.parse_json 保持一致。"""
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateJsonKey
+        result[key] = value
+    return result
+
+
+def _reject_non_finite(_value: str) -> None:
+    """拒绝 JSON 标准之外的 NaN 和 Infinity 数值。"""
+    raise ValueError("non_finite_number")
+
+
+def _validate_json_nesting(text: str) -> None:
+    """在 JSON 解码前限制容器嵌套深度，避免平台相关的递归行为。"""
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "[{":
+            depth += 1
+            if depth > _MAX_JSON_NESTING:
+                raise ValueError("json_nesting_too_deep")
+        elif character in "]}" and depth:
+            depth -= 1
+
+
+def _parse_json(text: str) -> object:
+    """解析 JSON 并拒绝重复键、非有限数和递归过深输入，不剥离 BOM。"""
+    _validate_json_nesting(text)
+    return json.loads(
+        text,
+        object_pairs_hook=_reject_duplicate_keys,
+        parse_constant=_reject_non_finite,
+    )
 
 
 class ValidationFailure(Exception):
@@ -323,14 +377,16 @@ def _load_json(file_path: Path, source: str | None) -> object:
         raise ValidationFailure(
             "invalid_utf8", None, "preferences source is not valid UTF-8", source=source
         ) from exc
-    if text.startswith("\ufeff"):
-        text = text[1:]
     try:
-        return json.loads(text)
+        return _parse_json(text)
     except json.JSONDecodeError as exc:
         field = f"line {exc.lineno} column {exc.colno}"
         raise ValidationFailure(
             "invalid_json", field, "preferences source is not valid JSON", source=source
+        ) from exc
+    except (_DuplicateJsonKey, ValueError, RecursionError) as exc:
+        raise ValidationFailure(
+            "invalid_json", None, "preferences source is not valid JSON", source=source
         ) from exc
 
 
@@ -393,7 +449,7 @@ def _load_source(
 
     preferences: dict | None = None
     if source == "profile":
-        if "preferences" not in data:
+        if "preferences" not in data or data["preferences"] is None:
             status = "no_preferences"
         else:
             raw_preferences = data["preferences"]

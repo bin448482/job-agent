@@ -286,6 +286,96 @@ class CheckLocalPreferencesTests(unittest.TestCase):
         self.assertNotIn("987654", stdout)
         self.assertNotIn("example_priority_role", stdout)
 
+    def test_profile_preferences_null_is_valid_unconfigured(self) -> None:
+        """模拟 profile init 写出 preferences: null 时校验通过且正常偏好仍被校验。"""
+        from llm.schemas import Profile
+
+        self._init_repo(gitignore="data/\nllm/profile/*.local.json\n")
+        profile = Profile.model_validate({
+            "schema_version": 1,
+            "source": {"kind": "fact_list_markdown", "revision": 0},
+            "identity": {
+                "disclosure": "Synthetic placeholder disclosure.",
+                "first_reply_order": "answer_then_disclose",
+            },
+            "keeps_contact": False,
+            "facts": [],
+        })
+        serialized = profile.model_dump_json(indent=2, exclude_none=False) + "\n"
+        self.assertIn('"preferences": null', serialized)
+        self._write_profile(serialized)
+        returncode, payload, stdout = self._run_args(
+            "--profile", "llm/profile/profile.local.json"
+        )
+        self.assertEqual(0, returncode, payload)
+        self.assertTrue(payload["ok"])
+        self.assertEqual("no_preferences", payload["sources"]["profile"]["status"])
+        self.assertEqual({}, payload["counts"])
+        self.assertNotIn("schema_version", payload)
+        self.assertNotIn("Synthetic placeholder disclosure.", stdout)
+
+        self._write_preferences(self._valid_payload())
+        returncode, payload, stdout = self._run_args(
+            "--profile", "llm/profile/profile.local.json", "--file", "data/preferences.json"
+        )
+        self.assertEqual(0, returncode, payload)
+        self.assertTrue(payload["ok"])
+        self.assertEqual("no_preferences", payload["sources"]["profile"]["status"])
+        self.assertEqual("valid", payload["sources"]["file"]["status"])
+        self.assertEqual(1, payload["counts"]["priority"])
+        self.assertNotIn("example_priority_role", stdout)
+
+        document = json.loads(serialized)
+        document["preferences"] = self._valid_payload()
+        self._write_profile(document)
+        returncode, payload, _ = self._run_args(
+            "--profile", "llm/profile/profile.local.json"
+        )
+        self.assertEqual(0, returncode, payload)
+        self.assertTrue(payload["ok"])
+        self.assertEqual("valid", payload["sources"]["profile"]["status"])
+        self.assertEqual(1, payload["schema_version"])
+        self.assertEqual(1, payload["counts"]["priority"])
+
+    def test_json_parser_rejects_duplicate_keys_non_finite_bom_and_deep_nesting(self) -> None:
+        """JSON 解析与运行时一致：拒绝重复键、非有限数、BOM 与过深嵌套且不回显值。"""
+        self._init_repo(gitignore="data/\nllm/profile/*.local.json\n")
+        self.preferences.parent.mkdir(parents=True, exist_ok=True)
+        cases = (
+            (
+                "duplicate_key",
+                '{"schema_version": 1, "schema_version": 1, "reply_guidance": ["'
+                + SENTINEL + '"]}',
+            ),
+            ("non_finite_nan", '{"schema_version": 1, "disclosure_note": NaN}'),
+            ("non_finite_infinity", '{"schema_version": 1, "disclosure_note": Infinity}'),
+            (
+                "non_finite_negative_infinity",
+                '{"schema_version": 1, "disclosure_note": -Infinity}',
+            ),
+            ("bom", '\ufeff{"schema_version": 1}'),
+            ("deep_nesting", "[" * 300 + "]" * 300),
+            (
+                "deep_object",
+                '{"schema_version": 1, "reply_guidance": [' + "[" * 300 + "]" * 300 + "]}",
+            ),
+        )
+        for label, text in cases:
+            with self.subTest(label=label):
+                self.preferences.write_text(text, encoding="utf-8")
+                self._assert_failure("invalid_json")
+
+        self._write_profile(
+            '{"preferences": {"schema_version": 1}, "preferences": {"schema_version": 1}}'
+        )
+        returncode, payload, _ = self._run_args(
+            "--profile", "llm/profile/profile.local.json"
+        )
+        self.assertNotEqual(0, returncode)
+        self.assertFalse(payload["ok"])
+        self.assertEqual("profile", payload["source"])
+        self.assertEqual("invalid_json", payload["error"]["code"])
+
     def test_profile_preferences_validation_errors_use_prefixed_paths(self) -> None:
         """profile.preferences 的结构/类型/未知字段错误报告带前缀字段路径。"""
         self._init_repo(gitignore="data/\nllm/profile/*.local.json\n")
