@@ -6,8 +6,10 @@ import argparse
 import json
 import os
 import sys
+import time
 import unittest
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -58,19 +60,123 @@ class SkipComparison:
         return True
 
 
-class SkipTrackingTestResult(unittest.TextTestResult):
-    """收集执行、失败、错误、跳过计数以及每个跳过测试的 id 与原因。"""
+@dataclass(frozen=True)
+class TestTiming:
+    """记录单个测试的完整 id、所属完整模块路径、方法耗时与子测试调用次数。"""
 
-    def __init__(self, stream: object, descriptions: bool, verbosity: int) -> None:
-        """初始化记录器并保存跳过明细列表。"""
-        super().__init__(stream, descriptions, verbosity)
+    test_id: str
+    module: str
+    duration_ns: int
+    subtests: int
+
+
+@dataclass(frozen=True)
+class ModuleTiming:
+    """记录按完整模块路径聚合的耗时、测试数与子测试调用次数。"""
+
+    module: str
+    duration_ns: int
+    tests: int
+    subtests: int
+
+
+def canonical_module_path(module: str) -> str:
+    """把相对 tests 根加载的模块名统一为 tests.<module> 完整路径。"""
+    if module == "tests" or module.startswith("tests."):
+        return module
+    return f"tests.{module}"
+
+
+def aggregate_module_timings(
+    timings: Iterable[TestTiming],
+) -> tuple[ModuleTiming, ...]:
+    """按完整模块路径聚合计时，按耗时降序并以模块路径稳定打破并列。"""
+    totals: dict[str, list[int]] = {}
+    for timing in timings:
+        aggregate = totals.setdefault(timing.module, [0, 0, 0])
+        aggregate[0] += timing.duration_ns
+        aggregate[1] += 1
+        aggregate[2] += timing.subtests
+    ranked = [
+        ModuleTiming(
+            module=module,
+            duration_ns=values[0],
+            tests=values[1],
+            subtests=values[2],
+        )
+        for module, values in totals.items()
+    ]
+    ranked.sort(key=lambda item: (-item.duration_ns, item.module))
+    return tuple(ranked)
+
+
+class SkipTrackingTestResult(unittest.TextTestResult):
+    """收集执行、失败、错误、跳过计数以及可选的逐测试计时统计。"""
+
+    def __init__(
+        self,
+        stream: object,
+        descriptions: bool,
+        verbosity: int,
+        *,
+        timing: bool = False,
+        durations: object | None = None,
+    ) -> None:
+        """初始化记录器并保存跳过明细列表与可选计时状态。"""
+        super().__init__(stream, descriptions, verbosity, durations=durations)
         self.executed = 0
         self.skip_records: list[SkippedTest] = []
+        self.timing_enabled = timing
+        self.timings: list[TestTiming] = []
+        self._timing_test_id: str | None = None
+        self._timing_module: str | None = None
+        self._timing_start_ns: int | None = None
+        self._timing_subtests = 0
 
     def startTest(self, test: unittest.TestCase) -> None:
-        """在父类计数之外显式记录已执行测试数量。"""
+        """在父类计数之外显式记录已执行测试数量并按需开始计时。"""
         super().startTest(test)
         self.executed += 1
+        if self.timing_enabled:
+            self._timing_test_id = test.id()
+            self._timing_module = canonical_module_path(type(test).__module__)
+            self._timing_start_ns = time.perf_counter_ns()
+            self._timing_subtests = 0
+
+    def stopTest(self, test: unittest.TestCase) -> None:
+        """按需结束当前测试计时并写入逐测试记录。"""
+        if self.timing_enabled:
+            if self._timing_start_ns is not None:
+                self.timings.append(
+                    TestTiming(
+                        test_id=self._timing_test_id or test.id(),
+                        module=self._timing_module
+                        or canonical_module_path(type(test).__module__),
+                        duration_ns=time.perf_counter_ns() - self._timing_start_ns,
+                        subtests=self._timing_subtests,
+                    )
+                )
+            self._timing_test_id = None
+            self._timing_module = None
+            self._timing_start_ns = None
+            self._timing_subtests = 0
+        super().stopTest(test)
+
+    def addSubTest(
+        self,
+        test: unittest.TestCase,
+        subtest: unittest.TestCase,
+        err: object | None,
+    ) -> None:
+        """保留父类子测试处理并按需累计子测试调用次数。"""
+        super().addSubTest(test, subtest, err)
+        if self.timing_enabled:
+            self._timing_subtests += 1
+
+    @property
+    def module_timings(self) -> tuple[ModuleTiming, ...]:
+        """返回按完整模块路径聚合的耗时排名；未开启计时时为空。"""
+        return aggregate_module_timings(self.timings)
 
     def addSkip(self, test: unittest.TestCase, reason: str) -> None:
         """保留父类输出并把测试 id 与跳过原因收集为稳定记录。"""
@@ -197,13 +303,15 @@ def run_tests(
     tests_root: Path,
     verbosity: int,
     stream: object | None = None,
+    *,
+    timing: bool = False,
 ) -> SkipTrackingTestResult:
-    """只运行一次发现的测试集并返回带跳过明细的自定义结果。"""
+    """只运行一次发现的测试集并返回带跳过明细与可选计时统计的自定义结果。"""
     suite = discover_suite(tests_root)
     runner = unittest.TextTestRunner(
         stream=stream,
         verbosity=verbosity,
-        resultclass=SkipTrackingTestResult,
+        resultclass=partial(SkipTrackingTestResult, timing=timing),
     )
     result = runner.run(suite)
     if not isinstance(result, SkipTrackingTestResult):
@@ -254,6 +362,33 @@ def format_summary(
     return lines
 
 
+def format_timing(result: SkipTrackingTestResult) -> list[str]:
+    """把可选计时统计格式化为单行确定性 JSON；未开启计时时返回空列表。"""
+    if not result.timing_enabled:
+        return []
+    payload = {
+        "tests": [
+            {
+                "id": timing.test_id,
+                "module": timing.module,
+                "duration_ns": timing.duration_ns,
+                "subtests": timing.subtests,
+            }
+            for timing in result.timings
+        ],
+        "modules": [
+            {
+                "module": module_timing.module,
+                "duration_ns": module_timing.duration_ns,
+                "tests": module_timing.tests,
+                "subtests": module_timing.subtests,
+            }
+            for module_timing in result.module_timings
+        ],
+    }
+    return ["timing: " + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """解析命令行参数，校验清单并运行一次根测试集后返回门禁退出码。"""
     parser = argparse.ArgumentParser(
@@ -268,6 +403,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--strict-manifest",
         action="store_true",
         help="require actual skipped tests to exactly equal the manifest",
+    )
+    parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="collect per-test timing, subtest counts, and module ranking as JSON",
     )
     verbosity_group = parser.add_mutually_exclusive_group()
     verbosity_group.add_argument(
@@ -301,13 +441,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"test gate: result=failed manifest_error={exc}")
         return 1
 
-    result = run_tests(TESTS_ROOT, verbosity=args.verbosity)
+    result = run_tests(TESTS_ROOT, verbosity=args.verbosity, timing=args.timing)
     comparison = compare_skips(
         result.skip_records,
         manifest,
         strict=args.strict_manifest,
     )
-    for line in format_summary(result, comparison):
+    lines = format_summary(result, comparison)
+    lines.extend(format_timing(result))
+    for line in lines:
         print(line)
     return 0 if result.wasSuccessful() and comparison.ok else 1
 

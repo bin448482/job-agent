@@ -14,7 +14,7 @@
 - `prune_checkpoints.py`：回收已关闭 operation 的 LangGraph 检查点线程，默认只读预演；`--apply` 先备份检查点库，只删除 `final_status` 非空的线程，暂停/未结束线程保留；`--vacuum` 可选收缩文件。
 - `sync_skills.py`：skill 同步脚本，将 skills/ 中的 skill 源文件同步到 .claude/skills/ 和 .agents/skills/；生成 index.json。`--check` 只读比较 skills/ 与 .claude/skills/、.agents/skills/ 的文件列表和内容哈希，输出缺失、多余或内容不一致文件，有差异非零退出且不写任何文件；CI lint job 也在 Ruff 之后执行 `python scripts/sync_skills.py --check` 固化三副本一致（仅标准库，不写文件）。
 - `replay_gate.py`：运行回放测试子集或全量测试，并支持按暂存文件筛选提交前门禁。
-- `test_gate.py`：skip 清单门禁脚本，使用标准库 `unittest` 一次发现并运行与根 `python -m unittest discover -s tests` 相同的测试集，以自定义结果收集 `executed`/`failed`/`error`/`skipped` 计数及每个跳过测试的 id 与原因，输出简洁汇总和仅含测试 id/原因/计数的清单差异；`--manifest PATH` 要求实际 skip 的 id 与原因都在清单中（未登记 skip 或原因变化非零退出），`--strict-manifest` 进一步要求实际 skip 集合与清单精确相等（缺失、新增或原因变化均失败），非 strict 模式允许本机带 `data/` 语料时实际 skip 少于清单（含 0 skip）；默认清单为 `tests/testdata/expected_skips.json`（仅测试 id 与固定原因，纯合成），CI tests job 使用 strict 模式，不提供环境变量或宽松参数绕过新增 skip。
+- `test_gate.py`：skip 清单门禁脚本，使用标准库 `unittest` 一次发现并运行与根 `python -m unittest discover -s tests` 相同的测试集，以自定义结果收集 `executed`/`failed`/`error`/`skipped` 计数及每个跳过测试的 id 与原因，输出简洁汇总和仅含测试 id/原因/计数的清单差异；`--manifest PATH` 要求实际 skip 的 id 与原因都在清单中（未登记 skip 或原因变化非零退出），`--strict-manifest` 进一步要求实际 skip 集合与清单精确相等（缺失、新增或原因变化均失败），非 strict 模式允许本机带 `data/` 语料时实际 skip 少于清单（含 0 skip）；默认清单为 `tests/testdata/expected_skips.json`（仅测试 id 与固定原因，纯合成），CI tests job 使用 strict 模式，不提供环境变量或宽松参数绕过新增 skip。可选 `--timing` 开关在现有结果对象上收集每个测试的完整 ID、方法耗时（`time.perf_counter_ns`）、子测试调用次数（`addSubTest`）与按完整模块路径聚合的模块排名（耗时降序、模块名稳定打破并列），并追加单行紧凑 `timing: {...}` JSON（不含本机路径或原始日志）；关闭时 `timings`/`module_timings` 为空、输出与退出码保持原合同，开启时仍只发现并运行一次测试集。
 - `install_git_hooks.py`：安装或移除本地回放 pre-commit 钩子，支持指定 hooks 目录。
 - `AGENTS.md`：本目录职责和文件索引。
 - `CLAUDE.md`：仅转引本文件。
@@ -59,14 +59,15 @@ Skill 源文件位于 `skills/` 目录；同步后自动在 `.claude/skills/` �
 ```bash
 python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v  # CI 无本机语料口径
 python scripts/test_gate.py --manifest tests/testdata/expected_skips.json -v                  # 本地带语料非 strict（允许更少 skip）
+python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --timing -q         # 可选追加单行 timing JSON
 ```
-一次运行发现并执行与根 `python -m unittest discover -s tests` 相同测试集，不重复运行第二遍；汇总输出 `executed`/`passed`/`skipped`/`failed`/`errors` 与清单差异（只含测试 id、固定原因和计数）。`--manifest` 下未登记 skip 或原因变化必失败；`--strict-manifest` 还要求实际 skip 集合与清单精确相等（清单项缺失也失败），确保无本机语料的 CI 不会把新增/意外 skip 当通过；非 strict 仅允许实际 skip 少于清单（本机带语料覆盖率更完整），不把 skip 计为通过。
+一次运行发现并执行与根 `python -m unittest discover -s tests` 相同测试集，不重复运行第二遍；汇总输出 `executed`/`passed`/`skipped`/`failed`/`errors` 与清单差异（只含测试 id、固定原因和计数）。`--manifest` 下未登记 skip 或原因变化必失败；`--strict-manifest` 还要求实际 skip 集合与清单精确相等（清单项缺失也失败），确保无本机语料的 CI 不会把新增/意外 skip 当通过；非 strict 仅允许实际 skip 少于清单（本机带语料覆盖率更完整），不把 skip 计为通过。`--timing` 默认关闭，不改变上述汇总行或退出码，仅追加单行 `timing: {...}` JSON；开启时仍只运行一次测试集，按每个测试完整 ID 记录 `duration_ns`/`subtests`，模块排名按 `tests.<模块路径>` 完整路径聚合（耗时降序、模块名稳定打破并列）。
 
 **脚本测试：**
 ```bash
 python -m unittest discover -s tests/test_scripts -v
 ```
-覆盖 `sync_skills.py --check` 的一致/差异退出码、差异输出与只读不变性，以及当前仓库一致性断言；`test_test_gate.py` 纯离线覆盖 skip 清单加载与子集/strict 比较、未登记 skip、原因变化、清单缺失/损坏和重复项，不运行全量套件；只用临时目录与合成数据。
+覆盖 `sync_skills.py --check` 的一致/差异退出码、差异输出与只读不变性，以及当前仓库一致性断言；`test_test_gate.py` 共 15 个方法，纯离线覆盖 skip 清单加载与子集/strict 比较、未登记 skip、原因变化、清单缺失/损坏和重复项，以及 `--timing` 开关关闭/开启、完整测试 ID 与耗时字段、子测试次数、完整模块路径区分同名文件与稳定排序、失败/错误/skip 仍计入结果及单行确定性 JSON 输出，不运行全量套件；只用临时目录与合成数据。
 
 ## 已知限制
 
