@@ -6,7 +6,7 @@ job-agent 是公开仓库，任何人都可以看到并复用代码、提示词�
 
 本机制兼容既有本地 profile，把“通用机制”和“个人取值”彻底分开：
 
-- **既有本地 profile 是兼容主路径**：`llm/profile/profile.local.json`（路径可经既有 `--profile`/配置覆盖，必须被 Git 忽略）原样继续工作；在其顶层新增**可选**的 `preferences` 对象，原有 `facts`、`disclosure`、`greeting`、`keeps_contact`、`salary_floor_k` 等字段完全不变，`preferences` 缺失必须合法。
+- **既有本地 profile 是兼容主路径**：`llm/profile/profile.local.json`（路径可经既有 `--profile`/配置覆盖，必须被 Git 忽略）原样继续工作；在其顶层新增**可选**的 `preferences` 对象，原有 `identity.disclosure`、`identity.first_reply_order`、`new_job_greeting`、`keeps_contact`、`salary_floor_k`、`facts` 等字段完全不变，`preferences` 缺失必须合法。
 - **可选独立覆盖文件**：`data/preferences.json`（必须被 Git 忽略）可作为独立偏好文件使用或覆盖 `profile.preferences` 的部分字段。
 - **公开仓库只放通用机制**：偏好加载器（loader）、schema 校验、提示词占位与通用说明、公开配置模板（仅虚构占位值，展示独立文件与 `profile.preferences` 共用的 schema）、文档、合成回归测试、隐私 lint 脚本与 CI 规则。
 - **个人偏好/画像/披露/HR 信息永远不提交到公开仓库**：真实偏好只保存在本机被忽略的 `llm/profile/profile.local.json` 和/或 `data/preferences.json`；真实 `.env`、画像、HR 聊天、截图、日志、数据库、凭据同样禁止提交。
@@ -38,7 +38,7 @@ job-agent 是公开仓库，任何人都可以看到并复用代码、提示词�
 
 ### 3.1 文件路径与优先级
 
-- **兼容主路径（profile）**：`llm/profile/profile.local.json`（路径可经既有 `--profile`/配置覆盖），必须被 Git 忽略。在顶层新增可选的 `"preferences"` 对象，其结构与本文件 schema 相同；原有 `facts`、`disclosure`、`greeting`、`keeps_contact`、`salary_floor_k` 等 profile 字段保持不变，读取时复用/兼容既有 profile loader 与校验，不能破坏既有功能。
+- **兼容主路径（profile）**：`llm/profile/profile.local.json`（路径可经既有 `--profile`/配置覆盖），必须被 Git 忽略。在顶层新增可选的 `"preferences"` 对象，其结构与本文件 schema 相同；原有 `identity.disclosure`、`identity.first_reply_order`、`new_job_greeting`、`keeps_contact`、`salary_floor_k`、`facts` 等 profile 字段保持不变，读取时复用/兼容既有 profile loader 与校验，不能破坏既有功能。
 - **可选独立覆盖文件**：`data/preferences.json`（由 `.gitignore` 的 `data/` 规则忽略，不得被 Git 跟踪），结构与 `profile.preferences` 完全相同。
 - **公开模板（仅虚构占位值）**：`docs/job-agent_个人偏好自定义_配置模板.json`，展示独立文件与 `profile.preferences` 共用的 schema 内容。
 
@@ -83,26 +83,41 @@ job-agent 是公开仓库，任何人都可以看到并复用代码、提示词�
 - `sensitive_topics`：字符串列表，用户希望始终转人工或先确认的主题词或说明。
 - `disclosure_note`：可选字符串；配置后由 LLM 或既有披露机制使用，公开代码不硬编码真实披露文本。
 
-校验脚本与运行时 `HrPreferences` 使用同一组严格约束：拒绝未知字段、空白项、`priority`/`avoid`/`sensitive_topics` 归一化重复、词项超过 80 字符、说明或披露超过 300 字符，以及列表超过 100（词项）或 20（说明）项；`role_preferences` 与 `disclosure_note` 可为 null。
+校验脚本与运行时 `HrPreferences` 使用同一组严格约束：拒绝未知字段、空白项、`priority`/`avoid`/`sensitive_topics` 归一化重复、词项超过 80 字符、说明或披露超过 300 字符，以及列表超过 100（词项）或 20（说明）项；`role_preferences` 与 `disclosure_note` 可为 null。校验失败时两者的输出粒度不同：`scripts/check_local_preferences.py` 在 stdout 单行 JSON 中返回来源文件、字段路径（如 `preferences.role_preferences.priority`）与稳定错误码；运行时加载器（`llm/preferences.py`、`llm/preflight.py`）只返回稳定错误码（如 `preferences_invalid`、`profile_invalid`、`profile_missing`、`profile_duplicate_key`），不返回字段路径或原始值。
 
-### 3.3 纯虚构 `profile.preferences` 示例
+### 3.3 纯虚构 profile 完整示例（含 `preferences`）
 
-下面的例子仅用于展示 `preferences` 在既有本地 profile 中的位置和合法结构，所有值都是虚构占位值；真实的 `facts`、`disclosure`、`greeting`、`keeps_contact`、`salary_floor_k` 等其他字段保持原样，本机制不改变它们的语义。
+下面的例子仅用于展示 `preferences` 在既有本地 profile 中的位置和合法结构，所有值都是虚构占位值；完整示例可直接通过实际 `Profile.model_validate`。真实的 `identity.disclosure`、`identity.first_reply_order`、`new_job_greeting`、`keeps_contact`、`salary_floor_k`、`facts` 等字段保持原有语义，本机制只新增可选的顶层 `preferences`，不改变它们。
 
 ```json
 {
   "schema_version": 1,
-  "facts": ["example_fact_placeholder"],
-  "disclosure": "example_disclosure_placeholder",
-  "greeting": "example_greeting_placeholder",
+  "source": {
+    "kind": "fact_list_markdown",
+    "revision": 1
+  },
+  "identity": {
+    "disclosure": "我是示例占位代聊身份说明（虚构，仅用于展示结构）。",
+    "first_reply_order": "answer_then_disclose"
+  },
+  "new_job_greeting": "您好，这里是示例占位招呼文本（虚构，仅用于展示结构）。",
   "keeps_contact": false,
-  "salary_floor_k": 0,
+  "salary_floor_k": 20,
+  "facts": [
+    {
+      "id": "example_fact_placeholder",
+      "topic": "示例占位主题",
+      "text": "示例占位事实文本（虚构，仅用于展示结构）",
+      "handling": "answerable",
+      "source_revision": 1
+    }
+  ],
   "preferences": {
     "schema_version": 1,
     "role_preferences": {
       "priority": ["example_priority_role"],
       "avoid": ["example_avoid_role"],
-      "notes": ["Example placeholder note for role direction."]
+      "notes": ["Example placeholder note for role preference direction."]
     },
     "reply_guidance": ["Example placeholder reply preference."],
     "sensitive_topics": ["example_sensitive_topic"],
@@ -110,6 +125,8 @@ job-agent 是公开仓库，任何人都可以看到并复用代码、提示词�
   }
 }
 ```
+
+其中 `identity.disclosure` 必填且拒绝联系方式，`identity.first_reply_order` 当前固定为 `"answer_then_disclose"`，`new_job_greeting` 为可选单行字符串，`salary_floor_k` 为可选严格正整数（>=1），`facts` 为事实对象列表（至少含 `id`/`topic`/`text`/`handling`/`source_revision`，且 `source_revision` 不得大于 `source.revision`）。
 
 如果同时存在 `data/preferences.json`，例如它只写了：
 
@@ -127,7 +144,7 @@ job-agent 是公开仓库，任何人都可以看到并复用代码、提示词�
 - 没有 `profile.preferences` 也没有 `data/preferences.json`：使用中性安全默认行为，不内置 owner 偏好。
 - 任一文件存在但字段缺失：缺失字段按中性默认处理（例如无偏好列表即不额外加权/回避，无 `reply_guidance` 即不追加自定义回复偏好，无 `sensitive_topics` 即不增加额外敏感话题），其余已配置字段正常生效；合并时按字段粒度继承，不因独立文件只写一个字段而清空其他继承字段。
 - `profile.local.json` 没有 `preferences` 字段必须视为合法；只有 `preferences` 存在时才校验其结构。
-- 校验失败（类型错误、缺少 `schema_version`、版本不支持、未知字段等）：拒绝注入偏好上下文，报告错误路径与字段，不猜测、不回退到任何真实偏好。
+- 校验失败（类型错误、缺少 `schema_version`、版本不支持、未知字段等）：运行时加载器拒绝注入偏好上下文并只返回稳定错误码（如 `preferences_invalid`；画像读取失败为 `profile_invalid`/`profile_duplicate_key` 等），不返回字段路径、不输出真实值、不猜测、不回退到任何真实偏好；本地校验脚本则在 stdout 单行 JSON 中报告来源文件、字段路径与错误码。
 
 > 示例中的 `example_priority_role`、`example_avoid_role`、`example_sensitive_topic`、`example_fact_placeholder` 等值以及英文说明句都是**纯虚构占位值**，仅用于展示结构。不要在其中填入自己的真实偏好后再提交。
 
@@ -139,7 +156,7 @@ flowchart TD
     B2["可选本地 data/preferences.json（gitignored）"] --> B
     B -->|"校验通过且确认被忽略/未跟踪"| B3["字段级合并：独立文件覆盖 profile.preferences 同名项，未指定继承"]
     B -->|"无文件/无 preferences/字段缺失"| Z["中性安全默认上下文"]
-    B -->|"校验失败"| E["拒绝注入，报告字段路径，不输出真实值"]
+    B -->|"校验失败"| E["拒绝注入，返回稳定错误码，不输出字段路径或真实值"]
     B3 --> C["生成中性偏好上下文段落"]
     C --> D["注入 LLM hr_decision 决策上下文（模板仅占位）"]
     D --> F["LLM 输出结构化决策"]
@@ -150,7 +167,7 @@ flowchart TD
 
 关键点：
 
-1. **校验与忽略检查**：loader 复用既有 profile loader/校验读取 `profile.local.json`（`preferences` 缺失合法），并校验独立偏好文件；`scripts/check_local_preferences.py` 另外检查 profile 与独立偏好文件是否处于被忽略且未被 Git 跟踪的状态。
+1. **校验与忽略检查**：loader 复用既有 profile loader/校验读取 `profile.local.json`（`preferences` 缺失合法），并校验独立偏好文件，失败只返回稳定错误码；`scripts/check_local_preferences.py` 另外检查 profile 与独立偏好文件是否处于被忽略且未被 Git 跟踪的状态，并在 stdout 报告中给出文件与字段路径。
 2. **字段级合并**：两者同时存在时，`data/preferences.json` 覆盖 `profile.preferences` 的同名字段，未指定字段继承 `profile.preferences`；`schema_version` 与结构均需合法。
 3. **中性上下文生成**：只把泛化后的偏好上下文注入提示词，提示词模板本身只有占位符和通用说明，不出现任何真实取值。
 4. **LLM 主导语义**：回复意图、岗位方向理解和话术由 LLM 判断；不在确定性代码中新增关键词匹配表来猜测用户意图。
@@ -163,7 +180,7 @@ flowchart TD
 
 ### 5.1 在已有 profile 中启用偏好（推荐主路径）
 
-打开本机已存在的 `llm/profile/profile.local.json`，在顶层新增 `"preferences"` 对象并填入自己的偏好，例如参考公开模板的字段结构，保留原有 `facts`、`disclosure`、`greeting`、`keeps_contact`、`salary_floor_k` 等字段不动，并保持 `"preferences.schema_version": 1`：
+打开本机已存在的 `llm/profile/profile.local.json`，在顶层新增 `"preferences"` 对象并填入自己的偏好，例如参考公开模板的字段结构，保留原有 `identity.disclosure`、`identity.first_reply_order`、`new_job_greeting`、`keeps_contact`、`salary_floor_k`、`facts` 等字段不动，并保持 `"preferences.schema_version": 1`：
 
 ```sh
 python scripts/check_local_preferences.py --profile llm/profile/profile.local.json
@@ -213,8 +230,8 @@ python scripts/check_local_preferences.py --profile llm/profile/profile.local.js
 
 预期行为：
 
-- 校验通过：stdout 只输出 `ok` 及简要状态，退出码 0；不回显任何真实偏好值。
-- 校验失败：stdout 输出错误路径与字段（例如某字段类型不符、未知字段、`schema_version` 缺失或不受支持、文件未被忽略/已被跟踪），退出码非 0，同样不打印真实值。
+- 校验通过：stdout 单行 JSON 输出 `ok: true`、`sources`（路径/状态/计数）与 `counts`，退出码 0；不回显任何真实偏好值。
+- 校验失败：stdout 单行 JSON 输出稳定错误码、来源文件与字段路径（例如某字段类型不符、未知字段、`schema_version` 缺失或不受支持、文件未被忽略/已被跟踪），退出码非 0，同样不打印真实值；运行时 loader 只返回稳定错误码（如 `preferences_invalid`），不返回字段路径。
 - 校验内容覆盖 schema、类型、未知字段、Git 忽略状态（profile 同样不得被跟踪）。
 
 ### 5.4 运行公开仓库隐私 lint

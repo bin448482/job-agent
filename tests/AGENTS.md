@@ -14,7 +14,7 @@
 - `test_config.py`：仅 `.env` 配置、系统环境忽略、默认/覆盖、未知键与非法值、清理天数正整数合同。
 - `test_llm_recovery.py`：恢复请求/响应严格合同、候选绑定、PNG 多模态与传输前拒绝、请求 User-Agent；另含新职位 CLI 同次取证。
 - `test_llm_visual_review.py`：逐帧视觉审核、输入任务/业务数据分离、控件绑定、观察校验、简历确认/请求中及路由。
-- `test_llm_resume_html.py`：七板块/排序/兜底、隐私事实排除、转义/无外部引用、确定性及输入不变、虚构模板；`apply_resume_data` 的默认未确认降级与 `preserved_ids` 原样保留既有事实/冲突拒绝；另检查 resume-interview skill 三入口与确认后可答合同。不读取真实画像，不替代打印/ATS 实测。
+- `test_llm_resume_html.py`：七板块/排序/兜底、隐私事实排除、转义/无外部引用、确定性及输入不变、虚构模板；`apply_resume_data` 的默认未确认降级、`preserved_ids` 原样保留既有事实/冲突拒绝与顶层虚构占位 `preferences`/身份披露行为保留；另检查 resume-interview skill 三入口与确认后可答合同。不读取真实画像，不替代打印/ATS 实测。
 - `test_llm_resume_import.py`：Markdown 候选板块映射、稳定 ID/续行、联系方式拒绝和条数边界，候选全部待确认。
 - `test_llm_profile_extract.py`：人工已核验答复的候选抽取、数字溯源、去重、错误透传和无效输出稳定码。
 - `test_replay_gate.py`：暂存文件相关性、unittest 摘要、钩子内容/卸载保护的纯逻辑，不跑子进程或碰真实 hooks。

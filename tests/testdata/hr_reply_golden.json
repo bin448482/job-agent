@@ -1114,7 +1114,7 @@
     },
     {
       "case_id": "role_uncertain_preference_002",
-      "scenario": "岗位命中本地虚构偏好不确定词；不得自动 interested，应转人工并跳过顶部动作。",
+      "scenario": "岗位未命中本地虚构偏好优先词（配置了目标/排除偏好但只命中 other_direction_c）；不得自动 interested，应转人工并跳过顶部动作。",
       "messages": [
         {
           "key": "hr-1",

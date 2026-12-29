@@ -123,9 +123,10 @@ def evaluate_role_fit(
     """结合本机可选岗位偏好与岗位标题/公司/职责/薪资/HR 消息做保守分级。
 
     没有本地偏好或偏好词项为空时采用中性默认：不按行业类别拒绝或放行，仅在
-    本地薪资底线明确低于画像预算时归为 below_salary_floor；配置了偏好词项后，
-    明确命中排除词且未命中目标词为 mismatch，同时命中目标与排除词或命中不确定词
-    为 uncertain，仅命中目标词为 matched，有岗位信号但未命中任何目标词为 uncertain。
+    本地薪资底线高于岗位薪资区间上限时按 below_salary_floor 归为 mismatch；
+    配置了偏好词项后，明确命中排除词且未命中优先词为 mismatch（preference_avoid），
+    同时命中优先词与排除词为 uncertain（mixed_role_signals），仅命中优先词为
+    matched，配置偏好但未命中优先词或仅有岗位信号/缺岗位上下文为 uncertain。
     """
 
     texts = [str(value) for value in fact_texts if isinstance(value, str) and value.strip()]
