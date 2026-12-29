@@ -79,6 +79,11 @@ python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_
 
 未读语义判断需要 `.env` 中的 LLM 配置；启动前会检查配置、画像、提示词和隐私设置，并发送不含业务数据或凭据的固定合成探针。未读是最高优先级，默认不设整批时限；单次设备动作和滚动/恢复仍有界。输出为单行 JSON，不包含聊天正文。
 
+## 等待话术与人工审核文本边界
+
+- `needs_human/human_review` 与 `intent_and_todo_only` 的等待/兜底文本增加确定性边界校验：`hr_decision.py` 拒绝以冒号、逗号、分号、省略号、破折号或连字符结尾的残句、空占位及无下文引导语（如“我先说明一下”），并同时校验移除披露句后的正文完整；`generate_holding_message` 模型输出不合格时回退固定安全等待模板。
+- 上层在会话历史已披露时移除重复披露句之后，以及回复节点发送前，再次通过 `resolve_holding_reply` 校验并按披露状态回退固定安全等待句（未披露/未知保留一次披露，已披露不重复），空 `human_review` 回复不凭空生成发送。完整安全 holding 文案、披露追加/去重、数字/长度/承诺边界与固定确认句语义保持不变；`holding_message` 提示词升至 `holding_message_v3` 要求完整可直接发送的过渡句。仅合成验证，未实机。
+
 ## 授权与动作顺序
 
 打开未读会话即消耗未读状态，所以批量入口的五类动作默认执行：文本回复、发简历、换微信、换电话，以及对语义判断为明确拒绝的会话执行手机端删除。对应的 `--no-authorize-replies`、`--no-authorize-resume`、`--no-authorize-wechat`、`--no-authorize-phone`、`--no-authorize-delete-rejected` 可逐项关闭副作用；关闭后仍保留决策与审计。默认五类动作开启已有真机现场运行记录（含真实发送回复）；全部关闭的无授权模式也已有真机现场运行记录（只判断未发送，批量入口曾返回 `partial / conversation_limit_reached`）。各授权开关的合同由合成测试覆盖，完整流程由确定性验收门禁判断；真实 HR 回复内容与具体页面状态属现场观察，不列为可排期必达验收条件；第一次仍建议先关闭发送类开关观察。

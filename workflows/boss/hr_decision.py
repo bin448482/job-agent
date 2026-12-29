@@ -966,17 +966,66 @@ def decide_hr_intent(
     return HrDecisionResult(decision=decision, human_task=task)
 
 
-def _holding_text_is_safe(text: str, disclosure: str) -> bool:
-    """检查独立等待话术的披露、长度和禁止承诺边界。"""
+_HOLDING_DANGLING_END = re.compile(
+    r"(?:[:：,，、；;]|\.{2,}|…+|—+|–+|-+)\s*$"
+)
+_HOLDING_LEAD_IN = re.compile(
+    r"^(?:(?:让我|我|这里)?(?:先|简单|大概|大致|简要|稍微)?"
+    r"(?:说明|介绍|讲|说|解释|澄清|核实|确认|了解|看|查|沟通|回复|回应|补充)"
+    r"(?:一下|下|一句|几句|两点|几点)?(?:情况|内容)?"
+    r"|(?:先|那|那么)?(?:说明|介绍|说|讲|解释|核实|确认)(?:一下|下)"
+    r"|(?:稍等|请稍等|稍等一下|等一下|请稍候)"
+    r"|(?:是这样的|情况是这样的|情况是这样|事情是这样的|需要说明的是|"
+    r"需要说明一下|先说结论|先说结果))$"
+)
+_HOLDING_LEAD_IN_EN = re.compile(
+    r"^(?:please\s+)?(?:let\s+me|i(?:'ll|\s+will|\s+am\s+going\s+to))"
+    r"\s+(?:first\s+)?(?:explain|introduce|check|confirm|clarify|see|"
+    r"take\s+a\s+look|say)(?:\s+(?:first|briefly|it|this))?$",
+    re.IGNORECASE,
+)
+
+
+def _holding_sentence_is_complete(text: str) -> bool:
+    """拒绝空占位、悬空连接标点和没有下文的引导语。"""
+
+    stripped = text.strip()
+    if not stripped or _HOLDING_DANGLING_END.search(stripped):
+        return False
+    normalized = re.sub(r"[\s，,。．.！!？?；;：:、…—–\-]+", "", stripped)
+    if not normalized:
+        return False
+    if _HOLDING_LEAD_IN.fullmatch(normalized):
+        return False
+    english = re.sub(r"[\s，,。．.！!？?；;：:、…—–\-]+", " ", stripped).strip()
+    return not _HOLDING_LEAD_IN_EN.fullmatch(english)
+
+
+def holding_reply_is_safe(text: str) -> bool:
+    """检查最终等待/人工审核文本的长度、披露外泄、承诺与残句边界。"""
 
     return (
-        bool(text.strip())
+        isinstance(text, str)
+        and bool(text.strip())
         and len(text) <= 120
-        and disclosure in text
         and _EMAIL_ADDRESS.search(text) is None
         and _PHONE_NUMBER.search(text) is None
         and _FORBIDDEN_HOLDING.search(text) is None
+        and _holding_sentence_is_complete(text)
     )
+
+
+def _holding_text_is_safe(text: str, disclosure: str) -> bool:
+    """检查独立等待话术的披露、正文完整、长度和禁止承诺边界。"""
+
+    if (
+        not isinstance(text, str)
+        or not disclosure
+        or disclosure not in text
+        or not holding_reply_is_safe(text)
+    ):
+        return False
+    return holding_reply_is_safe(_remove_disclosure(text, disclosure))
 
 
 def _holding_fallback(disclosure: str) -> str:
@@ -985,6 +1034,37 @@ def _holding_fallback(disclosure: str) -> str:
     terminal_punctuation = "。！？.!?"
     separator = "" if disclosure.endswith(tuple(terminal_punctuation)) else "。"
     return f"{disclosure}{separator}{_FALLBACK_HOLDING_SUFFIX.lstrip('。')}"
+
+
+def resolve_holding_reply(
+    text: str, disclosure: str, *, disclosed: bool,
+) -> tuple[str | None, bool]:
+    """按披露状态整理等待/人工审核文本；残句或悬空引导语回退固定安全等待句。"""
+
+    if not isinstance(disclosure, str) or not disclosure:
+        return None, True
+    candidate = None
+    if isinstance(text, str):
+        candidate = _remove_disclosure(text, disclosure) if disclosed else text
+    candidate_safe = (
+        isinstance(candidate, str)
+        and holding_reply_is_safe(candidate)
+        and (
+            disclosed
+            or (
+                disclosure in candidate
+                and holding_reply_is_safe(_remove_disclosure(candidate, disclosure))
+            )
+        )
+    )
+    if candidate_safe:
+        return candidate, False
+    fallback = _holding_fallback(disclosure)
+    if disclosed:
+        fallback = _remove_disclosure(fallback, disclosure)
+    if (disclosed or disclosure in fallback) and holding_reply_is_safe(fallback):
+        return fallback, True
+    return None, True
 
 
 def _holding_fallback_result(

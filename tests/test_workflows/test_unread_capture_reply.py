@@ -1142,6 +1142,130 @@ class UnreadReplyEntryTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(captured["disclosure_status"], "disclosed")
 
+    def test_human_review_holding_replaces_truncated_leadin_and_keeps_safe_text(self):
+        """needs_human/human_review 的截断引导语不得原样发送；完整等待话术与披露去重保持。"""
+
+        from tests.test_workflows.workflow_test_helpers import _FakeUnreadRuntime
+        from workflows.boss.hr_decision import generate_holding_message
+
+        safe_complete = f"感谢您的消息。{self.DISCLOSURE}"
+        truncated_leadin = f"我先说明一下：{self.DISCLOSURE}"
+        fallback_text = f"{self.DISCLOSURE}。我会先核实相关信息，暂不作承诺。"
+        disclosed_capture = {
+            "result": "performed",
+            "conversation_key": self.CONVERSATION_KEY,
+            "inbound_keys": ["synthetic-in"],
+            "target_message_key": "synthetic-in",
+            "messages": [
+                {
+                    "key": "synthetic-out",
+                    "direction": "outbound",
+                    "type": "text",
+                    "content": f"首次回复。{self.DISCLOSURE}",
+                },
+                {
+                    "key": "synthetic-in",
+                    "direction": "inbound",
+                    "type": "text",
+                    "content": "请问您符合吗？",
+                },
+            ],
+            "history_messages": [],
+            "history_start_visible": False,
+            "scope": "current_viewport",
+            "latest_tail_visible": True,
+        }
+        scenarios = (
+            (
+                "disclosed_truncated_leadin", disclosed_capture,
+                truncated_leadin, "我会先核实相关信息，暂不作承诺", True,
+            ),
+            (
+                "not_disclosed_truncated_leadin",
+                {
+                    **disclosed_capture,
+                    "messages": [disclosed_capture["messages"][-1]],
+                    "history_start_visible": True,
+                },
+                truncated_leadin, fallback_text, True,
+            ),
+            (
+                "disclosed_complete_holding", disclosed_capture,
+                safe_complete, "感谢您的消息", False,
+            ),
+            (
+                "not_disclosed_complete_holding",
+                {
+                    **disclosed_capture,
+                    "messages": [disclosed_capture["messages"][-1]],
+                    "history_start_visible": True,
+                },
+                safe_complete, safe_complete, False,
+            ),
+        )
+        for index, (
+            name, capture, model_text, expected_reply, expected_fallback,
+        ) in enumerate(scenarios):
+            with self.subTest(case=name):
+                ctx = self._ctx(f"op-holding-reply-{index}")
+                runtime = _FakeUnreadRuntime()
+                runtime.profile = self._profile()
+                runtime.settings = Settings(
+                    llm_base_url="http://synthetic.test/v1",
+                    llm_model="synthetic-model",
+                    llm_api_key="synthetic-key",
+                )
+
+                def holding_transport(_url, _headers, _body, _timeout, text=model_text):
+                    """返回预设合成等待话术的 JSON 封套。"""
+
+                    content = json.dumps({"text": text}, ensure_ascii=False)
+                    return 200, json.dumps(
+                        {"choices": [{"message": {"content": content}}]},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+
+                runtime.transport = holding_transport
+                runtime.prompt_dir = None
+                runtime.authorize_replies = True
+                runtime.holding_adapter = generate_holding_message
+
+                def adapter(view, profile, settings, *, disclosure_status, **kwargs):
+                    """返回固定 needs_human/human_review 空回复决定。"""
+
+                    return SimpleNamespace(valid=True, decision=SimpleNamespace(
+                        intent="needs_human", response_mode="human_review",
+                        human_reason_codes=("other_review_required",),
+                        sub_intents=(), evidence=(), used_fact_keys=(),
+                        missing_fact_keys=(), todo_required=True, reply_text="",
+                        profile_revision=0, prompt_version="", prompt_sha256="",
+                        skip_top_actions=True, role_fit="uncertain",
+                    ))
+
+                runtime.decision_adapter = adapter
+
+                def put_scratch(value):
+                    """把合成决定结果存入假运行时的进程内存储。"""
+
+                    runtime.scratch["synthetic-handle"] = value
+                    return "synthetic-handle"
+
+                runtime.put_scratch = put_scratch
+                node = unread_graph._UnreadGraphNodes(runtime)
+                prefetch = node._decision_prefetch(ctx, capture)
+                result = node._decision_result(
+                    ctx, capture, self._ref(), prefetch=prefetch,
+                )
+                self.assertEqual(result["status"], "ok")
+                scratch = runtime.get_scratch(result["result_handle"])
+                self.assertEqual(scratch["parameters"]["response_mode"], "human_review")
+                self.assertEqual(scratch["reply_text"], expected_reply)
+                self.assertNotIn("我先说明一下", scratch["reply_text"])
+                self.assertEqual(
+                    bool(scratch["parameters"].get("holding_fallback")),
+                    expected_fallback,
+                )
+
     def test_followup_card_keeps_conversation_position_role_context(self):
         """未关联 jobs 的会话后续仅收到交换微信卡，仍按会话岗位判 mismatch 并跳过顶部动作。"""
 

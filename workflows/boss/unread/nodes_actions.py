@@ -206,16 +206,20 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
             except Exception:
                 holding = None
             if holding is not None and getattr(holding, "valid", False):
-                holding_text = holding.text
-                if disclosure_status == "disclosed" and isinstance(holding_text, str):
-                    from ..hr_decision import _remove_disclosure
+                from ..hr_decision import resolve_holding_reply
 
-                    holding_text = _remove_disclosure(
-                        holding_text, self.r.profile.identity.disclosure,
-                    )
-                if isinstance(holding_text, str) and holding_text.strip():
-                    reply_text = holding_text
-                    parameters = {**parameters, "holding_fallback": bool(holding.used_fallback)}
+                holding_text = holding.text
+                prepared, replaced = resolve_holding_reply(
+                    holding_text,
+                    self.r.profile.identity.disclosure,
+                    disclosed=disclosure_status == "disclosed",
+                )
+                if prepared is not None:
+                    reply_text = prepared
+                    parameters = {
+                        **parameters,
+                        "holding_fallback": bool(holding.used_fallback) or replaced,
+                    }
                 else:
                     parameters = {
                         **parameters,
