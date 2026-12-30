@@ -2,7 +2,7 @@
 
 本目录通过 Python 标准库 unittest 验证 workflows 模块的入口、身份、筛选、决定校验、授权、审计、恢复与持久化边界；已通过 `__init__.py` 纳入根 `python -m unittest discover -s tests -v`，无需另跑专项。全部使用临时/内存 SQLite、合成帧与替身，不操作真实设备、模型、正式库或真实画像。
 
-## 文件索引（共 417 个测试方法）
+## 文件索引（共 414 个测试方法）
 
 - `__init__.py`：开启根发现对本包的递归发现。
 - `workflow_test_helpers.py`：拆分后多个测试文件共享的常量、合成夹具与回复节点执行器（非测试模块）。
@@ -18,7 +18,7 @@
 - `test_visual_review.py`（47）：视觉审核 fallback/always 模式、并行扇出/汇合、顶部联合审核与配置校验、启动瞬态 unknown 由动作层重读后未读入口成功进入消息页不暂停。
 - `test_inbox_reply_flow.py`（50）：`run_inbox_reply` 会话级回复发送边界——输入/freshness、确认未发出收敛与残留草稿哈希、确认已发送收敛（从最新尾部向上多屏历史扫描与重叠去重/唯一哈希匹配出站/原子写库/待办收尾/重复幂等/扫描上限，向上滚动断言小跨度慢速参数并覆盖大卡片/系统行/空裁切边界逐屏重叠到旧目标与无法重叠/跳过中间消息仍 gap 零写库，视口边界裁切局部条目及真机式无标记空卡片边界残片由相邻完整重叠视口补全，合法未知方向非文本卡片上下文参与稳定键与重叠去重且不当作入站/未记录文本出站，跨视口大卡片/长消息边界锚点与页面回弹/视口高度变化有限重试收敛且零发送/点击/输入，多张大卡片分页/卡片间多条消息/跨屏出站/连续无文本节点与带 ID 空卡片上下文/裁切上下文卡片局部正文子串锚点无 gap 收敛，底部初始视口含待核对出站/大卡片/纯日期时间与送达元数据/几何裁切节点时多步向上扫描到上一屏目标入站并唯一收敛，步长过大无锚点断档仍 gap 拒绝；内部裁切/空卡片残片/空 TEXT/方向未知+类型 UNKNOWN/空未知正文/重复 ID/重叠同键冲突/边界 TEXT 冲突/回弹后断档/尾条裁切或空残片仍拒绝，以及目标缺失重复或身份歧义/滚动无进展/视口断档/裁切不完整/预算耗尽/尾部未证/回复后新入站/零匹配/多匹配/哈希不符/额外未记录出站/身份异常/非 unknown 或决定不属该 item 拒绝零写库；confirmed-sent 已核实出站与后续未读采集同键复用/无重复/披露来源 verified_outbound/拒绝决策后授权删除一次集成回归）、发送后最终视口输入框必须为空且拒绝残留草稿 `5`、`--confirmed-replace-draft` 显式替换、外部人工出站保护、激活筛选清除/条件恢复、短列表缺筛选控件判未筛选后正常发送、unknown 不重放。测试类继承共享 `ClockTestCase` 消除真实 sleep 等待，文件临时库使用 `initialized_db` 快速当前 schema 初始化。
 - `test_inbox_verify_and_records.py`（38）：`InboxVerifyTailProofTests`、`InboxVerifyFilterRestoreTests`、`InboxReplyRecordTests`、`KnownAutoDraftTests`、`UnknownSendReconcileRecordTests`、`UnknownActionReconcileAndOperationFinalizeTests`、`UnreadReviewRecordTests`——尾部证明、筛选恢复、筛选控件存在但状态未知保持阻断、回复记录/收敛幂等、未知动作与 operation 终态、持久审核项与本地 ISO 时间戳。
-- `test_capture_history.py`（14）：有限历史向上补读、滚动预算/次数/回顶确认与已存帧复用；向下回底在无限总预算且视口持续变化时仍受滚动上限约束并 `history_restore_unconfirmed` 暂停，待办恢复列表两侧定位受单方向扫描上限约束并 `target_unavailable` 暂停。
+- `test_capture_history.py`（11）：底部向上本地 `hr_messages` 锚点后缀同步——当前视口遇第一条本地锚点即停且旧消息不进后缀、多屏长消息/大卡片/元数据不影响锚点并返回原序新增后缀、无锚点全新会话到顶部完整收集、预算耗尽保守不完整、滚动不传固定滑动参数且不依赖固定次数、身份/页面异常上抛、回底最新消息变化 `history_restore_unconfirmed`、重复采集幂等追加且不重写旧行、旧历史常量/辅助已删除；保留迁移待办恢复列表两侧定位受单方向扫描上限约束并 `target_unavailable` 暂停。
 - `test_contract_filter.py`（9）：未读/已读筛选现状合同——筛选解析（短列表缺筛选控件/容器判未筛选、控件存在但选中态不明仍 `filter_state_unknown`、无 RecyclerView/非消息列表不误判）、内容矛盾、路由、动作与应用/恢复边界（短列表原未筛选收尾恢复）；含 short-list manual_scan 按红色角标选择未读且未知 HR 行不作候选，以及短列表无筛选控件按方向同侧边界（up 需 `top_reached=True`、down 需 `bottom_reached=True`）正常 `list_exhausted`（`coverage_unproven=False`/`scan_direction`，含未读候选先处理、只读行、空列表、顶部可见 `et_input` 搜索框解析后 `scroll_list` `changed=False`/`up` 返回 `list_exhausted`、隐藏搜索框不算顶部及扫描→滚动→`list_exhausted`→`restore_filter` 集成路径）、`scroll_list` 方向边界表（down 未到底反向切 up、仅对侧边界/边界 unknown/非 `filter_control_absent`/长列表无同侧边界仍 `partial/list_scroll_no_progress`），以及 `scan_list` `list_exhausted` 状态字段完整性。
 - `test_contract_identity.py`（4）：会话身份现状合同——键派生、身份层级、注册复用与匹配边界。
 - `test_contract_inbox_reply.py`（7）：Inbox 回复/草稿/unknown 现状合同——校验、分支结果、记录与确认收敛边界（含确认已发送记录层哈希/证据错误码与跨 operation 幂等）。
@@ -105,4 +105,4 @@ W4 本次在现有主题测试内以 `subTest` 补齐相邻边界：新增 4 个
 
 ## 验证
 
-根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前主工作树无本机回放语料口径：1352 收集、1305 通过、47 个缺本机回放语料 skip、0 失败；带本机语料时 0 skip。W4 新增/修改测试无新增 skip；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。
+根入口 `python -m unittest discover -s tests -v`；定向 `python -m unittest discover -s tests/test_workflows -v`；单模块 `python -m unittest tests.test_workflows.test_contract_filter -v`。当前主工作树无本机回放语料口径：1349 收集、1302 通过、47 个缺本机回放语料 skip、0 失败（其中 tests/test_workflows 为 414 方法全通过）；带本机语料时 0 skip。W4 新增/修改测试无新增 skip；历史方法计数仅留本机忽略归档。新增、删除或改名测试文件时同步本索引与 `tests/AGENTS.md`。

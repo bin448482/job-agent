@@ -1,426 +1,535 @@
-"""验证会话历史向上补读、滚动预算与已存帧复用。"""
+"""验证未读采集底部向上本地锚点后缀同步与待办定位边界。"""
 
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
-from actions.boss import BossActionError
-from actions.boss.messages import ConversationRef, Message, MessageDirection
+
+from actions.boss import BossActionError, ListPage, PageKind, PageState
+from actions.boss.messages import (
+    ConversationRef,
+    Message,
+    MessageDirection,
+    MessageType,
+)
 from workflows import records
 from workflows.boss import unread_capture
-from workflows.boss.unread_capture import collect_conversation_history
+from workflows.boss.unread_capture import sync_conversation_history
+from workflows.context import RunContext
 from tests.test_workflows.workflow_test_helpers import (
     _message,
     _system_notice,
     _view,
+    make_unread_identity_context,
 )
 
 
-class _FakeHistoryContext:
-    """提供可脚本化的剩余时间预算，驱动补读向上/向下循环。"""
+class _SyncContext:
+    """提供可脚本化的剩余预算和可选业务库连接，驱动同步与回底。"""
 
-    def __init__(self, remaining: float = 1000.0) -> None:
-        """记录初始预算与是否被脚本标记为耗尽。"""
+    def __init__(self, *, connection=None, remaining: float = 1000.0) -> None:
+        """记录连接、剩余预算和单次设备动作超时。"""
 
+        self.connection = connection
         self.remaining = remaining
-        self.exhausted = False
         self.timeout_s = 30.0
 
     def remaining_seconds(self) -> float:
-        """返回当前剩余预算；被标记耗尽后固定返回零。"""
+        """返回当前剩余预算；测试可设置零表示预算耗尽。"""
 
-        if self.exhausted:
-            return 0.0
         return self.remaining
 
 
-class _FakeHistoryActions:
-    """按脚本返回向上/向下滚动视口与最终最新视口，模拟补读往返。"""
+class _SyncActions:
+    """按脚本返回向上/向下滚动视口和回底后的最新视口，并记录滚动调用。"""
 
-    def __init__(
-        self,
-        *,
-        up_views: list,
-        down_views: list,
-        fresh,
-        ctx: _FakeHistoryContext | None = None,
-        exhaust_after_down: int | None = None,
-    ) -> None:
-        """保存脚本视口与可选预算耗尽阈值。"""
+    def __init__(self, *, up_views=(), down_views=(), fresh=None) -> None:
+        """保存脚本视口；脚本项为异常时直接抛出，耗尽继续报错避免静默。"""
 
         self.up_views = list(up_views)
         self.down_views = list(down_views)
         self.fresh = fresh
-        self.ctx = ctx
-        self.exhaust_after_down = exhaust_after_down
-        self.up_calls = 0
-        self.down_calls = 0
+        self.up_call_kwargs: list[dict] = []
+        self.down_call_kwargs: list[dict] = []
+        self.read_calls = 0
 
-    def scroll_conversation(self, direction, *, timeout_s, expected_ref):
-        """返回下一条脚本视口；脚本项为异常时直接抛出。"""
+    def scroll_conversation(self, direction, **kwargs):
+        """返回下一条脚本视口并记录实际传入参数。"""
 
-        if direction == "up":
-            item = self.up_views[min(self.up_calls, len(self.up_views) - 1)]
-            self.up_calls += 1
-            if isinstance(item, Exception):
-                raise item
-            return item
-        item = self.down_views[min(self.down_calls, len(self.down_views) - 1)]
-        self.down_calls += 1
-        if (
-            self.ctx is not None
-            and self.exhaust_after_down is not None
-            and self.down_calls >= self.exhaust_after_down
-        ):
-            self.ctx.exhausted = True
+        queue = self.up_views if direction == "up" else self.down_views
+        calls = self.up_call_kwargs if direction == "up" else self.down_call_kwargs
+        calls.append(dict(kwargs))
+        if not queue:
+            raise AssertionError(f"unexpected {direction} scroll")
+        item = queue.pop(0)
         if isinstance(item, Exception):
             raise item
         return item
 
-    def read_conversation(self, *, expected_ref, timeout_s):
-        """返回最终最新视口；脚本为异常时模拟读取失败。"""
+    def read_conversation(self, **kwargs):
+        """返回回底后的最新视口；脚本为异常时抛错。"""
 
+        self.read_calls += 1
         if isinstance(self.fresh, Exception):
             raise self.fresh
+        if self.fresh is None:
+            raise AssertionError("unexpected read_conversation")
         return self.fresh
 
 
-def _business_fillers(count: int, prefix: str = "f") -> list[Message]:
-    """生成指定数量的出站业务填充消息，用于把视口撑过短会话阈值。"""
+def _card(content: str, *, message_id: str | None = None) -> Message:
+    """构造无方向的大卡片上下文消息，验证其不参与锚点但可作后缀上下文。"""
 
-    return [
-        _message(f"{prefix}{index}", MessageDirection.OUTBOUND, f"填充{index}")
-        for index in range(count)
-    ]
+    return Message(
+        message_id=message_id,
+        direction=MessageDirection.UNKNOWN,
+        type=MessageType.CARD,
+        content=content,
+    )
 
 
-class ConversationHistoryTests(unittest.TestCase):
-    """覆盖补读回位核对：只比较最新业务消息与目标入站，不整屏全等。"""
+def _seed_local(ctx: RunContext, conversation_key: str, rows) -> list[int]:
+    """把虚构旧消息写入本地 hr_messages 并返回行主键列表。"""
 
-    _NOTICE = "以下是30天内的聊天记录"
+    ids = []
+    for index, (direction, content, observed_at) in enumerate(rows):
+        ids.append(records._save_hr_message(
+            ctx,
+            conversation_key,
+            f"synthetic-old-{index}",
+            content,
+            direction=direction,
+            message_type="text",
+            observed_at=observed_at,
+        ))
+    return ids
 
-    def _run(
-        self,
-        *,
-        up_views,
-        down_views,
-        fresh,
-        baseline,
-        ctx=None,
-        conversation_key=None,
-        exhaust_after_down=None,
-        short_viewport_limit=0,
-    ):
-        """用脚本视口运行补读，返回结果供各用例断言。
 
-        默认把短会话阈值置零，隔离“短视口跳过”以免影响滚动机制断言；
-        短会话跳过行为由专门用例显式传入阈值覆盖。
-        """
+class HistoryAnchorSyncTests(unittest.TestCase):
+    """底部向上逐条比对本地锚点、只返回新增后缀且不依赖固定滚动参数。"""
 
-        actions = _FakeHistoryActions(
-            up_views=up_views,
-            down_views=down_views,
-            fresh=fresh,
-            ctx=ctx,
-            exhaust_after_down=exhaust_after_down,
+    def _local_context(self):
+        """建立内存业务库与目标会话，返回真实上下文、引用和会话键。"""
+
+        ctx = make_unread_identity_context(self)
+        ref = ConversationRef(contact="合成联系人", company="合成公司")
+        with patch.object(RunContext, "now_local", return_value="2026-12-30T09:00:00+08:00"):
+            conversation_key = records.register_boss_hr(ctx, ref)
+        return ctx, ref, conversation_key
+
+    def test_stops_at_first_local_anchor_and_ignores_older_messages(self):
+        """当前底部视口中遇到第一条本地已存在消息即停，旧消息不进后缀。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        _seed_local(ctx, conversation_key, [
+            ("inbound", "更旧问题", "2026-12-29T09:00:00+08:00"),
+            ("outbound", "旧回答", "2026-12-29T09:01:00+08:00"),
+        ])
+        older = _message("old-more", MessageDirection.INBOUND, "更旧问题")
+        anchor = _message("old-answer", MessageDirection.OUTBOUND, "旧回答")
+        new_in = _message("new-in", MessageDirection.INBOUND, "本次新问题")
+        new_out = _message("new-out", MessageDirection.OUTBOUND, "本次新回复")
+        view = _view([older, anchor, new_in, new_out], tail=True)
+        before_count = ctx.connection.execute(
+            "SELECT COUNT(*) FROM hr_messages",
+        ).fetchone()[0]
+        actions = _SyncActions()
+
+        result = sync_conversation_history(
+            ctx, actions, ref, view, conversation_key=conversation_key,
         )
-        self.last_actions = actions
-        with patch(
-            "workflows.boss.unread_capture.HISTORY_SHORT_VIEWPORT_LIMIT",
-            short_viewport_limit,
+
+        self.assertTrue(result["anchor_found"])
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["partial"])
+        self.assertEqual(result["messages"], ())
+        self.assertEqual(result["initial_new_indices"], [2, 3])
+        self.assertEqual(actions.up_call_kwargs, [])
+        self.assertEqual(actions.down_call_kwargs, [])
+        self.assertEqual(actions.read_calls, 0)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT COUNT(*) FROM hr_messages",
+        ).fetchone()[0], before_count)
+
+    def test_same_text_new_platform_message_is_not_misread_as_old_anchor(self):
+        """已有同文旧消息带派生键时，新平台 ID 的同文消息仍作为新消息保留。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        old_message = _message("old-id", MessageDirection.INBOUND, "相同文案")
+        new_message = _message("new-id", MessageDirection.INBOUND, "相同文案")
+        old_key = unread_capture.message_key_for(ref, conversation_key, old_message)
+        self.assertTrue(old_key)
+        records._save_hr_message(
+            ctx, conversation_key, old_key, "相同文案",
+            direction="inbound", message_type="text",
+            observed_at="2026-12-29T09:00:00+08:00",
+        )
+        actions = _SyncActions()
+
+        result = sync_conversation_history(
+            ctx, actions, ref,
+            _view([old_message, new_message], tail=True),
+            conversation_key=conversation_key,
+        )
+
+        self.assertTrue(result["anchor_found"])
+        self.assertEqual(result["initial_new_indices"], [1])
+        self.assertEqual(result["messages"], ())
+
+    def test_scrolls_up_until_anchor_and_returns_suffix_in_original_order(self):
+        """底部无锚点时向上滚动，遇到锚点停止，后缀按旧到新顺序接回。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        _seed_local(ctx, conversation_key, [
+            ("inbound", "更早旧问题", "2026-12-29T09:00:00+08:00"),
+            ("outbound", "旧锚点", "2026-12-29T09:01:00+08:00"),
+        ])
+        new1 = _message("new-1", MessageDirection.INBOUND, "新问题一")
+        new2 = _message("new-2", MessageDirection.OUTBOUND, "新回复二")
+        new3 = _message("new-3", MessageDirection.INBOUND, "新问题三")
+        bottom = _view([new3], tail=True)
+        upper = _view([
+            _message("older-than-anchor", MessageDirection.INBOUND, "更早旧问题"),
+            _message("old-anchor", MessageDirection.OUTBOUND, "旧锚点"),
+            _card("大卡片上下文"),
+            new1,
+            new2,
+        ])
+        restored = _view([new3], tail=True)
+        actions = _SyncActions(
+            up_views=[upper], down_views=[restored], fresh=restored,
+        )
+
+        result = sync_conversation_history(
+            ctx, actions, ref, bottom, conversation_key=conversation_key,
+        )
+
+        self.assertTrue(result["anchor_found"])
+        self.assertFalse(result["reached_top"])
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["partial"])
+        self.assertEqual(
+            [message.message_id for message in result["messages"]
+             if message.type == MessageType.TEXT],
+            ["new-1", "new-2"],
+        )
+        self.assertEqual(
+            [message.content for message in result["messages"]
+             if message.type == MessageType.TEXT],
+            ["新问题一", "新回复二"],
+        )
+        # 卡片可作为新增后缀上下文，锚点以上的旧消息不被重新扫描或返回。
+        self.assertIn("大卡片上下文", [
+            message.content for message in result["messages"]
+        ])
+        self.assertNotIn("older-than-anchor", [
+            message.message_id for message in result["messages"]
+        ])
+        self.assertEqual(result["initial_new_indices"], [0])
+        self.assertEqual(len(actions.up_call_kwargs), 1)
+        self.assertEqual(set(actions.up_call_kwargs[0]), {"timeout_s", "expected_ref"})
+        self.assertEqual(len(actions.down_call_kwargs), 1)
+        self.assertEqual(actions.read_calls, 1)
+
+    def test_many_variable_screens_cards_and_metadata_do_not_break_anchor(self):
+        """多屏长消息、大卡片与日期/送达元数据不影响逐条锚点判定。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        anchor_text = "本地已保存的旧锚点"
+        _seed_local(ctx, conversation_key, [
+            ("inbound", anchor_text, "2026-12-29T09:00:00+08:00"),
+        ])
+        new_messages = [
+            _message(
+                f"new-{index}",
+                MessageDirection.INBOUND if index % 2 == 0 else MessageDirection.OUTBOUND,
+                f"消息{index}-" + "长" * (40 + index * 73),
+            )
+            for index in range(9)
+        ]
+        initial = _view([
+            _card("初始大卡片" * 300),
+            _system_notice("12:00"),
+            new_messages[7],
+            new_messages[8],
+            _system_notice("已送达"),
+        ], tail=True)
+        up_views = []
+        for index in range(6, 0, -1):
+            up_views.append(_view([
+                _card(f"大卡片{index}-" + "内容" * 800),
+                _system_notice(f"2026-12-30 12:{index:02d}"),
+                new_messages[index],
+                new_messages[index + 1],
+            ]))
+        up_views.append(_view([
+            _message("older-old", MessageDirection.INBOUND, "锚点以上旧消息"),
+            _message("anchor", MessageDirection.INBOUND, anchor_text),
+            _card("顶部卡片"),
+            _system_notice("12:30"),
+            new_messages[0],
+            new_messages[1],
+        ], top=True))
+        restored = _view(list(initial.messages), tail=True)
+        actions = _SyncActions(
+            up_views=up_views, down_views=[restored], fresh=restored,
+        )
+
+        result = sync_conversation_history(
+            ctx, actions, ref, initial, conversation_key=conversation_key,
+        )
+
+        self.assertTrue(result["anchor_found"])
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["partial"])
+        self.assertEqual(len(actions.up_call_kwargs), 7)
+        for kwargs in actions.up_call_kwargs:
+            self.assertEqual(set(kwargs), {"timeout_s", "expected_ref"})
+        older_text = [
+            message.content for message in result["messages"]
+            if message.direction != MessageDirection.SYSTEM
+            and message.type == MessageType.TEXT
+        ]
+        self.assertEqual(older_text, [message.content for message in new_messages[:7]])
+        self.assertFalse(any(
+            message.direction == MessageDirection.SYSTEM
+            for message in result["messages"]
+        ))
+        self.assertNotIn("older-old", [
+            message.message_id for message in result["messages"]
+        ])
+        # 初始视口内非系统消息属于新增后缀；系统元数据不计入。
+        self.assertEqual(result["initial_new_indices"], [0, 2, 3])
+
+    def test_new_conversation_without_anchor_reaches_top_and_collects_all(self):
+        """全新会话无本地锚点时继续向上到顶部边界，顶部可见消息作为完整后缀。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        new1 = _message("new-1", MessageDirection.INBOUND, "最早的新问题")
+        new2 = _message("new-2", MessageDirection.OUTBOUND, "最早的回复")
+        new3 = _message("new-3", MessageDirection.INBOUND, "后面的问题")
+        new4 = _message("new-4", MessageDirection.OUTBOUND, "后面的回复")
+        initial = _view([_card("底部卡片"), new3, new4], tail=True)
+        up1 = _view([new1, _system_notice("12:01"), new2, new3])
+        up2 = _view([_card("顶部卡片"), _system_notice("12:00"), new1, new2], top=True)
+        restored = _view(list(initial.messages), tail=True)
+        actions = _SyncActions(
+            up_views=[up1, up2], down_views=[restored], fresh=restored,
+        )
+
+        result = sync_conversation_history(
+            ctx, actions, ref, initial, conversation_key=conversation_key,
+        )
+
+        self.assertFalse(result["anchor_found"])
+        self.assertTrue(result["reached_top"])
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["partial"])
+        self.assertEqual(
+            [message.message_id for message in result["messages"]
+             if message.type == MessageType.TEXT],
+            ["new-1", "new-2"],
+        )
+        self.assertEqual(result["initial_new_indices"], [0, 1, 2])
+        self.assertEqual(len(actions.up_call_kwargs), 2)
+
+    def test_new_conversation_budget_exhausted_returns_incomplete_without_scroll(self):
+        """无锚点且预算耗尽时保守返回未完成，不移动视口也不伪造历史。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        initial = _view([
+            _message("new-1", MessageDirection.INBOUND, "可见新问题"),
+            _message("new-2", MessageDirection.OUTBOUND, "可见新回复"),
+        ], tail=True)
+        actions = _SyncActions()
+
+        result = sync_conversation_history(
+            _SyncContext(connection=ctx.connection, remaining=0.0),
+            actions, ref, initial, conversation_key=conversation_key,
+        )
+
+        self.assertFalse(result["anchor_found"])
+        self.assertFalse(result["reached_top"])
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["reason"], "history_budget_exhausted")
+        self.assertEqual(result["messages"], ())
+        self.assertEqual(result["initial_new_indices"], [0, 1])
+        self.assertEqual(actions.up_call_kwargs, [])
+        self.assertEqual(actions.down_call_kwargs, [])
+        self.assertEqual(actions.read_calls, 0)
+
+    def test_identity_or_page_scroll_error_is_rejected(self):
+        """滚动遇到身份或页面异常时保持既有安全边界上抛，不吞作局部完整。"""
+
+        for reason in ("identity_mismatch", "unsupported_page"):
+            with self.subTest(reason=reason):
+                ctx, ref, conversation_key = self._local_context()
+                initial = _view([
+                    _message("new-1", MessageDirection.INBOUND, "新问题"),
+                ], tail=True)
+                error = BossActionError(
+                    reason=reason, page=None, trace_id=None, operation_id=None,
+                )
+                actions = _SyncActions(up_views=[error])
+
+                with self.assertRaises(BossActionError) as caught:
+                    sync_conversation_history(
+                        ctx, actions, ref, initial, conversation_key=conversation_key,
+                    )
+
+                self.assertIs(caught.exception, error)
+                self.assertEqual(actions.down_call_kwargs, [])
+                self.assertEqual(actions.read_calls, 0)
+
+    def test_restore_tail_change_pauses_with_existing_reason(self):
+        """滚动后回底发现最新业务消息或现场变化时仍按 history_restore_unconfirmed 暂停。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        _seed_local(ctx, conversation_key, [
+            ("inbound", "旧锚点", "2026-12-29T09:00:00+08:00"),
+        ])
+        initial = _view([
+            _message("new-1", MessageDirection.INBOUND, "最新问题"),
+        ], tail=True)
+        upper = _view([
+            _message("anchor", MessageDirection.INBOUND, "旧锚点"),
+            _message("new-0", MessageDirection.INBOUND, "上一屏新增"),
+        ])
+        restored = _view(list(initial.messages), tail=True)
+        changed_fresh = _view([
+            _message("new-1", MessageDirection.INBOUND, "最新问题"),
+            _message("new-2", MessageDirection.INBOUND, "同步期间又来了新消息"),
+        ], tail=True)
+        actions = _SyncActions(
+            up_views=[upper], down_views=[restored], fresh=changed_fresh,
+        )
+
+        with self.assertRaises(records.RecordError) as caught:
+            sync_conversation_history(
+                ctx, actions, ref, initial, conversation_key=conversation_key,
+            )
+
+        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
+
+    def test_repeated_capture_appends_suffix_once_and_never_rewrites_old_rows(self):
+        """首次采集按顺序追加新增后缀，重复采集幂等不重写旧行也不产生重复行。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        old_time = "2026-12-29T09:00:00+08:00"
+        old_anchor = records._save_hr_message(
+            ctx, conversation_key, "synthetic-old-anchor-value", "旧锚点问题",
+            direction="inbound", message_type="text", observed_at=old_time,
+        )
+        old_anchor_row = tuple(ctx.connection.execute(
+            "SELECT * FROM hr_messages WHERE id = ?", (old_anchor,),
+        ).fetchone())
+        new1 = _message("new-1", MessageDirection.INBOUND, "新问题一")
+        new2 = _message("new-2", MessageDirection.INBOUND, "新问题二")
+        initial = _view([new2], tail=True)
+        upper = _view([
+            _message("old-anchor", MessageDirection.INBOUND, "旧锚点问题"),
+            new1,
+        ])
+        restored = _view([new2], tail=True)
+        actions = _SyncActions(
+            up_views=[upper], down_views=[restored], fresh=restored,
+        )
+        history = sync_conversation_history(
+            ctx, actions, ref, initial, conversation_key=conversation_key,
+        )
+        self.assertEqual(
+            [message.message_id for message in history["messages"]], ["new-1"],
+        )
+
+        def _opened(tag: str):
+            """登记唯一观察并装配 prepare_capture 输入。"""
+
+            decision_id, observation_key, fresh = records.save_unread_observation(
+                ctx, {"ref": {}}, observation_key=f"boss:observation:history-{tag}",
+            )
+            self.assertTrue(fresh)
+            return {
+                "ctx": ctx,
+                "ref": ref,
+                "conversation_key": conversation_key,
+                "observation_key": observation_key,
+                "capture_key": unread_capture._capture_key(observation_key),
+                "decision_id": decision_id,
+                "view": initial,
+                "history": history,
+            }
+
+        with patch.object(
+            RunContext, "now_local", return_value="2026-12-30T10:00:00+08:00",
         ):
-            return collect_conversation_history(
-                ctx or _FakeHistoryContext(),
-                actions,
-                None,
-                baseline,
-                conversation_key=conversation_key,
+            prepared = unread_capture.prepare_capture(_opened("first"))
+            capture, entries = prepared["capture"], prepared["entries"]
+            self.assertEqual(
+                [entry["direction"] for entry in entries], ["inbound", "inbound"],
+            )
+            self.assertTrue(entries[0].get("history_suffix"))
+            self.assertEqual(capture["history_message_count"], 1)
+            self.assertTrue(capture["history_anchor_found"])
+            self.assertTrue(capture["history_complete"])
+            self.assertTrue(capture["complete"])
+            unread_capture.commit_capture(
+                ctx, capture["decision_id"], capture, entries,
             )
 
-    def test_extra_system_notice_does_not_pause_or_enter_history(self):
-        """补读后多出系统提示行时仍视为回到底部，历史不含系统行。"""
-
-        a1 = _message("a1", MessageDirection.INBOUND, "请发简历")
-        b1 = _message("b1", MessageDirection.OUTBOUND, "好的，稍后")
-        a2 = _message("a2", MessageDirection.INBOUND, "在吗")
-        b2 = _message("b2", MessageDirection.OUTBOUND, "在")
-        notice = _system_notice(self._NOTICE)
-
-        history = self._run(
-            up_views=[_view([notice, a1, b1, a2, b2], top=True)],
-            down_views=[_view([a2, b2], tail=True)],
-            fresh=_view([notice, a2, b2]),
-            baseline=_view([a2, b2]),
-        )
-
-        self.assertTrue(history["reached_top"])
-        self.assertEqual(
-            [message.message_id for message in history["messages"]],
-            ["a1", "b1", "a2", "b2"],
-        )
-        self.assertTrue(
-            all(
-                message.direction != MessageDirection.SYSTEM
-                for message in history["messages"]
+            rows = [tuple(row) for row in ctx.connection.execute(
+                "SELECT * FROM hr_messages ORDER BY observed_at, id",
+            ).fetchall()]
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(rows[0], old_anchor_row)
+            self.assertEqual(
+                [row["content"] for row in ctx.connection.execute(
+                    "SELECT content FROM hr_messages ORDER BY observed_at, id",
+                ).fetchall()],
+                ["旧锚点问题", "新问题一", "新问题二"],
             )
-        )
+            self.assertEqual(capture["evidence_saved_count"], 2)
 
-    def test_missing_system_notice_does_not_pause(self):
-        """补读后系统提示行消失也不触发暂停，只用业务消息核对。"""
-
-        a1 = _message("a1", MessageDirection.INBOUND, "问题")
-        b1 = _message("b1", MessageDirection.OUTBOUND, "回答")
-        notice = _system_notice(self._NOTICE)
-
-        history = self._run(
-            up_views=[_view([notice, a1, b1], top=True)],
-            down_views=[_view([a1, b1], tail=True)],
-            fresh=_view([a1, b1]),
-            baseline=_view([notice, a1, b1]),
-        )
-
-        self.assertTrue(history["reached_top"])
-        self.assertEqual(
-            [message.message_id for message in history["messages"]],
-            ["a1", "b1"],
-        )
-
-    def test_new_inbound_during_backfill_pauses(self):
-        """补读期间最新业务消息变化时以 history_restore_unconfirmed 暂停。"""
-
-        a1 = _message("a1", MessageDirection.INBOUND, "问题")
-        b1 = _message("b1", MessageDirection.OUTBOUND, "回答")
-        a2 = _message("a2", MessageDirection.INBOUND, "新消息")
-
-        with self.assertRaises(records.RecordError) as caught:
-            self._run(
-                up_views=[_view([a1, b1], top=True)],
-                down_views=[_view([a1, b1], tail=True)],
-                fresh=_view([a1, b1, a2]),
-                baseline=_view([a1, b1]),
+            second_actions = _SyncActions()
+            second_history = sync_conversation_history(
+                ctx, second_actions, ref, initial, conversation_key=conversation_key,
             )
+            self.assertTrue(second_history["anchor_found"])
+            self.assertEqual(second_history["initial_new_indices"], [])
+            self.assertEqual(second_history["messages"], ())
+            self.assertEqual(second_actions.up_call_kwargs, [])
+            opened_second = _opened("second")
+            opened_second["history"] = second_history
+            with patch.object(
+                RunContext, "now_local", return_value="2026-12-30T10:05:00+08:00",
+            ):
+                second = unread_capture.prepare_capture(opened_second)
+                self.assertEqual(second["entries"], [])
+                unread_capture.commit_capture(
+                    ctx, second["capture"]["decision_id"],
+                    second["capture"], second["entries"],
+                )
+                unread_capture.commit_capture(
+                    ctx, second["capture"]["decision_id"],
+                    second["capture"], second["entries"],
+                )
 
-        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
+            replay_rows = [tuple(row) for row in ctx.connection.execute(
+                "SELECT * FROM hr_messages ORDER BY observed_at, id",
+            ).fetchall()]
+            self.assertEqual(replay_rows, rows)
 
-    def test_target_inbound_missing_after_backfill_pauses(self):
-        """目标入站消失时暂停，即使最新业务消息未变。"""
+    def test_legacy_history_helpers_and_fixed_constants_removed(self):
+        """旧固定次数/短视口/回位常量与旧拼接辅助已删除。"""
 
-        a1 = _message("a1", MessageDirection.INBOUND, "问题")
-        b1 = _message("b1", MessageDirection.OUTBOUND, "回答")
-
-        with self.assertRaises(records.RecordError) as caught:
-            self._run(
-                up_views=[_view([a1, b1], top=True)],
-                down_views=[_view([a1, b1], tail=True)],
-                fresh=_view([b1]),
-                baseline=_view([a1, b1]),
-                conversation_key="boss:id:conversation-1",
-            )
-
-        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
-
-    def test_downward_never_settles_until_budget_exhausted_pauses(self):
-        """向下翻始终变化且无到底标记时，预算耗尽仍以 history_restore_unconfirmed 暂停。"""
-
-        ctx = _FakeHistoryContext()
-        a1 = _message("a1", MessageDirection.INBOUND, "问题")
-        down_views = [
-            _view([a1, _message(f"x{index}", MessageDirection.INBOUND, f"变化{index}")])
-            for index in range(5)
-        ]
-
-        with self.assertRaises(records.RecordError) as caught:
-            self._run(
-                up_views=[_view([a1], top=True)],
-                down_views=down_views,
-                fresh=_view([a1]),
-                baseline=_view([a1]),
-                ctx=ctx,
-                exhaust_after_down=2,
-            )
-
-        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
-
-    def test_downward_restore_scroll_cap_pauses_under_unlimited_budget(self):
-        """总预算无限且向下视口持续变化时，回位达到滚动上限仍暂停不无限等待。"""
-
-        a1 = _message("a1", MessageDirection.INBOUND, "问题")
-        down_views = [
-            _view([a1, _message(f"y{index}", MessageDirection.INBOUND, f"变化{index}")])
-            for index in range(20)
-        ]
-
-        with self.assertRaises(records.RecordError) as caught:
-            self._run(
-                up_views=[_view([a1], top=True)],
-                down_views=down_views,
-                fresh=_view([a1]),
-                baseline=_view([a1]),
-                ctx=_FakeHistoryContext(remaining=float("inf")),
-            )
-
-        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
-        self.assertEqual(
-            self.last_actions.down_calls,
-            1 + unread_capture.HISTORY_RESTORE_SCROLL_SLACK,
-        )
-
-    def test_read_failure_after_returning_pauses(self):
-        """回到底部后读取最新视口失败时以 history_restore_unconfirmed 暂停。"""
-
-        a1 = _message("a1", MessageDirection.INBOUND, "问题")
-        read_error = BossActionError(
-            reason="read_failed",
-            page=None,
-            trace_id=None,
-            operation_id=None,
-        )
-
-        with self.assertRaises(records.RecordError) as caught:
-            self._run(
-                up_views=[_view([a1], top=True)],
-                down_views=[_view([a1], tail=True)],
-                fresh=read_error,
-                baseline=_view([a1]),
-            )
-
-        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
-
-    def test_scroll_failure_after_backfill_pauses(self):
-        """向下回位滚动失败时以 history_restore_unconfirmed 暂停。"""
-
-        a1 = _message("a1", MessageDirection.INBOUND, "问题")
-        scroll_error = BossActionError(
-            reason="scroll_failed",
-            page=None,
-            trace_id=None,
-            operation_id=None,
-        )
-
-        with self.assertRaises(records.RecordError) as caught:
-            self._run(
-                up_views=[_view([a1], top=True)],
-                down_views=[scroll_error],
-                fresh=_view([a1]),
-                baseline=_view([a1]),
-            )
-
-        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
-
-    def test_budget_reserve_skips_backfill_without_scrolling(self):
-        """剩余预算低于预留时跳过补读，完全不移动视口。"""
-
-        a1 = _message("a1", MessageDirection.INBOUND, "问题")
-        b1 = _message("b1", MessageDirection.OUTBOUND, "回答")
-
-        history = self._run(
-            up_views=[],
-            down_views=[],
-            fresh=_view([a1, b1]),
-            baseline=_view([a1, b1]),
-            ctx=_FakeHistoryContext(remaining=30.0),
-        )
-
-        self.assertTrue(history["skipped"])
-        self.assertFalse(history["reached_top"])
-        self.assertEqual(
-            [message.message_id for message in history["messages"]],
-            ["a1", "b1"],
-        )
-
-    def test_short_viewport_skips_backfill_without_scrolling(self):
-        """短视口业务消息不超过阈值时不滚动，标记为短会话跳过。"""
-
-        a1 = _message("a1", MessageDirection.INBOUND, "在吗")
-        b1 = _message("b1", MessageDirection.OUTBOUND, "在")
-
-        history = self._run(
-            up_views=[],
-            down_views=[],
-            fresh=_view([a1, b1]),
-            baseline=_view([a1, b1]),
-            short_viewport_limit=8,
-        )
-
-        self.assertTrue(history["skipped"])
-        self.assertEqual(history["skip_reason"], "history_skipped_short_viewport")
-        self.assertFalse(history["reached_top"])
-        self.assertFalse(history["partial"])
-        self.assertEqual(
-            [message.message_id for message in history["messages"]],
-            ["a1", "b1"],
-        )
-        self.assertEqual(self.last_actions.up_calls, 0)
-        self.assertEqual(self.last_actions.down_calls, 0)
-
-        capture = unread_capture._capture_payload(
-            SimpleNamespace(
-                operation_id="op-monitor",
-                now_local=lambda: "2026-12-10T00:00:00+08:00",
-            ),
-            ConversationRef(contact="合成联系人", company="合成公司"),
-            None, "obs", "cap", 1, [a1, b1],
-            tail=True, history_start=False, missing=set(), refs=[],
-            result="performed", reason=None, segment=[], keys={}, complete=False,
-            history=None, history_meta=history,
-        )
-        self.assertTrue(capture["history_skipped_short_viewport"])
-        self.assertFalse(capture["history_budget_skipped"])
-
-    def test_first_up_scroll_unchanged_stops_after_one(self):
-        """首次向上滚动即无变化时立即判定在顶部，只滚动一次。"""
-
-        base = _business_fillers(9)
-
-        history = self._run(
-            up_views=[_view(list(base))],
-            down_views=[_view(list(base), tail=True)],
-            fresh=_view(list(base)),
-            baseline=_view(list(base)),
-            short_viewport_limit=8,
-        )
-
-        self.assertEqual(self.last_actions.up_calls, 1)
-        self.assertEqual(self.last_actions.down_calls, 1)
-        self.assertFalse(history["partial"])
-
-    def test_up_scroll_change_then_unchanged_stops_after_two(self):
-        """首滚有变化、次滚无变化时即停止，共滚动两次。"""
-
-        base = _business_fillers(9)
-        changed = _view(_business_fillers(1, prefix="old") + list(base))
-
-        history = self._run(
-            up_views=[changed, changed],
-            down_views=[_view(list(base), tail=True)],
-            fresh=_view(list(base)),
-            baseline=_view(list(base)),
-            short_viewport_limit=8,
-        )
-
-        self.assertEqual(self.last_actions.up_calls, 2)
-        self.assertFalse(history["partial"])
-
-    def test_backfill_hits_scroll_cap_marks_partial_and_restores(self):
-        """持续变化触碰滚动次数上限时停止并标记 partial，仍完成回底核对。"""
-
-        base = _business_fillers(9)
-        up_views = [
-            _view(_business_fillers(1, prefix=f"old{index}") + list(base))
-            for index in range(8)
-        ]
-
-        history = self._run(
-            up_views=up_views,
-            down_views=[_view(list(base), tail=True)],
-            fresh=_view(list(base)),
-            baseline=_view(list(base)),
-            short_viewport_limit=8,
-        )
-
-        self.assertEqual(self.last_actions.up_calls, 6)
-        self.assertTrue(history["partial"])
-        self.assertFalse(history["reached_top"])
-        self.assertEqual(self.last_actions.down_calls, 1)
+        self.assertFalse(hasattr(unread_capture, "collect_conversation_history"))
+        self.assertFalse(hasattr(unread_capture, "_history_messages"))
+        for name in (
+            "HISTORY_RESERVE_SECONDS",
+            "HISTORY_SHORT_VIEWPORT_LIMIT",
+            "HISTORY_SCROLL_LIMIT",
+            "HISTORY_SCROLL_BUDGET_SECONDS",
+            "HISTORY_RESTORE_SCROLL_SLACK",
+        ):
+            self.assertFalse(hasattr(unread_capture, name), name)
 
 
 class PendingScanBoundTests(unittest.TestCase):
@@ -429,10 +538,8 @@ class PendingScanBoundTests(unittest.TestCase):
     def test_pending_scan_stops_after_direction_scroll_limit(self):
         """两侧扫描各自达到上限仍无目标时按既有 target_unavailable 暂停不无限滚动。"""
 
-        from actions.boss import ListPage, PageKind, PageState
-
         ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
-        ctx = _FakeHistoryContext(remaining=float("inf"))
+        ctx = RunContext(connection=None, operation_id="op-pending-bound", max_seconds=None)
 
         class _Actions:
             """返回持续变化视口、永不匹配目标且无边界标记的合成动作。"""

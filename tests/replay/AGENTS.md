@@ -12,6 +12,8 @@
 
 2026-12-14 顶部动作已全部完成短路回放：`test_unread_graph_replay.py` 新增 1 方法，预置同一会话五种顶部动作均为 `performed` 的跨 operation 记录（seed operation 已关闭），用虚拟序列验证串行联合审核零帧、零模型、不点顶部入口，直接进入回复发送；断言回复输入/发送序列、无新 conversation 级 graph_action、`resume/wechat/phone` 本轮计数为 0。回放门禁 executed=73、skipped=1、failed=0 通过；仅合成帧与临时库，不读取真实语料，不构成实机验收。
 
+2026-12-30 未读图聊天历史锚点同步回放夹具对齐（离线合成）：`test_unread_graph_replay.py` 的单屏合成聊天 XML 同时标注 `at-top="true"` 与原有 `at-bottom="true"`，使全新会话无本地历史、无锚点时按顶部边界直接完整收集而不额外发起向上滚动；既有批量/目标虚拟序列与写尝试断言不变，不涉及生产动作层或功能合同，仅合成回放验证。
+
 ## 目录职责
 
 本机回放语料测试：把 `data/acceptance/` 下的真实取证帧转成结构化 catalog，再用单帧解析与默认只读 `ReplayDevice` 做离线回归；另有纯合成序列机制检查。属于**长期提交**的测试代码（不适用 `tests/AGENTS.md` 的临时测试约定）；真实语料与 catalog 只留本机忽略目录。回放通过不构成任何工作流实机验收结论。

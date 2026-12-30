@@ -371,8 +371,11 @@ class ConversationKeyTests(unittest.TestCase):
                 self.assertEqual(segment, [0])
                 self.assertEqual(capture["inbound_keys"], expected_keys)
                 self.assertEqual(capture["target_message_key"], expected_keys[-1])
-                self.assertEqual([entry["direction"] for entry in entries],
-                                 ["inbound"] + ["outbound"] * visible_count)
+                self.assertEqual(
+                    [entry["direction"] for entry in entries],
+                    ["inbound", "outbound", "inbound"]
+                    + ["outbound"] * visible_count,
+                )
                 self.assertEqual(capture["history_message_count"], 2)
                 self.assertEqual(self._message_count(capture_ctx), verified_count)
 
@@ -381,21 +384,30 @@ class ConversationKeyTests(unittest.TestCase):
                 rows = capture_ctx.connection.execute(
                     "SELECT * FROM hr_messages ORDER BY observed_at, id"
                 ).fetchall()
-                self.assertEqual(len(rows), 1 + visible_count)
-                new_rows = [row for row in rows if row["classification"] != "new_outbound_verified"]
-                self.assertEqual([row["direction"] for row in new_rows],
-                                 ["inbound"] + ["outbound"] * (visible_count - verified_count))
-                self.assertEqual({row["observed_at"] for row in new_rows},
-                                 {"2026-12-12T12:00:00+08:00"})
-                self.assertEqual((new_rows[0]["message_type"], new_rows[0]["classification"],
-                                  new_rows[0]["reason_code"]),
+                self.assertEqual(len(rows), 3 + visible_count)
+                new_rows = [row for row in rows if row["observed_at"] == "2026-12-12T12:00:00+08:00"]
+                self.assertEqual(
+                    [row["direction"] for row in new_rows],
+                    ["inbound", "outbound", "inbound"]
+                    + ["outbound"] * (visible_count - verified_count),
+                )
+                self.assertEqual(
+                    [(row["direction"], row["message_type"], row["content"],
+                      row["classification"]) for row in new_rows[:2]],
+                    [
+                        ("inbound", "text", "旧问题", "unread_hr_evidence_v1"),
+                        ("outbound", "text", "旧回答", "unread_capture_outbound_v1"),
+                    ],
+                )
+                self.assertEqual((new_rows[2]["message_type"], new_rows[2]["classification"],
+                                  new_rows[2]["reason_code"]),
                                  ("text", "unread_hr_evidence_v1", "unread_inbound_message_evidence"))
-                for row in new_rows[1:]:
+                for row in new_rows[3:]:
                     self.assertEqual((row["platform"], row["message_type"], row["content"],
                                       row["classification"], row["reason_code"]),
                                      ("boss", kind.value, "合成人工回复", "unread_capture_outbound_v1",
                                       "unread_visible_outbound_message"))
-                self.assertEqual(capture["evidence_saved_count"], 1)
+                self.assertEqual(capture["evidence_saved_count"], 2)
                 if visible_count > verified_count:
                     self.assertTrue(records.conversation_last_message_answered(
                         capture_ctx.connection, conversation_key,

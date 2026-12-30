@@ -225,7 +225,7 @@ def load_hr_capture(conn: sqlite3.Connection, capture_key: str) -> dict[str, Any
 
 
 def load_hr_decision_material(conn: sqlite3.Connection, conversation_key: str) -> dict[str, Any]:
-    """读取会话已有消息、最近快照回填行及关联职位，不写业务库。"""
+    """读取会话已保存消息、最近快照的已同步新增后缀与关联职位，不写业务库。"""
 
     stored = [dict(row) for row in conn.execute(
         """SELECT message_key, direction, message_type, content, observed_at, classification, id
