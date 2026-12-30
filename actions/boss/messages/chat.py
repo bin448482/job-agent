@@ -92,6 +92,34 @@ _CARD_CONTAINER_MARKERS = (
 _NON_TEXT_NODE_MARKERS = (
     "image", "图片", "photo", "voice", "语音", "audio",
 )
+_METADATA_TEXT_PATTERNS = (
+    re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$"),
+    re.compile(r"^\d{1,2}[-/.]\d{1,2}\s+\d{1,2}:\d{2}$"),
+    re.compile(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2})?$"),
+    re.compile(r"^\d{4}年\d{1,2}月\d{1,2}日(?:\s*\d{1,2}:\d{2})?$"),
+    re.compile(r"^\d{1,2}月\d{1,2}日(?:\s*\d{1,2}:\d{2})?$"),
+    re.compile(
+        r"^(?:今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天])"
+        r"\s*\d{1,2}:\d{2}$"
+    ),
+)
+_METADATA_STATUS_TEXTS = frozenset({
+    "送达", "已送达", "已读", "未读", "已发送", "发送中", "发送失败",
+    "撤回", "已撤回", "delivered", "read", "sent", "sending", "failed",
+})
+
+
+def _is_system_metadata_text(text: str | None) -> bool:
+    """判断纯文本是否仅为日期/时间/送达状态等非业务元数据节点。"""
+
+    if not isinstance(text, str):
+        return False
+    normalized = " ".join(text.split()).strip()
+    if not normalized:
+        return False
+    if normalized.casefold() in _METADATA_STATUS_TEXTS:
+        return True
+    return any(pattern.fullmatch(normalized) for pattern in _METADATA_TEXT_PATTERNS)
 
 
 def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
@@ -288,7 +316,9 @@ def _message_clipped_by_viewport(
 
     if viewport is None:
         return False
-    bounds = _visible_bounds(node)
+    bounds = _first_bounds(node)
+    if bounds is None:
+        bounds = _visible_bounds(node)
     if bounds is None or _bounds_intersection(bounds, viewport) is None:
         return False
     return (
@@ -321,18 +351,35 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         boundary_clipped = clipped and order in {0, len(nodes) - 1}
         if clipped and not boundary_clipped:
             interior_clipped = True
+        direction = _message_direction(node)
+        message_type = _message_type(node, labels)
+        has_bubble = any(
+            child.attrib.get("resource-id", "").endswith("/tv_content_text")
+            for child in node.iter()
+        )
+        if (
+            message_type == MessageType.TEXT
+            and _is_system_metadata_text(content)
+            and (
+                direction == MessageDirection.UNKNOWN
+                or (not has_bubble and direction == MessageDirection.OUTBOUND)
+                or (not has_bubble and direction == MessageDirection.INBOUND)
+            )
+        ):
+            direction = MessageDirection.SYSTEM
         messages.append(
             Message(
                 message_id=next((child.get(name) for child in node.iter()
                                  for name in ("message-id", "message_id", "stable-id", "stable_id", "data-id", "data_id")
                                  if child.get(name)), None),
-                direction=_message_direction(node),
-                type=_message_type(node, labels),
+                direction=direction,
+                type=message_type,
                 content=content,
                 timestamp_text=timestamp,
                 order=order,
                 bounds=_first_bounds(node),
                 boundary_clipped=boundary_clipped,
+                geometry_clipped=clipped,
             )
         )
     latest: bool | None = None
