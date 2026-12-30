@@ -81,7 +81,7 @@ def chat_viewport(
     resource_id="com.hpbr.bosszhipin:id/mRecycleView",
     class_name="androidx.recyclerview.widget.RecyclerView",
 ):
-    """组合消息流与显式视口/根边界，供裁切、重叠与手势边界场景复用。"""
+    """组合消息流与显式视口/根边界，供消息解析与手势边界场景复用。"""
     if resource_id is None:
         viewport = messages
     else:

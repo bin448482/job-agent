@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from actions.boss import BossActions, navigation, shortcuts
-from actions.boss.messages import MessageDirection, MessageType, _view_from_xml
 from actions.boss.navigation import (
     BOSS_PACKAGE, _classify_ui, dialog_roots, job_match_suggestion_dialog,
 )
@@ -28,7 +27,6 @@ from tests.replay.sequence_fixtures import (
     SYNTHETIC_LOADING_ACTIVITY,
     SYNTHETIC_PACKAGE,
     synthetic_catalog,
-    synthetic_chat_entry,
     synthetic_chat_xml,
     synthetic_frame,
     synthetic_job_detail_xml,
@@ -158,15 +156,9 @@ class PageReplayTests(unittest.TestCase):
 class SyntheticPageStructureReplayTests(unittest.TestCase):
     """用纯合成结构帧验证聊天几何、通用字段、建议层、内嵌卡与瞬态页分类。"""
 
-    _CHAT_PAGE = PageState(PageKind.CHAT, SYNTHETIC_PACKAGE, SYNTHETIC_CHAT_ACTIVITY)
     _EXTERNAL_IO_TARGETS = (
         "subprocess.Popen", "socket.socket", "socket.create_connection", "socket.getaddrinfo",
     )
-
-    def _chat_view(self, messages: tuple[str, ...], **kwargs: object):
-        """解析纯合成聊天 XML 为当前视口模型。"""
-        xml = synthetic_chat_xml(messages=messages, **kwargs)
-        return _view_from_xml(self._CHAT_PAGE, xml, None)
 
     def test_generic_overlay_fields_are_not_suggestion_layer(self) -> None:
         """普通聊天/详情中的通用字段不构成建议层，也不改变页面类别。"""
