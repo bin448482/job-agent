@@ -299,10 +299,16 @@ def find_latest_inbound_view(
 
 
 def _viewport_fingerprint(messages: list[Message] | tuple[Message, ...]) -> tuple:
-    """把非系统消息压缩为有序内容指纹，只用于判断滚动是否真的移动了视口。"""
+    """把非系统消息压缩为含方向/类型/正文/时间的视口签名，用于识别重复视口。"""
 
     return tuple(
-        _stable_message_key(message)
+        (
+            _stable_message_key(message),
+            message.direction.value,
+            message.type.value,
+            message.content or "",
+            message.timestamp_text or "",
+        )
         for message in messages
         if message.direction != MessageDirection.SYSTEM
     )
@@ -407,7 +413,7 @@ def _restore_history_view(
     """同步滚动后按实际尾部内容回到底部并只读核对最新业务键与目标入站。"""
 
     baseline_latest = _latest_business_key(baseline)
-    last_fingerprint: tuple | None = None
+    seen_fingerprints = {_viewport_fingerprint(baseline)}
     while True:
         if ctx.remaining_seconds() <= 0:
             raise records.RecordError("history_restore_unconfirmed")
@@ -425,9 +431,9 @@ def _restore_history_view(
         ):
             break
         fingerprint = _viewport_fingerprint(viewport.messages)
-        if fingerprint == last_fingerprint:
+        if fingerprint in seen_fingerprints:
             raise records.RecordError("history_restore_unconfirmed")
-        last_fingerprint = fingerprint
+        seen_fingerprints.add(fingerprint)
     try:
         fresh = actions.read_conversation(
             expected_ref=ref, timeout_s=_timeout(ctx),
@@ -460,14 +466,15 @@ def sync_conversation_history(
 
     当前最新视口从下往上扫描；遇到本地已存在的第一条业务消息（锚点）立即停止，
     锚点以上旧消息不再扫描。没有本地锚点时继续受预算约束向上滚动到显式顶部边界，
-    顶部可见的非系统消息都作为新增后缀；预算耗尽、滚动无进展或无法确认完整性时
-    保守返回 ``complete=False``/``partial=True``，不伪造历史完整性。卡片、日期、
-    送达状态、系统提示不参与锚点或移动判断；滚动只为移动视口，不依赖固定步长、
-    固定次数或固定滑动距离。同步只读，不写业务库。返回的 ``messages`` 是当前
+    顶部可见的非系统消息都作为新增后缀；预算耗尽、滚动无进展（含重复已见视口）
+    或无法确认完整性时保守返回 ``complete=False``/``partial=True``，不伪造历史完整性。
+    卡片、日期、送达状态、系统提示不参与锚点或移动判断；滚动只为移动视口，不依赖
+    固定步长、固定次数或固定滑动距离。同步只读，不写业务库。返回的 ``messages`` 是当前
     最新视口之上新增的后缀消息（按原顺序旧到新）；``initial_new_indices`` 标记
     最新视口中属于本次新增后缀的位置，供提交时仅追加入站/可见出站证据。若发生
     向上滚动，会按实际尾部消息或最新尾部标记回到底部并核对最新业务键与目标入站，
-    身份/页面异常保持原安全边界上抛，回位失败抛 ``history_restore_unconfirmed``。
+    回底遇到重复视口/预算耗尽/异常均抛 ``history_restore_unconfirmed``，身份/页面
+    异常保持原安全边界上抛。
     """
 
     initial_messages = list(view.messages)
@@ -519,7 +526,7 @@ def sync_conversation_history(
         _stable_message_key(initial_messages[index]) for index in initial_new_indices
     )
     older_reversed: list[Message] = []
-    last_fingerprint = _viewport_fingerprint(initial_messages)
+    seen_fingerprints = {_viewport_fingerprint(initial_messages)}
     scrolled = False
     anchor_found = False
     reached_top = False
@@ -551,14 +558,14 @@ def sync_conversation_history(
         scrolled = True
         messages = list(viewport.messages)
         fingerprint = _viewport_fingerprint(messages)
-        if fingerprint == last_fingerprint:
+        if fingerprint in seen_fingerprints:
             if viewport.history_start_visible is True:
                 reached_top = True
                 break
             partial = True
             reason = "history_scroll_no_progress"
             break
-        last_fingerprint = fingerprint
+        seen_fingerprints.add(fingerprint)
         overlap = Counter(seen_counts)
         accepted: list[Message] = []
         for message in reversed(messages):
@@ -1340,4 +1347,5 @@ __all__ = [
     "outbound_message_key_for_view",
     "prepare_capture",
     "resume_unread",
+    "sync_conversation_history",
 ]

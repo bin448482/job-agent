@@ -1017,11 +1017,6 @@ def _verify_chat_anchor(
             request, "target_message_mismatch", scope=view.read_scope,
             evidence=view.context_ref, draft_sha256=draft_sha256, restore=restore,
         )
-    if not local_rows:
-        return _anchor_failure(
-            request, "local_history_anchor_not_found", scope=view.read_scope,
-            evidence=view.context_ref, draft_sha256=draft_sha256, restore=restore,
-        )
 
     bottom, scroll_error = _scroll_to_latest_view(
         actions, view, deadline=deadline, ref=ref,

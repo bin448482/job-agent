@@ -517,11 +517,110 @@ class HistoryAnchorSyncTests(unittest.TestCase):
             ).fetchall()]
             self.assertEqual(replay_rows, rows)
 
+    def test_infinite_budget_upward_ab_bounce_stops_partial_without_duplicates(self):
+        """无限预算下向上同步在 A/B 两视口间回弹也会有限停止并保守返回 partial。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        initial = _view([
+            _message("new-bottom", MessageDirection.INBOUND, "底部新消息"),
+        ], tail=True)
+        view_a = _view([
+            _message("bounce-a", MessageDirection.INBOUND, "回弹视口甲"),
+            _card("回弹卡片甲"),
+        ])
+        view_b = _view([
+            _message("bounce-b", MessageDirection.OUTBOUND, "回弹视口乙"),
+            _card("回弹卡片乙"),
+        ])
+        restored = _view(list(initial.messages), tail=True)
+        actions = _SyncActions(
+            up_views=[view_a, view_b] * 6,
+            down_views=[restored],
+            fresh=restored,
+        )
+
+        result = sync_conversation_history(
+            _SyncContext(connection=ctx.connection, remaining=float("inf")),
+            actions, ref, initial, conversation_key=conversation_key,
+        )
+
+        self.assertFalse(result["anchor_found"])
+        self.assertFalse(result["reached_top"])
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["reason"], "history_scroll_no_progress")
+        self.assertEqual(len(actions.up_call_kwargs), 3)
+        self.assertEqual(len(actions.down_call_kwargs), 1)
+        self.assertEqual(actions.read_calls, 1)
+        returned_ids = [
+            message.message_id for message in result["messages"]
+            if message.message_id is not None
+        ]
+        self.assertEqual(len(returned_ids), len(set(returned_ids)))
+        decision_id, observation_key, fresh = records.save_unread_observation(
+            ctx, {"ref": {}}, observation_key="boss:observation:history-bounce",
+        )
+        self.assertTrue(fresh)
+        with patch.object(
+            RunContext, "now_local", return_value="2026-12-30T11:00:00+08:00",
+        ):
+            prepared = unread_capture.prepare_capture({
+                "ctx": ctx,
+                "ref": ref,
+                "conversation_key": conversation_key,
+                "observation_key": observation_key,
+                "capture_key": unread_capture._capture_key(observation_key),
+                "decision_id": decision_id,
+                "view": initial,
+                "history": result,
+            })
+        self.assertFalse(prepared["capture"]["history_complete"])
+        self.assertFalse(any(
+            entry.get("history_suffix") for entry in prepared["entries"]
+        ))
+
+    def test_infinite_budget_restore_ab_bounce_raises_unconfirmed(self):
+        """无限预算下回底在 A/B 两视口间回弹会有限停止并抛 history_restore_unconfirmed。"""
+
+        ctx, ref, conversation_key = self._local_context()
+        _seed_local(ctx, conversation_key, [
+            ("inbound", "旧锚点", "2026-12-29T09:00:00+08:00"),
+        ])
+        initial = _view([
+            _message("new-bottom", MessageDirection.INBOUND, "底部新消息"),
+        ], tail=True)
+        upper = _view([
+            _message("anchor", MessageDirection.INBOUND, "旧锚点"),
+            _message("new-above", MessageDirection.INBOUND, "上方新消息"),
+        ])
+        restore_a = _view([
+            _message("restore-a", MessageDirection.INBOUND, "回底视口甲"),
+        ])
+        restore_b = _view([
+            _message("restore-b", MessageDirection.OUTBOUND, "回底视口乙"),
+        ])
+        actions = _SyncActions(
+            up_views=[upper],
+            down_views=[restore_a, restore_b] * 6,
+        )
+
+        with self.assertRaises(records.RecordError) as caught:
+            sync_conversation_history(
+                _SyncContext(connection=ctx.connection, remaining=float("inf")),
+                actions, ref, initial, conversation_key=conversation_key,
+            )
+
+        self.assertEqual(caught.exception.reason, "history_restore_unconfirmed")
+        self.assertEqual(len(actions.up_call_kwargs), 1)
+        self.assertEqual(len(actions.down_call_kwargs), 3)
+        self.assertEqual(actions.read_calls, 0)
+
     def test_legacy_history_helpers_and_fixed_constants_removed(self):
         """旧固定次数/短视口/回位常量与旧拼接辅助已删除。"""
 
         self.assertFalse(hasattr(unread_capture, "collect_conversation_history"))
         self.assertFalse(hasattr(unread_capture, "_history_messages"))
+        self.assertIn("sync_conversation_history", unread_capture.__all__)
         for name in (
             "HISTORY_RESERVE_SECONDS",
             "HISTORY_SHORT_VIEWPORT_LIMIT",

@@ -189,22 +189,22 @@ W1 已建立现场问题回归清单；W2 提供页面构造和设备替身；W3
 
 | 文件 | 物理行 | 方法 | 优先检查 |
 |---|---:|---:|---|
-| `test_inbox_reply_flow.py` | 3,711 | 47 | 历史构造、SQL 和核对后状态 |
-| `test_top_actions.py` | 2,642 | 60 | 授权组合、动作顺序、禁止动作 |
+| `test_inbox_reply_flow.py` | 3,137 | 48 | 本地历史锚点、目标/顺序/唯一性与幂等 |
+| `test_top_actions.py` | 2,662 | 61 | 授权组合、动作顺序、禁止动作 |
 | `test_boss_navigation.py` | 2,420 | 73 | 页面变体、重复控件、唯一点击 |
-| `test_new_jobs.py` | 2,001 | 26 | 旧 operation、重复职位、继续批次 |
+| `test_new_jobs.py` | 2,012 | 26 | 旧 operation、重复职位、继续批次 |
 | `test_inbox_verify_and_records.py` | 1,947 | 38 | 页面工厂、核对证据、幂等与记录 |
-| `test_semantic_decision.py` | 1,640 | 40 | 决策矩阵的交叉条件与期望 |
+| `test_semantic_decision.py` | 1,904 | 42 | 决策矩阵的交叉条件与期望 |
 
-六个文件合计 14,361 行，占约 28.4%。文件长度用于安排阅读顺序，不能推算实际节省量。
+六个文件合计 14,082 行。文件长度用于安排阅读顺序，不能推算实际节省量。
 
-### 5.4 Inbox 长历史核对：优先共享结果检查
+### 5.4 Inbox 已发送核对：当前本地历史锚点测试
 
-三个方法分别覆盖[普通长历史](../tests/test_workflows/test_inbox_reply_flow.py#L2611)、[边界裁切](../tests/test_workflows/test_inbox_reply_flow.py#L2726)、[空残片及未知卡片](../tests/test_workflows/test_inbox_reply_flow.py#L2859)。重复窗口集中于约 2670、2804 和 2943 行。已有 `_history_view`、`_history_actions`、`_assert_history_scroll`、`_run_confirmed_sent`，可以沿用类内组织方式。
+旧长历史视口重叠拼接/裁切/回弹实现、旧三个长历史测试及 `_history_view`、`_history_actions`、`_assert_history_scroll` 等旧 helper 已随 `reconcile-anchor-rewrite` 删除，不再作为现行合同或测试索引。当前 `test_inbox_reply_flow.py` 以 `test_confirmed_sent_anchor_*` 合成回归覆盖本地 `hr_messages` 底部向上锚点与新增后缀核对（`_anchor_view`、`_anchor_actions`、`_assert_anchor_scroll_calls`、`_assert_anchor_sent_converged`、`_run_confirmed_sent` 共享夹具）。
 
 **可提取：** 读取指定决定行，校验 `performed`、`sent`、`confirmed_sent`、目标入站可见、预期出站键、唯一新增出站、正文一致和 `new_outbound_verified` 分类。仅提取各方法完全一致的部分，直接传入独立预期值。
 
-**继续就地验证：** 各屏输入、完整历史拼接预期、重叠与裁切、滚动次数和参数、出站总数差异、重复核对幂等、零输入零发送。辅助方法不得从实际数据库结果反推预期值。抽取后故意让合成预期键不匹配，确认每个相关场景仍能指出错误，再恢复正确输入。
+**继续就地验证：** 各合成视口输入、本地锚点后缀预期、卡片/系统元数据忽略、无固定滚动参数、目标/顺序/锚点冲突、哈希不符、预算耗尽、重复核对幂等、零输入零发送。辅助方法不得从实际数据库结果反推预期值。抽取后故意让合成预期键不匹配，确认每个相关场景仍能指出错误，再恢复正确输入。
 
 ### 5.5 新职位与 W3：先建立断言承接表
 
