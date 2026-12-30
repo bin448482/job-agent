@@ -13,8 +13,7 @@ from .. import navigation
 from .._xml import _parse_bounds, _tree
 from ..types import (
     BossActionError, ListPage, PageKind, PageState,
-    validate_swipe_direction, validate_swipe_duration_ms,
-    validate_swipe_fraction,
+    validate_swipe_direction, validate_swipe_fraction,
 )
 from .list_parser import _list_page
 from .models import ConversationSummary
@@ -204,26 +203,19 @@ def _swipe(
     deadline: float,
     operation_id: str,
     swipe_fraction: float | None = None,
-    swipe_duration_ms: int | None = None,
     gesture_bounds: tuple[int, int, int, int] | None = None,
-    gesture_variant: int = 0,
 ) -> None:
     """按内容方向滚动：down 浏览下方内容（手势上滑），up 浏览上方内容。
 
     ``swipe_fraction`` 为可选手势纵向跨度占屏幕高度比例（0.1–0.5），以屏幕
     中心对称缩放；未指定时保持既有 25%–75% 跨度。清理跨屏连续性遍历用更小
-    跨度以保留相邻视口重叠，既有调用默认行为不变。``swipe_duration_ms`` 为
-    可选手势时长（100–2000 毫秒整数），更慢的拖动可减少惯性跳屏并保留相邻
-    视口重叠；未指定时保持既有 300/800 毫秒默认。``gesture_bounds`` 可选限定
-    手势落点区域（聊天消息视口），避免滚到输入法键盘区域；缺失或覆盖全屏时
-    保持原全屏坐标算法。``gesture_variant`` 为聊天历史扫描在视口未移动时的
-    有界换点重试：0 为居中，1/2 依次改用视口左右边缘与偏下/偏上小步跨度，
-    避开大卡片等吞掉手势的落点；默认 0 坐标与既有行为完全一致。
+    跨度以保留相邻视口重叠，既有调用默认行为不变。``gesture_bounds`` 可选
+    限定手势落点区域（聊天消息视口），避免滚到输入法键盘区域；缺失或覆盖
+    全屏时保持原全屏坐标算法。
     """
 
     validate_swipe_direction(direction)
     validate_swipe_fraction(swipe_fraction)
-    validate_swipe_duration_ms(swipe_duration_ms)
     try:
         size = actions.device.get_screen_size(
             timeout_s=_remaining(actions, deadline, operation_id, page),
@@ -246,43 +238,24 @@ def _swipe(
             left, top_bound, right, bottom_bound = 0, 0, size.width, size.height
         region_width = right - left
         region_height = bottom_bound - top_bound
-        if gesture_variant == 1:
-            x = left + max(1, region_width // 20)
-        elif gesture_variant >= 2:
-            x = right - max(2, region_width // 20)
-        else:
-            x = left + region_width // 2
+        x = left + region_width // 2
         x = max(left, min(x, max(left, right - 1)))
         if swipe_fraction is None:
-            if gesture_variant == 0:
-                if bounded:
-                    top = top_bound + max(1, int(region_height * 0.25))
-                    bottom = top_bound + max(2, int(region_height * 0.75))
-                else:
-                    top = max(1, int(size.height * 0.25))
-                    bottom = max(top + 1, int(size.height * 0.75))
-            else:
+            if bounded:
                 top = top_bound + max(1, int(region_height * 0.25))
                 bottom = top_bound + max(2, int(region_height * 0.75))
+            else:
+                top = max(1, int(size.height * 0.25))
+                bottom = max(top + 1, int(size.height * 0.75))
         else:
             span = max(1, int(region_height * swipe_fraction))
-            centered = top_bound + max(0, (region_height - span) // 2)
-            if gesture_variant == 1:
-                top = centered + max(1, region_height // 8)
-            elif gesture_variant >= 2:
-                top = centered - max(1, region_height // 8)
-            else:
-                top = centered
+            top = top_bound + max(0, (region_height - span) // 2)
             bottom = top + span
         top = max(top_bound, min(top, bottom_bound - 2))
         bottom = max(top + 1, min(bottom, bottom_bound - 1))
         # 内容向下/后续：手指上滑；内容向上/较早：手指下滑。
         y1, y2 = (bottom, top) if direction == "down" else (top, bottom)
-        duration_ms = (
-            swipe_duration_ms
-            if swipe_duration_ms is not None
-            else (800 if page.kind == PageKind.MESSAGES else 300)
-        )
+        duration_ms = 800 if page.kind == PageKind.MESSAGES else 300
         actions.device.swipe(
             x, y1, x, y2, duration_ms,
             timeout_s=_remaining(actions, deadline, operation_id, page),

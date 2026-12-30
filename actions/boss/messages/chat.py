@@ -15,8 +15,7 @@ from .._xml import (
     _all_labels, _field_by_marker, _parse_bounds, _resource_suffix, _tree,
 )
 from ..types import (
-    BossActionError, ListPage, PageKind, PageState,
-    validate_swipe_direction, validate_swipe_duration_ms, validate_swipe_fraction,
+    BossActionError, ListPage, PageKind, PageState, validate_swipe_direction,
 )
 from .identity import matches_conversation_ref
 from .list_parser import _first_time
@@ -235,98 +234,22 @@ def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
     return tuple(result)
 
 
-_CLIP_BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
-
-
-def _parse_chat_bounds(value: str | None) -> tuple[int, int, int, int] | None:
-    """解析聊天裁切几何边界，允许屏幕外负坐标但拒绝格式非法或退化矩形。"""
-
-    if not value:
-        return None
-    match = _CLIP_BOUNDS_RE.fullmatch(value.strip())
-    if match is None:
-        return None
-    left, top, right, bottom = (int(item) for item in match.groups())
-    if left >= right or top >= bottom:
-        return None
-    return (left, top, right, bottom)
-
-
-def _bounds_intersection(
-    first: tuple[int, int, int, int] | None,
-    second: tuple[int, int, int, int] | None,
-) -> tuple[int, int, int, int] | None:
-    """返回两个有效边界的交集；任一缺失或不相交时返回 None。"""
-
-    if first is None or second is None:
-        return None
-    left, top = max(first[0], second[0]), max(first[1], second[1])
-    right, bottom = min(first[2], second[2]), min(first[3], second[3])
-    if left >= right or top >= bottom:
-        return None
-    return (left, top, right, bottom)
-
-
-def _visible_bounds(element: ET.Element) -> tuple[int, int, int, int] | None:
-    """汇总节点与可见后代的边界包络，跳过明确不可见节点及其子树。"""
-
-    boxes: list[tuple[int, int, int, int]] = []
-
-    def visit(node: ET.Element) -> None:
-        """深度优先收集当前可见节点的有效边界。"""
-
-        if node.attrib.get("visible-to-user", "true").casefold() == "false":
-            return
-        bounds = _parse_chat_bounds(node.attrib.get("bounds"))
-        if bounds is not None:
-            boxes.append(bounds)
-        for child in node:
-            visit(child)
-
-    visit(element)
-    if not boxes:
-        return None
-    return (
-        min(box[0] for box in boxes),
-        min(box[1] for box in boxes),
-        max(box[2] for box in boxes),
-        max(box[3] for box in boxes),
-    )
-
-
 def _viewport_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
-    """由消息流 RecyclerView 与根节点交集推导当前聊天视口边界。"""
+    """由消息流 RecyclerView 与根节点交集推导聊天手势落点区域边界。"""
 
-    root_bounds = _parse_chat_bounds(root.attrib.get("bounds"))
+    root_bounds = _parse_bounds(root.attrib.get("bounds"))
     recycler = _message_recycler(root)
     recycler_bounds = (
-        _parse_chat_bounds(recycler.attrib.get("bounds"))
+        _parse_bounds(recycler.attrib.get("bounds"))
         if recycler is not None else None
     )
     if root_bounds is not None and recycler_bounds is not None:
-        return _bounds_intersection(root_bounds, recycler_bounds)
+        left, top = max(root_bounds[0], recycler_bounds[0]), max(root_bounds[1], recycler_bounds[1])
+        right, bottom = min(root_bounds[2], recycler_bounds[2]), min(root_bounds[3], recycler_bounds[3])
+        if left >= right or top >= bottom:
+            return None
+        return (left, top, right, bottom)
     return root_bounds if root_bounds is not None else recycler_bounds
-
-
-def _message_clipped_by_viewport(
-    node: ET.Element,
-    viewport: tuple[int, int, int, int] | None,
-) -> bool:
-    """判断消息节点是否与视口相交且任一边界超出视口；缺少边界时不标记。"""
-
-    if viewport is None:
-        return False
-    bounds = _first_bounds(node)
-    if bounds is None:
-        bounds = _visible_bounds(node)
-    if bounds is None or _bounds_intersection(bounds, viewport) is None:
-        return False
-    return (
-        bounds[0] < viewport[0]
-        or bounds[1] < viewport[1]
-        or bounds[2] > viewport[2]
-        or bounds[3] > viewport[3]
-    )
 
 
 def _message_labels(node: ET.Element) -> tuple[str, ...]:
@@ -340,17 +263,11 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
 
     root, _, _ = _tree(xml)
     nodes = _message_nodes(root)
-    viewport = _viewport_bounds(root)
     messages: list[Message] = []
-    interior_clipped = False
     for order, node in enumerate(nodes):
         labels = _message_labels(node)
         content = "\n".join(labels) if labels else None
         timestamp = _first_time(labels)
-        clipped = _message_clipped_by_viewport(node, viewport)
-        boundary_clipped = clipped and order in {0, len(nodes) - 1}
-        if clipped and not boundary_clipped:
-            interior_clipped = True
         direction = _message_direction(node)
         message_type = _message_type(node, labels)
         has_bubble = any(
@@ -378,8 +295,6 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
                 timestamp_text=timestamp,
                 order=order,
                 bounds=_first_bounds(node),
-                boundary_clipped=boundary_clipped,
-                geometry_clipped=clipped,
             )
         )
     latest: bool | None = None
@@ -406,8 +321,6 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         missing.append("no_message_nodes_observed")
     if any(message.type == MessageType.UNKNOWN for message in messages):
         missing.append("message_type_unresolved")
-    if interior_clipped:
-        missing.append("message_geometry_clipped")
     context_payload = "\n".join(
         "\x1f".join((
             str(message.order), message.message_id or "", message.direction.value,
@@ -702,36 +615,6 @@ def read_conversation(
     return _view_from_xml(page, xml, expected_ref)
 
 
-def _message_overlap(messages: tuple[Message, ...]) -> tuple[str, ...]:
-    """生成不含正文的消息视口重叠指纹，不宣称其为稳定消息 ID。"""
-
-    return tuple(
-        sha256("\x1f".join((
-            message.message_id or "", message.timestamp_text or "",
-            message.direction.value, message.type.value, message.content or "",
-        )).encode("utf-8")).hexdigest()
-        for message in messages
-    )
-
-
-def _viewport_changed(before: ConversationView, after: ConversationView) -> bool:
-    """判断滚动前后视口是否实际移动（消息字段或几何边界任一变化）。"""
-
-    def signature(view: ConversationView) -> tuple[tuple, ...]:
-        """把视口消息压缩为含边界的顺序签名，仅供滚动进展判断。"""
-
-        return tuple(
-            (
-                _message_overlap((message,))[0],
-                message.bounds,
-                message.boundary_clipped,
-            )
-            for message in view.messages
-        )
-
-    return signature(before) != signature(after)
-
-
 def scroll_conversation(
     actions: BossActions,
     direction: str,
@@ -739,26 +622,16 @@ def scroll_conversation(
     deadline: float,
     operation_id: str,
     expected_ref: ConversationRef | None = None,
-    swipe_fraction: float | None = None,
-    swipe_duration_ms: int | None = None,
 ) -> ConversationView:
-    """按内容方向滚动聊天视口；显式小步慢滚在未移动时换落点有界重试。
+    """按内容方向滚动聊天视口一次，手势限制在当前消息视口内。
 
-    ``swipe_fraction``（0.1–0.5）与 ``swipe_duration_ms``（100–2000 毫秒整数）
-    为可选手势跨度与时长，供历史扫描使用更小、更慢的拖动保留相邻视口重叠；
-    未指定时保持既有 25%–75% 跨度与 300 毫秒默认。非法值在手势与读取前
-    ValueError 拒绝。显式小步慢滚遇到页面完全未移动（滑动被大卡片等区域
-    吞掉）时，最多换用左右边缘/偏上下落点重试 3 次，仍无进展返回最后视口
-    供调用方按无进展处理；默认调用保持单次手势不变。
+    滚动前后均核对聊天身份；手势落点区域取自当前聊天 XML 的消息视口，
+    避免进入输入法键盘区域，无边界或覆盖全屏时保持全屏 25%–75% 算法，
+    默认手势时长 300 毫秒。页面跳转、身份不符或读取失败按既有错误合同
+    停止，不重试。
     """
 
     validate_swipe_direction(direction)
-    validate_swipe_fraction(swipe_fraction)
-    validate_swipe_duration_ms(swipe_duration_ms)
-    allow_gesture_fallback = (
-        swipe_fraction is not None or swipe_duration_ms is not None
-    )
-    gesture_variants = 3 if allow_gesture_fallback else 1
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.CHAT:
         raise _error(actions, "unsupported_page", operation_id, page)
@@ -766,38 +639,23 @@ def scroll_conversation(
         raise _error(actions, "invalid_page", operation_id, page)
     if expected_ref is not None:
         _verify_chat_identity(actions, xml, expected_ref, page, operation_id, require_all=True)
-    before = _view_from_xml(page, xml, expected_ref)
-    previous_page, previous_xml = page, xml
-    before_for_swipe = before
-    after = before
-    for variant in range(gesture_variants):
-        root, _, _ = _tree(previous_xml)
-        _swipe(
-            actions, previous_page, direction=direction, deadline=deadline,
-            operation_id=operation_id, swipe_fraction=swipe_fraction,
-            swipe_duration_ms=swipe_duration_ms,
-            gesture_bounds=_viewport_bounds(root), gesture_variant=variant,
+    root, _, _ = _tree(xml)
+    _swipe(
+        actions, page, direction=direction, deadline=deadline,
+        operation_id=operation_id, gesture_bounds=_viewport_bounds(root),
+    )
+    try:
+        new_page, new_xml = _read_page(actions, deadline, operation_id)
+    except BossActionError as error:
+        error.page = error.page or page
+        error.effect_may_have_occurred = True
+        raise
+    if new_page.kind != PageKind.CHAT:
+        raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
+    if new_xml is None:
+        raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
+    if expected_ref is not None:
+        _verify_chat_identity(
+            actions, new_xml, expected_ref, new_page, operation_id, require_all=True,
         )
-        try:
-            new_page, new_xml = _read_page(actions, deadline, operation_id)
-        except BossActionError as error:
-            error.page = error.page or previous_page
-            error.effect_may_have_occurred = True
-            raise
-        if new_page.kind != PageKind.CHAT:
-            raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
-        if new_xml is None:
-            raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
-        if expected_ref is not None:
-            _verify_chat_identity(
-                actions, new_xml, expected_ref, new_page, operation_id, require_all=True,
-            )
-        after = _view_from_xml(new_page, new_xml, expected_ref)
-        if not _viewport_changed(before_for_swipe, after):
-            previous_page, previous_xml = new_page, new_xml
-            before_for_swipe = after
-            continue
-        break
-    before_keys = set(_message_overlap(before.messages))
-    overlap = tuple(key for key in _message_overlap(after.messages) if key in before_keys)
-    return replace(after, overlap_evidence=overlap)
+    return _view_from_xml(new_page, new_xml, expected_ref)
