@@ -394,7 +394,7 @@ python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confi
   - `reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-sent`：仅在你明确确认某次回复**已送达**、且程序从最新尾部只读向上滚动核对历史（目标旧入站不必在最新一屏；每次向上滚动用小跨度慢速手势保留相邻视口重叠，普通聊天滚动默认手势不变）确认尾部完整、经唯一目标入站后恰好一条未记录文本出站且原文哈希与预留记录精确一致、最新消息仍是该回复时，收敛为 `performed` / `sent` 并保存唯一出站、结清待办；视口首/尾至多各一个显式裁切条目或无标记空非文本卡片残片由相邻完整重叠视口补全，合法未知方向非文本卡片上下文参与重叠去重；目标缺失/重复/身份歧义、滚动无进展/视口断档/裁切不完整/预算耗尽/尾部未证/回复后新消息、零匹配/多匹配/哈希不符/额外未记录出站/身份异常或状态不符都会保持 unknown 且不写库，不发送不重放；重复执行已收敛项返回 `already_closed`。
   - 两种 `reconcile-reply` 确认必须显式二选一：缺省会返回 `inbox_reconcile_reply_confirmation_required`、同时给出会返回 `inbox_reconcile_reply_confirmation_conflict`（均退出码 2），不能自动推断；发现未记录出站时未发出模式仍拒绝，不会误走已发送分支。
 - **设备互斥**：所有 CLI 设备工作流按 `--serial` 共用同机 OS 文件锁；锁被占用时立即返回 `device_busy`（退出码 1），不等待、不抢占；进程退出自动释放；不保证跨主机排他。
-- **验收边界**：`inbox reply` 人工回复已有真机现场发送成功并核验为新增出站、归档 completed 记录；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿入口有合成合同测试覆盖；`inbox reconcile-reply --confirmed-not-sent` 已有真机现场验证收敛后同会话重试发送成功记录；`inbox reconcile-reply --confirmed-sent` 为离线合成实现与合同测试覆盖、尚未实机（含多屏历史扫描、小跨度慢速历史滚动保留相邻视口重叠、真机式无标记空卡片边界残片与合法未知方向非文本卡片兼容、唯一哈希匹配、原子收敛与幂等回归）；`inbox reconcile --all` 已有真机现场成功收敛旧 `unknown_action` 记录；其余边界由合成合同测试覆盖，真实发送/删除只作现场观察。`supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，由本地测试覆盖。
+- **验收边界**：`inbox reply` 人工回复已有真机现场发送成功并核验为新增出站、归档 completed 记录；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿入口有合成合同测试覆盖；`inbox reconcile-reply --confirmed-not-sent` 已有真机现场验证收敛后同会话重试发送成功记录；`inbox reconcile-reply --confirmed-sent` 为离线合成实现与合同测试覆盖、尚未实机（从聊天底部向上比对本地已保存历史，命中首个本地锚点即停并仅核对新增后缀；含大卡片/变长消息、无锚点/目标缺失或冲突/多候选/哈希不符/顺序不清/预算耗尽与幂等回归）；`inbox reconcile --all` 已有真机现场成功收敛旧 `unknown_action` 记录；其余边界由合成合同测试覆盖，真实发送/删除只作现场观察。`supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，由本地测试覆盖。
 
 </details>
 
