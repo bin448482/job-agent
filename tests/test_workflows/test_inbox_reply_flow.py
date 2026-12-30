@@ -37,7 +37,7 @@ from workflows.boss.inbox_reply import (
 from workflows.boss.inbox_verify import (
     InboxVerifyInput, InboxVerifyResult, KnownOutboundMessage,
     _HISTORY_SCAN_SWIPE_DURATION_MS, _HISTORY_SCAN_SWIPE_FRACTION,
-    run_inbox_verify,
+    _HISTORY_SCROLL_RETRY_LIMIT, run_inbox_verify,
 )
 from workflows.boss.unread import nodes_exit as unread_nodes_exit
 from workflows.boss.unread_capture import _message_key, outbound_message_key_for_view
@@ -3063,6 +3063,145 @@ class InboxReplyFlowTests(ClockTestCase):
             repeat_actions.read_conversation.assert_not_called()
             repeat_actions.scroll_conversation.assert_not_called()
 
+    def test_confirmed_sent_bridges_clipped_cards_long_messages_and_bounce(self):
+        """大卡片/长消息边界锚点、回弹与视口高度变化均只读收敛且不重放。"""
+
+        reply_text = "合成的边界锚点历史回复\n第二行 "
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-anchor-history-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            big_card = Message(
+                message_id="big-card-1", direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content="合成职位详情大卡片",
+                bounds=(0, 0, 1080, 1800),
+            )
+            long_message = Message(
+                message_id="long-in-1", direction=MessageDirection.INBOUND,
+                type=MessageType.TEXT,
+                content="合成超长历史消息\n" + "\n".join(
+                    f"虚构长消息第{index}段" for index in range(1, 25)
+                ),
+                bounds=(40, 0, 1000, 2500),
+            )
+            date_line = Message(
+                message_id=None, direction=MessageDirection.SYSTEM,
+                type=MessageType.TEXT, content="12-25 09:00 日期分隔",
+                timestamp_text="09:00",
+            )
+            reply = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content=reply_text,
+                timestamp_text="21:33",
+            )
+            full_history = [target, big_card, long_message, date_line, reply]
+            views = [
+                self._history_view([
+                    replace(long_message, boundary_clipped=True), date_line, reply,
+                ], tail=True),
+                self._history_view([
+                    replace(big_card, boundary_clipped=True),
+                    replace(long_message, boundary_clipped=True),
+                ]),
+                self._history_view([
+                    target, replace(big_card, boundary_clipped=True),
+                ]),
+            ]
+            actions = self._history_actions(views[0], views[1:])
+            outcome, send_text = self._run_confirmed_sent(
+                connection, decision_id, actions,
+                operation_id="op-anchor-history-reconcile",
+            )
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            expected_key = outbound_message_key_for_view(
+                ref, self.conversation_key, full_history, 4,
+            )
+            self._assert_confirmed_sent_history_converged(
+                connection, actions, outcome, send_text,
+                decision_id=decision_id, followup_id=followup_id,
+                expected_key=expected_key, reply_text=reply_text,
+                expected_outbound_total=1, expected_scroll_calls=2,
+            )
+            actions.tap.assert_not_called()
+            actions.send_text.assert_not_called()
+            actions.input_text.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-bounce-history-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            m2 = self._message("m-2", MessageDirection.INBOUND, "合成较早消息")
+            m3 = self._message("m-3", MessageDirection.INBOUND, "合成中间消息")
+            m4 = self._message("m-4", MessageDirection.INBOUND, "合成较新消息")
+            reply = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content=reply_text,
+                timestamp_text="21:33",
+            )
+            full_history = [target, m2, m3, m4, reply]
+            views = [
+                self._history_view([m3, m4, reply], tail=True),
+                self._history_view([m3, m4, reply]),
+                self._history_view([target, m2, m3]),
+            ]
+            actions = self._history_actions(views[0], views[1:])
+            outcome, send_text = self._run_confirmed_sent(
+                connection, decision_id, actions,
+                operation_id="op-bounce-history-reconcile",
+            )
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            expected_key = outbound_message_key_for_view(
+                ref, self.conversation_key, full_history, 4,
+            )
+            self._assert_confirmed_sent_history_converged(
+                connection, actions, outcome, send_text,
+                decision_id=decision_id, followup_id=followup_id,
+                expected_key=expected_key, reply_text=reply_text,
+                expected_outbound_total=1, expected_scroll_calls=2,
+            )
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-bounce-seen-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            m2 = self._message("m-2", MessageDirection.INBOUND, "合成较早消息")
+            m3 = self._message("m-3", MessageDirection.INBOUND, "合成中间消息")
+            m4 = self._message("m-4", MessageDirection.INBOUND, "合成较新消息")
+            reply = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content=reply_text,
+                timestamp_text="21:33",
+            )
+            full_history = [target, m2, m3, m4, reply]
+            tail_view = self._history_view([m4, reply], tail=True)
+            views = [
+                tail_view,
+                self._history_view([m2, m3, m4]),
+                tail_view,
+                self._history_view([target, m2]),
+            ]
+            actions = self._history_actions(views[0], views[1:])
+            outcome, send_text = self._run_confirmed_sent(
+                connection, decision_id, actions,
+                operation_id="op-bounce-seen-reconcile",
+            )
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            expected_key = outbound_message_key_for_view(
+                ref, self.conversation_key, full_history, 4,
+            )
+            self._assert_confirmed_sent_history_converged(
+                connection, actions, outcome, send_text,
+                decision_id=decision_id, followup_id=followup_id,
+                expected_key=expected_key, reply_text=reply_text,
+                expected_outbound_total=1, expected_scroll_calls=3,
+            )
+
     def test_confirmed_sent_rejects_history_scan_failures_without_writes(self):
         """历史扫描缺失/歧义/无进展/断档/不完整/预算/尾部异常均 blocked 零写库。"""
 
@@ -3143,7 +3282,7 @@ class InboxReplyFlowTests(ClockTestCase):
                     ], tail=True),
                     [self._history_view([
                         self._message("in-other", MessageDirection.INBOUND, "另一个问题"),
-                    ])],
+                    ])] * _HISTORY_SCROLL_RETRY_LIMIT,
                 ),
             ),
             (
@@ -3263,6 +3402,44 @@ class InboxReplyFlowTests(ClockTestCase):
                 lambda: self._identity_mismatch_actions(target, reply),
             ),
             ("latest_tail_not_visible", "latest_tail_not_visible", tail_not_visible_actions),
+            (
+                "clipped_text_identity_conflict",
+                "history_identity_ambiguous",
+                lambda: self._history_actions(
+                    self._history_view([
+                        replace(
+                            self._message("shared-clip", MessageDirection.INBOUND, "较新问题"),
+                            boundary_clipped=True,
+                        ),
+                        reply,
+                    ], tail=True),
+                    [self._history_view([
+                        replace(
+                            self._message("shared-clip", MessageDirection.INBOUND, "冲突内容"),
+                            boundary_clipped=True,
+                        ),
+                    ])],
+                ),
+            ),
+            (
+                "bounce_then_viewport_gap",
+                "history_viewport_gap",
+                lambda: self._history_actions(
+                    self._history_view([
+                        self._message("in-new", MessageDirection.INBOUND, "较新问题"),
+                        reply,
+                    ], tail=True),
+                    [
+                        self._history_view([
+                            self._message("in-new", MessageDirection.INBOUND, "较新问题"),
+                            reply,
+                        ], tail=True),
+                        self._history_view([
+                            self._message("in-old", MessageDirection.INBOUND, "较旧问题"),
+                        ]),
+                    ],
+                ),
+            ),
             (
                 "clipped_only_no_complete_overlap",
                 "history_viewport_gap",
@@ -3421,7 +3598,7 @@ class InboxReplyFlowTests(ClockTestCase):
                             boundary_clipped=True,
                         ),
                         reply,
-                    ])],
+                    ])] * _HISTORY_SCROLL_RETRY_LIMIT,
                 ),
             ),
             (
