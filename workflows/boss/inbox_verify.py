@@ -738,6 +738,8 @@ def _history_signature(messages: Iterable[Message]) -> tuple[tuple, ...]:
 _NON_TEXT_CONTEXT_TYPES = frozenset({
     MessageType.CARD, MessageType.IMAGE, MessageType.VOICE,
 })
+# 历史扫描遇到页面回弹、滚动未生效或已看过视口时的有界重试次数。
+_HISTORY_SCROLL_RETRY_LIMIT = 3
 
 
 def _history_boundary_fragment(message: Message) -> bool:
@@ -757,18 +759,36 @@ def _history_boundary_fragment(message: Message) -> bool:
     )
 
 
-def _history_complete_messages(
-    view: ConversationView,
-) -> tuple[list[Message] | None, str | None]:
-    """把历史扫描视口规整为完整消息序列；仅排除边界裁切条目与空残片。
+@dataclass(frozen=True)
+class _HistoryEntry:
+    """保存历史视口内一条可参与拼接的消息及边界裁切/可用标记。"""
 
-    视口首/尾的 ``boundary_clipped`` 节点以及首/尾至多各一个方向未知、类型为
-    非文本、无正文/平台 ID 的空边界残片属于滚动边界产生的局部可见条目，不
-    进入完整序列、留给相邻重叠视口补全；内部裁切或空残片、空 TEXT 正文、
-    无法归类的未知方向/类型、视口内部裁切标记、平台 ID 重复或真正未知的
-    消息均拒绝。方向未知但类型明确为非文本（卡片/图片/语音）且正文非空的
-    消息视为合法上下文消息，参与稳定键、顺序与重叠核对，但不当作入站或
-    出站文本消息。
+    message: Message
+    clipped: bool
+    usable: bool
+    anchor_key: tuple | None
+
+
+@dataclass(frozen=True)
+class _HistoryViewport:
+    """保存规整后的历史视口条目、无裁切进度签名与完整帧指纹。"""
+
+    entries: tuple[_HistoryEntry, ...]
+    signature: tuple[tuple, ...]
+    fingerprint: tuple
+
+
+def _history_view_entries(
+    view: ConversationView,
+) -> tuple[_HistoryViewport | None, str | None]:
+    """把历史视口规整为可拼接条目，容忍跨视口长消息与大卡片局部裁切。
+
+    视口内部裁切/空残片、空 TEXT、未知方向 TEXT、未知类型/方向、显式内容
+    截断标记与重复平台 ID 仍拒绝。首/尾 ``boundary_clipped`` 条目若字段完整
+    （方向已知的 TEXT 或带正文的非文本上下文）可作为可用业务/上下文证据参与
+    重叠与最终序列；字段不完整的裁切条目仅有平台 ID 时作为锚点、无 ID 时
+    按边界残片忽略，不伪造正文。首/尾方向未知的空非文本节点仍按既有空边界
+    残片排除。方向未知但类型明确为非文本且正文非空仍作为合法上下文。
     """
 
     raw = list(view.messages)
@@ -780,76 +800,211 @@ def _history_complete_messages(
     if len(message_ids) != len(set(message_ids)):
         return None, "history_identity_ambiguous"
     last_index = len(raw) - 1
-    excluded: set[int] = set()
+    fragment_indices: set[int] = set()
     for index, message in enumerate(raw):
         if message.boundary_clipped:
             if index not in {0, last_index}:
                 return None, "history_view_incomplete"
-            excluded.add(index)
-    for index in sorted({0, last_index} - excluded):
-        if _history_boundary_fragment(raw[index]):
-            excluded.add(index)
+        elif index in {0, last_index} and _history_boundary_fragment(message):
+            fragment_indices.add(index)
     clipped_unknown = any(
         message.boundary_clipped and message.type == MessageType.UNKNOWN
         for message in raw
     )
-    complete = [message for index, message in enumerate(raw) if index not in excluded]
-    if not complete:
-        return None, "history_view_incomplete"
     unresolved_type = False
-    for message in complete:
+    entries: list[_HistoryEntry] = []
+    for index, message in enumerate(raw):
+        if index in fragment_indices:
+            continue
         content = (message.content or "").strip()
+        clipped = message.boundary_clipped
+        valid = True
         if message.direction == MessageDirection.UNKNOWN and (
             message.type not in _NON_TEXT_CONTEXT_TYPES or not content
         ):
-            return None, "history_view_incomplete"
+            valid = False
         if message.type == MessageType.UNKNOWN:
-            if (
-                message.direction in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
-                or not content
-            ):
-                return None, "history_view_incomplete"
-            unresolved_type = True
+            if clipped or message.direction in {
+                MessageDirection.INBOUND, MessageDirection.OUTBOUND,
+            } or not content:
+                valid = False
+            else:
+                unresolved_type = True
         if message.type == MessageType.TEXT and not content:
+            valid = False
+        if clipped:
+            if valid:
+                key = (
+                    ("id", message.message_id)
+                    if message.message_id else _stable_message_key(message)
+                )
+                entries.append(_HistoryEntry(message, True, True, key))
+            elif message.message_id:
+                entries.append(_HistoryEntry(
+                    message, True, False, ("id", message.message_id),
+                ))
+            # 无 ID 且字段不完整的裁切局部节点无法提供身份或业务证据，忽略。
+            continue
+        if not valid:
             return None, "history_view_incomplete"
+        key = (
+            ("id", message.message_id)
+            if message.message_id else _stable_message_key(message)
+        )
+        entries.append(_HistoryEntry(message, False, True, key))
     if "message_type_unresolved" in view.missing_or_truncated and (
         not clipped_unknown or unresolved_type
     ):
         return None, "history_view_incomplete"
+    if not entries or not any(entry.usable for entry in entries):
+        return None, "history_view_incomplete"
+    signature = tuple(
+        _stable_message_key(entry.message)
+        for entry in entries
+        if entry.usable and not entry.clipped
+    )
+    fingerprint = tuple(
+        (
+            entry.anchor_key, entry.clipped, entry.usable,
+            entry.message.direction, entry.message.type,
+            entry.message.content, entry.message.timestamp_text,
+            entry.message.bounds,
+        )
+        for entry in entries
+    )
+    return _HistoryViewport(tuple(entries), signature, fingerprint), None
+
+
+def _history_complete_messages(
+    view: ConversationView,
+) -> tuple[list[Message] | None, str | None]:
+    """把历史视口规整为不含边界裁切/空残片的完整消息序列（兼容既有入口）。"""
+
+    frame, problem = _history_view_entries(view)
+    if problem is not None:
+        return None, problem
+    assert frame is not None
+    complete = [
+        entry.message for entry in frame.entries
+        if entry.usable and not entry.clipped
+    ]
+    if not complete:
+        return None, "history_view_incomplete"
     return complete, None
 
 
-def _history_overlap_conflict(
-    older: list[Message], merged: list[Message], overlap: int,
-) -> bool:
-    """确认重叠区间内同键消息的业务字段完全一致，不把截断或冲突内容对齐。"""
+def _history_entry_conflict(older: _HistoryEntry, newer: _HistoryEntry) -> bool:
+    """判断同锚点两条消息是否字段冲突；同一平台 ID 的局部裁切上下文可补全。"""
 
-    if overlap <= 0:
+    if older.anchor_key is None or older.anchor_key != newer.anchor_key:
+        return True
+    old_message, new_message = older.message, newer.message
+    if older.usable != newer.usable:
         return False
-    for old_message, new_message in zip(older[-overlap:], merged[:overlap]):
-        if (
-            old_message.message_id != new_message.message_id
-            or old_message.direction != new_message.direction
-            or old_message.type != new_message.type
-            or old_message.content != new_message.content
+    if not older.usable:
+        return False
+    same_context_type = (
+        old_message.type in _NON_TEXT_CONTEXT_TYPES
+        and new_message.type == old_message.type
+        and (older.clipped or newer.clipped)
+    )
+    if old_message.direction != new_message.direction:
+        if not (
+            same_context_type
+            and (
+                old_message.direction == MessageDirection.UNKNOWN
+                or new_message.direction == MessageDirection.UNKNOWN
+            )
         ):
+            return True
+    if old_message.type != new_message.type:
+        if not same_context_type:
+            return True
+    if old_message.content != new_message.content:
+        if same_context_type:
+            return False
+        if older.usable and newer.usable:
             return True
     return False
 
 
+def _history_overlap_conflict(
+    older: list[_HistoryEntry], merged: list[_HistoryEntry], overlap: int,
+) -> bool:
+    """确认重叠区间内同锚点消息字段兼容，不把冲突内容对齐。"""
 
-def _history_overlap_length(older: list[Message], merged: list[Message]) -> int:
-    """返回较旧视口后缀与已收集前缀的最长稳定键重叠长度。"""
+    if overlap <= 0:
+        return False
+    return any(
+        _history_entry_conflict(old_entry, new_entry)
+        for old_entry, new_entry in zip(older[-overlap:], merged[:overlap])
+    )
+
+
+def _history_overlap_length(
+    older: list[_HistoryEntry], merged: list[_HistoryEntry],
+) -> int:
+    """返回较旧视口后缀与已收集前缀的最长可识别锚点重叠长度。"""
 
     max_overlap = min(len(older), len(merged))
     if max_overlap <= 0:
         return 0
-    older_keys = [_stable_message_key(message) for message in older]
-    merged_keys = [_stable_message_key(message) for message in merged]
+    older_keys = [entry.anchor_key for entry in older]
+    merged_keys = [entry.anchor_key for entry in merged]
     for size in range(max_overlap, 0, -1):
-        if older_keys[-size:] == merged_keys[:size]:
+        if all(
+            old_key is not None and old_key == new_key
+            for old_key, new_key in zip(older_keys[-size:], merged_keys[:size])
+        ):
             return size
     return 0
+
+
+def _history_entries_contained(
+    older: list[_HistoryEntry], merged: list[_HistoryEntry],
+) -> tuple[bool, bool]:
+    """识别回弹到已收集区域内的视口；返回是否命中及命中区间是否字段冲突。"""
+
+    if not older or len(older) > len(merged):
+        return False, False
+    for start in range(len(merged) - len(older) + 1):
+        window = merged[start:start + len(older)]
+        if all(
+            old_entry.anchor_key is not None
+            and old_entry.anchor_key == new_entry.anchor_key
+            for old_entry, new_entry in zip(older, window)
+        ):
+            return True, _history_overlap_conflict(older, window, len(older))
+    return False, False
+
+
+def _history_merge_entry(
+    older: _HistoryEntry, newer: _HistoryEntry,
+) -> _HistoryEntry:
+    """合并同一消息的多次观察，优先采用未裁切完整证据，保留上下文较长正文。"""
+
+    if not older.usable and newer.usable:
+        return newer
+    if older.usable and not newer.usable:
+        return older
+    if older.clipped and not newer.clipped:
+        return newer
+    if newer.clipped and not older.clipped:
+        return older
+    if (
+        older.usable and newer.usable
+        and older.message.type in _NON_TEXT_CONTEXT_TYPES
+        and older.message.type == newer.message.type
+        and len((newer.message.content or "")) > len((older.message.content or ""))
+    ):
+        return newer
+    return newer
+
+
+def _history_usable_messages(entries: Iterable[_HistoryEntry]) -> list[Message]:
+    """从已拼接条目中取出可用消息序列，排除仅作锚点或残片的局部节点。"""
+
+    return [entry.message for entry in entries if entry.usable]
 
 
 def _history_target_candidates(
@@ -936,9 +1091,14 @@ def _verify_chat_history(
     top_action_context: TopActionContext,
     target_inbound_content: str | None,
 ) -> InboxVerifyResult:
-    """从已验证最新尾部向上有界读取历史，按序拼接目标入站之后的完整出站证据。"""
+    """从已验证最新尾部向上有界读取历史，按序拼接目标入站之后的完整出站证据。
 
-    tail_messages, problem = _history_complete_messages(view)
+    相邻视口除完整消息重叠外，也允许首/尾可识别的局部裁切长消息或大卡片作为
+    锚点补全并去重；页面回弹、滚动未生效或短暂回到已看视口时在剩余预算与有界
+    次数内继续重试，达到重试/滚动上限或确认断档仍返回稳定 blocked 原因。
+    """
+
+    tail_frame, problem = _history_view_entries(view)
     tail_evidence = view.context_ref
     if problem is None and (
         view.messages[-1].boundary_clipped
@@ -951,18 +1111,20 @@ def _verify_chat_history(
             request, problem, scope=view.read_scope, evidence=tail_evidence,
             draft_sha256=draft_sha256, restore=restore, latest=latest,
         )
-    assert tail_messages is not None
-    merged = list(tail_messages)
+    assert tail_frame is not None
+    merged_entries = list(tail_frame.entries)
+    merged_messages = _history_usable_messages(merged_entries)
     current = view
-    current_signature = _history_signature(merged)
-    seen_signatures = {current_signature}
+    current_signature = tail_frame.signature
+    current_fingerprint = tail_frame.fingerprint
+    seen_signatures = {current_signature} if current_signature else set()
     evidence = view.context_ref
     latest = _target_message_key(
-        merged, ref=ref, conversation_key=request.conversation_key,
+        merged_messages, ref=ref, conversation_key=request.conversation_key,
         history_start=view.history_start_visible,
     ) or latest
     target_indexes, target_error = _history_target_candidates(
-        merged, request=request, ref=ref, target_content=target_inbound_content,
+        merged_messages, request=request, ref=ref, target_content=target_inbound_content,
     )
     if target_error is not None:
         return _history_failure(
@@ -971,6 +1133,7 @@ def _verify_chat_history(
         )
     if not target_indexes and view.history_start_visible is not True:
         scan_steps = 0
+        retry_streak = 0
         while True:
             if _remaining(deadline) <= 0:
                 return _history_failure(
@@ -1001,72 +1164,127 @@ def _verify_chat_history(
                     exhausted=reason == "budget_exhausted", latest=latest,
                 )
             scan_steps += 1
-            older_messages, problem = _history_complete_messages(older_view)
+            older_frame, problem = _history_view_entries(older_view)
             if problem is not None:
                 return _history_failure(
                     request, problem, scope=older_view.read_scope,
                     evidence=older_view.context_ref or evidence,
                     draft_sha256=draft_sha256, restore=restore, latest=latest,
                 )
-            assert older_messages is not None
-            older_signature = _history_signature(older_messages)
-            if older_signature == current_signature:
-                reason = (
-                    "history_target_not_found"
-                    if older_view.history_start_visible is True
-                    else "history_scroll_no_progress"
-                )
+            assert older_frame is not None
+            older_signature = older_frame.signature
+            older_fingerprint = older_frame.fingerprint
+
+            def retry_or_fail(reason: str) -> InboxVerifyResult | None:
+                """对回弹/无进展在有限次数内继续尝试，耗尽返回稳定 blocked。"""
+
+                nonlocal retry_streak
+                retry_streak += 1
+                if retry_streak < _HISTORY_SCROLL_RETRY_LIMIT:
+                    return None
                 return _history_failure(
                     request, reason, scope=older_view.read_scope,
                     evidence=older_view.context_ref or evidence,
                     draft_sha256=draft_sha256, restore=restore, latest=latest,
                 )
-            if older_signature in seen_signatures:
-                return _history_failure(
-                    request, "history_scroll_no_progress", scope=older_view.read_scope,
-                    evidence=older_view.context_ref or evidence,
-                    draft_sha256=draft_sha256, restore=restore, latest=latest,
+
+            if older_signature == current_signature and (
+                current_signature or older_fingerprint == current_fingerprint
+            ):
+                reason = (
+                    "history_target_not_found"
+                    if older_view.history_start_visible is True
+                    else "history_scroll_no_progress"
                 )
-            overlap = _history_overlap_length(older_messages, merged)
+                failed = retry_or_fail(reason)
+                if failed is not None:
+                    return failed
+                continue
+            if older_signature and older_signature in seen_signatures:
+                failed = retry_or_fail("history_scroll_no_progress")
+                if failed is not None:
+                    return failed
+                continue
+            overlap = _history_overlap_length(older_frame.entries, merged_entries)
             if overlap == 0:
+                contained, conflict = _history_entries_contained(
+                    list(older_frame.entries), merged_entries,
+                )
+                if contained:
+                    if conflict:
+                        return _history_failure(
+                            request, "history_identity_ambiguous",
+                            scope=older_view.read_scope,
+                            evidence=older_view.context_ref or evidence,
+                            draft_sha256=draft_sha256, restore=restore, latest=latest,
+                        )
+                    failed = retry_or_fail("history_scroll_no_progress")
+                    if failed is not None:
+                        return failed
+                    continue
                 return _history_failure(
                     request, "history_viewport_gap", scope=older_view.read_scope,
                     evidence=older_view.context_ref or evidence,
                     draft_sha256=draft_sha256, restore=restore, latest=latest,
                 )
-            if _history_overlap_conflict(older_messages, merged, overlap):
+            if _history_overlap_conflict(
+                list(older_frame.entries), merged_entries, overlap,
+            ):
                 return _history_failure(
                     request, "history_identity_ambiguous", scope=older_view.read_scope,
                     evidence=older_view.context_ref or evidence,
                     draft_sha256=draft_sha256, restore=restore, latest=latest,
                 )
-            new_messages = older_messages[:-overlap]
-            if not new_messages:
-                return _history_failure(
-                    request, "history_scroll_no_progress", scope=older_view.read_scope,
-                    evidence=older_view.context_ref or evidence,
-                    draft_sha256=draft_sha256, restore=restore, latest=latest,
-                )
-            merged = new_messages + merged
-            message_ids = [message.message_id for message in merged if message.message_id]
+            older_entries = list(older_frame.entries)
+            new_entries = older_entries[:-overlap]
+            overlap_pairs = list(zip(
+                older_entries[-overlap:], merged_entries[:overlap],
+            ))
+            combined = [
+                _history_merge_entry(old_entry, new_entry)
+                for old_entry, new_entry in overlap_pairs
+            ]
+            upgraded = any(
+                (not old_entry.clipped and new_entry.clipped)
+                or (old_entry.usable and not new_entry.usable)
+                for old_entry, new_entry in overlap_pairs
+            )
+            if not new_entries and not upgraded:
+                geometry_progress = older_fingerprint != current_fingerprint
+                if not geometry_progress:
+                    failed = retry_or_fail("history_scroll_no_progress")
+                    if failed is not None:
+                        return failed
+                    continue
+            candidate_entries = new_entries + combined + merged_entries[overlap:]
+            message_ids = [
+                entry.message.message_id for entry in candidate_entries
+                if entry.message.message_id
+            ]
             if len(message_ids) != len(set(message_ids)):
                 return _history_failure(
                     request, "history_identity_ambiguous", scope=older_view.read_scope,
                     evidence=older_view.context_ref or evidence,
                     draft_sha256=draft_sha256, restore=restore, latest=latest,
                 )
+            merged_entries = candidate_entries
+            merged_messages = _history_usable_messages(merged_entries)
             current = older_view
             current_signature = older_signature
-            seen_signatures.add(older_signature)
+            current_fingerprint = older_fingerprint
+            retry_streak = 0
+            if older_signature:
+                seen_signatures.add(older_signature)
             evidence = older_view.context_ref or evidence
             merged_latest = _target_message_key(
-                merged, ref=ref, conversation_key=request.conversation_key,
+                merged_messages, ref=ref, conversation_key=request.conversation_key,
                 history_start=older_view.history_start_visible,
             )
             if merged_latest is not None:
                 latest = merged_latest
             target_indexes, target_error = _history_target_candidates(
-                merged, request=request, ref=ref, target_content=target_inbound_content,
+                merged_messages, request=request, ref=ref,
+                target_content=target_inbound_content,
             )
             if target_error is not None:
                 return _history_failure(
@@ -1089,14 +1307,14 @@ def _verify_chat_history(
         )
     target_index = target_indexes[0]
     after_records, after_identity_unavailable = _collect_unmatched_outbounds(
-        merged, ref=ref, conversation_key=request.conversation_key,
+        merged_messages, ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,
         known_outbound_messages=known_outbound_messages,
         pending_outgoing_text=pending_outgoing_text,
         top_action_context=top_action_context, after_index=target_index,
     )
     overall_records, overall_identity_unavailable = _collect_unmatched_outbounds(
-        merged, ref=ref, conversation_key=request.conversation_key,
+        merged_messages, ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,
         known_outbound_messages=known_outbound_messages,
         pending_outgoing_text=pending_outgoing_text,
@@ -1118,7 +1336,7 @@ def _verify_chat_history(
     if len(after_records) == 1:
         reply_index = after_records[0][0]
         last_business_index = max(
-            (index for index, message in enumerate(merged)
+            (index for index, message in enumerate(merged_messages)
              if message.direction != MessageDirection.SYSTEM),
             default=-1,
         )

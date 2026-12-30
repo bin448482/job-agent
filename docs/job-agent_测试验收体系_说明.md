@@ -22,7 +22,7 @@
 | 门禁 | 命令 | 当前结果 |
 |---|---|---|
 | 根 unittest | `python -m unittest discover -s tests -v` | 1192 收集（含 `test_workflows` 339、`test_cli` 252、`test_boss_messages` 131、`replay` 75、`test_market` 60、`test_database` 29、`test_hardening` 23、发现守卫 2 等）；本工作树 1145 通过、47 个缺本机回放语料 skip、0 失败 |
-| Skip 清单门禁 | `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v` | 一次 unittest 发现运行与根 `unittest discover -s tests` 相同测试集并核对跳过清单；无本机语料工作树当前实测 1347 收集、1300 通过、47 个 skip、0 失败，实际 skip 集合与 `tests/testdata/expected_skips.json` 精确一致。未登记/新增 skip、原因变化或清单项缺失失败；本地带 `data/` 语料时用非 strict（允许实际 skip 少于清单，含 0 skip）；skip 不计为通过 |
+| Skip 清单门禁 | `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v` | 一次 unittest 发现运行与根 `unittest discover -s tests` 相同测试集并核对跳过清单；无本机语料工作树当前实测 1348 收集、1301 通过、47 个 skip、0 失败，实际 skip 集合与 `tests/testdata/expected_skips.json` 精确一致。未登记/新增 skip、原因变化或清单项缺失失败；本地带 `data/` 语料时用非 strict（允许实际 skip 少于清单，含 0 skip）；skip 不计为通过 |
 | 回放门禁 | `python scripts/replay_gate.py --full` | 与根 unittest 同入口（`discover -s tests`）；带本机 `data/` 语料时 skipped=0、failed=0、result=passed、coverage=complete，本工作树无本机语料为 1192 收集、47 skip、failed=0、coverage incomplete（环境边界） |
 | HR 离线校验 | `python evals/promptfoo/validate_offline.py` | PASS，22 个合成案例 |
 | 市场离线校验 | `python evals/market/validate_offline.py` | PASS，20 个抽取案例、6 个画像映射案例 |
