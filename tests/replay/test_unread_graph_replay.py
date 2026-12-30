@@ -60,7 +60,7 @@ def _chat_xml(
         messages += _message("synthetic-out-1", "outbound", reply)
     input_text = reply if draft else ""
     xml = (
-        '<hierarchy at-bottom="true">'
+        '<hierarchy at-bottom="true" at-top="true">'
         f'<node resource-id="synthetic:id/chat_header_contact" text="{contact}" />'
         f'<node resource-id="synthetic:id/chat_header_company" text="{company}" />'
         f'<node resource-id="synthetic:id/mRecycleView" at-bottom="true">{messages}</node>'

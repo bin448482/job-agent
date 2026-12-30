@@ -1,5 +1,7 @@
 # workflows/records/ 目录指南
 
+2026-12-30 未读采集本地锚点后缀同步记录支持（离线实施，未实机）：`capture.py::load_hr_decision_material` 继续读取快照回填 `messages`/`history_messages`（现 `history_messages` 为已同步更早新增后缀），既有存量消息/快照去重与披露来源映射不变；`discovery.py::commit_hr_capture` 对带 `history_suffix` 标记的更早新增后缀条目按同键幂等追加，不参与仅针对最新视口出站的跨键已核验出站对齐吞并，旧行不重写；条目顺序保持更早后缀在前、最新视口新增消息在后，`evidence_saved_count` 仍只计新增入站。仅合成临时 SQLite 验证，未操作真实手机/正式库/模型。
+
 2026-12-28 新职位职位身份招聘者缺失补齐（离线实施，未实机）：`jobs.py::_resolve_job_id` 在同 title/company 的已存唯一 alias/job 候选（含 `stable_id` 命中与无 `stable_id` 的 same title/company fallback）历史 `jobs.recruiter` 为空、当前卡片可解析招聘者时，允许匹配该唯一候选并补齐 `jobs.recruiter`，不再误报 `job_identity_ambiguous`；多个兼容候选或空招聘者与其它招聘者冲突仍 `job_identity_ambiguous`，唯一精确招聘者候选仍优先，全部非空但均与当前不一致时保持原分离新职位行为；已存非空招聘者与当前不一致统一按 `job_recruiter_mismatch` 拒绝（含 `stable_id` 命中）且不覆盖；更新 SQL 仅在 `jobs.recruiter IS NULL OR TRIM(recruiter) = ''` 时显式补空，不覆盖已有非空招聘者。无 schema/迁移变化，仅合成内存 SQLite 验证。
 
 2026-12-28 未读决策材料回退会话岗位上下文（离线实施，未实机）：`capture.py::load_hr_decision_material` 查询会话时同时读取 `hr_conversations.position`/`company`，`job_context` 标题/公司优先取关联 `jobs` 行，无关联 `jobs` 行或字段缺失时回退会话已存岗位/公司（职责仍取 `jobs.detail_text` 截断 2000 字符）；使未读后续纯卡片消息继续获得会话岗位上下文，无 schema/表列/迁移变化，决策材料结构不变。仅合成临时 SQLite 回归。
@@ -31,11 +33,11 @@
 - `operations.py`：新职位与未读 HR 的 operation 生命周期（创建、复用根 operation、待处理 operation、结案），并读取 HR operation 平台、会话与证据辅助。
 - `holds.py`：`graph_action` 与设备串行 OS 文件锁的预留、持有、核验及状态查询；含 `acquire_device_hold`（同机 serial 哈希锁）、`GraphActionHold`、可选 `scope` 租约隔离、`latest_root_graph_action(scope/any_scope)`、终态核销与计数。
 - `cleanup.py`：消息清理派发预留/结果持久化、明确拒绝后的手机端删除审计决定。
-- `capture.py`：未读 HR 消息证据、独立聊天快照、视觉审核与历史回复状态读写；`_save_hr_message` 同键复用已核实出站/采集出站并保留原审计、`commit_hr_capture` 的采集出站分类与对齐去重、`load_hr_decision_material`（`job_context` 优先关联 jobs，缺失回退会话 `position`/`company`）、`known_auto_draft_hashes`。
+- `capture.py`：未读 HR 消息证据、独立聊天快照、视觉审核与历史回复状态读写；`_save_hr_message` 同键复用已核实出站/采集出站并保留原审计、`load_hr_decision_material`（读取 `hr_messages` 与快照 `history_messages` 已同步后缀，`job_context` 优先关联 jobs，缺失回退会话 `position`/`company`）、`known_auto_draft_hashes`。
 - `followups.py`：HR 待办、unknown 动作待办、追问回复预留/核销/收敛（`reserve_hr_followup_reply`、`record_hr_followup_reply_result`、`confirm_hr_followup_reply_not_sent`、`confirm_hr_followup_reply_sent`、`resolve_hr_followup`、`reconcile_pending_followups_after_outbound`），以及只读 `pending_attachment_holding_recovery`（旧 holding matched 纯附件/联系方式 pending/误结案/假确认恢复依据）、`holding_recovery_reply_scope` 与原子修复 `prepare_attachment_holding_recovery`。
 - `hr_replies.py`：未读 HR 回复决定、预留、结果核销与 unknown 收敛（`save_hr_decision`、`reserve_hr_reply`、`record_hr_reply_result`、`reconcile_hr_reply_unknown`）。
 - `checkpoint.py`：未读扫描检查点读写、结案与 BOSS HR 会话身份登记（`register_boss_hr`）。
-- `discovery.py`：未读发现观察、采集提交、发现结案与回复发送文本解析（`save_unread_observation`、`finish_unread_discovery`、`commit_hr_capture`）。
+- `discovery.py`：未读发现观察、采集提交、发现结案与回复发送文本解析（`save_unread_observation`、`finish_unread_discovery`、`commit_hr_capture`；`commit_hr_capture` 对最新视口出站做既有跨键已核验出站对齐，带 `history_suffix` 的更早新增后缀只按同键幂等追加）。
 - `unread_reconcile.py`：凭只读证据收敛未读顶部入口动作与回复发送的 unknown 图动作和发现记录（`reconcile_unknown_unread_action`、`reconcile_unknown_unread_resume`、`reconcile_unknown_unread_reply_send`）。
 - `jobs.py`：新职位批次的职位发现/详情、职位身份解析（`_resolve_job_id` 唯一候选空 recruiter 补齐、多候选/招聘者冲突拒绝、更新 SQL 不覆盖非空 recruiter）、决定创建与收尾、建议跳过原因与 `skipped_mismatch` 状态、岗位方向跳过（`record_role_fit_skip`、`job_role_filter`、`skipped_role_mismatch`/`skipped_role_uncertain` 与脱敏证据）、重复会话识别（`duplicate_job_skip_reason`、`record_duplicate_job_skip`、`skipped_duplicate`、`job_duplicate` 审计与脱敏证据）、`conversation_key_for_ref`、会话启动、招呼发送核销、冷却/日限计算、未完成决定查询及遗留 unknown `conversation_start` 身份核对/原子收敛。
 - `AGENTS.md`：本目录职责、文件索引与维护要求。

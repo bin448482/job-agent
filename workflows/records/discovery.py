@@ -209,11 +209,11 @@ def commit_hr_capture(
             existing = ctx.connection.execute(
                 "SELECT 1 FROM hr_messages WHERE message_key = ?", (key,)
             ).fetchone()
-            if direction == "outbound":
+            if direction == "outbound" and entry.get("history_suffix") is not True:
                 signature = (message_type, content)
                 occurrence = outbound_occurrences.get(signature, 0) + 1
                 outbound_occurrences[signature] = occurrence
-                # 同键仍走完整一致性校验；跨键只与已核验发送对齐，旧采集不能吞掉新消息。
+                # 同键仍走完整一致性校验；跨键只对最新视口与已核验发送对齐，历史后缀是锚点后新增消息。
                 if existing is None and occurrence <= existing_outbound_counts.get(signature, 0):
                     continue
             _save_hr_message(
