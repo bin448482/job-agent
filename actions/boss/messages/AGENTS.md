@@ -1,5 +1,9 @@
 # actions/boss/messages/ 目录指南
 
+2026-12-30 聊天消息容器卡片锚点与滚动被卡片拦截换点重试（离线实施，未实机）：实机长会话夹有职位详情/联系人名片/竞争者 PK 等大卡片，历史扫描仍 `history_viewport_gap`。现 `chat._message_recycler` 优先 `mRecycleView`，否则取唯一可滚动 RecyclerView（`_message_nodes`/`_viewport_bounds` 共用）；RecyclerView 行除 `tv_content_text`/`ll_card_view` 外，带卡片/职位/名片/PK/详情/图片/语音语义标记或方向明确的标签容器也解析为消息/上下文节点（顺序保留），连续无文本卡片行按上下文空节点保留；`_message_type` 识别这些卡片容器为 `CARD`（不误当人工文本）。`scroll_conversation` 在显式 `swipe_fraction`/`swipe_duration_ms` 小步慢滚遇到视口完全未移动（被大卡片等区域吞掉手势）时，最多用 3 个落点（居中、左边缘偏下、右边缘偏上）有界重试，全部无进展返回最后视口供调用方按无进展拒绝；默认滚动单次手势与既有行为不变，trace 仍只记脱敏数值。仅合成 XML/替身/临时库验证，未操作真实手机。
+
+
+
 2026-12-28 短列表顶部搜索框边界证据修复（离线实施，未实机）：实机 BOSS 消息列表顶部没有“顶部”文字标签，旧 `_boundary_evidence` 仅识别“顶部”/top 标签和底部页脚，滚回顶部后仍 `top_evidence=None`/`top_reached=None`，短列表 `scroll_list` 无进展仍报 `partial/list_scroll_no_progress`。现 `list_parser._boundary_evidence` 在页面为 `MESSAGES`、唯一可见 `et_input`（EditText）搜索框仍显示占位符 `搜索联系人、公司、聊天记录`、位于行子树外且 bounds 在屏幕内并处于 RecyclerView 视口上方/页面上部时输出 `top_evidence="top_visible"`；隐藏节点/祖先、行内搜索框、离屏、已输入其它文本的搜索态和非消息列表页面均不作顶部证据，搜索框随列表滚离顶部消失时 `top_reached` 不再为 True；原“顶部”/top 标签与 `tv_foot`/底部文字识别保持不变。仅合成 XML/替身验证，未操作真实手机或正式库。
 
 2026-12-28 短列表隐藏筛选入口判定修复（离线实施，未实机）：实机清理旧会话后短列表只剩当天少量会话，XML 含 RecyclerView 与全部/新招呼等 tab 但完全没有 `tv_filter`/`ll_filter_container`，旧解析因 `active is None` 输出 `filter_state_unknown`，阻断 `inbox reply`、收尾筛选恢复与拒绝删除。现 `list_parser._list_page` 在页面为消息列表、存在 RecyclerView 且 XML 明确无可见 `tv_filter` 与 `ll_filter_container`（`filter_absent`）时判未筛选：`filter_active=False`、`filter_source="unfiltered"`、`filter_mode="all"`，并保留 `filter_control_absent` status_evidence 与角标/截图未读识别；页面出现筛选控件但标签非“筛选/取消筛选”（或仅存在面板容器/非消息列表/无 RecyclerView）仍保守判 `filter_state_unknown` 阻断。有激活筛选时原有取消/恢复语义不变；仅合成 XML/PNG/替身验证。
@@ -25,10 +29,10 @@
 - `png.py`：解码配对截图 PNG、校验行过滤器与计算小角标区域红色像素。
 - `identity.py`：归一会话身份（公司+联系人，依次回退联系人+职位、联系人+预览 SHA-256）、匹配列表行与会话引用、计算跨视口重叠引用。
 - `list_parser.py`：解析会话列表 XML/截图，生成会话摘要、筛选状态与边界证据；缺失筛选控件/容器且页面为带 RecyclerView 消息列表时判未筛选（保留 `filter_control_absent`），控件存在但选中态不明仍 `filter_state_unknown`；消息列表顶部唯一可见 `et_input` 搜索框（占位符、行外、屏幕上且在列表视口上方）作为 `top_visible` 证据，隐藏/离屏/行内/已输入文本/非消息页不误判；HR/SYSTEM 分类与未读角标证据。
-- `runtime.py`：消息动作共享的页面读取、错误构造、列表快照、`before` 复用守卫与滚动原语（`_swipe` 支持可选 `swipe_fraction`、`swipe_duration_ms` 与聊天视口落点 `gesture_bounds`，默认 300/800ms 不变；全屏/无边界保持原坐标算法）。
+- `runtime.py`：消息动作共享的页面读取、错误构造、列表快照、`before` 复用守卫与滚动原语（`_swipe` 支持可选 `swipe_fraction`、`swipe_duration_ms`、聊天视口落点 `gesture_bounds` 与内部 `gesture_variant` 换点重试，默认 300/800ms 与居中坐标不变；全屏/无边界保持原坐标算法）。
 - `filters.py`：`set_conversation_filter` 面板定位/选项轮询/确认与失败收尾，`restore_conversation_filter` 清除已激活筛选、保留已激活状态与遮挡恢复。
 - `listing.py`：`read_conversation_list` 配对截图读取与 `before` XML 复用、`scroll_conversations` 方向/手势/进展与边界证据。
-- `chat.py`：解析聊天视口消息方向/类型/正文，按 RecyclerView 与根视口交集（或根视口；允许屏幕外负坐标的局部解析）识别视口首尾被边界裁切的节点并写入 `Message.boundary_clipped`，内部越界节点记 `message_geometry_clipped`，无 bounds 证据不猜测；核验聊天身份，`open_conversation`/`read_conversation`/`scroll_conversation` 与列表复用重试；`scroll_conversation` 以当前聊天视口 `gesture_bounds` 限制手势落点（无边界 XML 回退全屏原算法），可选 `swipe_fraction`/`swipe_duration_ms` 供历史扫描小步慢滚，默认不变。
+- `chat.py`：解析聊天视口消息方向/类型/正文，定位 `mRecycleView` 或唯一可滚动 RecyclerView 中的气泡、非消息卡片/名片/PK/图片/语音上下文行（含连续无文本行，按卡片语义标记归 `CARD`），按 RecyclerView 与根视口交集（或根视口；允许屏幕外负坐标的局部解析）识别视口首尾被边界裁切的节点并写入 `Message.boundary_clipped`，内部越界节点记 `message_geometry_clipped`，无 bounds 证据不猜测；核验聊天身份，`open_conversation`/`read_conversation`/`scroll_conversation` 与列表复用重试；`scroll_conversation` 以当前聊天视口 `gesture_bounds` 限制手势落点（无边界 XML 回退全屏原算法），可选 `swipe_fraction`/`swipe_duration_ms` 供历史扫描小步慢滚（显式小步慢滚视口完全未移动时最多换 3 个落点有界重试，默认调用保持单次手势不变）。
 - `send.py`：`start_conversation` 沟通开始与不匹配建议层安全关闭跳过、输入草稿哈希与替换保护、`send_text` 输入全文/发送前预留/单次点击/输入消费/唯一新增出站核验、`chat_input_draft_sha256`、`chat_input_is_empty`。
 - `locate.py`：`locate_message`/`locate_conversation` 只读定位、匹配/歧义/预算与短哈希键。
 - `AGENTS.md`：本目录职责、索引与维护要求。
