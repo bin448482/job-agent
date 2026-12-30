@@ -1,5 +1,7 @@
 # database/ 目录指南
 
+2026-12-30 自动只读收敛的 unknown 人工回复目标查询（离线实施，未实机）：`database.queries.unknown_hr_followup_reply_targets(conn)` 只读返回仍为 `action_result=unknown` 的 `hr_followup_reply` 预占（`decision_id`/`message_key`/`conversation_key` 及会话 `contact_name`/`company`/`position`），供 `inbox reconcile-reply --all --auto-verify-sent` 与 `auto run` 预检发现目标；仅 JOIN 现有七表，不写库、不改 schema，查询失败转 `inbox_query_failed`。
+
 2026-12-30 Inbox 本地历史只读查询（离线实施，未实机）：`database.queries.recorded_history_messages(conn, conversation_key)` 按 `ORDER BY observed_at, id` 只读返回同会话全部 `hr_messages` 的 `message_key`/`direction`/`message_type`/`content`/`classification`，供 `reconcile-reply --confirmed-sent` 从聊天底部向上比对本地保存历史并仅在新增后缀核对；空会话键返回 `inbox_conversation_key_invalid`，查询失败转 `inbox_query_failed`；不写库、不改 schema。
 
 2026-12-24 Inbox 顶部动作上下文查询（离线实施，未实机）：`database.queries.recorded_top_action_context(conn, conversation_key)` 只读返回同会话各顶部 `graph_action` 类型最新状态（坏 JSON/缺动作类型/未知状态保守跳过）、同 operation 已 `performed` 的 `hr_reply`/`hr_followup_reply` 出站消息键与最近入站时间，供 Inbox 核对识别本流程顶部动作内部产物；不返回聊天正文/证据，不写库、不改 schema；空会话键返回 `inbox_conversation_key_invalid`，查询失败转 `inbox_query_failed`。新增合成数据库回归。
@@ -39,7 +41,7 @@ Inbox 的 `resolution` 为脱敏公开投影字段：终态优先读取结构化
 ## 当前结构
 
 - `models.py`：7 个核心实体的 dataclass 与序列化方法；职位模型不含死列，工作流决定包含 `authorization_source`；`LOCAL_TZ`/`now_local()`/`now_local_iso()` 提供全库统一的 +08:00 时钟。
-- `queries.py`：连接、事务、模型 CRUD、职位与 `vw_operation_summary` 查询；不再提供历史 pending 会话视图查询。另含只读 Inbox 查询 `list_inbox_items`、`get_inbox_item`、`pending_followups_for_conversation`、`recorded_outbound_messages`、`recorded_history_messages`、`recorded_top_action_context`、`has_pending_followup_for_ref`，以七表现有记录推导状态并分离列表/详情正文投影，同时把 pending `unread_review` 审核项合并为脱敏 `review:<id>` item（无需 `hr_messages`，不含身份明文/正文/路径）；`open_db(create=False)` 通过 SQLite `mode=rw` 只打开已存在文件。
+- `queries.py`：连接、事务、模型 CRUD、职位与 `vw_operation_summary` 查询；不再提供历史 pending 会话视图查询。另含只读 Inbox 查询 `list_inbox_items`、`get_inbox_item`、`pending_followups_for_conversation`、`recorded_outbound_messages`、`recorded_history_messages`、`recorded_top_action_context`、`unknown_hr_followup_reply_targets`、`has_pending_followup_for_ref`，以七表现有记录推导状态并分离列表/详情正文投影，同时把 pending `unread_review` 审核项合并为脱敏 `review:<id>` item（无需 `hr_messages`，不含身份明文/正文/路径）；`open_db(create=False)` 通过 SQLite `mode=rw` 只打开已存在文件。
 - `schema.sql`：7 张表和 1 个视图的 SQLite DDL；时间列默认 `+08:00` ISO-8601；`operation_records.run_detail` 保存运行明细；`workflow_decisions` 支持 conversation/job/message/capture/operation 主体和授权来源枚举。
 - `__init__.py`：公共模型与函数导出。
 - `AGENTS.md`：本目录索引。

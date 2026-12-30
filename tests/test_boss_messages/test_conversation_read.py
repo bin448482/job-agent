@@ -187,14 +187,13 @@ class BossMessagesConversationReadTests(unittest.TestCase):
                 messages.MessageType.CARD, messages.MessageType.CARD,
                 messages.MessageType.CARD, messages.MessageType.CARD,
                 messages.MessageType.CARD, messages.MessageType.TEXT,
-                messages.MessageType.TEXT,
             ],
         )
         self.assertEqual(
             [message.content for message in view.messages],
             [
                 "合成职位详情\n合成公司", "合成联系人名片", None, None, None,
-                "12-29 21:54", "送达",
+                "12-29 21:54",
             ],
         )
         self.assertEqual(
@@ -203,7 +202,133 @@ class BossMessagesConversationReadTests(unittest.TestCase):
                 messages.MessageDirection.UNKNOWN, messages.MessageDirection.UNKNOWN,
                 messages.MessageDirection.UNKNOWN, messages.MessageDirection.UNKNOWN,
                 messages.MessageDirection.UNKNOWN, messages.MessageDirection.SYSTEM,
-                messages.MessageDirection.SYSTEM,
+            ],
+        )
+
+    def test_message_delivery_status_requires_explicit_delivered_or_read_marker(self) -> None:
+        """送达/已读仅附着到对应出站文本，发送中/失败/无状态/未读不冒充已送达。"""
+
+        def message_with_status(text: str, status: str | None):
+            """构造气泡与同行状态子节点。"""
+
+            body = node(text=text, resource_id="com.hpbr.bosszhipin:id/tv_content_text")
+            if status is not None:
+                body += node(text=status, resource_id="com.hpbr.bosszhipin:id/tv_status")
+            return chat_message(direction="outbound", children=body)
+
+        xml = chat_viewport(
+            chat_message(text="合成问题", direction="inbound")
+            + message_with_status("合成送达回复", "送达")
+            + message_with_status("合成已读回复", "已读")
+            + message_with_status("合成发送中回复", "发送中")
+            + message_with_status("合成失败回复", "发送失败")
+            + message_with_status("合成无状态回复", None)
+            + message_with_status("合成未读回复", "未读")
+            + message_with_status("合成的独立状态回复", None)
+            + chat_message(
+                children=node(text="送达", resource_id="com.hpbr.bosszhipin:id/tv_status"),
+                direction="outbound",
+            ),
+        )
+        page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
+        view = messages._view_from_xml(page, xml, ref=None)
+        outbound = [
+            message for message in view.messages
+            if message.direction == messages.MessageDirection.OUTBOUND
+            and message.type == messages.MessageType.TEXT
+        ]
+        self.assertEqual(
+            [(message.content, message.delivery_status) for message in outbound],
+            [
+                ("合成送达回复", "delivered"),
+                ("合成已读回复", "delivered"),
+                ("合成发送中回复", "pending"),
+                ("合成失败回复", "failed"),
+                ("合成无状态回复", None),
+                ("合成未读回复", None),
+                ("合成的独立状态回复", "delivered"),
+            ],
+        )
+        self.assertFalse(any(message.content == "送达" for message in view.messages))
+
+    def test_delivery_status_does_not_cross_inbound_or_card_rows(self) -> None:
+        """独立状态行只附着到紧邻的最近出站文本，不跨入站/卡片或带状态卡片。"""
+
+        def outbound(text: str):
+            """构造无行内状态的出站文本气泡。"""
+
+            return chat_message(
+                children=node(
+                    text=text,
+                    resource_id="com.hpbr.bosszhipin:id/tv_content_text",
+                ),
+                direction="outbound",
+            )
+
+        def status_row(text: str):
+            """构造无方向的独立状态元数据行。"""
+
+            return chat_message(
+                children=node(
+                    text=text,
+                    resource_id="com.hpbr.bosszhipin:id/tv_status",
+                ),
+                direction=None,
+            )
+
+        inbound_with_status = chat_message(
+            children=(
+                node(text="合成入站卡片", resource_id="com.hpbr.bosszhipin:id/tv_content_text")
+                + node(text="已读", resource_id="com.hpbr.bosszhipin:id/tv_status")
+            ),
+            direction="inbound",
+        )
+        card_with_status = chat_message(
+            children=(
+                node(text="合成卡片", resource_id="com.hpbr.bosszhipin:id/tv_content_text")
+                + node(text="送达", resource_id="com.hpbr.bosszhipin:id/tv_status")
+            ),
+            direction="outbound",
+            message_type="card",
+            card=True,
+        )
+        xml = chat_viewport(
+            outbound("合成的首条出站")
+            + chat_message(
+                children=node(
+                    text="合成的入站消息",
+                    resource_id="com.hpbr.bosszhipin:id/tv_content_text",
+                ),
+                direction="inbound",
+            )
+            + status_row("已送达")
+            + outbound("合成的第二条出站")
+            + card_with_status
+            + status_row("送达")
+            + outbound("合成的第三条出站")
+            + inbound_with_status
+            + status_row("已读"),
+        )
+        page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
+        view = messages._view_from_xml(page, xml, ref=None)
+        self.assertEqual(
+            [
+                (message.content, message.direction, message.type, message.delivery_status)
+                for message in view.messages
+            ],
+            [
+                ("合成的首条出站", messages.MessageDirection.OUTBOUND,
+                 messages.MessageType.TEXT, None),
+                ("合成的入站消息", messages.MessageDirection.INBOUND,
+                 messages.MessageType.TEXT, None),
+                ("合成的第二条出站", messages.MessageDirection.OUTBOUND,
+                 messages.MessageType.TEXT, None),
+                ("合成卡片", messages.MessageDirection.OUTBOUND,
+                 messages.MessageType.CARD, "delivered"),
+                ("合成的第三条出站", messages.MessageDirection.OUTBOUND,
+                 messages.MessageType.TEXT, None),
+                ("合成入站卡片", messages.MessageDirection.INBOUND,
+                 messages.MessageType.TEXT, "delivered"),
             ],
         )
 

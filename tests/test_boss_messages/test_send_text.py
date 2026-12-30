@@ -13,6 +13,8 @@ from actions.boss import (
     BossActionError,
     BossActions,
     ConversationRef,
+    PageKind,
+    PageState,
     messages,
 )
 from actions.device.interface import DeviceError
@@ -698,6 +700,39 @@ class BossMessagesSendTextTests(ClockTestCase):
         self.assertEqual(result.status, "unknown")
         self.assertEqual(result.new_outbound_messages, 0)
         self.assertEqual(len([call for call in device.calls if call[0] == "tap"]), 2)
+
+    def test_send_text_accepts_independent_delivered_status_row_after_outbound(self) -> None:
+        """发送后仅追加无方向独立 tv_status 已送达元数据行时仍 performed 且送达状态可解析。"""
+
+        greeting = "合成的独立送达状态回复"
+        before = _send_chat_xml(outbound=("旧消息",), message_ids=("old",))
+        draft = _send_chat_xml(
+            input_text=greeting, outbound=("旧消息",), message_ids=("old",),
+        )
+        after = _send_chat_xml(
+            outbound=("旧消息", greeting), message_ids=("old", "new"),
+        ).replace(
+            "</hierarchy>",
+            '<node resource-id="message_item"><node resource-id="tv_status" '
+            'text="已送达" bounds="[820,620][1000,660]"/></node></hierarchy>',
+            1,
+        )
+        ref = ConversationRef(contact="张三", company="示例公司", job="后端工程师")
+        with device_context(_FakeDevice, [before, draft, after], name='b2-send-status-row') as (trace, device):
+            result = BossActions(device).send_text(
+                ref, greeting, keyboard_package="com.android.adbkeyboard", timeout_s=6.0,
+            )
+        self.assertEqual(result.status, "performed", result.reason)
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.new_outbound_messages, 1)
+        view = messages._view_from_xml(
+            PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity"),
+            after, ref,
+        )
+        self.assertEqual(
+            [(message.content, message.delivery_status) for message in view.messages],
+            [("旧消息", None), (greeting, "delivered")],
+        )
 
     def test_send_text_does_not_dispatch_restore_after_absolute_deadline(self) -> None:
         """设备超期返回时，不再用最小正超时突破调用方总截止时间。"""

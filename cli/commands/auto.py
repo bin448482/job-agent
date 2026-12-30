@@ -19,7 +19,9 @@ from pathlib import Path
 
 from actions.device import DeviceError, DeviceState, list_devices
 from config import ConfigError, load_settings
-from database.queries import list_inbox_items
+from database.queries import (
+    InboxQueryError, list_inbox_items, unknown_hr_followup_reply_targets,
+)
 from workflows.auto_scheduler import (
     SchedulerState, plan_next, state_dict, state_from_records,
 )
@@ -365,8 +367,40 @@ class _CliExecutor:
         按保守策略报告。
         """
 
+        return self._reconcile_summary(
+            self.reconcile_command(0),
+            failure_statuses={"blocked", "unknown", "unverified"},
+        )
+
+    def reconcile_reply_command(self, max_seconds: int) -> list[str]:
+        """构造自动只读收敛 unknown 人工回复的批量命令。"""
+
+        return [
+            sys.executable, "-m", "cli", "inbox", "reconcile-reply",
+            "--all", "--auto-verify-sent", "--serial", self.serial,
+            "--max-seconds", str(max_seconds),
+        ]
+
+    def reconcile_reply_unknowns(self) -> dict:
+        """执行一次自动只读已送达人工回复收敛并返回脱敏摘要。"""
+
+        return self._reconcile_summary(
+            self.reconcile_reply_command(0),
+            success_statuses={"auto_verified_sent"},
+            failure_statuses=None,
+        )
+
+    def _reconcile_summary(
+        self,
+        command: list[str],
+        *,
+        failure_statuses: set[str] | None = None,
+        success_statuses: set[str] | None = None,
+    ) -> dict:
+        """运行只读收敛命令并把结果归一为脱敏摘要。"""
+
         try:
-            completed = self.runner(self.reconcile_command(0), None)
+            completed = self.runner(command, None)
         except subprocess.TimeoutExpired:
             return {"status": "unknown", "reason": "timeout", "counts": {}, "remaining": None}
         except OSError as error:
@@ -383,11 +417,18 @@ class _CliExecutor:
             }
         counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
         results = payload.get("results") if isinstance(payload.get("results"), list) else []
-        remaining = sum(
-            1 for row in results
-            if isinstance(row, dict)
-            and row.get("status") in {"blocked", "unknown", "unverified"}
-        )
+        if success_statuses is not None:
+            remaining = sum(
+                1 for row in results
+                if isinstance(row, dict)
+                and row.get("status") not in success_statuses
+            )
+        else:
+            statuses = failure_statuses or {"blocked", "unknown", "unverified"}
+            remaining = sum(
+                1 for row in results
+                if isinstance(row, dict) and row.get("status") in statuses
+            )
         return {
             "status": str(payload.get("status") or "unknown"),
             "reason": payload.get("reason"),
@@ -437,8 +478,9 @@ def _write_journal(settings, payload: dict) -> bool:
                 {key: payload[key] for key in (
                     "status", "stopped_reason", "quarantined", "done_actions",
                     "read_only", "dry_run", "night", "unknown_preflight",
-                    "unread_incomplete", "unread_retries", "review_required",
-                    "needs_user", "pending_reviews", "pending_review_count",
+                    "reply_unknown_preflight", "unread_incomplete", "unread_retries",
+                    "review_required", "needs_user", "pending_reviews",
+                    "pending_review_count",
                 )},
                 ensure_ascii=False,
             ) + "\n")
@@ -464,6 +506,22 @@ def _has_reconcile_targets(db_path: Path) -> bool:
 
 # 保留旧名字兼容本机调用/测试；覆盖范围已扩展到全部顶部入口 unknown。
 _has_unread_resume_reconcile = _has_reconcile_targets
+
+
+def _has_unknown_manual_replies(db_path: Path) -> bool:
+    """只读判断是否存在待自动核对的 unknown 人工回复预占。"""
+
+    try:
+        conn = _readonly_conn(db_path)
+    except (FileNotFoundError, OSError, sqlite3.Error):
+        return False
+    try:
+        conn.row_factory = sqlite3.Row
+        return bool(unknown_hr_followup_reply_targets(conn))
+    except (sqlite3.Error, InboxQueryError):
+        return False
+    finally:
+        conn.close()
 
 # 机器可读的后续动作建议：仅稳定代码，供 agent/bot 向用户解释和选择。
 _NEEDS_USER_OPTIONS = {
@@ -664,6 +722,7 @@ def _run_command(args: argparse.Namespace) -> int:
         return _night_state(state, now, night_start, night_end)
 
     unknown_preflight = None
+    reply_unknown_preflight = None
     try:
         if not dry_run:
             if _has_unread_resume_reconcile(db_path):
@@ -672,6 +731,14 @@ def _run_command(args: argparse.Namespace) -> int:
             else:
                 unknown_preflight = {
                     "status": "skipped", "reason": "no_reconcile_targets",
+                    "counts": {}, "remaining": 0, "ran": False,
+                }
+            if _has_unknown_manual_replies(db_path):
+                reply_unknown_preflight = executor.reconcile_reply_unknowns()
+                reply_unknown_preflight["ran"] = True
+            else:
+                reply_unknown_preflight = {
+                    "status": "skipped", "reason": "no_unknown_manual_replies",
                     "counts": {}, "remaining": 0, "ran": False,
                 }
         summary = run_supervisor(
@@ -717,6 +784,7 @@ def _run_command(args: argparse.Namespace) -> int:
         "dry_run": dry_run,
         "night": _is_night(datetime.now().astimezone().time(), night_start, night_end),
         "unknown_preflight": unknown_preflight,
+        "reply_unknown_preflight": reply_unknown_preflight,
     }
     payload["journal_written"] = _write_journal(settings, payload)
     return emit_json(payload, 1 if halted else 0)

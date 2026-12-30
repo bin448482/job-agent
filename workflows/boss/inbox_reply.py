@@ -12,6 +12,7 @@ from actions.boss import BossActions
 from actions.boss.messages import (
     ConversationRef,
     MessageDirection,
+    _view_from_xml,
     chat_input_is_empty,
     send_text,
 )
@@ -26,6 +27,7 @@ from workflows.boss.inbox_verify import (
     _outbound_view_status, _prove_latest_tail, known_outbound_from_rows,
     local_history_from_rows, run_inbox_verify, top_action_context_from_record,
 )
+from workflows.boss.unread_capture import outbound_message_key_for_view
 from workflows.context import RunContext
 from workflows.records import (
     HR_WORKFLOW_ID,
@@ -161,33 +163,23 @@ def _close_external_reply(
     return answered, superseded
 
 
-def _verified_outbound(
-    actions: BossActions,
+def _verified_outbound_from_view(
+    view: Any,
     request: InboxReplyInput,
     *,
-    deadline: float,
+    ref: ConversationRef,
     ctx: RunContext,
-    known_outbound_keys: frozenset[str] = frozenset(),
-    known_outbound_messages: tuple[KnownOutboundMessage, ...] = (),
-    top_action_context: TopActionContext | None = None,
+    known_outbound_keys: frozenset[str],
+    known_outbound_messages: tuple[KnownOutboundMessage, ...],
+    top_action_context: TopActionContext | None,
+    allow_recorded_tail: bool = False,
 ) -> VerifiedOutbound | None:
-    """重读发送后的聊天，只接受视口内唯一新增的原文出站。"""
+    """从已读取视口中识别唯一新增原文出站证据。
 
-    ref = ConversationRef(
-        message_id=request.preview_hash, contact=request.contact_name,
-        company=request.company, job=request.job,
-    )
-    view = actions.read_conversation(
-        timeout_s=max(0.0, deadline - time.monotonic()), expected_ref=ref,
-    )
-    if view.latest_tail_visible is not True:
-        # 与核对同一尾部证明：真机无 XML 尾部标记时以下滚签名不变补足。
-        view, proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
-        if not proved:
-            return None
-    if view.ui_xml is not None and not chat_input_is_empty(view.ui_xml):
-        # 发送后核对不得把残留在输入框的新草稿当作已发送证据；不自动清空未知草稿。
-        return None
+    ``allow_recorded_tail`` 仅用于 send_text 自身已机械核验过的最终视图：
+    该视图末条即本轮唯一新增出站，不再被同文旧库内记录的内容对齐吞掉。
+    """
+
     outbound_status = _outbound_view_status(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         known_outbound_keys=known_outbound_keys,
@@ -205,9 +197,25 @@ def _verified_outbound(
         if message_key is None:
             return None
         matches.append((message_key, index))
-    if len(matches) != 1:
+    if len(matches) == 1:
+        message_key, _index = matches[0]
+    elif allow_recorded_tail and view.messages:
+        # send_text 已证明新增出站在末条；若旧同文记录的内容对齐误吞了新消息，
+        # 只接受末条同文且派生键未被库内显式占用的出站，避免重复键冲突。
+        tail_index = len(view.messages) - 1
+        tail = view.messages[tail_index]
+        if (tail.direction != MessageDirection.OUTBOUND
+                or tail.type.value != "text" or tail.content != request.text):
+            return None
+        tail_key = outbound_message_key_for_view(
+            ref, request.conversation_key, list(view.messages), tail_index,
+        )
+        if (not isinstance(tail_key, str) or not tail_key.strip()
+                or tail_key in known_outbound_keys):
+            return None
+        message_key = tail_key
+    else:
         return None
-    message_key, _index = matches[0]
     return VerifiedOutbound(
         message_key=message_key,
         conversation_key=request.conversation_key,
@@ -218,6 +226,68 @@ def _verified_outbound(
         observed_at=ctx.now_local(),
         classification="new_outbound_verified",
     )
+
+
+def _verified_outbound(
+    actions: BossActions,
+    request: InboxReplyInput,
+    *,
+    deadline: float,
+    ctx: RunContext,
+    known_outbound_keys: frozenset[str] = frozenset(),
+    known_outbound_messages: tuple[KnownOutboundMessage, ...] = (),
+    top_action_context: TopActionContext | None = None,
+    verified_send_xml: str | None = None,
+    verified_send_page: Any | None = None,
+) -> VerifiedOutbound | None:
+    """重读发送后的聊天，只接受视口内唯一新增的原文出站。
+
+    实机 IME 恢复后的 fresh reread 可能因尾部证明/输入法布局或同文旧记录
+    对齐而暂时得不到证据；当 send_text 已返回 performed 时，其最终视图
+    已完成唯一新增出站机械核验，可作为只读兜底证据，不重放任何设备动作。
+    """
+
+    ref = ConversationRef(
+        message_id=request.preview_hash, contact=request.contact_name,
+        company=request.company, job=request.job,
+    )
+    try:
+        view = actions.read_conversation(
+            timeout_s=max(0.0, deadline - time.monotonic()), expected_ref=ref,
+        )
+        if view.latest_tail_visible is not True:
+            # 与核对同一尾部证明：真机无 XML 尾部标记时以下滚签名不变补足。
+            view, proved = _prove_latest_tail(actions, view, deadline=deadline, ref=ref)
+            if not proved:
+                view = None
+    except BossActionError:
+        view = None
+    if view is not None and view.ui_xml is not None and not chat_input_is_empty(view.ui_xml):
+        # 发送后核对不得把残留在输入框的新草稿当作已发送证据；不自动清空未知草稿。
+        view = None
+    if view is not None:
+        evidence = _verified_outbound_from_view(
+            view, request, ref=ref, ctx=ctx,
+            known_outbound_keys=known_outbound_keys,
+            known_outbound_messages=known_outbound_messages,
+            top_action_context=top_action_context,
+        )
+        if evidence is not None:
+            return evidence
+    if (isinstance(verified_send_xml, str) and verified_send_xml
+            and verified_send_page is not None):
+        try:
+            send_view = _view_from_xml(verified_send_page, verified_send_xml, ref)
+        except Exception:
+            return None
+        return _verified_outbound_from_view(
+            send_view, request, ref=ref, ctx=ctx,
+            known_outbound_keys=known_outbound_keys,
+            known_outbound_messages=known_outbound_messages,
+            top_action_context=top_action_context,
+            allow_recorded_tail=True,
+        )
+    return None
 
 
 def run_inbox_reply(
@@ -448,6 +518,8 @@ def run_inbox_reply(
             known_outbound_keys=known_outbound,
             known_outbound_messages=known_outbound_messages,
             top_action_context=top_action_context,
+            verified_send_xml=getattr(sent, "ui_xml", None),
+            verified_send_page=getattr(sent, "page", None),
         )
     except BossActionError:
         evidence = None
@@ -485,7 +557,7 @@ def run_inbox_reply(
 
 @dataclass(frozen=True)
 class InboxReconcileReplyInput:
-    """保存用户显式确认未发出或已发送的回复预占、会话身份与设备上下文。"""
+    """保存用户显式确认、自动只读核对、回复预占身份与设备上下文。"""
 
     item_id: str
     conversation_key: str
@@ -498,9 +570,10 @@ class InboxReconcileReplyInput:
     confirmed_not_sent: bool = False
     job: str | None = None
     confirmed_sent: bool = False
+    auto_verify_sent: bool = False
 
     def __post_init__(self) -> None:
-        """拒绝未显式二选一确认、不完整身份或非法决定主键。"""
+        """拒绝未显式三选一模式、不完整身份或非法决定主键。"""
 
         if any(not isinstance(value, str) or not value.strip() for value in (
             self.item_id, self.conversation_key, self.contact_name,
@@ -515,19 +588,25 @@ class InboxReconcileReplyInput:
             raise ValueError("inbox_reconcile_reply_preview_hash_invalid")
         if self.job is not None and not isinstance(self.job, str):
             raise ValueError("inbox_reconcile_reply_job_invalid")
-        if self.confirmed_not_sent is not True and self.confirmed_sent is not True:
+        if (type(self.confirmed_not_sent) is not bool
+                or type(self.confirmed_sent) is not bool
+                or type(self.auto_verify_sent) is not bool):
             raise ValueError("inbox_reconcile_reply_confirmation_required")
-        if type(self.confirmed_not_sent) is not bool or type(self.confirmed_sent) is not bool:
+        modes = int(self.confirmed_not_sent) + int(self.confirmed_sent) + int(self.auto_verify_sent)
+        if modes == 0:
             raise ValueError("inbox_reconcile_reply_confirmation_required")
-        if self.confirmed_not_sent and self.confirmed_sent:
+        if modes > 1:
             raise ValueError("inbox_reconcile_reply_confirmation_conflict")
 
 
 @dataclass(frozen=True)
 class InboxReconcileReplyResult:
-    """返回确认未发出或已发送的收敛结果与稳定原因码。"""
+    """返回确认未发出、确认已发送或自动只读已发送的收敛结果。"""
 
-    status: Literal["confirmed_not_sent", "confirmed_sent", "blocked", "not_performed"]
+    status: Literal[
+        "confirmed_not_sent", "confirmed_sent", "auto_verified_sent",
+        "blocked", "not_performed",
+    ]
     reason_code: str | None
     operation_id: str
     decision_id: int
@@ -537,7 +616,10 @@ class InboxReconcileReplyResult:
 
 def _reconcile_reply_result(
     request: InboxReconcileReplyInput,
-    status: Literal["confirmed_not_sent", "confirmed_sent", "blocked", "not_performed"],
+    status: Literal[
+        "confirmed_not_sent", "confirmed_sent", "auto_verified_sent",
+        "blocked", "not_performed",
+    ],
     reason: str | None,
     *,
     changed: bool = False,
@@ -558,12 +640,13 @@ def run_inbox_reconcile_reply(
     actions: BossActions,
     timeout_s: float = 90.0,
 ) -> InboxReconcileReplyResult:
-    """按用户显式确认未发出或已发送，经只读核对把 unknown 预占收敛为对应终态。
+    """按显式确认或自动只读核对把 unknown 人工回复预占收敛为对应终态。
 
-    未发出模式要求 verified 且不存在任何未记录人工出站；已发送模式以目标入站
-    原文与预留 `reply_sha256` 为锚点只读定位唯一哈希匹配出站，并证明其位于目标
-    入站之后。两种模式都不发送、不点击、不输入或重放，证据不足、身份不符或
-    非 unknown 决定保持原记录。
+    未发出模式要求 verified 且不存在任何未记录人工出站；已发送模式（显式确认
+    或自动只读核对）以目标入站原文与预留 `reply_sha256` 为锚点只读定位唯一
+    哈希匹配出站，并证明其位于目标入站之后；自动模式另要求页面明确送达/已读
+    且新增后缀无其它未记录出站。所有模式都不发送、不点击、不输入或重放，
+    证据不足、身份不符或非 unknown 决定保持原记录。
     """
 
     if not isinstance(request, InboxReconcileReplyInput):
@@ -575,12 +658,15 @@ def run_inbox_reconcile_reply(
     if type(timeout_s) not in (int, float) or timeout_s <= 0:
         raise ValueError("inbox_reconcile_reply_timeout_invalid")
     mode_not_sent = request.confirmed_not_sent is True
-    mode_sent = request.confirmed_sent is True
-    if mode_not_sent and mode_sent:
+    mode_explicit_sent = request.confirmed_sent is True
+    mode_auto_sent = request.auto_verify_sent is True
+    mode_sent = mode_explicit_sent or mode_auto_sent
+    mode_count = int(mode_not_sent) + int(mode_explicit_sent) + int(mode_auto_sent)
+    if mode_count > 1:
         return _reconcile_reply_result(
             request, "blocked", "inbox_reconcile_reply_confirmation_conflict",
         )
-    if not mode_not_sent and not mode_sent:
+    if mode_count == 0:
         return _reconcile_reply_result(
             request, "blocked", "inbox_reconcile_reply_confirmation_required",
         )
@@ -634,9 +720,11 @@ def run_inbox_reconcile_reply(
     if mode_sent:
         if (row["action_result"] == "performed"
                 and payload.get("state") == "sent"
-                and payload.get("resolution") == "confirmed_sent"):
+                and payload.get("resolution") in {"confirmed_sent", "auto_verified_sent"}):
             return _reconcile_reply_result(
-                request, "confirmed_sent", "already_closed", changed=False,
+                request,
+                "auto_verified_sent" if mode_auto_sent else "confirmed_sent",
+                "already_closed", changed=False,
             )
         if row["action_result"] != "unknown" or payload.get("state") != "unknown":
             return _reconcile_reply_result(
@@ -684,6 +772,8 @@ def run_inbox_reconcile_reply(
         verify_options["sent_anchor"] = SentReplyAnchor(
             target_content=evidence["content"],
             reply_sha256=expected_reply_sha256,
+            require_delivery_status=mode_auto_sent,
+            require_unique_unrecorded_outbound=mode_auto_sent,
         )
         verify_options["local_history"] = local_history_from_rows(
             recorded_history_messages(ctx.connection, request.conversation_key),
@@ -783,7 +873,9 @@ def run_inbox_reconcile_reply(
         )
         sent_verification = {
             "status": "verified",
-            "reason_code": "outbound_unique_match",
+            "reason_code": (
+                "auto_verified_delivered_match" if mode_auto_sent else "outbound_unique_match"
+            ),
             "observed_at": ctx.now_local(),
             "evidence_ref": verified.evidence_ref,
             "scan_complete": bool(verified.scan_complete),
@@ -797,14 +889,17 @@ def run_inbox_reconcile_reply(
                 conversation_key=request.conversation_key,
                 evidence=sent_evidence,
                 verification=sent_verification,
-                confirmed_sent=True,
+                confirmed_sent=not mode_auto_sent,
+                auto_verified=mode_auto_sent,
             )
         except RecordError as error:
             return _reconcile_reply_result(
                 request, "blocked", error.reason, filter_restore=verified.filter_restore,
             )
         return _reconcile_reply_result(
-            request, "confirmed_sent", None, changed=changed,
+            request,
+            "auto_verified_sent" if mode_auto_sent else "confirmed_sent",
+            None, changed=changed,
             filter_restore=verified.filter_restore,
         )
     if verified.unmatched_outbound_message_keys:

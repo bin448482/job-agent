@@ -767,19 +767,24 @@ def confirm_hr_followup_reply_not_sent(
         raise RecordError("hr_followup_reply_not_unknown")
 
 
-def _validate_sent_verification(verification: Any, *, outbound_message_key: str) -> dict[str, Any]:
-    """校验“用户确认已发送”所依据的唯一文本出站核对证据。"""
+def _validate_sent_verification(
+    verification: Any, *, outbound_message_key: str, auto_verified: bool = False,
+) -> dict[str, Any]:
+    """校验已发送收敛所依据的唯一文本出站核对证据与来源原因码。"""
 
     fields = {
         "status", "reason_code", "observed_at", "evidence_ref",
         "scan_complete", "budget_exhausted", "target_inbound_visible",
         "outbound_message_key",
     }
+    expected_reason = (
+        "auto_verified_delivered_match" if auto_verified else "outbound_unique_match"
+    )
     if not isinstance(verification, dict) or set(verification) != fields:
         raise RecordError("hr_followup_reply_confirmation_evidence_invalid")
     if (
         verification["status"] != "verified"
-        or verification["reason_code"] != "outbound_unique_match"
+        or verification["reason_code"] != expected_reason
         or verification["target_inbound_visible"] is not True
         or type(verification["scan_complete"]) is not bool
         or type(verification["budget_exhausted"]) is not bool
@@ -804,16 +809,18 @@ def confirm_hr_followup_reply_sent(
     conversation_key: str,
     evidence: VerifiedOutbound,
     verification: dict[str, Any],
-    confirmed_sent: bool,
+    confirmed_sent: bool = False,
+    auto_verified: bool = False,
 ) -> bool:
-    """用户显式确认已送达且只读证据唯一匹配原文哈希后，收敛 unknown 回复为 sent。
+    """用户显式确认或自动只读核对已送达后，把 unknown 回复收敛为 sent。
 
     仅允许跨 operation 把 `action_result/state == unknown` 的
     `hr_followup_reply` 经既有发送成功合同收敛为 `performed`/`sent`，补存唯一
     `new_outbound_verified` 出站并按最新入站结清 pending 待办，同时保存
-    `resolution=confirmed_sent`、`sent_verification` 与 transition；原文哈希必须
-    与预留 payload 的 `reply_sha256` 精确一致。已 sent 的同证据重放幂等返回
-    False；`reserved`、`not_performed` 等非 unknown 状态一律拒绝，不自动降级。
+    `resolution=confirmed_sent`（自动核对为 `auto_verified_sent`）、
+    `sent_verification`、来源字段与 transition；原文哈希必须与预留 payload 的
+    `reply_sha256` 精确一致。已 sent 的同证据重放幂等返回 False；`reserved`、
+    `not_performed` 等非 unknown 状态一律拒绝，不自动降级。
     """
 
     if type(decision_id) is not int or decision_id <= 0:
@@ -821,7 +828,11 @@ def confirm_hr_followup_reply_sent(
     conversation_key = _validate_record_key(
         conversation_key, "hr_followup_reply_target_mismatch",
     )
-    if confirmed_sent is not True:
+    if type(confirmed_sent) is not bool or type(auto_verified) is not bool:
+        raise RecordError("hr_followup_reply_confirmation_required")
+    if confirmed_sent and auto_verified:
+        raise RecordError("hr_followup_reply_confirmation_conflict")
+    if not confirmed_sent and not auto_verified:
         raise RecordError("hr_followup_reply_confirmation_required")
     if evidence is None:
         raise RecordError("hr_followup_reply_evidence_required")
@@ -829,6 +840,7 @@ def confirm_hr_followup_reply_sent(
         raise RecordError("hr_followup_reply_evidence_mismatch")
     checked = _validate_sent_verification(
         verification, outbound_message_key=evidence.message_key,
+        auto_verified=auto_verified,
     )
     now = ctx.now_local()
     conn = ctx.connection
@@ -883,11 +895,15 @@ def confirm_hr_followup_reply_sent(
                 raise RecordError("hr_followup_reply_target_mismatch")
         _store_followup_reply_outbound(conn, evidence, message_key, payload, now)
         payload["outbound_message_key"] = evidence.message_key
-        payload["resolution"] = "confirmed_sent"
+        payload["resolution"] = "auto_verified_sent" if auto_verified else "confirmed_sent"
         payload["sent_verification"] = checked
-        _append_decision_transition(payload, {
+        payload["sent_verification_source"] = (
+            "auto_readonly" if auto_verified else "user_explicit"
+        )
+        transition = {
             "from": "unknown", "to": "sent", "at": now,
-            "reason": "user_confirmed_sent", "confirmed_sent": True,
+            "reason": "auto_verified_sent" if auto_verified else "user_confirmed_sent",
+            "confirmed_sent": bool(confirmed_sent),
             "evidence_ref": checked["evidence_ref"],
             "observed_at": checked["observed_at"],
             "evidence": {
@@ -895,7 +911,11 @@ def confirm_hr_followup_reply_sent(
                 "content": evidence.content,
                 "observed_at": evidence.observed_at,
             },
-        }, state="sent")
+        }
+        if auto_verified:
+            transition["auto_verified_sent"] = True
+            transition["verification_source"] = "auto_readonly"
+        _append_decision_transition(payload, transition, state="sent")
         cursor = conn.execute(
             """UPDATE workflow_decisions SET decision_value = ?, action_taken = 1,
                  action_result = 'performed', action_at = ?, updated_at = ?

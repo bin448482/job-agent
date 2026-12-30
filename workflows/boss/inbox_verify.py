@@ -82,18 +82,22 @@ class TopActionContext:
 
 @dataclass(frozen=True)
 class SentReplyAnchor:
-    """描述确认已发送核对所需的目标入站原文与预留回复 SHA-256。"""
+    """描述已发送核对所需的目标入站原文、预留回复 SHA-256 与可选自动核对门槛。"""
 
     target_content: str
     reply_sha256: str
+    require_delivery_status: bool = False
+    require_unique_unrecorded_outbound: bool = False
 
     def __post_init__(self) -> None:
-        """拒绝空白目标正文或非规范小写 SHA-256 摘要。"""
+        """拒绝空白目标正文、非规范小写 SHA-256 摘要或非布尔自动核对门槛。"""
 
         if (not isinstance(self.target_content, str)
                 or not self.target_content.strip()
                 or not isinstance(self.reply_sha256, str)
-                or not re.fullmatch(r"[0-9a-f]{64}", self.reply_sha256)):
+                or not re.fullmatch(r"[0-9a-f]{64}", self.reply_sha256)
+                or type(self.require_delivery_status) is not bool
+                or type(self.require_unique_unrecorded_outbound) is not bool):
             raise ValueError("inbox_verify_sent_anchor_invalid")
 
 
@@ -1112,8 +1116,9 @@ def _verify_chat_anchor(
             restore=restore, target_visible=True,
         )
 
-    candidate_records: list[tuple[int, str, str]] = []
+    candidate_records: list[tuple[int, str, str, str | None]] = []
     other_outbound_texts: list[str] = []
+    other_unrecorded_outbound = False
     for index, message in enumerate(suffix):
         if (message.direction != MessageDirection.OUTBOUND
                 or message.type != MessageType.TEXT
@@ -1122,6 +1127,20 @@ def _verify_chat_anchor(
         digest = hashlib.sha256(message.content.encode("utf-8")).hexdigest()
         if digest != anchor.reply_sha256:
             other_outbound_texts.append(message.content)
+            if anchor.require_unique_unrecorded_outbound:
+                key = outbound_message_key_for_view(
+                    ref, request.conversation_key, suffix, index,
+                )
+                if not isinstance(key, str) or not key.strip():
+                    return _anchor_failure(
+                        request, "outbound_identity_unavailable",
+                        scope=current.read_scope,
+                        evidence=evidence_ref or current.context_ref,
+                        draft_sha256=draft_sha256, restore=restore,
+                        target_visible=True,
+                    )
+                if key not in known_outbound_keys:
+                    other_unrecorded_outbound = True
             continue
         message_key = outbound_message_key_for_view(
             ref, request.conversation_key, suffix, index,
@@ -1134,13 +1153,7 @@ def _verify_chat_anchor(
             )
         if message_key in known_outbound_keys:
             continue
-        candidate_records.append((index, message_key, message.content))
-    if len(candidate_records) > 1:
-        return _anchor_failure(
-            request, "outbound_matches_multiple", scope=current.read_scope,
-            evidence=evidence_ref or current.context_ref, draft_sha256=draft_sha256,
-            restore=restore, target_visible=True,
-        )
+        candidate_records.append((index, message_key, message.content, message.delivery_status))
     if not candidate_records:
         reason = "outbound_text_mismatch" if other_outbound_texts else "outbound_matches_zero"
         return _anchor_failure(
@@ -1148,7 +1161,24 @@ def _verify_chat_anchor(
             evidence=evidence_ref or current.context_ref, draft_sha256=draft_sha256,
             restore=restore, target_visible=True,
         )
-    _index, message_key, content = candidate_records[0]
+    if len(candidate_records) > 1 or (
+            anchor.require_unique_unrecorded_outbound and other_unrecorded_outbound):
+        return _anchor_failure(
+            request, "outbound_matches_multiple", scope=current.read_scope,
+            evidence=evidence_ref or current.context_ref, draft_sha256=draft_sha256,
+            restore=restore, target_visible=True,
+        )
+    _index, message_key, content, delivery_status = candidate_records[0]
+    if anchor.require_delivery_status and delivery_status != "delivered":
+        reason = {
+            "pending": "outbound_delivery_pending",
+            "failed": "outbound_delivery_failed",
+        }.get(delivery_status or "", "outbound_delivery_unconfirmed")
+        return _anchor_failure(
+            request, reason, scope=current.read_scope,
+            evidence=evidence_ref or current.context_ref, draft_sha256=draft_sha256,
+            restore=restore, target_visible=True,
+        )
     return _anchor_verified_result(
         request, message_key=message_key, content=content,
         evidence=evidence_ref or current.context_ref, restore=restore,

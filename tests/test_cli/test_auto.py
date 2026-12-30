@@ -1131,6 +1131,322 @@ class AutoRunContractTests(unittest.TestCase):
                 self.assertTrue(_has_unread_resume_reconcile(Path("synthetic.sqlite3")))
         self.assertEqual(conn.close.call_count, 3)
 
+    def test_cli_executor_reconcile_reply_unknowns_command_and_summary(self) -> None:
+        """自动人工回复收敛命令传 --all/--auto-verify-sent/0 且无硬超时，并统计未收敛项。"""
+
+        calls: list[tuple[list[str], float | None]] = []
+        payloads = [
+            {
+                "status": "auto_verified_sent", "reason": None,
+                "counts": {"selected": 1, "auto_verified_sent": 1},
+                "results": [{"status": "auto_verified_sent"}],
+            },
+            {
+                "status": "failed", "reason": "budget_exhausted",
+                "counts": {"selected": 1, "auto_verified_sent": 1},
+                "results": [
+                    {"status": "auto_verified_sent"},
+                    {"status": "blocked", "reason": "outbound_delivery_unconfirmed"},
+                    {"status": "unverified", "reason": "budget_exhausted"},
+                ],
+            },
+        ]
+
+        def runner(command, timeout_s):
+            calls.append((command, timeout_s))
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps(payloads[len(calls) - 1]) + "\n",
+                stderr="",
+            )
+
+        executor = _CliExecutor(
+            serial="SERIAL", db_path=Path("data/job_agent.sqlite3"),
+            timeout_s=600, runner=runner,
+        )
+        result = executor.reconcile_reply_unknowns()
+        command, timeout_s = calls[0]
+        self.assertEqual(command[:5], [
+            sys.executable, "-m", "cli", "inbox", "reconcile-reply",
+        ])
+        for flag in ("--all", "--auto-verify-sent", "--serial"):
+            self.assertIn(flag, command)
+        self.assertIn("SERIAL", command)
+        self.assertEqual(command[command.index("--max-seconds") + 1], "0")
+        self.assertIsNone(timeout_s)
+        self.assertEqual(result["status"], "auto_verified_sent")
+        self.assertEqual(result["remaining"], 0)
+        self.assertEqual(result["counts"]["auto_verified_sent"], 1)
+
+        failed = executor.reconcile_reply_unknowns()
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["remaining"], 2)
+
+    def test_has_unknown_manual_replies_detection_and_bad_db(self) -> None:
+        """只读检测 unknown 人工回复预占；空结果或坏库不抛错。"""
+
+        conn = MagicMock()
+        with patch.object(auto_module, "_readonly_conn", return_value=conn), \
+                patch.object(
+                    auto_module, "unknown_hr_followup_reply_targets",
+                    return_value=[{"decision_id": 1}],
+                ):
+            self.assertTrue(auto_module._has_unknown_manual_replies(Path("synthetic.sqlite3")))
+        with patch.object(auto_module, "_readonly_conn", return_value=conn), \
+                patch.object(
+                    auto_module, "unknown_hr_followup_reply_targets",
+                    return_value=[],
+                ):
+            self.assertFalse(auto_module._has_unknown_manual_replies(Path("synthetic.sqlite3")))
+        with patch.object(
+            auto_module, "_readonly_conn", side_effect=FileNotFoundError("synthetic"),
+        ):
+            self.assertFalse(auto_module._has_unknown_manual_replies(Path("missing.sqlite3")))
+
+    def test_auto_run_reply_unknown_preflight_runs_and_never_blocks_supervisor(self) -> None:
+        """自动 run 先尝试自动只读收敛 unknown 人工回复；成功或失败均不阻塞 supervisor。"""
+
+        for outcome, expected_remaining in (
+            (
+                {
+                    "status": "auto_verified_sent", "reason": None,
+                    "counts": {"selected": 1, "auto_verified_sent": 1},
+                    "remaining": 0,
+                },
+                0,
+            ),
+            (
+                {
+                    "status": "failed", "reason": "outbound_delivery_unconfirmed",
+                    "counts": {"selected": 1, "auto_verified_sent": 0},
+                    "remaining": 1,
+                },
+                1,
+            ),
+        ):
+            with self.subTest(output=outcome["status"]):
+                calls: list[str] = []
+                emitted: dict = {}
+
+                class _FakeExecutor:
+                    def __init__(self, **kwargs):
+                        """接受与真实执行器相同的构造参数。"""
+
+                    def reconcile_unknowns(self):
+                        """无顶部入口 unknown 时不被调用。"""
+
+                        raise AssertionError("top-entry reconcile should be skipped")
+
+                    def reconcile_reply_unknowns(self):
+                        """记录自动人工回复预检被调用并返回给定脱敏摘要。"""
+
+                        calls.append("reply_reconcile")
+                        return dict(outcome)
+
+                summary = SupervisorSummary((), "max_actions", frozenset(), frozenset(), False)
+                args = SimpleNamespace(
+                    serial="SERIAL", max_actions=1, max_idle_waits=0,
+                    workflow_timeout_s=60, unread_refresh_s=900,
+                    night_start="22:00", night_end="08:00", dry_run=False,
+                )
+                with tempfile.TemporaryDirectory() as directory:
+                    db_path = Path(directory) / "auto.sqlite3"
+                    db_path.write_bytes(b"")
+                    settings = SimpleNamespace(
+                        db_path=str(db_path), trace_log_dir=str(Path(directory) / "logs"),
+                        daily_job_limit=10, job_cooldown_minutes=30,
+                    )
+
+                    def supervisor(**kwargs):
+                        """记录 supervisor 仍被启动。"""
+
+                        calls.append("supervisor")
+                        return summary
+
+                    with patch.object(auto_module, "_CliExecutor", _FakeExecutor), \
+                            patch.object(auto_module, "load_settings", return_value=settings), \
+                            patch.object(
+                                auto_module, "_has_unread_resume_reconcile", return_value=False,
+                            ), \
+                            patch.object(
+                                auto_module, "_has_unknown_manual_replies", return_value=True,
+                            ), \
+                            patch.object(auto_module, "run_supervisor", side_effect=supervisor), \
+                            patch.object(
+                                auto_module, "emit_json",
+                                side_effect=lambda payload, code:
+                                emitted.update(payload=payload, code=code) or code,
+                            ):
+                        code = _run_command(args)
+
+                self.assertEqual(calls, ["reply_reconcile", "supervisor"])
+                self.assertEqual(code, 0)
+                self.assertEqual(emitted["payload"]["status"], "completed")
+                self.assertTrue(emitted["payload"]["reply_unknown_preflight"]["ran"])
+                self.assertEqual(
+                    emitted["payload"]["reply_unknown_preflight"]["remaining"],
+                    expected_remaining,
+                )
+                self.assertEqual(
+                    emitted["payload"]["unknown_preflight"]["reason"],
+                    "no_reconcile_targets",
+                )
+
+    def test_auto_run_reply_preflight_real_action_path_converges_without_mock_verify_or_executor(self) -> None:
+        """auto run 回复预检经真实 _CliExecutor+CLI+BossActions+合成设备收敛。"""
+
+        from hashlib import sha256
+        from io import StringIO
+
+        from cli.main import main as cli_main
+        from config.settings import Settings
+        from database.models import HRConversation, HRMessage, OperationRecord
+        from database.queries import insert_model, transaction
+        from tests.support.fakes import SnapshotDevice
+        from tests.test_cli.test_inbox_reply import _auto_reply_chat_xml
+        from workflows import records
+
+        reply_text = "合成的 auto run 预检真实动作路径回复"
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "auto-preflight-real.sqlite3"
+            trace_dir = Path(directory) / "logs"
+            trace_dir.mkdir(parents=True, exist_ok=True)
+            now = "2026-12-20T10:00:00+08:00"
+            key = "conv-auto-preflight-real"
+            message_key = f"{key}:message-in"
+            connection = initialized_db(db_path)
+            with transaction(connection):
+                insert_model(connection, OperationRecord(
+                    operation_id="op-auto-preflight-origin", platform="boss",
+                    workflow_id="unread_hr", started_at=now,
+                ))
+                insert_model(connection, HRConversation(
+                    conversation_key=key, platform="boss", contact_name="合成联系人",
+                    company="合成公司", position="合成职位",
+                ))
+                insert_model(connection, HRMessage(
+                    message_key=message_key, conversation_key=key, platform="boss",
+                    direction="inbound", message_type="text", content="合成问题",
+                    classification="unread_hr_evidence_v1", observed_at=now,
+                ))
+            ctx = RunContext(connection, "op-auto-preflight-origin", 90)
+            followup_id, created = records.save_hr_followup(ctx, message_key, {
+                "message_key": message_key, "original_question": "合成问题",
+                "evidence": [{"message_key": message_key}], "intent": "uncertain",
+                "sub_intents": [], "reason_codes": ["other_review_required"],
+                "missing_fact_keys": [], "suggested_reply": reply_text,
+            })
+            self.assertTrue(created)
+            decision_id, reserved = records.reserve_hr_followup_reply(
+                ctx, message_key, followup_id,
+                reply_sha256=sha256(reply_text.encode("utf-8")).hexdigest(),
+            )
+            self.assertTrue(reserved)
+            self.assertTrue(records.record_hr_followup_reply_result(
+                ctx, decision_id, "unknown",
+            ))
+            connection.close()
+
+            settings = Settings(
+                db_path=str(db_path), trace_log_dir=str(trace_dir),
+                daily_job_limit=10, job_cooldown_minutes=30,
+            )
+            hold = MagicMock()
+            devices: list[SnapshotDevice] = []
+
+            def device_factory(serial, *, config, trace):
+                """为 CLI 构造真实 BossActions 所用的合成聊天设备。"""
+
+                device = SnapshotDevice(
+                    trace, [_auto_reply_chat_xml(reply_text)],
+                    device_alias="auto-preflight-real",
+                )
+                device.serial = serial
+                device.activity = ".ChatRoomActivity"
+                device.advance_on_swipe = False
+                devices.append(device)
+                return device
+
+            commands: list[tuple[list[str], float | None]] = []
+
+            def runner(command, timeout_s):
+                """在当前进程运行真实 CLI 命令，仅替换设置与设备构造来源。"""
+
+                commands.append((list(command), timeout_s))
+                out = StringIO()
+                with patch("cli.main.load_settings", return_value=settings), \
+                        patch("workflows.records.acquire_device_hold", return_value=hold), \
+                        patch("actions.device.AndroidAdbDevice", side_effect=device_factory), \
+                        patch("sys.stdout", out):
+                    code = cli_main(command[3:])
+                return SimpleNamespace(
+                    returncode=code,
+                    stdout=out.getvalue().encode("utf-8"), stderr=b"",
+                )
+
+            real_executor = auto_module._CliExecutor
+
+            def executor_factory(*, serial, db_path, timeout_s):
+                """返回真实 _CliExecutor，仅注入同进程 runner 避免真实子进程/设备。"""
+
+                return real_executor(
+                    serial=serial, db_path=db_path, timeout_s=timeout_s, runner=runner,
+                )
+
+            summary = SupervisorSummary((), "max_actions", frozenset(), frozenset(), False)
+            args = SimpleNamespace(
+                serial="synthetic-serial", max_actions=1, max_idle_waits=0,
+                workflow_timeout_s=60, unread_refresh_s=900,
+                night_start="22:00", night_end="08:00", dry_run=False,
+            )
+            emitted: dict = {}
+            with patch.object(auto_module, "_CliExecutor", side_effect=executor_factory), \
+                    patch.object(auto_module, "load_settings", return_value=settings), \
+                    patch.object(auto_module, "run_supervisor", return_value=summary), \
+                    patch.object(
+                        auto_module, "emit_json",
+                        side_effect=lambda payload, code:
+                        emitted.update(payload=payload, code=code) or code,
+                    ):
+                code = _run_command(args)
+
+            self.assertEqual(code, 0, emitted)
+            payload = emitted["payload"]
+            self.assertTrue(payload["reply_unknown_preflight"]["ran"])
+            self.assertEqual(
+                payload["reply_unknown_preflight"]["status"], "auto_verified_sent",
+            )
+            self.assertEqual(
+                payload["reply_unknown_preflight"]["counts"].get("auto_verified_sent"), 1,
+            )
+            self.assertEqual(payload["reply_unknown_preflight"]["remaining"], 0)
+            self.assertEqual(len(commands), 1)
+            command, hard_timeout = commands[0]
+            self.assertEqual(command[:5], [
+                sys.executable, "-m", "cli", "inbox", "reconcile-reply",
+            ])
+            for flag in ("--all", "--auto-verify-sent", "--serial"):
+                self.assertIn(flag, command)
+            self.assertEqual(command[command.index("--max-seconds") + 1], "0")
+            self.assertIsNone(hard_timeout)
+            self.assertEqual(len(devices), 1)
+            self.assertFalse(any(call[0] == "tap" for call in devices[0].calls))
+            connection = open_db(db_path)
+            try:
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "performed")
+                confirmed = json.loads(row["decision_value"])
+                self.assertEqual(confirmed["resolution"], "auto_verified_sent")
+                self.assertEqual(confirmed["sent_verification_source"], "auto_readonly")
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()["action_result"], "answered")
+            finally:
+                connection.close()
+
     def test_auto_run_reconciles_unknowns_before_starting_supervisor(self) -> None:
         """auto run 先只读收敛 unknown，再启动 supervisor，并把摘要写入结果。"""
 

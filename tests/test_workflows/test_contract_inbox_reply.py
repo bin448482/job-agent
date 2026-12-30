@@ -953,5 +953,105 @@ class InboxReplyContractTests(unittest.TestCase):
             self.assertEqual(caught.exception.reason, "hr_followup_reply_sha256_unavailable")
 
 
+    def test_auto_verified_sent_record_contract_and_source_audit(self) -> None:
+        """自动只读已送达收敛复用单事务合同，并与用户显式确认来源区分、可幂等重放。"""
+
+        reply_text = "合成的自动送达记录回复\n第二行 "
+        digest = sha256(reply_text.encode("utf-8")).hexdigest()
+        ctx = self._seed_inbox()
+        followup_id, created = records.save_hr_followup(ctx, MESSAGE, {
+            "message_key": MESSAGE, "original_question": "合成问题",
+            "evidence": [{"message_key": MESSAGE}], "intent": "uncertain",
+            "sub_intents": [], "reason_codes": ["other_review_required"],
+            "missing_fact_keys": [], "suggested_reply": reply_text,
+        })
+        self.assertTrue(created)
+        decision_id, reserved = records.reserve_hr_followup_reply(
+            ctx, MESSAGE, followup_id, reply_sha256=digest,
+        )
+        self.assertTrue(reserved)
+        self.assertTrue(records.record_hr_followup_reply_result(
+            ctx, decision_id, "unknown",
+        ))
+        reconcile = RunContext(
+            connection=ctx.connection, operation_id="op-contract-auto-reconcile",
+            max_seconds=90,
+        )
+        with transaction(ctx.connection):
+            insert_model(ctx.connection, OperationRecord(
+                operation_id=reconcile.operation_id, platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID, started_at=OBSERVED_AT,
+            ))
+        key = "boss:unread:synthetic-auto-sent-out"
+        evidence = records.VerifiedOutbound(
+            message_key=key, conversation_key=CONVERSATION, platform="boss",
+            direction="outbound", message_type="text", content=reply_text,
+            observed_at="2026-12-20T10:05:00+08:00",
+            classification="new_outbound_verified",
+        )
+
+        def auto_verification(**overrides):
+            """构造自动只读已送达核对证据。"""
+
+            value = self._sent_verification(key, reason_code="auto_verified_delivered_match")
+            value.update(overrides)
+            return value
+
+        bad_cases = (
+            ("missing_mode", {"auto_verified": False},
+             "hr_followup_reply_confirmation_required"),
+            ("both_modes", {"confirmed_sent": True, "auto_verified": True},
+             "hr_followup_reply_confirmation_conflict"),
+            ("explicit_reason_for_auto", {"verification": self._sent_verification(key)},
+             "hr_followup_reply_confirmation_evidence_invalid"),
+        )
+        for name, overrides, reason in bad_cases:
+            with self.subTest(case=name):
+                kwargs = {
+                    "decision_id": decision_id, "conversation_key": CONVERSATION,
+                    "evidence": evidence, "verification": auto_verification(),
+                    "auto_verified": True,
+                }
+                kwargs.update(overrides)
+                with self.assertRaises(records.RecordError) as caught:
+                    records.confirm_hr_followup_reply_sent(reconcile, **kwargs)
+                self.assertEqual(caught.exception.reason, reason)
+        self.assertEqual(ctx.connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?", (decision_id,),
+        ).fetchone()["action_result"], "unknown")
+        self.assertTrue(records.confirm_hr_followup_reply_sent(
+            reconcile, decision_id, conversation_key=CONVERSATION,
+            evidence=evidence, verification=auto_verification(),
+            auto_verified=True,
+        ))
+        self.assertFalse(records.confirm_hr_followup_reply_sent(
+            reconcile, decision_id, conversation_key=CONVERSATION,
+            evidence=evidence, verification=auto_verification(),
+            auto_verified=True,
+        ))
+        row = ctx.connection.execute(
+            "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+            (decision_id,),
+        ).fetchone()
+        self.assertEqual(row["action_result"], "performed")
+        payload = json.loads(row["decision_value"])
+        self.assertEqual(payload["state"], "sent")
+        self.assertEqual(payload["resolution"], "auto_verified_sent")
+        self.assertEqual(payload["sent_verification_source"], "auto_readonly")
+        self.assertEqual(payload["sent_verification"]["reason_code"],
+                         "auto_verified_delivered_match")
+        self.assertEqual(payload["transitions"][-1]["reason"], "auto_verified_sent")
+        self.assertTrue(payload["transitions"][-1]["auto_verified_sent"])
+        self.assertFalse(payload["transitions"][-1]["confirmed_sent"])
+        self.assertEqual(ctx.connection.execute(
+            "SELECT action_result FROM workflow_decisions WHERE id = ?", (followup_id,),
+        ).fetchone()["action_result"], "answered")
+        self.assertEqual(ctx.connection.execute(
+            """SELECT content, classification FROM hr_messages
+               WHERE conversation_key = ? AND direction = 'outbound'""",
+            (CONVERSATION,),
+        ).fetchall()[0]["content"], reply_text)
+
+
 if __name__ == "__main__":
     unittest.main()

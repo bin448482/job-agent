@@ -9,7 +9,8 @@ flowchart TD
     PLAN_DEVICE -->|是| PRIORITY{未读优先，其次职位，再清理}
     PRIORITY --> PLAN_RESULT[只输出建议，不执行]
     RUN[auto run 启动] --> RECONCILE[只读核对顶部入口 reconcile 待办]
-    RECONCILE --> DEVICE{设备在线}
+    RECONCILE --> REPLY_RECONCILE[只读自动收敛 unknown 人工回复 auto-verify-sent]
+    REPLY_RECONCILE --> DEVICE{设备在线}
     DEVICE -->|否| STOP[停止运行]
     DEVICE -->|是| NIGHT{是否处于夜间}
     NIGHT -->|是| SELECT_NIGHT{未读或清理待处理}
@@ -55,6 +56,7 @@ flowchart TD
 - 目标会话取证逐条串行进行；判定结果按输入顺序汇合，再串行写回本地记录。
 - XML 判定完成的先后顺序不会改变写回顺序。
 - 此处 reconcile 用于只读核对并收敛顶部入口 unknown（unread_resume 及 wechat/phone 入口/确认），不发送消息、不删除会话；核对结果会更新 graph_action/followup/discovery 记录。`auto run` 检测到任一顶部入口 `reconcile` 待办即运行该前置阶段；证据不足时仍保持 pending 并留下可操作原因，未读 admission 继续保守暂停，不重放副作用。
+- 随后若存在 `hr_followup_reply` unknown（人工回复预占），`auto run` 还会调用 `inbox reconcile-reply --all --auto-verify-sent --serial SERIAL --max-seconds 0`（只读、无子进程硬超时；每个设备动作仍使用有限超时，不传 inf）自动收敛已明确送达/已读的唯一哈希匹配回复；只有身份/本地历史锚点/顺序/唯一原文哈希/明确送达状态/唯一未记录出站全部满足才收敛 `auto_verified_sent`，失败保持 unknown 零写并继续其它项；摘要写入 `reply_unknown_preflight` 与 journal，失败或仍有未收敛项只报告、不阻塞 supervisor 与普通流程，也不自动执行 `confirmed_not_sent`。
 - 自动层的未读、新职位、清理工作流仍按优先级顺序调度；图中的扇出只表示 reconcile 内部判定并行，不表示多个工作流并行运行。
 
 夜间策略只暂停新职位；设备掉线停止运行。未读没有整批总时限，新职位和清理受各自超时约束。
@@ -78,4 +80,4 @@ python -m cli auto run --serial SERIAL --dry-run
 
 所有需要用户的停机都不执行 `cleanup --delete` 或 `new_jobs`；`review_pending`（pending 的 `unread_review` 审核项数 >0）时 `plan_next` 返回 `idle/review_pending`，supervisor 以 `stopped_reason=review_required` 停在批次边界，等待用户处理后再续跑（只读 `read_only` 的 cleanup dry-run 保护边界保留）。运行级停机（A 耗尽、B/C、unknown；设备断开只做即时提示）由 `auto run` 幂等写入持久 `unread_review` 决策记录（不新增表/列），由 `inbox list --needs-review`/`inbox show review:<id>` 查看，并可通过 `inbox dismiss review:<id> --note ...` 在用户明确确认后关闭并保留审计。`auto-review-*` 审核操作的 `operation_records.started_at`/`ended_at`/`created_at` 及对应 `unread_review` 决定时间均显式写入本地 +08:00 ISO，不依赖旧库默认值，避免新记录与既有本地 ISO 行混格式导致 `doctor check` 的 `database.schema` 失败。
 
-`auto run` 保持单行 JSON stdout 合同，**不阻塞 stdin/TTY 现场提问**。输出与 journal 在原有字段外新增稳定脱敏字段：`needs_user`（`required`、`category`、`kind`、`reason`、`options`、`review_ids`、`review_count`，无需求时为 `null`）、`review_required`、`pending_reviews`、`pending_review_count`、`stopped_reason` 等；`status=halted` 且退出码 1（`quarantined`/`unread_incomplete`/`review_required`/`needs_user` 任一为真）。`needs_user.options` 是稳定建议代码（如 `rerun_auto_run`、`inbox_list_needs_review`、`inbox_dismiss_review`、`inbox_verify`、`inbox_reconcile`、`doctor_check`、`reconnect_device`）。交互闭环由上层 agent/bot 读取 JSON 与 Inbox 待审核项后向用户白话解释、提问，等用户选择后再调用关闭/核对命令并重跑 `auto run`；不输出聊天正文、真实身份、证据绝对路径或原始日志。未读结果保留 `partial/list_coverage_unproven` 的真实语义，并额外暴露脱敏 `coverage_unproven`/`observed_viewports`；`unread_remaining` 在无法读取设备时仍为 `null`，不把未证明的列表覆盖改写为完整。`auto run` 已有真机现场运行记录；确定性验收以合成合同测试覆盖调度、未读 A/B/C/unknown/device 分类、重试耗尽停机与 reconcile 预收敛等合同。真实未读结果与具体页面状态只作现场观察，不列为可排期必达验收条件；当前验收状态（含 R3 正式评估未达门槛并按用户 2026-12-25 决定记录豁免、R4 设备层完成、CI 云端待确认）见 [测试验收体系说明](job-agent_测试验收体系_说明.md)。执行前应查看各工作流页面，特别是默认开启的未读五类授权动作，以及清理的删除边界。
+`auto run` 保持单行 JSON stdout 合同，**不阻塞 stdin/TTY 现场提问**。输出与 journal 在原有字段外新增稳定脱敏字段：`reply_unknown_preflight`（`status`/`reason`/`counts`/`remaining`/`ran`，无目标时 `skipped/no_unknown_manual_replies`）、`needs_user`（`required`、`category`、`kind`、`reason`、`options`、`review_ids`、`review_count`，无需求时为 `null`）、`review_required`、`pending_reviews`、`pending_review_count`、`stopped_reason` 等；`status=halted` 且退出码 1（`quarantined`/`unread_incomplete`/`review_required`/`needs_user` 任一为真）。`needs_user.options` 是稳定建议代码（如 `rerun_auto_run`、`inbox_list_needs_review`、`inbox_dismiss_review`、`inbox_verify`、`inbox_reconcile`、`doctor_check`、`reconnect_device`）。交互闭环由上层 agent/bot 读取 JSON 与 Inbox 待审核项后向用户白话解释、提问，等用户选择后再调用关闭/核对命令并重跑 `auto run`；不输出聊天正文、真实身份、证据绝对路径或原始日志。未读结果保留 `partial/list_coverage_unproven` 的真实语义，并额外暴露脱敏 `coverage_unproven`/`observed_viewports`；`unread_remaining` 在无法读取设备时仍为 `null`，不把未证明的列表覆盖改写为完整。`auto run` 已有真机现场运行记录；确定性验收以合成合同测试覆盖调度、未读 A/B/C/unknown/device 分类、重试耗尽停机与 reconcile 预收敛等合同。真实未读结果与具体页面状态只作现场观察，不列为可排期必达验收条件；当前验收状态（含 R3 正式评估未达门槛并按用户 2026-12-25 决定记录豁免、R4 设备层完成、CI 云端待确认）见 [测试验收体系说明](job-agent_测试验收体系_说明.md)。执行前应查看各工作流页面，特别是默认开启的未读五类授权动作，以及清理的删除边界。

@@ -875,6 +875,123 @@ class InboxReplyFlowTests(ClockTestCase):
                 [(auto_text, "new_outbound_verified"), (self.text, "new_outbound_verified")],
             )
 
+    def test_post_send_evidence_falls_back_to_send_text_verified_result_xml(self):
+        """IME 恢复后 fresh reread 残留草稿/缺证据时，用 send_text 已核验最终 XML 兜底记 sent。"""
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, context, request, _followup_id = self._database(
+                directory, "op-post-send-fallback",
+            )
+            stack.callback(connection.close)
+            base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+            outbound = base + [self._message("out-new", MessageDirection.OUTBOUND, self.text)]
+            fresh_with_residual = self._view(
+                outbound, ui_xml=_send_chat_xml(input_text="5"),
+            )
+            actions = self._real_verify_actions([
+                self._view(base), self._view(base), fresh_with_residual,
+            ])
+            send_result = SimpleNamespace(
+                status="performed", reason=None,
+                page=PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatRoomActivity"),
+                ui_xml=_send_chat_xml(outbound=(self.text,)),
+            )
+            callbacks: list[bool] = []
+
+            def fake_send_text(_actions, _ref, _text, **kwargs):
+                """执行发送前回调并返回真实 send_text 成功形状的最终结果。"""
+
+                callbacks.append(kwargs["on_input_verified"]())
+                return send_result
+
+            with patch("workflows.boss.inbox_reply.send_text", side_effect=fake_send_text):
+                result = run_inbox_reply(
+                    request, ctx=context, actions=actions,
+                    keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                )
+            self.assertEqual(result.status, "sent", result.reason_code)
+            self.assertIsNone(result.reason_code)
+            self.assertEqual(callbacks, [True])
+            self.assertEqual(records.pending_hr_followup_count(connection), 0)
+            outbound_rows = connection.execute(
+                """SELECT content, classification FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual(
+                [(row["content"], row["classification"]) for row in outbound_rows],
+                [(self.text, "new_outbound_verified")],
+            )
+
+    def test_post_send_fallback_negative_cases_never_mark_sent(self):
+        """send_text 非 performed、尾文案不符或尾键已被占用时，不得用最终 XML 兜底误记 sent。"""
+
+        with self.subTest(case="send_text_unknown"):
+            with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, request, _followup_id = self._database(
+                    directory, "op-fallback-send-unknown",
+                )
+                stack.callback(connection.close)
+                base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+                actions = self._real_verify_actions([self._view(base)])
+                send_result = SimpleNamespace(
+                    status="unknown", reason="new_outbound_message_unconfirmed",
+                    page=PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatRoomActivity"),
+                    ui_xml=_send_chat_xml(outbound=(self.text,)),
+                )
+                with patch("workflows.boss.inbox_reply.send_text", return_value=send_result):
+                    result = run_inbox_reply(
+                        request, ctx=context, actions=actions,
+                        keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                    )
+                self.assertEqual(result.status, "unknown")
+                self.assertEqual(result.reason_code, "new_outbound_message_unconfirmed")
+                self.assertEqual(connection.execute(
+                    """SELECT COUNT(*) FROM hr_messages
+                       WHERE conversation_key = ? AND direction = 'outbound'""",
+                    (self.conversation_key,),
+                ).fetchone()[0], 0)
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (result.reply_decision_id,),
+                ).fetchone()["action_result"], "unknown")
+
+        with tempfile.TemporaryDirectory():
+            connection = open_db(":memory:")
+            self.addCleanup(connection.close)
+            context = RunContext(connection, "op-fallback-negative", 90)
+            request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-fallback-negative",
+                text=self.text, job="合成职位",
+            )
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatRoomActivity")
+            base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+            actions = MagicMock()
+            actions.device.serial = "synthetic-serial"
+            actions.read_conversation.return_value = self._view(base)
+
+            occupied_xml = _send_chat_xml(outbound=(self.text,), message_ids=("tail-id",))
+            occupied_view = _view_from_xml(page, occupied_xml, ref)
+            tail_key = outbound_message_key_for_view(
+                ref, self.conversation_key, list(occupied_view.messages), len(occupied_view.messages) - 1,
+            )
+            self.assertIsNotNone(tail_key)
+            self.assertIsNone(_verified_outbound(
+                actions, request, deadline=time.monotonic() + 10, ctx=context,
+                known_outbound_keys=frozenset({tail_key}),
+                verified_send_xml=occupied_xml, verified_send_page=page,
+            ))
+
+            mismatch_xml = _send_chat_xml(outbound=("合成的另一条尾文案",), message_ids=("tail-id",))
+            self.assertIsNone(_verified_outbound(
+                actions, request, deadline=time.monotonic() + 10, ctx=context,
+                verified_send_xml=mismatch_xml, verified_send_page=page,
+            ))
+
     def test_reply_without_pending_followup_still_sends_and_audits(self):
         """旧待办已 superseded 且无 pending 时，会话级手动回复仍发送并记录审计。"""
 
@@ -2648,6 +2765,292 @@ class InboxReplyFlowTests(ClockTestCase):
         self.assertEqual(added[0]["content"], reply_text)
         self.assertEqual(added[0]["classification"], "new_outbound_verified")
         self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
+
+    def _run_auto_verified_sent(
+        self, connection, decision_id: int, actions: MagicMock, *,
+        operation_id: str, timeout_s: float = 10,
+    ):
+        """以自动只读已送达模式运行收敛，并替换发送入口断言零发送。"""
+
+        reconcile = self._new_operation(connection, operation_id)
+        with patch("workflows.boss.inbox_reply.send_text") as send_text:
+            outcome = run_inbox_reconcile_reply(
+                InboxReconcileReplyInput(
+                    item_id=self.conversation_key,
+                    conversation_key=self.conversation_key,
+                    decision_id=decision_id, contact_name="合成联系人",
+                    company="合成公司", preview_hash=None,
+                    serial="synthetic-serial", operation_id=reconcile.operation_id,
+                    auto_verify_sent=True, job="合成职位",
+                ), ctx=reconcile, actions=actions, timeout_s=timeout_s,
+            )
+        return outcome, send_text
+
+    def _delivered_message(self, message_id: str | None, content: str, status: str | None = "delivered"):
+        """构造带明确送达状态的合成出站文本消息。"""
+
+        return Message(
+            message_id=message_id, direction=MessageDirection.OUTBOUND,
+            type=MessageType.TEXT, content=content, delivery_status=status,
+        )
+
+    def test_auto_verified_sent_converges_unique_delivered_outbound_and_is_idempotent(self):
+        """自动只读收敛仅在唯一原文哈希匹配且明确送达时收敛 sent，并留自动来源审计。"""
+
+        reply_text = "合成的自动只读送达回复"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-auto-sent-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            reply = self._delivered_message("out-sent", reply_text, "delivered")
+            view = self._anchor_view([target, reply], tail=True, top=True)
+            actions = self._anchor_actions(view)
+            outcome, send_text = self._run_auto_verified_sent(
+                connection, decision_id, actions,
+                operation_id="op-auto-sent-reconcile",
+            )
+            send_text.assert_not_called()
+            self.assertEqual(
+                (outcome.status, outcome.reason_code),
+                ("auto_verified_sent", None),
+            )
+            self.assertTrue(outcome.changed)
+            row = connection.execute(
+                "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()
+            self.assertEqual(row["action_result"], "performed")
+            payload = json.loads(row["decision_value"])
+            self.assertEqual(payload["state"], "sent")
+            self.assertEqual(payload["resolution"], "auto_verified_sent")
+            self.assertEqual(payload["sent_verification_source"], "auto_readonly")
+            self.assertEqual(
+                payload["sent_verification"]["reason_code"],
+                "auto_verified_delivered_match",
+            )
+            self.assertEqual(payload["sent_verification"]["target_inbound_visible"], True)
+            self.assertEqual(payload["transitions"][-1]["reason"], "auto_verified_sent")
+            self.assertFalse(payload["transitions"][-1]["confirmed_sent"])
+            self.assertTrue(payload["transitions"][-1]["auto_verified_sent"])
+            self.assertEqual(
+                connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()["action_result"],
+                "answered",
+            )
+            outbound = connection.execute(
+                """SELECT message_key, content, classification FROM hr_messages
+                   WHERE conversation_key = ? AND direction = 'outbound'""",
+                (self.conversation_key,),
+            ).fetchall()
+            self.assertEqual(
+                [(item["content"], item["classification"]) for item in outbound],
+                [(reply_text, "new_outbound_verified")],
+            )
+            self.assertFalse(has_unresolved_inbox_send(connection, self.conversation_key))
+
+            repeat_actions = MagicMock()
+            repeat_actions.device.serial = "synthetic-serial"
+            repeated, repeat_send = self._run_auto_verified_sent(
+                connection, decision_id, repeat_actions,
+                operation_id="op-auto-sent-repeat",
+            )
+            repeat_send.assert_not_called()
+            self.assertEqual(
+                (repeated.status, repeated.reason_code),
+                ("auto_verified_sent", "already_closed"),
+            )
+            self.assertFalse(repeated.changed)
+            repeat_actions.read_conversation.assert_not_called()
+            repeat_actions.scroll_conversation.assert_not_called()
+
+    def test_auto_verified_sent_rejects_missing_pending_failed_draft_and_conflicts(self):
+        """缺送达/发送中/失败/仅草稿/零匹配/多匹配/哈希不符/锚点顺序冲突/身份不符均零写。"""
+
+        reply_text = "合成的自动只读拒绝回复"
+        other_text = "合成的另一条出站"
+        target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+        delivered = self._delivered_message("out-sent", reply_text, "delivered")
+
+        def scenario(name: str):
+            """按失败场景返回初始视口、滚动视口与动作定制。"""
+
+            if name == "missing_delivery":
+                return self._anchor_view([
+                    target, self._delivered_message("out-sent", reply_text, None),
+                ], tail=True, top=True), []
+            if name == "pending":
+                return self._anchor_view([
+                    target, self._delivered_message("out-sent", reply_text, "pending"),
+                ], tail=True, top=True), []
+            if name == "failed":
+                return self._anchor_view([
+                    target, self._delivered_message("out-sent", reply_text, "failed"),
+                ], tail=True, top=True), []
+            if name == "draft_only":
+                return self._anchor_view([target], tail=True, top=True), []
+            if name == "multiple_same_hash":
+                return self._anchor_view([
+                    target, delivered, self._delivered_message("out-second", reply_text),
+                ], tail=True, top=True), []
+            if name == "extra_different_outbound":
+                return self._anchor_view([
+                    target, delivered,
+                    self._delivered_message("out-other", other_text),
+                ], tail=True, top=True), []
+            if name == "hash_mismatch":
+                return self._anchor_view([
+                    target, self._delivered_message("out-wrong", other_text),
+                ], tail=True, top=True), []
+            if name == "no_local_anchor":
+                return self._anchor_view([delivered], tail=True, top=True), []
+            if name == "identity_mismatch":
+                return self._anchor_view([target, delivered], tail=True, top=True), ["identity"]
+            raise AssertionError(name)
+
+        cases = (
+            ("missing_delivery", "outbound_delivery_unconfirmed"),
+            ("pending", "outbound_delivery_pending"),
+            ("failed", "outbound_delivery_failed"),
+            ("draft_only", "outbound_matches_zero"),
+            ("multiple_same_hash", "outbound_matches_multiple"),
+            ("extra_different_outbound", "outbound_matches_multiple"),
+            ("hash_mismatch", "outbound_text_mismatch"),
+            ("no_local_anchor", "local_history_anchor_not_found"),
+            ("identity_mismatch", "identity_mismatch"),
+        )
+        for name, expected_reason in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                    directory, f"op-auto-reject-{name}", reply_text=reply_text,
+                )
+                stack.callback(connection.close)
+                before = connection.execute(
+                    "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()["decision_value"]
+                view, modes = scenario(name)
+                actions = self._anchor_actions(view)
+                if modes == ["identity"]:
+                    actions.locate_message.side_effect = [
+                        SimpleNamespace(status="found"),
+                        SimpleNamespace(status="identity_mismatch"),
+                    ]
+                outcome, send_text = self._run_auto_verified_sent(
+                    connection, decision_id, actions,
+                    operation_id=f"op-auto-reject-run-{name}",
+                )
+                send_text.assert_not_called()
+                self.assertEqual(outcome.status, "blocked", (name, outcome))
+                self.assertEqual(outcome.reason_code, expected_reason, name)
+                self.assertFalse(outcome.changed)
+                row = connection.execute(
+                    "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()
+                self.assertEqual(row["action_result"], "unknown", name)
+                self.assertEqual(row["decision_value"], before, name)
+                self.assertEqual(connection.execute(
+                    """SELECT COUNT(*) FROM hr_messages
+                       WHERE conversation_key = ? AND direction = 'outbound'""",
+                    (self.conversation_key,),
+                ).fetchone()[0], 0, name)
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()["action_result"], "pending", name)
+
+        # 锚点冲突与顺序不清同样沿用本地历史安全合同，零写零发送。
+        for name, extra_row, view_messages, expected_reason in (
+            (
+                "anchor_conflict",
+                HRMessage(
+                    message_key="boss:unread:outbound:synthetic-newer",
+                    conversation_key=self.conversation_key, platform="boss",
+                    direction="outbound", message_type="text", content="合成的更新旧记录",
+                    classification="new_outbound_verified",
+                    observed_at="2026-12-20T10:05:00+08:00",
+                ),
+                [target, delivered],
+                "local_history_anchor_conflict",
+            ),
+            (
+                "order_unproven",
+                HRMessage(
+                    message_key="boss:unread:outbound:synthetic-older",
+                    conversation_key=self.conversation_key, platform="boss",
+                    direction="outbound", message_type="text", content="合成的更早旧记录",
+                    classification="new_outbound_verified",
+                    observed_at="2026-12-20T09:00:00+08:00",
+                ),
+                [
+                    Message(message_id=None, direction=MessageDirection.OUTBOUND,
+                            type=MessageType.TEXT, content="合成的更早旧记录"),
+                    delivered,
+                ],
+                "outbound_order_unproven",
+            ),
+        ):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                    directory, f"op-auto-reject-{name}", reply_text=reply_text,
+                )
+                stack.callback(connection.close)
+                with transaction(connection):
+                    insert_model(connection, extra_row)
+                before = connection.execute(
+                    "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()["decision_value"]
+                actions = self._anchor_actions(
+                    self._anchor_view(view_messages, tail=True, top=True),
+                )
+                outcome, send_text = self._run_auto_verified_sent(
+                    connection, decision_id, actions,
+                    operation_id=f"op-auto-reject-run-{name}",
+                )
+                send_text.assert_not_called()
+                self.assertEqual(outcome.status, "blocked", name)
+                self.assertEqual(outcome.reason_code, expected_reason, name)
+                self.assertEqual(connection.execute(
+                    "SELECT decision_value FROM workflow_decisions WHERE id = ?",
+                    (decision_id,),
+                ).fetchone()["decision_value"], before, name)
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (followup_id,),
+                ).fetchone()["action_result"], "pending", name)
+
+        with self.subTest(case="budget_exhausted"), \
+                tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-auto-reject-budget", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            actions = self._anchor_actions(
+                self._anchor_view([target, delivered], tail=False, top=True),
+            )
+            with patch("workflows.boss.inbox_verify._remaining", return_value=0.0):
+                outcome, send_text = self._run_auto_verified_sent(
+                    connection, decision_id, actions,
+                    operation_id="op-auto-reject-budget-run",
+                )
+            send_text.assert_not_called()
+            self.assertEqual(
+                (outcome.status, outcome.reason_code),
+                ("blocked", "budget_exhausted"),
+            )
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()["action_result"], "unknown")
+            self.assertEqual(connection.execute(
+                "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                (followup_id,),
+            ).fetchone()["action_result"], "pending")
 
     def test_confirmed_sent_anchor_scrolls_across_big_cards_without_fixed_gesture(self):
         """大卡片/空卡片/系统元数据与变长消息跨屏仍按锚点唯一收敛，滚动不定步长且即停。"""
