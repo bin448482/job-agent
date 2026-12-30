@@ -3202,6 +3202,89 @@ class InboxReplyFlowTests(ClockTestCase):
                 expected_outbound_total=1, expected_scroll_calls=3,
             )
 
+    def test_confirmed_sent_paginates_large_cards_between_messages_without_gap(self):
+        """大卡片分页夹多条消息/连续无文本节点/跨屏出站按锚点拼接并唯一收敛。"""
+
+        reply_text = "合成的跨卡片历史回复\n第二行 "
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-card-pagination-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            job_card = Message(
+                message_id=None, direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content="合成职位详情大卡片：岗位与公司",
+                bounds=(0, 0, 1080, 1300),
+            )
+            between_one = self._message("in-2", MessageDirection.INBOUND, "卡片之间的问题")
+            textless_one = Message(
+                message_id=None, direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content=None, bounds=(0, 500, 1080, 900),
+            )
+            textless_two = Message(
+                message_id="empty-card-1", direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content=None, bounds=(0, 900, 1080, 1200),
+            )
+            contact_card = Message(
+                message_id=None, direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content="合成联系人名片卡片：张三",
+                bounds=(40, 300, 900, 1500),
+            )
+            between_two = self._message("in-3", MessageDirection.INBOUND, "另一张卡片之间的问题")
+            pk_card = Message(
+                message_id="pk-card-1", direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content="合成竞争者PK卡片",
+                bounds=(40, 100, 1040, 1600),
+            )
+            reply = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content=reply_text,
+                timestamp_text="21:33",
+            )
+            full_history = [
+                target, job_card, between_one, textless_one, textless_two,
+                contact_card, between_two, pk_card, reply,
+            ]
+            views = [
+                self._history_view([
+                    replace(
+                        contact_card,
+                        content="合成联系人名片卡片：张三", boundary_clipped=True,
+                    ),
+                    between_two, pk_card, reply,
+                ], tail=True),
+                self._history_view([
+                    job_card, between_one, textless_one, textless_two,
+                    replace(
+                        contact_card,
+                        content="合成联系人名片卡片", boundary_clipped=True,
+                    ),
+                ]),
+                self._history_view([
+                    target, replace(job_card, boundary_clipped=True),
+                ]),
+            ]
+            actions = self._history_actions(views[0], views[1:])
+            outcome, send_text = self._run_confirmed_sent(
+                connection, decision_id, actions,
+                operation_id="op-card-pagination-reconcile",
+            )
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            expected_key = outbound_message_key_for_view(
+                ref, self.conversation_key, full_history, 8,
+            )
+            self._assert_confirmed_sent_history_converged(
+                connection, actions, outcome, send_text,
+                decision_id=decision_id, followup_id=followup_id,
+                expected_key=expected_key, reply_text=reply_text,
+                expected_outbound_total=1, expected_scroll_calls=2,
+            )
+            self.assertFalse(any(
+                call.args and call.args[0] != "up"
+                for call in actions.scroll_conversation.call_args_list
+            ))
+
     def test_confirmed_sent_rejects_history_scan_failures_without_writes(self):
         """历史扫描缺失/歧义/无进展/断档/不完整/预算/尾部异常均 blocked 零写库。"""
 
@@ -3403,6 +3486,27 @@ class InboxReplyFlowTests(ClockTestCase):
             ),
             ("latest_tail_not_visible", "latest_tail_not_visible", tail_not_visible_actions),
             (
+                "step_too_large_misses_card_anchors",
+                "history_viewport_gap",
+                lambda: self._history_actions(
+                    self._history_view([
+                        Message(
+                            message_id="card-new", direction=MessageDirection.UNKNOWN,
+                            type=MessageType.CARD, content="合成较新大卡片",
+                        ),
+                        self._message("in-new", MessageDirection.INBOUND, "较新问题"),
+                        reply,
+                    ], tail=True),
+                    [self._history_view([
+                        target,
+                        Message(
+                            message_id="card-old", direction=MessageDirection.UNKNOWN,
+                            type=MessageType.CARD, content="合成较旧大卡片",
+                        ),
+                    ])],
+                ),
+            ),
+            (
                 "clipped_text_identity_conflict",
                 "history_identity_ambiguous",
                 lambda: self._history_actions(
@@ -3487,36 +3591,6 @@ class InboxReplyFlowTests(ClockTestCase):
                             type=MessageType.CARD, content="  ",
                             bounds=(0, 0, 1080, 120),
                         ),
-                    ], tail=True),
-                    [],
-                ),
-            ),
-            (
-                "interior_empty_card_fragment",
-                "history_view_incomplete",
-                lambda: self._history_actions(
-                    self._history_view([
-                        target,
-                        Message(
-                            message_id=None, direction=MessageDirection.UNKNOWN,
-                            type=MessageType.CARD, content=None,
-                            bounds=(44, 300, 700, 400),
-                        ),
-                        reply,
-                    ], tail=True),
-                    [],
-                ),
-            ),
-            (
-                "empty_card_fragment_with_message_id",
-                "history_view_incomplete",
-                lambda: self._history_actions(
-                    self._history_view([
-                        Message(
-                            message_id="clip-card-id", direction=MessageDirection.UNKNOWN,
-                            type=MessageType.CARD, content=None,
-                        ),
-                        target, reply,
                     ], tail=True),
                     [],
                 ),

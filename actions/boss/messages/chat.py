@@ -84,6 +84,16 @@ def _message_direction(node: ET.Element) -> MessageDirection:
     return MessageDirection.UNKNOWN
 
 
+_CARD_CONTAINER_MARKERS = (
+    "card", "职位卡", "job_card", "jobcard", "job_detail", "jobdetail",
+    "pk_card", "pkcard", "competitor", "contact_card", "contactcard",
+    "name_card", "namecard", "detail_card", "detailcard", "名片",
+)
+_NON_TEXT_NODE_MARKERS = (
+    "image", "图片", "photo", "voice", "语音", "audio",
+)
+
+
 def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
     """从 UI 资源或内容类型识别文本、卡片、图片和语音消息。
 
@@ -97,17 +107,17 @@ def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
     ).casefold()
     accessibility_type = node.attrib.get("content-desc", "").strip().casefold()
     if accessibility_type in {"card", "job card", "职位卡", "职位卡片"} or any(
-        token in marker for token in ("card", "职位卡", "job_card")
+        token in marker for token in _CARD_CONTAINER_MARKERS
     ):
         return MessageType.CARD
     if any(child.attrib.get("resource-id", "").endswith("/tv_content_text") for child in node.iter()):
         return MessageType.TEXT
     if accessibility_type in {"image", "图片", "photo"} or any(
-        token in marker for token in ("image", "图片", "photo")
+        token in marker for token in _NON_TEXT_NODE_MARKERS[:3]
     ):
         return MessageType.IMAGE
     if accessibility_type in {"voice", "语音", "audio"} or any(
-        token in marker for token in ("voice", "语音", "audio")
+        token in marker for token in _NON_TEXT_NODE_MARKERS[3:]
     ):
         return MessageType.VOICE
     if labels:
@@ -115,21 +125,48 @@ def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
     return MessageType.UNKNOWN
 
 
-def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
-    """收集聊天气泡或消息容器，保留重复正文的顺序。"""
+def _message_recycler(root: ET.Element) -> ET.Element | None:
+    """定位聊天消息可滚动容器；优先 mRecycleView，否则取唯一 RecyclerView。"""
 
-    recycler = next((node for node in root.iter() if node.attrib.get("resource-id", "").endswith("/mRecycleView")), None)
+    recycler = next(
+        (node for node in root.iter()
+         if node.attrib.get("resource-id", "").endswith("/mRecycleView")),
+        None,
+    )
+    if recycler is not None:
+        return recycler
+    candidates = [
+        node for node in root.iter()
+        if node.attrib.get("scrollable", "").casefold() == "true"
+        and "recyclerview" in node.attrib.get("class", "").casefold()
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
+    """收集聊天气泡、消息行与非消息卡片/图片等上下文容器，保留顺序。"""
+
+    recycler = _message_recycler(root)
     if recycler is not None:
         nodes = []
         for row in recycler:
             if row.get("visible-to-user", "true") == "false":
                 continue
-            fields = {_resource_suffix(child) for child in row.iter()}
+            descendants = tuple(row.iter())
+            fields = {_resource_suffix(child) for child in descendants}
+            marker = " ".join(
+                child.attrib.get(name, "")
+                for child in descendants for name in ("type", "resource-id", "class", "content-desc")
+            ).casefold()
             if "tv_content_text" in fields or "ll_card_view" in fields:
                 nodes.append(row)
             elif fields <= {"", "tv_text"}:
                 nodes.extend(child for child in row.iter() if _resource_suffix(child) == "tv_text"
                              and child.get("text", "").strip() and not _first_time((child.get("text", ""),)))
+            elif any(token in marker for token in _CARD_CONTAINER_MARKERS + _NON_TEXT_NODE_MARKERS):
+                nodes.append(row)
+            elif _all_labels(row) and _message_direction(row) != MessageDirection.UNKNOWN:
+                nodes.append(row)
         return tuple(nodes)
     nodes: list[ET.Element] = []
     for node in root.iter():
@@ -233,10 +270,7 @@ def _viewport_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
     """由消息流 RecyclerView 与根节点交集推导当前聊天视口边界。"""
 
     root_bounds = _parse_chat_bounds(root.attrib.get("bounds"))
-    recycler = next((
-        node for node in root.iter()
-        if node.attrib.get("resource-id", "").endswith("/mRecycleView")
-    ), None)
+    recycler = _message_recycler(root)
     recycler_bounds = (
         _parse_chat_bounds(recycler.attrib.get("bounds"))
         if recycler is not None else None
@@ -633,6 +667,24 @@ def _message_overlap(messages: tuple[Message, ...]) -> tuple[str, ...]:
     )
 
 
+def _viewport_changed(before: ConversationView, after: ConversationView) -> bool:
+    """判断滚动前后视口是否实际移动（消息字段或几何边界任一变化）。"""
+
+    def signature(view: ConversationView) -> tuple[tuple, ...]:
+        """把视口消息压缩为含边界的顺序签名，仅供滚动进展判断。"""
+
+        return tuple(
+            (
+                _message_overlap((message,))[0],
+                message.bounds,
+                message.boundary_clipped,
+            )
+            for message in view.messages
+        )
+
+    return signature(before) != signature(after)
+
+
 def scroll_conversation(
     actions: BossActions,
     direction: str,
@@ -643,17 +695,23 @@ def scroll_conversation(
     swipe_fraction: float | None = None,
     swipe_duration_ms: int | None = None,
 ) -> ConversationView:
-    """按内容方向滚动聊天视口一次；down 浏览后续内容并保留重叠核对依据。
+    """按内容方向滚动聊天视口；显式小步慢滚在未移动时换落点有界重试。
 
     ``swipe_fraction``（0.1–0.5）与 ``swipe_duration_ms``（100–2000 毫秒整数）
     为可选手势跨度与时长，供历史扫描使用更小、更慢的拖动保留相邻视口重叠；
     未指定时保持既有 25%–75% 跨度与 300 毫秒默认。非法值在手势与读取前
-    ValueError 拒绝。
+    ValueError 拒绝。显式小步慢滚遇到页面完全未移动（滑动被大卡片等区域
+    吞掉）时，最多换用左右边缘/偏上下落点重试 3 次，仍无进展返回最后视口
+    供调用方按无进展处理；默认调用保持单次手势不变。
     """
 
     validate_swipe_direction(direction)
     validate_swipe_fraction(swipe_fraction)
     validate_swipe_duration_ms(swipe_duration_ms)
+    allow_gesture_fallback = (
+        swipe_fraction is not None or swipe_duration_ms is not None
+    )
+    gesture_variants = 3 if allow_gesture_fallback else 1
     page, xml = _read_page(actions, deadline, operation_id)
     if page.kind != PageKind.CHAT:
         raise _error(actions, "unsupported_page", operation_id, page)
@@ -662,25 +720,37 @@ def scroll_conversation(
     if expected_ref is not None:
         _verify_chat_identity(actions, xml, expected_ref, page, operation_id, require_all=True)
     before = _view_from_xml(page, xml, expected_ref)
-    root, _, _ = _tree(xml)
-    _swipe(
-        actions, page, direction=direction, deadline=deadline, operation_id=operation_id,
-        swipe_fraction=swipe_fraction, swipe_duration_ms=swipe_duration_ms,
-        gesture_bounds=_viewport_bounds(root),
-    )
-    try:
-        new_page, new_xml = _read_page(actions, deadline, operation_id)
-    except BossActionError as error:
-        error.page = error.page or page
-        error.effect_may_have_occurred = True
-        raise
-    if new_page.kind != PageKind.CHAT:
-        raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
-    if new_xml is None:
-        raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
-    if expected_ref is not None:
-        _verify_chat_identity(actions, new_xml, expected_ref, new_page, operation_id, require_all=True)
-    after = _view_from_xml(new_page, new_xml, expected_ref)
+    previous_page, previous_xml = page, xml
+    before_for_swipe = before
+    after = before
+    for variant in range(gesture_variants):
+        root, _, _ = _tree(previous_xml)
+        _swipe(
+            actions, previous_page, direction=direction, deadline=deadline,
+            operation_id=operation_id, swipe_fraction=swipe_fraction,
+            swipe_duration_ms=swipe_duration_ms,
+            gesture_bounds=_viewport_bounds(root), gesture_variant=variant,
+        )
+        try:
+            new_page, new_xml = _read_page(actions, deadline, operation_id)
+        except BossActionError as error:
+            error.page = error.page or previous_page
+            error.effect_may_have_occurred = True
+            raise
+        if new_page.kind != PageKind.CHAT:
+            raise _error(actions, "navigation_not_confirmed", operation_id, new_page, effect=True)
+        if new_xml is None:
+            raise _error(actions, "invalid_page", operation_id, new_page, effect=True)
+        if expected_ref is not None:
+            _verify_chat_identity(
+                actions, new_xml, expected_ref, new_page, operation_id, require_all=True,
+            )
+        after = _view_from_xml(new_page, new_xml, expected_ref)
+        if not _viewport_changed(before_for_swipe, after):
+            previous_page, previous_xml = new_page, new_xml
+            before_for_swipe = after
+            continue
+        break
     before_keys = set(_message_overlap(before.messages))
     overlap = tuple(key for key in _message_overlap(after.messages) if key in before_keys)
     return replace(after, overlap_evidence=overlap)

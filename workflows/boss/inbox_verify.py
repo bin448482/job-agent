@@ -155,8 +155,8 @@ class InboxVerifyResult:
 _TAIL_PROOF_SCROLL_LIMIT = 6
 # 已发送历史核对从最新尾部向上查找目标入站的有界滚动次数上限。
 _HISTORY_SCAN_SCROLL_LIMIT = 60
-# 历史扫描使用小跨度慢速拖动，降低滚动惯性跳屏并保留相邻完整视口重叠。
-_HISTORY_SCAN_SWIPE_FRACTION = 0.2
+# 历史扫描使用有界小跨度慢速拖动，降低滚动惯性跳屏并保留相邻完整视口重叠。
+_HISTORY_SCAN_SWIPE_FRACTION = 0.1
 _HISTORY_SCAN_SWIPE_DURATION_MS = 900
 # 同一会话内顶部动作步骤到出站产物类别的映射：微信/电话入口与确认共享一个请求产物。
 _TOP_ACTION_KINDS = {
@@ -802,11 +802,16 @@ def _history_view_entries(
     last_index = len(raw) - 1
     fragment_indices: set[int] = set()
     for index, message in enumerate(raw):
-        if message.boundary_clipped:
-            if index not in {0, last_index}:
-                return None, "history_view_incomplete"
-        elif index in {0, last_index} and _history_boundary_fragment(message):
-            fragment_indices.add(index)
+        if message.boundary_clipped and index not in {0, last_index}:
+            return None, "history_view_incomplete"
+    scan_index = 0
+    while scan_index <= last_index and _history_boundary_fragment(raw[scan_index]):
+        fragment_indices.add(scan_index)
+        scan_index += 1
+    scan_index = last_index
+    while scan_index >= 0 and _history_boundary_fragment(raw[scan_index]):
+        fragment_indices.add(scan_index)
+        scan_index -= 1
     clipped_unknown = any(
         message.boundary_clipped and message.type == MessageType.UNKNOWN
         for message in raw
@@ -818,6 +823,19 @@ def _history_view_entries(
             continue
         content = (message.content or "").strip()
         clipped = message.boundary_clipped
+        if (
+            message.type in _NON_TEXT_CONTEXT_TYPES and not content
+            and message.direction not in {
+                MessageDirection.INBOUND, MessageDirection.OUTBOUND,
+            }
+        ):
+            # 无文本非消息节点（卡片/图片/语音空壳）不冒充业务消息：有平台 ID
+            # 时作为可识别上下文锚点，无 ID 时按无法定位的局部/空节点忽略。
+            if message.message_id:
+                entries.append(_HistoryEntry(
+                    message, clipped, True, ("id", message.message_id),
+                ))
+            continue
         valid = True
         if message.direction == MessageDirection.UNKNOWN and (
             message.type not in _NON_TEXT_CONTEXT_TYPES or not content
@@ -893,9 +911,52 @@ def _history_complete_messages(
     return complete, None
 
 
+def _history_context_partial_match(
+    older: _HistoryEntry, newer: _HistoryEntry,
+) -> bool:
+    """识别同类型非文本上下文卡片的无 ID 局部正文（子串）跨视口锚点。"""
+
+    if older.anchor_key is None or newer.anchor_key is None:
+        return False
+    if older.anchor_key == newer.anchor_key:
+        return False
+    old_message, new_message = older.message, newer.message
+    if old_message.message_id or new_message.message_id:
+        return False
+    if not (older.usable and newer.usable):
+        return False
+    if old_message.type not in _NON_TEXT_CONTEXT_TYPES:
+        return False
+    if old_message.type != new_message.type:
+        return False
+    if old_message.direction != new_message.direction:
+        if (
+            old_message.direction != MessageDirection.UNKNOWN
+            and new_message.direction != MessageDirection.UNKNOWN
+        ):
+            return False
+    if not (older.clipped or newer.clipped):
+        return False
+    old_content = (old_message.content or "").strip()
+    new_content = (new_message.content or "").strip()
+    if not old_content or not new_content:
+        return False
+    return old_content in new_content or new_content in old_content
+
+
+def _history_entries_match(older: _HistoryEntry, newer: _HistoryEntry) -> bool:
+    """判断两条消息是否可作为同一锚点对齐（精确稳定键或裁切上下文局部正文）。"""
+
+    if older.anchor_key is not None and older.anchor_key == newer.anchor_key:
+        return True
+    return _history_context_partial_match(older, newer)
+
+
 def _history_entry_conflict(older: _HistoryEntry, newer: _HistoryEntry) -> bool:
     """判断同锚点两条消息是否字段冲突；同一平台 ID 的局部裁切上下文可补全。"""
 
+    if _history_context_partial_match(older, newer):
+        return False
     if older.anchor_key is None or older.anchor_key != newer.anchor_key:
         return True
     old_message, new_message = older.message, newer.message
@@ -949,12 +1010,10 @@ def _history_overlap_length(
     max_overlap = min(len(older), len(merged))
     if max_overlap <= 0:
         return 0
-    older_keys = [entry.anchor_key for entry in older]
-    merged_keys = [entry.anchor_key for entry in merged]
     for size in range(max_overlap, 0, -1):
         if all(
-            old_key is not None and old_key == new_key
-            for old_key, new_key in zip(older_keys[-size:], merged_keys[:size])
+            _history_entries_match(old_entry, new_entry)
+            for old_entry, new_entry in zip(older[-size:], merged[:size])
         ):
             return size
     return 0
@@ -970,8 +1029,7 @@ def _history_entries_contained(
     for start in range(len(merged) - len(older) + 1):
         window = merged[start:start + len(older)]
         if all(
-            old_entry.anchor_key is not None
-            and old_entry.anchor_key == new_entry.anchor_key
+            _history_entries_match(old_entry, new_entry)
             for old_entry, new_entry in zip(older, window)
         ):
             return True, _history_overlap_conflict(older, window, len(older))
@@ -995,9 +1053,9 @@ def _history_merge_entry(
         older.usable and newer.usable
         and older.message.type in _NON_TEXT_CONTEXT_TYPES
         and older.message.type == newer.message.type
-        and len((newer.message.content or "")) > len((older.message.content or ""))
+        and len((older.message.content or "")) > len((newer.message.content or ""))
     ):
-        return newer
+        return older
     return newer
 
 

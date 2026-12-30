@@ -377,6 +377,114 @@ class BossMessagesConversationReadTests(unittest.TestCase):
         self.assertLess(y2, y1)
         self.assertEqual(duration_ms, 300)
 
+    def test_recycler_parses_card_rows_and_consecutive_textless_context(self) -> None:
+        """消息容器内大卡片/名片/PK 卡片与连续无文本节点均作为上下文解析。"""
+
+        messages_xml = (
+            node(
+                node(text="合成职位详情", resource_id="tv_job_title")
+                + node(text="合成公司", resource_id="tv_company_name"),
+                resource_id="job_detail_card", bounds="[0,120][1080,1100]",
+            )
+            + node(
+                node(text="合成联系人名片", resource_id="tv_card_content"),
+                resource_id="contact_card_view", bounds="[40,1120][900,1820]",
+            )
+            + node(resource_id="ll_card_view", bounds="[40,1840][900,1900]")
+            + node(resource_id="pk_card_view", bounds="[40,1920][900,1980]")
+            + node(resource_id="message_card_view", bounds="[40,2000][900,2060]")
+        )
+        xml = chat_viewport(
+            messages_xml, bounds="[0,100][1080,2100]",
+            screen_bounds="[0,0][1080,2400]",
+        )
+        page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
+        view = messages._view_from_xml(page, xml, ref=None)
+
+        self.assertEqual(
+            [message.type for message in view.messages],
+            [
+                messages.MessageType.CARD, messages.MessageType.CARD,
+                messages.MessageType.CARD, messages.MessageType.CARD,
+                messages.MessageType.CARD,
+            ],
+        )
+        self.assertEqual(
+            [message.content for message in view.messages],
+            ["合成职位详情\n合成公司", "合成联系人名片", None, None, None],
+        )
+        self.assertTrue(
+            all(message.direction == messages.MessageDirection.UNKNOWN
+                for message in view.messages)
+        )
+
+    def test_scroll_conversation_falls_back_from_card_blocked_gesture(self) -> None:
+        """显式小步慢滚被大卡片区域吞掉时换落点有界重试并返回移动后的视口。"""
+
+        class _BlockingDevice(_FakeDevice):
+            """中心区域位于卡片上时不推进视口，落在边缘才推进。"""
+
+            def swipe(self, x1, y1, x2, y2, duration_ms, *, timeout_s=5.0, parent_operation_id=None):
+                """记录手势；仅当起点/终点避开卡片中心区域时推进快照。"""
+
+                self._record(
+                    "swipe", x1, y1, x2, y2, duration_ms,
+                    timeout_s=timeout_s, parent_operation_id=parent_operation_id,
+                )
+                self.swipes.append((x1, y1, x2, y2, duration_ms))
+                blocked = 180 <= x1 <= 900 and 800 <= min(y1, y2) and max(y1, y2) <= 1500
+                if not blocked and self.advance_on_swipe:
+                    self._advance()
+
+        chat_header = (
+            node(text="聊天") + node(resource_id="chat_input", class_="android.widget.EditText")
+            + node(text="发送")
+        )
+        tail_xml = chat_viewport(
+            chat_message(
+                text="较新消息", direction="inbound", message_id="m2",
+                bounds="[0,600][900,760]",
+            ),
+            header=chat_header,
+            bounds="[0,100][1080,2000]", screen_bounds="[0,0][1080,2400]",
+        )
+        older_xml = chat_viewport(
+            chat_message(
+                text="较旧消息", direction="inbound", message_id="m1",
+                bounds="[0,300][900,460]",
+            )
+            + chat_message(
+                text="较新消息", direction="inbound", message_id="m2",
+                bounds="[0,480][900,640]",
+            ),
+            header=chat_header,
+            bounds="[0,100][1080,2000]", screen_bounds="[0,0][1080,2400]",
+        )
+        with device_context(
+            _BlockingDevice, [tail_xml, older_xml], name="b3-scroll-blocked-card",
+        ) as (_trace, device):
+            result = messages.scroll_conversation(
+                _actions(device), "up", deadline=1e12, operation_id="op-card-retry",
+                swipe_fraction=0.1, swipe_duration_ms=900,
+            )
+        self.assertEqual([item.message_id for item in result.messages], ["m1", "m2"])
+        self.assertEqual(len(device.swipes), 2)
+        self.assertNotEqual(device.swipes[0][0], device.swipes[1][0])
+        for swipe in device.swipes:
+            self.assertTrue(100 <= swipe[1] <= 1990 and 100 <= swipe[3] <= 1990)
+            self.assertEqual(swipe[4], 900)
+        self.assertEqual(device.swipe_durations, [900, 900])
+
+        with device_context(
+            _BlockingDevice, [tail_xml], name="b3-scroll-blocked-bounded",
+        ) as (_trace, device):
+            unchanged = messages.scroll_conversation(
+                _actions(device), "up", deadline=1e12, operation_id="op-card-bounded",
+                swipe_fraction=0.1, swipe_duration_ms=900,
+            )
+        self.assertEqual(unchanged.messages[0].message_id, "m2")
+        self.assertEqual(len(device.swipes), 3)
+
     def test_read_conversation_list_include_screenshot_flag(self) -> None:
         """include_screenshot=False 不读截图、列表仍解析、未读视觉证据降级。"""
 
