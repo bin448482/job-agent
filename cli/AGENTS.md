@@ -1,5 +1,7 @@
 # cli 模块索引
 
+2026-12-30 Inbox 自动只读已送达收敛（离线实施，未实机）：`python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --auto-verify-sent` 与批量 `python -m cli inbox reconcile-reply --all --serial SERIAL --auto-verify-sent`（批量可选 `--max-seconds 0` 无总时效）接入自动只读核对：不要求用户确认、不发送/不点击/不重放，仅在身份/本地历史锚点/顺序通过、新增后缀恰好一条未记录原文哈希匹配出站且页面明确送达/已读时收敛 `auto_verified_sent`，失败保持 unknown 零写并返回稳定原因、批量逐项继续；原 `--confirmed-not-sent`/`--confirmed-sent` 互斥二选一及单条 `--decision-id` 合同保持兼容，显式模式拒绝 `--all`，自动模式与显式模式互斥；成功输出 `status=auto_verified_sent`/`counts.auto_verified_sent`，重复单条返回 `already_closed` 零设备读取。`auto run` 在顶部入口 reconcile 预检后新增只读 `inbox reconcile-reply --all --auto-verify-sent --max-seconds 0` 预检（无子进程硬超时），摘要写入 `reply_unknown_preflight`/journal；失败或仍未收敛只报告、不阻塞 supervisor 与普通流程。`inbox reply` 发送后 fresh reread 失败时可用 `send_text` 已核验最终 XML 兜底记 sent。仅合成/临时 SQLite/XML 验证。
+
 2026-12-27 `unread-reply` 显式目标 holding 恢复扩展（离线实施，未实机）：命令行参数、预检/设备锁/脱敏输出不变；显式 `--conversation <conversation_key|item_id>` 除 pending 纯附件/联系方式待办外，也可安全恢复“待办仅被旧 holding 出站对账误结案 answered”与“确认文本被旧租约复用写成假 performed/new_outbound_verified”的 matched 会话：先原子清理假记录/重开待办，再按新作用域租约真实输入发送固定确认句并只收敛一次，已真实完成的顶部动作不重做；非显式、正常真实回复、未决 unknown/人工已答或结构化拒绝保持原已答/拒绝路径。仅合成验证。
 
 2026-12-27 `unread-reply` 显式目标 holding 恢复（离线实施，未实机）：参数与预检/设备锁/输出脱敏合同不变；`unread-reply --conversation <conversation_key|item_id>` 在显式目标遇到旧版 matched 附件/联系方式 holding 且仍有 pending 纯原因 `hr_followup` 时，由图表按新恢复条件绕过 already_answered 执行顶部动作（含内嵌附件请求唯一同意）并发送一次固定确认句，保留旧 holding 与新确认出站审计并关闭待办；重复运行、非显式目标、混合原因/非 matched 或其它不满足条件保持原行为。仅合成 XML/临时 SQLite/替身验证。
@@ -43,7 +45,7 @@ chat-shortcut 的 --action confirm-resume/confirm-wechat/confirm-phone 在当前
   - `chat_shortcut.py`: 当前聊天顶部入口单次点击/取消预览，校验参数后构建设备，输出单行脱敏 JSON
   - `cleanup.py`: 消息清理入口，`--dry-run` 构建设备执行只读扫描，`--delete` 打开既有业务库执行正式删除批次；二者互斥、缺省 `mode_required`
   - `market.py`: `market analyze` 只读选取已存在岗位库，读取画像 answerable 事实，调用受限抽取与纯函数聚合，并将 Markdown、自包含 HTML（内联 SVG 图表）和 JSONL/JSON 运行产物写入本机忽略目录；不写业务库、不创建设备
-  - `auto.py`: `auto plan` 只读计算下一步动作；`auto run` 手动启动一次 supervisor，串行调用现有工作流并在 unknown 后隔离/切只读；按 `workflows/unread_classification.py` 分类未读非完成结果，输出 `needs_user`/`review_required`/`pending_reviews` 并把运行级停机幂等写入持久 `unread_review` 审核项（不阻塞 stdin/TTY）；不复制工作流业务逻辑
+  - `auto.py`: `auto plan` 只读计算下一步动作；`auto run` 手动启动一次 supervisor，串行调用现有工作流并在 unknown 后隔离/切只读；进入未读前在顶部入口 reconcile 预检后，若存在 unknown `hr_followup_reply` 则调用 `inbox reconcile-reply --all --auto-verify-sent --max-seconds 0`（无子进程硬超时）只读尝试自动收敛，摘要写入 `reply_unknown_preflight`/journal，失败不阻塞 supervisor；按 `workflows/unread_classification.py` 分类未读非完成结果，输出 `needs_user`/`review_required`/`pending_reviews` 并把运行级停机幂等写入持久 `unread_review` 审核项（不阻塞 stdin/TTY）；不复制工作流业务逻辑
   - `AGENTS.md`: 子命令目录索引与公共约束
   - `CLAUDE.md`: 仅通过 `@AGENTS.md` 转引子命令指南
 
@@ -102,7 +104,8 @@ python -m cli inbox dismiss [ITEM | --followup-id N] --note TEXT [--reason TEXT]
 python -m cli inbox verify ITEM|--all --serial SERIAL [--max-seconds N]
 python -m cli inbox reply ITEM --text-file PATH --serial SERIAL [--max-seconds N] [--confirmed-replace-draft]
 python -m cli inbox reconcile ITEM|--all --serial SERIAL [--max-seconds N]
-python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL (--confirmed-not-sent | --confirmed-sent) [--max-seconds N]
+python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL (--confirmed-not-sent | --confirmed-sent | --auto-verify-sent) [--max-seconds N]
+python -m cli inbox reconcile-reply --all --serial SERIAL --auto-verify-sent [--max-seconds N]
 ```
 
 仅使用 `.env` 的既有数据库配置，不读取系统环境，不创建或迁移库，不创建设备、不调用模型或 LLM 预检。list 默认显示全部有消息记录的会话，按最后观察时间倒序；表格和单行 JSON 都显示 `data_asof` 和“数据来自上次同步，非手机实时未读”。list 只含身份、时间、状态、原因码等清单投影，不含正文。展示按公司+联系人归组（无公司按联系人），JSON 用 `display_groups.item_ids` 引用独立 `items`；展示组不能用于关闭。list 还合并 pending `unread_review` 特殊审核项（`item_id=review:<decision_id>`、`status=needs_review`、`review_kind`/`review_category`/`review_decision_id`、`contact_name/company/conversation_key=null`，无正文/身份明文/绝对路径），`--needs-review` 与 `--status needs_review` 可见；`--run` 按审核项所属 operation_id 过滤；`--since` 按创建时间过滤。
@@ -113,7 +116,7 @@ dismiss 的 item 与 --followup-id N 必须二选一，缺省/同给 inbox_dismi
 
 `inbox reconcile` 只处理 `reconcile` 且 `unknown_action_type` 为顶部入口动作（unread_resume、unread_wechat_entry/confirm、unread_phone_entry/confirm）的待办：按保存身份只读打开会话，核对对应顶部标签 `executable/requested/done`（简历另认明确已发送系统行）；`executable` → `not_performed`，`requested/done/系统已发送` → `performed`，完整扫描后不存在 → `superseded`；歧义、预算耗尽或标签未知保持 blocked/unknown。记录层以单事务更新 graph_action、pending followup 和可对应 unread_discovery，保留原记录/审计，不发送、不删除；`performed` 的待办记 answered 并写 resolution=performed。`reconcile` 的 `reconciled_performed/not_performed/superseded` 退出 0，blocked/unknown 退出 1。
 
-`inbox reconcile-reply` 仅处理 `hr_followup_reply` 的 `unknown` 预占：必须带精确 `--decision-id` 与 `--confirmed-not-sent`/`--confirmed-sent` 中恰好一个，先按 item/conversation_key 校验身份并只读核对当前会话、本地 `hr_messages` 历史与目标入站锚点；未确认、模式冲突、核对未通过或状态非 unknown 均拒绝且不自动降级。未发出模式发现出站即拒绝，通过后经 `confirm_hr_followup_reply_not_sent` 单事务记录 `not_performed`/`confirmed_not_sent` 与证据并保留历史，随后可重试；已发送模式要求从聊天底部向上命中本地第一条历史锚点后仅核对新增后缀，目标 HR 入站存在于本地历史/证据且不晚于锚点，新增后缀中恰好一条未记录文本出站原文哈希精确匹配决定 `reply_sha256` 且顺序在目标之后，通过后经 `confirm_hr_followup_reply_sent` 单事务收敛 `performed`/`sent`、保存唯一出站并关闭 pending 待办，重复已收敛返回 `already_closed`；无锚点/顺序不清/多候选/哈希不符/证据不足均保持 unknown 零写库，不清除其他未决记录、不发送、不重放。
+`inbox reconcile-reply` 仅处理 `hr_followup_reply` 的 `unknown` 预占：必须带 `--confirmed-not-sent`/`--confirmed-sent`/`--auto-verify-sent` 中恰好一个，自动批量模式 `--all` 仅与 `--auto-verify-sent` 连用（`--max-seconds 0` 表示整批无总时效），显式模式要求精确 `--decision-id` 且拒绝 `--all`；先按 item/conversation_key 校验身份并只读核对当前会话、本地 `hr_messages` 历史与目标入站锚点。未发出模式发现出站即拒绝，通过后经 `confirm_hr_followup_reply_not_sent` 单事务记录 `not_performed`/`confirmed_not_sent` 与证据并保留历史，随后可重试；已发送模式（显式确认或自动只读）要求从聊天底部向上命中本地第一条历史锚点后仅核对新增后缀，目标 HR 入站存在于本地历史/证据且不晚于锚点，新增后缀中恰好一条未记录文本出站原文哈希精确匹配决定 `reply_sha256` 且顺序在目标之后；自动模式另要求新增后缀无其它未记录出站且该消息明确显示 `送达`/`已读` 等送达状态（发送中/失败/未读/无状态/仅草稿不算），通过后经 `confirm_hr_followup_reply_sent` 单事务收敛 `performed`/`sent`、保存唯一出站并关闭 pending 待办，自动来源记 `resolution=auto_verified_sent`/`sent_verification_source=auto_readonly`，显式来源保持 `resolution=confirmed_sent`；重复已收敛返回 `already_closed`；无锚点/顺序不清/多候选/哈希不符/证据不足均保持 unknown 零写库，不清除其他未决记录、不发送、不重放。`auto run` 预检发现 unknown 人工回复时调用该批量自动收敛，摘要 `reply_unknown_preflight` 只报告、失败不阻塞 supervisor。
 
 show 是唯一允许向 stdout 输出聊天正文的命令，包含原问题、库内上下文、原因、草稿及当前画像披露配置；`contains_chat_body=true` 标记该例外（`review:<id>` 审核项返回 `contains_chat_body=false`、`context=[]`），画像缺失/非法时仍显示详情及稳定原因码。dismiss 只调用 T2 接口关闭所选具体 followup，不影响同组或同会话其他待办，原因保留在本地审计、不回显；单行 JSON 包含 item、followup_id、计数、operation_id。对 `review:<id>` 审核项，dismiss 经 `workflows.unread_review.resolve_unread_review` 在用户明确 note 下幂等关闭为 `dismissed` 并保留 resolution/note/时间审计，输出 `review_decision_id`、`followup_id=null`、`counts={selected:1,dismissed:1}`；已关闭错误项由 `inbox_item_not_found` 拒绝（退出 1）。退出码 0 完成，2 参数/配置错误，1 查无目标、数据库/查询/记录或状态冲突。list/show 不写记录；T7 已接入 verify/reply 设备命令。
 

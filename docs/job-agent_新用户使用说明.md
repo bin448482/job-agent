@@ -378,6 +378,8 @@ python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL 
 python -m cli inbox reconcile --all --serial SERIAL
 python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent
 python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-sent
+python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --auto-verify-sent
+python -m cli inbox reconcile-reply --all --serial SERIAL --auto-verify-sent
 ```
 
 - **什么时候用**：未读工作流等流程把拿不准的事记成待办后，用来查看、核对、补充资料、人工回复或关闭。
@@ -392,9 +394,10 @@ python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confi
   - `reconcile ITEM|--all --serial SERIAL`：只读核对顶部入口相关的 unknown 并原子收敛本地记录，不发送、不删除；`--max-seconds` 默认 90，`0` 表示整批不设总时效（单目标取证仍 90 秒上限）。
   - `reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent`：仅在你明确确认某次回复**未发出**、且只读核对确认无未记录出站后，把对应的 unknown 人工回复预占收敛为 `not_performed` / `confirmed_not_sent`，保留历史与证据；收敛后可再用同一会话 `inbox reply` 重试。
   - `reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-sent`：仅在你明确确认某次回复**已送达**、且程序从聊天底部向上逐条比对本地已保存历史（命中第一条本地已有锚点即停，仅核对锚点之后到最底部的新增后缀；卡片/日期/送达等非消息上下文不参与拼接，滚动仅用于移动视口）确认新增后缀中恰好一条未记录文本出站原文哈希与预留记录精确一致且顺序位于目标入站之后时，收敛为 `performed` / `sent` 并保存唯一出站、结清待办；无本地锚点/锚点冲突、目标缺失/不符/重复/身份歧义、顺序不清、预算耗尽、零匹配/多匹配/哈希不符/额外未记录出站/身份异常或状态不符都会保持 unknown 且不写库，不发送不重放；重复执行已收敛项返回 `already_closed`。
-  - 两种 `reconcile-reply` 确认必须显式二选一：缺省会返回 `inbox_reconcile_reply_confirmation_required`、同时给出会返回 `inbox_reconcile_reply_confirmation_conflict`（均退出码 2），不能自动推断；发现未记录出站时未发出模式仍拒绝，不会误走已发送分支。
+  - `reconcile-reply ... --auto-verify-sent`：无需你再次确认，程序自己只读核对；只有同时满足会话身份匹配、本地历史锚点/顺序通过、新增后缀恰好一条未记录出站且原文哈希与预留记录完全一致、页面明确显示 `送达`/`已读` 等送达状态且没有其它未记录出站或矛盾时才自动收敛为 `performed`/`sent`（记 `resolution=auto_verified_sent` 自动来源审计）；发送中、发送失败、未读、无送达状态、仅有输入框草稿、零匹配、多匹配、哈希不符、身份/锚点/顺序冲突或预算耗尽都保持 `unknown` 零写库并返回稳定原因；不发送、不点击、不重放，也绝不自动 `confirmed_not_sent`。与 `--confirmed-not-sent`/`--confirmed-sent` 三选一，缺省或同给多模式返回参数错误（退出码 2）；加 `--all` 时批量扫描全部 unknown 人工回复，逐项只读收敛、失败保持 unknown 并继续其它项（批量 `--max-seconds 0` 表示整批无总时效，显式确认模式不接受 `--all`）。
+  - `reconcile-reply` 三种模式必须显式三选一：缺省会返回 `inbox_reconcile_reply_confirmation_required`、同时给出会返回 `inbox_reconcile_reply_confirmation_conflict`（均退出码 2），不能自动推断；发现未记录出站时未发出模式仍拒绝，不会误走已发送分支。
 - **设备互斥**：所有 CLI 设备工作流按 `--serial` 共用同机 OS 文件锁；锁被占用时立即返回 `device_busy`（退出码 1），不等待、不抢占；进程退出自动释放；不保证跨主机排他。
-- **验收边界**：`inbox reply` 人工回复已有真机现场发送成功并核验为新增出站、归档 completed 记录；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿入口有合成合同测试覆盖；`inbox reconcile-reply --confirmed-not-sent` 已有真机现场验证收敛后同会话重试发送成功记录；`inbox reconcile-reply --confirmed-sent` 为离线合成实现与合同测试覆盖、尚未实机（从聊天底部向上比对本地已保存历史，命中首个本地锚点即停并仅核对新增后缀；含大卡片/变长消息、无锚点/目标缺失或冲突/多候选/哈希不符/顺序不清/预算耗尽与幂等回归）；`inbox reconcile --all` 已有真机现场成功收敛旧 `unknown_action` 记录；其余边界由合成合同测试覆盖，真实发送/删除只作现场观察。`supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，由本地测试覆盖。
+- **验收边界**：`inbox reply` 人工回复已有真机现场发送成功并核验为新增出站、归档 completed 记录；`inbox reply --confirmed-replace-draft` 显式确认清空现有草稿入口有合成合同测试覆盖；`inbox reconcile-reply --confirmed-not-sent` 已有真机现场验证收敛后同会话重试发送成功记录；`inbox reconcile-reply --confirmed-sent` 与 `--auto-verify-sent`（含批量）为离线合成实现与合同测试覆盖、尚未实机（从聊天底部向上比对本地已保存历史，命中首个本地锚点即停并仅核对新增后缀；含大卡片/变长消息、无锚点/目标缺失或冲突/多候选/哈希不符/顺序不清/预算耗尽、送达状态门槛与幂等回归）；`inbox reconcile --all` 已有真机现场成功收敛旧 `unknown_action` 记录；其余边界由合成合同测试覆盖，真实发送/删除只作现场观察。`supplement` 的本地问题导出与已确认答案回写属于纯本地/离线能力，由本地测试覆盖。
 
 </details>
 
@@ -455,7 +458,7 @@ python -m cli auto run --serial SERIAL --dry-run
 
 - **`auto plan`（只读）**：只计算下一步建议，不执行任何任务。优先级为未读 > 新职位 > 清理 > 空闲；`--format` 默认 `json`。`--device-available auto` 只读查询 adb 且需要 `--serial`；`--unread-pending` 由调用方提供（默认 0）；`--cleanup-due auto|yes|no` 控制清理是否到期判断。存在 pending 的 `unread_review` 审核项时建议为 `idle/review_pending`。不登记运行、不取设备锁、不写业务库。
 - **`auto run`（真实副作用）**：手动启动一次 supervisor，按优先级串行调用现有工作流：
-  - 先只读核对以前顶部入口的 unknown（需要时调用只读 reconcile）；
+  - 先只读核对以前顶部入口的 unknown（需要时调用只读 reconcile）；若还存在 unknown 人工回复预占，再只读调用 `inbox reconcile-reply --all --auto-verify-sent` 尝试自动收敛已明确送达的唯一哈希匹配回复（摘要记在 `reply_unknown_preflight`，失败或仍未收敛只报告、不阻塞后续流程，不发送消息）；
   - 未读最高优先级，调用时内部使用 `--max-seconds 0` 且不设子进程硬超时；只有未读 `completed` 才释放未读优先级；
   - 未读非完成结果分三类：A（系统/执行问题）同一轮有界重试，耗尽后以 `needs_user`（`category=A`、`kind=retry_exhausted`、`stopped_reason=unread_incomplete`）非静默停机；B（意图/人工判断）与 C（需用户确认）不重试，写入持久 `unread_review` 待审核项并以 `stopped_reason=review_required` 非静默停机；`unknown` 隔离并切只读（后续只允许 `cleanup --dry-run`，`needs_user.kind=unknown_quarantine`）；设备断开以 `needs_user.kind=device_disconnected` 非静默停机；
   - 发生需要用户处理的停机时，不执行 `cleanup --delete` 或 `new_jobs`；`status=halted` 时退出码 1；
@@ -536,7 +539,7 @@ python -m cli market html-verify --brief PATH --html PATH
 | `workflow new-jobs` | `completed` / `skipped` 返回 0，其余返回 1；参数错误 2 |
 | `inbox verify` | `verified`/`missing`/`ambiguous`/`superseded` 返回 0；`unverified`/`blocked`/`unknown` 返回 1 |
 | `inbox reconcile` | `reconciled_performed`/`reconciled_not_performed`/`reconciled_superseded` 返回 0；`blocked`/`unknown` 返回 1 |
-| `inbox reconcile-reply` | `confirmed_not_sent`/`confirmed_sent` 返回 0；`blocked`/`not_performed`/`unknown` 返回 1；缺任一确认模式、两模式同给或参数错误返回 2 |
+| `inbox reconcile-reply` | `confirmed_not_sent`/`confirmed_sent`/`auto_verified_sent` 返回 0；`blocked`/`not_performed`/`unknown` 返回 1；缺任一模式、多种模式同给或参数错误返回 2 |
 | `inbox` 本地命令（list/show/dismiss/supplement） | 0 完成；2 参数/配置错误；1 查无目标、库/审计或状态错误 |
 | `market analyze` | 0 成功；2 参数或配置错误；1 语料、模型或写入失败 |
 | `auto run` | `status=halted` 时退出码 1，正常结束 0，参数/配置/库错误 2 |
@@ -554,7 +557,7 @@ python -m cli market html-verify --brief PATH --html PATH
    - 一般待办：`python -m cli inbox verify ITEM --serial SERIAL`；
    - 顶部入口（如 `unread_resume`）相关的 unknown：`python -m cli inbox reconcile --all --serial SERIAL`（只读取证、原子收敛本地记录，设备侧不重放）；
    - 拒绝删除的 `unknown_delete`：绝不二次删除，只按要求只读返回消息列表，等核对；
-   - 人工回复的 unknown（`hr_followup_reply`）：只有你明确确认方向后才可显式二选一运行：确认“未发出”且只读核对无未记录出站时，`python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent` 收敛为 `not_performed` / `confirmed_not_sent`，之后可再用同一会话 `inbox reply` 重试；确认“已送达”且程序从聊天底部向上逐条比对本地已保存历史（命中第一条本地已有锚点即停，仅核对锚点之后到最底部的新增后缀；卡片/日期/送达等非消息上下文不参与拼接，滚动仅用于移动视口）确认新增后缀中恰好一条未记录文本出站且原文哈希与预留记录精确一致且顺序位于目标入站之后时，`python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-sent` 收敛为 `performed` / `sent` 并保存唯一出站、结清待办，不重发；无本地锚点/锚点冲突、目标缺失/不符/重复/身份歧义、顺序不清、预算耗尽、证据不足、哈希不符、发现歧义出站或状态不符都会拒绝且不写库，不会自动降级或误切模式。
+   - 人工回复的 unknown（`hr_followup_reply`）：只有你明确确认方向后才可显式二选一运行：确认“未发出”且只读核对无未记录出站时，`python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent` 收敛为 `not_performed` / `confirmed_not_sent`，之后可再用同一会话 `inbox reply` 重试；确认“已送达”且程序从聊天底部向上逐条比对本地已保存历史（命中第一条本地已有锚点即停，仅核对锚点之后到最底部的新增后缀；卡片/日期/送达等非消息上下文不参与拼接，滚动仅用于移动视口）确认新增后缀中恰好一条未记录文本出站且原文哈希与预留记录精确一致且顺序位于目标入站之后时，`python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-sent` 收敛为 `performed` / `sent` 并保存唯一出站、结清待办，不重发；若页面还明确显示该出站已 `送达`/`已读`（且新增后缀没有其它未记录出站或矛盾），也可以运行 `--auto-verify-sent` 或批量 `--all --auto-verify-sent` 自动只读收敛（`auto run` 预检也会尝试，失败不阻塞普通流程），无需人工确认；发送中/失败/未读/无状态/草稿/多匹配/哈希不符/身份或锚点冲突仍保持 `unknown` 零写库。无本地锚点/锚点冲突、目标缺失/不符/重复/身份歧义、顺序不清、预算耗尽、证据不足、哈希不符、发现歧义出站或状态不符都会拒绝且不写库，不会自动降级或误切模式。
 5. 证据不足时保持待办 `pending`，不要靠猜测关掉；保留现场，等人工打开手机核对或由你决定，程序不会自动恢复或重放。
 6. `python -m cli inbox dismiss ITEM --reason "..."` 只关闭指定的那一条本地待办并保留审计；它不撤回已经发生的手机动作，也不批量关闭。
 
@@ -594,7 +597,7 @@ python -m cli inbox dismiss review:<id> --note "用户确认的处理说明"
 | `device_busy` | 同一 serial 正有另一个设备 CLI 在运行 | 等它结束（进程退出会释放锁）；不会等待或抢占，不保证跨主机排他 |
 | `mode_required` / `dry_run_delete_conflict` | 清理未选模式或同时选了两种 | `--dry-run` 与 `--delete` 必须且只能给一个 |
 | `dry_run_unsupported` / `delete_unsupported` | 把清理模式参数给了其他工作流 | 只在 `workflow cleanup` 使用这两个参数（`auto run --dry-run` 语义见 auto 一节） |
-| `serial_required` / `max_seconds_invalid` / `max_conversations_invalid` | 缺少 serial，或数值不合法 | 填上真实 `SERIAL`（来自 `adb devices -l` 第一列）；`--max-seconds` 用正整数（只有未读消息与 `inbox reconcile` 允许 `0` 表示无总时限）；`--max-conversations` 用正整数 |
+| `serial_required` / `max_seconds_invalid` / `max_conversations_invalid` | 缺少 serial，或数值不合法 | 填上真实 `SERIAL`（来自 `adb devices -l` 第一列）；`--max-seconds` 用正整数（只有未读消息、`inbox reconcile` 与批量 `inbox reconcile-reply --all --auto-verify-sent` 允许 `0` 表示无总时限）；`--max-conversations` 用正整数 |
 | `database_unavailable` / `database_schema_invalid` | 既有业务库缺失或结构不符 | 先跑只读 `python -m cli doctor check`；需要本地初始化时再用 `doctor fix`；不自动迁移或覆盖，先备份再排查 |
 | `insufficient_sample` | 市场分析样本为 0 或 2–19 条 | 采集更多岗位样本，或只拿 1 条做单 JD 报告 |
 | `needs_user` / `review_required` / `halted` | `auto run` 需要用户处理 | 按 5.3 看类别与 `pending_reviews`，处理后再重跑 |
@@ -658,7 +661,7 @@ Inbox 的 `list` 显示的是上次同步结果，不是手机此刻的实时未
 | 未读 HR 工作流 | 核心主流程已有真机现场运行记录；语义分支、授权开关、审核 hold、needs_review、unknown/恢复与调度由合成合同测试和回放场景覆盖；真实 HR 回复只作现场观察 |
 | 单会话回复 | 授权、目标定位、未知结果与上滑边界由合成测试覆盖；真实页面/发送路径只作现场观察 |
 | 聊天顶部入口 | 入口/确认/取消/弹窗区分/unknown 不重放由合成测试覆盖；真实页面与发送路径只作现场观察 |
-| 消息 Inbox | `inbox reply` 人工回复已有真机现场成功记录；`reconcile-reply --confirmed-not-sent` 与 `reconcile --all` 已有真机现场记录；`reconcile-reply --confirmed-sent`、草稿替换、连续回复、外部出站保护由合成合同测试覆盖（`--confirmed-sent` 未实机）；`supplement` 属于纯本地能力 |
+| 消息 Inbox | `inbox reply` 人工回复已有真机现场成功记录；`reconcile-reply --confirmed-not-sent` 与 `reconcile --all` 已有真机现场记录；`reconcile-reply --confirmed-sent`、`--auto-verify-sent`（含批量）/`auto run` 预检、草稿替换、连续回复、外部出站保护由合成合同测试覆盖（`--confirmed-sent`/自动模式均未实机）；`supplement` 属于纯本地能力 |
 | 消息清理 | 正式删除已有真机现场记录（本机数据库记录保留）；模式互斥、筛选项清除/恢复、视口重叠、先审计后删除、unknown 停止/pending 保护由合成测试覆盖；真实列表覆盖与约 30 天边界只作现场观察 |
 | 自动调度 | 调度、未读结果分类、重试耗尽、reconcile 预收档与停机合同由合成测试覆盖；真实未读结果只作现场观察 |
 | 画像 / 简历 | 属于纯本地/离线能力（不操作手机），由本地合同测试和合成黄金集覆盖；公开示例不使用真实画像 |

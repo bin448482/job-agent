@@ -875,6 +875,46 @@ def recorded_top_action_context(
         raise _inbox_error("inbox_query_failed", error) from None
 
 
+def unknown_hr_followup_reply_targets(
+    conn: sqlite3.Connection,
+) -> list[dict[str, Any]]:
+    """只读列出仍为 unknown 的人工回复预占及会话身份，供自动只读收敛。"""
+
+    try:
+        rows = conn.execute(
+            """SELECT wd.id AS decision_id, wd.subject_key AS message_key,
+                      m.conversation_key AS conversation_key,
+                      c.contact_name AS contact_name, c.company AS company,
+                      c.position AS position
+                 FROM workflow_decisions AS wd
+                 JOIN hr_messages AS m ON m.message_key = wd.subject_key
+                 JOIN hr_conversations AS c
+                   ON c.conversation_key = m.conversation_key
+                  AND c.platform = m.platform
+                WHERE wd.workflow_id = ? AND wd.decision_type = 'hr_followup_reply'
+                  AND wd.subject_type = 'message' AND wd.action_result = 'unknown'
+                ORDER BY wd.id""",
+            (_INBOX_DECISION_WORKFLOW,),
+        ).fetchall()
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
+    return [
+        {
+            "decision_id": int(row["decision_id"]),
+            "message_key": row["message_key"] if isinstance(row["message_key"], str) else "",
+            "conversation_key": (
+                row["conversation_key"] if isinstance(row["conversation_key"], str) else ""
+            ),
+            "contact_name": (
+                row["contact_name"] if isinstance(row["contact_name"], str) else None
+            ),
+            "company": row["company"] if isinstance(row["company"], str) else None,
+            "position": row["position"] if isinstance(row["position"], str) else None,
+        }
+        for row in rows
+    ]
+
+
 def pending_followup_target(
     conn: sqlite3.Connection, followup_id: int,
 ) -> dict[str, Any] | None:

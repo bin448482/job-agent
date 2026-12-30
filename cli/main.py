@@ -177,25 +177,44 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
 
     inbox_reconcile_reply = inbox_subparsers.add_parser(
         "reconcile-reply",
-        help="用户显式确认未发出或已发送并只读核对后，收敛 unknown 人工回复预占",
+        help="用户显式确认或自动只读核对后，收敛 unknown 人工回复预占",
     )
-    inbox_reconcile_reply.add_argument("item", help="精确 item_id 或 conversation_key")
     inbox_reconcile_reply.add_argument(
-        "--decision-id", type=int, required=True, help="待收敛的 hr_followup_reply 决定 ID",
+        "item", nargs="?",
+        help="精确 item_id 或 conversation_key（自动 --all 批量模式省略）",
+    )
+    inbox_reconcile_reply.add_argument(
+        "--decision-id", type=int, help="待收敛的 hr_followup_reply 决定 ID",
     )
     inbox_reconcile_reply.add_argument("--serial", help="绑定 Android 设备 serial")
     inbox_reconcile_reply.add_argument(
         "--confirmed-not-sent", action="store_true",
-        help="用户已明确人工确认该次回复未发出（与 --confirmed-sent 二选一，必填，不能自动推断）",
+        help=(
+            "用户已明确人工确认该次回复未发出（与 --confirmed-sent、--auto-verify-sent "
+            "三选一，必填，不能自动推断）"
+        ),
     )
     inbox_reconcile_reply.add_argument(
         "--confirmed-sent", action="store_true",
         help=(
             "用户已明确人工确认该次回复已送达；仅从聊天底部向上比对本地已保存历史，"
             "命中首条锚点即停并核对新增后缀中唯一原文哈希匹配且位于目标入站之后的"
-            "未记录文本出站，才收敛为已发送（与 --confirmed-not-sent 二选一，必填，"
-            "不能自动推断）"
+            "未记录文本出站，才收敛为已发送（与 --confirmed-not-sent、--auto-verify-sent "
+            "三选一，必填，不能自动推断）"
         ),
+    )
+    inbox_reconcile_reply.add_argument(
+        "--auto-verify-sent", action="store_true",
+        help=(
+            "自动只读核对已送达/已读状态并收敛为已发送，无需用户确认；要求会话身份、"
+            "本地历史锚点与顺序通过、新增后缀恰好一条未记录出站原文哈希匹配且页面明确"
+            "显示送达/已读，失败保持 unknown 零写库；不发送不重放；可与 --all 连用批量"
+            "核对全部 unknown 人工回复"
+        ),
+    )
+    inbox_reconcile_reply.add_argument(
+        "--all", action="store_true",
+        help="仅与 --auto-verify-sent 连用：串行自动只读核对全部 unknown 人工回复预占",
     )
     inbox_reconcile_reply.add_argument("--max-seconds", default="90", help="本次只读核对总预算秒数（默认 90）")
     inbox_reconcile_reply.set_defaults(handler=inbox_command)

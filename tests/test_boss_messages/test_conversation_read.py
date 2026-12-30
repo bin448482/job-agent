@@ -207,6 +207,56 @@ class BossMessagesConversationReadTests(unittest.TestCase):
             ],
         )
 
+    def test_message_delivery_status_requires_explicit_delivered_or_read_marker(self) -> None:
+        """送达/已读仅附着到对应出站文本，发送中/失败/无状态/未读不冒充已送达。"""
+
+        def message_with_status(text: str, status: str | None):
+            """构造气泡与同行状态子节点。"""
+
+            body = node(text=text, resource_id="com.hpbr.bosszhipin:id/tv_content_text")
+            if status is not None:
+                body += node(text=status, resource_id="com.hpbr.bosszhipin:id/tv_status")
+            return chat_message(direction="outbound", children=body)
+
+        xml = chat_viewport(
+            chat_message(text="合成问题", direction="inbound")
+            + message_with_status("合成送达回复", "送达")
+            + message_with_status("合成已读回复", "已读")
+            + message_with_status("合成发送中回复", "发送中")
+            + message_with_status("合成失败回复", "发送失败")
+            + message_with_status("合成无状态回复", None)
+            + message_with_status("合成未读回复", "未读")
+            + message_with_status("合成的独立状态回复", None)
+            + chat_message(
+                children=node(text="送达", resource_id="com.hpbr.bosszhipin:id/tv_status"),
+                direction="outbound",
+            ),
+        )
+        page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
+        view = messages._view_from_xml(page, xml, ref=None)
+        outbound = [
+            message for message in view.messages
+            if message.direction == messages.MessageDirection.OUTBOUND
+            and message.type == messages.MessageType.TEXT
+        ]
+        self.assertEqual(
+            [(message.content, message.delivery_status) for message in outbound],
+            [
+                ("合成送达回复", "delivered"),
+                ("合成已读回复", "delivered"),
+                ("合成发送中回复", "pending"),
+                ("合成失败回复", "failed"),
+                ("合成无状态回复", None),
+                ("合成未读回复", None),
+                ("合成的独立状态回复", "delivered"),
+            ],
+        )
+        self.assertTrue(any(
+            message.direction == messages.MessageDirection.SYSTEM
+            and message.content == "送达"
+            for message in view.messages
+        ))
+
     def test_read_conversation_list_include_screenshot_flag(self) -> None:
         """include_screenshot=False 不读截图、列表仍解析、未读视觉证据降级。"""
 

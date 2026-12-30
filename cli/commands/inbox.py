@@ -726,16 +726,43 @@ def _device_command(args: Any) -> int:
 
     if not isinstance(args.serial, str) or not args.serial.strip():
         return failure("serial_required", 2)
+    all_items = bool(getattr(args, "all", False))
+    confirmed_not_sent = getattr(args, "confirmed_not_sent", False) is True
+    confirmed_sent = getattr(args, "confirmed_sent", False) is True
+    auto_verify_sent = getattr(args, "auto_verify_sent", False) is True
+    reconcile_auto_all = False
+    decision_id: int | None = None
+    if subcommand == "reconcile-reply":
+        mode_count = int(confirmed_not_sent) + int(confirmed_sent) + int(auto_verify_sent)
+        if mode_count > 1:
+            return failure("inbox_reconcile_reply_confirmation_conflict", 2)
+        if mode_count == 0:
+            return failure("inbox_reconcile_reply_confirmation_required", 2)
+        if auto_verify_sent and all_items:
+            if args.item:
+                return failure("inbox_item_selection_invalid", 2)
+            if getattr(args, "decision_id", None) is not None:
+                return failure("inbox_reconcile_reply_decision_id_invalid", 2)
+            reconcile_auto_all = True
+        else:
+            if all_items or not args.item:
+                return failure("inbox_item_selection_invalid", 2)
+            decision_id = getattr(args, "decision_id", None)
+            if type(decision_id) is not int or decision_id <= 0:
+                return failure("inbox_reconcile_reply_decision_id_invalid", 2)
+    elif bool(args.item) == all_items:
+        return failure("inbox_item_selection_invalid", 2)
     try:
         max_seconds = int(args.max_seconds)
     except (TypeError, ValueError):
         return failure("max_seconds_invalid", 2)
-    if max_seconds < 0 or (max_seconds == 0 and subcommand != "reconcile"):
+    if max_seconds < 0 or (
+        max_seconds == 0 and subcommand != "reconcile" and not reconcile_auto_all
+    ):
         return failure("max_seconds_invalid", 2)
-    unlimited_seconds = subcommand == "reconcile" and max_seconds == 0
-    all_items = bool(getattr(args, "all", False))
-    if bool(args.item) == all_items:
-        return failure("inbox_item_selection_invalid", 2)
+    unlimited_seconds = max_seconds == 0 and (
+        subcommand == "reconcile" or reconcile_auto_all
+    )
     text = None
     if subcommand == "reply":
         if not getattr(args, "text_file", None):
@@ -747,16 +774,6 @@ def _device_command(args: Any) -> int:
             return failure("inbox_reply_text_file_invalid", 2)
         if not text.strip():
             return failure("inbox_reply_text_invalid", 2)
-    confirmed_not_sent = getattr(args, "confirmed_not_sent", False) is True
-    confirmed_sent = getattr(args, "confirmed_sent", False) is True
-    if subcommand == "reconcile-reply":
-        if confirmed_not_sent and confirmed_sent:
-            return failure("inbox_reconcile_reply_confirmation_conflict", 2)
-        if not confirmed_not_sent and not confirmed_sent:
-            return failure("inbox_reconcile_reply_confirmation_required", 2)
-        decision_id = getattr(args, "decision_id", None)
-        if type(decision_id) is not int or decision_id <= 0:
-            return failure("inbox_reconcile_reply_decision_id_invalid", 2)
     connection = None
     ctx = None
     created = False
@@ -771,7 +788,14 @@ def _device_command(args: Any) -> int:
                 return failure("database_schema_invalid", 1)
         except (OSError, sqlite3.Error, ValueError):
             return failure("database_unavailable", 1)
-        if all_items:
+        reply_targets: list[dict[str, Any]] = []
+        if reconcile_auto_all:
+            from database.queries import unknown_hr_followup_reply_targets
+            reply_targets = unknown_hr_followup_reply_targets(connection)
+            if not reply_targets:
+                return failure("inbox_reconcile_reply_target_unavailable", 1)
+            items = []
+        elif all_items:
             items = [get_inbox_item(connection, row["item_id"]) for row in list_inbox_items(connection)
                      if row["followup_id"] is not None and pending_followups_for_conversation(connection, row["conversation_key"])]
         else:
@@ -841,7 +865,7 @@ def _device_command(args: Any) -> int:
         created = True
         results = []
         counts: dict[str, int] = {}
-        if items:
+        if items or reply_targets:
             trace = TraceContext.create(log_dir=args.settings.trace_log_dir)
             device = AndroidAdbDevice(args.serial.strip(), config=args.settings.to_adb_config(), trace=trace)
             actions = BossActions(device, boss_package=args.settings.boss_package)
@@ -852,7 +876,64 @@ def _device_command(args: Any) -> int:
             for key, value in result["counts"].items():
                 counts[key] = counts.get(key, 0) + value
 
-        if subcommand == "reconcile":
+        if reconcile_auto_all:
+            # 自动只读收敛：逐个 unknown 人工回复预占只读核对；失败保持 unknown 并继续其它项。
+            for index, target in enumerate(reply_targets):
+                if ctx.remaining_seconds() <= 0:
+                    results.append({
+                        "item": target["conversation_key"],
+                        "decision_id": target["decision_id"],
+                        "status": "unverified", "reason": "budget_exhausted", "counts": {},
+                    })
+                    break
+                if index:
+                    actions.return_to("messages", timeout_s=ctx.remaining_seconds())
+                item = (
+                    get_inbox_item(connection, target["conversation_key"])
+                    if target["conversation_key"] else None
+                )
+                if (item is None or not item.get("contact_name")
+                        or item.get("conversation_key") != target["conversation_key"]):
+                    result = {
+                        "item": target["conversation_key"],
+                        "decision_id": target["decision_id"],
+                        "status": "blocked", "reason": "inbox_item_changed",
+                        "counts": {"selected": 1},
+                    }
+                else:
+                    try:
+                        outcome = run_inbox_reconcile_reply(
+                            InboxReconcileReplyInput(
+                                item_id=item["item_id"],
+                                conversation_key=item["conversation_key"],
+                                decision_id=target["decision_id"],
+                                contact_name=item["contact_name"],
+                                company=item["company"] or None,
+                                preview_hash=_preview_hash(connection, item),
+                                serial=args.serial.strip(),
+                                operation_id=operation_id,
+                                auto_verify_sent=True,
+                                job=item.get("position") or None,
+                            ), ctx=ctx, actions=actions,
+                            timeout_s=max(0.001, ctx.remaining_seconds()),
+                        )
+                        result = {
+                            "item": item["item_id"], "status": outcome.status,
+                            "reason": outcome.reason_code, "decision_id": outcome.decision_id,
+                            "filter_restore": outcome.filter_restore,
+                            "counts": {
+                                "selected": 1,
+                                "auto_verified_sent": int(outcome.changed),
+                            },
+                        }
+                    except RecordError as error:
+                        result = {
+                            "item": item["item_id"], "status": "blocked",
+                            "reason": error.reason, "decision_id": target["decision_id"],
+                            "counts": {"selected": 1},
+                        }
+                record_result(result)
+        elif subcommand == "reconcile":
             # reconcile --all：设备取证串行，XML 判定有界并行，结果按输入顺序串行写回。
             resolved: list[tuple[dict[str, Any], Any]] = [
                 (item, find_reconcile_target(connection, item)) for item in items
@@ -929,9 +1010,14 @@ def _device_command(args: Any) -> int:
                             operation_id=operation_id,
                             confirmed_not_sent=confirmed_not_sent,
                             confirmed_sent=confirmed_sent,
+                            auto_verify_sent=auto_verify_sent,
                             job=item.get("position") or None,
                         ), ctx=ctx, actions=actions,
                         timeout_s=max(0.001, ctx.remaining_seconds()),
+                    )
+                    count_key = (
+                        "auto_verified_sent" if auto_verify_sent
+                        else "confirmed_sent" if confirmed_sent else "confirmed_not_sent"
                     )
                     result = {
                         "item": item["item_id"], "status": outcome.status,
@@ -939,8 +1025,7 @@ def _device_command(args: Any) -> int:
                         "filter_restore": outcome.filter_restore,
                         "counts": {
                             "selected": 1,
-                            ("confirmed_sent" if confirmed_sent else "confirmed_not_sent"):
-                                int(outcome.changed),
+                            count_key: int(outcome.changed),
                         },
                     }
                 else:
@@ -973,7 +1058,8 @@ def _device_command(args: Any) -> int:
         successful = (
             {"verified", "missing", "ambiguous", "superseded"} if subcommand == "verify"
             else {"reconciled_performed", "reconciled_not_performed", "reconciled_superseded"} if subcommand == "reconcile"
-            else {"confirmed_not_sent", "confirmed_sent"} if subcommand == "reconcile-reply"
+            else {"confirmed_not_sent", "confirmed_sent", "auto_verified_sent"}
+            if subcommand == "reconcile-reply"
             else {"sent"}
         )
         code = 0 if all(result["status"] in successful for result in results) else 1

@@ -104,6 +104,8 @@ class Message:
     timestamp_text: str | None = None
     order: int = 0
     bounds: tuple[int, int, int, int] | None = None
+    # 仅记录消息自身明确可见的送达/已读或失败/发送中状态；无状态保持 None。
+    delivery_status: str | None = None
 
 
 @dataclass(frozen=True)

@@ -503,3 +503,165 @@ class TestInboxReconcileReplyCLI(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue())["status"], "sent")
             self.assertEqual(captured["request"].conversation_key, key)
             self.assertEqual(captured["request"].followup_ids, ())
+
+    def _verified_auto_sent_result(self, key: str, reply_text: str):
+        """构造自动只读已送达核对结果替身，不访问业务库或设备。"""
+
+        from workflows.boss.inbox_verify import InboxVerifyResult
+
+        return InboxVerifyResult(
+            status="verified", reason_code="answered_external",
+            conversation_key=key, target_message_key="message-in",
+            latest_inbound_message_key="message-in",
+            unmatched_outbound_message_keys=["synthetic-sent-out"],
+            unmatched_outbound_texts=[reply_text.strip()],
+            read_scope="current_viewport", scan_complete=True,
+            budget_exhausted=False, filter_restore="not_needed",
+            evidence_ref="synthetic-evidence", target_inbound_visible=True,
+            outbound_after_target_message_keys=["synthetic-sent-out"],
+            outbound_after_target_texts=[reply_text.strip()],
+            outbound_after_target_contents=[reply_text],
+        )
+
+    def _device_patches(self, db_path: Path, verified):
+        """返回 CLI 设备命令所需的最小替身 patch 集合。"""
+
+        hold = MagicMock()
+        return hold, [
+            patch("cli.main.load_settings", return_value=Settings(db_path=str(db_path))),
+            patch("workflows.records.acquire_device_hold", return_value=hold),
+            patch("actions.device.TraceContext.create", return_value=object()),
+            patch("actions.device.AndroidAdbDevice"),
+            patch("actions.boss.BossActions", return_value=SimpleNamespace(
+                device=SimpleNamespace(serial="synthetic-serial"))),
+            patch("workflows.boss.inbox_reply.run_inbox_verify", return_value=verified),
+        ]
+
+    def test_auto_verify_sent_cli_converges_per_item_and_all_batch(self):
+        """自动模式可单条或 --all 批量只读收敛，输出自动来源计数且重复幂等。"""
+
+        from contextlib import ExitStack
+
+        reply_text = "合成的自动只读 CLI 回复"
+        for mode in ("item", "all"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                db_path = Path(directory) / "synthetic.sqlite3"
+                key, decision_id, followup_id = self._seed_unknown_sent_reply(
+                    db_path, reply_text,
+                )
+                verified = self._verified_auto_sent_result(key, reply_text)
+                hold, patches = self._device_patches(db_path, verified)
+                with ExitStack() as stack:
+                    for active in patches:
+                        stack.enter_context(active)
+                    command = [
+                        "inbox", "reconcile-reply",
+                        *([] if mode == "all" else [key]),
+                        *([] if mode == "all" else ["--decision-id", str(decision_id)]),
+                        "--serial", "synthetic-serial", "--auto-verify-sent",
+                        *(["--all"] if mode == "all" else []),
+                    ]
+                    out = StringIO()
+                    with patch("sys.stdout", out):
+                        code = main(command)
+                self.assertEqual(code, 0, out.getvalue())
+                payload = json.loads(out.getvalue())
+                self.assertEqual(payload["status"], "auto_verified_sent")
+                self.assertEqual(payload["counts"]["auto_verified_sent"], 1)
+                self.assertEqual(payload["results"][0]["decision_id"], decision_id)
+                connection = open_db(db_path)
+                try:
+                    row = connection.execute(
+                        "SELECT action_result, decision_value FROM workflow_decisions WHERE id = ?",
+                        (decision_id,),
+                    ).fetchone()
+                    self.assertEqual(row["action_result"], "performed")
+                    confirmed = json.loads(row["decision_value"])
+                    self.assertEqual(confirmed["resolution"], "auto_verified_sent")
+                    self.assertEqual(confirmed["sent_verification_source"], "auto_readonly")
+                    self.assertEqual(
+                        confirmed["sent_verification"]["reason_code"],
+                        "auto_verified_delivered_match",
+                    )
+                    self.assertEqual(connection.execute(
+                        "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                        (followup_id,),
+                    ).fetchone()["action_result"], "answered")
+                finally:
+                    connection.close()
+                if mode == "item":
+                    hold2, patches2 = self._device_patches(
+                        db_path, self._verified_auto_sent_result(key, reply_text),
+                    )
+                    with ExitStack() as stack:
+                        for active in patches2:
+                            stack.enter_context(active)
+                        stack.enter_context(patch(
+                            "workflows.boss.inbox_reply.run_inbox_verify",
+                            side_effect=AssertionError("repeat must not read device"),
+                        ))
+                        out = StringIO()
+                        with patch("sys.stdout", out):
+                            repeat_code = main([
+                                "inbox", "reconcile-reply", key,
+                                "--decision-id", str(decision_id),
+                                "--serial", "synthetic-serial", "--auto-verify-sent",
+                            ])
+                    self.assertEqual(repeat_code, 0, out.getvalue())
+                    repeat_payload = json.loads(out.getvalue())
+                    self.assertEqual(repeat_payload["status"], "auto_verified_sent")
+                    self.assertEqual(repeat_payload["counts"]["auto_verified_sent"], 0)
+                    self.assertEqual(repeat_payload["results"][0]["reason"], "already_closed")
+
+    def test_auto_verify_sent_cli_mode_conflicts_and_all_guards(self):
+        """自动模式与显式确认互斥；显式模式拒绝 --all；批量无目标返回稳定失败。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            missing_db = Path(directory) / "missing.sqlite3"
+            with patch("cli.main.load_settings", return_value=Settings(db_path=str(missing_db))):
+                for command, expected_reason in (
+                    (
+                        ["inbox", "reconcile-reply", "conv-x", "--decision-id", "1",
+                         "--serial", "synthetic-serial", "--auto-verify-sent",
+                         "--confirmed-sent"],
+                        "inbox_reconcile_reply_confirmation_conflict",
+                    ),
+                    (
+                        ["inbox", "reconcile-reply", "--serial", "synthetic-serial",
+                         "--auto-verify-sent", "--all", "--decision-id", "1"],
+                        "inbox_reconcile_reply_decision_id_invalid",
+                    ),
+                    (
+                        ["inbox", "reconcile-reply", "conv-x", "--decision-id", "1",
+                         "--serial", "synthetic-serial", "--confirmed-sent", "--all"],
+                        "inbox_item_selection_invalid",
+                    ),
+                ):
+                    with self.subTest(command=command):
+                        out = StringIO()
+                        with patch("sys.stdout", out):
+                            code = main(command)
+                        self.assertEqual(code, 2)
+                        self.assertEqual(json.loads(out.getvalue())["reason"], expected_reason)
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "empty.sqlite3"
+            from tests.support.database import initialized_db
+            connection = initialized_db(db_path)
+            connection.close()
+            hold, patches = self._device_patches(db_path, None)
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                for active in patches:
+                    stack.enter_context(active)
+                out = StringIO()
+                with patch("sys.stdout", out):
+                    code = main([
+                        "inbox", "reconcile-reply", "--serial", "synthetic-serial",
+                        "--auto-verify-sent", "--all",
+                    ])
+            self.assertEqual(code, 1)
+            self.assertEqual(
+                json.loads(out.getvalue())["reason"],
+                "inbox_reconcile_reply_target_unavailable",
+            )

@@ -106,6 +106,34 @@ _METADATA_STATUS_TEXTS = frozenset({
     "送达", "已送达", "已读", "未读", "已发送", "发送中", "发送失败",
     "撤回", "已撤回", "delivered", "read", "sent", "sending", "failed",
 })
+# 仅明确已送达/已读的状态才算送达证据；请求中/失败/无状态/草稿都不算。
+_DELIVERED_STATUS_TEXTS = frozenset({
+    "送达", "已送达", "已读", "对方已读", "已读回执", "delivered", "read",
+})
+_PENDING_STATUS_TOKENS = ("发送中", "正在发送", "sending", "pending", "uploading", "上传中")
+_FAILED_STATUS_TOKENS = (
+    "发送失败", "发送未成功", "消息发送失败", "未送达", "failed", "retry",
+)
+
+
+def _status_text_state(text: str | None) -> str | None:
+    """把状态标签归一为 delivered/pending/failed；其它文案不猜测。"""
+
+    if not isinstance(text, str):
+        return None
+    normalized = " ".join(text.split()).strip()
+    normalized = normalized.strip("[]【】()（）").strip()
+    if not normalized:
+        return None
+    folded = normalized.casefold()
+    compact = "".join(folded.split())
+    if compact in _DELIVERED_STATUS_TEXTS:
+        return "delivered"
+    if any("".join(token.casefold().split()) in compact for token in _FAILED_STATUS_TOKENS):
+        return "failed"
+    if any("".join(token.casefold().split()) in compact for token in _PENDING_STATUS_TOKENS):
+        return "pending"
+    return None
 
 
 def _is_system_metadata_text(text: str | None) -> bool:
@@ -114,9 +142,12 @@ def _is_system_metadata_text(text: str | None) -> bool:
     if not isinstance(text, str):
         return False
     normalized = " ".join(text.split()).strip()
+    stripped = normalized.strip("[]【】()（）").strip()
     if not normalized:
         return False
     if normalized.casefold() in _METADATA_STATUS_TEXTS:
+        return True
+    if stripped.casefold() in _METADATA_STATUS_TEXTS:
         return True
     return any(pattern.fullmatch(normalized) for pattern in _METADATA_TEXT_PATTERNS)
 
@@ -185,7 +216,7 @@ def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
                 child.attrib.get(name, "")
                 for child in descendants for name in ("type", "resource-id", "class", "content-desc")
             ).casefold()
-            if "tv_content_text" in fields or "ll_card_view" in fields:
+            if "tv_content_text" in fields or "ll_card_view" in fields or "tv_status" in fields:
                 nodes.append(row)
             elif fields <= {"", "tv_text"}:
                 nodes.extend(child for child in row.iter() if _resource_suffix(child) == "tv_text"
@@ -252,10 +283,116 @@ def _viewport_bounds(root: ET.Element) -> tuple[int, int, int, int] | None:
     return root_bounds if root_bounds is not None else recycler_bounds
 
 
+def _bubble_node(node: ET.Element) -> ET.Element | None:
+    """返回消息行内承载人工正文的文字气泡节点。"""
+
+    return next(
+        (child for child in node.iter()
+         if child.attrib.get("resource-id", "").endswith("/tv_content_text")),
+        None,
+    )
+
+
 def _message_labels(node: ET.Element) -> tuple[str, ...]:
     """真实文字气泡正文不混入送达状态或头像描述。"""
-    bubble = next((child for child in node.iter() if child.attrib.get("resource-id", "").endswith("/tv_content_text")), None)
+    bubble = _bubble_node(node)
     return _all_labels(bubble) if bubble is not None else _all_labels(node)
+
+
+def _merge_delivery_status(current: str | None, extra: str | None) -> str | None:
+    """合并同一消息可见的多处状态；失败优先于发送中，冲突不升级为已送达。"""
+
+    if extra is None:
+        return current
+    if current is None:
+        return extra
+    if current == extra:
+        return current
+    if "failed" in {current, extra}:
+        return "failed"
+    if "pending" in {current, extra}:
+        return "pending"
+    return None
+
+
+def _node_delivery_status(
+    node: ET.Element, bubble: ET.Element | None, *, metadata_text: bool,
+) -> str | None:
+    """读取消息行内气泡之外的明确送达/已读或发送中/失败状态。"""
+
+    excluded: set[ET.Element] = set()
+    if bubble is not None:
+        excluded.update(bubble.iter())
+
+        def mark_branch(current: ET.Element) -> bool:
+            """标记包含正文气泡的祖先节点，避免聚合描述混入状态判断。"""
+
+            if current is bubble:
+                return True
+            for child in current:
+                if mark_branch(child):
+                    excluded.add(current)
+                    return True
+            return False
+
+        mark_branch(node)
+    status: str | None = None
+    for child in node.iter():
+        if child in excluded:
+            continue
+        if child.attrib.get("visible-to-user", "true").casefold() == "false":
+            continue
+        if bubble is None and not metadata_text:
+            # 没有正文气泡结构时，只认明确状态控件标记，避免把普通正文词当状态。
+            marker = " ".join(
+                child.attrib.get(name, "") for name in ("resource-id", "class")
+            ).casefold()
+            if not any(token in marker for token in (
+                "tv_status", "msg_status", "delivery", "read_status", "tv_state",
+            )):
+                continue
+        values = [
+            child.attrib.get(name, "")
+            for name in ("text", "content-desc", "content_description", "status", "state")
+        ]
+        for value in values:
+            state = _status_text_state(value)
+            if state is not None:
+                status = _merge_delivery_status(status, state)
+                break
+    return status
+
+
+def _attach_adjacent_delivery_status(messages: list[Message]) -> None:
+    """把紧邻出站气泡后的独立送达/已读/失败元数据行归属到该出站消息。"""
+
+    last_outbound: int | None = None
+    for index, message in enumerate(messages):
+        is_outbound_text = (
+            message.direction == MessageDirection.OUTBOUND
+            and message.type == MessageType.TEXT
+            and bool(message.content)
+        )
+        if is_outbound_text and message.delivery_status is None:
+            last_outbound = index
+            continue
+        metadata_only = (
+            message.delivery_status is not None
+            and _is_system_metadata_text(message.content)
+        )
+        if metadata_only and last_outbound is not None:
+            target = messages[last_outbound]
+            merged = _merge_delivery_status(
+                target.delivery_status, message.delivery_status,
+            )
+            messages[last_outbound] = replace(target, delivery_status=merged)
+            continue
+        if is_outbound_text:
+            # 已有行内状态的新出站气泡仍可作为后续独立状态行的归属目标。
+            last_outbound = index
+            continue
+        if message.direction != MessageDirection.SYSTEM and message.delivery_status is None:
+            last_outbound = None
 
 
 def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> ConversationView:
@@ -270,9 +407,11 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
         timestamp = _first_time(labels)
         direction = _message_direction(node)
         message_type = _message_type(node, labels)
-        has_bubble = any(
-            child.attrib.get("resource-id", "").endswith("/tv_content_text")
-            for child in node.iter()
+        bubble = _bubble_node(node)
+        has_bubble = bubble is not None
+        delivery_status = _node_delivery_status(
+            node, bubble if has_bubble else None,
+            metadata_text=_is_system_metadata_text(content),
         )
         if (
             message_type == MessageType.TEXT
@@ -295,8 +434,10 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
                 timestamp_text=timestamp,
                 order=order,
                 bounds=_first_bounds(node),
+                delivery_status=delivery_status,
             )
         )
+    _attach_adjacent_delivery_status(messages)
     latest: bool | None = None
     for node in root.iter():
         explicit = next((
