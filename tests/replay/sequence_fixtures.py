@@ -331,7 +331,7 @@ def synthetic_chat_xml(
     inline_attachment_duplicate_consent: bool = False,
     inline_attachment_clickable: bool = True,
 ) -> str:
-    """构造参数化合成聊天视口，覆盖边界裁切、卡片/系统行与通用覆盖字段。"""
+    """构造参数化合成聊天视口，覆盖消息几何边界、卡片/系统行与通用覆盖字段。"""
 
     root_text = _bounds_text((0, 0, width, height) if root_bounds is None else root_bounds)
     recycler_text = _bounds_text(

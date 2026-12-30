@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 import uuid
+from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -18,6 +19,7 @@ from actions.boss.messages import (
     ConversationView,
     Message,
     MessageDirection,
+    MessageType,
     conversation_identity,
     matches_conversation_ref,
 )
@@ -28,16 +30,19 @@ if TYPE_CHECKING:
     from .unread_recovery import UnreadRecovery
 
 
-# 补读历史会持续向上滚动；至少为后续发送保留足够预算，低于该值不再补读。
-HISTORY_RESERVE_SECONDS = 90.0
-# 最新视口业务消息数不超过该值视为短会话，无需补读历史，直接保持当前视口。
-HISTORY_SHORT_VIEWPORT_LIMIT = 8
-# 补读向上的硬上限：滚动次数或墙钟耗时先到者为准，超限即停止并标记 partial。
-HISTORY_SCROLL_LIMIT = 6
-HISTORY_SCROLL_BUDGET_SECONDS = 20.0
-# 向下回到底部的硬上限：在向上滚动次数基础上保留少量确认余量；即使总预算无限
-# （auto run 的 --max-seconds 0）或视口内容持续变化，也不会无限等待到底部标记。
-HISTORY_RESTORE_SCROLL_SLACK = 2
+# 目标模式在当前视口没有 HR 文本入站时的独立有界定位参数，只用于找到最近入站视口，
+# 不是历史完整性或本地锚点同步的依据。
+LATEST_INBOUND_RESERVE_SECONDS = 90.0
+LATEST_INBOUND_SCROLL_LIMIT = 6
+LATEST_INBOUND_BUDGET_SECONDS = 20.0
+# 历史同步滚动遇到身份/页面边界异常时立即上抛，不吞作局部不完整。
+_HISTORY_SAFETY_ERRORS = frozenset({
+    "identity_mismatch",
+    "identity_unavailable",
+    "identity_ambiguous",
+    "unsupported_page",
+    "invalid_page",
+})
 # 待办恢复按身份寻找目标时的单方向列表扫描上限，避免 unlimited 预算下视口持续变化时死循环。
 PENDING_SCAN_SCROLL_LIMIT = 60
 
@@ -236,7 +241,7 @@ def _target_message_key(
     conversation_key: str | None,
     history_start: bool,
 ) -> str | None:
-    """按采集同一规则计算最新视口的目标入站键；用于补读后核对目标仍在底部。"""
+    """按采集同一规则计算最新视口的目标入站键；用于同步回底后核对目标未变。"""
 
     if not conversation_key:
         return None
@@ -267,16 +272,17 @@ def find_latest_inbound_view(
 
     目标模式只关心“最新可回复的 HR 入站”；当前视口没有入站时向上滚动，
     遇到第一个含入站的视口即停止，不继续到顶部，也不回到底部，避免无 ID
-    入站的视口锚点键在回滚后漂移。预算/滚动上限或明确顶部仍无入站时
-    抛 ``latest_inbound_unavailable``，由上层暂停且不发送。
+    入站的视口锚点键在回滚后漂移。这里的滚动次数/墙钟预算只是定位护栏，
+    不参与历史同步完整性判断；预算/定位上限或明确顶部仍无入站时抛
+    ``latest_inbound_unavailable``，由上层暂停且不发送。
     """
 
     if _has_inbound_text(view):
         return view
-    deadline = time.monotonic() + HISTORY_SCROLL_BUDGET_SECONDS
+    deadline = time.monotonic() + LATEST_INBOUND_BUDGET_SECONDS
     last_signature = _business_signature(view.messages)
-    for _ in range(HISTORY_SCROLL_LIMIT):
-        if ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
+    for _ in range(LATEST_INBOUND_SCROLL_LIMIT):
+        if ctx.remaining_seconds() < LATEST_INBOUND_RESERVE_SECONDS:
             break
         if time.monotonic() >= deadline:
             break
@@ -292,7 +298,163 @@ def find_latest_inbound_view(
     raise records.RecordError("latest_inbound_unavailable")
 
 
-def collect_conversation_history(
+def _viewport_fingerprint(messages: list[Message] | tuple[Message, ...]) -> tuple:
+    """把非系统消息压缩为含方向/类型/正文/时间的视口签名，用于识别重复视口。"""
+
+    return tuple(
+        (
+            _stable_message_key(message),
+            message.direction.value,
+            message.type.value,
+            message.content or "",
+            message.timestamp_text or "",
+        )
+        for message in messages
+        if message.direction != MessageDirection.SYSTEM
+    )
+
+
+def _load_local_history(ctx: RunContext, conversation_key: str | None) -> list[dict]:
+    """只读读取本地 hr_messages 已保存历史，作为底部向上比对的已存在消息。"""
+
+    connection = getattr(ctx, "connection", None)
+    if connection is None or not isinstance(conversation_key, str) or not conversation_key:
+        return []
+    try:
+        rows = connection.execute(
+            """SELECT message_key, direction, message_type, content
+               FROM hr_messages WHERE conversation_key = ? ORDER BY observed_at, id""",
+            (conversation_key,),
+        ).fetchall()
+    except (sqlite3.Error, AttributeError, TypeError):
+        return []
+    return [
+        {
+            "message_key": row["message_key"],
+            "direction": row["direction"],
+            "message_type": row["message_type"],
+            "content": row["content"],
+        }
+        for row in rows
+    ]
+
+
+def _local_anchor_indexes(
+    local_rows: list[dict],
+) -> tuple[set[str], set[tuple[str, str, str]], set[tuple[str, str, str]]]:
+    """整理本地历史的消息键、业务签名和派生键签名，供逐条锚点比对。"""
+
+    keys = {
+        str(row.get("message_key"))
+        for row in local_rows
+        if isinstance(row.get("message_key"), str) and row["message_key"]
+    }
+    signatures: set[tuple[str, str, str]] = set()
+    keyed_signatures: set[tuple[str, str, str]] = set()
+    for row in local_rows:
+        if not isinstance(row.get("content"), str):
+            continue
+        signature = (
+            str(row.get("direction")), str(row.get("message_type")), row["content"],
+        )
+        signatures.add(signature)
+        message_key = row.get("message_key")
+        if isinstance(message_key, str) and message_key.startswith("boss:unread:"):
+            keyed_signatures.add(signature)
+    return keys, signatures, keyed_signatures
+
+
+def _is_local_anchor(
+    message: Message,
+    *,
+    namespace: object | None,
+    local_keys: set[str],
+    local_signatures: set[tuple[str, str, str]],
+    keyed_signatures: set[tuple[str, str, str]],
+) -> bool:
+    """判断手机消息是否已在本地 hr_messages 中，系统/未知方向不参与锚点。"""
+
+    if message.direction in {MessageDirection.SYSTEM, MessageDirection.UNKNOWN}:
+        return False
+    content = message.content
+    if not isinstance(content, str) or not content:
+        return False
+    if message.direction == MessageDirection.INBOUND:
+        if message.type != MessageType.TEXT:
+            return False
+        signature = ("inbound", "text", content)
+    elif message.direction == MessageDirection.OUTBOUND:
+        signature = ("outbound", message.type.value, content)
+    else:
+        return False
+    if namespace is not None and message.message_id:
+        identity = (
+            ("id", message.message_id)
+            if message.direction == MessageDirection.INBOUND
+            else ("outbound", "id", message.message_id)
+        )
+        if _message_key(namespace, identity) in local_keys:
+            return True
+        # 生产落库的派生键行若同签名但键不同，表示另一条同文新消息，不按正文误判锚点。
+        if signature in keyed_signatures:
+            return False
+    return signature in local_signatures
+
+
+def _restore_history_view(
+    ctx: RunContext,
+    actions: BossActions,
+    ref: ConversationRef,
+    baseline: list[Message],
+    *,
+    conversation_key: str | None,
+    history_complete: bool,
+) -> None:
+    """同步滚动后按实际尾部内容回到底部并只读核对最新业务键与目标入站。"""
+
+    baseline_latest = _latest_business_key(baseline)
+    seen_fingerprints = {_viewport_fingerprint(baseline)}
+    while True:
+        if ctx.remaining_seconds() <= 0:
+            raise records.RecordError("history_restore_unconfirmed")
+        try:
+            viewport = actions.scroll_conversation(
+                "down", timeout_s=_timeout(ctx), expected_ref=ref,
+            )
+        except (BossActionError, records.RecordError) as error:
+            raise records.RecordError("history_restore_unconfirmed") from error
+        if viewport.latest_tail_visible is True:
+            break
+        if (
+            baseline_latest is not None
+            and _latest_business_key(viewport.messages) == baseline_latest
+        ):
+            break
+        fingerprint = _viewport_fingerprint(viewport.messages)
+        if fingerprint in seen_fingerprints:
+            raise records.RecordError("history_restore_unconfirmed")
+        seen_fingerprints.add(fingerprint)
+    try:
+        fresh = actions.read_conversation(
+            expected_ref=ref, timeout_s=_timeout(ctx),
+        )
+    except (BossActionError, records.RecordError) as error:
+        raise records.RecordError("history_restore_unconfirmed") from error
+    if _latest_business_key(fresh.messages) != baseline_latest:
+        raise records.RecordError("history_restore_unconfirmed")
+    target_key = _target_message_key(
+        baseline, ref=ref, conversation_key=conversation_key,
+        history_start=history_complete,
+    )
+    fresh_target = _target_message_key(
+        list(fresh.messages), ref=ref, conversation_key=conversation_key,
+        history_start=history_complete,
+    )
+    if target_key is not None and fresh_target != target_key:
+        raise records.RecordError("history_restore_unconfirmed")
+
+
+def sync_conversation_history(
     ctx: RunContext,
     actions: BossActions,
     ref: ConversationRef,
@@ -300,148 +462,154 @@ def collect_conversation_history(
     *,
     conversation_key: str | None,
 ) -> dict:
-    """打开会话并保存当前视口后只读向上补读 JD 历史，再回到底部。
+    """从底部最新消息向上逐条比对本地 hr_messages，只取本地不存在的新增后缀。
 
-    最新视口业务消息数不超过 ``HISTORY_SHORT_VIEWPORT_LIMIT`` 时视为短会话，
-    直接按空历史处理、不滚动、不移动视口。否则向上滚动按稳定消息键去重合并，
-    保持从旧到新；某次滚动后的业务视图签名与上一次完全相同时立即判定已到顶部
-    并停止（不再多试探一次），明确看到会话顶部也停止。向上补读受
-    ``HISTORY_SCROLL_LIMIT`` 次或 ``HISTORY_SCROLL_BUDGET_SECONDS`` 秒硬上限约束，
-    先到者为准，超限即停止并标记 ``partial``。随后向下滚回底部，某次向下滚动后
-    视图不变或明确看到最新尾部即停。平台系统提示行不参与移动或一致性判断，也不
-    进入合并历史。重新读取最新视口后，只要求最新一条业务消息未变、本次目标入站
-    仍在，否则抛 ``history_restore_unconfirmed`` 暂停，不在错误页面决策或发送；
-    不比较整屏消息集合。向上滚动失败保留已收集历史继续回到底部；剩余预算不足以
-    完成后续发送时直接跳过补读，完全不移动当前视口。
+    当前最新视口从下往上扫描；遇到本地已存在的第一条业务消息（锚点）立即停止，
+    锚点以上旧消息不再扫描。没有本地锚点时继续受预算约束向上滚动到显式顶部边界，
+    顶部可见的非系统消息都作为新增后缀；预算耗尽、滚动无进展（含重复已见视口）
+    或无法确认完整性时保守返回 ``complete=False``/``partial=True``，不伪造历史完整性。
+    卡片、日期、送达状态、系统提示不参与锚点或移动判断；滚动只为移动视口，不依赖
+    固定步长、固定次数或固定滑动距离。同步只读，不写业务库。返回的 ``messages`` 是当前
+    最新视口之上新增的后缀消息（按原顺序旧到新）；``initial_new_indices`` 标记
+    最新视口中属于本次新增后缀的位置，供提交时仅追加入站/可见出站证据。若发生
+    向上滚动，会按实际尾部消息或最新尾部标记回到底部并核对最新业务键与目标入站，
+    回底遇到重复视口/预算耗尽/异常均抛 ``history_restore_unconfirmed``，身份/页面
+    异常保持原安全边界上抛。
     """
 
-    baseline = list(view.messages)
-    baseline_business = _business_signature(baseline)
-    merged = [
-        message for message in baseline if message.direction != MessageDirection.SYSTEM
+    initial_messages = list(view.messages)
+    local_rows = _load_local_history(ctx, conversation_key)
+    namespace = _message_namespace(ref, conversation_key) if conversation_key else None
+    local_keys, local_signatures, keyed_signatures = _local_anchor_indexes(local_rows)
+
+    anchor_index = None
+    for index in range(len(initial_messages) - 1, -1, -1):
+        message = initial_messages[index]
+        if message.direction == MessageDirection.SYSTEM:
+            continue
+        if _is_local_anchor(
+            message, namespace=namespace,
+            local_keys=local_keys, local_signatures=local_signatures,
+            keyed_signatures=keyed_signatures,
+        ):
+            anchor_index = index
+            break
+    if anchor_index is not None:
+        return {
+            "messages": (),
+            "initial_new_indices": [
+                index for index in range(anchor_index + 1, len(initial_messages))
+                if initial_messages[index].direction != MessageDirection.SYSTEM
+            ],
+            "anchor_found": True,
+            "reached_top": view.history_start_visible is True,
+            "complete": True,
+            "partial": False,
+            "reason": None,
+        }
+    initial_new_indices = [
+        index for index, message in enumerate(initial_messages)
+        if message.direction != MessageDirection.SYSTEM
     ]
-    seen = {_stable_message_key(message) for message in merged}
-    reached_top = view.history_start_visible is True
-    partial = False
-    skipped = False
-    skip_reason: str | None = None
+    if view.history_start_visible is True:
+        return {
+            "messages": (),
+            "initial_new_indices": initial_new_indices,
+            "anchor_found": False,
+            "reached_top": True,
+            "complete": True,
+            "partial": False,
+            "reason": None,
+        }
+
+    seen_counts = Counter(
+        _stable_message_key(initial_messages[index]) for index in initial_new_indices
+    )
+    older_reversed: list[Message] = []
+    seen_fingerprints = {_viewport_fingerprint(initial_messages)}
     scrolled = False
-    last_signature = baseline_business
-
-    if not reached_top:
-        if len(baseline_business) <= HISTORY_SHORT_VIEWPORT_LIMIT:
-            # 短会话整屏即可覆盖，无需补读；保持当前视口不动。
-            skipped = True
-            skip_reason = "history_skipped_short_viewport"
-        elif ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
-            # 预算不足以保证补读后仍能完成发送：保持原视口，不冒险滚动。
-            skipped = True
-            skip_reason = "history_budget_skipped"
-        else:
-            backfill_deadline = time.monotonic() + HISTORY_SCROLL_BUDGET_SECONDS
-            up_scrolls = 0
-            try:
-                while True:
-                    if ctx.remaining_seconds() < HISTORY_RESERVE_SECONDS:
-                        break
-                    if (
-                        up_scrolls >= HISTORY_SCROLL_LIMIT
-                        or time.monotonic() >= backfill_deadline
-                    ):
-                        # 持续变化触碰硬上限：放弃继续补读，但保留已收集历史。
-                        partial = True
-                        break
-                    scrolled = True
-                    up_scrolls += 1
-                    viewport = actions.scroll_conversation(
-                        "up", timeout_s=_timeout(ctx), expected_ref=ref,
-                    )
-                    signature = _business_signature(viewport.messages)
-                    unchanged = signature == last_signature
-                    last_signature = signature
-                    older: list[Message] = []
-                    for message in viewport.messages:
-                        if message.direction == MessageDirection.SYSTEM:
-                            continue
-                        key = _stable_message_key(message)
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        older.append(message)
-                    merged = older + merged
-                    if viewport.history_start_visible is True:
-                        reached_top = True
-                        break
-                    if unchanged:
-                        # 与上一屏完全相同：已在顶部或无法继续上移，立即停止。
-                        break
-            except BossActionError:
-                # 向上滚动失败只损失补读范围；仍需尝试回到底部并核对最新视口。
-                partial = True
-
-    if scrolled:
+    anchor_found = False
+    reached_top = False
+    partial = False
+    reason: str | None = None
+    while True:
+        if ctx.remaining_seconds() <= 0:
+            partial = True
+            reason = "history_budget_exhausted"
+            break
         try:
-            restore_limit = up_scrolls + HISTORY_RESTORE_SCROLL_SLACK
-            restore_scrolls = 0
-            while True:
-                if ctx.remaining_seconds() <= 0:
-                    raise records.RecordError("history_restore_unconfirmed")
-                if restore_scrolls >= restore_limit:
-                    # 向下回位超过向上次数余量仍未证明到底/尾部不变：视为回位未确认，
-                    # 不把持续变化视口的无限等待当成正常滚动。
-                    raise records.RecordError("history_restore_unconfirmed")
-                restore_scrolls += 1
-                viewport = actions.scroll_conversation(
-                    "down", timeout_s=_timeout(ctx), expected_ref=ref,
-                )
-                signature = _business_signature(viewport.messages)
-                unchanged = signature == last_signature
-                last_signature = signature
-                if viewport.latest_tail_visible is True:
-                    break
-                if unchanged:
-                    # 与上一屏完全相同（两屏连续相同）：已回到底部，立即停止。
-                    break
-            fresh = actions.read_conversation(
-                expected_ref=ref, timeout_s=_timeout(ctx),
+            timeout_s = _timeout(ctx)
+        except records.RecordError as error:
+            if error.reason != "capture_budget_exhausted":
+                raise
+            partial = True
+            reason = "history_budget_exhausted"
+            break
+        try:
+            viewport = actions.scroll_conversation(
+                "up", timeout_s=timeout_s, expected_ref=ref,
             )
         except BossActionError as error:
-            raise records.RecordError("history_restore_unconfirmed") from error
-        if _latest_business_key(fresh.messages) != _latest_business_key(baseline):
-            raise records.RecordError("history_restore_unconfirmed")
-        history_start = view.history_start_visible is True or reached_top
-        target_key = _target_message_key(
-            baseline, ref=ref, conversation_key=conversation_key,
-            history_start=history_start,
-        )
-        fresh_target = _target_message_key(
-            list(fresh.messages), ref=ref, conversation_key=conversation_key,
-            history_start=history_start,
-        )
-        if target_key is not None and fresh_target != target_key:
-            raise records.RecordError("history_restore_unconfirmed")
+            if error.effect_may_have_occurred or error.reason in _HISTORY_SAFETY_ERRORS:
+                raise
+            partial = True
+            reason = error.reason or "history_scroll_failed"
+            break
+        scrolled = True
+        messages = list(viewport.messages)
+        fingerprint = _viewport_fingerprint(messages)
+        if fingerprint in seen_fingerprints:
+            if viewport.history_start_visible is True:
+                reached_top = True
+                break
+            partial = True
+            reason = "history_scroll_no_progress"
+            break
+        seen_fingerprints.add(fingerprint)
+        overlap = Counter(seen_counts)
+        accepted: list[Message] = []
+        for message in reversed(messages):
+            if message.direction == MessageDirection.SYSTEM:
+                continue
+            signature = _stable_message_key(message)
+            if overlap.get(signature, 0) > 0:
+                overlap[signature] -= 1
+                continue
+            if _is_local_anchor(
+                message, namespace=namespace,
+                local_keys=local_keys, local_signatures=local_signatures,
+                keyed_signatures=keyed_signatures,
+            ):
+                anchor_found = True
+                break
+            accepted.append(message)
+        for message in accepted:
+            older_reversed.append(message)
+        seen_counts.update(_stable_message_key(message) for message in accepted)
+        if anchor_found:
+            break
+        if viewport.history_start_visible is True:
+            reached_top = True
+            break
 
+    complete = anchor_found or reached_top
+    if not complete and not partial:
+        partial = True
+        reason = reason or "history_incomplete"
+    if scrolled:
+        _restore_history_view(
+            ctx, actions, ref, initial_messages,
+            conversation_key=conversation_key, history_complete=complete,
+        )
     return {
-        "messages": tuple(merged),
+        "messages": tuple(reversed(older_reversed)),
+        "initial_new_indices": initial_new_indices,
+        "anchor_found": anchor_found,
         "reached_top": reached_top,
+        "complete": complete,
         "partial": partial,
-        "skipped": skipped,
-        "skip_reason": skip_reason,
+        "reason": reason,
     }
-
-
-def _history_messages(current: list[Message], history: dict) -> list[Message]:
-    """从补读结果中取早于最新视口的消息，按稳定键排除当前视口消息。"""
-
-    current_keys = {_stable_message_key(message) for message in current}
-    merged = history.get("messages") if isinstance(history, dict) else None
-    if not isinstance(merged, (list, tuple)):
-        return []
-    return [
-        message for message in merged
-        if isinstance(message, Message)
-        and _stable_message_key(message) not in current_keys
-    ]
 
 
 def _capture_payload(
@@ -467,9 +635,9 @@ def _capture_payload(
 ) -> dict:
     """构造可独立查询的按时间排序快照，并保留读取边界和消息证据键。
 
-    ``messages`` 只承载最新视口并决定正式消息证据；补读到的更早消息单独保存在
-    ``history_messages``，只供快照审计和语义判断上下文，不参与 ``inbound_keys``、
-    ``target_message_key`` 或 ``hr_messages`` 的写入范围。
+    ``messages`` 只承载最新视口并决定正式消息证据与目标键；本地锚点同步得到的
+    新增后缀中早于最新视口的消息单独保存在 ``history_messages``，供决策上下文、
+    披露与快照审计，并在同步完整时随 ``entries`` 追加到本地 ``hr_messages``。
     """
 
     rows = []
@@ -499,6 +667,10 @@ def _capture_payload(
     else:
         scope = "full_history" if complete else "current_viewport"
     meta = history_meta or {}
+    history_complete = (
+        bool(meta.get("complete")) if "complete" in meta
+        else bool(meta.get("anchor_found") or meta.get("reached_top"))
+    )
     inbound_keys = [keys[index] for index in segment if index in keys]
     target = inbound_keys[-1] if segment and len(inbound_keys) == len(segment) else None
     return {
@@ -516,12 +688,10 @@ def _capture_payload(
         "scope": scope,
         "latest_tail_visible": tail,
         "history_start_visible": history_start,
+        "history_anchor_found": bool(meta.get("anchor_found")),
         "history_reached_top": bool(meta.get("reached_top")),
+        "history_complete": history_complete,
         "history_partial": bool(meta.get("partial")),
-        "history_budget_skipped": meta.get("skip_reason") == "history_budget_skipped",
-        "history_skipped_short_viewport": (
-            meta.get("skip_reason") == "history_skipped_short_viewport"
-        ),
         "history_message_count": len(history_rows),
         "missing_or_truncated": sorted(missing),
         "context_refs": [item for item in refs if item],
@@ -623,22 +793,84 @@ def _collect(
     return capture
 
 
+def _history_sync_complete(history_meta: dict) -> bool:
+    """读取历史同步完整性标记；旧式手写测试夹具按 reached_top/anchor_found 兼容解释。"""
+
+    if "complete" in history_meta:
+        return bool(history_meta.get("complete"))
+    return bool(history_meta.get("anchor_found") or history_meta.get("reached_top"))
+
+
+def _history_suffix_entries(
+    history_messages: list[Message],
+    *,
+    ref: ConversationRef,
+    conversation_key: str,
+) -> list[dict]:
+    """把已同步新增后缀中的更早消息转为追加条目，键按 ID 或稳定历史签名派生。"""
+
+    namespace = _message_namespace(ref, conversation_key)
+    occurrences: dict[tuple, int] = {}
+    entries: list[dict] = []
+    for message in history_messages:
+        content = message.content
+        if not isinstance(content, str) or not content:
+            continue
+        if message.direction == MessageDirection.INBOUND:
+            if message.type != MessageType.TEXT:
+                continue
+            if message.message_id:
+                key = _message_key(namespace, ("id", message.message_id))
+            else:
+                identity = _stable_message_key(message)
+                occurrence = occurrences.get(identity, 0)
+                occurrences[identity] = occurrence + 1
+                key = _message_key(namespace, ("history", *identity, occurrence))
+            entries.append({
+                "message_key": key,
+                "content": content,
+                "direction": "inbound",
+                "message_type": "text",
+                "history_suffix": True,
+            })
+        elif message.direction == MessageDirection.OUTBOUND:
+            if message.message_id:
+                key = _message_key(namespace, ("outbound", "id", message.message_id))
+            else:
+                identity = _stable_message_key(message)
+                occurrence = occurrences.get(identity, 0)
+                occurrences[identity] = occurrence + 1
+                key = _message_key(
+                    namespace, ("history", "outbound", *identity, occurrence),
+                )
+            entries.append({
+                "message_key": key,
+                "content": content,
+                "direction": "outbound",
+                "message_type": message.type.value,
+                "history_suffix": True,
+            })
+    return entries
+
+
 def prepare_capture(opened: dict) -> dict:
     """构造完整采集上下文并先落部分快照，但不提交正式消息与完整快照。
 
     只读审核与 HR 判断可在提交前完成；正式写入由串行持久化节点调用
-    ``commit_capture`` 执行。返回的 capture 含聊天正文，只能留在本进程内存，
-    不得写入图状态或检查点。
+    ``commit_capture`` 执行。同步完整时，最新视口与更早新增后缀中的新消息
+    一并进入追加条目；最新视口里的旧锚点及更早消息不再重复写入。返回的
+    capture 含聊天正文，只能留在本进程内存，不得写入图状态或检查点。
     """
 
     view = opened["view"]
     messages = list(view.messages)
     history_meta = opened.get("history") if isinstance(opened.get("history"), dict) else {}
-    history_messages = _history_messages(messages, history_meta)
+    history_messages = [
+        message for message in (history_meta.get("messages") or ())
+        if isinstance(message, Message) and message.direction != MessageDirection.SYSTEM
+    ]
     tail = view.latest_tail_visible
-    history_start = (
-        view.history_start_visible is True or history_meta.get("reached_top") is True
-    )
+    history_start = view.history_start_visible is True or _history_sync_complete(history_meta)
     refs = [view.context_ref]
     missing = set(view.missing_or_truncated)
     ctx = opened["ctx"]
@@ -660,7 +892,17 @@ def prepare_capture(opened: dict) -> dict:
         index: _message_key(namespace, identity)
         for index, identity in zip(segment, identities)
     }
-    entries: list[dict[str, str]] = []
+    raw_new_indices = history_meta.get("initial_new_indices")
+    new_indices = (
+        {int(index) for index in raw_new_indices
+         if isinstance(index, int) and 0 <= index < len(messages)}
+        if isinstance(raw_new_indices, (list, tuple, set)) else set(range(len(messages)))
+    )
+    entries: list[dict] = []
+    if conversation_key and _history_sync_complete(history_meta) and history_messages:
+        entries.extend(_history_suffix_entries(
+            history_messages, ref=ref, conversation_key=conversation_key,
+        ))
     if conversation_key and identities and all(
         index in keys and isinstance(messages[index].content, str) and messages[index].content
         for index in segment
@@ -680,11 +922,13 @@ def prepare_capture(opened: dict) -> dict:
                 direction, message_type = "outbound", message.type.value
             else:
                 continue
+            if index not in new_indices:
+                continue
             entries.append({
                 "message_key": key, "content": message.content,
                 "direction": direction, "message_type": message_type,
             })
-    if result == "performed" and not entries:
+    if result == "performed" and not keys:
         result, reason = "needs_review", "conversation_identity_unavailable"
     complete = bool(result != "needs_review" and reason is None and tail and history_start)
     capture = _capture_payload(
@@ -700,7 +944,7 @@ def commit_capture(
     ctx: RunContext, decision_id: int, capture: dict, entries: list[dict[str, str]],
     *, finalize: bool = False,
 ) -> None:
-    """串行提交最新视口双方消息与完整快照；validated 审核后的唯一写入入口。"""
+    """串行提交新增后缀与最新视口新消息及快照；validated 审核后的唯一写入入口。"""
 
     records.commit_hr_capture(ctx, decision_id, capture, entries, finalize=finalize)
 
@@ -809,6 +1053,8 @@ def begin_capture_unread(
     ``listing`` 为扫描阶段已核对并带截图的列表视口；从列表打开会话时透传给
     ``open_conversation``，让动作层复用行位置、跳过整页重读。缺失或失效时动作层
     自行完整读取。打开会话返回的已解析视口同样被复用，避免随即再次读取聊天页。
+    ``include_history`` 开启时从底部向上比对本地 hr_messages 锚点，只同步新增后缀；
+    目标模式关闭完整历史同步，仅在视口无入站时做独立有界定位。
     """
 
     if row.kind != ConversationKind.HR or (not allow_read and row.unread is not True):
@@ -875,10 +1121,17 @@ def begin_capture_unread(
         view = find_latest_inbound_view(ctx, actions, ref, view)
     conversation_key = _register_conversation(ctx, ref)
     history = (
-        collect_conversation_history(
+        sync_conversation_history(
             ctx, actions, ref, view, conversation_key=conversation_key,
         )
-        if include_history else {"messages": [], "skip_reason": "target_mode"}
+        if include_history else {
+            "messages": (),
+            "anchor_found": False,
+            "reached_top": view.history_start_visible is True,
+            "complete": view.history_start_visible is True,
+            "partial": False,
+            "reason": "target_mode",
+        }
     )
     return {
         "ctx": ctx,
@@ -1054,7 +1307,7 @@ def begin_resume_unread(
         capture_key = _capture_key(f"{observation_key}:{view.context_ref}")
     if conversation_key is None:
         conversation_key = _register_conversation(owner, ref)
-    history = collect_conversation_history(
+    history = sync_conversation_history(
         owner, actions, ref, view, conversation_key=conversation_key,
     )
     return {
@@ -1094,4 +1347,5 @@ __all__ = [
     "outbound_message_key_for_view",
     "prepare_capture",
     "resume_unread",
+    "sync_conversation_history",
 ]

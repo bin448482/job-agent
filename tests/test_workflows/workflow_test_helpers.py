@@ -36,7 +36,7 @@ def _message(
     direction: MessageDirection,
     content: str | None,
 ) -> Message:
-    """构造用于补读核对测试的文本消息。"""
+    """构造用于聊天历史同步测试的文本消息。"""
 
     return Message(
         message_id=message_id,
@@ -47,7 +47,7 @@ def _message(
 
 
 def _system_notice(content: str) -> Message:
-    """构造平台系统提示行，验证其不参与移动与一致性判断。"""
+    """构造平台系统提示行，验证其不参与锚点或同步判断。"""
 
     return Message(
         direction=MessageDirection.SYSTEM,
@@ -62,7 +62,7 @@ def _view(
     tail: bool | None = None,
     top: bool = False,
 ) -> ConversationView:
-    """把一屏消息包装为补读逻辑使用的会话视口。"""
+    """把一屏消息包装为历史同步逻辑使用的会话视口。"""
 
     return ConversationView(
         ref=None,

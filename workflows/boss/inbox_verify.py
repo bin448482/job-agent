@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+import hashlib
 import re
 import time
 from typing import Any, Literal, cast
@@ -12,8 +13,7 @@ from typing import Any, Literal, cast
 from actions.boss import BossActions
 from actions.boss.messages import (
     ConversationRef, ConversationSummary, ConversationView, Message, MessageDirection,
-    MessageType, _is_system_metadata_text, chat_input_draft_sha256,
-    matches_conversation_ref,
+    MessageType, chat_input_draft_sha256, matches_conversation_ref,
 )
 from actions.boss.types import BossActionError, ConversationLocation, ListPage, PageKind
 from workflows.boss.unread_capture import (
@@ -78,6 +78,45 @@ class TopActionContext:
                 or (self.latest_inbound_at is not None
                     and not isinstance(self.latest_inbound_at, str))):
             raise ValueError("inbox_verify_top_action_context_invalid")
+
+
+@dataclass(frozen=True)
+class SentReplyAnchor:
+    """描述确认已发送核对所需的目标入站原文与预留回复 SHA-256。"""
+
+    target_content: str
+    reply_sha256: str
+
+    def __post_init__(self) -> None:
+        """拒绝空白目标正文或非规范小写 SHA-256 摘要。"""
+
+        if (not isinstance(self.target_content, str)
+                or not self.target_content.strip()
+                or not isinstance(self.reply_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", self.reply_sha256)):
+            raise ValueError("inbox_verify_sent_anchor_invalid")
+
+
+@dataclass(frozen=True)
+class LocalHistoryMessage:
+    """描述本地 hr_messages 中一条历史消息，供底部向上锚点比对。"""
+
+    message_key: str
+    direction: str
+    message_type: str
+    content: str
+    classification: str | None = None
+
+    def __post_init__(self) -> None:
+        """拒绝不完整的本地历史描述，避免无效行冒充已知锚点。"""
+
+        if (not isinstance(self.message_key, str) or not self.message_key.strip()
+                or self.direction not in {"inbound", "outbound"}
+                or not isinstance(self.message_type, str) or not self.message_type
+                or not isinstance(self.content, str)
+                or (self.classification is not None
+                    and not isinstance(self.classification, str))):
+            raise ValueError("inbox_verify_local_history_invalid")
 
 
 @dataclass(frozen=True)
@@ -154,11 +193,6 @@ class InboxVerifyResult:
 
 # 真机 XML 从不携带 at_bottom 类尾部标记，故尾部可见须用下滚签名不变的行为证据补足。
 _TAIL_PROOF_SCROLL_LIMIT = 6
-# 已发送历史核对从最新尾部向上查找目标入站的有界滚动次数上限。
-_HISTORY_SCAN_SCROLL_LIMIT = 60
-# 历史扫描使用有界小跨度慢速拖动，降低滚动惯性跳屏并保留相邻完整视口重叠。
-_HISTORY_SCAN_SWIPE_FRACTION = 0.1
-_HISTORY_SCAN_SWIPE_DURATION_MS = 900
 # 同一会话内顶部动作步骤到出站产物类别的映射：微信/电话入口与确认共享一个请求产物。
 _TOP_ACTION_KINDS = {
     "unread_resume": "resume",
@@ -186,7 +220,7 @@ def _prove_latest_tail(
     """以有界下滚后业务签名不变证明位于最新尾部；标记本身缺失时返回未证明。
 
     BOSS 聊天打开时通常已停在底部，首次下滚视图不变即证明；若在历史中段
-    打开则继续下滚（最多 6 次，与历史补读上限一致），签名变化说明已移动，
+    打开则继续下滚（最多 6 次有界尾部证明），签名变化说明已移动，
     以沉降后的视图重新判定。设备错误或预算耗尽均不证明，不中断原结果归类。
     """
 
@@ -730,412 +764,143 @@ def _find_unmatched_outbound(
     )
 
 
-def _history_signature(messages: Iterable[Message]) -> tuple[tuple, ...]:
-    """保留所有消息（含系统行、卡片与日期分隔）的视口顺序签名。"""
-
-    return tuple(_stable_message_key(message) for message in messages)
-
-
-_NON_TEXT_CONTEXT_TYPES = frozenset({
-    MessageType.CARD, MessageType.IMAGE, MessageType.VOICE,
-})
-# 历史扫描遇到页面回弹、滚动未生效或已看过视口时的有界重试次数。
-_HISTORY_SCROLL_RETRY_LIMIT = 3
-
-
-def _history_boundary_fragment(message: Message) -> bool:
-    """识别视口首/尾被裁切后只剩空壳的未解析非文本节点。
-
-    真机 XML 给出的是已裁切到可见区的 bounds，局部卡片可能表现为方向未知、
-    类型为卡片/图片/语音却无正文、无平台 ID 且无几何越界标记；仅视口首/尾
-    至多各一个此类空残片按边界裁切排除，内部或带平台 ID 的同形节点仍拒绝。
-    """
+def _is_phone_text_message(message: Message) -> bool:
+    """判断消息是否为可参与本地锚点比对的入站/出站文本气泡。"""
 
     return (
-        not message.boundary_clipped
-        and not message.message_id
-        and not (message.content or "").strip()
-        and message.direction == MessageDirection.UNKNOWN
-        and message.type in _NON_TEXT_CONTEXT_TYPES
+        message.direction in {MessageDirection.INBOUND, MessageDirection.OUTBOUND}
+        and message.type == MessageType.TEXT
+        and isinstance(message.content, str)
+        and bool(message.content)
     )
 
 
-@dataclass(frozen=True)
-class _HistoryEntry:
-    """保存历史视口内一条可参与拼接的消息及边界裁切/可用标记。"""
+def _phone_text_messages(messages: Iterable[Message]) -> list[Message]:
+    """按视口顺序提取文本气泡，忽略卡片非消息文本与系统元数据。"""
 
-    message: Message
-    clipped: bool
-    usable: bool
-    anchor_key: tuple | None
+    return [message for message in messages if _is_phone_text_message(message)]
 
 
-@dataclass(frozen=True)
-class _HistoryViewport:
-    """保存规整后的历史视口条目、无裁切进度签名与完整帧指纹。"""
+def _anchor_view_signature(messages: Iterable[Message]) -> tuple[tuple, ...]:
+    """生成滚动无进展检测用的完整视口签名，不用于拼接历史或判定覆盖。"""
 
-    entries: tuple[_HistoryEntry, ...]
-    signature: tuple[tuple, ...]
-    fingerprint: tuple
+    return tuple(
+        (
+            _stable_message_key(message), message.timestamp_text or "",
+            message.content or "",
+        )
+        for message in messages
+    )
 
 
-def _history_view_entries(
-    view: ConversationView,
+def _merge_anchor_suffix(older: list[Message], newer: list[Message]) -> list[Message]:
+    """按文本气泡重叠合并新增后缀，只去重重叠消息，不要求卡片或元数据连续。"""
+
+    if not older:
+        return list(newer)
+    if not newer:
+        return list(older)
+    older_keys = [_stable_message_key(message) for message in older]
+    newer_keys = [_stable_message_key(message) for message in newer]
+    max_overlap = min(len(older), len(newer))
+    for size in range(max_overlap, 0, -1):
+        if older_keys[-size:] == newer_keys[:size]:
+            return older[:-size] + list(newer)
+    return list(older) + list(newer)
+
+
+def local_history_from_rows(
+    rows: Iterable[Mapping[str, object]],
+) -> tuple[LocalHistoryMessage, ...]:
+    """把本地 hr_messages 只读查询结果规整为核对所用的不可变历史序列。"""
+
+    messages = tuple(
+        LocalHistoryMessage(
+            message_key=row.get("message_key"),  # type: ignore[arg-type]
+            direction=row.get("direction"),  # type: ignore[arg-type]
+            message_type=row.get("message_type"),  # type: ignore[arg-type]
+            content=row.get("content"),  # type: ignore[arg-type]
+            classification=(
+                row.get("classification")  # type: ignore[arg-type]
+                if isinstance(row.get("classification"), str) else None
+            ),
+        )
+        for row in rows
+    )
+    return messages
+
+
+def _local_text_history(
+    history: tuple[LocalHistoryMessage, ...],
+) -> list[LocalHistoryMessage]:
+    """保留本地历史中的文本消息作为锚点比对范围。"""
+
+    return [
+        row for row in history
+        if row.direction in {"inbound", "outbound"}
+        and row.message_type == "text" and bool(row.content)
+    ]
+
+
+def _phone_message_key(
+    message: Message, *, namespace: object,
+) -> str | None:
+    """按采集同一键规则返回带平台 ID 消息的派生键；无 ID 返回 None。"""
+
+    if not message.message_id:
+        return None
+    if message.direction == MessageDirection.INBOUND:
+        return _message_key(namespace, ("id", message.message_id))
+    if message.direction == MessageDirection.OUTBOUND:
+        return _message_key(namespace, ("outbound", "id", message.message_id))
+    return None
+
+
+def _match_local_history_rows(
+    message: Message,
+    local_rows: list[LocalHistoryMessage],
     *,
-    allow_geometry_clipped: bool = False,
-) -> tuple[_HistoryViewport | None, str | None]:
-    """把历史视口规整为可拼接条目，容忍跨视口长消息与大卡片局部裁切。
+    namespace: object,
+) -> tuple[list[int], int | None]:
+    """返回手机文本消息命中的本地历史行索引与键冲突行索引。
 
-    视口内部裁切/空残片、空 TEXT、未知方向 TEXT、未知类型/方向、显式内容
-    截断标记与重复平台 ID 仍拒绝；解析器明确标记单节点几何裁切时，调用方可
-    开启 ``allow_geometry_clipped`` 按局部条目规则处理（字段完整可作业务/上下文
-    证据，空/不完整无 ID 节点忽略），缺少单节点标记的旧调用仍拒绝。首/尾
-    ``boundary_clipped`` 条目若字段完整（方向已知的 TEXT 或带正文的非文本
-    上下文）可作为可用业务/上下文证据参与重叠与最终序列；字段不完整的裁切
-    条目仅有平台 ID 时作为锚点、无 ID 时忽略，不伪造正文。无文本非文本空壳
-    有平台 ID 时作上下文锚点、无 ID 忽略；仅日期/时间/送达状态元数据文本在
-    无平台 ID 时按 SYSTEM 上下文处理，不冒充业务消息。方向未知但类型明确为
-    非文本且正文非空仍作为合法上下文。
+    有平台 ID 的入站消息只按派生键认锚点，避免新后缀同文消息误认旧锚点；
+    出站旧记录可能为不透明库内键，仍允许同方向同文唯一内容匹配。
     """
 
-    raw = list(view.messages)
-    if not raw:
-        return None, "history_view_incomplete"
-    if any(
-        marker != "message_type_unresolved"
-        and not (
-            marker == "message_geometry_clipped" and allow_geometry_clipped
+    derived_key = _phone_message_key(message, namespace=namespace)
+    if derived_key is not None:
+        key_rows = [
+            index for index, row in enumerate(local_rows)
+            if row.message_key == derived_key
+        ]
+        if key_rows:
+            if len(key_rows) > 1:
+                return [], key_rows[0]
+            row = local_rows[key_rows[0]]
+            if (row.direction != message.direction.value
+                    or row.message_type != "text"
+                    or row.content != message.content):
+                return [], key_rows[0]
+            return key_rows, None
+        if message.direction == MessageDirection.INBOUND:
+            return [], None
+    content_rows = [
+        index for index, row in enumerate(local_rows)
+        if row.direction == message.direction.value
+        and row.message_type == "text"
+        and row.content == message.content
+        and (
+            derived_key is None
+            or row.message_key.startswith("boss:unread:outbound:")
         )
-        for marker in view.missing_or_truncated
-    ):
-        return None, "history_view_incomplete"
-    message_ids = [message.message_id for message in raw if message.message_id]
-    if len(message_ids) != len(set(message_ids)):
-        return None, "history_identity_ambiguous"
-    last_index = len(raw) - 1
-    fragment_indices: set[int] = set()
-    for index, message in enumerate(raw):
-        if message.boundary_clipped and index not in {0, last_index}:
-            return None, "history_view_incomplete"
-    scan_index = 0
-    while scan_index <= last_index and _history_boundary_fragment(raw[scan_index]):
-        fragment_indices.add(scan_index)
-        scan_index += 1
-    scan_index = last_index
-    while scan_index >= 0 and _history_boundary_fragment(raw[scan_index]):
-        fragment_indices.add(scan_index)
-        scan_index -= 1
-    clipped_unknown = any(
-        message.boundary_clipped and message.type == MessageType.UNKNOWN
-        for message in raw
-    )
-    unresolved_type = False
-    entries: list[_HistoryEntry] = []
-    for index, message in enumerate(raw):
-        if index in fragment_indices:
-            continue
-        content = (message.content or "").strip()
-        clipped = message.boundary_clipped or (
-            allow_geometry_clipped and message.geometry_clipped
-        )
-        if (
-            message.type == MessageType.TEXT and not message.message_id
-            and _is_system_metadata_text(content)
-        ):
-            metadata_message = (
-                message
-                if message.direction == MessageDirection.SYSTEM
-                else replace(message, direction=MessageDirection.SYSTEM)
-            )
-            entries.append(_HistoryEntry(
-                metadata_message, clipped, True,
-                _stable_message_key(metadata_message),
-            ))
-            continue
-        if (
-            message.type in _NON_TEXT_CONTEXT_TYPES and not content
-            and message.direction not in {
-                MessageDirection.INBOUND, MessageDirection.OUTBOUND,
-            }
-        ):
-            # 无文本非消息节点（卡片/图片/语音空壳）不冒充业务消息：有平台 ID
-            # 时作为可识别上下文锚点，无 ID 时按无法定位的局部/空节点忽略。
-            if message.message_id:
-                entries.append(_HistoryEntry(
-                    message, clipped, True, ("id", message.message_id),
-                ))
-            continue
-        valid = True
-        if message.direction == MessageDirection.UNKNOWN and (
-            message.type not in _NON_TEXT_CONTEXT_TYPES or not content
-        ):
-            valid = False
-        if message.type == MessageType.UNKNOWN:
-            if clipped or message.direction in {
-                MessageDirection.INBOUND, MessageDirection.OUTBOUND,
-            } or not content:
-                valid = False
-            else:
-                unresolved_type = True
-        if message.type == MessageType.TEXT and not content:
-            valid = False
-        if clipped:
-            if valid:
-                key = (
-                    ("id", message.message_id)
-                    if message.message_id else _stable_message_key(message)
-                )
-                entries.append(_HistoryEntry(message, True, True, key))
-            elif message.message_id:
-                entries.append(_HistoryEntry(
-                    message, True, False, ("id", message.message_id),
-                ))
-            elif message.geometry_clipped and not message.boundary_clipped:
-                return None, "history_view_incomplete"
-            # 无 ID 且字段不完整的裁切局部节点无法提供身份或业务证据，忽略。
-            continue
-        if not valid:
-            return None, "history_view_incomplete"
-        key = (
-            ("id", message.message_id)
-            if message.message_id else _stable_message_key(message)
-        )
-        entries.append(_HistoryEntry(message, False, True, key))
-    if "message_type_unresolved" in view.missing_or_truncated and (
-        not clipped_unknown or unresolved_type
-    ):
-        return None, "history_view_incomplete"
-    if not entries or not any(entry.usable for entry in entries):
-        return None, "history_view_incomplete"
-    signature = tuple(
-        _stable_message_key(entry.message)
-        for entry in entries
-        if entry.usable and not entry.clipped
-    )
-    fingerprint = tuple(
-        (
-            entry.anchor_key, entry.clipped, entry.usable,
-            entry.message.direction, entry.message.type,
-            entry.message.content, entry.message.timestamp_text,
-            entry.message.bounds,
-        )
-        for entry in entries
-    )
-    return _HistoryViewport(tuple(entries), signature, fingerprint), None
-
-
-def _history_complete_messages(
-    view: ConversationView,
-) -> tuple[list[Message] | None, str | None]:
-    """把历史视口规整为不含边界裁切/空残片的完整消息序列（兼容既有入口）。"""
-
-    frame, problem = _history_view_entries(view)
-    if problem is not None:
-        return None, problem
-    assert frame is not None
-    complete = [
-        entry.message for entry in frame.entries
-        if entry.usable and not entry.clipped
     ]
-    if not complete:
-        return None, "history_view_incomplete"
-    return complete, None
+    if len(content_rows) > 1:
+        return [], content_rows[-1]
+    return content_rows, None
 
 
-def _history_context_partial_match(
-    older: _HistoryEntry, newer: _HistoryEntry,
-) -> bool:
-    """识别同类型非文本上下文卡片的无 ID 局部正文（子串）跨视口锚点。"""
-
-    if older.anchor_key is None or newer.anchor_key is None:
-        return False
-    if older.anchor_key == newer.anchor_key:
-        return False
-    old_message, new_message = older.message, newer.message
-    if old_message.message_id or new_message.message_id:
-        return False
-    if not (older.usable and newer.usable):
-        return False
-    if old_message.type not in _NON_TEXT_CONTEXT_TYPES:
-        return False
-    if old_message.type != new_message.type:
-        return False
-    if old_message.direction != new_message.direction:
-        if (
-            old_message.direction != MessageDirection.UNKNOWN
-            and new_message.direction != MessageDirection.UNKNOWN
-        ):
-            return False
-    if not (older.clipped or newer.clipped):
-        return False
-    old_content = (old_message.content or "").strip()
-    new_content = (new_message.content or "").strip()
-    if not old_content or not new_content:
-        return False
-    return old_content in new_content or new_content in old_content
-
-
-def _history_entries_match(older: _HistoryEntry, newer: _HistoryEntry) -> bool:
-    """判断两条消息是否可作为同一锚点对齐（精确稳定键或裁切上下文局部正文）。"""
-
-    if older.anchor_key is not None and older.anchor_key == newer.anchor_key:
-        return True
-    return _history_context_partial_match(older, newer)
-
-
-def _history_entry_conflict(older: _HistoryEntry, newer: _HistoryEntry) -> bool:
-    """判断同锚点两条消息是否字段冲突；同一平台 ID 的局部裁切上下文可补全。"""
-
-    if _history_context_partial_match(older, newer):
-        return False
-    if older.anchor_key is None or older.anchor_key != newer.anchor_key:
-        return True
-    old_message, new_message = older.message, newer.message
-    if older.usable != newer.usable:
-        return False
-    if not older.usable:
-        return False
-    same_context_type = (
-        old_message.type in _NON_TEXT_CONTEXT_TYPES
-        and new_message.type == old_message.type
-        and (older.clipped or newer.clipped)
-    )
-    if old_message.direction != new_message.direction:
-        if not (
-            same_context_type
-            and (
-                old_message.direction == MessageDirection.UNKNOWN
-                or new_message.direction == MessageDirection.UNKNOWN
-            )
-        ):
-            return True
-    if old_message.type != new_message.type:
-        if not same_context_type:
-            return True
-    if old_message.content != new_message.content:
-        if same_context_type:
-            return False
-        if older.usable and newer.usable:
-            return True
-    return False
-
-
-def _history_overlap_conflict(
-    older: list[_HistoryEntry], merged: list[_HistoryEntry], overlap: int,
-) -> bool:
-    """确认重叠区间内同锚点消息字段兼容，不把冲突内容对齐。"""
-
-    if overlap <= 0:
-        return False
-    return any(
-        _history_entry_conflict(old_entry, new_entry)
-        for old_entry, new_entry in zip(older[-overlap:], merged[:overlap])
-    )
-
-
-def _history_overlap_length(
-    older: list[_HistoryEntry], merged: list[_HistoryEntry],
-) -> int:
-    """返回较旧视口后缀与已收集前缀的最长可识别锚点重叠长度。"""
-
-    max_overlap = min(len(older), len(merged))
-    if max_overlap <= 0:
-        return 0
-    for size in range(max_overlap, 0, -1):
-        if all(
-            _history_entries_match(old_entry, new_entry)
-            for old_entry, new_entry in zip(older[-size:], merged[:size])
-        ):
-            return size
-    return 0
-
-
-def _history_entries_contained(
-    older: list[_HistoryEntry], merged: list[_HistoryEntry],
-) -> tuple[bool, bool]:
-    """识别回弹到已收集区域内的视口；返回是否命中及命中区间是否字段冲突。"""
-
-    if not older or len(older) > len(merged):
-        return False, False
-    for start in range(len(merged) - len(older) + 1):
-        window = merged[start:start + len(older)]
-        if all(
-            _history_entries_match(old_entry, new_entry)
-            for old_entry, new_entry in zip(older, window)
-        ):
-            return True, _history_overlap_conflict(older, window, len(older))
-    return False, False
-
-
-def _history_merge_entry(
-    older: _HistoryEntry, newer: _HistoryEntry,
-) -> _HistoryEntry:
-    """合并同一消息的多次观察，优先采用未裁切完整证据，保留上下文较长正文。"""
-
-    if not older.usable and newer.usable:
-        return newer
-    if older.usable and not newer.usable:
-        return older
-    if older.clipped and not newer.clipped:
-        return newer
-    if newer.clipped and not older.clipped:
-        return older
-    if (
-        older.usable and newer.usable
-        and older.message.type in _NON_TEXT_CONTEXT_TYPES
-        and older.message.type == newer.message.type
-        and len((older.message.content or "")) > len((newer.message.content or ""))
-    ):
-        return older
-    return newer
-
-
-def _history_usable_messages(entries: Iterable[_HistoryEntry]) -> list[Message]:
-    """从已拼接条目中取出可用消息序列，排除仅作锚点或残片的局部节点。"""
-
-    return [entry.message for entry in entries if entry.usable]
-
-
-def _history_target_candidates(
-    messages: list[Message],
-    *,
-    request: InboxVerifyInput,
-    ref: ConversationRef,
-    target_content: str | None,
-) -> tuple[list[int], str | None]:
-    """按目标键/正文唯一识别目标入站；重复命中或身份冲突返回歧义原因。"""
-
-    namespace = _message_namespace(ref, request.conversation_key)
-    key_matches: list[int] = []
-    matched: list[int] = []
-    for index, message in enumerate(messages):
-        if (message.direction != MessageDirection.INBOUND
-                or message.type != MessageType.TEXT or not message.content):
-            continue
-        key_match = bool(message.message_id) and (
-            _message_key(namespace, ("id", message.message_id)) == request.message_key
-        )
-        content_match = target_content is not None and message.content == target_content
-        if key_match:
-            key_matches.append(index)
-        if key_match or content_match:
-            matched.append(index)
-    if len(key_matches) > 1 or len(matched) > 1:
-        return [], "history_identity_ambiguous"
-    if not matched:
-        return [], None
-    index = matched[0]
-    candidate = messages[index]
-    if candidate.message_id and (
-        _message_key(namespace, ("id", candidate.message_id)) != request.message_key
-    ):
-        return [], "history_identity_ambiguous"
-    if target_content is not None and candidate.content != target_content:
-        return [], "history_identity_ambiguous"
-    return [index], None
-
-
-def _history_failure(
+def _anchor_failure(
     request: InboxVerifyInput,
     reason: str,
     *,
@@ -1144,326 +909,250 @@ def _history_failure(
     draft_sha256: str | None = None,
     restore: str = "not_needed",
     exhausted: bool = False,
-    latest: str | None = None,
     target_visible: bool = False,
-    outbound_after: Iterable[str] = (),
-    outbound_after_texts: Iterable[str] = (),
-    outbound_after_contents: Iterable[str] = (),
-    outbound_after_identity_unavailable: bool = False,
 ) -> InboxVerifyResult:
-    """以稳定 blocked 原因返回历史扫描失败且不伪造顺序或出站证据。"""
+    """以稳定 blocked 原因返回本地锚点核对失败，不伪造顺序或出站证据。"""
 
     return _result(
-        request, "blocked", reason, latest=latest, scope=scope,
-        complete=False, exhausted=exhausted, restore=restore, evidence=evidence,
+        request, "blocked", reason, scope=scope, complete=False,
+        exhausted=exhausted, restore=restore, evidence=evidence,
         draft_sha256=draft_sha256, target_inbound_visible=target_visible,
-        outbound_after=list(outbound_after),
-        outbound_after_texts=list(outbound_after_texts),
-        outbound_after_contents=list(outbound_after_contents),
-        outbound_after_identity_unavailable=outbound_after_identity_unavailable,
     )
 
 
-def _verify_chat_history(
+def _anchor_verified_result(
+    request: InboxVerifyInput,
+    *,
+    message_key: str,
+    content: str,
+    evidence: str | None,
+    restore: str,
+    draft_sha256: str | None,
+) -> InboxVerifyResult:
+    """用新增后缀中唯一哈希匹配出站组装 verified 结果。"""
+
+    return _result(
+        request, "verified", None, latest=request.message_key,
+        outbound=[message_key], outbound_texts=[content.strip()],
+        scope="local_anchor_suffix", complete=True, restore=restore,
+        evidence=evidence, draft_sha256=draft_sha256,
+        target_inbound_visible=True,
+        outbound_after=[message_key],
+        outbound_after_texts=[content.strip()],
+        outbound_after_contents=[content],
+    )
+
+
+def _scroll_to_latest_view(
+    actions: BossActions,
+    view: ConversationView,
+    *,
+    deadline: float,
+    ref: ConversationRef,
+) -> tuple[ConversationView, str | None]:
+    """只读滚动到最新底部视口；无固定步数，按页面边界/无进展与实际内容停止。"""
+
+    current = view
+    if current.latest_tail_visible is True:
+        return current, None
+    current_signature = _anchor_view_signature(current.messages)
+    seen = {current_signature}
+    while current.latest_tail_visible is not True:
+        if _remaining(deadline) <= 0:
+            return current, "budget_exhausted"
+        try:
+            newer = actions.scroll_conversation(
+                "down", timeout_s=_remaining(deadline), expected_ref=ref,
+            )
+        except BossActionError as error:
+            reason = (
+                "budget_exhausted" if error.reason == "timeout"
+                else (error.reason or "action_failed")
+            )
+            return current, reason
+        newer_signature = _anchor_view_signature(newer.messages)
+        if newer_signature == current_signature or newer_signature in seen:
+            return newer, None
+        seen.add(newer_signature)
+        current = newer
+        current_signature = newer_signature
+    return current, None
+
+
+def _verify_chat_anchor(
     actions: BossActions,
     request: InboxVerifyInput,
     *,
     deadline: float,
     ref: ConversationRef,
     view: ConversationView,
-    latest: str | None,
     draft_sha256: str | None,
     restore: str,
     known_outbound_keys: frozenset[str],
-    known_outbound_messages: tuple[KnownOutboundMessage, ...],
-    pending_outgoing_text: str | None,
-    top_action_context: TopActionContext,
-    target_inbound_content: str | None,
+    local_history: tuple[LocalHistoryMessage, ...],
+    anchor: SentReplyAnchor,
 ) -> InboxVerifyResult:
-    """从已验证最新尾部向上有界读取历史，按序拼接目标入站之后的完整出站证据。
+    """从聊天底部向上比对本地保存历史，命中首个锚点后仅核对新增后缀。"""
 
-    相邻视口除完整消息重叠外，也允许首/尾可识别的局部裁切长消息或大卡片作为
-    锚点补全并去重；页面回弹、滚动未生效或短暂回到已看视口时在剩余预算与有界
-    次数内继续重试，达到重试/滚动上限或确认断档仍返回稳定 blocked 原因。
-    """
-
-    tail_frame, problem = _history_view_entries(
-        view,
-        allow_geometry_clipped=any(
-            message.geometry_clipped for message in view.messages
-        ),
-    )
-    tail_evidence = view.context_ref
-    if problem is None and (
-        view.messages[-1].boundary_clipped
-        or view.messages[-1].geometry_clipped
-        or _history_boundary_fragment(view.messages[-1])
-    ):
-        # 尾部视口最后一条被边界裁切/只剩空壳时无法证明没有更新的消息，不能作为已证尾部。
-        problem = "history_view_incomplete"
-    if problem is not None:
-        return _history_failure(
-            request, problem, scope=view.read_scope, evidence=tail_evidence,
-            draft_sha256=draft_sha256, restore=restore, latest=latest,
+    local_rows = _local_text_history(local_history)
+    target_indices = [
+        index for index, row in enumerate(local_rows)
+        if row.message_key == request.message_key
+    ]
+    if len(target_indices) > 1:
+        return _anchor_failure(
+            request, "target_message_ambiguous", scope=view.read_scope,
+            evidence=view.context_ref, draft_sha256=draft_sha256, restore=restore,
         )
-    assert tail_frame is not None
-    merged_entries = list(tail_frame.entries)
-    merged_messages = _history_usable_messages(merged_entries)
-    current = view
-    current_signature = tail_frame.signature
-    current_fingerprint = tail_frame.fingerprint
-    seen_fingerprints = {current_fingerprint}
-    evidence = view.context_ref
-    latest = _target_message_key(
-        merged_messages, ref=ref, conversation_key=request.conversation_key,
-        history_start=view.history_start_visible,
-    ) or latest
-    target_indexes, target_error = _history_target_candidates(
-        merged_messages, request=request, ref=ref, target_content=target_inbound_content,
-    )
-    if target_error is not None:
-        return _history_failure(
-            request, target_error, scope=current.read_scope, evidence=evidence,
-            draft_sha256=draft_sha256, restore=restore, latest=latest,
+    if not target_indices:
+        return _anchor_failure(
+            request, "target_message_missing_from_history", scope=view.read_scope,
+            evidence=view.context_ref, draft_sha256=draft_sha256, restore=restore,
         )
-    if not target_indexes and view.history_start_visible is not True:
-        scan_steps = 0
-        retry_streak = 0
-        while True:
-            if _remaining(deadline) <= 0:
-                return _history_failure(
-                    request, "budget_exhausted", scope=current.read_scope,
-                    evidence=evidence, draft_sha256=draft_sha256, restore=restore,
-                    exhausted=True, latest=latest,
-                )
-            if scan_steps >= _HISTORY_SCAN_SCROLL_LIMIT:
-                return _history_failure(
-                    request, "history_scan_limit_reached", scope=current.read_scope,
-                    evidence=evidence, draft_sha256=draft_sha256, restore=restore,
-                    latest=latest,
-                )
-            try:
-                older_view = actions.scroll_conversation(
-                    "up", timeout_s=_remaining(deadline), expected_ref=ref,
-                    swipe_fraction=_HISTORY_SCAN_SWIPE_FRACTION,
-                    swipe_duration_ms=_HISTORY_SCAN_SWIPE_DURATION_MS,
-                )
-            except BossActionError as error:
+    target_index = target_indices[0]
+    target_row = local_rows[target_index]
+    if (target_row.direction != "inbound"
+            or target_row.content != anchor.target_content):
+        return _anchor_failure(
+            request, "target_message_mismatch", scope=view.read_scope,
+            evidence=view.context_ref, draft_sha256=draft_sha256, restore=restore,
+        )
+
+    bottom, scroll_error = _scroll_to_latest_view(
+        actions, view, deadline=deadline, ref=ref,
+    )
+    if scroll_error is not None:
+        return _anchor_failure(
+            request, scroll_error, scope=bottom.read_scope,
+            evidence=bottom.context_ref, draft_sha256=draft_sha256, restore=restore,
+            exhausted=scroll_error == "budget_exhausted",
+        )
+
+    current = bottom
+    current_signature = _anchor_view_signature(current.messages)
+    seen_signatures = {current_signature}
+    namespace = _message_namespace(ref, request.conversation_key)
+    suffix: list[Message] = []
+    anchor_index: int | None = None
+    evidence_ref = current.context_ref
+    while True:
+        view_text = _phone_text_messages(current.messages)
+        matched_at: int | None = None
+        for index in range(len(view_text) - 1, -1, -1):
+            matches, conflict_index = _match_local_history_rows(
+                view_text[index], local_rows, namespace=namespace,
+            )
+            if conflict_index is not None:
+                conflict_row = local_rows[conflict_index]
                 reason = (
-                    "budget_exhausted" if error.reason == "timeout"
-                    else (error.reason or "action_failed")
+                    "target_message_mismatch"
+                    if conflict_row.message_key == request.message_key
+                    else "local_history_anchor_conflict"
                 )
-                return _history_failure(
-                    request, reason, scope=current.read_scope, evidence=evidence,
-                    draft_sha256=draft_sha256, restore=restore,
-                    exhausted=reason == "budget_exhausted", latest=latest,
+                return _anchor_failure(
+                    request, reason, scope=current.read_scope,
+                    evidence=current.context_ref, draft_sha256=draft_sha256,
+                    restore=restore,
                 )
-            scan_steps += 1
-            older_frame, problem = _history_view_entries(
-                older_view,
-                allow_geometry_clipped=any(
-                    message.geometry_clipped for message in older_view.messages
-                ),
-            )
-            if problem is not None:
-                if problem == "history_view_incomplete":
-                    retry_streak += 1
-                    if retry_streak < _HISTORY_SCROLL_RETRY_LIMIT:
-                        continue
-                return _history_failure(
-                    request, problem, scope=older_view.read_scope,
-                    evidence=older_view.context_ref or evidence,
-                    draft_sha256=draft_sha256, restore=restore, latest=latest,
-                )
-            assert older_frame is not None
-            older_signature = older_frame.signature
-            older_fingerprint = older_frame.fingerprint
-
-            def retry_or_fail(reason: str) -> InboxVerifyResult | None:
-                """对回弹/无进展在有限次数内继续尝试，耗尽返回稳定 blocked。"""
-
-                nonlocal retry_streak
-                retry_streak += 1
-                if retry_streak < _HISTORY_SCROLL_RETRY_LIMIT:
-                    return None
-                return _history_failure(
-                    request, reason, scope=older_view.read_scope,
-                    evidence=older_view.context_ref or evidence,
-                    draft_sha256=draft_sha256, restore=restore, latest=latest,
-                )
-
-            if (
-                older_signature == current_signature
-                and older_fingerprint == current_fingerprint
-            ):
-                reason = (
-                    "history_target_not_found"
-                    if older_view.history_start_visible is True
-                    else "history_scroll_no_progress"
-                )
-                failed = retry_or_fail(reason)
-                if failed is not None:
-                    return failed
-                continue
-            if older_fingerprint in seen_fingerprints:
-                failed = retry_or_fail("history_scroll_no_progress")
-                if failed is not None:
-                    return failed
-                continue
-            overlap = _history_overlap_length(older_frame.entries, merged_entries)
-            if overlap == 0:
-                if older_signature == current_signature:
-                    failed = retry_or_fail("history_scroll_no_progress")
-                    if failed is not None:
-                        return failed
-                    continue
-                contained, conflict = _history_entries_contained(
-                    list(older_frame.entries), merged_entries,
-                )
-                if contained:
-                    if conflict:
-                        return _history_failure(
-                            request, "history_identity_ambiguous",
-                            scope=older_view.read_scope,
-                            evidence=older_view.context_ref or evidence,
-                            draft_sha256=draft_sha256, restore=restore, latest=latest,
-                        )
-                    failed = retry_or_fail("history_scroll_no_progress")
-                    if failed is not None:
-                        return failed
-                    continue
-                return _history_failure(
-                    request, "history_viewport_gap", scope=older_view.read_scope,
-                    evidence=older_view.context_ref or evidence,
-                    draft_sha256=draft_sha256, restore=restore, latest=latest,
-                )
-            if _history_overlap_conflict(
-                list(older_frame.entries), merged_entries, overlap,
-            ):
-                return _history_failure(
-                    request, "history_identity_ambiguous", scope=older_view.read_scope,
-                    evidence=older_view.context_ref or evidence,
-                    draft_sha256=draft_sha256, restore=restore, latest=latest,
-                )
-            older_entries = list(older_frame.entries)
-            new_entries = older_entries[:-overlap]
-            overlap_pairs = list(zip(
-                older_entries[-overlap:], merged_entries[:overlap],
-            ))
-            combined = [
-                _history_merge_entry(old_entry, new_entry)
-                for old_entry, new_entry in overlap_pairs
-            ]
-            upgraded = any(
-                (not old_entry.clipped and new_entry.clipped)
-                or (old_entry.usable and not new_entry.usable)
-                for old_entry, new_entry in overlap_pairs
-            )
-            if not new_entries and not upgraded:
-                geometry_progress = older_fingerprint != current_fingerprint
-                if not geometry_progress:
-                    failed = retry_or_fail("history_scroll_no_progress")
-                    if failed is not None:
-                        return failed
-                    continue
-            candidate_entries = new_entries + combined + merged_entries[overlap:]
-            message_ids = [
-                entry.message.message_id for entry in candidate_entries
-                if entry.message.message_id
-            ]
-            if len(message_ids) != len(set(message_ids)):
-                return _history_failure(
-                    request, "history_identity_ambiguous", scope=older_view.read_scope,
-                    evidence=older_view.context_ref or evidence,
-                    draft_sha256=draft_sha256, restore=restore, latest=latest,
-                )
-            merged_entries = candidate_entries
-            merged_messages = _history_usable_messages(merged_entries)
-            current = older_view
-            current_signature = older_signature
-            current_fingerprint = older_fingerprint
-            retry_streak = 0
-            seen_fingerprints.add(older_fingerprint)
-            evidence = older_view.context_ref or evidence
-            merged_latest = _target_message_key(
-                merged_messages, ref=ref, conversation_key=request.conversation_key,
-                history_start=older_view.history_start_visible,
-            )
-            if merged_latest is not None:
-                latest = merged_latest
-            target_indexes, target_error = _history_target_candidates(
-                merged_messages, request=request, ref=ref,
-                target_content=target_inbound_content,
-            )
-            if target_error is not None:
-                return _history_failure(
-                    request, target_error, scope=current.read_scope, evidence=evidence,
-                    draft_sha256=draft_sha256, restore=restore, latest=latest,
-                )
-            if target_indexes:
+            if matches:
+                matched_at = index
+                anchor_index = matches[0]
+                below = view_text[index + 1:]
+                suffix = _merge_anchor_suffix(below, suffix)
+                evidence_ref = current.context_ref or evidence_ref
                 break
-            if older_view.history_start_visible is True:
-                return _history_failure(
-                    request, "history_target_not_found", scope=current.read_scope,
-                    evidence=evidence, draft_sha256=draft_sha256, restore=restore,
-                    latest=latest,
-                )
-    if not target_indexes:
-        return _history_failure(
-            request, "history_target_not_found", scope=current.read_scope,
-            evidence=evidence, draft_sha256=draft_sha256, restore=restore,
-            latest=latest,
-        )
-    target_index = target_indexes[0]
-    after_records, after_identity_unavailable = _collect_unmatched_outbounds(
-        merged_messages, ref=ref, conversation_key=request.conversation_key,
-        known_outbound_keys=known_outbound_keys,
-        known_outbound_messages=known_outbound_messages,
-        pending_outgoing_text=pending_outgoing_text,
-        top_action_context=top_action_context, after_index=target_index,
-    )
-    overall_records, overall_identity_unavailable = _collect_unmatched_outbounds(
-        merged_messages, ref=ref, conversation_key=request.conversation_key,
-        known_outbound_keys=known_outbound_keys,
-        known_outbound_messages=known_outbound_messages,
-        pending_outgoing_text=pending_outgoing_text,
-        top_action_context=top_action_context,
-    )
-    after_keys = [record[1] for record in after_records]
-    after_texts = [record[2] for record in after_records]
-    after_contents = [record[3] for record in after_records]
-    overall_keys = [record[1] for record in overall_records]
-    overall_texts = [record[2] for record in overall_records]
-    if after_identity_unavailable or overall_identity_unavailable:
-        return _history_failure(
-            request, "outbound_identity_unavailable", scope=current.read_scope,
-            evidence=evidence, draft_sha256=draft_sha256, restore=restore,
-            latest=latest, target_visible=True, outbound_after=after_keys,
-            outbound_after_texts=after_texts, outbound_after_contents=after_contents,
-            outbound_after_identity_unavailable=after_identity_unavailable,
-        )
-    if len(after_records) == 1:
-        reply_index = after_records[0][0]
-        last_business_index = max(
-            (index for index, message in enumerate(merged_messages)
-             if message.direction != MessageDirection.SYSTEM),
-            default=-1,
-        )
-        if last_business_index != reply_index:
-            return _history_failure(
-                request, "latest_tail_changed", scope=current.read_scope,
-                evidence=evidence, draft_sha256=draft_sha256, restore=restore,
-                latest=latest, target_visible=True, outbound_after=after_keys,
-                outbound_after_texts=after_texts, outbound_after_contents=after_contents,
+        if matched_at is not None:
+            break
+        suffix = _merge_anchor_suffix(view_text, suffix)
+        if current.history_start_visible is True:
+            break
+        if _remaining(deadline) <= 0:
+            return _anchor_failure(
+                request, "budget_exhausted", scope=current.read_scope,
+                evidence=current.context_ref, draft_sha256=draft_sha256,
+                restore=restore, exhausted=True,
             )
-    return _result(
-        request, "verified", "answered_external" if overall_keys else None,
-        latest=latest, outbound=overall_keys, outbound_texts=overall_texts,
-        scope="current_viewport_plus_history", complete=True, restore=restore,
-        evidence=evidence, draft_sha256=draft_sha256, target_inbound_visible=True,
-        outbound_after=after_keys, outbound_after_texts=after_texts,
-        outbound_after_contents=after_contents,
-        outbound_after_identity_unavailable=after_identity_unavailable,
+        try:
+            older = actions.scroll_conversation(
+                "up", timeout_s=_remaining(deadline), expected_ref=ref,
+            )
+        except BossActionError as error:
+            reason = (
+                "budget_exhausted" if error.reason == "timeout"
+                else (error.reason or "action_failed")
+            )
+            return _anchor_failure(
+                request, reason, scope=current.read_scope,
+                evidence=current.context_ref, draft_sha256=draft_sha256,
+                restore=restore, exhausted=reason == "budget_exhausted",
+            )
+        older_signature = _anchor_view_signature(older.messages)
+        if older_signature == current_signature or older_signature in seen_signatures:
+            current = older
+            break
+        seen_signatures.add(older_signature)
+        current = older
+        current_signature = older_signature
+
+    if anchor_index is None:
+        return _anchor_failure(
+            request, "local_history_anchor_not_found", scope=current.read_scope,
+            evidence=current.context_ref, draft_sha256=draft_sha256, restore=restore,
+        )
+    if anchor_index < target_index:
+        return _anchor_failure(
+            request, "outbound_order_unproven", scope=current.read_scope,
+            evidence=evidence_ref or current.context_ref, draft_sha256=draft_sha256,
+            restore=restore, target_visible=True,
+        )
+    if anchor_index != len(local_rows) - 1:
+        return _anchor_failure(
+            request, "local_history_anchor_conflict", scope=current.read_scope,
+            evidence=evidence_ref or current.context_ref, draft_sha256=draft_sha256,
+            restore=restore, target_visible=True,
+        )
+
+    candidate_records: list[tuple[int, str, str]] = []
+    other_outbound_texts: list[str] = []
+    for index, message in enumerate(suffix):
+        if (message.direction != MessageDirection.OUTBOUND
+                or message.type != MessageType.TEXT
+                or not isinstance(message.content, str) or not message.content):
+            continue
+        digest = hashlib.sha256(message.content.encode("utf-8")).hexdigest()
+        if digest != anchor.reply_sha256:
+            other_outbound_texts.append(message.content)
+            continue
+        message_key = outbound_message_key_for_view(
+            ref, request.conversation_key, suffix, index,
+        )
+        if not isinstance(message_key, str) or not message_key.strip():
+            return _anchor_failure(
+                request, "outbound_identity_unavailable", scope=current.read_scope,
+                evidence=evidence_ref or current.context_ref,
+                draft_sha256=draft_sha256, restore=restore, target_visible=True,
+            )
+        if message_key in known_outbound_keys:
+            continue
+        candidate_records.append((index, message_key, message.content))
+    if len(candidate_records) > 1:
+        return _anchor_failure(
+            request, "outbound_matches_multiple", scope=current.read_scope,
+            evidence=evidence_ref or current.context_ref, draft_sha256=draft_sha256,
+            restore=restore, target_visible=True,
+        )
+    if not candidate_records:
+        reason = "outbound_text_mismatch" if other_outbound_texts else "outbound_matches_zero"
+        return _anchor_failure(
+            request, reason, scope=current.read_scope,
+            evidence=evidence_ref or current.context_ref, draft_sha256=draft_sha256,
+            restore=restore, target_visible=True,
+        )
+    _index, message_key, content = candidate_records[0]
+    return _anchor_verified_result(
+        request, message_key=message_key, content=content,
+        evidence=evidence_ref or current.context_ref, restore=restore,
+        draft_sha256=draft_sha256,
     )
 
 
@@ -1499,10 +1188,10 @@ def _verify_chat(
     pending_outgoing_text: str | None,
     restore: str,
     top_action_context: TopActionContext = TopActionContext(),
-    history_scan: bool = False,
-    target_inbound_content: str | None = None,
+    sent_anchor: SentReplyAnchor | None = None,
+    local_history: tuple[LocalHistoryMessage, ...] = (),
 ) -> InboxVerifyResult:
-    """核对会话身份、最新尾部与未记录人工出站；手动回复面向整个会话，不绑定旧目标消息。"""
+    """核对会话身份；普通模式核对尾部与未记录人工出站，锚点模式定位已发送证据。"""
 
     located = actions.locate_message(timeout_s=_remaining(deadline), ref=ref)
     if located.status != "found":
@@ -1511,6 +1200,13 @@ def _verify_chat(
         return _result(request, "blocked", "unsupported_page", restore=restore)
     view = actions.read_conversation(timeout_s=_remaining(deadline), expected_ref=ref)
     draft_sha256 = chat_input_draft_sha256(view.ui_xml)
+    if sent_anchor is not None:
+        return _verify_chat_anchor(
+            actions, request, deadline=deadline, ref=ref, view=view,
+            draft_sha256=draft_sha256, restore=restore,
+            known_outbound_keys=known_outbound_keys,
+            local_history=local_history, anchor=sent_anchor,
+        )
     tail_proved = view.latest_tail_visible is True
     if not tail_proved:
         # 真机 XML 无尾部标记：以下滚签名不变补足尾部证据，再以沉降视图核对最新上下文。
@@ -1520,12 +1216,6 @@ def _verify_chat(
                 list(view.messages), ref=ref, conversation_key=request.conversation_key,
                 history_start=view.history_start_visible,
             )
-            if history_scan:
-                return _history_failure(
-                    request, "latest_tail_not_visible", scope=view.read_scope,
-                    evidence=view.context_ref, draft_sha256=draft_sha256,
-                    restore=restore, latest=reason_latest,
-                )
             return _result(
                 request, "unverified", "latest_tail_not_visible",
                 latest=reason_latest,
@@ -1538,16 +1228,6 @@ def _verify_chat(
         list(view.messages), ref=ref, conversation_key=request.conversation_key,
         history_start=view.history_start_visible,
     )
-    if history_scan:
-        return _verify_chat_history(
-            actions, request, deadline=deadline, ref=ref, view=view, latest=latest,
-            draft_sha256=draft_sha256, restore=restore,
-            known_outbound_keys=known_outbound_keys,
-            known_outbound_messages=known_outbound_messages,
-            pending_outgoing_text=pending_outgoing_text,
-            top_action_context=top_action_context,
-            target_inbound_content=target_inbound_content,
-        )
     if not _business_signature(view.messages):
         return _result(
             request, "unverified", "target_message_unavailable", latest=None,
@@ -1679,8 +1359,8 @@ def run_inbox_verify(
     freshness_only: bool = False,
     top_action_context: TopActionContext | None = None,
     defer_filter_restore: bool = False,
-    scan_history_for_target: bool = False,
-    target_inbound_content: str | None = None,
+    sent_anchor: SentReplyAnchor | None = None,
+    local_history: tuple[LocalHistoryMessage, ...] = (),
 ) -> InboxVerifyResult:
     """只读核对单条 Inbox 待办；不写库、不发送，动作均限定在绑定 serial。
 
@@ -1688,9 +1368,10 @@ def run_inbox_verify(
     只读当前聊天一次，不导航、列表扫描或滚动，保证待点击控件布局不变。
     ``defer_filter_restore=True`` 仅供 Inbox reply 在已清除原筛选且核对通过时
     保持目标聊天打开以便发送，由调用方在发送或放弃后恢复原筛选。
-    ``scan_history_for_target=True`` 仅用于显式确认已发送核对：从已证明的最新
-    尾部开始向上有界只读滚动并拼接重叠视口，直到唯一找到目标入站；目标或尾部
-    无法证明时返回 blocked，不猜测顺序。
+    ``sent_anchor`` 仅用于显式确认已发送核对：从聊天底部向上逐条比对本地
+    ``local_history`` 文本锚点，命中第一条本地已有锚点即停，仅核对锚点之后到
+    最底部的新增后缀中的唯一哈希匹配出站；无锚点、身份、顺序或唯一性不足返回
+    blocked，不猜测。
     """
 
     if not isinstance(request, InboxVerifyInput):
@@ -1701,14 +1382,13 @@ def run_inbox_verify(
         raise ValueError("inbox_verify_freshness_invalid")
     if type(defer_filter_restore) is not bool:
         raise ValueError("inbox_verify_filter_defer_invalid")
-    if type(scan_history_for_target) is not bool:
-        raise ValueError("inbox_verify_history_scan_invalid")
-    if target_inbound_content is not None and (
-        not isinstance(target_inbound_content, str) or not target_inbound_content.strip()
-    ):
-        raise ValueError("inbox_verify_target_content_invalid")
-    if freshness_only and scan_history_for_target:
-        raise ValueError("inbox_verify_history_scan_conflict")
+    if sent_anchor is not None and not isinstance(sent_anchor, SentReplyAnchor):
+        raise ValueError("inbox_verify_sent_anchor_invalid")
+    if freshness_only and sent_anchor is not None:
+        raise ValueError("inbox_verify_sent_anchor_conflict")
+    if (not isinstance(local_history, tuple)
+            or any(not isinstance(row, LocalHistoryMessage) for row in local_history)):
+        raise ValueError("inbox_verify_local_history_invalid")
     if not isinstance(known_outbound_keys, frozenset) or any(
         not isinstance(key, str) or not key for key in known_outbound_keys
     ):
@@ -1756,8 +1436,8 @@ def run_inbox_verify(
                     known_outbound_messages=known_outbound_messages,
                     pending_outgoing_text=pending_outgoing_text, restore="not_needed",
                     top_action_context=top_action_context,
-                    history_scan=scan_history_for_target,
-                    target_inbound_content=target_inbound_content,
+                    sent_anchor=sent_anchor,
+                    local_history=local_history,
                 )
         if page.kind != PageKind.MESSAGES:
             page = actions.open_messages(timeout_s=_remaining(deadline))
@@ -1855,8 +1535,8 @@ def run_inbox_verify(
                         known_outbound_messages=known_outbound_messages,
                         pending_outgoing_text=pending_outgoing_text, restore="not_needed",
                         top_action_context=top_action_context,
-                        history_scan=scan_history_for_target,
-                        target_inbound_content=target_inbound_content,
+                        sent_anchor=sent_anchor,
+                        local_history=local_history,
                     )
         if filter_cleared:
             if defer_filter_restore and result.status == "verified":
@@ -1921,6 +1601,7 @@ def run_inbox_verify(
 
 __all__ = [
     "InboxVerifyInput", "InboxVerifyResult", "KnownOutboundMessage", "KnownTopAction",
-    "TopActionContext", "known_outbound_from_rows", "run_inbox_verify",
+    "LocalHistoryMessage", "SentReplyAnchor", "TopActionContext",
+    "known_outbound_from_rows", "local_history_from_rows", "run_inbox_verify",
     "top_action_context_from_record",
 ]

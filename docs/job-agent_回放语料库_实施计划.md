@@ -1,6 +1,6 @@
 # job-agent 回放语料库
 
-回放语料库把本机采集的 Android XML、PNG 和前台信息整理为 catalog，供解析器、只读设备替身和少量合成工作流预演使用。它是确定性验收门禁的页面解析/回放层，帮助贡献者在没有手机的情况下复现页面解析回归；回放结果不冒称为“真机通过”，也不替代直连手机的设备层测试。当前状态（2026-12-25）：`tests/replay/test_candidates_replay.py` 的 dialog 严格帧用例已补充自包含合成严格 dialog 夹具（`DialogCandidateReplayTests`），无本机严格 dialog 帧时也自包含执行，不再 skip；`--full` 与根 `unittest discover -s tests` 同入口，当前基线 1192 收集，本机带 `data/` 语料时 skipped=0、failed=0、result=passed、coverage=complete（本工作树无本机语料 47 skip）。新克隆/CI 缺语料时依赖本机语料的 corpus 用例仍会显式 skip（环境边界，不是本机门禁 skip；跳过不代表覆盖通过）；真实时序与发送/删除边界见下。修正记录见 [剩余验收任务实施计划](job-agent_剩余验收任务_实施计划.md)。
+回放语料库把本机采集的 Android XML、PNG 和前台信息整理为 catalog，供解析器、只读设备替身和少量合成工作流预演使用。它是确定性验收门禁的页面解析/回放层，帮助贡献者在没有手机的情况下复现页面解析回归；回放结果不冒称为“真机通过”，也不替代直连手机的设备层测试。当前状态（2026-12-25）：`tests/replay/test_candidates_replay.py` 的 dialog 严格帧用例已补充自包含合成严格 dialog 夹具（`DialogCandidateReplayTests`），无本机严格 dialog 帧时也自包含执行，不再 skip；`--full` 与根 `unittest discover -s tests` 同入口，当前基线 1341 收集，本机带 `data/` 语料时 skipped=0、failed=0、result=passed、coverage=complete（本工作树无本机语料 47 skip）。新克隆/CI 缺语料时依赖本机语料的 corpus 用例仍会显式 skip（环境边界，不是本机门禁 skip；跳过不代表覆盖通过）；真实时序与发送/删除边界见下。修正记录见 [剩余验收任务实施计划](job-agent_剩余验收任务_实施计划.md)。
 
 ```mermaid
 flowchart TD
@@ -28,7 +28,7 @@ flowchart TD
 - 只读 `ReplayDevice` 覆盖设备读取动作；默认拒绝设备写操作，不启动 ADB 子进程、不联网、不调用真实模型。
 - 序列回放使用显式 JSON 转移表。只有测试明确启用 `allow_virtual_transitions=True` 且命中已校验的转移时，内存帧才会推进；未命中会报错且不推进。
 - 未读图的 target、批量筛选/扫描、回复顺序、顶部动作和拒绝删除等场景有合成预演。合成帧不证明真实发送、删除或连续页面时序。
-- 纯合成结构帧覆盖聊天视口裁切/空残片、内部裁切/重复 ID/缺 bounds、普通页面通用覆盖字段、真正 `cl_match_sheet` 建议层、内嵌附件请求卡、瞬态 unknown→目标页及多屏滚动的重叠/缺口/无进展虚拟转移；不依赖本机 `data/`，也不证明真实页面几何、动画、输入法或实机行为。
+- 纯合成结构帧覆盖聊天空卡片残片、未知方向卡片、日期/系统行、缺 bounds、普通页面通用覆盖字段、真正 `cl_match_sheet` 建议层、内嵌附件请求卡、瞬态 unknown→目标页及多屏滚动的视口变化/无进展虚拟转移；不依赖本机 `data/`，也不证明真实页面几何、动画、输入法或实机行为。
 
 标签预筛可由维护流程单独运行，可能调用配置的模型；回放断言本身不调用真实模型。虚拟转移仅在测试显式启用后可用。语料用例因缺少或无法验证所需本机文件而 `skip` 时，门禁会单独报告 skip，不能视作通过。
 
@@ -70,7 +70,7 @@ catalog 记录 producer、帧配对状态、页面类别、标签置信度和可
 
 1. **先留存本机现场证据**：截图、UI XML、前台/尺寸记录只写到本机忽略的 `data/` 目录，不进入 Git、提交信息或公开报告；现场文件可能含真实身份/聊天/公司信息，不得直接复制到测试目录。
 2. **本机真实语料更新（可选，只留本机）**：需要做本机真实帧回放时，把获准本机保存的取证按既有 producer 模板放入 `data/acceptance/`，运行 `python -m tests.replay.build_catalog` 重建 `data/analysis/replay/catalog.json`（重建会保留白名单标签字段）。真实帧与 catalog 只留在本机 `data/`；不要提交真实 XML/PNG、catalog、绝对路径或正文。`--full` 在带本机语料的环境应保持 `failed=0`、`skipped=0`。
-3. **抽取脱敏结构合成帧**：从问题中只抽象会影响解析/决策/几何的结构特征（如首尾/内部裁切、空卡片残片、未知方向非文本卡片、系统行/日期/卡片、通用 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 字段、`cl_match_sheet` 建议层、内嵌附件请求卡、瞬态 unknown、多屏滚动重叠/缺口/无进展），在 `tests/replay/sequence_fixtures.py` 用纯合成 helper（`synthetic_chat_xml`/`synthetic_chat_entry`/`synthetic_generic_overlay_fields_xml`/`synthetic_inline_attachment_card_xml`/`synthetic_job_detail_xml`/`synthetic_unknown_page_xml`/`synthetic_frame`/`synthetic_catalog`/`synthetic_sequence_file`）构造。全部文本、ID、包名和页面内容虚构，PNG 为最小合成图，catalog 用临时目录与合法 v1 元数据（严格/确认标签）；不得粘贴真实正文、姓名、公司、联系方式、文件名或截图。
+3. **抽取脱敏结构合成帧**：从问题中只抽象会影响解析/决策/几何的结构特征（如空卡片残片、未知方向非文本卡片、系统行/日期/卡片、缺 bounds、通用 `tv_desc`/`tv_reason`/`btn_go`/`iv_close` 字段、`cl_match_sheet` 建议层、内嵌附件请求卡、瞬态 unknown、多屏滚动视口变化/无进展），在 `tests/replay/sequence_fixtures.py` 用纯合成 helper（`synthetic_chat_xml`/`synthetic_chat_entry`/`synthetic_generic_overlay_fields_xml`/`synthetic_inline_attachment_card_xml`/`synthetic_job_detail_xml`/`synthetic_unknown_page_xml`/`synthetic_frame`/`synthetic_catalog`/`synthetic_sequence_file`）构造。全部文本、ID、包名和页面内容虚构，PNG 为最小合成图，catalog 用临时目录与合法 v1 元数据（严格/确认标签）；不得粘贴真实正文、姓名、公司、联系方式、文件名或截图。
 4. **补不依赖本机语料的回归**：在既有 `tests/replay/test_*.py` 增加纯合成用例，使用临时目录/临时 catalog/已校验序列；断言解析结果、页面分类、虚拟调用/写尝试、未命中不推进以及子进程/网络零派发。新增合成用例不得 `skip`，也不得读取或依赖 `data/` 内容；既有真实语料用例仍按 `catalog_usable`/`corpus_available` 条件运行，无本机语料环境只保留既有 47 个 corpus skip。
 5. **验证与登记**：在仓库根运行回放子集与根 discovery、`python scripts/replay_gate.py --full`（本工作树无本机语料应 `failed=0` 且 skip 不增加）与 Ruff；如确需新增 skip，必须说明原因并纳入跳过清单流程，不得以跳过或放宽断言换取通过。
 6. **汇报口径**：合成结构回放、本机真实语料回放与真机观察分开记录。前两者都是确定性门禁结果，不得称为“真机通过”；真机只作现场观察、发布冒烟与问题发现，结果单列。提交前按公开仓库隐私检查确认无真实页面文本、真实身份、`data/` 内容或凭据。

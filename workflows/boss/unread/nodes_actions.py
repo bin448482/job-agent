@@ -141,7 +141,7 @@ class _UnreadActionNodes(_UnreadGraphActionRecords, _UnreadNodeBase):
                     prefetch.get("previous") if prefetch is not None
                     else records.previous_hr_decision(owner.connection, message_key)
                 )
-                # 消息键相同也可能有新的出站内容或补读到不同历史，按模型所见快照复用决定。
+                # 消息键相同也可能有新的出站内容或同步到不同后缀，按模型所见快照复用决定。
                 material = prefetch.get("material") if isinstance(prefetch, dict) else None
                 recorded_outbound = _recorded_outbound_contents(material)
                 if material is None and prefetch is None:

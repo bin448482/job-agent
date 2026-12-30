@@ -104,10 +104,6 @@ class Message:
     timestamp_text: str | None = None
     order: int = 0
     bounds: tuple[int, int, int, int] | None = None
-    # 仅表示该消息节点位于当前视口首/尾且几何边界被视口裁切；默认不标记。
-    boundary_clipped: bool = False
-    # 表示该节点（含视口内部节点）存在明确几何越界裁切；默认不标记。
-    geometry_clipped: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,7 +117,6 @@ class ConversationView:
     missing_or_truncated: tuple[str, ...] = ()
     context_ref: str | None = None
     unread_effect: str | None = None
-    overlap_evidence: tuple[str, ...] = ()
     page: PageState | None = None
 
     history_start_visible: bool = False

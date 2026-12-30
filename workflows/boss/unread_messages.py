@@ -193,8 +193,8 @@ def _capture_view(capture: dict[str, Any], ref: ConversationRef,
                   material: dict[str, Any] | None = None) -> ConversationView | tuple[ConversationView, dict[str, str]]:
     """恢复采集契约为 LLM 可读视口，并把消息证据键绑定到对应行。
 
-    语义判断使用「补读历史 + 最新视口」的合并上下文；最新视口仍保持在后半段，
-    目标消息键和发送前核对仍只按快照 ``messages`` 的最新视口计算。
+    语义判断使用「本地历史 + 已同步新增后缀 + 最新视口」的合并上下文；最新视口
+    仍保持在后半段，目标消息键和发送前核对仍只按快照 ``messages`` 的最新视口计算。
     """
 
     rows = capture.get("messages")
@@ -353,7 +353,7 @@ def _disclosure_status(
 ) -> str:
     """判断同会话历史出站是否已发送完整披露句或批准项目链接。
 
-    同时检查本次采集的历史/最新视口与业务库已记录/已核实出站；新职位
+    同时检查本次采集的已同步后缀/最新视口与业务库已记录/已核实出站；新职位
     仅含个人主页的招呼不会命中原披露句或项目链接。未找到明确证据时按
     既有安全合同返回 unknown（调用方保守按未披露追加一次）。
     """

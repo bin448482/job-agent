@@ -189,22 +189,22 @@ W1 已建立现场问题回归清单；W2 提供页面构造和设备替身；W3
 
 | 文件 | 物理行 | 方法 | 优先检查 |
 |---|---:|---:|---|
-| `test_inbox_reply_flow.py` | 3,711 | 47 | 历史构造、SQL 和核对后状态 |
-| `test_top_actions.py` | 2,642 | 60 | 授权组合、动作顺序、禁止动作 |
+| `test_inbox_reply_flow.py` | 3,137 | 48 | 本地历史锚点、目标/顺序/唯一性与幂等 |
+| `test_top_actions.py` | 2,662 | 61 | 授权组合、动作顺序、禁止动作 |
 | `test_boss_navigation.py` | 2,420 | 73 | 页面变体、重复控件、唯一点击 |
-| `test_new_jobs.py` | 2,001 | 26 | 旧 operation、重复职位、继续批次 |
+| `test_new_jobs.py` | 2,012 | 26 | 旧 operation、重复职位、继续批次 |
 | `test_inbox_verify_and_records.py` | 1,947 | 38 | 页面工厂、核对证据、幂等与记录 |
-| `test_semantic_decision.py` | 1,640 | 40 | 决策矩阵的交叉条件与期望 |
+| `test_semantic_decision.py` | 1,904 | 42 | 决策矩阵的交叉条件与期望 |
 
-六个文件合计 14,361 行，占约 28.4%。文件长度用于安排阅读顺序，不能推算实际节省量。
+六个文件合计 14,082 行。文件长度用于安排阅读顺序，不能推算实际节省量。
 
-### 5.4 Inbox 长历史核对：优先共享结果检查
+### 5.4 Inbox 已发送核对：当前本地历史锚点测试
 
-三个方法分别覆盖[普通长历史](../tests/test_workflows/test_inbox_reply_flow.py#L2611)、[边界裁切](../tests/test_workflows/test_inbox_reply_flow.py#L2726)、[空残片及未知卡片](../tests/test_workflows/test_inbox_reply_flow.py#L2859)。重复窗口集中于约 2670、2804 和 2943 行。已有 `_history_view`、`_history_actions`、`_assert_history_scroll`、`_run_confirmed_sent`，可以沿用类内组织方式。
+旧长历史视口重叠拼接/裁切/回弹实现、旧三个长历史测试及 `_history_view`、`_history_actions`、`_assert_history_scroll` 等旧 helper 已随 `reconcile-anchor-rewrite` 删除，不再作为现行合同或测试索引。当前 `test_inbox_reply_flow.py` 以 `test_confirmed_sent_anchor_*` 合成回归覆盖本地 `hr_messages` 底部向上锚点与新增后缀核对（`_anchor_view`、`_anchor_actions`、`_assert_anchor_scroll_calls`、`_assert_anchor_sent_converged`、`_run_confirmed_sent` 共享夹具）。
 
 **可提取：** 读取指定决定行，校验 `performed`、`sent`、`confirmed_sent`、目标入站可见、预期出站键、唯一新增出站、正文一致和 `new_outbound_verified` 分类。仅提取各方法完全一致的部分，直接传入独立预期值。
 
-**继续就地验证：** 各屏输入、完整历史拼接预期、重叠与裁切、滚动次数和参数、出站总数差异、重复核对幂等、零输入零发送。辅助方法不得从实际数据库结果反推预期值。抽取后故意让合成预期键不匹配，确认每个相关场景仍能指出错误，再恢复正确输入。
+**继续就地验证：** 各合成视口输入、本地锚点后缀预期、卡片/系统元数据忽略、无固定滚动参数、目标/顺序/锚点冲突、哈希不符、预算耗尽、重复核对幂等、零输入零发送。辅助方法不得从实际数据库结果反推预期值。抽取后故意让合成预期键不匹配，确认每个相关场景仍能指出错误，再恢复正确输入。
 
 ### 5.5 新职位与 W3：先建立断言承接表
 
@@ -535,17 +535,9 @@ python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.t
 - **未做对照**：未执行第 4.2/第 8 节要求的「原始 / 仅确定性时钟 / 仅临时库模板 / 两者合用」四组独立对照，因此只能证明本次组合改动的整体收益，不能拆分确定性时钟与临时库模板各自的单项贡献，也不宣称报告 §4.2/§8 的 W8 已全部完成。
 - **时钟边界**：`ClockTestCase` 在每个用例 cleanup 中恢复进程级 `time.monotonic`/`time.sleep`；该替换不可用于证明真实线程调度或真实超时行为，同进程内不要并跑依赖真实时钟的用例。
 
-### 13.2 W9 Inbox 长历史核对共享
+### 13.2 W9/W10 旧长历史测试退场与本地锚点测试
 
-提交 `5c1a813` 将三个 confirmed-sent 长历史测试中完全一致的结果核对提取为共享 helper `_assert_confirmed_sent_history_converged`（`tests/test_workflows/test_inbox_reply_flow.py`，从 2611 行起），直接接收各测试独立构造的 `expected_key`、`reply_text`、`expected_outbound_total`、`expected_scroll_calls` 等预期值，不从实际数据库结果反推预期。改动为 +68/−122 行，净减 54 行；`InboxReplyFlowTests` 的测试方法数保持 47。
-
-| 场景 / 测试方法 | 独有输入（历史条数 / 视图 / 裁切或残片 / 目标索引） | 独立预期键来源 | 滚动次数 | 唯一新增出站 / 出站总数 | 就地保留断言 |
-|---|---|---:|---:|---:|---|
-| 普通长历史 `test_confirmed_sent_scans_long_history_and_converges_without_sending` | 完整历史 6 条；视图 4 个（1 尾部 + 3 滚动）；无边界裁切；目标索引 5；含既有已知出站 | 测试内自行构造 `full_history` 后调用 `outbound_message_key_for_view(ref, _, full_history, 5)` | 3 | 1 / 2 | 重复调用返回 `confirmed_sent`/`already_closed`、`changed=False`、`repeat_send` 未调用、`read_conversation`/`inspect_page`/`scroll_conversation` 未调用；输入与历史构造保留在测试内 |
-| 边界裁切 `test_confirmed_sent_scans_clipped_boundary_history_and_converges_without_sending` | 完整历史 7 条；视图 3 个（1 尾部 + 2 滚动）；视图含 `boundary_clipped=True` 的局部/空残片与 `missing=("message_type_unresolved",)`；目标索引 6；含既有已知出站 | 测试内自行构造 `full_history` 后调用 `outbound_message_key_for_view(ref, _, full_history, 6)` | 2 | 1 / 2 | 重复调用 `already_closed`、`changed=False`、`repeat_send`/`read_conversation`/`scroll_conversation` 未调用；裁切标记与缺失原因保留在测试内 |
-| 真机式空残片/未知方向卡片 `test_confirmed_sent_tolerates_real_clipped_empty_card_and_unknown_card_history` | 完整历史 8 条；视图 3 个（1 尾部 + 2 滚动）；含无 `boundary_clipped` 标记的空卡片 `boundary_empty_card()` 与 UNKNOWN 方向的 `CARD`（带 bounds）；目标索引 7；本场景无既有已知出站 | 测试内自行构造 `full_history` 后调用 `outbound_message_key_for_view(ref, _, full_history, 7)` | 2 | 1 / 1 | 重复调用 `already_closed`、`changed=False`、`repeat_send`/`read_conversation`/`scroll_conversation` 未调用；空卡片、未知方向卡片与 bounds 构造保留在测试内 |
-
-**注错验证**：临时注入错误的 `expected_key` 后，三个相关测试 3/3 FAIL，失败标题分别定位到 `long_history`、`clipped_boundary`、`real_clipped_empty_card`；恢复正确输入后 `tests.test_workflows.test_inbox_reply_flow` 47/47 OK。helper 仍核对 `send_text` 零调用、`performed`/`sent`/`confirmed_sent`、目标入站可见、唯一新增出站（正文一致、`new_outbound_verified`）、待办 `answered` 及无未决发送，动作次数与滚动参数由各测试的独立预期值约束。
+`reconcile-reply --confirmed-sent` 已按 Owner 确认的“聊天底部向上比对本地 `hr_messages` 历史，命中首个本地锚点即停，仅核对新增后缀”重做并删除旧 `_verify_chat_history` 视口重叠拼接栈、固定滑动量常量与旧 `_history_*` helper；对应旧长历史/裁切/回弹测试与 `_assert_confirmed_sent_history_converged` 一并删除，不再作为当前合同。现行 `test_inbox_reply_flow.py` 以本地历史锚点与新增后缀核对、目标缺失/重复/内容不符、无锚点/锚点冲突、多候选、哈希不符、顺序不清、预算耗尽、大卡片/变长消息与幂等回归覆盖；各测试独立断言数据库结果、零写入与零发送，不以实际数据库结果反推预期。
 
 ### 13.3 门禁与保护边界
 
@@ -668,7 +660,7 @@ python -m unittest tests.test_workflows.test_new_jobs.NewJobBudgetReserveTests.t
 
 | 组 | 对照 | 结论 | 双方各自独立断言（摘要） |
 |---|---|---|---|
-| 1 | `test_inbox_reply_flow` vs `test_inbox_verify_and_records` | 保留 | Flow 承担发送入口/设备帧、unknown 不重放与草稿保护、长历史扫描与 `has_unresolved_inbox_send` 收尾；Records 承担记录层 `RecordError` 细分与幂等返回值、尾部证明/外部人工出站判定、顶部入口及 `unknown_send` 收敛、未读审核项 |
+| 1 | `test_inbox_reply_flow` vs `test_inbox_verify_and_records` | 保留 | Flow 承担发送入口/设备帧、unknown 不重放与草稿保护、本地历史锚点/新增后缀核对与 `has_unresolved_inbox_send` 收尾；Records 承担记录层 `RecordError` 细分与幂等返回值、尾部证明/外部人工出站判定、顶部入口及 `unknown_send` 收敛、未读审核项 |
 | 2 | `test_semantic_decision` vs `test_top_actions` | 保留 | Semantic 承担模型输出到 `role_fit`/`intent`/文案/`skip_top_actions` 及 `job_context`/模型错误；Top Actions 承担动作节点二次门控零副作用、legacy 状态与路由、持久化计数、固定确认句实际发送、holding 恢复/顶部交互/settled/hold |
 | 3 | `test_visual_review` vs `test_llm_visual_review` | 保留 | Workflow 承担 fallback/always 模式、句柄与并发/重试/路由接线；LLM 承担审核点注册、观察/帧/身份/前台/拼制协议与调用点图像脱敏；两组仅共享领域名 |
 | 4 | `test_unread_recovery` vs `test_unread_graph_replay` | 保留 | Recovery 承担假运行时分支、恢复重试与上限、审计失败、恢复筛选复用、恢复计划白名单、待接放弃与记录合同；Graph Replay 承担真实图端到端虚拟点击序列、批量筛选、同名两公司、顶部动作、临时存储与零子进程/网络 |

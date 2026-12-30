@@ -770,6 +770,35 @@ def recorded_outbound_messages(
     ]
 
 
+def recorded_history_messages(
+    conn: sqlite3.Connection, conversation_key: str,
+) -> list[dict[str, Any]]:
+    """读取同会话全部已保存历史消息，供底部向上本地锚点比对只读使用。"""
+
+    if not isinstance(conversation_key, str) or not conversation_key.strip():
+        raise InboxQueryError("inbox_conversation_key_invalid")
+    try:
+        rows = conn.execute(
+            """SELECT message_key, direction, message_type, content, classification
+               FROM hr_messages
+               WHERE conversation_key = ?
+               ORDER BY observed_at, id""",
+            (conversation_key,),
+        ).fetchall()
+    except sqlite3.Error as error:
+        raise _inbox_error("inbox_query_failed", error) from None
+    return [
+        {
+            "message_key": str(row["message_key"]),
+            "direction": row["direction"] if isinstance(row["direction"], str) else "",
+            "message_type": row["message_type"] if isinstance(row["message_type"], str) else "",
+            "content": row["content"] if isinstance(row["content"], str) else "",
+            "classification": row["classification"] if isinstance(row["classification"], str) else None,
+        }
+        for row in rows
+    ]
+
+
 def recorded_top_action_context(
     conn: sqlite3.Connection, conversation_key: str,
 ) -> dict[str, Any]:
@@ -958,6 +987,7 @@ def cleanup_pending_followup_for_ref(conn: sqlite3.Connection, ref: Any) -> str 
 __all__ = [
     "has_unresolved_inbox_send",
     "recorded_outbound_messages",
+    "recorded_history_messages",
     "recorded_top_action_context",
     "boss_conversation_key",
     "cleanup_pending_followup_for_ref",
