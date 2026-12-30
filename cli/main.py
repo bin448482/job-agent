@@ -191,9 +191,10 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
     inbox_reconcile_reply.add_argument(
         "--confirmed-sent", action="store_true",
         help=(
-            "用户已明确人工确认该次回复已送达；仅只读核对目标入站后恰好一条未记录"
-            "文本出站且原文哈希匹配时收敛为已发送（与 --confirmed-not-sent 二选一，"
-            "必填，不能自动推断）"
+            "用户已明确人工确认该次回复已送达；仅从聊天底部向上比对本地已保存历史，"
+            "命中首条锚点即停并核对新增后缀中唯一原文哈希匹配且位于目标入站之后的"
+            "未记录文本出站，才收敛为已发送（与 --confirmed-not-sent 二选一，必填，"
+            "不能自动推断）"
         ),
     )
     inbox_reconcile_reply.add_argument("--max-seconds", default="90", help="本次只读核对总预算秒数（默认 90）")

@@ -27,7 +27,8 @@ from database import (
 from database.models import now_local_iso
 from database.queries import (
     InboxQueryError, _write_values, get_inbox_item, list_inbox_items,
-    recorded_outbound_messages, recorded_top_action_context,
+    recorded_history_messages, recorded_outbound_messages,
+    recorded_top_action_context,
 )
 from database.queries import SCHEMA_PATH
 from scripts.cleanup_schema import apply as apply_schema_cleanup
@@ -947,7 +948,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual({row["followup_id"] for row in pending}, {first, second})
 
     def test_recorded_outbound_messages_reads_full_conversation_history(self) -> None:
-        """已记录出站查询返回同会话全部出站键/类型/正文/分类，不含入站或他会话。"""
+        """已记录出站与全历史查询返回同会话有序消息，不含他会话且拒绝空键。"""
 
         key = "boss:contact:synthetic-outbound-history"
         other = "boss:contact:synthetic-other-history"
@@ -995,9 +996,21 @@ class DatabaseTests(unittest.TestCase):
             ],
         )
         self.assertEqual(recorded_outbound_messages(self.conn, "boss:contact:missing"), [])
-        with self.assertRaises(InboxQueryError) as error:
-            recorded_outbound_messages(self.conn, " ")
-        self.assertEqual(error.exception.reason, "inbox_conversation_key_invalid")
+        history = recorded_history_messages(self.conn, key)
+        self.assertEqual(
+            [(row["message_key"], row["direction"], row["message_type"],
+              row["content"], row["classification"]) for row in history],
+            [
+                ("in-1", "inbound", "text", "合成问题", "unread_hr_evidence_v1"),
+                ("out-opaque", "outbound", "text", "合成自动回复", "new_outbound_verified"),
+                ("out-visible", "outbound", "text", "合成可见出站", "unread_capture_outbound_v1"),
+            ],
+        )
+        self.assertEqual(recorded_history_messages(self.conn, "boss:contact:missing"), [])
+        for query in (recorded_outbound_messages, recorded_history_messages):
+            with self.assertRaises(InboxQueryError) as error:
+                query(self.conn, " ")
+            self.assertEqual(error.exception.reason, "inbox_conversation_key_invalid")
 
     def test_recorded_top_action_context_returns_latest_actions_and_reply_keys(self) -> None:
         """顶部动作上下文取各类型最新状态、同 operation 回复键与最近入站时间。"""

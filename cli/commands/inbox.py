@@ -805,7 +805,7 @@ def _device_command(args: Any) -> int:
                 if not _reply_message_key(item):
                     return failure("inbox_followup_unavailable", 1)
             elif subcommand == "reconcile-reply":
-                # 仅收敛用户明确确认未发出的历史 unknown 回复预占，不要求仍有 pending 待办。
+                # 仅收敛用户明确确认未发出/已发送的历史 unknown 回复预占，不要求仍有 pending 待办。
                 pass
             elif (item["followup_id"] is None or not item["message_key"]
                     or not pending_followups_for_conversation(connection, item["conversation_key"])):

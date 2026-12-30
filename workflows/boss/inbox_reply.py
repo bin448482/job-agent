@@ -18,12 +18,13 @@ from actions.boss.messages import (
 from actions.boss.types import BossActionError
 from database.queries import (
     get_inbox_item, has_unresolved_inbox_send, pending_followups_for_conversation,
-    recorded_outbound_messages, recorded_top_action_context,
+    recorded_history_messages, recorded_outbound_messages,
+    recorded_top_action_context,
 )
 from workflows.boss.inbox_verify import (
-    InboxVerifyInput, KnownOutboundMessage, TopActionContext, _outbound_view_status,
-    _prove_latest_tail, known_outbound_from_rows, run_inbox_verify,
-    top_action_context_from_record,
+    InboxVerifyInput, KnownOutboundMessage, SentReplyAnchor, TopActionContext,
+    _outbound_view_status, _prove_latest_tail, known_outbound_from_rows,
+    local_history_from_rows, run_inbox_verify, top_action_context_from_record,
 )
 from workflows.context import RunContext
 from workflows.records import (
@@ -559,10 +560,10 @@ def run_inbox_reconcile_reply(
 ) -> InboxReconcileReplyResult:
     """按用户显式确认未发出或已发送，经只读核对把 unknown 预占收敛为对应终态。
 
-    未发出模式要求 verified 且不存在任何未记录人工出站；已发送模式要求目标
-    入站可见、尾部已证明、目标入站之后恰好一条未记录文本出站且其原文哈希与
-    预留 `reply_sha256` 精确一致。两种模式都不发送、不点击、不输入或重放，
-    证据不足、身份不符或非 unknown 决定保持原记录。
+    未发出模式要求 verified 且不存在任何未记录人工出站；已发送模式以目标入站
+    原文与预留 `reply_sha256` 为锚点只读定位唯一哈希匹配出站，并证明其位于目标
+    入站之后。两种模式都不发送、不点击、不输入或重放，证据不足、身份不符或
+    非 unknown 决定保持原记录。
     """
 
     if not isinstance(request, InboxReconcileReplyInput):
@@ -680,8 +681,13 @@ def run_inbox_reconcile_reply(
     deadline = time.monotonic() + float(timeout_s)
     verify_options: dict[str, object] = {}
     if mode_sent:
-        verify_options["scan_history_for_target"] = True
-        verify_options["target_inbound_content"] = evidence["content"]
+        verify_options["sent_anchor"] = SentReplyAnchor(
+            target_content=evidence["content"],
+            reply_sha256=expected_reply_sha256,
+        )
+        verify_options["local_history"] = local_history_from_rows(
+            recorded_history_messages(ctx.connection, request.conversation_key),
+        )
     try:
         verified = run_inbox_verify(
             verify_request, actions=actions,
