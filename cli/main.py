@@ -216,7 +216,13 @@ def _make_parser(settings: Settings | None = None) -> argparse.ArgumentParser:
         "--all", action="store_true",
         help="仅与 --auto-verify-sent 连用：串行自动只读核对全部 unknown 人工回复预占",
     )
-    inbox_reconcile_reply.add_argument("--max-seconds", default="90", help="本次只读核对总预算秒数（默认 90）")
+    inbox_reconcile_reply.add_argument(
+        "--max-seconds", default="90",
+        help=(
+            "本次只读核对总预算秒数（默认 90）；自动模式（--auto-verify-sent 单条或 --all 批量）"
+            "传 0 表示整批无限总预算，但每个设备动作仍使用有限超时且不传 inf"
+        ),
+    )
     inbox_reconcile_reply.set_defaults(handler=inbox_command)
 
     # profile：纯本地画像初始化、导入、确认写回、渲染与待补汇总，不调用模型或设备。

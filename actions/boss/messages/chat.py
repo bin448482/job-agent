@@ -152,6 +152,39 @@ def _is_system_metadata_text(text: str | None) -> bool:
     return any(pattern.fullmatch(normalized) for pattern in _METADATA_TEXT_PATTERNS)
 
 
+def _status_only_row_state(node: ET.Element) -> str | None:
+    """识别仅承载送达/发送中等状态的独立元数据行，不作为消息参与差分。"""
+
+    descendants = tuple(node.iter())
+    if any(
+        _resource_suffix(child) in {"tv_content_text", "ll_card_view"}
+        for child in descendants
+    ):
+        return None
+    marker = " ".join(
+        child.attrib.get(name, "")
+        for child in descendants
+        for name in ("type", "resource-id", "class", "content-desc")
+    ).casefold()
+    if any(token in marker for token in _CARD_CONTAINER_MARKERS + _NON_TEXT_NODE_MARKERS):
+        return None
+    labels = _all_labels(node)
+    if not labels:
+        return None
+    if not all(
+        _is_system_metadata_text(label) or _status_text_state(label) is not None
+        for label in labels
+    ):
+        return None
+    status: str | None = None
+    for child in descendants:
+        for name in ("text", "content-desc", "content_description", "status", "state"):
+            state = _status_text_state(child.attrib.get(name))
+            if state is not None:
+                status = _merge_delivery_status(status, state)
+    return status
+
+
 def _message_type(node: ET.Element, labels: tuple[str, ...]) -> MessageType:
     """从 UI 资源或内容类型识别文本、卡片、图片和语音消息。
 
@@ -210,13 +243,15 @@ def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
         for row in recycler:
             if row.get("visible-to-user", "true") == "false":
                 continue
+            if _status_only_row_state(row) is not None:
+                continue
             descendants = tuple(row.iter())
             fields = {_resource_suffix(child) for child in descendants}
             marker = " ".join(
                 child.attrib.get(name, "")
                 for child in descendants for name in ("type", "resource-id", "class", "content-desc")
             ).casefold()
-            if "tv_content_text" in fields or "ll_card_view" in fields or "tv_status" in fields:
+            if "tv_content_text" in fields or "ll_card_view" in fields:
                 nodes.append(row)
             elif fields <= {"", "tv_text"}:
                 nodes.extend(child for child in row.iter() if _resource_suffix(child) == "tv_text"
@@ -229,6 +264,8 @@ def _message_nodes(root: ET.Element) -> tuple[ET.Element, ...]:
     nodes: list[ET.Element] = []
     for node in root.iter():
         if node.attrib.get("visible-to-user", "true").casefold() == "false":
+            continue
+        if _status_only_row_state(node) is not None:
             continue
         marker = " ".join(
             node.attrib.get(name, "") for name in ("resource-id", "class", "type")
@@ -363,36 +400,85 @@ def _node_delivery_status(
     return status
 
 
-def _attach_adjacent_delivery_status(messages: list[Message]) -> None:
-    """把紧邻出站气泡后的独立送达/已读/失败元数据行归属到该出站消息。"""
+def _attach_adjacent_delivery_status(
+    root: ET.Element, nodes: tuple[ET.Element, ...], messages: list[Message],
+) -> None:
+    """把紧邻出站文本的独立状态行附着到该出站，不增加消息或跨卡片/入站附着。"""
 
-    last_outbound: int | None = None
-    for index, message in enumerate(messages):
+    node_index = {id(node): index for index, node in enumerate(nodes)}
+
+    def attach(index: int, state: str | None) -> None:
+        """将独立状态合并到指定消息的 delivery_status。"""
+
+        if state is None:
+            return
+        target = messages[index]
+        messages[index] = replace(
+            target,
+            delivery_status=_merge_delivery_status(target.delivery_status, state),
+        )
+
+    def note_business(index: int, last_outbound: int | None) -> int | None:
+        """按业务消息类型更新可接收后续独立状态的最近出站文本。"""
+
+        message = messages[index]
         is_outbound_text = (
             message.direction == MessageDirection.OUTBOUND
             and message.type == MessageType.TEXT
             and bool(message.content)
         )
-        if is_outbound_text and message.delivery_status is None:
-            last_outbound = index
-            continue
-        metadata_only = (
-            message.delivery_status is not None
-            and _is_system_metadata_text(message.content)
-        )
-        if metadata_only and last_outbound is not None:
-            target = messages[last_outbound]
-            merged = _merge_delivery_status(
-                target.delivery_status, message.delivery_status,
-            )
-            messages[last_outbound] = replace(target, delivery_status=merged)
-            continue
         if is_outbound_text:
-            # 已有行内状态的新出站气泡仍可作为后续独立状态行的归属目标。
-            last_outbound = index
+            return index
+        if message.direction == MessageDirection.SYSTEM:
+            return last_outbound
+        return None
+
+    recycler = _message_recycler(root)
+    last_outbound: int | None = None
+    if recycler is not None:
+        for row in recycler:
+            if row.attrib.get("visible-to-user", "true").casefold() == "false":
+                continue
+            index = node_index.get(id(row))
+            if index is not None:
+                last_outbound = note_business(index, last_outbound)
+                message = messages[index]
+                if (message.direction == MessageDirection.SYSTEM
+                        and message.delivery_status is not None
+                        and _is_system_metadata_text(message.content)
+                        and last_outbound is not None):
+                    attach(last_outbound, message.delivery_status)
+                continue
+            state = _status_only_row_state(row)
+            if state is not None and last_outbound is not None:
+                attach(last_outbound, state)
+        return
+
+    excluded_descendants = {
+        id(child) for node in nodes for child in node.iter() if child is not node
+    }
+    for element in root.iter():
+        if id(element) in excluded_descendants:
             continue
-        if message.direction != MessageDirection.SYSTEM and message.delivery_status is None:
-            last_outbound = None
+        if element.attrib.get("visible-to-user", "true").casefold() == "false":
+            continue
+        index = node_index.get(id(element))
+        if index is not None:
+            last_outbound = note_business(index, last_outbound)
+            message = messages[index]
+            if (message.direction == MessageDirection.SYSTEM
+                    and message.delivery_status is not None
+                    and _is_system_metadata_text(message.content)
+                    and last_outbound is not None):
+                attach(last_outbound, message.delivery_status)
+            continue
+        state = _status_only_row_state(element)
+        if state is not None:
+            if last_outbound is not None:
+                attach(last_outbound, state)
+            for child in element.iter():
+                if child is not element:
+                    excluded_descendants.add(id(child))
 
 
 def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> ConversationView:
@@ -437,7 +523,7 @@ def _view_from_xml(page: PageState, xml: str, ref: ConversationRef | None) -> Co
                 delivery_status=delivery_status,
             )
         )
-    _attach_adjacent_delivery_status(messages)
+    _attach_adjacent_delivery_status(root, nodes, messages)
     latest: bool | None = None
     for node in root.iter():
         explicit = next((

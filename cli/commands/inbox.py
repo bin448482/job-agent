@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import uuid
 from pathlib import Path
@@ -17,6 +18,18 @@ from .query import _format_table
 
 
 SYNC_NOTICE = "数据来自上次同步，非手机实时未读"
+_DEFAULT_RECONCILE_REPLY_TIMEOUT_S = 90.0
+
+
+def _action_timeout(ctx: Any, *, default: float = _DEFAULT_RECONCILE_REPLY_TIMEOUT_S) -> float:
+    """把无限总预算换算成有限单动作超时，避免向设备/动作层传入 inf。"""
+
+    remaining = ctx.remaining_seconds()
+    if not math.isfinite(remaining):
+        return default
+    return max(0.001, remaining)
+
+
 _LIST_FIELDS = (
     "item_id", "conversation_key", "message_key", "followup_id", "contact_name",
     "company", "position", "last_inbound_at", "last_outgoing_at", "last_observed_at",
@@ -731,6 +744,7 @@ def _device_command(args: Any) -> int:
     confirmed_sent = getattr(args, "confirmed_sent", False) is True
     auto_verify_sent = getattr(args, "auto_verify_sent", False) is True
     reconcile_auto_all = False
+    auto_reconcile_reply = subcommand == "reconcile-reply" and auto_verify_sent
     decision_id: int | None = None
     if subcommand == "reconcile-reply":
         mode_count = int(confirmed_not_sent) + int(confirmed_sent) + int(auto_verify_sent)
@@ -757,11 +771,11 @@ def _device_command(args: Any) -> int:
     except (TypeError, ValueError):
         return failure("max_seconds_invalid", 2)
     if max_seconds < 0 or (
-        max_seconds == 0 and subcommand != "reconcile" and not reconcile_auto_all
+        max_seconds == 0 and subcommand != "reconcile" and not auto_reconcile_reply
     ):
         return failure("max_seconds_invalid", 2)
     unlimited_seconds = max_seconds == 0 and (
-        subcommand == "reconcile" or reconcile_auto_all
+        subcommand == "reconcile" or auto_reconcile_reply
     )
     text = None
     if subcommand == "reply":
@@ -877,17 +891,31 @@ def _device_command(args: Any) -> int:
                 counts[key] = counts.get(key, 0) + value
 
         if reconcile_auto_all:
+            from actions.boss.types import BossActionError
             # 自动只读收敛：逐个 unknown 人工回复预占只读核对；失败保持 unknown 并继续其它项。
             for index, target in enumerate(reply_targets):
-                if ctx.remaining_seconds() <= 0:
-                    results.append({
-                        "item": target["conversation_key"],
-                        "decision_id": target["decision_id"],
-                        "status": "unverified", "reason": "budget_exhausted", "counts": {},
-                    })
+                remaining = ctx.remaining_seconds()
+                if math.isfinite(remaining) and remaining <= 0:
+                    for skipped in reply_targets[index:]:
+                        results.append({
+                            "item": skipped["conversation_key"],
+                            "decision_id": skipped["decision_id"],
+                            "status": "unverified", "reason": "budget_exhausted",
+                            "counts": {},
+                        })
                     break
                 if index:
-                    actions.return_to("messages", timeout_s=ctx.remaining_seconds())
+                    try:
+                        actions.return_to("messages", timeout_s=_action_timeout(ctx))
+                    except BossActionError as error:
+                        record_result({
+                            "item": target["conversation_key"],
+                            "decision_id": target["decision_id"],
+                            "status": "blocked",
+                            "reason": error.reason or "return_to_failed",
+                            "counts": {"selected": 1},
+                        })
+                        continue
                 item = (
                     get_inbox_item(connection, target["conversation_key"])
                     if target["conversation_key"] else None
@@ -915,7 +943,7 @@ def _device_command(args: Any) -> int:
                                 auto_verify_sent=True,
                                 job=item.get("position") or None,
                             ), ctx=ctx, actions=actions,
-                            timeout_s=max(0.001, ctx.remaining_seconds()),
+                            timeout_s=_action_timeout(ctx),
                         )
                         result = {
                             "item": item["item_id"], "status": outcome.status,
@@ -926,7 +954,7 @@ def _device_command(args: Any) -> int:
                                 "auto_verified_sent": int(outcome.changed),
                             },
                         }
-                    except RecordError as error:
+                    except (RecordError, BossActionError) as error:
                         result = {
                             "item": item["item_id"], "status": "blocked",
                             "reason": error.reason, "decision_id": target["decision_id"],
@@ -1013,7 +1041,7 @@ def _device_command(args: Any) -> int:
                             auto_verify_sent=auto_verify_sent,
                             job=item.get("position") or None,
                         ), ctx=ctx, actions=actions,
-                        timeout_s=max(0.001, ctx.remaining_seconds()),
+                        timeout_s=_action_timeout(ctx),
                     )
                     count_key = (
                         "auto_verified_sent" if auto_verify_sent

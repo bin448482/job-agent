@@ -923,6 +923,75 @@ class InboxReplyFlowTests(ClockTestCase):
                 [(self.text, "new_outbound_verified")],
             )
 
+    def test_post_send_fallback_negative_cases_never_mark_sent(self):
+        """send_text 非 performed、尾文案不符或尾键已被占用时，不得用最终 XML 兜底误记 sent。"""
+
+        with self.subTest(case="send_text_unknown"):
+            with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                connection, context, request, _followup_id = self._database(
+                    directory, "op-fallback-send-unknown",
+                )
+                stack.callback(connection.close)
+                base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+                actions = self._real_verify_actions([self._view(base)])
+                send_result = SimpleNamespace(
+                    status="unknown", reason="new_outbound_message_unconfirmed",
+                    page=PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatRoomActivity"),
+                    ui_xml=_send_chat_xml(outbound=(self.text,)),
+                )
+                with patch("workflows.boss.inbox_reply.send_text", return_value=send_result):
+                    result = run_inbox_reply(
+                        request, ctx=context, actions=actions,
+                        keyboard_package="com.android.adbkeyboard", timeout_s=10,
+                    )
+                self.assertEqual(result.status, "unknown")
+                self.assertEqual(result.reason_code, "new_outbound_message_unconfirmed")
+                self.assertEqual(connection.execute(
+                    """SELECT COUNT(*) FROM hr_messages
+                       WHERE conversation_key = ? AND direction = 'outbound'""",
+                    (self.conversation_key,),
+                ).fetchone()[0], 0)
+                self.assertEqual(connection.execute(
+                    "SELECT action_result FROM workflow_decisions WHERE id = ?",
+                    (result.reply_decision_id,),
+                ).fetchone()["action_result"], "unknown")
+
+        with tempfile.TemporaryDirectory():
+            connection = open_db(":memory:")
+            self.addCleanup(connection.close)
+            context = RunContext(connection, "op-fallback-negative", 90)
+            request = InboxReplyInput(
+                item_id=self.conversation_key, conversation_key=self.conversation_key,
+                message_key=self.message_key, followup_ids=(),
+                contact_name="合成联系人", company="合成公司", preview_hash=None,
+                serial="synthetic-serial", operation_id="op-fallback-negative",
+                text=self.text, job="合成职位",
+            )
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatRoomActivity")
+            base = [self._message("in-1", MessageDirection.INBOUND, "合成问题")]
+            actions = MagicMock()
+            actions.device.serial = "synthetic-serial"
+            actions.read_conversation.return_value = self._view(base)
+
+            occupied_xml = _send_chat_xml(outbound=(self.text,), message_ids=("tail-id",))
+            occupied_view = _view_from_xml(page, occupied_xml, ref)
+            tail_key = outbound_message_key_for_view(
+                ref, self.conversation_key, list(occupied_view.messages), len(occupied_view.messages) - 1,
+            )
+            self.assertIsNotNone(tail_key)
+            self.assertIsNone(_verified_outbound(
+                actions, request, deadline=time.monotonic() + 10, ctx=context,
+                known_outbound_keys=frozenset({tail_key}),
+                verified_send_xml=occupied_xml, verified_send_page=page,
+            ))
+
+            mismatch_xml = _send_chat_xml(outbound=("合成的另一条尾文案",), message_ids=("tail-id",))
+            self.assertIsNone(_verified_outbound(
+                actions, request, deadline=time.monotonic() + 10, ctx=context,
+                verified_send_xml=mismatch_xml, verified_send_page=page,
+            ))
+
     def test_reply_without_pending_followup_still_sends_and_audits(self):
         """旧待办已 superseded 且无 pending 时，会话级手动回复仍发送并记录审计。"""
 

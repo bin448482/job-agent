@@ -56,7 +56,7 @@ flowchart TD
 - 目标会话取证逐条串行进行；判定结果按输入顺序汇合，再串行写回本地记录。
 - XML 判定完成的先后顺序不会改变写回顺序。
 - 此处 reconcile 用于只读核对并收敛顶部入口 unknown（unread_resume 及 wechat/phone 入口/确认），不发送消息、不删除会话；核对结果会更新 graph_action/followup/discovery 记录。`auto run` 检测到任一顶部入口 `reconcile` 待办即运行该前置阶段；证据不足时仍保持 pending 并留下可操作原因，未读 admission 继续保守暂停，不重放副作用。
-- 随后若存在 `hr_followup_reply` unknown（人工回复预占），`auto run` 还会调用 `inbox reconcile-reply --all --auto-verify-sent --serial SERIAL --max-seconds 0`（只读、无子进程硬超时）自动收敛已明确送达/已读的唯一哈希匹配回复；只有身份/本地历史锚点/顺序/唯一原文哈希/明确送达状态/唯一未记录出站全部满足才收敛 `auto_verified_sent`，失败保持 unknown 零写并继续其它项；摘要写入 `reply_unknown_preflight` 与 journal，失败或仍有未收敛项只报告、不阻塞 supervisor 与普通流程，也不自动执行 `confirmed_not_sent`。
+- 随后若存在 `hr_followup_reply` unknown（人工回复预占），`auto run` 还会调用 `inbox reconcile-reply --all --auto-verify-sent --serial SERIAL --max-seconds 0`（只读、无子进程硬超时；每个设备动作仍使用有限超时，不传 inf）自动收敛已明确送达/已读的唯一哈希匹配回复；只有身份/本地历史锚点/顺序/唯一原文哈希/明确送达状态/唯一未记录出站全部满足才收敛 `auto_verified_sent`，失败保持 unknown 零写并继续其它项；摘要写入 `reply_unknown_preflight` 与 journal，失败或仍有未收敛项只报告、不阻塞 supervisor 与普通流程，也不自动执行 `confirmed_not_sent`。
 - 自动层的未读、新职位、清理工作流仍按优先级顺序调度；图中的扇出只表示 reconcile 内部判定并行，不表示多个工作流并行运行。
 
 夜间策略只暂停新职位；设备掉线停止运行。未读没有整批总时限，新职位和清理受各自超时约束。

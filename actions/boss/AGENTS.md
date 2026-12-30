@@ -1,6 +1,6 @@
 # actions/boss/ 目录指南
 
-2026-12-30 聊天消息送达状态解析（离线实施，未实机）：`messages.models.Message` 新增默认 `delivery_status`（`delivered`/`pending`/`failed`/`None`）；`messages.chat._view_from_xml` 只从正文气泡外的同行状态节点或紧邻出站文本气泡的独立 `tv_status`/状态元数据行识别明确 `送达`/`已送达`/`已读`/`对方已读`/`已读回执`/`delivered`/`read` 为 `delivered`，`发送中`/`正在发送`/`sending`/`pending`/`uploading`/`上传中` 为 `pending`，`发送失败`/`未送达`/`failed`/`retry` 为 `failed`；未读/无状态/草稿/正文词不冒充送达，正文提取与系统元数据归类、顺序、identity、滚动与发送核验合同不变。仅合成 XML/替身验证，未操作真实手机。
+2026-12-30 聊天消息送达状态解析（离线实施，未实机）：`messages.models.Message` 新增默认 `delivery_status`（`delivered`/`pending`/`failed`/`None`）；`messages.chat._view_from_xml` 只从正文气泡外的同行状态节点或紧邻出站文本气泡的独立 `tv_status`/状态元数据行识别明确 `送达`/`已送达`/`已读`/`对方已读`/`已读回执`/`delivered`/`read` 为 `delivered`，`发送中`/`正在发送`/`sending`/`pending`/`uploading`/`上传中` 为 `pending`，`发送失败`/`未送达`/`failed`/`retry` 为 `failed`；未读/无状态/草稿/正文词不冒充送达；独立状态行/元数据行不作为额外 `Message` 参与列表或 `send_text` 新增差分，只附着到紧邻出站文本且不跨入站/卡片/带状态卡片附着；正文提取与系统元数据归类、顺序、identity、滚动与发送核验合同不变。仅合成 XML/替身验证，未操作真实手机。
 
 2026-12-28 短列表顶部搜索框边界证据修复（离线实施，未实机）：实机短消息列表滚回顶部后 BOSS 页面没有“顶部”文字标记，旧列表边界解析对顶部仅匹配“顶部”/top 标签，导致 `top_evidence=None`/`top_reached=None`，`scroll_list` 仍以 `partial/list_scroll_no_progress` 停机。现 `messages/list_parser._boundary_evidence` 仅在 `MESSAGES` 页面把**行子树外**、屏幕内、位于 RecyclerView 视口上方且仍显示占位符 `搜索联系人、公司、聊天记录` 的唯一可见 `et_input` 搜索框（EditText）判为 `top_evidence="top_visible"`；`visible-to-user=false`（含隐藏祖先）、离屏、行内、已输入其它查询文本、聚焦但保持占位的状态区分处理（聚焦占位仍可作顶部证据，输入态/非消息页不误判），列表滚离顶部搜索框消失时 `top_evidence` 不再为 `top_visible`，原“顶部”/top 标签与 `tv_foot`/底部文字识别保持不变。仅合成 XML/临时库/替身验证，未操作真实手机。
 
