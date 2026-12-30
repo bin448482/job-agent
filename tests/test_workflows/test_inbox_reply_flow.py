@@ -3285,6 +3285,105 @@ class InboxReplyFlowTests(ClockTestCase):
                 for call in actions.scroll_conversation.call_args_list
             ))
 
+    def test_confirmed_sent_scans_from_bottom_viewport_across_cards_metadata_and_clipping(self):
+        """底部初始视口含待核对出站/大卡片/元数据时多步向上扫描到上一屏目标入站。"""
+
+        reply_text = "合成的底部待核对回复\n第二行 "
+        disclosure_text = "合成的历史披露说明文本"
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            connection, _context, followup_id, decision_id, _target_key = self._sent_fixture(
+                directory, "op-bottom-screen-history-origin", reply_text=reply_text,
+            )
+            stack.callback(connection.close)
+            with transaction(connection):
+                insert_model(connection, HRMessage(
+                    message_key="boss:unread:outbound:known-disclosure",
+                    conversation_key=self.conversation_key,
+                    platform="boss", direction="outbound", message_type="text",
+                    content=disclosure_text, classification="new_outbound_verified",
+                    reason_code="unread_hr_reply_verified",
+                    observed_at="2026-12-29T21:54:00+08:00",
+                ))
+            date_separator = Message(
+                message_id=None, direction=MessageDirection.UNKNOWN,
+                type=MessageType.TEXT, content="12-29 21:54",
+                timestamp_text="21:54",
+            )
+            target = self._message("in-1", MessageDirection.INBOUND, "合成问题")
+            disclosure = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content=disclosure_text,
+                timestamp_text="21:54",
+            )
+            job_card = Message(
+                message_id="job-card-1", direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content="合成职位详情大卡片",
+                bounds=(0, 100, 1080, 1500),
+                geometry_clipped=True,
+            )
+            contact_card = Message(
+                message_id=None, direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content="合成联系人名片卡片",
+                bounds=(40, 1500, 900, 2200),
+            )
+            pk_card = Message(
+                message_id="pk-card-1", direction=MessageDirection.UNKNOWN,
+                type=MessageType.CARD, content="合成竞争者PK卡片",
+                bounds=(40, 2200, 1050, 3200),
+            )
+            delivery_status = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content="送达",
+            )
+            reply = Message(
+                message_id=None, direction=MessageDirection.OUTBOUND,
+                type=MessageType.TEXT, content=reply_text,
+                timestamp_text="22:06",
+            )
+            full_history = [
+                date_separator, target, disclosure, job_card, contact_card,
+                pk_card, delivery_status, reply,
+            ]
+            tail_messages = [
+                disclosure, job_card, contact_card, pk_card,
+                delivery_status, reply,
+            ]
+            shifted_tail = [
+                replace(item, bounds=(
+                    item.bounds[0], item.bounds[1] + 120,
+                    item.bounds[2], item.bounds[3] + 120,
+                )) if item.bounds is not None else item
+                for item in tail_messages
+            ]
+            views = [
+                self._history_view(tail_messages, tail=True),
+                self._history_view(
+                    shifted_tail, missing=("message_geometry_clipped",),
+                ),
+                self._history_view([
+                    date_separator, target, disclosure,
+                ]),
+            ]
+            actions = self._history_actions(views[0], views[1:])
+            outcome, send_text = self._run_confirmed_sent(
+                connection, decision_id, actions,
+                operation_id="op-bottom-screen-history-reconcile",
+            )
+            ref = ConversationRef(contact="合成联系人", company="合成公司", job="合成职位")
+            expected_key = outbound_message_key_for_view(
+                ref, self.conversation_key, full_history, 7,
+            )
+            self._assert_confirmed_sent_history_converged(
+                connection, actions, outcome, send_text,
+                decision_id=decision_id, followup_id=followup_id,
+                expected_key=expected_key, reply_text=reply_text,
+                expected_outbound_total=2, expected_scroll_calls=2,
+            )
+            self.assertFalse(any(
+                call.args and call.args[0] != "up"
+                for call in actions.scroll_conversation.call_args_list
+            ))
+
     def test_confirmed_sent_rejects_history_scan_failures_without_writes(self):
         """历史扫描缺失/歧义/无进展/断档/不完整/预算/尾部异常均 blocked 零写库。"""
 
@@ -3417,7 +3516,7 @@ class InboxReplyFlowTests(ClockTestCase):
                     [self._history_view(
                         [self._message("in-new", MessageDirection.INBOUND, "较新问题")],
                         missing=("message_type_unresolved",),
-                    )],
+                    )] * _HISTORY_SCROLL_RETRY_LIMIT,
                 ),
             ),
             (

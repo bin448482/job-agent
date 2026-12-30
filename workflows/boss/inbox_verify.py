@@ -12,7 +12,8 @@ from typing import Any, Literal, cast
 from actions.boss import BossActions
 from actions.boss.messages import (
     ConversationRef, ConversationSummary, ConversationView, Message, MessageDirection,
-    MessageType, chat_input_draft_sha256, matches_conversation_ref,
+    MessageType, _is_system_metadata_text, chat_input_draft_sha256,
+    matches_conversation_ref,
 )
 from actions.boss.types import BossActionError, ConversationLocation, ListPage, PageKind
 from workflows.boss.unread_capture import (
@@ -780,21 +781,33 @@ class _HistoryViewport:
 
 def _history_view_entries(
     view: ConversationView,
+    *,
+    allow_geometry_clipped: bool = False,
 ) -> tuple[_HistoryViewport | None, str | None]:
     """把历史视口规整为可拼接条目，容忍跨视口长消息与大卡片局部裁切。
 
     视口内部裁切/空残片、空 TEXT、未知方向 TEXT、未知类型/方向、显式内容
-    截断标记与重复平台 ID 仍拒绝。首/尾 ``boundary_clipped`` 条目若字段完整
-    （方向已知的 TEXT 或带正文的非文本上下文）可作为可用业务/上下文证据参与
-    重叠与最终序列；字段不完整的裁切条目仅有平台 ID 时作为锚点、无 ID 时
-    按边界残片忽略，不伪造正文。首/尾方向未知的空非文本节点仍按既有空边界
-    残片排除。方向未知但类型明确为非文本且正文非空仍作为合法上下文。
+    截断标记与重复平台 ID 仍拒绝；解析器明确标记单节点几何裁切时，调用方可
+    开启 ``allow_geometry_clipped`` 按局部条目规则处理（字段完整可作业务/上下文
+    证据，空/不完整无 ID 节点忽略），缺少单节点标记的旧调用仍拒绝。首/尾
+    ``boundary_clipped`` 条目若字段完整（方向已知的 TEXT 或带正文的非文本
+    上下文）可作为可用业务/上下文证据参与重叠与最终序列；字段不完整的裁切
+    条目仅有平台 ID 时作为锚点、无 ID 时忽略，不伪造正文。无文本非文本空壳
+    有平台 ID 时作上下文锚点、无 ID 忽略；仅日期/时间/送达状态元数据文本在
+    无平台 ID 时按 SYSTEM 上下文处理，不冒充业务消息。方向未知但类型明确为
+    非文本且正文非空仍作为合法上下文。
     """
 
     raw = list(view.messages)
     if not raw:
         return None, "history_view_incomplete"
-    if any(marker != "message_type_unresolved" for marker in view.missing_or_truncated):
+    if any(
+        marker != "message_type_unresolved"
+        and not (
+            marker == "message_geometry_clipped" and allow_geometry_clipped
+        )
+        for marker in view.missing_or_truncated
+    ):
         return None, "history_view_incomplete"
     message_ids = [message.message_id for message in raw if message.message_id]
     if len(message_ids) != len(set(message_ids)):
@@ -822,7 +835,23 @@ def _history_view_entries(
         if index in fragment_indices:
             continue
         content = (message.content or "").strip()
-        clipped = message.boundary_clipped
+        clipped = message.boundary_clipped or (
+            allow_geometry_clipped and message.geometry_clipped
+        )
+        if (
+            message.type == MessageType.TEXT and not message.message_id
+            and _is_system_metadata_text(content)
+        ):
+            metadata_message = (
+                message
+                if message.direction == MessageDirection.SYSTEM
+                else replace(message, direction=MessageDirection.SYSTEM)
+            )
+            entries.append(_HistoryEntry(
+                metadata_message, clipped, True,
+                _stable_message_key(metadata_message),
+            ))
+            continue
         if (
             message.type in _NON_TEXT_CONTEXT_TYPES and not content
             and message.direction not in {
@@ -861,6 +890,8 @@ def _history_view_entries(
                 entries.append(_HistoryEntry(
                     message, True, False, ("id", message.message_id),
                 ))
+            elif message.geometry_clipped and not message.boundary_clipped:
+                return None, "history_view_incomplete"
             # 无 ID 且字段不完整的裁切局部节点无法提供身份或业务证据，忽略。
             continue
         if not valid:
@@ -1156,10 +1187,16 @@ def _verify_chat_history(
     次数内继续重试，达到重试/滚动上限或确认断档仍返回稳定 blocked 原因。
     """
 
-    tail_frame, problem = _history_view_entries(view)
+    tail_frame, problem = _history_view_entries(
+        view,
+        allow_geometry_clipped=any(
+            message.geometry_clipped for message in view.messages
+        ),
+    )
     tail_evidence = view.context_ref
     if problem is None and (
         view.messages[-1].boundary_clipped
+        or view.messages[-1].geometry_clipped
         or _history_boundary_fragment(view.messages[-1])
     ):
         # 尾部视口最后一条被边界裁切/只剩空壳时无法证明没有更新的消息，不能作为已证尾部。
@@ -1175,7 +1212,7 @@ def _verify_chat_history(
     current = view
     current_signature = tail_frame.signature
     current_fingerprint = tail_frame.fingerprint
-    seen_signatures = {current_signature} if current_signature else set()
+    seen_fingerprints = {current_fingerprint}
     evidence = view.context_ref
     latest = _target_message_key(
         merged_messages, ref=ref, conversation_key=request.conversation_key,
@@ -1222,8 +1259,17 @@ def _verify_chat_history(
                     exhausted=reason == "budget_exhausted", latest=latest,
                 )
             scan_steps += 1
-            older_frame, problem = _history_view_entries(older_view)
+            older_frame, problem = _history_view_entries(
+                older_view,
+                allow_geometry_clipped=any(
+                    message.geometry_clipped for message in older_view.messages
+                ),
+            )
             if problem is not None:
+                if problem == "history_view_incomplete":
+                    retry_streak += 1
+                    if retry_streak < _HISTORY_SCROLL_RETRY_LIMIT:
+                        continue
                 return _history_failure(
                     request, problem, scope=older_view.read_scope,
                     evidence=older_view.context_ref or evidence,
@@ -1246,8 +1292,9 @@ def _verify_chat_history(
                     draft_sha256=draft_sha256, restore=restore, latest=latest,
                 )
 
-            if older_signature == current_signature and (
-                current_signature or older_fingerprint == current_fingerprint
+            if (
+                older_signature == current_signature
+                and older_fingerprint == current_fingerprint
             ):
                 reason = (
                     "history_target_not_found"
@@ -1258,13 +1305,18 @@ def _verify_chat_history(
                 if failed is not None:
                     return failed
                 continue
-            if older_signature and older_signature in seen_signatures:
+            if older_fingerprint in seen_fingerprints:
                 failed = retry_or_fail("history_scroll_no_progress")
                 if failed is not None:
                     return failed
                 continue
             overlap = _history_overlap_length(older_frame.entries, merged_entries)
             if overlap == 0:
+                if older_signature == current_signature:
+                    failed = retry_or_fail("history_scroll_no_progress")
+                    if failed is not None:
+                        return failed
+                    continue
                 contained, conflict = _history_entries_contained(
                     list(older_frame.entries), merged_entries,
                 )
@@ -1331,8 +1383,7 @@ def _verify_chat_history(
             current_signature = older_signature
             current_fingerprint = older_fingerprint
             retry_streak = 0
-            if older_signature:
-                seen_signatures.add(older_signature)
+            seen_fingerprints.add(older_fingerprint)
             evidence = older_view.context_ref or evidence
             merged_latest = _target_message_key(
                 merged_messages, ref=ref, conversation_key=request.conversation_key,

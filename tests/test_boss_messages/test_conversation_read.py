@@ -393,9 +393,18 @@ class BossMessagesConversationReadTests(unittest.TestCase):
             + node(resource_id="ll_card_view", bounds="[40,1840][900,1900]")
             + node(resource_id="pk_card_view", bounds="[40,1920][900,1980]")
             + node(resource_id="message_card_view", bounds="[40,2000][900,2060]")
+            + node(
+                node(text="12-29 21:54", resource_id="tv_content_text"),
+                resource_id="message_item", bounds="[40,2070][500,2110]",
+            )
+            + node(
+                node(text="送达", resource_id="tv_status"),
+                resource_id="message_item", direction="outbound",
+                bounds="[40,2120][300,2160]",
+            )
         )
         xml = chat_viewport(
-            messages_xml, bounds="[0,100][1080,2100]",
+            messages_xml, bounds="[0,100][1080,2200]",
             screen_bounds="[0,0][1080,2400]",
         )
         page = PageState(PageKind.CHAT, "com.hpbr.bosszhipin", ".ChatActivity")
@@ -406,16 +415,25 @@ class BossMessagesConversationReadTests(unittest.TestCase):
             [
                 messages.MessageType.CARD, messages.MessageType.CARD,
                 messages.MessageType.CARD, messages.MessageType.CARD,
-                messages.MessageType.CARD,
+                messages.MessageType.CARD, messages.MessageType.TEXT,
+                messages.MessageType.TEXT,
             ],
         )
         self.assertEqual(
             [message.content for message in view.messages],
-            ["合成职位详情\n合成公司", "合成联系人名片", None, None, None],
+            [
+                "合成职位详情\n合成公司", "合成联系人名片", None, None, None,
+                "12-29 21:54", "送达",
+            ],
         )
-        self.assertTrue(
-            all(message.direction == messages.MessageDirection.UNKNOWN
-                for message in view.messages)
+        self.assertEqual(
+            [message.direction for message in view.messages],
+            [
+                messages.MessageDirection.UNKNOWN, messages.MessageDirection.UNKNOWN,
+                messages.MessageDirection.UNKNOWN, messages.MessageDirection.UNKNOWN,
+                messages.MessageDirection.UNKNOWN, messages.MessageDirection.SYSTEM,
+                messages.MessageDirection.SYSTEM,
+            ],
         )
 
     def test_scroll_conversation_falls_back_from_card_blocked_gesture(self) -> None:

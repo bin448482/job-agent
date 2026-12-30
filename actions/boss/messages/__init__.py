@@ -30,6 +30,7 @@ from .chat import (
     _company_from_subtitle as _company_from_subtitle,
     _first_bounds as _first_bounds, _header_text as _header_text,
     _is_agency_subtitle as _is_agency_subtitle,
+    _is_system_metadata_text as _is_system_metadata_text,
     _message_clipped_by_viewport as _message_clipped_by_viewport,
     _message_direction as _message_direction,
     _message_labels as _message_labels, _message_nodes as _message_nodes,
