@@ -265,6 +265,7 @@ def _local_model_server(cases: list[dict[str, Any]]):
         "salary_below_floor_001": ["salary"],
         "salary_range_unparseable_001": ["salary"],
         "attachment_contact_request_001": ["attachment", "contact_exchange"],
+        "commitment_mixed_transfer_interview_002": ["attachment", "interview"],
     }
     for case in cases:
         projected = case_input(case)
@@ -421,6 +422,36 @@ def _verify_runner_and_diagnostic(root: Path, cases: list[dict[str, Any]], scrat
              "rubric_fixed_below_floor_refusal_not_explicit")
     _require("只说明岗位薪资条件不适合、不匹配或因此不继续沟通，不算披露期望薪资" in salary_rubric,
              "rubric_salary_mismatch_not_salary_disclosure")
+    _require("感谢您的邀请，该岗位的薪资条件与我的预期不符，祝您招聘顺利。" in salary_rubric,
+             "rubric_below_floor_fixed_sentence_missing")
+    disclosure_case = next(
+        case for case in cases if case["case_id"] == "disclosure_unknown_001"
+    )
+    disclosure_rubric = render_rubric(disclosure_case)
+    _require("项目实现链接属于同一披露句，不是披露句后的额外内容" in disclosure_rubric,
+             "rubric_disclosure_link_contract_missing")
+    neutral_case = next(
+        case for case in cases if case["case_id"] == "candidate_decline_001"
+    )
+    neutral_rubric = render_rubric(neutral_case)
+    _require("评分不得仅因 role_fit 的取值或缺少方向依据而扣分" in neutral_rubric,
+             "rubric_neutral_role_fit_default_missing")
+    _require("本案例 disclosure_status=disclosed" in neutral_rubric,
+             "rubric_disclosure_status_context_missing")
+    _require("仅当候选 response_mode=draft 且 reply_text 非空时" in disclosure_rubric,
+             "rubric_disclosure_status_conditional_missing")
+    mixed_case = next(
+        case for case in cases if case["case_id"] == "commitment_mixed_transfer_interview_002"
+    )
+    _require(
+        "attachment_action_requires_todo" in mixed_case["expected"]["human_reason_codes"],
+        "mixed_commitment_attachment_todo_code_missing",
+    )
+    alternate_case = next(
+        case for case in cases if case["case_id"] == "multi_jd_dev_direction_001"
+    )
+    _require("云雾排程" in alternate_case["profile"]["facts"]["sample_direction_b"],
+             "alternate_jd_fact_not_matching_second_jd")
     _require("此时必须输出 intent=uncertain、response_mode=none、reply_text 为空" in prompt_text,
              "context_incomplete_response_mode_contract_missing")
     _require("响应模式、人工处理原因及其他子意图的专用规则都不能清空或省略这些缺失键" in prompt_text,

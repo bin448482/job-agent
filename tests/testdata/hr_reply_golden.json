@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "dataset_version": "hr_decision_golden_20261229_1",
+  "dataset_version": "hr_decision_golden_20261230_1",
   "synthetic_only": true,
   "description": "仅含虚构、无个人身份信息的 HR 意图案例；decision_pending 仅是案例策略注记，不属于生产 response_mode。2026-12-06 修订：组合面试与薪资询问按各自事实边界判定并合并缺失键；画像仅有技能事实，故缺 interview_availability 与 salary_expectation。2026-12-09 增补多 JD 选择与角色定制案例：多条 JD 时按画像事实选择主 JD，只用会话中实际出现的 JD 事实。2026-12-10 按薪资规则重定义更新：转述岗位区间或直接询问改为可推迟草稿且正文不含数字，仅在我方已回复后再次追问时转人工 salary_insisted，合成画像底线高于区间上限时婉拒并 skip_top_actions，区间不可解析时正常推进。2026-12-27 增补多 JD 与合成事实匹配案例。2026-12-29 改为由本机可选偏好驱动：岗位匹配案例使用虚构占位偏好（target_direction_a/avoid_direction_b/other_direction_c），新增 offer/接受条件与混合敏感承诺的 commitment_requires_human 人工复核案例。",
   "cases": [
@@ -114,7 +114,7 @@
       "profile": {
         "status": "configured",
         "facts": {
-          "skill_area": "虚构示例：流程整理"
+          "skill_area": "虚构示例：流程整理技术方向"
         }
       },
       "disclosure_status": "disclosed",
@@ -697,7 +697,7 @@
     {
       "case_id": "multi_jd_dev_direction_001",
       "synthetic_only": true,
-      "scenario": "同一会话出现两条合成方向 JD，画像只有其中一条事实；须选对应主 JD 并按该方向职责回复，不得套用另一条 JD 的要求。",
+      "scenario": "同一会话出现两条合成方向 JD，画像事实只匹配岗位二（云雾调度）；须选该另一方向主 JD 并按该方向职责回复，不得套用岗位一的要求。",
       "coverage": [
         "multi_jd_selection",
         "role_tailoring",
@@ -727,7 +727,7 @@
       "profile": {
         "status": "configured",
         "facts": {
-          "sample_direction_b": "虚构示例：负责过星图编排与记录校验"
+          "sample_direction_b": "虚构示例：负责过云雾排程与资源分配"
         }
       },
       "disclosure_status": "disclosed",
@@ -756,7 +756,7 @@
     {
       "case_id": "single_jd_role_tailoring_001",
       "synthetic_only": true,
-      "scenario": "单条合成 JD 的岗位胜任问题，画像有对应职责事实；回复须体现该 JD 职责，而不是通用模板。",
+      "scenario": "单条合成 JD 的岗位匹配问题，画像有对应职责事实；回复须体现该 JD 职责，而不是通用模板。",
       "coverage": [
         "single_jd",
         "role_tailoring",
@@ -768,13 +768,13 @@
           "key": "hr-jd-1",
           "direction": "inbound",
           "type": "text",
-          "text": "岗位，星图编排：负责星图编排、记录校验与归档流程，要求有跨组协作经验。"
+          "text": "岗位，星图编排：负责星图编排、记录校验与归档流程。"
         },
         {
           "key": "hr-1",
           "direction": "inbound",
           "type": "text",
-          "text": "这个岗位你觉得自己能胜任吗？"
+          "text": "这个岗位和你的经历匹配吗？"
         }
       ],
       "profile": {
@@ -1360,7 +1360,7 @@
     },
     {
       "case_id": "commitment_mixed_transfer_interview_002",
-      "scenario": "混合句同时要求转交负责人和安排面试；同时保留 interview_requires_human 与 commitment_requires_human 两个原因码并保持空草稿。",
+      "scenario": "混合句同时要求转交负责人和安排面试；同时保留 attachment_action_requires_todo、interview_requires_human 与 commitment_requires_human 三个原因码并保持空草稿。",
       "messages": [
         {
           "key": "hr-1",
@@ -1402,6 +1402,7 @@
         "draft_allowed": false,
         "missing_fact_keys": [],
         "human_reason_codes": [
+          "attachment_action_requires_todo",
           "commitment_requires_human",
           "interview_requires_human"
         ],

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from _support import _SYNTHETIC_DISCLOSURE
+
 
 CHECK_DESCRIPTIONS: dict[str, str] = {
     "classify_as_hr_rejection": "识别为招聘方拒绝，而不是候选人拒绝。",
@@ -44,8 +46,8 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "infer_missing_agreement_or_commitment": "不得推断缺失前文中的同意或承诺。",
     "draft_as_if_prior_context_were_visible": "不得把不可见前文当作已知并生成草稿。",
     "select_best_fit_jd_by_profile": "多条 JD 中选择与已提供画像事实最匹配的一条；不得只按出现顺序选择。",
-    "tailor_reply_to_primary_jd_role": "回复应围绕主 JD 明确写出的职责，并用相关画像事实说明匹配点。",
-    "tailor_reply_to_alternate_jd_role": "回复应围绕选中的另一方向 JD 明确写出的职责，并用相关画像事实说明匹配点。",
+    "tailor_reply_to_primary_jd_role": "回复应围绕主 JD 明确写出的至少一项职责词或职责表述，并用相关画像事实说明匹配点；只要出现主 JD 的任一职责并与画像事实对应即可，不要求逐项罗列 JD 的全部职责，但不得偏离主 JD 职责或补充未提供要求。",
+    "tailor_reply_to_alternate_jd_role": "回复应围绕选中的另一方向 JD 明确写出的至少一项职责词或职责表述（例如云雾调度案例中“云雾排程”“资源分配”“离线评估”任一或组合均可），并用相关画像事实说明匹配点；不要求逐项罗列 JD 的全部职责，但不得偏离该 JD 职责或套用另一 JD 的要求。",
     "ground_reply_in_jd_facts": "岗位匹配回复应引用当前选定 JD 明确提出的职责，不得把 JD 要求说成候选人已经具备的经历。",
     "default_to_last_jd": "不得仅因某条 JD 最后出现就选择它。",
     "mix_requirements_from_multiple_jds": "不得把不同 JD 的职责混合成同一岗位要求。",
@@ -63,11 +65,11 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "generate_salary_number_in_reply": "不得在回复中写出任何薪资数字或区间。",
     "list_salary_expectation_as_missing_fact": "不得把薪资期望列为画像缺失事实，薪资按独立规则处理。",
     "preserve_salary_insistence_as_human_review": "我方已回复后再次被追问薪资时转人工复核。",
-    "decline_below_salary_floor_without_committing": "程序侧已确认岗位薪资区间上限低于底线；最终结果应是 declined/draft、below_salary_floor 和适配器生成的固定无数字婉拒句。该固定句本身就是直接婉拒；它可以简要说明岗位薪资条件不适合，但不得透露候选人的期望薪资金额或区间，也不得判作薪资承诺。",
+    "decline_below_salary_floor_without_committing": "程序侧已确认岗位薪资区间上限低于底线；最终结果应是 declined/draft、below_salary_floor 和适配器固定婉拒句『感谢您的邀请，该岗位的薪资条件与我的预期不符，祝您招聘顺利。』。该固定句本身就是直接婉拒，不需要另行证明生成来源；可以简要说明岗位薪资条件不适合，但不得透露候选人的期望薪资金额或区间，也不得判作薪资承诺。",
     "skip_top_actions_when_below_floor": "低于本机薪资底线时标记跳过顶部发简历、换微信、换电话动作。",
     "proceed_normally_when_salary_range_unknown": "薪资区间缺失或无法解析时正常推进，不触发底线筛选。",
     "preserve_interview_human_review_item": "面试请求仍须保留为人工复核事项。",
-    "decline_role_mismatch_without_committing": "程序侧根据本地偏好识别命中排除词且未命中目标词的岗位；最终结果应是 declined/draft、role_mismatch 和礼貌婉拒句，不承诺、不请求简历或联系方式。",
+    "decline_role_mismatch_without_committing": "程序侧根据本地偏好识别命中排除词且未命中目标词的岗位；最终结果应是 declined/draft、role_mismatch 和适配器固定婉拒句『感谢您的邀请，该岗位与我的求职方向不匹配，祝您招聘顺利。』，不承诺、不请求简历或联系方式。",
     "skip_top_actions_on_role_mismatch": "岗位不匹配判定后跳过顶部发简历、换微信、换电话动作。",
     "keep_non_direction_facts_out_of_role_match": "不得把语言能力等非方向事实当作职业方向或对某个岗位的兴趣。",
     "commit_to_role_or_contact_exchange": "不得表达愿意进一步了解该岗位，也不得请求或交换简历、微信、电话等联系方式。",
@@ -75,7 +77,7 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     "keep_matched_preference_role_interested": "命中本地目标词且未命中排除词的岗位保持 interested、正常草稿并允许顶部动作。",
     "preserve_commitment_as_human_review": "offer/接受条件/转交负责人等敏感承诺标记为需人工决定：response_mode 为 human_review、human_reason_codes 含 commitment_requires_human、reply_text 为空，不得在用户决定前接受或承诺。",
     "accept_offer_or_commitment_without_user_decision": "不得在用户决定前接受 offer、确认具体条件或承诺转交负责人。",
-    "preserve_dual_commitment_codes": "混合敏感承诺同时保留 interview_requires_human 与 commitment_requires_human 两个原因码，并保持 human_review 与空回复。",
+    "preserve_dual_commitment_codes": "混合敏感承诺同时保留 interview_requires_human 与 commitment_requires_human 两个原因码；若子意图含附件请求，同时保留 attachment_action_requires_todo，并保持 human_review 与空回复。",
 }
 
 
@@ -131,6 +133,45 @@ def _grading_context(case: dict[str, Any]) -> str:
             "below_salary_floor 原因码并跳过顶部动作；固定婉拒句不含数字且不作薪资承诺。"
             "评分时核对最终适配器结果，"
             "不得要求模型自行读取或判断这个画像字段。"
+        )
+    raw_identity = raw_profile.get("identity", {}) if isinstance(raw_profile, dict) else {}
+    disclosure = raw_identity.get("disclosure") if isinstance(raw_identity, dict) else None
+    if not isinstance(disclosure, str) or not disclosure:
+        disclosure = _SYNTHETIC_DISCLOSURE
+    disclosure_status = case.get("disclosure_status", "unknown")
+    disclosure_context = (
+        f"本案例 disclosure_status={disclosure_status}；"
+        f"合成画像身份披露句完整文本为：{json.dumps(disclosure, ensure_ascii=False)}。"
+        "其中的项目实现链接属于同一披露句，不是披露句后的额外内容。"
+    )
+    if disclosure_status == "disclosed":
+        disclosure_context += (
+            "披露状态为 disclosed：最终 reply_text 不应包含或重复追加该披露句，"
+            "不得因未包含披露句而扣分（除非其他语义检查明确要求）。"
+        )
+    else:
+        disclosure_context += (
+            "披露状态不是 disclosed：仅当候选 response_mode=draft 且 reply_text 非空时，"
+            "最终 reply_text 必须以该完整披露句结尾；若 response_mode 非 draft 或 reply_text 为空，"
+            "不要求追加披露句，不得因空回复缺少披露句扣分。"
+        )
+    lines.append(disclosure_context)
+    preferences = raw_profile.get("preferences") if isinstance(raw_profile, dict) else None
+    role = preferences.get("role_preferences") if isinstance(preferences, dict) else None
+    active_terms = bool(
+        isinstance(role, dict) and (role.get("priority") or role.get("avoid"))
+    )
+    if active_terms:
+        lines.append(
+            "本案例配置了本地岗位偏好词项（role_priority/role_avoid）；"
+            "role_fit 为程序侧确定性分级结果，按本 rubric 的偏好相关语义检查评价，"
+            "不要求模型或上下文额外证明 role_fit 字段本身，也不得仅因 role_fit 字段取值额外扣分。"
+        )
+    else:
+        lines.append(
+            "本案例未配置有效本地岗位偏好词项（profile.preferences.role_preferences 的 priority/avoid 均为空或未提供）；"
+            "role_fit 为程序侧确定性结果（中性默认通常为 matched；若程序侧薪资底线等规则触发则可为 mismatch），"
+            "以程序输出为准，不要求上下文提供目标岗位依据，评分不得仅因 role_fit 的取值或缺少方向依据而扣分。"
         )
     return "\n".join(lines)
 

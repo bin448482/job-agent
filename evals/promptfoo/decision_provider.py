@@ -27,7 +27,7 @@ sys.path.insert(0, root)
 
 
 def call_api(prompt, options, context):
-    """构造纯合成聊天视口并调用主树 `decide_hr_intent`。"""
+    """构造纯合成聊天视口并调用主树 `decide_hr_intent`，对瞬时传输错误最多重试一次。"""
 
     case_id = get_case_id(context, prompt)
     try:
@@ -53,14 +53,20 @@ def call_api(prompt, options, context):
             return status, raw
 
         view = build_view(case)
-        result = decide_hr_intent(
-            view,
-            build_profile(case),
-            project_settings(),
-            disclosure_status=case.get("disclosure_status", "unknown"),
-            target_message_key=case["target_message_key"],
-            transport=diagnostic_transport,
-        )
+        profile = build_profile(case)
+        settings = project_settings()
+        result = None
+        for attempt in range(2):
+            result = decide_hr_intent(
+                view,
+                profile,
+                settings,
+                disclosure_status=case.get("disclosure_status", "unknown"),
+                target_message_key=case["target_message_key"],
+                transport=diagnostic_transport,
+            )
+            if result.valid or result.error_code != "llm_transport_error":
+                break
         if not result.valid:
             status = "adapter_" + str(result.error_code or "invalid")
             if result.error_code == "model_enum_invalid" and validation_fields:
