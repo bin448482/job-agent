@@ -41,8 +41,22 @@ from .checkpoint import CheckpointStore, target_payload
 
 _PROMPT_DIRECTORY = Path(__file__).resolve().parents[2] / "llm" / "prompts"
 _MAX_EXTRA_ATTEMPTS = 2
-# 只读 XML 采集失败时允许进入已知弹窗恢复的稳定设备错误码；其它设备错误保持原合同。
-MODAL_RECOVERY_ERROR_REASONS = frozenset({"invalid_output", "command_failed"})
+# 只读 XML 采集失败/空层级时允许进入已知弹窗恢复的稳定动作错误码；其它错误保持原合同。
+MODAL_RECOVERY_ERROR_REASONS = frozenset({"invalid_output", "command_failed", "empty_ui"})
+_STALE_ANTI_FRAUD_MARKERS = frozenset({
+    "anti_fraud_info_dialog", "anti_fraud_info_ambiguous",
+    "empty_hierarchy", "visual_only", "visual_restored",
+})
+
+
+def _page_confirms_restore(page: PageState | None) -> bool:
+    """判断页面是否已真正离开防骗弹窗并恢复到普通聊天页或消息列表。"""
+
+    return (
+        isinstance(page, PageState)
+        and page.kind in {PageKind.CHAT, PageKind.MESSAGES}
+        and not (_STALE_ANTI_FRAUD_MARKERS & set(page.markers))
+    )
 
 
 def _timeout(ctx: RunContext) -> float:
@@ -223,17 +237,26 @@ class UnreadRecovery:
         self.anti_fraud_dismissed = bool(state.get("anti_fraud_modal_dismissed"))
         self.current_target = state.get("target")
 
-    def mark_anti_fraud_recovered(self) -> None:
-        """确认页面 XML 已重新可读后清除防骗弹窗已关闭待核对标记。"""
+    def mark_anti_fraud_recovered(
+        self, page: PageState | None = None, *, verified: bool = False,
+    ) -> bool:
+        """仅在确认真正离开防骗弹窗并恢复到聊天/消息页后清除已关闭标记。
+
+        仍停留防骗弹窗、标题缺失/歧义页、空层级、仅截图标记或其它页面时保持
+        ``anti_fraud_dismissed=True``，避免跨进程或重读后重复执行关闭动作。
+        """
 
         if not self.anti_fraud_dismissed:
-            return
+            return False
+        if not verified and not _page_confirms_restore(page):
+            return False
         self.anti_fraud_dismissed = False
         self.checkpoint.update(
             "recovery_confirmed",
             anti_fraud_modal_dismissed=False,
             recovery_inflight=False,
         )
+        return True
 
     def begin_target(self, target: ConversationRef | None) -> None:
         """只在目标变化时重置该目标的恢复预算，续接同一目标时保留累计状态。"""
@@ -386,7 +409,7 @@ class UnreadRecovery:
                     return RecoveryOutcome("recovered", restored_page, None, tuple(self.events))
                 # 视觉合同已确认精确防骗弹窗：只允许下述固定安全关闭动作。
             else:
-                if evidence.page.kind in accepted:
+                if evidence.page.kind in accepted and _page_confirms_restore(evidence.page):
                     event["final_status"] = "recovered_without_action"
                     event["classification"] = "page_already_expected"
                     self.events.append(event)

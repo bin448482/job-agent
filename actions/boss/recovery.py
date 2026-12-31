@@ -141,16 +141,6 @@ def dialog_candidates(ui_xml: str) -> tuple[ClickableCandidate, ...]:
     return _candidates(roots) if roots else ()
 
 
-def _has_hierarchy_nodes(ui_xml: str) -> bool:
-    """判断 UI XML 是否含根节点之外的可见层级内容。"""
-
-    try:
-        root = ET.fromstring(ui_xml)
-    except ET.ParseError:
-        return False
-    return next(root.iter(), None) is not None and len(list(root)) > 0
-
-
 def capture_evidence(
     actions: BossActions,
     *,
@@ -208,19 +198,6 @@ def capture_evidence(
         raise navigation._action_error(
             actions, "unsupported_page", operation_id, page
         )
-    if (
-        not visual_only
-        and page.kind == PageKind.CHAT
-        and "chat_activity" in page.markers
-        and not _has_hierarchy_nodes(ui_xml)
-    ):
-        # 空 ``<hierarchy/>`` 无法证明聊天内容可见；按截图证据保守复核。
-        page = PageState(
-            PageKind.UNKNOWN, page.package, page.activity,
-            ("visual_only", "chat_activity"),
-        )
-        ui_xml = ""
-        visual_only = True
     try:
         screenshot = actions.device.screenshot(
             timeout_s=navigation._remaining_timeout(

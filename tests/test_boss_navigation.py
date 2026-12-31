@@ -1797,6 +1797,42 @@ class BossAntiFraudModalTests(ClockTestCase):
                 dialog = navigation.anti_fraud_info_dialog(ET.fromstring(xml))
                 self.assertNotEqual(dialog.status, "ready")
 
+    def test_empty_or_unparseable_chat_hierarchy_raises_recoverable_empty_ui(self):
+        """ChatRoomActivity 空层级/损坏层级抛出 empty_ui，不伪装成空聊天页。"""
+
+        for xml in ("<hierarchy/>", "<hierarchy>", "<hierarchy rotation=\"0\"/>"):
+            with self.subTest(xml=xml), device_context(
+                _FakeDevice, [snapshot(xml, self.ACTIVITY)],
+                name="empty-chat-hierarchy",
+            ) as (trace, device):
+                actions = BossActions(device)
+                for call in (
+                    lambda: actions.inspect_page(timeout_s=2.0),
+                    lambda: actions.read_page_snapshot(timeout_s=2.0),
+                    lambda: actions.read_conversation(timeout_s=2.0),
+                    lambda: actions.open_messages(timeout_s=2.0),
+                ):
+                    with self.assertRaises(BossActionError) as raised:
+                        call()
+                    self.assertEqual(raised.exception.reason, "empty_ui")
+                    self.assertEqual(raised.exception.page.kind, PageKind.UNKNOWN)
+                    self.assertIn("empty_hierarchy", raised.exception.page.markers)
+                    self.assertIn("chat_activity", raised.exception.page.markers)
+
+        # 非聊天 Activity 的空层级保持普通 unknown；损坏层级保持 invalid_page。
+        with device_context(_FakeDevice, [
+            snapshot("<hierarchy/>", ".OtherActivity"),
+            snapshot("<hierarchy>", ".OtherActivity"),
+        ], name="empty-other-activity") as (trace, device):
+            actions = BossActions(device)
+            page = actions.inspect_page(timeout_s=2.0)
+            self.assertEqual(page.kind, PageKind.UNKNOWN)
+            self.assertNotIn("empty_hierarchy", page.markers)
+            device.index = 1
+            with self.assertRaises(BossActionError) as raised:
+                actions.inspect_page(timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "invalid_page")
+
     def test_capture_recovery_evidence_falls_back_to_screenshot_only_in_chat(self):
         """聊天 Activity XML 采集失败或返回空层级时降级为仅截图证据。"""
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from actions.boss import (
     ANTI_FRAUD_VISUAL_CANDIDATE_ID,
     BossActionError,
+    BossActions,
     DialogAcknowledgmentResult,
     ListPage,
     PageKind,
@@ -19,6 +20,10 @@ from actions.boss import (
     RecoveryEvidence,
     dialog_candidates,
 )
+from actions.boss.messages import chat as messages_chat
+from actions.device.trace import TraceContext
+from tests.support.fakes import SnapshotDevice
+from tests.test_boss_messages.helpers import _blank_screen_png, _messages_xml
 from actions.boss.messages import (
     ConversationKind,
     ConversationRef,
@@ -1637,6 +1642,172 @@ class AntiFraudCaptureRecoveryTests(unittest.TestCase):
         self.assertFalse(recovery.anti_fraud_dismissed)
         actions.send_text.assert_not_called()
         actions.delete_conversation.assert_not_called()
+        self.assertEqual(
+            ctx.connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'unread_review'"
+            ).fetchone()[0],
+            0,
+        )
+
+    def _clean_chat_xml(self) -> str:
+        """构造可由真实动作层读取身份与入站消息的恢复后聊天 XML。"""
+
+        return (
+            '<hierarchy at-bottom="true" at-top="true">'
+            '<node resource-id="synthetic:id/chat_header_contact" text="合成联系人"/>'
+            '<node resource-id="synthetic:id/chat_header_company" text="合成公司"/>'
+            '<node resource-id="synthetic:id/mRecycleView" at-bottom="true">'
+            '<node resource-id="synthetic:id/message_item" direction="inbound" '
+            'message-id="synthetic-hr-1">'
+            '<node resource-id="synthetic:id/tv_content_text" text="方便聊一下吗" '
+            'bounds="[30,100][270,150]"/></node></node>'
+            '<node class="android.widget.EditText" resource-id="synthetic:id/edit_text" '
+            'text="" bounds="[10,220][180,270]"/>'
+            '<node resource-id="synthetic:id/btn_send" text="发送" clickable="true" '
+            'bounds="[210,220][290,270]"/>'
+            '</hierarchy>'
+        )
+
+    def _device(self, snapshots):
+        """建立带隔离 trace 与合法合成截图的只读设备替身。"""
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        trace = TraceContext.create("anti-fraud-empty-hierarchy", log_dir=temp.name)
+        device = SnapshotDevice(
+            trace, snapshots, device_alias="device",
+            screenshot=_blank_screen_png(),
+        )
+        device.advance_on_back = True
+        return device
+
+    def _visual_modal_response(self):
+        """返回固定防骗弹窗视觉判读结果。"""
+
+        return unread_recovery.JsonCallResult(value={
+            "anomaly": "anti_fraud_info_dialog",
+            "candidate_id": ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+            "recovery_intent": "dismiss_dialog",
+        })
+
+    def test_empty_hierarchy_target_capture_recovers_and_continues(self):
+        """ChatRoomActivity 空 hierarchy 真实动作路径触发 visual_only+BACK 并继续采集。"""
+
+        ctx, row, _ = self._fixture()
+        device = self._device([
+            (self.PACKAGE, self.ACTIVITY, "<hierarchy/>"),
+            (self.PACKAGE, self.ACTIVITY, self._clean_chat_xml()),
+        ])
+        device.advance_on_tap = False
+        actions = BossActions(device)
+        recovery = self._recovery(ctx, actions)
+        with patch.object(
+                unread_recovery, "request_json",
+                return_value=self._visual_modal_response()), \
+                patch.object(
+                    unread_recovery, "validate_prompt_file",
+                    return_value=SimpleNamespace(valid=True, version="v6", text="p")):
+            opened = unread_capture.begin_capture_unread(
+                ctx, actions, row, recovery=recovery,
+                allow_read=True, include_history=False,
+            )
+            capture = unread_capture.prepare_capture(opened)["capture"]
+
+        self.assertEqual(capture["result"], "performed")
+        calls = [call[0] for call in device.calls]
+        self.assertEqual(calls.count("press_key"), 1)
+        self.assertNotIn("tap", calls)
+        self.assertNotIn("long_press", calls)
+        self.assertEqual(recovery.action_count, 1)
+        self.assertFalse(recovery.anti_fraud_dismissed)
+        self.assertEqual(
+            ctx.connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'unread_review'"
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_empty_hierarchy_unknown_page_blocks_without_action_or_review_noise(self):
+        """未知空页视觉无法确认防骗弹窗时零点击暂停，不回落空聊天或 needs_review。"""
+
+        ctx, row, _ = self._fixture()
+        device = self._device([
+            (self.PACKAGE, self.ACTIVITY, "<hierarchy/>"),
+        ])
+        device.advance_on_tap = False
+        actions = BossActions(device)
+        recovery = self._recovery(ctx, actions)
+        with patch.object(
+                unread_recovery, "request_json",
+                return_value=unread_recovery.JsonCallResult(value={
+                    "anomaly": "unknown_anomaly",
+                    "candidate_id": None,
+                    "recovery_intent": "stop",
+                })), \
+                patch.object(
+                    unread_recovery, "validate_prompt_file",
+                    return_value=SimpleNamespace(valid=True, version="v6", text="p")):
+            with self.assertRaises(records.RecordError) as raised:
+                unread_capture.begin_capture_unread(
+                    ctx, actions, row, recovery=recovery,
+                    allow_read=True, include_history=False,
+                )
+
+        self.assertEqual(raised.exception.reason, "recovery_anti_fraud_not_confirmed")
+        calls = [call[0] for call in device.calls]
+        self.assertNotIn("press_key", calls)
+        self.assertNotIn("tap", calls)
+        self.assertEqual(recovery.action_count, 0)
+        self.assertFalse(recovery.anti_fraud_dismissed)
+        self.assertEqual(
+            ctx.connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'unread_review'"
+            ).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            ctx.connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'hr_capture'"
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_empty_hierarchy_batch_open_recovers_and_continues_capture(self):
+        """批量打开会话后 ChatRoomActivity 空 hierarchy 也走恢复并继续采集。"""
+
+        ctx, row, _ = self._fixture()
+        listing_xml = (
+            _messages_xml()
+            .replace("张三", "合成联系人")
+            .replace("示例公司", "合成公司")
+            .replace("后端工程师", "合成职位")
+        )
+        device = self._device([
+            (self.PACKAGE, ".MainActivity", listing_xml),
+            (self.PACKAGE, self.ACTIVITY, "<hierarchy/>"),
+            (self.PACKAGE, self.ACTIVITY, self._clean_chat_xml()),
+        ])
+        actions = BossActions(device)
+        recovery = self._recovery(ctx, actions)
+        row = replace(row, unread=True)
+        with patch.object(messages_chat, "_OPEN_CONFIRM_WAITS", (0.0, 0.0)), \
+                patch.object(
+                    unread_recovery, "request_json",
+                    return_value=self._visual_modal_response()), \
+                patch.object(
+                    unread_recovery, "validate_prompt_file",
+                    return_value=SimpleNamespace(valid=True, version="v6", text="p")):
+            opened = unread_capture.begin_capture_unread(
+                ctx, actions, row, recovery=recovery,
+                allow_read=False, include_history=False,
+            )
+            capture = unread_capture.prepare_capture(opened)["capture"]
+
+        self.assertEqual(capture["result"], "performed")
+        calls = [call[0] for call in device.calls]
+        self.assertEqual(calls.count("tap"), 1)  # 打开会话的唯一一次列表点击
+        self.assertEqual(calls.count("press_key"), 1)  # 固定安全 BACK
+        self.assertEqual(recovery.action_count, 1)
         self.assertEqual(
             ctx.connection.execute(
                 "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'unread_review'"

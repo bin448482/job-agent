@@ -68,8 +68,11 @@ def _call_with_recovery(
 
     try:
         result = run()
-        if isinstance(recovery, UnreadRecovery) and recovery.anti_fraud_dismissed:
-            recovery.mark_anti_fraud_recovered()
+        if (
+            isinstance(recovery, UnreadRecovery)
+            and isinstance(result, ConversationView)
+        ):
+            recovery.mark_anti_fraud_recovered(verified=True)
         return result
     except BossActionError as error:
         if recovery is None:
@@ -102,7 +105,7 @@ def _call_with_recovery(
         else:
             result = run()
         if isinstance(recovery, UnreadRecovery) and isinstance(result, ConversationView):
-            recovery.mark_anti_fraud_recovered()
+            recovery.mark_anti_fraud_recovered(verified=True)
         return result
 
 
@@ -114,8 +117,8 @@ def _inspect_page_with_modal_recovery(
 
     try:
         page = actions.inspect_page(timeout_s=_timeout(ctx))
-        if isinstance(recovery, UnreadRecovery) and recovery.anti_fraud_dismissed:
-            recovery.mark_anti_fraud_recovered()
+        if isinstance(recovery, UnreadRecovery):
+            recovery.mark_anti_fraud_recovered(page)
         return page
     except BossActionError as error:
         if recovery is None or error.reason not in MODAL_RECOVERY_ERROR_REASONS:

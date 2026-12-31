@@ -26,9 +26,11 @@ from database.models import HRMessage, OperationRecord
 from database.queries import insert_model, open_db, transaction
 from llm.client import JsonCallResult
 from workflows import records
-from workflows.boss import unread_graph, unread_recovery
+from workflows.boss import unread_capture, unread_graph, unread_recovery
+from workflows.boss.checkpoint import target_payload
 from workflows.boss.unread import (
     nodes_capture as unread_nodes_capture,
+    nodes_entry as unread_nodes_entry,
     nodes_exit as unread_nodes_exit,
 )
 from workflows.boss.unread_recovery import RecoveryOutcome, UnreadRecovery
@@ -1509,3 +1511,200 @@ class AntiFraudModalRecoveryTests(unittest.TestCase):
         self.assertEqual(outcome.reason, "anti_fraud_modal_close_unverified")
         self.assertEqual(calls, ["back"])
         self.assertEqual(recovery.action_count, 1)
+
+    def test_persisted_dismissed_flag_blocks_second_close_on_reopen_modal(self):
+        """跨进程重读仍显示已关闭过的防骗弹窗时不再点击，保持审计暂停。"""
+
+        xml = self._fraud_xml()
+        dialog_evidence = self._dialog_evidence(xml)
+        calls = []
+
+        class _Actions:
+            boss_package = self.PACKAGE
+
+            def capture_recovery_evidence(self, *, timeout_s):
+                return dialog_evidence
+
+            def acknowledge_dialog(self, *args, **kwargs):
+                calls.append((args, kwargs))
+                raise AssertionError("must not replay anti-fraud dismissal")
+
+        checkpoint = self._checkpoint()
+        checkpoint.state.update({
+            "anti_fraud_modal_dismissed": True,
+            "target": target_payload(self.REF),
+        })
+        recovery = self._recovery(_Actions(), checkpoint=checkpoint)
+        self.assertTrue(recovery.anti_fraud_dismissed)
+
+        outcome = recovery.recover(
+            expected_page=PageKind.CHAT, target=self.REF,
+            stage="capture_read", reason="empty_ui",
+        )
+
+        self.assertFalse(outcome.recovered)
+        self.assertEqual(outcome.reason, "anti_fraud_modal_close_unverified")
+        self.assertEqual(calls, [])
+        self.assertTrue(recovery.anti_fraud_dismissed)
+        self.assertTrue(checkpoint.state["anti_fraud_modal_dismissed"])
+        self.assertEqual(recovery.action_count, 0)
+
+    def test_title_only_and_ambiguous_modal_never_act_or_clear_dismissed_flag(self):
+        """只剩标题/副标题或缺失按钮的页面不动作，并保留已关闭待核对标记。"""
+
+        title_only_xml = self._fraud_xml(button=None)
+        title_only_evidence = self._dialog_evidence(title_only_xml)
+        checkpoint = self._checkpoint()
+        checkpoint.state.update({
+            "anti_fraud_modal_dismissed": True,
+            "target": target_payload(self.REF),
+        })
+        calls = []
+
+        class _Actions:
+            boss_package = self.PACKAGE
+
+            def capture_recovery_evidence(self, *, timeout_s):
+                return title_only_evidence
+
+            def acknowledge_dialog(self, *args, **kwargs):
+                calls.append((args, kwargs))
+                raise AssertionError("must not close title-only modal")
+
+            def dismiss_anti_fraud_visual(self, **kwargs):
+                calls.append(((), kwargs))
+                raise AssertionError("must not visual dismiss title-only modal")
+
+        recovery = self._recovery(_Actions(), checkpoint=checkpoint)
+        outcome = recovery.recover(
+            expected_page=PageKind.CHAT, target=self.REF,
+            stage="capture_read", reason="empty_ui",
+        )
+
+        self.assertFalse(outcome.recovered)
+        self.assertEqual(outcome.reason, "recovery_anti_fraud_ambiguous")
+        self.assertEqual(calls, [])
+        self.assertTrue(recovery.anti_fraud_dismissed)
+        self.assertTrue(checkpoint.state["anti_fraud_modal_dismissed"])
+
+    def test_dismissed_flag_clears_only_after_confirmed_restored_chat_or_messages(self):
+        """仅普通聊天/消息页且无弹窗、空层级或仅截图标记时清除已关闭标记。"""
+
+        stale_pages = (
+            PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY,
+                      ("anti_fraud_info_dialog",)),
+            PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY,
+                      ("anti_fraud_info_ambiguous",)),
+            PageState(PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY,
+                      ("empty_hierarchy", "chat_activity")),
+            PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY,
+                      ("empty_hierarchy", "chat_activity")),
+            PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY,
+                      ("visual_restored",)),
+            PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY,
+                      ("visual_only", "chat_activity")),
+            PageState(PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY),
+            PageState(PageKind.LOGIN, self.PACKAGE, ".LoginActivity"),
+        )
+        for page in stale_pages:
+            with self.subTest(page=page):
+                checkpoint = self._checkpoint()
+                checkpoint.state.update({
+                    "anti_fraud_modal_dismissed": True,
+                    "target": target_payload(self.REF),
+                })
+                recovery = self._recovery(SimpleNamespace(), checkpoint=checkpoint)
+                self.assertFalse(recovery.mark_anti_fraud_recovered(page))
+                self.assertTrue(recovery.anti_fraud_dismissed)
+                self.assertTrue(checkpoint.state["anti_fraud_modal_dismissed"])
+
+        for page in (
+            PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY, ("chat_activity",)),
+            PageState(PageKind.MESSAGES, self.PACKAGE, ".MainActivity"),
+        ):
+            with self.subTest(clean_page=page):
+                checkpoint = self._checkpoint()
+                checkpoint.state.update({
+                    "anti_fraud_modal_dismissed": True,
+                    "target": target_payload(self.REF),
+                })
+                recovery = self._recovery(SimpleNamespace(), checkpoint=checkpoint)
+                self.assertTrue(recovery.mark_anti_fraud_recovered(page))
+                self.assertFalse(recovery.anti_fraud_dismissed)
+                self.assertFalse(checkpoint.state["anti_fraud_modal_dismissed"])
+
+    def test_inspect_page_helper_keeps_flag_while_still_modal_or_title_only(self):
+        """页面读取仍返回弹窗/歧义页时不清除已关闭标记，保持零点暂停边界。"""
+
+        checkpoint = self._checkpoint()
+        checkpoint.state.update({
+            "anti_fraud_modal_dismissed": True,
+            "target": target_payload(self.REF),
+        })
+
+        class _Actions:
+            boss_package = self.PACKAGE
+
+            def __init__(self, page):
+                self.page = page
+
+            def inspect_page(self, *, timeout_s):
+                return self.page
+
+        for page in (
+            PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY,
+                      ("anti_fraud_info_dialog",)),
+            PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY,
+                      ("anti_fraud_info_ambiguous",)),
+            PageState(PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY,
+                      ("empty_hierarchy", "chat_activity")),
+        ):
+            with self.subTest(page=page):
+                recovery = self._recovery(_Actions(page), checkpoint=checkpoint)
+                ctx = SimpleNamespace(remaining_seconds=lambda: 30.0,
+                                      timeout_s=10.0, operation_id="op-modal")
+                result = unread_capture._inspect_page_with_modal_recovery(
+                    ctx, _Actions(page), self.REF, recovery=recovery,
+                    stage="capture_inspect",
+                )
+                self.assertEqual(result, page)
+                self.assertTrue(recovery.anti_fraud_dismissed)
+
+        clean = PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY, ("chat_activity",))
+        recovery = self._recovery(_Actions(clean), checkpoint=checkpoint)
+        unread_capture._inspect_page_with_modal_recovery(
+            SimpleNamespace(remaining_seconds=lambda: 30.0, timeout_s=10.0,
+                            operation_id="op-modal"),
+            _Actions(clean), self.REF, recovery=recovery,
+            stage="capture_inspect",
+        )
+        self.assertFalse(recovery.anti_fraud_dismissed)
+
+
+class RecoveryStageRoutingTests(unittest.TestCase):
+    """验证 XML 采集失败进入恢复时保留原触发阶段，不混淆恢复/日志定位。"""
+
+    def test_scan_list_empty_hierarchy_routes_recovery_to_scan_list_stage(self):
+        """scan_list 的 XML/空层级失败保持 recover_stage=scan_list。"""
+
+        for reason in ("invalid_output", "command_failed", "empty_ui"):
+            with self.subTest(reason=reason):
+                runtime = _visual_runtime()
+                runtime.ui_recovery = SimpleNamespace(
+                    anti_fraud_dismissed=False, recover=None,
+                )
+                node = unread_graph._UnreadGraphNodes(runtime)
+                error = BossActionError(
+                    reason=reason, page=None, trace_id=None,
+                    operation_id=runtime.ctx.operation_id,
+                    effect_may_have_occurred=True,
+                )
+                with patch.object(
+                    unread_nodes_entry, "_read_message_list", side_effect=error,
+                ):
+                    result = node.scan_list({
+                        "stage": "list_ready", "filter_control_absent": False,
+                    })
+                self.assertEqual(result["recover_stage"], "scan_list")
+                self.assertEqual(result["recover_expected_page"], "messages")
+                self.assertEqual(result["recover_reason"], reason)

@@ -150,7 +150,7 @@ class _UnreadEntryNodes(_UnreadNodeBase):
         except Exception:
             return {"stage": "identify_page", **_pause(state, "page_identify_unavailable")}
         if isinstance(self.r.ui_recovery, UnreadRecovery):
-            self.r.ui_recovery.mark_anti_fraud_recovered()
+            self.r.ui_recovery.mark_anti_fraud_recovered(page)
         updated = {
             "stage": "page_identified", "page_kind": page.kind.value,
             "page_snapshot_handle": self.r.put_scratch((page, ui_xml)),
@@ -232,7 +232,7 @@ class _UnreadEntryNodes(_UnreadNodeBase):
                 if page.kind != PageKind.MESSAGES:
                     return {"stage": "open_messages", **_pause(state, "messages_navigation_unconfirmed", page.kind.value)}
                 if isinstance(self.r.ui_recovery, UnreadRecovery):
-                    self.r.ui_recovery.mark_anti_fraud_recovered()
+                    self.r.ui_recovery.mark_anti_fraud_recovered(page)
                 listing = _read_message_list(
                     self.r.ctx, self.r.actions, self.r.recovery, self.r.ui_recovery,
                     include_screenshot=False,
@@ -467,7 +467,7 @@ class _UnreadEntryNodes(_UnreadNodeBase):
                 if error.page is not None and error.page.kind == PageKind.DIALOG:
                     return self._request_recovery(state, "scan_list", "messages", error.reason)
                 modal = self._request_known_modal_recovery(
-                    state, "open_messages", "messages", error,
+                    state, "scan_list", "messages", error,
                 )
                 if modal is not None:
                     return modal

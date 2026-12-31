@@ -466,7 +466,7 @@ def _classify_ui(
         root = ET.fromstring(ui_xml)
     except ET.ParseError as error:
         raise ValueError("invalid UI hierarchy") from error
-
+    empty_hierarchy = len(list(root)) == 0
     text_values: list[str] = []
     resource_values: list[str] = []
     resource_suffixes: set[str] = set()
@@ -521,7 +521,8 @@ def _classify_ui(
     if dialog_roots(root):
         return marked(PageState(PageKind.DIALOG, foreground_package, foreground_activity, ("dialog_resource",)))
     if foreground_activity and foreground_activity.endswith("ChatRoomActivity"):
-        return PageState(PageKind.CHAT, foreground_package, foreground_activity, ("chat_activity",))
+        markers = ("chat_activity",) + (("empty_hierarchy",) if empty_hierarchy else ())
+        return PageState(PageKind.CHAT, foreground_package, foreground_activity, markers)
     if foreground_activity and foreground_activity.endswith("BossJobPagerActivity"):
         return marked(PageState(PageKind.JOB_DETAIL, foreground_package, foreground_activity, ("job_pager_activity",)))
     if message_rows:
@@ -613,8 +614,25 @@ def _read_page(
             remembered_source = getattr(actions, "_jobs_source", None)
             if remembered_source is not None:
                 page = replace(page, source=remembered_source)
+        if page.kind == PageKind.CHAT and "empty_hierarchy" in page.markers:
+            # 聊天页空层级不能证明任何聊天内容可读；交给受限 visual_only 恢复合同。
+            raise _action_error(
+                actions, "empty_ui", operation_id,
+                PageState(
+                    PageKind.UNKNOWN, page.package, page.activity,
+                    ("empty_hierarchy", "chat_activity"),
+                ),
+            )
         return page, ui_xml
     except ValueError as error:
+        if foreground.activity and foreground.activity.endswith("ChatRoomActivity"):
+            raise _action_error(
+                actions, "empty_ui", operation_id,
+                PageState(
+                    PageKind.UNKNOWN, foreground.package, foreground.activity,
+                    ("empty_hierarchy", "chat_activity"),
+                ),
+            ) from error
         raise BossActionError(
             reason="invalid_page",
             page=PageState(PageKind.UNKNOWN, foreground.package, foreground.activity),
