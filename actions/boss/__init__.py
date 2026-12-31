@@ -32,9 +32,17 @@ from .types import (
     PageState,
     RecoveryEvidence,
 )
-from .recovery import DISMISS_LABELS, dialog_candidates, is_dismiss_label
+from .navigation import AntiFraudInfoDialog, anti_fraud_info_dialog
+from .recovery import (
+    ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+    DISMISS_LABELS,
+    dialog_candidates,
+    is_dismiss_label,
+)
 
 __all__ = [
+    "ANTI_FRAUD_VISUAL_CANDIDATE_ID",
+    "AntiFraudInfoDialog",
     "BossActionError",
     "BossActions",
     "ChatShortcutResult",
@@ -65,6 +73,7 @@ __all__ = [
     "PageKind",
     "PageState",
     "RecoveryEvidence",
+    "anti_fraud_info_dialog",
     "dialog_candidates",
     "is_dismiss_label",
     "locate_conversation",

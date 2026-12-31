@@ -534,14 +534,11 @@ def _open_messages_with_recovery(
     """进入消息页；DIALOG 异常按当前是否有待续接目标做一次有界恢复。"""
 
     def recover(page: PageState, reason: str) -> PageState:
-        """只接受消息页或（有待续接目标时的）当前聊天页。"""
+        """只接受消息页或当前聊天页；关闭弹窗后回到聊天页时继续导航到消息列表。"""
 
-        accepted = (PageKind.MESSAGES, PageKind.CHAT) if target is not None else (
-            PageKind.MESSAGES,
-        )
         outcome = ui_recovery.recover(
             expected_page=PageKind.MESSAGES,
-            accepted_pages=accepted,
+            accepted_pages=(PageKind.MESSAGES, PageKind.CHAT),
             target=target,
             stage="open_messages",
             reason=reason,
@@ -551,6 +548,19 @@ def _open_messages_with_recovery(
                 outcome.reason or "messages_navigation_unconfirmed",
                 outcome.page.kind if outcome.page is not None else page.kind,
             )
+        if outcome.page.kind == PageKind.CHAT and target is None:
+            try:
+                page = actions.open_messages(timeout_s=_timeout(ctx))
+            except BossActionError as error:
+                raise _UnreadWorkflowPause(
+                    "messages_navigation_unconfirmed",
+                    error.page.kind if error.page is not None else PageKind.UNKNOWN,
+                ) from error
+            if page.kind != PageKind.MESSAGES:
+                raise _UnreadWorkflowPause(
+                    "messages_navigation_unconfirmed", page.kind,
+                )
+            return page
         return outcome.page
 
     try:

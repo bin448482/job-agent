@@ -9,7 +9,16 @@ from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 from pathlib import Path
-from actions.boss import BossActionError, ListPage, PageKind, PageState
+from actions.boss import (
+    ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+    BossActionError,
+    DialogAcknowledgmentResult,
+    ListPage,
+    PageKind,
+    PageState,
+    RecoveryEvidence,
+    dialog_candidates,
+)
 from actions.boss.messages import (
     ConversationKind,
     ConversationRef,
@@ -34,6 +43,8 @@ from workflows.boss.unread import (
     nodes_exit as unread_nodes_exit,
 )
 from workflows.boss.unread_capture import _target_message_key
+from workflows.boss import unread_recovery
+from workflows.boss.unread_recovery import UnreadRecovery
 from workflows.context import RunContext
 from tests.test_workflows.workflow_test_helpers import (
     DEFAULT_DISCLOSURE_TEXT,
@@ -1490,3 +1501,213 @@ class UnreadReplyEntryTests(unittest.TestCase):
         )
         self.assertEqual(bad_params.get("model_error_code"), "input_invalid")
         self.assertIsNone(bad_text)
+
+
+class AntiFraudCaptureRecoveryTests(unittest.TestCase):
+    """验证防骗弹窗恢复后同一轮继续采集且不产生 capture_needs_review。"""
+
+    CONVERSATION_KEY = "boss:contact:synthetic"
+    CONTACT = "合成联系人"
+    COMPANY = "合成公司"
+    PACKAGE = "com.hpbr.bosszhipin"
+    ACTIVITY = ".chat.single.activity.ChatRoomActivity"
+
+    def _fraud_xml(self) -> str:
+        """构造精确防骗弹窗 XML，保留底层聊天同名按钮。"""
+
+        return (
+            '<hierarchy>'
+            '<node resource-id="chat_root">'
+            '<node resource-id="tv_title" text="合成联系人"/>'
+            '<node resource-id="tv_company_name" text="合成公司"/>'
+            '<node resource-id="tv_content_text" text="合成消息"/>'
+            '<node text="知道了" clickable="true" bounds="[10,10][210,110]"/>'
+            '</node>'
+            '<node resource-id="dialog_root">'
+            '<node text="求职防骗提醒"/>'
+            '<node text="谨防假offer"/>'
+            '<node text="警惕冒充HR、虚假录用Offer等防骗提醒"/>'
+            '<node text="知道了" clickable="true" bounds="[700,1300][900,1400]"/>'
+            '</node></hierarchy>'
+        )
+
+    def _chat_xml(self) -> str:
+        """构造恢复后的聊天页 XML 证据。"""
+
+        return (
+            '<hierarchy>'
+            '<node resource-id="tv_title" text="合成联系人"/>'
+            '<node resource-id="tv_company_name" text="合成公司"/>'
+            '<node resource-id="tv_content_text" text="方便聊一下吗"/>'
+            '<node text="知道了" clickable="true" bounds="[10,10][210,110]"/>'
+            '</hierarchy>'
+        )
+
+    def _fixture(self):
+        """建立内存库、目标会话视图与带恢复动作的合成动作替身。"""
+
+        connection = open_db(":memory:")
+        self.addCleanup(connection.close)
+        ref = ConversationRef(contact=self.CONTACT, company=self.COMPANY)
+        with transaction(connection):
+            insert_model(connection, HRConversation(
+                conversation_key=self.CONVERSATION_KEY, platform="boss",
+                contact_name=self.CONTACT, company=self.COMPANY, position="合成职位",
+            ))
+            insert_model(connection, OperationRecord(
+                operation_id="op-anti-fraud", platform="boss",
+                workflow_id=records.HR_WORKFLOW_ID,
+                started_at="2026-12-11T00:00:00+08:00",
+            ))
+        ctx = RunContext(
+            connection=connection, operation_id="op-anti-fraud", max_seconds=120,
+        )
+        row = ConversationSummary(ref=ref, kind=ConversationKind.HR, unread=False)
+        view = replace(_view([
+            _message("synthetic-in", MessageDirection.INBOUND, "方便聊一下吗"),
+        ], tail=True, top=True), ref=ref)
+        return ctx, row, view
+
+    def _recovery(self, ctx, actions):
+        """用临时忽略目录装配真实恢复编排器。"""
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        return UnreadRecovery(
+            ctx=ctx,
+            actions=actions,
+            settings=SimpleNamespace(),
+            checkpoint=SimpleNamespace(
+                state={}, update=lambda *args, **kwargs: None,
+            ),
+            evidence_root=Path(temp.name),
+        )
+
+    def test_xml_modal_recovers_and_capture_completes_without_needs_review(self):
+        """XML 弹窗点击一次恢复后同一轮读取聊天并产出 performed 采集。"""
+
+        ctx, row, view = self._fixture()
+        actions = MagicMock()
+        actions.boss_package = self.PACKAGE
+        actions.inspect_page.return_value = PageState(
+            PageKind.CHAT, self.PACKAGE, self.ACTIVITY,
+        )
+        actions.read_conversation.side_effect = [
+            BossActionError(
+                reason="unsupported_page",
+                page=PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY),
+                trace_id=None, operation_id=ctx.operation_id,
+                effect_may_have_occurred=False,
+            ),
+            view,
+        ]
+        fraud_xml = self._fraud_xml()
+        candidate = next(
+            item for item in dialog_candidates(fraud_xml)
+            if item.bounds == (700, 1300, 900, 1400)
+        )
+        actions.capture_recovery_evidence.side_effect = [
+            RecoveryEvidence(
+                page=PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY),
+                ui_xml=fraud_xml, screenshot=b"synthetic-png", candidates=(),
+            ),
+            RecoveryEvidence(
+                page=PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY),
+                ui_xml=self._chat_xml(), screenshot=b"synthetic-png", candidates=(),
+            ),
+        ]
+        actions.acknowledge_dialog.return_value = DialogAcknowledgmentResult(
+            candidate_id=candidate.candidate_id,
+            page=PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY),
+        )
+        recovery = self._recovery(ctx, actions)
+
+        opened = unread_capture.begin_capture_unread(
+            ctx, actions, row, recovery=recovery,
+            allow_read=True, include_history=False,
+        )
+        capture = unread_capture.prepare_capture(opened)["capture"]
+
+        self.assertEqual(capture["result"], "performed")
+        actions.acknowledge_dialog.assert_called_once_with(
+            candidate.candidate_id, timeout_s=unittest.mock.ANY,
+            expected_label="知道了", expected_surface="anti_fraud_info",
+        )
+        self.assertEqual(recovery.action_count, 1)
+        self.assertFalse(recovery.anti_fraud_dismissed)
+        actions.send_text.assert_not_called()
+        actions.delete_conversation.assert_not_called()
+        self.assertEqual(
+            ctx.connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'unread_review'"
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_visual_xml_failure_recovers_modal_and_capture_completes(self):
+        """XML 采集失败时视觉确认精确弹窗、关闭一次并验证恢复后继续采集。"""
+
+        ctx, row, view = self._fixture()
+        actions = MagicMock()
+        actions.boss_package = self.PACKAGE
+        actions.inspect_page.side_effect = BossActionError(
+            reason="invalid_output", page=None, trace_id=None,
+            operation_id=ctx.operation_id, effect_may_have_occurred=True,
+        )
+        actions.read_conversation.return_value = view
+        visual_only = RecoveryEvidence(
+            page=PageState(
+                PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY,
+                ("visual_only", "chat_activity"),
+            ),
+            ui_xml="", screenshot=b"synthetic-png", candidates=(),
+        )
+        actions.capture_recovery_evidence.side_effect = [visual_only, visual_only]
+        actions.dismiss_anti_fraud_visual.return_value = DialogAcknowledgmentResult(
+            candidate_id=ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+            page=PageState(
+                PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY,
+                ("visual_only", "chat_activity"),
+            ),
+        )
+        recovery = self._recovery(ctx, actions)
+        rules = [SimpleNamespace(valid=True, version="v6", text="p")]
+        responses = [
+            unread_recovery.JsonCallResult(value={
+                "anomaly": "anti_fraud_info_dialog",
+                "candidate_id": ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+                "recovery_intent": "dismiss_dialog",
+            }),
+            unread_recovery.JsonCallResult(value={
+                "anomaly": "page_restored",
+                "candidate_id": None,
+                "recovery_intent": "stop",
+            }),
+        ]
+        with patch.object(
+                unread_recovery, "request_json", side_effect=responses,
+        ), patch.object(
+                unread_recovery, "validate_prompt_file",
+                return_value=rules[0],
+        ):
+            opened = unread_capture.begin_capture_unread(
+                ctx, actions, row, recovery=recovery,
+                allow_read=True, include_history=False,
+            )
+            capture = unread_capture.prepare_capture(opened)["capture"]
+
+        self.assertEqual(capture["result"], "performed")
+        actions.dismiss_anti_fraud_visual.assert_called_once()
+        actions.acknowledge_dialog.assert_not_called()
+        actions.read_conversation.assert_called_once_with(
+            expected_ref=row.ref, timeout_s=unittest.mock.ANY,
+        )
+        self.assertEqual(recovery.action_count, 1)
+        actions.send_text.assert_not_called()
+        actions.delete_conversation.assert_not_called()
+        self.assertEqual(
+            ctx.connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'unread_review'"
+            ).fetchone()[0],
+            0,
+        )

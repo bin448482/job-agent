@@ -218,6 +218,11 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
                 return self._request_recovery(state, "resume_pending", "chat", error.reason)
             if error.reason in _RESUME_ABANDON_REASONS:
                 return self._abandon_pending(state, owner_ctx, decision_id, error.reason)
+            modal = self._request_known_modal_recovery(
+                state, "resume_pending", "chat", error,
+            )
+            if modal is not None:
+                return modal
             return self._request_device_recovery(
                 state, "resume_pending", error.page.kind.value if error.page else "messages", error,
             )
@@ -262,6 +267,11 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "resume_pending", "chat", error.reason)
+            modal = self._request_known_modal_recovery(
+                state, "resume_pending", "chat", error,
+            )
+            if modal is not None:
+                return modal
             return {"stage": "resume_pending", **_pause(state, error.reason, error.page.kind.value if error.page else None)}
         except _UnreadWorkflowPause as error:
             return {"stage": "resume_pending", **_pause(state, error.reason, error.page.value)}
@@ -365,6 +375,11 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
                 return {"stage": "open_capture", **_pause(
                     state, error.reason, error.page.kind.value if error.page else None,
                 )}
+            modal = self._request_known_modal_recovery(
+                state, "open_capture", "chat", error,
+            )
+            if modal is not None:
+                return modal
             return self._request_device_recovery(
                 state, "open_capture", error.page.kind.value if error.page else "messages", error,
             )
@@ -384,6 +399,11 @@ class _UnreadCaptureNodes(_UnreadNodeBase):
         except BossActionError as error:
             if error.page is not None and error.page.kind == PageKind.DIALOG:
                 return self._request_recovery(state, "open_capture", "chat", error.reason)
+            modal = self._request_known_modal_recovery(
+                state, "open_capture", "chat", error,
+            )
+            if modal is not None:
+                return modal
             return self._request_device_recovery(
                 state, "open_capture", error.page.kind.value if error.page else "messages", error,
             )

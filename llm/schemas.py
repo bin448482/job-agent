@@ -36,6 +36,7 @@ KeyList = Annotated[list[FactId], Field(max_length=40)]
 
 UiAnomalyKind = Literal[
     "blocking_dialog", "unexpected_page", "missing_target", "unknown_anomaly",
+    "anti_fraud_info_dialog", "page_restored",
 ]
 UiRecoveryIntent = Literal["dismiss_dialog", "navigate_back", "retry_control", "stop"]
 UiPageKind = Literal["chat", "messages", "jobs", "job_detail", "unknown"]
@@ -456,6 +457,12 @@ def validate_ui_recovery_plan(
 
     if plan.recovery_intent not in request.allowed_recovery_intents:
         raise ValueError("recovery_intent_not_allowed")
+    if plan.anomaly == "anti_fraud_info_dialog":
+        if plan.recovery_intent != "dismiss_dialog":
+            raise ValueError("anti_fraud_dialog_intent_invalid")
+    if plan.anomaly == "page_restored":
+        if plan.recovery_intent != "stop" or plan.candidate_id is not None:
+            raise ValueError("page_restored_plan_invalid")
     if plan.recovery_intent == "stop":
         if plan.candidate_id is not None:
             raise ValueError("stop_plan_must_not_select_candidate")

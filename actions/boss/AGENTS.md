@@ -1,5 +1,7 @@
 # actions/boss/ 目录指南
 
+2026-12-31 求职防骗提醒信息弹窗精确关闭与仅截图降级（离线实施，未实机）：`navigation.anti_fraud_info_dialog` 精确识别“求职防骗提醒 / 谨防假offer”弹窗的唯一作用域与唯一“知道了”/已知关闭控件，ChatRoomActivity 上无 dialog 资源也分类 DIALOG；`acknowledge_dialog(..., expected_surface="anti_fraud_info")` 点击前按新鲜 XML 复核精确弹窗/边界只点一次；`dismiss_anti_fraud_visual` 仅在视觉合同已确认且 BOSS ChatRoomActivity 前台时执行一次固定安全 BACK 并重读，返回未知/未确认状态不重试；`capture_recovery_evidence` 仅在聊天 Activity XML 采集失败或空层级时降级 `visual_only` 截图证据（其它页面/前台仍报原错误）。未知/相似文案/按钮缺失/多候选/额外确认/附件确认/登录/支付等弹窗一律不自动关闭，不点击确认类按钮；仅合成 XML/PNG/替身验证，未操作真实手机。
+
 2026-12-30 聊天消息送达状态解析（离线实施，未实机）：`messages.models.Message` 新增默认 `delivery_status`（`delivered`/`pending`/`failed`/`None`）；`messages.chat._view_from_xml` 只从正文气泡外的同行状态节点或紧邻出站文本气泡的独立 `tv_status`/状态元数据行识别明确 `送达`/`已送达`/`已读`/`对方已读`/`已读回执`/`delivered`/`read` 为 `delivered`，`发送中`/`正在发送`/`sending`/`pending`/`uploading`/`上传中` 为 `pending`，`发送失败`/`未送达`/`failed`/`retry` 为 `failed`；未读/无状态/草稿/正文词不冒充送达；独立状态行/元数据行不作为额外 `Message` 参与列表或 `send_text` 新增差分，只附着到紧邻出站文本且不跨入站/卡片/带状态卡片附着；正文提取与系统元数据归类、顺序、identity、滚动与发送核验合同不变。仅合成 XML/替身验证，未操作真实手机。
 
 2026-12-28 短列表顶部搜索框边界证据修复（离线实施，未实机）：实机短消息列表滚回顶部后 BOSS 页面没有“顶部”文字标记，旧列表边界解析对顶部仅匹配“顶部”/top 标签，导致 `top_evidence=None`/`top_reached=None`，`scroll_list` 仍以 `partial/list_scroll_no_progress` 停机。现 `messages/list_parser._boundary_evidence` 仅在 `MESSAGES` 页面把**行子树外**、屏幕内、位于 RecyclerView 视口上方且仍显示占位符 `搜索联系人、公司、聊天记录` 的唯一可见 `et_input` 搜索框（EditText）判为 `top_evidence="top_visible"`；`visible-to-user=false`（含隐藏祖先）、离屏、行内、已输入其它查询文本、聚焦但保持占位的状态区分处理（聚焦占位仍可作顶部证据，输入态/非消息页不误判），列表滚离顶部搜索框消失时 `top_evidence` 不再为 `top_visible`，原“顶部”/top 标签与 `tv_foot`/底部文字识别保持不变。仅合成 XML/临时库/替身验证，未操作真实手机。
@@ -32,13 +34,13 @@
 
 - `__init__.py`：公共 facade、恢复证据/候选/关闭语义、职位/会话、列表与错误导出。
 - `types.py`：PageState/PageKind、结构化错误、来源/目标、恢复/确认结果、DeleteConversationResult、MessageLocation、ConversationLocation、共享泛型 ListPage[T]。ListPage 原始 ui_xml 与配对 screenshot 为可选且 compare=False/repr=False，不进入相等性或日志。
-- `actions.py`：薄 BossActions facade，统一 BOSS operation ID/总预算/trace，公开 B0–B4、筛选恢复、`recover_job_match_suggestion` 遗留现场核对及取证/弹窗确认；屏幕尺寸仅实例内缓存，读取失败不缓存。
-- `navigation.py`：保守识页、最新 XML 入口、通知来源/导航/共享截止和父子 trace；dialog_roots 排除消息流内嵌卡后识别真实弹窗及严格交换确认框。
+- `actions.py`：薄 BossActions facade，统一 BOSS operation ID/总预算/trace，公开 B0–B4、筛选恢复、`recover_job_match_suggestion` 遗留现场核对、取证/弹窗确认及仅对视觉确认已知防骗弹窗的 `dismiss_anti_fraud_visual`；屏幕尺寸仅实例内缓存，读取失败不缓存。
+- `navigation.py`：保守识页、最新 XML 入口、通知来源/导航/共享截止和父子 trace；dialog_roots 排除消息流内嵌卡后识别真实弹窗及严格交换确认框；精确识别已知“求职防骗提醒 / 谨防假offer”信息弹窗、作用域和唯一关闭控件。
 - `jobs.py`：当前视口职位列表/详情、唯一重定位、有限滚动和同次点击取证；详情仅 partial，不声称完整 JD。
 - `messages/`：兼容包（旧单体消息模块已删除，`__init__.py` 重新导出旧公开契约与测试 patch 符号并同步子模块属性）；子模块 `models.py`/`png.py`/`identity.py`/`list_parser.py`/`runtime.py`/`filters.py`/`listing.py`/`chat.py`/`send.py`/`locate.py`，详见 `messages/AGENTS.md`。覆盖 B2 沟通/身份/输入/发送增量核验（含用户确认草稿哈希的严格发送前匹配与 `draft_present` 零触碰）；B3 筛选应用/恢复、列表配对证据/三态未读、聊天视口（卡片容器优先归类 `CARD`，含 `tv_content_text` 也不改判人工文本）、只读定位与有界滚动。
 - `shortcuts.py`：顶部简历/微信/电话入口与真实确认/取消；精确标签、独立按钮边界定位、入口状态和简历已发送系统行分类（含「您的附件简历…已发送给Boss」，「请求已发送」不算）；消息流内嵌附件请求卡唯一标题/唯一可点击「同意」解析与单次点击（`inline_attachment_consent_target`/`tap_inline_attachment_consent`，不点拒绝或普通弹窗）。
 - `cleanup.py`：按最新列表唯一身份长按目标、菜单归属、同联系人确认及删除后目标/邻居核验；不判天数、未读/拒绝资格，不写业务审计。
-- `recovery.py`：配对取证、确定性 UiCandidateId、真实弹窗唯一关闭/知悉确认，排除内嵌卡。
+- `recovery.py`：配对取证（聊天 Activity XML 不可用时仅降级 `visual_only` 截图证据）、确定性 UiCandidateId、真实弹窗唯一关闭/知悉确认与 `anti_fraud_info` 弹窗精确复核，以及仅对已知防骗弹窗的固定安全 BACK 动作；排除内嵌卡。
 - `messages/AGENTS.md`：`messages` 兼容包的职责、子模块索引、兼容导出与验证入口。
 - `AGENTS.md`：本目录职责、索引、现行合同与维护要求。
 - `CLAUDE.md`：仅通过 @AGENTS.md 转引本指南。
@@ -92,8 +94,10 @@
 - tap_chat_shortcut 只接受 resume/wechat/phone，要求 ChatRoomActivity CHAT；只认消息流外可见 mTextView 精确“发简历/换微信/换电话”，同 bounds 最近 clickable 祖先或 mTempExchangeLayout 内仅该标签独立 clickable 按钮；点击优先用入口图标中心，图标不可用才用精确标签 bounds 中心，再退回按钮整块中心，一次点击。可选 before=RecoveryEvidence 只在核对前台 BOSS 包/同 Activity、页面分类 CHAT、PNG 尺寸等于当前屏幕尺寸、唯一顶部标签与会话键后复用其页面/XML/PNG，任一不满足回退完整读取；点击前后配对页面/XML/截图；DIALOG 为 preview_opened，仍 CHAT 为 click_unconfirmed（可能已请求）、离页 page_changed，不重放。确认仅允许真实弹窗内程序绑定唯一确定语义；confirm_chat_shortcut 的 before=RecoveryEvidence 另须通过前台包/Activity、弹窗分类、截屏尺寸与唯一确定语义/动作绑定复核，语义不符或失效回退完整读取，不把旧帧当当前授权。
 - classify_top_entry_labels 只据唯一精确 XML，按电话/微信/简历视觉顺序返回 executable/requested/done；查看微信/查看电话为 done，缺失/重复/未知/XML 错误三项都 unknown。resume_already_sent 只认明确附件已发送/对方已同意已发送/已查看系统行，“附件简历请求已发送”不算。
 - cancel_chat_shortcut 仅真实 DIALOG 内“取消/关闭/暂不/以后再说/不了”；多项 cancel_ambiguous、缺失 cancel_unavailable、CHAT already_closed，不点确认。点后需 CHAT，再以 expected_conversation 不可逆键或前后明确字段核对；缺失/不同 closed_unverified，不冒称回原会话。摘要仅页面类型/点击次数/身份状态/会话键/相对证据，不泄露标签/身份/正文。
-- capture_recovery_evidence 返回新鲜 page/ui_xml/PNG/candidates，证据只随结果返回、不写 trace、不缓存旧证据。候选仅可见/启用/clickable/有效 bounds，ID 确定性来自 XML 身份（缺 ID 用 class）+bounds，可重读复现。同身份同边界合并为 ambiguous=True，不猜标签；dialog_candidates 仅最外层真实弹窗。
-- acknowledge_dialog(candidate_id, expected_label=None) 先校验 UiCandidateId：1–32 字符、^[a-z][a-z0-9_]*$，拒绝其它外部文本进入 trace；重读 DIALOG 重算候选，只认恰好一个非歧义 ID。程序仅绑定“知道了/我知道了/关闭/关闭弹窗”为关闭/知悉；expected_label 若给定须完全相等，变化 candidate_semantics_changed。按原始新鲜节点计数全弹窗关闭/知悉目标恰为一，不可先去掉歧义再算；确定/删除/提交等未绑定语义即使唯一仍 candidate_unsupported。陈旧/多项/歧义/非弹窗点击前失败；成功只点一次再读，读失败为可能副作用 unknown 保留现场不重试。
+- capture_recovery_evidence 返回新鲜 page/ui_xml/PNG/candidates，证据只随结果返回、不写 trace、不缓存旧证据。候选仅可见/启用/clickable/有效 bounds，ID 确定性来自 XML 身份（缺 ID 用 class）+bounds，可重读复现。同身份同边界合并为 ambiguous=True，不猜标签；dialog_candidates 仅最外层真实弹窗。聊天 Activity 上 `uiautomator dump` 失败/非法输出或返回空 `<hierarchy/>` 时，仅该 Activity 降级为 `ui_xml=""`、`page.markers=(visual_only,chat_activity)` 的截图证据（candidates 为空），其它页面/前台/驱动错误保持原错误；该证据只能由上层受限视觉合同精确复核，不能直接执行 XML 候选点击。
+- anti_fraud_info_dialog(xml) 精确识别已知“求职防骗提醒 / 谨防假offer”信息弹窗：要求可见精确标题与副标题各自唯一、二者共同作用域（排除消息流内嵌卡片；作用域为全页时不得混入聊天内容）内唯一可点击“知道了”或唯一已知关闭控件（“关闭/关闭弹窗”或 `iv_close`），且不得存在其它带标签可点击控件；缺失/相似文案/重复/额外确认/取消/支付等返回 `ambiguous` 且绝不准备点击。`_classify_ui` 对 ready/ambiguous 均分类 DIALOG（ready 带 `anti_fraud_info_dialog` 标记），无独立 dialog 资源的 ChatRoomActivity 覆盖层也可识别；`dialog_roots`/`dialog_candidates` 纳入 ready 弹窗作用域以排除底层同名“知道了”。
+- acknowledge_dialog(candidate_id, expected_label=None, expected_surface=...) 先校验 UiCandidateId：1–32 字符、^[a-z][a-z0-9_]*$，拒绝其它外部文本进入 trace；重读 DIALOG 重算候选，只认恰好一个非歧义 ID。`expected_surface="anti_fraud_info"` 时点击前还要求最新 XML 仍精确匹配防骗弹窗、目标 bounds 等于该弹窗唯一关闭控件且语义未变化。通用路径仅绑定“知道了/我知道了/关闭/关闭弹窗”为关闭/知悉；expected_label 若给定须完全相等，变化 candidate_semantics_changed。按原始新鲜节点计数全弹窗关闭/知悉目标恰为一，不可先去掉歧义再算；确定/删除/提交等未绑定语义即使唯一仍 candidate_unsupported。陈旧/多项/歧义/非弹窗点击前失败；成功只点一次再读，读失败为可能副作用 unknown 保留现场不重试。
+- dismiss_anti_fraud_visual(timeout_s) 仅供工作流在受限视觉合同已确认精确防骗弹窗时调用：要求当前前台为 BOSS ChatRoomActivity，执行一次系统 BACK 作为固定安全关闭动作（不按坐标点击任何控件，绝不点确认/发送/删除），再在共享预算内重读页面；重读仍因 XML 采集失败时返回 `page.markers=(visual_only,chat_activity)` 的保守页面交上层重新视觉核对，设备/前台错误或读失败保留未知副作用且不重试。该路径只做合成合同测试，真实弹窗 UI/截图形态与 BACK 是否关闭需后续真机观察。
 
 ## B4 单会话删除合同
 

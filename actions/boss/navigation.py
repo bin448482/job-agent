@@ -31,6 +31,12 @@ _RESUME_CONFIRM_TITLES = frozenset({"确定发送附件简历吗", "确定与对
 # “与职位要求不匹配”建议弹层的唯一标题及说明稳定标记；只用于识别该建议层，不泛化任意弹窗。
 _JOB_MATCH_SUGGESTION_TITLE = "与职位要求不匹配"
 _JOB_MATCH_SUGGESTION_DESC_MARKERS = ("建议完善简历", "沟通其他职位")
+# 已知求职防骗信息弹窗：只按精确标题、副标题和程序绑定的关闭控件识别，不泛化其它弹窗。
+_ANTI_FRAUD_INFO_TITLE = "求职防骗提醒"
+_ANTI_FRAUD_INFO_SUBTITLE = "谨防假offer"
+_ANTI_FRAUD_KNOWN_CLOSE_LABELS = frozenset({"关闭", "关闭弹窗"})
+_ANTI_FRAUD_CLOSE_RESOURCES = frozenset({"iv_close"})
+_ANTI_FRAUD_IGNORED_CLOSE_LABEL = "关闭弹窗"
 # 仅建议层容器是 overlay 独占结构；tv_desc/tv_reason/btn_go/iv_close 等通用字段
 # 也可能出现在普通职位详情或聊天页（消息卡片/关闭控件），不能单独当作覆盖层。
 _JOB_MATCH_SUGGESTION_OVERLAY_RESOURCES = frozenset({"cl_match_sheet"})
@@ -207,6 +213,185 @@ def job_match_suggestion_dialog(root: ET.Element) -> JobMatchSuggestionDialog:
     return JobMatchSuggestionDialog("ready", close_bounds=bounds)
 
 
+@dataclass(frozen=True)
+class AntiFraudInfoDialog:
+    """描述已知“求职防骗提醒 / 谨防假offer”信息弹窗的精确识别结果。
+
+    ``status`` 为 ``absent``（没有该弹窗特征）、``ready``（标题、副标题、作用域和
+    唯一程序绑定关闭控件全部成立）或 ``ambiguous``（标题/副标题存在但缺失、重复、
+    作用域无界或控件语义/数量不符）。``dismiss_bounds`` 与 ``dismiss_label`` 仅在
+    ``ready`` 时给出唯一关闭目标；任何未识别弹窗都必须保持保守停止。
+    """
+
+    status: str
+    dismiss_bounds: tuple[int, int, int, int] | None = None
+    dismiss_label: str | None = None
+    reason: str | None = None
+
+
+def _visible_text_values(node: ET.Element) -> tuple[str, ...]:
+    """取节点自身可见文本属性，忽略隐藏节点与空值。"""
+
+    if node.attrib.get("visible-to-user", "true").casefold() == "false":
+        return ()
+    values: list[str] = []
+    for name in ("text", "content-desc", "content_description"):
+        value = node.attrib.get(name, "").strip()
+        if value:
+            values.append(value)
+    return tuple(values)
+
+
+def _subtree_single_label(node: ET.Element) -> str | None:
+    """取子树内唯一可见标签；多标签或空标签时返回 None 不猜测。"""
+
+    labels: list[str] = []
+    for descendant in node.iter():
+        for value in _visible_text_values(descendant):
+            if value not in labels:
+                labels.append(value)
+    return labels[0] if len(labels) == 1 else None
+
+
+def _clickable_bounds(node: ET.Element) -> tuple[int, int, int, int] | None:
+    """返回可见、启用、可点击且几何有效的节点边界，否则返回 None。"""
+
+    if node.attrib.get("visible-to-user", "true").casefold() == "false":
+        return None
+    if node.attrib.get("enabled", "true").casefold() == "false":
+        return None
+    if node.attrib.get("clickable", "").casefold() != "true":
+        return None
+    bounds = _parse_bounds(node.attrib.get("bounds"))
+    if bounds is None:
+        return None
+    left, top, right, bottom = bounds
+    if right <= left or bottom <= top:
+        return None
+    return bounds
+
+
+def _anti_fraud_analysis(
+    root: ET.Element,
+) -> tuple[AntiFraudInfoDialog, ET.Element | None]:
+    """在可见层级中定位精确防骗弹窗文本、共同作用域与唯一关闭控件。"""
+
+    nodes = tuple(root.iter())
+    title_nodes = [
+        node for node in nodes
+        if any(
+            value == _ANTI_FRAUD_INFO_TITLE
+            for value in _visible_text_values(node)
+        )
+    ]
+    subtitle_nodes = [
+        node for node in nodes
+        if any(
+            value.casefold() == _ANTI_FRAUD_INFO_SUBTITLE.casefold()
+            for value in _visible_text_values(node)
+        )
+    ]
+    if not title_nodes and not subtitle_nodes:
+        return AntiFraudInfoDialog("absent"), None
+    if not title_nodes:
+        return AntiFraudInfoDialog("ambiguous", reason="title_missing"), None
+    if len(title_nodes) != 1:
+        return AntiFraudInfoDialog("ambiguous", reason="title_not_unique"), None
+    if not subtitle_nodes:
+        return AntiFraudInfoDialog("ambiguous", reason="subtitle_missing"), None
+    if len(subtitle_nodes) != 1:
+        return AntiFraudInfoDialog("ambiguous", reason="subtitle_not_unique"), None
+
+    parents = {child: parent for parent in nodes for child in parent}
+    title_node, subtitle_node = title_nodes[0], subtitle_nodes[0]
+    title_ancestors: list[ET.Element] = []
+    current: ET.Element | None = title_node
+    while current is not None:
+        title_ancestors.append(current)
+        current = parents.get(current)
+    subtitle_ancestors = set()
+    current = subtitle_node
+    while current is not None:
+        subtitle_ancestors.add(current)
+        current = parents.get(current)
+    scope = next((node for node in title_ancestors if node in subtitle_ancestors), None)
+    if scope is None:
+        return AntiFraudInfoDialog("ambiguous", reason="scope_missing"), None
+    inline = _inline_card_nodes(root)
+    if scope in inline:
+        return AntiFraudInfoDialog("ambiguous", reason="inline_card_scope"), None
+
+    clickable: list[tuple[ET.Element, tuple[int, int, int, int], str | None, str]] = []
+    for node in scope.iter():
+        bounds = _clickable_bounds(node)
+        if bounds is None:
+            continue
+        clickable.append((
+            node, bounds, _subtree_single_label(node), _resource_suffix(node),
+        ))
+    primaries = [item for item in clickable if item[2] == "知道了"]
+    closes = [
+        item for item in clickable
+        if item[2] in _ANTI_FRAUD_KNOWN_CLOSE_LABELS
+        or (
+            item[3] in _ANTI_FRAUD_CLOSE_RESOURCES
+            and (item[2] is None or item[2] in _ANTI_FRAUD_KNOWN_CLOSE_LABELS)
+        )
+    ]
+    if len(primaries) > 1:
+        return AntiFraudInfoDialog("ambiguous", reason="dismiss_not_unique"), None
+    if primaries:
+        if len(closes) > 1:
+            return AntiFraudInfoDialog("ambiguous", reason="close_not_unique"), None
+        chosen = primaries[0]
+        dismiss_label = "知道了"
+    elif len(closes) == 1:
+        chosen = closes[0]
+        dismiss_label = chosen[2] or _ANTI_FRAUD_IGNORED_CLOSE_LABEL
+    elif closes:
+        return AntiFraudInfoDialog("ambiguous", reason="close_not_unique"), None
+    else:
+        return AntiFraudInfoDialog("ambiguous", reason="dismiss_missing"), None
+
+    allowed_nodes = {item[0] for item in primaries + closes if item[0] is not None}
+    for item in clickable:
+        node, _bounds, label, resource = item
+        if node in allowed_nodes or not label:
+            continue
+        if resource in _ANTI_FRAUD_CLOSE_RESOURCES and label in _ANTI_FRAUD_KNOWN_CLOSE_LABELS:
+            continue
+        return AntiFraudInfoDialog("ambiguous", reason="unexpected_control"), None
+    if scope is root:
+        # 无独立容器时只接受仅含该弹窗内容的完整层级，避免把底层聊天控件纳入作用域。
+        if {"tv_content_text", "edittext_with_scrollbar"} & {
+            _resource_suffix(node) for node in scope.iter()
+        } or any(
+            "edittext" in node.attrib.get("class", "").casefold()
+            for node in scope.iter()
+        ):
+            return AntiFraudInfoDialog("ambiguous", reason="scope_unbounded"), None
+    return (
+        AntiFraudInfoDialog(
+            "ready",
+            dismiss_bounds=chosen[1],
+            dismiss_label=dismiss_label,
+        ),
+        scope,
+    )
+
+
+def anti_fraud_info_dialog(root: ET.Element) -> AntiFraudInfoDialog:
+    """精确识别“求职防骗提醒 / 谨防假offer”信息弹窗与唯一关闭控件。
+
+    仅在精确标题、副标题都存在且各自唯一、作用域内存在唯一可点击 ``知道了``
+    或唯一已知关闭控件、且没有其它带标签可点击控件时返回 ``ready``。标题存在但
+    副标题/按钮缺失、重复、作用域不明或出现确认/取消等其它控件均返回
+    ``ambiguous``，由调用方保守停止且绝不自动点击。
+    """
+
+    return _anti_fraud_analysis(root)[0]
+
+
 def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
     """返回最外层真实弹窗子树，排除聊天消息流内嵌卡片里的同名按钮。"""
 
@@ -226,6 +411,11 @@ def dialog_roots(root: ET.Element) -> tuple[ET.Element, ...]:
             or is_continue_job_confirmation(panel)
         ):
             matches.append(panel)
+    anti_fraud = anti_fraud_info_dialog(root)
+    if anti_fraud.status == "ready":
+        _anti, scope = _anti_fraud_analysis(root)
+        if scope is not None and scope not in inline:
+            matches.append(scope)
     match_set = set(matches)
     roots: list[ET.Element] = []
     for node in matches:
@@ -314,6 +504,17 @@ def _classify_ui(
     message_rows = "recyclerview" in resources and "tv_name" in resource_suffixes and (
         "tv_time_v2" in resource_suffixes or "tv_msg" in resource_suffixes
     )
+    anti_fraud = anti_fraud_info_dialog(root)
+    if anti_fraud.status == "ready":
+        return PageState(
+            PageKind.DIALOG, foreground_package, foreground_activity,
+            ("anti_fraud_info_dialog",),
+        )
+    if anti_fraud.status == "ambiguous":
+        return PageState(
+            PageKind.DIALOG, foreground_package, foreground_activity,
+            ("anti_fraud_info_ambiguous",),
+        )
     if any(value.casefold() in _LOGIN_LABELS for value in text_values) or "login" in resources:
         return PageState(PageKind.LOGIN, foreground_package, foreground_activity, ("login_marker",))
     # 仅聊天消息内嵌卡片里的 dialog 按钮不算模态弹窗；真实弹窗仍优先识别。

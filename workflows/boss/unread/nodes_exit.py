@@ -793,6 +793,21 @@ class _UnreadExitNodes(_UnreadNodeBase):
             "recover_device_failure": self.r.recovery["device_failure"],
         }
 
+    def _request_known_modal_recovery(
+        self, state: UnreadGraphState, target_stage: str, expected: str,
+        error: BossActionError,
+    ) -> dict[str, Any] | None:
+        """只读 XML 采集失败时按已知防骗弹窗进入有界恢复；已尝试关闭仍未恢复则暂停。"""
+
+        if error.reason not in MODAL_RECOVERY_ERROR_REASONS:
+            return None
+        ui_recovery = self.r.ui_recovery
+        if isinstance(ui_recovery, UnreadRecovery) and ui_recovery.anti_fraud_dismissed:
+            return {"stage": target_stage, **_pause(
+                state, "recovery_xml_unavailable", expected,
+            )}
+        return self._request_recovery(state, target_stage, expected, error.reason)
+
     def recover(self, state: UnreadGraphState) -> dict[str, Any]:
         """执行一次有界单步恢复并把页面证据交回原步骤。"""
 

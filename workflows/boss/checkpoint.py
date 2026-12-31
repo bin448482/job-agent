@@ -36,6 +36,7 @@ def _resume_fields(previous: dict[str, Any] | None) -> dict[str, Any]:
         "capture_key", "last_confirmed_action", "action_index", "recovery_attempts",
         "recovery_actions_executed", "recovery_action_index", "recovery_inflight",
         "page_kind", "foreground_activity", "identity_summary",
+        "anti_fraud_modal_dismissed",
         "original_filter_active", "current_filter_active", "filter_touched",
         "evidence_ref", "side_effect_state", "target_message_key",
     )
