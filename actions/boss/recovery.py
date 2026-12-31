@@ -327,8 +327,9 @@ def dismiss_anti_fraud_visual(
     """对视觉合同已确认的精确防骗信息弹窗执行固定安全 BACK 关闭并重读。
 
     仅在 BOSS ChatRoomActivity 前台执行一次系统返回键，不按坐标点击任何
-    控件，避免误触确认/发送/删除类按钮；若重读因 XML 仍不可用而失败，返回
-    标记 ``visual_only`` 的未确认页面交给上层重新视觉核对，不在此重复动作。
+    控件，避免误触确认/发送/删除类按钮；若重读因 XML 仍不可用（含
+    ``invalid_output``/``command_failed``/``empty_ui``）而失败，返回标记
+    ``visual_only`` 的未确认页面交给上层重新视觉核对，不在此重复动作。
     """
 
     timeout_s = navigation._remaining_timeout(actions, deadline, operation_id, None)
@@ -370,7 +371,7 @@ def dismiss_anti_fraud_visual(
             previous_page=previous, wait_s=3.0,
         )
     except BossActionError as error:
-        if error.reason in {"invalid_output", "command_failed"}:
+        if error.reason in {"invalid_output", "command_failed", "empty_ui"}:
             return DialogAcknowledgmentResult(
                 candidate_id=ANTI_FRAUD_VISUAL_CANDIDATE_ID, page=previous,
             )

@@ -1947,6 +1947,17 @@ class BossAntiFraudModalTests(ClockTestCase):
         self.assertEqual(calls.count("press_key"), 1)
         self.assertEqual(calls.count("tap"), 0)
 
+        # post-BACK 读回空 hierarchy 的 empty_ui 也返回 visual_only 交上层视觉确认。
+        with device_context(_FakeDevice, [
+            snapshot("<hierarchy/>", self.ACTIVITY),
+        ], name="fraud-visual-post-back-empty-ui") as (trace, device):
+            result = BossActions(device).dismiss_anti_fraud_visual(timeout_s=5.0)
+            calls = [call[0] for call in device.calls]
+        self.assertEqual(result.page.kind, PageKind.UNKNOWN)
+        self.assertIn("visual_only", result.page.markers)
+        self.assertEqual(calls.count("press_key"), 1)
+        self.assertEqual(calls.count("tap"), 0)
+
 
 class ChatShortcutLocatorTests(ClockTestCase):
     """顶部工具栏只按精确标签和同边界可点击祖先定位。"""

@@ -1772,6 +1772,124 @@ class AntiFraudCaptureRecoveryTests(unittest.TestCase):
             0,
         )
 
+    def test_post_back_empty_ui_then_visual_restored_continues_capture(self):
+        """关闭后读回 empty_ui 进入 visual_only，视觉 page_restored 确认后继续采集。"""
+
+        ctx, row, _ = self._fixture()
+        device = self._device([
+            (self.PACKAGE, self.ACTIVITY, "<hierarchy/>"),
+        ])
+        device.advance_on_tap = False
+        actions = BossActions(device)
+        recovery = self._recovery(ctx, actions)
+        dumps = [
+            "<hierarchy/>",  # inspect_page empty_ui
+            "<hierarchy/>",  # 恢复取证 XML 不可用，降级 visual_only
+            "<hierarchy/>",  # BACK 后重读仍 empty_ui，动作返回 visual_only
+            "<hierarchy/>",  # 下一轮视觉核对仍 XML 不可用
+            self._clean_chat_xml(),  # 视觉确认恢复后实际读取聊天页成功
+        ]
+        responses = [
+            self._visual_modal_response(),
+            unread_recovery.JsonCallResult(value={
+                "anomaly": "page_restored",
+                "candidate_id": None,
+                "recovery_intent": "stop",
+            }),
+        ]
+        with patch.object(device, "dump_ui", side_effect=dumps) as dump, \
+                patch.object(
+                    unread_recovery, "request_json", side_effect=responses,
+                ) as model, \
+                patch.object(
+                    unread_recovery, "validate_prompt_file",
+                    return_value=SimpleNamespace(valid=True, version="v6", text="p")):
+            opened = unread_capture.begin_capture_unread(
+                ctx, actions, row, recovery=recovery,
+                allow_read=True, include_history=False,
+            )
+            capture = unread_capture.prepare_capture(opened)["capture"]
+
+        self.assertEqual(capture["result"], "performed")
+        self.assertEqual(dump.call_count, 5)
+        self.assertEqual(model.call_count, 2)
+        calls = [call[0] for call in device.calls]
+        self.assertEqual(calls.count("press_key"), 1)
+        self.assertNotIn("tap", calls)
+        self.assertEqual(recovery.action_count, 1)
+        self.assertFalse(recovery.anti_fraud_dismissed)
+        self.assertEqual(
+            ctx.connection.execute(
+                "SELECT COUNT(*) FROM workflow_decisions WHERE decision_type = 'unread_review'"
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_post_back_empty_ui_visual_reject_or_repeat_modal_never_reclicks(self):
+        """post-BACK empty_ui 后视觉拒绝/歧义或仍报弹窗时保留标记且不重复 BACK。"""
+
+        cases = (
+            ("reject", {
+                "anomaly": "unknown_anomaly",
+                "candidate_id": None,
+                "recovery_intent": "stop",
+            }, "recovery_anti_fraud_not_confirmed"),
+            ("ambiguous", {
+                "anomaly": "blocking_dialog",
+                "candidate_id": None,
+                "recovery_intent": "stop",
+            }, "recovery_anti_fraud_not_confirmed"),
+            ("repeat_modal", {
+                "anomaly": "anti_fraud_info_dialog",
+                "candidate_id": ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+                "recovery_intent": "dismiss_dialog",
+            }, "anti_fraud_modal_close_unverified"),
+        )
+        for name, second_plan, expected_reason in cases:
+            with self.subTest(case=name):
+                ctx, row, _ = self._fixture()
+                device = self._device([
+                    (self.PACKAGE, self.ACTIVITY, "<hierarchy/>"),
+                ])
+                device.advance_on_tap = False
+                actions = BossActions(device)
+                recovery = self._recovery(ctx, actions)
+                dumps = ["<hierarchy/>"] * 4
+                responses = [
+                    self._visual_modal_response(),
+                    unread_recovery.JsonCallResult(value=second_plan),
+                ]
+                with patch.object(device, "dump_ui", side_effect=dumps), \
+                        patch.object(
+                            unread_recovery, "request_json",
+                            side_effect=responses,
+                        ) as model, \
+                        patch.object(
+                            unread_recovery, "validate_prompt_file",
+                            return_value=SimpleNamespace(
+                                valid=True, version="v6", text="p",
+                            )):
+                    with self.assertRaises(records.RecordError) as raised:
+                        unread_capture.begin_capture_unread(
+                            ctx, actions, row, recovery=recovery,
+                            allow_read=True, include_history=False,
+                        )
+
+                self.assertEqual(raised.exception.reason, expected_reason)
+                self.assertEqual(model.call_count, 2)
+                calls = [call[0] for call in device.calls]
+                self.assertEqual(calls.count("press_key"), 1)
+                self.assertNotIn("tap", calls)
+                self.assertEqual(recovery.action_count, 1)
+                self.assertTrue(recovery.anti_fraud_dismissed)
+                self.assertEqual(
+                    ctx.connection.execute(
+                        "SELECT COUNT(*) FROM workflow_decisions"
+                        " WHERE decision_type = 'unread_review'"
+                    ).fetchone()[0],
+                    0,
+                )
+
     def test_empty_hierarchy_batch_open_recovers_and_continues_capture(self):
         """批量打开会话后 ChatRoomActivity 空 hierarchy 也走恢复并继续采集。"""
 
