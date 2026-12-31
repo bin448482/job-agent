@@ -57,7 +57,11 @@ from ..unread_capture import (
     message_key_for,
     prepare_capture,
 )
-from ..unread_recovery import UnreadRecovery, save_evidence
+from ..unread_recovery import (
+    MODAL_RECOVERY_ERROR_REASONS,
+    UnreadRecovery,
+    save_evidence,
+)
 from ..unread_visual import (
     CapturedFrame,
     VisualEvidenceStore,

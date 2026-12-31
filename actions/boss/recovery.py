@@ -1,4 +1,4 @@
-"""为未读工作流恢复设计采集配对 UI 证据并执行单步弹窗确认。"""
+"""采集配对 UI 证据、复核并关闭已知防骗弹窗、执行受限单步确认。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from actions.device.interface import DeviceError
+from actions.device.interface import DeviceError, DeviceKey
 
 from . import messages, navigation
 from .types import (
@@ -16,6 +16,7 @@ from .types import (
     ClickableCandidate,
     DialogAcknowledgmentResult,
     PageKind,
+    PageState,
     RecoveryEvidence,
 )
 
@@ -146,11 +147,52 @@ def capture_evidence(
     deadline: float,
     operation_id: str,
 ) -> RecoveryEvidence:
-    """读取当前 BOSS 页面、原始 XML 与截图，并仅从 XML 生成点击候选。"""
+    """读取当前 BOSS 页面、原始 XML 与截图，并仅从 XML 生成点击候选。
 
-    page, ui_xml = navigation._read_page(
-        actions, deadline=deadline, operation_id=operation_id
-    )
+    聊天 Activity 上 ``uiautomator dump`` 失败或返回空层级时，仅降级为
+    ``ui_xml=""`` 的截图证据并标记 ``visual_only``；其它页面或非 BOSS 前台
+    保持原有错误合同。降级证据不能直接执行 XML 候选点击，只能由上层精确
+    视觉合同复核后走固定安全关闭动作。
+    """
+
+    page: PageState
+    ui_xml: str | None
+    visual_only = False
+    try:
+        page, ui_xml = navigation._read_page(
+            actions, deadline=deadline, operation_id=operation_id
+        )
+    except (BossActionError, DeviceError, ValueError) as error:
+        try:
+            foreground = actions.device.get_foreground_app(
+                timeout_s=navigation._remaining_timeout(
+                    actions, deadline, operation_id, None
+                ),
+                parent_operation_id=operation_id,
+            )
+        except DeviceError as foreground_error:
+            if isinstance(error, DeviceError):
+                raise error
+            raise navigation._action_error(
+                actions, foreground_error.reason, operation_id, None,
+                device_error=foreground_error,
+            ) from foreground_error
+        if (
+            foreground.package != actions.boss_package
+            or not (foreground.activity or "").endswith("ChatRoomActivity")
+        ):
+            if isinstance(error, (BossActionError, DeviceError)):
+                raise
+            raise navigation._action_error(
+                actions, "invalid_page", operation_id,
+                PageState(PageKind.UNKNOWN, foreground.package, foreground.activity),
+            ) from error
+        page = PageState(
+            PageKind.UNKNOWN, foreground.package, foreground.activity,
+            ("visual_only", "chat_activity"),
+        )
+        ui_xml = ""
+        visual_only = True
     if ui_xml is None:
         # 外部应用或无法读取层级时不截图，避免把其它应用画面当作 BOSS 证据。
         raise navigation._action_error(
@@ -167,11 +209,12 @@ def capture_evidence(
         raise navigation._action_error(
             actions, error.reason, operation_id, page, device_error=error
         ) from error
+    candidates = () if visual_only else _candidates((ET.fromstring(ui_xml),))
     return RecoveryEvidence(
         page=page,
         ui_xml=ui_xml,
         screenshot=screenshot,
-        candidates=_candidates((ET.fromstring(ui_xml),)),
+        candidates=candidates,
     )
 
 
@@ -182,8 +225,14 @@ def acknowledge_dialog(
     deadline: float,
     operation_id: str,
     expected_label: str | None = None,
+    expected_surface: str | None = None,
 ) -> DialogAcknowledgmentResult:
-    """按新鲜弹窗内唯一关闭/知悉目标点击一次，并在点击前复核语义。"""
+    """按新鲜弹窗内唯一关闭/知悉目标点击一次，并在点击前复核语义。
+
+    ``expected_surface="anti_fraud_info"`` 时额外要求最新 XML 仍精确匹配
+    “求职防骗提醒 / 谨防假offer”弹窗且目标边界等于该弹窗的唯一关闭控件，
+    防止仅凭候选 ID 关闭其它弹窗或底层同名按钮。
+    """
 
     if not is_valid_candidate_id(candidate_id):
         raise ValueError("candidate_id must match the UiCandidateId contract")
@@ -195,7 +244,8 @@ def acknowledge_dialog(
         raise navigation._action_error(
             actions, "not_dialog_page", operation_id, page
         )
-    roots = navigation.dialog_roots(ET.fromstring(ui_xml))
+    root = ET.fromstring(ui_xml)
+    roots = navigation.dialog_roots(root)
     if not roots:
         raise navigation._action_error(
             actions, "not_dialog_page", operation_id, page
@@ -217,21 +267,36 @@ def acknowledge_dialog(
         raise navigation._action_error(
             actions, "candidate_ambiguous", operation_id, page
         )
-    if expected_label is not None and target.label != expected_label:
-        # 同 ID/bounds 的控件含义已变化：计划绑定失效，不点击。
-        raise navigation._action_error(
-            actions, "candidate_semantics_changed", operation_id, page
-        )
-    if not is_dismiss_label(target.label):
-        raise navigation._action_error(
-            actions, "candidate_unsupported", operation_id, page
-        )
-    # 唯一性按新鲜弹窗原始节点判断：同组重叠的关闭目标也必须计入，
-    # 不能先过滤 ambiguous 候选项，否则会漏掉其它可能被点击的目标。
-    if len(_dismiss_targets(roots)) != 1:
-        raise navigation._action_error(
-            actions, "candidate_ambiguous", operation_id, page
-        )
+    if expected_surface == "anti_fraud_info":
+        dialog = navigation.anti_fraud_info_dialog(root)
+        if dialog.status != "ready" or dialog.dismiss_bounds is None:
+            raise navigation._action_error(
+                actions, "candidate_stale", operation_id, page
+            )
+        if target.bounds != dialog.dismiss_bounds:
+            raise navigation._action_error(
+                actions, "candidate_stale", operation_id, page
+            )
+        if expected_label is not None and dialog.dismiss_label != expected_label:
+            raise navigation._action_error(
+                actions, "candidate_semantics_changed", operation_id, page
+            )
+    else:
+        if expected_label is not None and target.label != expected_label:
+            # 同 ID/bounds 的控件含义已变化：计划绑定失效，不点击。
+            raise navigation._action_error(
+                actions, "candidate_semantics_changed", operation_id, page
+            )
+        if not is_dismiss_label(target.label):
+            raise navigation._action_error(
+                actions, "candidate_unsupported", operation_id, page
+            )
+        # 唯一性按新鲜弹窗原始节点判断：同组重叠的关闭目标也必须计入，
+        # 不能先过滤 ambiguous 候选项，否则会漏掉其它可能被点击的目标。
+        if len(_dismiss_targets(roots)) != 1:
+            raise navigation._action_error(
+                actions, "candidate_ambiguous", operation_id, page
+            )
 
     messages._tap_node(actions, target.bounds, page, deadline, operation_id)
     try:
@@ -247,3 +312,71 @@ def acknowledge_dialog(
         error.effect_may_have_occurred = True
         raise
     return DialogAcknowledgmentResult(candidate_id=candidate_id, page=new_page)
+
+
+# 视觉合同确认精确防骗弹窗后使用的程序绑定候选 ID；只表达固定安全关闭动作。
+ANTI_FRAUD_VISUAL_CANDIDATE_ID = "cand_anti_fraud_dismiss"
+
+
+def dismiss_anti_fraud_visual(
+    actions: BossActions,
+    *,
+    deadline: float,
+    operation_id: str,
+) -> DialogAcknowledgmentResult:
+    """对视觉合同已确认的精确防骗信息弹窗执行固定安全 BACK 关闭并重读。
+
+    仅在 BOSS ChatRoomActivity 前台执行一次系统返回键，不按坐标点击任何
+    控件，避免误触确认/发送/删除类按钮；若重读因 XML 仍不可用（含
+    ``invalid_output``/``command_failed``/``empty_ui``）而失败，返回标记
+    ``visual_only`` 的未确认页面交给上层重新视觉核对，不在此重复动作。
+    """
+
+    timeout_s = navigation._remaining_timeout(actions, deadline, operation_id, None)
+    try:
+        foreground = actions.device.get_foreground_app(
+            timeout_s=timeout_s,
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise navigation._action_error(
+            actions, error.reason, operation_id, None, device_error=error
+        ) from error
+    previous = PageState(
+        PageKind.UNKNOWN, foreground.package, foreground.activity,
+        ("visual_only", "chat_activity"),
+    )
+    if (
+        foreground.package != actions.boss_package
+        or not (foreground.activity or "").endswith("ChatRoomActivity")
+    ):
+        raise navigation._action_error(
+            actions, "known_modal_page_mismatch", operation_id, previous
+        )
+    try:
+        actions.device.press_key(
+            DeviceKey.BACK,
+            timeout_s=navigation._remaining_timeout(
+                actions, deadline, operation_id, previous
+            ),
+            parent_operation_id=operation_id,
+        )
+    except DeviceError as error:
+        raise navigation._action_error(
+            actions, error.reason, operation_id, previous, device_error=error
+        ) from error
+    try:
+        new_page, _ = navigation._read_after_effect(
+            actions, deadline=deadline, operation_id=operation_id,
+            previous_page=previous, wait_s=3.0,
+        )
+    except BossActionError as error:
+        if error.reason in {"invalid_output", "command_failed", "empty_ui"}:
+            return DialogAcknowledgmentResult(
+                candidate_id=ANTI_FRAUD_VISUAL_CANDIDATE_ID, page=previous,
+            )
+        error.effect_may_have_occurred = True
+        raise
+    return DialogAcknowledgmentResult(
+        candidate_id=ANTI_FRAUD_VISUAL_CANDIDATE_ID, page=new_page,
+    )

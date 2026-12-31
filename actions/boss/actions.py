@@ -649,6 +649,7 @@ class BossActions:
         *,
         timeout_s: float,
         expected_label: str | None = None,
+        expected_surface: str | None = None,
     ) -> DialogAcknowledgmentResult:
         """按新鲜弹窗内唯一关闭/知悉目标点击一次，并复核选中语义。"""
 
@@ -663,8 +664,21 @@ class BossActions:
                 deadline=deadline,
                 operation_id=operation_id,
                 expected_label=expected_label,
+                expected_surface=expected_surface,
             ),
             parameters={"candidate_id": candidate_id},
+        )
+
+    def dismiss_anti_fraud_visual(self, *, timeout_s: float) -> DialogAcknowledgmentResult:
+        """对视觉合同已确认的精确防骗弹窗执行一次固定安全关闭并重读页面。"""
+
+        return self._run_action(
+            "dismiss_anti_fraud_visual",
+            timeout_s,
+            lambda deadline, operation_id: recovery.dismiss_anti_fraud_visual(
+                self, deadline=deadline, operation_id=operation_id,
+            ),
+            parameters={"surface": "anti_fraud_info"},
         )
 
     def tap_chat_shortcut(

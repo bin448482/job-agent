@@ -7,6 +7,7 @@ import re
 import struct
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -1653,6 +1654,309 @@ class BossRecoveryEvidenceTests(ClockTestCase):
 
         self.assertEqual(device.calls, [])
         self.assertEqual(log_text, "")
+
+
+class BossAntiFraudModalTests(ClockTestCase):
+    """验证精确求职防骗信息弹窗识别、防误关与仅截图安全关闭边界。"""
+
+    PACKAGE = "com.hpbr.bosszhipin"
+    ACTIVITY = ".chat.single.activity.ChatRoomActivity"
+
+    def _anti_fraud_xml(
+        self, *, title="求职防骗提醒", subtitle="谨防假offer",
+        button="知道了", duplicate=False, extra="", container="dialog_root",
+        with_chat=True,
+    ) -> str:
+        """构造精确防骗弹窗合成 XML，可选底层聊天控件与额外按钮。"""
+
+        nodes = ""
+        if title is not None:
+            nodes += f'<node text="{title}"/>'
+        if subtitle is not None:
+            nodes += f'<node text="{subtitle}"/>'
+        nodes += '<node text="警惕冒充HR、虚假录用Offer、刷单、下载APP等防骗提醒"/>'
+        if button is not None:
+            nodes += (
+                f'<node text="{button}" clickable="true" '
+                'bounds="[700,1300][900,1400]"/>'
+            )
+        if duplicate:
+            nodes += (
+                f'<node text="{button}" clickable="true" '
+                'bounds="[700,1450][900,1550]"/>'
+            )
+        nodes += extra
+        chat = (
+            '<node resource-id="chat_root">'
+            '<node resource-id="tv_content_text" text="合成消息"/>'
+            '<node text="知道了" clickable="true" bounds="[10,10][210,110]"/>'
+            '</node>'
+            if with_chat else ""
+        )
+        return (
+            f'<hierarchy>{chat}'
+            f'<node resource-id="{container}">{nodes}</node></hierarchy>'
+        )
+
+    def test_exact_anti_fraud_modal_is_classified_dialog_and_scoped(self):
+        """精确标题/副标题/唯一知道了识别为 DIALOG，且只暴露弹窗内按钮。"""
+
+        xml = self._anti_fraud_xml()
+        root = ET.fromstring(xml)
+        dialog = navigation.anti_fraud_info_dialog(root)
+        self.assertEqual(dialog.status, "ready")
+        self.assertEqual(dialog.dismiss_bounds, (700, 1300, 900, 1400))
+        self.assertEqual(dialog.dismiss_label, "知道了")
+        page = navigation._classify_ui(
+            self.PACKAGE, self.ACTIVITY, xml,
+            boss_package=self.PACKAGE,
+        )
+        self.assertEqual(page.kind, PageKind.DIALOG)
+        self.assertIn("anti_fraud_info_dialog", page.markers)
+        scoped = dialog_candidates(xml)
+        self.assertEqual(
+            [item.bounds for item in scoped if item.label == "知道了"],
+            [(700, 1300, 900, 1400)],
+        )
+
+        # 没有 dialog 资源时按共同容器作用域识别，仍不包含底层同名按钮。
+        plain = self._anti_fraud_xml(container="overlay_panel")
+        plain_page = navigation._classify_ui(
+            self.PACKAGE, self.ACTIVITY, plain,
+            boss_package=self.PACKAGE,
+        )
+        self.assertEqual(plain_page.kind, PageKind.DIALOG)
+        self.assertIn("anti_fraud_info_dialog", plain_page.markers)
+        self.assertEqual(
+            [item.bounds for item in dialog_candidates(plain) if item.label == "知道了"],
+            [(700, 1300, 900, 1400)],
+        )
+
+        # 仅含弹窗节点的无容器层级可识别；混入聊天内容时保守拒绝。
+        bare = self._anti_fraud_xml(with_chat=False).replace(
+            '<node resource-id="dialog_root">', '<node>',
+        )
+        self.assertEqual(
+            navigation.anti_fraud_info_dialog(ET.fromstring(bare)).status,
+            "ready",
+        )
+        mixed_root = (
+            '<hierarchy>'
+            '<node resource-id="tv_content_text" text="合成消息"/>'
+            '<node text="求职防骗提醒"/><node text="谨防假offer"/>'
+            '<node text="知道了" clickable="true" bounds="[700,1300][900,1400]"/>'
+            '</hierarchy>'
+        )
+        self.assertEqual(
+            navigation.anti_fraud_info_dialog(ET.fromstring(mixed_root)).reason,
+            "scope_unbounded",
+        )
+
+    def test_similar_missing_duplicate_or_other_dialogs_are_not_ready(self):
+        """相似文案、按钮缺失/重复、额外确认按钮与其它弹窗均不返回 ready。"""
+
+        cases = (
+            ("title_only", self._anti_fraud_xml(subtitle=None)),
+            ("wrong_subtitle", self._anti_fraud_xml(subtitle="谨防假Offer优惠")),
+            ("missing_button", self._anti_fraud_xml(button=None)),
+            ("duplicate_button", self._anti_fraud_xml(duplicate=True)),
+            ("extra_confirm", self._anti_fraud_xml(
+                extra='<node text="确认" clickable="true" '
+                      'bounds="[100,1500][300,1600]"/>',
+            )),
+            ("extra_payment", self._anti_fraud_xml(
+                extra='<node text="立即支付" clickable="true" '
+                      'bounds="[100,1500][300,1600]"/>',
+            )),
+        )
+        for name, xml in cases:
+            with self.subTest(case=name):
+                dialog = navigation.anti_fraud_info_dialog(ET.fromstring(xml))
+                self.assertEqual(dialog.status, "ambiguous")
+                self.assertIsNone(dialog.dismiss_bounds)
+
+        other_dialogs = (
+            '<hierarchy><node resource-id="dialog_root">'
+            '<node text="温馨提示"/><node text="知道了" clickable="true" '
+            'bounds="[700,1300][900,1400]"/></node></hierarchy>',
+            '<hierarchy><node resource-id="dialog_root">'
+            '<node class="android.app.Dialog" resource-id="mTitleView" '
+            'text="确定发送附件简历吗"/><node resource-id="ll_buttons"/>'
+            '<node text="确定" clickable="true" bounds="[700,1300][900,1400]"/>'
+            '<node text="取消" clickable="true" bounds="[400,1300][600,1400]"/>'
+            '</node></hierarchy>',
+            '<hierarchy><node text="登录"/><node resource-id="dialog_root">'
+            '<node text="知道了" clickable="true" bounds="[700,1300][900,1400]"/>'
+            '</node></hierarchy>',
+            '<hierarchy><node resource-id="dialog_root">'
+            '<node text="支付确认"/><node text="知道了" clickable="true" '
+            'bounds="[700,1300][900,1400]"/></node></hierarchy>',
+        )
+        for xml in other_dialogs:
+            with self.subTest(xml=xml[:40]):
+                dialog = navigation.anti_fraud_info_dialog(ET.fromstring(xml))
+                self.assertNotEqual(dialog.status, "ready")
+
+    def test_empty_or_unparseable_chat_hierarchy_raises_recoverable_empty_ui(self):
+        """ChatRoomActivity 空层级/损坏层级抛出 empty_ui，不伪装成空聊天页。"""
+
+        for xml in ("<hierarchy/>", "<hierarchy>", "<hierarchy rotation=\"0\"/>"):
+            with self.subTest(xml=xml), device_context(
+                _FakeDevice, [snapshot(xml, self.ACTIVITY)],
+                name="empty-chat-hierarchy",
+            ) as (trace, device):
+                actions = BossActions(device)
+                for call in (
+                    lambda: actions.inspect_page(timeout_s=2.0),
+                    lambda: actions.read_page_snapshot(timeout_s=2.0),
+                    lambda: actions.read_conversation(timeout_s=2.0),
+                    lambda: actions.open_messages(timeout_s=2.0),
+                ):
+                    with self.assertRaises(BossActionError) as raised:
+                        call()
+                    self.assertEqual(raised.exception.reason, "empty_ui")
+                    self.assertEqual(raised.exception.page.kind, PageKind.UNKNOWN)
+                    self.assertIn("empty_hierarchy", raised.exception.page.markers)
+                    self.assertIn("chat_activity", raised.exception.page.markers)
+
+        # 非聊天 Activity 的空层级保持普通 unknown；损坏层级保持 invalid_page。
+        with device_context(_FakeDevice, [
+            snapshot("<hierarchy/>", ".OtherActivity"),
+            snapshot("<hierarchy>", ".OtherActivity"),
+        ], name="empty-other-activity") as (trace, device):
+            actions = BossActions(device)
+            page = actions.inspect_page(timeout_s=2.0)
+            self.assertEqual(page.kind, PageKind.UNKNOWN)
+            self.assertNotIn("empty_hierarchy", page.markers)
+            device.index = 1
+            with self.assertRaises(BossActionError) as raised:
+                actions.inspect_page(timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "invalid_page")
+
+    def test_capture_recovery_evidence_falls_back_to_screenshot_only_in_chat(self):
+        """聊天 Activity XML 采集失败或返回空层级时降级为仅截图证据。"""
+
+        for case in ("dump_error", "empty_hierarchy"):
+            with self.subTest(case=case), device_context(
+                _FakeDevice, [snapshot(self._anti_fraud_xml(), self.ACTIVITY)],
+                name=f"fraud-fallback-{case}",
+            ) as (trace, device):
+                if case == "dump_error":
+                    device.dump_error_at = 1
+                    device.dump_error = DeviceError(
+                        operation="dump_ui", reason="invalid_output",
+                        operation_id="device-op", effect_may_have_occurred=True,
+                    )
+                else:
+                    device.snapshots = [snapshot("<hierarchy/>", self.ACTIVITY)]
+                evidence = BossActions(device).capture_recovery_evidence(timeout_s=2.0)
+                self.assertEqual(evidence.page.kind, PageKind.UNKNOWN)
+                self.assertIn("visual_only", evidence.page.markers)
+                self.assertEqual(evidence.ui_xml, "")
+                self.assertTrue(evidence.screenshot)
+                self.assertEqual(evidence.candidates, ())
+
+        with device_context(
+            _FakeDevice, [snapshot(self._anti_fraud_xml(), ".MainActivity")],
+            name="fraud-fallback-other-activity",
+        ) as (trace, device):
+            device.dump_error_at = 1
+            device.dump_error = DeviceError(
+                operation="dump_ui", reason="invalid_output",
+                operation_id="device-op", effect_may_have_occurred=True,
+            )
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).capture_recovery_evidence(timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "invalid_output")
+
+    def test_acknowledge_dialog_expected_surface_only_taps_exact_modal_button(self):
+        """显式绑定防骗弹窗时点击弹窗内按钮一次；文案变化后零点击拒绝。"""
+
+        xml = self._anti_fraud_xml()
+        with device_context(_FakeDevice, [
+            snapshot(xml, self.ACTIVITY),
+            snapshot(_chat_xml(), self.ACTIVITY),
+        ], name="fraud-ack") as (trace, device):
+            actions = BossActions(device)
+            evidence = actions.capture_recovery_evidence(timeout_s=2.0)
+            candidate = next(
+                item for item in evidence.candidates
+                if item.bounds == (700, 1300, 900, 1400)
+            )
+            result = actions.acknowledge_dialog(
+                candidate.candidate_id, timeout_s=5.0,
+                expected_label="知道了", expected_surface="anti_fraud_info",
+            )
+            taps = [call for call in device.calls if call[0] == "tap"]
+        self.assertEqual(result.page.kind, PageKind.CHAT)
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0][1:3], (800, 1350))
+
+        with device_context(_FakeDevice, [
+            snapshot(xml, self.ACTIVITY),
+            snapshot(_dialog_xml(), self.ACTIVITY),
+        ], name="fraud-ack-changed") as (trace, device):
+            actions = BossActions(device)
+            candidate = next(
+                item for item in actions.capture_recovery_evidence(timeout_s=2.0).candidates
+                if item.bounds == (700, 1300, 900, 1400)
+            )
+            device.index = 1
+            with self.assertRaises(BossActionError) as raised:
+                actions.acknowledge_dialog(
+                    candidate.candidate_id, timeout_s=2.0,
+                    expected_label="知道了", expected_surface="anti_fraud_info",
+                )
+            self.assertEqual(raised.exception.reason, "candidate_stale")
+            self.assertEqual([call[0] for call in device.calls].count("tap"), 0)
+
+    def test_dismiss_anti_fraud_visual_presses_back_once_and_handles_unreadable_xml(self):
+        """仅截图路径只发一次 BACK 安全关闭，不点击控件；XML 重读失败返回保守标记。"""
+
+        with device_context(_FakeDevice, [
+            snapshot(self._anti_fraud_xml(), self.ACTIVITY),
+            snapshot(_chat_xml(), self.ACTIVITY),
+        ], name="fraud-visual-back") as (trace, device):
+            device.advance_on_back = True
+            result = BossActions(device).dismiss_anti_fraud_visual(timeout_s=5.0)
+            calls = [call[0] for call in device.calls]
+        self.assertEqual(result.page.kind, PageKind.CHAT)
+        self.assertEqual(calls.count("press_key"), 1)
+        self.assertEqual(calls.count("tap"), 0)
+
+        with device_context(_FakeDevice, [
+            snapshot(self._anti_fraud_xml(), ".MainActivity"),
+        ], name="fraud-visual-wrong-page") as (trace, device):
+            with self.assertRaises(BossActionError) as raised:
+                BossActions(device).dismiss_anti_fraud_visual(timeout_s=2.0)
+            self.assertEqual(raised.exception.reason, "known_modal_page_mismatch")
+            self.assertEqual([call[0] for call in device.calls].count("press_key"), 0)
+
+        with device_context(_FakeDevice, [
+            snapshot(self._anti_fraud_xml(), self.ACTIVITY),
+        ], name="fraud-visual-still-no-xml") as (trace, device):
+            device.dump_error_at = 1
+            device.dump_error = DeviceError(
+                operation="dump_ui", reason="invalid_output",
+                operation_id="device-op", effect_may_have_occurred=True,
+            )
+            result = BossActions(device).dismiss_anti_fraud_visual(timeout_s=5.0)
+            calls = [call[0] for call in device.calls]
+        self.assertEqual(result.page.kind, PageKind.UNKNOWN)
+        self.assertIn("visual_only", result.page.markers)
+        self.assertEqual(calls.count("press_key"), 1)
+        self.assertEqual(calls.count("tap"), 0)
+
+        # post-BACK 读回空 hierarchy 的 empty_ui 也返回 visual_only 交上层视觉确认。
+        with device_context(_FakeDevice, [
+            snapshot("<hierarchy/>", self.ACTIVITY),
+        ], name="fraud-visual-post-back-empty-ui") as (trace, device):
+            result = BossActions(device).dismiss_anti_fraud_visual(timeout_s=5.0)
+            calls = [call[0] for call in device.calls]
+        self.assertEqual(result.page.kind, PageKind.UNKNOWN)
+        self.assertIn("visual_only", result.page.markers)
+        self.assertEqual(calls.count("press_key"), 1)
+        self.assertEqual(calls.count("tap"), 0)
 
 
 class ChatShortcutLocatorTests(ClockTestCase):

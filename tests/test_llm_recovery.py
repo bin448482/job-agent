@@ -144,6 +144,48 @@ class UiRecoveryContractTests(unittest.TestCase):
                 request,
             )
 
+    def test_known_anti_fraud_and_page_restored_plan_bindings(self):
+        """已知防骗弹窗只允许固定关闭语义；页面已恢复只允许空候选 stop。"""
+
+        request = _request()
+        stop_request = _request(
+            allowed_recovery_intents=["dismiss_dialog", "stop"],
+        )
+        validate_ui_recovery_plan(
+            UiRecoveryPlan(
+                anomaly="anti_fraud_info_dialog", candidate_id="c1",
+                recovery_intent="dismiss_dialog",
+            ),
+            request,
+        )
+        with self.assertRaisesRegex(ValueError, "anti_fraud_dialog_intent_invalid"):
+            validate_ui_recovery_plan(
+                UiRecoveryPlan(
+                    anomaly="anti_fraud_info_dialog", candidate_id=None,
+                    recovery_intent="stop",
+                ),
+                stop_request,
+            )
+        validate_ui_recovery_plan(
+            UiRecoveryPlan(
+                anomaly="page_restored", candidate_id=None, recovery_intent="stop",
+            ),
+            stop_request,
+        )
+        for broken in (
+            UiRecoveryPlan(
+                anomaly="page_restored", candidate_id="c1", recovery_intent="stop",
+            ),
+            UiRecoveryPlan(
+                anomaly="page_restored", candidate_id=None,
+                recovery_intent="dismiss_dialog",
+            ),
+        ):
+            with self.subTest(broken=broken), self.assertRaisesRegex(
+                ValueError, "page_restored_plan_invalid|recovery_candidate_not_supplied|ui_candidate_not_supplied",
+            ):
+                validate_ui_recovery_plan(broken, stop_request)
+
 
 class MultimodalPayloadTests(unittest.TestCase):
     """覆盖纯文本兼容、PNG data URL 组成和图像输入拒绝。"""

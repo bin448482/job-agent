@@ -9,7 +9,7 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
 from actions.boss import BossActions, BossActionError, ListPage, PageKind
 from actions.boss.messages import (
@@ -25,9 +25,7 @@ from actions.boss.messages import (
 )
 from workflows import records
 from workflows.context import RunContext
-
-if TYPE_CHECKING:
-    from .unread_recovery import UnreadRecovery
+from .unread_recovery import MODAL_RECOVERY_ERROR_REASONS, UnreadRecovery
 
 
 # 目标模式在当前视口没有 HR 文本入站时的独立有界定位参数，只用于找到最近入站视口，
@@ -69,25 +67,76 @@ def _call_with_recovery(
     """业务读取遇到确认弹窗时先有界恢复，再只读当前页面继续原步骤。"""
 
     try:
-        return run()
+        result = run()
+        if (
+            isinstance(recovery, UnreadRecovery)
+            and isinstance(result, ConversationView)
+        ):
+            recovery.mark_anti_fraud_recovered(verified=True)
+        return result
     except BossActionError as error:
-        if recovery is None or error.page is None or error.page.kind != PageKind.DIALOG:
+        if recovery is None:
             raise
+        dialog_error = error.page is not None and error.page.kind == PageKind.DIALOG
+        xml_error = error.reason in MODAL_RECOVERY_ERROR_REASONS
+        if not (dialog_error or xml_error):
+            raise
+        if xml_error and isinstance(recovery, UnreadRecovery) and recovery.anti_fraud_dismissed:
+            raise records.RecordError("recovery_xml_unavailable") from error
+        options = (
+            {"accepted_pages": (PageKind.CHAT, PageKind.MESSAGES)}
+            if xml_error else {}
+        )
         outcome = recovery.recover(
             expected_page=expected_page,
             target=ref,
             stage=stage,
             reason=error.reason,
+            **options,
         )
         if not outcome.recovered or outcome.page is None or outcome.page.kind != expected_page:
             raise records.RecordError(
                 outcome.reason or "recovery_target_unconfirmed"
             ) from error
         if expected_page == PageKind.CHAT:
-            return actions.read_conversation(
+            result = actions.read_conversation(
                 expected_ref=ref, timeout_s=_timeout(ctx)
             )
-        return run()
+        else:
+            result = run()
+        if isinstance(recovery, UnreadRecovery) and isinstance(result, ConversationView):
+            recovery.mark_anti_fraud_recovered(verified=True)
+        return result
+
+
+def _inspect_page_with_modal_recovery(
+    ctx: RunContext, actions: BossActions, ref: ConversationRef, *,
+    recovery: "UnreadRecovery | None", stage: str,
+) -> PageState:
+    """只读识页遇到 XML 采集失败时按精确防骗弹窗恢复；已尝试关闭仍未恢复则停止。"""
+
+    try:
+        page = actions.inspect_page(timeout_s=_timeout(ctx))
+        if isinstance(recovery, UnreadRecovery):
+            recovery.mark_anti_fraud_recovered(page)
+        return page
+    except BossActionError as error:
+        if recovery is None or error.reason not in MODAL_RECOVERY_ERROR_REASONS:
+            raise
+        if isinstance(recovery, UnreadRecovery) and recovery.anti_fraud_dismissed:
+            raise records.RecordError("recovery_xml_unavailable") from error
+        outcome = recovery.recover(
+            expected_page=PageKind.CHAT,
+            accepted_pages=(PageKind.CHAT, PageKind.MESSAGES),
+            target=ref,
+            stage=stage,
+            reason=error.reason,
+        )
+        if not outcome.recovered or outcome.page is None:
+            raise records.RecordError(
+                outcome.reason or "recovery_target_unconfirmed"
+            ) from error
+        return outcome.page
 
 
 def _read_chat_without_identity_block(
@@ -1078,7 +1127,9 @@ def begin_capture_unread(
         raise records.RecordError("unread_observation_already_exists")
     view = None
     if allow_read:
-        page = actions.inspect_page(timeout_s=_timeout(ctx))
+        page = _inspect_page_with_modal_recovery(
+            ctx, actions, ref, recovery=recovery, stage="capture_inspect",
+        )
         if page.kind == PageKind.CHAT:
             try:
                 view = _read_chat_without_identity_block(
@@ -1256,7 +1307,9 @@ def begin_resume_unread(
     observation_key = observation.get('observation_key') or pending['observation_key']
     capture_key = observation.get('capture_key') or _capture_key(observation_key)
     owner = replace(ctx, operation_id=pending['operation_id'])
-    page = actions.inspect_page(timeout_s=_timeout(owner))
+    page = _inspect_page_with_modal_recovery(
+        owner, actions, ref, recovery=recovery, stage="resume_inspect",
+    )
     if page.kind == PageKind.DIALOG:
         if recovery is None:
             raise records.RecordError("pending_target_unavailable")

@@ -10,8 +10,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from pathlib import Path
 from actions.boss import (
+    ANTI_FRAUD_VISUAL_CANDIDATE_ID,
     BossActionError,
-    ClickableCandidate,
+    DialogAcknowledgmentResult,
     ListPage,
     PageKind,
     PageState,
@@ -24,11 +25,12 @@ from config.settings import Settings
 from database.models import HRMessage, OperationRecord
 from database.queries import insert_model, open_db, transaction
 from llm.client import JsonCallResult
-from llm.schemas import UiRecoveryPlan
 from workflows import records
-from workflows.boss import unread_graph, unread_recovery
+from workflows.boss import unread_capture, unread_graph, unread_recovery
+from workflows.boss.checkpoint import target_payload
 from workflows.boss.unread import (
     nodes_capture as unread_nodes_capture,
+    nodes_entry as unread_nodes_entry,
     nodes_exit as unread_nodes_exit,
 )
 from workflows.boss.unread_recovery import RecoveryOutcome, UnreadRecovery
@@ -601,20 +603,19 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
             "rejected_delete",
         )
 
-    def test_recovery_planner_refuses_delete_candidate(self):
-        """恢复计划即使选中“删除”类候选，程序也按非关闭语义拒绝点击。"""
+    def test_recovery_planner_refuses_unknown_and_delete_dialog_candidates(self):
+        """XML 恢复计划不再按通用“知道了”或删除类候选自动点击未知弹窗。"""
 
+        delete_xml = (
+            '<hierarchy><node resource-id="dialog_root">'
+            '<node text="温馨提示"/>'
+            '<node text="删除" clickable="true" bounds="[100,100][200,200]"/>'
+            '<node text="知道了" clickable="true" bounds="[220,100][320,200]"/>'
+            '</node></hierarchy>'
+        )
         evidence = RecoveryEvidence(
             page=PageState(kind=PageKind.DIALOG),
-            ui_xml="<hierarchy/>", screenshot=b"", candidates=(),
-        )
-        delete_candidate = ClickableCandidate(
-            candidate_id="cand_delete", label="删除", bounds=(0, 0, 10, 10),
-            ambiguous=False,
-        )
-        plan = UiRecoveryPlan(
-            anomaly="blocking_dialog", candidate_id="cand_delete",
-            recovery_intent="dismiss_dialog",
+            ui_xml=delete_xml, screenshot=b"", candidates=(),
         )
         recovery = UnreadRecovery(
             ctx=SimpleNamespace(remaining_seconds=lambda: 30.0, operation_id="op"),
@@ -623,17 +624,12 @@ class UnreadRejectedDeleteTests(unittest.TestCase):
             checkpoint=SimpleNamespace(state={}, update=lambda *args, **kwargs: None),
             evidence_root=Path("synthetic-evidence"),
         )
-        with patch.object(
-                unread_recovery, "dialog_candidates", return_value=(delete_candidate,)), \
-                patch.object(
-                    unread_recovery, "request_json",
-                    return_value=JsonCallResult(value=plan)), \
-                patch.object(
-                    unread_recovery, "validate_prompt_file",
-                    return_value=SimpleNamespace(valid=True, version="v1", text="p")):
-            result = recovery._model_plan(evidence, PageKind.MESSAGES)
+        plan, rejection, label, candidate_id = recovery._plan(evidence)
 
-        self.assertEqual(result, (None, "model", "recovery_semantics_unsupported"))
+        self.assertIsNone(plan)
+        self.assertEqual(rejection, "recovery_unknown_dialog")
+        self.assertIsNone(label)
+        self.assertIsNone(candidate_id)
 
 
 class DeviceRecoveryPlanTests(unittest.TestCase):
@@ -1106,3 +1102,609 @@ class RejectedDeleteRecordTests(unittest.TestCase):
                 ctx, conversation_key="boss:contact:synthetic",
                 result="bogus", authorized=True,
             )
+
+
+class AntiFraudModalRecoveryTests(unittest.TestCase):
+    """验证已知防骗信息弹窗在 XML 与仅截图路径的精确恢复与拒绝边界。"""
+
+    REF = ConversationRef(contact="合成联系人", company="合成公司")
+    PACKAGE = "com.hpbr.bosszhipin"
+    ACTIVITY = ".chat.single.activity.ChatRoomActivity"
+
+    def _fraud_xml(
+        self, *, title="求职防骗提醒", subtitle="谨防假offer", button="知道了",
+        duplicate=False, extra="", container="dialog_root",
+    ) -> str:
+        """构造精确防骗弹窗合成 XML；可替换/缺失标题副标题或注入额外按钮。"""
+
+        nodes = ""
+        if title is not None:
+            nodes += f'<node text="{title}"/>'
+        if subtitle is not None:
+            nodes += f'<node text="{subtitle}"/>'
+        nodes += '<node text="请警惕冒充HR、虚假录用Offer等防骗提醒正文"/>'
+        if button is not None:
+            nodes += (
+                f'<node text="{button}" clickable="true" '
+                'bounds="[700,1300][900,1400]"/>'
+            )
+        if duplicate:
+            nodes += (
+                f'<node text="{button}" clickable="true" '
+                'bounds="[700,1450][900,1550]"/>'
+            )
+        nodes += extra
+        return (
+            '<hierarchy>'
+            '<node resource-id="chat_root">'
+            '<node resource-id="tv_content_text" text="合成聊天消息"/>'
+            '<node text="知道了" clickable="true" bounds="[10,10][210,110]"/>'
+            '</node>'
+            f'<node resource-id="{container}">{nodes}</node>'
+            '</hierarchy>'
+        )
+
+    def _dialog_evidence(self, xml: str) -> RecoveryEvidence:
+        """构造带精确弹窗 XML 的恢复证据。"""
+
+        return RecoveryEvidence(
+            page=PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY),
+            ui_xml=xml, screenshot=b"synthetic-png", candidates=(),
+        )
+
+    def _chat_evidence(self) -> RecoveryEvidence:
+        """构造关闭弹窗后回到合成的聊天页面证据。"""
+
+        return RecoveryEvidence(
+            page=PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY),
+            ui_xml='<hierarchy><node resource-id="tv_content_text" text="合成消息"/></hierarchy>',
+            screenshot=b"synthetic-png", candidates=(),
+        )
+
+    def _visual_evidence(self) -> RecoveryEvidence:
+        """构造 XML 不可用、仅截图且标记 visual_only 的证据。"""
+
+        return RecoveryEvidence(
+            page=PageState(
+                PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY,
+                ("visual_only", "chat_activity"),
+            ),
+            ui_xml="", screenshot=b"synthetic-png", candidates=(),
+        )
+
+    def _checkpoint(self):
+        """构造内存断点替身，保留更新字段供断言。"""
+
+        class _Checkpoint:
+            def __init__(self):
+                self.state = {}
+
+            def update(self, stage, **fields):
+                self.state.update({
+                    key: value for key, value in fields.items() if value is not None
+                })
+                self.state["stage"] = stage
+
+        return _Checkpoint()
+
+    def _recovery(self, actions, *, checkpoint=None, settings=None, root=None):
+        """构造只触碰临时/内存资源的恢复编排器。"""
+
+        self._tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tempdir.cleanup)
+        return UnreadRecovery(
+            ctx=SimpleNamespace(
+                remaining_seconds=lambda: 30.0, timeout_s=10.0,
+                operation_id="op-modal",
+            ),
+            actions=actions,
+            settings=settings or SimpleNamespace(),
+            checkpoint=checkpoint or self._checkpoint(),
+            evidence_root=Path(root or self._tempdir.name),
+        )
+
+    def test_xml_known_modal_closes_once_and_verifies_restored_chat(self):
+        """XML 精确识别防骗弹窗后只点击弹窗内“知道了”一次并重读确认恢复。"""
+
+        xml = self._fraud_xml()
+        candidate = next(
+            item for item in unread_recovery.dialog_candidates(xml)
+            if item.bounds == (700, 1300, 900, 1400)
+        )
+        calls = []
+        dialog_evidence = self._dialog_evidence(xml)
+        chat_evidence = self._chat_evidence()
+        package, activity = self.PACKAGE, self.ACTIVITY
+
+        class _Actions:
+            boss_package = package
+
+            def __init__(self):
+                self.evidence = [dialog_evidence, chat_evidence]
+
+            def capture_recovery_evidence(self, *, timeout_s):
+                return self.evidence.pop(0)
+
+            def acknowledge_dialog(
+                self, candidate_id, *, timeout_s, expected_label=None,
+                expected_surface=None,
+            ):
+                calls.append((
+                    candidate_id, expected_label, expected_surface,
+                ))
+                return DialogAcknowledgmentResult(
+                    candidate_id=candidate_id,
+                    page=PageState(PageKind.CHAT, package, activity),
+                )
+
+        actions = _Actions()
+        recovery = self._recovery(actions)
+        outcome = recovery.recover(
+            expected_page=PageKind.CHAT, target=self.REF,
+            stage="capture_read", reason="dialog_present",
+        )
+
+        self.assertTrue(outcome.recovered)
+        self.assertEqual(outcome.page.kind, PageKind.CHAT)
+        self.assertEqual(calls, [(
+            candidate.candidate_id, "知道了", "anti_fraud_info",
+        )])
+        self.assertEqual(recovery.action_count, 1)
+        self.assertEqual(recovery.attempts, 2)
+        self.assertFalse(recovery.anti_fraud_dismissed)
+        self.assertTrue(any(
+            event.get("classification") == "anti_fraud_info_dialog"
+            and event.get("surface") == "anti_fraud_info"
+            for event in outcome.events
+        ))
+
+    def test_xml_unknown_similar_or_ambiguous_modal_never_auto_closes(self):
+        """未知、相似文案、按钮缺失/重复或带确认按钮的弹窗一律零动作暂停。"""
+
+        cases = (
+            ("unknown", '<hierarchy><node resource-id="dialog_root">'
+             '<node text="温馨提示"/><node text="知道了" clickable="true" '
+             'bounds="[700,1300][900,1400]"/></node></hierarchy>'),
+            ("subtitle_missing", self._fraud_xml(subtitle=None)),
+            ("subtitle_wrong", self._fraud_xml(subtitle="谨防假Offer促销")),
+            ("button_missing", self._fraud_xml(button=None)),
+            ("button_duplicate", self._fraud_xml(duplicate=True)),
+            ("extra_confirm", self._fraud_xml(extra='<node text="确认" clickable="true" '
+                                              'bounds="[100,1500][300,1600]"/>')),
+            ("resume_confirm", '<hierarchy><node resource-id="dialog_root">'
+             '<node resource-id="mtitleview" text="确定发送附件简历吗"/>'
+             '<node resource-id="ll_buttons"/>'
+             '<node text="确定" clickable="true" bounds="[100,1300][300,1400]"/></node></hierarchy>'),
+            ("login", '<hierarchy><node text="登录"/><node resource-id="dialog_root">'
+             '<node text="知道了" clickable="true" bounds="[700,1300][900,1400]"/></node></hierarchy>'),
+            ("payment", '<hierarchy><node resource-id="dialog_root">'
+             '<node text="支付"/><node text="知道了" clickable="true" '
+             'bounds="[700,1300][900,1400]"/></node></hierarchy>'),
+        )
+        for name, xml in cases:
+            with self.subTest(case=name):
+                action_calls = []
+                dialog_evidence = self._dialog_evidence(xml)
+                package = self.PACKAGE
+
+                class _Actions:
+                    boss_package = package
+
+                    def capture_recovery_evidence(self, *, timeout_s):
+                        return dialog_evidence
+
+                    def acknowledge_dialog(self, *args, **kwargs):
+                        action_calls.append((args, kwargs))
+                        raise AssertionError("must not acknowledge unknown dialog")
+
+                    def dismiss_anti_fraud_visual(self, **kwargs):
+                        action_calls.append(((), kwargs))
+                        raise AssertionError("must not visual dismiss")
+
+                recovery = self._recovery(_Actions())
+                outcome = recovery.recover(
+                    expected_page=PageKind.CHAT, target=self.REF,
+                    stage="capture_read", reason="dialog_present",
+                )
+                self.assertFalse(outcome.recovered)
+                self.assertEqual(outcome.status, "paused")
+                self.assertIn(outcome.reason, {
+                    "recovery_unknown_dialog", "recovery_anti_fraud_ambiguous",
+                })
+                self.assertEqual(action_calls, [])
+                self.assertEqual(recovery.action_count, 0)
+
+    def test_xml_close_unverified_does_not_repeat_action(self):
+        """点击后页面仍是同一防骗弹窗时停止并保留审计，不循环二次点击。"""
+
+        xml = self._fraud_xml()
+        calls = []
+        dialog_evidence = self._dialog_evidence(xml)
+        package, activity = self.PACKAGE, self.ACTIVITY
+
+        class _Actions:
+            boss_package = package
+
+            def capture_recovery_evidence(self, *, timeout_s):
+                return dialog_evidence
+
+            def acknowledge_dialog(self, candidate_id, **kwargs):
+                calls.append(candidate_id)
+                return DialogAcknowledgmentResult(
+                    candidate_id=candidate_id,
+                    page=PageState(PageKind.DIALOG, package, activity),
+                )
+
+        recovery = self._recovery(_Actions())
+        outcome = recovery.recover(
+            expected_page=PageKind.CHAT, target=self.REF,
+            stage="capture_read", reason="dialog_present",
+        )
+
+        self.assertFalse(outcome.recovered)
+        self.assertEqual(outcome.reason, "anti_fraud_modal_close_unverified")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(recovery.action_count, 1)
+        self.assertFalse(any(
+            event.get("final_status") == "action_applied"
+            and event.get("attempt") == 2 for event in outcome.events
+        ))
+
+    def test_visual_only_modal_dismisses_once_and_verifies_restored_page(self):
+        """XML 持续为空时只按视觉合同确认精确弹窗，BACK 关闭一次后视觉确认恢复。"""
+
+        action_calls = []
+        visual_evidence = self._visual_evidence()
+        package, activity = self.PACKAGE, self.ACTIVITY
+
+        class _Actions:
+            boss_package = package
+
+            def __init__(self):
+                self.evidence = [visual_evidence, visual_evidence]
+
+            def capture_recovery_evidence(self, *, timeout_s):
+                return self.evidence.pop(0)
+
+            def dismiss_anti_fraud_visual(self, *, timeout_s):
+                action_calls.append(timeout_s)
+                return DialogAcknowledgmentResult(
+                    candidate_id=ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+                    page=PageState(
+                        PageKind.UNKNOWN, package, activity,
+                        ("visual_only", "chat_activity"),
+                    ),
+                )
+
+            def acknowledge_dialog(self, *args, **kwargs):
+                raise AssertionError("visual path must not tap XML candidates")
+
+        responses = [
+            JsonCallResult(value={
+                "anomaly": "anti_fraud_info_dialog",
+                "candidate_id": ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+                "recovery_intent": "dismiss_dialog",
+            }),
+            JsonCallResult(value={
+                "anomaly": "page_restored",
+                "candidate_id": None,
+                "recovery_intent": "stop",
+            }),
+        ]
+        recovery = self._recovery(_Actions())
+        with patch.object(
+                unread_recovery, "request_json", side_effect=responses,
+        ) as model, patch.object(
+                unread_recovery, "validate_prompt_file",
+                return_value=SimpleNamespace(valid=True, version="v6", text="p")):
+            outcome = recovery.recover(
+                expected_page=PageKind.CHAT, target=self.REF,
+                stage="capture_read", reason="invalid_output",
+            )
+
+        self.assertTrue(outcome.recovered)
+        self.assertEqual(outcome.page.kind, PageKind.CHAT)
+        self.assertEqual(action_calls, [10.0])
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(recovery.action_count, 1)
+        self.assertTrue(any(
+            event.get("classification") == "page_restored_visual"
+            for event in outcome.events
+        ))
+        # 视觉契约必须携带 PNG 且只允许固定关闭候选。
+        first_request = model.call_args_list[0].args[2]
+        self.assertTrue(first_request.visual_evidence_supplied)
+        self.assertEqual(
+            [item.candidate_id for item in first_request.candidates],
+            [ANTI_FRAUD_VISUAL_CANDIDATE_ID],
+        )
+        self.assertEqual(first_request.allowed_recovery_intents, ["dismiss_dialog", "stop"])
+
+    def test_visual_unknown_or_unconfirmed_modal_never_acts(self):
+        """视觉模型拒绝、识别为其它弹窗或恢复前报告已恢复时零动作暂停。"""
+
+        plans = (
+            ({"anomaly": "blocking_dialog", "candidate_id": None, "recovery_intent": "stop"},
+             "recovery_anti_fraud_not_confirmed"),
+            ({"anomaly": "unknown_anomaly", "candidate_id": None, "recovery_intent": "stop"},
+             "recovery_anti_fraud_not_confirmed"),
+            ({"anomaly": "page_restored", "candidate_id": None, "recovery_intent": "stop"},
+             "recovery_xml_unavailable"),
+            ({"anomaly": "anti_fraud_info_dialog",
+              "candidate_id": ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+              "recovery_intent": "stop"},
+             "recovery_plan_rejected"),
+        )
+        for plan, expected_reason in plans:
+            with self.subTest(plan=plan):
+                calls = []
+                visual_evidence = self._visual_evidence()
+                package = self.PACKAGE
+
+                class _Actions:
+                    boss_package = package
+
+                    def capture_recovery_evidence(self, *, timeout_s):
+                        return visual_evidence
+
+                    def dismiss_anti_fraud_visual(self, **kwargs):
+                        calls.append("dismiss")
+                        raise AssertionError("must not act without exact modal")
+
+                recovery = self._recovery(_Actions())
+                with patch.object(
+                        unread_recovery, "request_json",
+                        return_value=JsonCallResult(value=plan)), \
+                        patch.object(
+                            unread_recovery, "validate_prompt_file",
+                            return_value=SimpleNamespace(valid=True, version="v6", text="p")):
+                    outcome = recovery.recover(
+                        expected_page=PageKind.CHAT, target=self.REF,
+                        stage="capture_read", reason="invalid_output",
+                    )
+                self.assertFalse(outcome.recovered)
+                self.assertEqual(outcome.status, "paused")
+                self.assertEqual(outcome.reason, expected_reason)
+                self.assertEqual(calls, [])
+                self.assertEqual(recovery.action_count, 0)
+
+    def test_visual_close_still_modal_stops_without_second_back(self):
+        """仅截图关闭后模型仍报告防骗弹窗时不再重试 BACK，保守暂停。"""
+
+        calls = []
+        visual_evidence = self._visual_evidence()
+        package, activity = self.PACKAGE, self.ACTIVITY
+
+        class _Actions:
+            boss_package = package
+
+            def capture_recovery_evidence(self, *, timeout_s):
+                return visual_evidence
+
+            def dismiss_anti_fraud_visual(self, *, timeout_s):
+                calls.append("back")
+                return DialogAcknowledgmentResult(
+                    candidate_id=ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+                    page=PageState(
+                        PageKind.UNKNOWN, package, activity,
+                        ("visual_only", "chat_activity"),
+                    ),
+                )
+
+        modal_plan = JsonCallResult(value={
+            "anomaly": "anti_fraud_info_dialog",
+            "candidate_id": ANTI_FRAUD_VISUAL_CANDIDATE_ID,
+            "recovery_intent": "dismiss_dialog",
+        })
+        recovery = self._recovery(_Actions())
+        with patch.object(
+                unread_recovery, "request_json", return_value=modal_plan), \
+                patch.object(
+                    unread_recovery, "validate_prompt_file",
+                    return_value=SimpleNamespace(valid=True, version="v6", text="p")):
+            outcome = recovery.recover(
+                expected_page=PageKind.CHAT, target=self.REF,
+                stage="capture_read", reason="invalid_output",
+            )
+
+        self.assertFalse(outcome.recovered)
+        self.assertEqual(outcome.reason, "anti_fraud_modal_close_unverified")
+        self.assertEqual(calls, ["back"])
+        self.assertEqual(recovery.action_count, 1)
+
+    def test_persisted_dismissed_flag_blocks_second_close_on_reopen_modal(self):
+        """跨进程重读仍显示已关闭过的防骗弹窗时不再点击，保持审计暂停。"""
+
+        xml = self._fraud_xml()
+        dialog_evidence = self._dialog_evidence(xml)
+        calls = []
+
+        class _Actions:
+            boss_package = self.PACKAGE
+
+            def capture_recovery_evidence(self, *, timeout_s):
+                return dialog_evidence
+
+            def acknowledge_dialog(self, *args, **kwargs):
+                calls.append((args, kwargs))
+                raise AssertionError("must not replay anti-fraud dismissal")
+
+        checkpoint = self._checkpoint()
+        checkpoint.state.update({
+            "anti_fraud_modal_dismissed": True,
+            "target": target_payload(self.REF),
+        })
+        recovery = self._recovery(_Actions(), checkpoint=checkpoint)
+        self.assertTrue(recovery.anti_fraud_dismissed)
+
+        outcome = recovery.recover(
+            expected_page=PageKind.CHAT, target=self.REF,
+            stage="capture_read", reason="empty_ui",
+        )
+
+        self.assertFalse(outcome.recovered)
+        self.assertEqual(outcome.reason, "anti_fraud_modal_close_unverified")
+        self.assertEqual(calls, [])
+        self.assertTrue(recovery.anti_fraud_dismissed)
+        self.assertTrue(checkpoint.state["anti_fraud_modal_dismissed"])
+        self.assertEqual(recovery.action_count, 0)
+
+    def test_title_only_and_ambiguous_modal_never_act_or_clear_dismissed_flag(self):
+        """只剩标题/副标题或缺失按钮的页面不动作，并保留已关闭待核对标记。"""
+
+        title_only_xml = self._fraud_xml(button=None)
+        title_only_evidence = self._dialog_evidence(title_only_xml)
+        checkpoint = self._checkpoint()
+        checkpoint.state.update({
+            "anti_fraud_modal_dismissed": True,
+            "target": target_payload(self.REF),
+        })
+        calls = []
+
+        class _Actions:
+            boss_package = self.PACKAGE
+
+            def capture_recovery_evidence(self, *, timeout_s):
+                return title_only_evidence
+
+            def acknowledge_dialog(self, *args, **kwargs):
+                calls.append((args, kwargs))
+                raise AssertionError("must not close title-only modal")
+
+            def dismiss_anti_fraud_visual(self, **kwargs):
+                calls.append(((), kwargs))
+                raise AssertionError("must not visual dismiss title-only modal")
+
+        recovery = self._recovery(_Actions(), checkpoint=checkpoint)
+        outcome = recovery.recover(
+            expected_page=PageKind.CHAT, target=self.REF,
+            stage="capture_read", reason="empty_ui",
+        )
+
+        self.assertFalse(outcome.recovered)
+        self.assertEqual(outcome.reason, "recovery_anti_fraud_ambiguous")
+        self.assertEqual(calls, [])
+        self.assertTrue(recovery.anti_fraud_dismissed)
+        self.assertTrue(checkpoint.state["anti_fraud_modal_dismissed"])
+
+    def test_dismissed_flag_clears_only_after_confirmed_restored_chat_or_messages(self):
+        """仅普通聊天/消息页且无弹窗、空层级或仅截图标记时清除已关闭标记。"""
+
+        stale_pages = (
+            PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY,
+                      ("anti_fraud_info_dialog",)),
+            PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY,
+                      ("anti_fraud_info_ambiguous",)),
+            PageState(PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY,
+                      ("empty_hierarchy", "chat_activity")),
+            PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY,
+                      ("empty_hierarchy", "chat_activity")),
+            PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY,
+                      ("visual_restored",)),
+            PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY,
+                      ("visual_only", "chat_activity")),
+            PageState(PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY),
+            PageState(PageKind.LOGIN, self.PACKAGE, ".LoginActivity"),
+        )
+        for page in stale_pages:
+            with self.subTest(page=page):
+                checkpoint = self._checkpoint()
+                checkpoint.state.update({
+                    "anti_fraud_modal_dismissed": True,
+                    "target": target_payload(self.REF),
+                })
+                recovery = self._recovery(SimpleNamespace(), checkpoint=checkpoint)
+                self.assertFalse(recovery.mark_anti_fraud_recovered(page))
+                self.assertTrue(recovery.anti_fraud_dismissed)
+                self.assertTrue(checkpoint.state["anti_fraud_modal_dismissed"])
+
+        for page in (
+            PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY, ("chat_activity",)),
+            PageState(PageKind.MESSAGES, self.PACKAGE, ".MainActivity"),
+        ):
+            with self.subTest(clean_page=page):
+                checkpoint = self._checkpoint()
+                checkpoint.state.update({
+                    "anti_fraud_modal_dismissed": True,
+                    "target": target_payload(self.REF),
+                })
+                recovery = self._recovery(SimpleNamespace(), checkpoint=checkpoint)
+                self.assertTrue(recovery.mark_anti_fraud_recovered(page))
+                self.assertFalse(recovery.anti_fraud_dismissed)
+                self.assertFalse(checkpoint.state["anti_fraud_modal_dismissed"])
+
+    def test_inspect_page_helper_keeps_flag_while_still_modal_or_title_only(self):
+        """页面读取仍返回弹窗/歧义页时不清除已关闭标记，保持零点暂停边界。"""
+
+        checkpoint = self._checkpoint()
+        checkpoint.state.update({
+            "anti_fraud_modal_dismissed": True,
+            "target": target_payload(self.REF),
+        })
+
+        class _Actions:
+            boss_package = self.PACKAGE
+
+            def __init__(self, page):
+                self.page = page
+
+            def inspect_page(self, *, timeout_s):
+                return self.page
+
+        for page in (
+            PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY,
+                      ("anti_fraud_info_dialog",)),
+            PageState(PageKind.DIALOG, self.PACKAGE, self.ACTIVITY,
+                      ("anti_fraud_info_ambiguous",)),
+            PageState(PageKind.UNKNOWN, self.PACKAGE, self.ACTIVITY,
+                      ("empty_hierarchy", "chat_activity")),
+        ):
+            with self.subTest(page=page):
+                recovery = self._recovery(_Actions(page), checkpoint=checkpoint)
+                ctx = SimpleNamespace(remaining_seconds=lambda: 30.0,
+                                      timeout_s=10.0, operation_id="op-modal")
+                result = unread_capture._inspect_page_with_modal_recovery(
+                    ctx, _Actions(page), self.REF, recovery=recovery,
+                    stage="capture_inspect",
+                )
+                self.assertEqual(result, page)
+                self.assertTrue(recovery.anti_fraud_dismissed)
+
+        clean = PageState(PageKind.CHAT, self.PACKAGE, self.ACTIVITY, ("chat_activity",))
+        recovery = self._recovery(_Actions(clean), checkpoint=checkpoint)
+        unread_capture._inspect_page_with_modal_recovery(
+            SimpleNamespace(remaining_seconds=lambda: 30.0, timeout_s=10.0,
+                            operation_id="op-modal"),
+            _Actions(clean), self.REF, recovery=recovery,
+            stage="capture_inspect",
+        )
+        self.assertFalse(recovery.anti_fraud_dismissed)
+
+
+class RecoveryStageRoutingTests(unittest.TestCase):
+    """验证 XML 采集失败进入恢复时保留原触发阶段，不混淆恢复/日志定位。"""
+
+    def test_scan_list_empty_hierarchy_routes_recovery_to_scan_list_stage(self):
+        """scan_list 的 XML/空层级失败保持 recover_stage=scan_list。"""
+
+        for reason in ("invalid_output", "command_failed", "empty_ui"):
+            with self.subTest(reason=reason):
+                runtime = _visual_runtime()
+                runtime.ui_recovery = SimpleNamespace(
+                    anti_fraud_dismissed=False, recover=None,
+                )
+                node = unread_graph._UnreadGraphNodes(runtime)
+                error = BossActionError(
+                    reason=reason, page=None, trace_id=None,
+                    operation_id=runtime.ctx.operation_id,
+                    effect_may_have_occurred=True,
+                )
+                with patch.object(
+                    unread_nodes_entry, "_read_message_list", side_effect=error,
+                ):
+                    result = node.scan_list({
+                        "stage": "list_ready", "filter_control_absent": False,
+                    })
+                self.assertEqual(result["recover_stage"], "scan_list")
+                self.assertEqual(result["recover_expected_page"], "messages")
+                self.assertEqual(result["recover_reason"], reason)
