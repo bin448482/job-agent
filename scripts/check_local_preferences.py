@@ -290,7 +290,9 @@ def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess:
 def _relative_git_path(repo_root: Path, file_path: Path, source: str | None) -> str:
     """计算文件相对仓库根的 Git 路径，拒绝仓库外路径。"""
     try:
-        relative = os.path.relpath(file_path, repo_root)
+        resolved_root = repo_root.resolve()
+        resolved_file = file_path.resolve()
+        relative = os.path.relpath(resolved_file, resolved_root)
     except ValueError as exc:
         raise ValidationFailure(
             "file_outside_repository",

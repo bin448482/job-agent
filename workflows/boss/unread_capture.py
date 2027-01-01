@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import replace
 from typing import Any, Callable
 
-from actions.boss import BossActions, BossActionError, ListPage, PageKind
+from actions.boss import BossActions, BossActionError, ListPage, PageKind, PageState
 from actions.boss.messages import (
     ConversationKind,
     ConversationRef,

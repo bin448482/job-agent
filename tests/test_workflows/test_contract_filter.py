@@ -732,7 +732,6 @@ class FilterBoundaryContractTests(unittest.TestCase):
     def test_scroll_list_direction_aware_boundary_table(self) -> None:
         """changed=False 只认当前滚动方向对应的边界；反向切换与无证明保护保留。"""
 
-        page = PageState(PageKind.MESSAGES)
         actions_evidence = ("filter_control_absent",)
         cases = (
             ("up_top_reached_exhausts", "up", dict(

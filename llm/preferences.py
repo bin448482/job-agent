@@ -69,22 +69,22 @@ def merge_preferences(
     if override is None:
         return base
     updates: dict[str, object] = {}
-    for field in HrPreferences.model_fields:
-        if field == "schema_version" or field not in override.model_fields_set:
+    for name in HrPreferences.model_fields:
+        if name == "schema_version" or name not in override.model_fields_set:
             continue
-        value = getattr(override, field)
-        if field == "role_preferences" and isinstance(value, RolePreferences):
+        value = getattr(override, name)
+        if name == "role_preferences" and isinstance(value, RolePreferences):
             base_role = base.role_preferences
             if isinstance(base_role, RolePreferences):
                 role_updates = {
-                    name: getattr(value, name)
-                    for name in RolePreferences.model_fields
-                    if name in value.model_fields_set
+                    role_name: getattr(value, role_name)
+                    for role_name in RolePreferences.model_fields
+                    if role_name in value.model_fields_set
                 }
                 value = RolePreferences.model_validate({
                     **base_role.model_dump(), **role_updates,
                 })
-        updates[field] = value
+        updates[name] = value
     return base.model_copy(update=updates)
 
 
