@@ -9,7 +9,7 @@
 
 job-agent 是一个在你自己电脑上运行的求职助手：它通过命令行自动完成找职位、打招呼、读 HR 消息、整理待办这些重复操作。简单说，你在终端里敲一条命令，它就拿着你连好的安卓手机去办事，每一步做了什么都会记在本地数据库里，方便你事后核对。
 它用 Python 编写，靠手机的调试工具 ADB 操作安卓手机；聊天和职位记录保存在本机 SQLite 数据库（一个文件数据库，就放在项目 `data/` 目录里）。
-这些流程已在真实手机上多次运行并留下现场记录：新职位批次、未读 HR、消息 Inbox 的发送与核对、消息清理的正式删除都有实际真机记录。按项目验收口径，通过与否由可重复的**确定性验收门禁**判断（设备接口合同测试、固定页面回放、直连测试手机的设备层测试与离线合成黄金集），不依赖真实手机、真实 HR 回复或真实职位状态；真实 BOSS 手机运行只作现场观察、发布冒烟或问题发现，不作为验收通过的必要条件。剩余边界与场景仍在按此口径补齐，所以还不能说所有情形都已整体通过。下面各节会写清每部分当前状态与剩余范围。
+这些流程已有真实手机现场运行记录，同时仍有一些边界和异常情形在补齐；通过与否由可重复的**确定性验收门禁**判断，不依赖真实手机、真实 HR 回复或真实职位状态，也不把离线/合成结果冒称为“真机通过”。已有记录、未覆盖范围与验收口径见下方「当前状态」与[边界与限制](#边界与限制)；第一次上手请直接看[新用户使用说明](docs/job-agent_新用户使用说明.md)。
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
@@ -33,29 +33,12 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 
 > **当前状态**
 >
-> 验收通过以**确定性验收门禁**为准：工作流合同测试（`FakeDevice`/`ScriptedDevice` + 固定场景 + stub 模型）、固定页面解析与回放（`tests/replay/`、`scripts/replay_gate.py`）、直连测试手机的设备层测试，以及离线合成黄金集。它不依赖真实手机、真实 HR 回复、真实职位状态或模型随机输出。真实 BOSS 手机运行只作现场观察、发布冒烟与问题发现，不作为验收通过的必要条件。
+> 验收通过以**确定性验收门禁**为准：工作流合同测试（`FakeDevice`/`ScriptedDevice` + 固定场景 + stub 模型）、固定页面解析与回放（`tests/replay/`、`scripts/replay_gate.py`）、直连测试手机的设备层测试，以及离线合成黄金集。它不依赖真实手机、真实 HR 回复、真实职位状态或模型随机输出；真实 BOSS 手机运行只作现场观察、发布冒烟与问题发现，不作为验收通过的必要条件。
 >
-> **已有真实手机现场运行记录**
-> - 新职位批次：在真机上实际跑通并发出固定招呼。
-> - 未读 HR：真机实际运行，含整批消费会话、判断意图、按授权执行和真实发送回复。
-> - 消息 Inbox：人工回复真机实际发出成功并确认是新增出站消息；“结果不明”的旧记录真机核对收敛后可关闭或安全重试。
-> - 消息清理：正式删除真机实际删除了超期会话，本机数据库记录保留。
->
-> **待确定性验收覆盖的场景**
-> - 新职位批次的身份冲突、已关闭职位、预算停手、遗留草稿替换等异常与整批所有情形。
-> - 未读 HR 的全部语义分支、授权开关组合、审核 hold、`needs_review`、unknown 不重放、异常恢复，以及修复后的自动运行调度。
-> - 清理的列表覆盖（顶部未证明）和最底部约 30 天的边界、小步滚动校准。
-> - 单会话回复、聊天顶部入口的发送路径与完整异常情形。
-> - 自动运行（`auto run`）修复后的未读优先级调度。
->
-> 最近的离线更新（只在电脑上改代码和测试，不上真机）：自动运行处理未读消息之前，会先只读核对以前"结果不明"的旧记录；未读任务不再设整批时间上限；暂时无法判断 HR 说了什么的会话，先记为"待人工复核"跳过它，继续处理后面的；清理列表时改用小步滚动并保留上下一屏重叠的内容，避免漏行；确认旧回复已送达时，程序从手机聊天最底部向上与本地已保存历史比对，命中首个本地锚点即停并仅核对新增后缀，不再依赖整段视口重叠或卡片/元数据连续；未读再次采集看到此前“确认已送达”保存的已核实回复出站时，会按同键复用原记录并保留原分类和时间，不再误报冲突而暂停未读工作流，披露去重仍识别历史项目链接；岗位市场报告的网页版默认由程序模板直接生成。未读 HR 的岗位匹配改为读取本机可选偏好（`llm/profile/profile.local.json` 顶层可选 `preferences`，或可选独立覆盖 `data/preferences.json`）的优先/排除岗位偏好词项与敏感主题：命中排除词且无优先词时礼貌婉拒并跳过发简历、换微信、换电话；混合命中、配置偏好但未命中优先词或命中敏感主题时保守转人工；无本地偏好时中性安全默认不按行业岗位过滤，避免在公开代码中内置个人偏好；顶部发简历/换微信/换电话只在最终 interested、matched、无缺失事实且未跳过时执行，模型误判由通用安全护栏兜底（仅合成测试，未实机）。
-> 新职位批次离线实现了：时间不够时提前停手、已关闭的职位跳过、输入框里有上次失败留下的自己打的草稿时可以安全替换；遇到“与职位要求不匹配”建议弹层时只点唯一关闭按钮并核验回到职位详情，把该职位记为跳过并继续下一个（绝不点“去补充/去完善”）；同一会话被多个重复职位映射时，前一个职位核验招呼后后续职位安全跳过，不重复开聊/发送、不触发同文新增出站歧义，已有 `send_text=unknown` 的重复职位下次扫描时跳过且保留原 unknown/审核项不重放；以前留下的“开始沟通结果不明”记录在手机仍停在该职位详情+建议弹层时，会在下次运行新职位批次时先只读核对身份并自动关闭收敛为跳过，证据不足或页面不符则保持原样暂停、不重放。新职位批次还会按同一本机可选偏好（profile.preferences 与 data/preferences.json 合并）在打开/开聊/发固定首页招呼前过滤：mismatch/uncertain 安全跳过并记 `skipped_role_mismatch`/`skipped_role_uncertain` 审计，只给 matched 偏好岗位发送首页版招呼；无偏好时中性默认不按行业岗位过滤。这些改动均只经合成测试验证，待纳入确定性场景验收，并可按需做真机观察。
-> 数据库当前有七张表和一个只读视图。以前的授权来源是根据旧字段猜测补记的，不能证明是你当时在命令行里明确打开的开关；近期工作没有动过 `data/` 下的真实业务库。
-> **当前验收现状（2026-12-26 本地记录）**：本机确定性门禁已通过（根 unittest 1205 收集，含 `tests/test_workflows/` 351、`tests/test_cli/` 252、`tests/test_boss_messages/` 131、`tests/test_database/` 29、`tests/test_hardening/` 23 及发现守卫 2 等；本工作树缺本机回放语料执行 1158 通过、47 个既有 corpus skip、0 失败，带语料主工作树记录 0 skip；本地与 CI 使用同一根 `python -m unittest discover -s tests -v` 入口；本机带语料回放与根 unittest 同入口为 `skipped=0 / failed=0 / coverage=complete`；三条离线合成黄金集校验通过）；直连手机设备层六项清单（R4）已基于本机脱敏证据完成并留档本机忽略目录；R5 最终验收记录已在[测试验收体系说明](docs/job-agent_测试验收体系_说明.md)本地收口，main 已推送（`7391d35` 及本记录后续提交）。R3 最新 HR 提示词与受影响的 `job-agent-onboarding`、`job-agent-quick-reference` 正式三轮评估未达既有门槛，未放宽断言/案例/门槛；**用户于 2026-12-25 明确决定记录豁免：接受未通过事实、不修复/不复跑，豁免不等同于通过、不计为通过**（失败结果与证据路径保留）。CI 已加入三条离线校验且 main 已推送，云端 Actions 实际结果仍以 GitHub 为准待确认/后续核查，因此**不宣称全部验收通过或真机通过**。完整记录见[测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
-> 最新离线更新（2026-12-30，仅合成测试、未实机）：人工回复 `inbox reply` 发送成功后若恢复输入法后的 fresh reread 因页面/IME 细节或同文旧记录对齐没拿到出站证据，会用 `send_text` 自己已核验成功的最终 XML 做只读兜底并尽量直接记 sent（不重放点击/输入/发送，仍保留 unknown 边界）；若仍需人工补查，`inbox reconcile-reply` 新增 `--auto-verify-sent`（可单条或 `--all` 批量，`auto run` 进入未读前也会自动尝试），只在身份/本地历史锚点/顺序通过、新增后缀恰好一条未记录出站原文哈希与预留记录完全一致且页面明确显示 `送达`/`已读` 等送达状态时自动收敛为已发送并记录自动来源审计；发送中/失败/未读/无状态/仅草稿/多匹配/哈希或锚点冲突/预算耗尽都保持 unknown 零写库，不自动判“未发出”、不发送不重放。消息解析新增明确送达状态 `delivery_status`，未读元数据/正文词不冒充送达；独立 `tv_status` 状态行只作状态证据、不作为额外消息破坏 `send_text` 新增差分，且不跨入站/卡片附着。CLI 在 `--max-seconds 0` 无限总预算下仍给每个设备动作传有限超时，批量失败/`return_to` 异常保留已处理结果并报告剩余目标。
-> 最新离线更新（2026-12-31，仅合成测试、未实机）：未读采集遇到 BOSS 聊天页上的已知“求职防骗提醒 / 谨防假offer”信息弹窗时，会先精确识别唯一标题+副标题+作用域内唯一“知道了”/已知关闭控件再自动关闭（XML 不可用、空 `<hierarchy/>` 或空层级时改用截图经受限恢复模型确认同一精确弹窗后只发一次固定安全 BACK，不按坐标点击、不点确认类按钮），重读页面确认恢复后继续同一轮采集，不再因该弹窗产生 `capture_needs_review` 转人工；空聊天页层级不再被当成普通聊天导致空视口/`identity_unavailable`/`needs_review`，弹窗正文不会当作聊天消息。未知/相似文案/按钮缺失/多候选/额外确认/附件简历确认/权限/登录/支付等弹窗一律不自动关闭并保守暂停留审计；关闭后重读若仍为 XML 失败/空层级（含 `empty_ui`）进入仅截图视觉确认路径，可由视觉 `page_restored` 确认恢复而不误记为动作未知；关闭未证实或重读仍停留弹窗/title-only/歧义页时保留已关闭标记不重复动作，`scan_list` 等恢复阶段保持原触发阶段。真实弹窗 UI/截图形态与 BACK 行为仍需后续真机复验，不声称已实机通过。
->
-> 剩余验收任务与排期见 [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md)。
+> - **已有真机现场运行记录**：新职位批次实际跑通并发出固定招呼；未读 HR 主流程（整批消费会话、判断意图、按授权执行与真实发送回复）；消息 Inbox 人工回复实际发出并确认是新增出站消息、旧“结果不明”记录核对后可收敛或安全重试；消息清理正式删除超期会话（本机数据库记录保留）。
+> - **验收现状**：本机确定性门禁与直连手机设备层的六项检查已有通过记录；最新 HR 提示词与受影响 skill 的正式模型评估有未达标项，已记录豁免（豁免不等同于通过、不计为通过）；CI 云端实际结果以 GitHub 为准。因此**不宣称全部验收通过或真机通过**。
+> - **仍在补齐的边界（摘要）**：各工作流的身份冲突、授权开关组合、审核 hold、`needs_review`、异常恢复与自动调度、清理列表顶部覆盖与约 30 天边界、单会话回复与聊天顶部入口等，仍由确定性门禁继续覆盖；较新离线能力（如自动只读核对已送达、已知防骗信息弹窗自动关闭、岗位偏好过滤、重复会话跳过、草稿替换等）目前仅经合成测试，未在真机上复验。完整验收记录与覆盖矩阵见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
+> - **下一步与详情**：第一次用先读[新用户使用说明](docs/job-agent_新用户使用说明.md)；剩余验收任务见 [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md)；每部分当前边界见下文各节与[边界与限制](#边界与限制)。
 
 > **先读：外部模型数据流与隐私**
 >
@@ -71,8 +54,8 @@ job-agent 是一个在你自己电脑上运行的求职助手：它通过命令�
 | 待人工复核（`needs_review`） | 程序暂时判断不了这条消息是什么意思，先放着等你看，不自动回复 | 这个会话里 HR 只发了图片、没有文字 |
 | 部分完成 / 覆盖未证明（`partial` / `top_not_verified`） | 这一批没跑完整，或者没法证明列表顶部/底部都看全了，不能当作全部处理干净 | 清理时列表顶部可能没证明扫全、最底部也可能还没扫到，程序会如实报告，不会假装全删完 |
 | 确认未发出（`confirmed_not_sent`） | 你人工确认上次回复没发出去，程序又只读核对没有新增出站，才把"结果不明"改成这个结论 | 之后可以在同一个会话里安全重试发送 |
-| 确认已发送（`confirmed_sent`） | 你人工确认上次回复已经送达，程序只读滚动到聊天底部并向上与本地已保存历史逐条比对，遇到第一条本地已有锚点即停，只把锚点之后的新增后缀当作新消息；确认新增后缀中恰好一条未记录文本出站的原文哈希与预留记录完全一致且位于目标入站之后，无多候选/哈希不符/顺序不清 | 收敛为已发送并保存唯一出站、结清待办；不重发，重复执行幂等；无锚点/证据不足/歧义保持 unknown |
-| 自动只读已送达（`auto_verified_sent`） | 不用你确认，程序自己只读核对本地历史锚点/顺序、新增后缀恰好一条未记录出站原文哈希与预留记录完全一致，且页面明确显示 `送达`/`已读` 等送达状态、没有其它未记录出站或矛盾 | 自动收敛为已发送（审计区分自动核对与用户显式确认）并保存唯一出站、结清待办；发送中/失败/未读/无状态/仅草稿/多匹配/冲突都保持 unknown 零写库；不发送不重放 |
+| 确认已发送（`confirmed_sent`） | 你人工确认上次回复已经送达，程序只读比对聊天记录和本地已保存历史，确认恰好有一条与预留内容一致的新增出站消息 | 将“结果不明”收敛为已发送、保存唯一出站并结清待办；证据不足、出现多条或多处对不上时保持 `unknown`，不重发 |
+| 自动只读已送达（`auto_verified_sent`） | 不用你确认，程序自己只读完成上述核对，并要求页面明确显示 `送达`/`已读` 等送达状态 | 自动收敛为已发送（审计区分自动核对与人工确认）并结清待办；证据不足或无明确送达状态都保持 `unknown` 零写库，不发送不重放 |
 | 待办 / Inbox | 程序办不了或拿不准的事，先记下来等你看 | "发送结果不明，需要你打开手机确认一下" |
 | 画像 | 你自己的本机资料库：经历、技能、薪资底线等，只有你确认过的才会被用来回复 HR | 见下方"画像初始化与简历"一节 |
 | 样本池 | 已采集下来的一批岗位描述（JD）汇总，供市场分析统计 | 见"岗位市场分析"一节 |
@@ -155,7 +138,7 @@ python -m cli workflow new-jobs --serial SERIAL
 python -m cli workflow new-jobs --serial SERIAL --manual
 ```
 
-如果点击“立即沟通/继续沟通”后 BOSS 弹出“与职位要求不匹配”建议弹层，程序只会点弹层右上角的关闭按钮，确认回到职位详情后把该职位记为“不匹配跳过”（`conversation_start` 记 `not_performed`、原因 `job_match_suggestion`），不发送招呼并继续处理下一个职位；“去补充/去完善”按钮不会被点击。如果新职位列表里出现多个指向同一 HR 会话的重复职位，程序会在打开、开聊或发招呼前识别该会话是否已由其它职位核验过招呼或仍在处理中，命中时记为重复跳过，不重复开聊/发送，也不触发同文新增消息歧义；即使开聊后才发现同会话已有核验招呼，也会在发送前停止并跳过，不新建 `send_text=unknown`。若旧记录已有同一会话的 `send_text=unknown`（例如重复职位触发的歧义），下次运行会识别该职位为重复并跳过，原 unknown 记录和待审核项原样保留、不重放、不阻塞其它新职位；确认根因后可显式 dismiss 审核项。如果上一次开聊结果不明（`conversation_start=unknown`）且手机现在还停在对应职位的该建议弹层，重新运行一次 `new-jobs` 命令就会自动先核对职位身份与记录、关闭弹层并把旧记录收敛为跳过，然后继续本批；若现场已不在该职位、身份不符、弹层结构不清或已有已开聊/招呼记录，则保持旧记录 unknown（不猜测、不重放、不点击），批次不会因此整体暂停，扫描到该职位时会按“待核对”跳过并继续处理其他新职位、正常发送首页版招呼。输出 JSON 会多出 `skipped_mismatch`、`skipped_duplicate`、`skipped_role_mismatch`、`skipped_role_uncertain` 与 `recovered_conversation_start` 计数；只打开和招呼命中本机可选偏好优先词（`priority`）且未命中排除词的匹配偏好岗位，未配置本地偏好时不按行业岗位过滤，明确不匹配或不确定岗位不开始沟通、不发送也不产生 unknown。
+如果点击“立即沟通/继续沟通”后 BOSS 弹出“与职位要求不匹配”建议弹层，程序只关闭弹层、把该职位记为“不匹配跳过”并继续下一个，不会点“去补充/去完善”，也不发送招呼。若多个职位指向同一 HR 会话，程序会在打开、开聊或发送前识别并跳过重复职位，不重复开聊或发送；如果以前留下“结果不明”（`unknown`）的记录，重跑时会先只读核对现场，证据充分才收敛为跳过，确认不了就保持 `unknown` 不重放，跳过该职位继续处理其它职位，不会因此卡住整批。程序也按本机可选岗位偏好决定是否打开和打招呼（未配置偏好时中性默认不按行业过滤）。命令输出的 JSON 里可能多出 `skipped_mismatch`、`skipped_duplicate`、`skipped_role_mismatch`、`skipped_role_uncertain`、`recovered_conversation_start` 等计数；完整规则见[新职位批次实施计划](docs/BOSS直聘_新职位批次工作流_实施计划.md)。
 
 <details>
 <summary>配置、默认批次参数与固定招呼</summary>
@@ -180,19 +163,19 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 ## 当前能力
 
-这节概括各模块能做什么，以及离线实现和真机验收的边界。表里的 B0–B4、T1–T9 是内部编号，第一次阅读看"说明"列的大白话即可，不用记编号。
+这节概括各模块能做什么，以及哪些有真机现场记录、哪些目前由合成测试或离线评估覆盖。第一次阅读看“说明”列即可。
 
 | 能力 | 说明 |
 |---|---|
-| 安卓手机操作工具 | `actions/device/` 提供找手机、读屏幕、点击/滑动、打字和切回输入法这些基础动作。设备原语合同由工作流合成测试与直连手机的设备层验收清单覆盖（2026-12-25 六项清单已基于本机脱敏证据完成并留档本机忽略目录）；独立设备原语测试已按项目决定移除。 |
-| BOSS 业务动作五件套 | B0 打开消息页等导航、B1 读当前屏幕上的职位、B2 发起沟通和发消息、B3 读会话列表和聊天、B4 删除会话。由独立合成合同测试、固定页面回放与本地评估门禁覆盖；已有真机现场运行记录，真实 BOSS 运行只作现场观察。 |
-| 新职位批次 | 找新职位、跳过已经投过、重复同一会话、岗位偏好分级不匹配/不确定或情况不明的，发出固定招呼并核对有没有发出；遇到“与职位要求不匹配”建议弹层只关闭并跳过该职位；不确定的情形会停下来记账、不重试。已有真机现场运行记录；岗位偏好过滤、去重跳过（含重复职位同会话不重发）、预算停手、草稿哈希替换、建议层跳过与遗留 unknown 现场恢复等由合成合同测试覆盖，真实职位状态属现场观察而非验收前置。 |
-| 未读消息自动处理 | 一条龙（图名为 LangGraph 工作流）：开工前检查配置 → 打开未读筛选 → 逐个打开会话并存聊天记录 → 请模型判断 HR 的意图（比如是否拒绝、要不要简历）→ 按你的授权发简历/换微信/换电话/回复 → 恢复筛选并收尾。已有真机现场运行记录；语义分支、授权开关、审核 hold、`needs_review`、unknown 不重放与恢复/调度由合成合同测试与回放场景覆盖，依赖真实 HR 回复的分支不作为可排期必达的验收场景。 |
-| 让模型读懂 HR 的话 | 模型判断协议、合成画像和等待话术适配已接入；这一层只返回建议（比如"建议回复：……"），不碰手机、不写数据库、不发消息，发不发由外层流程决定。 |
-| 消息 Inbox（本地待办箱） | 未读处理中拿不准的事（结果不明、需要人工确认等）先存成待办，你可查看、核对、补充、回复或关闭。已有真机现场运行记录；人工回复、确认未发出/已发送收敛、草稿替换、外部人工出站保护等由合成合同测试覆盖，真实发送/删除属现场观察。 |
-| 画像与简历 | 建画像、导入资料、逐条确认、补充缺失事实、生成 HTML 简历，属于纯本地/离线能力（不操作手机），由本地合同测试与合成黄金集覆盖；公开示例不使用任何真实画像。 |
-| 岗位市场分析（Job Supervisor） | 分析已采集岗位样本池：哪些技能要得多、你还缺什么、优先补什么，生成网页/文档报告。属于纯本地/离线能力（不操作手机），由离线测试/合成黄金集与正式模型评估覆盖；词表 v0 待你确认分类；不读真实画像正文做公开演示。 |
-| 回放语料库 | 用以前保存的页面截图和文字在电脑上"重放"，检查页面解析还对不对，不连真手机、不调模型。属于确定性验收门禁的页面回放层；只证明固定页面上的解析/结构回归，不代表真实发送或删除效果。 |
+| 安卓手机操作工具 | `actions/device/` 提供找手机、读屏幕、点击/滑动、打字和切回输入法等基础动作；设备原语由工作流合成测试与直连手机的设备层检查覆盖（六项检查已完成并留档本机忽略目录）。 |
+| BOSS 业务动作 | 打开消息页等导航、读当前屏幕上的职位、发起沟通和发消息、读会话列表和聊天、删除会话。由合成合同测试、固定页面回放与本地评估门禁覆盖；已有真机现场运行记录，真实 BOSS 运行只作现场观察。 |
+| 新职位批次 | 找新职位，跳过已投、重复同一会话、岗位偏好不匹配或不确定、以及情况不明的职位，发出固定招呼并核对有没有发出；遇到“与职位要求不匹配”建议弹层只关闭并跳过该职位；不确定时会停下来记账、不重试。已有真机现场运行记录；其余分支由合成合同测试覆盖，真实职位状态只作现场观察。 |
+| 未读消息自动处理 | 一条龙（LangGraph 工作流）：开工前检查配置 → 打开未读筛选 → 逐个打开会话并存聊天记录 → 请模型判断 HR 的意图（比如是否拒绝、要不要简历）→ 按你的授权发简历/换微信/换电话/回复 → 恢复筛选并收尾。已有真机现场运行记录；语义分支、授权开关、审核 hold、`needs_review`、unknown 不重放与恢复/调度由合成合同测试与回放场景覆盖，依赖真实 HR 回复的分支不作为可排期必达的验收场景。 |
+| 让模型读懂 HR 的话 | 模型判断协议、合成画像和等待话术适配已接入；这一层只返回建议（比如“建议回复：……”），不碰手机、不写数据库、不发消息，发不发由外层流程决定。 |
+| 消息 Inbox（本地待办箱） | 未读处理中拿不准的事（结果不明、需要人工确认等）先存成待办，你可以查看、核对、补充、回复或关闭。人工回复与核对收敛已有真机现场记录；草稿替换、自动只读核对送达等由合成合同测试覆盖，真实发送/删除只作现场观察。 |
+| 画像与简历 | 建画像、导入资料、逐条确认、补充缺失事实、生成 HTML 简历；属于纯本地/离线能力（不操作手机），由本地合同测试与合成黄金集覆盖；公开示例不使用任何真实画像。 |
+| 岗位市场分析（Job Supervisor） | 分析已采集岗位样本池：哪些技能要得多、你还缺什么、优先补什么，生成网页/文档报告。属于纯本地/离线能力（不操作手机），由离线测试/合成黄金集与正式模型评估覆盖；不读真实画像正文做公开演示。 |
+| 回放语料库 | 用以前保存的页面截图和文字在电脑上“重放”，检查页面解析还对不对，不连真手机、不调模型；只证明固定页面上的解析/结构回归，不代表真实发送或删除效果。 |
 
 <p align="center">
   <img src="https://cdn.jsdelivr.net/gh/bin448482/job-agent@main/docs/assets/readme/architecture.webp" alt="job-agent 系统架构图" width="900" />
@@ -205,25 +188,25 @@ python -m cli workflow new-jobs --serial SERIAL --manual
 
 | 命令 | 作用 | 关键限制 |
 |---|---|---|
-| `python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]` | 执行新职位批次；入口会自动核对并安全收敛遗留的 `conversation_start=unknown`，并按本机可选岗位偏好过滤岗位（未配置偏好时不按行业岗位过滤）。 | 会操作真实 BOSS 应用并可能发送招呼；`--manual` 只跳过冷却；`--evidence-dir` 保存 B1 同次点击前后证据到忽略的本机目录；岗位偏好分级明确不匹配或不确定时在打开/开始沟通/发送前安全跳过并记 `job_role_filter`，只给 matched 偏好岗位发首页版招呼；不匹配建议层只在真实职位详情/弹层识别，只点唯一 `iv_close`、记 `not_performed` 跳过并继续，成功进入聊天页后聊天卡片等通用字段不会误判建议层，继续发送首页版固定招呼并写 `send_text`/`job_completed`；同一会话已由其它职位核验或正在处理时重复职位记 `job_duplicate` 跳过、不重复开聊/发送且不产生新 unknown，既有 `send_text=unknown` 的重复职位原记录保留不重放；遗留 unknown 仅在页面/身份/结构证据充分时原子收敛，否则保持 unknown 零写库不重放（如手机停在聊天页时 decision 1545 保持 unknown），列表扫描跳过该职位并继续其它职位（不全局暂停）。岗位偏好过滤、去重跳过（含重复会话）、预算约束、草稿替换、建议层跳过/聊天页通用字段与恢复合同由合成测试覆盖；已有真机现场运行记录，真实职位状态只作现场观察。 |
+| `python -m cli workflow new-jobs --serial SERIAL [--manual] [--evidence-dir DIR]` | 执行新职位批次；入口会尝试只读核对遗留的 `conversation_start=unknown`，并按本机可选岗位偏好过滤岗位（未配置偏好时不过滤）。 | 会操作真实 BOSS 应用并可能发送招呼；`--manual` 只跳过冷却；`--evidence-dir` 把同一职位点击前后的证据保存到忽略的本机目录；岗位偏好为不匹配或不确定时安全跳过，只给匹配偏好岗位发首页版招呼；遇到“与职位要求不匹配”建议弹层只关闭并跳过，成功进入聊天页后正常发送固定招呼；重复会话跳过不重发；遗留 `unknown` 只在页面/身份证据充分时收敛，否则保持原样不重放，也不阻塞其它职位。已有真机现场运行记录；其余分支由合成测试覆盖，真实职位状态只作现场观察。 |
 | `python -m cli workflow unread-messages --serial SERIAL [--db PATH] [--max-conversations N]` | 采集并处理未读 HR 会话。 | 打开会话会消耗未读状态；五类动作默认执行，可用对应 `--no-*` 关闭；unknown 不重放；语义分支、授权、审核 hold、恢复与调度由合成合同测试/回放场景覆盖；已有真机现场运行记录，真实 HR 回复只作现场观察。 |
 | `python -m cli workflow unread-reply --serial SERIAL --conversation CONVERSATION_OR_ITEM` | 按已保存目标处理单个会话。 | `--conversation` 必填；只定位当前目标，不扫列表、不补读完整历史（当前视口无 HR 文本时有界向上滚动到最近入站视口）；发送 unknown 不重放；已有合同/合成测试覆盖，真实发送路径属现场观察。 |
 | `python -m cli workflow chat-shortcut --serial SERIAL --action ACTION [--expect-conversation KEY]` | 操作当前聊天的简历、联系方式入口或关闭预览；`ACTION` 为 `resume`、`confirm-resume`、`wechat`、`confirm-wechat`、`phone`、`confirm-phone` 或 `cancel`。 | 设备操作；`--expect-conversation` 用于关闭预览后的会话核对；入口/确认/取消与点击次数、unknown 不重放由合成测试覆盖，真实页面属现场观察。 |
 | `python -m cli inbox list --needs-review --format json` / `python -m cli inbox show ITEM --format json` | 查看本地 Inbox 清单或正文。 | 显示上次同步结果，不代表手机实时未读；只有 show 向 stdout 输出聊天正文。 |
-| `python -m cli inbox reconcile --all --serial SERIAL` | 只读核对并收敛顶部入口 unknown（resume/wechat/phone）与对应 discovery/followup/graph_action。 | 不发送、不删除；单目标取证有 90 秒上限，证据不足保持 pending；真机已成功收敛旧 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。 |
+| `python -m cli inbox reconcile --all --serial SERIAL` | 只读核对并收敛顶部入口（发简历/换微信/换电话）的 `unknown` 记录。 | 不发送、不删除；单目标取证有 90 秒上限，证据不足保持 pending；已有真机现场成功收敛记录。 |
 | `python -m cli inbox supplement [--item ITEM] [--format text|json]` / `python -m cli inbox supplement --item ITEM --answers-file data/inbox/answers.json` | 导出待补充问题，或回写已确认答案。 | 纯本地操作；不发送消息、不结清待办；答案未确认时保持 `needs_human`。 |
 | `python -m cli inbox dismiss ITEM --reason "无需继续处理"` | 关闭指定待办。 | 只处理指定 item；也支持 `--followup-id N` 指定单个 pending 主键。 |
 | `python -m cli inbox verify ITEM --serial SERIAL` / `python -m cli inbox verify --all --serial SERIAL` | 在设备上核对 Inbox 待办。 | 证据不足时保持 pending；受同机设备锁约束。 |
-| `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL [--confirmed-replace-draft]` | 发送单条人工原文回复。 | 文件原文及换行保持不变；回复面向整个会话，不要求绑定特定入站消息，可连续多次调用；每次重新核对会话身份与最新尾部、只发送一次，unknown 不重放；默认输入框有未知草稿时 `draft_present` 零触碰，仅在用户显式确认 `--confirmed-replace-draft` 且只读 verify 观察到草稿哈希、发送前草稿仍精确未变时清空重输（只记哈希不记正文）；已有真机现场运行记录，草稿替换入口有离线合成合同测试覆盖。 |
-| `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent` | 用户人工确认某次回复未发出后收敛对应 unknown 预占。 | 必须显式确认且经设备只读核对无未记录出站；只收敛 unknown 为 `not_performed`/`confirmed_not_sent`，保留历史，随后可用同一会话重试；真机已验证收敛后同会话重试发送成功。 |
-| `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-sent` | 用户人工确认某次回复已送达后收敛对应 unknown 预占。 | 与 `--confirmed-not-sent`、`--auto-verify-sent` 三选一且必须显式给一个；只读滚动到聊天底部，从最新文本气泡向上与本地 `hr_messages` 已保存历史逐条比对，命中第一条本地已有锚点即停，仅核对锚点之后到最底部的新增后缀（忽略卡片/日期/送达等非消息上下文，不依赖固定滑动距离/步长/次数）。要求指定目标 HR 入站存在于本地历史/证据且不晚于锚点，新增后缀中恰好一条未记录文本出站的原文哈希与 `reply_sha256` 精确一致且位于目标入站之后；通过后原子收敛 `performed`/`sent`、保存唯一出站并关闭待办。无锚点/目标缺失或不符/多候选/哈希不符/顺序或锚点冲突/预算耗尽/身份异常均保持 unknown 零写库并返回稳定 blocked 原因，不发送不重放；重复执行返回 `already_closed`。仅合成测试，未实机复验。 |
-| `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --auto-verify-sent`（或 `--all --auto-verify-sent`） | 自动只读核对已送达人工回复并收敛 unknown 预占（无需用户确认；`auto run` 预检也会尝试）。 | 复用本地历史锚点/新增后缀与唯一原文哈希匹配合同，额外要求页面明确 `送达`/`已读` 等送达状态且新增后缀无其它未记录出站或矛盾；成功记 `resolution=auto_verified_sent`/`sent_verification_source=auto_readonly` 并保存唯一出站、结清待办，重复单条返回 `already_closed`；发送中/失败/未读/无状态/仅草稿/多匹配/哈希或锚点冲突/身份异常/预算耗尽保持 unknown 零写库，不自动 `confirmed_not_sent`、不发送不重放；自动单条/批量 `--max-seconds 0` 表示整批无总时限但每个设备动作仍使用有限超时，逐项失败/`return_to` 失败继续其它项并报告剩余目标。仅合成测试，未实机复验。 |
+| `python -m cli inbox reply ITEM --text-file data/inbox/reply.txt --serial SERIAL [--confirmed-replace-draft]` | 发送单条人工原文回复。 | 文件原文及换行保持不变；面向整个会话，可连续多次调用；每次重新核对会话身份与最新尾部、只发送一次，unknown 不重放；默认输入框有未知草稿时按 `draft_present` 拒绝且不触碰，仅在显式确认 `--confirmed-replace-draft` 且只读 verify 与发送前哈希一致时清空重输（只记哈希不记正文）；人工回复已有真机现场记录，草稿替换由合成测试覆盖。 |
+| `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-not-sent` | 用户人工确认某次回复未发出后，收敛对应的 unknown 记录。 | 必须显式确认且经设备只读核对无未记录出站；只收敛为 `not_performed`/`confirmed_not_sent` 并保留历史，随后可同会话重试；已有真机现场成功重试记录。 |
+| `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --confirmed-sent` | 用户人工确认某次回复已送达后，收敛对应的 unknown 记录。 | 与另两种模式三选一且必须显式给一个；只读滚动到聊天底部并向上比对本地已保存历史，命中首个本地锚点即停，只核对新增后缀中恰好一条未记录出站与预留原文哈希一致且位于目标入站之后；无锚点/证据不足/多候选/哈希不符/顺序冲突/预算耗尽/身份异常均保持 `unknown` 零写库，不发送不重放；通过后收敛为已发送、保存唯一出站并结清待办，重复执行返回 `already_closed`；仅合成测试，未实机复验。 |
+| `python -m cli inbox reconcile-reply ITEM --decision-id N --serial SERIAL --auto-verify-sent`（或 `--all --auto-verify-sent`） | 自动只读核对已送达的人工回复并收敛 unknown 记录（无需用户确认；`auto run` 预检也会尝试）。 | 复用本地历史锚点/新增后缀与唯一原文哈希匹配合同，额外要求页面明确显示 `送达`/`已读` 等送达状态且新增后缀没有其它未记录出站或矛盾；成功记自动核对来源并保存唯一出站、结清待办，重复单条返回 `already_closed`；发送中/失败/未读/无状态/仅草稿/多匹配/冲突/身份异常/预算耗尽均保持 `unknown` 零写库，不自动判未发出、不发送不重放；仅合成测试，未实机复验。 |
 | `python -m cli query jobs [--pending] [--limit N] [--platform PLATFORM] [--db PATH]` | 只读查询已采集职位。 | 不修改业务库。 |
 | `python -m cli profile init`, `python -m cli profile import`, `python -m cli profile apply`, `python -m cli profile render`, `python -m cli profile pending`, `python -m cli profile extract` | 初始化、导入、确认、渲染或补充画像。 | 纯本地；导入/抽取候选须经显式确认，未确认内容不转为可答事实。 |
 | `python -m cli workflow cleanup --serial SERIAL --dry-run` / `python -m cli workflow cleanup --serial SERIAL --delete` | 扫描或正式清理超期手机端会话。 | 必须明确二选一；dry-run 只读，delete 有删除副作用；先核验未筛选状态并审计，unknown 停止，保留本地记录；已有真机现场运行记录；覆盖/视口重叠、停止条件与审计合同由合成测试覆盖，真实列表覆盖与约 30 天边界属现场观察项。 |
 | `python -m cli doctor check` / `python -m cli doctor fix` / `python -m cli doctor {status,adb,database,workflow}` | 检查环境、执行支持的本地初始化，或诊断 ADB、数据库和工作流。 | 未读检查默认共享预检和合成 LLM 探针，可用 `--no-probe-llm` 关闭；其他检查仅在显式 `--probe-llm` 时启用，fix 不接受该选项。检查属于确定性验收/诊断输入，不替代真机设备层验收。 |
-| `python -m cli auto plan` / `python -m cli auto run --serial SERIAL` | 生成只读调度建议，或启动 supervisor。 | plan 不执行任务；run 先只读 reconcile，再无总时效运行未读；未读未完成（含覆盖未证明）保持最高优先级并有界重试，耗尽后 halted 停机，不转去低优先级清理/新职位；新职位和清理仍受各自预算约束。调度分支由 `test_cli/test_auto.py` 等合成合同测试覆盖；真机运行仅作现场观察。 |
-| `python -m cli market analyze` / `python -m cli market html-verify` | 对岗位样本池执行只读分析，或校验外部 agent 生成的 HTML 报告。 | 纯本地/离线能力（不操作手机），由 `tests/test_market/` 与离线合成黄金集覆盖；结果写入本机忽略目录；HTML 默认由程序模板确定性生成（`--html-style default`），显式 `agent`/`model` 才改用外部 agent 或 CLI 模型；画像映射缓存按画像/词表版本和事实内容寻址，可用 `--refresh-profile-map` 刷新。 |
+| `python -m cli auto plan` / `python -m cli auto run --serial SERIAL` | 生成只读调度建议，或启动按优先级自动执行（未读 → 新职位 → 清理）。 | plan 不执行任务；run 先只读核对旧 unknown，再按优先级执行；未读不设整批时限，未完成时保持最高优先级并有界重试，耗尽后停机、不转去低优先级任务；新职位和清理仍受各自预算约束。调度分支由合成合同测试覆盖；真机运行仅作现场观察。 |
+| `python -m cli market analyze` / `python -m cli market html-verify` | 对岗位样本池执行只读分析，或校验外部 agent 生成的 HTML 报告。 | 纯本地/离线能力（不操作手机），由离线测试与合成黄金集覆盖；结果写入本机忽略目录；HTML 默认由程序模板生成（`--html-style default`），显式 `agent`/`model` 才改用外部 agent 或 CLI 模型；画像映射缓存可按需刷新（`--refresh-profile-map`）。 |
 
 `auto run`（自动按优先级依次跑：未读 → 新职位 → 清理）会在处理未读之前，先只读核对以前"结果不明"的旧记录；未读任务不设整批时间上限，想停可随时中断命令。`new-jobs` 与 `cleanup` 仍有各自的时间预算和超时上限。`python -m cli workflow --help` 会列出所有工作流命令及其参数。
 
@@ -259,11 +242,13 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 如果页面和联系人身份都读得出来、但审核没通过：这个会话的发现记录和已读到的部分聊天先存着，不写正式消息、不发送，记账后回列表处理下一个。只有页面/身份都读不出来时才暂停整批。
 
-如果采集结果本身没法判断（例如这个会话里 HR 只发了图片、没有文字，或根本没有 HR 的文字消息）：存下已观察到的部分，标记为"待人工复核"（`needs_review`），不写正式消息，然后继续处理后面的未读会话，不整批停下。
+如果采集结果本身没法判断（例如这个会话里 HR 只发了图片、没有文字，或根本没有 HR 的文字消息）：存下已观察到的部分，标记为“待人工复核”（`needs_review`），不写正式消息，然后继续处理后面的未读会话，不整批停下。
+
+采集遇到 BOSS 聊天页上的已知“求职防骗提醒 / 谨防假offer”信息弹窗时，会先精确识别标题、副标题和作用域内唯一的关闭控件再自动关闭，确认页面恢复后继续同一轮采集，不再因此把会话转人工；XML 为空或不可用时改用截图经受限恢复模型确认同一弹窗后只发一次固定安全 BACK（不按坐标点击、不点确认类按钮）。未知、相似文案、多候选、需要额外确认，以及权限/登录/支付等弹窗不会自动关闭，会保守暂停并留审计。空聊天页层级不再被当成普通聊天页。该能力仅经合成测试，未实机复验。
 
 有个固定确认句的特例：如果模型判断"需要人工"（`intent=needs_human`）、原因只有附件/联系方式这一类、原模式是没回复或待人工，且你至少开了一个顶部动作（发简历/换微信/换电话）开关，程序可直接用固定句“简历已经发您了，方便的话我们可以进一步沟通。”，不要求顶部动作已经成功。若还涉及薪资、面试、档期、信息不全或可疑请求，仍转人工、不会自动发这句。
 
-拒绝删除结果为 unknown 时写入 `unknown_delete` 待办，只读返回消息列表；筛选状态可确认时继续，否则暂停，绝不二次删除。恢复断点因身份无法唯一定位时，记 `not_performed` 并回到新扫描，不阻塞后续会话；审计失败仍暂停。
+拒绝删除结果为 unknown 时记一条待办，程序只读返回消息列表；筛选状态可确认时继续，否则暂停，绝不二次删除。
 
 模型配置只从本机 `.env` 读取。未读的两个入口在真正打开会话之前，会先做一次开工检查：配置填没填对、画像文件在不在、提示词文件是否完整、隐私设置是否合规，再发一条不含你任何聊天内容的假消息测试接口通不通（这叫"探针"）。任何一项失败都会直接停下并给出原因码（`preflight_failed`），不会打开会话消耗未读状态。
 
@@ -307,7 +292,7 @@ python -m cli workflow unread-messages --serial SERIAL --no-authorize-delete-rej
 
 所有 CLI 设备工作流按去除首尾空白后的 serial 共用同机 OS 文件锁，覆盖 verify/reply/unread-messages/unread-reply/cleanup/new-jobs/chat-shortcut。锁被占用时立即返回 `device_busy`，不等待、不抢占；进程退出自动释放。该锁不保证跨主机排他。`verify/reply` 支持 `--max-seconds`（默认 90 秒）。清理会跳过有 pending 待办的会话，并保留精确 pending 匹配和历史同联系人保守保护；Inbox 实现仍使用现有七表，不做数据库迁移。
 
-已有真机现场运行记录：`inbox reply` 人工回复实际发送成功并核验为新增出站、归档 completed；`inbox reply --confirmed-replace-draft` 已有离线和合成合同测试覆盖；`inbox reconcile-reply --confirmed-not-sent` 真机现场验证收敛 unknown 后同会话重试发送成功；`inbox reconcile-reply --confirmed-sent` 与 `--auto-verify-sent`（含 `--all` 批量及 `auto run` 预检）为离线合成实现与合同测试覆盖（含底部向上本地历史锚点比对、仅新增后缀核对、明确送达状态门槛、大卡片/变长消息/无锚点/目标缺失或冲突/多候选/哈希不符/顺序不清/预算耗尽与幂等回归，未实机复验）；发送后 `send_text` 最终 XML 只读兜底同为离线合成合同测试覆盖；`inbox reconcile --all` 真机现场成功收敛旧的 `unknown_action`（收敛为 `not_performed`/`dismissed`，对应待办关闭、保留历史）。其余边界由 `tests/test_workflows/test_inbox_reply_flow.py` 等合成合同测试覆盖，真实发送/删除只作现场观察。`supplement` 的纯本地问题导出和已确认答案回写属于本地/离线能力，由本地测试覆盖。
+已有真机现场运行记录：`inbox reply` 人工回复实际发送成功并核验为新增出站；`inbox reconcile-reply --confirmed-not-sent` 收敛 unknown 后在同会话重试发送成功；`inbox reconcile --all` 成功收敛旧的顶部入口 unknown 记录。人工回复发送成功后若读屏没拿到出站证据，程序会用已核验成功的最终屏幕 XML 只读兜底并直接记为已发送（不重放点击/输入/发送，仍保留 unknown 边界）；`--confirmed-sent`、`--auto-verify-sent`（单条/批量与 `auto run` 预检）、草稿替换与外部人工出站保护等由合成合同测试覆盖，未实机复验；真实发送/删除只作现场观察。`supplement` 的纯本地问题导出和答案回写由本地测试覆盖。
 
 </details>
 
@@ -351,7 +336,7 @@ python -m cli profile extract --db data/alice.sqlite3 --profile llm/profile/alic
 
 整个流程是"先整理、你确认、才生效"：`import` 把你的简历文字读进来，整理成一堆"待确认"的候选事实（此时还不会被使用）；`apply` 用 `--confirm-ids` 勾选确认哪些可信，确认后才变成可以拿来回答 HR 的事实，没确认的保持待人工状态。`extract` 是从你已核验过的问答里再抽取候选，同样要经 `apply` 确认才生效。程序默认读 `llm/profile/profile.local.json`。
 
-**单人单项目边界**：同一个项目目录只支持一个人使用，不支持两个人共用同一个项目目录。多人共用一台开发机时，必须各自使用独立的项目目录/独立 checkout（或独立副本），各自拥有独立的 `.env`、业务数据库、`llm/profile/` 画像、trace 日志和 `data/` 输出，不要在同一个项目目录里通过参数互换数据。`--profile`/`--db` 只是同一使用者管理多份画像/数据库的局部选项，不是多人共用目录的隔离方案：当前代码中 `.env` 只有一份且含模型配置，`new-jobs` 拒绝 `--db`，`inbox`/`cleanup`/`auto run` 等也不能完整按用户切换数据，默认画像、日志、`data/profile`、`data/resume`、`data/reports`、`data/evals` 仍是项目级共享路径。
+**单人单项目边界**：同一个项目目录只支持一个人使用，多人共用一台开发机时必须各自使用独立的项目目录（或独立副本）与独立的 `.env`、数据库、画像、日志和 `data/`；不要靠 `--profile`/`--db` 在同一目录互换用户数据（详见上文「配置、默认批次参数与固定招呼」）。
 
 设计与实现记录见[画像初始化与增量补充设计说明](docs/job-agent_画像初始化与增量补充_设计说明.md)。
 
@@ -412,7 +397,7 @@ python scripts/test_gate.py --manifest tests/testdata/expected_skips.json -v
 python -m unittest discover -s tests/test_hardening -v
 ```
 
-Ruff 是代码风格检查工具（查缩进、未用变量之类），版本由 `requirements-dev.txt` 固定为 `ruff==0.17.7`，规则在 `pyproject.toml` 里；运行前先在 `.venv` 里装好开发依赖。`python -m unittest discover -s tests -v` 仍是标准开发入口，一个入口已覆盖 `tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部测试子目录（`tests/test_test_discovery.py` 守卫要求含 `test_*.py` 的子目录具备 `__init__.py` 并断言根发现可到达 database/workflows），无需另跑工作流或 CLI 专项；`tests/test_hardening` 的 23 个纯合成加固测试另在 CI tests job 显式运行一次。当前本工作树基线为 1383 收集、1336 通过、47 个缺本机回放语料 skip、0 失败。`scripts/test_gate.py` 用一次 unittest 运行执行同一测试集并做 skip 清单守卫：本地带本机 `data/` 语料时用非 strict，允许实际跳过数少于清单（含 0 skip），但未登记/新增 skip、原因变化仍会非零退出；无本机语料的 CI 使用 `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v`，要求实际 skip 集合与 `tests/testdata/expected_skips.json` 的固定测试 id/原因精确相等（清单项缺失、新增或原因变化都失败），不会把 skip 当作通过。CI 是"代码传到 GitHub 后自动跑一遍检查"：每次 push 和 pull request（请求合并）都会自动跑 Ruff 与只读 `python scripts/sync_skills.py --check`（skill 三副本一致性）、公开隐私 lint（`python scripts/check_public_privacy.py`，只查公开路径/忽略规则）、密钥扫描（gitleaks，防止把密码传上去）、单元测试两套系统（Ubuntu、Windows，根测试经 strict skip 清单守卫运行同一根 discovery 测试集，并含合成 hardening 层与三条不读 `.env`、不联网的离线合成黄金集校验：`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`）；CI 不读你的 `.env`、真实画像、真实偏好和数据库，缺测试数据（录像语料）的用例会显示 skip（跳过）——跳过不算通过，只是这次没测，且必须与固定清单一致。CI 不运行本机 `replay_gate.py`，也不能替代本机完整回放与直连手机设备层。
+Ruff 是代码风格检查工具（查缩进、未用变量之类），版本由 `requirements-dev.txt` 固定为 `ruff==0.17.7`，规则在 `pyproject.toml` 里；运行前先在 `.venv` 里装好开发依赖。`python -m unittest discover -s tests -v` 是标准开发入口，一个入口已覆盖 `tests/test_workflows/`、`tests/test_cli/`、`tests/test_boss_messages/`、`tests/test_database/`、`tests/test_hardening/`、`tests/test_scripts/` 等全部测试子目录（`tests/test_test_discovery.py` 守卫要求含 `test_*.py` 的子目录具备 `__init__.py` 并断言根发现可到达 database/workflows），无需另跑工作流或 CLI 专项；`tests/test_hardening` 的纯合成加固测试另在 CI tests job 显式运行一次。当前测试收集数/通过数会随代码变化，具体记录见 [tests/AGENTS.md](tests/AGENTS.md) 与本机实际运行结果（缺本机回放语料时，依赖语料的用例如实显示 skip，skip 不算通过）。`scripts/test_gate.py` 用一次 unittest 运行执行同一测试集并做 skip 清单守卫：本地带本机 `data/` 语料时用非 strict，允许实际跳过数少于清单（含 0 skip），但未登记/新增 skip、原因变化仍会非零退出；无本机语料的 CI 使用 `python scripts/test_gate.py --manifest tests/testdata/expected_skips.json --strict-manifest -v`，要求实际 skip 集合与 `tests/testdata/expected_skips.json` 的固定测试 id/原因精确相等（清单项缺失、新增或原因变化都失败），不会把 skip 当作通过。CI 是“代码传到 GitHub 后自动跑一遍检查”：每次 push 和 pull request 都会自动跑 Ruff 与只读 `python scripts/sync_skills.py --check`（skill 三副本一致性）、公开隐私 lint（`python scripts/check_public_privacy.py`）、密钥扫描（gitleaks）、单元测试（Ubuntu、Windows，根测试经 strict skip 清单守卫运行同一 discovery 测试集，并含合成 hardening 层与三条不读 `.env`、不联网的离线合成黄金集校验：`evals/promptfoo/validate_offline.py`、`evals/market/validate_offline.py`、`evals/skills/validate_offline.py`）。CI 不读你的 `.env`、真实画像、真实偏好和数据库，也不运行本机 `replay_gate.py`；缺录像语料的用例显示 skip（跳过，不算通过），且必须与固定清单一致。CI 不能替代本机完整回放与直连手机设备层。
 
 doctor 检查、自动测试和 CI 都在电脑上跑，不碰真实 BOSS 流程，是确定性验收门禁的组成部分；它们不能替代直连测试手机的设备层测试，也不冒称为真机通过。真机只读检查可以用 `adb version`、`adb devices -l` 看设备在不在；真实 BOSS 手机运行只作现场观察、发布冒烟或问题发现，不作为验收通过必要条件。设备操作日志（trace）写在本机被忽略的 `data/` 目录，记录每步做了什么，方便排障。完整测试体系和当前遗漏见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
 
@@ -447,9 +432,9 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 <details>
 <summary>语料状态、门槛和已知限制</summary>
 
-阶段 0–2、M4 迁移、视觉预筛与 P1 真机补录已实施；阶段 2 完成判据达成。阶段 3 门槛不满足，不实施；阶段 4 暂缓。新增语料预筛每批最多 60 次模型调用；三方一致才标为 `llm_screened`。人工抽检通过后，升格样本须至少占 10% 且不少于 10 帧，错误率不高于 2%，否则拒绝且不改 catalog。
+回放语料库的分阶段实施、视觉预筛与已知限制详见[回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md)。新增语料预筛每批最多 60 次模型调用；三方一致才标为 `llm_screened`。人工抽检通过后，升格样本须至少占 10% 且不少于 10 帧，错误率不高于 2%，否则拒绝且不改 catalog。
 
-录像和目录都在被忽略的 `data/` 下（不能提交，含真实页面）。刚克隆的项目没有这些录像，回放测试会直接 skip（跳过）；录像缺文件、目录损坏、或只剩落单的页面文字文件时也会跳过，并标明"覆盖不完整"——跳过只代表没测到，不代表通过。回放和钩子属于确定性验收门禁的页面回放层；真实 BOSS 上的发送、删除、耗时和输入法只作现场观察，不作为验收通过前置。本机带 `data/` 语料的回放门禁无 skip（`skipped=0`、`failed=0`、`coverage=complete`；`--full` 与根 `unittest discover -s tests` 同入口，当前基线 1383 收集），dialog 候选用例由自包含合成严格 dialog 夹具覆盖；本工作树无本机语料，根 unittest 为 1383 收集、1336 通过、47 skip、0 失败。新克隆或 CI 没有 `data/` 语料时，依赖本机语料的用例仍会显式 skip（环境边界，不代表覆盖通过，且必须与 `tests/testdata/expected_skips.json` 的固定 skip 清单一致，未登记新增 skip 会被 `scripts/test_gate.py` 拦截），且 CI 不运行 `replay_gate`，也不替代本机语料回放与直连手机设备层。详见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
+录像和目录都在被忽略的 `data/` 下（不能提交，含真实页面）。刚克隆的项目没有这些录像，回放测试会直接 skip（跳过）；录像缺文件、目录损坏、或只剩落单的页面文字文件时也会跳过，并标明“覆盖不完整”——跳过只代表没测到，不代表通过。回放和钩子属于确定性验收门禁的页面回放层；真实 BOSS 上的发送、删除、耗时和输入法只作现场观察，不作为验收通过前置。本机带 `data/` 语料时回放门禁记录为 `skipped=0`、`failed=0`、`coverage=complete`（`--full` 与根 `unittest discover -s tests` 同入口）；dialog 候选用例由自包含合成严格 dialog 夹具覆盖。新克隆或 CI 没有 `data/` 语料时，依赖本机语料的用例仍会显式 skip（环境边界，不代表覆盖通过，且必须与 `tests/testdata/expected_skips.json` 的固定 skip 清单一致，未登记新增 skip 会被 `scripts/test_gate.py` 拦截）；CI 不运行 `replay_gate`，也不替代本机语料回放与直连手机设备层。当前测试计数见 [tests/AGENTS.md](tests/AGENTS.md)。详见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
 
 新录像每页需要四个配套文件：`<phase>-ui.xml`（页面文字结构）、`<phase>-screen.png`（截图）、`<phase>-foreground.json`（当时在哪个页面）和含 `screen_size`（屏幕尺寸）的 `<phase>.json`。重建目录时会按 `frame_id`（每页的编号）保留已有标签。
 
@@ -474,8 +459,8 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 | [黄金测试集与话术定制使用说明](docs/job-agent_黄金测试集与话术定制_使用说明.md) | 新用户画像定制、HR 回复闭环、合成黄金集入口与复验边界。 |
 | [Job Supervisor 技能实施计划](docs/job-agent_JobSupervisor技能_实施计划.md) | 样本池岗位需求分析、个人差距分析及当前阶段状态。 |
 | [回放语料库实施计划](docs/job-agent_回放语料库_实施计划.md) | 离线语料构建、回放门禁、阶段状态和未覆盖范围。 |
-| [测试验收体系说明](docs/job-agent_测试验收体系_说明.md) | 确定性验收分层、门禁命令、当前基线、覆盖矩阵、已知遗漏与最终验收记录（2026-12-25 本机，含 R3 未达门槛并按用户决定记录豁免、CI 云端待确认）。 |
-| [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md) | 剩余问题实施方案、执行状态与顺序（R1/R2/R4 完成，R3 正式评估未达门槛已按用户决定记录豁免，R5 本地收口并已推送 main、CI 云端待确认）。 |
+| [测试验收体系说明](docs/job-agent_测试验收体系_说明.md) | 确定性验收分层、门禁命令、覆盖矩阵、已知遗漏与最终验收记录（含未达标项的豁免记录、CI 云端待确认边界）。 |
+| [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md) | 剩余验收事项的实施方案、执行状态与顺序。 |
 | [Skill 管理与 Agent 配置指南](docs/Skill管理与Agent配置指南.md) | skill 入口、同步副本和维护流程。 |
 | [数据库 ER 图](docs/数据库_ER图.md) | 当前 SQLite 业务库的实体关系概览。 |
 | [数据库 Schema 设计说明](docs/数据库_Schema_设计说明.md) | 表结构、索引、视图及迁移边界。 |
@@ -490,15 +475,15 @@ python -m tests.replay.prescreen --promote-audited --sample-size 24 --errors 0
 
 - 职位读取受当前可见页面限制，不保证取得完整职位描述。
 - 猎聘业务动作和跨平台批次尚未实现。
-- 新职位批次：核心流程已有真机现场运行记录（含发送固定招呼）；去重跳过（含同一会话重复职位与既有 unknown 重复职位跳过）、预算停手、草稿替换、不匹配建议层跳过与遗留 unknown 现场恢复等由合成合同测试覆盖；真实职位状态（如恰好出现已关闭/身份冲突职位）只作现场观察，不列为可排期必达验收任务。
-- 未读 HR：核心主流程已有真机现场运行记录（含整批消费会话、语义判断、按授权真实发送回复）；语义分支、授权开关、审核 hold、`needs_review`、unknown 不重放、异常恢复和自动调度由合成合同测试/回放场景覆盖。依赖真实 HR 回复内容的分支不作验收前置；最新 HR 提示词与受影响 skill 正式评估（2026-12-25 已执行三轮但未达既有门槛；用户于 2026-12-25 明确决定记录豁免：接受未通过事实、不修复/不复跑，豁免不等同于通过、不计为通过；失败结果与证据路径保留）、CI 云端 Actions 结果（main 已推送，`7391d35` 及本记录后续提交；云端实际结果仍以 GitHub 为准待确认/后续核查）与本机回放覆盖边界（最终验收记录已于 2026-12-25 本地收口，不宣称全部验收通过或真机通过）见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)；直连手机设备层六项清单已于 2026-12-25 基于本机脱敏证据完成并留档本机忽略目录（不依赖真实 HR 内容）。
-- 消息 Inbox：人工回复已有真机现场发出并确认记录；确认“未发出”后核对收敛并安全重试以及旧记录核对收敛已有真机现场记录；草稿替换、连续人工回复、外部人工出站保护、发送后 `send_text` 最终 XML 只读兜底、`--confirmed-sent`/`--auto-verify-sent`（单条与批量）及 `auto run` 回复预检等由合成合同测试覆盖。
-- 消息清理：正式删除已有真机现场运行记录（本机数据库记录保留）；模式互斥、清除/恢复筛选、视口重叠、先审计后删除、unknown 停止和 pending 保护由合成合同测试覆盖；真实列表顶部覆盖与约 30 天边界只作现场观察。
-- 单会话回复、聊天顶部入口与自动运行：入口、授权、异常与调度分支由合成合同测试/合成回放覆盖；真实发送路径与页面状态只作现场观察。
-- `auto run` 的未读任务不设整批时间上限，但处理前会先只读核对以前"结果不明"的旧记录；未读返回未完成（如列表覆盖未证明）时会保持未读优先并有界重试，耗尽后明确停机，不会转去执行清理删除或新职位。新职位若剩余时间不足 60 秒，会在打开职位前停手，不沟通、不发送。上述规则由合成合同测试覆盖，真实运行只作现场观察。
+- 新职位批次：核心流程已有真机现场运行记录（含发送固定招呼）；重复会话跳过、预算停手、草稿替换、不匹配建议层跳过与遗留 unknown 现场恢复等由合成合同测试覆盖；真实职位状态只作现场观察。
+- 未读 HR：核心主流程已有真机现场运行记录（含整批消费会话、语义判断、按授权真实发送回复）；语义分支、授权开关、审核 hold、`needs_review`、unknown 不重放、异常恢复和自动调度由合成合同测试/回放场景覆盖。最新 HR 提示词与受影响 skill 的正式模型评估有未达标项，已记录豁免（豁免不等同于通过、不计为通过），CI 云端结果以 GitHub 为准；完整记录见 [测试验收体系说明](docs/job-agent_测试验收体系_说明.md)。
+- 消息 Inbox：人工回复、确认“未发出”后核对收敛并安全重试、旧记录核对收敛已有真机现场记录；草稿替换、连续人工回复、外部人工出站保护、发送后最终 XML 只读兜底、显式/自动已送达收敛与 `auto run` 预检等由合成合同测试覆盖。
+- 消息清理：正式删除已有真机现场运行记录（本机数据库记录保留）；模式互斥、清除/恢复筛选、视口重叠、先审计后删除、unknown 停止和待办保护由合成合同测试覆盖；真实列表顶部覆盖与约 30 天边界只作现场观察。
+- 单会话回复、聊天顶部入口与自动运行：入口、授权、异常与调度分支由合成合同测试/回放覆盖；真实发送路径与页面状态只作现场观察。
+- `auto run` 的未读任务不设整批时间上限，但处理前会先只读核对以前“结果不明”的旧记录；未读返回未完成（如列表覆盖未证明）时保持未读优先并有界重试，耗尽后明确停机，不会转去执行清理删除或新职位。新职位若剩余时间不足 60 秒，会在打开职位前停手，不沟通、不发送。上述规则由合成合同测试覆盖，真实运行只作现场观察。
 - Inbox 显示的是上次同步的结果，不是手机此刻的实时未读；单会话回复只处理指定那一个已保存的会话，不会顺手打开别的会话、也不会往前补读历史聊天。
 - 确定性验收（合同/回放/离线黄金集）不冒称为“真机通过”；发送、删除、操作耗时、输入法和真实页面变化只作真机现场观察，发现问题转成场景夹具与修复任务。当前剩余问题与收口步骤见 [剩余验收任务实施计划](docs/job-agent_剩余验收任务_实施计划.md)。
-- 正式数据库迁移没有在 `data/` 下真实业务库执行；数据库第一、二批只在代码和临时库验证。
+- 数据库当前为七张表和一个只读视图；正式数据库迁移没有在 `data/` 下真实业务库执行，只在代码和临时库验证；历史上早期记录中的授权来源是旧字段补记，不能证明当时命令行里明确打开的开关；近期工作没有改动 `data/` 下真实业务库。
 - `.env`、真实画像、真实聊天、凭据、数据库和 trace 仅留在本机忽略目录，禁止提交。
 - 使用 BOSS 直聘前请自行确认适用的平台条款、自动化规则和账号要求。默认授权的回复、发简历、交换联系方式和删除动作都会产生真实平台副作用，可能带来账号状态、误操作或沟通内容风险；请先核对命令参数和本地审计。结果为 `unknown` 时程序不会重放，但平台侧动作或记录可能已经发生，项目不保证能够撤回或消除其影响。
 - 外部 LLM 端点的留存、训练和删除行为由服务商决定；发送 HR 会话、已确认画像或可选截图前，用户应自行确认服务商可信度、必要同意和删除路径。
